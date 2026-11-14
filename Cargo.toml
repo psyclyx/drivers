@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Bare-metal only (aarch64-unknown-none); has its own workspace. See crates/boot-qemu.
+exclude = ["crates/boot-qemu"]
 
 [workspace.package]
 version = "0.1.0"

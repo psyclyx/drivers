@@ -1,0 +1,11 @@
+# boot-qemu only makes sense on the bare-metal aarch64 target. Running cargo
+# from inside this directory picks this up; the root workspace is unaffected.
+[build]
+target = "aarch64-unknown-none"
+# Keep artefacts out of the root `target/` so host builds running in parallel
+# do not serialise on its lock. Output lands in
+# crates/boot-qemu/target/aarch64-unknown-none/{debug,release}/boot-qemu.
+target-dir = "target"
+
+[target.aarch64-unknown-none]
+runner = "../../scripts/qemu-run.sh --runner"

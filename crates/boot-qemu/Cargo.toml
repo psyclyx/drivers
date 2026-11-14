@@ -1,0 +1,69 @@
+[package]
+name = "boot-qemu"
+description = "Bare-metal aarch64 harness that runs the pure drivers against QEMU's device models on the `virt` machine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-only OR MIT"
+repository = "https://github.com/psyclyx/drivers"
+publish = false
+
+# This crate is deliberately *not* a member of the root workspace: it only
+# builds for `aarch64-unknown-none` (see `.cargo/config.toml`), and the root
+# `cargo test --workspace` must stay a host build. The root manifest lists it
+# under `[workspace] exclude`.
+[workspace]
+
+[dependencies]
+pure-hw = { path = "../pure-hw" }
+hal-baremetal = { path = "../hal-baremetal" }
+pure-nvme = { path = "../pure-nvme", optional = true }
+pure-xhci = { path = "../pure-xhci", optional = true }
+
+[features]
+default = []
+# Milestone 2 scenarios. Each pulls in the corresponding pure driver crate,
+# which is being written concurrently. The path dependencies are added when
+# the crate is integrated (cargo parses optional path deps even when off).
+nvme = ["dep:pure-nvme"]
+xhci = ["dep:pure-xhci"]
+# Deliberately take an exception (`brk #0`) to check the vector table and
+# exit-code plumbing; the run must end with status 2.
+selftest-exception = []
+# Stretch goal: boot with an identity-mapped MMU (cacheable RAM, non-cacheable
+# DMA region, Device MMIO). See src/mmu.rs.
+mmu = []
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+debug = 1
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# Caller side of the boundary: unsafe is allowed, every block justified.
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+# (`unreachable_pub` is omitted: in a binary crate every `pub` is unreachable.)
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+module_name_repetitions = "allow"
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+inline_always = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+# No allocator: a scenario's `Err` carries its message in an inline buffer.
+result_large_err = "allow"
+doc_markdown = "allow"
