@@ -24,6 +24,8 @@ use core::time::Duration;
 
 use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Instant, Mmio};
 
+pub mod probes;
+
 /// A register region at a fixed virtual address.
 ///
 /// Every access is a single volatile load or store of the requested width,

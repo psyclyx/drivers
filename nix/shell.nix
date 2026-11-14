@@ -8,6 +8,8 @@
   treefmt,
   nixfmt,
   taplo,
+  cargo-show-asm,
+  qemu,
 }:
 let
   # Pinned stable toolchain with every target the pure crates must build for.
@@ -53,5 +55,9 @@ mkShell {
     treefmt
     nixfmt
     taplo
+    # Inspect generated code for the data paths (`cargo asm`).
+    cargo-show-asm
+    # Run drivers against QEMU's device models from a bare-metal harness.
+    qemu
   ];
 }
