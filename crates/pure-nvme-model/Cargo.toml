@@ -1,0 +1,16 @@
+[package]
+name = "pure-nvme-model"
+description = "Software NVMe controller model implementing pure_sim::Device, for testing pure-nvme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-sim = { path = "../pure-sim" }
+pure-nvme = { path = "../pure-nvme" }
+
+[lints]
+workspace = true

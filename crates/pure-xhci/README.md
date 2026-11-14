@@ -1,0 +1,201 @@
+# pure-xhci
+
+A pure, verified, `no_std` reimplementation of the Linux xHCI (USB 3 host
+controller) driver over [`pure-hw`](../pure-hw). No allocation, no
+`unsafe`, no locks, no atomics; every register, every byte of shared
+memory and every wait goes through a trait the caller implements.
+
+It is the hardware half of a USB stack: it brings a controller up,
+enumerates devices far enough to run control and bulk/interrupt transfers
+on them, and recovers from the errors the controller reports. Hubs, class
+drivers and request queueing policy belong to a USB core on top.
+
+## Scope
+
+| Area | Implemented |
+|------|-------------|
+| Registers | Capability (CAPLENGTH/HCIVERSION as one dword, HCSPARAMS1-3, HCCPARAMS1/2, DBOFF, RTSOFF), operational (USBCMD, USBSTS, PAGESIZE, DNCTRL, CRCR, DCBAAP, CONFIG), port register sets (PORTSC with RO/RWS/RW1S/RW1C discipline via `Portsc::neutral`, PORTPMSC, PORTLI, PORTHLPMC), runtime (MFINDEX, interrupter sets), doorbells, extended capability walk (Supported Protocol with PSI speed decode, USB Legacy Support). |
+| Wire | Every TRB type (transfer, command, event) with completion codes; Slot, Endpoint, Input Control contexts at 32 and 64 bytes; ERST entries; TD Size per spec 4.11.2.4 (1.0+, 0.96, MediaTek rules); 64 KiB chunking; USB chapter 9 descriptors and standard requests. |
+| Rings | Segmented command/transfer rings with Link TRBs, Toggle Cycle, chain-across-link, first-TRB cycle handoff; event ring consumer with ERDP/EHB. |
+| Control path | BIOS handoff (`USBLEGSUP`, SMI disable), halt, reset (HCRST, CNR), register programming in Linux's order, run/stop, command ring with every command (Enable/Disable Slot, Address Device with BSR, Configure Endpoint, Evaluate Context, Reset/Stop Endpoint, Set TR Dequeue Pointer, Reset Device, No Op), command timeout with CRCR.CA abort and restart, ports (reset, warm reset, power, link state, change bits, speed decode), control transfers. |
+| Data path | Bulk/interrupt TDs across TRB/segment/link boundaries with the TD-fragment alignment rule, Event Data TRBs, control TDs (Setup/Data/Status with TRT and direction rules), Transfer Event classification (short packet, stall, babble, transaction error with soft retry, stopped variants, spurious success), cancellation after Stop Endpoint, interrupter service loop. |
+| Quirks | Linux `xhci_pci_quirks()` as a `const fn` table (bit-compatible with `xhci->quirks`), with the flags that change register/TRB behaviour implemented: `LINK_TRB_QUIRK`, `NEC_HOST`, `SPURIOUS_SUCCESS`, `INTEL_HOST`, `MTK_HOST`, `NO_64BIT_SUPPORT`, `BROKEN_PORT_PED`, `LIMIT_ENDPOINT_INTERVAL_7/9`, `ZERO_64B_REGS`, `WRITE_64_HI_LO`, `ETRON_HOST`, `NO_SOFT_RETRY`, `RESET_TO_DEFAULT`, `ZHAOXIN_HOST`, `TRB_OVERFETCH` (advisory), `EP_LIMIT_QUIRK` (advisory). The rest are kept and documented as not applicable here. |
+
+Linux files covered: `drivers/usb/host/xhci.c`, `xhci.h`, `xhci-caps.h`,
+`xhci-port.h`, `xhci-ext-caps.h`, `xhci-ring.c`, `xhci-mem.c`,
+`xhci-hub.c`, `xhci-pci.c`, `pci-quirks.c` (xHCI handoff only),
+`include/uapi/linux/usb/ch9.h`. Every nontrivial decision cites the Linux
+function or the xHCI 1.2 section it came from.
+
+## Layout and ownership
+
+```
+src/lib.rs      crate docs: the concurrency contract and kernel wiring
+src/regs.rs     register map, capabilities, port protocol map
+src/wire/       trb.rs context.rs erst.rs td.rs usb.rs  (pure codec)
+src/ring.rs     RingIndex (pure), TrbRing, EventRing
+src/mem.rs      Dcbaa, Scratchpad, DeviceContext, InputContext
+src/ctrl.rs     Controller, CommandRing, CommandContext, Port (async)
+src/xfer.rs     TransferRing, Interrupter, Doorbells (sync, #[inline])
+src/quirks.rs   Quirks, pci_quirks(), dma_mask_bits()
+src/proofs.rs   Kani harnesses (cfg(kani))
+tests/          scenario tests against pure-xhci-model through pure-sim
+benches/        criterion data-path benchmark against an array Mmio
+```
+
+Values the caller owns separately, each `&mut self` on mutation:
+
+* `Controller<M>`: registers + parsed capabilities + port map + quirks.
+  Immutable after probe; `&self` everywhere; share freely.
+* `CommandRing<D>`: owned by the control task. Commands are `async fn`s
+  taking a `CommandContext { hal, ring, events }`, where `events` is the
+  mailbox of Command Completion Events the interrupt handler forwards.
+* `Interrupter<M, D>`: one per vector, owned by its handler. `poll` yields
+  decoded `Event`s; the handler routes them.
+* `TransferRing<D>`: one per endpoint, owned by whoever submits.
+  `queue_bulk`/`queue_control` write TRBs; the caller fences and rings
+  `Doorbells::ring`; `complete` consumes the endpoint's Transfer Events.
+* `Dcbaa`, `Scratchpad`, `DeviceContext`, `InputContext`: controller-read
+  memory, owned by the slot manager.
+
+The interrupt handler never touches a ring it does not own: it forwards
+events as `Copy` values. That is the whole concurrency story; the kernel
+picks the mailbox.
+
+## Verification
+
+| Component | Tier | How |
+|-----------|------|-----|
+| `wire::trb`, `wire::context`, `wire::erst`, `wire::usb` | T0 T1 T3 | proptest round trips for every TRB/context/descriptor; Kani: `trb_bytes_roundtrip`, `code_and_type_roundtrip`, `setup_packet_roundtrip`, `endpoint_commands_roundtrip`, `slot_context_roundtrip`, `endpoint_context_roundtrip`, `dci_in_range` |
+| `wire::td` (TD Size, 64 KiB chunking) | T0 T1 T3 | proptest against the spec formula; Kani: `td_size_bounded_and_zero_on_last`, `td_size_matches_formula`, `len_to_boundary_hits_boundary`, `count_trbs_sound`, `chunks_cover_and_do_not_cross` |
+| `ring::RingIndex` | T0 T1 T3 | proptest vs. a walk model; Kani: `ring_index_push_invariants`, `ring_index_distance_matches_walk` |
+| `ring::TrbRing`, `ring::EventRing` | T0 T1 T2 | unit tests over `HostDma`; every scenario test |
+| `regs`, `quirks` | T0 T1 | unit tests; quirk table spot-checked against `xhci-pci.c` |
+| `xfer::TransferRing` | T0 T1 T2 | unit tests for every completion class; loopback across links/wraps, random sizes and offsets (proptest), stall/stop/disconnect/soft-retry scenarios |
+| `xfer::Interrupter` | T0 T2 | every scenario; event ring full handling |
+| `ctrl` (bring-up, commands, ports) | T0 T2 T4 | BIOS handoff (released / forced / absent), halt/reset/init/run; `init_register_order_matches_linux` asserts the register write sequence of `xhci_gen_setup` -> `xhci_init` -> `xhci_run`; command timeout + abort + restart, abort without stop event, stuck ring; HCE; 32- and 64-byte contexts; every device speed |
+| `mem` | T0 T1 T2 | unit tests at both context sizes; scenarios |
+
+T0 holds for the crate: `#![forbid(unsafe_code)]`, clippy pedantic clean
+(`cargo clippy --workspace --all-targets`), builds for
+`wasm32-unknown-unknown`, `x86_64-unknown-none`, `aarch64-unknown-none`.
+The driver + model + simulator also build for `wasm32-wasip1` and run under
+wasmtime (`crates/pure-xhci-model/examples/wasm_demo.rs`).
+
+Kani (`scripts/kani.sh -p pure-xhci`): 15 harnesses in `src/proofs.rs`, all
+verified; see "Gate status" at the end of this file.
+
+Miri: `miri test -p pure-xhci --lib` (see the "Miri" line at the end).
+
+The model (`pure-xhci-model`) is written from the specification with its
+own raw register and TRB encodings, not through this crate's `wire`
+module, so the two are independent descriptions of the same layout.
+
+Real hardware: the `boot-qemu` crate in this workspace runs this driver on
+bare-metal aarch64 against QEMU's `qemu-xhci` through enumeration (not
+maintained here).
+
+## Performance
+
+`cargo bench -p pure-xhci --bench datapath`, release profile (LTO fat,
+codegen-units 1), x86_64, against a `Hal` whose MMIO is an array of
+`Cell<u32>` and whose DMA is host memory:
+
+| Benchmark | ns/op | What it covers |
+|-----------|------:|----------------|
+| `bulk_queue_doorbell` | 31 | `TransferRing::queue_bulk` (one TRB: plan, encode, write 16 bytes, commit cycle bit, FIFO push), fence, doorbell store |
+| `event_poll_complete` | 33 | `Interrupter::poll` (cycle-bit load, fence, 16-byte read, decode) + `TransferRing::complete` (TD match, length arithmetic, retire) |
+| `bulk_round_trip` | 65 | both of the above plus the benchmark writing the event as the controller would |
+| `trb_encode` | 2.8 | `Normal::encode` |
+| `trb_decode` | 7.5 | `Event::decode` of a Transfer Event |
+
+The doorbell write, from `cargo rustc --bench datapath --release -- --emit asm`
+(`doorbell_probe`, slot 1, DCI 3):
+
+```asm
+cmpq    $2050, %rsi          ; the array Mmio's bounds check
+jb      .LBB83_2
+movl    $3, 8196(%rdi)       ; the doorbell: one 32-bit store
+retq
+```
+
+The driver contributes exactly the store; a kernel `Mmio` over a raw
+pointer has no bounds check (see `hal-baremetal`'s probes).
+
+## Integrating
+
+See the crate docs (`cargo doc -p pure-xhci --open`, module `pure_xhci`)
+for the wiring sketch. The short version:
+
+1. `Controller::probe(bar, pci_quirks(vendor, device, revision, hciversion))`.
+   Read the resulting `ctrl.quirks()` (it adds the version-derived flags)
+   and use that for every ring.
+2. `ctrl.bios_handoff(hal, force).await`, `ctrl.halt(hal).await`,
+   `ctrl.reset(hal).await`.
+3. Allocate `Dcbaa`, `Scratchpad` + `page_size()` pages, `CommandRing`,
+   `EventRing` + ERST, wrap the interrupter register window:
+   `Interrupter::new(ctrl.interrupter_window(bar, 0), ring, erst, quirks)`.
+4. `ctrl.program(&dcbaa, &cmd_ring)`, `intr.program(write_hi_lo)`,
+   `ctrl.run(hal, &intr, 40_000).await`.
+5. Interrupt handler: `ctrl.irq_status()`, then `intr.begin()`,
+   `while let Some(ev) = intr.poll(hal) { route(ev) }`, `intr.finish()`.
+6. Per device: `port.reset(hal).await`, `enable_slot`, `Dcbaa::set`,
+   `InputContext::prepare_address`, `address_device(.., bsr = true)`,
+   GET_DESCRIPTOR(8) via `control_transfer`,
+   `InputContext::prepare_address_update(ep0.dequeue_pointer())`,
+   `address_device(.., bsr = false)`, `prepare_ep0_max_packet` +
+   `evaluate_context` if the descriptor disagrees, descriptors,
+   `EndpointContext::from_descriptor` per endpoint, `prepare_configure`,
+   `configure_endpoint`, SET_CONFIGURATION.
+7. Data: `ring.queue_bulk(&req)`, `hal.fence(DmaWrite)`,
+   `doorbells.ring(slot, dci, 0)`; on each forwarded `TransferEvent`,
+   `ring.complete(&ev)` and act on `Completion`/`Recovery`.
+
+Memory rules the caller must respect: rings, contexts, DCBAA and ERST are
+64-byte aligned (`TrbRing`/`EventRing`/context constructors check);
+segment buffers do not cross 64 KiB boundaries (a page-aligned page is
+fine); scratchpad pages are page-aligned, page-sized and zeroed; with
+`Quirks::TRB_OVERFETCH` leave a segment of slack after each ring; with
+`Quirks::NO_64BIT_SUPPORT` (or `!ctrl.ac64()`) keep every bus address
+below 4 GiB; `dma_mask_bits` gives Linux's answer.
+
+## Known gaps
+
+* Streams (stream contexts, Set TR Dequeue with a stream ID, bulk streams).
+* Isochronous scheduling: Isoch TRBs encode/decode; nothing schedules
+  them, no Missed Service handling, no frame ID logic.
+* Secondary interrupters: their registers can be programmed through
+  `Interrupter`, but only interrupter 0 is exercised.
+* The Debug Capability (`xhci-dbgcap.c`), USB 2/3 link power management,
+  suspend/resume (`xhci_suspend`/`xhci_resume`), bandwidth accounting
+  (`XHCI_SW_BW_CHECKING`), hub TT (split transaction) handling beyond the
+  slot context fields, the Get Port Bandwidth result decode.
+* Immediate Data (IDT) payloads: payload never passes through the driver,
+  only bus addresses, so small OUT transfers are not inlined into TRBs as
+  Linux does.
+* The 64-byte-boundary bounce buffer Linux uses when a TD fragment cannot
+  be aligned by shortening a TRB: this crate pads with a No Op instead;
+  the one case where that cannot work (a short first TRB before a link on
+  segments of fewer than three payload TRBs) is excluded by requiring
+  segments of at least four TRBs.
+* FS isochronous `Interval` above 15 is clamped (Linux writes 16..18 into
+  an 8-bit field whose valid range is 0..15).
+
+## Gate status (last run)
+
+* `cargo test --workspace`: all green (pure-xhci: 54 unit + 48 scenario tests, incl. 2 property tests).
+* `cargo clippy --workspace --all-targets`: zero warnings.
+* `cargo fmt -p pure-xhci -p pure-xhci-model -- --check`: clean.
+* `cargo build -p pure-xhci --target wasm32-unknown-unknown | x86_64-unknown-none | aarch64-unknown-none`: ok.
+* `cargo build -p pure-xhci-model --example wasm_demo --target wasm32-wasip1` + `wasmtime`: enumerates and loops back 3000 bytes.
+* Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-xhci --lib`: 54 passed (isolation must be off because proptest calls `getcwd` for its regression files; not a property of this crate).
+* Kani: see below.
+
+Kani (`scripts/kani.sh -p pure-xhci -j 4 --output-format=terse`): 15 of 15
+harnesses verified, 0 failures; the longest (`endpoint_commands_roundtrip`)
+took 17 s, the rest under 4 s each. Harnesses: `td_size_bounded_and_zero_on_last`,
+`td_size_matches_formula`, `len_to_boundary_hits_boundary`, `count_trbs_sound`,
+`chunks_cover_and_do_not_cross`, `trb_bytes_roundtrip`, `code_and_type_roundtrip`,
+`setup_packet_roundtrip`, `endpoint_commands_roundtrip`, `slot_context_roundtrip`,
+`endpoint_context_roundtrip`, `dci_in_range`, `ring_index_push_invariants_two_per_segment`,
+`ring_index_push_invariants_four_per_segment`, `ring_index_distance_matches_walk`.

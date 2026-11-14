@@ -1,0 +1,20 @@
+[package]
+name = "pure-xhci-model"
+description = "Software xHCI host controller model (spec-derived, with fault injection) implementing pure_sim::Device"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-sim = { path = "../pure-sim" }
+
+# The library deliberately does not use the driver crate (independent
+# encodings); only the wasm demo example drives the driver against the model.
+[dev-dependencies]
+pure-xhci = { path = "../pure-xhci" }
+
+[lints]
+workspace = true

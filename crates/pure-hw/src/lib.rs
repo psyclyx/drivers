@@ -45,6 +45,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod array_mmio;
 pub mod bits;
 pub mod dma;
 pub mod error;
@@ -56,6 +57,7 @@ pub mod wait;
 #[cfg(kani)]
 mod proofs;
 
+pub use array_mmio::ArrayMmio;
 pub use bits::{Bits, Field};
 pub use dma::{BusAddr, DmaBuffer};
 pub use error::Timeout;
