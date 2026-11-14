@@ -11,7 +11,7 @@
 use core::fmt;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use pure_hw::{DmaBuffer, Hal, Mmio, hal::block_on};
+use pure_hw::{DmaBuffer, Hal, Mmio, PciId, hal::block_on};
 use pure_xhci::wire::usb::{SetupPacket, descriptor};
 use pure_xhci::wire::{ConfigDescriptor, DeviceDescriptor};
 use pure_xhci::{
@@ -55,12 +55,10 @@ struct Events<'a> {
 
 impl Events<'_> {
     fn next(&mut self, want: impl Fn(Event) -> bool) -> Option<Event> {
-        self.intr.begin();
-        let mut found = None;
-        while let Some(ev) = self.intr.poll(self.hal) {
+        // Dropping the iterator ends the service pass (ERDP, EHB).
+        for ev in self.intr.events(self.hal) {
             if want(ev) {
-                found = Some(ev);
-                break;
+                return Some(ev);
             }
             match ev {
                 Event::PortStatusChange { port_id, .. } => {
@@ -70,8 +68,7 @@ impl Events<'_> {
                 other => println!("  event ignored: {other:?}"),
             }
         }
-        self.intr.finish();
-        found
+        None
     }
     fn command(&mut self) -> Option<pure_xhci::CommandCompletionEvent> {
         match self.next(|e| matches!(e, Event::CommandCompletion(_)))? {
@@ -94,8 +91,12 @@ pub fn enumerate_device(ctx: &mut Ctx) -> Result {
     };
     let regs = bar0(&func)?;
     let hci_version = (regs.read32(0) >> 16) as u16;
-    let quirks = pci_quirks(func.vendor, func.device, func.revision, hci_version);
-    let ctrl = Controller::probe(regs, quirks).map_err(err)?;
+    let quirks = pci_quirks(
+        PciId::new(func.vendor, func.device),
+        func.revision,
+        hci_version,
+    );
+    let ctrl = Controller::new(regs, quirks).map_err(err)?;
     let caps = ctrl.capabilities();
     let csz = caps.context_size();
     println!(

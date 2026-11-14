@@ -65,12 +65,6 @@ impl<T: Bits> Field<T> {
     pub fn mask(self) -> T {
         T::field_mask(self.shift, self.width)
     }
-
-    /// Does `other` share any bit with `self`?
-    #[must_use]
-    pub fn overlaps(self, other: Self) -> bool {
-        T::any(T::and(self.mask(), other.mask()))
-    }
 }
 
 /// Mask of `width` bits starting at `shift`, as a `u64`. `const`-evaluable
@@ -121,10 +115,6 @@ pub trait Bits: Copy + Eq + Sized + core::fmt::Debug + core::fmt::LowerHex + 'st
     fn low_mask(width: u32) -> Self;
     /// `width` bits set starting at `shift`.
     fn field_mask(shift: u32, width: u32) -> Self;
-    /// Bitwise and.
-    fn and(self, other: Self) -> Self;
-    /// Is any bit set?
-    fn any(self) -> bool;
 
     /// Extract `field`, right-aligned.
     fn get(self, field: Field<Self>) -> Self;
@@ -151,10 +141,6 @@ macro_rules! impl_bits {
             fn field_mask(shift: u32, width: u32) -> Self {
                 Self::low_mask(width) << shift
             }
-            #[inline(always)]
-            fn and(self, other: Self) -> Self { self & other }
-            #[inline(always)]
-            fn any(self) -> bool { self != 0 }
             #[inline(always)]
             fn get(self, f: Field<Self>) -> Self {
                 (self >> f.shift) & Self::low_mask(f.width)

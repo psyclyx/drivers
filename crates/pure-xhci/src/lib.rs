@@ -22,17 +22,22 @@
 //! | [`mem`]   | DCBAA, scratchpad array, Device and Input context views. |
 //! | [`ctrl`]  | `async` control path: BIOS handoff, halt/reset/init/run, the command ring and every command, root hub ports, control transfers. |
 //! | [`xfer`]  | Sync data path: queueing bulk/interrupt/control TDs, completing Transfer Events, the interrupter / event ring service loop, doorbells. |
-//! | [`quirks`]| Linux `xhci_pci_quirks()` as a `const fn` table and the behaviour each flag changes here. |
+//! | [`quirks`]| Linux `xhci_pci_quirks()` as a `const fn` keyed on `PciId`, the flag set as a `pure_hw::flags!`, and the behaviour each flag changes here. |
 //!
 //! ## Who owns what
 //!
-//! Every mutable piece of state is a value the caller owns and can protect
-//! however it likes. There are no locks, atomics or interior mutability
-//! inside this crate.
+//! The caller implements three traits from `pure-hw`: [`Mmio`](pure_hw::Mmio)
+//! over the controller's BAR, [`DmaBuffer`](pure_hw::DmaBuffer) over memory
+//! the device can reach, and [`Hal`](pure_hw::Hal) for the clock, sleeping,
+//! barriers and logging. Every mutable piece of driver state is a value the
+//! caller owns and can protect however it likes; each type is generic over
+//! exactly the caller types it touches (`M: Mmio`, `D: DmaBuffer`):
 //!
 //! * [`Controller<M>`](ctrl::Controller): the register region, the parsed
-//!   capabilities, the port map and the quirks. Immutable after probe; all
-//!   methods take `&self`. Shared freely.
+//!   capabilities, the port map and the quirks. Immutable after
+//!   construction; all methods take `&self`. Shared freely. There is no
+//!   cached lifecycle state: USBSTS (`HCH`, `CNR`, `HCE`) is authoritative
+//!   and read when it matters.
 //! * [`CommandRing<D>`](ctrl::CommandRing): owned by the control path (one
 //!   task). The async command methods on `Controller` take `&mut` to it.
 //! * [`Interrupter<M, D>`](xfer::Interrupter): one per interrupt vector,
@@ -46,18 +51,34 @@
 //!   [`DeviceContext`], [`InputContext`]:
 //!   memory the controller reads; owned by whoever manages slots.
 //!
-//! Events are plain `Copy` values. The one piece of cross-context plumbing
-//! the kernel provides is a way to move an event from the interrupt handler
-//! to the owner of the ring it concerns: a bounded channel, a per-slot
-//! mailbox, a wait queue. The async functions here accept that as a
-//! closure, `&mut impl FnMut() -> Option<CommandCompletionEvent>`, polled
-//! between sleeps.
+//! ## Concurrency contract
+//!
+//! There is no lock, atomic or interior mutability in this crate. Every
+//! mutation takes `&mut self`. Events are plain `Copy` values. The one piece
+//! of cross-context plumbing the kernel provides is a way to move an event
+//! from the interrupt handler to the owner of the ring it concerns: a
+//! bounded channel, a per-slot mailbox, a wait queue. The async functions
+//! here accept that as a closure,
+//! `&mut impl FnMut() -> Option<CommandCompletionEvent>`, polled between
+//! sleeps.
+//!
+//! Memory ordering is the driver's job: every TRB handed to the controller
+//! and every doorbell write issues the [`Fence::DmaWrite`](pure_hw::Fence)
+//! Linux's `wmb()`/`writel()` imply, and every event read the
+//! `Fence::DmaRead` of its `rmb()`. The caller only implements the fences.
+//!
+//! ## Waiting
+//!
+//! Data-path methods never wait. Control-path methods are `async fn` and
+//! yield only through [`Hal::sleep`](pure_hw::Hal::sleep); every wait is
+//! bounded by a [`Timeouts`] value taken from Linux
+//! ([`Controller::set_timeouts`](ctrl::Controller::set_timeouts)).
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
 //! probe:
-//!   ctrl = Controller::probe(bar, pci_quirks(vendor, device, rev, hciversion))?
+//!   ctrl = Controller::new(bar, pci_quirks(PciId::new(vendor, device), rev, hciversion))?
 //!   ctrl.bios_handoff(hal, force).await?            // once, before anything else
 //!   ctrl.halt(hal).await?; ctrl.reset(hal).await?    // xhci_gen_setup
 //!   allocate: Dcbaa, Scratchpad (+ page buffers), CommandRing, EventRing + ERST
@@ -66,7 +87,7 @@
 //!
 //! interrupt handler (owns intr0):
 //!   match ctrl.irq_status() {
-//!     Events => { intr0.begin(); while let Some(ev) = intr0.poll(hal) { route(ev) } intr0.finish(); }
+//!     Events => for ev in intr0.events(hal) { route(ev) }   // drop publishes ERDP
 //!     ControllerError => schedule halt + reset
 //!     NotOurs | Gone => ...
 //!   }
@@ -85,15 +106,9 @@
 //!   ... descriptors, input.prepare_configure(..), ctrl.configure_endpoint(..).await?
 //!
 //! data path (owner of an endpoint ring):
-//!   ring.queue_bulk(&req)?; hal.fence(DmaWrite); doorbells.ring(slot, dci, 0)
+//!   ring.queue_bulk(hal, &req)?; doorbells.ring(hal, slot, dci, 0)
 //!   on forwarded TransferEvent: match ring.complete(&ev) { Done(td) => .., Stopped{..} => .., .. }
 //! ```
-//!
-//! ## Waiting
-//!
-//! Data-path methods never wait. Control-path methods are `async fn` and
-//! yield only through [`Hal::sleep`](pure_hw::Hal::sleep); every wait is
-//! bounded by a [`Timeouts`] value taken from Linux.
 //!
 //! ## Not implemented
 //!
@@ -134,6 +149,6 @@ pub use regs::{Capabilities, LinkState, PortMap, Portsc, ProtocolCap, Speed};
 pub use ring::{EventRing, RingIndex, TRB_SEGMENT_SIZE, TRBS_PER_SEGMENT, TrbRing};
 pub use wire::{Command, CommandCompletionEvent, CompletionCode, Event, TransferEvent, Trb};
 pub use xfer::{
-    BulkRequest, CancelAction, Completion, ControlRequest, Doorbells, Interrupter, Recovery,
-    TdDone, TransferRing,
+    BulkRequest, CancelAction, Completion, ControlRequest, Doorbells, Events, Interrupter,
+    Recovery, TdDone, TransferRing,
 };

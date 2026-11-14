@@ -7,13 +7,19 @@
 //! values matter:
 //!
 //! * [`TransferRing`]: one endpoint's ring plus the TDs in flight on it.
-//!   Owned by whoever submits to that endpoint. `queue_*` writes TRBs;
-//!   the caller then issues `Fence::DmaWrite` and rings the doorbell
+//!   Owned by whoever submits to that endpoint. `queue_*` writes TRBs and
+//!   hands the TD to the controller; the caller then rings the doorbell
 //!   ([`Doorbells::ring`]). `complete` consumes the Transfer Events the
 //!   interrupt handler forwards for this endpoint.
 //! * [`Interrupter`]: one event ring and its register set. Owned by the
-//!   interrupt handler. `poll` yields decoded [`Event`]s; the handler
+//!   interrupt handler. [`events`](Interrupter::events) yields decoded
+//!   [`Event`]s and publishes the dequeue pointer when dropped; the handler
 //!   routes them to the owners of the rings they concern.
+//!
+//! Memory ordering is the driver's job, never the caller's: every TRB write
+//! and every doorbell issues the [`Fence::DmaWrite`] Linux's `wmb()` /
+//! `writel()` imply, and every event read the `Fence::DmaRead` of its
+//! `rmb()`. The caller only implements the fences.
 //!
 //! Payload never passes through here: only bus addresses.
 
@@ -408,7 +414,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     fn td_size(&self, transferred: u32, trb_len: u32, total: u32, maxp: u16, more: bool) -> u8 {
         td_size(
             self.hci_version,
-            self.quirks.has(Quirks::MTK_HOST),
+            self.quirks.contains(Quirks::MTK_HOST),
             transferred,
             trb_len,
             total,
@@ -429,12 +435,12 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// Push a standalone No Op TRB (not part of any TD) to move the enqueue
     /// past the next link.
     #[inline]
-    fn pad_noop(&mut self, interrupter: u16) -> Result<()> {
+    fn pad_noop<H: Hal>(&mut self, hal: &H, interrupter: u16) -> Result<()> {
         let noop = NoOp {
             interrupter,
             ..Default::default()
         };
-        self.ring.push(noop.encode(false)).map(drop)
+        self.ring.push(hal, noop.encode(false)).map(drop)
     }
 
     /// Queue a bulk or interrupt TD (Linux `xhci_queue_bulk_tx`).
@@ -451,10 +457,11 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     ///
     /// On IN endpoints every TRB has ISP so a short packet completes the TD
     /// early; the last TRB has IOC (or the TD ends in an Event Data TRB
-    /// with IOC when `event_data` is set). After this returns the caller
-    /// issues `Fence::DmaWrite` and rings the doorbell.
+    /// with IOC when `event_data` is set). The TD is handed to the
+    /// controller (fenced) before this returns; the caller then rings the
+    /// doorbell with [`Doorbells::ring`].
     #[inline]
-    pub fn queue_bulk(&mut self, req: &BulkRequest) -> Result<()> {
+    pub fn queue_bulk<H: Hal>(&mut self, hal: &H, req: &BulkRequest) -> Result<()> {
         if self.tds.is_full() {
             return Err(Error::RingFull);
         }
@@ -477,7 +484,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
             trbs += 1;
         }
         if pad {
-            self.pad_noop(req.interrupter)?;
+            self.pad_noop(hal, req.interrupter)?;
         }
         let mut td = self.ring.begin_td(trbs)?;
         let mut plan = BulkPlan::new(*self.ring.index(), req.buffer.0, total, req.max_packet);
@@ -498,7 +505,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
                 interrupter: req.interrupter,
                 flags,
             };
-            last = self.ring.push_td_trb(&mut td, normal.encode(false))?;
+            last = self.ring.push_td_trb(hal, &mut td, normal.encode(false))?;
         }
         if let Some(data) = req.event_data {
             let ed = EventData {
@@ -507,9 +514,17 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
                 ioc: true,
                 ..Default::default()
             };
-            last = self.ring.push_td_trb(&mut td, ed.encode(false))?;
+            last = self.ring.push_td_trb(hal, &mut td, ed.encode(false))?;
         }
-        self.finish_td(&td, last, total, req.token, TdKind::Bulk, req.event_data);
+        self.finish_td(
+            hal,
+            &td,
+            last,
+            total,
+            req.token,
+            TdKind::Bulk,
+            req.event_data,
+        );
         Ok(())
     }
 
@@ -522,7 +537,12 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// devices. The Setup Stage's Transfer Type is set on 1.0+ hosts and
     /// MediaTek hosts.
     #[inline]
-    pub fn queue_control(&mut self, req: &ControlRequest, superspeed: bool) -> Result<()> {
+    pub fn queue_control<H: Hal>(
+        &mut self,
+        hal: &H,
+        req: &ControlRequest,
+        superspeed: bool,
+    ) -> Result<()> {
         let len = u32::from(req.setup.length);
         let dir_in = req.setup.is_in();
         let data_trbs = if len == 0 {
@@ -530,17 +550,17 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         } else {
             crate::wire::count_trbs(req.buffer.0, u64::from(len))
         };
-        let etron_pad = self.quirks.has(Quirks::ETRON_HOST)
+        let etron_pad = self.quirks.contains(Quirks::ETRON_HOST)
             && superspeed
             && self.ring.index().is_link(self.ring.index().enqueue() + 1);
         self.reserve(2 + data_trbs + u32::from(etron_pad))?;
         if etron_pad {
             // Keep the Setup and Data Stage TRBs in one segment.
-            self.pad_noop(req.interrupter)?;
+            self.pad_noop(hal, req.interrupter)?;
         }
 
         let mut td = self.ring.begin_td(2 + data_trbs)?;
-        let trt = if self.hci_version >= 0x100 || self.quirks.has(Quirks::MTK_HOST) {
+        let trt = if self.hci_version >= 0x100 || self.quirks.contains(Quirks::MTK_HOST) {
             TransferType::for_request(req.setup.length, dir_in)
         } else {
             TransferType::NoData
@@ -551,7 +571,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
             trt,
             ioc: false,
         };
-        self.ring.push_td_trb(&mut td, setup.encode(false))?;
+        self.ring.push_td_trb(hal, &mut td, setup.encode(false))?;
 
         let mut data_idx = None;
         if len > 0 {
@@ -587,7 +607,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
                     }
                     .encode(false)
                 };
-                let idx = self.ring.push_td_trb(&mut td, trb)?;
+                let idx = self.ring.push_td_trb(hal, &mut td, trb)?;
                 if first {
                     data_idx = Some(idx);
                     first = false;
@@ -604,8 +624,9 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
             ioc: true,
             ..Default::default()
         };
-        let last = self.ring.push_td_trb(&mut td, status.encode(false))?;
+        let last = self.ring.push_td_trb(hal, &mut td, status.encode(false))?;
         self.finish_td(
+            hal,
             &td,
             last,
             len,
@@ -617,8 +638,10 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     }
 
     #[inline(always)]
-    fn finish_td(
+    #[allow(clippy::too_many_arguments)]
+    fn finish_td<H: Hal>(
         &mut self,
+        hal: &H,
         td: &TdStart,
         last: u32,
         total: u32,
@@ -626,7 +649,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         kind: TdKind,
         event_data: Option<u64>,
     ) {
-        self.ring.commit(td);
+        self.ring.commit(hal, td);
         self.tds.push(Td {
             first: td.first,
             last,
@@ -804,7 +827,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         // Soft retry on transaction errors (Linux process_bulk_intr_td).
         if code == CompletionCode::UsbTransactionError
             && matches!(front.kind, TdKind::Bulk)
-            && !self.quirks.has(Quirks::NO_SOFT_RETRY)
+            && !self.quirks.contains(Quirks::NO_SOFT_RETRY)
         {
             self.err_count += 1;
             if self.err_count <= MAX_SOFT_RETRY {
@@ -884,7 +907,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     fn spurious(&self, code: CompletionCode) -> bool {
         matches!(code, CompletionCode::Success | CompletionCode::ShortPacket)
             && self.last_code == CompletionCode::ShortPacket
-            && self.quirks.has(Quirks::SPURIOUS_SUCCESS)
+            && self.quirks.contains(Quirks::SPURIOUS_SUCCESS)
     }
 
     /// Cancel the TD with `token` on a stopped endpoint (after Stop
@@ -895,7 +918,12 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// the TD the caller must issue Set TR Dequeue Pointer as returned;
     /// otherwise the TD's TRBs become No Ops in place. `None` if no TD has
     /// that token.
-    pub fn cancel(&mut self, token: u32, hw_dequeue: BusAddr) -> Option<CancelAction> {
+    pub fn cancel<H: Hal>(
+        &mut self,
+        hal: &H,
+        token: u32,
+        hw_dequeue: BusAddr,
+    ) -> Option<CancelAction> {
         let pos = self.tds.position(|t| t.token == token)?;
         let td = *self.tds.get(pos);
         let hw_idx = self.ring.index_of(hw_dequeue);
@@ -903,7 +931,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         // No Op every TRB of the TD (Linux td_to_noop).
         let mut i = td.first;
         loop {
-            self.ring.to_noop(i, TrbType::NoOp);
+            self.ring.to_noop(hal, i, TrbType::NoOp);
             if i == td.last {
                 break;
             }
@@ -984,18 +1012,22 @@ impl<M: Mmio> Doorbells<M> {
         }
     }
 
-    /// Ring endpoint `dci` of `slot` with `stream_id`: one 32-bit store
-    /// (Linux `xhci_ring_ep_doorbell`, `DB_VALUE(ep_index, stream)` where
-    /// `ep_index + 1 == dci`). The caller has issued `Fence::DmaWrite`.
+    /// Ring endpoint `dci` of `slot` with `stream_id`: [`Fence::DmaWrite`],
+    /// then one 32-bit store (Linux `xhci_ring_ep_doorbell`,
+    /// `DB_VALUE(ep_index, stream)` where `ep_index + 1 == dci`; the fence
+    /// is the one `writel()` implies on weakly ordered hosts).
     #[inline(always)]
-    pub fn ring(&self, slot: u8, dci: u8, stream_id: u16) {
+    pub fn ring<H: Hal>(&self, hal: &H, slot: u8, dci: u8, stream_id: u16) {
+        hal.fence(Fence::DmaWrite);
         self.regs
             .write(doorbell_reg(slot), Doorbell::endpoint(dci, stream_id));
     }
 
-    /// Ring the command ring (Linux `xhci_ring_cmd_db`, `DB_VALUE_HOST`).
+    /// Ring the command ring (Linux `xhci_ring_cmd_db`, `DB_VALUE_HOST`):
+    /// fence, then one 32-bit store.
     #[inline(always)]
-    pub fn ring_command(&self) {
+    pub fn ring_command<H: Hal>(&self, hal: &H) {
+        hal.fence(Fence::DmaWrite);
         self.regs.write(doorbell_reg(0), Doorbell::HOST);
     }
 
@@ -1045,7 +1077,7 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
             regs,
             ring,
             erst,
-            nec_host: quirks.has(Quirks::NEC_HOST),
+            nec_host: quirks.contains(Quirks::NEC_HOST),
             since_erdp: 0,
             ip_autoclear: false,
         })
@@ -1078,33 +1110,24 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
     /// `xhci_set_interrupter_moderation`; the register counts 250 ns).
     pub fn set_moderation(&self, interval_ns: u32) {
         let imodi = (interval_ns / 250).min(0xffff);
-        let imod = self
-            .regs
-            .read(InterrupterRegs::IMOD)
-            .with(Imod::IMODI, imodi);
-        self.regs.write(InterrupterRegs::IMOD, imod);
+        self.regs
+            .modify(InterrupterRegs::IMOD, |v| v.with(Imod::IMODI, imodi));
     }
 
     /// Enable interrupts from this interrupter: IE = 1, IP cleared (Linux
     /// `xhci_enable_interrupter`, with the read-back that flushes the write).
     pub fn enable(&self) {
-        let iman = self
-            .regs
-            .read(InterrupterRegs::IMAN)
-            .without(Iman::IP)
-            .with(Iman::IE, 1);
-        self.regs.write(InterrupterRegs::IMAN, iman);
+        self.regs.modify(InterrupterRegs::IMAN, |v| {
+            v.without(Iman::IP).with(Iman::IE, 1)
+        });
         let _ = self.regs.read(InterrupterRegs::IMAN);
     }
 
     /// Disable interrupts (Linux `xhci_disable_interrupter`).
     pub fn disable(&self) {
-        let iman = self
-            .regs
-            .read(InterrupterRegs::IMAN)
-            .without(Iman::IP)
-            .without(Iman::IE);
-        self.regs.write(InterrupterRegs::IMAN, iman);
+        self.regs.modify(InterrupterRegs::IMAN, |v| {
+            v.without(Iman::IP).without(Iman::IE)
+        });
         let _ = self.regs.read(InterrupterRegs::IMAN);
     }
 
@@ -1114,15 +1137,22 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
     pub fn ring(&self) -> &EventRing<D> {
         &self.ring
     }
+    /// The event ring, mutably (a device model in a test or bench writes
+    /// events into its buffer).
+    #[inline(always)]
+    pub fn ring_mut(&mut self) -> &mut EventRing<D> {
+        &mut self.ring
+    }
 
     /// Start an interrupt service pass: acknowledge IMAN.IP (write 1) unless
     /// the vector auto-clears it (Linux `xhci_clear_interrupt_pending`).
+    /// Prefer [`events`](Self::events), which brackets a pass for you.
     #[inline]
     pub fn begin(&mut self) {
         self.since_erdp = 0;
         if !self.ip_autoclear {
-            let iman = self.regs.read(InterrupterRegs::IMAN).with(Iman::IP, 1);
-            self.regs.write(InterrupterRegs::IMAN, iman);
+            self.regs
+                .modify(InterrupterRegs::IMAN, |v| v.with(Iman::IP, 1));
             let _ = self.regs.read(InterrupterRegs::IMAN);
         }
     }
@@ -1162,18 +1192,29 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
         self.write_erdp(true);
     }
 
-    /// Drain every pending event through `f`, bracketed by [`begin`] and
-    /// [`finish`].
+    /// One interrupt service pass as an iterator: [`begin`] now, one
+    /// [`poll`] per item, [`finish`] when the iterator is dropped. What an
+    /// interrupt handler calls:
+    ///
+    /// ```ignore
+    /// for ev in intr.events(&hal) { route(ev) }
+    /// ```
     ///
     /// [`begin`]: Interrupter::begin
+    /// [`poll`]: Interrupter::poll
     /// [`finish`]: Interrupter::finish
     #[inline]
-    pub fn drain<H: Hal>(&mut self, hal: &H, mut f: impl FnMut(Event)) {
+    pub fn events<'a, H: Hal>(&'a mut self, hal: &'a H) -> Events<'a, M, D, H> {
         self.begin();
-        while let Some(ev) = self.poll(hal) {
+        Events { intr: self, hal }
+    }
+
+    /// Drain every pending event through `f` in one service pass.
+    #[inline]
+    pub fn drain<H: Hal>(&mut self, hal: &H, mut f: impl FnMut(Event)) {
+        for ev in self.events(hal) {
             f(ev);
         }
-        self.finish();
     }
 
     /// Write ERDP with the current dequeue pointer and segment index.
@@ -1206,11 +1247,40 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
     }
 }
 
+/// One interrupt service pass over an [`Interrupter`]; see
+/// [`Interrupter::events`]. Dropping it publishes the dequeue pointer and
+/// clears EHB.
+pub struct Events<'a, M: Mmio, D: DmaBuffer, H> {
+    intr: &'a mut Interrupter<M, D>,
+    hal: &'a H,
+}
+
+impl<M: Mmio, D: DmaBuffer, H: Hal> Iterator for Events<'_, M, D, H> {
+    type Item = Event;
+
+    #[inline]
+    fn next(&mut self) -> Option<Event> {
+        self.intr.poll(self.hal)
+    }
+}
+
+impl<M: Mmio, D: DmaBuffer, H> Drop for Events<'_, M, D, H> {
+    #[inline]
+    fn drop(&mut self) {
+        self.intr.finish();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pure_hw::dma::HostDma;
+    use pure_hw::{ArrayMmio, NopHal};
     use std::vec;
+
+    fn hal() -> NopHal<ArrayMmio<1>, HostDma<std::vec::Vec<u8>>> {
+        NopHal::new()
+    }
 
     fn ring(segs: usize, per: u32) -> TransferRing<HostDma<std::vec::Vec<u8>>, 8> {
         let buf = HostDma::new(vec![0u8; segs * per as usize * 16], BusAddr(0x10000));
@@ -1236,15 +1306,19 @@ mod tests {
     #[test]
     fn bulk_single_trb_completes() {
         let mut r = ring(1, 16);
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x2000),
-            len: 512,
-            dir_in: true,
-            max_packet: 512,
-            token: 7,
-            event_data: None,
-            interrupter: 0,
-        })
+        let hal = hal();
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x2000),
+                len: 512,
+                dir_in: true,
+                max_packet: 512,
+                token: 7,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
         assert_eq!(r.in_flight(), 1);
         let t = r.ring().read_trb(0);
@@ -1271,15 +1345,19 @@ mod tests {
         // 4-TRB segments: 3 payload TRBs then a link. Buffer 0x1fe00 .. +0x30000
         // crosses 64K boundaries at 0x20000 and 0x30000.
         let mut r = ring(4, 4);
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x1fe00),
-            len: 0x30000,
-            dir_in: false,
-            max_packet: 1024,
-            token: 1,
-            event_data: None,
-            interrupter: 0,
-        })
+        let hal = hal();
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x1fe00),
+                len: 0x30000,
+                dir_in: false,
+                max_packet: 1024,
+                token: 1,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
         // First TRB is 0x200 (to boundary) < maxp and would not sit before a
         // link (enqueue 0, link at 3), so no pad. Let us read the TRBs back.
@@ -1317,38 +1395,48 @@ mod tests {
     #[test]
     fn short_first_trb_before_link_is_padded() {
         let mut r = ring(4, 4);
+        let hal = hal();
         // Move enqueue to index 2 (right before link at 3).
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x9000),
-            len: 0,
-            dir_in: false,
-            max_packet: 512,
-            token: 1,
-            event_data: None,
-            interrupter: 0,
-        })
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x9000),
+                len: 0,
+                dir_in: false,
+                max_packet: 512,
+                token: 1,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x9000),
-            len: 0,
-            dir_in: false,
-            max_packet: 512,
-            token: 2,
-            event_data: None,
-            interrupter: 0,
-        })
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x9000),
+                len: 0,
+                dir_in: false,
+                max_packet: 512,
+                token: 2,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
         assert_eq!(r.ring().index().enqueue(), 2);
         // First chunk 0x100 bytes (< maxp) with more to come: pad a No Op.
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0xff00),
-            len: 0x1000,
-            dir_in: false,
-            max_packet: 512,
-            token: 3,
-            event_data: None,
-            interrupter: 0,
-        })
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0xff00),
+                len: 0x1000,
+                dir_in: false,
+                max_packet: 512,
+                token: 3,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
         assert!(r.ring().read_trb(2).is_noop());
         assert_eq!(Normal::decode(&r.ring().read_trb(4)).length, 0x100);
@@ -1357,15 +1445,19 @@ mod tests {
     #[test]
     fn short_packet_then_spurious_success() {
         let mut r = ring(1, 16);
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x40000),
-            len: 0x20000,
-            dir_in: true,
-            max_packet: 512,
-            token: 3,
-            event_data: None,
-            interrupter: 0,
-        })
+        let hal = hal();
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x40000),
+                len: 0x20000,
+                dir_in: true,
+                max_packet: 512,
+                token: 3,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
         // Two 64K TRBs at 0 and 1 (the buffer is 64K aligned). Short on the first: 100 bytes left.
         let c = r.complete(&event(&r, 0, CompletionCode::ShortPacket, 100));
@@ -1389,25 +1481,32 @@ mod tests {
     #[test]
     fn stall_reports_reset_and_dequeue() {
         let mut r = ring(1, 16);
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x2000),
-            len: 512,
-            dir_in: true,
-            max_packet: 512,
-            token: 1,
-            event_data: None,
-            interrupter: 0,
-        })
+        let hal = hal();
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x2000),
+                len: 512,
+                dir_in: true,
+                max_packet: 512,
+                token: 1,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x3000),
-            len: 512,
-            dir_in: true,
-            max_packet: 512,
-            token: 2,
-            event_data: None,
-            interrupter: 0,
-        })
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x3000),
+                len: 512,
+                dir_in: true,
+                max_packet: 512,
+                token: 2,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
         let c = r.complete(&event(&r, 0, CompletionCode::StallError, 512));
         let next = r.ring().addr_of(1);
@@ -1430,8 +1529,10 @@ mod tests {
     #[test]
     fn control_stages() {
         let mut r = ring(1, 16);
+        let hal = hal();
         let setup = SetupPacket::get_descriptor(1, 0, 0, 18);
         r.queue_control(
+            &hal,
             &ControlRequest {
                 setup,
                 buffer: BusAddr(0x5000),
@@ -1466,6 +1567,7 @@ mod tests {
         );
         // No-data OUT control: status is IN.
         r.queue_control(
+            &hal,
             &ControlRequest {
                 setup: SetupPacket::set_configuration(1),
                 buffer: BusAddr(0),
@@ -1495,16 +1597,20 @@ mod tests {
     #[test]
     fn stop_and_cancel() {
         let mut r = ring(1, 16);
+        let hal = hal();
         for t in 1..=3 {
-            r.queue_bulk(&BulkRequest {
-                buffer: BusAddr(0x2000),
-                len: 1024,
-                dir_in: false,
-                max_packet: 512,
-                token: t,
-                event_data: None,
-                interrupter: 0,
-            })
+            r.queue_bulk(
+                &hal,
+                &BulkRequest {
+                    buffer: BusAddr(0x2000),
+                    len: 1024,
+                    dir_in: false,
+                    max_packet: 512,
+                    token: t,
+                    event_data: None,
+                    interrupter: 0,
+                },
+            )
             .unwrap();
         }
         // Stopped on TD 1 after 512 bytes.
@@ -1518,11 +1624,14 @@ mod tests {
         );
         assert_eq!(r.in_flight(), 3);
         // Cancel TD 2 (controller not on it): No Ops, nothing to program.
-        assert_eq!(r.cancel(2, r.ring().addr_of(0)), Some(CancelAction::NoOped));
+        assert_eq!(
+            r.cancel(&hal, 2, r.ring().addr_of(0)),
+            Some(CancelAction::NoOped)
+        );
         assert!(r.ring().read_trb(1).is_noop());
         // Cancel TD 1 (controller on it): move dequeue to TD 3.
         assert_eq!(
-            r.cancel(1, r.ring().addr_of(0)),
+            r.cancel(&hal, 1, r.ring().addr_of(0)),
             Some(CancelAction::SetDequeue {
                 dequeue: r.ring().addr_of(2),
                 dcs: true
@@ -1530,7 +1639,7 @@ mod tests {
         );
         assert_eq!(r.in_flight(), 1);
         assert_eq!(r.oldest(), Some(3));
-        assert_eq!(r.cancel(42, BusAddr(0)), None);
+        assert_eq!(r.cancel(&hal, 42, BusAddr(0)), None);
         // Force Stopped Event pointing at a no-op'd TRB is ignored.
         assert_eq!(
             r.complete(&event(&r, 1, CompletionCode::StoppedLengthInvalid, 0)),
@@ -1541,15 +1650,19 @@ mod tests {
     #[test]
     fn soft_retry_budget() {
         let mut r = ring(1, 16);
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x2000),
-            len: 512,
-            dir_in: false,
-            max_packet: 512,
-            token: 1,
-            event_data: None,
-            interrupter: 0,
-        })
+        let hal = hal();
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x2000),
+                len: 512,
+                dir_in: false,
+                max_packet: 512,
+                token: 1,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
         for _ in 0..MAX_SOFT_RETRY {
             assert_eq!(
@@ -1569,15 +1682,19 @@ mod tests {
     #[test]
     fn event_data_td() {
         let mut r = ring(1, 16);
-        r.queue_bulk(&BulkRequest {
-            buffer: BusAddr(0x2000),
-            len: 2048,
-            dir_in: true,
-            max_packet: 512,
-            token: 5,
-            event_data: Some(0xdead_beef),
-            interrupter: 0,
-        })
+        let hal = hal();
+        r.queue_bulk(
+            &hal,
+            &BulkRequest {
+                buffer: BusAddr(0x2000),
+                len: 2048,
+                dir_in: true,
+                max_packet: 512,
+                token: 5,
+                event_data: Some(0xdead_beef),
+                interrupter: 0,
+            },
+        )
         .unwrap();
         let n = Normal::decode(&r.ring().read_trb(0));
         assert!(n.flags.chain && !n.flags.ioc && !n.flags.isp);
@@ -1606,18 +1723,22 @@ mod tests {
     #[test]
     fn ring_full_and_fifo_full() {
         let mut r = ring(1, 16);
+        let hal = hal();
         // 15 payload slots, one kept free; each TD needs trbs + trbs/15 + 2.
         let mut n = 0;
         while r
-            .queue_bulk(&BulkRequest {
-                buffer: BusAddr(0x2000),
-                len: 8,
-                dir_in: false,
-                max_packet: 8,
-                token: n,
-                event_data: None,
-                interrupter: 0,
-            })
+            .queue_bulk(
+                &hal,
+                &BulkRequest {
+                    buffer: BusAddr(0x2000),
+                    len: 8,
+                    dir_in: false,
+                    max_packet: 8,
+                    token: n,
+                    event_data: None,
+                    interrupter: 0,
+                },
+            )
             .is_ok()
         {
             n += 1;

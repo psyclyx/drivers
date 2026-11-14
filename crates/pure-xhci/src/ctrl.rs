@@ -22,7 +22,7 @@
 use core::time::Duration;
 
 use pure_hw::dma::{BusAddr, DmaBuffer};
-use pure_hw::hal::{Fence, Hal};
+use pure_hw::hal::Hal;
 use pure_hw::log;
 use pure_hw::mmio::{Mmio, Window};
 use pure_hw::wait::wait_for;
@@ -138,11 +138,12 @@ pub enum IrqStatus {
 }
 
 /// The controller: its registers, what the capability registers said, and
-/// the root hub port map. Constructed once by [`Controller::probe`].
+/// the root hub port map. Constructed once by [`Controller::new`].
 ///
 /// All methods take `&self`: registers are shared by nature, and every
 /// mutable piece of driver state (rings, contexts) lives in a value the
-/// caller owns separately.
+/// caller owns separately. There is no cached lifecycle state: the
+/// hardware's own (USBSTS `HCH`, `CNR`, `HCE`) is read when it matters.
 #[derive(Debug)]
 pub struct Controller<M> {
     mmio: M,
@@ -153,15 +154,15 @@ pub struct Controller<M> {
 }
 
 impl<M: Mmio> Controller<M> {
-    /// Read the capability registers and extended capabilities (Linux
-    /// `xhci_gen_setup` and `xhci_setup_port_arrays`). Fails with
-    /// `ControllerGone` if the registers read as all ones. CAPLENGTH and
-    /// HCIVERSION are read with one 32-bit access, as Linux does; some
-    /// controllers (QEMU's among them) ignore narrower capability reads.
-    /// `quirks` is extended with the version-derived flags Linux adds in
-    /// `xhci_gen_setup`; read the result back with [`Controller::quirks`]
-    /// and use *that* when building rings.
-    pub fn probe(mmio: M, quirks: Quirks) -> Result<Self> {
+    /// Attach to a controller: read the capability registers and extended
+    /// capabilities (Linux `xhci_gen_setup` and `xhci_setup_port_arrays`),
+    /// changing nothing. Fails with `ControllerGone` if the registers read
+    /// as all ones. CAPLENGTH and HCIVERSION are read with one 32-bit
+    /// access, as Linux does; some controllers (QEMU's among them) ignore
+    /// narrower capability reads. `quirks` is extended with the
+    /// version-derived flags Linux adds in `xhci_gen_setup`; read the result
+    /// back with [`Controller::quirks`] and use *that* when building rings.
+    pub fn new(mmio: M, quirks: Quirks) -> Result<Self> {
         let caps = Capabilities::read(&mmio).ok_or(Error::ControllerGone)?;
         let mut quirks = quirks;
         // xhci_gen_setup(): hosts above 0.96 emit a spurious Success after a
@@ -169,7 +170,7 @@ impl<M: Mmio> Controller<M> {
         if caps.hci_version > 0x96 {
             quirks |= Quirks::SPURIOUS_SUCCESS;
         }
-        let ports = PortMap::read(&mmio, &caps, quirks.has(Quirks::ZHAOXIN_HOST));
+        let ports = PortMap::read(&mmio, &caps, quirks.contains(Quirks::ZHAOXIN_HOST));
         Ok(Self {
             mmio,
             caps,
@@ -230,7 +231,7 @@ impl<M: Mmio> Controller<M> {
     #[inline]
     #[must_use]
     pub fn ac64(&self) -> bool {
-        self.caps.ac64() && !self.quirks.has(Quirks::NO_64BIT_SUPPORT)
+        self.caps.ac64() && !self.quirks.contains(Quirks::NO_64BIT_SUPPORT)
     }
     /// Page size in bytes from PAGESIZE (Linux `xhci_hcd_page_size`): 4 KiB
     /// if the register is not a single power of two.
@@ -310,7 +311,7 @@ impl<M: Mmio> Controller<M> {
     /// 64-bit operational register write honouring `WRITE_64_HI_LO`.
     #[inline]
     fn write64(&self, offset: usize, v: u64) {
-        if self.quirks.has(Quirks::WRITE_64_HI_LO) {
+        if self.quirks.contains(Quirks::WRITE_64_HI_LO) {
             self.op().write32(offset + 4, (v >> 32) as u32);
             self.op().write32(offset, v as u32);
         } else {
@@ -386,7 +387,7 @@ impl<M: Mmio> Controller<M> {
                     log!(
                         hal,
                         Warn,
-                        "xHCI BIOS handoff failed (BIOS bug?) {:#x}",
+                        "xhci: BIOS handoff failed (BIOS bug?) {:#x}",
                         legsup.0
                     );
                     self.mmio
@@ -414,7 +415,7 @@ impl<M: Mmio> Controller<M> {
             log!(
                 hal,
                 Warn,
-                "xHCI HW not ready after handoff (HC bug?) status={:#x}",
+                "xhci: HW not ready after handoff (HC bug?) status={:#x}",
                 self.usbsts().0
             );
         }
@@ -433,7 +434,7 @@ impl<M: Mmio> Controller<M> {
             log!(
                 hal,
                 Warn,
-                "xHCI HW did not halt within {:?} status={:#x}",
+                "xhci: HW did not halt within {:?} status={:#x}",
                 self.timeouts.halt,
                 self.usbsts().0
             );
@@ -477,7 +478,7 @@ impl<M: Mmio> Controller<M> {
         }
         let cmd = self.usbcmd().with(Usbcmd::HCRST, 1);
         self.op().write(USBCMD, cmd);
-        if self.quirks.has(Quirks::INTEL_HOST) {
+        if self.quirks.contains(Quirks::INTEL_HOST) {
             hal.sleep(Duration::from_millis(1)).await;
         }
         self.handshake32(hal, USBCMD.offset, self.timeouts.reset, |v| {
@@ -525,7 +526,7 @@ impl<M: Mmio> Controller<M> {
             log!(
                 hal,
                 Info,
-                "xHCI: fault detected after zeroing 64-bit registers (expected)"
+                "xhci: fault detected after zeroing 64-bit registers (expected)"
             );
         }
     }
@@ -536,15 +537,12 @@ impl<M: Mmio> Controller<M> {
     /// [`Interrupter::program`](crate::xfer::Interrupter::program).
     pub fn program<D: DmaBuffer>(&self, dcbaa: &Dcbaa<D>, commands: &CommandRing<D>) {
         let op = self.op();
-        let cfg = op
-            .read(CONFIG)
-            .with(Config::MAX_SLOTS_EN, u32::from(self.caps.max_slots()));
-        op.write(CONFIG, cfg);
+        let slots = u32::from(self.caps.max_slots());
+        op.modify(CONFIG, |v| v.with(Config::MAX_SLOTS_EN, slots));
         let crcr = op.read64(CRCR.offset) & !Crcr::PTR_MASK & !1;
         self.write64(CRCR.offset, crcr | commands.crcr_value());
         self.write64(DCBAAP.offset, dcbaa.bus_addr().0);
-        let dn = (op.read(DNCTRL) & !DNCTRL_MASK) | DNCTRL_FWAKE;
-        op.write(DNCTRL, dn);
+        op.modify(DNCTRL, |v| (v & !DNCTRL_MASK) | DNCTRL_FWAKE);
     }
 
     /// Enable interrupts and start (Linux `xhci_run` + `xhci_run_finished`):
@@ -565,8 +563,8 @@ impl<M: Mmio> Controller<M> {
             let _ = self.halt(hal).await;
             return Err(e);
         }
-        if self.quirks.has(Quirks::NEC_HOST) {
-            self.doorbells().ring_command();
+        if self.quirks.contains(Quirks::NEC_HOST) {
+            self.doorbells().ring_command(hal);
         }
         Ok(())
     }
@@ -582,7 +580,7 @@ impl<M: Mmio> Controller<M> {
     ) -> Result<()> {
         intr0.disable();
         self.halt(hal).await?;
-        if reset || self.quirks.has(Quirks::RESET_TO_DEFAULT) {
+        if reset || self.quirks.contains(Quirks::RESET_TO_DEFAULT) {
             self.reset(hal).await?;
         }
         Ok(())
@@ -619,20 +617,19 @@ impl<M: Mmio> Controller<M> {
     /// other commands are consumed and matched in ring order. On timeout
     /// the ring is aborted ([`Controller::abort_command_ring`]) and
     /// `Error::CommandAborted` is returned. A completion with a non-success
-    /// code is `Error::Command(code)`.
+    /// code is `Error::Command(code)`. A halted controller cannot run the
+    /// ring: `Error::Halted` (Linux `xhci_queue_command` refuses too).
     pub async fn command<H: Hal, D: DmaBuffer, F: FnMut() -> Option<CommandCompletionEvent>>(
         &self,
         cx: &mut CommandContext<'_, H, D, F>,
         cmd: Command,
     ) -> Result<CommandCompletionEvent> {
         if self.usbsts().is_set(Usbsts::HCH) {
-            // The ring cannot run while the controller is halted.
-            return Err(Error::NotHalted);
+            return Err(Error::Halted);
         }
         let hal = cx.hal;
-        let token = cx.ring.submit(cmd)?;
-        hal.fence(Fence::DmaWrite);
-        self.doorbells().ring_command();
+        let token = cx.ring.submit(hal, cmd)?;
+        self.doorbells().ring_command(hal);
 
         let outcome = wait_for(hal, self.timeouts.command, self.timeouts.event_poll, || {
             while let Some(ev) = (cx.events)() {
@@ -658,7 +655,7 @@ impl<M: Mmio> Controller<M> {
                 log!(
                     hal,
                     Warn,
-                    "xHCI command timeout, USBSTS={:#x}",
+                    "xhci: command timeout, USBSTS={:#x}",
                     self.usbsts().0
                 );
                 self.abort_command_ring(cx, token).await?;
@@ -701,7 +698,7 @@ impl<M: Mmio> Controller<M> {
                 })
                 .await;
             if stopped.is_err() {
-                log!(hal, Error, "xHCI abort failed to stop command ring");
+                log!(hal, Error, "xhci: abort failed to stop command ring");
                 let _ = self.halt(hal).await;
                 return Err(Error::CommandRingStuck);
             }
@@ -724,13 +721,13 @@ impl<M: Mmio> Controller<M> {
                 log!(
                     hal,
                     Debug,
-                    "xHCI: no stop event for abort, ring start fail?"
+                    "xhci: no stop event for abort, ring start fail?"
                 );
             }
         } else {
-            log!(hal, Debug, "xHCI command timeout on stopped ring");
+            log!(hal, Debug, "xhci: command timeout on stopped ring");
         }
-        cx.ring.cancel(token);
+        cx.ring.cancel(hal, token);
         Ok(())
     }
 
@@ -981,9 +978,8 @@ impl<M: Mmio> Controller<M> {
         superspeed: bool,
         events: &mut impl FnMut() -> Option<TransferEvent>,
     ) -> Result<TdDone> {
-        ep0.queue_control(req, superspeed)?;
-        hal.fence(Fence::DmaWrite);
-        self.doorbells().ring(slot_id, 1, 0);
+        ep0.queue_control(hal, req, superspeed)?;
+        self.doorbells().ring(hal, slot_id, 1, 0);
         let token = req.token;
         wait_for(
             hal,
@@ -1115,13 +1111,13 @@ impl<D: DmaBuffer> CommandRing<D> {
         self.stopped
     }
 
-    /// Write a command TRB at the enqueue slot. The caller fences and rings
-    /// doorbell 0. Linux reserves one TRB for an unfailable command
-    /// (`cmd_ring_reserved_trbs`); the ring's own one-slot reserve plays
-    /// that role here.
+    /// Write a command TRB at the enqueue slot (fenced, controller-owned).
+    /// The caller rings doorbell 0 ([`Doorbells::ring_command`]). Linux
+    /// reserves one TRB for an unfailable command (`cmd_ring_reserved_trbs`);
+    /// the ring's own one-slot reserve plays that role here.
     #[inline]
-    pub fn submit(&mut self, cmd: Command) -> Result<CommandToken> {
-        let index = self.ring.push(cmd.encode(false))?;
+    pub fn submit<H: Hal>(&mut self, hal: &H, cmd: Command) -> Result<CommandToken> {
+        let index = self.ring.push(hal, cmd.encode(false))?;
         self.outstanding += 1;
         self.stopped = false;
         Ok(CommandToken {
@@ -1166,7 +1162,7 @@ impl<D: DmaBuffer> CommandRing<D> {
     /// next rung, and `complete` will retire it then (Linux
     /// `xhci_handle_stopped_cmd_ring`). If it was consumed (completed with
     /// Command Aborted), nothing to do.
-    pub fn cancel(&mut self, token: CommandToken) {
+    pub fn cancel<H: Hal>(&mut self, hal: &H, token: CommandToken) {
         if self.outstanding == 0 {
             return;
         }
@@ -1174,7 +1170,7 @@ impl<D: DmaBuffer> CommandRing<D> {
         // Is the token between dequeue (inclusive) and enqueue (exclusive)?
         let dist = idx.distance(idx.dequeue(), token.index);
         if dist < idx.used() {
-            self.ring.to_noop(token.index, TrbType::NoOpCommand);
+            self.ring.to_noop(hal, token.index, TrbType::NoOpCommand);
         }
     }
 
@@ -1285,7 +1281,7 @@ impl<M: Mmio> Port<'_, M> {
     /// ports) and on hosts with `BROKEN_PORT_PED`.
     #[inline]
     pub fn disable(&self) {
-        if self.is_usb3() || self.ctrl.quirks.has(Quirks::BROKEN_PORT_PED) {
+        if self.is_usb3() || self.ctrl.quirks.contains(Quirks::BROKEN_PORT_PED) {
             return;
         }
         let v = self.read().neutral();

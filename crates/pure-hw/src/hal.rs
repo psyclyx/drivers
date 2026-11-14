@@ -164,6 +164,63 @@ impl<H: Hal + ?Sized> Hal for &H {
     }
 }
 
+/// A [`Hal`] with nothing behind it: the clock is stuck at zero, sleeping
+/// resolves immediately, fences and logs do nothing.
+///
+/// For benchmarks, unit tests and proof harnesses that want a driver's own
+/// cost and nothing else; pair it with [`ArrayMmio`](crate::ArrayMmio) and
+/// [`HostDma`](crate::dma::HostDma). `M` and `D` are the register and
+/// buffer types the driver will be instantiated with.
+pub struct NopHal<M, D>(core::marker::PhantomData<fn() -> (M, D)>);
+
+impl<M, D> NopHal<M, D> {
+    /// The no-op environment.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(core::marker::PhantomData)
+    }
+}
+
+impl<M, D> Default for NopHal<M, D> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<M, D> Clone for NopHal<M, D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<M, D> Copy for NopHal<M, D> {}
+
+impl<M, D> fmt::Debug for NopHal<M, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NopHal")
+    }
+}
+
+impl<M: Mmio, D: DmaBuffer> Hal for NopHal<M, D> {
+    type Mmio = M;
+    type Dma = D;
+    #[inline(always)]
+    fn now(&self) -> Instant {
+        Instant::ZERO
+    }
+    #[inline(always)]
+    fn sleep(&self, _: Duration) -> impl Future<Output = ()> + '_ {
+        core::future::ready(())
+    }
+    #[inline(always)]
+    fn fence(&self, _: Fence) {}
+    #[inline(always)]
+    fn log(&self, _: Level, _: fmt::Arguments<'_>) {}
+    #[inline(always)]
+    fn log_enabled(&self, _: Level) -> bool {
+        false
+    }
+}
+
 /// Log through a [`Hal`], formatting arguments only if the level is enabled.
 ///
 /// ```ignore

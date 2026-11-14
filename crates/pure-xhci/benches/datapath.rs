@@ -1,10 +1,12 @@
-//! Data-path cost against a `Hal` whose MMIO is a plain array and whose DMA
-//! is host memory: what the abstractions cost once monomorphised.
+//! Data-path cost against a `Hal` with no device behind it: MMIO is an
+//! array, DMA is a `Vec<u8>`, fences and the clock are no-ops. What remains
+//! is the driver's own work per transfer.
 //!
 //! Measured:
 //!
-//! * `bulk_queue_doorbell`: `TransferRing::queue_bulk` for a one-TRB TD,
-//!   the DMA fence, and the doorbell store.
+//! * `bulk_queue_doorbell`: `TransferRing::queue_bulk` for a one-TRB TD
+//!   (plan, encode, write 16 bytes, hand over the cycle bit) and the
+//!   doorbell store.
 //! * `event_poll_complete`: `Interrupter::poll` on a ring holding one
 //!   Transfer Event (cycle-bit load, fence, 16-byte read, decode) followed
 //!   by `TransferRing::complete` (TD lookup, length arithmetic, retire).
@@ -22,127 +24,33 @@
     clippy::items_after_statements
 )]
 
-use core::cell::{Cell, RefCell};
-use core::future::{Future, ready};
 use core::time::Duration;
-use std::rc::Rc;
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
-use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Instant, Mmio};
+use pure_hw::dma::HostDma;
+use pure_hw::{ArrayMmio, BusAddr, DmaBuffer, NopHal, Window};
 use pure_xhci::quirks::Quirks;
 use pure_xhci::ring::EventRing;
 use pure_xhci::wire::{CompletionCode, Normal, NormalFlags, TransferEvent, Trb, TrbType};
 use pure_xhci::xfer::{BulkRequest, Completion, Doorbells, Interrupter, TransferRing};
 
-/// Registers as a flat array of `Cell<u32>`: every access is one load or
-/// store (and the index check the array needs).
-struct ArrayMmio {
-    regs: Box<[Cell<u32>]>,
-}
-
-impl ArrayMmio {
-    fn new(len: usize) -> Self {
-        Self {
-            regs: (0..len / 4).map(|_| Cell::new(0)).collect(),
-        }
-    }
-}
-
-impl Mmio for ArrayMmio {
-    #[inline(always)]
-    fn read32(&self, offset: usize) -> u32 {
-        self.regs[offset / 4].get()
-    }
-    #[inline(always)]
-    fn write32(&self, offset: usize, value: u32) {
-        self.regs[offset / 4].set(value);
-    }
-    #[inline(always)]
-    fn read16(&self, offset: usize) -> u16 {
-        (self.read32(offset & !3) >> ((offset & 2) * 8)) as u16
-    }
-    #[inline(always)]
-    fn write16(&self, offset: usize, value: u16) {
-        let shift = (offset & 2) * 8;
-        let cur = self.read32(offset & !3) & !(0xffff << shift);
-        self.write32(offset & !3, cur | (u32::from(value) << shift));
-    }
-    #[inline(always)]
-    fn read8(&self, offset: usize) -> u8 {
-        (self.read32(offset & !3) >> ((offset & 3) * 8)) as u8
-    }
-    #[inline(always)]
-    fn write8(&self, offset: usize, value: u8) {
-        let shift = (offset & 3) * 8;
-        let cur = self.read32(offset & !3) & !(0xff << shift);
-        self.write32(offset & !3, cur | (u32::from(value) << shift));
-    }
-}
-
-/// Host memory the benchmark can also write into from outside (to play the
-/// controller writing an event).
-#[derive(Clone)]
-struct SharedDma {
-    bytes: Rc<RefCell<Vec<u8>>>,
-    bus: BusAddr,
-}
-
-impl SharedDma {
-    fn new(len: usize, bus: u64) -> Self {
-        Self {
-            bytes: Rc::new(RefCell::new(vec![0; len])),
-            bus: BusAddr(bus),
-        }
-    }
-}
-
-impl DmaBuffer for SharedDma {
-    #[inline(always)]
-    fn bus_addr(&self) -> BusAddr {
-        self.bus
-    }
-    #[inline(always)]
-    fn len(&self) -> usize {
-        self.bytes.borrow().len()
-    }
-    #[inline(always)]
-    fn read_bytes(&self, offset: usize, dst: &mut [u8]) {
-        dst.copy_from_slice(&self.bytes.borrow()[offset..offset + dst.len()]);
-    }
-    #[inline(always)]
-    fn write_bytes(&mut self, offset: usize, src: &[u8]) {
-        self.bytes.borrow_mut()[offset..offset + src.len()].copy_from_slice(src);
-    }
-}
-
-struct NopHal;
-
-impl Hal for NopHal {
-    type Mmio = ArrayMmio;
-    type Dma = SharedDma;
-    #[inline(always)]
-    fn now(&self) -> Instant {
-        Instant::ZERO
-    }
-    fn sleep(&self, _d: Duration) -> impl Future<Output = ()> + '_ {
-        ready(())
-    }
-    #[inline(always)]
-    fn fence(&self, _f: Fence) {}
-}
+/// 0x3000 bytes of registers: operational at 0x20, runtime at 0x1000,
+/// doorbells at 0x2000, as the device model lays them out.
+type Mmio = ArrayMmio<0xc00>;
+type Dma = HostDma<Vec<u8>>;
+type Hal = NopHal<Mmio, Dma>;
 
 /// The doorbell write in isolation, for `cargo asm`.
 #[inline(never)]
-fn doorbell_probe(db: &Doorbells<&ArrayMmio>, slot: u8, dci: u8) {
-    db.ring(slot, dci, 0);
+fn doorbell_probe(hal: Hal, db: &Doorbells<&Mmio>, slot: u8, dci: u8) {
+    db.ring(&hal, slot, dci, 0);
 }
 
 struct Bench {
-    hal: NopHal,
-    mmio: ArrayMmio,
-    ring: TransferRing<SharedDma>,
-    intr: Interrupter<&'static ArrayMmio, SharedDma>,
-    event_mem: SharedDma,
+    hal: Hal,
+    mmio: &'static Mmio,
+    ring: TransferRing<Dma>,
+    intr: Interrupter<&'static Mmio, Dma>,
     /// Controller-side event ring enqueue (slot index, cycle).
     ev_enq: u32,
     ev_cycle: bool,
@@ -154,30 +62,26 @@ struct Bench {
 const EVENT_TRBS: u32 = 256;
 
 fn bench_setup() -> Bench {
-    let mmio: &'static ArrayMmio = Box::leak(Box::new(ArrayMmio::new(0x3000)));
+    let mmio: &'static Mmio = Box::leak(Box::new(ArrayMmio::new()));
     let ring = TransferRing::new(
-        SharedDma::new(256 * 16, 0x1_0000),
+        HostDma::new(vec![0u8; 256 * 16], BusAddr(0x1_0000)),
         256,
         Quirks::SPURIOUS_SUCCESS,
         0x110,
     )
     .unwrap();
-    let event_mem = SharedDma::new(EVENT_TRBS as usize * 16, 0x2_0000);
-    let event_ring = EventRing::new(event_mem.clone(), EVENT_TRBS).unwrap();
-    let erst = SharedDma::new(64, 0x3_0000);
-    let intr = Interrupter::new(
-        pure_hw::Window::new(mmio, 0x1020),
-        event_ring,
-        erst,
-        Quirks::NONE,
+    let event_ring = EventRing::new(
+        HostDma::new(vec![0u8; EVENT_TRBS as usize * 16], BusAddr(0x2_0000)),
+        EVENT_TRBS,
     )
     .unwrap();
+    let erst = HostDma::new(vec![0u8; 64], BusAddr(0x3_0000));
+    let intr = Interrupter::new(Window::new(mmio, 0x1020), event_ring, erst, Quirks::NONE).unwrap();
     Bench {
-        hal: NopHal,
-        mmio: ArrayMmio::new(0x3000),
+        hal: NopHal::new(),
+        mmio,
         ring,
         intr,
-        event_mem,
         ev_enq: 0,
         ev_cycle: true,
         hw_deq: 0,
@@ -198,10 +102,9 @@ impl Bench {
             event_data: None,
             interrupter: 0,
         };
-        self.ring.queue_bulk(&req).unwrap();
-        self.hal.fence(Fence::DmaWrite);
-        let db = Doorbells::new(&self.mmio, 0x2000);
-        doorbell_probe(&db, 1, 3);
+        self.ring.queue_bulk(&self.hal, &req).unwrap();
+        let db = Doorbells::new(self.mmio, 0x2000);
+        doorbell_probe(self.hal, &db, 1, 3);
         self.token
     }
 
@@ -221,7 +124,10 @@ impl Bench {
             slot_id: 1,
         };
         let trb = ev.encode(self.ev_cycle).to_bytes();
-        self.event_mem.write_bytes(self.ev_enq as usize * 16, &trb);
+        self.intr
+            .ring_mut()
+            .buffer_mut()
+            .write_bytes(self.ev_enq as usize * 16, &trb);
         self.ev_enq += 1;
         if self.ev_enq == EVENT_TRBS {
             self.ev_enq = 0;

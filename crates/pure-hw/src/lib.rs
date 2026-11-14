@@ -15,6 +15,15 @@
 //! | Clock, sleeping, barriers    | [`hal::Hal`]                 |
 //! | Diagnostics                  | [`hal::Hal::log`]            |
 //!
+//! Around those, the pure building blocks every driver needs and none
+//! should write twice: typed registers and bit fields ([`mmio::Reg`],
+//! [`bitfield!`]), verified ring index math ([`ring`]), bounded waiting
+//! ([`wait::wait_for`]), field access into DMA'd spec structures
+//! ([`bytes::ByteSource`]), quirk bit sets ([`flags!`](macro@crate::flags)), the PCI id a quirk
+//! table is keyed on ([`pci::PciId`]), and the no-op environment benches
+//! and tests measure against ([`hal::NopHal`], [`ArrayMmio`],
+//! [`dma::HostDma`]).
+//!
 //! Because every trait is a generic parameter and every method is small and
 //! `#[inline]`, a release build monomorphises the driver against the caller's
 //! implementation and the abstraction has no runtime cost: an MMIO read in
@@ -47,10 +56,13 @@ extern crate std;
 
 pub mod array_mmio;
 pub mod bits;
+pub mod bytes;
 pub mod dma;
 pub mod error;
+pub mod flags;
 pub mod hal;
 pub mod mmio;
+pub mod pci;
 pub mod ring;
 pub mod wait;
 
@@ -59,21 +71,10 @@ mod proofs;
 
 pub use array_mmio::ArrayMmio;
 pub use bits::{Bits, Field};
+pub use bytes::{ByteSource, DmaBytes};
 pub use dma::{BusAddr, DmaBuffer};
 pub use error::Timeout;
-pub use hal::{Fence, Hal, Instant, Level};
+pub use hal::{Fence, Hal, Instant, Level, NopHal};
 pub use mmio::{Mmio, Reg, Window};
+pub use pci::PciId;
 pub use ring::{PhaseRing, Ring, Slot};
-
-/// Prelude: the names a driver crate wants in scope everywhere.
-pub mod prelude {
-    pub use crate::bits::{Bits, Field};
-    pub use crate::dma::{BusAddr, DmaBuffer};
-    pub use crate::error::Timeout;
-    pub use crate::hal::{Fence, Hal, Instant, Level};
-    pub use crate::mmio::{Mmio, Reg, Window};
-    pub use crate::ring::{PhaseRing, Ring, Slot};
-    pub use crate::wait::wait_for;
-    pub use crate::{bitfield, log};
-    pub use core::time::Duration;
-}

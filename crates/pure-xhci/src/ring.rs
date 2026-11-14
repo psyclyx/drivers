@@ -26,6 +26,7 @@
 //!   dequeue index the caller advances as TDs complete.
 
 use pure_hw::dma::{BusAddr, DmaBuffer};
+use pure_hw::hal::{Fence, Hal};
 
 use crate::error::{Error, Result};
 use crate::wire::{Link, Trb, TrbType};
@@ -291,7 +292,7 @@ impl<D: DmaBuffer> TrbRing<D> {
                 chain: self.chain_links,
                 ioc: false,
             };
-            self.write_trb(link_idx, link.encode(false));
+            self.write_trb_initial(link_idx, link.encode(false));
         }
     }
 
@@ -362,18 +363,32 @@ impl<D: DmaBuffer> TrbRing<D> {
         )
     }
 
-    /// Write TRB `i`. The control dword goes last so that a controller
-    /// racing us never sees a valid cycle bit on a half-written TRB (Linux
-    /// `queue_trb` puts a `wmb()` before `field[3]`; the caller issues the
-    /// `Fence::DmaWrite` before ringing the doorbell, which orders all of
-    /// these before the doorbell write).
+    /// Write TRB `i` on a ring the controller does not own yet (the initial
+    /// links, a reset): plain stores, published with `sync_for_device`.
     #[inline(always)]
-    fn write_trb(&mut self, i: u32, trb: Trb) {
+    fn write_trb_initial(&mut self, i: u32, trb: Trb) {
         let off = i as usize * Trb::SIZE;
         self.buf.write_u32_le(off, trb.dw[0]);
         self.buf.write_u32_le(off + 4, trb.dw[1]);
         self.buf.write_u32_le(off + 8, trb.dw[2]);
         self.buf.write_u32_le(off + 12, trb.dw[3]);
+        self.buf.sync_for_device(off, Trb::SIZE);
+    }
+
+    /// Write TRB `i` on a live ring: parameter and status, then
+    /// [`Fence::DmaWrite`], then the control dword, so a controller racing
+    /// us never sees a valid cycle bit on a half-written TRB (Linux
+    /// `queue_trb`: `wmb()` before `field[3]`).
+    #[inline(always)]
+    fn write_trb<H: Hal>(&mut self, hal: &H, i: u32, trb: Trb) {
+        let off = i as usize * Trb::SIZE;
+        self.buf.write_u32_le(off, trb.dw[0]);
+        self.buf.write_u32_le(off + 4, trb.dw[1]);
+        self.buf.write_u32_le(off + 8, trb.dw[2]);
+        self.buf.sync_for_device(off, 12);
+        hal.fence(Fence::DmaWrite);
+        self.buf.write_u32_le(off + 12, trb.dw[3]);
+        self.buf.sync_for_device(off + 12, 4);
     }
 
     /// Enqueue `trb` with cycle bit `cycle`, stepping over a Link TRB if the
@@ -381,18 +396,18 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// across link" rule, spec 4.11.5.1: a TD may span a link only if the
     /// link is chained) unless the ring forces chained links, and its cycle
     /// bit is set to the producer's so the controller follows it (Linux
-    /// `inc_enq_past_link`).
+    /// `inc_enq_past_link`: chain, `wmb()`, cycle).
     ///
     /// Returns the slot index, or `Error::RingFull`.
     #[inline]
-    pub fn push_raw(&mut self, trb: Trb, cycle: bool) -> Result<u32> {
+    pub fn push_raw<H: Hal>(&mut self, hal: &H, trb: Trb, cycle: bool) -> Result<u32> {
         let cycle_before = self.index.cycle();
         let (slot, link) = self.index.push().ok_or(Error::RingFull)?;
-        self.write_trb(slot, trb.with_cycle(cycle));
+        self.write_trb(hal, slot, trb.with_cycle(cycle));
         if let Some(l) = link {
             let link_trb = self.read_trb(l);
             let chain = self.chain_links || trb.chain();
-            self.write_trb(l, link_trb.with_chain(chain).with_cycle(cycle_before));
+            self.write_trb(hal, l, link_trb.with_chain(chain).with_cycle(cycle_before));
         }
         Ok(slot)
     }
@@ -400,9 +415,9 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// Enqueue `trb` owned by the controller immediately (cycle bit =
     /// producer cycle state). For single-TRB TDs and commands.
     #[inline(always)]
-    pub fn push(&mut self, trb: Trb) -> Result<u32> {
+    pub fn push<H: Hal>(&mut self, hal: &H, trb: Trb) -> Result<u32> {
         let c = self.index.cycle();
-        self.push_raw(trb, c)
+        self.push_raw(hal, trb, c)
     }
 
     /// Start a multi-TRB TD: the first TRB is pushed with the *inverted*
@@ -425,24 +440,28 @@ impl<D: DmaBuffer> TrbRing<D> {
 
     /// Push one TRB of a TD begun with [`TrbRing::begin_td`].
     #[inline]
-    pub fn push_td_trb(&mut self, td: &mut TdStart, trb: Trb) -> Result<u32> {
+    pub fn push_td_trb<H: Hal>(&mut self, hal: &H, td: &mut TdStart, trb: Trb) -> Result<u32> {
         if td.pending {
             td.pending = false;
             td.control = trb.control();
-            self.push_raw(trb, !td.cycle)
+            self.push_raw(hal, trb, !td.cycle)
         } else {
             let c = self.index.cycle();
-            self.push_raw(trb, c)
+            self.push_raw(hal, trb, c)
         }
     }
 
-    /// Hand the TD to the controller by writing the first TRB's real cycle
-    /// bit. The caller issues `Fence::DmaWrite` before this.
+    /// Hand the TD to the controller: [`Fence::DmaWrite`] so every TRB of
+    /// the TD is visible, then the first TRB's real cycle bit (Linux
+    /// `giveback_first_trb`: "Make sure TRB is fully written before giving
+    /// it to the controller", `wmb()`).
     #[inline(always)]
-    pub fn commit(&mut self, td: &TdStart) {
+    pub fn commit<H: Hal>(&mut self, hal: &H, td: &TdStart) {
         let off = td.first as usize * Trb::SIZE + 12;
+        hal.fence(Fence::DmaWrite);
         self.buf
             .write_u32_le(off, (td.control & !1) | u32::from(td.cycle));
+        self.buf.sync_for_device(off, 4);
     }
 
     /// Record that the controller has consumed every TRB through slot `i`.
@@ -461,12 +480,12 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// (Linux `trb_to_noop`): how cancelled or aborted TRBs are removed
     /// from the controller's path without moving the dequeue pointer.
     #[inline]
-    pub fn to_noop(&mut self, i: u32, noop_type: TrbType) {
+    pub fn to_noop<H: Hal>(&mut self, hal: &H, i: u32, noop_type: TrbType) {
         if self.index.is_link(i) {
             return;
         }
         let trb = self.read_trb(i).to_noop(noop_type);
-        self.write_trb(i, trb);
+        self.write_trb(hal, i, trb);
     }
 
     /// Reset to the initial state: zeroed TRBs, fresh links, cycle 1. For
@@ -603,6 +622,7 @@ impl<D: DmaBuffer> EventRing<D> {
     #[must_use]
     pub fn has_event(&self) -> bool {
         let off = self.dequeue as usize * Trb::SIZE + 12;
+        self.buf.sync_for_cpu(off, 4);
         (self.buf.read_u32_le(off) & 1 != 0) == self.cycle
     }
 
@@ -627,6 +647,7 @@ impl<D: DmaBuffer> EventRing<D> {
     #[must_use]
     pub fn read_dequeue(&self) -> Trb {
         let off = self.dequeue as usize * Trb::SIZE;
+        self.buf.sync_for_cpu(off, Trb::SIZE);
         Trb::new(
             self.buf.read_u32_le(off),
             self.buf.read_u32_le(off + 4),
@@ -652,6 +673,19 @@ impl<D: DmaBuffer> EventRing<D> {
         self.dequeue = 0;
         self.cycle = true;
     }
+
+    /// The backing buffer.
+    #[inline(always)]
+    #[must_use]
+    pub fn buffer(&self) -> &D {
+        &self.buf
+    }
+    /// Mutable access to the buffer (a device model in a test or bench
+    /// writes events through this).
+    #[inline(always)]
+    pub fn buffer_mut(&mut self) -> &mut D {
+        &mut self.buf
+    }
 }
 
 #[cfg(test)]
@@ -659,8 +693,13 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use pure_hw::dma::HostDma;
+    use pure_hw::{ArrayMmio, NopHal};
     use std::vec;
     use std::vec::Vec;
+
+    fn hal() -> NopHal<ArrayMmio<1>, HostDma<Vec<u8>>> {
+        NopHal::new()
+    }
 
     /// A model: the sequence of non-link slots in ring order.
     fn nonlink_order(segs: u32, per: u32) -> Vec<u32> {
@@ -750,6 +789,7 @@ mod tests {
     fn trb_ring_links_and_cycle() {
         let buf = HostDma::new(vec![0u8; 4 * 16 * 2], BusAddr(0x4000));
         let mut r = TrbRing::new(buf, 4, false).unwrap();
+        let hal = hal();
         assert_eq!(r.index().segments(), 2);
         // Links point to the next segment, last one toggles.
         let l0 = Link::decode(&r.read_trb(3));
@@ -763,7 +803,7 @@ mod tests {
         assert_eq!(r.free(), 5);
         let t = Trb::new(1, 2, 3, TrbType::NoOpCommand.control());
         for i in 0..3 {
-            let s = r.push(t).unwrap();
+            let s = r.push(&hal, t).unwrap();
             assert_eq!(s, i);
             assert!(r.read_trb(s).cycle());
         }
@@ -774,10 +814,10 @@ mod tests {
         // Two more fill segment 1 up to the reserved slot; the toggle link is
         // not reached yet.
         assert!(r.cycle());
-        r.push(t.with_chain(true)).unwrap();
-        r.push(t.with_chain(true)).unwrap();
+        r.push(&hal, t.with_chain(true)).unwrap();
+        r.push(&hal, t.with_chain(true)).unwrap();
         assert_eq!(r.free(), 0);
-        assert!(r.push(t).is_err());
+        assert!(r.push(&hal, t).is_err());
         assert!(!r.read_trb(7).cycle());
         // Retire the first three: dequeue skips the link.
         assert!(r.retire_through(2));
@@ -786,7 +826,7 @@ mod tests {
         // The next push lands on slot 6 and steps over the toggle link: the
         // link is handed over chained (the TRB was chained) and the cycle
         // state flips; enqueue wraps to slot 0.
-        assert_eq!(r.push(t.with_chain(true)).unwrap(), 6);
+        assert_eq!(r.push(&hal, t.with_chain(true)).unwrap(), 6);
         assert!(r.read_trb(7).cycle());
         assert!(r.read_trb(7).chain());
         assert!(!r.cycle());
@@ -798,19 +838,20 @@ mod tests {
     fn td_commit_flips_first_cycle() {
         let buf = HostDma::new(vec![0u8; 8 * 16], BusAddr(0x4000));
         let mut r = TrbRing::new(buf, 8, false).unwrap();
+        let hal = hal();
         let t = Trb::new(0, 0, 0, TrbType::Normal.control());
         let mut td = r.begin_td(3).unwrap();
-        let a = r.push_td_trb(&mut td, t.with_chain(true)).unwrap();
-        let b = r.push_td_trb(&mut td, t.with_chain(true)).unwrap();
-        let c = r.push_td_trb(&mut td, t).unwrap();
+        let a = r.push_td_trb(&hal, &mut td, t.with_chain(true)).unwrap();
+        let b = r.push_td_trb(&hal, &mut td, t.with_chain(true)).unwrap();
+        let c = r.push_td_trb(&hal, &mut td, t).unwrap();
         assert!(!r.read_trb(a).cycle());
         assert!(r.read_trb(b).cycle());
         assert!(r.read_trb(c).cycle());
-        r.commit(&td);
+        r.commit(&hal, &td);
         assert!(r.read_trb(a).cycle());
         assert!(r.read_trb(a).chain());
         assert!(r.begin_td(5).is_err());
-        r.to_noop(b, TrbType::NoOp);
+        r.to_noop(&hal, b, TrbType::NoOp);
         assert_eq!(r.read_trb(b).trb_type(), Some(TrbType::NoOp));
         assert!(r.read_trb(b).cycle());
         assert_eq!(r.index_of(BusAddr(0x4020)), Some(2));

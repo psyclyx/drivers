@@ -6,6 +6,7 @@ use core::time::Duration;
 
 use common::Harness;
 use pure_hw::DmaBuffer;
+use pure_hw::PciId;
 use pure_sim::Access;
 use pure_xhci::quirks::{Quirks, device, pci_quirks, vendor};
 use pure_xhci::wire::usb::SetupPacket;
@@ -114,8 +115,8 @@ fn etron_host_pads_setup_before_link_on_superspeed() {
         }
     }
     assert!(noops >= 1, "no padding No Op found");
-    let plain_quirks = pci_quirks(vendor::ETRON, device::ETRON_EJ168, 0, 0x100);
-    assert!(plain_quirks.has(Quirks::ETRON_HOST));
+    let plain_quirks = pci_quirks(PciId::new(vendor::ETRON, device::ETRON_EJ168), 0, 0x100);
+    assert!(plain_quirks.contains(Quirks::ETRON_HOST));
 }
 
 #[test]

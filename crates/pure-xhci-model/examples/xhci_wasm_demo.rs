@@ -14,7 +14,7 @@
 use core::time::Duration;
 use std::collections::VecDeque;
 
-use pure_hw::{BusAddr, DmaBuffer, Fence, Hal};
+use pure_hw::{BusAddr, DmaBuffer};
 use pure_sim::{Sim, SimDma, SimMmio};
 use pure_xhci::IrqStatus;
 use pure_xhci::ctrl::{CommandContext, CommandRing, Controller};
@@ -42,8 +42,7 @@ struct Events {
 fn pump(sim: &Sim<XhciModel>, ctrl: &Controller<M>, intr: &mut Interrupter<M, D>, ev: &mut Events) {
     sim.tick();
     if ctrl.irq_status() == IrqStatus::Events {
-        intr.begin();
-        while let Some(e) = intr.poll(sim) {
+        for e in intr.events(sim) {
             match e {
                 Event::CommandCompletion(c) => ev.commands.push_back(c),
                 Event::Transfer(t) => ev.transfers.push_back(t),
@@ -51,14 +50,13 @@ fn pump(sim: &Sim<XhciModel>, ctrl: &Controller<M>, intr: &mut Interrupter<M, D>
                 _ => {}
             }
         }
-        intr.finish();
     }
 }
 
 fn main() {
     let sim = Sim::new(XhciModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
     sim.set_tracing(false);
-    let ctrl = Controller::probe(sim.mmio(), Quirks::NONE).expect("probe");
+    let ctrl = Controller::new(sim.mmio(), Quirks::NONE).expect("probe");
     let caps = *ctrl.capabilities();
     println!(
         "xHCI {:x}.{:02x}: {} slots, {} ports, {} scratchpads, {}-byte contexts",
@@ -315,18 +313,20 @@ fn main() {
         (&mut ring_in, &ed_in, &dst, true, 2u32),
     ] {
         let maxp = out.endpoint(ed.dci()).max_packet_size;
-        ring.queue_bulk(&BulkRequest {
-            buffer: buffer.bus_addr(),
-            len: data.len() as u32,
-            dir_in,
-            max_packet: maxp,
-            token,
-            event_data: None,
-            interrupter: 0,
-        })
+        ring.queue_bulk(
+            &sim,
+            &BulkRequest {
+                buffer: buffer.bus_addr(),
+                len: data.len() as u32,
+                dir_in,
+                max_packet: maxp,
+                token,
+                event_data: None,
+                interrupter: 0,
+            },
+        )
         .unwrap();
-        sim.fence(Fence::DmaWrite);
-        ctrl.doorbells().ring(slot, ed.dci(), 0);
+        ctrl.doorbells().ring(&sim, slot, ed.dci(), 0);
     }
     for (ring, ed, token) in [(&mut ring_out, &ed_out, 1u32), (&mut ring_in, &ed_in, 2u32)] {
         let done = sim

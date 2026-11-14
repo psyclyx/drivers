@@ -38,15 +38,6 @@ pub enum Error {
         /// The 15-bit status field (SCT, SC, CRD, M, DNR).
         status: Status,
     },
-    /// A completion arrived whose command id or queue id matches nothing
-    /// the driver has outstanding. Linux logs "invalid id %d completed on
-    /// queue %d" (`nvme_handle_cqe()`); we surface it.
-    UnexpectedCompletion {
-        /// Command id from the completion entry.
-        cid: u16,
-        /// Submission queue id from the completion entry.
-        sq_id: u16,
-    },
     /// The controller advertises something this driver cannot work with.
     Unsupported(Unsupported),
     /// The caller passed something the driver cannot use.
@@ -185,9 +176,6 @@ impl core::fmt::Display for Error {
             }
             Error::Command { opcode, status } => {
                 write!(f, "command {opcode:#04x} failed: {}", status.name())
-            }
-            Error::UnexpectedCompletion { cid, sq_id } => {
-                write!(f, "unexpected completion cid={cid} on sq {sq_id}")
             }
             Error::Unsupported(u) => write!(f, "unsupported controller property: {u:?}"),
             Error::Invalid(i) => write!(f, "invalid argument: {i:?}"),

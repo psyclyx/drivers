@@ -30,7 +30,21 @@ cargo fmt --all && treefmt                   # before committing
   caller should own.
 - Data path: sync, `#[inline]`, no waiting, no formatting, no `Duration`.
 - Control path: `async fn`, only `Hal::sleep` yields, timeouts via
-  `pure_hw::wait::wait_for` measured on `Hal::now`.
+  `pure_hw::wait::wait_for` measured on `Hal::now`. Every static bound lives
+  in a `Timeouts` struct with a `LINUX` constant (nvme: `Config::timeouts`;
+  xhci: `Controller::set_timeouts`); bounds computed from device registers
+  are pure functions beside it.
+- Shared shapes, so a reader of one driver can read the next: the
+  constructor is `Controller::new` and touches nothing; the quirk set is a
+  `pure_hw::flags!` type keyed on `pure_hw::PciId`; DMA'd spec structures are
+  read through `pure_hw::ByteSource`; `log!` messages start with the crate
+  name (`"nvme: "`, `"xhci: "`); benches and unit tests use
+  `pure_hw::NopHal` with `ArrayMmio`/`HostDma`, never a private no-op `Hal`.
+- Fences are the driver's job. A method that hands memory to the device
+  (doorbell, cycle-bit flip, descriptor publish) takes `hal: &H` and issues
+  `Fence::DmaWrite` itself; a method that reads device-written memory issues
+  `Fence::DmaRead` after the ownership check. Call `DmaBuffer::sync_for_*`
+  around those accesses. The caller never has to remember a barrier.
 - Register names and bit positions come from the spec and match the Linux
   `#define`s so a reader can cross-reference. Cite the Linux file and function
   you derived a sequence or quirk from in a doc comment (`// linux: nvme_pci_enable()`).

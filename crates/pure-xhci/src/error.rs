@@ -22,6 +22,10 @@ pub enum Error {
     /// The controller must be halted (USBSTS.HCH) for this operation and is
     /// not (Linux `xhci_reset`: "Host controller not halted, aborting reset").
     NotHalted,
+    /// The controller is halted (USBSTS.HCH) and so cannot run the command
+    /// ring; start it first (Linux `xhci_queue_command`: "xHCI dying or
+    /// halted, can't queue_command").
+    Halted,
     /// USBSTS reports HCE (Host Controller Error) or HSE (Host System Error);
     /// the controller needs a reset and re-initialisation (spec 4.24.1).
     ControllerError,
@@ -76,6 +80,7 @@ impl fmt::Display for Error {
             Self::Timeout(t) => write!(f, "{t}"),
             Self::ControllerGone => f.write_str("controller not accessible (reads all ones)"),
             Self::NotHalted => f.write_str("controller not halted"),
+            Self::Halted => f.write_str("controller halted; command ring cannot run"),
             Self::ControllerError => f.write_str("host controller error (USBSTS.HCE/HSE)"),
             Self::Command(code) => write!(f, "command failed: {code:?}"),
             Self::CommandAborted => f.write_str("command timed out and was aborted"),

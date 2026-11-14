@@ -16,7 +16,7 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the contract and
 
 | Crate              | Role                                                             |
 |--------------------|------------------------------------------------------------------|
-| `pure-hw`          | The boundary: `Mmio`, `DmaBuffer`, `Hal`, typed registers, verified ring math. `no_std`, no deps, no unsafe |
+| `pure-hw`          | The boundary: `Mmio`, `DmaBuffer`, `Hal`, typed registers, verified ring math, `ByteSource`, `flags!`, `PciId`, `NopHal`. `no_std`, no deps, no unsafe |
 | `pure-sim`         | Deterministic simulator: virtual clock, bus memory, device-model trait, access trace |
 | `hal-baremetal`    | Caller-side reference: volatile MMIO, coherent DMA, busy-wait clock. Where the `unsafe` lives |
 | `pure-nvme`        | NVMe PCIe host driver (`drivers/nvme/host/pci.c`, `core.c`)      |

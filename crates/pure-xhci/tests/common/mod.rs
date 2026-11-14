@@ -12,7 +12,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use pure_hw::{BusAddr, DmaBuffer, Fence, Hal};
+use pure_hw::{BusAddr, DmaBuffer};
 use pure_sim::{Sim, SimDma, SimMmio};
 use pure_xhci::ctrl::{CommandContext, CommandRing, Controller};
 use pure_xhci::mem::{Dcbaa, DeviceContext, InputContext, Scratchpad};
@@ -83,42 +83,30 @@ pub fn pump(
     mailbox: &mut Mailbox,
 ) {
     sim.tick();
+    let route = |mailbox: &mut Mailbox, ev: Event| match ev {
+        Event::CommandCompletion(c) => mailbox.commands.push_back(c),
+        Event::Transfer(t) => mailbox
+            .transfers
+            .entry((t.slot_id, t.ep_id))
+            .or_default()
+            .push_back(t),
+        Event::PortStatusChange { port_id, .. } => mailbox.ports.push(port_id),
+        other => mailbox.other.push(other),
+    };
     match ctrl.irq_status() {
         IrqStatus::Events => {
             mailbox.irqs += 1;
-            intr.begin();
-            while let Some(ev) = intr.poll(sim) {
-                match ev {
-                    Event::CommandCompletion(c) => mailbox.commands.push_back(c),
-                    Event::Transfer(t) => mailbox
-                        .transfers
-                        .entry((t.slot_id, t.ep_id))
-                        .or_default()
-                        .push_back(t),
-                    Event::PortStatusChange { port_id, .. } => mailbox.ports.push(port_id),
-                    other => mailbox.other.push(other),
-                }
+            for ev in intr.events(sim) {
+                route(mailbox, ev);
             }
-            intr.finish();
         }
         IrqStatus::NotOurs => {
             // Pure polling fallback: events may be waiting without EINT (a
             // host with MSI auto-clear). Drain anyway if the ring has one.
             if intr.peek_raw().is_some() {
-                intr.begin();
-                while let Some(ev) = intr.poll(sim) {
-                    match ev {
-                        Event::CommandCompletion(c) => mailbox.commands.push_back(c),
-                        Event::Transfer(t) => mailbox
-                            .transfers
-                            .entry((t.slot_id, t.ep_id))
-                            .or_default()
-                            .push_back(t),
-                        Event::PortStatusChange { port_id, .. } => mailbox.ports.push(port_id),
-                        other => mailbox.other.push(other),
-                    }
+                for ev in intr.events(sim) {
+                    route(mailbox, ev);
                 }
-                intr.finish();
             }
         }
         IrqStatus::ControllerError | IrqStatus::Gone => {}
@@ -132,7 +120,7 @@ impl Harness {
     pub fn new(cfg: ModelConfig, quirks: Quirks, segments: usize, trbs_per_segment: u32) -> Self {
         let model = XhciModel::new(cfg);
         let sim = Sim::new(model, BusAddr(0x1000_0000));
-        let mut ctrl = Controller::probe(sim.mmio(), quirks).expect("probe");
+        let mut ctrl = Controller::new(sim.mmio(), quirks).expect("probe");
         // Keep the tests fast: Linux's 10 s reset / 5 s command timeouts
         // stay, but polling can be coarser than real hardware needs.
         let mut t = *ctrl.timeouts();
@@ -220,7 +208,8 @@ impl Harness {
             self.scratchpad = Some(sp);
         }
         self.ctrl.program(&self.dcbaa, &self.cmd_ring);
-        self.intr.program(self.quirks.has(Quirks::WRITE_64_HI_LO));
+        self.intr
+            .program(self.quirks.contains(Quirks::WRITE_64_HI_LO));
         self.ctrl.run(&sim, &self.intr, 40_000).await
     }
 
@@ -476,17 +465,19 @@ impl Harness {
             .eps
             .get_mut(&dci)
             .unwrap();
-        ring.queue_bulk(&BulkRequest {
-            buffer: buf,
-            len,
-            dir_in,
-            max_packet: maxp,
-            token,
-            event_data: event_data.then_some(u64::from(token) << 8 | 0xED),
-            interrupter: 0,
-        })?;
-        self.sim.fence(Fence::DmaWrite);
-        self.ctrl.doorbells().ring(slot, dci, 0);
+        ring.queue_bulk(
+            &self.sim,
+            &BulkRequest {
+                buffer: buf,
+                len,
+                dir_in,
+                max_packet: maxp,
+                token,
+                event_data: event_data.then_some(u64::from(token) << 8 | 0xED),
+                interrupter: 0,
+            },
+        )?;
+        self.ctrl.doorbells().ring(&self.sim, slot, dci, 0);
         Ok(token)
     }
 

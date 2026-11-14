@@ -37,12 +37,6 @@ impl BusAddr {
         debug_assert!(align.is_power_of_two());
         self.0 & (align - 1) == 0
     }
-    /// Round down to a multiple of `align` (a power of two).
-    #[inline(always)]
-    #[must_use]
-    pub const fn align_down(self, align: u64) -> Self {
-        Self(self.0 & !(align - 1))
-    }
 }
 
 impl core::fmt::LowerHex for BusAddr {

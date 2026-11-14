@@ -32,9 +32,15 @@ A driver crate in this workspace:
    split into values the caller can own separately (typically one per hardware
    queue) and every mutation takes `&mut self`. The caller chooses the
    synchronisation: a spinlock, a per-CPU slot, a single-threaded executor;
-5. is generic over `H: Hal`, and reaches registers through `H::Mmio`, shared
-   memory through `H::Dma`, time through `Hal::now`/`Hal::sleep`, barriers
-   through `Hal::fence`, and diagnostics through `log!`;
+5. is generic over the caller's types: registers through `Mmio`, shared
+   memory through `DmaBuffer`, time through `Hal::now`/`Hal::sleep`,
+   barriers through `Hal::fence`, and diagnostics through `log!`. Each value
+   is generic over exactly what it touches (`D: DmaBuffer` for a ring,
+   `M: Mmio` for a register block, `H: Hal` for anything that waits or
+   fences); a value that owns both registers and memory may bundle them as
+   `H::Mmio`/`H::Dma`. Memory ordering is the driver's: it issues every
+   `Fence` Linux's `wmb()`/`writel()`/`rmb()` imply, and the caller only
+   implements them;
 6. imposes no cost on the caller. Every abstraction is a generic parameter
    resolved at compile time; `#[inline]` on everything small; no `dyn`; no
    bounds checks the type system or a verified invariant can remove. Each
@@ -69,6 +75,22 @@ crates/pure-<dev>-model/   device model implementing `pure_sim::Device`
 
 The `wire/` layer must be usable on its own: a reader of a packet capture or
 a fuzzer wants the parsers without the driver.
+
+Every driver crate reads the same way:
+
+* `Controller::new(..)` attaches: it reads capability registers and
+  validates the caller's configuration, changing nothing on the device.
+* `quirks.rs` declares its flag set with `pure_hw::flags!` (bit numbers
+  identical to Linux's) and keys its lookup on `pure_hw::PciId`.
+* Every bounded control-path wait takes its bound from a `Timeouts` value
+  whose `LINUX` constant holds Linux's numbers (bounds derived from device
+  registers are pure functions next to it); tests shorten it, kernels do not.
+* Fields of DMA'd spec structures are read through `pure_hw::ByteSource`,
+  so the same accessor runs over a `DmaBuffer` and over a `&[u8]`.
+* Diagnostics go through `log!` with the crate name as prefix (`"nvme: "`,
+  `"xhci: "`).
+* The bench and unit tests measure against `pure_hw::NopHal` with
+  `ArrayMmio` and `HostDma`; no crate writes its own no-op `Hal`.
 
 ## Verification tiers
 

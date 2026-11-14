@@ -11,38 +11,16 @@
 #![allow(missing_docs)]
 
 use core::hint::black_box;
-use core::time::Duration;
-
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use pure_hw::dma::HostDma;
-use pure_hw::{ArrayMmio, BusAddr, Fence, Hal, Instant, Level};
+use pure_hw::{ArrayMmio, BusAddr, NopHal};
 use pure_nvme::io::{IoQueuePair, QueueGeometry};
 use pure_nvme::prp::{PageSize, prps_for_small_transfer};
 use pure_nvme::wire::nvm::ReadWrite;
 use pure_nvme::wire::{Cqe, Status};
 
-pub struct BenchHal;
-
-impl Hal for BenchHal {
-    // 0x1000 bytes of control registers + 8 KiB of doorbells.
-    type Mmio = ArrayMmio<3072>;
-    type Dma = HostDma<Vec<u8>>;
-    #[inline(always)]
-    fn now(&self) -> Instant {
-        Instant::ZERO
-    }
-    fn sleep(&self, _: Duration) -> impl Future<Output = ()> + '_ {
-        core::future::ready(())
-    }
-    #[inline(always)]
-    fn fence(&self, _: Fence) {}
-    #[inline(always)]
-    fn log(&self, _: Level, _: core::fmt::Arguments<'_>) {}
-    #[inline(always)]
-    fn log_enabled(&self, _: Level) -> bool {
-        false
-    }
-}
+/// 0x1000 bytes of control registers + 8 KiB of doorbells.
+type BenchHal = NopHal<ArrayMmio<3072>, HostDma<Vec<u8>>>;
 
 const DEPTH: u32 = 1024;
 
@@ -91,7 +69,7 @@ impl FakeDevice {
 }
 
 fn bench(c: &mut Criterion) {
-    let hal = BenchHal;
+    let hal = BenchHal::new();
     let prps = prps_for_small_transfer(PageSize::SHIFT_4K, BusAddr(0x30_0000), 4096).unwrap();
     let template = prps.apply(ReadWrite::new(1, 0, 8).read().unwrap());
 

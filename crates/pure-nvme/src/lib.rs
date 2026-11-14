@@ -7,22 +7,38 @@
 //! specification) and cited where it is used; nothing of Linux's structure
 //! (blk-mq, workqueues, IRQ plumbing, DMA pools) is.
 //!
-//! ## What a kernel implements, what it owns
+//! ## Layers
+//!
+//! | Module | Contents |
+//! |--------|----------|
+//! | [`regs`] | register map, `Reg` consts and `bitfield!` types |
+//! | [`wire`] | SQE/CQE/identify/feature encode and decode, usable alone |
+//! | [`prp`] | PRP list and SGL construction |
+//! | [`queue`] | SQ and CQ ring state over `DmaBuffer` |
+//! | [`ctrl`] | the async control path and controller state machine |
+//! | [`io`] | the sync data path |
+//! | [`quirks`] | Linux's quirk tables as data (`pure_hw::flags!`, keyed on `PciId`) |
+//! | [`error`] | the error type |
+//!
+//! ## Who owns what
 //!
 //! The caller implements three traits from `pure-hw`: [`Mmio`](pure_hw::Mmio)
 //! over the controller's BAR0, [`DmaBuffer`](pure_hw::DmaBuffer) over memory
 //! the device can reach, and [`Hal`](pure_hw::Hal) for the clock, sleeping,
-//! barriers and logging. It owns:
+//! barriers and logging. Every mutable piece of driver state is a value the
+//! caller owns and can protect however it likes:
 //!
-//! * one [`Controller`]: the register handle, the admin
-//!   queue memory, the controller state machine and every control-path
-//!   operation (`async fn`s whose only `Pending` is `Hal::sleep`);
-//! * zero or more [`IoQueuePair`]s: each owns its SQ and
+//! * one [`Controller<H>`](ctrl::Controller): the register handle, the admin
+//!   queue memory, the controller state machine ([`State`]: the one piece
+//!   of lifecycle state the hardware does not expose, needed because admin
+//!   commands are legal only when `Ready`) and every control-path
+//!   operation. Driven by one task.
+//! * zero or more [`IoQueuePair<H>`](io::IoQueuePair)s: each owns its SQ and
 //!   CQ memory and a register handle for its doorbells, and is the unit of
 //!   exclusive access on the data path (one per CPU, or whatever the
-//!   caller's concurrency domain is);
+//!   caller's concurrency domain is).
 //! * the command id space: the driver never allocates or interprets cids on
-//!   the I/O path; the caller's request table does;
+//!   the I/O path; the caller's request table does.
 //! * all payload memory, PRP list memory and identify buffers, handed in
 //!   as `DmaBuffer`s or `BusAddr`s per call.
 //!
@@ -40,54 +56,51 @@
 //! * use different `IoQueuePair`s from different CPUs concurrently with no
 //!   coordination: they share no state and touch disjoint doorbells.
 //!
-//! ## Wiring an interrupt handler
+//! Memory ordering is the driver's job: every doorbell write issues the
+//! [`Fence::DmaWrite`](pure_hw::Fence) Linux's `writel()` implies and every
+//! completion read the `Fence::DmaRead` of its `dma_rmb()`. The caller only
+//! implements the fences.
 //!
-//! * MSI-X vector `v` for I/O queue pair `q`: call
-//!   `q.completions(&hal)` and drain it. Each item is a `(cid, status,
-//!   result)`; dropping the iterator rings the CQ doorbell.
-//! * The admin queue's vector (0): call
-//!   [`Controller::poll_admin`](ctrl::Controller::poll_admin). It returns
-//!   any Asynchronous Event that arrived; completions of synchronous admin
-//!   commands are consumed by the awaiting control-path future instead, so
-//!   with interrupts the handler's job is to wake that future (by making
-//!   the `Hal::sleep` it is in return early).
-//! * Shared/pin/MSI interrupts: check [`IoQueuePair::has_completions`](io::IoQueuePair::has_completions)
-//!   on each queue (Linux `nvme_irq_check()`) and use [`io::mask_vector`]
-//!   / [`io::unmask_vector`] if the platform needs the line masked while
-//!   processing.
+//! ## Waiting
 //!
-//! ## Bring-up sequence (what Linux `nvme_reset_work()` does)
+//! Data-path methods ([`IoQueuePair::submit`](io::IoQueuePair::submit),
+//! [`completions`](io::IoQueuePair::completions)) never wait. Control-path
+//! methods are `async fn` and yield only through
+//! [`Hal::sleep`](pure_hw::Hal::sleep); every wait is bounded by a
+//! [`ctrl::Timeouts`] value taken from Linux
+//! ([`Config::timeouts`](ctrl::Config::timeouts)) or derived from a device
+//! register (`CAP.TO`, `CRTO`, Identify `RTD3E`).
 //!
-//! 1. `Controller::new` with BAR0, admin queue memory, and a
-//!    [`Config`] carrying the PCI id's quirks
-//!    ([`quirks::pci_quirks`]).
-//! 2. `enable().await`: disable, program the admin queue, enable, wait for
-//!    ready.
-//! 3. `identify_controller(buf).await`: fills the identity, applies
-//!    identify-keyed quirks ([`quirks::identify_quirks`]).
-//! 4. `set_io_queue_count(n).await`: negotiate queue pairs.
-//! 5. `configure_async_events().await`: enable AEN and post one AER.
-//! 6. For each pair: `IoQueuePair::new(..., &ctrl.geometry())`, then
-//!    `create_io_queue_pair(&mut pair, Some(vector)).await`.
-//! 7. `identify_namespace(nsid, buf).await` for each namespace of interest.
-//! 8. On the data path: build commands with [`wire::nvm`], data pointers
-//!    with [`prp`], then `pair.submit(&hal, &cmd)` and `pair.completions(&hal)`.
-//! 9. On `CSTS.CFS` or a timeout: [`Controller::needs_reset`](ctrl::Controller::needs_reset),
-//!    then `pair.reset()` for every pair and back to step 2.
-//! 10. To stop: `delete_io_queue_pair` for each pair, then `shutdown().await`.
+//! ## Wiring it into a kernel
 //!
-//! ## Layers
+//! What Linux `nvme_reset_work()` does, as the caller's sequence:
 //!
-//! | Module | Contents |
-//! |--------|----------|
-//! | [`regs`] | register map, `Reg` consts and `bitfield!` types |
-//! | [`wire`] | SQE/CQE/identify/feature encode and decode, usable alone |
-//! | [`prp`] | PRP list and SGL construction |
-//! | [`queue`] | SQ and CQ ring state over `DmaBuffer` |
-//! | [`ctrl`] | the async control path and controller state machine |
-//! | [`io`] | the sync data path |
-//! | [`quirks`] | Linux's quirk tables as data |
-//! | [`error`] | the error type |
+//! ```text
+//! probe:
+//!   cfg  = Config::for_pci(PciId::new(vendor, device))   // quirks::pci_quirks
+//!   ctrl = Controller::new(bar0, admin_sq, admin_cq, cfg)?
+//!   ctrl.enable(hal).await?                               // disable, program AQ, enable, wait RDY
+//!   id   = ctrl.identify_controller(hal, &mut buf).await? // + identify-keyed quirks
+//!   n    = ctrl.set_io_queue_count(hal, cpus).await?
+//!   ctrl.configure_async_events(hal).await?               // enable AEN, post one AER
+//!   for each pair: IoQueuePair::new(qid, sq, cq, ctrl.mmio_handle(), &ctrl.geometry())?
+//!                  ctrl.create_io_queue_pair(hal, &mut pair, Some(vector)).await?
+//!   ns   = ctrl.identify_namespace(hal, nsid, &mut buf).await?
+//!
+//! interrupt handler, MSI-X vector v of pair q (owns q):
+//!   for Completion { cid, status, result } in q.completions(hal) { .. }   // drop rings the CQ doorbell
+//! interrupt handler, admin vector 0:
+//!   if let Some(event) = ctrl.poll_admin(hal) { .. }      // and wake the sleeping control future
+//! shared / pin / MSI: q.has_completions() per queue (nvme_irq_check); io::mask_vector if needed
+//!
+//! data path (owner of a pair):
+//!   cmd = prps.apply(ReadWrite::new(nsid, lba, nlb).read()?).with_cid(cid)
+//!   q.submit(hal, &cmd)?                                  // 64-byte copy, fence, doorbell
+//!
+//! recovery: on CSTS.CFS or an I/O timeout (Timeouts::io), ctrl.needs_reset(),
+//!   then q.reset() for every pair and back to ctrl.enable()
+//! stop: ctrl.delete_io_queue_pair(hal, &mut q).await? for each, then ctrl.shutdown(hal).await?
+//! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -108,7 +121,7 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, Health, State};
+pub use ctrl::{Config, Controller, Health, State, Timeouts};
 pub use error::Error;
 pub use io::{Completion, IoQueuePair, QueueGeometry};
 pub use prp::{PageSize, Prps, Segment};

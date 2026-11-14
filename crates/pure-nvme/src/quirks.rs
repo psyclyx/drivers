@@ -16,25 +16,15 @@
 
 use core::time::Duration;
 
+use pure_hw::flags;
+pub use pure_hw::pci::PciId;
+
 use crate::regs::Cap;
 
-/// A set of quirk flags.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[repr(transparent)]
-pub struct Quirks(pub u32);
-
-macro_rules! quirks {
-    ($( $(#[$m:meta])* $name:ident = $bit:expr, $linux:literal; )*) => {
-        impl Quirks {
-            $( $(#[$m])* pub const $name: Quirks = Quirks(1 << $bit); )*
-
-            /// Every flag with its Linux name, in bit order.
-            pub const ALL: &'static [(Quirks, &'static str)] = &[ $( (Quirks::$name, $linux), )* ];
-        }
-    };
-}
-
-quirks! {
+flags! {
+    /// A set of quirk flags, bit-compatible with Linux `enum nvme_quirks`
+    /// (`ctrl->quirks`).
+    pub struct Quirks(u32) {
     /// Prefers I/O aligned to a stripe size in a vendor specific Identify
     /// field (Intel).
     STRIPE_SIZE = 0, "NVME_QUIRK_STRIPE_SIZE";
@@ -96,65 +86,6 @@ quirks! {
     /// FUA writes are extremely slow; do not advertise FUA, emulate with
     /// Flush.
     NO_FUA = 24, "NVME_QUIRK_NO_FUA";
-}
-
-impl Quirks {
-    /// No quirks.
-    pub const NONE: Quirks = Quirks(0);
-
-    /// Is every flag of `q` set?
-    #[inline]
-    #[must_use]
-    pub const fn contains(self, q: Quirks) -> bool {
-        self.0 & q.0 == q.0
-    }
-    /// Is any flag of `q` set?
-    #[inline]
-    #[must_use]
-    pub const fn intersects(self, q: Quirks) -> bool {
-        self.0 & q.0 != 0
-    }
-    /// Union.
-    #[inline]
-    #[must_use]
-    pub const fn with(self, q: Quirks) -> Quirks {
-        Quirks(self.0 | q.0)
-    }
-    /// Difference.
-    #[inline]
-    #[must_use]
-    pub const fn without(self, q: Quirks) -> Quirks {
-        Quirks(self.0 & !q.0)
-    }
-    /// Is the set empty?
-    #[inline]
-    #[must_use]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-}
-
-impl core::ops::BitOr for Quirks {
-    type Output = Quirks;
-    fn bitor(self, rhs: Quirks) -> Quirks {
-        self.with(rhs)
-    }
-}
-impl core::ops::BitOrAssign for Quirks {
-    fn bitor_assign(&mut self, rhs: Quirks) {
-        self.0 |= rhs.0;
-    }
-}
-
-impl core::fmt::Debug for Quirks {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let mut set = f.debug_set();
-        for (q, name) in Quirks::ALL {
-            if self.contains(*q) {
-                set.entry(&format_args!("{}", &name[11..])); // strip "NVME_QUIRK_"
-            }
-        }
-        set.finish()
     }
 }
 
@@ -162,23 +93,6 @@ impl core::fmt::Debug for Quirks {
 /// controllers need between clearing `CC.EN` and the first `CSTS.RDY`
 /// read, "found empirically" (`drivers/nvme/host/nvme.h`).
 pub const DELAY_BEFORE_CHK_RDY: Duration = Duration::from_millis(2300);
-
-/// A PCI vendor/device id pair.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PciId {
-    /// Vendor id.
-    pub vendor: u16,
-    /// Device id.
-    pub device: u16,
-}
-
-impl PciId {
-    /// An id pair.
-    #[must_use]
-    pub const fn new(vendor: u16, device: u16) -> Self {
-        Self { vendor, device }
-    }
-}
 
 /// PCI vendor ids that appear in the table (`PCI_VENDOR_ID_*`).
 pub mod vendor {

@@ -6,7 +6,7 @@ mod common;
 use core::time::Duration;
 
 use common::{Harness, pattern};
-use pure_hw::{DmaBuffer, Fence, Hal};
+use pure_hw::DmaBuffer;
 use pure_xhci::quirks::Quirks;
 use pure_xhci::wire::usb::SetupPacket;
 use pure_xhci::wire::{Command, CompletionCode, EpState};
@@ -84,8 +84,7 @@ fn bulk_stall_reset_endpoint_set_dequeue() {
         ))
         .unwrap();
     assert!(d.code.is_success());
-    h.sim.fence(Fence::DmaWrite);
-    h.ctrl.doorbells().ring(dev.slot, dev.bulk_out, 0);
+    h.ctrl.doorbells().ring(&h.sim, dev.slot, dev.bulk_out, 0);
     let c = sim
         .run(h.wait_transfer(dev.slot, dev.bulk_out, t2, Duration::from_secs(1)))
         .unwrap();
@@ -181,9 +180,9 @@ fn stop_endpoint_cancels_pending_td() {
         .eps
         .get_mut(&dev.bulk_in)
         .unwrap();
-    let a2 = ring.cancel(t2, pure_hw::BusAddr(hw_deq)).unwrap();
+    let a2 = ring.cancel(&sim, t2, pure_hw::BusAddr(hw_deq)).unwrap();
     assert_eq!(a2, CancelAction::NoOped);
-    let a1 = ring.cancel(t1, pure_hw::BusAddr(hw_deq)).unwrap();
+    let a1 = ring.cancel(&sim, t1, pure_hw::BusAddr(hw_deq)).unwrap();
     let CancelAction::SetDequeue { dequeue, dcs } = a1 else {
         panic!("{a1:?}")
     };
@@ -198,7 +197,7 @@ fn stop_endpoint_cancels_pending_td() {
     let e = sim.run(h.stop_endpoint(dev.slot, dev.bulk_in, false));
     assert_eq!(e, Err(Error::Command(CompletionCode::ContextStateError)));
     // Ringing the doorbell restarts it.
-    h.ctrl.doorbells().ring(dev.slot, dev.bulk_in, 0);
+    h.ctrl.doorbells().ring(&h.sim, dev.slot, dev.bulk_in, 0);
     sim.run(h.loopback(&dev, &pattern(10, 8), false)).unwrap();
 }
 
@@ -355,7 +354,7 @@ fn soft_retry_then_hard_reset_on_transaction_errors() {
     // Linux: Reset Endpoint with TSP, then ring the doorbell; the TD continues.
     sim.run(h.reset_endpoint(dev.slot, dev.bulk_out, true))
         .unwrap();
-    h.ctrl.doorbells().ring(dev.slot, dev.bulk_out, 0);
+    h.ctrl.doorbells().ring(&h.sim, dev.slot, dev.bulk_out, 0);
     let c = sim
         .run(h.wait_transfer(dev.slot, dev.bulk_out, t, Duration::from_secs(1)))
         .unwrap();
@@ -397,11 +396,7 @@ fn host_controller_error_is_reported() {
     assert!(h.ctrl.usbsts().is_set(pure_xhci::regs::Usbsts::HCE));
     // The controller halted itself; commands are refused without touching it.
     let e = sim.run(h.command(Command::NoOp));
-    assert_eq!(
-        e,
-        Err(Error::NotHalted),
-        "halted controller refuses commands"
-    );
+    assert_eq!(e, Err(Error::Halted), "halted controller refuses commands");
     let st = h.ctrl.irq_status();
     assert!(matches!(
         st,
@@ -431,10 +426,9 @@ fn event_ring_full_is_signalled_and_recovers() {
     // Fire 40 No Ops without servicing events.
     let mut tokens = Vec::new();
     for _ in 0..40 {
-        tokens.push(h.cmd_ring.submit(Command::NoOp).unwrap());
+        tokens.push(h.cmd_ring.submit(&h.sim, Command::NoOp).unwrap());
     }
-    h.sim.fence(Fence::DmaWrite);
-    h.ctrl.doorbells().ring_command();
+    h.ctrl.doorbells().ring_command(&h.sim);
     h.advance(Duration::from_millis(5));
     let dropped = h.sim.with_device(|m, _| {
         m.records

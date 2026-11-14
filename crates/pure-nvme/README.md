@@ -42,10 +42,26 @@ on bare-metal aarch64 (`crates/boot-qemu`).
 * `drivers/nvme/host/nvme.h`: `enum nvme_quirks`, `NVME_QUIRK_DELAY_AMOUNT`, cid conventions.
 * `include/linux/nvme.h`: every register, field, opcode, status and structure layout used.
 
-## Public API and ownership
+## Layout and ownership
 
 ```text
-Controller<H: Hal>            one per device; owns H::Mmio (BAR0), admin SQ/CQ memory, state
+src/lib.rs      crate docs: layers, ownership, the concurrency contract, kernel wiring
+src/regs.rs     register map (`Reg` consts, `bitfield!` types), doorbell arithmetic
+src/wire/       sqe.rs cqe.rs status.rs identify.rs features.rs admin.rs nvm.rs sgl.rs (pure codec)
+src/prp.rs      PRP list / SGL construction, PRP-vs-SGL heuristic
+src/queue.rs    SubmissionQueue, CompletionQueue over DmaBuffer + pure_hw::{Ring, PhaseRing}
+src/ctrl.rs     Controller, Config, Timeouts, State, Health (async)
+src/io.rs       IoQueuePair, Completions (sync, #[inline])
+src/quirks.rs   Quirks (pure_hw::flags!), nvme_id_table, core_quirks, DMI quirks, depth policy
+src/proofs.rs   Kani harnesses (cfg(kani))
+tests/          scenario tests against pure-nvme-model through pure-sim
+benches/        criterion data-path benchmark against pure_hw::NopHal + ArrayMmio
+```
+
+Values the caller owns separately, each `&mut self` on mutation:
+
+```text
+Controller<H: Hal>            one per device; owns H::Mmio (BAR0), admin SQ/CQ memory, State
   ├─ enable / disable / shutdown / subsystem_reset        async, &mut self
   ├─ identify_controller / identify_namespace / ...       async, &mut self, caller's 4 KiB buffer
   ├─ set_io_queue_count / create_io_queue_pair / delete_io_queue_pair
@@ -64,12 +80,18 @@ prp::*                        PRP/SGL builders over a caller-provided list DmaBu
 quirks::*                     const tables + lookup functions
 ```
 
+`Controller` carries the one piece of lifecycle state the hardware does not
+expose (`State`: admin commands are legal only when `Ready`); everything
+else is read from `CSTS` when it matters.
+
 Concurrency: there is no shared state. `Controller` is driven by one task
 (its futures hold `&mut self`); each `IoQueuePair` is used by one context at
 a time; different pairs need no coordination. The IRQ handler for a pair's
 vector drains `pair.completions(&hal)`; the admin vector's handler calls
 `ctrl.poll_admin(&hal)` and wakes whatever control-path future is sleeping.
-Full wiring in the crate docs (`src/lib.rs`).
+Fences are the driver's: `submit` fences before the doorbell store,
+`completions` fences between the phase check and the entry read. Full
+wiring in the crate docs (`src/lib.rs`).
 
 ## Verification
 
@@ -116,18 +138,20 @@ No calls on the hot path. The two bounds checks present belong to the bench
 `Hal` itself (`Vec` slice indexing in `HostDma`, array indexing in
 `ArrayMmio`); a kernel `Hal` over raw volatile pointers has none.
 
-## Integration: what a kernel implements and owns
+## Integrating
 
 Implement `pure_hw::Mmio` over BAR0 (volatile 32/64-bit accesses),
 `pure_hw::DmaBuffer` over coherent memory with a known bus address, and
 `pure_hw::Hal` (monotonic clock, sleep, barriers, optional logging). Then:
 
-1. Look up quirks: `Config::for_pci(PciId::new(vendor, device))`, optionally
-   `|= quirks::vendor_combination_quirks(id, &dmi)`. Honour the quirks the
-   driver only reports: `DMA_ADDRESS_BITS_48` (DMA mask), `BROKEN_MSI`
-   (use MSI-X/INTx), `SINGLE_VECTOR`, `NO_DEEPEST_PS`/`NO_APST` (power
-   management, not implemented here), `DISABLE_WRITE_ZEROES`,
-   `DEALLOCATE_ZEROES`, `NO_FUA`, `BOGUS_NID`, `IGNORE_DEV_SUBNQN`.
+1. Look up quirks: `Config::for_pci(PciId::new(vendor, device))`
+   (`pure_hw::PciId`), optionally `|= quirks::vendor_combination_quirks(id,
+   &dmi)`. Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests. Honour
+   the quirks the driver only reports: `DMA_ADDRESS_BITS_48` (DMA mask),
+   `BROKEN_MSI` (use MSI-X/INTx), `SINGLE_VECTOR`,
+   `NO_DEEPEST_PS`/`NO_APST` (power management, not implemented here),
+   `DISABLE_WRITE_ZEROES`, `DEALLOCATE_ZEROES`, `NO_FUA`, `BOGUS_NID`,
+   `IGNORE_DEV_SUBNQN`.
 2. Allocate page-aligned admin SQ (32 × 64 B) and CQ (32 × 16 B), call
    `Controller::new`, then `enable`, `identify_controller`,
    `set_io_queue_count`, `configure_async_events`.
@@ -139,7 +163,7 @@ Implement `pure_hw::Mmio` over BAR0 (volatile 32/64-bit accesses),
    (Linux: a DMA pool allocation), encode with `wire::nvm`, assign your
    cid, `pair.submit`. Completions come back through `pair.completions`
    from the vector's IRQ handler; map `cid` back to your request.
-5. Enforce `ctrl::IO_TIMEOUT` yourself (the data path never waits); on
+5. Enforce `Timeouts::io` yourself (the data path never waits); on
    expiry try `ctrl.abort`, then if `ctrl.needs_reset()` or the abort does
    not help, `pair.reset()` every pair and re-run step 2 onwards
    (Linux `nvme_timeout` → `nvme_reset_work`).
@@ -163,7 +187,7 @@ vectors, the PCI config space (including the FLR fallback Linux uses when
 * SGL: builder emits a single Last Segment (as Linux); the model accepts
   chained segments and bit buckets but the driver never produces them.
 * Admin commands are issued one at a time; Linux runs them concurrently from
-  blk-mq. Admin completions are polled at `ADMIN_POLL_INTERVAL` unless the
+  blk-mq. Admin completions are polled at `Timeouts::admin_poll` unless the
   caller's `Hal::sleep` is woken by the admin interrupt.
 * Namespace scanning policy (`nvme_scan_work`, sequential fallback for
   `IDENTIFY_CNS` controllers) is left to the caller; the primitives are here.

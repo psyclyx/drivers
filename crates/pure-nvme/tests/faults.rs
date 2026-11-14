@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use core::time::Duration;
-use pure_nvme::ctrl::{Health, State};
+use pure_nvme::ctrl::{Health, State, Timeouts};
 use pure_nvme::error::{Error, Wait};
 use pure_nvme::wire::Status;
 use pure_nvme::wire::admin::{aer_notice, aer_type, opcode as admin_op};
@@ -89,7 +89,7 @@ fn dropped_io_completion_then_abort() {
     });
     pair.submit(&sim, &read_cmd(1, 0, 1, t.prps).with_cid(42))
         .unwrap();
-    sim.advance(pure_nvme::ctrl::IO_TIMEOUT);
+    sim.advance(Timeouts::LINUX.io);
     assert_no_completions(&sim, &mut pair);
     // linux nvme_timeout(): first try an Abort.
     assert_eq!(ctrl.health(), Health::Ok);
@@ -117,10 +117,13 @@ fn admin_timeout_marks_controller_failed() {
     let admin_timeout = if cfg!(miri) {
         ms(200)
     } else {
-        pure_nvme::ctrl::ADMIN_TIMEOUT
+        Timeouts::LINUX.admin
     };
     let config = pure_nvme::Config {
-        admin_timeout,
+        timeouts: Timeouts {
+            admin: admin_timeout,
+            ..Timeouts::LINUX
+        },
         ..pure_nvme::Config::for_pci(QEMU_ID)
     };
     let (sim, mut ctrl) = world_with(ModelConfig::default(), config);
@@ -153,7 +156,10 @@ fn stale_admin_completion_is_ignored() {
     // A command whose completion arrives after we gave up must not be
     // mistaken for anything; Linux logs "invalid id %d completed on queue".
     let config = pure_nvme::Config {
-        admin_timeout: ms(10),
+        timeouts: Timeouts {
+            admin: ms(10),
+            ..Timeouts::LINUX
+        },
         ..pure_nvme::Config::for_pci(QEMU_ID)
     };
     let (sim, mut ctrl) = world_with(ModelConfig::default(), config);
@@ -196,7 +202,7 @@ fn fatal_status_detected_and_recovered_by_reset() {
     let t0 = sim.now();
     let r = sim.run(ctrl.get_features(&sim, 0x07, 0));
     assert!(matches!(r, Err(Error::ControllerFatal { .. })), "{r:?}");
-    assert!(sim.now() - t0 <= pure_nvme::ctrl::ADMIN_TIMEOUT + ms(1));
+    assert!(sim.now() - t0 <= Timeouts::LINUX.admin + ms(1));
 
     // linux nvme_reset_work(): disable, enable, identify, queues again.
     sim.run(ctrl.enable(&sim)).unwrap();

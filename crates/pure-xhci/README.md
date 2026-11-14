@@ -30,37 +30,41 @@ function or the xHCI 1.2 section it came from.
 ## Layout and ownership
 
 ```
-src/lib.rs      crate docs: the concurrency contract and kernel wiring
+src/lib.rs      crate docs: layers, ownership, the concurrency contract, kernel wiring
 src/regs.rs     register map, capabilities, port protocol map
 src/wire/       trb.rs context.rs erst.rs td.rs usb.rs  (pure codec)
 src/ring.rs     RingIndex (pure), TrbRing, EventRing
 src/mem.rs      Dcbaa, Scratchpad, DeviceContext, InputContext
-src/ctrl.rs     Controller, CommandRing, CommandContext, Port (async)
-src/xfer.rs     TransferRing, Interrupter, Doorbells (sync, #[inline])
-src/quirks.rs   Quirks, pci_quirks(), dma_mask_bits()
+src/ctrl.rs     Controller, Timeouts, CommandRing, CommandContext, Port (async)
+src/xfer.rs     TransferRing, Interrupter, Events, Doorbells (sync, #[inline])
+src/quirks.rs   Quirks (pure_hw::flags!), pci_quirks(PciId, ..), dma_mask_bits()
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario tests against pure-xhci-model through pure-sim
-benches/        criterion data-path benchmark against an array Mmio
+benches/        criterion data-path benchmark against pure_hw::NopHal + ArrayMmio
 ```
 
 Values the caller owns separately, each `&mut self` on mutation:
 
 * `Controller<M>`: registers + parsed capabilities + port map + quirks.
-  Immutable after probe; `&self` everywhere; share freely.
+  Immutable after `Controller::new`; `&self` everywhere; share freely. No
+  cached lifecycle state: USBSTS is read when it matters.
 * `CommandRing<D>`: owned by the control task. Commands are `async fn`s
   taking a `CommandContext { hal, ring, events }`, where `events` is the
   mailbox of Command Completion Events the interrupt handler forwards.
-* `Interrupter<M, D>`: one per vector, owned by its handler. `poll` yields
-  decoded `Event`s; the handler routes them.
+* `Interrupter<M, D>`: one per vector, owned by its handler.
+  `intr.events(hal)` iterates the decoded `Event`s of one service pass and
+  publishes the dequeue pointer when dropped; the handler routes them.
 * `TransferRing<D>`: one per endpoint, owned by whoever submits.
-  `queue_bulk`/`queue_control` write TRBs; the caller fences and rings
-  `Doorbells::ring`; `complete` consumes the endpoint's Transfer Events.
+  `queue_bulk`/`queue_control` write TRBs and hand the TD to the controller
+  (fenced); the caller rings `Doorbells::ring(hal, ..)` (fenced);
+  `complete` consumes the endpoint's Transfer Events.
 * `Dcbaa`, `Scratchpad`, `DeviceContext`, `InputContext`: controller-read
   memory, owned by the slot manager.
 
 The interrupt handler never touches a ring it does not own: it forwards
 events as `Copy` values. That is the whole concurrency story; the kernel
-picks the mailbox.
+picks the mailbox. Fences are the driver's: the caller only implements
+`Hal::fence`.
 
 ## Verification
 
@@ -98,38 +102,38 @@ maintained here).
 ## Performance
 
 `cargo bench -p pure-xhci --bench datapath`, release profile (LTO fat,
-codegen-units 1), x86_64, against a `Hal` whose MMIO is an array of
-`Cell<u32>` and whose DMA is host memory:
+codegen-units 1), x86_64, against `pure_hw::NopHal` with `ArrayMmio` (a
+`Cell<u32>` array) and `HostDma` (a `Vec<u8>`):
 
 | Benchmark | ns/op | What it covers |
 |-----------|------:|----------------|
-| `bulk_queue_doorbell` | 31 | `TransferRing::queue_bulk` (one TRB: plan, encode, write 16 bytes, commit cycle bit, FIFO push), fence, doorbell store |
-| `event_poll_complete` | 33 | `Interrupter::poll` (cycle-bit load, fence, 16-byte read, decode) + `TransferRing::complete` (TD match, length arithmetic, retire) |
-| `bulk_round_trip` | 65 | both of the above plus the benchmark writing the event as the controller would |
-| `trb_encode` | 2.8 | `Normal::encode` |
-| `trb_decode` | 7.5 | `Event::decode` of a Transfer Event |
+| `bulk_queue_doorbell` | 28 | `TransferRing::queue_bulk` (one TRB: plan, encode, write 16 bytes, fence, hand over the cycle bit, FIFO push), `Doorbells::ring` (fence, doorbell store) |
+| `event_poll_complete` | 30 | `Interrupter::poll` (cycle-bit load, fence, 16-byte read, decode) + `TransferRing::complete` (TD match, length arithmetic, retire) |
+| `bulk_round_trip` | 59 | both of the above plus the benchmark writing the event as the controller would |
+| `trb_encode` | 2.7 | `Normal::encode` |
+| `trb_decode` | 7.2 | `Event::decode` of a Transfer Event |
 
 The doorbell write, from `cargo rustc --bench datapath --release -- --emit asm`
-(`doorbell_probe`, slot 1, DCI 3):
+(`doorbell_probe`, slot 1, DCI 3; the fence is the bench `Hal`'s no-op and the
+const-size array's index check folds away):
 
 ```asm
-cmpq    $2050, %rsi          ; the array Mmio's bounds check
-jb      .LBB83_2
 movl    $3, 8196(%rdi)       ; the doorbell: one 32-bit store
 retq
 ```
 
-The driver contributes exactly the store; a kernel `Mmio` over a raw
-pointer has no bounds check (see `hal-baremetal`'s probes).
+The driver contributes exactly the store; `hal-baremetal`'s probes show the
+same single instruction over a raw pointer (`scripts/asm-check.sh`).
 
 ## Integrating
 
 See the crate docs (`cargo doc -p pure-xhci --open`, module `pure_xhci`)
 for the wiring sketch. The short version:
 
-1. `Controller::probe(bar, pci_quirks(vendor, device, revision, hciversion))`.
-   Read the resulting `ctrl.quirks()` (it adds the version-derived flags)
-   and use that for every ring.
+1. `Controller::new(bar, pci_quirks(PciId::new(vendor, device), revision,
+   hciversion))` (`pure_hw::PciId`). Read the resulting `ctrl.quirks()` (it
+   adds the version-derived flags) and use that for every ring. Shorten
+   `ctrl.set_timeouts(..)` (`Timeouts::LINUX`) only in tests.
 2. `ctrl.bios_handoff(hal, force).await`, `ctrl.halt(hal).await`,
    `ctrl.reset(hal).await`.
 3. Allocate `Dcbaa`, `Scratchpad` + `page_size()` pages, `CommandRing`,
@@ -137,8 +141,9 @@ for the wiring sketch. The short version:
    `Interrupter::new(ctrl.interrupter_window(bar, 0), ring, erst, quirks)`.
 4. `ctrl.program(&dcbaa, &cmd_ring)`, `intr.program(write_hi_lo)`,
    `ctrl.run(hal, &intr, 40_000).await`.
-5. Interrupt handler: `ctrl.irq_status()`, then `intr.begin()`,
-   `while let Some(ev) = intr.poll(hal) { route(ev) }`, `intr.finish()`.
+5. Interrupt handler: `ctrl.irq_status()`, then
+   `for ev in intr.events(hal) { route(ev) }` (the iterator acknowledges
+   IMAN.IP first and publishes ERDP/EHB when dropped).
 6. Per device: `port.reset(hal).await`, `enable_slot`, `Dcbaa::set`,
    `InputContext::prepare_address`, `address_device(.., bsr = true)`,
    GET_DESCRIPTOR(8) via `control_transfer`,
@@ -147,8 +152,8 @@ for the wiring sketch. The short version:
    `evaluate_context` if the descriptor disagrees, descriptors,
    `EndpointContext::from_descriptor` per endpoint, `prepare_configure`,
    `configure_endpoint`, SET_CONFIGURATION.
-7. Data: `ring.queue_bulk(&req)`, `hal.fence(DmaWrite)`,
-   `doorbells.ring(slot, dci, 0)`; on each forwarded `TransferEvent`,
+7. Data: `ring.queue_bulk(hal, &req)`, `doorbells.ring(hal, slot, dci, 0)`
+   (both fence; the caller never does); on each forwarded `TransferEvent`,
    `ring.complete(&ev)` and act on `Completion`/`Recovery`.
 
 Memory rules the caller must respect: rings, contexts, DCBAA and ERST are

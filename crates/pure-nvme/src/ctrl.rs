@@ -47,29 +47,78 @@ use crate::wire::features::{AsyncEventConfig, NumberOfQueues, fid};
 use crate::wire::identify::{IDENTIFY_SIZE, IDENTIFY_SIZE as NS_LIST_SIZE};
 use crate::wire::{ControllerIdentity, Cqe, DmaBytes, IdCtrl, IdNs, NamespaceIdentity, Sqe};
 
-/// Admin command timeout (Linux `admin_timeout` module parameter, 60 s).
-pub const ADMIN_TIMEOUT: Duration = Duration::from_secs(60);
-/// I/O command timeout the caller should apply (Linux `nvme_io_timeout`,
-/// 30 s). The data path never waits; this is the deadline after which the
-/// caller should call [`Controller::needs_reset`] and recover.
-pub const IO_TIMEOUT: Duration = Duration::from_secs(30);
-/// Default shutdown timeout (Linux `shutdown_timeout` module parameter,
-/// 5 s), used when Identify `RTD3E` is zero.
-pub const SHUTDOWN_TIMEOUT_DEFAULT: Duration = Duration::from_secs(5);
-/// Upper bound on the shutdown timeout derived from `RTD3E`
-/// (`nvme_init_identify()`: `clamp_t(.., shutdown_timeout, 60)`).
-pub const SHUTDOWN_TIMEOUT_MAX: Duration = Duration::from_secs(60);
-/// Interval between `CSTS` reads while waiting for a ready transition
-/// (Linux `nvme_wait_ready()`: `usleep_range(1000, 2000)`).
-pub const READY_POLL_INTERVAL: Duration = Duration::from_millis(1);
-/// Interval between admin CQ polls while waiting for a command. Not from
-/// Linux (which is interrupt driven); a caller with interrupts wakes the
-/// sleeping future early, so this only bounds the latency of a pure poll.
-pub const ADMIN_POLL_INTERVAL: Duration = Duration::from_micros(100);
-/// How often, while waiting for an admin completion, `CSTS` is read to
-/// notice `CFS` or a vanished device before the full timeout. Not from
-/// Linux, which only reads `CSTS` when the request timer fires.
-pub const FATAL_CHECK_INTERVAL: Duration = Duration::from_millis(10);
+/// Every bounded wait the control path performs that does not come from a
+/// device register, with Linux's values. The two that do (`CSTS.RDY` after
+/// `CC.EN`, from `CAP.TO`/`CRTO`; shutdown, from Identify `RTD3E`) are
+/// computed by [`ready_timeout`] and [`Timeouts::shutdown`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// An admin command to complete (Linux `admin_timeout` module
+    /// parameter, 60 s).
+    pub admin: Duration,
+    /// The I/O command deadline the caller should apply (Linux
+    /// `nvme_io_timeout`, 30 s). The data path never waits; this is how
+    /// long to give a command before calling
+    /// [`Controller::needs_reset`] and recovering.
+    pub io: Duration,
+    /// Shutdown when Identify `RTD3E` is zero (Linux `shutdown_timeout`
+    /// module parameter, 5 s).
+    pub shutdown_default: Duration,
+    /// Upper bound on the shutdown timeout derived from `RTD3E`
+    /// (`nvme_init_identify()`: `clamp_t(.., shutdown_timeout, 60)`).
+    pub shutdown_max: Duration,
+    /// Interval between `CSTS` reads while waiting for a ready transition
+    /// (Linux `nvme_wait_ready()`: `usleep_range(1000, 2000)`).
+    pub ready_poll: Duration,
+    /// Interval between admin CQ polls while waiting for a command. Not
+    /// from Linux (which is interrupt driven); a caller with interrupts
+    /// wakes the sleeping future early, so this only bounds the latency of
+    /// a pure poll.
+    pub admin_poll: Duration,
+    /// How often, while waiting for an admin completion, `CSTS` is read to
+    /// notice `CFS` or a vanished device before the full timeout. Not from
+    /// Linux, which only reads `CSTS` when the request timer fires.
+    pub fatal_check: Duration,
+}
+
+impl Timeouts {
+    /// The Linux values.
+    pub const LINUX: Self = Self {
+        admin: Duration::from_secs(60),
+        io: Duration::from_secs(30),
+        shutdown_default: Duration::from_secs(5),
+        shutdown_max: Duration::from_secs(60),
+        ready_poll: Duration::from_millis(1),
+        admin_poll: Duration::from_micros(100),
+        fatal_check: Duration::from_millis(10),
+    };
+
+    /// Shutdown timeout from Identify `RTD3E` (microseconds):
+    /// `clamp(rtd3e / 1_000_000, shutdown_default, shutdown_max)`, or the
+    /// default when zero (`nvme_init_identify()`).
+    #[must_use]
+    pub const fn shutdown(&self, rtd3e: u32) -> Duration {
+        if rtd3e == 0 {
+            return self.shutdown_default;
+        }
+        let secs = (rtd3e / 1_000_000) as u64;
+        let lo = self.shutdown_default.as_secs();
+        let hi = self.shutdown_max.as_secs();
+        Duration::from_secs(if secs < lo {
+            lo
+        } else if secs > hi {
+            hi
+        } else {
+            secs
+        })
+    }
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self::LINUX
+    }
+}
 
 /// How long to wait for `CSTS.RDY` to follow `CC.EN`: `CAP.TO` is in
 /// 500 ms units and Linux rounds up to whole seconds,
@@ -78,26 +127,6 @@ pub const FATAL_CHECK_INTERVAL: Duration = Duration::from_millis(10);
 #[must_use]
 pub const fn ready_timeout(cap_to: u32) -> Duration {
     Duration::from_secs((cap_to as u64).div_ceil(2))
-}
-
-/// Shutdown timeout from Identify `RTD3E` (microseconds):
-/// `clamp(rtd3e / 1_000_000, 5, 60)` seconds, or the default when zero
-/// (`nvme_init_identify()`).
-#[must_use]
-pub const fn shutdown_timeout(rtd3e: u32) -> Duration {
-    if rtd3e == 0 {
-        return SHUTDOWN_TIMEOUT_DEFAULT;
-    }
-    let secs = (rtd3e / 1_000_000) as u64;
-    let lo = SHUTDOWN_TIMEOUT_DEFAULT.as_secs();
-    let hi = SHUTDOWN_TIMEOUT_MAX.as_secs();
-    Duration::from_secs(if secs < lo {
-        lo
-    } else if secs > hi {
-        hi
-    } else {
-        secs
-    })
 }
 
 /// Where the controller is in its life.
@@ -149,8 +178,8 @@ pub struct Config {
     pub io_queue_depth: u32,
     /// Admin queue depth; both admin buffers must hold this many entries.
     pub admin_queue_depth: u32,
-    /// Timeout for admin commands.
-    pub admin_timeout: Duration,
+    /// The wait bounds (tests shorten them).
+    pub timeouts: Timeouts,
 }
 
 impl Config {
@@ -163,7 +192,7 @@ impl Config {
             quirks: quirks::pci_quirks(pci_id),
             io_queue_depth: quirks::DEFAULT_IO_QUEUE_DEPTH,
             admin_queue_depth: ADMIN_QUEUE_DEPTH,
-            admin_timeout: ADMIN_TIMEOUT,
+            timeouts: Timeouts::LINUX,
         }
     }
 }
@@ -273,7 +302,7 @@ impl<H: Hal> Controller<H> {
                 aer_outstanding: false,
             },
             identity: None,
-            shutdown_timeout: SHUTDOWN_TIMEOUT_DEFAULT,
+            shutdown_timeout: cfg.timeouts.shutdown_default,
             io_queue_depth,
             pending_event: None,
         })
@@ -350,9 +379,14 @@ impl<H: Hal> Controller<H> {
             depth: self.io_queue_depth,
         }
     }
-    /// The register region.
-    pub fn regs(&self) -> &H::Mmio {
+    /// The register region (BAR0).
+    pub fn mmio(&self) -> &H::Mmio {
         &self.regs
+    }
+    /// The wait bounds in use.
+    #[must_use]
+    pub const fn timeouts(&self) -> &Timeouts {
+        &self.cfg.timeouts
     }
     /// A second handle to the register region for an [`IoQueuePair`], so a
     /// caller with one BAR mapping need not construct another. Register
@@ -591,7 +625,7 @@ impl<H: Hal> Controller<H> {
         what: Wait,
     ) -> Result<(), Error> {
         let regs = &self.regs;
-        let r = wait_for(hal, timeout, READY_POLL_INTERVAL, || {
+        let r = wait_for(hal, timeout, self.cfg.timeouts.ready_poll, || {
             let c: Csts = regs.read(CSTS);
             if c.is_gone() {
                 return Some(Err(Error::ControllerGone));
@@ -670,15 +704,16 @@ impl<H: Hal> Controller<H> {
         let pending_event = &mut self.pending_event;
         // Linux learns of a dead controller when the 60 s timer fires and
         // `nvme_timeout()` reads CSTS. Reading CSTS on every poll would be an
-        // MMIO read per 100 us; once per FATAL_CHECK_INTERVAL fails fast on
-        // CFS or a vanished device without that cost.
+        // MMIO read per 100 us; once per `fatal_check` fails fast on CFS or
+        // a vanished device without that cost.
+        let t = self.cfg.timeouts;
         let mut last_check = hal.now();
-        let r = wait_for(hal, self.cfg.admin_timeout, ADMIN_POLL_INTERVAL, || {
+        let r = wait_for(hal, t.admin, t.admin_poll, || {
             if let Some(cqe) = Self::reap_admin(hal, regs, admin, pending_event, dstrd, Some(cid)) {
                 return Some(Ok(cqe));
             }
             let now = hal.now();
-            if now - last_check >= FATAL_CHECK_INTERVAL {
+            if now - last_check >= t.fatal_check {
                 last_check = now;
                 let csts: Csts = regs.read(CSTS);
                 if csts.is_gone() {
@@ -890,7 +925,7 @@ impl<H: Hal> Controller<H> {
             .into());
         }
         // linux: ctrl->shutdown_timeout from id->rtd3e
-        self.shutdown_timeout = shutdown_timeout(id.rtd3e);
+        self.shutdown_timeout = self.cfg.timeouts.shutdown(id.rtd3e);
         self.identity = Some(id);
         Ok(id)
     }
@@ -1168,9 +1203,10 @@ mod tests {
         assert_eq!(ready_timeout(1), Duration::from_secs(1));
         assert_eq!(ready_timeout(0), Duration::ZERO);
         assert_eq!(ready_timeout(255), Duration::from_secs(128));
-        assert_eq!(shutdown_timeout(0), Duration::from_secs(5));
-        assert_eq!(shutdown_timeout(1_000_000), Duration::from_secs(5));
-        assert_eq!(shutdown_timeout(10_000_000), Duration::from_secs(10));
-        assert_eq!(shutdown_timeout(u32::MAX), Duration::from_secs(60));
+        let t = Timeouts::LINUX;
+        assert_eq!(t.shutdown(0), Duration::from_secs(5));
+        assert_eq!(t.shutdown(1_000_000), Duration::from_secs(5));
+        assert_eq!(t.shutdown(10_000_000), Duration::from_secs(10));
+        assert_eq!(t.shutdown(u32::MAX), Duration::from_secs(60));
     }
 }

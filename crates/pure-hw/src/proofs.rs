@@ -4,6 +4,8 @@
 //! property over *all* inputs of the given bit width, so where a proptest
 //! samples, these exhaust.
 
+#![allow(dead_code)]
+
 use crate::bits::{Bits, Field};
 use crate::ring::{PhaseRing, Ring};
 
@@ -127,4 +129,61 @@ fn phase_ring_advance() {
         }
         i += 1;
     }
+}
+
+crate::flags! {
+    struct ProofFlags(u64) {
+        A = 0, "A";
+        B = 7, "B";
+        C = 63, "C";
+    }
+}
+
+/// `flags!` set algebra: `with` adds exactly the member's bit, `without`
+/// removes exactly it, `contains`/`intersects` agree with the bit tests,
+/// for every starting set.
+#[kani::proof]
+fn flags_set_algebra() {
+    let raw: u64 = kani::any();
+    let s = ProofFlags(raw);
+    let members = [ProofFlags::A, ProofFlags::B, ProofFlags::C];
+    let which: u8 = kani::any();
+    kani::assume(which < 3);
+    let m = members[which as usize];
+    assert_eq!(s.with(m).0, raw | m.0);
+    assert_eq!(s.without(m).0, raw & !m.0);
+    assert!(s.with(m).contains(m));
+    assert!(!s.without(m).contains(m));
+    assert_eq!(s.contains(m), raw & m.0 != 0);
+    assert_eq!(s.intersects(m), raw & m.0 != 0);
+    assert!(s.contains(ProofFlags::NONE));
+    assert_eq!(s.is_empty(), raw == 0);
+    assert_eq!((s | m).0, s.with(m).0);
+}
+
+/// `ByteSource` typed accessors over an array equal `from_le_bytes` of the
+/// same bytes, for every byte pattern and every in-range offset.
+#[kani::proof]
+fn byte_source_accessors_are_little_endian() {
+    use crate::bytes::ByteSource;
+    let bytes: [u8; 16] = kani::any();
+    let off: usize = kani::any();
+    kani::assume(off <= 8);
+    let s: &[u8] = &bytes;
+    assert_eq!(
+        s.u16_at(off),
+        u16::from_le_bytes([bytes[off], bytes[off + 1]])
+    );
+    assert_eq!(
+        bytes.u32_at(off),
+        u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+    );
+    let mut w = [0u8; 8];
+    w.copy_from_slice(&bytes[off..off + 8]);
+    assert_eq!(s.u64_at(off), u64::from_le_bytes(w));
+    assert_eq!(bytes.u8_at(off), bytes[off]);
+    assert_eq!(
+        s.array_at::<4>(off),
+        [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]
+    );
 }

@@ -141,21 +141,6 @@ impl<M: Mmio> Window<M> {
     pub const fn new(inner: M, base: usize) -> Self {
         Self { inner, base }
     }
-    /// The underlying region.
-    #[inline(always)]
-    pub fn inner(&self) -> &M {
-        &self.inner
-    }
-    /// Byte offset of this window inside the underlying region.
-    #[inline(always)]
-    pub const fn base(&self) -> usize {
-        self.base
-    }
-    /// Consume the window, returning the underlying region.
-    #[inline(always)]
-    pub fn into_inner(self) -> M {
-        self.inner
-    }
 }
 
 impl<M: Mmio> Mmio for Window<M> {
