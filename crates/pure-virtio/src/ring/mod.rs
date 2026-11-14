@@ -22,6 +22,17 @@
 //! buffer is a [`Segment`] (bus address and length), the token the caller
 //! gets back is whatever it put in.
 //!
+//! ## Why a virtqueue is not a `pure_hw::DescRing`
+//!
+//! `DescRing` is a host-produced ring whose tail is published with one
+//! 32-bit store to a doorbell register and whose entries are consumed in
+//! order. A virtqueue publishes its producer index as a 16-bit word *in
+//! memory* (`avail->idx`, or the packed descriptor's flags) and only then,
+//! conditionally on the device's event suppression, stores a notification;
+//! its descriptors are a free list, not a FIFO, because the device returns
+//! chains in any order. The index arithmetic that is shared (`need_event`,
+//! the wrap counters) is here as pure functions with Kani proofs instead.
+//!
 //! ## Memory ordering
 //!
 //! The queue issues every barrier `virtio_ring.c` does, as

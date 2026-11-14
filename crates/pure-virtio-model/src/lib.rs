@@ -43,14 +43,12 @@
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
-use pure_hw::pci::{
-    PCI_CAP_ID_VNDR, PCI_CAPABILITY_LIST, PCI_STATUS, PCI_STATUS_CAP_LIST, PciConfig,
-};
-use pure_hw::{BusAddr, Instant};
+use pure_hw::pci::{PCI_CAP_ID_VNDR, PCI_COMMAND, PciConfig};
+use pure_hw::{BusAddr, Instant, PciId};
+use pure_sim::pci::ConfigBytes;
 use pure_sim::{Bus, Device, Width};
 use pure_virtio::blk::BlkFeatures;
 use pure_virtio::blk::wire as blkw;
@@ -618,12 +616,6 @@ impl VirtioModel {
     #[must_use]
     pub fn queue(&self, i: u16) -> QueueInfo {
         self.queues[i as usize].info
-    }
-    /// MSI-X vectors currently asserted (and not yet cleared with
-    /// [`clear_vectors`](Self::clear_vectors)).
-    #[must_use]
-    pub fn asserted_vectors(&self) -> Vec<u16> {
-        self.vectors.iter().copied().collect()
     }
     /// The caller's interrupt handler ran: forget the asserted vectors
     /// (MSI-X is edge triggered).
@@ -1888,112 +1880,125 @@ impl Device for VirtioModel {
     fn irq_asserted(&self) -> bool {
         self.isr != 0 || !self.vectors.is_empty()
     }
+
+    /// The vectors raised since the last [`clear_vectors`](Self::clear_vectors).
+    fn asserted_vectors(&self) -> Vec<u16> {
+        self.vectors.iter().copied().collect()
+    }
 }
 
-/// The function's 256-byte configuration space, as a [`PciConfig`].
+/// The function's 256-byte configuration space, as a [`PciConfig`]: a
+/// [`pure_sim::pci::ConfigBytes`] filled the way QEMU fills a virtio-pci
+/// function's. Only the command register is writable.
 #[derive(Debug, Clone)]
-pub struct PciConfigModel {
-    bytes: RefCell<[u8; 256]>,
-}
+pub struct PciConfigModel(ConfigBytes);
 
 impl PciConfigModel {
     /// Build the configuration space for `cfg`: vendor `0x1af4`, the
     /// device id, subsystem ids, revision 0 (legacy) or 1 (modern), and
     /// for the modern transport QEMU's vendor capability list (common at
-    /// `0x40`... notify with multiplier 4, PCI_CFG window).
+    /// `0x40`, ISR, device, notify with multiplier 4, PCI_CFG window).
     #[must_use]
     pub fn new(cfg: &ModelConfig) -> Self {
-        let mut b = [0u8; 256];
-        b[0..2].copy_from_slice(&VENDOR_REDHAT_QUMRANET.to_le_bytes());
-        b[2..4].copy_from_slice(&cfg.pci_device_id().to_le_bytes());
-        b[0x08] = match cfg.transport {
-            TransportKind::Legacy => 0,
-            TransportKind::Modern => 1,
-        };
-        b[0x0a] = 0x00; // class: network/storage left generic
-        b[0x2c..0x2e].copy_from_slice(&VENDOR_REDHAT_QUMRANET.to_le_bytes());
         let sub: u16 = match cfg.backend {
             Backend::Net => 1,
             Backend::Blk => 2,
         };
-        b[0x2e..0x30].copy_from_slice(&sub.to_le_bytes());
+        let mut c = ConfigBytes::new()
+            .with_id(PciId::new(VENDOR_REDHAT_QUMRANET, cfg.pci_device_id()))
+            .with_subsystem(PciId::new(VENDOR_REDHAT_QUMRANET, sub))
+            .with_revision(match cfg.transport {
+                TransportKind::Legacy => 0,
+                TransportKind::Modern => 1,
+            });
         if cfg.transport == TransportKind::Modern {
-            b[PCI_STATUS as usize] |= PCI_STATUS_CAP_LIST as u8;
-            b[PCI_CAPABILITY_LIST as usize] = 0x40;
-            let mut put =
-                |pos: usize, next: u8, len: u8, ty: u8, bar: u8, off: u32, length: u32| {
-                    b[pos] = PCI_CAP_ID_VNDR;
-                    b[pos + 1] = next;
-                    b[pos + 2] = len;
-                    b[pos + 3] = ty;
-                    b[pos + 4] = bar;
-                    b[pos + 8..pos + 12].copy_from_slice(&off.to_le_bytes());
-                    b[pos + 12..pos + 16].copy_from_slice(&length.to_le_bytes());
-                };
-            put(
-                0x40,
-                0x50,
+            // `struct virtio_pci_cap` after its two-byte header: cap_len,
+            // cfg_type, bar, id, padding[2], offset, length (then
+            // `notify_off_multiplier` for the notify capability).
+            let body = |len: u8, ty: u8, bar: u8, off: u32, length: u32, mult: Option<u32>| {
+                let mut b = [0u8; 18];
+                b[0] = len;
+                b[1] = ty;
+                b[2] = bar;
+                b[6..10].copy_from_slice(&off.to_le_bytes());
+                b[10..14].copy_from_slice(&length.to_le_bytes());
+                if let Some(m) = mult {
+                    b[14..18].copy_from_slice(&m.to_le_bytes());
+                }
+                b
+            };
+            let region = REGION_LEN as u32;
+            c.add_capability(
+                PCI_CAP_ID_VNDR,
                 16,
-                cap::CAP_COMMON_CFG,
-                MODERN_BAR,
-                COMMON_OFF as u32,
-                COMMON_LEN,
+                &body(
+                    16,
+                    cap::CAP_COMMON_CFG,
+                    MODERN_BAR,
+                    COMMON_OFF as u32,
+                    COMMON_LEN,
+                    None,
+                ),
             );
-            put(
-                0x50,
-                0x60,
+            c.add_capability(
+                PCI_CAP_ID_VNDR,
                 16,
-                cap::CAP_ISR_CFG,
-                MODERN_BAR,
-                ISR_OFF as u32,
-                REGION_LEN as u32,
+                &body(
+                    16,
+                    cap::CAP_ISR_CFG,
+                    MODERN_BAR,
+                    ISR_OFF as u32,
+                    region,
+                    None,
+                ),
             );
-            put(
-                0x60,
-                0x70,
+            c.add_capability(
+                PCI_CAP_ID_VNDR,
                 16,
-                cap::CAP_DEVICE_CFG,
-                MODERN_BAR,
-                DEVICE_OFF as u32,
-                REGION_LEN as u32,
+                &body(
+                    16,
+                    cap::CAP_DEVICE_CFG,
+                    MODERN_BAR,
+                    DEVICE_OFF as u32,
+                    region,
+                    None,
+                ),
             );
-            put(
-                0x70,
-                0x84,
+            c.add_capability(
+                PCI_CAP_ID_VNDR,
                 20,
-                cap::CAP_NOTIFY_CFG,
-                MODERN_BAR,
-                NOTIFY_OFF as u32,
-                REGION_LEN as u32,
+                &body(
+                    20,
+                    cap::CAP_NOTIFY_CFG,
+                    MODERN_BAR,
+                    NOTIFY_OFF as u32,
+                    region,
+                    Some(NOTIFY_MULT),
+                ),
             );
-            put(0x84, 0x00, 20, cap::CAP_PCI_CFG, 0, 0, 0);
-            b[0x80..0x84].copy_from_slice(&NOTIFY_MULT.to_le_bytes());
+            c.add_capability(
+                PCI_CAP_ID_VNDR,
+                20,
+                &body(20, cap::CAP_PCI_CFG, 0, 0, 0, None),
+            );
         }
-        Self {
-            bytes: RefCell::new(b),
-        }
+        Self(c)
     }
     /// The raw bytes.
     #[must_use]
     pub fn bytes(&self) -> [u8; 256] {
-        *self.bytes.borrow()
+        self.0.bytes()
     }
 }
 
 impl PciConfig for PciConfigModel {
     fn read32(&self, offset: u16) -> u32 {
-        let b = self.bytes.borrow();
-        let o = (offset as usize) & !3;
-        if o + 4 > 256 {
-            return u32::MAX;
-        }
-        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+        self.0.read32(offset)
     }
     fn write32(&self, offset: u16, value: u32) {
         // Only the command register is writable here.
-        let o = (offset as usize) & !3;
-        if o == 4 {
-            self.bytes.borrow_mut()[4..8].copy_from_slice(&value.to_le_bytes());
+        if offset & !3 == PCI_COMMAND {
+            self.0.write32(offset, value);
         }
     }
 }

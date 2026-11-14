@@ -36,22 +36,32 @@ cargo fmt --all && treefmt                   # before committing
   `Config.timeouts` (bound `x`, poll interval `x_poll`); bounds computed
   from device registers are pure functions beside it.
 - Shared shapes, so a reader of one driver can read the next: the
-  constructor is `Controller::new(.., cfg: Config)` and touches nothing, and
-  `Config::for_pci(..)` fills Linux's defaults; the quirk set is a
-  `pure_hw::flags!` type keyed on `pure_hw::PciId` (`pci_quirks` for id →
-  flags tables, `board_for` for id → board tables); payload arrives as
-  `pure_hw::Segment`s; a host-produced ring with a tail register is a
-  `pure_hw::DescRing`; the error enum has `Timeout { waiting_for: Wait, .. }`,
-  `ControllerGone`, `Invalid(Invalid)`, `Unsupported`; `lib.rs` has a
-  "Lifecycle" table (attach / handoff / reset / configure / start / stop /
-  recover) and the same headings as the other three; DMA'd spec structures
-  are read through `pure_hw::ByteSource`; `log!` messages start with the
-  crate name (`"nvme: "`, `"xhci: "`); benches and unit tests use
-  `pure_hw::NopHal` with `ArrayMmio`/`HostDma`, never a private no-op `Hal`.
-- Device models: `ModelConfig`, `inject(..)`, `vanish()`, `asserted_vectors()`
-  for MSI-X, and `pure_sim::regfile::DwordRegs` under `Device` for a
-  dword register file; the model decodes with the driver's `wire` module
-  but writes its behaviour independently.
+  constructor is `Controller::new(.., cfg: Config)` and touches nothing;
+  `Config::for_pci(<Linux's table key>)` fills Linux's defaults and
+  `Config::for_pci_config(&impl PciConfig, ..)` reads the key from
+  configuration space; anything Linux does to configuration space at probe
+  is a `Controller` method taking `&impl PciConfig` (`init_pci`,
+  `flush_desc_rings`); the quirk set is a `pure_hw::flags!` type keyed on
+  `pure_hw::PciId` (`pci_quirks` for id → flags tables, `board_for` for id →
+  board tables); payload arrives as `pure_hw::Segment`s; a host-produced ring
+  with a tail register is a `pure_hw::DescRing`; a device with several
+  register interfaces puts them behind a crate trait and keeps one
+  `Controller<X: Transport>`; a command ring with a response ring follows
+  the "command channel" shape in ARCHITECTURE.md; the error enum has
+  `Timeout { waiting_for: Wait, .. }`, `ControllerGone`, `Invalid(Invalid)`,
+  `Unsupported`; `lib.rs` has a "Lifecycle" table (attach / handoff / reset /
+  configure / start / stop / recover) and the same headings as the other
+  five; DMA'd spec structures are read through `pure_hw::ByteSource`; `log!`
+  messages start with the crate name (`"nvme: "`, `"xhci: "`); benches and
+  unit tests use `pure_hw::NopHal` with `ArrayMmio`/`HostDma`, never a
+  private no-op `Hal`.
+- Device models: `ModelConfig` + `config()`, `inject(..)`, `vanish()`,
+  `Device::asserted_vectors` when the model emulates MSI-X, and
+  `pure_sim::regfile::DwordRegs` under `Device` for a dword register file;
+  the model decodes with the driver's `wire` module but writes its
+  behaviour independently. Tests use `pure_sim::trace::*` for trace
+  assertions and `pure_sim::pci::ConfigBytes` for a configuration space;
+  `tests/common/mod.rs` keeps `world`/`world_with`/`bring_up`.
 - Fences are the driver's job. A method that hands memory to the device
   (doorbell, cycle-bit flip, descriptor publish) takes `hal: &H` and issues
   `Fence::DmaWrite` itself; a method that reads device-written memory issues

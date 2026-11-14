@@ -21,11 +21,9 @@ use pure_hw::Mmio;
 // Common header (`PCI_*` in pci_regs.h).
 const VENDOR_ID: u16 = 0x00;
 const COMMAND: u16 = 0x04;
-const STATUS: u16 = 0x06;
 const CLASS_REVISION: u16 = 0x08;
 const HEADER_TYPE: u16 = 0x0e;
 const BASE_ADDRESS_0: u16 = 0x10;
-const CAPABILITY_LIST: u16 = 0x34;
 // Type 1 (bridge) header.
 const PRIMARY_BUS: u16 = 0x18;
 const SECONDARY_BUS: u16 = 0x19;
@@ -43,7 +41,6 @@ const BRIDGE_CONTROL: u16 = 0x3e;
 const COMMAND_IO: u16 = 1 << 0;
 const COMMAND_MEMORY: u16 = 1 << 1;
 const COMMAND_MASTER: u16 = 1 << 2;
-const STATUS_CAP_LIST: u16 = 1 << 4;
 const HEADER_TYPE_MASK: u8 = 0x7f;
 const HEADER_TYPE_MULTI_FUNCTION: u8 = 0x80;
 const HEADER_TYPE_NORMAL: u8 = 0;
@@ -55,14 +52,6 @@ const BAR_MEM_TYPE_64: u32 = 0b10 << 1;
 const BAR_MEM_PREFETCH: u32 = 1 << 3;
 const BAR_MEM_ADDR_MASK: u32 = !0xf;
 const BAR_IO_ADDR_MASK: u32 = !0x3;
-
-const CAP_ID_MSI: u8 = 0x05;
-const CAP_ID_EXP: u8 = 0x10;
-const CAP_ID_MSIX: u8 = 0x11;
-const MSIX_FLAGS: u16 = 2;
-const MSIX_FLAGS_QSIZE: u16 = 0x7ff;
-const MSIX_TABLE: u16 = 4;
-const MSIX_TABLE_BIR: u32 = 0x7;
 
 /// Upper bound on functions we record; `-M virt` has a handful.
 pub const MAX_DEVICES: usize = 32;
@@ -531,31 +520,26 @@ fn assign_bar<C: ConfigSpace>(
     )
 }
 
+/// Summarise the capability list (`pure_hw::Capabilities` does the walk,
+/// with Linux's TTL and floor).
 fn read_caps<C: ConfigSpace>(cfg: &C, bdf: Bdf) -> Caps {
+    use pure_hw::pci::{
+        PCI_CAP_ID_EXP, PCI_CAP_ID_MSI, PCI_CAP_ID_MSIX, PCI_MSIX_FLAGS, PCI_MSIX_FLAGS_QSIZE,
+        PCI_MSIX_TABLE, PCI_MSIX_TABLE_BIR, PciConfig,
+    };
+    let fc = FunctionConfig::new(cfg, bdf);
     let mut caps = Caps::default();
-    if cfg.read16(bdf, STATUS) & STATUS_CAP_LIST == 0 {
-        return caps;
-    }
-    let mut ptr = u16::from(cfg.read8(bdf, CAPABILITY_LIST) & !3);
-    // 48 is the most 8-byte capabilities that fit in 192 bytes; bounds a
-    // malformed, looping list.
-    for _ in 0..48 {
-        if ptr < 0x40 {
-            break;
-        }
-        let id = cfg.read8(bdf, ptr);
-        let next = cfg.read8(bdf, ptr + 1) & !3;
-        match id {
-            CAP_ID_MSI => caps.msi = true,
-            CAP_ID_EXP => caps.pcie = true,
-            CAP_ID_MSIX => {
+    for cap in fc.capabilities() {
+        match cap.id {
+            PCI_CAP_ID_MSI => caps.msi = true,
+            PCI_CAP_ID_EXP => caps.pcie = true,
+            PCI_CAP_ID_MSIX => {
                 caps.msix = true;
-                caps.msix_table_size = (cfg.read16(bdf, ptr + MSIX_FLAGS) & MSIX_FLAGS_QSIZE) + 1;
-                caps.msix_table_bar = (cfg.read32(bdf, ptr + MSIX_TABLE) & MSIX_TABLE_BIR) as u8;
+                caps.msix_table_size = (cap.read16(&fc, PCI_MSIX_FLAGS) & PCI_MSIX_FLAGS_QSIZE) + 1;
+                caps.msix_table_bar = (cap.read32(&fc, PCI_MSIX_TABLE) & PCI_MSIX_TABLE_BIR) as u8;
             }
             _ => {}
         }
-        ptr = u16::from(next);
     }
     caps
 }

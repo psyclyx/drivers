@@ -25,7 +25,7 @@
 use core::time::Duration;
 
 use pure_hw::wait::{WaitError, wait_field, wait_for};
-use pure_hw::{DmaBuffer, Field, Hal, Mmio, log};
+use pure_hw::{DmaBuffer, Field, Hal, Mmio, PciConfig, log};
 
 use crate::error::{Error, Invalid, Unsupported, Wait};
 use crate::io::{IoQueuePair, QueueGeometry};
@@ -194,6 +194,10 @@ impl Config {
             admin_queue_depth: ADMIN_QUEUE_DEPTH,
             timeouts: Timeouts::LINUX,
         }
+    }
+    /// [`for_pci`](Self::for_pci) with the id read from configuration space.
+    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Self {
+        Self::for_pci(PciId::read_from(cfg))
     }
 }
 
@@ -1182,6 +1186,14 @@ impl From<PrpError> for Invalid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn for_pci_config_reads_the_id() {
+        let pci = pure_sim::pci::ConfigBytes::new().with_id(PciId::new(0x8086, 0x0953));
+        let cfg = Config::for_pci_config(&pci);
+        assert_eq!(cfg, Config::for_pci(PciId::new(0x8086, 0x0953)));
+        assert!(!cfg.quirks.is_empty(), "the Intel 750 row applies");
+    }
 
     #[test]
     fn timeouts_match_linux_arithmetic() {

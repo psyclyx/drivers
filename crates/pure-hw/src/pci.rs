@@ -43,6 +43,20 @@ impl PciId {
             cfg.read16(PCI_SUBSYSTEM_ID),
         )
     }
+
+    /// `PCI_REVISION_ID` of `cfg`.
+    #[inline]
+    pub fn read_revision_from<C: PciConfig + ?Sized>(cfg: &C) -> u8 {
+        cfg.read8(PCI_REVISION_ID)
+    }
+
+    /// The 24-bit class code of `cfg` (base class, sub-class, programming
+    /// interface: the top three bytes of `PCI_CLASS_REVISION`, as
+    /// `pci_dev.class` holds it).
+    #[inline]
+    pub fn read_class_from<C: PciConfig + ?Sized>(cfg: &C) -> u32 {
+        cfg.read32(PCI_CLASS_REVISION) >> 8
+    }
 }
 
 impl core::fmt::Display for PciId {
@@ -64,6 +78,11 @@ pub const PCI_STATUS: u16 = 0x06;
 pub const PCI_STATUS_CAP_LIST: u16 = 0x10;
 /// `PCI_REVISION_ID`: 8 bits.
 pub const PCI_REVISION_ID: u16 = 0x08;
+/// `PCI_CLASS_REVISION`: the class code in the high 24 bits, the revision
+/// in the low 8.
+pub const PCI_CLASS_REVISION: u16 = 0x08;
+/// `PCI_CLASS_DEVICE`: 16 bits, base class and sub-class.
+pub const PCI_CLASS_DEVICE: u16 = 0x0a;
 /// `PCI_SUBSYSTEM_VENDOR_ID`: 16 bits (type 0 header).
 pub const PCI_SUBSYSTEM_VENDOR_ID: u16 = 0x2c;
 /// `PCI_SUBSYSTEM_ID`: 16 bits (type 0 header).
@@ -86,6 +105,16 @@ pub const PCI_CAP_ID_EXP: u8 = 0x10;
 pub const PCI_CAP_ID_MSIX: u8 = 0x11;
 /// `PCI_STD_NUM_BARS`.
 pub const PCI_STD_NUM_BARS: u8 = 6;
+/// `PCI_MSIX_FLAGS`: the 16-bit message control word of an MSI-X
+/// capability, at this offset into it.
+pub const PCI_MSIX_FLAGS: u16 = 2;
+/// `PCI_MSIX_FLAGS_QSIZE`: table size minus one, in `PCI_MSIX_FLAGS`.
+pub const PCI_MSIX_FLAGS_QSIZE: u16 = 0x7ff;
+/// `PCI_MSIX_TABLE`: the 32-bit table offset/BIR word of an MSI-X
+/// capability, at this offset into it.
+pub const PCI_MSIX_TABLE: u16 = 4;
+/// `PCI_MSIX_TABLE_BIR`: the BAR index in `PCI_MSIX_TABLE`.
+pub const PCI_MSIX_TABLE_BIR: u32 = 0x7;
 /// First byte offset a capability may live at (the standard header ends at
 /// 0x40; `__pci_find_next_cap_ttl()` stops below it).
 pub const PCI_CAP_MIN_OFFSET: u8 = 0x40;
@@ -344,6 +373,11 @@ mod tests {
         c.write8(0x09, 0xab);
         c.write16(0x0a, 0xcdef);
         assert_eq!(c.read32(0x08), 0xcdef_ab00);
+        assert_eq!(PciId::read_revision_from(&c), 0);
+        assert_eq!(PciId::read_class_from(&c), 0x00cd_efab);
+        c.write8(0x08, 0x21);
+        assert_eq!(PciId::read_revision_from(&c), 0x21);
+        assert_eq!(c.read16(PCI_CLASS_DEVICE), 0xcdef);
         assert_eq!(c.read8(0x09), 0xab);
         assert_eq!(c.read16(0x0a), 0xcdef);
         let r: &Bytes = &c;

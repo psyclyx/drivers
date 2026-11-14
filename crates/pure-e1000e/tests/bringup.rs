@@ -179,7 +179,7 @@ fn msix_vectors_and_itr_are_programmed() {
     });
     // up() triggers an LSC so the first watchdog runs: the "other" vector fires.
     assert!(sim.irq_asserted());
-    let vectors = sim.with_device(|m, _| m.asserted_vectors());
+    let vectors = sim.asserted_vectors();
     assert_eq!(vectors, vec![2]);
     let ev = ctrl.handle_icr(&sim);
     assert!(ev.asserted && ev.link_change);
@@ -328,4 +328,51 @@ fn mmio_handle_is_bar0() {
         h.read(regs::PBA).0,
         sim.with_device(|m, _| m.reg(regs::PBA.offset))
     );
+}
+
+#[test]
+fn for_pci_config_reads_the_id() {
+    use pure_sim::pci::ConfigBytes;
+    let pci = ConfigBytes::new().with_id(QEMU_ID);
+    let cfg = Config::for_pci_config(&pci).expect("e1000_pci_tbl binds the 82574L");
+    assert_eq!(cfg.pci_id, QEMU_ID);
+    assert_eq!(cfg.board.mac, Config::for_pci(QEMU_ID).unwrap().board.mac);
+    let unknown = ConfigBytes::new().with_id(PciId::new(0x8086, 0x0001));
+    assert!(matches!(
+        Config::for_pci_config(&unknown),
+        Err(Error::Invalid(pure_e1000e::error::Invalid::UnknownDevice(
+            _
+        )))
+    ));
+}
+
+#[test]
+fn flush_desc_rings_reads_hang_state_from_config_space() {
+    use pure_sim::pci::ConfigBytes;
+    let (sim, mut ctrl, mut tx, _rx, _bufs) = live(ModelConfig::default());
+    let pci = ConfigBytes::new().with_id(QEMU_ID);
+    // Not in the faulty state: only the MULR fix bit is set, nothing flushed.
+    sim.clear_trace();
+    sim.run(ctrl.flush_desc_rings(&sim, &mut tx, &pci)).unwrap();
+    assert_ne!(
+        sim.with_device(|m, _| m.reg(regs::FEXTNVM11.offset))
+            & regs::ich::FEXTNVM11_DISABLE_MULR_FIX,
+        0
+    );
+    assert!(sim.with_device(|m, _| m.take_transmitted()).is_none());
+    assert_eq!(count_writes(&sim.trace(), regs::RCTL.offset), 0);
+    assert_eq!(tx.in_flight(), 0);
+    // FLUSH_DESC_REQUIRED: one 512-byte descriptor through the Tx ring, the
+    // word re-read (still set), so the Rx ring is flushed too: RCTL.EN off,
+    // RXDCTL reprogrammed, RCTL.EN on, off.
+    pci.set16(regs::PCICFG_DESC_RING_STATUS, regs::FLUSH_DESC_REQUIRED);
+    sim.clear_trace();
+    sim.run(ctrl.flush_desc_rings(&sim, &mut tx, &pci)).unwrap();
+    let sent = sim
+        .with_device(|m, _| m.take_transmitted())
+        .expect("the flush descriptor was transmitted");
+    assert_eq!(sent.len(), 512);
+    assert_eq!(count_writes(&sim.trace(), regs::RCTL.offset), 3);
+    assert_eq!(count_writes(&sim.trace(), regs::rxdctl(0).offset), 1);
+    assert!(!Rctl(sim.with_device(|m, _| m.reg(regs::RCTL.offset))).is_set(Rctl::EN));
 }

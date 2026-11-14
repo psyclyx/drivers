@@ -11,7 +11,7 @@ use pure_e1000e::tx::{Segment, TxFlags, TxHandle, TxQueue};
 use pure_e1000e::wire::DESC_SIZE;
 use pure_e1000e::{Error, PciId};
 use pure_e1000e_model::{E1000eModel, ModelConfig};
-use pure_sim::{Access, BusAddr, DmaBuffer, Sim, SimDma, Width};
+use pure_sim::{BusAddr, DmaBuffer, Sim, SimDma};
 
 pub type S = Sim<E1000eModel>;
 pub type Ctrl = Controller<S>;
@@ -167,19 +167,11 @@ pub fn frame_bytes(bufs: &[Dma], posted: &[BusAddr], f: &RxFrame) -> Vec<u8> {
     v
 }
 
-/// Index of the first 32-bit write to `offset` satisfying `pred`.
-pub fn find_write(trace: &[Access], offset: usize, pred: impl Fn(u64) -> bool) -> Option<usize> {
-    trace.iter().position(|a| {
-        matches!(a, Access::Write { offset: o, width: Width::W32 | Width::W64, value } if *o == offset && pred(*value))
-    })
-}
+#[allow(unused_imports)]
+pub use pure_sim::trace::find_write;
 
-pub fn count_writes(trace: &[Access], offset: usize) -> usize {
-    trace
-        .iter()
-        .filter(|a| matches!(a, Access::Write { offset: o, .. } if *o == offset))
-        .count()
-}
+#[allow(unused_imports)]
+pub use pure_sim::trace::count_writes;
 
 pub const fn desc_bytes(count: u32) -> usize {
     count as usize * DESC_SIZE

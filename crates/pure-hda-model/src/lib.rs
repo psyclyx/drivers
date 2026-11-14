@@ -916,16 +916,6 @@ impl HdaModel {
     pub fn vanish(&mut self) {
         self.gone = true;
     }
-    /// MSI vectors asserted (the controller has one; vector 0 when the
-    /// global interrupt status and enable are both set).
-    #[must_use]
-    pub fn asserted_vectors(&self) -> Vec<u16> {
-        if self.irq_asserted() {
-            vec![0]
-        } else {
-            Vec::new()
-        }
-    }
     /// Codec `cad`, if present.
     #[must_use]
     pub fn codec(&self, cad: u8) -> Option<&VirtualCodec> {

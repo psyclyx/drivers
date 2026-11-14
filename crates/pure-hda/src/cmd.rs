@@ -375,34 +375,15 @@ impl<D: DmaBuffer> CommandIo<D> {
 pub mod immediate {
     use super::{Irs, Mmio, Verb, regs};
 
-    /// Is the interface free (`IRS.BUSY` clear)? All ones counts as busy.
-    #[inline]
-    #[must_use]
-    pub fn is_idle<M: Mmio>(mmio: &M) -> bool {
-        let irs: Irs = mmio.read(regs::IRS);
-        !irs.is_set(Irs::BUSY) && irs.0 != u16::MAX
-    }
-    /// Start `verb` (`azx_single_send_cmd` once `BUSY` is clear): clear
-    /// `VALID` (RW1C), write `IC`, set `BUSY`.
+    /// Start `verb` (`azx_single_send_cmd` once `IRS.BUSY` is clear): clear
+    /// `VALID` (RW1C), write `IC`, set `BUSY`. The waits around it
+    /// (`BUSY` clear before, `VALID` set after, then `IR`) are
+    /// `pure_hw::wait::wait_bit` in `Controller::single_cmd`.
     #[inline]
     pub fn start<M: Mmio>(mmio: &M, verb: Verb) {
-        let irs: Irs = mmio.read(regs::IRS);
-        mmio.write(regs::IRS, irs.with(Irs::VALID, 1));
+        mmio.modify(regs::IRS, |irs| irs.with(Irs::VALID, 1));
         mmio.write(regs::IC, verb.0);
-        let irs: Irs = mmio.read(regs::IRS);
-        mmio.write(regs::IRS, irs.with(Irs::BUSY, 1));
-    }
-    /// The response if `IRS.VALID` is set (`azx_single_wait_for_response`
-    /// loop body): reads `IR`.
-    #[inline]
-    #[must_use]
-    pub fn poll<M: Mmio>(mmio: &M) -> Option<u32> {
-        let irs: Irs = mmio.read(regs::IRS);
-        if irs.0 != u16::MAX && irs.is_set(Irs::VALID) {
-            Some(mmio.read(regs::IR))
-        } else {
-            None
-        }
+        mmio.modify(regs::IRS, |irs| irs.with(Irs::BUSY, 1));
     }
 }
 
@@ -544,18 +525,15 @@ mod tests {
     #[test]
     fn immediate_interface() {
         let mmio = ArrayMmio::<0x60>::new();
-        assert!(immediate::is_idle(&mmio));
         let v = Verb::get_parameter(0, 0, 0).unwrap();
-        mmio.set_word(0x68, 0x0002); // stale VALID
+        // A stale VALID and an unrelated upper half survive the two RMWs.
+        mmio.set_word(0x68, 0xabcd_0002);
         immediate::start(&mmio, v);
         assert_eq!(mmio.word(0x60), v.0);
-        assert_eq!(mmio.word(0x68) & 0xffff, 0x0003);
-        assert!(!immediate::is_idle(&mmio));
-        assert_eq!(immediate::poll(&mmio), Some(0)); // VALID still set in the array
-        mmio.set_word(0x68, 0x0001);
-        assert_eq!(immediate::poll(&mmio), None);
-        mmio.set_word(0x68, 0xffff);
-        assert!(!immediate::is_idle(&mmio));
-        assert_eq!(immediate::poll(&mmio), None);
+        assert_eq!(
+            mmio.word(0x68),
+            0xabcd_0003,
+            "VALID written back (RW1C), BUSY set"
+        );
     }
 }

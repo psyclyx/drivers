@@ -91,7 +91,7 @@
 //!
 //! ```text
 //! probe:
-//!   cfg  = Config::for_pci(PciId::new(vendor, device))   // quirks::pci_quirks
+//!   cfg  = Config::for_pci_config(&pci_config)         // quirks::pci_quirks; or for_pci(id)
 //!   ctrl = Controller::new(bar0, admin_sq, admin_cq, cfg)?
 //!   ctrl.enable(hal).await?                               // disable, program AQ, enable, wait RDY
 //!   id   = ctrl.identify_controller(hal, &mut buf).await? // + identify-keyed quirks

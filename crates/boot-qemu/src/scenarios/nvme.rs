@@ -14,10 +14,11 @@ use pure_hw::wait::wait_for;
 use pure_hw::{DmaBuffer, Hal, hal::block_on};
 use pure_nvme::prp::build_contiguous_prps;
 use pure_nvme::wire::nvm::ReadWrite;
-use pure_nvme::{Completion, Config, Controller, IoQueuePair, PciId};
+use pure_nvme::{Completion, Config, Controller, IoQueuePair};
 
 use crate::ctx::{Ctx, DEVICE_QEMU_NVME, VENDOR_REDHAT_QEMU};
 use crate::hal::QemuHal;
+use crate::pci::FunctionConfig;
 use crate::runner::{Failure, Result};
 use crate::scenarios::basics::bar0;
 use crate::{ensure, fail, println, skip};
@@ -89,7 +90,7 @@ pub fn io_roundtrip(ctx: &mut Ctx) -> Result {
         skip!("no NVMe controller on the bus");
     };
     let regs = bar0(&func)?;
-    let cfg = Config::for_pci(PciId::new(func.vendor, func.device));
+    let cfg = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf));
     println!(
         "  config: page shift {}, admin depth {}, io depth {}, quirks {:?}",
         cfg.page_shift, cfg.admin_queue_depth, cfg.io_queue_depth, cfg.quirks

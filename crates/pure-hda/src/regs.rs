@@ -307,10 +307,37 @@ pub const MAX_BDL_ENTRIES: usize = BDL_SIZE / 16;
 pub const MAX_FRAG: u32 = 32;
 /// Linux's artificial per-stream buffer limit (`AZX_MAX_BUF_SIZE`, 4 MiB).
 pub const MAX_BUF_SIZE: u32 = 4 * 1024 * 1024;
-/// PCI configuration offset of the Traffic Class Select register
-/// (`AZX_PCIREG_TCSEL`); `azx_init_pci` clears bits 0-2 unless
-/// `NO_TCSEL`. The caller owns configuration space.
-pub const PCIREG_TCSEL: u8 = 0x44;
+// ---------------------------------------------------------------------------
+// PCI configuration space (`azx_init_pci`; `sound/hda/controllers/intel.c`)
+// ---------------------------------------------------------------------------
+
+/// `AZX_PCIREG_TCSEL`: the Traffic Class Select byte; `azx_init_pci` clears
+/// bits 0-2 unless `NO_TCSEL` ("clears playback static on some HD Audio
+/// codecs").
+pub const PCIREG_TCSEL: u16 = 0x44;
+/// The `TCSEL` bits `azx_init_pci` clears.
+pub const PCIREG_TCSEL_MASK: u8 = 0x07;
+/// `ATI_SB450_HDAUDIO_MISC_CNTR2_ADDR`: the ATI SB450..SB900 / AMD Hudson
+/// miscellaneous control byte holding the snoop enable.
+pub const ATI_SB450_HDAUDIO_MISC_CNTR2_ADDR: u16 = 0x42;
+/// `ATI_SB450_HDAUDIO_ENABLE_SNOOP`.
+pub const ATI_SB450_HDAUDIO_ENABLE_SNOOP: u8 = 0x02;
+/// The bits of `ATI_SB450_HDAUDIO_MISC_CNTR2_ADDR` `azx_init_pci` rewrites.
+pub const ATI_SB450_HDAUDIO_SNOOP_MASK: u8 = 0x07;
+/// `NVIDIA_HDA_TRANSREG_ADDR`.
+pub const NVIDIA_HDA_TRANSREG_ADDR: u16 = 0x4e;
+/// `NVIDIA_HDA_ENABLE_COHBITS`: written under a `0x0f` mask.
+pub const NVIDIA_HDA_ENABLE_COHBITS: u8 = 0x0f;
+/// `NVIDIA_HDA_ISTRM_COH`: input stream coherence byte.
+pub const NVIDIA_HDA_ISTRM_COH: u16 = 0x4d;
+/// `NVIDIA_HDA_OSTRM_COH`: output stream coherence byte.
+pub const NVIDIA_HDA_OSTRM_COH: u16 = 0x4c;
+/// `NVIDIA_HDA_ENABLE_COHBIT`: written under a `0x01` mask.
+pub const NVIDIA_HDA_ENABLE_COHBIT: u8 = 0x01;
+/// `INTEL_SCH_HDA_DEVC`: the SCH/PCH device-control word.
+pub const INTEL_SCH_HDA_DEVC: u16 = 0x78;
+/// `INTEL_SCH_HDA_DEVC_NOSNOOP`: set when snooping is off.
+pub const INTEL_SCH_HDA_DEVC_NOSNOOP: u16 = 1 << 11;
 /// Wall clock frequency in Hz (`WALLCLK` "24Mhz source").
 pub const WALLCLK_HZ: u32 = 24_000_000;
 

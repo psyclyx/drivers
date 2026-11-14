@@ -403,7 +403,7 @@ fn multiqueue_pairs_are_independent() {
     assert!(rx[0].poll_used(&sim).is_none());
     let u = rx[1].poll_used(&sim).unwrap();
     assert_eq!(u.token, 2);
-    assert_eq!(sim.with_device(|m, _| m.asserted_vectors()), [2]);
+    assert_eq!(sim.asserted_vectors(), [2]);
     sim.with_device(|m, _| m.clear_vectors());
     // Transmit on pair 0 raises vector 1.
     let hdr = sim.alloc(12, 16);
@@ -417,7 +417,7 @@ fn multiqueue_pairs_are_independent() {
     )
     .unwrap();
     tx[0].kick(&sim);
-    assert_eq!(sim.with_device(|m, _| m.asserted_vectors()), [1]);
+    assert_eq!(sim.asserted_vectors(), [1]);
     assert_eq!(tx[0].poll_used(&sim).unwrap().token, 7);
     assert!(tx[1].poll_used(&sim).is_none());
 }
@@ -428,7 +428,7 @@ fn link_status_and_announce() {
     assert!(w.dev.link_up());
     w.ctrl.set_config_vector(Some(0)).unwrap();
     w.sim.with_device(|m, _| m.set_link(false));
-    assert_eq!(w.sim.with_device(|m, _| m.asserted_vectors()), [0]);
+    assert_eq!(w.sim.asserted_vectors(), [0]);
     let ev = w.dev.config_changed(&w.ctrl).unwrap();
     assert_eq!(
         ev,

@@ -11,7 +11,7 @@
 use core::fmt;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use pure_hw::{DmaBuffer, Hal, Mmio, PciId, hal::block_on};
+use pure_hw::{DmaBuffer, Hal, Mmio, hal::block_on};
 use pure_xhci::wire::usb::{SetupPacket, descriptor};
 use pure_xhci::wire::{ConfigDescriptor, DeviceDescriptor};
 use pure_xhci::{
@@ -21,6 +21,7 @@ use pure_xhci::{
 
 use crate::ctx::{Ctx, DEVICE_QEMU_XHCI, VENDOR_REDHAT_QEMU};
 use crate::hal::QemuHal;
+use crate::pci::FunctionConfig;
 use crate::runner::{Failure, Result};
 use crate::scenarios::basics::bar0;
 use crate::{ensure, fail, println, skip};
@@ -91,11 +92,7 @@ pub fn enumerate_device(ctx: &mut Ctx) -> Result {
     };
     let regs = bar0(&func)?;
     let hci_version = (regs.read32(0) >> 16) as u16;
-    let cfg = Config::for_pci(
-        PciId::new(func.vendor, func.device),
-        func.revision,
-        hci_version,
-    );
+    let cfg = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf), hci_version);
     let quirks = cfg.quirks;
     let ctrl = Controller::new(regs, cfg).map_err(err)?;
     let caps = ctrl.capabilities();

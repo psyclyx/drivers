@@ -21,10 +21,11 @@ use pure_hda::stream::{Direction, PeriodGeometry};
 use pure_hda::wire::verb::{param, verb};
 use pure_hda::wire::{PowerState, WidgetType};
 use pure_hda::{Config, Controller, PciId, Segment, StreamFormat};
-use pure_hw::{DmaBuffer, Hal, hal::block_on};
+use pure_hw::{DmaBuffer, Hal, PciConfig, hal::block_on};
 
 use crate::ctx::Ctx;
 use crate::hal::QemuHal;
+use crate::pci::FunctionConfig;
 use crate::runner::{Failure, Result};
 use crate::scenarios::basics::bar0;
 use crate::{ensure, fail, println, skip};
@@ -89,7 +90,7 @@ pub fn playback(ctx: &mut Ctx) -> Result {
         skip!("no Intel HDA controller on the bus");
     };
     let regs = bar0(&func)?;
-    let Some(cfg) = Config::for_pci(PciId::new(func.vendor, func.device)) else {
+    let Some(cfg) = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf)) else {
         fail!(
             "snd-hda-intel would not bind {:04x}:{:04x}",
             func.vendor,
@@ -97,9 +98,10 @@ pub fn playback(ctx: &mut Ctx) -> Result {
         );
     };
     println!(
-        "  config: {:?} {:?} position fix {:?} bdl_pos_adj {} frames ssync {:#x}",
+        "  config: {:?} {:?} subsystem {} position fix {:?} bdl_pos_adj {} frames ssync {:#x}",
         cfg.board.driver,
         cfg.board.caps,
+        cfg.subsystem.unwrap_or(PciId::new(0, 0)),
         cfg.position_fix(),
         cfg.bdl_pos_adj_frames(),
         cfg.ssync_reg().offset
@@ -108,6 +110,17 @@ pub fn playback(ctx: &mut Ctx) -> Result {
     let rb = alloc(ctx, 4096)?;
     let posbuf = alloc(ctx, 4096)?;
     let mut ctrl = Controller::<QemuHal>::new(regs, rb, Some(posbuf), cfg).map_err(err)?;
+    // azx_init_pci: TCSEL bits 0-2 (QEMU leaves the byte read-only; the
+    // read-back shows what the device does with it).
+    {
+        let cfgsp = FunctionConfig::new(&ctx.cfg, func.bdf);
+        let sch_snoop = ctrl.init_pci(&cfgsp);
+        println!(
+            "  init_pci: TCSEL {:#04x}, SCH snoop {:?}",
+            cfgsp.read8(pure_hda::regs::PCIREG_TCSEL),
+            sch_snoop
+        );
+    }
     println!(
         "  attached: HDA {}.{} GCAP {:#06x}: {} capture + {} playback streams, 64-bit {}",
         ctrl.version().0,

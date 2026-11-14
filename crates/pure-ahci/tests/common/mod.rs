@@ -11,7 +11,7 @@ use pure_ahci::quirks::{self, PciIdentity, QEMU_ICH9};
 use pure_ahci::wire::ata::Command;
 use pure_ahci::wire::{DeviceClass, DeviceIdentity};
 use pure_ahci_model::{AhciModel, DiskConfig, ModelConfig};
-use pure_sim::{Access, BusAddr, DmaBuffer, Sim, SimDma, SimMmio, Width};
+use pure_sim::{BusAddr, DmaBuffer, Sim, SimDma, SimMmio};
 
 pub type S = Sim<AhciModel>;
 pub type Ctrl = Controller<SimMmio<AhciModel>>;
@@ -171,12 +171,8 @@ pub fn assert_ok(c: Completion) {
     assert!(c.is_ok(), "command failed: {c:?}");
 }
 
-/// Index of the first 32-bit write to `offset` satisfying `pred`.
-pub fn find_write(trace: &[Access], offset: usize, pred: impl Fn(u64) -> bool) -> Option<usize> {
-    trace.iter().position(|a| {
-        matches!(a, Access::Write { offset: o, width: Width::W32, value } if *o == offset && pred(*value))
-    })
-}
+#[allow(unused_imports)]
+pub use pure_sim::trace::find_write;
 
 pub fn ms(n: u64) -> Duration {
     Duration::from_millis(n)

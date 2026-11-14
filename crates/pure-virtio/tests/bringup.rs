@@ -296,13 +296,13 @@ fn msix_vectors_and_isr() {
     assert!(w.ctrl.set_queue_vector(0, Some(2)).is_ok());
     w.ctrl.set_config_vector(Some(0)).unwrap();
     w.exec(pure_virtio::blk::Request::Flush, &[]).unwrap();
-    assert_eq!(w.sim.with_device(|m, _| m.asserted_vectors()), [2]);
+    assert_eq!(w.sim.asserted_vectors(), [2]);
     assert_eq!(w.ctrl.isr(), Isr(0), "MSI-X: ISR stays clear");
     w.sim.with_device(|m, _| m.clear_vectors());
     // A configuration change lands on vector 0 and bumps the generation.
     let g = w.ctrl.config_generation();
     w.sim.with_device(|m, _| m.resize(4096));
-    assert_eq!(w.sim.with_device(|m, _| m.asserted_vectors()), [0]);
+    assert_eq!(w.sim.asserted_vectors(), [0]);
     assert_ne!(w.ctrl.config_generation(), g);
     assert_eq!(w.dev.update_capacity(&w.ctrl).unwrap(), 4096);
     assert_eq!(w.dev.limits().capacity, 4096);

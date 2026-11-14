@@ -13,7 +13,7 @@ use pure_hda::stream::{Direction, PeriodGeometry, Stream};
 use pure_hda::wire::PowerState;
 use pure_hda::{PciId, Segment, StreamFormat};
 use pure_hda_model::{HdaModel, ModelConfig};
-use pure_sim::{Access, BusAddr, DmaBuffer, Sim, SimDma, SimMmio, Width};
+use pure_sim::{BusAddr, DmaBuffer, Sim, SimDma, SimMmio};
 
 pub type S = Sim<HdaModel>;
 pub type Ctrl = Controller<S>;
@@ -156,30 +156,11 @@ pub const FMT_48K_16_2: StreamFormat = match StreamFormat::pcm(2, 16, 48000) {
     None => StreamFormat(0),
 };
 
-/// Index of the first write of `width` to `offset` satisfying `pred`.
-pub fn find_write(trace: &[Access], offset: usize, pred: impl Fn(u64) -> bool) -> Option<usize> {
-    trace.iter().position(
-        |a| matches!(a, Access::Write { offset: o, value, .. } if *o == offset && pred(*value)),
-    )
-}
+#[allow(unused_imports)]
+pub use pure_sim::trace::find_write;
 
-pub fn count_writes(trace: &[Access], offset: usize) -> usize {
-    trace
-        .iter()
-        .filter(|a| matches!(a, Access::Write { offset: o, .. } if *o == offset))
-        .count()
-}
+#[allow(unused_imports)]
+pub use pure_sim::trace::count_writes;
 
-pub fn writes(trace: &[Access], offset: usize) -> Vec<(Width, u64)> {
-    trace
-        .iter()
-        .filter_map(|a| match a {
-            Access::Write {
-                offset: o,
-                width,
-                value,
-            } if *o == offset => Some((*width, *value)),
-            _ => None,
-        })
-        .collect()
-}
+#[allow(unused_imports)]
+pub use pure_sim::trace::writes;

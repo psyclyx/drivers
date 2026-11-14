@@ -61,7 +61,11 @@ bitfield! {
 /// `VIRTIO_MSI_NO_VECTOR`.
 pub const MSI_NO_VECTOR: u16 = 0xffff;
 
-/// Which register interface a transport speaks.
+/// Which register interface a transport speaks. The lifecycle in
+/// [`crate::ctrl::Controller`] consults it only where the interfaces
+/// differ (the status read-back after reset, the 32-bit feature word on
+/// legacy); a virtio-mmio or vhost transport would add a variant here and
+/// implement [`Transport`] with nothing else changing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// VIRTIO 1.0+ capabilities.

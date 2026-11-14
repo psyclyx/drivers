@@ -180,7 +180,7 @@ pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
     cvq.kick(hal);
     // Spin for a response, the kick causes an ioport write, trapping into
     // the hypervisor, so the request should be handled immediately.
-    let r = wait_for(hal, timeouts.ctrl_cmd, timeouts.ctrl_poll, || {
+    let r = wait_for(hal, timeouts.ctrl_cmd, timeouts.ctrl_cmd_poll, || {
         if let Some(f) = cvq.fault() {
             return Some(Err(Error::QueueBroken(f)));
         }

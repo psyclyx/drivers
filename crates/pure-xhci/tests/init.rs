@@ -205,3 +205,28 @@ fn stop_resets_to_default_on_quirk() {
             >= 2
     );
 }
+
+#[test]
+fn for_pci_config_reads_id_and_revision() {
+    use pure_hw::PciId;
+    use pure_sim::pci::ConfigBytes;
+    use pure_xhci::ctrl::Config;
+    // QEMU's qemu-xhci.
+    let qemu = ConfigBytes::new()
+        .with_id(PciId::new(0x1b36, 0x000d))
+        .with_revision(1);
+    let cfg = Config::for_pci_config(&qemu, 0x100);
+    assert_eq!(
+        cfg.quirks,
+        Config::for_pci(PciId::new(0x1b36, 0x000d), 1, 0x100).quirks
+    );
+    // Intel Panther Point: the id-keyed quirks come through the same way.
+    let pp = ConfigBytes::new()
+        .with_id(PciId::new(0x8086, 0x1e31))
+        .with_revision(4);
+    assert_eq!(
+        Config::for_pci_config(&pp, 0x100).quirks,
+        Config::for_pci(PciId::new(0x8086, 0x1e31), 4, 0x100).quirks
+    );
+    assert!(!Config::for_pci_config(&pp, 0x100).quirks.is_empty());
+}

@@ -12,7 +12,7 @@ use pure_nvme::quirks::PciId;
 use pure_nvme::wire::nvm::ReadWrite;
 use pure_nvme::wire::{ControllerIdentity, Status};
 use pure_nvme_model::{ModelConfig, NvmeModel};
-use pure_sim::{Access, BusAddr, DmaBuffer, Sim, SimDma, Width};
+use pure_sim::{BusAddr, DmaBuffer, Sim, SimDma};
 
 pub type S = Sim<NvmeModel>;
 pub type Ctrl = Controller<S>;
@@ -117,12 +117,8 @@ pub fn assert_ok(c: &[Completion], cid: u16) {
     assert_eq!(c[0].status, Status::SUCCESS, "{:?}", c[0]);
 }
 
-/// Index of the first 32-bit write of `value` to `offset` in the trace.
-pub fn find_write(trace: &[Access], offset: usize, pred: impl Fn(u64) -> bool) -> Option<usize> {
-    trace.iter().position(|a| {
-        matches!(a, Access::Write { offset: o, width: Width::W32 | Width::W64, value } if *o == offset && pred(*value))
-    })
-}
+#[allow(unused_imports)]
+pub use pure_sim::trace::find_write;
 
 pub fn ms(n: u64) -> Duration {
     Duration::from_millis(n)

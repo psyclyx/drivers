@@ -101,7 +101,7 @@
 //!
 //! ```text
 //! probe:
-//!   cfg   = Config::for_pci(&PciIdentity { id, class, subsystem_vendor, subsystem_device, revision })?  // quirks::board_for
+//!   cfg   = Config::for_pci_config(&pci_config)?                           // quirks::board_for; or for_pci(&PciIdentity { .. })
 //!   ctrl  = Controller::new(abar, cfg)?                                  // reads CAP/CAP2/VS/PI, applies the quirks
 //!   ctrl.bios_handoff(hal).await?                                       // if CAP2.BOH (AHCI §10.6.3)
 //!   ctrl.reset(hal).await?                                              // GHC.AE, GHC.HR, restore CAP/PI

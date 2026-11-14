@@ -83,8 +83,38 @@ Every driver crate reads the same way:
   the device. `Config::for_pci(..)` fills a `Config` with Linux's defaults
   for a PCI function (its quirk table row and `Timeouts::LINUX`); it is
   infallible where Linux binds any class-matched device (NVMe, xHCI) and
-  `Option`/`Result` where Linux's table may not bind (AHCI, e1000e).
-  `Controller::config()`, `quirks()`, `timeouts()` and `mmio()` read it back.
+  `Option`/`Result` where Linux's table may not bind (AHCI, e1000e, virtio,
+  HDA). Its arguments are whatever Linux's table is keyed on (an id; id,
+  revision and `HCIVERSION`; id, class and subsystem; id, subsystem and
+  revision), and `Config::for_pci_config(&impl PciConfig, ..)` beside it
+  reads everything configuration space holds (`pure_hw::PciId::read_from`,
+  `read_subsystem_from`, `read_revision_from`, `read_class_from`) and takes
+  only what it does not. `Controller::config()`, `quirks()`, `timeouts()`
+  and `mmio()` read it back.
+* Configuration space is the caller's (`pure_hw::PciConfig`, bound to one
+  function); what Linux does to it at probe time is a `Controller` method
+  taking `&impl PciConfig` (`pure_hda::Controller::init_pci` for
+  `azx_init_pci`, `pure_e1000e::Controller::flush_desc_rings` for
+  `e1000_flush_desc_rings`, `pure_virtio::pci::cap::discover` for
+  `vp_modern_probe`), never a value the caller has to read and pass in.
+  Quirks keyed on DMI strings stay the caller's (`nvme::quirks::vendor_combination_quirks`).
+* A device with more than one register interface for one lifecycle (virtio's
+  modern capabilities and legacy I/O block) puts the register access behind
+  a crate trait (`pure_virtio::Transport`) whose methods are plain accesses
+  and keeps one `Controller<X: Transport>` with the waits and the state
+  machine; `Controller::new(xport, cfg)`. A new interface (virtio-mmio) is
+  a new implementation of the trait and nothing else.
+* A command ring with a response ring (NVMe admin SQ/CQ, xHCI command ring
+  + event ring, HDA CORB/RIRB) is the "command channel" shape: a
+  synchronous producer/consumer pair that never waits (`submit`/`push`
+  and `completions`/`poll`/`update_rirb`, each fencing for itself), an
+  `async fn` (`admin_command`, `command`, `exec_verb`) that submits, polls
+  under one `Timeouts` bound and matches the response the device's way
+  (cid, TRB address, per-codec count), and Linux's escalation ladder on a
+  timeout spelled as `Error` variants or controller state (NVMe
+  `Abort` → reset; xHCI `CommandAborted`/`CommandRingStuck`; HDA polling
+  mode → bus reset → single-command mode), with the outstanding count
+  reset so a lost response cannot block the next command.
 * `quirks.rs` declares its flag set with `pure_hw::flags!` (bit numbers
   identical to Linux's) and keys its lookup on `pure_hw::PciId`: `pci_quirks`
   when Linux's table maps an id to a flag set, `board_for` when it maps an
@@ -125,11 +155,15 @@ Every driver crate reads the same way:
 * The bench and unit tests measure against `pure_hw::NopHal` with
   `ArrayMmio` and `HostDma`; no crate writes its own no-op `Hal`.
 
-Every device model reads the same way too: `ModelConfig` + `XModel::new`,
-`inject(..)` for faults, `vanish()` to leave the bus, `asserted_vectors()`
-beside `Device::irq_asserted` when it emulates MSI-X, and the
+Every device model reads the same way too: `ModelConfig` + `XModel::new` +
+`config()`, `inject(..)` for faults, `vanish()` to leave the bus,
+`Device::irq_asserted` for its interrupt line and `Device::asserted_vectors`
+when it emulates MSI-X (the default reports vector 0 on the line), the
 `pure_sim::regfile::DwordRegs` shim under `Device` when its registers are
-dwords.
+dwords, and `pure_sim::pci::ConfigBytes` when a driver reads its
+configuration space. Scenario tests share `pure_sim::trace::{find_write,
+count_writes, writes}` for register-order assertions and
+`Sim::asserted_vectors()` beside `Sim::irq_asserted()`.
 
 ## Verification tiers
 

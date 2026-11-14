@@ -24,7 +24,7 @@
 
 use core::time::Duration;
 
-use pure_hw::{Hal, Mmio, PciId, log};
+use pure_hw::{Hal, Mmio, PciConfig, PciId, log};
 
 use crate::error::{Error, Invalid, Wait};
 use crate::hw::Hw;
@@ -115,6 +115,11 @@ pub struct Config {
 }
 
 impl Config {
+    /// [`for_pci`](Self::for_pci) with the id read from configuration space.
+    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Result<Self, Error> {
+        Self::for_pci(PciId::read_from(cfg))
+    }
+
     /// Linux's defaults for a device in `e1000_pci_tbl`.
     pub fn for_pci(pci_id: PciId) -> Result<Self, Error> {
         let board = quirks::board_for(pci_id).ok_or(Invalid::UnknownDevice(pci_id))?;
@@ -468,9 +473,10 @@ impl<H: Hal> Controller<H> {
     /// inter-port `SMBI` lock, clearing `EECD.AUPDEN` on flash parts, and
     /// identifying the PHY.
     ///
-    /// On SPT+ Linux first calls `e1000_flush_desc_rings()`, which needs a
-    /// PCI config read; call [`flush_desc_rings`](Self::flush_desc_rings)
-    /// with that word before this if the device is in the faulty state.
+    /// On SPT+ Linux first calls `e1000_flush_desc_rings()`; call
+    /// [`flush_desc_rings`](Self::flush_desc_rings) with the function's
+    /// configuration space before this if the device may be in the faulty
+    /// state.
     pub async fn reset(&mut self, hal: &H) -> Result<(), Error> {
         let r = self.reset_inner(hal).await;
         self.state = if r.is_ok() {
@@ -687,18 +693,18 @@ impl<H: Hal> Controller<H> {
         Ok(())
     }
 
-    /// `e1000_flush_desc_rings()` (SPT+): with `hang_state` from PCI config
-    /// register `PCICFG_DESC_RING_STATUS` (0xE4), flush the Tx ring (and
-    /// re-check for Rx) before a reset. `recheck` reads the same config
-    /// word again after the Tx flush.
-    pub async fn flush_desc_rings(
+    /// `e1000_flush_desc_rings()` (SPT+): read `PCICFG_DESC_RING_STATUS`
+    /// from the function's configuration space; if `FLUSH_DESC_REQUIRED` is
+    /// set and the Tx ring is programmed, flush the Tx ring, read the word
+    /// again, and flush the Rx ring too if the bit is still set. Call it
+    /// before [`reset`](Self::reset) when the device may be in the faulty
+    /// state.
+    pub async fn flush_desc_rings<C: PciConfig + ?Sized>(
         &mut self,
         hal: &H,
         tx: &mut TxQueue<H>,
-        hang_state: u16,
-        recheck: impl FnOnce() -> u16,
+        pci: &C,
     ) -> Result<(), Error> {
-        const FLUSH_DESC_REQUIRED: u16 = 0x100;
         let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg.timeouts, hal);
         // First, disable MULR fix in FEXTNVM11
         hw.modify(regs::FEXTNVM11, |v| {
@@ -706,7 +712,8 @@ impl<H: Hal> Controller<H> {
         });
         // do nothing if we're not in faulty state, or if the queue is empty
         let tdlen_v = hw.read(tdlen(0));
-        if hang_state & FLUSH_DESC_REQUIRED == 0 || tdlen_v == 0 {
+        let hang_state = pci.read16(regs::PCICFG_DESC_RING_STATUS);
+        if hang_state & regs::FLUSH_DESC_REQUIRED == 0 || tdlen_v == 0 {
             return Ok(());
         }
         // e1000_flush_tx_ring(): enable Tx, queue one descriptor pointing
@@ -719,7 +726,8 @@ impl<H: Hal> Controller<H> {
             crate::tx::TxFlags::default(),
         );
         hw.sleep(self.cfg.timeouts.flush_tx).await;
-        if recheck() & FLUSH_DESC_REQUIRED != 0 {
+        // recheck, maybe the fault is caused by the rx ring
+        if pci.read16(regs::PCICFG_DESC_RING_STATUS) & regs::FLUSH_DESC_REQUIRED != 0 {
             // e1000_flush_rx_ring()
             let rctl = hw.read(RCTL);
             hw.write(RCTL, rctl.without(Rctl::EN));

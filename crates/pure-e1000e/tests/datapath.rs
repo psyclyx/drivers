@@ -418,7 +418,7 @@ fn icr_decoding_and_rearm() {
     let f = test_frame(80);
     let (_b, h) = transmit(&sim, &mut tx, &f);
     assert!(sim.irq_asserted());
-    assert_eq!(sim.with_device(|m, _| m.asserted_vectors()), vec![1]);
+    assert_eq!(sim.asserted_vectors(), vec![1]);
     // The message goes out: EIAC clears TXQ0 in ICR, EIAME masks it in IMS
     // (e1000_intr_msix_tx does not read ICR at all).
     sim.with_device(|m, _| m.deliver_vector());
@@ -432,7 +432,7 @@ fn icr_decoding_and_rearm() {
     ctrl.rearm_queue(&sim, Icr(0).with(Icr::TXQ0, 1).with(Icr::RXQ0, 1));
     assert!(Icr(sim.with_device(|m, _| m.reg(regs::IMS.offset))).is_set(Icr::TXQ0));
     assert!(inject(&sim, &mut rx, &f).is_some());
-    assert_eq!(sim.with_device(|m, _| m.asserted_vectors()), vec![0]);
+    assert_eq!(sim.asserted_vectors(), vec![0]);
     sim.with_device(|m, _| m.deliver_vector());
     let ev = ctrl.handle_icr(&sim);
     assert!(ev.rx && !ev.tx);

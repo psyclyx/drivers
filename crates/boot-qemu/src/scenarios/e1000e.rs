@@ -15,10 +15,11 @@ use pure_e1000e::irq::IntMode;
 use pure_e1000e::rx::{Rx, RxQueue};
 use pure_e1000e::tx::{Segment, TxFlags, TxQueue};
 use pure_hw::wait::wait_for;
-use pure_hw::{BusAddr, DmaBuffer, Hal, PciId, hal::block_on};
+use pure_hw::{BusAddr, DmaBuffer, Hal, hal::block_on};
 
 use crate::ctx::Ctx;
 use crate::hal::QemuHal;
+use crate::pci::FunctionConfig;
 use crate::runner::{Failure, Result};
 use crate::scenarios::arp::{GATEWAY_IP, GATEWAY_MAC, MacFmt, OUR_IP, arp_reply, arp_request};
 use crate::scenarios::basics::bar0;
@@ -58,7 +59,7 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
         skip!("no 82574L (QEMU e1000e) on the bus");
     };
     let regs = bar0(&func)?;
-    let mut cfg = Config::for_pci(PciId::new(func.vendor, func.device)).map_err(err)?;
+    let mut cfg = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf)).map_err(err)?;
     // Polled: legacy interrupt mode keeps the MSI-X vector setup out of it.
     cfg.int_mode = IntMode::Legacy;
     println!(

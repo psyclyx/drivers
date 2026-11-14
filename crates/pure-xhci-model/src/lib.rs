@@ -262,6 +262,12 @@ pub struct XhciModel {
 }
 
 impl XhciModel {
+    /// The configuration.
+    #[must_use]
+    pub fn config(&self) -> &ModelConfig {
+        &self.cfg
+    }
+
     /// A controller per `cfg`, halted, with no devices attached.
     pub fn new(cfg: ModelConfig) -> Self {
         let n_ports = cfg.usb2_ports as usize + cfg.usb3_ports as usize;

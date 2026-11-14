@@ -79,7 +79,7 @@
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
 //! | attach | [`Controller::new`](ctrl::Controller::new) (reads `GCAP`, `VMIN/VMAJ`; writes nothing) | `azx_first_init()` up to `azx_init_pci()` |
-//! | handoff | none (HDA has no firmware handoff; the caller clears PCI `TCSEL` as `azx_init_pci` does) | |
+//! | handoff | [`init_pci`](ctrl::Controller::init_pci) (the probe-time configuration-space writes: `TCSEL`, the ATI/NVIDIA/SCH snoop bits; HDA has no firmware handoff) | `azx_init_pci()` |
 //! | reset | [`reset_link`](ctrl::Controller::reset_link) (part of `init_chip`) | `snd_hdac_bus_reset_link()` |
 //! | configure | [`init_chip`](ctrl::Controller::init_chip), [`probe_codecs`](ctrl::Controller::probe_codecs), [`Codec::probe`](codec::Codec::probe), the `codec` parsers and `codec::init`, [`prepare_stream`](ctrl::Controller::prepare_stream) | `azx_init_chip()`, `azx_probe_codecs()`, `snd_hdac_device_init()`, `snd_hda_gen_parse_auto_config()`/`snd_hda_gen_init()`, `azx_pcm_prepare()` |
 //! | start | [`start_streams`](ctrl::Controller::start_streams) + [`codec::init::setup_stream`] | `azx_pcm_trigger(START)`, `snd_hda_codec_setup_stream()` |
@@ -90,8 +90,9 @@
 //!
 //! ```text
 //! probe:
-//!   cfg  = Config::for_pci(PciId::new(vendor, device))?      // azx_ids row + Timeouts::LINUX
+//!   cfg  = Config::for_pci_config(&pci_config)?                // azx_ids row, subsystem, denylist, Timeouts::LINUX
 //!   ctrl = Controller::new(bar0, ring_page, Some(posbuf), cfg)?
+//!   ctrl.init_pci(&pci_config);                                // azx_init_pci: TCSEL, snoop
 //!   ctrl.init_chip(hal, true).await?                          // link reset, CORB/RIRB, interrupts
 //!   mask = ctrl.probe_codecs(hal).await?
 //!   codec = Codec::<32>::probe(hal, &mut ctrl, cad).await?    // parameters, pin configs, connections

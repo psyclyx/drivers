@@ -6,15 +6,19 @@
 //!   by bus address. Drivers see pieces of it as [`SimDma`] buffers; device
 //!   models read and write it directly.
 //! * [`Device`] is the trait a device model implements: register reads and
-//!   writes with full access to the bus, plus a `tick` for time-driven
-//!   behaviour. [`regfile::DwordRegs`] is the access-width shim a model
-//!   of a dword-addressed register file layers under it.
+//!   writes with full access to the bus, a `tick` for time-driven
+//!   behaviour, and the interrupt line or MSI-X vectors it asserts.
+//!   [`regfile::DwordRegs`] is the access-width shim a model of a
+//!   dword-addressed register file layers under it; [`pci::ConfigBytes`]
+//!   is the function's configuration space for a model or test that
+//!   needs one.
 //! * [`Sim`] ties them together behind a virtual clock and implements
 //!   [`Hal`], so the same driver code that would run against silicon runs
 //!   against the model with time advancing only when the driver sleeps.
 //!
 //! Every register access and log line is recorded, so tests can assert on
-//! the exact sequence a driver emitted and compare it to what Linux does.
+//! the exact sequence a driver emitted ([`trace`]) and compare it to what
+//! Linux does.
 //!
 //! This crate uses `std` and is for tests, benchmarks, fuzzing and the wasm
 //! demonstration. Nothing here is linked into a kernel.
@@ -23,7 +27,9 @@
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
+pub mod pci;
 pub mod regfile;
+pub mod trace;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -173,12 +179,27 @@ pub trait Device {
         None
     }
     /// Is an interrupt asserted? Tests poll this to decide when to call the
-    /// driver's interrupt handler. This is the device's one interrupt line;
-    /// a model that emulates MSI-X also offers `asserted_vectors()` by
-    /// convention (the nvme and e1000e models do), and `irq_asserted` is
-    /// "any vector".
+    /// driver's interrupt handler. This is the device's one interrupt line
+    /// (INTx, or MSI with one vector); for a device that emulates MSI-X it
+    /// is "any vector" and [`asserted_vectors`](Self::asserted_vectors)
+    /// says which.
     fn irq_asserted(&self) -> bool {
         false
+    }
+    /// The MSI-X vectors asserted right now, ascending, each once. A model
+    /// with one interrupt line reports vector 0 when it is up (the
+    /// default); a model that emulates MSI-X (nvme, e1000e, virtio) reports
+    /// what its table routing says.
+    fn asserted_vectors(&self) -> Vec<u16> {
+        if self.irq_asserted() {
+            vec![0]
+        } else {
+            Vec::new()
+        }
+    }
+    /// Is `vector` asserted?
+    fn vector_asserted(&self, vector: u16) -> bool {
+        self.asserted_vectors().contains(&vector)
     }
 }
 
@@ -337,10 +358,16 @@ impl<D: Device> Sim<D> {
         i.next_tick = next;
     }
 
-    /// Is the device asserting its interrupt?
+    /// Is the device asserting its interrupt (any vector)?
     #[must_use]
     pub fn irq_asserted(&self) -> bool {
         self.inner.borrow().device.irq_asserted()
+    }
+
+    /// The MSI-X vectors the device asserts ([`Device::asserted_vectors`]).
+    #[must_use]
+    pub fn asserted_vectors(&self) -> Vec<u16> {
+        self.inner.borrow().device.asserted_vectors()
     }
 
     /// Drive a control-path future to completion.

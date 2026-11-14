@@ -291,11 +291,11 @@ fn multi_queue_blk() {
         0
     );
     vqs[1].kick(&sim);
-    assert_eq!(sim.with_device(|m, _| m.asserted_vectors()), [2]);
+    assert_eq!(sim.asserted_vectors(), [2]);
     assert_eq!(vqs[1].poll_used(&sim).unwrap().token, 1);
     assert!(vqs[0].poll_used(&sim).is_none());
     vqs[0].kick(&sim);
-    assert_eq!(sim.with_device(|m, _| m.asserted_vectors()), [1, 2]);
+    assert_eq!(sim.asserted_vectors(), [1, 2]);
     assert_eq!(vqs[0].poll_used(&sim).unwrap().token, 0);
     let store = sim.with_device(|m, _| m.store()[100 * 512..102 * 512].to_vec());
     assert_eq!(&store[..512], &pattern(10, 512));

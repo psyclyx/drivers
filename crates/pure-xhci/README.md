@@ -146,9 +146,9 @@ same single instruction over a raw pointer (`scripts/asm-check.sh`).
 See the crate docs (`cargo doc -p pure-xhci --open`, module `pure_xhci`)
 for the wiring sketch. The short version:
 
-1. `Controller::new(bar, Config::for_pci(PciId::new(vendor, device),
-   revision, hciversion))` (`pure_hw::PciId`; `quirks::pci_quirks` is the
-   table underneath). Read the resulting `ctrl.quirks()` (it adds the
+1. `Controller::new(bar, Config::for_pci_config(&pci_config, hciversion))`
+   (or `Config::for_pci(PciId::new(vendor, device), revision, hciversion)`;
+   `quirks::pci_quirks` is the table underneath). Read the resulting `ctrl.quirks()` (it adds the
    version-derived flags) and use that for every ring. Shorten
    `cfg.timeouts` (`Timeouts::LINUX`) only in tests.
 2. `ctrl.bios_handoff(hal, force).await`, `ctrl.halt(hal).await`,

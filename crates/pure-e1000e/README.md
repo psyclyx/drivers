@@ -106,7 +106,7 @@ never clears `RAR[0]` with an unknown address.
 | `regs` queue arithmetic, `phy::PhyReg` packing | T3 | Kani: `RDBAL(n)..TDT(n)` offsets for n in 0..2 match Linux, `PhyReg::new(page, reg)` packs/unpacks like `(page << PHY_PAGE_SHIFT) | reg` (`queue_register_layout`, `phy_reg_packing`) |
 | `tx::descriptors_needed` | T3 | Kani: equals `ctx + 1 + sum(ceil(len / limit))` for any segments (`descriptors_needed_is_sum_of_chunks`) |
 | `TxQueue`, `RxQueue` | T2 | Scenario tests against the 82574L model: single and multi-segment transmit, FIFO chunking, checksum and TSO contexts, ring full and the `+2` gap, in-order reclaim, wraparound, receive in both formats, overrun, frame errors vs `rx_all`, fragment discarding, `TDT` verify; unit tests over `HostDma` |
-| `Controller` bring-up, link, filters, interrupts | T2 | Scenario tests: attach writes nothing, reset/NVM/MAC, watchdog link up/down/flaps, MSI-X and legacy ITR programming, promiscuous/multicast/unicast filters, down/reset/up, PHY and NVM access |
+| `Controller` bring-up, link, filters, interrupts | T2 | Scenario tests: attach writes nothing, reset/NVM/MAC, `flush_desc_rings` reading `PCICFG_DESC_RING_STATUS` (nothing flushed when clear, the Tx then Rx flush when set), `flush_desc_rings` reading `PCICFG_DESC_RING_STATUS` (nothing flushed when clear; the Tx then Rx flush when set), watchdog link up/down/flaps, MSI-X and legacy ITR programming, promiscuous/multicast/unicast filters, down/reset/up, PHY and NVM access |
 | Fault handling | T2 | MDIC never ready (96 ms, `Wait::MdicReady`), MDIC error and wrong-register, bad NVM checksum, `EERD` never done, firmware holding the MDIO flag, `AUTO_RD` never set, master disable pending (non-fatal), dropped `TDT` with and without `verify_tail`, device vanishing (before and after bring-up), hung PHY detected over two watchdog runs, shortened `Timeouts`, slow MDIC/EERD |
 | Timeouts, flags, tables | T1 | Unit tests: every `Timeouts::LINUX` field against its Linux loop bound, `FLAG_*`/`FLAG2_*` bit positions, 113 PCI id rows, `get_variants` refinements, `e1000e_reset()` watermark arithmetic, `e1000e_update_itr` cases |
 | Whole stack | T2+ | `e1000e_wasm_demo` under `wasmtime`; `boot-qemu` on aarch64 against QEMU's e1000e: ARP for the user-net gateway and its reply |
@@ -136,7 +136,7 @@ single memory instructions; `benches/datapath.rs::probe_transmit` is the
 ## Integrating
 
 ```text
-Controller::new(bar0, flash, Config::for_pci(id)?)      // reads only
+Controller::new(bar0, flash, Config::for_pci_config(&pci_config)?)   // reads only; or Config::for_pci(id)
 ctrl.reset(hal).await?                                   // e1000e_reset(); first call also identifies the PHY
 ctrl.validate_nvm_checksum(hal).await?; let mac = ctrl.read_mac_addr(hal).await?;
 let tx = TxQueue::new(dma, bar0, 0, 256)?; let rx = RxQueue::new(dma, bar0, 0, 256, ctrl.rx_options())?;
@@ -178,8 +178,9 @@ irq:      let ev = ctrl.handle_icr(hal); ... ctrl.rearm_queue(hal, causes)
 * RSS (`RETA/RSSRK` registers exist; no configuration), multiple queues per
   direction beyond index 1, Wake-on-LAN programming, suspend/resume (`__e1000_shutdown`),
   runtime PM, `e1000e_pm_*`.
-* `e1000_flush_desc_rings` needs the PCI configuration read of
-  `PCICFG_DESC_RING_STATUS`; the caller supplies it (`Controller::flush_desc_rings`).
+* `e1000_flush_desc_rings` is `Controller::flush_desc_rings(hal, tx, &pci_config)`,
+  reading `PCICFG_DESC_RING_STATUS` through the caller's `pure_hw::PciConfig`;
+  Linux calls it from `e1000e_reset` on SPT+ only, so the caller decides when.
 * The LTR capability values for `platform_pm_pch_lpt` come from PCI config space;
   the caller provides them through `IchState::ltr_max`.
 * Statistics (`e1000e_update_stats`) are left to the caller: the offsets are in

@@ -28,7 +28,7 @@
 use core::time::Duration;
 
 use pure_hw::wait::{wait_bit, wait_for};
-use pure_hw::{Bits, DmaBuffer, Field, Hal, Instant, Mmio, Window, log};
+use pure_hw::{Bits, DmaBuffer, Field, Hal, Instant, Mmio, PciConfig, PciId, Window, log};
 
 use crate::error::{Error, Invalid, Unsupported, Wait};
 use crate::port::{ErrorSnapshot, Port, PortConfig, PortLayout, Segment, Slot};
@@ -299,6 +299,18 @@ impl Config {
     #[must_use]
     pub fn for_pci(pci: &PciIdentity) -> Option<Self> {
         board_for(pci).map(|b| Self::for_board(&b))
+    }
+    /// [`for_pci`](Self::for_pci) with the identity (id, class code,
+    /// subsystem ids, revision) read from configuration space.
+    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Option<Self> {
+        let subsystem = PciId::read_subsystem_from(cfg);
+        Self::for_pci(&PciIdentity {
+            id: PciId::read_from(cfg),
+            class: PciId::read_class_from(cfg),
+            subsystem_vendor: subsystem.vendor,
+            subsystem_device: subsystem.device,
+            revision: PciId::read_revision_from(cfg),
+        })
     }
 }
 
@@ -2481,6 +2493,35 @@ impl Recovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn for_pci_config_reads_the_identity() {
+        use crate::quirks::class;
+        use pure_sim::pci::ConfigBytes;
+        let ich9 = PciId::new(0x8086, 0x2922);
+        let pci = ConfigBytes::new()
+            .with_id(ich9)
+            .with_class(class::SATA_AHCI)
+            .with_revision(2)
+            .with_subsystem(PciId::new(0x1af4, 0x1100));
+        let cfg = Config::for_pci_config(&pci).expect("ahci_pci_tbl binds ICH9");
+        let direct = Config::for_pci(&PciIdentity {
+            id: ich9,
+            class: class::SATA_AHCI,
+            subsystem_vendor: 0x1af4,
+            subsystem_device: 0x1100,
+            revision: 2,
+        })
+        .unwrap();
+        assert_eq!(cfg.quirks, direct.quirks);
+        // An unknown id binds through the AHCI class row, and only through it.
+        let generic = ConfigBytes::new()
+            .with_id(PciId::new(0x1234, 0x5678))
+            .with_class(class::SATA_AHCI);
+        assert!(Config::for_pci_config(&generic).is_some());
+        let not_ahci = ConfigBytes::new().with_id(PciId::new(0x1234, 0x5678));
+        assert!(Config::for_pci_config(&not_ahci).is_none());
+    }
     use crate::regs::Tfd;
 
     fn snap() -> ErrorSnapshot {

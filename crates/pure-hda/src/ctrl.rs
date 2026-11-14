@@ -21,7 +21,7 @@
 use core::time::Duration;
 
 use pure_hw::wait::{WaitError, wait_bit, wait_field, wait_for};
-use pure_hw::{DmaBuffer, Field, Hal, Mmio, PciId, Register, log};
+use pure_hw::{DmaBuffer, Field, Hal, Mmio, PciConfig, PciId, Register, log};
 
 use crate::cmd::{CommandIo, SendError, immediate};
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};
@@ -202,6 +202,23 @@ impl Config {
     #[must_use]
     pub fn for_pci(pci_id: PciId) -> Option<Self> {
         quirks::board_for(pci_id).map(|board| Self::for_board(pci_id, board))
+    }
+
+    /// [`for_pci`](Self::for_pci) with the id and subsystem id read from
+    /// configuration space, so the subsystem-keyed lists (`probe_mask`,
+    /// `position_fix`) apply; `None` also when the pair is on
+    /// `driver_denylist` (`azx_probe`: "Skipping the device on the
+    /// denylist").
+    #[must_use]
+    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Option<Self> {
+        let pci_id = PciId::read_from(cfg);
+        let subsystem = PciId::read_subsystem_from(cfg);
+        if quirks::is_denylisted(pci_id, subsystem) {
+            return None;
+        }
+        let mut c = Self::for_pci(pci_id)?;
+        c.subsystem = Some(subsystem);
+        Some(c)
     }
 
     /// A configuration for an explicit board row.
@@ -566,6 +583,80 @@ impl<H: Hal> Controller<H> {
     #[inline]
     pub fn take_unsol(&mut self) -> Option<crate::wire::Response> {
         self.cmd.unsol().pop()
+    }
+
+    // ------------------------------------------------------------------
+    // PCI configuration space
+    // ------------------------------------------------------------------
+
+    /// `azx_init_pci`: the probe-time configuration-space writes, before
+    /// [`init_chip`](Self::init_chip). Clears bits 0-2 of `TCSEL` ("TCSEL
+    /// == Traffic Class Select Register, which sets PCI express QOS.
+    /// Ensuring these bits are 0 clears playback static on some HD Audio
+    /// codecs") unless `NO_TCSEL`; then, by the board's snoop type, sets
+    /// the ATI SB snoop byte to [`Config::snoop`], sets NVIDIA's three
+    /// coherence bytes, or programs the SCH/PCH `DEVC.NOSNOOP` bit to
+    /// `!snoop` (writing only when it differs). Touches configuration space
+    /// only. Returns whether snooping ends up enabled where that is
+    /// readable (Linux logs "SCH snoop: Enabled/Disabled"); `None` for the
+    /// other snoop types.
+    pub fn init_pci<C: PciConfig + ?Sized>(&self, pci: &C) -> Option<bool> {
+        // update_pci_byte(pci, reg, mask, val)
+        let update_byte = |reg: u16, mask: u8, val: u8| {
+            let data = pci.read8(reg);
+            pci.write8(reg, (data & !mask) | val);
+        };
+        let caps = self.cfg.board.caps;
+        if !caps.contains(DriverCaps::NO_TCSEL) {
+            update_byte(regs::PCIREG_TCSEL, regs::PCIREG_TCSEL_MASK, 0);
+        }
+        let snoop = self.cfg.snoop;
+        match caps.snoop_type() {
+            quirks::SnoopType::None => None,
+            quirks::SnoopType::Ati => {
+                update_byte(
+                    regs::ATI_SB450_HDAUDIO_MISC_CNTR2_ADDR,
+                    regs::ATI_SB450_HDAUDIO_SNOOP_MASK,
+                    if snoop {
+                        regs::ATI_SB450_HDAUDIO_ENABLE_SNOOP
+                    } else {
+                        0
+                    },
+                );
+                None
+            }
+            quirks::SnoopType::Nvidia => {
+                update_byte(
+                    regs::NVIDIA_HDA_TRANSREG_ADDR,
+                    0x0f,
+                    regs::NVIDIA_HDA_ENABLE_COHBITS,
+                );
+                update_byte(
+                    regs::NVIDIA_HDA_ISTRM_COH,
+                    0x01,
+                    regs::NVIDIA_HDA_ENABLE_COHBIT,
+                );
+                update_byte(
+                    regs::NVIDIA_HDA_OSTRM_COH,
+                    0x01,
+                    regs::NVIDIA_HDA_ENABLE_COHBIT,
+                );
+                None
+            }
+            quirks::SnoopType::Sch => {
+                let mut devc = pci.read16(regs::INTEL_SCH_HDA_DEVC);
+                let nosnoop = devc & regs::INTEL_SCH_HDA_DEVC_NOSNOOP != 0;
+                if nosnoop == snoop {
+                    devc &= !regs::INTEL_SCH_HDA_DEVC_NOSNOOP;
+                    if !snoop {
+                        devc |= regs::INTEL_SCH_HDA_DEVC_NOSNOOP;
+                    }
+                    pci.write16(regs::INTEL_SCH_HDA_DEVC, devc);
+                    devc = pci.read16(regs::INTEL_SCH_HDA_DEVC);
+                }
+                Some(devc & regs::INTEL_SCH_HDA_DEVC_NOSNOOP == 0)
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1096,44 +1187,64 @@ impl<H: Hal> Controller<H> {
     async fn single_cmd(&mut self, hal: &H, verb: Verb) -> Result<u32> {
         let t = self.cfg.timeouts;
         let cad = verb.cad();
-        let regs = &self.regs;
-        let free = wait_for(hal, t.immediate, t.immediate_poll, || {
-            immediate::is_idle(regs).then_some(())
-        })
-        .await;
-        if free.is_err() {
-            let irs: regs::Irs = self.regs.read(regs::IRS);
-            if irs.0 == u16::MAX {
-                return Err(Error::ControllerGone);
+        // "wait until the interface is free" (IRS.ICB clear)
+        match wait_bit(
+            hal,
+            &self.regs,
+            regs::IRS,
+            regs::Irs::BUSY,
+            false,
+            t.immediate,
+            t.immediate_poll,
+        )
+        .await
+        {
+            Ok(_) => {}
+            Err(WaitError::Gone) => return Err(Error::ControllerGone),
+            Err(WaitError::Timeout(_)) => {
+                let irs: regs::Irs = self.regs.read(regs::IRS);
+                log!(
+                    hal,
+                    Debug,
+                    "hda: send_cmd timeout: IRS={:#x}, val={:#x}",
+                    irs.0,
+                    verb.0
+                );
+                return Err(Error::NoResponse {
+                    cad,
+                    last_cmd: verb.0,
+                });
             }
-            log!(
-                hal,
-                Debug,
-                "hda: send_cmd timeout: IRS={:#x}, val={:#x}",
-                irs.0,
-                verb.0
-            );
-            return Err(Error::NoResponse {
-                cad,
-                last_cmd: verb.0,
-            });
         }
         immediate::start(&self.regs, verb);
-        let r = wait_for(hal, t.immediate, t.immediate_poll, || immediate::poll(regs)).await;
-        if let Ok(v) = r {
-            self.cmd.set_response(cad, v);
-            return Ok(v);
+        // "wait until the response is ready" (IRS.IRV set), then read IR
+        match wait_bit(
+            hal,
+            &self.regs,
+            regs::IRS,
+            regs::Irs::VALID,
+            true,
+            t.immediate,
+            t.immediate_poll,
+        )
+        .await
+        {
+            Ok(_) => {
+                let v: u32 = self.regs.read(regs::IR);
+                self.cmd.set_response(cad, v);
+                Ok(v)
+            }
+            Err(WaitError::Gone) => Err(Error::ControllerGone),
+            Err(WaitError::Timeout(_)) => {
+                let irs: regs::Irs = self.regs.read(regs::IRS);
+                log!(hal, Debug, "hda: get_response timeout: IRS={:#x}", irs.0);
+                self.cmd.set_response(cad, u32::MAX);
+                Err(Error::NoResponse {
+                    cad,
+                    last_cmd: verb.0,
+                })
+            }
         }
-        let irs: regs::Irs = self.regs.read(regs::IRS);
-        if irs.0 == u16::MAX {
-            return Err(Error::ControllerGone);
-        }
-        log!(hal, Debug, "hda: get_response timeout: IRS={:#x}", irs.0);
-        self.cmd.set_response(cad, u32::MAX);
-        Err(Error::NoResponse {
-            cad,
-            last_cmd: verb.0,
-        })
     }
 
     /// Send `verb` and wait for its response (`snd_hdac_bus_exec_verb_unlocked`

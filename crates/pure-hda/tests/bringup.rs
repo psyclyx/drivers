@@ -245,7 +245,7 @@ fn irq_summary_and_unsolicited() {
     sim.with_device(|m, bus| m.plug_jack(bus, 0, 4, false));
     sim.tick();
     assert!(sim.irq_asserted(), "RIRB response interrupt");
-    assert_eq!(sim.with_device(|m, _| m.asserted_vectors()), vec![0]);
+    assert_eq!(sim.asserted_vectors(), vec![0]);
     match ctrl.handle_irq(&sim) {
         IrqStatus::Handled {
             streams,
@@ -338,4 +338,95 @@ fn immediate_command_mode() {
     // The CORB DMA engine was never started.
     assert_eq!(sim.with_device(|m, _| m.rirb_writes), 0);
     assert!(sim.now() > Instant::ZERO);
+}
+
+#[test]
+fn for_pci_config_reads_subsystem_and_applies_denylist() {
+    use pure_hda::PciId;
+    use pure_hda::ctrl::Timeouts;
+    use pure_sim::pci::ConfigBytes;
+    let pci = ConfigBytes::new()
+        .with_id(QEMU_ID)
+        .with_subsystem(PciId::new(0x1043, 0x1262));
+    let cfg = Config::for_pci_config(&pci).expect("azx_ids binds ICH6");
+    assert_eq!(cfg.pci_id, QEMU_ID);
+    assert_eq!(cfg.subsystem, Some(PciId::new(0x1043, 0x1262)));
+    assert_eq!(
+        cfg.codec_probe_mask(),
+        Some(0x103),
+        "the subsystem-keyed probe_mask list applies"
+    );
+    assert_eq!(cfg.timeouts, Timeouts::LINUX);
+    assert_eq!(cfg.board, Config::for_pci(QEMU_ID).unwrap().board);
+    // driver_denylist: the AMD Starship row binds by id, but not on an
+    // ASUS ROG Zenith II ("Skipping the device on the denylist").
+    let amd = PciId::new(0x1022, 0x1487);
+    assert!(Config::for_pci(amd).is_some());
+    let denied = ConfigBytes::new()
+        .with_id(amd)
+        .with_subsystem(PciId::new(0x1043, 0x874f));
+    assert!(Config::for_pci_config(&denied).is_none());
+    let other_board = ConfigBytes::new()
+        .with_id(amd)
+        .with_subsystem(PciId::new(0x1043, 0x0001));
+    assert!(Config::for_pci_config(&other_board).is_some());
+    // Not in azx_ids at all.
+    let nvme = ConfigBytes::new().with_id(PciId::new(0x1b36, 0x0010));
+    assert!(Config::for_pci_config(&nvme).is_none());
+}
+
+#[test]
+fn init_pci_follows_azx_init_pci() {
+    use pure_hda::PciId;
+    use pure_sim::pci::ConfigBytes;
+    let pci = ConfigBytes::new().with_id(QEMU_ID);
+    // ICH6: TCSEL bits 0-2 cleared, the rest kept; no snoop control.
+    let (_sim, ctrl) = world(ModelConfig::default());
+    pci.set8(regs::PCIREG_TCSEL, 0xf5);
+    assert_eq!(ctrl.init_pci(&pci), None);
+    assert_eq!(pci.get8(regs::PCIREG_TCSEL), 0xf0);
+    // ATI SB450 (NO_TCSEL, ATI snoop): TCSEL untouched, snoop byte to
+    // `Config::snoop` under the 0x07 mask.
+    let ati = Config::for_pci(PciId::new(0x1002, 0x437b)).unwrap();
+    assert!(ati.snoop);
+    let (_sim, ctrl) = world_with(ModelConfig::default(), &ati);
+    pci.set8(regs::PCIREG_TCSEL, 0x07);
+    pci.set8(regs::ATI_SB450_HDAUDIO_MISC_CNTR2_ADDR, 0xf9);
+    assert_eq!(ctrl.init_pci(&pci), None);
+    assert_eq!(pci.get8(regs::PCIREG_TCSEL), 0x07, "NO_TCSEL");
+    assert_eq!(pci.get8(regs::ATI_SB450_HDAUDIO_MISC_CNTR2_ADDR), 0xfa);
+    let mut ati_off = ati;
+    ati_off.snoop = false;
+    let (_sim, ctrl) = world_with(ModelConfig::default(), &ati_off);
+    assert_eq!(ctrl.init_pci(&pci), None);
+    assert_eq!(pci.get8(regs::ATI_SB450_HDAUDIO_MISC_CNTR2_ADDR), 0xf8);
+    // NVIDIA MCP: the three coherence bytes, under their masks.
+    let nv = Config::for_pci(PciId::new(0x10de, 0x0be3)).unwrap();
+    let (_sim, ctrl) = world_with(ModelConfig::default(), &nv);
+    pci.set8(regs::NVIDIA_HDA_TRANSREG_ADDR, 0x30);
+    pci.set8(regs::NVIDIA_HDA_ISTRM_COH, 0x02);
+    pci.set8(regs::NVIDIA_HDA_OSTRM_COH, 0x00);
+    assert_eq!(ctrl.init_pci(&pci), None);
+    assert_eq!(pci.get8(regs::NVIDIA_HDA_TRANSREG_ADDR), 0x3f);
+    assert_eq!(pci.get8(regs::NVIDIA_HDA_ISTRM_COH), 0x03);
+    assert_eq!(pci.get8(regs::NVIDIA_HDA_OSTRM_COH), 0x01);
+    // Skylake (SCH snoop): DEVC.NOSNOOP ends up `!snoop`; the word is
+    // written only when it differs.
+    let skl = Config::for_pci(PciId::new(0x8086, 0xa170)).unwrap();
+    let (_sim, ctrl) = world_with(ModelConfig::default(), &skl);
+    pci.set16(
+        regs::INTEL_SCH_HDA_DEVC,
+        regs::INTEL_SCH_HDA_DEVC_NOSNOOP | 0x0021,
+    );
+    assert_eq!(ctrl.init_pci(&pci), Some(true));
+    assert_eq!(pci.get16(regs::INTEL_SCH_HDA_DEVC), 0x0021);
+    assert_eq!(ctrl.init_pci(&pci), Some(true), "already as wanted");
+    let mut skl_off = skl;
+    skl_off.snoop = false;
+    let (_sim, ctrl) = world_with(ModelConfig::default(), &skl_off);
+    assert_eq!(ctrl.init_pci(&pci), Some(false));
+    assert_eq!(
+        pci.get16(regs::INTEL_SCH_HDA_DEVC),
+        regs::INTEL_SCH_HDA_DEVC_NOSNOOP | 0x0021
+    );
 }

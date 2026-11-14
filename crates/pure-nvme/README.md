@@ -144,8 +144,8 @@ Implement `pure_hw::Mmio` over BAR0 (volatile 32/64-bit accesses),
 `pure_hw::DmaBuffer` over coherent memory with a known bus address, and
 `pure_hw::Hal` (monotonic clock, sleep, barriers, optional logging). Then:
 
-1. Look up quirks: `Config::for_pci(PciId::new(vendor, device))`
-   (`pure_hw::PciId`), optionally `|= quirks::vendor_combination_quirks(id,
+1. Look up quirks: `Config::for_pci_config(&pci_config)` (or
+   `Config::for_pci(PciId::new(vendor, device))`), optionally `|= quirks::vendor_combination_quirks(id,
    &dmi)`. Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests. Honour
    the quirks the driver only reports: `DMA_ADDRESS_BITS_48` (DMA mask),
    `BROKEN_MSI` (use MSI-X/INTx), `SINGLE_VECTOR`,

@@ -61,7 +61,7 @@ pub struct Timeouts {
     /// (`virtnet_send_command_reply()`: unbounded `cpu_relax()` spin).
     pub ctrl_cmd: Duration,
     /// Poll interval for `ctrl_cmd`. Not from Linux (which spins).
-    pub ctrl_poll: Duration,
+    pub ctrl_cmd_poll: Duration,
     /// A request issued through a synchronous helper (blk-mq's default
     /// request timeout, `BLK_DEFAULT_SG_TIMEOUT` = 30 s, which is what
     /// virtio-blk requests get).
@@ -78,7 +78,7 @@ impl Timeouts {
         queue_reset: Duration::from_secs(1),
         queue_reset_poll: Duration::from_millis(1),
         ctrl_cmd: Duration::from_secs(1),
-        ctrl_poll: Duration::from_micros(10),
+        ctrl_cmd_poll: Duration::from_micros(10),
         request: Duration::from_secs(30),
         request_poll: Duration::from_micros(50),
     };

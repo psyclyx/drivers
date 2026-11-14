@@ -580,34 +580,6 @@ impl E1000eModel {
         Rctl(self.get(regs::RCTL.offset)).is_set(Rctl::EN)
     }
 
-    /// Interrupt vectors currently asserted in MSI-X terms: the vector of
-    /// each cause set in `ICR & IMS` per `IVAR` (`other` for everything
-    /// not a queue cause).
-    #[must_use]
-    pub fn asserted_vectors(&self) -> Vec<u16> {
-        let icr = Icr(self.get(regs::ICR.offset) & self.get(regs::IMS.offset));
-        let ivar = Ivar(self.get(regs::IVAR.offset));
-        let mut v = Vec::new();
-        if icr.is_set(Icr::RXQ0)
-            && let Some(x) = ivar_vector(ivar, Ivar::RXQ0)
-        {
-            v.push(u16::from(x));
-        }
-        if icr.is_set(Icr::TXQ0)
-            && let Some(x) = ivar_vector(ivar, Ivar::TXQ0)
-        {
-            v.push(u16::from(x));
-        }
-        if icr.0 & !(Icr(0).with(Icr::RXQ0, 1).with(Icr::TXQ0, 1).0) != 0
-            && let Some(x) = ivar_vector(ivar, Ivar::OTHER)
-        {
-            v.push(u16::from(x));
-        }
-        v.sort_unstable();
-        v.dedup();
-        v
-    }
-
     /// Deliver an MSI-X vector: clear the causes `EIAC` auto-clears and,
     /// with `CTRL_EXT.EIAME`, auto-mask them in `IMS` (82574L datasheet
     /// §10.2.4.10 "Extended Interrupt Auto Mask Enable").
@@ -1158,6 +1130,32 @@ impl Device for E1000eModel {
 
     fn irq_asserted(&self) -> bool {
         self.get(regs::ICR.offset) & self.get(regs::IMS.offset) != 0
+    }
+
+    /// The vector of each cause set in `ICR & IMS` per `IVAR` (`other` for
+    /// everything not a queue cause).
+    fn asserted_vectors(&self) -> Vec<u16> {
+        let icr = Icr(self.get(regs::ICR.offset) & self.get(regs::IMS.offset));
+        let ivar = Ivar(self.get(regs::IVAR.offset));
+        let mut v = Vec::new();
+        if icr.is_set(Icr::RXQ0)
+            && let Some(x) = ivar_vector(ivar, Ivar::RXQ0)
+        {
+            v.push(u16::from(x));
+        }
+        if icr.is_set(Icr::TXQ0)
+            && let Some(x) = ivar_vector(ivar, Ivar::TXQ0)
+        {
+            v.push(u16::from(x));
+        }
+        if icr.0 & !(Icr(0).with(Icr::RXQ0, 1).with(Icr::TXQ0, 1).0) != 0
+            && let Some(x) = ivar_vector(ivar, Ivar::OTHER)
+        {
+            v.push(u16::from(x));
+        }
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 }
 

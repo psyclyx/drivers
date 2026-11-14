@@ -142,9 +142,10 @@ Implement `pure_hw::Mmio` over ABAR (BAR5 on PCI; 32-bit volatile accesses),
 `pure_hw::DmaBuffer` over coherent memory with a known bus address, and
 `pure_hw::Hal` (monotonic clock, sleep, barriers, optional logging). Then:
 
-1. Look up the board: `Config::for_pci(&PciIdentity { id, class,
-   subsystem_vendor, subsystem_device, revision })` (`quirks::board_for` is
-   the table underneath; `None` if Linux's `ahci` would not bind).
+1. Look up the board: `Config::for_pci_config(&pci_config)` (or
+   `Config::for_pci(&PciIdentity { id, class, subsystem_vendor,
+   subsystem_device, revision })`; `quirks::board_for` is the table
+   underneath; `None` if Linux's `ahci` would not bind).
    Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests. Honour the quirks
    the driver only reports: `NO_MSI`/`MULTI_MSI` (interrupt setup),
    `BIT32_ONLY`/`BIT43_ONLY` (DMA mask), `INTEL_PCS_QUIRK` (write

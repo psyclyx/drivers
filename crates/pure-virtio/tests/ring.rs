@@ -327,8 +327,7 @@ fn interrupt_suppression_split_and_packed() {
 
 fn interrupt_suppression<Q: Virtqueue<u32>>(r: &mut Ring<Q>) {
     let irq = |r: &Ring<Q>| {
-        r.sim
-            .with_device(|m, _| !m.asserted_vectors().is_empty() || m.isr().0 & 1 != 0)
+        !r.sim.asserted_vectors().is_empty() || r.sim.with_device(|m, _| m.isr().0 & 1 != 0)
     };
     let ack = |r: &Ring<Q>| {
         r.ctrl.isr();

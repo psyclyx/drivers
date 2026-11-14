@@ -321,7 +321,7 @@ fn interrupt_vector_tracking() {
         .unwrap();
     sim.tick();
     assert!(sim.irq_asserted());
-    assert_eq!(sim.with_device(|m, _| m.asserted_vectors()), [2]);
+    assert_eq!(sim.asserted_vectors(), [2]);
     assert!(!p1.has_completions());
     assert!(p2.has_completions());
     // Masking the vector hides it from the (MSI/INTx) line.

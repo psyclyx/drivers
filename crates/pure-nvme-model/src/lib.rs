@@ -418,21 +418,6 @@ impl NvmeModel {
         self.aen_cfg
     }
 
-    /// Interrupt vectors currently asserted (CQs with interrupts enabled
-    /// that hold entries the host has not consumed), ignoring `INTMS`.
-    #[must_use]
-    pub fn asserted_vectors(&self) -> Vec<u16> {
-        let mut v: Vec<u16> = self
-            .cqs
-            .values()
-            .filter(|cq| cq.ien && !cq.is_empty())
-            .map(|cq| cq.vector)
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    }
-
     // -- fault injection -------------------------------------------------
 
     /// Apply `rule` to the next matching command.
@@ -1367,6 +1352,20 @@ impl Device for NvmeModel {
         self.cqs
             .values()
             .any(|cq| cq.ien && !cq.is_empty() && self.intms & (1u32 << (cq.vector & 31)) == 0)
+    }
+
+    /// CQs with interrupts enabled that hold entries the host has not
+    /// consumed, by vector, ignoring `INTMS`.
+    fn asserted_vectors(&self) -> Vec<u16> {
+        let mut v: Vec<u16> = self
+            .cqs
+            .values()
+            .filter(|cq| cq.ien && !cq.is_empty())
+            .map(|cq| cq.vector)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 }
 

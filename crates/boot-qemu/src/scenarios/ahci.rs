@@ -19,7 +19,7 @@ use pure_hw::{DmaBuffer, Hal, hal::block_on};
 
 use crate::ctx::Ctx;
 use crate::hal::QemuHal;
-use crate::pci::Function;
+use crate::pci::{Function, FunctionConfig};
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -116,15 +116,16 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
         skip!("no ICH9 AHCI controller on the bus");
     };
     let regs = bar(&func, 5)?;
-    let class =
-        u32::from(func.class) << 16 | u32::from(func.subclass) << 8 | u32::from(func.prog_if);
+    let cfgsp = FunctionConfig::new(&ctx.cfg, func.bdf);
+    let subsystem = PciId::read_subsystem_from(&cfgsp);
     let ident = PciIdentity {
-        id: PciId::new(func.vendor, func.device),
-        class,
-        subsystem_vendor: 0,
-        subsystem_device: 0,
-        revision: func.revision,
+        id: PciId::read_from(&cfgsp),
+        class: PciId::read_class_from(&cfgsp),
+        subsystem_vendor: subsystem.vendor,
+        subsystem_device: subsystem.device,
+        revision: PciId::read_revision_from(&cfgsp),
     };
+    let class = ident.class;
     let board = quirks::board_for(&ident).ok_or_else(|| {
         Failure::new(
             false,
@@ -135,7 +136,7 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
         "  board {} quirks {:?}, class {class:#08x} rev {}",
         board.name, board.quirks, func.revision
     );
-    let cfg = Config::for_pci(&ident).expect("board_for bound it");
+    let cfg = Config::for_pci_config(&cfgsp).expect("board_for bound it");
     let ctrl = Controller::<VolatileMmio>::new(regs, cfg).map_err(err)?;
     println!(
         "  cap {:#010x} cap2 {:#x} version {}.{:x} ports {:#x} ({} implemented) slots {} 64-bit {}",

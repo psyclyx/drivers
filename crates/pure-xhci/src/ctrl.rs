@@ -25,7 +25,7 @@ use pure_hw::dma::{BusAddr, DmaBuffer};
 use pure_hw::hal::Hal;
 use pure_hw::mmio::{Access, Mmio, Reg, Window};
 use pure_hw::wait::{wait_bit, wait_for};
-use pure_hw::{Field, PciId, Register, log};
+use pure_hw::{Field, PciConfig, PciId, Register, log};
 
 use crate::error::{Error, Invalid, Result, Wait};
 use crate::mem::Dcbaa;
@@ -155,6 +155,15 @@ impl Config {
     #[must_use]
     pub const fn for_pci(id: PciId, revision: u8, hci_version: u16) -> Self {
         Self::new(pci_quirks(id, revision, hci_version))
+    }
+    /// [`for_pci`](Self::for_pci) with the id and revision read from
+    /// configuration space; `hci_version` is `HCIVERSION` from the BAR.
+    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C, hci_version: u16) -> Self {
+        Self::for_pci(
+            PciId::read_from(cfg),
+            PciId::read_revision_from(cfg),
+            hci_version,
+        )
     }
 }
 

@@ -195,26 +195,11 @@ pub fn discover<C: PciConfig + ?Sized>(cfg: &C) -> Result<Option<Layout>, Invali
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::cell::RefCell;
     use pure_hw::pci::{PCI_CAPABILITY_LIST, PCI_STATUS, PCI_STATUS_CAP_LIST};
-
-    pub(crate) struct Bytes(pub RefCell<[u8; 256]>);
-
-    impl PciConfig for Bytes {
-        fn read32(&self, offset: u16) -> u32 {
-            let b = self.0.borrow();
-            let o = offset as usize & !3;
-            u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-        }
-        fn write32(&self, offset: u16, value: u32) {
-            let mut b = self.0.borrow_mut();
-            let o = offset as usize & !3;
-            b[o..o + 4].copy_from_slice(&value.to_le_bytes());
-        }
-    }
+    use pure_sim::pci::ConfigBytes;
 
     /// QEMU's virtio-pci modern layout: all in BAR4.
-    pub(crate) fn qemu_caps() -> Bytes {
+    pub(crate) fn qemu_caps() -> ConfigBytes {
         let mut b = [0u8; 256];
         b[PCI_STATUS as usize] = PCI_STATUS_CAP_LIST as u8;
         b[PCI_CAPABILITY_LIST as usize] = 0x40;
@@ -233,7 +218,7 @@ mod tests {
         put(0x70, 0x84, 20, CAP_NOTIFY_CFG, 4, 0x3000, 0x1000);
         put(0x84, 0x00, 20, CAP_PCI_CFG, 0, 0, 0);
         b[0x80..0x84].copy_from_slice(&4u32.to_le_bytes()); // multiplier
-        Bytes(RefCell::new(b))
+        ConfigBytes::from_bytes(b)
     }
 
     #[test]
@@ -255,7 +240,7 @@ mod tests {
     #[test]
     fn legacy_only_and_malformed() {
         // No capabilities at all: legacy.
-        let c = Bytes(RefCell::new([0u8; 256]));
+        let c = ConfigBytes::new();
         assert_eq!(discover(&c), Ok(None));
         // Common present, ISR missing.
         let c = qemu_caps();

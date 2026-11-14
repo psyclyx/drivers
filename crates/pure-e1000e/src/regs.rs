@@ -25,6 +25,12 @@ pub const EECD: Reg<Eecd> = Reg::new(0x00010);
 pub const EERD: Reg<Eerd> = Reg::new(0x00014);
 /// Extended Device Control (`E1000_CTRL_EXT`).
 pub const CTRL_EXT: Reg<CtrlExt> = Reg::new(0x00018);
+/// `PCICFG_DESC_RING_STATUS`: the PCI configuration word
+/// `e1000_flush_desc_rings()` reads (SPT+).
+pub const PCICFG_DESC_RING_STATUS: u16 = 0xe4;
+/// `FLUSH_DESC_REQUIRED` in `PCICFG_DESC_RING_STATUS`: the descriptor rings
+/// must be flushed before the reset.
+pub const FLUSH_DESC_REQUIRED: u16 = 0x100;
 /// Flash Access (`E1000_FLA`).
 pub const FLA: Reg<u32> = Reg::new(0x0001C);
 /// MDI Control (`E1000_MDIC`).

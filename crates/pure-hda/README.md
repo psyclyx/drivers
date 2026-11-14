@@ -88,9 +88,8 @@ with a 16-bit store; the full check reads `CORBRP` as Linux does.
 
 `Controller::new` reads `GCAP`, `VMIN`, `VMAJ` and writes nothing. Linux's
 probe-time PCI configuration writes (`TCSEL`, the ATI/NVIDIA/SCH snoop
-bits, the Skylake `CGCTL` toggle) are the caller's: the driver has no
-configuration-space access by design and documents what `azx_init_pci`
-does.
+bits) are `Controller::init_pci` over the caller's `pure_hw::PciConfig`;
+the Skylake `CGCTL` toggle is not done.
 
 ## Verification
 
@@ -103,7 +102,7 @@ does.
 | `regs::sd_base`, `StreamLayout` tags, `PositionPolicy::assign` | T3 | Kani `stream_layout_and_position_policy` (tags 1..=15 per direction, `uses_posbuf` iff not LPIB-only, Combo/Auto leave capture undecided) |
 | `bdl_pos_adj_bytes`, `build_bdl` | T3 | Kani `pos_adj_bounds`, `bdl_build_one_segment`; proptest `bdl_matches_setup_bdle_model` against a byte-level model of `setup_bdle` over random segment splits, periods, adjustments and the 4 KiB rule |
 | `CommandIo` | T1 | proptest `command_io_matches_fifo_model` (per-codec outstanding FIFOs, wrapping CORB/RIRB pointers, unsolicited routing, the full condition); unit tests that the `CORBWP` store is 16 bits and leaves `CORBRP` alone |
-| `Controller` bring-up and verbs | T2 | Scenario tests against the model: attach writes nothing; `init_chip`'s register order and widths match `snd_hdac_bus_init_cmd_io`; link reset timing; codec probe drops a silent slot and resets the chip; 300 verbs wrap both rings; immediate-command mode; interrupt summary and unsolicited responses; stop/shutdown/re-init; Skylake config (`SSYNC`, separate tags, `Posbuf`) |
+| `Controller` bring-up and verbs | T2 | Scenario tests against the model: attach writes nothing; `for_pci_config` fills the subsystem and honours `driver_denylist`; `init_pci` writes `TCSEL` and the ATI/NVIDIA/SCH snoop bytes as `azx_init_pci` does; `init_chip`'s register order and widths match `snd_hdac_bus_init_cmd_io`; link reset timing; codec probe drops a silent slot and resets the chip; 300 verbs wrap both rings; immediate-command mode; interrupt summary and unsolicited responses; stop/shutdown/re-init; Skylake config (`SSYNC`, separate tags, `Posbuf`) |
 | Codec enumeration and parsers | T2 | Enumeration of the reference codec (inherited amp caps, `GET_SUBSYSTEM_ID` re-read, connections) and of the QEMU twin; the pin parser on Realtek-shaped pin tables (association/sequence sorting, reorder, HP/line-out fix-ups, speaker rule, pin-cap validity); path search with shared DACs, selectors and anchors; init verbs observed on the model (pin controls, amp values, EAPD, D0); jack sense and auto-mute decisions; the QEMU `hda-duplex` parameter dump recorded from the real run (`tests/fixtures/qemu_hda_duplex.txt`) answered identically by the model and parsed to the same tree |
 | Streams | T2 | prepare programs the descriptor in `snd_hdac_stream_setup` order and widths; the BDL in memory (head entry from `bdl_pos_adj`); two-period playback with BCIS per IOC, `azx_position_ok` verdicts (first interrupt too early), position buffer vs LPIB agreement, playback bytes consumed in order across the BDL wrap; two-stream SSYNC start/stop; capture; LPIB-only position fix; geometry and format rejections |
 | Fault handling | T2 | No responses → polling → single-command mode in Linux's time (and the rings stopped); fallback forbidden; the one bus reset when allowed; the polling flip logged; slow responses within the bound; `CRST` stuck → `NotReady` at the 100 ms bound; `CORBRP` reset stuck logged, skipped on NVIDIA; no codecs; FIFOE/DESE reported and DESE stopping the engine; position stuck; a 200-response unsolicited storm bounded by the 64-entry queue; RIRB overrun; vanished device before and after bring-up; power-state timeout naming the node |
@@ -137,8 +136,9 @@ to single memory instructions; `benches/datapath.rs::probe_send` is the
 ## Integrating
 
 ```text
-cfg  = Config::for_pci(PciId::new(vendor, device))?        // None: snd-hda-intel would not bind
+cfg  = Config::for_pci_config(&pci_config)?               // None: snd-hda-intel would not bind (azx_ids, driver_denylist)
 ctrl = Controller::new(bar0, ring_page /* 4 KiB, 128-aligned */, Some(posbuf /* 8 B per stream */), cfg)?
+ctrl.init_pci(&pci_config);                                // azx_init_pci: TCSEL, ATI/NVIDIA/SCH snoop
 ctrl.init_chip(hal, true).await?;  mask = ctrl.probe_codecs(hal).await?
 codec = Codec::<32>::probe(hal, &mut ctrl, cad).await?
 cfg   = AutoPinConfig::parse(&codec, &[], flags); cfg.prefer_hp_primary()
@@ -154,9 +154,15 @@ stop: ctrl.stop_streams(hal, &mut [&mut s]).await?; init::cleanup_stream(..).awa
 
 * `Config::for_pci` applies the `azx_ids` row and Linux's module-parameter
   defaults (`position_fix = -1`, `bdl_pos_adj = -1`, `single_cmd = -1`,
-  `probe_mask = -1`, no `allow_bus_reset`); set `subsystem` to use the
-  subsystem-keyed lists. The vendor-wildcard rows are class-matched in Linux;
-  a caller binding an HD Audio class function gets them.
+  `probe_mask = -1`, no `allow_bus_reset`); `Config::for_pci_config` reads
+  the id and subsystem from configuration space, fills `subsystem` so the
+  subsystem-keyed lists apply, and refuses `driver_denylist` pairs. The
+  vendor-wildcard rows are class-matched in Linux; a caller binding an HD
+  Audio class function gets them.
+* `Controller::init_pci(&pci_config)` is `azx_init_pci`: clears `TCSEL`
+  bits 0-2 unless `NO_TCSEL`, programs the ATI SB, NVIDIA or SCH/PCH snoop
+  bits from the board's snoop type and `Config::snoop`. Call it before
+  `init_chip`.
 * `exec_verb` polls the RIRB itself (what Linux calls polling mode); the
   `polling_mode` flag only records Linux's first-timeout switch and selects
   the 10 µs vs 2 ms poll interval. A kernel with interrupts calls
@@ -182,8 +188,9 @@ stop: ctrl.stop_streams(hal, &mut [&mut s]).await?; init::cleanup_stream(..).awa
   `bxt_reduce_dma_latency`, the SPB/DRSM/GTS capability users
   (`snd_hdac_stream_set_spib`, `snd_hdac_stream_drsm_enable`,
   `azx_get_sync_time`), `snd_hdac_bus_parse_capabilities`: constants only.
-* `azx_init_pci` (TCSEL, snoop configuration, `CGCTL`): PCI configuration
-  space is the caller's; the snoop type and `NO_TCSEL` are exposed.
+* `azx_init_pci`'s Skylake `CGCTL` miscbdcge toggle (`AZX_DRIVER_SKL`'s
+  `hda_intel_init_chip`), MSI address width (`NO_MSI64`) and the
+  `disable_msi` policy: the caller's, from `DriverCaps`.
 * MSI handling and `disable_msi_reset_irq` (the fallback that re-requests the
   IRQ as INTx): interrupt vectors are the caller's.
 * The generic parser beyond its core: the badness search over

@@ -46,7 +46,7 @@ pub fn fast() -> Timeouts {
         queue_reset: ms(20),
         queue_reset_poll: ms(1),
         ctrl_cmd: ms(50),
-        ctrl_poll: Duration::from_micros(10),
+        ctrl_cmd_poll: Duration::from_micros(10),
         request: ms(100),
         request_poll: Duration::from_micros(50),
     }
@@ -461,13 +461,8 @@ pub fn kind_name(k: Kind) -> &'static str {
     }
 }
 
-/// Count 16-bit or 32-bit writes to `offset` in a trace (notifications).
-pub fn count_writes(trace: &[pure_sim::Access], offset: usize) -> usize {
-    trace
-        .iter()
-        .filter(|a| matches!(a, pure_sim::Access::Write { offset: o, .. } if *o == offset))
-        .count()
-}
+#[allow(unused_imports)]
+pub use pure_sim::trace::count_writes;
 
 pub fn mmio_word(sim: &S, offset: usize) -> u32 {
     sim.mmio().read32(offset)

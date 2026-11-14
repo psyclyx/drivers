@@ -104,7 +104,7 @@
 //!
 //! ```text
 //! probe:
-//!   cfg  = Config::for_pci(PciId::new(0x8086, device))?        // quirks::board_for
+//!   cfg  = Config::for_pci_config(&pci_config)?                 // quirks::board_for; or for_pci(id)
 //!   ctrl = Controller::new(bar0, flash_bar, cfg)?               // reads STATUS/EECD/CTRL_EXT/FWSM only
 //!   ctrl.reset(hal).await?                                      // e1000e_reset: PHY id, reset_hw, init_hw, link
 //!   ctrl.validate_nvm_checksum(hal).await?

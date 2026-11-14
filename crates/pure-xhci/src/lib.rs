@@ -92,7 +92,7 @@
 //!
 //! ```text
 //! probe:
-//!   ctrl = Controller::new(bar, Config::for_pci(PciId::new(vendor, device), rev, hciversion))?
+//!   ctrl = Controller::new(bar, Config::for_pci_config(&pci_config, hciversion))?  // or for_pci(id, rev, hciversion)
 //!   ctrl.bios_handoff(hal, force).await?            // once, before anything else
 //!   ctrl.halt(hal).await?; ctrl.reset(hal).await?    // xhci_gen_setup
 //!   allocate: Dcbaa, Scratchpad (+ page buffers), CommandRing, EventRing + ERST
