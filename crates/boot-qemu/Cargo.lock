@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "hal-baremetal",
  "pure-ahci",
+ "pure-e1000e",
  "pure-hw",
  "pure-nvme",
  "pure-xhci",
@@ -22,6 +23,13 @@ dependencies = [
 
 [[package]]
 name = "pure-ahci"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-e1000e"
 version = "0.1.0"
 dependencies = [
  "pure-hw",

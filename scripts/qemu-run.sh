@@ -26,7 +26,7 @@ IMG_DIR="${BOOT_QEMU_IMG_DIR:-/tmp/boot-qemu}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
 # BOOT_QEMU_FEATURES= (empty) or --features "" for milestone 1 only.
-FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci}"
+FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e}"
 PROFILE=release
 BUILD=1
 ELF=""
@@ -86,6 +86,8 @@ qemu=(
   -device ich9-ahci,id=ahci0
   -device ide-hd,drive=hd0,bus=ahci0.0
   -drive if=none,id=hd0,file="$IMG_DIR/sata.img",format=raw
+  -device e1000e,netdev=n0
+  -netdev user,id=n0
 )
 [ "${BOOT_QEMU_GDB:-0}" = 1 ] && qemu+=(-s -S)
 qemu+=("${EXTRA[@]}")

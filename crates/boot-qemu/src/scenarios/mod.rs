@@ -6,6 +6,8 @@ use crate::runner::Scenario;
 #[cfg(feature = "ahci")]
 mod ahci;
 pub mod basics;
+#[cfg(feature = "e1000e")]
+mod e1000e;
 #[cfg(feature = "nvme")]
 mod nvme;
 #[cfg(feature = "xhci")]
@@ -52,5 +54,10 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "ahci_ncq_roundtrip",
         run: ahci::ncq_roundtrip,
+    },
+    #[cfg(feature = "e1000e")]
+    Scenario {
+        name: "e1000e_arp_roundtrip",
+        run: e1000e::arp_roundtrip,
     },
 ];
