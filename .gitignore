@@ -1,0 +1,10 @@
+# direnv
+.direnv/
+
+# Nix build symlinks
+result
+result-*
+
+# Rust
+target/
+reference/

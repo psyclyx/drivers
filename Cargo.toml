@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-only OR MIT"
+repository = "https://github.com/psyclyx/drivers"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+return_self_not_must_use = "allow"
+doc_markdown = "allow"
+# Pedantic lints that fight the domain (register values are u32s, offsets are
+# usizes, and the hardware docs use their names).
+module_name_repetitions = "allow"
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+inline_always = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+# Alloc/std are forbidden in driver crates; these catch accidental use.
+std_instead_of_core = "warn"
+alloc_instead_of_core = "warn"
+
+[workspace.dependencies]
+pure-hw = { path = "crates/pure-hw" }
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 1
+
+[profile.bench]
+inherits = "release"
