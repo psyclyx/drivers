@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 51df07a7b8e962ca70e6dfcc341755ca56dfdbac9378865f4423217b05bd9103 # shrinks to cad = 0, nid = 0, verb = 0, payload = 4096
+cc a40ffe7bc324fcd3bbb5a5d84a1474a23cc95f11a7615ee8b09878e3fceeb85b # shrinks to cad = 0, nid = 0, verb = 3840, payload = 256

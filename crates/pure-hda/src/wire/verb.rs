@@ -216,7 +216,10 @@ impl Verb {
         if cad & !0xf != 0 || nid & !0x7f != 0 || verb & !0xfff != 0 {
             return Err(Invalid::Verb);
         }
-        if verb & 0xff != 0 && payload > 0xff {
+        // A 12/8 verb (`0x7xx`/`0xfxx`, the rule `form()` and QEMU's
+        // `hda_audio_command` use) or a verb whose low byte is already in use
+        // leaves only eight payload bits.
+        if (verb & 0x700 == 0x700 || verb & 0xff != 0) && payload > 0xff {
             return Err(Invalid::Verb);
         }
         Ok(Self(
@@ -348,7 +351,7 @@ mod tests {
         #[test]
         fn roundtrip(cad in 0u8..16, nid in 0u8..128, verb in 0u16..0x1000, payload: u16) {
             let r = Verb::new(cad, nid, verb, payload);
-            if verb & 0xff != 0 && payload > 0xff {
+            if (verb & 0x700 == 0x700 || verb & 0xff != 0) && payload > 0xff {
                 prop_assert_eq!(r, Err(Invalid::Verb));
             } else {
                 let v = r.unwrap();

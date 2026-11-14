@@ -29,7 +29,9 @@ fn verb_roundtrip() {
     let payload: u16 = kani::any();
     let r = Verb::new(cad, nid, verb, payload);
     let in_range = cad < 16 && nid < 128 && verb < 0x1000;
-    let overlap = verb & 0xff != 0 && payload > 0xff;
+    // Same rule as `Verb::new`: 12/8 verbs (`0x7xx`/`0xfxx`) and verbs with a
+    // used low byte leave only eight payload bits.
+    let overlap = (verb & 0x700 == 0x700 || verb & 0xff != 0) && payload > 0xff;
     assert_eq!(r.is_ok(), in_range && !overlap);
     if let Ok(v) = r {
         assert_eq!(v.cad(), cad);

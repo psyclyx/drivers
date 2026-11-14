@@ -17,7 +17,9 @@ cargo build -p <crate> --target x86_64-unknown-none       # ... and here
 cargo bench -p <crate>                       # data-path benchmarks
 miri test -p <crate>                         # nightly Miri (wrapper script)
 scripts/kani.sh -p <crate>                   # Kani proofs (after scripts/kani-setup.sh once)
-scripts/check.sh                             # the whole gate
+scripts/check.sh --fast -p <crate>           # iterate: fmt, clippy, tests, targets for one crate (~30 s)
+scripts/check.sh                             # the whole gate incl. docs and parallel Kani (~5 min)
+scripts/qemu-run.sh                          # bare-metal scenarios against QEMU (~1 min)
 cargo fmt --all && treefmt                   # before committing
 ```
 
@@ -91,5 +93,6 @@ cargo fmt --all && treefmt                   # before committing
   module over altering an existing trait's signature.
 - Refactor as you go: when a driver needs an abstraction a second driver will
   also need, lift it into `pure-hw` with tests.
-- Run the full gate before declaring anything done: tests, clippy, both
-  bare-metal targets, fmt.
+- Iterate with `scripts/check.sh --fast -p <crate>`; run the full
+  `scripts/check.sh` and `scripts/qemu-run.sh` once before declaring anything
+  done. Never run two Kani invocations for the same crate at once.
