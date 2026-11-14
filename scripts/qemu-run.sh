@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Build crates/boot-qemu and run it on QEMU's virt machine with an NVMe
-# controller and an xHCI controller (with a USB mass-storage device) attached.
+# controller, an xHCI controller (with a USB mass-storage device) and an ICH9
+# AHCI controller (with a SATA disk) attached.
 #
 #   scripts/qemu-run.sh                 # release build, run, exit code = result
 #   scripts/qemu-run.sh --debug         # debug profile
 #   scripts/qemu-run.sh --features ""      # milestone 1 only (no driver crates)
-#   scripts/qemu-run.sh --features nvme,xhci,mmu
+#   scripts/qemu-run.sh --features nvme,xhci,ahci,mmu
 #   scripts/qemu-run.sh --no-build      # run the existing binary
 #   scripts/qemu-run.sh -- -d guest_errors   # extra QEMU arguments
 #   scripts/qemu-run.sh --runner <elf>  # used by `cargo run` inside the crate
@@ -25,7 +26,7 @@ IMG_DIR="${BOOT_QEMU_IMG_DIR:-/tmp/boot-qemu}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
 # BOOT_QEMU_FEATURES= (empty) or --features "" for milestone 1 only.
-FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci}"
+FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci}"
 PROFILE=release
 BUILD=1
 ELF=""
@@ -66,6 +67,7 @@ fi
 mkdir -p "$IMG_DIR"
 [ -f "$IMG_DIR/nvme.img" ] || truncate -s 64M "$IMG_DIR/nvme.img"
 [ -f "$IMG_DIR/usb.img" ] || truncate -s 16M "$IMG_DIR/usb.img"
+[ -f "$IMG_DIR/sata.img" ] || truncate -s 64M "$IMG_DIR/sata.img"
 
 # highmem=off puts the PCIe ECAM at 0x3f000000 and the MMIO window at
 # 0x10000000..0x3eff0000, both 32-bit; the harness hardcodes this map.
@@ -81,6 +83,9 @@ qemu=(
   -device qemu-xhci,id=xhci
   -device usb-storage,bus=xhci.0,drive=u0
   -drive if=none,id=u0,file="$IMG_DIR/usb.img",format=raw
+  -device ich9-ahci,id=ahci0
+  -device ide-hd,drive=hd0,bus=ahci0.0
+  -drive if=none,id=hd0,file="$IMG_DIR/sata.img",format=raw
 )
 [ "${BOOT_QEMU_GDB:-0}" = 1 ] && qemu+=(-s -S)
 qemu+=("${EXTRA[@]}")

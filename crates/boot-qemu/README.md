@@ -15,7 +15,7 @@ code a script can check.
 ## Running
 
 ```
-scripts/qemu-run.sh                          # build (release, features nvme,xhci) + run; exit 0 = all passed
+scripts/qemu-run.sh                          # build (release, features nvme,xhci,ahci) + run; exit 0 = all passed
 scripts/qemu-run.sh --debug                  # debug profile
 scripts/qemu-run.sh --features ""            # milestone 1 only: no driver crates involved
 scripts/qemu-run.sh --features nvme,xhci,mmu # everything, with the identity-mapped MMU on
@@ -152,6 +152,7 @@ the MMU. A boot prints the concrete numbers.
 | (all of the above)       | `mmu`   | PASS   | Same scenarios with the identity-mapped MMU on; the banner reports `MMU on` |
 | `nvme_io_roundtrip`      | `nvme`  | PASS   | Full `pure-nvme` bring-up against QEMU's model, polled: enable, Identify Controller (checks `serial=deadbeef`), Set Features (queue count), AEN config + one AER, Identify Namespace 1, one polled I/O queue pair, 8 KiB write at LBA 0 / read back / byte compare, Flush, read of the next LBAs must be zero, Delete queues, Shutdown, re-enable |
 | `xhci_enumerate_device`  | `xhci`  | PASS   | Full `pure-xhci` bring-up against `qemu-xhci`, polled: BIOS handoff, halt, reset, DCBAA/scratchpad/command ring/event ring/interrupter 0, run, scan root ports, (reset the port if not already enabled), Enable Slot, Address Device BSR=1, GET_DESCRIPTOR(8), EP0 max-packet fix-up if full-speed, Address Device BSR=0, GET_DESCRIPTOR(18) + configuration descriptor (checks QEMU's vendor id `0x46f4`), Disable Slot, stop + reset |
+| `ahci_ncq_roundtrip`     | `ahci`  | PASS   | Full `pure-ahci` bring-up against `ich9-ahci` + `ide-hd`, polled: board lookup (`board_ahci_pcs_quirk`), BIOS/OS handoff, HBA reset, port 0 init, COMRESET + signature, IDENTIFY (checks `QEMU HARDDISK`), configure (NCQ, xfer mode), 4 NCQ writes of 8 KiB on tags 0-3 / 4 NCQ reads back / byte compare, FLUSH (data path and control path), READ DMA EXT of a far LBA range must be zero |
 
 Milestone 1 output (QEMU 11.1.2, `cortex-a57`):
 

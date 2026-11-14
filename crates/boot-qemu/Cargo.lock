@@ -7,6 +7,7 @@ name = "boot-qemu"
 version = "0.1.0"
 dependencies = [
  "hal-baremetal",
+ "pure-ahci",
  "pure-hw",
  "pure-nvme",
  "pure-xhci",
@@ -14,6 +15,13 @@ dependencies = [
 
 [[package]]
 name = "hal-baremetal"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-ahci"
 version = "0.1.0"
 dependencies = [
  "pure-hw",

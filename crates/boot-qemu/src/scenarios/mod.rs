@@ -3,6 +3,8 @@
 
 use crate::runner::Scenario;
 
+#[cfg(feature = "ahci")]
+mod ahci;
 pub mod basics;
 #[cfg(feature = "nvme")]
 mod nvme;
@@ -45,5 +47,10 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "xhci_enumerate_device",
         run: xhci::enumerate_device,
+    },
+    #[cfg(feature = "ahci")]
+    Scenario {
+        name: "ahci_ncq_roundtrip",
+        run: ahci::ncq_roundtrip,
     },
 ];

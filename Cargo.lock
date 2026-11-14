@@ -292,6 +292,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ahci"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-ahci-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ahci-model"
+version = "0.1.0"
+dependencies = [
+ "pure-ahci",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-e1000e"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-e1000e-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-e1000e-model"
+version = "0.1.0"
+dependencies = [
+ "pure-e1000e",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-hw"
 version = "0.1.0"
 dependencies = [
