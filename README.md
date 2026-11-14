@@ -23,6 +23,10 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the contract and
 | `pure-nvme-model`  | Software NVMe controller for tests, fuzzing, wasm demo           |
 | `pure-xhci`        | xHCI USB3 host controller driver (`drivers/usb/host/xhci*.c`)    |
 | `pure-xhci-model`  | Software xHC with root hub and virtual USB devices               |
+| `pure-ahci`        | SATA AHCI host driver (`drivers/ata/{ahci,libahci,libata-core,libata-eh}.c`) |
+| `pure-ahci-model`  | Software HBA with a disk model, NCQ, fault injection             |
+| `pure-e1000e`      | Intel gigabit Ethernet driver (`drivers/net/ethernet/intel/e1000e/`) |
+| `pure-e1000e-model`| Software 82574L with PHY, EEPROM and frame injection             |
 | `boot-qemu`        | Bare-metal aarch64 image running the drivers against QEMU's devices |
 
 ## Getting started
