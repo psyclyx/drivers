@@ -8,3 +8,4 @@ result-*
 # Rust
 target/
 reference/
+target/kani/

@@ -82,8 +82,10 @@ Each driver's README states which tier each component reaches.
 | T3   | Kani bounded proofs of pure functions (`#[cfg(kani)]` harnesses, run with `cargo kani`) |
 | T4   | Trace equivalence with Linux: the register access sequence for a scenario matches what the Linux driver emits against the same model |
 
-Kani is not packaged in nixpkgs; harnesses are written and kept compiling
-under `cfg(kani)` and run wherever Kani is available.
+Kani is not packaged in nixpkgs, so it has its own shell: run
+`scripts/kani-setup.sh` once, then `scripts/kani.sh -p <crate>` (or
+`scripts/check.sh` for the whole gate). Harnesses live in each crate's
+`src/proofs.rs` under `#[cfg(kani)]`.
 
 ## Performance
 

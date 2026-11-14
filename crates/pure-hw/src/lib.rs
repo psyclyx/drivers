@@ -53,6 +53,9 @@ pub mod mmio;
 pub mod ring;
 pub mod wait;
 
+#[cfg(kani)]
+mod proofs;
+
 pub use bits::{Bits, Field};
 pub use dma::{BusAddr, DmaBuffer};
 pub use error::Timeout;

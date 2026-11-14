@@ -1,0 +1,130 @@
+//! Kani bounded proofs for the pure building blocks.
+//!
+//! Compiled only under `cargo kani` (`cfg(kani)`). Each harness states a
+//! property over *all* inputs of the given bit width, so where a proptest
+//! samples, these exhaust.
+
+use crate::bits::{Bits, Field};
+use crate::ring::{PhaseRing, Ring};
+
+/// Any `width` low bits mask has exactly `width` ones, for every width.
+#[kani::proof]
+fn low_mask_popcount() {
+    let width: u32 = kani::any();
+    kani::assume(width <= 32);
+    let m = <u32 as Bits>::low_mask(width);
+    assert_eq!(m.count_ones(), width);
+}
+
+/// `with` then `get` returns the value truncated to the field, and leaves
+/// every other bit of the register untouched. Exhaustive over all 32-bit
+/// registers, values, and field geometries.
+#[kani::proof]
+fn field_with_get_roundtrip_u32() {
+    let shift: u32 = kani::any();
+    let width: u32 = kani::any();
+    kani::assume(width >= 1 && width <= 32 && shift < 32 && shift + width <= 32);
+    let f: Field<u32> = Field::new(shift, width);
+    let raw: u32 = kani::any();
+    let v: u32 = kani::any();
+    let out = raw.with(f, v);
+    assert_eq!(out.get(f), v & f.max());
+    assert_eq!(out & !f.mask(), raw & !f.mask());
+    assert_eq!(out.without(f) & f.mask(), 0);
+}
+
+/// Same property for 64-bit registers.
+#[kani::proof]
+fn field_with_get_roundtrip_u64() {
+    let shift: u32 = kani::any();
+    let width: u32 = kani::any();
+    kani::assume(width >= 1 && width <= 64 && shift < 64 && shift + width <= 64);
+    let f: Field<u64> = Field::new(shift, width);
+    let raw: u64 = kani::any();
+    let v: u64 = kani::any();
+    let out = raw.with(f, v);
+    assert_eq!(out.get(f), v & f.max());
+    assert_eq!(out & !f.mask(), raw & !f.mask());
+}
+
+/// Ring indices stay in range, `len + free == size - 1`, and push/pop
+/// preserve the FIFO invariant for any reachable state.
+#[kani::proof]
+#[kani::unwind(4)]
+fn ring_invariants() {
+    let size: u32 = kani::any();
+    kani::assume(size >= 2 && size <= 1 << 16);
+    let head: u32 = kani::any();
+    let tail: u32 = kani::any();
+    kani::assume(head < size && tail < size);
+    // Any (head, tail) pair with both in range is a reachable state.
+    let mut r = Ring::new(size);
+    assert!(r.set_head(head));
+    assert!(r.set_tail(tail));
+    let len = r.len();
+    assert!(len < size);
+    assert_eq!(len + r.free(), size - 1);
+    assert_eq!(r.is_empty(), len == 0);
+    assert_eq!(r.is_full(), len == size - 1);
+
+    let op: u8 = kani::any();
+    if op & 1 == 0 {
+        let pushed = r.push();
+        assert_eq!(pushed.is_some(), len < size - 1);
+        if pushed.is_some() {
+            assert_eq!(r.len(), len + 1);
+            assert_eq!(pushed.unwrap().0, tail);
+        }
+    } else {
+        let popped = r.pop();
+        assert_eq!(popped.is_some(), len > 0);
+        if popped.is_some() {
+            assert_eq!(r.len(), len - 1);
+            assert_eq!(popped.unwrap().0, head);
+        }
+    }
+    assert!(r.head().0 < size && r.tail().0 < size);
+}
+
+/// Out-of-range head/tail from the device are rejected and leave the ring
+/// unchanged.
+#[kani::proof]
+fn ring_rejects_bad_device_index() {
+    let size: u32 = kani::any();
+    kani::assume(size >= 2);
+    let mut r = Ring::new(size);
+    let before = r;
+    let h: u32 = kani::any();
+    kani::assume(h >= size);
+    assert!(!r.set_head(h));
+    assert!(!r.set_tail(h));
+    assert_eq!(r, before);
+}
+
+/// `PhaseRing::advance` returns the slot it consumed, wraps to zero exactly
+/// at `size`, and flips phase exactly then. One step from the initial state
+/// and one step from the state just before wrap cover both branches; the
+/// proptest in `ring.rs` covers arbitrary depth.
+#[kani::proof]
+#[kani::unwind(6)]
+fn phase_ring_advance() {
+    let size: u32 = kani::any();
+    kani::assume(size >= 2 && size <= 3);
+    let phase: bool = kani::any();
+    let mut p = PhaseRing::new(size, phase);
+    let mut expected_head = 0u32;
+    let mut expected_phase = phase;
+    let mut i = 0;
+    while i < size + 1 {
+        assert_eq!(p.head().0, expected_head);
+        assert_eq!(p.expected_phase(), expected_phase);
+        let s = p.advance();
+        assert_eq!(s.0, expected_head);
+        expected_head += 1;
+        if expected_head == size {
+            expected_head = 0;
+            expected_phase = !expected_phase;
+        }
+        i += 1;
+    }
+}

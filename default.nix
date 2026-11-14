@@ -29,4 +29,5 @@ rec {
   packages = mkPackages finalPkgs;
   inherit overlay;
   shell = finalPkgs.callPackage ./nix/shell.nix { };
+  kaniShell = finalPkgs.callPackage ./nix/kani-shell.nix { };
 }

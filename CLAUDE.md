@@ -16,6 +16,8 @@ cargo build -p <crate> --target wasm32-unknown-unknown   # driver crates must bu
 cargo build -p <crate> --target x86_64-unknown-none       # ... and here
 cargo bench -p <crate>                       # data-path benchmarks
 miri test -p <crate>                         # nightly Miri (wrapper script)
+scripts/kani.sh -p <crate>                   # Kani proofs (after scripts/kani-setup.sh once)
+scripts/check.sh                             # the whole gate
 cargo fmt --all && treefmt                   # before committing
 ```
 
@@ -37,7 +39,10 @@ cargo fmt --all && treefmt                   # before committing
   and concurrency domain.
 - Every pure function (encode/decode, index math, size computation) gets a
   proptest against a model and, where the input is bounded, a `#[cfg(kani)]`
-  proof harness in `src/proofs.rs`.
+  proof harness in `src/proofs.rs` (declare `#[cfg(kani)] mod proofs;` in
+  lib.rs). Run them with `scripts/kani.sh -p <crate>`; `pure-hw/src/proofs.rs`
+  shows the style. Bound symbolic widths *before* doing arithmetic on them in
+  `kani::assume`, and give loops an explicit `#[kani::unwind(n)]`.
 - Every driver crate has a README stating: scope, what Linux files it covers,
   verification tier per component, benchmark numbers, known gaps.
 
