@@ -27,7 +27,7 @@ use pure_hw::dma::{BusAddr, DmaBuffer};
 use pure_hw::hal::{Fence, Hal};
 use pure_hw::mmio::{Mmio, Window};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Invalid, Result};
 use crate::quirks::Quirks;
 use crate::regs::{Doorbell, Erdp, Iman, Imod, InterrupterRegs, doorbell_reg};
 use crate::ring::{EventRing, RingIndex, TdStart, TrbRing};
@@ -370,7 +370,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// of segments of `trbs_per_segment >= 4` TRBs; 256 is Linux's size).
     pub fn new(buf: D, trbs_per_segment: u32, quirks: Quirks, hci_version: u16) -> Result<Self> {
         if trbs_per_segment < MIN_TRBS_PER_SEGMENT {
-            return Err(Error::InvalidArgument);
+            return Err(Invalid::RingGeometry { trbs_per_segment }.into());
         }
         Ok(Self {
             ring: TrbRing::new(buf, trbs_per_segment, quirks.chain_links())?,
@@ -1066,9 +1066,7 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
     /// `xhci_alloc_erst`).
     pub fn new(regs: Window<M>, ring: EventRing<D>, mut erst: D, quirks: Quirks) -> Result<Self> {
         let n = ring.segments() as usize;
-        if erst.len() < n * ErstEntry::SIZE || !erst.bus_addr().is_aligned(64) {
-            return Err(Error::InvalidArgument);
-        }
+        crate::mem::check_buffer(&erst, n * ErstEntry::SIZE)?;
         erst.zero(0, erst.len());
         for (i, e) in ring.erst_entries().enumerate() {
             erst.write_bytes(i * ErstEntry::SIZE, &e.to_bytes());

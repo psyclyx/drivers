@@ -24,8 +24,8 @@
 
 use core::time::Duration;
 
-use pure_hw::wait::wait_for;
-use pure_hw::{DmaBuffer, Hal, Mmio, log};
+use pure_hw::wait::{WaitError, wait_field, wait_for};
+use pure_hw::{DmaBuffer, Field, Hal, Mmio, log};
 
 use crate::error::{Error, Invalid, Unsupported, Wait};
 use crate::io::{IoQueuePair, QueueGeometry};
@@ -349,6 +349,11 @@ impl<H: Hal> Controller<H> {
     pub const fn quirks(&self) -> Quirks {
         self.cfg.quirks
     }
+    /// The configuration (with the quirks as refined so far).
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.cfg
+    }
     /// Current state.
     #[must_use]
     pub const fn state(&self) -> State {
@@ -535,7 +540,7 @@ impl<H: Hal> Controller<H> {
 
         self.cc = self.cc.with(Cc::EN, 1);
         self.regs.write(CC, self.cc);
-        self.wait_csts(hal, Csts::RDY, true, ready_timeout(timeout), Wait::Ready)
+        self.wait_csts(hal, Csts::RDY, 1, ready_timeout(timeout), Wait::Ready)
             .await
     }
 
@@ -548,7 +553,7 @@ impl<H: Hal> Controller<H> {
             hal.sleep(quirks::DELAY_BEFORE_CHK_RDY).await;
         }
         let to = self.cap.get(Cap::TO) as u32;
-        self.wait_csts(hal, Csts::RDY, false, ready_timeout(to), Wait::NotReady)
+        self.wait_csts(hal, Csts::RDY, 0, ready_timeout(to), Wait::NotReady)
             .await
     }
 
@@ -574,9 +579,10 @@ impl<H: Hal> Controller<H> {
         self.regs.write(CC, self.cc);
         let timeout = self.shutdown_timeout;
         let r = self
-            .wait_csts_field(
+            .wait_csts(
                 hal,
-                |c| c.get(Csts::SHST) == CSTS_SHST_COMPLETE,
+                Csts::SHST,
+                CSTS_SHST_COMPLETE,
                 timeout,
                 Wait::ShutdownComplete,
             )
@@ -603,43 +609,25 @@ impl<H: Hal> Controller<H> {
         Ok(())
     }
 
+    /// Linux `nvme_wait_ready()`: poll `CSTS` every millisecond until
+    /// `field` reads `want`, the device vanishes (`csts == ~0`), or
+    /// `timeout` passes.
     async fn wait_csts(
         &mut self,
         hal: &H,
-        bit: pure_hw::Field<u32>,
-        set: bool,
+        field: Field<u32>,
+        want: u32,
         timeout: Duration,
         what: Wait,
     ) -> Result<(), Error> {
-        self.wait_csts_field(hal, move |c| c.is_set(bit) == set, timeout, what)
-            .await
-    }
-
-    /// Linux `nvme_wait_ready()`: poll `CSTS` every millisecond until the
-    /// predicate holds, the device vanishes, or `timeout` passes.
-    async fn wait_csts_field(
-        &mut self,
-        hal: &H,
-        pred: impl Fn(Csts) -> bool,
-        timeout: Duration,
-        what: Wait,
-    ) -> Result<(), Error> {
-        let regs = &self.regs;
-        let r = wait_for(hal, timeout, self.cfg.timeouts.ready_poll, || {
-            let c: Csts = regs.read(CSTS);
-            if c.is_gone() {
-                return Some(Err(Error::ControllerGone));
-            }
-            pred(c).then_some(Ok(()))
-        })
-        .await;
-        match r {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => {
+        let poll = self.cfg.timeouts.ready_poll;
+        match wait_field(hal, &self.regs, CSTS, field, want, timeout, poll).await {
+            Ok(_) => Ok(()),
+            Err(WaitError::Gone) => {
                 self.state = State::Failed;
-                Err(e)
+                Err(Error::ControllerGone)
             }
-            Err(t) => {
+            Err(WaitError::Timeout(t)) => {
                 self.state = State::Failed;
                 let csts = self.csts();
                 log!(

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use pure_hw::{BusAddr, DmaBuffer};
 use pure_sim::{Sim, SimDma, SimMmio};
-use pure_xhci::ctrl::{CommandContext, CommandRing, Controller};
+use pure_xhci::ctrl::{CommandContext, CommandRing, Config, Controller, Timeouts};
 use pure_xhci::mem::{Dcbaa, DeviceContext, InputContext, Scratchpad};
 use pure_xhci::quirks::Quirks;
 use pure_xhci::regs::Speed;
@@ -120,13 +120,17 @@ impl Harness {
     pub fn new(cfg: ModelConfig, quirks: Quirks, segments: usize, trbs_per_segment: u32) -> Self {
         let model = XhciModel::new(cfg);
         let sim = Sim::new(model, BusAddr(0x1000_0000));
-        let mut ctrl = Controller::new(sim.mmio(), quirks).expect("probe");
         // Keep the tests fast: Linux's 10 s reset / 5 s command timeouts
         // stay, but polling can be coarser than real hardware needs.
-        let mut t = *ctrl.timeouts();
-        t.reg_poll = Duration::from_micros(100);
-        t.event_poll = Duration::from_micros(100);
-        ctrl.set_timeouts(t);
+        let config = Config {
+            quirks,
+            timeouts: Timeouts {
+                reg_poll: Duration::from_micros(100),
+                event_poll: Duration::from_micros(100),
+                ..Timeouts::LINUX
+            },
+        };
+        let ctrl = Controller::new(sim.mmio(), config).expect("probe");
         let caps = *ctrl.capabilities();
         let dcbaa = Dcbaa::new(sim.alloc(8 * 256, 64), caps.max_slots()).unwrap();
         let cmd_ring = CommandRing::new(
@@ -248,7 +252,8 @@ impl Harness {
                 Some(())
             },
         )
-        .await?;
+        .await
+        .map_err(|t| pure_xhci::Error::timed_out(pure_xhci::Wait::PortReset, t))?;
         Ok(())
     }
 
@@ -530,7 +535,8 @@ impl Harness {
             }
             None
         })
-        .await?;
+        .await
+        .map_err(|t| pure_xhci::Error::timed_out(pure_xhci::Wait::ControlTransfer, t))?;
         Ok(r)
     }
 

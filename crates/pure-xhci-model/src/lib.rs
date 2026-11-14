@@ -52,6 +52,7 @@ pub mod usbdev;
 
 use std::time::Duration;
 
+use pure_sim::regfile::DwordRegs;
 use pure_sim::{Bus, Device, Instant, Width};
 
 pub use usbdev::{BulkResult, ControlResult, DeviceFaults, DeviceSpeed, VirtualDevice};
@@ -800,44 +801,29 @@ impl XhciModel {
     }
 }
 
+impl DwordRegs for XhciModel {
+    fn read_dword(&mut self, bus: &mut Bus, offset: usize) -> u32 {
+        self.read32(bus, offset)
+    }
+    fn write_dword(&mut self, bus: &mut Bus, offset: usize, value: u32) {
+        self.write32(bus, offset, value);
+    }
+}
+
 impl Device for XhciModel {
     fn mmio_read(&mut self, bus: &mut Bus, offset: usize, width: Width) -> u64 {
-        match width {
-            Width::W64 => {
-                let lo = u64::from(self.read32(bus, offset));
-                let hi = u64::from(self.read32(bus, offset + 4));
-                lo | (hi << 32)
-            }
-            Width::W32 => u64::from(self.read32(bus, offset)),
-            Width::W16 => {
-                let d = self.read32(bus, offset & !3);
-                u64::from((d >> ((offset & 2) * 8)) as u16)
-            }
-            Width::W8 => {
-                let d = self.read32(bus, offset & !3);
-                u64::from((d >> ((offset & 3) * 8)) as u8)
-            }
-        }
+        self.read_dwords(bus, offset, width)
     }
 
     fn mmio_write(&mut self, bus: &mut Bus, offset: usize, width: Width, value: u64) {
-        match width {
-            // A native 64-bit write of CRCR is atomic: the abort/stop bits are
-            // processed and the pointer latches only if the ring was stopped.
-            Width::W64 if offset == OP_BASE + CRCR_LO => self.crcr_write64(value, bus),
-            Width::W64 => {
-                self.write32(bus, offset, value as u32);
-                self.write32(bus, offset + 4, (value >> 32) as u32);
-            }
-            Width::W32 => self.write32(bus, offset, value as u32),
-            Width::W16 | Width::W8 => {
-                // Narrow writes only make sense on plain RW registers; merge.
-                let shift = (offset & 3) * 8;
-                let mask = width.mask() as u32;
-                let cur = self.read32(bus, offset & !3);
-                let v = (cur & !(mask << shift)) | (((value as u32) & mask) << shift);
-                self.write32(bus, offset & !3, v);
-            }
+        // A native 64-bit write of CRCR is atomic: the abort/stop bits are
+        // processed and the pointer latches only if the ring was stopped.
+        // Everything else is dwords; narrow writes only make sense on plain
+        // RW registers and merge.
+        if width == Width::W64 && offset == OP_BASE + CRCR_LO {
+            self.crcr_write64(value, bus);
+        } else {
+            self.write_dwords(bus, offset, width, value);
         }
     }
 

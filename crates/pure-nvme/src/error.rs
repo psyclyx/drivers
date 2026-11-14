@@ -6,7 +6,7 @@
 //! `nvme_should_reset()` and `nvme_reset_work()`, and the equivalent policy
 //! helpers here live in [`crate::ctrl`].
 
-use pure_hw::Timeout;
+use pure_hw::{RingError, Timeout};
 
 use crate::prp::PrpError;
 use crate::wire::status::Status;
@@ -154,6 +154,15 @@ impl From<PrpError> for Error {
 impl From<Invalid> for Error {
     fn from(e: Invalid) -> Self {
         Error::Invalid(e)
+    }
+}
+
+impl From<RingError> for Invalid {
+    fn from(e: RingError) -> Self {
+        match e {
+            RingError::TooSmall { need, have } => Invalid::BufferTooSmall { need, have },
+            RingError::Misaligned { align } => Invalid::BufferMisaligned { align },
+        }
     }
 }
 

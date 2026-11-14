@@ -1152,7 +1152,7 @@ pub const ETH_P_8021Q: u32 = 0x8100;
 pub const VLAN_FILTER_TBL_SIZE: usize = 128;
 /// `MAX_MTA_REG`: largest MTA.
 pub const MAX_MTA_REG: usize = 128;
-/// `E1000_RAR_ENTRIES`: 15 usable RAR slots on 82571-class parts (RAR[15]
+/// `E1000_RAR_ENTRIES`: 15 usable RAR slots on 82571-class parts (`RAR[15]`
 /// is reserved for manageability).
 pub const RAR_ENTRIES: usize = 15;
 /// `E1000_ICH_RAR_ENTRIES`.

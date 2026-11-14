@@ -6,7 +6,7 @@
 //! (`ata_eh_link_autopsy()`, `ata_eh_reset()`), and the pure policy
 //! equivalents live in [`crate::ctrl`].
 
-use pure_hw::Timeout;
+use pure_hw::{Timeout, WaitError};
 
 use crate::regs::{PortIrq, SError};
 use crate::wire::cmd::PrdtError;
@@ -23,8 +23,9 @@ pub enum Error {
         timeout: Timeout,
     },
     /// A register read as all ones: the HBA is no longer answering on the
-    /// bus (`ahci_stop_engine()`: "AHCI controller unavailable!").
-    HbaGone,
+    /// bus (`ahci_stop_engine()`: "AHCI controller unavailable!"; also
+    /// reported by every register wait).
+    ControllerGone,
     /// `GHC.AE` would not stay set after five attempts
     /// (`ahci_enable_ahci()`: `WARN_ON(1)`).
     AhciEnableFailed {
@@ -222,6 +223,20 @@ impl From<PrdtError> for IssueError {
     }
 }
 
+impl Error {
+    /// A [`WaitError`] from polling for `what`.
+    #[must_use]
+    pub fn from_wait(what: Wait, e: WaitError) -> Self {
+        match e {
+            WaitError::Timeout(timeout) => Error::Timeout {
+                waiting_for: what,
+                timeout,
+            },
+            WaitError::Gone => Error::ControllerGone,
+        }
+    }
+}
+
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -229,7 +244,7 @@ impl core::fmt::Display for Error {
                 waiting_for,
                 timeout,
             } => write!(f, "{timeout} waiting for {waiting_for}"),
-            Error::HbaGone => f.write_str("HBA not responding (registers read all ones)"),
+            Error::ControllerGone => f.write_str("HBA not responding (registers read all ones)"),
             Error::AhciEnableFailed { ghc } => {
                 write!(f, "GHC.AE would not set (GHC={ghc:#x})")
             }

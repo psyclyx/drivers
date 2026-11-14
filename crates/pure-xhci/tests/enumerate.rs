@@ -248,7 +248,7 @@ fn warm_reset_usb3_port() {
     // Warm reset is refused on a USB 2 port.
     assert_eq!(
         sim.run(h.ctrl.port(1).warm_reset(&sim)),
-        Err(Error::InvalidArgument)
+        Err(Error::Invalid(pure_xhci::Invalid::NotUsb3Port(1)))
     );
 }
 

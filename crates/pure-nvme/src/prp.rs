@@ -44,27 +44,7 @@ pub const PRP_ENTRY_SIZE: usize = 8;
 /// when the average segment is at least this large.
 pub const SGL_THRESHOLD_DEFAULT: u32 = 32 * 1024;
 
-/// A physically contiguous piece of a transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Segment {
-    /// Bus address of the first byte.
-    pub addr: BusAddr,
-    /// Length in bytes.
-    pub len: usize,
-}
-
-impl Segment {
-    /// A segment.
-    #[must_use]
-    pub const fn new(addr: BusAddr, len: usize) -> Self {
-        Self { addr, len }
-    }
-    /// Bus address one past the last byte.
-    #[must_use]
-    pub const fn end(&self) -> u64 {
-        self.addr.0 + self.len as u64
-    }
-}
+pub use pure_hw::Segment;
 
 /// Why a data pointer could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,7 +391,7 @@ pub fn build_contiguous_prps<L: ListMemory>(
     len: usize,
     list: L,
 ) -> Result<Prps, PrpError> {
-    build_prps(page, core::iter::once(Segment::new(addr, len)), list)
+    build_prps(page, core::iter::once(Segment::new(addr, len as u32)), list)
 }
 
 /// PRPs for a transfer that is known to fit in two pages (no list), such as
@@ -484,7 +464,7 @@ pub fn build_sgl<L: ListMemory>(
     }
     let Some((_, second)) = it.next() else {
         return Ok(Sgl {
-            descriptor: SglDescriptor::data_block(first.addr.0, first.len as u32),
+            descriptor: SglDescriptor::data_block(first.addr.0, first.len),
             list_bytes: 0,
         });
     };
@@ -509,7 +489,7 @@ pub fn build_sgl<L: ListMemory>(
         }
         list.write_bytes(
             n * SglDescriptor::SIZE,
-            &SglDescriptor::data_block(seg.addr.0, seg.len as u32).to_bytes(),
+            &SglDescriptor::data_block(seg.addr.0, seg.len).to_bytes(),
         );
         n += 1;
         Ok(())
@@ -841,7 +821,7 @@ mod tests {
                 };
                 let rest = prop::collection::vec(1u64..(page * 6), extra);
                 rest.prop_map(move |lens| {
-                    let mut segs = vec![Segment::new(BusAddr(0x10_0000 + off), first_len as usize)];
+                    let mut segs = vec![Segment::new(BusAddr(0x10_0000 + off), first_len as u32)];
                     let mut next = 0x20_0000u64;
                     for (i, l) in lens.iter().enumerate() {
                         let l = if i + 1 < lens.len() {
@@ -849,7 +829,7 @@ mod tests {
                         } else {
                             *l
                         };
-                        segs.push(Segment::new(BusAddr(next), l as usize));
+                        segs.push(Segment::new(BusAddr(next), l as u32));
                         next += l.next_multiple_of(page) + page * 4;
                     }
                     (shift, segs)
@@ -901,13 +881,13 @@ mod tests {
 
         #[test]
         fn sgl_lists_every_segment(n in 2usize..40, lens in prop::collection::vec(1u32..1_000_000, 40)) {
-            let segs: Vec<Segment> = (0..n).map(|i| Segment::new(BusAddr(0x1000 * (i as u64 + 1) * 4096), lens[i] as usize)).collect();
+            let segs: Vec<Segment> = (0..n).map(|i| Segment::new(BusAddr(0x1000 * (i as u64 + 1) * 4096), lens[i])).collect();
             let mut list = HostDma::new(vec![0u8; 40 * 16], BusAddr(0x80_0000));
             let s = build_sgl(segs.iter().copied(), Some(&mut list)).unwrap();
             prop_assert_eq!(s.descriptor, SglDescriptor::last_segment(0x80_0000, n as u32));
             for (i, seg) in segs.iter().enumerate() {
                 let d = SglDescriptor::from_bytes(list.bytes()[i * 16..i * 16 + 16].try_into().unwrap());
-                prop_assert_eq!(d, SglDescriptor::data_block(seg.addr.0, seg.len as u32));
+                prop_assert_eq!(d, SglDescriptor::data_block(seg.addr.0, seg.len));
             }
         }
     }

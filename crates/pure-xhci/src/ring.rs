@@ -28,7 +28,7 @@
 use pure_hw::dma::{BusAddr, DmaBuffer};
 use pure_hw::hal::{Fence, Hal};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Invalid, Result};
 use crate::wire::{Link, Trb, TrbType};
 
 /// Linux's segment size (`TRBS_PER_SEGMENT`); any multiple of 4 above 16
@@ -251,17 +251,13 @@ impl<D: DmaBuffer> TrbRing<D> {
     ///
     /// `buf` must be 64-byte aligned (the command ring requires it, spec
     /// 6.1) and a whole number of segments long. Returns
-    /// `Error::InvalidArgument` otherwise.
+    /// `Error::Invalid` otherwise.
     pub fn new(mut buf: D, trbs_per_segment: u32, chain_links: bool) -> Result<Self> {
         let seg_bytes = trbs_per_segment as usize * Trb::SIZE;
-        if trbs_per_segment < 2
-            || seg_bytes == 0
-            || buf.len() < seg_bytes
-            || !buf.len().is_multiple_of(seg_bytes)
-            || !buf.bus_addr().is_aligned(64)
-        {
-            return Err(Error::InvalidArgument);
+        if trbs_per_segment < 2 || !buf.len().is_multiple_of(seg_bytes) {
+            return Err(Invalid::RingGeometry { trbs_per_segment }.into());
         }
+        crate::mem::check_buffer(&buf, seg_bytes)?;
         let segments = (buf.len() / seg_bytes) as u32;
         buf.zero(0, buf.len());
         let mut ring = Self {
@@ -550,13 +546,10 @@ impl<D: DmaBuffer> EventRing<D> {
     /// `trbs_per_segment` TRBs, each in `16..=4096`). The buffer is zeroed.
     pub fn new(mut buf: D, trbs_per_segment: u32) -> Result<Self> {
         let seg_bytes = trbs_per_segment as usize * Trb::SIZE;
-        if !(16..=4096).contains(&trbs_per_segment)
-            || buf.len() < seg_bytes
-            || !buf.len().is_multiple_of(seg_bytes)
-            || !buf.bus_addr().is_aligned(64)
-        {
-            return Err(Error::InvalidArgument);
+        if !(16..=4096).contains(&trbs_per_segment) || !buf.len().is_multiple_of(seg_bytes) {
+            return Err(Invalid::RingGeometry { trbs_per_segment }.into());
         }
+        crate::mem::check_buffer(&buf, seg_bytes)?;
         let segments = (buf.len() / seg_bytes) as u32;
         buf.zero(0, buf.len());
         Ok(Self {

@@ -23,18 +23,19 @@ use core::time::Duration;
 
 use pure_hw::dma::{BusAddr, DmaBuffer};
 use pure_hw::hal::Hal;
-use pure_hw::log;
-use pure_hw::mmio::{Mmio, Window};
-use pure_hw::wait::wait_for;
+use pure_hw::mmio::{Access, Mmio, Reg, Window};
+use pure_hw::wait::{wait_bit, wait_for};
+use pure_hw::{Field, PciId, Register, log};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Invalid, Result, Wait};
 use crate::mem::Dcbaa;
-use crate::quirks::Quirks;
+use crate::quirks::{Quirks, pci_quirks};
 use crate::regs::{
-    CONFIG, CRCR, Capabilities, Config, Crcr, DCBAAP, DNCTRL, DNCTRL_FWAKE, DNCTRL_MASK,
-    InterrupterRegs, LinkState, PAGESIZE, PAGESIZE_MASK, PortMap, PortRegs, Portsc, Speed, USBCMD,
-    USBLEGCTLSTS_DISABLE_SMI, USBLEGCTLSTS_OFFSET, USBLEGCTLSTS_SMI_EVENTS, USBSTS, Usbcmd,
-    Usblegsup, Usbsts, interrupter_regs_offset, port_regs_offset,
+    CONFIG, CRCR, CRCR_LO, Capabilities, Config as ConfigReg, Crcr, CrcrLo, DCBAAP, DNCTRL,
+    DNCTRL_FWAKE, DNCTRL_MASK, InterrupterRegs, LinkState, PAGESIZE, PAGESIZE_MASK, PortMap,
+    PortRegs, Portsc, Speed, USBCMD, USBLEGCTLSTS_DISABLE_SMI, USBLEGCTLSTS_OFFSET,
+    USBLEGCTLSTS_SMI_EVENTS, USBSTS, Usbcmd, Usblegsup, Usbsts, interrupter_regs_offset,
+    port_regs_offset,
 };
 use crate::ring::TrbRing;
 use crate::wire::TransferEvent;
@@ -76,11 +77,27 @@ pub struct Timeouts {
     /// Polling interval for register handshakes (Linux spins with 1 us
     /// delays; a sleeping poll uses a coarser step).
     pub reg_poll: Duration,
+    /// Polling interval for the BIOS semaphore during handoff
+    /// (`quirk_usb_handoff_xhci`: `udelay(10)`).
+    pub bios_handoff_poll: Duration,
     /// Polling interval for event mailboxes while a command or transfer is
     /// outstanding (an interrupt-driven host wakes the future itself).
     pub event_poll: Duration,
+    /// Polling interval for PORTSC while a port reset is in progress
+    /// (USB core `hub_port_wait_reset`: 10 ms steps).
+    pub port_reset_poll: Duration,
+    /// Polling interval for the link state during training
+    /// (`XHCI_PORT_POLLING_LFPS_TIME`, 36 ms).
+    pub link_training_poll: Duration,
     /// A control transfer on EP0 (USB core `USB_CTRL_GET_TIMEOUT`, 5 s).
     pub control_transfer: Duration,
+    /// Fixed delay after setting HCRST on Intel hosts (`xhci_reset`: "may
+    /// result in a system hang very rarely" without it, `udelay(1000)`).
+    pub intel_reset_delay: Duration,
+    /// Fixed delay after a real Address Device (USB 2.0 9.2.6.3 SetAddress
+    /// recovery, `xhci_setup_device`: `msleep(2)`... Linux lets the USB
+    /// core wait; 2 ms is the spec's `TDSETADDR`).
+    pub set_address_recovery: Duration,
 }
 
 impl Timeouts {
@@ -98,14 +115,52 @@ impl Timeouts {
         port_reset_recovery: Duration::from_millis(10),
         link_training: Duration::from_millis(360),
         reg_poll: Duration::from_micros(50),
+        bios_handoff_poll: Duration::from_micros(10),
         event_poll: Duration::from_micros(100),
+        port_reset_poll: Duration::from_millis(10),
+        link_training_poll: Duration::from_millis(36),
         control_transfer: Duration::from_secs(5),
+        intel_reset_delay: Duration::from_millis(1),
+        set_address_recovery: Duration::from_millis(2),
     };
 }
 
 impl Default for Timeouts {
     fn default() -> Self {
         Self::LINUX
+    }
+}
+
+/// Caller-supplied configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    /// Quirks to apply ([`pci_quirks`] for a PCI host); [`Controller::new`]
+    /// adds the version-derived ones.
+    pub quirks: Quirks,
+    /// The wait bounds (tests shorten them).
+    pub timeouts: Timeouts,
+}
+
+impl Config {
+    /// `quirks` with Linux's timeouts.
+    #[must_use]
+    pub const fn new(quirks: Quirks) -> Self {
+        Self {
+            quirks,
+            timeouts: Timeouts::LINUX,
+        }
+    }
+    /// Linux's defaults for a PCI host: `xhci_pci_quirks()` keyed on the
+    /// id, revision and interface version, and `Timeouts::LINUX`.
+    #[must_use]
+    pub const fn for_pci(id: PciId, revision: u8, hci_version: u16) -> Self {
+        Self::new(pci_quirks(id, revision, hci_version))
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::new(Quirks::NONE)
     }
 }
 
@@ -149,8 +204,7 @@ pub struct Controller<M> {
     mmio: M,
     caps: Capabilities,
     ports: PortMap,
-    quirks: Quirks,
-    timeouts: Timeouts,
+    cfg: Config,
 }
 
 impl<M: Mmio> Controller<M> {
@@ -159,36 +213,37 @@ impl<M: Mmio> Controller<M> {
     /// changing nothing. Fails with `ControllerGone` if the registers read
     /// as all ones. CAPLENGTH and HCIVERSION are read with one 32-bit
     /// access, as Linux does; some controllers (QEMU's among them) ignore
-    /// narrower capability reads. `quirks` is extended with the
+    /// narrower capability reads. `cfg.quirks` is extended with the
     /// version-derived flags Linux adds in `xhci_gen_setup`; read the result
     /// back with [`Controller::quirks`] and use *that* when building rings.
-    pub fn new(mmio: M, quirks: Quirks) -> Result<Self> {
+    pub fn new(mmio: M, cfg: Config) -> Result<Self> {
         let caps = Capabilities::read(&mmio).ok_or(Error::ControllerGone)?;
-        let mut quirks = quirks;
+        let mut cfg = cfg;
         // xhci_gen_setup(): hosts above 0.96 emit a spurious Success after a
         // short transfer; the flag is version-derived, not a PCI ID quirk.
         if caps.hci_version > 0x96 {
-            quirks |= Quirks::SPURIOUS_SUCCESS;
+            cfg.quirks |= Quirks::SPURIOUS_SUCCESS;
         }
-        let ports = PortMap::read(&mmio, &caps, quirks.contains(Quirks::ZHAOXIN_HOST));
+        let ports = PortMap::read(&mmio, &caps, cfg.quirks.contains(Quirks::ZHAOXIN_HOST));
         Ok(Self {
             mmio,
             caps,
             ports,
-            quirks,
-            timeouts: Timeouts::LINUX,
+            cfg,
         })
     }
 
-    /// Override the wait bounds (tests shorten them).
-    pub fn set_timeouts(&mut self, t: Timeouts) {
-        self.timeouts = t;
+    /// The configuration (with the quirks as refined by [`Controller::new`]).
+    #[inline]
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.cfg
     }
     /// The wait bounds in use.
     #[inline]
     #[must_use]
     pub const fn timeouts(&self) -> &Timeouts {
-        &self.timeouts
+        &self.cfg.timeouts
     }
     /// Parsed capability registers.
     #[inline]
@@ -206,7 +261,7 @@ impl<M: Mmio> Controller<M> {
     #[inline]
     #[must_use]
     pub const fn quirks(&self) -> Quirks {
-        self.quirks
+        self.cfg.quirks
     }
     /// The BAR.
     #[inline]
@@ -231,7 +286,7 @@ impl<M: Mmio> Controller<M> {
     #[inline]
     #[must_use]
     pub fn ac64(&self) -> bool {
-        self.caps.ac64() && !self.quirks.contains(Quirks::NO_64BIT_SUPPORT)
+        self.caps.ac64() && !self.cfg.quirks.contains(Quirks::NO_64BIT_SUPPORT)
     }
     /// Page size in bytes from PAGESIZE (Linux `xhci_hcd_page_size`): 4 KiB
     /// if the register is not a single power of two.
@@ -311,7 +366,7 @@ impl<M: Mmio> Controller<M> {
     /// 64-bit operational register write honouring `WRITE_64_HI_LO`.
     #[inline]
     fn write64(&self, offset: usize, v: u64) {
-        if self.quirks.contains(Quirks::WRITE_64_HI_LO) {
+        if self.cfg.quirks.contains(Quirks::WRITE_64_HI_LO) {
             self.op().write32(offset + 4, (v >> 32) as u32);
             self.op().write32(offset, v as u32);
         } else {
@@ -319,28 +374,29 @@ impl<M: Mmio> Controller<M> {
         }
     }
 
-    /// Poll an operational register until `done(value)` or the timeout,
-    /// failing with `ControllerGone` on an all-ones read (Linux
+    /// Poll operational register `reg` until `bit` reads `want` or the
+    /// timeout, failing with `ControllerGone` on an all-ones read (Linux
     /// `xhci_handshake`).
-    async fn handshake32<H: Hal>(
+    async fn handshake<H: Hal, T: Access + Register>(
         &self,
         hal: &H,
-        offset: usize,
+        reg: Reg<T>,
+        bit: Field<T::Raw>,
+        want: bool,
         timeout: Duration,
-        done: impl Fn(u32) -> bool,
-    ) -> Result<()> {
-        let op = self.op();
-        wait_for(hal, timeout, self.timeouts.reg_poll, || {
-            let v = op.read32(offset);
-            if v == u32::MAX {
-                Some(Err(Error::ControllerGone))
-            } else if done(v) {
-                Some(Ok(()))
-            } else {
-                None
-            }
-        })
-        .await?
+        what: Wait,
+    ) -> Result<T> {
+        wait_bit(
+            hal,
+            &self.op(),
+            reg,
+            bit,
+            want,
+            timeout,
+            self.cfg.timeouts.reg_poll,
+        )
+        .await
+        .map_err(|e| Error::from_wait(what, e))
     }
 
     // ------------------------------------------------------------------
@@ -373,14 +429,14 @@ impl<M: Mmio> Controller<M> {
             if legsup.is_set(Usblegsup::HC_BIOS_OWNED) {
                 self.mmio
                     .write32(off, legsup.with(Usblegsup::HC_OS_OWNED, 1).0);
-                let released = wait_for(
+                let released = wait_bit(
                     hal,
-                    self.timeouts.bios_handoff,
-                    Duration::from_micros(10),
-                    || {
-                        (!Usblegsup(self.mmio.read32(off)).is_set(Usblegsup::HC_BIOS_OWNED))
-                            .then_some(())
-                    },
+                    &self.mmio,
+                    Reg::<Usblegsup>::new(off),
+                    Usblegsup::HC_BIOS_OWNED,
+                    false,
+                    self.cfg.timeouts.bios_handoff,
+                    self.cfg.timeouts.bios_handoff_poll,
                 )
                 .await;
                 if released.is_err() {
@@ -395,18 +451,22 @@ impl<M: Mmio> Controller<M> {
                     outcome = Handoff::Forced;
                 }
             }
-            let ctl = off + USBLEGCTLSTS_OFFSET;
-            let mut v = self.mmio.read32(ctl);
-            v &= USBLEGCTLSTS_DISABLE_SMI;
-            v |= USBLEGCTLSTS_SMI_EVENTS;
-            self.mmio.write32(ctl, v);
+            let ctl = Reg::<u32>::new(off + USBLEGCTLSTS_OFFSET);
+            self.mmio.modify(ctl, |v| {
+                (v & USBLEGCTLSTS_DISABLE_SMI) | USBLEGCTLSTS_SMI_EVENTS
+            });
         }
         // Wait for CNR before any operational write; a stuck controller is
         // reported and bring-up proceeds anyway, as in Linux.
         if let Err(e) = self
-            .handshake32(hal, USBSTS.offset, self.timeouts.handoff_ready, |v| {
-                !Usbsts(v).is_set(Usbsts::CNR)
-            })
+            .handshake(
+                hal,
+                USBSTS,
+                Usbsts::CNR,
+                false,
+                self.cfg.timeouts.handoff_ready,
+                Wait::ControllerReady,
+            )
             .await
         {
             if e == Error::ControllerGone {
@@ -420,12 +480,16 @@ impl<M: Mmio> Controller<M> {
             );
         }
         // Halt and disable interrupts; the handoff quirk tolerates failure.
-        let cmd = self.usbcmd();
-        self.op().write(USBCMD, Usbcmd(cmd.0 & !(Usbcmd::IRQS | 1)));
+        self.quiesce();
         if let Err(e) = self
-            .handshake32(hal, USBSTS.offset, self.timeouts.halt, |v| {
-                Usbsts(v).is_set(Usbsts::HCH)
-            })
+            .handshake(
+                hal,
+                USBSTS,
+                Usbsts::HCH,
+                true,
+                self.cfg.timeouts.halt,
+                Wait::Halted,
+            )
             .await
         {
             if e == Error::ControllerGone {
@@ -435,32 +499,49 @@ impl<M: Mmio> Controller<M> {
                 hal,
                 Warn,
                 "xhci: HW did not halt within {:?} status={:#x}",
-                self.timeouts.halt,
+                self.cfg.timeouts.halt,
                 self.usbsts().0
             );
         }
         Ok(outcome)
     }
 
+    /// Clear Run/Stop and the interrupt enables (Linux `xhci_quiesce`).
+    #[inline]
+    fn quiesce(&self) {
+        self.op()
+            .modify(USBCMD, |c| Usbcmd(c.0 & !(Usbcmd::IRQS | 1)));
+    }
+
     /// Clear Run/Stop and the interrupt enables, then wait for HCHalted
     /// (Linux `xhci_quiesce` + `xhci_halt`).
     pub async fn halt<H: Hal>(&self, hal: &H) -> Result<()> {
-        let cmd = self.usbcmd();
-        self.op().write(USBCMD, Usbcmd(cmd.0 & !(Usbcmd::IRQS | 1)));
-        self.handshake32(hal, USBSTS.offset, self.timeouts.halt, |v| {
-            Usbsts(v).is_set(Usbsts::HCH)
-        })
+        self.quiesce();
+        self.handshake(
+            hal,
+            USBSTS,
+            Usbsts::HCH,
+            true,
+            self.cfg.timeouts.halt,
+            Wait::Halted,
+        )
         .await
+        .map(drop)
     }
 
     /// Set Run/Stop and wait for HCHalted to clear (Linux `xhci_start`).
     pub async fn start<H: Hal>(&self, hal: &H) -> Result<()> {
-        let cmd = self.usbcmd().with(Usbcmd::RS, 1);
-        self.op().write(USBCMD, cmd);
-        self.handshake32(hal, USBSTS.offset, self.timeouts.halt, |v| {
-            !Usbsts(v).is_set(Usbsts::HCH)
-        })
+        self.op().modify(USBCMD, |c| c.with(Usbcmd::RS, 1));
+        self.handshake(
+            hal,
+            USBSTS,
+            Usbsts::HCH,
+            false,
+            self.cfg.timeouts.halt,
+            Wait::Running,
+        )
         .await
+        .map(drop)
     }
 
     /// Reset a halted controller (Linux `xhci_reset`): HCRST, wait for it
@@ -476,19 +557,16 @@ impl<M: Mmio> Controller<M> {
         if !sts.is_set(Usbsts::HCH) {
             return Err(Error::NotHalted);
         }
-        let cmd = self.usbcmd().with(Usbcmd::HCRST, 1);
-        self.op().write(USBCMD, cmd);
-        if self.quirks.contains(Quirks::INTEL_HOST) {
-            hal.sleep(Duration::from_millis(1)).await;
+        self.op().modify(USBCMD, |c| c.with(Usbcmd::HCRST, 1));
+        if self.cfg.quirks.contains(Quirks::INTEL_HOST) {
+            hal.sleep(self.cfg.timeouts.intel_reset_delay).await;
         }
-        self.handshake32(hal, USBCMD.offset, self.timeouts.reset, |v| {
-            !Usbcmd(v).is_set(Usbcmd::HCRST)
-        })
-        .await?;
-        self.handshake32(hal, USBSTS.offset, self.timeouts.reset, |v| {
-            !Usbsts(v).is_set(Usbsts::CNR)
-        })
-        .await
+        let t = self.cfg.timeouts.reset;
+        self.handshake(hal, USBCMD, Usbcmd::HCRST, false, t, Wait::Reset)
+            .await?;
+        self.handshake(hal, USBSTS, Usbsts::CNR, false, t, Wait::ControllerReady)
+            .await
+            .map(drop)
     }
 
     /// The `ZERO_64B_REGS` workaround (Linux `xhci_zero_64b_regs`): with the
@@ -518,9 +596,14 @@ impl<M: Mmio> Controller<M> {
             }
         }
         let seen = self
-            .handshake32(hal, USBSTS.offset, self.timeouts.halt, |v| {
-                Usbsts(v).is_set(Usbsts::HSE)
-            })
+            .handshake(
+                hal,
+                USBSTS,
+                Usbsts::HSE,
+                true,
+                self.cfg.timeouts.halt,
+                Wait::HostSystemError,
+            )
             .await;
         if seen.is_ok() {
             log!(
@@ -538,7 +621,7 @@ impl<M: Mmio> Controller<M> {
     pub fn program<D: DmaBuffer>(&self, dcbaa: &Dcbaa<D>, commands: &CommandRing<D>) {
         let op = self.op();
         let slots = u32::from(self.caps.max_slots());
-        op.modify(CONFIG, |v| v.with(Config::MAX_SLOTS_EN, slots));
+        op.modify(CONFIG, |v| v.with(ConfigReg::MAX_SLOTS_EN, slots));
         let crcr = op.read64(CRCR.offset) & !Crcr::PTR_MASK & !1;
         self.write64(CRCR.offset, crcr | commands.crcr_value());
         self.write64(DCBAAP.offset, dcbaa.bus_addr().0);
@@ -556,14 +639,13 @@ impl<M: Mmio> Controller<M> {
         imod_ns: u32,
     ) -> Result<()> {
         intr0.set_moderation(imod_ns);
-        let cmd = self.usbcmd().with(Usbcmd::INTE, 1);
-        self.op().write(USBCMD, cmd);
+        self.op().modify(USBCMD, |c| c.with(Usbcmd::INTE, 1));
         intr0.enable();
         if let Err(e) = self.start(hal).await {
             let _ = self.halt(hal).await;
             return Err(e);
         }
-        if self.quirks.contains(Quirks::NEC_HOST) {
+        if self.cfg.quirks.contains(Quirks::NEC_HOST) {
             self.doorbells().ring_command(hal);
         }
         Ok(())
@@ -580,7 +662,7 @@ impl<M: Mmio> Controller<M> {
     ) -> Result<()> {
         intr0.disable();
         self.halt(hal).await?;
-        if reset || self.quirks.contains(Quirks::RESET_TO_DEFAULT) {
+        if reset || self.cfg.quirks.contains(Quirks::RESET_TO_DEFAULT) {
             self.reset(hal).await?;
         }
         Ok(())
@@ -631,16 +713,21 @@ impl<M: Mmio> Controller<M> {
         let token = cx.ring.submit(hal, cmd)?;
         self.doorbells().ring_command(hal);
 
-        let outcome = wait_for(hal, self.timeouts.command, self.timeouts.event_poll, || {
-            while let Some(ev) = (cx.events)() {
-                match cx.ring.complete(&ev) {
-                    Ok(Some(t)) if t == token => return Some(Ok(ev)),
-                    Ok(_) => {}
-                    Err(e) => return Some(Err(e)),
+        let outcome = wait_for(
+            hal,
+            self.cfg.timeouts.command,
+            self.cfg.timeouts.event_poll,
+            || {
+                while let Some(ev) = (cx.events)() {
+                    match cx.ring.complete(&ev) {
+                        Ok(Some(t)) if t == token => return Some(Ok(ev)),
+                        Ok(_) => {}
+                        Err(e) => return Some(Err(e)),
+                    }
                 }
-            }
-            None
-        })
+                None
+            },
+        )
         .await;
         match outcome {
             Ok(Ok(ev)) => {
@@ -693,9 +780,14 @@ impl<M: Mmio> Controller<M> {
             let next = cx.ring.abort_pointer();
             self.write64(CRCR.offset, next.0 | Crcr(0).with(Crcr::CA, 1).0);
             let stopped = self
-                .handshake32(hal, CRCR.offset, self.timeouts.abort, |v| {
-                    !Crcr(u64::from(v)).is_set(Crcr::CRR)
-                })
+                .handshake(
+                    hal,
+                    CRCR_LO,
+                    CrcrLo::CRR,
+                    false,
+                    self.cfg.timeouts.abort,
+                    Wait::CommandAbort,
+                )
                 .await;
             if stopped.is_err() {
                 log!(hal, Error, "xhci: abort failed to stop command ring");
@@ -705,8 +797,8 @@ impl<M: Mmio> Controller<M> {
             // Some hosts clear CRR but never send the stop event; bounded wait.
             let got_stop = wait_for(
                 hal,
-                self.timeouts.abort_event,
-                self.timeouts.event_poll,
+                self.cfg.timeouts.abort_event,
+                self.cfg.timeouts.event_poll,
                 || {
                     while let Some(ev) = (cx.events)() {
                         if let Ok(None) = cx.ring.complete(&ev) {
@@ -793,7 +885,7 @@ impl<M: Mmio> Controller<M> {
         )
         .await?;
         if !bsr {
-            cx.hal.sleep(Duration::from_millis(2)).await;
+            cx.hal.sleep(self.cfg.timeouts.set_address_recovery).await;
         }
         Ok(())
     }
@@ -983,8 +1075,8 @@ impl<M: Mmio> Controller<M> {
         let token = req.token;
         wait_for(
             hal,
-            self.timeouts.control_transfer,
-            self.timeouts.event_poll,
+            self.cfg.timeouts.control_transfer,
+            self.cfg.timeouts.event_poll,
             || {
                 while let Some(ev) = events() {
                     match ep0.complete(&ev) {
@@ -1000,7 +1092,8 @@ impl<M: Mmio> Controller<M> {
                 None
             },
         )
-        .await?
+        .await
+        .map_err(|t| Error::timed_out(Wait::ControlTransfer, t))?
     }
 
     /// Everything a new device on root port `port_id` needs in its slot
@@ -1281,7 +1374,7 @@ impl<M: Mmio> Port<'_, M> {
     /// ports) and on hosts with `BROKEN_PORT_PED`.
     #[inline]
     pub fn disable(&self) {
-        if self.is_usb3() || self.ctrl.quirks.contains(Quirks::BROKEN_PORT_PED) {
+        if self.is_usb3() || self.ctrl.cfg.quirks.contains(Quirks::BROKEN_PORT_PED) {
             return;
         }
         let v = self.read().neutral();
@@ -1305,7 +1398,7 @@ impl<M: Mmio> Port<'_, M> {
     /// WPR, wait for WRC. Returns the final PORTSC.
     pub async fn warm_reset<H: Hal>(&self, hal: &H) -> Result<Portsc> {
         if !self.is_usb3() {
-            return Err(Error::InvalidArgument);
+            return Err(Invalid::NotUsb3Port(self.id).into());
         }
         let v = self.read().neutral();
         self.write(v.with(Portsc::WPR, 1));
@@ -1318,16 +1411,17 @@ impl<M: Mmio> Port<'_, M> {
         hal: &H,
         change: pure_hw::bits::Field<u32>,
     ) -> Result<Portsc> {
-        let t = self.ctrl.timeouts;
+        let t = self.ctrl.cfg.timeouts;
         hal.sleep(t.port_reset_delay).await;
-        let v = wait_for(hal, t.port_reset, Duration::from_millis(10), || {
+        let v = wait_for(hal, t.port_reset, t.port_reset_poll, || {
             let v = self.read();
             if v.0 == u32::MAX {
                 return Some(Err(Error::ControllerGone));
             }
             (v.is_set(change) || !v.is_set(Portsc::PR) && !v.is_set(Portsc::WPR)).then_some(Ok(v))
         })
-        .await??;
+        .await
+        .map_err(|t| Error::timed_out(Wait::PortReset, t))??;
         // Clear the reset-change bits (both: a warm reset also sets PRC).
         self.write(Portsc(
             v.neutral().0 | Portsc::PRC.mask() | Portsc::WRC.mask(),
@@ -1340,14 +1434,13 @@ impl<M: Mmio> Port<'_, M> {
     /// (Linux checks ten times with `XHCI_PORT_POLLING_LFPS_TIME` sleeps).
     /// Returns the PORTSC when it did, or the timeout.
     pub async fn wait_link_trained<H: Hal>(&self, hal: &H) -> Result<Portsc> {
-        let t = self.ctrl.timeouts;
-        Ok(
-            wait_for(hal, t.link_training, Duration::from_millis(36), || {
-                let v = self.read();
-                (v.link_state() != LinkState::Polling).then_some(v)
-            })
-            .await?,
-        )
+        let t = self.ctrl.cfg.timeouts;
+        wait_for(hal, t.link_training, t.link_training_poll, || {
+            let v = self.read();
+            (v.link_state() != LinkState::Polling).then_some(v)
+        })
+        .await
+        .map_err(|t| Error::timed_out(Wait::LinkTraining, t))
     }
 
     /// Decode what a Port Status Change Event means for this port (Linux
@@ -1390,25 +1483,25 @@ impl PortStatus {
     /// Connect Status Change.
     #[inline]
     #[must_use]
-    pub const fn connect_changed(&self) -> bool {
-        self.changes & (1 << 17) != 0
+    pub fn connect_changed(&self) -> bool {
+        Portsc(self.changes).is_set(Portsc::CSC)
     }
     /// Port Reset Change.
     #[inline]
     #[must_use]
-    pub const fn reset_changed(&self) -> bool {
-        self.changes & (1 << 21) != 0
+    pub fn reset_changed(&self) -> bool {
+        Portsc(self.changes).is_set(Portsc::PRC)
     }
     /// Warm Reset Change.
     #[inline]
     #[must_use]
-    pub const fn warm_reset_changed(&self) -> bool {
-        self.changes & (1 << 19) != 0
+    pub fn warm_reset_changed(&self) -> bool {
+        Portsc(self.changes).is_set(Portsc::WRC)
     }
     /// Port Link State Change.
     #[inline]
     #[must_use]
-    pub const fn link_changed(&self) -> bool {
-        self.changes & (1 << 22) != 0
+    pub fn link_changed(&self) -> bool {
+        Portsc(self.changes).is_set(Portsc::PLC)
     }
 }

@@ -241,6 +241,21 @@ impl Crcr {
 }
 
 bitfield! {
+    /// The low dword of CRCR, as Linux reads it with `readl()` when polling
+    /// Command Ring Running in `xhci_abort_cmd_ring` ([`CRCR_LO`]).
+    pub struct CrcrLo(u32) {
+        /// Ring Cycle State.
+        RCS: [0],
+        /// Command Stop.
+        CS: [1],
+        /// Command Abort.
+        CA: [2],
+        /// Command Ring Running.
+        CRR: [3],
+    }
+}
+
+bitfield! {
     /// CONFIG, Configure Register (5.4.7).
     pub struct Config(u32) {
         /// Max Device Slots Enabled (Linux `MAX_DEVS`).
@@ -262,6 +277,8 @@ pub const PAGESIZE: Reg<u32> = Reg::new(0x08);
 pub const DNCTRL: Reg<u32> = Reg::new(0x14);
 /// Command Ring Control.
 pub const CRCR: Reg<Crcr> = Reg::new(0x18);
+/// The low dword of Command Ring Control (the 32-bit `CRR` poll).
+pub const CRCR_LO: Reg<CrcrLo> = Reg::new(0x18);
 /// Device Context Base Address Array Pointer, 64-byte aligned.
 pub const DCBAAP: Reg<u64> = Reg::new(0x30);
 /// Configure.

@@ -650,10 +650,14 @@ impl Phy {
             hw.write(MDIC, cmd);
             // Poll the ready bit to see if the MDI transaction completed.
             let ready = hw
-                .wait(Wait::MdicReady, t.mdic_ready, t.mdic_poll, || {
-                    let m = hw.read(MDIC);
-                    m.is_set(Mdic::READY).then_some(m)
-                })
+                .wait_bit(
+                    Wait::MdicReady,
+                    MDIC,
+                    Mdic::READY,
+                    true,
+                    t.mdic_ready,
+                    t.mdic_poll,
+                )
                 .await;
             // "Allow some time after each MDIC transaction to avoid reading
             // duplicate data in the next MDIC transaction."
@@ -1198,9 +1202,14 @@ impl Phy {
             ResetBlock::Manc => hw.read(MANC).is_set(Manc::BLK_PHY_RST_ON_IDE),
             ResetBlock::FwsmRspciphy => {
                 let t = hw.t;
-                hw.wait(Wait::ResetBlock, t.reset_block, t.reset_block_poll, || {
-                    hw.read(FWSM).is_set(Fwsm::RSPCIPHY).then_some(())
-                })
+                hw.wait_bit(
+                    Wait::ResetBlock,
+                    FWSM,
+                    Fwsm::RSPCIPHY,
+                    true,
+                    t.reset_block,
+                    t.reset_block_poll,
+                )
                 .await
                 .is_err()
             }

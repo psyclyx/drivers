@@ -180,9 +180,9 @@ fn tx_ring_full_then_reclaim_in_order() {
     // size-1 usable, stopping when fewer than 4 remain: 3 left unused.
     assert_eq!(handles.len() as u32, RING - 1 - 3);
     assert!(!tx.should_wake());
-    assert!(tx.needs_kick());
-    tx.kick(&sim).unwrap();
-    assert!(!tx.needs_kick());
+    assert!(tx.needs_doorbell());
+    tx.ring_doorbell(&sim).unwrap();
+    assert!(!tx.needs_doorbell());
     // Nothing is done while TCTL.EN is clear.
     assert!(tx.reclaim(&sim, &handles[0]).is_none());
     // Release the transmitter: the model drains TDH..TDT.
@@ -229,8 +229,8 @@ fn receive_one_frame_extended() {
     assert_eq!(rx.posted(), RING - 2);
     // Re-post the buffer and ring the tail.
     assert!(rx.post(posted[fr.slot.0 as usize]));
-    assert!(rx.needs_kick());
-    rx.kick(&sim).unwrap();
+    assert!(rx.needs_doorbell());
+    rx.ring_doorbell(&sim).unwrap();
     assert_eq!(rx.posted(), RING - 1);
     let ev = ctrl.handle_icr(&sim);
     assert!(ev.rx && !ev.rx_overrun);
@@ -254,7 +254,7 @@ fn receive_wraps_the_ring() {
         let tail = rx.tail();
         assert!(rx.post(addr));
         posted[tail.0 as usize] = addr;
-        rx.kick(&sim).unwrap();
+        rx.ring_doorbell(&sim).unwrap();
     }
     assert!(rx.receive(&sim).is_none());
 }

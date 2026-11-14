@@ -631,7 +631,7 @@ impl PciIdentity {
 
 /// The exact-id row for `id`, if any (`pci_match_id()`, first match wins).
 #[must_use]
-pub fn pci_quirks(id: PciId) -> Option<&'static PciQuirk> {
+pub fn pci_row(id: PciId) -> Option<&'static PciQuirk> {
     PCI_ID_TABLE.iter().find(|r| r.id == id)
 }
 
@@ -640,7 +640,7 @@ pub fn pci_quirks(id: PciId) -> Option<&'static PciQuirk> {
 /// that depend on the revision. `None` if Linux's table would not bind.
 #[must_use]
 pub fn board_for(pci: &PciIdentity) -> Option<Board> {
-    let base = pci_quirks(pci.id).map(|r| r.board).or_else(|| {
+    let base = pci_row(pci.id).map(|r| r.board).or_else(|| {
         // The table rows that are not exact ids, in table order.
         let is_ahci = pci.class == class::SATA_AHCI;
         let is_raid = pci.class == class::RAID;
@@ -1270,63 +1270,63 @@ mod tests {
 
     #[test]
     fn table_has_the_known_boards() {
-        assert_eq!(pci_quirks(QEMU_ICH9).unwrap().board, board::AHCI_PCS_QUIRK);
-        assert_eq!(pci_quirks(QEMU_ICH9).unwrap().product, "ICH9");
+        assert_eq!(pci_row(QEMU_ICH9).unwrap().board, board::AHCI_PCS_QUIRK);
+        assert_eq!(pci_row(QEMU_ICH9).unwrap().product, "ICH9");
         assert_eq!(
-            pci_quirks(PciId::new(vendor::INTEL, 0x2822)).unwrap().board,
+            pci_row(PciId::new(vendor::INTEL, 0x2822)).unwrap().board,
             board::AHCI_PCS_QUIRK_NO_SNTF
         );
         assert_eq!(
-            pci_quirks(PciId::new(vendor::INTEL, 0x0f23)).unwrap().board,
+            pci_row(PciId::new(vendor::INTEL, 0x0f23)).unwrap().board,
             board::AHCI_PCS_QUIRK_NO_DEVSLP
         );
         assert_eq!(
-            pci_quirks(PciId::new(vendor::MARVELL, 0x6121))
+            pci_row(PciId::new(vendor::MARVELL, 0x6121))
                 .unwrap()
                 .board
                 .quirks,
             Quirks::NO_NCQ | Quirks::NO_MSI | Quirks::MV_PATA | Quirks::NO_PMP
         );
         assert_eq!(
-            pci_quirks(PciId::new(vendor::ATI, 0x4380))
+            pci_row(PciId::new(vendor::ATI, 0x4380))
                 .unwrap()
                 .board
                 .quirks,
             Quirks::IGN_SERR_INTERNAL | Quirks::NO_MSI | Quirks::SECT255 | Quirks::BIT32_ONLY
         );
         assert!(
-            pci_quirks(PciId::new(vendor::ATI, 0x4380))
+            pci_row(PciId::new(vendor::ATI, 0x4380))
                 .unwrap()
                 .board
                 .pmp_retry_srst
         );
         assert_eq!(
-            pci_quirks(PciId::new(vendor::VIA, 0x3349))
+            pci_row(PciId::new(vendor::VIA, 0x3349))
                 .unwrap()
                 .board
                 .hardreset,
             HardresetVariant::Vt8251
         );
         assert_eq!(
-            pci_quirks(PciId::new(vendor::INTEL, 0x1f32))
+            pci_row(PciId::new(vendor::INTEL, 0x1f32))
                 .unwrap()
                 .board
                 .hardreset,
             HardresetVariant::Avoton
         );
         assert!(
-            pci_quirks(PciId::new(vendor::AMD, 0x7801))
+            pci_row(PciId::new(vendor::AMD, 0x7801))
                 .unwrap()
                 .board
                 .no_debounce_delay
         );
         assert!(
-            pci_quirks(PciId::new(vendor::NVIDIA, 0x044c))
+            pci_row(PciId::new(vendor::NVIDIA, 0x044c))
                 .unwrap()
                 .board
                 .no_dipm
         );
-        assert!(pci_quirks(PciId::new(0x1234, 0x5678)).is_none());
+        assert!(pci_row(PciId::new(0x1234, 0x5678)).is_none());
         // Bit numbers are Linux's.
         assert_eq!(Quirks::INTEL_PCS_QUIRK.0, 1 << 28);
         assert_eq!(Quirks::BIT32_ONLY.0, 1 << 3);

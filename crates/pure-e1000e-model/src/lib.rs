@@ -53,6 +53,7 @@ use pure_e1000e::wire::tx::{
     ContextDesc, DataDesc, LegacyTxDesc, TxCmd, TxDescKind, TxStatus, tx_desc_kind,
 };
 use pure_hw::{BusAddr, Instant};
+use pure_sim::regfile::DwordRegs;
 use pure_sim::{Bus, Device, Width};
 
 /// BAR0 is 128 KiB on the 82574L.
@@ -127,8 +128,6 @@ pub enum Fault {
     DropNextTdt,
     /// The PHY looks hung to `e1000_check_phy_82574()` (sticky).
     PhyHung,
-    /// Every register reads all ones and writes are ignored (sticky).
-    Vanish,
     /// Corrupt the EEPROM checksum word (sticky until the image is reset).
     BadChecksum,
 }
@@ -498,7 +497,6 @@ impl E1000eModel {
     /// Inject a fault.
     pub fn inject(&mut self, f: Fault) {
         match f {
-            Fault::Vanish => self.vanished = true,
             Fault::PhyHung => self.phy_hung = true,
             Fault::FirmwareHoldsMdio => self.fw_holds_mdio = true,
             Fault::BadChecksum => self.eeprom[0x3F] ^= 0x1234,
@@ -506,7 +504,12 @@ impl E1000eModel {
             other => self.faults.push(other),
         }
     }
-    /// Clear every sticky fault (not `Vanish`).
+    /// The device falls off the bus: every register reads all ones and
+    /// writes are ignored, from now on.
+    pub fn vanish(&mut self) {
+        self.vanished = true;
+    }
+    /// Clear every sticky fault (a vanished device stays gone).
     pub fn clear_faults(&mut self) {
         self.faults.clear();
         self.phy_hung = false;
@@ -581,24 +584,24 @@ impl E1000eModel {
     /// each cause set in `ICR & IMS` per `IVAR` (`other` for everything
     /// not a queue cause).
     #[must_use]
-    pub fn asserted_vectors(&self) -> Vec<u8> {
+    pub fn asserted_vectors(&self) -> Vec<u16> {
         let icr = Icr(self.get(regs::ICR.offset) & self.get(regs::IMS.offset));
         let ivar = Ivar(self.get(regs::IVAR.offset));
         let mut v = Vec::new();
         if icr.is_set(Icr::RXQ0)
             && let Some(x) = ivar_vector(ivar, Ivar::RXQ0)
         {
-            v.push(x);
+            v.push(u16::from(x));
         }
         if icr.is_set(Icr::TXQ0)
             && let Some(x) = ivar_vector(ivar, Ivar::TXQ0)
         {
-            v.push(x);
+            v.push(u16::from(x));
         }
         if icr.0 & !(Icr(0).with(Icr::RXQ0, 1).with(Icr::TXQ0, 1).0) != 0
             && let Some(x) = ivar_vector(ivar, Ivar::OTHER)
         {
-            v.push(x);
+            v.push(u16::from(x));
         }
         v.sort_unstable();
         v.dedup();
@@ -1120,44 +1123,30 @@ impl E1000eModel {
     }
 }
 
+impl DwordRegs for E1000eModel {
+    fn read_dword(&mut self, _bus: &mut Bus, offset: usize) -> u32 {
+        Self::read_dword(self, offset)
+    }
+    fn write_dword(&mut self, bus: &mut Bus, offset: usize, value: u32) {
+        Self::write_dword(self, bus, offset, value);
+    }
+}
+
 impl Device for E1000eModel {
-    fn mmio_read(&mut self, _bus: &mut Bus, offset: usize, width: Width) -> u64 {
-        if self.vanished {
+    fn mmio_read(&mut self, bus: &mut Bus, offset: usize, width: Width) -> u64 {
+        if self.vanished || offset + width.bytes() > BAR0_SIZE {
             return width.mask();
         }
-        if offset + width.bytes() > BAR0_SIZE {
-            return width.mask();
-        }
-        let lo = self.read_dword(offset & !3);
-        let hi = if width == Width::W64 {
-            self.read_dword((offset & !3) + 4)
-        } else {
-            0
-        };
-        let v = u64::from(lo) | (u64::from(hi) << 32);
-        (v >> ((offset & 3) * 8)) & width.mask()
+        self.read_dwords(bus, offset, width)
     }
 
     fn mmio_write(&mut self, bus: &mut Bus, offset: usize, width: Width, value: u64) {
         if self.vanished || offset + width.bytes() > BAR0_SIZE {
             return;
         }
-        match width {
-            Width::W64 => {
-                self.write_dword(bus, offset, value as u32);
-                self.write_dword(bus, offset + 4, (value >> 32) as u32);
-            }
-            Width::W32 => self.write_dword(bus, offset, value as u32),
-            Width::W16 | Width::W8 => {
-                // Merge into the dword (flash registers are 16-bit on real
-                // ICH parts; the 82574L has none, so this is for completeness).
-                let shift = (offset & 3) * 8;
-                let mask = width.mask() as u32;
-                let cur = self.get(offset & !3);
-                let v = (cur & !(mask << shift)) | ((value as u32 & mask) << shift);
-                self.write_dword(bus, offset & !3, v);
-            }
-        }
+        // Narrow writes merge into the dword (flash registers are 16-bit on
+        // real ICH parts; the 82574L has none, so this is for completeness).
+        self.write_dwords(bus, offset, width, value);
     }
 
     fn tick(&mut self, bus: &mut Bus, now: Instant) -> Option<Instant> {

@@ -46,6 +46,7 @@ use pure_nvme::wire::identify::{IDENTIFY_SIZE, Lbaf, cns, ctrl_offset, ns_offset
 use pure_nvme::wire::nvm::{DatasetManagement, DsmRange, ReadWrite, dsm_attr, opcode as nvm_op};
 use pure_nvme::wire::sgl::{SglDescriptor, SglType};
 use pure_nvme::wire::{Cqe, Sqe, Status, StatusCodeType};
+use pure_sim::regfile::DwordRegs;
 use pure_sim::{Bus, Device, Width};
 
 /// Static controller properties and timing.
@@ -495,7 +496,7 @@ impl NvmeModel {
         }
     }
 
-    fn write_dword(&mut self, bus: &mut Bus, off: usize, v: u32) {
+    fn write_reg(&mut self, bus: &mut Bus, off: usize, v: u32) {
         match off {
             0x0c => self.intms |= v,
             0x10 => self.intms &= !v,
@@ -1324,35 +1325,31 @@ impl NvmeModel {
     }
 }
 
+impl DwordRegs for NvmeModel {
+    fn read_dword(&mut self, _bus: &mut Bus, offset: usize) -> u32 {
+        self.dword(offset)
+    }
+    fn write_dword(&mut self, bus: &mut Bus, offset: usize, value: u32) {
+        self.write_reg(bus, offset, value);
+    }
+}
+
 impl Device for NvmeModel {
-    fn mmio_read(&mut self, _bus: &mut Bus, offset: usize, width: Width) -> u64 {
+    fn mmio_read(&mut self, bus: &mut Bus, offset: usize, width: Width) -> u64 {
         if self.gone {
             return width.mask();
         }
-        let n = width.bytes();
-        let lo = self.dword(offset & !3);
-        let hi = if n == 8 {
-            self.dword((offset & !3) + 4)
-        } else {
-            0
-        };
-        let v = u64::from(lo) | (u64::from(hi) << 32);
-        (v >> ((offset & 3) * 8)) & width.mask()
+        self.read_dwords(bus, offset, width)
     }
 
     fn mmio_write(&mut self, bus: &mut Bus, offset: usize, width: Width, value: u64) {
         if self.gone {
             return;
         }
-        match width {
-            Width::W64 => {
-                self.write_dword(bus, offset, value as u32);
-                self.write_dword(bus, offset + 4, (value >> 32) as u32);
-            }
-            Width::W32 => self.write_dword(bus, offset, value as u32),
-            // Sub-dword register writes are not meaningful for this device.
-            Width::W16 | Width::W8 => {}
-        }
+        // Sub-dword writes are not meaningful for this device (NVMe §3.1:
+        // registers are accessed as 32- or 64-bit quantities); merging them
+        // into the dword is what the shim does.
+        self.write_dwords(bus, offset, width, value);
         // React immediately so the host sees effects on the next read.
         self.process_queues(bus);
         self.deliver(bus);

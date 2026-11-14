@@ -264,7 +264,7 @@ impl<H: Hal> Controller<H> {
     pub fn new(regs: H::Mmio, flash: Option<H::Mmio>, cfg: Config) -> Result<Self, Error> {
         let status: Status = regs.read(STATUS);
         if status.0 == u32::MAX {
-            return Err(Error::DeviceGone);
+            return Err(Error::ControllerGone);
         }
         let mac_type = cfg.board.mac;
         if mac_type.family() == Family::Es2lan {
@@ -496,7 +496,7 @@ impl<H: Hal> Controller<H> {
         } = self;
         let hw = Self::hw(regs, flash.as_ref(), &cfg.timeouts, hal);
         if hw.is_gone() {
-            return Err(Error::DeviceGone);
+            return Err(Error::ControllerGone);
         }
         // Probe-time register writes (e1000_init_mac_params_82571 /
         // e1000_init_nvm_params_82571).
@@ -1326,9 +1326,14 @@ impl<H: Hal> Controller<H> {
             if hw.read(FWSM).is_set(Fwsm::FW_VALID) && hw.read(STATUS).is_set(Status::PCIM_STATE) {
                 let t = self.cfg.timeouts;
                 let r = hw
-                    .wait(Wait::DmoffExit, t.dmoff_exit, t.dmoff_poll, || {
-                        (!hw.read(STATUS).is_set(Status::PCIM_STATE)).then_some(())
-                    })
+                    .wait_bit(
+                        Wait::DmoffExit,
+                        STATUS,
+                        Status::PCIM_STATE,
+                        false,
+                        t.dmoff_exit,
+                        t.dmoff_poll,
+                    )
                     .await;
                 if r.is_ok() {
                     let Self { mac, phy, sem, .. } = self;
@@ -1570,7 +1575,7 @@ impl<H: Hal> Controller<H> {
 
     /// Does `buf` satisfy the ring requirements?
     pub fn check_ring_buffer(buf: &H::Dma, count: u32) -> Result<(), Error> {
-        crate::tx::check_rx_ring(buf, 0, count, crate::wire::DESC_SIZE).map_err(Error::from)
+        crate::tx::check_ring_buffer(buf, count).map_err(Error::from)
     }
 
     /// The poll interval a polled (interrupt-less) caller might use for

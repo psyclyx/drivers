@@ -12,8 +12,8 @@
 use core::time::Duration;
 
 use pure_hw::mmio::Access;
-use pure_hw::wait::wait_for;
-use pure_hw::{Hal, Mmio, Reg};
+use pure_hw::wait::{wait_bit, wait_for};
+use pure_hw::{Bits, Field, Hal, Mmio, Reg, Register};
 
 use crate::error::{Error, Wait};
 use crate::regs::STATUS;
@@ -365,7 +365,8 @@ impl<'a, H: Hal> Hw<'a, H> {
     }
 
     /// Poll `probe` every `poll` for at most `bound`; a miss becomes
-    /// [`Error::Timeout`] tagged with `what`.
+    /// [`Error::Timeout`] tagged with `what`. For probes that are more than
+    /// one field of one register; otherwise [`wait_bit`](Self::wait_bit).
     pub async fn wait<T>(
         &self,
         what: Wait,
@@ -379,6 +380,27 @@ impl<'a, H: Hal> Hw<'a, H> {
                 waiting_for: what,
                 timeout,
             })
+    }
+
+    /// Poll `reg` on BAR0 every `poll` until `bit` reads `want`, for at
+    /// most `bound` ([`pure_hw::wait::wait_bit`]). A miss becomes
+    /// [`Error::Timeout`] tagged with `what`; an all-ones read becomes
+    /// [`Error::ControllerGone`]. Returns the register value seen.
+    pub async fn wait_bit<T: Access + Register>(
+        &self,
+        what: Wait,
+        reg: Reg<T>,
+        bit: Field<<T as Register>::Raw>,
+        want: bool,
+        bound: Duration,
+        poll: Duration,
+    ) -> Result<T, Error>
+    where
+        <T as Register>::Raw: Bits,
+    {
+        wait_bit(self.hal, self.regs, reg, bit, want, bound, poll)
+            .await
+            .map_err(|e| Error::from_wait(what, e))
     }
 }
 

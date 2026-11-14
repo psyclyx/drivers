@@ -17,6 +17,8 @@ pub use tx::{ContextDesc, DataDesc, LegacyTxDesc, TxCmd, TxStatus};
 
 /// Size in bytes of a legacy, context, data or extended Rx descriptor.
 pub const DESC_SIZE: usize = 16;
+/// `log2(DESC_SIZE)`: the entry shift of a Tx or Rx [`DescRing`](pure_hw::DescRing).
+pub const DESC_SHIFT: u8 = 4;
 /// Size in bytes of a packet-split Rx descriptor.
 pub const PS_DESC_SIZE: usize = 32;
 

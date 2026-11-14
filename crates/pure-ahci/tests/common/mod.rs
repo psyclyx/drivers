@@ -53,10 +53,9 @@ pub const FAST_DEBOUNCE: DebounceTiming = DebounceTiming {
 };
 
 pub fn config() -> Config {
-    let board = quirks::board_for(&PciIdentity::from_id(QEMU_ICH9)).expect("ICH9 is in the table");
     Config {
         timeouts: fast_timeouts(),
-        ..Config::for_board(&board)
+        ..Config::for_pci(&PciIdentity::from_id(QEMU_ICH9)).expect("ICH9 is in the table")
     }
 }
 

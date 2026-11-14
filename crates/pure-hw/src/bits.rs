@@ -163,6 +163,41 @@ macro_rules! impl_bits {
 }
 impl_bits!(u8, u16, u32, u64);
 
+/// A register value: a primitive or a [`bitfield!`](crate::bitfield) newtype
+/// over one.
+///
+/// Lets code that polls or masks registers be generic over the typed
+/// registers a driver declares (`Reg<Csts>`) and the raw ones (`Reg<u32>`)
+/// alike; see [`wait::wait_field`](crate::wait::wait_field).
+pub trait Register: Copy {
+    /// The integer the register is stored as.
+    type Raw: Bits;
+    /// The raw bits.
+    fn raw(self) -> Self::Raw;
+    /// From raw bits.
+    fn from_raw(raw: Self::Raw) -> Self;
+    /// Does the register read as all ones? On PCI that is what a read of a
+    /// device that has left the bus returns (Linux `xhci_handshake` and
+    /// `nvme_wait_ready` both test for it).
+    #[inline(always)]
+    fn is_all_ones(self) -> bool {
+        self.raw() == Self::Raw::low_mask(Self::Raw::BITS)
+    }
+}
+
+macro_rules! impl_register {
+    ($($t:ty),*) => {$(
+        impl Register for $t {
+            type Raw = $t;
+            #[inline(always)]
+            fn raw(self) -> $t { self }
+            #[inline(always)]
+            fn from_raw(raw: $t) -> Self { raw }
+        }
+    )*};
+}
+impl_register!(u8, u16, u32, u64);
+
 /// Define a typed register value with named fields.
 ///
 /// ```
@@ -194,6 +229,7 @@ impl_bits!(u8, u16, u32, u64);
 /// * one `pub const NAME: Field<T>` per field,
 /// * `get`, `with`, `without`, `is_set` forwarding to [`Bits`],
 /// * `const FIELDS: &[(&str, Field<T>)]` for diagnostics,
+/// * [`Register`] and [`Access`](crate::mmio::Access) impls,
 /// * a compile-time assertion that no two fields overlap.
 ///
 /// Fields are written `NAME: [bit]` for a single bit or `NAME: [lo..hi]`
@@ -283,6 +319,14 @@ macro_rules! bitfield {
         impl From<$Name> for $T {
             #[inline(always)]
             fn from(v: $Name) -> Self { v.0 }
+        }
+
+        impl $crate::bits::Register for $Name {
+            type Raw = $T;
+            #[inline(always)]
+            fn raw(self) -> $T { self.0 }
+            #[inline(always)]
+            fn from_raw(raw: $T) -> Self { Self(raw) }
         }
 
         impl $crate::mmio::Access for $Name {

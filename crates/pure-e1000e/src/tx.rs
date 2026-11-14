@@ -12,20 +12,20 @@
 //!
 //! ## Memory ordering
 //!
-//! [`TxQueue::kick`] issues [`Fence::DmaWrite`] before the `TDT` store
-//! (Linux `wmb()` in `e1000_tx_queue()` before `writel(tail)`), and
-//! [`TxQueue::reclaim`] issues [`Fence::DmaRead`] after seeing `DD` and
-//! before trusting anything else (Linux `dma_rmb()` in
-//! `e1000_clean_tx_irq()`).
+//! [`TxQueue::ring_doorbell`] issues [`Fence::DmaWrite`](pure_hw::Fence)
+//! before the `TDT` store (Linux `wmb()` in `e1000_tx_queue()` before
+//! `writel(tail)`), and [`TxQueue::reclaim`] issues
+//! [`Fence::DmaRead`](pure_hw::Fence) after seeing `DD` and before trusting
+//! anything else (Linux `dma_rmb()` in `e1000_clean_tx_irq()`).
 
-use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio, Reg, Ring, Slot};
+use pure_hw::{BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Hal, Mmio, Reg, Slot};
 
 use crate::error::{Error, Invalid};
 use crate::regs::{TCTL, Tctl, tdt};
 use crate::wire::tx::{
     ContextDesc, DTYP_D, EXTCMD_TSTAMP, POPTS_IXSM, POPTS_TXSM, STATUS_OFFSET, TxCmd, TxStatus,
 };
-use crate::wire::{DESC_SIZE, put32, put64};
+use crate::wire::{DESC_SHIFT, DESC_SIZE, put32, put64};
 
 /// `E1000_MIN_TXD`.
 pub const MIN_RING: u32 = 64;
@@ -45,23 +45,7 @@ pub const WAKE_THRESHOLD: u32 = 32;
 /// size with TCTL.PSP set is 17 bytes").
 pub const MIN_FRAME: u32 = 17;
 
-/// A contiguous piece of a frame in bus memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Segment {
-    /// Bus address of the first byte.
-    pub addr: BusAddr,
-    /// Length in bytes.
-    pub len: u32,
-}
-
-impl Segment {
-    /// A segment.
-    #[inline(always)]
-    #[must_use]
-    pub const fn new(addr: BusAddr, len: u32) -> Self {
-        Self { addr, len }
-    }
-}
+pub use pure_hw::Segment;
 
 /// Hardware offload for one frame (Linux `E1000_TX_FLAGS_CSUM` / `_TSO`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -182,14 +166,13 @@ impl From<TxError> for Error {
     }
 }
 
-/// A transmit descriptor ring and its tail register.
+/// A transmit descriptor ring and its tail register: a [`DescRing`] of
+/// 16-byte descriptors whose doorbell is `TDT`.
 pub struct TxQueue<H: Hal> {
-    buf: H::Dma,
+    ring: DescRing<H::Dma, ConstShift<DESC_SHIFT>>,
     regs: H::Mmio,
-    ring: Ring,
     tdt: Reg<u32>,
     index: u8,
-    rung_tail: u32,
     limits: TxLimits,
 }
 
@@ -197,17 +180,16 @@ impl<H: Hal> TxQueue<H> {
     /// A ring of `count` descriptors (64..=4096, multiple of 8) over `buf`
     /// for hardware queue `index` (0 or 1). `regs` is a handle to BAR0; the
     /// queue only touches `TDT(index)` and `TCTL`. Zeroes the descriptors.
-    pub fn new(mut buf: H::Dma, regs: H::Mmio, index: u8, count: u32) -> Result<Self, Error> {
-        check_ring(&buf, index, count)?;
-        buf.zero(0, count as usize * DESC_SIZE);
-        buf.sync_for_device(0, count as usize * DESC_SIZE);
+    pub fn new(buf: H::Dma, regs: H::Mmio, index: u8, count: u32) -> Result<Self, Error> {
+        check_geometry(index, count)?;
+        let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
+            .map_err(Invalid::from)?;
+        ring.zero();
         Ok(Self {
-            buf,
+            ring,
             regs,
-            ring: Ring::new(count),
             tdt: tdt(usize::from(index)),
             index,
-            rung_tail: 0,
             limits: TxLimits::default(),
         })
     }
@@ -227,14 +209,14 @@ impl<H: Hal> TxQueue<H> {
     /// Bytes of descriptor memory (`TDLEN`).
     #[inline(always)]
     #[must_use]
-    pub const fn len_bytes(&self) -> u32 {
-        self.ring.size() * DESC_SIZE as u32
+    pub fn len_bytes(&self) -> u32 {
+        self.ring.len_bytes() as u32
     }
     /// Bus address of descriptor 0 (`TDBAL/TDBAH`).
     #[inline]
     #[must_use]
     pub fn bus_addr(&self) -> BusAddr {
-        self.buf.bus_addr()
+        self.ring.bus_addr()
     }
     /// Next descriptor to fill (`next_to_use`).
     #[inline(always)]
@@ -273,8 +255,8 @@ impl<H: Hal> TxQueue<H> {
     /// Has the tail moved since the last `TDT` write?
     #[inline(always)]
     #[must_use]
-    pub const fn needs_kick(&self) -> bool {
-        self.ring.tail().0 != self.rung_tail
+    pub const fn needs_doorbell(&self) -> bool {
+        self.ring.needs_doorbell()
     }
 
     /// Descriptors a frame needs: the context descriptor if offloading,
@@ -292,7 +274,7 @@ impl<H: Hal> TxQueue<H> {
 
     /// Write the descriptors for one frame without ringing the doorbell
     /// (Linux `e1000_xmit_frame()` with `xmit_more`). Follow with
-    /// [`kick`](Self::kick), or use [`transmit`](Self::transmit).
+    /// [`ring_doorbell`](Self::ring_doorbell), or use [`transmit`](Self::transmit).
     ///
     /// `segments` is walked twice (once to count), hence `Clone`. Fails
     /// with [`TxError::RingFull`] if fewer than `needed + 2` descriptors are
@@ -316,8 +298,8 @@ impl<H: Hal> TxQueue<H> {
             Offload::None => (0u32, 0u8),
             Offload::Checksum { start, offset, tcp } => {
                 let ctx = ContextDesc::checksum(start, offset, tcp);
-                let slot = self.ring.push().unwrap_or(first);
-                self.write_desc(slot, &ctx.encode());
+                let slot = self.ring.claim().unwrap_or(first);
+                self.ring.write(slot, &ctx.encode());
                 (
                     (u32::from(TxCmd(0).with(TxCmd::DEXT, 1).0) << 24) | DTYP_D,
                     POPTS_TXSM,
@@ -340,8 +322,8 @@ impl<H: Hal> TxQueue<H> {
                 .ok_or(Invalid::TsoPayload(
                     u32::try_from(paylen).unwrap_or(u32::MAX),
                 ))?;
-                let slot = self.ring.push().unwrap_or(first);
-                self.write_desc(slot, &ctx.encode());
+                let slot = self.ring.claim().unwrap_or(first);
+                self.ring.write(slot, &ctx.encode());
                 let cmd = TxCmd(0).with(TxCmd::DEXT, 1).with(TxCmd::TSE, 1).0;
                 let popts = POPTS_TXSM | if t.ipv4 { POPTS_IXSM } else { 0 };
                 ((u32::from(cmd) << 24) | DTYP_D, popts)
@@ -372,12 +354,12 @@ impl<H: Hal> TxQueue<H> {
             let mut off = 0u32;
             while off < seg.len {
                 let size = (seg.len - off).min(max);
-                let slot = self.ring.push().unwrap_or(first);
+                let slot = self.ring.claim().unwrap_or(first);
                 let mut d = [0u8; DESC_SIZE];
                 put64(&mut d, 0, seg.addr.offset(u64::from(off)).0);
                 put32(&mut d, 8, lower | size);
                 put32(&mut d, 12, upper);
-                self.write_desc(slot, &d);
+                self.ring.write(slot, &d);
                 last = slot;
                 any = true;
                 off += size;
@@ -398,10 +380,12 @@ impl<H: Hal> TxQueue<H> {
         if flags.no_fcs {
             cmd = cmd.without(TxCmd::IFCS);
         }
-        let off = last.offset(DESC_SIZE) + 11;
-        let byte = self.buf.read_bytes_u8(off) | cmd.0;
-        self.buf.write_bytes(off, &[byte]);
-        self.buf.sync_for_device(last.offset(DESC_SIZE), DESC_SIZE);
+        let off = self.ring.offset(last) + 11;
+        let byte = self.ring.buffer().read_u8(off) | cmd.0;
+        self.ring.buffer_mut().write_u8(off, byte);
+        self.ring
+            .buffer()
+            .sync_for_device(self.ring.offset(last), DESC_SIZE);
         let count = self
             .ring
             .tail()
@@ -412,24 +396,14 @@ impl<H: Hal> TxQueue<H> {
         Ok(TxHandle { first, last, count })
     }
 
-    #[inline(always)]
-    fn write_desc(&mut self, slot: Slot, d: &[u8; DESC_SIZE]) {
-        let off = slot.offset(DESC_SIZE);
-        self.buf.write_bytes(off, d);
-        self.buf.sync_for_device(off, DESC_SIZE);
-    }
-
     /// Publish the tail: fence, one 32-bit store to `TDT`
     /// (`writel(tx_ring->next_to_use, tx_ring->tail)`). With
     /// `verify_tail`, read it back (`e1000e_update_tdt_wa()`): a mismatch
     /// disables the transmitter and returns [`Error::DoorbellRejected`];
     /// the caller must reset.
     #[inline]
-    pub fn kick(&mut self, hal: &H) -> Result<(), Error> {
-        let tail = self.ring.tail().0;
-        hal.fence(Fence::DmaWrite);
-        self.regs.write(self.tdt, tail);
-        self.rung_tail = tail;
+    pub fn ring_doorbell(&mut self, hal: &H) -> Result<(), Error> {
+        let tail = self.ring.ring_doorbell(hal, &self.regs, self.tdt);
         if self.limits.verify_tail && self.regs.read(self.tdt) != tail {
             self.regs.modify(TCTL, |t| t.without(Tctl::EN));
             return Err(Error::DoorbellRejected);
@@ -437,7 +411,7 @@ impl<H: Hal> TxQueue<H> {
         Ok(())
     }
 
-    /// [`enqueue`](Self::enqueue) then [`kick`](Self::kick).
+    /// [`enqueue`](Self::enqueue) then [`ring_doorbell`](Self::ring_doorbell).
     #[inline]
     pub fn transmit<I>(&mut self, hal: &H, segments: I, flags: TxFlags) -> Result<TxHandle, TxError>
     where
@@ -445,8 +419,8 @@ impl<H: Hal> TxQueue<H> {
     {
         let h = self.enqueue(segments, flags)?;
         // DoorbellRejected is a device fault, not a ring condition; the
-        // caller sees it on the next kick or through the controller.
-        let _ = self.kick(hal);
+        // caller sees it on the next doorbell or through the controller.
+        let _ = self.ring_doorbell(hal);
         Ok(h)
     }
 
@@ -455,9 +429,10 @@ impl<H: Hal> TxQueue<H> {
     #[inline]
     #[must_use]
     pub fn is_done(&self, hal: &H, handle: &TxHandle) -> bool {
-        let off = handle.last.offset(DESC_SIZE) + STATUS_OFFSET;
-        self.buf.sync_for_cpu(off, 1);
-        let done = TxStatus(self.buf.read_bytes_u8(off)).is_set(TxStatus::DD);
+        let off = self.ring.offset(handle.last) + STATUS_OFFSET;
+        let buf = self.ring.buffer();
+        buf.sync_for_cpu(off, 1);
+        let done = TxStatus(buf.read_u8(off)).is_set(TxStatus::DD);
         if done {
             hal.fence(Fence::DmaRead);
         }
@@ -473,8 +448,8 @@ impl<H: Hal> TxQueue<H> {
         if handle.first != self.ring.head() || !self.is_done(hal, handle) {
             return None;
         }
-        let off = handle.last.offset(DESC_SIZE) + STATUS_OFFSET;
-        let status = TxStatus(self.buf.read_bytes_u8(off));
+        let off = self.ring.offset(handle.last) + STATUS_OFFSET;
+        let status = TxStatus(self.ring.buffer().read_u8(off));
         for _ in 0..handle.count {
             let _ = self.ring.pop();
         }
@@ -492,19 +467,16 @@ impl<H: Hal> TxQueue<H> {
     /// Back to empty after a reset (`e1000_clean_tx_ring()`).
     pub fn reset(&mut self) {
         self.ring.reset();
-        self.rung_tail = 0;
-        self.buf.zero(0, self.ring.size() as usize * DESC_SIZE);
-        self.buf
-            .sync_for_device(0, self.ring.size() as usize * DESC_SIZE);
+        self.ring.zero();
     }
 
     /// The descriptor memory (tests, models).
     pub fn buffer(&self) -> &H::Dma {
-        &self.buf
+        self.ring.buffer()
     }
     /// Mutable descriptor memory (a test device writes `DD` through it).
     pub fn buffer_mut(&mut self) -> &mut H::Dma {
-        &mut self.buf
+        self.ring.buffer_mut()
     }
     /// The register handle.
     pub fn mmio(&self) -> &H::Mmio {
@@ -528,13 +500,23 @@ pub fn descriptors_needed(
     n
 }
 
-fn check_ring<D: DmaBuffer>(buf: &D, index: u8, count: u32) -> Result<(), Invalid> {
+/// The queue index and descriptor count a Tx or Rx ring may have
+/// (`E1000_MIN_TXD..=E1000_MAX_TXD`, `REQ_TX_DESCRIPTOR_MULTIPLE`); the
+/// buffer itself is checked by [`DescRing::new`].
+pub(crate) fn check_geometry(index: u8, count: u32) -> Result<(), Invalid> {
     if index > 1 {
         return Err(Invalid::QueueIndex(index));
     }
     if !(MIN_RING..=MAX_RING).contains(&count) || !count.is_multiple_of(RING_MULTIPLE) {
         return Err(Invalid::RingSize(count));
     }
+    Ok(())
+}
+
+/// Would `buf` do for a ring of `count` descriptors (what `TxQueue::new`
+/// and `RxQueue::new` check)?
+pub(crate) fn check_ring_buffer<D: DmaBuffer>(buf: &D, count: u32) -> Result<(), Invalid> {
+    check_geometry(0, count)?;
     let need = count as usize * DESC_SIZE;
     if buf.len() < need {
         return Err(Invalid::BufferTooSmall {
@@ -547,43 +529,6 @@ fn check_ring<D: DmaBuffer>(buf: &D, index: u8, count: u32) -> Result<(), Invali
     }
     Ok(())
 }
-
-/// Shared with `rx.rs`.
-pub(crate) fn check_rx_ring<D: DmaBuffer>(
-    buf: &D,
-    index: u8,
-    count: u32,
-    desc_size: usize,
-) -> Result<(), Invalid> {
-    if index > 1 {
-        return Err(Invalid::QueueIndex(index));
-    }
-    if !(MIN_RING..=MAX_RING).contains(&count) || !count.is_multiple_of(RING_MULTIPLE) {
-        return Err(Invalid::RingSize(count));
-    }
-    let need = count as usize * desc_size;
-    if buf.len() < need {
-        return Err(Invalid::BufferTooSmall {
-            need,
-            have: buf.len(),
-        });
-    }
-    if !buf.bus_addr().is_aligned(RING_ALIGN) {
-        return Err(Invalid::BufferMisaligned { align: RING_ALIGN });
-    }
-    Ok(())
-}
-
-/// One-byte read helper on `DmaBuffer`.
-pub(crate) trait ReadU8: DmaBuffer {
-    #[inline(always)]
-    fn read_bytes_u8(&self, off: usize) -> u8 {
-        let mut b = [0u8; 1];
-        self.read_bytes(off, &mut b);
-        b[0]
-    }
-}
-impl<D: DmaBuffer> ReadU8 for D {}
 
 #[cfg(test)]
 mod tests {
@@ -818,9 +763,9 @@ mod tests {
             TxFlags::default(),
         )
         .unwrap();
-        assert!(q.needs_kick());
-        assert!(q.kick(&hal).is_ok());
-        assert!(!q.needs_kick());
+        assert!(q.needs_doorbell());
+        assert!(q.ring_doorbell(&hal).is_ok());
+        assert!(!q.needs_doorbell());
         assert_eq!(q.mmio().word(tdt(0).offset), 1);
         assert_eq!(q.mmio().word(TCTL.offset) & 2, 2);
     }

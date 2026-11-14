@@ -22,8 +22,8 @@ fn main() {
         BusAddr(0x1000_0000),
     );
     sim.set_tracing(false);
-    let board = quirks::board_for(&PciIdentity::from_id(QEMU_ICH9)).expect("ICH9");
-    let ctrl = Controller::new(sim.mmio(), Config::for_board(&board)).expect("attach");
+    let cfg = Config::for_pci(&PciIdentity::from_id(QEMU_ICH9)).expect("ICH9");
+    let ctrl = Controller::new(sim.mmio(), cfg).expect("attach");
     println!(
         "hba: AHCI {}.{:x}, {} ports (map {:#x}), {} slots, quirks {:?}",
         ctrl.version() >> 16,

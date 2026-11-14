@@ -17,12 +17,14 @@
 //!
 //! Around those, the pure building blocks every driver needs and none
 //! should write twice: typed registers and bit fields ([`mmio::Reg`],
-//! [`bitfield!`]), verified ring index math ([`ring`]), bounded waiting
-//! ([`wait::wait_for`]), field access into DMA'd spec structures
-//! ([`bytes::ByteSource`]), quirk bit sets ([`flags!`](macro@crate::flags)), the PCI id a quirk
-//! table is keyed on ([`pci::PciId`]), and the no-op environment benches
-//! and tests measure against ([`hal::NopHal`], [`ArrayMmio`],
-//! [`dma::HostDma`]).
+//! [`bitfield!`]), verified ring index math and the descriptor ring over
+//! a buffer with its doorbell ([`ring`]), bounded waiting
+//! ([`wait::wait_for`], [`wait::wait_bit`]), the scatter-list element a
+//! caller hands a transfer in as ([`dma::Segment`]), field access into
+//! DMA'd spec structures ([`bytes::ByteSource`]), quirk bit sets
+//! ([`flags!`](macro@crate::flags)), the PCI id a quirk table is keyed on
+//! ([`pci::PciId`]), and the no-op environment benches and tests measure
+//! against ([`hal::NopHal`], [`ArrayMmio`], [`dma::HostDma`]).
 //!
 //! Because every trait is a generic parameter and every method is small and
 //! `#[inline]`, a release build monomorphises the driver against the caller's
@@ -70,11 +72,12 @@ pub mod wait;
 mod proofs;
 
 pub use array_mmio::ArrayMmio;
-pub use bits::{Bits, Field};
+pub use bits::{Bits, Field, Register};
 pub use bytes::{ByteSource, DmaBytes};
-pub use dma::{BusAddr, DmaBuffer};
+pub use dma::{BusAddr, DmaBuffer, Segment};
 pub use error::Timeout;
 pub use hal::{Fence, Hal, Instant, Level, NopHal};
 pub use mmio::{Mmio, Reg, Window};
 pub use pci::PciId;
-pub use ring::{PhaseRing, Ring, Slot};
+pub use ring::{ConstShift, DescRing, DynShift, EntryShift, PhaseRing, Ring, RingError, Slot};
+pub use wait::{WaitError, wait_bit, wait_field, wait_for};

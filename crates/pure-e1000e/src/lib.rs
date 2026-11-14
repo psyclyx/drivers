@@ -16,7 +16,7 @@
 //! |--------|----------|
 //! | [`regs`] | register map: `Reg` consts and `bitfield!` types, Linux names |
 //! | [`wire`] | Tx/Rx descriptor encode/decode, usable alone |
-//! | [`tx`] / [`rx`] | the data path: descriptor rings over `DmaBuffer`, sync, `#[inline]` |
+//! | [`tx`] / [`rx`] | the data path: `pure_hw::DescRing`s of 16-byte descriptors, sync, `#[inline]` |
 //! | [`irq`] | interrupt cause decoding, MSI-X vectors, ITR moderation as pure functions |
 //! | [`mac`] | the MAC: filters, flow control, link detection, generic link setup |
 //! | [`phy`] | the PHY: MDIC access, paging schemes, wakeup page, autoneg, cable/polarity |
@@ -47,8 +47,8 @@
 //! * one [`RxQueue<H>`](rx::RxQueue) per receive queue: owns the descriptor
 //!   memory and a handle for `RDT`. The unit of exclusive access for receive.
 //! * all frame buffers: the caller maps them and hands in `BusAddr`s
-//!   ([`tx::Segment`], [`RxQueue::refill`](rx::RxQueue::refill)); it keeps
-//!   the [`TxHandle`](tx::TxHandle) of each transmit until
+//!   ([`pure_hw::Segment`], [`RxQueue::refill`](rx::RxQueue::refill)); it keeps
+//!   the [`tx::TxHandle`] of each transmit until
 //!   [`reclaim`](tx::TxQueue::reclaim) says the hardware is done. The driver
 //!   never reads or writes payload.
 //!
@@ -84,6 +84,20 @@
 //! [`ctrl::Timeouts`] value taken from Linux ([`Timeouts::LINUX`](ctrl::Timeouts::LINUX)),
 //! carried in [`Config::timeouts`](ctrl::Config::timeouts).
 //!
+//! ## Lifecycle
+//!
+//! The stages every driver in this workspace shares, in e1000e's words:
+//!
+//! | Stage | Here | Linux |
+//! |-------|------|-------|
+//! | attach | [`Controller::new`](ctrl::Controller::new) (reads `STATUS`, `EECD`, `CTRL_EXT`, `FWSM`; writes nothing) | `e1000_probe()` up to `get_variants` |
+//! | handoff | [`get_hw_control`](ctrl::Controller::get_hw_control) / [`release_hw_control`](ctrl::Controller::release_hw_control) (tell firmware who drives the MAC) | `e1000e_get_hw_control()` / `e1000e_release_hw_control()` |
+//! | reset | [`reset`](ctrl::Controller::reset) | `e1000e_reset()` (`reset_hw` + `init_hw`) |
+//! | configure | [`configure`](ctrl::Controller::configure) (filters, `TDBA..`, `RCTL`, `RDBA..`) | `e1000_configure()` |
+//! | start | [`up`](ctrl::Controller::up) | `e1000e_up()` |
+//! | stop | [`down`](ctrl::Controller::down) | `e1000e_down()` |
+//! | recover | [`LinkEvent::ResetRequired`], [`Error::PhyHung`], [`Error::DoorbellRejected`] → down, reset, configure, up | `e1000_reset_task()` |
+//!
 //! ## Wiring it into a kernel
 //!
 //! What Linux `e1000_probe()` + `e1000e_open()` do, as the caller's sequence:
@@ -100,7 +114,7 @@
 //!   tx = TxQueue::new(tx_ring_mem, ctrl.mmio_handle(), 0, 256)?
 //!   rx = RxQueue::new(rx_ring_mem, ctrl.mmio_handle(), 0, 256, ctrl.rx_options())?
 //!   ctrl.configure(hal, &mut tx, &mut rx, RxMode { .. }).await?  // filters, TDBA.., RCTL, RDBA..
-//!   rx.refill(buffers.map(|b| b.bus_addr)); rx.kick(hal)?       // post every buffer
+//!   rx.refill(buffers.map(|b| b.bus_addr)); rx.ring_doorbell(hal)?       // post every buffer
 //!   ctrl.up(hal)                                                // MSI-X IVAR, IMS, trigger LSC
 //!
 //! interrupt handler (legacy/MSI), or MSI-X "other" vector:
@@ -121,7 +135,7 @@
 //!   while let Some(r) = rx.receive(hal) { match r { Rx::Frame(f) => deliver buffer[f.slot], f.len;
 //!                                                   Rx::Dropped{slot,..} => {} }
 //!                                         rx.post(new_buffer); }
-//!   rx.kick(hal)?
+//!   rx.ring_doorbell(hal)?
 //!
 //! close: ctrl.down(hal).await; tx.reset(); rx.reset(); ctrl.release_hw_control(hal)
 //! recovery: on Error::DoorbellRejected, Error::PhyHung, LinkEvent::ResetRequired or a Tx hang

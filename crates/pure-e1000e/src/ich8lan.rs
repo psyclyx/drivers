@@ -461,9 +461,14 @@ pub async fn read_nvm_ich8lan<H: Hal>(
 pub async fn lan_init_done<H: Hal>(hw: &Hw<'_, H>) {
     let t = hw.t;
     if hw
-        .wait(Wait::LanInitDone, t.lan_init_done, t.lan_init_poll, || {
-            hw.read(STATUS).is_set(Status::LAN_INIT_DONE).then_some(())
-        })
+        .wait_bit(
+            Wait::LanInitDone,
+            STATUS,
+            Status::LAN_INIT_DONE,
+            true,
+            t.lan_init_done,
+            t.lan_init_poll,
+        )
         .await
         .is_err()
     {
@@ -1411,9 +1416,14 @@ pub async fn toggle_lanphypc<H: Hal>(hw: &Hw<'_, H>, mac: MacType) {
         hw.sleep(t.lanphypc_settle_pre_lpt).await;
     } else {
         let _ = hw
-            .wait(Wait::LanPhyPcDone, t.lanphypc_done, t.lanphypc_poll, || {
-                hw.read(CTRL_EXT).is_set(CtrlExt::LPCD).then_some(())
-            })
+            .wait_bit(
+                Wait::LanPhyPcDone,
+                CTRL_EXT,
+                CtrlExt::LPCD,
+                true,
+                t.lanphypc_done,
+                t.lanphypc_poll,
+            )
             .await;
         hw.sleep(t.lanphypc_settle_lpt).await;
     }
@@ -1747,9 +1757,14 @@ pub async fn disable_ulp_lpt_lp<H: Hal>(
             hw.modify(H2ME, |v| (v & !ich::H2ME_ULP) | ich::H2ME_ENFORCE_SETTINGS);
         }
         // Poll up to 2.5 seconds for ME to clear ULP_CFG_DONE.
-        hw.wait(Wait::UlpCfgDone, t.ulp_cfg_done, t.ulp_cfg_poll, || {
-            (!hw.read(FWSM).is_set(Fwsm::ULP_CFG_DONE)).then_some(())
-        })
+        hw.wait_bit(
+            Wait::UlpCfgDone,
+            FWSM,
+            Fwsm::ULP_CFG_DONE,
+            false,
+            t.ulp_cfg_done,
+            t.ulp_cfg_poll,
+        )
         .await?;
         if force {
             hw.modify(H2ME, |v| v & !ich::H2ME_ENFORCE_SETTINGS);

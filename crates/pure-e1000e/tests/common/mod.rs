@@ -85,7 +85,7 @@ pub fn configure(sim: &S, ctrl: &mut Ctrl, tx: &mut Tx, rx: &mut RxQ, bufs: &[Dm
         .expect("configure");
     let posted = rx.refill(bufs.iter().map(DmaBuffer::bus_addr));
     assert_eq!(posted as usize, bufs.len().min(rx.count() as usize - 1));
-    rx.kick(sim).expect("rdt");
+    rx.ring_doorbell(sim).expect("rdt");
     ctrl.up(sim);
 }
 

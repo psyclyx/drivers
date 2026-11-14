@@ -6,8 +6,12 @@
 
 #![allow(dead_code)]
 
-use crate::bits::{Bits, Field};
-use crate::ring::{PhaseRing, Ring};
+use crate::array_mmio::ArrayMmio;
+use crate::bits::{Bits, Field, Register};
+use crate::dma::{BusAddr, HostDma, Segment};
+use crate::hal::NopHal;
+use crate::mmio::Reg;
+use crate::ring::{DescRing, DynShift, PhaseRing, Ring, Slot};
 
 /// Any `width` low bits mask has exactly `width` ones, for every width.
 #[kani::proof]
@@ -159,6 +163,74 @@ fn flags_set_algebra() {
     assert!(s.contains(ProofFlags::NONE));
     assert_eq!(s.is_empty(), raw == 0);
     assert_eq!((s | m).0, s.with(m).0);
+}
+
+/// `DescRing` puts entry `i` at `i << shift`, owes a doorbell exactly
+/// after a claim and never after a store, and the store carries the tail,
+/// for every small geometry and every reachable claim count.
+#[kani::proof]
+#[kani::unwind(6)]
+fn desc_ring_offsets_and_doorbell() {
+    let size: u32 = kani::any();
+    kani::assume(size >= 2 && size <= 4);
+    let shift: u8 = kani::any();
+    kani::assume(shift <= 2);
+    // 4 entries of at most 4 bytes.
+    let mut r = DescRing::new(
+        HostDma::new([0u8; 16], BusAddr(0x100)),
+        size,
+        DynShift(shift),
+        1,
+    )
+    .unwrap();
+    let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 16]>>::new();
+    let mmio = ArrayMmio::<1>::new();
+    let db = Reg::<u32>::new(0);
+    let n: u32 = kani::any();
+    kani::assume(n <= 4);
+    let mut i = 0;
+    while i < n {
+        let got = r.push(&[0xa5]);
+        if i < size - 1 {
+            let slot = got.unwrap();
+            assert_eq!(slot.0, i);
+            assert_eq!(r.offset(slot), (i as usize) << shift);
+            assert_eq!(r.addr_of(slot).0, 0x100 + ((i as u64) << shift));
+            assert_eq!(r.buffer().bytes()[(i as usize) << shift], 0xa5);
+            assert!(r.needs_doorbell());
+        } else {
+            assert!(got.is_none());
+        }
+        i += 1;
+    }
+    let tail = r.ring_doorbell(&hal, &mmio, db);
+    assert_eq!(tail, r.tail().0);
+    assert_eq!(mmio.word(0), tail);
+    assert!(!r.needs_doorbell());
+    assert_eq!(r.rung_tail(), Slot(tail));
+    assert_eq!(r.len() + r.free(), size - 1);
+}
+
+/// `Segment::end` is start plus length for every address and length that
+/// fit, and `Register::is_all_ones` is exactly the all-ones test at every
+/// width.
+#[kani::proof]
+fn segment_and_register_basics() {
+    let addr: u64 = kani::any();
+    let len: u32 = kani::any();
+    kani::assume(addr <= u64::MAX - u64::from(u32::MAX));
+    let s = Segment::new(BusAddr(addr), len);
+    assert_eq!(s.end(), addr + u64::from(len));
+    assert_eq!(s.is_empty(), len == 0);
+    let a: u8 = kani::any();
+    let b: u16 = kani::any();
+    let c: u32 = kani::any();
+    let d: u64 = kani::any();
+    assert_eq!(a.is_all_ones(), a == u8::MAX);
+    assert_eq!(b.is_all_ones(), b == u16::MAX);
+    assert_eq!(c.is_all_ones(), c == u32::MAX);
+    assert_eq!(d.is_all_ones(), d == u64::MAX);
+    assert_eq!(ProofFlags(d).0, d);
 }
 
 /// `ByteSource` typed accessors over an array equal `from_le_bytes` of the

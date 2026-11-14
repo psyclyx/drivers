@@ -27,13 +27,14 @@
 
 use core::time::Duration;
 
-use pure_hw::wait::wait_for;
-use pure_hw::{DmaBuffer, Hal, Instant, Mmio, Window, log};
+use pure_hw::wait::{wait_bit, wait_for};
+use pure_hw::{Bits, DmaBuffer, Field, Hal, Instant, Mmio, Window, log};
 
 use crate::error::{Error, Invalid, Unsupported, Wait};
 use crate::port::{ErrorSnapshot, Port, PortConfig, PortLayout, Segment, Slot};
 use crate::quirks::{
-    Board, DevQuirks, HardresetVariant, MAX_SEC_LIMIT, Quirks, dev_quirks, vendor,
+    Board, DevQuirks, HardresetVariant, MAX_SEC_LIMIT, PciIdentity, Quirks, board_for, dev_quirks,
+    vendor,
 };
 use crate::regs::{
     Bohc, Cap, Cap2, Ghc, HOST_BOHC, HOST_CAP, HOST_CAP2, HOST_CTL, HOST_IRQ_STAT, HOST_PORTS_IMPL,
@@ -291,6 +292,14 @@ impl Config {
             ..Self::new(board.quirks)
         }
     }
+    /// Linux's defaults for a PCI function: the board `ahci_pci_tbl[]`
+    /// binds it to ([`board_for`]), or `None` if Linux's `ahci` would not
+    /// bind. The caller supplies the class and subsystem ids because some
+    /// rows match on those.
+    #[must_use]
+    pub fn for_pci(pci: &PciIdentity) -> Option<Self> {
+        board_for(pci).map(|b| Self::for_board(&b))
+    }
 }
 
 /// What a BIOS/OS handoff found (AHCI 1.3.1 §10.6.3).
@@ -336,7 +345,7 @@ impl<M: Mmio> Controller<M> {
     pub fn new(mmio: M, cfg: Config) -> Result<Self, Error> {
         let ghc: Ghc = mmio.read(HOST_CTL);
         if ghc.raw() == u32::MAX {
-            return Err(Error::HbaGone);
+            return Err(Error::ControllerGone);
         }
         let q = cfg.quirks;
         let saved_cap: Cap = mmio.read(HOST_CAP);
@@ -398,7 +407,7 @@ impl<M: Mmio> Controller<M> {
         }
         // "fabricate port_map from cap.nr_ports for < AHCI 1.3"
         if port_map == 0 && vs < VERSION_1_3 {
-            port_map = low_bits(cap.nr_ports());
+            port_map = u32::low_mask(cap.nr_ports());
             saved_port_map = port_map;
         }
         // "Preserve the ports capabilities defined by the platform."
@@ -569,15 +578,18 @@ impl<M: Mmio> Controller<M> {
         }
         self.mmio.write(HOST_BOHC, bohc.with(Bohc::OOS, 1));
         let t = &self.cfg.timeouts;
-        let mmio = &self.mmio;
-        let probe = || {
-            let b: Bohc = mmio.read(HOST_BOHC);
-            (!b.is_set(Bohc::BOS)).then_some(b)
+        let bos_clear = |bound| {
+            wait_bit(
+                hal,
+                &self.mmio,
+                HOST_BOHC,
+                Bohc::BOS,
+                false,
+                bound,
+                t.handoff_poll,
+            )
         };
-        let released = if wait_for(hal, t.handoff_initial, t.handoff_poll, probe)
-            .await
-            .is_ok()
-        {
+        let released = if bos_clear(t.handoff_initial).await.is_ok() {
             Handoff::Released
         } else {
             let b: Bohc = self.mmio.read(HOST_BOHC);
@@ -585,12 +597,9 @@ impl<M: Mmio> Controller<M> {
                 log!(hal, Error, "ahci: BIOS kept the HBA (BOHC={:#x})", b.raw());
                 return Err(Error::HandoffFailed { bohc: b.raw() });
             }
-            wait_for(hal, t.handoff_busy, t.handoff_poll, probe)
+            bos_clear(t.handoff_busy)
                 .await
-                .map_err(|timeout| Error::Timeout {
-                    waiting_for: Wait::BiosHandoff,
-                    timeout,
-                })?;
+                .map_err(|e| Error::from_wait(Wait::BiosHandoff, e))?;
             Handoff::ReleasedAfterBusy
         };
         // Acknowledge the ownership change (OOC is RW1C).
@@ -615,19 +624,20 @@ impl<M: Mmio> Controller<M> {
             let _ = self.mmio.read(HOST_CTL); // flush
         }
         let t = &self.cfg.timeouts;
-        let mmio = &self.mmio;
-        let r = wait_for(hal, t.hba_reset, t.hba_reset_poll, || {
-            let g: Ghc = mmio.read(HOST_CTL);
-            (!g.is_set(Ghc::HR)).then_some(g)
-        })
+        let r = wait_bit(
+            hal,
+            &self.mmio,
+            HOST_CTL,
+            Ghc::HR,
+            false,
+            t.hba_reset,
+            t.hba_reset_poll,
+        )
         .await;
-        if let Err(timeout) = r {
+        if let Err(e) = r {
             let g: Ghc = self.mmio.read(HOST_CTL);
             log!(hal, Error, "ahci: controller reset failed ({:#x})", g.raw());
-            return Err(Error::Timeout {
-                waiting_for: Wait::HbaReset,
-                timeout,
-            });
+            return Err(Error::from_wait(Wait::HbaReset, e));
         }
         self.enable_ahci(hal).await?;
         if !self.cfg.quirks.contains(Quirks::NO_WRITE_TO_RO) {
@@ -696,10 +706,6 @@ impl<M: Mmio> Controller<M> {
     }
 }
 
-const fn low_bits(n: u32) -> u32 {
-    if n >= 32 { u32::MAX } else { (1u32 << n) - 1 }
-}
-
 // ---------------------------------------------------------------------------
 // Port: engine, FIS receive, power
 // ---------------------------------------------------------------------------
@@ -743,7 +749,7 @@ impl<H: Hal> Port<H> {
     /// registered; [`thaw`](Port::thaw) when ready.
     pub async fn init(&mut self, hal: &H) -> Result<(), Error> {
         if let Err(e) = self.stop_engine(hal).await {
-            if matches!(e, Error::HbaGone) {
+            if matches!(e, Error::ControllerGone) {
                 return Err(e);
             }
             log!(
@@ -800,7 +806,7 @@ impl<H: Hal> Port<H> {
                 "ahci: port {}: controller unavailable",
                 self.number()
             );
-            return Err(Error::HbaGone);
+            return Err(Error::ControllerGone);
         }
         let aborted = self.abort_all();
         self.set_running(false);
@@ -810,17 +816,35 @@ impl<H: Hal> Port<H> {
         }
         self.regs().write(PORT_CMD, cmd.without(PortCmd::ST));
         let t = self.t();
-        let regs = self.regs();
-        wait_for(hal, t.engine_stop, t.engine_poll, || {
-            let c: PortCmd = regs.read(PORT_CMD);
-            (!c.is_set(PortCmd::CR)).then_some(())
-        })
-        .await
-        .map_err(|timeout| Error::Timeout {
-            waiting_for: Wait::EngineStop,
-            timeout,
-        })?;
+        self.wait_port_bit(
+            hal,
+            PORT_CMD,
+            PortCmd::CR,
+            false,
+            t.engine_stop,
+            t.engine_poll,
+            Wait::EngineStop,
+        )
+        .await?;
         Ok(aborted)
+    }
+
+    /// [`wait_bit`] on one of this port's registers, with the crate's
+    /// error mapping.
+    #[allow(clippy::too_many_arguments)]
+    async fn wait_port_bit<T: pure_hw::mmio::Access + pure_hw::Register>(
+        &self,
+        hal: &H,
+        reg: pure_hw::Reg<T>,
+        bit: Field<<T as pure_hw::Register>::Raw>,
+        want: bool,
+        bound: Duration,
+        poll: Duration,
+        what: Wait,
+    ) -> Result<T, Error> {
+        wait_bit(hal, &self.regs(), reg, bit, want, bound, poll)
+            .await
+            .map_err(|e| Error::from_wait(what, e))
     }
 
     /// `ahci_start_engine()`: set `PxCMD.ST`, read back.
@@ -860,18 +884,19 @@ impl<H: Hal> Port<H> {
 
     /// `ahci_stop_fis_rx()`: clear `FRE`, wait up to 1 s for `FR`.
     pub async fn stop_fis_rx(&mut self, hal: &H) -> Result<(), Error> {
-        let regs = self.regs();
-        regs.modify(PORT_CMD, |c| c.without(PortCmd::FRE));
+        self.regs().modify(PORT_CMD, |c| c.without(PortCmd::FRE));
         let t = self.t();
-        wait_for(hal, t.fis_rx_stop, t.fis_rx_poll, || {
-            let c: PortCmd = regs.read(PORT_CMD);
-            (!c.is_set(PortCmd::FR)).then_some(())
-        })
+        self.wait_port_bit(
+            hal,
+            PORT_CMD,
+            PortCmd::FR,
+            false,
+            t.fis_rx_stop,
+            t.fis_rx_poll,
+            Wait::FisRxStop,
+        )
         .await
-        .map_err(|timeout| Error::Timeout {
-            waiting_for: Wait::FisRxStop,
-            timeout,
-        })
+        .map(drop)
     }
 
     /// `ahci_power_up()`: spin the device up (`SUD`) if the HBA does
@@ -932,19 +957,21 @@ impl<H: Hal> Port<H> {
             self.start_engine();
             return Ok(false);
         }
-        let regs = self.regs();
-        regs.modify(PORT_CMD, |c| c.with(PortCmd::CLO, 1));
+        self.regs().modify(PORT_CMD, |c| c.with(PortCmd::CLO, 1));
         let t = self.t();
-        let r = wait_for(hal, t.clo, t.engine_poll, || {
-            let c: PortCmd = regs.read(PORT_CMD);
-            (!c.is_set(PortCmd::CLO)).then_some(())
-        })
-        .await;
+        let r = self
+            .wait_port_bit(
+                hal,
+                PORT_CMD,
+                PortCmd::CLO,
+                false,
+                t.clo,
+                t.engine_poll,
+                Wait::CommandListOverride,
+            )
+            .await;
         self.start_engine();
-        r.map_err(|timeout| Error::Timeout {
-            waiting_for: Wait::CommandListOverride,
-            timeout,
-        })?;
+        r?;
         Ok(true)
     }
 
@@ -1140,7 +1167,7 @@ impl<H: Hal> Port<H> {
         budget: Duration,
     ) -> Result<DeviceClass, Error> {
         let deadline = hal.now() + budget;
-        if let Err(e @ Error::HbaGone) = self.stop_engine(hal).await {
+        if let Err(e @ Error::ControllerGone) = self.stop_engine(hal).await {
             return Err(e);
         }
         let mut busy = Taskfile::new(0);
@@ -1207,17 +1234,22 @@ impl<H: Hal> Port<H> {
         self.kick(hal, Slot(0));
         match timeout {
             Some(to) => {
-                let regs = self.regs();
-                let r = wait_for(hal, to, self.t().srst_poll, || {
-                    (regs.read(PORT_CMD_ISSUE) & 1 == 0).then_some(())
-                })
-                .await;
-                if let Err(timeout) = r {
+                // Slot 0's PxCI bit clears when the HBA has sent the FIS.
+                let slot0: Field<u32> = Field::bit(0);
+                let r = self
+                    .wait_port_bit(
+                        hal,
+                        PORT_CMD_ISSUE,
+                        slot0,
+                        false,
+                        to,
+                        self.t().srst_poll,
+                        Wait::SoftresetFis,
+                    )
+                    .await;
+                if let Err(e) = r {
                     let _ = self.kick_engine(hal).await;
-                    return Err(Error::Timeout {
-                        waiting_for: Wait::SoftresetFis,
-                        timeout,
-                    });
+                    return Err(e);
                 }
             }
             None => {
@@ -1981,7 +2013,7 @@ impl<H: Hal> Port<H> {
         self.freeze();
         let aborted = match self.stop_engine(hal).await {
             Ok(a) => a,
-            Err(Error::HbaGone) => return Err(Error::HbaGone),
+            Err(Error::ControllerGone) => return Err(Error::ControllerGone),
             Err(_) => self.abort_all(),
         };
         self.clear_pending_irq();
@@ -2048,8 +2080,7 @@ impl<H: Hal> Port<H> {
             return;
         }
         let regs = self.regs();
-        let cmd: PortCmd = regs.read(PORT_CMD);
-        regs.write(PORT_CMD, cmd.with(PortCmd::ICC, PortCmd::ICC_ACTIVE));
+        regs.modify(PORT_CMD, |c| c.with(PortCmd::ICC, PortCmd::ICC_ACTIVE));
         let _ = regs.read(PORT_CMD);
         hal.sleep(self.t().lpm_wake).await;
     }
@@ -2562,7 +2593,5 @@ mod tests {
         assert_eq!(DebounceTiming::HOTPLUG.duration, Duration::from_millis(500));
         assert_eq!(DebounceTiming::LONG.timeout, Duration::from_secs(5));
         assert!(LpmPolicy::MinPower > LpmPolicy::MaxPower);
-        assert_eq!(low_bits(32), u32::MAX);
-        assert_eq!(low_bits(6), 0x3f);
     }
 }

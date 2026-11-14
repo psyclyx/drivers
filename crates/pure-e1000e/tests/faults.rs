@@ -174,7 +174,7 @@ fn dropped_tdt_is_caught_with_verify_tail() {
     let seg = pure_e1000e::tx::Segment::new(pure_sim::DmaBuffer::bus_addr(&buf), 100);
     tx.enqueue(core::iter::once(seg), pure_e1000e::tx::TxFlags::default())
         .unwrap();
-    let r = tx.kick(&sim);
+    let r = tx.ring_doorbell(&sim);
     assert!(matches!(r, Err(Error::DoorbellRejected)), "{r:?}");
     // e1000e_update_tdt_wa: "the transmitter is disabled; schedule a reset".
     sim.with_device(|m, _| assert!(!Tctl(m.reg(regs::TCTL.offset)).is_set(Tctl::EN)));
@@ -190,7 +190,7 @@ fn dropped_tdt_without_verify_tail_goes_unnoticed() {
     assert!(sim.with_device(|m, _| m.transmitted().is_empty()));
     assert!(tx.reclaim(&sim, &h).is_none());
     // A later kick republishes the tail and the frame goes out.
-    tx.kick(&sim).unwrap();
+    tx.ring_doorbell(&sim).unwrap();
     assert_eq!(sim.with_device(|m, _| m.transmitted().len()), 1);
     assert!(tx.reclaim(&sim, &h).is_some());
 }
@@ -198,9 +198,9 @@ fn dropped_tdt_without_verify_tail_goes_unnoticed() {
 #[test]
 fn device_vanishes() {
     let (sim, mut ctrl) = world(ModelConfig::default());
-    sim.with_device(|m, _| m.inject(Fault::Vanish));
+    sim.with_device(|m, _| m.vanish());
     let r = sim.run(ctrl.reset(&sim));
-    assert!(matches!(r, Err(Error::DeviceGone)), "{r:?}");
+    assert!(matches!(r, Err(Error::ControllerGone)), "{r:?}");
     assert_eq!(ctrl.state(), State::Failed);
     assert!(elapsed(&sim) < ms(1), "no waiting on a dead device");
 }
@@ -208,7 +208,7 @@ fn device_vanishes() {
 #[test]
 fn device_vanishes_after_bring_up() {
     let (sim, mut ctrl, mut tx, _rx, _bufs) = live(ModelConfig::default());
-    sim.with_device(|m, _| m.inject(Fault::Vanish));
+    sim.with_device(|m, _| m.vanish());
     // Everything reads all ones: the watchdog's PHY access fails fast or the
     // link check sees garbage; either way no panic and an error or no-change.
     let r = sim.run(ctrl.watchdog(&sim));
@@ -225,7 +225,10 @@ fn device_vanishes_after_bring_up() {
     });
     let f = test_frame(64);
     let (_b, _h) = transmit(&sim, &mut tx, &f);
-    assert!(matches!(tx.kick(&sim), Err(Error::DoorbellRejected)));
+    assert!(matches!(
+        tx.ring_doorbell(&sim),
+        Err(Error::DoorbellRejected)
+    ));
 }
 
 #[test]
@@ -295,7 +298,7 @@ fn errors_display_with_context() {
         s.to_lowercase().contains("mdic") && s.contains("96ms"),
         "{s}"
     );
-    assert!(format!("{}", Error::DeviceGone).contains("not responding"));
+    assert!(format!("{}", Error::ControllerGone).contains("not responding"));
     assert!(
         format!("{}", Error::NvmChecksum { sum: 1 })
             .to_lowercase()

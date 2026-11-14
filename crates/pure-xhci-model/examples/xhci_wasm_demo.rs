@@ -56,7 +56,7 @@ fn pump(sim: &Sim<XhciModel>, ctrl: &Controller<M>, intr: &mut Interrupter<M, D>
 fn main() {
     let sim = Sim::new(XhciModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
     sim.set_tracing(false);
-    let ctrl = Controller::new(sim.mmio(), Quirks::NONE).expect("probe");
+    let ctrl = Controller::new(sim.mmio(), pure_xhci::Config::new(Quirks::NONE)).expect("probe");
     let caps = *ctrl.capabilities();
     println!(
         "xHCI {:x}.{:02x}: {} slots, {} ports, {} scratchpads, {}-byte contexts",

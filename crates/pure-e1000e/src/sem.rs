@@ -169,9 +169,14 @@ impl Semaphore {
             full
         };
         let smbi_clear = hw
-            .wait(Wait::SwsmSmbi, sw_bound, t.swsm_poll, || {
-                (!hw.read(SWSM).is_set(Swsm::SMBI)).then_some(())
-            })
+            .wait_bit(
+                Wait::SwsmSmbi,
+                SWSM,
+                Swsm::SMBI,
+                false,
+                sw_bound,
+                t.swsm_poll,
+            )
             .await;
         if smbi_clear.is_err() {
             // linux: e_dbg("Driver can't access device - SMBI bit is set.");
@@ -233,18 +238,26 @@ pub fn release_mdio_ownership<H: Hal>(hw: &Hw<'_, H>) {
 pub async fn acquire_swflag<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
     let t = hw.t;
     // "SW has already locked the resource."
-    hw.wait(Wait::SwFlag, t.swflag_clear, t.swflag_poll, || {
-        (!hw.read(EXTCNF_CTRL).is_set(ExtcnfCtrl::SWFLAG)).then_some(())
-    })
+    hw.wait_bit(
+        Wait::SwFlag,
+        EXTCNF_CTRL,
+        ExtcnfCtrl::SWFLAG,
+        false,
+        t.swflag_clear,
+        t.swflag_poll,
+    )
     .await
     .map_err(|_| Error::SemaphoreBusy(SemaphoreKind::SwFlag))?;
     hw.modify(EXTCNF_CTRL, |e| e.with(ExtcnfCtrl::SWFLAG, 1));
     let latched = hw
-        .wait(Wait::SwFlag, t.swflag_set, t.swflag_poll, || {
-            hw.read(EXTCNF_CTRL)
-                .is_set(ExtcnfCtrl::SWFLAG)
-                .then_some(())
-        })
+        .wait_bit(
+            Wait::SwFlag,
+            EXTCNF_CTRL,
+            ExtcnfCtrl::SWFLAG,
+            true,
+            t.swflag_set,
+            t.swflag_poll,
+        )
         .await;
     if latched.is_err() {
         // "Failed to acquire the semaphore, FW or HW has it"
@@ -268,9 +281,14 @@ pub async fn acquire_eecd_grant<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
     let t = hw.t;
     hw.modify(EECD, |e| e.with(Eecd::REQ, 1));
     let r = hw
-        .wait(Wait::NvmGrant, t.nvm_grant, t.nvm_grant_poll, || {
-            hw.read(EECD).is_set(Eecd::GNT).then_some(())
-        })
+        .wait_bit(
+            Wait::NvmGrant,
+            EECD,
+            Eecd::GNT,
+            true,
+            t.nvm_grant,
+            t.nvm_grant_poll,
+        )
         .await;
     if r.is_err() {
         hw.modify(EECD, |e| e.without(Eecd::REQ));

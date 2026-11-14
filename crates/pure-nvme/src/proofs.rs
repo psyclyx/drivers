@@ -115,7 +115,7 @@ fn prps_for_two_pages() {
     let first = page.bytes() - page.offset_of(addr);
     kani::assume((len as u64) <= first + page.bytes());
     let mut b = PrpBuilder::new(page, NoList).unwrap();
-    b.push(Segment::new(BusAddr(addr), len as usize)).unwrap();
+    b.push(Segment::new(BusAddr(addr), len)).unwrap();
     let p = b.finish().unwrap();
     assert_eq!(p.prp1, addr);
     assert_eq!(p.list_bytes, 0);

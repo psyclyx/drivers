@@ -5,7 +5,7 @@
 //! `e1000_reset_task()`. Here every failure is a value the caller sees, so
 //! it can decide between retrying, resetting and giving up.
 
-use pure_hw::Timeout;
+use pure_hw::{RingError, Timeout, WaitError};
 
 /// A control-path failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,8 +79,10 @@ pub enum Error {
     /// `e1000e_update_rdt_wa()`, `FLAG2_PCIM2PCI_ARBITER_WA`). The caller
     /// should reset.
     DoorbellRejected,
-    /// `STATUS` reads all ones: the device is no longer on the bus.
-    DeviceGone,
+    /// A register reads all ones: the device is no longer on the bus
+    /// (`STATUS` at the start of every control-path operation, or the
+    /// register a wait was polling).
+    ControllerGone,
     /// The 82574 PHY hang detector fired twice in a row
     /// (`e1000e_check_82574_phy_workaround()`); reset.
     PhyHung,
@@ -187,13 +189,62 @@ impl From<Invalid> for Error {
     }
 }
 
+impl From<RingError> for Invalid {
+    fn from(e: RingError) -> Self {
+        match e {
+            RingError::TooSmall { need, have } => Invalid::BufferTooSmall { need, have },
+            RingError::Misaligned { align } => Invalid::BufferMisaligned { align },
+        }
+    }
+}
+
+impl Error {
+    /// A [`WaitError`] from polling for `what`.
+    #[must_use]
+    pub fn from_wait(what: Wait, e: WaitError) -> Self {
+        match e {
+            WaitError::Timeout(timeout) => Error::Timeout {
+                waiting_for: what,
+                timeout,
+            },
+            WaitError::Gone => Error::ControllerGone,
+        }
+    }
+}
+
+impl core::fmt::Display for Wait {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Wait::MdicReady => "MDIC.READY (MDI transaction)",
+            Wait::EerdDone => "EERD/EEWR.DONE (NVM access)",
+            Wait::NvmGrant => "EECD.GNT (NVM grant)",
+            Wait::MasterDisable => "STATUS.GIO_MASTER_ENABLE to clear",
+            Wait::AutoReadDone => "EECD.AUTO_RD (NVM auto-read after reset)",
+            Wait::PhyCfgDone => "EEMNGCTL config done (PHY configuration)",
+            Wait::SwsmSmbi => "SWSM.SMBI to clear (inter-port semaphore)",
+            Wait::SwsmSwesmbi => "SWSM.SWESMBI to latch (firmware semaphore)",
+            Wait::SwFlag => "EXTCNF_CTRL software flag",
+            Wait::LanInitDone => "STATUS.LAN_INIT_DONE",
+            Wait::ResetBlock => "FWSM.RSPCIPHY (PHY reset block)",
+            Wait::FlashCycle => "flash cycle done",
+            Wait::FlashIdle => "flash cycle not in progress",
+            Wait::FiberLinkUp => "STATUS.LU (fiber/serdes link)",
+            Wait::UlpCfgDone => "FWSM.ULP_CFG_DONE to clear",
+            Wait::LanPhyPcDone => "CTRL_EXT.LPCD (LANPHYPC toggle)",
+            Wait::DmoffExit => "STATUS.PCIM_STATE to clear (DMoff exit)",
+            Wait::CableDisconnected => "FEXT.PHY_CABLE_DISCONNECTED",
+            Wait::FlashUpdate => "EECD.FLUPD to clear",
+        })
+    }
+}
+
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Error::Timeout {
                 waiting_for,
                 timeout,
-            } => write!(f, "{timeout} waiting for {waiting_for:?}"),
+            } => write!(f, "{timeout} waiting for {waiting_for}"),
             Error::MdicError { reg } => write!(f, "MDI access to PHY register {reg} failed"),
             Error::MdicOffsetMismatch {
                 requested,
@@ -221,7 +272,7 @@ impl core::fmt::Display for Error {
             Error::Invalid(i) => write!(f, "invalid argument: {i:?}"),
             Error::Unsupported(what) => write!(f, "not implemented: {what}"),
             Error::DoorbellRejected => f.write_str("ME firmware caused invalid tail write"),
-            Error::DeviceGone => f.write_str("device not responding (STATUS reads all ones)"),
+            Error::ControllerGone => f.write_str("device not responding (STATUS reads all ones)"),
             Error::PhyHung => f.write_str("PHY appears hung"),
             Error::FlashNotMapped => f.write_str("flash registers not mapped"),
         }

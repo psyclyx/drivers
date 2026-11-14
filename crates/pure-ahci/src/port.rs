@@ -48,7 +48,7 @@
 //!   register, so [`Port::completions`] issues [`Fence::DmaRead`] before
 //!   it (Linux reads `rx_fis` after `readl(PORT_SCR_ACT)`).
 
-use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio, Window};
+use pure_hw::{Bits, BusAddr, DmaBuffer, Fence, Hal, Mmio, Window};
 
 use crate::ctrl::{LpmPolicy, Timeouts};
 use crate::error::{Invalid, IssueError};
@@ -83,23 +83,9 @@ impl Slot {
     }
 }
 
-/// One piece of a data transfer: a bus address and a byte count that
-/// become one PRDT entry (Linux `struct scatterlist` element).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Segment {
-    /// Bus address, word aligned.
-    pub addr: BusAddr,
-    /// Length in bytes, even, at most 4 MiB.
-    pub len: u32,
-}
-
-impl Segment {
-    /// A segment.
-    #[must_use]
-    pub const fn new(addr: BusAddr, len: u32) -> Self {
-        Self { addr, len }
-    }
-}
+/// One piece of a data transfer that becomes one PRDT entry: word aligned,
+/// an even number of bytes, at most 4 MiB ([`PrdtEntry::new`] checks).
+pub use pure_hw::Segment;
 
 /// Geometry of a port's DMA memory, decided from the HBA's capabilities
 /// (`ahci_port_start()`): how many slots and how big each command table
@@ -426,7 +412,7 @@ impl<H: Hal> Port<H> {
     /// Nothing is written until [`issue`](Self::issue).
     #[inline(always)]
     pub fn reserve(&mut self) -> Option<Slot> {
-        let free = !self.reserved & slot_mask(self.cfg.layout.slots);
+        let free = !self.reserved & u32::low_mask(u32::from(self.cfg.layout.slots));
         if free == 0 {
             return None;
         }
@@ -812,17 +798,6 @@ impl<H: Hal> Port<H> {
     }
 }
 
-/// Mask of the low `slots` bits.
-#[inline(always)]
-#[must_use]
-pub const fn slot_mask(slots: u8) -> u32 {
-    if slots >= 32 {
-        u32::MAX
-    } else {
-        (1u32 << slots) - 1
-    }
-}
-
 fn check_buffer<D: DmaBuffer>(buf: &D, need: usize, align: u64, s64a: bool) -> Result<(), Invalid> {
     if buf.len() < need {
         return Err(Invalid::BufferTooSmall {
@@ -938,8 +913,6 @@ mod tests {
             PortLayout::new(33, 1),
             Err(Invalid::SlotCount(33))
         ));
-        assert_eq!(slot_mask(32), u32::MAX);
-        assert_eq!(slot_mask(5), 0x1f);
     }
 
     #[test]

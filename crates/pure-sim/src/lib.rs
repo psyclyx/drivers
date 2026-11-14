@@ -7,7 +7,8 @@
 //!   models read and write it directly.
 //! * [`Device`] is the trait a device model implements: register reads and
 //!   writes with full access to the bus, plus a `tick` for time-driven
-//!   behaviour.
+//!   behaviour. [`regfile::DwordRegs`] is the access-width shim a model
+//!   of a dword-addressed register file layers under it.
 //! * [`Sim`] ties them together behind a virtual clock and implements
 //!   [`Hal`], so the same driver code that would run against silicon runs
 //!   against the model with time advancing only when the driver sleeps.
@@ -21,6 +22,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
+
+pub mod regfile;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -170,7 +173,10 @@ pub trait Device {
         None
     }
     /// Is an interrupt asserted? Tests poll this to decide when to call the
-    /// driver's interrupt handler.
+    /// driver's interrupt handler. This is the device's one interrupt line;
+    /// a model that emulates MSI-X also offers `asserted_vectors()` by
+    /// convention (the nvme and e1000e models do), and `irq_asserted` is
+    /// "any vector".
     fn irq_asserted(&self) -> bool {
         false
     }

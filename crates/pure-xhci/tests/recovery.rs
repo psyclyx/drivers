@@ -153,7 +153,7 @@ fn stop_endpoint_cancels_pending_td() {
         .queue_bulk(dev.slot, dev.bulk_in, inb.bus_addr(), 1024, true, false)
         .unwrap();
     let r = sim.run(h.wait_transfer(dev.slot, dev.bulk_in, t1, Duration::from_millis(20)));
-    assert!(matches!(r, Err(Error::Timeout(_))));
+    assert!(matches!(r, Err(Error::Timeout { .. })));
     // Stop Endpoint: the controller reports where it stopped.
     sim.run(h.stop_endpoint(dev.slot, dev.bulk_in, false))
         .unwrap();

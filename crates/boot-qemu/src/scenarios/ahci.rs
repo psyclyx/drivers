@@ -118,13 +118,14 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
     let regs = bar(&func, 5)?;
     let class =
         u32::from(func.class) << 16 | u32::from(func.subclass) << 8 | u32::from(func.prog_if);
-    let board = quirks::board_for(&PciIdentity {
+    let ident = PciIdentity {
         id: PciId::new(func.vendor, func.device),
         class,
         subsystem_vendor: 0,
         subsystem_device: 0,
         revision: func.revision,
-    })
+    };
+    let board = quirks::board_for(&ident)
     .ok_or_else(|| {
         Failure::new(
             false,
@@ -135,7 +136,7 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
         "  board {} quirks {:?}, class {class:#08x} rev {}",
         board.name, board.quirks, func.revision
     );
-    let cfg = Config::for_board(&board);
+    let cfg = Config::for_pci(&ident).expect("board_for bound it");
     let ctrl = Controller::<VolatileMmio>::new(regs, cfg).map_err(err)?;
     println!(
         "  cap {:#010x} cap2 {:#x} version {}.{:x} ports {:#x} ({} implemented) slots {} 64-bit {}",

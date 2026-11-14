@@ -20,7 +20,7 @@
 //! | [`wire`]  | TRBs (all transfer, command and event types), Slot/Endpoint/Input Control contexts at 32 and 64 bytes, ERST entries, TD Size arithmetic, USB chapter 9 descriptors. Pure encode/decode, usable alone. |
 //! | [`ring`]  | Segmented TRB rings with Link TRBs and the event ring consumer over a [`DmaBuffer`](pure_hw::DmaBuffer). |
 //! | [`mem`]   | DCBAA, scratchpad array, Device and Input context views. |
-//! | [`ctrl`]  | `async` control path: BIOS handoff, halt/reset/init/run, the command ring and every command, root hub ports, control transfers. |
+//! | [`ctrl`]  | `Config`/`Timeouts`; `async` control path: BIOS handoff, halt/reset/init/run, the command ring and every command, root hub ports, control transfers. |
 //! | [`xfer`]  | Sync data path: queueing bulk/interrupt/control TDs, completing Transfer Events, the interrupter / event ring service loop, doorbells. |
 //! | [`quirks`]| Linux `xhci_pci_quirks()` as a `const fn` keyed on `PciId`, the flag set as a `pure_hw::flags!`, and the behaviour each flag changes here. |
 //!
@@ -71,14 +71,28 @@
 //!
 //! Data-path methods never wait. Control-path methods are `async fn` and
 //! yield only through [`Hal::sleep`](pure_hw::Hal::sleep); every wait is
-//! bounded by a [`Timeouts`] value taken from Linux
-//! ([`Controller::set_timeouts`](ctrl::Controller::set_timeouts)).
+//! bounded by a [`Timeouts`] value taken from Linux, carried in
+//! [`Config::timeouts`](ctrl::Config::timeouts).
+//!
+//! ## Lifecycle
+//!
+//! The stages every driver in this workspace shares, in xHCI's words:
+//!
+//! | Stage | Here | Linux |
+//! |-------|------|-------|
+//! | attach | [`Controller::new`] (reads the capability registers; writes nothing) | `xhci_gen_setup()`, `xhci_setup_port_arrays()` |
+//! | handoff | [`bios_handoff`](ctrl::Controller::bios_handoff) | `quirk_usb_handoff_xhci()` |
+//! | reset | [`halt`](ctrl::Controller::halt) + [`reset`](ctrl::Controller::reset) | `xhci_halt()`, `xhci_reset()` |
+//! | configure | [`program`](ctrl::Controller::program), [`Interrupter::program`](xfer::Interrupter::program) | `xhci_init()`, `xhci_add_interrupter()` |
+//! | start | [`run`](ctrl::Controller::run) | `xhci_run()` |
+//! | stop | [`stop`](ctrl::Controller::stop) | `xhci_stop()` / `xhci_shutdown()` |
+//! | recover | [`irq_status`](ctrl::Controller::irq_status) = `ControllerError` → halt, reset, configure, run; [`abort_command_ring`](ctrl::Controller::abort_command_ring) for a stuck command | `xhci_irq()` HCE path, `xhci_abort_cmd_ring()` |
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
 //! probe:
-//!   ctrl = Controller::new(bar, pci_quirks(PciId::new(vendor, device), rev, hciversion))?
+//!   ctrl = Controller::new(bar, Config::for_pci(PciId::new(vendor, device), rev, hciversion))?
 //!   ctrl.bios_handoff(hal, force).await?            // once, before anything else
 //!   ctrl.halt(hal).await?; ctrl.reset(hal).await?    // xhci_gen_setup
 //!   allocate: Dcbaa, Scratchpad (+ page buffers), CommandRing, EventRing + ERST
@@ -139,10 +153,10 @@ pub mod xfer;
 mod proofs;
 
 pub use ctrl::{
-    CommandContext, CommandRing, CommandToken, Controller, Handoff, IrqStatus, Port, PortStatus,
-    Timeouts,
+    CommandContext, CommandRing, CommandToken, Config, Controller, Handoff, IrqStatus, Port,
+    PortStatus, Timeouts,
 };
-pub use error::{Error, Result};
+pub use error::{Error, Invalid, Result, Wait};
 pub use mem::{Dcbaa, DeviceContext, InputContext, Scratchpad};
 pub use quirks::{Quirks, pci_quirks};
 pub use regs::{Capabilities, LinkState, PortMap, Portsc, ProtocolCap, Speed};

@@ -35,9 +35,9 @@ src/regs.rs     register map, capabilities, port protocol map
 src/wire/       trb.rs context.rs erst.rs td.rs usb.rs  (pure codec)
 src/ring.rs     RingIndex (pure), TrbRing, EventRing
 src/mem.rs      Dcbaa, Scratchpad, DeviceContext, InputContext
-src/ctrl.rs     Controller, Timeouts, CommandRing, CommandContext, Port (async)
+src/ctrl.rs     Controller, Config, Timeouts, CommandRing, CommandContext, Port (async)
 src/xfer.rs     TransferRing, Interrupter, Events, Doorbells (sync, #[inline])
-src/quirks.rs   Quirks (pure_hw::flags!), pci_quirks(PciId, ..), dma_mask_bits()
+src/quirks.rs   Quirks (pure_hw::flags!), pci_quirks(PciId, ..) under Config::for_pci, dma_mask_bits()
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario tests against pure-xhci-model through pure-sim
 benches/        criterion data-path benchmark against pure_hw::NopHal + ArrayMmio
@@ -87,9 +87,25 @@ The driver + model + simulator also build for `wasm32-wasip1` and run under
 wasmtime (`crates/pure-xhci-model/examples/xhci_wasm_demo.rs`).
 
 Kani (`scripts/kani.sh -p pure-xhci`): 15 harnesses in `src/proofs.rs`, all
-verified; see "Gate status" at the end of this file.
+verified (the longest, `endpoint_commands_roundtrip`, takes 17 s):
+`td_size_bounded_and_zero_on_last`, `td_size_matches_formula`,
+`len_to_boundary_hits_boundary`, `count_trbs_sound`,
+`chunks_cover_and_do_not_cross`, `trb_bytes_roundtrip`,
+`code_and_type_roundtrip`, `setup_packet_roundtrip`,
+`endpoint_commands_roundtrip`, `slot_context_roundtrip`,
+`endpoint_context_roundtrip`, `dci_in_range`,
+`ring_index_push_invariants_two_per_segment`,
+`ring_index_push_invariants_four_per_segment`,
+`ring_index_distance_matches_walk`.
 
-Miri: `miri test -p pure-xhci --lib` (see the "Miri" line at the end).
+Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
+pure-xhci --lib` is clean (isolation off because proptest calls `getcwd`
+for its regression files; not a property of this crate).
+
+The whole gate (`scripts/check.sh`) covers this crate like the other three:
+tests, clippy, fmt, the wasm32 and bare-metal builds, Kani; the
+`xhci_wasm_demo` example builds for `wasm32-wasip1` and enumerates and
+loops back 3000 bytes under wasmtime.
 
 The model (`pure-xhci-model`) is written from the specification with its
 own raw register and TRB encodings, not through this crate's `wire`
@@ -130,10 +146,11 @@ same single instruction over a raw pointer (`scripts/asm-check.sh`).
 See the crate docs (`cargo doc -p pure-xhci --open`, module `pure_xhci`)
 for the wiring sketch. The short version:
 
-1. `Controller::new(bar, pci_quirks(PciId::new(vendor, device), revision,
-   hciversion))` (`pure_hw::PciId`). Read the resulting `ctrl.quirks()` (it
-   adds the version-derived flags) and use that for every ring. Shorten
-   `ctrl.set_timeouts(..)` (`Timeouts::LINUX`) only in tests.
+1. `Controller::new(bar, Config::for_pci(PciId::new(vendor, device),
+   revision, hciversion))` (`pure_hw::PciId`; `quirks::pci_quirks` is the
+   table underneath). Read the resulting `ctrl.quirks()` (it adds the
+   version-derived flags) and use that for every ring. Shorten
+   `cfg.timeouts` (`Timeouts::LINUX`) only in tests.
 2. `ctrl.bios_handoff(hal, force).await`, `ctrl.halt(hal).await`,
    `ctrl.reset(hal).await`.
 3. Allocate `Dcbaa`, `Scratchpad` + `page_size()` pages, `CommandRing`,
@@ -186,21 +203,3 @@ below 4 GiB; `dma_mask_bits` gives Linux's answer.
 * FS isochronous `Interval` above 15 is clamped (Linux writes 16..18 into
   an 8-bit field whose valid range is 0..15).
 
-## Gate status (last run)
-
-* `cargo test --workspace`: all green (pure-xhci: 54 unit + 48 scenario tests, incl. 2 property tests).
-* `cargo clippy --workspace --all-targets`: zero warnings.
-* `cargo fmt -p pure-xhci -p pure-xhci-model -- --check`: clean.
-* `cargo build -p pure-xhci --target wasm32-unknown-unknown | x86_64-unknown-none | aarch64-unknown-none`: ok.
-* `cargo build -p pure-xhci-model --example xhci_wasm_demo --target wasm32-wasip1` + `wasmtime`: enumerates and loops back 3000 bytes.
-* Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-xhci --lib`: 54 passed (isolation must be off because proptest calls `getcwd` for its regression files; not a property of this crate).
-* Kani: see below.
-
-Kani (`scripts/kani.sh -p pure-xhci -j 4 --output-format=terse`): 15 of 15
-harnesses verified, 0 failures; the longest (`endpoint_commands_roundtrip`)
-took 17 s, the rest under 4 s each. Harnesses: `td_size_bounded_and_zero_on_last`,
-`td_size_matches_formula`, `len_to_boundary_hits_boundary`, `count_trbs_sound`,
-`chunks_cover_and_do_not_cross`, `trb_bytes_roundtrip`, `code_and_type_roundtrip`,
-`setup_packet_roundtrip`, `endpoint_commands_roundtrip`, `slot_context_roundtrip`,
-`endpoint_context_roundtrip`, `dci_in_range`, `ring_index_push_invariants_two_per_segment`,
-`ring_index_push_invariants_four_per_segment`, `ring_index_distance_matches_walk`.

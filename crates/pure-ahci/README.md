@@ -42,10 +42,10 @@ with an `ide-hd` on bare-metal aarch64 (`crates/boot-qemu`, scenario
 src/lib.rs        crate docs: layers, ownership, the concurrency contract, kernel wiring
 src/regs.rs       register map (`Reg` consts, `bitfield!` types), port block arithmetic
 src/wire/         taskfile.rs fis.rs cmd.rs ata.rs identify.rs (pure codec, usable alone)
-src/port.rs       Port, Completions, Segment, PortLayout, PortConfig, ErrorSnapshot (sync, #[inline])
+src/port.rs       Port, Completions, PortLayout, PortConfig, ErrorSnapshot (sync, #[inline]); Segment is pure_hw::Segment
 src/ctrl.rs       Controller, Config, Timeouts, DebounceTiming, the Port control-path impl,
                   DeviceConfig, Recovery, LpmPolicy (async)
-src/quirks.rs     Quirks / DevQuirks (pure_hw::flags!), ahci_pci_tbl, boards, __ata_dev_quirks, glob_match
+src/quirks.rs     Quirks / DevQuirks (pure_hw::flags!), ahci_pci_tbl (pci_row, board_for), boards, __ata_dev_quirks, glob_match
 src/proofs.rs     Kani harnesses (cfg(kani))
 tests/            scenario tests against pure-ahci-model through pure-sim
 benches/          criterion data-path benchmark against pure_hw::NopHal + ArrayMmio
@@ -142,8 +142,9 @@ Implement `pure_hw::Mmio` over ABAR (BAR5 on PCI; 32-bit volatile accesses),
 `pure_hw::DmaBuffer` over coherent memory with a known bus address, and
 `pure_hw::Hal` (monotonic clock, sleep, barriers, optional logging). Then:
 
-1. Look up the board: `quirks::board_for(&PciIdentity { id, class,
-   subsystem_vendor, subsystem_device, revision })`, `Config::for_board`.
+1. Look up the board: `Config::for_pci(&PciIdentity { id, class,
+   subsystem_vendor, subsystem_device, revision })` (`quirks::board_for` is
+   the table underneath; `None` if Linux's `ahci` would not bind).
    Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests. Honour the quirks
    the driver only reports: `NO_MSI`/`MULTI_MSI` (interrupt setup),
    `BIT32_ONLY`/`BIT43_ONLY` (DMA mask), `INTEL_PCS_QUIRK` (write

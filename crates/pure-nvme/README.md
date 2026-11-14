@@ -48,8 +48,8 @@ on bare-metal aarch64 (`crates/boot-qemu`).
 src/lib.rs      crate docs: layers, ownership, the concurrency contract, kernel wiring
 src/regs.rs     register map (`Reg` consts, `bitfield!` types), doorbell arithmetic
 src/wire/       sqe.rs cqe.rs status.rs identify.rs features.rs admin.rs nvm.rs sgl.rs (pure codec)
-src/prp.rs      PRP list / SGL construction, PRP-vs-SGL heuristic
-src/queue.rs    SubmissionQueue, CompletionQueue over DmaBuffer + pure_hw::{Ring, PhaseRing}
+src/prp.rs      PRP list / SGL construction from pure_hw::Segments, PRP-vs-SGL heuristic
+src/queue.rs    SubmissionQueue (a pure_hw::DescRing), CompletionQueue (pure_hw::PhaseRing) over DmaBuffer
 src/ctrl.rs     Controller, Config, Timeouts, State, Health (async)
 src/io.rs       IoQueuePair, Completions (sync, #[inline])
 src/quirks.rs   Quirks (pure_hw::flags!), nvme_id_table, core_quirks, DMI quirks, depth policy

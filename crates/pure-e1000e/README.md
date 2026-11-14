@@ -21,7 +21,7 @@ same code drives the 82574L model under `wasmtime`
 | Register map with Linux names (`CTRL STATUS EECD EERD CTRL_EXT MDIC FC* FEXTNVM* KMRNCTRLSTA ICR ITR ICS IMS IMC EIAC IAM IVAR EITR LTRV RCTL TXCW RXCW TCTL TIPG AIT LEDCTL EXTCNF_* PHY_CTRL PBA PBS PBECCSTS EEMNGCTL FCRTL/H RDTR RADV TIDV TADV PCS_* RXCSUM RFCTL WUC WUFC MANC GCR* SWSM H2ME FWSM SWSM2 FCRTV_PCH CRC_OFFSET STRAP`, per-queue `RDBAL..RXDCTL`, `TDBAL..TARC`, `RAL/RAH/SHRAL/SHRAH/MTA/VFTA/RETA/RSSRK`, statistics, ICH flash `GFPREG HSFSTS HSFCTL FADDR FDATA0`) as `Reg` consts and `bitfield!` types | `regs.rs` |
 | Tx descriptors (legacy, context, data; TSO and checksum context encoders), Rx descriptors (legacy, extended, packet-split writeback), status/error decode, `e1000_rx_checksum()` verdict | `wire/` |
 | Tx ring: `e1000_xmit_frame()` as a pure descriptor fill over `(BusAddr, len)` segments with the `tx_fifo_limit` chunking, the `+2` gap of `e1000_maybe_stop_tx()`, `RS` only on the last descriptor, handle-based in-order reclaim, `TDT` verify (`FLAG2_PCIM2PCI_ARBITER_WA`) | `tx.rs` |
-| Rx ring: refill from caller `BusAddr`s, `RDT` kick, `e1000_clean_rx_irq()` loop body (fragment discarding, frame errors, FCS length adjust), both descriptor formats, `RCTL.BSIZE/BSEX` encoding | `rx.rs` |
+| Rx ring: refill from caller `BusAddr`s, `RDT` doorbell, `e1000_clean_rx_irq()` loop body (fragment discarding, frame errors, FCS length adjust), both descriptor formats, `RCTL.BSIZE/BSEX` encoding | `rx.rs` |
 | Interrupts: `ICR` decode, `IMS/IMC/ICS`, 82574 MSI-X (`IVAR`, `EITR`, `EIAC`, `EIAME`), `e1000e_update_itr()`/`e1000_set_itr()`/`e1000e_update_simple_itr()` and the `1e9/(itr*256)` encodings as pure functions | `irq.rs` |
 | MAC: RAR/MTA/VFTA programming, `e1000_hash_mc_addr()`, speed/duplex, collision distance, copper/fiber/serdes link checks, generic link setup, forced speed/duplex, IEEE pause resolution, watermarks and PBA sizing from `e1000e_reset()`, PCIe master disable, auto-read-done, LEDs, adaptive IFS, counters | `mac.rs` |
 | PHY: `MDIC` read/write with `READY`/`ERROR`/offset checks and the MTP/PTP retry, IGP/M88/BM/BM2/HV paging (reg 22 / reg 31 shifted), the BM/HV wakeup page (769.17.2 then 0x11/0x12), `KMRNCTRLSTA`, id detection and `e1000e_get_phy_type_from_id()`, address determination, `e1000e_phy_has_link_generic()`, reset block, `e1000e_phy_hw_reset_generic()`, cfg-done variants, soft reset, DSP reset, power up/down, master/slave, M88/IGP/82577 copper setup, autoneg advertisement with flow control, downshift, polarity, cable length (M88, IGP2 table), IGP3 init script | `phy.rs` |
@@ -56,8 +56,8 @@ same code drives the 82574L model under `wasmtime`
 src/lib.rs      crate docs: layers, ownership, the concurrency contract, waiting, kernel wiring
 src/regs.rs     register map (`Reg` consts, `bitfield!` types), queue register arithmetic
 src/wire/       tx.rs rx.rs: descriptor codecs (pure, usable alone)
-src/tx.rs       TxQueue: descriptor fill, kick, handle-based reclaim (sync, #[inline])
-src/rx.rs       RxQueue: refill, kick, receive (sync, #[inline])
+src/tx.rs       TxQueue (a pure_hw::DescRing): descriptor fill, doorbell, handle-based reclaim (sync, #[inline])
+src/rx.rs       RxQueue (a pure_hw::DescRing): refill, doorbell, receive (sync, #[inline])
 src/irq.rs      interrupt causes, MSI-X vectors, ITR as pure functions
 src/mac.rs      Mac: filters, flow control, link detection, generic link setup
 src/phy.rs      Phy: MDIC, paging, wakeup page, autoneg, cable/polarity
@@ -81,7 +81,7 @@ Ownership follows the hardware's units of exclusive access:
 * `TxQueue<H>` owns one transmit ring's descriptor memory and a handle for
   `TDT`; `RxQueue<H>` likewise for `RDT`. Each is independently ownable, so a
   kernel can put them under different locks or on different CPUs.
-* Frame buffers belong to the caller: transmit takes `Segment { addr, len }`
+* Frame buffers belong to the caller: transmit takes `pure_hw::Segment { addr, len }`
   iterators and returns a `TxHandle` the caller keeps until `reclaim`; receive
   takes `BusAddr`s to post and returns the `Slot` each frame landed in. The
   driver never reads or writes payload.
@@ -141,10 +141,10 @@ ctrl.reset(hal).await?                                   // e1000e_reset(); firs
 ctrl.validate_nvm_checksum(hal).await?; let mac = ctrl.read_mac_addr(hal).await?;
 let tx = TxQueue::new(dma, bar0, 0, 256)?; let rx = RxQueue::new(dma, bar0, 0, 256, ctrl.rx_options())?;
 ctrl.configure(hal, &mut tx, &mut rx, RxMode { .. }).await?;
-rx.refill(buffers); rx.kick(hal)?; ctrl.up(hal);
+rx.refill(buffers); rx.ring_doorbell(hal)?; ctrl.up(hal);
 loop (every ~2 s, or on LSC): match ctrl.watchdog(hal).await? { LinkEvent::Up{..} => carrier on, .. }
 tx path:  let h = tx.transmit(hal, segments, flags)?;  ... tx.reclaim(hal, &h)
-rx path:  while let Some(rx) = rx.receive(hal) { ...; rx.post(addr); } rx.kick(hal)?
+rx path:  while let Some(rx) = rx.receive(hal) { ...; rx.post(addr); } rx.ring_doorbell(hal)?
 irq:      let ev = ctrl.handle_icr(hal); ... ctrl.rearm_queue(hal, causes)
 ```
 
@@ -160,7 +160,7 @@ irq:      let ev = ctrl.handle_icr(hal); ... ctrl.rearm_queue(hal, causes)
   never taken. The same QEMU does not recompute `PBA.TXA` when `PBA` is
   written; `mac::tx_fifo_limit` reproduces Linux's u32 arithmetic so the limit
   comes out as 24 KiB there, as it does for Linux.
-* `Hw::is_gone()` (a `STATUS` of all ones) turns into `Error::DeviceGone` at
+* `Hw::is_gone()` (a `STATUS` of all ones) turns into `Error::ControllerGone` at
   the start of every control-path operation; data-path functions never block.
 
 ## Known gaps

@@ -72,7 +72,7 @@ fn main() {
         .expect("configure");
     let bufs: Vec<_> = (0..RING as usize - 1).map(|_| sim.alloc(BUF, 64)).collect();
     let posted = rx.refill(bufs.iter().map(DmaBuffer::bus_addr));
-    rx.kick(&sim).expect("rdt");
+    rx.ring_doorbell(&sim).expect("rdt");
     ctrl.up(&sim);
     println!(
         "rings configured: {RING} descriptors each, {posted} rx buffers posted, state {:?}",
@@ -164,7 +164,7 @@ fn main() {
                 got == reply
             );
             rx.post(bufs[f.slot.0 as usize].bus_addr());
-            rx.kick(&sim).expect("rdt");
+            rx.ring_doorbell(&sim).expect("rdt");
         }
         other => panic!("unexpected {other:?}"),
     }

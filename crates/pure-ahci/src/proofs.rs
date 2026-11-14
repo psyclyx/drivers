@@ -5,9 +5,8 @@
 //! *all* inputs of the given width, so where the proptests sample, these
 //! exhaust.
 
-use pure_hw::BusAddr;
+use pure_hw::{Bits, BusAddr};
 
-use crate::port::slot_mask;
 use crate::quirks::glob_match;
 use crate::regs::port_base;
 use crate::wire::ata::{NcqErrorLog, TrimRange, read_write_dma, read_write_fpdma, trim_pages_for};
@@ -288,7 +287,8 @@ fn ncq_error_log_roundtrip() {
     assert!(NcqErrorLog::parse(&NcqErrorLog::encode(tag, &tf, true)).is_none());
 }
 
-/// Port block addressing and slot masks.
+/// Port block addressing, and the slot mask `Port::reserve` draws from
+/// (`pure_hw::Bits::low_mask`): exactly `slots` low bits for 1..=32.
 #[kani::proof]
 fn port_base_and_slot_mask() {
     let n: usize = kani::any();
@@ -297,9 +297,17 @@ fn port_base_and_slot_mask() {
     assert!(port_base(n) + 0x80 <= 0x1100);
     let slots: u8 = kani::any();
     kani::assume(slots >= 1 && slots <= 32);
-    let m = slot_mask(slots);
+    let m = u32::low_mask(u32::from(slots));
     assert_eq!(m.count_ones(), slots as u32);
     assert_eq!(m.trailing_ones(), slots as u32);
+    // The lowest free slot is the one `reserve` hands out.
+    let reserved: u32 = kani::any();
+    let free = !reserved & m;
+    if free != 0 {
+        let s = free.trailing_zeros();
+        assert!(s < u32::from(slots));
+        assert_eq!(reserved & (1 << s), 0);
+    }
 }
 
 /// Signature classification is a partition of the (lbam, lbah) pairs and

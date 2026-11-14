@@ -45,6 +45,42 @@ impl core::fmt::LowerHex for BusAddr {
     }
 }
 
+/// One physically contiguous piece of a payload: a bus address and a byte
+/// count (Linux `struct scatterlist` element, whose length is an
+/// `unsigned int`).
+///
+/// This is how a caller describes a transfer to every driver here: a PRP or
+/// SGL entry (NVMe), a PRDT entry (AHCI), a Tx descriptor (e1000e) each
+/// come from one `Segment`. The driver never sees the bytes behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Segment {
+    /// Bus address of the first byte.
+    pub addr: BusAddr,
+    /// Length in bytes.
+    pub len: u32,
+}
+
+impl Segment {
+    /// A segment of `len` bytes at `addr`.
+    #[inline(always)]
+    #[must_use]
+    pub const fn new(addr: BusAddr, len: u32) -> Self {
+        Self { addr, len }
+    }
+    /// Bus address one past the last byte.
+    #[inline(always)]
+    #[must_use]
+    pub const fn end(&self) -> u64 {
+        self.addr.0 + self.len as u64
+    }
+    /// Is the segment empty?
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 /// A region of memory the device can access, owned by the caller.
 ///
 /// Reads take `&self` because the device may be writing concurrently and the
@@ -95,6 +131,13 @@ pub trait DmaBuffer {
         self.bus_addr().offset(offset as u64)
     }
 
+    /// Read the byte at `offset`.
+    #[inline(always)]
+    fn read_u8(&self, offset: usize) -> u8 {
+        let mut b = [0; 1];
+        self.read_bytes(offset, &mut b);
+        b[0]
+    }
     /// Read a little-endian `u16` at `offset`.
     #[inline(always)]
     fn read_u16_le(&self, offset: usize) -> u16 {
@@ -115,6 +158,11 @@ pub trait DmaBuffer {
         let mut b = [0; 8];
         self.read_bytes(offset, &mut b);
         u64::from_le_bytes(b)
+    }
+    /// Write the byte at `offset`.
+    #[inline(always)]
+    fn write_u8(&mut self, offset: usize, v: u8) {
+        self.write_bytes(offset, &[v]);
     }
     /// Write a little-endian `u16` at `offset`.
     #[inline(always)]
@@ -170,6 +218,10 @@ impl<D: DmaBuffer + ?Sized> DmaBuffer for &mut D {
         (**self).sync_for_cpu(offset, len);
     }
     #[inline(always)]
+    fn read_u8(&self, offset: usize) -> u8 {
+        (**self).read_u8(offset)
+    }
+    #[inline(always)]
     fn read_u16_le(&self, offset: usize) -> u16 {
         (**self).read_u16_le(offset)
     }
@@ -180,6 +232,10 @@ impl<D: DmaBuffer + ?Sized> DmaBuffer for &mut D {
     #[inline(always)]
     fn read_u64_le(&self, offset: usize) -> u64 {
         (**self).read_u64_le(offset)
+    }
+    #[inline(always)]
+    fn write_u8(&mut self, offset: usize, v: u8) {
+        (**self).write_u8(offset, v);
     }
     #[inline(always)]
     fn write_u16_le(&mut self, offset: usize, v: u16) {

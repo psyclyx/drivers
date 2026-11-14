@@ -9,11 +9,29 @@
 
 use pure_hw::dma::{BusAddr, DmaBuffer};
 
-use crate::error::{Error, Result};
+use crate::error::{Invalid, Result};
 use crate::wire::{
     ContextSize, EndpointContext, InputControlContext, SlotContext, device_context_len,
     device_context_offset, input_context_len, input_context_offset,
 };
+
+/// Every structure here is 64-byte aligned (spec 6.1, 6.2, 4.20).
+const ALIGN: u64 = 64;
+
+/// `buf` holds `need` bytes at a 64-byte aligned bus address.
+pub(crate) fn check_buffer<D: DmaBuffer>(buf: &D, need: usize) -> Result<()> {
+    if buf.len() < need {
+        return Err(Invalid::BufferTooSmall {
+            need,
+            have: buf.len(),
+        }
+        .into());
+    }
+    if !buf.bus_addr().is_aligned(ALIGN) {
+        return Err(Invalid::BufferMisaligned { align: ALIGN }.into());
+    }
+    Ok(())
+}
 
 /// Device Context Base Address Array (6.1): entry 0 is the scratchpad
 /// array, entries 1..=MaxSlots the device contexts. 64-byte aligned,
@@ -28,9 +46,7 @@ pub struct Dcbaa<D> {
 impl<D: DmaBuffer> Dcbaa<D> {
     /// Wrap `buf` for `max_slots` slots (`Capabilities::max_slots`). Zeroed.
     pub fn new(mut buf: D, max_slots: u8) -> Result<Self> {
-        if buf.len() < 8 * (max_slots as usize + 1) || !buf.bus_addr().is_aligned(64) {
-            return Err(Error::InvalidArgument);
-        }
+        check_buffer(&buf, 8 * (max_slots as usize + 1))?;
         buf.zero(0, 8 * (max_slots as usize + 1));
         Ok(Self { buf, max_slots })
     }
@@ -57,7 +73,7 @@ impl<D: DmaBuffer> Dcbaa<D> {
     #[inline]
     pub fn set(&mut self, slot_id: u8, device_context: BusAddr) -> Result<()> {
         if slot_id == 0 || slot_id > self.max_slots {
-            return Err(Error::InvalidArgument);
+            return Err(Invalid::SlotId(slot_id).into());
         }
         self.buf
             .write_u64_le(8 * slot_id as usize, device_context.0 & !0x3f);
@@ -68,7 +84,7 @@ impl<D: DmaBuffer> Dcbaa<D> {
     #[inline]
     pub fn clear(&mut self, slot_id: u8) -> Result<()> {
         if slot_id == 0 || slot_id > self.max_slots {
-            return Err(Error::InvalidArgument);
+            return Err(Invalid::SlotId(slot_id).into());
         }
         self.buf.write_u64_le(8 * slot_id as usize, 0);
         Ok(())
@@ -92,9 +108,7 @@ pub struct Scratchpad<D> {
 impl<D: DmaBuffer> Scratchpad<D> {
     /// Wrap `buf` for `count` entries (`Capabilities::max_scratchpad_buffers`).
     pub fn new(mut buf: D, count: u32) -> Result<Self> {
-        if buf.len() < 8 * count as usize || !buf.bus_addr().is_aligned(64) {
-            return Err(Error::InvalidArgument);
-        }
+        check_buffer(&buf, 8 * count as usize)?;
         buf.zero(0, 8 * count as usize);
         Ok(Self { buf, count })
     }
@@ -116,7 +130,7 @@ impl<D: DmaBuffer> Scratchpad<D> {
     #[inline]
     pub fn set(&mut self, i: u32, page: BusAddr) -> Result<()> {
         if i >= self.count {
-            return Err(Error::InvalidArgument);
+            return Err(Invalid::ScratchpadIndex(i).into());
         }
         self.buf.write_u64_le(8 * i as usize, page.0);
         Ok(())
@@ -134,9 +148,7 @@ pub struct DeviceContext<D> {
 impl<D: DmaBuffer> DeviceContext<D> {
     /// Wrap and zero `buf`.
     pub fn new(mut buf: D, csz: ContextSize) -> Result<Self> {
-        if buf.len() < device_context_len(csz) || !buf.bus_addr().is_aligned(64) {
-            return Err(Error::InvalidArgument);
-        }
+        check_buffer(&buf, device_context_len(csz))?;
         buf.zero(0, device_context_len(csz));
         Ok(Self { buf, csz })
     }
@@ -190,9 +202,7 @@ pub struct InputContext<D> {
 impl<D: DmaBuffer> InputContext<D> {
     /// Wrap and zero `buf`.
     pub fn new(mut buf: D, csz: ContextSize) -> Result<Self> {
-        if buf.len() < input_context_len(csz) || !buf.bus_addr().is_aligned(64) {
-            return Err(Error::InvalidArgument);
-        }
+        check_buffer(&buf, input_context_len(csz))?;
         buf.zero(0, input_context_len(csz));
         Ok(Self { buf, csz })
     }

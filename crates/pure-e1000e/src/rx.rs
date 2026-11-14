@@ -9,21 +9,22 @@
 //!
 //! ## Memory ordering
 //!
-//! [`RxQueue::kick`] issues [`Fence::DmaWrite`] before the `RDT` store
-//! (Linux `wmb()` in `e1000_alloc_rx_buffers()`); [`RxQueue::receive`]
-//! issues [`Fence::DmaRead`] after seeing `DD` and before reading the rest
-//! of the descriptor (`dma_rmb()` in `e1000_clean_rx_irq()`).
+//! [`RxQueue::ring_doorbell`] issues [`Fence::DmaWrite`](pure_hw::Fence)
+//! before the `RDT` store (Linux `wmb()` in `e1000_alloc_rx_buffers()`);
+//! [`RxQueue::receive`] issues [`Fence::DmaRead`](pure_hw::Fence) after
+//! seeing `DD` and before reading the rest of the descriptor (`dma_rmb()`
+//! in `e1000_clean_rx_irq()`).
 
-use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio, Reg, Ring, Slot};
+use pure_hw::{BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Hal, Mmio, Reg, Slot};
 
-use crate::error::Error;
+use crate::error::{Error, Invalid};
 use crate::regs::{RCTL, Rctl, rdt};
-use crate::tx::check_rx_ring;
-use crate::wire::DESC_SIZE;
+use crate::tx::{RING_ALIGN, check_geometry};
 use crate::wire::rx::{
     EXT_STATUS_OFFSET, LEGACY_STATUS_OFFSET, RxChecksum, RxErrors, RxExtStatus, RxExtWriteback,
     RxLegacyWriteback, RxStatus, rx_checksum_verdict, rx_read_desc,
 };
+use crate::wire::{DESC_SHIFT, DESC_SIZE};
 
 /// Which 16-byte receive descriptor layout the ring uses. Linux always
 /// sets `RFCTL.EXTEN` and uses [`Extended`](RxFormat::Extended); legacy is
@@ -200,14 +201,14 @@ impl Rx {
     }
 }
 
-/// A receive descriptor ring and its tail register.
+/// A receive descriptor ring and its tail register: a [`DescRing`] of
+/// 16-byte descriptors whose doorbell is `RDT`. The driver is the producer
+/// of empty buffers; the hardware consumes them and writes frames back.
 pub struct RxQueue<H: Hal> {
-    buf: H::Dma,
+    ring: DescRing<H::Dma, ConstShift<DESC_SHIFT>>,
     regs: H::Mmio,
-    ring: Ring,
     rdt: Reg<u32>,
     index: u8,
-    rung_tail: u32,
     opts: RxOptions,
     discarding: bool,
 }
@@ -218,22 +219,21 @@ impl<H: Hal> RxQueue<H> {
     /// is seen. The ring starts empty: post buffers with
     /// [`refill`](Self::refill).
     pub fn new(
-        mut buf: H::Dma,
+        buf: H::Dma,
         regs: H::Mmio,
         index: u8,
         count: u32,
         opts: RxOptions,
     ) -> Result<Self, Error> {
-        check_rx_ring(&buf, index, count, DESC_SIZE)?;
-        buf.zero(0, count as usize * DESC_SIZE);
-        buf.sync_for_device(0, count as usize * DESC_SIZE);
+        check_geometry(index, count)?;
+        let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
+            .map_err(Invalid::from)?;
+        ring.zero();
         Ok(Self {
-            buf,
+            ring,
             regs,
-            ring: Ring::new(count),
             rdt: rdt(usize::from(index)),
             index,
-            rung_tail: 0,
             opts,
             discarding: false,
         })
@@ -254,14 +254,14 @@ impl<H: Hal> RxQueue<H> {
     /// Bytes of descriptor memory (`RDLEN`).
     #[inline(always)]
     #[must_use]
-    pub const fn len_bytes(&self) -> u32 {
-        self.ring.size() * DESC_SIZE as u32
+    pub fn len_bytes(&self) -> u32 {
+        self.ring.len_bytes() as u32
     }
     /// Bus address of descriptor 0 (`RDBAL/RDBAH`).
     #[inline]
     #[must_use]
     pub fn bus_addr(&self) -> BusAddr {
-        self.buf.bus_addr()
+        self.ring.bus_addr()
     }
     /// Next descriptor the caller fills (`next_to_use`).
     #[inline(always)]
@@ -306,23 +306,23 @@ impl<H: Hal> RxQueue<H> {
     /// Has the tail moved since the last `RDT` write?
     #[inline(always)]
     #[must_use]
-    pub const fn needs_kick(&self) -> bool {
-        self.ring.tail().0 != self.rung_tail
+    pub const fn needs_doorbell(&self) -> bool {
+        self.ring.needs_doorbell()
     }
 
     /// Post buffers (`e1000_alloc_rx_buffers()` without the allocation):
     /// writes the read-format descriptor for each address at the tail
     /// until the ring is full or `addrs` runs out. Returns how many were
-    /// posted. Does not ring `RDT`; follow with [`kick`](Self::kick) (Linux
-    /// writes the tail every `E1000_RX_BUFFER_WRITE` buffers and at the end).
+    /// posted. Does not ring `RDT`; follow with
+    /// [`ring_doorbell`](Self::ring_doorbell) (Linux writes the tail every
+    /// `E1000_RX_BUFFER_WRITE` buffers and at the end).
     #[inline]
     pub fn refill(&mut self, addrs: impl Iterator<Item = BusAddr>) -> u32 {
         let mut n = 0;
         for addr in addrs {
-            let Some(slot) = self.ring.push() else { break };
-            let off = slot.offset(DESC_SIZE);
-            self.buf.write_bytes(off, &rx_read_desc(addr.0));
-            self.buf.sync_for_device(off, DESC_SIZE);
+            if self.ring.push(&rx_read_desc(addr.0)).is_none() {
+                break;
+            }
             n += 1;
         }
         n
@@ -338,11 +338,8 @@ impl<H: Hal> RxQueue<H> {
     /// `verify_tail`, read it back (`e1000e_update_rdt_wa()`): a mismatch
     /// disables the receiver and returns [`Error::DoorbellRejected`].
     #[inline]
-    pub fn kick(&mut self, hal: &H) -> Result<(), Error> {
-        let tail = self.ring.tail().0;
-        hal.fence(Fence::DmaWrite);
-        self.regs.write(self.rdt, tail);
-        self.rung_tail = tail;
+    pub fn ring_doorbell(&mut self, hal: &H) -> Result<(), Error> {
+        let tail = self.ring.ring_doorbell(hal, &self.regs, self.rdt);
         if self.opts.verify_tail && self.regs.read(self.rdt) != tail {
             self.regs.modify(RCTL, |r| r.without(Rctl::EN));
             return Err(Error::DoorbellRejected);
@@ -358,17 +355,16 @@ impl<H: Hal> RxQueue<H> {
         if self.ring.is_empty() {
             return false;
         }
-        let base = self.ring.head().offset(DESC_SIZE);
+        let base = self.ring.offset(self.ring.head());
+        let buf = self.ring.buffer();
         match self.opts.format {
             RxFormat::Extended => {
-                self.buf.sync_for_cpu(base + EXT_STATUS_OFFSET, 4);
-                RxExtStatus(self.buf.read_u32_le(base + EXT_STATUS_OFFSET)).is_set(RxExtStatus::DD)
+                buf.sync_for_cpu(base + EXT_STATUS_OFFSET, 4);
+                RxExtStatus(buf.read_u32_le(base + EXT_STATUS_OFFSET)).is_set(RxExtStatus::DD)
             }
             RxFormat::Legacy => {
-                self.buf.sync_for_cpu(base + LEGACY_STATUS_OFFSET, 1);
-                let mut b = [0u8; 1];
-                self.buf.read_bytes(base + LEGACY_STATUS_OFFSET, &mut b);
-                RxStatus(b[0]).is_set(RxStatus::DD)
+                buf.sync_for_cpu(base + LEGACY_STATUS_OFFSET, 1);
+                RxStatus(buf.read_u8(base + LEGACY_STATUS_OFFSET)).is_set(RxStatus::DD)
             }
         }
     }
@@ -384,10 +380,10 @@ impl<H: Hal> RxQueue<H> {
         // read descriptor and rx_buffer_info after status DD
         hal.fence(Fence::DmaRead);
         let slot = self.ring.head();
-        let base = slot.offset(DESC_SIZE);
-        self.buf.sync_for_cpu(base, DESC_SIZE);
+        let base = self.ring.offset(slot);
+        self.ring.buffer().sync_for_cpu(base, DESC_SIZE);
         let mut d = [0u8; DESC_SIZE];
-        self.buf.read_bytes(base, &mut d);
+        self.ring.buffer().read_bytes(base, &mut d);
         let (status, errors, mut length, vlan, rss, timestamped) = match self.opts.format {
             RxFormat::Extended => {
                 let wb = RxExtWriteback::decode(&d);
@@ -447,20 +443,17 @@ impl<H: Hal> RxQueue<H> {
     /// re-posts its buffers.
     pub fn reset(&mut self) {
         self.ring.reset();
-        self.rung_tail = 0;
         self.discarding = false;
-        self.buf.zero(0, self.ring.size() as usize * DESC_SIZE);
-        self.buf
-            .sync_for_device(0, self.ring.size() as usize * DESC_SIZE);
+        self.ring.zero();
     }
 
     /// The descriptor memory (tests, models).
     pub fn buffer(&self) -> &H::Dma {
-        &self.buf
+        self.ring.buffer()
     }
     /// Mutable descriptor memory (a test device writes completions through it).
     pub fn buffer_mut(&mut self) -> &mut H::Dma {
-        &mut self.buf
+        self.ring.buffer_mut()
     }
     /// The register handle.
     pub fn mmio(&self) -> &H::Mmio {
@@ -509,8 +502,8 @@ mod tests {
         let bufs: Vec<BusAddr> = (0..70).map(|i| BusAddr(0x20_0000 + i * 2048)).collect();
         assert_eq!(q.refill(bufs.iter().copied()), 63);
         assert_eq!(q.free(), 0);
-        assert!(q.needs_kick());
-        q.kick(&hal).unwrap();
+        assert!(q.needs_doorbell());
+        q.ring_doorbell(&hal).unwrap();
         assert_eq!(q.mmio().word(rdt(0).offset), 63);
         // Descriptor 5 holds buffer 5's address in read format.
         assert_eq!(q.buffer().read_u64_le(5 * 16), 0x20_0000 + 5 * 2048);
@@ -530,7 +523,7 @@ mod tests {
         assert_eq!(q.head(), Slot(1));
         assert!(q.post(bufs[0]));
         assert_eq!(q.tail(), Slot(0));
-        q.kick(&hal).unwrap();
+        q.ring_doorbell(&hal).unwrap();
         assert_eq!(q.mmio().word(rdt(0).offset), 0);
     }
 

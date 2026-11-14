@@ -45,7 +45,7 @@ use pure_ahci::wire::cmd::{
 };
 use pure_ahci::wire::fis::{D2hFis, H2D_FIS_LEN, H2dFis, PioSetupFis, SdbFis, rx_fis};
 use pure_ahci::wire::taskfile::{Status, Taskfile};
-use pure_hw::{BusAddr, Instant};
+use pure_hw::{Bits, BusAddr, Instant};
 use pure_sim::{Bus, Device, Width};
 
 pub use disk::{Disk, DiskConfig, Outcome, Xfer};
@@ -330,7 +330,7 @@ impl AhciModel {
     #[must_use]
     pub fn new(cfg: ModelConfig) -> Self {
         let n = usize::from(cfg.ports.clamp(1, 32));
-        let pi = cfg.port_map.unwrap_or(low_bits(n as u32));
+        let pi = cfg.port_map.unwrap_or(u32::low_mask(n as u32));
         let mut m = Self {
             cap: 0,
             ghc: 0,
@@ -481,9 +481,10 @@ impl AhciModel {
     pub fn set_hba_reset_hangs(&mut self, hangs: bool) {
         self.hr_hangs = hangs;
     }
-    /// Every register reads all ones (the HBA has left the bus).
-    pub fn set_gone(&mut self, gone: bool) {
-        self.gone = gone;
+    /// The HBA falls off the bus: every register reads all ones and writes
+    /// are ignored, from now on.
+    pub fn vanish(&mut self) {
+        self.gone = true;
     }
     /// Reorder NCQ completions.
     pub fn set_ncq_reverse(&mut self, reverse: bool) {
@@ -633,7 +634,7 @@ impl AhciModel {
             if !p.cmd().is_set(PortCmd::ST) || !p.cmd().is_set(PortCmd::CR) || p.halted {
                 return;
             }
-            (p.r.ci & low_bits(slots), p.fetched, p.fre())
+            (p.r.ci & u32::low_mask(slots), p.fetched, p.fre())
         };
         let mut todo = ci & !fetched;
         while todo != 0 {
@@ -1242,10 +1243,6 @@ impl Device for AhciModel {
     fn irq_asserted(&self) -> bool {
         self.irq()
     }
-}
-
-fn low_bits(n: u32) -> u32 {
-    if n >= 32 { u32::MAX } else { (1u32 << n) - 1 }
 }
 
 /// Walk the PRDT and gather up to `len` bytes.

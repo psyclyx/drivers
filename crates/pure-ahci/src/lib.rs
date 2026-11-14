@@ -44,8 +44,8 @@
 //! * the tag space: slots are claimed with [`Port::reserve`](port::Port::reserve)
 //!   and released when the completion is observed; the caller maps tags to
 //!   its requests.
-//! * all payload memory, handed in as `(BusAddr, len)` segments per
-//!   command; identify and log buffers, handed in as `DmaBuffer`s per call.
+//! * all payload memory, handed in as [`pure_hw::Segment`]s per command;
+//!   identify and log buffers, handed in as `DmaBuffer`s per call.
 //!
 //! ## Concurrency contract
 //!
@@ -79,6 +79,21 @@
 //! `sata_deb_timing_*`, `ATA_WAIT_AFTER_RESET`, `ata_eh_reset_timeouts[]`,
 //! the internal command timeouts of `libata-eh.c`).
 //!
+//! ## Lifecycle
+//!
+//! The stages every driver in this workspace shares, in AHCI's and
+//! libata's words:
+//!
+//! | Stage | Here | Linux |
+//! |-------|------|-------|
+//! | attach | [`Controller::new`](ctrl::Controller::new) (reads `CAP`, `CAP2`, `VS`, `PI`, `PxCMD`; writes nothing) | `ahci_save_initial_config()` |
+//! | handoff | [`bios_handoff`](ctrl::Controller::bios_handoff) | AHCI 1.3.1 §10.6.3 (Linux has none) |
+//! | reset | [`reset`](ctrl::Controller::reset) (HBA), [`Port::reset_link`](port::Port::reset_link) (COMRESET) | `ahci_reset_controller()`, `ata_eh_reset()` |
+//! | configure | [`Port::new`](port::Port::new) + [`init`](port::Port::init), [`identify`](port::Port::identify), [`configure`](port::Port::configure) | `ahci_port_init()`/`ahci_port_resume()`, `ata_dev_read_id()`, `ata_dev_configure()` |
+//! | start | [`Port::start_engine`](port::Port::start_engine), [`thaw`](port::Port::thaw), [`Controller::enable_interrupts`](ctrl::Controller::enable_interrupts) | `ahci_start_engine()`, `ahci_thaw()`, `GHC.IE` |
+//! | stop | [`Port::stop_engine`](port::Port::stop_engine), [`power_down`](port::Port::power_down), [`Controller::disable_interrupts`](ctrl::Controller::disable_interrupts) | `ahci_stop_engine()`, `ahci_power_down()` |
+//! | recover | [`Recovery::analyze`](ctrl::Recovery::analyze) → [`recover_ncq`](port::Port::recover_ncq) / [`recover_reset`](port::Port::recover_reset) / [`kick_engine`](port::Port::kick_engine) | `ahci_error_intr()`, `ata_eh_*` |
+//!
 //! ## Wiring it into a kernel
 //!
 //! What Linux `ahci_init_one()` → `ahci_host_activate()` → EH probing does,
@@ -86,8 +101,8 @@
 //!
 //! ```text
 //! probe:
-//!   board = quirks::board_for(&PciIdentity { id, class, subsystem_vendor, subsystem_device, revision })
-//!   ctrl  = Controller::new(abar, Config::for_board(&board))?          // reads CAP/CAP2/VS/PI, applies the quirks
+//!   cfg   = Config::for_pci(&PciIdentity { id, class, subsystem_vendor, subsystem_device, revision })?  // quirks::board_for
+//!   ctrl  = Controller::new(abar, cfg)?                                  // reads CAP/CAP2/VS/PI, applies the quirks
 //!   ctrl.bios_handoff(hal).await?                                       // if CAP2.BOH (AHCI §10.6.3)
 //!   ctrl.reset(hal).await?                                              // GHC.AE, GHC.HR, restore CAP/PI
 //!   (INTEL_PCS_QUIRK: write quirks::intel_pcs::fixup(pcs, ctrl.port_map()) to PCI config 0x92)

@@ -23,7 +23,7 @@
 //!   `nvme_poll_cq()`, "load-load control dependency between phase and the
 //!   rest of the cqe requires a full read memory barrier").
 
-use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio, PhaseRing, Reg, Ring, Slot};
+use pure_hw::{BusAddr, DescRing, DmaBuffer, DynShift, Fence, Hal, Mmio, PhaseRing, Reg, Slot};
 
 use crate::error::Invalid;
 use crate::wire::{Cqe, Sqe};
@@ -47,37 +47,26 @@ pub const QUEUE_ALIGN: u64 = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueFull;
 
-fn check_queue_buffer<D: DmaBuffer>(buf: &D, depth: u32, entry_shift: u8) -> Result<(), Invalid> {
-    if !(MIN_QUEUE_DEPTH..=MAX_QUEUE_DEPTH).contains(&depth) {
-        return Err(Invalid::QueueDepth {
+fn check_depth(depth: u32) -> Result<(), Invalid> {
+    if (MIN_QUEUE_DEPTH..=MAX_QUEUE_DEPTH).contains(&depth) {
+        Ok(())
+    } else {
+        Err(Invalid::QueueDepth {
             depth,
             min: MIN_QUEUE_DEPTH,
             max: MAX_QUEUE_DEPTH,
-        });
+        })
     }
-    let need = (depth as usize) << entry_shift;
-    if buf.len() < need {
-        return Err(Invalid::BufferTooSmall {
-            need,
-            have: buf.len(),
-        });
-    }
-    if !buf.bus_addr().is_aligned(QUEUE_ALIGN) {
-        return Err(Invalid::BufferMisaligned { align: QUEUE_ALIGN });
-    }
-    Ok(())
 }
 
-/// Host-produced, device-consumed ring of SQEs.
+/// Host-produced, device-consumed ring of SQEs: a [`DescRing`] of
+/// `1 << entry_shift`-byte entries whose tail register is the SQ doorbell.
 ///
 /// `head` is learned from completions (`CQE.SQHD`), `tail` is advanced by
 /// [`push`](Self::push) and published by [`ring_doorbell`](Self::ring_doorbell).
 #[derive(Debug)]
 pub struct SubmissionQueue<D> {
-    buf: D,
-    ring: Ring,
-    entry_shift: u8,
-    rung_tail: u32,
+    ring: DescRing<D>,
 }
 
 impl<D: DmaBuffer> SubmissionQueue<D> {
@@ -85,12 +74,9 @@ impl<D: DmaBuffer> SubmissionQueue<D> {
     /// `entry_shift` is 6 except for Apple controllers with
     /// `NVME_QUIRK_128_BYTES_SQES` (7).
     pub fn new(buf: D, depth: u32, entry_shift: u8) -> Result<Self, Invalid> {
-        check_queue_buffer(&buf, depth, entry_shift)?;
+        check_depth(depth)?;
         Ok(Self {
-            buf,
-            ring: Ring::new(depth),
-            entry_shift,
-            rung_tail: 0,
+            ring: DescRing::new(buf, depth, DynShift(entry_shift), QUEUE_ALIGN)?,
         })
     }
 
@@ -103,14 +89,14 @@ impl<D: DmaBuffer> SubmissionQueue<D> {
     /// Entry size shift.
     #[inline(always)]
     #[must_use]
-    pub const fn entry_shift(&self) -> u8 {
-        self.entry_shift
+    pub fn entry_shift(&self) -> u8 {
+        self.ring.entry_shift()
     }
     /// Bus address of entry 0 (what goes in `ASQ` or Create I/O SQ).
     #[inline]
     #[must_use]
     pub fn bus_addr(&self) -> BusAddr {
-        self.buf.bus_addr()
+        self.ring.bus_addr()
     }
     /// Next slot to fill.
     #[inline(always)]
@@ -147,28 +133,21 @@ impl<D: DmaBuffer> SubmissionQueue<D> {
     /// the doorbell. Linux `nvme_sq_copy_cmd()`.
     #[inline]
     pub fn push(&mut self, sqe: &Sqe) -> Result<Slot, QueueFull> {
-        let slot = self.ring.push().ok_or(QueueFull)?;
-        let off = slot.offset(1 << self.entry_shift);
-        self.buf.write_bytes(off, sqe.as_bytes());
-        self.buf.sync_for_device(off, Sqe::SIZE);
-        Ok(slot)
+        self.ring.push(sqe.as_bytes()).ok_or(QueueFull)
     }
 
     /// Has the tail moved since the last doorbell write?
     #[inline(always)]
     #[must_use]
     pub const fn needs_doorbell(&self) -> bool {
-        self.ring.tail().0 != self.rung_tail
+        self.ring.needs_doorbell()
     }
 
     /// Publish the tail: fence, then one 32-bit store to the doorbell.
     /// Linux `nvme_write_sq_db()`: `writel(nvmeq->sq_tail, nvmeq->q_db)`.
     #[inline]
     pub fn ring_doorbell<H: Hal, M: Mmio>(&mut self, hal: &H, mmio: &M, doorbell: Reg<u32>) {
-        let tail = self.ring.tail().0;
-        hal.fence(Fence::DmaWrite);
-        mmio.write(doorbell, tail);
-        self.rung_tail = tail;
+        self.ring.ring_doorbell(hal, mmio, doorbell);
     }
 
     /// Record the controller's SQ head from a completion. Returns `false`
@@ -184,16 +163,15 @@ impl<D: DmaBuffer> SubmissionQueue<D> {
     /// (re)creation). Linux `nvme_init_queue()`.
     pub fn reset(&mut self) {
         self.ring.reset();
-        self.rung_tail = 0;
     }
 
     /// The underlying buffer.
     pub fn buffer(&self) -> &D {
-        &self.buf
+        self.ring.buffer()
     }
     /// Give the buffer back.
     pub fn into_buffer(self) -> D {
-        self.buf
+        self.ring.into_buffer()
     }
 }
 
@@ -211,7 +189,17 @@ impl<D: DmaBuffer> CompletionQueue<D> {
     /// A queue of `depth` 16-byte entries over `buf`. The buffer is zeroed
     /// so stale phase bits cannot be mistaken for new entries.
     pub fn new(buf: D, depth: u32) -> Result<Self, Invalid> {
-        check_queue_buffer(&buf, depth, CQE_SHIFT)?;
+        check_depth(depth)?;
+        let need = (depth as usize) << CQE_SHIFT;
+        if buf.len() < need {
+            return Err(Invalid::BufferTooSmall {
+                need,
+                have: buf.len(),
+            });
+        }
+        if !buf.bus_addr().is_aligned(QUEUE_ALIGN) {
+            return Err(Invalid::BufferMisaligned { align: QUEUE_ALIGN });
+        }
         let mut q = Self {
             buf,
             ring: PhaseRing::new(depth, true),

@@ -795,13 +795,16 @@ impl Mac {
         hw.modify(CTRL, |c| c.with(Ctrl::GIO_MASTER_DISABLE, 1));
         let t = hw.t;
         let r = hw
-            .wait(
+            .wait_bit(
                 Wait::MasterDisable,
+                STATUS,
+                Status::GIO_MASTER_ENABLE,
+                false,
                 t.master_disable,
                 t.master_disable_poll,
-                || (!hw.read(STATUS).is_set(Status::GIO_MASTER_ENABLE)).then_some(()),
             )
-            .await;
+            .await
+            .map(drop);
         if r.is_err() {
             log!(hw.hal, Debug, "e1000e: Master requests are pending.");
         }
@@ -812,10 +815,16 @@ impl Mac {
     pub async fn get_auto_rd_done<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
         let t = hw.t;
         let r = hw
-            .wait(Wait::AutoReadDone, t.auto_rd_done, t.auto_rd_poll, || {
-                hw.read(EECD).is_set(Eecd::AUTO_RD).then_some(())
-            })
-            .await;
+            .wait_bit(
+                Wait::AutoReadDone,
+                EECD,
+                Eecd::AUTO_RD,
+                true,
+                t.auto_rd_done,
+                t.auto_rd_poll,
+            )
+            .await
+            .map(drop);
         if r.is_err() {
             log!(
                 hw.hal,

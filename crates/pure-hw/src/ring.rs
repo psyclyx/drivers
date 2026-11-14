@@ -3,12 +3,21 @@
 //! Every descriptor-ring driver has the same small, easy-to-get-wrong core:
 //! a producer index, a consumer index, a size, and a wrap. [`Ring`] is that
 //! core as a pure value with a property-tested model. Drivers store entries
-//! in a [`DmaBuffer`](crate::dma::DmaBuffer) and use the [`Slot`]s this type
+//! in a [`DmaBuffer`] and use the [`Slot`]s this type
 //! hands out as indices into it.
 //!
 //! [`PhaseRing`] is the consumer side of a ring whose entries carry a phase
 //! (cycle) bit that flips every wrap, the scheme NVMe completion queues and
 //! xHCI rings use to mark new entries without a separate index register.
+//!
+//! [`DescRing`] is [`Ring`] laid over a [`DmaBuffer`] of fixed-size entries
+//! with a tail register: the host-produced descriptor ring of NVMe
+//! submission queues and e1000e Tx/Rx rings, including the "which tail has
+//! the device seen" bookkeeping and the fence-then-store doorbell.
+
+use crate::dma::{BusAddr, DmaBuffer};
+use crate::hal::{Fence, Hal};
+use crate::mmio::{Mmio, Reg};
 
 /// An index into a ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -223,12 +232,364 @@ impl PhaseRing {
     }
 }
 
+/// Why a [`DescRing`] could not be built over a buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingError {
+    /// The buffer cannot hold `size` entries.
+    TooSmall {
+        /// Bytes required.
+        need: usize,
+        /// Bytes supplied.
+        have: usize,
+    },
+    /// The buffer's bus address is not aligned as the device requires.
+    Misaligned {
+        /// Required alignment in bytes.
+        align: u64,
+    },
+}
+
+impl core::fmt::Display for RingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooSmall { need, have } => {
+                write!(f, "ring buffer too small: need {need} bytes, have {have}")
+            }
+            Self::Misaligned { align } => write!(f, "ring buffer not {align}-byte aligned"),
+        }
+    }
+}
+
+impl core::error::Error for RingError {}
+
+/// A host-produced ring of fixed-size entries in a [`DmaBuffer`], consumed
+/// by the device through a tail register.
+///
+/// The driver [`claim`](Self::claim)s a slot, [`write`](Self::write)s the
+/// entry (published to the device's view of memory with `sync_for_device`),
+/// and [`ring_doorbell`](Self::ring_doorbell)s: [`Fence::DmaWrite`], then
+/// one 32-bit store of the tail index. The ring remembers the tail it last
+/// stored so a batching caller can ask [`needs_doorbell`](Self::needs_doorbell).
+/// Slots come back through [`set_head`](Self::set_head) (the device reports
+/// how far it has consumed, as NVMe's `SQHD` does) or [`pop`](Self::pop)
+/// (the driver observes a completion flag in the oldest entry, as e1000e's
+/// `DD` bit is).
+///
+/// Entries are `1 << shift` bytes, so a slot's offset is a shift. The
+/// shift is an [`EntryShift`]: [`ConstShift`] when the driver knows it at
+/// compile time (e1000e's 16-byte descriptors), so the offset folds to a
+/// constant, or [`DynShift`] when the device decides it (NVMe's 64- or
+/// 128-byte SQEs, by quirk). Index arithmetic is [`Ring`]'s and is verified
+/// there; this type adds the memory and the doorbell.
+#[derive(Debug)]
+pub struct DescRing<D, S: EntryShift = DynShift> {
+    buf: D,
+    ring: Ring,
+    shift: S,
+    rung_tail: u32,
+}
+
+/// `log2` of a [`DescRing`]'s entry size, known at compile time or not.
+pub trait EntryShift: Copy {
+    /// The shift.
+    fn get(self) -> u8;
+}
+
+/// An entry size fixed by the driver: `1 << N` bytes, folded into every
+/// offset at compile time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ConstShift<const N: u8>;
+
+impl<const N: u8> EntryShift for ConstShift<N> {
+    #[inline(always)]
+    fn get(self) -> u8 {
+        N
+    }
+}
+
+/// An entry size decided at run time (from a capability register or a
+/// quirk): `1 << self.0` bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DynShift(pub u8);
+
+impl EntryShift for DynShift {
+    #[inline(always)]
+    fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl<D: DmaBuffer, S: EntryShift> DescRing<D, S> {
+    /// A ring of `size` entries (at least 2) of `1 << shift` bytes over
+    /// `buf`, whose bus address must be `align`-byte aligned.
+    pub fn new(buf: D, size: u32, shift: S, align: u64) -> Result<Self, RingError> {
+        let need = (size as usize) << shift.get();
+        if buf.len() < need {
+            return Err(RingError::TooSmall {
+                need,
+                have: buf.len(),
+            });
+        }
+        if !buf.bus_addr().is_aligned(align) {
+            return Err(RingError::Misaligned { align });
+        }
+        Ok(Self {
+            buf,
+            ring: Ring::new(size),
+            shift,
+            rung_tail: 0,
+        })
+    }
+
+    /// The index state.
+    #[inline(always)]
+    #[must_use]
+    pub const fn ring(&self) -> &Ring {
+        &self.ring
+    }
+    /// Number of slots.
+    #[inline(always)]
+    #[must_use]
+    pub const fn size(&self) -> u32 {
+        self.ring.size()
+    }
+    /// `log2` of the entry size.
+    #[inline(always)]
+    #[must_use]
+    pub fn entry_shift(&self) -> u8 {
+        self.shift.get()
+    }
+    /// Bytes per entry.
+    #[inline(always)]
+    #[must_use]
+    pub fn entry_size(&self) -> usize {
+        1 << self.shift.get()
+    }
+    /// Bytes of ring memory in use (`size * entry_size`).
+    #[inline(always)]
+    #[must_use]
+    pub fn len_bytes(&self) -> usize {
+        (self.ring.size() as usize) << self.shift.get()
+    }
+    /// Oldest slot the device has not released.
+    #[inline(always)]
+    #[must_use]
+    pub const fn head(&self) -> Slot {
+        self.ring.head()
+    }
+    /// Next slot to fill.
+    #[inline(always)]
+    #[must_use]
+    pub const fn tail(&self) -> Slot {
+        self.ring.tail()
+    }
+    /// Entries handed to the device and not yet released.
+    #[inline(always)]
+    #[must_use]
+    pub const fn len(&self) -> u32 {
+        self.ring.len()
+    }
+    /// Slots that can still be claimed.
+    #[inline(always)]
+    #[must_use]
+    pub const fn free(&self) -> u32 {
+        self.ring.free()
+    }
+    /// Nothing in flight?
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.ring.is_empty()
+    }
+    /// No slot free?
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        self.ring.is_full()
+    }
+    /// Bus address of entry 0 (what the device's base register takes).
+    #[inline]
+    #[must_use]
+    pub fn bus_addr(&self) -> BusAddr {
+        self.buf.bus_addr()
+    }
+    /// Byte offset of `slot` in the buffer.
+    #[inline(always)]
+    #[must_use]
+    pub fn offset(&self, slot: Slot) -> usize {
+        (slot.0 as usize) << self.shift.get()
+    }
+    /// Bus address of `slot`.
+    #[inline(always)]
+    #[must_use]
+    pub fn addr_of(&self, slot: Slot) -> BusAddr {
+        self.buf.bus_addr_at(self.offset(slot))
+    }
+
+    /// Claim the tail slot, or `None` if the ring is full. Nothing is
+    /// written until [`write`](Self::write).
+    #[inline(always)]
+    pub fn claim(&mut self) -> Option<Slot> {
+        self.ring.push()
+    }
+    /// Store `bytes` at the start of `slot` and make them visible to the
+    /// device (`sync_for_device`). The doorbell is not rung.
+    #[inline(always)]
+    pub fn write(&mut self, slot: Slot, bytes: &[u8]) {
+        let off = self.offset(slot);
+        self.buf.write_bytes(off, bytes);
+        self.buf.sync_for_device(off, bytes.len());
+    }
+    /// [`claim`](Self::claim) then [`write`](Self::write).
+    #[inline(always)]
+    pub fn push(&mut self, bytes: &[u8]) -> Option<Slot> {
+        let slot = self.claim()?;
+        self.write(slot, bytes);
+        Some(slot)
+    }
+
+    /// Has the tail moved since the last doorbell store?
+    #[inline(always)]
+    #[must_use]
+    pub const fn needs_doorbell(&self) -> bool {
+        self.ring.tail().0 != self.rung_tail
+    }
+    /// The tail value last stored to the doorbell.
+    #[inline(always)]
+    #[must_use]
+    pub const fn rung_tail(&self) -> Slot {
+        Slot(self.rung_tail)
+    }
+    /// Publish the tail: [`Fence::DmaWrite`] (Linux `wmb()`/`writel()`
+    /// ordering), then one 32-bit store of the tail index to `doorbell`.
+    /// Returns the value stored, for callers that read it back.
+    #[inline]
+    pub fn ring_doorbell<H: Hal, M: Mmio>(&mut self, hal: &H, mmio: &M, doorbell: Reg<u32>) -> u32 {
+        let tail = self.ring.tail().0;
+        hal.fence(Fence::DmaWrite);
+        mmio.write(doorbell, tail);
+        self.rung_tail = tail;
+        tail
+    }
+
+    /// The device reported it has consumed everything before `head`.
+    /// `false` (ring unchanged) if `head` is out of range: a corrupt report.
+    #[inline(always)]
+    #[must_use]
+    pub fn set_head(&mut self, head: u32) -> bool {
+        self.ring.set_head(head)
+    }
+    /// Release the oldest slot (the driver saw its completion flag).
+    #[inline(always)]
+    pub fn pop(&mut self) -> Option<Slot> {
+        self.ring.pop()
+    }
+
+    /// Back to empty with indices at 0 and no doorbell owed. Does not touch
+    /// the memory; see [`zero`](Self::zero).
+    #[inline]
+    pub fn reset(&mut self) {
+        self.ring.reset();
+        self.rung_tail = 0;
+    }
+    /// Zero every entry and publish the zeros, so stale completion flags
+    /// cannot be mistaken for new ones.
+    pub fn zero(&mut self) {
+        let len = self.len_bytes();
+        self.buf.zero(0, len);
+        self.buf.sync_for_device(0, len);
+    }
+
+    /// The buffer.
+    #[inline(always)]
+    pub fn buffer(&self) -> &D {
+        &self.buf
+    }
+    /// The buffer, mutably (a device model in a test writes completions
+    /// through this).
+    #[inline(always)]
+    pub fn buffer_mut(&mut self) -> &mut D {
+        &mut self.buf
+    }
+    /// Give the buffer back.
+    pub fn into_buffer(self) -> D {
+        self.buf
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::array_mmio::ArrayMmio;
+    use crate::dma::HostDma;
+    use crate::hal::NopHal;
     use proptest::prelude::*;
     use std::collections::VecDeque;
+    use std::vec;
     use std::vec::Vec;
+
+    #[test]
+    fn desc_ring_rejects_bad_buffers() {
+        let small = HostDma::new(vec![0u8; 48], BusAddr(0x1000));
+        assert_eq!(
+            DescRing::new(small, 4, DynShift(4), 16).err(),
+            Some(RingError::TooSmall { need: 64, have: 48 })
+        );
+        let misaligned = HostDma::new(vec![0u8; 64], BusAddr(0x1008));
+        assert_eq!(
+            DescRing::new(misaligned, 4, DynShift(4), 16).err(),
+            Some(RingError::Misaligned { align: 16 })
+        );
+        let r = DescRing::new(
+            HostDma::new(vec![0u8; 64], BusAddr(0x1000)),
+            4,
+            ConstShift::<4>,
+            16,
+        )
+        .unwrap();
+        assert_eq!((r.size(), r.entry_size(), r.len_bytes()), (4, 16, 64));
+        assert_eq!(r.addr_of(Slot(3)), BusAddr(0x1030));
+        assert_eq!(
+            std::format!("{}", RingError::Misaligned { align: 16 }),
+            "ring buffer not 16-byte aligned"
+        );
+    }
+
+    #[test]
+    fn desc_ring_doorbell_bookkeeping() {
+        let hal = NopHal::<ArrayMmio<2>, HostDma<Vec<u8>>>::new();
+        let mmio = ArrayMmio::<2>::new();
+        let db = Reg::<u32>::new(4);
+        let mut r = DescRing::new(
+            HostDma::new(vec![0u8; 4 * 16], BusAddr(0x1000)),
+            4,
+            ConstShift::<4>,
+            16,
+        )
+        .unwrap();
+        assert!(!r.needs_doorbell());
+        assert_eq!(r.push(&[1, 2, 3]), Some(Slot(0)));
+        assert_eq!(&r.buffer().bytes()[..4], &[1, 2, 3, 0]);
+        assert!(r.needs_doorbell());
+        assert_eq!(r.ring_doorbell(&hal, &mmio, db), 1);
+        assert_eq!(mmio.word(4), 1);
+        assert_eq!(r.rung_tail(), Slot(1));
+        assert!(!r.needs_doorbell());
+        assert_eq!(r.push(&[9]), Some(Slot(1)));
+        assert_eq!(r.push(&[9]), Some(Slot(2)));
+        assert_eq!(r.push(&[9]), None, "one slot stays free");
+        assert!(r.set_head(2));
+        assert!(!r.set_head(4));
+        assert_eq!(r.len(), 1);
+        assert_eq!(r.pop(), Some(Slot(2)));
+        assert_eq!(r.pop(), None);
+        r.zero();
+        assert!(r.buffer().bytes().iter().all(|b| *b == 0));
+        r.reset();
+        assert!(!r.needs_doorbell() && r.is_empty());
+        let buf = r.into_buffer();
+        assert_eq!(buf.len(), 64);
+    }
 
     #[derive(Debug, Clone)]
     enum Op {
@@ -303,6 +664,53 @@ mod tests {
                 prop_assert_eq!(p.head(), Slot(i % size));
                 prop_assert_eq!(p.expected_phase(), initial ^ ((i / size) % 2 == 1));
                 prop_assert_eq!(p.advance(), Slot(i % size));
+            }
+        }
+
+        /// `DescRing` is `Ring` plus memory: every pushed entry lands at
+        /// `slot << shift` and nowhere else, pops come back in push order,
+        /// and `needs_doorbell` is exactly "tail moved since the last store".
+        #[test]
+        fn desc_ring_matches_fifo_and_memory(size in 2u32..17, shift in 0u8..4, ops in prop::collection::vec(any::<u8>(), 0..100)) {
+            let hal = NopHal::<ArrayMmio<1>, HostDma<Vec<u8>>>::new();
+            let mmio = ArrayMmio::<1>::new();
+            let db = Reg::<u32>::new(0);
+            let entry = 1usize << shift;
+            let mut r = DescRing::new(HostDma::new(vec![0u8; size as usize * entry], BusAddr(0x4000)), size, DynShift(shift), 1).unwrap();
+            let mut model: VecDeque<(u32, u8)> = VecDeque::new();
+            let mut next = 0u32;
+            let mut rung = 0u32;
+            for op in ops {
+                match op % 3 {
+                    0 => {
+                        let got = r.push(&[op]);
+                        if model.len() as u32 == size - 1 {
+                            prop_assert_eq!(got, None);
+                        } else {
+                            prop_assert_eq!(got, Some(Slot(next)));
+                            prop_assert_eq!(r.buffer().bytes()[next as usize * entry], op);
+                            model.push_back((next, op));
+                            next = (next + 1) % size;
+                        }
+                    }
+                    1 => {
+                        let popped = r.pop();
+                        prop_assert_eq!(popped, model.pop_front().map(|(s, _)| Slot(s)));
+                    }
+                    _ => {
+                        let t = r.ring_doorbell(&hal, &mmio, db);
+                        prop_assert_eq!(t, next);
+                        prop_assert_eq!(mmio.word(0), next);
+                        rung = next;
+                    }
+                }
+                prop_assert_eq!(r.needs_doorbell(), next != rung);
+                prop_assert_eq!(r.len(), model.len() as u32);
+                prop_assert_eq!(r.free() + r.len(), size - 1);
+                // Every live entry still holds its byte.
+                for (s, b) in &model {
+                    prop_assert_eq!(r.buffer().bytes()[*s as usize * entry], *b);
+                }
             }
         }
     }

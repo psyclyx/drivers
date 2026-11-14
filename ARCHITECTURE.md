@@ -78,19 +78,58 @@ a fuzzer wants the parsers without the driver.
 
 Every driver crate reads the same way:
 
-* `Controller::new(..)` attaches: it reads capability registers and
-  validates the caller's configuration, changing nothing on the device.
+* `Controller::new(.., cfg: Config)` attaches: it reads capability
+  registers and validates the caller's configuration, changing nothing on
+  the device. `Config::for_pci(..)` fills a `Config` with Linux's defaults
+  for a PCI function (its quirk table row and `Timeouts::LINUX`); it is
+  infallible where Linux binds any class-matched device (NVMe, xHCI) and
+  `Option`/`Result` where Linux's table may not bind (AHCI, e1000e).
+  `Controller::config()`, `quirks()`, `timeouts()` and `mmio()` read it back.
 * `quirks.rs` declares its flag set with `pure_hw::flags!` (bit numbers
-  identical to Linux's) and keys its lookup on `pure_hw::PciId`.
-* Every bounded control-path wait takes its bound from a `Timeouts` value
-  whose `LINUX` constant holds Linux's numbers (bounds derived from device
-  registers are pure functions next to it); tests shorten it, kernels do not.
+  identical to Linux's) and keys its lookup on `pure_hw::PciId`: `pci_quirks`
+  when Linux's table maps an id to a flag set, `board_for` when it maps an
+  id to a board (flags plus per-board behaviour).
+* Every bounded control-path wait takes its bound from the `Timeouts` value
+  in `Config` (`LINUX` holds Linux's numbers; a bound `x` polled every
+  `x_poll`; fixed delays live there too; bounds derived from device
+  registers are pure functions next to it); tests shorten it, kernels do
+  not. A wait for one register field is `pure_hw::wait::wait_bit`/`wait_field`
+  (which reports an all-ones read as the device being gone); anything else
+  is `wait_for` with a probe closure.
+* Errors are an enum with `Timeout { waiting_for: Wait, timeout }` (the
+  crate's `Wait` names what was polled and implements `Display`),
+  `ControllerGone` (a register read all ones), `Invalid(Invalid)` for
+  rejected arguments (with `BufferTooSmall { need, have }` and
+  `BufferMisaligned { align }` for ring and table memory), and
+  `Unsupported`. Device-fault variants keep the spec's name
+  (`ControllerFatal`/CFS, `ControllerError`/HCE, `PortError`/PxIS).
+* A caller describes payload as `pure_hw::Segment { addr, len }` scatter
+  elements; the driver turns them into PRPs, PRDT entries or descriptors
+  and never sees the bytes.
+* A host-produced descriptor ring with a tail register is a
+  `pure_hw::DescRing` (NVMe SQ, e1000e Tx/Rx): slot claim, entry write with
+  `sync_for_device`, `needs_doorbell`, fence-then-store `ring_doorbell`.
+  Rings with another geometry (xHCI's segmented TRB rings with Link TRBs,
+  AHCI's mask-addressed command slots) keep their own index type next to it.
+* The lifecycle is spelled in the device's and Linux's terms (`enable`,
+  `run`, `up`, `start_engine`...), and every `lib.rs` carries a "Lifecycle"
+  table mapping the shared stages to its methods: **attach** (`new`),
+  **handoff** (from firmware, where the spec has one), **reset** (to the
+  spec's known state), **configure** (program caller memory into the
+  device), **start**/**stop** (the data path runs or is quiesced),
+  **recover** (after a device-reported fault).
 * Fields of DMA'd spec structures are read through `pure_hw::ByteSource`,
   so the same accessor runs over a `DmaBuffer` and over a `&[u8]`.
 * Diagnostics go through `log!` with the crate name as prefix (`"nvme: "`,
   `"xhci: "`).
 * The bench and unit tests measure against `pure_hw::NopHal` with
   `ArrayMmio` and `HostDma`; no crate writes its own no-op `Hal`.
+
+Every device model reads the same way too: `ModelConfig` + `XModel::new`,
+`inject(..)` for faults, `vanish()` to leave the bus, `asserted_vectors()`
+beside `Device::irq_asserted` when it emulates MSI-X, and the
+`pure_sim::regfile::DwordRegs` shim under `Device` when its registers are
+dwords.
 
 ## Verification tiers
 

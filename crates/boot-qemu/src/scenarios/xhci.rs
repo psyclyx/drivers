@@ -16,7 +16,7 @@ use pure_xhci::wire::usb::{SetupPacket, descriptor};
 use pure_xhci::wire::{ConfigDescriptor, DeviceDescriptor};
 use pure_xhci::{
     CommandContext, CommandRing, Controller, Dcbaa, DeviceContext, Event, EventRing, InputContext,
-    Interrupter, Portsc, Scratchpad, Speed, TRBS_PER_SEGMENT, TransferRing, pci_quirks,
+    Config, Interrupter, Portsc, Scratchpad, Speed, TRBS_PER_SEGMENT, TransferRing,
 };
 
 use crate::ctx::{Ctx, DEVICE_QEMU_XHCI, VENDOR_REDHAT_QEMU};
@@ -91,12 +91,9 @@ pub fn enumerate_device(ctx: &mut Ctx) -> Result {
     };
     let regs = bar0(&func)?;
     let hci_version = (regs.read32(0) >> 16) as u16;
-    let quirks = pci_quirks(
-        PciId::new(func.vendor, func.device),
-        func.revision,
-        hci_version,
-    );
-    let ctrl = Controller::new(regs, quirks).map_err(err)?;
+    let cfg = Config::for_pci(PciId::new(func.vendor, func.device), func.revision, hci_version);
+    let quirks = cfg.quirks;
+    let ctrl = Controller::new(regs, cfg).map_err(err)?;
     let caps = ctrl.capabilities();
     let csz = caps.context_size();
     println!(

@@ -175,9 +175,9 @@ fn hba_reset_timeout_and_gone() {
     assert!(sim.now().as_nanos() >= 50_000_000);
     // A vanished HBA fails fast at attach.
     let (sim, _ctrl) = world(ModelConfig::default());
-    sim.with_device(|m, _| m.set_gone(true));
+    sim.with_device(|m, _| m.vanish());
     let r = pure_ahci::ctrl::Controller::new(sim.mmio(), config());
-    assert!(matches!(r, Err(Error::HbaGone)));
+    assert!(matches!(r, Err(Error::ControllerGone)));
 }
 
 #[test]

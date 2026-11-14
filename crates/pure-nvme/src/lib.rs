@@ -13,8 +13,8 @@
 //! |--------|----------|
 //! | [`regs`] | register map, `Reg` consts and `bitfield!` types |
 //! | [`wire`] | SQE/CQE/identify/feature encode and decode, usable alone |
-//! | [`prp`] | PRP list and SGL construction |
-//! | [`queue`] | SQ and CQ ring state over `DmaBuffer` |
+//! | [`prp`] | PRP list and SGL construction from `pure_hw::Segment`s |
+//! | [`queue`] | SQ (a `pure_hw::DescRing`) and CQ (a `PhaseRing`) over `DmaBuffer` |
 //! | [`ctrl`] | the async control path and controller state machine |
 //! | [`io`] | the sync data path |
 //! | [`quirks`] | Linux's quirk tables as data (`pure_hw::flags!`, keyed on `PciId`) |
@@ -70,6 +70,20 @@
 //! [`ctrl::Timeouts`] value taken from Linux
 //! ([`Config::timeouts`](ctrl::Config::timeouts)) or derived from a device
 //! register (`CAP.TO`, `CRTO`, Identify `RTD3E`).
+//!
+//! ## Lifecycle
+//!
+//! The stages every driver in this workspace shares, in NVMe's words:
+//!
+//! | Stage | Here | Linux |
+//! |-------|------|-------|
+//! | attach | [`Controller::new`] (reads `CAP`, `VS`, `CSTS`; writes nothing) | `nvme_pci_enable()` up to the first write |
+//! | handoff | none (NVMe has no firmware handoff) | |
+//! | reset | [`Controller::enable`] (disable, program the admin queue, enable, wait `RDY`) | `nvme_disable_ctrl()` + `nvme_pci_configure_admin_queue()` + `nvme_enable_ctrl()` |
+//! | configure | [`identify_controller`](ctrl::Controller::identify_controller), [`set_io_queue_count`](ctrl::Controller::set_io_queue_count), [`configure_async_events`](ctrl::Controller::configure_async_events), [`create_io_queue_pair`](ctrl::Controller::create_io_queue_pair) | `nvme_init_identify()`, `nvme_setup_io_queues()`, `nvme_create_queue()` |
+//! | start | implicit: a created queue pair is live | |
+//! | stop | [`delete_io_queue_pair`](ctrl::Controller::delete_io_queue_pair), [`shutdown`](ctrl::Controller::shutdown) or [`disable`](ctrl::Controller::disable) | `nvme_delete_io_queues()`, `nvme_disable_ctrl(shutdown)` |
+//! | recover | [`needs_reset`](ctrl::Controller::needs_reset), [`subsystem_reset`](ctrl::Controller::subsystem_reset), then `enable` again | `nvme_should_reset()`, `nvme_reset_work()` |
 //!
 //! ## Wiring it into a kernel
 //!

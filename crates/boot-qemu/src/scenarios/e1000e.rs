@@ -171,7 +171,7 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
         posted[rx.tail().0 as usize] = addr;
         ensure!(rx.post(addr), "rx ring full while posting buffer {i}");
     }
-    rx.kick(&ctx.hal).map_err(err)?;
+    rx.ring_doorbell(&ctx.hal).map_err(err)?;
     ctrl.up(&ctx.hal);
     println!(
         "  RCTL {:#010x} RFCTL {:#010x} RXDCTL {:#010x} RDLEN {} RDH {} RDT {} TCTL {:#010x} TXDCTL {:#010x} TDLEN {}",
@@ -278,7 +278,7 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
         // Re-post the buffer whatever it held.
         posted[rx.tail().0 as usize] = addr;
         ensure!(rx.post(addr), "rx ring full on re-post");
-        rx.kick(hal).map_err(err)?;
+        rx.ring_doorbell(hal).map_err(err)?;
         match found {
             Some(((sha, spa), len, f)) => {
                 println!(

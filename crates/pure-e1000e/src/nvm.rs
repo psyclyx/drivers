@@ -172,14 +172,13 @@ impl Nvm {
     /// `e1000e_poll_eerd_eewr_done()`: wait for `DONE` on `EERD`.
     pub async fn poll_eerd_done<H: Hal>(hw: &Hw<'_, H>) -> Result<Eerd, Error> {
         let t = hw.t;
-        hw.wait(
+        hw.wait_bit(
             crate::error::Wait::EerdDone,
+            EERD,
+            Eerd::DONE,
+            true,
             t.eerd_done,
             t.eerd_poll,
-            || {
-                let r = hw.read(EERD);
-                r.is_set(Eerd::DONE).then_some(r)
-            },
         )
         .await
     }

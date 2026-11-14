@@ -134,7 +134,7 @@ fn bench(c: &mut Criterion) {
             .map(|i| BusAddr(0x40_0000 + u64::from(i) * 2048))
             .collect();
         rx.refill(bufs.iter().copied());
-        rx.kick(&hal).unwrap();
+        rx.ring_doorbell(&hal).unwrap();
         let mut next = 0u32;
         b.iter(|| {
             complete_rx(&mut rx, next, 1514);
@@ -143,7 +143,7 @@ fn bench(c: &mut Criterion) {
             let n = match got {
                 Some(Rx::Frame(f)) => {
                     rx.post(bufs[f.slot.0 as usize % bufs.len()]);
-                    rx.kick(&hal).unwrap();
+                    rx.ring_doorbell(&hal).unwrap();
                     usize::from(f.len)
                 }
                 _ => 0,
