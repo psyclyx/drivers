@@ -2,8 +2,8 @@
 //! that nothing in the stack assumes an operating system.
 //!
 //! ```text
-//! cargo build -p pure-xhci-model --example wasm_demo --target wasm32-wasip1
-//! wasmtime target/wasm32-wasip1/debug/examples/wasm_demo.wasm
+//! cargo build -p pure-xhci-model --example xhci_wasm_demo --target wasm32-wasip1
+//! wasmtime target/wasm32-wasip1/debug/examples/xhci_wasm_demo.wasm
 //! ```
 //!
 //! Brings the controller up, attaches a high-speed loopback device, runs

@@ -22,8 +22,3 @@ harness = false
 
 [lints]
 workspace = true
-
-[features]
-default = []
-# Forwarded to pure-hw: `Debug` for register bitfields lists fields by name.
-debug-fields = ["pure-hw/debug-fields"]

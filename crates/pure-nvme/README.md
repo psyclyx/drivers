@@ -8,7 +8,7 @@ trait the caller implements. No allocation, no locks, no atomics, no `unsafe`.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the
 same code drives the device model under `wasmtime`
-(`crates/pure-nvme-model/examples/wasm_demo.rs`) and QEMU's NVMe controller
+(`crates/pure-nvme-model/examples/nvme_wasm_demo.rs`) and QEMU's NVMe controller
 on bare-metal aarch64 (`crates/boot-qemu`).
 
 ## Scope
@@ -86,7 +86,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `quirks` | T1 | table lookups incl. duplicated ids (first match wins), string matching semantics, depth policy |
 | `ctrl` (bring-up, reset, shutdown, queue create/delete, AER, timeouts, quirk sequencing) | T2 | 20 scenario tests + 9 fault-injection tests against the model: register ordering, `CAP.TO`/`CRTO` timeouts to the millisecond, 2300 ms quirk delay, medium-priority SQ, identify-keyed quirks, CFS detection and recovery, admin timeouts, stale completions, vanished device, subsystem reset |
 | `io` (data path) | T2 | 9 scenario tests (page-boundary and >1-page PRP lists, SGLs, flush/zeroes/discard, queue full, 500 completions over a 5-deep ring, SQHD reclaim, desync detection, vector tracking, 16 KiB pages with DSTRD=2) + property test of random I/O sequences vs a shadow namespace |
-| whole stack | T2+ | runs under `wasmtime` (`wasm_demo`) and against QEMU's controller on bare-metal aarch64 (`crates/boot-qemu`) |
+| whole stack | T2+ | runs under `wasmtime` (`nvme_wasm_demo`) and against QEMU's controller on bare-metal aarch64 (`crates/boot-qemu`) |
 
 * Kani: `scripts/kani.sh -p pure-nvme` → 10 harnesses, 10 verified, 0 failures.
 * Miri: `miri test -p pure-nvme` → clean, 93 tests (about 30 minutes: the 2 MiB PRP-list transfer scenarios dominate; proptest case counts and one 60 s timeout are reduced under `cfg(miri)`).

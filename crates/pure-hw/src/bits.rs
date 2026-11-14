@@ -85,11 +85,33 @@ pub const fn mask_u64(shift: u32, width: u32) -> u64 {
     low << shift
 }
 
+/// Format a register value for `Debug`: with the `debug-fields` feature each
+/// field is listed by name; without it only the raw hex value is printed.
+/// Used by the [`bitfield!`](crate::bitfield) expansion so that the feature
+/// check lives in this crate rather than in every user.
+pub fn fmt_fields<T: Bits>(
+    f: &mut core::fmt::Formatter<'_>,
+    name: &str,
+    raw: T,
+    fields: &[(&str, Field<T>)],
+) -> core::fmt::Result {
+    if cfg!(feature = "debug-fields") {
+        let mut s = f.debug_struct(name);
+        s.field("raw", &format_args!("{raw:#x}"));
+        for (fname, field) in fields {
+            s.field(fname, &raw.get(*field));
+        }
+        s.finish()
+    } else {
+        write!(f, "{name}({raw:#x})")
+    }
+}
+
 /// Integer types that registers come in.
 ///
 /// Every method is a thin `const fn` over the primitive operation; the trait
 /// exists only so [`Field`] can be generic over width.
-pub trait Bits: Copy + Eq + Sized + 'static {
+pub trait Bits: Copy + Eq + Sized + core::fmt::Debug + core::fmt::LowerHex + 'static {
     /// Width of the type in bits.
     const BITS: u32;
     /// All-zero value.
@@ -290,19 +312,7 @@ macro_rules! bitfield {
 
         impl ::core::fmt::Debug for $Name {
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                #[cfg(feature = "debug-fields")]
-                {
-                    let mut s = f.debug_struct(stringify!($Name));
-                    s.field("raw", &format_args!("{:#x}", self.0));
-                    for (name, field) in Self::FIELDS {
-                        s.field(name, &$crate::bits::Bits::get(self.0, *field));
-                    }
-                    s.finish()
-                }
-                #[cfg(not(feature = "debug-fields"))]
-                {
-                    write!(f, concat!(stringify!($Name), "({:#x})"), self.0)
-                }
+                $crate::bits::fmt_fields(f, stringify!($Name), self.0, Self::FIELDS)
             }
         }
     };

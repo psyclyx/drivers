@@ -80,7 +80,7 @@ T0 holds for the crate: `#![forbid(unsafe_code)]`, clippy pedantic clean
 (`cargo clippy --workspace --all-targets`), builds for
 `wasm32-unknown-unknown`, `x86_64-unknown-none`, `aarch64-unknown-none`.
 The driver + model + simulator also build for `wasm32-wasip1` and run under
-wasmtime (`crates/pure-xhci-model/examples/wasm_demo.rs`).
+wasmtime (`crates/pure-xhci-model/examples/xhci_wasm_demo.rs`).
 
 Kani (`scripts/kani.sh -p pure-xhci`): 15 harnesses in `src/proofs.rs`, all
 verified; see "Gate status" at the end of this file.
@@ -187,7 +187,7 @@ below 4 GiB; `dma_mask_bits` gives Linux's answer.
 * `cargo clippy --workspace --all-targets`: zero warnings.
 * `cargo fmt -p pure-xhci -p pure-xhci-model -- --check`: clean.
 * `cargo build -p pure-xhci --target wasm32-unknown-unknown | x86_64-unknown-none | aarch64-unknown-none`: ok.
-* `cargo build -p pure-xhci-model --example wasm_demo --target wasm32-wasip1` + `wasmtime`: enumerates and loops back 3000 bytes.
+* `cargo build -p pure-xhci-model --example xhci_wasm_demo --target wasm32-wasip1` + `wasmtime`: enumerates and loops back 3000 bytes.
 * Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-xhci --lib`: 54 passed (isolation must be off because proptest calls `getcwd` for its regression files; not a property of this crate).
 * Kani: see below.
 
