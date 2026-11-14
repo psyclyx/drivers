@@ -11,6 +11,7 @@ repository.workspace = true
 pure-hw.workspace = true
 
 [lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 # This is the *caller's* side of the boundary: the one place unsafe lives.
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
