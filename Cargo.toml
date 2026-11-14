@@ -1,8 +1,56 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
-# Bare-metal only (aarch64-unknown-none); has its own workspace. See crates/boot-qemu.
-exclude = ["crates/boot-qemu"]
+# Explicit, not a glob: with many authors adding crates concurrently, a
+# half-written directory under crates/ must not break every cargo command.
+# Add your crate here (one line, alphabetical) as soon as it loads.
+members = [
+  "crates/hal-baremetal",
+  "crates/pure-ahci",
+  "crates/pure-ahci-model",
+  "crates/pure-arm-timer",
+  "crates/pure-arm-timer-model",
+  "crates/pure-e1000e",
+  "crates/pure-e1000e-model",
+  "crates/pure-hda",
+  "crates/pure-hda-model",
+  "crates/pure-hpet",
+  "crates/pure-hpet-model",
+  "crates/pure-hw",
+  "crates/pure-i8042",
+  "crates/pure-i8042-model",
+  "crates/pure-igb",
+  "crates/pure-igb-model",
+  "crates/pure-ipmi",
+  "crates/pure-ipmi-model",
+  "crates/pure-nvme",
+  "crates/pure-nvme-model",
+  "crates/pure-pci",
+  "crates/pure-pci-model",
+  "crates/pure-pit",
+  "crates/pure-pit-model",
+  "crates/pure-pl011",
+  "crates/pure-pl011-model",
+  "crates/pure-pl031",
+  "crates/pure-pl031-model",
+  "crates/pure-r8169",
+  "crates/pure-r8169-model",
+  "crates/pure-rtc-cmos",
+  "crates/pure-rtc-cmos-model",
+  "crates/pure-scsi",
+  "crates/pure-sdhci",
+  "crates/pure-sdhci-model",
+  "crates/pure-sim",
+  "crates/pure-tpm",
+  "crates/pure-tpm-model",
+  "crates/pure-uart8250",
+  "crates/pure-uart8250-model",
+  "crates/pure-virtio",
+  "crates/pure-virtio-model",
+  "crates/pure-xhci",
+  "crates/pure-xhci-model",
+]
+# Bare-metal only (aarch64-unknown-none / x86_64-unknown-none); each has its own workspace. See crates/boot-qemu*.
+exclude = ["crates/boot-qemu", "crates/boot-qemu-x86"]
 
 [workspace.package]
 version = "0.1.0"

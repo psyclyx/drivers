@@ -48,6 +48,12 @@ with `git -C reference/linux sparse-checkout add <path>`).
   (`boot.rs`, `pci.rs`, `dma.rs`, `hal.rs`, `runner.rs`) unless your task
   says you own it. Poll-only unless your task says interrupts are available.
 - Root `README.md`: add one table row per crate (one-line edit).
+- Root `Cargo.toml`: the workspace member list is explicit, not a glob. Add
+  your crate (and its model) there, one line each in alphabetical order, as
+  soon as it has a `Cargo.toml` and a `src/lib.rs`, and keep it loadable from
+  then on (a lib.rs that only declares modules is fine). A directory under
+  `crates/` that is not registered is ignored; a registered crate that fails
+  to load stops every author's cargo, so never leave one half-written.
 
 ## Non-negotiables
 

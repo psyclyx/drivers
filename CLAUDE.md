@@ -88,6 +88,9 @@ cargo fmt --all && treefmt                   # before committing
 
 - Reference Linux sources live in `reference/linux/` (sparse, gitignored).
   Add paths with `git -C reference/linux sparse-checkout add <path>`.
+- The workspace member list in the root `Cargo.toml` is explicit. Register a
+  new crate (and its model) there as soon as it loads, keep it loadable, and
+  never leave a registered crate without a `lib.rs`.
 - `pure-hw` is shared. Changes to it must be additive and small, keep every
   crate building, and be described in your final report. Prefer adding a new
   module over altering an existing trait's signature.
