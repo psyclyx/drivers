@@ -20,7 +20,7 @@ while (($#)); do
 done
 
 # Workspace members (explicit list in the root Cargo.toml), driver crates only.
-pure_crates() { grep -oE '"crates/pure-[^"]+"' Cargo.toml | tr -d '"' | sed 's#crates/##' | grep -v -- '-model$' | grep -v '^pure-sim$'; }| grep '^pure-' | grep -v -- '-model$' | grep -v '^pure-sim$'; }
+pure_crates() { grep -oE '"crates/pure-[^"]+"' Cargo.toml | tr -d '"' | sed 's#crates/##' | grep -v -- '-model$' | grep -v '^pure-sim$'; }
 if [[ -n "$crate" ]]; then
   pkgs="-p $crate"; [[ -d crates/$crate-model ]] && pkgs="$pkgs -p $crate-model"
   nostd_crates="$crate"
