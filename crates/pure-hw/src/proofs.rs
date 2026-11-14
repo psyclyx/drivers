@@ -259,3 +259,39 @@ fn byte_source_accessors_are_little_endian() {
         [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]
     );
 }
+
+/// `PciConfig`'s narrow defaults land in exactly their bytes of the dword:
+/// an 8- or 16-bit write followed by a read of the same offset returns the
+/// value and leaves the other bytes of the dword untouched, for every
+/// offset and every prior contents.
+#[kani::proof]
+fn pci_config_narrow_defaults() {
+    use crate::pci::PciConfig;
+    use core::cell::Cell;
+    struct One(Cell<u32>);
+    impl PciConfig for One {
+        fn read32(&self, _: u16) -> u32 {
+            self.0.get()
+        }
+        fn write32(&self, _: u16, v: u32) {
+            self.0.set(v);
+        }
+    }
+    let init: u32 = kani::any();
+    let c = One(Cell::new(init));
+    let off: u16 = kani::any();
+    kani::assume(off < 4);
+    let b: u8 = kani::any();
+    c.write8(off, b);
+    assert_eq!(c.read8(off), b);
+    let shift = u32::from(off) * 8;
+    assert_eq!(c.0.get() & !(0xff << shift), init & !(0xff << shift));
+    let c = One(Cell::new(init));
+    let off: u16 = kani::any();
+    kani::assume(off == 0 || off == 2);
+    let w: u16 = kani::any();
+    c.write16(off, w);
+    assert_eq!(c.read16(off), w);
+    let shift = u32::from(off) * 8;
+    assert_eq!(c.0.get() & !(0xffff << shift), init & !(0xffff << shift));
+}

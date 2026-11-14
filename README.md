@@ -29,7 +29,7 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the contract and
 | `pure-e1000e-model`| Software 82574L with PHY, EEPROM and frame injection             |
 | `pure-virtio`      | virtio PCI transport, split/packed virtqueues, net and blk (`drivers/virtio/`, `virtio_net.c`, `virtio_blk.c`) |
 | `pure-virtio-model`| Software modern-transport device with net and blk backends       |
-| `pure-hda`         | Intel HD Audio controller + codec parser (`sound/pci/hda/`, `sound/hda/`) |
+| `pure-hda`         | Intel HD Audio controller + codec driver with the scoped generic parser (`sound/hda/{core,common,controllers/intel.c,codecs/generic.c}`) |
 | `pure-hda-model`   | Software HDA controller with a virtual codec and stream DMA       |
 | `boot-qemu`        | Bare-metal aarch64 image running the drivers against QEMU's devices |
 

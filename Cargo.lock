@@ -332,6 +332,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-hda"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hda-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-hda-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hda",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-hw"
 version = "0.1.0"
 dependencies = [
@@ -363,6 +383,26 @@ name = "pure-sim"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+]
+
+[[package]]
+name = "pure-virtio"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-sim",
+ "pure-virtio-model",
+]
+
+[[package]]
+name = "pure-virtio-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-virtio",
 ]
 
 [[package]]

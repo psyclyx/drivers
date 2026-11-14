@@ -1,0 +1,16 @@
+[package]
+name = "pure-virtio-model"
+description = "Software virtio PCI device (modern and legacy transport, split and packed rings, net and blk backends) implementing pure_sim::Device, for testing pure-virtio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-sim = { path = "../pure-sim" }
+pure-virtio = { path = "../pure-virtio" }
+
+[lints]
+workspace = true

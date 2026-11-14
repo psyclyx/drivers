@@ -125,8 +125,7 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
         subsystem_device: 0,
         revision: func.revision,
     };
-    let board = quirks::board_for(&ident)
-    .ok_or_else(|| {
+    let board = quirks::board_for(&ident).ok_or_else(|| {
         Failure::new(
             false,
             format_args!("ahci_pci_tbl does not bind {}", func.bdf),

@@ -26,7 +26,7 @@ IMG_DIR="${BOOT_QEMU_IMG_DIR:-/tmp/boot-qemu}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
 # BOOT_QEMU_FEATURES= (empty) or --features "" for milestone 1 only.
-FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e}"
+FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,hda,virtio}"
 PROFILE=release
 BUILD=1
 ELF=""
@@ -68,6 +68,8 @@ mkdir -p "$IMG_DIR"
 [ -f "$IMG_DIR/nvme.img" ] || truncate -s 64M "$IMG_DIR/nvme.img"
 [ -f "$IMG_DIR/usb.img" ] || truncate -s 16M "$IMG_DIR/usb.img"
 [ -f "$IMG_DIR/sata.img" ] || truncate -s 64M "$IMG_DIR/sata.img"
+[ -f "$IMG_DIR/vblk.img" ] || truncate -s 64M "$IMG_DIR/vblk.img"
+[ -f "$IMG_DIR/vblkp.img" ] || truncate -s 64M "$IMG_DIR/vblkp.img"
 
 # highmem=off puts the PCIe ECAM at 0x3f000000 and the MMIO window at
 # 0x10000000..0x3eff0000, both 32-bit; the harness hardcodes this map.
@@ -88,6 +90,15 @@ qemu=(
   -drive if=none,id=hd0,file="$IMG_DIR/sata.img",format=raw
   -device e1000e,netdev=n0
   -netdev user,id=n0
+  -device virtio-blk-pci,drive=vblk,disable-legacy=on
+  -drive if=none,id=vblk,file="$IMG_DIR/vblk.img",format=raw
+  -device virtio-blk-pci,drive=vblkp,disable-legacy=on,packed=on
+  -drive if=none,id=vblkp,file="$IMG_DIR/vblkp.img",format=raw
+  -device virtio-net-pci,netdev=vn,disable-legacy=on
+  -netdev user,id=vn
+  -device intel-hda,id=hda0
+  -device hda-duplex,bus=hda0.0,audiodev=snd0
+  -audiodev none,id=snd0
 )
 [ "${BOOT_QEMU_GDB:-0}" = 1 ] && qemu+=(-s -S)
 qemu+=("${EXTRA[@]}")

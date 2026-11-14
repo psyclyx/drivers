@@ -116,6 +116,7 @@ pub extern "C" fn rust_entry() -> ! {
         hal: QemuHal::new(),
         pci,
         dma,
+        cfg,
     };
 
     let summary = runner::run_all(&mut ctx, scenarios::ALL);

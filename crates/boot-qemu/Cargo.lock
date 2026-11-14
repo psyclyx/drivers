@@ -9,8 +9,10 @@ dependencies = [
  "hal-baremetal",
  "pure-ahci",
  "pure-e1000e",
+ "pure-hda",
  "pure-hw",
  "pure-nvme",
+ "pure-virtio",
  "pure-xhci",
 ]
 
@@ -36,11 +38,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-hda"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-hw"
 version = "0.1.0"
 
 [[package]]
 name = "pure-nvme"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-virtio"
 version = "0.1.0"
 dependencies = [
  "pure-hw",

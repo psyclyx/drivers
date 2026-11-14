@@ -605,3 +605,46 @@ fn configure_bridge<C: ConfigSpace>(
         cfg.write16(bdf, MEMORY_LIMIT, 0x0000);
     }
 }
+
+/// One function's configuration space as the driver-facing
+/// [`pure_hw::PciConfig`]: a [`ConfigSpace`] bound to a [`Bdf`], so a pure
+/// driver can walk the function's capability list without knowing about
+/// ECAM.
+pub struct FunctionConfig<'a, C: ConfigSpace> {
+    cfg: &'a C,
+    bdf: Bdf,
+}
+
+impl<'a, C: ConfigSpace> FunctionConfig<'a, C> {
+    /// The configuration space of `bdf` through `cfg`.
+    pub const fn new(cfg: &'a C, bdf: Bdf) -> Self {
+        Self { cfg, bdf }
+    }
+}
+
+impl<C: ConfigSpace> pure_hw::PciConfig for FunctionConfig<'_, C> {
+    #[inline(always)]
+    fn read32(&self, offset: u16) -> u32 {
+        self.cfg.read32(self.bdf, offset)
+    }
+    #[inline(always)]
+    fn write32(&self, offset: u16, value: u32) {
+        self.cfg.write32(self.bdf, offset, value);
+    }
+    #[inline(always)]
+    fn read16(&self, offset: u16) -> u16 {
+        self.cfg.read16(self.bdf, offset)
+    }
+    #[inline(always)]
+    fn read8(&self, offset: u16) -> u8 {
+        self.cfg.read8(self.bdf, offset)
+    }
+    #[inline(always)]
+    fn write16(&self, offset: u16, value: u16) {
+        self.cfg.write16(self.bdf, offset, value);
+    }
+    #[inline(always)]
+    fn write8(&self, offset: u16, value: u8) {
+        self.cfg.write8(self.bdf, offset, value);
+    }
+}

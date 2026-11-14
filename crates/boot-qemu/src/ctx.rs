@@ -19,4 +19,7 @@ pub struct Ctx {
     pub pci: Devices,
     /// Device-visible memory.
     pub dma: BumpDma,
+    /// PCI configuration space (the host bridge's ECAM), for drivers that
+    /// walk capability lists.
+    pub cfg: crate::pci::Ecam,
 }

@@ -1,0 +1,16 @@
+[package]
+name = "pure-hda-model"
+description = "Software Intel HD Audio controller with a virtual codec and stream DMA engines, implementing pure_sim::Device, for testing pure-hda"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-sim = { path = "../pure-sim" }
+pure-hda = { path = "../pure-hda" }
+
+[lints]
+workspace = true
