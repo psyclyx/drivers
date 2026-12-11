@@ -29,12 +29,12 @@ caller's) · ✗ out of scope (see end).
 | SDHCI (SD/eMMC host) | drivers/mmc/host/sdhci*.c | ✓ | Q |
 | TPM 2.0: tpm_tis, tpm_crb | drivers/char/tpm | ✓ | Q (swtpm) |
 | i2c-designware, i2c-i801 (SMBus), I2C-HID | drivers/i2c/busses, hid/i2c-hid | ✓ | Q (i801) / M |
-| Intel LPSS (SPI/I2C/UART glue), intel-spi flash | drivers/mfd, spi | | M |
+| Intel LPSS (SPI/I2C/UART glue), intel-spi flash | drivers/mfd, spi | ✓ | M |
 | UFS host controller (phones, some laptops) | drivers/ufs | ✓ | Q |
 | dwc3 (USB3 DRD on ARM SoCs, Intel) | drivers/usb/dwc3 | | M |
 | virtio gpu/input/console/scsi/rng/balloon | drivers/virtio, gpu/drm/virtio | ✓ | Q |
 | EFI/simple framebuffer, bochs | drivers/video/fbdev, gpu/drm/tiny | ✓ | Q |
-| Intel MEI (ME interface) | drivers/misc/mei | | M |
+| Intel MEI (ME interface) | drivers/misc/mei | ✓ | M |
 | Thunderbolt / USB4 connection manager | drivers/thunderbolt | | M |
 | Bluetooth: btusb transport + HCI core | drivers/bluetooth, net/bluetooth/hci_* | ✓ | M (QEMU 5.0+ has no usb-bt-dongle) |
 | UVC webcam | drivers/media/usb/uvc | | M |
@@ -44,15 +44,15 @@ caller's) · ✗ out of scope (see end).
 
 | Device | Linux source | Status | Test |
 |---|---|---|---|
-| Intel ixgbe (10G) | intel/ixgbe | | M |
+| Intel ixgbe (10G) | intel/ixgbe | ✓ | M |
 | Intel i40e / ice (25–100G, AdminQ) F | intel/i40e, intel/ice | | M |
 | Broadcom tg3, bnxt_en F | broadcom/tg3, bnxt | | M |
 | Mellanox mlx5 core/eth (command interface, EQ/CQ/WQ) F | mellanox/mlx5/core | | M |
-| LSI mpt3sas, megaraid_sas F | drivers/scsi | | Q (megasas) |
+| LSI mpt3sas, megaraid_sas F | drivers/scsi | ✓ megaraid_sas (MFI; Fusion and mpt3sas not started) | Q (megasas) |
 | smartpqi F | drivers/scsi/smartpqi | | M |
 | IPMI (KCS/BT interface) | drivers/char/ipmi | ✓ | Q |
 | NVMe over TCP (host) | drivers/nvme/host/tcp.c | | M |
-| Intel IOMMU (VT-d) / AMD IOMMU / SMMUv3 | drivers/iommu | | Q (smmuv3, intel-iommu) |
+| Intel IOMMU (VT-d) / AMD IOMMU / SMMUv3 | drivers/iommu | ✓ intel-iommu, ✓ smmu-v3 | Q (smmuv3, intel-iommu) |
 | AMD/Intel SATA/USB chipset quirks | spread | | — |
 
 ## Tier 3: wireless and firmware-heavy (host side only)

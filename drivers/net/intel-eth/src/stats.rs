@@ -276,16 +276,37 @@ pub struct HwStats {
 
 /// One register read of an update: add the value to a counter, or read
 /// only to clear (the high half of an octet pair whose low half was
-/// taken).
-#[derive(Clone, Copy)]
-pub struct Read {
+/// taken). Generic over the counter struct `S`: [`HwStats`] for the
+/// `e1000` families, a family's own (ixgbe's) through
+/// [`reads!`](crate::reads)`[in S; ..]` and [`accumulate`].
+pub struct Read<S = HwStats> {
     /// The register.
     pub offset: usize,
     /// The counter it adds to, if any.
-    pub into: Option<fn(&mut HwStats) -> &mut u64>,
+    pub into: Option<fn(&mut S) -> &mut u64>,
 }
 
-impl core::fmt::Debug for Read {
+impl<S> Clone for Read<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<S> Copy for Read<S> {}
+
+/// Add each read in `list`, in order, to its counter in `stats`.
+/// `read(offset)` reads a register, so the arithmetic is testable without
+/// a device.
+pub fn accumulate<S>(stats: &mut S, list: &[Read<S>], mut read: impl FnMut(usize) -> u32) {
+    for r in list {
+        let v = u64::from(read(r.offset));
+        if let Some(f) = r.into {
+            let c = f(stats);
+            *c = c.wrapping_add(v);
+        }
+    }
+}
+
+impl<S> core::fmt::Debug for Read<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "Read({:#x}, {})", self.offset, self.into.is_some())
     }
@@ -301,8 +322,29 @@ impl core::fmt::Debug for Read {
 /// s.accumulate(LIST, |o| if o == stats::GORCL { 7 } else { 1 });
 /// assert_eq!(s.gorc, 7);
 /// ```
+///
+/// A family with its own counter struct names it first, `in Type;`:
+///
+/// ```
+/// use intel_eth::stats::{Read, accumulate};
+/// #[derive(Default)]
+/// struct Mine { crc: u64 }
+/// const LIST: &[Read<Mine>] = intel_eth::reads![in Mine; crc <- 0x4000, _ <- 0x4004];
+/// let mut s = Mine::default();
+/// accumulate(&mut s, LIST, |o| (o & 0xF) as u32 + 1);
+/// assert_eq!(s.crc, 1);
+/// ```
 #[macro_export]
 macro_rules! reads {
+    (in $S:ty; $($f:tt <- $o:expr),* $(,)?) => {
+        &[$($crate::reads!(@in $S; $f $o)),*]
+    };
+    (@in $S:ty; _ $o:expr) => {
+        $crate::stats::Read::<$S> { offset: $o, into: None }
+    };
+    (@in $S:ty; $f:ident $o:expr) => {
+        $crate::stats::Read::<$S> { offset: $o, into: Some(|s: &mut $S| &mut s.$f) }
+    };
     ($($f:tt <- $o:expr),* $(,)?) => {
         &[$($crate::reads!(@one $f $o)),*]
     };
@@ -337,14 +379,8 @@ impl HwStats {
     /// The register half of an update: each read in `list`, in order,
     /// added to its counter. `read(offset)` reads a register, so the
     /// arithmetic is testable without a device.
-    pub fn accumulate(&mut self, list: &[Read], mut read: impl FnMut(usize) -> u32) {
-        for r in list {
-            let v = u64::from(read(r.offset));
-            if let Some(f) = r.into {
-                let c = f(self);
-                *c = c.wrapping_add(v);
-            }
-        }
+    pub fn accumulate(&mut self, list: &[Read], read: impl FnMut(usize) -> u32) {
+        accumulate(self, list, read);
     }
 
     /// The derived interface counters (linux: `igc_update_stats()`,

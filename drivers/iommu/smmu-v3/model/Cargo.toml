@@ -1,0 +1,23 @@
+[package]
+name = "pure-smmu-v3-model"
+description = "Software Arm SMMUv3 (registers, command and event queues, stream/context tables, a stage-1 table walker with configuration and TLB caches) implementing pure_sim::Device, for testing pure-smmu-v3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "smmu_v3_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-smmu-v3"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+smmu-v3.workspace = true
+
+[lints]
+workspace = true

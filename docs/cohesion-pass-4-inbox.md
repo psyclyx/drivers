@@ -3,23 +3,17 @@
 Follow-ups left open at the end of pass 4 (Phase 5 landed or decided
 everything else; docs/cohesion-pass-4.md "Outcome" lists what landed and
 what was decided against). One line of reason each. Delete items as they
-land.
-
-## hw / probe
-- Mapping `hw::NotAmba` into a crate's error: pl011 and pl031 carry a
-  `Config::for_amba_regs` because `errors!` gives no hook for "this
-  foreign error is `Gone`/`Unsupported::NotX`" (orphan rule on the alias).
-  An `errors!` row form or a `From<NotAmba>` in `hw::Error` would let them
-  write `Config::for_amba(AmbaId::identify(&regs)?, ..)`.
+land. Wave 6 (lane G) landed the audit/removal-sweep gaps, `hw::AmbaVocab`
+(`From<NotAmba>`), the hotplug link check's `Gone`, and igb's QEMU
+`phy_cfg_done` bound.
 
 ## Harness
 - Per-operation MMIO counts in the QEMU metrics summary (P4-f's last
-  part): needs every scenario's register block wrapped in `probe::Traced`,
-  one edit per scenario file, owned by each family.
-- igb times out on `PhyCfgDone` twice per QEMU run (100 ms each): QEMU's
-  82576 never sets `EEMNGCTL.CFG_DONE`, and Linux likewise only logs the
-  timeout. Harmless; a QEMU-specific `phy_cfg_done` bound in the scenario's
-  `Config` would save the 200 ms.
+  part): needs every scenario's register block wrapped in `probe::Traced`.
+  The one central place (`bus::bar`) returns `VolatileMmio`, named 81
+  times across the scenario files; changing its type breaks every family's
+  scenario, including the ones other wave-6 lanes were writing. Do it in
+  a pass with no concurrent scenario authors, one edit per scenario file.
 
 ## Drivers
 - e1000e statistics on `intel_eth::stats`: its update is not a register
@@ -28,12 +22,18 @@ land.
 - r8169 RTL8127 RSS: a shadow of rx buffer addresses for
   `reset_descriptors` (Linux `rx_buf_dma_addr[]`) belongs with RSS
   support, which the driver does not have yet.
-- Audit/removal-sweep gaps (missed by Phase 4): i2c-i801, i2c-designware,
-  i2c-hid, bochs, simplefb have no `tests/audit.rs` / `Removal` sweep;
-  igb's sweep still uses `GoneAfter` without `Sim::run_within`; i2c-hid's
-  `tests/send.rs` uses private stubs, not `hw::testing::{ZeroMmio,
-  ZeroConfig}`; i801 keeps `retries: u8` on `Config`, not `Retries`.
-- pci `SlotPort::check_link` and the hotplug presence wait still treat an
-  all-ones read as "not yet": a removed port waits out its bound and
-  reports `LinkDown`, not `Gone` (behaviour change for hotplug; needs its
-  own regression scenario).
+- igb: `AutoReadDone` also times out once per QEMU run (10 ms, logged
+  only); a QEMU bound like `phy_cfg_done`'s would drop it.
+- i2c-designware keeps its own `lpss.rs` and LPSS id rows; retire them in
+  favour of `intel-lpss` (a cross-check test keeps the 190 rows equal).
+- megaraid-sas `IoQueue` has `state()` but no `from_parts`.
+
+## Wave 6 follow-ups
+- `subsys/iommu`: smmu-v3 and intel-iommu READMEs each map their shape
+  (Controller / invalidation queue / `Domain` + `Flush` / attach) onto
+  the other's; lift the trait once both are reviewed side by side.
+- smmu-v3: `GERRORN` is acknowledged from both `IrqHandle` and `CmdQueue`;
+  concurrent acks on two CPUs can lose one (the error re-raises once).
+  Give one context sole ownership of the acknowledge.
+- SFF-8472 codec lives in ixgbe's `wire::sfp`; move to a spec crate when
+  a second family needs it.

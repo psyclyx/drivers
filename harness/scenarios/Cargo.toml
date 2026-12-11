@@ -31,6 +31,7 @@ sdhci = { workspace = true, optional = true }
 xhci = { workspace = true, optional = true }
 usb = { workspace = true, optional = true, features = ["storage", "hid"] }
 usb-uas = { workspace = true, optional = true }
+megaraid-sas = { workspace = true, optional = true }
 usb-audio = { workspace = true, optional = true }
 e1000e = { workspace = true, optional = true }
 igb = { workspace = true, optional = true }
@@ -49,6 +50,8 @@ ipmi = { workspace = true, optional = true }
 tpm = { workspace = true, optional = true }
 i2c = { workspace = true, optional = true }
 i2c-i801 = { workspace = true, optional = true }
+intel-iommu = { workspace = true, optional = true }
+smmu-v3 = { workspace = true, optional = true }
 # The spec crates scenarios name directly.
 scsi = { workspace = true, optional = true }
 fb = { workspace = true, optional = true }
@@ -77,6 +80,7 @@ usb = ["dep:usb", "dep:scsi", "xhci", "xhci/usb"]
 usb-classes = ["usb", "dep:usb-uas", "dep:usb-audio"]
 pci = []                                            # pure-pci is always in; this adds pci_port_services
 ufs = ["dep:ufs", "dep:scsi"]
+megaraid-sas = ["dep:megaraid-sas", "dep:scsi"]
 sdhci = ["dep:sdhci"]
 # Bring nvme + ahci + virtio-blk (virt) or nvme + ahci + hda (q35) up at once
 # on `PollingHal`, round-robin, without an executor.
@@ -84,6 +88,7 @@ concurrent = ["nvme", "ahci", "virtio", "hda"]
 # aarch64 `virt` only.
 arm-timer = ["dep:arm-timer"]
 gic = ["dep:gic", "arm-timer"]
+smmu-v3 = ["dep:smmu-v3", "nvme"]                # translates the NVMe controller
 pl011 = []
 pl031 = ["dep:pl031"]
 # x86 q35 only: PC platform devices at fixed ports/addresses.
@@ -96,6 +101,7 @@ uart8250 = []
 ipmi = ["dep:ipmi"]
 tpm = ["dep:tpm"]
 i2c-i801 = ["dep:i2c-i801", "dep:i2c"]
+intel-iommu = ["dep:intel-iommu", "nvme"]           # translates the NVMe controller through VT-d
 # Deliberately take a CPU exception to check the vector table and the
 # exit-code plumbing; the run must end with status 2.
 selftest-exception = []

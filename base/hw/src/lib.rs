@@ -103,7 +103,7 @@ mod proofs;
 #[cfg(test)]
 const DEVICE: &str = "test";
 
-pub use amba::{AmbaId, NotAmba};
+pub use amba::{AmbaId, AmbaVocab, NotAmba};
 pub use array_mmio::ArrayMmio;
 pub use bits::{Bits, Field, Register};
 pub use bytes::{ByteSource, DmaBytes};

@@ -54,7 +54,7 @@ hw::errors! {
         /// `SMBHSTSTS_DEV_ERR` with `SMBAUXSTS_CRCE`: PEC mismatch.
         Pec => "PEC error",
         /// `SMBHSTSTS_BUS_ERR`: transaction collision ("Lost arbitration";
-        /// retried `Config::retries` times before it is returned).
+        /// retried `Retries::arbitration` times before it is returned).
         ArbitrationLost => "lost arbitration",
         /// `SMBHSTSTS_FAILED` on a transaction this driver did not kill: the
         /// host was told to stop (`SMBHSTCNT_KILL`) by another agent, such

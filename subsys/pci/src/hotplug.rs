@@ -15,6 +15,7 @@
 //! the new functions ([`crate::assign::assign_below`]).
 
 use hw::pci::ConfigMmio;
+use hw::wait::Waited;
 use hw::{Diag, Field, PciConfig, Reg, Sleep, wait};
 
 use crate::caps::PcieCap;
@@ -281,31 +282,55 @@ impl<C: PciConfig> SlotPort<C> {
     /// [`Timeouts::link_settle`]; without link-active reporting, the
     /// whole [`Timeouts::link`] limit plus the settle time), wait for
     /// presence (whose timeout Linux ignores), and refuse an untrained
-    /// link ([`Fault::LinkDown`]).
+    /// link ([`Fault::LinkDown`]). A port whose `LNKSTA` or `SLTSTA` reads
+    /// all ones has left the bus: [`Error::Gone`] at once, not a link that
+    /// never trained after the whole bound.
     pub async fn check_link<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<(), Error> {
+        let regs = ConfigMmio::new(&self.cfg);
+        let lnksta: Reg<u16> = Reg::new(usize::from(self.exp.at(PCI_EXP_LNKSTA)));
         if self.link_active_reporting {
-            let up = wait::until(
+            let dllla = Field::bit(PCI_EXP_LNKSTA_DLLLA.trailing_zeros());
+            let up = wait::bit(
                 hal,
                 Wait::LinkActive { active: true },
+                &regs,
+                lnksta,
+                dllla,
+                true,
                 self.timeouts.link,
-                || self.link_active().then_some(()),
             )
             .await;
-            if up.is_err() {
-                return Err(Fault::LinkDown.into());
+            match up {
+                Ok(_) => {}
+                Err(Waited::Gone { .. }) => return Err(Error::Gone),
+                Err(Waited::TimedOut { .. }) => return Err(Fault::LinkDown.into()),
             }
             hal.sleep(self.timeouts.link_settle).await;
         } else {
             hal.sleep(self.timeouts.link.limit + self.timeouts.link_settle)
                 .await;
         }
-        // linux: pcie_wait_for_presence() returns nothing.
-        let present = wait::until(hal, Wait::Presence, self.timeouts.presence, || {
-            self.card_present().then_some(())
-        })
+        let sltsta: Reg<u16> = Reg::new(usize::from(self.exp.at(PCI_EXP_SLTSTA)));
+        let pds = Field::bit(PCI_EXP_SLTSTA_PDS.trailing_zeros());
+        let present = wait::bit(
+            hal,
+            Wait::Presence,
+            &regs,
+            sltsta,
+            pds,
+            true,
+            self.timeouts.presence,
+        )
         .await;
+        if let Err(Waited::Gone { .. }) = present {
+            return Err(Error::Gone);
+        }
+        // linux: pcie_wait_for_presence() returns nothing.
         hw::ignore(hal, Wait::Presence, present);
         let lnk = self.exp.read16(&self.cfg, PCI_EXP_LNKSTA);
+        if lnk == u16::MAX {
+            return Err(Error::Gone);
+        }
         if lnk & PCI_EXP_LNKSTA_LT != 0 || lnk & PCI_EXP_LNKSTA_NLW == 0 {
             return Err(Fault::LinkDown.into());
         }

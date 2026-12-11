@@ -7,8 +7,8 @@
 
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use hw::ArrayMmio;
 use hw::amba::{AMBA_CID, PCELL_ID, PERIPH_ID};
+use hw::{AmbaId, ArrayMmio};
 use pl031::wire::stv2::Stv2Time;
 use pl031::{Config, Controller, RtcTime};
 
@@ -38,10 +38,18 @@ fn bench(c: &mut Criterion) {
         sec: 7,
     };
     let arm = regs(0x0004_1031);
-    let rtc = Controller::new(&arm, Config::for_amba_regs(&arm).unwrap()).unwrap();
+    let rtc = Controller::new(
+        &arm,
+        Config::for_amba_checked(AmbaId::identify(&arm).unwrap()).unwrap(),
+    )
+    .unwrap();
     arm.set_word(0x00, now.to_secs().cast_unsigned() as u32);
     let st = regs(0x0028_0031);
-    let rtc2 = Controller::new(&st, Config::for_amba_regs(&st).unwrap()).unwrap();
+    let rtc2 = Controller::new(
+        &st,
+        Config::for_amba_checked(AmbaId::identify(&st).unwrap()).unwrap(),
+    )
+    .unwrap();
     let e = Stv2Time::encode(&now, None).unwrap();
     st.set_word(0x00, e.time.0);
     st.set_word(0x30, e.bcd_year);

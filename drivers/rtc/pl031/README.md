@@ -45,13 +45,11 @@ context its own value; `take_irq()` reads `MIS`, acknowledges the alarm and
 returns the causes (`Irq`, `.alarm()`), with no environment parameter, so
 it cannot wait or log. The cell keeps its state in its registers, so there
 is nothing to apply afterwards (no `on_irq`). The configuration comes from
-the id: `Config::for_amba_regs(&regs)` reads `PeriphID` through
-`hw::AmbaId::identify` and looks it up, returning `Error::Gone` when an id
-register reads all ones (a departed cell) and `Unsupported::NotPl031` for
-any other page; `Config::for_amba(id)` takes an id the firmware already
-supplied. (Unlike the deleted `for_pci_config` one-liners, it carries the
-gone/not-a-PrimeCell split, which `?` cannot: `Error` is `hw::Error<Vocab>`,
-so the crate cannot implement `From<hw::NotAmba>` for it.)
+the id: `Config::for_amba_checked(AmbaId::identify(&regs)?)?` reads
+`PeriphID` and looks it up; `Error::Gone` when an id register reads all
+ones (a departed cell), `Unsupported::NotPl031` for any other page (the
+crate's `Vocab` implements `hw::AmbaVocab`, which gives `From<NotAmba>`).
+`Config::for_amba(id)` takes an id the firmware already supplied.
 
 ## Verification
 
@@ -59,7 +57,7 @@ so the crate cannot implement `From<hw::NotAmba>` for it.)
 |-----------|------|-----|
 | Calendar and BCD | T3 | In `pure-rtc` (the harnesses that were here moved with the code) |
 | `wire::stv2`, `rtc_valid_range` | T3 | Kani `stv2_roundtrip` (every field of the packed word), `stv2_year_bcd`, `stv2_reset_fix`, `range_check`; Linux encodings |
-| `Controller` | T2 | scenario tests against the model: attach reads only; probe enables once; time round-trips and advances; alarm fires and is acknowledged; no alarm without the interrupt enabled; ST v2's date word and the reset weekday fix; faults (dead alarm times out, not a PL031 (`Unsupported::NotPl031`), vanished cell at the PeriphID read (`Config::for_amba_regs`: `Gone`), at attach and after it: `Gone` from `enable`, `is_enabled`, `read_time`, `read_alarm`, `alarm_irq_enable`, `IRQ_NONE` from `take_irq`; an all-ones counter on a live cell is still a time); proptests `time_roundtrips_on_every_variant`, `alarm_fires_exactly_on_time` |
+| `Controller` | T2 | scenario tests against the model: attach reads only; probe enables once; time round-trips and advances; alarm fires and is acknowledged; no alarm without the interrupt enabled; ST v2's date word and the reset weekday fix; faults (dead alarm times out, not a PL031 (`Unsupported::NotPl031`), vanished cell at the PeriphID read (`AmbaId::identify(&regs)?`: `Gone`), at attach and after it: `Gone` from `enable`, `is_enabled`, `read_time`, `read_alarm`, `alarm_irq_enable`, `IRQ_NONE` from `take_irq`; an all-ones counter on a live cell is still a time); proptests `time_roundtrips_on_every_variant`, `alarm_fires_exactly_on_time` |
 | Surprise removal, ordering | T2 | `tests/audit.rs`, every variant: `probe::audit::{fences, sync}` clean over probe, time and alarm (no DMA); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of PeriphID + attach + enable + time + alarm + IRQ: `Gone` or the intact result, never an all-ones time or alarm |
 | Whole stack | T2+ | `pl031_wasm_demo` under `wasmtime`; `boot-qemu` `pl031_rtc` on QEMU 11.1.2: PrimeCell id `0x00141031`, probe, the host's date, an hour forward and back through `LR`, the alarm armed 2 s out and seen in `RIS` after 2.0 s, acknowledged (the QEMU checks bound host-clock steps generously, 30 s, and assert order: the read-back is never behind what was written, the alarm never fires before `MR`) |
 

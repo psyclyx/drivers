@@ -109,11 +109,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-intel-iommu"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-ipmi"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-rtc",
+]
+
+[[package]]
+name = "pure-megaraid-sas"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-scsi",
 ]
 
 [[package]]
@@ -216,7 +231,9 @@ dependencies = [
  "pure-i2c",
  "pure-i2c-i801",
  "pure-i8042",
+ "pure-intel-iommu",
  "pure-ipmi",
+ "pure-megaraid-sas",
  "pure-nvme",
  "pure-pci",
  "pure-pit",

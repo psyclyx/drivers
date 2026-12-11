@@ -8,7 +8,7 @@ use common::*;
 use hw::error::Kind;
 use pl031::ctrl::Alarm;
 use pl031::quirks::Variant;
-use pl031::{Config, Controller, Result, RtcTime};
+use pl031::{Controller, Result, RtcTime};
 use pl031_model::{ModelConfig, RtcModel};
 use probe::fault::{Faulty, GoneAfter, Plan};
 use sim::{DMA_BASE, Sim, SimMmio};
@@ -23,7 +23,7 @@ type Up = (bool, RtcTime, Alarm);
 /// departed cell answers before attach), attach, enable, read the time, set it, arm the
 /// alarm and read it back, take the interrupt.
 fn up<M: hw::Mmio>(m: M) -> Result<Up> {
-    let cfg = Config::for_amba_regs(&m)?;
+    let cfg = probe_config(&m)?;
     let rtc = Controller::new(m, cfg)?;
     let fixed = rtc.enable()?;
     let t = rtc.read_time()?;

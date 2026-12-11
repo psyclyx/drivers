@@ -150,9 +150,10 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `quirks` | T1 | unit test of rows and bits; proptest `quirk_lookup_is_last_match` against a reference loop (a Kani harness would restate the loop) |
 | `ctrl` (sequences) | T2 | 34 scenario tests over `SimI2c`: attach touches nothing, descriptor fetch (bytes on the bus), absent device → `Gone` after two probes 400 µs apart, sleepy part answering the second probe, bad version/length/report-descriptor length, operations before the descriptor refused, reset handshake (SET_POWER ON, RESET, ack read, SET_POWER ON; 60+5+60 ms), no ack → `TimedOut` after 1000 ms, `NO_IRQ_AFTER_RESET` (Hantick row) → 100 ms, slow reset within/beyond the bound, `NO_WAKEUP_AFTER_RESET` (ELAN), report descriptor read after the reset, too-small buffer, parse retry after a failed reset (1 s back-off), parse giving up after 4 attempts with SLEEP clean-up each time, input reports in order and the line dropping, read size capping, reset ack in the input stream, the sync entry, bogus length dropped vs clamped (`BAD_INPUT_SIZE`, Legion Y720 row), `BOGUS_IRQ` storm with and without the quirk, `GET_REPORT` with short and escaped ids (bus bytes), truncation, wrong id → `ReportIdMismatch`, `SET_REPORT` and output reports (bus bytes, model storage), no output register → `Unsupported`, power sleep/wake with the 400 µs retry, suspend/resume quirks (Cirque, ALPS, Goodix), `RE_POWER_ON` (QTEC), vanish → `Gone`, adapter errors passed through, polled mode, descriptor override, devicetree boards, shortened timeouts, lifecycle transitions reported as events; `on_input` also Kani `on_input_is_total` |
 | whole client over a real controller | T2 | 2 tests (`tests/designware.rs`): bring-up, three input reports, escaped-id feature round trip, sleep; reset and vanish, all through `pure-i2c-designware` and its model |
+| audits | T2 | 3 tests (`tests/audit.rs`) over the client on `pure-i2c-designware` and its model: `probe::audit::fences`/`sync` clean against `DW_IC` over controller init, bring-up and an input report; surprise removal of the controller's registers (`probe::fault::Removal`, `Sim::run_within`) at each of the 1622 accesses of that run ends `Gone` or `Ok` with no lost read; regression `a_vanished_adapter_is_gone_not_a_bus_fault` |
 | end to end | T1 | proptests `random_reports_through_the_model` (random `wMaxInputLength` and report sequences), `set_get_roundtrip` (any type/id/data) |
 
-* Tests: 58 (6 unit, 35 scenario, 11 property, 2 DesignWare, 1 `Send` check, 2 model). Two unit tests and two property tests of the report descriptor moved to `pure-hid` with the code.
+* Tests: 61 (6 unit, 35 scenario, 11 property, 2 DesignWare, 3 audit, 1 `Send` check, 2 model). Two unit tests and two property tests of the report descriptor moved to `pure-hid` with the code.
 * Kani: `scripts/kani.sh -p pure-i2c-hid` → 11 harnesses, 11 verified, 0 failures (slowest `wire_lengths_are_total`; the rest under 5 s).
 * Miri (before cohesion pass 4, not re-run): the unit and scenario tests (42) passed under `miri test` (`MIRIFLAGS=-Zmiri-disable-isolation`).
 * T4 (trace equivalence with Linux) is not claimed: the scenarios assert
@@ -174,8 +175,10 @@ cohesion pass 4 and not re-run since:
 | `read_input_simi2c` | 56 ns | a whole input read: driver + `SimI2c` + model + `TargetBus` (upper bound on the driver's share) |
 | `get_report_simi2c` | 116 ns | a whole `GET_REPORT` with an escaped id, same stack |
 
-Control futures (`tests/send.rs`, debug build; `Send` over an adapter that
-is): `identify` 344 bytes, `parse` 680 bytes, `read_input` 280 bytes.
+Control futures (`tests/send.rs`, debug build; `Send` over
+`pure-i2c-designware` on `hw::testing::PresetMmio` with `NopHal`, so the
+sizes include the adapter's transfer future): `identify` 1320 bytes,
+`parse` 1656 bytes, `read_input` 1248 bytes.
 
 A real input read is bounded by the bus: 6 bytes plus address at 400 kHz
 is about 170 µs.

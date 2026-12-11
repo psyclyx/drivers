@@ -56,7 +56,7 @@
 //! ## Wiring it into a kernel
 //!
 //! ```text
-//! cfg  = Config::for_amba_regs(&regs, uartclk)?   // PeriphID -> pl011_ids row, FIFO from the revision (Gone: id all ones)
+//! cfg  = Config::for_amba_checked(AmbaId::identify(&regs)?, uartclk)?   // PeriphID -> pl011_ids row, FIFO from the revision (Gone: id all ones)
 //! port = Port::new(regs, cfg)?
 //! port.startup()                                   // pl011_startup: hwinit, IFLS, CR, RX interrupts
 //! port.set_line(115200, LineControl::N8_1, false)? // pl011_set_termios: FBRD, IBRD, LCRH, CR

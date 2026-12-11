@@ -1,0 +1,23 @@
+[package]
+name = "pure-spi-nor"
+description = "Pure, verified, no_std SPI NOR flash vocabulary: JEDEC JESD216 SFDP parsing (header, Basic Flash Parameter Table, Sector Map, 4-byte Address Instruction Table), the SPI NOR opcode set and the read/program/erase command selection of Linux drivers/mtd/spi-nor/{sfdp,core}.c"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "spi_nor"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

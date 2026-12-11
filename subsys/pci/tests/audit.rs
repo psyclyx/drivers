@@ -311,3 +311,37 @@ fn link_wait_on_a_departed_port_is_gone_at_once() {
     );
     assert!(!ev.iter().any(|e| e.contains("ready after")), "{ev:?}");
 }
+
+/// Regression (cohesion inbox): `SlotPort::check_link` treated an all-ones
+/// `LNKSTA` (and the presence wait an all-ones `SLTSTA`) as "not yet", so a
+/// hotplug port that left the bus waited out the whole link bound and
+/// reported `LinkDown`. Both waits are `wait::bit` over `ConfigMmio` now:
+/// `Gone` at once, the wait reported as finding the device gone.
+#[test]
+fn slot_link_check_on_a_departed_port_is_gone_at_once() {
+    let (m, _ids) = std_model(ModelConfig::default());
+    let (sim, ctrl) = world(m);
+    let topo = bring_up(&sim, &ctrl);
+    let port = *topo.find_bdf(Bdf::new(0, 2, 0)).expect("slot port");
+    let sp = pci::hotplug::SlotPort::new(
+        ctrl.function(port.bdf),
+        port.pcie.expect("pcie"),
+        *ctrl.timeouts(),
+    )
+    .expect("slot");
+    sim.with_device(|d, _| d.vanish());
+    let t0 = sim.now();
+    assert_eq!(sim.run(sp.check_link(&sim)), Err(pci::Error::Gone));
+    let spent = sim.now().since(t0);
+    let t = ctrl.timeouts();
+    assert!(
+        spent < t.link.limit + t.link_settle + t.presence.poll,
+        "waited {spent:?} on a port that is gone"
+    );
+    let ev = sim.events();
+    assert!(
+        ev.iter().any(|e| e.contains("found the device gone")),
+        "{ev:?}"
+    );
+    assert!(!ev.iter().any(|e| e.contains("Ignored")), "{ev:?}");
+}

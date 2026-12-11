@@ -30,7 +30,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$ROOT/harness/boot-qemu-x86"
 IMG_DIR="${BOOT_QEMU_X86_IMG_DIR:-${BOOT_QEMU_IMG_DIR:-}}"
 TIMEOUT="${BOOT_QEMU_X86_TIMEOUT:-90}"
-FEATURES="${BOOT_QEMU_X86_FEATURES-nvme,ahci,e1000e,hda,virtio,pit,hpet,apic,rtc-cmos,i8042,uart8250,ipmi,tpm,sdhci,i2c-i801,bochs,concurrent}"
+FEATURES="${BOOT_QEMU_X86_FEATURES-nvme,ahci,e1000e,hda,virtio,pit,hpet,apic,rtc-cmos,i8042,uart8250,ipmi,tpm,sdhci,i2c-i801,intel-iommu,bochs,megaraid-sas,concurrent}"
 PROFILE=release
 BUILD=1
 ELF=""
@@ -90,10 +90,12 @@ mkdir -p "$IMG_DIR"
 [ -f "$IMG_DIR/vblk.img" ] || truncate -s 64M "$IMG_DIR/vblk.img"
 [ -f "$IMG_DIR/vblkp.img" ] || truncate -s 64M "$IMG_DIR/vblkp.img"
 [ -f "$IMG_DIR/sd.img" ] || truncate -s 64M "$IMG_DIR/sd.img"
+[ -f "$IMG_DIR/megasas.img" ] || truncate -s 64M "$IMG_DIR/megasas.img"
 
 qemu=(
   qemu-system-x86_64
   -M q35 -smp 1 -m 512M
+  -device intel-iommu,intremap=off,caching-mode=on   # pure-intel-iommu (DMAR at 0xfed90000); translation stays off outside its scenario
   -display none -nodefaults -serial stdio -serial null -monitor none
   -no-reboot
   -device isa-debug-exit,iobase=0xf4,iosize=0x4
@@ -120,6 +122,9 @@ qemu=(
   -device sdhci-pci,id=sdhci0
   -device sd-card,drive=sd0
   -drive if=none,id=sd0,file="$IMG_DIR/sd.img",format=raw
+  -device megasas-gen2,id=mr0
+  -device scsi-hd,drive=mr0d,bus=mr0.0,scsi-id=0
+  -drive if=none,id=mr0d,file="$IMG_DIR/megasas.img",format=raw
   -device VGA   # pure-bochs: -vga std, DISPI over the 0x1ce/0x1cf ports
 )
 [ "${BOOT_QEMU_X86_GDB:-0}" = 1 ] && qemu+=(-s -S)

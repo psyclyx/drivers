@@ -11,6 +11,12 @@ use sim::{DMA_BASE, Sim, SimMmio};
 pub type S = Sim<RtcModel>;
 pub type R = Controller<SimMmio<RtcModel>>;
 
+/// The PeriphID path a probe without a firmware-supplied id takes: the id
+/// read from the page, then the `pl031_ids[]` row.
+pub fn probe_config(regs: &impl hw::Mmio) -> pl031::Result<Config> {
+    Config::for_amba_checked(AmbaId::identify(regs)?)
+}
+
 /// The configuration Linux binds for a variant's PeriphID.
 pub fn config(variant: Variant) -> Config {
     let vendor = match variant {
@@ -27,14 +33,14 @@ pub fn config(variant: Variant) -> Config {
 }
 
 /// A simulation around a model of `variant`, with the driver attached
-/// through the PeriphID path (`Config::for_amba_regs`).
+/// through the PeriphID path ([`probe_config`]).
 pub fn world(variant: Variant) -> (S, R) {
     let model = ModelConfig {
         variant,
         ..ModelConfig::default()
     };
     let sim = Sim::new(RtcModel::new(model), DMA_BASE);
-    let cfg = Config::for_amba_regs(&sim.mmio()).expect("a PL031 PeriphID");
+    let cfg = probe_config(&sim.mmio()).expect("a PL031 PeriphID");
     assert_eq!(cfg, config(variant));
     let rtc = Controller::new(sim.mmio(), cfg).expect("rtc attaches");
     (sim, rtc)

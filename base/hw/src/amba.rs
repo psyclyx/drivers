@@ -8,6 +8,7 @@
 //! must read as `0xb105f00d`. The drivers here key their vendor tables on
 //! the same `(id, mask)` pairs their Linux counterparts do.
 
+use crate::error::{Error, Vocabulary};
 use crate::mmio::Mmio;
 
 /// Offset of `PeriphID0`; `PeriphID1..3` follow at 4-byte strides.
@@ -105,6 +106,51 @@ pub enum NotAmba {
         /// The cell id read.
         cid: u32,
     },
+}
+
+/// A crate vocabulary that names "this page is not a PrimeCell" with one
+/// of its own `Unsupported` rows, so [`NotAmba`] converts into the crate's
+/// error with `?`: an id register reading all ones is `Error::Gone`, any
+/// other non-PrimeCell page is [`NOT_PRIME_CELL`](Self::NOT_PRIME_CELL).
+/// One line beside the crate's `errors!` table (the orphan rule keeps the
+/// `From` impl here, in `hw`):
+///
+/// ```
+/// pub const DEVICE: &str = "pl031";
+/// hw::errors! {
+///     pub enum Unsupported { NotPl031 => "peripheral id is not a PL031" }
+/// }
+/// impl hw::amba::AmbaVocab for Vocab {
+///     const NOT_PRIME_CELL: Unsupported = Unsupported::NotPl031;
+/// }
+///
+/// fn identify(page: &impl hw::Mmio) -> Result<hw::AmbaId> {
+///     Ok(hw::AmbaId::identify(page)?)
+/// }
+///
+/// fn main() {
+///     let page = hw::ArrayMmio::<1024>::new();
+///     assert_eq!(identify(&page), Err(Error::Unsupported(Unsupported::NotPl031)));
+///     page.set_word(hw::amba::PERIPH_ID, u32::MAX);
+///     assert_eq!(identify(&page), Err(Error::Gone));
+/// }
+/// ```
+pub trait AmbaVocab: Vocabulary {
+    /// The crate's "not this cell" row, for a page whose `PCellID` is
+    /// wrong.
+    const NOT_PRIME_CELL: Self::Unsupported;
+}
+
+impl<V: AmbaVocab> From<NotAmba> for Error<V> {
+    /// `Gone` stays `Gone`; a page that is not a PrimeCell is the crate's
+    /// [`AmbaVocab::NOT_PRIME_CELL`].
+    #[inline]
+    fn from(n: NotAmba) -> Self {
+        match n {
+            NotAmba::Gone => Self::Gone,
+            NotAmba::NotPrimeCell { .. } => Self::Unsupported(V::NOT_PRIME_CELL),
+        }
+    }
 }
 
 /// `AMBA_VENDOR_ARM`.

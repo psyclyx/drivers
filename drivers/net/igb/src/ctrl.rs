@@ -1686,7 +1686,13 @@ impl<M: Mmio> Controller<M> {
                 }
             }
             self.remote_rx_since = None;
+            // The flow-control bits Linux reads for the message; a CTRL of
+            // all ones (bit 1 is reserved) is a device that left after the
+            // link check, not a link that came up.
             let ctrl = hw.read(CTRL);
+            if ctrl.0 == u32::MAX {
+                return Err(Error::Gone);
+            }
             log!(
                 hal,
                 Info,

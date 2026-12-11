@@ -84,9 +84,10 @@ mode) or the display vanish.
 | `sysfb` | T3 | Kani `relocation_stays_in_the_bar`; unit tests for parse/create and relocation |
 | Binding scenarios | T2 | 6: EFI GOP BGR → `XRGB8888` (GOP-derived and firmware `screen_info` agree), RGB and bit-mask formats with padded strides, VESA 64 KiB units, every `SIMPLEFB_FORMATS` name through the DT path, the sysfb path agrees with efidrm, a 64-bit base; each drawn with `fb` and read back from the panel |
 | Fault handling | T2 | 8: zero width, short stride, stride beyond memory, too little memory, no base, text mode and a vanished display, layouts efidrm does not bind (BGR565, indexed, BLT-only), unknown format name and a short mapping |
+| Audits (`tests/audit.rs`) | T2 | 2: binding (both paths) and drawing a frame leave the trace empty, so the fence and sync audits and the removal sweep are vacuous (no registers, no DMA: the crate takes no `Mmio` or `DmaBuffer`); the sweep's one index, a display gone before bind, binds the same controller from what firmware left and still makes no access. The empty-trace assertion forces a real audit if the driver ever touches the device |
 | Whole stack | T2+ | `simplefb_wasm_demo` under `wasmtime` |
 
-Counts: 12 unit tests, 16 scenario/property tests; `scripts/kani.sh -p
+Counts: 12 unit tests, 18 scenario/property/audit tests; `scripts/kani.sh -p
 pure-simplefb` runs 6 harnesses, the slowest 0.7 s. `size / height` with a
 symbolic height runs past the gate's budget in Kani, so the binding harness
 fixes the height (a power of two) and the proptests cover all heights.

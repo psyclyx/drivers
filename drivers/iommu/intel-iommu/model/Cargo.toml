@@ -1,0 +1,23 @@
+[package]
+name = "pure-intel-iommu-model"
+description = "Software Intel VT-d remapping unit (GCMD/GSTS handshakes, root/context/second-level walks, context cache and IOTLB with caching mode, register and queued invalidation, fault recording) implementing pure_sim::Device, for testing pure-intel-iommu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "intel_iommu_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-intel-iommu"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+intel-iommu.workspace = true
+
+[lints]
+workspace = true

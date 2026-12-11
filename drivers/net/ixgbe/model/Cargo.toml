@@ -1,0 +1,25 @@
+[package]
+name = "pure-ixgbe-model"
+description = "Software Intel 82599/X540/X550 model implementing pure_sim::Device, for testing pure-ixgbe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ixgbe_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-ixgbe"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+ixgbe.workspace = true
+eth.workspace = true
+intel-eth.workspace = true
+
+[lints]
+workspace = true

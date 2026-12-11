@@ -138,10 +138,14 @@ impl<E: BusError> From<DescError> for Error<E> {
     }
 }
 
-/// The adapter's error, with an address NAK read as the device being gone.
+/// The adapter's error, with an address NAK read as the device being
+/// gone, and an adapter that is gone itself (its registers read all ones,
+/// `ErrorKind::Gone`) as `Gone` too: nothing below the client answers.
+/// (Linux has nothing to fold: `i2c_dw_xfer()` returns what its wait
+/// produced and `i2c_hid_xfer()` passes it up as an errno.)
 #[inline]
 pub fn from_bus<E: BusError>(e: E) -> Error<E> {
-    if e.bus_kind() == ErrorKind::NoAck {
+    if matches!(e.bus_kind(), ErrorKind::NoAck | ErrorKind::Gone) {
         Error::Gone
     } else {
         Error::Device(Fault::Bus(e))

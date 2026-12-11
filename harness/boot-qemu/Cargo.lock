@@ -148,6 +148,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-smmu-v3"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-uart8250"
 version = "0.1.0"
 dependencies = [
@@ -225,6 +232,7 @@ dependencies = [
  "pure-pl031",
  "pure-probe",
  "pure-scsi",
+ "pure-smmu-v3",
  "pure-uart8250",
  "pure-ufs",
  "pure-usb",

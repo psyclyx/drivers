@@ -1,0 +1,28 @@
+[package]
+name = "pure-intel-spi-model"
+description = "Intel PCH SPI flash controller model (hardware and software sequencers, FDATA FIFO, flash descriptor regions, FRACC permissions, protected ranges, BCR write protection, FLOCKDN, busy cycles under virtual time, fault injection) over a pure-spi-nor-model flash, implementing pure_sim::Device, for testing pure-intel-spi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "intel_spi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-intel-spi"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+spi-nor.workspace = true
+spi-nor-model.workspace = true
+intel-spi.workspace = true
+
+[[example]]
+name = "intel_spi_wasm_demo"
+
+[lints]
+workspace = true

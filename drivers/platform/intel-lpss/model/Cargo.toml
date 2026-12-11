@@ -1,0 +1,32 @@
+[package]
+name = "pure-intel-lpss-model"
+description = "Intel LPSS function model (the private block's reset lines, fractional clock divider with update latch, LTR, remap and capabilities around any host controller model held in reset until released, fault injection) implementing pure_sim::Device, for testing pure-intel-lpss and composing it with host controller drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "intel_lpss_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-intel-lpss"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+intel-lpss.workspace = true
+
+[dev-dependencies]
+i2c.workspace = true
+i2c-model.workspace = true
+i2c-designware.workspace = true
+i2c-designware-model.workspace = true
+
+[[example]]
+name = "intel_lpss_wasm_demo"
+
+[lints]
+workspace = true

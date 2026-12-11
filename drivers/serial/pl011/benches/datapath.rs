@@ -7,8 +7,8 @@
 
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use hw::ArrayMmio;
 use hw::amba::{AMBA_CID, PCELL_ID, PERIPH_ID};
+use hw::{AmbaId, ArrayMmio};
 use pl011::wire::Divisor;
 use pl011::{Config, LineControl, Port};
 
@@ -33,7 +33,11 @@ pub fn probe_put(port: &Port<&Regs>, b: u8) -> bool {
 
 fn bench(c: &mut Criterion) {
     let r = regs();
-    let mut port = Port::new(&r, Config::for_amba_regs(&r, 24_000_000).unwrap()).unwrap();
+    let mut port = Port::new(
+        &r,
+        Config::for_amba_checked(AmbaId::identify(&r).unwrap(), 24_000_000).unwrap(),
+    )
+    .unwrap();
     port.startup();
     port.set_line(115_200, LineControl::N8_1, false).unwrap();
     r.set_word(0x18, 1 << 7);

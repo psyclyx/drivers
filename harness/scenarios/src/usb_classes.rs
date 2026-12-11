@@ -500,6 +500,7 @@ pub fn audio_playback(ctx: &mut Ctx) -> Result {
         let mut packets = 0u32;
         let mut periods = 0u32;
         let mut errors = 0u32;
+        let mut missed = 0u32;
         let mut zero = 0u32;
         while hal.now().since(t0) < AUDIO_PLAY {
             // Keep the application side ahead: everything retired is
@@ -520,7 +521,22 @@ pub fn audio_playback(ctx: &mut Ctx) -> Result {
                         packets += 1;
                         retired += r.frames;
                         periods += u32::from(r.period_elapsed);
-                        errors += u32::from(r.status.is_err());
+                        match r.status {
+                            Ok(()) => {}
+                            // xHCI Missed Service (23): the controller passed the
+                            // packet's frame before it was serviced. QEMU's isochronous
+                            // timing follows the host scheduler, so a loaded host
+                            // drops one now and then; Linux counts it and plays on.
+                            Err(usb::TransferError::Host(23)) => missed += 1,
+                            Err(e) => {
+                                println!(
+                                    "  packet {packets} failed: {e:?} ({} bytes) at {} us",
+                                    c.transferred,
+                                    hal.now().since(t0).as_micros()
+                                );
+                                errors += 1;
+                            }
+                        }
                     }
                 }
                 if polled != usb::Polled::Backpressure {
@@ -531,11 +547,15 @@ pub fn audio_playback(ctx: &mut Ctx) -> Result {
         }
         let elapsed = hal.now().since(t0);
         println!(
-            "  played {packets} packets / {retired} frames ({periods} periods, {errors} errors, {zero} empty) in {} ms; {} in flight",
+            "  played {packets} packets / {retired} frames ({periods} periods, {errors} errors, {missed} missed, {zero} empty) in {} ms; {} in flight",
             elapsed.as_millis(),
             play.in_flight()
         );
         ensure!(errors == 0, "{errors} isochronous packets failed");
+        ensure!(
+            missed <= 2,
+            "{missed} isochronous packets missed their frame"
+        );
         ensure!(packets >= 20, "only {packets} packets completed");
         // Full speed: one packet per 1 ms frame, 48 frames each at 48 kHz.
         ensure!(

@@ -15,7 +15,11 @@ use sim::{DMA_BASE, Sim};
 fn main() {
     let sim = Sim::new(Pl011Model::new(ModelConfig::default()), DMA_BASE);
     sim.set_tracing(false);
-    let cfg = Config::for_amba_regs(&sim.mmio(), 24_000_000).expect("a PL011");
+    let cfg = Config::for_amba_checked(
+        hw::AmbaId::identify(&sim.mmio()).expect("a PrimeCell"),
+        24_000_000,
+    )
+    .expect("a PL011");
     let mut port = Port::new(sim.mmio(), cfg).expect("attach");
     println!(
         "PL011 id {:#010x} rev {}: FIFO {} deep, uartclk {} Hz",

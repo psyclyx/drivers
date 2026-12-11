@@ -593,6 +593,7 @@ dependencies = [
  "pure-i2c-designware-model",
  "pure-i2c-hid-model",
  "pure-i2c-model",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -721,6 +722,81 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-intel-iommu"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-intel-iommu-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-intel-iommu-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-intel-iommu",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-intel-lpss"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-designware",
+ "pure-i2c-designware-model",
+ "pure-i2c-model",
+ "pure-intel-lpss-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-intel-lpss-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-designware",
+ "pure-i2c-designware-model",
+ "pure-i2c-model",
+ "pure-intel-lpss",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-intel-spi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-intel-spi-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-spi-nor",
+ "pure-spi-nor-model",
+]
+
+[[package]]
+name = "pure-intel-spi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-intel-spi",
+ "pure-sim",
+ "pure-spi-nor",
+ "pure-spi-nor-model",
+]
+
+[[package]]
 name = "pure-ipmi"
 version = "0.1.0"
 dependencies = [
@@ -739,6 +815,77 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-ipmi",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ixgbe"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-eth",
+ "pure-hw",
+ "pure-intel-eth",
+ "pure-ixgbe-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ixgbe-model"
+version = "0.1.0"
+dependencies = [
+ "pure-eth",
+ "pure-hw",
+ "pure-intel-eth",
+ "pure-ixgbe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-megaraid-sas"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-megaraid-sas-model",
+ "pure-probe",
+ "pure-scsi",
+ "pure-scsi-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-megaraid-sas-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-megaraid-sas",
+ "pure-scsi",
+ "pure-scsi-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mei"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-mei-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mei-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-mei",
  "pure-sim",
 ]
 
@@ -982,6 +1129,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-smmu-v3"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-smmu-v3-model",
+]
+
+[[package]]
+name = "pure-smmu-v3-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-smmu-v3",
+]
+
+[[package]]
+name = "pure-spi-nor"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-spi-nor-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-spi-nor",
+]
+
+[[package]]
 name = "pure-tpm"
 version = "0.1.0"
 dependencies = [
@@ -1183,7 +1367,9 @@ dependencies = [
  "pure-i2c-i801",
  "pure-i8042",
  "pure-igb",
+ "pure-intel-iommu",
  "pure-ipmi",
+ "pure-megaraid-sas",
  "pure-nvme",
  "pure-pci",
  "pure-pit",
@@ -1193,6 +1379,7 @@ dependencies = [
  "pure-rtc-cmos",
  "pure-scsi",
  "pure-sdhci",
+ "pure-smmu-v3",
  "pure-tpm",
  "pure-uart8250",
  "pure-ufs",

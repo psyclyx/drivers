@@ -1,0 +1,23 @@
+[package]
+name = "pure-mei-model"
+description = "Software Intel ME behind the MEI (HECI) circular buffers, implementing pure_sim::Device, for testing pure-mei"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "mei_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-mei"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+mei.workspace = true
+
+[lints]
+workspace = true

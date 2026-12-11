@@ -178,7 +178,10 @@ fields from `bitfield!`, shape, whether a write may publish memory).
   registers and `wait::field`/`bit` (offsets past `u16` read all ones).
 * `amba::AmbaId::identify(regs) -> Result<AmbaId, NotAmba>`: a PrimeCell's
   peripheral id, telling a cell that is gone (an id register read all ones)
-  from a page that is not a PrimeCell; `read_from` is its `.ok()`.
+  from a page that is not a PrimeCell; `read_from` is its `.ok()`. A crate
+  whose `Vocab` implements `amba::AmbaVocab` (one const: its "not this
+  cell" `Unsupported` row) gets `From<NotAmba>` for its `Error`, so a probe
+  writes `Config::for_amba_checked(AmbaId::identify(&regs)?, ..)`.
 
 ### Running futures without an executor
 
@@ -188,7 +191,8 @@ With `Sleep::Delay = time::Deadline` (`hal-baremetal::PollingHal`) a
 sleeping driver yields instead of blocking. `testing::assert_send(&fut)`
 checks a control future is `Send`: build it over `testing::ZeroMmio` (a
 zero-sized `Sync` register block that reads zero), `testing::ZeroConfig`
-(the same for configuration space), `HostDma` and `NopHal`, never polled.
+(the same for configuration space), `HostDma` and `NopHal`, never polled;
+`testing::PresetMmio(&[(offset, word)])` when attach checks an id register.
 `ArrayMmio` is `Cell`-based, so a future holding `&ArrayMmio` is not
 `Send`.
 
@@ -207,9 +211,9 @@ zero-sized `Sync` register block that reads zero), `testing::ZeroConfig`
 | `lifecycle`, `event`, `exec`, `time` | T1 | unit tests and doctests |
 | `pci::pcie` | T1 | field positions against `pci_regs.h`, proptests of the size codes |
 | `DescRing::restore`, `PhaseRing::restore` | T3 | Kani: for every (head, rung, tail) on rings of 2..4 slots, `restore` accepts exactly the triples with the rung tail between head and tail, rebuilds that state (length, owed doorbell) and restores to itself; a rejected triple leaves the ring empty; doctest |
-| `amba::AmbaId`, `testing` | T1 | unit tests: QEMU's PL011/PL031 ids, CoreSight, not-a-PrimeCell, all ones and one id byte register gone mid-read; `ZeroMmio`/`ZeroConfig`/`NopHal` are `Sync` and their futures `Send` |
+| `amba::AmbaId`, `testing` | T1 | unit tests: QEMU's PL011/PL031 ids, CoreSight, not-a-PrimeCell, all ones and one id byte register gone mid-read; `ZeroMmio`/`ZeroConfig`/`PresetMmio`/`NopHal` are `Sync` and their futures `Send`; `PresetMmio` reads its table at every width; AMBA `?` through `AmbaVocab` (doctest) |
 
-Counts: 67 unit tests, 32 doctests, 24 Kani harnesses
+Counts: 68 unit tests, 34 doctests, 24 Kani harnesses
 (`scripts/kani.sh -p hw`).
 
 ## Performance

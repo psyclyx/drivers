@@ -1,6 +1,8 @@
 # pure-intel-eth
 
-The register-level logic Intel's e1000e, igb and igc Ethernet drivers share,
+The register-level logic Intel's e1000e, igb and igc Ethernet drivers share
+(and what of it ixgbe reuses: the advanced descriptors, `EERD`, the
+filter and RSS encodings, the statistics tables),
 written once. Linux implements each of these three times
 (`drivers/net/ethernet/intel/{e1000e,igb,igc}`); here a driver composes them.
 A *family* crate (`docs/cohesion-pass-4.md` D1): `no_std`, no `unsafe`, no
@@ -21,7 +23,7 @@ pause resolution, MII registers, the Toeplitz hash) are `eth`'s.
 | `desc` | the advanced Tx context/data and Rx read/write-back descriptors as one superset codec for igb and igc (launch time, Qbv "first", timestamp register and timer); checksum verdict with the 82576 SCTP erratum; RSS and packet types | `union e1000_adv_tx_desc`, `union igc_adv_tx_desc`, `union *_adv_rx_desc`, `igb_rx_checksum()` |
 | `itr` | adaptive interrupt moderation: latency ranges, `set_itr`, `update_ring_itr` (with a `moderated` flag where igb says "gigabit" and igc "not 10/100"), the `EITR` interval and initial value | `igb_update_itr()` = `igc_update_itr()`, `*_set_itr()`, `*_update_ring_itr()`, `*_write_itr()` |
 | `rss` | key words, the default table, `RETA` packing per layout (82575 bits 7:6, 3-bit, 2-bit), the inverse for models, `MRQC` hash fields and mode | `*_write_rss_key()`, `*_write_rss_indir_tbl()`, `*_setup_mrqc()` |
-| `stats` | the clear-on-read statistics block (`CRCERRS`..`LENERRS`, `SCVPC`), the base and 82575 clear lists, `HwStats`/`NetStats` accumulated through a family's `reads!` tables (igb, igc; e1000e not yet, see its README) | `e1000_clear_hw_cntrs_base()`, `igb_clear_hw_cntrs_82575()`, `igb_update_stats()`, `igc_update_stats()` |
+| `stats` | the clear-on-read statistics block (`CRCERRS`..`LENERRS`, `SCVPC`), the base and 82575 clear lists, `HwStats`/`NetStats` accumulated through a family's `reads!` tables (igb, igc; e1000e not yet, see its README); `Read<S = HwStats>` and `reads![in S; ..]` + `accumulate` let a family with its own counter struct use the same tables (ixgbe) | `e1000_clear_hw_cntrs_base()`, `igb_clear_hw_cntrs_82575()`, `igb_update_stats()`, `igc_update_stats()` |
 
 ### Errors: the driver's own
 
@@ -55,7 +57,7 @@ crate's `desc`, `rss::reta_queue` and `filters` directly.
 | `itr`, `rss` | T3 | Kani: no movement without traffic, `set_itr` lands on a rate, `update_ring_itr` ≤ 1500 and honours the conservative floor, `EITR` interval never zero, `MRQC` fields and mode, `RETA` byte placement; proptests (`reta_queue` inverts `reta_words` per layout, default table monotone) |
 | `mdic`, `nvm::Eerd`, `sem` protocols | T2 | exercised end to end by the igb scenario tests (MDIC never ready and error, `EERD` never done, firmware holding `SW_FW_SYNC`, stuck `SWSM`, slow MDIC/EERD) against the 82576 model; adopted by igc and e1000e (e1000e through its 82574L model: offset check and errors); unit tests of retry, retry exhaustion, no retry when gone and the offset check over a scripted `MDIC` |
 
-Counts: 31 unit tests (proptests included), 21 Kani harnesses
+Counts: 31 unit tests (proptests included), 2 doctests, 21 Kani harnesses
 (`scripts/kani.sh -p intel-eth`, all green).
 
 ## Known gaps

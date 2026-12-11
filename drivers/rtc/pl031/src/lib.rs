@@ -50,7 +50,7 @@
 //! ## Wiring it into a kernel
 //!
 //! ```text
-//! cfg = Config::for_amba_regs(&regs)?      // PeriphID -> pl031_ids row (Gone: id all ones; NotPl031)
+//! cfg = Config::for_amba_checked(AmbaId::identify(&regs)?)?   // PeriphID -> pl031_ids row (Gone: id all ones; NotPl031)
 //! rtc = Controller::new(regs, cfg)?; rtc.enable()?             // CR.EN (Gone: CR all ones)
 //! now = rtc.read_time()?                    // RtcTime (Gone: DR and CR all ones), or read_counter()
 //! rtc.set_alarm(&at, true)?                 // MR (+ YMR on ST v2), ICR, IMSC

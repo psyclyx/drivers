@@ -20,7 +20,7 @@ use igb::regs::IGB;
 use igb::rx::{Rx, RxQueue};
 use igb::tx::TxQueue;
 use igb_model::{IgbModel, ModelConfig};
-use probe::fault::{Faulty, GoneAfter};
+use probe::fault::{Faulty, Removal};
 use probe::{Stamped, audit, decode, metrics::Counters};
 use sim::{DMA_BASE, DmaBuffer, Sim};
 
@@ -84,8 +84,18 @@ fn bring_up_and_data_path_are_synced() {
     assert_eq!(unsynced, [], "igb: DMA accesses without cache maintenance");
 }
 
-type F = Faulty<Mm, GoneAfter>;
-type G<'a> = Controller<&'a F>;
+type F<'r> = Faulty<Mm, &'r Removal>;
+type G<'a> = Controller<&'a F<'a>>;
+
+/// Every bound a step can wait on is far below this; a step that outlives
+/// it is a hang.
+const HANG: core::time::Duration = s(600);
+
+/// One control step under [`HANG`].
+fn step<T>(sim: &S, k: u64, f: impl core::future::Future<Output = T>) -> T {
+    sim.run_within(HANG, f)
+        .unwrap_or_else(|| panic!("igb: a step with the device gone after {k} accesses hung"))
+}
 
 /// How far a run over a vanishing register block got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,20 +108,40 @@ enum Reached {
     Again(LinkEvent, u64),
 }
 
+/// One run over a register block that leaves the bus after `k` accesses.
+struct Run {
+    /// How far it got (`Ok`), or how the driver reported the removal.
+    result: Result<Reached, Kind>,
+    /// Register accesses made (the clean run's count bounds the sweep).
+    accesses: u64,
+    /// Reads answered with all ones because the device was gone.
+    lost: u64,
+}
+
 /// Attach, bring up and configure over a register block that is gone after
-/// `k` accesses, on `sim`, and with `tail` go on past link up (see
-/// [`after_link`]). `Ok((reached, n))`: how far the run got and the
-/// accesses it made; `Err(kind)`: how the driver reported the removal.
-fn gone_after(sim: &S, k: u64, tail: bool) -> Result<(Reached, u64), Kind> {
-    let regs: F = Faulty::new(sim.mmio(), GoneAfter { accesses: k });
+/// `k` accesses (one `Removal`), on `sim`, each control step under
+/// `Sim::run_within`, and with `tail` go on past link up (see
+/// [`after_link`]).
+fn gone_after(sim: &S, k: u64, tail: bool) -> Run {
+    let plan = Removal::after(k);
+    let result = run(sim, &plan, k, tail);
+    Run {
+        result,
+        accesses: plan.accesses(),
+        lost: plan.lost_reads(),
+    }
+}
+
+fn run(sim: &S, plan: &Removal, k: u64, tail: bool) -> Result<Reached, Kind> {
+    let regs: F = Faulty::new(sim.mmio(), plan);
     let kind = |e: igb::Error| e.kind();
     // Short bounds: every wait polls an all-ones register at worst.
     let mut cfg = config();
     cfg.timeouts = fast();
     let mut ctrl = Controller::new(&regs, cfg).map_err(kind)?;
-    sim.run(ctrl.reset(sim)).map_err(kind)?;
-    sim.run(ctrl.validate_nvm_checksum(sim)).map_err(kind)?;
-    let mac = sim.run(ctrl.read_mac_addr(sim)).map_err(kind)?;
+    step(sim, k, ctrl.reset(sim)).map_err(kind)?;
+    step(sim, k, ctrl.validate_nvm_checksum(sim)).map_err(kind)?;
+    let mac = step(sim, k, ctrl.read_mac_addr(sim)).map_err(kind)?;
     assert_eq!(
         mac, MAC,
         "a successful read is the real address (gone after {k})"
@@ -127,26 +157,26 @@ fn gone_after(sim: &S, k: u64, tail: bool) -> Result<(Reached, u64), Kind> {
     )
     .unwrap();
     let bufs = rx_buffers(sim, 8);
-    start(sim, &mut ctrl, &mut tx, &mut rx, &bufs).map_err(kind)?;
+    start(sim, k, &mut ctrl, &mut tx, &mut rx, &bufs).map_err(kind)?;
     let ev = until_link(sim, &mut ctrl, k).map_err(kind)?;
-    let reached = if tail {
-        after_link(sim, &mut ctrl, &mut tx, &mut rx, &bufs, k).map_err(kind)?
+    if tail {
+        after_link(sim, &mut ctrl, &mut tx, &mut rx, &bufs, k).map_err(kind)
     } else {
-        Reached::Link(ev)
-    };
-    Ok((reached, regs.accesses()))
+        Ok(Reached::Link(ev))
+    }
 }
 
 /// `igb_configure()` .. `igb_up()`: rings programmed, buffers posted,
 /// `RDT` rung, interrupts on.
 fn start<'a>(
     sim: &S,
+    k: u64,
     ctrl: &mut G<'a>,
-    tx: &mut TxQueue<&'a F, Dma>,
-    rx: &mut RxQueue<&'a F, Dma>,
+    tx: &mut TxQueue<&'a F<'a>, Dma>,
+    rx: &mut RxQueue<&'a F<'a>, Dma>,
     bufs: &[Dma],
 ) -> Result<(), igb::Error> {
-    sim.run(ctrl.configure(sim, tx, rx, RxMode::default()))?;
+    step(sim, k, ctrl.configure(sim, tx, rx, RxMode::default()))?;
     rx.refill(bufs.iter().map(DmaBuffer::bus_addr));
     rx.ring_doorbell(sim);
     ctrl.up(sim);
@@ -158,7 +188,7 @@ fn until_link(sim: &S, ctrl: &mut G<'_>, k: u64) -> Result<LinkEvent, igb::Error
     let end = sim.now() + s(10);
     let irq = ctrl.irq_handle();
     loop {
-        let (ev, next) = sim.run(ctrl.watchdog(sim))?;
+        let (ev, next) = step(sim, k, ctrl.watchdog(sim))?;
         if matches!(ev, LinkEvent::Up { .. }) {
             return Ok(ev);
         }
@@ -177,8 +207,8 @@ fn until_link(sim: &S, ctrl: &mut G<'_>, k: u64) -> Result<LinkEvent, igb::Error
 fn after_link<'a>(
     sim: &S,
     ctrl: &mut G<'a>,
-    tx: &mut TxQueue<&'a F, Dma>,
-    rx: &mut RxQueue<&'a F, Dma>,
+    tx: &mut TxQueue<&'a F<'a>, Dma>,
+    rx: &mut RxQueue<&'a F<'a>, Dma>,
     bufs: &[Dma],
     k: u64,
 ) -> Result<Reached, igb::Error> {
@@ -209,12 +239,12 @@ fn after_link<'a>(
     ctrl.on_irq(ev);
     ctrl.update_stats()?;
     let gptc = ctrl.stats().gptc;
-    sim.run(ctrl.watchdog(sim))?;
-    sim.run(ctrl.down(sim));
-    sim.run(ctrl.reset(sim))?;
+    step(sim, k, ctrl.watchdog(sim))?;
+    step(sim, k, ctrl.down(sim));
+    step(sim, k, ctrl.reset(sim))?;
     tx.reset();
     rx.reset();
-    start(sim, ctrl, tx, rx, bufs)?;
+    start(sim, k, ctrl, tx, rx, bufs)?;
     let ev = until_link(sim, ctrl, k)?;
     Ok(Reached::Again(ev, gptc))
 }
@@ -223,19 +253,26 @@ fn fresh() -> S {
     Sim::new(IgbModel::new(ModelConfig::default()), DMA_BASE)
 }
 
-/// Sweep removal over `from..=n` (`n`: the clean run's accesses): the
-/// driver reports `Gone`, or finishes with exactly the clean run's
-/// outcome when nothing it decides on was read after the removal (a
-/// semaphore release or a log line's `CTRL` read at the very end).
+/// Sweep removal over `from..=n` (`n`: the clean run's accesses): every
+/// run ends `Gone`, or `Ok` with exactly the clean run's outcome having
+/// read nothing from the departed device (only trailing writes lost).
 /// Returns how many runs finished.
 fn sweep(from: impl Fn(u64) -> u64, tail: bool) -> (u64, u64) {
-    let (clean, n) = gone_after(&fresh(), u64::MAX, tail).expect("clean run");
+    let clean = gone_after(&fresh(), u64::MAX, tail);
+    let (want, n) = (clean.result.expect("clean run"), clean.accesses);
+    assert_eq!(clean.lost, 0);
     let mut finished = 0;
     for k in from(n)..=n {
-        match gone_after(&fresh(), k, tail) {
+        let r = gone_after(&fresh(), k, tail);
+        match r.result {
             Err(Kind::Gone) => {}
-            Ok((r, _)) => {
-                assert_eq!(r, clean, "gone after {k}: a different outcome");
+            Ok(got) => {
+                assert_eq!(got, want, "gone after {k}: a different outcome");
+                assert_eq!(
+                    r.lost, 0,
+                    "igb: gone after {k} of {n} accesses, {} reads of all ones, and Ok",
+                    r.lost
+                );
                 finished += 1;
             }
             Err(e) => panic!("gone after {k} of {n} accesses: {e:?}"),
@@ -249,9 +286,7 @@ fn sweep(from: impl Fn(u64) -> u64, tail: bool) -> (u64, u64) {
 #[test]
 fn surprise_removal_at_every_access_of_bring_up_is_gone() {
     let (finished, n) = sweep(|_| 0, false);
-    eprintln!("igb bring-up: {n} register accesses");
-    // Only the tail after the last decision may finish.
-    assert!(finished <= 12, "{finished} runs finished");
+    eprintln!("igb bring-up: {n} register accesses, {finished} runs lost only writes");
 }
 
 /// Removal after every access past link up: the data path, the interrupt,
@@ -259,8 +294,94 @@ fn surprise_removal_at_every_access_of_bring_up_is_gone() {
 /// bring-up.
 #[test]
 fn surprise_removal_after_link_up_is_gone() {
-    let (_, link) = gone_after(&fresh(), u64::MAX, false).expect("clean bring-up");
+    let link = gone_after(&fresh(), u64::MAX, false).accesses;
     let (finished, n) = sweep(|_| link, true);
-    eprintln!("igb past link up: {} register accesses", n - link);
-    assert!(finished <= 12, "{finished} runs finished");
+    eprintln!(
+        "igb past link up: {} register accesses, {finished} runs lost only writes",
+        n - link
+    );
+}
+
+/// The device leaves the bus at the `nth` read (counting from 1) of
+/// `offset`: that read and everything after it see all ones.
+struct GoneAtRead {
+    offset: usize,
+    nth: core::cell::Cell<u32>,
+    gone: core::cell::Cell<bool>,
+}
+
+impl probe::fault::Plan for GoneAtRead {
+    fn read(
+        &self,
+        _: u64,
+        offset: usize,
+        width: hw::regmap::Width,
+        device: impl FnOnce() -> u64,
+    ) -> u64 {
+        if offset == self.offset {
+            self.nth.set(self.nth.get().saturating_sub(1));
+            if self.nth.get() == 0 {
+                self.gone.set(true);
+            }
+        }
+        if self.gone.get() {
+            probe::record::width_mask(width)
+        } else {
+            device()
+        }
+    }
+    fn write(&self, _: u64, _: usize, _: hw::regmap::Width, value: u64) -> Option<u64> {
+        (!self.gone.get()).then_some(value)
+    }
+}
+
+/// Regression (removal sweep, wave 6): the watchdog's link-up step read
+/// `CTRL` for its "Flow Control" message after the link and PHY checks;
+/// a device gone by then answered all ones, which decoded as RX/TX flow
+/// control, and the step reported `LinkEvent::Up`. An all-ones `CTRL`
+/// (bit 1 is reserved) is now `Gone`.
+#[test]
+fn link_up_with_ctrl_reading_all_ones_is_gone() {
+    // How many CTRL reads a clean bring-up to link makes: the last is the
+    // watchdog's, for the message.
+    let sim = fresh();
+    gone_after(&sim, u64::MAX, false).result.expect("clean");
+    let ctrl = igb::regs::CTRL.offset;
+    let n = probe::query::reads(&sim.records(), ctrl).count() as u32;
+    let sim = fresh();
+    let plan = GoneAtRead {
+        offset: ctrl,
+        nth: core::cell::Cell::new(n),
+        gone: core::cell::Cell::new(false),
+    };
+    let regs = Faulty::new(sim.mmio(), &plan);
+    let mut cfg = config();
+    cfg.timeouts = fast();
+    let mut ctrl = Controller::new(&regs, cfg).unwrap();
+    step(&sim, 0, ctrl.reset(&sim)).unwrap();
+    let bytes = Igb::ring_bytes(RING);
+    let mut tx = TxQueue::new(sim.alloc(bytes, 4096), ctrl.mmio_handle(), 0, RING).unwrap();
+    let mut rx = RxQueue::new(
+        sim.alloc(bytes, 4096),
+        ctrl.mmio_handle(),
+        0,
+        RING,
+        ctrl.rx_options(),
+    )
+    .unwrap();
+    step(
+        &sim,
+        0,
+        ctrl.configure(&sim, &mut tx, &mut rx, RxMode::default()),
+    )
+    .unwrap();
+    ctrl.up(&sim);
+    let r = loop {
+        match step(&sim, 0, ctrl.watchdog(&sim)) {
+            Ok((LinkEvent::NoChange, next)) => sim.advance(next.since(sim.now()).max(ms(1))),
+            r => break r,
+        }
+    };
+    assert!(plan.gone.get(), "the watchdog read CTRL");
+    assert_eq!(r.map(|(ev, _)| ev), Err(igb::Error::Gone));
 }

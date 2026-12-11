@@ -27,7 +27,7 @@ IMG_DIR="${BOOT_QEMU_IMG_DIR:-}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
 # BOOT_QEMU_FEATURES= (empty) or --features "" for milestone 1 only.
-FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,igb,hda,virtio,usb,usb-classes,arm-timer,pl011,pl031,gic,pci,ufs,bochs,concurrent}"
+FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,igb,hda,virtio,usb,usb-classes,arm-timer,pl011,pl031,gic,pci,ufs,bochs,concurrent,smmu-v3}"
 PROFILE=release
 BUILD=1
 ELF=""
@@ -87,7 +87,7 @@ mkdir -p "$IMG_DIR"
 # 0x10000000..0x3eff0000, both 32-bit; the harness hardcodes this map.
 qemu=(
   qemu-system-aarch64
-  -M virt,highmem=off,gic-version=3 -cpu cortex-a57 -smp 1 -m 512M
+  -M virt,highmem=off,gic-version=3,iommu=smmuv3 -cpu cortex-a57 -smp 1 -m 512M
   -display none -nodefaults -serial stdio -monitor none
   -serial null
   -no-reboot

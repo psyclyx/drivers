@@ -92,6 +92,11 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     };
     // Polled: legacy interrupt mode keeps the MSI-X vector setup out of it.
     cfg.int_mode = IntMode::Legacy;
+    // QEMU's 82576 (hw/net/igb_core.c) never sets EEMNGCTL.CFG_DONE, so
+    // `igb_get_cfg_done_82575()`'s wait only ever times out (Linux logs
+    // it and goes on, as the driver does): one look instead of 100 ms,
+    // twice per run.
+    cfg.timeouts.phy_cfg_done = Bound::new(Duration::ZERO, Duration::from_millis(1));
     println!(
         "  config: {:?} {:?} mtu {} rx buffers {} quirks {:?}",
         cfg.board.mac, cfg.key.id, cfg.mtu, cfg.rx_buffer_len, cfg.board.quirks

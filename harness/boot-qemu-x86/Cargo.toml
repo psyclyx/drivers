@@ -32,6 +32,7 @@ e1000e = ["scenarios/e1000e"]
 hda = ["scenarios/hda"]
 virtio = ["scenarios/virtio"]
 sdhci = ["scenarios/sdhci"]
+megaraid-sas = ["scenarios/megaraid-sas"]
 bochs = ["scenarios/bochs"]
 concurrent = ["scenarios/concurrent"]
 # PC platform devices at fixed ports/addresses (no PCI).
@@ -44,6 +45,7 @@ uart8250 = ["scenarios/uart8250"]
 ipmi = ["scenarios/ipmi"]
 tpm = ["scenarios/tpm"]
 i2c-i801 = ["scenarios/i2c-i801"]
+intel-iommu = ["scenarios/intel-iommu"]
 # Deliberately take an exception (`ud2`) to check the IDT and exit-code
 # plumbing; the run must end with status 2.
 selftest-exception = ["scenarios/selftest-exception"]

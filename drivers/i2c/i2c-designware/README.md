@@ -99,7 +99,7 @@ whole crate.
 | `timing::queue_budget`, `rx_threshold`, `recv_len` (the FIFO arithmetic of the ISR) | T3 | proptest of `queue_budget` against a literal transcription of Linux's inner loop; Kani `queue_budget_never_overflows`, `rx_threshold_fits`, `recv_len_total` |
 | `abort` | T3 | proptest of the classification order; Kani `abort_classification`, `abort_cause_bits_roundtrip` |
 | `quirks` | T1 | table lookups, no duplicate ids, LPSS row count (190) |
-| `xfer`, `ctrl` | T2 | 36 scenario tests against the model, 2 property tests (below) |
+| `xfer`, `ctrl` | T2 | 35 scenario tests and 2 audit tests (fences, syncs, a `Removal` sweep) against the model, 2 property tests (below) |
 | whole stack | T2 | `designware_wasm_demo` builds for `wasm32-wasip1` and runs under wasmtime |
 
 Tests: 19 unit tests (`src/`), and in `tests/`:
@@ -118,16 +118,19 @@ invalid-count substitution and the overflow report; 10-bit addressing and
 the return to 7-bit; `I2C_M_STOP` splits; consecutive writes with RESTART
 and their refusal without `emptyfifo_hold_master`; message checks before
 the bus; the interrupt-driven `begin` + `IrqHandle::take_irq` + `on_irq` + `end` API, the line silenced between the two halves; `ACCESS_INTR_MASK`),
-`faults` 13 (absent target, injected address and data NAKs with
+`faults` 12 (absent target, injected address and data NAKs with
 `TX_FLUSH_CNT`, arbitration loss retried and exhausted, SDA stuck without
 and with `BUS_CLEAR_CTRL` (recoverable and not), a hung target through the
 adapter timeout, GPIO recovery and `recover`, clock stretching under and
 over the timeout, a busy bus, a master stuck active after STOP, vanish
-between and during transfers, stop/restart, and surprise removal at
-every one of the ~2770 register accesses of probe, `init`, transfers
+between and during transfers, stop/restart), `audit` 2 (fence and sync
+audits clean over init, transfers and `disable` (no DMA: trivially, kept
+as the regression), and surprise removal at every one of the 2773
+register accesses (`probe::fault::Removal` under `Sim::run_within`) of probe, `init`, transfers
 through small FIFOs, the bus clear, `BusStuck`, `recover`, a hung target
-through the abort-and-disable kill path and `disable` (`probe::Faulty` +
-`GoneAfter`, data checked against the EEPROM): always `Gone`; it found
+through the abort-and-disable kill path and `disable` (data checked
+against the EEPROM): always `Gone` (or `Ok` having lost no read); the
+`Removal` sweep found nothing new, the earlier `GoneAfter` sweep found
 `disable` returning `Ok` when the controller left during it, now `Gone`
 when `IC_CLR_INTR` reads all ones), `prop` 2 (random lists of
 write, write-read and read transactions to 7-bit, 10-bit and absent

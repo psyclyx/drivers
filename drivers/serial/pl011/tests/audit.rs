@@ -99,16 +99,16 @@ fn gone_after_every_access_of_bring_up_is_gone() {
 fn gone_during_the_id_read_is_gone() {
     for v in VARIANTS {
         let (sim, _) = model(v);
-        let clean = Config::for_amba_regs(&sim.mmio(), UARTCLK).unwrap();
+        let clean = probe_config(&sim.mmio(), UARTCLK).unwrap();
         for k in 0..8 {
             let (sim, _) = model(v);
             let m = faulty(&sim, GoneAfter { accesses: k });
-            let e = Config::for_amba_regs(&m, UARTCLK).unwrap_err();
+            let e = probe_config(&m, UARTCLK).unwrap_err();
             assert_eq!(e.kind(), Kind::Gone, "{v:?} k = {k}: {e:?}");
         }
         let (sim, _) = model(v);
         assert_eq!(
-            Config::for_amba_regs(&faulty(&sim, GoneAfter { accesses: 8 }), UARTCLK),
+            probe_config(&faulty(&sim, GoneAfter { accesses: 8 }), UARTCLK),
             Ok(clean)
         );
     }

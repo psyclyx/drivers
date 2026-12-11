@@ -17,6 +17,8 @@ members = [
   "spec/hid",
   "spec/eth",
   "spec/rtc",
+  "spec/spi-nor",
+  "spec/spi-nor/model",
   # subsys
   "subsys/pci",
   "subsys/pci/model",
@@ -36,6 +38,8 @@ members = [
   "drivers/storage/sdhci",
   "drivers/storage/sdhci/model",
   "drivers/storage/usb-uas",
+  "drivers/storage/megaraid-sas",
+  "drivers/storage/megaraid-sas/model",
   "drivers/net/intel-eth",
   "drivers/net/e1000e",
   "drivers/net/e1000e/model",
@@ -43,6 +47,8 @@ members = [
   "drivers/net/igb/model",
   "drivers/net/igc",
   "drivers/net/igc/model",
+  "drivers/net/ixgbe",
+  "drivers/net/ixgbe/model",
   "drivers/net/r8169",
   "drivers/net/r8169/model",
   "drivers/net/usb-ncm",
@@ -81,6 +87,10 @@ members = [
   "drivers/i2c/i2c-designware/model",
   "drivers/i2c/i2c-i801",
   "drivers/i2c/i2c-i801/model",
+  "drivers/spi/intel-spi",
+  "drivers/spi/intel-spi/model",
+  "drivers/platform/intel-lpss",
+  "drivers/platform/intel-lpss/model",
   "drivers/bluetooth/btusb",
   "drivers/bluetooth/btusb/model",
   "drivers/security/tpm",
@@ -89,6 +99,12 @@ members = [
   "drivers/bmc/ipmi/model",
   "drivers/virtio/virtio",
   "drivers/virtio/virtio/model",
+  "drivers/iommu/intel-iommu",
+  "drivers/iommu/intel-iommu/model",
+  "drivers/iommu/smmu-v3",
+  "drivers/iommu/smmu-v3/model",
+  "drivers/misc/mei",
+  "drivers/misc/mei/model",
   # harness
   "harness/hal-baremetal",
   "harness/scenarios",
@@ -141,6 +157,8 @@ fb = { package = "pure-fb", path = "spec/fb" }
 hid = { package = "pure-hid", path = "spec/hid" }
 eth = { package = "pure-eth", path = "spec/eth" }
 rtc = { package = "pure-rtc", path = "spec/rtc" }
+spi-nor = { package = "pure-spi-nor", path = "spec/spi-nor" }
+spi-nor-model = { package = "pure-spi-nor-model", path = "spec/spi-nor/model" }
 pci = { package = "pure-pci", path = "subsys/pci" }
 pci-model = { package = "pure-pci-model", path = "subsys/pci/model" }
 usb = { package = "pure-usb", path = "subsys/usb" }
@@ -158,6 +176,8 @@ ufs-model = { package = "pure-ufs-model", path = "drivers/storage/ufs/model" }
 sdhci = { package = "pure-sdhci", path = "drivers/storage/sdhci" }
 sdhci-model = { package = "pure-sdhci-model", path = "drivers/storage/sdhci/model" }
 usb-uas = { package = "pure-usb-uas", path = "drivers/storage/usb-uas" }
+megaraid-sas = { package = "pure-megaraid-sas", path = "drivers/storage/megaraid-sas" }
+megaraid-sas-model = { package = "pure-megaraid-sas-model", path = "drivers/storage/megaraid-sas/model" }
 intel-eth = { package = "pure-intel-eth", path = "drivers/net/intel-eth" }
 e1000e = { package = "pure-e1000e", path = "drivers/net/e1000e" }
 e1000e-model = { package = "pure-e1000e-model", path = "drivers/net/e1000e/model" }
@@ -165,6 +185,8 @@ igb = { package = "pure-igb", path = "drivers/net/igb" }
 igb-model = { package = "pure-igb-model", path = "drivers/net/igb/model" }
 igc = { package = "pure-igc", path = "drivers/net/igc" }
 igc-model = { package = "pure-igc-model", path = "drivers/net/igc/model" }
+ixgbe = { package = "pure-ixgbe", path = "drivers/net/ixgbe" }
+ixgbe-model = { package = "pure-ixgbe-model", path = "drivers/net/ixgbe/model" }
 r8169 = { package = "pure-r8169", path = "drivers/net/r8169" }
 r8169-model = { package = "pure-r8169-model", path = "drivers/net/r8169/model" }
 usb-ncm = { package = "pure-usb-ncm", path = "drivers/net/usb-ncm" }
@@ -203,6 +225,10 @@ i2c-designware = { package = "pure-i2c-designware", path = "drivers/i2c/i2c-desi
 i2c-designware-model = { package = "pure-i2c-designware-model", path = "drivers/i2c/i2c-designware/model" }
 i2c-i801 = { package = "pure-i2c-i801", path = "drivers/i2c/i2c-i801" }
 i2c-i801-model = { package = "pure-i2c-i801-model", path = "drivers/i2c/i2c-i801/model" }
+intel-spi = { package = "pure-intel-spi", path = "drivers/spi/intel-spi" }
+intel-spi-model = { package = "pure-intel-spi-model", path = "drivers/spi/intel-spi/model" }
+intel-lpss = { package = "pure-intel-lpss", path = "drivers/platform/intel-lpss" }
+intel-lpss-model = { package = "pure-intel-lpss-model", path = "drivers/platform/intel-lpss/model" }
 btusb = { package = "pure-btusb", path = "drivers/bluetooth/btusb" }
 btusb-model = { package = "pure-btusb-model", path = "drivers/bluetooth/btusb/model" }
 tpm = { package = "pure-tpm", path = "drivers/security/tpm" }
@@ -211,6 +237,12 @@ ipmi = { package = "pure-ipmi", path = "drivers/bmc/ipmi" }
 ipmi-model = { package = "pure-ipmi-model", path = "drivers/bmc/ipmi/model" }
 virtio = { package = "pure-virtio", path = "drivers/virtio/virtio" }
 virtio-model = { package = "pure-virtio-model", path = "drivers/virtio/virtio/model" }
+intel-iommu = { package = "pure-intel-iommu", path = "drivers/iommu/intel-iommu" }
+intel-iommu-model = { package = "pure-intel-iommu-model", path = "drivers/iommu/intel-iommu/model" }
+smmu-v3 = { package = "pure-smmu-v3", path = "drivers/iommu/smmu-v3" }
+smmu-v3-model = { package = "pure-smmu-v3-model", path = "drivers/iommu/smmu-v3/model" }
+mei = { package = "pure-mei", path = "drivers/misc/mei" }
+mei-model = { package = "pure-mei-model", path = "drivers/misc/mei/model" }
 # Harness.
 hal-baremetal = { path = "harness/hal-baremetal" }
 

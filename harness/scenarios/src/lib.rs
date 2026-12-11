@@ -82,8 +82,12 @@ mod i2c_i801;
 mod i8042;
 #[cfg(feature = "igb")]
 mod igb;
+#[cfg(all(feature = "intel-iommu", target_arch = "x86_64"))]
+mod intel_iommu;
 #[cfg(all(feature = "ipmi", target_arch = "x86_64"))]
 mod ipmi;
+#[cfg(feature = "megaraid-sas")]
+mod megaraid_sas;
 #[cfg(feature = "nvme")]
 mod nvme;
 #[cfg(feature = "pci")]
@@ -98,6 +102,8 @@ mod pl031;
 mod rtc_cmos;
 #[cfg(feature = "sdhci")]
 mod sdhci;
+#[cfg(all(feature = "smmu-v3", target_arch = "aarch64"))]
+mod smmu_v3;
 #[cfg(all(feature = "tpm", target_arch = "x86_64"))]
 mod tpm;
 #[cfg(all(feature = "uart8250", target_arch = "x86_64"))]
@@ -165,6 +171,8 @@ pub const ALL: &[Scenario] = &[
     scenario!("selftest_exception", basics::selftest_exception),
     #[cfg(feature = "nvme")]
     scenario!("nvme_io_roundtrip", nvme::io_roundtrip),
+    #[cfg(all(feature = "intel-iommu", target_arch = "x86_64"))]
+    scenario!("intel_iommu_translate_nvme", intel_iommu::translate_nvme),
     #[cfg(feature = "xhci")]
     scenario!("xhci_enumerate_device", xhci::enumerate_device),
     #[cfg(feature = "usb")]
@@ -214,12 +222,16 @@ pub const ALL: &[Scenario] = &[
     scenario!("pl011_loopback", pl011::loopback),
     #[cfg(all(feature = "gic", target_arch = "aarch64"))]
     scenario!("gic_timer_irq", gic::timer_irq),
+    #[cfg(all(feature = "smmu-v3", target_arch = "aarch64"))]
+    scenario!("smmu_v3_translate_nvme", smmu_v3::translate_nvme),
     #[cfg(feature = "pci")]
     scenario!("pci_port_services", pci::port_services),
     #[cfg(feature = "ufs")]
     scenario!("ufs_legacy_roundtrip", ufs::legacy_roundtrip),
     #[cfg(feature = "ufs")]
     scenario!("ufs_mcq_roundtrip", ufs::mcq_roundtrip),
+    #[cfg(feature = "megaraid-sas")]
+    scenario!("megaraid_sas_roundtrip", megaraid_sas::roundtrip),
     #[cfg(feature = "sdhci")]
     scenario!("sdhci_sd_roundtrip", sdhci::sd_roundtrip),
     #[cfg(all(feature = "bochs", target_arch = "aarch64"))]

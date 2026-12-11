@@ -1,0 +1,33 @@
+[package]
+name = "pure-ixgbe"
+description = "Pure, verified, no_std Intel ixgbe (82599/X540/X550/X550EM) 10 GbE driver: the hardware knowledge of Linux drivers/net/ethernet/intel/ixgbe without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ixgbe"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+eth.workspace = true
+intel-eth.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+probe.workspace = true
+ixgbe-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -1,35 +1,26 @@
 //! D5.4: the control futures are `Send` over an adapter that is, and their
 //! sizes (recorded in the README).
+//!
+//! The client has no register block, configuration space or DMA of its
+//! own; its effects are the `Hal` and the adapter. The adapter here is the
+//! one a kernel would use, `pure-i2c-designware`, over
+//! `hw::testing::PresetMmio` (`ZeroMmio` with `IC_COMP_TYPE` reading
+//! `DW_IC_COMP_TYPE_VALUE`, so it attaches), with `NopHal`: never polled.
 
-use core::future::{Future, ready};
-
-use hw::testing::assert_send;
-use hw::{Diag, NopHal, Sleep};
-use i2c::{Adapter, Addr, Client, ErrorKind, Func, I2c, Msg};
+use hw::NopHal;
+use hw::testing::{PresetMmio, assert_send};
+use i2c::{Addr, Client};
+use i2c_designware::regs::{COMP_TYPE_VALUE, IC_COMP_TYPE};
+use i2c_designware::{Config as DwConfig, Controller};
 use i2c_hid::{Config, I2cHid, polled};
 
-/// An adapter that completes every transfer at once.
-struct Bus;
-impl Adapter for Bus {
-    type Error = ErrorKind;
-    fn functionality(&self) -> Func {
-        Func::I2C
-    }
-}
-impl I2c for Bus {
-    fn transfer<H: Sleep + Diag + ?Sized>(
-        &mut self,
-        _: &H,
-        _: &mut [Msg<'_>],
-    ) -> impl Future<Output = Result<(), ErrorKind>> {
-        ready(Ok(()))
-    }
-}
+const ID: &[(usize, u32)] = &[(IC_COMP_TYPE.offset, COMP_TYPE_VALUE)];
 
 #[test]
 fn control_futures_are_send() {
     let hal = NopHal::new();
-    let mut bus = Bus;
+    let mut bus = Controller::new(PresetMmio(ID), DwConfig::new(Some(133_000), 400_000))
+        .expect("designware attaches");
     let mut dev = I2cHid::new(Client::new(Addr::new(0x2c)), Config::new(1)).unwrap();
     let f = dev.identify(&mut bus, &hal);
     assert_send(&f);

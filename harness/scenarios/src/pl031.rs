@@ -12,7 +12,7 @@ use core::time::Duration;
 use hal_baremetal::VolatileMmio;
 use hw::hal::block_on;
 use hw::{Bound, wait};
-use pl031::{Config, Controller, RtcTime};
+use pl031::{AmbaId, Config, Controller, RtcTime};
 
 use crate::ctx::Ctx;
 use crate::runner::Result;
@@ -46,7 +46,8 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
     // SAFETY: the PL031's 4 KiB register page on every `-M virt`, device
     // memory, touched only through this value for the scenario's duration.
     let regs = unsafe { VolatileMmio::new(BASE as *mut u8, 0x1000) };
-    let cfg = match Config::for_amba_regs(&regs) {
+    let id = AmbaId::identify(&regs).map_err(pl031::Error::from);
+    let cfg = match id.and_then(Config::for_amba_checked) {
         Ok(c) => c,
         Err(e) => skip!("no PL031 at {BASE:#x}: {e}"),
     };

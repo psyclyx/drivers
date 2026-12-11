@@ -15,6 +15,12 @@ pub type P = Port<SimMmio<Pl011Model>>;
 /// QEMU `virt`: 24 MHz reference clock.
 pub const UARTCLK: u32 = 24_000_000;
 
+/// The PeriphID path a probe without a firmware-supplied id takes: the id
+/// read from the page, then the `pl011_ids[]` row.
+pub fn probe_config(regs: &impl hw::Mmio, uartclk: u32) -> pl011::Result<Config> {
+    Config::for_amba_checked(hw::AmbaId::identify(regs)?, uartclk)
+}
+
 /// Linux's bounds shortened so fault tests run fast in virtual time.
 pub fn fast() -> Timeouts {
     Timeouts {
@@ -23,7 +29,7 @@ pub fn fast() -> Timeouts {
 }
 
 /// A simulation around a model of `variant`, with the driver attached
-/// through `Config::for_amba_regs` (the PeriphID path).
+/// through [`probe_config`] (the PeriphID path).
 pub fn world(variant: Variant) -> (S, P) {
     let model = ModelConfig {
         variant,
@@ -33,12 +39,12 @@ pub fn world(variant: Variant) -> (S, P) {
 }
 
 /// The driver's configuration for `model`, read from its `PeriphID`
-/// registers (`Config::for_amba_regs`), with [`fast`] bounds.
+/// registers ([`probe_config`]), with [`fast`] bounds.
 pub fn config_for(model: ModelConfig) -> Config {
     let sim = Sim::new(Pl011Model::new(model), DMA_BASE);
     Config {
         timeouts: fast(),
-        ..Config::for_amba_regs(&sim.mmio(), model.uartclk).expect("a PL011 PeriphID")
+        ..probe_config(&sim.mmio(), model.uartclk).expect("a PL011 PeriphID")
     }
 }
 

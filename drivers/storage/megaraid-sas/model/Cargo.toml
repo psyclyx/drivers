@@ -1,0 +1,25 @@
+[package]
+name = "pure-megaraid-sas-model"
+description = "Software MegaRAID SAS (MFI gen2) controller with SCSI logical drives, implementing pure_sim::Device, for testing pure-megaraid-sas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "megaraid_sas_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-megaraid-sas"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+scsi.workspace = true
+scsi-model.workspace = true
+megaraid-sas.workspace = true
+
+[lints]
+workspace = true

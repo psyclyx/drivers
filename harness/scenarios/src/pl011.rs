@@ -11,7 +11,7 @@ use core::time::Duration;
 
 use hal_baremetal::VolatileMmio;
 use hw::hal::block_on;
-use pl011::{Config, LineControl, Mctrl, Port};
+use pl011::{AmbaId, Config, LineControl, Mctrl, Port};
 
 use crate::ctx::Ctx;
 use crate::runner::Result;
@@ -29,7 +29,8 @@ pub fn loopback(ctx: &mut Ctx) -> Result {
     // PrimeCell id check below rejects. Nothing else in the harness
     // touches it.
     let regs = unsafe { VolatileMmio::new(BASE as *mut u8, 0x1000) };
-    let cfg = match Config::for_amba_regs(&regs, UARTCLK) {
+    let id = AmbaId::identify(&regs).map_err(pl011::Error::from);
+    let cfg = match id.and_then(|id| Config::for_amba_checked(id, UARTCLK)) {
         Ok(c) => c,
         Err(e) => skip!("no second PL011 at {BASE:#x} (QEMU needs a second -serial): {e}"),
     };

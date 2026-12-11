@@ -112,7 +112,7 @@ private back-off loop to `hw::wait::backoff` in cohesion pass 4 Phase 5).
 | whole core | T2 | `random_hierarchies`: random trees of switches and endpoints (random BAR kinds and sizes) are found completely at the routing ids the model gives them; every BAR aligned, below 4 GiB when 32-bit, nested in its bridges' windows, endpoint BARs disjoint (run with 3000 cases while developing) |
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, builds for `wasm32-unknown-unknown` and `x86_64-unknown-none` |
 
-Counts: 81 unit tests (16 of them proptests), 38 scenario tests plus the
+Counts: 81 unit tests (16 of them proptests), 39 scenario tests plus the
 random-hierarchy property test, 25 Kani harnesses (all pass:
 `scripts/kani.sh -p pure-pci`; new in cohesion pass 4: Linux's three
 back-offs look as often as Linux under `hw::wait::Backoff`, the ECAM maps
@@ -184,10 +184,6 @@ the last claimed address in each window). For hotplug, call
   RW1C bit (Linux sleeps on a wait queue its ISR wakes). A function that
   never leaves Configuration RRS during the scan is skipped (as Linux
   does), where pure-pci used to abort the scan with a timeout.
-* `SlotPort::check_link` and the presence wait treat an all-ones
-  `LNKSTA`/`SLTSTA` as "not yet" (link down, card absent), so a port that
-  left waits out `Timeouts::link`/`presence` and reports
-  `Fault::LinkDown` rather than `Gone`.
 * `wire::hotplug::Slot`'s transitions are pure and take no `hal`, so
   they emit no `Event::Entered`; `SlotState` implements `Staged` for
   callers that report them.
@@ -276,3 +272,16 @@ through `hw::wait::bit` over `hw::pci::ConfigMmio`. Regression tests in
   `Event::Waited` says so. The DPC wait used to time out after its 1 s
   bound; the other two already returned `Gone` but reported the wait as
   `Ready`.
+
+## Hotplug link check (wave 6)
+
+`SlotPort::check_link` waited for `LNKSTA.DLLLA` and the presence wait for
+`SLTSTA.PDS` through `wait::until` over `link_active()`/`card_present()`,
+which read all ones as "not yet": a hotplug port that left the bus waited
+out `Timeouts::link` (1 s) and reported `Fault::LinkDown`. Both waits are
+`wait::bit` over `ConfigMmio` now, so all ones is `Gone` at once (the
+presence timeout itself is still ignored, as `pcie_wait_for_presence()`
+does), and the final `LNKSTA` read checks for all ones before decoding
+`LT`/`NLW`. Regression test: `slot_link_check_on_a_departed_port_is_gone_at_once`
+in `tests/audit.rs`. `enable_slot` already ended `Gone` (its `set_slot_off`
+read `SLTCTL`), only a second later; the sweep could not see the difference.

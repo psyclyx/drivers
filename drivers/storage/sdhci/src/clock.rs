@@ -305,17 +305,20 @@ pub const fn data_timeout(
     let mut timeout_ns = taac_ns.saturating_mul(mult);
     let mut timeout_clks = (taac_clks as u32).saturating_mul(mult);
     if is_sd {
-        let mut timeout_us = timeout_ns / 1000;
+        // In u64: Linux's `timeout_clks * 1000` is `unsigned int` and wraps
+        // for large `r2w_factor`s, which can drop a write timeout below the
+        // cap it should get; the sum here is exact.
+        let mut timeout_us = timeout_ns as u64 / 1000;
         if clock != 0 {
             let khz = if clock / 1000 == 0 { 1 } else { clock / 1000 };
-            timeout_us = timeout_us.saturating_add(timeout_clks.saturating_mul(1000) / khz);
+            timeout_us += timeout_clks as u64 * 1000 / khz as u64;
         }
-        let limit_us = if matches!(dir, Direction::Write) {
+        let limit_us: u32 = if matches!(dir, Direction::Write) {
             3_000_000
         } else {
             100_000
         };
-        if timeout_us > limit_us {
+        if timeout_us > limit_us as u64 {
             timeout_ns = limit_us * 1000;
             timeout_clks = 0;
         }

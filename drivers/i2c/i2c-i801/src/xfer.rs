@@ -576,7 +576,7 @@ impl<M: Mmio, C: PciConfig> Adapter for Controller<M, C> {
 
 impl<M: Mmio, C: PciConfig> Smbus for Controller<M, C> {
     /// `__i2c_smbus_xfer` over `i801_access`: the core's argument check,
-    /// then up to `Config::retries` more attempts after a lost
+    /// then up to `Retries::arbitration` more attempts after a lost
     /// arbitration, while within `Timeouts::transaction` of the first.
     async fn smbus_xfer<H: Sleep + Diag + ?Sized>(
         &mut self,
@@ -592,7 +592,7 @@ impl<M: Mmio, C: PciConfig> Smbus for Controller<M, C> {
         loop {
             let r = self.access(hal, xfer, data).await;
             if r != Err(Error::Device(Fault::ArbitrationLost))
-                || tries >= self.cfg.retries
+                || tries >= self.cfg.retries.arbitration
                 || hal.now() - start > self.cfg.timeouts.transaction.limit
             {
                 return r;

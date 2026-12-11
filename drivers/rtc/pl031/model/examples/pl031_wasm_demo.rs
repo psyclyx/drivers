@@ -38,7 +38,8 @@ fn main() {
             BusAddr(0x1000_0000),
         );
         sim.set_tracing(false);
-        let cfg = Config::for_amba_regs(&sim.mmio()).expect("a PL031");
+        let cfg = Config::for_amba_checked(hw::AmbaId::identify(&sim.mmio()).expect("a PrimeCell"))
+            .expect("a PL031");
         let rtc = Controller::new(sim.mmio(), cfg).expect("attach");
         let fixed = rtc.enable().unwrap();
         println!(

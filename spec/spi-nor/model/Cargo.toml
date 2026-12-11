@@ -1,0 +1,22 @@
+[package]
+name = "pure-spi-nor-model"
+description = "Software SPI NOR flash (memory array with page program and sector erase semantics, JEDEC ID, status register with WIP/WEL, an SFDP image built from the part's description, busy times under virtual time) for testing SPI controller drivers against pure-spi-nor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "spi_nor_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-spi-nor"
+
+[dependencies]
+hw.workspace = true
+spi-nor.workspace = true
+
+[lints]
+workspace = true

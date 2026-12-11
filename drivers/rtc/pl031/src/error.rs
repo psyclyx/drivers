@@ -26,6 +26,11 @@ hw::errors! {
     }
 }
 
+/// A page that is not a PrimeCell is not a PL031 (`AmbaId::identify(&regs)?`).
+impl hw::AmbaVocab for Vocab {
+    const NOT_PRIME_CELL: Unsupported = Unsupported::NotPl031;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

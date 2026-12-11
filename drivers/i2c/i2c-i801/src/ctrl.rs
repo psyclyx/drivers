@@ -44,8 +44,19 @@ impl Timeouts {
     };
 }
 
-/// `adapter.retries` in `i801_probe`: attempts after a lost arbitration.
-pub const I801_RETRIES: u8 = 3;
+/// How often Linux tries again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// `adapter.retries` in `i801_probe` (3): attempts after a lost
+    /// arbitration, each within `Timeouts::transaction` of the first
+    /// (`__i2c_smbus_xfer`).
+    pub arbitration: u8,
+}
+
+impl Retries {
+    /// Linux's values.
+    pub const LINUX: Self = Self { arbitration: 3 };
+}
 
 /// The caller's choices and Linux's defaults for one controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +69,8 @@ pub struct Config {
     /// Without one Linux drops `FEATURE_IRQ` and with it Host Notify.
     /// Transactions are polled either way (see the crate docs).
     pub irq_connected: bool,
-    /// `adapter.retries` (3): retries after `ArbitrationLost`.
-    pub retries: u8,
+    /// Retry counts.
+    pub retries: Retries,
     /// The wait bounds (tests shorten them).
     pub timeouts: Timeouts,
 }
@@ -80,7 +91,7 @@ impl Config {
             pci_id,
             features: quirks::apply_disable(features, Features::NONE),
             irq_connected: true,
-            retries: I801_RETRIES,
+            retries: Retries::LINUX,
             timeouts: Timeouts::LINUX,
         }
     }

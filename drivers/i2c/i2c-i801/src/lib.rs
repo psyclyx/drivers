@@ -108,6 +108,8 @@ pub mod xfer;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, HostNotify, Irq, IrqHandle, Saved, SmbusBar, Timeouts};
+pub use ctrl::{
+    Config, Controller, HostNotify, Irq, IrqHandle, Retries, Saved, SmbusBar, Timeouts,
+};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
 pub use quirks::Features;
