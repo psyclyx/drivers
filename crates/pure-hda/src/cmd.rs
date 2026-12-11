@@ -26,7 +26,7 @@
 //! that one page ([`RB_BYTES`], 128-byte aligned because `CORBLBASE` and
 //! `RIRBLBASE` have seven reserved low bits).
 
-use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio, Register};
+use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio};
 
 use crate::error::Invalid;
 use crate::regs::{self, Corbrp, Corbwp, Irs, MAX_CODEC_ADDRESS, Rirbwp};

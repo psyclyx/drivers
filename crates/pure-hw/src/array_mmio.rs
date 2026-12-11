@@ -104,11 +104,47 @@ impl<const WORDS: usize> Mmio for ArrayMmio<WORDS> {
     }
 }
 
+/// An [`ArrayMmio`] is also a configuration space of `WORDS * 4` bytes
+/// (64 words for a conventional 256-byte space, 1024 for the 4 KiB
+/// extended space), so a bench or a proof harness has a
+/// [`PciConfig`](crate::pci::PciConfig) with no device behind it. Offsets
+/// beyond the array read as all ones (what a bus returns for nothing
+/// there) and writes beyond it are dropped.
+impl<const WORDS: usize> crate::pci::PciConfig for ArrayMmio<WORDS> {
+    #[inline(always)]
+    fn read32(&self, offset: u16) -> u32 {
+        let i = usize::from(offset) / 4;
+        self.words.get(i).map_or(u32::MAX, Cell::get)
+    }
+    #[inline(always)]
+    fn write32(&self, offset: u16, value: u32) {
+        let i = usize::from(offset) / 4;
+        if let Some(w) = self.words.get(i) {
+            w.set(value);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::vec::Vec;
+
+    #[test]
+    fn is_a_config_space_too() {
+        use crate::pci::PciConfig;
+        let c = ArrayMmio::<64>::new();
+        PciConfig::write32(&c, 0x10, 0xffff_fff0);
+        assert_eq!(PciConfig::read32(&c, 0x10), 0xffff_fff0);
+        PciConfig::write16(&c, 0x04, 0x0006);
+        assert_eq!(PciConfig::read16(&c, 0x04), 6);
+        assert_eq!(PciConfig::read8(&c, 0x05), 0);
+        // Beyond the end: all ones on read, dropped on write.
+        assert_eq!(PciConfig::read32(&c, 0x100), u32::MAX);
+        PciConfig::write32(&c, 0x100, 1);
+        assert_eq!(PciConfig::read32(&c, 0x100), u32::MAX);
+    }
 
     #[test]
     fn widths_agree() {

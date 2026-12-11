@@ -10,7 +10,8 @@ use crate::array_mmio::ArrayMmio;
 use crate::bits::{Bits, Field, Register};
 use crate::dma::{BusAddr, HostDma, Segment};
 use crate::hal::NopHal;
-use crate::mmio::Reg;
+use crate::mmio::{Mmio, Reg};
+use crate::portio::{PortIo, PortWindow};
 use crate::ring::{DescRing, DynShift, PhaseRing, Ring, Slot};
 
 /// Any `width` low bits mask has exactly `width` ones, for every width.
@@ -209,6 +210,13 @@ fn desc_ring_offsets_and_doorbell() {
     assert!(!r.needs_doorbell());
     assert_eq!(r.rung_tail(), Slot(tail));
     assert_eq!(r.len() + r.free(), size - 1);
+    // A poll-kick doorbell publishes the same tail and clears the debt.
+    let pushed = r.push(&[1]).is_some();
+    assert_eq!(r.needs_doorbell(), pushed);
+    let t2 = r.ring_doorbell_with(&hal, || mmio.set_word(0, 0x40));
+    assert_eq!(t2, r.tail().0);
+    assert_eq!(mmio.word(0), 0x40);
+    assert!(!r.needs_doorbell());
 }
 
 /// `Segment::end` is start plus length for every address and length that
@@ -294,4 +302,135 @@ fn pci_config_narrow_defaults() {
     assert_eq!(c.read16(off), w);
     let shift = u32::from(off) * 8;
     assert_eq!(c.0.get() & !(0xffff << shift), init & !(0xffff << shift));
+}
+
+/// `PortWindow` maps byte offset `n` to port `base + n` at every width,
+/// for every base and every offset that stays inside the 16-bit port
+/// space, and forwards exactly the value written.
+#[kani::proof]
+fn port_window_offsets() {
+    use core::cell::Cell;
+    struct Last(Cell<(u16, u32, u8)>);
+    impl PortIo for Last {
+        fn inb(&self, port: u16) -> u8 {
+            self.0.set((port, 0, 1));
+            0x5a
+        }
+        fn outb(&self, port: u16, v: u8) {
+            self.0.set((port, u32::from(v), 1));
+        }
+        fn inw(&self, port: u16) -> u16 {
+            self.0.set((port, 0, 2));
+            0x5a5a
+        }
+        fn outw(&self, port: u16, v: u16) {
+            self.0.set((port, u32::from(v), 2));
+        }
+        fn inl(&self, port: u16) -> u32 {
+            self.0.set((port, 0, 4));
+            0x5a5a_5a5a
+        }
+        fn outl(&self, port: u16, v: u32) {
+            self.0.set((port, v, 4));
+        }
+    }
+    let base: u16 = kani::any();
+    let offset: usize = kani::any();
+    kani::assume(offset <= (u16::MAX - base) as usize);
+    let io = Last(Cell::new((0, 0, 0)));
+    let w = PortWindow::new(&io, base);
+    let want = base + offset as u16;
+    assert_eq!(w.port(offset), want);
+    let b: u8 = kani::any();
+    w.write8(offset, b);
+    assert_eq!(io.0.get(), (want, u32::from(b), 1));
+    assert_eq!(w.read8(offset), 0x5a);
+    assert_eq!(io.0.get(), (want, 0, 1));
+    let h: u16 = kani::any();
+    w.write16(offset, h);
+    assert_eq!(io.0.get(), (want, u32::from(h), 2));
+    assert_eq!(w.read16(offset), 0x5a5a);
+    let d: u32 = kani::any();
+    w.write32(offset, d);
+    assert_eq!(io.0.get(), (want, d, 4));
+    assert_eq!(w.read32(offset), 0x5a5a_5a5a);
+}
+
+/// `ArrayMmio` as a configuration space: in-range dwords store and load
+/// exactly, out-of-range reads are all ones and writes are dropped, for
+/// every offset.
+#[kani::proof]
+fn array_mmio_config_space_bounds() {
+    use crate::pci::PciConfig;
+    let c = ArrayMmio::<4>::new();
+    let off: u16 = kani::any();
+    let v: u32 = kani::any();
+    PciConfig::write32(&c, off, v);
+    let r = PciConfig::read32(&c, off);
+    if usize::from(off) < 16 {
+        assert_eq!(r, v);
+    } else {
+        assert_eq!(r, u32::MAX);
+        for i in 0..4 {
+            assert_eq!(c.word(i * 4), 0);
+        }
+    }
+}
+
+/// `MsixCap` sizes: the table is 16 bytes per entry and the pending-bit
+/// array holds one bit per entry in whole qwords, for every legal
+/// `QSIZE` (1..=2048 entries).
+#[kani::proof]
+fn msix_cap_sizes() {
+    let n: u16 = kani::any();
+    kani::assume(n >= 1 && n <= 2048);
+    let cap = crate::pci::MsixCap {
+        offset: 0x40,
+        table_size: n,
+        table_bir: 0,
+        table_offset: 0,
+        pba_bir: 0,
+        pba_offset: 0,
+    };
+    assert_eq!(cap.table_bytes(), usize::from(n) * 16);
+    let pba = cap.pba_bytes();
+    assert_eq!(pba % 8, 0);
+    assert!(pba * 8 >= usize::from(n) && pba * 8 < usize::from(n) + 64);
+}
+
+/// `MsixTable`: a message written to any entry reads back, keeps the
+/// entry's mask state, touches no other entry, and an out-of-range index
+/// changes nothing.
+#[kani::proof]
+fn msix_table_write_read() {
+    use crate::pci::{MsiMsg, MsixTable};
+    let regs = ArrayMmio::<12>::new(); // three entries
+    let t = MsixTable::new(&regs, 3);
+    let masked: [bool; 3] = kani::any();
+    for (i, m) in masked.iter().enumerate() {
+        t.set_masked(i as u16, *m);
+    }
+    let idx: u16 = kani::any();
+    let msg = MsiMsg {
+        address: kani::any(),
+        data: kani::any(),
+    };
+    let before: [u32; 12] = core::array::from_fn(|i| regs.word(i * 4));
+    let ok = t.write_message(idx, msg);
+    assert_eq!(ok, idx < 3);
+    if ok {
+        assert_eq!(t.read_message(idx), Some(msg));
+        assert_eq!(t.is_masked(idx), masked[usize::from(idx)]);
+        for w in 0..12 {
+            if w / 4 != usize::from(idx) {
+                assert_eq!(regs.word(w * 4), before[w]);
+            }
+        }
+    } else {
+        assert_eq!(t.read_message(idx), None);
+        assert!(t.is_masked(idx));
+        for w in 0..12 {
+            assert_eq!(regs.word(w * 4), before[w]);
+        }
+    }
 }

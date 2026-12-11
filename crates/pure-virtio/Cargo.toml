@@ -1,6 +1,6 @@
 [package]
 name = "pure-virtio"
-description = "Pure, verified, no_std virtio driver stack: PCI transport (modern and legacy), split and packed virtqueues, virtio-net and virtio-blk; the hardware knowledge of Linux drivers/virtio, virtio_net.c and virtio_blk.c without the kernel"
+description = "Pure, verified, no_std virtio driver stack: PCI (modern and legacy) and MMIO transports, split and packed virtqueues, virtio-net, -blk, -scsi, -console, -rng, -input, -gpu and -balloon; the hardware knowledge of Linux drivers/virtio and its device drivers without the kernel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 pure-hw.workspace = true
+pure-scsi = { path = "../pure-scsi" }
 
 [dev-dependencies]
 proptest.workspace = true

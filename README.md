@@ -23,14 +23,31 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the contract and
 | `pure-nvme-model`  | Software NVMe controller for tests, fuzzing, wasm demo           |
 | `pure-xhci`        | xHCI USB3 host controller driver (`drivers/usb/host/xhci*.c`)    |
 | `pure-xhci-model`  | Software xHC with root hub and virtual USB devices               |
+| `pure-usb`         | USB core (hub driver, enumeration, Linux's tolerant config parser, quirks, LPM) + HID boot keyboard/mouse and Bulk-Only mass storage over a `HostController`; `xhci` feature binds it to `pure-xhci` (`drivers/usb/core/{hub,message,config,quirks,generic}.c`, `hid/usbhid/usbkbd.c`, `usb/storage/transport.c`) + `pure-usb-model` (HCD-level bus with hubs, keyboards, disks) |
 | `pure-ahci`        | SATA AHCI host driver (`drivers/ata/{ahci,libahci,libata-core,libata-eh}.c`) |
 | `pure-ahci-model`  | Software HBA with a disk model, NCQ, fault injection             |
 | `pure-e1000e`      | Intel gigabit Ethernet driver (`drivers/net/ethernet/intel/e1000e/`) |
 | `pure-e1000e-model`| Software 82574L with PHY, EEPROM and frame injection             |
-| `pure-virtio`      | virtio PCI transport, split/packed virtqueues, net and blk (`drivers/virtio/`, `virtio_net.c`, `virtio_blk.c`) |
-| `pure-virtio-model`| Software modern-transport device with net and blk backends       |
+| `pure-r8169`       | Realtek RTL8169/8168/8101/8125/8126/8127 Ethernet driver (`drivers/net/ethernet/realtek/r8169*`); model-tested only (no QEMU device) + `pure-r8169-model` (software RTL8168h / RTL8125B / RTL8169SC) |
+| `pure-igb`         | Intel 82575/82576/82580/I350/I354/I210/I211 gigabit Ethernet driver (`drivers/net/ethernet/intel/igb/`) + `pure-igb-model` (software 82576 with IGP3 PHY, NVM, MSI-X and frame injection) |
+| `pure-virtio`      | virtio PCI (modern/legacy) and MMIO transports, split/packed virtqueues; net, blk, scsi, console, rng, input, gpu (2D), balloon (`drivers/virtio/`, `virtio_net.c`, `virtio_blk.c`, `virtio_scsi.c`, `virtio_console.c`, `virtio-rng.c`, `drm/virtio/`) |
+| `pure-virtio-model`| Software virtio device (PCI modern/legacy, MMIO v1/v2) with a backend per device class |
+| `pure-scsi`        | SCSI CDB, sense, INQUIRY, READ CAPACITY, MODE SENSE codecs (`scsi_common.c`, `sd.c`), shared by virtio-scsi and future USB/ATAPI transports |
 | `pure-hda`         | Intel HD Audio controller + codec driver with the scoped generic parser (`sound/hda/{core,common,controllers/intel.c,codecs/generic.c}`) |
 | `pure-hda-model`   | Software HDA controller with a virtual codec and stream DMA       |
+| `pure-pit`         | Intel 8253/8254 PIT: clockevent, clocksource latch, TSC-calibration arithmetic (`drivers/clocksource/i8253.c`, `arch/x86/kernel/{i8253,tsc}.c`) + `pure-pit-model` |
+| `pure-hpet`        | IA-PC HPET: enable/validate, counter, clockevent comparators, FSB/MSI route (`arch/x86/kernel/hpet.c`) + `pure-hpet-model` |
+| `pure-rtc-cmos`    | MC146818 RTC + CMOS NVRAM: update-cycle-safe time read/set, alarms, interrupts, NVRAM (`drivers/rtc/{rtc-cmos,rtc-mc146818-lib,lib}.c`) + `pure-rtc-cmos-model` |
+| `pure-uart8250`    | 8250/16550-family UART: autoconfig, startup, termios, FIFO data path (`drivers/tty/serial/8250/8250_port.c`, `8250_pci.c` class rows) + `pure-uart8250-model` |
+| `pure-i8042`       | i8042 keyboard/mouse controller, PS/2 protocol, AT keyboard, PS/2/IntelliMouse/Explorer mouse (`drivers/input/serio/{i8042,libps2}.c`, `keyboard/atkbd.c`, `mouse/psmouse-base.c`) + `pure-i8042-model` |
+| `pure-ipmi`        | IPMI KCS and BT system interfaces: state machines, recovery, Get Device ID / BT capabilities (`drivers/char/ipmi/{ipmi_kcs_sm,ipmi_bt_sm,ipmi_si_intf}.c`) + `pure-ipmi-model` |
+| `pure-tpm`         | TPM 2.0 over TIS (FIFO) and CRB: localities, burst-count transfers, cancel/idle, startup, self test, PCR read/extend, GetRandom (`drivers/char/tpm/{tpm_tis_core,tpm_crb,tpm2-cmd,tpm-interface}.c`) + `pure-tpm-model` |
+| `pure-sdhci`       | SD Host Controller (SDMA/ADMA2, Auto CMD12/23, Linux's recovery) with SD and eMMC card bring-up and block I/O (`drivers/mmc/host/sdhci{,-pci-core}.c`, `drivers/mmc/core/{core,sd,sd_ops,mmc,mmc_ops}.c`) + `pure-sdhci-model` (byte-lane SDHCI with SD/SDHC/eMMC cards) |
+| `pure-gic`         | Arm GICv3 (distributor, redistributors, system-register CPU interface behind a caller trait) and GICv2 (`drivers/irqchip/irq-gic-v3.c`, `irq-gic.c`, `irq-gic-common.c`) + `pure-gic-model` |
+| `pure-arm-timer`   | Arm generic timer: rate, counter width, one-shot clockevent, handler, event stream, errata table (`drivers/clocksource/arm_arch_timer.c`) + `pure-arm-timer-model` |
+| `pure-pl011`       | Arm PrimeCell PL011 UART with the ST, NVIDIA and SBSA variants (`drivers/tty/serial/amba-pl011.c`) + `pure-pl011-model` |
+| `pure-pl031`       | Arm PrimeCell PL031 RTC with the ST variants and the calendar arithmetic (`drivers/rtc/{rtc-pl031,lib}.c`) + `pure-pl031-model` |
+| `pure-pci`         | PCI/PCIe core: ECAM, enumeration and bus numbering, BAR sizing, bridge window sizing and resource assignment, capabilities, MSI/MSI-X, PM, FLR, AER, native hotplug, ASPM/L1SS, DPC, PTM/ACS/ARI, SR-IOV (`drivers/pci/{probe,setup-bus,setup-res,pci,access,iov,quirks}.c`, `msi/msi.c`, `pcie/{aer,aspm,dpc,ptm}.c`, `hotplug/pciehp_*.c`) + `pure-pci-model` (routed PCIe hierarchy behind ECAM with slots, AER, DPC) |
 | `boot-qemu`        | Bare-metal aarch64 image running the drivers against QEMU's devices |
 
 ## Getting started

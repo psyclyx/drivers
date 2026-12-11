@@ -199,9 +199,10 @@ impl NetFeatures {
 #[must_use]
 pub fn wanted(kind: Kind) -> Features {
     let f: Features = NetFeatures::SUPPORTED.into();
-    match kind {
-        Kind::Modern => f,
-        Kind::Legacy => f | Features::ANY_LAYOUT,
+    if kind.is_legacy() {
+        f | Features::ANY_LAYOUT
+    } else {
+        f
     }
 }
 

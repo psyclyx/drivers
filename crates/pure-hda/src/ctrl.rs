@@ -21,7 +21,7 @@
 use core::time::Duration;
 
 use pure_hw::wait::{WaitError, wait_bit, wait_field, wait_for};
-use pure_hw::{DmaBuffer, Field, Hal, Mmio, PciConfig, PciId, Register, log};
+use pure_hw::{DmaBuffer, Field, Hal, Mmio, PciConfig, PciId, log};
 
 use crate::cmd::{CommandIo, SendError, immediate};
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};

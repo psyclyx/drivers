@@ -46,6 +46,18 @@ pub enum DeviceType {
     Net,
     /// `VIRTIO_ID_BLOCK`.
     Block,
+    /// `VIRTIO_ID_CONSOLE`.
+    Console,
+    /// `VIRTIO_ID_RNG`.
+    Rng,
+    /// `VIRTIO_ID_BALLOON`.
+    Balloon,
+    /// `VIRTIO_ID_SCSI`.
+    Scsi,
+    /// `VIRTIO_ID_GPU`.
+    Gpu,
+    /// `VIRTIO_ID_INPUT`.
+    Input,
     /// Any other type, by its id.
     Other(u16),
 }
@@ -57,6 +69,12 @@ impl DeviceType {
         match id {
             1 => Self::Net,
             2 => Self::Block,
+            3 => Self::Console,
+            4 => Self::Rng,
+            5 => Self::Balloon,
+            8 => Self::Scsi,
+            16 => Self::Gpu,
+            18 => Self::Input,
             n => Self::Other(n),
         }
     }
@@ -66,6 +84,12 @@ impl DeviceType {
         match self {
             Self::Net => 1,
             Self::Block => 2,
+            Self::Console => 3,
+            Self::Rng => 4,
+            Self::Balloon => 5,
+            Self::Scsi => 8,
+            Self::Gpu => 16,
+            Self::Input => 18,
             Self::Other(n) => n,
         }
     }
@@ -137,13 +161,24 @@ mod tests {
         );
         assert_eq!(
             identify(PciId::new(0x1af4, 0x1050), 0).unwrap().device_type,
-            DeviceType::Other(16)
+            DeviceType::Gpu
         );
         assert_eq!(identify(PciId::new(0x1af4, 0x1080), 0), None);
         assert_eq!(identify(PciId::new(0x1af4, 0x0fff), 0), None);
         assert_eq!(identify(PciId::new(0x8086, 0x1041), 0), None);
         assert_eq!(DeviceType::from_id(2).id(), 2);
         assert_eq!(DeviceType::Other(9).id(), 9);
+        for (id, t) in [
+            (3, DeviceType::Console),
+            (4, DeviceType::Rng),
+            (5, DeviceType::Balloon),
+            (8, DeviceType::Scsi),
+            (16, DeviceType::Gpu),
+            (18, DeviceType::Input),
+        ] {
+            assert_eq!(DeviceType::from_id(id), t);
+            assert_eq!(t.id(), id);
+        }
         assert_eq!(pci_quirks(PciId::new(0x1af4, 0x1041)), Quirks::NONE);
         assert_eq!(Quirks::ALL.len(), 2);
     }

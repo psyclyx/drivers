@@ -1,0 +1,184 @@
+# pure-pci
+
+A pure, verified, `no_std` PCI / PCI Express core: what Linux's
+`drivers/pci` knows about finding functions, numbering buses, sizing and
+placing BARs and bridge windows, and running the PCIe port services
+(AER, hotplug, ASPM, DPC, PTM), without the kernel's device model,
+resource tree or port-service framework. Zero dependencies beyond
+`pure-hw`, `#![forbid(unsafe_code)]`, no allocation.
+
+## Scope
+
+* **Configuration access**: a bus-level `ConfigSpace` trait (ECAM, `0xCF8`,
+  a hypercall: the caller's), `Ecam` over any `Mmio`, and
+  `FunctionConfig`, the per-function `pure_hw::PciConfig` every driver in
+  this workspace takes.
+* **Enumeration** (`probe.c`): the depth-first scan with Linux's bus
+  numbering (sane firmware numbers kept, `pcibios_assign_all_busses()`,
+  the hotplug bus reserve, the subordinate fix-up), Configuration RRS
+  waits, multi-function and ARI-aware function iteration, header and class
+  checks, BAR and ROM sizing with decode disabled (`__pci_read_base()`,
+  `pci_size()`), capability and extended-capability walks,
+  `pci_cfg_space_size()`, PCIe port-type correction, bridge window
+  probing, and quirks (`quirks.c`: `PCI_DEV_FLAGS_*` at Linux's bit
+  numbers, `mmio_always_on`, `io_window_1k`).
+* **Resource assignment** (`setup-bus.c`, `setup-res.c`): bridge window
+  sizing (`pbus_size_mem()`/`pbus_size_io()`, `calculate_head_align()`,
+  hotplug reserves), window selection (`pbus_select_window_for_type()`
+  with the root-bus fallbacks), first-fit placement in descending
+  alignment, the 4 GiB limit for 32-bit resources, claiming a firmware
+  layout and completing it, programming BARs/ROMs/windows in
+  `__pci_setup_bridge()` order, enabling bridges, and the hotplug
+  rescan-and-assign below one bridge.
+* **Per-function services** (`device`, `msi`, `dpc`, `sriov`): command
+  register, FLR and AF FLR (`pcie_flr()`, `pci_dev_wait()`), PM states and
+  `pci_pm_reset()`, link wait and retrain, secondary bus reset and the wait
+  for the bus behind, MPS/MRRS, AER device and root-port reporting,
+  ACS, ARI forwarding, PTM, MSI (multi-message, per-vector masks) and
+  MSI-X (`msix_capability_init()` order, through `pure_hw::MsixTable`),
+  DPC enable/decode/recovery, SR-IOV routing ids, page size, VF
+  enable/disable.
+* **ASPM / L1SS** (`pcie/aspm.c`): capability and state reads, the L1.2
+  timing (`aspm_calc_l12_info()`), the enable/disable order for a link.
+* **Native hotplug** (`pciehp`): the slot state machine as pure data
+  (`wire::hotplug::Slot`) and the register half (`SlotPort`: slot
+  commands with the command-completed handshake, power, indicators, event
+  acknowledgement, link check, enable/disable slot).
+* **Codecs** (`wire`): everything above that is arithmetic, usable alone
+  (a fuzzer, an `lspci -xxxx` reader, the model).
+
+### Linux files covered
+
+`drivers/pci/probe.c`, `setup-bus.c`, `setup-res.c`, `pci.c`, `pci.h`,
+`access.c`, `iov.c`, `quirks.c` (the flag rows), `msi/msi.c`,
+`pcie/aer.c`, `pcie/aspm.c`, `pcie/dpc.c`, `pcie/ptm.c`,
+`hotplug/pciehp_hpc.c`, `hotplug/pciehp_ctrl.c`;
+`include/uapi/linux/pci_regs.h` (every register name in `regs`).
+
+## Layout and ownership
+
+| Module | Contents |
+|--------|----------|
+| `regs` | `pci_regs.h` offsets and bits, `bitfield!` types |
+| `wire` | pure codecs: BAR sizing, bridge windows, bus numbers, link/MPS, MSI, PM rules, AER decode and names, ASPM latencies and L1.2 timing, hotplug state machine, DPC reasons, SR-IOV routing, PTM/ACS/ARI |
+| `bus`, `header`, `caps` | `Bdf`, `ConfigSpace`, `Ecam`, `FunctionConfig`; the common header; capability walks; `PcieCap` with `pcie_capability_*()`'s rules |
+| `bar`, `bridge` | BAR sizing/programming and bridge window/bus/reset programming over one `PciConfig` |
+| `enumerate`, `topology` | the scan into a caller-sized `Topology<N>`; `rescan_bridge` |
+| `assign` | pure planning (`size_bridges`, `assign`, `assign_below`, `release`) and `program` |
+| `ctrl` | `Controller` (one host bridge), `Config`, `Timeouts::LINUX` |
+| `device`, `msi`, `dpc`, `sriov`, `aspm`, `hotplug` | per-function, per-link and per-slot services |
+| `quirks` | `Quirks` (`pure_hw::flags!`), `pci_quirks(PciId)`, `quirks_for(&impl PciConfig)` |
+| `error` | `Error` with `Timeout { waiting_for: Wait, .. }`, `ControllerGone`, `Invalid`, `Unsupported`, and the PCI-specific refusals |
+
+The caller owns the `Controller` (immutable), the `Topology<N>` (the
+device table: enumeration fills it, assignment plans in it), one
+`SlotPort` + `Slot` per hotplug slot, and the MSI messages and mapped
+MSI-X tables. `Device` handles hold no state. There is no lock, atomic or
+interior mutability; configuration access to one function is the
+caller's to serialise.
+
+The shared driver shape, adapted to a bus core: `Controller::new(space,
+Config)` touches nothing; `Config::new(root_bus, max_bus, apertures)`
+fills Linux's defaults (there is no `Config::for_pci`: a host bridge is
+not a PCI function keyed in a table; the per-function quirk lookup is
+`quirks::pci_quirks`/`quirks_for`). Every bound and fixed delay is in
+`Timeouts` (`LINUX`: 60 s RRS and reset readiness, 100 ms after FLR,
+10 ms/200 µs around D3hot/D2, 2 ms `Trst`, 100 ms link settle, 1 s link
+and slot command, 1.25 s presence, 1 s DPC `RP_BUSY`, 100 ms after VF
+enable).
+
+## Verification
+
+| Component | Tier | Evidence |
+|-----------|------|----------|
+| `wire` codecs | T3 | 16 proptests against models; Kani: BAR and ROM sizing round trips over every kind/size/address, bridge mem/pref/IO windows, bus numbers, MSI multiple/mask, MPS, supported speeds, SR-IOV routing ids and page size, L1.2 threshold, ASPM state rules, DPC reasons, hotplug ISR and "no event overflows `Actions`" |
+| `bus` | T3 | unit tests; Kani: `Bdf` routing id / ECAM offset injective and inverse |
+| `assign` | T3 | unit + proptests; Kani: first-fit allocator results inside the window, aligned, disjoint (3 symbolic requests), the 32-bit limit, host window choice by type; random-hierarchy property test (below) |
+| `enumerate`, `bar`, `bridge` | T2 | scenario tests against the model, decode-off ordering asserted on the access trace |
+| `device`, `msi`, `dpc`, `sriov`, `aspm`, `hotplug` | T2 | scenario tests with fault injection: FLR (slow, never-ready, quirked), PM (refused state, wrong-way transition, D3hot→D0 reset), MSI/MSI-X order on the trace, link retrain stuck, secondary bus reset, AER correctable/non-fatal/fatal with root source ids, DPC trigger and recovery, hotplug insert/surprise removal/attention button/command hang/no link, SR-IOV limits, gone functions |
+| whole core | T2 | `random_hierarchies`: random trees of switches and endpoints (random BAR kinds and sizes) are found completely at the routing ids the model gives them; every BAR aligned, below 4 GiB when 32-bit, nested in its bridges' windows, endpoint BARs disjoint (run with 3000 cases while developing) |
+| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, builds for `wasm32-unknown-unknown` and `x86_64-unknown-none` |
+
+Counts: 78 unit tests (16 of them proptests), 30 scenario tests plus the
+random-hierarchy property test, 23 Kani harnesses (all pass:
+`scripts/kani.sh -p pure-pci`). Miri: the 78 unit tests are clean
+(`MIRIFLAGS=-Zmiri-disable-isolation`, for proptest's persistence).
+
+QEMU (`scripts/qemu-run.sh`, feature `pci`): `pci_port_services` runs on
+the `virt` machine with a `pcie-root-port` and a `pci-testdev` behind it:
+pure-pci enumerates the real hierarchy keeping the harness's layout and
+finds every function and BAR the harness placed, reads the link, decodes
+the slot, runs slot commands through QEMU's command-completed handshake,
+enables AER root reporting and ACS, programs MSI-X through the root
+port's own table, and resets the secondary bus (the test device's BAR0
+reads zero after, and is reprogrammed).
+
+## Performance
+
+`cargo bench -p pure-pci` (`benches/datapath.rs`, `NopHal` + `ArrayMmio` +
+`HostDma`; one run on the authoring machine):
+
+| Bench | Time |
+|-------|------|
+| `ecam_read32` (one config read through `Ecam`) | 1.55 ns |
+| `find_ext_capability` (4th extended capability) | 11.7 ns |
+| `msix_write_message` (retarget one vector: mask, 3 stores, unmask) | 2.2 ns |
+| `scan_bus` (one bus, 4 functions, BAR sizing and capability walks) | 535 ns |
+| `plan_resources` (size + assign a 30-function, 3-level hierarchy) | 83 µs |
+
+Planning is quadratic in functions per bus (every bus pass walks the
+table) by design: no allocation, and it runs once at boot or per hotplug.
+
+## Integrating
+
+```rust
+let ecam = Ecam::with_len(ecam_mmio, ecam_len);
+let pci = Controller::new(ecam, Config::new(0, max_bus, host_windows))?;
+let mut topo = Topology::<64>::new();
+pci.bring_up(&hal, &mut topo).await?;        // scan, assign, program, bridges on
+for f in topo.iter() {
+    let dev = pci.device(f);
+    // bind by f.id() / f.header.class; map f.bar_mem(n)
+    dev.enable(true, false);
+    dev.set_master(true);
+    // the function's driver takes pci.function(f.bdf) as its PciConfig
+}
+```
+
+To keep a firmware layout, set `Config::reassign = false`: firmware's BARs
+and windows are claimed and only what it left unassigned is placed (after
+the last claimed address in each window). For hotplug, poll
+`SlotPort::poll_events` (or call it from the port's interrupt), feed the
+events to `wire::hotplug::Slot`, and carry out its `Action`s:
+`enable_slot` → `enumerate::rescan_bridge` → `assign::assign_below` →
+`Controller::program`; on removal, `Topology::remove_buses` and
+`disable_slot`.
+
+## Known gaps
+
+* **Window sizing deviates from Linux in one place**: a bridge window's
+  start alignment is the largest alignment inside it, not
+  `calculate_head_align()`'s smaller value. With first-fit placement the
+  head is not always filled the way Linux's formula assumes, and the
+  window would then be too small; the property test found such trees.
+  `calculate_head_align()` is still implemented and proved.
+* No `pci=realloc` (optional sizes, release-and-retry); a resource that
+  does not fit stays unassigned and is counted.
+* With `reassign = false`, new resources go after the last claimed
+  address of each window rather than into holes between firmware's
+  ranges.
+* A 64-bit non-prefetchable BAR on the root bus goes to the memory
+  aperture (Linux may also match a 64-bit non-prefetchable host window,
+  which `HostWindows` does not describe).
+* Not modelled from Linux: ATS/PRI/PASID, VC, resizable BARs, Enhanced
+  Allocation, VPD, DOE/IDE/TPH, link bandwidth notification, CardBus
+  (headers are recognised and not enumerated), PCI-X, power-state
+  restore (`pci_save_state()`: the caller's), the AER error-recovery
+  ladder (`pcie_do_recovery()`: decisions are the caller's), RCEC
+  association, `pciehp`'s in-band presence disable and `broken_cmd_compl`
+  relaxation.
+* SR-IOV: VFs are not enumerated (their vendor id reads all ones; build
+  their `Function`s from `vf_bdf` and the PF), and VF BARs are not sized.
+* The model does not materialise VFs, emulate MSI delivery, or ARI
+  forwarding; QEMU covers enumeration, slot registers, MSI-X tables and
+  bus reset but not hotplug insertion (no monitor in the harness).

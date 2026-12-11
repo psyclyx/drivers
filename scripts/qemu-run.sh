@@ -26,7 +26,7 @@ IMG_DIR="${BOOT_QEMU_IMG_DIR:-/tmp/boot-qemu}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
 # BOOT_QEMU_FEATURES= (empty) or --features "" for milestone 1 only.
-FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,hda,virtio}"
+FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,igb,hda,virtio,usb,arm-timer,pl011,pl031,gic,pci}"
 PROFILE=release
 BUILD=1
 ELF=""
@@ -70,20 +70,25 @@ mkdir -p "$IMG_DIR"
 [ -f "$IMG_DIR/sata.img" ] || truncate -s 64M "$IMG_DIR/sata.img"
 [ -f "$IMG_DIR/vblk.img" ] || truncate -s 64M "$IMG_DIR/vblk.img"
 [ -f "$IMG_DIR/vblkp.img" ] || truncate -s 64M "$IMG_DIR/vblkp.img"
+[ -f "$IMG_DIR/mblk.img" ] || truncate -s 16M "$IMG_DIR/mblk.img"
+[ -f "$IMG_DIR/vscsi.img" ] || truncate -s 16M "$IMG_DIR/vscsi.img"
 
 # highmem=off puts the PCIe ECAM at 0x3f000000 and the MMIO window at
 # 0x10000000..0x3eff0000, both 32-bit; the harness hardcodes this map.
 qemu=(
   qemu-system-aarch64
-  -M virt,highmem=off -cpu cortex-a57 -smp 1 -m 512M
+  -M virt,highmem=off,gic-version=3 -cpu cortex-a57 -smp 1 -m 512M
   -display none -nodefaults -serial stdio -monitor none
+  -serial null
   -no-reboot
   -semihosting-config enable=on,target=native
   -kernel "$ELF"
+  -device igb,netdev=ig0,addr=0x2 -netdev user,id=ig0   # VFs sit at devfn+0x80: keep the PF in a low slot
   -device nvme,drive=d0,serial=deadbeef
   -drive if=none,id=d0,file="$IMG_DIR/nvme.img",format=raw
   -device qemu-xhci,id=xhci
   -device usb-storage,bus=xhci.0,drive=u0
+  -device usb-kbd,bus=xhci.0
   -drive if=none,id=u0,file="$IMG_DIR/usb.img",format=raw
   -device ich9-ahci,id=ahci0
   -device ide-hd,drive=hd0,bus=ahci0.0
@@ -96,9 +101,25 @@ qemu=(
   -drive if=none,id=vblkp,file="$IMG_DIR/vblkp.img",format=raw
   -device virtio-net-pci,netdev=vn,disable-legacy=on
   -netdev user,id=vn
+  -device virtio-rng-device
+  -device virtio-blk-device,drive=mblk
+  -drive if=none,id=mblk,file="$IMG_DIR/mblk.img",format=raw
+  -device virtio-rng-pci,disable-legacy=on
+  -device virtio-serial-pci,id=vser,disable-legacy=on
+  -device virtconsole,bus=vser.0,chardev=vcon
+  -chardev file,id=vcon,path="$IMG_DIR/virtconsole.out"
+  -device virtio-scsi-pci,id=vscsi,disable-legacy=on
+  -device scsi-hd,bus=vscsi.0,drive=vsd
+  -drive if=none,id=vsd,file="$IMG_DIR/vscsi.img",format=raw
+  -device virtio-keyboard-pci,disable-legacy=on
+  -device virtio-tablet-pci,disable-legacy=on
+  -device virtio-balloon-pci,disable-legacy=on
+  -device virtio-gpu-pci,disable-legacy=on
   -device intel-hda,id=hda0
   -device hda-duplex,bus=hda0.0,audiodev=snd0
   -audiodev none,id=snd0
+  -device pcie-root-port,id=rp0,chassis=1,slot=1,addr=0x1e   # pure-pci: hotplug slot
+  -device pci-testdev,bus=rp0
 )
 [ "${BOOT_QEMU_GDB:-0}" = 1 ] && qemu+=(-s -S)
 qemu+=("${EXTRA[@]}")

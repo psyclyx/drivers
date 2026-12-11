@@ -63,15 +63,76 @@ pub const MSI_NO_VECTOR: u16 = 0xffff;
 
 /// Which register interface a transport speaks. The lifecycle in
 /// [`crate::ctrl::Controller`] consults it only where the interfaces
-/// differ (the status read-back after reset, the 32-bit feature word on
-/// legacy); a virtio-mmio or vhost transport would add a variant here and
-/// implement [`Transport`] with nothing else changing.
+/// differ, through the predicates below (the status read-back after
+/// reset, `VERSION_1` being mandatory, the 32-bit feature word on legacy,
+/// the configuration generation); a new transport adds a variant here,
+/// answers the predicates, and implements [`Transport`] with nothing else
+/// changing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// VIRTIO 1.0+ capabilities.
+    /// VIRTIO 1.0+ PCI capabilities.
     Modern,
-    /// The pre-1.0 I/O register block.
+    /// The pre-1.0 PCI I/O register block.
     Legacy,
+    /// virtio-mmio (VIRTIO 1.2 §4.2, [`crate::mmio`]) with the value of its
+    /// `Version` register: 1 is the legacy layout (`QueuePFN`,
+    /// `GuestPageSize`), 2 the modern one (`QueueReady`, split addresses),
+    /// 3 (VIRTIO 1.3) adds the reset read-back `vm_reset()` waits for.
+    Mmio {
+        /// `VIRTIO_MMIO_VERSION`.
+        version: u32,
+    },
+}
+
+impl Kind {
+    /// Does `reset` wait for `device_status` to read zero
+    /// (`vp_modern_reset()`; `vm_reset()` for version >= 3)? The others
+    /// do one read-back to flush the write.
+    #[must_use]
+    pub const fn reset_reads_back(self) -> bool {
+        match self {
+            Self::Modern => true,
+            Self::Legacy => false,
+            Self::Mmio { version } => version >= 3,
+        }
+    }
+    /// Must the device offer `VIRTIO_F_VERSION_1` (`vp_finalize_features()`;
+    /// `vm_finalize_features()`: "New virtio-mmio devices (version >= 2)
+    /// must provide VIRTIO_F_VERSION_1 feature!")?
+    #[must_use]
+    pub const fn requires_version_1(self) -> bool {
+        match self {
+            Self::Modern => true,
+            Self::Legacy => false,
+            Self::Mmio { version } => version >= 2,
+        }
+    }
+    /// Is the driver feature word 32 bits wide (`vp_legacy_set_features()`;
+    /// `vm_finalize_features()` writes both halves on every version)?
+    #[must_use]
+    pub const fn features_32bit(self) -> bool {
+        matches!(self, Self::Legacy)
+    }
+    /// Does the transport have a `config_generation` register
+    /// (`vp_generation()`; `vm_generation()` returns 0 for version 1)?
+    #[must_use]
+    pub const fn has_config_generation(self) -> bool {
+        match self {
+            Self::Modern => true,
+            Self::Legacy => false,
+            Self::Mmio { version } => version >= 2,
+        }
+    }
+    /// Pre-1.0 device semantics (the device-type `features_legacy[]`
+    /// tables apply: `VIRTIO_F_ANY_LAYOUT`, the 10-byte net header).
+    #[must_use]
+    pub const fn is_legacy(self) -> bool {
+        match self {
+            Self::Modern => false,
+            Self::Legacy => true,
+            Self::Mmio { version } => version == 1,
+        }
+    }
 }
 
 /// What the controller needs from a transport. Every method is a plain
@@ -175,5 +236,26 @@ mod tests {
         assert_eq!(DeviceStatus(0).with(DeviceStatus::FAILED, 1).0, 0x80);
         assert_eq!(Isr(0).with(Isr::CONFIG, 1).0, 2);
         assert_eq!(DeviceStatus::RESET.0, 0);
+    }
+
+    #[test]
+    fn kind_predicates_follow_the_transports() {
+        let m1 = Kind::Mmio { version: 1 };
+        let m2 = Kind::Mmio { version: 2 };
+        let m3 = Kind::Mmio { version: 3 };
+        assert!(Kind::Modern.reset_reads_back() && m3.reset_reads_back());
+        assert!(
+            !Kind::Legacy.reset_reads_back() && !m1.reset_reads_back() && !m2.reset_reads_back()
+        );
+        assert!(
+            Kind::Modern.requires_version_1() && m2.requires_version_1() && m3.requires_version_1()
+        );
+        assert!(!Kind::Legacy.requires_version_1() && !m1.requires_version_1());
+        assert!(Kind::Legacy.features_32bit());
+        assert!(!Kind::Modern.features_32bit() && !m1.features_32bit());
+        assert!(Kind::Modern.has_config_generation() && m2.has_config_generation());
+        assert!(!Kind::Legacy.has_config_generation() && !m1.has_config_generation());
+        assert!(Kind::Legacy.is_legacy() && m1.is_legacy());
+        assert!(!Kind::Modern.is_legacy() && !m2.is_legacy());
     }
 }

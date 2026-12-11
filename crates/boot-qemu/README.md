@@ -76,6 +76,12 @@ Why each piece:
 * `-nodefaults`: otherwise QEMU adds a virtio-net NIC with an I/O BAR and an
   expansion ROM. The enumerator handles those (see below) but the output is
   easier to read without them. `-serial stdio` restores the console.
+* `gic-version=3` and a second `-serial null` (both in `scripts/qemu-run.sh`):
+  the `gic_timer_irq` scenario drives a GICv3 (distributor `0x0800_0000`,
+  redistributors `0x080a_0000`; with `-- -M gic-version=2` it drives the
+  GICv2 at `0x0801_0000` instead), and the second serial makes QEMU create
+  the second PL011 at `0x0904_0000` that `pl011_loopback` uses so the
+  console is never touched.
 * `-semihosting-config enable=on,target=native`: makes `hlt #0xf000` with
   `SYS_EXIT` terminate QEMU with our exit code.
 * `-kernel` with an ELF: QEMU's arm loader honours the ELF's load addresses
@@ -156,6 +162,11 @@ the MMU. A boot prints the concrete numbers.
 | `virtio_blk_roundtrip`   | `virtio` | PASS  | `pure-virtio` against `virtio-blk-pci,disable-legacy=on`, polled: vendor capabilities walked over ECAM, four structures mapped, reset, feature negotiation (`RING_PACKED` refused), `FEATURES_OK`, one 64-entry split queue with indirect tables, `virtblk_read_limits`, 8 KiB write in two segments at sector 0 / flush / read back / byte compare, a later range must be zero, `GET_ID`, device reset |
 | `virtio_blk_packed_roundtrip` | `virtio` | PASS | The same against a second disk attached with `packed=on`, through a `PackedQueue` (`VIRTIO_F_RING_PACKED` negotiated) |
 | `virtio_net_arp_roundtrip` | `virtio` | PASS | `pure-virtio` against `virtio-net-pci,disable-legacy=on` on user-net, polled: negotiation with `virtnet_validate`, `NetDevice::probe` (mergeable buffers, control queue), rx/tx/ctrl queues, 16 receive buffers posted, `RX_PROMISC(off)` through the control queue, ARP for 10.0.2.2 and the reply reassembled from the used buffers must name `52:55:0a:00:02:02`, config re-read, device reset |
+| `arm_timer_oneshot`      | `arm-timer` | PASS | `pure-arm-timer` on this PE's `CNTV_*`/`CNTKCTL` (an `mrs`/`msr` `SysReg`): attach, `arch_timer_shutdown` + user access, a 1 ms one-shot that must not fire early and is masked by the handler, `DeltaTooLarge` past `max_delta`, the event stream on and off |
+| `pl031_rtc`              | `pl031` | PASS   | `pure-pl031` on `pl031@9010000`: PrimeCell id, probe, the host's date (year sanity), an hour forward and back through `LR`, an alarm 2 s out seen in `RIS` and acknowledged |
+| `pl011_loopback`         | `pl011` | PASS   | `pure-pl011` on the second UART `pl011@9040000`: id, `pl011_startup`, 115200 8N1 from 24 MHz, `CR.LBE` loopback, 64 bytes out and back error-free, drain, shutdown (SKIP without a second `-serial`) |
+| `gic_timer_irq`          | `gic` (+`arm-timer`) | PASS | `pure-gic` with real interrupts, `PSTATE.I` still masked: Linux's GICv3 bring-up (or GICv2 by `PIDR2`), the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged from `ICC_IAR1_EL1` ~1.1 ms after arming, then an SGI to self and a software-pended SPI, each EOId |
+| `pci_port_services`      | `pci`   | PASS   | `pure-pci` over the ECAM with a `pcie-root-port` (slot 1) and a `pci-testdev` behind it: enumerate keeping the harness's buses and BARs and match every function and BAR it found; the root port's link, slot capabilities, slot commands through the command-completed handshake, AER root enable, ACS, MSI-X programmed through its own table; a secondary bus reset that clears the test device's BAR0, the wait for it, and reprogramming |
 
 Milestone 1 output (QEMU 11.1.2, `cortex-a57`):
 

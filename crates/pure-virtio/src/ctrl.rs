@@ -68,6 +68,12 @@ pub struct Timeouts {
     pub request: Duration,
     /// Poll interval for `request`. Not from Linux (interrupt driven).
     pub request_poll: Duration,
+    /// A virtio-gpu control command's response (`virtio_gpu_init()`:
+    /// `wait_event_timeout(vgdev->resp_wq, !display_info_pending, 5 * HZ)`,
+    /// the one virtio wait Linux does bound).
+    pub gpu_response: Duration,
+    /// Poll interval for `gpu_response`. Not from Linux (a wait queue).
+    pub gpu_response_poll: Duration,
 }
 
 impl Timeouts {
@@ -81,6 +87,8 @@ impl Timeouts {
         ctrl_cmd_poll: Duration::from_micros(10),
         request: Duration::from_secs(30),
         request_poll: Duration::from_micros(50),
+        gpu_response: Duration::from_secs(5),
+        gpu_response_poll: Duration::from_micros(50),
     };
 }
 
@@ -93,12 +101,15 @@ impl Default for Timeouts {
 /// Caller-supplied configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// The PCI identity.
+    /// The PCI identity. For a virtio-mmio device
+    /// ([`for_mmio`](Self::for_mmio)) this is the modern PCI id the same
+    /// device type would have (`0x1af4:0x1040 + id`), so `pci_quirks`
+    /// keys the same row.
     pub pci_id: PciId,
     /// The virtio identity derived from it (`quirks::identify`).
     pub identity: VirtioIdentity,
     /// `PCI_REVISION_ID`; a legacy device must have 0
-    /// (`VIRTIO_PCI_ABI_VERSION`).
+    /// (`VIRTIO_PCI_ABI_VERSION`). For virtio-mmio, the `Version` register.
     pub revision: u8,
     /// Platform policy.
     pub quirks: Quirks,
@@ -136,6 +147,28 @@ impl Config {
         let id = PciId::read_from(cfg);
         let sub = PciId::read_subsystem_from(cfg);
         Self::for_pci(id, sub.device, cfg.read8(PCI_REVISION_ID))
+    }
+    /// Linux's defaults for a virtio-mmio device whose identification
+    /// registers read `info` (`virtio_mmio_probe()`: the magic, the version
+    /// in `1..=3`, a non-zero device id). The quirk row is the one the
+    /// equivalent modern PCI id has; `revision` records the `Version`.
+    pub fn for_mmio(info: &crate::mmio::MmioInfo) -> Result<Self, Error> {
+        info.check()?;
+        let device_type = DeviceType::from_id(info.device_id as u16);
+        let pci_device = quirks::DEVICE_ID_MODERN_MIN.saturating_add(info.device_id as u16);
+        let id = PciId::new(quirks::VENDOR_REDHAT_QUMRANET, pci_device);
+        Ok(Self {
+            pci_id: id,
+            identity: VirtioIdentity {
+                device_type,
+                transitional: false,
+            },
+            revision: info.version as u8,
+            quirks: quirks::pci_quirks(id),
+            timeouts: Timeouts::LINUX,
+            transport_features: Features::RING_SUPPORTED,
+            generation_retries: 16,
+        })
     }
     /// The virtio device type.
     #[must_use]
@@ -233,7 +266,7 @@ impl<X: Transport> Controller<X> {
     pub fn mmio(&self) -> &X::Mmio {
         self.xport.mmio()
     }
-    /// Modern or legacy.
+    /// Which register interface ([`Kind`]).
     pub fn kind(&self) -> Kind {
         self.xport.kind()
     }
@@ -289,47 +322,43 @@ impl<X: Transport> Controller<X> {
     // Lifecycle
     // ------------------------------------------------------------------
 
-    /// `virtio_reset_device()`: write status 0, then (modern) wait for it
-    /// to read 0 ("the driver MUST wait for a read of device_status to
-    /// return 0 before reinitializing the device"; legacy: one read back to
-    /// flush). Then `ACKNOWLEDGE`, as `register_virtio_device()` does.
+    /// `virtio_reset_device()`: write status 0, then (modern PCI, mmio
+    /// version 3) wait for it to read 0 ("the driver MUST wait for a read
+    /// of device_status to return 0 before reinitializing the device";
+    /// legacy and mmio 1/2: one read back to flush). Then `ACKNOWLEDGE`,
+    /// as `register_virtio_device()` does.
     pub async fn reset<H: Hal>(&mut self, hal: &H) -> Result<(), Error> {
         self.xport.set_status(DeviceStatus::RESET);
-        match self.xport.kind() {
-            Kind::Modern => {
-                let t = &self.cfg.timeouts;
-                let xport = &self.xport;
-                let r = wait_for(hal, t.reset, t.reset_poll, || {
-                    let s = xport.status();
-                    if s.0 == u8::MAX {
-                        return Some(Err(Error::ControllerGone));
-                    }
-                    (s.0 == 0).then_some(Ok(()))
-                })
-                .await;
-                match r {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        self.state = State::Failed;
-                        return Err(e);
-                    }
-                    Err(t) => {
-                        self.state = State::Failed;
-                        log!(
-                            hal,
-                            Error,
-                            "virtio: device_status did not clear after reset"
-                        );
-                        return Err(Error::timed_out(Wait::StatusClear, t));
-                    }
+        if self.xport.kind().reset_reads_back() {
+            let t = &self.cfg.timeouts;
+            let xport = &self.xport;
+            let r = wait_for(hal, t.reset, t.reset_poll, || {
+                let s = xport.status();
+                if s.0 == u8::MAX {
+                    return Some(Err(Error::ControllerGone));
                 }
-            }
-            Kind::Legacy => {
-                if self.xport.status().0 == u8::MAX {
+                (s.0 == 0).then_some(Ok(()))
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
                     self.state = State::Failed;
-                    return Err(Error::ControllerGone);
+                    return Err(e);
+                }
+                Err(t) => {
+                    self.state = State::Failed;
+                    log!(
+                        hal,
+                        Error,
+                        "virtio: device_status did not clear after reset"
+                    );
+                    return Err(Error::timed_out(Wait::StatusClear, t));
                 }
             }
+        } else if self.xport.status().0 == u8::MAX {
+            self.state = State::Failed;
+            return Err(Error::ControllerGone);
         }
         self.features = Features::NONE;
         self.add_status(DeviceStatus::ACKNOWLEDGE);
@@ -351,14 +380,13 @@ impl<X: Transport> Controller<X> {
         self.add_status(DeviceStatus::DRIVER);
         self.device_features = self.xport.device_features();
         let mut f = features::negotiate(self.device_features, wanted, self.cfg.transport_features);
-        match self.xport.kind() {
-            Kind::Modern => {
-                if !f.contains(Features::VERSION_1) {
-                    self.fail();
-                    return Err(Unsupported::NoVersion1.into());
-                }
-            }
-            Kind::Legacy => f = Features(u64::from(f.low32())),
+        let kind = self.xport.kind();
+        if kind.requires_version_1() && !f.contains(Features::VERSION_1) {
+            self.fail();
+            return Err(Unsupported::NoVersion1.into());
+        }
+        if kind.features_32bit() {
+            f = Features(u64::from(f.low32()));
         }
         self.xport.set_driver_features(f);
         self.features = f;
@@ -511,7 +539,7 @@ impl<X: Transport> Controller<X> {
     /// changes (`virtio_cread()` / `virtio_cread_bytes()`: read the
     /// generation before and after, retry while it moved).
     pub fn read_config<R>(&self, mut f: impl FnMut(&X) -> R) -> Result<R, Error> {
-        if self.xport.kind() == Kind::Legacy {
+        if !self.xport.kind().has_config_generation() {
             return Ok(f(&self.xport));
         }
         let mut tries = 0;

@@ -65,6 +65,20 @@ pub enum Error {
     /// A virtio-blk request completed with a status other than
     /// `VIRTIO_BLK_S_OK`.
     Blk(crate::blk::wire::Status),
+    /// A virtio-gpu control command was answered with an error response
+    /// (`VIRTIO_GPU_RESP_ERR_*`) or a response of the wrong type
+    /// (`virtio_gpu_dequeue_ctrl_func()`: "response 0x%x (command 0x%x)").
+    Gpu {
+        /// `virtio_gpu_ctrl_hdr.type` of the command.
+        command: u32,
+        /// The response type.
+        response: crate::gpu::wire::Response,
+    },
+    /// A virtio-scsi request completed with a `response` other than
+    /// `VIRTIO_SCSI_S_OK` (`virtscsi_complete_cmd()`'s host byte), or a
+    /// task management function other than `OK`/`FUNCTION_SUCCEEDED`
+    /// (`virtscsi_tmf()`).
+    Scsi(crate::scsi::wire::Response),
 }
 
 /// What a timed-out wait was for.
@@ -76,11 +90,15 @@ pub enum Wait {
     QueueReset,
     /// `queue_enable` to read zero after a queue reset.
     QueueDisabled,
-    /// The used entry of a virtio-net control command
-    /// (`virtnet_send_command_reply()`).
+    /// The used entry of a control-queue command (virtio-net
+    /// `virtnet_send_command_reply()`, virtio-console
+    /// `__send_control_msg()`, virtio-scsi `virtscsi_tmf()`).
     CtrlCommand,
     /// The used entry of a request issued through a synchronous helper.
     Request,
+    /// The response to a virtio-gpu control command
+    /// (`virtio_gpu_init()`'s `wait_event_timeout`).
+    GpuResponse,
 }
 
 /// Arguments the driver rejected.
@@ -151,6 +169,21 @@ pub enum Invalid {
         /// The state the controller was in.
         state: crate::ctrl::State,
     },
+    /// A virtio-mmio region whose `MagicValue` is not `"virt"`
+    /// (`virtio_mmio_probe()`: "Wrong magic value").
+    MmioMagic(u32),
+    /// A virtio-mmio region with device id 0: a placeholder transport
+    /// with nothing behind it (`virtio_mmio_probe()`).
+    MmioPlaceholder,
+    /// A scanout index at or beyond `num_scanouts` (virtio-gpu).
+    Scanout(u32),
+    /// A port id at or beyond `max_nr_ports` (virtio-console
+    /// `handle_control_message()`: "out-of-bound id").
+    Port(u32),
+    /// A LUN that does not fit the single-level `0x40 | (lun >> 8)`
+    /// addressing virtio-scsi uses (`virtio_scsi_init_hdr()`): `lun >=
+    /// 0x4000`.
+    Lun(u16),
 }
 
 /// Something this driver does not do or the device must do differently.
@@ -170,6 +203,11 @@ pub enum Unsupported {
     RingType,
     /// An operation the legacy transport does not have.
     Legacy(&'static str),
+    /// An operation the virtio-mmio transport does not have.
+    Mmio(&'static str),
+    /// A virtio-mmio `Version` outside `1..=3` (`virtio_mmio_probe()`:
+    /// "Version %ld not supported!").
+    MmioVersion(u32),
     /// A feature the device-type code does not implement.
     Feature(u32),
 }
@@ -231,6 +269,7 @@ impl core::fmt::Display for Wait {
             Wait::QueueDisabled => "queue_enable to clear after queue reset",
             Wait::CtrlCommand => "control virtqueue command completion",
             Wait::Request => "request completion",
+            Wait::GpuResponse => "virtio-gpu control response",
         })
     }
 }
@@ -267,6 +306,10 @@ impl core::fmt::Display for Error {
                 write!(f, "control command class {class} cmd {cmd} rejected")
             }
             Error::Blk(s) => write!(f, "block request failed: {s:?}"),
+            Error::Gpu { command, response } => {
+                write!(f, "gpu command {command:#x} answered {response:?}")
+            }
+            Error::Scsi(r) => write!(f, "scsi request failed: {r:?}"),
         }
     }
 }

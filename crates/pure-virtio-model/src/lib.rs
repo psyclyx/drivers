@@ -1,8 +1,8 @@
 //! # pure-virtio-model
 //!
-//! A software virtio PCI device implementing [`pure_sim::Device`], for
+//! A software virtio device implementing [`pure_sim::Device`], for
 //! exercising `pure-virtio` against something that behaves like QEMU's
-//! `virtio-net-pci` and `virtio-blk-pci`:
+//! `virtio-*-pci` and `virtio-*-device` (virtio-mmio) models:
 //!
 //! * the **modern transport**: common configuration, ISR, device
 //!   configuration and notification structures at QEMU's offsets in one
@@ -15,6 +15,11 @@
 //! * the **legacy transport** ([`TransportKind::Legacy`]): the I/O
 //!   register block with 32-bit features, PFN queue addresses and the
 //!   MSI-X vector registers;
+//! * the **virtio-mmio transport** ([`TransportKind::Mmio`], versions 1
+//!   and 2, [`ModelConfig::mmio`]): QEMU `virtio-mmio.c`'s 32-bit register
+//!   block (narrower accesses counted in [`VirtioModel::mmio_bad_width`]
+//!   and ignored), `GuestPageSize`/`QueuePFN` for version 1, the 64-bit
+//!   queue addresses and `QueueReady` for version 2;
 //! * the device side of **split and packed rings**: chain walking with
 //!   indirect tables, used-entry writing, interrupt suppression by
 //!   `avail.flags`/`used_event` or the packed event structure, and the
@@ -29,19 +34,44 @@
 //! * a **blk backend**: a `Vec<u8>` disk with IN, OUT, FLUSH, GET_ID,
 //!   DISCARD, WRITE_ZEROES (and UNSUPP for the rest), read-only mode,
 //!   resize;
+//! * the other device classes, one module each: [`scsi`] (one `scsi-hd`
+//!   at a target/LUN answering the CDBs Linux `sd` issues, decoded with
+//!   `pure_scsi`; TMF and AN; event injection), [`console`] (multiport
+//!   control protocol, port input/output, resize, emergency write),
+//!   [`rng`] (a seeded generator), [`input`] (keyboard and tablet
+//!   configuration space, event injection, status events), [`gpu`] (2D
+//!   resources, backing, scanouts with a framebuffer, cursor, fences,
+//!   EDID, display events) and [`balloon`] (target, inflate/deflate PFN
+//!   sets, statistics);
 //! * **fault injection** ([`Fault`]): status never clearing on reset,
 //!   `FEATURES_OK` refused, used entries with bad ids or lying lengths,
 //!   configuration-generation storms, vectors refused, I/O errors, control
 //!   commands rejected, dropped kicks, `NEEDS_RESET`; and
 //!   [`VirtioModel::vanish`].
 //!
-//! The model decodes with `pure_virtio::ring::wire`, `net::wire` and
-//! `blk::wire` (pure data code shared with the driver); its behaviour is
-//! written here independently so the two check each other.
+//! The model decodes with `pure_virtio::ring::wire`, the device classes'
+//! `wire` modules and `pure_scsi` (pure data code shared with the driver);
+//! its behaviour is written here independently so the two check each other.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
+
+pub mod balloon;
+pub mod console;
+pub mod gpu;
+pub mod input;
+mod mmio;
+pub mod rng;
+pub mod scsi;
+
+pub use balloon::{BalloonConfig, BalloonState};
+pub use console::{ConsoleConfig, ConsoleState, PortConfig};
+pub use gpu::{GpuConfig, GpuState, Resource, Scanout};
+pub use input::{InputConfig, InputState};
+pub use mmio::QEMU_VENDOR_ID;
+pub use rng::RngState;
+pub use scsi::{ScsiConfig, ScsiState};
 
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
@@ -97,15 +127,49 @@ pub enum Backend {
     Net,
     /// virtio-blk.
     Blk,
+    /// virtio-gpu (2D).
+    Gpu,
+    /// virtio-input.
+    Input,
+    /// virtio-console (multiport).
+    Console,
+    /// virtio-scsi.
+    Scsi,
+    /// virtio-rng.
+    Rng,
+    /// virtio-balloon.
+    Balloon,
 }
 
-/// Which register interface the BAR presents.
+impl Backend {
+    /// `VIRTIO_ID_*`.
+    #[must_use]
+    pub const fn device_type_id(self) -> u16 {
+        match self {
+            Self::Net => 1,
+            Self::Blk => 2,
+            Self::Console => 3,
+            Self::Rng => 4,
+            Self::Balloon => 5,
+            Self::Scsi => 8,
+            Self::Gpu => 16,
+            Self::Input => 18,
+        }
+    }
+}
+
+/// Which register interface the model presents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportKind {
     /// Capabilities and the modern structures.
     Modern,
     /// The legacy I/O block in BAR0 (and no vendor capabilities).
     Legacy,
+    /// The virtio-mmio register block at offset 0 (`Version` 1 or 2).
+    Mmio {
+        /// `VIRTIO_MMIO_VERSION`.
+        version: u32,
+    },
 }
 
 /// How the device wants to be kicked (what it writes into the driver-read
@@ -168,9 +232,111 @@ pub struct ModelConfig {
     pub read_only: bool,
     /// Blk: writeback cache (`wce`).
     pub writeback: bool,
+    /// Gpu: scanouts and their mode.
+    pub gpu: GpuConfig,
+    /// Input: what the configuration window answers.
+    pub input: InputConfig,
+    /// Console: ports and size.
+    pub console: ConsoleConfig,
+    /// Scsi: the host's limits and its one disk.
+    pub scsi: ScsiConfig,
+    /// Balloon: the initial target.
+    pub balloon: BalloonConfig,
 }
 
 impl ModelConfig {
+    /// A model of `backend` with the transport bits, a 256-entry queue and
+    /// every backend's defaults; `device_features` holds `features`.
+    fn base(backend: Backend, features: Features) -> Self {
+        Self {
+            backend,
+            transport: TransportKind::Modern,
+            device_features: features | Self::TRANSPORT_FEATURES,
+            queue_size: 256,
+            kick_policy: KickPolicy::Notify,
+            process_latency: Duration::ZERO,
+            legacy_msix: true,
+            mac: [0; 6],
+            mtu: 0,
+            max_queue_pairs: 0,
+            link_up: false,
+            speed: 0,
+            duplex: 0,
+            loopback: false,
+            capacity: 0,
+            blk_size: 512,
+            seg_max: 0,
+            num_queues: 0,
+            read_only: false,
+            writeback: false,
+            gpu: GpuConfig::default(),
+            input: InputConfig::default(),
+            console: ConsoleConfig::default(),
+            scsi: ScsiConfig::default(),
+            balloon: BalloonConfig::default(),
+        }
+    }
+    /// A virtio-gpu like QEMU's `virtio-gpu-pci`: one 1024×768 scanout,
+    /// `EDID`.
+    #[must_use]
+    pub fn gpu() -> Self {
+        Self::base(Backend::Gpu, pure_virtio::gpu::GpuFeatures::EDID.into())
+    }
+    /// A virtio-keyboard.
+    #[must_use]
+    pub fn keyboard() -> Self {
+        Self::base(Backend::Input, Features::NONE)
+    }
+    /// A virtio-tablet (absolute axes, `INPUT_PROP_DIRECT`).
+    #[must_use]
+    pub fn tablet() -> Self {
+        let mut c = Self::base(Backend::Input, Features::NONE);
+        c.input = InputConfig::tablet();
+        c
+    }
+    /// A virtio-serial with `MULTIPORT`, `SIZE` and `EMERG_WRITE`, a
+    /// console on port 0 and a named port 1.
+    #[must_use]
+    pub fn console() -> Self {
+        Self::base(
+            Backend::Console,
+            pure_virtio::console::ConsoleFeatures::SUPPORTED.into(),
+        )
+    }
+    /// A virtio-scsi with `HOTPLUG` and `CHANGE` and one 16 MiB disk at
+    /// target 0, LUN 0.
+    #[must_use]
+    pub fn scsi() -> Self {
+        Self::base(
+            Backend::Scsi,
+            pure_virtio::scsi::ScsiFeatures::SUPPORTED.into(),
+        )
+    }
+    /// A virtio-rng.
+    #[must_use]
+    pub fn rng() -> Self {
+        Self::base(Backend::Rng, Features::NONE)
+    }
+    /// A virtio-balloon with `MUST_TELL_HOST`, `STATS_VQ`,
+    /// `DEFLATE_ON_OOM`.
+    #[must_use]
+    pub fn balloon() -> Self {
+        Self::base(
+            Backend::Balloon,
+            pure_virtio::balloon::BalloonFeatures::SUPPORTED.into(),
+        )
+    }
+    /// The same device behind a virtio-mmio register block of `version`
+    /// (1 keeps only the low 32 feature bits and `ANY_LAYOUT`, as a legacy
+    /// device would).
+    #[must_use]
+    pub fn mmio(mut self, version: u32) -> Self {
+        self.transport = TransportKind::Mmio { version };
+        if version == 1 {
+            self.device_features = Features(u64::from(self.device_features.low32()));
+        }
+        self
+    }
     /// Transport bits every model offers.
     pub const TRANSPORT_FEATURES: Features = Features(
         Features::RING_INDIRECT_DESC.0
@@ -229,6 +395,11 @@ impl ModelConfig {
             num_queues: 0,
             read_only: false,
             writeback: false,
+            gpu: GpuConfig::default(),
+            input: InputConfig::default(),
+            console: ConsoleConfig::default(),
+            scsi: ScsiConfig::default(),
+            balloon: BalloonConfig::default(),
         }
     }
     /// A virtio-blk device like QEMU's: 32 MiB, 512-byte blocks,
@@ -266,6 +437,11 @@ impl ModelConfig {
             num_queues: 2,
             read_only: false,
             writeback: true,
+            gpu: GpuConfig::default(),
+            input: InputConfig::default(),
+            console: ConsoleConfig::default(),
+            scsi: ScsiConfig::default(),
+            balloon: BalloonConfig::default(),
         }
     }
     /// The same device on the legacy transport (32-bit features only).
@@ -281,18 +457,21 @@ impl ModelConfig {
         match self.backend {
             Backend::Net => 2 * self.max_queue_pairs + 1,
             Backend::Blk => self.num_queues.max(1),
+            Backend::Gpu | Backend::Input => 2,
+            Backend::Console => (self.console.max_nr_ports as u16 + 1) * 2,
+            Backend::Scsi => 2 + self.scsi.num_queues.max(1) as u16,
+            Backend::Rng => 1,
+            // inflate, deflate, stats (QEMU creates the stats queue regardless).
+            Backend::Balloon => 3,
         }
     }
-    /// The PCI device id (`0x1041`/`0x1042` modern, `0x1000`/`0x1001`
-    /// transitional).
+    /// The PCI device id (`0x1040 + type` modern, `0x1000 + type - 1`
+    /// transitional; a virtio-mmio model reports the modern id).
     #[must_use]
     pub fn pci_device_id(&self) -> u16 {
-        let t = match self.backend {
-            Backend::Net => 1,
-            Backend::Blk => 2,
-        };
+        let t = self.backend.device_type_id();
         match self.transport {
-            TransportKind::Modern => DEVICE_ID_MODERN_MIN + t,
+            TransportKind::Modern | TransportKind::Mmio { .. } => DEVICE_ID_MODERN_MIN + t,
             TransportKind::Legacy => DEVICE_ID_TRANSITIONAL_MIN + t - 1,
         }
     }
@@ -325,6 +504,12 @@ pub enum Fault {
     DropKick,
     /// Set `DEVICE_NEEDS_RESET` and raise a configuration interrupt.
     NeedsReset,
+    /// Gpu: the next control command is answered `RESP_ERR_UNSPEC`.
+    GpuError,
+    /// Scsi: the next request completes with `VIRTIO_SCSI_S_FAILURE`.
+    ScsiFailure,
+    /// Rng: the next request is answered with only `n` bytes.
+    RngShort(u32),
 }
 
 /// What the model knows about one virtqueue.
@@ -491,6 +676,19 @@ pub struct VirtioModel {
     store: Vec<u8>,
     capacity: u64,
     io_errors: u64,
+    // the other backends
+    gpu: GpuState,
+    input: InputState,
+    console: ConsoleState,
+    scsi: ScsiState,
+    rng: RngState,
+    balloon: BalloonState,
+    /// Device-to-driver bytes waiting for a buffer, per held queue.
+    pending: Vec<VecDeque<Vec<u8>>>,
+    // mmio
+    mmio_guest_page_size: u32,
+    mmio_queue_align: u32,
+    mmio_bad_width: u64,
 }
 
 impl VirtioModel {
@@ -511,6 +709,16 @@ impl VirtioModel {
                 queue_pairs: cfg.max_queue_pairs,
                 ..NetState::default()
             },
+            gpu: GpuState::new(&cfg.gpu),
+            input: InputState::default(),
+            console: ConsoleState::default(),
+            scsi: ScsiState::new(&cfg.scsi),
+            rng: RngState::default(),
+            balloon: BalloonState::new(&cfg.balloon),
+            pending: vec![VecDeque::new(); n],
+            mmio_guest_page_size: 4096,
+            mmio_queue_align: 4096,
+            mmio_bad_width: 0,
             cfg,
             vanished: false,
             status: 0,
@@ -680,6 +888,60 @@ impl VirtioModel {
     pub fn generation(&self) -> u8 {
         self.generation
     }
+    /// Gpu: resources, scanouts, cursor, events.
+    #[must_use]
+    pub fn gpu(&self) -> &GpuState {
+        &self.gpu
+    }
+    /// Input: the select window and the statuses received.
+    #[must_use]
+    pub fn input(&self) -> &InputState {
+        &self.input
+    }
+    /// Console: output per port, control messages, emergency bytes.
+    #[must_use]
+    pub fn console(&self) -> &ConsoleState {
+        &self.console
+    }
+    /// Scsi: the disk and the requests seen.
+    #[must_use]
+    pub fn scsi(&self) -> &ScsiState {
+        &self.scsi
+    }
+    /// Scsi: the disk, mutably.
+    pub fn scsi_mut(&mut self) -> &mut ScsiState {
+        &mut self.scsi
+    }
+    /// Rng: bytes served.
+    #[must_use]
+    pub fn rng(&self) -> &RngState {
+        &self.rng
+    }
+    /// Balloon: target, actual, inflated PFNs, statistics.
+    #[must_use]
+    pub fn balloon(&self) -> &BalloonState {
+        &self.balloon
+    }
+    /// Mmio: register accesses narrower than 32 bits (a guest error QEMU
+    /// logs and ignores).
+    #[must_use]
+    pub fn mmio_bad_width(&self) -> u64 {
+        self.mmio_bad_width
+    }
+    /// The virtio-mmio identification registers of this model, for
+    /// `Config::for_mmio`.
+    #[must_use]
+    pub fn mmio_info(&self) -> pure_virtio::mmio::MmioInfo {
+        pure_virtio::mmio::MmioInfo {
+            magic: pure_virtio::mmio::MAGIC,
+            version: match self.cfg.transport {
+                TransportKind::Mmio { version } => version,
+                _ => 2,
+            },
+            device_id: u32::from(self.cfg.backend.device_type_id()),
+            vendor_id: QEMU_VENDOR_ID,
+        }
+    }
 
     // ------------------------------------------------------------------
     // Stimuli
@@ -737,6 +999,107 @@ impl VirtioModel {
         self.dropped_rx += 1;
         false
     }
+    /// Gpu: a display changed (`VIRTIO_GPU_EVENT_DISPLAY`): set
+    /// `events_read` and raise a configuration interrupt.
+    pub fn gpu_display_event(&mut self) {
+        self.gpu.display_event();
+        self.config_changed();
+    }
+    /// Input: deliver `event` on the event queue (queued until the driver
+    /// has a buffer posted). Returns whether it went out now.
+    pub fn inject_input_event(
+        &mut self,
+        bus: &mut Bus,
+        event: pure_virtio::input::wire::Event,
+    ) -> bool {
+        self.queue_bytes(
+            bus,
+            usize::from(pure_virtio::input::EVENT_QUEUE),
+            event.encode().to_vec(),
+        )
+    }
+    /// Console: deliver `bytes` on `port`'s receive queue (queued until a
+    /// buffer is posted). Returns whether they went out now.
+    pub fn console_inject(&mut self, bus: &mut Bus, port: u32, bytes: &[u8]) -> bool {
+        let qi = usize::from(pure_virtio::console::rx_queue_index(port));
+        self.queue_bytes(bus, qi, bytes.to_vec())
+    }
+    /// Console: the host side of `port` connected or disconnected
+    /// (`PORT_OPEN` on the control receive queue).
+    pub fn console_host_open(&mut self, bus: &mut Bus, port: u32, open: bool) {
+        self.console.send_control(
+            pure_virtio::console::wire::Control::new(
+                port,
+                pure_virtio::console::wire::PORT_OPEN,
+                u16::from(open),
+            ),
+            &[],
+        );
+        self.flush_console_control(bus);
+    }
+    /// Console: resize console `port` (`RESIZE` on the control receive
+    /// queue).
+    pub fn console_resize(&mut self, bus: &mut Bus, port: u32, cols: u16, rows: u16) {
+        self.console.resize(port, cols, rows);
+        self.flush_console_control(bus);
+    }
+    /// Scsi: deliver `event` on the event queue (queued until a buffer is
+    /// posted).
+    pub fn scsi_inject_event(
+        &mut self,
+        bus: &mut Bus,
+        event: pure_virtio::scsi::wire::Event,
+    ) -> bool {
+        self.queue_bytes(
+            bus,
+            usize::from(pure_virtio::scsi::EVENT_QUEUE),
+            event.encode().to_vec(),
+        )
+    }
+    /// Balloon: the host wants `pages` in the balloon (`num_pages`),
+    /// raising a configuration interrupt.
+    pub fn set_balloon_target(&mut self, pages: u32) {
+        self.balloon.num_pages = pages;
+        self.config_changed();
+    }
+    /// Balloon: the host asks for statistics: consume the buffer the
+    /// driver keeps posted on the stats queue. Returns whether one was
+    /// there.
+    pub fn request_balloon_stats(&mut self, bus: &mut Bus) -> bool {
+        let qi = usize::from(pure_virtio::balloon::STATS_QUEUE);
+        if !self.live() || qi >= self.queues.len() || !self.queues[qi].info.enabled {
+            return false;
+        }
+        let mut skip = (0, 0, false);
+        let Some(chain) = self.peek_chain(bus, qi, &mut skip) else {
+            return false;
+        };
+        self.consume(&chain, qi);
+        let len = self.balloon.collect_stats(bus, &chain);
+        self.complete(bus, qi, &chain, len);
+        true
+    }
+
+    /// Queue `bytes` for held queue `qi` and deliver what can be delivered.
+    fn queue_bytes(&mut self, bus: &mut Bus, qi: usize, bytes: Vec<u8>) -> bool {
+        if qi >= self.pending.len() {
+            return false;
+        }
+        self.pending[qi].push_back(bytes);
+        let before = self.pending[qi].len();
+        self.deliver_pending(bus, qi);
+        self.pending[qi].len() < before
+    }
+
+    fn flush_console_control(&mut self, bus: &mut Bus) {
+        let qi = usize::from(pure_virtio::console::CTRL_RX_QUEUE);
+        if qi < self.pending.len() {
+            while let Some(b) = self.console.pending_control.pop_front() {
+                self.pending[qi].push_back(b);
+            }
+            self.deliver_pending(bus, qi);
+        }
+    }
 
     // ------------------------------------------------------------------
     // Internals: status and interrupts
@@ -765,6 +1128,14 @@ impl VirtioModel {
             queue_pairs: self.cfg.max_queue_pairs,
             ..NetState::default()
         };
+        self.gpu.reset(&self.cfg.gpu);
+        self.input.reset();
+        self.console.reset();
+        self.scsi.reset();
+        self.balloon.reset(&self.cfg.balloon);
+        for p in &mut self.pending {
+            p.clear();
+        }
         self.process_at = None;
     }
 
@@ -872,6 +1243,12 @@ impl VirtioModel {
                 b[56] = 1; // write_zeroes_may_unmap
                 b
             }
+            Backend::Gpu => self.gpu.config_image(&self.cfg.gpu),
+            Backend::Input => self.input.config_image(&self.cfg.input),
+            Backend::Console => ConsoleState::config_image(&self.cfg.console),
+            Backend::Scsi => self.scsi.config_image(&self.cfg.scsi),
+            Backend::Rng => Vec::new(),
+            Backend::Balloon => self.balloon.config_image(),
         }
     }
 
@@ -896,6 +1273,20 @@ impl VirtioModel {
         }
         if self.cfg.backend == Backend::Blk && off == blkw::config::WCE {
             self.cfg.writeback = value & 0xff != 0;
+        }
+        match self.cfg.backend {
+            Backend::Gpu => self.gpu.config_write(off, value),
+            Backend::Input => {
+                // Bytewise registers: a wider write lands byte by byte.
+                let bytes = value.to_le_bytes();
+                for (i, b) in bytes.iter().enumerate().take(width.bytes()) {
+                    self.input.config_write(off + i, u64::from(*b));
+                }
+            }
+            Backend::Console => self.console.config_write(off, value),
+            Backend::Scsi => self.scsi.config_write(off, value),
+            Backend::Balloon => self.balloon.config_write(off, value),
+            Backend::Net | Backend::Blk | Backend::Rng => {}
         }
     }
 
@@ -1480,6 +1871,57 @@ impl VirtioModel {
             && qi < 2 * self.cfg.max_queue_pairs as usize
     }
 
+    /// A queue whose buffers the device holds until it has something to
+    /// say (the driver posts in-buffers; a stimulus fills one).
+    fn is_held_queue(&self, qi: usize) -> bool {
+        match self.cfg.backend {
+            Backend::Net | Backend::Blk | Backend::Gpu | Backend::Rng => false,
+            Backend::Input => qi == usize::from(pure_virtio::input::EVENT_QUEUE),
+            Backend::Console => {
+                qi == usize::from(pure_virtio::console::CTRL_RX_QUEUE)
+                    || pure_virtio::console::queue_port(qi as u16).is_some_and(|(_, tx)| !tx)
+            }
+            Backend::Scsi => qi == usize::from(pure_virtio::scsi::EVENT_QUEUE),
+            Backend::Balloon => qi == usize::from(pure_virtio::balloon::STATS_QUEUE),
+        }
+    }
+
+    /// Deliver one message into the next available chain of held queue
+    /// `qi` (as much of it as the chain's in-buffers hold).
+    fn deliver_one(&mut self, bus: &mut Bus, qi: usize, data: &[u8]) -> bool {
+        if qi >= self.queues.len()
+            || !self.queues[qi].info.enabled
+            || self.queues[qi].info.desc == 0
+        {
+            return false;
+        }
+        let mut skip = (0, 0, false);
+        let Some(chain) = self.peek_chain(bus, qi, &mut skip) else {
+            return false;
+        };
+        let written = chain.write_in(bus, data);
+        self.consume(&chain, qi);
+        self.complete(bus, qi, &chain, written);
+        if self.cfg.backend == Backend::Input {
+            self.input.delivered += 1;
+        }
+        true
+    }
+
+    /// Deliver what is pending for held queue `qi` while buffers last.
+    fn deliver_pending(&mut self, bus: &mut Bus, qi: usize) {
+        if !self.live() {
+            return;
+        }
+        while let Some(b) = self.pending[qi].front().cloned() {
+            if self.deliver_one(bus, qi, &b) {
+                self.pending[qi].pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
     fn process_queue(&mut self, bus: &mut Bus, qi: usize) {
         if !self.queues[qi].info.enabled || self.queues[qi].info.desc == 0 {
             return;
@@ -1493,6 +1935,17 @@ impl VirtioModel {
                     break;
                 }
             }
+            return;
+        }
+        if self.is_held_queue(qi) {
+            if self.cfg.backend == Backend::Console
+                && qi == usize::from(pure_virtio::console::CTRL_RX_QUEUE)
+            {
+                while let Some(b) = self.console.pending_control.pop_front() {
+                    self.pending[qi].push_back(b);
+                }
+            }
+            self.deliver_pending(bus, qi);
             return;
         }
         let mut guard = 0u32;
@@ -1511,11 +1964,68 @@ impl VirtioModel {
                     }
                 }
                 Backend::Blk => self.handle_blk(bus, &chain),
+                Backend::Gpu => {
+                    if qi == usize::from(pure_virtio::gpu::CURSOR_QUEUE) {
+                        self.gpu.handle_cursor(bus, &chain)
+                    } else {
+                        let err = self.take_fault(Fault::GpuError);
+                        self.gpu.handle_ctrl(bus, &chain, &self.cfg.gpu, err)
+                    }
+                }
+                Backend::Input => self.input.handle_status(bus, &chain),
+                Backend::Console => {
+                    if qi == usize::from(pure_virtio::console::CTRL_TX_QUEUE) {
+                        let multiport = Features(self.driver_features)
+                            .has(pure_virtio::console::wire::F_MULTIPORT);
+                        let n =
+                            self.console
+                                .handle_control(bus, &chain, &self.cfg.console, multiport);
+                        // Answers go out on the control receive queue.
+                        let rx = usize::from(pure_virtio::console::CTRL_RX_QUEUE);
+                        while let Some(b) = self.console.pending_control.pop_front() {
+                            self.pending[rx].push_back(b);
+                        }
+                        n
+                    } else {
+                        let port = pure_virtio::console::queue_port(qi as u16).map_or(0, |p| p.0);
+                        self.console.handle_tx(bus, &chain, port)
+                    }
+                }
+                Backend::Scsi => {
+                    if qi == usize::from(pure_virtio::scsi::CTRL_QUEUE) {
+                        self.scsi.handle_control(bus, &chain, &self.cfg.scsi)
+                    } else {
+                        let fail = self.take_fault(Fault::ScsiFailure);
+                        self.scsi.handle_request(bus, &chain, &self.cfg.scsi, fail)
+                    }
+                }
+                Backend::Rng => {
+                    let limit = self
+                        .faults
+                        .iter()
+                        .position(|f| matches!(f, Fault::RngShort(_)))
+                        .map(|i| match self.faults.remove(i) {
+                            Fault::RngShort(n) => n,
+                            _ => unreachable!(),
+                        });
+                    self.rng.handle(bus, &chain, limit)
+                }
+                Backend::Balloon => {
+                    let inflate = qi == usize::from(pure_virtio::balloon::INFLATE_QUEUE);
+                    self.balloon.handle_pfns(bus, &chain, inflate)
+                }
             };
             self.complete(bus, qi, &chain, len);
             guard += 1;
             if guard > 100_000 {
                 break;
+            }
+        }
+        // A control message may have been queued by the handler above.
+        if self.cfg.backend == Backend::Console {
+            let rx = usize::from(pure_virtio::console::CTRL_RX_QUEUE);
+            if rx < self.queues.len() {
+                self.deliver_pending(bus, rx);
             }
         }
     }
@@ -1795,6 +2305,9 @@ impl Device for VirtioModel {
         }
         match self.cfg.transport {
             TransportKind::Legacy => self.legacy_read(offset, width),
+            TransportKind::Mmio { .. } => {
+                VirtioModel::mmio_reg_read(self, offset, width) & width.mask()
+            }
             TransportKind::Modern => {
                 if offset < COMMON_OFF + REGION_LEN {
                     self.common_read(offset - COMMON_OFF, width)
@@ -1818,6 +2331,9 @@ impl Device for VirtioModel {
         }
         match self.cfg.transport {
             TransportKind::Legacy => self.legacy_write(bus, offset, width, value),
+            TransportKind::Mmio { .. } => {
+                VirtioModel::mmio_reg_write(self, bus, offset, width, value);
+            }
             TransportKind::Modern => {
                 if offset < COMMON_OFF + REGION_LEN {
                     let was_live = self.live();
@@ -1866,11 +2382,20 @@ impl Device for VirtioModel {
         }
         if polling || due {
             self.process_all(bus);
-        } else if !self.pending_rx.is_empty() {
-            // Receive queues are always serviced when frames wait.
+        } else {
+            if !self.pending_rx.is_empty() {
+                // Receive queues are always serviced when frames wait.
+                for qi in 0..self.queues.len() {
+                    if self.is_rx_queue(qi) {
+                        self.process_queue(bus, qi);
+                    }
+                }
+            }
+            // Held queues likewise: anything queued goes out as soon as a
+            // buffer is there.
             for qi in 0..self.queues.len() {
-                if self.is_rx_queue(qi) {
-                    self.process_queue(bus, qi);
+                if self.is_held_queue(qi) && !self.pending[qi].is_empty() {
+                    self.deliver_pending(bus, qi);
                 }
             }
         }
@@ -1900,18 +2425,18 @@ impl PciConfigModel {
     /// `0x40`, ISR, device, notify with multiplier 4, PCI_CFG window).
     #[must_use]
     pub fn new(cfg: &ModelConfig) -> Self {
-        let sub: u16 = match cfg.backend {
-            Backend::Net => 1,
-            Backend::Blk => 2,
-        };
+        let sub: u16 = cfg.backend.device_type_id();
         let mut c = ConfigBytes::new()
             .with_id(PciId::new(VENDOR_REDHAT_QUMRANET, cfg.pci_device_id()))
             .with_subsystem(PciId::new(VENDOR_REDHAT_QUMRANET, sub))
             .with_revision(match cfg.transport {
                 TransportKind::Legacy => 0,
-                TransportKind::Modern => 1,
+                TransportKind::Modern | TransportKind::Mmio { .. } => 1,
             });
-        if cfg.transport == TransportKind::Modern {
+        if matches!(
+            cfg.transport,
+            TransportKind::Modern | TransportKind::Mmio { .. }
+        ) {
             // `struct virtio_pci_cap` after its two-byte header: cap_len,
             // cfg_type, bar, id, padding[2], offset, length (then
             // `notify_off_multiplier` for the notify capability).

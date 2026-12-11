@@ -1,20 +1,50 @@
 # pure-virtio
 
 A pure, verified, `no_std` virtio stack: the PCI transport (modern and
-legacy), split and packed virtqueues, and the virtio-net and virtio-blk
-device types. It is the hardware knowledge of Linux `drivers/virtio/`,
-`drivers/net/virtio_net.c` and `drivers/block/virtio_blk.c` (register
-layouts, the status handshake, feature policy, ring index arithmetic and
-event suppression, header formats, every decision) expressed as state
-machines over plain data, with every effect on the world behind a trait the
-caller implements. No allocation, no locks, no atomics, no `unsafe`.
+legacy) and the virtio-mmio transport (versions 1–3), split and packed
+virtqueues, and eight device classes: virtio-net, virtio-blk, virtio-scsi,
+virtio-console, virtio-rng, virtio-input, virtio-gpu (2D) and
+virtio-balloon. It is the hardware knowledge of Linux `drivers/virtio/`,
+`drivers/net/virtio_net.c`, `drivers/block/virtio_blk.c`,
+`drivers/scsi/virtio_scsi.c`, `drivers/char/virtio_console.c`,
+`drivers/char/hw_random/virtio-rng.c` and `drivers/gpu/drm/virtio/`
+(register layouts, the status handshake, feature policy, ring index
+arithmetic and event suppression, header formats, every decision) expressed
+as state machines over plain data, with every effect on the world behind a
+trait the caller implements. No allocation, no locks, no atomics, no
+`unsafe`. The SCSI commands virtio-scsi carries come from the
+transport-independent `pure-scsi` crate (re-exported as
+`pure_virtio::scsi::pure_scsi`), its only dependency besides `pure-hw`.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the
 same code drives the virtio model under `wasmtime`
-(`crates/pure-virtio-model/examples/virtio_wasm_demo.rs`) and QEMU's
-`virtio-blk-pci` (split and packed rings) and `virtio-net-pci` on bare-metal
-aarch64 (`crates/boot-qemu`, scenarios `virtio_blk_roundtrip`,
-`virtio_blk_packed_roundtrip`, `virtio_net_arp_roundtrip`).
+(`crates/pure-virtio-model/examples/virtio_wasm_demo.rs`) and QEMU's devices
+on bare-metal aarch64 (`crates/boot-qemu`): `virtio-blk-pci` (split and
+packed rings) and `virtio-net-pci` (`virtio_blk_roundtrip`,
+`virtio_blk_packed_roundtrip`, `virtio_net_arp_roundtrip`), and
+`virtio-rng-device` and `virtio-blk-device` over virtio-mmio
+(`virtio_mmio_rng`, `virtio_mmio_blk_roundtrip`), `virtio-rng-pci`
+(`virtio_rng_read`), `virtio-serial-pci` + `virtconsole`
+(`virtio_console_write`), `virtio-scsi-pci` + `scsi-hd`
+(`virtio_scsi_roundtrip`), `virtio-keyboard-pci` + `virtio-tablet-pci`
+(`virtio_input_probe`), `virtio-balloon-pci` (`virtio_balloon_inflate`) and
+`virtio-gpu-pci` (`virtio_gpu_scanout`).
+
+## Device classes
+
+| Class | Module | Linux | What is implemented |
+|-------|--------|-------|---------------------|
+| net | `net/` | `virtio_net.c` | see Scope below |
+| blk | `blk/` | `virtio_blk.c` | see Scope below |
+| scsi | `scsi/` | `virtio_scsi.c` | `virtscsi_probe()`'s config reads and defaults, `virtscsi_init()`'s `sense_size`/`cdb_size` writes, the single-level LUN of `virtio_scsi_init_hdr()`, `__virtscsi_add_cmd()`'s `[req][data-out][resp][data-in]` chain (`submit`) and a synchronous `exec`, `virtscsi_complete_cmd()`'s response decode and sense clamp, multiple request queues from `VIRTIO_SCSI_VQ_BASE`, TMF (`virtscsi_tmf()`, LUN reset, abort) and AN on the control queue, the event queue (`virtscsi_kick_event()`, transport reset / param change decode) |
+| console | `console/` | `virtio_console.c` | probe (`MULTIPORT`, `SIZE`, `EMERG_WRITE`, `max_nr_ports`), `init_vqs()`'s queue numbering, the control protocol (`DEVICE_READY`, `PORT_ADD`/`REMOVE`, `PORT_READY`, `CONSOLE_PORT`, `PORT_NAME`, `PORT_OPEN`, `RESIZE`) with a synchronous `__send_control_msg()`, port receive buffers and writes (`__send_to_port()`), emergency write |
+| rng | `rng/` | `virtio-rng.c` | `request_entropy()` (one pending buffer), `copy_data()`'s clamp of the used length, a bounded synchronous `read` |
+| input | `input/` | `virtio_input.c` | `virtinput_probe()`'s configuration-space queries (name, serial, device ids, property bits, the event-code bitmap of each `EV_*` type, `absinfo`, MT slots), event buffers posted and re-posted (`virtinput_recv_events()`), status events (LEDs) on the status queue |
+| gpu | `gpu/` | `drm/virtio/virtgpu_{kms,vq,fence}.c` | probe (`num_scanouts`, `num_capsets`, `EDID`), the 2D command set (`GET_DISPLAY_INFO`, `GET_EDID`, `RESOURCE_CREATE_2D`, `RESOURCE_UNREF`, `ATTACH_BACKING`/`DETACH_BACKING`, `SET_SCANOUT`, `TRANSFER_TO_HOST_2D`, `RESOURCE_FLUSH`) as a command channel (`submit`/`exec` with `check_response`), fences (`virtio_gpu_fence_emit()`/`_event_process()`), the cursor queue, display-change events |
+| balloon | `balloon/` | `virtio_balloon.c` | probe, `towards_target()` (rounded to a whole guest page), `fill_balloon()`/`leak_balloon()` via `tell_host()` with PFN arrays of `VIRTIO_BALLOON_ARRAY_PFNS_MAX`, `pages_per_page`, `update_balloon_size()`, the statistics queue (primed before `DRIVER_OK`, refilled on request) |
+
+All eight run over any `Transport`: PCI modern, PCI legacy where the class
+has a transitional id, and virtio-mmio.
 
 ## Scope
 
@@ -92,6 +122,13 @@ src/pci/          mod.rs: Transport trait, DeviceStatus, Isr; cap.rs: capability
 src/ring/         mod.rs: Virtqueue trait, NotifyReg, QueueOptions, need_event; split.rs; packed.rs; wire.rs; layout.rs
 src/net/          mod.rs: NetDevice, NetFeatures, validate; wire.rs; rx.rs (Reassembler, sizing); tx.rs; ctrl.rs
 src/blk/          mod.rs: BlkDevice, Limits, Request, Transfer, submit, exec; wire.rs
+src/scsi/         mod.rs: ScsiDevice, Request, ReqBuf, Transfer, submit, exec, control (TMF, AN), event; wire.rs; CDBs from pure-scsi
+src/console/      mod.rs: ConsoleDevice, queue numbering, control (handshake, send), port (rx buffers, write); wire.rs
+src/rng/          mod.rs: request, received, read
+src/input/        mod.rs: InputDevice (config-space queries, bitmaps, abs_info), post_event_buf, event_at, send_status; wire.rs
+src/gpu/          mod.rs: GpuDevice, Fences, CmdBuf, Transfer, submit, exec, check_response, cursor; wire.rs
+src/balloon/      mod.rs: BalloonDevice, tell_host, stats; wire.rs
+src/mmio/         mod.rs: MmioTransport (Transport for virtio-mmio v1-3), MmioInfo, regs
 src/ctrl.rs       Controller, Config, Timeouts, State (async control path over any Transport)
 src/features.rs   Features (pure_hw::flags!), negotiate()
 src/quirks.rs     identify() (the id table), Quirks, DeviceType
@@ -149,10 +186,21 @@ once, at discovery, through the caller's `pure_hw::PciConfig`.
 | virtio-blk | T2 | Scenario tests: `virtblk_read_limits` values, write/flush/read round trips with multi-segment chains, `GET_ID`, `DISCARD`, `WRITE_ZEROES` (unmap), out-of-range and read-only `IOERR`, `UNSUPP`, forced I/O error, request timeout, broken queue, two queues on vectors 1 and 2, a packed-ring round trip |
 | Random I/O vs shadow | T1 | proptests: random writes/reads/flushes against a shadow disk on split and packed rings; random frame sizes through a loopback device with random mergeable buffer sizes, `num_buffers` checked |
 | Fault handling | T2 | Used entry with an id out of range or not a head (queue broken, refused adds, recovery by reset), `len` lie passed through, dropped kick (lost for good under `EVENT_IDX`, recovery by reset), config change storm, `NEEDS_RESET`, device vanishing, `FEATURES_OK` refused then cleared, stuck reset within bound |
-| Whole stack | T2+ | `virtio_wasm_demo` under `wasmtime` (blk write/read, net loopback); `boot-qemu` on aarch64 against QEMU 11's `virtio-blk-pci` (split, and `packed=on` through a packed queue) and `virtio-net-pci`: write/flush/read/compare, ARP for the user-net gateway and its reply |
+| `scsi::wire` LUN, response | T3 | Kani: the single-level LUN is accepted exactly for `lun <= 0x3fff` and decodes back; `CmdResp` and the response code round-trip; sense clamped to `SENSE_SIZE` (`scsi_lun_and_response_roundtrip`); proptests over every codec |
+| `gpu::wire` header, `Rect::fits` | T3 | Kani: control header and response type round trips, ok/err disjoint, `fits` overflow-free and sound (`gpu_header_and_rect`); proptests over every command body |
+| `console` queue numbering | T3 | Kani: `rx_queue_index`/`tx_queue_index`/`queue_port` a bijection onto the non-control queues for every port that fits (`console_queue_numbering`) |
+| `balloon::wire` target, PFNs | T3 | Kani: `towards_target` lands on the target rounded up to a guest page for page shifts 12..16; `set_page_pfns` consecutive from `page_to_balloon_pfn` (`balloon_target_and_pfns`) |
+| `rng::received`, `input::wire` | T3 | Kani: the clamp is `min(used, buf)`; event round trip; bitmap set/test exact (`rng_clamp_and_input_codecs`) |
+| virtio-mmio transport | T2 | Scenario tests (8): probe reads only, `Config::for_mmio`, bad magic/version/device id/all-ones rejected; version 1 (`GuestPageSize`, `QueueNum`/`QueueAlign`/`QueuePFN`, wrong layout refused, PFN 0 on deactivate) and version 2 (64-bit addresses, `QueueReady`) register order by trace; blk round trips on both, 32-bit accesses only (`mmio_bad_width` 0); vanish; config generation storm; proptest of random I/O over either version |
+| virtio-scsi | T2 | Scenario tests (9): probe defaults and zero fallbacks, `configure` order, INQUIRY, READ CAPACITY (10)/(16), WRITE/READ (10)/(16) round trips, SYNCHRONIZE CACHE, `CHECK CONDITION` with sense for LBA out of range, bad opcode, `DATA PROTECT`, REQUEST SENSE, wrong LUN, bad target, transport failure, oversized CDB, TMF and AN, events held until a buffer is posted, two request queues; proptest of random READ/WRITE against a shadow disk |
+| virtio-console | T2 | Scenario tests (12): multiport and single-port probe, the full control handshake, host open/close and `RESIZE`, control messages queued without buffers, port input, `write`/`write_sync`, emergency write (and its refusal), dropped-kick timeouts, broken queue, vanish, lying lengths clamped; proptest of in-order port input |
+| virtio-rng | T2 | Scenario tests (9): `read` with exactly one notify, short and lying lengths clamped, dropped kick times out, bad used id breaks the queue, vanish, legacy transport; proptest of the clamp end to end |
+| virtio-input | T2 | Scenario tests (13): keyboard and tablet probe (name, serial, ids incl. fallback, props, bitmaps, `abs_info`, MT slots, negative minima), 200 events in order with re-posting, events waiting for buffers, LED status, bad buffer lengths, lying length, bad id, vanish, `VERSION_1` refused on mmio v1; proptest of event streams |
+| virtio-gpu | T2 | Scenario tests (8): probe with/without EDID, `GET_DISPLAY_INFO`, `GET_EDID` (checksum), create/attach/scanout/transfer/flush with the model's framebuffer compared byte for byte, fences, cursor update/move, error responses through `check_response`, display event and `events_clear`; proptest that a random transfer rectangle copies exactly that rectangle |
+| virtio-balloon | T2 | Scenario tests (11): probe and page-shift validation, config interrupt on target change, Linux-style fill/leak to 600 then 100 pages in arrays of at most 256, 64 KiB guest pages, `tell_host` validation, the statistics conversation, no-`STATS_VQ` variant, dropped kick, broken queue, vanish, config storm, legacy transport; proptest that any target sequence converges with driver, `actual` and host PFN set agreeing |
+| Whole stack | T2+ | `virtio_wasm_demo` under `wasmtime` (blk write/read, net loopback); `boot-qemu` on aarch64 against QEMU 11: `virtio-blk-pci` (split, and `packed=on` through a packed queue) and `virtio-net-pci` (write/flush/read/compare, ARP for the user-net gateway); over virtio-mmio version 1 (QEMU default; version 2 also passes with `-global virtio-mmio.force-legacy=false`) `virtio-rng-device` (entropy) and `virtio-blk-device` (round trip, `GET_ID`); `virtio-rng-pci`; `virtio-serial-pci` + `virtconsole` (handshake, emergency and port writes reach the chardev); `virtio-scsi-pci` + `scsi-hd` (UNIT ATTENTION cleared, INQUIRY, READ CAPACITY, write/read/compare, out-of-range sense); `virtio-keyboard-pci`/`virtio-tablet-pci` (probe, bitmaps, `ABS_X` range, LED status); `virtio-balloon-pci` (inflate/deflate 4 pages, `actual`, stats); `virtio-gpu-pci` (display info, EDID, resource/backing/scanout/transfer/flush under a fence) |
 
-`scripts/kani.sh -p pure-virtio` runs the 11 harnesses (`scripts/kani.sh -p
-pure-hw` the 11 there, one new). `miri test -p pure-virtio --lib` runs the
+`scripts/kani.sh -p pure-virtio` runs the 16 harnesses. `miri test -p pure-virtio --lib` runs the
 unit tests and proptests (8 cases each under Miri) clean. The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
 and `x86_64-unknown-none` builds in `scripts/check.sh`.
@@ -174,6 +222,10 @@ release profile):
 | `net_tx_hdr_segments` | `tx_header(Csum)` encode, 12-byte header write, header+payload chain, split add | 23.7 ns |
 | `blk_request_build` | `ReqBuf::stage` (16-byte header + status), `Request::chain` for a two-segment write | 3.67 ns |
 | `blk_submit_kick` | `blk::submit` of a one-segment read (stage, chain, add) + kick | 18.4 ns |
+| `scsi_read10_submit_kick` | `pure_scsi::Command::read10` + `scsi::submit` (51-byte request staged, `[req][resp][data]` chain, add) + kick | 22.0 ns* |
+| `gpu_flush_submit_kick` | `RESOURCE_FLUSH` encode + `gpu::submit` (header + body staged, `[cmd][resp]` chain, add) + kick | 23.4 ns* |
+
+\* Measured on 2026-12-10 with the machine under heavy load (load average 18-29 from parallel builds), when the rows above re-measured 10-40% slower than listed (`split_add_kick` 20-27 ns, `blk_submit_kick` 20.2 ns); read them as upper bounds. The `NotifyMode` match added for virtio-mmio (16-bit, 32-bit index, or 32-bit data store) is one more arm on a `Copy` enum in `NotifyReg::notify`.
 
 `scripts/asm-check.sh` asserts the `pure-hw` primitives underneath compile to
 single memory instructions; `benches/datapath.rs::probe_split_add_kick` is the
@@ -238,9 +290,26 @@ config irq: dev.config_changed(&ctrl)?  (LinkEvent: changed / up / announce)
 * virtio-blk: zoned commands (`VIRTIO_BLK_F_ZONED`), SCSI passthrough; secure
   erase is encoded but, as in `virtblk_add_req()`, its ranges go as an
   in-buffer (`type & VIRTIO_BLK_T_OUT` is false for 14).
-* virtio-mmio and other transports; shared memory regions
-  (`VIRTIO_PCI_CAP_SHARED_MEMORY_CFG`); the `PCI_CFG` window is discovered
-  but not used for access.
+* Shared memory regions on PCI (`VIRTIO_PCI_CAP_SHARED_MEMORY_CFG`; the
+  virtio-mmio `SHMSel` registers are read by `MmioTransport::shm_region`,
+  nothing uses them); the `PCI_CFG` window is discovered but not used for
+  access. virtio-mmio discovery (device tree, ACPI `LNRO0005`, the
+  command line) is the caller's; the interrupt line is too.
+* virtio-scsi: T10 protection information (`VIRTIO_SCSI_F_T10_PI`, which
+  Linux asks for), bidirectional requests (`INOUT`, which Linux never
+  issues), hotplug acted on (events are decoded; rescanning is the
+  caller's), the SCSI error-handling policy (`scsi_check_sense`).
+* virtio-gpu: 3D (virgl), blob resources, capsets, contexts, resource
+  UUIDs, `VIRTIO_GPU_F_CONTEXT_INIT`; only 2D.
+* virtio-balloon: free page hinting and reporting, page poisoning
+  (`PAGE_POISON` is not offered), the OOM notifier's deflate is the
+  caller's decision (`DEFLATE_ON_OOM` is only negotiated).
+* virtio-console: port hot-unplug (`PORT_REMOVE`) is decoded; tearing down
+  the port's queues is the caller's.
+* virtio-input: the status queue carries what the caller sends (LEDs);
+  force feedback is not implemented.
+* The model has no virtio-mmio version 3 (probe accepts it; the tests
+  check only identification).
 * MSI-X table programming is the caller's (PCI capability, not virtio); the
   crate only writes virtio's vector registers.
 * `Controller::reset` on the legacy transport does one read-back as Linux

@@ -12,6 +12,8 @@
 //!
 //! Register offsets and names follow `include/uapi/linux/pci_regs.h`.
 
+use crate::mmio::Mmio;
+
 /// A PCI vendor/device id pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PciId {
@@ -306,6 +308,252 @@ impl<C: PciConfig + ?Sized> Iterator for Capabilities<'_, C> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// MSI-X (`PCI_MSIX_*` in pci_regs.h; Linux drivers/pci/msi/msi.c)
+// ---------------------------------------------------------------------------
+
+/// `PCI_MSIX_FLAGS_ENABLE`: MSI-X enable, in `PCI_MSIX_FLAGS`.
+pub const PCI_MSIX_FLAGS_ENABLE: u16 = 0x8000;
+/// `PCI_MSIX_FLAGS_MASKALL`: mask every vector, in `PCI_MSIX_FLAGS`.
+pub const PCI_MSIX_FLAGS_MASKALL: u16 = 0x4000;
+/// `PCI_MSIX_TABLE_OFFSET`: the table's byte offset into its BAR, in
+/// `PCI_MSIX_TABLE` (the low three bits are the BIR).
+pub const PCI_MSIX_TABLE_OFFSET: u32 = 0xffff_fff8;
+/// `PCI_MSIX_PBA`: the pending-bit-array offset/BIR word of an MSI-X
+/// capability, at this offset into it.
+pub const PCI_MSIX_PBA: u16 = 8;
+/// `PCI_MSIX_PBA_BIR`: the BAR index in `PCI_MSIX_PBA`.
+pub const PCI_MSIX_PBA_BIR: u32 = 0x7;
+/// `PCI_MSIX_PBA_OFFSET`: the PBA's byte offset into its BAR.
+pub const PCI_MSIX_PBA_OFFSET: u32 = 0xffff_fff8;
+/// `PCI_MSIX_ENTRY_SIZE`: bytes per table entry.
+pub const PCI_MSIX_ENTRY_SIZE: usize = 16;
+/// `PCI_MSIX_ENTRY_LOWER_ADDR`: message address bits 31:0, within an entry.
+pub const PCI_MSIX_ENTRY_LOWER_ADDR: usize = 0;
+/// `PCI_MSIX_ENTRY_UPPER_ADDR`: message address bits 63:32.
+pub const PCI_MSIX_ENTRY_UPPER_ADDR: usize = 4;
+/// `PCI_MSIX_ENTRY_DATA`: message data.
+pub const PCI_MSIX_ENTRY_DATA: usize = 8;
+/// `PCI_MSIX_ENTRY_VECTOR_CTRL`: vector control.
+pub const PCI_MSIX_ENTRY_VECTOR_CTRL: usize = 12;
+/// `PCI_MSIX_ENTRY_CTRL_MASKBIT`: the vector is masked, in vector control.
+pub const PCI_MSIX_ENTRY_CTRL_MASKBIT: u32 = 1;
+
+/// A message-signalled interrupt as the device will write it (Linux
+/// `struct msi_msg`): the doorbell address the interrupt controller
+/// decodes (an ITS `GITS_TRANSLATER`, an x86 LAPIC window) and the data
+/// word that names the vector or event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MsiMsg {
+    /// 64-bit message address.
+    pub address: u64,
+    /// 32-bit message data.
+    pub data: u32,
+}
+
+/// The MSI-X capability of a function, decoded the way
+/// `msix_capability_init()` / `msix_map_region()` read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MsixCap {
+    /// Byte offset of the capability header in configuration space.
+    pub offset: u8,
+    /// Table entries (`PCI_MSIX_FLAGS_QSIZE + 1`, 1..=2048).
+    pub table_size: u16,
+    /// BAR holding the table.
+    pub table_bir: u8,
+    /// Byte offset of the table into that BAR.
+    pub table_offset: u32,
+    /// BAR holding the pending bit array.
+    pub pba_bir: u8,
+    /// Byte offset of the PBA into that BAR.
+    pub pba_offset: u32,
+}
+
+impl MsixCap {
+    /// Decode the MSI-X capability at `cap` (which must have
+    /// `id == PCI_CAP_ID_MSIX`).
+    pub fn read_from<C: PciConfig + ?Sized>(cfg: &C, cap: Capability) -> Self {
+        let flags = cap.read16(cfg, PCI_MSIX_FLAGS);
+        let table = cap.read32(cfg, PCI_MSIX_TABLE);
+        let pba = cap.read32(cfg, PCI_MSIX_PBA);
+        Self {
+            offset: cap.offset,
+            table_size: (flags & PCI_MSIX_FLAGS_QSIZE) + 1,
+            table_bir: (table & PCI_MSIX_TABLE_BIR) as u8,
+            table_offset: table & PCI_MSIX_TABLE_OFFSET,
+            pba_bir: (pba & PCI_MSIX_PBA_BIR) as u8,
+            pba_offset: pba & PCI_MSIX_PBA_OFFSET,
+        }
+    }
+    /// The function's MSI-X capability, if it has one
+    /// (`pci_find_capability(dev, PCI_CAP_ID_MSIX)`).
+    pub fn find<C: PciConfig + ?Sized>(cfg: &C) -> Option<Self> {
+        cfg.find_capability(PCI_CAP_ID_MSIX)
+            .map(|cap| Self::read_from(cfg, cap))
+    }
+    /// Bytes the table occupies in its BAR.
+    #[must_use]
+    pub const fn table_bytes(&self) -> usize {
+        self.table_size as usize * PCI_MSIX_ENTRY_SIZE
+    }
+    /// Bytes the pending bit array occupies: one bit per entry, in qwords.
+    #[must_use]
+    pub const fn pba_bytes(&self) -> usize {
+        (self.table_size as usize).div_ceil(64) * 8
+    }
+    /// The message control word (`PCI_MSIX_FLAGS`).
+    pub fn control<C: PciConfig + ?Sized>(&self, cfg: &C) -> u16 {
+        cfg.read16(u16::from(self.offset) + PCI_MSIX_FLAGS)
+    }
+    /// Read-modify-write the message control word (Linux
+    /// `pci_msix_clear_and_set_ctrl()`): clear `clear`, then set `set`.
+    pub fn set_control<C: PciConfig + ?Sized>(&self, cfg: &C, clear: u16, set: u16) {
+        let off = u16::from(self.offset) + PCI_MSIX_FLAGS;
+        let v = (cfg.read16(off) & !clear) | set;
+        cfg.write16(off, v);
+    }
+    /// Is MSI-X enabled (`PCI_MSIX_FLAGS_ENABLE`)?
+    pub fn is_enabled<C: PciConfig + ?Sized>(&self, cfg: &C) -> bool {
+        self.control(cfg) & PCI_MSIX_FLAGS_ENABLE != 0
+    }
+    /// Set or clear `PCI_MSIX_FLAGS_ENABLE` (`msix_set_enable()`). Linux
+    /// enables with `PCI_MSIX_FLAGS_MASKALL` set, programs the table, then
+    /// clears the mask (`msix_capability_init()`); see
+    /// [`mask_all`](Self::mask_all).
+    pub fn set_enabled<C: PciConfig + ?Sized>(&self, cfg: &C, enable: bool) {
+        if enable {
+            self.set_control(cfg, 0, PCI_MSIX_FLAGS_ENABLE);
+        } else {
+            self.set_control(cfg, PCI_MSIX_FLAGS_ENABLE, 0);
+        }
+    }
+    /// Set or clear the function-wide mask (`PCI_MSIX_FLAGS_MASKALL`).
+    pub fn mask_all<C: PciConfig + ?Sized>(&self, cfg: &C, mask: bool) {
+        if mask {
+            self.set_control(cfg, 0, PCI_MSIX_FLAGS_MASKALL);
+        } else {
+            self.set_control(cfg, PCI_MSIX_FLAGS_MASKALL, 0);
+        }
+    }
+}
+
+/// An MSI-X table: `size` 16-byte entries at the start of an [`Mmio`]
+/// region (the caller windows the BAR at
+/// [`MsixCap::table_offset`](MsixCap)). Every access is the 32-bit load or
+/// store `msix.c` performs.
+#[derive(Debug, Clone, Copy)]
+pub struct MsixTable<M> {
+    regs: M,
+    size: u16,
+}
+
+impl<M: Mmio> MsixTable<M> {
+    /// A table of `size` entries over `regs`.
+    pub const fn new(regs: M, size: u16) -> Self {
+        Self { regs, size }
+    }
+    /// Entries.
+    #[must_use]
+    pub const fn len(&self) -> u16 {
+        self.size
+    }
+    /// No entries?
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.size == 0
+    }
+    /// Byte offset of entry `index`.
+    #[inline(always)]
+    #[must_use]
+    pub const fn entry_offset(index: u16) -> usize {
+        index as usize * PCI_MSIX_ENTRY_SIZE
+    }
+    /// The region.
+    pub fn regs(&self) -> &M {
+        &self.regs
+    }
+    /// Is `index` masked (`PCI_MSIX_ENTRY_CTRL_MASKBIT`)? `true` for an
+    /// out-of-range index.
+    pub fn is_masked(&self, index: u16) -> bool {
+        if index >= self.size {
+            return true;
+        }
+        self.regs
+            .read32(Self::entry_offset(index) + PCI_MSIX_ENTRY_VECTOR_CTRL)
+            & PCI_MSIX_ENTRY_CTRL_MASKBIT
+            != 0
+    }
+    /// Mask or unmask `index` (`pci_msix_write_vector_ctrl()`, with the
+    /// read-back that flushes the write). `false` if out of range.
+    pub fn set_masked(&self, index: u16, masked: bool) -> bool {
+        if index >= self.size {
+            return false;
+        }
+        let ctrl = Self::entry_offset(index) + PCI_MSIX_ENTRY_VECTOR_CTRL;
+        let v = self.regs.read32(ctrl);
+        let v = if masked {
+            v | PCI_MSIX_ENTRY_CTRL_MASKBIT
+        } else {
+            v & !PCI_MSIX_ENTRY_CTRL_MASKBIT
+        };
+        self.regs.write32(ctrl, v);
+        // linux: pci_msix_write_vector_ctrl(): readl(desc_addr + PCI_MSIX_ENTRY_DATA)
+        let _ = self
+            .regs
+            .read32(Self::entry_offset(index) + PCI_MSIX_ENTRY_DATA);
+        true
+    }
+    /// Mask every entry (`msix_mask_all()`), done before enabling so no
+    /// vector fires with a stale message.
+    pub fn mask_all(&self) {
+        for i in 0..self.size {
+            self.regs.write32(
+                Self::entry_offset(i) + PCI_MSIX_ENTRY_VECTOR_CTRL,
+                PCI_MSIX_ENTRY_CTRL_MASKBIT,
+            );
+        }
+    }
+    /// Program entry `index` with `msg` (`pci_write_msg_msix()`): an
+    /// unmasked entry is masked around the three stores so the device
+    /// never sees a half-written message. `false` if out of range.
+    pub fn write_message(&self, index: u16, msg: MsiMsg) -> bool {
+        if index >= self.size {
+            return false;
+        }
+        let base = Self::entry_offset(index);
+        let ctrl = self.regs.read32(base + PCI_MSIX_ENTRY_VECTOR_CTRL);
+        let unmasked = ctrl & PCI_MSIX_ENTRY_CTRL_MASKBIT == 0;
+        if unmasked {
+            self.regs.write32(
+                base + PCI_MSIX_ENTRY_VECTOR_CTRL,
+                ctrl | PCI_MSIX_ENTRY_CTRL_MASKBIT,
+            );
+        }
+        self.regs
+            .write32(base + PCI_MSIX_ENTRY_LOWER_ADDR, msg.address as u32);
+        self.regs
+            .write32(base + PCI_MSIX_ENTRY_UPPER_ADDR, (msg.address >> 32) as u32);
+        self.regs.write32(base + PCI_MSIX_ENTRY_DATA, msg.data);
+        if unmasked {
+            self.regs.write32(base + PCI_MSIX_ENTRY_VECTOR_CTRL, ctrl);
+        }
+        true
+    }
+    /// The message programmed into entry `index`, or `None` if out of range.
+    pub fn read_message(&self, index: u16) -> Option<MsiMsg> {
+        if index >= self.size {
+            return None;
+        }
+        let base = Self::entry_offset(index);
+        let lo = u64::from(self.regs.read32(base + PCI_MSIX_ENTRY_LOWER_ADDR));
+        let hi = u64::from(self.regs.read32(base + PCI_MSIX_ENTRY_UPPER_ADDR));
+        Some(MsiMsg {
+            address: lo | (hi << 32),
+            data: self.regs.read32(base + PCI_MSIX_ENTRY_DATA),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +668,75 @@ mod tests {
             u16::from_le_bytes([PCI_CAP_ID_VNDR, 0x70])
         );
         assert_eq!(caps[1].read32(&c, 0) & 0xff, u32::from(PCI_CAP_ID_VNDR));
+    }
+
+    #[test]
+    fn msix_capability_and_table() {
+        use crate::array_mmio::ArrayMmio;
+        // MSI-X at 0x40: 4 entries (QSIZE 3), table in BAR0 at 0x2000, PBA in BAR0 at 0x3000.
+        let c = Bytes::new().with_caps(&[(0x40, PCI_CAP_ID_MSIX, 0)]);
+        c.write16(0x42, 0x0003);
+        c.write32(0x44, 0x2000);
+        c.write32(0x48, 0x3000);
+        let cap = MsixCap::find(&c).unwrap();
+        assert_eq!(
+            cap,
+            MsixCap {
+                offset: 0x40,
+                table_size: 4,
+                table_bir: 0,
+                table_offset: 0x2000,
+                pba_bir: 0,
+                pba_offset: 0x3000,
+            }
+        );
+        assert_eq!((cap.table_bytes(), cap.pba_bytes()), (64, 8));
+        assert!(!cap.is_enabled(&c));
+        cap.mask_all(&c, true);
+        cap.set_enabled(&c, true);
+        assert_eq!(
+            cap.control(&c),
+            PCI_MSIX_FLAGS_ENABLE | PCI_MSIX_FLAGS_MASKALL | 3
+        );
+        cap.mask_all(&c, false);
+        assert_eq!(cap.control(&c), PCI_MSIX_FLAGS_ENABLE | 3);
+        cap.set_enabled(&c, false);
+        assert_eq!(cap.control(&c), 3);
+        assert!(MsixCap::find(&Bytes::new()).is_none());
+
+        let regs = ArrayMmio::<16>::new();
+        let t = MsixTable::new(&regs, 4);
+        assert_eq!((t.len(), t.is_empty()), (4, false));
+        assert_eq!(MsixTable::<ArrayMmio<16>>::entry_offset(3), 48);
+        t.mask_all();
+        assert!((0..4).all(|i| t.is_masked(i)));
+        assert!(t.is_masked(4));
+        let msg = MsiMsg {
+            address: 0x0000_0008_0809_0040,
+            data: 7,
+        };
+        assert!(t.write_message(1, msg));
+        assert!(!t.write_message(4, msg));
+        assert_eq!(t.read_message(1), Some(msg));
+        assert_eq!(t.read_message(4), None);
+        assert_eq!(regs.word(16), 0x0809_0040);
+        assert_eq!(regs.word(20), 8);
+        assert_eq!(regs.word(24), 7);
+        assert!(t.is_masked(1), "write_message keeps the mask");
+        assert!(t.set_masked(1, false));
+        assert!(!t.is_masked(1));
+        // Rewriting an unmasked entry masks around the stores and restores.
+        assert!(t.write_message(
+            1,
+            MsiMsg {
+                address: 1,
+                data: 2
+            }
+        ));
+        assert!(!t.is_masked(1));
+        assert_eq!(t.read_message(1).unwrap().data, 2);
+        assert!(!t.set_masked(9, true));
+        assert_eq!(t.regs().word(28), 0);
     }
 
     #[test]

@@ -25,6 +25,10 @@ use core::time::Duration;
 use pure_hw::{BusAddr, DmaBuffer, Fence, Hal, Instant, Mmio};
 
 pub mod probes;
+#[cfg(target_arch = "x86_64")]
+pub mod x86;
+#[cfg(target_arch = "x86_64")]
+pub use x86::X86PortIo;
 
 /// A register region at a fixed virtual address.
 ///

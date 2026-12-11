@@ -1,0 +1,88 @@
+[package]
+name = "boot-qemu-x86"
+description = "Bare-metal x86_64 harness that runs the pure drivers against QEMU's device models on the `q35` machine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-only OR MIT"
+repository = "https://github.com/psyclyx/drivers"
+publish = false
+
+# This crate is deliberately *not* a member of the root workspace: it only
+# builds for `x86_64-unknown-none` (see `.cargo/config.toml`), and the root
+# `cargo test --workspace` must stay a host build. The root manifest lists it
+# under `[workspace] exclude`.
+[workspace]
+
+[dependencies]
+pure-hw = { path = "../pure-hw" }
+hal-baremetal = { path = "../hal-baremetal" }
+pure-nvme = { path = "../pure-nvme", optional = true }
+pure-ahci = { path = "../pure-ahci", optional = true }
+pure-e1000e = { path = "../pure-e1000e", optional = true }
+pure-hda = { path = "../pure-hda", optional = true }
+pure-virtio = { path = "../pure-virtio", optional = true }
+pure-pit = { path = "../pure-pit", optional = true }
+pure-rtc-cmos = { path = "../pure-rtc-cmos", optional = true }
+pure-i8042 = { path = "../pure-i8042", optional = true }
+pure-hpet = { path = "../pure-hpet", optional = true }
+pure-uart8250 = { path = "../pure-uart8250", optional = true }
+pure-ipmi = { path = "../pure-ipmi", optional = true }
+pure-tpm = { path = "../pure-tpm", optional = true }
+pure-sdhci = { path = "../pure-sdhci", optional = true }
+
+[features]
+default = []
+# Driver scenarios. Each pulls in the corresponding pure driver crate and
+# adds its scenario to `scenarios::ALL`.
+nvme = ["dep:pure-nvme"]
+ahci = ["dep:pure-ahci"]
+e1000e = ["dep:pure-e1000e"]
+hda = ["dep:pure-hda"]
+virtio = ["dep:pure-virtio"]
+sdhci = ["dep:pure-sdhci"]
+# PC platform devices at fixed ports/addresses (no PCI).
+pit = ["dep:pure-pit"]
+rtc-cmos = ["dep:pure-rtc-cmos"]
+i8042 = ["dep:pure-i8042"]
+hpet = ["dep:pure-hpet"]
+uart8250 = ["dep:pure-uart8250"]
+ipmi = ["dep:pure-ipmi"]
+tpm = ["dep:pure-tpm"]
+# Deliberately take an exception (`ud2`) to check the IDT and exit-code
+# plumbing; the run must end with status 2.
+selftest-exception = []
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+debug = 1
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# Caller side of the boundary: unsafe is allowed, every block justified.
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+# (`unreachable_pub` is omitted: in a binary crate every `pub` is unreachable.)
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+module_name_repetitions = "allow"
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+inline_always = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+# No allocator: a scenario's `Err` carries its message in an inline buffer.
+result_large_err = "allow"
+doc_markdown = "allow"

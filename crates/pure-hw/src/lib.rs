@@ -11,6 +11,7 @@
 //! | Effect                       | Trait / type                 |
 //! |------------------------------|------------------------------|
 //! | Register (MMIO) access       | [`mmio::Mmio`]               |
+//! | I/O port access (x86 `in`/`out`) | [`portio::PortIo`]        |
 //! | Device-visible memory (DMA)  | [`dma::DmaBuffer`]           |
 //! | Clock, sleeping, barriers    | [`hal::Hal`]                 |
 //! | Diagnostics                  | [`hal::Hal::log`]            |
@@ -24,7 +25,11 @@
 //! DMA'd spec structures ([`bytes::ByteSource`]), quirk bit sets
 //! ([`flags!`](macro@crate::flags)), the PCI id a quirk table is keyed on
 //! and the configuration-space view a capability walk needs
-//! ([`pci::PciId`], [`pci::PciConfig`], [`pci::Capabilities`]), and the
+//! ([`pci::PciId`], [`pci::PciConfig`], [`pci::Capabilities`]; MSI-X through
+//! [`pci::MsixCap`] and [`pci::MsixTable`]), the AMBA PrimeCell id a
+//! platform driver's table is keyed on ([`amba::AmbaId`]), a run of
+//! I/O ports as an `Mmio` region so one driver serves both the port and
+//! memory forms of a device ([`portio::PortWindow`]), and the
 //! no-op environment benches and tests measure
 //! against ([`hal::NopHal`], [`ArrayMmio`], [`dma::HostDma`]).
 //!
@@ -58,6 +63,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod amba;
 pub mod array_mmio;
 pub mod bits;
 pub mod bytes;
@@ -67,12 +73,14 @@ pub mod flags;
 pub mod hal;
 pub mod mmio;
 pub mod pci;
+pub mod portio;
 pub mod ring;
 pub mod wait;
 
 #[cfg(kani)]
 mod proofs;
 
+pub use amba::AmbaId;
 pub use array_mmio::ArrayMmio;
 pub use bits::{Bits, Field, Register};
 pub use bytes::{ByteSource, DmaBytes};
@@ -80,6 +88,7 @@ pub use dma::{BusAddr, DmaBuffer, Segment};
 pub use error::Timeout;
 pub use hal::{Fence, Hal, Instant, Level, NopHal};
 pub use mmio::{Mmio, Reg, Window};
-pub use pci::{Capabilities, Capability, PciConfig, PciId};
+pub use pci::{Capabilities, Capability, MsiMsg, MsixCap, MsixTable, PciConfig, PciId};
+pub use portio::{PortIo, PortWindow};
 pub use ring::{ConstShift, DescRing, DynShift, EntryShift, PhaseRing, Ring, RingError, Slot};
 pub use wait::{WaitError, wait_bit, wait_field, wait_for};

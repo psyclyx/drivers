@@ -201,6 +201,13 @@ pub trait Device {
     fn vector_asserted(&self, vector: u16) -> bool {
         self.asserted_vectors().contains(&vector)
     }
+    /// Do register values depend on the current time between scheduled
+    /// ticks (a free-running counter: the Arm generic timer's `CNTVCT`)?
+    /// If so, [`Sim`] ticks the model at the current time before every
+    /// register access, so a read sees the counter *now*. Default `false`.
+    fn clocked(&self) -> bool {
+        false
+    }
 }
 
 /// One recorded register access.
@@ -309,10 +316,19 @@ impl<D: Device> Sim<D> {
     }
 
     /// Run `f` with the device model and bus.
+    ///
+    /// The host poking the model (injecting a frame, a fault, a byte) may
+    /// arm time-driven behaviour, so an idle model (no tick scheduled) is
+    /// scheduled to be ticked at the current time before virtual time next
+    /// moves; see [`Device::tick`].
     pub fn with_device<R>(&self, f: impl FnOnce(&mut D, &mut Bus) -> R) -> R {
         let mut i = self.inner.borrow_mut();
         let Inner { device, bus, .. } = &mut *i;
-        f(device, bus)
+        let r = f(device, bus);
+        if i.next_tick.is_none() {
+            i.next_tick = Some(i.now);
+        }
+        r
     }
 
     /// Run `f` with the bus memory.
@@ -430,7 +446,16 @@ impl<D: Device> Sim<D> {
     fn read(&self, offset: usize, width: Width) -> u64 {
         let v = {
             let mut i = self.inner.borrow_mut();
-            let Inner { device, bus, .. } = &mut *i;
+            let Inner {
+                device,
+                bus,
+                now,
+                next_tick,
+                ..
+            } = &mut *i;
+            if device.clocked() {
+                *next_tick = device.tick(bus, *now);
+            }
             device.mmio_read(bus, offset, width) & width.mask()
         };
         self.record(Access::Read {
@@ -449,8 +474,23 @@ impl<D: Device> Sim<D> {
             value,
         });
         let mut i = self.inner.borrow_mut();
-        let Inner { device, bus, .. } = &mut *i;
+        let Inner {
+            device,
+            bus,
+            now,
+            next_tick,
+            ..
+        } = &mut *i;
+        if device.clocked() {
+            *next_tick = device.tick(bus, *now);
+        }
         device.mmio_write(bus, offset, width, value);
+        // A register write may arm time-driven behaviour (a timer, a
+        // transmit FIFO); an idle model gets ticked at the current time
+        // before virtual time next moves, so it can schedule its event.
+        if i.next_tick.is_none() {
+            i.next_tick = Some(i.now);
+        }
     }
 }
 
@@ -671,5 +711,40 @@ mod tests {
         assert!(sim.run(fut).is_ok());
         assert!(sim.now() >= Instant::from_nanos(3_000_000));
         assert!(sim.now() < Instant::from_nanos(5_000_000));
+    }
+
+    /// A free-running counter: reads the nanoseconds it was last ticked at.
+    struct Counter {
+        now: Instant,
+        clocked: bool,
+    }
+    impl Device for Counter {
+        fn mmio_read(&mut self, _: &mut Bus, _: usize, _: Width) -> u64 {
+            self.now.as_nanos()
+        }
+        fn mmio_write(&mut self, _: &mut Bus, _: usize, _: Width, _: u64) {}
+        fn tick(&mut self, _: &mut Bus, now: Instant) -> Option<Instant> {
+            self.now = now;
+            None
+        }
+        fn clocked(&self) -> bool {
+            self.clocked
+        }
+    }
+
+    #[test]
+    fn clocked_models_see_the_current_time() {
+        for clocked in [false, true] {
+            let sim = Sim::new(
+                Counter {
+                    now: Instant::ZERO,
+                    clocked,
+                },
+                BusAddr(0),
+            );
+            sim.advance(Duration::from_nanos(1234));
+            let want = if clocked { 1234 } else { 0 };
+            assert_eq!(sim.mmio().read32(0), want, "clocked = {clocked}");
+        }
     }
 }

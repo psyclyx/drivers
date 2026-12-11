@@ -312,6 +312,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-arm-timer"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-arm-timer-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-arm-timer-model"
+version = "0.1.0"
+dependencies = [
+ "pure-arm-timer",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-e1000e"
 version = "0.1.0"
 dependencies = [
@@ -327,6 +347,26 @@ name = "pure-e1000e-model"
 version = "0.1.0"
 dependencies = [
  "pure-e1000e",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-gic"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gic-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-gic-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gic",
  "pure-hw",
  "pure-sim",
 ]
@@ -352,10 +392,90 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-hpet"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hpet-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-hpet-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hpet",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-hw"
 version = "0.1.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "pure-i8042"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-i8042-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i8042-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i8042",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-igb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-igb-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-igb-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-igb",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ipmi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipmi-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ipmi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipmi",
+ "pure-sim",
 ]
 
 [[package]]
@@ -379,10 +499,221 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-pci"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-pci-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pci-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-pci",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pit"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-pit-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pit-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-pit",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pl011"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-pl011-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pl011-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-pl011",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pl031"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-pl031-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pl031-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-pl031",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-r8169"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-r8169-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-r8169-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-r8169",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-rtc-cmos"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-rtc-cmos-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-rtc-cmos-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-rtc-cmos",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-scsi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-sdhci"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-sdhci-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-sdhci-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sdhci",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-sim"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+]
+
+[[package]]
+name = "pure-tpm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-sim",
+ "pure-tpm-model",
+]
+
+[[package]]
+name = "pure-tpm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-tpm",
+]
+
+[[package]]
+name = "pure-uart8250"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-sim",
+ "pure-uart8250-model",
+]
+
+[[package]]
+name = "pure-uart8250-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-uart8250",
+]
+
+[[package]]
+name = "pure-usb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-sim",
+ "pure-usb-model",
+ "pure-xhci",
+ "pure-xhci-model",
+]
+
+[[package]]
+name = "pure-usb-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-usb",
 ]
 
 [[package]]
@@ -392,6 +723,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-scsi",
  "pure-sim",
  "pure-virtio-model",
 ]
@@ -401,6 +733,7 @@ name = "pure-virtio-model"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-scsi",
  "pure-sim",
  "pure-virtio",
 ]

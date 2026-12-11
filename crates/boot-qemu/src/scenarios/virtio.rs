@@ -27,6 +27,7 @@ use pure_virtio::net::rx::{Reassembler, RxStep};
 use pure_virtio::net::tx::{TxOffload, tx_header};
 use pure_virtio::net::wire::NetHdr;
 use pure_virtio::net::{self, NetDevice, NetFeatures};
+use pure_virtio::pci::Transport;
 use pure_virtio::pci::cap::{self, VirtioCap};
 use pure_virtio::pci::modern::Modern;
 use pure_virtio::ring::layout::{MODERN_ALIGN, PackedLayout, SplitLayout};
@@ -41,13 +42,13 @@ use crate::scenarios::arp::{GATEWAY_IP, GATEWAY_MAC, MacFmt, OUR_IP, arp_reply, 
 use crate::{ensure, fail, println, skip};
 
 /// `PCI_VENDOR_ID_REDHAT_QUMRANET`.
-const VENDOR_VIRTIO: u16 = 0x1af4;
+pub(super) const VENDOR_VIRTIO: u16 = 0x1af4;
 /// Modern virtio-net (`0x1040 + VIRTIO_ID_NET`).
 const DEVICE_NET: u16 = 0x1041;
 /// Modern virtio-blk (`0x1040 + VIRTIO_ID_BLOCK`).
 const DEVICE_BLK: u16 = 0x1042;
 /// Descriptors per queue; small to keep the DMA footprint low.
-const RING: u16 = 64;
+pub(super) const RING: u16 = 64;
 /// Bytes written and read back.
 const XFER_BYTES: usize = 8192;
 /// Receive buffers posted.
@@ -57,15 +58,15 @@ const WAIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_micros(100);
 
 type Xport = Modern<VolatileMmio>;
-type Ctrl = Controller<Xport>;
+pub(super) type Ctrl = Controller<Xport>;
 type Split = SplitQueue<CoherentDma, VolatileMmio, u32, { RING as usize }>;
 type Packed = PackedQueue<CoherentDma, VolatileMmio, u32, { RING as usize }>;
 
-fn err(e: impl fmt::Display) -> Failure {
+pub(super) fn err(e: impl fmt::Display) -> Failure {
     Failure::new(false, format_args!("{e}"))
 }
 
-fn alloc(ctx: &mut Ctx, len: usize) -> core::result::Result<CoherentDma, Failure> {
+pub(super) fn alloc(ctx: &mut Ctx, len: usize) -> core::result::Result<CoherentDma, Failure> {
     ctx.dma.alloc_pages(len).ok_or_else(|| {
         Failure::new(
             false,
@@ -99,7 +100,11 @@ fn map_cap(func: &Function, c: &VirtioCap) -> core::result::Result<VolatileMmio,
 }
 
 /// Discover the modern transport of `func` and attach a controller.
-fn attach(ctx: &Ctx, func: &Function, packed: bool) -> core::result::Result<Ctrl, Failure> {
+pub(super) fn attach(
+    ctx: &Ctx,
+    func: &Function,
+    packed: bool,
+) -> core::result::Result<Ctrl, Failure> {
     let cfgsp = FunctionConfig::new(&ctx.cfg, func.bdf);
     let mut cfg = Config::for_pci_config(&cfgsp).map_err(err)?;
     if !packed {
@@ -156,9 +161,9 @@ fn attach(ctx: &Ctx, func: &Function, packed: bool) -> core::result::Result<Ctrl
 }
 
 /// Reset, negotiate, `FEATURES_OK`; the device type's `validate` for net.
-fn handshake(
+pub(super) fn handshake<X: Transport>(
     ctx: &Ctx,
-    ctrl: &mut Ctrl,
+    ctrl: &mut Controller<X>,
     wanted: Features,
     net: bool,
 ) -> core::result::Result<Features, Failure> {
@@ -183,9 +188,9 @@ fn handshake(
 }
 
 /// Issue one request synchronously.
-fn blk_io<Q: Virtqueue<u32>>(
+fn blk_io<X: Transport, Q: Virtqueue<u32>>(
     ctx: &Ctx,
-    ctrl: &Ctrl,
+    ctrl: &Controller<X>,
     vq: &mut Q,
     hdrs: &mut CoherentDma,
     req: Request,
@@ -209,9 +214,9 @@ fn pattern(pos: usize) -> u8 {
 }
 
 /// The blk round trip over `vq`, once the queue is set up and live.
-fn blk_roundtrip_on<Q: Virtqueue<u32>>(
+pub(super) fn blk_roundtrip_on<X: Transport, Q: Virtqueue<u32>>(
     ctx: &mut Ctx,
-    ctrl: &mut Ctrl,
+    ctrl: &mut Controller<X>,
     dev: &BlkDevice,
     vq: &mut Q,
 ) -> Result {

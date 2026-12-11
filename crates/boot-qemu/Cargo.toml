@@ -21,8 +21,15 @@ pure-nvme = { path = "../pure-nvme", optional = true }
 pure-xhci = { path = "../pure-xhci", optional = true }
 pure-ahci = { path = "../pure-ahci", optional = true }
 pure-e1000e = { path = "../pure-e1000e", optional = true }
+pure-igb = { path = "../pure-igb", optional = true }
 pure-hda = { path = "../pure-hda", optional = true }
 pure-virtio = { path = "../pure-virtio", optional = true }
+pure-usb = { path = "../pure-usb", optional = true, features = ["xhci"] }
+pure-arm-timer = { path = "../pure-arm-timer", optional = true }
+pure-gic = { path = "../pure-gic", optional = true }
+pure-pl011 = { path = "../pure-pl011", optional = true }
+pure-pl031 = { path = "../pure-pl031", optional = true }
+pure-pci = { path = "../pure-pci", optional = true }
 
 [features]
 default = []
@@ -33,8 +40,15 @@ nvme = ["dep:pure-nvme"]
 xhci = ["dep:pure-xhci"]
 ahci = ["dep:pure-ahci"]
 e1000e = ["dep:pure-e1000e"]
+igb = ["dep:pure-igb"]
 hda = ["dep:pure-hda"]
 virtio = ["dep:pure-virtio"]
+usb = ["dep:pure-usb", "xhci"]
+arm-timer = ["dep:pure-arm-timer"]
+gic = ["dep:pure-gic", "arm-timer"]
+pl011 = ["dep:pure-pl011"]
+pl031 = ["dep:pure-pl031"]
+pci = ["dep:pure-pci"]
 # Deliberately take an exception (`brk #0`) to check the vector table and
 # exit-code plumbing; the run must end with status 2.
 selftest-exception = []

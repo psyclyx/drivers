@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 464aa2286d158cfbbc47265005510b519169cc2482b673e0c002611b775994a9 # shrinks to ports = [Switch([Ep([(165, 20826156)])]), Switch([Switch([Ep([(29, 245878188)]), Ep([(125, 871481361)])])])]
+cc 47ede373b95665a55bf9672c2b2b43a85ba4639729d00fab7b42c88ab866b47f # shrinks to ports = [Switch([Switch([Ep([(217, 125733057), (105, 3662760)])]), Switch([Ep([(45, 681973929)])])])]
+cc ba4b19bb6e29b650b32e3f4b9a965a280b728ef5354523b7c570c94cae023674 # shrinks to ports = [Switch([Ep([(21, 774275976), (201, 4258795390)]), Ep([(133, 3420089241)])])]

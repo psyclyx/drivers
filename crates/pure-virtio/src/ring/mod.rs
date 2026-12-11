@@ -168,6 +168,21 @@ impl QueueOptions {
     }
 }
 
+/// How a notification is stored (`vp_notify()`, `vp_notify_with_data()`,
+/// `vm_notify()`, `vm_notify_with_data()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NotifyMode {
+    /// One 16-bit store of the queue index (PCI: `iowrite16(vq->index)`).
+    Index16,
+    /// One 32-bit store of the queue index (virtio-mmio: `writel(vq->index)`;
+    /// the register is 32 bits wide and QEMU rejects narrower accesses).
+    Index32,
+    /// One 32-bit store of `vring_notification_data()`
+    /// (`VIRTIO_F_NOTIFICATION_DATA`).
+    Data32,
+}
+
 /// The register a queue is kicked through: the transport's notify
 /// location for this queue (`vq->priv` in Linux, `vp_notify()`).
 #[derive(Debug, Clone, Copy)]
@@ -175,18 +190,35 @@ pub struct NotifyReg<M> {
     mmio: M,
     offset: usize,
     index: u16,
-    with_data: bool,
+    mode: NotifyMode,
 }
 
 impl<M: Mmio> NotifyReg<M> {
-    /// Queue `index` is notified by a store at `offset` into `mmio`.
+    /// Queue `index` is notified by a store at `offset` into `mmio`: a
+    /// 16-bit index store, or a 32-bit data store with `with_data` (the PCI
+    /// transports).
     #[must_use]
     pub const fn new(mmio: M, offset: usize, index: u16, with_data: bool) -> Self {
+        Self::with_mode(
+            mmio,
+            offset,
+            index,
+            if with_data {
+                NotifyMode::Data32
+            } else {
+                NotifyMode::Index16
+            },
+        )
+    }
+    /// Queue `index` is notified by a store of `mode` at `offset` into
+    /// `mmio`.
+    #[must_use]
+    pub const fn with_mode(mmio: M, offset: usize, index: u16, mode: NotifyMode) -> Self {
         Self {
             mmio,
             offset,
             index,
-            with_data,
+            mode,
         }
     }
     /// The queue index.
@@ -201,15 +233,21 @@ impl<M: Mmio> NotifyReg<M> {
     pub const fn offset(&self) -> usize {
         self.offset
     }
-    /// Notify: one 16-bit store of the queue index (`vp_notify()`), or one
-    /// 32-bit store of `data` with `VIRTIO_F_NOTIFICATION_DATA`
+    /// How the store is made.
+    #[inline(always)]
+    #[must_use]
+    pub const fn mode(&self) -> NotifyMode {
+        self.mode
+    }
+    /// Notify: one store of the queue index (`vp_notify()` / `vm_notify()`),
+    /// or one 32-bit store of `data` with `VIRTIO_F_NOTIFICATION_DATA`
     /// (`vp_notify_with_data()`).
     #[inline(always)]
     pub fn notify(&self, data: u32) {
-        if self.with_data {
-            self.mmio.write32(self.offset, data);
-        } else {
-            self.mmio.write16(self.offset, self.index);
+        match self.mode {
+            NotifyMode::Index16 => self.mmio.write16(self.offset, self.index),
+            NotifyMode::Index32 => self.mmio.write32(self.offset, u32::from(self.index)),
+            NotifyMode::Data32 => self.mmio.write32(self.offset, data),
         }
     }
     /// The register region.

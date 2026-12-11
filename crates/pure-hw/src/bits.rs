@@ -283,25 +283,32 @@ macro_rules! bitfield {
 
             /// Extract `field`, right-aligned.
             #[inline(always)]
-            $vis fn get(self, field: $crate::bits::Field<$T>) -> $T {
-                $crate::bits::Bits::get(self.0, field)
+            $vis const fn get(self, field: $crate::bits::Field<$T>) -> $T {
+                ((self.0 >> field.shift) as u64 & $crate::bits::mask_u64(0, field.width)) as $T
             }
             /// Replace `field` with the low bits of `value`.
             #[inline(always)]
             #[must_use]
-            $vis fn with(self, field: $crate::bits::Field<$T>, value: $T) -> Self {
-                Self($crate::bits::Bits::with(self.0, field, value))
+            $vis const fn with(self, field: $crate::bits::Field<$T>, value: $T) -> Self {
+                let m = $crate::bits::mask_u64(field.shift, field.width) as $T;
+                Self((self.0 & !m) | ((value << field.shift) & m))
             }
             /// Clear every bit of `field`.
             #[inline(always)]
             #[must_use]
-            $vis fn without(self, field: $crate::bits::Field<$T>) -> Self {
-                Self($crate::bits::Bits::without(self.0, field))
+            $vis const fn without(self, field: $crate::bits::Field<$T>) -> Self {
+                Self(self.0 & !($crate::bits::mask_u64(field.shift, field.width) as $T))
             }
             /// Is `field` non-zero?
             #[inline(always)]
-            $vis fn is_set(self, field: $crate::bits::Field<$T>) -> bool {
-                $crate::bits::Bits::is_set(self.0, field)
+            $vis const fn is_set(self, field: $crate::bits::Field<$T>) -> bool {
+                self.get(field) != 0
+            }
+            /// Does the register read as all ones (a device that has left
+            /// the bus)? `const` twin of [`Register::is_all_ones`](crate::bits::Register::is_all_ones).
+            #[inline(always)]
+            $vis const fn is_all_ones(self) -> bool {
+                self.0 == !0
             }
             /// The raw register value.
             #[inline(always)]

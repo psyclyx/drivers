@@ -472,6 +472,21 @@ impl<D: DmaBuffer, S: EntryShift> DescRing<D, S> {
         tail
     }
 
+    /// Publish the tail through a doorbell that is a poll kick rather than
+    /// the tail index (r8169's `TxPoll.NPQ`, an 8-bit "look at the ring"
+    /// store): [`Fence::DmaWrite`], then `kick()`, which the caller writes
+    /// as the single store its device wants. Bookkeeping is the same as
+    /// [`ring_doorbell`](Self::ring_doorbell): [`needs_doorbell`](Self::needs_doorbell)
+    /// is false afterwards. Returns the tail published.
+    #[inline]
+    pub fn ring_doorbell_with<H: Hal>(&mut self, hal: &H, kick: impl FnOnce()) -> u32 {
+        let tail = self.ring.tail().0;
+        hal.fence(Fence::DmaWrite);
+        kick();
+        self.rung_tail = tail;
+        tail
+    }
+
     /// The device reported it has consumed everything before `head`.
     /// `false` (ring unchanged) if `head` is out of range: a corrupt report.
     #[inline(always)]
@@ -576,6 +591,14 @@ mod tests {
         assert_eq!(r.rung_tail(), Slot(1));
         assert!(!r.needs_doorbell());
         assert_eq!(r.push(&[9]), Some(Slot(1)));
+        assert!(r.needs_doorbell());
+        // A poll-kick doorbell (r8169 TxPoll.NPQ): the store is the
+        // caller's, the bookkeeping is the ring's.
+        let kicked = core::cell::Cell::new(false);
+        assert_eq!(r.ring_doorbell_with(&hal, || kicked.set(true)), 2);
+        assert!(kicked.get());
+        assert!(!r.needs_doorbell());
+        assert_eq!(r.rung_tail(), Slot(2));
         assert_eq!(r.push(&[9]), Some(Slot(2)));
         assert_eq!(r.push(&[9]), None, "one slot stays free");
         assert!(r.set_head(2));

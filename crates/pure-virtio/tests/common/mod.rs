@@ -49,6 +49,8 @@ pub fn fast() -> Timeouts {
         ctrl_cmd_poll: Duration::from_micros(10),
         request: ms(100),
         request_poll: Duration::from_micros(50),
+        gpu_response: ms(100),
+        gpu_response_poll: Duration::from_micros(50),
     }
 }
 
@@ -115,6 +117,12 @@ pub fn bring_up<X: Transport>(sim: &S, ctrl: &mut Controller<X>, backend: Backen
     let wanted = match backend {
         Backend::Net => net::wanted(ctrl.kind()),
         Backend::Blk => blk::wanted(ctrl.kind()),
+        Backend::Gpu => pure_virtio::gpu::wanted(ctrl.kind()),
+        Backend::Input => pure_virtio::input::wanted(ctrl.kind()),
+        Backend::Console => pure_virtio::console::wanted(ctrl.kind()),
+        Backend::Scsi => pure_virtio::scsi::wanted(ctrl.kind()),
+        Backend::Rng => pure_virtio::rng::wanted(ctrl.kind()),
+        Backend::Balloon => pure_virtio::balloon::wanted(ctrl.kind()),
     };
     ctrl.negotiate(wanted).expect("negotiate");
     if backend == Backend::Net {
@@ -458,6 +466,7 @@ pub fn kind_name(k: Kind) -> &'static str {
     match k {
         Kind::Modern => "modern",
         Kind::Legacy => "legacy",
+        Kind::Mmio { .. } => "mmio",
     }
 }
 

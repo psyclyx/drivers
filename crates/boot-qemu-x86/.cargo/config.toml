@@ -1,0 +1,18 @@
+# boot-qemu-x86 only makes sense on the bare-metal x86_64 target. Running
+# cargo from inside this directory picks this up; the root workspace is
+# unaffected.
+[build]
+target = "x86_64-unknown-none"
+# Keep artefacts out of the root `target/` so host builds running in parallel
+# do not serialise on its lock. Output lands in
+# crates/boot-qemu-x86/target/x86_64-unknown-none/{debug,release}/boot-qemu-x86
+# and the run script turns it into a flat binary next to it.
+target-dir = "target"
+# The image is loaded by the Multiboot a.out kludge as a flat binary at a
+# fixed physical address, so link it statically at that address: no
+# relocations to apply, no `.rela.dyn` to strip. The target's default is a
+# static PIE.
+rustflags = ["-C", "relocation-model=static"]
+
+[target.x86_64-unknown-none]
+runner = "../../scripts/qemu-run-x86.sh --runner"

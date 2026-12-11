@@ -304,3 +304,129 @@ fn pci_id_arithmetic() {
     let t: u16 = kani::any();
     assert_eq!(DeviceType::from_id(t).id(), t);
 }
+
+/// virtio-scsi: the single-level LUN of `virtio_scsi_init_hdr()` is
+/// accepted exactly for `lun <= 0x3fff` and decodes back to its target and
+/// LUN; the response header and code round-trip; the sense length is
+/// clamped to `VIRTIO_SCSI_SENSE_SIZE`.
+#[kani::proof]
+fn scsi_lun_and_response_roundtrip() {
+    use crate::scsi::wire::{CmdResp, Lun, MAX_LUN, Response, SENSE_SIZE};
+    let target: u8 = kani::any();
+    let lun: u16 = kani::any();
+    match Lun::new(target, lun) {
+        Ok(l) => {
+            assert!(lun <= MAX_LUN);
+            assert_eq!(l.decode(), (target, lun));
+            assert!(l.is_single_level());
+        }
+        Err(_) => assert!(lun > MAX_LUN),
+    }
+    let r = CmdResp {
+        sense_len: kani::any(),
+        resid: kani::any(),
+        status_qualifier: kani::any(),
+        status: kani::any(),
+        response: kani::any(),
+    };
+    assert_eq!(CmdResp::decode(&r.encode()[..]), r);
+    assert!(r.sense_bytes() <= SENSE_SIZE);
+    assert!(r.sense_bytes() <= r.sense_len as usize);
+    let code: u8 = kani::any();
+    assert_eq!(Response::from_u8(code).to_u8(), code);
+}
+
+/// virtio-gpu: the control header and the response type round-trip, every
+/// type is at most one of "ok" and "error", and `Rect::fits` never
+/// overflows and implies the rectangle's far corner lies in the surface.
+#[kani::proof]
+fn gpu_header_and_rect() {
+    use crate::gpu::wire::{CtrlHdr, Rect, Response};
+    let h = CtrlHdr {
+        type_: kani::any(),
+        flags: kani::any(),
+        fence_id: kani::any(),
+        ctx_id: kani::any(),
+        ring_idx: kani::any(),
+    };
+    assert_eq!(CtrlHdr::decode(&h.encode()[..]), h);
+    let t: u32 = kani::any();
+    let r = Response::from_type(t);
+    assert_eq!(r.to_type(), t);
+    assert!(!(r.is_ok() && r.is_err()));
+    let rect = Rect::new(kani::any(), kani::any(), kani::any(), kani::any());
+    let (w, hgt): (u32, u32) = (kani::any(), kani::any());
+    if rect.fits(w, hgt) {
+        assert!(u64::from(rect.x) + u64::from(rect.width) <= u64::from(w));
+        assert!(u64::from(rect.y) + u64::from(rect.height) <= u64::from(hgt));
+    }
+}
+
+/// virtio-console: `init_vqs()`'s queue numbering is a bijection between
+/// (port, direction) and the non-control queues, for every port whose
+/// queues fit in a 16-bit index.
+#[kani::proof]
+fn console_queue_numbering() {
+    use crate::console::{queue_port, rx_queue_index, tx_queue_index};
+    let port: u32 = kani::any();
+    kani::assume(port <= 0x7ffe);
+    let rx = rx_queue_index(port);
+    let tx = tx_queue_index(port);
+    assert_eq!(queue_port(rx), Some((port, false)));
+    assert_eq!(queue_port(tx), Some((port, true)));
+    assert!(rx != 2 && rx != 3 && tx != 2 && tx != 3);
+    let q: u16 = kani::any();
+    match queue_port(q) {
+        None => assert!(q == 2 || q == 3),
+        Some((p, true)) => assert_eq!(tx_queue_index(p), q),
+        Some((p, false)) => assert_eq!(rx_queue_index(p), q),
+    }
+}
+
+/// virtio-balloon: `towards_target()` lands `actual` on the host's target
+/// rounded up to a whole guest page, and `set_page_pfns()` writes
+/// `pages_per_page` consecutive PFNs starting at `page_to_balloon_pfn()`.
+#[kani::proof]
+#[kani::unwind(17)]
+fn balloon_target_and_pfns() {
+    use crate::balloon::wire::{pages_per_page, set_page_pfns, towards_target};
+    let shift: u32 = kani::any();
+    kani::assume((12..=16).contains(&shift));
+    let per = i64::from(pages_per_page(shift));
+    let num: u32 = kani::any();
+    let actual: u32 = kani::any();
+    let d = towards_target(num, actual, shift);
+    let landed = i64::from(actual) + d;
+    assert!(landed >= i64::from(num) && landed < i64::from(num) + per);
+    assert_eq!(landed % per, 0);
+    let addr: u64 = kani::any();
+    let mut out = [0u32; 16];
+    let n = set_page_pfns(addr, shift, &mut out).unwrap();
+    assert_eq!(n as i64, per);
+    let first = ((addr >> shift) as u32).wrapping_mul(per as u32);
+    assert_eq!(out[0], first);
+    if n > 1 {
+        assert_eq!(out[n - 1], first.wrapping_add(n as u32 - 1));
+    }
+}
+
+/// virtio-rng `copy_data()` and virtio-input: the delivered length is
+/// clamped to both the buffer and the used length; the event codec
+/// round-trips; setting a bitmap bit sets exactly that bit.
+#[kani::proof]
+fn rng_clamp_and_input_codecs() {
+    use crate::input::wire::{Event, bit_set, set_bit};
+    let used: u32 = kani::any();
+    let buf: u32 = kani::any();
+    let n = crate::rng::received(used, buf);
+    assert!(n <= used && n <= buf && (n == used || n == buf));
+    let e = Event::new(kani::any(), kani::any(), kani::any());
+    assert_eq!(Event::decode(&e.encode()[..]), e);
+    let mut bits = [0u8; 4];
+    let bit: usize = kani::any();
+    let other: usize = kani::any();
+    kani::assume(bit < 40 && other < 40);
+    set_bit(&mut bits, bit);
+    assert_eq!(bit_set(&bits, bit), bit < 32);
+    assert_eq!(bit_set(&bits, other), other == bit && bit < 32);
+}

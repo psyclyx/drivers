@@ -1,26 +1,38 @@
 //! # pure-virtio
 //!
 //! A pure, verified, `no_std` virtio stack: the PCI transport (modern and
-//! legacy), split and packed virtqueues, and the virtio-net and virtio-blk
-//! device types. It is the hardware knowledge of Linux `drivers/virtio/`
-//! (`virtio.c`, `virtio_ring.c`, `virtio_pci_common.c`,
+//! legacy) and the virtio-mmio transport (versions 1 to 3), split and
+//! packed virtqueues, and the virtio-net, virtio-blk, virtio-scsi,
+//! virtio-console, virtio-rng, virtio-input, virtio-gpu (2D) and
+//! virtio-balloon device types. It is the hardware knowledge of Linux
+//! `drivers/virtio/` (`virtio.c`, `virtio_ring.c`, `virtio_pci_common.c`,
 //! `virtio_pci_modern.c`, `virtio_pci_modern_dev.c`, `virtio_pci_legacy.c`,
-//! `virtio_pci_legacy_dev.c`), `drivers/net/virtio_net.c` and
-//! `drivers/block/virtio_blk.c`, plus the VIRTIO 1.2 specification, without
+//! `virtio_pci_legacy_dev.c`, `virtio_mmio.c`, `virtio_input.c`,
+//! `virtio_balloon.c`), `drivers/net/virtio_net.c`,
+//! `drivers/block/virtio_blk.c`, `drivers/scsi/virtio_scsi.c`,
+//! `drivers/char/virtio_console.c`, `drivers/char/hw_random/virtio-rng.c`
+//! and `drivers/gpu/drm/virtio/`, plus the VIRTIO 1.2 specification, without
 //! the kernel: register layouts, the status handshake, feature policy,
 //! ring index arithmetic and event suppression, header formats and every
 //! decision are taken from Linux and cited where used; nothing of its
 //! structure (`struct virtio_device`, the virtio bus, `vring_virtqueue`'s
-//! `kmalloc`ed state, napi, blk-mq) is.
+//! `kmalloc`ed state, napi, blk-mq, the SCSI midlayer, DRM) is.
 //!
 //! ## Layers
 //!
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`pci`] | `Transport` trait; [`pci::modern::Modern`] (capability-located structures, `Reg`/`bitfield!` common config) and [`pci::legacy::Legacy`] (I/O block); [`pci::cap`] walks the vendor capabilities over a caller [`PciConfig`] |
+//! | [`mmio`] | [`MmioTransport`]: the virtio-mmio register block (version 1 PFN queues, version 2/3 64-bit addresses), [`MmioInfo`] identification |
 //! | [`ring`] | `Virtqueue` trait; [`ring::split::SplitQueue`] and [`ring::packed::PackedQueue`] with indirect tables and `EVENT_IDX`; [`ring::wire`] descriptor codecs; [`ring::layout`] |
 //! | [`net`] | virtio-net: header, feature policy, mergeable reassembly, tx chain, control queue, config space |
 //! | [`blk`] | virtio-blk: request header/status, limits, request chains for every request type |
+//! | [`scsi`] | virtio-scsi: request/response headers, LUN addressing, TMF and AN on the control queue, events; the CDBs come from [`pure_scsi`] |
+//! | [`console`] | virtio-console: multiport control messages, port queues, console size, emergency write |
+//! | [`rng`] | virtio-rng: the entropy request and `copy_data()`'s clamp |
+//! | [`input`] | virtio-input: configuration-space queries (name, ids, bitmaps, `absinfo`), event and status queues |
+//! | [`gpu`] | virtio-gpu 2D: the control-queue command channel, fences, cursor queue, display info and EDID |
+//! | [`balloon`] | virtio-balloon: inflate/deflate PFN arrays, target and `actual`, the statistics queue |
 //! | [`ctrl`] | `Controller`, `Config`, `Timeouts`, `State`: the async control path over any `Transport` |
 //! | [`features`] | the 64-bit feature set and the transport negotiation policy |
 //! | [`quirks`] | the PCI id arithmetic and the (platform-policy) quirk set |
@@ -44,7 +56,9 @@
 //!   register handle. The unit of exclusive access on the data path: in a
 //!   kernel, one per CPU or per blk-mq hardware context, under whatever
 //!   exclusion the caller has.
-//! * the device-type state ([`net::NetDevice`], [`blk::BlkDevice`]): pure
+//! * the device-type state ([`net::NetDevice`], [`blk::BlkDevice`],
+//!   [`scsi::ScsiDevice`], [`console::ConsoleDevice`], [`input::InputDevice`],
+//!   [`gpu::GpuDevice`] with its [`gpu::Fences`], [`balloon::BalloonDevice`]): pure
 //!   values derived from the features and the configuration space.
 //! * all payload and all buffers: posted as [`pure_hw::Segment`]s with a
 //!   caller token, returned as `(token, len)`. The virtio-net header and
@@ -81,7 +95,7 @@
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`pci::cap::discover`], [`Modern::map`](pci::modern::Modern::map) / [`Legacy::new`](pci::legacy::Legacy::new), [`Controller::new`](ctrl::Controller::new) (reads features and `num_queues`; writes nothing) | `virtio_pci_probe()`, `vp_modern_probe()` / `vp_legacy_probe()` |
+//! | attach | [`pci::cap::discover`], [`Modern::map`](pci::modern::Modern::map) / [`Legacy::new`](pci::legacy::Legacy::new) / [`MmioTransport::probe`], [`Controller::new`](ctrl::Controller::new) (reads features and `num_queues`; writes nothing) | `virtio_pci_probe()`, `vp_modern_probe()` / `vp_legacy_probe()` / `virtio_mmio_probe()` |
 //! | handoff | none (no firmware owns a virtio device) | |
 //! | reset | [`Controller::reset`](ctrl::Controller::reset): status 0, wait for 0, `ACKNOWLEDGE` | `virtio_reset_device()`, `register_virtio_device()` |
 //! | configure | [`negotiate`](ctrl::Controller::negotiate) → [`net::validate`] / [`refine_features`](ctrl::Controller::refine_features) → [`features_ok`](ctrl::Controller::features_ok); [`setup_queue`](ctrl::Controller::setup_queue), [`set_queue_vector`](ctrl::Controller::set_queue_vector), [`set_config_vector`](ctrl::Controller::set_config_vector), [`enable_queue`](ctrl::Controller::enable_queue) | `virtio_dev_probe()`, `virtio_features_ok()`, `vp_find_vqs()`, `vp_modern_find_vqs()` |
@@ -130,14 +144,21 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod balloon;
 pub mod blk;
+pub mod console;
 pub mod ctrl;
 pub mod error;
 pub mod features;
+pub mod gpu;
+pub mod input;
+pub mod mmio;
 pub mod net;
 pub mod pci;
 pub mod quirks;
 pub mod ring;
+pub mod rng;
+pub mod scsi;
 
 #[cfg(kani)]
 mod proofs;
@@ -145,7 +166,10 @@ mod proofs;
 pub use ctrl::{Config, Controller, State, Timeouts};
 pub use error::Error;
 pub use features::Features;
+pub use mmio::{MmioInfo, MmioTransport};
 pub use pci::{DeviceStatus, Isr, Kind, Transport};
 pub use pure_hw::{PciConfig, PciId, Segment};
 pub use quirks::{DeviceType, Quirks, VirtioIdentity};
-pub use ring::{AddError, Fault, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue};
+pub use ring::{
+    AddError, Fault, NotifyMode, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue,
+};

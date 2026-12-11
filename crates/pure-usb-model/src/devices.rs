@@ -1,0 +1,939 @@
+//! Virtual USB devices: what sits on a port. Each answers chapter 9
+//! standard requests from its own descriptor bytes (written here from the
+//! USB 2.0 / HID 1.11 / MSC BOT specifications, not with the driver's
+//! encoders) and implements its class: a hub (chapter 11), a HID boot
+//! keyboard or mouse, a Bulk-Only mass-storage device with a RAM disk
+//! speaking the SCSI commands a host uses at bring-up.
+
+use std::collections::VecDeque;
+
+use pure_usb::wire::bot::Cbw;
+use pure_usb::wire::ch9::{SetupPacket, Speed};
+
+/// Outcome of a control request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ctrl {
+    /// Accepted; the IN data (truncated to wLength by the host).
+    Ok(Vec<u8>),
+    /// STALL.
+    Stall,
+}
+
+/// Outcome of a bulk/interrupt packet exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pkt {
+    /// IN data (may be short) or OUT accepted (empty).
+    Data(Vec<u8>),
+    /// NAK: nothing yet.
+    Nak,
+    /// STALL (endpoint halted until CLEAR_FEATURE(ENDPOINT_HALT)).
+    Stall,
+    /// More data than asked for (babble).
+    Babble,
+    /// Three bus errors.
+    TransactionError,
+}
+
+/// One-shot fault switches on a device.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceFaults {
+    /// STALL the next control request.
+    pub stall_next_control: bool,
+    /// Bus errors on the next bulk/interrupt packet.
+    pub transaction_error_next: bool,
+    /// Storage: STALL the data-IN stage of the next command (BOT 6.7.2 case).
+    pub storage_stall_data_in: bool,
+    /// Storage: STALL the next CSW read once (the host retries it).
+    pub storage_stall_csw: bool,
+    /// Storage: send a zero-length packet before the next CSW.
+    pub storage_zlp_before_csw: bool,
+    /// Storage: the next CSW carries the wrong tag.
+    pub storage_bad_tag: bool,
+    /// Storage: the next CSW reports a phase error.
+    pub storage_phase_error: bool,
+    /// Storage: the next CSW carries this residue even on success.
+    pub storage_bogus_residue: Option<u32>,
+    /// Storage: GET_MAX_LUN stalls (Linux falls back to one LUN).
+    pub storage_stall_max_lun: bool,
+}
+
+/// What a device's function is.
+#[derive(Debug, Clone)]
+pub enum Function {
+    /// A hub with ports (chapter 11).
+    Hub(HubFunction),
+    /// A HID boot keyboard (protocol 1) or mouse (protocol 2).
+    Hid(HidFunction),
+    /// A Bulk-Only mass-storage device.
+    Storage(StorageFunction),
+}
+
+/// A downstream port of a hub (also used for root ports).
+#[derive(Debug, Clone, Default)]
+pub struct PortState {
+    /// What is plugged in.
+    pub device: Option<Box<VirtualDevice>>,
+    /// Port power on.
+    pub powered: bool,
+    /// Enabled (after a reset).
+    pub enabled: bool,
+    /// A reset in progress finishes at this virtual time (ns).
+    pub reset_until: Option<u64>,
+    /// Over-current condition.
+    pub overcurrent: bool,
+    /// Suspended.
+    pub suspended: bool,
+    /// wPortChange bits pending.
+    pub change: u16,
+}
+
+/// A hub's state.
+#[derive(Debug, Clone)]
+pub struct HubFunction {
+    /// Downstream ports.
+    pub ports: Vec<PortState>,
+    /// Hub status change bits (local power, over-current).
+    pub hub_change: u16,
+    /// SuperSpeed hub (SS hub descriptor and bit layout).
+    pub superspeed: bool,
+    /// SET_HUB_DEPTH value seen.
+    pub depth: Option<u16>,
+    /// Reset duration (ns).
+    pub reset_ns: u64,
+}
+
+/// HID boot device state.
+#[derive(Debug, Clone)]
+pub struct HidFunction {
+    /// 1 keyboard, 2 mouse.
+    pub protocol: u8,
+    /// Reports waiting to be read on the interrupt IN endpoint.
+    pub reports: VecDeque<Vec<u8>>,
+    /// Current protocol (0 boot, 1 report); report after reset.
+    pub boot_protocol: bool,
+    /// SET_IDLE rate seen.
+    pub idle: Option<u8>,
+    /// LED byte last set.
+    pub leds: Option<u8>,
+}
+
+/// BOT state machine phase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BotPhase {
+    /// Waiting for a CBW.
+    Command,
+    /// Data IN pending: bytes to send.
+    DataIn(Vec<u8>),
+    /// Data OUT expected: bytes still to accept.
+    DataOut {
+        lba: u64,
+        remaining: usize,
+        received: Vec<u8>,
+    },
+    /// CSW ready.
+    Status,
+}
+
+/// Mass-storage device state.
+#[derive(Debug, Clone)]
+pub struct StorageFunction {
+    /// The disk.
+    pub disk: Vec<u8>,
+    /// Block size.
+    pub block_size: usize,
+    /// GET_MAX_LUN answer.
+    pub max_lun: u8,
+    /// CDBs received, in order.
+    pub commands: Vec<Vec<u8>>,
+    /// Bulk-Only resets received.
+    pub resets: u32,
+    phase: BotPhase,
+    tag: u32,
+    expected: u32,
+    residue: u32,
+    status: u8,
+    sense: [u8; 3],
+}
+
+/// A virtual device.
+#[derive(Debug, Clone)]
+pub struct VirtualDevice {
+    /// Speed it connects at.
+    pub speed: Speed,
+    /// idVendor.
+    pub vendor_id: u16,
+    /// idProduct.
+    pub product_id: u16,
+    /// Address (0 until addressed).
+    pub address: u8,
+    /// bConfigurationValue selected (0 = unconfigured).
+    pub configuration: u8,
+    /// Device-side halted endpoints.
+    pub halted: Vec<u8>,
+    /// Fault switches.
+    pub faults: DeviceFaults,
+    /// Every SETUP seen.
+    pub requests: Vec<SetupPacket>,
+    /// The function.
+    pub function: Function,
+    /// Max power in 2 mA units (bMaxPower).
+    pub max_power: u8,
+    /// Self powered.
+    pub self_powered: bool,
+}
+
+const fn bcd_usb(speed: Speed) -> u16 {
+    match speed {
+        Speed::Super | Speed::SuperPlus => 0x0300,
+        Speed::High => 0x0200,
+        Speed::Full | Speed::Low => 0x0110,
+    }
+}
+
+fn ep0_size(speed: Speed) -> u8 {
+    match speed {
+        Speed::Low | Speed::Full => 8,
+        Speed::High => 64,
+        Speed::Super | Speed::SuperPlus => 9, // 2^9 = 512
+    }
+}
+
+fn bulk_size(speed: Speed) -> u16 {
+    match speed {
+        Speed::Low | Speed::Full => 64,
+        Speed::High => 512,
+        Speed::Super | Speed::SuperPlus => 1024,
+    }
+}
+
+fn le16(v: u16) -> [u8; 2] {
+    v.to_le_bytes()
+}
+
+impl VirtualDevice {
+    fn new(speed: Speed, vendor_id: u16, product_id: u16, function: Function) -> Self {
+        Self {
+            speed,
+            vendor_id,
+            product_id,
+            address: 0,
+            configuration: 0,
+            halted: Vec::new(),
+            faults: DeviceFaults::default(),
+            requests: Vec::new(),
+            function,
+            max_power: 50,
+            self_powered: false,
+        }
+    }
+
+    /// A self-powered high-speed hub (single TT) with `ports` ports; at
+    /// SuperSpeed a USB 3 hub.
+    #[must_use]
+    pub fn hub(speed: Speed, ports: u8) -> Self {
+        let mut d = Self::new(
+            speed,
+            0x0bda,
+            0x5411,
+            Function::Hub(HubFunction {
+                ports: (0..ports).map(|_| PortState::default()).collect(),
+                hub_change: 0,
+                superspeed: speed >= Speed::Super,
+                depth: None,
+                reset_ns: 10_000_000,
+            }),
+        );
+        d.self_powered = true;
+        d.max_power = 0;
+        d
+    }
+
+    /// A boot keyboard (QEMU's `usb-kbd` ids).
+    #[must_use]
+    pub fn keyboard(speed: Speed) -> Self {
+        Self::new(
+            speed,
+            0x0627,
+            0x0001,
+            Function::Hid(HidFunction {
+                protocol: 1,
+                reports: VecDeque::new(),
+                boot_protocol: false,
+                idle: None,
+                leds: None,
+            }),
+        )
+    }
+
+    /// A boot mouse.
+    #[must_use]
+    pub fn mouse(speed: Speed) -> Self {
+        let mut d = Self::keyboard(speed);
+        d.product_id = 0x0002;
+        if let Function::Hid(h) = &mut d.function {
+            h.protocol = 2;
+        }
+        d
+    }
+
+    /// A Bulk-Only disk of `blocks` 512-byte blocks (QEMU's
+    /// `usb-storage` ids), LBA `n` filled with byte `n`.
+    #[must_use]
+    pub fn storage(speed: Speed, blocks: usize) -> Self {
+        let mut disk = vec![0u8; blocks * 512];
+        for (i, b) in disk.chunks_mut(512).enumerate() {
+            b.fill(i as u8);
+        }
+        Self::new(
+            speed,
+            0x46f4,
+            0x0001,
+            Function::Storage(StorageFunction {
+                disk,
+                block_size: 512,
+                max_lun: 0,
+                commands: Vec::new(),
+                resets: 0,
+                phase: BotPhase::Command,
+                tag: 0,
+                expected: 0,
+                residue: 0,
+                status: 0,
+                sense: [0; 3],
+            }),
+        )
+    }
+
+    /// The hub function, if this is a hub.
+    pub fn as_hub_mut(&mut self) -> Option<&mut HubFunction> {
+        match &mut self.function {
+            Function::Hub(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// The HID function, if this is a keyboard or mouse.
+    pub fn as_hid_mut(&mut self) -> Option<&mut HidFunction> {
+        match &mut self.function {
+            Function::Hid(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// The storage function, if this is a disk.
+    pub fn as_storage_mut(&mut self) -> Option<&mut StorageFunction> {
+        match &mut self.function {
+            Function::Storage(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Bus reset: back to the Default state.
+    pub fn bus_reset(&mut self) {
+        self.address = 0;
+        self.configuration = 0;
+        self.halted.clear();
+        match &mut self.function {
+            Function::Hid(h) => {
+                h.boot_protocol = false;
+                h.idle = None;
+            }
+            Function::Storage(s) => s.phase = BotPhase::Command,
+            Function::Hub(h) => {
+                for p in &mut h.ports {
+                    p.powered = false;
+                    p.enabled = false;
+                    p.change = 0;
+                }
+            }
+        }
+    }
+
+    /// USB 2.0 9.6.1 device descriptor.
+    #[must_use]
+    pub fn device_descriptor(&self) -> [u8; 18] {
+        let (class, sub, proto) = match &self.function {
+            Function::Hub(h) => (9, 0, if h.superspeed { 3 } else { 1 }),
+            _ => (0, 0, 0),
+        };
+        let v = le16(bcd_usb(self.speed));
+        let vid = le16(self.vendor_id);
+        let pid = le16(self.product_id);
+        [
+            18,
+            1,
+            v[0],
+            v[1],
+            class,
+            sub,
+            proto,
+            ep0_size(self.speed),
+            vid[0],
+            vid[1],
+            pid[0],
+            pid[1],
+            0,
+            1,
+            1,
+            2,
+            3,
+            1,
+        ]
+    }
+
+    /// The configuration blob (USB 2.0 9.6.3 onwards).
+    #[must_use]
+    pub fn config_descriptor(&self) -> Vec<u8> {
+        let ss = self.speed >= Speed::Super;
+        let attrs = 0x80 | if self.self_powered { 0x40 } else { 0 };
+        let mut v = vec![9, 2, 0, 0, 1, 1, 0, attrs, self.max_power];
+        let ep = |v: &mut Vec<u8>, addr: u8, attr: u8, mps: u16, interval: u8| {
+            let m = le16(mps);
+            v.extend_from_slice(&[7, 5, addr, attr, m[0], m[1], interval]);
+            if ss {
+                v.extend_from_slice(&[6, 0x30, 0, 0, 0, 0]);
+            }
+        };
+        match &self.function {
+            Function::Hub(h) => {
+                v.extend_from_slice(&[9, 4, 0, 0, 1, 9, 0, 0, 0]);
+                let bytes = (h.ports.len() / 8 + 1) as u16;
+                ep(&mut v, 0x81, 3, bytes, if ss { 8 } else { 12 });
+            }
+            Function::Hid(h) => {
+                v.extend_from_slice(&[9, 4, 0, 0, 1, 3, 1, h.protocol, 0]);
+                let rlen = le16(self.report_descriptor().len() as u16);
+                v.extend_from_slice(&[9, 0x21, 0x11, 0x01, 0, 1, 0x22, rlen[0], rlen[1]]);
+                ep(
+                    &mut v,
+                    0x81,
+                    3,
+                    8,
+                    if self.speed >= Speed::High { 7 } else { 10 },
+                );
+            }
+            Function::Storage(_) => {
+                v.extend_from_slice(&[9, 4, 0, 0, 2, 8, 6, 0x50, 0]);
+                let mps = bulk_size(self.speed);
+                ep(&mut v, 0x81, 2, mps, 0);
+                ep(&mut v, 0x02, 2, mps, 0);
+            }
+        }
+        let total = le16(v.len() as u16);
+        v[2] = total[0];
+        v[3] = total[1];
+        v
+    }
+
+    /// The HID report descriptor (HID 1.11 appendix B.1 / B.2 layouts).
+    #[must_use]
+    pub fn report_descriptor(&self) -> Vec<u8> {
+        match &self.function {
+            Function::Hid(h) if h.protocol == 2 => vec![
+                0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01,
+                0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01,
+                0x75, 0x05, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7f,
+                0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xc0, 0xc0,
+            ],
+            Function::Hid(_) => vec![
+                0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x75, 0x01, 0x95, 0x08, 0x05, 0x07, 0x19, 0xe0,
+                0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
+                0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01,
+                0x75, 0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0xff, 0x05, 0x07,
+                0x19, 0x00, 0x29, 0xff, 0x81, 0x00, 0xc0,
+            ],
+            _ => Vec::new(),
+        }
+    }
+
+    fn string(index: u8, lang: u16) -> Option<Vec<u8>> {
+        let s = match index {
+            0 => return Some(vec![4, 3, 0x09, 0x04]),
+            1 => "pure-usb-model",
+            2 => "virtual device",
+            3 => "1",
+            _ => return None,
+        };
+        let _ = lang;
+        let mut v = vec![0, 3];
+        for u in s.encode_utf16() {
+            v.extend_from_slice(&u.to_le_bytes());
+        }
+        v[0] = v.len() as u8;
+        Some(v)
+    }
+
+    /// A control request with its OUT data. `now_ns` is the virtual time
+    /// (hub port resets complete later).
+    pub fn control(&mut self, setup: SetupPacket, out: &[u8], now_ns: u64) -> Ctrl {
+        self.requests.push(setup);
+        if std::mem::take(&mut self.faults.stall_next_control) {
+            return Ctrl::Stall;
+        }
+        let ty = setup.request_type & 0x60;
+        let recip = setup.request_type & 0x1f;
+        if ty == 0x00 {
+            return self.standard(setup);
+        }
+        if ty == 0x20 {
+            return match &mut self.function {
+                Function::Hub(h) => h.class_request(setup, now_ns),
+                Function::Hid(h) => h.class_request(setup, out),
+                Function::Storage(s) if recip == 1 => {
+                    let stall_lun = std::mem::take(&mut self.faults.storage_stall_max_lun);
+                    s.class_request(setup, stall_lun)
+                }
+                Function::Storage(_) => Ctrl::Stall,
+            };
+        }
+        Ctrl::Stall
+    }
+
+    fn standard(&mut self, s: SetupPacket) -> Ctrl {
+        match (s.request_type, s.request) {
+            // GET_STATUS(device / interface / endpoint).
+            (0x80, 0x00) => Ctrl::Ok(vec![u8::from(self.self_powered), 0]),
+            (0x81, 0x00) => Ctrl::Ok(vec![0, 0]),
+            (0x82, 0x00) => Ctrl::Ok(vec![u8::from(self.halted.contains(&(s.index as u8))), 0]),
+            // CLEAR_FEATURE(ENDPOINT_HALT).
+            (0x02, 0x01) if s.value == 0 => {
+                let ep = s.index as u8;
+                self.halted.retain(|&e| e != ep);
+                if let Function::Storage(st) = &mut self.function {
+                    // A cleared halt after a stalled data stage moves on to status.
+                    if matches!(st.phase, BotPhase::DataIn(_) | BotPhase::DataOut { .. }) {
+                        st.phase = BotPhase::Status;
+                    }
+                }
+                Ctrl::Ok(Vec::new())
+            }
+            (0x00 | 0x02, 0x01 | 0x03) => Ctrl::Ok(Vec::new()),
+            // SET_ADDRESS.
+            (0x00, 0x05) => {
+                self.address = s.value as u8;
+                Ctrl::Ok(Vec::new())
+            }
+            // GET_DESCRIPTOR.
+            (0x80, 0x06) => match (s.value >> 8) as u8 {
+                1 => Ctrl::Ok(self.device_descriptor().to_vec()),
+                2 if s.value as u8 == 0 => Ctrl::Ok(self.config_descriptor()),
+                3 => Self::string(s.value as u8, s.index).map_or(Ctrl::Stall, Ctrl::Ok),
+                // BOS: a minimal set for USB 3 devices (USB 2.0 ext + SS cap).
+                0x0f if self.speed >= Speed::Super => Ctrl::Ok(vec![
+                    5, 0x0f, 22, 0, 2, 7, 0x10, 2, 0x02, 0, 0, 0, 10, 0x10, 3, 0, 0x0e, 0, 1, 0x0a,
+                    0xff, 0x07,
+                ]),
+                _ => Ctrl::Stall,
+            },
+            // GET_DESCRIPTOR to an interface (HID report descriptor).
+            (0x81, 0x06) if (s.value >> 8) == 0x22 => Ctrl::Ok(self.report_descriptor()),
+            // GET_CONFIGURATION.
+            (0x80, 0x08) => Ctrl::Ok(vec![self.configuration]),
+            // SET_CONFIGURATION.
+            (0x00, 0x09) if s.value <= 1 => {
+                self.configuration = s.value as u8;
+                Ctrl::Ok(Vec::new())
+            }
+            // SET_INTERFACE(0, 0).
+            (0x01, 0x0b) if s.value == 0 => Ctrl::Ok(Vec::new()),
+            // SET_SEL, SET_ISOCH_DELAY.
+            (0x00, 0x30 | 0x31) if self.speed >= Speed::Super => Ctrl::Ok(Vec::new()),
+            _ => Ctrl::Stall,
+        }
+    }
+
+    /// One bulk/interrupt packet exchange on `ep` (IN: up to `max` bytes;
+    /// OUT: `data`).
+    pub fn transfer(&mut self, ep: u8, data: &[u8], max: usize, now_ns: u64) -> Pkt {
+        if std::mem::take(&mut self.faults.transaction_error_next) {
+            return Pkt::TransactionError;
+        }
+        if self.halted.contains(&ep) {
+            return Pkt::Stall;
+        }
+        let r = match &mut self.function {
+            Function::Hub(h) if ep == 0x81 => {
+                h.settle(now_ns);
+                h.status_change()
+            }
+            Function::Hid(h) if ep == 0x81 => match h.reports.pop_front() {
+                Some(r) if r.len() > max => Pkt::Babble,
+                Some(r) => Pkt::Data(r),
+                None => Pkt::Nak,
+            },
+            Function::Storage(s) if ep == 0x02 => s.bulk_out(data, &mut self.faults),
+            Function::Storage(s) if ep == 0x81 => s.bulk_in(max, &mut self.faults),
+            _ => Pkt::Stall,
+        };
+        if r == Pkt::Stall {
+            self.halted.push(ep);
+        }
+        r
+    }
+}
+
+impl HubFunction {
+    /// Advance resets that have finished by `now_ns`.
+    pub fn settle(&mut self, now_ns: u64) {
+        for p in &mut self.ports {
+            settle_port(p, now_ns);
+        }
+    }
+
+    fn port_status(&self, i: usize) -> [u8; 4] {
+        let p = &self.ports[i];
+        let mut s: u16 = 0;
+        if p.device.is_some() {
+            s |= 0x0001;
+        }
+        if p.enabled {
+            s |= 0x0002;
+        }
+        if p.suspended {
+            s |= 0x0004;
+        }
+        if p.overcurrent {
+            s |= 0x0008;
+        }
+        if p.reset_until.is_some() {
+            s |= 0x0010;
+        }
+        if self.superspeed {
+            if p.powered {
+                s |= 0x0200;
+            }
+        } else {
+            if p.powered {
+                s |= 0x0100;
+            }
+            match p.device.as_ref().map(|d| d.speed) {
+                Some(Speed::Low) => s |= 0x0200,
+                Some(Speed::High) => s |= 0x0400,
+                _ => {}
+            }
+        }
+        let a = le16(s);
+        let c = le16(p.change);
+        [a[0], a[1], c[0], c[1]]
+    }
+
+    fn class_request(&mut self, s: SetupPacket, now_ns: u64) -> Ctrl {
+        self.settle(now_ns);
+        let port = usize::from(s.index & 0xff);
+        let pi = port.wrapping_sub(1);
+        let valid = port >= 1 && port <= self.ports.len();
+        match (s.request_type, s.request) {
+            // GET_DESCRIPTOR(HUB / SS_HUB).
+            (0xa0, 0x06) => {
+                let n = self.ports.len() as u8;
+                if self.superspeed {
+                    Ctrl::Ok(vec![12, 0x2a, n, 0x09, 0, 10, 0, 4, 0, 0, 0, 0])
+                } else {
+                    let mut v = vec![0, 0x29, n, 0x09, 0, 50, 100];
+                    v.extend(std::iter::repeat_n(0u8, usize::from(n) / 8 + 1));
+                    v.extend(std::iter::repeat_n(0xffu8, usize::from(n) / 8 + 1));
+                    v[0] = v.len() as u8;
+                    Ctrl::Ok(v)
+                }
+            }
+            // GET_STATUS(hub).
+            (0xa0, 0x00) => {
+                let c = le16(self.hub_change);
+                Ctrl::Ok(vec![0, 0, c[0], c[1]])
+            }
+            // CLEAR_FEATURE(hub).
+            (0x20, 0x01) => {
+                self.hub_change &= !(1 << s.value);
+                Ctrl::Ok(Vec::new())
+            }
+            // SET_HUB_DEPTH.
+            (0x20, 0x0c) if self.superspeed => {
+                self.depth = Some(s.value);
+                Ctrl::Ok(Vec::new())
+            }
+            // GET_STATUS(port).
+            (0xa3, 0x00) if valid => Ctrl::Ok(self.port_status(pi).to_vec()),
+            // SET_FEATURE(port).
+            (0x23, 0x03) if valid => {
+                let p = &mut self.ports[pi];
+                match s.value {
+                    8 => p.powered = true,
+                    4 => {
+                        if p.device.is_some() && p.powered {
+                            p.reset_until = Some(now_ns + self.reset_ns);
+                            p.enabled = false;
+                        }
+                    }
+                    2 => p.suspended = true,
+                    _ => {}
+                }
+                Ctrl::Ok(Vec::new())
+            }
+            // CLEAR_FEATURE(port).
+            (0x23, 0x01) if valid => {
+                let p = &mut self.ports[pi];
+                match s.value {
+                    1 => p.enabled = false,
+                    2 => p.suspended = false,
+                    8 => {
+                        p.powered = false;
+                        p.enabled = false;
+                    }
+                    16..=20 => p.change &= !(1 << (s.value - 16)),
+                    _ => {}
+                }
+                Ctrl::Ok(Vec::new())
+            }
+            _ => Ctrl::Stall,
+        }
+    }
+
+    fn status_change(&mut self) -> Pkt {
+        let mut bits: u32 = u32::from(self.hub_change != 0);
+        for (i, p) in self.ports.iter().enumerate() {
+            if p.change != 0 {
+                bits |= 1 << (i + 1);
+            }
+        }
+        if bits == 0 {
+            return Pkt::Nak;
+        }
+        let n = self.ports.len() / 8 + 1;
+        Pkt::Data(bits.to_le_bytes()[..n].to_vec())
+    }
+}
+
+/// Finish a port reset whose time has come (USB 2.0 11.24.2.7.1.5).
+pub fn settle_port(p: &mut PortState, now_ns: u64) {
+    if let Some(t) = p.reset_until
+        && now_ns >= t
+    {
+        p.reset_until = None;
+        if let Some(d) = p.device.as_mut() {
+            d.bus_reset();
+            p.enabled = true;
+        }
+        p.change |= 0x0010;
+    }
+}
+
+impl HidFunction {
+    fn class_request(&mut self, s: SetupPacket, out: &[u8]) -> Ctrl {
+        match (s.request_type, s.request) {
+            (0x21, 0x0b) => {
+                self.boot_protocol = s.value == 0;
+                Ctrl::Ok(Vec::new())
+            }
+            (0x21, 0x0a) => {
+                self.idle = Some((s.value >> 8) as u8);
+                Ctrl::Ok(Vec::new())
+            }
+            (0x21, 0x09) if s.value >> 8 == 2 && self.protocol == 1 => {
+                self.leds = out.first().copied();
+                Ctrl::Ok(Vec::new())
+            }
+            (0xa1, 0x03) => Ctrl::Ok(vec![u8::from(!self.boot_protocol)]),
+            _ => Ctrl::Stall,
+        }
+    }
+}
+
+// SCSI opcodes the disk answers.
+const TEST_UNIT_READY: u8 = 0x00;
+const REQUEST_SENSE: u8 = 0x03;
+const INQUIRY: u8 = 0x12;
+const READ_CAPACITY: u8 = 0x25;
+const READ_10: u8 = 0x28;
+const WRITE_10: u8 = 0x2a;
+
+impl StorageFunction {
+    fn class_request(&mut self, s: SetupPacket, stall_lun: bool) -> Ctrl {
+        match (s.request_type, s.request) {
+            (0xa1, 0xfe) if !stall_lun => Ctrl::Ok(vec![self.max_lun]),
+            (0x21, 0xff) => {
+                self.resets += 1;
+                self.phase = BotPhase::Command;
+                Ctrl::Ok(Vec::new())
+            }
+            _ => Ctrl::Stall,
+        }
+    }
+
+    fn blocks(&self) -> u64 {
+        (self.disk.len() / self.block_size) as u64
+    }
+
+    /// CHECK CONDITION. With a data-IN stage expected the device stalls
+    /// bulk IN rather than send the CSW early (BOT 6.7.2, case Hi > Di).
+    fn fail(&mut self, data_in: bool, key: u8, asc: u8, ascq: u8) {
+        self.status = 1;
+        self.sense = [key, asc, ascq];
+        self.residue = self.expected;
+        self.phase = if data_in && self.expected > 0 {
+            BotPhase::DataIn(Vec::new())
+        } else {
+            BotPhase::Status
+        };
+    }
+
+    fn bulk_out(&mut self, data: &[u8], faults: &mut DeviceFaults) -> Pkt {
+        match std::mem::replace(&mut self.phase, BotPhase::Command) {
+            BotPhase::Command => {
+                let Some(cbw) = Cbw::parse(data) else {
+                    // Not a meaningful CBW: BOT 6.6.1 says stall both pipes.
+                    return Pkt::Stall;
+                };
+                self.commands.push(cbw.cdb().to_vec());
+                self.tag = cbw.tag;
+                self.expected = cbw.data_length;
+                self.status = 0;
+                self.residue = 0;
+                self.execute(&cbw, faults);
+                Pkt::Data(Vec::new())
+            }
+            BotPhase::DataOut {
+                lba,
+                remaining,
+                mut received,
+            } => {
+                let take = data.len().min(remaining);
+                received.extend_from_slice(&data[..take]);
+                if remaining - take == 0 {
+                    let off = (lba as usize) * self.block_size;
+                    self.disk[off..off + received.len()].copy_from_slice(&received);
+                    self.residue = self.expected - received.len() as u32;
+                    self.phase = BotPhase::Status;
+                } else {
+                    self.phase = BotPhase::DataOut {
+                        lba,
+                        remaining: remaining - take,
+                        received,
+                    };
+                }
+                Pkt::Data(Vec::new())
+            }
+            other => {
+                self.phase = other;
+                Pkt::Stall
+            }
+        }
+    }
+
+    fn execute(&mut self, cbw: &Cbw, faults: &mut DeviceFaults) {
+        let c = cbw.cdb();
+        let mut data_in = |me: &mut Self, mut v: Vec<u8>| {
+            let want = me.expected as usize;
+            v.truncate(want);
+            me.residue = (want - v.len()) as u32;
+            me.phase = if std::mem::take(&mut faults.storage_stall_data_in) {
+                BotPhase::DataIn(Vec::new())
+            } else if v.is_empty() {
+                BotPhase::Status
+            } else {
+                BotPhase::DataIn(v)
+            };
+        };
+        match c[0] {
+            TEST_UNIT_READY => self.phase = BotPhase::Status,
+            INQUIRY => {
+                let mut v = vec![0u8, 0x80, 0x05, 0x02, 31, 0, 0, 0];
+                v.extend_from_slice(b"PUREUSB ");
+                v.extend_from_slice(b"model disk      ");
+                v.extend_from_slice(b"1.0 ");
+                let alloc = usize::from(c[4]);
+                v.truncate(alloc);
+                data_in(self, v);
+            }
+            REQUEST_SENSE => {
+                let mut v = vec![0u8; 18];
+                v[0] = 0x70;
+                v[2] = self.sense[0];
+                v[7] = 10;
+                v[12] = self.sense[1];
+                v[13] = self.sense[2];
+                v.truncate(usize::from(c[4]));
+                self.sense = [0; 3];
+                data_in(self, v);
+            }
+            READ_CAPACITY => {
+                let last = (self.blocks() - 1) as u32;
+                let mut v = last.to_be_bytes().to_vec();
+                v.extend_from_slice(&(self.block_size as u32).to_be_bytes());
+                data_in(self, v);
+            }
+            READ_10 | WRITE_10 if c.len() >= 10 => {
+                let lba = u64::from(u32::from_be_bytes([c[2], c[3], c[4], c[5]]));
+                let n = u64::from(u16::from_be_bytes([c[7], c[8]]));
+                if lba + n > self.blocks() {
+                    self.fail(cbw.data_in, 0x05, 0x21, 0x00);
+                    return;
+                }
+                let off = lba as usize * self.block_size;
+                let len = n as usize * self.block_size;
+                if c[0] == READ_10 {
+                    data_in(self, self.disk[off..off + len].to_vec());
+                } else if len == 0 {
+                    self.phase = BotPhase::Status;
+                } else {
+                    self.phase = BotPhase::DataOut {
+                        lba,
+                        remaining: len,
+                        received: Vec::new(),
+                    };
+                }
+            }
+            _ => {
+                // ILLEGAL REQUEST, INVALID COMMAND OPERATION CODE.
+                self.fail(cbw.data_in, 0x05, 0x20, 0x00);
+            }
+        }
+    }
+
+    fn bulk_in(&mut self, max: usize, faults: &mut DeviceFaults) -> Pkt {
+        match std::mem::replace(&mut self.phase, BotPhase::Command) {
+            BotPhase::DataIn(v) if v.is_empty() => {
+                // The injected data-stage stall: halt, then status.
+                self.residue = self.expected;
+                self.phase = BotPhase::Status;
+                Pkt::Stall
+            }
+            BotPhase::DataIn(mut v) => {
+                if v.len() > max {
+                    let rest = v.split_off(max);
+                    self.phase = BotPhase::DataIn(rest);
+                    return Pkt::Data(v);
+                }
+                self.phase = BotPhase::Status;
+                Pkt::Data(v)
+            }
+            BotPhase::Status => {
+                if std::mem::take(&mut faults.storage_stall_csw) {
+                    self.phase = BotPhase::Status;
+                    return Pkt::Stall;
+                }
+                if std::mem::take(&mut faults.storage_zlp_before_csw) {
+                    self.phase = BotPhase::Status;
+                    return Pkt::Data(Vec::new());
+                }
+                let mut tag = self.tag;
+                if std::mem::take(&mut faults.storage_bad_tag) {
+                    tag = tag.wrapping_add(1);
+                }
+                let mut status = self.status;
+                if std::mem::take(&mut faults.storage_phase_error) {
+                    status = 2;
+                }
+                let residue = faults.storage_bogus_residue.take().unwrap_or(self.residue);
+                let mut v = 0x5342_5355u32.to_le_bytes().to_vec();
+                v.extend_from_slice(&tag.to_le_bytes());
+                v.extend_from_slice(&residue.to_le_bytes());
+                v.push(status);
+                Pkt::Data(v)
+            }
+            other => {
+                self.phase = other;
+                Pkt::Stall
+            }
+        }
+    }
+}

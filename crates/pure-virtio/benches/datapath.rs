@@ -257,6 +257,45 @@ fn bench(crit: &mut Criterion) {
         });
     });
 
+    group.bench_function("scsi_read10_submit_kick", |bencher| {
+        use pure_virtio::scsi::{self, Request as ScsiRequest, pure_scsi, wire::Lun};
+        let mut q = split_queue();
+        let mut area = HostDma::new(vec![0u8; scsi::ReqBuf::LEN], BusAddr(0x60_0000));
+        let rb = scsi::ReqBuf { offset: 0 };
+        let lun = Lun::new(0, 0).unwrap();
+        let data = [Segment::new(BusAddr(0x70_0000), 4096)];
+        let mut scratch = [Segment::default(); 4];
+        bencher.iter(|| {
+            if q.free() < 2 {
+                q.reset();
+            }
+            let cmd = pure_scsi::Command::read10(black_box(8), 8, false, 512);
+            let xfer = scsi::Transfer::read(ScsiRequest::new(lun, 9, cmd.cdb.as_bytes()), &data);
+            scsi::submit(&mut q, &hal, &rb, &mut area, &xfer, 5u32, &mut scratch).unwrap();
+            black_box(q.kick(&hal))
+        });
+    });
+
+    group.bench_function("gpu_flush_submit_kick", |bencher| {
+        use pure_virtio::gpu::wire::{Command, Rect};
+        use pure_virtio::gpu::{self, CmdBuf};
+        let mut q = split_queue();
+        let mut area = HostDma::new(vec![0u8; CmdBuf::LEN], BusAddr(0x60_0000));
+        let cb = CmdBuf { offset: 0 };
+        let mut scratch = [Segment::default(); 2];
+        bencher.iter(|| {
+            if q.free() < 2 {
+                q.reset();
+            }
+            let xfer = gpu::Transfer::new(Command::ResourceFlush {
+                r: Rect::new(0, 0, black_box(1024), 768),
+                resource_id: 1,
+            });
+            gpu::submit(&mut q, &hal, &cb, &mut area, &xfer, 5u32, &mut scratch).unwrap();
+            black_box(q.kick(&hal))
+        });
+    });
+
     group.finish();
     let _ = OutHdr::default();
 }

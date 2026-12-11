@@ -1,0 +1,356 @@
+//! The GICv3 distributor: one per system, owns every SPI's configuration
+//! and routing.
+//!
+//! | Here | Linux (`irq-gic-v3.c`) |
+//! |------|------------------------|
+//! | [`Distributor::new`] | `gic_validate_dist_version`, `gic_init_bases` (`GICD_TYPER`, quirks, `GICD_TYPER2`) |
+//! | [`Distributor::force_security_disabled`] | `gic_prio_init`'s `FLAGS_WORKAROUND_INSECURE` branch |
+//! | [`Distributor::init`] | `gic_dist_init` (+ `gic_dist_config`) |
+//! | [`Distributor::wait_for_rwp`] | `gic_dist_wait_for_rwp` |
+//! | [`Distributor::enable`] / [`disable`](Distributor::disable) / [`mask`](Distributor::mask) | `gic_unmask_irq` / `gic_poke_irq(ICENABLER)` / `gic_mask_irq` |
+//! | [`Distributor::set_trigger`] | `gic_set_type` |
+//! | [`Distributor::set_priority`] | `gic_irq_set_prio` |
+//! | [`Distributor::route`] | `gic_set_affinity` |
+//! | [`Distributor::set_pending`] / [`set_active`](Distributor::set_active) | `gic_irq_set_irqchip_state` |
+//!
+//! Everything here that changes a register is `&self`: the distributor
+//! is shared by every PE and the caller serialises access (Linux's
+//! `irq_desc` lock does it there).
+
+use pure_hw::wait::wait_bit;
+use pure_hw::{Hal, Mmio, log};
+
+use crate::banks;
+use crate::ctrl::Config;
+use crate::error::{Error, Invalid, Result, Unsupported, Wait};
+use crate::quirks::Quirks;
+use crate::regs::{
+    GicdCtlr, GicdTyper, GicdTyper2, Iidr, PIDR2_ARCH_GICV3, PIDR2_ARCH_GICV4, PIDR2_ARCH_MASK,
+    bank, espi, gicd,
+};
+use crate::wire::intid::{
+    Bank, ESPI_BASE_INTID, Trigger, dist_has, espi_nr, id_nr, line_nr, locate, router_reg,
+};
+use crate::wire::prio::{Priorities, repeat_byte};
+
+/// The distributor.
+#[derive(Debug)]
+pub struct Distributor<M: Mmio> {
+    regs: M,
+    cfg: Config,
+    typer: GicdTyper,
+    typer2: GicdTyper2,
+    iidr: Iidr,
+    arch: u32,
+}
+
+impl<M: Mmio> Distributor<M> {
+    /// Attach: check `GICD_PIDR2` names GICv3/v4 (`gic_validate_dist_version`),
+    /// read `GICD_TYPER` (with the HIP06/07 fix-up), `GICD_IIDR` and, unless
+    /// Cavium 38539 forbids it, `GICD_TYPER2`. Writes nothing.
+    pub fn new(regs: M, cfg: Config) -> Result<Self> {
+        let pidr2 = regs.read(gicd::PIDR2);
+        if pidr2 == u32::MAX {
+            return Err(Error::ControllerGone);
+        }
+        let arch = pidr2 & PIDR2_ARCH_MASK;
+        if arch != PIDR2_ARCH_GICV3 && arch != PIDR2_ARCH_GICV4 {
+            return Err(Unsupported::NotGicV3 { arch: arch >> 4 }.into());
+        }
+        let mut typer = regs.read(gicd::TYPER);
+        if cfg.quirks.contains(Quirks::HIP06_07_ESPI) && typer.is_set(GicdTyper::ESPI) {
+            // gic_enable_quirk_hip06_07: "Zero both ESPI and the RES0 field next to it".
+            typer = GicdTyper(typer.0 & !(0b11 << 8));
+        }
+        let typer2 = if cfg.quirks.contains(Quirks::CAVIUM_ERRATUM_38539) {
+            GicdTyper2(0)
+        } else {
+            regs.read(gicd::TYPER2)
+        };
+        Ok(Self {
+            iidr: regs.read(gicd::IIDR),
+            regs,
+            cfg,
+            typer,
+            typer2,
+            arch: arch >> 4,
+        })
+    }
+
+    /// The register region.
+    pub fn regs(&self) -> &M {
+        &self.regs
+    }
+    /// The configuration.
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+    /// The quirks in effect.
+    pub fn quirks(&self) -> Quirks {
+        self.cfg.quirks
+    }
+    /// `GICD_TYPER` as the driver uses it (after quirk fix-ups).
+    pub fn typer(&self) -> GicdTyper {
+        self.typer
+    }
+    /// `GICD_TYPER2` (zero where Cavium 38539 forbids reading it).
+    pub fn typer2(&self) -> GicdTyper2 {
+        self.typer2
+    }
+    /// `GICD_IIDR`.
+    pub fn iidr(&self) -> Iidr {
+        self.iidr
+    }
+    /// 3 or 4.
+    pub fn arch(&self) -> u32 {
+        self.arch
+    }
+    /// `GIC_LINE_NR`: one past the last SPI.
+    pub fn line_nr(&self) -> u32 {
+        line_nr(self.typer)
+    }
+    /// `GIC_ESPI_NR`.
+    pub fn espi_nr(&self) -> u32 {
+        espi_nr(self.typer)
+    }
+    /// `GIC_ID_NR`.
+    pub fn id_nr(&self) -> u32 {
+        id_nr(self.typer)
+    }
+    /// `GICD_TYPER.RSS` (`gic_data.has_rss`).
+    pub fn has_rss(&self) -> bool {
+        self.typer.is_set(GicdTyper::RSS)
+    }
+    /// `GICD_TYPER.LPIS`: an ITS can be used (not by this crate).
+    pub fn has_lpis(&self) -> bool {
+        self.typer.is_set(GicdTyper::LPIS)
+    }
+    /// `gic_dist_security_disabled`: `GICD_CTLR.DS`.
+    pub fn security_disabled(&self) -> bool {
+        self.regs.read(gicd::CTLR).is_set(GicdCtlr::DS)
+    }
+
+    /// `gic_dist_wait_for_rwp`.
+    pub async fn wait_for_rwp<H: Hal>(&self, hal: &H) -> Result<()> {
+        let t = &self.cfg.timeouts;
+        wait_bit(
+            hal,
+            &self.regs,
+            gicd::CTLR,
+            GicdCtlr::RWP,
+            false,
+            t.rwp,
+            t.rwp_poll,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| Error::from_wait(Wait::DistRwp, e))
+    }
+
+    /// The `FLAGS_WORKAROUND_INSECURE` branch of `gic_prio_init`: with the
+    /// quirk, Group 0 ours (`group0`) and security still enabled, set
+    /// `GICD_CTLR.DS`. Returns `GICD_CTLR.DS` afterwards. Without the quirk
+    /// it only reads.
+    pub async fn force_security_disabled<H: Hal>(&self, hal: &H, group0: bool) -> Result<bool> {
+        let ds = self.security_disabled();
+        if !self.cfg.quirks.contains(Quirks::INSECURE) || ds {
+            return Ok(ds);
+        }
+        if !group0 {
+            log!(hal, Warn, "gic: broken GIC integration, pNMI forbidden");
+            return Ok(false);
+        }
+        self.regs.modify(gicd::CTLR, |c| c.with(GicdCtlr::DS, 1));
+        self.wait_for_rwp(hal).await?;
+        let ds = self.security_disabled();
+        if ds {
+            log!(hal, Warn, "gic: broken GIC integration, security disabled");
+        }
+        Ok(ds)
+    }
+
+    /// `gic_dist_init`: disable, make every SPI and ESPI non-secure Group 1,
+    /// level-triggered, at `prio.irq`, inactive and disabled; enable with
+    /// affinity routing and Group 1 (and `nASSGIreq` where `GICD_TYPER2`
+    /// offers it); route every SPI to `boot_affinity`
+    /// ([`cpu_to_affinity`](crate::wire::affinity::cpu_to_affinity) of the
+    /// boot PE).
+    pub async fn init<H: Hal>(&self, hal: &H, prio: &Priorities, boot_affinity: u64) -> Result<()> {
+        let r = &self.regs;
+        let lines = self.line_nr();
+        let espis = self.espi_nr();
+        log!(hal, Info, "gic: {} SPIs implemented", lines - 32);
+        log!(hal, Info, "gic: {espis} Extended SPIs implemented");
+
+        r.write(gicd::CTLR, GicdCtlr(0));
+        self.wait_for_rwp(hal).await?;
+
+        for i in (32..lines).step_by(32) {
+            r.write32(bank::IGROUPR + (i / 8) as usize, !0);
+        }
+        for i in (0..espis).step_by(32) {
+            r.write32(espi::ICENABLER + (i / 8) as usize, !0);
+            r.write32(espi::ICACTIVER + (i / 8) as usize, !0);
+        }
+        for i in (0..espis).step_by(32) {
+            r.write32(espi::IGROUPR + (i / 8) as usize, !0);
+        }
+        for i in (0..espis).step_by(16) {
+            r.write32(espi::ICFGR + (i / 4) as usize, 0);
+        }
+        for i in (0..espis).step_by(4) {
+            r.write32(espi::IPRIORITYR + i as usize, repeat_byte(prio.irq));
+        }
+        banks::dist_config(r, lines, prio.irq);
+
+        let mut ctlr = GicdCtlr(0)
+            .with(GicdCtlr::ARE_NS, 1)
+            .with(GicdCtlr::ENABLE_G1A, 1)
+            .with(GicdCtlr::ENABLE_G1, 1);
+        if self.typer2.is_set(GicdTyper2::N_ASSGI_CAP) {
+            log!(hal, Info, "gic: enabling SGIs without active state");
+            ctlr = ctlr.with(GicdCtlr::N_ASSGI_REQ, 1);
+        }
+        r.write(gicd::CTLR, ctlr);
+        self.wait_for_rwp(hal).await?;
+
+        for i in 32..lines {
+            r.write64(router_reg(gicd::IROUTER, i), boot_affinity);
+        }
+        for i in 0..espis {
+            r.write64(router_reg(espi::IROUTER, i), boot_affinity);
+        }
+        Ok(())
+    }
+
+    /// The bank and index of an INTID this distributor holds.
+    #[inline]
+    fn slot(&self, intid: u32) -> Result<(Bank, u32)> {
+        match locate(intid) {
+            Some(s) if dist_has(self.typer, intid) => Ok(s),
+            _ => Err(Invalid::NotHere { intid }.into()),
+        }
+    }
+
+    /// `gic_unmask_irq`: set the enable bit.
+    #[inline]
+    pub fn enable(&self, intid: u32) -> Result<()> {
+        let (b, i) = self.slot(intid)?;
+        banks::poke(&self.regs, b, bank::ISENABLER, i);
+        Ok(())
+    }
+    /// Clear the enable bit without waiting for it to take effect; see
+    /// [`mask`](Self::mask) for Linux's `gic_mask_irq`.
+    #[inline]
+    pub fn disable(&self, intid: u32) -> Result<()> {
+        let (b, i) = self.slot(intid)?;
+        banks::poke(&self.regs, b, bank::ICENABLER, i);
+        Ok(())
+    }
+    /// `gic_mask_irq`: clear the enable bit and wait until the
+    /// distributor no longer forwards the interrupt (`RWP`).
+    pub async fn mask<H: Hal>(&self, hal: &H, intid: u32) -> Result<()> {
+        self.disable(intid)?;
+        self.wait_for_rwp(hal).await
+    }
+    /// Is the interrupt enabled?
+    pub fn is_enabled(&self, intid: u32) -> Result<bool> {
+        let (b, i) = self.slot(intid)?;
+        Ok(banks::peek(&self.regs, b, bank::ISENABLER, i))
+    }
+
+    /// `gic_set_type` for an SPI/ESPI (`IRQ_TYPE_LEVEL_HIGH` or
+    /// `IRQ_TYPE_EDGE_RISING`); a write that does not stick is an error.
+    pub fn set_trigger(&self, intid: u32, t: Trigger) -> Result<()> {
+        let (b, i) = self.slot(intid)?;
+        banks::configure(&self.regs, b, i, t)
+            .map_err(|()| Invalid::TriggerNotAccepted { intid }.into())
+    }
+    /// The trigger `GICD_ICFGR` holds.
+    pub fn trigger(&self, intid: u32) -> Result<Trigger> {
+        let (b, i) = self.slot(intid)?;
+        Ok(banks::trigger(&self.regs, b, i))
+    }
+
+    /// `gic_irq_set_prio`.
+    pub fn set_priority(&self, intid: u32, prio: u8) -> Result<()> {
+        let (b, i) = self.slot(intid)?;
+        banks::set_priority(&self.regs, b, i, prio);
+        Ok(())
+    }
+    /// The priority byte.
+    pub fn priority(&self, intid: u32) -> Result<u8> {
+        let (b, i) = self.slot(intid)?;
+        Ok(banks::priority(&self.regs, b, i))
+    }
+
+    /// `gic_set_affinity`: route the SPI to `affinity` (IROUTER layout,
+    /// [`cpu_to_affinity`](crate::wire::affinity::cpu_to_affinity)). An
+    /// enabled interrupt is masked (waiting for `RWP`) around the write
+    /// and unmasked after, as Linux does.
+    pub async fn route<H: Hal>(&self, hal: &H, intid: u32, affinity: u64) -> Result<()> {
+        let (b, i) = self.slot(intid)?;
+        let enabled = banks::peek(&self.regs, b, bank::ISENABLER, i);
+        if enabled {
+            self.mask(hal, intid).await?;
+        }
+        self.regs
+            .write64(router_reg(b.offset(gicd::IROUTER), i), affinity);
+        if enabled {
+            banks::poke(&self.regs, b, bank::ISENABLER, i);
+        }
+        Ok(())
+    }
+    /// The affinity `GICD_IROUTER` holds.
+    pub fn routing(&self, intid: u32) -> Result<u64> {
+        let (b, i) = self.slot(intid)?;
+        Ok(self.regs.read64(router_reg(b.offset(gicd::IROUTER), i)))
+    }
+
+    /// `gic_irq_set_irqchip_state(IRQCHIP_STATE_PENDING)`.
+    pub fn set_pending(&self, intid: u32, pending: bool) -> Result<()> {
+        let (b, i) = self.slot(intid)?;
+        let reg = if pending {
+            bank::ISPENDR
+        } else {
+            bank::ICPENDR
+        };
+        banks::poke(&self.regs, b, reg, i);
+        Ok(())
+    }
+    /// `gic_irq_get_irqchip_state(IRQCHIP_STATE_PENDING)`.
+    pub fn is_pending(&self, intid: u32) -> Result<bool> {
+        let (b, i) = self.slot(intid)?;
+        Ok(banks::peek(&self.regs, b, bank::ISPENDR, i))
+    }
+    /// `gic_irq_set_irqchip_state(IRQCHIP_STATE_ACTIVE)`, with the read-back
+    /// Linux forces after setting the active state. Clearing it is also the
+    /// GIC-700 2941627 deactivation (`gic_eoi_irq`'s `GICD_ICACTIVER` poke).
+    pub fn set_active(&self, intid: u32, active: bool) -> Result<()> {
+        let (b, i) = self.slot(intid)?;
+        if active {
+            banks::poke(&self.regs, b, bank::ISACTIVER, i);
+            let _ = banks::peek(&self.regs, b, bank::ISACTIVER, i);
+        } else {
+            banks::poke(&self.regs, b, bank::ICACTIVER, i);
+        }
+        Ok(())
+    }
+    /// `gic_irq_get_irqchip_state(IRQCHIP_STATE_ACTIVE)`.
+    pub fn is_active(&self, intid: u32) -> Result<bool> {
+        let (b, i) = self.slot(intid)?;
+        Ok(banks::peek(&self.regs, b, bank::ISACTIVER, i))
+    }
+
+    /// Is `intid` an SPI/ESPI this distributor implements?
+    pub fn has(&self, intid: u32) -> bool {
+        dist_has(self.typer, intid)
+    }
+    /// The first ESPI INTID (`ESPI_BASE_INTID`).
+    pub const ESPI_BASE: u32 = ESPI_BASE_INTID;
+
+    /// Give the register region back.
+    pub fn into_regs(self) -> M {
+        self.regs
+    }
+}

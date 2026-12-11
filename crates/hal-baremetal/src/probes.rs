@@ -9,8 +9,12 @@
 //! offset folded into the addressing mode. `scripts/asm-check.sh` asserts
 //! this.
 
+#[cfg(target_arch = "x86_64")]
+use pure_hw::PortWindow;
 use pure_hw::{DmaBuffer, Mmio, Reg, Window};
 
+#[cfg(target_arch = "x86_64")]
+use crate::X86PortIo;
 use crate::{CoherentDma, VolatileMmio};
 
 /// NVMe-style submission-queue doorbell: a `Window` over the BAR, a
@@ -31,4 +35,13 @@ pub fn cqe_status_read(cq: &CoherentDma, slot: usize) -> u16 {
 #[inline(never)]
 pub fn descriptor_write(ring: &mut CoherentDma, slot: usize, addr: u64) {
     ring.write_u64_le(slot * 16, addr);
+}
+
+/// 8250-style byte register write through a `PortWindow`: one `out dx, al`
+/// with the port folded into `dx`.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+pub fn port_write(uart: &PortWindow<X86PortIo>, byte: u8) {
+    const THR: Reg<u8> = Reg::new(0);
+    uart.write(THR, byte);
 }

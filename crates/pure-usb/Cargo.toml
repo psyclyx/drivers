@@ -1,0 +1,35 @@
+[package]
+name = "pure-usb"
+description = "Pure, verified, no_std USB core: descriptor parsing with Linux's tolerant rules, the hub class driver and port state machine, device enumeration, quirks and LPM policy over an abstract HostController (drivers/usb/core without the kernel), with the xHCI implementation over pure-xhci"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# The `HostController` implementation over `pure-xhci`.
+xhci = ["dep:pure-xhci"]
+
+[dependencies]
+pure-hw.workspace = true
+pure-xhci = { path = "../pure-xhci", optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+pure-sim = { path = "../pure-sim" }
+pure-xhci-model = { path = "../pure-xhci-model" }
+pure-usb-model = { path = "../pure-usb-model" }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[[test]]
+name = "xhci"
+required-features = ["xhci"]
+
+[lints]
+workspace = true

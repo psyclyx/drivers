@@ -10,6 +10,7 @@
   taplo,
   cargo-show-asm,
   qemu,
+  swtpm,
 }:
 let
   # Pinned stable toolchain with every target the pure crates must build for.
@@ -59,5 +60,6 @@ mkShell {
     cargo-show-asm
     # Run drivers against QEMU's device models from a bare-metal harness.
     qemu
+    swtpm # QEMU's tpm-tis backend (scripts/qemu-run-x86.sh)
   ];
 }
