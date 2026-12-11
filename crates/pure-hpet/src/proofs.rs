@@ -3,12 +3,15 @@
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
 //! `scripts/kani.sh -p pure-hpet`. Each harness states a property over
 //! *all* inputs of the given width.
+//!
+//! `ticks_to_ns`/`ns_to_ticks` and `periodic_delta` have no harness: their
+//! 128-bit multiply-divide does not finish in CBMC even at 24-bit inputs.
+//! The proptests in `wire/clock.rs` check them against a model instead.
 
 use crate::regs::{Id, TnCfg};
 use crate::wire::{
-    Capabilities, FsbRoute, HPET_MAX_PERIOD, HPET_MIN_CYCLES, HPET_MIN_PERIOD, HPET_MIN_PROG_DELTA,
-    MAX_DELTA, MultShift, TimerCaps, cnt_ahead, frequency_hz, next_event_ok, ns_to_ticks,
-    periodic_delta, ticks_to_ns,
+    Capabilities, FsbRoute, HPET_MAX_PERIOD, HPET_MIN_CYCLES, HPET_MIN_PERIOD, MultShift,
+    TimerCaps, cnt_ahead, frequency_hz, next_event_ok,
 };
 
 /// The periods the value harnesses run at: Linux's two bounds, QEMU's
@@ -42,22 +45,6 @@ fn frequency_range() {
     assert!(f <= 10_000_000_000);
 }
 
-/// Ticks → ns → ticks loses at most one tick plus the rounding of the
-/// frequency for any tick count below 2^24 (the 128-bit arithmetic
-/// does not finish in CBMC much wider; the proptests take any `u64`).
-#[kani::proof]
-fn ticks_ns_roundtrip() {
-    let period = any_period();
-    let ticks: u64 = kani::any();
-    kani::assume(ticks < 1 << 24);
-    let freq = frequency_hz(period).unwrap();
-    let ns = ticks_to_ns(ticks, period);
-    let back = ns_to_ticks(ns, freq);
-    let slack = (u128::from(ticks) * u128::from(period) / 1_000_000_000_000_000) as u64 + 2;
-    assert!(back <= ticks);
-    assert!(ticks - back <= slack);
-}
-
 /// `cnt_ahead` is the signed 32-bit comparison, antisymmetric, and
 /// `next_event_ok` is exactly "at least HPET_MIN_CYCLES ahead".
 #[kani::proof]
@@ -76,25 +63,6 @@ fn counter_comparisons() {
     assert_eq!(next_event_ok(a, b), d >= HPET_MIN_CYCLES.cast_signed());
     if next_event_ok(a, b) {
         assert!(cnt_ahead(a, b));
-    }
-}
-
-/// `periodic_delta` accepts exactly the clockevent bounds and returns
-/// the tick count it validated.
-#[kani::proof]
-fn periodic_delta_bounds() {
-    let period_ns: u64 = kani::any();
-    // Up to 4.29 s: past MAX_DELTA at the fast end, past
-    // HPET_MIN_PROG_DELTA everywhere; wider does not finish in CBMC.
-    kani::assume(period_ns < 1 << 32);
-    // The frequency of one of the representative periods (see `any_period`).
-    let freq = frequency_hz(any_period()).unwrap();
-    let ticks = ns_to_ticks(period_ns, freq);
-    let r = periodic_delta(period_ns, freq);
-    let ok = ticks >= u64::from(HPET_MIN_PROG_DELTA) && ticks <= u64::from(MAX_DELTA);
-    assert_eq!(r.is_ok(), ok);
-    if let Ok(d) = r {
-        assert_eq!(u64::from(d), ticks);
     }
 }
 

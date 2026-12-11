@@ -63,7 +63,8 @@ benches/        criterion data path against ArrayMmio
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::clock` (frequency, ticks ↔ ns, mult/shift, `cnt_ahead`, periodic bounds; `cnt_ahead` is antisymmetric except exactly half the 32-bit range apart, where both directions read as ahead) | T3 | Kani: `frequency_range`, `ticks_ns_roundtrip`, `counter_comparisons`, `periodic_delta_bounds`, `mult_shift_fits` (QEMU and ICH frequencies, `maxsec` 1..=4096: no 64-bit overflow, one second within 0.1 %); proptests in `wire/clock.rs` against a `u128` model and Linux's `clocks_calc_mult_shift` |
+| `wire::clock` frequency, mult/shift, `cnt_ahead`, `next_event_ok` | T3 | Kani: `frequency_range` (acceptance over all of `u32`; value and bounds at Linux's two limits, QEMU's and the ICH's period), `counter_comparisons` (`cnt_ahead` is antisymmetric except exactly half the 32-bit range apart, where both directions read as ahead), `mult_shift_fits` (QEMU and ICH frequencies, `maxsec` 1..=4096: no 64-bit overflow, one second within 0.1 %); proptests against Linux's `clocks_calc_mult_shift` |
+| `wire::clock` ticks ↔ ns, `periodic_delta` | T1 | Proptests against a `u128` model over every legal period (`ticks_ns_roundtrip_within_one_tick`, `periodic_delta_accepts_exactly_the_clockevent_bounds`). No Kani harness: the 128-bit multiply-divide does not finish in CBMC even at 24-bit inputs |
 | `wire` capability decode, FSB route word | T3 | Kani: `capabilities_decode`, `fsb_route_roundtrip`; proptest round trips |
 | `regs`, `quirks` | T1 | Unit tests: offsets and masks against `hpet.h`, the PC10 rule |
 | `Controller` (attach, enable, disable, counter) | T2 | 8 bring-up scenarios: attach reads only, `hpet_enable()` write order, legacy routing policy, counter rate, stop/restart, hi-lo-hi across a 32-bit wrap, RW1C status, boot configuration restored |
@@ -72,8 +73,8 @@ benches/        criterion data path against ArrayMmio
 | Driver vs model | T1 | 3 proptests: counter tracks virtual time at any legal period; a one-shot fires exactly at the comparator, never before; `set_next_event`'s verdict equals Linux's arithmetic |
 | Whole stack | T2+ | `hpet_wasm_demo` under `wasmtime` |
 
-Counts: 11 unit/proptest tests in `src/`, 26 scenario/property tests in
-`tests/`; `scripts/kani.sh -p pure-hpet` runs 7 harnesses.
+Counts: 12 unit/proptest tests in `src/`, 26 scenario/property tests in
+`tests/`; `scripts/kani.sh -p pure-hpet` runs 5 harnesses (about 10 s).
 
 The model (`pure-hpet-model`) follows QEMU `hw/timer/hpet.c` (identity
 `0x8086a201`, 3 timers, 100 MHz, 64-bit, legacy routing). `pure_sim` hands a

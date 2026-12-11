@@ -188,6 +188,22 @@ mod tests {
         }
 
         #[test]
+        fn periodic_delta_accepts_exactly_the_clockevent_bounds(
+            period_ns in 0u64..(1u64 << 40),
+            period in HPET_MIN_PERIOD..=HPET_MAX_PERIOD,
+        ) {
+            let freq = frequency_hz(period).unwrap();
+            // Model: the tick count in exact arithmetic, then the bounds.
+            let ticks = u128::from(period_ns) * u128::from(freq) / 1_000_000_000;
+            let ok = (u128::from(HPET_MIN_PROG_DELTA)..=u128::from(MAX_DELTA)).contains(&ticks);
+            match periodic_delta(period_ns, freq) {
+                Ok(d) => prop_assert!(ok && u128::from(d) == ticks),
+                Err(Invalid::Period { ticks: t, .. }) => prop_assert!(!ok && u128::from(t) == ticks),
+                Err(e) => prop_assert!(false, "{e:?}"),
+            }
+        }
+
+        #[test]
         fn cnt_ahead_is_signed_difference(a: u32, b: u32) {
             prop_assert_eq!(cnt_ahead(a, b), b.wrapping_sub(a).cast_signed() < 0);
             // Antisymmetric except exactly half the range apart.
