@@ -28,6 +28,11 @@ land.
 - r8169 RTL8127 RSS: a shadow of rx buffer addresses for
   `reset_descriptors` (Linux `rx_buf_dma_addr[]`) belongs with RSS
   support, which the driver does not have yet.
+- Audit/removal-sweep gaps (missed by Phase 4): i2c-i801, i2c-designware,
+  i2c-hid, bochs, simplefb have no `tests/audit.rs` / `Removal` sweep;
+  igb's sweep still uses `GoneAfter` without `Sim::run_within`; i2c-hid's
+  `tests/send.rs` uses private stubs, not `hw::testing::{ZeroMmio,
+  ZeroConfig}`; i801 keeps `retries: u8` on `Config`, not `Retries`.
 - pci `SlotPort::check_link` and the hotplug presence wait still treat an
   all-ones read as "not yet": a removed port waits out its bound and
   reports `LinkDown`, not `Gone` (behaviour change for hotplug; needs its
