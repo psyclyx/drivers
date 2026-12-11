@@ -101,7 +101,7 @@ enable).
 
 Counts: 78 unit tests (16 of them proptests), 30 scenario tests plus the
 random-hierarchy property test, 23 Kani harnesses (all pass:
-`scripts/kani.sh -p pure-pci`). Miri: the 78 unit tests are clean
+`scripts/kani.sh -p pure-pci`). Miri: the unit tests and the 30 scenario tests are clean
 (`MIRIFLAGS=-Zmiri-disable-isolation`, for proptest's persistence).
 
 QEMU (`scripts/qemu-run.sh`, feature `pci`): `pci_port_services` runs on
