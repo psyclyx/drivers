@@ -15,56 +15,35 @@ publish = false
 [workspace]
 
 [dependencies]
-hw = { package = "pure-hw", path = "../../base/hw" }
-hal-baremetal = { path = "../hal-baremetal" }
-nvme = { package = "pure-nvme", path = "../../drivers/storage/nvme", optional = true }
-xhci = { package = "pure-xhci", path = "../../drivers/usb/xhci", optional = true }
-ahci = { package = "pure-ahci", path = "../../drivers/storage/ahci", optional = true }
-e1000e = { package = "pure-e1000e", path = "../../drivers/net/e1000e", optional = true }
-igb = { package = "pure-igb", path = "../../drivers/net/igb", optional = true }
-hda = { package = "pure-hda", path = "../../drivers/sound/hda", optional = true }
-virtio = { package = "pure-virtio", path = "../../drivers/virtio/virtio", optional = true }
-usb = { package = "pure-usb", path = "../../subsys/usb", optional = true, features = [
-  "xhci",
-] }
-usb-uas = { package = "pure-usb-uas", path = "../../drivers/storage/usb-uas", optional = true }
-usb-audio = { package = "pure-usb-audio", path = "../../drivers/sound/usb-audio", optional = true }
-arm-timer = { package = "pure-arm-timer", path = "../../drivers/timer/arm-timer", optional = true }
-gic = { package = "pure-gic", path = "../../drivers/irq/gic", optional = true }
-pl011 = { package = "pure-pl011", path = "../../drivers/serial/pl011", optional = true }
-pl031 = { package = "pure-pl031", path = "../../drivers/rtc/pl031", optional = true }
-pci = { package = "pure-pci", path = "../../subsys/pci", optional = true }
-ufs = { package = "pure-ufs", path = "../../drivers/storage/ufs", optional = true }
-bochs = { package = "pure-bochs", path = "../../drivers/display/bochs", optional = true }
-# The spec crates the scenarios name directly (the drivers no longer re-export them).
-scsi = { package = "pure-scsi", path = "../../spec/scsi", optional = true }
-fb = { package = "pure-fb", path = "../../spec/fb", optional = true }
+# Everything but the CPU bring-up: the scenarios, their runner, the console,
+# the clock, PCI bring-up through pure-pci, DMA memory.
+scenarios = { package = "qemu-scenarios", path = "../scenarios" }
 
 [features]
 default = []
-# Milestone 2 scenarios. Each pulls in the corresponding pure driver crate,
-# which is being written concurrently. The path dependencies are added when
-# the crate is integrated (cargo parses optional path deps even when off).
-nvme = ["dep:nvme"]
-xhci = ["dep:xhci"]
-ahci = ["dep:ahci"]
-e1000e = ["dep:e1000e"]
-igb = ["dep:igb"]
-hda = ["dep:hda"]
-virtio = ["dep:virtio", "dep:scsi"]
-usb = ["dep:usb", "dep:scsi", "xhci"]
-usb-classes = ["usb", "dep:usb-uas", "dep:usb-audio"]
-arm-timer = ["dep:arm-timer"]
-gic = ["dep:gic", "arm-timer"]
-pl011 = ["dep:pl011"]
-pl031 = ["dep:pl031"]
-pci = ["dep:pci"]
-ufs = ["dep:ufs", "dep:scsi"]
-bochs = ["dep:bochs", "dep:fb"]
-bochs-hold = ["bochs"]                                # keep the test pattern up for scripts/qemu-screendump.sh
+# Each scenario feature forwards to harness/scenarios, which pulls in the
+# driver crate and adds its scenario to `scenarios::ALL`.
+nvme = ["scenarios/nvme"]
+xhci = ["scenarios/xhci"]
+ahci = ["scenarios/ahci"]
+e1000e = ["scenarios/e1000e"]
+igb = ["scenarios/igb"]
+hda = ["scenarios/hda"]
+virtio = ["scenarios/virtio"]
+usb = ["scenarios/usb"]
+usb-classes = ["scenarios/usb-classes"]
+arm-timer = ["scenarios/arm-timer"]
+gic = ["scenarios/gic"]
+pl011 = ["scenarios/pl011"]
+pl031 = ["scenarios/pl031"]
+pci = ["scenarios/pci"]
+ufs = ["scenarios/ufs"]
+bochs = ["scenarios/bochs"]
+bochs-hold = ["scenarios/bochs-hold"]                # keep the test pattern up for scripts/qemu-screendump.sh
+concurrent = ["scenarios/concurrent"]
 # Deliberately take an exception (`brk #0`) to check the vector table and
 # exit-code plumbing; the run must end with status 2.
-selftest-exception = []
+selftest-exception = ["scenarios/selftest-exception"]
 # Stretch goal: boot with an identity-mapped MMU (cacheable RAM, non-cacheable
 # DMA region, Device MMIO). See src/mmu.rs.
 mmu = []

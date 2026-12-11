@@ -7,25 +7,8 @@ name = "boot-qemu-x86"
 version = "0.1.0"
 dependencies = [
  "hal-baremetal",
- "pure-ahci",
- "pure-apic",
- "pure-bochs",
- "pure-e1000e",
- "pure-fb",
- "pure-hda",
- "pure-hpet",
  "pure-hw",
- "pure-i2c",
- "pure-i2c-i801",
- "pure-i8042",
- "pure-ipmi",
- "pure-nvme",
- "pure-pit",
- "pure-rtc-cmos",
- "pure-sdhci",
- "pure-tpm",
- "pure-uart8250",
- "pure-virtio",
+ "qemu-scenarios",
 ]
 
 [[package]]
@@ -126,7 +109,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-pci"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-pit"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-pl011"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
@@ -173,4 +170,33 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-scsi",
+]
+
+[[package]]
+name = "qemu-scenarios"
+version = "0.1.0"
+dependencies = [
+ "hal-baremetal",
+ "pure-ahci",
+ "pure-apic",
+ "pure-bochs",
+ "pure-e1000e",
+ "pure-fb",
+ "pure-hda",
+ "pure-hpet",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-i801",
+ "pure-i8042",
+ "pure-ipmi",
+ "pure-nvme",
+ "pure-pci",
+ "pure-pit",
+ "pure-pl011",
+ "pure-rtc-cmos",
+ "pure-scsi",
+ "pure-sdhci",
+ "pure-tpm",
+ "pure-uart8250",
+ "pure-virtio",
 ]

@@ -138,7 +138,7 @@ to `card::mmc::attach`) with a 512-byte scratch buffer. The data path is
 `card::io::rw_request` + `Controller::issue` from the submitter and
 `Controller::poll` from the interrupt handler (or poll loop), with
 `card::io::busy_detect` after writes; `card::io::read`/`write` do all of it
-on the control path. `harness/boot-qemu-x86/src/scenarios/sdhci.rs` is a
+on the control path. `harness/scenarios/src/sdhci.rs` is a
 complete polled integration.
 
 ## Known gaps

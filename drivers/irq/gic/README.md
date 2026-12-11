@@ -11,7 +11,7 @@ no atomics, no `unsafe`.
 The GICv3 CPU interface is system registers (`ICC_*_EL1`). A crate that
 forbids `unsafe` and builds for wasm cannot execute `mrs`/`msr`, so the
 driver is generic over a `CpuIf` trait the caller implements: with inline
-assembly on bare metal (`harness/boot-qemu/src/scenarios/gic.rs`), with trap
+assembly on bare metal (`harness/scenarios/src/gic.rs`), with trap
 handlers in a hypervisor, with the model's handle in tests
 (`gic_model::ModelCpuIf`).
 

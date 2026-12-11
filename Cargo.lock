@@ -790,6 +790,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-probe"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+ "pure-nvme",
+ "pure-nvme-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-r8169"
 version = "0.1.0"
 dependencies = [
@@ -863,6 +874,7 @@ name = "pure-sim"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-probe",
 ]
 
 [[package]]
@@ -1052,6 +1064,44 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-sim",
+ "pure-xhci",
+]
+
+[[package]]
+name = "qemu-scenarios"
+version = "0.1.0"
+dependencies = [
+ "hal-baremetal",
+ "pure-ahci",
+ "pure-apic",
+ "pure-arm-timer",
+ "pure-bochs",
+ "pure-e1000e",
+ "pure-fb",
+ "pure-gic",
+ "pure-hda",
+ "pure-hpet",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-i801",
+ "pure-i8042",
+ "pure-igb",
+ "pure-ipmi",
+ "pure-nvme",
+ "pure-pci",
+ "pure-pit",
+ "pure-pl011",
+ "pure-pl031",
+ "pure-rtc-cmos",
+ "pure-scsi",
+ "pure-sdhci",
+ "pure-tpm",
+ "pure-uart8250",
+ "pure-ufs",
+ "pure-usb",
+ "pure-usb-audio",
+ "pure-usb-uas",
+ "pure-virtio",
  "pure-xhci",
 ]
 

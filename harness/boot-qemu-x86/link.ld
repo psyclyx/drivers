@@ -3,7 +3,7 @@
  *
  *   0x0000_0000  RAM (512 MiB). Real-mode IVT/BDA, SeaBIOS data below 1 MiB.
  *   0x0010_0000  The image: Multiboot header first, then .text, .rodata,
- *                .data, .bss, a 256 KiB stack, a 16 KiB exception stack, then
+ *                .data, .bss, a 1 MiB stack, a 16 KiB exception stack, then
  *                a 2 MiB-aligned 16 MiB region handed to the DMA bump allocator.
  *   0x8000_0000  PCI MMIO window (to 0xB000_0000), bus address == CPU address
  *   0xB000_0000  PCIe ECAM (PCIEXBAR), 256 MiB = buses 0..255
@@ -54,7 +54,7 @@ SECTIONS
 
     .stack (NOLOAD) : ALIGN(4096) {
         __stack_bottom = .;
-        . += 0x40000;
+        . += 0x100000;
         __stack_top = .;
     }
 

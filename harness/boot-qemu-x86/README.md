@@ -8,8 +8,8 @@ including the new `X86PortIo` for the port space the PC platform devices
 live in.
 
 It boots as a Multiboot image, switches to long mode on an identity map,
-programs the Q35 `PCIEXBAR`, enumerates PCI through the ECAM (and
-cross-checks against `0xCF8`/`0xCFC`), assigns BARs, reads device registers
+programs the Q35 `PCIEXBAR`, enumerates PCI through the ECAM with
+`pure-pci` (and cross-checks against `0xCF8`/`0xCFC`), assigns BARs, reads device registers
 through `VolatileMmio` and ports through `PortWindow<X86PortIo>`, hands DMA
 memory to drivers as `CoherentDma`, runs a list of named scenarios, prints
 `PASS`/`FAIL`/`SKIP` for each over COM1 and exits QEMU through
@@ -130,48 +130,42 @@ page tables are an identity map. A boot prints the concrete numbers.
   prints vector, error code, `RIP`, `CS`, `RFLAGS`, `CR2` and exits with
   status 2; `--features selftest-exception` executes `ud2` to prove that
   path.
-* **Console** (`src/uart.rs`): 8250 at COM1, polled TX, through a
-  `hw::PortWindow<hal_baremetal::X86PortIo>`, so even the console goes
-  through the `Mmio` trait the drivers use. `print!`/`println!` turn `\n`
-  into `\r\n`.
-* **Clock** (`src/clock.rs`, `src/hal.rs`): `rdtsc` (with `lfence`) scaled by
-  a frequency measured once at boot against the HPET main counter (period
-  from `HPET_ID`, 50 ms window), falling back to `pit_calibrate_tsc()`'s
-  channel-2 one-shot if the HPET period is not sane. The frequency lives in a
-  static so `BusyWaitHal::new(clock::now_ns)` takes a plain `fn`. `QemuHal`
-  wraps it to route `log!` output to the console.
-* **PCI** (`src/pci.rs`): a copy of `boot-qemu/src/pci.rs` (the `ConfigSpace`
-  trait, `Ecam`, the depth-first enumerator that sizes and assigns every
-  memory BAR, programs bridge windows and enables decoding and bus
-  mastering) plus `PortCfg`, the legacy mechanism #1 over `0xCF8`/`0xCFC`,
-  and `program_pciexbar`, which reads the MCH's `PCIEXBAR` through the ports,
-  moves it to `0xB000_0000` with 256 buses if it is not already there, and
-  reports before/after. SeaBIOS has already assigned BARs when we start; the
-  enumerator does not trust them: decoding off, size by the all-ones probe,
-  reassign from our window. I/O BARs and expansion ROMs are left disabled.
-* **DMA** (`src/dma.rs`): a bump allocator over the 16 MiB region producing
-  `CoherentDma` buffers, zeroed, identity-mapped. x86 PCI DMA snoops the
-  caches, so RAM mapped write-back is coherent and the no-op
-  `sync_for_device`/`sync_for_cpu` are correct (this is `dma_alloc_coherent()`
-  on x86: ordinary memory).
-* **Runner** (`src/runner.rs`): identical to boot-qemu's. `Scenario { name,
-  run }` in a const slice; `fail!`/`skip!`/`ensure!`; failure messages in a
-  192-byte inline buffer.
+* **Everything else is shared with boot-qemu** in `harness/scenarios`
+  (package `qemu-scenarios`, lib `scenarios`; see its README): the
+  console (`console.rs`: the 8250 at COM1 through `pure-uart8250`'s
+  `Regs` over a `hw::PortWindow<X86PortIo>`), the clock
+  (`clock/x86_64.rs`: `rdtsc` with `lfence`, scaled by a frequency
+  measured once at boot against the HPET main counter, falling back to
+  `pit_calibrate_tsc()`'s channel-2 one-shot; `hal.rs` wraps
+  `BusyWaitHal`/`PollingHal` to route `log!` output to the console), PCI
+  (`bus.rs`: `PortCfg`, the legacy mechanism #1 over `0xCF8`/`0xCFC`;
+  `program_pciexbar`, which moves the MCH's `PCIEXBAR` to `0xB000_0000`
+  with 256 buses if it is not already there; and `bring_up`, `pure-pci`'s
+  `Controller::bring_up` over the ECAM with `reassign`: SeaBIOS has
+  assigned BARs when we start and we lay everything out again, memory from
+  `0x8000_0000..0xb000_0000`, I/O from `0xc000..0xffff`; then memory
+  decoding and bus mastering on every endpoint, I/O decoding off until a
+  scenario turns it on), DMA (`dma.rs`: a bump allocator over the 16 MiB
+  region producing zeroed `CoherentDma`; x86 PCI DMA snoops the caches, so
+  the no-op `sync_for_*` are correct), the runner (`runner.rs`) and every
+  scenario (`<driver>.rs`). `main.rs` paints the 1 MiB stack
+  (`stack.rs`); the runner fails a scenario that reaches its lowest 4 KiB.
 
 ### What a scenario author gets
 
-`Ctx` (`src/ctx.rs`): `hal: QemuHal`, `pci: Devices` (`find(vendor,
-device)`, `iter()`), `dma: BumpDma` (`alloc(len, align)`, `alloc_pages(len)`
-→ `Option<CoherentDma>`), `cfg: Ecam` (wrap as
-`pci::FunctionConfig::new(&ctx.cfg, func.bdf)` for a driver's
-`Config::for_pci_config`), `port_cfg: PortCfg`, `ports: X86PortIo` (wrap a
-device's ports as `PortWindow::new(ctx.ports, base)`, which is an `Mmio`).
-`scenarios::basics::{bar0, bar}` map a memory BAR as `VolatileMmio`. The
-device-id constants live in `ctx.rs`. Driver scenarios each keep their own
-`err`/`alloc` helpers, exactly as in boot-qemu, so the cohesion pass can
-factor both at once.
+`scenarios::Ctx`: `hal: QemuHal`, `pci: Devices` (`pure-pci`'s
+`Topology`: `find(PciId)`, `iter()`, `find_bdf`), `dma: BumpDma`
+(`alloc(len, align)`, `alloc_pages(len)` → `Option<CoherentDma>`),
+`cfg: Ecam` (`FunctionConfig::new(&ctx.cfg, func.bdf)` is a driver's
+`impl PciConfig`), `port_cfg: PortCfg`, `ports: X86PortIo` (wrap a
+device's ports as `PortWindow::new(ctx.ports, base)`, an `Mmio`).
+`scenarios::bus::{bar0, bar}` map a memory BAR as `VolatileMmio`; the
+device-id constants live in `ctx.rs`.
 
 ## Scenarios
+
+Every scenario lives in `harness/scenarios/src/<driver>.rs` (shared with
+boot-qemu); the rows below are the ones this machine runs.
 
 | Scenario                 | Feature | Status | What it checks |
 |--------------------------|---------|--------|----------------|
@@ -193,6 +187,7 @@ factor both at once.
 | `e1000e_arp_roundtrip`   | `e1000e` | PASS  | The boot-qemu scenario unchanged: reset, NVM checksum, MAC, rings, watchdog link-up, ARP for 10.0.2.2 answered by `52:55:0a:00:02:02`, statistics, down |
 | `hda_playback`           | `hda`   | PASS   | The boot-qemu scenario unchanged: `init_pci`, chip init, codec enumeration dump, parse, two-period 48 kHz playback with BCIS and position advance, clean stop, shutdown |
 | `virtio_blk_roundtrip`, `virtio_blk_packed_roundtrip`, `virtio_net_arp_roundtrip` | `virtio` | PASS | The boot-qemu scenarios unchanged |
+| `concurrent_bring_up`    | `concurrent` | PASS | nvme + ahci + hda brought up at once on `PollingQemuHal`, round-robin through `hw::exec::Task` with unrelated work in the loop; see boot-qemu's row and `harness/scenarios/src/concurrent.rs` |
 
 Output of the platform scenarios (QEMU 11.1.2, TCG, default features;
 `[D]` driver debug lines elided):

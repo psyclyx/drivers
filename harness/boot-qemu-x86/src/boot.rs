@@ -26,7 +26,9 @@
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 
-use crate::{exit, println};
+use scenarios::println;
+
+use crate::exit;
 
 /// `MULTIBOOT_HEADER_MAGIC`.
 const MB_MAGIC: u32 = 0x1BAD_B002;

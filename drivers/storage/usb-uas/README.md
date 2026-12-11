@@ -138,7 +138,7 @@ IU id, and whether a failed command's data-in is terminated or left
 pending. It decodes host IUs with this crate's `wire` and builds every
 reply itself.
 
-QEMU: `usb_uas_streams` in `harness/boot-qemu/src/scenarios/usb_classes.rs`
+QEMU: `usb_uas_streams` in `harness/scenarios/src/usb_classes.rs`
 (feature `usb-classes`, written by the coordinator) drives this crate over
 `usb::xhci::XhciHost` against QEMU `usb-uas` + `scsi-hd` on
 `qemu-xhci`: bind (UAS at altsetting 0, qdepth 4 → tags 1..=2),

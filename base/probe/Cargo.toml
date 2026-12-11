@@ -1,0 +1,26 @@
+[package]
+name = "pure-probe"
+description = "Observation for pure drivers: tracing adapters over the hw effect traits, ring and log sinks, fence/sync auditors, register decoding, metrics and fault injection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "probe"
+
+[package.metadata.drivers]
+role = "core"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+nvme.workspace = true
+nvme-model.workspace = true
+
+[lints]
+workspace = true

@@ -13,7 +13,7 @@ The x2APIC register file and the TSC-deadline timer are MSRs. A crate that
 forbids `unsafe` and builds for wasm cannot execute `rdmsr`/`wrmsr`, so
 they go through a caller-implemented `Msr` trait, as `pure-gic` takes its
 `ICC_*_EL1` system registers through `CpuIf`: inline assembly on bare
-metal (`harness/boot-qemu-x86/src/scenarios/apic.rs`), trap handlers in a
+metal (`harness/scenarios/src/apic.rs`), trap handlers in a
 hypervisor, `apic_model::ModelMsr` in tests.
 
 Interrupt *routing policy* (vector allocation, affinity, which CPU) is the

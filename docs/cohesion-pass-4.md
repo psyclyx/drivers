@@ -1369,3 +1369,40 @@ tour; every item below has a rustdoc example.
 * Events in tests: `sim.events()` lists every wait, transition and
   ignored result as one line each (`"nvme: wait NotReady timed out after
   …"`), useful for asserting that a driver took the path you think.
+
+## Phase 2C notes (`probe` as built)
+
+`base/probe/README.md` is the tour; this is what Phase 3/4 agents use.
+
+* **`sim` records everything as `probe` records.** `Sim::records() ->
+  Vec<probe::Stamped>` has register accesses (tag `sim::MMIO_TAG`),
+  fences, `SimDma` reads/writes/`sync_for_*` (tag `sim::DMA_TAG`, with
+  bus address), sleeps, events and log lines. `Sim::trace()` is unchanged
+  (the register-and-fence projection, `Vec<sim::Access>`); `sim::Access`
+  implements `probe::AsRecord`, and `sim::trace::{find_write,
+  count_writes}` are `probe::query`'s (generic over `&[T: AsRecord]`), so
+  existing tests compile unchanged. `Sim` implements `probe::Sink`;
+  `sim::VecSink` is a `Vec` sink for adapter tests outside a `Sim`.
+* **Auditing a driver in its own tests** (dev-dependency on `probe`):
+  `probe::audit::fences(&sim.records(), MAP)` and `probe::audit::sync(..)`
+  where `MAP` is the crate's `hw::regs!` map (`&[]` until it has one:
+  every register write then counts as a doorbell). Print a finding with
+  `probe::decode::with(MAP).span(&t, f.dma, f.write)`. A test that fills
+  a data buffer itself should `sync_for_device` it (and `sync_for_cpu`
+  before reading one back), as a block layer would, or the sync audit
+  flags the test.
+* **Fault injection without model code**: drivers generic over `M: Mmio`
+  take `probe::Faulty::new(mmio, GoneAfter { accesses })` (also `Stuck`,
+  `DropWrites`, `Flip`, tuples of them); any `Hal` takes
+  `probe::FaultyHal::new(hal).jump(reads, by)` / `.early_sleeps(k)` (`k >=
+  2` under `sim`).
+* **Findings for Phase 4** (`base/probe/tests/nvme_audit.rs`): pure-nvme
+  writes `CC` (EN=0, `disable_inner`) and `AQA` after zeroing the admin CQ
+  (`CompletionQueue::new`, `AdminQueues::reset` in `Controller::enable`)
+  with no `Fence::DmaWrite` between; Linux's `writel()` implies it. The
+  sync audit is clean. The test pins the two findings; the fix turns it
+  into `assert_eq!(unfenced, [])`.
+* **D2**: `scripts/crates.sh deps` needed no change: `probe` is `core`
+  (core → core is allowed; the no_std → std rule and cargo's cycle check
+  already give the D2 order hw ← probe ← sim). `probe`'s dev-dependencies
+  on `nvme`/`nvme-model`/`sim` are dev edges, allowed.

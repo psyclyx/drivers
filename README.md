@@ -24,7 +24,8 @@ the `pure-` prefix, code names the bare lib (`use hw::..`, `use nvme::..`).
 | Crate              | Role                                                             |
 |--------------------|------------------------------------------------------------------|
 | `pure-hw`          | The boundary: `Mmio`, `DmaBuffer`, `Clock`/`Sleep`/`Barrier`/`Diag` (`Hal`), `PciConfig` + capability walks + `PciKey`, typed registers and `regs!` maps, verified ring math, `DescRing` and `TagSet`, labelled `wait::{until, field, bit}` with `Bound`, `errors!`, `Event`s and lifecycle stages, `exec::Task`, `Segment`, `ByteSource`, `flags!`, `NopHal`. `no_std`, no deps, no unsafe |
-| `pure-sim`         | Deterministic simulator: virtual clock, bus memory, device-model trait (interrupt line and MSI-X vectors), dword register shim, PCI configuration bytes, access trace and its scans |
+| `pure-probe`       | Observation without driver code: `Traced`/`TracedDma`/`TracedHal` adapters into a `Sink` (`CellRing`, `LogSink`), fence and sync auditors, `regs!`-map decoding, metrics, `query` scans, `Faulty`/`FaultyHal` fault injection. `no_std`, no alloc, no unsafe |
+| `pure-sim`         | Deterministic simulator: virtual clock, bus memory, device-model trait (interrupt line and MSI-X vectors), dword register shim, PCI configuration bytes, every access, fence, DMA access and sync recorded as `probe` records |
 
 ### Spec (`spec/`): pure codecs of one external specification
 
@@ -89,8 +90,10 @@ the `pure-` prefix, code names the bare lib (`use hw::..`, `use nvme::..`).
 
 | Crate              | Role                                                             |
 |--------------------|------------------------------------------------------------------|
-| `hal-baremetal`    | Caller-side reference: volatile MMIO, coherent DMA, busy-wait clock. Where the `unsafe` lives |
+| `hal-baremetal`    | Caller-side reference: volatile MMIO, coherent DMA, busy-wait and polling Hals. Where the `unsafe` lives |
+| `qemu-scenarios`   | The QEMU scenarios (one file per driver), their runner, PCI bring-up through `pure-pci`, the consoles; shared by both boot crates |
 | `boot-qemu`        | Bare-metal aarch64 image running the drivers against QEMU's devices |
+| `boot-qemu-x86`    | Bare-metal x86_64 (q35) image running the drivers against QEMU's devices |
 
 ## Getting started
 

@@ -6,27 +6,7 @@ version = 4
 name = "boot-qemu"
 version = "0.1.0"
 dependencies = [
- "hal-baremetal",
- "pure-ahci",
- "pure-arm-timer",
- "pure-bochs",
- "pure-e1000e",
- "pure-fb",
- "pure-gic",
- "pure-hda",
- "pure-hw",
- "pure-igb",
- "pure-nvme",
- "pure-pci",
- "pure-pl011",
- "pure-pl031",
- "pure-scsi",
- "pure-ufs",
- "pure-usb",
- "pure-usb-audio",
- "pure-usb-uas",
- "pure-virtio",
- "pure-xhci",
+ "qemu-scenarios",
 ]
 
 [[package]]
@@ -133,6 +113,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-uart8250"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-ufs"
 version = "0.1.0"
 dependencies = [
@@ -179,4 +166,32 @@ name = "pure-xhci"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+]
+
+[[package]]
+name = "qemu-scenarios"
+version = "0.1.0"
+dependencies = [
+ "hal-baremetal",
+ "pure-ahci",
+ "pure-arm-timer",
+ "pure-bochs",
+ "pure-e1000e",
+ "pure-fb",
+ "pure-gic",
+ "pure-hda",
+ "pure-hw",
+ "pure-igb",
+ "pure-nvme",
+ "pure-pci",
+ "pure-pl011",
+ "pure-pl031",
+ "pure-scsi",
+ "pure-uart8250",
+ "pure-ufs",
+ "pure-usb",
+ "pure-usb-audio",
+ "pure-usb-uas",
+ "pure-virtio",
+ "pure-xhci",
 ]

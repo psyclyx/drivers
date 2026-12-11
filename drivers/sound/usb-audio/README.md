@@ -121,7 +121,7 @@ Miri: the 38 library tests (unit + proptests at `PROPTEST_CASES=4`) pass under
 off only for proptest's persistence lookup); the scenario tests are not run
 under Miri (the simulator makes them slow there).
 
-QEMU: `usb_audio_playback` in `harness/boot-qemu/src/scenarios/usb_classes.rs`
+QEMU: `usb_audio_playback` in `harness/scenarios/src/usb_classes.rs`
 (feature `usb-classes`, written by the coordinator over `XhciHost`'s
 isochronous support) PASSES on QEMU `usb-audio` (UAC1, full speed): one
 format found (interface 1 alt 1, endpoint 0x01, 48 kHz), rate set, 60

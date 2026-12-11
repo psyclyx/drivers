@@ -20,9 +20,12 @@
 //!   against the model with time advancing only when the driver sleeps.
 //!   Scenario tests allocate bus memory from [`DMA_BASE`].
 //!
-//! Every register access, log line and `hw` event is recorded, so tests
-//! can assert on the exact sequence a driver emitted ([`trace`],
-//! [`Sim::events`]) and compare it to what Linux does.
+//! Every register access, fence, DMA access and sync, sleep, log line and
+//! `hw` event is recorded as a [`probe::Record`], so tests can assert on
+//! the exact sequence a driver emitted ([`trace`], [`Sim::events`]),
+//! compare it to what Linux does, and run `probe`'s auditors over it
+//! ([`Sim::records`]). [`Sim::trace`] is the register-and-fence view of
+//! the same log.
 //!
 //! This crate uses `std` and is for tests, benchmarks, fuzzing and the wasm
 //! demonstration. Nothing here is linked into a kernel.
@@ -47,6 +50,12 @@ use std::time::Duration;
 use hw::event::Event;
 use hw::hal::{Barrier, Clock, Diag, Sleep};
 pub use hw::{BusAddr, DmaBuffer, Fence, Hal, Instant, Level, Mmio};
+use probe::{AsRecord, Dir, Dma, DmaOp, Io, Record, Sink, Stamped};
+
+/// The tag a [`Sim`]'s register accesses carry in its [`records`](Sim::records).
+pub const MMIO_TAG: probe::Tag = "mmio";
+/// The tag a [`Sim`]'s DMA buffer accesses carry in its [`records`](Sim::records).
+pub const DMA_TAG: probe::Tag = "dma";
 
 /// Width of a register access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +87,28 @@ impl Width {
         match self {
             Width::W64 => u64::MAX,
             w => (1u64 << (w.bytes() * 8)) - 1,
+        }
+    }
+}
+
+impl From<Width> for hw::regmap::Width {
+    fn from(w: Width) -> Self {
+        match w {
+            Width::W8 => Self::W8,
+            Width::W16 => Self::W16,
+            Width::W32 => Self::W32,
+            Width::W64 => Self::W64,
+        }
+    }
+}
+
+impl From<hw::regmap::Width> for Width {
+    fn from(w: hw::regmap::Width) -> Self {
+        match w {
+            hw::regmap::Width::W8 => Self::W8,
+            hw::regmap::Width::W16 => Self::W16,
+            hw::regmap::Width::W32 => Self::W32,
+            hw::regmap::Width::W64 => Self::W64,
         }
     }
 }
@@ -389,6 +420,86 @@ impl fmt::Display for Access {
     }
 }
 
+impl Access {
+    /// The register-or-fence view of a record (`None` for DMA, sleeps,
+    /// events and logs). Port accesses read as register accesses.
+    #[must_use]
+    pub fn from_record(r: &Record) -> Option<Self> {
+        match r {
+            Record::Mmio(io) | Record::Port(io) => Some(match io.dir {
+                Dir::Read => Access::Read {
+                    offset: io.offset,
+                    width: io.width.into(),
+                    value: io.value,
+                },
+                Dir::Write => Access::Write {
+                    offset: io.offset,
+                    width: io.width.into(),
+                    value: io.value,
+                },
+            }),
+            Record::Fence(k) => Some(Access::Fence(*k)),
+            _ => None,
+        }
+    }
+}
+
+/// So `probe`'s queries and auditors run on [`Sim::trace`] directly.
+impl AsRecord for Access {
+    fn as_record(&self) -> Record {
+        let io = |dir, offset, width: Width, value| {
+            Record::Mmio(Io {
+                tag: MMIO_TAG,
+                dir,
+                offset,
+                width: width.into(),
+                value,
+            })
+        };
+        match *self {
+            Access::Read {
+                offset,
+                width,
+                value,
+            } => io(Dir::Read, offset, width, value),
+            Access::Write {
+                offset,
+                width,
+                value,
+            } => io(Dir::Write, offset, width, value),
+            Access::Fence(k) => Record::Fence(k),
+        }
+    }
+}
+
+/// A [`Sink`] that keeps every record in a `Vec`: for a test that wraps
+/// an effect with a `probe` adapter outside a [`Sim`].
+#[derive(Default)]
+pub struct VecSink(RefCell<Vec<Stamped>>);
+
+impl VecSink {
+    /// An empty sink.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Everything recorded so far.
+    #[must_use]
+    pub fn records(&self) -> Vec<Stamped> {
+        self.0.borrow().clone()
+    }
+    /// Forget everything.
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+}
+
+impl Sink for VecSink {
+    fn record(&self, at: Instant, r: &Record) {
+        self.0.borrow_mut().push(Stamped { at, record: *r });
+    }
+}
+
 struct Inner<D> {
     device: D,
     /// The bus and the current time, handed to the device on every call.
@@ -396,7 +507,7 @@ struct Inner<D> {
     /// Deadlines of sleeps currently pending.
     wakeups: Vec<Instant>,
     next_tick: Option<Instant>,
-    trace: Vec<Access>,
+    trace: Vec<Stamped>,
     logs: Vec<(Level, &'static str, String)>,
     events: Vec<String>,
     tracing: bool,
@@ -497,6 +608,7 @@ impl<D: Device> Sim<D> {
     pub fn sleep(&self, d: Duration) -> SimSleep<'_, D> {
         let deadline = self.now() + d;
         self.inner.borrow_mut().wakeups.push(deadline);
+        self.record(Record::Sleep(d));
         SimSleep {
             sim: self,
             deadline,
@@ -576,16 +688,30 @@ impl<D: Device> Sim<D> {
         }
     }
 
-    /// Everything the driver has done to the registers so far.
+    /// Everything the driver has done to the registers so far, with its
+    /// fences: the register view of [`records`](Self::records).
     #[must_use]
     pub fn trace(&self) -> Vec<Access> {
+        self.inner
+            .borrow()
+            .trace
+            .iter()
+            .filter_map(|s| Access::from_record(&s.record))
+            .collect()
+    }
+    /// Everything recorded so far, stamped with virtual time: register
+    /// accesses (tag [`MMIO_TAG`]), fences, DMA buffer reads, writes and
+    /// syncs (tag [`DMA_TAG`]), sleeps, events and log lines. What
+    /// `probe::audit`, `probe::decode` and `probe::metrics` read.
+    #[must_use]
+    pub fn records(&self) -> Vec<Stamped> {
         self.inner.borrow().trace.clone()
     }
-    /// Discard the recorded trace.
+    /// Discard the recorded trace (all records).
     pub fn clear_trace(&self) {
         self.inner.borrow_mut().trace.clear();
     }
-    /// Turn access recording on or off (off for benchmarks).
+    /// Turn recording on or off (off for benchmarks).
     pub fn set_tracing(&self, on: bool) {
         self.inner.borrow_mut().tracing = on;
     }
@@ -611,11 +737,22 @@ impl<D: Device> Sim<D> {
         self.inner.borrow().events.clone()
     }
 
-    fn record(&self, a: Access) {
+    fn record(&self, r: Record) {
         let mut i = self.inner.borrow_mut();
         if i.tracing {
-            i.trace.push(a);
+            let at = i.cx.now;
+            i.trace.push(Stamped { at, record: r });
         }
+    }
+
+    fn record_io(&self, dir: Dir, offset: usize, width: Width, value: u64) {
+        self.record(Record::Mmio(Io {
+            tag: MMIO_TAG,
+            dir,
+            offset,
+            width: width.into(),
+            value,
+        }));
     }
 
     fn read(&self, offset: usize, width: Width) -> u64 {
@@ -626,21 +763,13 @@ impl<D: Device> Sim<D> {
             i.take_wake();
             v
         };
-        self.record(Access::Read {
-            offset,
-            width,
-            value: v,
-        });
+        self.record_io(Dir::Read, offset, width, v);
         v
     }
 
     fn write(&self, offset: usize, width: Width, value: u64) {
         let value = value & width.mask();
-        self.record(Access::Write {
-            offset,
-            width,
-            value,
-        });
+        self.record_io(Dir::Write, offset, width, value);
         let mut i = self.inner.borrow_mut();
         let Inner { device, cx, .. } = &mut *i;
         device.mmio_write(cx, offset, width, value);
@@ -673,7 +802,19 @@ impl<D: Device> Sleep for Sim<D> {
 
 impl<D: Device> Barrier for Sim<D> {
     fn fence(&self, fence: Fence) {
-        self.record(Access::Fence(fence));
+        self.record(Record::Fence(fence));
+    }
+}
+
+/// A `probe` adapter may record into the simulation's own log, so a test
+/// that wraps one effect (`probe::Traced::new(port, "uart", &sim)`) sees
+/// it interleaved with everything else.
+impl<D> Sink for Sim<D> {
+    fn record(&self, at: Instant, r: &Record) {
+        let mut i = self.inner.borrow_mut();
+        if i.tracing {
+            i.trace.push(Stamped { at, record: *r });
+        }
     }
 }
 
@@ -683,6 +824,7 @@ impl<D: Device> Diag for Sim<D> {
             .borrow_mut()
             .logs
             .push((level, device, args.to_string()));
+        self.record(Record::Log { level, device });
     }
 
     fn log_enabled(&self, _level: Level) -> bool {
@@ -695,6 +837,9 @@ impl<D: Device> Diag for Sim<D> {
 
     fn event(&self, event: &Event<'_>) {
         self.inner.borrow_mut().events.push(event.to_string());
+        if let Some(r) = Record::from_event(event) {
+            self.record(r);
+        }
     }
 }
 
@@ -761,14 +906,34 @@ impl<D: Device> Mmio for SimMmio<D> {
     }
 }
 
-/// A buffer in simulated bus memory.
+/// A buffer in simulated bus memory. Every CPU read, write and sync of it
+/// is recorded (tag [`DMA_TAG`]).
 pub struct SimDma<D> {
     sim: Sim<D>,
     addr: BusAddr,
     len: usize,
 }
 
+impl<D: Device> SimDma<D> {
+    fn record(&self, op: DmaOp, offset: usize, len: usize, value: Option<u64>) {
+        self.sim.record(Record::Dma(Dma {
+            tag: DMA_TAG,
+            op,
+            base: self.addr,
+            offset,
+            len,
+            value,
+        }));
+    }
+}
+
 impl<D: Device> DmaBuffer for SimDma<D> {
+    fn sync_for_device(&self, offset: usize, len: usize) {
+        self.record(DmaOp::SyncForDevice, offset, len, None);
+    }
+    fn sync_for_cpu(&self, offset: usize, len: usize) {
+        self.record(DmaOp::SyncForCpu, offset, len, None);
+    }
     fn bus_addr(&self) -> BusAddr {
         self.addr
     }
@@ -783,9 +948,11 @@ impl<D: Device> DmaBuffer for SimDma<D> {
             .cx
             .bus
             .read(self.addr.offset(offset as u64), dst);
+        self.record(DmaOp::Read, offset, dst.len(), Dma::small_value(dst));
     }
     fn write_bytes(&mut self, offset: usize, src: &[u8]) {
         assert!(offset + src.len() <= self.len, "DMA write out of bounds");
+        self.record(DmaOp::Write, offset, src.len(), Dma::small_value(src));
         self.sim
             .inner
             .borrow_mut()
@@ -842,6 +1009,57 @@ mod tests {
         assert_eq!(m.read16(10), 0xdead);
         assert_eq!(m.read8(8), 0xef);
         assert_eq!(sim.trace().len(), 4);
+    }
+
+    #[test]
+    fn records_cover_dma_syncs_sleeps_and_adapters() {
+        let sim = Sim::new(FlatRegs::new(64), DMA_BASE);
+        let mut d = sim.alloc(64, 64);
+        d.write_u32_le(4, 9);
+        d.sync_for_device(0, 64);
+        sim.fence(Fence::DmaWrite);
+        sim.mmio().write32(0, 1);
+        d.sync_for_cpu(4, 4);
+        assert_eq!(d.read_u32_le(4), 9);
+        sim.run(Sleep::sleep(&sim, Duration::from_millis(1)));
+        // An adapter recording into the simulation's log.
+        Sink::record(&sim, sim.now(), &Record::Fence(Fence::Full));
+        let r = sim.records();
+        let ops: Vec<_> = r
+            .iter()
+            .filter_map(|s| s.record.dma().map(|d| d.op))
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                DmaOp::Write,
+                DmaOp::SyncForDevice,
+                DmaOp::SyncForCpu,
+                DmaOp::Read
+            ]
+        );
+        assert_eq!(r[0].record.dma().unwrap().addr(), DMA_BASE.0 + 4);
+        assert!(
+            r.iter()
+                .any(|s| s.record == Record::Sleep(Duration::from_millis(1)))
+        );
+        // `trace()` is still the register-and-fence view.
+        assert_eq!(
+            sim.trace(),
+            [
+                Access::Fence(Fence::DmaWrite),
+                Access::Write {
+                    offset: 0,
+                    width: Width::W32,
+                    value: 1
+                },
+                Access::Fence(Fence::Full)
+            ]
+        );
+        assert_eq!(probe::audit::fences(&r, &[]).count(), 0);
+        assert_eq!(probe::audit::sync(&r, &[]).count(), 0);
+        sim.clear_trace();
+        assert_eq!(sim.records(), []);
     }
 
     #[test]

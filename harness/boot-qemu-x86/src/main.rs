@@ -7,49 +7,27 @@
 //! list.
 //!
 //! Control flow: Multiboot `_start` (boot.rs) → long mode → [`rust_entry`]
-//! → IDT, console, TSC calibration → PCIEXBAR + PCI enumeration →
-//! scenarios → `isa-debug-exit` with 0 if nothing failed.
+//! → IDT, console, TSC calibration → PCIEXBAR + PCI bring-up through
+//! `pure-pci` → the scenarios of `harness/scenarios` → `isa-debug-exit`
+//! with 0 if nothing failed. Everything but the CPU bring-up, the IDT and
+//! the exit path lives in `harness/scenarios` (package `qemu-scenarios`).
 
 #![no_std]
 #![no_main]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 mod boot;
-mod clock;
-mod ctx;
-mod dma;
 mod exit;
-mod hal;
-mod pci;
-mod runner;
-mod scenarios;
-mod uart;
 
 use hal_baremetal::X86PortIo;
 use hw::PortIo;
 
-use ctx::Ctx;
-use dma::BumpDma;
-use hal::QemuHal;
-use pci::{Ecam, PortCfg, WindowAlloc};
-
-/// `-M q35` memory map (QEMU `hw/pci-host/q35.c`, `hw/i386/pc_q35.c`).
-mod q35 {
-    /// Where we put the PCIe ECAM (`PCIEXBAR`); also SeaBIOS's choice.
-    pub const PCIE_ECAM_BASE: u64 = 0xb000_0000;
-    /// 256 MiB: buses 0..255.
-    pub const PCIE_ECAM_SIZE: usize = 0x1000_0000;
-    /// Start of the 32-bit PCI MMIO window we assign BARs from (above the
-    /// 512 MiB of RAM, below the ECAM).
-    pub const PCIE_MMIO_BASE: u64 = 0x8000_0000;
-    /// End (exclusive) of the MMIO window.
-    pub const PCIE_MMIO_END: u64 = 0xb000_0000;
-    /// IOAPIC.
-    pub const IOAPIC_BASE: usize = 0xfec0_0000;
-    /// Local APIC (xAPIC MMIO page).
-    pub const LAPIC_BASE: usize = 0xfee0_0000;
-}
+use scenarios::board::q35;
+use scenarios::bus::{self, HostWindows, PortCfg, Range};
+use scenarios::clock;
+use scenarios::console::UART;
+use scenarios::dma::BumpDma;
+use scenarios::hal::QemuHal;
+use scenarios::stack::StackGuard;
+use scenarios::{Ctx, println};
 
 unsafe extern "C" {
     static __image_start: u8;
@@ -78,7 +56,10 @@ fn mask_pics(io: X86PortIo) {
 /// cleared.
 pub extern "C" fn rust_entry() -> ! {
     boot::install_idt();
-    uart::UART.init();
+    UART.init();
+    // SAFETY: `__stack_bottom..__stack_top` is the stack `_start` gave us;
+    // nothing runs below this frame yet and no interrupt is enabled.
+    let stack = unsafe { StackGuard::paint(sym_addr!(__stack_bottom), sym_addr!(__stack_top)) };
     // SAFETY: ring 0, single CPU; the port space is shared with the console
     // and the scenarios by convention (each device's ports have one owner).
     let ports = unsafe { X86PortIo::new() };
@@ -101,11 +82,11 @@ pub extern "C" fn rust_entry() -> ! {
     println!(
         "  tsc {} kHz ({reference:?})  uart {:#x}",
         clock::frequency_hz() / 1000,
-        uart::BASE
+        scenarios::console::BASE
     );
 
     let port_cfg = PortCfg::new(ports);
-    if let Some((before, after)) = pci::program_pciexbar(&port_cfg, q35::PCIE_ECAM_BASE) {
+    if let Some((before, after)) = bus::program_pciexbar(&port_cfg, q35::PCIE_ECAM_BASE) {
         println!(
             "  pciexbar {:#x} (enabled {}, base {:#x}, {} MiB) -> {:#x}",
             before.raw,
@@ -118,20 +99,35 @@ pub extern "C" fn rust_entry() -> ! {
         println!("  00:00.0 is not a Q35 MCH; ECAM may not be live");
     }
     // SAFETY: the ECAM window we just programmed, mapped uncached by the
-    // boot page tables, touched only through this value (and read-only
-    // through `PortCfg` in one scenario).
-    let cfg = unsafe { Ecam::new(q35::PCIE_ECAM_BASE as *mut u8, q35::PCIE_ECAM_SIZE) };
-    let mut window = WindowAlloc::new(q35::PCIE_MMIO_BASE, q35::PCIE_MMIO_END);
-    let pci = pci::enumerate(&cfg, &mut window, (cfg.buses() - 1) as u8);
-    println!(
-        "  ecam {:#x} (+{:#x})  pci mmio {:#x}..{:#x} used up to {:#x}  {} function(s)",
-        q35::PCIE_ECAM_BASE,
-        q35::PCIE_ECAM_SIZE,
-        q35::PCIE_MMIO_BASE,
-        q35::PCIE_MMIO_END,
-        window.cursor(),
-        pci.len()
-    );
+    // boot page tables, touched only through `pure-pci` and the scenarios'
+    // `FunctionConfig`s (and read-only through `PortCfg` in one scenario).
+    let cfg = unsafe { bus::ecam(q35::PCIE_ECAM_BASE as usize, q35::PCIE_ECAM_SIZE) };
+    let hal = QemuHal::new();
+    // SeaBIOS assigned everything already; we lay it out again from
+    // scratch (`Config::reassign`), memory from our window and I/O from the
+    // top quarter of the port space, where SeaBIOS puts it too, clear of
+    // the ISA devices below 0x1000.
+    let host = HostWindows {
+        io: Some(Range::new(0xc000, 0xffff)),
+        mem: Some(Range::new(q35::PCIE_MMIO_BASE, q35::PCIE_MMIO_END - 1)),
+        ..HostWindows::default()
+    };
+    let pci = match bus::bring_up(&hal, cfg, host) {
+        Ok((pci, out)) => {
+            println!(
+                "  ecam {:#x} (+{:#x})  pci mmio {:#x}..{:#x}  {} function(s), {} resource(s) assigned, {} failed",
+                q35::PCIE_ECAM_BASE,
+                q35::PCIE_ECAM_SIZE,
+                q35::PCIE_MMIO_BASE,
+                q35::PCIE_MMIO_END,
+                pci.len(),
+                out.assigned,
+                out.failed
+            );
+            pci
+        }
+        Err(e) => panic!("pci bring-up: {e}"),
+    };
 
     // SAFETY: `__dma_start..__dma_end` is RAM the linker script reserves
     // after the stacks, 2 MiB aligned, used by nothing else; bus == CPU
@@ -139,15 +135,16 @@ pub extern "C" fn rust_entry() -> ! {
     let dma = unsafe { BumpDma::new(sym_addr!(__dma_start), sym_addr!(__dma_end)) };
 
     let mut ctx = Ctx {
-        hal: QemuHal::new(),
+        hal,
         pci,
         dma,
+        stack: Some(stack),
         cfg,
         port_cfg,
         ports,
     };
 
-    let summary = runner::run_all(&mut ctx, scenarios::ALL);
+    let summary = scenarios::run_all(&mut ctx, scenarios::ALL);
     println!();
     println!(
         "boot-qemu-x86: {} passed, {} failed, {} skipped; dma used {} KiB, {} KiB free",
@@ -157,7 +154,7 @@ pub extern "C" fn rust_entry() -> ! {
         ctx.dma.used() / 1024,
         ctx.dma.remaining() / 1024
     );
-    uart::UART.flush();
+    UART.flush();
     exit::exit(if summary.failed == 0 {
         exit::EXIT_PASS
     } else {
@@ -169,6 +166,6 @@ pub extern "C" fn rust_entry() -> ! {
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     println!();
     println!("PANIC: {info}");
-    uart::UART.flush();
+    UART.flush();
     exit::exit(exit::EXIT_FAIL)
 }

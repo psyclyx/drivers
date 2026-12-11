@@ -10,7 +10,7 @@ sequences: no `clocksource`/`clock_event_device`, no cpuhp, no vDSO, no
 The timer is system registers (`CNTFRQ_EL0`, `CNTVCT_EL0`, `CNTV_*_EL0`,
 `CNTKCTL_EL1`, ...), which a `forbid(unsafe)` crate cannot touch, so the
 driver is generic over a `SysReg` trait the caller implements (`mrs`/`msr`
-on bare metal; `harness/boot-qemu/src/scenarios/arm_timer.rs` has one) and
+on bare metal; `harness/scenarios/src/arm_timer.rs` has one) and
 ships `MemFrame`, the implementation over an MMIO frame, which the model
 and tests use.
 

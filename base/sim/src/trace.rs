@@ -1,46 +1,24 @@
-//! Questions a test asks of a recorded register trace.
+//! Questions a test asks of a recorded register trace: `probe::query`
+//! over [`Sim::trace`](crate::Sim::trace).
 //!
 //! Every driver's scenario tests check register *order* ("the doorbell
 //! store comes after the descriptor write", "`CC.EN` is written once") by
-//! scanning [`Sim::trace`](crate::Sim::trace). These are the three scans
-//! they all wrote.
+//! scanning the trace. The scans are [`probe::query`]'s, so the same
+//! assertion runs on a simulated trace, on [`Sim::records`](crate::Sim::records)
+//! (which adds DMA accesses, syncs, sleeps and events) and on a ring
+//! captured from real hardware. `find_write` and `count_writes` are
+//! `probe`'s functions; [`writes`] keeps returning `sim`'s [`Width`].
 
 use crate::{Access, Width};
-
-/// Index of the first write to `offset` (any width) whose value satisfies
-/// `pred`, or `None`.
-#[must_use]
-pub fn find_write(trace: &[Access], offset: usize, pred: impl Fn(u64) -> bool) -> Option<usize> {
-    trace.iter().position(
-        |a| matches!(a, Access::Write { offset: o, value, .. } if *o == offset && pred(*value)),
-    )
-}
-
-/// How many writes (any width) hit `offset`.
-#[must_use]
-pub fn count_writes(trace: &[Access], offset: usize) -> usize {
-    trace
-        .iter()
-        .filter(|a| matches!(a, Access::Write { offset: o, .. } if *o == offset))
-        .count()
-}
+pub use probe::query::{count_writes, find_write};
 
 /// Every write to `offset`, in order, as `(width, value)`.
 #[must_use]
 pub fn writes(trace: &[Access], offset: usize) -> Vec<(Width, u64)> {
-    trace
-        .iter()
-        .filter_map(|a| match a {
-            Access::Write {
-                offset: o,
-                width,
-                value,
-            } if *o == offset => Some((*width, *value)),
-            _ => None,
-        })
+    probe::query::writes(trace, offset)
+        .map(|(w, v)| (w.into(), v))
         .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,7 +12,9 @@
 
 use core::arch::global_asm;
 
-use crate::{println, semihosting};
+use scenarios::println;
+
+use crate::semihosting;
 
 global_asm!(
     r#"

@@ -9,7 +9,7 @@
  *                starts here.
  *
  * In RAM, in order: .text (boot code and vectors first), .rodata, .data,
- * .bss, a 256 KiB stack, then a 2 MiB-aligned 16 MiB region handed to the
+ * .bss, a 1 MiB stack, then a 2 MiB-aligned 16 MiB region handed to the
  * DMA bump allocator. The DMA region is only symbols, not a section, so it
  * costs nothing in the ELF.
  */
@@ -43,7 +43,7 @@ SECTIONS
 
     .stack (NOLOAD) : ALIGN(4096) {
         __stack_bottom = .;
-        . += 0x40000;
+        . += 0x100000;
         __stack_top = .;
     }
 

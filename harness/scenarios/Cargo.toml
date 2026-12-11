@@ -1,0 +1,122 @@
+[package]
+name = "qemu-scenarios"
+description = "The QEMU scenarios and their runner, shared by the bare-metal harnesses boot-qemu (aarch64 virt) and boot-qemu-x86 (q35)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "scenarios"
+
+[package.metadata.drivers]
+role = "harness"
+
+# A root workspace member so `cargo fmt`/`clippy` and the bare-target builds
+# of scripts/check.sh see it with no features (the runner, the basics, both
+# consoles); the boot crates build it with their scenario features on.
+[dependencies]
+hw.workspace = true
+hal-baremetal.workspace = true
+pci.workspace = true
+# One optional dependency per driver scenario; the feature of the same name
+# (below) turns the scenario on.
+nvme = { workspace = true, optional = true }
+ahci = { workspace = true, optional = true }
+ufs = { workspace = true, optional = true }
+sdhci = { workspace = true, optional = true }
+xhci = { workspace = true, optional = true }
+usb = { workspace = true, optional = true, features = ["xhci"] }
+usb-uas = { workspace = true, optional = true }
+usb-audio = { workspace = true, optional = true }
+e1000e = { workspace = true, optional = true }
+igb = { workspace = true, optional = true }
+hda = { workspace = true, optional = true }
+virtio = { workspace = true, optional = true }
+bochs = { workspace = true, optional = true }
+arm-timer = { workspace = true, optional = true }
+gic = { workspace = true, optional = true }
+pl031 = { workspace = true, optional = true }
+pit = { workspace = true, optional = true }
+hpet = { workspace = true, optional = true }
+apic = { workspace = true, optional = true }
+rtc-cmos = { workspace = true, optional = true }
+i8042 = { workspace = true, optional = true }
+ipmi = { workspace = true, optional = true }
+tpm = { workspace = true, optional = true }
+i2c = { workspace = true, optional = true }
+i2c-i801 = { workspace = true, optional = true }
+# The spec crates scenarios name directly.
+scsi = { workspace = true, optional = true }
+fb = { workspace = true, optional = true }
+
+# The consoles are drivers too: PL011 on virt, the 8250 at COM1 on q35.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+pl011.workspace = true
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+uart8250.workspace = true
+
+[features]
+default = []
+# Scenarios that run on either machine.
+nvme = ["dep:nvme"]
+ahci = ["dep:ahci"]
+e1000e = ["dep:e1000e"]
+hda = ["dep:hda"]
+virtio = ["dep:virtio", "dep:scsi"]
+bochs = ["dep:bochs", "dep:fb"]
+bochs-hold = ["bochs"]                              # keep the test pattern up for scripts/qemu-screendump.sh
+igb = ["dep:igb"]
+xhci = ["dep:xhci"]
+usb = ["dep:usb", "dep:scsi", "xhci"]
+usb-classes = ["usb", "dep:usb-uas", "dep:usb-audio"]
+pci = []                                            # pure-pci is always in; this adds pci_port_services
+ufs = ["dep:ufs", "dep:scsi"]
+sdhci = ["dep:sdhci"]
+# Bring nvme + ahci + virtio-blk (virt) or nvme + ahci + hda (q35) up at once
+# on `PollingHal`, round-robin, without an executor.
+concurrent = ["nvme", "ahci", "virtio", "hda"]
+# aarch64 `virt` only.
+arm-timer = ["dep:arm-timer"]
+gic = ["dep:gic", "arm-timer"]
+pl011 = []
+pl031 = ["dep:pl031"]
+# x86 q35 only: PC platform devices at fixed ports/addresses.
+pit = ["dep:pit"]
+hpet = ["dep:hpet"]
+apic = ["dep:apic", "dep:hpet"]                    # the HPET is the interrupt source it routes
+rtc-cmos = ["dep:rtc-cmos"]
+i8042 = ["dep:i8042"]
+uart8250 = []
+ipmi = ["dep:ipmi"]
+tpm = ["dep:tpm"]
+i2c-i801 = ["dep:i2c-i801", "dep:i2c"]
+# Deliberately take a CPU exception to check the vector table and the
+# exit-code plumbing; the run must end with status 2.
+selftest-exception = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# Caller side of the boundary: unsafe is allowed, every block justified.
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+module_name_repetitions = "allow"
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+inline_always = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+# No allocator: a scenario's `Err` carries its message in an inline buffer.
+result_large_err = "allow"
+doc_markdown = "allow"

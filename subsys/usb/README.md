@@ -123,7 +123,7 @@ module. Faults: `ModelHost::inject(Fault)`, per-device `DeviceFaults`,
 `ModelHost::vanish()`.
 
 QEMU (`scripts/qemu-run.sh`, scenario `usb_storage_and_keyboard` in
-`harness/boot-qemu/src/scenarios/usb.rs`, feature `usb`): on bare-metal
+`harness/scenarios/src/usb.rs`, feature `usb`): on bare-metal
 aarch64 against `qemu-xhci`, using only `pure-xhci` + `pure-usb`, the root
 hub is activated, a SuperSpeed `usb-storage` (port 1) and a high-speed
 `usb-kbd` (port 6) are enumerated and configured, the disk answers
@@ -133,7 +133,7 @@ keyboard gets SET_PROTOCOL, SET_IDLE, LEDs on and off, and one pending
 report transfer that is then cancelled. PASS in about 0.5 s.
 
 Streams and isochronous transfers over `XhciHost` run against QEMU in
-`harness/boot-qemu/src/scenarios/usb_classes.rs` (feature `usb-classes`):
+`harness/scenarios/src/usb_classes.rs` (feature `usb-classes`):
 `usb_uas_streams` on a second `qemu-xhci` with `usb-uas` + `scsi-hd`
 (`pure-usb-uas` allocates 4 streams on each of the status, data-in and
 data-out pipes from 16 spare rings; INQUIRY, READ CAPACITY, WRITE(10), then

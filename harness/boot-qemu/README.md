@@ -44,10 +44,12 @@ nix-shell ../../default.nix -A shell --run 'cargo fmt --check'     # root `cargo
 nix-shell ../../default.nix -A shell --run 'cargo run --release --features nvme,xhci'   # runner = scripts/qemu-run.sh
 ```
 
-Features: `nvme` and `xhci` pull in the driver crates (path dependencies) and
-add their scenarios; `mmu` boots with the MMU on; `selftest-exception`
-deliberately faults. The default feature set is empty so the crate builds
-even if a driver crate is mid-change; the run script enables `nvme,xhci`.
+Features: each scenario feature (`nvme`, `xhci`, `virtio`, `concurrent`, ...)
+forwards to the same feature of `harness/scenarios`, which pulls in the
+driver crate and adds its scenarios; `mmu` boots with the MMU on;
+`selftest-exception` deliberately faults. The default feature set is empty
+so the crate builds even if a driver crate is mid-change; the run script
+enables every scenario feature (its `FEATURES` line is the list).
 
 The binary lands at `harness/boot-qemu/target/aarch64-unknown-none/release/boot-qemu`.
 
@@ -116,36 +118,28 @@ the MMU. A boot prints the concrete numbers.
   status 2, so a stray access is a diagnosed failure, not a hang.
   `--features selftest-exception` adds a scenario that executes `brk #0` to
   prove this path.
-* **UART** (`src/uart.rs`): PL011, polled TX, `core::fmt::Write`, `print!`/
-  `println!`. The register block is a `hal_baremetal::VolatileMmio`, so even
-  the console uses the driver-facing trait.
-* **Clock** (`src/clock.rs`, `src/hal.rs`): `CNTPCT_EL0 / CNTFRQ_EL0` scaled
-  to nanoseconds feeds `hal_baremetal::BusyWaitHal`. `QemuHal` wraps it to
-  route `log!` output to the console; time, sleep and fences are the
-  reference implementation's.
-* **PCI** (`src/pci.rs`): config access is behind a `ConfigSpace` trait with
-  an `Ecam` implementation over `VolatileMmio`, so the walker can run over an
-  x86 ECAM later. With no firmware, the harness does what firmware would:
-  depth-first over bridges (bus numbers, memory windows at 1 MiB granularity,
-  secondary bus reset), size every BAR with the all-ones probe, allocate
-  naturally aligned addresses from the MMIO window (minimum 4 KiB), program
-  32- and 64-bit BARs, enable memory decoding and bus mastering. I/O BARs and
-  expansion ROMs are left disabled. MSI/MSI-X/PCIe capability presence is
-  recorded (MSI-X table size and BAR), not configured. Verified with devices
-  behind `pcie-root-port`s and with virtio-net's I/O BAR present.
-* **DMA** (`src/dma.rs`): a bump allocator over the 16 MiB region producing
-  `hal_baremetal::CoherentDma` buffers, zeroed, with identity bus mapping.
-  With the MMU disabled, AArch64 treats every data access as
-  Device-nGnRnE: nothing is cached, so the CPU's and the device's views of
-  RAM agree and the no-op `sync_for_device`/`sync_for_cpu` are correct.
-  `aarch64-unknown-none` compiles with `+strict-align`, so no code in the
-  image issues the unaligned accesses that Device memory would fault on.
-* **Runner** (`src/runner.rs`): `Scenario { name, run }` in a const slice;
-  each prints `PASS name (ms)`, `FAIL name: reason` or `SKIP name: reason`.
-  Failure messages are formatted into a fixed 192-byte buffer (no allocator).
-  Exit status is 0 iff nothing failed.
+* **Everything else is shared with boot-qemu-x86** in `harness/scenarios`
+  (package `qemu-scenarios`, lib `scenarios`; see its README): the
+  console (`console.rs`: the PL011 through `pure-pl011`'s register map and
+  `io::put`), the clock (`clock/aarch64.rs`: `CNTPCT_EL0 / CNTFRQ_EL0` in
+  nanoseconds feeding `hal_baremetal::BusyWaitHal` and `PollingHal`, wrapped
+  by `hal.rs` to route `log!` output to the console), PCI (`bus.rs`:
+  `pure-pci`'s `Controller::bring_up` over its `Ecam`, from scratch: scan,
+  bus numbers, BAR and bridge-window sizing and assignment from the
+  32-bit window, programming, bridge enables; then memory decoding and bus
+  mastering on every endpoint), DMA (`dma.rs`: a bump allocator over the
+  16 MiB region producing zeroed `CoherentDma` buffers; with the MMU off
+  every access is Device-nGnRnE, so the no-op `sync_for_*` are correct, and
+  `+strict-align` keeps unaligned accesses out of the image), the runner
+  (`runner.rs`) and every scenario (`<driver>.rs`). `main.rs` paints the
+  1 MiB stack (`stack.rs`); the runner fails a scenario that reaches its
+  lowest 4 KiB and prints the high-water mark (about 280 KiB with every
+  feature on).
 
 ## Scenarios
+
+Every scenario lives in `harness/scenarios/src/<driver>.rs` (shared with
+boot-qemu-x86); the rows below are the ones this machine runs.
 
 | Scenario                 | Feature | Status | What it checks |
 |--------------------------|---------|--------|----------------|
@@ -167,6 +161,7 @@ the MMU. A boot prints the concrete numbers.
 | `pl011_loopback`         | `pl011` | PASS   | `pure-pl011` on the second UART `pl011@9040000`: id, `pl011_startup`, 115200 8N1 from 24 MHz, `CR.LBE` loopback, 64 bytes out and back error-free, drain, shutdown (SKIP without a second `-serial`) |
 | `gic_timer_irq`          | `gic` (+`arm-timer`) | PASS | `pure-gic` with real interrupts, `PSTATE.I` still masked: Linux's GICv3 bring-up (or GICv2 by `PIDR2`), the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged from `ICC_IAR1_EL1` ~1.1 ms after arming, then an SGI to self and a software-pended SPI, each EOId |
 | `pci_port_services`      | `pci`   | PASS   | `pure-pci` over the ECAM with a `pcie-root-port` (slot 1) and a `pci-testdev` behind it: enumerate keeping the harness's buses and BARs and match every function and BAR it found; the root port's link, slot capabilities, slot commands through the command-completed handshake, AER root enable, ACS, MSI-X programmed through its own table; a secondary bus reset that clears the test device's BAR0, the wait for it, and reprogramming |
+| `concurrent_bring_up`    | `concurrent` | PASS | nvme + ahci + virtio-blk brought up at once on `PollingQemuHal` (sleep = `hw::time::Deadline`), three pinned futures in `hw::exec::Task`s polled round-robin by a loop that also checksums; asserts all three finish, every device's milestone span overlaps another's, at least two are split by another device's milestones, and the loop had passes to itself (see `harness/scenarios/src/concurrent.rs`) |
 
 Milestone 1 output (QEMU 11.1.2, `cortex-a57`):
 
@@ -265,7 +260,7 @@ Collected while integrating; the drivers were not modified.
 * `error::Invalid` and `prp::PrpError` implement only `Debug`, while
   `Error` implements `Display`. A caller turning `ReadWrite::write()` or
   `build_contiguous_prps()` failures into messages needs a second adapter
-  (`err_dbg` in `scenarios/nvme.rs`). Both should implement `Display` and
+  (`err_dbg` in `harness/scenarios/src/nvme.rs`). Both should implement `Display` and
   `core::error::Error`.
 * `build_contiguous_prps(page, addr, len, None::<&mut D>)` forces the caller
   to name a buffer type even when no list is passed. A no-list variant (as
@@ -310,7 +305,7 @@ Collected while integrating; the drivers were not modified.
   raw bytes. A helper taking `&[u8; 8]` and `Speed` would centralise it.
 * The `FnMut() -> Option<CommandCompletionEvent>` / `TransferEvent` event
   sources worked well with a single-threaded poll of interrupter 0
-  (`Events` in `scenarios/xhci.rs`); the harness drops port-change events
+  (`Events` in `harness/scenarios/src/xhci.rs`); the harness drops port-change events
   while waiting, which a real stack would queue.
 
 `hal-baremetal`

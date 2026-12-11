@@ -26,7 +26,7 @@ IMG_DIR="${BOOT_QEMU_IMG_DIR:-/tmp/boot-qemu}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
 # BOOT_QEMU_FEATURES= (empty) or --features "" for milestone 1 only.
-FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,igb,hda,virtio,usb,usb-classes,arm-timer,pl011,pl031,gic,pci,ufs,bochs}"
+FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,igb,hda,virtio,usb,usb-classes,arm-timer,pl011,pl031,gic,pci,ufs,bochs,concurrent}"
 PROFILE=release
 BUILD=1
 ELF=""

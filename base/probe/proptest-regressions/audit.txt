@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f6a791434b5c481fd210a0b5449a5a099390fc38d1d86316f7631ada1470f8e4 # shrinks to lo = 0, len = 1, rs = []
+cc 44b79ad6380aa832ede66d8e4df74c247b1be0a920c980276fd22a7d2168faf6 # shrinks to t = [Dma(Dma { tag: "b", op: Read, base: BusAddr(4096), offset: 0, len: 1, value: None })]

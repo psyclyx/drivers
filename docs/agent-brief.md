@@ -12,7 +12,7 @@ reasonable decisions and record them in the README. Do not run `git commit`.
 3. All of `base/hw/src` and `base/sim/src`.
 4. The two existing crates closest to yours (named in your task), fully:
    `src/`, `tests/common/mod.rs`, `benches/`, `README.md`, and the model.
-5. `harness/boot-qemu/src/scenarios/<closest>.rs` for a real integration.
+5. `harness/scenarios/src/<closest>.rs` for a real integration.
 
 ## Tooling
 
@@ -45,7 +45,7 @@ with `git -C reference/linux sparse-checkout add <path>`).
   the model conventions, `examples/<dev>_wasm_demo.rs` that builds for
   `wasm32-wasip1` and runs under `wasmtime`.
 - A `boot-qemu` scenario when QEMU emulates the device:
-  `harness/boot-qemu/src/scenarios/<dev>.rs` behind a cargo feature `<dev>`.
+  `harness/scenarios/src/<dev>.rs` behind a cargo feature `<dev>`.
   Several authors work concurrently: re-read `scenarios/mod.rs`,
   `harness/boot-qemu/Cargo.toml` and `scripts/qemu-run.sh` immediately
   before each edit, make one-line additions only, never reorder or
