@@ -1,0 +1,25 @@
+[package]
+name = "pure-ufs"
+description = "Pure, verified, no_std UFS host controller (UFSHCI) driver: the hardware knowledge of Linux drivers/ufs/core/ufshcd.c, ufs-mcq.c and ufshcd-pci.c without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-scsi = { path = "../pure-scsi" }
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+pure-sim = { path = "../pure-sim" }
+pure-ufs-model = { path = "../pure-ufs-model" }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

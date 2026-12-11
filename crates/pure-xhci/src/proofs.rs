@@ -5,9 +5,12 @@
 
 use crate::ring::RingIndex;
 use crate::wire::context::{
-    EndpointContext, EpState, EpType, InputControlContext, SlotContext, SlotState, dci,
+    EndpointContext, EpState, EpType, InputControlContext, SlotContext, SlotState, StreamContext,
+    dci, stream_sizing,
 };
-use crate::wire::td::{Chunks, TD_SIZE_MAX, count_trbs, len_to_boundary, td_size};
+use crate::wire::td::{
+    Chunks, TD_SIZE_MAX, count_trbs, isoch_burst, isoch_packets, len_to_boundary, td_size,
+};
 use crate::wire::trb::{Command, CompletionCode, Trb, TrbType};
 use crate::wire::usb::SetupPacket;
 
@@ -352,4 +355,72 @@ fn ring_index_distance_matches_walk() {
         assert!(guard <= 12);
     }
     assert_eq!(r.distance(from, to), n);
+}
+
+/// TBC/TLBPC stay in their fields and, at SuperSpeed with at most four
+/// bursts, describe exactly the TD's packets (spec 4.11.2.3).
+#[kani::proof]
+fn isoch_burst_fields_describe_the_td() {
+    let version: u16 = kani::any();
+    let ss: bool = kani::any();
+    let max_burst: u8 = kani::any();
+    let packets: u32 = kani::any();
+    kani::assume(max_burst < 16 && packets >= 1 && packets <= 64);
+    let (tbc, tlbpc) = isoch_burst(version, ss, max_burst, packets);
+    assert!(tbc <= 3 && tlbpc <= 15);
+    if version < 0x100 {
+        assert!(tbc == 0 && tlbpc == 0);
+    } else if ss {
+        let per = u32::from(max_burst) + 1;
+        if packets.div_ceil(per) <= 4 {
+            assert_eq!(u32::from(tbc) * per + u32::from(tlbpc) + 1, packets);
+        }
+    } else if packets <= 16 {
+        assert!(tbc == 0 && u32::from(tlbpc) + 1 == packets);
+    }
+}
+
+/// `isoch_packets` covers the buffer with the fewest packets, at least one.
+#[kani::proof]
+fn isoch_packets_cover_the_buffer() {
+    let len: u32 = kani::any();
+    let maxp = any_max_packet();
+    kani::assume(len <= 0x1_ffff);
+    let n = isoch_packets(len, maxp);
+    let m = u32::from(maxp);
+    assert!(n >= 1 && n * m >= len);
+    assert!(len == 0 || (n - 1) * m < len);
+}
+
+/// The stream array is a power of two the host supports, holds every
+/// stream plus the reserved entry 0, and MaxPStreams encodes its size.
+#[kani::proof]
+fn stream_sizing_is_consistent() {
+    let req: u16 = kani::any();
+    let comp_exp: u8 = kani::any();
+    let host_exp: u8 = kani::any();
+    kani::assume(comp_exp <= 16 && host_exp <= 15);
+    let comp = if comp_exp == 0 { 0 } else { 1u32 << comp_exp };
+    let host = 1u32 << (host_exp + 1);
+    if let Some(s) = stream_sizing(req, comp, host) {
+        assert!(s.streams >= 1);
+        assert!(u32::from(s.streams) <= u32::from(req) && u32::from(s.streams) <= comp);
+        assert!(s.entries.is_power_of_two() && s.entries <= host);
+        assert!(u32::from(s.streams) < s.entries);
+        assert!(s.max_pstreams <= 15 && s.entries == 1u32 << (s.max_pstreams + 1));
+    } else {
+        assert!(host < 4 || req == 0 || comp == 0);
+    }
+}
+
+/// A Stream Context survives encode/decode.
+#[kani::proof]
+fn stream_context_roundtrip() {
+    let s = StreamContext {
+        dequeue: kani::any::<u64>() & !0xf,
+        dcs: kani::any(),
+        sct: kani::any::<u8>() & 7,
+        stopped_edtla: kani::any::<u32>() & 0xff_ffff,
+    };
+    assert_eq!(StreamContext::from_bytes(&s.to_bytes()), s);
 }

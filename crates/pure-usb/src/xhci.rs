@@ -40,16 +40,16 @@ use pure_xhci::wire::context::HostInfo;
 use pure_xhci::wire::usb as xusb;
 use pure_xhci::wire::{
     Command, CommandCompletionEvent, CompletionCode, EndpointContext, Event, SlotContext,
-    SlotState, TransferEvent, dci,
+    SlotState, StreamContext, TransferEvent, dci, stream_sizing,
 };
 use pure_xhci::xfer::{
-    BulkRequest, CancelAction, Completion as XCompletion, ControlRequest, Interrupter, Recovery,
-    TransferRing,
+    BulkRequest, CancelAction, Completion as XCompletion, ControlRequest, Interrupter,
+    IsochRequest, Recovery, TransferRing,
 };
 
 use crate::host::{
-    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, PortOp, Topology, Transfer,
-    TransferError,
+    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, PortOp, Topology,
+    Transfer, TransferError,
 };
 use crate::wire::ch9::{SetupPacket, Speed};
 use crate::wire::hub::{PortChange, PortStatus, link_state, port_feature};
@@ -80,8 +80,43 @@ struct Ep {
     address: u8,
     dci: u8,
     max_packet: u16,
-    /// Halted with this TR Dequeue to restore (`Recovery::ResetEndpoint`).
-    halted: Option<(BusAddr, bool)>,
+    /// Halted with this TR Dequeue (and stream) to restore
+    /// (`Recovery::ResetEndpoint`).
+    halted: Option<(BusAddr, bool, u16)>,
+    /// An isochronous endpoint.
+    isoch: bool,
+    /// The Endpoint Context's Max Burst Size (SuperSpeed `bMaxBurst`).
+    max_burst: u8,
+    /// The companion's MaxStreams exponent (0: no streams).
+    max_streams_exp: u8,
+    /// Stream IDs `1..=streams` allocated; 0 for a plain ring.
+    streams: u16,
+    /// With streams: the ring slot whose buffer holds the Stream Context
+    /// Array, and the slot of stream 1 (stream `s` uses `first_stream + s - 1`).
+    array: u8,
+    first_stream: u8,
+}
+
+impl Ep {
+    /// The ring slot carrying `stream` (0 for a plain endpoint at slot `own`).
+    const fn ring_for(&self, own: usize, stream: u16) -> Option<usize> {
+        if self.streams == 0 {
+            if stream == 0 { Some(own) } else { None }
+        } else if stream == 0 || stream > self.streams {
+            None
+        } else {
+            Some(self.first_stream as usize + stream as usize - 1)
+        }
+    }
+    /// Does this endpoint use ring slot `k` (it sits at slot `own`)?
+    const fn uses(&self, own: usize, k: usize) -> bool {
+        self.address != 0
+            && (own == k
+                || (self.streams > 0
+                    && (k == self.array as usize
+                        || (k >= self.first_stream as usize
+                            && k < self.first_stream as usize + self.streams as usize))))
+    }
 }
 
 /// One slot's state and memory.
@@ -95,7 +130,7 @@ struct Slot<D, const EPS: usize> {
     out: DeviceContext<D>,
     input: InputContext<D>,
     ep0: TransferRing<D>,
-    ep0_halted: Option<(BusAddr, bool)>,
+    ep0_halted: Option<(BusAddr, bool, u16)>,
     rings: [TransferRing<D>; EPS],
     eps: [Ep; EPS],
 }
@@ -297,6 +332,7 @@ fn route<D: DmaBuffer, const EPS: usize>(slots: &mut [Slot<D, EPS>], inbox: &mut
     }
 }
 
+#[allow(clippy::many_single_char_names)]
 fn route_transfer<D: DmaBuffer, const EPS: usize>(
     slots: &mut [Slot<D, EPS>],
     inbox: &mut Inbox,
@@ -306,8 +342,8 @@ fn route_transfer<D: DmaBuffer, const EPS: usize>(
         return;
     };
     let s = &mut slots[i];
-    let (address, ring, halted) = if t.ep_id == 1 {
-        (0, &mut s.ep0, &mut s.ep0_halted)
+    let (address, ring, halted, stream) = if t.ep_id == 1 {
+        (0, &mut s.ep0, &mut s.ep0_halted, 0)
     } else {
         let Some(e) = s
             .eps
@@ -316,11 +352,41 @@ fn route_transfer<D: DmaBuffer, const EPS: usize>(
         else {
             return;
         };
-        (s.eps[e].address, &mut s.rings[e], &mut s.eps[e].halted)
+        let ep = s.eps[e];
+        // With streams the event names a TRB on one stream's ring (the
+        // event carries no stream ID; Linux looks the TRB up in the
+        // stream's address map, `xhci_dma_to_transfer_ring`).
+        let (k, stream) = if ep.streams == 0 {
+            (e, 0)
+        } else {
+            let Some(st) = (1..=ep.streams).find(|&st| {
+                ep.ring_for(e, st)
+                    .is_some_and(|k| s.rings[k].ring().index_of(BusAddr(t.trb_pointer)).is_some())
+            }) else {
+                return;
+            };
+            (ep.ring_for(e, st).unwrap_or(e), st)
+        };
+        (ep.address, &mut s.rings[k], &mut s.eps[e].halted, stream)
     };
-    if let XCompletion::Done(d) = ring.complete(t) {
+    // A skipped isochronous TD is reported and the same event fed again.
+    loop {
+        let d = match ring.complete(t) {
+            XCompletion::Done(d) => d,
+            XCompletion::Skipped(d) => {
+                inbox.push(Completion {
+                    device: DeviceHandle(s.id),
+                    endpoint: address,
+                    token: d.token,
+                    transferred: 0,
+                    status: status_of(d.code),
+                });
+                continue;
+            }
+            _ => return,
+        };
         if let Recovery::ResetEndpoint { dequeue, dcs } = d.recovery {
-            *halted = Some((dequeue, dcs));
+            *halted = Some((dequeue, dcs, stream));
         }
         inbox.push(Completion {
             device: DeviceHandle(s.id),
@@ -329,6 +395,7 @@ fn route_transfer<D: DmaBuffer, const EPS: usize>(
             transferred: d.transferred,
             status: status_of(d.code),
         });
+        return;
     }
 }
 
@@ -349,19 +416,22 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> XhciHost<M, D,
         let quirks = ctrl.quirks().with(XQuirks::NO_SOFT_RETRY);
         let hci = ctrl.hci_version();
         let slots = memory.map(|m| -> pure_xhci::Result<Slot<D, EPS>> {
+            // One pass, no intermediate arrays of `Result`s: an `XhciHost`
+            // is large (rings carry their in-flight TD tables) and a
+            // bare-metal caller's stack is small.
             let mut err = None;
-            let rings = m.rings.map(|b| {
-                TransferRing::new(b, trbs_per_segment, quirks, hci).map_err(|e| {
-                    err = Some(e);
-                })
-            });
+            let rings =
+                m.rings.map(
+                    |b| match TransferRing::new(b, trbs_per_segment, quirks, hci) {
+                        Ok(r) => Some(r),
+                        Err(e) => {
+                            err = Some(e);
+                            None
+                        }
+                    },
+                );
             if let Some(e) = err {
                 return Err(e);
-            }
-            // Every entry is Ok here.
-            let rings = rings.map(Result::ok);
-            if rings.iter().any(Option::is_none) {
-                return Err(pure_xhci::Error::Protocol);
             }
             Ok(Slot {
                 id: 0,
@@ -464,9 +534,30 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> XhciHost<M, D,
         ctrl.command(&mut cx, cmd).await
     }
 
-    /// Reset Endpoint + Set TR Dequeue Pointer on a halted endpoint, then
-    /// ring it if TDs remain (Linux `xhci_handle_halted_endpoint` /
-    /// `xhci_endpoint_reset` on a halted endpoint).
+    /// Ring every stream (or the plain ring) of endpoint `e` that still
+    /// has TDs queued.
+    fn ring_pending<H: Hal>(&self, hal: &H, i: usize, e: usize) {
+        let s = &self.slots[i];
+        let ep = s.eps[e];
+        if ep.streams == 0 {
+            if s.rings[e].in_flight() > 0 {
+                self.ctrl.doorbells().ring(hal, s.id, ep.dci, 0);
+            }
+            return;
+        }
+        for st in 1..=ep.streams {
+            if let Some(k) = ep.ring_for(e, st)
+                && s.rings[k].in_flight() > 0
+            {
+                self.ctrl.doorbells().ring(hal, s.id, ep.dci, st);
+            }
+        }
+    }
+
+    /// Reset Endpoint + Set TR Dequeue Pointer on a halted endpoint (for
+    /// the stream that halted), then ring it if TDs remain (Linux
+    /// `xhci_handle_halted_endpoint` / `xhci_endpoint_reset` on a halted
+    /// endpoint).
     async fn recover_halt<H: Hal>(
         &mut self,
         hal: &H,
@@ -479,7 +570,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> XhciHost<M, D,
             None => (s.id, 1, s.ep0_halted),
             Some(e) => (s.id, s.eps[e].dci, s.eps[e].halted),
         };
-        let Some((dequeue, dcs)) = halted else {
+        let Some((dequeue, dcs, stream_id)) = halted else {
             return Ok(());
         };
         match self
@@ -501,33 +592,39 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> XhciHost<M, D,
             Command::SetTrDequeuePointer {
                 slot_id: slot,
                 ep_id: dci_,
-                stream_id: 0,
+                stream_id,
                 pointer: dequeue.0,
                 dcs,
-                sct: 0,
+                sct: if stream_id == 0 {
+                    0
+                } else {
+                    StreamContext::SCT_PRIMARY_RING
+                },
             },
         )
         .await
         .map_err(|e| xerr(e, timeout))?;
         let s = &mut self.slots[i];
-        let pending = match ep {
+        match ep {
             None => {
                 s.ep0_halted = None;
-                s.ep0.in_flight()
+                if s.ep0.in_flight() > 0 {
+                    self.ctrl.doorbells().ring(hal, slot, dci_, 0);
+                }
             }
             Some(e) => {
                 s.eps[e].halted = None;
-                s.rings[e].in_flight()
+                self.ring_pending(hal, i, e);
             }
-        };
-        if pending > 0 {
-            self.ctrl.doorbells().ring(hal, slot, dci_, 0);
         }
         Ok(())
     }
 
-    /// Stop the endpoint and remove every TD on it (Linux `xhci_urb_dequeue`
-    /// → Stop Endpoint → `xhci_invalidate_cancelled_tds` → Set TR Dequeue).
+    /// Stop the endpoint and remove every TD on it, on every stream (Linux
+    /// `xhci_urb_dequeue` → Stop Endpoint → `xhci_invalidate_cancelled_tds`
+    /// → Set TR Dequeue, with the stream's ID and dequeue from its Stream
+    /// Context).
+    #[allow(clippy::many_single_char_names)]
     async fn cancel_all<H: Hal>(
         &mut self,
         hal: &H,
@@ -535,14 +632,23 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> XhciHost<M, D,
         ep: Option<usize>,
         timeout: Duration,
     ) -> Result<(), TransferError> {
-        let (slot, dci_, in_flight) = {
+        let (slot, dci_, streams) = {
             let s = &self.slots[i];
             match ep {
-                None => (s.id, 1, s.ep0.in_flight()),
-                Some(e) => (s.id, s.eps[e].dci, s.rings[e].in_flight()),
+                None => (s.id, 1, 0),
+                Some(e) => (s.id, s.eps[e].dci, s.eps[e].streams),
             }
         };
-        if in_flight > 0 {
+        let in_flight = |s: &Slot<D, EPS>| -> usize {
+            match ep {
+                None => s.ep0.in_flight(),
+                Some(e) => (0..=streams)
+                    .filter_map(|st| s.eps[e].ring_for(e, st))
+                    .map(|k| s.rings[k].in_flight())
+                    .sum(),
+            }
+        };
+        if in_flight(&self.slots[i]) > 0 {
             match self
                 .command(
                     hal,
@@ -558,32 +664,53 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> XhciHost<M, D,
                 Ok(_) | Err(pure_xhci::Error::Command(CompletionCode::ContextStateError)) => {}
                 Err(e) => return Err(xerr(e, timeout)),
             }
-            loop {
-                let s = &mut self.slots[i];
-                let hw = BusAddr(s.out.endpoint(dci_).dequeue_pointer);
-                let ring = match ep {
-                    None => &mut s.ep0,
-                    Some(e) => &mut s.rings[e],
-                };
-                let Some(token) = ring.oldest() else { break };
-                match ring.cancel(hal, token, hw) {
-                    Some(CancelAction::SetDequeue { dequeue, dcs }) => {
-                        self.command(
-                            hal,
-                            Command::SetTrDequeuePointer {
-                                slot_id: slot,
-                                ep_id: dci_,
-                                stream_id: 0,
-                                pointer: dequeue.0,
-                                dcs,
-                                sct: 0,
-                            },
-                        )
-                        .await
-                        .map_err(|e| xerr(e, timeout))?;
+            for stream_id in 0..=streams {
+                loop {
+                    let s = &mut self.slots[i];
+                    let (ring, hw) = match ep {
+                        None => (&mut s.ep0, BusAddr(s.out.endpoint(dci_).dequeue_pointer)),
+                        Some(e) => {
+                            let Some(k) = s.eps[e].ring_for(e, stream_id) else {
+                                break;
+                            };
+                            let hw = if stream_id == 0 {
+                                BusAddr(s.out.endpoint(dci_).dequeue_pointer)
+                            } else {
+                                let arr = s.eps[e].array as usize;
+                                let off = usize::from(stream_id) * StreamContext::SIZE;
+                                let buf = s.rings[arr].buffer_mut();
+                                buf.sync_for_cpu(off, StreamContext::SIZE);
+                                let mut b = [0u8; StreamContext::SIZE];
+                                buf.read_bytes(off, &mut b);
+                                BusAddr(StreamContext::from_bytes(&b).dequeue)
+                            };
+                            (&mut s.rings[k], hw)
+                        }
+                    };
+                    let Some(token) = ring.oldest() else { break };
+                    match ring.cancel(hal, token, hw) {
+                        Some(CancelAction::SetDequeue { dequeue, dcs }) => {
+                            self.command(
+                                hal,
+                                Command::SetTrDequeuePointer {
+                                    slot_id: slot,
+                                    ep_id: dci_,
+                                    stream_id,
+                                    pointer: dequeue.0,
+                                    dcs,
+                                    sct: if stream_id == 0 {
+                                        0
+                                    } else {
+                                        StreamContext::SCT_PRIMARY_RING
+                                    },
+                                },
+                            )
+                            .await
+                            .map_err(|e| xerr(e, timeout))?;
+                        }
+                        Some(CancelAction::NoOped) => {}
+                        None => break,
                     }
-                    Some(CancelAction::NoOped) => {}
-                    None => break,
                 }
             }
         }
@@ -598,6 +725,16 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> XhciHost<M, D,
             .is_some()
         {}
         Ok(())
+    }
+
+    /// Drop every TD of endpoint `e` (its ring and its streams' rings).
+    fn abandon_endpoint(s: &mut Slot<D, EPS>, e: usize) {
+        let ep = s.eps[e];
+        for st in 0..=ep.streams {
+            if let Some(k) = ep.ring_for(e, st) {
+                s.rings[k].abandon_all();
+            }
+        }
     }
 
     fn endpoint_index(&self, i: usize, endpoint: u8) -> Result<Option<usize>, TransferError> {
@@ -919,6 +1056,17 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> HostController
                 dci: n,
                 max_packet: ctx.max_packet_size,
                 halted: None,
+                isoch: d.attributes & 3 == 1,
+                max_burst: ctx.max_burst_size,
+                // Bulk companions: MaxStreams in bmAttributes 4:0 (USB 3.2 9.6.7).
+                max_streams_exp: if d.attributes & 3 == 2 {
+                    info.companion.map_or(0, |c| c.attributes & 0x1f)
+                } else {
+                    0
+                },
+                streams: 0,
+                array: 0,
+                first_stream: 0,
             };
         }
         s.input.clear_endpoints();
@@ -929,7 +1077,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> HostController
         // The old endpoints are gone either way; forget their TDs.
         for e in 0..EPS {
             if s.eps[e].address != 0 {
-                s.rings[e].abandon_all();
+                Self::abandon_endpoint(s, e);
             }
         }
         s.eps = [Ep::default(); EPS];
@@ -1011,7 +1159,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> HostController
         let s = &mut self.slots[i];
         for e in 0..EPS {
             if s.eps[e].address != 0 {
-                s.rings[e].abandon_all();
+                Self::abandon_endpoint(s, e);
             }
         }
         s.eps = [Ep::default(); EPS];
@@ -1072,6 +1220,10 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> HostController
         if ep.halted.is_some() {
             return Err(TransferError::Stall);
         }
+        if ep.streams > 0 || ep.isoch {
+            // Streams need a stream ID; isochronous packets their own call.
+            return Err(TransferError::Unsupported);
+        }
         let req = BulkRequest {
             buffer: xfer.data.addr,
             len: xfer.data.len,
@@ -1115,6 +1267,301 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize> HostController
 
     fn take_port_changes(&mut self) -> u64 {
         core::mem::take(&mut self.inbox.port_changes)
+    }
+
+    /// `xhci_alloc_streams`: size the stream set ([`stream_sizing`] over
+    /// the request, the companions and HCCPARAMS1.MaxPSASize), give each
+    /// endpoint a Stream Context Array and a ring per stream, then
+    /// Configure Endpoint with the endpoints dropped and re-added carrying
+    /// MaxPStreams, LSA and the array's address
+    /// (`xhci_setup_streams_ep_input_ctx`).
+    ///
+    /// Memory comes from the device's spare [`SlotMemory`] rings (those no
+    /// configured endpoint uses): one per endpoint for the array, one per
+    /// stream per endpoint. The stream count is limited to what they hold.
+    async fn alloc_streams<H: Hal>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        endpoints: &[u8],
+        streams: u16,
+        timeout: Duration,
+    ) -> Result<u16, TransferError> {
+        let i = self.slot_index(dev)?;
+        let host_entries = self.ctrl.capabilities().max_psa_size();
+        // MaxPSASize 0 (2 entries) means no streams; and the quirk.
+        if self.ctrl.quirks().contains(XQuirks::BROKEN_STREAMS) || host_entries < 4 {
+            return Err(TransferError::Unsupported);
+        }
+        if endpoints.is_empty() || endpoints.len() > EPS {
+            return Err(TransferError::Host(0));
+        }
+        let mut idx = [0usize; EPS];
+        let mut companion_max = u32::MAX;
+        for (n, &addr) in endpoints.iter().enumerate() {
+            let Some(e) = self.endpoint_index(i, addr)? else {
+                return Err(TransferError::Host(0));
+            };
+            let ep = self.slots[i].eps[e];
+            // xhci_check_streams_endpoint.
+            if ep.max_streams_exp == 0 || ep.streams > 0 || self.slots[i].rings[e].in_flight() > 0 {
+                return Err(TransferError::Unsupported);
+            }
+            if idx[..n].contains(&e) {
+                return Err(TransferError::Host(0));
+            }
+            idx[n] = e;
+            companion_max = companion_max.min(1u32 << ep.max_streams_exp.min(16));
+        }
+        let idx = &idx[..endpoints.len()];
+        // Spare ring slots, in order.
+        let s = &self.slots[i];
+        let mut spare = [0usize; EPS];
+        let mut nspare = 0;
+        for k in 0..EPS {
+            if !(0..EPS).any(|e| s.eps[e].uses(e, k)) {
+                spare[nspare] = k;
+                nspare += 1;
+            }
+        }
+        let per_ep = nspare / endpoints.len();
+        if per_ep < 2 {
+            return Err(TransferError::Host(CompletionCode::ResourceError.raw()));
+        }
+        // An array must fit one ring buffer.
+        let array_bytes = s.rings[spare[0]].ring().buffer().len();
+        let fit = (array_bytes / StreamContext::SIZE).saturating_sub(1);
+        let want = streams
+            .min((per_ep - 1).min(usize::from(u16::MAX)) as u16)
+            .min(fit.min(usize::from(u16::MAX)) as u16);
+        let Some(size) = stream_sizing(want, companion_max, host_entries) else {
+            return Err(TransferError::Unsupported);
+        };
+        if size.entries as usize * StreamContext::SIZE > array_bytes {
+            return Err(TransferError::Host(CompletionCode::ResourceError.raw()));
+        }
+        // Lay out: per endpoint, one array slot then `streams` ring slots.
+        let stride = 1 + usize::from(size.streams);
+        let mut mask = 0u32;
+        let mut add = [(0u8, EndpointContext::default()); EPS];
+        let s = &mut self.slots[i];
+        for (n, &e) in idx.iter().enumerate() {
+            let base = n * stride;
+            let array = spare[base];
+            for st in 0..size.streams as usize {
+                s.rings[spare[base + 1 + st]].reset();
+            }
+            // Stream rings must be contiguous slots for `ring_for`: use the
+            // spare list only if it is; otherwise give up cleanly.
+            let first = spare[base + 1];
+            if spare[base + usize::from(size.streams)] != first + usize::from(size.streams) - 1 {
+                return Err(TransferError::Host(CompletionCode::ResourceError.raw()));
+            }
+            // The Stream Context Array: entry 0 reserved, then each ring.
+            let len = size.entries as usize * StreamContext::SIZE;
+            for slot in 0..size.entries as usize {
+                let entry = if slot == 0 || slot > usize::from(size.streams) {
+                    StreamContext::default()
+                } else {
+                    let (deq, dcs) = s.rings[first + slot - 1].dequeue_pointer();
+                    StreamContext::primary_ring(deq.0, dcs)
+                };
+                s.rings[array]
+                    .buffer_mut()
+                    .write_bytes(slot * StreamContext::SIZE, &entry.to_bytes());
+            }
+            let addr = s.rings[array].ring().buffer().bus_addr();
+            s.rings[array].buffer_mut().sync_for_device(0, len);
+            let dci_ = s.eps[e].dci;
+            let mut ctx = s.out.endpoint(dci_);
+            ctx.max_pstreams = size.max_pstreams;
+            ctx.lsa = true;
+            ctx.dequeue_pointer = addr.0;
+            ctx.dcs = false;
+            add[n] = (dci_, ctx);
+            mask |= 1 << dci_;
+            s.eps[e].array = array as u8;
+            s.eps[e].first_stream = first as u8;
+        }
+        s.input.clear_endpoints();
+        let slot = s.out.slot();
+        s.input.prepare_configure(&slot, &add[..idx.len()], mask);
+        let input = s.input.bus_addr();
+        self.command(
+            hal,
+            Command::ConfigureEndpoint {
+                input_context: input.0,
+                slot_id: dev.0,
+                deconfigure: false,
+            },
+        )
+        .await
+        .map_err(|e| xerr(e, timeout))?;
+        for &e in idx {
+            self.slots[i].eps[e].streams = size.streams;
+        }
+        Ok(size.streams)
+    }
+
+    /// `xhci_free_streams`: Configure Endpoint with each endpoint back on
+    /// its own ring (`xhci_setup_no_streams_ep_input_ctx`); the stream
+    /// rings and arrays return to the spare pool.
+    async fn free_streams<H: Hal>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        endpoints: &[u8],
+        timeout: Duration,
+    ) -> Result<(), TransferError> {
+        let i = self.slot_index(dev)?;
+        let mut mask = 0u32;
+        let mut add = [(0u8, EndpointContext::default()); EPS];
+        let mut n = 0;
+        for &addr in endpoints {
+            let Some(e) = self.endpoint_index(i, addr)? else {
+                return Err(TransferError::Host(0));
+            };
+            let s = &mut self.slots[i];
+            if s.eps[e].streams == 0 || n >= EPS {
+                continue;
+            }
+            Self::abandon_endpoint(s, e);
+            s.rings[e].reset();
+            let (deq, dcs) = s.rings[e].dequeue_pointer();
+            let dci_ = s.eps[e].dci;
+            let mut ctx = s.out.endpoint(dci_);
+            ctx.max_pstreams = 0;
+            ctx.lsa = false;
+            ctx.dequeue_pointer = deq.0;
+            ctx.dcs = dcs;
+            add[n] = (dci_, ctx);
+            n += 1;
+            mask |= 1 << dci_;
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let s = &mut self.slots[i];
+        s.input.clear_endpoints();
+        let slot = s.out.slot();
+        s.input.prepare_configure(&slot, &add[..n], mask);
+        let input = s.input.bus_addr();
+        let r = self
+            .command(
+                hal,
+                Command::ConfigureEndpoint {
+                    input_context: input.0,
+                    slot_id: dev.0,
+                    deconfigure: false,
+                },
+            )
+            .await
+            .map(drop)
+            .map_err(|e| xerr(e, timeout));
+        for &addr in endpoints {
+            if let Ok(Some(e)) = self.endpoint_index(i, addr) {
+                let s = &mut self.slots[i];
+                let ep = s.eps[e];
+                if ep.streams > 0 {
+                    s.rings[ep.array as usize].reset();
+                    s.eps[e].streams = 0;
+                }
+            }
+        }
+        r
+    }
+
+    /// Queue a bulk TD on stream `stream` and ring the endpoint with that
+    /// stream ID (`xhci_queue_bulk_tx` with `urb->stream_id`).
+    fn submit_stream<H: Hal>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        xfer: Transfer,
+        stream: u16,
+    ) -> Result<(), TransferError> {
+        let i = self.slot_index(dev)?;
+        let Some(e) = self.endpoint_index(i, xfer.endpoint)? else {
+            return Err(TransferError::Host(0));
+        };
+        let s = &mut self.slots[i];
+        let ep = s.eps[e];
+        if ep.halted.is_some() {
+            return Err(TransferError::Stall);
+        }
+        let (Some(k), true) = (ep.ring_for(e, stream), ep.streams > 0) else {
+            return Err(TransferError::Unsupported);
+        };
+        let req = BulkRequest {
+            buffer: xfer.data.addr,
+            len: xfer.data.len,
+            dir_in: xfer.endpoint & 0x80 != 0,
+            max_packet: ep.max_packet,
+            token: xfer.token,
+            event_data: None,
+            interrupter: 0,
+        };
+        s.rings[k]
+            .queue_bulk(hal, &req)
+            .map_err(|e| xerr(e, Duration::ZERO))?;
+        self.ctrl.doorbells().ring(hal, dev.0, ep.dci, stream);
+        Ok(())
+    }
+
+    /// Queue one isochronous TD (`xhci_queue_isoc_tx` for one frame
+    /// descriptor) and ring the endpoint. A frame number is used only when
+    /// the host has HCCPARAMS1.CFC; otherwise the TD starts ASAP, as Linux
+    /// does.
+    fn submit_isoch<H: Hal>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        xfer: Transfer,
+        start: IsochStart,
+    ) -> Result<(), TransferError> {
+        let i = self.slot_index(dev)?;
+        let Some(e) = self.endpoint_index(i, xfer.endpoint)? else {
+            return Err(TransferError::Host(0));
+        };
+        let cfc = self
+            .ctrl
+            .capabilities()
+            .hccparams1
+            .is_set(pure_xhci::regs::Hccparams1::CFC);
+        let s = &mut self.slots[i];
+        let ep = s.eps[e];
+        if !ep.isoch {
+            return Err(TransferError::Unsupported);
+        }
+        let superspeed = matches!(s.speed, XSpeed::Super | XSpeed::SuperPlus);
+        let req = IsochRequest {
+            buffer: xfer.data.addr,
+            len: xfer.data.len,
+            dir_in: xfer.endpoint & 0x80 != 0,
+            max_packet: ep.max_packet & 0x7ff,
+            max_burst: if superspeed { ep.max_burst } else { 0 },
+            superspeed,
+            frame: match start {
+                IsochStart::Frame(f) if cfc => Some(f & 0x7ff),
+                _ => None,
+            },
+            token: xfer.token,
+            interrupter: 0,
+        };
+        s.rings[e]
+            .queue_isoch(hal, &req)
+            .map_err(|e| xerr(e, Duration::ZERO))?;
+        self.ctrl.doorbells().ring(hal, dev.0, ep.dci, 0);
+        Ok(())
+    }
+
+    /// MFINDEX in frames (`xhci_get_frame`: `readl(&xhci->run_regs->microframe_index) >> 3`).
+    fn frame_number(&self) -> Option<u16> {
+        let v = self.ctrl.rt().read(pure_xhci::regs::MFINDEX);
+        if v == u32::MAX {
+            return None;
+        }
+        Some(((v & 0x3fff) >> 3) as u16)
     }
 }
 

@@ -191,6 +191,14 @@ pub(crate) struct Endpoint {
     pub out_data: Vec<u8>,
     pub in_data: Option<Vec<u8>>,
     pub control_done: bool,
+    /// MaxPStreams from the Endpoint Context (0: no streams).
+    pub max_pstreams: u8,
+    /// The primary Stream Context Array (LSA), when `max_pstreams > 0`.
+    pub stream_array: u64,
+    /// The stream whose ring is loaded into `deq`/`ccs` (0: none).
+    pub stream: u16,
+    /// Streams rung and not yet drained.
+    pub pending_streams: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -456,6 +464,8 @@ impl XhciModel {
                 u32::from(caps.ac64)
                     | (u32::from(caps.csz64) << 2)
                     | (1 << 3) // PPC
+                    | (1 << 11) // CFC
+                    | (7 << 12) // MaxPSASize: 2^(7+1) = 256 primary stream contexts
                     | (((XECP_BASE as u32) >> 2) << 16)
             }
             0x14 => DB_BASE as u32,

@@ -13,6 +13,9 @@ pure-sim = { path = "../pure-sim" }
 # For the HostController trait and decoding SETUPs/CBWs; the device
 # behaviour and every descriptor it returns are written here independently.
 pure-usb = { path = "../pure-usb", default-features = false }
+pure-usb-audio = { path = "../pure-usb-audio" }
+pure-usb-ncm = { path = "../pure-usb-ncm" }
+pure-usb-uas = { path = "../pure-usb-uas" }
 
 [lints]
 workspace = true

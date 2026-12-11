@@ -304,6 +304,12 @@ impl<D: DmaBuffer> TrbRing<D> {
     pub fn buffer(&self) -> &D {
         &self.buf
     }
+    /// The backing buffer, writable: for reusing an idle ring's memory;
+    /// [`reset`](Self::reset) before using it as a ring again.
+    #[inline(always)]
+    pub fn buffer_mut(&mut self) -> &mut D {
+        &mut self.buf
+    }
     /// Bus address of TRB slot `i`.
     #[inline(always)]
     #[must_use]

@@ -15,6 +15,9 @@ xhci = ["dep:pure-xhci"]
 [dependencies]
 pure-hw.workspace = true
 pure-xhci = { path = "../pure-xhci", optional = true }
+# SCSI command building and response decoding for the mass-storage class
+# (another pure codec crate with no dependency beyond pure-hw).
+pure-scsi = { path = "../pure-scsi" }
 
 [dev-dependencies]
 proptest.workspace = true

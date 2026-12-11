@@ -10,6 +10,8 @@ mod arm_timer;
 #[cfg(any(feature = "e1000e", feature = "igb", feature = "virtio"))]
 mod arp;
 pub mod basics;
+#[cfg(feature = "bochs")]
+mod bochs;
 #[cfg(feature = "e1000e")]
 mod e1000e;
 #[cfg(feature = "gic")]
@@ -26,8 +28,12 @@ mod pci;
 mod pl011;
 #[cfg(feature = "pl031")]
 mod pl031;
+#[cfg(feature = "ufs")]
+mod ufs;
 #[cfg(feature = "usb")]
 mod usb;
+#[cfg(feature = "usb-classes")]
+mod usb_classes;
 #[cfg(feature = "virtio")]
 mod virtio;
 #[cfg(feature = "virtio")]
@@ -76,6 +82,16 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "usb_storage_and_keyboard",
         run: usb::storage_and_keyboard,
+    },
+    #[cfg(feature = "usb-classes")]
+    Scenario {
+        name: "usb_uas_streams",
+        run: usb_classes::uas_streams,
+    },
+    #[cfg(feature = "usb-classes")]
+    Scenario {
+        name: "usb_audio_playback",
+        run: usb_classes::audio_playback,
     },
     #[cfg(feature = "ahci")]
     Scenario {
@@ -176,5 +192,20 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "pci_port_services",
         run: pci::port_services,
+    },
+    #[cfg(feature = "ufs")]
+    Scenario {
+        name: "ufs_legacy_roundtrip",
+        run: ufs::legacy_roundtrip,
+    },
+    #[cfg(feature = "ufs")]
+    Scenario {
+        name: "ufs_mcq_roundtrip",
+        run: ufs::mcq_roundtrip,
+    },
+    #[cfg(feature = "bochs")]
+    Scenario {
+        name: "bochs_display",
+        run: bochs::display,
     },
 ];

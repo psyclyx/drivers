@@ -128,7 +128,7 @@ pub const PCI_FIND_CAP_TTL: u8 = 48;
 ///
 /// Offsets are byte offsets into the 256-byte (or 4 KiB extended) space.
 /// Accesses are naturally aligned to their width. All methods take `&self`
-/// like [`Mmio`](crate::mmio::Mmio): the device changes behind the driver's
+/// like [`Mmio`]: the device changes behind the driver's
 /// back and exclusive access is a caller-level decision.
 ///
 /// Only the 32-bit accessors are required; the narrow defaults are

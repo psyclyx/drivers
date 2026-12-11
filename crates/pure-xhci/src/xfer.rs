@@ -32,8 +32,9 @@ use crate::quirks::Quirks;
 use crate::regs::{Doorbell, Erdp, Iman, Imod, InterrupterRegs, doorbell_reg};
 use crate::ring::{EventRing, RingIndex, TdStart, TrbRing};
 use crate::wire::{
-    CompletionCode, DataStage, ErstEntry, Event, EventData, NoOp, Normal, NormalFlags, SetupPacket,
-    SetupStage, StatusStage, TransferEvent, TransferType, Trb, TrbType, len_to_boundary, td_size,
+    CompletionCode, DataStage, ErstEntry, Event, EventData, Isoch, NoOp, Normal, NormalFlags,
+    SetupPacket, SetupStage, StatusStage, TransferEvent, TransferType, Trb, TrbType, isoch_burst,
+    isoch_packets, len_to_boundary, td_size,
 };
 
 /// Soft-retry budget for USB Transaction Errors before giving the TD back
@@ -62,6 +63,32 @@ pub struct BulkRequest {
     /// of IOC on the last Normal TRB (spec 4.11.5.2). The completion then
     /// reports the TD's total transferred length from the event's EDTLA.
     pub event_data: Option<u64>,
+    /// Interrupter Target for the event.
+    pub interrupter: u16,
+}
+
+/// An isochronous TD: one service interval's packets (Linux one
+/// `urb->iso_frame_desc[]` entry, queued by `xhci_queue_isoc_tx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsochRequest {
+    /// Payload bus address.
+    pub buffer: BusAddr,
+    /// Payload length in bytes (0 queues one zero-length packet).
+    pub len: u32,
+    /// Direction: IN (device to host).
+    pub dir_in: bool,
+    /// The endpoint's max packet size (`usb_endpoint_maxp`, bits 10:0).
+    pub max_packet: u16,
+    /// SuperSpeed companion `bMaxBurst` (0 below SuperSpeed).
+    pub max_burst: u8,
+    /// The device runs at SuperSpeed or faster (burst accounting).
+    pub superspeed: bool,
+    /// Frame ID to run in (spec 4.11.2.5), or `None` for Start Isoch ASAP
+    /// (SIA). Linux uses a frame only with HCCPARAMS1.CFC and without
+    /// `URB_ISO_ASAP`.
+    pub frame: Option<u16>,
+    /// Caller's cookie, returned in the completion.
+    pub token: u32,
     /// Interrupter Target for the event.
     pub interrupter: u16,
 }
@@ -139,6 +166,12 @@ pub enum Completion {
         /// The request's token.
         token: u32,
     },
+    /// Isochronous rings only: the event names a TD behind the front one,
+    /// so the controller skipped the front TD (a Missed Service Error or
+    /// an Isoch overrun; Linux `ep->skip` / `skip_isoc_td`). The front TD
+    /// is retired with code `MissedServiceError` and 0 bytes; feed the
+    /// *same* event again to reach the TD it names.
+    Skipped(TdDone),
     /// An event this ring knows how to ignore: a Success after a Short
     /// Packet for the same TD (`XHCI_SPURIOUS_SUCCESS`), a Stopped event
     /// not pointing into the current TD (the "Force Stopped Event" with the
@@ -169,6 +202,8 @@ pub enum CancelAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TdKind {
     Bulk,
+    /// An isochronous TD: errors never halt the endpoint.
+    Isoch,
     /// A control transfer: `data` is the Data Stage TRB index if any.
     Control {
         data: Option<u32>,
@@ -361,6 +396,9 @@ pub struct TransferRing<D, const N: usize = 32> {
     /// Completion code of the last event this ring processed (Linux
     /// `ring->old_trb_comp_code`), for the spurious-success rule.
     last_code: CompletionCode,
+    /// An isochronous ring (set by the first `queue_isoch`): events that
+    /// match no TD are ignored and errors never halt.
+    isoch: bool,
     /// Consecutive USB Transaction Errors (Linux `ep->err_count`).
     err_count: u32,
 }
@@ -378,6 +416,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
             hci_version,
             quirks,
             last_code: CompletionCode::Invalid,
+            isoch: false,
             err_count: 0,
         })
     }
@@ -525,6 +564,68 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
             TdKind::Bulk,
             req.event_data,
         );
+        Ok(())
+    }
+
+    /// Queue an isochronous TD (Linux `xhci_queue_isoc_tx` for one frame
+    /// descriptor): an Isoch TRB carrying TBC, TLBPC and the Frame ID or
+    /// SIA (spec 4.11.2.3, 6.4.1.3), then chained Normal TRBs for the rest
+    /// of the buffer, none crossing a 64 KiB boundary; ISP on every TRB of
+    /// an IN TD, IOC on the last. The TD is handed to the controller
+    /// (fenced) before this returns; the caller rings the doorbell.
+    ///
+    /// The ring becomes an isochronous ring: a completion error never
+    /// halts it ([`Recovery::None`]), a skipped TD is reported as
+    /// [`Completion::Skipped`], and events that match no TD are ignored.
+    #[inline]
+    pub fn queue_isoch<H: Hal>(&mut self, hal: &H, req: &IsochRequest) -> Result<()> {
+        let total = req.len;
+        let trbs = crate::wire::count_trbs(req.buffer.0, u64::from(total));
+        self.reserve(trbs)?;
+        self.isoch = true;
+        let packets = isoch_packets(total, req.max_packet);
+        let (tbc, tlbpc) = isoch_burst(self.hci_version, req.superspeed, req.max_burst, packets);
+        let mut td = self.ring.begin_td(trbs)?;
+        let mut last = 0;
+        let mut done = 0u32;
+        let mut first = true;
+        for (addr, len) in crate::wire::Chunks::new(req.buffer.0, total, crate::wire::TRB_MAX_LEN) {
+            let more = done + len < total;
+            let flags = NormalFlags {
+                isp: req.dir_in,
+                chain: more,
+                ioc: !more,
+                ..Default::default()
+            };
+            let size = self.td_size(done, len, total, req.max_packet, more);
+            let trb = if first {
+                Isoch {
+                    buffer: addr,
+                    length: len,
+                    td_size: size,
+                    interrupter: req.interrupter,
+                    tbc,
+                    tlbpc,
+                    frame_id: req.frame.unwrap_or(0) & 0x7ff,
+                    sia: req.frame.is_none(),
+                    flags,
+                }
+                .encode(false)
+            } else {
+                Normal {
+                    buffer: addr,
+                    length: len,
+                    td_size: size,
+                    interrupter: req.interrupter,
+                    flags,
+                }
+                .encode(false)
+            };
+            first = false;
+            last = self.ring.push_td_trb(hal, &mut td, trb)?;
+            done += len;
+        }
+        self.finish_td(hal, &td, last, total, req.token, TdKind::Isoch, None);
         Ok(())
     }
 
@@ -754,6 +855,9 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
                 || self.spurious(code)
             {
                 Completion::Ignored
+            } else if self.isoch {
+                // A late or pointer-less isochronous event: nothing to do.
+                Completion::Ignored
             } else if Self::halts(code) {
                 // Halted with nothing in flight (Linux check_endpoint_halted).
                 let (_, dequeue, dcs) = self.next_dequeue_after_front();
@@ -791,6 +895,9 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
             if self.spurious(code) {
                 self.last_code = CompletionCode::Invalid;
                 return Completion::Ignored;
+            }
+            if self.isoch {
+                return self.skip_isoch(ev);
             }
             return Completion::Unmatched;
         };
@@ -837,7 +944,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
 
         // Work out the transferred length.
         let transferred = match front.kind {
-            TdKind::Bulk => {
+            TdKind::Bulk | TdKind::Isoch => {
                 if ev.event_data {
                     ev.residual // EDTLA
                 } else if trb_idx == front.last {
@@ -878,7 +985,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         }
 
         // The TD is done: retire it.
-        let recovery = if Self::halts(code) {
+        let recovery = if Self::halts(code) && front.kind != TdKind::Isoch {
             let (idx, dequeue, dcs) = self.next_dequeue_after_front();
             self.tds.pop();
             let _ = self.ring.set_dequeue(idx);
@@ -908,6 +1015,39 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         matches!(code, CompletionCode::Success | CompletionCode::ShortPacket)
             && self.last_code == CompletionCode::ShortPacket
             && self.quirks.contains(Quirks::SPURIOUS_SUCCESS)
+    }
+
+    /// An isochronous event outside the front TD (Linux `handle_tx_event`
+    /// with `ep->skip`): if it names a later TD, the front one was missed
+    /// and is retired as [`Completion::Skipped`]; an event naming no TD (no
+    /// TRB pointer, or a TD already retired after an error mid-TD) is
+    /// ignored.
+    fn skip_isoch(&mut self, ev: &TransferEvent) -> Completion {
+        let Some(i) = self.ring.index_of(BusAddr(ev.trb_pointer)) else {
+            return Completion::Ignored;
+        };
+        let later = (1..self.tds.len).any(|k| self.td_contains(self.tds.get(k), i));
+        if !later {
+            return Completion::Ignored;
+        }
+        let Some(front) = self.tds.pop() else {
+            return Completion::Ignored;
+        };
+        let _ = self.ring.retire_through(front.last);
+        Completion::Skipped(TdDone {
+            token: front.token,
+            transferred: 0,
+            code: CompletionCode::MissedServiceError,
+            recovery: Recovery::None,
+        })
+    }
+
+    /// The ring's memory, for reusing an idle ring's buffer as something
+    /// else (a Stream Context Array). [`reset`](Self::reset) the ring
+    /// before queueing on it again.
+    #[inline]
+    pub fn buffer_mut(&mut self) -> &mut D {
+        self.ring.buffer_mut()
     }
 
     /// Cancel the TD with `token` on a stopped endpoint (after Stop
@@ -990,6 +1130,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         self.tds = TdFifo::new();
         self.err_count = 0;
         self.last_code = CompletionCode::Invalid;
+        self.isoch = false;
     }
 }
 
@@ -1716,6 +1857,91 @@ mod tests {
                 recovery: Recovery::None
             })
         );
+    }
+
+    fn isoch(token: u32, len: u32, frame: Option<u16>) -> IsochRequest {
+        IsochRequest {
+            buffer: BusAddr(0x3000),
+            len,
+            dir_in: true,
+            max_packet: 1024,
+            max_burst: 3,
+            superspeed: true,
+            frame,
+            token,
+            interrupter: 0,
+        }
+    }
+
+    #[test]
+    fn isoch_td_layout() {
+        // 10 packets of 1024 in bursts of 4 (xhci_queue_isoc_tx).
+        let mut r = ring(1, 16);
+        let hal = hal();
+        r.queue_isoch(&hal, &isoch(1, 10 * 1024, None)).unwrap();
+        let t = r.ring().read_trb(0);
+        assert_eq!(t.trb_type(), Some(TrbType::Isoch));
+        let i = Isoch::decode(&t);
+        assert_eq!((i.tbc, i.tlbpc, i.sia, i.length), (2, 1, true, 10 * 1024));
+        assert!(i.flags.ioc && i.flags.isp && !i.flags.chain);
+        assert!(t.cycle());
+        // A Frame ID instead of SIA; a buffer over 64 KiB chains a Normal.
+        let mut r = ring(1, 16);
+        let req = IsochRequest {
+            buffer: BusAddr(0xff00),
+            len: 0x200,
+            ..isoch(2, 0, Some(0x7ab))
+        };
+        r.queue_isoch(&hal, &req).unwrap();
+        let i = Isoch::decode(&r.ring().read_trb(0));
+        assert_eq!((i.sia, i.frame_id, i.length), (false, 0x7ab, 0x100));
+        assert!(i.flags.chain && !i.flags.ioc);
+        let n = Normal::decode(&r.ring().read_trb(1));
+        assert_eq!((n.buffer, n.length), (0x10000, 0x100));
+        assert!(n.flags.ioc && !n.flags.chain);
+    }
+
+    #[test]
+    fn isoch_errors_do_not_halt_and_skips_are_reported() {
+        let mut r = ring(1, 16);
+        let hal = hal();
+        for t in 1..=3 {
+            r.queue_isoch(&hal, &isoch(t, 1024, None)).unwrap();
+        }
+        // A transaction error on TD 1: done, endpoint keeps running.
+        let c = r.complete(&event(&r, 0, CompletionCode::UsbTransactionError, 1024));
+        let Completion::Done(d) = c else {
+            panic!("{c:?}")
+        };
+        assert_eq!((d.token, d.recovery), (1, Recovery::None));
+        // A pointer-less Missed Service event is ignored...
+        let mut ev = event(&r, 1, CompletionCode::MissedServiceError, 0);
+        ev.trb_pointer = 0;
+        assert_eq!(r.complete(&ev), Completion::Ignored);
+        // ...and the next event, for TD 3, skips TD 2 first.
+        let ev = event(&r, 2, CompletionCode::ShortPacket, 24);
+        assert_eq!(
+            r.complete(&ev),
+            Completion::Skipped(TdDone {
+                token: 2,
+                transferred: 0,
+                code: CompletionCode::MissedServiceError,
+                recovery: Recovery::None,
+            })
+        );
+        let Completion::Done(d) = r.complete(&ev) else {
+            panic!()
+        };
+        assert_eq!(
+            (d.token, d.transferred, d.code),
+            (3, 1000, CompletionCode::ShortPacket)
+        );
+        assert_eq!(r.in_flight(), 0);
+        // Late events on an isoch ring are ignored, not unmatched.
+        assert_eq!(r.complete(&ev), Completion::Ignored);
+        // A reset ring is a plain ring again.
+        r.reset();
+        assert_eq!(r.complete(&ev), Completion::Unmatched);
     }
 
     #[test]

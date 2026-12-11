@@ -26,10 +26,14 @@ pure-pit = { path = "../pure-pit", optional = true }
 pure-rtc-cmos = { path = "../pure-rtc-cmos", optional = true }
 pure-i8042 = { path = "../pure-i8042", optional = true }
 pure-hpet = { path = "../pure-hpet", optional = true }
+pure-apic = { path = "../pure-apic", optional = true }
 pure-uart8250 = { path = "../pure-uart8250", optional = true }
 pure-ipmi = { path = "../pure-ipmi", optional = true }
 pure-tpm = { path = "../pure-tpm", optional = true }
 pure-sdhci = { path = "../pure-sdhci", optional = true }
+pure-i2c = { path = "../pure-i2c", optional = true }
+pure-i2c-i801 = { path = "../pure-i2c-i801", optional = true }
+pure-bochs = { path = "../pure-bochs", optional = true }
 
 [features]
 default = []
@@ -46,9 +50,13 @@ pit = ["dep:pure-pit"]
 rtc-cmos = ["dep:pure-rtc-cmos"]
 i8042 = ["dep:pure-i8042"]
 hpet = ["dep:pure-hpet"]
+# The local and I/O APICs; the HPET is the interrupt source it routes.
+apic = ["dep:pure-apic", "dep:pure-hpet"]
 uart8250 = ["dep:pure-uart8250"]
 ipmi = ["dep:pure-ipmi"]
 tpm = ["dep:pure-tpm"]
+i2c-i801 = ["dep:pure-i2c-i801", "dep:pure-i2c"]
+bochs = ["dep:pure-bochs"]
 # Deliberately take an exception (`ud2`) to check the IDT and exit-code
 # plumbing; the run must end with status 2.
 selftest-exception = []

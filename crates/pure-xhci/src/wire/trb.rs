@@ -806,8 +806,8 @@ pub struct StatusStage {
     pub ioc: bool,
 }
 
-/// Isoch TRB (6.4.1.3). Encoded and decoded; this crate does not schedule
-/// isochronous transfers.
+/// Isoch TRB (6.4.1.3). Queued by [`TransferRing::queue_isoch`](crate::xfer::TransferRing::queue_isoch),
+/// one TD per call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Isoch {
     /// Data Buffer Pointer.

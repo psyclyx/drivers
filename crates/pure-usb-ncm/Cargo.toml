@@ -1,0 +1,27 @@
+[package]
+name = "pure-usb-ncm"
+description = "Pure, verified, no_std CDC-NCM host driver (drivers/net/usb/cdc_ncm.c without the kernel): NTB16/NTB32 framing, parameter negotiation, an allocation-free tx aggregator and a zero-copy rx parser over pure-usb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+# The USB core this class driver sits on (HostController, Configuration,
+# SET_INTERFACE, strings, CLEAR_HALT).
+pure-usb = { path = "../pure-usb", default-features = false }
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+pure-sim = { path = "../pure-sim" }
+pure-usb-model = { path = "../pure-usb-model" }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

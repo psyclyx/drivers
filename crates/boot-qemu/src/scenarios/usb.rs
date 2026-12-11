@@ -14,12 +14,13 @@ use core::fmt;
 use core::time::Duration;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use pure_hw::{DmaBuffer, Hal, Mmio, Segment, hal::block_on};
-use pure_usb::class::storage::{BulkOnly, Data};
+use pure_hw::{DmaBuffer, DmaBytes, Hal, Mmio, Segment, hal::block_on};
+use pure_usb::class::storage::BulkOnly;
 use pure_usb::config::Configuration;
 use pure_usb::enumerate::{self, Connect, Device};
 use pure_usb::host::HostController;
 use pure_usb::hub::Hub;
+use pure_usb::scsi::{Command, Inquiry, ReadCapacity10};
 use pure_usb::wire::bot::CswStatus;
 use pure_usb::wire::hid::led;
 use pure_usb::xhci::{SlotMemory, XhciHost};
@@ -201,72 +202,41 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
             let mut scsi = |bo: &mut BulkOnly,
                             host: &mut Host,
                             data: &CoherentDma,
-                            cdb: &[u8],
-                            len: u32,
-                            out: bool|
+                            cmd: &Command|
              -> core::result::Result<CswStatus, Failure> {
-                let seg = Segment::new(data.bus_addr(), len);
-                let d = match (len, out) {
-                    (0, _) => Data::None,
-                    (_, true) => Data::Out(seg),
-                    (_, false) => Data::In(seg),
-                };
                 let s = block_on(
-                    bo.command(host, hal, &ucfg, dev, &mut iobuf, 0, cdb, d),
+                    bo.execute(host, hal, &ucfg, dev, &mut iobuf, 0, cmd, data.bus_addr()),
                     || {},
                 )
                 .map_err(err)?;
                 Ok(s.status)
             };
             // INQUIRY.
-            let st = scsi(
-                &mut bo,
-                &mut host,
-                &data,
-                &[0x12, 0, 0, 0, 36, 0],
-                36,
-                false,
-            )?;
+            let st = scsi(&mut bo, &mut host, &data, &Command::inquiry(36))?;
             ensure!(st == CswStatus::Passed, "INQUIRY failed: {st:?}");
-            let mut inq = [0u8; 36];
-            data.read_bytes(0, &mut inq);
+            let inq = Inquiry::parse(&DmaBytes(&data)).ok_or_else(|| err("short INQUIRY"))?;
             println!(
-                "  INQUIRY: type {:#04x} vendor '{}' product '{}' rev '{}'",
-                inq[0] & 0x1f,
-                text(&inq[8..16]),
-                text(&inq[16..32]),
-                text(&inq[32..36])
+                "  INQUIRY: type {:?} vendor '{}' product '{}' rev '{}'",
+                inq.peripheral_type,
+                text(&inq.vendor),
+                text(&inq.product),
+                text(&inq.revision)
             );
             // READ CAPACITY(10), once more after REQUEST SENSE on a unit attention.
-            let mut st = scsi(
-                &mut bo,
-                &mut host,
-                &data,
-                &[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                8,
-                false,
-            )?;
+            let mut st = scsi(&mut bo, &mut host, &data, &Command::read_capacity10())?;
             if st == CswStatus::Failed {
                 let _ = scsi(
                     &mut bo,
                     &mut host,
                     &data,
-                    &[0x03, 0, 0, 0, 18, 0],
-                    18,
-                    false,
+                    &Command::request_sense(18, false),
                 )?;
-                st = scsi(
-                    &mut bo,
-                    &mut host,
-                    &data,
-                    &[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    8,
-                    false,
-                )?;
+                st = scsi(&mut bo, &mut host, &data, &Command::read_capacity10())?;
             }
             ensure!(st == CswStatus::Passed, "READ CAPACITY failed: {st:?}");
-            let last = data.read_u32_le(0).swap_bytes();
-            let bs = data.read_u32_le(4).swap_bytes();
+            let cap = ReadCapacity10::parse(&DmaBytes(&data))
+                .ok_or_else(|| err("short READ CAPACITY"))?;
+            let (last, bs) = (cap.last_lba, cap.block_len);
             println!(
                 "  READ CAPACITY: {} blocks of {bs} bytes",
                 u64::from(last) + 1
@@ -281,9 +251,7 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
                 &mut bo,
                 &mut host,
                 &data,
-                &[0x2a, 0, 0, 0, 0, 1, 0, 0, 1, 0],
-                512,
-                true,
+                &Command::write10(1, 1, false, 512),
             )?;
             ensure!(st == CswStatus::Passed, "WRITE(10) failed: {st:?}");
             data.zero(0, 1024);
@@ -291,9 +259,7 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
                 &mut bo,
                 &mut host,
                 &data,
-                &[0x28, 0, 0, 0, 0, 1, 0, 0, 1, 0],
-                512,
-                false,
+                &Command::read10(1, 1, false, 512),
             )?;
             ensure!(st == CswStatus::Passed, "READ(10) failed: {st:?}");
             for i in 0..512 {
@@ -307,9 +273,7 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
                 &mut bo,
                 &mut host,
                 &data,
-                &[0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0],
-                512,
-                false,
+                &Command::read10(0, 1, false, 512),
             )?;
             ensure!(st == CswStatus::Passed, "READ(10) LBA 0 failed: {st:?}");
             let mut head = [0u8; 8];

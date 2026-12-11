@@ -8,10 +8,14 @@ version = "0.1.0"
 dependencies = [
  "hal-baremetal",
  "pure-ahci",
+ "pure-apic",
+ "pure-bochs",
  "pure-e1000e",
  "pure-hda",
  "pure-hpet",
  "pure-hw",
+ "pure-i2c",
+ "pure-i2c-i801",
  "pure-i8042",
  "pure-ipmi",
  "pure-nvme",
@@ -38,7 +42,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-apic"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-bochs"
+version = "0.1.0"
+dependencies = [
+ "pure-fb",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-e1000e"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-fb"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
@@ -61,6 +87,21 @@ dependencies = [
 [[package]]
 name = "pure-hw"
 version = "0.1.0"
+
+[[package]]
+name = "pure-i2c"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-i2c-i801"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+]
 
 [[package]]
 name = "pure-i8042"

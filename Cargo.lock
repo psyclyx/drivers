@@ -312,6 +312,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-apic"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-apic-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-apic-model"
+version = "0.1.0"
+dependencies = [
+ "pure-apic",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-arm-timer"
 version = "0.1.0"
 dependencies = [
@@ -332,6 +352,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-bochs"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-bochs-model",
+ "pure-fb",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-bochs-model"
+version = "0.1.0"
+dependencies = [
+ "pure-bochs",
+ "pure-fb",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-bt-hci"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-bt-hci-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-bt-hci-model"
+version = "0.1.0"
+dependencies = [
+ "pure-bt-hci",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-btusb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-bt-hci",
+ "pure-bt-hci-model",
+ "pure-btusb-model",
+ "pure-hw",
+ "pure-sim",
+ "pure-usb",
+ "pure-usb-model",
+]
+
+[[package]]
+name = "pure-btusb-model"
+version = "0.1.0"
+dependencies = [
+ "pure-bt-hci",
+ "pure-bt-hci-model",
+ "pure-btusb",
+ "pure-hw",
+ "pure-sim",
+ "pure-usb",
+ "pure-usb-model",
+]
+
+[[package]]
 name = "pure-e1000e"
 version = "0.1.0"
 dependencies = [
@@ -349,6 +439,15 @@ dependencies = [
  "pure-e1000e",
  "pure-hw",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-fb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
 ]
 
 [[package]]
@@ -419,6 +518,98 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-i2c"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-i2c-model",
+]
+
+[[package]]
+name = "pure-i2c-designware"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-designware-model",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i2c-designware-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-designware",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i2c-hid"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-designware",
+ "pure-i2c-designware-model",
+ "pure-i2c-hid-model",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i2c-hid-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-hid",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i2c-i801"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-i801-model",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i2c-i801-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-i801",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i2c-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+]
+
+[[package]]
 name = "pure-i8042"
 version = "0.1.0"
 dependencies = [
@@ -455,6 +646,26 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-igb",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-igc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-igc-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-igc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-igc",
  "pure-sim",
 ]
 
@@ -655,6 +866,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-simplefb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-fb",
+ "pure-hw",
+ "pure-sim",
+ "pure-simplefb-model",
+]
+
+[[package]]
+name = "pure-simplefb-model"
+version = "0.1.0"
+dependencies = [
+ "pure-fb",
+ "pure-hw",
+ "pure-sim",
+ "pure-simplefb",
+]
+
+[[package]]
 name = "pure-tpm"
 version = "0.1.0"
 dependencies = [
@@ -695,16 +928,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ufs"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-scsi",
+ "pure-sim",
+ "pure-ufs-model",
+]
+
+[[package]]
+name = "pure-ufs-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-scsi",
+ "pure-sim",
+ "pure-ufs",
+]
+
+[[package]]
 name = "pure-usb"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-scsi",
  "pure-sim",
  "pure-usb-model",
  "pure-xhci",
  "pure-xhci-model",
+]
+
+[[package]]
+name = "pure-usb-audio"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-sim",
+ "pure-usb",
+ "pure-usb-model",
 ]
 
 [[package]]
@@ -714,6 +982,34 @@ dependencies = [
  "pure-hw",
  "pure-sim",
  "pure-usb",
+ "pure-usb-audio",
+ "pure-usb-ncm",
+ "pure-usb-uas",
+]
+
+[[package]]
+name = "pure-usb-ncm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-sim",
+ "pure-usb",
+ "pure-usb-model",
+]
+
+[[package]]
+name = "pure-usb-uas"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-scsi",
+ "pure-sim",
+ "pure-usb",
+ "pure-usb-model",
 ]
 
 [[package]]

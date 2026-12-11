@@ -12,7 +12,7 @@ use pure_sim::{Sim, SimDma, SimMmio};
 use pure_usb::config::Configuration;
 use pure_usb::ctrl::Config;
 use pure_usb::enumerate::{self, Connect, Device, DeviceState};
-use pure_usb::host::{HostController, Transfer, TransferError, transfer_msg};
+use pure_usb::host::{HostController, IsochStart, Transfer, TransferError, transfer_msg};
 use pure_usb::hub::Hub;
 use pure_usb::wire::ch9::Speed;
 use pure_usb::xhci::{SlotMemory, XhciHost};
@@ -25,6 +25,7 @@ use pure_xhci_model::{DeviceSpeed, ModelConfig, VirtualDevice, XhciModel};
 type M = SimMmio<XhciModel>;
 type D = SimDma<XhciModel>;
 type Host = XhciHost<M, D, 4, 4>;
+type HostN<const E: usize> = XhciHost<M, D, 4, E>;
 type S = Sim<XhciModel>;
 
 const TRBS: u32 = 64;
@@ -32,6 +33,11 @@ const TRBS: u32 = 64;
 /// Bring the controller up the way a kernel's probe does, then hand it to
 /// the USB core's host.
 fn world() -> (S, Host, Hub, D) {
+    world_n::<4>()
+}
+
+/// [`world`] with `E` rings per slot (spare rings carry streams).
+fn world_n<const E: usize>() -> (S, HostN<E>, Hub, D) {
     let sim = Sim::new(XhciModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
     let xcfg = XConfig {
         timeouts: XTimeouts {
@@ -80,7 +86,7 @@ fn world() -> (S, Host, Hub, D) {
         ep0_ring: sim.alloc(TRBS as usize * 16, 64),
         rings: core::array::from_fn(|_| sim.alloc(TRBS as usize * 16, 64)),
     });
-    let host = Host::new(ctrl, cmd, intr, dcbaa, mem, TRBS).unwrap();
+    let host = HostN::<E>::new(ctrl, cmd, intr, dcbaa, mem, TRBS).unwrap();
     let root = Hub::root(&host);
     let scratch = sim.alloc(4096, 64);
     (sim, host, root, scratch)
@@ -97,9 +103,9 @@ fn attach(sim: &S, port: u8, speed: DeviceSpeed) {
 
 /// `hub_activate` + the event loop over every changed port; returns the
 /// devices enumerated and configured, by port.
-fn bring_up(
+fn bring_up<const E: usize>(
     sim: &S,
-    host: &mut Host,
+    host: &mut HostN<E>,
     root: &mut Hub,
     scratch: &mut D,
 ) -> Vec<(u8, Device, Configuration<4, 8>)> {
@@ -146,9 +152,9 @@ fn pattern(len: usize, seed: u8) -> Vec<u8> {
 }
 
 /// OUT then IN through `usb_bulk_msg`, comparing the bytes.
-fn loopback(
+fn loopback<const E: usize>(
     sim: &S,
-    host: &mut Host,
+    host: &mut HostN<E>,
     dev: &Device,
     len: usize,
     seed: u8,
@@ -327,4 +333,189 @@ fn disconnect_is_seen_and_slot_released() {
     let devs = bring_up(&sim, &mut host, &mut root, &mut scratch);
     assert_eq!(devs.len(), 1);
     loopback(&sim, &mut host, &devs[0].1, 4096, 4).unwrap();
+}
+
+/// `usb_alloc_streams` over xHCI: the spare rings become Stream Context
+/// Arrays and stream rings, Configure Endpoint installs them, and each
+/// stream loops back on its own (completions routed by the TRB's ring;
+/// served out of submission order). Then `usb_free_streams` and plain
+/// bulk again.
+#[test]
+fn streams_route_per_stream_and_free() {
+    let (sim, mut host, mut root, mut scratch) = world_n::<12>();
+    sim.with_device(|m, _| m.attach(3, VirtualDevice::new(DeviceSpeed::Super).with_streams(4)));
+    sim.tick();
+    let devs = bring_up(&sim, &mut host, &mut root, &mut scratch);
+    let (_, dev, _) = &devs[0];
+    let t = Duration::from_secs(1);
+    // 10 spare rings for 2 endpoints: 5 each, one for the array: 4 streams.
+    let n = sim
+        .run(host.alloc_streams(&sim, dev.handle, &[0x01, 0x81], 16, t))
+        .unwrap();
+    assert_eq!(n, 4);
+    // Plain submit on a stream endpoint is refused.
+    let seg = Segment::new(scratch.bus_addr(), 8);
+    let x = |endpoint, token| Transfer {
+        endpoint,
+        data: seg,
+        token,
+    };
+    assert_eq!(
+        host.submit(&sim, dev.handle, x(0x81, 9)),
+        Err(TransferError::Unsupported)
+    );
+    // IN on streams 1..=4 first (they NAK), then OUT on 4, 3, 2, 1.
+    let ins: Vec<D> = (0..4).map(|_| sim.alloc(64, 64)).collect();
+    for (s, b) in ins.iter().enumerate() {
+        let xfer = Transfer {
+            endpoint: 0x81,
+            data: Segment::new(b.bus_addr(), 64),
+            token: 100 + s as u32,
+        };
+        host.submit_stream(&sim, dev.handle, xfer, s as u16 + 1)
+            .unwrap();
+    }
+    let mut outs = Vec::new();
+    let mut done = Vec::new();
+    for s in [3u16, 1, 4, 2] {
+        let mut b = sim.alloc(64, 64);
+        b.write_bytes(0, &pattern(16 * usize::from(s), s as u8));
+        let xfer = Transfer {
+            endpoint: 0x01,
+            data: Segment::new(b.bus_addr(), 16 * u32::from(s)),
+            token: 200 + u32::from(s),
+        };
+        host.submit_stream(&sim, dev.handle, xfer, s).unwrap();
+        outs.push(b);
+        if s == 3 {
+            // Only stream 3 has data: only its IN completes, ahead of 1, 2, 4.
+            sim.run(pure_hw::Hal::sleep(&sim, Duration::from_millis(2)));
+            host.poll(&sim);
+            while let Some(c) = host.take_completion(dev.handle, 0x81) {
+                done.push(c);
+            }
+            assert_eq!(done.iter().map(|c| c.token).collect::<Vec<_>>(), vec![102]);
+        }
+    }
+    for _ in 0..200 {
+        sim.run(pure_hw::Hal::sleep(&sim, Duration::from_micros(200)));
+        host.poll(&sim);
+        while let Some(c) = host.take_completion(dev.handle, 0x81) {
+            done.push(c);
+        }
+        if done.len() == 4 {
+            break;
+        }
+    }
+    assert_eq!(done.len(), 4, "{done:?}");
+    for c in &done {
+        assert_eq!(c.status, Ok(()));
+        let s = c.token - 100 + 1;
+        assert_eq!(c.transferred, 16 * s);
+        let mut got = vec![0u8; c.transferred as usize];
+        ins[(s - 1) as usize].read_bytes(0, &mut got);
+        assert_eq!(got, pattern(got.len(), s as u8));
+    }
+    while host.take_completion(dev.handle, 0x01).is_some() {}
+    // An IN pending on stream 2 is cancelled with the endpoint.
+    host.submit_stream(&sim, dev.handle, x(0x81, 7), 2).unwrap();
+    sim.run(host.cancel(&sim, dev.handle, 0x81, t)).unwrap();
+    assert!(host.submit_stream(&sim, dev.handle, x(0x81, 8), 5).is_err());
+    // Back to plain rings.
+    sim.run(host.free_streams(&sim, dev.handle, &[0x01, 0x81], t))
+        .unwrap();
+    loopback(&sim, &mut host, dev, 1000, 3).unwrap();
+    // Streams cannot be had on a host-speed device or twice in a row.
+    let n = sim.run(host.alloc_streams(&sim, dev.handle, &[0x01, 0x81], 2, t));
+    assert_eq!(n, Ok(2));
+    assert_eq!(
+        sim.run(host.alloc_streams(&sim, dev.handle, &[0x01], 2, t)),
+        Err(TransferError::Unsupported)
+    );
+    assert_eq!(host.dropped_completions(), 0);
+}
+
+/// Isochronous TDs over xHCI: each packet completes on its own, an IN
+/// interval with nothing to send is a zero-length completion (no halt),
+/// and the frame counter reads MFINDEX.
+#[test]
+fn isoch_packets_complete_one_by_one() {
+    let (sim, mut host, mut root, mut scratch) = world_n::<4>();
+    sim.with_device(|m, _| m.attach(2, VirtualDevice::new(DeviceSpeed::High).with_isoch()));
+    sim.tick();
+    let devs = bring_up(&sim, &mut host, &mut root, &mut scratch);
+    let (_, dev, c) = &devs[0];
+    assert_eq!(c.endpoints().len(), 4);
+    assert!(host.frame_number().is_some());
+    let mut out = sim.alloc(3 * 1024, 64);
+    out.write_bytes(0, &pattern(3 * 1024, 7));
+    // Three OUT packets of 1000, 1024 and 0 bytes, scheduled ASAP and by frame.
+    for (k, len) in [1000u32, 1024, 0].into_iter().enumerate() {
+        let xfer = Transfer {
+            endpoint: 0x02,
+            data: Segment::new(BusAddr(out.bus_addr().0 + 1024 * k as u64), len),
+            token: k as u32,
+        };
+        let start = if k == 1 {
+            IsochStart::Frame(host.frame_number().unwrap().wrapping_add(2))
+        } else {
+            IsochStart::Asap
+        };
+        host.submit_isoch(&sim, dev.handle, xfer, start).unwrap();
+    }
+    // Plain submit on an isochronous endpoint is refused.
+    let seg = Segment::new(out.bus_addr(), 8);
+    let refused = host.submit(
+        &sim,
+        dev.handle,
+        Transfer {
+            endpoint: 0x02,
+            data: seg,
+            token: 9,
+        },
+    );
+    assert_eq!(refused, Err(TransferError::Unsupported));
+    // Four IN packets: the 2024 bytes come back in 1024-byte packets, the
+    // last finds nothing and completes empty.
+    let inb = sim.alloc(4 * 1024, 64);
+    let mut got = Vec::new();
+    for k in 0..4u32 {
+        let xfer = Transfer {
+            endpoint: 0x82,
+            data: Segment::new(BusAddr(inb.bus_addr().0 + 1024 * u64::from(k)), 1024),
+            token: 10 + k,
+        };
+        // Let the OUT packets land first.
+        sim.run(pure_hw::Hal::sleep(&sim, Duration::from_millis(1)));
+        host.poll(&sim);
+        host.submit_isoch(&sim, dev.handle, xfer, IsochStart::Asap)
+            .unwrap();
+    }
+    for _ in 0..100 {
+        sim.run(pure_hw::Hal::sleep(&sim, Duration::from_micros(500)));
+        host.poll(&sim);
+        while let Some(c) = host.take_completion(dev.handle, 0x82) {
+            got.push(c);
+        }
+        if got.len() == 4 {
+            break;
+        }
+    }
+    let lens: Vec<u32> = got.iter().map(|c| c.transferred).collect();
+    assert_eq!(lens, vec![1024, 1000, 0, 0], "{got:?}");
+    assert!(got.iter().all(|c| c.status.is_ok()));
+    let mut outs = Vec::new();
+    while let Some(c) = host.take_completion(dev.handle, 0x02) {
+        outs.push((c.token, c.transferred, c.status));
+    }
+    assert_eq!(
+        outs,
+        vec![(0, 1000, Ok(())), (1, 1024, Ok(())), (2, 0, Ok(()))]
+    );
+    let mut b = vec![0u8; 2024];
+    inb.read_bytes(0, &mut b[..1024]);
+    inb.read_bytes(1024, &mut b[1024..]);
+    let want = pattern(3 * 1024, 7);
+    assert_eq!(&b[..1000], &want[..1000]);
+    assert_eq!(&b[1000..], &want[1024..2048]);
 }

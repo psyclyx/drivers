@@ -126,8 +126,8 @@
 //!
 //! ## Not implemented
 //!
-//! Streams (stream contexts, Set TR Dequeue with a stream ID), isochronous
-//! scheduling (Isoch TRBs encode and decode, nothing schedules them),
+//! Secondary stream arrays (primary arrays: `wire::StreamContext`,
+//! `stream_sizing`), multi-frame isochronous URBs (one TD per `queue_isoch`),
 //! secondary interrupters beyond programming their registers, the Debug
 //! Capability, bandwidth accounting (`XHCI_SW_BW_CHECKING`), USB 2/3 link
 //! power management, suspend/resume, and the TT (split transaction) fields

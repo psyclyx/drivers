@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f0abb732fad31e1e511e6d7c3a07f78aa815d144d366c671c1e65fd5ff7d165d # shrinks to (ntb16, b) = (false, [110, 99, 109, 104, 16, 0, 0, 0, 234, 0, 0, 0, 16, 0, 0, 0, 110, 99, 109, 48, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), rx_max = 234
+cc c851965a34b51b6c650440034a067c5f3492e47336bee2d8b89b04679ed9efcd # shrinks to lens = [14], ntb32 = false, ndp_end = false, divisor = 2, rem = 0
+cc 5ed626ae650295f5989036eadce0c5b876cf67a600a76402c523740d22fcf6d3 # shrinks to p = TxParams { format: Ntb32, tx_max: 2048, max_datagrams: 1, modulus: 4, remainder: 0, ndp_modulus: 4, max_ndp_size: 32, min_tx_pkt: 1856, maxpacket: 64, ndp_to_end: false, send_zlp: false }, lens = [14]

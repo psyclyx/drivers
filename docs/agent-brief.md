@@ -20,7 +20,11 @@ Every cargo command runs inside `nix-shell -A shell --run '...'` from the
 repo root. Iterate with `scripts/check.sh --fast -p <crate>` (about 30 s).
 Before reporting run the full `scripts/check.sh` (about 5 min; runs Kani for
 every crate in parallel) and `scripts/qemu-run.sh` (about 1 min). Never run
-two Kani invocations for the same crate concurrently. `scripts/asm-check.sh`
+two Kani invocations for the same crate concurrently. Stop only processes you
+started, by PID (never `pkill cbmc`/`pkill kani`). Don't wait on a process
+with `while pgrep -f '<pattern>'`: the shell running the loop has the pattern
+in its own command line, so the loop never ends; wait on the PID or run the
+job in the background and take its completion. `scripts/asm-check.sh`
 checks codegen probes. Linux sources: `reference/linux/` (sparse; add paths
 with `git -C reference/linux sparse-checkout add <path>`).
 

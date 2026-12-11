@@ -1,0 +1,23 @@
+[package]
+name = "pure-i2c-hid-model"
+description = "Simulated HID-over-I2C device (a pure_i2c_model::Target with descriptor, command, data, input and output registers, reset handshake, interrupt line and fault injection) for testing pure-i2c-hid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-i2c = { path = "../pure-i2c" }
+pure-i2c-model = { path = "../pure-i2c-model" }
+pure-i2c-hid = { path = "../pure-i2c-hid" }
+
+[dev-dependencies]
+pure-sim = { path = "../pure-sim" }
+
+[[example]]
+name = "i2c_hid_wasm_demo"
+
+[lints]
+workspace = true

@@ -18,8 +18,9 @@ and type on a USB device, over [`pure-hw`](../pure-hw). No allocation, no
 | Enumeration (`enumerate.rs`) | `hub_port_connect` (debounce, `PORT_INIT_TRIES` with the power cycle halfway, bus-powered hub check) and `hub_port_init` (both schemes with `use_both_schemes`, `get_bMaxPacketSize0`, ep0 fix-up, speed-change checks, SET_ISOCH_DELAY, BOS, LPM parameters and SET_SEL), descriptor reads with Linux's retries, `usb_choose_configuration`, `usb_new_device` → `configure`, SET_CONFIGURATION, SET_INTERFACE (with `NO_SET_INTF`), CLEAR_HALT, strings with the language table, disconnect. |
 | LPM (`lpm.rs`) | `usb_device_supports_lpm`, the MEL/PEL/SEL arithmetic of `usb_set_lpm_parameters`, the SET_SEL payload, USB 2 hardware LPM policy. |
 | HID boot (`class/hid.rs`) | `usb_kbd_probe`/`usb_mouse_probe` matching, start (SET_PROTOCOL boot, SET_IDLE 0), the report transfer, `usb_kbd_irq`'s key diff and status handling, LEDs via SET_REPORT, mouse reports. |
-| Mass storage (`class/storage.rs`) | `usb_stor_Bulk_transport` (CBW, data stage, CSW with the zero-length and stall retries, tag/status/learnt-signature checks, the INQUIRY/READ CAPACITY residue heuristic, babble), `interpret_urb_result` (stall → CLEAR_HALT), `usb_stor_Bulk_max_lun`, `usb_stor_Bulk_reset` run automatically on a transport error; the transport-relevant `US_FL_*` flags. |
-| xHCI glue (`xhci.rs`, feature `xhci`) | `XhciHost` over a running `pure-xhci` controller: `xhci_get_port_status`/`xhci_hub_control` for the root hub; `xhci_alloc_dev`, `xhci_setup_device` (BSR and real address), `xhci_check_ep0_maxpacket`, `xhci_check_bandwidth`, `xhci_update_hub_device`, `xhci_discover_or_reset_device`, `xhci_free_dev`, `xhci_endpoint_reset`; events routed into a fixed completion queue. |
+| Mass storage (`class/storage.rs`) | `usb_stor_Bulk_transport` (CBW, data stage, CSW with the zero-length and stall retries, tag/status/learnt-signature checks, the INQUIRY/READ CAPACITY residue heuristic, babble), `interpret_urb_result` (stall → CLEAR_HALT), `usb_stor_Bulk_max_lun`, `usb_stor_Bulk_reset` run automatically on a transport error; the transport-relevant `US_FL_*` flags. SCSI commands are built and decoded with [`pure-scsi`](../pure-scsi) (re-exported as `pure_usb::scsi`): `BulkOnly::execute` takes a `pure_scsi::Command` and derives the data stage's direction and length from it; the residue heuristic keys on `pure_scsi::opcode`. |
+| xHCI glue (`xhci.rs`, feature `xhci`) | `XhciHost` over a running `pure-xhci` controller: `xhci_get_port_status`/`xhci_hub_control` for the root hub; `xhci_alloc_dev`, `xhci_setup_device` (BSR and real address), `xhci_check_ep0_maxpacket`, `xhci_check_bandwidth`, `xhci_update_hub_device`, `xhci_discover_or_reset_device`, `xhci_free_dev`, `xhci_endpoint_reset`; events routed into a fixed completion queue. Streams (`xhci_alloc_streams`/`xhci_free_streams`: Stream Context Arrays and per-stream rings carved from the slot's spare rings, Configure Endpoint with MaxPStreams/LSA, stream doorbells, events routed to the stream ring the TRB lives on, per-stream Set TR Dequeue on halt and cancel) and isochronous TDs (`xhci_queue_isoc_tx` per packet: TBC/TLBPC, SIA or a Frame ID with CFC, errors never halt, missed-service skips reported per packet; MFINDEX as the frame number). |
+| Host extensions (`host.rs`) | Additive `HostController` methods with `Unsupported` defaults: `alloc_streams`/`free_streams`/`submit_stream` (`usb_alloc_streams`, `urb->stream_id`) and `submit_isoch` (one `iso_frame_desc` per call, `IsochStart::Asap` or a frame) + `frame_number`. Implemented by `XhciHost` and by `pure-usb-model`'s host. The class drivers that use them are separate crates: [`pure-usb-uas`](../pure-usb-uas), [`pure-usb-audio`](../pure-usb-audio); [`pure-usb-ncm`](../pure-usb-ncm) uses bulk and interrupt only. |
 
 Linux files covered: `drivers/usb/core/{hub.c,hub.h,message.c,config.c,quirks.c,generic.c}`,
 `include/uapi/linux/usb/{ch9.h,ch11.h}`, `include/linux/usb/quirks.h`,
@@ -71,9 +72,11 @@ or a `Keyboard` with its report buffer. Control-path functions are
 host controller below it has one. `Config::LINUX` is used as is; tests
 shorten only the 6 s storage reset settle.
 
-The default build depends only on `pure-hw`. The `xhci` feature adds a
+The default build depends on `pure-hw` and `pure-scsi` (pure codecs with no
+dependency beyond `pure-hw`, shared with `pure-virtio` and `pure-ufs`), for
+the mass-storage class's SCSI commands. The `xhci` feature adds a
 dependency on `pure-xhci` (another driver crate) for the glue; it is off
-by default so the core keeps the workspace's one-dependency rule.
+by default.
 
 ## Verification
 
@@ -87,10 +90,10 @@ by default so the core keeps the workspace's one-dependency rule.
 | `hub`, `enumerate` | T0 T2 | 13 scenarios against `pure-usb-model`: every speed on root ports, ep0 fix-up, SuperSpeed BOS/old scheme, devices behind an external hub (route strings, TT, hub port power), stalled descriptor retry, enable/address failures, retries exhausted, vanished host, disconnect/reconnect, over-current, strings; plus 4 against `pure-xhci-model` through `XhciHost` |
 | `class::hid` | T0 T1 T2 T3 | 4 scenarios (start requests, LEDs, report → key events, transaction error → resubmit, cancel, disconnect, boot mouse); proptest over random report sequences through the model: events replay to the last report |
 | `class::storage` | T0 T1 T2 | 11 scenarios (max LUN incl. stall and `SINGLE_LUN`, INQUIRY, READ CAPACITY, READ/WRITE(10), CHECK CONDITION + REQUEST SENSE, CSW stall, zero-length CSW, data-stage stall, wrong tag and phase error → reset recovery, bogus residue → `IGNORE_RESIDUE`, unplug, short iobuf); unit tests of the CSW rules; proptest: random block I/O matches a shadow disk |
-| `xhci` | T0 T2 | 2 unit tests (PORTSC → ch11, completion codes), 4 scenarios against `pure-xhci-model` (full/high/super enumeration and configuration, bulk loopback 0..70000 bytes, stall + CLEAR_HALT, NAK timeout + cancel, disconnect and slot reuse), and the QEMU scenario below |
+| `xhci` | T0 T2 | 2 unit tests (PORTSC → ch11, completion codes), 6 scenarios against `pure-xhci-model` (full/high/super enumeration and configuration, bulk loopback 0..70000 bytes, stall + CLEAR_HALT, NAK timeout + cancel, disconnect and slot reuse; streams: 4 streams per endpoint from 10 spare rings, per-stream loopback served out of order, cancel across streams, free and plain bulk again, double allocation refused; isochronous: OUT packets ASAP and by frame, IN packets of 1024/1000/0/0 bytes with no halt, plain submit refused), and the QEMU scenarios below |
 
-Counts: 44 unit tests (42 + 2 with `xhci`), 34 integration tests (13
-enumerate, 4 hid, 11 storage, 2 properties, 4 xhci); all pass under
+Counts: 44 unit tests (42 + 2 with `xhci`), 36 integration tests (13
+enumerate, 4 hid, 11 storage, 2 properties, 6 xhci); all pass under
 `cargo nextest run -p pure-usb -p pure-usb-model --features pure-usb/xhci`.
 
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean with and without
@@ -129,6 +132,18 @@ GET_MAX_LUN, INQUIRY ('QEMU' 'QEMU HARDDISK' '2.5+'), READ CAPACITY
 keyboard gets SET_PROTOCOL, SET_IDLE, LEDs on and off, and one pending
 report transfer that is then cancelled. PASS in about 0.5 s.
 
+Streams and isochronous transfers over `XhciHost` run against QEMU in
+`crates/boot-qemu/src/scenarios/usb_classes.rs` (feature `usb-classes`):
+`usb_uas_streams` on a second `qemu-xhci` with `usb-uas` + `scsi-hd`
+(`pure-usb-uas` allocates 4 streams on each of the status, data-in and
+data-out pipes from 16 spare rings; INQUIRY, READ CAPACITY, WRITE(10), then
+two READ(10)s in flight on streams 1 and 2; streams freed at unbind; about
+0.3 s), and `usb_audio_playback` with `usb-audio` on the first controller
+(`pure-usb-audio` opens 48 kHz stereo S16 and plays 60 one-packet
+isochronous TDs in 60 ms with no errors; about 0.8 s). The UAS controller
+has one slot of 20 rings because an `XhciHost` is held by value (about
+38 KiB at that size) on a 256 KiB bare-metal stack.
+
 ## Performance
 
 `cargo bench -p pure-usb --bench datapath`, release profile (LTO fat,
@@ -137,12 +152,12 @@ operation:
 
 | Bench | Time | What |
 |-------|------|------|
-| `kbd_report` | 19 ns | boot keyboard report from DMA memory to key events (`sync_for_cpu`, decode, `usb_kbd_irq` diff) |
-| `bot_cbw` | 12.8 ns | READ(10) CBW built into the iobuf and handed to the device |
-| `bot_csw` | 5.4 ns | CSW read back and judged (tag, signature, residue rules) |
+| `kbd_report` | 22 ns | boot keyboard report from DMA memory to key events (`sync_for_cpu`, decode, `usb_kbd_irq` diff) |
+| `bot_cbw` | 20 ns | a `pure_scsi::Command` READ(10) (opaque to the optimiser) wrapped in a CBW, written into the iobuf and handed to the device (12.8 ns before the switch to `pure-scsi`, when the bench passed a raw 10-byte CDB slice; the difference is the opaque 24-byte `Command` and its runtime CDB length) |
+| `bot_csw` | 5.6 ns | CSW read back and judged (tag, signature, residue rules) |
 | `hub_status` | 1.4 ns | GET_STATUS(port) reply decode |
-| `config_parse_storage` | 151 ns | control path: a 32-byte mass-storage configuration |
-| `config_parse_composite` | 284 ns | control path: keyboard + mouse + storage with an altsetting |
+| `config_parse_storage` | 173 ns | control path: a 32-byte mass-storage configuration |
+| `config_parse_composite` | 287 ns | control path: keyboard + mouse + storage with an altsetting |
 
 The per-transfer cost of the host underneath is `pure-xhci`'s (see its
 README). Numbers from one run on the development machine; they move a
@@ -171,8 +186,7 @@ for each port in bits / host.take_port_changes():
 * Suspend/resume, remote wakeup, autosuspend; USB-PERSIST beyond the
   policy decision; `usb_reset_device` as one call (the pieces are
   `port_init` with `existing` and `device_descriptor_changed`).
-* Isochronous transfers, streams, UAS, CDC-NCM (the roadmap's other
-  classes for this wave), CB/CBI storage transports, `unusual_devs.h`
+* CB/CBI storage transports, `unusual_devs.h`
   (flags are the caller's), SCSI auto-sense, and the "device skipped the
   data phase" CSW check (it needs to read the data buffer).
 * The full HID report-descriptor parser: only boot-protocol devices are
@@ -183,5 +197,11 @@ for each port in bits / host.take_port_changes():
   not reset the data toggle; command waits use `pure-xhci`'s command
   timeout rather than the core's bound; no external hub has been run over
   xHCI (only over the model); a full 64-entry completion queue drops and
-  counts (`dropped_completions`).
+  counts (`dropped_completions`). Streams use primary Stream Context Arrays
+  only (no secondary arrays), sized from the device's spare `SlotMemory`
+  rings, which must be contiguous; isochronous TDs are one packet
+  (service interval) each, with no Block Event Interrupt batching and no
+  `XHCI_AVOID_BEI`/AMD PLL quirks; an isochronous error in the middle of a
+  multi-TRB TD completes the TD at once (Linux waits for the final
+  event); frame numbers are honoured only with HCCPARAMS1.CFC.
 * No T4 (trace equivalence with Linux) yet.

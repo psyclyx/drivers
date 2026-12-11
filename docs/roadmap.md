@@ -20,25 +20,25 @@ caller's) · ✗ out of scope (see end).
 | Intel HD Audio | sound/pci/hda | ✓ | Q |
 | virtio pci/net/blk | drivers/virtio, net, block | ✓ | Q |
 | Intel e1000e | intel/e1000e | ✓ | Q |
-| Intel igb / igc (I210, I225/I226 2.5GbE) | intel/igb, intel/igc | ▶ | Q (igb) / M (igc) |
-| Realtek r8169 (RTL8111/8168/8125) | net/ethernet/realtek | ▶ | M |
-| USB classes: hub, HID, mass storage BOT/UAS, CDC-NCM | drivers/usb/core, hid, storage, uas, cdc_ncm | ▶ | Q |
-| x86 platform: 8250 UART, i8042, HPET, RTC-CMOS, IOAPIC/LAPIC, PIT | drivers/tty/serial, input/serio, clocksource, rtc, arch/x86/kernel/apic | ▶ | Q (q35) |
-| ARM platform: GICv3, arch timer, PL011, PL031 | drivers/irqchip, clocksource, tty, rtc | | Q (virt) |
-| PCIe port services: AER, hotplug, ASPM/L1SS policy, MSI/MSI-X table programming | drivers/pci | | Q |
-| SDHCI (SD/eMMC host) | drivers/mmc/host/sdhci*.c | | Q |
-| TPM 2.0: tpm_tis, tpm_crb | drivers/char/tpm | | Q (swtpm) |
-| i2c-designware, i2c-i801 (SMBus), I2C-HID | drivers/i2c/busses, hid/i2c-hid | | Q (i801) / M |
+| Intel igb / igc (I210, I225/I226 2.5GbE) | intel/igb, intel/igc | ✓ | Q (igb) / M (igc) |
+| Realtek r8169 (RTL8111/8168/8125) | net/ethernet/realtek | ✓ | M |
+| USB classes: hub, HID, mass storage BOT/UAS, CDC-NCM | drivers/usb/core, hid, storage, uas, cdc_ncm | ✓ | Q |
+| x86 platform: 8250 UART, i8042, HPET, RTC-CMOS, IOAPIC/LAPIC, PIT | drivers/tty/serial, input/serio, clocksource, rtc, arch/x86/kernel/apic | ✓ | Q (q35) |
+| ARM platform: GICv3, arch timer, PL011, PL031 | drivers/irqchip, clocksource, tty, rtc | ✓ | Q (virt) |
+| PCIe port services: AER, hotplug, ASPM/L1SS policy, MSI/MSI-X table programming | drivers/pci | ✓ | Q |
+| SDHCI (SD/eMMC host) | drivers/mmc/host/sdhci*.c | ✓ | Q |
+| TPM 2.0: tpm_tis, tpm_crb | drivers/char/tpm | ✓ | Q (swtpm) |
+| i2c-designware, i2c-i801 (SMBus), I2C-HID | drivers/i2c/busses, hid/i2c-hid | ✓ | Q (i801) / M |
 | Intel LPSS (SPI/I2C/UART glue), intel-spi flash | drivers/mfd, spi | | M |
-| UFS host controller (phones, some laptops) | drivers/ufs | | Q |
+| UFS host controller (phones, some laptops) | drivers/ufs | ✓ | Q |
 | dwc3 (USB3 DRD on ARM SoCs, Intel) | drivers/usb/dwc3 | | M |
-| virtio gpu/input/console/scsi/rng/balloon | drivers/virtio, gpu/drm/virtio | | Q |
-| EFI/simple framebuffer, bochs | drivers/video/fbdev, gpu/drm/tiny | | Q |
+| virtio gpu/input/console/scsi/rng/balloon | drivers/virtio, gpu/drm/virtio | ✓ | Q |
+| EFI/simple framebuffer, bochs | drivers/video/fbdev, gpu/drm/tiny | ✓ | Q |
 | Intel MEI (ME interface) | drivers/misc/mei | | M |
 | Thunderbolt / USB4 connection manager | drivers/thunderbolt | | M |
-| Bluetooth: btusb transport + HCI core | drivers/bluetooth, net/bluetooth/hci_* | | Q (usb-bt) |
+| Bluetooth: btusb transport + HCI core | drivers/bluetooth, net/bluetooth/hci_* | ✓ | M (QEMU 5.0+ has no usb-bt-dongle) |
 | UVC webcam | drivers/media/usb/uvc | | M |
-| USB audio class | sound/usb | | Q |
+| USB audio class | sound/usb | ✓ | Q |
 
 ## Tier 2: servers and workstations
 
@@ -50,7 +50,7 @@ caller's) · ✗ out of scope (see end).
 | Mellanox mlx5 core/eth (command interface, EQ/CQ/WQ) F | mellanox/mlx5/core | | M |
 | LSI mpt3sas, megaraid_sas F | drivers/scsi | | Q (megasas) |
 | smartpqi F | drivers/scsi/smartpqi | | M |
-| IPMI (KCS/BT interface) | drivers/char/ipmi | | Q |
+| IPMI (KCS/BT interface) | drivers/char/ipmi | ✓ | Q |
 | NVMe over TCP (host) | drivers/nvme/host/tcp.c | | M |
 | Intel IOMMU (VT-d) / AMD IOMMU / SMMUv3 | drivers/iommu | | Q (smmuv3, intel-iommu) |
 | AMD/Intel SATA/USB chipset quirks | spread | | — |

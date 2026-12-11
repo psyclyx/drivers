@@ -70,6 +70,60 @@ pub fn td_size(
     total_packets.saturating_sub(done).min(TD_SIZE_MAX) as u8
 }
 
+/// Packets in an isochronous TD of `len` bytes: `ceil(len / max_packet)`,
+/// at least one (Linux `xhci_queue_isoc_tx`: `total_pkt_count`).
+/// `max_packet` of 0 is treated as 1 to keep the function total.
+#[inline]
+#[must_use]
+pub const fn isoch_packets(len: u32, max_packet: u16) -> u32 {
+    let maxp = if max_packet == 0 {
+        1
+    } else {
+        max_packet as u32
+    };
+    let n = len.div_ceil(maxp);
+    if n == 0 { 1 } else { n }
+}
+
+/// The Transfer Burst Count and Transfer Last Burst Packet Count of an
+/// Isoch TRB for a TD of `packets` packets (spec 4.11.2.3; Linux
+/// `xhci_get_burst_count()` and `xhci_get_last_burst_packet_count()`).
+///
+/// Hosts before 1.0 take 0 for both. At SuperSpeed the TD moves in bursts
+/// of `max_burst + 1` packets: TBC is the number of bursts less one and
+/// TLBPC the packets in the last burst less one. Below SuperSpeed TBC is 0
+/// and TLBPC is the packet count less one. Both are clamped to their field
+/// widths (2 and 4 bits).
+#[inline]
+#[must_use]
+pub const fn isoch_burst(
+    hci_version: u16,
+    superspeed: bool,
+    max_burst: u8,
+    packets: u32,
+) -> (u8, u8) {
+    if hci_version < 0x100 {
+        return (0, 0);
+    }
+    if superspeed {
+        let per = max_burst as u32 + 1;
+        let tbc = packets.div_ceil(per).saturating_sub(1);
+        let residue = packets % per;
+        let tlbpc = if residue == 0 {
+            max_burst as u32
+        } else {
+            residue - 1
+        };
+        (
+            if tbc > 3 { 3 } else { tbc as u8 },
+            if tlbpc > 15 { 15 } else { tlbpc as u8 },
+        )
+    } else {
+        let tlbpc = packets.saturating_sub(1);
+        (0, if tlbpc > 15 { 15 } else { tlbpc as u8 })
+    }
+}
+
 /// Split a buffer into `(address, length)` pieces that do not cross a 64 KiB
 /// boundary and do not exceed `max_len`. A zero-length buffer yields one
 /// zero-length piece (a zero-length packet still needs a TRB).
@@ -193,6 +247,41 @@ mod tests {
             prop_assert!((1..=TRB_MAX_BUFF_SIZE).contains(&l));
             prop_assert_eq!((addr + u64::from(l)) & 0xffff, 0);
         }
+
+        /// The bursts TBC/TLBPC describe add back up to the TD's packets
+        /// (spec 4.11.2.3), whenever the fields are wide enough to say it.
+        #[test]
+        fn isoch_burst_reassembles_the_packet_count(
+            len in 0u32..(1 << 17),
+            maxp in 1u16..=1024,
+            max_burst in 0u8..16,
+            ss: bool,
+        ) {
+            let packets = isoch_packets(len, maxp);
+            prop_assert!(packets >= 1);
+            prop_assert!(packets * u32::from(maxp) >= len);
+            let (tbc, tlbpc) = isoch_burst(0x100, ss, max_burst, packets);
+            prop_assert!(tbc <= 3 && tlbpc <= 15);
+            let per = if ss { u32::from(max_burst) + 1 } else { packets.max(1) };
+            let model = u32::from(tbc) * per + u32::from(tlbpc) + 1;
+            if (ss && packets.div_ceil(per) <= 4) || (!ss && packets <= 16) {
+                prop_assert_eq!(model, packets);
+            }
+            prop_assert_eq!(isoch_burst(0x96, ss, max_burst, packets), (0, 0));
+        }
+    }
+
+    #[test]
+    fn isoch_burst_examples() {
+        // xhci_get_burst_count / _last_burst_packet_count by hand.
+        // SS, bMaxBurst 3 (bursts of 4), 10 packets: 3 bursts, last has 2.
+        assert_eq!(isoch_burst(0x100, true, 3, 10), (2, 1));
+        // SS, 8 packets in bursts of 4: 2 bursts, last full.
+        assert_eq!(isoch_burst(0x100, true, 3, 8), (1, 3));
+        // HS: TBC 0, TLBPC = packets - 1.
+        assert_eq!(isoch_burst(0x100, false, 0, 3), (0, 2));
+        assert_eq!(isoch_packets(0, 192), 1);
+        assert_eq!(isoch_packets(193, 192), 2);
     }
 
     #[test]

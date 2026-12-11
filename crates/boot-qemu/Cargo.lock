@@ -9,6 +9,7 @@ dependencies = [
  "hal-baremetal",
  "pure-ahci",
  "pure-arm-timer",
+ "pure-bochs",
  "pure-e1000e",
  "pure-gic",
  "pure-hda",
@@ -18,7 +19,10 @@ dependencies = [
  "pure-pci",
  "pure-pl011",
  "pure-pl031",
+ "pure-ufs",
  "pure-usb",
+ "pure-usb-audio",
+ "pure-usb-uas",
  "pure-virtio",
  "pure-xhci",
 ]
@@ -45,7 +49,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-bochs"
+version = "0.1.0"
+dependencies = [
+ "pure-fb",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-e1000e"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-fb"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
@@ -112,11 +131,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ufs"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-scsi",
+]
+
+[[package]]
 name = "pure-usb"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-scsi",
  "pure-xhci",
+]
+
+[[package]]
+name = "pure-usb-audio"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-usb",
+]
+
+[[package]]
+name = "pure-usb-uas"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-scsi",
+ "pure-usb",
 ]
 
 [[package]]

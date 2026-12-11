@@ -14,13 +14,14 @@
 
 use core::time::Duration;
 
-use pure_hw::{DmaBuffer, Segment};
+use pure_hw::{DmaBuffer, DmaBytes, Segment};
 use pure_usb::class::hid::{BootInterface, Keyboard};
-use pure_usb::class::storage::{BulkOnly, Data};
+use pure_usb::class::storage::BulkOnly;
 use pure_usb::config::Configuration;
 use pure_usb::enumerate::{self, Connect, Device};
 use pure_usb::host::HostController;
 use pure_usb::hub::Hub;
+use pure_usb::scsi::{Command, Inquiry};
 use pure_usb::wire::ch9::Speed;
 use pure_usb::{Config, Timeouts};
 use pure_usb_model::{ModelConfig, ModelHost, VirtualDevice};
@@ -143,35 +144,33 @@ fn main() {
     let lun = sim
         .run(bo.get_max_lun(&mut host, &sim, &cfg, &disk, &mut iobuf))
         .unwrap();
-    let inq = [0x12u8, 0, 0, 0, 36, 0];
-    sim.run(bo.command(
+    sim.run(bo.execute(
         &mut host,
         &sim,
         &cfg,
         &disk,
         &mut iobuf,
         lun,
-        &inq,
-        Data::In(Segment::new(data.bus_addr(), 36)),
+        &Command::inquiry(36),
+        data.bus_addr(),
     ))
     .unwrap();
-    let mut id = [0u8; 36];
-    data.read_bytes(0, &mut id);
+    let id = Inquiry::parse(&DmaBytes(&data)).unwrap();
     println!(
-        "disk: max lun {lun}, INQUIRY '{}'",
-        String::from_utf8_lossy(&id[8..32])
+        "disk: max lun {lun}, INQUIRY '{}{}'",
+        String::from_utf8_lossy(&id.vendor),
+        String::from_utf8_lossy(&id.product)
     );
-    let read = [0x28u8, 0, 0, 0, 0, 7, 0, 0, 1, 0];
     let s = sim
-        .run(bo.command(
+        .run(bo.execute(
             &mut host,
             &sim,
             &cfg,
             &disk,
             &mut iobuf,
             lun,
-            &read,
-            Data::In(Segment::new(data.bus_addr(), 512)),
+            &Command::read10(7, 1, false, 512),
+            data.bus_addr(),
         ))
         .unwrap();
     println!(

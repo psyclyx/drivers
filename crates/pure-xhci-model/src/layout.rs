@@ -164,6 +164,7 @@ pub const CC_COMMAND_RING_STOPPED: u32 = 24;
 pub const CC_COMMAND_ABORTED: u32 = 25;
 pub const CC_STOPPED: u32 = 26;
 pub const CC_STOPPED_LENGTH_INVALID: u32 = 27;
+pub const CC_INVALID_STREAM_ID: u32 = 34;
 
 // TRB control bits.
 pub const TRB_C: u32 = 1 << 0;

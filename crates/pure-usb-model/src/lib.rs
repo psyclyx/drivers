@@ -37,7 +37,10 @@
     clippy::unused_async_trait_impl
 )]
 
+pub mod audio;
 pub mod devices;
+pub mod ncm;
+pub mod uas;
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -45,13 +48,21 @@ use std::time::Duration;
 use pure_hw::{BusAddr, Hal, Instant, Segment};
 use pure_sim::{Bus, Device, Sim, Width};
 use pure_usb::host::{
-    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, PortOp, Topology, Transfer,
-    TransferError,
+    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, PortOp, Topology,
+    Transfer, TransferError,
 };
 use pure_usb::wire::ch9::{SetupPacket, Speed};
 use pure_usb::wire::hub::{PortChange, PortStatus};
 
-pub use devices::{Ctrl, DeviceFaults, Function, Pkt, PortState, VirtualDevice};
+pub use devices::{ClassFunction, Ctrl, DeviceFaults, Function, Pkt, PortState, VirtualDevice};
+
+/// Streams the model host gives an endpoint at most (Linux UAS asks for
+/// 256).
+pub const MAX_STREAMS: u16 = 256;
+/// The frame counter wraps here (`MFINDEX >> 3` on xHCI).
+pub const FRAME_WRAP: u16 = 2048;
+/// One frame (1 ms).
+const FRAME_NS: u64 = 1_000_000;
 
 /// How the modelled bus is built.
 #[derive(Debug, Clone)]
@@ -96,9 +107,26 @@ pub enum Fault {
 struct Slot {
     topology: Topology,
     endpoints: Vec<u8>,
+    /// The configured endpoints' descriptors (stream limits, isoch intervals).
+    infos: Vec<EndpointInfo>,
+    /// Endpoints with streams: (address, streams allocated).
+    streams: Vec<(u8, u16)>,
+    /// Isochronous endpoints: when the last queued packet runs (ns).
+    isoch_next: Vec<(u8, u64)>,
     host_halted: Vec<u8>,
     hub: Option<HubInfo>,
     ep0_max_packet: Option<u16>,
+}
+
+/// A queued transfer.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    dev: DeviceHandle,
+    xfer: Transfer,
+    /// Stream ID (0: none).
+    stream: u16,
+    /// Isochronous: runs at this virtual time (ns).
+    isoch_due: Option<u64>,
 }
 
 /// The bus: root ports, the device tree, slots, queues.
@@ -109,7 +137,7 @@ pub struct UsbModel {
     pub root: Vec<PortState>,
     slots: Vec<Option<Slot>>,
     next_address: u8,
-    pending: VecDeque<(DeviceHandle, Transfer)>,
+    pending: VecDeque<Pending>,
     completions: VecDeque<Completion>,
     port_changes: u64,
     faults: Vec<Fault>,
@@ -420,6 +448,9 @@ impl HostController for ModelHost {
             m.slots[i] = Some(Slot {
                 topology,
                 endpoints: Vec::new(),
+                infos: Vec::new(),
+                streams: Vec::new(),
+                isoch_next: Vec::new(),
                 host_halted: Vec::new(),
                 hub: None,
                 ep0_max_packet: None,
@@ -531,6 +562,9 @@ impl HostController for ModelHost {
                 .and_then(Option::as_mut)
                 .ok_or(TransferError::Host(0))?;
             s.endpoints = endpoints.iter().map(|e| e.desc.address).collect();
+            s.infos = endpoints.to_vec();
+            s.streams.clear();
+            s.isoch_next.clear();
             s.host_halted.clear();
             m.log
                 .push(format!("configure {} {:x?}", dev.0, s.endpoints));
@@ -565,6 +599,9 @@ impl HostController for ModelHost {
                 .as_mut()
                 .ok_or(TransferError::Host(0))?;
             s.endpoints.clear();
+            s.infos.clear();
+            s.streams.clear();
+            s.isoch_next.clear();
             s.host_halted.clear();
             Ok(())
         })
@@ -578,7 +615,7 @@ impl HostController for ModelHost {
     ) -> Result<(), TransferError> {
         self.with(|m, _| {
             m.log.push(format!("disable {}", dev.0));
-            m.pending.retain(|(d, _)| *d != dev);
+            m.pending.retain(|p| p.dev != dev);
             m.completions.retain(|c| c.device != dev);
             match m.slots.get_mut(usize::from(dev.0)) {
                 Some(s @ Some(_)) => {
@@ -612,29 +649,7 @@ impl HostController for ModelHost {
         dev: DeviceHandle,
         xfer: Transfer,
     ) -> Result<(), TransferError> {
-        self.with(|m, _| {
-            if m.gone {
-                return Err(TransferError::ControllerGone);
-            }
-            let s = m
-                .slots
-                .get(usize::from(dev.0))
-                .and_then(Option::as_ref)
-                .ok_or(TransferError::Disconnected)?;
-            if !s.endpoints.contains(&xfer.endpoint) {
-                return Err(TransferError::Host(12));
-            }
-            let queued = m
-                .pending
-                .iter()
-                .filter(|(d, x)| *d == dev && x.endpoint == xfer.endpoint)
-                .count();
-            if queued >= m.cfg.queue_depth {
-                return Err(TransferError::Busy);
-            }
-            m.pending.push_back((dev, xfer));
-            Ok(())
-        })
+        self.with(|m, _| m.enqueue(dev, xfer, 0, None))
     }
 
     fn poll<H: Hal>(&mut self, _hal: &H) -> bool {
@@ -643,16 +658,19 @@ impl HostController for ModelHost {
             m.settle(now);
             let mut progressed = false;
             let mut keep = VecDeque::new();
-            // Only the head of each endpoint queue runs (a ring executes in order).
-            let mut blocked: Vec<(DeviceHandle, u8)> = Vec::new();
-            while let Some((dev, x)) = m.pending.pop_front() {
-                let key = (dev, x.endpoint);
+            // Only the head of each (endpoint, stream) queue runs: a ring
+            // executes in order, and each stream is a ring of its own.
+            let mut blocked: Vec<(DeviceHandle, u8, u16)> = Vec::new();
+            while let Some(p) = m.pending.pop_front() {
+                let (dev, x) = (p.dev, p.xfer);
+                let key = (dev, x.endpoint, p.stream);
                 let halted = m.slots[usize::from(dev.0)]
                     .as_ref()
                     .is_none_or(|s| s.host_halted.contains(&x.endpoint));
-                if blocked.contains(&key) || halted {
+                let not_yet = p.isoch_due.is_some_and(|t| t > now);
+                if blocked.contains(&key) || halted || not_yet {
                     blocked.push(key);
-                    keep.push_back((dev, x));
+                    keep.push_back(p);
                     continue;
                 }
                 let status = if m.gone {
@@ -664,8 +682,15 @@ impl HostController for ModelHost {
                         out.resize(x.data.len as usize, 0);
                         bus.read(x.data.addr, &mut out);
                     }
-                    match d.transfer(x.endpoint, &out, x.data.len as usize, now) {
+                    let isoch = p.isoch_due.is_some();
+                    match d.transfer_stream(x.endpoint, p.stream, &out, x.data.len as usize, now) {
+                        // An isochronous interval with nothing to say is a
+                        // zero-length packet, not a retry.
+                        Pkt::Nak if isoch => Some((Ok(()), 0)),
                         Pkt::Nak => None,
+                        Pkt::Data(v) if is_in && v.len() > x.data.len as usize => {
+                            Some((Err(TransferError::Babble), 0))
+                        }
                         Pkt::Data(v) if is_in => {
                             bus.write(x.data.addr, &v);
                             Some((Ok(()), v.len() as u32))
@@ -681,14 +706,16 @@ impl HostController for ModelHost {
                 match status {
                     None => {
                         blocked.push(key);
-                        keep.push_back((dev, x));
+                        keep.push_back(p);
                     }
                     Some((status, transferred)) => {
                         progressed = true;
                         if status.is_err()
+                            && p.isoch_due.is_none()
                             && let Some(s) = m.slots[usize::from(dev.0)].as_mut()
                         {
-                            // A stalled or failed endpoint halts on the host (xHCI 4.10.2).
+                            // A stalled or failed endpoint halts on the host
+                            // (xHCI 4.10.2); isochronous errors do not (4.10.2.3).
                             s.host_halted.push(x.endpoint);
                             blocked.push(key);
                         }
@@ -729,10 +756,163 @@ impl HostController for ModelHost {
         _timeout: Duration,
     ) -> Result<(), TransferError> {
         self.with(|m, _| {
+            m.log.push(format!("cancel {} {endpoint:#04x}", dev.0));
             m.pending
-                .retain(|(d, x)| !(*d == dev && x.endpoint == endpoint));
+                .retain(|p| !(p.dev == dev && p.xfer.endpoint == endpoint));
+            if let Some(s) = m.slots.get_mut(usize::from(dev.0)).and_then(Option::as_mut) {
+                s.isoch_next.retain(|(e, _)| *e != endpoint);
+            }
             Ok(())
         })
+    }
+
+    async fn alloc_streams<H: Hal>(
+        &mut self,
+        _hal: &H,
+        dev: DeviceHandle,
+        endpoints: &[u8],
+        streams: u16,
+        _timeout: Duration,
+    ) -> Result<u16, TransferError> {
+        self.with(|m, _| {
+            if m.gone {
+                return Err(TransferError::ControllerGone);
+            }
+            let s = m
+                .slots
+                .get_mut(usize::from(dev.0))
+                .and_then(Option::as_mut)
+                .ok_or(TransferError::Disconnected)?;
+            // xhci_calculate_streams_and_bitmask: the smallest of the
+            // request, each companion's 2^MaxStreams and the host's limit.
+            let mut n = streams.min(MAX_STREAMS);
+            for &ep in endpoints {
+                let info = s
+                    .infos
+                    .iter()
+                    .find(|i| i.desc.address == ep)
+                    .ok_or(TransferError::Host(12))?;
+                let max = info.companion.map_or(0, |c| c.attributes & 0x1f).min(16);
+                if info.desc.attributes & 3 != 2 || max == 0 {
+                    return Err(TransferError::Unsupported);
+                }
+                n = n.min(((1u32 << max).min(u32::from(u16::MAX))) as u16);
+            }
+            if n == 0 {
+                return Err(TransferError::Unsupported);
+            }
+            for &ep in endpoints {
+                s.streams.retain(|(e, _)| *e != ep);
+                s.streams.push((ep, n));
+            }
+            m.log
+                .push(format!("alloc-streams {} {endpoints:x?} {n}", dev.0));
+            Ok(n)
+        })
+    }
+
+    async fn free_streams<H: Hal>(
+        &mut self,
+        _hal: &H,
+        dev: DeviceHandle,
+        endpoints: &[u8],
+        _timeout: Duration,
+    ) -> Result<(), TransferError> {
+        self.with(|m, _| {
+            let s = m
+                .slots
+                .get_mut(usize::from(dev.0))
+                .and_then(Option::as_mut)
+                .ok_or(TransferError::Disconnected)?;
+            s.streams.retain(|(e, _)| !endpoints.contains(e));
+            m.log.push(format!("free-streams {} {endpoints:x?}", dev.0));
+            Ok(())
+        })
+    }
+
+    fn submit_stream<H: Hal>(
+        &mut self,
+        _hal: &H,
+        dev: DeviceHandle,
+        xfer: Transfer,
+        stream: u16,
+    ) -> Result<(), TransferError> {
+        self.with(|m, _| {
+            let s = m
+                .slots
+                .get(usize::from(dev.0))
+                .and_then(Option::as_ref)
+                .ok_or(TransferError::Disconnected)?;
+            let n = s
+                .streams
+                .iter()
+                .find(|(e, _)| *e == xfer.endpoint)
+                .map_or(0, |&(_, n)| n);
+            if stream == 0 || stream > n {
+                return Err(TransferError::Unsupported);
+            }
+            m.enqueue(dev, xfer, stream, None)
+        })
+    }
+
+    fn submit_isoch<H: Hal>(
+        &mut self,
+        _hal: &H,
+        dev: DeviceHandle,
+        xfer: Transfer,
+        start: IsochStart,
+    ) -> Result<(), TransferError> {
+        let now = self.now_ns();
+        self.with(|m, _| {
+            let Some(s) = m.slots.get(usize::from(dev.0)).and_then(Option::as_ref) else {
+                return Err(TransferError::Disconnected);
+            };
+            let info = *s
+                .infos
+                .iter()
+                .find(|i| i.desc.address == xfer.endpoint)
+                .ok_or(TransferError::Host(12))?;
+            if info.desc.attributes & 3 != 1 {
+                return Err(TransferError::Unsupported);
+            }
+            let topology = s.topology;
+            let speed = m.device_at(&topology).map_or(Speed::Full, |d| d.speed);
+            let s = m.slots[usize::from(dev.0)]
+                .as_ref()
+                .ok_or(TransferError::Disconnected)?;
+            let interval = isoch_interval_ns(speed, info.desc.interval);
+            let last = s
+                .isoch_next
+                .iter()
+                .find(|(e, _)| *e == xfer.endpoint)
+                .map(|&(_, t)| t);
+            let due = match start {
+                // URB_ISO_ASAP: right after the last queued packet, or the
+                // next interval boundary from now.
+                IsochStart::Asap => last.map_or_else(
+                    || now.div_ceil(interval) * interval,
+                    |t| (t + interval).max(now.div_ceil(interval) * interval),
+                ),
+                IsochStart::Frame(f) => {
+                    let ms = now / FRAME_NS;
+                    let cur = (ms % u64::from(FRAME_WRAP)) as u16;
+                    let ahead = f.wrapping_sub(cur) % FRAME_WRAP;
+                    (ms + u64::from(ahead)) * FRAME_NS
+                }
+            };
+            m.enqueue(dev, xfer, 0, Some(due))?;
+            let s = m.slots[usize::from(dev.0)]
+                .as_mut()
+                .ok_or(TransferError::Disconnected)?;
+            s.isoch_next.retain(|(e, _)| *e != xfer.endpoint);
+            s.isoch_next.push((xfer.endpoint, due));
+            Ok(())
+        })
+    }
+
+    fn frame_number(&self) -> Option<u16> {
+        let now = self.now_ns();
+        Some(((now / FRAME_NS) % u64::from(FRAME_WRAP)) as u16)
     }
 
     fn take_port_changes(&mut self) -> u64 {
@@ -741,5 +921,62 @@ impl HostController for ModelHost {
             m.settle(now);
             std::mem::take(&mut m.port_changes)
         })
+    }
+}
+
+/// The service interval of an isochronous endpoint: `2^(bInterval-1)`
+/// frames at full speed, microframes at high speed and above (USB 2.0
+/// 9.6.6, USB 3.2 9.6.6).
+fn isoch_interval_ns(speed: Speed, b_interval: u8) -> u64 {
+    let unit = if speed >= Speed::High {
+        125_000
+    } else {
+        FRAME_NS
+    };
+    unit << (b_interval.clamp(1, 16) - 1)
+}
+
+impl UsbModel {
+    /// Queue a transfer after the checks every submit path shares.
+    fn enqueue(
+        &mut self,
+        dev: DeviceHandle,
+        xfer: Transfer,
+        stream: u16,
+        isoch_due: Option<u64>,
+    ) -> Result<(), TransferError> {
+        if self.gone {
+            return Err(TransferError::ControllerGone);
+        }
+        let s = self
+            .slots
+            .get(usize::from(dev.0))
+            .and_then(Option::as_ref)
+            .ok_or(TransferError::Disconnected)?;
+        if !s.endpoints.contains(&xfer.endpoint) {
+            return Err(TransferError::Host(12));
+        }
+        let queued = self
+            .pending
+            .iter()
+            .filter(|p| p.dev == dev && p.xfer.endpoint == xfer.endpoint && p.stream == stream)
+            .count();
+        // Isochronous endpoints keep a deeper schedule (Linux queues
+        // several URBs of several packets each).
+        let depth = if isoch_due.is_some() {
+            self.cfg.queue_depth * 8
+        } else {
+            self.cfg.queue_depth
+        };
+        if queued >= depth {
+            return Err(TransferError::Busy);
+        }
+        self.pending.push_back(Pending {
+            dev,
+            xfer,
+            stream,
+            isoch_due,
+        });
+        Ok(())
     }
 }

@@ -28,7 +28,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$ROOT/crates/boot-qemu-x86"
 IMG_DIR="${BOOT_QEMU_X86_IMG_DIR:-/tmp/boot-qemu-x86}"
 TIMEOUT="${BOOT_QEMU_X86_TIMEOUT:-90}"
-FEATURES="${BOOT_QEMU_X86_FEATURES-nvme,ahci,e1000e,hda,virtio,pit,hpet,rtc-cmos,i8042,uart8250,ipmi,tpm,sdhci}"
+FEATURES="${BOOT_QEMU_X86_FEATURES-nvme,ahci,e1000e,hda,virtio,pit,hpet,apic,rtc-cmos,i8042,uart8250,ipmi,tpm,sdhci,i2c-i801,bochs}"
 PROFILE=release
 BUILD=1
 ELF=""
@@ -108,6 +108,7 @@ qemu=(
   -device sdhci-pci,id=sdhci0
   -device sd-card,drive=sd0
   -drive if=none,id=sd0,file="$IMG_DIR/sd.img",format=raw
+  -device VGA   # pure-bochs: -vga std, DISPI over the 0x1ce/0x1cf ports
 )
 [ "${BOOT_QEMU_X86_GDB:-0}" = 1 ] && qemu+=(-s -S)
 # TPM 2.0 (tpm-tis at 0xfed40000) backed by swtpm in a temp dir; without

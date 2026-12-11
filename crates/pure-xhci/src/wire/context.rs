@@ -862,6 +862,112 @@ fn bytes_to_dwords(b: &[u8; 32]) -> [u32; 8] {
     dw
 }
 
+/// Stream Context (6.2.4.1; Linux `struct xhci_stream_ctx`): one entry of
+/// a Stream Context Array, 16 bytes. Entry 0 is reserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct StreamContext {
+    /// TR Dequeue Pointer, 16-byte aligned (bits 63:4).
+    pub dequeue: u64,
+    /// Dequeue Cycle State (bit 0).
+    pub dcs: bool,
+    /// Stream Context Type (bits 3:1): [`StreamContext::SCT_PRIMARY_RING`]
+    /// for a transfer ring in a primary array (Linux `SCT_PRI_TR`).
+    pub sct: u8,
+    /// Stopped EDTLA (dword 2, bits 23:0), written by the controller.
+    pub stopped_edtla: u32,
+}
+
+impl StreamContext {
+    /// Bytes per entry.
+    pub const SIZE: usize = 16;
+    /// SCT: Secondary Transfer Ring (Linux `SCT_SEC_TR`).
+    pub const SCT_SECONDARY_RING: u8 = 0;
+    /// SCT: Primary Transfer Ring (Linux `SCT_PRI_TR`).
+    pub const SCT_PRIMARY_RING: u8 = 1;
+
+    /// The entry for a primary transfer ring whose dequeue is
+    /// `dequeue`/`dcs` (Linux `xhci_alloc_stream_info`: `first_seg->dma |
+    /// SCT_FOR_CTX(SCT_PRI_TR) | cycle_state`).
+    #[must_use]
+    pub const fn primary_ring(dequeue: u64, dcs: bool) -> Self {
+        Self {
+            dequeue: dequeue & !0xf,
+            dcs,
+            sct: Self::SCT_PRIMARY_RING,
+            stopped_edtla: 0,
+        }
+    }
+
+    /// Encode.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; 16] {
+        let lo = (self.dequeue & !0xf) | (u64::from(self.sct & 7) << 1) | u64::from(self.dcs);
+        let mut b = [0u8; 16];
+        b[..8].copy_from_slice(&lo.to_le_bytes());
+        b[8..12].copy_from_slice(&(self.stopped_edtla & 0xff_ffff).to_le_bytes());
+        b
+    }
+
+    /// Decode.
+    #[must_use]
+    pub fn from_bytes(b: &[u8; 16]) -> Self {
+        let lo = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        Self {
+            dequeue: lo & !0xf,
+            dcs: lo & 1 != 0,
+            sct: ((lo >> 1) & 7) as u8,
+            stopped_edtla: u32::from_le_bytes([b[8], b[9], b[10], b[11]]) & 0xff_ffff,
+        }
+    }
+}
+
+/// How many streams an endpoint set gets and the primary Stream Context
+/// Array that holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StreamSizing {
+    /// Usable stream IDs, `1..=streams` (what `usb_alloc_streams` returns).
+    pub streams: u16,
+    /// Stream Context Array entries (a power of two, entry 0 reserved).
+    pub entries: u32,
+    /// The Endpoint Context's MaxPStreams: `entries == 2^(max_pstreams + 1)`.
+    pub max_pstreams: u8,
+}
+
+/// Linux `xhci_alloc_streams` sizing: `requested` stream IDs, limited by
+/// the companions (`companion_max`, the smallest `1 << MaxStreams` of the
+/// endpoints; `xhci_calculate_streams_entry`) and by the host's primary
+/// array size (`host_entries`, `GET_MAX_PSA_SIZE`;
+/// `xhci_calculate_streams_entries`). `None` when the host cannot do
+/// streams (fewer than 4 entries) or fewer than one stream would remain.
+#[must_use]
+pub const fn stream_sizing(
+    requested: u16,
+    companion_max: u32,
+    host_entries: u32,
+) -> Option<StreamSizing> {
+    if host_entries < 4 || !host_entries.is_power_of_two() {
+        return None;
+    }
+    // Stream 0 is the host's.
+    let mut num = requested as u32 + 1;
+    if companion_max < num - 1 {
+        num = companion_max + 1;
+    }
+    if num <= 1 {
+        return None;
+    }
+    let mut entries = num.next_power_of_two();
+    if entries > host_entries {
+        entries = host_entries;
+        num = host_entries;
+    }
+    Some(StreamSizing {
+        streams: (num - 1) as u16,
+        entries,
+        max_pstreams: (entries.trailing_zeros() - 1) as u8,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -923,6 +1029,31 @@ mod tests {
                 Speed::Full | Speed::Low if periodic => { prop_assert!((3..=10).contains(&i)); }
                 Speed::High => { if b == 0 { prop_assert_eq!(i, 0) } else { prop_assert_eq!(1u32 << i, (u32::from(b)).next_power_of_two() / if u32::from(b).is_power_of_two() { 1 } else { 2 }); } }
                 _ => prop_assert_eq!(i, 0),
+            }
+        }
+
+        #[test]
+        fn stream_context_roundtrip(deq: u64, dcs: bool, sct in 0u8..8, edtla in 0u32..(1 << 24)) {
+            let s = StreamContext { dequeue: deq & !0xf, dcs, sct, stopped_edtla: edtla };
+            prop_assert_eq!(StreamContext::from_bytes(&s.to_bytes()), s);
+        }
+
+        #[test]
+        fn stream_sizing_follows_xhci_alloc_streams(req: u16, comp_exp in 0u32..17, host_exp in 0u32..16) {
+            let comp = if comp_exp == 0 { 0 } else { 1u32 << comp_exp };
+            let host = 1u32 << (host_exp + 1);
+            match stream_sizing(req, comp, host) {
+                None => prop_assert!(host < 4 || req == 0 || comp == 0),
+                Some(s) => {
+                    prop_assert!(s.streams >= 1);
+                    prop_assert!(u32::from(s.streams) <= u32::from(req).min(comp));
+                    prop_assert!(s.entries.is_power_of_two() && s.entries <= host);
+                    prop_assert!(u32::from(s.streams) < s.entries);
+                    prop_assert_eq!(s.entries, 1u32 << (s.max_pstreams + 1));
+                    // Nothing is lost unless a limit says so.
+                    let want = u32::from(req).min(comp).min(host - 1);
+                    if host > u32::from(req).min(comp) { prop_assert_eq!(u32::from(s.streams), want); }
+                }
             }
         }
 

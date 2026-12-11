@@ -529,7 +529,8 @@ impl Harness {
                     | Completion::Partial
                     | Completion::Ignored
                     | Completion::Stopped { .. }
-                    | Completion::SoftRetry { .. } => {}
+                    | Completion::SoftRetry { .. }
+                    | Completion::Skipped(_) => {}
                     Completion::Unmatched => return Some(Completion::Unmatched),
                 }
             }

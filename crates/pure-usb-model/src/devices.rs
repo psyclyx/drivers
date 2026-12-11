@@ -7,6 +7,9 @@
 
 use std::collections::VecDeque;
 
+use pure_usb::scsi::opcode::{
+    INQUIRY, READ_10, READ_CAPACITY, REQUEST_SENSE, TEST_UNIT_READY, WRITE_10,
+};
 use pure_usb::wire::bot::Cbw;
 use pure_usb::wire::ch9::{SetupPacket, Speed};
 
@@ -66,6 +69,58 @@ pub enum Function {
     Hid(HidFunction),
     /// A Bulk-Only mass-storage device.
     Storage(StorageFunction),
+    /// A class function implemented outside this module (UAS, CDC-NCM,
+    /// audio): see [`ClassFunction`].
+    Class(Box<dyn ClassFunction>),
+}
+
+/// A device function written against this model from outside the
+/// built-in set: it supplies its descriptors and answers class requests
+/// and endpoint traffic; [`VirtualDevice`] keeps chapter 9 (addresses,
+/// configuration, halts, strings 0..=3) for it.
+pub trait ClassFunction: std::fmt::Debug + std::any::Any {
+    /// `bDeviceClass`, `bDeviceSubClass`, `bDeviceProtocol` (default: per
+    /// interface, or `0xef/2/1` when the function uses an IAD).
+    fn device_class(&self) -> (u8, u8, u8) {
+        (0, 0, 0)
+    }
+    /// Everything after the 9-byte configuration header (interfaces, IADs,
+    /// class-specific descriptors, endpoints, SuperSpeed companions) at
+    /// `speed`, and `bNumInterfaces`.
+    fn descriptors(&self, speed: Speed) -> (Vec<u8>, u8);
+    /// String descriptor text for indices above 3 (0..=3 are the model's).
+    fn string(&self, index: u8) -> Option<String> {
+        let _ = index;
+        None
+    }
+    /// A class or vendor request with its OUT data.
+    fn control(&mut self, setup: SetupPacket, out: &[u8], now_ns: u64) -> Ctrl;
+    /// SET_INTERFACE: `true` accepts, `false` stalls.
+    fn set_interface(&mut self, interface: u8, alt: u8) -> bool {
+        let _ = interface;
+        alt == 0
+    }
+    /// CLEAR_FEATURE(ENDPOINT_HALT) on `ep` arrived.
+    fn clear_halt(&mut self, ep: u8) {
+        let _ = ep;
+    }
+    /// One exchange on `ep`: OUT `data`, or IN up to `max` bytes. `stream`
+    /// is the stream ID (0 when the endpoint has no streams). For an
+    /// isochronous endpoint [`Pkt::Nak`] means "nothing this interval"
+    /// (a zero-length packet), never a retry.
+    fn transfer(&mut self, ep: u8, stream: u16, data: &[u8], max: usize, now_ns: u64) -> Pkt;
+    /// Bus reset: back to the Default state.
+    fn bus_reset(&mut self) {}
+    /// A boxed copy (for `Clone` on [`VirtualDevice`]).
+    fn clone_box(&self) -> Box<dyn ClassFunction>;
+    /// For [`VirtualDevice::class_mut`].
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+impl Clone for Box<dyn ClassFunction> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
 }
 
 /// A downstream port of a hub (also used for root ports).
@@ -304,6 +359,25 @@ impl VirtualDevice {
         )
     }
 
+    /// A device whose function is `class` (UAS, CDC-NCM, audio, ...).
+    #[must_use]
+    pub fn with_class(
+        speed: Speed,
+        vendor_id: u16,
+        product_id: u16,
+        class: Box<dyn ClassFunction>,
+    ) -> Self {
+        Self::new(speed, vendor_id, product_id, Function::Class(class))
+    }
+
+    /// The class function, if it is a `T`.
+    pub fn class_mut<T: ClassFunction>(&mut self) -> Option<&mut T> {
+        match &mut self.function {
+            Function::Class(c) => c.as_any_mut().downcast_mut::<T>(),
+            _ => None,
+        }
+    }
+
     /// The hub function, if this is a hub.
     pub fn as_hub_mut(&mut self) -> Option<&mut HubFunction> {
         match &mut self.function {
@@ -339,6 +413,7 @@ impl VirtualDevice {
                 h.idle = None;
             }
             Function::Storage(s) => s.phase = BotPhase::Command,
+            Function::Class(c) => c.bus_reset(),
             Function::Hub(h) => {
                 for p in &mut h.ports {
                     p.powered = false;
@@ -354,6 +429,7 @@ impl VirtualDevice {
     pub fn device_descriptor(&self) -> [u8; 18] {
         let (class, sub, proto) = match &self.function {
             Function::Hub(h) => (9, 0, if h.superspeed { 3 } else { 1 }),
+            Function::Class(c) => c.device_class(),
             _ => (0, 0, 0),
         };
         let v = le16(bcd_usb(self.speed));
@@ -418,6 +494,11 @@ impl VirtualDevice {
                 ep(&mut v, 0x81, 2, mps, 0);
                 ep(&mut v, 0x02, 2, mps, 0);
             }
+            Function::Class(c) => {
+                let (d, n) = c.descriptors(self.speed);
+                v[4] = n;
+                v.extend_from_slice(&d);
+            }
         }
         let total = le16(v.len() as u16);
         v[2] = total[0];
@@ -446,13 +527,20 @@ impl VirtualDevice {
         }
     }
 
-    fn string(index: u8, lang: u16) -> Option<Vec<u8>> {
+    fn string(&self, index: u8, lang: u16) -> Option<Vec<u8>> {
+        let class;
         let s = match index {
             0 => return Some(vec![4, 3, 0x09, 0x04]),
             1 => "pure-usb-model",
             2 => "virtual device",
             3 => "1",
-            _ => return None,
+            _ => match &self.function {
+                Function::Class(c) => {
+                    class = c.string(index)?;
+                    class.as_str()
+                }
+                _ => return None,
+            },
         };
         let _ = lang;
         let mut v = vec![0, 3];
@@ -475,8 +563,14 @@ impl VirtualDevice {
         if ty == 0x00 {
             return self.standard(setup);
         }
+        if let Function::Class(c) = &mut self.function
+            && (ty == 0x20 || ty == 0x40)
+        {
+            return c.control(setup, out, now_ns);
+        }
         if ty == 0x20 {
             return match &mut self.function {
+                Function::Class(_) => Ctrl::Stall,
                 Function::Hub(h) => h.class_request(setup, now_ns),
                 Function::Hid(h) => h.class_request(setup, out),
                 Function::Storage(s) if recip == 1 => {
@@ -499,6 +593,9 @@ impl VirtualDevice {
             (0x02, 0x01) if s.value == 0 => {
                 let ep = s.index as u8;
                 self.halted.retain(|&e| e != ep);
+                if let Function::Class(c) = &mut self.function {
+                    c.clear_halt(ep);
+                }
                 if let Function::Storage(st) = &mut self.function {
                     // A cleared halt after a stalled data stage moves on to status.
                     if matches!(st.phase, BotPhase::DataIn(_) | BotPhase::DataOut { .. }) {
@@ -517,7 +614,9 @@ impl VirtualDevice {
             (0x80, 0x06) => match (s.value >> 8) as u8 {
                 1 => Ctrl::Ok(self.device_descriptor().to_vec()),
                 2 if s.value as u8 == 0 => Ctrl::Ok(self.config_descriptor()),
-                3 => Self::string(s.value as u8, s.index).map_or(Ctrl::Stall, Ctrl::Ok),
+                3 => self
+                    .string(s.value as u8, s.index)
+                    .map_or(Ctrl::Stall, Ctrl::Ok),
                 // BOS: a minimal set for USB 3 devices (USB 2.0 ext + SS cap).
                 0x0f if self.speed >= Speed::Super => Ctrl::Ok(vec![
                     5, 0x0f, 22, 0, 2, 7, 0x10, 2, 0x02, 0, 0, 0, 10, 0x10, 3, 0, 0x0e, 0, 1, 0x0a,
@@ -534,8 +633,18 @@ impl VirtualDevice {
                 self.configuration = s.value as u8;
                 Ctrl::Ok(Vec::new())
             }
-            // SET_INTERFACE(0, 0).
-            (0x01, 0x0b) if s.value == 0 => Ctrl::Ok(Vec::new()),
+            // SET_INTERFACE: alt 0 for the built-in functions, the class decides.
+            (0x01, 0x0b) => match &mut self.function {
+                Function::Class(c) => {
+                    if c.set_interface(s.index as u8, s.value as u8) {
+                        Ctrl::Ok(Vec::new())
+                    } else {
+                        Ctrl::Stall
+                    }
+                }
+                _ if s.value == 0 => Ctrl::Ok(Vec::new()),
+                _ => Ctrl::Stall,
+            },
             // SET_SEL, SET_ISOCH_DELAY.
             (0x00, 0x30 | 0x31) if self.speed >= Speed::Super => Ctrl::Ok(Vec::new()),
             _ => Ctrl::Stall,
@@ -545,6 +654,18 @@ impl VirtualDevice {
     /// One bulk/interrupt packet exchange on `ep` (IN: up to `max` bytes;
     /// OUT: `data`).
     pub fn transfer(&mut self, ep: u8, data: &[u8], max: usize, now_ns: u64) -> Pkt {
+        self.transfer_stream(ep, 0, data, max, now_ns)
+    }
+
+    /// [`transfer`](Self::transfer) on stream `stream` (0: no streams).
+    pub fn transfer_stream(
+        &mut self,
+        ep: u8,
+        stream: u16,
+        data: &[u8],
+        max: usize,
+        now_ns: u64,
+    ) -> Pkt {
         if std::mem::take(&mut self.faults.transaction_error_next) {
             return Pkt::TransactionError;
         }
@@ -563,6 +684,7 @@ impl VirtualDevice {
             },
             Function::Storage(s) if ep == 0x02 => s.bulk_out(data, &mut self.faults),
             Function::Storage(s) if ep == 0x81 => s.bulk_in(max, &mut self.faults),
+            Function::Class(c) => c.transfer(ep, stream, data, max, now_ns),
             _ => Pkt::Stall,
         };
         if r == Pkt::Stall {
@@ -737,14 +859,6 @@ impl HidFunction {
         }
     }
 }
-
-// SCSI opcodes the disk answers.
-const TEST_UNIT_READY: u8 = 0x00;
-const REQUEST_SENSE: u8 = 0x03;
-const INQUIRY: u8 = 0x12;
-const READ_CAPACITY: u8 = 0x25;
-const READ_10: u8 = 0x28;
-const WRITE_10: u8 = 0x2a;
 
 impl StorageFunction {
     fn class_request(&mut self, s: SetupPacket, stall_lun: bool) -> Ctrl {

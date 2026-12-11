@@ -10,7 +10,11 @@
 //! The core sits on a [`HostController`], the
 //! boundary Linux calls `struct hc_driver` plus URBs. With the `xhci`
 //! feature, `xhci::XhciHost` implements it over `pure-xhci`; a test
-//! uses the software host in `pure-usb-model`.
+//! uses the software host in `pure-usb-model`. Streams and isochronous
+//! transfers are additive trait methods (`alloc_streams`, `submit_stream`,
+//! `submit_isoch`) for the class crates beside this one: `pure-usb-uas`,
+//! `pure-usb-ncm`, `pure-usb-audio`. SCSI commands for mass storage come
+//! from `pure-scsi`, re-exported as [`scsi`].
 //!
 //! ## Layers
 //!
@@ -117,8 +121,8 @@
 //! ## Not implemented
 //!
 //! Suspend/resume and remote wakeup (`usb_port_suspend`/`resume`,
-//! autosuspend), USB-PERSIST beyond the decision, isochronous transfers,
-//! streams, UAS, CDC-NCM, the full HID report-descriptor parser,
+//! autosuspend), USB-PERSIST beyond the decision, the full HID
+//! report-descriptor parser, CB/CBI storage,
 //! `unusual_devs.h`, OTG, wireless USB, and LEDs. See the README.
 
 #![no_std]
@@ -151,9 +155,11 @@ pub use ctrl::{Config, EnumPolicy, PortQuirks, Retries, Timeouts};
 pub use enumerate::{Connect, Device, DeviceState};
 pub use error::{Error, Invalid, Protocol, Result, Unsupported, Wait};
 pub use host::{
-    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, PortOp, Topology, Transfer,
-    TransferError,
+    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, PortOp, Topology,
+    Transfer, TransferError,
 };
 pub use hub::{Hub, HubKind, PortEvent};
+/// The SCSI codecs the mass-storage class carries (`pure-scsi`).
+pub use pure_scsi as scsi;
 pub use quirks::{HubQuirks, Quirks};
 pub use wire::{SetupPacket, Speed};

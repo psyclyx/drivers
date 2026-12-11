@@ -108,6 +108,17 @@ pub struct VirtualDevice {
     pub bytes_out: u64,
     /// Bytes sent on EP1 IN in total.
     pub bytes_in: u64,
+    /// SuperSpeed only: the bulk pair's companion MaxStreams exponent
+    /// (`2^n` streams; 0 = none). Stream `s` of EP1 OUT feeds stream `s`
+    /// of EP1 IN.
+    pub max_streams_exp: u8,
+    /// Per-stream loopback queues (index = stream ID).
+    pub stream_loopback: Vec<VecDeque<u8>>,
+    /// Adds an isochronous loopback pair, EP2 OUT feeding EP2 IN; an IN
+    /// packet with nothing queued is a zero-length packet, never a NAK.
+    pub isoch: bool,
+    /// Bytes written to EP2 OUT and not yet read from EP2 IN.
+    pub isoch_loopback: VecDeque<u8>,
     strings: Vec<String>,
 }
 
@@ -154,7 +165,38 @@ impl VirtualDevice {
             requests: Vec::new(),
             bytes_out: 0,
             bytes_in: 0,
+            max_streams_exp: 0,
+            stream_loopback: Vec::new(),
+            isoch: false,
+            isoch_loopback: VecDeque::new(),
             strings: vec!["pure-xhci".into(), "loopback".into(), "0001".into()],
+        }
+    }
+
+    /// The isochronous EP2 OUT address (with [`isoch`](Self::isoch)).
+    pub const ISO_OUT: u8 = 0x02;
+    /// The isochronous EP2 IN address.
+    pub const ISO_IN: u8 = 0x82;
+
+    /// The same device with `2^exp` streams on its SuperSpeed bulk pair.
+    #[must_use]
+    pub fn with_streams(mut self, exp: u8) -> Self {
+        self.max_streams_exp = exp;
+        self
+    }
+
+    /// The same device with the isochronous loopback pair.
+    #[must_use]
+    pub fn with_isoch(mut self) -> Self {
+        self.isoch = true;
+        self
+    }
+
+    /// Isochronous max packet size at this speed.
+    pub const fn isoch_max_packet(&self) -> u16 {
+        match self.speed {
+            DeviceSpeed::Low | DeviceSpeed::Full => 192,
+            _ => 1024,
         }
     }
 
@@ -163,6 +205,8 @@ impl VirtualDevice {
         self.address = 0;
         self.configuration = 0;
         self.loopback.clear();
+        self.stream_loopback.clear();
+        self.isoch_loopback.clear();
         self.halted_eps.clear();
     }
 
@@ -195,12 +239,24 @@ impl VirtualDevice {
     pub fn config_descriptor(&self) -> Vec<u8> {
         let mps = self.speed.bulk_max_packet().to_le_bytes();
         let mut v = vec![9, 2, 0, 0, 1, 1, 0, 0x80, 50];
-        v.extend_from_slice(&[9, 4, 0, 0, 2, 0xff, 0, 0, 0]);
+        let neps = if self.isoch { 4 } else { 2 };
+        v.extend_from_slice(&[9, 4, 0, 0, neps, 0xff, 0, 0, 0]);
         for addr in [Self::EP_OUT, Self::EP_IN] {
             v.extend_from_slice(&[7, 5, addr, 2, mps[0], mps[1], 0]);
             if self.speed.is_usb3() {
-                // bMaxBurst 3, no streams, no bytes per interval.
-                v.extend_from_slice(&[6, 0x30, 3, 0, 0, 0]);
+                // bMaxBurst 3, MaxStreams, no bytes per interval.
+                v.extend_from_slice(&[6, 0x30, 3, self.max_streams_exp & 0x1f, 0, 0]);
+            }
+        }
+        if self.isoch {
+            let m = self.isoch_max_packet().to_le_bytes();
+            for addr in [Self::ISO_OUT, Self::ISO_IN] {
+                // Isochronous, no synchronisation, every (micro)frame.
+                v.extend_from_slice(&[7, 5, addr, 1, m[0], m[1], 1]);
+                if self.speed.is_usb3() {
+                    // bMaxBurst 0, Mult 0, wBytesPerInterval = max packet.
+                    v.extend_from_slice(&[6, 0x30, 0, 0, m[0], m[1]]);
+                }
             }
         }
         let total = (v.len() as u16).to_le_bytes();
@@ -302,8 +358,50 @@ impl VirtualDevice {
         }
     }
 
+    /// [`bulk_out`](Self::bulk_out) on stream `stream` (0: no streams).
+    pub fn bulk_out_stream(&mut self, ep: u8, stream: u16, data: &[u8]) -> BulkResult {
+        if stream == 0 {
+            return self.bulk_out(ep, data);
+        }
+        if ep != Self::EP_OUT || self.configuration == 0 || self.max_streams_exp == 0 {
+            return BulkResult::Stall;
+        }
+        let s = usize::from(stream);
+        if self.stream_loopback.len() <= s {
+            self.stream_loopback.resize_with(s + 1, VecDeque::new);
+        }
+        self.stream_loopback[s].extend(data);
+        self.bytes_out += data.len() as u64;
+        BulkResult::Ok(Vec::new())
+    }
+
+    /// [`bulk_in`](Self::bulk_in) on stream `stream`: NAK until that
+    /// stream's OUT data arrived.
+    pub fn bulk_in_stream(&mut self, ep: u8, stream: u16, max: usize) -> BulkResult {
+        if stream == 0 {
+            return self.bulk_in(ep, max);
+        }
+        if ep != Self::EP_IN || self.configuration == 0 || self.max_streams_exp == 0 {
+            return BulkResult::Stall;
+        }
+        let Some(q) = self.stream_loopback.get_mut(usize::from(stream)) else {
+            return BulkResult::Nak;
+        };
+        if q.is_empty() {
+            return BulkResult::Nak;
+        }
+        let n = max.min(q.len());
+        let v: Vec<u8> = q.drain(..n).collect();
+        self.bytes_in += v.len() as u64;
+        BulkResult::Ok(v)
+    }
+
     /// A bulk OUT packet arrived on `ep` (address with direction bit clear).
     pub fn bulk_out(&mut self, ep: u8, data: &[u8]) -> BulkResult {
+        if self.isoch && ep == Self::ISO_OUT && self.configuration != 0 {
+            self.isoch_loopback.extend(data);
+            return BulkResult::Ok(Vec::new());
+        }
         if ep != Self::EP_OUT || self.configuration == 0 {
             return BulkResult::Stall;
         }
@@ -326,6 +424,11 @@ impl VirtualDevice {
 
     /// The host asks for up to `max` bytes on bulk IN `ep`.
     pub fn bulk_in(&mut self, ep: u8, max: usize) -> BulkResult {
+        if self.isoch && ep == Self::ISO_IN && self.configuration != 0 {
+            // Isochronous: whatever is there this interval, never a NAK.
+            let n = max.min(self.isoch_loopback.len());
+            return BulkResult::Ok(self.isoch_loopback.drain(..n).collect());
+        }
         if ep != Self::EP_IN || self.configuration == 0 {
             return BulkResult::Stall;
         }

@@ -1,0 +1,18 @@
+[package]
+name = "pure-i2c-i801-model"
+description = "Software Intel ICH/PCH SMBus host controller (the i801 register block and its HOSTC configuration register) in front of a bus of simulated I2C targets, implementing pure_sim::Device, for testing pure-i2c-i801"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-sim = { path = "../pure-sim" }
+pure-i2c = { path = "../pure-i2c" }
+pure-i2c-model = { path = "../pure-i2c-model" }
+pure-i2c-i801 = { path = "../pure-i2c-i801" }
+
+[lints]
+workspace = true

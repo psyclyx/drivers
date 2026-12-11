@@ -15,10 +15,10 @@ drivers and request queueing policy belong to a USB core on top.
 | Area | Implemented |
 |------|-------------|
 | Registers | Capability (CAPLENGTH/HCIVERSION as one dword, HCSPARAMS1-3, HCCPARAMS1/2, DBOFF, RTSOFF), operational (USBCMD, USBSTS, PAGESIZE, DNCTRL, CRCR, DCBAAP, CONFIG), port register sets (PORTSC with RO/RWS/RW1S/RW1C discipline via `Portsc::neutral`, PORTPMSC, PORTLI, PORTHLPMC), runtime (MFINDEX, interrupter sets), doorbells, extended capability walk (Supported Protocol with PSI speed decode, USB Legacy Support). |
-| Wire | Every TRB type (transfer, command, event) with completion codes; Slot, Endpoint, Input Control contexts at 32 and 64 bytes; ERST entries; TD Size per spec 4.11.2.4 (1.0+, 0.96, MediaTek rules); 64 KiB chunking; USB chapter 9 descriptors and standard requests. |
+| Wire | Every TRB type (transfer, command, event) with completion codes; Slot, Endpoint, Input Control contexts at 32 and 64 bytes; Stream Contexts and the `xhci_alloc_streams` sizing rule (`stream_sizing`); ERST entries; TD Size per spec 4.11.2.4 (1.0+, 0.96, MediaTek rules); 64 KiB chunking; USB chapter 9 descriptors and standard requests. |
 | Rings | Segmented command/transfer rings with Link TRBs, Toggle Cycle, chain-across-link, first-TRB cycle handoff; event ring consumer with ERDP/EHB. |
 | Control path | BIOS handoff (`USBLEGSUP`, SMI disable), halt, reset (HCRST, CNR), register programming in Linux's order, run/stop, command ring with every command (Enable/Disable Slot, Address Device with BSR, Configure Endpoint, Evaluate Context, Reset/Stop Endpoint, Set TR Dequeue Pointer, Reset Device, No Op), command timeout with CRCR.CA abort and restart, ports (reset, warm reset, power, link state, change bits, speed decode), control transfers. |
-| Data path | Bulk/interrupt TDs across TRB/segment/link boundaries with the TD-fragment alignment rule, Event Data TRBs, control TDs (Setup/Data/Status with TRT and direction rules), Transfer Event classification (short packet, stall, babble, transaction error with soft retry, stopped variants, spurious success), cancellation after Stop Endpoint, interrupter service loop. |
+| Data path | Bulk/interrupt TDs across TRB/segment/link boundaries with the TD-fragment alignment rule, Event Data TRBs, isochronous TDs (`queue_isoch`: Isoch TRB with TBC/TLBPC per `xhci_get_burst_count`/`xhci_get_last_burst_packet_count`, SIA or Frame ID; errors never halt an isoch ring; a TD skipped by a Missed Service is reported as `Completion::Skipped`; late events ignored), control TDs (Setup/Data/Status with TRT and direction rules), Transfer Event classification (short packet, stall, babble, transaction error with soft retry, stopped variants, spurious success), cancellation after Stop Endpoint, interrupter service loop. |
 | Quirks | Linux `xhci_pci_quirks()` as a `const fn` table (bit-compatible with `xhci->quirks`), with the flags that change register/TRB behaviour implemented: `LINK_TRB_QUIRK`, `NEC_HOST`, `SPURIOUS_SUCCESS`, `INTEL_HOST`, `MTK_HOST`, `NO_64BIT_SUPPORT`, `BROKEN_PORT_PED`, `LIMIT_ENDPOINT_INTERVAL_7/9`, `ZERO_64B_REGS`, `WRITE_64_HI_LO`, `ETRON_HOST`, `NO_SOFT_RETRY`, `RESET_TO_DEFAULT`, `ZHAOXIN_HOST`, `TRB_OVERFETCH` (advisory), `EP_LIMIT_QUIRK` (advisory). The rest are kept and documented as not applicable here. |
 
 Linux files covered: `drivers/usb/host/xhci.c`, `xhci.h`, `xhci-caps.h`,
@@ -70,12 +70,12 @@ picks the mailbox. Fences are the driver's: the caller only implements
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::trb`, `wire::context`, `wire::erst`, `wire::usb` | T0 T1 T3 | proptest round trips for every TRB/context/descriptor; Kani: `trb_bytes_roundtrip`, `code_and_type_roundtrip`, `setup_packet_roundtrip`, `endpoint_commands_roundtrip`, `slot_context_roundtrip`, `endpoint_context_roundtrip`, `dci_in_range` |
-| `wire::td` (TD Size, 64 KiB chunking) | T0 T1 T3 | proptest against the spec formula; Kani: `td_size_bounded_and_zero_on_last`, `td_size_matches_formula`, `len_to_boundary_hits_boundary`, `count_trbs_sound`, `chunks_cover_and_do_not_cross` |
+| `wire::trb`, `wire::context`, `wire::erst`, `wire::usb` | T0 T1 T3 | proptest round trips for every TRB/context/descriptor; Kani: `trb_bytes_roundtrip`, `code_and_type_roundtrip`, `setup_packet_roundtrip`, `endpoint_commands_roundtrip`, `slot_context_roundtrip`, `endpoint_context_roundtrip`, `dci_in_range`, `stream_context_roundtrip`, `stream_sizing_is_consistent`; proptest: Stream Context round trip, `stream_sizing` against the `xhci_alloc_streams` limits |
+| `wire::td` (TD Size, 64 KiB chunking) | T0 T1 T3 | proptest against the spec formula; isoch TBC/TLBPC reassemble the packet count (proptest); Kani: `td_size_bounded_and_zero_on_last`, `td_size_matches_formula`, `len_to_boundary_hits_boundary`, `count_trbs_sound`, `chunks_cover_and_do_not_cross`, `isoch_burst_fields_describe_the_td`, `isoch_packets_cover_the_buffer` |
 | `ring::RingIndex` | T0 T1 T3 | proptest vs. a walk model; Kani: `ring_index_push_invariants`, `ring_index_distance_matches_walk` |
 | `ring::TrbRing`, `ring::EventRing` | T0 T1 T2 | unit tests over `HostDma`; every scenario test |
 | `regs`, `quirks` | T0 T1 | unit tests; quirk table spot-checked against `xhci-pci.c` |
-| `xfer::TransferRing` | T0 T1 T2 | unit tests for every completion class; loopback across links/wraps, random sizes and offsets (proptest), stall/stop/disconnect/soft-retry scenarios |
+| `xfer::TransferRing` | T0 T1 T2 | unit tests for every completion class; isoch TD layout (Isoch + chained Normal, SIA vs Frame ID) and isoch completion rules (no halt, Missed Service skip, late events ignored); loopback across links/wraps, random sizes and offsets (proptest), stall/stop/disconnect/soft-retry scenarios |
 | `xfer::Interrupter` | T0 T2 | every scenario; event ring full handling |
 | `ctrl` (bring-up, commands, ports) | T0 T2 T4 | BIOS handoff (released / forced / absent), halt/reset/init/run; `init_register_order_matches_linux` asserts the register write sequence of `xhci_gen_setup` -> `xhci_init` -> `xhci_run`; command timeout + abort + restart, abort without stop event, stuck ring; HCE; 32- and 64-byte contexts; every device speed |
 | `mem` | T0 T1 T2 | unit tests at both context sizes; scenarios |
@@ -86,7 +86,7 @@ T0 holds for the crate: `#![forbid(unsafe_code)]`, clippy pedantic clean
 The driver + model + simulator also build for `wasm32-wasip1` and run under
 wasmtime (`crates/pure-xhci-model/examples/xhci_wasm_demo.rs`).
 
-Kani (`scripts/kani.sh -p pure-xhci`): 15 harnesses in `src/proofs.rs`, all
+Kani (`scripts/kani.sh -p pure-xhci`): 19 harnesses in `src/proofs.rs`, all
 verified (the longest, `endpoint_commands_roundtrip`, takes 17 s):
 `td_size_bounded_and_zero_on_last`, `td_size_matches_formula`,
 `len_to_boundary_hits_boundary`, `count_trbs_sound`,
@@ -96,7 +96,15 @@ verified (the longest, `endpoint_commands_roundtrip`, takes 17 s):
 `endpoint_context_roundtrip`, `dci_in_range`,
 `ring_index_push_invariants_two_per_segment`,
 `ring_index_push_invariants_four_per_segment`,
-`ring_index_distance_matches_walk`.
+`ring_index_distance_matches_walk`, `isoch_burst_fields_describe_the_td`,
+`isoch_packets_cover_the_buffer`, `stream_sizing_is_consistent`,
+`stream_context_roundtrip` (the four added with streams and isochronous
+support each verify in under a second).
+
+Streams and isochronous TDs are also exercised end to end through
+`pure-usb`'s `XhciHost` against `pure-xhci-model` (which models primary
+Stream Context Arrays, stream doorbells and Set TR Dequeue per stream, and
+an isochronous loopback pair on its device) and against QEMU.
 
 Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
 pure-xhci --lib` is clean (isolation off because proptest calls `getcwd`
@@ -183,9 +191,14 @@ below 4 GiB; `dma_mask_bits` gives Linux's answer.
 
 ## Known gaps
 
-* Streams (stream contexts, Set TR Dequeue with a stream ID, bulk streams).
-* Isochronous scheduling: Isoch TRBs encode/decode; nothing schedules
-  them, no Missed Service handling, no frame ID logic.
+* Streams: the pieces are here (`StreamContext`, `stream_sizing`, Set TR
+  Dequeue with a stream ID, doorbells with one); the stream endpoint state
+  machine (arrays, per-stream rings, routing) lives in `pure-usb`'s
+  `XhciHost`. Secondary stream arrays are not supported.
+* Isochronous: `queue_isoch` queues one TD per call (no multi-frame URBs,
+  no Block Event Interrupt batching, no `XHCI_AVOID_BEI`); an error in the
+  middle of a multi-TRB isoch TD retires it at once (Linux waits for the
+  final event); no isoch bandwidth or IST-based scheduling-threshold logic.
 * Secondary interrupters: their registers can be programmed through
   `Interrupter`, but only interrupter 0 is exercised.
 * The Debug Capability (`xhci-dbgcap.c`), USB 2/3 link power management,

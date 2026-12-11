@@ -26,7 +26,7 @@ IMG_DIR="${BOOT_QEMU_IMG_DIR:-/tmp/boot-qemu}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
 # BOOT_QEMU_FEATURES= (empty) or --features "" for milestone 1 only.
-FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,igb,hda,virtio,usb,arm-timer,pl011,pl031,gic,pci}"
+FEATURES="${BOOT_QEMU_FEATURES-nvme,xhci,ahci,e1000e,igb,hda,virtio,usb,usb-classes,arm-timer,pl011,pl031,gic,pci,ufs,bochs}"
 PROFILE=release
 BUILD=1
 ELF=""
@@ -67,11 +67,14 @@ fi
 mkdir -p "$IMG_DIR"
 [ -f "$IMG_DIR/nvme.img" ] || truncate -s 64M "$IMG_DIR/nvme.img"
 [ -f "$IMG_DIR/usb.img" ] || truncate -s 16M "$IMG_DIR/usb.img"
+[ -f "$IMG_DIR/uas.img" ] || truncate -s 16M "$IMG_DIR/uas.img"
 [ -f "$IMG_DIR/sata.img" ] || truncate -s 64M "$IMG_DIR/sata.img"
 [ -f "$IMG_DIR/vblk.img" ] || truncate -s 64M "$IMG_DIR/vblk.img"
 [ -f "$IMG_DIR/vblkp.img" ] || truncate -s 64M "$IMG_DIR/vblkp.img"
 [ -f "$IMG_DIR/mblk.img" ] || truncate -s 16M "$IMG_DIR/mblk.img"
 [ -f "$IMG_DIR/vscsi.img" ] || truncate -s 16M "$IMG_DIR/vscsi.img"
+[ -f "$IMG_DIR/ufs.img" ] || truncate -s 16M "$IMG_DIR/ufs.img"
+[ -f "$IMG_DIR/ufsmcq.img" ] || truncate -s 16M "$IMG_DIR/ufsmcq.img"
 
 # highmem=off puts the PCIe ECAM at 0x3f000000 and the MMIO window at
 # 0x10000000..0x3eff0000, both 32-bit; the harness hardcodes this map.
@@ -90,6 +93,12 @@ qemu=(
   -device usb-storage,bus=xhci.0,drive=u0
   -device usb-kbd,bus=xhci.0
   -drive if=none,id=u0,file="$IMG_DIR/usb.img",format=raw
+  -device qemu-xhci,id=xhci2   # usb-classes: UAS (streams) on its own controller
+  -device usb-uas,bus=xhci2.0,id=uas
+  -device scsi-hd,bus=uas.0,scsi-id=0,lun=0,drive=uasd
+  -drive if=none,id=uasd,file="$IMG_DIR/uas.img",format=raw
+  -device usb-audio,bus=xhci.0,audiodev=snd1   # usb-classes: UAC1 audio (isoch)
+  -audiodev none,id=snd1
   -device ich9-ahci,id=ahci0
   -device ide-hd,drive=hd0,bus=ahci0.0
   -drive if=none,id=hd0,file="$IMG_DIR/sata.img",format=raw
@@ -120,6 +129,11 @@ qemu=(
   -audiodev none,id=snd0
   -device pcie-root-port,id=rp0,chassis=1,slot=1,addr=0x1e   # pure-pci: hotplug slot
   -device pci-testdev,bus=rp0
+  -device ufs,serial=ufs0,id=ufs0 -device ufs-lu,drive=ufs0d,bus=ufs0   # pure-ufs: legacy doorbell
+  -drive if=none,id=ufs0d,file="$IMG_DIR/ufs.img",format=raw
+  -device ufs,serial=ufs1,id=ufs1,mcq=on,mcq-maxq=2 -device ufs-lu,drive=ufs1d,bus=ufs1   # pure-ufs: MCQ
+  -drive if=none,id=ufs1d,file="$IMG_DIR/ufsmcq.img",format=raw
+  -device bochs-display,id=bochs0,xres=800,yres=600   # pure-bochs: DISPI over MMIO, EDID preferred 800x600
 )
 [ "${BOOT_QEMU_GDB:-0}" = 1 ] && qemu+=(-s -S)
 qemu+=("${EXTRA[@]}")

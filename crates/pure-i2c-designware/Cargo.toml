@@ -1,0 +1,26 @@
+[package]
+name = "pure-i2c-designware"
+description = "Pure, verified, no_std Synopsys DesignWare I2C master driver: the hardware knowledge of Linux drivers/i2c/busses/i2c-designware-{common,master,pcidrv,platdrv}.c and the Intel LPSS I2C rows of drivers/mfd/intel-lpss-pci.c without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-i2c = { path = "../pure-i2c" }
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+pure-sim = { path = "../pure-sim" }
+pure-i2c-model = { path = "../pure-i2c-model" }
+pure-i2c-designware-model = { path = "../pure-i2c-designware-model" }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

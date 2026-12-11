@@ -40,7 +40,7 @@
 //!   running on that PE. The CPU interface is the data path: [`ack`](CpuInterface::ack)
 //!   and [`eoi`](CpuInterface::eoi) are a system-register read and write each, no
 //!   waiting, no logging.
-//! * the decisions [`Priorities`](wire::Priorities) records (`gic_prio_init`)
+//! * the decisions [`Priorities`] records (`gic_prio_init`)
 //!   are plain data the caller computes once and hands to each `init`.
 //!
 //! Control-path waits (`RWP`, `GICR_WAKER`) are `async` and bounded by

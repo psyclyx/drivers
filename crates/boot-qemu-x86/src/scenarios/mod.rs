@@ -5,15 +5,21 @@ use crate::runner::Scenario;
 
 #[cfg(feature = "ahci")]
 mod ahci;
+#[cfg(feature = "apic")]
+mod apic;
 #[cfg(any(feature = "e1000e", feature = "virtio"))]
 mod arp;
 pub mod basics;
+#[cfg(feature = "bochs")]
+mod bochs;
 #[cfg(feature = "e1000e")]
 mod e1000e;
 #[cfg(feature = "hda")]
 mod hda;
 #[cfg(feature = "hpet")]
 mod hpet;
+#[cfg(feature = "i2c-i801")]
+mod i2c_i801;
 #[cfg(feature = "i8042")]
 mod i8042;
 #[cfg(feature = "ipmi")]
@@ -69,6 +75,11 @@ pub const ALL: &[Scenario] = &[
         name: "hpet_clockevent",
         run: hpet::clockevent,
     },
+    #[cfg(feature = "apic")]
+    Scenario {
+        name: "apic_ioapic_timer_ipi_delivery",
+        run: apic::delivery,
+    },
     #[cfg(feature = "rtc-cmos")]
     Scenario {
         name: "rtc_cmos_clock_alarm_nvram",
@@ -83,6 +94,11 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "ipmi_device_id_kcs_and_bt",
         run: ipmi::device_id_kcs_and_bt,
+    },
+    #[cfg(feature = "i2c-i801")]
+    Scenario {
+        name: "i2c_i801_spd_eeprom",
+        run: i2c_i801::spd_eeprom,
     },
     #[cfg(feature = "tpm")]
     Scenario {
@@ -138,5 +154,10 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "sdhci_sd_roundtrip",
         run: sdhci::sd_roundtrip,
+    },
+    #[cfg(feature = "bochs")]
+    Scenario {
+        name: "bochs_vga_ports",
+        run: bochs::vga_ports,
     },
 ];

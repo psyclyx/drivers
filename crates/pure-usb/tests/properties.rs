@@ -10,7 +10,8 @@ use common::*;
 use proptest::prelude::*;
 use pure_hw::{DmaBuffer, Segment};
 use pure_usb::class::hid::{BootInterface, Keyboard};
-use pure_usb::class::storage::{BulkOnly, Data};
+use pure_usb::class::storage::BulkOnly;
+use pure_usb::scsi::{Command, Direction};
 use pure_usb::wire::bot::CswStatus;
 use pure_usb::wire::ch9::Speed;
 use pure_usb_model::VirtualDevice;
@@ -50,16 +51,17 @@ proptest! {
                 Op::Write { lba, n, fill } => (lba, n, Some(fill)),
             };
             let len = u32::from(n) * 512;
-            let l = lba.to_be_bytes();
-            let c = n.to_be_bytes();
-            let opcode = if out.is_some() { 0x2a } else { 0x28 };
-            let cdb = [opcode, 0, l[0], l[1], l[2], l[3], 0, c[0], c[1], 0];
-            let seg = Segment::new(data.bus_addr(), len);
+            let cmd = if out.is_some() {
+                Command::write10(lba, n, false, 512)
+            } else {
+                Command::read10(lba, n, false, 512)
+            };
             if let Some(fill) = out {
                 data.write_bytes(0, &vec![fill; len as usize]);
             }
-            let dir = if len == 0 { Data::None } else if out.is_some() { Data::Out(seg) } else { Data::In(seg) };
-            let s = sim.run(bo.command(&mut w.host, &sim, &w.cfg, &dev, &mut iobuf, 0, &cdb, dir)).unwrap();
+            // A zero-block transfer has no data stage.
+            let cmd = if len == 0 { Command { direction: Direction::None, ..cmd } } else { cmd };
+            let s = sim.run(bo.execute(&mut w.host, &sim, &w.cfg, &dev, &mut iobuf, 0, &cmd, data.bus_addr())).unwrap();
             let in_range = lba as usize + n as usize <= BLOCKS;
             if !in_range {
                 prop_assert_eq!(s.status, CswStatus::Failed);

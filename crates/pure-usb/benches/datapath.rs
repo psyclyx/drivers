@@ -23,6 +23,7 @@ use pure_hw::{ArrayMmio, BusAddr, DmaBuffer, DmaBytes, NopHal};
 use pure_usb::class::hid::Keyboard;
 use pure_usb::class::storage::BulkOnly;
 use pure_usb::config::{Configuration, ParseContext};
+use pure_usb::scsi::Command;
 use pure_usb::wire::bot::{Cbw, Csw};
 use pure_usb::wire::ch9::Speed;
 use pure_usb::wire::hub::parse_port_status;
@@ -91,8 +92,9 @@ fn bench(c: &mut Criterion) {
     g.bench_function("bot_cbw", |b| {
         b.iter(|| {
             tag = tag.wrapping_add(1);
-            let cdb = [0x28u8, 0, 0, 0, 0x10, 0, 0, 0, 8, 0];
-            let cbw = Cbw::new(tag, 0, black_box(&cdb), 4096, true).unwrap();
+            // READ(10) of 8 blocks built with pure-scsi, wrapped in a CBW.
+            let cmd = black_box(Command::read10(0x10, 8, false, 512));
+            let cbw = Cbw::new(tag, 0, cmd.cdb.as_bytes(), cmd.data_len, true).unwrap();
             iobuf.write_bytes(0, &cbw.to_bytes());
             iobuf.sync_for_device(0, Cbw::SIZE);
             black_box(iobuf.bus_addr())
@@ -108,7 +110,7 @@ fn bench(c: &mut Criterion) {
         vec![0x55, 0x53, 0x42, 0x53, 1, 0, 0, 0, 0, 0, 0, 0, 0],
         BusAddr(0x4000),
     );
-    let read10 = [0x28u8, 0, 0, 0, 0x10, 0, 0, 0, 8, 0];
+    let read10 = Command::read10(0x10, 8, false, 512);
     g.bench_function("bot_csw", |b| {
         b.iter(|| {
             let mut s = bo;
@@ -118,7 +120,7 @@ fn bench(c: &mut Criterion) {
             let c = Csw::parse(&DmaBytes(&csw)).unwrap();
             let mut c = c;
             c.tag = 0;
-            black_box(s.judge(&c, &read10, 4096, 0, 4096, false))
+            black_box(s.judge(&c, read10.cdb.as_bytes(), 4096, 0, 4096, false))
         });
     });
 

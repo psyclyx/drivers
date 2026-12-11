@@ -1,0 +1,17 @@
+[package]
+name = "pure-ufs-model"
+description = "Software UFS host controller and UFS device (LU0 RAM disk) model implementing pure_sim::Device, for testing pure-ufs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-sim = { path = "../pure-sim" }
+pure-scsi = { path = "../pure-scsi" }
+pure-ufs = { path = "../pure-ufs" }
+
+[lints]
+workspace = true

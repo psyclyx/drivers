@@ -320,6 +320,17 @@ impl XhciModel {
             return;
         }
         let ep = &mut self.slots[slot as usize].eps[target as usize];
+        // DB Stream ID (bits 31:16) selects the stream to serve (4.12.2).
+        let stream = (value >> 16) as u16;
+        if ep.max_pstreams > 0 {
+            let entries = 1u32 << (ep.max_pstreams + 1);
+            if stream == 0 || u32::from(stream) >= entries {
+                return;
+            }
+            if !ep.pending_streams.contains(&stream) {
+                ep.pending_streams.push(stream);
+            }
+        }
         match ep.state {
             EP_RUNNING => ep.pending = true,
             EP_STOPPED => {
@@ -448,8 +459,35 @@ impl XhciModel {
             | (u32::from(e.max_packet) << 16)
             | (e.ep_type << 3);
         wr32(bus, off + 4, dw1);
+        if e.max_pstreams > 0 {
+            // With streams the context keeps the array; each stream's
+            // dequeue lives in its Stream Context.
+            bus.write_u64_le(BusAddr(off + 8), e.stream_array);
+            if e.stream != 0 {
+                self.store_stream(bus, slot, dci);
+            }
+            return;
+        }
         let deq = (e.deq & !0xf) | u64::from(e.ccs);
         bus.write_u64_le(BusAddr(off + 8), deq);
+    }
+
+    /// Write the loaded stream's dequeue back to its Stream Context
+    /// (6.2.4.1: TR Dequeue | SCT primary ring | DCS).
+    fn store_stream(&self, bus: &mut Bus, slot: u8, dci: u8) {
+        let e = &self.slots[slot as usize].eps[dci as usize];
+        let at = e.stream_array + 16 * u64::from(e.stream);
+        let v = (e.deq & !0xf) | (1 << 1) | u64::from(e.ccs);
+        bus.write_u64_le(BusAddr(at), v);
+    }
+
+    /// Load stream `stream`'s ring into the endpoint's dequeue state.
+    fn load_stream(&mut self, bus: &Bus, slot: u8, dci: u8, stream: u16) {
+        let e = &mut self.slots[slot as usize].eps[dci as usize];
+        let v = bus.read_u64_le(BusAddr(e.stream_array + 16 * u64::from(stream)));
+        e.stream = stream;
+        e.deq = v & !0xf;
+        e.ccs = v & 1 != 0;
     }
 
     fn execute(&mut self, bus: &mut Bus, trb: [u32; 4]) -> CmdResult {
@@ -625,12 +663,18 @@ impl XhciModel {
                         let deq = bus.read_u64_le(BusAddr(e + 8));
                         let dw4 = rd32(bus, e + 16);
                         let ep = &mut self.slots[slot as usize].eps[dci as usize];
+                        // MaxPStreams (bits 14:10) with LSA (bit 15): the
+                        // dequeue field is a Stream Context Array (6.2.3).
+                        let max_pstreams = ((dw0 >> 10) & 0x1f) as u8;
+                        let streams = max_pstreams > 0 && dw0 & (1 << 15) != 0;
                         *ep = crate::Endpoint {
                             state: EP_RUNNING,
                             ep_type: (dw1 >> 3) & 0x7,
                             max_packet: (dw1 >> 16) as u16,
-                            deq: deq & !0xf,
+                            deq: if streams { 0 } else { deq & !0xf },
                             ccs: deq & 1 != 0,
+                            max_pstreams: if streams { max_pstreams } else { 0 },
+                            stream_array: if streams { deq & !0xf } else { 0 },
                             ..crate::Endpoint::default()
                         };
                         let off = out + u64::from(dci) * csz;
@@ -712,7 +756,7 @@ impl XhciModel {
                     (ep.deq, ep.ccs)
                 };
                 let cur = rd(bus, deq);
-                if (cur[3] & TRB_C != 0) == ccs {
+                if deq != 0 && (cur[3] & TRB_C != 0) == ccs {
                     let t = trb_type(cur[3]);
                     let (code, residual) = if t == TRB_LINK || t == TRB_NOOP {
                         (CC_STOPPED_LENGTH_INVALID, 0)
@@ -739,6 +783,20 @@ impl XhciModel {
                     return err(CC_CONTEXT_STATE_ERROR, slot);
                 }
                 let raw = u64::from(trb[0]) | (u64::from(trb[1]) << 32);
+                if ep.max_pstreams > 0 {
+                    // Stream ID in dword 2 bits 31:16: that stream's context.
+                    let stream = (trb[2] >> 16) as u16;
+                    let entries = 1u32 << (ep.max_pstreams + 1);
+                    if stream == 0 || u32::from(stream) >= entries {
+                        return err(CC_INVALID_STREAM_ID, slot);
+                    }
+                    ep.stream = stream;
+                    ep.deq = raw & !0xf;
+                    ep.ccs = raw & 1 != 0;
+                    ep.edtla = 0;
+                    self.write_ep_ctx(bus, slot, dci);
+                    return ok(slot);
+                }
                 ep.deq = raw & !0xf;
                 ep.ccs = raw & 1 != 0;
                 ep.setup = None;
@@ -824,7 +882,9 @@ impl XhciModel {
             }
             for dci in 1..32usize {
                 let ep = &self.slots[slot].eps[dci];
-                if ep.state == EP_RUNNING && ep.pending {
+                if ep.state == EP_RUNNING && ep.pending && ep.max_pstreams > 0 {
+                    self.run_streams(bus, slot as u8, dci as u8);
+                } else if ep.state == EP_RUNNING && ep.pending {
                     self.run_endpoint(bus, slot as u8, dci as u8);
                     // An OUT that fed the loopback may unblock a pending IN.
                     if self.slots[slot]
@@ -851,6 +911,31 @@ impl XhciModel {
                 self.xfer_work_at = Some(self.now + self.cfg.transfer_latency);
             }
         }
+    }
+
+    /// Serve each rung stream of a stream endpoint in turn (4.12.2: the
+    /// device selects a stream, the xHC loads its Stream Context, runs the
+    /// ring, and saves the dequeue back). A stream the device NAKs stays
+    /// pending.
+    fn run_streams(&mut self, bus: &mut Bus, slot: u8, dci: u8) {
+        let streams = self.slots[slot as usize].eps[dci as usize]
+            .pending_streams
+            .clone();
+        for stream in streams {
+            if self.slots[slot as usize].eps[dci as usize].state != EP_RUNNING {
+                break;
+            }
+            self.load_stream(bus, slot, dci, stream);
+            self.slots[slot as usize].eps[dci as usize].pending = true;
+            self.run_endpoint(bus, slot, dci);
+            self.store_stream(bus, slot, dci);
+            let ep = &mut self.slots[slot as usize].eps[dci as usize];
+            if !ep.pending {
+                ep.pending_streams.retain(|&s| s != stream);
+            }
+        }
+        let ep = &mut self.slots[slot as usize].eps[dci as usize];
+        ep.pending = !ep.pending_streams.is_empty();
     }
 
     fn device_for_slot(&mut self, slot: u8) -> Option<&mut VirtualDevice> {
@@ -1144,6 +1229,7 @@ impl XhciModel {
                 TRB_NORMAL | TRB_ISOCH | TRB_DATA => {
                     // Bulk / interrupt.
                     let addr = Self::ep_address(ep_type, dci);
+                    let stream = self.slots[slot as usize].eps[dci as usize].stream;
                     let dir_in = ep_type >= 5;
                     let Some(dev) = self.device_for_slot(slot) else {
                         self.transfer_event(
@@ -1159,7 +1245,7 @@ impl XhciModel {
                         break;
                     };
                     if dir_in {
-                        match dev.bulk_in(addr, len as usize) {
+                        match dev.bulk_in_stream(addr, stream, len as usize) {
                             BulkResult::Ok(data) => {
                                 let n = data.len() as u32;
                                 if n > 0 {
@@ -1259,7 +1345,7 @@ impl XhciModel {
                         if len > 0 {
                             bus.read(BusAddr(buf), &mut chunk);
                         }
-                        match dev.bulk_out(addr, &chunk) {
+                        match dev.bulk_out_stream(addr, stream, &chunk) {
                             BulkResult::Ok(_) => {
                                 let ep = &mut self.slots[slot as usize].eps[dci as usize];
                                 ep.edtla += len;

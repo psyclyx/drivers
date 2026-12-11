@@ -25,11 +25,15 @@ pure-igb = { path = "../pure-igb", optional = true }
 pure-hda = { path = "../pure-hda", optional = true }
 pure-virtio = { path = "../pure-virtio", optional = true }
 pure-usb = { path = "../pure-usb", optional = true, features = ["xhci"] }
+pure-usb-uas = { path = "../pure-usb-uas", optional = true }
+pure-usb-audio = { path = "../pure-usb-audio", optional = true }
 pure-arm-timer = { path = "../pure-arm-timer", optional = true }
 pure-gic = { path = "../pure-gic", optional = true }
 pure-pl011 = { path = "../pure-pl011", optional = true }
 pure-pl031 = { path = "../pure-pl031", optional = true }
 pure-pci = { path = "../pure-pci", optional = true }
+pure-ufs = { path = "../pure-ufs", optional = true }
+pure-bochs = { path = "../pure-bochs", optional = true }
 
 [features]
 default = []
@@ -44,11 +48,15 @@ igb = ["dep:pure-igb"]
 hda = ["dep:pure-hda"]
 virtio = ["dep:pure-virtio"]
 usb = ["dep:pure-usb", "xhci"]
+usb-classes = ["usb", "dep:pure-usb-uas", "dep:pure-usb-audio"]
 arm-timer = ["dep:pure-arm-timer"]
 gic = ["dep:pure-gic", "arm-timer"]
 pl011 = ["dep:pure-pl011"]
 pl031 = ["dep:pure-pl031"]
 pci = ["dep:pure-pci"]
+ufs = ["dep:pure-ufs"]
+bochs = ["dep:pure-bochs"]
+bochs-hold = ["bochs"]  # keep the test pattern up for scripts/qemu-screendump.sh
 # Deliberately take an exception (`brk #0`) to check the vector table and
 # exit-code plumbing; the run must end with status 2.
 selftest-exception = []

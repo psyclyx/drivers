@@ -1,0 +1,17 @@
+[package]
+name = "pure-bochs-model"
+description = "Software Bochs/QEMU DISPI display (VBE registers with QEMU's fix-ups, VRAM, VGA attribute blanking, EDID, the QEMU byte-order extension) implementing pure_sim::Device, for testing pure-bochs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pure-hw.workspace = true
+pure-sim = { path = "../pure-sim" }
+pure-bochs = { path = "../pure-bochs" }
+pure-fb = { path = "../pure-fb" }
+
+[lints]
+workspace = true

@@ -3,7 +3,8 @@
 //! `usb_stor_Bulk_reset`, `interpret_urb_result`; `usb.c`
 //! `get_transport`/`get_pipes`).
 //!
-//! The transport carries a caller's SCSI CDB and data segment; it knows
+//! The transport carries a caller's SCSI CDB (built with `pure-scsi`,
+//! [`BulkOnly::execute`]) and data segment; it knows
 //! nothing about SCSI beyond the two heuristics Linux keys on opcodes
 //! (INQUIRY and READ CAPACITY residues). The CBW and CSW go through the
 //! caller's `iobuf` (Linux `us->iobuf`, 32 bytes of DMA memory); the data
@@ -14,7 +15,9 @@
 //! returned and the caller issues REQUEST SENSE), and the "device
 //! skipped the data phase" check, which needs to read the data buffer.
 
-use pure_hw::{DmaBuffer, DmaBytes, Hal, Segment, flags, log};
+use pure_hw::{BusAddr, DmaBuffer, DmaBytes, Hal, Segment, flags, log};
+use pure_scsi::opcode::{INQUIRY, READ_CAPACITY};
+use pure_scsi::{Command, Direction};
 
 use crate::config::Configuration;
 use crate::ctrl::Config;
@@ -44,10 +47,6 @@ flags! {
     }
 }
 
-/// SCSI opcodes the residue heuristic looks at.
-const INQUIRY: u8 = 0x12;
-const READ_CAPACITY: u8 = 0x25;
-
 /// The data stage of a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Data {
@@ -60,6 +59,19 @@ pub enum Data {
 }
 
 impl Data {
+    /// The data stage of `cmd` at `addr`: its direction and its
+    /// `data_len` bytes (what `scsi_bufflen` and `sc_data_direction` hand
+    /// `usb_stor_Bulk_transport`).
+    #[must_use]
+    pub const fn for_command(cmd: &Command, addr: BusAddr) -> Self {
+        let seg = Segment::new(addr, cmd.data_len);
+        match cmd.direction {
+            Direction::None => Self::None,
+            Direction::In => Self::In(seg),
+            Direction::Out => Self::Out(seg),
+        }
+    }
+
     const fn len(self) -> u32 {
         match self {
             Self::None => 0,
@@ -207,6 +219,27 @@ impl BulkOnly {
             lun
         };
         Ok(self.max_lun)
+    }
+
+    /// [`command`](Self::command) for a `pure-scsi` [`Command`]: the CDB,
+    /// direction and length come from `cmd`, the data stage is
+    /// `cmd.data_len` bytes at `data` (ignored when the command has no data
+    /// stage). What `usb_stor_transparent_scsi_command` hands the transport.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute<HC: HostController, H: Hal, D: DmaBuffer>(
+        &mut self,
+        host: &mut HC,
+        hal: &H,
+        cfg: &Config,
+        dev: &Device,
+        iobuf: &mut D,
+        lun: u8,
+        cmd: &Command,
+        data: BusAddr,
+    ) -> Result<CommandStatus> {
+        let stage = Data::for_command(cmd, data);
+        self.command(host, hal, cfg, dev, iobuf, lun, cmd.cdb.as_bytes(), stage)
+            .await
     }
 
     /// `usb_stor_Bulk_transport` + the transport-error half of
@@ -502,57 +535,53 @@ mod tests {
 
     #[test]
     fn csw_rules_follow_usb_stor_bulk_transport() {
-        let read10 = [0x28u8, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+        let cmd = Command::read10(0, 1, false, 512);
+        let read10 = cmd.cdb.as_bytes();
         let mut b = bo();
         // Good.
-        let s = b.judge(&csw(7, 0, 0), &read10, 512, 0, 512, false).unwrap();
+        let s = b.judge(&csw(7, 0, 0), read10, 512, 0, 512, false).unwrap();
         assert_eq!((s.status, s.residue), (CswStatus::Passed, 0));
         // Wrong tag, status > 2, phase error: transport errors.
-        assert!(
-            b.judge(&csw(6, 0, 0), &read10, 512, 0, 512, false)
-                .is_none()
-        );
-        assert!(
-            b.judge(&csw(7, 0, 3), &read10, 512, 0, 512, false)
-                .is_none()
-        );
-        assert!(
-            b.judge(&csw(7, 0, 2), &read10, 512, 0, 512, false)
-                .is_none()
-        );
+        assert!(b.judge(&csw(6, 0, 0), read10, 512, 0, 512, false).is_none());
+        assert!(b.judge(&csw(7, 0, 3), read10, 512, 0, 512, false).is_none());
+        assert!(b.judge(&csw(7, 0, 2), read10, 512, 0, 512, false).is_none());
         // Ignore-tag flag.
         b.flags = StorageFlags::BULK_IGNORE_TAG;
-        assert!(
-            b.judge(&csw(6, 0, 0), &read10, 512, 0, 512, false)
-                .is_some()
-        );
+        assert!(b.judge(&csw(6, 0, 0), read10, 512, 0, 512, false).is_some());
         // Residue is the max of the data stage's and the device's, capped.
         let mut b = bo();
         let s = b
-            .judge(&csw(7, 100, 1), &read10, 512, 12, 500, false)
+            .judge(&csw(7, 100, 1), read10, 512, 12, 500, false)
             .unwrap();
         assert_eq!((s.status, s.residue), (CswStatus::Failed, 100));
         let s = b
-            .judge(&csw(7, 9999, 0), &read10, 512, 0, 512, false)
+            .judge(&csw(7, 9999, 0), read10, 512, 0, 512, false)
             .unwrap();
         assert_eq!(s.residue, 512);
         // A learnt odd signature must stay the same.
         let mut b = bo();
         let mut odd = csw(7, 0, 0);
         odd.signature = 0x1234_5678;
-        assert!(b.judge(&odd, &read10, 0, 0, 0, false).is_some());
-        assert!(b.judge(&csw(7, 0, 0), &read10, 0, 0, 0, false).is_none());
+        assert!(b.judge(&odd, read10, 0, 0, 0, false).is_some());
+        assert!(b.judge(&csw(7, 0, 0), read10, 0, 0, 0, false).is_none());
         // INQUIRY of 36 with a bogus residue on a passed command learns IGNORE_RESIDUE.
         let mut b = bo();
         let s = b
-            .judge(&csw(7, 36, 0), &[INQUIRY, 0, 0, 0, 36, 0], 36, 0, 36, false)
+            .judge(
+                &csw(7, 36, 0),
+                Command::inquiry(36).cdb.as_bytes(),
+                36,
+                0,
+                36,
+                false,
+            )
             .unwrap();
         assert_eq!(s.residue, 0);
         assert!(b.flags.contains(StorageFlags::IGNORE_RESIDUE));
         // Babble on a passed command is reported for fake sense.
         let mut b = bo();
         assert!(
-            b.judge(&csw(7, 0, 0), &read10, 512, 0, 512, true)
+            b.judge(&csw(7, 0, 0), read10, 512, 0, 512, true)
                 .unwrap()
                 .babble
         );

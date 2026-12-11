@@ -23,7 +23,7 @@ pub enum Timer {
 /// Linux puts after a `CTL` write and before a counter read, see
 /// `arch_timer_reg_write_cp15` and `arch_timer_read_cntpct_el0`); a test
 /// uses [`MemFrame`] over a model. Methods take `&self` like
-/// [`Mmio`](pure_hw::Mmio): the counter moves behind the driver's back.
+/// [`Mmio`]: the counter moves behind the driver's back.
 pub trait SysReg {
     /// `CNTFRQ_EL0`: the counter frequency in Hz.
     fn cntfrq(&self) -> u32;

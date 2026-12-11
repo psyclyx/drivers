@@ -17,11 +17,14 @@ pub mod usb;
 
 pub use context::{
     ContextSize, EndpointContext, EpState, EpType, HostInfo, InputControlContext, IntervalLimits,
-    SlotContext, SlotState, dci, device_context_len, device_context_offset, ep_index,
-    input_context_len, input_context_offset,
+    SlotContext, SlotState, StreamContext, StreamSizing, dci, device_context_len,
+    device_context_offset, ep_index, input_context_len, input_context_offset, stream_sizing,
 };
 pub use erst::ErstEntry;
-pub use td::{Chunks, TRB_MAX_BUFF_SIZE, TRB_MAX_LEN, count_trbs, len_to_boundary, td_size};
+pub use td::{
+    Chunks, TRB_MAX_BUFF_SIZE, TRB_MAX_LEN, count_trbs, isoch_burst, isoch_packets,
+    len_to_boundary, td_size,
+};
 pub use trb::{
     Command, CommandCompletionEvent, CompletionCode, DataStage, Event, EventData, Isoch, Link,
     NoOp, Normal, NormalFlags, SetupStage, StatusStage, TransferEvent, TransferTrb, TransferType,

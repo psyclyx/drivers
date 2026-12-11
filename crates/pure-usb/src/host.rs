@@ -90,6 +90,22 @@ pub enum TransferError {
     /// A host-specific failure the core cannot interpret; the HCD's own
     /// code (an xHCI completion code).
     Host(u8),
+    /// The HCD does not implement the operation (streams or isochronous
+    /// transfers on a host without them; Linux `-ENOSYS`/`-EINVAL` from
+    /// `usb_alloc_streams`, `-ENOSPC` scheduling an isochronous URB).
+    Unsupported,
+}
+
+/// When an isochronous packet runs (Linux `URB_ISO_ASAP` versus
+/// `urb->start_frame`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IsochStart {
+    /// One service interval after the endpoint's last queued packet, or
+    /// the earliest the host can schedule when none is queued.
+    Asap,
+    /// In this 1 ms frame, modulo the host's frame counter wrap (2048 on
+    /// xHCI: `MFINDEX >> 3`).
+    Frame(u16),
 }
 
 /// What the core wants a hub-port operation to do, in ch11 terms. The
@@ -303,6 +319,78 @@ pub trait HostController {
     /// Take and clear the set of root ports that reported a status change
     /// since the last call (bit `n` = port `n`, 1-based).
     fn take_port_changes(&mut self) -> u64;
+
+    /// Give the bulk `endpoints` (configured, SuperSpeed, with a companion
+    /// whose `MaxStreams` is non-zero) up to `streams` stream IDs each
+    /// (Linux `usb_alloc_streams` -> `xhci_alloc_streams`). Returns how
+    /// many were allocated: stream IDs `1..=n` are usable (stream 0 is the
+    /// host's). Every endpoint gets the same count, the smallest that the
+    /// request, the companions and the host allow. The default says
+    /// [`TransferError::Unsupported`].
+    fn alloc_streams<H: Hal>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        endpoints: &[u8],
+        streams: u16,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<u16, TransferError>> {
+        let _ = (hal, dev, endpoints, streams, timeout);
+        async { Err(TransferError::Unsupported) }
+    }
+
+    /// Return `endpoints` to plain (stream-less) operation
+    /// (`usb_free_streams` -> `xhci_free_streams`). Transfers queued on
+    /// them must have been cancelled first.
+    fn free_streams<H: Hal>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        endpoints: &[u8],
+        timeout: Duration,
+    ) -> impl Future<Output = Result<(), TransferError>> {
+        let _ = (hal, dev, endpoints, timeout);
+        async { Err(TransferError::Unsupported) }
+    }
+
+    /// [`submit`](Self::submit) on stream `stream` (`1..=n` from
+    /// [`alloc_streams`](Self::alloc_streams); Linux `urb->stream_id`).
+    /// Transfers on different streams of one endpoint complete in the
+    /// order the device serves them; the completion carries the token.
+    /// [`cancel`](Self::cancel) on the endpoint cancels every stream.
+    fn submit_stream<H: Hal>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        xfer: Transfer,
+        stream: u16,
+    ) -> Result<(), TransferError> {
+        let _ = (hal, dev, xfer, stream);
+        Err(TransferError::Unsupported)
+    }
+
+    /// Queue one isochronous packet on a configured isochronous endpoint:
+    /// one service interval's worth, an entry of Linux's
+    /// `urb->iso_frame_desc[]` and one xHCI Isoch TD. Each packet
+    /// completes on its own; a lost or short packet is a completion with
+    /// fewer bytes (or a transfer error) and never halts the endpoint.
+    fn submit_isoch<H: Hal>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        xfer: Transfer,
+        start: IsochStart,
+    ) -> Result<(), TransferError> {
+        let _ = (hal, dev, xfer, start);
+        Err(TransferError::Unsupported)
+    }
+
+    /// The current 1 ms frame number (`usb_get_current_frame_number`),
+    /// wrapping at the host's modulus (2048 on xHCI); `None` when the
+    /// host cannot say.
+    fn frame_number(&self) -> Option<u16> {
+        None
+    }
 }
 
 /// Linux `usb_bulk_msg` / `usb_interrupt_msg`: submit one transfer and
