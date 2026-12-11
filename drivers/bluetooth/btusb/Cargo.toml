@@ -17,7 +17,7 @@ role = "driver"
 hw.workspace = true
 # The USB core this class driver binds through, and the HCI core it
 # carries packets for (as pure-virtio's SCSI transport depends on pure-scsi).
-usb.workspace = true
+usb = { workspace = true, default-features = false }
 bt-hci.workspace = true
 
 [dev-dependencies]

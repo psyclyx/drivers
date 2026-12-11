@@ -7,6 +7,7 @@
 //! no reset is pending, nothing to report). [`classify`] is Linux's
 //! decision on that length, as a pure function.
 
+use hid::{Report, ReportSizes, ReportType};
 use hw::ByteSource;
 
 /// Size of the length field at the front of every input report.
@@ -94,6 +95,35 @@ pub const fn read_size(max_input_length: u16, buf_len: usize) -> u16 {
     } else {
         max_input_length
     }
+}
+
+/// A report's length as the input or data register carries it: the
+/// report (id first when numbered) plus the 2-byte length field
+/// (`i2c_hid_get_report_length`).
+#[inline]
+#[must_use]
+pub const fn wire_len(sizes: &ReportSizes, r: &Report) -> u32 {
+    sizes.report_len(r) + LENGTH_SIZE as u32
+}
+
+/// The longest [`wire_len`] of the reports of `kind`, 0 if there are none
+/// (`i2c_hid_find_max_report`).
+#[must_use]
+pub fn max_wire_len(sizes: &ReportSizes, kind: ReportType) -> u32 {
+    sizes
+        .reports()
+        .iter()
+        .filter(|r| r.kind == kind)
+        .map(|r| wire_len(sizes, r))
+        .max()
+        .unwrap_or(0)
+}
+
+/// `i2c_hid_start`'s buffer size: the longest input, output or feature
+/// report with its length field, at least `HID_MIN_BUFFER_SIZE` (64).
+#[must_use]
+pub fn buffer_size(sizes: &ReportSizes) -> u32 {
+    sizes.buffer_size(LENGTH_SIZE as u32)
 }
 
 #[cfg(test)]

@@ -5,13 +5,15 @@
 mod common;
 
 use common::*;
+use hid::{ReportSizes, ReportType};
 use hw::Instant;
 use i2c::{Addr, Client, ErrorKind};
 use i2c_hid::quirks::{HidId, lookup};
-use i2c_hid::wire::{DescError, HidDesc, ReportSizes};
+use i2c_hid::wire::input::max_wire_len;
+use i2c_hid::wire::{DescError, HidDesc};
 use i2c_hid::{
-    Config, Error, I2cHid, Input, Invalid, PowerState, Quirks, ReportType, ResetAck, Unsupported,
-    Wait, polled,
+    Config, Error, Fault as HidFault, I2cHid, Input, Invalid, PowerState, Quirks, ResetAck, State,
+    Unsupported, Wait, polled,
 };
 use i2c_hid_model::{Fault, MOUSE_RDESC, ModelConfig};
 use i2c_model::BusEvent;
@@ -31,7 +33,7 @@ fn attach_touches_nothing() {
 #[test]
 fn descriptor_fetch() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    let desc = sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    let desc = sim.run(dev.identify(&mut bus, &sim)).unwrap();
     assert_eq!(desc, ModelConfig::default().desc);
     assert_eq!(dev.id(), Some(HidId::new(0x1234, 0x5678)));
     // i2c_hid_probe_address: one 1-byte read; then the descriptor register
@@ -56,10 +58,7 @@ fn descriptor_fetch() {
 fn nothing_at_the_address_is_controller_gone() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
     bus.bus.detach(ADDR);
-    assert_eq!(
-        sim.run(dev.probe(&mut bus, &sim)),
-        Err(Error::ControllerGone)
-    );
+    assert_eq!(sim.run(dev.identify(&mut bus, &sim)), Err(Error::Gone));
     // Tried twice, 400 µs apart (i2c_hid_probe_address).
     assert_eq!(bus.transfers, 2);
     assert!(sim.now() >= Instant::from_nanos(400_000));
@@ -69,7 +68,7 @@ fn nothing_at_the_address_is_controller_gone() {
 fn sleepy_part_answers_the_second_probe() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
     model(&mut bus).inject(Fault::NakNext(1));
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     assert_eq!(model(&mut bus).stats().naks, 1);
 }
 
@@ -78,8 +77,10 @@ fn bad_descriptors_are_rejected_in_linux_order() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
     model(&mut bus).inject(Fault::BadVersion(0x0200));
     assert_eq!(
-        sim.run(dev.probe(&mut bus, &sim)),
-        Err(Error::Descriptor(DescError::Version(0x0200)))
+        sim.run(dev.identify(&mut bus, &sim)),
+        Err(Error::Device(HidFault::Descriptor(DescError::Version(
+            0x0200
+        ))))
     );
     assert_eq!(dev.desc(), None);
 
@@ -88,17 +89,19 @@ fn bad_descriptors_are_rejected_in_linux_order() {
     let (sim, mut bus, mut dev) = world(cfg);
     assert_eq!(
         sim.run(dev.fetch_descriptor(&mut bus, &sim)),
-        Err(Error::Descriptor(DescError::Length(28)))
+        Err(Error::Device(HidFault::Descriptor(DescError::Length(28))))
     );
 
     let mut cfg = ModelConfig::default();
     cfg.desc.report_desc_length = 0;
     let (sim, mut bus, mut dev) = world(cfg);
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     let mut out = [0u8; 16];
     assert_eq!(
         sim.run(dev.parse(&mut bus, &sim, attn(&sim), &mut out)),
-        Err(Error::Descriptor(DescError::ReportDescLength(0)))
+        Err(Error::Device(HidFault::Descriptor(
+            DescError::ReportDescLength(0)
+        )))
     );
 }
 
@@ -120,7 +123,7 @@ fn operations_before_the_descriptor_are_refused() {
 #[test]
 fn reset_handshake_follows_linux() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     bus.bus.clear_events();
     let t0 = sim.now();
     assert_eq!(reset(&sim, &mut bus, &mut dev), ResetAck::Acked);
@@ -149,7 +152,7 @@ fn reset_handshake_follows_linux() {
 #[test]
 fn reset_without_ack_times_out_and_carries_on() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     model(&mut bus).inject(Fault::NoIrqAfterReset);
     let t0 = sim.now();
     assert_eq!(reset(&sim, &mut bus, &mut dev), ResetAck::TimedOut);
@@ -160,7 +163,7 @@ fn reset_without_ack_times_out_and_carries_on() {
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, l)| l.starts_with("i2c-hid: device did not ack reset"))
+            .any(|(_, l)| l.starts_with("device did not ack reset"))
     );
 }
 
@@ -169,7 +172,7 @@ fn no_irq_after_reset_quirk_waits_the_fixed_delay() {
     // Hantick 5288 is in i2c_hid_quirks[] with NO_IRQ_AFTER_RESET.
     let cfg = ModelConfig::mouse(0x0911, 0x5288);
     let (sim, mut bus, mut dev) = world(cfg);
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     assert_eq!(
         dev.quirks(),
         Quirks::NO_IRQ_AFTER_RESET | Quirks::BAD_INPUT_SIZE
@@ -184,7 +187,7 @@ fn no_irq_after_reset_quirk_waits_the_fixed_delay() {
 #[test]
 fn slow_reset_is_waited_for_up_to_the_bound() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     model(&mut bus).inject(Fault::SlowReset(ms(700)));
     assert_eq!(reset(&sim, &mut bus, &mut dev), ResetAck::Acked);
     model(&mut bus).clear_faults();
@@ -203,7 +206,7 @@ fn slow_reset_is_waited_for_up_to_the_bound() {
 fn no_wakeup_after_reset_skips_the_second_power_on() {
     // ELAN (0x04f3, any product): NO_WAKEUP_AFTER_RESET | BOGUS_IRQ.
     let (sim, mut bus, mut dev) = world(ModelConfig::mouse(0x04f3, 0x2a1c));
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     assert_eq!(dev.quirks(), lookup(HidId::new(0x04f3, 0)));
     bus.bus.clear_events();
     assert_eq!(reset(&sim, &mut bus, &mut dev), ResetAck::Acked);
@@ -223,15 +226,34 @@ fn report_descriptor_after_reset() {
     assert!(pos_rdesc > pos_reset);
     let sizes = ReportSizes::scan(&rdesc).unwrap();
     assert_eq!(
-        sizes.max_wire_len(ReportType::Input),
+        max_wire_len(&sizes, ReportType::Input),
         u32::from(desc.max_input_length)
+    );
+}
+
+#[test]
+fn lifecycle_transitions_are_reported() {
+    let (sim, mut bus, mut dev) = world(ModelConfig::default());
+    assert_eq!(dev.state(), State::Attached);
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
+    assert_eq!(dev.state(), State::Identified);
+    bring_up(&sim, &mut bus, &mut dev);
+    assert_eq!(dev.state(), State::On);
+    let ev = sim.events();
+    for to in ["-> On", "-> Resetting"] {
+        assert!(ev.iter().any(|e| e.contains(to)), "{to} in {ev:?}");
+    }
+    sim.run(dev.suspend(&mut bus, &sim)).unwrap();
+    assert_eq!(
+        (dev.state(), dev.power()),
+        (State::Asleep, Some(PowerState::Sleep))
     );
 }
 
 #[test]
 fn report_descriptor_buffer_too_small() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     let mut out = [0u8; 10];
     assert_eq!(
         sim.run(dev.parse(&mut bus, &sim, attn(&sim), &mut out)),
@@ -245,7 +267,7 @@ fn report_descriptor_buffer_too_small() {
 #[test]
 fn parse_retries_a_failed_reset_after_a_second() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     // Both SET_POWER ON tries of the first start_hwreset are NAKed.
     model(&mut bus).inject(Fault::NakNext(2));
     let t0 = sim.now();
@@ -261,13 +283,13 @@ fn parse_retries_a_failed_reset_after_a_second() {
 #[test]
 fn parse_gives_up_after_four_attempts() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     model(&mut bus).inject(Fault::NakOpcode(i2c_hid::Opcode::RESET));
     let t0 = sim.now();
     let mut out = [0u8; 256];
     assert_eq!(
         sim.run(dev.parse(&mut bus, &sim, attn(&sim), &mut out)),
-        Err(Error::Bus(ErrorKind::DataNak))
+        Err(Error::Device(HidFault::Bus(ErrorKind::DataNak)))
     );
     // tries = 3: four attempts, each SET_POWER ON, RESET (NAKed),
     // SET_POWER SLEEP, then a second's back-off.
@@ -359,7 +381,7 @@ fn reset_ack_in_the_input_stream() {
 #[test]
 fn sync_interrupt_entry() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     assert_eq!(dev.on_input(&[0, 0]), Input::Empty);
     sim.run(dev.start_reset(&mut bus, &sim)).unwrap();
     assert_eq!(
@@ -389,7 +411,7 @@ fn bogus_length_is_dropped_or_clamped() {
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, l)| l.starts_with("i2c-hid: incomplete report"))
+            .any(|(_, l)| l.starts_with("incomplete report"))
     );
 
     // Lenovo Legion Y720 (BAD_INPUT_SIZE): the read size stands in.
@@ -413,7 +435,7 @@ fn bogus_length_is_dropped_or_clamped() {
 fn bogus_irq_only_quiet_with_the_quirk() {
     let (sim, mut bus, mut dev) = world_with(
         ModelConfig::default(),
-        &linux_cfg().with_quirks(Quirks::BOGUS_IRQ),
+        linux_cfg().with_quirks(Quirks::BOGUS_IRQ),
     );
     bring_up(&sim, &mut bus, &mut dev);
     model(&mut bus).inject(Fault::BogusIrq);
@@ -486,10 +508,10 @@ fn get_report_wrong_id_is_rejected() {
     let mut buf = [0u8; 16];
     assert_eq!(
         sim.run(dev.get_report(&mut bus, &sim, ReportType::Feature, 0x20, &mut buf)),
-        Err(Error::ReportIdMismatch {
+        Err(Error::Device(HidFault::ReportIdMismatch {
             want: 0x20,
             got: 0x21
-        })
+        }))
     );
 }
 
@@ -584,19 +606,19 @@ fn power_sleep_and_wake_retry() {
     model(&mut bus).inject(Fault::NakNext(1));
     assert_eq!(
         sim.run(dev.set_power(&mut bus, &sim, PowerState::Sleep)),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     );
     assert_eq!(dev.power(), Some(PowerState::On));
     // ON fails twice: gone.
     model(&mut bus).inject(Fault::NakNext(2));
     assert_eq!(
         sim.run(dev.set_power(&mut bus, &sim, PowerState::On)),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     );
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, l)| l == "i2c-hid: failed to change power setting.")
+            .any(|(_, l)| l == "failed to change power setting.")
     );
 }
 
@@ -644,7 +666,7 @@ fn suspend_resume_quirks() {
 fn re_power_on_quirk_at_start() {
     // QTEC (any product): RE_POWER_ON.
     let (sim, mut bus, mut dev) = world(ModelConfig::mouse(0x6243, 1));
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     let mut out = [0u8; 256];
     sim.run(dev.parse(&mut bus, &sim, attn(&sim), &mut out))
         .unwrap();
@@ -653,7 +675,7 @@ fn re_power_on_quirk_at_start() {
     assert_eq!(model(&mut bus).stats().power_on, before + 1);
     // Others: nothing.
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     let before = model(&mut bus).stats().power_on;
     sim.run(dev.start(&mut bus, &sim)).unwrap();
     assert_eq!(model(&mut bus).stats().power_on, before);
@@ -667,13 +689,13 @@ fn device_vanishes_after_bring_up() {
     let mut buf = [0u8; 64];
     assert_eq!(
         sim.run(dev.read_input(&mut bus, &sim, &mut buf)),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     );
     assert!(!attn(&sim)(&mut bus));
     // A reset against a vanished device: SET_POWER fails, gone.
     assert_eq!(
         sim.run(dev.reset(&mut bus, &sim, attn(&sim))),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     );
 }
 
@@ -681,18 +703,21 @@ fn device_vanishes_after_bring_up() {
 fn adapter_errors_pass_through() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
     bring_up(&sim, &mut bus, &mut dev);
-    bus.fail_next = Some((ErrorKind::ArbitrationLost, 1));
+    bus.inject(i2c_model::Fault::Fail {
+        kind: ErrorKind::ArbitrationLost,
+        times: 1,
+    });
     let mut buf = [0u8; 64];
     assert_eq!(
         sim.run(dev.read_input(&mut bus, &sim, &mut buf)),
-        Err(Error::Bus(ErrorKind::ArbitrationLost))
+        Err(Error::Device(HidFault::Bus(ErrorKind::ArbitrationLost)))
     );
 }
 
 #[test]
 fn polled_mode_works_on_a_conforming_device() {
     let (sim, mut bus, mut dev) = world(ModelConfig::default());
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     let mut out = [0u8; 256];
     let n = sim
         .run(dev.parse(&mut bus, &sim, polled(), &mut out))
@@ -741,8 +766,8 @@ fn boards_from_devicetree() {
 #[test]
 fn fast_timeouts_shorten_the_wait() {
     let (sim, mut bus, mut dev) =
-        world_with(ModelConfig::default(), &linux_cfg().with_timeouts(fast()));
-    sim.run(dev.probe(&mut bus, &sim)).unwrap();
+        world_with(ModelConfig::default(), linux_cfg().with_timeouts(fast()));
+    sim.run(dev.identify(&mut bus, &sim)).unwrap();
     model(&mut bus).inject(Fault::NoIrqAfterReset);
     let t0 = sim.now();
     assert_eq!(reset(&sim, &mut bus, &mut dev), ResetAck::TimedOut);

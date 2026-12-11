@@ -9,7 +9,7 @@
 //! The Realtek PHY driver proper (`drivers/net/phy/realtek/`) is out of
 //! scope; link state comes from the MAC's `PHYstatus`.
 
-use hw::Hal;
+use hw::{Diag, Mmio, Sleep};
 
 use crate::access::{
     self, dp2_mdio_start, dp2_mdio_stop, eri_clear_bits, eri_set_bits, mdio_read_phyar,
@@ -18,41 +18,14 @@ use crate::access::{
 use crate::ctx::Hw;
 use crate::error::{Error, Wait};
 use crate::fw::FwAccess;
+use eth::{mii, mmd};
+
 use crate::quirks::{MacVersion, PhyAccess};
 use crate::regs::OCP_STD_PHY_BASE;
 
-/// MII register numbers and bits (`include/uapi/linux/mii.h`).
-pub mod mii {
-    #![allow(missing_docs)]
-    pub const BMCR: u8 = 0x00;
-    pub const BMSR: u8 = 0x01;
-    pub const PHYSID1: u8 = 0x02;
-    pub const PHYSID2: u8 = 0x03;
-    pub const ADVERTISE: u8 = 0x04;
-    pub const LPA: u8 = 0x05;
-    pub const CTRL1000: u8 = 0x09;
-    pub const STAT1000: u8 = 0x0a;
-    pub const MMD_CTRL: u8 = 0x0d;
-    pub const MMD_DATA: u8 = 0x0e;
-    pub const ESTATUS: u8 = 0x0f;
-    /// The Realtek page select register.
-    pub const PAGE: u8 = 0x1f;
-    pub const BMCR_RESET: u16 = 0x8000;
-    pub const BMCR_ANENABLE: u16 = 0x1000;
-    pub const BMCR_PDOWN: u16 = 0x0800;
-    pub const BMCR_ISOLATE: u16 = 0x0400;
-    pub const BMCR_ANRESTART: u16 = 0x0200;
-    pub const BMSR_LSTATUS: u16 = 0x0004;
-    pub const BMSR_ANEGCOMPLETE: u16 = 0x0020;
-    /// `MII_MMD_CTRL_NOINCR`.
-    pub const MMD_CTRL_NOINCR: u16 = 0x4000;
-    /// `MDIO_MMD_AN`.
-    pub const MDIO_MMD_AN: u8 = 7;
-    /// `MDIO_MMD_VEND2`.
-    pub const MDIO_MMD_VEND2: u8 = 31;
-    /// `MDIO_AN_EEE_ADV`.
-    pub const MDIO_AN_EEE_ADV: u16 = 0x3c;
-}
+/// The Realtek PHY page-select register (`0x1f`; Linux `phy_select_page()`
+/// through `rtl8168g_mdio_*`/`RTL_PHY_PAGE`).
+pub const PHY_PAGE: u8 = 0x1f;
 
 /// The PHY access component: which protocol, and the `ocp_base` page the
 /// 8168g+ protocol keeps (`tp->ocp_base`).
@@ -72,7 +45,7 @@ impl Phy {
     pub const fn new(ver: MacVersion) -> Self {
         Self {
             ver,
-            access: ver.phy_access(),
+            access: crate::chip::Chip::of(ver).phy_access,
             ocp_base: OCP_STD_PHY_BASE,
         }
     }
@@ -90,9 +63,9 @@ impl Phy {
     }
 
     /// `rtl_writephy(tp, location, val)`.
-    pub async fn write<H: Hal>(
+    pub async fn write<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         reg: u8,
         value: u16,
     ) -> Result<(), Error> {
@@ -109,12 +82,16 @@ impl Phy {
     }
 
     /// `rtl_readphy(tp, location)`.
-    pub async fn read<H: Hal>(&mut self, hw: &Hw<'_, H>, reg: u8) -> Result<u16, Error> {
+    pub async fn read<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+        reg: u8,
+    ) -> Result<u16, Error> {
         match self.access {
             PhyAccess::Phyar => mdio_read_phyar(hw, reg).await,
             PhyAccess::Dp2 => {
                 // Work around issue with chip reporting wrong PHY ID.
-                if reg == mii::PHYSID2 {
+                if reg == mii::MII_PHYSID2 {
                     return Ok(0xc912);
                 }
                 dp2_mdio_start(hw);
@@ -129,13 +106,13 @@ impl Phy {
     /// `r8168g_mdio_write()`: `0x1f` selects the OCP page; other registers
     /// map to `ocp_base + reg * 2` (minus `0x10` registers off the standard
     /// page); writing `BMCR` on `VER_40` runs `rtl8168g_phy_suspend_quirk()`.
-    async fn r8168g_mdio_write<H: Hal>(
+    async fn r8168g_mdio_write<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         reg: u8,
         value: u16,
     ) -> Result<(), Error> {
-        if reg == mii::PAGE {
+        if reg == PHY_PAGE {
             self.ocp_base = if value != 0 {
                 value << 4
             } else {
@@ -143,15 +120,19 @@ impl Phy {
             };
             return Ok(());
         }
-        if self.ocp_base == OCP_STD_PHY_BASE && reg == mii::BMCR {
+        if self.ocp_base == OCP_STD_PHY_BASE && reg == mii::MII_BMCR {
             self.rtl8168g_phy_suspend_quirk(hw, value).await?;
         }
         phy_ocp_write(hw, self.ocp_reg(reg), value).await
     }
 
     /// `r8168g_mdio_read()`.
-    async fn r8168g_mdio_read<H: Hal>(&mut self, hw: &Hw<'_, H>, reg: u8) -> Result<u16, Error> {
-        if reg == mii::PAGE {
+    async fn r8168g_mdio_read<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+        reg: u8,
+    ) -> Result<u16, Error> {
+        if reg == PHY_PAGE {
             return Ok(if self.ocp_base == OCP_STD_PHY_BASE {
                 0
             } else {
@@ -176,12 +157,12 @@ impl Phy {
 
     /// `rtl8168g_phy_suspend_quirk()`: "Work around a hw issue with RTL8168g
     /// PHY, the quirk disables PHY MCU interrupts before PHY power-down."
-    async fn rtl8168g_phy_suspend_quirk<H: Hal>(
+    async fn rtl8168g_phy_suspend_quirk<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         value: u16,
     ) -> Result<(), Error> {
-        if self.ver != MacVersion::V40 {
+        if !crate::chip::Chip::of(self.ver).phy_suspend_quirk {
             return Ok(());
         }
         if value & mii::BMCR_RESET != 0 || value & mii::BMCR_PDOWN == 0 {
@@ -193,13 +174,13 @@ impl Phy {
 
     /// `mac_mcu_write()`: `0x1f` sets `ocp_base = value << 4`; otherwise a
     /// MAC OCP write at `ocp_base + reg`.
-    pub fn mac_mcu_write<H: Hal>(
+    pub fn mac_mcu_write<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         reg: u16,
         value: u16,
     ) -> Result<(), Error> {
-        if reg == u16::from(mii::PAGE) {
+        if reg == u16::from(PHY_PAGE) {
             self.ocp_base = value << 4;
             return Ok(());
         }
@@ -208,7 +189,11 @@ impl Phy {
     }
 
     /// `mac_mcu_read()`.
-    pub fn mac_mcu_read<H: Hal>(&self, hw: &Hw<'_, H>, reg: u16) -> Result<u16, Error> {
+    pub fn mac_mcu_read<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        reg: u16,
+    ) -> Result<u16, Error> {
         Ok(access::mac_ocp_read(
             hw,
             u32::from(self.ocp_base) + u32::from(reg),
@@ -221,31 +206,35 @@ impl Phy {
 
     /// `phy_select_page()`: read the current page, switch if different;
     /// returns the old page.
-    pub async fn select_page<H: Hal>(&mut self, hw: &Hw<'_, H>, page: u16) -> Result<u16, Error> {
-        let old = self.read(hw, mii::PAGE).await?;
+    pub async fn select_page<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+        page: u16,
+    ) -> Result<u16, Error> {
+        let old = self.read(hw, PHY_PAGE).await?;
         if old != page {
-            self.write(hw, mii::PAGE, page).await?;
+            self.write(hw, PHY_PAGE, page).await?;
         }
         Ok(old)
     }
 
     /// `phy_restore_page()`: back to `old` if the page changed.
-    pub async fn restore_page<H: Hal>(
+    pub async fn restore_page<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         old: u16,
         page: u16,
     ) -> Result<(), Error> {
         if old != page {
-            self.write(hw, mii::PAGE, old).await?;
+            self.write(hw, PHY_PAGE, old).await?;
         }
         Ok(())
     }
 
     /// `phy_write_paged(page, reg, val)`.
-    pub async fn write_paged<H: Hal>(
+    pub async fn write_paged<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         page: u16,
         reg: u8,
         val: u16,
@@ -257,9 +246,9 @@ impl Phy {
     }
 
     /// `phy_read_paged(page, reg)`.
-    pub async fn read_paged<H: Hal>(
+    pub async fn read_paged<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         page: u16,
         reg: u8,
     ) -> Result<u16, Error> {
@@ -270,9 +259,9 @@ impl Phy {
     }
 
     /// `__phy_modify()`: read, `(v & ~mask) | set`, write only if changed.
-    pub async fn modify<H: Hal>(
+    pub async fn modify<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         reg: u8,
         mask: u16,
         set: u16,
@@ -286,9 +275,9 @@ impl Phy {
     }
 
     /// `phy_modify_paged(page, reg, mask, set)`.
-    pub async fn modify_paged<H: Hal>(
+    pub async fn modify_paged<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         page: u16,
         reg: u8,
         mask: u16,
@@ -302,9 +291,9 @@ impl Phy {
 
     /// `phy_set_bits(reg, bits)`.
     #[inline]
-    pub async fn set_bits<H: Hal>(
+    pub async fn set_bits<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         reg: u8,
         bits: u16,
     ) -> Result<(), Error> {
@@ -313,9 +302,9 @@ impl Phy {
 
     /// `phy_clear_bits(reg, bits)`.
     #[inline]
-    pub async fn clear_bits<H: Hal>(
+    pub async fn clear_bits<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         reg: u8,
         bits: u16,
     ) -> Result<(), Error> {
@@ -324,9 +313,9 @@ impl Phy {
 
     /// `r8168d_modify_extpage(extpage, reg, mask, val)`: on page 7, write
     /// `0x1e = extpage`, modify `reg`.
-    pub async fn r8168d_modify_extpage<H: Hal>(
+    pub async fn r8168d_modify_extpage<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         extpage: u16,
         reg: u8,
         mask: u16,
@@ -344,9 +333,9 @@ impl Phy {
 
     /// `r8168d_phy_param(parm, mask, val)`: on page 5, write `0x05 = parm`,
     /// modify `0x06`.
-    pub async fn r8168d_phy_param<H: Hal>(
+    pub async fn r8168d_phy_param<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         parm: u16,
         mask: u16,
         val: u16,
@@ -363,9 +352,9 @@ impl Phy {
 
     /// `r8168g_phy_param(parm, mask, val)`: on page `0xa43`, write `0x13 =
     /// parm`, modify `0x14`.
-    pub async fn r8168g_phy_param<H: Hal>(
+    pub async fn r8168g_phy_param<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         parm: u16,
         mask: u16,
         val: u16,
@@ -383,9 +372,9 @@ impl Phy {
     /// `rtl8125_phy_param(parm, mask, val)`: `__phy_write_mmd(VEND2, 0xb87c,
     /// parm); __phy_modify_mmd(VEND2, 0xb87e, mask, val)`, which on these
     /// chips are GPHY OCP accesses (`r8169_mdio_write_reg_c45()`).
-    pub async fn rtl8125_phy_param<H: Hal>(
+    pub async fn rtl8125_phy_param<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         parm: u16,
         mask: u16,
         val: u16,
@@ -403,36 +392,46 @@ impl Phy {
     /// device is the GPHY OCP space (`r8169_mdio_write_reg_c45()`); elsewhere
     /// the Clause 22 indirect protocol through registers 13/14
     /// (`mmd_phy_indirect()`).
-    pub async fn write_mmd<H: Hal>(
+    pub async fn write_mmd<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         devad: u8,
         reg: u16,
         val: u16,
     ) -> Result<(), Error> {
-        if self.access == PhyAccess::GphyOcp && devad == mii::MDIO_MMD_VEND2 {
+        if self.access == PhyAccess::GphyOcp && devad == mmd::MDIO_MMD_VEND2 {
             return phy_ocp_write(hw, u32::from(reg), val).await;
         }
-        self.write(hw, mii::MMD_CTRL, u16::from(devad)).await?;
-        self.write(hw, mii::MMD_DATA, reg).await?;
-        self.write(hw, mii::MMD_CTRL, u16::from(devad) | mii::MMD_CTRL_NOINCR)
-            .await?;
-        self.write(hw, mii::MMD_DATA, val).await
+        self.write(hw, mii::MII_MMD_CTRL, u16::from(devad)).await?;
+        self.write(hw, mii::MII_MMD_DATA, reg).await?;
+        self.write(
+            hw,
+            mii::MII_MMD_CTRL,
+            u16::from(devad) | mii::MII_MMD_CTRL_NOINCR,
+        )
+        .await?;
+        self.write(hw, mii::MII_MMD_DATA, val).await
     }
 
     /// `PHYSID1 << 16 | PHYSID2`.
-    pub async fn read_id<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<u32, Error> {
-        let hi = self.read(hw, mii::PHYSID1).await?;
-        let lo = self.read(hw, mii::PHYSID2).await?;
+    pub async fn read_id<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<u32, Error> {
+        let hi = self.read(hw, mii::MII_PHYSID1).await?;
+        let lo = self.read(hw, mii::MII_PHYSID2).await?;
         Ok((u32::from(hi) << 16) | u32::from(lo))
     }
 
     /// `genphy_soft_reset()`: set `BMCR.RESET` (keeping autoneg on) and
     /// wait for it to clear.
-    pub async fn soft_reset<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
+    pub async fn soft_reset<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         self.set_bits(
             hw,
-            mii::BMCR,
+            mii::MII_BMCR,
             mii::BMCR_RESET | mii::BMCR_ANENABLE | mii::BMCR_ANRESTART,
         )
         .await?;
@@ -442,33 +441,39 @@ impl Phy {
     /// "PHY soft reset may still be in progress": poll `BMCR.RESET` clear
     /// (`phy_read_poll_timeout(.., 50000, 600000, true)` in
     /// `r8169_apply_firmware()`).
-    pub async fn wait_reset_done<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
-        let deadline = hw.hal.now() + hw.t.phy_reset;
+    pub async fn wait_reset_done<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
+        let deadline = hw.t.phy_reset.deadline(hw.hal.now());
         loop {
             // sleep_before_read = true
-            hw.sleep(hw.t.phy_reset_poll).await;
-            let v = self.read(hw, mii::BMCR).await?;
+            hw.sleep(hw.t.phy_reset.poll).await;
+            let v = self.read(hw, mii::MII_BMCR).await?;
             if v & mii::BMCR_RESET == 0 {
                 return Ok(());
             }
             if hw.hal.now() >= deadline {
-                let v = self.read(hw, mii::BMCR).await?;
+                let v = self.read(hw, mii::MII_BMCR).await?;
                 if v & mii::BMCR_RESET == 0 {
                     return Ok(());
                 }
                 return Err(Error::Timeout {
                     waiting_for: Wait::PhyReset,
-                    timeout: hw::Timeout::new(hw.t.phy_reset),
+                    timeout: hw::Timeout::new(hw.t.phy_reset.limit),
                 });
             }
         }
     }
 
     /// `genphy_restart_aneg()`: `BMCR |= ANENABLE | ANRESTART`, `ISOLATE` cleared.
-    pub async fn restart_aneg<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
+    pub async fn restart_aneg<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         self.modify(
             hw,
-            mii::BMCR,
+            mii::MII_BMCR,
             mii::BMCR_ISOLATE,
             mii::BMCR_ANENABLE | mii::BMCR_ANRESTART,
         )
@@ -476,28 +481,34 @@ impl Phy {
     }
 
     /// `phy_suspend()`'s effect on a Realtek PHY: `BMCR.PDOWN`.
-    pub async fn power_down<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
-        self.set_bits(hw, mii::BMCR, mii::BMCR_PDOWN).await
+    pub async fn power_down<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
+        self.set_bits(hw, mii::MII_BMCR, mii::BMCR_PDOWN).await
     }
 
     /// `phy_resume()`: clear `BMCR.PDOWN`.
-    pub async fn power_up<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
-        self.clear_bits(hw, mii::BMCR, mii::BMCR_PDOWN).await
+    pub async fn power_up<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
+        self.clear_bits(hw, mii::MII_BMCR, mii::BMCR_PDOWN).await
     }
 }
 
 /// [`FwAccess`] over a [`Phy`] and a [`Hw`]: what `rtl_request_firmware()`
 /// wires into `struct rtl_fw` (`rtl_writephy`, `rtl_readphy`,
 /// `mac_mcu_write`, `mac_mcu_read`).
-pub struct PhyFw<'a, 'h, H: Hal> {
+pub struct PhyFw<'a, 'h, H: ?Sized, M> {
     /// The PHY (and the shared `ocp_base`).
     pub phy: &'a mut Phy,
     /// The hardware context.
-    pub hw: &'a Hw<'h, H>,
+    pub hw: &'a Hw<'h, H, M>,
 }
 
 #[allow(clippy::unused_async_trait_impl)] // the trait is async; MAC MCU access is not
-impl<H: Hal> FwAccess for PhyFw<'_, '_, H> {
+impl<H: Sleep + Diag + ?Sized, M: Mmio> FwAccess for PhyFw<'_, '_, H, M> {
     async fn phy_write(&mut self, reg: u16, val: u16) -> Result<(), Error> {
         self.phy.write(self.hw, reg as u8, val).await
     }
@@ -510,10 +521,8 @@ impl<H: Hal> FwAccess for PhyFw<'_, '_, H> {
     async fn mac_mcu_read(&mut self, reg: u16) -> Result<u16, Error> {
         self.phy.mac_mcu_read(self.hw, reg)
     }
-    async fn delay_ms(&mut self, ms: u16) {
-        self.hw
-            .sleep(core::time::Duration::from_millis(u64::from(ms)))
-            .await;
+    async fn sleep(&mut self, d: core::time::Duration) {
+        self.hw.sleep(d).await;
     }
 }
 
@@ -526,8 +535,8 @@ mod tests {
         let mut p = Phy::new(MacVersion::V46);
         assert_eq!(p.access(), PhyAccess::GphyOcp);
         // Standard page: BMCR at 0xa400, PHYSID1 at 0xa404.
-        assert_eq!(p.ocp_reg(mii::BMCR), 0xa400);
-        assert_eq!(p.ocp_reg(mii::PHYSID1), 0xa404);
+        assert_eq!(p.ocp_reg(mii::MII_BMCR), 0xa400);
+        assert_eq!(p.ocp_reg(mii::MII_PHYSID1), 0xa404);
         // Page 0xa43 reg 0x13 -> 0xa436; reg 0x14 -> 0xa438.
         p.ocp_base = 0xa43 << 4;
         assert_eq!(p.ocp_reg(0x13), 0xa436);

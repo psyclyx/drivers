@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 
 use usb::wire::ch9::{SetupPacket, Speed};
 use usb_uas::wire::iu::HostIu;
-use usb_uas::wire::{CommandIu, TaskManagementIu, TmFunction};
+use usb_uas::wire::{CommandIu, PipeUsage, TaskManagementIu, TmFunction, class};
 
 use crate::devices::{ClassFunction, Ctrl, Pkt};
 
@@ -50,6 +50,10 @@ pub struct UasConfig {
     pub order: ServiceOrder,
     /// Time a command takes, in ns (scaled by the order policy).
     pub latency_ns: u64,
+    /// When a data command fails, end its pending data-in transfer with
+    /// a zero-length packet (otherwise it stays pending, as on most
+    /// devices, and the host must cancel it).
+    pub terminate_data_on_error: bool,
 }
 
 impl Default for UasConfig {
@@ -61,30 +65,42 @@ impl Default for UasConfig {
             pipe_usage: true,
             order: ServiceOrder::Fifo,
             latency_ns: 200_000,
+            terminate_data_on_error: false,
         }
     }
 }
 
-/// One-shot faults (each applies to the next command that can take it),
-/// and one persistent switch.
-#[derive(Debug, Clone, Default)]
-pub struct UasFaults {
+/// A one-shot fault for [`UasDisk::inject`]: it applies to the next
+/// command that can take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UasFault {
     /// STALL the data-in pipe instead of sending the next read's data;
     /// the command then ends with CHECK CONDITION (ABORTED COMMAND).
-    pub stall_data_in: bool,
+    StallDataIn,
+    /// End the next read's data-in with a transaction error (a CRC or
+    /// timeout on the bus: the host halts its endpoint, the device does
+    /// not); the command then ends with CHECK CONDITION (ABORTED COMMAND).
+    TransactionErrorDataIn,
     /// Never send status for the next command.
-    pub drop_status: bool,
+    DropStatus,
     /// Answer the next Command IU with OVERLAPPED TAG ATTEMPTED.
-    pub overlapped_tag: bool,
+    OverlappedTag,
     /// Answer the next Command IU with INVALID INFORMATION UNIT.
-    pub invalid_iu: bool,
+    InvalidIu,
     /// Send an IU with an undefined id (0x0f) instead of the next
     /// command's status (which is then lost).
-    pub bogus_iu: bool,
-    /// When a data command fails, end its pending data-in transfer with
-    /// a zero-length packet (otherwise it stays pending, as on most
-    /// devices, and the host must cancel it).
-    pub terminate_data_on_error: bool,
+    BogusIu,
+}
+
+/// The armed one-shot faults.
+#[derive(Debug, Clone, Default)]
+struct UasFaults {
+    stall_data_in: bool,
+    xact_data_in: bool,
+    drop_status: bool,
+    overlapped_tag: bool,
+    invalid_iu: bool,
+    bogus_iu: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +122,7 @@ struct Task {
     drop_status: bool,
     bogus: bool,
     stall_in: bool,
+    xact_in: bool,
 }
 
 /// Bulk-Only state on altsetting 0.
@@ -120,16 +137,14 @@ enum Bot {
 /// The UAS disk.
 #[derive(Debug, Clone)]
 pub struct UasDisk {
-    /// Construction parameters.
-    pub cfg: UasConfig,
+    cfg: UasConfig,
     /// Connection speed (streams at SuperSpeed).
     pub speed: Speed,
     /// The disk contents.
     pub disk: Vec<u8>,
     /// Current altsetting of interface 0.
     pub alt: u8,
-    /// Fault switches.
-    pub faults: UasFaults,
+    faults: UasFaults,
     /// Every Command IU taken: (tag, CDB).
     pub commands: Vec<(u16, Vec<u8>)>,
     /// Every Task Management IU: (function, task tag).
@@ -201,6 +216,30 @@ impl UasDisk {
             bot_residue: 0,
             bot_status: 0,
             cfg,
+        }
+    }
+
+    /// How the disk was built.
+    #[must_use]
+    pub fn config(&self) -> &UasConfig {
+        &self.cfg
+    }
+
+    /// Change the time a command takes from now on.
+    pub fn set_latency_ns(&mut self, ns: u64) {
+        self.cfg.latency_ns = ns;
+    }
+
+    /// Arm a one-shot fault.
+    pub fn inject(&mut self, fault: UasFault) {
+        let f = &mut self.faults;
+        match fault {
+            UasFault::StallDataIn => f.stall_data_in = true,
+            UasFault::TransactionErrorDataIn => f.xact_data_in = true,
+            UasFault::DropStatus => f.drop_status = true,
+            UasFault::OverlappedTag => f.overlapped_tag = true,
+            UasFault::InvalidIu => f.invalid_iu = true,
+            UasFault::BogusIu => f.bogus_iu = true,
         }
     }
 
@@ -367,6 +406,7 @@ impl UasDisk {
             drop_status: std::mem::take(&mut self.faults.drop_status),
             bogus: std::mem::take(&mut self.faults.bogus_iu),
             stall_in: data_in && std::mem::take(&mut self.faults.stall_data_in),
+            xact_in: data_in && std::mem::take(&mut self.faults.xact_data_in),
         });
 
         self.max_open = self.max_open.max(self.tasks.len());
@@ -444,7 +484,7 @@ impl UasDisk {
         let Some(i) = self.tasks.iter().position(|t| t.tag == stream) else {
             return Pkt::Nak;
         };
-        let terminate = self.faults.terminate_data_on_error;
+        let terminate = self.cfg.terminate_data_on_error;
         let t = &mut self.tasks[i];
         if t.ready_at > now {
             return Pkt::Nak;
@@ -456,9 +496,13 @@ impl UasDisk {
                 }
                 Pkt::Data(self.sense_iu(i))
             }
-            (2, Phase::DataIn(_)) if t.stall_in => {
+            (2, Phase::DataIn(_)) if t.stall_in || t.xact_in => {
                 Self::fail_task(t, 0x0b, 0x00);
-                Pkt::Stall
+                if t.xact_in {
+                    Pkt::TransactionError
+                } else {
+                    Pkt::Stall
+                }
             }
             (2, Phase::DataIn(v)) => {
                 let v = std::mem::take(v);
@@ -516,10 +560,14 @@ impl UasDisk {
                 };
                 let t = &mut self.tasks[i];
                 match (pipe, &mut t.phase) {
-                    (2, Phase::DataIn(_)) if t.stall_in => {
+                    (2, Phase::DataIn(_)) if t.stall_in || t.xact_in => {
                         Self::fail_task(t, 0x0b, 0x00);
                         self.active = None;
-                        Pkt::Stall
+                        if t.xact_in {
+                            Pkt::TransactionError
+                        } else {
+                            Pkt::Stall
+                        }
                     }
                     (2, Phase::DataIn(v)) => {
                         let v = std::mem::take(v);
@@ -653,15 +701,35 @@ impl ClassFunction for UasDisk {
             }
             if let Some(p) = pipe {
                 // UAS 5.3.3.1 Pipe Usage descriptor.
-                v.extend_from_slice(&[4, 0x24, p, 0]);
+                v.extend_from_slice(&PipeUsage { pipe_id: p }.to_bytes());
             }
         };
         if self.cfg.bot_alt {
-            v.extend_from_slice(&[9, 4, 0, 0, 2, 8, 6, 0x50, 0]);
+            v.extend_from_slice(&[
+                9,
+                4,
+                0,
+                0,
+                2,
+                class::MASS_STORAGE,
+                class::SUBCLASS_SCSI,
+                class::PROTOCOL_BULK,
+                0,
+            ]);
             ep(&mut v, 0x81, 0, None);
             ep(&mut v, 0x02, 0, None);
         }
-        v.extend_from_slice(&[9, 4, 0, self.uas_alt(), 4, 8, 6, 0x62, 0]);
+        v.extend_from_slice(&[
+            9,
+            4,
+            0,
+            self.uas_alt(),
+            4,
+            class::MASS_STORAGE,
+            class::SUBCLASS_SCSI,
+            class::PROTOCOL_UAS,
+            0,
+        ]);
         let s = self.cfg.max_streams_exp;
         for (i, (&a, st)) in self.uas_endpoints().iter().zip([0, s, s, s]).enumerate() {
             ep(&mut v, a, st, self.cfg.pipe_usage.then_some(i as u8 + 1));

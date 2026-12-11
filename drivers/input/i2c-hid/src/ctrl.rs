@@ -4,9 +4,9 @@
 //! | Here | Linux |
 //! |------|-------|
 //! | [`I2cHid::new`] | `i2c_hid_core_probe` up to the first bus access |
-//! | [`I2cHid::probe_address`] | `i2c_hid_probe_address` |
+//! | [`I2cHid::detect`] | `i2c_hid_probe_address` |
 //! | [`I2cHid::fetch_descriptor`], [`use_descriptor`](I2cHid::use_descriptor) | `i2c_hid_fetch_hid_descriptor` (+ the DMI override), `i2c_hid_lookup_quirk` |
-//! | [`I2cHid::probe`] | `__i2c_hid_core_probe` |
+//! | [`I2cHid::identify`] | `__i2c_hid_core_probe` |
 //! | [`I2cHid::set_power`] | `i2c_hid_set_power` / `i2c_hid_set_power_command` |
 //! | [`I2cHid::start_reset`], [`finish_reset`](I2cHid::finish_reset), [`reset`](I2cHid::reset) | `i2c_hid_start_hwreset`, `i2c_hid_finish_hwreset` |
 //! | [`I2cHid::parse`] | `i2c_hid_parse` (reset with retries, then the report descriptor) |
@@ -18,25 +18,27 @@
 
 use core::time::Duration;
 
-use hw::{Hal, log};
-use i2c::{Client, I2c};
+use hid::{HID_MIN_BUFFER_SIZE, ReportType};
+use hw::lifecycle;
+use hw::time::{ms, us};
+use hw::{Bound, Diag, Sleep, log};
+use i2c::{BusError, Client, I2c};
 
-use crate::error::{Error, Invalid, Result, Unsupported, Wait};
+use crate::error::{self, Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::quirks::{self, HidId, Quirks};
-use crate::wire::cmd::{self, Command, PowerState, ReportType};
+use crate::wire::cmd::{self, Command, PowerState};
 use crate::wire::input::{self, Frame, LENGTH_SIZE};
-use crate::wire::{DescError, HID_MIN_BUFFER_SIZE, HidDesc};
+use crate::wire::{DescError, HidDesc};
 
 /// Every bounded wait and fixed delay, with Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// How long `i2c_hid_finish_hwreset` waits for the reset
-    /// acknowledgement before warning and carrying on (1000 ms).
-    pub reset_ack: Duration,
-    /// How often the reset wait looks at the interrupt line. Linux sleeps
-    /// on a wait queue the interrupt thread wakes; this is the poll that
-    /// stands in for it (ours, 1 ms).
-    pub reset_ack_poll: Duration,
+    /// acknowledgement before warning and carrying on (1000 ms), and how
+    /// often it looks at the interrupt line meanwhile (Linux sleeps on a
+    /// wait queue its interrupt thread wakes; the 1 ms poll stands in for
+    /// it).
+    pub reset_ack: Bound,
     /// `I2C_HID_QUIRK_NO_IRQ_AFTER_RESET`: the fixed wait instead of the
     /// acknowledgement (`msleep(100)`).
     pub no_irq_after_reset: Duration,
@@ -60,25 +62,32 @@ pub struct Timeouts {
 impl Timeouts {
     /// Linux's values.
     pub const LINUX: Self = Self {
-        reset_ack: Duration::from_millis(1000),
-        reset_ack_poll: Duration::from_millis(1),
-        no_irq_after_reset: Duration::from_millis(100),
-        power_on_settle: Duration::from_millis(60),
-        wake_retry: Duration::from_micros(400),
-        reset_retry: Duration::from_millis(1000),
-        resume_wakeup_delay: Duration::from_millis(1500),
-        input_poll: Duration::from_millis(1),
+        reset_ack: Bound::new(ms(1000), ms(1)),
+        no_irq_after_reset: ms(100),
+        power_on_settle: ms(60),
+        wake_retry: us(400),
+        reset_retry: ms(1000),
+        resume_wakeup_delay: ms(1500),
+        input_poll: ms(1),
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
+/// How often Linux tries again, as data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// Resets [`I2cHid::parse`] retries after the first fails
+    /// (`i2c_hid_parse`'s `tries = 3`).
+    pub reset: u8,
+    /// Retries of an address detect or a `SET_POWER ON` that failed, each
+    /// after `Timeouts::wake_retry` (Linux tries once more: "STM and Weida
+    /// parts" asleep NAK the first clock edge).
+    pub wake: u8,
 }
 
-/// `i2c_hid_parse`'s `tries = 3`: resets retried after the first.
-pub const RESET_TRIES: u32 = 3;
+impl Retries {
+    /// Linux's counts.
+    pub const LINUX: Self = Self { reset: 3, wake: 1 };
+}
 
 /// The power sequencing a devicetree glue driver does around the core
 /// (`i2c-hid-of.c`, `i2c-hid-of-elan.c`, `i2c-hid-of-goodix.c`). The
@@ -145,9 +154,8 @@ pub struct Config {
     /// Quirks to use instead of the [`quirks::lookup`] row for the
     /// descriptor's vendor/product (`None`: Linux's table).
     pub quirks: Option<Quirks>,
-    /// Resets [`I2cHid::parse`] retries after the first fails
-    /// ([`RESET_TRIES`]).
-    pub reset_tries: u32,
+    /// The retry counts ([`Retries::LINUX`]).
+    pub retries: Retries,
     /// The wait bounds (tests shorten them).
     pub timeouts: Timeouts,
 }
@@ -159,7 +167,7 @@ impl Config {
         Self {
             hid_desc_register,
             quirks: None,
-            reset_tries: RESET_TRIES,
+            retries: Retries::LINUX,
             timeouts: Timeouts::LINUX,
         }
     }
@@ -284,17 +292,51 @@ pub const fn polled() -> Polled {
     Polled
 }
 
-/// One I2C-HID device: its address, configuration, descriptor, quirks and
-/// reset/power state. Holds no reference to the bus; every operation is
-/// handed the adapter by `&mut`.
+/// Where the device stands: what the driver last did to it and saw back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum State {
+    /// [`I2cHid::new`]: nothing on the bus yet.
+    Attached,
+    /// The HID descriptor is known ([`I2cHid::identify`],
+    /// [`use_descriptor`](I2cHid::use_descriptor)); no power command yet.
+    Identified,
+    /// `RESET` sent; its acknowledgement (`I2C_HID_RESET_PENDING`) not yet
+    /// seen. Powered on.
+    Resetting,
+    /// The last power command was `SET_POWER ON`, no reset pending.
+    On,
+    /// The last power command was `SET_POWER SLEEP`.
+    Asleep,
+}
+
+hw::staged! {
+    State {
+        Attached => Attached,
+        Identified => Configured,
+        Resetting => Reset,
+        On => Running,
+        Asleep => Stopped,
+    }
+}
+
+/// What identification found: the descriptor, and the quirks resolved
+/// from it once (the configured set, or Linux's table row for its
+/// vendor/product).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    desc: HidDesc,
+    quirks: Quirks,
+}
+
+/// One I2C-HID device: its address, configuration, what identification
+/// found, and its [`State`]. Holds no reference to the bus; every
+/// operation is handed the adapter by `&mut`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct I2cHid {
     client: Client,
     cfg: Config,
-    desc: Option<HidDesc>,
-    quirks: Quirks,
-    reset_pending: bool,
-    power: Option<PowerState>,
+    ident: Option<Identity>,
+    state: State,
 }
 
 impl I2cHid {
@@ -306,10 +348,8 @@ impl I2cHid {
         Ok(Self {
             client,
             cfg,
-            desc: None,
-            quirks: cfg.quirks.unwrap_or(Quirks::NONE),
-            reset_pending: false,
-            power: None,
+            ident: None,
+            state: State::Attached,
         })
     }
 
@@ -328,59 +368,90 @@ impl I2cHid {
     pub const fn timeouts(&self) -> &Timeouts {
         &self.cfg.timeouts
     }
-    /// The quirks in effect (the table's row once the descriptor is known).
+    /// Where the device stands.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+    /// The quirks in effect: resolved once the descriptor is known (the
+    /// configured set, or the table's row); before that the configured
+    /// set, if any.
     #[must_use]
     pub const fn quirks(&self) -> Quirks {
-        self.quirks
+        match (&self.ident, self.cfg.quirks) {
+            (Some(i), _) => i.quirks,
+            (None, Some(q)) => q,
+            (None, None) => Quirks::NONE,
+        }
     }
     /// The HID descriptor, once fetched.
     #[must_use]
     pub const fn desc(&self) -> Option<&HidDesc> {
-        self.desc.as_ref()
+        match &self.ident {
+            Some(i) => Some(&i.desc),
+            None => None,
+        }
     }
     /// The vendor/product id, once the descriptor is known.
     #[must_use]
     pub fn id(&self) -> Option<HidId> {
-        self.desc.map(|d| HidId::new(d.vendor_id, d.product_id))
+        self.ident
+            .map(|i| HidId::new(i.desc.vendor_id, i.desc.product_id))
     }
     /// Is a reset waiting for its acknowledgement (`I2C_HID_RESET_PENDING`)?
     #[must_use]
     pub const fn reset_pending(&self) -> bool {
-        self.reset_pending
+        matches!(self.state, State::Resetting)
     }
     /// The power state last commanded successfully.
     #[must_use]
     pub const fn power(&self) -> Option<PowerState> {
-        self.power
+        match self.state {
+            State::Resetting | State::On => Some(PowerState::On),
+            State::Asleep => Some(PowerState::Sleep),
+            State::Attached | State::Identified => None,
+        }
     }
 
     /// For the proofs: a reset in flight without the bus.
     #[cfg(kani)]
     pub(crate) fn force_reset_pending_for_proofs(&mut self) {
-        self.reset_pending = true;
+        self.state = State::Resetting;
     }
 
-    fn need_desc<E>(&self) -> Result<HidDesc, E> {
-        self.desc.ok_or(Error::Invalid(Invalid::NoDescriptor))
+    fn need_desc<E: BusError>(&self) -> Result<HidDesc, E> {
+        self.desc()
+            .copied()
+            .ok_or(Error::Invalid(Invalid::NoDescriptor))
     }
 
     /// Use `desc` as the HID descriptor (a DMI override, or one fetched
-    /// out of band): validate it and look up its quirks.
+    /// out of band): validate it and resolve its quirks, once.
     pub fn use_descriptor(&mut self, desc: HidDesc) -> core::result::Result<(), DescError> {
         desc.validate()?;
-        self.desc = Some(desc);
-        self.quirks = self
+        let quirks = self
             .cfg
             .quirks
             .unwrap_or_else(|| quirks::lookup(HidId::new(desc.vendor_id, desc.product_id)));
+        self.ident = Some(Identity { desc, quirks });
+        if self.state == State::Attached {
+            self.state = State::Identified;
+        }
         Ok(())
     }
 
+    /// A pending reset is over (acknowledged, assumed or given up on):
+    /// the device is powered on with no reset pending.
+    fn reset_settled<H: Diag + ?Sized>(&mut self, hal: &H) {
+        if self.reset_pending() {
+            lifecycle::enter(hal, &mut self.state, State::On);
+        }
+    }
     // --- transfers -------------------------------------------------------
 
     /// `i2c_hid_xfer`: write then read in one transaction, either half
     /// omitted when empty.
-    async fn xfer<B: I2c + ?Sized, H: Hal + ?Sized>(
+    async fn xfer<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -393,30 +464,34 @@ impl I2cHid {
             (true, false) => self.client.recv(bus, hal, rd).await,
             (true, true) => Ok(()),
         };
-        r.map_err(Error::from_bus)
+        r.map_err(error::from_bus)
     }
 
     /// `i2c_hid_probe_address`: a one-byte read (`i2c_smbus_read_byte`),
     /// tried again after `Timeouts::wake_retry` for parts that wake on the
     /// first clock edge. `ControllerGone` means nothing answers.
-    pub async fn probe_address<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn detect<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
     ) -> Result<(), B::Error> {
         let mut b = [0u8; 1];
-        if self.xfer(bus, hal, &[], &mut b).await.is_ok() {
-            return Ok(());
+        let mut left = self.cfg.retries.wake;
+        loop {
+            let r = self.xfer(bus, hal, &[], &mut b).await;
+            if r.is_ok() || left == 0 {
+                return r;
+            }
+            left -= 1;
+            hal.sleep(self.cfg.timeouts.wake_retry).await;
         }
-        hal.sleep(self.cfg.timeouts.wake_retry).await;
-        self.xfer(bus, hal, &[], &mut b).await
     }
 
     /// `i2c_hid_fetch_hid_descriptor`: read 30 bytes from the descriptor
     /// register, check `bcdVersion` and `wHIDDescLength`, then look up the
     /// quirks for its vendor/product. A read failure is reported as the
     /// bus error (Linux folds it into `-ENODEV`).
-    pub async fn fetch_descriptor<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn fetch_descriptor<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -424,40 +499,40 @@ impl I2cHid {
         let mut b = [0u8; HidDesc::SIZE];
         let reg = self.cfg.hid_desc_register.to_le_bytes();
         if let Err(e) = self.xfer(bus, hal, &reg, &mut b).await {
-            log!(hal, Error, "i2c-hid: failed to fetch HID descriptor");
+            log!(hal, Error, "failed to fetch HID descriptor");
             return Err(e);
         }
         let desc = HidDesc::from_bytes(&b);
         if let Err(e) = self.use_descriptor(desc) {
-            log!(hal, Error, "i2c-hid: {e}");
+            log!(hal, Error, "{e}");
             return Err(e.into());
         }
         log!(
             hal,
             Info,
-            "i2c-hid: {} {:04X}:{:04X} quirks {:?}",
+            "{} {:04X}:{:04X} quirks {:?}",
             self.client.addr,
             desc.vendor_id,
             desc.product_id,
-            self.quirks
+            self.quirks()
         );
         Ok(desc)
     }
 
-    /// `__i2c_hid_core_probe`: [`probe_address`](Self::probe_address), then
+    /// `__i2c_hid_core_probe`: [`detect`](Self::detect), then
     /// [`fetch_descriptor`](Self::fetch_descriptor).
-    pub async fn probe<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn identify<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
     ) -> Result<HidDesc, B::Error> {
-        self.probe_address(bus, hal).await?;
+        self.detect(bus, hal).await?;
         self.fetch_descriptor(bus, hal).await
     }
 
     // --- commands --------------------------------------------------------
 
-    async fn command<B: I2c + ?Sized, H: Hal + ?Sized>(
+    async fn command<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -471,7 +546,7 @@ impl I2cHid {
     /// `i2c_hid_set_power`: `SET_POWER` to `state`; a failed `ON` is tried
     /// once more after `Timeouts::wake_retry`, and a successful `ON` is
     /// followed by `Timeouts::power_on_settle`.
-    pub async fn set_power<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn set_power<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -479,15 +554,25 @@ impl I2cHid {
     ) -> Result<(), B::Error> {
         let c = Command::set_power(state);
         let mut r = self.command(bus, hal, &c).await;
-        if r.is_err() && state == PowerState::On {
+        let mut left = if state == PowerState::On {
+            self.cfg.retries.wake
+        } else {
+            0
+        };
+        while r.is_err() && left > 0 {
+            left -= 1;
             hal.sleep(self.cfg.timeouts.wake_retry).await;
             r = self.command(bus, hal, &c).await;
         }
         if r.is_err() {
-            log!(hal, Error, "i2c-hid: failed to change power setting.");
+            log!(hal, Error, "failed to change power setting.");
             return r;
         }
-        self.power = Some(state);
+        let to = match state {
+            PowerState::On => State::On,
+            PowerState::Sleep => State::Asleep,
+        };
+        lifecycle::enter(hal, &mut self.state, to);
         if state == PowerState::On {
             hal.sleep(self.cfg.timeouts.power_on_settle).await;
         }
@@ -497,17 +582,19 @@ impl I2cHid {
     /// `i2c_hid_start_hwreset`: power on, mark the reset pending, send
     /// `RESET`. If `RESET` fails the pending mark is cleared and the device
     /// is put back to sleep (that `SET_POWER`'s own failure is ignored).
-    pub async fn start_reset<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn start_reset<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
     ) -> Result<(), B::Error> {
         self.set_power(bus, hal, PowerState::On).await?;
-        self.reset_pending = true;
+        lifecycle::enter(hal, &mut self.state, State::Resetting);
         if let Err(e) = self.command(bus, hal, &Command::RESET).await {
-            log!(hal, Error, "i2c-hid: failed to reset device");
-            self.reset_pending = false;
-            let _ = self.set_power(bus, hal, PowerState::Sleep).await;
+            log!(hal, Error, "failed to reset device");
+            lifecycle::enter(hal, &mut self.state, State::On);
+            // linux: i2c_hid_start_hwreset() ignores this SET_POWER's result
+            let r = self.set_power(bus, hal, PowerState::Sleep).await;
+            hw::ignore(hal, Wait::PowerSleep, r);
             return Err(e);
         }
         Ok(())
@@ -524,7 +611,7 @@ impl I2cHid {
     /// report that arrives meanwhile is discarded. Read errors are ignored,
     /// as the interrupt thread ignores them; a device that has gone shows
     /// up as [`ResetAck::TimedOut`] and then the failed `SET_POWER`.
-    pub async fn finish_reset<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn finish_reset<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -533,16 +620,16 @@ impl I2cHid {
         self.finish_reset_with(bus, hal, &mut attn).await
     }
 
-    async fn finish_reset_with<B: I2c + ?Sized, H: Hal + ?Sized, A: Attn<B>>(
+    async fn finish_reset_with<B: I2c + ?Sized, H: Sleep + Diag + ?Sized, A: Attn<B>>(
         &mut self,
         bus: &mut B,
         hal: &H,
         attn: &mut A,
     ) -> Result<ResetAck, B::Error> {
         let t = self.cfg.timeouts;
-        let ack = if self.quirks.contains(Quirks::NO_IRQ_AFTER_RESET) {
+        let ack = if self.quirks().contains(Quirks::NO_IRQ_AFTER_RESET) {
             hal.sleep(t.no_irq_after_reset).await;
-            self.reset_pending = false;
+            self.reset_settled(hal);
             ResetAck::Assumed
         } else if !attn.has_line() {
             // No line to tell the acknowledgement from an idle device:
@@ -550,33 +637,35 @@ impl I2cHid {
             // does not surface later.
             hal.sleep(t.no_irq_after_reset).await;
             let mut b = [0u8; HID_MIN_BUFFER_SIZE as usize];
-            let _ = self.read_input(bus, hal, &mut b).await;
-            self.reset_pending = false;
+            let r = self.read_input(bus, hal, &mut b).await;
+            hw::ignore(hal, Wait::ResetAck, r);
+            self.reset_settled(hal);
             ResetAck::Assumed
         } else {
-            let deadline = hal.now() + t.reset_ack;
+            let deadline = t.reset_ack.deadline(hal.now());
             loop {
                 if attn.asserted(bus) {
                     let mut b = [0u8; HID_MIN_BUFFER_SIZE as usize];
-                    let _ = self.read_input(bus, hal, &mut b).await;
+                    let r = self.read_input(bus, hal, &mut b).await;
+                    hw::ignore(hal, Wait::ResetAck, r);
                 }
-                if !self.reset_pending {
+                if !self.reset_pending() {
                     break ResetAck::Acked;
                 }
                 if hal.now() >= deadline {
                     log!(
                         hal,
                         Warn,
-                        "i2c-hid: device did not ack reset within {:?}",
-                        t.reset_ack
+                        "device did not ack reset within {:?}",
+                        t.reset_ack.limit
                     );
-                    self.reset_pending = false;
+                    self.reset_settled(hal);
                     break ResetAck::TimedOut;
                 }
-                hal.sleep(t.reset_ack_poll).await;
+                hal.sleep(t.reset_ack.poll).await;
             }
         };
-        if !self.quirks.contains(Quirks::NO_WAKEUP_AFTER_RESET) {
+        if !self.quirks().contains(Quirks::NO_WAKEUP_AFTER_RESET) {
             self.set_power(bus, hal, PowerState::On).await?;
         }
         Ok(ack)
@@ -584,7 +673,7 @@ impl I2cHid {
 
     /// [`start_reset`](Self::start_reset) then
     /// [`finish_reset`](Self::finish_reset).
-    pub async fn reset<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn reset<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -595,10 +684,10 @@ impl I2cHid {
     }
 
     /// `i2c_hid_parse`: check `wReportDescLength`, reset (retried
-    /// `Config::reset_tries` times; a failed `RESET` waits
+    /// `Config::retries.reset` times; a failed `RESET` waits
     /// `Timeouts::reset_retry` first), then read the report descriptor into
     /// `out`. Returns its length.
-    pub async fn parse<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn parse<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -614,7 +703,7 @@ impl I2cHid {
             }
             .into());
         }
-        let mut tries = self.cfg.reset_tries;
+        let mut tries = self.cfg.retries.reset;
         loop {
             let r = match self.start_reset(bus, hal).await {
                 Ok(()) => self
@@ -634,7 +723,7 @@ impl I2cHid {
         }
         let reg = d.report_desc_register.to_le_bytes();
         if let Err(e) = self.xfer(bus, hal, &reg, &mut out[..n]).await {
-            log!(hal, Error, "i2c-hid: reading report descriptor failed");
+            log!(hal, Error, "reading report descriptor failed");
             return Err(e);
         }
         Ok(n)
@@ -643,12 +732,12 @@ impl I2cHid {
     /// The `I2C_HID_QUIRK_RE_POWER_ON` tail of `i2c_hid_core_register_hid`
     /// ("at least some QTEC devices need this after initialization").
     /// Nothing for other devices.
-    pub async fn start<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn start<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
     ) -> Result<(), B::Error> {
-        if self.quirks.contains(Quirks::RE_POWER_ON) {
+        if self.quirks().contains(Quirks::RE_POWER_ON) {
             self.set_power(bus, hal, PowerState::On).await?;
         }
         Ok(())
@@ -659,7 +748,7 @@ impl I2cHid {
     /// How many bytes to read from the input register into a buffer of
     /// `buf_len`: `wMaxInputLength` capped at the buffer, at least the
     /// 2-byte length.
-    pub fn input_read_len<E>(&self, buf_len: usize) -> Result<usize, E> {
+    pub fn input_read_len<E: BusError>(&self, buf_len: usize) -> Result<usize, E> {
         let d = self.need_desc()?;
         if buf_len < LENGTH_SIZE {
             return Err(Invalid::BufferTooSmall {
@@ -686,11 +775,12 @@ impl I2cHid {
         match input::classify(
             ret,
             read,
-            self.quirks.contains(Quirks::BOGUS_IRQ),
-            self.quirks.contains(Quirks::BAD_INPUT_SIZE),
+            self.quirks().contains(Quirks::BOGUS_IRQ),
+            self.quirks().contains(Quirks::BAD_INPUT_SIZE),
         ) {
-            Frame::Empty if self.reset_pending => {
-                self.reset_pending = false;
+            Frame::Empty if self.reset_pending() => {
+                // The input path is sync and has no `hal`: no lifecycle event.
+                self.state = State::On;
                 Input::ResetAck
             }
             Frame::Empty => Input::Empty,
@@ -706,7 +796,7 @@ impl I2cHid {
     /// `i2c_hid_get_input`: read the input register into `buf` and
     /// classify it ([`on_input`](Self::on_input)). The report, if any, is
     /// at [`Input::report`]`(buf)`.
-    pub async fn read_input<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn read_input<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -717,9 +807,9 @@ impl I2cHid {
         let r = self.on_input(&buf[..n]);
         match r {
             Input::Incomplete { claimed } => {
-                log!(hal, Error, "i2c-hid: incomplete report ({n}/{claimed})");
+                log!(hal, Error, "incomplete report ({n}/{claimed})");
             }
-            Input::Bogus => log!(hal, Debug, "i2c-hid: IRQ triggered but there's no data"),
+            Input::Bogus => log!(hal, Debug, "IRQ triggered but there's no data"),
             _ => {}
         }
         Ok(r)
@@ -731,7 +821,7 @@ impl I2cHid {
     /// every `Timeouts::input_poll`. (Linux has no such bound: its
     /// interrupt thread runs whenever the line fires; `within` is the
     /// caller's.)
-    pub async fn poll_input<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn poll_input<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -765,7 +855,7 @@ impl I2cHid {
     /// the front, so on return `buf[..n]` is the report (id first when
     /// numbered) and `n` is returned. `n` is 0 for an empty response. An
     /// output report cannot be read (`Invalid::ReportType`).
-    pub async fn get_report<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn get_report<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -786,7 +876,7 @@ impl I2cHid {
         }
         let req = cmd::get_report_request(d.command_register, d.data_register, ty, report_id);
         if let Err(e) = self.xfer(bus, hal, req.as_bytes(), buf).await {
-            log!(hal, Error, "i2c-hid: failed to get a report from device");
+            log!(hal, Error, "failed to get a report from device");
             return Err(e);
         }
         let ret = usize::from(input::length(&*buf));
@@ -799,14 +889,14 @@ impl I2cHid {
             log!(
                 hal,
                 Error,
-                "i2c-hid: device returned incorrect report ({} vs {} expected)",
+                "device returned incorrect report ({} vs {} expected)",
                 buf[0],
                 report_id
             );
-            return Err(Error::ReportIdMismatch {
+            return Err(Error::Device(Fault::ReportIdMismatch {
                 want: report_id,
                 got: buf[0],
-            });
+            }));
         }
         Ok(n)
     }
@@ -816,7 +906,7 @@ impl I2cHid {
     /// in the command and, when non-zero, before the data). The request is
     /// built in `scratch` (at least
     /// [`cmd::set_report_request_len`]`(report_id, data.len())` bytes).
-    pub async fn set_report<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn set_report<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -851,7 +941,7 @@ impl I2cHid {
     /// `wOutputRegister`. `Unsupported::OutputRegister` on a device whose
     /// `wMaxOutputLength` is 0. `scratch` needs
     /// [`cmd::output_report_request_len`]`(report_id, data.len())` bytes.
-    pub async fn output_report<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn output_report<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -874,14 +964,14 @@ impl I2cHid {
         self.send_report(bus, hal, &scratch[..n]).await
     }
 
-    async fn send_report<B: I2c + ?Sized, H: Hal + ?Sized>(
+    async fn send_report<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
         bytes: &[u8],
     ) -> Result<(), B::Error> {
         if let Err(e) = self.xfer(bus, hal, bytes, &mut []).await {
-            log!(hal, Error, "i2c-hid: failed to set a report to device");
+            log!(hal, Error, "failed to set a report to device");
             return Err(e);
         }
         Ok(())
@@ -893,12 +983,12 @@ impl I2cHid {
     /// `NO_SLEEP_ON_SUSPEND`. (Linux ignores that command's failure; the
     /// result is returned here for the caller to ignore.) Masking the
     /// interrupt and powering the device down are the caller's.
-    pub async fn suspend<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn suspend<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
     ) -> Result<(), B::Error> {
-        if self.quirks.contains(Quirks::NO_SLEEP_ON_SUSPEND) {
+        if self.quirks().contains(Quirks::NO_SLEEP_ON_SUSPEND) {
             return Ok(());
         }
         self.set_power(bus, hal, PowerState::Sleep).await
@@ -907,16 +997,16 @@ impl I2cHid {
     /// `i2c_hid_core_resume` after the caller has powered the device and
     /// unmasked its interrupt: `DELAY_WAKEUP_AFTER_RESUME`'s wait, then a
     /// full reset with `RESET_ON_RESUME`, else `SET_POWER ON`.
-    pub async fn resume<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn resume<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
         attn: impl Attn<B>,
     ) -> Result<(), B::Error> {
-        if self.quirks.contains(Quirks::DELAY_WAKEUP_AFTER_RESUME) {
+        if self.quirks().contains(Quirks::DELAY_WAKEUP_AFTER_RESUME) {
             hal.sleep(self.cfg.timeouts.resume_wakeup_delay).await;
         }
-        if self.quirks.contains(Quirks::RESET_ON_RESUME) {
+        if self.quirks().contains(Quirks::RESET_ON_RESUME) {
             self.reset(bus, hal, attn).await.map(|_| ())
         } else {
             self.set_power(bus, hal, PowerState::On).await
@@ -924,7 +1014,7 @@ impl I2cHid {
     }
 
     /// `i2c_hid_core_shutdown`: `SET_POWER SLEEP`.
-    pub async fn shutdown<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn shutdown<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &mut self,
         bus: &mut B,
         hal: &H,
@@ -934,7 +1024,7 @@ impl I2cHid {
 }
 
 /// A report whose formatted length (2 + id + data) does not fit 16 bits.
-fn check_report_len<E>(report_id: u8, data_len: usize) -> Result<(), E> {
+fn check_report_len<E: BusError>(report_id: u8, data_len: usize) -> Result<(), E> {
     if cmd::report_len(report_id, data_len) > usize::from(u16::MAX) {
         return Err(Invalid::ReportTooLong(data_len).into());
     }

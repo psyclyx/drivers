@@ -47,7 +47,7 @@ proptest! {
             bring_up(&sim, &mut ctrl, virtio_model::Backend::Blk);
             let mut vq = packed_queue(&sim, &ctrl, 0, 32);
             setup(&mut ctrl, &vq).unwrap();
-            go_live(&mut ctrl, &[0]);
+            go_live(&sim, &mut ctrl, &[0]);
             let mut hdrs = sim.alloc(4096, 64);
             for (token, op) in (1u32..).zip(ops.iter()) {
                 let area = virtio::blk::ReqBuf { offset: (token as usize % 64) * virtio::blk::ReqBuf::LEN };

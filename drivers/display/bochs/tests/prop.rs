@@ -33,7 +33,7 @@ proptest! {
     fn valid_modes_are_what_the_device_shows(w8 in 1u16..200, h in 1u16..1200) {
         let w = w8 * 8;
         let (sim, mut ctrl) = world(small());
-        ctrl.probe(&sim).unwrap();
+        ctrl.identify(&sim).unwrap();
         let ok = mode::mode_valid(w.into(), h.into(), VRAM as u64) == ModeStatus::Ok;
         let r = ctrl.set_mode(w, h);
         prop_assert_eq!(r.is_ok(), ok);
@@ -52,7 +52,7 @@ proptest! {
     fn pans_land_where_computed(w8 in 40u16..100, h in 100u16..300, x in 0u32..64, y in 0u32..400, vw8 in 0u32..40) {
         let w = w8 * 8;
         let (sim, mut ctrl) = world(small());
-        ctrl.probe(&sim).unwrap();
+        ctrl.identify(&sim).unwrap();
         prop_assume!(ctrl.set_mode(w, h).is_ok());
         let stride = (u32::from(w) + vw8 * 8) * 4;
         match ctrl.set_base(x, y, stride, 0) {

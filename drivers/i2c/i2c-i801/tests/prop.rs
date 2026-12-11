@@ -9,7 +9,7 @@ use i2c::{Addr, Data, I2C_SMBUS_BLOCK_MAX, Protocol, ReadWrite, Xfer};
 use i2c_i801::quirks::{DISABLEABLE, FEATURES_ICH5, apply_disable, apply_probe};
 use i2c_i801::regs::*;
 use i2c_i801::xfer::{Mode, SMBUS_LEN_SENTINEL, classify, plan};
-use i2c_i801::{Error, Features};
+use i2c_i801::{Error, Fault, Features};
 use proptest::prelude::*;
 
 fn protocol() -> impl Strategy<Value = Protocol> {
@@ -84,13 +84,17 @@ fn classify_matches_check_post_for_every_status() {
         for crce in [false, true] {
             let mut r: Result<(), Error> = Ok(());
             if s & 0x10 != 0 {
-                r = Err(Error::Failed);
+                r = Err(Error::Device(Fault::Killed));
             }
             if s & 0x04 != 0 {
-                r = Err(if crce { Error::Pec } else { Error::NoResponse });
+                r = Err(if crce {
+                    Error::Device(Fault::Pec)
+                } else {
+                    Error::Device(Fault::NoResponse)
+                });
             }
             if s & 0x08 != 0 {
-                r = Err(Error::ArbitrationLost);
+                r = Err(Error::Device(Fault::ArbitrationLost));
             }
             assert_eq!(classify(s & STATUS_ERROR_FLAGS, crce), r, "{s:#x} {crce}");
         }

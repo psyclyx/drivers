@@ -135,6 +135,21 @@ pub enum ClockError {
     TooDeep,
 }
 
+impl core::fmt::Display for ClockError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Recursive(id) => write!(f, "recursive clock topology at id {id}"),
+            Self::NotFound(id) => write!(f, "no clock entity {id}"),
+            Self::NotValid(id) => write!(f, "clock source {id} is not valid"),
+            Self::SelectorRead(id) => write!(f, "clock selector {id} unreadable"),
+            Self::SelectorValue(id) => write!(f, "clock selector {id} reported an illegal value"),
+            Self::SelectorWrite(id) => write!(f, "setting clock selector {id} failed"),
+            Self::NoValidSource(id) => write!(f, "no valid source behind clock selector {id}"),
+            Self::TooDeep => f.write_str("clock selectors nest too deep"),
+        }
+    }
+}
+
 /// What the walk needs done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {

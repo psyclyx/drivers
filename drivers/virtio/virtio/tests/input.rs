@@ -32,12 +32,12 @@ impl InputWorld {
     fn new(cfg: ModelConfig, nbufs: usize) -> Self {
         let (sim, mut ctrl) = world(cfg);
         bring_up(&sim, &mut ctrl, Backend::Input);
-        let dev = InputDevice::probe(&ctrl).expect("probe");
+        let dev = InputDevice::identify(&ctrl).expect("probe");
         let evq = split_queue(&sim, &ctrl, EVENT_QUEUE, 64);
         let stq = split_queue(&sim, &ctrl, STATUS_QUEUE, 16);
         setup(&mut ctrl, &evq).unwrap();
         setup(&mut ctrl, &stq).unwrap();
-        go_live(&mut ctrl, &[EVENT_QUEUE, STATUS_QUEUE]);
+        go_live(&sim, &mut ctrl, &[EVENT_QUEUE, STATUS_QUEUE]);
         let evbufs = sim.alloc(nbufs * EVENT_LEN, 64);
         let stbuf = sim.alloc(16 * EVENT_LEN, 64);
         let mut w = Self {
@@ -312,17 +312,17 @@ fn legacy_device_is_refused() {
     // version 1, which offers no VERSION_1.
     let sim = sim::Sim::new(
         virtio_model::VirtioModel::new(ModelConfig::keyboard().mmio(1)),
-        hw::BusAddr(0x1000_0000),
+        sim::DMA_BASE,
     );
-    let xport = virtio::MmioTransport::probe(sim.mmio()).unwrap();
+    let xport = virtio::MmioTransport::attach(sim.mmio()).unwrap();
     let cfg = virtio::Config::for_mmio(xport.info()).unwrap();
     let mut ctrl = virtio::Controller::new(xport, cfg).unwrap();
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.negotiate(input::wanted(ctrl.kind())).unwrap();
-    ctrl.features_ok().unwrap();
+    ctrl.negotiate(&sim, input::wanted(ctrl.kind())).unwrap();
+    ctrl.features_ok(&sim).unwrap();
     assert!(!ctrl.features().contains(Features::VERSION_1));
     assert_eq!(
-        InputDevice::probe(&ctrl),
+        InputDevice::identify(&ctrl),
         Err(Error::Unsupported(Unsupported::NoVersion1))
     );
 }
@@ -333,7 +333,7 @@ fn vanished_device_is_gone() {
     w.sim.with_device(|m, _| m.vanish());
     assert!(!w.inject(Event::new(ev::KEY, 1, 1)));
     assert_eq!(w.drain(), []);
-    assert_eq!(w.sim.run(w.ctrl.reset(&w.sim)), Err(Error::ControllerGone));
+    assert_eq!(w.sim.run(w.ctrl.reset(&w.sim)), Err(Error::Gone));
 }
 
 proptest! {

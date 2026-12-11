@@ -2,14 +2,14 @@
 //! `drivers/usb/host/xhci-pci.c` and the `XHCI_*` flags in `xhci.h`.
 //!
 //! [`Quirks`] uses the same bit numbers as Linux so a value printed by
-//! either can be read against the other. [`pci_quirks`] is the table,
+//! either can be read against the other. [`quirks_for`] reads the table,
 //! keyed on PCI vendor/device/revision plus the interface version, as a
 //! pure function. Each flag's doc comment says what it changes *in this
 //! crate*; flags that only affect Linux's PCI glue, power management or
 //! features this crate does not implement are kept for completeness and
 //! marked "not applicable here" so the caller's glue can act on them.
 
-use hw::{PciId, flags};
+use hw::{PciId, PciKey, flags};
 
 use crate::wire::context::IntervalLimits;
 
@@ -204,38 +204,18 @@ impl Quirks {
     }
 }
 
-/// PCI vendor IDs (Linux `include/linux/pci_ids.h`).
+/// PCI vendor IDs: `hw::pci::vendor`'s (Linux `include/linux/pci_ids.h`)
+/// and the three `xhci-pci.c` names that are not in it.
 pub mod vendor {
-    /// Fresco Logic.
+    pub use hw::pci::vendor::{
+        AMD, ASMEDIA, ATI, BROADCOM, CAVIUM, CDNS, INTEL, NEC, RENESAS, TI, VIA, ZHAOXIN,
+    };
+    /// Fresco Logic (`PCI_VENDOR_ID_FRESCO_LOGIC`, local to `xhci-pci.c`).
     pub const FRESCO_LOGIC: u16 = 0x1b73;
-    /// Etron.
+    /// Etron (`PCI_VENDOR_ID_ETRON`).
     pub const ETRON: u16 = 0x1b6f;
-    /// NEC.
-    pub const NEC: u16 = 0x1033;
-    /// AMD.
-    pub const AMD: u16 = 0x1022;
-    /// ATI.
-    pub const ATI: u16 = 0x1002;
-    /// Intel.
-    pub const INTEL: u16 = 0x8086;
-    /// Renesas.
-    pub const RENESAS: u16 = 0x1912;
-    /// VIA.
-    pub const VIA: u16 = 0x1106;
-    /// Phytium.
+    /// Phytium (`PCI_VENDOR_ID_PHYTIUM`).
     pub const PHYTIUM: u16 = 0x1db7;
-    /// ASMedia.
-    pub const ASMEDIA: u16 = 0x1b21;
-    /// Texas Instruments.
-    pub const TI: u16 = 0x104c;
-    /// Broadcom.
-    pub const BROADCOM: u16 = 0x14e4;
-    /// Cavium.
-    pub const CAVIUM: u16 = 0x177d;
-    /// Zhaoxin.
-    pub const ZHAOXIN: u16 = 0x1d17;
-    /// Cadence.
-    pub const CDNS: u16 = 0x17cd;
 }
 
 /// PCI device IDs named in `xhci-pci.c`.
@@ -354,246 +334,331 @@ pub mod device {
     pub const CDNS_USBSSP: u16 = 0x0200;
 }
 
-/// The quirk set Linux `xhci_pci_quirks()` computes for the PCI controller
-/// `id` at `revision` (PCI config space) and `hci_version` (HCIVERSION),
-/// plus the version-derived flags from `xhci_gen_setup()`
-/// (`SPURIOUS_SUCCESS` above 0.96, `DEFAULT_PM_RUNTIME_ALLOW` at 1.2+).
-///
-/// `AMD_PLL_FIX` depends on a chipset probe (`usb_amd_quirk_pll_check`)
-/// and `COMP_MODE_QUIRK` on DMI data; neither is derivable from IDs, so
-/// the caller ors them in if it knows.
-#[must_use]
-pub const fn pci_quirks(id: PciId, revision: u8, hci_version: u16) -> Quirks {
-    use device as d;
-    use vendor as v;
-    let (vendor_id, device_id) = (id.vendor, id.device);
-    let mut q = Quirks::NONE;
+/// Which device ids a [`Row`] matches.
+#[derive(Debug, Clone, Copy)]
+enum Dev {
+    Any,
+    One(u16),
+    Of(&'static [u16]),
+}
 
-    if vendor_id == v::FRESCO_LOGIC
-        && (device_id == d::FRESCO_LOGIC_PDK || device_id == d::FRESCO_LOGIC_FL1400)
-    {
-        if device_id == d::FRESCO_LOGIC_PDK && revision == 0x0 {
-            q = q.with(Quirks::RESET_EP_QUIRK);
-        }
-        if device_id == d::FRESCO_LOGIC_PDK && revision == 0x4 {
-            q = q.with(Quirks::SLOW_SUSPEND);
-        }
-        if device_id == d::FRESCO_LOGIC_PDK {
-            q = q.with(Quirks::BROKEN_STREAMS);
-        }
-        q = q.with(Quirks::BROKEN_MSI);
-    }
-    if vendor_id == v::FRESCO_LOGIC && device_id == d::FRESCO_LOGIC_FL1009 {
-        q = q.with(Quirks::BROKEN_STREAMS);
-    }
-    if vendor_id == v::NEC {
-        q = q.with(Quirks::NEC_HOST);
-    }
-    if vendor_id == v::AMD
-        && matches!(
-            device_id,
-            d::AMD_ARIEL_TYPEC
-                | d::AMD_ARIEL_TYPEA
-                | d::AMD_STARSHIP
-                | d::AMD_FIREFLIGHT_15D4
-                | d::AMD_FIREFLIGHT_15D5
-                | d::AMD_RAVEN_15E0
-                | d::AMD_RAVEN_15E1
-                | d::AMD_RAVEN2
-        )
-    {
-        q = q.with(Quirks::LIMIT_ENDPOINT_INTERVAL_9);
-    }
-    if vendor_id == v::ATI && device_id == d::ATI_NAVI10_7316 {
-        q = q.with(Quirks::LIMIT_ENDPOINT_INTERVAL_9);
-    }
-    if vendor_id == v::AMD && hci_version == 0x96 {
-        q = q.with(Quirks::AMD_0X96_HOST);
-    }
-    if vendor_id == v::AMD && matches!(device_id, 0x145c | 0x15e0 | 0x15e1 | 0x43bb) {
-        q = q.with(Quirks::SUSPEND_DELAY);
-    }
-    if vendor_id == v::AMD && matches!(device_id, 0x15e0 | 0x15e1) {
-        q = q.with(Quirks::SNPS_BROKEN_SUSPEND);
-    }
-    if vendor_id == v::AMD && device_id == 0x15e5 {
-        q = q.with(Quirks::DISABLE_SPARSE).with(Quirks::RESET_ON_RESUME);
-    }
-    if vendor_id == v::AMD && device_id == 0x43f7 {
-        q = q.with(Quirks::DEFAULT_PM_RUNTIME_ALLOW);
-    }
-    if vendor_id == v::AMD
-        && matches!(
-            device_id,
-            d::AMD_PROMONTORYA_4
-                | d::AMD_PROMONTORYA_3
-                | d::AMD_PROMONTORYA_2
-                | d::AMD_PROMONTORYA_1
-        )
-    {
-        q = q.with(Quirks::U2_DISABLE_WAKE);
-    }
-    if vendor_id == v::AMD && device_id == d::AMD_RENOIR {
-        q = q.with(Quirks::BROKEN_D3COLD_S2I);
-    }
-    if vendor_id == v::INTEL {
-        q = q
-            .with(Quirks::LPM_SUPPORT)
-            .with(Quirks::INTEL_HOST)
-            .with(Quirks::AVOID_BEI);
-    }
-    if vendor_id == v::INTEL && device_id == d::INTEL_PANTHERPOINT {
-        q = q
-            .with(Quirks::EP_LIMIT_QUIRK)
-            .with(Quirks::SW_BW_CHECKING)
-            .with(Quirks::SPURIOUS_REBOOT);
-    }
-    if vendor_id == v::INTEL
-        && matches!(device_id, d::INTEL_LYNXPOINT_LP | d::INTEL_WILDCATPOINT_LP)
-    {
-        q = q
-            .with(Quirks::SPURIOUS_REBOOT)
-            .with(Quirks::SPURIOUS_WAKEUP);
-    }
-    if vendor_id == v::INTEL
-        && matches!(
-            device_id,
-            d::INTEL_SUNRISEPOINT_LP
-                | d::INTEL_SUNRISEPOINT_H
-                | d::INTEL_CHERRYVIEW
-                | d::INTEL_BROXTON_M
-                | d::INTEL_BROXTON_B
-                | d::INTEL_APOLLO_LAKE
-                | d::INTEL_DENVERTON
-                | d::INTEL_COMET_LAKE
-        )
-    {
-        q = q.with(Quirks::PME_STUCK_QUIRK);
-    }
-    if vendor_id == v::INTEL && device_id == d::INTEL_CHERRYVIEW {
-        q = q.with(Quirks::SSIC_PORT_UNUSED);
-    }
-    if vendor_id == v::INTEL
-        && matches!(
-            device_id,
-            d::INTEL_CHERRYVIEW | d::INTEL_SUNRISEPOINT_LP | d::INTEL_APOLLO_LAKE
-        )
-    {
-        q = q.with(Quirks::INTEL_USB_ROLE_SW);
-    }
-    if vendor_id == v::INTEL
-        && matches!(
-            device_id,
-            d::INTEL_CHERRYVIEW
-                | d::INTEL_SUNRISEPOINT_LP
-                | d::INTEL_SUNRISEPOINT_H
-                | d::INTEL_APOLLO_LAKE
-                | d::INTEL_DENVERTON
-        )
-    {
-        q = q.with(Quirks::MISSING_CAS);
-    }
-    if vendor_id == v::INTEL
-        && matches!(
-            device_id,
-            d::INTEL_TIGER_LAKE_PCH | d::INTEL_ALDER_LAKE_PCH | d::INTEL_ALDER_LAKE_N_PCH
-        )
-    {
-        q = q.with(Quirks::RESET_TO_DEFAULT);
-    }
-    if vendor_id == v::INTEL
-        && matches!(
-            device_id,
-            d::INTEL_ALPINE_RIDGE_2C
-                | d::INTEL_ALPINE_RIDGE_4C
-                | d::INTEL_ALPINE_RIDGE_LP
-                | d::INTEL_ALPINE_RIDGE_C_2C
-                | d::INTEL_ALPINE_RIDGE_C_4C
-                | d::INTEL_TITAN_RIDGE_2C
-                | d::INTEL_TITAN_RIDGE_4C
-                | d::INTEL_TITAN_RIDGE_DD
-                | d::INTEL_ICE_LAKE
-                | d::INTEL_TIGER_LAKE
-                | d::INTEL_MAPLE_RIDGE
-        )
-    {
-        q = q.with(Quirks::DEFAULT_PM_RUNTIME_ALLOW);
-    }
-    if vendor_id == v::ETRON && matches!(device_id, d::ETRON_EJ168 | d::ETRON_EJ188) {
-        q = q
-            .with(Quirks::ETRON_HOST)
-            .with(Quirks::RESET_ON_RESUME)
-            .with(Quirks::BROKEN_STREAMS)
-            .with(Quirks::NO_SOFT_RETRY);
-    }
-    if vendor_id == v::RENESAS && device_id == 0x0014 {
-        q = q.with(Quirks::ZERO_64B_REGS);
-    }
-    if vendor_id == v::RENESAS && device_id == 0x0015 {
-        q = q.with(Quirks::RESET_ON_RESUME).with(Quirks::ZERO_64B_REGS);
-    }
-    if vendor_id == v::VIA {
-        q = q.with(Quirks::RESET_ON_RESUME);
-    }
-    if vendor_id == v::PHYTIUM && device_id == d::PHYTIUM_XHCI {
-        q = q.with(Quirks::RESET_ON_RESUME);
-    }
-    if vendor_id == v::VIA && device_id == 0x3432 {
-        q = q.with(Quirks::BROKEN_STREAMS);
-    }
-    if vendor_id == v::VIA && device_id == d::VIA_VL805 {
-        // Linux also limits the DMA mask to 36 bits here: see `dma_mask_bits`.
-        q = q.with(Quirks::LPM_SUPPORT).with(Quirks::TRB_OVERFETCH);
-    }
-    if vendor_id == v::ASMEDIA && device_id == d::ASMEDIA_1042 {
-        q = q
-            .with(Quirks::SPURIOUS_SUCCESS)
-            .with(Quirks::BROKEN_STREAMS);
-    }
-    if vendor_id == v::ASMEDIA && device_id == d::ASMEDIA_1042A {
-        q = q
-            .with(Quirks::NO_64BIT_SUPPORT)
-            .with(Quirks::ASMEDIA_MODIFY_FLOWCONTROL);
-    }
-    if vendor_id == v::ASMEDIA
-        && matches!(
-            device_id,
-            d::ASMEDIA_1142 | d::ASMEDIA_2142 | d::ASMEDIA_3242
-        )
-    {
-        q = q.with(Quirks::NO_64BIT_SUPPORT);
-    }
-    if vendor_id == v::ASMEDIA && device_id == d::ASMEDIA_3042 {
-        q = q.with(Quirks::RESET_ON_RESUME);
-    }
-    if vendor_id == v::TI && device_id == d::TI_TUSB73X0 {
-        q = q.with(Quirks::LIMIT_ENDPOINT_INTERVAL_7);
-    }
-    if (vendor_id == v::BROADCOM || vendor_id == v::CAVIUM) && device_id == 0x9026 {
-        q = q.with(Quirks::RESET_PLL_ON_DISCONNECT);
-    }
-    if vendor_id == v::AMD && matches!(device_id, d::AMD_PROMONTORYA_2 | d::AMD_PROMONTORYA_4) {
-        q = q.with(Quirks::NO_SOFT_RETRY);
-    }
-    if vendor_id == v::ZHAOXIN {
-        q = q.with(Quirks::ZHAOXIN_HOST).with(Quirks::LPM_SUPPORT);
-        if device_id == 0x9202 {
-            q = q.with(Quirks::RESET_ON_RESUME).with(Quirks::TRB_OVERFETCH);
-        }
-        if device_id == 0x9203 {
-            q = q.with(Quirks::TRB_OVERFETCH);
+/// Which interface versions a [`Row`] matches.
+#[derive(Debug, Clone, Copy)]
+enum Hci {
+    Any,
+    Is(u16),
+    AtLeast(u16),
+}
+
+/// One `if` of Linux `xhci_pci_quirks()`: a match on vendor, device,
+/// revision and HCIVERSION, and the flags it adds.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    vendor: Option<u16>,
+    device: Dev,
+    revision: Option<u8>,
+    hci: Hci,
+    quirks: Quirks,
+}
+
+impl Row {
+    const fn new(vendor: u16, device: Dev, quirks: Quirks) -> Self {
+        Self {
+            vendor: Some(vendor),
+            device,
+            revision: None,
+            hci: Hci::Any,
+            quirks,
         }
     }
-    if vendor_id == v::CDNS && device_id == d::CDNS_USBSSP {
-        q = q.with(Quirks::CDNS_SCTX_QUIRK);
+    const fn rev(self, revision: u8) -> Self {
+        Self {
+            revision: Some(revision),
+            ..self
+        }
     }
-    if hci_version >= 0x120 {
-        q = q.with(Quirks::DEFAULT_PM_RUNTIME_ALLOW);
+    const fn hci(self, hci: Hci) -> Self {
+        Self { hci, ..self }
     }
-    // xhci_gen_setup(): 1.0+ hosts emit a spurious success after a short
-    // transfer.
-    if hci_version > 0x96 {
-        q = q.with(Quirks::SPURIOUS_SUCCESS);
+    const fn matches(&self, key: &PciKey, hci_version: u16) -> bool {
+        if let Some(v) = self.vendor
+            && v != key.id.vendor
+        {
+            return false;
+        }
+        let dev_ok = match self.device {
+            Dev::Any => true,
+            Dev::One(d) => d == key.id.device,
+            Dev::Of(list) => {
+                let mut i = 0;
+                let mut found = false;
+                while i < list.len() {
+                    if list[i] == key.id.device {
+                        found = true;
+                    }
+                    i += 1;
+                }
+                found
+            }
+        };
+        if !dev_ok {
+            return false;
+        }
+        if let Some(r) = self.revision
+            && r != key.revision
+        {
+            return false;
+        }
+        match self.hci {
+            Hci::Any => true,
+            Hci::Is(h) => h == hci_version,
+            Hci::AtLeast(h) => hci_version >= h,
+        }
+    }
+}
+
+use Quirks as Q;
+use device as d;
+use vendor as v;
+
+/// Linux `xhci_pci_quirks()` as data, in Linux's order (`drivers/usb/host/xhci-pci.c`).
+const PCI_QUIRKS: &[Row] = &[
+    Row::new(
+        v::FRESCO_LOGIC,
+        Dev::One(d::FRESCO_LOGIC_PDK),
+        Q::RESET_EP_QUIRK,
+    )
+    .rev(0x0),
+    Row::new(
+        v::FRESCO_LOGIC,
+        Dev::One(d::FRESCO_LOGIC_PDK),
+        Q::SLOW_SUSPEND,
+    )
+    .rev(0x4),
+    Row::new(
+        v::FRESCO_LOGIC,
+        Dev::One(d::FRESCO_LOGIC_PDK),
+        Q::BROKEN_STREAMS,
+    ),
+    Row::new(
+        v::FRESCO_LOGIC,
+        Dev::Of(&[d::FRESCO_LOGIC_PDK, d::FRESCO_LOGIC_FL1400]),
+        Q::BROKEN_MSI,
+    ),
+    Row::new(
+        v::FRESCO_LOGIC,
+        Dev::One(d::FRESCO_LOGIC_FL1009),
+        Q::BROKEN_STREAMS,
+    ),
+    Row::new(v::NEC, Dev::Any, Q::NEC_HOST),
+    Row::new(
+        v::AMD,
+        Dev::Of(&[
+            d::AMD_ARIEL_TYPEC,
+            d::AMD_ARIEL_TYPEA,
+            d::AMD_STARSHIP,
+            d::AMD_FIREFLIGHT_15D4,
+            d::AMD_FIREFLIGHT_15D5,
+            d::AMD_RAVEN_15E0,
+            d::AMD_RAVEN_15E1,
+            d::AMD_RAVEN2,
+        ]),
+        Q::LIMIT_ENDPOINT_INTERVAL_9,
+    ),
+    Row::new(
+        v::ATI,
+        Dev::One(d::ATI_NAVI10_7316),
+        Q::LIMIT_ENDPOINT_INTERVAL_9,
+    ),
+    Row::new(v::AMD, Dev::Any, Q::AMD_0X96_HOST).hci(Hci::Is(0x96)),
+    Row::new(
+        v::AMD,
+        Dev::Of(&[0x145c, 0x15e0, 0x15e1, 0x43bb]),
+        Q::SUSPEND_DELAY,
+    ),
+    Row::new(v::AMD, Dev::Of(&[0x15e0, 0x15e1]), Q::SNPS_BROKEN_SUSPEND),
+    Row::new(
+        v::AMD,
+        Dev::One(0x15e5),
+        Q::DISABLE_SPARSE.with(Q::RESET_ON_RESUME),
+    ),
+    Row::new(v::AMD, Dev::One(0x43f7), Q::DEFAULT_PM_RUNTIME_ALLOW),
+    Row::new(
+        v::AMD,
+        Dev::Of(&[
+            d::AMD_PROMONTORYA_4,
+            d::AMD_PROMONTORYA_3,
+            d::AMD_PROMONTORYA_2,
+            d::AMD_PROMONTORYA_1,
+        ]),
+        Q::U2_DISABLE_WAKE,
+    ),
+    Row::new(v::AMD, Dev::One(d::AMD_RENOIR), Q::BROKEN_D3COLD_S2I),
+    Row::new(
+        v::INTEL,
+        Dev::Any,
+        Q::LPM_SUPPORT.with(Q::INTEL_HOST).with(Q::AVOID_BEI),
+    ),
+    Row::new(
+        v::INTEL,
+        Dev::One(d::INTEL_PANTHERPOINT),
+        Q::EP_LIMIT_QUIRK
+            .with(Q::SW_BW_CHECKING)
+            .with(Q::SPURIOUS_REBOOT),
+    ),
+    Row::new(
+        v::INTEL,
+        Dev::Of(&[d::INTEL_LYNXPOINT_LP, d::INTEL_WILDCATPOINT_LP]),
+        Q::SPURIOUS_REBOOT.with(Q::SPURIOUS_WAKEUP),
+    ),
+    Row::new(
+        v::INTEL,
+        Dev::Of(&[
+            d::INTEL_SUNRISEPOINT_LP,
+            d::INTEL_SUNRISEPOINT_H,
+            d::INTEL_CHERRYVIEW,
+            d::INTEL_BROXTON_M,
+            d::INTEL_BROXTON_B,
+            d::INTEL_APOLLO_LAKE,
+            d::INTEL_DENVERTON,
+            d::INTEL_COMET_LAKE,
+        ]),
+        Q::PME_STUCK_QUIRK,
+    ),
+    Row::new(v::INTEL, Dev::One(d::INTEL_CHERRYVIEW), Q::SSIC_PORT_UNUSED),
+    Row::new(
+        v::INTEL,
+        Dev::Of(&[
+            d::INTEL_CHERRYVIEW,
+            d::INTEL_SUNRISEPOINT_LP,
+            d::INTEL_APOLLO_LAKE,
+        ]),
+        Q::INTEL_USB_ROLE_SW,
+    ),
+    Row::new(
+        v::INTEL,
+        Dev::Of(&[
+            d::INTEL_CHERRYVIEW,
+            d::INTEL_SUNRISEPOINT_LP,
+            d::INTEL_SUNRISEPOINT_H,
+            d::INTEL_APOLLO_LAKE,
+            d::INTEL_DENVERTON,
+        ]),
+        Q::MISSING_CAS,
+    ),
+    Row::new(
+        v::INTEL,
+        Dev::Of(&[
+            d::INTEL_TIGER_LAKE_PCH,
+            d::INTEL_ALDER_LAKE_PCH,
+            d::INTEL_ALDER_LAKE_N_PCH,
+        ]),
+        Q::RESET_TO_DEFAULT,
+    ),
+    Row::new(
+        v::INTEL,
+        Dev::Of(&[
+            d::INTEL_ALPINE_RIDGE_2C,
+            d::INTEL_ALPINE_RIDGE_4C,
+            d::INTEL_ALPINE_RIDGE_LP,
+            d::INTEL_ALPINE_RIDGE_C_2C,
+            d::INTEL_ALPINE_RIDGE_C_4C,
+            d::INTEL_TITAN_RIDGE_2C,
+            d::INTEL_TITAN_RIDGE_4C,
+            d::INTEL_TITAN_RIDGE_DD,
+            d::INTEL_ICE_LAKE,
+            d::INTEL_TIGER_LAKE,
+            d::INTEL_MAPLE_RIDGE,
+        ]),
+        Q::DEFAULT_PM_RUNTIME_ALLOW,
+    ),
+    Row::new(
+        v::ETRON,
+        Dev::Of(&[d::ETRON_EJ168, d::ETRON_EJ188]),
+        Q::ETRON_HOST
+            .with(Q::RESET_ON_RESUME)
+            .with(Q::BROKEN_STREAMS)
+            .with(Q::NO_SOFT_RETRY),
+    ),
+    Row::new(v::RENESAS, Dev::One(0x0014), Q::ZERO_64B_REGS),
+    Row::new(
+        v::RENESAS,
+        Dev::One(0x0015),
+        Q::RESET_ON_RESUME.with(Q::ZERO_64B_REGS),
+    ),
+    Row::new(v::VIA, Dev::Any, Q::RESET_ON_RESUME),
+    Row::new(v::PHYTIUM, Dev::One(d::PHYTIUM_XHCI), Q::RESET_ON_RESUME),
+    Row::new(v::VIA, Dev::One(0x3432), Q::BROKEN_STREAMS),
+    // Linux also limits the DMA mask to 36 bits here: see `dma_mask_bits`.
+    Row::new(
+        v::VIA,
+        Dev::One(d::VIA_VL805),
+        Q::LPM_SUPPORT.with(Q::TRB_OVERFETCH),
+    ),
+    Row::new(
+        v::ASMEDIA,
+        Dev::One(d::ASMEDIA_1042),
+        Q::SPURIOUS_SUCCESS.with(Q::BROKEN_STREAMS),
+    ),
+    Row::new(
+        v::ASMEDIA,
+        Dev::One(d::ASMEDIA_1042A),
+        Q::NO_64BIT_SUPPORT.with(Q::ASMEDIA_MODIFY_FLOWCONTROL),
+    ),
+    Row::new(
+        v::ASMEDIA,
+        Dev::Of(&[d::ASMEDIA_1142, d::ASMEDIA_2142, d::ASMEDIA_3242]),
+        Q::NO_64BIT_SUPPORT,
+    ),
+    Row::new(v::ASMEDIA, Dev::One(d::ASMEDIA_3042), Q::RESET_ON_RESUME),
+    Row::new(
+        v::TI,
+        Dev::One(d::TI_TUSB73X0),
+        Q::LIMIT_ENDPOINT_INTERVAL_7,
+    ),
+    Row::new(v::BROADCOM, Dev::One(0x9026), Q::RESET_PLL_ON_DISCONNECT),
+    Row::new(v::CAVIUM, Dev::One(0x9026), Q::RESET_PLL_ON_DISCONNECT),
+    Row::new(
+        v::AMD,
+        Dev::Of(&[d::AMD_PROMONTORYA_2, d::AMD_PROMONTORYA_4]),
+        Q::NO_SOFT_RETRY,
+    ),
+    Row::new(v::ZHAOXIN, Dev::Any, Q::ZHAOXIN_HOST.with(Q::LPM_SUPPORT)),
+    Row::new(
+        v::ZHAOXIN,
+        Dev::One(0x9202),
+        Q::RESET_ON_RESUME.with(Q::TRB_OVERFETCH),
+    ),
+    Row::new(v::ZHAOXIN, Dev::One(0x9203), Q::TRB_OVERFETCH),
+    Row::new(v::CDNS, Dev::One(d::CDNS_USBSSP), Q::CDNS_SCTX_QUIRK),
+    Row {
+        vendor: None,
+        device: Dev::Any,
+        revision: None,
+        hci: Hci::AtLeast(0x120),
+        quirks: Q::DEFAULT_PM_RUNTIME_ALLOW,
+    },
+];
+
+/// The quirk set Linux `xhci_pci_quirks()` computes for the PCI controller
+/// `key` (id and revision from configuration space) at `hci_version`
+/// (HCIVERSION from the BAR): the union of every matching row of the
+/// table.
+///
+/// The version-derived `SPURIOUS_SUCCESS` of `xhci_gen_setup()` (above
+/// 0.96) is not a table row: [`Controller::new`](crate::ctrl::Controller::new)
+/// detects it. `AMD_PLL_FIX` depends on a chipset probe
+/// (`usb_amd_quirk_pll_check`) and `COMP_MODE_QUIRK` on DMI data; neither
+/// is derivable from ids, so the caller ors them in if it knows.
+#[must_use]
+pub const fn quirks_for(key: PciKey, hci_version: u16) -> Quirks {
+    let mut q = Quirks::NONE;
+    let mut i = 0;
+    while i < PCI_QUIRKS.len() {
+        if PCI_QUIRKS[i].matches(&key, hci_version) {
+            q = q.with(PCI_QUIRKS[i].quirks);
+        }
+        i += 1;
     }
     q
 }
@@ -616,10 +681,267 @@ pub const fn dma_mask_bits(id: PciId, ac64: bool, quirks: Quirks) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::vec;
+    use std::vec::Vec;
+
+    fn pq(id: PciId, revision: u8, hci: u16) -> Quirks {
+        quirks_for(PciKey::new(id).with_revision(revision), hci)
+    }
+
+    /// The `xhci_pci_quirks()` if-chain as it was written before the table
+    /// (a direct transcription of Linux), the model the table is checked
+    /// against.
+    #[allow(clippy::too_many_lines)]
+    fn linux_if_chain(id: PciId, revision: u8, hci_version: u16) -> Quirks {
+        use device as d;
+        use vendor as v;
+        let (vendor_id, device_id) = (id.vendor, id.device);
+        let mut q = Quirks::NONE;
+
+        if vendor_id == v::FRESCO_LOGIC
+            && (device_id == d::FRESCO_LOGIC_PDK || device_id == d::FRESCO_LOGIC_FL1400)
+        {
+            if device_id == d::FRESCO_LOGIC_PDK && revision == 0x0 {
+                q = q.with(Quirks::RESET_EP_QUIRK);
+            }
+            if device_id == d::FRESCO_LOGIC_PDK && revision == 0x4 {
+                q = q.with(Quirks::SLOW_SUSPEND);
+            }
+            if device_id == d::FRESCO_LOGIC_PDK {
+                q = q.with(Quirks::BROKEN_STREAMS);
+            }
+            q = q.with(Quirks::BROKEN_MSI);
+        }
+        if vendor_id == v::FRESCO_LOGIC && device_id == d::FRESCO_LOGIC_FL1009 {
+            q = q.with(Quirks::BROKEN_STREAMS);
+        }
+        if vendor_id == v::NEC {
+            q = q.with(Quirks::NEC_HOST);
+        }
+        if vendor_id == v::AMD
+            && matches!(
+                device_id,
+                d::AMD_ARIEL_TYPEC
+                    | d::AMD_ARIEL_TYPEA
+                    | d::AMD_STARSHIP
+                    | d::AMD_FIREFLIGHT_15D4
+                    | d::AMD_FIREFLIGHT_15D5
+                    | d::AMD_RAVEN_15E0
+                    | d::AMD_RAVEN_15E1
+                    | d::AMD_RAVEN2
+            )
+        {
+            q = q.with(Quirks::LIMIT_ENDPOINT_INTERVAL_9);
+        }
+        if vendor_id == v::ATI && device_id == d::ATI_NAVI10_7316 {
+            q = q.with(Quirks::LIMIT_ENDPOINT_INTERVAL_9);
+        }
+        if vendor_id == v::AMD && hci_version == 0x96 {
+            q = q.with(Quirks::AMD_0X96_HOST);
+        }
+        if vendor_id == v::AMD && matches!(device_id, 0x145c | 0x15e0 | 0x15e1 | 0x43bb) {
+            q = q.with(Quirks::SUSPEND_DELAY);
+        }
+        if vendor_id == v::AMD && matches!(device_id, 0x15e0 | 0x15e1) {
+            q = q.with(Quirks::SNPS_BROKEN_SUSPEND);
+        }
+        if vendor_id == v::AMD && device_id == 0x15e5 {
+            q = q.with(Quirks::DISABLE_SPARSE).with(Quirks::RESET_ON_RESUME);
+        }
+        if vendor_id == v::AMD && device_id == 0x43f7 {
+            q = q.with(Quirks::DEFAULT_PM_RUNTIME_ALLOW);
+        }
+        if vendor_id == v::AMD
+            && matches!(
+                device_id,
+                d::AMD_PROMONTORYA_4
+                    | d::AMD_PROMONTORYA_3
+                    | d::AMD_PROMONTORYA_2
+                    | d::AMD_PROMONTORYA_1
+            )
+        {
+            q = q.with(Quirks::U2_DISABLE_WAKE);
+        }
+        if vendor_id == v::AMD && device_id == d::AMD_RENOIR {
+            q = q.with(Quirks::BROKEN_D3COLD_S2I);
+        }
+        if vendor_id == v::INTEL {
+            q = q
+                .with(Quirks::LPM_SUPPORT)
+                .with(Quirks::INTEL_HOST)
+                .with(Quirks::AVOID_BEI);
+        }
+        if vendor_id == v::INTEL && device_id == d::INTEL_PANTHERPOINT {
+            q = q
+                .with(Quirks::EP_LIMIT_QUIRK)
+                .with(Quirks::SW_BW_CHECKING)
+                .with(Quirks::SPURIOUS_REBOOT);
+        }
+        if vendor_id == v::INTEL
+            && matches!(device_id, d::INTEL_LYNXPOINT_LP | d::INTEL_WILDCATPOINT_LP)
+        {
+            q = q
+                .with(Quirks::SPURIOUS_REBOOT)
+                .with(Quirks::SPURIOUS_WAKEUP);
+        }
+        if vendor_id == v::INTEL
+            && matches!(
+                device_id,
+                d::INTEL_SUNRISEPOINT_LP
+                    | d::INTEL_SUNRISEPOINT_H
+                    | d::INTEL_CHERRYVIEW
+                    | d::INTEL_BROXTON_M
+                    | d::INTEL_BROXTON_B
+                    | d::INTEL_APOLLO_LAKE
+                    | d::INTEL_DENVERTON
+                    | d::INTEL_COMET_LAKE
+            )
+        {
+            q = q.with(Quirks::PME_STUCK_QUIRK);
+        }
+        if vendor_id == v::INTEL && device_id == d::INTEL_CHERRYVIEW {
+            q = q.with(Quirks::SSIC_PORT_UNUSED);
+        }
+        if vendor_id == v::INTEL
+            && matches!(
+                device_id,
+                d::INTEL_CHERRYVIEW | d::INTEL_SUNRISEPOINT_LP | d::INTEL_APOLLO_LAKE
+            )
+        {
+            q = q.with(Quirks::INTEL_USB_ROLE_SW);
+        }
+        if vendor_id == v::INTEL
+            && matches!(
+                device_id,
+                d::INTEL_CHERRYVIEW
+                    | d::INTEL_SUNRISEPOINT_LP
+                    | d::INTEL_SUNRISEPOINT_H
+                    | d::INTEL_APOLLO_LAKE
+                    | d::INTEL_DENVERTON
+            )
+        {
+            q = q.with(Quirks::MISSING_CAS);
+        }
+        if vendor_id == v::INTEL
+            && matches!(
+                device_id,
+                d::INTEL_TIGER_LAKE_PCH | d::INTEL_ALDER_LAKE_PCH | d::INTEL_ALDER_LAKE_N_PCH
+            )
+        {
+            q = q.with(Quirks::RESET_TO_DEFAULT);
+        }
+        if vendor_id == v::INTEL
+            && matches!(
+                device_id,
+                d::INTEL_ALPINE_RIDGE_2C
+                    | d::INTEL_ALPINE_RIDGE_4C
+                    | d::INTEL_ALPINE_RIDGE_LP
+                    | d::INTEL_ALPINE_RIDGE_C_2C
+                    | d::INTEL_ALPINE_RIDGE_C_4C
+                    | d::INTEL_TITAN_RIDGE_2C
+                    | d::INTEL_TITAN_RIDGE_4C
+                    | d::INTEL_TITAN_RIDGE_DD
+                    | d::INTEL_ICE_LAKE
+                    | d::INTEL_TIGER_LAKE
+                    | d::INTEL_MAPLE_RIDGE
+            )
+        {
+            q = q.with(Quirks::DEFAULT_PM_RUNTIME_ALLOW);
+        }
+        if vendor_id == v::ETRON && matches!(device_id, d::ETRON_EJ168 | d::ETRON_EJ188) {
+            q = q
+                .with(Quirks::ETRON_HOST)
+                .with(Quirks::RESET_ON_RESUME)
+                .with(Quirks::BROKEN_STREAMS)
+                .with(Quirks::NO_SOFT_RETRY);
+        }
+        if vendor_id == v::RENESAS && device_id == 0x0014 {
+            q = q.with(Quirks::ZERO_64B_REGS);
+        }
+        if vendor_id == v::RENESAS && device_id == 0x0015 {
+            q = q.with(Quirks::RESET_ON_RESUME).with(Quirks::ZERO_64B_REGS);
+        }
+        if vendor_id == v::VIA {
+            q = q.with(Quirks::RESET_ON_RESUME);
+        }
+        if vendor_id == v::PHYTIUM && device_id == d::PHYTIUM_XHCI {
+            q = q.with(Quirks::RESET_ON_RESUME);
+        }
+        if vendor_id == v::VIA && device_id == 0x3432 {
+            q = q.with(Quirks::BROKEN_STREAMS);
+        }
+        if vendor_id == v::VIA && device_id == d::VIA_VL805 {
+            // Linux also limits the DMA mask to 36 bits here: see `dma_mask_bits`.
+            q = q.with(Quirks::LPM_SUPPORT).with(Quirks::TRB_OVERFETCH);
+        }
+        if vendor_id == v::ASMEDIA && device_id == d::ASMEDIA_1042 {
+            q = q
+                .with(Quirks::SPURIOUS_SUCCESS)
+                .with(Quirks::BROKEN_STREAMS);
+        }
+        if vendor_id == v::ASMEDIA && device_id == d::ASMEDIA_1042A {
+            q = q
+                .with(Quirks::NO_64BIT_SUPPORT)
+                .with(Quirks::ASMEDIA_MODIFY_FLOWCONTROL);
+        }
+        if vendor_id == v::ASMEDIA
+            && matches!(
+                device_id,
+                d::ASMEDIA_1142 | d::ASMEDIA_2142 | d::ASMEDIA_3242
+            )
+        {
+            q = q.with(Quirks::NO_64BIT_SUPPORT);
+        }
+        if vendor_id == v::ASMEDIA && device_id == d::ASMEDIA_3042 {
+            q = q.with(Quirks::RESET_ON_RESUME);
+        }
+        if vendor_id == v::TI && device_id == d::TI_TUSB73X0 {
+            q = q.with(Quirks::LIMIT_ENDPOINT_INTERVAL_7);
+        }
+        if (vendor_id == v::BROADCOM || vendor_id == v::CAVIUM) && device_id == 0x9026 {
+            q = q.with(Quirks::RESET_PLL_ON_DISCONNECT);
+        }
+        if vendor_id == v::AMD && matches!(device_id, d::AMD_PROMONTORYA_2 | d::AMD_PROMONTORYA_4) {
+            q = q.with(Quirks::NO_SOFT_RETRY);
+        }
+        if vendor_id == v::ZHAOXIN {
+            q = q.with(Quirks::ZHAOXIN_HOST).with(Quirks::LPM_SUPPORT);
+            if device_id == 0x9202 {
+                q = q.with(Quirks::RESET_ON_RESUME).with(Quirks::TRB_OVERFETCH);
+            }
+            if device_id == 0x9203 {
+                q = q.with(Quirks::TRB_OVERFETCH);
+            }
+        }
+        if vendor_id == v::CDNS && device_id == d::CDNS_USBSSP {
+            q = q.with(Quirks::CDNS_SCTX_QUIRK);
+        }
+        if hci_version >= 0x120 {
+            q = q.with(Quirks::DEFAULT_PM_RUNTIME_ALLOW);
+        }
+        q
+    }
+
+    proptest! {
+        /// The table and the if-chain agree for every id the table names
+        /// (and random ones), every revision the table keys on and the
+        /// interface versions it tests.
+        #[test]
+        fn table_matches_the_if_chain(
+            v in prop::sample::select(vec![vendor::FRESCO_LOGIC, vendor::ETRON, vendor::NEC, vendor::AMD, vendor::ATI, vendor::INTEL, vendor::RENESAS, vendor::VIA, vendor::PHYTIUM, vendor::ASMEDIA, vendor::TI, vendor::BROADCOM, vendor::CAVIUM, vendor::ZHAOXIN, vendor::CDNS, 0x1234]),
+            dev in prop_oneof![any::<u16>(), prop::sample::select(PCI_QUIRKS.iter().flat_map(|r| match r.device { Dev::Any => vec![], Dev::One(d) => vec![d], Dev::Of(l) => l.to_vec() }).collect::<Vec<_>>())],
+            rev in prop::sample::select(vec![0u8, 3, 4, 0x11]),
+            hci in prop::sample::select(vec![0x95u16, 0x96, 0x100, 0x110, 0x120]),
+        ) {
+            let id = PciId::new(v, dev);
+            prop_assert_eq!(pq(id, rev, hci), linux_if_chain(id, rev, hci));
+        }
+    }
 
     #[test]
     fn table_matches_linux_spot_checks() {
-        let q = pci_quirks(
+        let q = pq(
             PciId::new(vendor::INTEL, device::INTEL_PANTHERPOINT),
             0,
             0x100,
@@ -628,17 +950,18 @@ mod tests {
         assert!(
             q.contains(Quirks::EP_LIMIT_QUIRK | Quirks::SW_BW_CHECKING | Quirks::SPURIOUS_REBOOT)
         );
-        assert!(q.contains(Quirks::SPURIOUS_SUCCESS));
+        // The version-derived SPURIOUS_SUCCESS is the controller's to detect.
+        assert!(!q.contains(Quirks::SPURIOUS_SUCCESS));
         assert_eq!(q.endpoint_limit(), Some(64));
 
-        let q = pci_quirks(PciId::new(vendor::NEC, 0x0194), 3, 0x96);
+        let q = pq(PciId::new(vendor::NEC, 0x0194), 3, 0x96);
         assert!(q.contains(Quirks::NEC_HOST));
         assert!(!q.contains(Quirks::SPURIOUS_SUCCESS));
 
-        let q = pci_quirks(PciId::new(vendor::AMD, 0x7814), 0x11, 0x96);
+        let q = pq(PciId::new(vendor::AMD, 0x7814), 0x11, 0x96);
         assert!(q.contains(Quirks::AMD_0X96_HOST));
 
-        let q = pci_quirks(PciId::new(vendor::ETRON, device::ETRON_EJ168), 0, 0x100);
+        let q = pq(PciId::new(vendor::ETRON, device::ETRON_EJ168), 0, 0x100);
         assert!(q.contains(
             Quirks::ETRON_HOST
                 | Quirks::NO_SOFT_RETRY
@@ -646,27 +969,27 @@ mod tests {
                 | Quirks::RESET_ON_RESUME
         ));
 
-        let q = pci_quirks(PciId::new(vendor::VIA, device::VIA_VL805), 0, 0x100);
+        let q = pq(PciId::new(vendor::VIA, device::VIA_VL805), 0, 0x100);
         assert!(q.contains(Quirks::TRB_OVERFETCH | Quirks::RESET_ON_RESUME | Quirks::LPM_SUPPORT));
         assert_eq!(
             dma_mask_bits(PciId::new(vendor::VIA, device::VIA_VL805), true, q),
             36
         );
 
-        let q = pci_quirks(PciId::new(vendor::ASMEDIA, device::ASMEDIA_1042A), 0, 0x100);
+        let q = pq(PciId::new(vendor::ASMEDIA, device::ASMEDIA_1042A), 0, 0x100);
         assert!(q.contains(Quirks::NO_64BIT_SUPPORT | Quirks::ASMEDIA_MODIFY_FLOWCONTROL));
         assert_eq!(
             dma_mask_bits(PciId::new(vendor::ASMEDIA, device::ASMEDIA_1042A), true, q),
             32
         );
 
-        let q = pci_quirks(PciId::new(vendor::TI, device::TI_TUSB73X0), 0, 0x100);
+        let q = pq(PciId::new(vendor::TI, device::TI_TUSB73X0), 0, 0x100);
         assert!(q.interval_limits().limit_7);
-        let q = pci_quirks(PciId::new(vendor::AMD, device::AMD_RAVEN2), 0, 0x110);
+        let q = pq(PciId::new(vendor::AMD, device::AMD_RAVEN2), 0, 0x110);
         assert!(q.interval_limits().limit_9);
         assert!(q.contains(Quirks::DISABLE_SPARSE | Quirks::RESET_ON_RESUME));
 
-        let q = pci_quirks(
+        let q = pq(
             PciId::new(vendor::FRESCO_LOGIC, device::FRESCO_LOGIC_PDK),
             0x4,
             0x96,
@@ -674,14 +997,11 @@ mod tests {
         assert!(q.contains(Quirks::SLOW_SUSPEND | Quirks::BROKEN_STREAMS | Quirks::BROKEN_MSI));
         assert!(!q.contains(Quirks::RESET_EP_QUIRK));
 
-        let q = pci_quirks(PciId::new(vendor::RENESAS, 0x0015), 0, 0x100);
+        let q = pq(PciId::new(vendor::RENESAS, 0x0015), 0, 0x100);
         assert!(q.contains(Quirks::ZERO_64B_REGS | Quirks::RESET_ON_RESUME));
 
-        let q = pci_quirks(PciId::new(0x1234, 0x5678), 0, 0x120);
-        assert_eq!(
-            q,
-            Quirks::SPURIOUS_SUCCESS | Quirks::DEFAULT_PM_RUNTIME_ALLOW
-        );
+        let q = pq(PciId::new(0x1234, 0x5678), 0, 0x120);
+        assert_eq!(q, Quirks::DEFAULT_PM_RUNTIME_ALLOW);
         assert_eq!(dma_mask_bits(PciId::new(0x1234, 0x5678), true, q), 64);
         assert_eq!(dma_mask_bits(PciId::new(0x1234, 0x5678), false, q), 32);
     }

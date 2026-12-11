@@ -6,11 +6,11 @@
 //! is the caller's, as is scanning the VFs (whose vendor id reads all ones:
 //! a VF carries the PF's vendor and `PCI_SRIOV_VF_DID`).
 
-use hw::{Hal, PciConfig, log};
+use hw::{PciConfig, Sleep};
 
 use crate::bus::Bdf;
 use crate::device::Device;
-use crate::error::{Error, Invalid, SriovError, Unsupported};
+use crate::error::{Error, Fault, Invalid, Unsupported};
 use crate::regs::{
     PCI_SRIOV_CAP, PCI_SRIOV_CAP_VFM, PCI_SRIOV_CTRL, PCI_SRIOV_CTRL_ARI, PCI_SRIOV_CTRL_MSE,
     PCI_SRIOV_CTRL_VFE, PCI_SRIOV_INITIAL_VF, PCI_SRIOV_NUM_VF, PCI_SRIOV_SUP_PGSIZE,
@@ -61,7 +61,7 @@ impl<C: PciConfig> Device<C> {
         let off = s.read16(cfg, PCI_SRIOV_VF_OFFSET);
         let stride = s.read16(cfg, PCI_SRIOV_VF_STRIDE);
         if !offsets_valid(nr_virtfn, off, stride) {
-            return Err(Error::Sriov(SriovError::BadOffsetStride));
+            return Err(Fault::SriovOffsetStride.into());
         }
         Ok((off, stride))
     }
@@ -71,7 +71,7 @@ impl<C: PciConfig> Device<C> {
         let (off, stride) = self.vf_offsets(nr_virtfn)?;
         let pf = self.bdf();
         let bus = vf_bus(pf.bus, pf.devfn(), off, stride, id)
-            .ok_or(Error::Sriov(SriovError::BusOutOfRange))?;
+            .ok_or(Error::Invalid(Invalid::SriovBusRange))?;
         Ok(Bdf::from_devfn(bus, vf_devfn(pf.devfn(), off, stride, id)))
     }
 
@@ -82,7 +82,7 @@ impl<C: PciConfig> Device<C> {
         let s = self.ext_at(|c| c.sriov, Unsupported::Sriov)?;
         let cfg = self.config();
         let sup = s.read32(cfg, PCI_SRIOV_SUP_PGSIZE);
-        let pg = system_page_size(sup, page_shift).ok_or(Error::Sriov(SriovError::BadPageSize))?;
+        let pg = system_page_size(sup, page_shift).ok_or(Error::Device(Fault::SriovPageSize))?;
         s.write32(cfg, PCI_SRIOV_SYS_PGSIZE, pg);
         Ok(u64::from(pg) << 12)
     }
@@ -92,7 +92,7 @@ impl<C: PciConfig> Device<C> {
     /// range end), set `NumVFs`, set `ARI Capable Hierarchy` if `ari`
     /// (the PF is function 0 below an ARI-forwarding port), set
     /// `VF Enable` and `VF MSE`, wait [`Timeouts::vf_enable`](crate::ctrl::Timeouts::vf_enable).
-    pub async fn sriov_enable<H: Hal + ?Sized>(
+    pub async fn sriov_enable<H: Sleep + ?Sized>(
         &self,
         hal: &H,
         nr_virtfn: u16,
@@ -103,11 +103,11 @@ impl<C: PciConfig> Device<C> {
         let s = self.ext_at(|c| c.sriov, Unsupported::Sriov)?;
         let cfg = self.config();
         if info.enabled {
-            return Err(Error::Sriov(SriovError::AlreadyEnabled));
+            return Err(Invalid::SriovEnabled.into());
         }
         let vfm = info.cap & PCI_SRIOV_CAP_VFM != 0;
         if info.initial_vfs > info.total_vfs || (!vfm && info.initial_vfs != info.total_vfs) {
-            return Err(Error::Sriov(SriovError::BadInitialVfs));
+            return Err(Fault::SriovInitialVfs.into());
         }
         if nr_virtfn == 0 || nr_virtfn > info.total_vfs || (!vfm && nr_virtfn > info.initial_vfs) {
             return Err(Error::Invalid(Invalid::VfCount(nr_virtfn)));
@@ -117,15 +117,8 @@ impl<C: PciConfig> Device<C> {
         }
         let last = self.vf_bdf(nr_virtfn, nr_virtfn - 1)?;
         if last.bus > max_bus {
-            log!(
-                hal,
-                Error,
-                "pci: {}: can't enable {nr_virtfn} VFs (bus {:02x} out of range)",
-                self.bdf(),
-                last.bus
-            );
             s.write16(cfg, PCI_SRIOV_NUM_VF, 0);
-            return Err(Error::Sriov(SriovError::BusOutOfRange));
+            return Err(Invalid::SriovBusRange.into());
         }
         s.clear_and_set16(
             cfg,
@@ -139,7 +132,7 @@ impl<C: PciConfig> Device<C> {
 
     /// `sriov_disable()`: clear `VF Enable` and `VF MSE`, wait one second
     /// (`ssleep(1)`), zero `NumVFs`.
-    pub async fn sriov_disable<H: Hal + ?Sized>(&self, hal: &H) -> Result<(), Error> {
+    pub async fn sriov_disable<H: Sleep + ?Sized>(&self, hal: &H) -> Result<(), Error> {
         let s = self.ext_at(|c| c.sriov, Unsupported::Sriov)?;
         let cfg = self.config();
         s.clear_and_set16(
@@ -148,7 +141,7 @@ impl<C: PciConfig> Device<C> {
             PCI_SRIOV_CTRL_VFE | PCI_SRIOV_CTRL_MSE,
             0,
         );
-        hal.sleep(self.timeouts().slot_power_off).await;
+        hal.sleep(self.timeouts().vf_disable).await;
         s.write16(cfg, PCI_SRIOV_NUM_VF, 0);
         Ok(())
     }

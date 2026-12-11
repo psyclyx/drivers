@@ -21,96 +21,126 @@
 //! | [`init`] | The decisions of `hci_init1..4_sync` (which command, which parameters: event masks, inquiry mode, link policy, LE event mask, default PHY..) as pure functions. |
 //! | [`flow`] | [`CmdFlow`] (command credits, `Num_HCI_Command_Packets`) and [`DataFlow`] (ACL/LE/SCO/ISO buffer credits, Number Of Completed Packets, the connection table). |
 //! | [`transport`] | The [`Transport`] trait, [`Packet`], [`XportError`]. |
-//! | [`ctrl`] | [`Config`]/[`Timeouts`], [`Controller`]: the command channel, bring-up, discovery and connection procedures, the data path. |
-//! | [`error`] | [`Error`] with what was being waited for. |
+//! | [`ctrl`] | [`Config`]/[`Timeouts`]/[`Detected`], [`Control`]: the command channel (sync [`submit`](Control::submit)/[`take_reply`](Control::take_reply) and the `async` wrappers), bring-up, discovery and connection procedures. |
+//! | [`data`] | [`Data`]: the data path (credits, connections, send, decode), [`Inbound`]. |
+//! | [`demux`] | [`Demux`]: routes each inbound packet to [`Control`] and [`Data`]; [`Link`]: what a control-path wait borrows. |
+//! | [`error`] | [`Error`] (`hw::errors!`): [`Wait`], [`Invalid`], [`Unsupported`], [`Fault`]. |
 //!
 //! ## Who owns what
 //!
-//! The caller owns everything:
+//! The caller owns everything, as three values it may keep in different
+//! contexts:
 //!
-//! * one [`Controller<X>`](Controller) per controller: the transport `X`,
-//!   the configuration, the command credit, the data credits and
-//!   connection table, [`ControllerInfo`], a 256-byte reply buffer and a
-//!   fixed backlog for packets that arrive while a control-path wait looks
-//!   for something else. Every method takes `&mut self`.
-//! * outbound data packets: the caller lays out header
-//!   ([`wire::AclHeader::to_bytes`], split with
-//!   [`wire::data::AclFragments`]) and payload in its own DMA memory and
-//!   hands [`Controller::send_data`] a [`hw::Segment`]; the bytes never
-//!   pass through this crate.
-//! * inbound packets are borrowed from the transport's reassembly buffer
-//!   ([`Controller::poll`] → [`Inbound`]) until the next call.
+//! * a [`Control`]: the configuration and [`Detected`] quirks, the
+//!   command credit and the outstanding command's reply (256 bytes),
+//!   [`ControllerInfo`], the host flags (`HCI_INQUIRY`, `HCI_LE_SCAN`, ..).
+//!   No transport, no data-path state, no type parameters.
+//! * a [`Data<N>`](Data): the controller's buffer credits and the table of
+//!   up to `N` connections (`N` is the caller's choice).
+//! * the transport `X: Transport`.
 //!
-//! [`DataFlow`], [`CmdFlow`] and every [`wire`] codec are usable on their
-//! own by a caller with its own event loop.
+//! Inbound packets meet all three in [`Demux`]: the caller's receive loop
+//! takes a packet from the transport ([`Demux::poll`]) or hands one over
+//! ([`Demux::push`]), and the packet is accounted for (events to
+//! `Control` and `Data`, data to `Data`) and returned decoded, borrowed
+//! from the transport's reassembly buffer until its next call. Outbound
+//! data never passes through this crate: the caller lays out header
+//! ([`wire::AclHeader::to_bytes`], split with [`wire::data::AclFragments`])
+//! and payload in its own DMA memory and hands [`Data::send`] a
+//! [`hw::Segment`].
 //!
 //! ## Concurrency contract
 //!
 //! No lock, atomic or interior mutability. Linux serialises commands with
 //! `hdev->req_lock` and runs `rx_work`/`cmd_work`/`tx_work` on a
-//! workqueue; here one value owns the command channel and the data path,
-//! so a caller that wants receive processing on one CPU and transmission
-//! on another provides the exclusion (a lock around the `Controller`, or a
-//! single task that does both).
+//! workqueue; here the command channel ([`Control`]) and the data path
+//! ([`Data`]) are separate values, joined only while a packet is routed.
+//! The transport is the one shared resource: a caller with receive and
+//! transmit on different CPUs provides the exclusion around it.
+//!
+//! An `async` [`Control`] method borrows a [`Link`] (the transport, the
+//! `Data` and a `deliver` handler) while it waits, and routes every packet
+//! that arrives through [`Demux`]: whatever it does not consume itself
+//! goes to `deliver` the moment it arrives, so a 10 s inquiry or a 20 s
+//! page never holds data back and nothing is buffered or dropped. While
+//! it runs the caller cannot transmit through the same transport; a
+//! caller that must runs the sync primitives from its own loop instead:
+//!
+//! ```text
+//! cmd = ctl.submit(op, &params)?            // encode, take the credit (None: no credit yet)
+//! xport.send_command(hal, cmd.bytes()).await // or ctl.unsubmit() on failure
+//! loop {                                     // the caller's one loop
+//!     while let Some(p) = Demux::new(&mut ctl, &mut data).poll(hal, &mut xport)? { l2cap(p) }
+//!     if let Some(r) = ctl.take_reply() { break r }
+//!     data.send(hal, &mut xport, PacketType::Acl, handle, seg, token)?;
+//!     if past the deadline { ctl.expire(); break }   // hci_cmd_timeout
+//! }
+//! ```
+//!
+//! The long procedures have the same split: [`Control::inquiry_start`],
+//! [`Control::le_scan_start`]/[`le_scan_stop`](Control::le_scan_stop),
+//! [`Control::create_connection_start`] and
+//! [`Control::le_create_connection_start`] send their command and
+//! return; the events that finish them reach the caller's loop.
 //!
 //! ## Waiting
 //!
-//! Data-path methods ([`Controller::poll`], [`Controller::send_data`],
-//! [`Controller::take_sent`]) never wait. Control-path methods are `async
-//! fn` whose only `Pending` comes from [`hw::Sleep::sleep`]: they send a
-//! command, then poll the transport every `event_poll` until the
-//! answer arrives, bounded by a field of [`Timeouts`] (`HCI_CMD_TIMEOUT`,
-//! `HCI_NCMD_TIMEOUT`, `HCI_ACL_CONN_TIMEOUT`, ..) with Linux's value in
-//! [`Timeouts::LINUX`].
+//! Data-path methods ([`Demux::push`], [`Demux::poll`], [`Data::send`])
+//! never wait, log or format. Control-path methods are `async fn` whose
+//! only `Pending` comes from [`hw::Sleep::sleep`]: they send a command,
+//! then pump the [`Link`] under a [`hw::Bound`] from [`Timeouts`]
+//! (`HCI_CMD_TIMEOUT`, `HCI_NCMD_TIMEOUT`, `HCI_ACL_CONN_TIMEOUT`, ..)
+//! with Linux's value in [`Timeouts::LINUX`]; each wait is labelled with a
+//! [`Wait`] and reported as an `hw` event.
 //!
 //! Escalation follows Linux: a command that gets no answer within `cmd`
 //! is forgotten and its credit restored (`hci_cmd_timeout`) and the call
 //! returns [`Error::Timeout`]; a controller that keeps
 //! `Num_HCI_Command_Packets` at zero for `ncmd` returns
 //! `Timeout { waiting_for: Wait::CommandCredit }`, and a Hardware Error
-//! event returns [`Error::HardwareError`]; for both Linux resets the
-//! device (`hci_reset_dev` → `hci_error_reset`), here
-//! [`Controller::recover`].
+//! event returns [`Fault::Hardware`]; for both Linux resets the device
+//! (`hci_reset_dev` → `hci_error_reset`), here [`Control::recover`].
 //!
 //! ## Lifecycle
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`Controller::new`] (keeps the transport and config; no I/O) | `hci_alloc_dev`, `hci_register_dev` |
-//! | handoff | none (a vendor `setup` with [`Controller::command`] between `open` and `init`; `pure-btusb` has the generic ones) | `hdev->setup` |
-//! | reset | HCI Reset at the start of [`Controller::init`] (or in [`close`](Controller::close) with `RESET_ON_CLOSE`) | `hci_reset_sync` in `hci_init1_sync` |
-//! | configure | [`Controller::init`]: `hci_init1..4` or the unconfigured subset; [`set_le_enabled`](Controller::set_le_enabled) | `hci_dev_init_sync`, `hci_powered_update_sync` |
-//! | start | [`Controller::open`] (transport receive path), then [`poll`](Controller::poll) / [`send_data`](Controller::send_data) | `hci_dev_open_sync`, `hdev->open` |
-//! | stop | [`Controller::close`] | `hci_dev_close_sync` |
-//! | recover | [`Controller::recover`] after [`Error::HardwareError`] or a stuck command credit; a command timeout restores the credit by itself | `hci_error_reset`, `hci_cmd_timeout`, `hci_ncmd_timeout` |
+//! | attach | [`Control::new`], [`Data::new`] (keep the configuration; no I/O) | `hci_alloc_dev`, `hci_register_dev` |
+//! | handoff | [`State::Open`]: a vendor setup with [`Control::command`] and [`Control::set_detected`] between `open` and `init`; `pure-btusb` has the generic ones | `hdev->setup` |
+//! | reset | HCI Reset at the start of [`Control::init`] (or in [`close`](Control::close) with `RESET_ON_CLOSE`) | `hci_reset_sync` in `hci_init1_sync` |
+//! | configure | [`Control::init`]: `hci_init1..4` or the unconfigured subset, then [`Data::configure`]; [`set_le_enabled`](Control::set_le_enabled) | `hci_dev_init_sync`, `hci_powered_update_sync` |
+//! | start | [`Control::open`] (transport receive path), then [`Demux::poll`] / [`Data::send`] | `hci_dev_open_sync`, `hdev->open` |
+//! | stop | [`Control::close`] | `hci_dev_close_sync` |
+//! | recover | [`Control::recover`] after [`Fault::Hardware`] or a stuck command credit; a command timeout restores the credit by itself | `hci_error_reset`, `hci_cmd_timeout`, `hci_ncmd_timeout` |
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
 //! probe:
 //!   xport = <a Transport: btusb::BtUsb over the USB host, a UART H:4, ..>
-//!   hci   = Controller::new(xport, Config::with_quirks(quirks_from_the_transport))
-//!   hci.open(hal).await?
-//!   <vendor setup, if any: hci.command(hal, op, &params).await?>
-//!   info  = hci.init(hal).await?                     // hci_init1..4
-//!   log info.bdaddr, info.version
+//!   ctl   = Control::new(Config::with_quirks(quirks_from_the_transport))
+//!   data  = Data::<8>::new()
+//!   ctl.open(hal, &mut xport).await?
+//!   link  = Link::new(&mut xport, &mut data, |pkt, inbound| l2cap_or_queue(inbound))
+//!   <vendor setup, if any: ctl.command(hal, &mut link, op, &params).await?, ctl.set_detected(..)>
+//!   info  = ctl.init(hal, &mut link).await?          // hci_init1..4
 //!
 //! rx (interrupt or poll):
-//!   while let Some(p) = hci.poll(hal)? { match p {
+//!   while let Some(p) = Demux::new(&mut ctl, &mut data).poll(hal, &mut xport)? { match p {
 //!     Inbound::Event(Event::Le(LeEvent::AdvertisingReport(r))) => ..,
 //!     Inbound::Acl { header, payload } => l2cap(header.handle, header.pb, payload),
-//!     Inbound::Event(Event::HardwareError { .. }) => hci.recover(hal).await?,
+//!     Inbound::Event(Event::HardwareError { .. }) => ctl.recover(hal, &mut link).await?,
 //!     _ => {}
 //!   } }
 //!
 //! tx:
-//!   for f in AclFragments::new(pdu_len, hci.info().acl_mtu, ACL_START) { lay out header + bytes; hci.send_data(hal, PacketType::Acl, handle, seg, token)? }
+//!   for f in AclFragments::new(pdu_len, ctl.info().acl_mtu, ACL_START) { lay out header + bytes; data.send(hal, &mut xport, PacketType::Acl, handle, seg, token)? }
 //!
 //! discovery / connections (control path):
-//!   n = hci.inquiry(hal, 8, 0, &mut responses).await?
-//!   n = hci.le_scan(hal, true, Duration::from_secs(10), &mut seen).await?
-//!   c = hci.create_connection(hal, addr).await?   /   hci.le_create_connection(hal, 0, addr).await?
-//!   hci.disconnect_user(hal, c.handle).await?
+//!   n = ctl.inquiry(hal, &mut link, 8, 0, &mut responses).await?
+//!   n = ctl.le_scan(hal, &mut link, true, Duration::from_secs(10), &mut seen).await?
+//!   c = ctl.create_connection(hal, &mut link, addr).await?   /   ctl.le_create_connection(hal, &mut link, 0, addr).await?
+//!   ctl.disconnect_user(hal, &mut link, c.handle).await?
 //! ```
 //!
 //! ## Not implemented
@@ -126,9 +156,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "bt-hci";
@@ -137,6 +164,8 @@ pub const DEVICE: &str = "bt-hci";
 extern crate std;
 
 pub mod ctrl;
+pub mod data;
+pub mod demux;
 pub mod error;
 pub mod flow;
 pub mod info;
@@ -149,9 +178,11 @@ pub mod wire;
 mod proofs;
 
 pub use ctrl::{
-    AdvSummary, Config, Controller, Inbound, LeDefaults, Reply, State, Stats, Timeouts, TxError,
+    AdvSummary, Command, Config, Control, Detected, LeDefaults, Reply, State, Stats, Step, Timeouts,
 };
-pub use error::{Error, Invalid, Result, Unsupported, Wait};
+pub use data::{Data, DataStats, Inbound, TxError};
+pub use demux::{Demux, Link};
+pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
 pub use flow::{CmdFlow, DataFlow, LinkType};
 pub use info::ControllerInfo;
 pub use init::Host;

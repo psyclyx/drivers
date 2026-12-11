@@ -56,7 +56,7 @@ use r8169::wire::rx::{RX_VLAN_TAG, RxStatus};
 use r8169::wire::tx::{LEN_MASK, TxDesc};
 use r8169::wire::{DESC_SIZE, desc};
 use sim::Ctx;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Device, Presence, Width};
 
 /// Bytes of register space modelled (the 8125 registers reach `0x6048`).
 pub const REGS_SIZE: usize = 0x8000;
@@ -205,11 +205,11 @@ struct PhyModel {
     reset_stuck: bool,
 }
 
-const BMCR_RESET: u16 = 0x8000;
-const BMCR_ANENABLE: u16 = 0x1000;
-const BMCR_PDOWN: u16 = 0x0800;
-const BMCR_ANRESTART: u16 = 0x0200;
-const BMCR_DEFAULT: u16 = 0x1140;
+use eth::mii::{
+    BMCR_ANENABLE, BMCR_ANRESTART, BMCR_FULLDPLX, BMCR_PDOWN, BMCR_RESET, BMCR_SPEED1000,
+};
+/// `BMCR` after reset: autonegotiation on, gigabit full duplex selected.
+const BMCR_DEFAULT: u16 = BMCR_ANENABLE | BMCR_FULLDPLX | BMCR_SPEED1000;
 
 impl PhyModel {
     fn new(id: u32, partner: bool) -> Self {
@@ -357,7 +357,7 @@ pub struct R8169Model {
     rx_idx: u32,
     link_was_up: bool,
     faults: Vec<Fault>,
-    vanished: bool,
+    presence: Presence,
     counters: Counters,
     transmitted: VecDeque<TxFrame>,
     /// Frames dropped by the Rx engine (filter, no descriptor, disabled).
@@ -393,7 +393,7 @@ impl R8169Model {
             rx_idx: 0,
             link_was_up: false,
             faults: Vec::new(),
-            vanished: false,
+            presence: Presence::new(REGS_SIZE),
             counters: Counters::default(),
             transmitted: VecDeque::new(),
             rx_dropped: 0,
@@ -531,7 +531,7 @@ impl R8169Model {
     }
     /// Leave the bus: every read returns all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.presence.vanish();
     }
     fn has(&self, f: Fault) -> bool {
         self.faults.contains(&f)
@@ -861,7 +861,8 @@ impl R8169Model {
             return rxc & rxcfg::ACCEPT_BROADCAST != 0;
         }
         if dst[0] & 1 != 0 {
-            return rxc & rxcfg::ACCEPT_MULTICAST != 0 && self.mar_bit(crc32_be(&dst) >> 26);
+            return rxc & rxcfg::ACCEPT_MULTICAST != 0
+                && self.mar_bit(eth::crc::ether_crc(&dst) >> 26);
         }
         if rxc & rxcfg::ACCEPT_ALL_PHYS != 0 {
             return true;
@@ -880,7 +881,10 @@ impl R8169Model {
     /// Receive `frame` from the wire: filter it, write it into the
     /// descriptor(s) at the Rx index, raise `RxOK`. `false` if dropped.
     pub fn inject_frame(&mut self, bus: &mut Bus, frame: &[u8]) -> bool {
-        if self.vanished || !self.chip_cmd().is_set(ChipCmd::RX_ENB) || !self.accepts(frame) {
+        if !self.presence.is_present()
+            || !self.chip_cmd().is_set(ChipCmd::RX_ENB)
+            || !self.accepts(frame)
+        {
             self.rx_dropped += 1;
             return false;
         }
@@ -901,7 +905,7 @@ impl R8169Model {
             };
         }
         if self.cfg.deliver_fcs {
-            data.extend_from_slice(&(!crc32_le(&data)).to_le_bytes());
+            data.extend_from_slice(&eth::crc::fcs(&data).to_le_bytes());
         }
         let mut status = proto;
         if proto != RxStatus::PROTO_IP && proto != 0 && self.take(Fault::RxChecksumFail) {
@@ -1071,14 +1075,14 @@ impl R8169Model {
 
 impl Device for R8169Model {
     fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.vanished || offset + width.bytes() > REGS_SIZE {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         self.read_reg(offset, width)
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.vanished || offset + width.bytes() > REGS_SIZE {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         self.write_reg(cx, offset, width, value);
@@ -1091,43 +1095,8 @@ impl Device for R8169Model {
     }
 
     fn irq_asserted(&self) -> bool {
-        !self.vanished && self.isr & self.imr != 0
+        self.presence.is_present() && self.isr & self.imr != 0
     }
-}
-
-/// `crc32_be(~0, data)` with no final inversion: the hash the multicast
-/// filter indexes by its top six bits (IEEE 802.3 clause 4.2.10).
-#[must_use]
-pub fn crc32_be(data: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for &b in data {
-        for i in 0..8 {
-            let bit = (b >> i) & 1;
-            let top = (crc >> 31) as u8;
-            crc <<= 1;
-            if top ^ bit != 0 {
-                crc ^= 0x04c1_1db7;
-            }
-        }
-    }
-    crc
-}
-
-/// The Ethernet FCS before its final inversion (reflected CRC-32).
-#[must_use]
-pub fn crc32_le(data: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    crc
 }
 
 #[cfg(test)]
@@ -1137,7 +1106,7 @@ mod tests {
     #[test]
     fn fcs_of_known_vector() {
         // CRC-32 (IEEE) of "123456789" is 0xcbf43926.
-        assert_eq!(!crc32_le(b"123456789"), 0xcbf4_3926);
+        assert_eq!(eth::crc::fcs(b"123456789"), 0xcbf4_3926);
     }
 
     #[test]

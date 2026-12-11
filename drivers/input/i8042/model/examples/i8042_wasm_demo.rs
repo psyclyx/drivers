@@ -10,13 +10,10 @@ use i8042::ctrl::{Config, Controller, Port};
 use i8042::psmouse::{Mouse, MouseRx};
 use i8042::wire::{MouseEvent, MouseProtocol};
 use i8042_model::{I8042Model, ModelConfig};
-use sim::{BusAddr, Instant, Sim};
+use sim::{DMA_BASE, Instant, Sim};
 
 fn main() {
-    let sim = Sim::new(
-        I8042Model::new(ModelConfig::default()),
-        BusAddr(0x1000_0000),
-    );
+    let sim = Sim::new(I8042Model::new(ModelConfig::default()), DMA_BASE);
     sim.set_tracing(false);
     let mut ctrl = Controller::new(sim.mmio(), Config::LINUX);
     let p = sim.run(ctrl.probe(&sim)).expect("probe");
@@ -28,7 +25,7 @@ fn main() {
         p.aux,
         ctrl.is_direct()
     );
-    let t = ctrl.config().timeouts;
+    let t = *ctrl.config();
 
     let mut kbd = Keyboard::new(!ctrl.is_direct());
     {

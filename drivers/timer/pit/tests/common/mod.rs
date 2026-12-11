@@ -2,22 +2,15 @@
 //! attach / counting-check steps.
 #![allow(dead_code, unreachable_pub)]
 
-use core::time::Duration;
-
+#[allow(unused_imports)]
+pub use hw::time::{ms, us};
 use pit::ctrl::{Config, Controller, Timeouts};
 use pit::wire::Channel;
 use pit_model::{ModelConfig, PitModel};
-use sim::{BusAddr, Sim, SimMmio};
+use sim::{DMA_BASE, Sim, SimMmio};
 
 pub type S = Sim<PitModel>;
 pub type Dev = Controller<SimMmio<PitModel>>;
-
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
-pub fn us(n: u64) -> Duration {
-    Duration::from_micros(n)
-}
 
 /// Linux's bounds (they are already short).
 pub fn fast() -> Timeouts {
@@ -27,12 +20,12 @@ pub fn fast() -> Timeouts {
 /// A simulation with a model built from `cfg` and the driver attached
 /// with the PC defaults.
 pub fn world(cfg: ModelConfig) -> (S, Dev) {
-    world_with(cfg, &Config::pc())
+    world_with(cfg, Config::pc())
 }
 
-pub fn world_with(cfg: ModelConfig, config: &Config) -> (S, Dev) {
-    let sim = Sim::new(PitModel::new(cfg), BusAddr(0x1000_0000));
-    let pit = Controller::new(sim.mmio(), *config);
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Dev) {
+    let sim = Sim::new(PitModel::new(cfg), DMA_BASE);
+    let pit = Controller::new(sim.mmio(), config);
     (sim, pit)
 }
 

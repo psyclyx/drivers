@@ -40,6 +40,28 @@ pub struct Received {
     pub data: Vec<u8>,
 }
 
+/// A fault [`Uac1Speaker::inject`] arms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uac1Fault {
+    /// STALL the next SET_CUR(SAMPLING_FREQ) (once).
+    StallRateSet,
+    /// Answer GET_CUR(SAMPLING_FREQ) with zeros from now on (a device
+    /// that cannot read its rate).
+    ZeroRateRead,
+}
+
+/// A fault [`Uac2Interface::inject`] arms; each stays until
+/// [`Uac2Interface::heal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uac2Fault {
+    /// STALL every SET_CUR.
+    StallSetCur,
+    /// STALL GET_RANGE.
+    StallRange,
+    /// STALL SET_CUR(SAM_FREQ) on the internal clock only.
+    StallRateSet,
+}
+
 /// QEMU-style UAC1 speaker state.
 #[derive(Debug, Clone)]
 pub struct Uac1Speaker {
@@ -55,11 +77,11 @@ pub struct Uac1Speaker {
     pub mute: bool,
     /// Feature unit volume (1/256 dB).
     pub volume: i16,
-    /// STALL the next SET_CUR(SAMPLING_FREQ).
-    pub stall_rate_set: bool,
+    /// STALL the next SET_CUR(SAMPLING_FREQ) ([`Uac1Fault::StallRateSet`]).
+    stall_rate_set: bool,
     /// Answer GET_CUR(SAMPLING_FREQ) with zeros (a device that cannot
-    /// read its rate).
-    pub zero_rate_read: bool,
+    /// read its rate; [`Uac1Fault::ZeroRateRead`]).
+    zero_rate_read: bool,
 }
 
 impl Default for Uac1Speaker {
@@ -84,6 +106,14 @@ impl Uac1Speaker {
     pub const PRODUCT: u16 = 0x0002;
     /// wMaxPacketSize of the OUT endpoint: 48 stereo S16 frames per frame.
     pub const MAX_PACKET: u16 = 192;
+
+    /// Arm a fault.
+    pub fn inject(&mut self, fault: Uac1Fault) {
+        match fault {
+            Uac1Fault::StallRateSet => self.stall_rate_set = true,
+            Uac1Fault::ZeroRateRead => self.zero_rate_read = true,
+        }
+    }
 
     /// A full-speed device carrying this function.
     #[must_use]
@@ -271,12 +301,12 @@ pub struct Uac2Interface {
     /// Capture frames owed, in units of 1/8000 frame times 1e6 (an
     /// accumulator of `rate * (1e6 + ppm)` per microframe).
     capture_acc: u64,
-    /// STALL every SET_CUR.
-    pub stall_set_cur: bool,
-    /// STALL GET_RANGE.
-    pub stall_range: bool,
-    /// STALL SET_CUR(SAM_FREQ) on the internal clock only.
-    pub stall_rate_set: bool,
+    /// [`Uac2Fault::StallSetCur`].
+    stall_set_cur: bool,
+    /// [`Uac2Fault::StallRange`].
+    stall_range: bool,
+    /// [`Uac2Fault::StallRateSet`].
+    stall_rate_set: bool,
     /// Every class request decoded, in order.
     pub log: Vec<ClassRequest>,
 }
@@ -316,6 +346,22 @@ impl Uac2Interface {
     pub const EXTERNAL: u8 = 11;
     /// Selector id.
     pub const SELECTOR: u8 = 9;
+
+    /// Arm a fault.
+    pub fn inject(&mut self, fault: Uac2Fault) {
+        match fault {
+            Uac2Fault::StallSetCur => self.stall_set_cur = true,
+            Uac2Fault::StallRange => self.stall_range = true,
+            Uac2Fault::StallRateSet => self.stall_rate_set = true,
+        }
+    }
+
+    /// Disarm every fault.
+    pub fn heal(&mut self) {
+        self.stall_set_cur = false;
+        self.stall_range = false;
+        self.stall_rate_set = false;
+    }
 
     /// A high-speed device carrying this function.
     #[must_use]

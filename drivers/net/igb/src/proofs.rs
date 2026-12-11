@@ -1,19 +1,18 @@
 //! Kani bounded proofs for the pure functions of this crate.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
-//! `scripts/kani.sh -p pure-igb`. Each harness states a property over
-//! *all* inputs of the given width, so where the proptests sample, these
-//! exhaust.
+//! `scripts/kani.sh -p igb`. Each harness states a property over *all*
+//! inputs of the given width, so where the proptests sample, these
+//! exhaust. The descriptor, filter, flow-control-register and ITR
+//! harnesses moved to `intel-eth` with the code they prove.
 
-use crate::irq::{
-    ITR_4K, ITR_20K, ITR_70K, LatencyRange, eims_value, eitr_value, initial_itr, ivar_entry,
-    ivar_vector, msixbm_value, set_itr, update_itr, update_ring_itr,
-};
+use eth::pause::FcMode;
+
+use crate::irq::{eims_value, eitr_value, initial_itr, ivar_entry, ivar_vector, msixbm_value};
 use crate::mac::{
-    FcMode, FlowControl, fc_thresholds, fc_watermark_regs, mc_hash, pba_82575, rah_with_pool,
-    rar_words, resolve_fc, rxpbs_adjust_82580, speed_duplex_from_status, vfta_index,
+    fc_thresholds, pba_82575, rah_with_pool, rxpbs_adjust_82580, speed_duplex_from_status,
 };
-use crate::nvm::{alt_mac_offset, invm, lan_func_offset, mac_from_rar, word_size_from_eecd};
+use crate::nvm::{alt_mac_offset, invm, lan_func_offset, word_size_from_eecd};
 use crate::phy::{
     MsType, autoneg_regs, ctrl1000_with_ms_type, force_speed_duplex_regs, m88_cable_length,
     ms_type_from_ctrl1000,
@@ -23,170 +22,20 @@ use crate::regs::{Ctrl, Eecd, IVAR_VALID, Rah, Status, queue_reg, rdt, tdt};
 use crate::rss::{mrqc_value, rxcsum_value};
 use crate::rx::bsizepkt;
 use crate::tx::{MAX_DATA_PER_TXD, data_descriptors_needed};
-use crate::wire::rx::{
-    RssType, RxChecksum, RxReadDesc, RxStatErr, RxWriteback, rx_checksum_verdict, rx_read_desc,
-};
-use crate::wire::tx::{L4Type, MAX_PAYLEN, TxCmd, TxContext, TxData, TxDescKind, tx_desc_kind};
 use hw::{BusAddr, Segment};
 
 fn any_fc() -> FcMode {
-    match kani::any::<u8>() % 5 {
+    match kani::any::<u8>() % 4 {
         0 => FcMode::None,
         1 => FcMode::RxPause,
         2 => FcMode::TxPause,
-        3 => FcMode::Full,
-        _ => FcMode::Default,
-    }
-}
-
-fn any_range() -> LatencyRange {
-    match kani::any::<u8>() % 3 {
-        0 => LatencyRange::Lowest,
-        1 => LatencyRange::Low,
-        _ => LatencyRange::Bulk,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// wire
-// ---------------------------------------------------------------------------
-
-/// Advanced data descriptors round-trip for every field value the hardware
-/// can hold, and are always classified as data descriptors.
-#[kani::proof]
-fn tx_data_roundtrip() {
-    let idx: u8 = kani::any();
-    let popts: u8 = kani::any();
-    let paylen: u32 = kani::any();
-    kani::assume(idx < 8 && popts < 64 && paylen <= MAX_PAYLEN);
-    let d = TxData {
-        addr: kani::any(),
-        len: kani::any(),
-        tstamp: kani::any(),
-        cmd: TxCmd(kani::any::<u8>() | TxCmd(0).with(TxCmd::DEXT, 1).0),
-        idx,
-        popts,
-        paylen,
-    };
-    let b = d.encode();
-    assert_eq!(TxData::decode(&b), d);
-    assert_eq!(tx_desc_kind(&b), TxDescKind::Data);
-}
-
-/// Context descriptors round-trip and are classified as context
-/// descriptors.
-#[kani::proof]
-fn tx_context_roundtrip() {
-    let iplen: u16 = kani::any();
-    let maclen: u8 = kani::any();
-    let idx: u8 = kani::any();
-    let l4: u32 = kani::any();
-    kani::assume(iplen < 512 && maclen < 128 && idx < 8 && l4 < 4);
-    let c = TxContext {
-        iplen,
-        maclen,
-        vlan: kani::any(),
-        seqnum_seed: kani::any(),
-        ipv4: kani::any(),
-        l4: L4Type::from_bits(l4),
-        idx,
-        l4len: kani::any(),
-        mss: kani::any(),
-    };
-    let b = c.encode();
-    assert_eq!(TxContext::decode(&b), c);
-    assert_eq!(tx_desc_kind(&b), TxDescKind::Context);
-}
-
-/// The TSO context `igb_tso()` builds: header lengths partition `hdr_len`.
-#[kani::proof]
-fn tso_context_lengths() {
-    let l3: u8 = kani::any();
-    let l4: u8 = kani::any();
-    let hdr: u8 = kani::any();
-    kani::assume(l3 <= l4 && l4 <= hdr);
-    let c = TxContext::tso(kani::any(), l3, l4, hdr, kani::any(), kani::any());
-    assert_eq!(
-        u16::from(c.maclen) + c.iplen + u16::from(c.l4len),
-        u16::from(hdr)
-    );
-    assert_eq!(c.l4, L4Type::Tcp);
-}
-
-/// Rx write-back descriptors round-trip, and the decoded accessors pick
-/// the documented bit fields.
-#[kani::proof]
-fn rx_writeback_roundtrip() {
-    let w = RxWriteback {
-        pkt_info: kani::any(),
-        hdr_info: kani::any(),
-        rss: kani::any(),
-        status_error: RxStatErr(kani::any()),
-        length: kani::any(),
-        vlan: kani::any(),
-    };
-    let d = RxWriteback::decode(&w.encode());
-    assert_eq!(d, w);
-    assert_eq!(d.rss_type().bits(), w.pkt_info & 0xF);
-    assert_eq!(d.pkt_type(), w.pkt_info >> 4);
-}
-
-/// A posted read descriptor has `DD` clear whatever the (even) address.
-#[kani::proof]
-fn rx_read_desc_has_no_dd() {
-    let addr: u64 = kani::any();
-    let b = rx_read_desc(addr);
-    let d = RxReadDesc::decode(&b);
-    assert_eq!(d.pkt_addr, addr);
-    assert_eq!(d.hdr_addr, 0);
-    let w = RxWriteback::decode(&b);
-    assert!(!w.status_error.is_set(RxStatErr::DD));
-}
-
-/// `RssType` survives `bits`/`from_bits` for every four-bit value.
-#[kani::proof]
-fn rss_type_roundtrip() {
-    let b: u16 = kani::any();
-    let t = RssType::from_bits(b);
-    assert_eq!(t.bits(), b & 0xF);
-    assert_eq!(RssType::from_bits(t.bits()), t);
-}
-
-/// The checksum verdict: `IXSM` always means "no verdict"; an error bit
-/// means "bad" unless it is the 82576 SCTP false positive; "good" needs
-/// `TCPCS` or `UDPCS` and no error bit.
-#[kani::proof]
-fn rx_checksum_verdict_rules() {
-    let se = RxStatErr(kani::any());
-    let quirk: bool = kani::any();
-    let len: u16 = kani::any();
-    let v = rx_checksum_verdict(se, len, quirk);
-    let err = se.is_set(RxStatErr::TCPE) || se.is_set(RxStatErr::IPE);
-    if se.is_set(RxStatErr::IXSM) {
-        assert_eq!(v, RxChecksum::None);
-    }
-    if v == RxChecksum::Good {
-        assert!(!err);
-        assert!(se.is_set(RxStatErr::TCPCS) || se.is_set(RxStatErr::UDPCS));
-    }
-    if !se.is_set(RxStatErr::IXSM) && err && !(quirk && len == 60) {
-        assert_eq!(v, RxChecksum::Bad);
+        _ => FcMode::Full,
     }
 }
 
 // ---------------------------------------------------------------------------
 // MAC
 // ---------------------------------------------------------------------------
-
-/// `RAL`/`RAH` hold the address and `mac_from_rar` reads it back; `AV`
-/// is set exactly for non-zero addresses.
-#[kani::proof]
-fn rar_roundtrip() {
-    let a: [u8; 6] = kani::any();
-    let (lo, hi) = rar_words(&a);
-    assert_eq!(mac_from_rar(lo, hi.0), a);
-    assert_eq!(hi.is_set(Rah::AV), a != [0; 6]);
-}
 
 /// The pool bit lands in `RAH.POOL` without disturbing the address.
 #[kani::proof]
@@ -207,48 +56,20 @@ fn rah_pool_placement() {
     }
 }
 
-/// The multicast hash always indexes the 4096-bit table, and filter type
-/// 0 is Linux's `(a[4] >> 4) | (a[5] << 4)`.
-#[kani::proof]
-fn mc_hash_in_table() {
-    let a: [u8; 6] = kani::any();
-    let ty: u32 = kani::any();
-    let h = mc_hash(&a, ty);
-    assert!(h < 4096);
-    if ty & 3 == 0 {
-        assert_eq!(h, ((u32::from(a[4]) >> 4) | (u32::from(a[5]) << 4)) & 0xFFF);
-    }
-}
-
-/// `vfta_index` selects one bit of one of the 128 words, and distinct
-/// VLAN ids select distinct bits.
-#[kani::proof]
-fn vfta_index_is_injective() {
-    let a: u16 = kani::any();
-    let b: u16 = kani::any();
-    kani::assume(a < 4096 && b < 4096 && a != b);
-    let (ia, ba) = vfta_index(a);
-    let (ib, bb) = vfta_index(b);
-    assert!(ia < 128 && ba.count_ones() == 1);
-    assert!(ia != ib || ba != bb);
-}
-
 /// Flow-control resolution never grants more than was asked for and only
 /// yields `Full` when both ends advertise symmetric pause.
 #[kani::proof]
 fn resolve_fc_bounds() {
     let req = any_fc();
-    let adv: u16 = kani::any();
     let lpa: u16 = kani::any();
-    let r = resolve_fc(req, kani::any(), adv, lpa);
-    assert!(r != FcMode::Default);
+    // What igb advertises for `req` (`igb_phy_setup_autoneg()`), resolved
+    // against any partner by `igb_config_fc_after_link_up()`.
+    let (adv, _) = autoneg_regs(kani::any(), 0, 0, req);
+    let r = eth::pause::resolve(req, kani::any(), adv, lpa);
     if r == FcMode::Full {
-        assert!(adv & 0x0400 != 0 && lpa & 0x0400 != 0);
-        assert!(matches!(req, FcMode::Full | FcMode::Default));
+        assert!(req == FcMode::Full && lpa & 0x0400 != 0);
     }
-    // Asking for no pause advertises neither bit (`autoneg_regs`), and then
-    // nothing is granted.
-    if req == FcMode::None && adv & 0x0C00 == 0 {
+    if req == FcMode::None {
         assert_eq!(r, FcMode::None);
     }
 }
@@ -263,28 +84,6 @@ fn fc_thresholds_ordered() {
     assert_eq!(hi & 0xF, 0);
     assert!(lo <= hi);
     assert!(hi <= pba << 10);
-}
-
-/// `FCRTL`/`FCRTH` are zero unless we send pause frames.
-#[kani::proof]
-fn fc_watermark_regs_only_with_tx_pause() {
-    let fc = FlowControl {
-        high_water: kani::any(),
-        low_water: kani::any::<u32>() & 0xFFF0,
-        pause_time: kani::any(),
-        send_xon: kani::any(),
-        strict_ieee: kani::any(),
-        current_mode: any_fc(),
-        requested_mode: any_fc(),
-    };
-    let (l, h) = fc_watermark_regs(&fc);
-    if !fc.current_mode.tx_pause() {
-        assert_eq!((l, h), (0, 0));
-    } else {
-        assert_eq!(h, fc.high_water);
-        assert_eq!(l & 0x7FFF_FFFF, fc.low_water);
-        assert_eq!(l >> 31 == 1, fc.send_xon);
-    }
 }
 
 /// The 82575 repartition never grows the Rx buffer and never shrinks it
@@ -322,7 +121,7 @@ fn speed_duplex_decode() {
     for mac in [MacType::I82576, MacType::I354] {
         let (sp, dx) = speed_duplex_from_status(s, mac);
         assert_eq!(dx == crate::mac::Duplex::Full, s.is_set(Status::FD));
-        if sp == crate::mac::Speed::S2500 {
+        if sp == crate::mac::Speed::M2500 {
             assert_eq!(mac, MacType::I354);
         }
     }
@@ -376,20 +175,16 @@ fn autoneg_regs_rules() {
     let g: u16 = kani::any();
     let adv: u16 = kani::any();
     let fc = any_fc();
-    match autoneg_regs(a, g, adv, fc) {
-        None => assert_eq!(fc, FcMode::Default),
-        Some((na, ng)) => {
-            assert_eq!(na & !0x0DE0, a & !0x0DE0);
-            assert_eq!(ng & !0x0300, g & !0x0300);
-            assert_eq!(ng & 0x0100, 0);
-            let pause = na & 0x0400 != 0;
-            let asm = na & 0x0800 != 0;
-            match fc {
-                FcMode::None => assert!(!pause && !asm),
-                FcMode::TxPause => assert!(!pause && asm),
-                _ => assert!(pause && asm),
-            }
-        }
+    let (na, ng) = autoneg_regs(a, g, adv, fc);
+    assert_eq!(na & !0x0DE0, a & !0x0DE0);
+    assert_eq!(ng & !0x0300, g & !0x0300);
+    assert_eq!(ng & 0x0100, 0);
+    let pause = na & 0x0400 != 0;
+    let asm = na & 0x0800 != 0;
+    match fc {
+        FcMode::None => assert!(!pause && !asm),
+        FcMode::TxPause => assert!(!pause && asm),
+        _ => assert!(pause && asm),
     }
 }
 
@@ -484,55 +279,6 @@ fn msixbm_and_eims() {
     let v: u8 = kani::any();
     kani::assume(v < 32);
     assert_eq!(eims_value(IvarScheme::ColumnMajor, v, rx, tx), 1 << v);
-}
-
-/// The latency state machine never moves without traffic.
-#[kani::proof]
-fn update_itr_rules() {
-    let cur = any_range();
-    let p: u32 = kani::any();
-    let b: u32 = kani::any();
-    let n = update_itr(cur, p, b);
-    if p == 0 {
-        assert_eq!(n, cur);
-    }
-}
-
-/// `igb_set_itr()` always lands on one of the three rates (or keeps the
-/// current value), and below gigabit always on 4000/s.
-#[kani::proof]
-fn set_itr_range() {
-    let cur: u32 = kani::any();
-    kani::assume(cur <= 0x7FFC);
-    let link_1000: bool = kani::any();
-    let v = set_itr(cur, any_range(), any_range(), link_1000, kani::any());
-    assert!(v == cur || v == ITR_4K || v == ITR_20K || v == ITR_70K);
-    if !link_1000 {
-        assert!(v == ITR_4K || v == cur);
-    }
-}
-
-/// `igb_update_ring_itr()` stays within 4 µs units Linux can program
-/// (at most 3000/2) and respects conservative mode's floor.
-#[kani::proof]
-fn update_ring_itr_range() {
-    let conservative: bool = kani::any();
-    let link: bool = kani::any();
-    if let Some(v) = update_ring_itr(
-        link,
-        kani::any(),
-        kani::any(),
-        kani::any(),
-        kani::any(),
-        conservative,
-    ) {
-        assert!(v <= 1500);
-        if !link {
-            assert_eq!(v, ITR_4K);
-        } else if conservative {
-            assert!(v >= ITR_20K);
-        }
-    }
 }
 
 /// `EITR`: the interval is in bits 14:2, never zero, and the 82575 mirrors

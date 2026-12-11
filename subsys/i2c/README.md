@@ -18,14 +18,17 @@ I2C family needs it; `pure-hw` stays the substrate every driver needs.
 | `Addr`: 7- or 10-bit (the `I2C_M_TEN` flag is part of the value), `i2c_check_addr_validity`, `i2c_check_7bit_addr_validity_strict`, the wire address byte (`i2c_8bit_addr_from_msg`, the 10-bit `11110xx` prefix) | `addr.rs` |
 | `Msg`/`Buf` (`struct i2c_msg`; direction is the buffer's type), `MsgFlags` (`I2C_M_*` bit-compatible, plus `I2C_CLIENT_PEC` as Linux passes it), `Func` (`I2C_FUNC_*` bit-compatible, the composite `SMBUS_EMUL`/`SMBUS_EMUL_ALL`), `linux_flags()` | `msg.rs` |
 | `Xfer`, `Protocol` (Linux's numbers), `ReadWrite`, `Data` (`union i2c_smbus_data`), `check` (`__i2c_smbus_xfer`'s block-length check), `crc8_step`/`pec`/`msg_pec` (`i2c_smbus_pec`) | `smbus.rs` |
-| `Adapter` (error type + `functionality`), `I2c::transfer` (`master_xfer`), `Smbus::smbus_xfer` (`smbus_xfer`), both async and generic over the caller's `Hal`; `Client` (`struct i2c_client`'s address and PEC flag) with `quick`, `read_byte`/`write_byte`, `read/write_byte_data`, `read/write_word_data`, `process_call`, `read/write_block_data`, `block_process_call`, `read/write_i2c_block_data`, `read_i2c_block_data_or_emulated`, `write_read`/`send`/`recv` | `bus.rs` |
+| `Adapter` (error type + `functionality`), `I2c::transfer` (`master_xfer`), `Smbus::smbus_xfer` (`smbus_xfer`), both async and generic over the caller's `H: Sleep + Diag` (no `Barrier`: no adapter publishes memory); `Client` (`struct i2c_client`'s address and PEC flag) with `quick`, `read_byte`/`write_byte`, `read/write_byte_data`, `read/write_word_data`, `process_call`, `read/write_block_data`, `block_process_call`, `read/write_i2c_block_data`, `read_i2c_block_data_or_emulated`, `write_read`/`send`/`recv` | `bus.rs` |
 | `emulate::plan`/`finish` (`i2c_smbus_xfer_emulated` split around the transfer: message layout, PEC append/check, result copy), `Emulated<B>`: any `I2c` as an `Smbus` | `emulate.rs` |
-| `ErrorKind` (one per Linux I2C fault code, with `errno()` and `is_retryable()`), `BusError` (every adapter error implements it) | `error.rs` |
+| `ErrorKind` (one per Linux I2C fault code, with `is_retryable()`), `BusError` (every adapter error implements it; `bus_kind()`), `FaultKind` (an adapter's `hw::errors!` `Fault` names its class, and its `hw::Error` is a `BusError`) | `error.rs` |
 
 `subsys/i2c/model` is the test-side counterpart: the event-level
 `Target` trait (QEMU's `I2CSlaveClass` shape), `TargetBus`, an SMBus
 `Eeprom` with QEMU `smbus_eeprom` semantics, `CrcEcho` (a target that is
-PEC-correct for any protocol) and `SimI2c`, an ideal `I2c` adapter.
+PEC-correct for any protocol) and `SimI2c`, an ideal `I2c` adapter with
+the model conventions: `ModelConfig` + `config()`, `inject(Fault::Fail
+{ kind, times })` and `vanish()` (through `sim::Presence`; every
+transfer then fails with `ErrorKind::Gone`).
 
 ### Linux files covered
 
@@ -57,8 +60,9 @@ The adapter is the caller's value and is passed to every client call as
 | `smbus` (PEC, `check`, `Data`) | T3 | unit tests (CRC-8/SMBUS check value 0xF4); proptests `pec_is_the_textbook_crc`, `data_blocks_round_trip`; Kani `crc8_is_the_smbus_crc` (every state × byte against the textbook CRC), `check_block_lengths` |
 | `emulate` | T3 | unit tests (byte data, word write with PEC, block read with PEC, bad PEC, count 33); proptests `emulated_smbus_matches_reference` (every helper over `SimI2c` against a reference EEPROM), `emulated_pec` (reads against `CrcEcho`, write PEC position and value, no PEC on I2C block); Kani `emulate_plan_fits` (every protocol/direction/PEC/length: buffers fit, layout invariants), `emulate_finish_is_total` (any count byte and PEC: no panic, count > 32 refused) |
 | `bus` (`Client`) | T2 | the property tests above, and every scenario in `pure-i2c-i801` runs through `Client` |
+| `error` (`BusError` over `hw::Error`) | T1 | unit test `shared_shape_classifies` (each kind, a `FaultKind` fault) |
 
-* Tests: 15 (9 unit, 6 property) plus 2 in `pure-i2c-model`; all pass under Miri (`PROPTEST_CASES=4`).
+* Tests: 16 (10 unit, 6 property) plus 3 in `pure-i2c-model`; all passed under Miri (`PROPTEST_CASES=4`) before cohesion pass 4 (not re-run).
 * Kani: `scripts/kani.sh -p pure-i2c` → 5 harnesses, 5 verified, 0 failures (about 10 s).
 
 ## Performance
@@ -73,6 +77,31 @@ The adapter is the caller's value and is passed to every client call as
 
 A 34-byte block takes about 3 ms on a 100 kHz bus; a table-driven CRC was
 not worth its 256 bytes.
+
+## Errors without errno
+
+`ErrorKind` is the I2C fault class a client sees; the crates never produce
+an errno. A Linux-style glue layer that must hand one up maps the class
+itself (`Documentation/i2c/fault-codes.rst`):
+
+| `ErrorKind` | errno |
+|-------------|-------|
+| `NoAck` | `-ENXIO` |
+| `DataNak`, `Io` | `-EIO` (DesignWare: `-EREMOTEIO` for any NOACK) |
+| `ArbitrationLost` | `-EAGAIN` |
+| `Timeout` | `-ETIMEDOUT` |
+| `Pec` | `-EBADMSG` |
+| `Protocol` | `-EPROTO` |
+| `Busy` | `-EBUSY` |
+| `Unsupported` | `-EOPNOTSUPP` |
+| `Invalid` | `-EINVAL` |
+| `Overflow` | `-EMSGSIZE` |
+| `Gone` | `-ENODEV` |
+
+An adapter's error is `hw::Error<Vocab>`: `Timeout`, `Gone`, `Invalid` and
+`Unsupported` classify the same for every adapter, `Device(fault)` by the
+adapter's `FaultKind`. (The method is `bus_kind()`, not `kind()`: an
+`hw::Error` already has `kind()`, the cross-driver `hw::error::Kind`.)
 
 ## Known gaps
 

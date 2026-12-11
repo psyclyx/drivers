@@ -16,8 +16,8 @@
 //! |--------|----------|
 //! | [`regs`] | the data and command/status registers, `I8042_STR_*` and `I8042_CTR_*` as `bitfield!` types, the constants |
 //! | [`wire`] | the command word with every `I8042_CMD_*` / `ATKBD_CMD_*` / `PSMOUSE_CMD_*`, the scancode tables, the mouse packet decoders; pure, usable alone |
-//! | [`ctrl`] | `Config`/`Timeouts`/`Quirks`, the `Controller`: the sync byte path (`poll`), the async control path (`flush`, `command`, self test, init, AUX and MUX detection, port enables, reset, `probe`), the keyboard and AUX interfaces as PS/2 ports |
-//! | [`ps2`] | the PS/2 exchange state machine (`Ps2Dev`), `command`/`sendbyte`/`drain`, the `Ps2Port` and `Ps2Protocol` traits |
+//! | [`ctrl`] | `Config`/`Timeouts`/`Retries`, `Detected`, the `IrqHandle` (`take_irq`) and the `Controller`: the sync byte path (`on_irq`, `poll`), the async control path (`flush`, `command`, self test, init, AUX and MUX detection, port enables, reset, `probe`), the keyboard and AUX interfaces as PS/2 ports |
+//! | [`ps2`] | the PS/2 exchange state machine (`Ps2Dev`, `Ps2State`), `command`/`sendbyte`/`drain`, the `Ps2Port` and `Ps2Protocol` traits |
 //! | [`atkbd`] | the keyboard: probe, scancode set selection, LEDs, repeat rate, activation, the set-2/set-3 decoder with translation and the `xl_bit` disambiguation |
 //! | [`psmouse`] | the mouse: reset, probe, IntelliMouse/Explorer detection, rate/resolution/scale, activation, the packet decoder with sync-loss accounting |
 //! | [`quirks`] | `SERIO_QUIRK_*` as `hw::flags!`, the reset mode, the DMI table's shape |
@@ -28,8 +28,8 @@
 //! The caller implements two traits from `pure-hw`: [`Mmio`](hw::Mmio)
 //! over the two registers (a `hw::PortWindow` at `0x60` on a PC, a
 //! memory window elsewhere; the offsets are `Config::data_off` /
-//! `cmd_off`) and [`Hal`](hw::Hal) for the clock, sleeping and
-//! logging. There is no DMA. Every mutable piece of driver state is a
+//! `cmd_off`) and [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the control
+//! path's waits and logs; the IRQ path takes neither. There is no DMA. Every mutable piece of driver state is a
 //! value the caller owns:
 //!
 //! * one [`Controller<M>`](ctrl::Controller): the register handle, the
@@ -69,8 +69,10 @@
 //! Control-path methods are `async fn` and yield only through
 //! [`Sleep::sleep`](hw::Sleep::sleep); every wait is bounded by a
 //! [`ctrl::Timeouts`] value whose `LINUX` constant holds Linux's numbers
-//! (`I8042_CTL_TIMEOUT` × 50 µs, the self-test retries, the 250 ms AUX IRQ
-//! test, `ps2_command`'s 200/500/1000/4000 ms).
+//! (`I8042_CTL_TIMEOUT` × 50 µs, the 250 ms AUX IRQ test, `ps2_command`'s
+//! 200/500/1000/4000 ms) and every retry count by a [`ctrl::Retries`]
+//! value (the self-test retries, the CTR re-reads, the flush bound, the
+//! PS/2 resend attempts).
 //!
 //! ## Lifecycle
 //!
@@ -93,22 +95,23 @@
 //!   cfg  = Config::LINUX.with_quirks(dmi_quirks(vendor, product) | module params)
 //!   ctrl = Controller::new(PortWindow::new(ports, 0x60), cfg)
 //!   p    = ctrl.probe(hal).await?                 // check, init, AUX/MUX detection, ports enabled
-//!   t    = ctrl.config().timeouts
+//!   cfg  = *ctrl.config()                          // timeouts + retries for the PS/2 layer
 //!   kbd  = Keyboard::new(!ctrl.is_direct())
 //!   { let mut port = ctrl.kbd_port();
-//!     kbd.probe(hal, &mut port, &t, false).await?          // 0xab83 (0xab41 translated on QEMU)
-//!     kbd.select_set(hal, &mut port, &t, 2, false).await;  // 2
-//!     kbd.reset_state(hal, &mut port, &t).await?;          // LEDs off, fastest repeat
-//!     kbd.activate(hal, &mut port, &t).await? }
+//!     kbd.probe(hal, &mut port, &cfg, false).await?          // 0xab83 (0xab41 translated on QEMU)
+//!     kbd.select_set(hal, &mut port, &cfg, 2, false).await;  // 2
+//!     kbd.reset_state(hal, &mut port, &cfg).await?;          // LEDs off, fastest repeat
+//!     kbd.activate(hal, &mut port, &cfg).await? }
 //!   if let Some(mux) = p.aux { mouse = Mouse::new();
 //!     let mut port = ctrl.aux_port(None);
-//!     mouse.reset(hal, &mut port, &t).await?;              // 0xaa 0x00
-//!     mouse.probe(hal, &mut port, &t).await?;              // id 0
-//!     mouse.extensions(hal, &mut port, &t, MouseProtocol::Explorer).await;  // IntelliMouse on QEMU
-//!     mouse.initialize(hal, &mut port, &t).await; mouse.activate(hal, &mut port, &t).await? }
+//!     mouse.reset(hal, &mut port, &cfg).await?;              // 0xaa 0x00
+//!     mouse.probe(hal, &mut port, &cfg).await?;              // id 0
+//!     mouse.extensions(hal, &mut port, &cfg, MouseProtocol::Explorer).await;  // IntelliMouse on QEMU
+//!     mouse.initialize(hal, &mut port, &cfg).await; mouse.activate(hal, &mut port, &cfg).await? }
 //!
-//! interrupt handler (IRQ1 / IRQ12), or a poll loop:
-//!   while let Some(b) = ctrl.poll() { match b.port {
+//! interrupt handler (IRQ1 / IRQ12), or a poll loop (`ctrl.poll()` does both halves):
+//!   irq = ctrl.irq_handle()                       // in IRQ context: irq.take_irq() -> Irq (Copy)
+//!   while let Some(b) = ctrl.on_irq(irq.take_irq()) { match b.port {
 //!     Port::Kbd => if let Some(ev) = kbd.receive_byte(b.rx()) { .. },
 //!     Port::Aux | Port::Mux(_) => match mouse.receive_byte(b.rx()) { MouseRx::Packet(e) => .., MouseRx::Reconnect => re-probe, .. } } }
 //! ```
@@ -116,9 +119,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "i8042";
@@ -139,9 +139,12 @@ pub mod wire;
 mod proofs;
 
 pub use atkbd::{KbdDecoder, KbdEvent, Keyboard, Leds};
-pub use ctrl::{AuxCheck, Byte, Config, Controller, Port, Probe, Selftest, Timeouts};
-pub use error::{Error, Invalid, Result, Unsupported, Wait};
-pub use ps2::{Ps2Dev, Ps2Port, Ps2Protocol, RxByte, RxFlags};
+pub use ctrl::{
+    AuxCheck, Byte, Config, Controller, Detected, Irq, IrqHandle, Port, Probe, Retries, Selftest,
+    Timeouts,
+};
+pub use error::{Error, Fault, Invalid, Result, Step, Unsupported, Vocab, Wait};
+pub use ps2::{Ps2Dev, Ps2Port, Ps2Protocol, Ps2State, RxByte, RxFlags};
 pub use psmouse::{Mouse, MouseDecoder, MouseRx, MouseState};
 pub use quirks::{Quirks, ResetMode};
 pub use regs::{Ctr, Status};

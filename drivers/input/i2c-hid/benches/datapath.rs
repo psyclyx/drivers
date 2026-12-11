@@ -8,15 +8,16 @@
 
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use hid::ReportType;
 use hw::dma::HostDma;
 use hw::hal::block_on;
 use hw::{ArrayMmio, NopHal};
 use i2c::{Addr, Client};
+use i2c_hid::wire::HidDesc;
 use i2c_hid::wire::cmd::{self, Command, Opcode};
 use i2c_hid::wire::input::classify;
-use i2c_hid::wire::{HidDesc, ReportSizes, ReportType};
 use i2c_hid::{Config, I2cHid};
-use i2c_hid_model::{I2cHidModel, MOUSE_RDESC, ModelConfig, regs};
+use i2c_hid_model::{I2cHidModel, ModelConfig, regs};
 use i2c_model::{SimI2c, TargetBus};
 
 type Hal = NopHal<ArrayMmio<1>, HostDma<[u8; 8]>>;
@@ -66,16 +67,12 @@ fn bench(c: &mut Criterion) {
         b.iter(|| black_box(classify(black_box(6), black_box(64), false, false)));
     });
 
-    g.bench_function("rdesc_scan_mouse", |b| {
-        b.iter(|| black_box(ReportSizes::scan(black_box(MOUSE_RDESC)).unwrap()));
-    });
-
     // A device with its descriptor known, for the sync entry and the reads.
     let mut bus =
         SimI2c::new(TargetBus::new().with(ADDR, I2cHidModel::new(ModelConfig::default())));
     bus.bus.set_recording(false);
     let mut dev = I2cHid::new(Client::new(ADDR), Config::new(regs::HID_DESC)).unwrap();
-    block_on(dev.probe(&mut bus, &hal), || {}).unwrap();
+    block_on(dev.identify(&mut bus, &hal), || {}).unwrap();
 
     g.bench_function("on_input_report", |b| {
         let frame = [6u8, 0, 1, 2, 3, 4];

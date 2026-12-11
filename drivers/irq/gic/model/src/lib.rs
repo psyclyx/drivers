@@ -38,11 +38,11 @@
 
 use std::time::Duration;
 
-use gic::regs::{IccCtlr, IccSre, Sgi1r};
+use gic::regs::{IccCtlr, IccSre, Sgi1r, gicc, gicd, gicr, gicv2};
 use gic::wire::affinity::sgi1r_targets;
 use hw::Instant;
 use sim::regfile::DwordRegs;
-use sim::{Ctx, Device, Sim, Width};
+use sim::{Ctx, Device, Presence, Sim, Width};
 
 /// Offset of the first redistributor frame (QEMU virt: `0x080a0000` for a
 /// distributor at `0x08000000`).
@@ -53,6 +53,12 @@ pub const REDIST_STRIDE: usize = 0x2_0000;
 pub const CPU_IF_BASE: usize = 0x1_0000;
 /// Size of the GICv2 CPU interface region.
 pub const CPU_IF_LEN: usize = 0x2000;
+
+/// The model's register window: the distributor, then the GICv2 CPU
+/// interface or the GICv3 redistributors.
+fn window(cfg: &ModelConfig) -> usize {
+    (REDIST_BASE + cfg.cpus * REDIST_STRIDE).max(CPU_IF_BASE + CPU_IF_LEN)
+}
 
 /// Which architecture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +203,7 @@ pub struct GicModel {
     waker_stuck: Vec<bool>,
     sre_locked: bool,
     fixed_ppi: Vec<u32>,
-    gone: bool,
+    bus: Presence,
     /// Every system-register write: (register name, value).
     sysreg_writes: Vec<(&'static str, u64)>,
     acks: u32,
@@ -237,7 +243,7 @@ impl GicModel {
             waker_stuck: vec![false; cfg.cpus],
             sre_locked: false,
             fixed_ppi: Vec::new(),
-            gone: false,
+            bus: Presence::new(window(&cfg)),
             sysreg_writes: Vec::new(),
             acks: 0,
         }
@@ -258,7 +264,7 @@ impl GicModel {
     }
     /// Remove the GIC from the bus: every read returns all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.bus.vanish();
     }
     /// GICv2: which CPU's banked registers MMIO accesses see.
     pub fn set_current_cpu(&mut self, cpu: usize) {
@@ -403,7 +409,7 @@ impl GicModel {
     }
     /// The INTID and CPU-view priority to signal to `cpu`, if any.
     fn highest_pending(&self, cpu: usize) -> Option<(u32, u8)> {
-        if self.gone || !self.group1_enabled(cpu) {
+        if !self.bus.is_present() || !self.group1_enabled(cpu) {
             return None;
         }
         let limit = self.pmr(cpu).min(self.running_priority(cpu));
@@ -625,7 +631,7 @@ impl GicModel {
     fn gicd_read(&self, off: usize) -> u32 {
         let v3 = self.v3();
         match off {
-            0x0000 => {
+            o if o == gicd::CTLR.offset => {
                 let mut v = self.gicd_ctlr;
                 if self.cfg.security_disabled {
                     v |= 1 << 6;
@@ -635,7 +641,7 @@ impl GicModel {
                 }
                 v
             }
-            0x0004 => {
+            o if o == gicd::TYPER.offset => {
                 let mut t = self.cfg.it_lines | ((self.cfg.cpus as u32 - 1) << 5);
                 if v3 {
                     t |= 15 << 19;
@@ -645,8 +651,8 @@ impl GicModel {
                 }
                 t
             }
-            0x0008 => self.cfg.iidr,
-            0x000c if v3 => u32::from(self.cfg.nassgi_cap) << 8,
+            o if o == gicd::IIDR.offset => self.cfg.iidr,
+            o if o == gicd::TYPER2.offset && v3 => u32::from(self.cfg.nassgi_cap) << 8,
             0x0800..=0x0bff if !v3 => {
                 let i = off - 0x800;
                 if i < 32 {
@@ -660,8 +666,8 @@ impl GicModel {
                     0
                 }
             }
-            0x6000..=0x7fff if v3 => {
-                let i = (off - 0x6000) / 8;
+            o if v3 && (gicd::IROUTER.offset..gicd::IROUTER.offset + 0x2000).contains(&o) => {
+                let i = (off - gicd::IROUTER.offset) / 8;
                 if i < 32 || i >= self.lines() as usize {
                     return 0;
                 }
@@ -672,8 +678,8 @@ impl GicModel {
                     (r >> 32) as u32
                 }
             }
-            0xffe8 if v3 => 0x3b,
-            0x0fe8 if !v3 => 0x2b,
+            o if o == gicd::PIDR2.offset && v3 => 0x3b,
+            o if o == gicv2::PIDR2.offset && !v3 => 0x2b,
             // With ARE the SGI/PPI words live in the redistributor: RAZ/WI here.
             _ if v3 && Self::is_private_word(off) => 0,
             _ => self.banks_read(self.current, off, true).unwrap_or(0),
@@ -691,7 +697,7 @@ impl GicModel {
     fn gicd_write(&mut self, off: usize, value: u32) {
         let v3 = self.v3();
         match off {
-            0x0000 => {
+            o if o == gicd::CTLR.offset => {
                 let mut keep = 0b1_0101_0011;
                 if self.cfg.ds_writable && v3 {
                     keep |= 1 << 6;
@@ -712,7 +718,7 @@ impl GicModel {
                     }
                 }
             }
-            0x0f00 if !v3 => {
+            o if o == gicv2::SOFTINT.offset && !v3 => {
                 let intid = value & 0xf;
                 let src = self.current;
                 match (value >> 24) & 3 {
@@ -732,8 +738,8 @@ impl GicModel {
                     _ => {}
                 }
             }
-            0x6000..=0x7fff if v3 => {
-                let i = (off - 0x6000) / 8;
+            o if v3 && (gicd::IROUTER.offset..gicd::IROUTER.offset + 0x2000).contains(&o) => {
+                let i = (off - gicd::IROUTER.offset) / 8;
                 if i >= 32 && i < self.lines() as usize {
                     let r = &mut self.irouter[i - 32];
                     *r = if off & 4 == 0 {
@@ -756,19 +762,21 @@ impl GicModel {
     fn gicr_read(&self, cpu: usize, off: usize) -> u32 {
         let c = &self.cpus[cpu];
         match off {
-            0x0000 => u32::from(self.rwp(c.rd_rwp_until)) << 3,
-            0x0004 => self.cfg.iidr,
-            0x0008 => {
+            o if o == gicr::CTLR.offset => u32::from(self.rwp(c.rd_rwp_until)) << 3,
+            o if o == gicr::IIDR.offset => self.cfg.iidr,
+            o if o == gicr::TYPER.offset => {
                 let last = cpu + 1 == self.cfg.cpus;
                 ((cpu as u32) << 8) | (u32::from(last) << 4)
             }
-            0x000c => cpu as u32, // Affinity: Aff0 = PE number.
-            0x0014 => {
+            o if o == gicr::TYPER.offset + 4 => cpu as u32, // Affinity: Aff0 = PE number.
+            o if o == gicr::WAKER.offset => {
                 let asleep = self.children_asleep(cpu);
                 (u32::from(c.waker_sleep) << 1) | (u32::from(asleep) << 2)
             }
-            0xffe8 => 0x3b,
-            o if o >= 0x1_0000 => self.banks_read(cpu, o - 0x1_0000, false).unwrap_or(0),
+            o if o == gicr::PIDR2.offset => 0x3b,
+            o if o >= gicr::SGI_BASE => {
+                self.banks_read(cpu, o - gicr::SGI_BASE, false).unwrap_or(0)
+            }
             _ => 0,
         }
     }
@@ -784,7 +792,7 @@ impl GicModel {
     }
     fn gicr_write(&mut self, cpu: usize, off: usize, value: u32) {
         match off {
-            0x0014 => {
+            o if o == gicr::WAKER.offset => {
                 let sleep = value & (1 << 1) != 0;
                 let c = &mut self.cpus[cpu];
                 if sleep != c.waker_sleep {
@@ -792,9 +800,9 @@ impl GicModel {
                     c.waker_settle = Some(self.now + self.cfg.waker_delay);
                 }
             }
-            o if o >= 0x1_0000 => {
-                self.banks_write(cpu, o - 0x1_0000, value, false, true);
-                if o - 0x1_0000 == 0x180 {
+            o if o >= gicr::SGI_BASE => {
+                self.banks_write(cpu, o - gicr::SGI_BASE, value, false, true);
+                if o - gicr::SGI_BASE == 0x180 {
                     self.cpus[cpu].rd_rwp_until = self.now + self.cfg.rwp_delay;
                 }
             }
@@ -939,34 +947,36 @@ impl GicModel {
     fn gicc_read(&mut self, off: usize) -> u32 {
         let cpu = self.current;
         match off {
-            0x00 => self.cpus[cpu].gicc_ctlr,
-            0x04 => u32::from(self.cpus[cpu].pmr),
-            0x08 => self.cpus[cpu].bpr1,
-            0x0c => self.acknowledge(cpu),
-            0x14 => u32::from(self.running_priority(cpu)),
-            0x18 => self.highest_pending(cpu).map_or(1023, |(i, _)| i),
-            0xd0..=0xdc => self.cpus[cpu].ap1r[(off - 0xd0) / 4],
-            0xfc => 0x0202_043b,
+            o if o == gicc::CTRL.offset => self.cpus[cpu].gicc_ctlr,
+            o if o == gicc::PRIMASK.offset => u32::from(self.cpus[cpu].pmr),
+            o if o == gicc::BINPOINT.offset => self.cpus[cpu].bpr1,
+            o if o == gicc::INTACK.offset => self.acknowledge(cpu),
+            o if o == gicc::RUNNINGPRI.offset => u32::from(self.running_priority(cpu)),
+            o if o == gicc::HIGHPRI.offset => self.highest_pending(cpu).map_or(1023, |(i, _)| i),
+            o if (gicc::ACTIVEPRIO.offset..=gicc::ACTIVEPRIO.at(3, 4).offset).contains(&o) => {
+                self.cpus[cpu].ap1r[(off - gicc::ACTIVEPRIO.offset) / 4]
+            }
+            o if o == gicc::IDENT.offset => 0x0202_043b,
             _ => 0,
         }
     }
     fn gicc_write(&mut self, off: usize, value: u32) {
         let cpu = self.current;
         match off {
-            0x00 => self.cpus[cpu].gicc_ctlr = value & 0x3ff,
-            0x04 => self.cpus[cpu].pmr = value as u8 & self.prio_mask(),
-            0x08 => self.cpus[cpu].bpr1 = value & 7,
-            0x10 => {
+            o if o == gicc::CTRL.offset => self.cpus[cpu].gicc_ctlr = value & 0x3ff,
+            o if o == gicc::PRIMASK.offset => self.cpus[cpu].pmr = value as u8 & self.prio_mask(),
+            o if o == gicc::BINPOINT.offset => self.cpus[cpu].bpr1 = value & 7,
+            o if o == gicc::EOI.offset => {
                 let split = self.cpus[cpu].gicc_ctlr & (1 << 9) != 0;
                 self.end_of_interrupt(cpu, value, split);
             }
-            0xd0..=0xdc => {
-                self.cpus[cpu].ap1r[(off - 0xd0) / 4] = value;
-                if value == 0 && off == 0xd0 {
+            o if (gicc::ACTIVEPRIO.offset..=gicc::ACTIVEPRIO.at(3, 4).offset).contains(&o) => {
+                self.cpus[cpu].ap1r[(off - gicc::ACTIVEPRIO.offset) / 4] = value;
+                if value == 0 && off == gicc::ACTIVEPRIO.offset {
                     self.cpus[cpu].running.clear();
                 }
             }
-            0x1000 => self.deactivate(cpu, value),
+            o if o == gicc::DEACTIVATE.offset => self.deactivate(cpu, value),
             _ => {}
         }
     }
@@ -974,9 +984,6 @@ impl GicModel {
 
 impl DwordRegs for GicModel {
     fn read_dword(&mut self, _cx: &mut Ctx, offset: usize) -> u32 {
-        if self.gone {
-            return u32::MAX;
-        }
         let v3 = self.v3();
         if v3 && offset >= REDIST_BASE {
             let rel = offset - REDIST_BASE;
@@ -995,9 +1002,6 @@ impl DwordRegs for GicModel {
         0
     }
     fn write_dword(&mut self, _cx: &mut Ctx, offset: usize, value: u32) {
-        if self.gone {
-            return;
-        }
         let v3 = self.v3();
         if v3 && offset >= REDIST_BASE {
             let rel = offset - REDIST_BASE;
@@ -1019,11 +1023,17 @@ impl DwordRegs for GicModel {
 
 impl Device for GicModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        if let Some(v) = self.bus.guard(offset, width) {
+            return v;
+        }
         // RWP and GICR_WAKER settle with time: catch up to the access time first.
         sim::catch_up(self, cx);
         self.read_dwords(cx, offset, width)
     }
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        if !self.bus.accepts(offset, width) {
+            return;
+        }
         sim::catch_up(self, cx);
         // A narrow write to a byte-per-interrupt register must not
         // read-modify-write through IAR-like side effects; the banks have
@@ -1134,11 +1144,11 @@ mod tests {
 
     fn rd(m: &mut GicModel, off: usize) -> u32 {
         let mut bus = Ctx::new(BusAddr(0));
-        m.read_dwords(&mut bus, off, Width::W32) as u32
+        m.mmio_read(&mut bus, off, Width::W32) as u32
     }
     fn wr(m: &mut GicModel, off: usize, v: u32) {
         let mut bus = Ctx::new(BusAddr(0));
-        m.write_dwords(&mut bus, off, Width::W32, u64::from(v));
+        m.mmio_write(&mut bus, off, Width::W32, u64::from(v));
     }
 
     #[test]

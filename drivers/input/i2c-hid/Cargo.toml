@@ -16,6 +16,7 @@ role = "driver"
 [dependencies]
 hw.workspace = true
 i2c.workspace = true
+hid.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

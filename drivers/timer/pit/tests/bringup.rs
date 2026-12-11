@@ -192,7 +192,7 @@ fn read_back_decodes_the_status_byte() {
             is_8254: false,
             ..ModelConfig::default()
         },
-        &Config {
+        Config {
             is_8254: false,
             ..Config::pc()
         },
@@ -215,4 +215,32 @@ fn channel2_oneshot_programs_0xb0() {
     pit.channel2_oneshot(0);
     sim.tick();
     assert_eq!(sim.with_device(|m, _| m.reload(Channel::Ch2)), 0x10000);
+}
+
+/// Registers that are `Sync` (unlike `ArrayMmio`): `verify_counting`
+/// borrows the controller, so its future is `Send` iff `M: Sync`.
+struct SyncRegs;
+impl hw::Mmio for SyncRegs {
+    fn read32(&self, _: usize) -> u32 {
+        0
+    }
+    fn write32(&self, _: usize, _: u32) {}
+    fn read16(&self, _: usize) -> u16 {
+        0
+    }
+    fn write16(&self, _: usize, _: u16) {}
+    fn read8(&self, _: usize) -> u8 {
+        0
+    }
+    fn write8(&self, _: usize, _: u8) {}
+}
+
+#[test]
+fn control_future_is_send() {
+    let pit = pit::Controller::new(SyncRegs, Config::pc());
+    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
+    let fut = pit.verify_counting(&hal, Channel::Ch0);
+    hw::testing::assert_send(&fut);
+    // The README records this (256 bytes in a debug build).
+    assert!(size_of_val(&fut) <= 512, "{}", size_of_val(&fut));
 }

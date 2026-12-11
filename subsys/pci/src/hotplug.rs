@@ -7,17 +7,18 @@
 //!
 //! The decisions (button timer, which events power the slot on or off)
 //! are the pure state machine [`crate::wire::hotplug::Slot`]; the caller
-//! feeds it what [`SlotPort::poll_events`] returns and carries out its
+//! feeds it what [`SlotPort::take_irq`] (or a [`SlotIrq`] in another
+//! context) returns and carries out its
 //! [`Action`](crate::wire::hotplug::Action)s with the methods here. After
 //! [`enable_slot`](SlotPort::enable_slot) succeeds the caller scans the
 //! port's secondary bus ([`crate::enumerate::rescan_bridge`]) and assigns
 //! the new functions ([`crate::assign::assign_below`]).
 
-use hw::{Hal, PciConfig, log};
+use hw::{Diag, PciConfig, Sleep, wait};
 
 use crate::caps::PcieCap;
 use crate::ctrl::Timeouts;
-use crate::error::{Error, Unsupported, Wait};
+use crate::error::{Error, Fault, Unsupported, Wait};
 use crate::regs::{
     PCI_EXP_LNKCAP, PCI_EXP_LNKCAP_DLLLARC, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_LD, PCI_EXP_LNKSTA,
     PCI_EXP_LNKSTA_DLLLA, PCI_EXP_LNKSTA_LT, PCI_EXP_LNKSTA_NLW, PCI_EXP_SLTCAP, PCI_EXP_SLTCTL,
@@ -40,16 +41,45 @@ pub struct SlotPort<C> {
     timeouts: Timeouts,
 }
 
+/// The slot's interrupt context ([`SlotPort::irq_handle`]): the port's
+/// configuration space and nothing else, so it can acknowledge slot
+/// events while a long slot operation holds the [`SlotPort`].
+#[derive(Debug, Clone, Copy)]
+pub struct SlotIrq<C> {
+    cfg: C,
+    exp: PcieCap,
+}
+
+impl<C: PciConfig> SlotIrq<C> {
+    /// `pciehp_isr()`: read `SLTSTA`, decide with [`isr`] and acknowledge
+    /// the events (RW1C). `power_fault_detected` is the interrupt
+    /// context's sticky flag (Linux's `ctrl->power_fault_detected`); the
+    /// caller clears it when it powers the slot on again. `None` if the
+    /// port has gone. `SLTSTA.CC` is left for
+    /// [`SlotPort::wait_command`], which polls it.
+    pub fn take_irq(&self, power_fault_detected: &mut bool) -> Option<IsrOutcome> {
+        let s = self.exp.read16(&self.cfg, PCI_EXP_SLTSTA);
+        if s == u16::MAX {
+            return None;
+        }
+        let out = isr(s & !PCI_EXP_SLTSTA_CC, power_fault_detected);
+        if out.ack != 0 {
+            self.exp.write16(&self.cfg, PCI_EXP_SLTSTA, out.ack);
+        }
+        Some(out)
+    }
+}
+
 impl<C: PciConfig> SlotPort<C> {
     /// The slot of the port behind `cfg` (`pcie_init()`'s reads). Refused
     /// unless the PCIe capability says the port implements a slot.
     pub fn new(cfg: C, exp: PcieCap, timeouts: Timeouts) -> Result<Self, Error> {
         if !exp.info.slot_implemented || !exp.port_type().is_downstream_port() {
-            return Err(Error::Unsupported(Unsupported::Slot));
+            return Err(Unsupported::Slot.into());
         }
         let sltcap = exp.read32(&cfg, PCI_EXP_SLTCAP);
         if sltcap == u32::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let lnkcap = exp.read32(&cfg, PCI_EXP_LNKCAP);
         Ok(Self {
@@ -73,6 +103,24 @@ impl<C: PciConfig> SlotPort<C> {
     pub const fn command_pending(&self) -> bool {
         self.cmd_busy
     }
+    /// A handle for the interrupt context.
+    pub fn irq_handle(&self) -> SlotIrq<C>
+    where
+        C: Clone,
+    {
+        SlotIrq {
+            cfg: self.cfg.clone(),
+            exp: self.exp,
+        }
+    }
+    /// [`SlotIrq::take_irq`] from the context that owns the slot.
+    pub fn take_irq(&self, power_fault_detected: &mut bool) -> Option<IsrOutcome> {
+        SlotIrq {
+            cfg: &self.cfg,
+            exp: self.exp,
+        }
+        .take_irq(power_fault_detected)
+    }
 
     fn sltsta(&self) -> u16 {
         self.exp.read16(&self.cfg, PCI_EXP_SLTSTA)
@@ -88,45 +136,38 @@ impl<C: PciConfig> SlotPort<C> {
     }
 
     /// `pcie_wait_cmd()`: if a command is outstanding (and the slot
-    /// reports completion at all), poll `SLTSTA.CC` and clear it.
-    pub async fn wait_command<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
+    /// reports completion at all), poll `SLTSTA.CC` under
+    /// [`Timeouts::slot_command`] and clear it.
+    pub async fn wait_command<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         if self.caps.no_command_completed || !self.cmd_busy {
             self.cmd_busy = false;
             return Ok(());
         }
-        let r = hw::wait_for(
+        let r = wait::until(
             hal,
+            Wait::CommandCompleted,
             self.timeouts.slot_command,
-            self.timeouts.slot_command_poll,
             || {
                 let s = self.sltsta();
-                if s == u16::MAX {
-                    return Some(Err(Error::ControllerGone));
-                }
-                (s & PCI_EXP_SLTSTA_CC != 0).then_some(Ok(()))
+                (s == u16::MAX || s & PCI_EXP_SLTSTA_CC != 0).then_some(s)
             },
         )
         .await;
         self.cmd_busy = false;
-        match r {
-            Ok(Ok(())) => {
-                self.exp
-                    .write16(&self.cfg, PCI_EXP_SLTSTA, PCI_EXP_SLTSTA_CC);
-                Ok(())
-            }
-            Ok(Err(e)) => Err(e),
-            Err(t) => {
-                log!(hal, Info, "pci: slot: Timeout on hotplug command");
-                Err(Error::timed_out(Wait::CommandCompleted, t))
-            }
+        if r? == u16::MAX {
+            return Err(Error::Gone);
         }
+        self.exp
+            .write16(&self.cfg, PCI_EXP_SLTSTA, PCI_EXP_SLTSTA_CC);
+        Ok(())
     }
 
     /// `pcie_do_write_cmd()`: wait out the previous command, replace the
     /// `mask` bits of `SLTCTL` with `cmd`, and (if `wait`) wait for this
     /// one. (Linux's `broken_cmd_compl` relaxation for the Intel CF118
-    /// erratum is not applied: such ports time out here.)
-    pub async fn write_cmd<H: Hal + ?Sized>(
+    /// erratum is not applied: such ports time out here.) `Gone` if
+    /// `SLTCTL` reads all ones ("no response from device").
+    pub async fn write_cmd<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         cmd: u16,
@@ -136,8 +177,7 @@ impl<C: PciConfig> SlotPort<C> {
         self.wait_command(hal).await?;
         let orig = self.exp.read16(&self.cfg, PCI_EXP_SLTCTL);
         if orig == u16::MAX {
-            log!(hal, Info, "pci: slot: no response from device");
-            return Err(Error::NoResponse);
+            return Err(Error::Gone);
         }
         let new = (orig & !mask) | (cmd & mask);
         self.exp.write16(&self.cfg, PCI_EXP_SLTCTL, new);
@@ -149,9 +189,9 @@ impl<C: PciConfig> SlotPort<C> {
     }
 
     /// `pcie_enable_notification()`: link and presence (or button) events,
-    /// plus the hotplug and command-completed interrupts unless the caller
-    /// polls.
-    pub async fn enable_notification<H: Hal + ?Sized>(
+    /// plus the hotplug interrupt unless the caller polls
+    /// ([`notification_cmd`]).
+    pub async fn enable_notification<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         poll_mode: bool,
@@ -161,14 +201,17 @@ impl<C: PciConfig> SlotPort<C> {
     }
 
     /// `pcie_disable_notification()`.
-    pub async fn disable_notification<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn disable_notification<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+    ) -> Result<(), Error> {
         let (_, mask) = notification_cmd(self.caps, false);
         self.write_cmd(hal, 0, mask, false).await
     }
 
     /// `pciehp_set_indicators()`: `None` leaves an indicator alone; an
     /// indicator the slot lacks is skipped.
-    pub async fn set_indicators<H: Hal + ?Sized>(
+    pub async fn set_indicators<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         power: Option<Indicator>,
@@ -210,27 +253,9 @@ impl<C: PciConfig> SlotPort<C> {
         self.exp.read16(&self.cfg, PCI_EXP_SLTCTL) & PCI_EXP_SLTCTL_PCC == 0
     }
 
-    /// `pciehp_isr()` in poll mode: read `SLTSTA`, decide with
-    /// [`isr`], acknowledge the events (RW1C). A completed command clears
-    /// the outstanding-command flag. `None` if the port has gone.
-    pub fn poll_events(&mut self, power_fault_detected: &mut bool) -> Option<IsrOutcome> {
-        let s = self.sltsta();
-        if s == u16::MAX {
-            return None;
-        }
-        let out = isr(s, power_fault_detected);
-        if out.ack != 0 {
-            self.exp.write16(&self.cfg, PCI_EXP_SLTSTA, out.ack);
-        }
-        if out.command_completed {
-            self.cmd_busy = false;
-        }
-        Some(out)
-    }
-
     /// `pciehp_power_on_slot()`: clear a stale power fault, power on, and
     /// make sure the link is not disabled (`pciehp_link_enable()`).
-    pub async fn power_on<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn power_on<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         if self.sltsta() & PCI_EXP_SLTSTA_PFD != 0 {
             self.exp
                 .write16(&self.cfg, PCI_EXP_SLTSTA, PCI_EXP_SLTSTA_PFD);
@@ -243,7 +268,7 @@ impl<C: PciConfig> SlotPort<C> {
     }
 
     /// `pciehp_power_off_slot()`.
-    pub async fn power_off<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn power_off<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         self.write_cmd(hal, PCI_EXP_SLTCTL_PWR_OFF, PCI_EXP_SLTCTL_PCC, true)
             .await
     }
@@ -251,35 +276,35 @@ impl<C: PciConfig> SlotPort<C> {
     /// `pciehp_check_link_status()` up to the device check: wait for the
     /// link (`pcie_wait_for_link()`: `DLLLA`, then
     /// [`Timeouts::link_settle`]; without link-active reporting, the
-    /// whole [`Timeouts::link`] plus the settle time), wait for presence,
-    /// and refuse an untrained link.
-    pub async fn check_link<H: Hal + ?Sized>(&self, hal: &H) -> Result<(), Error> {
+    /// whole [`Timeouts::link`] limit plus the settle time), wait for
+    /// presence (whose timeout Linux ignores), and refuse an untrained
+    /// link ([`Fault::LinkDown`]).
+    pub async fn check_link<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<(), Error> {
         if self.link_active_reporting {
-            let r = hw::wait_for(hal, self.timeouts.link, self.timeouts.link_poll, || {
-                let s = self.exp.read16(&self.cfg, PCI_EXP_LNKSTA);
-                (s != u16::MAX && s & PCI_EXP_LNKSTA_DLLLA != 0).then_some(())
-            })
+            let up = wait::until(
+                hal,
+                Wait::LinkActive { active: true },
+                self.timeouts.link,
+                || self.link_active().then_some(()),
+            )
             .await;
-            if r.is_err() {
-                log!(hal, Info, "pci: slot: No link");
-                return Err(Error::LinkDown);
+            if up.is_err() {
+                return Err(Fault::LinkDown.into());
             }
             hal.sleep(self.timeouts.link_settle).await;
         } else {
-            hal.sleep(self.timeouts.link + self.timeouts.link_settle)
+            hal.sleep(self.timeouts.link.limit + self.timeouts.link_settle)
                 .await;
         }
-        let _ = hw::wait_for(
-            hal,
-            self.timeouts.presence,
-            self.timeouts.presence_poll,
-            || self.card_present().then_some(()),
-        )
+        // linux: pcie_wait_for_presence() returns nothing.
+        let present = wait::until(hal, Wait::Presence, self.timeouts.presence, || {
+            self.card_present().then_some(())
+        })
         .await;
+        hw::ignore(hal, Wait::Presence, present);
         let lnk = self.exp.read16(&self.cfg, PCI_EXP_LNKSTA);
         if lnk & PCI_EXP_LNKSTA_LT != 0 || lnk & PCI_EXP_LNKSTA_NLW == 0 {
-            log!(hal, Info, "pci: slot: Cannot train link: status {lnk:#06x}");
-            return Err(Error::LinkDown);
+            return Err(Fault::LinkDown.into());
         }
         Ok(())
     }
@@ -290,14 +315,13 @@ impl<C: PciConfig> SlotPort<C> {
     /// again (`set_slot_off()`). The caller then checks function 0 answers,
     /// scans and configures the bus, and sets the indicators with
     /// [`Slot::board_added_indicators`](crate::wire::hotplug::Slot::board_added_indicators).
-    pub async fn enable_slot<H: Hal + ?Sized>(
+    pub async fn enable_slot<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         power_fault_detected: &mut bool,
     ) -> Result<(), Error> {
         if self.latch_open() {
-            log!(hal, Info, "pci: slot: Latch open");
-            return Err(Error::LatchOpen);
+            return Err(Fault::LatchOpen.into());
         }
         if self.caps.power_controller {
             *power_fault_detected = false;
@@ -307,8 +331,7 @@ impl<C: PciConfig> SlotPort<C> {
             .await?;
         let r = match self.check_link(hal).await {
             Ok(()) if *power_fault_detected || self.sltsta() & PCI_EXP_SLTSTA_PFD != 0 => {
-                log!(hal, Error, "pci: slot: Power fault");
-                Err(Error::PowerFault)
+                Err(Fault::PowerFault.into())
             }
             r => r,
         };
@@ -320,7 +343,7 @@ impl<C: PciConfig> SlotPort<C> {
 
     /// `set_slot_off()`: power off (then wait [`Timeouts::slot_power_off`])
     /// and the power indicator off, attention on.
-    async fn set_slot_off<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
+    async fn set_slot_off<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         if self.caps.power_controller {
             self.power_off(hal).await?;
             hal.sleep(self.timeouts.slot_power_off).await;
@@ -331,7 +354,7 @@ impl<C: PciConfig> SlotPort<C> {
 
     /// `remove_board()` after the caller has unconfigured the functions:
     /// power off, wait, power indicator off.
-    pub async fn disable_slot<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn disable_slot<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         if self.caps.power_controller {
             self.power_off(hal).await?;
             hal.sleep(self.timeouts.slot_power_off).await;

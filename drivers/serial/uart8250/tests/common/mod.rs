@@ -4,7 +4,10 @@
 
 use core::time::Duration;
 
-use sim::{BusAddr, Sim, SimMmio};
+use hw::Bound;
+#[allow(unused_imports)]
+pub use hw::time::{ms, us};
+use sim::{DMA_BASE, Sim, SimMmio};
 use uart8250::ctrl::{Config, Controller, Timeouts};
 use uart8250::wire::{LineSettings, Mctrl};
 use uart8250::{PortType, RxStatus};
@@ -15,18 +18,11 @@ pub type Ctrl = Controller<SimMmio<Uart8250Model>>;
 
 pub const BAUD: u32 = 115_200;
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
-pub fn us(n: u64) -> Duration {
-    Duration::from_micros(n)
-}
-
 /// Linux's bounds with the long ones shortened so fault tests run fast
 /// in virtual time.
 pub fn fast() -> Timeouts {
     Timeouts {
-        cts: ms(20),
+        cts: Bound::new(ms(20), Timeouts::LINUX.cts.poll),
         fifo_drain: ms(2),
         ..Timeouts::LINUX
     }
@@ -35,19 +31,19 @@ pub fn fast() -> Timeouts {
 /// A simulation with a model built from `cfg` and a controller attached
 /// with the PC COM-port defaults.
 pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
-    world_with(cfg, &Config::pc_com())
+    world_with(cfg, Config::pc_com())
 }
 
-pub fn world_with(cfg: ModelConfig, config: &Config) -> (S, Ctrl) {
-    let sim = Sim::new(Uart8250Model::new(cfg), BusAddr(0x1000_0000));
-    let ctrl = Controller::new(sim.mmio(), *config).expect("controller attaches");
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
+    let sim = Sim::new(Uart8250Model::new(cfg), DMA_BASE);
+    let ctrl = Controller::new(sim.mmio(), config).expect("controller attaches");
     (sim, ctrl)
 }
 
 /// `autoconfig` + `startup` + 115200 8N1: the port is live. Returns the
 /// detected type.
 pub fn bring_up(sim: &S, ctrl: &mut Ctrl) -> PortType {
-    let t = sim.run(ctrl.autoconfig(sim)).expect("autoconfig");
+    let t = sim.run(ctrl.autoconfig(sim)).expect("autoconfig").port_type;
     sim.run(ctrl.startup(sim)).expect("startup");
     ctrl.configure(LineSettings::EIGHT_N1, BAUD, false)
         .expect("configure");

@@ -27,6 +27,12 @@
 //! buffer here: the caller's tty or console hands them in one at a time
 //! and `put` says whether the FIFO took it.
 //!
+//! The interrupt context is an [`IrqHandle<M>`](ctrl::IrqHandle)
+//! (`Port::irq_handle`, for `M: Clone`): the register handle and the
+//! vendor's CTS workaround flag. Its `take_irq(&self)` reads `MIS`,
+//! acknowledges and classifies, with no `hal` and no driver state, so it
+//! runs beside a control path that holds `&mut Port`.
+//!
 //! ## Waiting
 //!
 //! Only [`Port::flush`] waits (for the transmitter to drain), bounded by
@@ -45,26 +51,23 @@
 //! | configure | [`hwinit`](ctrl::Port::hwinit), [`set_line`](ctrl::Port::set_line) | `pl011_hwinit`, `pl011_set_termios` |
 //! | start | [`startup`](ctrl::Port::startup) | `pl011_startup` (`IFLS`, `CR`, `pl011_enable_interrupts`) |
 //! | stop | [`shutdown`](ctrl::Port::shutdown) | `pl011_shutdown` |
-//! | recover | [`handle_irq`](ctrl::Port::handle_irq) acknowledges and classifies; [`get`](ctrl::Port::get) carries the error flags | `pl011_int`, `pl011_fifo_to_tty` |
+//! | recover | [`take_irq`](ctrl::Port::take_irq) acknowledges and classifies; [`get`](ctrl::Port::get) carries the error flags | `pl011_int`, `pl011_fifo_to_tty` |
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
-//! cfg  = Config::for_regs(&regs, uartclk)?         // PeriphID -> pl011_ids row, FIFO depth from the revision
+//! cfg  = AmbaId::read_from(&regs).and_then(|id| Config::for_amba(id, uartclk))?  // PeriphID -> pl011_ids row, FIFO from the revision
 //! port = Port::new(regs, cfg)?
 //! port.startup()                                   // pl011_startup: hwinit, IFLS, CR, RX interrupts
 //! port.set_line(115200, LineControl::N8_1, false)? // pl011_set_termios: FBRD, IBRD, LCRH, CR
 //! tx:  while !port.put(b) { wfi() }                // or enable TXIM with start_tx and feed from the handler
-//! irq: let ev = port.handle_irq(); if ev.rx { while let Some(b) = port.get() { .. } }
+//! irq: let ev = irq.take_irq();     // irq = port.irq_handle(), or port.take_irq() if ev.rx { while let Some(b) = port.get() { .. } }
 //! console write: for b in s { while !port.put(b) {} }; port.flush(hal).await?
 //! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "pl011";
@@ -82,10 +85,10 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, IrqEvents, Mctrl, Port, Timeouts};
+pub use ctrl::{Config, IrqHandle, Mctrl, Port, Timeouts};
 pub use error::{Error, Invalid, Result, Unsupported, Wait};
 pub use hw::AmbaId;
-pub use io::RxByte;
+pub use io::{IrqEvents, RxByte};
 pub use quirks::{AmbaMatch, FifoDepth, RegMap, Vendor};
 pub use regs::{Cr, Fr, Ifls, Irq, LcrH};
 pub use wire::{DataBits, Divisor, LineControl, Parity, StopBits};

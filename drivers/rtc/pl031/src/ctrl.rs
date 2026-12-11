@@ -4,12 +4,12 @@
 //! | Here | Linux |
 //! |------|-------|
 //! | [`Config::for_amba`] | `amba_lookup` over `pl031_ids[]` |
-//! | [`Rtc::new`] | `pl031_probe` up to its first write |
-//! | [`Rtc::probe`] | the rest of `pl031_probe`: `CR`, the ST weekday fix |
-//! | [`Rtc::read_time`] / [`Rtc::set_time`] | `pl031_read_time` / `pl031_set_time`, `pl031_stv2_read_time` / `pl031_stv2_set_time` |
-//! | [`Rtc::read_alarm`] / [`Rtc::set_alarm`] | `pl031_read_alarm` / `pl031_set_alarm` and the `stv2` pair |
-//! | [`Rtc::alarm_irq_enable`] | `pl031_alarm_irq_enable` |
-//! | [`Rtc::handle_irq`] | `pl031_interrupt` |
+//! | [`Controller::new`] | `pl031_probe` up to its first write |
+//! | [`Controller::enable`] | the rest of `pl031_probe`: `CR`, the ST weekday fix |
+//! | [`Controller::read_time`] / [`Controller::set_time`] | `pl031_read_time` / `pl031_set_time`, `pl031_stv2_read_time` / `pl031_stv2_set_time` |
+//! | [`Controller::read_alarm`] / [`Controller::set_alarm`] | `pl031_read_alarm` / `pl031_set_alarm` and the `stv2` pair |
+//! | [`Controller::alarm_irq_enable`] | `pl031_alarm_irq_enable` |
+//! | [`Controller::take_irq`] | `pl031_interrupt` |
 
 use hw::{AmbaId, Mmio};
 
@@ -17,7 +17,7 @@ use crate::error::{Error, Invalid, Result, Unsupported};
 use crate::quirks::{self, Variant, Vendor};
 use crate::regs::{self, Cr, Irq};
 use crate::wire::stv2::{Stv2, Stv2Time, reset_fix};
-use crate::wire::time::DateTime;
+use rtc::RtcTime;
 
 /// Caller-supplied configuration: the `pl031_ids` row and whether the
 /// cell has an interrupt line.
@@ -43,18 +43,13 @@ impl Config {
             has_irq: true,
         })
     }
-    /// [`for_amba`](Self::for_amba) with the id read from the cell's
-    /// `PeriphID` registers; `None` also when the page is not a PrimeCell.
-    pub fn for_regs<M: Mmio + ?Sized>(regs: &M) -> Option<Self> {
-        Self::for_amba(AmbaId::read_from(regs)?)
-    }
 }
 
 /// An alarm as `struct rtc_wkalrm` reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Alarm {
     /// The programmed time.
-    pub time: DateTime,
+    pub time: RtcTime,
     /// `IMSC.AI`: the alarm interrupt is enabled.
     pub enabled: bool,
     /// `RIS.AI`: the alarm has fired and not been acknowledged.
@@ -62,17 +57,18 @@ pub struct Alarm {
 }
 
 /// The real-time clock.
-pub struct Rtc<M: Mmio> {
+#[derive(Debug, Clone)]
+pub struct Controller<M: Mmio> {
     regs: M,
     cfg: Config,
 }
 
-impl<M: Mmio> Rtc<M> {
+impl<M: Mmio> Controller<M> {
     /// Attach: read `CR` to check the cell answers. Writes nothing.
     pub fn new(regs: M, cfg: Config) -> Result<Self> {
         let cr: Cr = regs.read(regs::CR);
         if cr.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(Self { regs, cfg })
     }
@@ -97,11 +93,11 @@ impl<M: Mmio> Rtc<M> {
         (self.cfg.vendor.range_min, self.cfg.vendor.range_max)
     }
 
-    /// The rest of `pl031_probe`: start the counter (`CR.EN`, or `CR.CWEN`
+    /// Configure: the rest of `pl031_probe`. Start the counter (`CR.EN`, or `CR.CWEN`
     /// on the ST clockwatch variants) and, on the ST silicon whose reset
     /// value mislabels 2000-01-01's weekday, correct it. Returns whether
     /// the fix was applied.
-    pub fn probe(&self) -> bool {
+    pub fn enable(&self) -> bool {
         let cr: Cr = self.regs.read(regs::CR);
         let cr = if self.cfg.vendor.clockwatch {
             cr.with(Cr::CWEN, 1)
@@ -138,11 +134,9 @@ impl<M: Mmio> Rtc<M> {
     }
 
     /// `pl031_read_time` / `pl031_stv2_read_time`.
-    pub fn read_time(&self) -> DateTime {
+    pub fn read_time(&self) -> RtcTime {
         match self.variant() {
-            Variant::Arm | Variant::StV1 => {
-                DateTime::from_secs(i64::from(self.regs.read(regs::DR)))
-            }
+            Variant::Arm | Variant::StV1 => RtcTime::from_secs(i64::from(self.regs.read(regs::DR))),
             Variant::StV2 => {
                 let st = Stv2Time {
                     time: Stv2(self.regs.read(regs::DR)),
@@ -156,7 +150,7 @@ impl<M: Mmio> Rtc<M> {
     /// `pl031_set_time` / `pl031_stv2_set_time`: write `LR` (and `YLR` on
     /// ST v2, year first as Linux does). Rejects an invalid date or one
     /// outside the variant's range (`rtc_valid_tm`, `rtc_valid_range`).
-    pub fn set_time(&self, tm: &DateTime) -> Result<()> {
+    pub fn set_time(&self, tm: &RtcTime) -> Result<()> {
         let secs = self.check(tm)?;
         match self.variant() {
             Variant::Arm | Variant::StV1 => self.regs.write(regs::LR, secs.cast_unsigned() as u32),
@@ -172,9 +166,7 @@ impl<M: Mmio> Rtc<M> {
     /// `pl031_read_alarm` / `pl031_stv2_read_alarm`.
     pub fn read_alarm(&self) -> Alarm {
         let time = match self.variant() {
-            Variant::Arm | Variant::StV1 => {
-                DateTime::from_secs(i64::from(self.regs.read(regs::MR)))
-            }
+            Variant::Arm | Variant::StV1 => RtcTime::from_secs(i64::from(self.regs.read(regs::MR))),
             Variant::StV2 => {
                 let st = Stv2Time {
                     time: Stv2(self.regs.read(regs::MR)),
@@ -194,7 +186,7 @@ impl<M: Mmio> Rtc<M> {
 
     /// `pl031_set_alarm` / `pl031_stv2_set_alarm`: program `MR` (and `YMR`
     /// on ST v2), then enable or disable the alarm interrupt.
-    pub fn set_alarm(&self, tm: &DateTime, enabled: bool) -> Result<()> {
+    pub fn set_alarm(&self, tm: &RtcTime, enabled: bool) -> Result<()> {
         let secs = self.check(tm)?;
         match self.variant() {
             Variant::Arm | Variant::StV1 => self.regs.write(regs::MR, secs.cast_unsigned() as u32),
@@ -225,33 +217,44 @@ impl<M: Mmio> Rtc<M> {
         Ok(())
     }
 
-    /// `pl031_interrupt`: if `MIS.AI` is set, clear it and report `true`
-    /// (`RTC_AF | RTC_IRQF`); `false` is `IRQ_NONE`.
+    /// `pl031_interrupt`, the read-and-acknowledge half: read `MIS` and,
+    /// if the alarm is among the causes, clear it (`ICR.AI`). Returns the
+    /// causes found; `Irq::AI` set is `RTC_AF | RTC_IRQF`, empty is
+    /// `IRQ_NONE`. Sync, no logging, nothing to apply afterwards: the
+    /// alarm state lives in the registers ([`read_alarm`](Self::read_alarm)).
     #[inline]
-    pub fn handle_irq(&self) -> bool {
+    pub fn take_irq(&self) -> Irq {
         let mis: Irq = self.regs.read(regs::MIS);
         if mis.is_set(Irq::AI) {
             self.regs.write(regs::ICR, Irq(0).with(Irq::AI, 1));
-            true
-        } else {
-            false
         }
+        mis
     }
 
-    /// Is the alarm interrupt asserted (`MIS.AI`)?
+    /// The asserted causes (`MIS`) without acknowledging them.
     #[inline]
-    pub fn irq_pending(&self) -> bool {
-        let mis: Irq = self.regs.read(regs::MIS);
-        mis.is_set(Irq::AI)
+    pub fn irq_status(&self) -> Irq {
+        self.regs.read(regs::MIS)
     }
 
-    fn check(&self, tm: &DateTime) -> Result<i64> {
+    /// A handle for the interrupt context. The cell keeps all its state in
+    /// its registers and every method takes `&self`, so the handle is the
+    /// controller itself over a second register handle.
+    #[must_use]
+    pub fn irq_handle(&self) -> Self
+    where
+        M: Clone,
+    {
+        self.clone()
+    }
+
+    fn check(&self, tm: &RtcTime) -> Result<i64> {
         if !tm.is_valid() {
             return Err(Invalid::Date.into());
         }
         let secs = tm.to_secs();
         let (min, max) = self.range();
-        if secs < min || secs > max {
+        if !in_range(secs, (min, max)) {
             return Err(Invalid::OutOfRange { secs, min, max }.into());
         }
         Ok(secs)
@@ -261,4 +264,10 @@ impl<M: Mmio> Rtc<M> {
     pub fn into_regs(self) -> M {
         self.regs
     }
+}
+
+/// `rtc_valid_range`: is `secs` within `(min, max)`, both ends included?
+#[inline]
+pub(crate) const fn in_range(secs: i64, (min, max): (i64, i64)) -> bool {
+    min <= secs && secs <= max
 }

@@ -6,8 +6,8 @@
 //! | [`Distributor::new`] | `gic_validate_dist_version`, `gic_init_bases` (`GICD_TYPER`, quirks, `GICD_TYPER2`) |
 //! | [`Distributor::force_security_disabled`] | `gic_prio_init`'s `FLAGS_WORKAROUND_INSECURE` branch |
 //! | [`Distributor::init`] | `gic_dist_init` (+ `gic_dist_config`) |
-//! | [`Distributor::wait_for_rwp`] | `gic_dist_wait_for_rwp` |
-//! | [`Distributor::enable`] / [`disable`](Distributor::disable) / [`mask`](Distributor::mask) | `gic_unmask_irq` / `gic_poke_irq(ICENABLER)` / `gic_mask_irq` |
+//! | [`Distributor::wait_rwp`] | `gic_dist_wait_for_rwp` |
+//! | [`Distributor::enable`] / [`mask_nowait`](Distributor::mask_nowait) / [`mask`](Distributor::mask) | `gic_unmask_irq` / `gic_poke_irq(ICENABLER)` / `gic_mask_irq` |
 //! | [`Distributor::set_trigger`] | `gic_set_type` |
 //! | [`Distributor::set_priority`] | `gic_irq_set_prio` |
 //! | [`Distributor::route`] | `gic_set_affinity` |
@@ -17,11 +17,10 @@
 //! is shared by every PE and the caller serialises access (Linux's
 //! `irq_desc` lock does it there).
 
-use hw::wait::wait_bit;
-use hw::{Hal, Mmio, log};
+use hw::{Diag, Mmio, Sleep, log, wait};
 
 use crate::banks;
-use crate::ctrl::Config;
+use crate::ctrl::{Config, RwpPending};
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};
 use crate::quirks::Quirks;
 use crate::regs::{
@@ -51,7 +50,7 @@ impl<M: Mmio> Distributor<M> {
     pub fn new(regs: M, cfg: Config) -> Result<Self> {
         let pidr2 = regs.read(gicd::PIDR2);
         if pidr2 == u32::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let arch = pidr2 & PIDR2_ARCH_MASK;
         if arch != PIDR2_ARCH_GICV3 && arch != PIDR2_ARCH_GICV4 {
@@ -130,41 +129,55 @@ impl<M: Mmio> Distributor<M> {
         self.regs.read(gicd::CTLR).is_set(GicdCtlr::DS)
     }
 
-    /// `gic_dist_wait_for_rwp`.
-    pub async fn wait_for_rwp<H: Hal>(&self, hal: &H) -> Result<()> {
-        let t = &self.cfg.timeouts;
-        wait_bit(
+    /// `gic_dist_wait_for_rwp`: the write behind `pending` has taken
+    /// effect.
+    pub async fn wait_rwp<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        pending: RwpPending,
+    ) -> Result<()> {
+        drop(pending);
+        self.rwp(hal).await
+    }
+
+    /// `gic_dist_wait_for_rwp` after a write this module made.
+    async fn rwp<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        let bound = self.cfg.timeouts.rwp;
+        wait::bit(
             hal,
+            Wait::DistRwp,
             &self.regs,
             gicd::CTLR,
             GicdCtlr::RWP,
             false,
-            t.rwp,
-            t.rwp_poll,
+            bound,
         )
-        .await
-        .map(|_| ())
-        .map_err(|e| Error::from_wait(Wait::DistRwp, e))
+        .await?;
+        Ok(())
     }
 
     /// The `FLAGS_WORKAROUND_INSECURE` branch of `gic_prio_init`: with the
     /// quirk, Group 0 ours (`group0`) and security still enabled, set
     /// `GICD_CTLR.DS`. Returns `GICD_CTLR.DS` afterwards. Without the quirk
     /// it only reads.
-    pub async fn force_security_disabled<H: Hal>(&self, hal: &H, group0: bool) -> Result<bool> {
+    pub async fn force_security_disabled<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        group0: bool,
+    ) -> Result<bool> {
         let ds = self.security_disabled();
         if !self.cfg.quirks.contains(Quirks::INSECURE) || ds {
             return Ok(ds);
         }
         if !group0 {
-            log!(hal, Warn, "gic: broken GIC integration, pNMI forbidden");
+            log!(hal, Warn, "broken GIC integration, pNMI forbidden");
             return Ok(false);
         }
         self.regs.modify(gicd::CTLR, |c| c.with(GicdCtlr::DS, 1));
-        self.wait_for_rwp(hal).await?;
+        self.rwp(hal).await?;
         let ds = self.security_disabled();
         if ds {
-            log!(hal, Warn, "gic: broken GIC integration, security disabled");
+            log!(hal, Warn, "broken GIC integration, security disabled");
         }
         Ok(ds)
     }
@@ -175,15 +188,20 @@ impl<M: Mmio> Distributor<M> {
     /// offers it); route every SPI to `boot_affinity`
     /// ([`cpu_to_affinity`](crate::wire::affinity::cpu_to_affinity) of the
     /// boot PE).
-    pub async fn init<H: Hal>(&self, hal: &H, prio: &Priorities, boot_affinity: u64) -> Result<()> {
+    pub async fn init<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        prio: &Priorities,
+        boot_affinity: u64,
+    ) -> Result<()> {
         let r = &self.regs;
         let lines = self.line_nr();
         let espis = self.espi_nr();
-        log!(hal, Info, "gic: {} SPIs implemented", lines - 32);
-        log!(hal, Info, "gic: {espis} Extended SPIs implemented");
+        log!(hal, Info, "{} SPIs implemented", lines - 32);
+        log!(hal, Info, "{espis} Extended SPIs implemented");
 
         r.write(gicd::CTLR, GicdCtlr(0));
-        self.wait_for_rwp(hal).await?;
+        self.rwp(hal).await?;
 
         for i in (32..lines).step_by(32) {
             r.write32(bank::IGROUPR + (i / 8) as usize, !0);
@@ -208,14 +226,14 @@ impl<M: Mmio> Distributor<M> {
             .with(GicdCtlr::ENABLE_G1A, 1)
             .with(GicdCtlr::ENABLE_G1, 1);
         if self.typer2.is_set(GicdTyper2::N_ASSGI_CAP) {
-            log!(hal, Info, "gic: enabling SGIs without active state");
+            log!(hal, Info, "enabling SGIs without active state");
             ctlr = ctlr.with(GicdCtlr::N_ASSGI_REQ, 1);
         }
         r.write(gicd::CTLR, ctlr);
-        self.wait_for_rwp(hal).await?;
+        self.rwp(hal).await?;
 
         for i in 32..lines {
-            r.write64(router_reg(gicd::IROUTER, i), boot_affinity);
+            r.write64(router_reg(gicd::IROUTER.offset, i), boot_affinity);
         }
         for i in 0..espis {
             r.write64(router_reg(espi::IROUTER, i), boot_affinity);
@@ -239,19 +257,20 @@ impl<M: Mmio> Distributor<M> {
         banks::poke(&self.regs, b, bank::ISENABLER, i);
         Ok(())
     }
-    /// Clear the enable bit without waiting for it to take effect; see
-    /// [`mask`](Self::mask) for Linux's `gic_mask_irq`.
+    /// `gic_mask_irq`'s synchronous half (`gic_poke_irq(ICENABLER)`):
+    /// clear the enable bit and return at once. The distributor may still
+    /// forward the interrupt until [`wait_rwp`](Self::wait_rwp) returns.
     #[inline]
-    pub fn disable(&self, intid: u32) -> Result<()> {
+    pub fn mask_nowait(&self, intid: u32) -> Result<RwpPending> {
         let (b, i) = self.slot(intid)?;
         banks::poke(&self.regs, b, bank::ICENABLER, i);
-        Ok(())
+        Ok(RwpPending::new())
     }
-    /// `gic_mask_irq`: clear the enable bit and wait until the
-    /// distributor no longer forwards the interrupt (`RWP`).
-    pub async fn mask<H: Hal>(&self, hal: &H, intid: u32) -> Result<()> {
-        self.disable(intid)?;
-        self.wait_for_rwp(hal).await
+    /// `gic_mask_irq`: [`mask_nowait`](Self::mask_nowait), then
+    /// [`wait_rwp`](Self::wait_rwp).
+    pub async fn mask<H: Sleep + Diag + ?Sized>(&self, hal: &H, intid: u32) -> Result<()> {
+        let pending = self.mask_nowait(intid)?;
+        self.wait_rwp(hal, pending).await
     }
     /// Is the interrupt enabled?
     pub fn is_enabled(&self, intid: u32) -> Result<bool> {
@@ -288,14 +307,19 @@ impl<M: Mmio> Distributor<M> {
     /// [`cpu_to_affinity`](crate::wire::affinity::cpu_to_affinity)). An
     /// enabled interrupt is masked (waiting for `RWP`) around the write
     /// and unmasked after, as Linux does.
-    pub async fn route<H: Hal>(&self, hal: &H, intid: u32, affinity: u64) -> Result<()> {
+    pub async fn route<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        intid: u32,
+        affinity: u64,
+    ) -> Result<()> {
         let (b, i) = self.slot(intid)?;
         let enabled = banks::peek(&self.regs, b, bank::ISENABLER, i);
         if enabled {
             self.mask(hal, intid).await?;
         }
         self.regs
-            .write64(router_reg(b.offset(gicd::IROUTER), i), affinity);
+            .write64(router_reg(b.offset(gicd::IROUTER.offset), i), affinity);
         if enabled {
             banks::poke(&self.regs, b, bank::ISENABLER, i);
         }
@@ -304,7 +328,9 @@ impl<M: Mmio> Distributor<M> {
     /// The affinity `GICD_IROUTER` holds.
     pub fn routing(&self, intid: u32) -> Result<u64> {
         let (b, i) = self.slot(intid)?;
-        Ok(self.regs.read64(router_reg(b.offset(gicd::IROUTER), i)))
+        Ok(self
+            .regs
+            .read64(router_reg(b.offset(gicd::IROUTER.offset), i)))
     }
 
     /// `gic_irq_set_irqchip_state(IRQCHIP_STATE_PENDING)`.

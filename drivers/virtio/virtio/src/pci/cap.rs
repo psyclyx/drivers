@@ -10,8 +10,6 @@
 
 use hw::pci::{Capability, PCI_CAP_ID_VNDR, PCI_STD_NUM_BARS, PciConfig};
 
-use crate::error::Invalid;
-
 /// `VIRTIO_PCI_CAP_COMMON_CFG`.
 pub const CAP_COMMON_CFG: u8 = 1;
 /// `VIRTIO_PCI_CAP_NOTIFY_CFG`.
@@ -52,6 +50,49 @@ pub const CFG_CAP_DATA: u16 = 16;
 /// configuration capability must cover.
 pub const COMMON_CFG_MIN_LEN: u32 = 56;
 
+/// What is wrong with a device's virtio capabilities, or with the windows
+/// a caller mapped for them (`vp_modern_probe()`,
+/// `vp_modern_map_capability()`, `vp_modern_map_vq_notify()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Malformed {
+    /// A reserved BAR number ("bar unexpectedly changed").
+    Bar,
+    /// A structure of length zero ("bad capability len (zero)").
+    ZeroLength,
+    /// A structure shorter than its type needs ("bad capability len (<
+    /// expected)").
+    TooShort,
+    /// An offset not aligned for its structure ("offset not aligned").
+    Misaligned,
+    /// A common configuration without notification and ISR structures.
+    Missing,
+    /// A notification capability shorter than `struct virtio_pci_notify_cap`.
+    NotifyCap,
+    /// A mapped common window shorter than `struct virtio_pci_common_cfg`.
+    CommonWindow,
+    /// A mapped notification window shorter than one 16-bit doorbell.
+    NotifyWindow,
+    /// `queue_notify_off * notify_off_multiplier` beyond the notification
+    /// window ("bad notification offset").
+    NotifyOffset,
+}
+
+impl core::fmt::Display for Malformed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Bar => "reserved BAR",
+            Self::ZeroLength => "zero length",
+            Self::TooShort => "shorter than its structure",
+            Self::Misaligned => "offset not aligned",
+            Self::Missing => "notification or ISR structure missing",
+            Self::NotifyCap => "notification capability too short",
+            Self::CommonWindow => "common configuration window too short",
+            Self::NotifyWindow => "notification window too short",
+            Self::NotifyOffset => "notification offset beyond the window",
+        })
+    }
+}
+
 /// One decoded `struct virtio_pci_cap`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VirtioCap {
@@ -88,18 +129,18 @@ impl VirtioCap {
 
     /// `vp_modern_map_capability()`'s checks before mapping: a standard
     /// BAR, at least `minlen` bytes, `offset` aligned to `align`.
-    pub fn check(&self, minlen: u32, align: u32) -> Result<(), Invalid> {
+    pub fn check(&self, minlen: u32, align: u32) -> Result<(), Malformed> {
         if self.bar >= PCI_STD_NUM_BARS {
-            return Err(Invalid::Capability("bar unexpectedly changed"));
+            return Err(Malformed::Bar);
         }
         if self.length == 0 {
-            return Err(Invalid::Capability("bad capability len (zero)"));
+            return Err(Malformed::ZeroLength);
         }
         if self.length < minlen {
-            return Err(Invalid::Capability("bad capability len (< expected)"));
+            return Err(Malformed::TooShort);
         }
         if self.offset & (align - 1) != 0 {
-            return Err(Invalid::Capability("offset not aligned"));
+            return Err(Malformed::Misaligned);
         }
         Ok(())
     }
@@ -134,7 +175,7 @@ pub struct Layout {
 /// with a standard BAR. `Ok(None)` means there is no common configuration
 /// capability and the device is legacy-only ("leaving for legacy
 /// driver"); `Err` means the capabilities are there but malformed.
-pub fn discover<C: PciConfig + ?Sized>(cfg: &C) -> Result<Option<Layout>, Invalid> {
+pub fn discover<C: PciConfig + ?Sized>(cfg: &C) -> Result<Option<Layout>, Malformed> {
     let mut common = None;
     let mut notify = None;
     let mut isr = None;
@@ -165,7 +206,7 @@ pub fn discover<C: PciConfig + ?Sized>(cfg: &C) -> Result<Option<Layout>, Invali
     };
     // If common is there, these should be too...
     let (Some(notify), Some(isr)) = (notify, isr) else {
-        return Err(Invalid::Capability("missing capabilities"));
+        return Err(Malformed::Missing);
     };
     common.check(COMMON_CFG_MIN_LEN, 4)?;
     isr.check(1, 1)?;
@@ -179,7 +220,7 @@ pub fn discover<C: PciConfig + ?Sized>(cfg: &C) -> Result<Option<Layout>, Invali
         next: 0,
     };
     if notify_cap.vendor_len(cfg) < NOTIFY_CAP_LEN {
-        return Err(Invalid::Capability("notify capability too short"));
+        return Err(Malformed::NotifyCap);
     }
     let notify_off_multiplier = notify_cap.read32(cfg, NOTIFY_CAP_MULT);
     Ok(Some(Layout {
@@ -245,21 +286,15 @@ mod tests {
         // Common present, ISR missing.
         let c = qemu_caps();
         c.write8(0x53, 0xee);
-        assert_eq!(
-            discover(&c),
-            Err(Invalid::Capability("missing capabilities"))
-        );
+        assert_eq!(discover(&c), Err(Malformed::Missing));
         // Common too short.
         let c = qemu_caps();
         c.write32(0x4c, 40);
-        assert_eq!(
-            discover(&c),
-            Err(Invalid::Capability("bad capability len (< expected)"))
-        );
+        assert_eq!(discover(&c), Err(Malformed::TooShort));
         // Notify misaligned.
         let c = qemu_caps();
         c.write32(0x78, 0x3001);
-        assert_eq!(discover(&c), Err(Invalid::Capability("offset not aligned")));
+        assert_eq!(discover(&c), Err(Malformed::Misaligned));
         // Reserved BAR on the first common cap: skipped, no other -> legacy.
         let c = qemu_caps();
         c.write8(0x44, 7);
@@ -267,17 +302,11 @@ mod tests {
         // Zero-length device config is an error, as in Linux.
         let c = qemu_caps();
         c.write32(0x6c, 0);
-        assert_eq!(
-            discover(&c),
-            Err(Invalid::Capability("bad capability len (zero)"))
-        );
+        assert_eq!(discover(&c), Err(Malformed::ZeroLength));
         // Notify capability shorter than virtio_pci_notify_cap.
         let c = qemu_caps();
         c.write8(0x72, 16);
-        assert_eq!(
-            discover(&c),
-            Err(Invalid::Capability("notify capability too short"))
-        );
+        assert_eq!(discover(&c), Err(Malformed::NotifyCap));
         assert!(
             VirtioCap {
                 pos: 0,

@@ -4,7 +4,7 @@
 //! Every offset and bit position carries the name Linux gives it
 //! (`AZX_REG_*`, `AZX_GCTL_*`, `SD_CTL_*`...) so a reader can cross-reference
 //! the two trees. The controller registers are a mix of widths (byte, word,
-//! dword); each [`Reg`] is typed with the width Linux accesses it at, so a
+//! dword); each [`Reg`](hw::Reg) is typed with the width Linux accesses it at, so a
 //! `CORBWP` write is the 16-bit store `snd_hdac_chip_writew` makes and never
 //! clobbers `CORBRP` next to it.
 //!
@@ -13,7 +13,7 @@
 //! within a block and [`sd_base`] the block's base, so a stream owner works
 //! through a [`Window`](hw::Window) over its own block.
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
 use crate::wire::StreamFormat;
 
@@ -196,85 +196,118 @@ impl Dplbase {
     }
 }
 
-/// Global Capabilities.
-pub const GCAP: Reg<Gcap> = Reg::new(0x00);
-/// Minor Version.
-pub const VMIN: Reg<u8> = Reg::new(0x02);
-/// Major Version.
-pub const VMAJ: Reg<u8> = Reg::new(0x03);
-/// Output Payload Capability (words).
-pub const OUTPAY: Reg<u16> = Reg::new(0x04);
-/// Input Payload Capability (words).
-pub const INPAY: Reg<u16> = Reg::new(0x06);
-/// Global Control.
-pub const GCTL: Reg<Gctl> = Reg::new(0x08);
-/// `GCTL` as the byte Linux polls CRST through (`snd_hdac_chip_readb(bus, GCTL)`).
-pub const GCTL_B: Reg<u8> = Reg::new(0x08);
-/// Wake Enable: one bit per codec address.
-pub const WAKEEN: Reg<u16> = Reg::new(0x0c);
-/// State Change Status: one bit per codec that asserted its presence after
-/// a link reset, RW1C.
-pub const STATESTS: Reg<u16> = Reg::new(0x0e);
-/// Global Status.
-pub const GSTS: Reg<Gsts> = Reg::new(0x10);
-/// Global Capabilities 2 (`AZX_REG_GCAP2`).
-pub const GCAP2: Reg<u16> = Reg::new(0x12);
-/// Linked List Capabilities Header: offset of the first capability structure
-/// (`AZX_REG_LLCH`, Skylake+).
-pub const LLCH: Reg<u16> = Reg::new(0x14);
-/// Output Stream Payload Capability.
-pub const OUTSTRMPAY: Reg<u16> = Reg::new(0x18);
-/// Input Stream Payload Capability.
-pub const INSTRMPAY: Reg<u16> = Reg::new(0x1a);
-/// Interrupt Control.
-pub const INTCTL: Reg<Intctl> = Reg::new(0x20);
-/// Interrupt Status.
-pub const INTSTS: Reg<Intsts> = Reg::new(0x24);
-/// Wall Clock Counter: 24 MHz, free running (`AZX_REG_WALLCLK`).
-pub const WALLCLK: Reg<u32> = Reg::new(0x30);
-/// Stream Synchronization on old ICH controllers (`AZX_REG_OLD_SSYNC`).
-pub const OLD_SSYNC: Reg<u32> = Reg::new(0x34);
-/// Stream Synchronization (`AZX_REG_SSYNC`): one bit per stream.
-pub const SSYNC: Reg<u32> = Reg::new(0x38);
-/// CORB Lower Base Address (128-byte aligned).
-pub const CORBLBASE: Reg<u32> = Reg::new(0x40);
-/// CORB Upper Base Address.
-pub const CORBUBASE: Reg<u32> = Reg::new(0x44);
-/// CORB Write Pointer.
-pub const CORBWP: Reg<Corbwp> = Reg::new(0x48);
-/// CORB Read Pointer.
-pub const CORBRP: Reg<Corbrp> = Reg::new(0x4a);
-/// CORB Control.
-pub const CORBCTL: Reg<Corbctl> = Reg::new(0x4c);
-/// CORB Status.
-pub const CORBSTS: Reg<Corbsts> = Reg::new(0x4d);
-/// CORB Size.
-pub const CORBSIZE: Reg<RingSize> = Reg::new(0x4e);
-/// RIRB Lower Base Address (128-byte aligned).
-pub const RIRBLBASE: Reg<u32> = Reg::new(0x50);
-/// RIRB Upper Base Address.
-pub const RIRBUBASE: Reg<u32> = Reg::new(0x54);
-/// RIRB Write Pointer.
-pub const RIRBWP: Reg<Rirbwp> = Reg::new(0x58);
-/// Response Interrupt Count (`AZX_REG_RINTCNT`): raise `RIRBSTS.IRQ` after
-/// this many responses (0 means 256).
-pub const RINTCNT: Reg<u16> = Reg::new(0x5a);
-/// RIRB Control.
-pub const RIRBCTL: Reg<Rirbctl> = Reg::new(0x5c);
-/// RIRB Status.
-pub const RIRBSTS: Reg<Rirbsts> = Reg::new(0x5d);
-/// RIRB Size.
-pub const RIRBSIZE: Reg<RingSize> = Reg::new(0x5e);
-/// Immediate Command Output Interface (`AZX_REG_IC`, ICOI): the verb.
-pub const IC: Reg<u32> = Reg::new(0x60);
-/// Immediate Response Input Interface (`AZX_REG_IR`, ICII): the response.
-pub const IR: Reg<u32> = Reg::new(0x64);
-/// Immediate Command Status (`AZX_REG_IRS`, ICIS).
-pub const IRS: Reg<Irs> = Reg::new(0x68);
-/// DMA Position Lower Base Address.
-pub const DPLBASE: Reg<Dplbase> = Reg::new(0x70);
-/// DMA Position Upper Base Address.
-pub const DPUBASE: Reg<u32> = Reg::new(0x74);
+hw::regs! {
+    /// The controller's global registers (`AZX_REG_*`), with the stream
+    /// descriptor blocks as arrays so a trace of BAR0 names every access
+    /// (the `SD_*` rows name stream 0's block; stream `n` is
+    /// `.at(n, SD_STRIDE)`, and a [`Stream`](crate::stream::Stream) reaches
+    /// its own block through [`sd`]).
+    pub map HDA {
+        /// Global Capabilities.
+        GCAP: Gcap = 0x00;
+        /// Minor Version.
+        VMIN: u8 = 0x02;
+        /// Major Version.
+        VMAJ: u8 = 0x03;
+        /// Output Payload Capability (words).
+        OUTPAY: u16 = 0x04;
+        /// Input Payload Capability (words).
+        INPAY: u16 = 0x06;
+        /// Global Control.
+        GCTL: Gctl = 0x08;
+        /// `GCTL` as the byte Linux polls CRST through (`snd_hdac_chip_readb(bus, GCTL)`).
+        GCTL_B: u8 = 0x08;
+        /// Wake Enable: one bit per codec address.
+        WAKEEN: u16 = 0x0c, unordered;
+        /// State Change Status: one bit per codec that asserted its
+        /// presence after a link reset, RW1C.
+        STATESTS: u16 = 0x0e, unordered;
+        /// Global Status.
+        GSTS: Gsts = 0x10;
+        /// Global Capabilities 2 (`AZX_REG_GCAP2`).
+        GCAP2: u16 = 0x12;
+        /// Linked List Capabilities Header: offset of the first capability
+        /// structure (`AZX_REG_LLCH`, Skylake+).
+        LLCH: u16 = 0x14;
+        /// Output Stream Payload Capability.
+        OUTSTRMPAY: u16 = 0x18;
+        /// Input Stream Payload Capability.
+        INSTRMPAY: u16 = 0x1a;
+        /// Interrupt Control.
+        INTCTL: Intctl = 0x20, unordered;
+        /// Interrupt Status.
+        INTSTS: Intsts = 0x24, unordered;
+        /// Wall Clock Counter: 24 MHz, free running (`AZX_REG_WALLCLK`).
+        WALLCLK: u32 = 0x30;
+        /// Stream Synchronization on old ICH controllers (`AZX_REG_OLD_SSYNC`).
+        OLD_SSYNC: u32 = 0x34;
+        /// Stream Synchronization (`AZX_REG_SSYNC`): one bit per stream.
+        SSYNC: u32 = 0x38;
+        /// CORB Lower Base Address (128-byte aligned).
+        CORBLBASE: u32 = 0x40;
+        /// CORB Upper Base Address.
+        CORBUBASE: u32 = 0x44;
+        /// CORB Write Pointer: the doorbell that publishes verbs.
+        CORBWP: Corbwp = 0x48;
+        /// CORB Read Pointer.
+        CORBRP: Corbrp = 0x4a;
+        /// CORB Control.
+        CORBCTL: Corbctl = 0x4c;
+        /// CORB Status.
+        CORBSTS: Corbsts = 0x4d, unordered;
+        /// CORB Size.
+        CORBSIZE: RingSize = 0x4e;
+        /// RIRB Lower Base Address (128-byte aligned).
+        RIRBLBASE: u32 = 0x50;
+        /// RIRB Upper Base Address.
+        RIRBUBASE: u32 = 0x54;
+        /// RIRB Write Pointer.
+        RIRBWP: Rirbwp = 0x58;
+        /// Response Interrupt Count (`AZX_REG_RINTCNT`): raise
+        /// `RIRBSTS.IRQ` after this many responses (0 means 256).
+        RINTCNT: u16 = 0x5a;
+        /// RIRB Control.
+        RIRBCTL: Rirbctl = 0x5c;
+        /// RIRB Status.
+        RIRBSTS: Rirbsts = 0x5d, unordered;
+        /// RIRB Size.
+        RIRBSIZE: RingSize = 0x5e;
+        /// Immediate Command Output Interface (`AZX_REG_IC`, ICOI): the verb.
+        IC: u32 = 0x60;
+        /// Immediate Response Input Interface (`AZX_REG_IR`, ICII): the response.
+        IR: u32 = 0x64;
+        /// Immediate Command Status (`AZX_REG_IRS`, ICIS).
+        IRS: Irs = 0x68;
+        /// DMA Position Lower Base Address.
+        DPLBASE: Dplbase = 0x70;
+        /// DMA Position Upper Base Address.
+        DPUBASE: u32 = 0x74;
+        // SD_STS before SD_CTL: lookups take the first row that covers an
+        // offset, and the status byte sits inside the control dword.
+        /// Stream descriptor status (`SD_STS`), stream 0's.
+        SD_STS: SdSts = SD_BASE + 0x03, array(MAX_STREAMS, SD_STRIDE), unordered;
+        /// Stream descriptor control (`SD_CTL`), stream 0's.
+        SD_CTL: SdCtl = SD_BASE, array(MAX_STREAMS, SD_STRIDE);
+        /// Link Position in Buffer (`SD_LPIB`), stream 0's.
+        SD_LPIB: u32 = SD_BASE + 0x04, array(MAX_STREAMS, SD_STRIDE);
+        /// Cyclic Buffer Length (`SD_CBL`), stream 0's.
+        SD_CBL: u32 = SD_BASE + 0x08, array(MAX_STREAMS, SD_STRIDE);
+        /// Last Valid Index (`SD_LVI`), stream 0's.
+        SD_LVI: u16 = SD_BASE + 0x0c, array(MAX_STREAMS, SD_STRIDE);
+        /// FIFO Size (`SD_FIFOSIZE`), stream 0's.
+        SD_FIFOSIZE: u16 = SD_BASE + 0x10, array(MAX_STREAMS, SD_STRIDE);
+        /// Stream Format (`SD_FORMAT`), stream 0's.
+        SD_FORMAT: StreamFormat = SD_BASE + 0x12, array(MAX_STREAMS, SD_STRIDE);
+        /// BDL Pointer Lower (`SD_BDLPL`), stream 0's.
+        SD_BDLPL: u32 = SD_BASE + 0x18, array(MAX_STREAMS, SD_STRIDE);
+        /// BDL Pointer Upper (`SD_BDLPU`), stream 0's.
+        SD_BDLPU: u32 = SD_BASE + 0x1c, array(MAX_STREAMS, SD_STRIDE);
+    }
+}
+
+/// Stream descriptor blocks `INTCTL`'s stream bits can address
+/// (`AZX_INT_ALL_STREAM` is 30 bits).
+pub const MAX_STREAMS: usize = 30;
 
 /// `INTCTL`/`INTSTS` stream bits (`AZX_INT_ALL_STREAM`).
 pub const INT_ALL_STREAM: u32 = 0x3fff_ffff;
@@ -416,36 +449,43 @@ pub const SD_FIFOSIZE_MASK: u16 = 0xffff;
 
 /// Registers within a stream descriptor block (offsets from [`sd_base`]).
 pub mod sd {
-    use super::{Reg, SdCtl, SdSts, StreamFormat};
+    use super::{SdCtl, SdSts, StreamFormat};
 
-    /// Control (3 bytes) plus status, as one dword (`AZX_REG_SD_CTL`).
-    pub const CTL: Reg<SdCtl> = Reg::new(0x00);
-    /// First byte of control: SRST, RUN, IOCE, FEIE, DEIE (Linux
-    /// `snd_hdac_stream_updateb(.., SD_CTL, ..)`).
-    pub const CTL_B: Reg<u8> = Reg::new(0x00);
-    /// Third byte of control: stripe, TP, DIR, STRM (`AZX_REG_SD_CTL_3B`).
-    pub const CTL_3B: Reg<u8> = Reg::new(0x02);
-    /// Status (`AZX_REG_SD_STS`).
-    pub const STS: Reg<SdSts> = Reg::new(0x03);
-    /// Link Position in Buffer (`AZX_REG_SD_LPIB`).
-    pub const LPIB: Reg<u32> = Reg::new(0x04);
-    /// Cyclic Buffer Length (`AZX_REG_SD_CBL`).
-    pub const CBL: Reg<u32> = Reg::new(0x08);
-    /// Last Valid Index (`AZX_REG_SD_LVI`): BDL entries minus one.
-    pub const LVI: Reg<u16> = Reg::new(0x0c);
-    /// FIFO Watermark (`AZX_REG_SD_FIFOW`).
-    pub const FIFOW: Reg<u16> = Reg::new(0x0e);
-    /// FIFO Size (`AZX_REG_SD_FIFOSIZE`): set by the controller once `FMT`
-    /// is programmed.
-    pub const FIFOSIZE: Reg<u16> = Reg::new(0x10);
-    /// Stream Format (`AZX_REG_SD_FORMAT`).
-    pub const FORMAT: Reg<StreamFormat> = Reg::new(0x12);
-    /// `AZX_REG_SD_FIFOL`.
-    pub const FIFOL: Reg<u16> = Reg::new(0x14);
-    /// BDL Pointer Lower (`AZX_REG_SD_BDLPL`, 128-byte aligned).
-    pub const BDLPL: Reg<u32> = Reg::new(0x18);
-    /// BDL Pointer Upper (`AZX_REG_SD_BDLPU`).
-    pub const BDLPU: Reg<u32> = Reg::new(0x1c);
+    hw::regs! {
+        /// One stream descriptor block (`AZX_REG_SD_*`), offsets within it.
+        pub map SD {
+            // The status and third control bytes first: lookups take the
+            // first row covering an offset, and both sit inside `CTL`.
+            /// Third byte of control: stripe, TP, DIR, STRM (`AZX_REG_SD_CTL_3B`).
+            CTL_3B: u8 = 0x02;
+            /// Status (`AZX_REG_SD_STS`).
+            STS: SdSts = 0x03, unordered;
+            /// Control (3 bytes) plus status, as one dword (`AZX_REG_SD_CTL`).
+            CTL: SdCtl = 0x00;
+            /// First byte of control: SRST, RUN, IOCE, FEIE, DEIE (Linux
+            /// `snd_hdac_stream_updateb(.., SD_CTL, ..)`).
+            CTL_B: u8 = 0x00;
+            /// Link Position in Buffer (`AZX_REG_SD_LPIB`).
+            LPIB: u32 = 0x04;
+            /// Cyclic Buffer Length (`AZX_REG_SD_CBL`).
+            CBL: u32 = 0x08;
+            /// Last Valid Index (`AZX_REG_SD_LVI`): BDL entries minus one.
+            LVI: u16 = 0x0c;
+            /// FIFO Watermark (`AZX_REG_SD_FIFOW`).
+            FIFOW: u16 = 0x0e;
+            /// FIFO Size (`AZX_REG_SD_FIFOSIZE`): set by the controller once
+            /// `FMT` is programmed.
+            FIFOSIZE: u16 = 0x10;
+            /// Stream Format (`AZX_REG_SD_FORMAT`).
+            FORMAT: StreamFormat = 0x12;
+            /// `AZX_REG_SD_FIFOL`.
+            FIFOL: u16 = 0x14;
+            /// BDL Pointer Lower (`AZX_REG_SD_BDLPL`, 128-byte aligned).
+            BDLPL: u32 = 0x18;
+            /// BDL Pointer Upper (`AZX_REG_SD_BDLPU`).
+            BDLPU: u32 = 0x1c;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -590,6 +630,29 @@ mod tests {
         assert_eq!(sd::LPIB.offset, 0x04);
         assert_eq!(sd::FORMAT.offset, 0x12);
         assert_eq!(sd::BDLPL.offset, 0x18);
+    }
+
+    #[test]
+    fn maps_name_every_access() {
+        use hw::regmap::lookup;
+        let at = |off| lookup(HDA, off).map(|h| (h.reg.name, h.index));
+        assert_eq!(at(0x48), Some(("CORBWP", 0)));
+        assert_eq!(at(0x4a), Some(("CORBRP", 0)));
+        assert_eq!(
+            at(0x08),
+            Some(("GCTL", 0)),
+            "the dword row wins over GCTL_B"
+        );
+        assert_eq!(at(sd_base(4) + 0x03), Some(("SD_STS", 4)));
+        assert_eq!(at(sd_base(5) + 0x18), Some(("SD_BDLPL", 5)));
+        assert!(
+            !lookup(HDA, 0x24).unwrap().reg.ordered,
+            "INTSTS never publishes"
+        );
+        assert_eq!(SD_CTL.at(4, SD_STRIDE).offset, sd_base(4));
+        assert_eq!(lookup(sd::SD, 0x12).unwrap().reg.name, "FORMAT");
+        assert_eq!(lookup(sd::SD, 0x03).unwrap().reg.name, "STS");
+        assert_eq!(lookup(sd::SD, 0x00).unwrap().reg.name, "CTL");
     }
 
     #[test]

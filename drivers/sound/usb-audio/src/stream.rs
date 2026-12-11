@@ -23,7 +23,7 @@
 //!   its own DMA buffer and decodes their values for
 //!   [`Playback::feedback`].
 
-use hw::{BusAddr, DmaBuffer, Fence, Hal, Segment};
+use hw::{Barrier, BusAddr, DmaBuffer, Fence, Segment};
 use usb::host::{Completion, DeviceHandle, HostController, IsochStart, Transfer, TransferError};
 
 use crate::ctrl::Opened;
@@ -206,7 +206,7 @@ impl Playback {
         period_frames: u32,
     ) -> Result<Self, Invalid> {
         if opened.format.direction != Direction::Playback {
-            return Err(Invalid::Completion);
+            return Err(Invalid::Direction);
         }
         let stride = opened.frame_bytes;
         let max_packet = opened.sizer.maxframesize * stride;
@@ -319,11 +319,11 @@ impl Playback {
         let wrap = (self.pos + bytes).saturating_sub(self.ring.bytes);
         Some((
             Packet {
-                xfer: Transfer {
-                    endpoint: self.endpoint,
-                    data: Segment::new(self.ring.base.offset(u64::from(self.pos)), bytes),
-                    token: self.next_token,
-                },
+                xfer: Transfer::new(
+                    self.endpoint,
+                    Segment::new(self.ring.base.offset(u64::from(self.pos)), bytes),
+                    self.next_token,
+                ),
                 frames,
                 offset: self.pos,
                 wrap,
@@ -338,10 +338,10 @@ impl Playback {
     /// (see [`peek`](Self::peek)) or the host's ring is full (`Busy`);
     /// the state moves only when the host accepted the packet.
     #[inline]
-    pub fn submit_next<HC: HostController, H: Hal>(
+    pub fn submit_next<HC: HostController, B: Barrier>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
     ) -> Result<Option<Packet>, TransferError> {
         let Some((p, sizer)) = self.peek() else {
             return Ok(None);
@@ -365,10 +365,10 @@ impl Playback {
 
     /// Submit until the queue is full or nothing more can be sent;
     /// returns the number submitted.
-    pub fn fill<HC: HostController, H: Hal>(
+    pub fn fill<HC: HostController, B: Barrier>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
     ) -> Result<u32, TransferError> {
         let mut n = 0;
         while self.submit_next(host, hal)?.is_some() {
@@ -439,7 +439,7 @@ impl Capture {
         period_frames: u32,
     ) -> Result<Self, Invalid> {
         if opened.format.direction != Direction::Capture {
-            return Err(Invalid::Completion);
+            return Err(Invalid::Direction);
         }
         let packet_bytes = opened.sizer.curpacksize;
         if ring.slots == 0 || ring.slot_bytes < packet_bytes {
@@ -487,21 +487,21 @@ impl Capture {
     /// Post the next free slot (`prepare_inbound_urb`). `Ok(false)` when
     /// every slot is in flight or the host is `Busy`.
     #[inline]
-    pub fn submit_next<HC: HostController, H: Hal>(
+    pub fn submit_next<HC: HostController, B: Barrier>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
     ) -> Result<bool, TransferError> {
         if self.inflight.len() >= usize::from(self.ring.slots) {
             return Ok(false);
         }
         let slot = self.next_slot;
         let off = u32::from(slot) * self.ring.slot_bytes;
-        let xfer = Transfer {
-            endpoint: self.endpoint,
-            data: Segment::new(self.ring.base.offset(u64::from(off)), self.packet_bytes),
-            token: self.next_token,
-        };
+        let xfer = Transfer::new(
+            self.endpoint,
+            Segment::new(self.ring.base.offset(u64::from(off)), self.packet_bytes),
+            self.next_token,
+        );
         match host.submit_isoch(hal, self.dev, xfer, IsochStart::Asap) {
             Ok(()) => {}
             Err(TransferError::Busy) => return Ok(false),
@@ -514,10 +514,10 @@ impl Capture {
     }
 
     /// Post until every slot is in flight; returns the number posted.
-    pub fn fill<HC: HostController, H: Hal>(
+    pub fn fill<HC: HostController, B: Barrier>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
     ) -> Result<u32, TransferError> {
         let mut n = 0;
         while self.submit_next(host, hal)? {
@@ -531,7 +531,7 @@ impl Capture {
     /// them. A packet longer than posted is dropped ("exceeds length,
     /// dropping"); a partial frame is cut ("Corrected urb data len").
     #[inline]
-    pub fn complete<H: Hal>(&mut self, hal: &H, c: &Completion) -> Option<Captured> {
+    pub fn complete<B: Barrier>(&mut self, hal: &B, c: &Completion) -> Option<Captured> {
         if c.device != self.dev || c.endpoint != self.endpoint {
             return None;
         }
@@ -614,21 +614,21 @@ impl<D: DmaBuffer> SyncEndpoint<D> {
     }
 
     /// Keep [`SYNC_URBS`] packets queued; returns the number submitted.
-    pub fn fill<HC: HostController, H: Hal>(
+    pub fn fill<HC: HostController, B: Barrier>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
     ) -> Result<u32, TransferError> {
         let mut n = 0;
         while self.inflight.len() < SYNC_URBS {
             let slot = self.next_slot;
             let off = usize::from(slot) * 4;
             self.buf.sync_for_device(off, 4);
-            let xfer = Transfer {
-                endpoint: self.info.endpoint,
-                data: Segment::new(self.buf.bus_addr_at(off), self.len),
-                token: self.next_token,
-            };
+            let xfer = Transfer::new(
+                self.info.endpoint,
+                Segment::new(self.buf.bus_addr_at(off), self.len),
+                self.next_token,
+            );
             match host.submit_isoch(hal, self.dev, xfer, IsochStart::Asap) {
                 Ok(()) => {}
                 Err(TransferError::Busy) => break,
@@ -646,7 +646,7 @@ impl<D: DmaBuffer> SyncEndpoint<D> {
     /// none for an error, fewer than 3 bytes, or zero). `None` also for a
     /// completion that is not this endpoint's next packet.
     #[inline]
-    pub fn complete<H: Hal>(&mut self, hal: &H, c: &Completion) -> Option<u32> {
+    pub fn complete<B: Barrier>(&mut self, hal: &B, c: &Completion) -> Option<u32> {
         if c.device != self.dev || c.endpoint != self.info.endpoint {
             return None;
         }

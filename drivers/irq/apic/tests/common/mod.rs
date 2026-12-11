@@ -2,11 +2,13 @@
 //! to them.
 #![allow(dead_code, unreachable_pub)]
 
+use apic::Timeouts;
 use apic::wire::cpuid::{CpuId, Features, Vendor};
 use apic::{Config, IoApic, LocalApic, X2Apic, XApic};
 use apic_model::{ApicModel, IOAPIC_BASE, ModelConfig, ModelMsr};
-use hw::{BusAddr, Window};
-use sim::{Sim, SimMmio};
+use hw::Window;
+use hw::time::{ms, us};
+use sim::{DMA_BASE, Sim, SimMmio};
 
 pub type S = Sim<ApicModel>;
 pub type Regs = SimMmio<ApicModel>;
@@ -44,14 +46,28 @@ pub struct World {
     pub io: Io,
 }
 
-pub fn world(model: ModelConfig) -> World {
-    world_with(model, |c| c)
+/// Linux's bounds with the IPI wait shortened (the model sends in
+/// microseconds).
+pub fn fast() -> Timeouts {
+    Timeouts {
+        icr_idle: hw::Bound::new(ms(5), us(100)),
+        ..Timeouts::LINUX
+    }
 }
 
-pub fn world_with(model: ModelConfig, tweak: impl FnOnce(Config) -> Config) -> World {
-    let sim = Sim::new(ApicModel::new(model), BusAddr(0x10_0000));
+/// What Linux decides for the boot CPU of the machine `model` builds
+/// (`Config::for_cpu` with the model's `APIC_LVR` version).
+pub fn config(model: &ModelConfig) -> Config {
+    Config::for_cpu(&cpu(), features(model), true, model.version)
+}
+
+pub fn world(model: ModelConfig) -> World {
+    world_with(model, config(&model))
+}
+
+pub fn world_with(model: ModelConfig, cfg: Config) -> World {
+    let sim = Sim::new(ApicModel::new(model), DMA_BASE);
     let regs = XApic(sim.mmio());
-    let cfg = tweak(Config::for_regs(&regs, &cpu(), features(&model), true));
     let apic = LocalApic::new(regs, cfg).expect("local APIC attaches");
     let io = IoApic::new(Window::new(sim.mmio(), IOAPIC_BASE), 0, false).expect("I/O APIC");
     World { sim, cfg, apic, io }
@@ -74,7 +90,7 @@ pub struct World2 {
 }
 
 pub fn world_x2(model: ModelConfig, cpu_index: usize) -> World2 {
-    let sim = Sim::new(ApicModel::new(model), BusAddr(0x10_0000));
+    let sim = Sim::new(ApicModel::new(model), DMA_BASE);
     let msr = ModelMsr::new(&sim, cpu_index);
     let f = features(&model);
     apic::mode::enable_x2apic(&msr, &f).expect("x2APIC on");

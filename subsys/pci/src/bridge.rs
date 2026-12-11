@@ -6,7 +6,7 @@
 
 use core::time::Duration;
 
-use hw::{Hal, PciConfig};
+use hw::{PciConfig, Sleep};
 
 use crate::regs::{
     PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET, PCI_BRIDGE_CTL_MASTER_ABORT, PCI_IO_BASE,
@@ -192,7 +192,7 @@ pub fn restore_control<C: PciConfig + ?Sized>(cfg: &C, bctl: u16) {
 /// Double this to 2ms"), release. The caller then waits for the secondary
 /// bus (`pci_bridge_wait_for_secondary_bus()`, see
 /// [`crate::device::Device::wait_for_secondary_bus`]).
-pub async fn reset_secondary_bus<H: Hal + ?Sized, C: PciConfig + ?Sized>(
+pub async fn reset_secondary_bus<H: Sleep + ?Sized, C: PciConfig + ?Sized>(
     hal: &H,
     cfg: &C,
     trst: Duration,

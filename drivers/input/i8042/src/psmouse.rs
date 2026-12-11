@@ -13,10 +13,10 @@
 //! | [`Mouse::activate`], [`deactivate`](Mouse::deactivate) | `psmouse_activate`, `psmouse_deactivate` |
 //! | [`Mouse::receive_byte`] | `ps2_interrupt` → `psmouse_receive_byte` → `psmouse_handle_byte` → `psmouse_process_byte` |
 
-use hw::{Hal, log};
+use hw::{Diag, Sleep, ignore, lifecycle, log};
 
-use crate::ctrl::{PSMOUSE_RESETAFTER, Timeouts};
-use crate::error::{Error, Result};
+use crate::ctrl::Config;
+use crate::error::{Fault, Result, Step};
 use crate::ps2::{self, Disposition, Ps2Dev, Ps2Port, Ps2Protocol, RxByte, RxFlags};
 use crate::wire::Cmd;
 use crate::wire::cmd::ret;
@@ -37,6 +37,21 @@ pub enum MouseState {
     /// Reporting; packets are decoded.
     Activated,
 }
+
+hw::staged! {
+    MouseState {
+        Ignore => Failed,
+        Initializing => Reset,
+        Resyncing => Failed,
+        CmdMode => Stopped,
+        Activated => Running,
+    }
+}
+
+/// `psmouse_resetafter`: out-of-sync packets before the mouse is
+/// reconnected (the default of [`MouseDecoder::resetafter`], which the
+/// caller may change on its value).
+pub const PSMOUSE_RESETAFTER: u8 = 5;
 
 /// What one received byte turned into (`psmouse_handle_byte`'s outcomes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +275,12 @@ impl Mouse {
         self.dec.set_state(state);
         self.ps2.reset();
     }
+    /// [`set_state`](Self::set_state) from the control path, reported as
+    /// an `Event::Entered` (the data path sets states silently).
+    fn enter<H: Diag>(&mut self, hal: &H, state: MouseState) {
+        lifecycle::enter(hal, &mut self.dec.state, state);
+        self.set_state(state);
+    }
 
     /// The data path: a byte from the controller's AUX port
     /// (`ps2_interrupt`): consumed by a command exchange, or decoded.
@@ -273,29 +294,29 @@ impl Mouse {
     }
 
     /// `ps2_command` on this mouse.
-    pub async fn command<H: Hal, P: Ps2Port<H>>(
+    pub async fn command<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         cmd: Cmd,
         param: &mut [u8],
     ) -> Result<()> {
-        ps2::command(hal, port, &mut self.ps2, &mut self.dec, t, cmd, param).await
+        ps2::command(hal, port, &mut self.ps2, &mut self.dec, cfg, cmd, param).await
     }
 
     /// `psmouse_reset`: `RESET_BAT` must answer `0xaa 0x00`.
-    pub async fn reset<H: Hal, P: Ps2Port<H>>(
+    pub async fn reset<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
     ) -> Result<()> {
         let mut param = [0u8; 2];
-        self.command(hal, port, t, Cmd::PSMOUSE_RESET_BAT, &mut param)
+        self.command(hal, port, cfg, Cmd::PSMOUSE_RESET_BAT, &mut param)
             .await?;
         if param[0] != ret::BAT && param[1] != ret::ID {
-            return Err(Error::NoDevice { got: param });
+            return Err(Fault::NoDevice { got: param }.into());
         }
         Ok(())
     }
@@ -303,48 +324,50 @@ impl Mouse {
     /// `psmouse_probe`: GETID must answer a mouse id (`0x00`, `0x03`,
     /// `0x04`, or `0xff` from a buggy Sunrex), then reset and disable so
     /// it generates nothing. Returns the id.
-    pub async fn probe<H: Hal, P: Ps2Port<H>>(
+    pub async fn probe<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
     ) -> Result<u8> {
         let mut param = [0xa5u8, 0];
-        self.command(hal, port, t, Cmd::PSMOUSE_GETID, &mut param)
+        self.command(hal, port, cfg, Cmd::PSMOUSE_GETID, &mut param)
             .await?;
         if !matches!(param[0], 0x00 | 0x03 | 0x04 | 0xff) {
-            return Err(Error::NoDevice { got: param });
+            return Err(Fault::NoDevice { got: param }.into());
         }
         let id = param[0];
         if let Err(e) = self
-            .command(hal, port, t, Cmd::PSMOUSE_RESET_DIS, &mut [])
+            .command(hal, port, cfg, Cmd::PSMOUSE_RESET_DIS, &mut [])
             .await
         {
-            log!(hal, Warn, "i8042: psmouse: Failed to reset mouse: {e}");
+            log!(hal, Warn, "Failed to reset mouse: {e}");
         }
         Ok(id)
     }
 
     /// `intellimouse_detect`: the rate sequence 200, 100, 80 then GETID
     /// must answer 3. On success the decoder switches to 4-byte packets.
-    pub async fn intellimouse_detect<H: Hal, P: Ps2Port<H>>(
+    pub async fn intellimouse_detect<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         set_properties: bool,
     ) -> Result<()> {
         for rate in [200u8, 100, 80] {
-            let _ = self
-                .command(hal, port, t, Cmd::PSMOUSE_SETRATE, &mut [rate])
+            let r = self
+                .command(hal, port, cfg, Cmd::PSMOUSE_SETRATE, &mut [rate])
                 .await;
+            ignore(hal, Step::MouseDetect, r);
         }
         let mut param = [0u8; 2];
-        let _ = self
-            .command(hal, port, t, Cmd::PSMOUSE_GETID, &mut param)
+        let r = self
+            .command(hal, port, cfg, Cmd::PSMOUSE_GETID, &mut param)
             .await;
+        ignore(hal, Step::MouseDetect, r);
         if param[0] != 3 {
-            return Err(Error::NoDevice { got: param });
+            return Err(Fault::NoDevice { got: param }.into());
         }
         if set_properties {
             self.dec.protocol = MouseProtocol::IntelliMouse;
@@ -355,30 +378,34 @@ impl Mouse {
     /// `im_explorer_detect`: after the IntelliMouse sequence, 200, 200, 80
     /// then GETID must answer 4; then 200, 80, 40 enables horizontal
     /// scrolling on an IntelliMouse 4.0.
-    pub async fn im_explorer_detect<H: Hal, P: Ps2Port<H>>(
+    pub async fn im_explorer_detect<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         set_properties: bool,
     ) -> Result<()> {
-        let _ = self.intellimouse_detect(hal, port, t, false).await;
+        let r = self.intellimouse_detect(hal, port, cfg, false).await;
+        ignore(hal, Step::MouseDetect, r);
         for rate in [200u8, 200, 80] {
-            let _ = self
-                .command(hal, port, t, Cmd::PSMOUSE_SETRATE, &mut [rate])
+            let r = self
+                .command(hal, port, cfg, Cmd::PSMOUSE_SETRATE, &mut [rate])
                 .await;
+            ignore(hal, Step::MouseDetect, r);
         }
         let mut param = [0u8; 2];
-        let _ = self
-            .command(hal, port, t, Cmd::PSMOUSE_GETID, &mut param)
+        let r = self
+            .command(hal, port, cfg, Cmd::PSMOUSE_GETID, &mut param)
             .await;
+        ignore(hal, Step::MouseDetect, r);
         if param[0] != 4 {
-            return Err(Error::NoDevice { got: param });
+            return Err(Fault::NoDevice { got: param }.into());
         }
         for rate in [200u8, 80, 40] {
-            let _ = self
-                .command(hal, port, t, Cmd::PSMOUSE_SETRATE, &mut [rate])
+            let r = self
+                .command(hal, port, cfg, Cmd::PSMOUSE_SETRATE, &mut [rate])
                 .await;
+            ignore(hal, Step::MouseDetect, r);
         }
         if set_properties {
             self.dec.protocol = MouseProtocol::Explorer;
@@ -389,20 +416,20 @@ impl Mouse {
     /// `psmouse_extensions` for the generic protocols: try the Explorer
     /// (which tries IntelliMouse first) when `max_proto` allows, else
     /// IntelliMouse, else bare PS/2. Records and returns the protocol.
-    pub async fn extensions<H: Hal, P: Ps2Port<H>>(
+    pub async fn extensions<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         max_proto: MouseProtocol,
     ) -> MouseProtocol {
         if max_proto == MouseProtocol::Explorer
-            && self.im_explorer_detect(hal, port, t, true).await.is_ok()
+            && self.im_explorer_detect(hal, port, cfg, true).await.is_ok()
         {
             return MouseProtocol::Explorer;
         }
         if max_proto != MouseProtocol::Ps2
-            && self.intellimouse_detect(hal, port, t, true).await.is_ok()
+            && self.intellimouse_detect(hal, port, cfg, true).await.is_ok()
         {
             return MouseProtocol::IntelliMouse;
         }
@@ -413,41 +440,41 @@ impl Mouse {
     }
 
     /// `psmouse_set_rate`: the report rate (rounded down to a standard one).
-    pub async fn set_rate<H: Hal, P: Ps2Port<H>>(
+    pub async fn set_rate<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         rate: u32,
     ) -> Result<()> {
         let r = rate_param(rate);
-        self.command(hal, port, t, Cmd::PSMOUSE_SETRATE, &mut [r])
+        self.command(hal, port, cfg, Cmd::PSMOUSE_SETRATE, &mut [r])
             .await?;
         self.rate = u32::from(r);
         Ok(())
     }
 
     /// `psmouse_set_resolution`: counts per inch (rounded to the table).
-    pub async fn set_resolution<H: Hal, P: Ps2Port<H>>(
+    pub async fn set_resolution<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         resolution: u32,
     ) -> Result<()> {
         let (p, res) = resolution_param(resolution);
-        self.command(hal, port, t, Cmd::PSMOUSE_SETRES, &mut [p])
+        self.command(hal, port, cfg, Cmd::PSMOUSE_SETRES, &mut [p])
             .await?;
         self.resolution = res;
         Ok(())
     }
 
     /// `psmouse_set_scale`: 1:1 or 2:1.
-    pub async fn set_scale<H: Hal, P: Ps2Port<H>>(
+    pub async fn set_scale<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         two_to_one: bool,
     ) -> Result<()> {
         let cmd = if two_to_one {
@@ -455,68 +482,76 @@ impl Mouse {
         } else {
             Cmd::PSMOUSE_SETSCALE11
         };
-        self.command(hal, port, t, cmd, &mut []).await
+        self.command(hal, port, cfg, cmd, &mut []).await
     }
 
     /// `psmouse_initialize`: rate, resolution, 1:1 scaling. Failures are
     /// ignored, as in Linux.
-    pub async fn initialize<H: Hal, P: Ps2Port<H>>(&mut self, hal: &H, port: &mut P, t: &Timeouts) {
-        let (rate, res) = (self.rate, self.resolution);
-        let _ = self.set_rate(hal, port, t, rate).await;
-        let _ = self.set_resolution(hal, port, t, res).await;
-        let _ = self.set_scale(hal, port, t, false).await;
-    }
-
-    /// `psmouse_activate`: enable reporting; the decoder goes to `Activated`.
-    pub async fn activate<H: Hal, P: Ps2Port<H>>(
+    pub async fn initialize<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
+    ) {
+        let (rate, res) = (self.rate, self.resolution);
+        let r = self.set_rate(hal, port, cfg, rate).await;
+        ignore(hal, Step::MouseInitialize, r);
+        let r = self.set_resolution(hal, port, cfg, res).await;
+        ignore(hal, Step::MouseInitialize, r);
+        let r = self.set_scale(hal, port, cfg, false).await;
+        ignore(hal, Step::MouseInitialize, r);
+    }
+
+    /// `psmouse_activate`: enable reporting; the decoder goes to `Activated`.
+    pub async fn activate<H: Sleep + Diag, P: Ps2Port<H>>(
+        &mut self,
+        hal: &H,
+        port: &mut P,
+        cfg: &Config,
     ) -> Result<()> {
         if let Err(e) = self
-            .command(hal, port, t, Cmd::PSMOUSE_ENABLE, &mut [])
+            .command(hal, port, cfg, Cmd::PSMOUSE_ENABLE, &mut [])
             .await
         {
-            log!(hal, Warn, "i8042: psmouse: Failed to enable mouse");
+            log!(hal, Warn, "Failed to enable mouse");
             return Err(e);
         }
-        self.set_state(MouseState::Activated);
+        self.enter(hal, MouseState::Activated);
         Ok(())
     }
 
     /// `psmouse_deactivate`: disable reporting; `CmdMode`.
-    pub async fn deactivate<H: Hal, P: Ps2Port<H>>(
+    pub async fn deactivate<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
     ) -> Result<()> {
         if let Err(e) = self
-            .command(hal, port, t, Cmd::PSMOUSE_DISABLE, &mut [])
+            .command(hal, port, cfg, Cmd::PSMOUSE_DISABLE, &mut [])
             .await
         {
-            log!(hal, Warn, "i8042: psmouse: Failed to deactivate mouse: {e}");
+            log!(hal, Warn, "Failed to deactivate mouse: {e}");
             return Err(e);
         }
-        self.set_state(MouseState::CmdMode);
+        self.enter(hal, MouseState::CmdMode);
         Ok(())
     }
 
     /// `psmouse_poll`: read one packet in remote mode (`POLL` with the
     /// packet size as result count).
-    pub async fn poll_packet<H: Hal, P: Ps2Port<H>>(
+    pub async fn poll_packet<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
     ) -> Result<MouseEvent> {
         let n = self.dec.protocol.packet_size();
         let mut packet = [0u8; 4];
         self.command(
             hal,
             port,
-            t,
+            cfg,
             Cmd::PSMOUSE_POLL.with_results(n as u8),
             &mut packet[..n],
         )

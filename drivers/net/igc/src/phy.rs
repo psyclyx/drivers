@@ -17,55 +17,61 @@
 //! Each Clause-22 transaction takes and releases the semaphore on its own,
 //! so an MMD access is five of them, exactly as Linux sequences it.
 
-use hw::{Hal, log};
+use hw::{Diag, Mmio, Sleep, wait};
 
 use crate::ctx::Hw;
 use crate::error::{Error, Invalid, Wait};
 use crate::mac::FcMode;
-use crate::regs::{CTRL, MANC, MDIC, Manc, Mdic, PHPM, Phpm};
-use crate::sem::Semaphore;
+use intel_eth::mdic::Mdic;
+
+use crate::ctx::Semaphore;
+use crate::error::Vocab;
+use crate::regs::{CTRL, MANC, Manc, PHPM, Phpm, swfw};
 
 /// PHY registers (`PHY_*`, `IGC_MMDAC`, `IGC_MMDAAD`, `IGC_GPHY_VERSION`,
 /// `IGC_ANEG_*`).
 pub mod reg {
-    /// Control (`PHY_CONTROL`).
-    pub const CONTROL: u32 = 0x00;
-    /// Status (`PHY_STATUS`).
-    pub const STATUS: u32 = 0x01;
+    use eth::mii;
+    use eth::mmd;
+
+    /// Control (`PHY_CONTROL`, `MII_BMCR`).
+    pub const CONTROL: u32 = mii::MII_BMCR as u32;
+    /// Status (`PHY_STATUS`, `MII_BMSR`).
+    pub const STATUS: u32 = mii::MII_BMSR as u32;
     /// Id word 1 (`PHY_ID1`).
-    pub const ID1: u32 = 0x02;
+    pub const ID1: u32 = mii::MII_PHYSID1 as u32;
     /// Id word 2 (`PHY_ID2`).
-    pub const ID2: u32 = 0x03;
-    /// Autoneg advertisement (`PHY_AUTONEG_ADV`).
-    pub const AUTONEG_ADV: u32 = 0x04;
-    /// Link partner ability (`PHY_LP_ABILITY`).
-    pub const LP_ABILITY: u32 = 0x05;
-    /// 1000BASE-T control (`PHY_1000T_CTRL`).
-    pub const CTRL_1000T: u32 = 0x09;
-    /// 1000BASE-T status (`PHY_1000T_STATUS`).
-    pub const STATUS_1000T: u32 = 0x0A;
-    /// MMD access control (`IGC_MMDAC`).
-    pub const MMDAC: u32 = 13;
-    /// MMD access address/data (`IGC_MMDAAD`).
-    pub const MMDAAD: u32 = 14;
+    pub const ID2: u32 = mii::MII_PHYSID2 as u32;
+    /// Autoneg advertisement (`PHY_AUTONEG_ADV`, `MII_ADVERTISE`).
+    pub const AUTONEG_ADV: u32 = mii::MII_ADVERTISE as u32;
+    /// Link partner ability (`PHY_LP_ABILITY`, `MII_LPA`).
+    pub const LP_ABILITY: u32 = mii::MII_LPA as u32;
+    /// 1000BASE-T control (`PHY_1000T_CTRL`, `MII_CTRL1000`).
+    pub const CTRL_1000T: u32 = mii::MII_CTRL1000 as u32;
+    /// 1000BASE-T status (`PHY_1000T_STATUS`, `MII_STAT1000`).
+    pub const STATUS_1000T: u32 = mii::MII_STAT1000 as u32;
+    /// MMD access control (`IGC_MMDAC`, `MII_MMD_CTRL`).
+    pub const MMDAC: u32 = mii::MII_MMD_CTRL as u32;
+    /// MMD access address/data (`IGC_MMDAAD`, `MII_MMD_DATA`).
+    pub const MMDAAD: u32 = mii::MII_MMD_DATA as u32;
     /// gPHY firmware version (`IGC_GPHY_VERSION`).
     pub const GPHY_VERSION: u32 = 0x1E;
     /// `MAX_PHY_REG_ADDRESS`.
-    pub const MAX_ADDRESS: u32 = 0x1F;
+    pub const MAX_ADDRESS: u32 = intel_eth::mdic::MAX_PHY_REG_ADDRESS;
     /// The auto-negotiation MMD (`STANDARD_AN_REG_MASK`).
-    pub const MMD_AN: u32 = 7;
+    pub const MMD_AN: u32 = mmd::MDIO_MMD_AN as u32;
     /// `MMD_DEVADDR_SHIFT`.
     pub const MMD_SHIFT: u32 = 16;
     /// MULTI-GBASE-T AN control, 7.32 (`IGC_ANEG_MULTIGBT_AN_CTRL`).
-    pub const ANEG_MULTIGBT_AN_CTRL: u16 = 0x0020;
+    pub const ANEG_MULTIGBT_AN_CTRL: u16 = mmd::MDIO_AN_10GBT_CTRL;
     /// EEE advertisement 1, 7.60 (`IGC_ANEG_EEE_AB1`).
-    pub const ANEG_EEE_AB1: u16 = 0x003C;
+    pub const ANEG_EEE_AB1: u16 = mmd::MDIO_AN_EEE_ADV;
     /// EEE link-partner ability 1, 7.61 (`IGC_ANEG_EEE_LP_AB1`).
-    pub const ANEG_EEE_LP_AB1: u16 = 0x003D;
+    pub const ANEG_EEE_LP_AB1: u16 = mmd::MDIO_AN_EEE_LPABLE;
     /// EEE advertisement 2, 7.62 (`IGC_ANEG_EEE_AB2`).
-    pub const ANEG_EEE_AB2: u16 = 0x003E;
+    pub const ANEG_EEE_AB2: u16 = mmd::MDIO_AN_EEE_ADV2;
     /// EEE link-partner ability 2, 7.63 (`IGC_ANEG_EEE_LP_AB2`).
-    pub const ANEG_EEE_LP_AB2: u16 = 0x003F;
+    pub const ANEG_EEE_LP_AB2: u16 = mmd::MDIO_AN_EEE_LPABLE2;
 
     /// The register name for `reg` in MMD `dev`
     /// (`dev << MMD_DEVADDR_SHIFT | reg`).
@@ -74,58 +80,6 @@ pub mod reg {
     pub const fn mmd(dev: u32, reg: u16) -> u32 {
         (dev << MMD_SHIFT) | reg as u32
     }
-}
-
-/// Register bits (`MII_CR_*`, `MII_SR_*`, `NWAY_*`, `CR_1000T_*`,
-/// `CR_2500T_FD_CAPS`, `SR_1000T_*`, `IGC_MMDAC_FUNC_DATA`,
-/// `IGC_*EEE_*_MASK`).
-pub mod mii {
-    /// Speed select bits 6 and 13 (`MII_CR_SPEED_MASK`).
-    pub const CR_SPEED_MASK: u16 = (1 << 6) | (1 << 13);
-    /// 100 Mb/s (`MII_CR_SPEED_100`).
-    pub const CR_SPEED_100: u16 = 1 << 13;
-    /// Full duplex (`MII_CR_DUPLEX_EN`).
-    pub const CR_FULL_DUPLEX: u16 = 1 << 8;
-    /// Restart autoneg.
-    pub const CR_RESTART_AUTO_NEG: u16 = 0x0200;
-    /// Power down.
-    pub const CR_POWER_DOWN: u16 = 0x0800;
-    /// Autoneg enable.
-    pub const CR_AUTO_NEG_EN: u16 = 0x1000;
-    /// Reset (IEEE 802.3 22.2.4.1.1; not used by igc, the model honours it).
-    pub const CR_RESET: u16 = 0x8000;
-    /// Link status.
-    pub const SR_LINK_STATUS: u16 = 0x0004;
-    /// Autoneg complete.
-    pub const SR_AUTONEG_COMPLETE: u16 = 0x0020;
-    /// 10T half (`NWAY_AR_10T_HD_CAPS`).
-    pub const AR_10T_HD: u16 = 0x0020;
-    /// 10T full.
-    pub const AR_10T_FD: u16 = 0x0040;
-    /// 100TX half.
-    pub const AR_100TX_HD: u16 = 0x0080;
-    /// 100TX full.
-    pub const AR_100TX_FD: u16 = 0x0100;
-    /// Pause (`NWAY_AR_PAUSE`, `NWAY_LPAR_PAUSE`).
-    pub const AR_PAUSE: u16 = 0x0400;
-    /// Asymmetric pause (`NWAY_AR_ASM_DIR`, `NWAY_LPAR_ASM_DIR`).
-    pub const AR_ASM_DIR: u16 = 0x0800;
-    /// 1000T half (`CR_1000T_HD_CAPS`).
-    pub const CR_1000T_HD: u16 = 0x0100;
-    /// 1000T full (`CR_1000T_FD_CAPS`).
-    pub const CR_1000T_FD: u16 = 0x0200;
-    /// 2500T full in 7.32 (`CR_2500T_FD_CAPS`).
-    pub const CR_2500T_FD: u16 = 0x0080;
-    /// Remote receiver OK (`SR_1000T_REMOTE_RX_STATUS`).
-    pub const SR_1000T_REMOTE_RX_STATUS: u16 = 0x1000;
-    /// `IGC_MMDAC_FUNC_DATA`: data, no post increment.
-    pub const MMDAC_FUNC_DATA: u16 = 0x4000;
-    /// EEE 100BASE-TX in 7.60/7.61 (`IGC_EEE_100BT_MASK`).
-    pub const EEE_100BT: u16 = 1 << 1;
-    /// EEE 1000BASE-T in 7.60/7.61 (`IGC_EEE_1000BT_MASK`).
-    pub const EEE_1000BT: u16 = 1 << 2;
-    /// EEE 2.5GBASE-T in 7.62/7.63 (`IGC_EEE_2500BT_MASK`).
-    pub const EEE_2500BT: u16 = 1 << 0;
 }
 
 /// `ADVERTISE_*`: the speed/duplex bits `autoneg_advertised` is made of.
@@ -184,15 +138,15 @@ impl ForcedSpeedDuplex {
 #[must_use]
 pub const fn forced_phy_ctrl(current: u16, f: ForcedSpeedDuplex) -> u16 {
     let mut c = current
-        & !(mii::CR_SPEED_MASK
-            | mii::CR_FULL_DUPLEX
-            | mii::CR_AUTO_NEG_EN
-            | mii::CR_RESTART_AUTO_NEG);
+        & !((eth::mii::BMCR_SPEED1000 | eth::mii::BMCR_SPEED100)
+            | eth::mii::BMCR_FULLDPLX
+            | eth::mii::BMCR_ANENABLE
+            | eth::mii::BMCR_ANRESTART);
     if f.is_100() {
-        c |= mii::CR_SPEED_100;
+        c |= eth::mii::BMCR_SPEED100;
     }
     if !f.is_half() {
-        c |= mii::CR_FULL_DUPLEX;
+        c |= eth::mii::BMCR_FULLDPLX;
     }
     c
 }
@@ -215,52 +169,45 @@ pub struct AutonegRegs {
 /// leaves alone stay. `fc == Default` is `-IGC_ERR_CONFIG` ("Flow control
 /// param set incorrectly"): it is resolved to `Full` before this runs.
 #[inline]
-pub const fn autoneg_regs(
-    read: AutonegRegs,
-    advertised: u16,
-    fc: FcMode,
-) -> Result<AutonegRegs, Error> {
-    let mut adv =
-        read.adv & !(mii::AR_100TX_FD | mii::AR_100TX_HD | mii::AR_10T_FD | mii::AR_10T_HD);
-    let mut c1000 = read.ctrl_1000t & !(mii::CR_1000T_HD | mii::CR_1000T_FD);
+pub const fn autoneg_regs(read: AutonegRegs, advertised: u16, fc: FcMode) -> AutonegRegs {
+    let mut adv = read.adv
+        & !(eth::mii::ADVERTISE_100FULL
+            | eth::mii::ADVERTISE_100HALF
+            | eth::mii::ADVERTISE_10FULL
+            | eth::mii::ADVERTISE_10HALF);
+    let mut c1000 =
+        read.ctrl_1000t & !(eth::mii::ADVERTISE_1000HALF | eth::mii::ADVERTISE_1000FULL);
     let mut mg = read.multigbt;
     if advertised & advertise::HALF_10 != 0 {
-        adv |= mii::AR_10T_HD;
+        adv |= eth::mii::ADVERTISE_10HALF;
     }
     if advertised & advertise::FULL_10 != 0 {
-        adv |= mii::AR_10T_FD;
+        adv |= eth::mii::ADVERTISE_10FULL;
     }
     if advertised & advertise::HALF_100 != 0 {
-        adv |= mii::AR_100TX_HD;
+        adv |= eth::mii::ADVERTISE_100HALF;
     }
     if advertised & advertise::FULL_100 != 0 {
-        adv |= mii::AR_100TX_FD;
+        adv |= eth::mii::ADVERTISE_100FULL;
     }
     if advertised & advertise::FULL_1000 != 0 {
-        c1000 |= mii::CR_1000T_FD;
+        c1000 |= eth::mii::ADVERTISE_1000FULL;
     }
     if advertised & advertise::FULL_2500 != 0 {
-        mg |= mii::CR_2500T_FD;
+        mg |= eth::mmd::MDIO_AN_10GBT_CTRL_ADV2_5G;
     } else {
-        mg &= !mii::CR_2500T_FD;
+        mg &= !eth::mmd::MDIO_AN_10GBT_CTRL_ADV2_5G;
     }
-    match fc {
-        FcMode::None => adv &= !(mii::AR_ASM_DIR | mii::AR_PAUSE),
-        // "there really isn't a way to advertise that we are capable of Rx
-        // Pause ONLY, we will advertise that we support both symmetric and
-        // asymmetric Rx PAUSE" and trim later.
-        FcMode::RxPause | FcMode::Full => adv |= mii::AR_ASM_DIR | mii::AR_PAUSE,
-        FcMode::TxPause => {
-            adv |= mii::AR_ASM_DIR;
-            adv &= !mii::AR_PAUSE;
-        }
-        FcMode::Default => return Err(Error::Config("Flow control param set incorrectly")),
-    }
-    Ok(AutonegRegs {
+    // "there really isn't a way to advertise that we are capable of Rx
+    // Pause ONLY, we will advertise that we support both symmetric and
+    // asymmetric Rx PAUSE" and trim later.
+    adv &= !(eth::mii::ADVERTISE_PAUSE_ASYM | eth::mii::ADVERTISE_PAUSE_CAP);
+    adv |= intel_eth::fc::advertisement(fc);
+    AutonegRegs {
         adv,
         ctrl_1000t: c1000,
         multigbt: mg,
-    })
+    }
 }
 
 /// The integrated PHY.
@@ -303,93 +250,41 @@ impl Phy {
 
     // --- MDIC (semaphore held by the caller) ---
 
-    /// `igc_read_phy_reg_mdic()`.
-    pub async fn mdic_read<H: Hal>(&self, hw: &Hw<'_, H>, offset: u32) -> Result<u16, Error> {
-        if offset > reg::MAX_ADDRESS {
-            return Err(Invalid::PhyRegister(offset).into());
-        }
-        hw.write(
-            MDIC,
-            Mdic(0)
-                .with(Mdic::REG, offset)
-                .with(Mdic::PHY, u32::from(self.addr))
-                .with(Mdic::OP, Mdic::OP_READ),
-        );
-        let m = Self::mdic_wait_ready(hw).await?;
-        if m.is_set(Mdic::ERROR) {
-            log!(hw.hal, Debug, "igc: MDI Error");
-            return Err(Error::MdicError { reg: offset as u8 });
-        }
-        Ok(m.get(Mdic::DATA) as u16)
-    }
-
-    /// `igc_write_phy_reg_mdic()`.
-    pub async fn mdic_write<H: Hal>(
-        &self,
-        hw: &Hw<'_, H>,
-        offset: u32,
-        data: u16,
-    ) -> Result<(), Error> {
-        if offset > reg::MAX_ADDRESS {
-            return Err(Invalid::PhyRegister(offset).into());
-        }
-        hw.write(
-            MDIC,
-            Mdic(0)
-                .with(Mdic::DATA, u32::from(data))
-                .with(Mdic::REG, offset)
-                .with(Mdic::PHY, u32::from(self.addr))
-                .with(Mdic::OP, Mdic::OP_WRITE),
-        );
-        let m = Self::mdic_wait_ready(hw).await?;
-        if m.is_set(Mdic::ERROR) {
-            log!(hw.hal, Debug, "igc: MDI Error");
-            return Err(Error::MdicError { reg: offset as u8 });
-        }
-        Ok(())
-    }
-
-    /// "Poll the ready bit to see if the MDI read completed": Linux sleeps
-    /// before the first read, so does this.
-    async fn mdic_wait_ready<H: Hal>(hw: &Hw<'_, H>) -> Result<Mdic, Error> {
-        let t = hw.t;
-        hw.sleep(t.mdic_poll).await;
-        hw.wait_bit(
-            Wait::MdicReady,
-            MDIC,
-            Mdic::READY,
-            true,
-            t.mdic_ready,
-            t.mdic_poll,
-        )
-        .await
+    /// The MDIC transaction for this PHY (`igc_read_phy_reg_mdic()` /
+    /// `igc_write_phy_reg_mdic()`): Linux sleeps one poll before the first
+    /// `READY` read ("Poll the ready bit to see if the MDI read
+    /// completed"), so does this.
+    fn mdic<H: ?Sized, M>(&self, hw: &Hw<'_, H, M>) -> Mdic<Vocab> {
+        Mdic::new(self.addr, hw.t.mdic).settle_first()
     }
 
     // --- GPY access ---
 
     /// One Clause-22 transaction under its own `PHY0` semaphore hold.
-    async fn c22<H: Hal>(
+    async fn c22<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u32,
         write: Option<u16>,
     ) -> Result<u16, Error> {
-        sem.acquire_phy(hw).await?;
+        sem.acquire_swfw_sync(hw.hal, hw.regs, swfw::PHY0_SM)
+            .await?;
+        let mdic = self.mdic(hw);
         let r = match write {
-            None => self.mdic_read(hw, offset).await,
-            Some(d) => self.mdic_write(hw, offset, d).await.map(|()| d),
+            None => mdic.read(hw.hal, hw.regs, offset).await,
+            Some(d) => mdic.write(hw.hal, hw.regs, offset, d).await.map(|()| d),
         };
-        sem.release_phy(hw).await;
+        sem.release_swfw_sync(hw.hal, hw.regs, swfw::PHY0_SM).await;
         r
     }
 
     /// `__igc_access_xmdio_reg()`: `MMDAC = dev`, `MMDAAD = addr`,
     /// `MMDAC = FUNC_DATA | dev`, the data through `MMDAAD`, then
     /// "Recalibrate the device back to 0".
-    async fn xmdio<H: Hal>(
+    async fn xmdio<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         addr: u16,
         dev: u16,
@@ -397,8 +292,13 @@ impl Phy {
     ) -> Result<u16, Error> {
         self.c22(hw, sem, reg::MMDAC, Some(dev)).await?;
         self.c22(hw, sem, reg::MMDAAD, Some(addr)).await?;
-        self.c22(hw, sem, reg::MMDAC, Some(mii::MMDAC_FUNC_DATA | dev))
-            .await?;
+        self.c22(
+            hw,
+            sem,
+            reg::MMDAC,
+            Some(eth::mii::MII_MMD_CTRL_NOINCR | dev),
+        )
+        .await?;
         let v = self.c22(hw, sem, reg::MMDAAD, write).await?;
         self.c22(hw, sem, reg::MMDAC, Some(0)).await?;
         Ok(v)
@@ -406,9 +306,9 @@ impl Phy {
 
     /// `igc_read_phy_reg_gpy()`: MMD 0 is one Clause-22 read; any other
     /// MMD goes through the `MMDAC`/`MMDAAD` window.
-    pub async fn read_reg<H: Hal>(
+    pub async fn read_reg<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u32,
     ) -> Result<u16, Error> {
@@ -425,9 +325,9 @@ impl Phy {
     }
 
     /// `igc_write_phy_reg_gpy()`.
-    pub async fn write_reg<H: Hal>(
+    pub async fn write_reg<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u32,
         data: u16,
@@ -449,9 +349,9 @@ impl Phy {
     // --- identification and reset ---
 
     /// `igc_get_phy_id()`.
-    pub async fn get_phy_id<H: Hal>(
+    pub async fn get_phy_id<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         let id1 = self.read_reg(hw, sem, reg::ID1).await?;
@@ -464,16 +364,16 @@ impl Phy {
 
     /// `igc_read_phy_fw_version()`: "NVM image version is reported as
     /// firmware version for i225 device" (PHY register 0x1E).
-    pub async fn fw_version<H: Hal>(
+    pub async fn fw_version<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<u16, Error> {
         self.read_reg(hw, sem, reg::GPHY_VERSION).await
     }
 
     /// `igc_check_reset_block()`: firmware forbids PHY resets.
-    pub fn reset_blocked<H: Hal>(hw: &Hw<'_, H>) -> bool {
+    pub fn reset_blocked<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) -> bool {
         hw.read(MANC).is_set(Manc::BLK_PHY_RST_ON_IDE)
     }
 
@@ -482,11 +382,16 @@ impl Phy {
     /// the internal PHY to report `PHPM.RST_COMP` ("SW should guarantee
     /// 100us for the completion of the PHY reset"); a timeout is only
     /// logged, as in Linux.
-    pub async fn hw_reset<H: Hal>(&self, hw: &Hw<'_, H>, sem: &mut Semaphore) -> Result<(), Error> {
+    pub async fn hw_reset<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        sem: &mut Semaphore,
+    ) -> Result<(), Error> {
         if Self::reset_blocked(hw) {
             return Ok(());
         }
-        sem.acquire_phy(hw).await?;
+        sem.acquire_swfw_sync(hw.hal, hw.regs, swfw::PHY0_SM)
+            .await?;
         let t = hw.t;
         let _ = hw.read(PHPM);
         let ctrl = hw.read(CTRL);
@@ -496,30 +401,26 @@ impl Phy {
         hw.write(CTRL, ctrl);
         hw.flush();
         hw.sleep(t.phy_reset_settle).await;
-        let r = hw
-            .wait_bit(
-                Wait::PhyResetComplete,
-                PHPM,
-                Phpm::RST_COMP,
-                true,
-                t.phy_reset_complete,
-                t.phy_reset_poll,
-            )
-            .await;
+        let r = wait::bit(
+            hw.hal,
+            Wait::PhyResetComplete,
+            hw.regs,
+            PHPM,
+            Phpm::RST_COMP,
+            true,
+            t.phy_reset_complete,
+        )
+        .await;
         match r {
-            Err(Error::ControllerGone) => {
-                sem.release_phy(hw).await;
-                return Err(Error::ControllerGone);
+            Err(wait::Waited::Gone { .. }) => {
+                sem.release_swfw_sync(hw.hal, hw.regs, swfw::PHY0_SM).await;
+                return Err(Error::Gone);
             }
-            Err(e) => log!(
-                hw.hal,
-                Debug,
-                "igc: Timeout is expired after a phy reset ({e})"
-            ),
+            Err(e) => hw::ignore(hw.hal, Wait::PhyResetComplete, Err::<(), _>(Error::from(e))),
             Ok(_) => {}
         }
         hw.sleep(t.phy_reset_settle).await;
-        sem.release_phy(hw).await;
+        sem.release_swfw_sync(hw.hal, hw.regs, swfw::PHY0_SM).await;
         Ok(())
     }
 
@@ -527,9 +428,9 @@ impl Phy {
 
     /// `igc_phy_setup_autoneg()`: read 4, 9 (if 1000 is in the mask) and
     /// 7.32 (if 2500 is), compute ([`autoneg_regs`]), write them back.
-    pub async fn setup_autoneg<H: Hal>(
+    pub async fn setup_autoneg<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         fc: FcMode,
     ) -> Result<AutonegRegs, Error> {
@@ -546,7 +447,7 @@ impl Phy {
         if self.autoneg_mask & advertise::FULL_2500 != 0 {
             read.multigbt = self.read_reg(hw, sem, mg_reg).await?;
         }
-        let w = autoneg_regs(read, self.autoneg_advertised, fc)?;
+        let w = autoneg_regs(read, self.autoneg_advertised, fc);
         self.write_reg(hw, sem, reg::AUTONEG_ADV, w.adv).await?;
         if self.autoneg_mask & advertise::FULL_1000 != 0 {
             self.write_reg(hw, sem, reg::CTRL_1000T, w.ctrl_1000t)
@@ -561,9 +462,9 @@ impl Phy {
     /// `igc_copper_link_autoneg()`: default an empty advertisement to the
     /// full mask, program it, and restart autonegotiation.
     /// (`autoneg_wait_to_complete` is never set on igc, so no wait.)
-    pub async fn copper_link_autoneg<H: Hal>(
+    pub async fn copper_link_autoneg<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         fc: FcMode,
     ) -> Result<(), Error> {
@@ -577,15 +478,15 @@ impl Phy {
             hw,
             sem,
             reg::CONTROL,
-            c | mii::CR_AUTO_NEG_EN | mii::CR_RESTART_AUTO_NEG,
+            c | eth::mii::BMCR_ANENABLE | eth::mii::BMCR_ANRESTART,
         )
         .await
     }
 
     /// `igc_force_speed_duplex()`.
-    pub async fn force_speed_duplex<H: Hal>(
+    pub async fn force_speed_duplex<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         f: ForcedSpeedDuplex,
     ) -> Result<(), Error> {
@@ -594,26 +495,30 @@ impl Phy {
             .await
     }
 
-    /// `igc_phy_has_link()`: up to `iterations` times read `PHY_STATUS`
+    /// `igc_phy_has_link()`: up to `bound`'s probe count (Linux's `iterations`) times read `PHY_STATUS`
     /// twice ("the link bit being sticky"), stopping at link; on a failed
     /// first read with a non-zero interval, wait and try again.
-    pub async fn has_link<H: Hal>(
+    pub async fn has_link<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
-        iterations: u32,
-        interval: core::time::Duration,
+        bound: Option<hw::Bound>,
     ) -> Result<bool, Error> {
+        // `None`: one look with no sleeps (`igc_check_for_copper_link()`'s
+        // `igc_phy_has_link(hw, 1, 0, ..)`).
+        let (iterations, interval) = bound.map_or((1, core::time::Duration::ZERO), |b| {
+            (crate::ctrl::attempts(b), b.poll)
+        });
         for _ in 0..iterations {
             let first = self.read_reg(hw, sem, reg::STATUS).await;
-            if matches!(first, Err(Error::ControllerGone)) {
-                return Err(Error::ControllerGone);
+            if matches!(first, Err(Error::Gone)) {
+                return Err(Error::Gone);
             }
             if first.is_err() && !interval.is_zero() {
                 hw.sleep(interval).await;
             }
             let s = self.read_reg(hw, sem, reg::STATUS).await?;
-            if s & mii::SR_LINK_STATUS != 0 {
+            if s & eth::mii::BMSR_LSTATUS != 0 {
                 return Ok(true);
             }
             hw.sleep(interval).await;
@@ -623,20 +528,24 @@ impl Phy {
 
     /// `igc_power_up_phy_copper()`: clear `PHY_CONTROL.POWER_DOWN` ("The
     /// PHY will retain its settings across a power down/up cycle").
-    pub async fn power_up<H: Hal>(&self, hw: &Hw<'_, H>, sem: &mut Semaphore) -> Result<(), Error> {
+    pub async fn power_up<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        sem: &mut Semaphore,
+    ) -> Result<(), Error> {
         let c = self.read_reg(hw, sem, reg::CONTROL).await?;
-        self.write_reg(hw, sem, reg::CONTROL, c & !mii::CR_POWER_DOWN)
+        self.write_reg(hw, sem, reg::CONTROL, c & !eth::mii::BMCR_PDOWN)
             .await
     }
 
     /// `igc_power_down_phy_copper()`.
-    pub async fn power_down<H: Hal>(
+    pub async fn power_down<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         let c = self.read_reg(hw, sem, reg::CONTROL).await?;
-        self.write_reg(hw, sem, reg::CONTROL, c | mii::CR_POWER_DOWN)
+        self.write_reg(hw, sem, reg::CONTROL, c | eth::mii::BMCR_PDOWN)
             .await?;
         hw.sleep(hw.t.power_down_settle).await;
         Ok(())
@@ -654,7 +563,7 @@ mod tests {
             ctrl_1000t: 0x0300,
             multigbt: 0x4080,
         };
-        let w = autoneg_regs(zero, advertise::ALL_2500, FcMode::Full).unwrap();
+        let w = autoneg_regs(zero, advertise::ALL_2500, FcMode::Full);
         assert_eq!(w.adv, 0x0001 | 0x01E0 | 0x0C00);
         assert_eq!(w.ctrl_1000t, 0x0200);
         assert_eq!(w.multigbt, 0x4080);
@@ -662,14 +571,12 @@ mod tests {
             zero,
             advertise::FULL_100 | advertise::HALF_1000,
             FcMode::TxPause,
-        )
-        .unwrap();
+        );
         assert_eq!(w.adv, 0x0001 | 0x0100 | 0x0800);
         assert_eq!(w.ctrl_1000t, 0, "1000 half is never advertised");
         assert_eq!(w.multigbt, 0x4000, "2500 cleared when not requested");
-        let w = autoneg_regs(zero, advertise::FULL_2500, FcMode::None).unwrap();
+        let w = autoneg_regs(zero, advertise::FULL_2500, FcMode::None);
         assert_eq!(w.adv & 0x0C00, 0);
-        assert!(autoneg_regs(zero, 0, FcMode::Default).is_err());
         assert_eq!(advertise::ALL_2500, 0xAF);
         assert_eq!(reg::mmd(7, 0x20), 0x0007_0020);
         assert_eq!(forced_phy_ctrl(0x3340, ForcedSpeedDuplex::Full100), 0x2100);

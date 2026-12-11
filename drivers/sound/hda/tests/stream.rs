@@ -6,14 +6,16 @@
 mod common;
 
 use common::*;
-use hda::ctrl::IrqStatus;
 use hda::quirks::{DelayMethod, PositionMethod};
 use hda::regs::{self, SdCtl, sd};
 use hda::stream::{Direction, PeriodGeometry, PositionVerdict};
 use hda::wire::BdlEntry;
 use hda::{Error, Invalid, StreamFormat};
 use hda_model::ModelConfig;
-use sim::{Access, DmaBuffer, Width};
+use hw::regmap::Width;
+use probe::query::find_from;
+use probe::{AsRecord, Record};
+use sim::DmaBuffer;
 
 const PERIOD: u32 = 4096;
 
@@ -50,7 +52,12 @@ fn prepare_programs_descriptor_like_linux() {
     let trace = sim.trace();
     // SRST set then cleared.
     let srst_set = find_write(&trace, base + sd::CTL_B.offset, |v| v & 1 == 1).unwrap();
-    let srst_clr = trace.iter().skip(srst_set).position(|a| matches!(a, Access::Write { offset, value, .. } if *offset == base + sd::CTL_B.offset && value & 1 == 0)).unwrap() + srst_set;
+    let ctl_b_write = |want: fn(u64) -> bool| {
+        move |r: &Record| {
+            r.is_write_to(base + sd::CTL_B.offset) && r.io().is_some_and(|io| want(io.value))
+        }
+    };
+    let srst_clr = find_from(&trace, srst_set, ctl_b_write(|v| v & 1 == 0)).unwrap();
     assert!(srst_set < srst_clr);
     // Then CTL with the tag, CBL, FMT (16-bit), LVI (16-bit), BDLPL/U, interrupt enables.
     let ctl = find_write(&trace, base + sd::CTL.offset, |v| (v >> 20) & 0xf == 5).unwrap();
@@ -65,22 +72,14 @@ fn prepare_programs_descriptor_like_linux() {
     let lvi = find_write(&trace, base + sd::LVI.offset, |v| v == 2).unwrap();
     let bdlpl = find_write(&trace, base + sd::BDLPL.offset, |v| v == s.bdl_bus_addr().0).unwrap();
     assert!(srst_clr < ctl && ctl < cbl && cbl < fmt && fmt < lvi && lvi < bdlpl);
-    assert!(matches!(
-        trace[fmt],
-        Access::Write {
-            width: Width::W16,
-            ..
-        }
-    ));
-    assert!(matches!(
-        trace[lvi],
-        Access::Write {
-            width: Width::W16,
-            ..
-        }
-    ));
-    let int_en = trace.iter().skip(bdlpl).position(|a| matches!(a, Access::Write { offset, value, .. } if *offset == base + sd::CTL_B.offset && value & 0x1c == 0x1c)).unwrap();
-    assert!(int_en > 0);
+    let width = |i: usize| trace[i].as_record().io().map(|io| io.width);
+    assert_eq!(width(fmt), Some(Width::W16));
+    assert_eq!(width(lvi), Some(Width::W16));
+    let int_en = find_from(&trace, bdlpl, ctl_b_write(|v| v & 0x1c == 0x1c)).unwrap();
+    assert!(int_en > bdlpl);
+    // The BDL was published before the engine was pointed at it.
+    let fence = find_from(&trace, srst_clr, Record::is_write_fence);
+    assert!(fence.is_some_and(|f| f < bdlpl), "fence before SD_BDLPL");
     // Position buffer enabled.
     let dpl = writes(&trace, regs::DPLBASE.offset);
     assert_eq!(dpl.last().unwrap().1 & 1, 1);
@@ -146,24 +145,21 @@ fn playback_periods_positions_and_wrap() {
         if !sim.irq_asserted() {
             continue;
         }
-        match ctrl.handle_irq(&sim) {
-            IrqStatus::Handled { streams, .. } if streams & (1 << 4) != 0 => {
-                let irq = s.ack_irq();
-                assert!(!irq.is_error());
-                if irq.completed {
-                    completions += 1;
-                    let v = s.position_ok(
-                        ctrl.wallclk(),
-                        ctrl.posbuf(),
-                        true,
-                        ctrl.bdl_pos_adj_active(),
-                    );
-                    verdicts.push(v);
-                    let (pos, _) = s.position(ctrl.posbuf());
-                    positions.push(pos);
-                }
-            }
-            other => panic!("{other:?}"),
+        let taken = ctrl.take_irq();
+        ctrl.on_irq(&sim, taken);
+        let irq = s.on_irq(taken).expect("only stream 4 interrupts");
+        assert!(!irq.is_error());
+        if irq.completed {
+            completions += 1;
+            let v = s.position_ok(
+                ctrl.wallclk(),
+                ctrl.posbuf(),
+                true,
+                ctrl.bdl_pos_adj_active(),
+            );
+            verdicts.push(v);
+            let (pos, _) = s.position(ctrl.posbuf());
+            positions.push(pos);
         }
     }
     assert!(completions >= 2, "{completions} completions, {positions:?}");
@@ -324,9 +320,9 @@ fn geometry_and_format_rejections() {
 
 #[test]
 fn lpib_position_fix_skips_the_position_buffer() {
-    let mut cfg = hda::Config::for_pci(QEMU_ID).unwrap();
+    let mut cfg = qemu_config();
     cfg.position_fix = Some(hda::PositionFix::Lpib);
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     assert!(!ctrl.uses_posbuf());
     bring_up(&sim, &mut ctrl);
     assert_eq!(
@@ -345,4 +341,36 @@ fn lpib_position_fix_skips_the_position_buffer() {
     assert_eq!(pos, s.lpib());
     assert_eq!(delay, 0);
     assert!(pos > 0);
+}
+
+/// `probe`'s auditors over bring-up, codec setup and a played buffer:
+/// every register write that follows a CPU write to DMA memory is fenced,
+/// and every DMA byte the driver hands over or reads back is synced.
+#[test]
+fn bring_up_and_playback_pass_the_fence_and_sync_audits() {
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    sim.clear_trace();
+    let (mut s, _buf) = play_setup(&sim, &mut ctrl);
+    let codec = probe_codec(&sim, &mut ctrl, 0);
+    let (acfg, mut paths, out, inp) = parse(&codec);
+    init_codec(&sim, &mut ctrl, &codec, &acfg, &out, &inp, &mut paths);
+    sim.run(ctrl.start_streams(&sim, &mut [&mut s])).unwrap();
+    for _ in 0..30 {
+        sim.advance(ms(1));
+        let irq = ctrl.take_irq();
+        ctrl.on_irq(&sim, irq);
+        if s.on_irq(irq).is_some() {
+            let _ = s.position(ctrl.posbuf());
+        }
+    }
+    sim.run(ctrl.stop_streams(&sim, &mut [&mut s])).unwrap();
+    let t = sim.records();
+    let map = hda::regs::HDA;
+    let unfenced: Vec<_> = probe::audit::fences(&t, map).collect();
+    for f in &unfenced {
+        println!("{f}\n{}", probe::decode::with(map).span(&t, f.dma, f.write));
+    }
+    assert_eq!(unfenced, []);
+    let unsynced: Vec<_> = probe::audit::sync(&t, map).collect();
+    assert_eq!(unsynced, [], "{unsynced:?}");
 }

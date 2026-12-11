@@ -5,57 +5,195 @@
 //! `-EBADMSG`, `-EINVAL`, `-EOPNOTSUPP`; here each has a variant that
 //! says what was being done, so the caller can retry, re-tune, re-init or
 //! give up as Linux's block layer would.
-
-use hw::{Timeout, WaitError};
+//!
+//! [`Error`] is `hw::Error` over this crate's vocabulary: a timed-out wait
+//! ([`Wait`]), the controller gone (`Error::Gone`: a register read all
+//! ones, `sdhci_irq`'s `intmask == 0xffffffff`), a rejected argument
+//! ([`Invalid`]), something not implemented ([`Unsupported`]), or a fault
+//! the controller or the card reported ([`Fault`]).
 
 use crate::wire::CardStatus;
 
-/// A control-path or request failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    /// A bounded wait on the controller or the card elapsed.
-    Timeout {
-        /// What the driver was waiting for.
-        waiting_for: Wait,
-        /// The bound that was missed.
-        timeout: Timeout,
-    },
-    /// A register read as all ones: the controller is no longer answering
-    /// on the bus (`sdhci_irq`: `intmask == 0xffffffff`,
-    /// `sdhci_pci_remove_slot`: `scratch == (u32)-1` is "dead").
-    ControllerGone,
-    /// No card in the slot (`sdhci_present_error`: `-ENOMEDIUM`), or the
-    /// card left during the request (`sdhci_card_event`: "Card removed
-    /// during transfer!").
-    NoCard,
-    /// The command failed (`cmd->error`).
-    Command(CmdError),
-    /// The data transfer failed (`data->error`).
-    Data(DataError),
-    /// The card answered with error bits in R1 (`R1_STATUS(status)`;
-    /// `mmc_switch_status_error`'s `-EBADMSG` on `R1_SWITCH_ERROR`).
-    CardStatus(CardStatus),
-    /// The card stayed busy past Linux's bound (`__mmc_poll_for_busy`:
-    /// "Card stuck being busy!", `-ETIMEDOUT`).
-    CardBusy,
-    /// CMD8's echoed pattern did not match (`__mmc_send_if_cond`: `-EIO`).
-    IfCondMismatch,
-    /// The card and host share no voltage (`mmc_select_voltage`: "no
-    /// support for card's volts", `-EINVAL`).
-    NoCommonVoltage,
-    /// The card's CSD, CID, SCR or EXT_CSD is not one the decoders know.
-    BadRegister(BadRegister),
-    /// The 1.8 V signal voltage switch failed and the card was power
-    /// cycled (`mmc_set_uhs_voltage`: `-EAGAIN`); the caller retries
-    /// without UHS as `mmc_sd_get_cid` does.
-    VoltageSwitchFailed,
-    /// Tuning failed after every attempt (`__sdhci_execute_tuning`:
-    /// "Tuning failed, falling back to fixed sampling clock").
-    TuningFailed,
-    /// The caller passed something the driver cannot use.
-    Invalid(Invalid),
-    /// The device, card or request is outside what this driver implements.
-    Unsupported(Unsupported),
+hw::errors! {
+    /// What a timed-out wait was for.
+    pub enum Wait {
+        /// A `SOFTWARE_RESET` bit to clear (`sdhci_reset`: "Reset 0x%x never
+        /// completed", 100 ms).
+        ResetClear { mask: u8 } => "SOFTWARE_RESET {mask:#04x} to clear",
+        /// `CLOCK_CONTROL.INT_STABLE` after enabling the internal clock
+        /// (`sdhci_enable_clk`: "Internal clock never stabilised", 150 ms).
+        InternalClockStable => "CLOCK_CONTROL.INT_STABLE",
+        /// `INT_STABLE` after enabling the PLL in v4 mode ("PLL clock never
+        /// stabilised", 150 ms).
+        PllStable => "CLOCK_CONTROL.INT_STABLE after PLL enable",
+        /// `PRESENT_STATE` inhibit bits to clear (`sdhci_send_command_retry`:
+        /// "Controller never released inhibit bit(s)", ~10 ms).
+        Inhibit => "PRESENT_STATE inhibit bits to clear",
+        /// The command-complete or error interrupt (`sdhci_timeout_timer`).
+        CommandComplete => "command complete interrupt",
+        /// The transfer-complete or error interrupt (`sdhci_timeout_data_timer`).
+        TransferComplete => "transfer complete interrupt",
+        /// Buffer Read Ready after a tuning command (`sdhci_send_tuning`,
+        /// 50 ms: "Tuning timeout, falling back to fixed sampling clock").
+        TuningBufferReady => "Buffer Read Ready after the tuning command",
+        /// `CMD13` or DAT0 to report the card ready (`__mmc_poll_for_busy`:
+        /// "Card stuck being busy!").
+        CardReady => "the card to leave the programming state",
+        /// The card's power-up bit in ACMD41 / CMD1 (`mmc_send_app_op_cond`
+        /// 2 s, `mmc_send_op_cond` 1 s).
+        OpCond => "the card's power-up bit (ACMD41/CMD1)",
+        /// `HOST_CONTROL2.VDD_180` to follow a signal voltage switch
+        /// (`sdhci_start_signal_voltage_switch`, 5 ms).
+        SignalVoltage => "HOST_CONTROL2.VDD_180 to settle",
+        /// `PRESENT_STATE.CD_STABLE` after a reset (`amd_sdhci_reset`).
+        CardDetectStable => "PRESENT_STATE.CD_STABLE",
+        /// The CMD12 that ends an aborted HS200 tuning
+        /// (`mmc_send_abort_tuning`, whose result Linux ignores).
+        AbortTuning => "the CMD12 that aborts tuning",
+        /// CMD8 during SD attach (`mmc_attach_sd` ignores its result: a
+        /// v1.x card does not answer it).
+        IfCond => "the CMD8 (SEND_IF_COND) response",
+    }
+
+    /// Arguments the driver rejected.
+    pub enum Invalid {
+        /// A buffer is too short for its purpose.
+        BufferTooSmall { need: usize, have: usize } => "buffer too small: need {need} bytes, have {have}",
+        /// A buffer's bus address is not aligned as the spec requires.
+        BufferMisaligned { align: u64 } => "buffer not {align}-byte aligned",
+        /// A segment address is not 4-byte aligned (`SDHCI_ADMA2_ALIGN`,
+        /// `SDHCI_QUIRK_32BIT_DMA_ADDR`); Linux bounces, this driver cannot.
+        SegmentMisaligned => "segment address not 4-byte aligned",
+        /// A segment length is not a multiple of 4 and the controller needs
+        /// that (`SDHCI_QUIRK_32BIT_ADMA_SIZE` / `32BIT_DMA_SIZE`).
+        SegmentLength => "segment length not a multiple of 4",
+        /// No bytes to transfer.
+        NoSegments => "no data segments",
+        /// More segments than `SDHCI_MAX_SEGS`, or more than one for SDMA.
+        TooManySegments { count: usize, max: usize } => "{count} segments, at most {max} allowed",
+        /// The segments do not add up to `blksz * blocks`.
+        SegmentsMismatch { need: u64, have: u64 } => "segments supply {have} bytes, blocks need {need}",
+        /// Block size zero, above the controller's maximum, or block count
+        /// zero / above 65535 / above 1 with `SDHCI_QUIRK_NO_MULTIBLOCK`
+        /// (`sdhci_initialize_data`'s `BUG_ON`s and `mmc->max_blk_*`).
+        BlockGeometry { blksz: u16, blocks: u16 } => "bad block geometry: {blocks} x {blksz} bytes",
+        /// A request while another is in flight.
+        Busy => "a request is already in flight",
+        /// A clock request of zero where the card needs one, or a frequency
+        /// the host cannot divide down to.
+        Clock(u32) => "clock {} Hz not programmable",
+        /// A bus width the host or card cannot do.
+        BusWidth => "bus width not available",
+        /// A block address beyond the card's capacity.
+        Address => "block address beyond capacity",
+        /// The erase range is empty or not aligned as the spec requires.
+        EraseRange => "bad erase range",
+    }
+
+    /// What this driver does not implement or the device does not offer.
+    pub enum Unsupported {
+        /// The controller version is above 4.20 ("Unknown controller
+        /// version"), or below 1.00's layout.
+        Version(u8) => "unknown controller version {}",
+        /// The capabilities give no base clock and the caller supplied none
+        /// ("Hardware doesn't specify base clock frequency").
+        NoBaseClock => "hardware doesn't specify base clock frequency",
+        /// The capabilities give no timeout clock and the caller supplied
+        /// none ("Hardware doesn't specify timeout clock frequency").
+        NoTimeoutClock => "hardware doesn't specify timeout clock frequency",
+        /// The capabilities report no supply voltage ("Hardware doesn't
+        /// report any support voltages").
+        NoVoltages => "hardware doesn't report any support voltages",
+        /// DMA was requested but the controller has none the driver can use.
+        NoDma => "no usable DMA engine",
+        /// The card did not answer ACMD41 or CMD1: not an SD card / not an
+        /// eMMC device (SDIO is not implemented).
+        NotThisCardType => "card does not answer this init sequence",
+        /// The card is write protected (`mmc_card_set_readonly`) and a
+        /// write was requested.
+        ReadOnly => "card is write protected",
+        /// The card has no erase command class or erase size.
+        NoErase => "card cannot erase",
+        /// A signal voltage the host cannot drive (`SDHCI_SIGNALING_*`).
+        SignalVoltage => "host cannot drive that signal voltage",
+        /// SDIO.
+        Sdio => "SDIO is not implemented",
+    }
+
+    /// What the controller or the card reported.
+    pub enum Fault {
+        /// No card in the slot (`sdhci_present_error`: `-ENOMEDIUM`), or the
+        /// card left during the request (`sdhci_card_event`: "Card removed
+        /// during transfer!").
+        NoCard => "no card present",
+        /// The command failed (`cmd->error`).
+        Command(CmdError) => "command error: {}",
+        /// The data transfer failed (`data->error`).
+        Data(DataError) => "data error: {}",
+        /// The card answered with error bits in R1 (`R1_STATUS(status)`;
+        /// `mmc_switch_status_error`'s `-EBADMSG` on `R1_SWITCH_ERROR`).
+        CardStatus(CardStatus) => "card status error bits {}",
+        /// CMD8's echoed pattern did not match (`__mmc_send_if_cond`: `-EIO`).
+        IfCondMismatch => "CMD8 check pattern mismatch",
+        /// The card and host share no voltage (`mmc_select_voltage`: "no
+        /// support for card's volts", `-EINVAL`).
+        NoCommonVoltage => "no support for card's voltages",
+        /// The card's CSD, CID, SCR or EXT_CSD is not one the decoders know.
+        BadRegister(BadRegister) => "unrecognised {} contents",
+        /// The 1.8 V or 3.3 V signal voltage did not follow `VDD_180`
+        /// (`sdhci_start_signal_voltage_switch`: "regulator output did not
+        /// become stable", `-EAGAIN`); the caller retries without UHS as
+        /// `mmc_sd_get_cid` does.
+        VoltageSwitchFailed => "signal voltage switch failed",
+        /// Tuning failed after every attempt (`__sdhci_execute_tuning`:
+        /// "Tuning failed, falling back to fixed sampling clock").
+        TuningFailed => "tuning failed",
+    }
+}
+
+impl From<CmdError> for Error {
+    #[inline]
+    fn from(e: CmdError) -> Self {
+        Fault::Command(e).into()
+    }
+}
+
+impl From<DataError> for Error {
+    #[inline]
+    fn from(e: DataError) -> Self {
+        Fault::Data(e).into()
+    }
+}
+
+/// Linux's `-EILSEQ`: a CRC-class error that a re-tune may fix
+/// (`mmc_retune_needed` on `-EILSEQ` in the block layer).
+#[must_use]
+pub const fn is_crc_class(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Device(
+            Fault::Command(CmdError::Crc | CmdError::EndBit | CmdError::Index)
+                | Fault::Data(DataError::Crc | DataError::EndBit | DataError::Tuning)
+        )
+    )
+}
+
+impl core::fmt::Display for BadRegister {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            BadRegister::Csd => "CSD",
+            BadRegister::Cid => "CID",
+            BadRegister::Scr => "SCR",
+            BadRegister::ExtCsd => "EXT_CSD",
+        })
+    }
+}
+
+impl core::fmt::Display for CardStatus {
+    /// The error bits (`R1_STATUS`), as Linux prints them.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{:#010x}", self.errors())
+    }
 }
 
 /// Why a command failed (`cmd->error`; `sdhci_cmd_irq`).
@@ -124,223 +262,6 @@ pub enum BadRegister {
 }
 
 /// What a timed-out wait was for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Wait {
-    /// A `SOFTWARE_RESET` bit to clear (`sdhci_reset`: "Reset 0x%x never
-    /// completed", 100 ms).
-    ResetClear {
-        /// The `SDHCI_RESET_*` mask written.
-        mask: u8,
-    },
-    /// `CLOCK_CONTROL.INT_STABLE` after enabling the internal clock
-    /// (`sdhci_enable_clk`: "Internal clock never stabilised", 150 ms).
-    InternalClockStable,
-    /// `INT_STABLE` after enabling the PLL in v4 mode ("PLL clock never
-    /// stabilised", 150 ms).
-    PllStable,
-    /// `PRESENT_STATE` inhibit bits to clear (`sdhci_send_command_retry`,
-    /// ~10 ms).
-    Inhibit,
-    /// The command-complete or error interrupt (`sdhci_timeout_timer`).
-    CommandComplete,
-    /// The transfer-complete or error interrupt (`sdhci_timeout_data_timer`).
-    TransferComplete,
-    /// Buffer Read Ready after a tuning command (`sdhci_send_tuning`, 50 ms).
-    TuningBufferReady,
-    /// `CMD13` to report the card ready (`__mmc_poll_for_busy`).
-    CardReady,
-    /// The card's power-up bit in ACMD41 / CMD1 (`mmc_send_app_op_cond`
-    /// 2 s, `mmc_send_op_cond` 1 s).
-    OpCond,
-    /// `HOST_CONTROL2.VDD_180` to follow a signal voltage switch
-    /// (`sdhci_start_signal_voltage_switch`, 5 ms).
-    SignalVoltage,
-    /// `PRESENT_STATE.CD_STABLE` after a reset (`amd_sdhci_reset`).
-    CardDetectStable,
-}
-
-/// Arguments the driver rejected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Invalid {
-    /// A buffer is too short for its purpose.
-    BufferTooSmall {
-        /// Bytes required.
-        need: usize,
-        /// Bytes supplied.
-        have: usize,
-    },
-    /// A buffer's bus address is not aligned as the spec requires.
-    BufferMisaligned {
-        /// Required alignment in bytes.
-        align: u64,
-    },
-    /// A segment address is not 4-byte aligned (`SDHCI_ADMA2_ALIGN`,
-    /// `SDHCI_QUIRK_32BIT_DMA_ADDR`); Linux bounces, this driver cannot.
-    SegmentMisaligned,
-    /// A segment length is not a multiple of 4 and the controller needs
-    /// that (`SDHCI_QUIRK_32BIT_ADMA_SIZE` / `32BIT_DMA_SIZE`).
-    SegmentLength,
-    /// No bytes to transfer.
-    NoSegments,
-    /// More segments than `SDHCI_MAX_SEGS`, or more than one for SDMA.
-    TooManySegments {
-        /// Segments supplied.
-        count: usize,
-        /// Segments allowed.
-        max: usize,
-    },
-    /// The segments do not add up to `blksz * blocks`.
-    SegmentsMismatch {
-        /// Bytes the blocks need.
-        need: u64,
-        /// Bytes the segments supply.
-        have: u64,
-    },
-    /// Block size zero, above the controller's maximum, or block count
-    /// zero / above 65535 / above 1 with `SDHCI_QUIRK_NO_MULTIBLOCK`
-    /// (`sdhci_initialize_data`'s `BUG_ON`s and `mmc->max_blk_*`).
-    BlockGeometry {
-        /// Block size requested.
-        blksz: u16,
-        /// Block count requested.
-        blocks: u16,
-    },
-    /// A request while another is in flight.
-    Busy,
-    /// No request is in flight.
-    Idle,
-    /// A clock request of zero where the card needs one, or a frequency
-    /// the host cannot divide down to.
-    Clock(u32),
-    /// A bus width the host or card cannot do.
-    BusWidth,
-    /// A block address beyond the card's capacity.
-    Address,
-    /// The erase range is empty or not aligned as the spec requires.
-    EraseRange,
-}
-
-/// What this driver does not implement or the device does not offer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unsupported {
-    /// The controller version is above 4.20 ("Unknown controller
-    /// version"), or below 1.00's layout.
-    Version(u8),
-    /// The PCI function's programming interface is vendor specific
-    /// ("Vendor specific interface. Aborting.") or unknown.
-    VendorInterface(u8),
-    /// The capabilities give no base clock and the caller supplied none
-    /// ("Hardware doesn't specify base clock frequency").
-    NoBaseClock,
-    /// The capabilities give no timeout clock and the caller supplied
-    /// none ("Hardware doesn't specify timeout clock frequency").
-    NoTimeoutClock,
-    /// The capabilities report no supply voltage ("Hardware doesn't report
-    /// any support voltages").
-    NoVoltages,
-    /// DMA was requested but the controller has none the driver can use.
-    NoDma,
-    /// The card did not answer ACMD41 or CMD1: not an SD card / not an
-    /// eMMC device (SDIO is not implemented).
-    NotThisCardType,
-    /// The card is write protected (`mmc_card_set_readonly`) and a write
-    /// was requested.
-    ReadOnly,
-    /// The card has no erase command class or erase size.
-    NoErase,
-    /// A signal voltage the host cannot drive (`SDHCI_SIGNALING_*`).
-    SignalVoltage,
-    /// SDIO.
-    Sdio,
-}
-
-impl From<Invalid> for Error {
-    fn from(e: Invalid) -> Self {
-        Error::Invalid(e)
-    }
-}
-
-impl From<Unsupported> for Error {
-    fn from(e: Unsupported) -> Self {
-        Error::Unsupported(e)
-    }
-}
-
-impl From<CmdError> for Error {
-    fn from(e: CmdError) -> Self {
-        Error::Command(e)
-    }
-}
-
-impl From<DataError> for Error {
-    fn from(e: DataError) -> Self {
-        Error::Data(e)
-    }
-}
-
-impl Error {
-    /// Map a `wait_bit`/`wait_field` failure: all ones is the controller
-    /// gone, a timeout names what was polled.
-    #[inline]
-    #[must_use]
-    pub const fn from_wait(what: Wait, e: WaitError) -> Self {
-        match e {
-            WaitError::Gone => Error::ControllerGone,
-            WaitError::Timeout(t) => Error::Timeout {
-                waiting_for: what,
-                timeout: t,
-            },
-        }
-    }
-    /// A timeout error for `what`.
-    #[inline]
-    #[must_use]
-    pub const fn timed_out(what: Wait, timeout: Timeout) -> Self {
-        Error::Timeout {
-            waiting_for: what,
-            timeout,
-        }
-    }
-    /// Linux's `-EILSEQ`: a CRC-class error that a re-tune may fix
-    /// (`mmc_retune_needed` on `-EILSEQ` in the block layer).
-    #[must_use]
-    pub const fn is_crc_class(&self) -> bool {
-        matches!(
-            self,
-            Error::Command(CmdError::Crc | CmdError::EndBit | CmdError::Index)
-                | Error::Data(DataError::Crc | DataError::EndBit | DataError::Tuning)
-        )
-    }
-}
-
-impl core::fmt::Display for Error {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Error::Timeout {
-                waiting_for,
-                timeout,
-            } => write!(f, "{timeout} waiting for {waiting_for}"),
-            Error::ControllerGone => {
-                f.write_str("controller not responding (register reads all ones)")
-            }
-            Error::NoCard => f.write_str("no card present"),
-            Error::Command(e) => write!(f, "command error: {e}"),
-            Error::Data(e) => write!(f, "data error: {e}"),
-            Error::CardStatus(s) => write!(f, "card status error bits {:#010x}", s.errors()),
-            Error::CardBusy => f.write_str("card stuck being busy"),
-            Error::IfCondMismatch => f.write_str("CMD8 check pattern mismatch"),
-            Error::NoCommonVoltage => f.write_str("no support for card's voltages"),
-            Error::BadRegister(r) => write!(f, "unrecognised {r:?} contents"),
-            Error::VoltageSwitchFailed => f.write_str("signal voltage switch failed"),
-            Error::TuningFailed => f.write_str("tuning failed"),
-            Error::Invalid(i) => write!(f, "invalid argument: {i}"),
-            Error::Unsupported(u) => write!(f, "unsupported: {u}"),
-        }
-    }
-}
-
-impl core::error::Error for Error {}
-
 impl core::fmt::Display for CmdError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -377,74 +298,8 @@ impl core::fmt::Display for DataError {
     }
 }
 
-impl core::fmt::Display for Wait {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Wait::ResetClear { mask } => write!(f, "SOFTWARE_RESET {mask:#04x} to clear"),
-            Wait::InternalClockStable => f.write_str("CLOCK_CONTROL.INT_STABLE"),
-            Wait::PllStable => f.write_str("CLOCK_CONTROL.INT_STABLE after PLL enable"),
-            Wait::Inhibit => f.write_str("PRESENT_STATE inhibit bits to clear"),
-            Wait::CommandComplete => f.write_str("command complete interrupt"),
-            Wait::TransferComplete => f.write_str("transfer complete interrupt"),
-            Wait::TuningBufferReady => f.write_str("Buffer Read Ready after the tuning command"),
-            Wait::CardReady => f.write_str("the card to leave the programming state"),
-            Wait::OpCond => f.write_str("the card's power-up bit (ACMD41/CMD1)"),
-            Wait::SignalVoltage => f.write_str("HOST_CONTROL2.VDD_180 to settle"),
-            Wait::CardDetectStable => f.write_str("PRESENT_STATE.CD_STABLE"),
-        }
-    }
+/// A [`hw::wait::until`] whose probe can itself fail (a register read all
+/// ones, the card leaving): one `Result`.
+pub(crate) fn flatten<T>(r: core::result::Result<Result<T>, hw::wait::Waited<Wait>>) -> Result<T> {
+    r.map_err(Error::from).and_then(|r| r)
 }
-
-impl core::fmt::Display for Invalid {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Invalid::BufferTooSmall { need, have } => {
-                write!(f, "buffer too small: need {need} bytes, have {have}")
-            }
-            Invalid::BufferMisaligned { align } => write!(f, "buffer not {align}-byte aligned"),
-            Invalid::SegmentMisaligned => f.write_str("segment address not 4-byte aligned"),
-            Invalid::SegmentLength => f.write_str("segment length not a multiple of 4"),
-            Invalid::NoSegments => f.write_str("no data segments"),
-            Invalid::TooManySegments { count, max } => {
-                write!(f, "{count} segments, at most {max} allowed")
-            }
-            Invalid::SegmentsMismatch { need, have } => {
-                write!(f, "segments supply {have} bytes, blocks need {need}")
-            }
-            Invalid::BlockGeometry { blksz, blocks } => {
-                write!(f, "bad block geometry: {blocks} x {blksz} bytes")
-            }
-            Invalid::Busy => f.write_str("a request is already in flight"),
-            Invalid::Idle => f.write_str("no request in flight"),
-            Invalid::Clock(hz) => write!(f, "clock {hz} Hz not programmable"),
-            Invalid::BusWidth => f.write_str("bus width not available"),
-            Invalid::Address => f.write_str("block address beyond capacity"),
-            Invalid::EraseRange => f.write_str("bad erase range"),
-        }
-    }
-}
-
-impl core::fmt::Display for Unsupported {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Unsupported::Version(v) => write!(f, "unknown controller version {v}"),
-            Unsupported::VendorInterface(i) => write!(f, "PCI programming interface {i:#x}"),
-            Unsupported::NoBaseClock => {
-                f.write_str("hardware doesn't specify base clock frequency")
-            }
-            Unsupported::NoTimeoutClock => {
-                f.write_str("hardware doesn't specify timeout clock frequency")
-            }
-            Unsupported::NoVoltages => f.write_str("hardware doesn't report any support voltages"),
-            Unsupported::NoDma => f.write_str("no usable DMA engine"),
-            Unsupported::NotThisCardType => f.write_str("card does not answer this init sequence"),
-            Unsupported::ReadOnly => f.write_str("card is write protected"),
-            Unsupported::NoErase => f.write_str("card cannot erase"),
-            Unsupported::SignalVoltage => f.write_str("host cannot drive that signal voltage"),
-            Unsupported::Sdio => f.write_str("SDIO is not implemented"),
-        }
-    }
-}
-
-/// `Result` with this crate's error.
-pub type Result<T> = core::result::Result<T, Error>;

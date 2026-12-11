@@ -2,6 +2,7 @@
 //! what differs (`rtc-pl031.c`).
 
 use hw::AmbaId;
+use rtc::time::{RTC_TIMESTAMP_BEGIN_0000, RTC_TIMESTAMP_END_9999};
 
 /// Which register semantics the cell has (`pl031_vendor_data.ops`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,11 +30,6 @@ pub struct Vendor {
     /// `range_max`: latest time, seconds since the epoch.
     pub range_max: i64,
 }
-
-/// `RTC_TIMESTAMP_BEGIN_0000`: 0000-01-01 00:00:00.
-pub const RTC_TIMESTAMP_BEGIN_0000: i64 = -62_167_219_200;
-/// `RTC_TIMESTAMP_END_9999`: 9999-12-31 23:59:59.
-pub const RTC_TIMESTAMP_END_9999: i64 = 253_402_300_799;
 
 /// `arm_pl031`.
 pub const ARM_PL031: Vendor = Vendor {

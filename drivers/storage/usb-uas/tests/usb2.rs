@@ -181,7 +181,7 @@ fn task_management_through_the_pooled_status_reads() {
         vec![(TmFunction::LogicalUnitReset, 0)]
     );
     // Status reads left posted by the dropped commands take later IUs.
-    w.disk(|d| d.cfg.latency_ns = 100_000);
+    w.disk(|d| d.set_latency_ns(100_000));
     let f = w
         .command(
             &mut u,

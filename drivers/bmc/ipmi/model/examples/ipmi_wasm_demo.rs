@@ -9,13 +9,13 @@
 use ipmi::ctrl::{Config, Interface};
 use ipmi::wire::Request;
 use ipmi_model::{BtModel, KcsModel, ModelConfig};
-use sim::{BusAddr, Instant, Sim};
+use sim::{DMA_BASE, Instant, Sim};
 
 fn main() {
     // KCS, as at ISA 0xca2/0xca3.
-    let sim = Sim::new(KcsModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
+    let sim = Sim::new(KcsModel::new(ModelConfig::default()), DMA_BASE);
     let mut kcs = Interface::kcs(sim.mmio(), Config::isa_kcs()).expect("kcs present");
-    let id = sim.run(kcs.detect(&sim)).expect("kcs Get Device ID");
+    let id = sim.run(kcs.identify(&sim)).expect("kcs Get Device ID");
     println!(
         "kcs: device id {:#04x} rev {} fw {}.{} IPMI {}.{} mfg {:#08x} product {:#06x} support {:?} after {:?} virtual, {} register accesses",
         id.device_id,
@@ -39,7 +39,7 @@ fn main() {
     println!("kcs: unknown command -> {}", r.expect_err("rejected"));
 
     // BT, as at ISA 0xe4..0xe6.
-    let sim = Sim::new(BtModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
+    let sim = Sim::new(BtModel::new(ModelConfig::default()), DMA_BASE);
     let mut bt = Interface::bt(sim.mmio(), Config::isa_bt()).expect("bt present");
     bt.reset_flags();
     let caps = sim.run(bt.read_bt_capabilities(&sim)).expect("bt caps");

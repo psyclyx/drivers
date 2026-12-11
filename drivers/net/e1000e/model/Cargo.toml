@@ -18,6 +18,7 @@ model-of = "pure-e1000e"
 hw.workspace = true
 sim.workspace = true
 e1000e.workspace = true
+eth.workspace = true
 
 [lints]
 workspace = true

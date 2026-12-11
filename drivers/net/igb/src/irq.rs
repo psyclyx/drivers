@@ -11,7 +11,7 @@
 use hw::{Mmio, Reg};
 
 use crate::quirks::{IvarScheme, MacType};
-use crate::regs::{IVAR_VALID, Icr, eicr, ivar, msixbm};
+use crate::regs::{EIMS, IAM, ICR, IMS, IVAR_VALID, Icr, eicr, ivar, msixbm};
 
 /// How the caller wired interrupts (`adapter->flags & IGB_FLAG_HAS_MSIX`,
 /// `IGB_FLAG_HAS_MSI`).
@@ -65,6 +65,67 @@ pub fn decode_icr(icr: Icr) -> IrqEvents {
         mailbox: icr.is_set(Icr::VMMB),
         timesync: icr.is_set(Icr::TS),
         raw: icr,
+    }
+}
+
+/// The interrupt context's view of the device: BAR0 and the masks fixed
+/// at attach. `take_irq` reads and acknowledges the cause register and
+/// returns plain data; it takes no `hal`, so it cannot wait, log or
+/// format, and it holds none of the controller's state, so an interrupt
+/// can be taken while a control operation (a watchdog, a reset) holds
+/// the [`Controller`](crate::ctrl::Controller). The owner of the
+/// controller applies the result with
+/// [`Controller::on_irq`](crate::ctrl::Controller::on_irq).
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: M,
+    mode: IntMode,
+    eims_other: u32,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// A handle over `regs` for interrupts wired as `mode`, with the
+    /// MAC's "other causes" `EIMS` bit.
+    pub const fn new(regs: M, mode: IntMode, eims_other: u32) -> Self {
+        Self {
+            regs,
+            mode,
+            eims_other,
+        }
+    }
+
+    /// Read `ICR` (which clears it and, with `IAM`, masks the causes):
+    /// the top of `igb_intr()` / `igb_intr_msi()` / `igb_msix_other()`.
+    /// On a shared legacy line a cause without `INT_ASSERTED` is "not
+    /// ours" and comes back empty.
+    #[inline]
+    pub fn take_irq(&self) -> IrqEvents {
+        let ev = decode_icr(self.regs.read(ICR));
+        if self.mode == IntMode::Legacy && !ev.asserted {
+            return IrqEvents::default();
+        }
+        ev
+    }
+
+    /// Re-arm the "other" vector after `take_irq` in MSI-X mode
+    /// (`igb_msix_other()`: `wr32(E1000_EIMS, adapter->eims_other)`).
+    #[inline]
+    pub fn rearm_other(&self) {
+        self.regs.write(EIMS, self.eims_other);
+    }
+
+    /// Re-arm a queue vector after its poll (`igb_ring_irq_enable()`):
+    /// `EIMS = eims_value` with MSI-X; the legacy/MSI causes otherwise
+    /// (`igb_irq_enable()`'s `IMS`/`IAM`).
+    #[inline]
+    pub fn rearm_queue(&self, eims_value: u32) {
+        if self.mode == IntMode::MsiX {
+            self.regs.write(EIMS, eims_value);
+        } else {
+            let v = Icr(Icr::ENABLE_MASK.0).with(Icr::DRSTA, 1);
+            self.regs.write(IMS, v);
+            self.regs.write(IAM, v);
+        }
     }
 }
 
@@ -174,166 +235,13 @@ pub const fn msixbm_reg(vector: u8) -> Reg<u32> {
 }
 
 // ---------------------------------------------------------------------------
-// Interrupt throttling
+// Interrupt throttling: the algorithm is `intel_eth::itr`
 // ---------------------------------------------------------------------------
 
-/// `IGB_START_ITR`: ~6000 interrupts/s.
-pub const START_ITR: u32 = 648;
-/// `IGB_4K_ITR`.
-pub const ITR_4K: u32 = 980;
-/// `IGB_20K_ITR`.
-pub const ITR_20K: u32 = 196;
-/// `IGB_70K_ITR`.
-pub const ITR_70K: u32 = 56;
-
-/// `enum latency_range`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub enum LatencyRange {
-    /// `lowest_latency`: 70k ints/s.
-    #[default]
-    Lowest,
-    /// `low_latency`: 20k.
-    Low,
-    /// `bulk_latency`: 4k.
-    Bulk,
-}
-
-/// `igb_update_itr()`: the next latency range from one interval's
-/// `packets` and `bytes` on a ring container.
-#[inline]
-#[must_use]
-pub const fn update_itr(current: LatencyRange, packets: u32, bytes: u32) -> LatencyRange {
-    if packets == 0 {
-        return current;
-    }
-    let per = bytes / packets;
-    match current {
-        LatencyRange::Lowest => {
-            if per > 8000 {
-                LatencyRange::Bulk
-            } else if packets < 5 && bytes > 512 {
-                LatencyRange::Low
-            } else {
-                current
-            }
-        }
-        LatencyRange::Low => {
-            if bytes > 10000 {
-                if per > 8000 || packets < 10 || per > 1200 {
-                    LatencyRange::Bulk
-                } else if packets > 35 {
-                    LatencyRange::Lowest
-                } else {
-                    current
-                }
-            } else if per > 2000 {
-                LatencyRange::Bulk
-            } else if packets <= 2 && bytes < 512 {
-                LatencyRange::Lowest
-            } else {
-                current
-            }
-        }
-        LatencyRange::Bulk => {
-            if bytes > 25000 {
-                if packets > 35 {
-                    LatencyRange::Low
-                } else {
-                    current
-                }
-            } else if bytes < 1500 {
-                LatencyRange::Low
-            } else {
-                current
-            }
-        }
-    }
-}
-
-/// `igb_set_itr()`: the new `itr_val` for a vector from its Rx and Tx
-/// ranges, biased toward bulk when the rate rises. `conservative` is
-/// `*_itr_setting == 3` for the container that decides (Rx if the vector
-/// has an Rx ring). Below gigabit the rate is fixed at 4000/s.
-#[inline]
-#[must_use]
-pub const fn set_itr(
-    itr_val: u32,
-    rx: LatencyRange,
-    tx: LatencyRange,
-    link_1000: bool,
-    conservative: bool,
-) -> u32 {
-    let new_itr = if link_1000 {
-        let mut current = if (rx as u8) > (tx as u8) { rx } else { tx };
-        if matches!(current, LatencyRange::Lowest) && conservative {
-            current = LatencyRange::Low;
-        }
-        match current {
-            LatencyRange::Lowest => ITR_70K,
-            LatencyRange::Low => ITR_20K,
-            LatencyRange::Bulk => ITR_4K,
-        }
-    } else {
-        ITR_4K
-    };
-    if new_itr == itr_val {
-        return itr_val;
-    }
-    // "this attempts to bias the interrupt rate towards Bulk by adding
-    // intermediate steps when interrupt rate is increasing"
-    if new_itr > itr_val {
-        let step = (new_itr * itr_val) / (new_itr + (itr_val >> 2));
-        if step > new_itr { step } else { new_itr }
-    } else {
-        new_itr
-    }
-}
-
-/// `igb_update_ring_itr()`: the dynamic ITR for a vector in queue-pair
-/// mode from the average wire size over the interval. `None` means no
-/// work was done (keep the value).
-#[inline]
-#[must_use]
-pub const fn update_ring_itr(
-    link_1000: bool,
-    rx_packets: u32,
-    rx_bytes: u32,
-    tx_packets: u32,
-    tx_bytes: u32,
-    conservative: bool,
-) -> Option<u32> {
-    if !link_1000 {
-        return Some(ITR_4K);
-    }
-    let mut avg = match rx_bytes.checked_div(rx_packets) {
-        Some(a) => a,
-        None => 0,
-    };
-    if let Some(t) = tx_bytes.checked_div(tx_packets)
-        && t > avg
-    {
-        avg = t;
-    }
-    if avg == 0 {
-        return None;
-    }
-    // "Add 24 bytes to size to account for CRC, preamble, and gap"
-    avg = avg.saturating_add(24);
-    // "Don't starve jumbo frames"
-    if avg > 3000 {
-        avg = 3000;
-    }
-    // "Give a little boost to mid-size frames"
-    let mut new_val = if avg > 300 && avg < 1200 {
-        avg / 3
-    } else {
-        avg / 2
-    };
-    if new_val < ITR_20K && conservative {
-        new_val = ITR_20K;
-    }
-    Some(new_val)
-}
+pub use intel_eth::itr::{
+    ITR_4K, ITR_20K, ITR_70K, LatencyRange, START_ITR, initial_itr, set_itr, update_itr,
+    update_ring_itr,
+};
 
 /// `igb_write_itr()`: the `EITR` register value for `itr_val` (bits 2..15
 /// in 4 µs units on 82576+; the 82575 duplicates it in the high half,
@@ -341,26 +249,10 @@ pub const fn update_ring_itr(
 #[inline]
 #[must_use]
 pub const fn eitr_value(mac: MacType, itr_val: u32) -> u32 {
-    let mut v = itr_val & 0x7FFC;
-    if v == 0 {
-        v = 0x4;
-    }
+    let v = intel_eth::itr::eitr_interval(itr_val);
     match mac {
         MacType::I82575 => v | (v << 16),
         _ => v | crate::regs::val::EITR_CNT_IGNR,
-    }
-}
-
-/// `igb_sw_init()`'s ITR setting to the initial `itr_val`: 1 and 3 are
-/// dynamic (start at `IGB_START_ITR`); other values are a fixed interval
-/// in 4 µs units (`itr_setting <<= 2`, `igb_set_ringparam` semantics).
-#[inline]
-#[must_use]
-pub const fn initial_itr(itr_setting: u32) -> u32 {
-    match itr_setting {
-        1 | 3 => START_ITR,
-        0 => 0,
-        n => n & 0x7FFC,
     }
 }
 
@@ -398,78 +290,13 @@ mod tests {
     }
 
     #[test]
-    fn icr_decode_and_itr() {
+    fn icr_decode_and_eitr() {
         let ev = decode_icr(Icr(0x8000_0084));
         assert!(ev.asserted && ev.link_change && ev.rx && !ev.tx);
         let ev = decode_icr(Icr(0x4000_0101));
         assert!(ev.reset_required && ev.mailbox && ev.tx && !ev.asserted);
-        assert_eq!(
-            update_itr(LatencyRange::Lowest, 1, 9000),
-            LatencyRange::Bulk
-        );
-        assert_eq!(update_itr(LatencyRange::Lowest, 3, 600), LatencyRange::Low);
-        assert_eq!(
-            update_itr(LatencyRange::Low, 40, 20000),
-            LatencyRange::Lowest
-        );
-        assert_eq!(update_itr(LatencyRange::Low, 5, 20000), LatencyRange::Bulk);
-        assert_eq!(update_itr(LatencyRange::Low, 2, 100), LatencyRange::Lowest);
-        assert_eq!(update_itr(LatencyRange::Bulk, 40, 30000), LatencyRange::Low);
-        assert_eq!(update_itr(LatencyRange::Bulk, 1, 100), LatencyRange::Low);
-        assert_eq!(update_itr(LatencyRange::Bulk, 0, 0), LatencyRange::Bulk);
-        assert_eq!(
-            set_itr(
-                START_ITR,
-                LatencyRange::Bulk,
-                LatencyRange::Low,
-                false,
-                true
-            ),
-            ITR_4K
-        );
-        assert_eq!(
-            set_itr(
-                START_ITR,
-                LatencyRange::Lowest,
-                LatencyRange::Lowest,
-                true,
-                true
-            ),
-            ITR_20K
-        );
-        // a falling interval (rising rate) is taken at once; the bias only
-        // applies to a rising interval, where max() always picks the target.
-        assert_eq!(
-            set_itr(
-                ITR_4K,
-                LatencyRange::Lowest,
-                LatencyRange::Lowest,
-                true,
-                false
-            ),
-            ITR_70K
-        );
-        assert_eq!(
-            set_itr(ITR_20K, LatencyRange::Bulk, LatencyRange::Bulk, true, false),
-            ITR_4K
-        );
-        assert_eq!(update_ring_itr(true, 0, 0, 0, 0, false), None);
-        assert_eq!(update_ring_itr(false, 0, 0, 0, 0, false), Some(ITR_4K));
-        assert_eq!(
-            update_ring_itr(true, 10, 1500 * 10, 0, 0, false),
-            Some(1524 / 2)
-        );
-        assert_eq!(
-            update_ring_itr(true, 10, 600 * 10, 0, 0, false),
-            Some(624 / 3)
-        );
-        assert_eq!(update_ring_itr(true, 10, 640, 0, 0, true), Some(ITR_20K));
-        assert_eq!(update_ring_itr(true, 1, 9000, 0, 0, false), Some(1500));
         assert_eq!(eitr_value(MacType::I82576, 0x288), 0x288 | 0x8000_0000);
         assert_eq!(eitr_value(MacType::I82575, 0x288), 0x288 | (0x288 << 16));
         assert_eq!(eitr_value(MacType::I210, 0), 4 | 0x8000_0000);
-        assert_eq!(initial_itr(3), START_ITR);
-        assert_eq!(initial_itr(100), 100);
-        assert_eq!(initial_itr(0), 0);
     }
 }

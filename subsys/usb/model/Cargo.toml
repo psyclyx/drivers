@@ -26,5 +26,9 @@ usb-uas.workspace = true
 # SCSI opcodes the BOT and UAS devices answer (was `pure_usb::scsi`).
 scsi.workspace = true
 
+[dev-dependencies]
+# The wasm demo drives the bundled class drivers.
+usb = { workspace = true, features = ["storage", "hid"] }
+
 [lints]
 workspace = true

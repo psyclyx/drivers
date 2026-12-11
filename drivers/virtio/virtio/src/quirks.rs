@@ -9,6 +9,7 @@
 //! two decisions that behave like quirks are platform policy
 //! (`virtio_check_mem_acc_cb()`, the `force_legacy` module parameter).
 
+use hw::pci::{PciKey, vendor};
 use hw::{PciId, flags};
 
 flags! {
@@ -25,8 +26,6 @@ flags! {
     }
 }
 
-/// `PCI_VENDOR_ID_REDHAT_QUMRANET`: the virtio vendor id.
-pub const VENDOR_REDHAT_QUMRANET: u16 = 0x1af4;
 /// First transitional device id.
 pub const DEVICE_ID_TRANSITIONAL_MIN: u16 = 0x1000;
 /// Last transitional device id.
@@ -110,7 +109,7 @@ pub struct VirtioIdentity {
 /// transitional devices use as their type.
 #[must_use]
 pub const fn identify(id: PciId, subsystem_device: u16) -> Option<VirtioIdentity> {
-    if id.vendor != VENDOR_REDHAT_QUMRANET {
+    if id.vendor != vendor::REDHAT_QUMRANET {
         return None;
     }
     if id.device >= DEVICE_ID_TRANSITIONAL_MIN && id.device <= DEVICE_ID_TRANSITIONAL_MAX {
@@ -128,12 +127,12 @@ pub const fn identify(id: PciId, subsystem_device: u16) -> Option<VirtioIdentity
     }
 }
 
-/// The quirk set for a PCI id. `virtio_pci` has no per-device table, so
-/// this is [`Quirks::NONE`] for every id; it exists so a platform can
+/// The quirk set for a PCI function. `virtio_pci` has no per-device table,
+/// so this is [`Quirks::NONE`] for every key; it exists so a platform can
 /// layer its policy (`ACCESS_PLATFORM_REQUIRED`, `FORCE_LEGACY`) on top in
-/// one place.
+/// one place, resolved once into `Config::quirks`.
 #[must_use]
-pub const fn pci_quirks(_id: PciId) -> Quirks {
+pub const fn quirks_for(_key: PciKey) -> Quirks {
     Quirks::NONE
 }
 
@@ -179,7 +178,10 @@ mod tests {
             assert_eq!(DeviceType::from_id(id), t);
             assert_eq!(t.id(), id);
         }
-        assert_eq!(pci_quirks(PciId::new(0x1af4, 0x1041)), Quirks::NONE);
+        assert_eq!(
+            quirks_for(PciKey::new(PciId::new(vendor::REDHAT_QUMRANET, 0x1041))),
+            Quirks::NONE
+        );
         assert_eq!(Quirks::ALL.len(), 2);
     }
 }

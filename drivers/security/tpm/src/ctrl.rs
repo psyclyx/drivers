@@ -8,7 +8,7 @@
 //! | [`Controller::new`] | `tpmm_chip_alloc` + the `is_gone` read (nothing written) |
 //! | [`Controller::init`] | `tpm_tis_core_init` up to `tpm2_probe` / `crb_map_io` (through [`Interface::init`]) |
 //! | [`Controller::start`], [`stop`](Controller::stop) | `tpm_chip_start` / `tpm_chip_stop` (`request_locality` with Linux's nesting count, `relinquish_locality`) |
-//! | [`Controller::probe`] | `tpm2_probe` (+ `probe_itpm` on TIS) |
+//! | [`Controller::identify`] | `tpm2_probe` (+ `probe_itpm` on TIS) |
 //! | [`Controller::auto_startup`] | `tpm2_auto_startup`: `tpm2_get_timeouts`, `tpm2_do_selftest`, `tpm2_startup` on `TPM2_RC_INITIALIZE`, `TPM_PT_TOTAL_COMMANDS` |
 //! | [`Controller::get_pcr_allocation`] | `tpm2_get_pcr_allocation` + `tpm2_init_bank_info` |
 //! | [`Controller::transmit`] | `tpm_transmit` → `tpm_try_transmit` (`cmd_ready`, `send`, the completion poll under `tpm_calc_ordinal_duration`, `recv`, `go_idle`) |
@@ -20,10 +20,10 @@
 
 use core::time::Duration;
 
-use hw::wait::wait_for;
-use hw::{Hal, log};
+use hw::time::{ms, us};
+use hw::{Barrier, Bound, Diag, Sleep, log, wait};
 
-use crate::error::{BadResponse, Error, Invalid, Result, Unsupported, Wait};
+use crate::error::{BadResponse, Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::wire::alg::{Alg, Digest};
 use crate::wire::cmd::{self, MAX_RNG_DATA, PLATFORM_PCR, StartupType, pt};
 use crate::wire::duration::{DURATION_LONG_MS, DURATION_SHORT_MS, ordinal_duration};
@@ -33,8 +33,6 @@ use crate::wire::resp::{self, Banks};
 
 /// `TPM_BUFSIZE`: the most a command or response may be.
 pub const BUFSIZE: usize = 4096;
-/// `TPM_RETRY`: send/receive attempts on a recoverable transfer error.
-pub const RETRY: u32 = 50;
 /// `TPM_MAX_LOCALITY`.
 pub const MAX_LOCALITY: u8 = 4;
 /// Bytes `tpm_transmit` saves and restores between retries: the header
@@ -42,7 +40,13 @@ pub const MAX_LOCALITY: u8 = 4;
 const SAVE_SIZE: usize = HEADER_SIZE + 3 * 4;
 
 /// Every bounded wait and fixed delay the control path performs, with
-/// Linux's values. A bound `x` is polled every `x_poll`.
+/// Linux's values.
+///
+/// Linux's timeouts A..D are limits shared by waits that poll at different
+/// rates (a locality every `TPM_TIMEOUT`, a status byte every
+/// `TPM_TIMEOUT_USECS_MAX`), so they stay limits here and each wait pairs
+/// one with its poll interval; the waits with one limit and one interval
+/// are a [`Bound`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// Timeout A: `TPM_ACCESS.tpmRegValidSts` after power-on, a locality
@@ -70,14 +74,14 @@ pub struct Timeouts {
     /// Poll interval for `tpmRegValidSts` and locality waits, and the
     /// settle after relinquishing on Winbond 0x00FE (`tpm_msleep(TPM_TIMEOUT)`, 5 ms).
     pub startup_poll: Duration,
-    /// Lower bound of the status poll interval (`usleep_range(timeout_min,
-    /// timeout_max)`: `TPM_TIMEOUT_USECS_MIN` = 100 µs).
-    pub stat_poll_min: Duration,
-    /// Upper bound of the status poll interval (`TPM_TIMEOUT_USECS_MAX` =
-    /// 500 µs). The driver sleeps this long between status reads.
-    pub stat_poll_max: Duration,
+    /// The status poll interval and the pause between `TPM_RETRY` sends
+    /// (`usleep_range(TPM_TIMEOUT_USECS_MIN, TPM_TIMEOUT_USECS_MAX)`: the
+    /// upper end, 500 µs; an Atmel TPM 1.2 overrides it, see
+    /// [`atml_stat_poll_range`](crate::quirks::atml_stat_poll_range)).
+    pub stat_poll: Duration,
     /// Poll interval of the completion wait in `tpm_try_transmit`
-    /// (`tpm_msleep(TPM_TIMEOUT_POLL)`, 1 ms).
+    /// (`tpm_msleep(TPM_TIMEOUT_POLL)`, 1 ms); the limit is the command's
+    /// [`response`](Self::response) duration.
     pub transmit_poll: Duration,
     /// First back-off of `tpm_transmit` on `TPM2_RC_RETRY`/`TESTING`
     /// (`TPM2_DURATION_SHORT`, 20 ms); doubles each retry.
@@ -89,10 +93,9 @@ pub struct Timeouts {
     /// Linux, whose durations are the table's; tests shorten it).
     pub response_cap: Duration,
     /// CRB handshakes (`crb_wait_for_reg_32(.., TPM2_TIMEOUT_C)`, 200 ms:
-    /// `goIdle`, `cmdReady`, locality assign/relinquish).
-    pub crb: Duration,
-    /// Poll interval for the above (`usleep_range(50, 100)`).
-    pub crb_poll: Duration,
+    /// `goIdle`, `cmdReady`, locality assign/relinquish), polled every
+    /// 50 µs (`usleep_range(50, 100)`).
+    pub crb: Bound,
 }
 
 impl Timeouts {
@@ -100,23 +103,21 @@ impl Timeouts {
     /// known to be TPM 2.0 (`TIS_TIMEOUT_*_MAX`), with the TPM 2.0 retry
     /// policy constants.
     pub const LINUX: Self = Self {
-        timeout_a: Duration::from_millis(750),
-        timeout_b: Duration::from_millis(4000),
-        timeout_c: Duration::from_millis(750),
-        timeout_d: Duration::from_millis(750),
-        tpm2_timeout_a: Duration::from_millis(750),
-        tpm2_timeout_b: Duration::from_millis(4000),
-        tpm2_timeout_c: Duration::from_millis(200),
-        tpm2_timeout_d: Duration::from_millis(30),
-        startup_poll: Duration::from_millis(5),
-        stat_poll_min: Duration::from_micros(100),
-        stat_poll_max: Duration::from_micros(500),
-        transmit_poll: Duration::from_millis(1),
-        retry_delay: Duration::from_millis(DURATION_SHORT_MS),
-        retry_delay_max: Duration::from_millis(DURATION_LONG_MS),
+        timeout_a: ms(750),
+        timeout_b: ms(4000),
+        timeout_c: ms(750),
+        timeout_d: ms(750),
+        tpm2_timeout_a: ms(750),
+        tpm2_timeout_b: ms(4000),
+        tpm2_timeout_c: ms(200),
+        tpm2_timeout_d: ms(30),
+        startup_poll: ms(5),
+        stat_poll: us(500),
+        transmit_poll: ms(1),
+        retry_delay: ms(DURATION_SHORT_MS),
+        retry_delay_max: ms(DURATION_LONG_MS),
         response_cap: Duration::MAX,
-        crb: Duration::from_millis(200),
-        crb_poll: Duration::from_micros(50),
+        crb: Bound::new(ms(200), us(50)),
     };
 
     /// `tpm2_get_timeouts`: timeouts A..D for a TPM 2.0 chip become the
@@ -142,16 +143,29 @@ impl Timeouts {
     }
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
+/// How often Linux tries again before giving up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// `TPM_RETRY` (50): attempts of a TIS send or receive after a
+    /// recoverable transfer error (`tpm_tis_send_main`, `tpm_tis_recv`).
+    pub transfer: u32,
+    /// `tpm2_get_random`'s extra requests when the TPM returns fewer
+    /// bytes than asked (`retries = 5`).
+    pub random: u32,
+}
+
+impl Retries {
+    /// Linux's counts.
+    pub const LINUX: Self = Self {
+        transfer: 50,
+        random: 5,
+    };
 }
 
 /// Caller-supplied configuration: what Linux decides per chip in
 /// `tpm_chip_alloc`/`tpm_tis_core_init`/`crb_acpi_probe`. A TPM is not a
 /// PCI function (it is an ACPI `MSFT0101` device or a fixed LPC address),
-/// so there is no `for_pci`; [`Config::linux`] is the whole default.
+/// so there is no `for_pci`; [`Config::LINUX`] is the whole default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     /// The locality the driver uses (`chip->locality`; Linux uses 0).
@@ -159,37 +173,21 @@ pub struct Config {
     /// Run `tpm2_auto_startup` semantics (`TPM_OPS_AUTO_STARTUP`, set by
     /// both the TIS and the CRB driver).
     pub auto_startup: bool,
-    /// `TPM_RETRY`: attempts for a recoverable send/receive error.
-    pub retries: u32,
-    /// `tpm2_get_random`'s retries when the TPM returns fewer bytes than
-    /// asked (5).
-    pub random_retries: u32,
+    /// Retry counts.
+    pub retries: Retries,
     /// The wait bounds (tests shorten them).
     pub timeouts: Timeouts,
 }
 
 impl Config {
-    /// Linux's defaults: locality 0, auto startup, `TPM_RETRY`,
+    /// Linux's defaults: locality 0, auto startup, `Retries::LINUX`,
     /// `Timeouts::LINUX`.
     pub const LINUX: Self = Self {
         locality: 0,
         auto_startup: true,
-        retries: RETRY,
-        random_retries: 5,
+        retries: Retries::LINUX,
         timeouts: Timeouts::LINUX,
     };
-
-    /// [`Config::LINUX`].
-    #[must_use]
-    pub const fn linux() -> Self {
-        Self::LINUX
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// Which register interface.
@@ -227,37 +225,55 @@ pub trait Interface {
 
     /// The interface's probe-time handshake before any command
     /// (`tpm_tis_core_init` up to `tpm2_probe`; `crb_map_io`'s wake-up).
-    async fn init<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()>;
+    async fn init<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()>;
     /// What the interface does after the chip answered `tpm2_probe`
     /// (`probe_itpm` on TIS). Default: nothing.
-    async fn after_probe<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
-        let _ = (hal, t);
+    async fn after_identify<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+    ) -> Result<()> {
+        let _ = (hal, cfg);
         Ok(())
     }
     /// `request_locality`.
-    async fn request_locality<H: Hal>(&mut self, hal: &H, t: &Timeouts, locality: u8)
-    -> Result<()>;
-    /// `relinquish_locality`.
-    async fn relinquish_locality<H: Hal>(
+    async fn request_locality<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
-        t: &Timeouts,
+        cfg: &Config,
+        locality: u8,
+    ) -> Result<()>;
+    /// `relinquish_locality`.
+    async fn relinquish_locality<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
         locality: u8,
     ) -> Result<()>;
     /// `cmd_ready` (CRB only; TIS has none). Default: nothing.
-    async fn cmd_ready<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
-        let _ = (hal, t);
+    async fn cmd_ready<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
+        let _ = (hal, cfg);
         Ok(())
     }
     /// `go_idle` (CRB only). Default: nothing.
-    async fn go_idle<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
-        let _ = (hal, t);
+    async fn go_idle<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
+        let _ = (hal, cfg);
         Ok(())
     }
     /// `send`: deliver `cmd` and start execution.
-    async fn send<H: Hal>(&mut self, hal: &H, t: &Timeouts, cmd: &[u8]) -> Result<()>;
+    async fn send<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+        cmd: &[u8],
+    ) -> Result<()>;
     /// `recv`: read the response into `buf`, returning its length.
-    async fn recv<H: Hal>(&mut self, hal: &H, t: &Timeouts, buf: &mut [u8]) -> Result<usize>;
+    async fn recv<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+        buf: &mut [u8],
+    ) -> Result<usize>;
 }
 
 /// What `tpm2_auto_startup` found.
@@ -296,7 +312,7 @@ impl<X: Interface> Controller<X> {
             return Err(Invalid::Locality(cfg.locality).into());
         }
         if xport.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(Self {
             xport,
@@ -359,16 +375,16 @@ impl<X: Interface> Controller<X> {
     }
 
     /// The interface's probe-time handshake ([`Interface::init`]).
-    pub async fn init<H: Hal>(&mut self, hal: &H) -> Result<()> {
-        self.xport.init(hal, &self.cfg.timeouts).await
+    pub async fn init<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
+        self.xport.init(hal, &self.cfg).await
     }
 
     /// `tpm_chip_start` / `tpm_tis_request_locality`: take the locality
     /// (only the first of nested starts touches the device).
-    pub async fn start<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn start<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
         if self.locality_count == 0 {
             self.xport
-                .request_locality(hal, &self.cfg.timeouts, self.cfg.locality)
+                .request_locality(hal, &self.cfg, self.cfg.locality)
                 .await?;
         }
         self.locality_count += 1;
@@ -377,14 +393,14 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm_chip_stop` / `tpm_tis_relinquish_locality`: release the
     /// locality when the last nested start ends.
-    pub async fn stop<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn stop<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
         if self.locality_count == 0 {
             return Err(Invalid::NotStarted.into());
         }
         self.locality_count -= 1;
         if self.locality_count == 0 {
             self.xport
-                .relinquish_locality(hal, &self.cfg.timeouts, self.cfg.locality)
+                .relinquish_locality(hal, &self.cfg, self.cfg.locality)
                 .await?;
         }
         Ok(())
@@ -399,8 +415,12 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_probe`: send `GetCapability(TPM_PT_TOTAL_COMMANDS)` and judge
     /// the chip by the response tag. `Err(Unsupported::Tpm1)` for a 1.2
-    /// chip. Then [`Interface::after_probe`] (`probe_itpm`).
-    pub async fn probe<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<()> {
+    /// chip. Then [`Interface::after_identify`] (`probe_itpm`).
+    pub async fn identify<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        buf: &mut [u8],
+    ) -> Result<()> {
         self.check_started()?;
         cmd::get_tpm_pt(buf, pt::TOTAL_COMMANDS)?;
         // "We ignore TPM return codes on purpose."
@@ -412,37 +432,41 @@ impl<X: Interface> Controller<X> {
             return Err(Unsupported::Tpm1.into());
         }
         self.tpm2 = true;
-        self.xport.after_probe(hal, &self.cfg.timeouts).await
+        self.xport.after_identify(hal, &self.cfg).await
     }
 
     /// `tpm2_auto_startup`: `tpm2_get_timeouts`, the self test, a manual
     /// `TPM2_Startup(CLEAR)` if the TPM reports `TPM2_RC_INITIALIZE`, the
     /// self test again, and `TPM_PT_TOTAL_COMMANDS` (whose absence means
     /// field-upgrade mode, not failure).
-    pub async fn auto_startup<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<Startup> {
+    pub async fn auto_startup<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        buf: &mut [u8],
+    ) -> Result<Startup> {
         self.check_started()?;
         let mut out = Startup::default();
         // tpm2_get_timeouts
         self.cfg.timeouts = self.cfg.timeouts.with_tpm2();
         let mut rc = self.do_selftest(hal, buf).await?;
         if rc == Rc::INITIALIZE {
-            log!(hal, Info, "tpm: starting up the TPM manually");
+            log!(hal, Info, "starting up the TPM manually");
             out.started_manually = true;
             self.startup(hal, buf, StartupType::Clear).await?;
             rc = self.do_selftest(hal, buf).await?;
         }
         if !rc.is_success() {
-            return Err(Error::Rc(rc));
+            return Err(Error::Device(Fault::Rc(rc)));
         }
         // tpm2_get_cc_attrs_tbl's first step; the table itself needs an
         // allocation and is the caller's.
         match self.get_tpm_pt(hal, buf, pt::TOTAL_COMMANDS).await {
             Ok(Some(n)) => out.total_commands = Some(n),
-            Ok(None) | Err(Error::Rc(Rc::UPGRADE | Rc::FAILURE)) => {
+            Ok(None) | Err(Error::Device(Fault::Rc(Rc::UPGRADE | Rc::FAILURE))) => {
                 log!(
                     hal,
                     Info,
-                    "tpm: TPM in field upgrade mode, requires firmware upgrade"
+                    "TPM in field upgrade mode, requires firmware upgrade"
                 );
                 out.firmware_upgrade = true;
                 self.firmware_upgrade = true;
@@ -455,7 +479,11 @@ impl<X: Interface> Controller<X> {
     /// `tpm2_do_selftest`: a partial then a full `TPM2_SelfTest`;
     /// `TESTING` counts as success, `INITIALIZE` is returned for the
     /// caller to act on.
-    async fn do_selftest<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<Rc> {
+    async fn do_selftest<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        buf: &mut [u8],
+    ) -> Result<Rc> {
         let mut rc = Rc::SUCCESS;
         for full in [false, true] {
             rc = self.self_test(hal, buf, full).await?;
@@ -471,7 +499,12 @@ impl<X: Interface> Controller<X> {
 
     /// `TPM2_SelfTest(full)`: the response code (`TESTING` and
     /// `INITIALIZE` are answers here, not errors).
-    pub async fn self_test<H: Hal>(&mut self, hal: &H, buf: &mut [u8], full: bool) -> Result<Rc> {
+    pub async fn self_test<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        buf: &mut [u8],
+        full: bool,
+    ) -> Result<Rc> {
         cmd::self_test(buf, full)?;
         let len = self.transmit(hal, buf).await?;
         Ok(Rc(Header::parse(&buf[..len])
@@ -480,7 +513,7 @@ impl<X: Interface> Controller<X> {
     }
 
     /// `tpm2_startup`: `TPM2_Startup(su)`.
-    pub async fn startup<H: Hal>(
+    pub async fn startup<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -492,7 +525,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_shutdown`: `TPM2_Shutdown(su)` (Linux ignores its result;
     /// this returns it).
-    pub async fn shutdown<H: Hal>(
+    pub async fn shutdown<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -504,7 +537,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_get_tpm_pt`: one `TPM_PT_*` property; `Ok(None)` when the TPM
     /// answered an empty list (`-ENODATA`, field upgrade mode).
-    pub async fn get_tpm_pt<H: Hal>(
+    pub async fn get_tpm_pt<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -518,7 +551,11 @@ impl<X: Interface> Controller<X> {
     /// `tpm2_get_pcr_allocation` + `tpm2_init_bank_info`: the allocated
     /// banks, reading PCR 0 of any bank whose algorithm Linux does not know
     /// to learn its digest size. Stored in [`banks`](Self::banks).
-    pub async fn get_pcr_allocation<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<Banks> {
+    pub async fn get_pcr_allocation<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        buf: &mut [u8],
+    ) -> Result<Banks> {
         cmd::get_pcr_allocation(buf)?;
         let len = self.transmit_cmd(hal, buf, 9).await?;
         let mut banks = resp::pcr_allocation(&buf[..len]).map_err(BadResponse::Allocation)?;
@@ -536,7 +573,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_pcr_read` with a known bank: PCR `pcr` of `digest.alg` into
     /// `digest`; the bank must be allocated and the size must match it.
-    pub async fn pcr_read<H: Hal>(
+    pub async fn pcr_read<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -556,7 +593,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_pcr_read` with `digest_size_ptr`: read PCR `pcr` in bank
     /// `alg`, returning whatever digest size the TPM reports.
-    async fn pcr_read_raw<H: Hal>(
+    async fn pcr_read_raw<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -581,7 +618,7 @@ impl<X: Interface> Controller<X> {
     /// `tpm2_pcr_extend` (`disable_pcr_integrity`): extend PCR `pcr` in
     /// every allocated bank; `digests` must be one per bank in allocation
     /// order with matching algorithms (`tpm_pcr_extend`'s check).
-    pub async fn pcr_extend<H: Hal>(
+    pub async fn pcr_extend<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -606,9 +643,9 @@ impl<X: Interface> Controller<X> {
     }
 
     /// `tpm2_get_random`: fill `dest` (1..=`TPM_MAX_RNG_DATA` bytes) from
-    /// the TPM's RNG, asking again up to `random_retries` times when it
+    /// the TPM's RNG, asking again up to `Retries::random` times when it
     /// returns fewer bytes than requested. Returns the bytes obtained.
-    pub async fn get_random<H: Hal>(
+    pub async fn get_random<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -619,7 +656,7 @@ impl<X: Interface> Controller<X> {
             return Err(Invalid::RandomLength(max).into());
         }
         let mut total = 0usize;
-        let mut retries = self.cfg.random_retries;
+        let mut retries = self.cfg.retries.random;
         loop {
             let want = max - total;
             cmd::get_random(buf, want as u16)?;
@@ -646,7 +683,7 @@ impl<X: Interface> Controller<X> {
     /// response length, or the TPM's response code as `Error::Rc`;
     /// `Err(BadResponse::Truncated)` if the body is shorter than
     /// `min_body` (`-EFAULT`).
-    pub async fn transmit_cmd<H: Hal>(
+    pub async fn transmit_cmd<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -657,9 +694,9 @@ impl<X: Interface> Controller<X> {
         let rc = Rc(h.code);
         if !rc.is_success() {
             if rc != Rc::TPM1_DISABLED && rc != Rc::TPM1_DEACTIVATED && rc != Rc::TESTING {
-                log!(hal, Error, "tpm: A TPM error ({rc}) occurred");
+                log!(hal, Error, "A TPM error ({rc}) occurred");
             }
-            return Err(Error::Rc(rc));
+            return Err(Error::Device(Fault::Rc(rc)));
         }
         if len < min_body + HEADER_SIZE {
             return Err(BadResponse::Truncated {
@@ -678,7 +715,11 @@ impl<X: Interface> Controller<X> {
     /// returns its length. A response that still says `RETRY` after the
     /// back-off is returned as is (Linux logs "in retry loop" and lets
     /// `tpm_transmit_cmd` report the code).
-    pub async fn transmit<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<usize> {
+    pub async fn transmit<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        buf: &mut [u8],
+    ) -> Result<usize> {
         self.check_started()?;
         let save_size = SAVE_SIZE.min(buf.len());
         let mut save = [0u8; SAVE_SIZE];
@@ -695,9 +736,9 @@ impl<X: Interface> Controller<X> {
             }
             if delay > self.cfg.timeouts.retry_delay_max {
                 if rc == Rc::RETRY {
-                    log!(hal, Error, "tpm: in retry loop");
+                    log!(hal, Error, "in retry loop");
                 } else {
-                    log!(hal, Error, "tpm: self test is still running");
+                    log!(hal, Error, "self test is still running");
                 }
                 return Ok(len);
             }
@@ -708,7 +749,11 @@ impl<X: Interface> Controller<X> {
     }
 
     /// `tpm_try_transmit`: one attempt.
-    async fn try_transmit<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<usize> {
+    async fn try_transmit<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        buf: &mut [u8],
+    ) -> Result<usize> {
         if buf.len() < HEADER_SIZE {
             return Err(Invalid::BufferTooSmall {
                 need: HEADER_SIZE,
@@ -720,27 +765,21 @@ impl<X: Interface> Controller<X> {
         let header = Header::parse(buf).ok_or(BadResponse::ShortHeader)?;
         let count = header.length;
         if count == 0 || count as usize > bufsiz {
-            log!(
-                hal,
-                Error,
-                "tpm: invalid count value {count:#x} {bufsiz:#x}"
-            );
+            log!(hal, Error, "invalid count value {count:#x} {bufsiz:#x}");
             return Err(Invalid::CommandLength(count).into());
         }
-        let t = self.cfg.timeouts;
-        self.xport.cmd_ready(hal, &t).await?;
+        let cfg = self.cfg;
+        self.xport.cmd_ready(hal, &cfg).await?;
         let r = self
             .send_and_receive(hal, buf, bufsiz, count, header.code)
             .await;
         // "Ensure go_idle() is called on every exit path from here on";
-        // its own failure is not reported (DEFINE_FREE discards it).
-        if let Err(e) = self.xport.go_idle(hal, &t).await {
-            log!(hal, Warn, "tpm: go_idle failed: {e}");
-        }
+        // linux: its own failure is not reported (DEFINE_FREE discards it).
+        hw::ignore(hal, Wait::CrbGoIdle, self.xport.go_idle(hal, &cfg).await);
         r
     }
 
-    async fn send_and_receive<H: Hal>(
+    async fn send_and_receive<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -748,8 +787,9 @@ impl<X: Interface> Controller<X> {
         count: u32,
         command: u32,
     ) -> Result<usize> {
-        let t = self.cfg.timeouts;
-        self.xport.send(hal, &t, &buf[..count as usize]).await?;
+        let cfg = self.cfg;
+        let t = cfg.timeouts;
+        self.xport.send(hal, &cfg, &buf[..count as usize]).await?;
         // Poll for completion for the ordinal's duration (no IRQ path).
         let xport = &self.xport;
         let probe = || {
@@ -758,23 +798,24 @@ impl<X: Interface> Controller<X> {
                 return Some(Ok(()));
             }
             if xport.req_canceled(status) {
-                return Some(Err(Error::Canceled));
+                return Some(Err(Fault::Canceled.into()));
             }
             None
         };
-        match wait_for(hal, t.response(command), t.transmit_poll, probe).await {
+        let bound = Bound::new(t.response(command), t.transmit_poll);
+        match wait::until(hal, Wait::Response { command }, bound, probe).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
-                log!(hal, Error, "tpm: Operation Canceled");
+                log!(hal, Error, "Operation Canceled");
                 return Err(e);
             }
             Err(timeout) => {
+                // "Operation Timed out": the wait event reports it.
                 self.xport.cancel();
-                log!(hal, Error, "tpm: Operation Timed out");
-                return Err(Error::timed_out(Wait::Response { command }, timeout));
+                return Err(timeout.into());
             }
         }
-        let len = self.xport.recv(hal, &t, &mut buf[..bufsiz]).await?;
+        let len = self.xport.recv(hal, &cfg, &mut buf[..bufsiz]).await?;
         let h = Header::parse(&buf[..len.min(bufsiz)]).ok_or(BadResponse::ShortHeader)?;
         if len < HEADER_SIZE || len != h.length as usize {
             return Err(BadResponse::Truncated {
@@ -808,8 +849,11 @@ mod tests {
             ..t
         };
         assert_eq!(capped.response(cc::SELF_TEST), Duration::from_millis(10));
-        assert_eq!(Config::linux(), Config::default());
-        assert_eq!(Config::LINUX.retries, 50);
-        assert_eq!(Timeouts::default(), Timeouts::LINUX);
+        assert_eq!(Config::LINUX.retries.transfer, 50);
+        assert_eq!(Config::LINUX.retries.random, 5);
+        assert_eq!(
+            t.crb,
+            Bound::new(Duration::from_millis(200), Duration::from_micros(50))
+        );
     }
 }

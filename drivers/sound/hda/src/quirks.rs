@@ -9,6 +9,7 @@
 //! capability flags above; here they are a [`DriverType`] and a
 //! [`DriverCaps`] flag set with Linux's bit numbers, paired in a [`Board`].
 
+use hw::pci::PciKey;
 use hw::{PciId, flags};
 
 flags! {
@@ -251,36 +252,20 @@ impl Board {
     }
 }
 
-/// PCI vendor ids the table uses (`PCI_VENDOR_ID_*`).
+/// PCI vendor ids the table uses (`PCI_VENDOR_ID_*`): `hw::pci::vendor`'s,
+/// plus the ones only HD Audio tables name.
 pub mod vendor {
-    /// Intel.
-    pub const INTEL: u16 = 0x8086;
-    /// ATI.
-    pub const ATI: u16 = 0x1002;
-    /// AMD.
-    pub const AMD: u16 = 0x1022;
-    /// NVIDIA.
-    pub const NVIDIA: u16 = 0x10de;
-    /// VIA.
-    pub const VIA: u16 = 0x1106;
+    pub use hw::pci::vendor::{
+        AMD, ATI, CREATIVE, HYGON, INTEL, LOONGSON, NVIDIA, VIA, VMWARE, ZHAOXIN,
+    };
     /// SiS.
     pub const SI: u16 = 0x1039;
     /// ULi (ALi).
     pub const AL: u16 = 0x10b9;
-    /// Creative.
-    pub const CREATIVE: u16 = 0x1102;
     /// C-Media.
     pub const CMEDIA: u16 = 0x13f6;
     /// RDC.
     pub const RDC: u16 = 0x17f3;
-    /// VMware.
-    pub const VMWARE: u16 = 0x15ad;
-    /// Zhaoxin.
-    pub const ZHAOXIN: u16 = 0x1d17;
-    /// Loongson.
-    pub const LOONGSON: u16 = 0x0014;
-    /// Hygon.
-    pub const HYGON: u16 = 0x1d94;
     /// Glenfly.
     pub const GLENFLY: u16 = 0x6766;
     /// Teradici.
@@ -639,7 +624,8 @@ pub const VENDOR_FALLBACKS: &[(u16, Board)] = &[
 /// binding an HDA controller, so the class is given). `None` means Linux's
 /// `snd-hda-intel` would not bind.
 #[must_use]
-pub fn board_for(id: PciId) -> Option<Board> {
+pub fn board_for(key: PciKey) -> Option<Board> {
+    let id = key.id;
     if let Some((_, b)) = AZX_IDS.iter().find(|(i, _)| *i == id) {
         return Some(*b);
     }
@@ -661,10 +647,10 @@ pub const DRIVER_DENYLIST: &[(PciId, PciId)] = &[
 /// `pci_match_id(driver_denylist, pci)`: is this function on the list?
 /// (The DMI-keyed denylist needs the caller's DMI strings and is not here.)
 #[must_use]
-pub fn is_denylisted(id: PciId, subsystem: PciId) -> bool {
+pub fn is_denylisted(key: PciKey) -> bool {
     DRIVER_DENYLIST
         .iter()
-        .any(|(i, s)| *i == id && *s == subsystem)
+        .any(|(i, s)| *i == key.id && *s == key.subsystem)
 }
 
 /// How a stream's DMA position is read (`POS_FIX_*`, the `position_fix`
@@ -714,15 +700,13 @@ pub const POSITION_FIX_LIST: &[(PciId, PositionFix)] = &[
 #[must_use]
 pub fn check_position_fix(
     board: Board,
-    subsystem: Option<PciId>,
+    subsystem: PciId,
     requested: Option<PositionFix>,
 ) -> PositionFix {
     if let Some(fix) = requested {
         return fix;
     }
-    if let Some(sub) = subsystem
-        && let Some((_, fix)) = POSITION_FIX_LIST.iter().find(|(s, _)| *s == sub)
-    {
+    if let Some((_, fix)) = POSITION_FIX_LIST.iter().find(|(s, _)| *s == subsystem) {
         return *fix;
     }
     if board.driver == DriverType::Via {
@@ -893,29 +877,31 @@ mod tests {
 
     #[test]
     fn table_lookups() {
-        let qemu = board_for(PciId::new(0x8086, 0x2668)).unwrap();
+        let qemu = board_for(PciKey::new(PciId::new(0x8086, 0x2668))).unwrap();
         assert_eq!(qemu.driver, DriverType::Ich);
         assert_eq!(qemu.caps, DriverCaps::INTEL_ICH);
         assert!(qemu.caps.contains(DriverCaps::OLD_SSYNC));
         assert_eq!(qemu.caps.snoop_type(), SnoopType::None);
-        let skl = board_for(PciId::new(0x8086, 0xa170)).unwrap();
+        let skl = board_for(PciKey::new(PciId::new(0x8086, 0xa170))).unwrap();
         assert_eq!(skl.driver, DriverType::Skl);
         assert!(skl.caps.contains(DriverCaps::SEPARATE_STREAM_TAG));
         assert_eq!(skl.caps.snoop_type(), SnoopType::Sch);
-        let unknown_intel = board_for(PciId::new(0x8086, 0x0001)).unwrap();
+        let unknown_intel = board_for(PciKey::new(PciId::new(0x8086, 0x0001))).unwrap();
         assert_eq!(unknown_intel.driver, DriverType::Ich);
         assert_eq!(unknown_intel.caps, DriverCaps::NO_ALIGN_BUFSIZE);
-        let nv = board_for(PciId::new(0x10de, 0x1234)).unwrap();
+        let nv = board_for(PciKey::new(PciId::new(0x10de, 0x1234))).unwrap();
         assert_eq!(nv.driver, DriverType::Nvidia);
         assert!(nv.caps.contains(DriverCaps::CORBRP_SELF_CLEAR));
         assert_eq!(nv.caps.snoop_type(), SnoopType::Nvidia);
-        assert!(board_for(PciId::new(0x1b36, 0x0010)).is_none());
+        assert!(board_for(PciKey::new(PciId::new(0x1b36, 0x0010))).is_none());
         assert_eq!(
-            board_for(PciId::new(0x1002, 0x437b)).unwrap().driver,
+            board_for(PciKey::new(PciId::new(0x1002, 0x437b)))
+                .unwrap()
+                .driver,
             DriverType::Ati
         );
         assert_eq!(
-            board_for(PciId::new(0x1002, 0x437b))
+            board_for(PciKey::new(PciId::new(0x1002, 0x437b)))
                 .unwrap()
                 .caps
                 .snoop_type(),
@@ -923,12 +909,10 @@ mod tests {
         );
         assert_eq!(AZX_IDS.len(), 153, "azx_ids minus the CONFIG_SND_CTXFI row");
         assert!(is_denylisted(
-            PciId::new(0x1022, 0x1487),
-            PciId::new(0x1462, 0xcb60)
+            PciKey::new(PciId::new(0x1022, 0x1487)).with_subsystem(PciId::new(0x1462, 0xcb60))
         ));
         assert!(!is_denylisted(
-            PciId::new(0x1022, 0x1487),
-            PciId::new(0x1462, 0x0000)
+            PciKey::new(PciId::new(0x1022, 0x1487)).with_subsystem(PciId::new(0x1462, 0x0000))
         ));
         assert!(
             DriverCaps::INTEL_LNL.contains(DriverCaps::INTEL_SKYLAKE | DriverCaps::PIO_COMMANDS)
@@ -941,24 +925,25 @@ mod tests {
 
     #[test]
     fn position_policy() {
-        let ich = board_for(PciId::new(0x8086, 0x2668)).unwrap();
-        assert_eq!(check_position_fix(ich, None, None), PositionFix::Auto);
+        const NOSUB: PciId = PciId::new(0, 0);
+        let ich = board_for(PciKey::new(PciId::new(0x8086, 0x2668))).unwrap();
+        assert_eq!(check_position_fix(ich, NOSUB, None), PositionFix::Auto);
         assert_eq!(
-            check_position_fix(ich, Some(PciId::new(0x1028, 0x01cc)), None),
+            check_position_fix(ich, PciId::new(0x1028, 0x01cc), None),
             PositionFix::Lpib
         );
         assert_eq!(
-            check_position_fix(ich, None, Some(PositionFix::Posbuf)),
+            check_position_fix(ich, NOSUB, Some(PositionFix::Posbuf)),
             PositionFix::Posbuf
         );
-        let via = board_for(PciId::new(0x1106, 0x3288)).unwrap();
-        assert_eq!(check_position_fix(via, None, None), PositionFix::ViaCombo);
-        let amd = board_for(PciId::new(0x1022, 0x1457)).unwrap();
-        assert_eq!(check_position_fix(amd, None, None), PositionFix::Fifo);
-        let bdw = board_for(PciId::new(0x8086, 0x160c)).unwrap();
-        assert_eq!(check_position_fix(bdw, None, None), PositionFix::Lpib);
-        let skl = board_for(PciId::new(0x8086, 0xa170)).unwrap();
-        assert_eq!(check_position_fix(skl, None, None), PositionFix::Skl);
+        let via = board_for(PciKey::new(PciId::new(0x1106, 0x3288))).unwrap();
+        assert_eq!(check_position_fix(via, NOSUB, None), PositionFix::ViaCombo);
+        let amd = board_for(PciKey::new(PciId::new(0x1022, 0x1457))).unwrap();
+        assert_eq!(check_position_fix(amd, NOSUB, None), PositionFix::Fifo);
+        let bdw = board_for(PciKey::new(PciId::new(0x8086, 0x160c))).unwrap();
+        assert_eq!(check_position_fix(bdw, NOSUB, None), PositionFix::Lpib);
+        let skl = board_for(PciKey::new(PciId::new(0x8086, 0xa170))).unwrap();
+        assert_eq!(check_position_fix(skl, NOSUB, None), PositionFix::Skl);
 
         let p = PositionPolicy::assign(PositionFix::Auto, DriverCaps::NONE);
         assert_eq!(p.method, [PositionMethod::Undecided; 2]);

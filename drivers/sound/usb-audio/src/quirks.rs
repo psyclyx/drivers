@@ -357,21 +357,6 @@ pub fn quirk_flags(
     AudioQuirks::NONE
 }
 
-/// The pause after each class control message (`snd_usb_ctl_msg_quirk`):
-/// 20 ms, 1 ms or 5 ms by flag, in microseconds; 0 for none.
-#[must_use]
-pub const fn ctl_msg_delay_us(q: AudioQuirks) -> u32 {
-    if q.contains(AudioQuirks::CTL_MSG_DELAY) {
-        20_000
-    } else if q.contains(AudioQuirks::CTL_MSG_DELAY_1M) {
-        1_000
-    } else if q.contains(AudioQuirks::CTL_MSG_DELAY_5M) {
-        5_000
-    } else {
-        0
-    }
-}
-
 /// `swap_base_rate` (`QUIRK_FLAG_SWAP_RATES`): the partner rate in the
 /// other base-rate family.
 #[must_use]
@@ -413,7 +398,6 @@ mod tests {
         assert_eq!(quirk_flags(0x46f4, 0x0002, None, None), AudioQuirks::NONE);
         assert_eq!(swap_base_rate(44100), 48000);
         assert_eq!(swap_base_rate(32000), 32000);
-        assert_eq!(ctl_msg_delay_us(AudioQuirks::CTL_MSG_DELAY_1M), 1000);
         // Linux's bit numbers.
         assert_eq!(AudioQuirks::SWAP_RATES.0, 1 << 33);
         assert_eq!(AudioQuirks::SKIP_IFACE_SETUP.0, 1 << 26);

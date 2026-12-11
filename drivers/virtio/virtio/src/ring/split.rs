@@ -12,7 +12,7 @@
 //! ([`SplitQueue::set_indirect`]), so the table a chain uses is the one at
 //! its head's index and needs no allocation or bookkeeping.
 
-use hw::{DmaBuffer, Fence, Hal, Mmio, Segment};
+use hw::{Barrier, DmaBuffer, Fence, Mmio, Segment};
 
 use crate::error::{Error, Invalid, Unsupported};
 use crate::ring::layout::{SplitLayout, valid_queue_size};
@@ -21,8 +21,8 @@ use crate::ring::wire::{
     USED_F_NO_NOTIFY, UsedElem,
 };
 use crate::ring::{
-    AddError, Fault, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue, fence, need_event,
-    notification_data,
+    AddError, BadRing, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue, fence,
+    need_event, notification_data,
 };
 
 /// A pool of indirect descriptor tables: table `h` (for the chain whose
@@ -50,10 +50,20 @@ impl<D: DmaBuffer> IndirectPool<D> {
 pub struct SplitQueue<D, M, T, const N: usize> {
     buf: D,
     notify: NotifyReg<M>,
+    indirect: Option<IndirectPool<D>>,
+    st: SplitState<T, N>,
+}
+
+/// Everything a [`SplitQueue`] knows besides its memory and its notify
+/// register: the ring indices, the free list and the token table, as
+/// plain `Copy` data ([`SplitQueue::state`]). A queue can move between
+/// contexts (or address spaces) as its buffers plus this value and be
+/// rebuilt with [`SplitQueue::from_parts`].
+#[derive(Debug, Clone, Copy)]
+pub struct SplitState<T, const N: usize> {
     lay: SplitLayout,
     num: u16,
     opts: QueueOptions,
-    indirect: Option<IndirectPool<D>>,
     free_head: u16,
     num_free: u16,
     num_added: u16,
@@ -61,7 +71,7 @@ pub struct SplitQueue<D, M, T, const N: usize> {
     avail_flags_shadow: u16,
     last_used_idx: u16,
     event_triggered: bool,
-    broken: Option<Fault>,
+    broken: Option<BadRing>,
     tokens: [Option<T>; N],
     next: [u16; N],
     count: [u16; N],
@@ -103,21 +113,23 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
         let mut q = Self {
             buf,
             notify,
-            lay,
-            num,
-            opts,
             indirect: None,
-            free_head: 0,
-            num_free: 0,
-            num_added: 0,
-            avail_idx_shadow: 0,
-            avail_flags_shadow: 0,
-            last_used_idx: 0,
-            event_triggered: false,
-            broken: None,
-            tokens: [None; N],
-            next: [0; N],
-            count: [0; N],
+            st: SplitState {
+                lay,
+                num,
+                opts,
+                free_head: 0,
+                num_free: 0,
+                num_added: 0,
+                avail_idx_shadow: 0,
+                avail_flags_shadow: 0,
+                last_used_idx: 0,
+                event_triggered: false,
+                broken: None,
+                tokens: [None; N],
+                next: [0; N],
+                count: [0; N],
+            },
         };
         q.init();
         Ok(q)
@@ -134,7 +146,7 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
                 max: max_sg,
             });
         }
-        let need = IndirectPool::<D>::size(self.num, max_sg);
+        let need = IndirectPool::<D>::size(self.st.num, max_sg);
         if pool.len() < need {
             return Err(Invalid::BufferTooSmall {
                 need,
@@ -151,60 +163,60 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
     /// `virtqueue_reset_split()` + `virtqueue_init()` +
     /// `virtqueue_vring_init_split()`.
     fn init(&mut self) {
-        self.buf.zero(0, self.lay.total);
-        let num = self.num;
+        self.buf.zero(0, self.st.lay.total);
+        let num = self.st.num;
         for i in 0..num as usize {
-            self.tokens[i] = None;
-            self.next[i] = (i as u16).wrapping_add(1);
-            self.count[i] = 0;
+            self.st.tokens[i] = None;
+            self.st.next[i] = (i as u16).wrapping_add(1);
+            self.st.count[i] = 0;
         }
-        self.free_head = 0;
-        self.num_free = num;
-        self.num_added = 0;
-        self.avail_idx_shadow = 0;
-        self.avail_flags_shadow = 0;
-        self.last_used_idx = 0;
-        self.event_triggered = false;
-        self.broken = None;
-        if !self.opts.interrupts {
-            self.avail_flags_shadow |= AVAIL_F_NO_INTERRUPT;
-            if !self.opts.event_idx {
+        self.st.free_head = 0;
+        self.st.num_free = num;
+        self.st.num_added = 0;
+        self.st.avail_idx_shadow = 0;
+        self.st.avail_flags_shadow = 0;
+        self.st.last_used_idx = 0;
+        self.st.event_triggered = false;
+        self.st.broken = None;
+        if !self.st.opts.interrupts {
+            self.st.avail_flags_shadow |= AVAIL_F_NO_INTERRUPT;
+            if !self.st.opts.event_idx {
                 self.buf
-                    .write_u16_le(self.lay.avail_flags(), self.avail_flags_shadow);
+                    .write_u16_le(self.st.lay.avail_flags(), self.st.avail_flags_shadow);
             }
         }
-        self.buf.sync_for_device(0, self.lay.total);
+        self.buf.sync_for_device(0, self.st.lay.total);
     }
 
     /// The layout in use.
     #[inline(always)]
     #[must_use]
     pub const fn layout(&self) -> &SplitLayout {
-        &self.lay
+        &self.st.lay
     }
     /// The options in use.
     #[inline(always)]
     #[must_use]
     pub const fn options(&self) -> QueueOptions {
-        self.opts
+        self.st.opts
     }
     /// Next available index the driver will publish (`avail_idx_shadow`).
     #[inline(always)]
     #[must_use]
     pub const fn avail_idx(&self) -> u16 {
-        self.avail_idx_shadow
+        self.st.avail_idx_shadow
     }
     /// Next used index the driver expects (`last_used_idx`).
     #[inline(always)]
     #[must_use]
     pub const fn last_used_idx(&self) -> u16 {
-        self.last_used_idx
+        self.st.last_used_idx
     }
     /// Chains added since the last kick (`num_added`).
     #[inline(always)]
     #[must_use]
     pub const fn num_added(&self) -> u16 {
-        self.num_added
+        self.st.num_added
     }
     /// Is the queue using an indirect pool?
     #[inline(always)]
@@ -225,9 +237,41 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
         &self.notify
     }
 
+    /// Give back the ring memory and the indirect pool, if any (after a
+    /// device or queue reset, or to tear the queue down).
+    pub fn into_buffers(self) -> (D, Option<D>) {
+        (self.buf, self.indirect.map(|p| p.buf))
+    }
+    /// The queue's indices, free list and tokens: with the buffers, all a
+    /// [`from_parts`](Self::from_parts) needs.
+    #[inline]
+    #[must_use]
+    pub const fn state(&self) -> SplitState<T, N> {
+        self.st
+    }
+    /// Rebuild a queue from [`into_buffers`](Self::into_buffers)' ring
+    /// memory, a notify register and a [`state`](Self::state) snapshot,
+    /// touching neither the memory nor the device. An indirect pool is
+    /// handed back with [`set_indirect`](Self::set_indirect).
+    pub fn from_parts(buf: D, notify: NotifyReg<M>, st: SplitState<T, N>) -> Result<Self, Error> {
+        if buf.len() < st.lay.total {
+            return Err(Invalid::BufferTooSmall {
+                need: st.lay.total,
+                have: buf.len(),
+            }
+            .into());
+        }
+        Ok(Self {
+            buf,
+            notify,
+            indirect: None,
+            st,
+        })
+    }
+
     #[inline(always)]
     fn write_desc(&mut self, i: u16, d: &Desc) {
-        let off = self.lay.desc(i);
+        let off = self.st.lay.desc(i);
         self.buf.write_bytes(off, &d.encode());
         self.buf.sync_for_device(off, DESC_SIZE);
     }
@@ -235,30 +279,30 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
     /// `more_used_split()`.
     #[inline(always)]
     fn more_used(&self) -> bool {
-        let off = self.lay.used_idx();
+        let off = self.st.lay.used_idx();
         self.buf.sync_for_cpu(off, 2);
-        self.buf.read_u16_le(off) != self.last_used_idx
+        self.buf.read_u16_le(off) != self.st.last_used_idx
     }
 
     /// `detach_buf_split()`: return the chain at `head` to the free list.
     #[inline]
     fn detach(&mut self, head: u16) -> u16 {
-        let n = self.count[head as usize];
+        let n = self.st.count[head as usize];
         let mut last = head;
         let mut i = 1;
         while i < n {
-            last = self.next[last as usize];
+            last = self.st.next[last as usize];
             i += 1;
         }
-        self.next[last as usize] = self.free_head;
-        self.free_head = head;
-        self.num_free = self.num_free.wrapping_add(n);
-        self.tokens[head as usize] = None;
+        self.st.next[last as usize] = self.st.free_head;
+        self.st.free_head = head;
+        self.st.num_free = self.st.num_free.wrapping_add(n);
+        self.st.tokens[head as usize] = None;
         n
     }
 
-    fn fail(&mut self, f: Fault) {
-        self.broken = Some(f);
+    fn fail(&mut self, f: BadRing) {
+        self.st.broken = Some(f);
     }
 }
 
@@ -269,34 +313,34 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
     }
     #[inline(always)]
     fn size(&self) -> u16 {
-        self.num
+        self.st.num
     }
     #[inline(always)]
     fn free(&self) -> u16 {
-        self.num_free
+        self.st.num_free
     }
     fn addrs(&self) -> QueueAddrs {
         QueueAddrs {
-            desc: self.buf.bus_addr_at(self.lay.desc),
-            driver: self.buf.bus_addr_at(self.lay.avail),
-            device: self.buf.bus_addr_at(self.lay.used),
+            desc: self.buf.bus_addr_at(self.st.lay.desc),
+            driver: self.buf.bus_addr_at(self.st.lay.avail),
+            device: self.buf.bus_addr_at(self.st.lay.used),
         }
     }
     #[inline(always)]
-    fn fault(&self) -> Option<Fault> {
-        self.broken
+    fn fault(&self) -> Option<BadRing> {
+        self.st.broken
     }
 
     /// `virtqueue_add_split()`.
     #[inline]
-    fn add<H: Hal>(
+    fn add<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        hal: &B,
         out: &[Segment],
         inp: &[Segment],
         token: T,
     ) -> Result<Slot, AddError> {
-        if let Some(f) = self.broken {
+        if let Some(f) = self.st.broken {
             return Err(AddError::Broken(f));
         }
         let total = out.len() + inp.len();
@@ -306,13 +350,13 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
         let Ok(total) = u16::try_from(total) else {
             return Err(Invalid::ChainTooLong {
                 need: u16::MAX,
-                max: self.num,
+                max: self.st.num,
             }
             .into());
         };
-        let head = self.free_head;
+        let head = self.st.free_head;
         // virtqueue_use_indirect(): vq->indirect && total_sg > 1 && num_free
-        let indirect = self.opts.indirect && total > 1 && self.indirect.is_some();
+        let indirect = self.st.opts.indirect && total > 1 && self.indirect.is_some();
         let descs_used = if indirect {
             let max = self.indirect.as_ref().map_or(0, |p| p.max_sg);
             if total > max {
@@ -320,22 +364,22 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
             }
             1
         } else {
-            if total > self.num {
+            if total > self.st.num {
                 return Err(Invalid::ChainTooLong {
                     need: total,
-                    max: self.num,
+                    max: self.st.num,
                 }
                 .into());
             }
             total
         };
-        if self.num_free < descs_used {
+        if self.st.num_free < descs_used {
             return Err(AddError::Full {
                 need: descs_used,
-                free: self.num_free,
+                free: self.st.num_free,
             });
         }
-        let weak = !self.opts.order_platform;
+        let weak = !self.st.opts.order_platform;
         if indirect {
             let Some(pool) = self.indirect.as_mut() else {
                 unreachable!()
@@ -356,7 +400,7 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
             }
             pool.buf.sync_for_device(table, total as usize * DESC_SIZE);
             let addr = pool.buf.bus_addr_at(table).0;
-            let next = self.next[head as usize];
+            let next = self.st.next[head as usize];
             self.write_desc(
                 head,
                 &Desc {
@@ -366,13 +410,13 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
                     next,
                 },
             );
-            self.free_head = next;
+            self.st.free_head = next;
         } else {
             let mut i = head;
             for (k, seg) in out.iter().chain(inp.iter()).enumerate() {
                 let write = k >= out.len();
                 let last = k + 1 == total as usize;
-                let next = self.next[i as usize];
+                let next = self.st.next[i as usize];
                 let d = Desc {
                     addr: seg.addr.0,
                     len: seg.len,
@@ -383,28 +427,28 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
                 self.write_desc(i, &d);
                 i = next;
             }
-            self.free_head = i;
+            self.st.free_head = i;
         }
-        self.num_free -= descs_used;
-        self.count[head as usize] = descs_used;
-        self.tokens[head as usize] = Some(token);
+        self.st.num_free -= descs_used;
+        self.st.count[head as usize] = descs_used;
+        self.st.tokens[head as usize] = Some(token);
 
         // Put entry in available array (but don't update avail->idx until
         // they do sync).
-        let avail = self.avail_idx_shadow & (self.num - 1);
-        let off = self.lay.avail_ring(avail);
+        let avail = self.st.avail_idx_shadow & (self.st.num - 1);
+        let off = self.st.lay.avail_ring(avail);
         self.buf.write_u16_le(off, head);
         self.buf.sync_for_device(off, 2);
         // Descriptors and available array need to be set before we expose
         // the new available array entries.
         fence(hal, weak, Fence::DmaWrite);
-        self.avail_idx_shadow = self.avail_idx_shadow.wrapping_add(1);
-        let off = self.lay.avail_idx();
-        self.buf.write_u16_le(off, self.avail_idx_shadow);
+        self.st.avail_idx_shadow = self.st.avail_idx_shadow.wrapping_add(1);
+        let off = self.st.lay.avail_idx();
+        self.buf.write_u16_le(off, self.st.avail_idx_shadow);
         self.buf.sync_for_device(off, 2);
-        self.num_added = self.num_added.wrapping_add(1);
+        self.st.num_added = self.st.num_added.wrapping_add(1);
         // This is very unlikely, but theoretically possible. Kick just in case.
-        if self.num_added == u16::MAX {
+        if self.st.num_added == u16::MAX {
             self.kick(hal);
         }
         Ok(Slot(head))
@@ -412,18 +456,18 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
 
     /// `virtqueue_kick_prepare_split()`.
     #[inline]
-    fn kick_prepare<H: Hal>(&mut self, hal: &H) -> bool {
+    fn kick_prepare<B: Barrier + ?Sized>(&mut self, hal: &B) -> bool {
         // We need to expose available array entries before checking avail event.
         hal.fence(Fence::Full);
-        let new = self.avail_idx_shadow;
-        let old = new.wrapping_sub(self.num_added);
-        self.num_added = 0;
-        if self.opts.event_idx {
-            let off = self.lay.avail_event(self.num);
+        let new = self.st.avail_idx_shadow;
+        let old = new.wrapping_sub(self.st.num_added);
+        self.st.num_added = 0;
+        if self.st.opts.event_idx {
+            let off = self.st.lay.avail_event(self.st.num);
             self.buf.sync_for_cpu(off, 2);
             need_event(self.buf.read_u16_le(off), new, old)
         } else {
-            let off = self.lay.used_flags();
+            let off = self.st.lay.used_flags();
             self.buf.sync_for_cpu(off, 2);
             self.buf.read_u16_le(off) & USED_F_NO_NOTIFY == 0
         }
@@ -432,7 +476,7 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
     #[inline(always)]
     fn notify(&self) {
         self.notify.notify(notification_data(
-            self.avail_idx_shadow,
+            self.st.avail_idx_shadow,
             self.notify.index(),
         ));
     }
@@ -444,37 +488,37 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
 
     /// `virtqueue_get_buf_ctx_split()`.
     #[inline]
-    fn poll_used<H: Hal>(&mut self, hal: &H) -> Option<Used<T>> {
-        if self.broken.is_some() || !self.more_used() {
+    fn poll_used<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Used<T>> {
+        if self.st.broken.is_some() || !self.more_used() {
             return None;
         }
-        let weak = !self.opts.order_platform;
+        let weak = !self.st.opts.order_platform;
         // Only get used array entries after they have been exposed by host.
         fence(hal, weak, Fence::DmaRead);
-        let last_used = self.last_used_idx & (self.num - 1);
-        let off = self.lay.used_ring(last_used);
+        let last_used = self.st.last_used_idx & (self.st.num - 1);
+        let off = self.st.lay.used_ring(last_used);
         self.buf.sync_for_cpu(off, 8);
         let e = UsedElem {
             id: self.buf.read_u32_le(off),
             len: self.buf.read_u32_le(off + 4),
         };
-        if e.id >= u32::from(self.num) {
-            self.fail(Fault::IdOutOfRange(e.id as u16));
+        if e.id >= u32::from(self.st.num) {
+            self.fail(BadRing::IdOutOfRange(e.id as u16));
             return None;
         }
         let id = e.id as u16;
-        let Some(token) = self.tokens[id as usize] else {
-            self.fail(Fault::NotAHead(id));
+        let Some(token) = self.st.tokens[id as usize] else {
+            self.fail(BadRing::NotAHead(id));
             return None;
         };
         self.detach(id);
-        self.last_used_idx = self.last_used_idx.wrapping_add(1);
+        self.st.last_used_idx = self.st.last_used_idx.wrapping_add(1);
         // If we expect an interrupt for the next entry, tell host by writing
         // event index and flush out the write before the read in the next
         // get_buf call.
-        if self.avail_flags_shadow & AVAIL_F_NO_INTERRUPT == 0 {
-            let off = self.lay.used_event(self.num);
-            self.buf.write_u16_le(off, self.last_used_idx);
+        if self.st.avail_flags_shadow & AVAIL_F_NO_INTERRUPT == 0 {
+            let off = self.st.lay.used_event(self.st.num);
+            self.buf.write_u16_le(off, self.st.last_used_idx);
             self.buf.sync_for_device(off, 2);
             hal.fence(Fence::Full);
         }
@@ -488,21 +532,21 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
     /// `virtqueue_disable_cb_split()`.
     #[inline]
     fn disable_callbacks(&mut self) {
-        if self.avail_flags_shadow & AVAIL_F_NO_INTERRUPT == 0 {
-            self.avail_flags_shadow |= AVAIL_F_NO_INTERRUPT;
+        if self.st.avail_flags_shadow & AVAIL_F_NO_INTERRUPT == 0 {
+            self.st.avail_flags_shadow |= AVAIL_F_NO_INTERRUPT;
             // If device triggered an event already it won't trigger one
             // again: no need to disable.
-            if self.event_triggered {
+            if self.st.event_triggered {
                 return;
             }
-            if self.opts.event_idx {
+            if self.st.opts.event_idx {
                 // "TODO: this is a hack. Figure out a cleaner value to write."
-                let off = self.lay.used_event(self.num);
+                let off = self.st.lay.used_event(self.st.num);
                 self.buf.write_u16_le(off, 0);
                 self.buf.sync_for_device(off, 2);
             } else {
-                let off = self.lay.avail_flags();
-                self.buf.write_u16_le(off, self.avail_flags_shadow);
+                let off = self.st.lay.avail_flags();
+                self.buf.write_u16_le(off, self.st.avail_flags_shadow);
                 self.buf.sync_for_device(off, 2);
             }
         }
@@ -511,57 +555,61 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
     /// `virtqueue_enable_cb_prepare_split()`.
     #[inline]
     fn enable_callbacks_prepare(&mut self) -> u16 {
-        self.event_triggered = false;
-        if self.avail_flags_shadow & AVAIL_F_NO_INTERRUPT != 0 {
-            self.avail_flags_shadow &= !AVAIL_F_NO_INTERRUPT;
-            if !self.opts.event_idx {
-                let off = self.lay.avail_flags();
-                self.buf.write_u16_le(off, self.avail_flags_shadow);
+        self.st.event_triggered = false;
+        if self.st.avail_flags_shadow & AVAIL_F_NO_INTERRUPT != 0 {
+            self.st.avail_flags_shadow &= !AVAIL_F_NO_INTERRUPT;
+            if !self.st.opts.event_idx {
+                let off = self.st.lay.avail_flags();
+                self.buf.write_u16_le(off, self.st.avail_flags_shadow);
                 self.buf.sync_for_device(off, 2);
             }
         }
         // Always update the event index to keep code simple.
-        let off = self.lay.used_event(self.num);
-        self.buf.write_u16_le(off, self.last_used_idx);
+        let off = self.st.lay.used_event(self.st.num);
+        self.buf.write_u16_le(off, self.st.last_used_idx);
         self.buf.sync_for_device(off, 2);
-        self.last_used_idx
+        self.st.last_used_idx
     }
 
     /// `virtqueue_poll_split()` after `virtio_mb()`.
     #[inline]
-    fn poll<H: Hal>(&self, hal: &H, opaque: u16) -> bool {
+    fn poll<B: Barrier + ?Sized>(&self, hal: &B, opaque: u16) -> bool {
         hal.fence(Fence::Full);
-        let off = self.lay.used_idx();
+        let off = self.st.lay.used_idx();
         self.buf.sync_for_cpu(off, 2);
         self.buf.read_u16_le(off) != opaque
     }
 
     /// `virtqueue_enable_cb_delayed_split()`.
     #[inline]
-    fn enable_callbacks_delayed<H: Hal>(&mut self, hal: &H) -> bool {
-        self.event_triggered = false;
-        if self.avail_flags_shadow & AVAIL_F_NO_INTERRUPT != 0 {
-            self.avail_flags_shadow &= !AVAIL_F_NO_INTERRUPT;
-            if !self.opts.event_idx {
-                let off = self.lay.avail_flags();
-                self.buf.write_u16_le(off, self.avail_flags_shadow);
+    fn enable_callbacks_delayed<B: Barrier + ?Sized>(&mut self, hal: &B) -> bool {
+        self.st.event_triggered = false;
+        if self.st.avail_flags_shadow & AVAIL_F_NO_INTERRUPT != 0 {
+            self.st.avail_flags_shadow &= !AVAIL_F_NO_INTERRUPT;
+            if !self.st.opts.event_idx {
+                let off = self.st.lay.avail_flags();
+                self.buf.write_u16_le(off, self.st.avail_flags_shadow);
                 self.buf.sync_for_device(off, 2);
             }
         }
         // TODO: tune this threshold
         let bufs = self
+            .st
             .avail_idx_shadow
-            .wrapping_sub(self.last_used_idx)
+            .wrapping_sub(self.st.last_used_idx)
             .wrapping_mul(3)
             / 4;
-        let off = self.lay.used_event(self.num);
+        let off = self.st.lay.used_event(self.st.num);
         self.buf
-            .write_u16_le(off, self.last_used_idx.wrapping_add(bufs));
+            .write_u16_le(off, self.st.last_used_idx.wrapping_add(bufs));
         self.buf.sync_for_device(off, 2);
         hal.fence(Fence::Full);
-        let used = self.lay.used_idx();
+        let used = self.st.lay.used_idx();
         self.buf.sync_for_cpu(used, 2);
-        self.buf.read_u16_le(used).wrapping_sub(self.last_used_idx) <= bufs
+        self.buf
+            .read_u16_le(used)
+            .wrapping_sub(self.st.last_used_idx)
+            <= bufs
     }
 
     /// `vring_interrupt()`.
@@ -570,8 +618,8 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue
         if !self.more_used() {
             return false;
         }
-        if self.opts.event_idx {
-            self.event_triggered = true;
+        if self.st.opts.event_idx {
+            self.st.event_triggered = true;
         }
         true
     }
@@ -636,6 +684,30 @@ mod tests {
         );
         b.write_u16_le(lay.used_idx(), used_idx.wrapping_add(1));
         head
+    }
+
+    #[test]
+    fn state_and_buffers_move_the_queue() {
+        let hal = H::new();
+        let mut q = queue(8, opts());
+        let s = Segment::new(BusAddr(0x9000), 64);
+        q.add(&hal, &[s], &[], 7).unwrap();
+        q.add(&hal, &[], &[s], 8).unwrap();
+        q.kick(&hal);
+        let st = q.state();
+        let notify = || NotifyReg::new(ArrayMmio::new(), 8, 3, false);
+        let (buf, pool) = q.into_buffers();
+        assert!(pool.is_none());
+        // Somewhere else: the same memory and indices make the same queue.
+        let mut q = Q::from_parts(buf, notify(), st).unwrap();
+        assert_eq!((q.free(), q.avail_idx()), (6, 2));
+        device_use(&mut q, 0);
+        assert_eq!(q.poll_used(&hal).map(|u| u.token), Some(7));
+        let short = HostDma::new(vec![0u8; 16], BusAddr(0x10_0000));
+        assert!(matches!(
+            Q::from_parts(short, notify(), q.state()),
+            Err(Error::Invalid(Invalid::BufferTooSmall { .. }))
+        ));
     }
 
     #[test]
@@ -785,10 +857,10 @@ mod tests {
             .write_bytes(lay.used_ring(0), &UsedElem { id: 4, len: 0 }.encode());
         q.buffer_mut().write_u16_le(lay.used_idx(), 1);
         assert!(q.poll_used(&hal).is_none());
-        assert_eq!(q.fault(), Some(Fault::IdOutOfRange(4)));
+        assert_eq!(q.fault(), Some(BadRing::IdOutOfRange(4)));
         assert_eq!(
             q.add(&hal, &seg, &[], 1),
-            Err(AddError::Broken(Fault::IdOutOfRange(4)))
+            Err(AddError::Broken(BadRing::IdOutOfRange(4)))
         );
         q.reset();
         assert_eq!(q.fault(), None);
@@ -799,7 +871,7 @@ mod tests {
             .write_bytes(lay.used_ring(0), &UsedElem { id: 1, len: 0 }.encode());
         q.buffer_mut().write_u16_le(lay.used_idx(), 1);
         assert!(q.poll_used(&hal).is_none());
-        assert_eq!(q.fault(), Some(Fault::NotAHead(1)));
+        assert_eq!(q.fault(), Some(BadRing::NotAHead(1)));
     }
 
     #[test]

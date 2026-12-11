@@ -15,9 +15,24 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
-scsi.workspace = true
+fb = { workspace = true, optional = true }
+
+[features]
+# The transports, virtqueues, control path and every class's `wire` codecs
+# are always built; each feature adds one device class's driver.
+default = ["net", "blk", "scsi", "console", "rng", "input", "gpu", "balloon"]
+net = []
+blk = []
+# virtio-scsi takes CDBs as bytes; only its tests build them with `scsi`.
+scsi = []
+console = []
+rng = []
+input = []
+gpu = ["dep:fb"]
+balloon = []
 
 [dev-dependencies]
+scsi.workspace = true
 proptest.workspace = true
 criterion = { version = "0.5", default-features = false }
 sim.workspace = true
@@ -26,6 +41,7 @@ virtio-model.workspace = true
 [[bench]]
 name = "datapath"
 harness = false
+required-features = ["net", "blk"]
 
 [lints]
 workspace = true

@@ -195,3 +195,62 @@ fn parameter_encoders() {
     assert!(matches!(rr, 200 | 100 | 80 | 60 | 40 | 20 | 10 | 0));
     assert!(u32::from(rr) <= rate);
 }
+
+/// `ps2_interrupt` over every exchange state, NAK flag, outstanding count
+/// (at most the 8-byte command buffer), byte and disposition: it never
+/// indexes out of the buffer, the count never grows, a byte reaches the
+/// protocol layer only from `Idle` or from an ACK wait under
+/// `PASS_NOACK`, and an ACK wait ends only on an answer Linux accepts
+/// (ACK, NAK, ERR after a NAK, a WAITID id) or an error disposition.
+#[kani::proof]
+fn ps2_receive_total() {
+    use crate::ps2::{AckMode, Disposition, Expect, Ps2Dev, Ps2State, RxByte, RxFlags};
+    let expect = match kani::any::<u8>() % 3 {
+        0 => Expect::Nothing,
+        1 => Expect::First,
+        _ => Expect::Rest,
+    };
+    let state = match kani::any::<u8>() % 4 {
+        0 => Ps2State::Idle,
+        1 => Ps2State::Ack { then: expect },
+        2 => Ps2State::Response { first: true },
+        _ => Ps2State::Response { first: false },
+    };
+    let mode = match kani::any::<u8>() % 3 {
+        0 => AckMode::Plain,
+        1 => AckMode::WaitId,
+        _ => AckMode::PassNoAck,
+    };
+    let resend: bool = kani::any();
+    let cmdcnt: u8 = kani::any();
+    kani::assume(cmdcnt <= 8);
+    let disp = match kani::any::<u8>() % 3 {
+        0 => Disposition::Process,
+        1 => Disposition::Ignore,
+        _ => Disposition::Error,
+    };
+    let data: u8 = kani::any();
+    let mut d = Ps2Dev::from_parts(state, mode, resend, cmdcnt);
+    let out = d.receive(
+        RxByte {
+            data,
+            flags: RxFlags::NONE,
+        },
+        disp,
+    );
+    assert!(d.cmdcnt() <= cmdcnt);
+    if out.is_some() {
+        assert!(disp == Disposition::Process);
+        assert!(
+            state == Ps2State::Idle
+                || (matches!(state, Ps2State::Ack { .. }) && mode == AckMode::PassNoAck)
+        );
+    }
+    if matches!(state, Ps2State::Ack { .. })
+        && disp == Disposition::Process
+        && !matches!(d.state(), Ps2State::Ack { .. })
+    {
+        let id = mode == AckMode::WaitId && matches!(data, 0x00 | 0x03 | 0x04);
+        assert!(data == 0xfa || data == 0xfe || (data == 0xfc && resend) || id);
+    }
+}

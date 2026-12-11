@@ -12,7 +12,7 @@ use hw::Mmio;
 use crate::quirks::MacType;
 use crate::regs::{
     CTRL_EXT, CtrlExt, EIAC_82574, IAM, ICR, ICS, IMC, IMS, ITR, IVAR, IVAR_INT_ALLOC_VALID, Icr,
-    Ivar, RFCTL, Rfctl, eitr_82574,
+    Ivar, RCTL, RFCTL, Rctl, Rfctl, STATUS, Status, eitr_82574,
 };
 
 /// How the caller wired interrupts (`adapter->int_mode`).
@@ -76,7 +76,7 @@ pub struct IrqEvents {
 #[inline]
 #[must_use]
 pub fn decode_icr(icr: Icr, mac: MacType) -> IrqEvents {
-    let bit22_is_ecc = mac >= MacType::PchLpt;
+    let bit22_is_ecc = crate::chip::Chip::of(mac).icr_ecc;
     IrqEvents {
         asserted: icr.is_set(Icr::INT_ASSERTED),
         link_change: icr.is_set(Icr::LSC),
@@ -90,6 +90,94 @@ pub fn decode_icr(icr: Icr, mac: MacType) -> IrqEvents {
         rx_seq_error: icr.is_set(Icr::RXSEQ),
         ecc_error: bit22_is_ecc && icr.is_set(Icr::ECCER),
         other: icr.is_set(Icr::OTHER),
+    }
+}
+
+/// `adapter->eiac_mask` in MSI-X mode: the queue causes the hardware
+/// auto-clears (`RXQ0 | TXQ0`, `e1000_configure_msix()`).
+#[inline]
+#[must_use]
+pub fn eiac_mask() -> Icr {
+    Icr(0).with(Icr::RXQ0, 1).with(Icr::TXQ0, 1)
+}
+
+/// What [`IrqHandle::take_irq`] read and acknowledged: a plain value the
+/// owner hands to [`Controller::on_irq`](crate::ctrl::Controller::on_irq)
+/// and to its queues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Irq {
+    /// The raw `ICR` value read.
+    pub icr: Icr,
+    /// What it means.
+    pub events: IrqEvents,
+    /// The receiver was stopped because the link changed with
+    /// `FLAG_RX_NEEDS_RESTART` (`e1000_intr()`); the watchdog restarts it.
+    pub rx_stopped: bool,
+}
+
+/// The interrupt context: a register handle and the masks fixed at
+/// attach, nothing else (`docs/cohesion-pass-4.md` D5.2). Cheap to clone
+/// into an interrupt handler; [`take_irq`](Self::take_irq) takes no `hal`,
+/// so it cannot wait or log.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: M,
+    mac: MacType,
+    msix: bool,
+    rx_needs_restart: bool,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// A handle over `regs` for a `mac` wired as `mode`; `rx_needs_restart`
+    /// is `FLAG_RX_NEEDS_RESTART`.
+    #[must_use]
+    pub const fn new(regs: M, mac: MacType, mode: IntMode, rx_needs_restart: bool) -> Self {
+        Self {
+            regs,
+            mac,
+            msix: matches!(mode, IntMode::MsiX),
+            rx_needs_restart,
+        }
+    }
+
+    /// The top of `e1000_intr()` / `e1000_intr_msi()` / `e1000_msix_other()`:
+    /// read (and so clear) `ICR`; in MSI-X mode re-set the auto-cleared
+    /// queue causes so their vectors still see them; on a link change
+    /// with `FLAG_RX_NEEDS_RESTART` and `STATUS.LU`, stop the receiver
+    /// until the watchdog restarts it.
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        let icr = read_icr(&self.regs);
+        let events = decode_icr(icr, self.mac);
+        if self.msix && icr.intersects(eiac_mask()) {
+            set_causes(&self.regs, icr.and(eiac_mask()));
+        }
+        let mut rx_stopped = false;
+        if (events.link_change || events.rx_seq_error)
+            && self.rx_needs_restart
+            && self.regs.read(STATUS).is_set(Status::LU)
+        {
+            self.regs.modify(RCTL, |r| r.without(Rctl::EN));
+            rx_stopped = true;
+        }
+        Irq {
+            icr,
+            events,
+            rx_stopped,
+        }
+    }
+
+    /// Re-arm the "other" vector after its handler in MSI-X mode
+    /// (`e1000_msix_other()`: `ew32(IMS, E1000_IMS_OTHER | IMS_OTHER_MASK)`).
+    #[inline]
+    pub fn rearm_other(&self) {
+        unmask(&self.regs, Icr(0).with(Icr::OTHER, 1).or(Icr::OTHER_MASK));
+    }
+
+    /// Re-arm a queue vector after its handler (`ew32(IMS, ring->ims_val)`).
+    #[inline]
+    pub fn rearm_queue(&self, causes: Icr) {
+        unmask(&self.regs, causes);
     }
 }
 
@@ -109,7 +197,7 @@ pub fn irq_enable<M: Mmio>(regs: &M, mode: IntMode, eiac_mask: Icr, mac: MacType
                 eiac_mask.or(Icr(0).with(Icr::OTHER, 1)).or(Icr::OTHER_MASK),
             );
         }
-        _ if mac >= MacType::PchLpt => {
+        _ if crate::chip::Chip::of(mac).icr_ecc => {
             regs.write(IMS, Icr::ENABLE_MASK.or(Icr(0).with(Icr::ECCER, 1)));
         }
         _ => regs.write(IMS, Icr::ENABLE_MASK),
@@ -158,7 +246,7 @@ pub fn configure_msix<M: Mmio>(
             .with(CtrlExt::EIAME, 1)
     });
     let _ = regs.read(crate::regs::STATUS);
-    Icr(0).with(Icr::RXQ0, 1).with(Icr::TXQ0, 1)
+    eiac_mask()
 }
 
 /// `e1000_configure_rx()`'s interrupt setup: auto-mask on `ICR` read.

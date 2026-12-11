@@ -12,9 +12,32 @@ virtio-balloon. It is the hardware knowledge of Linux `drivers/virtio/`,
 arithmetic and event suppression, header formats, every decision) expressed
 as state machines over plain data, with every effect on the world behind a
 trait the caller implements. No allocation, no locks, no atomics, no
-`unsafe`. The SCSI commands virtio-scsi carries come from the
-transport-independent `pure-scsi` crate (`scsi`; name it directly, it is
-not re-exported), its only dependency besides `pure-hw`.
+`unsafe`. It depends on `pure-hw` and, for virtio-gpu, `pure-fb` (pixel
+formats, EDID, damage). virtio-scsi carries CDBs as bytes; the
+transport-independent `pure-scsi` crate builds them (the tests and the
+QEMU scenario do).
+
+## Features
+
+Each device class is a cargo feature; all eight are on by default, so
+`pure-virtio = { .. }` is the whole stack:
+
+| Feature | Adds | Pulls in |
+|---------|------|----------|
+| `net` | `net::{NetDevice, validate, rx, tx, ctrl}` | |
+| `blk` | `blk::{BlkDevice, Request, submit, exec}` | |
+| `scsi` | `scsi::{ScsiDevice, submit, exec, control, event}` | |
+| `console` | `console::{ConsoleDevice, control, port}` | |
+| `rng` | `rng` | |
+| `input` | `input::InputDevice` and its queues | |
+| `gpu` | `gpu::{GpuDevice, Fences, CmdBuf, exec, cursor, FORMATS, damage}` | `pure-fb` |
+| `balloon` | `balloon::{BalloonDevice, tell_host, stats}` | |
+
+Without its feature a class module holds only its `wire` codecs (the
+error vocabulary names their status types, and a trace reader wants them
+alone). The transports, virtqueues, `ring::exec_on`, the control path and
+the features/quirks are always built. `--no-default-features` and every
+single feature build for `x86_64-unknown-none` warning-free.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the
 same code drives the virtio model under `wasmtime`
@@ -52,7 +75,9 @@ has a transitional id, and virtio-mmio.
 |-------------|-------|
 | Modern PCI transport: vendor capability discovery over a caller `PciConfig` (`VIRTIO_PCI_CAP_COMMON/NOTIFY/ISR/DEVICE/PCI_CFG`, `vp_modern_map_capability()`'s length and alignment checks), `struct virtio_pci_common_cfg` as `Reg` consts, `DeviceStatus`/`Isr` as `bitfield!` types, 64-bit features through the select registers, queue select/size/enable/addresses/notify offset × multiplier, MSI-X queue and config vectors with read-back, config generation, `queue_reset` | `pci/cap.rs`, `pci/modern.rs`, `pci/mod.rs` |
 | Legacy PCI transport: the I/O register block, 32-bit features, 4 KiB-aligned PFN queue addresses with the `vring_init` layout check, 16-bit device-fixed queue size, MSI-X registers, device config at 20/24, bytewise config access | `pci/legacy.rs` |
-| One `Transport` trait over both; `Controller` lifecycle: `new` (reads only), `reset` (status 0, wait for 0, `ACKNOWLEDGE`), `negotiate` (`DRIVER`, `virtio_dev_probe()`'s feature arithmetic, `VERSION_1` required on modern, 32-bit truncation on legacy), `refine_features` (the `validate()` hook), `features_ok` (`FEATURES_OK` read-back, `ACCESS_PLATFORM` platform policy), `setup_queue`, `set_queue_vector`/`set_config_vector` (`VectorRejected` on `NO_VECTOR`), `enable_queue`, `driver_ok`, `fail`, `isr`, generation-stable `read_config`, `reset_queue` (`VIRTIO_F_RING_RESET`) | `ctrl.rs` |
+| One `Transport` trait over both; `Controller` lifecycle: `new` (reads only), `reset` (status 0, wait for 0, `ACKNOWLEDGE`), `negotiate` (`DRIVER`, `virtio_dev_probe()`'s feature arithmetic, `VERSION_1` required on modern, 32-bit truncation on legacy), `refine_features` (the `validate()` hook), `features_ok` (`FEATURES_OK` read-back, `ACCESS_PLATFORM` platform policy), `setup_queue`, `set_queue_vector`/`set_config_vector` (`VectorRejected` on `NO_VECTOR`), `enable_queue`, `driver_ok`, `fail`, generation-stable `read_config`, `reset_queue` (`VIRTIO_F_RING_RESET`); every transition through `hw::lifecycle::enter` (`State` is `hw::staged!`); the interrupt path as an `IrqHandle` (`take_irq`: read and acknowledge the ISR or virtio-mmio `InterruptStatus`, no `hal`) and `on_irq` (`DEVICE_NEEDS_RESET` on a configuration interrupt → `Fault::NeedsReset`) | `ctrl.rs`, `pci/mod.rs` |
+| The command channel every synchronous helper shares: `ring::exec_on(hal, vq, token, what, bound)` kicks and waits (`hw::wait::until`) for the token's used entry, a broken queue ending the wait as `Fault::QueueBroken`; `From<AddError> for Error` | `ring/mod.rs` |
+| Register maps as `hw::regs!` (`VIRTIO_PCI_COMMON`, `VIRTIO_PCI_ISR_CFG`, `VIRTIO_PCI_NOTIFY_CFG`, `VIRTIO_PCI_DEVICE_CFG`, `VIRTIO_PCI_LEGACY`, `VIRTIO_MMIO`) with Linux's `#define` names; ISR, interrupt acknowledge and configuration space `unordered`, notify areas `region`; the model matches on the same offsets | `pci/modern.rs`, `pci/legacy.rs`, `mmio/mod.rs` |
 | Split virtqueue: descriptor table, available/used rings, free list in driver memory (`desc_extra`), chains from `Segment`s, indirect tables from a caller pool (one table per head), `virtqueue_add_split`/`kick_prepare_split`/`get_buf_ctx_split`/`disable_cb_split`/`enable_cb_prepare_split`/`enable_cb_delayed_split`/`vring_interrupt` with `vring_need_event` and the `used_event = 0` disable hack, `VRING_USED_F_NO_NOTIFY`/`VRING_AVAIL_F_NO_INTERRUPT` without `EVENT_IDX`, `NOTIFICATION_DATA`, `ORDER_PLATFORM` barriers | `ring/split.rs` |
 | Packed virtqueue: `AVAIL`/`USED` wrap-counter flags, buffer ids from a free list with `desc_state[].num/last`, the head-flags-last publish, `last_used_idx` with the wrap bit, driver/device event suppression structures (`ENABLE`/`DISABLE`/`DESC` with the wrap adjustment of `kick_prepare_packed`), indirect tables, `enable_cb_delayed_packed` | `ring/packed.rs` |
 | Ring codecs (`vring_desc`, `vring_used_elem`, `vring_packed_desc`, event words), layouts (`vring_size()`, packed), `need_event`, `notification_data` | `ring/wire.rs`, `ring/layout.rs`, `ring/mod.rs` |
@@ -118,21 +143,21 @@ has a transitional id, and virtio-mmio.
 
 ```text
 src/lib.rs        crate docs: layers, ownership, the concurrency contract, waiting, lifecycle, kernel wiring
-src/pci/          mod.rs: Transport trait, DeviceStatus, Isr; cap.rs: capability discovery; modern.rs; legacy.rs
-src/ring/         mod.rs: Virtqueue trait, NotifyReg, QueueOptions, need_event; split.rs; packed.rs; wire.rs; layout.rs
+src/pci/          mod.rs: Transport trait, DeviceStatus, Isr, IrqHandle, Irq; cap.rs: capability discovery; modern.rs; legacy.rs
+src/ring/         mod.rs: Virtqueue trait, exec_on, NotifyReg, QueueOptions, need_event; split.rs; packed.rs; wire.rs; layout.rs
 src/net/          mod.rs: NetDevice, NetFeatures, validate; wire.rs; rx.rs (Reassembler, sizing); tx.rs; ctrl.rs
 src/blk/          mod.rs: BlkDevice, Limits, Request, Transfer, submit, exec; wire.rs
-src/scsi/         mod.rs: ScsiDevice, Request, ReqBuf, Transfer, submit, exec, control (TMF, AN), event; wire.rs; CDBs from pure-scsi
+src/scsi/         mod.rs: ScsiDevice, Request, ReqBuf, Transfer, submit, exec, control (TMF, AN), event; wire.rs
 src/console/      mod.rs: ConsoleDevice, queue numbering, control (handshake, send), port (rx buffers, write); wire.rs
 src/rng/          mod.rs: request, received, read
 src/input/        mod.rs: InputDevice (config-space queries, bitmaps, abs_info), post_event_buf, event_at, send_status; wire.rs
-src/gpu/          mod.rs: GpuDevice, Fences, CmdBuf, Transfer, submit, exec, check_response, cursor; wire.rs
+src/gpu/          mod.rs: GpuDevice, Fences, CmdBuf (+ edid_block), Transfer, submit, exec, check_response, cursor, FORMATS, damage; wire.rs
 src/balloon/      mod.rs: BalloonDevice, tell_host, stats; wire.rs
 src/mmio/         mod.rs: MmioTransport (Transport for virtio-mmio v1-3), MmioInfo, regs
-src/ctrl.rs       Controller, Config, Timeouts, State (async control path over any Transport)
+src/ctrl.rs       Controller, Config, Timeouts (hw::Bound), State (hw::staged!): the async control path over any Transport
 src/features.rs   Features (hw::flags!), negotiate()
 src/quirks.rs     identify() (the id table), Quirks, DeviceType
-src/error.rs      Error, Wait, Invalid, Unsupported
+src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault (Error = hw::Error<Vocab>)
 src/proofs.rs     Kani harnesses (cfg(kani))
 tests/            scenario tests against pure-virtio-model through pure-sim
 benches/          criterion data-path benchmark against hw::NopHal + ArrayMmio + HostDma
@@ -148,7 +173,15 @@ Ownership follows virtio's units of exclusive access:
   generic array, so nothing is allocated) and its notify register
   (`NotifyReg<M>`). Independently ownable: one per CPU or blk-mq hardware
   context, under the caller's exclusion. A queue refuses to be built for a
-  ring type the negotiation did not pick (`Unsupported::RingType`).
+  ring type the negotiation did not pick (`Unsupported::RingType`). Its
+  indices, free list and tokens are one `Copy` value (`state()`), so a
+  queue moves between contexts as `into_buffers()` plus that value and is
+  rebuilt with `from_parts(buf, notify, state)`.
+* The interrupt path is an `IrqHandle<M>` (`Controller::irq_handle`): a
+  register handle that reads and acknowledges the ISR in `take_irq()` and
+  returns a `Copy` `Irq`; it has no `hal`, so it cannot log or sleep. The
+  owner hands `irq.queue()` to the queues and `irq.config()` to
+  `Controller::on_irq` and the device class.
 * Indirect tables come from a caller pool with one table per head/id, so a
   chain's table is found by its id and needs no allocation.
 * Buffers and payload are the caller's: posted as `hw::Segment`s with a
@@ -191,6 +224,10 @@ once, at discovery, through the caller's `hw::PciConfig`.
 | `console` queue numbering | T3 | Kani: `rx_queue_index`/`tx_queue_index`/`queue_port` a bijection onto the non-control queues for every port that fits (`console_queue_numbering`) |
 | `balloon::wire` target, PFNs | T3 | Kani: `towards_target` lands on the target rounded up to a guest page for page shifts 12..16; `set_page_pfns` consecutive from `page_to_balloon_pfn` (`balloon_target_and_pfns`) |
 | `rng::received`, `input::wire` | T3 | Kani: the clamp is `min(used, buf)`; event round trip; bitmap set/test exact (`rng_clamp_and_input_codecs`) |
+| `gpu::{virtio_format, fb_format}` | T3 | Kani: `virtio_gpu_translate_format()`'s table round-trips both ways for every `u32` and every `fb::Format` (`gpu_format_table_roundtrips`); unit tests of `damage` (merged, clipped, transfer offset, flush) and `CmdBuf::edid_block` (checksum through `fb::Edid`) |
+| `ring::exec_on`, `IrqHandle`, lifecycle events | T2 | every synchronous helper runs through `exec_on` in the scenario tests (timeouts as `Event::Waited`, broken queue, foreign tokens); `take_irq` read-to-clear on PCI and status/ack on virtio-mmio; `on_irq` fails the controller on `NEEDS_RESET`; a stuck reset is asserted through `sim.events()` |
+| `SplitQueue::state`/`from_parts`, `PackedQueue::state`/`from_parts` | T1 | unit tests: a queue taken apart with chains in flight (`into_buffers` + `state`) and rebuilt completes them; a short buffer is refused |
+| Control futures `Send` | T0 | `tests/futures.rs`: `hw::testing::assert_send` on ten control futures over `NopHal`, `HostDma` and a `Sync` register window |
 | virtio-mmio transport | T2 | Scenario tests (8): probe reads only, `Config::for_mmio`, bad magic/version/device id/all-ones rejected; version 1 (`GuestPageSize`, `QueueNum`/`QueueAlign`/`QueuePFN`, wrong layout refused, PFN 0 on deactivate) and version 2 (64-bit addresses, `QueueReady`) register order by trace; blk round trips on both, 32-bit accesses only (`mmio_bad_width` 0); vanish; config generation storm; proptest of random I/O over either version |
 | virtio-scsi | T2 | Scenario tests (9): probe defaults and zero fallbacks, `configure` order, INQUIRY, READ CAPACITY (10)/(16), WRITE/READ (10)/(16) round trips, SYNCHRONIZE CACHE, `CHECK CONDITION` with sense for LBA out of range, bad opcode, `DATA PROTECT`, REQUEST SENSE, wrong LUN, bad target, transport failure, oversized CDB, TMF and AN, events held until a buffer is posted, two request queues; proptest of random READ/WRITE against a shadow disk |
 | virtio-console | T2 | Scenario tests (12): multiport and single-port probe, the full control handshake, host open/close and `RESIZE`, control messages queued without buffers, port input, `write`/`write_sync`, emergency write (and its refusal), dropped-kick timeouts, broken queue, vanish, lying lengths clamped; proptest of in-order port input |
@@ -200,7 +237,7 @@ once, at discovery, through the caller's `hw::PciConfig`.
 | virtio-balloon | T2 | Scenario tests (11): probe and page-shift validation, config interrupt on target change, Linux-style fill/leak to 600 then 100 pages in arrays of at most 256, 64 KiB guest pages, `tell_host` validation, the statistics conversation, no-`STATS_VQ` variant, dropped kick, broken queue, vanish, config storm, legacy transport; proptest that any target sequence converges with driver, `actual` and host PFN set agreeing |
 | Whole stack | T2+ | `virtio_wasm_demo` under `wasmtime` (blk write/read, net loopback); `boot-qemu` on aarch64 against QEMU 11: `virtio-blk-pci` (split, and `packed=on` through a packed queue) and `virtio-net-pci` (write/flush/read/compare, ARP for the user-net gateway); over virtio-mmio version 1 (QEMU default; version 2 also passes with `-global virtio-mmio.force-legacy=false`) `virtio-rng-device` (entropy) and `virtio-blk-device` (round trip, `GET_ID`); `virtio-rng-pci`; `virtio-serial-pci` + `virtconsole` (handshake, emergency and port writes reach the chardev); `virtio-scsi-pci` + `scsi-hd` (UNIT ATTENTION cleared, INQUIRY, READ CAPACITY, write/read/compare, out-of-range sense); `virtio-keyboard-pci`/`virtio-tablet-pci` (probe, bitmaps, `ABS_X` range, LED status); `virtio-balloon-pci` (inflate/deflate 4 pages, `actual`, stats); `virtio-gpu-pci` (display info, EDID, resource/backing/scanout/transfer/flush under a fence) |
 
-`scripts/kani.sh -p pure-virtio` runs the 16 harnesses. `miri test -p pure-virtio --lib` runs the
+`scripts/kani.sh -p pure-virtio` runs the 17 harnesses (16 before cohesion pass 4, plus the gpu format table). `miri test -p pure-virtio --lib` runs the
 unit tests and proptests (8 cases each under Miri) clean. The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
 and `x86_64-unknown-none` builds in `scripts/check.sh`.
@@ -227,6 +264,26 @@ release profile):
 
 \* Measured on 2026-12-10 with the machine under heavy load (load average 18-29 from parallel builds), when the rows above re-measured 10-40% slower than listed (`split_add_kick` 20-27 ns, `blk_submit_kick` 20.2 ns); read them as upper bounds. The `NotifyMode` match added for virtio-mmio (16-bit, 32-bit index, or 32-bit data store) is one more arm on a `Copy` enum in `NotifyReg::notify`.
 
+Control futures (`size_of_val`, x86_64, `tests/futures.rs -- --nocapture`;
+the staging arrays are scoped before the first await so they are not part
+of the future):
+
+| Future | Bytes |
+|--------|-------|
+| `Controller::reset` | 264 |
+| `Controller::reset_queue` | 288 |
+| `ring::exec_on` | 296 |
+| `blk::exec` | 368 |
+| `net::ctrl::exec` | 360 |
+| `scsi::exec` | 368 |
+| `gpu::exec` | 376 |
+| `rng::read` | 360 |
+| `console::control::send` | 352 |
+| `balloon::tell_host` | 360 |
+
+Counts: 199 tests (197 in `pure-virtio`, 2 in the model; 193 before cohesion pass 4) and 17 Kani
+harnesses; no doctests.
+
 `scripts/asm-check.sh` asserts the `pure-hw` primitives underneath compile to
 single memory instructions; `benches/datapath.rs::probe_split_add_kick` is the
 `#[inline(never)]` entry a reader can inspect with `cargo asm`.
@@ -234,14 +291,15 @@ single memory instructions; `benches/datapath.rs::probe_split_add_kick` is the
 ## Integrating
 
 ```text
-cfg    = Config::for_pci_config(&pci_config)?                    // or Config::for_pci(id, subsystem_device, revision)
+cfg    = Config::for_pci(PciKey::read_from(&pci_config))?       // None: not a function virtio_pci binds
 layout = pci::cap::discover(&pci_config)?                        // Ok(None): legacy device, use Legacy::new(bar0, msix)
 xport  = Modern::map(&layout, |cap| map BAR cap.bar at cap.offset for cap.length)?
 ctrl   = Controller::new(xport, cfg)?;  ctrl.reset(hal).await?
-ctrl.negotiate(net::wanted(ctrl.kind()))?;  net::validate(&mut ctrl)?;  ctrl.features_ok()?
-dev    = NetDevice::probe(&ctrl)?                                 // or BlkDevice::probe(&ctrl, ring_size)?
+ctrl.negotiate(hal, net::wanted(ctrl.kind()))?;  net::validate(&mut ctrl)?;  ctrl.features_ok(hal)?
+dev    = NetDevice::identify(&ctrl)?                              // or BlkDevice::identify(&ctrl, ring_size)?
 vq     = SplitQueue::<D, M, Token, N>::new(size, ring_mem, MODERN_ALIGN, ctrl.notifier(i)?, QueueOptions::from_features(ctrl.features()))?
-ctrl.setup_queue(i, size, &vq.addrs())?;  ctrl.set_queue_vector(i, Some(v))?;  ctrl.enable_queue(i);  ctrl.driver_ok()?
+ctrl.setup_queue(i, size, &vq.addrs())?;  ctrl.set_queue_vector(i, Some(v))?;  ctrl.enable_queue(i);  ctrl.driver_ok(hal)?
+irq    = ctrl.irq_handle()                                        // INTx: let i = irq.take_irq(); ctrl.on_irq(hal, i)?
 data path:  vq.add(hal, &out, &inp, token)?;  vq.kick(hal);  while let Some(u) = vq.poll_used(hal) { .. }
 interrupt:  if vq.on_interrupt() { drain; while !vq.enable_callbacks(hal) { drain } }
 net rx:     Reassembler::used(token, len, || NetHdr::decode(&DmaBytes(&buf), hdr_len))  ->  Packet / Partial / Dropped
@@ -249,9 +307,10 @@ net tx:     write tx_header(offload).encode() into a header buffer; net::tx::tra
 net ctrl:   net::ctrl::exec(hal, &mut cvq, &mut buf, &Command::new(class, cmd, payload), token, ctrl.timeouts()).await
 blk:        blk::submit(&mut vq, hal, &Transfer::new(Request::Out { sector }, &data), &area, &mut hdr_buf, token, &mut scratch)?
 config irq: dev.config_changed(&ctrl)?  (LinkEvent: changed / up / announce)
+sync cmd:   vq.add(hal, ..)?;  ring::exec_on(hal, &mut vq, token, Wait::Request, ctrl.timeouts().request).await?
 ```
 
-* `Config::for_pci` applies `vp_modern_probe()`'s id arithmetic (so a
+* `Config::for_pci(PciKey)` applies `vp_modern_probe()`'s id arithmetic (so a
   transitional device's type comes from the subsystem id) and
   `Timeouts::LINUX`; `transport_features` is where a caller refuses
   `RING_PACKED` when its queues are split (the queue constructors refuse the

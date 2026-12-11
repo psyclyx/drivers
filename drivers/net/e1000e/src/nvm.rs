@@ -5,16 +5,16 @@
 //!
 //! Reads on 82571-class parts go through the `EERD` register and need no
 //! semaphore (`e82571_nvm_ops.read = e1000e_read_nvm_eerd`). ICH parts read
-//! the flash through the ICH flash interface ([`crate::ich8lan`]). Writes
+//! the flash through the ICH flash interface ([`crate::pch`]). Writes
 //! (SPI bit-banging, `EEWR`, flash erase/program) are a documented gap.
 
-use hw::{Hal, Mmio, log};
+use hw::{Diag, Mmio, Sleep, log};
 
 use crate::ctx::Hw;
-use crate::error::Error;
+use crate::error::{Error, Fault, Invalid, Vocab};
 use crate::mac::FcMode;
-use crate::quirks::{Family, MacType};
-use crate::regs::{EERD, Eecd, Eerd, STRAP, led, nvm_word, rah, ral};
+use crate::quirks::MacType;
+use crate::regs::{Eecd, STRAP, led, nvm_word, rah, ral};
 use crate::sem::Semaphore;
 
 /// `enum e1000_nvm_type`.
@@ -59,13 +59,13 @@ impl Nvm {
     /// ("Autonomous Flash update bit must be cleared due to Flash update
     /// issue", a write the controller performs at reset, not at probe).
     #[must_use]
-    pub fn probe_82571(eecd: Eecd, mac: MacType) -> (Self, bool) {
+    pub fn geometry_from_eecd(eecd: Eecd, mac: MacType) -> (Self, bool) {
         let (page_size, address_bits) = if eecd.is_set(Eecd::ADDR_BITS) {
             (32, 16)
         } else {
             (8, 8)
         };
-        let flash = mac.is_82573_class() && eecd.get(Eecd::NVM_TYPE) == 0x3;
+        let flash = crate::chip::Chip::of(mac).nvm_flash_hw && eecd.get(Eecd::NVM_TYPE) == 0x3;
         let (kind, word_size) = if flash {
             (NvmKind::FlashHw, 2048)
         } else {
@@ -91,7 +91,7 @@ impl Nvm {
     /// `e1000_init_nvm_params_ich8lan()`: flash geometry from `GFPREG`
     /// (pre-SPT, read through the flash window) or `STRAP` (SPT+).
     /// Register reads only, so it runs at probe time.
-    pub fn probe_ich8lan<M: Mmio>(
+    pub fn geometry_from_flash<M: Mmio>(
         regs: &M,
         flash: Option<&M>,
         mac: MacType,
@@ -102,7 +102,7 @@ impl Nvm {
                 (((regs.read(STRAP) >> 1) & 0x1F) + 1) * crate::regs::ich::NVM_SIZE_MULTIPLIER;
             (0, nvm_size / 2 / 2)
         } else {
-            let flash = flash.ok_or(Error::FlashNotMapped)?;
+            let flash = flash.ok_or(Error::Invalid(Invalid::FlashNotMapped))?;
             let gfpreg = flash.read(crate::regs::flash::GFPREG);
             let sector_base = gfpreg & crate::regs::flash::GFPREG_BASE_MASK;
             let sector_end = ((gfpreg >> 16) & crate::regs::flash::GFPREG_BASE_MASK) + 1;
@@ -159,74 +159,46 @@ impl Nvm {
 
     /// Bounds check shared by every read path ("nvm parameter(s) out of bounds").
     fn check_bounds(&self, offset: u16, words: u16) -> Result<(), Error> {
-        if offset >= self.word_size || words > self.word_size - offset || words == 0 {
-            return Err(Error::NvmBounds {
-                offset,
-                words,
-                word_size: self.word_size,
-            });
-        }
-        Ok(())
-    }
-
-    /// `e1000e_poll_eerd_eewr_done()`: wait for `DONE` on `EERD`.
-    pub async fn poll_eerd_done<H: Hal>(hw: &Hw<'_, H>) -> Result<Eerd, Error> {
-        let t = hw.t;
-        hw.wait_bit(
-            crate::error::Wait::EerdDone,
-            EERD,
-            Eerd::DONE,
-            true,
-            t.eerd_done,
-            t.eerd_poll,
-        )
-        .await
+        Ok(intel_eth::nvm::check_range(self.word_size, offset, words).map_err(Invalid::from)?)
     }
 
     /// `e1000e_read_nvm_eerd()`: read `data.len()` words starting at
-    /// `offset` through `EERD`.
-    pub async fn read_eerd<H: Hal>(
+    /// `offset` through `EERD` (the shared `intel_eth::nvm::Eerd`
+    /// transaction, `e1000e_poll_eerd_eewr_done()` per word).
+    pub async fn read_eerd<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: u16,
         data: &mut [u16],
     ) -> Result<(), Error> {
         self.check_bounds(offset, data.len() as u16)?;
-        for (i, d) in data.iter_mut().enumerate() {
-            hw.write(
-                EERD,
-                Eerd(0)
-                    .with(Eerd::ADDR, u32::from(offset) + i as u32)
-                    .with(Eerd::START, 1),
-            );
-            let r = Self::poll_eerd_done(hw).await?;
-            *d = r.get(Eerd::DATA) as u16;
-        }
-        Ok(())
+        intel_eth::nvm::Eerd::<Vocab>::new(intel_eth::regs::EERD, hw.t.eerd_done)
+            .read(hw.hal, hw.regs, offset, data)
+            .await
     }
 
     /// `e1000_read_nvm()`: `data.len()` words at `offset` via whichever
     /// path this part uses.
-    pub async fn read<H: Hal>(
+    pub async fn read<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u16,
         data: &mut [u16],
     ) -> Result<(), Error> {
-        match self.mac.family() {
-            Family::I82571 | Family::Es2lan => self.read_eerd(hw, offset, data).await,
-            Family::Ich8lan => {
+        match crate::chip::Chip::of(self.mac).nvm_path {
+            crate::chip::NvmPath::Eerd => self.read_eerd(hw, offset, data).await,
+            crate::chip::NvmPath::IchFlash => {
                 self.check_bounds(offset, data.len() as u16)?;
-                crate::ich8lan::read_nvm_ich8lan(hw, self, sem, offset, data).await
+                crate::pch::read_nvm(hw, self, sem, offset, data).await
             }
         }
     }
 
     /// One word.
-    pub async fn read_word<H: Hal>(
+    pub async fn read_word<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u16,
     ) -> Result<u16, Error> {
@@ -238,9 +210,9 @@ impl Nvm {
     /// `e1000e_validate_nvm_checksum_generic()`: words 0..=0x3F sum to
     /// `NVM_SUM`. On TGP an uninitialised (0xFFFF) checksum word is
     /// accepted.
-    pub async fn validate_checksum<H: Hal>(
+    pub async fn validate_checksum<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         let mut words = [0u16; nvm_word::CHECKSUM_REG as usize + 1];
@@ -255,14 +227,14 @@ impl Nvm {
         if sum == nvm_word::SUM {
             Ok(())
         } else {
-            log!(hw.hal, Debug, "e1000e: NVM Checksum Invalid");
-            Err(Error::NvmChecksum { sum })
+            log!(hw.hal, Debug, "NVM Checksum Invalid");
+            Err(Error::Device(Fault::NvmChecksum { sum }))
         }
     }
 
     /// `e1000_read_mac_addr_generic()`: the address hardware loaded into
     /// `RAR[0]` from the NVM at reset.
-    pub fn read_mac_addr_rar0<H: Hal>(hw: &Hw<'_, H>) -> [u8; 6] {
+    pub fn read_mac_addr_rar0<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) -> [u8; 6] {
         let lo = hw.read(ral(0));
         let hi = hw.read(rah(0)).0;
         mac_from_rar(lo, hi)
@@ -272,9 +244,9 @@ impl Nvm {
     /// (byte 0 in the low byte of word 0). For the second port of a
     /// dual-port 82571 Linux instead relies on the alternate address
     /// pointer ([`Nvm::check_alt_mac_addr`]).
-    pub async fn read_mac_addr_words<H: Hal>(
+    pub async fn read_mac_addr_words<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<[u8; 6], Error> {
         let mut w = [0u16; 3];
@@ -292,9 +264,9 @@ impl Nvm {
     /// `e1000_check_alt_mac_addr_generic()`: an alternate MAC address set
     /// up by pre-boot software, to be installed in `RAR[0]` over the
     /// permanent one. `None` when absent, on 82573, or multicast.
-    pub async fn check_alt_mac_addr<H: Hal>(
+    pub async fn check_alt_mac_addr<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         port_b: bool,
     ) -> Result<Option<[u8; 6]>, Error> {
@@ -326,9 +298,9 @@ impl Nvm {
 
     /// `e1000_set_default_fc_generic()`: the flow control mode NVM word
     /// 0x0F encodes.
-    pub async fn default_fc<H: Hal>(
+    pub async fn default_fc<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<FcMode, Error> {
         let w = self.read_word(hw, sem, nvm_word::INIT_CONTROL2_REG).await?;
@@ -339,9 +311,9 @@ impl Nvm {
     /// reserved values replaced by the family default
     /// (`e1000_valid_led_default_82571()`, `e1000_valid_led_default_ich8lan()`,
     /// `e1000e_valid_led_default()`).
-    pub async fn valid_led_default<H: Hal>(
+    pub async fn valid_led_default<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<u16, Error> {
         let w = self.read_word(hw, sem, nvm_word::ID_LED_SETTINGS).await?;
@@ -350,9 +322,9 @@ impl Nvm {
 
     /// `e1000_check_mng_mode_82574()`: manageability enabled per NVM init
     /// control word 2.
-    pub async fn mng_mode_82574<H: Hal>(
+    pub async fn mng_mode_nvm<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<bool, Error> {
         let w = self.read_word(hw, sem, nvm_word::INIT_CONTROL2_REG).await?;
@@ -360,18 +332,7 @@ impl Nvm {
     }
 }
 
-/// Sum of the NVM words modulo 2^16 (`e1000e_validate_nvm_checksum_generic()`).
-#[must_use]
-pub fn checksum_of(words: &[u16]) -> u16 {
-    words.iter().fold(0u16, |a, w| a.wrapping_add(*w))
-}
-
-/// The word that makes `words[..0x3F]` plus it sum to `NVM_SUM`
-/// (`e1000e_update_nvm_checksum_generic()`); for building EEPROM images.
-#[must_use]
-pub fn checksum_word(words_before_checksum: &[u16]) -> u16 {
-    nvm_word::SUM.wrapping_sub(checksum_of(words_before_checksum))
-}
+pub use intel_eth::nvm::{checksum_of, checksum_word};
 
 /// `e1000_read_mac_addr_generic()`'s byte order: `RAL` holds bytes 0..4
 /// little-endian, `RAH` bytes 4..6.
@@ -402,22 +363,22 @@ pub const fn fc_from_word0f(w: u16) -> FcMode {
 /// `valid_led_default` per family.
 #[must_use]
 pub const fn led_default(mac: MacType, word: u16) -> u16 {
-    match mac.family() {
-        Family::I82571 if mac.is_82573_class() => {
+    match crate::chip::Chip::of(mac).led_default {
+        crate::chip::LedDefault::I82573 => {
             if word == led::ID_LED_RESERVED_F746 {
                 led::ID_LED_DEFAULT_82573
             } else {
                 word
             }
         }
-        Family::Ich8lan => {
+        crate::chip::LedDefault::Ich8lan => {
             if word == led::ID_LED_RESERVED_0000 || word == led::ID_LED_RESERVED_FFFF {
                 led::ID_LED_DEFAULT_ICH8LAN
             } else {
                 word
             }
         }
-        _ => {
+        crate::chip::LedDefault::Generic => {
             if word == led::ID_LED_RESERVED_0000 || word == led::ID_LED_RESERVED_FFFF {
                 led::ID_LED_DEFAULT
             } else {
@@ -433,21 +394,21 @@ mod tests {
 
     #[test]
     fn eecd_decoding_follows_init_nvm_params_82571() {
-        let (n, clear) = Nvm::probe_82571(Eecd(0), MacType::I82574);
+        let (n, clear) = Nvm::geometry_from_eecd(Eecd(0), MacType::I82574);
         assert_eq!(
             (n.kind, n.word_size, n.page_size, n.address_bits, clear),
             (NvmKind::EepromSpi, 64, 8, 8, false)
         );
-        let (n, _) = Nvm::probe_82571(
+        let (n, _) = Nvm::geometry_from_eecd(
             Eecd(0).with(Eecd::SIZE_EX, 4).with(Eecd::ADDR_BITS, 1),
             MacType::I82571,
         );
         assert_eq!((n.word_size, n.page_size, n.address_bits), (1024, 32, 16));
-        let (n, _) = Nvm::probe_82571(Eecd(0).with(Eecd::SIZE_EX, 15), MacType::I82571);
+        let (n, _) = Nvm::geometry_from_eecd(Eecd(0).with(Eecd::SIZE_EX, 15), MacType::I82571);
         assert_eq!(n.word_size, 1 << 14);
-        let (n, clear) = Nvm::probe_82571(Eecd(0).with(Eecd::NVM_TYPE, 3), MacType::I82574);
+        let (n, clear) = Nvm::geometry_from_eecd(Eecd(0).with(Eecd::NVM_TYPE, 3), MacType::I82574);
         assert_eq!((n.kind, n.word_size, clear), (NvmKind::FlashHw, 2048, true));
-        let (n, _) = Nvm::probe_82571(Eecd(0).with(Eecd::NVM_TYPE, 3), MacType::I82571);
+        let (n, _) = Nvm::geometry_from_eecd(Eecd(0).with(Eecd::NVM_TYPE, 3), MacType::I82571);
         assert_eq!(n.kind, NvmKind::EepromSpi);
     }
 

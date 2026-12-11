@@ -15,129 +15,115 @@
 
 use hw::{Reg, bitfield};
 
-// ---------------------------------------------------------------------------
-// Transfer registers (§2.2.1 .. §2.2.11)
-// ---------------------------------------------------------------------------
+hw::regs! {
+    /// One slot's standard register block (`sdhci.h`), for tracing and
+    /// auditing: the interrupt status and enable registers never publish
+    /// memory; `COMMAND` is the doorbell.
+    pub map SDHCI {
+        // Transfer registers (§2.2.1 .. §2.2.11)
+        /// SDMA System Address (`SDHCI_DMA_ADDRESS`); also Argument 2 for Auto
+        /// CMD23 (`SDHCI_ARGUMENT2`) and the 32-bit block count in v4.10 mode
+        /// (`SDHCI_32BIT_BLK_CNT`).
+        DMA_ADDRESS: u32 = 0x00;
+        /// Block Size (`SDHCI_BLOCK_SIZE`): transfer block size and the SDMA
+        /// buffer boundary.
+        BLOCK_SIZE: BlockSize = 0x04;
+        /// Block Count (`SDHCI_BLOCK_COUNT`), 16 bits.
+        BLOCK_COUNT: u16 = 0x06;
+        /// Argument 1 (`SDHCI_ARGUMENT`).
+        ARGUMENT: u32 = 0x08;
+        /// Transfer Mode (`SDHCI_TRANSFER_MODE`).
+        TRANSFER_MODE: TransferMode = 0x0c;
+        /// Command (`SDHCI_COMMAND`): writing it issues the command.
+        COMMAND: CommandReg = 0x0e;
+        /// Response (`SDHCI_RESPONSE`): four dwords, `0x10..0x20`.
+        RESPONSE: u32 = 0x10, array(4, 4);
+        /// Buffer Data Port (`SDHCI_BUFFER`) for PIO.
+        BUFFER: u32 = 0x20;
+        /// Present State (`SDHCI_PRESENT_STATE`), read-only.
+        PRESENT_STATE: PresentState = 0x24;
+        // Host control (§2.2.12 .. §2.2.19)
+        /// Host Control 1 (`SDHCI_HOST_CONTROL`), 8 bits.
+        HOST_CONTROL: HostControl = 0x28;
+        /// Power Control (`SDHCI_POWER_CONTROL`), 8 bits.
+        POWER_CONTROL: PowerControl = 0x29;
+        /// Block Gap Control (`SDHCI_BLOCK_GAP_CONTROL`), 8 bits.
+        BLOCK_GAP_CONTROL: u8 = 0x2a;
+        /// Wakeup Control (`SDHCI_WAKE_UP_CONTROL`), 8 bits.
+        WAKE_UP_CONTROL: WakeUpControl = 0x2b;
+        /// Clock Control (`SDHCI_CLOCK_CONTROL`), 16 bits.
+        CLOCK_CONTROL: ClockControl = 0x2c;
+        /// Timeout Control (`SDHCI_TIMEOUT_CONTROL`): data timeout counter
+        /// exponent, 8 bits (low nibble used).
+        TIMEOUT_CONTROL: u8 = 0x2e;
+        /// Software Reset (`SDHCI_SOFTWARE_RESET`), 8 bits; each bit clears when
+        /// the reset completes.
+        SOFTWARE_RESET: SoftwareReset = 0x2f;
+        // Interrupts (§2.2.20 .. §2.2.26)
+        /// Normal + Error Interrupt Status (`SDHCI_INT_STATUS`), RW1C.
+        INT_STATUS: IntStatus = 0x30, unordered;
+        /// Normal + Error Interrupt Status Enable (`SDHCI_INT_ENABLE`).
+        INT_ENABLE: IntStatus = 0x34, unordered;
+        /// Normal + Error Interrupt Signal Enable (`SDHCI_SIGNAL_ENABLE`).
+        SIGNAL_ENABLE: IntStatus = 0x38, unordered;
+        /// Auto CMD Error Status (`SDHCI_AUTO_CMD_STATUS`), 16 bits, read-only.
+        AUTO_CMD_STATUS: AutoCmdStatus = 0x3c;
+        /// Host Control 2 (`SDHCI_HOST_CONTROL2`), 16 bits, v3.00.
+        HOST_CONTROL2: HostControl2 = 0x3e;
+        // Capabilities (§2.2.27 .. §2.2.30)
+        /// Capabilities, low dword (`SDHCI_CAPABILITIES`).
+        CAPABILITIES: Capabilities = 0x40;
+        /// Capabilities, high dword (`SDHCI_CAPABILITIES_1`), v3.00.
+        CAPABILITIES_1: Capabilities1 = 0x44;
+        /// Maximum Current Capabilities (`SDHCI_MAX_CURRENT`), units of 4 mA.
+        MAX_CURRENT: MaxCurrent = 0x48;
+        /// Maximum Current Capabilities, high dword (`SDHCI_MAX_CURRENT_1`, VDD2).
+        MAX_CURRENT_1: u32 = 0x4c;
+        /// Force Event for Auto CMD Error Status (`SDHCI_SET_ACMD12_ERROR`), 16 bits.
+        SET_ACMD12_ERROR: u16 = 0x50;
+        /// Force Event for Error Interrupt Status (`SDHCI_SET_INT_ERROR`), 16 bits.
+        SET_INT_ERROR: u16 = 0x52;
+        /// ADMA Error Status (`SDHCI_ADMA_ERROR`), 8 bits.
+        ADMA_ERROR: AdmaError = 0x54;
+        /// ADMA System Address, low dword (`SDHCI_ADMA_ADDRESS`).
+        ADMA_ADDRESS: u32 = 0x58;
+        /// ADMA System Address, high dword (`SDHCI_ADMA_ADDRESS_HI`), 64-bit mode.
+        ADMA_ADDRESS_HI: u32 = 0x5c;
+        // Preset values (§2.2.31 .. §2.2.38), v3.00
+        /// Preset Value for Initialization (not used by Linux; here for the map).
+        PRESET_FOR_INIT: Preset = 0x60;
+        /// Preset Value for Default Speed.
+        PRESET_FOR_DEFAULT_SPEED: Preset = 0x62;
+        /// `SDHCI_PRESET_FOR_HIGH_SPEED`.
+        PRESET_FOR_HIGH_SPEED: Preset = 0x64;
+        /// `SDHCI_PRESET_FOR_SDR12`.
+        PRESET_FOR_SDR12: Preset = 0x66;
+        /// `SDHCI_PRESET_FOR_SDR25`.
+        PRESET_FOR_SDR25: Preset = 0x68;
+        /// `SDHCI_PRESET_FOR_SDR50`.
+        PRESET_FOR_SDR50: Preset = 0x6a;
+        /// `SDHCI_PRESET_FOR_SDR104`.
+        PRESET_FOR_SDR104: Preset = 0x6c;
+        /// `SDHCI_PRESET_FOR_DDR50`.
+        PRESET_FOR_DDR50: Preset = 0x6e;
+        /// `SDHCI_PRESET_FOR_HS400` (non-standard; also `SDHCI_PRESET_FOR_UHS2`).
+        PRESET_FOR_HS400: Preset = 0x74;
+        /// ADMA3 Integrated Descriptor Address (`SDHCI_ADMA3_ADDRESS`), v4.10.
+        ADMA3_ADDRESS: u32 = 0x78;
+        // Common area (§2.2.39, §2.2.40)
+        /// Slot Interrupt Status (`SDHCI_SLOT_INT_STATUS`), 16 bits: one bit per
+        /// slot, in the first slot's register block only.
+        SLOT_INT_STATUS: u16 = 0xfc;
+        /// Host Controller Version (`SDHCI_HOST_VERSION`), 16 bits.
+        HOST_VERSION: HostVersion = 0xfe;
+    }
+}
 
-/// SDMA System Address (`SDHCI_DMA_ADDRESS`); also Argument 2 for Auto
-/// CMD23 (`SDHCI_ARGUMENT2`) and the 32-bit block count in v4.10 mode
-/// (`SDHCI_32BIT_BLK_CNT`).
-pub const DMA_ADDRESS: Reg<u32> = Reg::new(0x00);
-/// `SDHCI_ARGUMENT2`: the Auto CMD23 argument.
+/// `SDHCI_ARGUMENT2`: the Auto CMD23 argument (shares `DMA_ADDRESS`).
 pub const ARGUMENT2: Reg<u32> = DMA_ADDRESS;
-/// `SDHCI_32BIT_BLK_CNT`: 32-bit block count (v4.10, `SDHCI_CTRL_V4_MODE`).
+/// `SDHCI_32BIT_BLK_CNT`: 32-bit block count (v4.10, `SDHCI_CTRL_V4_MODE`;
+/// shares `DMA_ADDRESS`).
 pub const BLK_CNT_32: Reg<u32> = DMA_ADDRESS;
-/// Block Size (`SDHCI_BLOCK_SIZE`): transfer block size and the SDMA
-/// buffer boundary.
-pub const BLOCK_SIZE: Reg<BlockSize> = Reg::new(0x04);
-/// Block Count (`SDHCI_BLOCK_COUNT`), 16 bits.
-pub const BLOCK_COUNT: Reg<u16> = Reg::new(0x06);
-/// Argument 1 (`SDHCI_ARGUMENT`).
-pub const ARGUMENT: Reg<u32> = Reg::new(0x08);
-/// Transfer Mode (`SDHCI_TRANSFER_MODE`).
-pub const TRANSFER_MODE: Reg<TransferMode> = Reg::new(0x0c);
-/// Command (`SDHCI_COMMAND`): writing it issues the command.
-pub const COMMAND: Reg<CommandReg> = Reg::new(0x0e);
-/// Response (`SDHCI_RESPONSE`): four dwords, `0x10..0x20`.
-pub const RESPONSE: Reg<u32> = Reg::new(0x10);
-/// Buffer Data Port (`SDHCI_BUFFER`) for PIO.
-pub const BUFFER: Reg<u32> = Reg::new(0x20);
-/// Present State (`SDHCI_PRESENT_STATE`), read-only.
-pub const PRESENT_STATE: Reg<PresentState> = Reg::new(0x24);
-
-// ---------------------------------------------------------------------------
-// Host control (§2.2.12 .. §2.2.19)
-// ---------------------------------------------------------------------------
-
-/// Host Control 1 (`SDHCI_HOST_CONTROL`), 8 bits.
-pub const HOST_CONTROL: Reg<HostControl> = Reg::new(0x28);
-/// Power Control (`SDHCI_POWER_CONTROL`), 8 bits.
-pub const POWER_CONTROL: Reg<PowerControl> = Reg::new(0x29);
-/// Block Gap Control (`SDHCI_BLOCK_GAP_CONTROL`), 8 bits.
-pub const BLOCK_GAP_CONTROL: Reg<u8> = Reg::new(0x2a);
-/// Wakeup Control (`SDHCI_WAKE_UP_CONTROL`), 8 bits.
-pub const WAKE_UP_CONTROL: Reg<WakeUpControl> = Reg::new(0x2b);
-/// Clock Control (`SDHCI_CLOCK_CONTROL`), 16 bits.
-pub const CLOCK_CONTROL: Reg<ClockControl> = Reg::new(0x2c);
-/// Timeout Control (`SDHCI_TIMEOUT_CONTROL`): data timeout counter
-/// exponent, 8 bits (low nibble used).
-pub const TIMEOUT_CONTROL: Reg<u8> = Reg::new(0x2e);
-/// Software Reset (`SDHCI_SOFTWARE_RESET`), 8 bits; each bit clears when
-/// the reset completes.
-pub const SOFTWARE_RESET: Reg<SoftwareReset> = Reg::new(0x2f);
-
-// ---------------------------------------------------------------------------
-// Interrupts (§2.2.20 .. §2.2.26)
-// ---------------------------------------------------------------------------
-
-/// Normal + Error Interrupt Status (`SDHCI_INT_STATUS`), RW1C.
-pub const INT_STATUS: Reg<IntStatus> = Reg::new(0x30);
-/// Normal + Error Interrupt Status Enable (`SDHCI_INT_ENABLE`).
-pub const INT_ENABLE: Reg<IntStatus> = Reg::new(0x34);
-/// Normal + Error Interrupt Signal Enable (`SDHCI_SIGNAL_ENABLE`).
-pub const SIGNAL_ENABLE: Reg<IntStatus> = Reg::new(0x38);
-/// Auto CMD Error Status (`SDHCI_AUTO_CMD_STATUS`), 16 bits, read-only.
-pub const AUTO_CMD_STATUS: Reg<AutoCmdStatus> = Reg::new(0x3c);
-/// Host Control 2 (`SDHCI_HOST_CONTROL2`), 16 bits, v3.00.
-pub const HOST_CONTROL2: Reg<HostControl2> = Reg::new(0x3e);
-
-// ---------------------------------------------------------------------------
-// Capabilities (§2.2.27 .. §2.2.30)
-// ---------------------------------------------------------------------------
-
-/// Capabilities, low dword (`SDHCI_CAPABILITIES`).
-pub const CAPABILITIES: Reg<Capabilities> = Reg::new(0x40);
-/// Capabilities, high dword (`SDHCI_CAPABILITIES_1`), v3.00.
-pub const CAPABILITIES_1: Reg<Capabilities1> = Reg::new(0x44);
-/// Maximum Current Capabilities (`SDHCI_MAX_CURRENT`), units of 4 mA.
-pub const MAX_CURRENT: Reg<MaxCurrent> = Reg::new(0x48);
-/// Maximum Current Capabilities, high dword (`SDHCI_MAX_CURRENT_1`, VDD2).
-pub const MAX_CURRENT_1: Reg<u32> = Reg::new(0x4c);
-/// Force Event for Auto CMD Error Status (`SDHCI_SET_ACMD12_ERROR`), 16 bits.
-pub const SET_ACMD12_ERROR: Reg<u16> = Reg::new(0x50);
-/// Force Event for Error Interrupt Status (`SDHCI_SET_INT_ERROR`), 16 bits.
-pub const SET_INT_ERROR: Reg<u16> = Reg::new(0x52);
-/// ADMA Error Status (`SDHCI_ADMA_ERROR`), 8 bits.
-pub const ADMA_ERROR: Reg<AdmaError> = Reg::new(0x54);
-/// ADMA System Address, low dword (`SDHCI_ADMA_ADDRESS`).
-pub const ADMA_ADDRESS: Reg<u32> = Reg::new(0x58);
-/// ADMA System Address, high dword (`SDHCI_ADMA_ADDRESS_HI`), 64-bit mode.
-pub const ADMA_ADDRESS_HI: Reg<u32> = Reg::new(0x5c);
-
-// ---------------------------------------------------------------------------
-// Preset values (§2.2.31 .. §2.2.38), v3.00
-// ---------------------------------------------------------------------------
-
-/// Preset Value for Initialization (not used by Linux; here for the map).
-pub const PRESET_FOR_INIT: Reg<Preset> = Reg::new(0x60);
-/// Preset Value for Default Speed.
-pub const PRESET_FOR_DEFAULT_SPEED: Reg<Preset> = Reg::new(0x62);
-/// `SDHCI_PRESET_FOR_HIGH_SPEED`.
-pub const PRESET_FOR_HIGH_SPEED: Reg<Preset> = Reg::new(0x64);
-/// `SDHCI_PRESET_FOR_SDR12`.
-pub const PRESET_FOR_SDR12: Reg<Preset> = Reg::new(0x66);
-/// `SDHCI_PRESET_FOR_SDR25`.
-pub const PRESET_FOR_SDR25: Reg<Preset> = Reg::new(0x68);
-/// `SDHCI_PRESET_FOR_SDR50`.
-pub const PRESET_FOR_SDR50: Reg<Preset> = Reg::new(0x6a);
-/// `SDHCI_PRESET_FOR_SDR104`.
-pub const PRESET_FOR_SDR104: Reg<Preset> = Reg::new(0x6c);
-/// `SDHCI_PRESET_FOR_DDR50`.
-pub const PRESET_FOR_DDR50: Reg<Preset> = Reg::new(0x6e);
-/// `SDHCI_PRESET_FOR_HS400` (non-standard; also `SDHCI_PRESET_FOR_UHS2`).
-pub const PRESET_FOR_HS400: Reg<Preset> = Reg::new(0x74);
-/// ADMA3 Integrated Descriptor Address (`SDHCI_ADMA3_ADDRESS`), v4.10.
-pub const ADMA3_ADDRESS: Reg<u32> = Reg::new(0x78);
-
-// ---------------------------------------------------------------------------
-// Common area (§2.2.39, §2.2.40)
-// ---------------------------------------------------------------------------
-
-/// Slot Interrupt Status (`SDHCI_SLOT_INT_STATUS`), 16 bits: one bit per
-/// slot, in the first slot's register block only.
-pub const SLOT_INT_STATUS: Reg<u16> = Reg::new(0xfc);
-/// Host Controller Version (`SDHCI_HOST_VERSION`), 16 bits.
-pub const HOST_VERSION: Reg<HostVersion> = Reg::new(0xfe);
 
 /// Size of one slot's standard register block (`pci_resource_len < 0x100`
 /// is "Invalid iomem size" in `sdhci_pci_probe_slot`).
@@ -968,5 +954,26 @@ mod tests {
             HostVersion(0x0102).get(HostVersion::SPEC_VER),
             u16::from(SPEC_300)
         );
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+    use hw::regmap::lookup;
+
+    #[test]
+    fn the_map_names_every_register_linux_touches() {
+        let name = |o| lookup(SDHCI, o).map(|h| h.reg.name);
+        assert_eq!(name(0x0e), Some("COMMAND"));
+        assert_eq!(name(0x18), Some("RESPONSE"));
+        assert_eq!(lookup(SDHCI, 0x18).unwrap().index, 2);
+        assert_eq!(name(0xfe), Some("HOST_VERSION"));
+        // Interrupt status and enables never publish memory; COMMAND does.
+        for r in [INT_STATUS, INT_ENABLE, SIGNAL_ENABLE] {
+            assert!(!lookup(SDHCI, r.offset).unwrap().reg.ordered);
+        }
+        assert!(lookup(SDHCI, COMMAND.offset).unwrap().reg.ordered);
+        assert_eq!(ARGUMENT2, DMA_ADDRESS);
     }
 }

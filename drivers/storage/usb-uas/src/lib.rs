@@ -13,12 +13,12 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`wire`] | Command, Task Management, Sense, Response, Read Ready and Write Ready IUs; the Pipe Usage descriptor; IU ids, TMF and response codes. Pure, usable alone. |
-//! | [`detect`] | `uas_is_interface`, `uas_find_uas_alt_setting`, `uas_find_endpoints` (and the old fixed-order fallback), `uas_use_uas_driver` (ASMedia, Seagate, HIKSEMI rules, `IGNORE_UAS`, the streams requirement), [`detect::probe`]. |
+//! | [`detect`] | `uas_is_interface`, `uas_find_uas_alt_setting`, `uas_find_endpoints` (and the old fixed-order fallback), `uas_use_uas_driver` (ASMedia, Seagate, HIKSEMI rules, `IGNORE_UAS`, the streams requirement), [`detect::detect`]. |
 //! | [`quirks`] | [`UasFlags`] (`US_FL_*` bits), `unusual_uas.h` (24 rows), the `uas_sdev_configure` hints. |
-//! | [`tags`] | Linux's `cmdinfo->state` bits ([`CmdState`]), the completion token, [`Finished`] with Linux's host byte. |
+//! | [`tags`] | Per-command state ([`Cmd`]: [`CmdPhase`], [`DataPhase`], the pending-action list) in place of Linux's `cmdinfo->state` bits, the completion token, [`Finished`] with Linux's host byte. |
 //! | [`uas`] | [`Uas`]: the data path (`submit`, `on_completion`, `poll`, `do_work`) and the control path (stream setup, `command`, task management, recovery, reset, disconnect, unbind), and [`bind`]. |
-//! | [`ctrl`] | [`Config`] and [`Timeouts`] with Linux's values. |
-//! | [`error`] | [`Error`] with what was being waited for. |
+//! | [`ctrl`] | [`Config`] and [`Timeouts`] with Linux's values, [`Params`] (the flags resolved at attach). |
+//! | [`error`] | [`Error`]: `hw::Error` with this crate's vocabulary. |
 //!
 //! ## Who owns what
 //!
@@ -46,21 +46,31 @@
 //! and the caller decides where the value lives (with the host, which
 //! the data path also needs `&mut`).
 //!
+//! The transport has no interrupt registers of its own, so no
+//! `IrqHandle`: the host controller's interrupt (its owner calls
+//! `HostController::poll`) is what [`Uas::poll`] follows. Any `&mut HC`
+//! is itself a `HostController`, so the binding borrows the host per call
+//! and never owns it. A data path method takes `B: Barrier`; a control
+//! path one `H: Sleep + Barrier + Diag`.
+//!
 //! ## Waiting
 //!
 //! The data path never waits. Control-path functions are `async fn`
 //! whose only `Pending` comes from [`Sleep::sleep`](hw::Sleep::sleep);
 //! every bound is a field of [`Timeouts`] in [`Config::timeouts`] with
-//! Linux's value in [`Timeouts::LINUX`], polled every `Timeouts::poll`.
+//! Linux's value in [`Timeouts::LINUX`] (a `hw::Bound`: limit and poll
+//! interval). Every wait is labelled ([`Wait`]) and reports
+//! `hw::Event::Waited`; lifecycle changes ([`State`]) report
+//! `hw::Event::Entered`.
 //!
 //! ## Lifecycle
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`detect::probe`], [`Uas::new`] (touches nothing) | `uas_probe()` → `uas_use_uas_driver()` |
+//! | attach | [`detect::detect`], [`Uas::new`] (touches nothing; resolves [`Params`]) | `uas_probe()` → `uas_use_uas_driver()` |
 //! | handoff | — (no firmware ownership) | — |
 //! | reset | [`Uas::prepare_reset`], the caller's port reset, [`Uas::post_reset`] | `uas_eh_host_reset_handler()`, `uas_pre_reset()`, `usb_reset_device()`, `uas_post_reset()` |
-//! | configure | [`Uas::configure_endpoints`] (SET_INTERFACE, streams), or [`bind`] for probe + configure + Bulk-Only fallback | `uas_switch_interface()`, `uas_configure_endpoints()` |
+//! | configure | [`Uas::configure_endpoints`] (SET_INTERFACE, streams), or [`bind`] for detect + configure + Bulk-Only fallback | `uas_switch_interface()`, `uas_configure_endpoints()` |
 //! | start | [`Uas::submit`] / [`Uas::poll`], or [`Uas::command`] | `uas_queuecommand()`, `uas_stat_cmplt()`, `uas_data_cmplt()` |
 //! | stop | [`Uas::drain`], [`Uas::disconnect`], [`Uas::unbind`] | `uas_wait_for_pending_cmnds()`, `uas_disconnect()`, `uas_shutdown()` |
 //! | recover | [`Uas::recover`], [`Uas::abort_task`], [`Uas::logical_unit_reset`], [`Uas::zap_pending`] | "cancel data transfers on error", `uas_eh_abort_handler()`, SCSI EH device reset, `uas_zap_pending()` |
@@ -68,10 +78,10 @@
 //! ## Wiring it into a kernel
 //!
 //! ```text
-//! after usb::enumerate::configure(.., &mut scratch) -> config:
-//!   match uas::bind::<_, _, _, 64, 8, 16>(&mut host, hal, &usb_cfg, &dev, &config,
-//!                                        &DmaBytes(&scratch), &mut alts,
-//!                                        Config::for_device(&dev), (None, None)).await? {
+//! after usb::enumerate::configure(..) -> config (its raw() bytes hold the
+//! Pipe Usage descriptors):
+//!   match uas::bind::<_, _, 64, 8, 16>(&mut host, hal, &usb_cfg, &dev, &config, &mut alts,
+//!                                     Config::for_device(&dev), (None, None)).await? {
 //!     Bound::Uas(mut u)          => keep u and an iobuf of Uas::<64>::IOBUF_SIZE bytes
 //!     Bound::BulkOnly(bo, _why)  => drive usb::BulkOnly as usual
 //!   }
@@ -93,17 +103,12 @@
 //!
 //! CDBs longer than 16 bytes (Linux accepts up to 16 + 252); bidirectional
 //! commands; suspend/resume (`uas_suspend` is `drain`); scatter-gather
-//! beyond one segment per command; per-URB unlink (the host trait
-//! cancels per endpoint, so a single command's data transfer is unlinked
-//! by cancel-and-requeue); `usb_stor_adjust_quirks` (the caller's flags).
+//! beyond one segment per command; `usb_stor_adjust_quirks` (the caller's flags).
 //! See the README.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "usb-uas";
@@ -122,9 +127,9 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Timeouts};
-pub use detect::{Decline, Pipes, Probe, UasInterface};
-pub use error::{Error, Invalid, Result, Wait};
+pub use ctrl::{Config, Params, Timeouts};
+pub use detect::{Decline, Detection, Pipes, UasInterface};
+pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use quirks::{ScsiHints, UasFlags};
-pub use tags::{CmdState, Finished, HostByte};
-pub use uas::{Bound, Request, SLOT, Stats, Submitted, Uas, bind};
+pub use tags::{Action, Cmd, CmdPhase, DataPhase, Finished, HostByte};
+pub use uas::{Bound, Request, SLOT, State, Stats, Submitted, Uas, bind};

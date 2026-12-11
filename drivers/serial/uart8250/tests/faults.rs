@@ -29,7 +29,7 @@ fn dead_port_is_no_port() {
         flags: PortFlags::BOOT_AUTOCONF | PortFlags::SKIP_TEST | PortFlags::BUGGY_UART,
         ..Config::pc_com()
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.with_device(|m, _| m.inject(Fault::IerDead));
     assert!(sim.run(ctrl.autoconfig(&sim)).is_ok());
 }
@@ -38,12 +38,12 @@ fn dead_port_is_no_port() {
 fn vanished_port_is_controller_gone() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(ctrl.autoconfig(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(ctrl.autoconfig(&sim)), Err(Error::Gone));
     // After detection: the LSR safety check in startup, the LSR wait.
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(ctrl.startup(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(ctrl.startup(&sim)), Err(Error::Gone));
     assert!(
         sim.logs()
             .iter()
@@ -51,11 +51,11 @@ fn vanished_port_is_controller_gone() {
     );
     assert_eq!(
         sim.run(ctrl.write_byte_blocking(&sim, b'x')),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     );
     assert_eq!(
         sim.run(ctrl.read_byte_blocking(&sim, ms(1))),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     );
 }
 
@@ -65,7 +65,7 @@ fn loopback_failure_without_skip_test() {
         flags: PortFlags::BOOT_AUTOCONF,
         ..Config::pc_com()
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.with_device(|m, _| m.inject(Fault::NoLoopback));
     assert_eq!(
         sim.run(ctrl.autoconfig(&sim)),
@@ -79,7 +79,7 @@ fn loopback_failure_without_skip_test() {
 
 #[test]
 fn stuck_transmitter_times_out_in_two_frame_times() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::ThreStuck));
     let t0 = sim.now();
@@ -102,7 +102,7 @@ fn stuck_transmitter_times_out_in_two_frame_times() {
     assert!(format!("{}", r.unwrap_err()).contains("transmitter empty"));
     assert_eq!(ctrl.write_fifo(b"x"), 0, "the data path refuses too");
     // Before configure the fallback bound of 10 ms applies.
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
     sim.with_device(|m, _| m.inject(Fault::ThreStuck));
     assert_eq!(ctrl.xmitr_timeout(), ms(10));
@@ -117,11 +117,11 @@ fn thre_bug_is_detected_when_an_irq_is_wired() {
         irq: true,
         ..fast_cfg()
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.with_device(|m, _| m.inject(Fault::NoThreReassert));
     sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
     sim.run(ctrl.startup(&sim)).expect("startup");
-    assert!(ctrl.bugs().contains(Bugs::THRE));
+    assert!(ctrl.detected().bugs.contains(Bugs::THRE));
     assert!(
         sim.logs()
             .iter()
@@ -132,19 +132,19 @@ fn thre_bug_is_detected_when_an_irq_is_wired() {
         flags: PortFlags::BOOT_AUTOCONF | PortFlags::SKIP_TEST | PortFlags::BUG_THRE,
         ..fast_cfg()
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
     sim.run(ctrl.startup(&sim)).expect("startup");
-    assert!(ctrl.bugs().contains(Bugs::THRE));
+    assert!(ctrl.detected().bugs.contains(Bugs::THRE));
 }
 
 #[test]
 fn txen_bug_is_detected_and_skippable() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.with_device(|m, _| m.inject(Fault::TxenNoIrq));
     sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
     sim.run(ctrl.startup(&sim)).expect("startup");
-    assert!(ctrl.bugs().contains(Bugs::TXEN));
+    assert!(ctrl.detected().bugs.contains(Bugs::TXEN));
     assert!(
         sim.logs()
             .iter()
@@ -154,11 +154,11 @@ fn txen_bug_is_detected_and_skippable() {
         flags: PortFlags::BOOT_AUTOCONF | PortFlags::SKIP_TEST | PortFlags::NO_TXEN_TEST,
         ..fast_cfg()
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.with_device(|m, _| m.inject(Fault::TxenNoIrq));
     sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
     sim.run(ctrl.startup(&sim)).expect("startup");
-    assert!(!ctrl.bugs().contains(Bugs::TXEN));
+    assert!(!ctrl.detected().bugs.contains(Bugs::TXEN));
 }
 
 #[test]

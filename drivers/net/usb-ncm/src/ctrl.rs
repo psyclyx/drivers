@@ -1,5 +1,6 @@
 //! Configuration: every bound and fixed delay with Linux's value, the
-//! size limits, and the flags Linux's device table selects.
+//! size limits, the flags Linux's device table selects, and the values
+//! those flags resolve to at attach ([`Params`]).
 //!
 //! A USB function has no PCI identity, so there is no `Config::for_pci`.
 //! Linux's table (`cdc_devs[]`) is keyed on the USB vendor/product ids
@@ -9,12 +10,16 @@
 
 use core::time::Duration;
 
+use hw::time::{ms, s, us};
 use usb::wire::ch9::InterfaceDescriptor;
 
 use crate::negotiate::Limits;
-use crate::quirks::{self, CDC_NCM_INFO, DriverInfo, NcmFlags};
+use crate::quirks::{self, CDC_NCM_INFO, DriverInfo, FilterPolicy, InfoFlags, NcmFlags};
+use crate::wire::NtbFormat;
 
-/// Every bounded wait and fixed delay, with Linux's values.
+/// Every bound and fixed delay, with Linux's values. None of them is a
+/// polled wait: the bounds are handed to the USB core (control messages)
+/// or the host (cancels), which poll under them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Timeouts {
     /// A class GET request (`usbnet_read_cmd`: `USB_CTRL_GET_TIMEOUT`, 5 s).
@@ -33,26 +38,64 @@ pub struct Timeouts {
     /// The pause before resubmitting after a bus error (`THROTTLE_JIFFIES`,
     /// `HZ/8`: 125 ms).
     pub throttle: Duration,
-    /// Cancelling the endpoints at stop (`usbnet_terminate_urbs` waits
-    /// for the unlinks; bounded here by the HCD's command timeout).
+    /// Cancelling transfers and resetting a halted endpoint
+    /// (`usbnet_terminate_urbs` waits for the unlinks; bounded here by
+    /// the HCD's command timeout).
     pub cancel: Duration,
 }
 
 impl Timeouts {
     /// Linux's values.
     pub const LINUX: Self = Self {
-        ctrl_get: Duration::from_secs(5),
-        ctrl_set: Duration::from_secs(5),
-        init_settle: Duration::from_millis(10),
-        tx_timer: Duration::from_micros(400),
-        throttle: Duration::from_millis(125),
-        cancel: Duration::from_secs(5),
+        ctrl_get: s(5),
+        ctrl_set: s(5),
+        init_settle: ms(10),
+        tx_timer: us(400),
+        throttle: ms(125),
+        cancel: s(5),
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
+/// What the table's flags select, resolved once at attach
+/// ([`Params::resolve`]); the driver reads these values, never the flags.
+/// [`Config::info`] and [`Config::flags`] stay for display and
+/// cross-reference with Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Params {
+    /// Toggle the data altsetting at bind to reset the function (not
+    /// `CDC_MBIM_FLAG_AVOID_ALTSETTING_TOGGLE`).
+    pub toggle_altsetting: bool,
+    /// The NTB format asked for when the function offers both
+    /// (`CDC_NCM_FLAG_PREFER_NTB32`; "use ndp16 by default").
+    pub preferred_format: NtbFormat,
+    /// Put the NDP after the datagrams (`CDC_NCM_FLAG_NDP_TO_END`).
+    pub ndp_to_end: bool,
+    /// End a packet-aligned NTB with a zero-length packet
+    /// (`FLAG_SEND_ZLP` → `URB_ZERO_PACKET`) instead of padding it.
+    pub zero_packet: bool,
+    /// Carrier comes from the notification endpoint, which must exist
+    /// (`FLAG_LINK_INTR`); otherwise the carrier is on from open.
+    pub link_intr: bool,
+    /// How the packet filter is set (`driver_info.set_rx_mode`).
+    pub filter: FilterPolicy,
+}
+
+impl Params {
+    /// The values `info` and `flags` select.
+    #[must_use]
+    pub const fn resolve(info: &DriverInfo, flags: NcmFlags) -> Self {
+        Self {
+            toggle_altsetting: !flags.contains(NcmFlags::AVOID_ALTSETTING_TOGGLE),
+            preferred_format: if flags.contains(NcmFlags::PREFER_NTB32) {
+                NtbFormat::Ntb32
+            } else {
+                NtbFormat::Ntb16
+            },
+            ndp_to_end: flags.contains(NcmFlags::NDP_TO_END),
+            zero_packet: info.flags.contains(InfoFlags::SEND_ZLP),
+            link_intr: info.flags.contains(InfoFlags::LINK_INTR),
+            filter: info.filter,
+        }
     }
 }
 
@@ -107,10 +150,10 @@ impl Config {
             ..Self::LINUX
         })
     }
-}
 
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
+    /// The values this configuration's table flags select.
+    #[must_use]
+    pub const fn params(&self) -> Params {
+        Params::resolve(&self.info, self.flags)
     }
 }

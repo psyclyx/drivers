@@ -5,13 +5,13 @@
 mod common;
 
 use common::*;
+use hid::{ReportSizes, ReportType};
 use i2c_hid::quirks::{HidId, I2C_HID_QUIRKS, lookup};
 use i2c_hid::wire::cmd::{
-    self, Command, MAX_COMMAND_LEN, Opcode, PowerState, ReportType, format_report,
-    output_report_request, set_report_request,
+    self, Command, MAX_COMMAND_LEN, Opcode, PowerState, format_report, output_report_request,
+    set_report_request,
 };
-use i2c_hid::wire::input::{Frame, classify, read_size};
-use i2c_hid::wire::rdesc::{ItemType, Items, ReportSizes};
+use i2c_hid::wire::input::{self, Frame, classify, read_size};
 use i2c_hid::wire::{DescError, HidDesc};
 use i2c_hid::{Input, Quirks};
 use i2c_hid_model::ModelConfig;
@@ -167,61 +167,27 @@ proptest! {
         prop_assert_eq!(lookup(HidId::new(vendor, product)), want);
     }
 
-    /// The tokenizer splits any bytes into items that tile the input
-    /// exactly (or stops at a truncated tail).
+    /// The I2C-HID length of every report a generated descriptor defines
+    /// is its data, its id and the 2-byte length field; the buffer holds
+    /// the longest. (The descriptor scan itself is `pure-hid`'s, tested
+    /// there.)
     #[test]
-    fn items_tile_the_input(b in prop::collection::vec(any::<u8>(), 0..64)) {
-        let mut at = 0usize;
-        for it in Items::new(&b) {
-            match it {
-                Ok(i) => {
-                    let head = if i.kind == ItemType::Long { 3 } else { 1 };
-                    prop_assert_eq!(b[at..].as_ptr(), b.as_ptr().wrapping_add(at));
-                    at += head + i.data.len();
-                }
-                Err(t) => { prop_assert_eq!(t.0, at); at = b.len(); }
-            }
-        }
-        prop_assert_eq!(at, b.len());
-    }
-
-    /// A descriptor generated from a list of fields scans to the totals
-    /// of that list.
-    #[test]
-    fn report_sizes_match_generated_fields(
+    fn wire_lengths_add_the_length_field(
         fields in prop::collection::vec((0u8..3, 1u8..6, 1u8..=32, 1u8..=8), 1..12)
     ) {
         let mut rdesc = vec![0x05, 0x01, 0x09, 0x02, 0xa1, 0x01];
-        let mut want: Vec<(ReportType, u8, u32)> = Vec::new();
         for &(k, id, size, count) in &fields {
             rdesc.extend([0x85, id, 0x75, size, 0x95, count]);
-            let (main, ty) = match k {
-                0 => (0x81, ReportType::Input),
-                1 => (0x91, ReportType::Output),
-                _ => (0xb1, ReportType::Feature),
-            };
-            rdesc.extend([main, 0x02]);
-            let bits = u32::from(size) * u32::from(count);
-            match want.iter_mut().find(|(t, i, _)| *t == ty && *i == id) {
-                Some(w) => w.2 += bits,
-                None => want.push((ty, id, bits)),
-            }
+            rdesc.extend([[0x81, 0x91, 0xb1][usize::from(k)], 0x02]);
         }
         rdesc.push(0xc0);
         let s = ReportSizes::scan(&rdesc).unwrap();
-        prop_assert!(s.numbered());
-        prop_assert_eq!(s.reports().len(), want.len());
-        for (ty, id, bits) in want {
-            prop_assert_eq!(s.get(ty, id).unwrap().bits, bits);
-            let wl = s.wire_len(&s.get(ty, id).unwrap());
-            prop_assert_eq!(wl, bits.div_ceil(8) + 3);
+        for r in s.reports() {
+            let wl = input::wire_len(&s, r);
+            prop_assert_eq!(wl, r.bits.div_ceil(8) + 3);
+            prop_assert!(input::max_wire_len(&s, r.kind) >= wl);
+            prop_assert!(input::buffer_size(&s) >= wl.max(64));
         }
-        prop_assert!(s.buffer_size() >= 64);
-    }
-
-    #[test]
-    fn scan_never_panics(b in prop::collection::vec(any::<u8>(), 0..128)) {
-        let _ = ReportSizes::scan(&b);
     }
 }
 

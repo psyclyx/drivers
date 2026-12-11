@@ -431,8 +431,8 @@ pub trait FwAccess {
     async fn mac_mcu_write(&mut self, reg: u16, val: u16) -> Result<(), Error>;
     /// `rtl_fw->mac_mcu_read` (`mac_mcu_read()`).
     async fn mac_mcu_read(&mut self, reg: u16) -> Result<u16, Error>;
-    /// `msleep(ms)`.
-    async fn delay_ms(&mut self, ms: u16);
+    /// The firmware's `msleep()`: wait `d` on the caller's clock.
+    async fn sleep(&mut self, d: core::time::Duration);
 }
 
 /// `rtl_fw_write_firmware()`: run `fw` to the end over `access`.
@@ -451,7 +451,7 @@ pub async fn run<A: FwAccess>(fw: &Firmware<'_>, access: &mut A) -> Result<(), E
                 };
                 it.complete_read(v);
             }
-            Effect::DelayMs(ms) => access.delay_ms(ms).await,
+            Effect::DelayMs(ms) => access.sleep(hw::time::ms(u64::from(ms))).await,
         }
     }
     if it.stuck {
@@ -599,8 +599,8 @@ mod tests {
             self.events.push((Target::MacMcu, false, reg, v));
             Ok(v)
         }
-        async fn delay_ms(&mut self, ms: u16) {
-            self.delays.push(ms);
+        async fn sleep(&mut self, d: core::time::Duration) {
+            self.delays.push(d.as_millis() as u16);
         }
     }
 

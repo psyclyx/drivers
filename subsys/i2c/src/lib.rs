@@ -18,7 +18,7 @@
 //! | [`smbus`] | [`Xfer`], [`Protocol`], [`ReadWrite`], [`Data`] (`union i2c_smbus_data`), the argument check, CRC-8 PEC |
 //! | [`bus`] | the traits [`Adapter`], [`I2c`] (`master_xfer`), [`Smbus`] (`smbus_xfer`); [`Client`] with the `i2c_smbus_*` helpers |
 //! | [`emulate`] | `i2c_smbus_xfer_emulated` as two pure functions and [`Emulated`], which makes any `I2c` an `Smbus` |
-//! | [`error`] | [`ErrorKind`] (one per Linux fault code) and [`BusError`], which every adapter error implements |
+//! | [`error`] | [`ErrorKind`] (one per Linux fault code), [`BusError`], which every adapter error implements, and [`FaultKind`], which makes an adapter's `hw::Error` one |
 //!
 //! ## Who owns what
 //!
@@ -38,8 +38,8 @@
 //! ## Waiting
 //!
 //! [`I2c::transfer`] and [`Smbus::smbus_xfer`] are `async` and generic over
-//! the caller's [`Hal`](hw::Hal): the adapter polls its hardware and
-//! sleeps between polls through `Hal::sleep`, under bounds in its own
+//! the caller's `H: Sleep + Diag`: the adapter polls its hardware and
+//! sleeps between polls through `Sleep::sleep`, under bounds in its own
 //! `Timeouts`. Everything else in this crate is synchronous and pure.
 //!
 //! ## Lifecycle
@@ -91,6 +91,6 @@ mod proofs;
 pub use addr::Addr;
 pub use bus::{Adapter, Client, I2c, Smbus, SmbusError};
 pub use emulate::Emulated;
-pub use error::{BusError, ErrorKind};
+pub use error::{BusError, ErrorKind, FaultKind};
 pub use msg::{Buf, Func, Msg, MsgFlags};
 pub use smbus::{Data, I2C_SMBUS_BLOCK_MAX, Protocol, ReadWrite, Xfer};

@@ -1,9 +1,6 @@
 //! Bulk loopback across TRB, segment and link boundaries, cycle wraps of
 //! both rings, Event Data TRBs, and random sizes.
 
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 mod common;
 
 use core::time::Duration;

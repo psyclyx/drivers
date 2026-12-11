@@ -7,7 +7,7 @@
 //! | [`ArchTimer::new`] | `arch_timer_of_init`: `arch_timer_get_cntfrq`, `arch_timer_of_configure_rate`, `validate_timer_rate`, `__arch_timer_check_delta` |
 //! | [`ArchTimer::shutdown`] | `arch_timer_shutdown` |
 //! | [`ArchTimer::set_next_event`] | `set_next_event` / `erratum_set_next_event_generic` |
-//! | [`ArchTimer::handle_irq`] | `timer_handler` |
+//! | [`ArchTimer::take_irq`] | `timer_handler` |
 //! | [`ArchTimer::set_user_access`] | `arch_counter_set_user_access` |
 //! | [`ArchTimer::configure_evtstream`] | `arch_timer_configure_evtstream` |
 
@@ -177,7 +177,7 @@ impl<S: SysReg> ArchTimer<S> {
     pub fn new(regs: S, cfg: Config) -> Result<Self> {
         let hw = regs.cntfrq();
         if hw == u32::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let rate = cfg.rate_override.unwrap_or(hw);
         if rate == 0 {
@@ -319,8 +319,12 @@ impl<S: SysReg> ArchTimer<S> {
     /// level-sensitive PPI drops, and report `true`; the caller then runs
     /// its event handler and re-arms with [`set_next_event`](Self::set_next_event).
     /// `false` means the interrupt was not this timer's (`IRQ_NONE`).
+    ///
+    /// This is the IRQ context's whole interface: it takes `&self` and no
+    /// `hal`, touches one register and holds no state, so the timer is its
+    /// own IRQ handle (one per CPU, like the registers it banks).
     #[inline]
-    pub fn handle_irq(&self) -> bool {
+    pub fn take_irq(&self) -> bool {
         let ctl = self.regs.ctl(self.timer);
         if ctl.is_set(Ctl::ISTATUS) {
             self.regs.set_ctl(self.timer, ctl.with(Ctl::IMASK, 1));

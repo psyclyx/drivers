@@ -12,11 +12,11 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`regs`] | `VBE_DISPI_*` indices and ids, the [`Enable`](regs::Enable) bits, the MMIO BAR layout (EDID, VGA ports, DISPI, QEMU extensions), the VGA ports blanking uses |
+//! | [`regs`] | `VBE_DISPI_*` indices and ids, the [`Enable`](regs::Enable) bits, the MMIO BAR layout (EDID, VGA ports, DISPI, QEMU extensions), the VGA ports blanking uses; the [`BOCHS_MMIO`](regs::BOCHS_MMIO) and [`BOCHS_PORTS`](regs::BOCHS_PORTS) maps naming both interfaces for tracing |
 //! | [`transport`] | [`Transport`]: the MMIO BAR ([`MmioTransport`]) or the I/O ports ([`PortTransport`]) |
 //! | [`mode`] | pure arithmetic: `mode_valid`, the `setmode` [`Layout`], the `setbase` [`Pan`] |
 //! | [`quirks`] | `bochs_pci_tbl[]` and `enum bochs_types` |
-//! | [`ctrl`] | [`Config`], [`Controller`]: probe, mode, format, base, blank, EDID |
+//! | [`ctrl`] | [`Config`], [`Controller`]: identify, mode, format, base, blank, EDID |
 //! | [`error`] | the error type |
 //!
 //! Pixels are not this crate's business: the framebuffer is BAR0, which
@@ -30,8 +30,8 @@
 //! The caller implements [`Mmio`](hw::Mmio) over BAR2 (or over the
 //! I/O port space, `hw::PortWindow::new(ports, 0)`, for the legacy
 //! interface) and maps BAR0. There is one mutable value, the
-//! [`Controller<X>`]: it owns the register interface and the cached probe
-//! results and mode. Every register-writing method takes `&mut self`
+//! [`Controller<X>`]: it owns the register interface and the cached
+//! identification results and mode. Every register-writing method takes `&mut self`
 //! except [`blank`](Controller::blank), which only touches the VGA
 //! attribute controller. No DMA, no interrupts, no fences: the device
 //! scans VRAM out on its own.
@@ -49,7 +49,7 @@
 //! | attach | [`Controller::new`] (nothing touched) | `bochs_pci_probe` up to `bochs_load` |
 //! | handoff | none: firmware's VBE mode stays until `set_mode` replaces it; evicting a firmware framebuffer driver is the caller's | `aperture_remove_conflicting_pci_devices` |
 //! | reset | [`Controller::disable`] (`ENABLE = 0`: back to VGA) | first write of `bochs_hw_setmode` |
-//! | configure | [`Controller::probe`], [`set_mode`](Controller::set_mode), [`set_format`](Controller::set_format), [`set_base`](Controller::set_base) | `bochs_hw_init`, `bochs_hw_setmode`, `bochs_hw_setformat`, `bochs_hw_setbase` |
+//! | configure | [`Controller::identify`], [`set_mode`](Controller::set_mode), [`set_format`](Controller::set_format), [`set_base`](Controller::set_base) | `bochs_hw_init`, `bochs_hw_setmode`, `bochs_hw_setformat`, `bochs_hw_setbase` |
 //! | start | [`Controller::blank`]`(false)` | `bochs_crtc_helper_atomic_enable` |
 //! | stop | [`Controller::blank`]`(true)` | `bochs_crtc_helper_atomic_disable` |
 //! | recover | none (the device reports no faults) | |
@@ -57,9 +57,9 @@
 //! ## Wiring it into a kernel
 //!
 //! ```text
-//! cfg  = Config::for_pci_config(&pci, bar0_len, bar2_len)?   // bochs_pci_tbl
+//! cfg  = Config::for_pci(PciKey::read_from(&pci), bar0_len, bar2_len)?  // bochs_pci_tbl
 //! dev  = Controller::new(MmioTransport::new(bar2), cfg)?    // or PortTransport::new(PortWindow::new(ports, 0))
-//! info = dev.probe(hal)?                                     // ID 0xB0C5, fb_size, qext
+//! info = dev.identify(hal)?                                  // ID 0xB0C5, fb_size, qext
 //! (w, h) = dev.preferred_mode()                              // EDID's preferred timing, else 1024x768
 //! dev.set_mode(w, h)?; dev.set_format(DRM_FORMAT_XRGB8888)?; dev.blank(false)
 //! fb   = Surface::new(vram, dev.scanout_geometry()?)?        // fb: draw

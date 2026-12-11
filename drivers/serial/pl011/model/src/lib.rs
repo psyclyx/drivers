@@ -31,10 +31,10 @@ use std::time::Duration;
 
 use hw::Instant;
 use hw::amba::{AMBA_CID, PCELL_ID, PERIPH_ID};
-use pl011::regs::{Cr, Ifls, Irq, LcrH};
+use pl011::regs::{self, Cr, Ifls, Irq, LcrH};
 use pl011::wire::LineControl;
 use sim::regfile::DwordRegs;
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 /// Which silicon the model presents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +105,7 @@ pub struct Modem {
 pub struct Pl011Model {
     cfg: ModelConfig,
     now: Instant,
-    gone: bool,
+    bus: Presence,
     tx_stuck: bool,
     /// Received words (data + flags) waiting for the driver.
     rx: VecDeque<u32>,
@@ -143,7 +143,7 @@ impl Pl011Model {
         Self {
             cfg,
             now: Instant::ZERO,
-            gone: false,
+            bus: Presence::new(regs::SIZE),
             tx_stuck: false,
             rx: VecDeque::new(),
             tx: VecDeque::new(),
@@ -180,7 +180,7 @@ impl Pl011Model {
     }
     /// Remove the cell from the bus: every read returns all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.bus.vanish();
     }
     /// Deliver `bytes` on the receive line, no errors.
     pub fn inject_rx(&mut self, bytes: &[u8]) {
@@ -415,12 +415,9 @@ impl Pl011Model {
 
 impl DwordRegs for Pl011Model {
     fn read_dword(&mut self, _cx: &mut Ctx, offset: usize) -> u32 {
-        if self.gone {
-            return u32::MAX;
-        }
         let st = self.cfg.variant == Variant::St;
         let v = match offset {
-            0x00 => {
+            o if o == regs::DR.offset => {
                 let w = self.rx.pop_front().unwrap_or(0);
                 self.rsr = (w >> 8) & 0xf;
                 if self.rx.is_empty() {
@@ -428,19 +425,19 @@ impl DwordRegs for Pl011Model {
                 }
                 w
             }
-            0x04 => self.rsr,
-            0x18 => self.fr(),
-            0x1c if st => self.lcrh_rx,
-            0x20 => self.ilpr,
-            0x24 => self.ibrd,
-            0x28 => self.fbrd,
-            0x2c => self.lcrh_tx,
-            0x30 => self.cr,
-            0x34 => self.ifls,
-            0x38 => self.imsc,
-            0x3c => self.ris(),
-            0x40 => self.mis(),
-            0x48 => self.dmacr,
+            o if o == regs::RSR.offset => self.rsr,
+            o if o == regs::FR.offset => self.fr(),
+            o if o == regs::ST_LCRH_RX.offset && st => self.lcrh_rx,
+            o if o == regs::ILPR.offset => self.ilpr,
+            o if o == regs::IBRD.offset => self.ibrd,
+            o if o == regs::FBRD.offset => self.fbrd,
+            o if o == regs::LCRH.offset => self.lcrh_tx,
+            o if o == regs::CR.offset => self.cr,
+            o if o == regs::IFLS.offset => self.ifls,
+            o if o == regs::IMSC.offset => self.imsc,
+            o if o == regs::RIS.offset => self.ris(),
+            o if o == regs::MIS.offset => self.mis(),
+            o if o == regs::DMACR.offset => self.dmacr,
             PERIPH_ID..=0xfef => (self.periphid() >> (8 * ((offset - PERIPH_ID) / 4))) & 0xff,
             PCELL_ID..=0xfff => (AMBA_CID >> (8 * ((offset - PCELL_ID) / 4))) & 0xff,
             _ => 0,
@@ -450,32 +447,29 @@ impl DwordRegs for Pl011Model {
     }
 
     fn write_dword(&mut self, _cx: &mut Ctx, offset: usize, value: u32) {
-        if self.gone {
-            return;
-        }
         let st = self.cfg.variant == Variant::St;
         match offset {
-            0x00 => {
+            o if o == regs::DR.offset => {
                 if self.tx.len() < self.fifo_depth() {
                     self.schedule_tx(value as u8);
                 }
             }
-            0x04 => self.rsr = 0,
-            0x1c if st => self.lcrh_rx = value & 0xff,
-            0x20 => self.ilpr = value & 0xff,
-            0x24 => self.ibrd = value & 0xffff,
-            0x28 => self.fbrd = value & 0x3f,
-            0x2c => {
+            o if o == regs::ECR.offset => self.rsr = 0,
+            o if o == regs::ST_LCRH_RX.offset && st => self.lcrh_rx = value & 0xff,
+            o if o == regs::ILPR.offset => self.ilpr = value & 0xff,
+            o if o == regs::IBRD.offset => self.ibrd = value & 0xffff,
+            o if o == regs::FBRD.offset => self.fbrd = value & 0x3f,
+            o if o == regs::LCRH.offset => {
                 self.lcrh_tx = value & 0xff;
                 if !st {
                     self.lcrh_rx = value & 0xff;
                 }
             }
-            0x30 => self.cr = value & 0xffff,
-            0x34 => self.ifls = value & 0x3f,
-            0x38 => self.imsc = value & 0x7ff,
-            0x44 => self.ris_sticky &= !(value & 0x7ff),
-            0x48 => self.dmacr = value & 0x7,
+            o if o == regs::CR.offset => self.cr = value & 0xffff,
+            o if o == regs::IFLS.offset => self.ifls = value & 0x3f,
+            o if o == regs::IMSC.offset => self.imsc = value & 0x7ff,
+            o if o == regs::ICR.offset => self.ris_sticky &= !(value & 0x7ff),
+            o if o == regs::DMACR.offset => self.dmacr = value & 0x7,
             _ => {}
         }
         self.drain_tx();
@@ -485,9 +479,15 @@ impl DwordRegs for Pl011Model {
 
 impl Device for Pl011Model {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        if let Some(v) = self.bus.guard(offset, width) {
+            return v;
+        }
         self.read_dwords(cx, offset, width)
     }
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        if !self.bus.accepts(offset, width) {
+            return;
+        }
         self.write_dwords(cx, offset, width, value);
     }
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
@@ -660,7 +660,7 @@ mod tests {
         );
         m.vanish();
         assert_eq!(
-            m.read_dwords(&mut bus, 0x18, Width::W32),
+            m.mmio_read(&mut bus, regs::FR.offset, Width::W32),
             u64::from(u32::MAX)
         );
         assert_eq!(m.config().uartclk, 48_000_000);

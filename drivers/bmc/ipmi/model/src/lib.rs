@@ -48,7 +48,7 @@ use ipmi::regs::{
 use ipmi::wire::{
     BtCapabilities, CompletionCode, DeviceId, IPMI_MAX_MSG_LENGTH, Request, cmd, netfn,
 };
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 /// What the BMC is and how fast the interface reacts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,7 +311,7 @@ pub struct KcsModel {
     /// The abort dialogue is in progress: the status code was offered,
     /// the dummy byte comes next.
     aborting: bool,
-    vanished: bool,
+    bus: Presence,
     now: Instant,
 }
 
@@ -332,7 +332,7 @@ impl KcsModel {
             response: VecDeque::new(),
             response_due: None,
             aborting: false,
-            vanished: false,
+            bus: Presence::new(layout.span(ipmi::regs::KCS_REGS)),
             now: Instant::ZERO,
         }
     }
@@ -352,7 +352,7 @@ impl KcsModel {
     }
     /// Leave the bus: every register reads all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.bus.vanish();
     }
     /// Raise or drop `ATN`.
     pub fn set_attention(&mut self, on: bool) {
@@ -502,10 +502,12 @@ impl KcsModel {
 }
 
 impl Device for KcsModel {
-    fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.vanished {
-            return width.mask();
+    fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        if let Some(v) = self.bus.guard(offset, width) {
+            return v;
         }
+        // The BMC's latencies run between ticks: catch up to the access.
+        sim::catch_up(self, cx);
         if !width_ok(self.layout, width) {
             self.bmc.stats.bad_width += 1;
         }
@@ -515,10 +517,11 @@ impl Device for KcsModel {
         u64::from(self.host_read(idx)) << self.layout.regshift
     }
 
-    fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.vanished {
+    fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        if !self.bus.accepts(offset, width) {
             return;
         }
+        sim::catch_up(self, cx);
         if !width_ok(self.layout, width) {
             self.bmc.stats.bad_width += 1;
         }
@@ -558,7 +561,7 @@ pub struct BtModel {
     b2h_rd: usize,
     /// A request was taken; the response appears at this time.
     response_due: Option<Instant>,
-    vanished: bool,
+    bus: Presence,
     now: Instant,
 }
 
@@ -578,7 +581,7 @@ impl BtModel {
             b2h: Vec::new(),
             b2h_rd: 0,
             response_due: None,
-            vanished: false,
+            bus: Presence::new(layout.span(ipmi::regs::BT_REGS)),
             now: Instant::ZERO,
         }
     }
@@ -598,7 +601,7 @@ impl BtModel {
     }
     /// Leave the bus.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.bus.vanish();
     }
     /// The control/status register.
     #[must_use]
@@ -703,10 +706,12 @@ impl BtModel {
 }
 
 impl Device for BtModel {
-    fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.vanished {
-            return width.mask();
+    fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        if let Some(v) = self.bus.guard(offset, width) {
+            return v;
         }
+        // The BMC's latencies run between ticks: catch up to the access.
+        sim::catch_up(self, cx);
         if !width_ok(self.layout, width) {
             self.bmc.stats.bad_width += 1;
         }
@@ -730,10 +735,11 @@ impl Device for BtModel {
         u64::from(v) << self.layout.regshift
     }
 
-    fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.vanished {
+    fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        if !self.bus.accepts(offset, width) {
             return;
         }
+        sim::catch_up(self, cx);
         if !width_ok(self.layout, width) {
             self.bmc.stats.bad_width += 1;
         }

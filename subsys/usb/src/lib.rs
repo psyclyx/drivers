@@ -8,9 +8,10 @@
 //! the Bulk-Only Transport (`drivers/usb/storage/transport.c`).
 //!
 //! The core sits on a [`HostController`], the
-//! boundary Linux calls `struct hc_driver` plus URBs. With the `xhci`
-//! feature, `xhci::XhciHost` implements it over `pure-xhci`; a test
-//! uses the software host in `pure-usb-model`. Streams and isochronous
+//! boundary Linux calls `struct hc_driver` plus URBs. `pure-xhci`'s
+//! `hcd::XhciHost` (its feature `usb`) implements it; a test uses the
+//! software host in `pure-usb-model`. The bundled class drivers are
+//! features: `storage` (Bulk-Only) and `hid` (boot HID), both default. Streams and isochronous
 //! transfers are additive trait methods (`alloc_streams`, `submit_stream`,
 //! `submit_isoch`) for the class crates beside this one: `pure-usb-uas`,
 //! `pure-usb-ncm`, `pure-usb-audio`. SCSI commands for mass storage come
@@ -26,6 +27,7 @@
 //! | [`lpm`]   | USB 2 / USB 3 link power management decisions (MEL/PEL/SEL arithmetic, SET_SEL payload). |
 //! | [`host`]  | The [`HostController`] trait, topology, transfer requests and completions, `usb_bulk_msg`. |
 //! | [`hub`]   | The hub driver for the root hub and external hubs: port status, debounce, reset (warm and hot), power, over-current, the `port_event`/`hub_event` decisions. |
+//! | [`port`]  | `hub_port_connect` as a synchronous machine ([`PortMachine`]): debounce deadlines and enumeration attempts as actions the caller performs. |
 //! | [`enumerate`] | `hub_port_connect`/`hub_port_init` (both enumeration schemes, retries, ep0 fix-up, BOS, LPM), descriptor reads, `usb_choose_configuration`, SET_CONFIGURATION / SET_INTERFACE, CLEAR_HALT, strings, disconnect. |
 //! | [`class`] | HID boot keyboard/mouse and the Bulk-Only mass-storage transport. |
 //! | [`ctrl`]  | [`Config`]: every bound, delay and retry count with Linux's values, and the enumeration policy switches. |
@@ -96,7 +98,7 @@
 //!   changed = root.activate(&mut host, hal, &cfg, &mut scratch).await?    // hub_activate
 //!
 //! hub event loop (one task; woken by host.take_port_changes() or a hub's
-//! status-change interrupt transfer, decoded with hub.irq(..)):
+//! status-change interrupt transfer, decoded with hub.irq(..) -> HubIrq):
 //!   for port in changed ports:
 //!     ev = hub.port_event(&mut host, hal, &cfg, &mut scratch, port, pending).await?
 //!     if ev.connect_change:
@@ -112,7 +114,8 @@
 //!       }
 //!
 //! data path (wherever the host lives):
-//!   host.poll(hal); while let Some(c) = host.take_completion(dev, ep) {
+//!   host.poll(hal) (Polled::Backpressure: take completions, poll again);
+//!   while let Some(c) = host.take_completion(dev, ep) {
 //!     match class::hid::resubmit_after(&c.status) { Some(true) => keyboard.report(&bytes), .. }
 //!   }
 //!   storage: s.command(&mut host, hal, &cfg, &dev, &mut iobuf, lun, &cdb, Data::In(seg)).await?
@@ -128,9 +131,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "usb";
@@ -146,24 +146,30 @@ pub mod error;
 pub mod host;
 pub mod hub;
 pub mod lpm;
+pub mod port;
 pub mod quirks;
 pub mod wire;
-#[cfg(feature = "xhci")]
-pub mod xhci;
 
 #[cfg(kani)]
 mod proofs;
 
+#[cfg(feature = "hid")]
 pub use class::hid::{BootInterface, BootKind, Keyboard};
+#[cfg(feature = "storage")]
 pub use class::storage::{BulkOnly, CommandStatus, Data, StorageFlags};
-pub use config::{ConfigItem, ConfigParser, Configuration, Notice, ParseContext};
+pub use config::{
+    CommonEndpoints, ConfigItem, ConfigParser, Configuration, Notice, ParseContext,
+    common_endpoints,
+};
 pub use ctrl::{Config, EnumPolicy, PortQuirks, Retries, Timeouts};
 pub use enumerate::{Connect, Device, DeviceState};
-pub use error::{Error, Invalid, Protocol, Result, Unsupported, Wait};
+pub use error::{BadHub, Error, ErrorExt, Fault, Invalid, Protocol, Result, Unsupported, Wait};
 pub use host::{
-    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, PortOp, Topology,
-    Transfer, TransferError,
+    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, Polled, PortOp,
+    Topology, Transfer, TransferError, TransferFlags,
 };
-pub use hub::{Hub, HubKind, PortEvent};
+pub use hub::{Hub, HubIrq, HubKind, PortEvent};
+pub use port::{Debounce, DebounceStep, PortMachine};
 pub use quirks::{HubQuirks, Quirks};
+pub use wire::ch9::{DescriptorHeader, DescriptorHeaders};
 pub use wire::{SetupPacket, Speed};

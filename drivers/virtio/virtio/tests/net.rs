@@ -18,7 +18,7 @@ use virtio_model::{Backend, Fault, ModelConfig};
 fn probe_derives_virtnet_probe_state() {
     let (sim, mut ctrl) = world(ModelConfig::net());
     bring_up(&sim, &mut ctrl, Backend::Net);
-    let dev = NetDevice::probe(&ctrl).unwrap();
+    let dev = NetDevice::identify(&ctrl).unwrap();
     assert_eq!(dev.hdr_len(), 12);
     assert!(dev.mergeable());
     assert_eq!(dev.rx_mode(), RxMode::Mergeable);
@@ -43,7 +43,7 @@ fn probe_derives_virtnet_probe_state() {
     cfg.device_features = cfg.device_features.without(NetFeatures::MRG_RXBUF.into());
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Net);
-    let dev = NetDevice::probe(&ctrl).unwrap();
+    let dev = NetDevice::identify(&ctrl).unwrap();
     assert_eq!(dev.rx_mode(), RxMode::Big { pages: 16 });
     assert_eq!(dev.hdr_len(), 12, "VERSION_1 keeps the 12-byte header");
     assert_eq!(dev.rx_buf_len(256), 12 + 16 * 4096);
@@ -53,7 +53,7 @@ fn probe_derives_virtnet_probe_state() {
         | ModelConfig::TRANSPORT_FEATURES;
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Net);
-    let dev = NetDevice::probe(&ctrl).unwrap();
+    let dev = NetDevice::identify(&ctrl).unwrap();
     assert_eq!(dev.rx_mode(), RxMode::Small);
     assert_eq!(dev.rx_buf_len(256), 12 + 1518);
     assert!(!dev.has_ctrl_queue());
@@ -64,7 +64,7 @@ fn probe_derives_virtnet_probe_state() {
     cfg.device_features = cfg.device_features.without(NetFeatures::MRG_RXBUF.into());
     let (sim, mut ctrl) = legacy_world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Net);
-    let dev = NetDevice::probe(&ctrl).unwrap();
+    let dev = NetDevice::identify(&ctrl).unwrap();
     assert_eq!(dev.hdr_len(), 10);
     assert!(dev.any_header_sg(), "ANY_LAYOUT negotiated on legacy");
 }
@@ -236,7 +236,7 @@ fn receive_small_and_big_modes() {
     cfg.device_features = cfg.device_features.without(NetFeatures::MRG_RXBUF.into());
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Net);
-    let dev = NetDevice::probe(&ctrl).unwrap();
+    let dev = NetDevice::identify(&ctrl).unwrap();
     let RxMode::Big { pages } = dev.rx_mode() else {
         panic!()
     };
@@ -246,7 +246,7 @@ fn receive_small_and_big_modes() {
     setup(&mut ctrl, &rx).unwrap();
     setup(&mut ctrl, &tx).unwrap();
     setup(&mut ctrl, &cvq).unwrap();
-    go_live(&mut ctrl, &[0, 1, 4]);
+    go_live(&sim, &mut ctrl, &[0, 1, 4]);
     // One chain: header buffer then `pages` page buffers (add_recvbuf_big).
     let hdr = sim.alloc(12, 16);
     let pagebufs: Vec<Dma> = (0..pages).map(|_| sim.alloc(4096, 4096)).collect();
@@ -308,17 +308,20 @@ fn control_queue_commands() {
     let (p, class, cmd) = ctrl::mq_vq_pairs_set(3);
     assert_eq!(
         w.command(class, cmd, &p),
-        Err(Error::CtrlRejected {
+        Err(Error::Device(virtio::error::Fault::CtrlRejected {
             class: wire::CTRL_MQ,
             cmd: 0
-        })
+        }))
     );
     // Device-side rejection fault.
     w.sim.with_device(|m, _| m.inject(Fault::CtrlReject));
     let (p, class, cmd) = ctrl::mq_vq_pairs_set(2);
     assert_eq!(
         w.command(class, cmd, &p),
-        Err(Error::CtrlRejected { class, cmd })
+        Err(Error::Device(virtio::error::Fault::CtrlRejected {
+            class,
+            cmd
+        }))
     );
     w.command(class, cmd, &p).unwrap();
     assert_eq!(w.sim.with_device(|m, _| m.net().commands), 11);
@@ -331,12 +334,12 @@ fn control_command_timeout() {
     let mut cfg = ModelConfig::net();
     cfg.process_latency = ms(500);
     let c = fast_config(&cfg);
-    let (sim, mut ctrl) = world_with(cfg, &c);
+    let (sim, mut ctrl) = world_with(cfg, c);
     bring_up(&sim, &mut ctrl, Backend::Net);
-    let dev = NetDevice::probe(&ctrl).unwrap();
+    let dev = NetDevice::identify(&ctrl).unwrap();
     let mut cvq = split_queue(&sim, &ctrl, dev.ctrl_queue().unwrap(), 16);
     setup(&mut ctrl, &cvq).unwrap();
-    go_live(&mut ctrl, &[4]);
+    go_live(&sim, &mut ctrl, &[4]);
     let mut buf = sim.alloc(64, 64);
     let (p, class, cmd) = ctrl::announce_ack();
     let c = ctrl::Command::new(class, cmd, &p);
@@ -359,14 +362,14 @@ fn control_command_timeout() {
         ),
         "{r:?}"
     );
-    assert!(sim.now() - t0 >= fast().ctrl_cmd);
+    assert!(sim.now() - t0 >= fast().ctrl_cmd.limit);
 }
 
 #[test]
 fn multiqueue_pairs_are_independent() {
     let (sim, mut ctrl) = world(ModelConfig::net());
     bring_up(&sim, &mut ctrl, Backend::Net);
-    let dev = NetDevice::probe(&ctrl).unwrap();
+    let dev = NetDevice::identify(&ctrl).unwrap();
     assert_eq!(dev.max_queue_pairs(), 2);
     let mut rx: Vec<SplitQ> = (0..2)
         .map(|p| split_queue(&sim, &ctrl, NetDevice::rx_queue(p), 16))
@@ -382,7 +385,7 @@ fn multiqueue_pairs_are_independent() {
     for i in 0..5 {
         ctrl.set_queue_vector(i, Some(i)).unwrap();
     }
-    go_live(&mut ctrl, &[0, 1, 2, 3, 4]);
+    go_live(&sim, &mut ctrl, &[0, 1, 2, 3, 4]);
     let bufs: Vec<Dma> = (0..4).map(|_| sim.alloc(2048, 64)).collect();
     for (p, q) in rx.iter_mut().enumerate() {
         for k in 0..2 {
@@ -464,7 +467,7 @@ fn link_status_and_announce() {
     cfg.link_up = false;
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Net);
-    let mut dev = NetDevice::probe(&ctrl).unwrap();
+    let mut dev = NetDevice::identify(&ctrl).unwrap();
     assert!(dev.link_up(), "assumed up without F_STATUS");
     assert_eq!(
         dev.config_changed(&ctrl).unwrap(),

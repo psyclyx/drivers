@@ -5,7 +5,7 @@
 //!
 //! Sync, no waiting, no formatting.
 
-use hw::{DmaBuffer, Fence, Hal};
+use hw::{Barrier, DmaBuffer, Fence};
 
 use crate::wire::cdc::{Notification, SpeedChange, notify};
 
@@ -117,9 +117,9 @@ impl LinkState {
     /// `transferred` bytes in `buf` (`sync_for_cpu`, then `Fence::DmaRead`;
     /// at most 16 bytes are looked at).
     #[inline]
-    pub fn receive<H: Hal, D: DmaBuffer + ?Sized>(
+    pub fn receive<B: Barrier, D: DmaBuffer + ?Sized>(
         &mut self,
-        hal: &H,
+        hal: &B,
         buf: &D,
         transferred: u32,
     ) -> Option<LinkEvent> {

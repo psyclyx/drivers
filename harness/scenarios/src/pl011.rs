@@ -29,7 +29,8 @@ pub fn loopback(ctx: &mut Ctx) -> Result {
     // PrimeCell id check below rejects. Nothing else in the harness
     // touches it.
     let regs = unsafe { VolatileMmio::new(BASE as *mut u8, 0x1000) };
-    let Some(cfg) = Config::for_regs(&regs, UARTCLK) else {
+    let Some(cfg) = hw::AmbaId::read_from(&regs).and_then(|id| Config::for_amba(id, UARTCLK))
+    else {
         skip!("no second PL011 at {BASE:#x} (QEMU needs a second -serial)");
     };
     let mut port = match Port::new(regs, cfg) {

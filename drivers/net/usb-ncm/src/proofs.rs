@@ -357,3 +357,31 @@ fn tx_push_finish_in_bounds() {
         assert!(ntb.datagrams >= 1 && ntb.datagrams <= nd);
     }
 }
+
+/// `Params::resolve` reads each table flag into exactly its value, for
+/// every flag word.
+#[kani::proof]
+fn params_resolve() {
+    use crate::ctrl::Params;
+    use crate::quirks::{DriverInfo, FilterPolicy, InfoFlags, NcmFlags};
+    let info = DriverInfo {
+        description: "",
+        flags: InfoFlags(kani::any()),
+        filter: if kani::any() {
+            FilterPolicy::Always
+        } else {
+            FilterPolicy::IfSupported
+        },
+    };
+    let flags = NcmFlags(kani::any());
+    let p = Params::resolve(&info, flags);
+    assert_eq!(p.zero_packet, info.flags.0 & (1 << 9) != 0);
+    assert_eq!(p.link_intr, info.flags.0 & (1 << 11) != 0);
+    assert_eq!(p.ndp_to_end, flags.0 & (1 << 1) != 0);
+    assert_eq!(p.toggle_altsetting, flags.0 & (1 << 2) == 0);
+    assert_eq!(
+        p.preferred_format == NtbFormat::Ntb32,
+        flags.0 & (1 << 3) != 0
+    );
+    assert_eq!(p.filter, info.filter);
+}

@@ -12,8 +12,9 @@
 
 use core::time::Duration;
 
-use hw::wait::wait_for;
-use hw::{Hal, Mmio, log};
+use hw::lifecycle;
+use hw::time::{ms, us};
+use hw::{Bound, Diag, Mmio, Sleep, log, wait};
 
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};
 use crate::quirks::{self, Policy};
@@ -25,21 +26,17 @@ use crate::timer::Timer;
 use crate::wire::{Capabilities, TimerCaps, frequency_hz, ns_to_ticks, ticks_to_ns};
 
 /// Every bounded wait and fixed delay the control path performs, with
-/// Linux's values. A bound `x` is polled every `x_poll`.
+/// Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// `HPET_CFG` to stop reading all ones (`hpet_cfg_working()`: 1000
     /// reads, "the HPET access takes thousands of CPU cycles"; expressed
     /// as time here).
-    pub cfg_working: Duration,
-    /// Poll interval for the above.
-    pub cfg_working_poll: Duration,
+    pub cfg_working: Bound,
     /// The main counter to move after a restart (`hpet_counting()`: 200000
     /// TSC cycles, "4 GHz == 50us, 1 GHz == 200us"; the bound here is
-    /// generous because `Hal::now` is the caller's clock, not the TSC).
-    pub counting: Duration,
-    /// Poll interval for the above.
-    pub counting_poll: Duration,
+    /// generous because `Clock::now` is the caller's clock, not the TSC).
+    pub counting: Bound,
     /// The pause between the two comparator writes of
     /// `hpet_clkevt_set_state_periodic()` (`udelay(1)`).
     pub setval_delay: Duration,
@@ -48,17 +45,32 @@ pub struct Timeouts {
 impl Timeouts {
     /// The Linux values.
     pub const LINUX: Self = Self {
-        cfg_working: Duration::from_millis(1),
-        cfg_working_poll: Duration::from_micros(1),
-        counting: Duration::from_millis(1),
-        counting_poll: Duration::from_micros(1),
-        setval_delay: Duration::from_micros(1),
+        cfg_working: Bound::new(ms(1), us(1)),
+        counting: Bound::new(ms(1), us(1)),
+        setval_delay: us(1),
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
+/// Where the block is in its lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Attached: capabilities read, nothing written.
+    Attached,
+    /// [`Controller::enable`] succeeded: sanitised, counting.
+    Enabled,
+    /// [`Controller::disable`] restored the boot configuration.
+    Disabled,
+    /// [`Controller::enable`] failed: the block never answered or does
+    /// not count.
+    Failed,
+}
+
+hw::staged! {
+    State {
+        Attached => Attached,
+        Enabled => Running,
+        Disabled => Stopped,
+        Failed => Failed,
     }
 }
 
@@ -88,7 +100,8 @@ pub struct Config {
 }
 
 impl Config {
-    /// Linux's defaults on x86.
+    /// Linux's defaults on x86. There is no PCI table: the block's address
+    /// comes from ACPI or a chipset quirk, both the caller's.
     pub const LINUX: Self = Self {
         policy: Policy {
             disable: false,
@@ -101,19 +114,6 @@ impl Config {
         legacy_assume_periodic: true,
         timeouts: Timeouts::LINUX,
     };
-
-    /// Linux's defaults on x86. There is no PCI table: the block's address
-    /// comes from ACPI or a chipset quirk, both the caller's.
-    #[must_use]
-    pub const fn default_x86() -> Self {
-        Self::LINUX
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// One HPET block: the register handle, what its capabilities say, and
@@ -132,7 +132,7 @@ pub struct Controller<M: Mmio> {
     boot_cfg: Cfg,
     boot_timer_cfg: [u32; HPET_MAX_TIMERS],
     timer_caps: [TimerCaps; HPET_MAX_TIMERS],
-    enabled: bool,
+    state: State,
 }
 
 impl<M: Mmio> Controller<M> {
@@ -140,18 +140,18 @@ impl<M: Mmio> Controller<M> {
     /// validate the period (`hpet_enable()`: `HPET_MIN_PERIOD..=HPET_MAX_PERIOD`),
     /// derive the frequency. Writes nothing.
     ///
-    /// Errors: `ControllerGone` when `HPET_ID` reads all ones,
+    /// Errors: `Gone` when `HPET_ID` reads all ones,
     /// `Unsupported::Period` for a period out of range,
     /// `Unsupported::NoLegacyRouting` when `emulate_rtc` needs two timers
-    /// and the block has one, `Unsupported::Period(0)` with
+    /// and the block has one, `Unsupported::Disabled` with
     /// `policy.disable` set (the caller asked for no HPET).
     pub fn new(regs: M, cfg: Config) -> Result<Self> {
         if cfg.policy.disable {
-            return Err(Unsupported::Period(0).into());
+            return Err(Unsupported::Disabled.into());
         }
         let id = regs.read(HPET_ID);
         if id.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let period_fs = regs.read(HPET_PERIOD);
         let freq_hz = frequency_hz(period_fs)?;
@@ -175,7 +175,7 @@ impl<M: Mmio> Controller<M> {
             boot_cfg,
             boot_timer_cfg,
             timer_caps,
-            enabled: false,
+            state: State::Attached,
         })
     }
 
@@ -205,7 +205,13 @@ impl<M: Mmio> Controller<M> {
     #[inline]
     #[must_use]
     pub const fn is_enabled(&self) -> bool {
-        self.enabled
+        matches!(self.state, State::Enabled)
+    }
+    /// Where the block is in its lifecycle.
+    #[inline]
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
     }
     /// The register handle.
     #[inline]
@@ -248,20 +254,25 @@ impl<M: Mmio> Controller<M> {
         self.regs.read(HPET_COUNTER)
     }
 
-    /// The full 64-bit main counter through two dword reads with the
-    /// hi/lo/hi check a 32-bit bus needs (HPET 1.0a §2.4.7 "software
-    /// should read the high 32 bits, then the low, then the high again").
+    /// The full 64-bit main counter through dword reads with the hi/lo/hi
+    /// check a 32-bit bus needs (HPET 1.0a §2.4.7 "software should read
+    /// the high 32 bits, then the low, then the high again"). When the high
+    /// half moved, the low half wrapped between the reads, so one more
+    /// low read pairs with the second high read: at most four reads, no
+    /// retry loop (a second carry needs 2^32 ticks, minutes, between two
+    /// adjacent reads).
     #[inline]
     #[must_use]
     pub fn read_counter64(&self) -> u64 {
-        loop {
-            let hi = self.regs.read(HPET_COUNTER_HI);
-            let lo = self.regs.read(HPET_COUNTER);
-            let hi2 = self.regs.read(HPET_COUNTER_HI);
-            if hi == hi2 {
-                return u64::from(hi) << 32 | u64::from(lo);
-            }
-        }
+        let hi = self.regs.read(HPET_COUNTER_HI);
+        let lo = self.regs.read(HPET_COUNTER);
+        let hi2 = self.regs.read(HPET_COUNTER_HI);
+        let lo = if hi == hi2 {
+            lo
+        } else {
+            self.regs.read(HPET_COUNTER)
+        };
+        u64::from(hi2) << 32 | u64::from(lo)
     }
 
     /// `hpet_stop_counter()`: clear `HPET_CFG.ENABLE`.
@@ -289,37 +300,53 @@ impl<M: Mmio> Controller<M> {
         self.start_counter();
     }
 
-    /// `HPET_STATUS`: the level-triggered interrupt status bits.
+    /// `HPET_STATUS`, not acknowledged: one bit per level-triggered timer
+    /// with an interrupt pending.
     #[inline]
     #[must_use]
-    pub fn status(&self) -> u32 {
+    pub fn irq_status(&self) -> u32 {
         self.regs.read(HPET_STATUS)
     }
-    /// Acknowledge level-triggered interrupts: write-one-to-clear `mask`.
+    /// Read `HPET_STATUS` and acknowledge (write-one-to-clear) every bit
+    /// it held; returns them. For a caller with one interrupt for the
+    /// block; a timer that owns its line uses [`Timer::take_irq`].
     #[inline]
-    pub fn ack_status(&self, mask: u32) {
-        self.regs.write(HPET_STATUS, mask);
+    pub fn take_irq(&self) -> u32 {
+        let pending = self.regs.read(HPET_STATUS);
+        if pending != 0 {
+            self.regs.write(HPET_STATUS, pending);
+        }
+        pending
     }
 
     /// `hpet_enable()` after the mapping: wait for the configuration
     /// register to answer (`hpet_cfg_working()`), sanitise the global and
     /// per-timer configuration, restart the counter and check it counts
     /// (`hpet_counting()`), then turn on legacy routing if configured and
-    /// offered.
-    pub async fn enable<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    /// offered. On failure the block is [`State::Failed`]; the waits
+    /// report themselves (`Event::Waited`), so the only log lines are
+    /// Linux's "Unknown bits" warnings and the summary.
+    pub async fn enable<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+        let r = self.enable_inner(hal).await;
+        let to = if r.is_ok() {
+            State::Enabled
+        } else {
+            State::Failed
+        };
+        lifecycle::enter(hal, &mut self.state, to);
+        r
+    }
+
+    async fn enable_inner<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         let t = self.cfg.timeouts;
         // linux: hpet_cfg_working() — the AMD SB700 SMM emulation answers
-        // all ones until it has initialised.
+        // all ones until it has initialised; one that never does is gone.
         let regs = &self.regs;
-        if wait_for(hal, t.cfg_working, t.cfg_working_poll, || {
+        wait::until(hal, Wait::CfgWorking, t.cfg_working, || {
             (!regs.read(HPET_CFG).is_all_ones()).then_some(())
         })
         .await
-        .is_err()
-        {
-            log!(hal, Warn, "hpet: Config register invalid. Disabling HPET");
-            return Err(Error::ControllerGone);
-        }
+        .map_err(|_| Error::Gone)?;
 
         // linux: "Read, store and sanitize the global configuration"
         let mut cfg = self.regs.read(HPET_CFG);
@@ -327,12 +354,7 @@ impl<M: Mmio> Controller<M> {
         cfg = cfg.without(Cfg::ENABLE).without(Cfg::LEGACY);
         self.regs.write(HPET_CFG, cfg);
         if cfg.raw() != 0 {
-            log!(
-                hal,
-                Warn,
-                "hpet: Global config: Unknown bits {:#x}",
-                cfg.raw()
-            );
+            log!(hal, Warn, "Global config: Unknown bits {:#x}", cfg.raw());
         }
 
         // linux: "Read, store and sanitize the per channel configuration"
@@ -348,11 +370,7 @@ impl<M: Mmio> Controller<M> {
             self.regs.write(hpet_tn_cfg(n), tcfg);
             let unknown = tcfg.raw() & !TnCfg::KNOWN;
             if unknown != 0 {
-                log!(
-                    hal,
-                    Warn,
-                    "hpet: Channel #{n} config: Unknown bits {unknown:#x}"
-                );
+                log!(hal, Warn, "Channel #{n} config: Unknown bits {unknown:#x}");
             }
         }
 
@@ -362,22 +380,15 @@ impl<M: Mmio> Controller<M> {
         self.restart_counter();
         let t1 = self.read_counter();
         let regs = &self.regs;
-        wait_for(hal, t.counting, t.counting_poll, || {
+        wait::until(hal, Wait::Counting, t.counting, || {
             (regs.read(HPET_COUNTER) != t1).then_some(())
         })
-        .await
-        .map_err(|e| {
-            log!(hal, Warn, "hpet: Counter not counting. HPET disabled");
-            Error::Timeout {
-                waiting_for: Wait::Counting,
-                timeout: e,
-            }
-        })?;
+        .await?;
 
         log!(
             hal,
             Info,
-            "hpet: {} timers, {} Hz, 64-bit {}, legacy {}, vendor {:#06x}",
+            "{} timers, {} Hz, 64-bit {}, legacy {}, vendor {:#06x}",
             self.caps.timers,
             self.freq_hz,
             self.caps.counter_64bit,
@@ -388,7 +399,6 @@ impl<M: Mmio> Controller<M> {
             // linux: hpet_legacy_clockevent_register() -> hpet_enable_legacy_int()
             self.set_legacy_routing(true)?;
         }
-        self.enabled = true;
         Ok(())
     }
 
@@ -413,7 +423,7 @@ impl<M: Mmio> Controller<M> {
     /// `hpet_disable()`: restore the boot configuration with the enable
     /// bit cleared, restore every timer's boot configuration, and if the
     /// block was running at boot, start it again as it was.
-    pub fn disable(&mut self) {
+    pub fn disable<H: Diag>(&mut self, hal: &H) {
         let cfg = self.boot_cfg.without(Cfg::ENABLE);
         self.regs.write(HPET_CFG, cfg);
         for n in 0..self.caps.timers {
@@ -423,7 +433,7 @@ impl<M: Mmio> Controller<M> {
         if self.boot_cfg.is_set(Cfg::ENABLE) {
             self.regs.write(HPET_CFG, self.boot_cfg);
         }
-        self.enabled = false;
+        lifecycle::enter(hal, &mut self.state, State::Disabled);
     }
 
     /// Timer `n` over a second handle to the same register block (one

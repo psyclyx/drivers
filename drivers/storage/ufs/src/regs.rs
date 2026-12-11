@@ -11,7 +11,6 @@
 //! wherever `SQDAO`/`SQISAO`/`CQDAO`/`CQISAO` (or a vendor table) put them.
 
 use hw::bitfield;
-use hw::mmio::Reg;
 
 hw::bitfield! {
     /// `CAP` (00h): Controller Capabilities.
@@ -357,80 +356,88 @@ impl Utriacr {
 /// `INT_AGGR_DEF_TO`: the default aggregation timeout, in 40 µs units.
 pub const INT_AGGR_DEF_TO: u8 = 0x02;
 
-/// `REG_CONTROLLER_CAPABILITIES`.
-pub const REG_CONTROLLER_CAPABILITIES: Reg<Cap> = Reg::new(0x00);
-/// `REG_MCQCAP`.
-pub const REG_MCQCAP: Reg<McqCap> = Reg::new(0x04);
-/// `REG_UFS_VERSION`.
-pub const REG_UFS_VERSION: Reg<u32> = Reg::new(0x08);
-/// `REG_EXT_CONTROLLER_CAPABILITIES`.
-pub const REG_EXT_CONTROLLER_CAPABILITIES: Reg<u32> = Reg::new(0x0C);
-/// `REG_CONTROLLER_PID`.
-pub const REG_CONTROLLER_PID: Reg<u32> = Reg::new(0x10);
-/// `REG_CONTROLLER_MID`.
-pub const REG_CONTROLLER_MID: Reg<u32> = Reg::new(0x14);
-/// `REG_AUTO_HIBERNATE_IDLE_TIMER`.
-pub const REG_AUTO_HIBERNATE_IDLE_TIMER: Reg<u32> = Reg::new(0x18);
-/// `REG_INTERRUPT_STATUS` (RW1C).
-pub const REG_INTERRUPT_STATUS: Reg<Intr> = Reg::new(0x20);
-/// `REG_INTERRUPT_ENABLE`.
-pub const REG_INTERRUPT_ENABLE: Reg<Intr> = Reg::new(0x24);
-/// `REG_CONTROLLER_STATUS`.
-pub const REG_CONTROLLER_STATUS: Reg<Hcs> = Reg::new(0x30);
-/// `REG_CONTROLLER_ENABLE`.
-pub const REG_CONTROLLER_ENABLE: Reg<Hce> = Reg::new(0x34);
-/// `REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER` (UECPA; clears on read).
-pub const REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER: Reg<u32> = Reg::new(0x38);
-/// `REG_UIC_ERROR_CODE_DATA_LINK_LAYER` (UECDL).
-pub const REG_UIC_ERROR_CODE_DATA_LINK_LAYER: Reg<u32> = Reg::new(0x3C);
-/// `REG_UIC_ERROR_CODE_NETWORK_LAYER` (UECN).
-pub const REG_UIC_ERROR_CODE_NETWORK_LAYER: Reg<u32> = Reg::new(0x40);
-/// `REG_UIC_ERROR_CODE_TRANSPORT_LAYER` (UECT).
-pub const REG_UIC_ERROR_CODE_TRANSPORT_LAYER: Reg<u32> = Reg::new(0x44);
-/// `REG_UIC_ERROR_CODE_DME` (UECDME).
-pub const REG_UIC_ERROR_CODE_DME: Reg<u32> = Reg::new(0x48);
-/// `REG_UTP_TRANSFER_REQ_INT_AGG_CONTROL`.
-pub const REG_UTP_TRANSFER_REQ_INT_AGG_CONTROL: Reg<Utriacr> = Reg::new(0x4C);
-/// `REG_UTP_TRANSFER_REQ_LIST_BASE_L`.
-pub const REG_UTP_TRANSFER_REQ_LIST_BASE_L: Reg<u32> = Reg::new(0x50);
-/// `REG_UTP_TRANSFER_REQ_LIST_BASE_H`.
-pub const REG_UTP_TRANSFER_REQ_LIST_BASE_H: Reg<u32> = Reg::new(0x54);
-/// `REG_UTP_TRANSFER_REQ_DOOR_BELL` (UTRLDBR).
-pub const REG_UTP_TRANSFER_REQ_DOOR_BELL: Reg<u32> = Reg::new(0x58);
-/// `REG_UTP_TRANSFER_REQ_LIST_CLEAR` (UTRLCLR: write 0 to clear a slot).
-pub const REG_UTP_TRANSFER_REQ_LIST_CLEAR: Reg<u32> = Reg::new(0x5C);
-/// `REG_UTP_TRANSFER_REQ_LIST_RUN_STOP` (UTRLRSR).
-pub const REG_UTP_TRANSFER_REQ_LIST_RUN_STOP: Reg<u32> = Reg::new(0x60);
-/// `REG_UTP_TASK_REQ_LIST_BASE_L`.
-pub const REG_UTP_TASK_REQ_LIST_BASE_L: Reg<u32> = Reg::new(0x70);
-/// `REG_UTP_TASK_REQ_LIST_BASE_H`.
-pub const REG_UTP_TASK_REQ_LIST_BASE_H: Reg<u32> = Reg::new(0x74);
-/// `REG_UTP_TASK_REQ_DOOR_BELL` (UTMRLDBR).
-pub const REG_UTP_TASK_REQ_DOOR_BELL: Reg<u32> = Reg::new(0x78);
-/// `REG_UTP_TASK_REQ_LIST_CLEAR` (UTMRLCLR).
-pub const REG_UTP_TASK_REQ_LIST_CLEAR: Reg<u32> = Reg::new(0x7C);
-/// `REG_UTP_TASK_REQ_LIST_RUN_STOP` (UTMRLRSR).
-pub const REG_UTP_TASK_REQ_LIST_RUN_STOP: Reg<u32> = Reg::new(0x80);
-/// `REG_UIC_COMMAND` (UICCMD).
-pub const REG_UIC_COMMAND: Reg<u32> = Reg::new(0x90);
-/// `REG_UIC_COMMAND_ARG_1`.
-pub const REG_UIC_COMMAND_ARG_1: Reg<u32> = Reg::new(0x94);
-/// `REG_UIC_COMMAND_ARG_2`.
-pub const REG_UIC_COMMAND_ARG_2: Reg<u32> = Reg::new(0x98);
-/// `REG_UIC_COMMAND_ARG_3`.
-pub const REG_UIC_COMMAND_ARG_3: Reg<u32> = Reg::new(0x9C);
+hw::regs! {
+    /// The UFSHCI standard register block and the MCQ global configuration
+    /// (`include/ufs/ufshci.h` `enum { REG_* }`). The per-queue MCQ blocks
+    /// ([`mcq_cfg`], [`mcq_opr`]) sit at run-time offsets and are not rows.
+    pub map UFS {
+        /// `REG_CONTROLLER_CAPABILITIES`.
+        REG_CONTROLLER_CAPABILITIES: Cap = 0x00;
+        /// `REG_MCQCAP`.
+        REG_MCQCAP: McqCap = 0x04;
+        /// `REG_UFS_VERSION`.
+        REG_UFS_VERSION: u32 = 0x08;
+        /// `REG_EXT_CONTROLLER_CAPABILITIES`.
+        REG_EXT_CONTROLLER_CAPABILITIES: u32 = 0x0C;
+        /// `REG_CONTROLLER_PID`.
+        REG_CONTROLLER_PID: u32 = 0x10;
+        /// `REG_CONTROLLER_MID`.
+        REG_CONTROLLER_MID: u32 = 0x14;
+        /// `REG_AUTO_HIBERNATE_IDLE_TIMER`.
+        REG_AUTO_HIBERNATE_IDLE_TIMER: u32 = 0x18;
+        /// `REG_INTERRUPT_STATUS` (RW1C).
+        REG_INTERRUPT_STATUS: Intr = 0x20, unordered;
+        /// `REG_INTERRUPT_ENABLE`.
+        REG_INTERRUPT_ENABLE: Intr = 0x24, unordered;
+        /// `REG_CONTROLLER_STATUS`.
+        REG_CONTROLLER_STATUS: Hcs = 0x30;
+        /// `REG_CONTROLLER_ENABLE`.
+        REG_CONTROLLER_ENABLE: Hce = 0x34;
+        /// `REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER` (UECPA; clears on read).
+        REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER: u32 = 0x38;
+        /// `REG_UIC_ERROR_CODE_DATA_LINK_LAYER` (UECDL).
+        REG_UIC_ERROR_CODE_DATA_LINK_LAYER: u32 = 0x3C;
+        /// `REG_UIC_ERROR_CODE_NETWORK_LAYER` (UECN).
+        REG_UIC_ERROR_CODE_NETWORK_LAYER: u32 = 0x40;
+        /// `REG_UIC_ERROR_CODE_TRANSPORT_LAYER` (UECT).
+        REG_UIC_ERROR_CODE_TRANSPORT_LAYER: u32 = 0x44;
+        /// `REG_UIC_ERROR_CODE_DME` (UECDME).
+        REG_UIC_ERROR_CODE_DME: u32 = 0x48;
+        /// `REG_UTP_TRANSFER_REQ_INT_AGG_CONTROL`.
+        REG_UTP_TRANSFER_REQ_INT_AGG_CONTROL: Utriacr = 0x4C, unordered;
+        /// `REG_UTP_TRANSFER_REQ_LIST_BASE_L`.
+        REG_UTP_TRANSFER_REQ_LIST_BASE_L: u32 = 0x50;
+        /// `REG_UTP_TRANSFER_REQ_LIST_BASE_H`.
+        REG_UTP_TRANSFER_REQ_LIST_BASE_H: u32 = 0x54;
+        /// `REG_UTP_TRANSFER_REQ_DOOR_BELL` (UTRLDBR).
+        REG_UTP_TRANSFER_REQ_DOOR_BELL: u32 = 0x58;
+        /// `REG_UTP_TRANSFER_REQ_LIST_CLEAR` (UTRLCLR: write 0 to clear a slot).
+        REG_UTP_TRANSFER_REQ_LIST_CLEAR: u32 = 0x5C;
+        /// `REG_UTP_TRANSFER_REQ_LIST_RUN_STOP` (UTRLRSR).
+        REG_UTP_TRANSFER_REQ_LIST_RUN_STOP: u32 = 0x60;
+        /// `REG_UTP_TASK_REQ_LIST_BASE_L`.
+        REG_UTP_TASK_REQ_LIST_BASE_L: u32 = 0x70;
+        /// `REG_UTP_TASK_REQ_LIST_BASE_H`.
+        REG_UTP_TASK_REQ_LIST_BASE_H: u32 = 0x74;
+        /// `REG_UTP_TASK_REQ_DOOR_BELL` (UTMRLDBR).
+        REG_UTP_TASK_REQ_DOOR_BELL: u32 = 0x78;
+        /// `REG_UTP_TASK_REQ_LIST_CLEAR` (UTMRLCLR).
+        REG_UTP_TASK_REQ_LIST_CLEAR: u32 = 0x7C;
+        /// `REG_UTP_TASK_REQ_LIST_RUN_STOP` (UTMRLRSR).
+        REG_UTP_TASK_REQ_LIST_RUN_STOP: u32 = 0x80;
+        /// `REG_UIC_COMMAND` (UICCMD).
+        REG_UIC_COMMAND: u32 = 0x90;
+        /// `REG_UIC_COMMAND_ARG_1`.
+        REG_UIC_COMMAND_ARG_1: u32 = 0x94;
+        /// `REG_UIC_COMMAND_ARG_2`.
+        REG_UIC_COMMAND_ARG_2: u32 = 0x98;
+        /// `REG_UIC_COMMAND_ARG_3`.
+        REG_UIC_COMMAND_ARG_3: u32 = 0x9C;
+        /// `REG_UFS_CCAP`.
+        REG_UFS_CCAP: u32 = 0x100;
+        /// `REG_UFS_MEM_CFG`: MCQ global configuration.
+        REG_UFS_MEM_CFG: u32 = 0x300;
+        /// `REG_UFS_MCQ_CFG`.
+        REG_UFS_MCQ_CFG: u32 = 0x380;
+        /// `REG_UFS_ESILBA`.
+        REG_UFS_ESILBA: u32 = 0x384;
+        /// `REG_UFS_ESIUBA`.
+        REG_UFS_ESIUBA: u32 = 0x388;
+    }
+}
+
 /// `UFSHCI_REG_SPACE_SIZE`.
 pub const UFSHCI_REG_SPACE_SIZE: usize = 0xA0;
-/// `REG_UFS_CCAP`.
-pub const REG_UFS_CCAP: Reg<u32> = Reg::new(0x100);
-/// `REG_UFS_MEM_CFG`: MCQ global configuration.
-pub const REG_UFS_MEM_CFG: Reg<u32> = Reg::new(0x300);
-/// `REG_UFS_MCQ_CFG`.
-pub const REG_UFS_MCQ_CFG: Reg<u32> = Reg::new(0x380);
-/// `REG_UFS_ESILBA`.
-pub const REG_UFS_ESILBA: Reg<u32> = Reg::new(0x384);
-/// `REG_UFS_ESIUBA`.
-pub const REG_UFS_ESIUBA: Reg<u32> = Reg::new(0x388);
 
 /// `UTP_TRANSFER_REQ_LIST_RUN_STOP_BIT`.
 pub const UTP_TRANSFER_REQ_LIST_RUN_STOP_BIT: u32 = 0x1;
@@ -569,6 +576,14 @@ mod tests {
         assert!(Intr(MCQ_IAG_EVENT_STATUS).is_set(Intr::IAGES));
         assert_eq!(Utriacr::config(31, INT_AGGR_DEF_TO).0, 0x8100_1F02);
         assert_eq!(mcq_cfg::attr(65, 1, true), 0x8001_0207);
+    }
+
+    #[test]
+    fn map_names_registers() {
+        let hit = hw::regmap::lookup(UFS, 0x58).expect("UTRLDBR");
+        assert_eq!(hit.reg.name, "REG_UTP_TRANSFER_REQ_DOOR_BELL");
+        assert!(!hw::regmap::lookup(UFS, 0x20).unwrap().reg.ordered);
+        assert_eq!(REG_CONTROLLER_ENABLE.offset, 0x34);
     }
 
     #[test]

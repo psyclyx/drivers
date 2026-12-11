@@ -62,7 +62,7 @@ use i2c_designware::regs::{
 };
 use i2c_model::{Target, TargetBus};
 use sim::regfile::DwordRegs;
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 /// What the controller is and how it was synthesised.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,7 +250,7 @@ pub struct DesignWareModel {
     hung: bool,
     stuck_active: bool,
     step_due: Option<Instant>,
-    gone: bool,
+    presence: Presence,
     faults: Vec<Fault>,
     sda_stuck: Option<bool>,
     sda_not_recovered: bool,
@@ -293,7 +293,7 @@ impl DesignWareModel {
             hung: false,
             stuck_active: false,
             step_due: None,
-            gone: false,
+            presence: Presence::new(regs::REGS_LEN),
             faults: Vec::new(),
             sda_stuck: None,
             sda_not_recovered: false,
@@ -366,7 +366,7 @@ impl DesignWareModel {
 
     /// Leave the bus: every register reads all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
 
     /// Is the controller enabled (`IC_ENABLE_STATUS.IC_EN`)?
@@ -640,7 +640,7 @@ impl DesignWareModel {
 
     /// Is there a bus action to take?
     fn has_work(&self) -> bool {
-        self.ic_en && !self.hung && !self.gone && !self.tx.is_empty()
+        self.ic_en && !self.hung && self.presence.is_present() && !self.tx.is_empty()
     }
 
     /// `IC_ENABLE` written.
@@ -702,8 +702,8 @@ impl DesignWareModel {
 
 impl DwordRegs for DesignWareModel {
     fn read_dword(&mut self, _cx: &mut Ctx, offset: usize) -> u32 {
-        if self.gone {
-            return u32::MAX;
+        if let Some(v) = self.presence.guard(offset, Width::W32) {
+            return v as u32;
         }
         match offset {
             o if o == regs::IC_CON.offset => self.con.0,
@@ -762,7 +762,7 @@ impl DwordRegs for DesignWareModel {
     }
 
     fn write_dword(&mut self, _cx: &mut Ctx, offset: usize, value: u32) {
-        if self.gone {
+        if !self.presence.accepts(offset, Width::W32) {
             return;
         }
         let locked = self.ic_en;
@@ -853,7 +853,7 @@ impl Device for DesignWareModel {
     }
 
     fn irq_asserted(&self) -> bool {
-        !self.gone && self.ic_en && self.raw_intr() & self.intr_mask != 0
+        self.presence.is_present() && self.ic_en && self.raw_intr() & self.intr_mask != 0
     }
 }
 

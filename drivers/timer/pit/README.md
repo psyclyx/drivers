@@ -15,7 +15,7 @@ same code drives the 8254 model under `wasmtime`
 
 | Implemented | Where |
 |-------------|-------|
-| Register map with Linux names (`PIT_CH0`, `PIT_CH1`, `PIT_CH2`, `PIT_MODE`, `PIT_TICK_RATE`) and the 8254 datasheet's control word, read-back command and status byte as `bitfield!` types; port `0x61` (`NmiSc`) gate/speaker/OUT bits. `PIT_MODE` is typed `Reg<ControlWord>`, the same port as `PIT_READBACK: Reg<ReadBack>` | `regs.rs` |
+| Register map (`hw::regs!` map `PIT`: `PIT_CH0`, `PIT_CH1`, `PIT_CH2`, `PIT_MODE`, `PIT_READBACK`, so a `probe::Traced` port window prints `wr8 PIT_MODE <- {BCD=0 MODE=2 RW=3 SC=0}`), `PIT_TICK_RATE` and the 8254 datasheet's control word, read-back command and status byte as `bitfield!` types; port `0x61` (`NmiSc`) gate/speaker/OUT bits. `PIT_MODE` is typed `Reg<ControlWord>`, the same port as `PIT_READBACK: Reg<ReadBack>` | `regs.rs` |
 | Control word / read-back / status codecs (`Control`, `ReadBackCmd`, `StatusInfo`, `latch_command`), the fixed Linux words (`0x34`, `0x38`, `0x30`, `0xb0`) | `wire/ctl.rs` |
 | `PIT_LATCH` for a tick rate, ticks ↔ ns, the clockevent bounds `0xF..=0x7FFF`, `i8253_read()`'s jiffies-emulated free-running counter (`ClocksourceState`) | `wire/clock.rs` |
 | `pit_calibrate_tsc()` / `quick_pit_calibrate()` arithmetic over caller-collected TSC samples (`CAL_LATCH`, `CAL2_LATCH`, the SMI sanity checks, the 500 ppm convergence and fail-fast tests, kHz) | `wire/calibrate.rs` |
@@ -42,10 +42,10 @@ constructor (8254, `Timeouts::LINUX`); set `is_8254 = false` for an 8253.
 
 ```text
 src/lib.rs        crate docs: layers, ownership, concurrency contract, waiting, Lifecycle table
-src/regs.rs       Reg consts and bitfield! types
+src/regs.rs       hw::regs! map PIT (the Reg consts plus a RegMap for tracers) and bitfield! types
 src/wire/         ctl.rs clock.rs calibrate.rs gate.rs: pure codecs and arithmetic
 src/ctrl.rs       Controller<M: Mmio>, Config, Timeouts::LINUX
-src/error.rs      Error { Timeout{Wait}, ControllerGone, Invalid, Unsupported }
+src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported (Error = hw::Error<Vocab>)
 src/proofs.rs     Kani harnesses (cfg(kani))
 tests/            bringup.rs faults.rs prop.rs against pure-pit-model via pure-sim
 benches/          criterion data path against ArrayMmio
@@ -70,13 +70,18 @@ benches/          criterion data path against ArrayMmio
 | `wire::calibrate` | T3 | Kani: `latch_for_ms` is exactly `PIT_TICK_RATE * ms / 1000` when it fits (`latch_for_ms_exact`); `quick_pit_khz` is `None` exactly for `i == 0` and the 500 ppm tests do not overflow below 2^52 cycles (`calibration_arithmetic_total`); proptest: kHz is the TSC rate within 100 ppm |
 | `wire::gate` | T1 | Unit tests against `tsc.c`'s bit values |
 | `Controller` programming and reads | T2 | Scenario tests against the model: attach writes nothing, each Linux sequence's exact bytes and order (`0x34`/LSB/MSB, `0x38`, `0x30`×2 with zero count, `0xb0`), latch-then-two-reads, read-back status decode, 8253 refusal, channel 2 one-shot end on time |
-| Faults | T2 | Clock gated off (`Timeout { Counting }` within `Timeouts::counting`, recovery after the clock returns), vanished chip (`ControllerGone`, programming stays harmless), bogus read-back byte, read-back sent to an 8253, channel 2 with gate low, byte-width-only accesses |
+| Faults | T2 | Clock gated off (`Timeout { Counting }` within `Timeouts::counting`, reported as an `Event::Waited` with no driver log line, recovery after the clock returns), vanished chip (`Gone`, programming stays harmless), bogus read-back byte, read-back sent to an 8253, channel 2 with gate low, byte-width-only accesses |
 | Driver vs model | T1 | Proptests: any rate 19 Hz..=`PIT_TICK_RATE` is the reload the chip runs in mode 2; rates below 19 Hz rejected with no write; any delta loaded or rejected per the clockevent bounds; latched count equals the counting element and the elapsed time; channel 2 OUT rises at the programmed window; read-back reports the programmed mode |
 | Whole stack | T2+ | `pit_wasm_demo` under `wasmtime` |
 
-Counts: 12 unit tests in the crate, 7 bring-up, 9 fault and 6 property
+Counts: 12 unit tests in the crate, 8 bring-up, 9 fault and 6 property
 scenario tests, 5 model unit tests; 7 Kani harnesses, each under 3 s
 (`scripts/kani.sh -p pure-pit`, all successful).
+
+The model (`pure-pit-model`) computes every count and OUT level from
+`cx.now()` at the access, so it needs no tick schedule; its time-dependent
+accessors (`count`, `out`, `events`, `nmi_sc`, `set_gate2`) take the
+instant explicitly.
 
 ## Performance
 
@@ -99,7 +104,7 @@ reader can inspect with `cargo asm`. On real hardware each port access is an
 
 ```text
 pit = Controller::new(PortWindow::new(ports, 0x40), Config::pc())   // touches nothing
-pit.verify_counting(hal, Channel::Ch0).await?   // Timeout{Counting}: clock gated off; ControllerGone: no chip
+pit.verify_counting(hal, Channel::Ch0).await?   // Timeout{Counting}: clock gated off; Gone: no chip
 tick:     pit.set_periodic(HZ)?                 // 0x34, LATCH lo, LATCH hi
 oneshot:  pit.set_oneshot(); pit.set_next_event(delta)?   // delta in 0xf..=0x7fff
 clocksource (UP only): state.read(pit.read_count(Channel::Ch0), jiffies_before_latch, latch)
@@ -114,12 +119,31 @@ TSC calibration: outb(0x61, gate::gate_high_speaker_off(NmiSc(inb(0x61))).raw())
 `Timeouts::LINUX.counting` is 1 ms (about 1193 input ticks): Linux has no
 such check, so this is the bound a boot-time probe needs, not Linux's.
 
+### Embedding
+
+* Generic over exactly what it touches: `Controller<M: Mmio>`;
+  `verify_counting` asks for `H: Sleep + Diag` and nothing else. Every other
+  method is synchronous and takes no environment at all.
+* `verify_counting`'s future is `Send` when `M: Sync` (it borrows the
+  controller; `tests/bringup.rs::control_future_is_send`) and 256 bytes in
+  a debug build. A caller without an executor polls it with
+  `hw::exec::step`; with `Sleep::Delay = hw::time::Deadline` it yields
+  instead of spinning.
+* The wait is labelled (`Wait::Counting`): a caller observing
+  `Diag::event` sees `pit: wait Counting ready|timed out after ..` with its
+  bound and elapsed time. The driver logs nothing.
+* No interrupt handle: channel 0's OUT *is* IRQ0 and the 8254 has no cause
+  or acknowledge register, so there is nothing for a `take_irq` to read.
+  The caller's PIC/IOAPIC acknowledges the line.
+* No lifecycle `State`: the chip holds all state and every method takes
+  `&self`, so there is nothing to `staged!`.
+
 ## Known gaps
 
 * BCD counting (`Unsupported::Bcd`): Linux never uses it.
 * Channel 1 is addressable but nothing programs it (DRAM refresh on an
   original PC).
-* `verify_counting` reports `ControllerGone` when the first latched count is
+* `verify_counting` reports `Gone` when the first latched count is
   `0xffff` and nothing changes: a counter frozen at exactly `0xffff` is
   indistinguishable from an empty port.
 * The calibration sampling loops (`pit_expect_msb`, the `pit_calibrate_tsc`

@@ -10,12 +10,11 @@ use igc::ctrl::{Config, Controller, LinkEvent, RxMode, State};
 use igc::eee::{LTR_SCALE_1024, ltr_values};
 use igc::irq::IntMode;
 use igc::mac::{Duplex, FcMode, FilterType, Speed};
-use igc::phy::{ForcedSpeedDuplex, advertise, mii, reg as pr};
-use igc::quirks::{Family, Quirks, VENDOR_INTEL, dev_id};
+use igc::phy::{ForcedSpeedDuplex, advertise, reg as pr};
+use igc::quirks::{Family, Quirks, dev_id};
 use igc::regs::{self, Ctrl, CtrlExt, Eeer, Gpie, Icr, Ipcnfg, Rah, Rctl, Tctl, Txdctl, val};
-use igc::{Error, PciId};
+use igc::{Error, PciId, PciKey};
 use igc_model::{L1SS_OFFSET, Mbps, ModelConfig, Partner, pci_config};
-use sim::Access;
 
 #[test]
 fn attach_only_reads() {
@@ -23,23 +22,21 @@ fn attach_only_reads() {
     assert_eq!(ctrl.state(), State::New);
     assert_eq!(ctrl.nvm().word_size, 4096);
     assert!(ctrl.nvm().flash);
-    let writes = sim
-        .trace()
-        .iter()
-        .filter(|a| matches!(a, Access::Write { .. }))
-        .count();
+    let writes = probe::query::count(&sim.records(), |r| {
+        r.io().is_some_and(probe::record::Io::is_write)
+    });
     assert_eq!(writes, 0, "Controller::new must not write registers");
 }
 
 #[test]
 fn ids_and_config_space() {
-    assert!(Config::for_pci(PciId::new(0x8086, 0x10C9)).is_err());
+    assert!(Config::for_pci(PciKey::new(PciId::new(0x8086, 0x10C9))).is_none());
     let cfg = ModelConfig {
         device_id: dev_id::I226_V,
         ..ModelConfig::default()
     };
     let pci = pci_config(&cfg);
-    let c = Config::for_pci_config(&pci).unwrap();
+    let c = Config::for_pci(PciKey::read_from(&pci)).unwrap();
     assert_eq!(c.board.family, Family::I226);
     let (_sim, ctrl) = world(cfg);
     // I226: "Disable ASPM L1.2 on I226 devices to avoid packet loss".
@@ -90,29 +87,31 @@ fn probe_follows_igc_probe() {
     assert_eq!(reg(&sim, regs::IPCNFG.offset) & 0x1C, 0);
     assert_eq!(reg(&sim, regs::EEER.offset) & 0x7_0000, 0);
     // The interface is not running: the PHY is powered down.
-    assert_ne!(sim.with_device(|m, _| m.phy_reg(0)) & mii::CR_POWER_DOWN, 0);
+    assert_ne!(
+        sim.with_device(|m, _| m.phy_reg(0)) & eth::mii::BMCR_PDOWN,
+        0
+    );
     // TSN back to idle defaults.
     assert_eq!(reg(&sim, regs::TXARB.offset) & 0xFF, val::TXARB_DEFAULT);
     assert_eq!(reg(&sim, regs::QBVCYCLET.offset), val::NSEC_PER_SEC);
     assert_eq!(reg(&sim, regs::endqt(3).offset), val::NSEC_PER_SEC);
     // Flow control defaults: full, thresholds for the 34 KiB buffer.
-    assert_eq!(ctrl.mac().fc.requested_mode, FcMode::Full);
+    assert_eq!(ctrl.mac().fc.requested, Some(FcMode::Full));
     assert_eq!(
         (ctrl.mac().fc.high_water, ctrl.mac().fc.low_water),
         (23552, 23536)
     );
-    assert!(
-        sim.logs()
-            .iter()
-            .any(|(_, m)| m.contains("igc: ") && m.contains("PHY"))
-    );
+    assert!(sim.logs().iter().any(|(_, m)| m.contains("PHY")));
 }
 
 #[test]
 fn probe_mac_address_sources() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     let platform = [0x02, 0, 0, 0, 0, 7];
-    assert_eq!(sim.run(ctrl.probe(&sim, Some(platform))).unwrap(), platform);
+    assert_eq!(
+        sim.run(ctrl.identify(&sim, Some(platform))).unwrap(),
+        platform
+    );
     assert_eq!(ctrl.mac().addr, platform);
     // A blank NVM gives an invalid address: the probe refuses it.
     let cfg = ModelConfig {
@@ -123,11 +122,13 @@ fn probe_mac_address_sources() {
     let (sim, mut ctrl) = world(cfg);
     assert!(ctrl.quirks().contains(Quirks::BLANK_NVM));
     assert_eq!(
-        sim.run(ctrl.probe(&sim, None)),
-        Err(Error::InvalidMacAddress([0xFF; 6]))
+        sim.run(ctrl.identify(&sim, None)),
+        Err(Error::Device(igc::Fault::MacAddress(eth::MacAddr(
+            [0xFF; 6]
+        ))))
     );
     assert_eq!(ctrl.state(), State::Failed);
-    assert_eq!(sim.run(ctrl.probe(&sim, Some(platform))), Ok(platform));
+    assert_eq!(sim.run(ctrl.identify(&sim, Some(platform))), Ok(platform));
 }
 
 #[test]
@@ -137,7 +138,7 @@ fn link_comes_up_at_2500_with_full_flow_control() {
         ctrl.link(),
         igc::LinkState {
             up: true,
-            speed: Some(Speed::S2500),
+            speed: Some(Speed::M2500),
             duplex: Some(Duplex::Full)
         }
     );
@@ -149,9 +150,12 @@ fn link_comes_up_at_2500_with_full_flow_control() {
     });
     let c = Ctrl(reg(&sim, regs::CTRL.offset));
     assert!(c.is_set(Ctrl::TFCE) && c.is_set(Ctrl::RFCE) && c.is_set(Ctrl::SLU));
-    assert_eq!(ctrl.mac().fc.current_mode, FcMode::Full);
+    assert_eq!(ctrl.mac().fc.current, FcMode::Full);
     assert_eq!(reg(&sim, regs::FCRTH.offset), 23552);
-    assert_eq!(reg(&sim, regs::FCRTL.offset), 0x5BF0 | val::FCRTL_XONE);
+    assert_eq!(
+        reg(&sim, regs::FCRTL.offset),
+        0x5BF0 | intel_eth::fc::FCRTL_XONE
+    );
     assert_eq!(reg(&sim, regs::FCT.offset), val::FLOW_CONTROL_TYPE);
     assert_eq!(Tctl(reg(&sim, regs::TCTL.offset)).get(Tctl::COLD), 63);
     // LTR for 2.5 Gb/s and the 34 KiB buffer, EEE off.
@@ -163,7 +167,7 @@ fn link_comes_up_at_2500_with_full_flow_control() {
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, m)| m == "igc: NIC Link is Up 2500 Mbps Full Duplex, Flow Control: RX/TX")
+            .any(|(_, m)| m == "NIC Link is Up 2500 Mbps Full Duplex, Flow Control: RX/TX")
     );
 }
 
@@ -179,16 +183,16 @@ fn partner_speed_and_advertisement_limit_the_link() {
         ..ModelConfig::default()
     };
     let (sim, ctrl, ..) = live(gig);
-    assert_eq!(ctrl.link().speed, Some(Speed::S1000));
+    assert_eq!(ctrl.link().speed, Some(Speed::M1000));
     // A partner that advertises no pause: Linux still takes Rx pause.
-    assert_eq!(ctrl.mac().fc.current_mode, FcMode::RxPause);
+    assert_eq!(ctrl.mac().fc.current, FcMode::RxPause);
     let c = Ctrl(reg(&sim, regs::CTRL.offset));
     assert!(c.is_set(Ctrl::RFCE) && !c.is_set(Ctrl::TFCE));
     // Only 100 full advertised.
-    let mut cfg = config();
+    let mut cfg = config(&ModelConfig::default());
     cfg.autoneg_advertised = advertise::FULL_100;
-    let (sim, ctrl, ..) = live_with(ModelConfig::default(), &cfg);
-    assert_eq!(ctrl.link().speed, Some(Speed::S100));
+    let (sim, ctrl, ..) = live_with(ModelConfig::default(), cfg);
+    assert_eq!(ctrl.link().speed, Some(Speed::M100));
     sim.with_device(|m, _| {
         assert_eq!(m.phy_mmd(7, 0x20) & 0x80, 0, "2.5G cleared");
         assert_eq!(m.phy_reg(9) & 0x0200, 0, "1000 cleared");
@@ -204,32 +208,28 @@ fn partner_speed_and_advertisement_limit_the_link() {
     };
     let (_, ctrl, ..) = live(half);
     assert_eq!(ctrl.link().duplex, Some(Duplex::Half));
-    assert_eq!(ctrl.mac().fc.current_mode, FcMode::None);
+    assert_eq!(ctrl.mac().fc.current, FcMode::None);
 }
 
 #[test]
 fn forced_speed_duplex() {
-    let mut cfg = config();
+    let mut cfg = config(&ModelConfig::default());
     cfg.autoneg = false;
     cfg.forced_speed_duplex = ForcedSpeedDuplex::Full100;
-    let (sim, ctrl, ..) = live_with(ModelConfig::default(), &cfg);
-    assert_eq!(ctrl.link().speed, Some(Speed::S100));
+    let (sim, ctrl, ..) = live_with(ModelConfig::default(), cfg);
+    assert_eq!(ctrl.link().speed, Some(Speed::M100));
     let c = Ctrl(reg(&sim, regs::CTRL.offset));
     assert!(c.is_set(Ctrl::FRCSPD) && c.is_set(Ctrl::FRCDPX) && c.is_set(Ctrl::FD));
     assert_eq!(c.get(Ctrl::SPEED), Ctrl::SPEED_100);
     let bmcr = sim.with_device(|m, _| m.phy_reg(0));
     assert_eq!(
-        bmcr & (mii::CR_AUTO_NEG_EN | mii::CR_SPEED_100 | mii::CR_FULL_DUPLEX),
-        mii::CR_SPEED_100 | mii::CR_FULL_DUPLEX
+        bmcr & (eth::mii::BMCR_ANENABLE | eth::mii::BMCR_SPEED100 | eth::mii::BMCR_FULLDPLX),
+        eth::mii::BMCR_SPEED100 | eth::mii::BMCR_FULLDPLX
     );
     cfg.forced_speed_duplex = ForcedSpeedDuplex::Half10;
-    let (_, ctrl, ..) = live_with(ModelConfig::default(), &cfg);
-    assert_eq!(ctrl.link().speed, Some(Speed::S10));
-    assert_eq!(
-        ctrl.mac().fc.current_mode,
-        FcMode::None,
-        "half duplex: no pause"
-    );
+    let (_, ctrl, ..) = live_with(ModelConfig::default(), cfg);
+    assert_eq!(ctrl.link().speed, Some(Speed::M10));
+    assert_eq!(ctrl.mac().fc.current, FcMode::None, "half duplex: no pause");
     assert_eq!(ctrl.tx_timeout_factor(), 14);
 }
 
@@ -237,15 +237,15 @@ fn forced_speed_duplex() {
 fn link_down_up_and_the_i225_debounce() {
     let (sim, mut ctrl, ..) = live(ModelConfig::default());
     sim.with_device(|m, _| m.set_link(false));
-    let _ = ctrl.handle_icr(&sim);
-    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap(), LinkEvent::Down);
+    ctrl.on_irq(ctrl.irq_handle().take_irq());
+    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap().event, LinkEvent::Down);
     assert!(!ctrl.link().up);
     sim.with_device(|m, _| m.set_link(true));
     let ev = wait_link(&sim, &mut ctrl).unwrap();
     assert!(matches!(
         ev,
         LinkEvent::Up {
-            speed: Speed::S2500,
+            speed: Speed::M2500,
             ..
         }
     ));
@@ -254,28 +254,33 @@ fn link_down_up_and_the_i225_debounce() {
     sim.with_device(|m, _| m.set_link(false));
     sim.with_device(|m, _| m.set_link(true));
     sim.advance(ms(600));
-    let _ = ctrl.handle_icr(&sim);
+    ctrl.on_irq(ctrl.irq_handle().take_irq());
     let t0 = sim.now();
-    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap(), LinkEvent::Down);
-    assert_eq!(ctrl.next_watchdog(), core::time::Duration::from_secs(1));
+    let w = sim.run(ctrl.watchdog(&sim)).unwrap();
+    assert_eq!(w.event, LinkEvent::Down);
+    assert_eq!(
+        w.next,
+        sim.now().saturating_add(ms(1000)),
+        "debouncing: back in a second"
+    );
     sim.advance(ms(500));
     assert_eq!(
-        sim.run(ctrl.watchdog(&sim)).unwrap(),
+        sim.run(ctrl.watchdog(&sim)).unwrap().event,
         LinkEvent::NoChange,
         "still debouncing"
     );
     sim.advance(ms(600));
-    let ev = sim.run(ctrl.watchdog(&sim)).unwrap();
-    assert!(matches!(ev, LinkEvent::Up { .. }));
+    let w = sim.run(ctrl.watchdog(&sim)).unwrap();
+    assert!(matches!(w.event, LinkEvent::Up { .. }));
     assert!(sim.now().since(t0) > core::time::Duration::from_secs(1));
-    assert_eq!(ctrl.next_watchdog(), core::time::Duration::from_secs(2));
+    assert_eq!(w.next, sim.now().saturating_add(ms(2000)));
 }
 
 #[test]
 fn msix_layout_and_vectors() {
-    let mut cfg = config();
+    let mut cfg = config(&ModelConfig::default());
     cfg.int_mode = IntMode::MsiX;
-    let (sim, ctrl, mut tx, ..) = live_with(ModelConfig::default(), &cfg);
+    let (sim, ctrl, mut tx, ..) = live_with(ModelConfig::default(), cfg);
     let g = Gpie(reg(&sim, regs::GPIE.offset));
     assert!(
         g.is_set(Gpie::MSIX_MODE)
@@ -324,12 +329,13 @@ fn legacy_interrupts_and_shared_lines() {
     let _ = transmit(&sim, &mut tx, &test_frame(60));
     sim.tick();
     assert!(sim.irq_asserted());
-    let ev = ctrl.handle_icr(&sim);
+    let ev = ctrl.irq_handle().take_irq();
+    ctrl.on_irq(ev);
     assert!(ev.asserted && ev.tx);
     assert!(!sim.irq_asserted(), "IAM masked the causes");
-    ctrl.rearm_queue(&sim, 1);
+    ctrl.irq_handle().rearm_queue(1);
     // Nothing pending: "not ours".
-    assert_eq!(ctrl.handle_icr(&sim), igc::IrqEvents::default());
+    assert_eq!(ctrl.irq_handle().take_irq(), igc::Irq::default());
 }
 
 #[test]
@@ -365,9 +371,9 @@ fn eee_and_ltr() {
         },
         ..ModelConfig::default()
     };
-    let mut cfg = config();
+    let mut cfg = config(&ModelConfig::default());
     cfg.eee = true;
-    let (sim, mut ctrl) = world_with(half, &cfg);
+    let (sim, mut ctrl) = world_with(half, cfg);
     bring_up(&sim, &mut ctrl);
     ctrl.set_eee(true).unwrap();
     let (mut tx, mut rx) = rings(&sim, &ctrl, RING);
@@ -424,45 +430,37 @@ fn filters_mac_address_and_modes() {
     let (sim, mut ctrl, ..) = live(ModelConfig::default());
     let extra = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
     let mcast = [0x01, 0x00, 0x5E, 0x00, 0x00, 0xFB];
-    ctrl.set_rx_mode(
-        &sim,
-        RxMode {
-            unicast: &[extra],
-            multicast: &[mcast],
-            ..RxMode::default()
-        },
-    );
+    ctrl.set_rx_mode(RxMode {
+        unicast: &[extra],
+        multicast: &[mcast],
+        ..RxMode::default()
+    });
     let i = (0..16)
         .find(|&i| reg(&sim, regs::ral(i).offset) == 0x3322_1102)
         .unwrap();
     assert!(i > 0);
     assert!(Rah(reg(&sim, regs::rah(i).offset)).is_set(Rah::AV));
-    let (word, bit) = igc::mac::mta_slot(igc::mac::mc_hash(&mcast, 0));
+    let (word, bit) =
+        intel_eth::filters::mta_position(intel_eth::filters::mc_hash(&mcast, 0, 128), 128);
     assert_eq!(reg(&sim, regs::mta(word).offset), bit);
     // Fill every slot: unicast promiscuous.
     let many: Vec<[u8; 6]> = (0..20u8).map(|n| [0x02, 0, 0, 0, 1, n]).collect();
-    ctrl.set_rx_mode(
-        &sim,
-        RxMode {
-            unicast: &many,
-            ..RxMode::default()
-        },
-    );
+    ctrl.set_rx_mode(RxMode {
+        unicast: &many,
+        ..RxMode::default()
+    });
     assert!(Rctl(reg(&sim, regs::RCTL.offset)).is_set(Rctl::UPE));
-    ctrl.del_mac_filter(&sim, FilterType::Dst, &extra);
+    ctrl.del_mac_filter(FilterType::Dst, &extra);
     assert!(!(0..16).any(|i| reg(&sim, regs::ral(i).offset) == 0x3322_1102));
-    ctrl.set_rx_mode(
-        &sim,
-        RxMode {
-            promiscuous: true,
-            ..RxMode::default()
-        },
-    );
+    ctrl.set_rx_mode(RxMode {
+        promiscuous: true,
+        ..RxMode::default()
+    });
     let r = Rctl(reg(&sim, regs::RCTL.offset));
     assert!(r.is_set(Rctl::UPE) && r.is_set(Rctl::MPE));
     // Steering a source address to queue 2.
     let idx = ctrl
-        .add_mac_filter(&sim, FilterType::Src, &PEER, Some(2))
+        .add_mac_filter(FilterType::Src, &PEER, Some(2))
         .unwrap();
     let h = Rah(reg(&sim, regs::rah(idx).offset));
     assert_eq!(
@@ -475,9 +473,9 @@ fn filters_mac_address_and_modes() {
     );
     // New station address.
     let new = [0x02, 0xAA, 0, 0, 0, 1];
-    ctrl.set_mac_addr(&sim, new).unwrap();
+    ctrl.set_mac_addr(new).unwrap();
     assert_eq!(reg(&sim, regs::ral(0).offset), 0x0000_AA02);
-    assert!(ctrl.set_mac_addr(&sim, [1, 0, 0, 0, 0, 0]).is_err());
+    assert!(ctrl.set_mac_addr([1, 0, 0, 0, 0, 0]).is_err());
 }
 
 #[test]
@@ -489,7 +487,7 @@ fn down_reset_and_restart() {
     assert_eq!(reg(&sim, regs::IMS.offset), 0);
     assert!(!ctrl.link().up);
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.disable_tx_ring_hw(&sim, 0);
+    ctrl.disable_tx_ring_hw(0);
     let t = Txdctl(reg(&sim, regs::txdctl(0).offset));
     assert!(t.is_set(Txdctl::SWFLUSH) && !t.is_set(Txdctl::QUEUE_ENABLE));
     tx.reset();
@@ -503,7 +501,7 @@ fn down_reset_and_restart() {
     let (_b, h) = transmit(&sim, &mut tx, &f);
     sim.tick();
     assert!(tx.reclaim(&sim, &h));
-    ctrl.release_hw_control(&sim);
+    ctrl.release_hw_control();
     assert!(!CtrlExt(reg(&sim, regs::CTRL_EXT.offset)).is_set(CtrlExt::DRV_LOAD));
 }
 
@@ -530,7 +528,7 @@ fn nvm_write_and_flash_commit() {
     let mut big = [0u16; 2];
     assert!(matches!(
         sim.run(ctrl.read_nvm(&sim, 4095, &mut big)),
-        Err(Error::NvmBounds { .. })
+        Err(Error::Invalid(igc::Invalid::NvmRange { .. }))
     ));
     // Semaphores released after every access.
     assert_eq!(reg(&sim, regs::SW_FW_SYNC.offset) & 0xFFFF, 0);
@@ -590,20 +588,29 @@ fn phy_access_and_power() {
         Err(Error::Invalid(igc::Invalid::PhyRegister(40)))
     ));
     sim.run(ctrl.power_up_link(&sim)).unwrap();
-    assert_eq!(sim.with_device(|m, _| m.phy_reg(0)) & mii::CR_POWER_DOWN, 0);
+    assert_eq!(
+        sim.with_device(|m, _| m.phy_reg(0)) & eth::mii::BMCR_PDOWN,
+        0
+    );
     sim.run(ctrl.power_down_link(&sim)).unwrap();
-    assert_ne!(sim.with_device(|m, _| m.phy_reg(0)) & mii::CR_POWER_DOWN, 0);
+    assert_ne!(
+        sim.with_device(|m, _| m.phy_reg(0)) & eth::mii::BMCR_PDOWN,
+        0
+    );
 }
 
 #[test]
 fn shortened_timeouts_and_i226() {
-    let mut cfg = config_for(PciId::new(VENDOR_INTEL, dev_id::I226_LM));
-    cfg.timeouts.swfw_sync = ms(20);
+    let mut cfg = config(&ModelConfig {
+        device_id: dev_id::I226_LM,
+        ..ModelConfig::default()
+    });
+    cfg.timeouts.swfw_sync = hw::Bound::new(ms(20), ms(5));
     let model = ModelConfig {
         device_id: dev_id::I226_LM,
         ..ModelConfig::default()
     };
-    let (sim, mut ctrl) = world_with(model, &cfg);
+    let (sim, mut ctrl) = world_with(model, cfg);
     bring_up(&sim, &mut ctrl);
     assert_eq!(ctrl.board().family, Family::I226);
     // igc_tsn_restore_retx_default() runs on I226 only.
@@ -615,6 +622,6 @@ fn shortened_timeouts_and_i226() {
     let t0 = sim.now();
     assert!(sim.run(ctrl.read_phy(&sim, 2)).is_err());
     assert!(sim.now().since(t0) < ms(100));
-    let c = Controller::<S>::new(sim.mmio(), Config { mtu: 10, ..cfg });
+    let c = Controller::new(sim.mmio(), Config { mtu: 10, ..cfg });
     assert!(c.is_err());
 }

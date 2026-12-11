@@ -17,7 +17,7 @@ proptest! {
         irqs in prop::collection::btree_map(32u32..288, 0u8..15, 1..24),
         split: bool,
     ) {
-        let mut w = world_with(ModelConfig::default(), 0, |c| gic::Config { split_eoi: split, ..c });
+        let mut w = world_with(ModelConfig::default(), gic::Config { split_eoi: split, ..config(ModelConfig::default()) });
         bring_up(&mut w);
         for (&i, &p) in &irqs {
             // Five priority bits (the low three are RAZ), all below PMR 0xf0.

@@ -9,21 +9,23 @@
 //! 112-byte status buffer) plus one for task management. Payload never
 //! passes through here, only its [`Segment`].
 
-use core::time::Duration;
-
-use hw::{ByteSource, DmaBuffer, Fence, Hal, Instant, Segment, log};
+use hw::lifecycle;
+use hw::{Barrier, Diag, DmaBuffer, Fence, Segment, Sleep, Timeout, log, wait};
 use scsi::{Cdb, Lun, Sense, Status, opcode};
 use usb::config::Configuration;
 use usb::enumerate::{clear_halt, set_interface};
 use usb::{
-    BulkOnly, Completion, Data, Device, DeviceHandle, HostController, Transfer, TransferError,
+    BulkOnly, Completion, Data, Device, DeviceHandle, HostController, Polled, Transfer,
+    TransferError,
 };
 
-use crate::ctrl::Config;
-use crate::detect::{self, DeviceInfo, Probe, UasInterface};
-use crate::error::{Error, Invalid, Result, Wait};
+use crate::ctrl::{Config, Params};
+use crate::detect::{self, Detection, DeviceInfo, UasInterface};
+use crate::error::{self, BUSY, Error, Invalid, Result, Unsupported, Wait, is_gone, transfer};
 use crate::quirks::{ScsiHints, UasFlags};
-use crate::tags::{CmdState, Entry, Finished, HostByte, Kind, decode_token, residue, token};
+use crate::tags::{
+    Action, Cmd, CmdPhase, DataPhase, Entry, Finished, HostByte, Kind, decode_token, residue, token,
+};
 use crate::wire::desc::PipeId;
 use crate::wire::{
     CommandIu, MAX_CMNDS, ResponseCode, SenseIu, StatusIu, TaskManagementIu, TmFunction,
@@ -97,6 +99,33 @@ pub struct Stats {
     pub data_errors: u32,
 }
 
+/// Where the binding is in its lifecycle (Linux: `devinfo->resetting`
+/// and whether the SCSI host is registered).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum State {
+    /// Attached: endpoints not configured yet.
+    Attached,
+    /// Endpoints configured; commands run.
+    Running,
+    /// Between [`Uas::prepare_reset`] and [`Uas::post_reset`]
+    /// (`devinfo->resetting`): commands are refused.
+    Resetting,
+    /// Disconnected or unbound.
+    Stopped,
+    /// Reconfiguring after a reset failed.
+    Failed,
+}
+
+hw::staged! {
+    State {
+        Attached => Attached,
+        Running => Running,
+        Resetting => Reset,
+        Stopped => Stopped,
+        Failed => Failed,
+    }
+}
+
 /// The task management slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tmf {
@@ -121,6 +150,8 @@ enum Target {
 
 /// What a bind attempt produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// A one-shot result the caller destructures at once; boxing would allocate.
+#[allow(clippy::large_enum_variant)]
 pub enum Bound<const N: usize> {
     /// UAS, configured and ready for [`Uas::submit`].
     Uas(Uas<N>),
@@ -136,11 +167,11 @@ pub struct Uas<const N: usize> {
     speed_super: bool,
     intf: UasInterface,
     cfg: Config,
+    params: Params,
     use_streams: bool,
     qdepth: u16,
     cap: u16,
-    resetting: bool,
-    configured: bool,
+    state: State,
     entries: [Entry; N],
     tmf: Tmf,
     /// Commands (and a TMF) still expecting their final IU.
@@ -151,8 +182,11 @@ pub struct Uas<const N: usize> {
     work: bool,
     /// Some entry has a data transfer to unlink.
     unlink: bool,
-    /// Pipes that stalled (bit = `PipeId::index`).
+    /// Pipes halted on the host (bit = `PipeId::index`).
     halted: u8,
+    /// Of those, the ones that stalled (the device halted too, so
+    /// CLEAR_FEATURE(ENDPOINT_HALT) is due, not just the host reset).
+    stalled: u8,
     /// Diagnostics.
     pub stats: Stats,
 }
@@ -161,8 +195,9 @@ impl<const N: usize> Uas<N> {
     /// IU buffer bytes this binding needs: `(N + 1) * SLOT`.
     pub const IOBUF_SIZE: usize = (N + 1) * SLOT;
 
-    /// Attach: remember the interface found by [`detect::probe`]; touches
-    /// nothing. `cfg.flags` should be the flags `probe` returned.
+    /// Attach: remember the interface found by [`detect::detect`];
+    /// touches nothing. `cfg.flags` should be the flags `detect` returned;
+    /// they resolve to [`Params`] here, once.
     #[must_use]
     pub const fn new(dev: &Device, intf: UasInterface, cfg: Config) -> Self {
         Self::from_parts(dev.handle, dev.speed.is_superspeed(), intf, cfg)
@@ -181,12 +216,12 @@ impl<const N: usize> Uas<N> {
             dev,
             speed_super: superspeed,
             intf,
+            params: Params::from_flags(cfg.flags),
             cfg,
             use_streams: false,
             qdepth: 0,
             cap: 0,
-            resetting: false,
-            configured: false,
+            state: State::Attached,
             entries: [Entry::EMPTY; N],
             tmf: Tmf {
                 cmd_inflight: false,
@@ -200,6 +235,7 @@ impl<const N: usize> Uas<N> {
             work: false,
             unlink: false,
             halted: 0,
+            stalled: 0,
             stats: Stats {
                 unknown_tag: 0,
                 unexpected: 0,
@@ -225,6 +261,16 @@ impl<const N: usize> Uas<N> {
     #[must_use]
     pub const fn quirks(&self) -> UasFlags {
         self.cfg.flags
+    }
+    /// What the flags resolved to at attach.
+    #[must_use]
+    pub const fn params(&self) -> &Params {
+        &self.params
+    }
+    /// The lifecycle state.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
     }
     /// The interface, altsetting and pipes.
     #[must_use]
@@ -270,8 +316,8 @@ impl<const N: usize> Uas<N> {
     pub fn is_idle(&self) -> bool {
         !self.entries.iter().any(|e| e.live)
     }
-    /// Does the control path have work: a data transfer to unlink, a
-    /// stalled pipe to clear, or a submission to retry?
+    /// Does the control path have work: a data transfer to unlink or a
+    /// halted pipe to clear?
     #[must_use]
     pub const fn needs_recovery(&self) -> bool {
         self.unlink || self.halted != 0
@@ -281,10 +327,10 @@ impl<const N: usize> Uas<N> {
     pub const fn has_work(&self) -> bool {
         self.work
     }
-    /// The state bits of `tag`, if it is in flight.
+    /// The state of `tag`, if it is in flight.
     #[must_use]
-    pub fn state(&self, tag: u16) -> Option<CmdState> {
-        self.entry(tag).filter(|e| e.live).map(|e| e.state)
+    pub fn cmd(&self, tag: u16) -> Option<Cmd> {
+        self.entry(tag).filter(|e| e.live).map(|e| e.cmd)
     }
 
     #[inline]
@@ -310,20 +356,16 @@ impl<const N: usize> Uas<N> {
     // ------------------------------------------------------------------
 
     #[inline]
-    fn host_xfer<HC: HostController, H: Hal>(
+    fn host_xfer<HC: HostController, B: Barrier>(
         &self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         endpoint: u8,
         data: Segment,
         tok: u32,
         stream: u16,
     ) -> core::result::Result<(), TransferError> {
-        let xfer = Transfer {
-            endpoint,
-            data,
-            token: tok,
-        };
+        let xfer = Transfer::new(endpoint, data, tok);
         if self.use_streams && stream != 0 {
             host.submit_stream(hal, self.dev, xfer, stream)
         } else {
@@ -336,10 +378,10 @@ impl<const N: usize> Uas<N> {
     /// read is needed (a leftover read from an aborted command will take
     /// the IU, as Linux's context-free status URBs do).
     #[inline]
-    fn submit_status_read<HC: HostController, H: Hal, D: DmaBuffer>(
+    fn submit_status_read<HC: HostController, B: Barrier, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         iobuf: &D,
         tag: u16,
     ) -> core::result::Result<bool, TransferError> {
@@ -389,75 +431,46 @@ impl<const N: usize> Uas<N> {
         Ok(true)
     }
 
-    /// Linux `uas_submit_urbs`: submit whatever `SUBMIT_*` bits are set,
-    /// status read first, then data in, data out, the Command IU.
+    /// Linux `uas_submit_urbs`: hand the host whatever the command's
+    /// pending-action list holds, in its order (status read, data, the
+    /// Command IU), stopping at the first failure.
     #[inline]
-    fn submit_urbs<HC: HostController, H: Hal, D: DmaBuffer>(
+    fn submit_urbs<HC: HostController, B: Barrier, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         iobuf: &D,
         tag: u16,
     ) -> core::result::Result<(), TransferError> {
         let i = usize::from(tag) - 1;
-        if self.entries[i].state.contains(CmdState::SUBMIT_STATUS_URB) {
-            self.submit_status_read(host, hal, iobuf, tag)?;
-            self.entries[i].state = self.entries[i].state.without(CmdState::SUBMIT_STATUS_URB);
-        }
-        let stream = tag;
-        if self.entries[i].state.contains(CmdState::SUBMIT_DATA_IN_URB)
-            && let Some((seg, true)) = self.entries[i].segment()
-        {
-            self.host_xfer(
-                host,
-                hal,
-                self.intf.pipes.data_in.address,
-                seg,
-                token(Kind::DataIn, tag),
-                stream,
-            )?;
-            let e = &mut self.entries[i];
-            e.state = e
-                .state
-                .without(CmdState::SUBMIT_DATA_IN_URB)
-                .with(CmdState::DATA_IN_URB_INFLIGHT);
-        }
-        if self.entries[i]
-            .state
-            .contains(CmdState::SUBMIT_DATA_OUT_URB)
-            && let Some((seg, false)) = self.entries[i].segment()
-        {
-            self.host_xfer(
-                host,
-                hal,
-                self.intf.pipes.data_out.address,
-                seg,
-                token(Kind::DataOut, tag),
-                stream,
-            )?;
-            let e = &mut self.entries[i];
-            e.state = e
-                .state
-                .without(CmdState::SUBMIT_DATA_OUT_URB)
-                .with(CmdState::DATA_OUT_URB_INFLIGHT);
-        }
-        if self.entries[i].state.contains(CmdState::SUBMIT_CMD_URB) {
-            let off = i * SLOT;
-            let seg = Segment::new(iobuf.bus_addr_at(off), CommandIu::SIZE as u32);
-            self.host_xfer(
-                host,
-                hal,
-                self.intf.pipes.command.address,
-                seg,
-                token(Kind::Command, tag),
-                0,
-            )?;
-            let e = &mut self.entries[i];
-            e.state = e
-                .state
-                .without(CmdState::SUBMIT_CMD_URB)
-                .with(CmdState::COMMAND_INFLIGHT)
-                .with(CmdState::CMD_URB_INFLIGHT);
+        for action in self.entries[i].cmd.pending() {
+            match action {
+                Action::StatusRead => {
+                    self.submit_status_read(host, hal, iobuf, tag)?;
+                    self.entries[i].cmd.status_read = false;
+                }
+                Action::Data => {
+                    let Some((seg, din)) = self.entries[i].segment() else {
+                        self.entries[i].cmd.data = DataPhase::Idle;
+                        continue;
+                    };
+                    let (ep, kind) = if din {
+                        (self.intf.pipes.data_in.address, Kind::DataIn)
+                    } else {
+                        (self.intf.pipes.data_out.address, Kind::DataOut)
+                    };
+                    self.host_xfer(host, hal, ep, seg, token(kind, tag), tag)?;
+                    self.entries[i].cmd.data = DataPhase::InFlight;
+                }
+                Action::Command => {
+                    let seg = Segment::new(iobuf.bus_addr_at(i * SLOT), CommandIu::SIZE as u32);
+                    let ep = self.intf.pipes.command.address;
+                    self.host_xfer(host, hal, ep, seg, token(Kind::Command, tag), 0)?;
+                    let c = &mut self.entries[i].cmd;
+                    c.phase = CmdPhase::Issued;
+                    c.command_urb = true;
+                }
+            }
         }
         Ok(())
     }
@@ -465,8 +478,7 @@ impl<const N: usize> Uas<N> {
     /// Put `tag` in the work list (`uas_add_work`).
     #[inline]
     fn add_work(&mut self, tag: u16) {
-        let e = &mut self.entries[usize::from(tag) - 1];
-        e.state = e.state.with(CmdState::IS_IN_WORK_LIST);
+        self.entries[usize::from(tag) - 1].cmd.retry = true;
         self.work = true;
     }
 
@@ -477,12 +489,12 @@ impl<const N: usize> Uas<N> {
     /// Read/Write Ready) and the Command IU. A submission that fails
     /// after something was queued goes to the work list
     /// ([`do_work`](Self::do_work)); one that queued nothing frees the tag
-    /// and returns [`Error::Busy`].
+    /// and returns [`BUSY`].
     #[inline]
-    pub fn submit<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub fn submit<HC: HostController, B: Barrier, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         iobuf: &mut D,
         req: &Request,
     ) -> Result<Submitted> {
@@ -491,9 +503,7 @@ impl<const N: usize> Uas<N> {
             Data::None => 0,
             Data::In(s) | Data::Out(s) => s.len,
         };
-        if self.cfg.flags.contains(UasFlags::NO_ATA_1X)
-            && (op == opcode::ATA_12 || op == opcode::ATA_16)
-        {
+        if self.params.fail_ata_passthrough && (op == opcode::ATA_12 || op == opcode::ATA_16) {
             let mut f = Finished::local(0, HostByte::Ok, len);
             f.status = Status::CheckCondition;
             f.sense_bytes = scsi::sense::INVALID_CDB;
@@ -504,36 +514,29 @@ impl<const N: usize> Uas<N> {
         if req.cdb.len > 16 {
             return Err(Invalid::CdbTooLong(req.cdb.len).into());
         }
-        if !self.configured {
-            return Err(Error::Unsupported);
-        }
-        if self.resetting {
-            return Ok(Submitted::Done(Finished::local(0, HostByte::Error, len)));
+        match self.state {
+            State::Running => {}
+            State::Resetting => {
+                return Ok(Submitted::Done(Finished::local(0, HostByte::Error, len)));
+            }
+            State::Attached | State::Stopped | State::Failed => {
+                return Err(Invalid::NotConfigured.into());
+            }
         }
         let Some(i) = self.entries[..usize::from(self.cap)]
             .iter()
             .position(|e| !e.live)
         else {
-            return Err(Error::Busy);
+            return Err(BUSY);
         };
         let tag = i as u16 + 1;
         let iu = CommandIu::new(tag, req.lun, &req.cdb);
         iobuf.write_bytes(i * SLOT, &iu.to_bytes());
         iobuf.sync_for_device(i * SLOT, CommandIu::SIZE);
-        let mut state = CmdState::SUBMIT_STATUS_URB
-            .with(CmdState::SUBMIT_CMD_URB)
-            .with(CmdState::EXPECT_IU);
-        if self.use_streams {
-            match req.data {
-                Data::In(_) => state = state.with(CmdState::SUBMIT_DATA_IN_URB),
-                Data::Out(_) => state = state.with(CmdState::SUBMIT_DATA_OUT_URB),
-                Data::None => {}
-            }
-        }
         let status_busy = self.entries[i].status_busy;
         self.entries[i] = Entry {
             live: true,
-            state,
+            cmd: Cmd::new(self.use_streams && !matches!(req.data, Data::None)),
             lun: req.lun,
             data: req.data,
             result: Finished::local(tag, HostByte::Ok, len),
@@ -543,12 +546,8 @@ impl<const N: usize> Uas<N> {
         match self.submit_urbs(host, hal, iobuf, tag) {
             Ok(()) => Ok(Submitted::Queued(tag)),
             Err(e) => {
-                let st = self.entries[i].state;
-                let inflight = st.intersects(
-                    CmdState::COMMAND_INFLIGHT
-                        .with(CmdState::DATA_IN_URB_INFLIGHT)
-                        .with(CmdState::DATA_OUT_URB_INFLIGHT),
-                );
+                let c = self.entries[i].cmd;
+                let inflight = c.phase == CmdPhase::Issued || c.data.with_host();
                 if matches!(
                     e,
                     TransferError::Disconnected | TransferError::ControllerGone
@@ -564,10 +563,10 @@ impl<const N: usize> Uas<N> {
                         len,
                     )));
                 }
-                if st.contains(CmdState::SUBMIT_STATUS_URB) {
+                if c.status_read {
                     // "If we did nothing, give up now."
                     self.release(i);
-                    return Err(Error::Busy);
+                    return Err(BUSY);
                 }
                 self.add_work(tag);
                 Ok(Submitted::Queued(tag))
@@ -578,7 +577,7 @@ impl<const N: usize> Uas<N> {
     /// Free entry `i` and drop its expectation.
     #[inline]
     fn release(&mut self, i: usize) {
-        if self.entries[i].state.contains(CmdState::EXPECT_IU) {
+        if self.entries[i].cmd.phase.expects_iu() {
             self.awaiting = self.awaiting.saturating_sub(1);
         }
         let busy = self.entries[i].status_busy;
@@ -586,14 +585,15 @@ impl<const N: usize> Uas<N> {
         self.entries[i].status_busy = busy;
     }
 
-    /// The command no longer expects an IU.
+    /// The command leaves its exchange with the device for `to`
+    /// (`Ended` or `Aborted`), dropping its expectation of a final IU.
     #[inline]
-    fn expect_done(&mut self, i: usize) {
-        let e = &mut self.entries[i];
-        if e.state.contains(CmdState::EXPECT_IU) {
-            e.state = e.state.without(CmdState::EXPECT_IU);
+    fn end(&mut self, i: usize, to: CmdPhase) {
+        let c = &mut self.entries[i].cmd;
+        if c.phase.expects_iu() {
             self.awaiting = self.awaiting.saturating_sub(1);
         }
+        c.phase = to;
     }
 
     /// Linux `uas_try_complete`: report the command once nothing of it is
@@ -601,7 +601,7 @@ impl<const N: usize> Uas<N> {
     #[inline]
     fn try_complete(&mut self, i: usize) -> Option<Finished> {
         let e = &self.entries[i];
-        if !e.live || e.state.intersects(CmdState::BUSY) {
+        if !e.live || e.cmd.busy() {
             return None;
         }
         let f = e.result;
@@ -610,21 +610,33 @@ impl<const N: usize> Uas<N> {
     }
 
     /// Mark data still in flight for unlinking (the "cancel data
-    /// transfers on error" of `uas_stat_cmplt`).
+    /// transfers on error" of `uas_stat_cmplt`); data not yet submitted
+    /// never will be.
     #[inline]
     fn unlink_data(&mut self, i: usize) {
-        let e = &mut self.entries[i];
-        if e.state
-            .intersects(CmdState::DATA_IN_URB_INFLIGHT.with(CmdState::DATA_OUT_URB_INFLIGHT))
+        let c = &mut self.entries[i].cmd;
+        c.data = match c.data {
+            DataPhase::InFlight | DataPhase::Unlink => {
+                self.unlink = true;
+                DataPhase::Unlink
+            }
+            DataPhase::Idle | DataPhase::Submit => DataPhase::Idle,
+        };
+    }
+
+    /// Note a failed transfer on `pipe` under the halt rule: a Stall,
+    /// transaction error or babble left the endpoint halted on the host.
+    #[inline]
+    fn note_halt(&mut self, pipe: PipeId, status: core::result::Result<(), TransferError>) {
+        if let Err(e) = status
+            && e.halts()
         {
-            e.state = e.state.with(CmdState::UNLINK_DATA);
-            self.unlink = true;
+            let bit = 1 << pipe.index();
+            self.halted |= bit;
+            if e == TransferError::Stall {
+                self.stalled |= bit;
+            }
         }
-        // Data not yet submitted never will be.
-        e.state = e
-            .state
-            .without(CmdState::SUBMIT_DATA_IN_URB)
-            .without(CmdState::SUBMIT_DATA_OUT_URB);
     }
 
     /// Handle one host completion for this binding: Linux
@@ -632,10 +644,10 @@ impl<const N: usize> Uas<N> {
     /// the command it finished, if any. Completions for other users of
     /// the device (tokens not issued here) are ignored.
     #[inline]
-    pub fn on_completion<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub fn on_completion<HC: HostController, B: Barrier, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         iobuf: &mut D,
         c: &Completion,
     ) -> Option<Finished> {
@@ -643,11 +655,6 @@ impl<const N: usize> Uas<N> {
             return None;
         }
         let (kind, index) = decode_token(c.token)?;
-        let stalled = |s: &mut Self, p: PipeId| {
-            if c.status == Err(TransferError::Stall) {
-                s.halted |= 1 << p.index();
-            }
-        };
         match kind {
             Kind::Status => {
                 let slot = usize::from(index);
@@ -661,7 +668,7 @@ impl<const N: usize> Uas<N> {
                 }
                 self.reads_out = self.reads_out.saturating_sub(1);
                 if c.status.is_err() {
-                    stalled(self, PipeId::Status);
+                    self.note_halt(PipeId::Status, c.status);
                     self.stats.status_errors += 1;
                     return None;
                 }
@@ -673,18 +680,22 @@ impl<const N: usize> Uas<N> {
                     return None;
                 }
                 let i = usize::from(tag) - 1;
-                let (bit, pipe) = if kind == Kind::DataIn {
-                    (CmdState::DATA_IN_URB_INFLIGHT, PipeId::DataIn)
+                let pipe = if kind == Kind::DataIn {
+                    PipeId::DataIn
                 } else {
-                    (CmdState::DATA_OUT_URB_INFLIGHT, PipeId::DataOut)
+                    PipeId::DataOut
                 };
-                stalled(self, pipe);
+                self.note_halt(pipe, c.status);
                 let e = &mut self.entries[i];
-                if !e.live || !e.state.contains(bit) {
+                let dir_ok = matches!(
+                    (kind, e.data),
+                    (Kind::DataIn, Data::In(_)) | (Kind::DataOut, Data::Out(_))
+                );
+                if !e.live || !dir_ok || !e.cmd.data.with_host() {
                     self.stats.unexpected += 1;
                     return None;
                 }
-                e.state = e.state.without(bit);
+                e.cmd.data = DataPhase::Idle;
                 let len = e.segment().map_or(0, |(s, _)| s.len);
                 if c.status.is_ok() {
                     e.result.transferred = c.transferred.min(len);
@@ -695,11 +706,6 @@ impl<const N: usize> Uas<N> {
                     e.result.host = HostByte::Error;
                     self.stats.data_errors += 1;
                 }
-                if !e.state.intersects(
-                    CmdState::DATA_IN_URB_INFLIGHT.with(CmdState::DATA_OUT_URB_INFLIGHT),
-                ) {
-                    e.state = e.state.without(CmdState::UNLINK_DATA);
-                }
                 self.try_complete(i)
             }
             Kind::Command => {
@@ -708,29 +714,26 @@ impl<const N: usize> Uas<N> {
                     return None;
                 }
                 let i = usize::from(tag) - 1;
-                stalled(self, PipeId::Command);
-                if !self.entries[i].live
-                    || !self.entries[i].state.contains(CmdState::CMD_URB_INFLIGHT)
-                {
+                self.note_halt(PipeId::Command, c.status);
+                if !self.entries[i].live || !self.entries[i].cmd.command_urb {
                     self.stats.unexpected += 1;
                     return None;
                 }
-                let e = &mut self.entries[i];
-                e.state = e.state.without(CmdState::CMD_URB_INFLIGHT);
+                self.entries[i].cmd.command_urb = false;
                 if c.status.is_err() {
                     // "cmd cmplt err": the device never got the command,
                     // so no IU will come (Linux waits for the SCSI timeout).
                     self.stats.cmd_errors += 1;
-                    let e = &mut self.entries[i];
-                    e.result.host = HostByte::Error;
-                    e.state = e.state.without(CmdState::COMMAND_INFLIGHT);
-                    self.expect_done(i);
+                    self.entries[i].result.host = HostByte::Error;
+                    if self.entries[i].cmd.phase == CmdPhase::Issued {
+                        self.end(i, CmdPhase::Ended);
+                    }
                     self.unlink_data(i);
                 }
                 self.try_complete(i)
             }
             Kind::TaskManagement => {
-                stalled(self, PipeId::Command);
+                self.note_halt(PipeId::Command, c.status);
                 self.tmf.cmd_inflight = false;
                 if let Err(e) = c.status {
                     self.tmf.failed = Some(e);
@@ -746,10 +749,10 @@ impl<const N: usize> Uas<N> {
 
     /// The status-pipe half of `uas_stat_cmplt`: decode the IU in `slot`
     /// and dispatch it by its tag.
-    fn status_iu<HC: HostController, H: Hal, D: DmaBuffer>(
+    fn status_iu<HC: HostController, B: Barrier, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         iobuf: &mut D,
         slot: usize,
         actual: usize,
@@ -763,7 +766,7 @@ impl<const N: usize> Uas<N> {
         iobuf.read_bytes(off, &mut head[..hl]);
         let iu = StatusIu::from_header(&head);
         let tag = iu.tag();
-        if self.resetting {
+        if self.state != State::Running {
             return None;
         }
         if tag == self.cap + 1 && tag != 0 {
@@ -783,7 +786,7 @@ impl<const N: usize> Uas<N> {
             return None;
         }
         let i = usize::from(tag) - 1;
-        if !self.entries[i].state.contains(CmdState::COMMAND_INFLIGHT) {
+        if self.entries[i].cmd.phase != CmdPhase::Issued {
             self.stats.unexpected += 1;
             return None;
         }
@@ -800,8 +803,7 @@ impl<const N: usize> Uas<N> {
                     e.result.sense_bytes[..head].copy_from_slice(&sense[..head]);
                     e.result.sense = Sense::normalize(&sense[..len]);
                 }
-                e.state = e.state.without(CmdState::COMMAND_INFLIGHT);
-                self.expect_done(i);
+                self.end(i, CmdPhase::Ended);
                 if s.status != 0 {
                     self.unlink_data(i);
                 }
@@ -809,30 +811,21 @@ impl<const N: usize> Uas<N> {
             }
             StatusIu::ReadReady { .. } | StatusIu::WriteReady { .. } => {
                 let write = matches!(iu, StatusIu::WriteReady { .. });
-                let (want, inflight, submit) = if write {
-                    (
-                        matches!(self.entries[i].data, Data::Out(_)),
-                        CmdState::DATA_OUT_URB_INFLIGHT,
-                        CmdState::SUBMIT_DATA_OUT_URB,
-                    )
-                } else {
-                    (
-                        matches!(self.entries[i].data, Data::In(_)),
-                        CmdState::DATA_IN_URB_INFLIGHT,
-                        CmdState::SUBMIT_DATA_IN_URB,
-                    )
-                };
                 let e = &mut self.entries[i];
-                if want && !e.state.contains(inflight) {
+                let want = if write {
+                    matches!(e.data, Data::Out(_))
+                } else {
+                    matches!(e.data, Data::In(_))
+                };
+                if want && !e.cmd.data.with_host() {
                     // uas_xfer_data.
-                    e.state = e.state.with(submit);
+                    e.cmd.data = DataPhase::Submit;
                 } else {
                     self.stats.unexpected += 1;
                 }
                 // The read that carried this IU is gone; the command
                 // still expects its final IU.
-                let e = &mut self.entries[i];
-                e.state = e.state.with(CmdState::SUBMIT_STATUS_URB);
+                self.entries[i].cmd.status_read = true;
                 if self.submit_urbs(host, hal, iobuf, tag).is_err() {
                     self.add_work(tag);
                 }
@@ -849,8 +842,7 @@ impl<const N: usize> Uas<N> {
                     }
                     _ => HostByte::Error,
                 };
-                e.state = e.state.without(CmdState::COMMAND_INFLIGHT);
-                self.expect_done(i);
+                self.end(i, CmdPhase::Ended);
                 if r.code != ResponseCode::TmfSucceeded {
                     self.unlink_data(i);
                 }
@@ -865,22 +857,33 @@ impl<const N: usize> Uas<N> {
 
     /// Drain every completion the host has for this binding's pipes,
     /// passing each finished command to `f`. Returns how many finished.
+    /// A host reporting [`Polled::Backpressure`] is polled again once its
+    /// queue has been drained of this binding's completions (and no
+    /// longer when none of them were waiting: the rest belong to other
+    /// endpoints' owners).
     #[inline]
-    pub fn poll<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub fn poll<HC: HostController, B: Barrier, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         iobuf: &mut D,
         mut f: impl FnMut(Finished),
     ) -> usize {
-        host.poll(hal);
         let mut n = 0;
-        for ep in self.intf.pipes.addresses() {
-            while let Some(c) = host.take_completion(self.dev, ep) {
-                if let Some(fin) = self.on_completion(host, hal, iobuf, &c) {
-                    n += 1;
-                    f(fin);
+        loop {
+            let polled = host.poll(hal);
+            let mut taken = 0;
+            for ep in self.intf.pipes.addresses() {
+                while let Some(c) = host.take_completion(self.dev, ep) {
+                    taken += 1;
+                    if let Some(fin) = self.on_completion(host, hal, iobuf, &c) {
+                        n += 1;
+                        f(fin);
+                    }
                 }
+            }
+            if polled != Polled::Backpressure || taken == 0 {
+                break;
             }
         }
         if self.work {
@@ -890,24 +893,23 @@ impl<const N: usize> Uas<N> {
     }
 
     /// Linux `uas_do_work`: retry every command in the work list.
-    pub fn do_work<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub fn do_work<HC: HostController, B: Barrier, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         iobuf: &mut D,
     ) {
-        if self.resetting {
+        if self.state != State::Running {
             return;
         }
         let mut again = false;
         for i in 0..usize::from(self.cap) {
-            if !self.entries[i].live || !self.entries[i].state.contains(CmdState::IS_IN_WORK_LIST) {
+            if !self.entries[i].live || !self.entries[i].cmd.retry {
                 continue;
             }
             let tag = i as u16 + 1;
             if self.submit_urbs(host, hal, iobuf, tag).is_ok() {
-                let e = &mut self.entries[i];
-                e.state = e.state.without(CmdState::IS_IN_WORK_LIST);
+                self.entries[i].cmd.retry = false;
             } else {
                 again = true;
             }
@@ -919,22 +921,27 @@ impl<const N: usize> Uas<N> {
     // Control path.
     // ------------------------------------------------------------------
 
-    /// The pure half of `uas_configure_endpoints`, for a caller that did
-    /// SET_INTERFACE and `usb_alloc_streams` itself: `qdepth` tags (the
-    /// streams granted, or [`USB2_QDEPTH`] without streams), of which
-    /// `qdepth - 2` (at most `N`) take commands. [`Error::Unsupported`]
-    /// below 3.
-    pub fn set_queue(&mut self, qdepth: u16, use_streams: bool) -> Result<()> {
+    /// `qdepth` tags of which `qdepth - 2` (at most `N`) take commands.
+    fn apply_queue(&mut self, qdepth: u16, use_streams: bool) -> Result<()> {
         if qdepth < 3 {
-            return Err(Error::Unsupported);
+            return Err(Unsupported::QueueDepth(qdepth).into());
         }
         self.use_streams = use_streams;
         self.qdepth = qdepth;
         self.cap = (qdepth - 2)
             .min(N as u16)
             .min(crate::tags::TOKEN_INDEX_MAX - 1);
-        self.configured = true;
-        self.resetting = false;
+        Ok(())
+    }
+
+    /// The pure half of `uas_configure_endpoints`, for a caller that did
+    /// SET_INTERFACE and `usb_alloc_streams` itself: `qdepth` tags (the
+    /// streams granted, or [`USB2_QDEPTH`] without streams), of which
+    /// `qdepth - 2` (at most `N`) take commands; the binding runs.
+    /// [`Unsupported::QueueDepth`] below 3.
+    pub fn set_queue<H: Diag>(&mut self, hal: &H, qdepth: u16, use_streams: bool) -> Result<()> {
+        self.apply_queue(qdepth, use_streams)?;
+        lifecycle::enter(hal, &mut self.state, State::Running);
         Ok(())
     }
 
@@ -943,11 +950,15 @@ impl<const N: usize> Uas<N> {
     /// without streams, at SuperSpeed `usb_alloc_streams` on the status,
     /// data-in and data-out pipes for `MAX_CMNDS` (the count the host
     /// grants is the queue depth). A host that refuses streams yields
-    /// [`Error::Unsupported`] (the caller falls back to Bulk-Only, see
-    /// [`bind`]). Fewer than 3 streams leaves no usable tag and is also
-    /// `Unsupported`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn configure_endpoints<HC: HostController, H: Hal, const I: usize, const E: usize>(
+    /// [`Unsupported::Streams`] (the caller falls back to Bulk-Only, see
+    /// [`bind`]); fewer than 3 streams leave no usable tag
+    /// ([`Unsupported::QueueDepth`]).
+    pub async fn configure_endpoints<
+        HC: HostController,
+        H: Sleep + Barrier + Diag,
+        const I: usize,
+        const E: usize,
+    >(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -966,7 +977,8 @@ impl<const N: usize> Uas<N> {
             self.intf.interface,
             self.intf.alt,
         )
-        .await?;
+        .await
+        .map_err(error::usb)?;
         let q = if self.speed_super {
             let n = host
                 .alloc_streams(
@@ -977,17 +989,20 @@ impl<const N: usize> Uas<N> {
                     self.cfg.timeouts.ctrl,
                 )
                 .await
-                .map_err(|e| Error::transfer(Wait::AllocStreams, e))?;
+                .map_err(|e| match e {
+                    TransferError::Unsupported => Unsupported::Streams.into(),
+                    e => transfer(Wait::AllocStreams, e),
+                })?;
             self.use_streams = true;
             n
         } else {
             self.use_streams = false;
             USB2_QDEPTH
         };
-        if self.set_queue(q, self.use_streams).is_err() {
-            log!(hal, Warn, "uas: only {q} streams, need at least 3");
+        if let Err(e) = self.apply_queue(q, self.use_streams) {
+            log!(hal, Warn, "only {q} streams, need at least 3");
             if self.use_streams {
-                let _ = host
+                let r = host
                     .free_streams(
                         hal,
                         self.dev,
@@ -995,14 +1010,16 @@ impl<const N: usize> Uas<N> {
                         self.cfg.timeouts.ctrl,
                     )
                     .await;
+                hw::ignore(hal, Wait::FreeStreams, r);
             }
             self.use_streams = false;
-            return Err(Error::Unsupported);
+            return Err(e);
         }
+        lifecycle::enter(hal, &mut self.state, State::Running);
         log!(
             hal,
             Info,
-            "uas: interface {} alt {}: {} tags{}",
+            "interface {} alt {}: {} tags{}",
             self.intf.interface,
             self.intf.alt,
             self.cap,
@@ -1015,25 +1032,12 @@ impl<const N: usize> Uas<N> {
         Ok(())
     }
 
-    /// Run `probe` for the deadline `until`, polling every `poll`;
-    /// `None` on timeout.
-    async fn wait_until<H: Hal, T>(
-        hal: &H,
-        until: Instant,
-        poll: Duration,
-        probe: impl FnMut() -> Option<T>,
-    ) -> Option<T> {
-        let left = until.since(hal.now());
-        hw::wait::wait_for(hal, left, poll, probe).await.ok()
-    }
-
     /// Submit `req`, wait for it under `Timeouts::command`, recovering
     /// along the way (unlinking data after an error status, clearing a
-    /// stalled pipe), and return its result. On timeout the command is
+    /// halted pipe), and return its result. On timeout the command is
     /// aborted ([`abort_task`](Self::abort_task), Linux's error handler)
     /// and [`Error::Timeout`] returned. Needs an otherwise idle tag table.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn command<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn command<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1056,21 +1060,18 @@ impl<const N: usize> Uas<N> {
             Submitted::Done(f) => return Ok(f),
             Submitted::Queued(t) => t,
         };
-        let t = self.cfg.timeouts;
-        let until = hal.now() + t.command;
+        let bound = self.cfg.timeouts.command;
+        let until = hal.now() + bound.limit;
         loop {
             let mut mine = None;
-            let r = Self::wait_until(hal, until, t.poll, || {
+            let left = bound.with_limit(until.since(hal.now()));
+            let r = wait::until(hal, Wait::Command, left, || {
                 self.poll(host, hal, iobuf, |f| {
                     if f.tag == tag {
                         mine = Some(f);
                     }
                 });
-                if mine.is_some() || self.needs_recovery() {
-                    Some(())
-                } else {
-                    None
-                }
+                (mine.is_some() || self.needs_recovery()).then_some(())
             })
             .await;
             if let Some(f) = mine {
@@ -1079,7 +1080,7 @@ impl<const N: usize> Uas<N> {
                 }
                 return Ok(f);
             }
-            if r.is_some() {
+            if r.is_ok() {
                 let mut got = None;
                 self.recover(host, hal, usb, dev, iobuf, |f| {
                     if f.tag == tag {
@@ -1093,88 +1094,67 @@ impl<const N: usize> Uas<N> {
                 continue;
             }
             // Timed out: Linux's SCSI error handler calls uas_eh_abort_handler.
-            log!(hal, Warn, "uas: tag {tag} timed out, aborting");
-            match self
+            log!(hal, Warn, "tag {tag} timed out, aborting");
+            if let Err(e) = self
                 .abort_task(host, hal, usb, dev, iobuf, tag, |_| {})
                 .await
+                && is_gone(&e)
             {
-                Err(e) if e.is_gone() => return Err(e),
-                _ => {}
+                return Err(e);
             }
             return Err(Error::Timeout {
                 waiting_for: Wait::Command,
-                timeout: hw::Timeout::new(t.command),
+                timeout: Timeout::new(bound.limit),
             });
         }
     }
 
-    /// Cancel every transfer on the data pipes in `pipes` (bit =
-    /// `PipeId::index`), reap what completed meanwhile, and requeue the
-    /// data transfers of commands that are not being unlinked or aborted
-    /// (the host cancels per endpoint; Linux unlinks one URB). Finished
-    /// commands go to `f`.
-    async fn cancel_and_requeue<HC: HostController, H: Hal, D: DmaBuffer>(
+    /// Unlink the data transfers of commands that ended with an error or
+    /// were aborted, one transfer each (`usb_unlink_urb`), reap what
+    /// completed meanwhile, and pass commands that finish to `f`.
+    async fn unlink_marked<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
         iobuf: &mut D,
-        pipes: u8,
         f: &mut impl FnMut(Finished),
     ) -> Result<()> {
-        let din = pipes & (1 << PipeId::DataIn.index()) != 0;
-        let dout = pipes & (1 << PipeId::DataOut.index()) != 0;
-        for (on, p) in [(din, PipeId::DataIn), (dout, PipeId::DataOut)] {
-            if on {
-                host.cancel(
-                    hal,
-                    self.dev,
-                    self.intf.pipes.get(p).address,
-                    self.cfg.timeouts.ctrl,
-                )
-                .await
-                .map_err(|e| Error::transfer(Wait::Cancel, e))?;
-            }
-        }
-        // Completions that made it out before the cancel are real.
-        self.poll(host, hal, iobuf, &mut *f);
         for i in 0..usize::from(self.cap) {
-            let e = &mut self.entries[i];
-            if !e.live {
+            let e = self.entries[i];
+            let due = e.cmd.data == DataPhase::Unlink
+                || (e.cmd.phase == CmdPhase::Aborted && e.cmd.data.with_host());
+            if !e.live || !due {
                 continue;
             }
-            let dropped = e
-                .state
-                .intersects(CmdState::UNLINK_DATA.with(CmdState::COMMAND_ABORTED));
-            if din && e.state.contains(CmdState::DATA_IN_URB_INFLIGHT) {
-                e.state = e.state.without(CmdState::DATA_IN_URB_INFLIGHT);
-                if !dropped {
-                    e.state = e.state.with(CmdState::SUBMIT_DATA_IN_URB);
-                }
+            let Some((_, din)) = e.segment() else {
+                continue;
+            };
+            let tag = i as u16 + 1;
+            let (ep, kind) = if din {
+                (self.intf.pipes.data_in.address, Kind::DataIn)
+            } else {
+                (self.intf.pipes.data_out.address, Kind::DataOut)
+            };
+            let gone = host
+                .cancel_transfer(hal, self.dev, ep, token(kind, tag), self.cfg.timeouts.ctrl)
+                .await
+                .map_err(|e| transfer(Wait::Cancel, e))?;
+            if gone {
+                // Never reported: no data moved (`uas_data_cmplt` with
+                // -ECONNRESET sets the whole length as residue).
+                let e = &mut self.entries[i];
+                e.cmd.data = DataPhase::Idle;
+                e.result.transferred = 0;
+                e.result.residue = e.segment().map_or(0, |(s, _)| s.len);
             }
-            if dout && e.state.contains(CmdState::DATA_OUT_URB_INFLIGHT) {
-                e.state = e.state.without(CmdState::DATA_OUT_URB_INFLIGHT);
-                if !dropped {
-                    e.state = e.state.with(CmdState::SUBMIT_DATA_OUT_URB);
-                }
-            }
-            if !e
-                .state
-                .intersects(CmdState::DATA_IN_URB_INFLIGHT.with(CmdState::DATA_OUT_URB_INFLIGHT))
-            {
-                e.state = e.state.without(CmdState::UNLINK_DATA);
-            }
-            if e.state
-                .intersects(CmdState::SUBMIT_DATA_IN_URB.with(CmdState::SUBMIT_DATA_OUT_URB))
-            {
-                e.state = e.state.with(CmdState::IS_IN_WORK_LIST);
-                self.work = true;
-            }
+            // Otherwise it completed first: its completion is queued.
         }
+        // Completions that made it out before the unlink are real.
+        self.poll(host, hal, iobuf, &mut *f);
         self.unlink = self
             .entries
             .iter()
-            .any(|e| e.live && e.state.contains(CmdState::UNLINK_DATA));
-        self.do_work(host, hal, iobuf);
+            .any(|e| e.live && e.cmd.data == DataPhase::Unlink);
         for i in 0..usize::from(self.cap) {
             if let Some(fin) = self.try_complete(i) {
                 f(fin);
@@ -1185,11 +1165,12 @@ impl<const N: usize> Uas<N> {
 
     /// The control-path half of the data path: unlink data transfers of
     /// commands that ended with an error ("cancel data transfers on
-    /// error"), then clear stalled pipes (CLEAR_FEATURE(ENDPOINT_HALT)
-    /// and the host endpoint reset; Linux escalates to a device reset
-    /// instead). Commands that finish go to `f`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn recover<HC: HostController, H: Hal, D: DmaBuffer>(
+    /// error"), then clear halted pipes under the halt rule (after a
+    /// Stall CLEAR_FEATURE(ENDPOINT_HALT) and the host endpoint reset,
+    /// after a transaction error or babble the host reset alone; Linux
+    /// escalates to a device reset instead), and retry the work list.
+    /// Commands that finish go to `f`.
+    pub async fn recover<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1199,25 +1180,24 @@ impl<const N: usize> Uas<N> {
         mut f: impl FnMut(Finished),
     ) -> Result<()> {
         if self.unlink {
-            let mut pipes = 0u8;
-            for e in &self.entries {
-                if e.live && e.state.contains(CmdState::UNLINK_DATA) {
-                    if e.state.contains(CmdState::DATA_IN_URB_INFLIGHT) {
-                        pipes |= 1 << PipeId::DataIn.index();
-                    }
-                    if e.state.contains(CmdState::DATA_OUT_URB_INFLIGHT) {
-                        pipes |= 1 << PipeId::DataOut.index();
-                    }
-                }
-            }
-            self.cancel_and_requeue(host, hal, iobuf, pipes, &mut f)
-                .await?;
+            self.unlink_marked(host, hal, iobuf, &mut f).await?;
         }
         while self.halted != 0 {
             let p = PipeId::ALL[self.halted.trailing_zeros() as usize];
-            self.halted &= !(1 << p.index());
-            log!(hal, Info, "uas: clearing halt on {p:?} pipe");
-            clear_halt(host, hal, usb, dev, self.intf.pipes.get(p).address).await?;
+            let bit = 1 << p.index();
+            self.halted &= !bit;
+            let ep = self.intf.pipes.get(p).address;
+            if self.stalled & bit != 0 {
+                self.stalled &= !bit;
+                log!(hal, Info, "clearing halt on {p:?} pipe");
+                clear_halt(host, hal, usb, dev, ep)
+                    .await
+                    .map_err(error::usb)?;
+            } else {
+                host.reset_endpoint(hal, self.dev, ep, self.cfg.timeouts.ctrl)
+                    .await
+                    .map_err(|e| transfer(Wait::ResetEndpoint, e))?;
+            }
         }
         self.do_work(host, hal, iobuf);
         Ok(())
@@ -1226,9 +1206,10 @@ impl<const N: usize> Uas<N> {
     /// Send a Task Management IU and wait under `Timeouts::tmf` for its
     /// Response IU, passing any command that finishes meanwhile to `f`.
     /// One TMF at a time (it uses the reserved tag
-    /// [`tmf_tag`](Self::tmf_tag)); [`Error::Busy`] if one is pending.
+    /// [`tmf_tag`](Self::tmf_tag)); [`BUSY`] if one
+    /// is pending.
     #[allow(clippy::too_many_arguments)]
-    pub async fn task_management<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn task_management<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1238,11 +1219,11 @@ impl<const N: usize> Uas<N> {
         task_tag: u16,
         mut f: impl FnMut(Finished),
     ) -> Result<ResponseCode> {
-        if !self.configured {
-            return Err(Error::Unsupported);
+        if self.state != State::Running {
+            return Err(Invalid::NotConfigured.into());
         }
         if self.tmf.cmd_inflight || self.tmf.expect {
-            return Err(Error::Busy);
+            return Err(BUSY);
         }
         let tag = self.tmf_tag();
         let iu = TaskManagementIu {
@@ -1262,7 +1243,7 @@ impl<const N: usize> Uas<N> {
         if let Err(e) = r {
             self.tmf.expect = false;
             self.awaiting -= 1;
-            return Err(Error::transfer(Wait::TaskManagement, e));
+            return Err(transfer(Wait::TaskManagement, e));
         }
         let seg = Segment::new(iobuf.bus_addr_at(off), TaskManagementIu::SIZE as u32);
         if let Err(e) = self.host_xfer(
@@ -1275,41 +1256,32 @@ impl<const N: usize> Uas<N> {
         ) {
             self.tmf.expect = false;
             self.awaiting -= 1;
-            return Err(Error::transfer(Wait::TaskManagement, e));
+            return Err(transfer(Wait::TaskManagement, e));
         }
         self.tmf.cmd_inflight = true;
-        let t = self.cfg.timeouts;
-        let r = hw::wait::wait_for(hal, t.tmf, t.poll, || {
+        let r = wait::until(hal, Wait::TaskManagement, self.cfg.timeouts.tmf, || {
             self.poll(host, hal, iobuf, &mut f);
             if let Some(e) = self.tmf.failed {
-                return Some(Err(Error::transfer(Wait::TaskManagement, e)));
+                return Some(Err(transfer(Wait::TaskManagement, e)));
             }
             self.tmf.response.map(Ok)
         })
         .await;
-        match r {
-            Ok(r) => r,
-            Err(timeout) => {
-                if self.tmf.expect {
-                    self.tmf.expect = false;
-                    self.awaiting = self.awaiting.saturating_sub(1);
-                }
-                Err(Error::Timeout {
-                    waiting_for: Wait::TaskManagement,
-                    timeout,
-                })
-            }
+        if r.is_err() && self.tmf.expect {
+            self.tmf.expect = false;
+            self.awaiting = self.awaiting.saturating_sub(1);
         }
+        r?
     }
 
     /// Abort `tag`: ABORT TASK on the command pipe (UAS 6.2.6), then
     /// what Linux's `uas_eh_abort_handler` does locally whatever the
-    /// device answered: mark it `COMMAND_ABORTED`, drop it from the
-    /// table, kill its data transfers (cancel + requeue the others'),
-    /// and never report it. Its status read stays posted, as Linux's
-    /// does. Returns the device's answer (or the TMF's error).
+    /// device answered: mark it aborted, unlink its data transfer, drop
+    /// it from the table, and never report it. Its status read stays
+    /// posted, as Linux's does. Returns the device's answer (or the TMF's
+    /// error).
     #[allow(clippy::too_many_arguments)]
-    pub async fn abort_task<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn abort_task<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1326,7 +1298,7 @@ impl<const N: usize> Uas<N> {
             .task_management(host, hal, iobuf, TmFunction::AbortTask, e.lun, tag, &mut f)
             .await;
         if let Err(err) = rc
-            && err.is_gone()
+            && is_gone(&err)
         {
             return Err(err);
         }
@@ -1339,11 +1311,11 @@ impl<const N: usize> Uas<N> {
     }
 
     /// The `uas_eh_abort_handler` part: mark the commands `target`
-    /// selects `COMMAND_ABORTED`, kill their data transfers, drop them
-    /// from the table, and report them with `report` (Linux reports an
-    /// aborted command through the error handler, not the transport).
+    /// selects aborted, unlink their data transfers, drop them from the
+    /// table, and report them with `report` (Linux reports an aborted
+    /// command through the error handler, not the transport).
     #[allow(clippy::too_many_arguments)]
-    async fn local_abort<HC: HostController, H: Hal, D: DmaBuffer>(
+    async fn local_abort<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1354,7 +1326,7 @@ impl<const N: usize> Uas<N> {
         report: Option<HostByte>,
         f: &mut impl FnMut(Finished),
     ) -> Result<()> {
-        let mut pipes = 0u8;
+        let mut unlink = false;
         for i in 0..usize::from(self.cap) {
             let e = &self.entries[i];
             let hit = e.live
@@ -1365,24 +1337,18 @@ impl<const N: usize> Uas<N> {
             if !hit {
                 continue;
             }
-            self.expect_done(i);
-            let e = &mut self.entries[i];
-            e.state = e
-                .state
-                .with(CmdState::COMMAND_ABORTED)
-                .without(CmdState::COMMAND_INFLIGHT);
-            if e.state.contains(CmdState::DATA_IN_URB_INFLIGHT) {
-                pipes |= 1 << PipeId::DataIn.index();
+            self.end(i, CmdPhase::Aborted);
+            let c = &mut self.entries[i].cmd;
+            if c.data == DataPhase::Submit {
+                c.data = DataPhase::Idle;
             }
-            if e.state.contains(CmdState::DATA_OUT_URB_INFLIGHT) {
-                pipes |= 1 << PipeId::DataOut.index();
-            }
+            unlink |= c.data.with_host();
         }
-        if pipes != 0 {
-            self.cancel_and_requeue(host, hal, iobuf, pipes, f).await?;
+        if unlink {
+            self.unlink_marked(host, hal, iobuf, f).await?;
         }
         for i in 0..usize::from(self.cap) {
-            if self.entries[i].live && self.entries[i].state.contains(CmdState::COMMAND_ABORTED) {
+            if self.entries[i].live && self.entries[i].cmd.phase == CmdPhase::Aborted {
                 let r = self.entries[i].result;
                 self.release(i);
                 if let Some(h) = report {
@@ -1401,7 +1367,7 @@ impl<const N: usize> Uas<N> {
     /// command for that LUN is dropped by the device: they are finished
     /// here with [`HostByte::Reset`] and passed to `f`.
     #[allow(clippy::too_many_arguments)]
-    pub async fn logical_unit_reset<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn logical_unit_reset<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1447,7 +1413,7 @@ impl<const N: usize> Uas<N> {
             if !e.live {
                 continue;
             }
-            let aborted = e.state.contains(CmdState::COMMAND_ABORTED);
+            let aborted = e.cmd.phase == CmdPhase::Aborted;
             let r = Finished { host, ..e.result };
             *e = Entry::EMPTY;
             if !aborted {
@@ -1465,18 +1431,22 @@ impl<const N: usize> Uas<N> {
 
     /// Cancel all four pipes (`usb_kill_anchored_urbs` ×3), ignoring a
     /// host that is already gone.
-    async fn kill_all<HC: HostController, H: Hal>(&mut self, host: &mut HC, hal: &H) -> Result<()> {
+    async fn kill_all<HC: HostController, H: Sleep + Barrier + Diag>(
+        &mut self,
+        host: &mut HC,
+        hal: &H,
+    ) -> Result<()> {
         for a in self.intf.pipes.addresses() {
             match host.cancel(hal, self.dev, a, self.cfg.timeouts.ctrl).await {
                 Ok(()) | Err(TransferError::Disconnected | TransferError::ControllerGone) => {}
-                Err(e) => return Err(Error::transfer(Wait::Cancel, e)),
+                Err(e) => return Err(transfer(Wait::Cancel, e)),
             }
         }
         Ok(())
     }
 
     /// Release the streams (`uas_free_streams`), ignoring a gone device.
-    async fn free_streams<HC: HostController, H: Hal>(
+    async fn free_streams<HC: HostController, H: Sleep + Barrier + Diag>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1495,7 +1465,7 @@ impl<const N: usize> Uas<N> {
             .await
         {
             Ok(()) | Err(TransferError::Disconnected | TransferError::ControllerGone) => Ok(()),
-            Err(e) => Err(Error::transfer(Wait::FreeStreams, e)),
+            Err(e) => Err(transfer(Wait::FreeStreams, e)),
         }
     }
 
@@ -1505,24 +1475,29 @@ impl<const N: usize> Uas<N> {
     /// streams. The caller then resets the device (`usb_reset_device`:
     /// `usb::enumerate::port_init` with `existing`) and calls
     /// [`post_reset`](Self::post_reset).
-    pub async fn prepare_reset<HC: HostController, H: Hal>(
+    pub async fn prepare_reset<HC: HostController, H: Sleep + Barrier + Diag>(
         &mut self,
         host: &mut HC,
         hal: &H,
         f: impl FnMut(Finished),
     ) -> Result<()> {
-        log!(hal, Info, "uas: reset start");
-        self.resetting = true;
+        lifecycle::enter(hal, &mut self.state, State::Resetting);
         self.kill_all(host, hal).await?;
         self.zap_pending(HostByte::Reset, f);
         self.halted = 0;
+        self.stalled = 0;
         self.free_streams(host, hal).await
     }
 
     /// Linux `uas_post_reset`: configure the endpoints again (SET_INTERFACE,
-    /// streams) and take commands.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn post_reset<HC: HostController, H: Hal, const I: usize, const E: usize>(
+    /// streams) and take commands. A failure leaves the binding
+    /// [`State::Failed`].
+    pub async fn post_reset<
+        HC: HostController,
+        H: Sleep + Barrier + Diag,
+        const I: usize,
+        const E: usize,
+    >(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1536,17 +1511,16 @@ impl<const N: usize> Uas<N> {
             .configure_endpoints(host, hal, usb, dev, config, current_alts)
             .await;
         if let Err(e) = r {
-            log!(hal, Error, "uas: alloc streams error {e:?} after reset");
+            log!(hal, Error, "alloc streams error {e} after reset");
+            lifecycle::enter(hal, &mut self.state, State::Failed);
         }
-        self.resetting = false;
         r
     }
 
     /// Linux `uas_wait_for_pending_cmnds`: keep servicing the table until
     /// it is empty, for at most `Timeouts::drain`; finished commands go
     /// to `f`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn drain<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn drain<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1555,18 +1529,19 @@ impl<const N: usize> Uas<N> {
         iobuf: &mut D,
         mut f: impl FnMut(Finished),
     ) -> Result<()> {
-        let t = self.cfg.timeouts;
-        let until = hal.now() + t.drain;
+        let bound = self.cfg.timeouts.drain;
+        let until = hal.now() + bound.limit;
         loop {
-            let r = Self::wait_until(hal, until, t.poll, || {
+            let left = bound.with_limit(until.since(hal.now()));
+            let r = wait::until(hal, Wait::Drain, left, || {
                 self.poll(host, hal, iobuf, &mut f);
                 (self.is_idle() || self.needs_recovery()).then_some(())
             })
             .await;
-            if r.is_none() {
+            if r.is_err() {
                 return Err(Error::Timeout {
                     waiting_for: Wait::Drain,
-                    timeout: hw::Timeout::new(t.drain),
+                    timeout: Timeout::new(bound.limit),
                 });
             }
             if self.is_idle() {
@@ -1580,17 +1555,18 @@ impl<const N: usize> Uas<N> {
     /// finish everything pending with [`HostByte::NoConnect`] (to `f`) and
     /// free the streams. Errors from a host that already lost the device
     /// are ignored.
-    pub async fn disconnect<HC: HostController, H: Hal>(
+    pub async fn disconnect<HC: HostController, H: Sleep + Barrier + Diag>(
         &mut self,
         host: &mut HC,
         hal: &H,
         f: impl FnMut(Finished),
     ) {
-        self.resetting = true;
-        let _ = self.kill_all(host, hal).await;
+        lifecycle::enter(hal, &mut self.state, State::Stopped);
+        let r = self.kill_all(host, hal).await;
+        hw::ignore(hal, Wait::Cancel, r);
         self.zap_pending(HostByte::NoConnect, f);
-        let _ = self.free_streams(host, hal).await;
-        self.configured = false;
+        let r = self.free_streams(host, hal).await;
+        hw::ignore(hal, Wait::FreeStreams, r);
     }
 
     /// Unbind with the device still present (`uas_shutdown`, and the
@@ -1600,7 +1576,7 @@ impl<const N: usize> Uas<N> {
     #[allow(clippy::too_many_arguments)]
     pub async fn unbind<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -1615,13 +1591,14 @@ impl<const N: usize> Uas<N> {
         current_alts: &mut [u8; 32],
     ) -> Result<()> {
         if !self.is_idle() {
-            let _ = self.drain(host, hal, usb, dev, iobuf, |_| {}).await;
+            // linux: uas_shutdown() ignores uas_wait_for_pending_cmnds()
+            let r = self.drain(host, hal, usb, dev, iobuf, |_| {}).await;
+            hw::ignore(hal, Wait::Drain, r);
             self.kill_all(host, hal).await?;
             self.zap_pending(HostByte::NoConnect, |_| {});
         }
-        self.resetting = true;
+        lifecycle::enter(hal, &mut self.state, State::Stopped);
         self.free_streams(host, hal).await?;
-        self.configured = false;
         set_interface(
             host,
             hal,
@@ -1632,24 +1609,23 @@ impl<const N: usize> Uas<N> {
             self.intf.interface,
             0,
         )
-        .await?;
+        .await
+        .map_err(error::usb)?;
         Ok(())
     }
 }
 
 /// `uas_probe` (and `storage_probe` when UAS declines): decide with
-/// [`detect::probe`], then switch to the UAS altsetting and set up
+/// [`detect::detect`] (the class descriptors come from
+/// [`Configuration::raw`]), then switch to the UAS altsetting and set up
 /// streams. A SuperSpeed device whose host refuses streams goes back to
 /// altsetting 0 and is bound Bulk-Only (Linux decides this up front from
-/// `hcd->can_do_streams`; the host trait reports it when asked). `blob`
-/// is the configuration the parsed byte ranges point into (`scratch`
-/// right after `usb::enumerate::configure`); `strings` are
-/// `udev->manufacturer` and `udev->product` if read.
+/// `hcd->can_do_streams`; the host trait reports it when asked).
+/// `strings` are `udev->manufacturer` and `udev->product` if read.
 #[allow(clippy::too_many_arguments)]
 pub async fn bind<
     HC: HostController,
-    H: Hal,
-    B: ByteSource + ?Sized,
+    H: Sleep + Barrier + Diag,
     const N: usize,
     const I: usize,
     const E: usize,
@@ -1659,7 +1635,6 @@ pub async fn bind<
     usb: &usb::Config,
     dev: &Device,
     config: &Configuration<I, E>,
-    blob: &B,
     current_alts: &mut [u8; 32],
     cfg: Config,
     strings: (Option<&str>, Option<&str>),
@@ -1670,29 +1645,23 @@ pub async fn bind<
     let bot = |why| {
         BulkOnly::probe(config)
             .map(|b| Bound::BulkOnly(b, why))
-            .ok_or(Error::Unsupported)
+            .ok_or(Error::Unsupported(Unsupported::Declined(Some(why))))
     };
-    match detect::probe(
-        config,
-        blob,
-        &info,
-        cfg.flags,
-        cfg.fixed_order_fallback,
-        true,
-    ) {
-        Probe::Uas(intf, flags) => {
+    match detect::detect(config, &info, cfg.flags, cfg.fixed_order_fallback, true) {
+        Detection::Uas(intf, flags) => {
             let mut uas = Uas::<N>::new(dev, intf, Config { flags, ..cfg });
             match uas
                 .configure_endpoints(host, hal, usb, dev, config, current_alts)
                 .await
             {
                 Ok(()) => Ok(Bound::Uas(uas)),
-                Err(e) if e.is_gone() => Err(e),
+                Err(e) if is_gone(&e) => Err(e),
                 Err(e) => {
-                    log!(hal, Warn, "uas: setup failed ({e:?}), back to altsetting 0");
+                    log!(hal, Warn, "setup failed ({e}), back to altsetting 0");
                     set_interface(host, hal, usb, dev, config, current_alts, intf.interface, 0)
-                        .await?;
-                    if e == Error::Unsupported {
+                        .await
+                        .map_err(error::usb)?;
+                    if matches!(e, Error::Unsupported(_)) {
                         bot(detect::Decline::NoStreams)
                     } else {
                         Err(e)
@@ -1700,8 +1669,8 @@ pub async fn bind<
                 }
             }
         }
-        Probe::BulkOnly { why, .. } => bot(why),
-        Probe::None(_) => Err(Error::Unsupported),
+        Detection::BulkOnly { why, .. } => bot(why),
+        Detection::None(why) => Err(Unsupported::Declined(why).into()),
     }
 }
 
@@ -1718,6 +1687,7 @@ impl<const N: usize> Uas<N> {
 mod tests {
     use super::*;
     use core::future::{Future, ready};
+    use core::time::Duration;
     use hw::dma::HostDma;
     use hw::{ArrayMmio, BusAddr, NopHal};
     use std::vec::Vec;
@@ -1755,7 +1725,7 @@ mod tests {
 
     macro_rules! ok {
         ($($name:ident($($a:ty),*) -> $t:ty = $v:expr;)*) => {$(
-            fn $name<H: Hal>(&mut self, _: &H, $(_: $a),*) -> impl Future<Output = core::result::Result<$t, TransferError>> {
+            fn $name<H: hw::Sleep + hw::Barrier + hw::Diag>(&mut self, _: &H, $(_: $a),*) -> impl Future<Output = core::result::Result<$t, TransferError>> {
                 ready(Ok($v))
             }
         )*};
@@ -1787,7 +1757,7 @@ mod tests {
             reset_endpoint(DeviceHandle, u8, Duration) -> () = ();
             cancel(DeviceHandle, u8, Duration) -> () = ();
         }
-        fn submit<H: Hal>(
+        fn submit<H: hw::Barrier>(
             &mut self,
             _: &H,
             _: DeviceHandle,
@@ -1795,7 +1765,7 @@ mod tests {
         ) -> core::result::Result<(), TransferError> {
             self.take(x, 0)
         }
-        fn submit_stream<H: Hal>(
+        fn submit_stream<H: hw::Barrier>(
             &mut self,
             _: &H,
             _: DeviceHandle,
@@ -1804,8 +1774,8 @@ mod tests {
         ) -> core::result::Result<(), TransferError> {
             self.take(x, s)
         }
-        fn poll<H: Hal>(&mut self, _: &H) -> bool {
-            false
+        fn poll<H: hw::Barrier>(&mut self, _: &H) -> usb::Polled {
+            usb::Polled::Idle
         }
         fn take_completion(&mut self, _: DeviceHandle, _: u8) -> Option<Completion> {
             None
@@ -1835,8 +1805,12 @@ mod tests {
             source: PipeSource::Descriptors,
         };
         let mut u = Uas::<4>::from_parts(DeviceHandle(1), streams, intf, Config::LINUX);
-        u.set_queue(if streams { 256 } else { USB2_QDEPTH }, streams)
-            .unwrap();
+        u.set_queue(
+            &Nop::new(),
+            if streams { 256 } else { USB2_QDEPTH },
+            streams,
+        )
+        .unwrap();
         (
             u,
             HostDma::new(std::vec![0u8; Uas::<4>::IOBUF_SIZE], BusAddr(0x1000)),
@@ -1871,8 +1845,11 @@ mod tests {
     fn set_queue_follows_can_queue() {
         let (mut u, _) = uas(true);
         assert_eq!((u.qdepth(), u.can_queue(), u.tmf_tag()), (256, 4, 5));
-        assert_eq!(u.set_queue(2, true), Err(Error::Unsupported));
-        u.set_queue(5, true).unwrap();
+        assert_eq!(
+            u.set_queue(&Nop::new(), 2, true),
+            Err(Unsupported::QueueDepth(2).into())
+        );
+        u.set_queue(&Nop::new(), 5, true).unwrap();
         assert_eq!(u.can_queue(), 3);
     }
 
@@ -1893,8 +1870,9 @@ mod tests {
                 (0x01, token(Kind::Command, 1), 0),
             ]
         );
-        let st = u.state(1).unwrap();
-        assert!(st.contains(CmdState::COMMAND_INFLIGHT.with(CmdState::DATA_IN_URB_INFLIGHT)));
+        let c = u.cmd(1).unwrap();
+        assert_eq!((c.phase, c.data), (CmdPhase::Issued, DataPhase::InFlight));
+        assert!(c.pending().is_empty() && c.command_urb);
         // The Command IU is in slot 0.
         let mut b = [0u8; 32];
         io.read_bytes(0, &mut b);
@@ -1918,7 +1896,7 @@ mod tests {
             fail: std::vec![0],
             ..Rec::default()
         };
-        assert_eq!(u.submit(&mut h, &hal, &mut io, &read()), Err(Error::Busy));
+        assert_eq!(u.submit(&mut h, &hal, &mut io, &read()), Err(BUSY));
         assert!(u.is_idle());
         // The Command IU (4th submit) fails: queued, in the work list.
         let mut h = Rec {
@@ -1930,7 +1908,11 @@ mod tests {
             Ok(Submitted::Queued(1))
         );
         assert!(u.has_work());
-        assert!(u.state(1).unwrap().contains(CmdState::IS_IN_WORK_LIST));
+        assert!(u.cmd(1).unwrap().retry);
+        assert_eq!(
+            u.cmd(1).unwrap().pending().collect::<Vec<_>>(),
+            [Action::Command]
+        );
         u.do_work(&mut h, &hal, &mut io);
         assert!(!u.has_work());
         assert_eq!(h.log.last().unwrap().0, 0x01);
@@ -2091,7 +2073,40 @@ mod tests {
         assert!(u.on_completion(&mut h, &hal, &mut io, &c).is_none());
         // Its data transfer must be unlinked first.
         assert!(u.needs_recovery());
-        assert!(u.state(1).unwrap().contains(CmdState::UNLINK_DATA));
+        assert_eq!(u.cmd(1).unwrap().data, DataPhase::Unlink);
         assert_eq!(u.stats.cmd_errors, 1);
+    }
+
+    /// The control futures are `Send` when the host, buffers and hal are
+    /// (D5.4): checked at compile time, never run.
+    #[allow(
+        dead_code,
+        clippy::too_many_arguments,
+        clippy::trivially_copy_pass_by_ref
+    )]
+    fn control_futures_are_send(
+        u: &mut Uas<4>,
+        host: &mut Rec,
+        hal: &Nop,
+        usb: &usb::Config,
+        dev: &Device,
+        config: &Configuration<8, 16>,
+        alts: &mut [u8; 32],
+        io: &mut Dma,
+    ) {
+        hw::testing::assert_send(&bind::<_, _, 4, 8, 16>(
+            &mut *host,
+            hal,
+            usb,
+            dev,
+            config,
+            &mut *alts,
+            Config::LINUX,
+            (None, None),
+        ));
+        hw::testing::assert_send(&u.command(&mut *host, hal, usb, dev, &mut *io, &read()));
+        hw::testing::assert_send(&u.recover(&mut *host, hal, usb, dev, &mut *io, |_| {}));
+        hw::testing::assert_send(&u.abort_task(&mut *host, hal, usb, dev, &mut *io, 1, |_| {}));
+        hw::testing::assert_send(&u.disconnect(&mut *host, hal, |_| {}));
     }
 }

@@ -103,7 +103,7 @@ fn qemu_v2_controller_brings_up_sd() {
 fn v4_controller_uses_v4_mode_and_64_bit_adma() {
     let mut cfg = config();
     cfg.v4_mode = true;
-    let (sim, mut ctrl) = world_with(ModelConfig::v4(), cfg, true);
+    let (sim, mut ctrl) = world_with(ModelConfig::v4(), cfg);
     assert_eq!(ctrl.info().adma_layout, sdhci::wire::AdmaLayout::Addr64V4);
     bring_up(&sim, &mut ctrl);
     let mut s = scratch(&sim);
@@ -192,7 +192,10 @@ fn sd_attach_on_an_emmc_fails_and_mmc_attach_follows() {
     let e = sim
         .run(card::sd::attach(&mut ctrl, &sim, &mut s))
         .unwrap_err();
-    assert!(matches!(e, Error::Command(_)), "{e:?}");
+    assert!(
+        matches!(e, Error::Device(sdhci::Fault::Command(_))),
+        "{e:?}"
+    );
     let c = sim
         .run(card::mmc::attach(&mut ctrl, &sim, &mut s))
         .expect("mmc attach after sd fails");
@@ -245,4 +248,86 @@ fn class_matched_host_brings_emmc_up_four_bit() {
     let (_sim, ctrl, c) = mmc_ready(with_card(CardConfig::mmc(1 << 15)));
     assert!(!ctrl.info().can_8bit());
     assert_eq!(c.bus_width, BusWidth::W4);
+}
+
+#[test]
+fn jmicron_rev0_adma_check_is_resolved_at_attach() {
+    // jmicron_probe_slot: revision 0 and vendor version < 0xAC: no ADMA.
+    let jm = |rev: u8, vendor_version: u8| {
+        let key = hw::pci::PciKey::new(sdhci::PciId::new(sdhci::quirks::vendor::JMICRON, 0x2381))
+            .with_class(0x08_0501)
+            .with_revision(rev);
+        let cfg = sdhci::Config {
+            timeouts: fast(),
+            ..sdhci::Config::for_pci(key).expect("table row")
+        };
+        let model = ModelConfig {
+            vendor_version,
+            ..ModelConfig::default()
+        };
+        let (_sim, ctrl) = world_with(model, cfg);
+        (ctrl.info().use_adma, ctrl.quirks())
+    };
+    let (adma, q) = jm(0, 0xab);
+    assert!(!adma);
+    // The quirk set is the table's, never mutated by the check.
+    assert!(!q.contains(sdhci::Quirks::BROKEN_ADMA));
+    assert!(jm(0, 0xac).0);
+    assert!(jm(1, 0).0);
+}
+
+#[test]
+fn control_futures_are_send_and_their_sizes_are_known() {
+    use hw::dma::HostDma;
+    use hw::testing::assert_send;
+    use hw::{BusAddr, Mmio, NopHal};
+    /// A register block that reads zero: `Sync`, as a real MMIO mapping is
+    /// (a control future holds `&M` across its sleeps, so it is `Send` iff
+    /// `M: Sync`).
+    struct M;
+    impl Mmio for M {
+        fn read32(&self, _: usize) -> u32 {
+            0
+        }
+        fn write32(&self, _: usize, _: u32) {}
+        fn read16(&self, _: usize) -> u16 {
+            0
+        }
+        fn write16(&self, _: usize, _: u16) {}
+        fn read8(&self, _: usize) -> u8 {
+            0
+        }
+        fn write8(&self, _: usize, _: u8) {}
+    }
+    type D = HostDma<Vec<u8>>;
+    let hal = NopHal::<M, D>::new();
+    let mut cfg = config();
+    cfg.base_clock_hz = Some(50_000_000);
+    cfg.timeout_clk_khz = Some(1000);
+    cfg.ocr_mask = Some(1 << 20);
+    let mut ctrl: sdhci::Controller<M, D> =
+        sdhci::Controller::new(M, Some(HostDma::new(vec![0; 4096], BusAddr(0))), cfg)
+            .expect("attach");
+    let mut scratch = HostDma::new(vec![0u8; 512], BusAddr(0x1000));
+    let card = card::Card::blank(CardKind::Sd, 0);
+    let segs = [sdhci::Segment::new(BusAddr(0x2000), 512)];
+    let add_host = ctrl.add_host(&hal);
+    assert_send(&add_host);
+    let n_add_host = core::mem::size_of_val(&add_host);
+    drop(add_host);
+    let attach = card::sd::attach(&mut ctrl, &hal, &mut scratch);
+    assert_send(&attach);
+    let n_sd = core::mem::size_of_val(&attach);
+    drop(attach);
+    let attach = card::mmc::attach(&mut ctrl, &hal, &mut scratch);
+    let n_mmc = core::mem::size_of_val(&attach);
+    drop(attach);
+    let write = card::io::write(&mut ctrl, &hal, &card, 0, 1, &segs);
+    assert_send(&write);
+    let n_write = core::mem::size_of_val(&write);
+    drop(write);
+    eprintln!(
+        "future sizes: add_host {n_add_host}, sd::attach {n_sd}, mmc::attach {n_mmc}, io::write {n_write}"
+    );
+    assert!(n_sd < 16 * 1024);
 }

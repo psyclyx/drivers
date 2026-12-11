@@ -17,6 +17,7 @@ model-of = "pure-i2c"
 [dependencies]
 hw.workspace = true
 i2c.workspace = true
+sim.workspace = true
 
 [lints]
 workspace = true

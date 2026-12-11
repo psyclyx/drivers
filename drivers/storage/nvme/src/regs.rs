@@ -9,56 +9,63 @@
 
 use hw::{Reg, bitfield};
 
-/// Controller Capabilities (`NVME_REG_CAP`), read-only, 64-bit.
-pub const CAP: Reg<Cap> = Reg::new(0x0000);
-/// Version (`NVME_REG_VS`), read-only.
-pub const VS: Reg<Vs> = Reg::new(0x0008);
-/// Interrupt Mask Set (`NVME_REG_INTMS`): writing 1 masks a vector. Only
-/// meaningful for pin-based and MSI interrupts; undefined with MSI-X.
-pub const INTMS: Reg<u32> = Reg::new(0x000c);
-/// Interrupt Mask Clear (`NVME_REG_INTMC`): writing 1 unmasks a vector.
-pub const INTMC: Reg<u32> = Reg::new(0x0010);
-/// Controller Configuration (`NVME_REG_CC`).
-pub const CC: Reg<Cc> = Reg::new(0x0014);
-/// Controller Status (`NVME_REG_CSTS`).
-pub const CSTS: Reg<Csts> = Reg::new(0x001c);
-/// NVM Subsystem Reset (`NVME_REG_NSSR`): write [`NSSR_MAGIC`] to reset.
-pub const NSSR: Reg<u32> = Reg::new(0x0020);
-/// Admin Queue Attributes (`NVME_REG_AQA`).
-pub const AQA: Reg<Aqa> = Reg::new(0x0024);
-/// Admin Submission Queue Base Address (`NVME_REG_ASQ`), 64-bit.
-pub const ASQ: Reg<u64> = Reg::new(0x0028);
-/// Admin Completion Queue Base Address (`NVME_REG_ACQ`), 64-bit.
-pub const ACQ: Reg<u64> = Reg::new(0x0030);
-/// Controller Memory Buffer Location (`NVME_REG_CMBLOC`).
-pub const CMBLOC: Reg<Cmbloc> = Reg::new(0x0038);
-/// Controller Memory Buffer Size (`NVME_REG_CMBSZ`).
-pub const CMBSZ: Reg<Cmbsz> = Reg::new(0x003c);
-/// Boot Partition Information (`NVME_REG_BPINFO`).
-pub const BPINFO: Reg<Bpinfo> = Reg::new(0x0040);
-/// Boot Partition Read Select (`NVME_REG_BPRSEL`).
-pub const BPRSEL: Reg<Bprsel> = Reg::new(0x0044);
-/// Boot Partition Memory Buffer Location (`NVME_REG_BPMBL`), 64-bit.
-pub const BPMBL: Reg<Bpmbl> = Reg::new(0x0048);
-/// Controller Memory Buffer Memory Space Control (`NVME_REG_CMBMSC`), 64-bit.
-pub const CMBMSC: Reg<Cmbmsc> = Reg::new(0x0050);
-/// Controller Memory Buffer Status.
-pub const CMBSTS: Reg<u32> = Reg::new(0x0058);
-/// Controller Ready Timeouts (`NVME_REG_CRTO`), NVMe 2.0.
-pub const CRTO: Reg<Crto> = Reg::new(0x0068);
-/// Persistent Memory Region Capabilities (`NVME_REG_PMRCAP`).
-pub const PMRCAP: Reg<u32> = Reg::new(0x0e00);
-/// Persistent Memory Region Control (`NVME_REG_PMRCTL`).
-pub const PMRCTL: Reg<u32> = Reg::new(0x0e04);
-/// Persistent Memory Region Status (`NVME_REG_PMRSTS`).
-pub const PMRSTS: Reg<u32> = Reg::new(0x0e08);
-/// Persistent Memory Region Elasticity Buffer Size (`NVME_REG_PMREBS`).
-pub const PMREBS: Reg<u32> = Reg::new(0x0e0c);
-/// Persistent Memory Region Sustained Write Throughput (`NVME_REG_PMRSWTP`).
-pub const PMRSWTP: Reg<u32> = Reg::new(0x0e10);
-/// Submission Queue 0 Tail Doorbell (`NVME_REG_DBS`); the doorbell array
-/// starts here. See [`sq_tail_doorbell`] and [`cq_head_doorbell`].
-pub const DBS: usize = 0x1000;
+hw::regs! {
+    /// The NVMe controller registers in BAR0 (§3.1, Linux
+    /// `include/linux/nvme.h` `enum { NVME_REG_* }`).
+    pub map NVME {
+        /// Controller Capabilities (`NVME_REG_CAP`), read-only, 64-bit.
+        CAP: Cap = 0x0000;
+        /// Version (`NVME_REG_VS`), read-only.
+        VS: Vs = 0x0008;
+        /// Interrupt Mask Set (`NVME_REG_INTMS`): writing 1 masks a vector. Only
+        /// meaningful for pin-based and MSI interrupts; undefined with MSI-X.
+        INTMS: u32 = 0x000c, unordered;
+        /// Interrupt Mask Clear (`NVME_REG_INTMC`): writing 1 unmasks a vector.
+        INTMC: u32 = 0x0010, unordered;
+        /// Controller Configuration (`NVME_REG_CC`).
+        CC: Cc = 0x0014;
+        /// Controller Status (`NVME_REG_CSTS`).
+        CSTS: Csts = 0x001c;
+        /// NVM Subsystem Reset (`NVME_REG_NSSR`): write [`NSSR_MAGIC`] to reset.
+        NSSR: u32 = 0x0020;
+        /// Admin Queue Attributes (`NVME_REG_AQA`).
+        AQA: Aqa = 0x0024;
+        /// Admin Submission Queue Base Address (`NVME_REG_ASQ`), 64-bit.
+        ASQ: u64 = 0x0028;
+        /// Admin Completion Queue Base Address (`NVME_REG_ACQ`), 64-bit.
+        ACQ: u64 = 0x0030;
+        /// Controller Memory Buffer Location (`NVME_REG_CMBLOC`).
+        CMBLOC: Cmbloc = 0x0038;
+        /// Controller Memory Buffer Size (`NVME_REG_CMBSZ`).
+        CMBSZ: Cmbsz = 0x003c;
+        /// Boot Partition Information (`NVME_REG_BPINFO`).
+        BPINFO: Bpinfo = 0x0040;
+        /// Boot Partition Read Select (`NVME_REG_BPRSEL`).
+        BPRSEL: Bprsel = 0x0044;
+        /// Boot Partition Memory Buffer Location (`NVME_REG_BPMBL`), 64-bit.
+        BPMBL: Bpmbl = 0x0048;
+        /// Controller Memory Buffer Memory Space Control (`NVME_REG_CMBMSC`), 64-bit.
+        CMBMSC: Cmbmsc = 0x0050;
+        /// Controller Memory Buffer Status.
+        CMBSTS: u32 = 0x0058;
+        /// Controller Ready Timeouts (`NVME_REG_CRTO`), NVMe 2.0.
+        CRTO: Crto = 0x0068;
+        /// Persistent Memory Region Capabilities (`NVME_REG_PMRCAP`).
+        PMRCAP: u32 = 0x0e00;
+        /// Persistent Memory Region Control (`NVME_REG_PMRCTL`).
+        PMRCTL: u32 = 0x0e04;
+        /// Persistent Memory Region Status (`NVME_REG_PMRSTS`).
+        PMRSTS: u32 = 0x0e08;
+        /// Persistent Memory Region Elasticity Buffer Size (`NVME_REG_PMREBS`).
+        PMREBS: u32 = 0x0e0c;
+        /// Persistent Memory Region Sustained Write Throughput (`NVME_REG_PMRSWTP`).
+        PMRSWTP: u32 = 0x0e10;
+        /// Submission Queue 0 Tail Doorbell (`NVME_REG_DBS`); the doorbell
+        /// array starts here, `4 << CAP.DSTRD` bytes apart. See
+        /// [`sq_tail_doorbell`] and [`cq_head_doorbell`].
+        DBS: u32 = 0x1000, region;
+    }
+}
 
 /// The value written to [`NSSR`] to request an NVM Subsystem Reset
 /// (`NVME_SUBSYS_RESET`, ASCII "NVMe").
@@ -368,7 +375,7 @@ bitfield! {
 #[inline(always)]
 #[must_use]
 pub const fn sq_tail_doorbell(qid: u16, dstrd: u32) -> Reg<u32> {
-    Reg::new(DBS + (2 * qid as usize) * (4usize << dstrd))
+    Reg::new(DBS.offset + (2 * qid as usize) * (4usize << dstrd))
 }
 
 /// Completion queue `qid`'s head doorbell: `DBS + (2 * qid + 1) * (4 << DSTRD)`
@@ -376,14 +383,14 @@ pub const fn sq_tail_doorbell(qid: u16, dstrd: u32) -> Reg<u32> {
 #[inline(always)]
 #[must_use]
 pub const fn cq_head_doorbell(qid: u16, dstrd: u32) -> Reg<u32> {
-    Reg::new(DBS + (2 * qid as usize + 1) * (4usize << dstrd))
+    Reg::new(DBS.offset + (2 * qid as usize + 1) * (4usize << dstrd))
 }
 
 /// Bytes of BAR needed to reach the doorbells of `nr_io_queues` I/O queues
 /// plus the admin queue (Linux `db_bar_size()`).
 #[must_use]
 pub const fn doorbell_bar_size(nr_io_queues: u32, dstrd: u32) -> usize {
-    DBS + ((nr_io_queues as usize + 1) * 8 * (1usize << dstrd))
+    DBS.offset + ((nr_io_queues as usize + 1) * 8 * (1usize << dstrd))
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 //! |------|-------|
 //! | [`Config::for_pci`] | `bochs_pci_tbl[]` (`pci_match_id`) |
 //! | [`Controller::new`] | `bochs_pci_probe` up to `bochs_load` (nothing touched) |
-//! | [`Controller::probe`] | `bochs_hw_init()`: `ID`, `VIDEO_MEMORY_64K`, BAR0 size check, QEMU extensions, native byte order |
+//! | [`Controller::identify`] | `bochs_hw_init()`: `ID`, `VIDEO_MEMORY_64K`, BAR0 size check, QEMU extensions, native byte order |
 //! | [`Controller::mode_valid`] | `bochs_mode_config_mode_valid()` |
 //! | [`Controller::set_mode`] | `bochs_hw_setmode()` (`bochs_crtc_helper_mode_set_nofb`) |
 //! | [`Controller::set_format`] | `bochs_hw_setformat()` |
@@ -15,7 +15,7 @@
 //! | [`Controller::preferred_mode`] | `bochs_connector_helper_get_modes()`'s preferred mode |
 
 use fb::{Edid, Format, Fourcc, Geometry};
-use hw::{Hal, PciConfig, PciId, log};
+use hw::{Diag, PciKey, log};
 
 use crate::error::{Error, Invalid, Result, Unsupported};
 use crate::mode::{self, Layout, ModeStatus, Pan};
@@ -54,39 +54,26 @@ impl Config {
     pub const DEFAULT_MODE: (u16, u16) = (1024, 768);
 
     /// The configuration for a PCI function `bochs-drm` binds (by id and
-    /// subsystem, `bochs_pci_tbl`), `None` otherwise. The BAR sizes start
-    /// at 0; give them with [`with_bars`](Self::with_bars).
+    /// subsystem, `bochs_pci_tbl`; the revision gates the QEMU extended
+    /// registers), `None` otherwise. The BAR sizes are what the caller's
+    /// enumerator assigned (`pci_resource_len`): configuration space holds
+    /// them only through sizing, which is the bus owner's.
     #[must_use]
-    pub const fn for_pci(id: PciId, subsystem: PciId, revision: u8) -> Option<Self> {
-        match board_for(id, subsystem) {
+    pub const fn for_pci(key: PciKey, vram_bar: u64, mmio_bar: u64) -> Option<Self> {
+        match board_for(key) {
             Some(kind) => Some(Self {
                 kind,
-                revision,
-                vram_bar: 0,
-                mmio_bar: 0,
+                revision: key.revision,
+                vram_bar,
+                mmio_bar,
                 default_mode: Self::DEFAULT_MODE,
             }),
             None => None,
         }
     }
 
-    /// [`for_pci`](Self::for_pci) with id, subsystem and revision read from
-    /// configuration space, and the BAR sizes the enumerator assigned.
-    #[must_use]
-    pub fn for_pci_config<C: PciConfig + ?Sized>(
-        cfg: &C,
-        vram_bar: u64,
-        mmio_bar: u64,
-    ) -> Option<Self> {
-        Self::for_pci(
-            PciId::read_from(cfg),
-            PciId::read_subsystem_from(cfg),
-            PciId::read_revision_from(cfg),
-        )
-        .map(|c| c.with_bars(vram_bar, mmio_bar))
-    }
-
-    /// This configuration with the BAR sizes set.
+    /// This configuration with other BAR sizes (the same function driven
+    /// through another interface, or a test's odd BAR).
     #[must_use]
     pub const fn with_bars(mut self, vram_bar: u64, mmio_bar: u64) -> Self {
         self.vram_bar = vram_bar;
@@ -95,7 +82,7 @@ impl Config {
     }
 }
 
-/// What [`Controller::probe`] found (`struct bochs_device`'s hardware
+/// What [`Controller::identify`] found (`struct bochs_device`'s hardware
 /// fields).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HwInfo {
@@ -179,7 +166,7 @@ impl<X: Transport> Controller<X> {
     pub const fn config(&self) -> &Config {
         &self.cfg
     }
-    /// What [`probe`](Self::probe) found.
+    /// What [`identify`](Self::identify) found.
     pub const fn info(&self) -> Option<&HwInfo> {
         self.hw.as_ref()
     }
@@ -196,30 +183,25 @@ impl<X: Transport> Controller<X> {
     /// version, size VRAM (`VIDEO_MEMORY_64K`, capped by BAR0), find the
     /// QEMU extended registers on revision 2 and later and select native
     /// byte order through them.
-    pub fn probe<H: Hal>(&mut self, hal: &H) -> Result<HwInfo> {
+    pub fn identify<H: Diag>(&mut self, hal: &H) -> Result<HwInfo> {
         let id = self.xport.dispi_read(VBE_DISPI_INDEX_ID);
         let vram = u64::from(self.xport.dispi_read(VBE_DISPI_INDEX_VIDEO_MEMORY_64K)) * 64 * 1024;
         if id == 0xffff {
-            log!(hal, Error, "bochs: ID reads all ones, device gone");
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         if id & VBE_DISPI_ID_MASK != VBE_DISPI_ID0 {
-            log!(hal, Error, "bochs: ID mismatch ({id:#06x})");
+            log!(hal, Error, "ID mismatch ({id:#06x})");
             return Err(Unsupported::IdMismatch(id).into());
         }
         let mut fb_size = self.cfg.vram_bar;
         if fb_size != vram {
-            log!(
-                hal,
-                Error,
-                "bochs: size mismatch: pci={fb_size}, bochs={vram}"
-            );
+            log!(hal, Error, "size mismatch: pci={fb_size}, bochs={vram}");
             fb_size = fb_size.min(vram);
         }
         log!(
             hal,
             Info,
-            "bochs: found bochs VGA, ID {id:#x}; framebuffer {} kB, {}",
+            "found bochs VGA, ID {id:#x}; framebuffer {} kB, {}",
             fb_size / 1024,
             if self.xport.has_mmio() {
                 "mmio"
@@ -231,7 +213,7 @@ impl<X: Transport> Controller<X> {
         if self.xport.has_mmio() && self.cfg.revision >= 2 {
             let size = self.xport.qext_read32(PCI_VGA_QEXT_REG_SIZE).unwrap_or(0);
             if size >= 4 && u64::from(size) <= self.cfg.mmio_bar {
-                log!(hal, Debug, "bochs: found qemu ext regs, size {size}");
+                log!(hal, Debug, "found qemu ext regs, size {size}");
                 qext_size = size;
             }
         }
@@ -253,7 +235,7 @@ impl<X: Transport> Controller<X> {
     }
 
     fn info_or(&self) -> Result<HwInfo> {
-        self.hw.ok_or(Error::Invalid(Invalid::NotProbed))
+        self.hw.ok_or(Error::Invalid(Invalid::NotIdentified))
     }
 
     /// `bochs_hw_set_{big,little}_endian()`: nothing without at least 8

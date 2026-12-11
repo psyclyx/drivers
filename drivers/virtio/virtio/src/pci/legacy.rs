@@ -9,45 +9,53 @@
 //! the block at offset 20, or 24 when MSI-X is enabled on the function
 //! (`VIRTIO_PCI_CONFIG_OFF()`).
 
-use hw::{Mmio, Reg};
+use hw::Mmio;
 
 use crate::error::{Error, Invalid, Unsupported};
 use crate::features::Features;
-use crate::pci::{DeviceStatus, Isr, Kind, Transport};
+use crate::pci::{DeviceStatus, IrqHandle, Isr, Kind, Transport};
 use crate::ring::layout::{LEGACY_ALIGN, SplitLayout};
 use crate::ring::{NotifyReg, QueueAddrs};
 
 /// The legacy register block (`VIRTIO_PCI_*`).
 pub mod regs {
-    use super::{DeviceStatus, Isr, Reg};
+    use super::{DeviceStatus, Isr};
 
-    /// `VIRTIO_PCI_HOST_FEATURES`: 32-bit ro.
-    pub const HOST_FEATURES: Reg<u32> = Reg::new(0);
-    /// `VIRTIO_PCI_GUEST_FEATURES`: 32-bit rw.
-    pub const GUEST_FEATURES: Reg<u32> = Reg::new(4);
-    /// `VIRTIO_PCI_QUEUE_PFN`: 32-bit rw, page frame of the selected queue.
-    pub const QUEUE_PFN: Reg<u32> = Reg::new(8);
-    /// `VIRTIO_PCI_QUEUE_NUM`: 16-bit ro.
-    pub const QUEUE_NUM: Reg<u16> = Reg::new(12);
-    /// `VIRTIO_PCI_QUEUE_SEL`: 16-bit rw.
-    pub const QUEUE_SEL: Reg<u16> = Reg::new(14);
-    /// `VIRTIO_PCI_QUEUE_NOTIFY`: 16-bit wo.
-    pub const QUEUE_NOTIFY: Reg<u16> = Reg::new(16);
-    /// `VIRTIO_PCI_STATUS`: 8-bit rw.
-    pub const STATUS: Reg<DeviceStatus> = Reg::new(18);
-    /// `VIRTIO_PCI_ISR`: 8-bit, read-to-clear.
-    pub const ISR: Reg<Isr> = Reg::new(19);
-    /// `VIRTIO_MSI_CONFIG_VECTOR`: 16-bit rw (MSI-X only).
-    pub const MSI_CONFIG_VECTOR: Reg<u16> = Reg::new(20);
-    /// `VIRTIO_MSI_QUEUE_VECTOR`: 16-bit rw (MSI-X only).
-    pub const MSI_QUEUE_VECTOR: Reg<u16> = Reg::new(22);
+    hw::regs! {
+        /// The legacy I/O register block (`VIRTIO_PCI_*`, `VIRTIO_MSI_*`).
+        /// The device configuration follows at
+        /// [`config_off`]`(msix_enabled)`.
+        pub map VIRTIO_PCI_LEGACY {
+            /// 32-bit ro: the device's features.
+            VIRTIO_PCI_HOST_FEATURES: u32 = 0;
+            /// 32-bit rw: the driver's features.
+            VIRTIO_PCI_GUEST_FEATURES: u32 = 4;
+            /// 32-bit rw: page frame of the selected queue.
+            VIRTIO_PCI_QUEUE_PFN: u32 = 8;
+            /// 16-bit ro: the selected queue's size.
+            VIRTIO_PCI_QUEUE_NUM: u16 = 12;
+            /// 16-bit rw: the queue selector.
+            VIRTIO_PCI_QUEUE_SEL: u16 = 14;
+            /// 16-bit wo: the doorbell (a store publishes the ring).
+            VIRTIO_PCI_QUEUE_NOTIFY: u16 = 16;
+            /// 8-bit rw: `device_status`.
+            VIRTIO_PCI_STATUS: DeviceStatus = 18;
+            /// 8-bit, read to clear.
+            VIRTIO_PCI_ISR: Isr = 19, unordered;
+            /// 16-bit rw (MSI-X only): the configuration vector.
+            VIRTIO_MSI_CONFIG_VECTOR: u16 = 20;
+            /// 16-bit rw (MSI-X only): the selected queue's vector.
+            VIRTIO_MSI_QUEUE_VECTOR: u16 = 22;
+        }
+    }
+
     /// `VIRTIO_PCI_CONFIG_OFF(msix_enabled)`.
     #[must_use]
     pub const fn config_off(msix_enabled: bool) -> usize {
         if msix_enabled { 24 } else { 20 }
     }
     /// `VIRTIO_PCI_QUEUE_ADDR_SHIFT`.
-    pub const QUEUE_ADDR_SHIFT: u32 = 12;
+    pub const VIRTIO_PCI_QUEUE_ADDR_SHIFT: u32 = 12;
 }
 
 /// The legacy transport over the caller's I/O BAR window.
@@ -71,7 +79,7 @@ impl<M: Mmio + Clone> Legacy<M> {
     }
     #[inline]
     fn select(&self, index: u16) {
-        self.bar.write(regs::QUEUE_SEL, index);
+        self.bar.write(regs::VIRTIO_PCI_QUEUE_SEL, index);
     }
     #[inline]
     fn cfg(&self, off: usize) -> usize {
@@ -87,7 +95,7 @@ pub const fn queue_pfn(desc: u64) -> Option<u32> {
     if desc & (LEGACY_ALIGN as u64 - 1) != 0 {
         return None;
     }
-    let pfn = desc >> regs::QUEUE_ADDR_SHIFT;
+    let pfn = desc >> regs::VIRTIO_PCI_QUEUE_ADDR_SHIFT;
     if pfn >> 32 != 0 {
         None
     } else {
@@ -114,37 +122,38 @@ impl<M: Mmio + Clone> Transport for Legacy<M> {
         &self.bar
     }
     fn is_gone(&self) -> bool {
-        self.bar.read(regs::HOST_FEATURES) == u32::MAX && self.bar.read(regs::STATUS).0 == u8::MAX
+        self.bar.read(regs::VIRTIO_PCI_HOST_FEATURES) == u32::MAX
+            && self.bar.read(regs::VIRTIO_PCI_STATUS).0 == u8::MAX
     }
     #[inline]
     fn status(&self) -> DeviceStatus {
-        self.bar.read(regs::STATUS)
+        self.bar.read(regs::VIRTIO_PCI_STATUS)
     }
     #[inline]
     fn set_status(&self, s: DeviceStatus) {
-        self.bar.write(regs::STATUS, s);
+        self.bar.write(regs::VIRTIO_PCI_STATUS, s);
     }
     fn device_features(&self) -> Features {
-        Features(u64::from(self.bar.read(regs::HOST_FEATURES)))
+        Features(u64::from(self.bar.read(regs::VIRTIO_PCI_HOST_FEATURES)))
     }
     fn driver_features(&self) -> Features {
-        Features(u64::from(self.bar.read(regs::GUEST_FEATURES)))
+        Features(u64::from(self.bar.read(regs::VIRTIO_PCI_GUEST_FEATURES)))
     }
     /// Only the low 32 bits exist (`vp_finalize_features()`: "Make sure we
     /// don't have any features > 32 bits!").
     fn set_driver_features(&self, f: Features) {
-        self.bar.write(regs::GUEST_FEATURES, f.low32());
+        self.bar.write(regs::VIRTIO_PCI_GUEST_FEATURES, f.low32());
     }
     fn num_queues(&self) -> Option<u16> {
         None
     }
     fn queue_max_size(&self, index: u16) -> u16 {
         self.select(index);
-        self.bar.read(regs::QUEUE_NUM)
+        self.bar.read(regs::VIRTIO_PCI_QUEUE_NUM)
     }
     fn queue_enabled(&self, index: u16) -> bool {
         self.select(index);
-        self.bar.read(regs::QUEUE_PFN) != 0
+        self.bar.read(regs::VIRTIO_PCI_QUEUE_PFN) != 0
     }
     /// `setup_vq()` (legacy): the size must be the device's, the ring must
     /// be the contiguous 4 KiB-aligned layout, and its PFN must fit.
@@ -166,34 +175,34 @@ impl<M: Mmio + Clone> Transport for Legacy<M> {
             });
         };
         self.select(index);
-        self.bar.write(regs::QUEUE_PFN, pfn);
+        self.bar.write(regs::VIRTIO_PCI_QUEUE_PFN, pfn);
         Ok(())
     }
     fn enable_queue(&self, _index: u16) {}
     fn deactivate_queue(&self, index: u16) {
         self.select(index);
-        self.bar.write(regs::QUEUE_PFN, 0);
+        self.bar.write(regs::VIRTIO_PCI_QUEUE_PFN, 0);
     }
     fn notifier(&self, index: u16, _with_data: bool) -> Result<NotifyReg<M>, Error> {
         Ok(NotifyReg::new(
             self.bar.clone(),
-            regs::QUEUE_NOTIFY.offset,
+            regs::VIRTIO_PCI_QUEUE_NOTIFY.offset,
             index,
             false,
         ))
     }
     fn set_queue_vector(&self, index: u16, vector: u16) -> u16 {
         self.select(index);
-        self.bar.write(regs::MSI_QUEUE_VECTOR, vector);
-        self.bar.read(regs::MSI_QUEUE_VECTOR)
+        self.bar.write(regs::VIRTIO_MSI_QUEUE_VECTOR, vector);
+        self.bar.read(regs::VIRTIO_MSI_QUEUE_VECTOR)
     }
     fn set_config_vector(&self, vector: u16) -> u16 {
-        self.bar.write(regs::MSI_CONFIG_VECTOR, vector);
-        self.bar.read(regs::MSI_CONFIG_VECTOR)
+        self.bar.write(regs::VIRTIO_MSI_CONFIG_VECTOR, vector);
+        self.bar.read(regs::VIRTIO_MSI_CONFIG_VECTOR)
     }
-    #[inline]
-    fn isr(&self) -> Isr {
-        self.bar.read(regs::ISR)
+    /// `VIRTIO_PCI_ISR`, read to clear (`vp_interrupt()`).
+    fn irq_handle(&self) -> IrqHandle<M> {
+        IrqHandle::read_to_clear(self.bar.clone(), regs::VIRTIO_PCI_ISR)
     }
     fn config_generation(&self) -> u8 {
         0
@@ -228,7 +237,7 @@ impl<M: Mmio + Clone> Transport for Legacy<M> {
         false
     }
     fn queue_reset_start(&self, _index: u16) -> Result<(), Error> {
-        Err(Unsupported::Legacy("queue reset").into())
+        Err(Unsupported::QueueReset.into())
     }
     fn queue_reset_pending(&self, _index: u16) -> bool {
         false
@@ -310,7 +319,7 @@ mod tests {
         assert!(!t.has_queue_reset());
         assert!(matches!(
             t.queue_reset_start(0),
-            Err(Error::Unsupported(Unsupported::Legacy(_)))
+            Err(Error::Unsupported(Unsupported::QueueReset))
         ));
         bar.set_word(0, u32::MAX);
         bar.set_word(16, 0x00ff_0000);

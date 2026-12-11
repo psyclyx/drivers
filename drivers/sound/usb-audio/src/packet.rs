@@ -45,6 +45,20 @@ pub enum SizeError {
     },
 }
 
+impl core::fmt::Display for SizeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::OutOfRange => f.write_str("parameters out of range"),
+            Self::PacketTooSmall { need, have } => {
+                write!(
+                    f,
+                    "nominal packet of {need} bytes exceeds wMaxPacketSize {have}"
+                )
+            }
+        }
+    }
+}
+
 /// How the endpoint is set up (`struct audioformat` + hw params, the part
 /// `snd_usb_endpoint_set_params` reads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

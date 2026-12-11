@@ -10,17 +10,18 @@ use core::time::Duration;
 use hda::codec::init;
 use hda::codec::path;
 use hda::codec::{AutoPinConfig, Codec, ParseFlags, Paths};
-use hda::ctrl::{Config, Controller, IrqStatus};
+use hda::ctrl::{Config, Controller};
 use hda::stream::{Direction, PeriodGeometry};
 use hda::wire::PowerState;
 use hda::{PciId, Segment, StreamFormat};
 use hda_model::{Fault, HdaModel, ModelConfig};
-use sim::{BusAddr, DmaBuffer, Instant, Sim};
+use hw::pci::PciKey;
+use sim::{DmaBuffer, Instant, Sim};
 
 fn main() {
-    let sim = Sim::new(HdaModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
+    let sim = Sim::new(HdaModel::new(ModelConfig::default()), sim::DMA_BASE);
     sim.set_tracing(false);
-    let config = Config::for_pci(PciId::new(0x8086, 0x2668)).expect("ICH6");
+    let config = Config::for_pci(PciKey::new(PciId::new(0x8086, 0x2668))).expect("ICH6");
     println!(
         "config: {:?} {:?} position fix {:?} bdl_pos_adj {} frames",
         config.board.driver,
@@ -41,7 +42,7 @@ fn main() {
     );
 
     sim.run(ctrl.init_chip(&sim, true)).expect("init_chip");
-    let mask = sim.run(ctrl.probe_codecs(&sim)).expect("probe_codecs");
+    let mask = sim.run(ctrl.detect_codecs(&sim)).expect("detect_codecs");
     println!(
         "chip up after {:?} virtual: codec mask {mask:#x}, {:?}",
         sim.now().since(Instant::ZERO),
@@ -49,7 +50,7 @@ fn main() {
     );
 
     let codec = sim
-        .run(Codec::<16>::probe(&sim, &mut ctrl, 0))
+        .run(Codec::<16>::identify(&sim, &mut ctrl, 0))
         .expect("codec");
     println!(
         "codec #0: vendor {:#010x} ({}) subsystem {:#010x} rev {:#010x}, AFG {:?}, {} widgets:",
@@ -152,24 +153,23 @@ fn main() {
     let mut completions = 0;
     for _ in 0..50 {
         sim.advance(Duration::from_millis(1));
-        if let IrqStatus::Handled { streams, .. } = ctrl.handle_irq(&sim)
-            && streams & s.int_mask() != 0
+        let taken = ctrl.take_irq();
+        ctrl.on_irq(&sim, taken);
+        if let Some(irq) = s.on_irq(taken)
+            && irq.completed
         {
-            let irq = s.ack_irq();
-            if irq.completed {
-                completions += 1;
-                let verdict = s.position_ok(
-                    ctrl.wallclk(),
-                    ctrl.posbuf(),
-                    false,
-                    ctrl.bdl_pos_adj_active(),
-                );
-                let (pos, delay) = s.position(ctrl.posbuf());
-                println!(
-                    "  period irq at {:?}: position {pos} bytes, delay {delay}, {verdict:?}",
-                    sim.now().since(Instant::ZERO)
-                );
-            }
+            completions += 1;
+            let verdict = s.position_ok(
+                ctrl.wallclk(),
+                ctrl.posbuf(),
+                false,
+                ctrl.bdl_pos_adj_active(),
+            );
+            let (pos, delay) = s.position(ctrl.posbuf());
+            println!(
+                "  period irq at {:?}: position {pos} bytes, delay {delay}, {verdict:?}",
+                sim.now().since(Instant::ZERO)
+            );
         }
     }
     let played = sim.with_device(|m, _| m.played(idx).len());

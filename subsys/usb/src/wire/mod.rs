@@ -21,9 +21,9 @@ pub mod string;
 pub use bos::{BosDescriptor, BosSet, DeviceCapability, SsCapability, Usb2Extension};
 pub use bot::{Cbw, Csw, CswStatus};
 pub use ch9::{
-    ConfigDescriptor, DescriptorHeaders, DescriptorIter, DeviceDescriptor, EndpointDescriptor,
-    InterfaceAssociation, InterfaceDescriptor, SetupPacket, Speed, SsEndpointCompanion,
-    TransferKind, descriptor, feature, request,
+    ConfigDescriptor, DescriptorHeader, DescriptorHeaders, DescriptorIter, DeviceDescriptor,
+    EndpointDescriptor, InterfaceAssociation, InterfaceDescriptor, SetupPacket, Speed,
+    SsEndpointCompanion, TransferKind, descriptor, feature, request,
 };
 pub use hid::{HidDescriptor, KeyEvent, KeyEvents, KeyboardReport, MouseReport};
 pub use hub::{HubCharacteristics, HubDescriptor, HubStatus, PortChange, PortStatus, port_feature};

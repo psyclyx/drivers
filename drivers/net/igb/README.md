@@ -7,7 +7,10 @@ formats, reset and initialisation ordering, PHY and NVM access protocols and
 their hardware semaphores, flow-control resolution, the three MSI-X vector
 schemes, interrupt moderation, RSS, every timeout, the PCI id table) expressed
 as state machines over plain data, with every effect on the world behind a
-trait the caller implements. No allocation, no locks, no atomics, no `unsafe`.
+trait the caller implements. The logic igb shares with e1000e and igc
+(MDIC, EERD, the semaphores, the advanced descriptors, ITR, RSS, receive
+filters) lives in `pure-intel-eth`; the IEEE pieces (pause resolution,
+link speed, CRC, frame codecs) in `pure-eth`. No allocation, no locks, no atomics, no `unsafe`.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the
 same code drives the 82576 model under `wasmtime`
@@ -18,17 +21,17 @@ on bare-metal aarch64 (`harness/boot-qemu`, scenario `igb_arp_roundtrip`).
 
 | Implemented | Where |
 |-------------|-------|
-| Register map with Linux names (`CTRL STATUS EECD EERD CTRL_EXT MDIC MDICNFG PHPM FC* VET ICR ICS IMS IMC IAM EICR EICS EIMS EIMC EIAC EIAM GPIE IVAR IVAR_MISC MSIXBM EITR RCTL TCTL RXPBS PBA EEMNGCTL RXCSUM RLPML MRQC RETA RSSRK VMOLR DVMOLR UTA VFTA MTA RAL/RAH MANC GCR SWSM FWSM SW_FW_SYNC TSICR` and the VF mailbox), the per-queue `RDBAL..RXDCTL`/`TDBAL..TXDCTL` with the queue 0-3 / 4-15 split, statistics) as `Reg` consts and `bitfield!` types | `regs.rs` |
-| Advanced Tx data and context descriptors (checksum and TSO contexts, `PAYLEN`, `POPTS`, `IDX`), advanced Rx read and write-back descriptors, `RSS` type, packet type, `igb_rx_checksum()` verdict with the 82576 SCTP erratum | `wire/` |
+| Register map with Linux names (`CTRL STATUS EECD EERD CTRL_EXT MDIC MDICNFG PHPM FC* VET ICR ICS IMS IMC IAM EICR EICS EIMS EIMC EIAC EIAM GPIE IVAR IVAR_MISC MSIXBM EITR RCTL TCTL RXPBS PBA EEMNGCTL RXCSUM RLPML MRQC RETA RSSRK VMOLR DVMOLR UTA VFTA MTA RAL/RAH MANC GCR SWSM FWSM SW_FW_SYNC TSICR` and the VF mailbox), the per-queue `RDBAL..RXDCTL`/`TDBAL..TXDCTL` with the queue 0-3 / 4-15 split, statistics) as `Reg` consts and `bitfield!` types | `regs.rs` (an `hw::regs!` map, `IGB`; shared rows re-exported from `intel_eth::regs`) |
+| Advanced Tx data and context descriptors, advanced Rx read and write-back descriptors, `RSS` type, packet type, `igb_rx_checksum()` verdict with the 82576 SCTP erratum | `wire` = `intel_eth::desc` |
 | Tx ring: `igb_xmit_frame_ring()`/`igb_tx_map()` as a pure descriptor fill over `(BusAddr, len)` segments, the context descriptor for checksum/TSO/VLAN (`igb_tx_csum()`, `igb_tso()`), the 82575 per-ring context index, `EOP|RS` on the last descriptor, the three-slot gap of `igb_maybe_stop_tx()`, handle-based in-order reclaim, `TX_WAKE_THRESHOLD` | `tx.rs` |
 | Rx ring: refill from caller `BusAddr`s, `RDT` doorbell, the `igb_clean_rx_irq()` loop body (multi-buffer frames via `EOP`, frame errors vs `NETIF_F_RXALL`, VLAN, checksum, RSS hash, timestamp flag), `SRRCTL.BSIZEPKT` encoding | `rx.rs` |
-| Interrupts: `ICR` decode (`igb_intr()`, `igb_msix_other()`), the three vector schemes (82575 `MSIXBM`, 82576 column-major `IVAR`, 82580+ row-major `IVAR`), `EIMS` masks, `igb_update_itr()`, `igb_set_itr()`, `igb_update_ring_itr()` and the `EITR` encodings as pure functions | `irq.rs` |
+| Interrupts: `ICR` decode (`igb_intr()`, `igb_msix_other()`), the three vector schemes (82575 `MSIXBM`, 82576 column-major `IVAR`, 82580+ row-major `IVAR`), `EIMS` masks, the `EITR` encodings, [`IrqHandle`] (`take_irq`, `rearm_*`); the ITR algorithm is `intel_eth::itr` | `irq.rs` |
 | RSS: key words, the default redirection table, `RETA` encoding (82575's 7:6 field), `MRQC` (RSS, VMDq, VMDq+RSS), `RXCSUM.PCSD/CRCOFL` | `rss.rs` |
 | MAC: RAR with pool bits (`igb_rar_set_index()`), MTA (`igb_hash_mc_addr()`), UTA, VFTA (with the I350 ten-write erratum), speed/duplex (I354 2.5G), collision distance, `igb_force_mac_fc()`, watermarks and the PBA arithmetic of `igb_reset()`, the IEEE pause resolution of `igb_config_fc_after_link_up()`, PCIe master disable, auto-read-done, completion timeout, LEDs (`igb_id_led_init()`), clear-on-read counters | `mac.rs` |
 | PHY: `MDIC` with `READY`/`ERROR`, IGP paging (82575/82576) and direct access (82580+), the per-access `SW_FW_SYNC` PHY semaphore, `igb_get_phy_id()` and classification, reset block, `igb_phy_hw_reset()`, cfg-done (`EEMNGCTL`/`EEMNGCTL_I210`), IGP3 init script, soft reset, `igb_phy_has_link()`, autoneg advertisement with flow control, `igb_copper_link_setup_m88()`/`_m88_gen2()`/`_igp()`/`_82580()`, forced speed/duplex with the M88 DSP reset, D0 LPLU, downshift, master/slave, cable length, power up/down | `phy.rs` |
 | NVM: geometry from `EECD`, `EERD` reads, I210 shadow RAM (`EEP_SM` bursts) and iNVM records, checksums per MAC (82575/82576, 82580 compat regions, I350 four ports, I210), MAC address, alternate MAC pointer (82575/82576), init-control word 0x0F flow control (per port on I350), LED defaults | `nvm.rs` |
-| Semaphores as protocols: `SWSM.SMBI/SWESMBI` (`igb_get_hw_semaphore()`, the I210 clear-once), `SW_FW_SYNC` with the 200 x 5 ms retry, `EECD.REQ/GNT` | `sem.rs` |
-| Control path: `Controller` (`new` only reads; `init_pci` for the PCIe completion timeout; `reset` = probe-time PHY identification + `igb_reset()` with `igb_reset_hw_82575()`/`_82580()` and `igb_init_hw_82575()`), `configure` (`igb_configure()`: `DRV_LOAD`, rx mode, `TCTL`, `MRQC`, `RCTL`, Tx and Rx rings), `setup_tctl`/`setup_mrqc`/`setup_rctl`/`configure_tx_ring`/`configure_rx_ring` for several queues, `up` (`igb_configure_msix()`, `igb_assign_vector()`, `EITR`, `igb_irq_enable()`), `down`, `handle_icr`/re-arm, `update_itr`, `watchdog` (the link half of `igb_watchdog_task()` with the remote-receiver wait), VLAN filter, MAC address, PHY power, NVM/PHY access, `Timeouts::LINUX` | `ctrl.rs`, `ctx.rs` |
+| Semaphores: `intel_eth::sem` with igb's `SMBI` policy (fail before I210, clear-once from I210) and the 82575 `EECD` grant around NVM access | `sem.rs` |
+| Control path: `Controller` (`new` only reads; `init_pci` for the PCIe completion timeout; `reset` = probe-time PHY identification + `igb_reset()` with `igb_reset_hw_82575()`/`_82580()` and `igb_init_hw_82575()`), `configure` (`igb_configure()`: `DRV_LOAD`, rx mode, `TCTL`, `MRQC`, `RCTL`, Tx and Rx rings), `setup_tctl`/`setup_mrqc`/`setup_rctl`/`configure_tx_ring`/`configure_rx_ring` for several queues, `up` (`igb_configure_msix()`, `igb_assign_vector()`, `EITR`, `igb_irq_enable()`), `down`, `irq_handle`/`on_irq`, `update_itr`, `watchdog` (the link half of `igb_watchdog_task()`, returning its next deadline; the remote-receiver wait is a deadline, not a sleep), VLAN filter, MAC address, PHY power, NVM/PHY access, `Timeouts::LINUX` | `ctrl.rs` (with `Timeouts`), `ctx.rs` |
 | `igb_pci_tbl` (35 rows) to `MacType`, media and flashless flag; `IGB_FLAG_*` as a `hw::flags!` set; `BoardInfo::refine` from `CTRL_EXT.LINK_MODE`, `STATUS.FUNC`, `FWSM.MODE` | `quirks.rs` |
 
 ### Linux files covered
@@ -61,19 +64,18 @@ on bare-metal aarch64 (`harness/boot-qemu`, scenario `igb_arp_roundtrip`).
 ```text
 src/lib.rs      crate docs: layers, ownership, the concurrency contract, waiting, Lifecycle, kernel wiring
 src/regs.rs     register map (`Reg` consts, `bitfield!` types), queue register arithmetic
-src/wire/       tx.rs rx.rs: advanced descriptor codecs (pure, usable alone)
 src/tx.rs       TxQueue (a hw::DescRing): descriptor fill, doorbell, handle-based reclaim (sync, #[inline])
 src/rx.rs       RxQueue (a hw::DescRing): refill, doorbell, receive (sync, #[inline])
-src/irq.rs      interrupt causes, vector placement, EIMS masks, ITR as pure functions
+src/irq.rs      IrqHandle, interrupt causes, vector placement, EIMS masks
 src/rss.rs      RSS key/table/MRQC encoders
 src/mac.rs      Mac: filters, flow control, speed/duplex, reset helpers, LEDs, counters
 src/phy.rs      Phy: MDIC, paging, identification, reset, autoneg, per-PHY link setup
 src/nvm.rs      Nvm: EERD, I210 shadow RAM and iNVM, checksums, MAC address
-src/sem.rs      Semaphore: SWSM / SW_FW_SYNC / EECD protocols
-src/ctrl.rs     Controller, Config, State, LinkEvent, RxMode (async control path)
-src/ctx.rs      Hw (borrowed register/clock context), Timeouts::LINUX
+src/sem.rs      the shared Semaphore with igb's policy and NVM grant
+src/ctrl.rs     Controller, Config, Timeouts::LINUX, State (hw::staged!), LinkEvent, RxMode
+src/ctx.rs      Hw: the borrowed (hal, BAR0, bounds) a register sequence runs in
 src/quirks.rs   Quirks (hw::flags!), MacType, BoardInfo, PCI_ID_TABLE
-src/error.rs    Error, Wait, SemaphoreKind, Invalid
+src/error.rs    the hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario tests against pure-igb-model through pure-sim; property tests
 benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio + HostDma
@@ -81,18 +83,25 @@ benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio + H
 
 Ownership follows the hardware's units of exclusive access:
 
-* `Controller<H>` owns the register handle and composes `Mac`, `Phy`, `Nvm`
+* `Controller<M>` owns the register handle and composes `Mac`, `Phy`, `Nvm`
   and `Semaphore`. One task drives it (`&mut self` async).
-* `TxQueue<H>` owns one transmit ring's descriptor memory and a handle used
-  only for its `TDT`; `RxQueue<H>` likewise for `RDT`. Each is independently
+* `TxQueue<M, D>` owns one transmit ring's descriptor memory and a handle
+  used only for its `TDT`; `RxQueue<M, D>` likewise; `into_buffers` hands both
+  back for `RDT`. Each is independently
   ownable (up to 16 of each), so a kernel can put them under different locks
   or on different CPUs.
+* `IrqHandle<M>` (`Controller::irq_handle`): a register handle plus the
+  interrupt mode and "other" mask fixed at attach. `take_irq` reads and
+  acknowledges `ICR` with no `hal` (so it cannot log or wait) and none of the
+  controller's state, so an LSC is acknowledged even while `watchdog` or
+  `reset` holds the controller; the owner applies it with `on_irq`.
 * Frame buffers belong to the caller: transmit takes `hw::Segment { addr, len }`
   iterators and returns a `TxHandle` the caller keeps until `reclaim`; receive
   takes `BusAddr`s to post and returns the `Slot` each frame (or piece of a
   frame) landed in. The driver never reads or writes payload.
 * The driver issues every `Fence`: `DmaWrite` before each doorbell, `DmaRead`
-  after seeing `DD`. The caller only implements `Hal::fence`.
+  after seeing `DD`. The caller only implements `Barrier::fence`; the data
+  path asks for nothing else (`B: Barrier`), waits for `Sleep + Diag`.
 
 `Controller::new` reads `STATUS`, `CTRL_EXT`, `FWSM` and `EECD` and writes
 nothing. The register writes Linux does at probe time
@@ -105,20 +114,21 @@ unknown address.
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire/` codecs | T3 | Kani: data and context Tx descriptors and Rx write-back round-trip for every field value and classify correctly (`tx_data_roundtrip`, `tx_context_roundtrip`, `rx_writeback_roundtrip`); TSO lengths partition the header (`tso_context_lengths`); read descriptors carry no `DD` (`rx_read_desc_has_no_dd`); `RssType` round-trips (`rss_type_roundtrip`); the checksum verdict follows `igb_rx_checksum()`'s order (`rx_checksum_verdict_rules`); proptest round-trips |
-| `mac` pure functions | T3 | Kani: RAR words round-trip with `AV` iff non-zero (`rar_roundtrip`), pool bits per MAC (`rah_pool_placement`), multicast hash in table and equal to Linux's formula (`mc_hash_in_table`), VFTA index injective (`vfta_index_is_injective`), pause resolution bounds (`resolve_fc_bounds`), watermarks ordered and aligned (`fc_thresholds_ordered`, `fc_watermark_regs_only_with_tx_pause`), 82575 PBA bounds (`pba_82575_bounds`), 82580 `RXPBS` table (`rxpbs_table_total`), speed/duplex decode (`speed_duplex_decode`); proptests against transcribed models |
+| `wire` codecs (`intel_eth::desc`) | T3 | Kani in `intel-eth` (round-trips, TSO lengths, no `DD` on read descriptors, `RssType`, checksum verdict); proptest round-trips |
+| `mac` pure functions | T3 | Kani: pool bits per MAC (`rah_pool_placement`), igb's advertisement resolved by `eth::pause::resolve` never grants more than asked (`resolve_fc_bounds`), watermarks ordered and aligned (`fc_thresholds_ordered`); RAR words, multicast hash, `VFTA` and `FCRTL`/`FCRTH` in `intel-eth`, 82575 PBA bounds (`pba_82575_bounds`), 82580 `RXPBS` table (`rxpbs_table_total`), speed/duplex decode (`speed_duplex_decode`); proptests against transcribed models |
 | `nvm` pure functions | T3 | Kani: word size a power of two in 64..=32768 (`nvm_word_size`), per-port regions disjoint (`nvm_port_offsets_disjoint`), iNVM records round-trip (`invm_record_roundtrip`); proptest: `checksum_word` completes any image to `0xBABA` |
 | `phy` pure functions | T3 | Kani: advertisement keeps foreign bits, never 1000/half, pause per mode (`autoneg_regs_rules`); forced speed/duplex consistent in `CTRL` and `BMCR` (`force_speed_duplex_consistent`); master/slave round-trip (`ms_type_roundtrip`); cable-length table ordered (`m88_cable_length_ordered`) |
-| `irq` pure functions | T3 | Kani: IVAR entries in range and pairwise disjoint for both schemes (`ivar_entries_are_disjoint`), IVAR byte round-trip (`ivar_byte_roundtrip`), MSIXBM/EIMS bit layout (`msixbm_and_eims`), ITR state machine and rates (`update_itr_rules`, `set_itr_range`, `update_ring_itr_range`), `EITR` encoding (`eitr_encoding`); proptests against transcriptions of `igb_update_ring_itr()`/`igb_set_itr()` |
+| `irq` pure functions | T3 | Kani: IVAR entries in range and pairwise disjoint for both schemes (`ivar_entries_are_disjoint`), IVAR byte round-trip (`ivar_byte_roundtrip`), MSIXBM/EIMS bit layout (`msixbm_and_eims`), `EITR` encoding (`eitr_encoding`); the ITR state machine in `intel-eth`; proptests against transcriptions of `igb_update_ring_itr()`/`igb_set_itr()` |
 | `rss`, `rx::bsizepkt`, `tx::data_descriptors_needed`, queue registers | T3 | Kani: `MRQC` modes (`mrqc_modes`), `BSIZEPKT` exact (`bsizepkt_exact`), descriptor count covers every byte with at most one spare per segment (`descriptors_cover_segments`), queue register layout (`queue_register_layout`); proptest: `RETA` round-trip per MAC |
 | `TxQueue`, `RxQueue` | T1/T2 | Proptest state machines against reference FIFOs (free/in-flight accounting, the gap, in-order reclaim, tail registers; slot order on receive); scenario tests against the 82576 model: single/multi-segment transmit, chunking, VLAN insertion, UDP checksum offload verified end to end, TSO context, ring full and reclaim order, receive, verified Rx checksum, wraparound, starvation, multi-buffer frames, frame errors vs `rx_all`, VLAN strip and filter, unicast/broadcast/promiscuous filtering, MAC loopback |
-| `Controller` bring-up, link, filters, interrupts | T2 | Scenario tests: attach writes nothing, SerDes/SGMII refused, reset order (`GIO_MASTER_DISABLE` < `RCTL=0` < `CTRL.RST` < `SLU` < `FCRTH` < `VET`), second reset does not re-identify, watchdog link up/down/flaps with flow-control resolution, ring/`SRRCTL`/thresholds/`VMOLR`/`RLPML`/`MRQC` programming, legacy vector 0 and MSI-X layout (`GPIE`, `IVAR_MISC`, vector 1 asserted on Tx), receive filters, VLAN table, down/reset/configure/up, PHY and NVM access, PHY power, `set_mac_addr`, `init_pci`, forced speed |
-| Fault handling | T2 | MDIC never ready (96 ms, `Wait::MdicReady`, semaphore released), MDIC error, unknown PHY, bad NVM checksum, `EERD` never done (500 ms), `AUTO_RD` never set and master disable stuck (logged, not fatal, as Linux), cfg-done never set, firmware holding `SW_FW_SYNC` (1 s, `SemaphoreBusy`), stuck `SWSM`, link never up, Tx hang and recovery, `DRSTA`, shared-line "not ours", device vanishing before and after bring-up, shortened `Timeouts`, slow MDIC/EERD, error display |
+| `Controller` bring-up, link, filters, interrupts | T2 | Scenario tests: attach writes nothing, SerDes/SGMII refused, reset order (`GIO_MASTER_DISABLE` < `RCTL=0` < `CTRL.RST` < `SLU` < `FCRTH` < `VET`), second reset does not re-identify, watchdog link up/down/flaps with flow-control resolution, the watchdog's returned deadline (2 s, and 100 ms steps while the partner's receiver settles, never sleeping), control futures `Send` over a `Sync` BAR, ring/`SRRCTL`/thresholds/`VMOLR`/`RLPML`/`MRQC` programming, legacy vector 0 and MSI-X layout (`GPIE`, `IVAR_MISC`, vector 1 asserted on Tx), receive filters, VLAN table, down/reset/configure/up, PHY and NVM access, PHY power, `set_mac_addr`, `init_pci`, forced speed |
+| Fault handling | T2 | MDIC never ready (96 ms, `Wait::MdicReady`, semaphore released), MDIC error, unknown PHY, bad NVM checksum, `EERD` never done (500 ms), `AUTO_RD` never set and master disable stuck (logged, not fatal, as Linux), cfg-done never set, firmware holding `SW_FW_SYNC` (1 s, `Timeout(SwFwSync)`), stuck `SWSM` (`Timeout(SwsmSmbi)`), link never up, Tx hang and recovery, `DRSTA`, shared-line "not ours", device vanishing before and after bring-up, shortened `Timeouts`, slow MDIC/EERD, error display |
 | Whole stack | T2+ | `igb_wasm_demo` under `wasmtime` (probe, link, Tx, Rx, hang, recovery); `boot-qemu` on aarch64 against QEMU 11's `-device igb`: ARP for the user-net gateway and its reply |
 
-Counts: 35 unit tests, 56 scenario tests (`bringup` 19, `datapath` 18,
-`faults` 19), 14 property tests, 35 Kani harnesses (`scripts/kani.sh -p pure-igb`),
-11 model unit tests. The `no_std`, no-`unsafe`, no-allocation claim is checked
+Counts: 25 unit tests, 59 scenario tests (`bringup` 22, `datapath` 18,
+`faults` 19), 14 property tests, 21 Kani harnesses here (`scripts/kani.sh -p
+igb`) plus the 20 in `intel-eth` that moved with the shared code (35 before
+the split), 11 model unit tests. The `no_std`, no-`unsafe`, no-allocation claim is checked
 by the `wasm32-unknown-unknown` and `x86_64-unknown-none` builds in
 `scripts/check.sh`. Miri has not been run on this crate.
 
@@ -143,7 +153,7 @@ x86_64, one frame per iteration, release profile; measured on a loaded
 ## Integrating
 
 ```text
-let cfg = Config::for_pci_config(&pci_config)?;          // or Config::for_pci(id); set int_mode = Legacy to poll
+let cfg = Config::for_pci(PciKey::read_from(&pci_config)).ok_or(..)?; // None: not in igb_pci_tbl; int_mode = Legacy to poll
 let mut ctrl = Controller::new(bar0, cfg)?;               // reads only
 ctrl.init_pci(&pci_config);                               // PCIe completion timeout (GCR v2)
 ctrl.reset(hal).await?;                                   // igb_reset(); first call identifies the PHY
@@ -151,10 +161,10 @@ ctrl.validate_nvm_checksum(hal).await?; let mac = ctrl.read_mac_addr(hal).await?
 let tx = TxQueue::new(dma, ctrl.mmio_handle(), 0, 256)?; let rx = RxQueue::new(dma, ctrl.mmio_handle(), 0, 256, ctrl.rx_options())?;
 ctrl.configure(hal, &mut tx, &mut rx, RxMode { .. }).await?;
 rx.refill(buffers); rx.ring_doorbell(hal); ctrl.up(hal);
-loop (every ~2 s, or on LSC): match ctrl.watchdog(hal).await? { LinkEvent::Up{..} => carrier on, .. }
+watchdog: let (ev, next) = ctrl.watchdog(hal).await?; schedule the next call at `next` (or now, after an LSC)
 tx path:  let h = tx.transmit(hal, segments, flags)?;  ... tx.reclaim(hal, &h)
 rx path:  while let Some(r) = rx.receive(hal) { ...; rx.post(addr); } rx.ring_doorbell(hal)
-irq:      let ev = ctrl.handle_icr(hal); ... ctrl.rearm_queue(hal, eims) / ctrl.rearm_other(hal)
+irq:      let ev = irq.take_irq(); (owner) ctrl.on_irq(ev); ... irq.rearm_queue(eims) / irq.rearm_other()
 ```
 
 * `Config::for_pci` applies the `igb_pci_tbl` row and `igb_sw_init()`'s
@@ -168,14 +178,14 @@ irq:      let ev = ctrl.handle_icr(hal); ... ctrl.rearm_queue(hal, eims) / ctrl.
 * QEMU's igb never sets `EECD.AUTO_RD`, so every reset logs "Auto Read Done
   did not complete" after 10 ms, exactly as Linux does there. Its SR-IOV VFs
   sit at devfn + 0x80, so the harness pins the PF at slot 2.
-* `Hw::is_gone()` (a `STATUS` of all ones) turns into `Error::ControllerGone`
+* `Hw::is_gone()` (a `STATUS` of all ones) turns into `Error::Gone`
   at the start of `reset` and the watchdog; the data path never blocks.
 
 ## Known gaps
 
 * SerDes, SGMII and 1000BASE-KX ports (`igb_setup_serdes_link_82575()`, the
   PCS registers, `igb_set_sfp_media_type_82575()` over I2C, media auto-sense):
-  `Controller::new` returns `Error::Unsupported`. Copper through the internal
+  `Controller::new` returns `Unsupported::SerdesLink`. Copper through the internal
   PHY (the common case and QEMU's) is complete.
 * The I210 flashless PLL workaround (`igb_pll_workaround_i210()`, which needs
   configuration-space writes around a PHY reset) is logged and skipped; the
@@ -188,9 +198,46 @@ irq:      let ev = ctrl.handle_icr(hal); ... ctrl.rearm_queue(hal, eims) / ctrl.
 * The I210 `IGB_FLAG_NEED_LINK_UPDATE` one-second link debounce.
 * NVM writes (`EEWR`, `igb_update_nvm_checksum`, I210 flash update); Wake-on-LAN,
   suspend/resume, runtime PM.
-* `igb_update_stats()` is left to the caller: offsets are in `regs::stats`,
+* `igb_update_stats()` is left to the caller: offsets are in `regs::stats`
+  (`intel_eth::stats`),
   the counters are read-to-clear.
 * Header split (`SRRCTL.DESCTYPE_HDR_SPLIT_ALWAYS`); Rx uses one buffer per
   descriptor and multi-descriptor frames.
-* igc (I225/I226, `drivers/net/ethernet/intel/igc/`) is a separate crate not
-  yet started.
+
+## Cohesion pass 4
+
+What changed, for a reader of an older tree:
+
+* **Effects.** `Controller<M: Mmio>`, `TxQueue<M, D>`, `RxQueue<M, D>`; no
+  `H::Mmio`/`H::Dma`. Control methods take `hal: &H` with `H: Sleep + Diag`
+  (`up`/`mark_failed` only `Diag`, for the lifecycle event); data-path methods
+  `B: Barrier`; register-only methods (`configure_msix`, `assign_vector`,
+  `irq_enable`, `irq_disable`, `poke_rx`, `update_itr`, `get_hw_control`,
+  `setup_mrqc`) take no `hal` at all. Queues hand their memory back with
+  `into_buffers`.
+* **Interrupts.** `handle_icr`/`rearm_*` became `IrqHandle::{take_irq,
+  rearm_queue, rearm_other}` and `Controller::on_irq` (D5.2).
+* **Watchdog.** `watchdog(hal) -> (LinkEvent, Instant)`: it never sleeps.
+  Linux's 2 s `REMOTE_RX_STATUS` wait at gigabit link-up is a deadline 100 ms
+  away until the partner is ready or the 2 s bound passes ("exceed max 2
+  second" is logged as Linux does), so a link interrupt or a reset is never
+  held off behind it.
+* **Errors.** `hw::errors!`: `Error::{Timeout, Gone, Invalid, Unsupported,
+  Device}` with typed `Unsupported::{SerdesLink, I2cPhy}` and
+  `Fault::{Mdi, UnknownPhy, NvmChecksum, InvmWordNotFound}`; the
+  `&'static str` variants, `SemaphoreBusy`, the never-built `Mailbox`,
+  `PllLock`, `HardwareError` and `ResetBlocked` are gone. Semaphore failures
+  are labelled timeouts. `Config::for_pci(PciKey) -> Option<Config>`.
+* **Waits.** `Timeouts` (in `ctrl.rs`) holds `Bound`s; every wait is
+  `hw::wait::{bit, until}` with a `Wait` label, so timeouts reach an observing
+  caller as `Event::Waited` and need no log line. The two fixed IGP3 polls
+  became `Timeouts::phy_force_poll_igp`; loops that cannot be a single
+  register wait (autoneg, the `SW_FW_SYNC` retry) count `Bound`s.
+* **Shared code** moved to `pure-intel-eth` (see its README); 14 Kani
+  harnesses moved with it.
+* **Lifecycle.** `State` is `hw::staged!` and every transition goes through
+  `lifecycle::enter`.
+
+Control-future sizes (`size_of_val`, x86_64, debug, over a zero-sized BAR
+and `NopHal`): `reset` 1304 B, `watchdog` 1536 B, `read_mac_addr` 904 B
+(`tests/bringup.rs::control_futures_are_send`).

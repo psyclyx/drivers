@@ -17,7 +17,7 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`regs`] | register map: `Reg` consts and `bitfield!` types, Linux names |
+//! | [`regs`] | register map: one `hw::regs!` map (`R8169`) and `bitfield!` types, Linux names |
 //! | [`wire`] | Tx/Rx descriptors and the tally counter block, usable alone |
 //! | [`tx`] / [`rx`] | the data path: Tx is a `hw::DescRing` kicked through `TxPoll`; Rx is Linux's `cur_rx` ring |
 //! | [`irq`] | interrupt registers, event decoding, coalescing as pure functions |
@@ -28,26 +28,39 @@
 //! | [`hw_start`] | every `rtl_hw_start_*()` as a `const` table, ASPM/LTR, FIFO waits |
 //! | [`fw`] | the PHY/MAC firmware format check, validator and interpreter |
 //! | [`pcie`] | what the driver does to PCI configuration space |
-//! | [`ctrl`] | the async control path: `Controller`, `Config`, `Timeouts` |
-//! | [`quirks`] | `rtl_chip_infos`, `rtl8169_pci_tbl`, `enum mac_version` and the family predicates |
-//! | [`hw`] | the borrowed register/time context and [`Timeouts`] |
-//! | [`error`] | the error type |
+//! | [`ctrl`] | the async control path: `Controller`, `Config`, `Timeouts`; the interrupt context's `IrqHandle` |
+//! | [`chip`] | what each `mac_version` does: one behaviour row per version (quiesce, jumbo, `RxConfig`, ASPM/LTR, programs, ...) |
+//! | [`quirks`] | `rtl_chip_infos`, `rtl8169_pci_tbl`, `enum mac_version` |
+//! | [`ctx`] | the borrowed context of the indirect-window protocols, and the r8169 register idioms |
+//! | [`error`] | the `hw::errors!` vocabulary |
+//!
+//! Every place Linux branches on `tp->mac_version` is a column of
+//! [`chip::Chip`]: code reads `chip.quiesce`, `chip.jumbo`, `chip.rxcfg`
+//! and runs one function per variant of the column, never a `match` on
+//! the version. The per-version register programs are `const` tables of
+//! operations (`hw_start::MacOp`, `phy_config::PhyOp`) and columns of the
+//! same row.
 //!
 //! ## Who owns what
 //!
-//! The caller implements three traits from `pure-hw`: [`Mmio`](hw::Mmio)
+//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over the first memory BAR, [`DmaBuffer`](hw::DmaBuffer) over memory
-//! the device can reach, and [`Hal`](hw::Hal) for the clock, sleeping,
-//! barriers and logging; and hands configuration space in as a
+//! the device can reach, [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the
+//! control path's waits and logs and [`Barrier`](hw::Barrier) for the
+//! data path's fences (each method asks for only what it uses); and hands configuration space in as a
 //! [`PciConfig`](hw::PciConfig) where Linux touches it. Every mutable
 //! piece of driver state is a value the caller owns:
 //!
-//! * one [`Controller<H>`](ctrl::Controller): the register handle, chip
-//!   identity, the [`Phy`](phy::Phy) (with `ocp_base`), the `CPlusCmd`
+//! * one [`Controller<M>`](ctrl::Controller): the register handle, chip
+//!   identity and behaviour row, the [`Phy`](phy::Phy) (with `ocp_base`), the `CPlusCmd`
 //!   shadow, the receive filter, the link and the lifecycle state. Driven by
 //!   one task (its `async fn`s hold `&mut self`).
-//! * one [`TxQueue<H>`](tx::TxQueue): the descriptor memory and a register
+//! * one [`TxQueue<D, M>`](tx::TxQueue): the descriptor memory and a register
 //!   handle for `TxPoll`. The unit of exclusive access for transmit.
+//! * one [`IrqHandle<M>`](ctrl::IrqHandle) per interrupt context: a register
+//!   handle and the masks fixed at attach. `take_irq` reads, masks and
+//!   acknowledges with no `hal` and no driver state, so it runs while a
+//!   control operation holds the controller.
 //! * one [`RxQueue<D>`](rx::RxQueue): the descriptor memory and `cur_rx`.
 //!   It touches no register at all (the r8169 Rx ring has no tail).
 //! * every frame buffer: the caller maps it and hands in a `BusAddr`
@@ -79,11 +92,11 @@
 //!
 //! Data-path methods ([`TxQueue::transmit`](tx::TxQueue::transmit),
 //! [`reclaim`](tx::TxQueue::reclaim), [`RxQueue::receive`](rx::RxQueue::receive),
-//! [`post`](rx::RxQueue::post), [`Controller::handle_irq`](ctrl::Controller::handle_irq))
+//! [`post`](rx::RxQueue::post), [`IrqHandle::take_irq`](ctrl::IrqHandle::take_irq))
 //! never wait, format or take a `Duration`. Control-path methods are `async
 //! fn` and yield only through [`Sleep::sleep`](hw::Sleep::sleep); every
 //! wait is one of Linux's `rtl_loop_wait_*()` bounds or fixed delays, kept
-//! in [`Timeouts`] ([`Timeouts::LINUX`]) and carried in
+//! in [`Timeouts`] (`hw::Bound`s and fixed delays, [`Timeouts::LINUX`]) and carried in
 //! [`Config::timeouts`](ctrl::Config::timeouts).
 //!
 //! ## Lifecycle
@@ -96,31 +109,36 @@
 //! | configure | [`init_phy`](ctrl::Controller::init_phy), [`hw_start`](ctrl::Controller::hw_start) | `rtl8169_init_phy()`, `rtl_hw_start()` |
 //! | start | [`up`](ctrl::Controller::up) | `rtl8169_up()` (from `rtl_open()`) |
 //! | stop | [`down`](ctrl::Controller::down) | `rtl8169_down()` |
-//! | recover | [`recover`](ctrl::Controller::recover) after `IrqEvents::pci_error`, a Tx timeout, or [`Error::Timeout`] | `rtl_reset_work()` from `rtl_task()` |
+//! | recover | [`recover`](ctrl::Controller::recover) after `Irq::pci_error`, a Tx timeout, or [`Error::Timeout`] | `rtl_reset_work()` from `rtl_task()` |
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
 //! probe:
-//!   cfg  = Config::for_pci_config(&pci)?                  // rtl8169_pci_tbl; or for_pci(id, subsystem)
+//!   cfg  = Config::for_pci(PciKey::read_from(&pci))?      // rtl8169_pci_tbl (None: Linux would not bind)
 //!   ctrl = Controller::new(bar, cfg)?                     // identifies the chip, writes nothing
 //!   ctrl.reset(hal).await?                                // rtl_init_one's hardware half
 //!   mac  = ctrl.read_mac_addr(hal).await?.unwrap_or(random)
 //!   ctrl.set_mac_addr(hal, mac).await?
-//!   fw   = Firmware::parse(blob, ctrl.chip().fw_name?)    // optional, as request_firmware()
+//!   fw   = Firmware::parse(blob, ctrl.chip_info().fw_name?) // optional, as request_firmware()
+//!   irq  = ctrl.irq_handle()                              // to the interrupt handler
 //!
 //! open:
-//!   tx = TxQueue::new(tx_mem, ctrl.mmio_handle(), 256, ctrl.mac_version())?
+//!   tx = TxQueue::new(tx_mem, ctrl.mmio_handle(), 256, ctrl.chip())?  // any size >= 2
 //!   rx = RxQueue::new(rx_mem, 256, ctrl.rx_options())?
 //!   rx.fill(hal, buffers.map(|b| b.bus_addr))            // one buffer per slot
 //!   ctrl.up(hal, &pci, fw.as_ref(), &mut tx, &mut rx).await?
 //!   ctrl.reset_counters(hal, &counter_mem).await?         // rtl8169_init_counter_offsets
 //!
-//! interrupt:
-//!   ev = ctrl.handle_irq(hal)?                            // masks + acks; ev.ours false = not us
-//!   if ev.pci_error { pcie::status_get_and_clear_errors(&pci); ctrl.recover(..) }
-//!   if ev.link_change { ctrl.check_link(hal).await? }     // LinkEvent::Up/Down
-//!   poll rx/tx, then ctrl.irq_enable(hal)
+//! interrupt (no hal, no driver state, cannot log):
+//!   ev = irq.take_irq()                                   // masks + acks; ev.ours false = not us
+//!   if ev.gone { the device left the bus }
+//!   hand ev to the owners: pci_error / link_change to the control context,
+//!   rx / tx to the queue owners
+//! control context:
+//!   if ev.pci_error { pcie::status_get_and_clear_errors(&pci); ctrl.recover(..).await? }
+//!   if ev.link_change { ctrl.check_link(hal).await? }     // LinkEvent::Up/Down, never sleeps
+//!   after polling rx/tx: irq.enable()
 //!
 //! transmit:   h = tx.transmit(hal, segs, ctrl.tx_opts(offload, vlan)?)?; keep h
 //! reclaim:    while tx.reclaim(hal, &oldest) { free it }; tx.repoll_if_pending(hal)
@@ -131,9 +149,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "r8169";
@@ -142,6 +157,7 @@ pub const DEVICE: &str = "r8169";
 extern crate std;
 
 pub mod access;
+pub mod chip;
 pub mod ctrl;
 pub mod ctx;
 pub mod error;
@@ -161,12 +177,12 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, Features, LinkEvent, State};
-pub use ctx::{Hw, Timeouts};
-pub use error::{Error, Invalid, Wait};
-pub use hw::PciId;
-pub use irq::{Coalesce, IrqEvents};
-pub use mac::{Duplex, LinkStatus, RxMode, Speed};
+pub use chip::Chip;
+pub use ctrl::{Config, Controller, Features, IrqHandle, LinkEvent, State, Timeouts};
+pub use ctx::Hw;
+pub use error::{Error, FwError, Invalid, Result, Unsupported, Wait};
+pub use irq::{Coalesce, Irq};
+pub use mac::{LinkStatus, RxMode};
 pub use quirks::{DashType, MacVersion, Quirks};
 pub use rx::{Rx, RxOptions, RxQueue};
 pub use tx::{Segment, TxError, TxHandle, TxQueue};

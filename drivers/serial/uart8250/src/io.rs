@@ -6,15 +6,17 @@
 //! | [`Controller::tx_ready`], [`tx_empty`](Controller::tx_empty) | `UART_LSR_THRE`, `uart_lsr_tx_empty()` |
 //! | [`Controller::write_byte`], [`write_fifo`](Controller::write_fifo) | the `serial_out(up, UART_TX, c)` loop of `serial8250_tx_chars()`, `tx_loadsz` deep |
 //! | [`Controller::rx_ready`], [`read_byte`](Controller::read_byte) | `serial8250_read_char()` |
-//! | [`Controller::poll_irq`] | the `IIR` read of `serial8250_default_handle_irq()` |
+//! | [`IrqHandle::take_irq`], [`Controller::on_irq`] | `serial8250_default_handle_irq()`: the `IIR` and `LSR` reads, then `serial8250_handle_irq_locked()`'s decisions |
 //! | [`Controller::modem_status`] | `serial8250_modem_status()` |
 
 use hw::Mmio;
 
 use crate::ctrl::Controller;
 use crate::quirks::Caps;
-use crate::regs::{Iir, Lsr, Msr, UART_IIR, UART_LSR, UART_MSR, UART_RX, UART_SCR, UART_TX};
-use crate::wire::{IrqEvent, ModemStatus, RxStatus};
+use crate::regs::{
+    Ier, Iir, Lsr, Msr, Regs, UART_IIR, UART_LSR, UART_MSR, UART_RX, UART_SCR, UART_TX,
+};
+use crate::wire::{IrqEvent, IrqSource, ModemStatus, RxStatus};
 
 impl<M: Mmio> Controller<M> {
     /// `serial_lsr_in()`: read `LSR`, remembering the break/error bits a
@@ -47,7 +49,7 @@ impl<M: Mmio> Controller<M> {
     #[inline]
     pub fn write_byte(&self, byte: u8) {
         self.regs.write(UART_TX, byte);
-        if self.bugs.contains(crate::quirks::Bugs::TXRACE) {
+        if self.detected.bugs.contains(crate::quirks::Bugs::TXRACE) {
             // Aspeed VUART: a read cycle between back-to-back writes.
             self.regs.read(UART_SCR);
         }
@@ -64,9 +66,9 @@ impl<M: Mmio> Controller<M> {
         if data.is_empty() || !self.tx_ready() {
             return 0;
         }
-        let n = data.len().min(usize::from(self.tx_loadsz));
-        let hidden = self.caps.contains(Caps::HFIFO);
-        let mini = self.caps.contains(Caps::MINI);
+        let n = data.len().min(usize::from(self.detected.tx_loadsz));
+        let hidden = self.detected.caps.contains(Caps::HFIFO);
+        let mini = self.detected.caps.contains(Caps::MINI);
         let mut written = 0;
         for &b in &data[..n] {
             self.write_byte(b);
@@ -107,13 +109,50 @@ impl<M: Mmio> Controller<M> {
         Some((ch, RxStatus::from_lsr(lsr)))
     }
 
-    /// Read `IIR` and say what the UART is reporting
-    /// (`serial8250_default_handle_irq()`'s first step; the handling is the
-    /// caller's loop over [`read_byte`](Self::read_byte),
-    /// [`write_fifo`](Self::write_fifo) and [`modem_status`](Self::modem_status)).
+    /// A handle for the interrupt context: the register view and nothing
+    /// else, so an IRQ handler can [`take_irq`](IrqHandle::take_irq)
+    /// without the controller. Needs `M: Clone` (a port window or a
+    /// mapped BAR pointer is).
+    #[must_use]
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            regs: self.regs.clone(),
+        }
+    }
+
+    /// [`IrqHandle::take_irq`] on the controller itself, for an owner
+    /// that runs its interrupt handler with the controller in hand.
     #[inline]
-    pub fn poll_irq(&self) -> IrqEvent {
-        IrqEvent::decode(Iir(self.regs.read(UART_IIR)))
+    pub fn take_irq(&self) -> Irq {
+        take_irq(&self.regs)
+    }
+
+    /// Apply what [`take_irq`](Self::take_irq) read
+    /// (`serial8250_handle_irq_locked()`): keep the `LSR` error bits for
+    /// the next [`read_byte`](Self::read_byte), recover a FIFO error with
+    /// no data (`serial8250_clear_and_reinit_fifos()`), and say which
+    /// services the owner runs: drain [`read_byte`](Self::read_byte) when
+    /// `rx`, refill [`write_fifo`](Self::write_fifo) when `tx` (`THRE` with
+    /// `IER.THRI` on), read [`modem_status`](Self::modem_status) when
+    /// `modem`.
+    #[inline]
+    pub fn on_irq(&mut self, irq: Irq) -> Work {
+        if !irq.event.is_pending() {
+            return Work::NONE;
+        }
+        let lsr = irq.lsr;
+        self.lsr_saved |= lsr.0 & Lsr::BRK_ERROR_BITS;
+        if !lsr.is_set(Lsr::DR) && lsr.is_set(Lsr::FIFOE) {
+            self.clear_and_reinit_fifos();
+        }
+        Work {
+            rx: lsr.0 & (Lsr::DR.mask() | Lsr::BI.mask()) != 0,
+            tx: lsr.is_set(Lsr::THRE) && self.ier().is_set(Ier::THRI),
+            modem: irq.event == IrqEvent::Pending(IrqSource::ModemStatus),
+        }
     }
 
     /// The raw `IIR`.
@@ -140,4 +179,65 @@ impl<M: Mmio> Controller<M> {
         self.msr_saved |= msr & Msr::ANY_DELTA;
         Msr(msr | self.msr_saved)
     }
+}
+
+/// What one interrupt reported: `IIR` decoded and, when something was
+/// pending, the `LSR` read that goes with it (which acknowledges a
+/// line-status interrupt). Plain data, built without a `Hal`: nothing in
+/// the interrupt path can log or wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Irq {
+    /// The `IIR` decode.
+    pub event: IrqEvent,
+    /// `LSR` (zero when nothing was pending, so it was not read).
+    pub lsr: Lsr,
+}
+
+/// Which services an interrupt asks the owner to run
+/// ([`Controller::on_irq`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Work {
+    /// Received bytes (or a break) wait.
+    pub rx: bool,
+    /// The transmitter wants more bytes.
+    pub tx: bool,
+    /// `MSR` changed.
+    pub modem: bool,
+}
+
+impl Work {
+    /// Nothing to do.
+    pub const NONE: Self = Self {
+        rx: false,
+        tx: false,
+        modem: false,
+    };
+}
+
+/// The interrupt-context view of a port: its registers only
+/// ([`Controller::irq_handle`]).
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: Regs<M>,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// Read `IIR` and, if an interrupt is pending, `LSR`
+    /// (`serial8250_default_handle_irq()` up to `serial_lsr_in()`). The
+    /// owner hands the result to [`Controller::on_irq`].
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        take_irq(&self.regs)
+    }
+}
+
+#[inline]
+fn take_irq<M: Mmio>(regs: &Regs<M>) -> Irq {
+    let event = IrqEvent::decode(Iir(regs.read(UART_IIR)));
+    let lsr = if event.is_pending() {
+        Lsr(regs.read(UART_LSR))
+    } else {
+        Lsr(0)
+    };
+    Irq { event, lsr }
 }

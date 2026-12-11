@@ -42,9 +42,16 @@ One `ArchTimer<S: SysReg>` per CPU: it owns the register handle and the rate
 it read. The caller owns the PPI (enabling it in its interrupt controller;
 see `pure-gic`) and the clock-event policy. Every method is synchronous and
 `#[inline]`-small; there is no `Timeouts` struct because the driver never
-polls a register (a timer fires or it does not). Errors are
-`ControllerGone` (a frame reading all ones), `Invalid(DeltaTooLarge)` and
-`Unsupported(NoRate | NoInterrupt)`.
+polls a register (a timer fires or it does not). Errors are `hw::Error`
+over an `errors!` vocabulary with no `Wait` block: `Gone` (a frame
+reading all ones), `Invalid(DeltaTooLarge)` and `Unsupported(NoRate |
+NoInterrupt)`.
+
+The IRQ context needs nothing but the timer: `take_irq(&self)` reads
+`ISTATUS`, masks a fired timer and returns whether it was this timer's, with
+no `hal`, no state and no logging, so `ArchTimer` is its own IRQ handle (one
+per CPU, like the registers). `regs::frame::CNTBASE` is the `hw::regs!` map
+of the `CNTBaseN` frame; the model takes its offsets from it.
 
 The model (`drivers/timer/arm-timer/model`) is a `CNTBaseN` frame: physical
 and virtual counters from virtual time (`sim::catch_up` at every access, so a read sees
@@ -60,7 +67,7 @@ vanished frame).
 | `clock` conversions | T1 | proptests `ticks_to_ns_matches_u128`, `ns_to_ticks_matches_u128`, `round_trip_never_undershoots` against `u128` reference arithmetic at arbitrary rates; known values. Not Kani: the claim is an equivalence of 64-bit division circuits, which CBMC did not settle in over three minutes even for one concrete rate (40+ minutes symbolic) |
 | `evtstream` | T3 | Kani `evtstream_divider_and_encoding` (every rate: the divider is Linux's rounding, the encoding fits the 4-bit field or uses `EVNTIS`); Linux examples |
 | `quirks` | T3 | Kani `broken_cval_is_xgene_potenza` (every MIDR); table lookups |
-| `ArchTimer` | T2 | scenario tests against the model: attach reads only; one-shot fires on time and the handler masks; deadlines and the `max_delta` limit; the physical timer and broken-`CVAL` widths; rate override and erratum flags; user access and the event stream through `CNTEL0ACR`; `wait_for` composed with the timer; faults (stuck counter never fires, zero frequency needs an override, vanished frame); proptest `oneshot_fires_exactly_at_delta` |
+| `ArchTimer` | T2 | scenario tests against the model: attach reads only; one-shot fires on time and the handler masks; deadlines and the `max_delta` limit; the physical timer and broken-`CVAL` widths; rate override and erratum flags; user access and the event stream through `CNTEL0ACR`; `hw::wait::until` composed with the timer; faults (stuck counter never fires, zero frequency needs an override, vanished frame); proptest `oneshot_fires_exactly_at_delta` |
 | Whole stack | T2+ | `arm_timer_wasm_demo` under `wasmtime`; `boot-qemu` `arm_timer_oneshot` on QEMU 11.1.2 (`CNTFRQ` 62.5 MHz, 57-bit counter, a 1 ms one-shot firing after ~1.27 ms of busy polling, masked by the handler, the event stream on and off); `gic_timer_irq` takes the timer's PPI 27 through the GIC |
 
 `scripts/kani.sh -p pure-arm-timer`: 4 harnesses. 26 driver tests (15 unit,
@@ -79,8 +86,8 @@ simulator ticked it, so a read between ticks returned a stale counter and
 | Operation | Time |
 |-----------|------|
 | `set_next_event` (CTL read, counter read, CVAL write, CTL write) | 1.45 ns |
-| `handle_irq`, fired (CTL read, CTL write) | 1.34 ns |
-| `handle_irq`, not ours (CTL read) | 1.18 ns |
+| `take_irq`, fired (CTL read, CTL write) | 1.34 ns |
+| `take_irq`, not ours (CTL read) | 1.18 ns |
 | `now_ns` (counter read + conversion) | 2.91 ns |
 | `ticks_to_ns` | 3.25 ns |
 | `ns_to_ticks` | 2.50 ns |

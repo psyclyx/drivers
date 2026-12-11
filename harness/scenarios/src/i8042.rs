@@ -50,7 +50,7 @@ pub fn keyboard_and_mouse(ctx: &mut Ctx) -> Result {
         "QEMU's firmware leaves translation on"
     );
 
-    let t = ctrl.config().timeouts;
+    let t = *ctrl.config();
     let mut kbd = Keyboard::new(!ctrl.is_direct());
     {
         let mut port = ctrl.kbd_port();
@@ -95,9 +95,12 @@ pub fn keyboard_and_mouse(ctx: &mut Ctx) -> Result {
         );
     }
 
-    // Nothing is typed or moved: the output buffer stays empty.
+    // Nothing is typed or moved: the output buffer stays empty. Read it the
+    // way an IRQ 1/12 handler would: the handle reads and acknowledges,
+    // the controller's owner classifies.
+    let irq = ctrl.irq_handle();
     let mut stray = 0;
-    while let Some(b) = ctrl.poll() {
+    while let Some(b) = ctrl.on_irq(irq.take_irq()) {
         stray += 1;
         let r = match b.port {
             Port::Kbd => kbd.receive_byte(b.rx()).is_some(),

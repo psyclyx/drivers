@@ -6,7 +6,9 @@
 use core::future::Future;
 use core::time::Duration;
 
-use hw::{DmaBuffer, Hal, Segment};
+use hw::Bound as WaitBound;
+use hw::time::{ms, us};
+use hw::{DmaBuffer, Segment};
 use scsi::Lun;
 use sim::{Sim, SimDma};
 use usb::config::Configuration;
@@ -32,14 +34,17 @@ pub const fn port_for(speed: Speed) -> u8 {
     if speed.is_superspeed() { 5 } else { 1 }
 }
 
-/// UAS timeouts short enough that timeout scenarios run in little
-/// virtual time.
-pub fn short_timeouts() -> Timeouts {
-    Timeouts {
-        command: Duration::from_millis(50),
-        tmf: Duration::from_millis(50),
-        drain: Duration::from_millis(100),
-        ..Timeouts::LINUX
+/// Linux's configuration with bounds short enough that timeout
+/// scenarios run in little virtual time.
+pub fn fast() -> Config {
+    Config {
+        timeouts: Timeouts {
+            command: WaitBound::new(ms(50), us(100)),
+            tmf: WaitBound::new(ms(50), us(100)),
+            drain: WaitBound::new(ms(100), us(100)),
+            ..Timeouts::LINUX
+        },
+        ..Config::LINUX
     }
 }
 
@@ -61,7 +66,7 @@ impl HostController for NoStreams {
     fn root_port_op(&mut self, port: u8, op: PortOp) -> Result<(), TransferError> {
         self.0.root_port_op(port, op)
     }
-    fn enable_device<H: Hal>(
+    fn enable_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         topology: Topology,
@@ -70,7 +75,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<DeviceHandle, TransferError>> {
         self.0.enable_device(hal, topology, speed, timeout)
     }
-    fn address_device_bsr<H: Hal>(
+    fn address_device_bsr<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -78,7 +83,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<(), TransferError>> {
         self.0.address_device_bsr(hal, dev, timeout)
     }
-    fn address_device<H: Hal>(
+    fn address_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -86,7 +91,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<u8, TransferError>> {
         self.0.address_device(hal, dev, timeout)
     }
-    fn set_ep0_max_packet<H: Hal>(
+    fn set_ep0_max_packet<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -95,7 +100,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<(), TransferError>> {
         self.0.set_ep0_max_packet(hal, dev, max_packet, timeout)
     }
-    fn control<H: Hal>(
+    fn control<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -105,7 +110,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<u32, TransferError>> {
         self.0.control(hal, dev, setup, data, timeout)
     }
-    fn configure_endpoints<H: Hal>(
+    fn configure_endpoints<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -114,7 +119,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<(), TransferError>> {
         self.0.configure_endpoints(hal, dev, endpoints, timeout)
     }
-    fn update_hub_device<H: Hal>(
+    fn update_hub_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -123,7 +128,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<(), TransferError>> {
         self.0.update_hub_device(hal, dev, info, timeout)
     }
-    fn reset_device<H: Hal>(
+    fn reset_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -131,7 +136,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<(), TransferError>> {
         self.0.reset_device(hal, dev, timeout)
     }
-    fn disable_device<H: Hal>(
+    fn disable_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -139,7 +144,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<(), TransferError>> {
         self.0.disable_device(hal, dev, timeout)
     }
-    fn reset_endpoint<H: Hal>(
+    fn reset_endpoint<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -148,7 +153,7 @@ impl HostController for NoStreams {
     ) -> impl Future<Output = Result<(), TransferError>> {
         self.0.reset_endpoint(hal, dev, endpoint, timeout)
     }
-    fn submit<H: Hal>(
+    fn submit<H: hw::Barrier>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -156,7 +161,7 @@ impl HostController for NoStreams {
     ) -> Result<(), TransferError> {
         self.0.submit(hal, dev, xfer)
     }
-    fn poll<H: Hal>(&mut self, hal: &H) -> bool {
+    fn poll<H: hw::Barrier>(&mut self, hal: &H) -> usb::Polled {
         self.0.poll(hal)
     }
     fn take_completion(&mut self, dev: DeviceHandle, endpoint: u8) -> Option<Completion> {
@@ -165,7 +170,7 @@ impl HostController for NoStreams {
     fn take_any_completion(&mut self) -> Option<Completion> {
         self.0.take_any_completion()
     }
-    fn cancel<H: Hal>(
+    fn cancel<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -173,6 +178,16 @@ impl HostController for NoStreams {
         timeout: Duration,
     ) -> impl Future<Output = Result<(), TransferError>> {
         self.0.cancel(hal, dev, endpoint, timeout)
+    }
+    fn cancel_transfer<H: hw::Sleep + hw::Barrier + hw::Diag>(
+        &mut self,
+        hal: &H,
+        dev: DeviceHandle,
+        endpoint: u8,
+        token: u32,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<bool, TransferError>> {
+        self.0.cancel_transfer(hal, dev, endpoint, token, timeout)
     }
     fn take_port_changes(&mut self) -> u64 {
         self.0.take_port_changes()
@@ -188,8 +203,6 @@ pub struct World<HC> {
     pub root: Hub,
     pub dev: Option<Device>,
     pub config: Option<Cfg>,
-    /// The configuration blob the parsed ranges point into.
-    pub blob: Vec<u8>,
     pub alts: [u8; 32],
     pub port: u8,
 }
@@ -222,7 +235,6 @@ pub fn world_with<HC: HostController>(
         root,
         dev: None,
         config: None,
-        blob: Vec::new(),
         alts: [0; 32],
         port,
     }
@@ -275,14 +287,10 @@ impl<HC: HostController> World<HC> {
                 &mut dev,
                 &mut self.scratch,
             ))?;
-            let len = usize::from(config.desc.total_length).min(self.scratch.len());
-            let mut blob = vec![0u8; len];
-            self.scratch.read_bytes(0, &mut blob);
-            self.blob = blob;
             self.dev = Some(dev);
             self.config = Some(config);
         }
-        self.dev.ok_or(usb::Error::Disconnected)
+        self.dev.ok_or(usb::error::DISCONNECTED)
     }
 
     /// `uas_probe`: bind UAS (or fall back to Bulk-Only).
@@ -290,13 +298,12 @@ impl<HC: HostController> World<HC> {
         let sim = self.sim.clone();
         let dev = self.dev.expect("bring_up first");
         let config = self.config.clone().expect("bring_up first");
-        sim.run(usb_uas::bind::<_, _, _, N, 8, 16>(
+        sim.run(usb_uas::bind::<_, _, N, 8, 16>(
             &mut self.host,
             &sim,
             &self.usb,
             &dev,
             &config,
-            &self.blob[..],
             &mut self.alts,
             cfg,
             (None, None),

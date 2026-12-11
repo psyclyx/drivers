@@ -48,7 +48,7 @@ use hda::wire::{
 use hw::{BusAddr, Instant};
 use sim::Ctx;
 use sim::regfile::DwordRegs;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Device, Presence, Width};
 
 /// Size of the register region (`intel-hda` BAR0 is 0x4000 with the
 /// 0x2000 alias; registers live below 0x200).
@@ -57,6 +57,46 @@ pub const BAR0_SIZE: usize = 0x4000;
 pub const MAX_STREAMS: usize = 8;
 /// FIFO size reported by `SD_FIFOSIZE` (QEMU `HDA_BUFFER_SIZE`).
 pub const FIFO_SIZE: u16 = 256;
+
+/// The register file's dword offsets, from the driver's `hda::regs` map
+/// (each named after the register at the dword's low address); the
+/// stream rows are offsets within a descriptor block.
+mod off {
+    use hda::regs::{self, sd};
+
+    pub(crate) const GCAP: usize = regs::GCAP.offset;
+    pub(crate) const OUTPAY: usize = regs::OUTPAY.offset;
+    pub(crate) const GCTL: usize = regs::GCTL.offset;
+    pub(crate) const WAKEEN: usize = regs::WAKEEN.offset;
+    pub(crate) const GSTS: usize = regs::GSTS.offset;
+    pub(crate) const LLCH: usize = regs::LLCH.offset;
+    pub(crate) const OUTSTRMPAY: usize = regs::OUTSTRMPAY.offset;
+    pub(crate) const INTCTL: usize = regs::INTCTL.offset;
+    pub(crate) const INTSTS: usize = regs::INTSTS.offset;
+    pub(crate) const WALLCLK: usize = regs::WALLCLK.offset;
+    pub(crate) const OLD_SSYNC: usize = regs::OLD_SSYNC.offset;
+    pub(crate) const SSYNC: usize = regs::SSYNC.offset;
+    pub(crate) const CORBLBASE: usize = regs::CORBLBASE.offset;
+    pub(crate) const CORBUBASE: usize = regs::CORBUBASE.offset;
+    pub(crate) const CORBWP: usize = regs::CORBWP.offset;
+    pub(crate) const CORBCTL: usize = regs::CORBCTL.offset;
+    pub(crate) const RIRBLBASE: usize = regs::RIRBLBASE.offset;
+    pub(crate) const RIRBUBASE: usize = regs::RIRBUBASE.offset;
+    pub(crate) const RIRBWP: usize = regs::RIRBWP.offset;
+    pub(crate) const RIRBCTL: usize = regs::RIRBCTL.offset;
+    pub(crate) const IC: usize = regs::IC.offset;
+    pub(crate) const IR: usize = regs::IR.offset;
+    pub(crate) const IRS: usize = regs::IRS.offset;
+    pub(crate) const DPLBASE: usize = regs::DPLBASE.offset;
+    pub(crate) const DPUBASE: usize = regs::DPUBASE.offset;
+    pub(crate) const SD_CTL: usize = sd::CTL.offset;
+    pub(crate) const SD_LPIB: usize = sd::LPIB.offset;
+    pub(crate) const SD_CBL: usize = sd::CBL.offset;
+    pub(crate) const SD_LVI: usize = sd::LVI.offset;
+    pub(crate) const SD_FIFOSIZE: usize = sd::FIFOSIZE.offset;
+    pub(crate) const SD_BDLPL: usize = sd::BDLPL.offset;
+    pub(crate) const SD_BDLPU: usize = sd::BDLPU.offset;
+}
 
 // ---------------------------------------------------------------------------
 // Codec descriptions
@@ -761,7 +801,7 @@ impl StreamModel {
 #[derive(Debug)]
 pub struct HdaModel {
     cfg: ModelConfig,
-    gone: bool,
+    presence: Presence,
     now: Instant,
     gctl: u32,
     crst_actual: bool,
@@ -818,7 +858,7 @@ impl HdaModel {
         let codecs = cfg.codecs.iter().cloned().map(VirtualCodec::new).collect();
         let mut m = Self {
             cfg,
-            gone: false,
+            presence: Presence::new(BAR0_SIZE),
             now: Instant::ZERO,
             gctl: 0,
             crst_actual: false,
@@ -915,7 +955,7 @@ impl HdaModel {
     }
     /// The device leaves the bus: every read returns all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
     /// Codec `cad`, if present.
     #[must_use]
@@ -1327,28 +1367,26 @@ impl HdaModel {
     }
 
     fn read_dword_inner(&mut self, offset: usize) -> u32 {
-        let st = self.streams.len() as u32;
         match offset {
-            0x00 => {
+            off::GCAP => {
                 let gcap = u32::from(self.cfg.addr64)
                     | (u32::from(self.cfg.input_streams) << 8)
                     | (u32::from(self.cfg.output_streams) << 12);
-                let _ = st;
                 gcap | (u32::from(self.cfg.version.1) << 16) | (u32::from(self.cfg.version.0) << 24)
             }
-            0x04 => u32::from(self.cfg.outpay) | (u32::from(self.cfg.inpay) << 16),
-            0x08 => self.gctl(),
-            0x0c => self.wake_en | (self.state_sts << 16),
-            0x10 | 0x14 => 0,
-            0x18 => 0x3c | (0x1d << 16),
-            0x20 => self.int_ctl,
-            0x24 => self.compute_intsts(),
-            0x30 => self.wallclk(),
-            0x34 => self.old_ssync,
-            0x38 => self.ssync,
-            0x40 => self.corb_lbase,
-            0x44 => self.corb_ubase,
-            0x48 => {
+            off::OUTPAY => u32::from(self.cfg.outpay) | (u32::from(self.cfg.inpay) << 16),
+            off::GCTL => self.gctl(),
+            off::WAKEEN => self.wake_en | (self.state_sts << 16),
+            off::GSTS | off::LLCH => 0,
+            off::OUTSTRMPAY => 0x3c | (0x1d << 16),
+            off::INTCTL => self.int_ctl,
+            off::INTSTS => self.compute_intsts(),
+            off::WALLCLK => self.wallclk(),
+            off::OLD_SSYNC => self.old_ssync,
+            off::SSYNC => self.ssync,
+            off::CORBLBASE => self.corb_lbase,
+            off::CORBUBASE => self.corb_ubase,
+            off::CORBWP => {
                 let rst = if self.corbrp_rst_stuck {
                     0
                 } else {
@@ -1356,31 +1394,31 @@ impl HdaModel {
                 };
                 (self.corb_wp & 0xff) | (((self.corb_rp & 0xff) | rst) << 16)
             }
-            0x4c => self.corb_ctl | (self.corb_sts << 8) | (0x42 << 16),
-            0x50 => self.rirb_lbase,
-            0x54 => self.rirb_ubase,
-            0x58 => (self.rirb_wp & 0xff) | ((self.rirb_cnt & 0xff) << 16),
-            0x5c => self.rirb_ctl | (self.rirb_sts << 8) | (0x42 << 16),
-            0x60 => self.icw,
-            0x64 => self.irr,
-            0x68 => self.ics,
-            0x70 => self.dp_lbase,
-            0x74 => self.dp_ubase,
+            off::CORBCTL => self.corb_ctl | (self.corb_sts << 8) | (0x42 << 16),
+            off::RIRBLBASE => self.rirb_lbase,
+            off::RIRBUBASE => self.rirb_ubase,
+            off::RIRBWP => (self.rirb_wp & 0xff) | ((self.rirb_cnt & 0xff) << 16),
+            off::RIRBCTL => self.rirb_ctl | (self.rirb_sts << 8) | (0x42 << 16),
+            off::IC => self.icw,
+            off::IR => self.irr,
+            off::IRS => self.ics,
+            off::DPLBASE => self.dp_lbase,
+            off::DPUBASE => self.dp_ubase,
             _ => match Self::stream_index(offset) {
                 Some((i, r)) if i < self.streams.len() => {
                     let s = &self.streams[i];
                     match r {
-                        0x00 => s.ctl,
-                        0x04 => s.lpib,
-                        0x08 => s.cbl,
-                        0x0c => s.lvi & 0xff,
-                        0x10 => {
+                        off::SD_CTL => s.ctl,
+                        off::SD_LPIB => s.lpib,
+                        off::SD_CBL => s.cbl,
+                        off::SD_LVI => s.lvi & 0xff,
+                        off::SD_FIFOSIZE => {
                             let fifos = if s.fmt != 0 { u32::from(FIFO_SIZE) } else { 0 };
                             fifos | (s.fmt << 16)
                         }
 
-                        0x18 => s.bdlpl,
-                        0x1c => s.bdlpu,
+                        off::SD_BDLPL => s.bdlpl,
+                        off::SD_BDLPU => s.bdlpu,
                         _ => 0,
                     }
                 }
@@ -1398,26 +1436,26 @@ impl HdaModel {
         let val = ((value as u32) << shift) & bits;
         // (wmask, wclear) per dword
         let (wmask, wclear): (u32, u32) = match base {
-            0x08 => (0x0103, 0),
-            0x0c => (0x7fff | (0x7fff << 16), 0x7fff << 16),
-            0x20 => (0xc000_00ff, 0),
-            0x24 => (0, 0),
-            0x34 | 0x38 => (0x3fff_ffff, 0),
-            0x40 | 0x50 => (0xffff_ff80, 0),
-            0x44 | 0x54 | 0x60 | 0x74 => (0xffff_ffff, 0),
-            0x48 => (0xff | (0x80ff << 16), 0),
-            0x4c => (0x03 | (0x01 << 8), 0x01 << 8),
-            0x58 => (0x8000 | (0xff << 16), 0),
-            0x5c => (0x07 | (0x05 << 8), 0x05 << 8),
-            0x68 => (0x0003, 0x0002),
-            0x70 => (0xffff_ff81, 0),
+            off::GCTL => (0x0103, 0),
+            off::WAKEEN => (0x7fff | (0x7fff << 16), 0x7fff << 16),
+            off::INTCTL => (0xc000_00ff, 0),
+            off::INTSTS => (0, 0),
+            off::OLD_SSYNC | off::SSYNC => (0x3fff_ffff, 0),
+            off::CORBLBASE | off::RIRBLBASE => (0xffff_ff80, 0),
+            off::CORBUBASE | off::RIRBUBASE | off::IC | off::DPUBASE => (0xffff_ffff, 0),
+            off::CORBWP => (0xff | (0x80ff << 16), 0),
+            off::CORBCTL => (0x03 | (0x01 << 8), 0x01 << 8),
+            off::RIRBWP => (0x8000 | (0xff << 16), 0),
+            off::RIRBCTL => (0x07 | (0x05 << 8), 0x05 << 8),
+            off::IRS => (0x0003, 0x0002),
+            off::DPLBASE => (0xffff_ff81, 0),
             _ => match Self::stream_index(base) {
                 Some((i, r)) if i < self.streams.len() => match r {
-                    0x00 => (0x1cff_001f, 0x1c00_0000),
-                    0x08 | 0x1c => (0xffff_ffff, 0),
-                    0x0c => (0xff, 0),
-                    0x10 => (0x7f7f << 16, 0),
-                    0x18 => (0xffff_ff80, 0),
+                    off::SD_CTL => (0x1cff_001f, 0x1c00_0000),
+                    off::SD_CBL | off::SD_BDLPU => (0xffff_ffff, 0),
+                    off::SD_LVI => (0xff, 0),
+                    off::SD_FIFOSIZE => (0x7f7f << 16, 0),
+                    off::SD_BDLPL => (0xffff_ff80, 0),
                     _ => (0, 0),
                 },
                 _ => (0, 0),
@@ -1430,7 +1468,7 @@ impl HdaModel {
         let m = wmask & bits;
         let apply = |cur: u32| ((cur & !m) | (val & m)) & !(val & wclear & bits);
         match base {
-            0x08 => {
+            off::GCTL => {
                 let old = self.gctl;
                 self.gctl = apply(old);
                 let want = self.gctl & 1 != 0;
@@ -1442,18 +1480,18 @@ impl HdaModel {
                     }
                 }
             }
-            0x0c => {
+            off::WAKEEN => {
                 let cur = self.wake_en | (self.state_sts << 16);
                 let new = apply(cur);
                 self.wake_en = new & 0xffff;
                 self.state_sts = new >> 16;
             }
-            0x20 => self.int_ctl = apply(self.int_ctl),
-            0x34 => self.old_ssync = apply(self.old_ssync),
-            0x38 => self.ssync = apply(self.ssync),
-            0x40 => self.corb_lbase = apply(self.corb_lbase),
-            0x44 => self.corb_ubase = apply(self.corb_ubase),
-            0x48 => {
+            off::INTCTL => self.int_ctl = apply(self.int_ctl),
+            off::OLD_SSYNC => self.old_ssync = apply(self.old_ssync),
+            off::SSYNC => self.ssync = apply(self.ssync),
+            off::CORBLBASE => self.corb_lbase = apply(self.corb_lbase),
+            off::CORBUBASE => self.corb_ubase = apply(self.corb_ubase),
+            off::CORBWP => {
                 let cur = (self.corb_wp & 0xff) | ((self.corb_rp & 0x80ff) << 16);
                 let new = apply(cur);
                 let new_wp = new & 0xff;
@@ -1470,16 +1508,16 @@ impl HdaModel {
                     self.corb_run(bus);
                 }
             }
-            0x4c => {
+            off::CORBCTL => {
                 let cur = self.corb_ctl | (self.corb_sts << 8);
                 let new = apply(cur);
                 self.corb_ctl = new & 0xff;
                 self.corb_sts = (new >> 8) & 0xff;
                 self.corb_run(bus);
             }
-            0x50 => self.rirb_lbase = apply(self.rirb_lbase),
-            0x54 => self.rirb_ubase = apply(self.rirb_ubase),
-            0x58 => {
+            off::RIRBLBASE => self.rirb_lbase = apply(self.rirb_lbase),
+            off::RIRBUBASE => self.rirb_ubase = apply(self.rirb_ubase),
+            off::RIRBWP => {
                 let cur = (self.rirb_wp & 0xff) | ((self.rirb_cnt & 0xff) << 16);
                 let new = apply(cur);
                 if new & 0x8000 != 0 {
@@ -1487,7 +1525,7 @@ impl HdaModel {
                 }
                 self.rirb_cnt = (new >> 16) & 0xff;
             }
-            0x5c => {
+            off::RIRBCTL => {
                 let cur = self.rirb_ctl | (self.rirb_sts << 8);
                 let old_sts = self.rirb_sts;
                 let new = apply(cur);
@@ -1499,31 +1537,31 @@ impl HdaModel {
                     self.corb_run(bus);
                 }
             }
-            0x60 => self.icw = apply(self.icw),
-            0x68 => {
+            off::IC => self.icw = apply(self.icw),
+            off::IRS => {
                 self.ics = apply(self.ics);
                 if self.ics & 1 != 0 {
                     self.corb_run(bus);
                 }
             }
-            0x70 => self.dp_lbase = apply(self.dp_lbase),
-            0x74 => self.dp_ubase = apply(self.dp_ubase),
+            off::DPLBASE => self.dp_lbase = apply(self.dp_lbase),
+            off::DPUBASE => self.dp_ubase = apply(self.dp_ubase),
             _ => {
                 if let Some((i, r)) = Self::stream_index(base)
                     && i < self.streams.len()
                 {
                     let s = &mut self.streams[i];
                     match r {
-                        0x00 => {
+                        off::SD_CTL => {
                             let old = s.ctl;
                             s.ctl = apply(old);
                             self.set_st_ctl(bus, i, old);
                         }
-                        0x08 => s.cbl = apply(s.cbl),
-                        0x0c => s.lvi = apply(s.lvi),
-                        0x10 => s.fmt = apply(s.fmt << 16) >> 16,
-                        0x18 => s.bdlpl = apply(s.bdlpl),
-                        0x1c => s.bdlpu = apply(s.bdlpu),
+                        off::SD_CBL => s.cbl = apply(s.cbl),
+                        off::SD_LVI => s.lvi = apply(s.lvi),
+                        off::SD_FIFOSIZE => s.fmt = apply(s.fmt << 16) >> 16,
+                        off::SD_BDLPL => s.bdlpl = apply(s.bdlpl),
+                        off::SD_BDLPU => s.bdlpu = apply(s.bdlpu),
                         _ => {}
                     }
                 }
@@ -1583,15 +1621,15 @@ impl DwordRegs for HdaModel {
 
 impl Device for HdaModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone || offset + width.bytes() > BAR0_SIZE {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         // BAR0 aliases the 0x2000 register block (intel_hda_realize).
         let offset = offset & 0x1fff;
         self.read_dwords(cx, offset, width)
     }
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone || offset + width.bytes() > BAR0_SIZE {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         let offset = offset & 0x1fff;
@@ -1635,40 +1673,37 @@ mod tests {
 
     #[test]
     fn reset_and_statests() {
-        let sim = Sim::new(
-            HdaModel::new(ModelConfig::qemu_duplex()),
-            BusAddr(0x1000_0000),
-        );
+        let sim = Sim::new(HdaModel::new(ModelConfig::qemu_duplex()), sim::DMA_BASE);
         let m = sim.mmio();
 
         assert_eq!(
-            m.read16(0x00),
+            m.read16(regs::GCAP.offset),
             0x4401,
             "GCAP like QEMU: 4 in, 4 out, 64-bit"
         );
-        assert_eq!(m.read8(0x03), 1);
-        assert_eq!(m.read32(0x08) & 1, 0, "in reset at power-on");
-        m.write8(0x08, 1);
-        assert_eq!(m.read32(0x08) & 1, 1);
-        assert_eq!(m.read16(0x0e), 1, "codec 0 present");
-        m.write16(0x0e, 0xff);
-        assert_eq!(m.read16(0x0e), 0, "RW1C");
+        assert_eq!(m.read8(regs::VMAJ.offset), 1);
+        assert_eq!(m.read32(regs::GCTL.offset) & 1, 0, "in reset at power-on");
+        m.write8(regs::GCTL.offset, 1);
+        assert_eq!(m.read32(regs::GCTL.offset) & 1, 1);
+        assert_eq!(m.read16(regs::STATESTS.offset), 1, "codec 0 present");
+        m.write16(regs::STATESTS.offset, 0xff);
+        assert_eq!(m.read16(regs::STATESTS.offset), 0, "RW1C");
         // byte write to RIRBCTL must not clear RIRBSTS bits in the same dword
         sim.with_device(|d, _| d.rirb_sts = 1);
-        m.write8(0x5c, 0x03);
-        assert_eq!(m.read8(0x5d), 1);
-        m.write8(0x5d, 0x01);
-        assert_eq!(m.read8(0x5d), 0);
+        m.write8(regs::RIRBCTL.offset, 0x03);
+        assert_eq!(m.read8(regs::RIRBSTS.offset), 1);
+        m.write8(regs::RIRBSTS.offset, 0x01);
+        assert_eq!(m.read8(regs::RIRBSTS.offset), 0);
         // CORBRP reset dance
-        m.write16(0x4a, 0x8000);
-        assert_eq!(m.read16(0x4a), 0x8000);
-        m.write16(0x4a, 0);
-        assert_eq!(m.read16(0x4a), 0);
+        m.write16(regs::CORBRP.offset, 0x8000);
+        assert_eq!(m.read16(regs::CORBRP.offset), 0x8000);
+        m.write16(regs::CORBRP.offset, 0);
+        assert_eq!(m.read16(regs::CORBRP.offset), 0);
         // a 16-bit CORBWP write must not disturb CORBRP
         sim.with_device(|d, _| d.corb_rp = 5);
-        m.write16(0x48, 7);
-        assert_eq!(m.read16(0x4a), 5);
-        assert_eq!(m.read32(0x24), 0);
+        m.write16(regs::CORBWP.offset, 7);
+        assert_eq!(m.read16(regs::CORBRP.offset), 5);
+        assert_eq!(m.read32(regs::INTSTS.offset), 0);
     }
 
     #[test]

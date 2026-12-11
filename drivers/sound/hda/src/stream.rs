@@ -16,11 +16,10 @@
 
 use core::time::Duration;
 
-use hw::wait::{WaitError, wait_bit};
-use hw::{DmaBuffer, Hal, Mmio, Segment, Window, log};
+use hw::{Barrier, Diag, DmaBuffer, Fence, Mmio, Segment, Sleep, Window, wait};
 
-use crate::ctrl::Timeouts;
-use crate::error::{Error, Invalid, Result};
+use crate::ctrl::{Irq, Timeouts, gone_or_ignore};
+use crate::error::{Invalid, Result, Wait};
 use crate::quirks::{DelayMethod, PositionMethod};
 use crate::regs::{self, SD_INT_MASK, SdCtl, SdSts, sd};
 use crate::wire::{BDL_ALIGN, BDL_ENTRY_SIZE, BdlEntry, StreamFormat};
@@ -601,78 +600,72 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
         }
     }
 
+    /// This stream's part of an interrupt the controller took
+    /// ([`Controller::take_irq`](crate::ctrl::Controller::take_irq) or an
+    /// [`IrqHandle`](crate::ctrl::IrqHandle)): if `INTSTS` had this
+    /// stream's bit, acknowledge `SD_STS` and say what it held
+    /// (`snd_hdac_bus_handle_stream_irq`); otherwise touch nothing.
+    /// Needs no `hal`: it neither waits nor logs.
+    #[inline]
+    pub fn on_irq(&self, irq: Irq) -> Option<StreamIrq> {
+        irq.stream(self.info.index).then(|| self.ack_irq())
+    }
+
     // ------------------------------------------------------------------
     // Reset / parameters / setup / cleanup
     // ------------------------------------------------------------------
 
     /// `snd_hdac_stream_reset`: stop, set `SRST`, wait for it to read set
     /// (300 us), optionally the DMA stop delay, clear `SRST`, wait for it
-    /// to read clear, zero the stream's position buffer entry. Timeouts
-    /// are logged, not fatal, as in Linux (`read_poll_timeout_atomic`'s
-    /// result is ignored there), except an all-ones register.
-    pub async fn reset<H: Hal, P: DmaBuffer>(
+    /// to read clear, zero the stream's position buffer entry. Linux
+    /// ignores both timeouts (`read_poll_timeout_atomic`'s result is
+    /// dropped); here they are `Event::Ignored`, and only an all-ones
+    /// register fails. Fences on entry and after zeroing the position
+    /// entry, as Linux's `writel()` does before the next register write.
+    pub async fn reset<H: Sleep + Barrier + Diag, P: DmaBuffer>(
         &mut self,
         hal: &H,
         posbuf: Option<&mut P>,
         t: &Timeouts,
     ) -> Result<()> {
+        hal.fence(Fence::DmaWrite);
         self.stop_sd();
         let was_running = self.ctl().is_set(SdCtl::RUN);
         self.update_ctl(0, SdCtl::SRST.mask() as u8);
-        match wait_bit(
+        let srst = hw::Field::bit(0);
+        let r = wait::bit(
             hal,
+            Wait::StreamResetSet,
             &self.regs,
             sd::CTL_B,
-            hw::Field::bit(0),
+            srst,
             true,
             t.stream_reset,
-            t.stream_reset_poll,
         )
-        .await
-        {
-            Ok(_) => {}
-            Err(WaitError::Gone) => return Err(Error::ControllerGone),
-            Err(WaitError::Timeout(_)) => {
-                log!(
-                    hal,
-                    Warn,
-                    "hda: stream {} did not enter reset",
-                    self.info.index
-                );
-            }
-        }
+        .await;
+        gone_or_ignore(hal, Wait::StreamResetSet, r)?;
         if was_running && !self.info.dma_stop_delay.is_zero() {
             hal.sleep(self.info.dma_stop_delay).await;
         }
         self.update_ctl(SdCtl::SRST.mask() as u8, 0);
-        match wait_bit(
+        let r = wait::bit(
             hal,
+            Wait::StreamResetClear,
             &self.regs,
             sd::CTL_B,
-            hw::Field::bit(0),
+            srst,
             false,
             t.stream_reset,
-            t.stream_reset_poll,
         )
-        .await
-        {
-            Ok(_) => {}
-            Err(WaitError::Gone) => return Err(Error::ControllerGone),
-            Err(WaitError::Timeout(_)) => {
-                log!(
-                    hal,
-                    Warn,
-                    "hda: stream {} did not leave reset",
-                    self.info.index
-                );
-            }
-        }
+        .await;
+        gone_or_ignore(hal, Wait::StreamResetClear, r)?;
         // "reset first position - may not be synced with hw at this time"
         if let Some(pb) = posbuf {
             let off = usize::from(self.info.index) * 8;
             if pb.len() >= off + 4 {
                 pb.write_u32_le(off, 0);
                 pb.sync_for_device(off, 4);
+                hal.fence(Fence::DmaWrite);
             }
         }
         self.prepared = false;
@@ -709,7 +702,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
     /// ("Once SDxFMT is set, the controller programs SDxFIFOS") and record
     /// it; a FIFO size timeout is logged, not fatal. The position buffer
     /// enable (`DPLBASE`) is the controller's (`Controller::setup_stream`).
-    pub async fn setup<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
+    pub async fn setup<H: Sleep + Barrier + Diag>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
         if self.frags == 0 {
             return Err(Invalid::PeriodGeometry {
                 buffer: self.bufsize,
@@ -717,6 +710,9 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
             }
             .into());
         }
+        // The BDL `set_params` wrote is published before the registers
+        // that point the engine at it (Linux `writel()`'s barrier).
+        hal.fence(Fence::DmaWrite);
         self.stop_sd();
         let mut val = self.ctl();
         val = val.with(SdCtl::STRM, u32::from(self.info.tag));
@@ -733,23 +729,16 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
         self.regs.write(sd::BDLPL, bdl as u32);
         self.regs.write(sd::BDLPU, (bdl >> 32) as u32);
         self.update_ctl(0, SD_INT_MASK);
-        // `wait_field` waits for equality; "non-zero" needs the probe form.
-        let polled = hw::wait_for(hal, t.fifo_size, t.fifo_size_poll, || {
-            let v: u16 = self.regs.read(sd::FIFOSIZE);
+        // "non-zero" is not one field value, so the probe form (Linux
+        // logs "polling SD_FIFOSIZE 0x%04x failed" at debug level and
+        // carries on with what it reads).
+        let w = &self.regs;
+        let polled = wait::until(hal, Wait::FifoSize, t.fifo_size, || {
+            let v: u16 = w.read(sd::FIFOSIZE);
             (v & regs::SD_FIFOSIZE_MASK != 0).then_some(v)
         })
         .await;
-        self.fifo_size = if let Ok(v) = polled {
-            v
-        } else {
-            log!(
-                hal,
-                Debug,
-                "hda: polling SD_FIFOSIZE failed on stream {}",
-                self.info.index
-            );
-            self.regs.read(sd::FIFOSIZE)
-        };
+        self.fifo_size = polled.unwrap_or_else(|_| self.regs.read(sd::FIFOSIZE));
         // "when LPIB delay correction gives a small negative value, we
         // ignore it; currently set the threshold statically to 64 frames"
         let frame_bytes = self.format.frame_bytes().unwrap_or(4);
@@ -966,7 +955,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
     }
 
     /// Give the BDL memory back.
-    pub fn into_bdl(self) -> D {
+    pub fn into_buffer(self) -> D {
         self.bdl
     }
 }
@@ -974,6 +963,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use hw::BusAddr;
     use hw::dma::HostDma;
     use std::vec;

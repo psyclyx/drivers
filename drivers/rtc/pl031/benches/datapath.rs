@@ -10,7 +10,7 @@ use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::ArrayMmio;
 use hw::amba::{AMBA_CID, PCELL_ID, PERIPH_ID};
 use pl031::wire::stv2::Stv2Time;
-use pl031::{Config, DateTime, Rtc};
+use pl031::{Config, Controller, RtcTime};
 
 type Regs = ArrayMmio<1024>;
 
@@ -24,12 +24,12 @@ fn regs(id: u32) -> Regs {
 }
 
 #[inline(never)]
-pub fn probe_handle_irq(rtc: &Rtc<&Regs>) -> bool {
-    rtc.handle_irq()
+pub fn probe_take_irq(rtc: &Controller<&Regs>) -> bool {
+    rtc.take_irq().alarm()
 }
 
 fn bench(c: &mut Criterion) {
-    let now = DateTime {
+    let now = RtcTime {
         year: 2026,
         month: 11,
         day: 14,
@@ -38,10 +38,22 @@ fn bench(c: &mut Criterion) {
         sec: 7,
     };
     let arm = regs(0x0004_1031);
-    let rtc = Rtc::new(&arm, Config::for_regs(&arm).unwrap()).unwrap();
+    let rtc = Controller::new(
+        &arm,
+        pl031::AmbaId::read_from(&arm)
+            .and_then(Config::for_amba)
+            .unwrap(),
+    )
+    .unwrap();
     arm.set_word(0x00, now.to_secs().cast_unsigned() as u32);
     let st = regs(0x0028_0031);
-    let rtc2 = Rtc::new(&st, Config::for_regs(&st).unwrap()).unwrap();
+    let rtc2 = Controller::new(
+        &st,
+        pl031::AmbaId::read_from(&st)
+            .and_then(Config::for_amba)
+            .unwrap(),
+    )
+    .unwrap();
     let e = Stv2Time::encode(&now, None).unwrap();
     st.set_word(0x00, e.time.0);
     st.set_word(0x30, e.bcd_year);
@@ -56,11 +68,11 @@ fn bench(c: &mut Criterion) {
     g.bench_function("handle_irq_fired", |b| {
         b.iter(|| {
             arm.set_word(0x18, 1);
-            black_box(probe_handle_irq(&rtc))
+            black_box(probe_take_irq(&rtc))
         });
     });
     g.bench_function("from_secs", |b| {
-        b.iter(|| black_box(DateTime::from_secs(black_box(1_794_541_567))));
+        b.iter(|| black_box(RtcTime::from_secs(black_box(1_794_541_567))));
     });
     g.bench_function("to_secs", |b| {
         b.iter(|| black_box(black_box(&now).to_secs()));

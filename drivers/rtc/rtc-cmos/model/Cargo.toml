@@ -16,6 +16,7 @@ model-of = "pure-rtc-cmos"
 
 [dependencies]
 hw.workspace = true
+rtc.workspace = true
 sim.workspace = true
 rtc-cmos.workspace = true
 

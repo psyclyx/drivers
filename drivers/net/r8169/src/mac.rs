@@ -3,49 +3,32 @@
 //! register words (`rtl_rar_set()`), and the link state decoded from
 //! `PHYstatus`.
 
-use crate::quirks::MacVersion;
-use crate::regs::{PhyStatus, rxcfg};
+use eth::crc::ether_crc;
+use eth::{Duplex, MacAddr, Speed};
 
-/// `ether_crc(len, data)`: the CRC-32 Ethernet uses for its multicast
-/// hash, `bitrev32(crc32_le(~0, data, len))` (`include/linux/crc32.h`):
-/// the reflected CRC with no final inversion, bit-reversed so the hash bits
-/// are the top ones.
-#[must_use]
-pub fn ether_crc(data: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    crc.reverse_bits()
-}
+use crate::chip::Chip;
+use crate::regs::{PhyStatus, rxcfg};
 
 /// The `MAR` bit of a multicast address: `eth_hw_addr_crc(ha) >> 26`
 /// (`rtl_set_rx_mode()`), always below 64.
 #[inline]
 #[must_use]
-pub fn mc_hash_bit(addr: &[u8; 6]) -> u32 {
+pub const fn mc_hash_bit(addr: &[u8; 6]) -> u32 {
     ether_crc(addr) >> 26
 }
 
 /// The `mc_filter[2]` words for a list of multicast addresses
 /// (`rtl_set_rx_mode()`): bit `hash` of the 64-bit filter, with the two
-/// dwords swapped and byte-reversed on everything after `VER_06`
-/// ("`mc_filter[0] = swab32(mc_filter[1])`").
+/// dwords swapped and byte-reversed on everything after `VER_06` (`swap`;
+/// "`mc_filter[0] = swab32(mc_filter[1])`").
 #[must_use]
-pub fn mc_filter(addrs: &[[u8; 6]], ver: MacVersion) -> [u32; 2] {
+pub fn mc_filter(addrs: &[[u8; 6]], swap: bool) -> [u32; 2] {
     let mut f = [0u32; 2];
     for a in addrs {
         let bit = mc_hash_bit(a);
         f[(bit >> 5) as usize] |= 1 << (bit & 31);
     }
-    if ver > MacVersion::V06 {
+    if swap {
         f = [f[1].swap_bytes(), f[0].swap_bytes()];
     }
     f
@@ -86,22 +69,22 @@ pub struct RxFilter {
     pub mc_filter: [u32; 2],
 }
 
-/// `rtl_set_rx_mode()` as a pure function. `VER_35` accepts all multicast
-/// unconditionally (its hash filter is broken).
+/// `rtl_set_rx_mode()` as a pure function. A chip whose hash filter is
+/// broken (`VER_35`, [`Chip::mc_hash_broken`]) accepts all multicast.
 #[must_use]
-pub fn rx_filter(mode: RxMode<'_>, ver: MacVersion) -> RxFilter {
+pub fn rx_filter(mode: RxMode<'_>, chip: &Chip) -> RxFilter {
     let mut rx_mode = rxcfg::ACCEPT_BROADCAST | rxcfg::ACCEPT_MY_PHYS | rxcfg::ACCEPT_MULTICAST;
     let mut mc = [u32::MAX; 2];
     if mode.promiscuous {
         rx_mode |= rxcfg::ACCEPT_ALL_PHYS;
     } else if !mode.multicast_enabled {
         rx_mode &= !rxcfg::ACCEPT_MULTICAST;
-    } else if mode.all_multicast || ver == MacVersion::V35 {
+    } else if mode.all_multicast || chip.mc_hash_broken {
         // accept all multicasts
     } else if mode.multicast.is_empty() {
         rx_mode &= !rxcfg::ACCEPT_MULTICAST;
     } else {
-        mc = mc_filter(mode.multicast, ver);
+        mc = mc_filter(mode.multicast, !chip.is_8169());
     }
     RxFilter {
         rx_mode,
@@ -147,48 +130,15 @@ pub const fn rar_exgmac_words(addr: &[u8; 6]) -> [(u16, u32); 4] {
     ]
 }
 
-/// `is_valid_ether_addr()`: not multicast (bit 0 of byte 0), not all zeros.
+/// `is_valid_ether_addr()`: not multicast, not all zeros.
 #[inline]
 #[must_use]
 pub const fn is_valid_ether_addr(a: &[u8; 6]) -> bool {
-    a[0] & 1 == 0 && !(a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0 && a[4] == 0 && a[5] == 0)
-}
-
-/// Link speed as the MAC reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Speed {
-    /// 10 Mb/s.
-    S10,
-    /// 100 Mb/s.
-    S100,
-    /// 1000 Mb/s.
-    S1000,
-}
-
-impl Speed {
-    /// In megabits per second.
-    #[must_use]
-    pub const fn mbps(self) -> u32 {
-        match self {
-            Speed::S10 => 10,
-            Speed::S100 => 100,
-            Speed::S1000 => 1000,
-        }
-    }
-}
-
-/// Duplex.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Duplex {
-    /// Half.
-    #[default]
-    Half,
-    /// Full.
-    Full,
+    MacAddr(*a).is_valid()
 }
 
 /// The link as `PHYstatus` reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkStatus {
     /// `LinkStatus`.
     pub up: bool,
@@ -203,16 +153,29 @@ pub struct LinkStatus {
     pub rx_pause: bool,
 }
 
+impl Default for LinkStatus {
+    /// Down.
+    fn default() -> Self {
+        Self {
+            up: false,
+            speed: None,
+            duplex: Duplex::Half,
+            tx_pause: false,
+            rx_pause: false,
+        }
+    }
+}
+
 impl LinkStatus {
     /// Decode `PHYstatus`.
     #[must_use]
     pub fn decode(s: PhyStatus) -> Self {
         let speed = if s.is_set(PhyStatus::SPEED_1000F) {
-            Some(Speed::S1000)
+            Some(Speed::M1000)
         } else if s.is_set(PhyStatus::SPEED_100) {
-            Some(Speed::S100)
+            Some(Speed::M100)
         } else if s.is_set(PhyStatus::SPEED_10) {
-            Some(Speed::S10)
+            Some(Speed::M10)
         } else {
             None
         };
@@ -233,6 +196,7 @@ impl LinkStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quirks::MacVersion;
     use proptest::prelude::*;
 
     /// The same CRC computed the other way round: the non-reflected
@@ -268,7 +232,7 @@ mod tests {
     #[test]
     fn rx_mode_follows_rtl_set_rx_mode() {
         let base = rxcfg::ACCEPT_BROADCAST | rxcfg::ACCEPT_MY_PHYS | rxcfg::ACCEPT_MULTICAST;
-        let f = rx_filter(RxMode::default(), MacVersion::V46);
+        let f = rx_filter(RxMode::default(), Chip::of(MacVersion::V46));
         assert_eq!(
             f.rx_mode,
             base & !rxcfg::ACCEPT_MULTICAST,
@@ -280,7 +244,7 @@ mod tests {
                 promiscuous: true,
                 ..RxMode::default()
             },
-            MacVersion::V46,
+            Chip::of(MacVersion::V46),
         );
         assert_eq!(f.rx_mode, base | rxcfg::ACCEPT_ALL_PHYS);
         let f = rx_filter(
@@ -288,7 +252,7 @@ mod tests {
                 all_multicast: true,
                 ..RxMode::default()
             },
-            MacVersion::V46,
+            Chip::of(MacVersion::V46),
         );
         assert_eq!((f.rx_mode, f.mc_filter), (base, [u32::MAX; 2]));
         // VER_35 behaves as ALLMULTI.
@@ -298,7 +262,7 @@ mod tests {
                 multicast: &addrs,
                 ..RxMode::default()
             },
-            MacVersion::V35,
+            Chip::of(MacVersion::V35),
         );
         assert_eq!(f.mc_filter, [u32::MAX; 2]);
         let f = rx_filter(
@@ -306,7 +270,7 @@ mod tests {
                 multicast_enabled: false,
                 ..RxMode::default()
             },
-            MacVersion::V46,
+            Chip::of(MacVersion::V46),
         );
         assert_eq!(f.rx_mode, base & !rxcfg::ACCEPT_MULTICAST);
         // One address sets exactly one bit; the 8168 swaps/reverses the words.
@@ -315,14 +279,14 @@ mod tests {
                 multicast: &addrs,
                 ..RxMode::default()
             },
-            MacVersion::V06,
+            Chip::of(MacVersion::V06),
         );
         let f46 = rx_filter(
             RxMode {
                 multicast: &addrs,
                 ..RxMode::default()
             },
-            MacVersion::V46,
+            Chip::of(MacVersion::V46),
         );
         assert_eq!(
             f6.mc_filter[0].count_ones() + f6.mc_filter[1].count_ones(),
@@ -353,15 +317,15 @@ mod tests {
             l,
             LinkStatus {
                 up: true,
-                speed: Some(Speed::S1000),
+                speed: Some(Speed::M1000),
                 duplex: Duplex::Full,
                 tx_pause: false,
                 rx_pause: false
             }
         );
-        assert_eq!(LinkStatus::decode(PhyStatus(0x0a)).speed, Some(Speed::S100));
+        assert_eq!(LinkStatus::decode(PhyStatus(0x0a)).speed, Some(Speed::M100));
         assert!(!LinkStatus::decode(PhyStatus(0)).up);
-        assert_eq!(Speed::S100.mbps(), 100);
+        assert_eq!(Speed::M100.mbps(), 100);
     }
 
     proptest! {
@@ -374,7 +338,7 @@ mod tests {
             prop_assert!(mc_hash_bit(&a) < 64);
             let (lo, hi) = rar_words(&a);
             prop_assert_eq!(mac_from_words(lo, hi), a);
-            let f = mc_filter(&[a], MacVersion::V06);
+            let f = mc_filter(&[a], false);
             prop_assert_eq!(f[0].count_ones() + f[1].count_ones(), 1);
         }
     }

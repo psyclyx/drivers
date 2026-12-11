@@ -20,7 +20,7 @@
 //!   reads, a seconds value that changes between the driver's two reads,
 //!   `VRT` clear, the device vanished.
 //!
-//! The model shares the calendar arithmetic (`rtc_cmos::wire::time`)
+//! The model shares the calendar arithmetic (`pure-rtc`)
 //! with the driver, as a model may share pure codecs; its BCD, 12-hour
 //! and alarm behaviour is written here independently so the two check
 //! each other.
@@ -32,39 +32,20 @@
 use std::time::Duration;
 
 use hw::Instant;
-use rtc_cmos::wire::time::{RtcTime, time64_to_tm};
-use sim::{Ctx, Device, Width};
-
-/// Register indices (the data sheet's numbering).
-const SECONDS: u8 = 0;
-const SECONDS_ALARM: u8 = 1;
-const MINUTES: u8 = 2;
-const MINUTES_ALARM: u8 = 3;
-const HOURS: u8 = 4;
-const HOURS_ALARM: u8 = 5;
-const DAY_OF_WEEK: u8 = 6;
-const DAY_OF_MONTH: u8 = 7;
-const MONTH: u8 = 8;
-const YEAR: u8 = 9;
-const REG_A: u8 = 10;
-const REG_B: u8 = 11;
-const REG_C: u8 = 12;
-const REG_D: u8 = 13;
-
-const A_UIP: u8 = 0x80;
-const A_DV: u8 = 0x70;
-const A_RS: u8 = 0x0f;
-const B_SET: u8 = 0x80;
-const B_PIE: u8 = 0x40;
-const B_AIE: u8 = 0x20;
-const B_UIE: u8 = 0x10;
-const B_DM: u8 = 0x04;
-const B_24H: u8 = 0x02;
-const C_IRQF: u8 = 0x80;
-const C_PF: u8 = 0x40;
-const C_AF: u8 = 0x20;
-const C_UF: u8 = 0x10;
-const D_VRT: u8 = 0x80;
+use rtc::RtcTime;
+// The driver's register numbers and bits (`regs`), under the data sheet's
+// short names; the behaviour below is the model's own.
+use rtc_cmos::regs::{
+    RTC_24H as B_24H, RTC_AF as C_AF, RTC_AIE as B_AIE, RTC_DAY_OF_MONTH as DAY_OF_MONTH,
+    RTC_DAY_OF_WEEK as DAY_OF_WEEK, RTC_DIV_CTL as A_DV, RTC_DM_BINARY as B_DM, RTC_HOURS as HOURS,
+    RTC_HOURS_ALARM as HOURS_ALARM, RTC_IRQF as C_IRQF, RTC_MINUTES as MINUTES,
+    RTC_MINUTES_ALARM as MINUTES_ALARM, RTC_MONTH as MONTH, RTC_PF as C_PF, RTC_PIE as B_PIE,
+    RTC_RATE_SELECT as A_RS, RTC_REG_A as REG_A, RTC_REG_B as REG_B, RTC_REG_C as REG_C,
+    RTC_REG_D as REG_D, RTC_SECONDS as SECONDS, RTC_SECONDS_ALARM as SECONDS_ALARM,
+    RTC_SET as B_SET, RTC_UF as C_UF, RTC_UIE as B_UIE, RTC_UIP as A_UIP, RTC_VRT as D_VRT,
+    RTC_YEAR as YEAR,
+};
+use sim::{Ctx, Device, Presence, Width};
 
 /// Static chip properties and the clock's starting point.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +148,7 @@ pub struct RtcModel {
     uip_reads: u32,
     race: u32,
     seconds_reads: u32,
-    gone: bool,
+    presence: Presence,
     stats: Stats,
 }
 
@@ -191,7 +172,7 @@ impl RtcModel {
             uip_reads: 0,
             race: 0,
             seconds_reads: 0,
-            gone: false,
+            presence: Presence::new(4),
             stats: Stats::default(),
             cfg,
         };
@@ -261,7 +242,7 @@ impl RtcModel {
     }
     /// Leave the bus: every read returns all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
 
     // -- encoding, the model's own -----------------------------------------
@@ -302,8 +283,8 @@ impl RtcModel {
     }
 
     fn fields(&self) -> (RtcTime, u8) {
-        let bd = time64_to_tm(self.time);
-        (bd.time, bd.wday)
+        let t = RtcTime::from_secs(self.time);
+        (t, t.weekday())
     }
 
     /// Rewrite the time shadows from `time`.
@@ -313,32 +294,32 @@ impl RtcModel {
         self.ram[MINUTES as usize] = self.enc(t.min);
         self.ram[HOURS as usize] = self.enc_hours(t.hour);
         self.ram[DAY_OF_WEEK as usize] = self.enc(wday + 1);
-        self.ram[DAY_OF_MONTH as usize] = self.enc(t.mday);
-        self.ram[MONTH as usize] = self.enc(t.mon + 1);
-        self.ram[YEAR as usize] = self.enc((t.year % 100) as u8);
+        self.ram[DAY_OF_MONTH as usize] = self.enc(t.day);
+        self.ram[MONTH as usize] = self.enc(t.month);
+        self.ram[YEAR as usize] = self.enc(t.year.rem_euclid(100) as u8);
         if let Some(c) = self.cfg.century_reg {
-            self.ram[c as usize] = self.enc((t.full_year() / 100) as u8);
+            self.ram[c as usize] = self.enc((t.year / 100).cast_unsigned() as u8);
         }
     }
 
     /// Recompute `time` from the shadows after the driver wrote one.
     fn absorb_shadow(&mut self) {
-        let year2 = self.dec(self.ram[YEAR as usize]) as u32;
+        let year2 = i32::from(self.dec(self.ram[YEAR as usize]));
         let century = self
             .cfg
             .century_reg
             .map_or(if year2 < 70 { 20 } else { 19 }, |c| {
-                self.dec(self.ram[c as usize]) as u32
+                i32::from(self.dec(self.ram[c as usize]))
             });
-        let t = RtcTime::civil(
-            (century * 100 + year2) as u16,
+        let t = RtcTime::new(
+            century * 100 + year2,
             self.dec(self.ram[MONTH as usize]),
             self.dec(self.ram[DAY_OF_MONTH as usize]),
             self.dec_hours(self.ram[HOURS as usize]),
             self.dec(self.ram[MINUTES as usize]),
             self.dec(self.ram[SECONDS as usize]),
         );
-        self.time = t.to_time64();
+        self.time = t.to_secs();
     }
 
     fn alarm_matches(&self) -> bool {
@@ -472,44 +453,14 @@ impl RtcModel {
     }
 }
 
-impl Device for RtcModel {
-    fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if width != Width::W8 {
-            self.stats.bad_width += 1;
-        }
-        if self.gone {
-            return width.mask();
-        }
-        let v = match offset {
-            1 => self.read_reg(self.index),
-            3 if self.bank2() => self.ram[128 + usize::from(self.index2 & 0x7f)],
-            _ => 0xff,
-        };
-        u64::from(v)
-    }
-
-    fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if width != Width::W8 {
-            self.stats.bad_width += 1;
-        }
-        if self.gone {
+impl RtcModel {
+    /// Run the clock up to `now` (from `cx.now()` at every access and
+    /// tick): one update per elapsed second, the periodic flag. The UIP
+    /// window is a function of `now`, so an access sees it exactly.
+    fn advance(&mut self, now: Instant) {
+        if now <= self.now {
             return;
         }
-        let v = value as u8;
-        match offset {
-            0 => self.index = v & 0x7f,
-            1 => self.write_reg(self.index, v),
-            2 if self.bank2() => self.index2 = v & 0x7f,
-            3 if self.bank2() => {
-                self.stats.writes += 1;
-                self.ram[128 + usize::from(self.index2 & 0x7f)] = v;
-            }
-            _ => self.stats.bad_writes += 1,
-        }
-    }
-
-    fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
-        let now = cx.now();
         self.now = now;
         let second = Duration::from_secs(1);
         if self.reg_b & B_SET != 0 {
@@ -534,20 +485,53 @@ impl Device for RtcModel {
             }
             self.next_pf = Some(n);
         }
-        let next_update = self.epoch + second;
-        // Wake at the start of the UIP window (so `now` is current when it
-        // opens; `uip_live` is computed from it) and at the update. Inside
-        // the window nothing changes until the update.
-        let uip_start = Instant::from_nanos(
-            next_update
-                .as_nanos()
-                .saturating_sub(self.cfg.uip_window.as_nanos() as u64),
-        );
-        let mut next = if now < uip_start {
-            uip_start
-        } else {
-            next_update
+    }
+}
+
+impl Device for RtcModel {
+    fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        self.advance(cx.now());
+        if width != Width::W8 {
+            self.stats.bad_width += 1;
+        }
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
+        }
+        let v = match offset {
+            1 => self.read_reg(self.index),
+            3 if self.bank2() => self.ram[128 + usize::from(self.index2 & 0x7f)],
+            _ => 0xff,
         };
+        u64::from(v)
+    }
+
+    fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        self.advance(cx.now());
+        if width != Width::W8 {
+            self.stats.bad_width += 1;
+        }
+        if !self.presence.is_present() {
+            return;
+        }
+        let v = value as u8;
+        match offset {
+            0 => self.index = v & 0x7f,
+            1 => self.write_reg(self.index, v),
+            2 if self.bank2() => self.index2 = v & 0x7f,
+            3 if self.bank2() => {
+                self.stats.writes += 1;
+                self.ram[128 + usize::from(self.index2 & 0x7f)] = v;
+            }
+            _ => self.stats.bad_writes += 1,
+        }
+    }
+
+    /// Ticked only for what raises the interrupt line between accesses:
+    /// the next update (`UF`, `AF`) and the next periodic flag.
+    fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
+        let now = cx.now();
+        self.advance(now);
+        let mut next = self.epoch + Duration::from_secs(1);
         if let Some(pf) = self.next_pf {
             next = next.min(pf);
         }
@@ -555,7 +539,7 @@ impl Device for RtcModel {
     }
 
     fn irq_asserted(&self) -> bool {
-        !self.gone && self.reg_c_value() & C_IRQF != 0
+        self.presence.is_present() && self.reg_c_value() & C_IRQF != 0
     }
 }
 
@@ -628,7 +612,7 @@ mod tests {
         }
         m.mmio_write(&mut bus, 0, Width::W8, u64::from(REG_B));
         m.mmio_write(&mut bus, 1, Width::W8, u64::from(B_DM));
-        assert_eq!(time64_to_tm(m.time()).time.hour, 23);
+        assert_eq!(RtcTime::from_secs(m.time()).hour, 23);
         assert_eq!(rd(&mut m, &mut bus, HOURS), 0x8b);
     }
 

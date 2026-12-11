@@ -131,22 +131,28 @@ bitfield! {
     }
 }
 
-/// CAPLENGTH (byte 0) and HCIVERSION (bytes 2-3) as one dword.
-pub const HC_CAPBASE: Reg<Capbase> = Reg::new(0x00);
-/// Structural Parameters 1.
-pub const HCSPARAMS1: Reg<Hcsparams1> = Reg::new(0x04);
-/// Structural Parameters 2.
-pub const HCSPARAMS2: Reg<Hcsparams2> = Reg::new(0x08);
-/// Structural Parameters 3.
-pub const HCSPARAMS3: Reg<Hcsparams3> = Reg::new(0x0c);
-/// Capability Parameters 1.
-pub const HCCPARAMS1: Reg<Hccparams1> = Reg::new(0x10);
-/// Doorbell Offset; bits 1:0 reserved (Linux `DBOFF_MASK`).
-pub const DBOFF: Reg<u32> = Reg::new(0x14);
-/// Runtime Register Space Offset; bits 4:0 reserved (Linux `RTSOFF_MASK`).
-pub const RTSOFF: Reg<u32> = Reg::new(0x18);
-/// Capability Parameters 2 (xHCI 1.1+).
-pub const HCCPARAMS2: Reg<Hccparams2> = Reg::new(0x1c);
+hw::regs! {
+    /// Capability registers (5.3), at the start of the BAR (Linux
+    /// `struct xhci_cap_regs`).
+    pub map XHCI_CAP {
+        /// CAPLENGTH (byte 0) and HCIVERSION (bytes 2-3) as one dword.
+        HC_CAPBASE: Capbase = 0x00;
+        /// Structural Parameters 1.
+        HCSPARAMS1: Hcsparams1 = 0x04;
+        /// Structural Parameters 2.
+        HCSPARAMS2: Hcsparams2 = 0x08;
+        /// Structural Parameters 3.
+        HCSPARAMS3: Hcsparams3 = 0x0c;
+        /// Capability Parameters 1.
+        HCCPARAMS1: Hccparams1 = 0x10;
+        /// Doorbell Offset; bits 1:0 reserved (Linux `DBOFF_MASK`).
+        DBOFF: u32 = 0x14;
+        /// Runtime Register Space Offset; bits 4:0 reserved (Linux `RTSOFF_MASK`).
+        RTSOFF: u32 = 0x18;
+        /// Capability Parameters 2 (xHCI 1.1+).
+        HCCPARAMS2: Hccparams2 = 0x1c;
+    }
+}
 
 /// Mask applied to DBOFF (bits 31:2 are the offset).
 pub const DBOFF_MASK: u32 = !0x3;
@@ -267,22 +273,37 @@ bitfield! {
     }
 }
 
-/// USB Command.
-pub const USBCMD: Reg<Usbcmd> = Reg::new(0x00);
-/// USB Status.
-pub const USBSTS: Reg<Usbsts> = Reg::new(0x04);
-/// Page Size: bit n set means a page size of `2^(n+12)` is supported.
-pub const PAGESIZE: Reg<u32> = Reg::new(0x08);
-/// Device Notification Control: bit n enables notification type n.
-pub const DNCTRL: Reg<u32> = Reg::new(0x14);
-/// Command Ring Control.
-pub const CRCR: Reg<Crcr> = Reg::new(0x18);
+hw::regs! {
+    /// Operational registers (5.4), from the operational base (BAR +
+    /// CAPLENGTH; Linux `struct xhci_op_regs`), with the port register sets
+    /// (5.4.8, `struct xhci_port_regs`) at 0x400.
+    pub map XHCI_OP {
+        /// USB Command.
+        USBCMD: Usbcmd = 0x00;
+        /// USB Status. Writes only acknowledge (RW1C).
+        USBSTS: Usbsts = 0x04, unordered;
+        /// Page Size: bit n set means a page size of `2^(n+12)` is supported.
+        PAGESIZE: u32 = 0x08;
+        /// Device Notification Control: bit n enables notification type n.
+        DNCTRL: u32 = 0x14, unordered;
+        /// Command Ring Control.
+        CRCR: Crcr = 0x18;
+        /// Device Context Base Address Array Pointer, 64-byte aligned.
+        DCBAAP: u64 = 0x30;
+        /// Configure.
+        CONFIG: Config = 0x38;
+        /// Port Status and Control, per root port (index = port id - 1).
+        PORTSC: Portsc = 0x400, array(255, 0x10), unordered;
+        /// Port Power Management Status and Control.
+        PORTPMSC: u32 = 0x404, array(255, 0x10), unordered;
+        /// Port Link Info.
+        PORTLI: Portli = 0x408, array(255, 0x10), unordered;
+        /// Port Hardware LPM Control.
+        PORTHLPMC: Porthlpmc = 0x40c, array(255, 0x10), unordered;
+    }
+}
 /// The low dword of Command Ring Control (the 32-bit `CRR` poll).
 pub const CRCR_LO: Reg<CrcrLo> = Reg::new(0x18);
-/// Device Context Base Address Array Pointer, 64-byte aligned.
-pub const DCBAAP: Reg<u64> = Reg::new(0x30);
-/// Configure.
-pub const CONFIG: Reg<Config> = Reg::new(0x38);
 
 /// The Device Notification Control bit Linux enables: Function Wake
 /// (`DEV_NOTE_FWAKE`), needed for USB 3 remote wake from U3.
@@ -561,8 +582,25 @@ pub fn port_regs<M: Mmio>(op: &M, port_id: u8) -> Window<&M> {
 // Runtime registers (5.5), offsets from the runtime base (RTSOFF).
 // ---------------------------------------------------------------------------
 
-/// Microframe Index, bits 13:0.
-pub const MFINDEX: Reg<u32> = Reg::new(0x00);
+hw::regs! {
+    /// Runtime registers (5.5), from the runtime base (RTSOFF; Linux
+    /// `struct xhci_run_regs`), with the interrupter register sets (5.5.2,
+    /// `struct xhci_intr_reg`) from 0x20.
+    pub map XHCI_RT {
+        /// Microframe Index, bits 13:0.
+        MFINDEX: u32 = 0x00;
+        /// Interrupter Management, per interrupter.
+        IMAN: Iman = 0x20, array(1024, 0x20), unordered;
+        /// Interrupter Moderation.
+        IMOD: Imod = 0x24, array(1024, 0x20), unordered;
+        /// Event Ring Segment Table Size.
+        ERSTSZ: u32 = 0x28, array(1024, 0x20);
+        /// Event Ring Segment Table Base Address.
+        ERSTBA: u64 = 0x30, array(1024, 0x20);
+        /// Event Ring Dequeue Pointer.
+        ERDP: Erdp = 0x38, array(1024, 0x20);
+    }
+}
 /// Offset of interrupter register set 0 from the runtime base.
 pub const IR_SET_BASE: usize = 0x20;
 /// Stride between interrupter register sets.
@@ -680,6 +718,16 @@ pub const fn doorbell_offset(slot: u8) -> usize {
 #[must_use]
 pub const fn doorbell_reg(slot: u8) -> Reg<Doorbell> {
     Reg::new(doorbell_offset(slot))
+}
+
+hw::regs! {
+    /// The doorbell array (5.6), from the doorbell base (DBOFF): doorbell 0
+    /// is the host controller's (the command ring), doorbell n slot n's.
+    /// A write publishes rings to the controller.
+    pub map XHCI_DB {
+        /// Doorbell register.
+        DB: Doorbell = 0x00, array(256, 4);
+    }
 }
 
 // ---------------------------------------------------------------------------

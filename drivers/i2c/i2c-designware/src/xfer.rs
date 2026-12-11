@@ -7,10 +7,11 @@
 //! Linux keeps the message array and the indices in `struct dw_i2c_dev`
 //! and runs the step from its interrupt. Here [`Transfer`] holds the
 //! indices and counters, and the messages are passed to every step, so
-//! the caller can run it from an interrupt handler ([`Transfer::isr`]) or
+//! the caller can run it from an interrupt ([`take_irq`] in the interrupt
+//! context, then [`Transfer::on_irq`] wherever the transfer lives) or
 //! a polling loop ([`Transfer::service`], what
 //! [`Controller::transfer`](crate::Controller) does between
-//! `Hal::sleep`s). A step never waits: it reads the interrupt status,
+//! `Sleep::sleep`s). A step never waits: it reads the interrupt status,
 //! clears what it read, drains the RX FIFO into the read buffers, and
 //! refills the TX FIFO with as many commands as the TX and RX FIFOs have
 //! room for.
@@ -19,7 +20,7 @@ use hw::Mmio;
 use i2c::{Buf, Msg, MsgFlags};
 
 use crate::abort::AbortSource;
-use crate::error::Error;
+use crate::error::{Error, Fault};
 use crate::regs::{
     DATA_CMD_READ, DATA_CMD_RESTART, DATA_CMD_STOP, DataCmd, IC_CLR_ACTIVITY, IC_CLR_GEN_CALL,
     IC_CLR_INTR, IC_CLR_RD_REQ, IC_CLR_RX_DONE, IC_CLR_RX_OVER, IC_CLR_RX_UNDER, IC_CLR_START_DET,
@@ -72,13 +73,37 @@ pub enum Progress {
     Gone,
 }
 
-/// Did an interrupt belong to this controller (`irqreturn_t`)?
+/// What the interrupt context found ([`take_irq`]): `irqreturn_t`, plus
+/// the pending bits to hand to the transfer's owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Irq {
     /// `IRQ_NONE`: disabled, nothing pending but `ACTIVITY`, or all ones.
     None,
-    /// `IRQ_HANDLED`, with the transfer's progress.
-    Handled(Progress),
+    /// `IRQ_HANDLED`: these unmasked interrupts are pending. The line has
+    /// been silenced (`IC_INTR_MASK` = 0) until the owner applies them
+    /// with [`Transfer::on_irq`] (`Controller::on_irq`), which clears
+    /// them, moves the transfer and unmasks again.
+    Pending(u32),
+}
+
+/// The register-only half of `i2c_dw_isr_master`: is the interrupt this
+/// controller's, which unmasked bits are pending, and silence the line
+/// (mask every interrupt) so a level-triggered source stops firing until
+/// the transfer's owner runs [`Transfer::on_irq`]. Reads `IC_ENABLE`,
+/// `IC_RAW_INTR_STAT` and `IC_INTR_MASK`; writes `IC_INTR_MASK`. Holds no
+/// transfer state, so it can run in an interrupt context while the
+/// controller value is elsewhere.
+// linux: i2c_dw_isr_master()
+#[inline]
+pub fn take_irq<M: Mmio>(regs: &M) -> Irq {
+    let enabled = regs.read(IC_ENABLE).0;
+    let raw = regs.read(IC_RAW_INTR_STAT).0;
+    if enabled == 0 || raw & !INTR_ACTIVITY == 0 || raw == u32::MAX {
+        return Irq::None;
+    }
+    let mask = regs.read(IC_INTR_MASK).0;
+    regs.write(IC_INTR_MASK, Intr(0));
+    Irq::Pending(raw & mask)
 }
 
 /// One transfer in flight: the indices and counters Linux keeps in
@@ -205,19 +230,19 @@ impl Transfer {
     /// STOP, an abort (decoded), messages left over, or success.
     pub fn outcome(&self) -> Result<(), Error> {
         if self.msg_err {
-            return Err(Error::SpuriousStop);
+            return Err(Fault::SpuriousStop.into());
         }
         if let Some(len) = self.overflow {
-            return Err(Error::BlockOverflow { len });
+            return Err(Fault::BlockOverflow { len }.into());
         }
         let in_progress = self.status & (STATUS_WRITE_IN_PROGRESS | STATUS_READ_IN_PROGRESS);
         if !self.cmd_err && in_progress == 0 {
             return Ok(());
         }
         if self.cmd_err {
-            return Err(Error::Abort(AbortSource(self.abort_source)));
+            return Err(Fault::Abort(AbortSource(self.abort_source)).into());
         }
-        Err(Error::Incomplete)
+        Err(Fault::Incomplete.into())
     }
 
     /// `__i2c_dw_write_intr_mask`.
@@ -228,14 +253,12 @@ impl Transfer {
         self.sw_mask = mask;
     }
 
-    /// `__i2c_dw_read_intr_mask`.
+    /// `__i2c_dw_read_intr_mask`: the mask the transfer wants (kept in
+    /// software in every mode, so it survives [`take_irq`] silencing the
+    /// hardware mask).
     #[inline(always)]
-    fn read_intr_mask<M: Mmio>(&self, regs: &M, geo: &Geometry) -> u32 {
-        if geo.polling {
-            self.sw_mask
-        } else {
-            regs.read(IC_INTR_MASK).0
-        }
+    fn read_intr_mask(&self) -> u32 {
+        self.sw_mask
     }
 
     /// The tail of `i2c_dw_xfer_init`, after the caller has disabled the
@@ -270,31 +293,34 @@ impl Transfer {
         self.write_intr_mask(regs, geo, INTR_MASTER_MASK);
     }
 
-    /// `i2c_dw_read_clear_intrbits`: the pending (unmasked) interrupts,
-    /// each cleared through its own `IC_CLR_*` register (never
-    /// `IC_CLR_INTR`, which would lose an interrupt raised in between),
+    /// The pending interrupts as `i2c_dw_read_clear_intrbits` selects them:
+    /// `IC_RAW_INTR_STAT` under the software mask when polling,
+    /// `IC_INTR_STAT` otherwise. `None` if the status read all ones.
+    #[inline]
+    fn read_stat<M: Mmio>(&self, regs: &M, geo: &Geometry) -> Option<u32> {
+        let s = if geo.polling {
+            regs.read(IC_RAW_INTR_STAT).0
+        } else {
+            regs.read(IC_INTR_STAT).0
+        };
+        if s == u32::MAX {
+            None
+        } else if geo.polling {
+            Some(s & self.sw_mask)
+        } else {
+            Some(s)
+        }
+    }
+
+    /// `i2c_dw_read_clear_intrbits`' clearing: each pending interrupt in
+    /// `stat` through its own `IC_CLR_*` register (never `IC_CLR_INTR`,
+    /// which would lose an interrupt raised in between),
     /// `IC_TX_ABRT_SOURCE` saved before `IC_CLR_TX_ABRT` clears it, and
     /// `STOP_DET` left pending while reads are outstanding and `RX_FULL`
-    /// is not. `None` if the status read all ones.
+    /// is not.
     // linux: i2c_dw_read_clear_intrbits()
     #[inline]
-    pub fn read_clear_intrbits<M: Mmio>(&mut self, regs: &M, geo: &Geometry) -> Option<u32> {
-        let stat = if geo.polling {
-            let raw = regs.read(IC_RAW_INTR_STAT).0;
-            if raw == u32::MAX {
-                return None;
-            }
-            raw & self.sw_mask
-        } else {
-            let s = regs.read(IC_INTR_STAT).0;
-            if s == u32::MAX {
-                return None;
-            }
-            s
-        };
-        if stat == 0 {
-            return Some(0);
-        }
+    pub fn clear_intrbits<M: Mmio>(&mut self, regs: &M, stat: u32) {
         if stat & INTR_RX_UNDER != 0 {
             let _ = regs.read(IC_CLR_RX_UNDER);
         }
@@ -326,7 +352,15 @@ impl Transfer {
         if stat & INTR_GEN_CALL != 0 {
             let _ = regs.read(IC_CLR_GEN_CALL);
         }
-        Some(stat)
+    }
+
+    #[inline(always)]
+    const fn progress(&self) -> Progress {
+        if self.done {
+            Progress::Done
+        } else {
+            Progress::Pending
+        }
     }
 
     /// One polling step (`i2c_dw_wait_transfer`'s `ACCESS_POLLING` loop
@@ -336,43 +370,40 @@ impl Transfer {
         if self.done {
             return Progress::Done;
         }
-        let Some(stat) = self.read_clear_intrbits(regs, geo) else {
+        let Some(stat) = self.read_stat(regs, geo) else {
             return Progress::Gone;
         };
         if stat != 0 {
+            self.clear_intrbits(regs, stat);
             self.process(regs, geo, msgs, stat);
         }
-        if self.done {
-            Progress::Done
-        } else {
-            Progress::Pending
-        }
+        self.progress()
     }
 
-    /// The interrupt handler (`i2c_dw_isr_master`): not ours if the
-    /// controller is disabled, nothing but `ACTIVITY` is raised, or the
-    /// status reads all ones; an interrupt with no transfer active is
-    /// acknowledged and masked.
+    /// Apply what [`take_irq`] found (the rest of `i2c_dw_isr_master`):
+    /// clear the pending interrupts, move the transfer, and unmask what it
+    /// still wants (`take_irq` masked everything). An interrupt with no
+    /// transfer active is acknowledged and left masked. Sync, never waits.
     // linux: i2c_dw_isr_master()
-    pub fn isr<M: Mmio>(&mut self, regs: &M, geo: &Geometry, msgs: &mut [Msg<'_>]) -> Irq {
-        let enabled = regs.read(IC_ENABLE).0;
-        let raw = regs.read(IC_RAW_INTR_STAT).0;
-        if enabled == 0 || raw & !INTR_ACTIVITY == 0 || raw == u32::MAX {
-            return Irq::None;
-        }
-        let Some(stat) = self.read_clear_intrbits(regs, geo) else {
-            return Irq::None;
+    pub fn on_irq<M: Mmio>(
+        &mut self,
+        regs: &M,
+        geo: &Geometry,
+        msgs: &mut [Msg<'_>],
+        irq: Irq,
+    ) -> Progress {
+        let Irq::Pending(stat) = irq else {
+            return self.progress();
         };
+        self.clear_intrbits(regs, stat);
         if self.status & STATUS_ACTIVE == 0 {
             self.write_intr_mask(regs, geo, 0);
-            return Irq::Handled(Progress::Pending);
+            return self.progress();
         }
         self.process(regs, geo, msgs, stat);
-        Irq::Handled(if self.done {
-            Progress::Done
-        } else {
-            Progress::Pending
-        })
+        let m = self.sw_mask;
+        self.write_intr_mask(regs, geo, m);
+        self.progress()
     }
 
     /// `i2c_dw_process_transfer`.
@@ -405,7 +436,7 @@ impl Transfer {
             self.done = true;
         } else if geo.intr_mask_quirk {
             // "Workaround to trigger pending interrupt".
-            let m = self.read_intr_mask(regs, geo);
+            let m = self.read_intr_mask();
             self.write_intr_mask(regs, geo, 0);
             self.write_intr_mask(regs, geo, m);
         }
@@ -563,7 +594,7 @@ impl Transfer {
                     len = total;
                     // "re-enable TX_EMPTY interrupt to resume the SMBUS
                     // transaction".
-                    let m = self.read_intr_mask(regs, geo) | INTR_TX_EMPTY;
+                    let m = self.read_intr_mask() | INTR_TX_EMPTY;
                     self.write_intr_mask(regs, geo, m);
                 }
                 if let Buf::Read(b) = &mut msgs[idx].buf
@@ -653,7 +684,7 @@ mod tests {
         m.set_word(IC_TX_ABRT_SOURCE.offset, 1);
         m.set_word(IC_RAW_INTR_STAT.offset, INTR_TX_ABRT | INTR_STOP_DET);
         assert_eq!(x.service(&m, &GEO, &mut msgs), Progress::Done);
-        assert_eq!(x.outcome(), Err(Error::Abort(AbortSource(1))));
+        assert_eq!(x.outcome(), Err(Fault::Abort(AbortSource(1)).into()));
         assert_eq!(x.sw_mask(), 0);
         m.set_word(IC_RAW_INTR_STAT.offset, u32::MAX);
         let mut y = Transfer::new(1);
@@ -674,22 +705,33 @@ mod tests {
         assert_eq!(x.write_index(), 0); // 8 of 20 queued
         m.set_word(IC_RAW_INTR_STAT.offset, INTR_STOP_DET);
         assert_eq!(x.service(&m, &GEO, &mut msgs), Progress::Done);
-        assert_eq!(x.outcome(), Err(Error::SpuriousStop));
-        // ISR: disabled controller is not ours.
+        assert_eq!(x.outcome(), Err(Fault::SpuriousStop.into()));
+        // take_irq: a disabled controller is not ours, nor is ACTIVITY alone.
         let mut y = Transfer::new(1);
         m.set_word(IC_ENABLE.offset, 0);
-        assert_eq!(y.isr(&m, &GEO, &mut msgs), Irq::None);
+        assert_eq!(take_irq(&m), Irq::None);
         m.set_word(IC_ENABLE.offset, 1);
         m.set_word(IC_RAW_INTR_STAT.offset, INTR_ACTIVITY);
-        assert_eq!(y.isr(&m, &GEO, &mut msgs), Irq::None);
-        // Not active: acknowledged and masked.
-        m.set_word(IC_RAW_INTR_STAT.offset, INTR_TX_EMPTY);
+        assert_eq!(take_irq(&m), Irq::None);
+        // Ours: the unmasked bits, and the line silenced.
+        m.set_word(IC_RAW_INTR_STAT.offset, INTR_TX_EMPTY | INTR_RX_FULL);
+        m.set_word(IC_INTR_MASK.offset, INTR_TX_EMPTY);
+        let irq = take_irq(&m);
+        assert_eq!(irq, Irq::Pending(INTR_TX_EMPTY));
+        assert_eq!(m.word(IC_INTR_MASK.offset), 0);
+        // Not active: acknowledged and left masked.
         let geo = Geometry {
             polling: false,
             ..GEO
         };
-        m.set_word(IC_INTR_STAT.offset, INTR_TX_EMPTY);
-        assert_eq!(y.isr(&m, &geo, &mut msgs), Irq::Handled(Progress::Pending));
+        assert_eq!(y.on_irq(&m, &geo, &mut msgs, irq), Progress::Pending);
         assert_eq!(m.word(IC_INTR_MASK.offset), 0);
+        // Active: moved and unmasked again with what the transfer wants.
+        y.program(&m, &geo, &msgs);
+        m.set_word(IC_INTR_MASK.offset, 0);
+        assert_eq!(y.on_irq(&m, &geo, &mut msgs, irq), Progress::Pending);
+        assert_eq!(y.write_index(), 0);
+        assert_eq!(m.word(IC_INTR_MASK.offset), y.sw_mask());
+        assert_ne!(y.sw_mask(), 0);
     }
 }

@@ -3,21 +3,21 @@
 //!
 //! | Here | Linux |
 //! |------|-------|
-//! | [`Config::for_pci`], [`Config::for_pci_config`] | `i2c_dw_pci_probe` / `intel_lpss_pci_probe` + `dw_i2c_plat_probe` table and property handling |
+//! | [`Config::for_pci`] | `i2c_dw_pci_probe` / `intel_lpss_pci_probe` + `dw_i2c_plat_probe` table and property handling |
 //! | [`Controller::new`] | `i2c_dw_init_regmap`, `i2c_dw_set_sda_hold`, `i2c_dw_set_fifo_size`, `i2c_dw_probe_master` (reads only) |
 //! | [`Controller::init`] | `i2c_dw_init` (+ `i2c_dw_probe`'s interrupt mask) |
 //! | [`Controller::disable`] | `i2c_dw_disable` (`__i2c_dw_disable`'s abort and disable loops) |
 //! | [`Controller::transfer`](i2c::I2c::transfer) | `__i2c_transfer`'s retries → `i2c_dw_xfer_common` → `__i2c_dw_xfer_one_part` |
-//! | [`Controller::begin`], [`Controller::service`], [`Controller::isr`], [`Controller::end`] | the same split for a caller with an interrupt line |
+//! | [`Controller::begin`], [`Controller::service`], [`IrqHandle::take_irq`] + [`Controller::on_irq`], [`Controller::end`] | the same split for a caller with an interrupt line (`i2c_dw_isr_master`) |
 //! | [`Controller::recover`] | `i2c_dw_init` after the caller's `i2c_recover_bus`; SDA-stuck recovery |
 
-use core::time::Duration;
-
-use hw::{Hal, Mmio, PciConfig, PciId, log, wait_bit, wait_for};
+use hw::time::{ms, s, us};
+use hw::wait::{self, Waited};
+use hw::{Bound, Diag, Mmio, PciKey, Sleep, log};
 use i2c::{Adapter, ErrorKind, Func, I2c, Msg, MsgFlags};
 
 use crate::abort::Cause;
-use crate::error::{Error, Invalid, Result, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::quirks::{self, Board, Flags, TXGBE_RX_FIFO_DEPTH, TXGBE_TX_FIFO_DEPTH};
 use crate::regs::{
     self, COMP_TYPE_VALUE, CompParam1, Con, Enable, IC_COMP_PARAM_1, IC_COMP_TYPE, IC_COMP_VERSION,
@@ -31,65 +31,41 @@ use crate::timing::{
 };
 use crate::xfer::{self, Geometry, Irq, Progress, Transfer};
 
-/// Every bounded wait and fixed delay the driver performs, with Linux's
-/// values. A bound `x` is polled every `x_poll`.
+/// Every bounded wait the driver performs, with Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// A whole transfer (`adapter.timeout`, `HZ` by default in
-    /// `i2c_register_adapter`); also bounds `__i2c_transfer`'s retries.
-    pub transfer: Duration,
-    /// How often the polling loop runs the service step
-    /// (`i2c_dw_wait_transfer`: `usleep_range(3, 25)`).
-    pub transfer_poll: Duration,
+    /// `i2c_register_adapter`; also bounds `__i2c_transfer`'s retries),
+    /// serviced every 3 µs (`i2c_dw_wait_transfer`: `usleep_range(3, 25)`).
+    pub transfer: Bound,
     /// `IC_STATUS.ACTIVITY` to clear before a transfer
-    /// (`i2c_dw_wait_bus_not_busy`: 20 × `DW_IC_BUSY_POLL_TIMEOUT_US`).
-    pub bus_idle: Duration,
-    /// Poll interval for the above (`DW_IC_BUSY_POLL_TIMEOUT_US`, 1 ms).
-    pub bus_idle_poll: Duration,
+    /// (`i2c_dw_wait_bus_not_busy`: 20 × `DW_IC_BUSY_POLL_TIMEOUT_US`,
+    /// polled every 1 ms).
+    pub bus_idle: Bound,
     /// `IC_STATUS.MASTER_ACTIVITY` to clear after the transfer
-    /// (`i2c_dw_is_controller_active`: 20 ms).
-    pub controller_idle: Duration,
-    /// Poll interval for the above (1100 µs).
-    pub controller_idle_poll: Duration,
+    /// (`i2c_dw_is_controller_active`: 20 ms, every 1100 µs).
+    pub controller_idle: Bound,
     /// `IC_ENABLE.ABORT` to self-clear (`__i2c_dw_disable`:
-    /// 10 × `DW_IC_ABORT_TIMEOUT_US`).
-    pub abort: Duration,
-    /// Poll interval for the above (`DW_IC_ABORT_TIMEOUT_US`, 10 µs).
-    pub abort_poll: Duration,
+    /// 10 × `DW_IC_ABORT_TIMEOUT_US`, every 10 µs).
+    pub abort: Bound,
     /// `IC_ENABLE_STATUS.IC_EN` to clear (`__i2c_dw_disable`: 100 retries
     /// of `usleep_range(25, 250)`, at least 2.5 ms).
-    pub disable: Duration,
-    /// Poll interval for the above (25 µs).
-    pub disable_poll: Duration,
+    pub disable: Bound,
     /// `IC_ENABLE.SDA_STUCK_RECOVERY_ENABLE` to self-clear (not in Linux;
     /// the databook's recovery clocks at most 9 SCL pulses per attempt).
-    pub sda_recovery: Duration,
-    /// Poll interval for the above.
-    pub sda_recovery_poll: Duration,
+    pub sda_recovery: Bound,
 }
 
 impl Timeouts {
     /// The Linux values.
     pub const LINUX: Self = Self {
-        transfer: Duration::from_secs(1),
-        transfer_poll: Duration::from_micros(3),
-        bus_idle: Duration::from_millis(20),
-        bus_idle_poll: Duration::from_millis(1),
-        controller_idle: Duration::from_millis(20),
-        controller_idle_poll: Duration::from_micros(1100),
-        abort: Duration::from_micros(100),
-        abort_poll: Duration::from_micros(10),
-        disable: Duration::from_micros(2500),
-        disable_poll: Duration::from_micros(25),
-        sda_recovery: Duration::from_millis(10),
-        sda_recovery_poll: Duration::from_micros(100),
+        transfer: Bound::new(s(1), us(3)),
+        bus_idle: Bound::new(ms(20), ms(1)),
+        controller_idle: Bound::new(ms(20), us(1100)),
+        abort: Bound::new(us(100), us(10)),
+        disable: Bound::new(us(2500), us(25)),
+        sda_recovery: Bound::new(ms(10), us(100)),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// `adap->retries` (`i2c_dw_probe`): attempts after the first while the
@@ -229,14 +205,8 @@ impl Config {
     /// (`i2c_designware_pci_ids[]`, then the LPSS I2C rows); `None` if
     /// neither driver binds it.
     #[must_use]
-    pub fn for_pci(id: PciId) -> Option<Self> {
-        quirks::board_for(id).map(Self::for_board)
-    }
-
-    /// [`for_pci`](Self::for_pci) with the id read from configuration
-    /// space.
-    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Option<Self> {
-        Self::for_pci(PciId::read_from(cfg))
+    pub fn for_pci(key: PciKey) -> Option<Self> {
+        quirks::board_for(key).map(Self::for_board)
     }
 
     /// With another bus speed (an `I2cSerialBus` or `clock-frequency`
@@ -316,6 +286,9 @@ pub struct HwInfo {
     pub timings: MasterTimings,
     /// `IC_SDA_HOLD` to program (0 = leave it).
     pub sda_hold: u32,
+    /// A hold time was asked for on a controller too old to have
+    /// `IC_SDA_HOLD` (`i2c_dw_set_sda_hold`'s warning).
+    pub sda_hold_too_old: bool,
     /// `dev->master_cfg` (`IC_CON`).
     pub master_cfg: Con,
     /// `i2c_dw_func`.
@@ -353,7 +326,7 @@ impl<M: Mmio> Controller<M> {
         cfg.validate()?;
         let ty = regs.read(IC_COMP_TYPE);
         if ty == u32::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         if ty != COMP_TYPE_VALUE {
             return Err(Error::Unsupported(if ty == COMP_TYPE_VALUE.swap_bytes() {
@@ -427,10 +400,10 @@ impl<M: Mmio> Controller<M> {
             },
             timings,
             sda_hold: hold.value,
+            sda_hold_too_old: hold.too_old,
             master_cfg: master,
             functionality: func,
         };
-        let _ = hold.too_old; // reported by `init`'s log
         Ok(Self {
             regs,
             cfg,
@@ -477,7 +450,7 @@ impl<M: Mmio> Controller<M> {
     /// `i2c_dw_probe` does. Also the handoff from firmware: a controller
     /// left enabled or holding the bus is aborted and disabled first.
     // linux: i2c_dw_init(), i2c_dw_write_timings(), i2c_dw_configure_mode()
-    pub async fn init<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+    pub async fn init<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.disable_inner(hal).await?;
         let r = &self.regs;
         r.write(IC_SMBUS_INTR_MASK, 0);
@@ -495,13 +468,16 @@ impl<M: Mmio> Controller<M> {
         r.write(IC_RX_TL, 0);
         r.write(IC_CON, self.hw.master_cfg);
         self.write_intr_mask(0);
+        if self.hw.sda_hold_too_old {
+            log!(hal, Warn, "Hardware too old to adjust SDA hold time.");
+        }
         if self.hw.timings.hs_fallback {
-            log!(hal, Error, "i2c-designware: High Speed not supported!");
+            log!(hal, Error, "High Speed not supported!");
         }
         log!(
             hal,
             Debug,
-            "i2c-designware: SS {}:{} FS {}:{} HS {}:{} SDA hold {:#x}, FIFO {}/{}",
+            "SS {}:{} FS {}:{} HS {}:{} SDA hold {:#x}, FIFO {}/{}",
             c.ss_hcnt,
             c.ss_lcnt,
             c.fs_hcnt,
@@ -518,7 +494,7 @@ impl<M: Mmio> Controller<M> {
     /// Stop: `i2c_dw_disable`: disable (aborting a held bus), mask every
     /// interrupt, clear them.
     // linux: i2c_dw_disable()
-    pub async fn disable<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+    pub async fn disable<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.disable_inner(hal).await?;
         self.write_intr_mask(0);
         xfer::clear_all(&self.regs);
@@ -537,67 +513,64 @@ impl<M: Mmio> Controller<M> {
     /// bounded wait for it to clear), then write 0 to `IC_ENABLE` until
     /// `IC_ENABLE_STATUS` says disabled. Linux only warns when either
     /// wait runs out; so does this (only a vanished controller is an
-    /// error).
+    /// error; the timeout is an `Event::Ignored` for an observer).
     // linux: __i2c_dw_disable()
-    async fn disable_inner<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+    async fn disable_inner<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let r = &self.regs;
         let raw = r.read(IC_RAW_INTR_STAT);
         let st = r.read(IC_STATUS);
         let mut en = r.read(IC_ENABLE);
         if raw.is_all_ones() || st.is_all_ones() || en.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
+        let t = self.cfg.timeouts;
         let abort_needed =
             raw.is_set(Intr::MST_ON_HOLD) || st.is_set(Status::MASTER_HOLD_TX_FIFO_EMPTY);
         if abort_needed {
             if !en.is_set(Enable::ENABLE) {
                 r.write(IC_ENABLE, Enable(0).with(Enable::ENABLE, 1));
-                hal.sleep(Duration::from_micros(enable_settle_us(
-                    self.hw.timings.bus_freq_hz,
-                )))
-                .await;
+                hal.sleep(us(enable_settle_us(self.hw.timings.bus_freq_hz)))
+                    .await;
                 en = en.with(Enable::ENABLE, 1);
             }
             r.write(IC_ENABLE, en.with(Enable::ABORT, 1));
-            let t = &self.cfg.timeouts;
-            match wait_bit(
+            match wait::bit(
                 hal,
+                Wait::Abort,
                 r,
                 IC_ENABLE,
                 Enable::ABORT,
                 false,
                 t.abort,
-                t.abort_poll,
             )
             .await
             {
                 Ok(_) => {}
-                Err(hw::WaitError::Gone) => return Err(Error::ControllerGone),
-                Err(hw::WaitError::Timeout(_)) => log!(
-                    hal,
-                    Error,
-                    "i2c-designware: timeout while trying to abort current transfer"
-                ),
+                Err(Waited::Gone { .. }) => return Err(Error::Gone),
+                Err(w) => {
+                    log!(hal, Error, "timeout while trying to abort current transfer");
+                    hw::ignore(hal, Wait::Abort, Err::<(), _>(w));
+                }
             }
         }
-        let t = &self.cfg.timeouts;
-        let r2 = &self.regs;
-        let res = wait_for(hal, t.disable, t.disable_poll, || {
+        let res = wait::until(hal, Wait::Disable, t.disable, || {
             // __i2c_dw_disable_nowait
-            r2.write(IC_ENABLE, Enable(0));
-            let s = r2.read(IC_ENABLE_STATUS);
+            r.write(IC_ENABLE, Enable(0));
+            let s = r.read(IC_ENABLE_STATUS);
             if s == u32::MAX {
-                return Some(Err(Error::ControllerGone));
+                return Some(Err(Error::Gone));
             }
             (s & 1 == 0).then_some(Ok(()))
         })
         .await;
         self.xfer.set_active(false);
-        if let Ok(r) = res {
-            r
-        } else {
-            log!(hal, Warn, "i2c-designware: timeout in disabling adapter");
-            Ok(())
+        match res {
+            Ok(r) => r,
+            Err(w) => {
+                log!(hal, Warn, "timeout in disabling adapter");
+                hw::ignore(hal, Wait::Disable, Err::<(), _>(w));
+                Ok(())
+            }
         }
     }
 
@@ -605,28 +578,24 @@ impl<M: Mmio> Controller<M> {
     /// timeout and checks once more; GPIO recovery is the caller's, so
     /// this only checks once more and reports the timeout.
     // linux: i2c_dw_wait_bus_not_busy()
-    async fn wait_bus_not_busy<H: Hal + ?Sized>(&self, hal: &H) -> Result<()> {
-        let t = &self.cfg.timeouts;
-        match wait_bit(
+    async fn wait_bus_not_busy<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        let bound = self.cfg.timeouts.bus_idle;
+        match wait::bit(
             hal,
+            Wait::BusIdle,
             &self.regs,
             IC_STATUS,
             Status::ACTIVITY,
             false,
-            t.bus_idle,
-            t.bus_idle_poll,
+            bound,
         )
         .await
         {
             Ok(_) => Ok(()),
-            Err(hw::WaitError::Gone) => Err(Error::ControllerGone),
-            Err(hw::WaitError::Timeout(timeout)) => {
-                log!(hal, Warn, "i2c-designware: timeout waiting for bus ready");
-                if self.regs.read(IC_STATUS).is_set(Status::ACTIVITY) {
-                    Err(Error::Timeout {
-                        waiting_for: Wait::BusIdle,
-                        timeout,
-                    })
+            Err(w) => {
+                let e = Error::from(w);
+                if e == Error::Gone || self.regs.read(IC_STATUS).is_set(Status::ACTIVITY) {
+                    Err(e)
                 } else {
                     Ok(())
                 }
@@ -675,11 +644,15 @@ impl<M: Mmio> Controller<M> {
     /// Start a transaction (`__i2c_dw_xfer_one_part` up to the wait):
     /// reset the transfer state, wait for the bus to go idle, disable,
     /// program the target and enable. The caller then runs
-    /// [`service`](Self::service) (polling) or [`isr`](Self::isr) (from
-    /// its interrupt) until [`Progress::Done`], and calls
-    /// [`end`](Self::end). `msgs` must not contain `I2C_M_STOP` splits:
-    /// [`I2c::transfer`] does that.
-    pub async fn begin<H: Hal + ?Sized>(&mut self, hal: &H, msgs: &[Msg<'_>]) -> Result<()> {
+    /// [`service`](Self::service) (polling) or, from its interrupt,
+    /// [`IrqHandle::take_irq`] and [`on_irq`](Self::on_irq) until
+    /// [`Progress::Done`], and calls [`end`](Self::end). `msgs` must not
+    /// contain `I2C_M_STOP` splits: [`I2c::transfer`] does that.
+    pub async fn begin<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        msgs: &[Msg<'_>],
+    ) -> Result<()> {
         self.xfer = Transfer::new(msgs.len());
         self.wait_bus_not_busy(hal).await?;
         self.disable_inner(hal).await?;
@@ -694,43 +667,61 @@ impl<M: Mmio> Controller<M> {
         self.xfer.service(&self.regs, &self.hw.geometry, msgs)
     }
 
-    /// The interrupt handler for the transfer started by
-    /// [`begin`](Self::begin) (sync, never waits).
+    /// A handle for the interrupt context: the register block alone.
+    /// Its [`take_irq`](IrqHandle::take_irq) says whether an interrupt is
+    /// this controller's and silences the line; the owner of the
+    /// transfer then applies the result with [`on_irq`](Self::on_irq).
+    #[must_use]
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            regs: self.regs.clone(),
+        }
+    }
+
+    /// [`IrqHandle::take_irq`] for a caller that keeps the controller
+    /// itself in its interrupt context.
     #[inline]
-    pub fn isr(&mut self, msgs: &mut [Msg<'_>]) -> Irq {
-        self.xfer.isr(&self.regs, &self.hw.geometry, msgs)
+    pub fn take_irq(&self) -> Irq {
+        xfer::take_irq(&self.regs)
+    }
+
+    /// Apply an interrupt [`take_irq`](IrqHandle::take_irq) found to the
+    /// transfer started by [`begin`](Self::begin): clear it, move the
+    /// transfer, unmask (sync, never waits).
+    #[inline]
+    pub fn on_irq(&mut self, irq: Irq, msgs: &mut [Msg<'_>]) -> Progress {
+        self.xfer.on_irq(&self.regs, &self.hw.geometry, msgs, irq)
     }
 
     /// Finish a transaction after [`Progress::Done`]
     /// (`__i2c_dw_xfer_one_part`'s tail): if the master is still active
     /// ("controller active after xfer") wait for it, re-initialising if
     /// it stays active; otherwise disable at once. Then the outcome.
-    pub async fn end<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+    pub async fn end<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let st = self.regs.read(IC_STATUS);
         if st.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let mut active = false;
         if st.is_set(Status::MASTER_ACTIVITY) {
-            let t = &self.cfg.timeouts;
-            active = wait_bit(
+            let bound = self.cfg.timeouts.controller_idle;
+            active = wait::bit(
                 hal,
+                Wait::ControllerIdle,
                 &self.regs,
                 IC_STATUS,
                 Status::MASTER_ACTIVITY,
                 false,
-                t.controller_idle,
-                t.controller_idle_poll,
+                bound,
             )
             .await
             .is_err();
         }
         if active {
-            log!(
-                hal,
-                Error,
-                "i2c-designware: controller active after xfer, recovering"
-            );
+            log!(hal, Error, "controller active after xfer, recovering");
             self.init(hal).await?;
         } else {
             // __i2c_dw_disable_nowait
@@ -738,63 +729,54 @@ impl<M: Mmio> Controller<M> {
             self.xfer.set_active(false);
         }
         let r = self.xfer.outcome();
-        if let Err(Error::Abort(src)) = r {
-            if src.is_noack() {
+        match r {
+            Err(Error::Device(Fault::Abort(src))) => {
                 for c in src.causes() {
-                    log!(hal, Debug, "i2c-designware: tx abort: {}", c.description());
-                }
-            } else {
-                for c in src.causes() {
-                    log!(hal, Error, "i2c-designware: tx abort: {}", c.description());
+                    if src.is_noack() {
+                        log!(hal, Debug, "tx abort: {}", c.description());
+                    } else {
+                        log!(hal, Error, "tx abort: {}", c.description());
+                    }
                 }
             }
-        } else if r == Err(Error::Incomplete) {
-            log!(
-                hal,
-                Error,
-                "i2c-designware: transfer terminated early - interrupt latency too high?"
-            );
-        } else if r == Err(Error::SpuriousStop) {
-            log!(hal, Error, "i2c-designware: spurious STOP detected");
+            Err(Error::Device(f)) => log!(hal, Error, "{f}"),
+            _ => {}
         }
         r
     }
 
     /// One transaction up to a STOP (`__i2c_dw_xfer_one_part`), polled.
-    async fn xfer_one_part<H: Hal + ?Sized>(
+    async fn xfer_one_part<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         part: &mut [Msg<'_>],
     ) -> Result<()> {
         self.begin(hal, part).await?;
-        let t = self.cfg.timeouts;
+        let bound = self.cfg.timeouts.transfer;
         let regs = &self.regs;
         let geo = self.hw.geometry;
         let x = &mut self.xfer;
-        let r = wait_for(hal, t.transfer, t.transfer_poll, || {
+        let r = wait::until(hal, Wait::Transfer, bound, || {
             match x.service(regs, &geo, part) {
                 Progress::Pending => None,
                 Progress::Done => Some(Ok(())),
-                Progress::Gone => Some(Err(Error::ControllerGone)),
+                Progress::Gone => Some(Err(Error::Gone)),
             }
         })
         .await;
         match r {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(e),
-            Err(timeout) => {
-                log!(hal, Error, "i2c-designware: controller timed out");
+            Err(w) => {
+                log!(hal, Error, "controller timed out");
                 // i2c_recover_bus is the caller's; i2c_dw_init aborts and
                 // disables the controller.
                 self.init(hal).await?;
-                return Err(Error::Timeout {
-                    waiting_for: Wait::Transfer,
-                    timeout,
-                });
+                return Err(w.into());
             }
         }
         let r = self.end(hal).await;
-        if let Err(Error::Abort(src)) = r
+        if let Err(Error::Device(Fault::Abort(src))) = r
             && src.has(Cause::SdaStuckAtLow)
             && self.hw.master_cfg.is_set(Con::BUS_CLEAR_CTRL)
         {
@@ -805,7 +787,11 @@ impl<M: Mmio> Controller<M> {
 
     /// `i2c_dw_xfer_common`: split at `I2C_M_STOP`, validate each part,
     /// run it.
-    async fn xfer_common<H: Hal + ?Sized>(&mut self, hal: &H, msgs: &mut [Msg<'_>]) -> Result<()> {
+    async fn xfer_common<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        msgs: &mut [Msg<'_>],
+    ) -> Result<()> {
         let mut start = 0;
         while start < msgs.len() {
             let mut cnt = 1;
@@ -830,12 +816,8 @@ impl<M: Mmio> Controller<M> {
     /// `SDA_STUCK_NOT_RECOVERED`, disable. Not in Linux, which relies on
     /// GPIO recovery (`i2c_generic_scl_recovery`, the caller's) and on
     /// AMD's firmware doing it; see the README.
-    pub async fn recover_sda_stuck<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
-        log!(
-            hal,
-            Warn,
-            "i2c-designware: SDA stuck low, running bus clear"
-        );
+    pub async fn recover_sda_stuck<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
+        log!(hal, Warn, "SDA stuck low, running bus clear");
         let r = &self.regs;
         r.write(
             IC_ENABLE,
@@ -843,25 +825,22 @@ impl<M: Mmio> Controller<M> {
                 .with(Enable::ENABLE, 1)
                 .with(Enable::SDA_STUCK_RECOVERY_ENABLE, 1),
         );
-        let t = &self.cfg.timeouts;
-        let w = wait_bit(
+        let bound = self.cfg.timeouts.sda_recovery;
+        let w = wait::bit(
             hal,
+            Wait::SdaRecovery,
             r,
             IC_ENABLE,
             Enable::SDA_STUCK_RECOVERY_ENABLE,
             false,
-            t.sda_recovery,
-            t.sda_recovery_poll,
+            bound,
         )
         .await;
         let res = match w {
-            Err(hw::WaitError::Gone) => return Err(Error::ControllerGone),
-            Err(hw::WaitError::Timeout(timeout)) => Err(Error::Timeout {
-                waiting_for: Wait::SdaRecovery,
-                timeout,
-            }),
+            Err(Waited::Gone { .. }) => return Err(Error::Gone),
+            Err(w) => Err(w.into()),
             Ok(_) if r.read(IC_STATUS).is_set(Status::SDA_STUCK_NOT_RECOVERED) => {
-                Err(Error::BusStuck)
+                Err(Fault::BusStuck.into())
             }
             Ok(_) => Ok(()),
         };
@@ -870,17 +849,36 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// Recover after a fault the caller saw (a [`Wait::BusIdle`] timeout,
-    /// [`Error::BusStuck`], a transfer timeout): run the SDA-stuck
+    /// [`Fault::BusStuck`], a transfer timeout): run the SDA-stuck
     /// recovery when the controller has it and the bus is stuck, then
     /// `i2c_dw_init`. The caller's GPIO recovery (`i2c_recover_bus`)
     /// belongs before this.
-    pub async fn recover<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+    pub async fn recover<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         if self.hw.master_cfg.is_set(Con::BUS_CLEAR_CTRL)
             && self.regs.read(IC_STATUS).is_set(Status::ACTIVITY)
         {
-            let _ = self.recover_sda_stuck(hal).await;
+            // Its outcome is the next step's to discover: init checks the
+            // bus again.
+            let r = self.recover_sda_stuck(hal).await;
+            hw::ignore(hal, Wait::SdaRecovery, r);
         }
         self.init(hal).await
+    }
+}
+
+/// The interrupt context's handle: the register block and nothing else
+/// (`i2c_dw_isr_master`'s register half). Sync, never waits, no `hal`.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: M,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// Is the interrupt this controller's? If so, the pending unmasked
+    /// bits, with the line silenced until [`Controller::on_irq`].
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        xfer::take_irq(&self.regs)
     }
 }
 
@@ -895,17 +893,20 @@ impl<M: Mmio> Adapter for Controller<M> {
 impl<M: Mmio> I2c for Controller<M> {
     /// `__i2c_transfer` (retry on arbitration loss within the adapter
     /// timeout) around `i2c_dw_xfer`.
-    async fn transfer<H: Hal + ?Sized>(&mut self, hal: &H, msgs: &mut [Msg<'_>]) -> Result<()> {
+    async fn transfer<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        msgs: &mut [Msg<'_>],
+    ) -> Result<()> {
         self.check(msgs)?;
         let start = hal.now();
         let mut tries = 0;
         loop {
             let r = self.xfer_common(hal, msgs).await;
-            let again =
-                matches!(r, Err(Error::Abort(src)) if src.kind() == ErrorKind::ArbitrationLost);
+            let again = matches!(r, Err(Error::Device(Fault::Abort(src))) if src.kind() == ErrorKind::ArbitrationLost);
             if !again
                 || tries >= self.cfg.retries
-                || hal.now().since(start) > self.cfg.timeouts.transfer
+                || hal.now().since(start) > self.cfg.timeouts.transfer.limit
             {
                 return r;
             }

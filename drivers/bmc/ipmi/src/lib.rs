@@ -23,9 +23,10 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements two traits from `pure-hw`: [`Mmio`](hw::Mmio)
-//! over the two (KCS) or three (BT) byte registers, and
-//! [`Hal`](hw::Hal) for the clock, sleeping and logging. On x86 the
+//! The caller implements the `pure-hw` effects it uses: [`Mmio`](hw::Mmio)
+//! over the two (KCS) or three (BT) byte registers, and, for the `async`
+//! API only, [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the clock,
+//! sleeping and logging. On x86 the
 //! registers are I/O ports, so the `Mmio` is a `hw::PortWindow` at
 //! `0xca2` or `0xe4`; on a PCI or SoC interface it is a memory window. The
 //! driver never knows which. There is no DMA.
@@ -36,8 +37,8 @@
 //!   inline) and the configuration. One transaction at a time; every
 //!   method takes `&mut self`.
 //! * the state machines are usable on their own by a caller with its own
-//!   polling loop or interrupt handler: `start_transaction`, `step`,
-//!   `get_result`.
+//!   polling loop, timer or interrupt handler: `start`, `step(now)`,
+//!   `take_result` (see "Driving it without an executor").
 //!
 //! ## Concurrency contract
 //!
@@ -48,48 +49,73 @@
 //!
 //! ## Waiting
 //!
-//! [`SystemInterface::step`] never waits: it is
-//! one call of Linux's `event()`, a status read and the register accesses
-//! of the current state, returning what to do next. The `async fn`s in
-//! [`ctrl`] sleep between steps through [`Sleep::sleep`](hw::Sleep::sleep)
-//! for the interval each result asks for (`SI_SHORT_TIMEOUT_USEC`,
-//! `SI_TIMEOUT_TIME_USEC`), measure the elapsed time on `Hal::now` and
-//! feed it to the next step, as `kcs_event(smi, time)` is fed. Every
+//! [`SystemInterface::step`] never waits: it is one call of Linux's
+//! `event()`, a status read and the register accesses of the current
+//! state, returning what to do next. It takes the time *now*
+//! ([`hw::Instant`]) and measures the interval since its previous step
+//! itself, which is what `kcs_event(smi, time)` is fed. The `async fn`s in
+//! [`ctrl`] are a thin loop over it: step, then sleep through
+//! [`Sleep::sleep`](hw::Sleep::sleep) for the interval the result asks for
+//! ([`Timeouts::delay`](ctrl::Timeouts::delay): `SI_SHORT_TIMEOUT_USEC`,
+//! `SI_TIMEOUT_TIME_USEC`). Every
 //! bound (`IBF_RETRY_TIMEOUT`, `BT_NORMAL_TIMEOUT`, ...) is a field of
 //! [`ctrl::Timeouts`] with `LINUX` holding Linux's numbers, carried in
 //! [`ctrl::Config`].
+//!
+//! ## Driving it without an executor
+//!
+//! A transaction lasts milliseconds to seconds; nothing forces a caller to
+//! hold a future for it. The sync primitive is [`Interface::step`](ctrl::Interface::step):
+//!
+//! ```text
+//! kcs.sm_mut().start(&request)?;                      // start_transaction
+//! loop {                                              // from a timer, a poll loop, or the BT B2H interrupt
+//!     match kcs.step(clock.now()) {                   // one event(): never waits, never logs
+//!         SmResult::TransactionComplete => break,
+//!         SmResult::Hosed => return Err(..),
+//!         r => arm_timer(cfg.timeouts.delay(r)),      // None: call again at once
+//!     }
+//! }
+//! let n = kcs.sm_mut().take_result(&mut out);         // get_result
+//! while let Some(w) = kcs.sm_mut().take_warning() { log(w) }
+//! ```
+//!
+//! Stepping early is harmless (the machine counts real time), so an
+//! interrupt-driven embedder may step on every interrupt and on a coarse
+//! timer. [`Interface::exec`](ctrl::Interface::exec) is this loop as an
+//! `async fn`, with the transaction bound on top.
 //!
 //! ## Lifecycle
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`Interface::kcs`](ctrl::Interface::kcs) / [`bt`](ctrl::Interface::bt) (reads the status register; writes nothing) | `init_data`, `detect`'s all-ones test |
-//! | handoff | none (the BMC is always the BMC's) | — |
+//! | attach | [`Interface::kcs`](ctrl::Interface::kcs) / [`bt`](ctrl::Interface::bt) (reads the status register; writes nothing; all ones is `Error::Gone`) | `init_data`, `detect`'s all-ones test |
+//! | handoff | [`SystemInterface::handoff`] (BT: clear stale flags left by firmware) | `bt_detect`'s `reset_flags` |
 //! | reset | [`Interface::reset`](ctrl::Interface::reset) (the state machine), BT [`reset_flags`](ctrl::Interface::reset_flags) and the `BMC_HWRST` pulse | `init_data`, `reset_flags` |
 //! | configure | [`Config`], [`read_bt_capabilities`](ctrl::Interface::read_bt_capabilities) | `regspacing`/`regsize`/`regshift`, `bt_detect`'s Get BT Capabilities |
-//! | start | [`detect`](ctrl::Interface::detect) / [`get_device_id`](ctrl::Interface::get_device_id) | `si_detect`, `try_get_dev_id` |
+//! | start | [`identify`](ctrl::Interface::identify) / [`get_device_id`](ctrl::Interface::get_device_id) | `si_detect`, `try_get_dev_id` |
 //! | stop | drop it; nothing to quiesce | `cleanup` |
-//! | recover | inside `step`: KCS `ERROR0..3` abort sequence and retries, BT `RESTART`/`RESET1..3`/`LONG_BUSY`; [`Error::Hosed`] after that | `start_error_recovery`, `error_recovery` |
+//! | recover | inside `step`: KCS `ERROR0..3` abort sequence and retries, BT `RESTART`/`RESET1..3`/`LONG_BUSY`; `Error::Device(Fault::Hosed)` after that | `start_error_recovery`, `error_recovery` |
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
 //! probe (x86, ISA KCS):
 //!   regs = PortWindow::new(ports, regs::ISA_KCS_PORT)          // or a VolatileMmio over a BAR
-//!   kcs  = Interface::kcs(regs, Config::isa_kcs())?             // all ones → ControllerGone
-//!   id   = kcs.detect(hal).await?                               // Get Device ID with Linux's retries
+//!   kcs  = Interface::kcs(regs, Config::isa_kcs())?             // all ones → Error::Gone
+//!   id   = kcs.identify(hal).await?                             // Get Device ID with Linux's retries
 //!   log id.manufacturer_id, id.product_id, id.ipmi_major()/minor()
 //!
 //! probe (ISA BT):
 //!   bt   = Interface::bt(PortWindow::new(ports, regs::ISA_BT_PORT), Config::isa_bt())?
 //!   bt.reset_flags(); caps = bt.read_bt_capabilities(hal).await  // bt_detect; failure keeps defaults
-//!   id   = bt.detect(hal).await?
+//!   id   = bt.identify(hal).await?
 //!
 //! any command:
 //!   data = kcs.command(hal, &Request::new(netfn::APP_REQUEST, cmd::GET_SELF_TEST_RESULTS), &mut buf).await?
 //!
 //! own loop / interrupt handler:
-//!   kcs.sm_mut().start_transaction(&bytes)?; loop { match kcs.step(elapsed_us) { .. } }
+//!   kcs.sm_mut().start(&bytes)?; loop { match kcs.step(now) { .. } }
 //! ```
 
 #![no_std]
@@ -115,8 +141,8 @@ pub mod wire;
 mod proofs;
 
 pub use bt::{BtSm, BtState, BtTiming};
-pub use ctrl::{Config, Interface, Timeouts};
-pub use error::{Error, Invalid, Result, Unsupported, Wait};
+pub use ctrl::{Config, Interface, Retries, Timeouts};
+pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use kcs::{KcsSm, KcsState, KcsTiming};
 pub use regs::{ISA_BT_PORT, ISA_KCS_PORT, RegLayout};
 pub use sm::{SmResult, StartError, SystemInterface, Warning};

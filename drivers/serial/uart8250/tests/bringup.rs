@@ -18,8 +18,8 @@ use uart8250_model::{Chip, ModelConfig};
 fn attach_touches_nothing() {
     let (sim, ctrl) = world(ModelConfig::default());
     assert!(sim.trace().is_empty(), "Controller::new touched registers");
-    assert_eq!(ctrl.port_type(), PortType::Unknown);
-    assert_eq!(ctrl.fifo_size(), 1);
+    assert_eq!(ctrl.detected().port_type, PortType::Unknown);
+    assert_eq!(ctrl.detected().fifo_size, 1);
     assert!(!ctrl.is_started());
     assert_eq!(ctrl.line().1, 0);
     assert_eq!(ctrl.config().uartclk, 1_843_200);
@@ -30,11 +30,11 @@ fn attach_touches_nothing() {
         0,
         uart8250::AccessWidth::Byte,
     );
-    let (sim, ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, ctrl) = world_with(ModelConfig::default(), cfg);
     assert_eq!(sim.trace().len(), 0);
-    assert_eq!(ctrl.fifo_size(), 16);
-    assert_eq!(ctrl.tx_loadsz(), 16);
-    assert!(ctrl.caps().contains(Caps::FIFO));
+    assert_eq!(ctrl.detected().fifo_size, 16);
+    assert_eq!(ctrl.detected().tx_loadsz, 16);
+    assert!(ctrl.detected().caps.contains(Caps::FIFO));
 }
 
 #[test]
@@ -85,11 +85,14 @@ fn autoconfig_tells_the_chips_apart() {
             chip,
             ..ModelConfig::default()
         });
-        let t = sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
+        let t = sim
+            .run(ctrl.autoconfig(&sim))
+            .expect("autoconfig")
+            .port_type;
         assert_eq!(t, want, "{chip:?}");
-        assert_eq!(ctrl.port_type(), want);
-        assert_eq!(ctrl.fifo_size(), fifo, "{chip:?}");
-        assert_eq!(ctrl.caps().contains(Caps::FIFO), fifo > 1);
+        assert_eq!(ctrl.detected().port_type, want);
+        assert_eq!(ctrl.detected().fifo_size, fifo, "{chip:?}");
+        assert_eq!(ctrl.detected().caps.contains(Caps::FIFO), fifo > 1);
         // autoconfig ends with the UART reset: FIFOs cleared, IER = 0.
         sim.with_device(|m, _| {
             assert_eq!(m.ier().0, 0);
@@ -99,9 +102,10 @@ fn autoconfig_tells_the_chips_apart() {
                 assert!(!m.fifo_enabled());
             }
         });
-        let logs = sim.logs();
+        let logs = sim.device_logs();
         assert!(
-            logs.iter().any(|(_, l)| l.contains("uart8250: detected")),
+            logs.iter()
+                .any(|(_, d, l)| *d == "uart8250" && l.starts_with("detected")),
             "{logs:?}"
         );
     }
@@ -119,15 +123,25 @@ fn full_probe_finds_the_16750() {
             chip: Chip::U16750,
             ..ModelConfig::default()
         },
-        &cfg,
+        cfg,
     );
-    let t = sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
+    let t = sim
+        .run(ctrl.autoconfig(&sim))
+        .expect("autoconfig")
+        .port_type;
     assert_eq!(t, PortType::Port16750);
-    assert_eq!(ctrl.fifo_size(), 64);
-    assert!(ctrl.caps().contains(Caps::AFE | Caps::SLEEP | Caps::FIFO));
+    assert_eq!(ctrl.detected().fifo_size, 64);
+    assert!(
+        ctrl.detected()
+            .caps
+            .contains(Caps::AFE | Caps::SLEEP | Caps::FIFO)
+    );
     // The full probe on a plain 16550A still says 16550A (size_fifo = 16).
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
-    let t = sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
+    let t = sim
+        .run(ctrl.autoconfig(&sim))
+        .expect("autoconfig")
+        .port_type;
     assert_eq!(t, PortType::Port16550A);
 }
 
@@ -207,7 +221,7 @@ fn loopback_test_runs_without_skip_test() {
         flags: PortFlags::BOOT_AUTOCONF,
         ..Config::pc_com()
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
     let trace = sim.trace();
     // MCR = LOOP | OUT2 | RTS, MSR read, MCR restored.
@@ -230,7 +244,7 @@ fn startup_follows_do_startup() {
     sim.clear_trace();
     sim.run(ctrl.startup(&sim)).expect("startup");
     assert!(ctrl.is_started());
-    assert_eq!(ctrl.bugs(), Bugs::NONE, "a 16550A has no TXEN bug");
+    assert_eq!(ctrl.detected().bugs, Bugs::NONE, "a 16550A has no TXEN bug");
     let trace = sim.trace();
     // clear_fifos, then LSR/RX/IIR/MSR reads, then LCR = WLEN8, MCR, the
     // TXEN test (IER = THRI, LSR, IIR, IER = 0), clear_interrupts again.
@@ -256,12 +270,12 @@ fn startup_follows_do_startup() {
         irq: true,
         ..Config::pc_com()
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
     sim.run(ctrl.startup(&sim)).expect("startup");
     assert_eq!(ctrl.mcr().0 & 0x08, 0x08);
     assert_eq!(ctrl.ier().0, 0x05);
-    assert_eq!(ctrl.bugs(), Bugs::NONE);
+    assert_eq!(ctrl.detected().bugs, Bugs::NONE);
 }
 
 #[test]
@@ -364,7 +378,7 @@ fn shutdown_quiets_the_port() {
     ctrl.set_break(true);
     sim.with_device(|m, _| assert_eq!(m.lcr().0 & 0x40, 0x40));
     sim.clear_trace();
-    ctrl.shutdown();
+    ctrl.shutdown(&sim);
     assert!(!ctrl.is_started());
     sim.with_device(|m, _| {
         assert_eq!(m.ier().0, 0);
@@ -378,7 +392,7 @@ fn shutdown_quiets_the_port() {
     // A port with a fixed type needs no autoconfig before startup.
     let (sim, mut ctrl) = world_with(
         ModelConfig::default(),
-        &Config::fixed(
+        Config::fixed(
             PortType::Port16550A,
             1_843_200,
             0,
@@ -414,13 +428,14 @@ fn after(trace: &[Access], from: usize, offset: usize, value: u64) -> usize {
 
 #[test]
 fn for_pci_binds_serial_class_like_serial_pci_tbl() {
-    use hw::PciId;
+    use hw::{PciId, PciKey};
     use sim::pci::ConfigBytes;
+    let class = |c| PciKey::new(PciId::new(0x1b36, 0x0002)).with_class(c);
     // QEMU's pci-serial: 1b36:0002, class 07 00 02 (16550-compatible).
     let cs = ConfigBytes::new()
         .with_id(PciId::new(0x1b36, 0x0002))
         .with_class(0x07_00_02);
-    let cfg = Config::for_pci_config(&cs).expect("serial class binds");
+    let cfg = Config::for_pci(PciKey::read_from(&cs)).expect("serial class binds");
     assert_eq!(cfg.uartclk, 115_200 * 16, "pbn_default base_baud * 16");
     assert!(cfg.irq);
     assert!(cfg.flags.contains(PortFlags::BOOT_AUTOCONF));
@@ -428,14 +443,88 @@ fn for_pci_binds_serial_class_like_serial_pci_tbl() {
     assert_eq!(cfg.port_type, None);
     // The modem class binds too; multiport, other classes and a
     // programming interface above 6 do not (serial_pci_is_class_communication).
-    assert!(Config::for_pci(0x07_03_00).is_some());
+    assert!(Config::for_pci(class(0x07_03_00)).is_some());
     assert!(
-        Config::for_pci(0x07_02_02).is_none(),
+        Config::for_pci(class(0x07_02_02)).is_none(),
         "multiserial: not guessed"
     );
-    assert!(Config::for_pci(0x07_00_07).is_none());
-    assert!(Config::for_pci(0x02_00_00).is_none());
+    assert!(Config::for_pci(class(0x07_00_07)).is_none());
+    assert!(Config::for_pci(class(0x02_00_00)).is_none());
     // And the result drives a 16550A.
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     assert_eq!(bring_up(&sim, &mut ctrl), PortType::Port16550A);
+}
+
+#[test]
+fn detection_is_returned_and_the_configuration_is_untouched() {
+    let cfg = Config {
+        irq: true,
+        timeouts: fast(),
+        ..Config::pc_com()
+    };
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
+    let d = sim.run(ctrl.autoconfig(&sim)).expect("autoconfig");
+    assert_eq!(d, ctrl.detected());
+    assert_eq!(
+        (d.port_type, d.fifo_size, d.bugs),
+        (PortType::Port16550A, 16, Bugs::NONE)
+    );
+    let d = sim.run(ctrl.startup(&sim)).expect("startup");
+    assert_eq!(d, ctrl.detected());
+    assert_eq!(
+        *ctrl.config(),
+        cfg,
+        "observations never fold into the configuration"
+    );
+    ctrl.shutdown(&sim);
+    // Every transition is an event, named by the lifecycle table.
+    let ev = sim.events();
+    for want in [
+        "uart8250: New -> Probed",
+        "uart8250: Probed -> Running",
+        "uart8250: Running -> Shutdown",
+    ] {
+        assert!(ev.iter().any(|e| e.starts_with(want)), "{want}: {ev:?}");
+    }
+}
+
+/// Registers that are `Sync` (unlike `ArrayMmio`): the waits hold a
+/// borrow of the register view across a sleep, so a control future is
+/// `Send` iff `M: Sync`.
+struct SyncRegs;
+impl hw::Mmio for SyncRegs {
+    fn read32(&self, _: usize) -> u32 {
+        0
+    }
+    fn write32(&self, _: usize, _: u32) {}
+    fn read16(&self, _: usize) -> u16 {
+        0
+    }
+    fn write16(&self, _: usize, _: u16) {}
+    fn read8(&self, _: usize) -> u8 {
+        0
+    }
+    fn write8(&self, _: usize, _: u8) {}
+}
+
+#[test]
+fn control_futures_are_send() {
+    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
+    let mut ctrl = uart8250::Controller::new(SyncRegs, Config::pc_com()).expect("attach");
+    let f = ctrl.autoconfig(&hal);
+    hw::testing::assert_send(&f);
+    // The README records these sizes (debug build).
+    assert!(size_of_val(&f) <= 1024, "autoconfig {}", size_of_val(&f));
+    drop(f);
+    let f = ctrl.startup(&hal);
+    hw::testing::assert_send(&f);
+    assert!(size_of_val(&f) <= 1024, "startup {}", size_of_val(&f));
+    drop(f);
+    let f = ctrl.wait_for_xmitr(&hal, true);
+    hw::testing::assert_send(&f);
+    assert!(
+        size_of_val(&f) <= 1024,
+        "wait_for_xmitr {}",
+        size_of_val(&f)
+    );
 }

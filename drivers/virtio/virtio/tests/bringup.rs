@@ -9,6 +9,7 @@ use hw::DmaBuffer;
 use sim::{Access, Width};
 use virtio::blk::BlkFeatures;
 use virtio::ctrl::{Config, State};
+use virtio::error::Fault as VirtioFault;
 use virtio::error::{Invalid, Unsupported};
 use virtio::features::Features;
 use virtio::net::{self, NetDevice, NetFeatures};
@@ -16,7 +17,7 @@ use virtio::pci::modern::regs;
 use virtio::pci::{DeviceStatus, Isr, MSI_NO_VECTOR};
 use virtio::quirks::{DeviceType, Quirks};
 use virtio::ring::Virtqueue;
-use virtio::{Error, Kind, PciId, Transport};
+use virtio::{Error, Kind, PciId, PciKey, Transport};
 use virtio_model::{Backend, Fault, ModelConfig};
 
 #[test]
@@ -38,9 +39,10 @@ fn attach_reads_only() {
         .count();
     // Only the two feature-select writes, which are how features are read.
     assert_eq!(writes, 2, "{:?}", sim.trace());
-    assert!(sim.trace().iter().all(
-        |a| !matches!(a, Access::Write { offset, .. } if *offset == regs::DEVICE_STATUS.offset)
-    ));
+    assert_eq!(
+        count_writes(&sim.trace(), regs::VIRTIO_PCI_COMMON_STATUS.offset),
+        0
+    );
     assert_eq!(sim.with_device(|m, _| m.status()).0, 0);
 }
 
@@ -54,7 +56,9 @@ fn handshake_follows_virtio_dev_probe() {
         DeviceStatus(1),
         "ACKNOWLEDGE"
     );
-    let f = ctrl.negotiate(virtio::blk::wanted(Kind::Modern)).unwrap();
+    let f = ctrl
+        .negotiate(&sim, virtio::blk::wanted(Kind::Modern))
+        .unwrap();
     assert_eq!(ctrl.state(), State::Driver);
     assert_eq!(
         sim.with_device(|m, _| m.status()).0,
@@ -73,17 +77,17 @@ fn handshake_follows_virtio_dev_probe() {
         "legacy-only bit not kept on modern"
     );
     assert_eq!(sim.with_device(|m, _| m.driver_features()), f);
-    ctrl.features_ok().unwrap();
+    ctrl.features_ok(&sim).unwrap();
     assert_eq!(ctrl.state(), State::FeaturesOk);
     assert_eq!(sim.with_device(|m, _| m.status()).0, 0b1011);
     // Out of order calls are refused.
     assert!(matches!(
-        ctrl.negotiate(Features::NONE),
+        ctrl.negotiate(&sim, Features::NONE),
         Err(Error::Invalid(Invalid::Lifecycle {
             state: State::FeaturesOk
         }))
     ));
-    assert!(matches!(ctrl.driver_ok(), Ok(())));
+    assert!(matches!(ctrl.driver_ok(&sim), Ok(())));
     assert_eq!(ctrl.state(), State::Live);
     assert!(
         sim.with_device(|m, _| m.status())
@@ -91,18 +95,11 @@ fn handshake_follows_virtio_dev_probe() {
     );
     assert!(!ctrl.needs_reset());
     // The status write sequence Linux emits: 0, 1, 3, 0xb, 0xf.
-    let status_writes: Vec<u64> = sim
-        .trace()
-        .iter()
-        .filter_map(|a| match a {
-            Access::Write {
-                offset,
-                width: Width::W8,
-                value,
-            } if *offset == regs::DEVICE_STATUS.offset => Some(*value),
-            _ => None,
-        })
-        .collect();
+    let status_writes: Vec<u64> =
+        sim::trace::writes(&sim.trace(), regs::VIRTIO_PCI_COMMON_STATUS.offset)
+            .into_iter()
+            .filter_map(|(w, v)| (w == Width::W8).then_some(v))
+            .collect();
     assert_eq!(status_writes, [0, 1, 3, 0xb, 0xf]);
 }
 
@@ -124,7 +121,7 @@ fn transport_feature_policy() {
     let (sim, mut ctrl) = world(cfg);
     sim.run(ctrl.reset(&sim)).unwrap();
     assert_eq!(
-        ctrl.negotiate(Features::NONE),
+        ctrl.negotiate(&sim, Features::NONE),
         Err(Error::Unsupported(Unsupported::NoVersion1))
     );
     assert_eq!(ctrl.state(), State::Failed);
@@ -134,20 +131,20 @@ fn transport_feature_policy() {
     );
     // ACCESS_PLATFORM required by the platform but not offered.
     let pci = virtio_model::PciConfigModel::new(&ModelConfig::blk());
-    let mut c = Config::for_pci_config(&pci).unwrap();
+    let mut c = Config::for_pci(hw::PciKey::read_from(&pci)).unwrap();
     c.quirks = Quirks::ACCESS_PLATFORM_REQUIRED;
-    let (sim, mut ctrl) = world_with(ModelConfig::blk(), &c);
+    let (sim, mut ctrl) = world_with(ModelConfig::blk(), c);
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.negotiate(Features::NONE).unwrap();
+    ctrl.negotiate(&sim, Features::NONE).unwrap();
     assert_eq!(
-        ctrl.features_ok(),
+        ctrl.features_ok(&sim),
         Err(Error::Unsupported(Unsupported::NoAccessPlatform))
     );
     assert_eq!(ctrl.state(), State::Failed);
     // Offered: accepted.
     let mut cfg = ModelConfig::blk();
     cfg.device_features |= Features::ACCESS_PLATFORM;
-    let (sim, mut ctrl) = world_with(cfg, &c);
+    let (sim, mut ctrl) = world_with(cfg, c);
     let f = bring_up(&sim, &mut ctrl, Backend::Blk);
     assert!(f.contains(Features::ACCESS_PLATFORM));
 }
@@ -157,10 +154,11 @@ fn features_rejected_by_device() {
     let (sim, mut ctrl) = world(ModelConfig::blk());
     sim.with_device(|m, _| m.inject(Fault::RejectFeaturesOk));
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.negotiate(virtio::blk::wanted(Kind::Modern)).unwrap();
-    let r = ctrl.features_ok();
+    ctrl.negotiate(&sim, virtio::blk::wanted(Kind::Modern))
+        .unwrap();
+    let r = ctrl.features_ok(&sim);
     assert!(
-        matches!(r, Err(Error::FeaturesRejected { status }) if !status.is_set(DeviceStatus::FEATURES_OK)),
+        matches!(r, Err(Error::Device(virtio::error::Fault::FeaturesRejected { status })) if !status.is_set(DeviceStatus::FEATURES_OK)),
         "{r:?}"
     );
     assert_eq!(ctrl.state(), State::Failed);
@@ -175,7 +173,7 @@ fn features_rejected_by_device() {
 fn refine_features_must_shrink() {
     let (sim, mut ctrl) = world(ModelConfig::net());
     sim.run(ctrl.reset(&sim)).unwrap();
-    let f = ctrl.negotiate(net::wanted(Kind::Modern)).unwrap();
+    let f = ctrl.negotiate(&sim, net::wanted(Kind::Modern)).unwrap();
     assert!(ctrl.refine_features(f | Features::bit(50)).is_err());
     ctrl.refine_features(f.without(NetFeatures::MQ.into()))
         .unwrap();
@@ -189,22 +187,22 @@ fn net_validate_drops_small_mtu_and_refuses_ctrl_features_without_cvq() {
     cfg.mtu = 60;
     let (sim, mut ctrl) = world(cfg);
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.negotiate(net::wanted(Kind::Modern)).unwrap();
+    ctrl.negotiate(&sim, net::wanted(Kind::Modern)).unwrap();
     assert!(ctrl.features().contains(NetFeatures::MTU.into()));
     net::validate(&mut ctrl).unwrap();
     assert!(
         !ctrl.features().contains(NetFeatures::MTU.into()),
         "MTU < 68 drops the feature"
     );
-    ctrl.features_ok().unwrap();
-    let dev = NetDevice::probe(&ctrl).unwrap();
+    ctrl.features_ok(&sim).unwrap();
+    let dev = NetDevice::identify(&ctrl).unwrap();
     assert_eq!(dev.mtu(), 1500);
     // CTRL_RX without CTRL_VQ.
     let mut cfg = ModelConfig::net();
     cfg.device_features = cfg.device_features.without(NetFeatures::CTRL_VQ.into());
     let (sim, mut ctrl) = world(cfg);
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.negotiate(net::wanted(Kind::Modern)).unwrap();
+    ctrl.negotiate(&sim, net::wanted(Kind::Modern)).unwrap();
     assert!(matches!(
         net::validate(&mut ctrl),
         Err(Error::Invalid(Invalid::FeatureDependency {
@@ -220,13 +218,14 @@ fn queue_setup_rules() {
     let vq = {
         // Before features_ok: refused.
         sim.run(ctrl.reset(&sim)).unwrap();
-        ctrl.negotiate(virtio::blk::wanted(Kind::Modern)).unwrap();
+        ctrl.negotiate(&sim, virtio::blk::wanted(Kind::Modern))
+            .unwrap();
         let vq = split_queue(&sim, &ctrl, 0, 64);
         assert!(matches!(
             setup(&mut ctrl, &vq),
             Err(Error::Invalid(Invalid::Lifecycle { .. }))
         ));
-        ctrl.features_ok().unwrap();
+        ctrl.features_ok(&sim).unwrap();
         vq
     };
     assert_eq!(ctrl.queue_max_size(0), 256);
@@ -256,7 +255,9 @@ fn queue_setup_rules() {
     // Already enabled: unavailable.
     assert_eq!(
         setup(&mut ctrl, &vq),
-        Err(Error::QueueUnavailable { index: 0 })
+        Err(Error::Invalid(virtio::error::Invalid::QueueUnavailable {
+            index: 0
+        }))
     );
     // Vectors.
     ctrl.set_queue_vector(0, Some(3)).unwrap();
@@ -268,12 +269,16 @@ fn queue_setup_rules() {
     sim.with_device(|m, _| m.inject(Fault::RejectQueueVector));
     assert_eq!(
         ctrl.set_queue_vector(0, Some(1)),
-        Err(Error::VectorRejected { index: Some(0) })
+        Err(Error::Device(virtio::error::Fault::VectorRejected {
+            index: Some(0)
+        }))
     );
     sim.with_device(|m, _| m.inject(Fault::RejectConfigVector));
     assert_eq!(
         ctrl.set_config_vector(Some(1)),
-        Err(Error::VectorRejected { index: None })
+        Err(Error::Device(virtio::error::Fault::VectorRejected {
+            index: None
+        }))
     );
     assert!(
         ctrl.set_config_vector(None).is_ok(),
@@ -286,14 +291,18 @@ fn msix_vectors_and_isr() {
     let mut w = BlkWorld::new(ModelConfig::blk(), 64);
     // INTx path: ISR QUEUE bit on completion.
     w.exec(virtio::blk::Request::Flush, &[]).unwrap();
-    let isr = w.ctrl.isr();
+    let isr = w.ctrl.irq_handle().take_irq().0;
     assert!(isr.is_set(Isr::QUEUE));
-    assert_eq!(w.ctrl.isr(), Isr(0), "read-to-clear");
+    assert_eq!(w.ctrl.irq_handle().take_irq().0, Isr(0), "read-to-clear");
     assert!(w.ctrl.set_queue_vector(0, Some(2)).is_ok());
     w.ctrl.set_config_vector(Some(0)).unwrap();
     w.exec(virtio::blk::Request::Flush, &[]).unwrap();
     assert_eq!(w.sim.asserted_vectors(), [2]);
-    assert_eq!(w.ctrl.isr(), Isr(0), "MSI-X: ISR stays clear");
+    assert_eq!(
+        w.ctrl.irq_handle().take_irq().0,
+        Isr(0),
+        "MSI-X: ISR stays clear"
+    );
     w.sim.with_device(|m, _| m.clear_vectors());
     // A configuration change lands on vector 0 and bumps the generation.
     let g = w.ctrl.config_generation();
@@ -311,7 +320,7 @@ fn config_change_storm_is_bounded() {
     w.sim
         .with_device(|m, _| m.inject(Fault::ConfigChangeStorm(1000)));
     let r = w.ctrl.read_config(|x| x.config_read64(0));
-    assert_eq!(r, Err(Error::ConfigUnstable));
+    assert_eq!(r, Err(Error::Device(virtio::error::Fault::ConfigUnstable)));
     // Once the storm passes, reads succeed again.
     w.sim.with_device(|m, _| m.clear_faults());
     assert!(w.ctrl.read_config(|x| x.config_read64(0)).is_ok());
@@ -374,9 +383,9 @@ fn legacy_transport_bringup_and_io() {
     assert!(q.enabled, "the PFN write enables");
     assert_eq!(q.driver, vq.addrs().driver.0);
     assert_eq!(q.device, vq.addrs().device.0);
-    let dev = virtio::blk::BlkDevice::probe(&ctrl, 256).unwrap();
+    let dev = virtio::blk::BlkDevice::identify(&ctrl, 256).unwrap();
     assert_eq!(dev.limits().capacity, (32 << 20) >> 9);
-    go_live(&mut ctrl, &[0]);
+    go_live(&sim, &mut ctrl, &[0]);
     // A request through the legacy notify register.
     let mut hdrs = sim.alloc(64, 64);
     let area = virtio::blk::ReqBuf { offset: 0 };
@@ -395,7 +404,10 @@ fn legacy_transport_bringup_and_io() {
         &pattern(9, 1024)
     );
     assert_eq!(
-        count_writes(&sim.trace(), virtio::pci::legacy::regs::QUEUE_NOTIFY.offset),
+        count_writes(
+            &sim.trace(),
+            virtio::pci::legacy::regs::VIRTIO_PCI_QUEUE_NOTIFY.offset
+        ),
         1
     );
     // Legacy configuration space lives at 20 (MSI-X off) or 24.
@@ -447,11 +459,11 @@ fn gone_device_is_reported() {
     let (sim, mut ctrl) = world(ModelConfig::blk());
     sim.with_device(|m, _| m.vanish());
     let r = sim.run(ctrl.reset(&sim));
-    assert_eq!(r, Err(Error::ControllerGone));
+    assert_eq!(r, Err(Error::Gone));
     assert_eq!(ctrl.state(), State::Failed);
     // Attaching to a gone device fails at once.
     let pci = sim.with_device(|m, _| m.pci_config());
-    let cfg = Config::for_pci_config(&pci).unwrap();
+    let cfg = Config::for_pci(hw::PciKey::read_from(&pci)).unwrap();
     let xport = virtio::pci::modern::Modern::new(
         hw::Window::new(sim.mmio(), 0),
         64,
@@ -464,14 +476,14 @@ fn gone_device_is_reported() {
     .unwrap();
     assert!(matches!(
         virtio::Controller::new(xport, cfg),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     ));
 }
 
 #[test]
 fn reset_timeout_with_stuck_status() {
     let c = fast_config(&ModelConfig::blk());
-    let (sim, mut ctrl) = world_with(ModelConfig::blk(), &c);
+    let (sim, mut ctrl) = world_with(ModelConfig::blk(), c);
     bring_up(&sim, &mut ctrl, Backend::Blk);
     sim.with_device(|m, _| m.inject(Fault::StatusStuckOnReset));
     let t0 = sim.now();
@@ -486,9 +498,15 @@ fn reset_timeout_with_stuck_status() {
         ),
         "{r:?}"
     );
-    assert!(sim.now() - t0 >= fast().reset);
+    assert!(sim.now() - t0 >= fast().reset.limit);
     assert_eq!(ctrl.state(), State::Failed);
-    assert!(sim.logs().iter().any(|(_, s)| s.starts_with("virtio:")));
+    assert!(
+        sim.events()
+            .iter()
+            .any(|e| e.starts_with("virtio: wait StatusClear timed out")),
+        "{:?}",
+        sim.events()
+    );
     sim.with_device(|m, _| m.clear_faults());
     sim.run(ctrl.reset(&sim)).unwrap();
 }
@@ -499,27 +517,38 @@ fn needs_reset_is_visible() {
     w.ctrl.set_config_vector(None).ok();
     w.sim.with_device(|m, _| m.inject(Fault::NeedsReset));
     assert!(w.ctrl.needs_reset());
-    assert!(w.ctrl.isr().is_set(Isr::CONFIG));
+    let irq = w.ctrl.irq_handle().take_irq();
+    assert!(irq.config() && irq.0.is_set(Isr::CONFIG));
+    assert_eq!(
+        w.ctrl.on_irq(&w.sim, irq),
+        Err(Error::Device(VirtioFault::NeedsReset))
+    );
+    assert_eq!(w.ctrl.state(), State::Failed);
 }
 
 #[test]
 fn id_table_and_config_for_pci() {
-    assert!(Config::for_pci(PciId::new(0x1af4, 0x1041), 0, 1).is_ok());
-    assert!(matches!(
-        Config::for_pci(PciId::new(0x8086, 0x1041), 0, 1),
-        Err(Error::Invalid(Invalid::UnknownDevice(_)))
-    ));
-    let c = Config::for_pci(PciId::new(0x1af4, 0x1000), 1, 0).unwrap();
+    let key = |id, sub, rev| {
+        PciKey::new(id)
+            .with_subsystem(PciId::new(0x1af4, sub))
+            .with_revision(rev)
+    };
+    assert!(Config::for_pci(key(PciId::new(0x1af4, 0x1041), 0, 1)).is_some());
+    assert_eq!(Config::for_pci(key(PciId::new(0x8086, 0x1041), 0, 1)), None);
+    let c = Config::for_pci(key(PciId::new(0x1af4, 0x1000), 1, 0)).unwrap();
     assert_eq!(c.device_type(), DeviceType::Net);
     assert!(c.legacy_possible() && !c.prefer_legacy());
-    let c = Config::for_pci(PciId::new(0x1af4, 0x1000), 1, 1).unwrap();
+    let c = Config::for_pci(key(PciId::new(0x1af4, 0x1000), 1, 1)).unwrap();
     assert!(!c.legacy_possible(), "revision must be 0 for legacy");
     assert_eq!(c.timeouts, virtio::Timeouts::LINUX);
     assert_eq!(kind_name(Kind::Modern), "modern");
     let (sim, _) = world(ModelConfig::blk());
-    assert_eq!(hw::Mmio::read16(&sim.mmio(), regs::NUM_QUEUES.offset), 2);
     assert_eq!(
-        mmio_word(&sim, regs::DEVICE_FEATURE_SELECT.offset),
+        hw::Mmio::read16(&sim.mmio(), regs::VIRTIO_PCI_COMMON_NUMQ.offset),
+        2
+    );
+    assert_eq!(
+        mmio_word(&sim, regs::VIRTIO_PCI_COMMON_DFSELECT.offset),
         1,
         "last select written at attach"
     );

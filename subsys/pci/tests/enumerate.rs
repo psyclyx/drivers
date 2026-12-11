@@ -248,8 +248,9 @@ fn waits_out_configuration_rrs_at_enumeration() {
     let (sim, ctrl) = world(m);
     let topo = bring_up(&sim, &ctrl);
     assert!(topo.find_bdf(Bdf::new(0, 1, 0)).is_some());
-    assert!(sim.now() >= hw::Instant::ZERO + core::time::Duration::from_millis(30));
-    // A function that never becomes ready times the scan out.
+    assert!(sim.now() >= hw::Instant::ZERO + hw::time::ms(30));
+    // A function that never becomes ready is skipped, as in Linux; the
+    // scan goes on.
     let (mut m, ids) = std_model(ModelConfig {
         rrs_visible: true,
         ..ModelConfig::default()
@@ -257,14 +258,17 @@ fn waits_out_configuration_rrs_at_enumeration() {
     m.inject(Fault::Busy(ids.nic, 60_000));
     let (sim, ctrl) = world(m);
     let mut topo = Topo::new();
-    let e = sim.run(ctrl.enumerate(&sim, &mut topo)).unwrap_err();
-    assert!(matches!(
-        e,
-        pci::Error::Timeout {
-            waiting_for: pci::error::Wait::VendorId,
-            ..
-        }
-    ));
+    sim.run(ctrl.enumerate(&sim, &mut topo)).unwrap();
+    assert!(topo.find_bdf(Bdf::new(0, 1, 0)).is_none());
+    assert!(
+        topo.find_bdf(Bdf::new(4, 0, 0)).is_some(),
+        "the rest is found"
+    );
+    assert!(
+        sim.events()
+            .iter()
+            .any(|l| l == "pci: wait VendorId timed out after 500ms (bound 500ms, poll 1ms)")
+    );
     // Without RRS visibility a busy function just reads as absent.
     let (mut m, ids) = std_model(ModelConfig::default());
     m.inject(Fault::Busy(ids.nic, 30));

@@ -11,7 +11,7 @@
 
 use core::time::Duration;
 
-pub use hw::PciId;
+pub use hw::{PciId, PciKey};
 
 hw::flags! {
     /// Host controller quirks (`enum ufshcd_quirks`; bit numbers as Linux).
@@ -141,17 +141,8 @@ pub const NOP_OUT_TIMEOUT: Duration = Duration::from_millis(50);
 /// `MAX_SUPP_MAC` (`ufshcd-pci.c`).
 pub const MAX_SUPP_MAC: u32 = 64;
 
-/// PCI vendor ids used by the table.
-pub mod vendor {
-    /// `PCI_VENDOR_ID_REDHAT`.
-    pub const REDHAT: u16 = 0x1b36;
-    /// `PCI_VENDOR_ID_SAMSUNG`.
-    pub const SAMSUNG: u16 = 0x144d;
-    /// `PCI_VENDOR_ID_INTEL`.
-    pub const INTEL: u16 = 0x8086;
-    /// `PCI_VENDOR_ID_AMD`.
-    pub const AMD: u16 = 0x1022;
-}
+/// PCI vendor ids (`pci_ids.h`).
+pub use hw::pci::vendor;
 
 /// QEMU's `-device ufs`.
 pub const QEMU_UFS: PciId = PciId::new(vendor::REDHAT, 0x0013);
@@ -222,12 +213,13 @@ pub const UFSHCD_PCI_TBL: &[(PciId, Board)] = &[
     (PciId::new(vendor::AMD, 0x1B29), Board::GENERIC),
 ];
 
-/// The board `ufshcd-pci` binds `id` to, or `None` if it would not bind.
+/// The board `ufshcd-pci` binds `key` to (its table is keyed on the id
+/// alone), or `None` if it would not bind.
 #[must_use]
-pub fn board_for(id: PciId) -> Option<Board> {
+pub fn board_for(key: PciKey) -> Option<Board> {
     UFSHCD_PCI_TBL
         .iter()
-        .find(|(i, _)| *i == id)
+        .find(|(i, _)| *i == key.id)
         .map(|(_, b)| *b)
 }
 
@@ -341,20 +333,25 @@ mod tests {
     #[test]
     fn table_rows() {
         assert_eq!(UFSHCD_PCI_TBL.len(), 15);
-        assert_eq!(board_for(QEMU_UFS).unwrap().name, "qemu-pci");
-        assert_eq!(board_for(QEMU_UFS).unwrap().mac, Some(64));
-        let adl = board_for(PciId::new(vendor::INTEL, 0x51FF)).unwrap();
+        assert_eq!(board_for(PciKey::new(QEMU_UFS)).unwrap().name, "qemu-pci");
+        assert_eq!(board_for(PciKey::new(QEMU_UFS)).unwrap().mac, Some(64));
+        let adl = board_for(PciKey::new(PciId::new(vendor::INTEL, 0x51FF))).unwrap();
         assert!(adl.quirks.contains(Quirks::PERFORM_LINK_STARTUP_ONCE));
         assert_eq!(adl.nop_out_timeout, Duration::from_millis(200));
         assert!(matches!(
-            board_for(PciId::new(vendor::INTEL, 0xD335)).unwrap().mcq,
+            board_for(PciKey::new(PciId::new(vendor::INTEL, 0xD335)))
+                .unwrap()
+                .mcq,
             McqOpr::Fixed { sqd: 0x2800, .. }
         ));
         assert_eq!(
-            board_for(PciId::new(vendor::AMD, 0x1B29)),
+            board_for(PciKey::new(PciId::new(vendor::AMD, 0x1B29))),
             Some(Board::GENERIC)
         );
-        assert_eq!(board_for(PciId::new(vendor::INTEL, 0x0001)), None);
+        assert_eq!(
+            board_for(PciKey::new(PciId::new(vendor::INTEL, 0x0001))),
+            None
+        );
         assert_eq!(Quirks::BROKEN_LSDBS_CAP.0, 1 << 25);
     }
 

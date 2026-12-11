@@ -13,7 +13,8 @@ use apic::{
 };
 use apic_model::{ApicModel, ModelConfig, ModelMsr};
 use common::*;
-use hw::{BusAddr, Level};
+use hw::Level;
+use sim::DMA_BASE;
 use sim::{Access, Sim};
 
 fn lvt(sim: &S, reg: hw::Reg<Lvt>) -> u32 {
@@ -78,23 +79,35 @@ fn setup_follows_setup_local_apic() {
 #[test]
 fn lint_choices_follow_the_board() {
     // PIC mode: the BSP takes ExtINT on LINT0.
-    let w = world_with(ModelConfig::default(), |c| Config {
-        pic_mode: true,
-        ..c
-    });
+    let w = world_with(
+        ModelConfig::default(),
+        Config {
+            pic_mode: true,
+            ..config(&ModelConfig::default())
+        },
+    );
     w.apic.setup(&w.sim);
     assert_eq!(lvt(&w.sim, APIC_LVT0), 0x700);
     // An AP: LINT0 masked, LINT1 masked.
-    let w = world_with(ModelConfig::default(), |c| Config { bsp: false, ..c });
+    let w = world_with(
+        ModelConfig::default(),
+        Config {
+            bsp: false,
+            ..config(&ModelConfig::default())
+        },
+    );
     w.apic.setup(&w.sim);
     assert_eq!(lvt(&w.sim, APIC_LVT0), 0x1_0700);
     assert_eq!(lvt(&w.sim, APIC_LVT1), 0x1_0400);
     // apic_extnmi=all on an AP.
-    let w = world_with(ModelConfig::default(), |c| Config {
-        bsp: false,
-        extnmi: ExtNmi::All,
-        ..c
-    });
+    let w = world_with(
+        ModelConfig::default(),
+        Config {
+            bsp: false,
+            extnmi: ExtNmi::All,
+            ..config(&ModelConfig::default())
+        },
+    );
     w.apic.setup(&w.sim);
     assert_eq!(lvt(&w.sim, APIC_LVT1), 0x400);
 }
@@ -130,7 +143,7 @@ fn stale_isr_is_eoid_and_irr_warned() {
         w.sim
             .logs()
             .iter()
-            .any(|(l, s)| *l == Level::Warn && s.starts_with("apic: stale IRR"))
+            .any(|(l, s)| *l == Level::Warn && s.starts_with("stale IRR"))
     );
     assert_eq!(w.apic.highest_requested(), Some(0x50));
 }
@@ -199,7 +212,7 @@ fn x2apic_attach_and_setup_over_msrs() {
 
 #[test]
 fn mode_transitions_on_the_model() {
-    let sim = Sim::new(ApicModel::new(ModelConfig::default()), BusAddr(0));
+    let sim = Sim::new(ApicModel::new(ModelConfig::default()), DMA_BASE);
     let msr = ModelMsr::new(&sim, 0);
     let f = features(&ModelConfig::default());
     assert_eq!(mode::mode(&msr), Mode::XApic);
@@ -210,7 +223,7 @@ fn mode_transitions_on_the_model() {
     // The xAPIC page is gone in x2APIC mode.
     assert_eq!(
         LocalApic::new(XApic(sim.mmio()), Config::LINUX).err(),
-        Some(Error::ControllerGone)
+        Some(Error::Gone)
     );
     assert_eq!(mode::disable_x2apic(&msr, 0, false), Ok(true));
     assert_eq!(mode::mode(&msr), Mode::XApic);
@@ -223,7 +236,7 @@ fn mode_transitions_on_the_model() {
         x2apic_locked: true,
         ..ModelConfig::default()
     };
-    let sim = Sim::new(ApicModel::new(locked), BusAddr(0));
+    let sim = Sim::new(ApicModel::new(locked), DMA_BASE);
     let msr = ModelMsr::new(&sim, 0);
     assert_eq!(mode::check_x2apic(&msr, &f, true), X2ApicState::OnLocked);
     let is_locked = mode::x2apic_hw_locked(&msr, true);
@@ -238,7 +251,7 @@ fn mode_transitions_on_the_model() {
         ..ModelConfig::default()
     };
     let f = features(&none);
-    let sim = Sim::new(ApicModel::new(none), BusAddr(0));
+    let sim = Sim::new(ApicModel::new(none), DMA_BASE);
     let msr = ModelMsr::new(&sim, 0);
     assert_eq!(mode::check_x2apic(&msr, &f, false), X2ApicState::Disabled);
     assert_eq!(
@@ -249,11 +262,11 @@ fn mode_transitions_on_the_model() {
 
 #[test]
 fn vanished_apic_is_gone() {
-    let sim = Sim::new(ApicModel::new(ModelConfig::default()), BusAddr(0));
+    let sim = Sim::new(ApicModel::new(ModelConfig::default()), DMA_BASE);
     sim.with_device(|m, _| m.vanish());
     assert_eq!(
         LocalApic::new(XApic(sim.mmio()), Config::LINUX).err(),
-        Some(Error::ControllerGone)
+        Some(Error::Gone)
     );
     assert_eq!(
         apic::IoApic::new(
@@ -262,6 +275,51 @@ fn vanished_apic_is_gone() {
             false
         )
         .err(),
-        Some(Error::ControllerGone)
+        Some(Error::Gone)
     );
+}
+
+/// Registers that are `Sync` (unlike `ArrayMmio`): the `LocalApic`
+/// futures borrow the APIC, so they are `Send` iff its transport is `Sync`.
+/// Reads answer an integrated xAPIC (version 0x14, six LVTs).
+struct SyncRegs;
+impl hw::Mmio for SyncRegs {
+    fn read32(&self, offset: usize) -> u32 {
+        if offset == apic::regs::APIC_LVR.offset {
+            0x0005_0014
+        } else {
+            0
+        }
+    }
+    fn write32(&self, _: usize, _: u32) {}
+    fn read16(&self, _: usize) -> u16 {
+        0
+    }
+    fn write16(&self, _: usize, _: u16) {}
+    fn read8(&self, _: usize) -> u8 {
+        0
+    }
+    fn write8(&self, _: usize, _: u8) {}
+}
+
+#[test]
+fn control_futures_are_send() {
+    use apic::{Dest, Ipi, NoMsr, Timer};
+    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
+    let apic = LocalApic::new(XApic(SyncRegs), Config::LINUX).unwrap();
+    let send = apic.send(&hal, Ipi::to(Dest::Physical(1), 0x40));
+    hw::testing::assert_send(&send);
+    let start = apic.start_ap(&hal, 1, 0x08);
+    hw::testing::assert_send(&start);
+    let mut timer = Timer::new(XApic(SyncRegs), NoMsr, &Config::LINUX, true);
+    let cal = timer.calibrate(&hal, Config::LINUX.timeouts.calibration);
+    hw::testing::assert_send(&cal);
+    // The README records these (debug build).
+    std::println!(
+        "send {} start_ap {} calibrate {}",
+        size_of_val(&send),
+        size_of_val(&start),
+        size_of_val(&cal)
+    );
+    assert!(size_of_val(&start) <= 1024);
 }

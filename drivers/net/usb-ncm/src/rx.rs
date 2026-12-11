@@ -22,7 +22,7 @@
 //!
 //! Sync, `#[inline]`, no waiting, no formatting.
 
-use hw::{ByteSource, DmaBuffer, DmaBytes, Fence, Hal};
+use hw::{Barrier, ByteSource, DmaBuffer, DmaBytes, Fence};
 
 use crate::wire::ntb::{Dpe, ETH_HLEN, NdpHeader, NtbFormat, Nth};
 
@@ -211,9 +211,9 @@ impl RxParser {
     /// make the device's writes visible (`sync_for_cpu`, then
     /// `Fence::DmaRead`) and [`parse`](Self::parse) them in place.
     #[inline]
-    pub fn receive<'a, H: Hal, D: DmaBuffer + ?Sized>(
+    pub fn receive<'a, B: Barrier, D: DmaBuffer + ?Sized>(
         &'a mut self,
-        hal: &H,
+        hal: &B,
         buf: &'a D,
         transferred: u32,
     ) -> Result<Datagrams<'a, DmaBytes<'a, D>>, RxError> {

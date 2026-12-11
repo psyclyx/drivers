@@ -47,56 +47,62 @@ use std::time::Duration;
 
 use sdhci::wire::adma::{AdmaDesc, AdmaLayout};
 use sim::Ctx;
-use sim::{Bus, BusAddr, Device, Instant, Width};
+use sim::{Bus, BusAddr, Device, Instant, Presence, Width};
 
 pub use card::{Card, CardConfig, CardType, State};
 
-/// Register offsets (spec §2.2), independent of the driver's `regs`.
+/// Register offsets (spec §2.2): the driver's `sdhci::regs` map, as byte
+/// indices into the model's register file.
 pub mod reg {
+    use sdhci::regs;
     /// SDMA System Address / Argument 2.
-    pub const SDMA: usize = 0x00;
+    pub const SDMA: usize = regs::DMA_ADDRESS.offset;
     /// Block Size.
-    pub const BLOCK_SIZE: usize = 0x04;
+    pub const BLOCK_SIZE: usize = regs::BLOCK_SIZE.offset;
     /// Block Count.
-    pub const BLOCK_COUNT: usize = 0x06;
+    pub const BLOCK_COUNT: usize = regs::BLOCK_COUNT.offset;
     /// Argument.
-    pub const ARGUMENT: usize = 0x08;
+    pub const ARGUMENT: usize = regs::ARGUMENT.offset;
     /// Transfer Mode.
-    pub const TRANSFER_MODE: usize = 0x0c;
+    pub const TRANSFER_MODE: usize = regs::TRANSFER_MODE.offset;
     /// Command.
-    pub const COMMAND: usize = 0x0e;
+    pub const COMMAND: usize = regs::COMMAND.offset;
     /// Response 0..3.
-    pub const RESPONSE: usize = 0x10;
+    pub const RESPONSE: usize = regs::RESPONSE.offset;
     /// Present State.
-    pub const PRESENT_STATE: usize = 0x24;
+    pub const PRESENT_STATE: usize = regs::PRESENT_STATE.offset;
     /// Host Control 1.
-    pub const HOST_CONTROL: usize = 0x28;
+    pub const HOST_CONTROL: usize = regs::HOST_CONTROL.offset;
     /// Power Control.
-    pub const POWER_CONTROL: usize = 0x29;
+    pub const POWER_CONTROL: usize = regs::POWER_CONTROL.offset;
     /// Clock Control.
-    pub const CLOCK_CONTROL: usize = 0x2c;
+    pub const CLOCK_CONTROL: usize = regs::CLOCK_CONTROL.offset;
     /// Software Reset.
-    pub const SOFTWARE_RESET: usize = 0x2f;
+    pub const SOFTWARE_RESET: usize = regs::SOFTWARE_RESET.offset;
     /// Normal + Error Interrupt Status.
-    pub const INT_STATUS: usize = 0x30;
+    pub const INT_STATUS: usize = regs::INT_STATUS.offset;
     /// Interrupt Status Enable.
-    pub const INT_ENABLE: usize = 0x34;
+    pub const INT_ENABLE: usize = regs::INT_ENABLE.offset;
     /// Interrupt Signal Enable.
-    pub const SIGNAL_ENABLE: usize = 0x38;
+    pub const SIGNAL_ENABLE: usize = regs::SIGNAL_ENABLE.offset;
     /// Auto CMD Error Status.
-    pub const AUTO_CMD_STATUS: usize = 0x3c;
+    pub const AUTO_CMD_STATUS: usize = regs::AUTO_CMD_STATUS.offset;
     /// Host Control 2.
-    pub const HOST_CONTROL2: usize = 0x3e;
+    pub const HOST_CONTROL2: usize = regs::HOST_CONTROL2.offset;
     /// Capabilities (64 bits).
-    pub const CAPABILITIES: usize = 0x40;
+    pub const CAPABILITIES: usize = regs::CAPABILITIES.offset;
     /// Maximum Current Capabilities.
-    pub const MAX_CURRENT: usize = 0x48;
+    pub const MAX_CURRENT: usize = regs::MAX_CURRENT.offset;
     /// ADMA Error Status.
-    pub const ADMA_ERROR: usize = 0x54;
+    pub const ADMA_ERROR: usize = regs::ADMA_ERROR.offset;
     /// ADMA System Address (64 bits).
-    pub const ADMA_ADDRESS: usize = 0x58;
+    pub const ADMA_ADDRESS: usize = regs::ADMA_ADDRESS.offset;
+    /// Slot Interrupt Status.
+    pub const SLOT_INT_STATUS: usize = regs::SLOT_INT_STATUS.offset;
     /// Host Controller Version.
-    pub const HOST_VERSION: usize = 0xfe;
+    pub const HOST_VERSION: usize = regs::HOST_VERSION.offset;
+    /// The register file's size.
+    pub const SIZE: usize = regs::SLOT_REGS_SIZE;
 }
 
 /// Interrupt status bits.
@@ -316,7 +322,7 @@ struct Xfer {
 #[derive(Debug, Clone)]
 pub struct SdhciModel {
     cfg: ModelConfig,
-    r: [u8; 256],
+    r: [u8; reg::SIZE],
     int_status: u32,
     card: Option<Card>,
     cmd_inhibit: bool,
@@ -329,7 +335,7 @@ pub struct SdhciModel {
     reset_hangs: bool,
     clock_never_stable: bool,
     now: Instant,
-    gone: bool,
+    presence: Presence,
     faults: Vec<FaultRule>,
     stats: Stats,
 }
@@ -341,7 +347,7 @@ impl SdhciModel {
         let card = cfg.card.clone().map(Card::new);
         let mut m = Self {
             cfg,
-            r: [0; 256],
+            r: [0; reg::SIZE],
             int_status: 0,
             card,
             cmd_inhibit: false,
@@ -353,7 +359,7 @@ impl SdhciModel {
             reset_hangs: false,
             clock_never_stable: false,
             now: Instant::from_nanos(0),
-            gone: false,
+            presence: Presence::new(reg::SIZE),
             faults: Vec::new(),
             stats: Stats::default(),
         };
@@ -403,7 +409,7 @@ impl SdhciModel {
     }
     /// The controller leaves the bus: every read is all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
     /// Pull the card: `CARD_PRESENT` drops and Card Removal is raised.
     pub fn remove_card(&mut self) {
@@ -506,15 +512,17 @@ impl SdhciModel {
 
     fn read_byte(&self, o: usize) -> u8 {
         match o {
-            0x24..=0x27 => self.present_state().to_le_bytes()[o - 0x24],
-            0x30..=0x33 => {
+            _ if within(o, reg::PRESENT_STATE, 4) => {
+                self.present_state().to_le_bytes()[o - reg::PRESENT_STATE]
+            }
+            _ if within(o, reg::INT_STATUS, 4) => {
                 let mut s = self.int_status;
                 if s & int::ERROR_MASK != 0 {
                     s |= int::ERROR;
                 }
-                s.to_le_bytes()[o - 0x30]
+                s.to_le_bytes()[o - reg::INT_STATUS]
             }
-            0x2f => self.reset_bits,
+            reg::SOFTWARE_RESET => self.reset_bits,
             _ => self.r[o],
         }
     }
@@ -528,29 +536,29 @@ impl SdhciModel {
         let mut enables = false;
         for (i, &b) in bytes.iter().enumerate() {
             let o = offset + i;
-            match o {
-                0x10..=0x1f
-                | 0x24..=0x27
-                | 0x3c..=0x3d
-                | 0x40..=0x4f
-                | 0x54..=0x57
-                | 0xfc..=0xff => {}
-                0x30..=0x33 => {
-                    let sh = (o - 0x30) * 8;
-                    self.int_status &= !(u32::from(b) << sh);
-                }
-                0x2f => reset |= b & 7,
-                _ => {
-                    self.r[o] = b;
-                    match o {
-                        0x00..=0x03 | 0x58..=0x5f => sdma_written = true,
-                        0x0f => fire = true,
-                        0x2c | 0x2d => clock = true,
-                        0x29 => power = true,
-                        0x34..=0x3b => enables = true,
-                        _ => {}
-                    }
-                }
+            // Read-only: responses, present state, Auto CMD status,
+            // capabilities and max current, ADMA error, the common area.
+            let read_only = within(o, reg::RESPONSE, 16)
+                || within(o, reg::PRESENT_STATE, 4)
+                || within(o, reg::AUTO_CMD_STATUS, 2)
+                || within(o, reg::CAPABILITIES, 16)
+                || within(o, reg::ADMA_ERROR, 4)
+                || within(o, reg::SLOT_INT_STATUS, 4);
+            if read_only {
+                continue;
+            }
+            if within(o, reg::INT_STATUS, 4) {
+                let sh = (o - reg::INT_STATUS) * 8;
+                self.int_status &= !(u32::from(b) << sh);
+            } else if o == reg::SOFTWARE_RESET {
+                reset |= b & 7;
+            } else {
+                self.r[o] = b;
+                sdma_written |= within(o, reg::SDMA, 4) || within(o, reg::ADMA_ADDRESS, 8);
+                fire |= o == reg::COMMAND + 1;
+                clock |= within(o, reg::CLOCK_CONTROL, 2);
+                power |= o == reg::POWER_CONTROL;
+                enables |= within(o, reg::INT_ENABLE, 8);
             }
         }
         if enables {
@@ -591,7 +599,7 @@ impl SdhciModel {
             self.r[reg::SOFTWARE_RESET + 1..0x40].fill(0);
             self.r[reg::HOST_CONTROL2] = 0;
             self.r[reg::HOST_CONTROL2 + 1] = 0;
-            self.r[0x54..0x60].fill(0);
+            self.r[reg::ADMA_ERROR..reg::ADMA_ADDRESS + 8].fill(0);
             self.int_status = 0;
             self.pending = None;
             self.xfer = None;
@@ -633,10 +641,14 @@ impl SdhciModel {
         self.pending = Some(Pending { due: None });
     }
 
-    fn sdma_address_of(r: &[u8; 256]) -> u64 {
+    fn sdma_address_of(r: &[u8; reg::SIZE]) -> u64 {
         let v4 = r[reg::HOST_CONTROL2 + 1] & (1 << 4) != 0;
         if v4 {
-            u64::from_le_bytes(r[0x58..0x60].try_into().expect("8 bytes"))
+            u64::from_le_bytes(
+                r[reg::ADMA_ADDRESS..reg::ADMA_ADDRESS + 8]
+                    .try_into()
+                    .expect("8 bytes"),
+            )
         } else {
             u64::from(u32::from_le_bytes(r[0..4].try_into().expect("4 bytes")))
         }
@@ -863,7 +875,11 @@ impl SdhciModel {
             (true, true) => AdmaLayout::Addr64V4,
         };
         let dsz = layout.desc_size() as u64;
-        let mut at = u64::from_le_bytes(self.r[0x58..0x60].try_into().expect("8 bytes"));
+        let mut at = u64::from_le_bytes(
+            self.r[reg::ADMA_ADDRESS..reg::ADMA_ADDRESS + 8]
+                .try_into()
+                .expect("8 bytes"),
+        );
         if !a64 {
             at &= 0xffff_ffff;
         }
@@ -877,7 +893,7 @@ impl SdhciModel {
             let (attr, len, addr) = (desc.attr, desc.len, desc.addr);
             if !desc.valid() {
                 self.r[reg::ADMA_ERROR] = 1; // ST_FDS
-                self.r[0x58..0x60].copy_from_slice(&at.to_le_bytes());
+                self.r[reg::ADMA_ADDRESS..reg::ADMA_ADDRESS + 8].copy_from_slice(&at.to_le_bytes());
                 return Err(());
             }
             let act = (attr >> 4) & 3;
@@ -930,7 +946,7 @@ impl SdhciModel {
                 && let Some(r) = c.command(12, 0)
                 && let card::Resp::Short(v) = r.resp
             {
-                self.r[0x1c..0x20].copy_from_slice(&v.to_le_bytes());
+                self.r[reg::RESPONSE + 12..reg::RESPONSE + 16].copy_from_slice(&v.to_le_bytes());
             }
             self.stats.auto_cmd12 += 1;
         }
@@ -946,25 +962,18 @@ impl SdhciModel {
 
 impl Device for SdhciModel {
     fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
-        let mut v = 0u64;
-        for i in 0..width.bytes() {
-            let o = offset + i;
-            let b = if o < 256 { self.read_byte(o) } else { 0 };
-            v |= u64::from(b) << (8 * i);
-        }
-        v
+        (0..width.bytes()).fold(0, |v, i| {
+            v | u64::from(self.read_byte(offset + i)) << (8 * i)
+        })
     }
 
     fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone || offset >= 256 {
-            return;
+        if self.presence.accepts(offset, width) {
+            self.write_bytes(offset, &value.to_le_bytes()[..width.bytes()]);
         }
-        let n = width.bytes().min(256 - offset);
-        let bytes = value.to_le_bytes();
-        self.write_bytes(offset, &bytes[..n]);
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
@@ -1013,4 +1022,9 @@ impl Device for SdhciModel {
         }
         s & sig != 0
     }
+}
+
+/// Does byte `o` fall in the `len` bytes at `base`?
+const fn within(o: usize, base: usize, len: usize) -> bool {
+    o >= base && o < base + len
 }

@@ -128,7 +128,7 @@ fn busy_icr_is_would_block_and_send_waits_it_out() {
         .unwrap();
     assert_eq!(
         w.apic.try_send(&w.sim, Ipi::to(Dest::Physical(1), 0x41)),
-        Err(Error::Busy)
+        Err(Error::Device(apic::Fault::Busy))
     );
     let t0 = w.sim.now();
     w.sim
@@ -156,7 +156,7 @@ fn stuck_icr_times_out() {
     w.sim.with_device(|m, _| m.inject(Fault::IcrStuck));
     assert_eq!(
         w.apic.try_send(&w.sim, Ipi::to(Dest::SelfOnly, 0x40)),
-        Err(Error::Busy)
+        Err(Error::Device(apic::Fault::Busy))
     );
     let r = w
         .sim
@@ -169,14 +169,24 @@ fn stuck_icr_times_out() {
         })
     ));
     assert!(w.sim.now() >= Instant::from_nanos(100_000_000));
+    // The wait reports itself; the driver logs nothing.
+    let ev = w.sim.events();
+    assert!(
+        ev.iter()
+            .any(|e| e.starts_with("apic: wait IcrIdle timed out")),
+        "{ev:?}"
+    );
 }
 
 #[test]
 fn start_ap_init_init_startup_startup() {
-    let mut w = world_with(two(), |c| Config {
-        timeouts: Timeouts::LINUX,
-        ..c
-    });
+    let mut w = world_with(
+        two(),
+        Config {
+            timeouts: Timeouts::LINUX,
+            ..config(&two())
+        },
+    );
     bring_up(&mut w);
     w.sim.run(w.apic.start_ap(&w.sim, 1, 0x08)).unwrap();
     w.sim.with_device(|m, _| {
@@ -211,15 +221,13 @@ fn start_ap_to_nobody_is_a_delivery_error() {
     bring_up(&mut w);
     w.sim.with_device(|m, _| m.inject(Fault::DeadCpu(1)));
     let r = w.sim.run(w.apic.start_ap(&w.sim, 1, 0x08));
-    match r {
-        Err(Error::Delivery(esr)) => assert!(esr.is_set(Esr::SEND_ACC)),
+    match &r {
+        Err(Error::Device(apic::Fault::Delivery(esr))) => assert!(esr.is_set(Esr::SEND_ACC)),
         other => panic!("{other:?}"),
     }
     assert!(
-        w.sim
-            .logs()
-            .iter()
-            .any(|(_, s)| s.contains("APIC delivery error"))
+        format!("{}", r.unwrap_err()).contains("APIC delivery error"),
+        "the error carries what Linux logs"
     );
 }
 
@@ -229,10 +237,13 @@ fn sync_arb_ids_only_on_legacy_apics() {
     bring_up(&mut w);
     w.sim.run(w.apic.sync_arb_ids(&w.sim)).unwrap();
     assert_eq!(count_writes(&w.sim.trace(), APIC_ICR.offset), 0);
-    let mut w = world_with(two(), |c| Config {
-        quirks: c.quirks | Quirks::LEGACY_APIC,
-        ..c
-    });
+    let mut w = world_with(
+        two(),
+        Config {
+            quirks: config(&two()).quirks | Quirks::LEGACY_APIC,
+            ..config(&two())
+        },
+    );
     bring_up(&mut w);
     w.sim.run(w.apic.sync_arb_ids(&w.sim)).unwrap();
     assert_eq!(writes(&w.sim.trace(), APIC_ICR.offset)[0].1, 0x8_8500);

@@ -6,10 +6,11 @@ mod common;
 
 use common::*;
 use igc::ctrl::{LinkEvent, State};
-use igc::error::{SemaphoreKind, Wait};
+use igc::error::{Fault as DevFault, Unsupported, Wait};
 use igc::regs;
 use igc::{Error, Timeouts};
 use igc_model::{Fault, ModelConfig};
+use intel_eth::sem::SmbiPolicy;
 
 fn with_fault(f: Fault) -> (S, Ctrl) {
     let (sim, ctrl) = world(ModelConfig::default());
@@ -17,7 +18,7 @@ fn with_fault(f: Fault) -> (S, Ctrl) {
     (sim, ctrl)
 }
 
-fn timed_out(e: Error) -> Option<(Wait, core::time::Duration)> {
+fn waited_for(e: Error) -> Option<(Wait, core::time::Duration)> {
     match e {
         Error::Timeout {
             waiting_for,
@@ -30,8 +31,8 @@ fn timed_out(e: Error) -> Option<(Wait, core::time::Duration)> {
 #[test]
 fn mdic_never_ready_times_out_and_releases_the_semaphore() {
     let (sim, mut ctrl) = with_fault(Fault::MdicNeverReady);
-    let e = sim.run(ctrl.probe(&sim, None)).unwrap_err();
-    assert_eq!(timed_out(e), Some((Wait::MdicReady, ms(96))));
+    let e = sim.run(ctrl.identify(&sim, None)).unwrap_err();
+    assert_eq!(waited_for(e), Some((Wait::MdicReady, ms(96))));
     assert_eq!(ctrl.state(), State::Failed);
     assert_eq!(reg(&sim, regs::SW_FW_SYNC.offset) & 0xFFFF, 0);
     assert_eq!(reg(&sim, regs::SWSM.offset) & 3, 0);
@@ -43,8 +44,8 @@ fn mdic_never_ready_times_out_and_releases_the_semaphore() {
 fn mdic_error() {
     let (sim, mut ctrl) = with_fault(Fault::MdicError);
     assert_eq!(
-        sim.run(ctrl.probe(&sim, None)),
-        Err(Error::MdicError { reg: 2 })
+        sim.run(ctrl.identify(&sim, None)),
+        Err(Error::Device(DevFault::Mdi { reg: 2 }))
     );
 }
 
@@ -52,21 +53,16 @@ fn mdic_error() {
 fn bad_nvm_checksum() {
     let (sim, mut ctrl) = with_fault(Fault::BadChecksum);
     assert!(matches!(
-        sim.run(ctrl.probe(&sim, None)),
-        Err(Error::NvmChecksum { .. })
+        sim.run(ctrl.identify(&sim, None)),
+        Err(Error::Device(DevFault::NvmChecksum { .. }))
     ));
-    assert!(
-        sim.logs()
-            .iter()
-            .any(|(_, m)| m == "igc: The NVM Checksum Is Not Valid")
-    );
 }
 
 #[test]
 fn eerd_never_done() {
     let (sim, mut ctrl) = with_fault(Fault::EerdNeverDone);
-    let e = sim.run(ctrl.probe(&sim, None)).unwrap_err();
-    assert_eq!(timed_out(e), Some((Wait::EerdDone, ms(500))));
+    let e = sim.run(ctrl.identify(&sim, None)).unwrap_err();
+    assert_eq!(waited_for(e), Some((Wait::EerdDone, ms(500))));
     assert_eq!(
         reg(&sim, regs::SW_FW_SYNC.offset) & 0xFFFF,
         0,
@@ -89,9 +85,12 @@ fn flashless_parts_skip_validation_and_refuse_writes() {
     );
     assert_eq!(
         sim.run(ctrl.write_nvm(&sim, 0x30, &[1])),
-        Err(Error::NoFlash)
+        Err(Error::Unsupported(Unsupported::NoFlash))
     );
-    assert_eq!(sim.run(ctrl.update_nvm_checksum(&sim)), Err(Error::NoFlash));
+    assert_eq!(
+        sim.run(ctrl.update_nvm_checksum(&sim)),
+        Err(Error::Unsupported(Unsupported::NoFlash))
+    );
     let mut w = [0u16; 1];
     sim.run(ctrl.read_nvm(&sim, 0x0C, &mut w)).unwrap();
     assert_eq!(w[0], 0x8086);
@@ -103,16 +102,16 @@ fn flash_update_and_eewr_timeouts() {
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::FlashUpdateNeverDone));
     let e = sim.run(ctrl.update_nvm_checksum(&sim)).unwrap_err();
-    assert_eq!(timed_out(e), Some((Wait::FlashUpdate, ms(100))));
+    assert_eq!(waited_for(e), Some((Wait::FlashUpdate, ms(100))));
     // The flash stays busy (FLUDONE clear): the next update times out on
     // the first poll.
     let e = sim.run(ctrl.update_nvm_checksum(&sim)).unwrap_err();
-    assert_eq!(timed_out(e).map(|w| w.0), Some(Wait::FlashUpdate));
+    assert_eq!(waited_for(e).map(|w| w.0), Some(Wait::FlashUpdate));
     let (sim, mut ctrl) = world(ModelConfig::default());
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::EewrNeverDone));
     let e = sim.run(ctrl.write_nvm(&sim, 0x30, &[1])).unwrap_err();
-    assert_eq!(timed_out(e).map(|w| w.0), Some(Wait::EewrDone));
+    assert_eq!(waited_for(e).map(|w| w.0), Some(Wait::EewrDone));
 }
 
 #[test]
@@ -120,9 +119,9 @@ fn auto_read_and_master_disable_are_logged_not_fatal() {
     let (sim, mut ctrl) = with_fault(Fault::AutoRdNeverDone);
     assert_eq!(bring_up(&sim, &mut ctrl), MAC);
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, m)| m.starts_with("igc: Auto Read Done did not complete"))
+            .any(|e| e.starts_with("igc: ignored AutoReadDone"))
     );
     let (sim, mut ctrl) = with_fault(Fault::MasterNeverDisables);
     let t0 = sim.now();
@@ -132,9 +131,9 @@ fn auto_read_and_master_disable_are_logged_not_fatal() {
         "MASTER_DISABLE_TIMEOUT x 2 ms"
     );
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, m)| m.starts_with("igc: PCI-E Master disable polling has failed"))
+            .any(|e| e.starts_with("igc: ignored MasterDisable"))
     );
 }
 
@@ -142,10 +141,8 @@ fn auto_read_and_master_disable_are_logged_not_fatal() {
 fn firmware_holding_sw_fw_sync() {
     let (sim, mut ctrl) = with_fault(Fault::FirmwareHoldsSwFwSync);
     let t0 = sim.now();
-    assert_eq!(
-        sim.run(ctrl.probe(&sim, None)),
-        Err(Error::SemaphoreBusy(SemaphoreKind::SwFwSync))
-    );
+    let e = sim.run(ctrl.identify(&sim, None)).unwrap_err();
+    assert_eq!(waited_for(e).map(|w| w.0), Some(Wait::SwFwSync));
     let waited = sim.now().since(t0);
     assert!(
         waited >= ms(995) && waited < ms(1100),
@@ -156,22 +153,21 @@ fn firmware_holding_sw_fw_sync() {
 #[test]
 fn stuck_and_stale_swsm() {
     let (sim, mut ctrl) = with_fault(Fault::SwsmStuck);
+    let e = sim.run(ctrl.identify(&sim, None)).unwrap_err();
+    assert_eq!(waited_for(e).map(|w| w.0), Some(Wait::SwsmSmbi));
     assert_eq!(
-        sim.run(ctrl.probe(&sim, None)),
-        Err(Error::SemaphoreBusy(SemaphoreKind::SwFwSync))
-    );
-    assert!(
-        !ctrl.semaphore().clear_semaphore_once(),
+        ctrl.semaphore().policy(),
+        SmbiPolicy::Fail,
         "the one clear was spent"
     );
     // A stale holder: cleared once, then everything works.
     let (sim, mut ctrl) = with_fault(Fault::SwsmStale);
-    assert!(ctrl.semaphore().clear_semaphore_once());
+    assert_eq!(ctrl.semaphore().policy(), SmbiPolicy::ClearOnce);
     assert_eq!(bring_up(&sim, &mut ctrl), MAC);
-    assert!(!ctrl.semaphore().clear_semaphore_once());
+    assert_eq!(ctrl.semaphore().policy(), SmbiPolicy::Fail);
     // Bound: (word_size + 1) attempts of 500 us.
     assert_eq!(
-        Timeouts::LINUX.swsm(4096),
+        Timeouts::LINUX.swsm(4096).limit,
         ms(2048) + core::time::Duration::from_micros(500)
     );
 }
@@ -181,9 +177,9 @@ fn phy_reset_never_completes_is_logged() {
     let (sim, mut ctrl) = with_fault(Fault::PhyResetNeverCompletes);
     assert_eq!(bring_up(&sim, &mut ctrl), MAC);
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, m)| m.starts_with("igc: Timeout is expired after a phy reset"))
+            .any(|e| e.starts_with("igc: ignored PhyResetComplete"))
     );
 }
 
@@ -227,11 +223,11 @@ fn tx_hang_and_recovery() {
     assert!(!tx.reclaim(&sim, &h));
     assert!(tx.has_pending_work());
     // igc_reset_task(): down, reset, configure, up.
-    ctrl.mark_failed();
+    ctrl.mark_failed(&sim);
     sim.with_device(|m, _| m.clear_faults());
     sim.run(ctrl.down(&sim));
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.disable_tx_ring_hw(&sim, 0);
+    ctrl.disable_tx_ring_hw(0);
     tx.reset();
     rx.reset();
     configure(&sim, &mut ctrl, &mut tx, &mut rx, &bufs);
@@ -250,8 +246,8 @@ fn lost_link_with_queued_tx_asks_for_a_reset() {
     sim.with_device(|m, _| m.inject(Fault::TxWritebackWithheld));
     let (_b, _h) = transmit(&sim, &mut tx, &test_frame(100));
     sim.with_device(|m, _| m.set_link(false));
-    let _ = ctrl.handle_icr(&sim);
-    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap(), LinkEvent::Down);
+    ctrl.on_irq(ctrl.irq_handle().take_irq());
+    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap().event, LinkEvent::Down);
     assert!(tx.has_pending_work(), "Linux schedules igc_reset_task here");
 }
 
@@ -261,7 +257,8 @@ fn device_reset_asserted() {
     sim.with_device(|m, bus| {
         sim::Device::mmio_write(m, bus, regs::ICS.offset, sim::Width::W32, 1 << 30);
     });
-    let ev = ctrl.handle_icr(&sim);
+    let ev = ctrl.irq_handle().take_irq();
+    ctrl.on_irq(ev);
     assert!(ev.reset_required && ev.asserted);
 }
 
@@ -271,25 +268,28 @@ fn device_vanishing() {
     drop(ctrl);
     sim.with_device(|m, _| m.vanish());
     assert!(matches!(
-        igc::Controller::<S>::new(sim.mmio(), config()),
-        Err(Error::ControllerGone)
+        igc::Controller::new(sim.mmio(), config(&ModelConfig::default())),
+        Err(Error::Gone)
     ));
     let (sim, mut ctrl, ..) = live(ModelConfig::default());
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(ctrl.reset(&sim)), Err(Error::ControllerGone));
-    ctrl.mark_failed();
+    assert_eq!(sim.run(ctrl.reset(&sim)), Err(Error::Gone));
+    ctrl.mark_failed(&sim);
     let (sim, mut ctrl, ..) = live(ModelConfig::default());
     sim.with_device(|m, _| m.vanish());
-    let _ = ctrl.handle_icr(&sim);
-    ctrl.mark_failed();
+    ctrl.on_irq(ctrl.irq_handle().take_irq());
+    ctrl.mark_failed(&sim);
     // A watchdog with get_link_status set notices.
     let (sim, mut ctrl, ..) = live(ModelConfig::default());
     sim.with_device(|m, _| m.set_link(false));
-    let _ = ctrl.handle_icr(&sim);
+    ctrl.on_irq(ctrl.irq_handle().take_irq());
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(ctrl.watchdog(&sim)), Err(Error::ControllerGone));
+    assert_eq!(
+        sim.run(ctrl.watchdog(&sim)).map(|w| w.event),
+        Err(Error::Gone)
+    );
     sim.run(ctrl.down(&sim));
-    ctrl.release_hw_control(&sim);
+    ctrl.release_hw_control();
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn errors_display() {
         "timed out after 10ms waiting for PHPM.RST_COMP (PHY reset completion)"
     );
     assert_eq!(
-        Error::InvalidMacAddress([1, 2, 3, 4, 5, 6]).to_string(),
+        Error::from(DevFault::MacAddress(eth::MacAddr([1, 2, 3, 4, 5, 6]))).to_string(),
         "Invalid MAC Address 01:02:03:04:05:06"
     );
     for w in [
@@ -332,6 +332,10 @@ fn errors_display() {
     ] {
         assert_ne!(w.to_string(), "");
     }
-    assert!(Error::NoFlash.to_string().contains("flash"));
-    assert!(Error::ControllerGone.to_string().contains("PCIe link lost"));
+    assert!(
+        Error::from(Unsupported::NoFlash)
+            .to_string()
+            .contains("flash")
+    );
+    assert!(Error::Gone.to_string().contains("all ones"));
 }

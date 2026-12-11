@@ -5,13 +5,13 @@
 //!     cargo build -p pure-ahci-model --example ahci_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/ahci_wasm_demo.wasm
 
-use ahci::ctrl::{Config, Controller, DebounceTiming};
+use ahci::ctrl::{Config, Controller, Debounce};
 use ahci::port::{Port, Segment};
-use ahci::quirks::{self, PciIdentity, QEMU_ICH9};
+use ahci::quirks::{self, PciKey, QEMU_ICH9};
 use ahci::wire::ata;
 use ahci_model::{AhciModel, ModelConfig};
 use core::time::Duration;
-use sim::{BusAddr, DmaBuffer, Sim};
+use sim::{DMA_BASE, DmaBuffer, Sim};
 
 fn main() {
     let sim = Sim::new(
@@ -19,10 +19,10 @@ fn main() {
             ncq_reverse: true,
             ..ModelConfig::default()
         }),
-        BusAddr(0x1000_0000),
+        DMA_BASE,
     );
     sim.set_tracing(false);
-    let cfg = Config::for_pci(&PciIdentity::from_id(QEMU_ICH9)).expect("ICH9");
+    let cfg = Config::for_pci(PciKey::new(QEMU_ICH9)).expect("ICH9");
     let ctrl = Controller::new(sim.mmio(), cfg).expect("attach");
     println!(
         "hba: AHCI {}.{:x}, {} ports (map {:#x}), {} slots, quirks {:?}",
@@ -50,7 +50,7 @@ fn main() {
     sim.run(port.init(&sim)).expect("port init");
 
     let class = sim
-        .run(port.reset_link(&sim, DebounceTiming::NORMAL))
+        .run(port.reset_link(&sim, Debounce::Normal))
         .expect("link reset");
     println!(
         "port 0: link {} (SStatus {:#x}), signature {:#010x} -> {class:?}",

@@ -5,18 +5,19 @@
 //!     cargo build -p pure-nvme-model --example nvme_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/nvme_wasm_demo.wasm
 
+use hw::PciKey;
 use nvme::ctrl::{Config, Controller};
 use nvme::io::IoQueuePair;
 use nvme::prp::{PageSize, build_contiguous_prps};
 use nvme::quirks::PciId;
 use nvme::wire::nvm::{self, ReadWrite};
 use nvme_model::{ModelConfig, NvmeModel};
-use sim::{BusAddr, DmaBuffer, Sim};
+use sim::{DMA_BASE, DmaBuffer, Sim};
 
 fn main() {
-    let sim = Sim::new(NvmeModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
+    let sim = Sim::new(NvmeModel::new(ModelConfig::default()), DMA_BASE);
     sim.set_tracing(false);
-    let config = Config::for_pci(PciId::new(0x1b36, 0x0010));
+    let config = Config::for_pci(PciKey::new(PciId::new(0x1b36, 0x0010))).expect("class match");
     let asq = sim.alloc(32 * 64, 4096);
     let acq = sim.alloc(32 * 16, 4096);
     let mut ctrl = Controller::new(sim.mmio(), asq, acq, config).expect("attach");

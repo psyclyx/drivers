@@ -365,3 +365,113 @@ fn mouse_report_total() {
         assert_eq!(m.to_bytes()[1..], raw[1..4]);
     }
 }
+
+/// `DescriptorHeaders` over any 8-byte blob and any range, in both modes:
+/// the walk ends within one step per byte, every header it yields lies
+/// inside the range with `bLength` at least the minimum, and headers do
+/// not overlap.
+#[kani::proof]
+#[kani::unwind(10)]
+fn descriptor_headers_in_range() {
+    use crate::wire::ch9::DescriptorHeaders;
+    let blob: [u8; 8] = kani::any();
+    let start: usize = kani::any();
+    let end: usize = kani::any();
+    kani::assume(start <= 9 && end <= 9);
+    let skip: bool = kani::any();
+    let min: u8 = kani::any();
+    kani::assume(min <= 4);
+    let mut w = DescriptorHeaders::new(&blob[..], start, end);
+    if skip {
+        w = w.skipping_zero_bytes(min);
+    }
+    let floor = if skip { min.max(2) } else { 2 };
+    let mut next = start;
+    let mut steps = 0;
+    while let Some(h) = w.next() {
+        steps += 1;
+        assert!(steps <= 4);
+        assert!(h.offset >= next);
+        assert!(h.len >= floor);
+        assert!(h.range().end <= end.min(blob.len()));
+        next = h.range().end;
+    }
+    assert!(w.next().is_none());
+}
+
+/// `PortMachine`'s attempt schedule for every `port_init` retry count up
+/// to 8 and every success/retry pattern: attempts run in order, at most
+/// one power cycle, and the machine ends within `2 * tries + 3` steps.
+#[kani::proof]
+#[kani::unwind(22)]
+fn port_machine_attempts_bounded() {
+    use crate::port::{Action, PortMachine};
+    use crate::wire::hub::{PortChange, PortStatus};
+    let tries: u8 = kani::any();
+    kani::assume(tries <= 8);
+    let cfg = crate::ctrl::Config {
+        retries: crate::ctrl::Retries {
+            port_init: tries,
+            ..crate::ctrl::Retries::LINUX
+        },
+        ..crate::ctrl::Config::LINUX
+    };
+    let now = hw::Instant::ZERO;
+    let (mut m, a) = PortMachine::connect(
+        now,
+        &cfg,
+        core::time::Duration::from_millis(100),
+        PortStatus(PortStatus::CONNECTION),
+        PortChange(0),
+    );
+    assert!(matches!(a, Action::Settled { .. }));
+    let mut a = m.start();
+    let mut next = 0u8;
+    let mut cycles = 0u8;
+    let mut steps = 0u32;
+    loop {
+        steps += 1;
+        assert!(steps <= 2 * u32::from(tries) + 3);
+        a = match a {
+            Action::Init { attempt } => {
+                assert!(attempt == next && attempt < tries);
+                next += 1;
+                m.on_init(now, kani::any(), kani::any())
+            }
+            Action::PowerOff { .. } => {
+                cycles += 1;
+                assert!(next == tries.saturating_sub(1) / 2 + 1);
+                m.on_power(now)
+            }
+            Action::PowerOn { .. } => m.on_power(now),
+            Action::GiveUp | Action::Done => break,
+            _ => panic!(),
+        };
+    }
+    assert!(cycles <= 1);
+    assert!(m.is_done());
+}
+
+/// One debounce look never asks to look again later than the deadline or
+/// earlier than now, whatever the status.
+#[kani::proof]
+fn debounce_poll_within_deadline() {
+    use crate::port::{Debounce, DebounceStep};
+    use crate::wire::hub::{PortChange, PortStatus};
+    let cfg = crate::ctrl::Config::LINUX;
+    let start: u64 = kani::any();
+    kani::assume(start < 1 << 50);
+    let mut d = Debounce::new(hw::Instant::from_nanos(start), &cfg, kani::any());
+    let dt: u64 = kani::any();
+    kani::assume(dt < 1 << 40);
+    let now = hw::Instant::from_nanos(start + dt);
+    let deadline = hw::Instant::from_nanos(start).saturating_add(cfg.timeouts.debounce.limit);
+    for _ in 0..2 {
+        if let DebounceStep::Poll { at, .. } =
+            d.on_status(now, PortStatus(kani::any()), PortChange(kani::any()))
+        {
+            assert!(at >= now || now >= deadline);
+            assert!(at <= deadline);
+        }
+    }
+}

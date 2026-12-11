@@ -10,10 +10,9 @@
 use core::fmt;
 use core::time::Duration;
 
-use hal_baremetal::CoherentDma;
-use hw::PciId;
-use hw::wait::wait_for;
-use hw::{BusAddr, DmaBuffer, hal::block_on};
+use hal_baremetal::{CoherentDma, VolatileMmio};
+use hw::wait::{self, Bound};
+use hw::{BusAddr, DmaBuffer, Label, Mmio, PciId, PciKey, hal::block_on};
 use igb::ctrl::{Config, Controller, LinkEvent, RxMode};
 use igb::irq::IntMode;
 use igb::rx::{Rx, RxQueue};
@@ -23,11 +22,10 @@ use crate::arp::{GATEWAY_IP, GATEWAY_MAC, MacFmt, OUR_IP, arp_reply, arp_request
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::Ctx;
-use crate::hal::QemuHal;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
-const VENDOR_INTEL: u16 = 0x8086;
+const VENDOR_INTEL: u16 = hw::pci::vendor::INTEL;
 /// QEMU's `igb` is an 82576.
 const DEVICE_82576: u16 = 0x10c9;
 /// Descriptors per ring (`IGB_MIN_TXD`); small to keep the DMA footprint low.
@@ -39,8 +37,31 @@ const RX_BUFS: usize = 16;
 /// Autonegotiation in QEMU takes 500 ms; allow for a slow host.
 const LINK_WAIT: Duration = Duration::from_secs(10);
 const WATCHDOG_POLL: Duration = Duration::from_millis(10);
-const REPLY_WAIT: Duration = Duration::from_secs(5);
-const POLL: Duration = Duration::from_micros(100);
+/// The ARP request to complete, then the reply to arrive.
+const REPLY: Bound = Bound::new(Duration::from_secs(5), Duration::from_micros(100));
+
+/// What this scenario waits for (the driver's own waits carry igb's labels).
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    TxDone,
+    ArpReply,
+}
+
+impl Label for Step {
+    const DEVICE: &'static str = igb::DEVICE;
+    fn name(&self) -> &'static str {
+        match self {
+            Self::TxDone => "ARP request transmitted",
+            Self::ArpReply => "ARP reply",
+        }
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
 
 fn err(e: impl fmt::Display) -> Failure {
     Failure::new(false, format_args!("{e}"))
@@ -66,15 +87,17 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     };
     let regs = bar0(&func)?;
     let pci = FunctionConfig::new(&ctx.cfg, func.bdf);
-    let mut cfg = Config::for_pci_config(&pci).map_err(err)?;
+    let Some(mut cfg) = Config::for_pci(PciKey::read_from(&pci)) else {
+        fail!("82576 not in igb_pci_tbl");
+    };
     // Polled: legacy interrupt mode keeps the MSI-X vector setup out of it.
     cfg.int_mode = IntMode::Legacy;
     println!(
         "  config: {:?} {:?} mtu {} rx buffers {} quirks {:?}",
-        cfg.board.mac, cfg.pci_id, cfg.mtu, cfg.rx_buffer_len, cfg.board.quirks
+        cfg.board.mac, cfg.key.id, cfg.mtu, cfg.rx_buffer_len, cfg.board.quirks
     );
 
-    let mut ctrl = Controller::<QemuHal>::new(regs, cfg).map_err(err)?;
+    let mut ctrl = Controller::new(regs, cfg).map_err(err)?;
     ctrl.init_pci(&pci);
     let t0 = ctx.hal.now();
     block_on(ctrl.reset(&ctx.hal), || {}).map_err(err)?;
@@ -88,7 +111,7 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
         ctrl.phy().revision,
         ctrl.nvm().kind,
         ctrl.nvm().word_size,
-        ctrl.mac().fc.requested_mode,
+        ctrl.mac().fc.requested,
         ctrl.pba_kb()
     );
     block_on(ctrl.validate_nvm_checksum(&ctx.hal), || {}).map_err(err)?;
@@ -109,12 +132,12 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     );
 
     // Rings and receive buffers.
-    let ring_bytes = Controller::<QemuHal>::ring_bytes(RING);
+    let ring_bytes = Controller::<VolatileMmio>::ring_bytes(RING);
     let tx_buf = alloc(ctx, ring_bytes)?;
     let rx_buf = alloc(ctx, ring_bytes)?;
     let pool = alloc(ctx, RX_BUFS * RX_BUF)?;
-    let mut tx = TxQueue::<QemuHal>::new(tx_buf, regs, 0, RING).map_err(err)?;
-    let mut rx = RxQueue::<QemuHal>::new(rx_buf, regs, 0, RING, ctrl.rx_options()).map_err(err)?;
+    let mut tx = TxQueue::new(tx_buf, regs, 0, RING).map_err(err)?;
+    let mut rx = RxQueue::new(rx_buf, regs, 0, RING, ctrl.rx_options()).map_err(err)?;
     block_on(
         ctrl.configure(&ctx.hal, &mut tx, &mut rx, RxMode::default()),
         || {},
@@ -151,14 +174,14 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     // The link: igb_watchdog_task, polled.
     let t0 = ctx.hal.now();
     loop {
-        match block_on(ctrl.watchdog(&ctx.hal), || {}).map_err(err)? {
+        match block_on(ctrl.watchdog(&ctx.hal), || {}).map_err(err)?.0 {
             LinkEvent::Up { speed, duplex } => {
                 println!(
                     "  link up after {:?}: {} Mbps {:?} duplex, flow control {:?}",
                     ctx.hal.now() - t0,
                     speed.mbps(),
                     duplex,
-                    ctrl.mac().fc.current_mode
+                    ctrl.mac().fc.current
                 );
                 break;
             }
@@ -182,7 +205,9 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
         .map_err(|e| Failure::new(false, format_args!("transmit: {e:?}")))?;
     let hal = &ctx.hal;
     block_on(
-        wait_for(hal, REPLY_WAIT, POLL, || tx.reclaim(hal, &h).then_some(())),
+        wait::until(hal, Step::TxDone, REPLY, || {
+            tx.reclaim(hal, &h).then_some(())
+        }),
         || {},
     )
     .map_err(|t| Failure::new(false, format_args!("ARP request never completed: {t}")))?;
@@ -198,13 +223,16 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     let mut frame = [0u8; RX_BUF];
     let mut others = 0u32;
     let (sha, spa) = loop {
-        let got =
-            block_on(wait_for(hal, REPLY_WAIT, POLL, || rx.receive(hal)), || {}).map_err(|t| {
-                Failure::new(
-                    false,
-                    format_args!("no ARP reply ({others} other frames): {t}"),
-                )
-            })?;
+        let got = block_on(
+            wait::until(hal, Step::ArpReply, REPLY, || rx.receive(hal)),
+            || {},
+        )
+        .map_err(|t| {
+            Failure::new(
+                false,
+                format_args!("no ARP reply ({others} other frames): {t}"),
+            )
+        })?;
         let slot = got.slot();
         let addr = posted[slot.0 as usize];
         let found = match got {
@@ -273,7 +301,6 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     Ok(())
 }
 
-fn regs_read(ctrl: &Controller<QemuHal>, offset: usize) -> u32 {
-    use hw::Mmio;
+fn regs_read<M: Mmio>(ctrl: &Controller<M>, offset: usize) -> u32 {
     ctrl.mmio().read(hw::Reg::<u32>::new(offset))
 }

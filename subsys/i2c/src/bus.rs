@@ -9,12 +9,13 @@
 //!
 //! Both transfer methods are `async` for the same reason every control
 //! path in this workspace is: the adapter polls its hardware and sleeps
-//! between polls through [`Sleep::sleep`](hw::Sleep::sleep). They are generic over the `Hal`
+//! between polls through [`Sleep::sleep`]. They are generic over the caller's
+//! [`Sleep`] + [`Diag`] (no `Barrier`: no I2C adapter publishes memory)
 //! so one adapter value serves any caller environment.
 
 use core::future::Future;
 
-use hw::Hal;
+use hw::{Diag, Sleep};
 
 use crate::addr::Addr;
 use crate::error::{BusError, ErrorKind};
@@ -35,7 +36,7 @@ pub trait I2c: Adapter {
     /// with a repeated START between, STOP. `Ok` means every message
     /// completed; Linux's partial count is not reported (it is always an
     /// error for the callers here).
-    fn transfer<H: Hal + ?Sized>(
+    fn transfer<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         msgs: &mut [Msg<'_>],
@@ -46,7 +47,7 @@ pub trait I2c: Adapter {
 pub trait Smbus: Adapter {
     /// Execute one SMBus operation. `data` carries the write data in and
     /// the read data out, laid out like `union i2c_smbus_data`.
-    fn smbus_xfer<H: Hal + ?Sized>(
+    fn smbus_xfer<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         xfer: &Xfer,
@@ -64,7 +65,7 @@ impl<A: Adapter + ?Sized> Adapter for &mut A {
 
 impl<A: I2c + ?Sized> I2c for &mut A {
     #[inline]
-    fn transfer<H: Hal + ?Sized>(
+    fn transfer<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         msgs: &mut [Msg<'_>],
@@ -75,7 +76,7 @@ impl<A: I2c + ?Sized> I2c for &mut A {
 
 impl<A: Smbus + ?Sized> Smbus for &mut A {
     #[inline]
-    fn smbus_xfer<H: Hal + ?Sized>(
+    fn smbus_xfer<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         xfer: &Xfer,
@@ -96,9 +97,9 @@ pub enum SmbusError<E> {
 }
 
 impl<E: BusError> BusError for SmbusError<E> {
-    fn kind(&self) -> ErrorKind {
+    fn bus_kind(&self) -> ErrorKind {
         match self {
-            Self::Bus(e) => e.kind(),
+            Self::Bus(e) => e.bus_kind(),
             Self::Smbus(k) => *k,
         }
     }
@@ -154,7 +155,7 @@ impl Client {
         }
     }
 
-    async fn run<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    async fn run<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -171,7 +172,7 @@ impl Client {
     /// SMBus Quick Command: the R/W# bit is the data. With
     /// `ReadWrite::Write` this is the usual "is anything there" probe
     /// (`i2c_smbus_xfer(.., I2C_SMBUS_WRITE, 0, I2C_SMBUS_QUICK, NULL)`).
-    pub async fn quick<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn quick<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -182,7 +183,7 @@ impl Client {
     }
 
     /// `i2c_smbus_read_byte` (Receive Byte).
-    pub async fn read_byte<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn read_byte<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -194,7 +195,7 @@ impl Client {
     }
 
     /// `i2c_smbus_write_byte` (Send Byte).
-    pub async fn write_byte<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn write_byte<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -206,7 +207,7 @@ impl Client {
     }
 
     /// `i2c_smbus_read_byte_data`.
-    pub async fn read_byte_data<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn read_byte_data<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -226,7 +227,7 @@ impl Client {
     }
 
     /// `i2c_smbus_write_byte_data`.
-    pub async fn write_byte_data<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn write_byte_data<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -246,7 +247,7 @@ impl Client {
     }
 
     /// `i2c_smbus_read_word_data`.
-    pub async fn read_word_data<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn read_word_data<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -266,7 +267,7 @@ impl Client {
     }
 
     /// `i2c_smbus_write_word_data`.
-    pub async fn write_word_data<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn write_word_data<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -286,7 +287,7 @@ impl Client {
     }
 
     /// `i2c_smbus_process_call`: write `value`, read a word back.
-    pub async fn process_call<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn process_call<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -309,7 +310,7 @@ impl Client {
     /// `i2c_smbus_read_block_data`: the target says how many bytes; they
     /// land at the front of `out`. Returns the count; `Overflow`
     /// (`-EMSGSIZE`) if `out` is shorter.
-    pub async fn read_block_data<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn read_block_data<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -331,7 +332,7 @@ impl Client {
 
     /// `i2c_smbus_write_block_data` (at most 32 bytes; longer is truncated
     /// as Linux does).
-    pub async fn write_block_data<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn write_block_data<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -353,7 +354,7 @@ impl Client {
 
     /// `i2c_smbus_block_process_call`: write `bytes` (1..=32), read a
     /// block back into `out`.
-    pub async fn block_process_call<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn block_process_call<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -376,7 +377,7 @@ impl Client {
 
     /// `i2c_smbus_read_i2c_block_data`: `out.len()` bytes (at most 32)
     /// from register `command`. Returns the count read.
-    pub async fn read_i2c_block_data<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn read_i2c_block_data<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -398,7 +399,7 @@ impl Client {
     }
 
     /// `i2c_smbus_write_i2c_block_data` (at most 32 bytes).
-    pub async fn write_i2c_block_data<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn write_i2c_block_data<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -421,7 +422,7 @@ impl Client {
     /// `i2c_smbus_read_i2c_block_data_or_emulated`: an I2C block read if
     /// the adapter has one, else words then bytes from consecutive
     /// registers.
-    pub async fn read_i2c_block_data_or_emulated<B: Smbus + ?Sized, H: Hal + ?Sized>(
+    pub async fn read_i2c_block_data_or_emulated<B: Smbus + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -459,7 +460,7 @@ impl Client {
 
     /// Write then read in one combined I2C transaction (repeated START):
     /// the register-read idiom every I2C client uses.
-    pub async fn write_read<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn write_read<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -471,7 +472,7 @@ impl Client {
     }
 
     /// One write message (`i2c_master_send`).
-    pub async fn send<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn send<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,
@@ -481,7 +482,7 @@ impl Client {
     }
 
     /// One read message (`i2c_master_recv`).
-    pub async fn recv<B: I2c + ?Sized, H: Hal + ?Sized>(
+    pub async fn recv<B: I2c + ?Sized, H: Sleep + Diag + ?Sized>(
         &self,
         bus: &mut B,
         hal: &H,

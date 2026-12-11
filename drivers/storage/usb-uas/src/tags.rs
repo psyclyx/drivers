@@ -1,65 +1,179 @@
-//! Per-command state: Linux's `struct uas_cmd_info` `state` bits, the
-//! transfer token that ties a host completion back to a tag, and what a
-//! finished command reports (`cmnd->result`, sense, residue).
+//! Per-command state: what Linux keeps in `struct uas_cmd_info`'s
+//! `state` bit word, as typed values ([`Cmd`]: a [`CmdPhase`], a
+//! [`DataPhase`] and the transfers still to hand to the host, in order),
+//! the transfer token that ties a host completion back to a tag, and what
+//! a finished command reports (`cmnd->result`, sense, residue).
+//!
+//! | Linux `cmdinfo->state` bit | Here |
+//! |----------------------------|------|
+//! | `SUBMIT_CMD_URB` | [`CmdPhase::Queued`] ([`Action::Command`] pending) |
+//! | `COMMAND_INFLIGHT` | [`CmdPhase::Issued`] |
+//! | `COMMAND_ABORTED` | [`CmdPhase::Aborted`] |
+//! | `SUBMIT_STATUS_URB` | [`Cmd::status_read`] ([`Action::StatusRead`] pending) |
+//! | `SUBMIT_DATA_{IN,OUT}_URB` | [`DataPhase::Submit`] ([`Action::Data`] pending; the direction is the request's) |
+//! | `DATA_{IN,OUT}_URB_INFLIGHT` | [`DataPhase::InFlight`] |
+//! | `IS_IN_WORK_LIST` | [`Cmd::retry`] |
+//! | `ALLOC_*_URB` | — (nothing is allocated) |
+//! | (the Command IU URB, freed untracked by `uas_cmd_cmplt`) | [`Cmd::command_urb`]: its IU buffer is the tag's, so the tag waits for it |
+//! | (`usb_unlink_urb` on the data URB after an error status) | [`DataPhase::Unlink`] |
 
-use hw::{Segment, flags};
+use hw::Segment;
 use scsi::{Lun, Sense, Status};
 use usb::Data;
 
 use crate::wire::ResponseCode;
 
-flags! {
-    /// `cmdinfo->state` (`uas.c`), with Linux's bit numbers. The
-    /// `ALLOC_*_URB` bits (2, 4, 6) have no counterpart: nothing is
-    /// allocated here. Bits 13..=15 are this crate's own.
-    pub struct CmdState(u16) {
-        /// A status read is still to be submitted for this command.
-        SUBMIT_STATUS_URB = 1, "SUBMIT_STATUS_URB";
-        /// The data-in transfer is still to be submitted.
-        SUBMIT_DATA_IN_URB = 3, "SUBMIT_DATA_IN_URB";
-        /// The data-out transfer is still to be submitted.
-        SUBMIT_DATA_OUT_URB = 5, "SUBMIT_DATA_OUT_URB";
-        /// The Command IU is still to be submitted.
-        SUBMIT_CMD_URB = 7, "SUBMIT_CMD_URB";
-        /// The Command IU was sent; its Sense/Response IU has not arrived.
-        COMMAND_INFLIGHT = 8, "COMMAND_INFLIGHT";
-        /// The data-in transfer is with the host.
-        DATA_IN_URB_INFLIGHT = 9, "DATA_IN_URB_INFLIGHT";
-        /// The data-out transfer is with the host.
-        DATA_OUT_URB_INFLIGHT = 10, "DATA_OUT_URB_INFLIGHT";
-        /// Aborted by the error handler: never reported.
-        COMMAND_ABORTED = 11, "COMMAND_ABORTED";
-        /// Something failed to submit; `do_work` retries it.
-        IS_IN_WORK_LIST = 12, "IS_IN_WORK_LIST";
-        /// The Command IU transfer itself is with the host (Linux frees
-        /// the URB in `uas_cmd_cmplt` without tracking it; here its IU
-        /// buffer is the tag's, so the tag waits for it).
-        CMD_URB_INFLIGHT = 13, "-";
-        /// The command still expects its final IU (counts towards the
-        /// status reads USB 2 operation keeps posted).
-        EXPECT_IU = 14, "-";
-        /// The command ended while a data transfer is still with the
-        /// host: Linux `usb_unlink_urb`s it; here the control path's
-        /// `recover` cancels and requeues (the host cancels per endpoint).
-        UNLINK_DATA = 15, "-";
+/// Where a command is in its exchange with the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CmdPhase {
+    /// The tag is taken; the Command IU is not yet with the host.
+    Queued,
+    /// The Command IU was handed to the host; its Sense or Response IU
+    /// has not arrived (`COMMAND_INFLIGHT`).
+    Issued,
+    /// Its final IU arrived, or its Command IU failed: the command waits
+    /// only for its transfers to come back from the host.
+    Ended,
+    /// Aborted by the error handler (`COMMAND_ABORTED`): dropped, never
+    /// reported by the transport.
+    Aborted,
+}
+
+impl CmdPhase {
+    /// Does the command still expect its final IU (it counts towards the
+    /// status reads USB 2 operation keeps posted)?
+    #[inline]
+    #[must_use]
+    pub const fn expects_iu(self) -> bool {
+        matches!(self, Self::Queued | Self::Issued)
     }
 }
 
-impl CmdState {
-    /// What `uas_try_complete` waits for, plus this crate's own
-    /// in-flight bits and anything not yet submitted.
-    pub const BUSY: Self = Self(
-        Self::COMMAND_INFLIGHT.0
-            | Self::DATA_IN_URB_INFLIGHT.0
-            | Self::DATA_OUT_URB_INFLIGHT.0
-            | Self::COMMAND_ABORTED.0
-            | Self::CMD_URB_INFLIGHT.0
-            | Self::UNLINK_DATA.0
-            | Self::SUBMIT_STATUS_URB.0
-            | Self::SUBMIT_DATA_IN_URB.0
-            | Self::SUBMIT_DATA_OUT_URB.0
-            | Self::SUBMIT_CMD_URB.0,
-    );
+/// The command's data transfer (one direction, the request's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DataPhase {
+    /// Not with the host and not due: no data stage, done, or (without
+    /// streams) waiting for the device's Read/Write Ready IU.
+    Idle,
+    /// Due for submission (`SUBMIT_DATA_*_URB`).
+    Submit,
+    /// With the host (`DATA_*_URB_INFLIGHT`).
+    InFlight,
+    /// With the host and to be cancelled: the command ended with an
+    /// error before its data completed ("cancel data transfers on
+    /// error"); [`Uas::recover`](crate::Uas::recover) unlinks it.
+    Unlink,
+}
+
+impl DataPhase {
+    /// Is the transfer with the host?
+    #[inline]
+    #[must_use]
+    pub const fn with_host(self) -> bool {
+        matches!(self, Self::InFlight | Self::Unlink)
+    }
+}
+
+/// One transfer still to hand to the host, in Linux's `uas_submit_urbs`
+/// order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// A status read for this command.
+    StatusRead,
+    /// Its data transfer.
+    Data,
+    /// Its Command IU.
+    Command,
+}
+
+/// One command's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Cmd {
+    /// Where the exchange is.
+    pub phase: CmdPhase,
+    /// The data transfer.
+    pub data: DataPhase,
+    /// A status read is still to be submitted for this command.
+    pub status_read: bool,
+    /// The Command IU transfer is with the host.
+    pub command_urb: bool,
+    /// A submission failed and [`Uas::do_work`](crate::Uas::do_work)
+    /// retries it (`IS_IN_WORK_LIST`).
+    pub retry: bool,
+}
+
+impl Cmd {
+    /// A fresh command: status read, data (with streams) and Command IU
+    /// all due.
+    #[inline]
+    #[must_use]
+    pub const fn new(data_now: bool) -> Self {
+        Self {
+            phase: CmdPhase::Queued,
+            data: if data_now {
+                DataPhase::Submit
+            } else {
+                DataPhase::Idle
+            },
+            status_read: true,
+            command_urb: false,
+            retry: false,
+        }
+    }
+
+    /// The transfers still to hand to the host, in submission order.
+    #[inline]
+    #[must_use]
+    pub const fn pending(&self) -> Pending {
+        let mut p = [None; 3];
+        let mut n = 0;
+        if self.status_read {
+            p[n] = Some(Action::StatusRead);
+            n += 1;
+        }
+        if matches!(self.data, DataPhase::Submit) {
+            p[n] = Some(Action::Data);
+            n += 1;
+        }
+        if matches!(self.phase, CmdPhase::Queued) {
+            p[n] = Some(Action::Command);
+        }
+        Pending(p, 0)
+    }
+
+    /// Is anything of the command still outstanding (`uas_try_complete`
+    /// would not report it)?
+    #[inline]
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        !matches!(self.phase, CmdPhase::Ended)
+            || !matches!(self.data, DataPhase::Idle)
+            || self.command_urb
+            || self.status_read
+    }
+}
+
+/// The pending-action list of a [`Cmd`], in submission order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Pending([Option<Action>; 3], usize);
+
+impl Pending {
+    /// Nothing pending?
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+}
+
+impl Iterator for Pending {
+    type Item = Action;
+    #[inline]
+    fn next(&mut self) -> Option<Action> {
+        let a = *self.0.get(self.1)?;
+        self.1 += 1;
+        a
+    }
 }
 
 /// Which transfer of a command a completion belongs to.
@@ -177,7 +291,7 @@ impl Finished {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) live: bool,
-    pub(crate) state: CmdState,
+    pub(crate) cmd: Cmd,
     pub(crate) lun: Lun,
     pub(crate) data: Data,
     pub(crate) result: Finished,
@@ -188,7 +302,13 @@ pub(crate) struct Entry {
 impl Entry {
     pub(crate) const EMPTY: Self = Self {
         live: false,
-        state: CmdState::NONE,
+        cmd: Cmd {
+            phase: CmdPhase::Ended,
+            data: DataPhase::Idle,
+            status_read: false,
+            command_urb: false,
+            retry: false,
+        },
         lun: Lun([0; 8]),
         data: Data::None,
         result: Finished::local(0, HostByte::Ok, 0),
@@ -224,6 +344,19 @@ mod tests {
         fn token_roundtrip(k in 1u8..=5, i in 0u16..=TOKEN_INDEX_MAX) {
             let kind = match k { 1 => Kind::Command, 2 => Kind::Status, 3 => Kind::DataIn, 4 => Kind::DataOut, _ => Kind::TaskManagement };
             prop_assert_eq!(decode_token(token(kind, i)), Some((kind, i)));
+        }
+        #[test]
+        fn pending_list_is_ordered_and_exact(p in 0u8..4, d in 0u8..4, s: bool, u: bool) {
+            let phase = [CmdPhase::Queued, CmdPhase::Issued, CmdPhase::Ended, CmdPhase::Aborted][usize::from(p)];
+            let data = [DataPhase::Idle, DataPhase::Submit, DataPhase::InFlight, DataPhase::Unlink][usize::from(d)];
+            let c = Cmd { phase, data, status_read: s, command_urb: u, retry: false };
+            let got: std::vec::Vec<Action> = c.pending().collect();
+            let mut want = std::vec::Vec::new();
+            if s { want.push(Action::StatusRead) }
+            if data == DataPhase::Submit { want.push(Action::Data) }
+            if phase == CmdPhase::Queued { want.push(Action::Command) }
+            prop_assert_eq!(&got, &want);
+            prop_assert_eq!(c.busy(), phase != CmdPhase::Ended || data != DataPhase::Idle || s || u);
         }
         #[test]
         fn decode_is_total_and_injective(t: u32) {

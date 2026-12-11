@@ -139,6 +139,76 @@ pub const VGA_MIS_COLOR: u8 = 0x01;
 /// it clear the attribute controller blanks the screen.
 pub const VGA_AR_ENABLE_DISPLAY: u8 = 0x20;
 
+// ---------------------------------------------------------------------------
+// The two interfaces as register maps, for tracing and auditing
+// ---------------------------------------------------------------------------
+
+hw::regs! {
+    /// QEMU's MMIO BAR (`PCI_VGA_MMIO_SIZE`) as tooling sees it: the EDID
+    /// window, the VGA ports blanking uses, the eleven DISPI words and the
+    /// QEMU extended registers. The driver reaches them through
+    /// [`MmioTransport`](crate::MmioTransport) (`dispi_offset`,
+    /// `vga_offset`); these rows name the same offsets. No row publishes
+    /// memory: the device does no DMA.
+    pub map BOCHS_MMIO {
+        /// The EDID blocks (`bochs_get_edid_block`).
+        BAR_EDID: u8 = 0, array(PCI_VGA_EDID_SIZE, 1);
+        /// `VGA_ATT_W` through the BAR.
+        BAR_VGA_ATT_W: u8 = PCI_VGA_IOPORT_OFFSET;
+        /// `VGA_MIS_W` through the BAR.
+        BAR_VGA_MIS_W: u8 = PCI_VGA_IOPORT_OFFSET + 2;
+        /// `VGA_MIS_R` through the BAR.
+        BAR_VGA_MIS_R: u8 = PCI_VGA_IOPORT_OFFSET + 0xc;
+        /// `VGA_IS1_RC` through the BAR.
+        BAR_VGA_IS1_RC: u8 = PCI_VGA_IOPORT_OFFSET + 0x1a;
+        /// `VBE_DISPI_INDEX_ID`.
+        BAR_DISPI_ID: u16 = dispi_offset(VBE_DISPI_INDEX_ID);
+        /// `VBE_DISPI_INDEX_XRES`.
+        BAR_DISPI_XRES: u16 = dispi_offset(VBE_DISPI_INDEX_XRES);
+        /// `VBE_DISPI_INDEX_YRES`.
+        BAR_DISPI_YRES: u16 = dispi_offset(VBE_DISPI_INDEX_YRES);
+        /// `VBE_DISPI_INDEX_BPP`.
+        BAR_DISPI_BPP: u16 = dispi_offset(VBE_DISPI_INDEX_BPP);
+        /// `VBE_DISPI_INDEX_ENABLE`.
+        BAR_DISPI_ENABLE: Enable = dispi_offset(VBE_DISPI_INDEX_ENABLE);
+        /// `VBE_DISPI_INDEX_BANK`.
+        BAR_DISPI_BANK: u16 = dispi_offset(VBE_DISPI_INDEX_BANK);
+        /// `VBE_DISPI_INDEX_VIRT_WIDTH`.
+        BAR_DISPI_VIRT_WIDTH: u16 = dispi_offset(VBE_DISPI_INDEX_VIRT_WIDTH);
+        /// `VBE_DISPI_INDEX_VIRT_HEIGHT`.
+        BAR_DISPI_VIRT_HEIGHT: u16 = dispi_offset(VBE_DISPI_INDEX_VIRT_HEIGHT);
+        /// `VBE_DISPI_INDEX_X_OFFSET`.
+        BAR_DISPI_X_OFFSET: u16 = dispi_offset(VBE_DISPI_INDEX_X_OFFSET);
+        /// `VBE_DISPI_INDEX_Y_OFFSET`.
+        BAR_DISPI_Y_OFFSET: u16 = dispi_offset(VBE_DISPI_INDEX_Y_OFFSET);
+        /// `VBE_DISPI_INDEX_VIDEO_MEMORY_64K`.
+        BAR_DISPI_VIDEO_MEMORY_64K: u16 = dispi_offset(VBE_DISPI_INDEX_VIDEO_MEMORY_64K);
+        /// `PCI_VGA_QEXT_REG_SIZE`.
+        BAR_QEXT_SIZE: u32 = PCI_VGA_QEXT_OFFSET + PCI_VGA_QEXT_REG_SIZE;
+        /// `PCI_VGA_QEXT_REG_BYTEORDER`.
+        BAR_QEXT_BYTEORDER: u32 = PCI_VGA_QEXT_OFFSET + PCI_VGA_QEXT_REG_BYTEORDER;
+    }
+}
+
+hw::regs! {
+    /// The legacy I/O-port interface as tooling sees it (offset = port
+    /// number, [`PortTransport`](crate::PortTransport)).
+    pub map BOCHS_PORTS {
+        /// [`VBE_DISPI_IOPORT_INDEX`].
+        PORT_DISPI_INDEX: u16 = VBE_DISPI_IOPORT_INDEX as usize;
+        /// [`VBE_DISPI_IOPORT_DATA`].
+        PORT_DISPI_DATA: u16 = VBE_DISPI_IOPORT_DATA as usize;
+        /// [`VGA_ATT_W`].
+        PORT_VGA_ATT_W: u8 = VGA_ATT_W as usize;
+        /// [`VGA_MIS_W`].
+        PORT_VGA_MIS_W: u8 = VGA_MIS_W as usize;
+        /// [`VGA_MIS_R`].
+        PORT_VGA_MIS_R: u8 = VGA_MIS_R as usize;
+        /// [`VGA_IS1_RC`].
+        PORT_VGA_IS1_RC: u8 = VGA_IS1_RC as usize;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +224,24 @@ mod tests {
         assert_eq!(vga_offset(0x3e0), None);
         assert_eq!(Enable::LFB.0, 0x41);
         assert!(Enable::LFB.is_set(Enable::ENABLED) && Enable::LFB.is_set(Enable::LFB_ENABLED));
+    }
+
+    #[test]
+    fn maps_name_the_transport_offsets() {
+        use hw::regmap::lookup;
+        let name = |off| lookup(BOCHS_MMIO, off).map(|h| h.reg.name);
+        for port in [VGA_ATT_W, VGA_MIS_W, VGA_MIS_R, VGA_IS1_RC] {
+            let bar = name(vga_offset(port).unwrap()).unwrap();
+            let io = lookup(BOCHS_PORTS, usize::from(port)).unwrap().reg.name;
+            assert_eq!(bar.strip_prefix("BAR_"), io.strip_prefix("PORT_"));
+        }
+        assert_eq!(
+            name(dispi_offset(VBE_DISPI_INDEX_ENABLE)),
+            Some("BAR_DISPI_ENABLE")
+        );
+        assert_eq!(name(0x3ff), Some("BAR_EDID"));
+        assert_eq!(BAR_DISPI_VIDEO_MEMORY_64K.offset, 0x514);
+        assert_eq!(BAR_QEXT_BYTEORDER.offset, 0x604);
+        assert_eq!(BOCHS_MMIO.len(), 18);
     }
 }

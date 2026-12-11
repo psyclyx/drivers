@@ -55,7 +55,7 @@ use e1000e::wire::tx::{
 use hw::{BusAddr, Instant};
 use sim::Ctx;
 use sim::regfile::DwordRegs;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Device, Presence, Width};
 
 /// BAR0 is 128 KiB on the 82574L.
 pub const BAR0_SIZE: usize = 0x20000;
@@ -331,7 +331,7 @@ pub struct E1000eModel {
     eerd_done_at: Option<Instant>,
     master_disable_pending: bool,
     faults: Vec<Fault>,
-    vanished: bool,
+    presence: Presence,
     phy_hung: bool,
     fw_holds_mdio: bool,
     tdt_dropped_pending: bool,
@@ -367,7 +367,7 @@ impl E1000eModel {
             eerd_done_at: None,
             master_disable_pending: false,
             faults: Vec::new(),
-            vanished: false,
+            presence: Presence::new(BAR0_SIZE),
             phy_hung: false,
             fw_holds_mdio: false,
             tdt_dropped_pending: false,
@@ -508,7 +508,7 @@ impl E1000eModel {
     /// The device falls off the bus: every register reads all ones and
     /// writes are ignored, from now on.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.presence.vanish();
     }
     /// Clear every sticky fault (a vanished device stays gone).
     pub fn clear_faults(&mut self) {
@@ -618,7 +618,7 @@ impl E1000eModel {
         let bufsize = RxBufferSize::from_rctl(rctl).bytes() as usize;
         let mut data = frame.to_vec();
         if !rctl.is_set(Rctl::SECRC) && self.cfg.deliver_fcs {
-            data.extend_from_slice(&(!e1000e::ich8lan::ether_crc_le(frame)).to_le_bytes());
+            data.extend_from_slice(&eth::crc::fcs(frame).to_le_bytes());
         }
         // Need ceil(len / bufsize) descriptors available (RDH != RDT).
         let needed = data.len().div_ceil(bufsize).max(1);
@@ -1107,14 +1107,14 @@ impl DwordRegs for E1000eModel {
 
 impl Device for E1000eModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.vanished || offset + width.bytes() > BAR0_SIZE {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         self.read_dwords(cx, offset, width)
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.vanished || offset + width.bytes() > BAR0_SIZE {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         // Narrow writes merge into the dword (flash registers are 16-bit on

@@ -50,13 +50,13 @@ src/regs.rs       register maps and bit fields
 src/wire/         intid.rs affinity.rs prio.rs: pure, usable alone
 src/sysreg.rs     the CpuIf trait (ICC_*_EL1)
 src/quirks.rs     Quirks (hw::flags!), GICV3_QUIRKS, GICV2_QUIRKS, Firmware, quirks_for
-src/ctrl.rs       Config (for_iidr, for_regs, for_gicv2), Timeouts::LINUX
+src/ctrl.rs       Config (for_iidr, for_regs, for_gicv2), Timeouts::LINUX, RwpPending
 src/banks.rs      the per-interrupt bank operations GICD, GICR SGI_base and the GICv2 distributor share
 src/dist.rs       Distributor<M: Mmio>
 src/rdist.rs      find, Redistributor<M: Mmio>
 src/cpuif.rs      CpuInterface<C: CpuIf>
 src/v2.rs         v2::Distributor<M>, v2::CpuInterface<M>, v2::Ack
-src/error.rs      Error { Timeout { waiting_for: Wait, .. }, ControllerGone, Invalid, Unsupported }
+src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported (Error = hw::Error<Vocab>)
 src/proofs.rs     Kani harnesses (cfg(kani))
 tests/            scenario tests against pure-gic-model through pure-sim
 benches/          criterion data-path benchmark
@@ -77,12 +77,27 @@ Carved by who may touch what, not by `struct gic_chip_data`:
   SGI, ordering the sender's stores before the IPI.
 
 Control-path waits are `GICD_CTLR.RWP`, `GICR_CTLR.RWP` and
-`GICR_WAKER.ChildrenAsleep`, all `hw::wait::wait_bit` under
-`Timeouts` (Linux: 1 s, polled every 1 µs). Linux logs and carries on when
-they expire; here they return `Error::Timeout { waiting_for, .. }`, and
-an all-ones read is `Error::ControllerGone`. `Distributor::disable` is the
-non-waiting half of `gic_mask_irq` for callers in atomic context; `mask`
-is the full sequence.
+`GICR_WAKER.ChildrenAsleep`, all labelled `hw::wait::bit` under
+`Timeouts` (two `Bound`s, Linux: 1 s, polled every 1 µs). Linux logs and
+carries on when they expire; here they return `Error::Timeout {
+waiting_for, .. }` and report `Event::Waited` (so the crate no longer logs
+"redistributor failed to wakeup"), and an all-ones read is `Error::Gone`.
+Errors are `hw::Error` over an `errors!` vocabulary.
+
+Masking is split for contexts that cannot wait: `Distributor::mask_nowait`
+and `Redistributor::mask_nowait` (`&self`, no `hal`) clear the enable bit
+and return an `RwpPending` token at once; `wait_rwp(hal, token)` is the
+`async` half that waits for `RWP`; `mask` is both (`gic_mask_irq`). The
+token is `#[must_use]` and may be dropped where the caller does not need
+the confirmation. GICv2 has no `RWP`, so its `mask` is sync. `send_sgi`
+asks only for a `Barrier`. The register maps are `hw::regs!`:
+`gicd::GICD`, `gicr::GICR`, `gicc::GICC`, `gicv2::GICV2_DIST` (array rows
+for every interrupt bank; every row `unordered` except GICv2's `SOFTINT`,
+which publishes the sender's stores to the target CPU); the model takes
+its single-register offsets from them.
+
+Control future sizes (`tests/send.rs`, `Send` when the register type is
+`Send + Sync`): redistributor `wake` 376 bytes, `init` and `mask` 424.
 
 The model (`drivers/irq/gic/model`) is a GICv3 distributor with per-PE
 redistributor frames and a system-register CPU interface reached through
@@ -105,11 +120,11 @@ fixed PPI configuration and a vanished GIC.
 | `Distributor`, `Redistributor`, `CpuInterface` bring-up | T2 | register order of `gic_dist_init` (disable, Group 1, level, priority, deactivate, disable, enable `ARE_NS\|G1A\|G1`, route every SPI) and of the redistributor (wake, Group 1, priorities); the system-register write sequence of `gic_enable_sre` + `gic_has_group0` + `gic_cpu_sys_reg_init` for 5 and 8 priority bits and both EOI modes; security-enabled priority shifting delivering at the right CPU priority; the RK3399 DS workaround; redistributor search by affinity, stride, `Last`, single regions |
 | Delivery | T2 | a level timer PPI taken once per assertion and again while still high; edge SPIs latched and taken in priority then INTID order; preemption by a higher priority; the priority mask; split EOI (priority drop at ack, deactivation at EOI) and `deactivate_unhandled`; SPI routing to a second PE with the mask/`IROUTER`/unmask order; SGIs to another PE and to both; the 2941627 decision; proptest `delivery_is_ordered_and_exactly_once` (random SPI sets and priorities, both EOI modes) |
 | GICv2 | T2 | `gic_dist_init` order, `ITARGETSR` replication, timer PPI, self-SGI with source CPU, targeted SGI, SPI targeted at CPU 1 only, `EOImodeNS`, `gic_cpu_if_down`, the EMEV2 read-modify-write |
-| Fault handling | T2 | RWP stuck (distributor and redistributor) → `Timeout { waiting_for: DistRwp / RedistRwp }` at the bound; a redistributor that never wakes → `RedistWake`, logged; MSM8996 never touches `GICR_WAKER`; `SRE` locked → `Unsupported::SreDisabled`; a fixed PPI → `Ok(false)` as Linux warns; a GICv2 where a GICv3 was expected → `NotGicV3`; vanished before and after attach → `ControllerGone`; Cavium never reads `TYPER2`; `nASSGIreq` set where offered |
+| Fault handling | T2 | RWP stuck (distributor and redistributor) → `Timeout { waiting_for: DistRwp / RedistRwp }` at the bound; a redistributor that never wakes → `RedistWake`, reported as a `Waited` event; `mask_nowait` returns at once with RWP stuck and only `wait_rwp` times out; MSM8996 never touches `GICR_WAKER`; `SRE` locked → `Unsupported::SreDisabled`; a fixed PPI → `Ok(false)` as Linux warns; a GICv2 where a GICv3 was expected → `NotGicV3`; vanished before and after attach → `Gone`; Cavium never reads `TYPER2`; `nASSGIreq` set where offered |
 | Whole stack | T2+ | `gic_wasm_demo` under `wasmtime` (two PEs, PPI, routed SPI, SGI, then GICv2); `boot-qemu` `gic_timer_irq` on QEMU 11.1.2 `virt,gic-version=3` and `gic-version=2`: Linux's bring-up, the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged ~1.1 ms after arming, an SGI to self, a software-pended SPI, each EOId, the timer line dropping once masked |
 
-`scripts/kani.sh -p pure-gic`: 6 harnesses, 0 failures (8 s). 50 tests
-(19 unit, 26 scenario/fault, 1 property, plus 5 in the model). Miri runs the
+`scripts/kani.sh -p pure-gic`: 6 harnesses, 0 failures. 47 driver tests
+(unit, scenario/fault, property and `Send`) plus 5 in the model. Miri runs the
 unit tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-gic
 --lib`; proptest's failure persistence needs `getcwd`). The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
@@ -126,7 +141,7 @@ measured on a host busy with other builds, so upper bounds):
 | GICv3 acknowledge + EOI, EOI mode 0 (IAR read, special check, EOIR write) | 5.6 ns |
 | GICv3 acknowledge + EOI, EOI mode 1 (IAR, EOIR, DIR) | 5.4 ns |
 | GICv3 acknowledge, spurious | 4.7 ns |
-| SPI enable + disable (two stores) | 3.2 ns |
+| SPI enable + `mask_nowait` (two stores) | 3.2 ns |
 | SGI to four PEs in one cluster (fence, one `SGI1R` write) | 4.8 ns |
 | `ICC_SGI1R_EL1` encode | 1.5 ns |
 | target lists for 8 PEs in 2 clusters | 9.6 ns |
@@ -146,6 +161,8 @@ Linux follows with one. Take the INTIDs from firmware with
 
 ## Known gaps
 
+* The model decodes the per-interrupt bank ranges (`0x080..=0x3ff`, ...)
+  with hex range patterns; its single registers come from the `regs` maps.
 * No ITS, LPIs, GICv4 vPEs or MBIs (`GICD_TYPER.LPIS` is reported, nothing
   more); no pseudo-NMIs (`gic_irq_nmi_setup`, priority masking with
   `GICV3_PRIO_NMI`), though `Priorities` carries `dist_prio_nmi`.

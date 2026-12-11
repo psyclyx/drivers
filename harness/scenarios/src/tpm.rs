@@ -44,7 +44,7 @@ pub fn startup_random_extend(ctx: &mut Ctx) -> Result {
     }
     let mut tpm = match Controller::new(Tis::new(mmio), Config::LINUX) {
         Ok(t) => t,
-        Err(tpm::Error::ControllerGone) => skip!("no TPM at {TIS_MEM_X86_LPC_BASE:#x}"),
+        Err(tpm::Error::Gone) => skip!("no TPM at {TIS_MEM_X86_LPC_BASE:#x}"),
         Err(e) => return Err(err("attach", e)),
     };
     let mut buf = [0u8; tpm::BUFSIZE];
@@ -58,7 +58,7 @@ pub fn startup_random_extend(ctx: &mut Ctx) -> Result {
         info.intf_caps.interface_version()
     );
     block_on(tpm.start(hal), || {}).map_err(|e| err("start", e))?;
-    block_on(tpm.probe(hal, &mut buf), || {}).map_err(|e| err("probe", e))?;
+    block_on(tpm.identify(hal, &mut buf), || {}).map_err(|e| err("probe", e))?;
     ensure!(tpm.is_tpm2(), "not a TPM 2.0");
     let st =
         block_on(tpm.auto_startup(hal, &mut buf), || {}).map_err(|e| err("auto_startup", e))?;

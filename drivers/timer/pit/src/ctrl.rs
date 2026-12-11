@@ -15,8 +15,8 @@
 
 use core::time::Duration;
 
-use hw::wait::wait_for;
-use hw::{Hal, Mmio};
+use hw::time::{ms, us};
+use hw::{Bound, Diag, Mmio, Sleep, wait};
 
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};
 use crate::regs::{PIT_CH0, PIT_CH2, PIT_MODE, PIT_READBACK, Status};
@@ -27,12 +27,10 @@ use crate::wire::{MAX_DELTA, MIN_DELTA, latch_for_hz};
 /// Every bound the control path uses, with Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// How long [`Controller::verify_counting`] waits for the latched count to
-    /// change. One PIT tick is 838 ns; Linux has no such check (it trusts
-    /// the chipset), so this is the bound a boot-time probe wants.
-    pub counting: Duration,
-    /// Poll interval for the above.
-    pub counting_poll: Duration,
+    /// [`Controller::verify_counting`]: the latched count to change. One
+    /// PIT tick is 838 ns; Linux has no such check (it trusts the
+    /// chipset), so this is the bound a boot-time probe wants.
+    pub counting: Bound,
     /// `CAL_MS`: the first `pit_calibrate_tsc()` window.
     pub calibrate: Duration,
     /// `CAL2_MS`: the second window.
@@ -42,17 +40,10 @@ pub struct Timeouts {
 impl Timeouts {
     /// The Linux values (and a 1 ms counting bound).
     pub const LINUX: Self = Self {
-        counting: Duration::from_millis(1),
-        counting_poll: Duration::from_micros(10),
-        calibrate: Duration::from_millis(10),
-        calibrate2: Duration::from_millis(50),
+        counting: Bound::new(ms(1), us(10)),
+        calibrate: ms(10),
+        calibrate2: ms(50),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// Caller-supplied configuration.
@@ -74,12 +65,6 @@ impl Config {
             is_8254: true,
             timeouts: Timeouts::LINUX,
         }
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::pc()
     }
 }
 
@@ -208,27 +193,21 @@ impl<M: Mmio> Controller<M> {
 
     /// Does the chip count at all? Latch the count, then poll until it
     /// differs, within [`Timeouts::counting`]. A count that reads `0xffff`
-    /// every time is an empty port ([`Error::ControllerGone`]); one that
-    /// never changes is a PIT whose clock the chipset gated off
-    /// (`Error::Timeout { waiting_for: Wait::Counting }`). Returns the
+    /// every time is an empty port ([`Error::Gone`]); one that never
+    /// changes is a PIT whose clock the chipset gated off
+    /// (`Error::Timeout { waiting_for: Wait::Counting, .. }`). Returns the
     /// first count read.
-    pub async fn verify_counting<H: Hal>(&self, hal: &H, channel: Channel) -> Result<u16> {
-        let t = self.cfg.timeouts;
+    pub async fn verify_counting<H: Sleep + Diag>(&self, hal: &H, channel: Channel) -> Result<u16> {
         let first = self.read_count(channel);
-        let regs = self;
-        wait_for(hal, t.counting, t.counting_poll, || {
-            let c = regs.read_count(channel);
-            (c != first).then_some(c)
+        wait::until(hal, Wait::Counting, self.cfg.timeouts.counting, || {
+            (self.read_count(channel) != first).then_some(())
         })
         .await
         .map_err(|e| {
             if first == 0xffff {
-                Error::ControllerGone
+                Error::Gone
             } else {
-                Error::Timeout {
-                    waiting_for: Wait::Counting,
-                    timeout: e,
-                }
+                e.into()
             }
         })?;
         Ok(first)

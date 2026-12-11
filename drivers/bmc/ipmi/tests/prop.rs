@@ -182,8 +182,7 @@ proptest! {
                 ibf: ms(ibf), obf: ms(obf), error0_obf_wait: ms(e0),
                 bt_req2rsp: ms(req), bt_reset_delay: ms(reset), ..Timeouts::LINUX
             },
-            kcs_error_retries: kr,
-            bt_retries: br,
+            retries: ipmi::Retries { kcs_error: kr, bt: br, ..ipmi::Retries::LINUX },
             ..Config::LINUX
         };
         let b = cfg.transaction_bound();

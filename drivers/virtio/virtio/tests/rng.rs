@@ -20,7 +20,7 @@ const NOTIFY_Q0: usize = virtio_model::NOTIFY_OFF;
 /// A live virtio-rng with its one queue of `size`.
 fn rng_world(cfg: ModelConfig, config: Option<&virtio::Config>, size: u16) -> (S, Ctrl, SplitQ) {
     let (sim, mut ctrl) = match config {
-        Some(c) => world_with(cfg, c),
+        Some(c) => world_with(cfg, *c),
         None => world(cfg),
     };
     let f = bring_up(&sim, &mut ctrl, Backend::Rng);
@@ -28,7 +28,7 @@ fn rng_world(cfg: ModelConfig, config: Option<&virtio::Config>, size: u16) -> (S
     assert_eq!(ctrl.num_queues(), Some(rng::NUM_QUEUES));
     let vq = split_queue(&sim, &ctrl, rng::QUEUE, size);
     setup(&mut ctrl, &vq).expect("setup");
-    go_live(&mut ctrl, &[rng::QUEUE]);
+    go_live(&sim, &mut ctrl, &[rng::QUEUE]);
     (sim, ctrl, vq)
 }
 
@@ -132,7 +132,7 @@ fn dropped_kick_times_out_in_bound() {
     );
     let waited = sim.now() - t0;
     assert!(
-        waited >= fast().request && waited < fast().request + ms(5),
+        waited >= fast().request.limit && waited < fast().request.limit + ms(5),
         "{waited:?}"
     );
 }
@@ -143,11 +143,14 @@ fn bad_used_id_breaks_the_queue() {
     let buf = sim.alloc(64, 64);
     sim.with_device(|m, _| m.inject(Fault::UsedBadId));
     let r = read(&sim, &ctrl, &mut vq, &buf, 64, 1);
-    assert!(matches!(r, Err(Error::QueueBroken(_))), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(virtio::error::Fault::QueueBroken(_)))),
+        "{r:?}"
+    );
     // A broken queue refuses new work rather than corrupting state.
     assert!(matches!(
         read(&sim, &ctrl, &mut vq, &buf, 64, 2),
-        Err(Error::QueueBroken(_))
+        Err(Error::Device(virtio::error::Fault::QueueBroken(_)))
     ));
 }
 
@@ -155,7 +158,7 @@ fn bad_used_id_breaks_the_queue() {
 fn vanished_device_is_gone() {
     let (sim, mut ctrl, mut vq) = rng_world(ModelConfig::rng(), None, 16);
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(ctrl.reset(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(ctrl.reset(&sim)), Err(Error::Gone));
     assert!(vq.poll_used(&sim).is_none());
 }
 
@@ -165,7 +168,7 @@ fn legacy_transport_serves_entropy() {
     bring_up(&sim, &mut ctrl, Backend::Rng);
     let mut vq = legacy_queue(&sim, &ctrl, rng::QUEUE);
     setup(&mut ctrl, &vq).unwrap();
-    go_live(&mut ctrl, &[rng::QUEUE]);
+    go_live(&sim, &mut ctrl, &[rng::QUEUE]);
     let buf = sim.alloc(64, 64);
     let t = *ctrl.timeouts();
     let n = sim

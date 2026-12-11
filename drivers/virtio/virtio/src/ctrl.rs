@@ -6,8 +6,10 @@
 //! `vp_active_vq()`, `vp_modern_find_vqs()`, `vp_modern_disable_vq_and_reset()`;
 //! `virtio_pci_common.c`: `vp_request_msix_vectors()`, `vp_interrupt()`).
 //!
-//! Every `async fn` yields only through `Hal::sleep` inside
-//! [`hw::wait::wait_for`]; every bound is in [`Timeouts`].
+//! Every `async fn` yields only through `Sleep::sleep` inside
+//! [`hw::wait::until`]; every bound is in [`Timeouts`]. Every state change
+//! goes through [`hw::lifecycle::enter`], so an observing caller sees it as
+//! an `Event::Entered`.
 //!
 //! | Here | Linux |
 //! |------|-------|
@@ -21,81 +23,62 @@
 //! | [`Controller::enable_queue`] | `vp_modern_set_queue_enable(.., true)` in `vp_modern_find_vqs()` |
 //! | [`Controller::driver_ok`] | `virtio_device_ready()` |
 //! | [`Controller::fail`] | `virtio_add_status(FAILED)` |
-//! | [`Controller::isr`] | the `ioread8(isr)` of `vp_interrupt()` |
+//! | [`Controller::irq_handle`] → [`IrqHandle::take_irq`], [`Controller::on_irq`] | the `ioread8(isr)` of `vp_interrupt()`, `vp_config_changed()` |
 //! | [`Controller::read_config`] | `virtio_cread()`'s generation loop |
 //! | [`Controller::reset_queue`] | `vp_modern_disable_vq_and_reset()` |
 
-use core::time::Duration;
+use hw::lifecycle::enter;
+use hw::time::{ms, s, us};
+use hw::{Bound, Diag, PciId, PciKey, Sleep, wait};
 
-use hw::pci::PCI_REVISION_ID;
-use hw::wait::wait_for;
-use hw::{Hal, PciConfig, PciId, log};
-
-use crate::error::{Error, Invalid, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::features::{self, Features};
-use crate::pci::{DeviceStatus, Isr, Kind, MSI_NO_VECTOR, Transport};
+use crate::pci::{DeviceStatus, Irq, IrqHandle, Kind, MSI_NO_VECTOR, Transport};
 use crate::quirks::{self, DeviceType, Quirks, VirtioIdentity};
 use crate::ring::layout::valid_queue_size;
 use crate::ring::{NotifyReg, QueueAddrs};
 
-/// Every bounded wait and poll interval in the control path.
+/// Every bounded wait in the control path.
 ///
-/// Linux bounds none of these: `vp_reset()` and `vp_modern_set_queue_reset()`
-/// loop with `msleep(1)` until the device answers, and
-/// `virtnet_send_command_reply()` spins. A pure driver must return, so the
-/// bounds here are this crate's; the poll intervals are Linux's.
+/// Linux bounds none of these but the virtio-gpu one: `vp_reset()` and
+/// `vp_modern_set_queue_reset()` loop with `msleep(1)` until the device
+/// answers, and `virtnet_send_command_reply()` spins. A pure driver must
+/// return, so the limits here are this crate's; the poll intervals are
+/// Linux's where it has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// `device_status` to read zero after writing it (`vp_reset()`:
     /// unbounded `msleep(1)` loop; bounded here at one second, which is
     /// also what NVMe's shortest `CAP.TO` allows a reset).
-    pub reset: Duration,
-    /// Poll interval for `reset` (`msleep(1)`).
-    pub reset_poll: Duration,
+    pub reset: Bound,
     /// `queue_reset` then `queue_enable` to read zero
     /// (`vp_modern_set_queue_reset()`: unbounded `msleep(1)` loops).
-    pub queue_reset: Duration,
-    /// Poll interval for `queue_reset` (`msleep(1)`).
-    pub queue_reset_poll: Duration,
+    pub queue_reset: Bound,
     /// A control-virtqueue command's used entry
-    /// (`virtnet_send_command_reply()`: unbounded `cpu_relax()` spin).
-    pub ctrl_cmd: Duration,
-    /// Poll interval for `ctrl_cmd`. Not from Linux (which spins).
-    pub ctrl_cmd_poll: Duration,
+    /// (`virtnet_send_command_reply()`: unbounded `cpu_relax()` spin; the
+    /// poll interval is not Linux's).
+    pub ctrl_cmd: Bound,
     /// A request issued through a synchronous helper (blk-mq's default
     /// request timeout, `BLK_DEFAULT_SG_TIMEOUT` = 30 s, which is what
-    /// virtio-blk requests get).
-    pub request: Duration,
-    /// Poll interval for `request`. Not from Linux (interrupt driven).
-    pub request_poll: Duration,
+    /// virtio-blk requests get; Linux is interrupt driven, so the poll
+    /// interval is not Linux's).
+    pub request: Bound,
     /// A virtio-gpu control command's response (`virtio_gpu_init()`:
     /// `wait_event_timeout(vgdev->resp_wq, !display_info_pending, 5 * HZ)`,
-    /// the one virtio wait Linux does bound).
-    pub gpu_response: Duration,
-    /// Poll interval for `gpu_response`. Not from Linux (a wait queue).
-    pub gpu_response_poll: Duration,
+    /// the one virtio wait Linux does bound; it waits on a queue, so the
+    /// poll interval is not Linux's).
+    pub gpu_response: Bound,
 }
 
 impl Timeouts {
     /// The values above.
     pub const LINUX: Self = Self {
-        reset: Duration::from_secs(1),
-        reset_poll: Duration::from_millis(1),
-        queue_reset: Duration::from_secs(1),
-        queue_reset_poll: Duration::from_millis(1),
-        ctrl_cmd: Duration::from_secs(1),
-        ctrl_cmd_poll: Duration::from_micros(10),
-        request: Duration::from_secs(30),
-        request_poll: Duration::from_micros(50),
-        gpu_response: Duration::from_secs(5),
-        gpu_response_poll: Duration::from_micros(50),
+        reset: Bound::new(s(1), ms(1)),
+        queue_reset: Bound::new(s(1), ms(1)),
+        ctrl_cmd: Bound::new(s(1), us(10)),
+        request: Bound::new(s(30), us(50)),
+        gpu_response: Bound::new(s(5), us(50)),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// Caller-supplied configuration.
@@ -103,7 +86,7 @@ impl Default for Timeouts {
 pub struct Config {
     /// The PCI identity. For a virtio-mmio device
     /// ([`for_mmio`](Self::for_mmio)) this is the modern PCI id the same
-    /// device type would have (`0x1af4:0x1040 + id`), so `pci_quirks`
+    /// device type would have (`0x1af4:0x1040 + id`), so `quirks_for`
     /// keys the same row.
     pub pci_id: PciId,
     /// The virtio identity derived from it (`quirks::identify`).
@@ -111,7 +94,7 @@ pub struct Config {
     /// `PCI_REVISION_ID`; a legacy device must have 0
     /// (`VIRTIO_PCI_ABI_VERSION`). For virtio-mmio, the `Version` register.
     pub revision: u8,
-    /// Platform policy.
+    /// Platform policy, resolved once ([`quirks::quirks_for`]).
     pub quirks: Quirks,
     /// Wait bounds (tests shorten them).
     pub timeouts: Timeouts,
@@ -121,42 +104,43 @@ pub struct Config {
     pub transport_features: Features,
     /// How many times [`Controller::read_config`] re-reads a multi-field
     /// configuration whose generation changed underneath. Linux loops
-    /// forever; a pure driver returns [`Error::ConfigUnstable`] instead.
+    /// forever; a pure driver returns [`Fault::ConfigUnstable`] instead.
     pub generation_retries: u32,
 }
 
 impl Config {
-    /// Linux's defaults for a function with `id`, `PCI_SUBSYSTEM_ID`
-    /// `subsystem_device` and `PCI_REVISION_ID` `revision`.
-    /// `Err(Invalid::UnknownDevice)` for anything `virtio_pci` would not
-    /// bind.
-    pub fn for_pci(id: PciId, subsystem_device: u16, revision: u8) -> Result<Self, Error> {
-        let identity = quirks::identify(id, subsystem_device).ok_or(Invalid::UnknownDevice(id))?;
-        Ok(Self {
-            pci_id: id,
+    /// [`Config::generation_retries`] by default.
+    pub const GENERATION_RETRIES: u32 = 16;
+
+    /// Linux's defaults for the PCI function `key` (vendor/device id,
+    /// `PCI_SUBSYSTEM_ID` for a transitional device's type,
+    /// `PCI_REVISION_ID`): `None` for anything `virtio_pci` would not bind.
+    /// A caller with the function's configuration space writes
+    /// `Config::for_pci(PciKey::read_from(&cfg))`.
+    #[must_use]
+    pub const fn for_pci(key: PciKey) -> Option<Self> {
+        let Some(identity) = quirks::identify(key.id, key.subsystem.device) else {
+            return None;
+        };
+        Some(Self {
+            pci_id: key.id,
             identity,
-            revision,
-            quirks: quirks::pci_quirks(id),
+            revision: key.revision,
+            quirks: quirks::quirks_for(key),
             timeouts: Timeouts::LINUX,
             transport_features: Features::RING_SUPPORTED,
-            generation_retries: 16,
+            generation_retries: Self::GENERATION_RETRIES,
         })
-    }
-    /// [`for_pci`](Self::for_pci) with the ids read from configuration space.
-    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Result<Self, Error> {
-        let id = PciId::read_from(cfg);
-        let sub = PciId::read_subsystem_from(cfg);
-        Self::for_pci(id, sub.device, cfg.read8(PCI_REVISION_ID))
     }
     /// Linux's defaults for a virtio-mmio device whose identification
     /// registers read `info` (`virtio_mmio_probe()`: the magic, the version
     /// in `1..=3`, a non-zero device id). The quirk row is the one the
     /// equivalent modern PCI id has; `revision` records the `Version`.
-    pub fn for_mmio(info: &crate::mmio::MmioInfo) -> Result<Self, Error> {
+    pub fn for_mmio(info: &crate::mmio::MmioInfo) -> Result<Self> {
         info.check()?;
         let device_type = DeviceType::from_id(info.device_id as u16);
         let pci_device = quirks::DEVICE_ID_MODERN_MIN.saturating_add(info.device_id as u16);
-        let id = PciId::new(quirks::VENDOR_REDHAT_QUMRANET, pci_device);
+        let id = PciId::new(hw::pci::vendor::REDHAT_QUMRANET, pci_device);
         Ok(Self {
             pci_id: id,
             identity: VirtioIdentity {
@@ -164,10 +148,10 @@ impl Config {
                 transitional: false,
             },
             revision: info.version as u8,
-            quirks: quirks::pci_quirks(id),
+            quirks: quirks::quirks_for(PciKey::new(id)),
             timeouts: Timeouts::LINUX,
             transport_features: Features::RING_SUPPORTED,
-            generation_retries: 16,
+            generation_retries: Self::GENERATION_RETRIES,
         })
     }
     /// The virtio device type.
@@ -203,14 +187,27 @@ pub enum State {
     FeaturesOk,
     /// `DRIVER_OK`: the data path runs.
     Live,
-    /// `FAILED` set, or a wait timed out; reset to recover.
+    /// `FAILED` set, a wait timed out, or the device needs a reset; reset
+    /// to recover.
     Failed,
+}
+
+hw::staged! {
+    State {
+        New => Attached,
+        Reset => Reset,
+        Driver => Configured,
+        FeaturesOk => Configured,
+        Live => Running,
+        Failed => Failed,
+    }
 }
 
 /// The virtio device: a transport and the lifecycle state.
 ///
 /// See the [crate docs](crate) for ownership: one `Controller` per device,
-/// driven by one task; the virtqueues are separate values.
+/// driven by one task; the virtqueues are separate values, and the
+/// interrupt path is an [`IrqHandle`].
 pub struct Controller<X: Transport> {
     xport: X,
     cfg: Config,
@@ -222,9 +219,9 @@ pub struct Controller<X: Transport> {
 
 impl<X: Transport> Controller<X> {
     /// Attach: read the device's features and queue count; change nothing.
-    pub fn new(xport: X, cfg: Config) -> Result<Self, Error> {
+    pub fn new(xport: X, cfg: Config) -> Result<Self> {
         if xport.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let device_features = xport.device_features();
         let num_queues = xport.num_queues();
@@ -236,6 +233,11 @@ impl<X: Transport> Controller<X> {
             features: Features::NONE,
             num_queues,
         })
+    }
+
+    /// Give the transport back (its windows hold no driver state).
+    pub fn into_transport(self) -> X {
+        self.xport
     }
 
     // ------------------------------------------------------------------
@@ -304,7 +306,7 @@ impl<X: Transport> Controller<X> {
         self.status().is_set(DeviceStatus::NEEDS_RESET)
     }
 
-    fn expect(&self, s: State) -> Result<(), Error> {
+    fn expect(&self, s: State) -> Result<()> {
         if self.state == s {
             Ok(())
         } else {
@@ -326,44 +328,35 @@ impl<X: Transport> Controller<X> {
     /// version 3) wait for it to read 0 ("the driver MUST wait for a read
     /// of device_status to return 0 before reinitializing the device";
     /// legacy and mmio 1/2: one read back to flush). Then `ACKNOWLEDGE`,
-    /// as `register_virtio_device()` does.
-    pub async fn reset<H: Hal>(&mut self, hal: &H) -> Result<(), Error> {
-        self.xport.set_status(DeviceStatus::RESET);
-        if self.xport.kind().reset_reads_back() {
-            let t = &self.cfg.timeouts;
-            let xport = &self.xport;
-            let r = wait_for(hal, t.reset, t.reset_poll, || {
-                let s = xport.status();
-                if s.0 == u8::MAX {
-                    return Some(Err(Error::ControllerGone));
-                }
-                (s.0 == 0).then_some(Ok(()))
-            })
-            .await;
-            match r {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    self.state = State::Failed;
-                    return Err(e);
-                }
-                Err(t) => {
-                    self.state = State::Failed;
-                    log!(
-                        hal,
-                        Error,
-                        "virtio: device_status did not clear after reset"
-                    );
-                    return Err(Error::timed_out(Wait::StatusClear, t));
-                }
-            }
-        } else if self.xport.status().0 == u8::MAX {
-            self.state = State::Failed;
-            return Err(Error::ControllerGone);
+    /// as `register_virtio_device()` does. Any failure leaves the
+    /// controller [`State::Failed`].
+    pub async fn reset<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
+        if let Err(e) = self.reset_inner(hal).await {
+            enter(hal, &mut self.state, State::Failed);
+            return Err(e);
         }
         self.features = Features::NONE;
         self.add_status(DeviceStatus::ACKNOWLEDGE);
-        self.state = State::Reset;
+        enter(hal, &mut self.state, State::Reset);
         Ok(())
+    }
+
+    async fn reset_inner<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        self.xport.set_status(DeviceStatus::RESET);
+        let xport = &self.xport;
+        let gone = || xport.status().0 == u8::MAX;
+        if !self.xport.kind().reset_reads_back() {
+            return if gone() { Err(Error::Gone) } else { Ok(()) };
+        }
+        wait::until(hal, Wait::StatusClear, self.cfg.timeouts.reset, || {
+            let s = xport.status().0;
+            match s {
+                u8::MAX => Some(Err(Error::Gone)),
+                0 => Some(Ok(())),
+                _ => None,
+            }
+        })
+        .await?
     }
 
     /// `virtio_dev_probe()` up to `finalize_features()`: set `DRIVER`,
@@ -374,7 +367,7 @@ impl<X: Transport> Controller<X> {
     /// legacy, and write them. Returns what was written; follow with
     /// [`refine_features`](Self::refine_features) if the device type's
     /// `validate()` changes its mind, then [`features_ok`](Self::features_ok).
-    pub fn negotiate(&mut self, wanted: Features) -> Result<Features, Error> {
+    pub fn negotiate<H: Diag + ?Sized>(&mut self, hal: &H, wanted: Features) -> Result<Features> {
         self.expect(State::Reset)?;
         // We have a driver!
         self.add_status(DeviceStatus::DRIVER);
@@ -382,7 +375,7 @@ impl<X: Transport> Controller<X> {
         let mut f = features::negotiate(self.device_features, wanted, self.cfg.transport_features);
         let kind = self.xport.kind();
         if kind.requires_version_1() && !f.contains(Features::VERSION_1) {
-            self.fail();
+            self.fail(hal);
             return Err(Unsupported::NoVersion1.into());
         }
         if kind.features_32bit() {
@@ -390,13 +383,13 @@ impl<X: Transport> Controller<X> {
         }
         self.xport.set_driver_features(f);
         self.features = f;
-        self.state = State::Driver;
+        enter(hal, &mut self.state, State::Driver);
         Ok(f)
     }
 
     /// The device-type `validate()` hook dropped some bits: write the new
     /// set (must be a subset of what `negotiate` returned).
-    pub fn refine_features(&mut self, f: Features) -> Result<(), Error> {
+    pub fn refine_features(&mut self, f: Features) -> Result<()> {
         self.expect(State::Driver)?;
         if f.0 & !self.features.0 != 0 {
             return Err(Invalid::FeatureDependency {
@@ -413,35 +406,45 @@ impl<X: Transport> Controller<X> {
     /// `virtio_features_ok()`: the platform policy check, then on a
     /// `VERSION_1` device set `FEATURES_OK` and read it back; the device
     /// clearing it means it refuses the set (`FAILED` is set,
-    /// [`Error::FeaturesRejected`]). Legacy devices skip the handshake.
-    pub fn features_ok(&mut self) -> Result<(), Error> {
+    /// [`Fault::FeaturesRejected`]). Legacy devices skip the handshake.
+    pub fn features_ok<H: Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.expect(State::Driver)?;
-        if self.cfg.quirks.contains(Quirks::ACCESS_PLATFORM_REQUIRED) {
-            if !self.features.contains(Features::VERSION_1) {
-                self.fail();
-                return Err(Unsupported::NoVersion1.into());
-            }
-            if !self.features.contains(Features::ACCESS_PLATFORM) {
-                self.fail();
-                return Err(Unsupported::NoAccessPlatform.into());
-            }
+        if let Err(e) = self.check_platform() {
+            self.fail(hal);
+            return Err(e.into());
         }
         if self.features.contains(Features::VERSION_1) {
             self.add_status(DeviceStatus::FEATURES_OK);
             let status = self.xport.status();
             if !status.is_set(DeviceStatus::FEATURES_OK) {
-                self.fail();
-                return Err(Error::FeaturesRejected { status });
+                self.fail(hal);
+                return Err(Fault::FeaturesRejected { status }.into());
             }
         }
-        self.state = State::FeaturesOk;
+        enter(hal, &mut self.state, State::FeaturesOk);
+        Ok(())
+    }
+
+    /// `virtio_features_ok()` under `virtio_check_mem_acc_cb()`: a platform
+    /// that restricts device memory access needs `VERSION_1` and
+    /// `ACCESS_PLATFORM`.
+    const fn check_platform(&self) -> Result<(), Unsupported> {
+        if !self.cfg.quirks.contains(Quirks::ACCESS_PLATFORM_REQUIRED) {
+            return Ok(());
+        }
+        if !self.features.contains(Features::VERSION_1) {
+            return Err(Unsupported::NoVersion1);
+        }
+        if !self.features.contains(Features::ACCESS_PLATFORM) {
+            return Err(Unsupported::NoAccessPlatform);
+        }
         Ok(())
     }
 
     /// `virtio_add_status(FAILED)`: give up on the device.
-    pub fn fail(&mut self) {
+    pub fn fail<H: Diag + ?Sized>(&mut self, hal: &H) {
         self.add_status(DeviceStatus::FAILED);
-        self.state = State::Failed;
+        enter(hal, &mut self.state, State::Failed);
     }
 
     /// The device's size for queue `index` (0: absent).
@@ -455,7 +458,7 @@ impl<X: Transport> Controller<X> {
     /// device's (legacy: equal to it). Allowed after `features_ok` and,
     /// for a queue that went through [`reset_queue`](Self::reset_queue),
     /// while live.
-    pub fn setup_queue(&mut self, index: u16, size: u16, addrs: &QueueAddrs) -> Result<(), Error> {
+    pub fn setup_queue(&mut self, index: u16, size: u16, addrs: &QueueAddrs) -> Result<()> {
         if self.state != State::FeaturesOk && self.state != State::Live {
             return Err(Invalid::Lifecycle { state: self.state }.into());
         }
@@ -466,7 +469,7 @@ impl<X: Transport> Controller<X> {
         }
         let max = self.xport.queue_max_size(index);
         if max == 0 || self.xport.queue_enabled(index) {
-            return Err(Error::QueueUnavailable { index });
+            return Err(Invalid::QueueUnavailable { index }.into());
         }
         if !valid_queue_size(size) || size > max {
             return Err(Invalid::QueueSize(size).into());
@@ -477,28 +480,28 @@ impl<X: Transport> Controller<X> {
     /// `vp_modern_queue_vector()`: route queue `index`'s interrupt to
     /// `vector` (`None`: `VIRTIO_MSI_NO_VECTOR`) and check the device kept
     /// it.
-    pub fn set_queue_vector(&mut self, index: u16, vector: Option<u16>) -> Result<(), Error> {
+    pub fn set_queue_vector(&mut self, index: u16, vector: Option<u16>) -> Result<()> {
         let v = vector.unwrap_or(MSI_NO_VECTOR);
         let got = self.xport.set_queue_vector(index, v);
         if vector.is_some() && got == MSI_NO_VECTOR {
-            return Err(Error::VectorRejected { index: Some(index) });
+            return Err(Fault::VectorRejected { index: Some(index) }.into());
         }
         Ok(())
     }
 
     /// `vp_modern_config_vector()`: the configuration-change vector.
-    pub fn set_config_vector(&mut self, vector: Option<u16>) -> Result<(), Error> {
+    pub fn set_config_vector(&mut self, vector: Option<u16>) -> Result<()> {
         let v = vector.unwrap_or(MSI_NO_VECTOR);
         let got = self.xport.set_config_vector(v);
         if vector.is_some() && got == MSI_NO_VECTOR {
-            return Err(Error::VectorRejected { index: None });
+            return Err(Fault::VectorRejected { index: None }.into());
         }
         Ok(())
     }
 
     /// The notify register for queue `index`, with notification data if
     /// negotiated.
-    pub fn notifier(&self, index: u16) -> Result<NotifyReg<X::Mmio>, Error> {
+    pub fn notifier(&self, index: u16) -> Result<NotifyReg<X::Mmio>> {
         self.xport
             .notifier(index, self.features.contains(Features::NOTIFICATION_DATA))
     }
@@ -516,19 +519,41 @@ impl<X: Transport> Controller<X> {
     }
 
     /// `virtio_device_ready()`: `DRIVER_OK`. The data path may run.
-    pub fn driver_ok(&mut self) -> Result<(), Error> {
+    pub fn driver_ok<H: Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.expect(State::FeaturesOk)?;
         self.add_status(DeviceStatus::DRIVER_OK);
-        self.state = State::Live;
+        enter(hal, &mut self.state, State::Live);
         Ok(())
     }
 
-    /// Read (and clear) the ISR: `QUEUE` means some virtqueue has used
-    /// buffers, `CONFIG` that the configuration changed (`vp_interrupt()`).
-    /// With MSI-X the vectors say the same thing and the ISR is not used.
-    pub fn isr(&self) -> Isr {
-        self.xport.isr()
+    // ------------------------------------------------------------------
+    // Interrupts
+    // ------------------------------------------------------------------
+
+    /// The interrupt-side handle: the ISR (or virtio-mmio
+    /// `InterruptStatus`) register, for the caller's INTx handler. With
+    /// MSI-X the vectors say the same thing and the ISR is not used.
+    pub fn irq_handle(&self) -> IrqHandle<X::Mmio> {
+        self.xport.irq_handle()
     }
+
+    /// Apply what [`IrqHandle::take_irq`] read (`vp_interrupt()`): a
+    /// configuration change on a device that set `DEVICE_NEEDS_RESET`
+    /// fails the controller ([`Fault::NeedsReset`]; the caller resets and
+    /// sets up again). Otherwise returns `irq` for the owner to hand on:
+    /// [`Irq::queue`] to each virtqueue's `on_interrupt`,
+    /// [`Irq::config`] to the device class's `config_changed`.
+    pub fn on_irq<H: Diag + ?Sized>(&mut self, hal: &H, irq: Irq) -> Result<Irq> {
+        if irq.config() && self.needs_reset() {
+            enter(hal, &mut self.state, State::Failed);
+            return Err(Fault::NeedsReset.into());
+        }
+        Ok(irq)
+    }
+
+    // ------------------------------------------------------------------
+    // Configuration space
+    // ------------------------------------------------------------------
 
     /// `config_generation`.
     pub fn config_generation(&self) -> u8 {
@@ -537,23 +562,20 @@ impl<X: Transport> Controller<X> {
 
     /// Read several configuration fields atomically with respect to
     /// changes (`virtio_cread()` / `virtio_cread_bytes()`: read the
-    /// generation before and after, retry while it moved).
-    pub fn read_config<R>(&self, mut f: impl FnMut(&X) -> R) -> Result<R, Error> {
+    /// generation before and after, retry while it moved, at most
+    /// [`Config::generation_retries`] times).
+    pub fn read_config<R>(&self, mut f: impl FnMut(&X) -> R) -> Result<R> {
         if !self.xport.kind().has_config_generation() {
             return Ok(f(&self.xport));
         }
-        let mut tries = 0;
-        loop {
+        for _ in 0..self.cfg.generation_retries.max(1) {
             let g = self.xport.config_generation();
             let r = f(&self.xport);
             if self.xport.config_generation() == g {
                 return Ok(r);
             }
-            tries += 1;
-            if tries >= self.cfg.generation_retries {
-                return Err(Error::ConfigUnstable);
-            }
         }
+        Err(Fault::ConfigUnstable.into())
     }
 
     /// `vp_modern_disable_vq_and_reset()`: with `VIRTIO_F_RING_RESET`,
@@ -562,23 +584,25 @@ impl<X: Transport> Controller<X> {
     /// calls [`setup_queue`](Self::setup_queue) and
     /// [`enable_queue`](Self::enable_queue) again
     /// (`vp_modern_enable_vq_after_reset()`).
-    pub async fn reset_queue<H: Hal>(&mut self, hal: &H, index: u16) -> Result<(), Error> {
+    pub async fn reset_queue<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        index: u16,
+    ) -> Result<()> {
         if !self.features.contains(Features::RING_RESET) {
             return Err(Unsupported::QueueReset.into());
         }
         self.xport.queue_reset_start(index)?;
-        let t = &self.cfg.timeouts;
+        let bound = self.cfg.timeouts.queue_reset;
         let xport = &self.xport;
-        wait_for(hal, t.queue_reset, t.queue_reset_poll, || {
+        wait::until(hal, Wait::QueueReset, bound, || {
             (!xport.queue_reset_pending(index)).then_some(())
         })
-        .await
-        .map_err(|t| Error::timed_out(Wait::QueueReset, t))?;
-        wait_for(hal, t.queue_reset, t.queue_reset_poll, || {
+        .await?;
+        wait::until(hal, Wait::QueueDisabled, bound, || {
             (!xport.queue_enabled(index)).then_some(())
         })
-        .await
-        .map_err(|t| Error::timed_out(Wait::QueueDisabled, t))?;
+        .await?;
         Ok(())
     }
 }

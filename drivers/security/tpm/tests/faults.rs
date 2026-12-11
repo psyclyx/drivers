@@ -14,7 +14,7 @@ use tpm_model::{Fault, ModelConfig};
 
 #[test]
 fn tis_never_ready_times_out_on_b() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::NeverReady));
@@ -32,7 +32,7 @@ fn tis_never_ready_times_out_on_b() {
     );
     let waited = sim.now().since(t0);
     assert!(
-        waited >= fast().timeout_b && waited < fast().timeout_b * 2,
+        waited >= fast().timeouts.timeout_b && waited < fast().timeouts.timeout_b * 2,
         "{waited:?}"
     );
     // tpm_tis_send_data's error path readies the TPM again.
@@ -47,7 +47,7 @@ fn tis_never_ready_times_out_on_b() {
 
 #[test]
 fn tis_burst_count_zero_times_out_on_a() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::BurstCountZero));
@@ -65,14 +65,14 @@ fn tis_burst_count_zero_times_out_on_a() {
     );
     let waited = sim.now().since(t0);
     assert!(
-        waited >= fast().timeout_a && waited < fast().timeout_a * 2,
+        waited >= fast().timeouts.timeout_a && waited < fast().timeouts.timeout_a * 2,
         "{waited:?}"
     );
 }
 
 #[test]
 fn locality_denied_times_out_on_a_and_crb_on_c() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     sim.with_device(|m, _| m.inject(Fault::LocalityDenied));
     let t0 = sim.now();
     let r = sim.run(ctrl.init(&sim));
@@ -88,11 +88,11 @@ fn locality_denied_times_out_on_a_and_crb_on_c() {
     );
     let waited = sim.now().since(t0);
     assert!(
-        waited >= fast().timeout_a && waited < fast().timeout_a * 2,
+        waited >= fast().timeouts.timeout_a && waited < fast().timeouts.timeout_a * 2,
         "{waited:?}"
     );
 
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     sim.run(ctrl.init(&sim)).unwrap();
     sim.with_device(|m, _| m.inject(Fault::LocalityDenied));
     let t0 = sim.now();
@@ -107,17 +107,17 @@ fn locality_denied_times_out_on_a_and_crb_on_c() {
         ),
         "{r:?}"
     );
-    assert!(sim.now().since(t0) >= fast().crb);
+    assert!(sim.now().since(t0) >= fast().timeouts.crb.limit);
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, l)| l.contains("requestAccess timed out"))
+            .any(|e| e.contains("wait CrbLocality timed out"))
     );
 }
 
 #[test]
 fn oversize_response_is_retried_then_rejected() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::OversizeResponse));
@@ -125,10 +125,12 @@ fn oversize_response_is_retried_then_rejected() {
     assert!(
         matches!(
             r,
-            Err(Error::BadResponse(BadResponse::BadLength {
-                claimed: 0x1_0000,
-                ..
-            }))
+            Err(Error::Device(tpm::Fault::BadResponse(
+                BadResponse::BadLength {
+                    claimed: 0x1_0000,
+                    ..
+                }
+            )))
         ),
         "{r:?}"
     );
@@ -142,27 +144,28 @@ fn oversize_response_is_retried_then_rejected() {
     assert!(
         matches!(
             r,
-            Err(Error::BadResponse(BadResponse::BadLength {
-                claimed: 4,
-                ..
-            }))
+            Err(Error::Device(tpm::Fault::BadResponse(
+                BadResponse::BadLength { claimed: 4, .. }
+            )))
         ),
         "{r:?}"
     );
     // CRB rejects it without a retry loop.
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::OversizeResponse));
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
     assert!(matches!(
         r,
-        Err(Error::BadResponse(BadResponse::BadLength { .. }))
+        Err(Error::Device(tpm::Fault::BadResponse(
+            BadResponse::BadLength { .. }
+        )))
     ));
 }
 
 #[test]
 fn rc_retry_backs_off_and_succeeds() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::Retry(2)));
@@ -173,15 +176,18 @@ fn rc_retry_backs_off_and_succeeds() {
     assert_eq!(v, Some(tpm_model::responder::MANUFACTURER));
     // Two RETRYs: sleeps of retry_delay and 2 * retry_delay.
     let waited = sim.now().since(t0);
-    assert!(waited >= fast().retry_delay * 3, "{waited:?}");
-    assert!(waited < fast().retry_delay * 3 + ms(5), "{waited:?}");
+    assert!(waited >= fast().timeouts.retry_delay * 3, "{waited:?}");
+    assert!(
+        waited < fast().timeouts.retry_delay * 3 + ms(5),
+        "{waited:?}"
+    );
     let n = sim.with_device(|m, _| m.responder().executed.len());
     // A RETRY forever: the back-off ends past retry_delay_max and the code
     // is reported.
     sim.with_device(|m, _| m.inject(Fault::Retry(1000)));
     let t0 = sim.now();
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
-    assert_eq!(r, Err(Error::Rc(Rc::RETRY)));
+    assert_eq!(r, Err(Error::Device(tpm::Fault::Rc(Rc::RETRY))));
     // 2 + 4 + 8 + 16 + 32 = 62 ms of sleeps, then delay 64 > 50 stops.
     let waited = sim.now().since(t0);
     assert!(waited >= ms(62) && waited < ms(70), "{waited:?}");
@@ -191,7 +197,7 @@ fn rc_retry_backs_off_and_succeeds() {
 
 #[test]
 fn rc_testing_retries_except_for_self_test() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::Testing(1)));
@@ -209,7 +215,7 @@ fn rc_testing_retries_except_for_self_test() {
 
 #[test]
 fn never_completes_is_cancelled_at_the_duration() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::NeverCompletes));
@@ -229,17 +235,19 @@ fn never_completes_is_cancelled_at_the_duration() {
         "{r:?}"
     );
     let waited = sim.now().since(t0);
-    assert!(waited >= fast().response_cap && waited < fast().response_cap + ms(5));
+    assert!(
+        waited >= fast().timeouts.response_cap && waited < fast().timeouts.response_cap + ms(5)
+    );
     // tpm_try_transmit cancels: TIS writes commandReady.
     let w = writes(&sim.trace(), regs::tpm_sts8(0).offset);
     assert_eq!(w.last(), Some(&(Width::W8, 0x40)));
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, l)| l.contains("Operation Timed out"))
+            .any(|e| e.contains("wait Response timed out"))
     );
 
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::NeverCompletes));
     sim.clear_trace();
@@ -261,12 +269,12 @@ fn never_completes_is_cancelled_at_the_duration() {
 
 #[test]
 fn data_expect_stuck_exhausts_send_retries() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::DataExpectStuck));
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
-    assert_eq!(r, Err(Error::Io(Io::RetriesExhausted)));
+    assert_eq!(r, Err(Error::Device(tpm::Fault::Io(Io::RetriesExhausted))));
     assert!(
         sim.logs()
             .iter()
@@ -278,7 +286,7 @@ fn data_expect_stuck_exhausts_send_retries() {
             .any(|(_, l)| l.contains("TPM_STS_DATA_EXPECT should be unset"))
     );
     // With the iTPM workaround the check is skipped and the command runs.
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     sim.with_device(|m, _| m.inject(Fault::DataExpectStuck));
     *ctrl.interface_mut() = tpm::Tis::new(sim.mmio()).with_flags(tpm::TisFlags::ITPM_WORKAROUND);
     bring_up(&sim, &mut ctrl, &mut b);
@@ -290,12 +298,12 @@ fn data_expect_stuck_exhausts_send_retries() {
 
 #[test]
 fn crb_error_bit_and_never_ready() {
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::CrbError));
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
-    assert_eq!(r, Err(Error::Io(Io::CrbError)));
+    assert_eq!(r, Err(Error::Device(tpm::Fault::Io(Io::CrbError))));
     sim.with_device(|m, _| {
         m.clear_faults();
         m.inject(Fault::NeverReady);
@@ -312,22 +320,22 @@ fn crb_error_bit_and_never_ready() {
         ),
         "{r:?}"
     );
-    assert!(sim.now().since(t0) >= fast().crb);
+    assert!(sim.now().since(t0) >= fast().timeouts.crb.limit);
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, l)| l.contains("cmdReady timed out"))
+            .any(|e| e.contains("wait CrbCmdReady timed out"))
     );
 }
 
 #[test]
 fn field_upgrade_and_failure_modes() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     sim.with_device(|m, _| m.inject(Fault::FieldUpgrade));
     sim.run(ctrl.init(&sim)).unwrap();
     sim.run(ctrl.start(&sim)).unwrap();
-    sim.run(ctrl.probe(&sim, &mut b)).unwrap();
+    sim.run(ctrl.identify(&sim, &mut b)).unwrap();
     let st = sim.run(ctrl.auto_startup(&sim, &mut b)).unwrap();
     assert!(st.firmware_upgrade);
     assert_eq!(st.total_commands, None);
@@ -342,13 +350,13 @@ fn field_upgrade_and_failure_modes() {
         pre_started: false,
         ..ModelConfig::tis()
     };
-    let (sim, mut ctrl) = world_with(cfg, &fast_cfg());
+    let (sim, mut ctrl) = world_with(cfg, fast());
     sim.with_device(|m, _| m.inject(Fault::FailureMode));
     sim.run(ctrl.init(&sim)).unwrap();
     sim.run(ctrl.start(&sim)).unwrap();
-    sim.run(ctrl.probe(&sim, &mut b)).unwrap();
+    sim.run(ctrl.identify(&sim, &mut b)).unwrap();
     let r = sim.run(ctrl.auto_startup(&sim, &mut b));
-    assert_eq!(r, Err(Error::Rc(Rc::FAILURE)));
+    assert_eq!(r, Err(Error::Device(tpm::Fault::Rc(Rc::FAILURE))));
     assert!(
         sim.logs()
             .iter()
@@ -358,22 +366,22 @@ fn field_upgrade_and_failure_modes() {
 
 #[test]
 fn vanished_device() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.vanish());
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
-    assert_eq!(r, Err(Error::ControllerGone), "{r:?}");
+    assert_eq!(r, Err(Error::Gone), "{r:?}");
     // Before init: wait_startup sees all ones.
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(ctrl.init(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(ctrl.init(&sim)), Err(Error::Gone));
 
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.vanish());
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
-    assert_eq!(r, Err(Error::ControllerGone), "{r:?}");
+    assert_eq!(r, Err(Error::Gone), "{r:?}");
 }
 
 #[test]
@@ -387,19 +395,25 @@ fn error_display() {
         "timed out after 750ms waiting for a non-zero burst count"
     );
     assert_eq!(
-        format!("{}", Error::Rc(Rc::INITIALIZE)),
+        format!("{}", Error::Device(tpm::Fault::Rc(Rc::INITIALIZE))),
         "TPM error TPM_RC_INITIALIZE (0x100)"
     );
     assert_eq!(
-        format!("{}", Error::Io(Io::DataExpectClear)),
+        format!("{}", Error::Device(tpm::Fault::Io(Io::DataExpectClear))),
         "transfer error: TPM_STS_DATA_EXPECT should be set"
     );
     assert_eq!(
-        format!("{}", Error::BadResponse(BadResponse::NotTpm2 { tag: 0xc4 })),
+        format!(
+            "{}",
+            Error::Device(tpm::Fault::BadResponse(BadResponse::NotTpm2 { tag: 0xc4 }))
+        ),
         "bad response: response tag 0xc4 is not TPM 2.0"
     );
-    assert_eq!(Error::Rc(Rc::RETRY).rc(), Some(Rc::RETRY));
-    assert_eq!(Error::Canceled.rc(), None);
+    assert_eq!(
+        tpm::error::rc(&Error::Device(tpm::Fault::Rc(Rc::RETRY))),
+        Some(Rc::RETRY)
+    );
+    assert_eq!(tpm::error::rc(&Error::Device(tpm::Fault::Canceled)), None);
 }
 
 #[test]
@@ -408,14 +422,14 @@ fn aborted_command_is_canceled_on_winbond_and_times_out_elsewhere() {
     // commandReady, which `tpm_tis_req_canceled` reads as cancelled.
     let mut cfg = ModelConfig::tis();
     cfg.tis.did_vid = 0x0001_1050;
-    let (sim, mut ctrl) = world_with(cfg, &fast_cfg());
+    let (sim, mut ctrl) = world_with(cfg, fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::Abort));
     let t0 = sim.now();
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
-    assert_eq!(r, Err(Error::Canceled));
-    assert!(sim.now().since(t0) < fast().response_cap);
+    assert_eq!(r, Err(Error::Device(tpm::Fault::Canceled)));
+    assert!(sim.now().since(t0) < fast().timeouts.response_cap);
     assert!(
         sim.logs()
             .iter()
@@ -429,7 +443,7 @@ fn aborted_command_is_canceled_on_winbond_and_times_out_elsewhere() {
 
     // Any other vendor uses the spec's test (a bare commandReady), so the
     // same state is not a cancellation and the command times out.
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::Abort));
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
@@ -447,13 +461,13 @@ fn aborted_command_is_canceled_on_winbond_and_times_out_elsewhere() {
 
 #[test]
 fn crb_cancel_from_another_agent_is_reported_and_idles() {
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::Abort));
     sim.clear_trace();
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
-    assert_eq!(r, Err(Error::Canceled));
+    assert_eq!(r, Err(Error::Device(tpm::Fault::Canceled)));
     let trace = sim.trace();
     // crb_send clears a stale cancel before starting; go_idle follows the
     // failure.
@@ -465,8 +479,8 @@ fn crb_cancel_from_another_agent_is_reported_and_idles() {
 }
 
 #[test]
-fn crb_go_idle_timeout_is_logged_not_reported() {
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+fn crb_go_idle_timeout_is_ignored_not_reported() {
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::NeverIdle));
@@ -476,11 +490,16 @@ fn crb_go_idle_timeout_is_logged_not_reported() {
         sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER))
             .is_ok()
     );
-    assert!(sim.now().since(t0) >= fast().crb);
+    assert!(sim.now().since(t0) >= fast().timeouts.crb.limit);
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, l)| l.contains("goIdle timed out"))
+            .any(|e| e.contains("wait CrbGoIdle timed out"))
+    );
+    assert!(
+        sim.events()
+            .iter()
+            .any(|e| e.starts_with("tpm: ignored CrbGoIdle"))
     );
     // The next command still wakes the device with cmdReady.
     sim.with_device(|m, _| m.clear_faults());
@@ -492,7 +511,7 @@ fn crb_go_idle_timeout_is_logged_not_reported() {
 
 #[test]
 fn crb_relinquish_timeout_on_stop() {
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::LocalityStuck));
@@ -508,18 +527,18 @@ fn crb_relinquish_timeout_on_stop() {
         ),
         "{r:?}"
     );
-    assert!(sim.now().since(t0) >= fast().crb);
+    assert!(sim.now().since(t0) >= fast().timeouts.crb.limit);
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, l)| l.contains("Relinquish timed out"))
+            .any(|e| e.contains("wait CrbRelinquish timed out"))
     );
     assert!(sim.with_device(|m, _| m.crb().locality_assigned()));
 }
 
 #[test]
 fn tis_locality_denied_after_init_then_granted() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     sim.run(ctrl.init(&sim)).unwrap();
     sim.with_device(|m, _| m.inject(Fault::LocalityDenied));
     let t0 = sim.now();
@@ -536,7 +555,7 @@ fn tis_locality_denied_after_init_then_granted() {
     );
     let waited = sim.now().since(t0);
     assert!(
-        waited >= fast().timeout_a && waited < fast().timeout_a * 2,
+        waited >= fast().timeouts.timeout_a && waited < fast().timeouts.timeout_a * 2,
         "{waited:?}"
     );
     // A failed start leaves the nesting count at zero: commands are refused.
@@ -552,7 +571,7 @@ fn tis_locality_denied_after_init_then_granted() {
 
 #[test]
 fn burst_count_stall_recovers_once_cleared() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     let mut b = buf();
     bring_up(&sim, &mut ctrl, &mut b);
     sim.with_device(|m, _| m.inject(Fault::BurstCountZero));
@@ -578,13 +597,13 @@ fn burst_count_stall_recovers_once_cleared() {
 
 #[test]
 fn vanished_during_start_and_before_crb_init() {
-    let (sim, mut ctrl) = world_with(ModelConfig::tis(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::tis(), fast());
     sim.run(ctrl.init(&sim)).unwrap();
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(ctrl.start(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(ctrl.start(&sim)), Err(Error::Gone));
 
-    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), &fast_cfg());
+    let (sim, mut ctrl) = world_crb_with(ModelConfig::crb(), fast());
     sim.with_device(|m, _| m.vanish());
     let r = sim.run(ctrl.init(&sim));
-    assert_eq!(r, Err(Error::ControllerGone), "{r:?}");
+    assert_eq!(r, Err(Error::Gone), "{r:?}");
 }

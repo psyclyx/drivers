@@ -10,12 +10,12 @@
 
 use core::time::Duration;
 
-use hw::{ByteSource, DmaBuffer, DmaBytes, Hal, log};
+use hw::{Barrier, ByteSource, Diag, DmaBuffer, DmaBytes, Mmio, Sleep, log};
 
 use crate::card::ops;
 use crate::card::{Card, CardKind};
 use crate::ctrl::Controller;
-use crate::error::{BadRegister, Error, Result};
+use crate::error::{BadRegister, Error, Fault, Result};
 use crate::ios::{BusWidth, Timing};
 use crate::quirks::HostCaps;
 use crate::wire::cmd::{CardStatus, Command, RespType, opcode};
@@ -81,13 +81,13 @@ pub const fn host_mmc_caps(hc: HostCaps) -> HostMmcCaps {
 
 /// The `mmc_rescan_try_freq` prologue and `mmc_attach_mmc`: power up,
 /// CMD0, the CMD1 inquiry, voltage selection, [`init_card`].
-pub async fn attach<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn attach<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
-    scratch: &mut D,
+    scratch: &mut S,
 ) -> Result<Card> {
     if !ctrl.card_present() {
-        return Err(Error::NoCard);
+        return Err(Error::Device(Fault::NoCard));
     }
     let avail = ctrl.info().ocr_avail;
     ops::power_up(ctrl, hal, avail).await?;
@@ -99,11 +99,11 @@ pub async fn attach<H: Hal, D: DmaBuffer>(
 
 /// `mmc_init_card(host, ocr, NULL)`.
 #[allow(clippy::too_many_lines)]
-pub async fn init_card<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn init_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
-    scratch: &mut D,
+    scratch: &mut S,
 ) -> Result<Card> {
     ops::go_idle(ctrl, hal).await?;
     // "If we have a high capacity card, tell it so."
@@ -114,9 +114,10 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
     card.rca = MMC_RCA;
     ops::set_relative_addr(ctrl, hal, card.rca).await?;
     card.raw_csd = ops::send_csd(ctrl, hal, card.rca).await?;
-    card.csd = Csd::decode_mmc(&card.raw_csd).ok_or(Error::BadRegister(BadRegister::Csd))?;
+    card.csd = Csd::decode_mmc(&card.raw_csd)
+        .ok_or(Error::Device(Fault::BadRegister(BadRegister::Csd)))?;
     card.cid = Cid::decode_mmc(&card.raw_cid, card.csd.mmca_vsn)
-        .ok_or(Error::BadRegister(BadRegister::Cid))?;
+        .ok_or(Error::Device(Fault::BadRegister(BadRegister::Cid)))?;
     card.sectors = card.csd.sectors();
     card.erase_size = card.csd.erase_size;
     ops::select_card(ctrl, hal, card.rca).await?;
@@ -132,7 +133,7 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
             !hc.contains(HostCaps::BOOTPART_NOACC),
             hc.contains(HostCaps::CMD23),
         )
-        .ok_or(Error::BadRegister(BadRegister::ExtCsd))?;
+        .ok_or(Error::Device(Fault::BadRegister(BadRegister::ExtCsd)))?;
         cmp = Some(compare_bytes(&DmaBytes(&*scratch)));
         card.erased_byte = e.erased_byte;
         let sel = e.select_card_type(host_mmc_caps(hc));
@@ -144,9 +145,9 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
         log!(
             hal,
             Error,
-            "sdhci: unable to read EXT_CSD on a possible high capacity card. Card will be ignored."
+            "unable to read EXT_CSD on a possible high capacity card. Card will be ignored."
         );
-        return Err(Error::BadRegister(BadRegister::ExtCsd));
+        return Err(Error::Device(Fault::BadRegister(BadRegister::ExtCsd)));
     }
     // "Cards with density > 2GiB are sector addressed" (mmc_decode_ext_csd),
     // as are those answering CMD1 with HCS.
@@ -195,7 +196,7 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
             .await
             {
                 Ok(()) => card.poweroff_notify_on = true,
-                Err(Error::CardStatus(_)) => {}
+                Err(Error::Device(Fault::CardStatus(_))) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -214,8 +215,8 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
             .await
             {
                 Ok(()) => card.timing = Timing::MmcHs,
-                Err(Error::CardStatus(_)) => {
-                    log!(hal, Warn, "sdhci: switch to high-speed failed");
+                Err(Error::Device(Fault::CardStatus(_))) => {
+                    log!(hal, Warn, "switch to high-speed failed");
                 }
                 Err(e) => return Err(e),
             }
@@ -246,8 +247,8 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
             .await
             {
                 Ok(()) => card.hpi_en = true,
-                Err(Error::CardStatus(_)) => {
-                    log!(hal, Warn, "sdhci: Enabling HPI failed");
+                Err(Error::Device(Fault::CardStatus(_))) => {
+                    log!(hal, Warn, "Enabling HPI failed");
                 }
                 Err(e) => return Err(e),
             }
@@ -258,12 +259,8 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
             let t = e.generic_cmd6_time_ms.max(ext_csd::MIN_CACHE_EN_TIMEOUT_MS);
             match switch(ctrl, hal, &card, field::CACHE_CTRL, 1, t, None).await {
                 Ok(()) => card.cache_on = true,
-                Err(Error::CardStatus(_)) => {
-                    log!(
-                        hal,
-                        Warn,
-                        "sdhci: Cache is supported, but failed to turn on"
-                    );
+                Err(Error::Device(Fault::CardStatus(_))) => {
+                    log!(hal, Warn, "Cache is supported, but failed to turn on");
                 }
                 Err(e) => return Err(e),
             }
@@ -272,7 +269,7 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
     log!(
         hal,
         Info,
-        "sdhci: new {} MMC card at address {:04x}, {} sectors",
+        "new {} MMC card at address {:04x}, {} sectors",
         if card.timing == Timing::MmcHs {
             "high speed"
         } else {
@@ -285,11 +282,11 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
 }
 
 /// `mmc_get_ext_csd`: CMD8 (ADTC), 512 bytes into `scratch`.
-pub async fn read_ext_csd<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn read_ext_csd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
-    scratch: &mut D,
+    scratch: &mut S,
 ) -> Result<()> {
     ops::read_reg(
         ctrl,
@@ -307,11 +304,11 @@ pub async fn read_ext_csd<H: Hal, D: DmaBuffer>(
 /// `BUS_WIDTH` switch confirmed by re-reading EXT_CSD and comparing the
 /// read-only fields (`mmc_compare_ext_csds`). Returns the width in force;
 /// 1 bit if the host has neither.
-pub async fn select_bus_width<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn select_bus_width<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
-    scratch: &mut D,
+    scratch: &mut S,
     cmp: &[u8; COMPARE_FIELDS.len()],
 ) -> Result<BusWidth> {
     let info = *ctrl.info();
@@ -336,13 +333,13 @@ pub async fn select_bus_width<H: Hal, D: DmaBuffer>(
         got = w;
         let ok = match read_ext_csd(ctrl, hal, card, scratch).await {
             Ok(()) => compare_bytes(&DmaBytes(&*scratch)) == *cmp,
-            Err(Error::Command(_) | Error::Data(_)) => false,
+            Err(Error::Device(Fault::Command(_) | Fault::Data(_))) => false,
             Err(e) => return Err(e),
         };
         if ok {
             return Ok(w);
         }
-        log!(hal, Warn, "sdhci: switch to bus width {} failed", w.lines());
+        log!(hal, Warn, "switch to bus width {} failed", w.lines());
     }
     Ok(got)
 }
@@ -352,8 +349,8 @@ pub async fn select_bus_width<H: Hal, D: DmaBuffer>(
 /// period, else R1 and a DAT0 poll), the host timing change if any, then
 /// CMD13 with `R1_SWITCH_ERROR` checked (`Err(CardStatus)`, Linux's
 /// `-EBADMSG`), restoring the old timing on failure.
-pub async fn switch<H: Hal>(
-    ctrl: &mut Controller<H>,
+pub async fn switch<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
     index: usize,
@@ -362,11 +359,7 @@ pub async fn switch<H: Hal>(
     new_timing: Option<Timing>,
 ) -> Result<()> {
     let timeout_ms = if timeout_ms == 0 {
-        log!(
-            hal,
-            Warn,
-            "sdhci: unspecified timeout for CMD6 - use generic"
-        );
+        log!(hal, Warn, "unspecified timeout for CMD6 - use generic");
         ext_csd::DEFAULT_CMD6_TIMEOUT_MS
     } else {
         timeout_ms
@@ -381,7 +374,7 @@ pub async fn switch<H: Hal>(
     } else {
         Command::new(opcode::SWITCH, arg, RespType::R1)
     };
-    let retries = ctrl.config().cmd_retries;
+    let retries = ctrl.config().retries.cmd;
     ops::cmd(ctrl, hal, c, retries).await?;
     ops::poll_dat0(ctrl, hal, Duration::from_millis(u64::from(timeout_ms))).await?;
     if let Some(t) = new_timing {
@@ -389,7 +382,7 @@ pub async fn switch<H: Hal>(
     }
     let st = ops::send_status(ctrl, hal, card.rca).await;
     let st = match st {
-        Ok(s) if s.is_set(CardStatus::SWITCH_ERROR) => Err(Error::CardStatus(s)),
+        Ok(s) if s.is_set(CardStatus::SWITCH_ERROR) => Err(Error::Device(Fault::CardStatus(s))),
         Ok(_) => Ok(()),
         Err(e) => Err(e),
     };
@@ -401,7 +394,11 @@ pub async fn switch<H: Hal>(
 
 /// `_mmc_flush_cache`: write back the device cache (`FLUSH_CACHE`, 30 s).
 /// A no-op unless the cache was turned on.
-pub async fn flush_cache<H: Hal>(ctrl: &mut Controller<H>, hal: &H, card: &Card) -> Result<()> {
+pub async fn flush_cache<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+    ctrl: &mut Controller<M, D>,
+    hal: &H,
+    card: &Card,
+) -> Result<()> {
     if !card.cache_on {
         return Ok(());
     }

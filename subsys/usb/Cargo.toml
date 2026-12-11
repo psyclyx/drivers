@@ -1,6 +1,6 @@
 [package]
 name = "pure-usb"
-description = "Pure, verified, no_std USB core: descriptor parsing with Linux's tolerant rules, the hub class driver and port state machine, device enumeration, quirks and LPM policy over an abstract HostController (drivers/usb/core without the kernel), with the xHCI implementation over pure-xhci"
+description = "Pure, verified, no_std USB core: descriptor parsing with Linux's tolerant rules, the hub class driver and port state machine, device enumeration, quirks and LPM policy over an abstract HostController (drivers/usb/core without the kernel), and the HID boot and Bulk-Only storage class drivers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,31 +14,47 @@ name = "usb"
 role = "subsys"
 
 [features]
-default = []
-# The `HostController` implementation over `pure-xhci`.
-xhci = ["dep:xhci"]
+# The bundled class drivers. Class crates beside this one depend on it with
+# `default-features = false` and enable what they reuse.
+default = ["storage", "hid"]
+# Mass storage over the Bulk-Only Transport (`class::storage`, `BulkOnly`);
+# brings in `pure-scsi` for the commands.
+storage = ["dep:scsi"]
+# HID boot keyboards and mice (`class::hid`).
+hid = []
 
 [dependencies]
 hw.workspace = true
-xhci = { workspace = true, optional = true }
 # SCSI command building and response decoding for the mass-storage class
 # (another pure codec crate with no dependency beyond pure-hw).
-scsi.workspace = true
+scsi = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 sim.workspace = true
-xhci-model.workspace = true
 usb-model.workspace = true
 
 [[bench]]
 name = "datapath"
 harness = false
+required-features = ["storage", "hid"]
 
 [[test]]
-name = "xhci"
-required-features = ["xhci"]
+name = "storage"
+required-features = ["storage"]
+
+[[test]]
+name = "hid"
+required-features = ["hid"]
+
+[[test]]
+name = "host"
+required-features = ["hid"]
+
+[[test]]
+name = "properties"
+required-features = ["storage", "hid"]
 
 [lints]
 workspace = true

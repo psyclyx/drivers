@@ -9,63 +9,96 @@
 
 use hw::{Mmio, Reg};
 
-use crate::error::{Error, Invalid};
+use crate::error::{Error, Unsupported};
 use crate::features::Features;
-use crate::pci::cap::{COMMON_CFG_MIN_LEN, Layout, VirtioCap};
-use crate::pci::{DeviceStatus, Isr, Kind, Transport};
+use crate::pci::cap::{COMMON_CFG_MIN_LEN, Layout, Malformed, VirtioCap};
+use crate::pci::{DeviceStatus, IrqHandle, Isr, Kind, Transport};
 use crate::ring::{NotifyReg, QueueAddrs};
 
 /// `struct virtio_pci_common_cfg` / `struct virtio_pci_modern_common_cfg`
 /// register offsets (`VIRTIO_PCI_COMMON_*`).
 pub mod regs {
-    use super::{DeviceStatus, Reg};
+    use super::{DeviceStatus, Isr};
 
-    /// `device_feature_select` (rw).
-    pub const DEVICE_FEATURE_SELECT: Reg<u32> = Reg::new(0);
-    /// `device_feature` (ro).
-    pub const DEVICE_FEATURE: Reg<u32> = Reg::new(4);
-    /// `guest_feature_select` (rw).
-    pub const GUEST_FEATURE_SELECT: Reg<u32> = Reg::new(8);
-    /// `guest_feature` (rw).
-    pub const GUEST_FEATURE: Reg<u32> = Reg::new(12);
-    /// `msix_config` (rw).
-    pub const MSIX_CONFIG: Reg<u16> = Reg::new(16);
-    /// `num_queues` (ro).
-    pub const NUM_QUEUES: Reg<u16> = Reg::new(18);
-    /// `device_status` (rw).
-    pub const DEVICE_STATUS: Reg<DeviceStatus> = Reg::new(20);
-    /// `config_generation` (ro).
-    pub const CONFIG_GENERATION: Reg<u8> = Reg::new(21);
-    /// `queue_select` (rw).
-    pub const QUEUE_SELECT: Reg<u16> = Reg::new(22);
-    /// `queue_size` (rw, power of 2).
-    pub const QUEUE_SIZE: Reg<u16> = Reg::new(24);
-    /// `queue_msix_vector` (rw).
-    pub const QUEUE_MSIX_VECTOR: Reg<u16> = Reg::new(26);
-    /// `queue_enable` (rw).
-    pub const QUEUE_ENABLE: Reg<u16> = Reg::new(28);
-    /// `queue_notify_off` (ro).
-    pub const QUEUE_NOTIFY_OFF: Reg<u16> = Reg::new(30);
-    /// `queue_desc_lo` (rw).
-    pub const QUEUE_DESC_LO: Reg<u32> = Reg::new(32);
-    /// `queue_desc_hi` (rw).
-    pub const QUEUE_DESC_HI: Reg<u32> = Reg::new(36);
-    /// `queue_avail_lo` (rw).
-    pub const QUEUE_AVAIL_LO: Reg<u32> = Reg::new(40);
-    /// `queue_avail_hi` (rw).
-    pub const QUEUE_AVAIL_HI: Reg<u32> = Reg::new(44);
-    /// `queue_used_lo` (rw).
-    pub const QUEUE_USED_LO: Reg<u32> = Reg::new(48);
-    /// `queue_used_hi` (rw).
-    pub const QUEUE_USED_HI: Reg<u32> = Reg::new(52);
-    /// `queue_notify_data` (rw, `VIRTIO_F_NOTIF_CONFIG_DATA`).
-    pub const QUEUE_NOTIFY_DATA: Reg<u16> = Reg::new(56);
-    /// `queue_reset` (rw, `VIRTIO_F_RING_RESET`).
-    pub const QUEUE_RESET: Reg<u16> = Reg::new(58);
-    /// `admin_queue_index` (ro).
-    pub const ADMIN_QUEUE_INDEX: Reg<u16> = Reg::new(60);
-    /// `admin_queue_num` (ro).
-    pub const ADMIN_QUEUE_NUM: Reg<u16> = Reg::new(62);
+    hw::regs! {
+        /// `struct virtio_pci_common_cfg` / `struct virtio_pci_modern_common_cfg`
+        /// (`VIRTIO_PCI_COMMON_*`): the common configuration structure.
+        pub map VIRTIO_PCI_COMMON {
+            /// `device_feature_select` (rw).
+            VIRTIO_PCI_COMMON_DFSELECT: u32 = 0;
+            /// `device_feature` (ro).
+            VIRTIO_PCI_COMMON_DF: u32 = 4;
+            /// `guest_feature_select` (rw).
+            VIRTIO_PCI_COMMON_GFSELECT: u32 = 8;
+            /// `guest_feature` (rw).
+            VIRTIO_PCI_COMMON_GF: u32 = 12;
+            /// `msix_config` (rw).
+            VIRTIO_PCI_COMMON_MSIX: u16 = 16;
+            /// `num_queues` (ro).
+            VIRTIO_PCI_COMMON_NUMQ: u16 = 18;
+            /// `device_status` (rw).
+            VIRTIO_PCI_COMMON_STATUS: DeviceStatus = 20;
+            /// `config_generation` (ro).
+            VIRTIO_PCI_COMMON_CFGGENERATION: u8 = 21, unordered;
+            /// `queue_select` (rw).
+            VIRTIO_PCI_COMMON_Q_SELECT: u16 = 22;
+            /// `queue_size` (rw, power of 2).
+            VIRTIO_PCI_COMMON_Q_SIZE: u16 = 24;
+            /// `queue_msix_vector` (rw).
+            VIRTIO_PCI_COMMON_Q_MSIX: u16 = 26;
+            /// `queue_enable` (rw).
+            VIRTIO_PCI_COMMON_Q_ENABLE: u16 = 28;
+            /// `queue_notify_off` (ro).
+            VIRTIO_PCI_COMMON_Q_NOFF: u16 = 30;
+            /// `queue_desc_lo` (rw).
+            VIRTIO_PCI_COMMON_Q_DESCLO: u32 = 32;
+            /// `queue_desc_hi` (rw).
+            VIRTIO_PCI_COMMON_Q_DESCHI: u32 = 36;
+            /// `queue_avail_lo` (rw).
+            VIRTIO_PCI_COMMON_Q_AVAILLO: u32 = 40;
+            /// `queue_avail_hi` (rw).
+            VIRTIO_PCI_COMMON_Q_AVAILHI: u32 = 44;
+            /// `queue_used_lo` (rw).
+            VIRTIO_PCI_COMMON_Q_USEDLO: u32 = 48;
+            /// `queue_used_hi` (rw).
+            VIRTIO_PCI_COMMON_Q_USEDHI: u32 = 52;
+            /// `queue_notify_data` (rw, `VIRTIO_F_NOTIF_CONFIG_DATA`).
+            VIRTIO_PCI_COMMON_Q_NDATA: u16 = 56;
+            /// `queue_reset` (rw, `VIRTIO_F_RING_RESET`).
+            VIRTIO_PCI_COMMON_Q_RESET: u16 = 58;
+            /// `admin_queue_index` (ro).
+            VIRTIO_PCI_COMMON_ADM_Q_IDX: u16 = 60, unordered;
+            /// `admin_queue_num` (ro).
+            VIRTIO_PCI_COMMON_ADM_Q_NUM: u16 = 62, unordered;
+        }
+    }
+
+    hw::regs! {
+        /// The ISR structure (`VIRTIO_PCI_CAP_ISR_CFG`).
+        pub map VIRTIO_PCI_ISR_CFG {
+            /// The ISR status byte: read to clear, never publishes memory.
+            VIRTIO_PCI_ISR: Isr = 0, unordered;
+        }
+    }
+
+    hw::regs! {
+        /// The notification structure (`VIRTIO_PCI_CAP_NOTIFY_CFG`): queue
+        /// `i` is notified at `queue_notify_off * notify_off_multiplier`.
+        pub map VIRTIO_PCI_NOTIFY_CFG {
+            /// The doorbells (`vp_notify()`): a store publishes the ring.
+            VIRTIO_PCI_QUEUE_NOTIFY: u16 = 0, region;
+        }
+    }
+
+    hw::regs! {
+        /// The device-specific configuration structure
+        /// (`VIRTIO_PCI_CAP_DEVICE_CFG`); its layout is the device type's.
+        pub map VIRTIO_PCI_DEVICE_CFG {
+            /// The configuration fields (`vp_get()`/`vp_set()`).
+            VIRTIO_PCI_DEVICE_CONFIG: u32 = 0, region, unordered;
+        }
+    }
+
     /// `offsetofend(struct virtio_pci_modern_common_cfg, queue_reset)`:
     /// the common length `VIRTIO_F_RING_RESET` needs.
     pub const COMMON_LEN_QUEUE_RESET: usize = 60;
@@ -98,12 +131,12 @@ impl<M: Mmio + Clone> Modern<M> {
         notify_off_multiplier: u32,
         isr: M,
         device: Option<(M, usize)>,
-    ) -> Result<Self, Invalid> {
+    ) -> Result<Self, Malformed> {
         if common_len < COMMON_CFG_MIN_LEN as usize {
-            return Err(Invalid::Capability("common cfg window too short"));
+            return Err(Malformed::CommonWindow);
         }
         if notify_len < 2 {
-            return Err(Invalid::Capability("notify window too short"));
+            return Err(Malformed::NotifyWindow);
         }
         let (device, device_len) = match device {
             Some((m, l)) => (Some(m), l),
@@ -126,7 +159,7 @@ impl<M: Mmio + Clone> Modern<M> {
     /// Linux maps the common structure up to `admin_queue_num` and the
     /// notify and device structures up to a page; this maps what the
     /// capability says.
-    pub fn map(layout: &Layout, mut map: impl FnMut(&VirtioCap) -> M) -> Result<Self, Invalid> {
+    pub fn map(layout: &Layout, mut map: impl FnMut(&VirtioCap) -> M) -> Result<Self, Malformed> {
         let device = layout.device.as_ref().map(|d| (map(d), d.length as usize));
         Self::new(
             map(&layout.common),
@@ -164,7 +197,7 @@ impl<M: Mmio + Clone> Modern<M> {
 
     #[inline]
     fn select(&self, index: u16) {
-        self.common.write(regs::QUEUE_SELECT, index);
+        self.common.write(regs::VIRTIO_PCI_COMMON_Q_SELECT, index);
     }
 
     #[inline]
@@ -195,79 +228,91 @@ impl<M: Mmio + Clone> Transport for Modern<M> {
         &self.common
     }
     fn is_gone(&self) -> bool {
-        self.common.read(regs::NUM_QUEUES) == u16::MAX
-            && self.common.read(regs::DEVICE_STATUS).0 == u8::MAX
+        self.common.read(regs::VIRTIO_PCI_COMMON_NUMQ) == u16::MAX
+            && self.common.read(regs::VIRTIO_PCI_COMMON_STATUS).0 == u8::MAX
     }
 
     #[inline]
     fn status(&self) -> DeviceStatus {
-        self.common.read(regs::DEVICE_STATUS)
+        self.common.read(regs::VIRTIO_PCI_COMMON_STATUS)
     }
     #[inline]
     fn set_status(&self, s: DeviceStatus) {
-        self.common.write(regs::DEVICE_STATUS, s);
+        self.common.write(regs::VIRTIO_PCI_COMMON_STATUS, s);
     }
 
     /// `vp_modern_get_extended_features()` for the two 32-bit halves.
     fn device_features(&self) -> Features {
         let mut f = 0u64;
         for i in 0..2u32 {
-            self.common.write(regs::DEVICE_FEATURE_SELECT, i);
-            f |= u64::from(self.common.read(regs::DEVICE_FEATURE)) << (32 * i);
+            self.common.write(regs::VIRTIO_PCI_COMMON_DFSELECT, i);
+            f |= u64::from(self.common.read(regs::VIRTIO_PCI_COMMON_DF)) << (32 * i);
         }
         Features(f)
     }
     fn driver_features(&self) -> Features {
         let mut f = 0u64;
         for i in 0..2u32 {
-            self.common.write(regs::GUEST_FEATURE_SELECT, i);
-            f |= u64::from(self.common.read(regs::GUEST_FEATURE)) << (32 * i);
+            self.common.write(regs::VIRTIO_PCI_COMMON_GFSELECT, i);
+            f |= u64::from(self.common.read(regs::VIRTIO_PCI_COMMON_GF)) << (32 * i);
         }
         Features(f)
     }
     /// `vp_modern_set_extended_features()`.
     fn set_driver_features(&self, f: Features) {
         for i in 0..2u32 {
-            self.common.write(regs::GUEST_FEATURE_SELECT, i);
+            self.common.write(regs::VIRTIO_PCI_COMMON_GFSELECT, i);
             self.common
-                .write(regs::GUEST_FEATURE, (f.0 >> (32 * i)) as u32);
+                .write(regs::VIRTIO_PCI_COMMON_GF, (f.0 >> (32 * i)) as u32);
         }
     }
 
     fn num_queues(&self) -> Option<u16> {
-        Some(self.common.read(regs::NUM_QUEUES))
+        Some(self.common.read(regs::VIRTIO_PCI_COMMON_NUMQ))
     }
     fn queue_max_size(&self, index: u16) -> u16 {
         self.select(index);
-        self.common.read(regs::QUEUE_SIZE)
+        self.common.read(regs::VIRTIO_PCI_COMMON_Q_SIZE)
     }
     fn queue_enabled(&self, index: u16) -> bool {
         self.select(index);
-        self.common.read(regs::QUEUE_ENABLE) != 0
+        self.common.read(regs::VIRTIO_PCI_COMMON_Q_ENABLE) != 0
     }
     /// `vp_active_vq()`: size, then the three addresses
     /// (`vp_modern_set_queue_size()`, `vp_modern_queue_address()`).
     fn activate_queue(&self, index: u16, size: u16, addrs: &QueueAddrs) -> Result<(), Error> {
         self.select(index);
-        self.common.write(regs::QUEUE_SIZE, size);
-        self.write64(regs::QUEUE_DESC_LO, regs::QUEUE_DESC_HI, addrs.desc.0);
-        self.write64(regs::QUEUE_AVAIL_LO, regs::QUEUE_AVAIL_HI, addrs.driver.0);
-        self.write64(regs::QUEUE_USED_LO, regs::QUEUE_USED_HI, addrs.device.0);
+        self.common.write(regs::VIRTIO_PCI_COMMON_Q_SIZE, size);
+        self.write64(
+            regs::VIRTIO_PCI_COMMON_Q_DESCLO,
+            regs::VIRTIO_PCI_COMMON_Q_DESCHI,
+            addrs.desc.0,
+        );
+        self.write64(
+            regs::VIRTIO_PCI_COMMON_Q_AVAILLO,
+            regs::VIRTIO_PCI_COMMON_Q_AVAILHI,
+            addrs.driver.0,
+        );
+        self.write64(
+            regs::VIRTIO_PCI_COMMON_Q_USEDLO,
+            regs::VIRTIO_PCI_COMMON_Q_USEDHI,
+            addrs.device.0,
+        );
         Ok(())
     }
     fn enable_queue(&self, index: u16) {
         self.select(index);
-        self.common.write(regs::QUEUE_ENABLE, 1);
+        self.common.write(regs::VIRTIO_PCI_COMMON_Q_ENABLE, 1);
     }
     fn deactivate_queue(&self, _index: u16) {}
     /// `vp_modern_map_vq_notify()`: `queue_notify_off * multiplier` into
     /// the notify window, which must have room for the 16-bit store.
     fn notifier(&self, index: u16, with_data: bool) -> Result<NotifyReg<M>, Error> {
         self.select(index);
-        let off = u64::from(self.common.read(regs::QUEUE_NOTIFY_OFF))
+        let off = u64::from(self.common.read(regs::VIRTIO_PCI_COMMON_Q_NOFF))
             * u64::from(self.notify_off_multiplier);
         if off + 2 > self.notify_len as u64 {
-            return Err(Invalid::Capability("bad notification offset").into());
+            return Err(Malformed::NotifyOffset.into());
         }
         Ok(NotifyReg::new(
             self.notify.clone(),
@@ -280,22 +325,22 @@ impl<M: Mmio + Clone> Transport for Modern<M> {
     /// `vp_modern_queue_vector()`.
     fn set_queue_vector(&self, index: u16, vector: u16) -> u16 {
         self.select(index);
-        self.common.write(regs::QUEUE_MSIX_VECTOR, vector);
+        self.common.write(regs::VIRTIO_PCI_COMMON_Q_MSIX, vector);
         // Flush the write out to device
-        self.common.read(regs::QUEUE_MSIX_VECTOR)
+        self.common.read(regs::VIRTIO_PCI_COMMON_Q_MSIX)
     }
     /// `vp_modern_config_vector()`.
     fn set_config_vector(&self, vector: u16) -> u16 {
-        self.common.write(regs::MSIX_CONFIG, vector);
-        self.common.read(regs::MSIX_CONFIG)
+        self.common.write(regs::VIRTIO_PCI_COMMON_MSIX, vector);
+        self.common.read(regs::VIRTIO_PCI_COMMON_MSIX)
     }
-    #[inline]
-    fn isr(&self) -> Isr {
-        Isr(self.isr.read8(0))
+    /// The ISR structure, read to clear (`vp_interrupt()`).
+    fn irq_handle(&self) -> IrqHandle<M> {
+        IrqHandle::read_to_clear(self.isr.clone(), regs::VIRTIO_PCI_ISR)
     }
 
     fn config_generation(&self) -> u8 {
-        self.common.read(regs::CONFIG_GENERATION)
+        self.common.read(regs::VIRTIO_PCI_COMMON_CFGGENERATION)
     }
     fn config_len(&self) -> usize {
         self.device_len
@@ -327,21 +372,22 @@ impl<M: Mmio + Clone> Transport for Modern<M> {
     }
     fn queue_reset_start(&self, index: u16) -> Result<(), Error> {
         if !self.has_queue_reset() {
-            return Err(Invalid::Capability("common cfg size does not reach queue_reset").into());
+            return Err(Unsupported::QueueReset.into());
         }
         self.select(index);
-        self.common.write(regs::QUEUE_RESET, 1);
+        self.common.write(regs::VIRTIO_PCI_COMMON_Q_RESET, 1);
         Ok(())
     }
     fn queue_reset_pending(&self, index: u16) -> bool {
         self.select(index);
-        self.common.read(regs::QUEUE_RESET) != 0
+        self.common.read(regs::VIRTIO_PCI_COMMON_Q_RESET) != 0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Invalid;
     use hw::{ArrayMmio, BusAddr, Window};
 
     type W<'a> = Window<&'a ArrayMmio<0x1000>>;
@@ -361,11 +407,11 @@ mod tests {
 
     #[test]
     fn register_offsets_match_the_header() {
-        assert_eq!(regs::DEVICE_STATUS.offset, 20);
-        assert_eq!(regs::QUEUE_NOTIFY_OFF.offset, 30);
-        assert_eq!(regs::QUEUE_USED_HI.offset, 52);
-        assert_eq!(regs::QUEUE_RESET.offset, 58);
-        assert_eq!(regs::ADMIN_QUEUE_NUM.offset, 62);
+        assert_eq!(regs::VIRTIO_PCI_COMMON_STATUS.offset, 20);
+        assert_eq!(regs::VIRTIO_PCI_COMMON_Q_NOFF.offset, 30);
+        assert_eq!(regs::VIRTIO_PCI_COMMON_Q_USEDHI.offset, 52);
+        assert_eq!(regs::VIRTIO_PCI_COMMON_Q_RESET.offset, 58);
+        assert_eq!(regs::VIRTIO_PCI_COMMON_ADM_Q_NUM.offset, 62);
     }
 
     #[test]
@@ -414,14 +460,14 @@ mod tests {
         bar.set_word(28, 0x400 << 16);
         assert!(matches!(
             m.notifier(3, false),
-            Err(Error::Invalid(Invalid::Capability(_)))
+            Err(Error::Invalid(Invalid::Capability(Malformed::NotifyOffset)))
         ));
         // Vectors read back what was written on this fake.
         assert_eq!(m.set_queue_vector(3, 5), 5);
         assert_eq!(m.set_config_vector(1), 1);
         // ISR and device config windows.
         bar.set_word(0x1000, 3);
-        assert_eq!(m.isr().0, 3);
+        assert_eq!(m.irq_handle().take_irq().0.0, 3);
         bar.set_word(0x2000, 0x1122_3344);
         assert_eq!(m.config_read8(1), 0x33);
         assert_eq!(m.config_read16(2), 0x1122);

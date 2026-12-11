@@ -9,7 +9,8 @@
 //! `I2cSerialBus` speed, `_SEM` for the Baytrail PUNIT semaphore) or the
 //! device tree stays the caller's: see [`crate::Config::with_acpi`].
 
-use hw::{PciId, flags};
+use hw::pci::vendor::{ATI, INTEL};
+use hw::{PciId, PciKey, flags};
 
 flags! {
     /// `dev->flags` (`i2c-designware-core.h`), bit-compatible with Linux.
@@ -222,58 +223,53 @@ impl Board {
     }
 }
 
-/// `PCI_VENDOR_ID_INTEL`.
-pub const VENDOR_INTEL: u16 = 0x8086;
-/// `PCI_VENDOR_ID_ATI` (AMD graphics).
-pub const VENDOR_ATI: u16 = 0x1002;
-
 /// `i2c_designware_pci_ids[]`.
 pub const PCIDRV_IDS: &[(PciId, Chip)] = &[
     // Medfield
-    (PciId::new(VENDOR_INTEL, 0x0817), Chip::Medfield),
-    (PciId::new(VENDOR_INTEL, 0x0818), Chip::Medfield),
-    (PciId::new(VENDOR_INTEL, 0x0819), Chip::Medfield),
-    (PciId::new(VENDOR_INTEL, 0x082c), Chip::Medfield),
-    (PciId::new(VENDOR_INTEL, 0x082d), Chip::Medfield),
-    (PciId::new(VENDOR_INTEL, 0x082e), Chip::Medfield),
+    (PciId::new(INTEL, 0x0817), Chip::Medfield),
+    (PciId::new(INTEL, 0x0818), Chip::Medfield),
+    (PciId::new(INTEL, 0x0819), Chip::Medfield),
+    (PciId::new(INTEL, 0x082c), Chip::Medfield),
+    (PciId::new(INTEL, 0x082d), Chip::Medfield),
+    (PciId::new(INTEL, 0x082e), Chip::Medfield),
     // Merrifield
-    (PciId::new(VENDOR_INTEL, 0x1195), Chip::Merrifield),
-    (PciId::new(VENDOR_INTEL, 0x1196), Chip::Merrifield),
+    (PciId::new(INTEL, 0x1195), Chip::Merrifield),
+    (PciId::new(INTEL, 0x1196), Chip::Merrifield),
     // Baytrail
-    (PciId::new(VENDOR_INTEL, 0x0f41), Chip::Baytrail),
-    (PciId::new(VENDOR_INTEL, 0x0f42), Chip::Baytrail),
-    (PciId::new(VENDOR_INTEL, 0x0f43), Chip::Baytrail),
-    (PciId::new(VENDOR_INTEL, 0x0f44), Chip::Baytrail),
-    (PciId::new(VENDOR_INTEL, 0x0f45), Chip::Baytrail),
-    (PciId::new(VENDOR_INTEL, 0x0f46), Chip::Baytrail),
-    (PciId::new(VENDOR_INTEL, 0x0f47), Chip::Baytrail),
+    (PciId::new(INTEL, 0x0f41), Chip::Baytrail),
+    (PciId::new(INTEL, 0x0f42), Chip::Baytrail),
+    (PciId::new(INTEL, 0x0f43), Chip::Baytrail),
+    (PciId::new(INTEL, 0x0f44), Chip::Baytrail),
+    (PciId::new(INTEL, 0x0f45), Chip::Baytrail),
+    (PciId::new(INTEL, 0x0f46), Chip::Baytrail),
+    (PciId::new(INTEL, 0x0f47), Chip::Baytrail),
     // Haswell
-    (PciId::new(VENDOR_INTEL, 0x9c61), Chip::Haswell),
-    (PciId::new(VENDOR_INTEL, 0x9c62), Chip::Haswell),
+    (PciId::new(INTEL, 0x9c61), Chip::Haswell),
+    (PciId::new(INTEL, 0x9c62), Chip::Haswell),
     // Braswell / Cherrytrail
-    (PciId::new(VENDOR_INTEL, 0x22c1), Chip::Cherrytrail),
-    (PciId::new(VENDOR_INTEL, 0x22c2), Chip::Cherrytrail),
-    (PciId::new(VENDOR_INTEL, 0x22c3), Chip::Cherrytrail),
-    (PciId::new(VENDOR_INTEL, 0x22c4), Chip::Cherrytrail),
-    (PciId::new(VENDOR_INTEL, 0x22c5), Chip::Cherrytrail),
-    (PciId::new(VENDOR_INTEL, 0x22c6), Chip::Cherrytrail),
-    (PciId::new(VENDOR_INTEL, 0x22c7), Chip::Cherrytrail),
+    (PciId::new(INTEL, 0x22c1), Chip::Cherrytrail),
+    (PciId::new(INTEL, 0x22c2), Chip::Cherrytrail),
+    (PciId::new(INTEL, 0x22c3), Chip::Cherrytrail),
+    (PciId::new(INTEL, 0x22c4), Chip::Cherrytrail),
+    (PciId::new(INTEL, 0x22c5), Chip::Cherrytrail),
+    (PciId::new(INTEL, 0x22c6), Chip::Cherrytrail),
+    (PciId::new(INTEL, 0x22c7), Chip::Cherrytrail),
     // Elkhart Lake (PSE I2C)
-    (PciId::new(VENDOR_INTEL, 0x4bb9), Chip::Elkhartlake),
-    (PciId::new(VENDOR_INTEL, 0x4bba), Chip::Elkhartlake),
-    (PciId::new(VENDOR_INTEL, 0x4bbb), Chip::Elkhartlake),
-    (PciId::new(VENDOR_INTEL, 0x4bbc), Chip::Elkhartlake),
-    (PciId::new(VENDOR_INTEL, 0x4bbd), Chip::Elkhartlake),
-    (PciId::new(VENDOR_INTEL, 0x4bbe), Chip::Elkhartlake),
-    (PciId::new(VENDOR_INTEL, 0x4bbf), Chip::Elkhartlake),
-    (PciId::new(VENDOR_INTEL, 0x4bc0), Chip::Elkhartlake),
+    (PciId::new(INTEL, 0x4bb9), Chip::Elkhartlake),
+    (PciId::new(INTEL, 0x4bba), Chip::Elkhartlake),
+    (PciId::new(INTEL, 0x4bbb), Chip::Elkhartlake),
+    (PciId::new(INTEL, 0x4bbc), Chip::Elkhartlake),
+    (PciId::new(INTEL, 0x4bbd), Chip::Elkhartlake),
+    (PciId::new(INTEL, 0x4bbe), Chip::Elkhartlake),
+    (PciId::new(INTEL, 0x4bbf), Chip::Elkhartlake),
+    (PciId::new(INTEL, 0x4bc0), Chip::Elkhartlake),
     // AMD NAVI
-    (PciId::new(VENDOR_ATI, 0x7314), Chip::NaviAmd),
-    (PciId::new(VENDOR_ATI, 0x73a4), Chip::NaviAmd),
-    (PciId::new(VENDOR_ATI, 0x73e4), Chip::NaviAmd),
-    (PciId::new(VENDOR_ATI, 0x73c4), Chip::NaviAmd),
-    (PciId::new(VENDOR_ATI, 0x7444), Chip::NaviAmd),
-    (PciId::new(VENDOR_ATI, 0x7464), Chip::NaviAmd),
+    (PciId::new(ATI, 0x7314), Chip::NaviAmd),
+    (PciId::new(ATI, 0x73a4), Chip::NaviAmd),
+    (PciId::new(ATI, 0x73e4), Chip::NaviAmd),
+    (PciId::new(ATI, 0x73c4), Chip::NaviAmd),
+    (PciId::new(ATI, 0x7444), Chip::NaviAmd),
+    (PciId::new(ATI, 0x7464), Chip::NaviAmd),
 ];
 
 /// The I2C rows of `intel_lpss_pci_ids[]` (Intel device ids), generated
@@ -472,11 +468,12 @@ pub const LPSS_I2C_IDS: &[(u16, Lpss)] = &[
     (0xe47b, Lpss::Ehl), // PTL-P
 ];
 
-/// The board row Linux binds `id` with: `i2c-designware-pcidrv` first,
+/// The board row Linux binds the function `key` with: `i2c-designware-pcidrv` first,
 /// then the LPSS I2C rows; `None` if neither binds it. `medfield`'s
 /// `mfld_setup` forces standard mode on `0x0817`.
 #[must_use]
-pub fn board_for(id: PciId) -> Option<Board> {
+pub fn board_for(key: PciKey) -> Option<Board> {
+    let id = key.id;
     if let Some(&(_, chip)) = PCIDRV_IDS.iter().find(|(i, _)| *i == id) {
         let b = match chip {
             Chip::Medfield => {
@@ -497,7 +494,7 @@ pub fn board_for(id: PciId) -> Option<Board> {
         };
         return Some(b);
     }
-    if id.vendor != VENDOR_INTEL {
+    if id.vendor != INTEL {
         return None;
     }
     LPSS_I2C_IDS
@@ -512,32 +509,32 @@ mod tests {
 
     #[test]
     fn rows() {
-        let byt = board_for(PciId::new(VENDOR_INTEL, 0x0f41)).unwrap();
+        let byt = board_for(PciKey::new(PciId::new(INTEL, 0x0f41))).unwrap();
         assert_eq!(byt.scl_sda, Some(BYT_CONFIG));
         assert_eq!(byt.clk_khz, None);
-        let mfld = board_for(PciId::new(VENDOR_INTEL, 0x0817)).unwrap();
+        let mfld = board_for(PciKey::new(PciId::new(INTEL, 0x0817))).unwrap();
         assert_eq!(
             (mfld.clk_khz, mfld.bus_freq_hz),
             (Some(25_000), Some(100_000))
         );
         assert_eq!(
-            board_for(PciId::new(VENDOR_INTEL, 0x0818))
+            board_for(PciKey::new(PciId::new(INTEL, 0x0818)))
                 .unwrap()
                 .bus_freq_hz,
             None
         );
-        let navi = board_for(PciId::new(VENDOR_ATI, 0x7314)).unwrap();
+        let navi = board_for(PciKey::new(PciId::new(ATI, 0x7314))).unwrap();
         assert!(
             navi.flags
                 .contains(Flags::POLLING | Flags::MODEL_AMD_NAVI_GPU)
         );
-        let spt = board_for(PciId::new(VENDOR_INTEL, 0x9d60)).unwrap();
+        let spt = board_for(PciKey::new(PciId::new(INTEL, 0x9d60))).unwrap();
         assert_eq!(spt, Board::lpss(Lpss::Spt));
         assert!(spt.is_lpss());
-        let adl = board_for(PciId::new(VENDOR_INTEL, 0x51e8)).unwrap();
+        let adl = board_for(PciKey::new(PciId::new(INTEL, 0x51e8))).unwrap();
         assert_eq!(adl.chip, Chip::Lpss(Lpss::Bxt));
-        assert_eq!(board_for(PciId::new(VENDOR_INTEL, 0x1234)), None);
-        assert_eq!(board_for(PciId::new(0x1b36, 0x0f41)), None);
+        assert_eq!(board_for(PciKey::new(PciId::new(INTEL, 0x1234))), None);
+        assert_eq!(board_for(PciKey::new(PciId::new(0x1b36, 0x0f41))), None);
         assert_eq!(LPSS_I2C_IDS.len(), 190);
         assert_eq!(Flags::POLLING.0, 1 << 3);
         assert_eq!(Flags::MODEL_WANGXUN_SP.0, 1 << 11);

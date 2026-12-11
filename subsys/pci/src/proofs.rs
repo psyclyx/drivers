@@ -452,3 +452,34 @@ fn hotplug_actions_fit() {
     };
     assert!(a.len() < MAX_ACTIONS);
 }
+
+/// The doubling back-off: a sleep never overshoots the bound nor exceeds
+/// the current interval, and the interval never shrinks (so the number of
+/// looks is logarithmic in `limit / poll`), for every interval and
+/// remainder up to 2^32 ns.
+#[kani::proof]
+fn backoff_step_stays_within_the_bound() {
+    use core::time::Duration;
+    let delay = Duration::from_nanos(u64::from(kani::any::<u32>()));
+    let remaining = Duration::from_nanos(u64::from(kani::any::<u32>()));
+    let (sleep, next) = crate::backoff::step(delay, remaining);
+    assert!(sleep <= remaining && sleep <= delay);
+    assert!(sleep == delay || sleep == remaining);
+    assert!(next >= delay);
+    assert!(next == delay * 2);
+}
+
+/// The ECAM maps decode any function's header offset to the row Linux
+/// names, and never to a row of another function.
+#[kani::proof]
+#[kani::unwind(33)]
+fn ecam_map_lookup_stays_in_the_function() {
+    let func: usize = kani::any();
+    kani::assume(func < crate::regs::ECAM_FUNCTIONS);
+    let off: usize = kani::any();
+    kani::assume(off < 0x40);
+    if let Some(hit) = hw::regmap::lookup(crate::regs::ECAM, (func << 12) | off) {
+        assert_eq!(hit.index, func);
+        assert_eq!(hit.reg.offset + hit.byte, off);
+    }
+}

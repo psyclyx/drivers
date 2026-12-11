@@ -33,10 +33,7 @@ fn attach_reads_only() {
 
 #[test]
 fn attach_rejects_locality_and_gone_device() {
-    let sim = sim::Sim::new(
-        tpm_model::TpmModel::new(ModelConfig::tis()),
-        sim::BusAddr(0x1000_0000),
-    );
+    let sim = sim::Sim::new(tpm_model::TpmModel::new(ModelConfig::tis()), sim::DMA_BASE);
     let cfg = tpm::Config {
         locality: 5,
         ..tpm::Config::LINUX
@@ -48,7 +45,7 @@ fn attach_rejects_locality_and_gone_device() {
     sim.with_device(|m, _| m.vanish());
     assert!(matches!(
         TisCtrl::new(tpm::Tis::new(sim.mmio()), tpm::Config::LINUX),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     ));
 }
 
@@ -94,11 +91,11 @@ fn probe_finds_tpm2_and_auto_startup_skips_a_started_tpm() {
     sim.run(ctrl.init(&sim)).unwrap();
     // Commands need the locality.
     assert!(matches!(
-        sim.run(ctrl.probe(&sim, &mut b)),
+        sim.run(ctrl.identify(&sim, &mut b)),
         Err(Error::Invalid(Invalid::NotStarted))
     ));
     sim.run(ctrl.start(&sim)).unwrap();
-    sim.run(ctrl.probe(&sim, &mut b)).expect("probe");
+    sim.run(ctrl.identify(&sim, &mut b)).expect("probe");
     assert!(ctrl.is_tpm2());
     let st = sim
         .run(ctrl.auto_startup(&sim, &mut b))
@@ -324,7 +321,7 @@ fn shutdown_and_tpm1_rejection() {
     );
     // After shutdown everything but Startup is RC_INITIALIZE.
     let r = sim.run(ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
-    assert_eq!(r, Err(Error::Rc(Rc::INITIALIZE)));
+    assert_eq!(r, Err(Error::Device(tpm::Fault::Rc(Rc::INITIALIZE))));
     sim.run(ctrl.startup(&sim, &mut b, StartupType::Clear))
         .unwrap();
     assert!(

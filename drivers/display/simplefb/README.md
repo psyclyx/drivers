@@ -52,7 +52,7 @@ the firmware model under `wasmtime`
 src/wire/         screen_info.rs gop.rs formats.rs: pure codecs, usable alone
 src/ctrl.rs       Config (two binding paths), Controller, MemRange, PlatformData, page_align
 src/sysfb.rs      parse_mode, create_simplefb, find_lfb_bar, relocate
-src/error.rs      Error { Invalid, Unsupported }
+src/error.rs      hw::errors! vocabulary: Invalid, Unsupported (no Wait: nothing is waited on)
 src/proofs.rs     Kani harnesses
 ```
 

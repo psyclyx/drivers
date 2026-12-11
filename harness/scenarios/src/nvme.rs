@@ -7,12 +7,9 @@
 //! controller down cleanly.
 
 use core::fmt;
-use core::time::Duration;
-
-use hal_baremetal::CoherentDma;
-use hw::PciId;
-use hw::wait::wait_for;
-use hw::{DmaBuffer, hal::block_on};
+use hal_baremetal::{CoherentDma, VolatileMmio};
+use hw::time::{s, us};
+use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
 use nvme::prp::build_contiguous_prps;
 use nvme::wire::nvm::ReadWrite;
 use nvme::{Completion, Config, Controller, IoQueuePair};
@@ -20,7 +17,6 @@ use nvme::{Completion, Config, Controller, IoQueuePair};
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::{Ctx, DEVICE_QEMU_NVME, VENDOR_REDHAT_QEMU};
-use crate::hal::QemuHal;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -31,17 +27,29 @@ const NSID: u32 = 1;
 const XFER_BYTES: usize = 8192;
 /// Queue depth for the one I/O pair; small to keep the DMA footprint low.
 const IO_DEPTH: u32 = 64;
-/// How long to wait for an I/O completion from the model.
-const IO_WAIT: Duration = Duration::from_secs(5);
-const IO_POLL: Duration = Duration::from_micros(50);
+/// How long to wait for an I/O completion from the device.
+const IO_WAIT: Bound = Bound::new(s(5), us(50));
+
+/// The wait label for an I/O completion (the driver's data path never
+/// waits; this scenario does).
+#[derive(Debug, Clone, Copy)]
+struct IoCompletion;
+impl hw::Label for IoCompletion {
+    const DEVICE: &'static str = nvme::DEVICE;
+    fn name(&self) -> &'static str {
+        "IoCompletion"
+    }
+}
+impl fmt::Display for IoCompletion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an I/O completion")
+    }
+}
+
+type Pair = IoQueuePair<VolatileMmio, CoherentDma>;
 
 fn err(e: impl fmt::Display) -> Failure {
     Failure::new(false, format_args!("{e}"))
-}
-
-/// For `nvme::error::Invalid` and `PrpError`, which only implement `Debug`.
-fn err_dbg(e: impl fmt::Debug) -> Failure {
-    Failure::new(false, format_args!("{e:?}"))
 }
 
 fn alloc(ctx: &mut Ctx, len: usize) -> core::result::Result<CoherentDma, Failure> {
@@ -61,7 +69,7 @@ fn ascii(bytes: &[u8]) -> &str {
 /// Issue `sqe` on `pair` with `cid` and wait for exactly that completion.
 fn io(
     ctx: &Ctx,
-    pair: &mut IoQueuePair<QemuHal>,
+    pair: &mut Pair,
     sqe: nvme::Sqe,
     cid: u16,
 ) -> core::result::Result<Completion, Failure> {
@@ -69,7 +77,7 @@ fn io(
     pair.submit(hal, &sqe.with_cid(cid))
         .map_err(|_| Failure::new(false, format_args!("I/O queue full")))?;
     let got = block_on(
-        wait_for(hal, IO_WAIT, IO_POLL, || pair.completions(hal).next()),
+        wait::until(hal, IoCompletion, IO_WAIT, || pair.completions(hal).next()),
         || {},
     )
     .map_err(|t| Failure::new(false, format_args!("no completion for cid {cid}: {t}")))?;
@@ -95,7 +103,10 @@ pub fn io_roundtrip(ctx: &mut Ctx) -> Result {
         skip!("no NVMe controller on the bus");
     };
     let regs = bar0(&func)?;
-    let cfg = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf));
+    let Some(cfg) = Config::for_pci(PciKey::read_from(&FunctionConfig::new(&ctx.cfg, func.bdf)))
+    else {
+        fail!("nvme_id_table does not bind {}", func.bdf);
+    };
     println!(
         "  config: page shift {}, admin depth {}, io depth {}, quirks {:?}",
         cfg.page_shift, cfg.admin_queue_depth, cfg.io_queue_depth, cfg.quirks
@@ -105,7 +116,7 @@ pub fn io_roundtrip(ctx: &mut Ctx) -> Result {
     let admin_sq = alloc(ctx, 4096)?;
     let admin_cq = alloc(ctx, 4096)?;
     let mut idbuf = alloc(ctx, 4096)?;
-    let mut ctrl = Controller::<QemuHal>::new(regs, admin_sq, admin_cq, cfg).map_err(err)?;
+    let mut ctrl = Controller::new(regs, admin_sq, admin_cq, cfg).map_err(err)?;
 
     let t0 = ctx.hal.now();
     block_on(ctrl.enable(&ctx.hal), || {}).map_err(err)?;
@@ -176,7 +187,7 @@ pub fn io_roundtrip(ctx: &mut Ctx) -> Result {
     );
     let sq_buf = alloc(ctx, geom.sq_bytes())?;
     let cq_buf = alloc(ctx, geom.cq_bytes())?;
-    let mut pair = IoQueuePair::<QemuHal>::new(1, sq_buf, cq_buf, regs, &geom).map_err(err)?;
+    let mut pair = Pair::new(1, sq_buf, cq_buf, regs, &geom).map_err(err)?;
     block_on(ctrl.create_io_queue_pair(&ctx.hal, &mut pair, None), || {}).map_err(err)?;
     println!("  io queue pair 1 created (live: {})", pair.is_live());
 
@@ -196,8 +207,8 @@ pub fn io_roundtrip(ctx: &mut Ctx) -> Result {
     let page = ctrl.page_size();
 
     let prps = build_contiguous_prps(page, wbuf.bus_addr(), XFER_BYTES, None::<&mut CoherentDma>)
-        .map_err(err_dbg)?;
-    let write = prps.apply(ReadWrite::new(NSID, 0, nlb).write().map_err(err_dbg)?);
+        .map_err(err)?;
+    let write = prps.apply(ReadWrite::new(NSID, 0, nlb).write().map_err(err)?);
     let t0 = ctx.hal.now();
     io(ctx, &mut pair, write, 7)?;
     println!(
@@ -206,8 +217,8 @@ pub fn io_roundtrip(ctx: &mut Ctx) -> Result {
     );
 
     let prps = build_contiguous_prps(page, rbuf.bus_addr(), XFER_BYTES, None::<&mut CoherentDma>)
-        .map_err(err_dbg)?;
-    let read = prps.apply(ReadWrite::new(NSID, 0, nlb).read().map_err(err_dbg)?);
+        .map_err(err)?;
+    let read = prps.apply(ReadWrite::new(NSID, 0, nlb).read().map_err(err)?);
     let t0 = ctx.hal.now();
     io(ctx, &mut pair, read, 8)?;
     rbuf.sync_for_cpu(0, XFER_BYTES);
@@ -238,11 +249,11 @@ pub fn io_roundtrip(ctx: &mut Ctx) -> Result {
     let flush = nvme::wire::nvm::flush(NSID);
     io(ctx, &mut pair, flush, 9)?;
     let prps = build_contiguous_prps(page, rbuf.bus_addr(), XFER_BYTES, None::<&mut CoherentDma>)
-        .map_err(err_dbg)?;
+        .map_err(err)?;
     let read2 = prps.apply(
         ReadWrite::new(NSID, u64::from(nlb), nlb)
             .read()
-            .map_err(err_dbg)?,
+            .map_err(err)?,
     );
     io(ctx, &mut pair, read2, 10)?;
     rbuf.sync_for_cpu(0, XFER_BYTES);

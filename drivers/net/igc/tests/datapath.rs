@@ -5,7 +5,8 @@
 mod common;
 
 use common::*;
-use igc::ctrl::{Controller, RxMode};
+use eth::rss::toeplitz;
+use igc::ctrl::RxMode;
 use igc::irq::ITR_4K;
 use igc::regs::{self, Rctl};
 use igc::rx::{Rx, RxDrop, RxQueue};
@@ -13,7 +14,7 @@ use igc::tx::{Offload, Segment, Tso, TstampRequest, TxError, TxFlags};
 use igc::wire::RxTimestamps;
 use igc::wire::rx::{RssType, RxChecksum};
 use igc::wire::tx::L4Type;
-use igc_model::{ModelConfig, toeplitz};
+use igc_model::ModelConfig;
 use sim::{DmaBuffer, Instant};
 
 #[test]
@@ -106,7 +107,12 @@ fn vlan_insertion_and_checksum_offload() {
     );
     let mut seeded = good.clone();
     let l4_len = good.len() - 34;
-    let pseudo = sum16(&[], pseudo_sum(&good[14..34], l4_len));
+    let pseudo = eth::ip::pseudo_sum(
+        [10, 0, 0, 1],
+        [10, 0, 0, 2],
+        eth::ip::IPPROTO_UDP,
+        l4_len as u16,
+    );
     seeded[40..42].copy_from_slice(&pseudo.to_be_bytes());
     let flags = TxFlags {
         offload: Offload::Checksum {
@@ -178,11 +184,11 @@ fn receive_with_checksum_vlan_and_hash() {
 
 #[test]
 fn rss_spreads_over_four_queues() {
-    let mut cfg = config();
+    let mut cfg = config(&ModelConfig::default());
     cfg.rss_queues = 4;
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     bring_up(&sim, &mut ctrl);
-    let bytes = Controller::<S>::ring_bytes(RING);
+    let bytes = Ctrl::ring_bytes(RING);
     let (mut tx, mut rx0) = rings(&sim, &ctrl, RING);
     let bufs = rx_buffers(&sim, RING as usize - 1);
     configure(&sim, &mut ctrl, &mut tx, &mut rx0, &bufs);
@@ -196,7 +202,7 @@ fn rss_spreads_over_four_queues() {
             ctrl.rx_options(),
         )
         .unwrap();
-        ctrl.configure_rx_ring(&sim, &mut r).unwrap();
+        ctrl.configure_rx_ring(&mut r).unwrap();
         let b = rx_buffers(&sim, 8);
         r.refill(b.iter().map(DmaBuffer::bus_addr));
         r.ring_doorbell(&sim);
@@ -251,9 +257,9 @@ fn rss_spreads_over_four_queues() {
 
 #[test]
 fn multi_buffer_jumbo_frames() {
-    let mut cfg = config();
+    let mut cfg = config(&ModelConfig::default());
     cfg.mtu = 9000;
-    let (sim, _ctrl, mut tx, mut rx, bufs) = live_with(ModelConfig::default(), &cfg);
+    let (sim, _ctrl, mut tx, mut rx, bufs) = live_with(ModelConfig::default(), cfg);
     assert_eq!(reg(&sim, regs::RLPML.offset), 9728);
     let posted = posted_addrs(&bufs);
     let f = test_frame(5000);
@@ -307,21 +313,15 @@ fn receive_filters() {
     let mc = [0x01, 0x00, 0x5E, 0x00, 0x00, 0x01];
     let mcf = frame(mc, PEER, 0x0800, &[0; 50]);
     assert!(!sim.with_device(|m, bus| m.inject_frame(bus, &mcf)));
-    ctrl.set_rx_mode(
-        &sim,
-        RxMode {
-            multicast: &[mc],
-            ..RxMode::default()
-        },
-    );
+    ctrl.set_rx_mode(RxMode {
+        multicast: &[mc],
+        ..RxMode::default()
+    });
     assert!(inject(&sim, &mut rx, &mcf).is_some());
-    ctrl.set_rx_mode(
-        &sim,
-        RxMode {
-            promiscuous: true,
-            ..RxMode::default()
-        },
-    );
+    ctrl.set_rx_mode(RxMode {
+        promiscuous: true,
+        ..RxMode::default()
+    });
     assert!(inject(&sim, &mut rx, &other).is_some());
 }
 
@@ -333,12 +333,12 @@ fn rx_errors_and_rx_all() {
         Some(Rx::Dropped {
             reason: RxDrop::FrameError(se),
             ..
-        }) => assert!(se.is_frame_error()),
+        }) => assert!(igc::wire::rx::is_frame_error(se)),
         other => panic!("{other:?}"),
     }
-    let mut cfg = config();
+    let mut cfg = config(&ModelConfig::default());
     cfg.rx_all = true;
-    let (sim, _ctrl, _tx, mut rx, _bufs) = live_with(ModelConfig::default(), &cfg);
+    let (sim, _ctrl, _tx, mut rx, _bufs) = live_with(ModelConfig::default(), cfg);
     let r = Rctl(reg(&sim, regs::RCTL.offset));
     assert!(r.is_set(Rctl::SBP) && r.is_set(Rctl::PMCF));
     sim.with_device(|m, _| m.inject(igc_model::Fault::RxErrors(0x8000_0000)));
@@ -453,7 +453,7 @@ fn interrupt_moderation() {
     assert_eq!(ctrl.itr_val(), 648);
     // Bulk traffic at 2.5 Gb/s moves toward 4000/s.
     for _ in 0..4 {
-        ctrl.update_itr(&sim, 0, (10, 15000 * 10), (0, 0));
+        ctrl.update_itr(0, (10, 15000 * 10), (0, 0));
     }
     assert!(ctrl.itr_val() >= ITR_4K / 2);
     assert_eq!(
@@ -461,9 +461,9 @@ fn interrupt_moderation() {
         0x8000_0000 | (ctrl.itr_val() & 0x7FFC)
     );
     // Several queue vectors use the per-ring average.
-    let mut cfg = config();
+    let mut cfg = config(&ModelConfig::default());
     cfg.rss_queues = 2;
-    let (sim, mut ctrl, ..) = live_with(ModelConfig::default(), &cfg);
-    ctrl.update_itr(&sim, 0, (10, 6000), (0, 0));
+    let (_sim, mut ctrl, ..) = live_with(ModelConfig::default(), cfg);
+    ctrl.update_itr(0, (10, 6000), (0, 0));
     assert_eq!(ctrl.itr_val(), 624 / 3);
 }

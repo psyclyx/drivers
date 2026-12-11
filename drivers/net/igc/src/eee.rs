@@ -8,7 +8,7 @@
 //! The arithmetic is pure ([`eee_regs`], [`ltr_values`]) and proved in
 //! `proofs.rs`; the register sequences around it are thin.
 
-use hw::{Hal, log};
+use hw::{Diag, Mmio, Sleep, log};
 
 use crate::ctx::Hw;
 use crate::mac::Speed;
@@ -86,11 +86,15 @@ pub const fn eee_regs(
 
 /// `igc_set_eee_i225()`: program `IPCNFG`/`EEER`, warn if the LPI clock
 /// stop bit is set, and read both back (Linux's posted-write flush).
-pub fn set_eee<H: Hal>(hw: &Hw<'_, H>, enable: bool, adv: EeeAdvertise) {
+pub fn set_eee<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    enable: bool,
+    adv: EeeAdvertise,
+) {
     let ipcnfg = hw.read(IPCNFG);
     let eeer = hw.read(EEER);
     if enable && hw.read(EEE_SU) & EEE_SU_LPI_CLK_STP != 0 {
-        log!(hw.hal, Debug, "igc: LPI Clock Stop Bit should not be set!");
+        log!(hw.hal, Debug, "LPI Clock Stop Bit should not be set!");
     }
     let (i, e) = eee_regs(enable, adv, ipcnfg, eeer);
     hw.write(IPCNFG, i);
@@ -132,9 +136,9 @@ pub const fn eee_status(
         enabled,
         active: eeer.is_set(Eeer::EEE_NEG),
         tx_lpi_enabled: eeer.is_set(Eeer::TX_LPI_EN),
-        lp_100: lp1 & crate::phy::mii::EEE_100BT != 0,
-        lp_1000: lp1 & crate::phy::mii::EEE_1000BT != 0,
-        lp_2500: lp2 & crate::phy::mii::EEE_2500BT != 0,
+        lp_100: lp1 & eth::mmd::MDIO_EEE_100TX != 0,
+        lp_1000: lp1 & eth::mmd::MDIO_EEE_1000T != 0,
+        lp_2500: lp2 & eth::mmd::MDIO_EEE_2_5GT != 0,
     };
     if half_duplex {
         s.enabled = false;
@@ -208,10 +212,10 @@ pub const fn ltr_values(mbps: u32, rxpbs_kb: u32, tw_system_ns: u32) -> LtrValue
 #[inline]
 #[must_use]
 pub const fn tw_system_ns(eee_enabled: bool, speed: Speed, eee_su: u32) -> u32 {
-    if !eee_enabled || matches!(speed, Speed::S10) {
+    if !eee_enabled || matches!(speed, Speed::M10) {
         return 0;
     }
-    if matches!(speed, Speed::S100) {
+    if matches!(speed, Speed::M100) {
         ((eee_su & TW_SYSTEM_100_MASK) >> 8) * 500
     } else {
         (eee_su & TW_SYSTEM_1000_MASK) * 500
@@ -222,14 +226,14 @@ pub const fn tw_system_ns(eee_enabled: bool, speed: Speed, eee_su: u32) -> u32 {
 /// is on (and not at 10 Mb/s), compute the thresholds from `RXPBS` and
 /// write each LTR register only if its value field changed. Without a
 /// link nothing is written ("LTR thresholds are zero").
-pub fn set_ltr<H: Hal>(
-    hw: &Hw<'_, H>,
+pub fn set_ltr<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
     link: Option<Speed>,
     eee_enabled: bool,
 ) -> Option<LtrValues> {
     let speed = link?;
     let mut tw = 0;
-    if eee_enabled && speed != Speed::S10 {
+    if eee_enabled && speed != Speed::M10 {
         hw.modify(LTRC, |c| c | val::LTRC_EEEMS_EN);
         tw = tw_system_ns(true, speed, hw.read(EEE_SU));
     }
@@ -288,10 +292,10 @@ mod tests {
         // Small buffer fast link: the 1024 ns scale.
         let v = ltr_values(2500, 4, 0);
         assert_eq!((v.min, v.min_scale), (13107 / 1024 - 1, LTR_SCALE_1024));
-        assert_eq!(tw_system_ns(true, Speed::S100, 0x1234), 0x12 * 500);
-        assert_eq!(tw_system_ns(true, Speed::S2500, 0x1234), 0x34 * 500);
-        assert_eq!(tw_system_ns(true, Speed::S10, 0x1234), 0);
-        assert_eq!(tw_system_ns(false, Speed::S1000, 0x1234), 0);
+        assert_eq!(tw_system_ns(true, Speed::M100, 0x1234), 0x12 * 500);
+        assert_eq!(tw_system_ns(true, Speed::M2500, 0x1234), 0x34 * 500);
+        assert_eq!(tw_system_ns(true, Speed::M10, 0x1234), 0);
+        assert_eq!(tw_system_ns(false, Speed::M1000, 0x1234), 0);
         assert_eq!(ltr_values(10, 0, 0).min, 0, "saturates where Linux wraps");
     }
 }

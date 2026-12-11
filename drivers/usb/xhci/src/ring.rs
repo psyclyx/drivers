@@ -26,7 +26,7 @@
 //!   dequeue index the caller advances as TDs complete.
 
 use hw::dma::{BusAddr, DmaBuffer};
-use hw::hal::{Fence, Hal};
+use hw::hal::{Barrier, Fence};
 
 use crate::error::{Error, Invalid, Result};
 use crate::wire::{Link, Trb, TrbType};
@@ -247,6 +247,11 @@ pub struct TrbRing<D> {
 }
 
 impl<D: DmaBuffer> TrbRing<D> {
+    /// Give the memory back (once the controller no longer fetches from it).
+    #[must_use]
+    pub fn into_buffer(self) -> D {
+        self.buf
+    }
     /// Build a ring over `buf` with segments of `trbs_per_segment` TRBs.
     ///
     /// `buf` must be 64-byte aligned (the command ring requires it, spec
@@ -382,7 +387,7 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// us never sees a valid cycle bit on a half-written TRB (Linux
     /// `queue_trb`: `wmb()` before `field[3]`).
     #[inline(always)]
-    fn write_trb<H: Hal>(&mut self, hal: &H, i: u32, trb: Trb) {
+    fn write_trb<H: Barrier + ?Sized>(&mut self, hal: &H, i: u32, trb: Trb) {
         let off = i as usize * Trb::SIZE;
         self.buf.write_u32_le(off, trb.dw[0]);
         self.buf.write_u32_le(off + 4, trb.dw[1]);
@@ -400,11 +405,11 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// bit is set to the producer's so the controller follows it (Linux
     /// `inc_enq_past_link`: chain, `wmb()`, cycle).
     ///
-    /// Returns the slot index, or `Error::RingFull`.
+    /// Returns the slot index, or `Error::Invalid(Invalid::RingFull)`.
     #[inline]
-    pub fn push_raw<H: Hal>(&mut self, hal: &H, trb: Trb, cycle: bool) -> Result<u32> {
+    pub fn push_raw<H: Barrier + ?Sized>(&mut self, hal: &H, trb: Trb, cycle: bool) -> Result<u32> {
         let cycle_before = self.index.cycle();
-        let (slot, link) = self.index.push().ok_or(Error::RingFull)?;
+        let (slot, link) = self.index.push().ok_or(Error::Invalid(Invalid::RingFull))?;
         self.write_trb(hal, slot, trb.with_cycle(cycle));
         if let Some(l) = link {
             let link_trb = self.read_trb(l);
@@ -417,7 +422,7 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// Enqueue `trb` owned by the controller immediately (cycle bit =
     /// producer cycle state). For single-TRB TDs and commands.
     #[inline(always)]
-    pub fn push<H: Hal>(&mut self, hal: &H, trb: Trb) -> Result<u32> {
+    pub fn push<H: Barrier + ?Sized>(&mut self, hal: &H, trb: Trb) -> Result<u32> {
         let c = self.index.cycle();
         self.push_raw(hal, trb, c)
     }
@@ -426,11 +431,11 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// cycle bit so the controller cannot start on a partial TD, and
     /// [`TrbRing::commit`] flips it once every TRB is in place (Linux
     /// `giveback_first_trb`). Returns the handle `commit` needs, or
-    /// `Error::RingFull` if fewer than `trbs` slots are free.
+    /// `Error::Invalid(Invalid::RingFull)` if fewer than `trbs` slots are free.
     #[inline]
     pub fn begin_td(&mut self, trbs: u32) -> Result<TdStart> {
         if self.index.free() < trbs {
-            return Err(Error::RingFull);
+            return Err(Error::Invalid(Invalid::RingFull));
         }
         Ok(TdStart {
             first: self.index.enqueue(),
@@ -442,7 +447,12 @@ impl<D: DmaBuffer> TrbRing<D> {
 
     /// Push one TRB of a TD begun with [`TrbRing::begin_td`].
     #[inline]
-    pub fn push_td_trb<H: Hal>(&mut self, hal: &H, td: &mut TdStart, trb: Trb) -> Result<u32> {
+    pub fn push_td_trb<H: Barrier + ?Sized>(
+        &mut self,
+        hal: &H,
+        td: &mut TdStart,
+        trb: Trb,
+    ) -> Result<u32> {
         if td.pending {
             td.pending = false;
             td.control = trb.control();
@@ -458,7 +468,7 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// `giveback_first_trb`: "Make sure TRB is fully written before giving
     /// it to the controller", `wmb()`).
     #[inline(always)]
-    pub fn commit<H: Hal>(&mut self, hal: &H, td: &TdStart) {
+    pub fn commit<H: Barrier + ?Sized>(&mut self, hal: &H, td: &TdStart) {
         let off = td.first as usize * Trb::SIZE + 12;
         hal.fence(Fence::DmaWrite);
         self.buf
@@ -482,7 +492,7 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// (Linux `trb_to_noop`): how cancelled or aborted TRBs are removed
     /// from the controller's path without moving the dequeue pointer.
     #[inline]
-    pub fn to_noop<H: Hal>(&mut self, hal: &H, i: u32, noop_type: TrbType) {
+    pub fn to_noop<H: Barrier + ?Sized>(&mut self, hal: &H, i: u32, noop_type: TrbType) {
         if self.index.is_link(i) {
             return;
         }
@@ -548,6 +558,11 @@ pub struct EventRing<D> {
 }
 
 impl<D: DmaBuffer> EventRing<D> {
+    /// Give the memory back (once the interrupter is unprogrammed).
+    #[must_use]
+    pub fn into_buffer(self) -> D {
+        self.buf
+    }
     /// Build over `buf` (64-byte aligned, a whole number of segments of
     /// `trbs_per_segment` TRBs, each in `16..=4096`). The buffer is zeroed.
     pub fn new(mut buf: D, trbs_per_segment: u32) -> Result<Self> {

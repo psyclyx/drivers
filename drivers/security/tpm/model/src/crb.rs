@@ -9,6 +9,30 @@ use hw::Instant;
 use sim::Width;
 use tpm::regs::crb;
 
+/// Region offsets on the canonical layout (head at 0, tail at
+/// `crb::TAIL`), from the driver's `regs::crb` maps.
+mod off {
+    use super::crb;
+    const T: usize = crb::TAIL;
+    pub(super) const LOC_STATE: usize = crb::LOC_STATE.offset;
+    pub(super) const LOC_CTRL: usize = crb::LOC_CTRL.offset;
+    pub(super) const LOC_STS: usize = crb::LOC_STS.offset;
+    pub(super) const INTF_ID: usize = crb::INTF_ID.offset;
+    pub(super) const INTF_ID_HI: usize = INTF_ID + 4;
+    pub(super) const CTRL_REQ: usize = T + crb::CTRL_REQ.offset;
+    pub(super) const CTRL_STS: usize = T + crb::CTRL_STS.offset;
+    pub(super) const CTRL_CANCEL: usize = T + crb::CTRL_CANCEL.offset;
+    pub(super) const CTRL_START: usize = T + crb::CTRL_START.offset;
+    pub(super) const INT_ENABLE: usize = T + crb::CTRL_INT_ENABLE.offset;
+    pub(super) const INT_STS: usize = T + crb::CTRL_INT_STS.offset;
+    pub(super) const CMD_SIZE: usize = T + crb::CTRL_CMD_SIZE.offset;
+    pub(super) const CMD_PA_LOW: usize = T + crb::CTRL_CMD_PA_LOW.offset;
+    pub(super) const CMD_PA_HIGH: usize = T + crb::CTRL_CMD_PA_HIGH.offset;
+    pub(super) const RSP_SIZE: usize = T + crb::CTRL_RSP_SIZE.offset;
+    pub(super) const RSP_PA: usize = T + crb::CTRL_RSP_PA.offset;
+    pub(super) const RSP_PA_HI: usize = RSP_PA + 4;
+}
+
 use crate::responder::Responder;
 use crate::{Fault, Faults};
 
@@ -228,27 +252,29 @@ impl CrbModel {
     fn reg_read(&self, off: usize, faults: Faults) -> u32 {
         let rsp_off = Self::rsp_offset(&self.cfg);
         match off {
-            0x00 => {
+            off::LOC_STATE => {
                 let mut v = 0x80; // tpmRegValidSts
                 if self.loc_assigned {
                     v |= 0x02;
                 }
                 v
             }
-            0x0c => u32::from(self.loc_assigned), // locSts.Granted
-            0x30 => self.cfg.intf_id as u32,
-            0x34 => (self.cfg.intf_id >> 32) as u32,
-            0x40 => self.ctrl_req,
-            0x44 => self.ctrl_sts(faults),
-            0x48 => self.cancel,
-            0x4c => u32::from(self.start),
-            0x50 => self.int_enable,
-            0x54 => self.int_sts,
-            0x58 | 0x64 => self.cfg.buffer_size,
-            0x5c => (self.cfg.region_pa + CrbConfig::BUFFER_OFFSET as u64) as u32,
-            0x60 => ((self.cfg.region_pa + CrbConfig::BUFFER_OFFSET as u64) >> 32) as u32,
-            0x68 => (self.cfg.region_pa + rsp_off as u64) as u32,
-            0x6c => ((self.cfg.region_pa + rsp_off as u64) >> 32) as u32,
+            off::LOC_STS => u32::from(self.loc_assigned), // locSts.Granted
+            off::INTF_ID => self.cfg.intf_id as u32,
+            off::INTF_ID_HI => (self.cfg.intf_id >> 32) as u32,
+            off::CTRL_REQ => self.ctrl_req,
+            off::CTRL_STS => self.ctrl_sts(faults),
+            off::CTRL_CANCEL => self.cancel,
+            off::CTRL_START => u32::from(self.start),
+            off::INT_ENABLE => self.int_enable,
+            off::INT_STS => self.int_sts,
+            off::CMD_SIZE | off::RSP_SIZE => self.cfg.buffer_size,
+            off::CMD_PA_LOW => (self.cfg.region_pa + CrbConfig::BUFFER_OFFSET as u64) as u32,
+            off::CMD_PA_HIGH => {
+                ((self.cfg.region_pa + CrbConfig::BUFFER_OFFSET as u64) >> 32) as u32
+            }
+            off::RSP_PA => (self.cfg.region_pa + rsp_off as u64) as u32,
+            off::RSP_PA_HI => ((self.cfg.region_pa + rsp_off as u64) >> 32) as u32,
             _ => 0,
         }
     }
@@ -294,7 +320,7 @@ impl CrbModel {
         }
         let v = value as u32;
         match offset {
-            0x08 => {
+            off::LOC_CTRL => {
                 if v & crb::LOC_CTRL_REQUEST_ACCESS != 0 {
                     self.loc_change_at = Some((self.now + self.cfg.handshake_latency, true));
                 }
@@ -302,7 +328,7 @@ impl CrbModel {
                     self.loc_change_at = Some((self.now + self.cfg.handshake_latency, false));
                 }
             }
-            0x40 => {
+            off::CTRL_REQ => {
                 if v & crb::CTRL_REQ_CMD_READY != 0 {
                     self.ctrl_req |= crb::CTRL_REQ_CMD_READY;
                     self.pending = Pending::CmdReady(self.now + self.cfg.handshake_latency);
@@ -312,16 +338,16 @@ impl CrbModel {
                     self.pending = Pending::GoIdle(self.now + self.cfg.handshake_latency);
                 }
             }
-            0x48 => self.cancel = v & crb::CANCEL_INVOKE,
-            0x4c => {
+            off::CTRL_CANCEL => self.cancel = v & crb::CANCEL_INVOKE,
+            off::CTRL_START => {
                 if v & crb::START_INVOKE != 0 && !self.start && !self.idle && self.loc_assigned {
                     self.start = true;
                     self.starts += 1;
                     self.exec_done = Some(self.now + self.cfg.exec_latency);
                 }
             }
-            0x50 => self.int_enable = v,
-            0x54 => self.int_sts &= !v,
+            off::INT_ENABLE => self.int_enable = v,
+            off::INT_STS => self.int_sts &= !v,
             _ => {}
         }
     }

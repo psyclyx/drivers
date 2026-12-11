@@ -40,7 +40,7 @@ pub mod tis;
 use std::time::Duration;
 
 use hw::Instant;
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 use tpm::wire::alg::Alg;
 
 pub use crb::CrbConfig;
@@ -197,7 +197,7 @@ pub struct TpmModel {
     crb: crb::CrbModel,
     tpm: Responder,
     faults: Faults,
-    gone: bool,
+    bus: Presence,
 }
 
 impl TpmModel {
@@ -209,13 +209,18 @@ impl TpmModel {
         if cfg.pre_started {
             tpm = tpm.started();
         }
+        let crb = crb::CrbModel::new(cfg.crb);
+        let len = match cfg.interface {
+            InterfaceKind::Tis => tpm::regs::TIS_MEM_LEN,
+            InterfaceKind::Crb => crb.region_len(),
+        };
         Self {
             cfg,
             tis: tis::TisModel::new(cfg.tis),
-            crb: crb::CrbModel::new(cfg.crb),
+            crb,
             tpm,
             faults: Faults::default(),
-            gone: false,
+            bus: Presence::new(len),
         }
     }
     /// The configuration.
@@ -255,7 +260,7 @@ impl TpmModel {
     /// The device leaves the bus: every read returns all ones, writes are
     /// dropped.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.bus.vanish();
     }
     /// The responder (PCR values, executed commands, startup state).
     #[must_use]
@@ -294,19 +299,22 @@ impl TpmModel {
 }
 
 impl Device for TpmModel {
-    fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone || offset + width.bytes() > self.region_len() {
-            return width.mask();
+    fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        if let Some(v) = self.bus.guard(offset, width) {
+            return v;
         }
+        // The state machines run between ticks: catch up to the access.
+        sim::catch_up(self, cx);
         match self.cfg.interface {
             InterfaceKind::Tis => self.tis.read(offset, width, self.faults),
             InterfaceKind::Crb => self.crb.read(offset, width, self.faults),
         }
     }
-    fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone || offset + width.bytes() > self.region_len() {
+    fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        if !self.bus.accepts(offset, width) {
             return;
         }
+        sim::catch_up(self, cx);
         match self.cfg.interface {
             InterfaceKind::Tis => self.tis.write(offset, width, value, self.faults),
             InterfaceKind::Crb => self.crb.write(offset, width, value, self.faults),
@@ -328,15 +336,12 @@ impl Device for TpmModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hw::{BusAddr, Mmio};
+    use hw::Mmio;
     use sim::Sim;
 
     #[test]
     fn tis_registers_at_power_on() {
-        let sim = Sim::new(
-            TpmModel::new(ModelConfig::tis().instant()),
-            BusAddr(0x1000_0000),
-        );
+        let sim = Sim::new(TpmModel::new(ModelConfig::tis().instant()), sim::DMA_BASE);
         let m = sim.mmio();
         sim.tick();
         assert_eq!(m.read8(0x0000) & 0x80, 0x80, "tpmRegValidSts");
@@ -355,10 +360,7 @@ mod tests {
 
     #[test]
     fn crb_registers_at_power_on() {
-        let sim = Sim::new(
-            TpmModel::new(ModelConfig::crb().instant()),
-            BusAddr(0x1000_0000),
-        );
+        let sim = Sim::new(TpmModel::new(ModelConfig::crb().instant()), sim::DMA_BASE);
         let m = sim.mmio();
         assert_eq!(m.read32(0x00), 0x80);
         assert_eq!(m.read32(0x44), 2, "idle");

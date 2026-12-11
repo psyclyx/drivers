@@ -11,15 +11,12 @@
 //! descriptor read, Address Device, descriptors, Configure Endpoint,
 //! SET_CONFIGURATION) and pushes a few kilobytes through the bulk loopback.
 
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 use core::time::Duration;
 use std::collections::VecDeque;
 
-use hw::{BusAddr, DmaBuffer};
+use hw::DmaBuffer;
 use sim::{Sim, SimDma, SimMmio};
-use xhci::IrqStatus;
+use xhci::Irq;
 use xhci::ctrl::{CommandContext, CommandRing, Controller};
 use xhci::mem::{Dcbaa, DeviceContext, InputContext, Scratchpad};
 use xhci::quirks::Quirks;
@@ -42,7 +39,7 @@ struct Events {
 
 fn pump(sim: &Sim<XhciModel>, ctrl: &Controller<M>, intr: &mut Interrupter<M, D>, ev: &mut Events) {
     sim.tick();
-    if ctrl.irq_status() == IrqStatus::Events {
+    if ctrl.irq_handle(sim.mmio(), false).take_irq() == Irq::Events {
         for e in intr.events(sim) {
             match e {
                 Event::CommandCompletion(c) => ev.commands.push_back(c),
@@ -55,7 +52,7 @@ fn pump(sim: &Sim<XhciModel>, ctrl: &Controller<M>, intr: &mut Interrupter<M, D>
 }
 
 fn main() {
-    let sim = Sim::new(XhciModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
+    let sim = Sim::new(XhciModel::new(ModelConfig::default()), sim::DMA_BASE);
     sim.set_tracing(false);
     let ctrl = Controller::new(sim.mmio(), xhci::Config::new(Quirks::NONE)).expect("probe");
     let caps = *ctrl.capabilities();
@@ -103,10 +100,10 @@ fn main() {
     };
     let port = 1u8;
     sim.with_device(|m, _| m.attach(port, VirtualDevice::new(DeviceSpeed::High)));
-    sim.run(hw::wait::wait_for(
+    sim.run(hw::wait::until(
         &sim,
-        Duration::from_secs(1),
-        Duration::from_millis(1),
+        xhci::Wait::PortReset,
+        hw::Bound::new(Duration::from_secs(1), Duration::from_millis(1)),
         || {
             pump(&sim, &ctrl, &mut intr, &mut ev);
             ev.ports.pop().map(drop)
@@ -322,6 +319,7 @@ fn main() {
                 max_packet: maxp,
                 token,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -330,10 +328,10 @@ fn main() {
     }
     for (ring, ed, token) in [(&mut ring_out, &ed_out, 1u32), (&mut ring_in, &ed_in, 2u32)] {
         let done = sim
-            .run(hw::wait::wait_for(
+            .run(hw::wait::until(
                 &sim,
-                Duration::from_secs(1),
-                Duration::from_micros(100),
+                xhci::Wait::ControlTransfer,
+                hw::Bound::new(Duration::from_secs(1), Duration::from_micros(100)),
                 || {
                     pump(&sim, &ctrl, &mut intr, &mut ev);
                     while let Some(te) = ev.transfers.pop_front() {

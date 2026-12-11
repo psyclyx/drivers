@@ -45,7 +45,7 @@
 //! | configure | [`set_user_access`](ArchTimer::set_user_access), [`configure_evtstream`](ArchTimer::configure_evtstream) | `arch_counter_set_user_access`, `arch_timer_configure_evtstream` |
 //! | start | [`set_next_event`](ArchTimer::set_next_event) | `set_next_event` / `erratum_set_next_event_generic` |
 //! | stop | [`shutdown`](ArchTimer::shutdown) | `arch_timer_shutdown` |
-//! | recover | [`handle_irq`](ArchTimer::handle_irq) masks a fired timer so a level PPI quiesces | `timer_handler` |
+//! | recover | [`take_irq`](ArchTimer::take_irq) masks a fired timer so a level PPI quiesces | `timer_handler` |
 //!
 //! ## Wiring it into a kernel
 //!
@@ -55,7 +55,7 @@
 //! timer.shutdown(); timer.set_user_access(true)     // __arch_timer_setup, arch_counter_set_user_access
 //! gic.enable_ppi(ppis.virt, Trigger::Level)         // check_ppi_trigger: level, as the DT says
 //! timer.set_next_event_ns(1_000_000)?               // one-shot, 1 ms from now
-//! irq handler: if timer.handle_irq() { tick() }     // ISTATUS → IMASK; re-arm with set_next_event
+//! irq handler: if timer.take_irq() { tick() }     // ISTATUS → IMASK; re-arm with set_next_event
 //! ```
 
 #![no_std]

@@ -14,9 +14,9 @@ use e1000e::irq::IntMode;
 use e1000e::rx::{Rx, RxQueue};
 use e1000e::tx::{Segment, TxFlags, TxQueue};
 use hal_baremetal::CoherentDma;
-use hw::PciId;
-use hw::wait::wait_for;
-use hw::{BusAddr, DmaBuffer, hal::block_on};
+use hal_baremetal::VolatileMmio;
+use hw::pci::{PciKey, vendor};
+use hw::{BusAddr, DmaBuffer, PciId, hal::block_on};
 
 use crate::arp::{GATEWAY_IP, GATEWAY_MAC, MacFmt, OUR_IP, arp_reply, arp_request};
 use crate::bus::FunctionConfig;
@@ -26,7 +26,6 @@ use crate::hal::QemuHal;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
-const VENDOR_INTEL: u16 = 0x8086;
 /// QEMU's `e1000e` is an 82574L.
 const DEVICE_82574L: u16 = 0x10d3;
 /// Descriptors per ring; small to keep the DMA footprint low.
@@ -58,13 +57,17 @@ fn alloc(ctx: &mut Ctx, len: usize) -> core::result::Result<CoherentDma, Failure
 pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     let Some(func) = ctx
         .pci
-        .find(PciId::new(VENDOR_INTEL, DEVICE_82574L))
+        .find(PciId::new(vendor::INTEL, DEVICE_82574L))
         .copied()
     else {
         skip!("no 82574L (QEMU e1000e) on the bus");
     };
     let regs = bar0(&func)?;
-    let mut cfg = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf)).map_err(err)?;
+    let Some(mut cfg) =
+        Config::for_pci(PciKey::read_from(&FunctionConfig::new(&ctx.cfg, func.bdf)))
+    else {
+        fail!("82574L not in e1000_pci_tbl");
+    };
     // Polled: legacy interrupt mode keeps the MSI-X vector setup out of it.
     cfg.int_mode = IntMode::Legacy;
     println!(
@@ -72,7 +75,7 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
         cfg.board.mac, cfg.pci_id, cfg.mtu, cfg.rx_format, cfg.rx_buffer_len, cfg.board.quirks
     );
 
-    let mut ctrl = Controller::<QemuHal>::new(regs, None, cfg).map_err(err)?;
+    let mut ctrl = Controller::new(regs, None, cfg).map_err(err)?;
     let t0 = ctx.hal.now();
     block_on(ctrl.reset(&ctx.hal), || {}).map_err(err)?;
     println!(
@@ -104,12 +107,12 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     );
 
     // Rings and receive buffers.
-    let ring_bytes = Controller::<QemuHal>::ring_bytes(RING);
+    let ring_bytes = Controller::<VolatileMmio>::ring_bytes(RING);
     let tx_buf = alloc(ctx, ring_bytes)?;
     let rx_buf = alloc(ctx, ring_bytes)?;
     let pool = alloc(ctx, RX_BUFS * RX_BUF)?;
-    let mut tx = TxQueue::<QemuHal>::new(tx_buf, regs, 0, RING).map_err(err)?;
-    let mut rx = RxQueue::<QemuHal>::new(rx_buf, regs, 0, RING, ctrl.rx_options()).map_err(err)?;
+    let mut tx = TxQueue::new(tx_buf, regs, 0, RING).map_err(err)?;
+    let mut rx = RxQueue::new(rx_buf, regs, 0, RING, ctrl.rx_options()).map_err(err)?;
     block_on(
         ctrl.configure(&ctx.hal, &mut tx, &mut rx, RxMode::default()),
         || {},
@@ -146,7 +149,9 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     // The link: e1000_watchdog_task, polled.
     let t0 = ctx.hal.now();
     loop {
-        match block_on(ctrl.watchdog(&ctx.hal), || {}).map_err(err)? {
+        let (event, _next) =
+            block_on(ctrl.watchdog(&ctx.hal, ctx.hal.now()), || {}).map_err(err)?;
+        match event {
             LinkEvent::Up { speed, duplex } => {
                 println!(
                     "  link up after {:?}: {} Mbps {:?} duplex, flow control {:?}",
@@ -177,11 +182,9 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
         .transmit(&ctx.hal, core::iter::once(seg), TxFlags::default())
         .map_err(|e| Failure::new(false, format_args!("transmit: {e:?}")))?;
     let hal = &ctx.hal;
-    let status = block_on(
-        wait_for(hal, REPLY_WAIT, POLL, || tx.reclaim(hal, &h)),
-        || {},
-    )
-    .map_err(|t| Failure::new(false, format_args!("ARP request never completed: {t}")))?;
+    let Some(status) = poll_for(hal, REPLY_WAIT, || tx.reclaim(hal, &h)) else {
+        fail!("ARP request never completed within {REPLY_WAIT:?}");
+    };
     println!(
         "  ARP request sent: {} descriptor(s), status {status:?}, done in {:?}, {} in flight",
         h.count,
@@ -194,13 +197,9 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     let mut frame = [0u8; RX_BUF];
     let mut others = 0u32;
     let (sha, spa) = loop {
-        let got =
-            block_on(wait_for(hal, REPLY_WAIT, POLL, || rx.receive(hal)), || {}).map_err(|t| {
-                Failure::new(
-                    false,
-                    format_args!("no ARP reply ({others} other frames): {t}"),
-                )
-            })?;
+        let Some(got) = poll_for(hal, REPLY_WAIT, || rx.receive(hal)) else {
+            fail!("no ARP reply within {REPLY_WAIT:?} ({others} other frames)");
+        };
         let slot = got.slot();
         let addr = posted[slot.0 as usize];
         let found = match got {
@@ -279,7 +278,21 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     Ok(())
 }
 
-fn regs_read(ctrl: &Controller<QemuHal>, offset: usize) -> u32 {
+/// Poll `probe` every `POLL` until it yields, for at most `limit`.
+fn poll_for<T>(hal: &QemuHal, limit: Duration, mut probe: impl FnMut() -> Option<T>) -> Option<T> {
+    let t0 = hal.now();
+    loop {
+        if let Some(v) = probe() {
+            return Some(v);
+        }
+        if hal.now() - t0 > limit {
+            return None;
+        }
+        block_on(hal.sleep(POLL), || {});
+    }
+}
+
+fn regs_read(ctrl: &Controller<VolatileMmio>, offset: usize) -> u32 {
     use hw::Mmio;
     ctrl.mmio().read(hw::Reg::<u32>::new(offset))
 }

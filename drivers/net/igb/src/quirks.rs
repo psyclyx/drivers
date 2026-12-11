@@ -9,7 +9,7 @@
 //! manageability) are applied by [`BoardInfo::refine`] once the controller
 //! can read them.
 
-use hw::{PciId, flags};
+use hw::{PciId, PciKey, flags};
 
 use crate::regs::{CtrlExt, Status};
 
@@ -224,9 +224,6 @@ impl BoardInfo {
         }
         self.func = status.get(Status::FUNC) as u8;
         self.arc_subsystem_valid = fwsm_mode != 0;
-        if self.mac.at_least(MacType::I350) {
-            self.quirks = self.quirks.with(Quirks::EEE);
-        }
         self
     }
 
@@ -244,7 +241,7 @@ impl BoardInfo {
 }
 
 /// `PCI_VENDOR_ID_INTEL`.
-pub const VENDOR_INTEL: u16 = 0x8086;
+pub use hw::pci::vendor::INTEL as VENDOR_INTEL;
 
 /// Device ids of `igb_pci_tbl` (`e1000_hw.h`).
 #[allow(missing_docs)]
@@ -377,8 +374,8 @@ pub fn pci_row(id: PciId) -> Option<&'static PciRow> {
 /// `igb_get_invariants_82575()`'s id switch plus the flags `igb_sw_init()`
 /// sets unconditionally (`HAS_MSIX`, `WOL_SUPPORTED`, DMAC on 82580+).
 #[must_use]
-pub fn board_for(id: PciId) -> Option<BoardInfo> {
-    let r = pci_row(id)?;
+pub fn board_for(key: PciKey) -> Option<BoardInfo> {
+    let r = pci_row(key.id)?;
     let mut q = Quirks::HAS_MSIX;
     if matches!(
         r.device,
@@ -413,31 +410,35 @@ mod tests {
     #[test]
     fn table_has_every_linux_row() {
         assert_eq!(PCI_ID_TABLE.len(), 35);
-        let qemu = board_for(PciId::new(VENDOR_INTEL, dev_id::I82576)).unwrap();
+        let qemu = board_for(PciKey::new(PciId::new(VENDOR_INTEL, dev_id::I82576))).unwrap();
         assert_eq!(qemu.mac, MacType::I82576);
         assert_eq!(qemu.media, MediaType::Copper);
         assert!(qemu.quirks.contains(Quirks::HAS_MSIX));
         assert!(!qemu.quirks.contains(Quirks::DMAC));
         assert_eq!(qemu.mac.rar_entries(), 24);
         assert_eq!(qemu.mac.ivar_scheme(), IvarScheme::ColumnMajor);
-        let i210 = board_for(PciId::new(VENDOR_INTEL, dev_id::I210_COPPER_FLASHLESS)).unwrap();
+        let i210 = board_for(PciKey::new(PciId::new(
+            VENDOR_INTEL,
+            dev_id::I210_COPPER_FLASHLESS,
+        )))
+        .unwrap();
         assert!(i210.flashless);
         assert_eq!(i210.mac.rar_entries(), 16);
         assert_eq!(i210.mac.ivar_scheme(), IvarScheme::RowMajor);
         assert!(i210.quirks.contains(Quirks::EEE));
-        let i350 = board_for(PciId::new(VENDOR_INTEL, dev_id::I350_COPPER)).unwrap();
+        let i350 = board_for(PciKey::new(PciId::new(VENDOR_INTEL, dev_id::I350_COPPER))).unwrap();
         assert!(i350.quirks.contains(Quirks::DMAC));
         assert!(i350.mac.has_mailbox());
         assert_eq!(i350.mac.rar_entries(), 32);
-        assert!(board_for(PciId::new(VENDOR_INTEL, 0x10D3)).is_none());
-        assert!(board_for(PciId::new(0x1234, dev_id::I82576)).is_none());
+        assert!(board_for(PciKey::new(PciId::new(VENDOR_INTEL, 0x10D3))).is_none());
+        assert!(board_for(PciKey::new(PciId::new(0x1234, dev_id::I82576))).is_none());
         assert_eq!(Quirks::HAS_MSIX.0, 1 << 13);
         assert_eq!(Quirks::FQTSS.0, 1 << 17);
     }
 
     #[test]
     fn refine_reads_link_mode_and_function() {
-        let b = board_for(PciId::new(VENDOR_INTEL, dev_id::I82576)).unwrap();
+        let b = board_for(PciKey::new(PciId::new(VENDOR_INTEL, dev_id::I82576))).unwrap();
         let r = b.refine(
             CtrlExt(0).with(CtrlExt::LINK_MODE, CtrlExt::LINK_MODE_PCIE_SERDES),
             Status(0).with(Status::FUNC, 1),

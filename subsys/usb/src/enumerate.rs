@@ -13,14 +13,15 @@
 
 use core::time::Duration;
 
-use hw::{DmaBuffer, DmaBytes, Hal, Segment, log};
+use hw::{Barrier, Diag, DmaBuffer, DmaBytes, Segment, Sleep, log};
 
 use crate::config::{Configuration, EndpointInfo as CfgEndpoint, MAX_CONFIG};
 use crate::ctrl::Config;
-use crate::error::{Error, Protocol, Result, Wait};
+use crate::error::{Error, ErrorExt, Fault, Protocol, Result, Wait};
 use crate::host::{DeviceHandle, EndpointInfo, HostController, Topology, TransferError};
 use crate::hub::Hub;
 use crate::lpm::{self, Usb3Lpm};
+use crate::port::{Action, PortMachine};
 use crate::quirks::{Quirks, detect_quirks};
 use crate::wire::bos::{BosDescriptor, BosSet};
 use crate::wire::ch9::{
@@ -42,6 +43,16 @@ pub enum DeviceState {
     Configured,
     /// Gone.
     NotAttached,
+}
+
+hw::staged! {
+    DeviceState {
+        Powered => Attached,
+        Default => Reset,
+        Address => Configured,
+        Configured => Running,
+        NotAttached => Stopped,
+    }
 }
 
 /// An enumerated device: what `struct usb_device` holds that the core
@@ -102,7 +113,7 @@ impl Device {
 
 /// `usb_control_msg` with the `DELAY_CTRL_MSG` pause.
 #[allow(clippy::too_many_arguments)]
-pub async fn control_msg<HC: HostController, H: Hal>(
+pub async fn control_msg<HC: HostController, H: Sleep + Barrier + Diag>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -115,7 +126,7 @@ pub async fn control_msg<HC: HostController, H: Hal>(
     let r = host
         .control(hal, dev.handle, setup, data, timeout)
         .await
-        .map_err(|e| Error::transfer(what, e));
+        .map_err(|e| e.during(what));
     if dev.quirks.contains(Quirks::DELAY_CTRL_MSG) {
         hal.sleep(cfg.timeouts.delay_ctrl_msg).await;
     }
@@ -126,7 +137,7 @@ pub async fn control_msg<HC: HostController, H: Hal>(
 /// error; some devices are flakey", and on a reply whose type byte is
 /// wrong (`-ENODATA`). A timeout is returned at once.
 #[allow(clippy::too_many_arguments)]
-pub async fn get_descriptor<HC: HostController, H: Hal, D: DmaBuffer>(
+pub async fn get_descriptor<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -140,7 +151,7 @@ pub async fn get_descriptor<HC: HostController, H: Hal, D: DmaBuffer>(
     scratch.zero(0, usize::from(size).min(scratch.len()));
     scratch.sync_for_device(0, usize::from(size).min(scratch.len()));
     let setup = SetupPacket::get_descriptor(desc_type, index, 0, size);
-    let mut result: Result<u32> = Err(Error::Protocol(Protocol::NoMaxPacket0));
+    let mut result: Result<u32> = Err(Error::from(Protocol::NoMaxPacket0));
     for _ in 0..cfg.retries.descriptor_read {
         result = control_msg(
             host,
@@ -161,7 +172,7 @@ pub async fn get_descriptor<HC: HostController, H: Hal, D: DmaBuffer>(
                 if n <= 1 || got == desc_type {
                     return Ok(n);
                 }
-                result = Err(Error::Protocol(Protocol::WrongDescriptorType {
+                result = Err(Error::from(Protocol::WrongDescriptorType {
                     expected: desc_type,
                     got,
                 }));
@@ -179,7 +190,7 @@ pub async fn get_descriptor<HC: HostController, H: Hal, D: DmaBuffer>(
 /// type byte (`-EPROTO` otherwise). On the first attempt a timeout on a
 /// high-speed-or-faster device returns at once ("they need a second
 /// reset").
-async fn get_max_packet_size0<HC: HostController, H: Hal, D: DmaBuffer>(
+async fn get_max_packet_size0<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -188,7 +199,7 @@ async fn get_max_packet_size0<HC: HostController, H: Hal, D: DmaBuffer>(
     size: u16,
     first_time: bool,
 ) -> Result<u8> {
-    let mut rc: Result<u8> = Err(Error::Protocol(Protocol::NoMaxPacket0));
+    let mut rc: Result<u8> = Err(Error::from(Protocol::NoMaxPacket0));
     for _ in 0..cfg.retries.get_maxpacket0 {
         scratch.zero(0, usize::from(size));
         scratch.sync_for_device(0, usize::from(size));
@@ -209,7 +220,7 @@ async fn get_max_packet_size0<HC: HostController, H: Hal, D: DmaBuffer>(
         rc = match maxp0 {
             8 | 16 | 32 | 64 | 9 if ty == descriptor::DEVICE => Ok(maxp0),
             _ => match r {
-                Ok(_) => Err(Error::Protocol(Protocol::NoMaxPacket0)),
+                Ok(_) => Err(Error::from(Protocol::NoMaxPacket0)),
                 Err(e) => Err(e),
             },
         };
@@ -229,7 +240,7 @@ async fn get_max_packet_size0<HC: HostController, H: Hal, D: DmaBuffer>(
 /// (`usb_reset_and_verify_device`), `None` for a new one. Returns the
 /// device in the Address state.
 #[allow(clippy::too_many_arguments)]
-pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
+pub async fn port_init<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     hub: &mut Hub,
     host: &mut HC,
     hal: &H,
@@ -271,7 +282,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         && old != speed
         && !(old == Speed::Super && speed > old)
     {
-        log!(hal, Debug, "usb: device reset changed speed!");
+        log!(hal, Debug, "device reset changed speed!");
         return Err(Protocol::SpeedChanged.into());
     }
     let ep0_maxp = match existing {
@@ -281,7 +292,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
     log!(
         hal,
         Info,
-        "usb: {} {} USB device on port {port}",
+        "{} {} USB device on port {port}",
         if initial { "new" } else { "reset" },
         speed.name()
     );
@@ -293,7 +304,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         && !hub.is_root()
         && topology.tt.is_none()
     {
-        log!(hal, Error, "usb: parent hub has no TT");
+        log!(hal, Error, "parent hub has no TT");
         return Err(crate::error::Unsupported::TransactionTranslator.into());
     }
     let do_new_scheme = cfg.policy.use_new_scheme(
@@ -310,7 +321,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         None => host
             .enable_device(hal, topology, speed, t.ctrl_set)
             .await
-            .map_err(|e| Error::transfer(Wait::EnableDevice, e))?,
+            .map_err(|e| e.during(Wait::EnableDevice))?,
     };
     let mut dev = Device {
         handle,
@@ -346,27 +357,27 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
             // hub_enable_device: xHCI Address Device with BSR.
             host.address_device_bsr(hal, handle, t.ctrl_set)
                 .await
-                .map_err(|e| Error::transfer(Wait::EnableDevice, e))?;
+                .map_err(|e| e.during(Wait::EnableDevice))?;
             let r = get_max_packet_size0(host, hal, cfg, &dev, scratch, 64, retries == 0).await;
             if let Ok(m) = r
                 && let Some(d) = existing
                 && m != d.descriptor.max_packet_size0
             {
-                log!(hal, Error, "usb: device reset changed ep0 maxpacket size!");
+                log!(hal, Error, "device reset changed ep0 maxpacket size!");
                 return Err(Protocol::SpeedChanged.into());
             }
             (status, speed) = hub
                 .reset_port(host, hal, cfg, scratch, port, delay, false, Some(handle))
                 .await?;
             if speed != dev.speed {
-                log!(hal, Debug, "usb: device reset changed speed!");
+                log!(hal, Debug, "device reset changed speed!");
                 return Err(Protocol::SpeedChanged.into());
             }
             match r {
                 Ok(m) => maxp0 = m,
                 Err(e) => {
                     if !e.is_gone() {
-                        log!(hal, Error, "usb: device descriptor read/64, error {e}");
+                        log!(hal, Error, "device descriptor read/64, error {e}");
                     }
                     result = Err(e);
                     continue 'retries;
@@ -379,7 +390,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         } else {
             t.set_address
         };
-        let mut addr: Result<u8> = Err(Error::Protocol(Protocol::AddressRejected));
+        let mut addr: Result<u8> = Err(Error::from(Protocol::AddressRejected));
         for op in 0..cfg.retries.set_address {
             if op > 0 {
                 hal.sleep(t.set_address_retry_gap).await;
@@ -387,7 +398,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
             addr = host
                 .address_device(hal, handle, addr_timeout)
                 .await
-                .map_err(|e| Error::transfer(Wait::SetAddress, e));
+                .map_err(|e| e.during(Wait::SetAddress));
             if addr.is_ok() {
                 break;
             }
@@ -395,11 +406,11 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         match addr {
             Ok(a) => {
                 dev.address = a;
-                dev.state = DeviceState::Address;
+                hw::lifecycle::enter(hal, &mut dev.state, DeviceState::Address);
             }
             Err(e) => {
                 if !e.is_gone() {
-                    log!(hal, Error, "usb: device not accepting address, error {e}");
+                    log!(hal, Error, "device not accepting address, error {e}");
                 }
                 return Err(fail(e));
             }
@@ -408,7 +419,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
             log!(
                 hal,
                 Info,
-                "usb: new SuperSpeed{} USB device address {}",
+                "new SuperSpeed{} USB device address {}",
                 if speed == Speed::SuperPlus {
                     " Plus"
                 } else {
@@ -426,7 +437,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         match get_max_packet_size0(host, hal, cfg, &dev, scratch, 8, retries == 0).await {
             Err(e) => {
                 if !e.is_gone() {
-                    log!(hal, Error, "usb: device descriptor read/8, error {e}");
+                    log!(hal, Error, "device descriptor read/8, error {e}");
                 }
                 result = Err(e);
             }
@@ -434,7 +445,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
                 if let Some(d) = existing
                     && m != d.descriptor.max_packet_size0
                 {
-                    log!(hal, Error, "usb: device reset changed ep0 maxpacket size!");
+                    log!(hal, Error, "device reset changed ep0 maxpacket size!");
                     return Err(Protocol::SpeedChanged.into());
                 }
                 maxp0 = m;
@@ -454,7 +465,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
                     )
                     .await
                 {
-                    log!(hal, Debug, "usb: failed set isoch delay, error {e}");
+                    log!(hal, Debug, "failed set isoch delay, error {e}");
                 }
                 result = Ok(());
                 break 'retries;
@@ -470,16 +481,16 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         // Guess was right.
     } else if ep0_max_packet_valid(i, speed) && speed != Speed::Low {
         if speed == Speed::Full {
-            log!(hal, Debug, "usb: ep0 maxpacket = {i}");
+            log!(hal, Debug, "ep0 maxpacket = {i}");
         } else {
-            log!(hal, Warn, "usb: using ep0 maxpacket: {i}");
+            log!(hal, Warn, "using ep0 maxpacket: {i}");
         }
         dev.ep0_max_packet = i;
         host.set_ep0_max_packet(hal, handle, i, t.ctrl_set)
             .await
-            .map_err(|e| Error::transfer(Wait::Ep0MaxPacket, e))?;
+            .map_err(|e| e.during(Wait::Ep0MaxPacket))?;
     } else {
-        log!(hal, Error, "usb: invalid ep0 maxpacket: {maxp0}");
+        log!(hal, Error, "invalid ep0 maxpacket: {maxp0}");
         return Err(Protocol::InvalidEp0MaxPacket(maxp0).into());
     }
 
@@ -498,7 +509,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
     .await
     .inspect_err(|e| {
         if !e.is_gone() {
-            log!(hal, Error, "usb: device descriptor read/all, error {e}");
+            log!(hal, Error, "device descriptor read/all, error {e}");
         }
     })?;
     if n as usize != DeviceDescriptor::SIZE {
@@ -519,7 +530,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         log!(
             hal,
             Error,
-            "usb: got a wrong device descriptor, warm reset device"
+            "got a wrong device descriptor, warm reset device"
         );
         let _ = hub
             .reset_port(
@@ -544,7 +555,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
     dev.persist_enabled =
         crate::quirks::persist_enabled(dev.quirks, dev.is_hub(), cfg.policy.default_persist);
     if !dev.quirks.is_empty() {
-        log!(hal, Debug, "usb: quirks for this device: {:?}", dev.quirks);
+        log!(hal, Debug, "quirks for this device: {:?}", dev.quirks);
     }
     // BOS and LPM.
     if dd.usb_version >= 0x0201 {
@@ -612,7 +623,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
 /// `usb_get_bos_descriptor`: the 5-byte header, then the whole set.
 /// `Ok(None)` with `NO_BOS`, when the device cannot answer, or when the
 /// set is too short (`-ENOMSG` in Linux, which the caller ignores).
-pub async fn get_bos<HC: HostController, H: Hal, D: DmaBuffer>(
+pub async fn get_bos<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -620,7 +631,7 @@ pub async fn get_bos<HC: HostController, H: Hal, D: DmaBuffer>(
     scratch: &mut D,
 ) -> Result<Option<BosSet>> {
     if dev.quirks.contains(Quirks::NO_BOS) {
-        log!(hal, Debug, "usb: skipping BOS descriptor");
+        log!(hal, Debug, "skipping BOS descriptor");
         return Ok(None);
     }
     let n = match get_descriptor(
@@ -642,7 +653,7 @@ pub async fn get_bos<HC: HostController, H: Hal, D: DmaBuffer>(
             log!(
                 hal,
                 Warn,
-                "usb: unable to get BOS descriptor or descriptor too short"
+                "unable to get BOS descriptor or descriptor too short"
             );
             return Ok(None);
         }
@@ -654,7 +665,7 @@ pub async fn get_bos<HC: HostController, H: Hal, D: DmaBuffer>(
         log!(
             hal,
             Warn,
-            "usb: unable to get BOS descriptor or descriptor too short"
+            "unable to get BOS descriptor or descriptor too short"
         );
         return Ok(None);
     };
@@ -680,7 +691,7 @@ pub async fn get_bos<HC: HostController, H: Hal, D: DmaBuffer>(
     )
     .await?;
     if n < u32::from(total) {
-        log!(hal, Warn, "usb: unable to get BOS descriptor set");
+        log!(hal, Warn, "unable to get BOS descriptor set");
         return Ok(None);
     }
     Ok(BosSet::parse(&DmaBytes(&*scratch)))
@@ -701,135 +712,216 @@ pub enum Connect {
 /// port halfway through; after success the `DELAY_INIT` pause and the
 /// bus-powered-hub check. The caller has already disconnected any device
 /// that was on the port.
-#[allow(clippy::too_many_arguments)]
-pub async fn port_connect<HC: HostController, H: Hal, D: DmaBuffer>(
+///
+/// This is the async wrapper over [`PortMachine`]: it performs each
+/// [`Action`] in turn (port reads, change clears, sleeps until the
+/// machine's deadlines, attempts, power steps). An event loop that must
+/// not hold the host for the 2 s debounce drives the machine itself.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub async fn port_connect<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     hub: &mut Hub,
     host: &mut HC,
     hal: &H,
     cfg: &Config,
     scratch: &mut D,
     port: u8,
-    mut status: crate::wire::hub::PortStatus,
+    status: crate::wire::hub::PortStatus,
     change: crate::wire::hub::PortChange,
 ) -> Result<Connect> {
-    use crate::wire::hub::{PortChange, PortStatus};
+    use crate::host::PortOp;
+    use crate::wire::hub::{PortChange, PortStatus, port_feature};
     let t = &cfg.timeouts;
     if !status.connected() || change.any(PortChange::CONNECTION) {
         hub.removed_bits &= !(1 << port);
     }
-    if change.any(PortChange::CONNECTION | PortChange::ENABLE) {
-        match hub.debounce(host, hal, cfg, scratch, port, false).await {
-            Ok(s) => status = s,
-            Err(e) if e.is_gone() => return Err(e),
-            Err(_) => {
-                log!(hal, Error, "usb: port {port} connect-debounce failed");
-                status.0 &= !PortStatus::CONNECTION;
-            }
-        }
-    }
-    if !status.connected() || hub.removed_bits & (1 << port) != 0 {
-        // Switch power back on if the port lost it (a reset root hub).
-        let ss = hub.port_is_superspeed(host, port);
-        if hub.port_power_switchable() && !status.powered(ss) {
-            hub.set_port_power(host, hal, cfg, port, true).await?;
-        }
-        if status.enabled() {
-            hub.disable_port(host, hal, cfg, port).await?;
-        }
-        return Ok(Connect::Nothing);
-    }
     let ss = hub.port_is_superspeed(host, port);
     let unit_load: u16 = if ss { 150 } else { 100 };
-    let tries = cfg.retries.port_init;
-    let mut last = Error::EnumerationFailed;
-    for i in 0..tries {
-        match port_init(hub, host, hal, cfg, scratch, port, i, None).await {
-            Ok(dev) => {
-                let mut dev = dev;
-                if dev.quirks.contains(Quirks::DELAY_INIT) {
-                    hal.sleep(t.delay_init_connect).await;
+    let (mut pm, mut action) =
+        PortMachine::connect(hal.now(), cfg, hub.power_on_good_delay(cfg), status, change);
+    let clear_csc = PortOp::Clear(port_feature::C_CONNECTION);
+    let mut last = Error::Device(Fault::EnumerationFailed);
+    loop {
+        action = match action {
+            Action::Poll {
+                at,
+                clear_connect_change,
+            } => {
+                let r = async {
+                    if clear_connect_change {
+                        hub.port_op(host, hal, cfg, port, clear_csc).await?;
+                    }
+                    sleep_until(hal, at, false).await;
+                    hub.port_status(host, hal, cfg, scratch, port).await
                 }
-                // Consecutive bus-powered hubs aren't reliable.
-                if dev.is_hub() && dev.bus_ma <= unit_load {
-                    let r = control_msg(
-                        host,
-                        hal,
-                        cfg,
-                        &dev,
-                        SetupPacket::get_device_status(),
-                        Some(Segment::new(scratch.bus_addr(), 2)),
-                        t.ctrl_get,
-                        Wait::DeviceStatus,
-                    )
-                    .await;
-                    let self_powered = match r {
-                        Ok(n) if n >= 2 => {
-                            scratch.sync_for_cpu(0, 2);
-                            scratch.read_u16_le(0) & device_status::SELF_POWERED != 0
-                        }
-                        Ok(_) => false,
-                        Err(e) => {
-                            log!(hal, Debug, "usb: get status failed: {e}");
-                            host.disable_device(hal, dev.handle, t.ctrl_set).await.ok();
-                            hub.disable_port(host, hal, cfg, port).await?;
-                            last = e;
-                            continue;
-                        }
-                    };
-                    if !self_powered {
-                        log!(
-                            hal,
-                            Error,
-                            "usb: can't connect bus-powered hub to this port"
-                        );
-                        host.disable_device(hal, dev.handle, t.ctrl_set).await.ok();
-                        hub.disable_port(host, hal, cfg, port).await?;
-                        return Err(Protocol::BusPoweredHubOnBusPower.into());
+                .await;
+                match r {
+                    Ok((s, c)) => pm.on_status(hal.now(), s, c),
+                    Err(e) if e.is_gone() => return Err(e),
+                    // linux: hub_port_debounce() returns the error and
+                    // hub_port_connect() treats it as a failed debounce.
+                    Err(_) => Action::Settled {
+                        status: PortStatus(0),
+                        debounce_failed: true,
+                        clear_connect_change: false,
+                    },
+                }
+            }
+            Action::Settled {
+                status,
+                debounce_failed,
+                clear_connect_change,
+            } => {
+                if clear_connect_change {
+                    match hub.port_op(host, hal, cfg, port, clear_csc).await {
+                        Err(e) if e.is_gone() => return Err(e),
+                        r => hw::ignore(hal, Wait::PortFeature, r),
                     }
                 }
-                dev.state = DeviceState::Address;
-                hub.set_attached(port, true);
-                return Ok(Connect::Device(dev));
-            }
-            Err(e) => {
-                last = e;
-                hub.disable_port(host, hal, cfg, port).await.ok();
-                // -ENOTCONN / -ENOTSUPP: don't retry.
-                if matches!(
-                    e,
-                    Error::Disconnected
-                        | Error::ControllerGone
-                        | Error::Protocol(
-                            Protocol::NotReallySuperSpeed | Protocol::BusPoweredHubOnBusPower
-                        )
-                        | Error::Unsupported(_)
-                ) {
-                    break;
+                if debounce_failed {
+                    log!(hal, Error, "port {port} connect-debounce failed");
                 }
-                // Halfway through: power-cycle the port.
-                if i == (tries - 1) / 2 {
-                    log!(hal, Info, "usb: port {port} attempt power cycle");
-                    hub.set_port_power(host, hal, cfg, port, false).await?;
-                    hal.sleep(hub.power_on_good_delay(cfg) * 2).await;
-                    hub.set_port_power(host, hal, cfg, port, true).await?;
-                    hal.sleep(hub.power_on_good_delay(cfg)).await;
+                if !status.connected() || hub.removed_bits & (1 << port) != 0 {
+                    pm.stop();
+                    // Switch power back on if the port lost it (a reset root hub).
+                    if hub.port_power_switchable() && !status.powered(ss) {
+                        hub.set_port_power(host, hal, cfg, port, true).await?;
+                    }
+                    if status.enabled() {
+                        hub.disable_port(host, hal, cfg, port).await?;
+                    }
+                    return Ok(Connect::Nothing);
+                }
+                pm.start()
+            }
+            Action::Init { attempt } => {
+                match port_init(hub, host, hal, cfg, scratch, port, attempt, None).await {
+                    Ok(mut dev) => {
+                        if dev.quirks.contains(Quirks::DELAY_INIT) {
+                            hal.sleep(t.delay_init_connect).await;
+                        }
+                        // Consecutive bus-powered hubs aren't reliable.
+                        match bus_powered_hub_check(host, hal, cfg, &dev, scratch, unit_load).await
+                        {
+                            Ok(()) => {
+                                pm.on_init(hal.now(), true, false);
+                                hw::lifecycle::enter(hal, &mut dev.state, DeviceState::Address);
+                                hub.set_attached(port, true);
+                                return Ok(Connect::Device(dev));
+                            }
+                            Err(e) => {
+                                let r = host.disable_device(hal, dev.handle, t.ctrl_set).await;
+                                hw::ignore(hal, Wait::DisableDevice, r);
+                                hub.disable_port(host, hal, cfg, port).await?;
+                                if matches!(
+                                    e,
+                                    Error::Device(Fault::Protocol(
+                                        Protocol::BusPoweredHubOnBusPower
+                                    ))
+                                ) {
+                                    return Err(e);
+                                }
+                                last = e;
+                                pm.on_init(hal.now(), false, true)
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        last = e;
+                        let r = hub.disable_port(host, hal, cfg, port).await;
+                        hw::ignore(hal, Wait::PortFeature, r);
+                        // -ENOTCONN / -ENOTSUPP: don't retry.
+                        let retry = !matches!(
+                            e,
+                            Error::Device(
+                                Fault::Disconnected
+                                    | Fault::Protocol(
+                                        Protocol::NotReallySuperSpeed
+                                            | Protocol::BusPoweredHubOnBusPower
+                                    )
+                            ) | Error::Gone
+                                | Error::Unsupported(_)
+                        );
+                        pm.on_init(hal.now(), false, retry)
+                    }
                 }
             }
-        }
+            Action::PowerOff { until } => {
+                log!(hal, Info, "port {port} attempt power cycle");
+                hub.set_port_power(host, hal, cfg, port, false).await?;
+                sleep_until(hal, until, true).await;
+                pm.on_power(hal.now())
+            }
+            Action::PowerOn { until } => {
+                hub.set_port_power(host, hal, cfg, port, true).await?;
+                sleep_until(hal, until, true).await;
+                pm.on_power(hal.now())
+            }
+            Action::GiveUp | Action::Done => break,
+        };
     }
     if !last.is_gone() {
-        log!(
-            hal,
-            Error,
-            "usb: port {port} unable to enumerate USB device"
-        );
+        log!(hal, Error, "port {port} unable to enumerate USB device");
     }
-    hub.disable_port(host, hal, cfg, port).await.ok();
+    let r = hub.disable_port(host, hal, cfg, port).await;
+    hw::ignore(hal, Wait::PortFeature, r);
     Err(if last.is_gone() {
         last
     } else {
-        Error::EnumerationFailed
+        Error::Device(Fault::EnumerationFailed)
     })
+}
+
+/// `hub_port_connect`'s check that a bus-powered hub is not plugged into
+/// a port that cannot power it (`bus_mA <= unit_load`: GET_STATUS must say
+/// self-powered).
+async fn bus_powered_hub_check<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    host: &mut HC,
+    hal: &H,
+    cfg: &Config,
+    dev: &Device,
+    scratch: &mut D,
+    unit_load: u16,
+) -> Result<()> {
+    if !(dev.is_hub() && dev.bus_ma <= unit_load) {
+        return Ok(());
+    }
+    let n = control_msg(
+        host,
+        hal,
+        cfg,
+        dev,
+        SetupPacket::get_device_status(),
+        Some(Segment::new(scratch.bus_addr(), 2)),
+        cfg.timeouts.ctrl_get,
+        Wait::DeviceStatus,
+    )
+    .await
+    .inspect_err(|e| log!(hal, Debug, "get status failed: {e}"))?;
+    let self_powered = n >= 2 && {
+        scratch.sync_for_cpu(0, 2);
+        scratch.read_u16_le(0) & device_status::SELF_POWERED != 0
+    };
+    if !self_powered {
+        log!(hal, Error, "can't connect bus-powered hub to this port");
+        return Err(Protocol::BusPoweredHubOnBusPower.into());
+    }
+    Ok(())
+}
+
+/// Sleep until `at` on the caller's clock. `exact`: keep sleeping when
+/// the sleep returns early (a fixed delay); otherwise one sleep is enough
+/// (a poll: looking early is harmless).
+async fn sleep_until<H: Sleep + ?Sized>(hal: &H, at: hw::Instant, exact: bool) {
+    loop {
+        let now = hal.now();
+        if now >= at {
+            return;
+        }
+        hal.sleep(at.since(now)).await;
+        if !exact {
+            return;
+        }
+    }
 }
 
 /// `usb_get_configuration` for configuration `index`: read 9 bytes (255
@@ -837,7 +929,7 @@ pub async fn port_connect<HC: HostController, H: Hal, D: DmaBuffer>(
 /// `scratch`, with the `DELAY_INIT` pause between. Returns the bytes in
 /// `scratch` to parse. A stall on the first read is Linux's "chopping to
 /// n configs" (`Protocol::NoConfigurations` when `index == 0`).
-pub async fn read_configuration<HC: HostController, H: Hal, D: DmaBuffer>(
+pub async fn read_configuration<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -868,7 +960,7 @@ pub async fn read_configuration<HC: HostController, H: Hal, D: DmaBuffer>(
             log!(
                 hal,
                 Error,
-                "usb: unable to read config index {index} descriptor/start: {e}"
+                "unable to read config index {index} descriptor/start: {e}"
             );
         }
     })?;
@@ -876,7 +968,7 @@ pub async fn read_configuration<HC: HostController, H: Hal, D: DmaBuffer>(
         log!(
             hal,
             Error,
-            "usb: config index {index} descriptor too short (asked for {req_size}, got {n})"
+            "config index {index} descriptor too short (asked for {req_size}, got {n})"
         );
         return Err(Protocol::ShortDescriptor {
             need: 4,
@@ -916,7 +1008,7 @@ pub async fn read_configuration<HC: HostController, H: Hal, D: DmaBuffer>(
             log!(
                 hal,
                 Error,
-                "usb: unable to read config index {index} descriptor/all"
+                "unable to read config index {index} descriptor/all"
             );
         }
     })?;
@@ -925,7 +1017,7 @@ pub async fn read_configuration<HC: HostController, H: Hal, D: DmaBuffer>(
         log!(
             hal,
             Warn,
-            "usb: config index {index} descriptor too short (expected {length}, got {n})"
+            "config index {index} descriptor too short (expected {length}, got {n})"
         );
     }
     Ok(n.min(length))
@@ -1017,7 +1109,12 @@ pub fn choose_configuration(
 /// altsetting 0 on the host (`usb_hcd_alloc_bandwidth`), then send
 /// SET_CONFIGURATION; the device moves to Configured. `Configuration`
 /// must be `config` as parsed from the blob of the chosen descriptor.
-pub async fn set_configuration<HC: HostController, H: Hal, const I: usize, const E: usize>(
+pub async fn set_configuration<
+    HC: HostController,
+    H: Sleep + Barrier + Diag,
+    const I: usize,
+    const E: usize,
+>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1030,7 +1127,7 @@ pub async fn set_configuration<HC: HostController, H: Hal, const I: usize, const
         log!(
             hal,
             Warn,
-            "usb: new config #{value} exceeds power limit by {}mA",
+            "new config #{value} exceeds power limit by {}mA",
             draw - dev.bus_ma
         );
     }
@@ -1047,7 +1144,7 @@ pub async fn set_configuration<HC: HostController, H: Hal, const I: usize, const
     }
     host.configure_endpoints(hal, dev.handle, &eps[..n], cfg.timeouts.ctrl_set)
         .await
-        .map_err(|e| Error::transfer(Wait::ConfigureEndpoints, e))?;
+        .map_err(|e| e.during(Wait::ConfigureEndpoints))?;
     let r = control_msg(
         host,
         hal,
@@ -1062,16 +1159,19 @@ pub async fn set_configuration<HC: HostController, H: Hal, const I: usize, const
     match r {
         Ok(_) => {
             dev.configuration = value;
-            dev.state = DeviceState::Configured;
+            hw::lifecycle::enter(hal, &mut dev.state, DeviceState::Configured);
             Ok(())
         }
         Err(e) => {
             // "All the old state is gone": drop the endpoints again.
-            let _ = host
+            // linux: usb_set_configuration() drops the bandwidth again and
+            // ignores the result.
+            let r = host
                 .configure_endpoints(hal, dev.handle, &[], cfg.timeouts.ctrl_set)
                 .await;
+            hw::ignore(hal, Wait::ConfigureEndpoints, r);
             dev.configuration = 0;
-            dev.state = DeviceState::Address;
+            hw::lifecycle::enter(hal, &mut dev.state, DeviceState::Address);
             Err(e)
         }
     }
@@ -1097,7 +1197,13 @@ pub const fn parse_context(dev: &Device) -> crate::config::ParseContext {
 /// returned [`Configuration`] (class descriptors) are valid until the
 /// caller reuses it. `Protocol::NoConfigurations` when none is usable
 /// ("no configuration chosen from N choices").
-pub async fn configure<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, const E: usize>(
+pub async fn configure<
+    HC: HostController,
+    H: Sleep + Barrier + Diag,
+    D: DmaBuffer,
+    const I: usize,
+    const E: usize,
+>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1121,11 +1227,7 @@ pub async fn configure<HC: HostController, H: Hal, D: DmaBuffer, const I: usize,
             Err(_) => break,
         };
         let Ok(c) = Configuration::<I, E>::parse(&DmaBytes(&*scratch), len, ctx) else {
-            log!(
-                hal,
-                Warn,
-                "usb: config index {index} did not parse, skipping"
-            );
+            log!(hal, Warn, "config index {index} did not parse, skipping");
             continue;
         };
         cands[found] = ConfigCandidate {
@@ -1138,11 +1240,7 @@ pub async fn configure<HC: HostController, H: Hal, D: DmaBuffer, const I: usize,
     }
     let Some(value) = choose_configuration(dev.descriptor.class, dev.bus_ma, &cands[..found])
     else {
-        log!(
-            hal,
-            Error,
-            "usb: no configuration chosen from {found} choices"
-        );
+        log!(hal, Error, "no configuration chosen from {found} choices");
         return Err(Protocol::NoConfigurations.into());
     };
     let pick = cands[..found]
@@ -1151,7 +1249,7 @@ pub async fn configure<HC: HostController, H: Hal, D: DmaBuffer, const I: usize,
         .unwrap_or(0);
     let len = read_configuration(host, hal, cfg, dev, scratch, indices[pick]).await?;
     let config = Configuration::<I, E>::parse(&DmaBytes(&*scratch), len, ctx)
-        .map_err(|_| Error::Protocol(Protocol::InvalidConfiguration))?;
+        .map_err(|_| Error::from(Protocol::InvalidConfiguration))?;
     set_configuration(host, hal, cfg, dev, &config).await?;
     Ok(config)
 }
@@ -1170,7 +1268,12 @@ fn to_host_ep(e: &CfgEndpoint) -> EndpointInfo {
 /// `current` is the altsetting each interface is on, indexed like
 /// `config.interfaces()` by interface number (`None` = altsetting 0).
 #[allow(clippy::too_many_arguments)]
-pub async fn set_interface<HC: HostController, H: Hal, const I: usize, const E: usize>(
+pub async fn set_interface<
+    HC: HostController,
+    H: Sleep + Barrier + Diag,
+    const I: usize,
+    const E: usize,
+>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1184,10 +1287,7 @@ pub async fn set_interface<HC: HostController, H: Hal, const I: usize, const E: 
         if alternate == 0 {
             return Ok(());
         }
-        return Err(Error::Transfer {
-            error: TransferError::Stall,
-            during: Wait::SetInterface,
-        });
+        return Err(TransferError::Stall.during(Wait::SetInterface));
     }
     if config.interface(interface, alternate).is_none() {
         return Err(crate::error::Invalid::Endpoint(interface).into());
@@ -1207,7 +1307,7 @@ pub async fn set_interface<HC: HostController, H: Hal, const I: usize, const E: 
     }
     host.configure_endpoints(hal, dev.handle, &eps[..n], cfg.timeouts.ctrl_set)
         .await
-        .map_err(|e| Error::transfer(Wait::ConfigureEndpoints, e))?;
+        .map_err(|e| e.during(Wait::ConfigureEndpoints))?;
     let r = control_msg(
         host,
         hal,
@@ -1232,7 +1332,7 @@ pub async fn set_interface<HC: HostController, H: Hal, const I: usize, const E: 
 
 /// `usb_clear_halt`: CLEAR_FEATURE(ENDPOINT_HALT) on the device, then the
 /// host's endpoint reset (`usb_reset_endpoint`).
-pub async fn clear_halt<HC: HostController, H: Hal>(
+pub async fn clear_halt<HC: HostController, H: Sleep + Barrier + Diag>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1252,7 +1352,7 @@ pub async fn clear_halt<HC: HostController, H: Hal>(
     .await?;
     host.reset_endpoint(hal, dev.handle, endpoint, cfg.timeouts.ctrl_set)
         .await
-        .map_err(|e| Error::transfer(Wait::ClearHalt, e))
+        .map_err(|e| e.during(Wait::ClearHalt))
 }
 
 /// `usb_string`: read string `index` into `scratch` (the descriptor,
@@ -1260,7 +1360,7 @@ pub async fn clear_halt<HC: HostController, H: Hal>(
 /// descriptor 0 for the language id first (`usb_get_langid`), defaulting
 /// to English when the device's table is malformed and giving up on
 /// strings entirely (`string_langid = Some(0)`) when it cannot be read.
-pub async fn get_string<HC: HostController, H: Hal, D: DmaBuffer>(
+pub async fn get_string<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1277,16 +1377,16 @@ pub async fn get_string<HC: HostController, H: Hal, D: DmaBuffer>(
                 scratch.sync_for_cpu(0, 4);
                 dev.string_langid = Some(scratch.read_u16_le(2));
             }
-            Ok(_) | Err(Error::Protocol(Protocol::WrongDescriptorType { .. })) => {
+            Ok(_) | Err(Error::Device(Fault::Protocol(Protocol::WrongDescriptorType { .. }))) => {
                 log!(
                     hal,
                     Error,
-                    "usb: language id specifier not provided by device, defaulting to English"
+                    "language id specifier not provided by device, defaulting to English"
                 );
                 dev.string_langid = Some(StringDescriptor::LANGID_ENGLISH_US);
             }
             Err(e) => {
-                log!(hal, Info, "usb: string descriptor 0 read error: {e}");
+                log!(hal, Info, "string descriptor 0 read error: {e}");
                 dev.string_langid = Some(0);
                 return Err(e);
             }
@@ -1294,10 +1394,7 @@ pub async fn get_string<HC: HostController, H: Hal, D: DmaBuffer>(
     }
     let langid = dev.string_langid.unwrap_or(0);
     if langid == 0 {
-        return Err(Error::Transfer {
-            error: TransferError::Stall,
-            during: Wait::StringDescriptor,
-        });
+        return Err(TransferError::Stall.during(Wait::StringDescriptor));
     }
     string_sub(host, hal, cfg, dev, scratch, langid, index).await
 }
@@ -1305,7 +1402,7 @@ pub async fn get_string<HC: HostController, H: Hal, D: DmaBuffer>(
 /// `usb_string_sub`: try 255 bytes (unless `STRING_FETCH_255`), then the
 /// length byte and exactly that many; trim to `bLength` and an even
 /// count.
-async fn string_sub<HC: HostController, H: Hal, D: DmaBuffer>(
+async fn string_sub<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1314,10 +1411,7 @@ async fn string_sub<HC: HostController, H: Hal, D: DmaBuffer>(
     langid: u16,
     index: u8,
 ) -> Result<usize> {
-    let mut rc: Result<u32> = Err(Error::Transfer {
-        error: TransferError::Stall,
-        during: Wait::StringDescriptor,
-    });
+    let mut rc: Result<u32> = Err(TransferError::Stall.during(Wait::StringDescriptor));
     if !dev.quirks.contains(Quirks::STRING_FETCH_255) {
         rc = get_string_raw(host, hal, cfg, dev, scratch, langid, index, 255).await;
     }
@@ -1357,7 +1451,7 @@ async fn string_sub<HC: HostController, H: Hal, D: DmaBuffer>(
 /// `usb_get_string`: three attempts, retrying on a zero-length reply or a
 /// stall, and on a wrong type byte (`-ENODATA`).
 #[allow(clippy::too_many_arguments)]
-async fn get_string_raw<HC: HostController, H: Hal, D: DmaBuffer>(
+async fn get_string_raw<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1371,10 +1465,7 @@ async fn get_string_raw<HC: HostController, H: Hal, D: DmaBuffer>(
     if size == 0 {
         return Err(crate::error::Invalid::BufferTooSmall { need: 2, have: 0 }.into());
     }
-    let mut result: Result<u32> = Err(Error::Protocol(Protocol::ShortDescriptor {
-        need: 2,
-        got: 0,
-    }));
+    let mut result: Result<u32> = Err(Error::from(Protocol::ShortDescriptor { need: 2, got: 0 }));
     for _ in 0..cfg.retries.descriptor_read {
         result = control_msg(
             host,
@@ -1409,14 +1500,14 @@ async fn get_string_raw<HC: HostController, H: Hal, D: DmaBuffer>(
 
 /// `usb_disconnect` as the core sees it: release the HCD's device and
 /// forget the port's child. The caller stops using `dev` afterwards.
-pub async fn disconnect<HC: HostController, H: Hal>(
+pub async fn disconnect<HC: HostController, H: Sleep + Barrier + Diag>(
     hub: &mut Hub,
     host: &mut HC,
     hal: &H,
     cfg: &Config,
     dev: &mut Device,
 ) -> Result<()> {
-    dev.state = DeviceState::NotAttached;
+    hw::lifecycle::enter(hal, &mut dev.state, DeviceState::NotAttached);
     let port = if hub.is_root() {
         dev.topology.root_port
     } else {
@@ -1425,7 +1516,7 @@ pub async fn disconnect<HC: HostController, H: Hal>(
     hub.set_attached(port, false);
     host.disable_device(hal, dev.handle, cfg.timeouts.ctrl_set)
         .await
-        .map_err(|e| Error::transfer(Wait::EnableDevice, e))
+        .map_err(|e| e.during(Wait::EnableDevice))
 }
 
 /// Linux `descriptors_changed`'s device-descriptor half: did the device

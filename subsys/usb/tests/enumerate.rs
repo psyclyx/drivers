@@ -168,7 +168,7 @@ fn address_failures_exhaust_retries() {
         w.host.inject(Fault::AddressFails);
     }
     let r = w.bring_up();
-    assert_eq!(r.unwrap_err(), Error::EnumerationFailed);
+    assert_eq!(r.unwrap_err(), Error::Device(usb::Fault::EnumerationFailed));
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn a_vanished_host_reports_controller_gone() {
     w.attach(1, hs_storage(8));
     w.host.vanish();
     let r = w.bring_up();
-    assert!(r.unwrap_err().is_gone());
+    assert!(usb::ErrorExt::is_gone(&r.unwrap_err()));
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn no_configuration_is_a_protocol_error() {
     dev.descriptor.num_configurations = 0;
     assert_eq!(
         enumerate::num_configurations(&dev),
-        Err(Error::Protocol(Protocol::NoConfigurations))
+        Err(Error::from(Protocol::NoConfigurations))
     );
     dev.quirks = usb::Quirks::FORCE_ONE_CONFIG;
     assert_eq!(enumerate::num_configurations(&dev), Ok(1));

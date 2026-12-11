@@ -7,8 +7,9 @@
 
 use hw::{Bits, BusAddr};
 
-use crate::quirks::glob_match;
-use crate::regs::port_base;
+use crate::quirks::{Quirks, glob_match, mask_caps};
+use crate::regs::{Cap, Cap2};
+use crate::regs::{PORT_CMD, PORT_CMD_ISSUE, PORT_STRIDE, port_base, port_offset};
 use crate::wire::ata::{NcqErrorLog, TrimRange, read_write_dma, read_write_fpdma, trim_pages_for};
 use crate::wire::cmd::{CmdHeader, CmdHeaderFields, PRDT_MAX_BYTES, PrdtEntry, PrdtError};
 use crate::wire::fis::{D2hFis, H2dFis, SdbFis};
@@ -287,19 +288,29 @@ fn ncq_error_log_roundtrip() {
     assert!(NcqErrorLog::parse(&NcqErrorLog::encode(tag, &tf, true)).is_none());
 }
 
-/// Port block addressing, and the slot mask `Port::reserve` draws from
-/// (`hw::Bits::low_mask`): exactly `slots` low bits for 1..=32.
+/// Port block addressing: the window a port addresses its `PORT_*`
+/// registers through lands on `__ahci_port_base()`, and the slot set a
+/// `Port` reserves from (`TagSet::with_count`) is exactly `slots` low bits
+/// for 1..=32.
 #[kani::proof]
 fn port_base_and_slot_mask() {
     let n: usize = kani::any();
     kani::assume(n < 32);
     assert_eq!(port_base(n), 0x100 + n * 0x80);
     assert!(port_base(n) + 0x80 <= 0x1100);
+    assert_eq!(port_offset(n) + PORT_CMD.offset, port_base(n) + 0x18);
+    assert_eq!(
+        PORT_CMD_ISSUE.at(n, PORT_STRIDE).offset,
+        port_base(n) + 0x38
+    );
     let slots: u8 = kani::any();
     kani::assume(slots >= 1 && slots <= 32);
     let m = u32::low_mask(u32::from(slots));
     assert_eq!(m.count_ones(), slots as u32);
-    assert_eq!(m.trailing_ones(), slots as u32);
+    assert_eq!(
+        hw::tags::TagSet::<u32>::with_count(u32::from(slots)).usable(),
+        m
+    );
     // The lowest free slot is the one `reserve` hands out.
     let reserved: u32 = kani::any();
     let free = !reserved & m;
@@ -338,4 +349,55 @@ fn glob_literal_and_star() {
     assert!(glob_match(b"*", &s));
     assert!(glob_match(b"??*", &s));
     assert!(!glob_match(b"?????", &s));
+}
+
+/// `CAP_MASKS` applied by `mask_caps` is `ahci_save_initial_config()`'s
+/// if-chain for every `CAP`, `CAP2` and quirk set, up to `NO_DEVSLP`
+/// clearing `SADM` when `SDS` is already clear (nothing reads `SADM`
+/// without `SDS`).
+#[kani::proof]
+#[kani::unwind(12)]
+fn cap_masks_match_linux_chain() {
+    let cap = Cap(kani::any());
+    let cap2 = Cap2(kani::any());
+    let q = Quirks(kani::any());
+    let (c, c2) = mask_caps(cap, cap2, q);
+    let mut lc = cap;
+    let mut lc2 = cap2;
+    if lc.is_set(Cap::S64A) && q.contains(Quirks::BIT32_ONLY) {
+        lc = lc.without(Cap::S64A);
+    }
+    if lc.is_set(Cap::SNCQ) && q.contains(Quirks::NO_NCQ) {
+        lc = lc.without(Cap::SNCQ);
+    }
+    if !lc.is_set(Cap::SNCQ) && q.contains(Quirks::YES_NCQ) {
+        lc = lc.with(Cap::SNCQ, 1);
+    }
+    if lc.is_set(Cap::SPM) && q.contains(Quirks::NO_PMP) {
+        lc = lc.without(Cap::SPM);
+    }
+    if lc.is_set(Cap::SSNTF) && q.contains(Quirks::NO_SNTF) {
+        lc = lc.without(Cap::SSNTF);
+    }
+    if lc2.is_set(Cap2::SDS) && q.contains(Quirks::NO_DEVSLP) {
+        lc2 = lc2.without(Cap2::SDS).without(Cap2::SADM);
+    }
+    if !lc.is_set(Cap::FBSS) && q.contains(Quirks::YES_FBS) {
+        lc = lc.with(Cap::FBSS, 1);
+    }
+    if lc.is_set(Cap::FBSS) && q.contains(Quirks::NO_FBS) {
+        lc = lc.without(Cap::FBSS);
+    }
+    if !lc.is_set(Cap::SALP) && q.contains(Quirks::YES_ALPM) {
+        lc = lc.with(Cap::SALP, 1);
+    }
+    if lc.is_set(Cap::SXS) && q.contains(Quirks::NO_SXS) {
+        lc = lc.without(Cap::SXS);
+    }
+    assert_eq!(c, lc);
+    if q.contains(Quirks::NO_DEVSLP) && !cap2.is_set(Cap2::SDS) {
+        assert_eq!(c2, lc2.without(Cap2::SADM));
+    } else {
+        assert_eq!(c2, lc2);
+    }
 }

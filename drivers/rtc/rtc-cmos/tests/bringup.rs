@@ -11,7 +11,7 @@ use rtc_cmos::regs::{
     RTC_HOURS, RTC_HOURS_ALARM, RTC_INTR_FLAGS, RTC_MINUTES, RTC_MINUTES_ALARM, RTC_MONTH,
     RTC_SECONDS, RTC_SECONDS_ALARM, RTC_SET, RTC_VALID, RTC_YEAR,
 };
-use rtc_cmos::{AlarmRange, Config, Encoding, Error, Invalid, RtcTime, Unsupported};
+use rtc_cmos::{AlarmRange, Config, Controller, Encoding, Error, Invalid, RtcTime, Unsupported};
 use rtc_cmos_model::ModelConfig;
 
 #[test]
@@ -20,7 +20,7 @@ fn attach_writes_nothing_but_the_index_for_register_d() {
     let trace = sim.trace();
     assert_eq!(ops(&trace), vec![Op::Rd(RTC_VALID, 0x80)]);
     assert!(ctrl.is_valid());
-    assert_eq!(*ctrl.config(), Config::default_pc());
+    assert_eq!(*ctrl.config(), Config::pc());
     assert_eq!(
         ctrl.encoding(),
         Encoding {
@@ -35,8 +35,8 @@ fn read_time_is_mc146818_get_time_in_linux_order() {
     let (sim, ctrl) = world(ModelConfig::default());
     sim.clear_trace();
     let t = sim.run(ctrl.read_time(&sim)).unwrap();
-    assert_eq!(t, RtcTime::civil(2024, 11, 14, 12, 34, 56));
-    assert_eq!(t.to_time64(), START);
+    assert_eq!(t, RtcTime::new(2024, 11, 14, 12, 34, 56));
+    assert_eq!(t.to_secs(), START);
     // mc146818_avoid_UIP: seconds, A (UIP), seconds; the callback:
     // minutes, hours, mday, month, year, century, control; then A and
     // seconds again.
@@ -66,7 +66,7 @@ fn bring_up_and_the_clock_runs() {
     let t0 = bring_up(&sim, &ctrl);
     sim.advance(ms(90_500));
     let t1 = sim.run(ctrl.read_time(&sim)).unwrap();
-    assert_eq!(t1.to_time64() - t0.to_time64(), 90);
+    assert_eq!(t1.to_secs() - t0.to_secs(), 90);
 }
 
 #[test]
@@ -79,14 +79,14 @@ fn read_time_waits_out_the_update_window() {
     let waited = sim.now().since(t0);
     assert!(waited >= ms(1), "{waited:?}");
     assert!(waited < ms(3), "{waited:?}");
-    assert_eq!(t.to_time64(), START + 1, "read after the update");
+    assert_eq!(t.to_secs(), START + 1, "read after the update");
 }
 
 #[test]
 fn set_time_is_mc146818_set_time_in_linux_order() {
     let (sim, ctrl) = world(ModelConfig::default());
     sim.clear_trace();
-    let t = RtcTime::civil(2031, 2, 3, 4, 5, 6);
+    let t = RtcTime::new(2031, 2, 3, 4, 5, 6);
     ctrl.set_time(&t).unwrap();
     let w = reg_writes(&sim.trace());
     // B | SET, A | DIV_RESET2, year first ... seconds last, century, then
@@ -114,15 +114,15 @@ fn set_time_is_mc146818_set_time_in_linux_order() {
         .filter(|o| matches!(o, Op::Rd(RTC_CONTROL, _)))
         .count();
     assert_eq!(reads_b, 2);
-    assert_eq!(sim.with_device(|m, _| m.time()), t.to_time64());
+    assert_eq!(sim.with_device(|m, _| m.time()), t.to_secs());
     assert_eq!(sim.run(ctrl.read_time(&sim)).unwrap(), t);
     // The first update is a full second after the seconds write.
     sim.advance(ms(900));
     assert_eq!(sim.run(ctrl.read_time(&sim)).unwrap(), t);
     sim.advance(ms(110));
     assert_eq!(
-        sim.run(ctrl.read_time(&sim)).unwrap().to_time64(),
-        t.to_time64() + 1
+        sim.run(ctrl.read_time(&sim)).unwrap().to_secs(),
+        t.to_secs() + 1
     );
 }
 
@@ -130,17 +130,17 @@ fn set_time_is_mc146818_set_time_in_linux_order() {
 fn amd_register_a_clears_bank_select_instead_of_resetting_divider() {
     let cfg = Config {
         amd_register_a: true,
-        ..Config::default_pc()
+        ..Config::pc()
     };
     let (sim, ctrl) = world_with(
         ModelConfig {
             divider: 0x30,
             ..ModelConfig::default()
         },
-        &cfg,
+        cfg,
     );
     sim.clear_trace();
-    ctrl.set_time(&RtcTime::civil(2025, 1, 1, 0, 0, 0)).unwrap();
+    ctrl.set_time(&RtcTime::new(2025, 1, 1, 0, 0, 0)).unwrap();
     let w = reg_writes(&sim.trace());
     assert_eq!(w[1], (RTC_FREQ_SELECT, 0x20), "0x30 & !RTC_AMD_BANK_SELECT");
     assert_eq!(*w.last().unwrap(), (RTC_FREQ_SELECT, 0x30));
@@ -150,14 +150,14 @@ fn amd_register_a_clears_bank_select_instead_of_resetting_divider() {
 fn binary_mode_reads_and_writes_binary() {
     let cfg = Config {
         always_bcd: false,
-        ..Config::default_pc()
+        ..Config::pc()
     };
     let (sim, ctrl) = world_with(
         ModelConfig {
             binary: true,
             ..ModelConfig::default()
         },
-        &cfg,
+        cfg,
     );
     assert_eq!(
         ctrl.encoding(),
@@ -168,10 +168,10 @@ fn binary_mode_reads_and_writes_binary() {
     );
     assert_eq!(
         sim.run(ctrl.read_time(&sim)).unwrap(),
-        RtcTime::civil(2024, 11, 14, 12, 34, 56)
+        RtcTime::new(2024, 11, 14, 12, 34, 56)
     );
     sim.clear_trace();
-    ctrl.set_time(&RtcTime::civil(2042, 12, 31, 23, 59, 58))
+    ctrl.set_time(&RtcTime::new(2042, 12, 31, 23, 59, 58))
         .unwrap();
     let w = reg_writes(&sim.trace());
     assert!(w.contains(&(RTC_YEAR, 42)));
@@ -180,7 +180,7 @@ fn binary_mode_reads_and_writes_binary() {
     sim.advance(ms(2500));
     assert_eq!(
         sim.run(ctrl.read_time(&sim)).unwrap(),
-        RtcTime::civil(2043, 1, 1, 0, 0, 0)
+        RtcTime::new(2043, 1, 1, 0, 0, 0)
     );
 }
 
@@ -194,13 +194,13 @@ fn twelve_hour_mode_decodes_pm_and_refuses_alarms() {
     let t = sim.run(ctrl.read_time(&sim)).unwrap();
     assert_eq!(t.hour, 23);
     sim.clear_trace();
-    ctrl.set_time(&RtcTime::civil(2024, 11, 14, 0, 30, 0))
+    ctrl.set_time(&RtcTime::new(2024, 11, 14, 0, 30, 0))
         .unwrap();
     // Midnight is 12 AM.
     assert!(reg_writes(&sim.trace()).contains(&(RTC_HOURS, 0x12)));
     assert_eq!(sim.run(ctrl.read_time(&sim)).unwrap().hour, 0);
     // cmos_do_probe: "only 24-hr supported".
-    let at = RtcTime::civil(2024, 11, 14, 1, 0, 0);
+    let at = RtcTime::new(2024, 11, 14, 1, 0, 0);
     assert_eq!(
         sim.run(ctrl.set_alarm(&sim, &at, true)),
         Err(Unsupported::Alarm12Hour.into())
@@ -220,30 +220,29 @@ fn without_a_century_register_years_are_1970_to_2069() {
             century_reg: None,
             ..ModelConfig::default()
         },
-        &cfg,
+        cfg,
     );
     sim.clear_trace();
     let t = sim.run(ctrl.read_time(&sim)).unwrap();
-    assert_eq!(t.full_year(), 2024);
+    assert_eq!(t.year, 2024);
     assert!(!indices(&sim.trace()).contains(&PC_CENTURY_REG));
     assert_eq!(
-        ctrl.set_time(&RtcTime::civil(2070, 1, 1, 0, 0, 0)),
-        Err(Invalid::Year(170).into())
+        ctrl.set_time(&RtcTime::new(2070, 1, 1, 0, 0, 0)),
+        Err(Invalid::Year(2070).into())
     );
-    ctrl.set_time(&RtcTime::civil(1999, 12, 31, 0, 0, 0))
-        .unwrap();
-    assert_eq!(sim.run(ctrl.read_time(&sim)).unwrap().full_year(), 1999);
+    ctrl.set_time(&RtcTime::new(1999, 12, 31, 0, 0, 0)).unwrap();
+    assert_eq!(sim.run(ctrl.read_time(&sim)).unwrap().year, 1999);
 }
 
 #[test]
 fn century_register_carries_past_2069() {
     let (sim, ctrl) = world(ModelConfig::default());
-    let t = RtcTime::civil(2099, 6, 1, 0, 0, 0);
+    let t = RtcTime::new(2099, 6, 1, 0, 0, 0);
     ctrl.set_time(&t).unwrap();
     assert_eq!(sim.run(ctrl.read_time(&sim)).unwrap(), t);
     assert_eq!(
-        ctrl.set_time(&RtcTime::civil(2156, 1, 1, 0, 0, 0)),
-        Err(Invalid::Year(256).into())
+        ctrl.set_time(&RtcTime::new(2156, 1, 1, 0, 0, 0)),
+        Err(Invalid::Year(2156).into())
     );
 }
 
@@ -251,11 +250,11 @@ fn century_register_carries_past_2069() {
 fn nmi_bit_rides_on_every_index_write() {
     let cfg = Config {
         nmi_mask: 0x80,
-        ..Config::default_pc()
+        ..Config::pc()
     };
-    let (sim, ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, ctrl) = world_with(ModelConfig::default(), cfg);
     bring_up(&sim, &ctrl);
-    ctrl.set_time(&RtcTime::civil(2030, 1, 1, 0, 0, 0)).unwrap();
+    ctrl.set_time(&RtcTime::new(2030, 1, 1, 0, 0, 0)).unwrap();
     ctrl.nvram_write(0, 1).unwrap();
     let idx = writes(&sim.trace(), 0);
     assert!(idx.len() > 10, "{idx:?}");
@@ -263,7 +262,7 @@ fn nmi_bit_rides_on_every_index_write() {
     // The model ignores the bit; the time still landed.
     assert_eq!(
         sim.run(ctrl.read_time(&sim)).unwrap(),
-        RtcTime::civil(2030, 1, 1, 0, 0, 0)
+        RtcTime::new(2030, 1, 1, 0, 0, 0)
     );
 }
 
@@ -271,7 +270,7 @@ fn nmi_bit_rides_on_every_index_write() {
 fn alarm_is_cmos_set_alarm_and_fires_once() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     let now = bring_up(&sim, &ctrl);
-    let at = RtcTime::from_time64(now.to_time64() + 3);
+    let at = RtcTime::from_secs(now.to_secs() + 3);
     sim.clear_trace();
     sim.run(ctrl.set_alarm(&sim, &at, true)).unwrap();
     // After the time read: AIE off, hours, minutes, seconds, AIE on.
@@ -290,7 +289,7 @@ fn alarm_is_cmos_set_alarm_and_fires_once() {
     let a = sim.run(ctrl.read_alarm(&sim)).unwrap();
     assert!(a.enabled);
     assert_eq!(
-        (a.time.hour, a.time.min, a.time.sec, a.time.mday),
+        (a.time.hour, a.time.min, a.time.sec, a.time.day),
         (Some(12), Some(34), Some(59), None)
     );
 
@@ -298,7 +297,7 @@ fn alarm_is_cmos_set_alarm_and_fires_once() {
     assert!(!sim.irq_asserted());
     sim.advance(ms(1000));
     assert!(sim.irq_asserted());
-    let st = ctrl.handle_irq();
+    let st = ctrl.take_irq();
     assert!(st.alarm && st.irqf && st.is_intr(), "{st:?}");
     assert!(!st.update, "UIE is off: UF masked");
     assert!(!sim.irq_asserted());
@@ -312,7 +311,7 @@ fn alarm_is_cmos_set_alarm_and_fires_once() {
 fn alarm_range_follows_the_fadt_registers() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     let now = bring_up(&sim, &ctrl);
-    let two_days = RtcTime::from_time64(now.to_time64() + 2 * 86_400);
+    let two_days = RtcTime::from_secs(now.to_secs() + 2 * 86_400);
     assert_eq!(
         sim.run(ctrl.set_alarm(&sim, &two_days, true)),
         Err(Invalid::AlarmTooFar {
@@ -331,7 +330,7 @@ fn alarm_range_follows_the_fadt_registers() {
             mon_alarm_reg: Some(0x7e),
             ..ModelConfig::default()
         },
-        &cfg,
+        cfg,
     );
     sim.clear_trace();
     sim.run(ctrl.set_alarm(&sim, &two_days, true)).unwrap();
@@ -340,13 +339,13 @@ fn alarm_range_follows_the_fadt_registers() {
     assert!(w.contains(&(0x7e, 0x11)), "{w:x?}");
     let a = sim.run(ctrl.read_alarm(&sim)).unwrap();
     assert_eq!(
-        (a.time.mday, a.time.mon),
-        (Some(16), Some(10)),
-        "tm_mon is 0-based"
+        (a.time.day, a.time.month),
+        (Some(16), Some(11)),
+        "months are 1-based"
     );
-    let far = RtcTime::from_time64(now.to_time64() + 300 * 86_400);
+    let far = RtcTime::from_secs(now.to_secs() + 300 * 86_400);
     sim.run(ctrl.set_alarm(&sim, &far, false)).unwrap();
-    let too_far = RtcTime::from_time64(now.to_time64() + 400 * 86_400);
+    let too_far = RtcTime::from_secs(now.to_secs() + 400 * 86_400);
     assert!(matches!(
         sim.run(ctrl.set_alarm(&sim, &too_far, false)),
         Err(Error::Invalid(Invalid::AlarmTooFar {
@@ -376,7 +375,7 @@ fn periodic_and_update_interrupts() {
     assert!(matches!(o[3], Op::Rd(RTC_INTR_FLAGS, _)));
     sim.advance(ms(2));
     assert!(sim.irq_asserted());
-    let st = ctrl.handle_irq();
+    let st = ctrl.take_irq();
     assert!(st.periodic && !st.alarm && st.is_intr(), "{st:?}");
 
     ctrl.periodic_irq_enable(false);
@@ -385,7 +384,7 @@ fn periodic_and_update_interrupts() {
     ctrl.update_irq_enable(true);
     sim.advance(ms(1001));
     assert!(sim.irq_asserted());
-    let st = ctrl.handle_irq();
+    let st = ctrl.take_irq();
     assert!(st.update && !st.periodic, "{st:?}");
     ctrl.update_irq_enable(false);
     sim.advance(ms(1001));
@@ -417,14 +416,14 @@ fn nvram_reads_writes_and_skips_rtc_registers() {
 fn nvram_bank2_with_256_bytes() {
     let cfg = Config {
         address_space: 256,
-        ..Config::default_pc()
+        ..Config::pc()
     };
     let (sim, ctrl) = world_with(
         ModelConfig {
             nvram_size: 256,
             ..ModelConfig::default()
         },
-        &cfg,
+        cfg,
     );
     ctrl.nvram_write(200, 0x5a).unwrap();
     assert_eq!(sim.with_device(|m, _| m.ram()[214]), 0x5a);
@@ -435,4 +434,60 @@ fn nvram_bank2_with_256_bytes() {
     // does not have.
     let (_, small) = world(ModelConfig::default());
     assert_eq!(small.nvram_read(200), Err(Unsupported::Bank2.into()));
+}
+
+#[test]
+fn irq_handle_acknowledges_and_the_controller_applies() {
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    let now = bring_up(&sim, &ctrl);
+    let at = RtcTime::from_secs(now.to_secs() + 2);
+    sim.run(ctrl.set_alarm(&sim, &at, true)).unwrap();
+    assert_eq!(ctrl.alarm_expires(), Some(at.to_secs()));
+    let irq = ctrl.irq_handle();
+    sim.advance(ms(2500));
+    assert!(sim.irq_asserted());
+    let st = irq.take_irq();
+    assert!(st.alarm && st.is_intr());
+    assert!(!sim.irq_asserted(), "acknowledged and AIE cleared");
+    assert_eq!(ctrl.alarm_expires(), Some(at.to_secs()), "not applied yet");
+    ctrl.on_irq(st);
+    assert_eq!(ctrl.alarm_expires(), None);
+}
+
+/// Registers that are `Sync` (unlike `ArrayMmio`): `read_time` borrows the
+/// controller, so its future is `Send` iff `M: Sync`.
+struct SyncRegs;
+impl hw::Mmio for SyncRegs {
+    fn read32(&self, _: usize) -> u32 {
+        0
+    }
+    fn write32(&self, _: usize, _: u32) {}
+    fn read16(&self, _: usize) -> u16 {
+        0
+    }
+    fn write16(&self, _: usize, _: u16) {}
+    fn read8(&self, _: usize) -> u8 {
+        0
+    }
+    fn write8(&self, _: usize, _: u8) {}
+}
+
+#[test]
+fn control_futures_are_send() {
+    let mut rtc = Controller::new(SyncRegs, Config::pc()).unwrap();
+    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
+    let read = rtc.read_time(&hal);
+    hw::testing::assert_send(&read);
+    // The README records these (debug build).
+    assert!(
+        size_of_val(&read) <= 1024,
+        "read_time {}",
+        size_of_val(&read)
+    );
+    println!("read_time future: {} bytes", size_of_val(&read));
+    drop(read);
+    let at = RtcTime::new(2030, 1, 1, 0, 0, 0);
+    let set = rtc.set_alarm(&hal, &at, true);
+    hw::testing::assert_send(&set);
+    println!("set_alarm future: {} bytes", size_of_val(&set));
 }

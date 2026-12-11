@@ -1,31 +1,39 @@
 //! The control path: configuration, the command channel and the
 //! controller bring-up of `net/bluetooth/hci_sync.c`, and the
-//! discovery/connection procedures, as `async fn`s on [`Controller`].
+//! discovery/connection procedures, on [`Control`].
+//!
+//! The command channel is a sync pair ([`Control::submit`] encodes a
+//! command and takes the credit; [`Demux::push`](crate::Demux::push)
+//! accounts for the answer; [`Control::take_reply`] returns it), and
+//! every `async fn` here is a thin wrapper that submits, sends through the
+//! transport and pumps a [`Link`] under one [`Timeouts`] bound.
 //!
 //! | Here | Linux |
 //! |------|-------|
-//! | [`Controller::new`] | `hci_alloc_dev` + `hci_register_dev` (no I/O) |
-//! | [`Controller::open`] | `hci_dev_open_sync` up to `hdev->open` |
-//! | [`Controller::init`] | `hci_dev_init_sync` after `hdev->setup`: `hci_init_sync` (stages 1–4) or `hci_unconf_init_sync` |
-//! | [`Controller::command`], [`run`](Controller::run) | `__hci_cmd_sync`, `__hci_cmd_sync_status` |
-//! | [`Controller::command_event`] | `__hci_cmd_sync_ev` / `__hci_cmd_sync_status_sk` with an event |
-//! | [`Controller::close`] | `hci_dev_close_sync` (Reset with `RESET_ON_CLOSE`, `hdev->close`) |
-//! | [`Controller::recover`] | `hci_error_reset` (close + open after a hardware error) |
-//! | [`Controller::inquiry`] | `hci_inquiry` (ioctl): `hci_inquiry_sync` + wait for Inquiry Complete |
-//! | [`Controller::le_scan`] | `hci_active_scan_sync`'s legacy path: scan parameters, enable, collect, disable |
-//! | [`Controller::create_connection`] | `hci_acl_create_conn_sync` |
-//! | [`Controller::le_create_connection`] | `hci_le_create_conn_sync` (legacy command) |
-//! | [`Controller::disconnect`] | `hci_disconnect_sync` |
-//!
-//! The data path ([`Controller::poll`], [`send_data`](Controller::send_data))
-//! never waits.
+//! | [`Control::new`] | `hci_alloc_dev` + `hci_register_dev` (no I/O) |
+//! | [`Control::open`] | `hci_dev_open_sync` up to `hdev->open` |
+//! | [`Control::init`] | `hci_dev_init_sync` after `hdev->setup`: `hci_init_sync` (stages 1–4) or `hci_unconf_init_sync` |
+//! | [`Control::submit`], [`take_reply`](Control::take_reply), [`expire`](Control::expire) | `hci_cmd_work`, `hci_cmd_complete_evt`/`hci_cmd_status_evt`, `hci_cmd_timeout` |
+//! | [`Control::command`], [`run`](Control::run) | `__hci_cmd_sync`, `__hci_cmd_sync_status` |
+//! | [`Control::command_event`] | `__hci_cmd_sync_ev` / `__hci_cmd_sync_status_sk` with an event |
+//! | [`Control::close`] | `hci_dev_close_sync` (Reset with `RESET_ON_CLOSE`, `hdev->close`) |
+//! | [`Control::recover`] | `hci_error_reset` (close + open after a hardware error) |
+//! | [`Control::inquiry`] | `hci_inquiry` (ioctl): `hci_inquiry_sync` + wait for Inquiry Complete |
+//! | [`Control::le_scan`] | `hci_active_scan_sync`'s legacy path: scan parameters, enable, collect, disable |
+//! | [`Control::create_connection`] | `hci_acl_create_conn_sync` |
+//! | [`Control::le_create_connection`] | `hci_le_create_conn_sync` (legacy command) |
+//! | [`Control::disconnect`] | `hci_disconnect_sync` |
 
 use core::time::Duration;
 
-use hw::{Hal, Segment, log, wait::wait_for};
+use hw::lifecycle;
+use hw::time::{ms, s, us};
+use hw::{Barrier, Bound, Diag, Instant, Label, Sleep, log, wait};
 
-use crate::error::{Error, Invalid, Result, Unsupported, Wait};
-use crate::flow::{CmdFlow, DataFlow, LinkType, SendError};
+use crate::data::Inbound;
+use crate::demux::{Demux, Link};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait, status};
+use crate::flow::CmdFlow;
 use crate::info::{ControllerInfo, ERR_REMOTE_USER_TERM};
 use crate::init::{self, Host};
 use crate::quirks::{BROKEN_TABLE, Quirks};
@@ -33,66 +41,60 @@ use crate::transport::{Packet, Transport, XportError};
 use crate::wire::cmd::{
     self, CreateConn, Disconnect, Inquiry, LeCreateConn, LeScanEnable, LeScanParam,
 };
-use crate::wire::data::{AclHeader, IsoHeader, ScoHeader};
 use crate::wire::event::{
     self, AdvReport, ConnComplete, Event, InquiryResponse, LeConnComplete, LeEvent, MAX_AD_LENGTH,
 };
-use crate::wire::{BdAddr, COMMAND_HDR_SIZE, MAX_COMMAND_PLEN, Opcode, PacketType, encode_command};
+use crate::wire::{BdAddr, COMMAND_HDR_SIZE, MAX_COMMAND_PLEN, Opcode, encode_command};
 
-/// Every bounded wait and fixed delay, with Linux's values.
+/// Every bounded wait and fixed delay, with Linux's values. Each
+/// [`Bound`]'s `poll` is how often the transport is looked at while a
+/// control-path wait is outstanding (an interrupt-driven caller wakes
+/// the future itself, since a [`hw::Sleep`] may return early).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// A command's Command Complete/Status (`HCI_CMD_TIMEOUT`, 2 s).
-    pub cmd: Duration,
-    /// Commands a vendor setup sends during bring-up
-    /// (`HCI_INIT_TIMEOUT`, 10 s; `__hci_reset_sync`).
-    pub init_cmd: Duration,
+    pub cmd: Bound,
+    /// Commands a vendor setup sends during bring-up, and the Reset on
+    /// close (`HCI_INIT_TIMEOUT`, 10 s; `__hci_reset_sync`).
+    pub init_cmd: Bound,
     /// Command credits stuck at zero (`HCI_NCMD_TIMEOUT`, 4 s).
-    pub ncmd: Duration,
+    pub ncmd: Bound,
     /// A BR/EDR connection attempt (`HCI_ACL_CONN_TIMEOUT`, 20 s).
-    pub acl_conn: Duration,
+    pub acl_conn: Bound,
     /// An LE connection attempt (`HCI_LE_CONN_TIMEOUT`, 20 s).
-    pub le_conn: Duration,
+    pub le_conn: Bound,
     /// Disconnection Complete (`HCI_DISCONN_TIMEOUT`, 2 s).
-    pub disconn: Duration,
-    /// ACL pool empty with nothing sent (`HCI_ACL_TX_TIMEOUT`, 45 s).
+    pub disconn: Bound,
+    /// ACL pool empty with nothing sent (`HCI_ACL_TX_TIMEOUT`, 45 s), for
+    /// the caller's [`DataFlow::stalled`](crate::DataFlow::stalled) check.
     pub acl_tx: Duration,
     /// One unit of Inquiry_Length (1.28 s, Vol 4 Part E §7.1.1).
     pub inquiry_unit: Duration,
     /// Slack on top of an inquiry's announced length before giving up on
     /// Inquiry Complete (Linux waits on the `HCI_INQUIRY` bit without a
     /// bound; one `HCI_CMD_TIMEOUT` here).
-    pub inquiry_slack: Duration,
-    /// How often the transport is polled while a control-path wait is
-    /// outstanding (an interrupt-driven caller wakes the future itself).
-    pub event_poll: Duration,
+    pub inquiry_slack: Bound,
 }
 
 impl Timeouts {
-    /// Linux's values.
+    /// Linux's values, looked at every 100 µs.
     pub const LINUX: Self = Self {
-        cmd: Duration::from_secs(2),
-        init_cmd: Duration::from_secs(10),
-        ncmd: Duration::from_secs(4),
-        acl_conn: Duration::from_secs(20),
-        le_conn: Duration::from_secs(20),
-        disconn: Duration::from_secs(2),
-        acl_tx: Duration::from_secs(45),
-        inquiry_unit: Duration::from_millis(1280),
-        inquiry_slack: Duration::from_secs(2),
-        event_poll: Duration::from_micros(100),
+        cmd: Bound::new(s(2), us(100)),
+        init_cmd: Bound::new(s(10), us(100)),
+        ncmd: Bound::new(s(4), us(100)),
+        acl_conn: Bound::new(s(20), us(100)),
+        le_conn: Bound::new(s(20), us(100)),
+        disconn: Bound::new(s(2), us(100)),
+        acl_tx: s(45),
+        inquiry_unit: ms(1280),
+        inquiry_slack: Bound::new(s(2), us(100)),
     };
 
     /// The bound on an inquiry of `length` units.
     #[must_use]
-    pub fn inquiry(&self, length: u8) -> Duration {
-        self.inquiry_unit * u32::from(length) + self.inquiry_slack
-    }
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
+    pub fn inquiry(&self, length: u8) -> Bound {
+        let s = self.inquiry_slack;
+        s.with_limit(self.inquiry_unit * u32::from(length) + s.limit)
     }
 }
 
@@ -134,7 +136,8 @@ impl LeDefaults {
 /// Caller-supplied configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// The controller's quirks (from the transport's id table).
+    /// The controller's quirks, from the transport's id table. Fixed at
+    /// attach; what a vendor setup finds later is [`Detected`].
     pub quirks: Quirks,
     /// Bounds and delays.
     pub timeouts: Timeouts,
@@ -163,18 +166,40 @@ impl Config {
     }
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
+/// What a vendor setup hook found at run time (`hci_set_quirk` /
+/// `hci_clear_quirk` in `hdev->setup`, such as `btusb_setup_csr`'s clone
+/// test), kept apart from the [`Config::quirks`] the transport's table
+/// gave at attach so a caller can tell configuration from observation.
+/// The quirks in force are `Config::quirks` with `set` added and `clear`
+/// removed ([`Control::quirks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Detected {
+    /// Quirks the setup found the controller needs.
+    pub set: Quirks,
+    /// Quirks of the table row the setup found do not apply.
+    pub clear: Quirks,
+}
+
+impl Detected {
+    /// Nothing found.
+    pub const NONE: Self = Self {
+        set: Quirks::NONE,
+        clear: Quirks::NONE,
+    };
+
+    /// `configured` with these findings applied.
+    #[must_use]
+    pub const fn apply(self, configured: Quirks) -> Quirks {
+        configured.with(self.set).without(self.clear)
     }
 }
 
 /// Where the controller is in its lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum State {
-    /// Transport closed.
+    /// Transport closed (after attach, or after [`Control::close`]).
     Closed,
-    /// Transport open; setup may run (`HCI_RUNNING`, before init).
+    /// Transport open; a vendor setup may run (`HCI_RUNNING`, before init).
     Open,
     /// Initialised and usable (`HCI_UP`).
     Up,
@@ -182,83 +207,48 @@ pub enum State {
     Unconfigured,
 }
 
-/// Counters (`hdev->stat`).
+hw::staged! {
+    State {
+        Closed => Stopped,
+        Open => Handoff,
+        Up => Running,
+        Unconfigured => Configured,
+    }
+}
+
+/// Steps whose failure Linux ignores, as [`hw::ignore`] labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Step {
+    /// `hci_dev_close_sync` inside `hci_error_reset`.
+    Close,
+    /// Create Connection Cancel after `HCI_ACL_CONN_TIMEOUT`.
+    CreateConnCancel,
+    /// LE Create Connection Cancel after `HCI_LE_CONN_TIMEOUT`.
+    LeCreateConnCancel,
+}
+
+impl Label for Step {
+    const DEVICE: &'static str = crate::DEVICE;
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Close => "Close",
+            Self::CreateConnCancel => "CreateConnCancel",
+            Self::LeCreateConnCancel => "LeCreateConnCancel",
+        }
+    }
+}
+
+/// Command-channel counters (the control half of `hdev->stat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Stats {
     /// Commands sent.
     pub cmd_tx: u32,
     /// Events received.
     pub evt_rx: u32,
-    /// ACL packets sent.
-    pub acl_tx: u32,
-    /// ACL packets received.
-    pub acl_rx: u32,
-    /// SCO/ISO packets received.
-    pub sync_rx: u32,
-    /// Malformed packets dropped.
+    /// Malformed events dropped.
     pub err_rx: u32,
     /// Command timeouts.
     pub cmd_timeouts: u32,
-    /// Packets dropped because the backlog was full.
-    pub backlog_dropped: u32,
-    /// Number Of Completed Packets entries that reported more than was in
-    /// flight.
-    pub nocp_overrun: u32,
-}
-
-/// One inbound packet after the core has accounted for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Inbound<'a> {
-    /// An event (command completions included).
-    Event(Event<'a>),
-    /// An ACL data packet.
-    Acl {
-        /// Its header.
-        header: AclHeader,
-        /// The payload.
-        payload: &'a [u8],
-    },
-    /// A SCO data packet.
-    Sco {
-        /// Its header.
-        header: ScoHeader,
-        /// The payload.
-        payload: &'a [u8],
-    },
-    /// An ISO data packet.
-    Iso {
-        /// Its header.
-        header: IsoHeader,
-        /// The payload.
-        payload: &'a [u8],
-    },
-    /// A packet that did not decode (counted in [`Stats::err_rx`]).
-    Malformed {
-        /// Its type.
-        kind: PacketType,
-        /// Its bytes.
-        bytes: &'a [u8],
-    },
-}
-
-/// Why a data packet was not sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxError {
-    /// No connection with this handle.
-    UnknownHandle,
-    /// No controller buffer free: wait for Number Of Completed Packets.
-    NoCredit,
-    /// The transport refused it (the credit was returned).
-    Transport(XportError),
-}
-
-impl From<SendError> for TxError {
-    fn from(e: SendError) -> Self {
-        match e {
-            SendError::UnknownHandle => Self::UnknownHandle,
-            SendError::NoCredit => Self::NoCredit,
-        }
-    }
 }
 
 /// A command's answer: the Command Complete return parameters (status
@@ -272,7 +262,28 @@ pub struct Reply<'a> {
     pub params: &'a [u8],
 }
 
-/// One device seen by [`Controller::le_scan`] (the last report wins).
+/// One encoded command packet, ready for [`Transport::send_command`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Command {
+    buf: [u8; COMMAND_HDR_SIZE + MAX_COMMAND_PLEN],
+    len: usize,
+    opcode: Opcode,
+}
+
+impl Command {
+    /// The packet, header first.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+    /// Its opcode.
+    #[must_use]
+    pub const fn opcode(&self) -> Opcode {
+        self.opcode
+    }
+}
+
+/// One device seen by [`Control::le_scan`] (the last report wins).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AdvSummary {
     /// `LE_ADV_IND` ..
@@ -324,102 +335,27 @@ impl Default for AdvSummary {
     }
 }
 
-/// A fixed-size FIFO of whole packets that arrived while a control-path
-/// wait was looking for something else (Linux queues them on `rx_q`
-/// without a bound). When full, the newest packet is dropped and counted.
-#[derive(Debug, Clone)]
-pub struct Backlog<const B: usize> {
-    buf: [u8; B],
-    head: usize,
-    tail: usize,
-}
-
-impl<const B: usize> Default for Backlog<B> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<const B: usize> Backlog<B> {
-    /// Empty.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            buf: [0; B],
-            head: 0,
-            tail: 0,
-        }
-    }
-
-    /// Nothing queued?
-    #[inline]
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.head == self.tail
-    }
-
-    /// Queue a packet; `false` if it does not fit.
-    pub fn push(&mut self, kind: PacketType, bytes: &[u8]) -> bool {
-        let need = 3 + bytes.len();
-        if bytes.len() > usize::from(u16::MAX) || need > B {
-            return false;
-        }
-        if self.tail + need > B {
-            self.buf.copy_within(self.head..self.tail, 0);
-            self.tail -= self.head;
-            self.head = 0;
-            if self.tail + need > B {
-                return false;
-            }
-        }
-        let t = self.tail;
-        let l = (bytes.len() as u16).to_le_bytes();
-        self.buf[t] = kind as u8;
-        self.buf[t + 1] = l[0];
-        self.buf[t + 2] = l[1];
-        self.buf[t + 3..t + need].copy_from_slice(bytes);
-        self.tail += need;
-        true
-    }
-
-    /// The oldest packet.
-    pub fn pop(&mut self) -> Option<Packet<'_>> {
-        if self.is_empty() {
-            return None;
-        }
-        let h = self.head;
-        let kind = PacketType::from_u8(self.buf[h])?;
-        let len = usize::from(u16::from_le_bytes([self.buf[h + 1], self.buf[h + 2]]));
-        self.head = h + 3 + len;
-        if self.head == self.tail {
-            self.head = 0;
-            self.tail = 0;
-        }
-        Some(Packet {
-            kind,
-            bytes: &self.buf[h + 3..h + 3 + len],
-        })
-    }
-}
-
-/// What a control-path wait wants done with an event it was shown.
+/// What a control-path wait does with a packet it was shown.
 enum Seen<T> {
-    /// Not for us: keep it for the caller.
-    Keep,
-    /// Consumed (or of no interest to anyone).
-    Drop,
-    /// The wait is over.
+    /// Not for this wait: hand it to the caller (`Link::deliver`).
+    Pass,
+    /// Consumed by this wait.
+    Took,
+    /// The wait is over (the packet is consumed).
     Done(T),
 }
 
-/// The part of [`Controller`] that is not the transport, so a packet
-/// borrowed from the transport can be accounted for against it.
+/// The control side of one HCI controller: configuration, the command
+/// channel (credit, the outstanding command, its reply), what bring-up
+/// learnt, and the host-side flags (`HCI_INQUIRY`, `HCI_LE_SCAN`, ..).
+/// It owns no transport and no data-path state: its `async` methods
+/// borrow both through a [`Link`] while they wait.
 #[derive(Debug, Clone)]
-struct Core<const B: usize> {
+pub struct Control {
     cfg: Config,
+    detected: Detected,
     info: ControllerInfo,
     cmd: CmdFlow,
-    data: DataFlow<MAX_CONNECTIONS>,
     state: State,
     /// Effective `HCI_BREDR_ENABLED` / `HCI_LE_ENABLED` after init.
     bredr_enabled: bool,
@@ -430,67 +366,204 @@ struct Core<const B: usize> {
     inquiry: bool,
     /// `HCI_LE_SCAN`.
     le_scan: bool,
-    hw_error: Option<u8>,
+    /// The outstanding command was answered; `reply*` hold the answer.
+    answered: bool,
     reply: [u8; 256],
     reply_len: usize,
     reply_status: u8,
     stats: Stats,
-    backlog: Backlog<B>,
 }
 
-/// Connections the core tracks for flow control.
-pub const MAX_CONNECTIONS: usize = 8;
-
-/// The outcome of accounting for one inbound packet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Accounted {
-    /// The outstanding command was answered (reply stored).
-    Answer,
-    /// State updated; nothing for anyone else (credits-only completions,
-    /// stale replies, Number Of Completed Packets inside a wait).
-    Internal,
-    /// For the caller.
-    Surface,
-}
-
-impl<const B: usize> Core<B> {
-    /// Account for one inbound packet: command credits and replies,
-    /// data credits, connection table, hardware errors (`hci_event_packet`
-    /// + `hci_rx_work`'s bookkeeping).
-    fn account(&mut self, p: &Packet<'_>, now: hw::Instant) -> Accounted {
-        match p.kind {
-            PacketType::Event => self.stats.evt_rx += 1,
-            PacketType::Acl => {
-                self.stats.acl_rx += 1;
-                return Accounted::Surface;
-            }
-            _ => {
-                self.stats.sync_rx += 1;
-                return Accounted::Surface;
-            }
+impl Control {
+    /// Attach: keep the configuration; touches nothing.
+    #[must_use]
+    pub const fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            detected: Detected::NONE,
+            info: ControllerInfo::NEW,
+            cmd: CmdFlow::new(),
+            state: State::Closed,
+            bredr_enabled: cfg.host.bredr,
+            le_enabled: cfg.host.le,
+            auth: false,
+            inquiry: false,
+            le_scan: false,
+            answered: false,
+            reply: [0; 256],
+            reply_len: 0,
+            reply_status: 0,
+            stats: Stats {
+                cmd_tx: 0,
+                evt_rx: 0,
+                err_rx: 0,
+                cmd_timeouts: 0,
+            },
         }
-        let Ok(ev) = Event::parse(p.bytes) else {
-            self.stats.err_rx += 1;
-            return Accounted::Internal;
-        };
-        match ev {
+    }
+
+    /// The configuration.
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.cfg
+    }
+    /// The quirks in force: [`Config::quirks`] with [`Detected`] applied.
+    #[must_use]
+    pub const fn quirks(&self) -> Quirks {
+        self.detected.apply(self.cfg.quirks)
+    }
+    /// What a vendor setup found.
+    #[must_use]
+    pub const fn detected(&self) -> Detected {
+        self.detected
+    }
+    /// Record what a vendor setup found (`hci_set_quirk` in
+    /// `hdev->setup`). Only between [`open`](Self::open) and
+    /// [`init`](Self::init), where Linux's setup hooks run.
+    pub fn set_detected(&mut self, d: Detected) -> Result<()> {
+        if self.state != State::Open {
+            return Err(Invalid::State.into());
+        }
+        self.detected = d;
+        Ok(())
+    }
+    /// The bounds in force.
+    #[must_use]
+    pub const fn timeouts(&self) -> &Timeouts {
+        &self.cfg.timeouts
+    }
+    /// What bring-up read.
+    #[must_use]
+    pub const fn info(&self) -> &ControllerInfo {
+        &self.info
+    }
+    /// Command credit state.
+    #[must_use]
+    pub const fn cmd_flow(&self) -> &CmdFlow {
+        &self.cmd
+    }
+    /// Lifecycle state.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+    /// Counters.
+    #[must_use]
+    pub const fn stats(&self) -> &Stats {
+        &self.stats
+    }
+    /// Effective `HCI_LE_ENABLED`.
+    #[must_use]
+    pub const fn le_enabled(&self) -> bool {
+        self.le_enabled
+    }
+    /// Effective `HCI_BREDR_ENABLED`.
+    #[must_use]
+    pub const fn bredr_enabled(&self) -> bool {
+        self.bredr_enabled
+    }
+    /// `HCI_INQUIRY`: an inquiry runs (cleared by Inquiry Complete).
+    #[must_use]
+    pub const fn inquiring(&self) -> bool {
+        self.inquiry
+    }
+    /// `HCI_LE_SCAN`: LE scanning is enabled.
+    #[must_use]
+    pub const fn le_scanning(&self) -> bool {
+        self.le_scan
+    }
+
+    // ---------------------------------------------------------------
+    // The command channel: sync primitives
+    // ---------------------------------------------------------------
+
+    /// Encode `op` with `params` and take the command credit
+    /// (`hci_cmd_work`). `Ok(None)` when the controller has no credit
+    /// now: an event carrying `Num_HCI_Command_Packets` will bring one
+    /// (watch [`cmd_flow`](Self::cmd_flow); after
+    /// [`Timeouts::ncmd`] Linux gives up and resets). Send the packet
+    /// with [`Transport::send_command`]; call
+    /// [`unsubmit`](Self::unsubmit) if that fails. Never waits.
+    pub fn submit(&mut self, op: Opcode, params: &[u8]) -> Result<Option<Command>> {
+        if self.state == State::Closed {
+            return Err(Invalid::State.into());
+        }
+        let mut buf = [0u8; COMMAND_HDR_SIZE + MAX_COMMAND_PLEN];
+        let len = encode_command(&mut buf, op, params)?;
+        if !self.cmd.sent(op) {
+            return Ok(None);
+        }
+        self.answered = false;
+        self.stats.cmd_tx += 1;
+        Ok(Some(Command {
+            buf,
+            len,
+            opcode: op,
+        }))
+    }
+
+    /// The transport did not take the submitted command: nothing reached
+    /// the controller, so its credit comes back.
+    pub fn unsubmit(&mut self) {
+        self.cmd.forget();
+        self.stats.cmd_tx = self.stats.cmd_tx.saturating_sub(1);
+    }
+
+    /// The outstanding command got no answer within its bound
+    /// (`hci_cmd_timeout`): forget it and restore the credit so the next
+    /// command can go.
+    pub fn expire(&mut self) {
+        self.stats.cmd_timeouts += 1;
+        self.cmd.forget();
+    }
+
+    /// The answer to the last submitted command, once, after
+    /// [`Demux::push`] has seen its Command Complete or Command Status.
+    /// Its return parameters have already been applied to
+    /// [`info`](Self::info).
+    pub fn take_reply(&mut self) -> Option<Reply<'_>> {
+        if !core::mem::take(&mut self.answered) {
+            return None;
+        }
+        Some(self.reply())
+    }
+
+    /// The state `open` leaves, without a transport (proof harnesses).
+    #[cfg(kani)]
+    pub(crate) fn force_open(&mut self) {
+        self.state = State::Open;
+    }
+
+    fn reply(&self) -> Reply<'_> {
+        Reply {
+            status: self.reply_status,
+            params: &self.reply[..self.reply_len],
+        }
+    }
+
+    /// The command channel's share of an event (`hci_event_packet`'s
+    /// bookkeeping): credits and the outstanding command's answer, the
+    /// `hci_cc_*` record updates, Inquiry Complete.
+    #[inline]
+    pub(crate) fn on_event(&mut self, ev: &Event<'_>, now: Instant) {
+        self.stats.evt_rx += 1;
+        match *ev {
             Event::CmdComplete {
                 ncmd,
                 opcode,
                 params,
             } => {
                 if self.cmd.answered(opcode, ncmd, now) {
-                    self.reply_status = self.info.apply(opcode, params, self.cfg.quirks);
+                    self.reply_status = self.info.apply(opcode, params, self.quirks());
                     let n = params.len().min(self.reply.len());
                     self.reply[..n].copy_from_slice(&params[..n]);
                     self.reply_len = n;
+                    self.answered = true;
                     if opcode == Opcode::WRITE_AUTH_ENABLE && self.reply_status == 0 {
                         // hci_cc_write_auth_enable mirrors the parameter.
                         self.auth = !self.auth;
                     }
-                    return Accounted::Answer;
                 }
-                Accounted::Internal
             }
             Event::CmdStatus {
                 status,
@@ -500,410 +573,206 @@ impl<const B: usize> Core<B> {
                 if self.cmd.answered(opcode, ncmd, now) {
                     self.reply_status = status;
                     self.reply_len = 0;
-                    return Accounted::Answer;
+                    self.answered = true;
                 }
-                Accounted::Internal
             }
-            Event::NumCompPkts(n) => {
-                for (h, c) in n.iter() {
-                    if !self.data.completed(h, c) {
-                        self.stats.nocp_overrun += 1;
-                    }
-                }
-                Accounted::Surface
-            }
-            Event::HardwareError { code } => {
-                self.hw_error = Some(code);
-                Accounted::Surface
-            }
-            Event::ConnComplete(c) if c.status == 0 => {
-                let link = if c.link_type == 0x01 {
-                    LinkType::Acl
-                } else {
-                    LinkType::Sco
-                };
-                let _ = self.data.add(c.handle, link);
-                Accounted::Surface
-            }
-            Event::Le(LeEvent::ConnComplete(c)) if c.status == 0 => {
-                let _ = self.data.add(c.handle, LinkType::Le);
-                Accounted::Surface
-            }
-            Event::DisconnComplete {
-                status: 0, handle, ..
-            } => {
-                self.data.remove(handle);
-                Accounted::Surface
-            }
-            Event::InquiryComplete { .. } => {
-                self.inquiry = false;
-                Accounted::Surface
-            }
-            _ => Accounted::Surface,
+            Event::InquiryComplete { .. } => self.inquiry = false,
+            _ => {}
         }
     }
 
-    fn keep(&mut self, p: &Packet<'_>) {
-        if !self.backlog.push(p.kind, p.bytes) {
-            self.stats.backlog_dropped += 1;
-        }
+    /// An event that did not decode.
+    #[inline]
+    pub(crate) fn on_malformed(&mut self) {
+        self.stats.evt_rx += 1;
+        self.stats.err_rx += 1;
     }
-}
 
-/// Decode an inbound packet for the caller.
-fn inbound(p: Packet<'_>) -> Inbound<'_> {
-    let malformed = Inbound::Malformed {
-        kind: p.kind,
-        bytes: p.bytes,
-    };
-    let body = |n: usize, dlen: usize| p.bytes.get(n..).filter(|b| b.len() == dlen);
-    match p.kind {
-        PacketType::Event => Event::parse(p.bytes).map_or(malformed, Inbound::Event),
-        PacketType::Acl => match AclHeader::parse(p.bytes) {
-            Some(h) => body(4, usize::from(h.dlen)).map_or(malformed, |b| Inbound::Acl {
-                header: h,
-                payload: b,
-            }),
-            None => malformed,
-        },
-        PacketType::Sco => match ScoHeader::parse(p.bytes) {
-            Some(h) => body(3, usize::from(h.dlen)).map_or(malformed, |b| Inbound::Sco {
-                header: h,
-                payload: b,
-            }),
-            None => malformed,
-        },
-        PacketType::Iso => match IsoHeader::parse(p.bytes) {
-            Some(h) => body(4, usize::from(h.dlen)).map_or(malformed, |b| Inbound::Iso {
-                header: h,
-                payload: b,
-            }),
-            None => malformed,
-        },
-        PacketType::Command => malformed,
-    }
-}
+    // ---------------------------------------------------------------
+    // The command channel: async wrappers
+    // ---------------------------------------------------------------
 
-/// One HCI controller behind transport `X`: the command channel, the
-/// data-path credits and connection table, what bring-up learnt, and a
-/// backlog of `B` bytes for packets that arrive during control-path
-/// waits.
-#[derive(Debug)]
-pub struct Controller<X, const B: usize = 2048> {
-    xport: X,
-    core: Core<B>,
-}
-
-impl<X: Transport, const B: usize> Controller<X, B> {
-    /// Attach: keep the transport and configuration; touches nothing.
-    pub fn new(xport: X, cfg: Config) -> Self {
-        Self {
+    /// Pump `link` until `seen` ends the wait, within `bound`: every
+    /// packet goes through [`Demux`], the ones `seen` passes on go to
+    /// `link.deliver`. A Hardware Error event ends any wait with
+    /// [`Fault::Hardware`] (after being delivered).
+    async fn pump<H, X, F, T, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        what: Wait,
+        bound: Bound,
+        mut seen: impl FnMut(&mut Self, &Inbound<'_>) -> Seen<T>,
+    ) -> Result<T>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        let Link {
             xport,
-            core: Core {
-                cfg,
-                info: ControllerInfo::NEW,
-                cmd: CmdFlow::new(),
-                data: DataFlow::new(),
-                state: State::Closed,
-                bredr_enabled: cfg.host.bredr,
-                le_enabled: cfg.host.le,
-                auth: false,
-                inquiry: false,
-                le_scan: false,
-                hw_error: None,
-                reply: [0; 256],
-                reply_len: 0,
-                reply_status: 0,
-                stats: Stats::default(),
-                backlog: Backlog::new(),
-            },
-        }
-    }
-
-    /// The configuration.
-    pub const fn config(&self) -> &Config {
-        &self.core.cfg
-    }
-    /// The quirks in force.
-    pub const fn quirks(&self) -> Quirks {
-        self.core.cfg.quirks
-    }
-    /// Change the quirks (a vendor setup hook does, as Linux's
-    /// `hci_set_quirk` in `hdev->setup`).
-    pub fn set_quirks(&mut self, q: Quirks) {
-        self.core.cfg.quirks = q;
-    }
-    /// The bounds in force.
-    pub const fn timeouts(&self) -> &Timeouts {
-        &self.core.cfg.timeouts
-    }
-    /// What bring-up read.
-    pub const fn info(&self) -> &ControllerInfo {
-        &self.core.info
-    }
-    /// The data-path credits and connections.
-    pub const fn flow(&self) -> &DataFlow<MAX_CONNECTIONS> {
-        &self.core.data
-    }
-    /// Command credit state.
-    pub const fn cmd_flow(&self) -> &CmdFlow {
-        &self.core.cmd
-    }
-    /// Lifecycle state.
-    pub const fn state(&self) -> State {
-        self.core.state
-    }
-    /// Counters.
-    pub const fn stats(&self) -> &Stats {
-        &self.core.stats
-    }
-    /// Effective `HCI_LE_ENABLED`.
-    pub const fn le_enabled(&self) -> bool {
-        self.core.le_enabled
-    }
-    /// Effective `HCI_BREDR_ENABLED`.
-    pub const fn bredr_enabled(&self) -> bool {
-        self.core.bredr_enabled
-    }
-    /// The transport.
-    pub const fn transport(&self) -> &X {
-        &self.xport
-    }
-    /// The transport, mutably (for its own control operations).
-    pub fn transport_mut(&mut self) -> &mut X {
-        &mut self.xport
-    }
-    /// Give the transport back.
-    pub fn into_transport(self) -> X {
-        self.xport
-    }
-
-    // ---------------------------------------------------------------
-    // Data path
-    // ---------------------------------------------------------------
-
-    /// The next inbound packet, after the core has accounted for it
-    /// (command credits, Number Of Completed Packets, connection table,
-    /// hardware errors). Packets held back during control-path waits come
-    /// first. Never waits.
-    #[inline]
-    pub fn poll<H: Hal>(&mut self, hal: &H) -> Result<Option<Inbound<'_>>> {
-        if !self.core.backlog.is_empty() {
-            return Ok(self.core.backlog.pop().map(inbound));
-        }
-        let now = hal.now();
-        let Some(p) = self.xport.recv(hal)? else {
-            return Ok(None);
-        };
-        // Credits-only completions and stale replies are shown too: the
-        // caller may log them; nothing is owed to anyone.
-        self.core.account(&p, now);
-        // The caller sees the Hardware Error event itself.
-        self.core.hw_error = None;
-        Ok(Some(inbound(p)))
-    }
-
-    /// Send one data packet laid out at `packet` (header and payload) on
-    /// connection `handle`: take a controller buffer credit, then hand it
-    /// to the transport (`hci_sched_acl`/`_le`/`_sco`/`_iso` for one
-    /// packet). `kind` is `Acl`, `Sco` or `Iso`. Never waits.
-    #[inline]
-    pub fn send_data<H: Hal>(
-        &mut self,
-        hal: &H,
-        kind: PacketType,
-        handle: u16,
-        packet: Segment,
-        token: u32,
-    ) -> core::result::Result<(), TxError> {
-        self.core.data.try_send(handle, hal.now())?;
-        match self.xport.send_data(hal, kind, packet, token) {
-            Ok(()) => {
-                if kind == PacketType::Acl {
-                    self.core.stats.acl_tx += 1;
-                }
-                Ok(())
-            }
-            Err(e) => {
-                self.core.data.unsend(handle);
-                Err(TxError::Transport(e))
-            }
-        }
-    }
-
-    /// The next finished outbound data packet from the transport.
-    #[inline]
-    pub fn take_sent(&mut self) -> Option<(u32, core::result::Result<(), XportError>)> {
-        self.xport.take_sent()
-    }
-
-    // ---------------------------------------------------------------
-    // Command channel
-    // ---------------------------------------------------------------
-
-    /// Drain the transport until `seen` finishes the wait, accounting for
-    /// every packet and keeping the ones nobody consumed. Bounded by
-    /// `timeout`; `on_timeout` decides what a timeout is.
-    async fn wait<H: Hal, T>(
-        &mut self,
-        hal: &H,
-        timeout: Duration,
-        waiting_for: Wait,
-        mut seen: impl FnMut(&mut Core<B>, Accounted, &Packet<'_>) -> Seen<T>,
-    ) -> Result<T> {
-        let poll = self.core.cfg.timeouts.event_poll;
-        let xport = &mut self.xport;
-        let core = &mut self.core;
-        let r = wait_for(hal, timeout, poll, || {
+            data,
+            deliver,
+        } = link;
+        let r = wait::until(hal, what, bound, || {
             loop {
                 let now = hal.now();
                 let p = match xport.recv(hal) {
                     Ok(Some(p)) => p,
                     Ok(None) => return None,
-                    Err(e) => return Some(Err(Error::from(e))),
+                    Err(e) => return Some(Err(e.into())),
                 };
-                let a = core.account(&p, now);
-                if let Some(code) = core.hw_error.take() {
-                    core.keep(&p);
-                    return Some(Err(Error::HardwareError { code }));
+                let inb = Demux::new(&mut *self, &mut **data).push(now, p);
+                if let Inbound::Event(Event::HardwareError { code }) = inb {
+                    deliver(p, inb);
+                    return Some(Err(Fault::Hardware { code }.into()));
                 }
-                match seen(core, a, &p) {
+                match seen(&mut *self, &inb) {
                     Seen::Done(v) => return Some(Ok(v)),
-                    Seen::Keep => core.keep(&p),
-                    Seen::Drop => {}
+                    Seen::Took => {}
+                    Seen::Pass => deliver(p, inb),
                 }
             }
         })
         .await;
-        match r {
-            Ok(v) => v,
-            Err(t) => Err(Error::Timeout {
-                waiting_for,
-                timeout: t,
-            }),
-        }
+        r?
     }
 
     /// Send `op` with `params` and wait for its Command Complete or Command
-    /// Status (`__hci_cmd_sync`), bounded by `timeout`. Waits first for a
+    /// Status (`__hci_cmd_sync`), within `bound`. Waits first for a
     /// command credit (`HCI_NCMD_TIMEOUT`). On a timeout the command is
     /// forgotten and the credit restored (`hci_cmd_timeout`). The reply's
     /// return parameters have already been applied to
     /// [`info`](Self::info).
-    pub async fn command_timeout<H: Hal>(
+    pub async fn command_bound<H, X, F, const N: usize>(
         &mut self,
         hal: &H,
+        link: &mut Link<'_, X, F, N>,
         op: Opcode,
         params: &[u8],
-        timeout: Duration,
-    ) -> Result<Reply<'_>> {
-        if matches!(self.core.state, State::Closed) {
-            return Err(Invalid::State.into());
-        }
-        if params.len() > MAX_COMMAND_PLEN {
-            return Err(crate::wire::EncodeError::ParamsTooLong { len: params.len() }.into());
-        }
-        if !self.core.cmd.can_send() {
-            let ncmd = self.core.cfg.timeouts.ncmd;
-            self.wait(hal, ncmd, Wait::CommandCredit, |c, _, _| {
+        bound: Bound,
+    ) -> Result<Reply<'_>>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        // At most twice: the credit wait returns only once one is free.
+        let cmd = loop {
+            if let Some(c) = self.submit(op, params)? {
+                break c;
+            }
+            let ncmd = self.cfg.timeouts.ncmd;
+            self.pump(hal, link, Wait::CommandCredit, ncmd, |c, _| {
                 if c.cmd.can_send() {
                     Seen::Done(())
                 } else {
-                    Seen::Keep
+                    Seen::Pass
                 }
             })
             .await?;
-        }
-        let mut pkt = [0u8; COMMAND_HDR_SIZE + MAX_COMMAND_PLEN];
-        let n = encode_command(&mut pkt, op, params)?;
-        self.core.cmd.sent(op);
-        if let Err(e) = self.xport.send_command(hal, &pkt[..n]).await {
-            // Nothing reached the controller: take the credit back.
-            self.core.cmd.timed_out();
+        };
+        if let Err(e) = link.xport.send_command(hal, cmd.bytes()).await {
+            self.unsubmit();
             return Err(e.into());
         }
-        self.core.stats.cmd_tx += 1;
         let r = self
-            .wait(hal, timeout, Wait::Command(op), |_, a, p| match a {
-                Accounted::Answer => Seen::Done(()),
-                Accounted::Internal => Seen::Drop,
-                Accounted::Surface if is_credit_event(p) => Seen::Drop,
-                Accounted::Surface => Seen::Keep,
+            .pump(hal, link, Wait::Command(op), bound, |c, _| {
+                if core::mem::take(&mut c.answered) {
+                    Seen::Done(())
+                } else {
+                    Seen::Pass
+                }
             })
             .await;
         if let Err(e) = r {
             if matches!(e, Error::Timeout { .. }) {
-                log!(hal, Error, "bt-hci: command {op} tx timeout");
-                self.core.stats.cmd_timeouts += 1;
-                self.core.cmd.timed_out();
+                self.expire();
             }
             return Err(e);
         }
-        Ok(Reply {
-            status: self.core.reply_status,
-            params: &self.core.reply[..self.core.reply_len],
-        })
+        Ok(self.reply())
     }
 
-    /// [`command_timeout`](Self::command_timeout) with `HCI_CMD_TIMEOUT`.
-    pub async fn command<H: Hal>(
+    /// [`command_bound`](Self::command_bound) with `HCI_CMD_TIMEOUT`.
+    pub async fn command<H, X, F, const N: usize>(
         &mut self,
         hal: &H,
+        link: &mut Link<'_, X, F, N>,
         op: Opcode,
         params: &[u8],
-    ) -> Result<Reply<'_>> {
-        let t = self.core.cfg.timeouts.cmd;
-        self.command_timeout(hal, op, params, t).await
+    ) -> Result<Reply<'_>>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        let t = self.cfg.timeouts.cmd;
+        self.command_bound(hal, link, op, params, t).await
     }
 
     /// `__hci_cmd_sync_status`: send and require status 0.
-    pub async fn run<H: Hal>(&mut self, hal: &H, op: Opcode, params: &[u8]) -> Result<()> {
-        let r = self.command(hal, op, params).await?;
-        match r.status {
+    pub async fn run<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        op: Opcode,
+        params: &[u8],
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        match self.command(hal, link, op, params).await?.status {
             0 => Ok(()),
-            status => Err(Error::Status { opcode: op, status }),
+            s => Err(status(op, s)),
         }
     }
 
     /// `__hci_cmd_sync_status_sk` with an event: send `op`, require a
-    /// successful Command Status, then wait up to `timeout` for the event
-    /// `pick` accepts; the event's parameters (LE subevent code first for
-    /// an LE meta event) are returned. `event` names it for a timeout.
-    pub async fn command_event<H: Hal, T>(
+    /// successful Command Status, then wait within `bound` for the event
+    /// `pick` accepts. `event` names it for a timeout.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn command_event<H, X, F, T, const N: usize>(
         &mut self,
         hal: &H,
+        link: &mut Link<'_, X, F, N>,
         op: Opcode,
         params: &[u8],
         event: u8,
-        timeout: Duration,
+        bound: Bound,
+        pick: impl FnMut(&Event<'_>) -> Option<T>,
+    ) -> Result<T>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        self.run(hal, link, op, params).await?;
+        self.await_event(hal, link, op, event, bound, pick).await
+    }
+
+    /// Wait within `bound` for the event `pick` accepts after `op`.
+    async fn await_event<H, X, F, T, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        opcode: Opcode,
+        event: u8,
+        bound: Bound,
         mut pick: impl FnMut(&Event<'_>) -> Option<T>,
-    ) -> Result<T> {
-        let r = self.command(hal, op, params).await?;
-        if r.status != 0 {
-            return Err(Error::Status {
-                opcode: op,
-                status: r.status,
-            });
-        }
-        self.wait(
-            hal,
-            timeout,
-            Wait::Event { opcode: op, event },
-            |_, a, p| {
-                if a != Accounted::Surface || p.kind != PacketType::Event {
-                    return if a == Accounted::Surface {
-                        Seen::Keep
-                    } else {
-                        Seen::Drop
-                    };
-                }
-                match Event::parse(p.bytes).ok().and_then(|e| pick(&e)) {
-                    Some(v) => Seen::Done(v),
-                    None if is_credit_event(p) => Seen::Drop,
-                    None => Seen::Keep,
-                }
-            },
-        )
+    ) -> Result<T>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        let what = Wait::Event { opcode, event };
+        self.pump(hal, link, what, bound, |_, inb| match inb {
+            Inbound::Event(e) => pick(e).map_or(Seen::Pass, Seen::Done),
+            _ => Seen::Pass,
+        })
         .await
     }
 
@@ -914,197 +783,259 @@ impl<X: Transport, const B: usize> Controller<X, B> {
     /// `hci_dev_open_sync` up to `hdev->open`: open the transport, one
     /// command credit (`atomic_set(&hdev->cmd_cnt, 1)`). A vendor setup
     /// may now send commands; then call [`init`](Self::init).
-    pub async fn open<H: Hal>(&mut self, hal: &H) -> Result<()> {
-        if !matches!(self.core.state, State::Closed) {
+    pub async fn open<H: Sleep + Barrier + Diag, X: Transport>(
+        &mut self,
+        hal: &H,
+        xport: &mut X,
+    ) -> Result<()> {
+        if self.state != State::Closed {
             return Err(Invalid::State.into());
         }
-        self.xport.open(hal).await?;
-        self.core.cmd.reset();
-        self.core.hw_error = None;
-        self.core.state = State::Open;
+        xport.open(hal).await?;
+        self.cmd.reset();
+        self.answered = false;
+        lifecycle::enter(hal, &mut self.state, State::Open);
         Ok(())
     }
 
     /// `hci_dev_init_sync` after setup: warn about broken-command quirks
     /// (`hci_broken_table`), run `hci_unconf_init_sync` for a raw or
     /// unconfigured controller and `hci_init_sync` (stages 1–4) otherwise,
-    /// then fill the data-path credits from the buffer sizes read.
-    pub async fn init<H: Hal>(&mut self, hal: &H) -> Result<&ControllerInfo> {
-        if !matches!(self.core.state, State::Open) {
+    /// then fill the data path's credits from the buffer sizes read.
+    pub async fn init<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<&ControllerInfo>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        if self.state != State::Open {
             return Err(Invalid::State.into());
         }
-        let q = self.core.cfg.quirks;
+        let q = self.quirks();
         for (quirk, msg) in BROKEN_TABLE {
             if q.contains(*quirk) {
-                log!(hal, Warn, "bt-hci: {msg}");
+                log!(hal, Warn, "{msg}");
             }
         }
-        self.core.info = ControllerInfo::NEW;
-        self.core.bredr_enabled = self.core.cfg.host.bredr;
-        self.core.le_enabled = self.core.cfg.host.le;
-        self.core.auth = false;
-        self.core.data = DataFlow::new();
+        self.info = ControllerInfo::NEW;
+        self.bredr_enabled = self.cfg.host.bredr;
+        self.le_enabled = self.cfg.host.le;
+        self.auth = false;
+        link.data.reset();
         let unconfigured = q.intersects(
             Quirks::EXTERNAL_CONFIG | Quirks::INVALID_BDADDR | Quirks::USE_BDADDR_PROPERTY,
         );
         if q.contains(Quirks::RAW_DEVICE) {
-            self.core.state = State::Unconfigured;
-            return Ok(&self.core.info);
+            lifecycle::enter(hal, &mut self.state, State::Unconfigured);
+            return Ok(&self.info);
         }
         if unconfigured {
             // hci_unconf_init_sync -> hci_init0_sync.
             if !q.contains(Quirks::RESET_ON_CLOSE) {
-                self.run(hal, Opcode::RESET, &[]).await?;
+                self.run(hal, link, Opcode::RESET, &[]).await?;
             }
-            self.run(hal, Opcode::READ_LOCAL_VERSION, &[]).await?;
-            self.run(hal, Opcode::READ_BD_ADDR, &[]).await?;
-            self.core.state = State::Unconfigured;
-            return Ok(&self.core.info);
+            self.run(hal, link, Opcode::READ_LOCAL_VERSION, &[]).await?;
+            self.run(hal, link, Opcode::READ_BD_ADDR, &[]).await?;
+            lifecycle::enter(hal, &mut self.state, State::Unconfigured);
+            return Ok(&self.info);
         }
-        self.init1(hal).await?;
-        self.init2(hal).await?;
-        self.init3(hal).await?;
-        self.init4(hal).await?;
-        let i = &self.core.info;
-        let (acl, le, sco, iso) = (i.acl_pkts, i.le_pkts, i.sco_pkts, i.iso_pkts);
-        self.core.data.configure(acl, le, sco, iso);
-        self.core.state = State::Up;
-        let i = &self.core.info;
+        self.init1(hal, link).await?;
+        self.init2(hal, link).await?;
+        self.init3(hal, link).await?;
+        self.init4(hal, link).await?;
+        link.data.configure(&self.info);
+        lifecycle::enter(hal, &mut self.state, State::Up);
+        let i = &self.info;
         log!(
             hal,
             Info,
-            "bt-hci: up: {} HCI ver {} rev {:#06x} LMP subver {:#06x} manufacturer {}",
+            "up: {} HCI ver {} rev {:#06x} LMP subver {:#06x} manufacturer {}",
             i.bdaddr,
             i.version.hci_ver,
             i.version.hci_rev,
             i.version.lmp_subver,
             i.version.manufacturer
         );
-        Ok(&self.core.info)
+        Ok(&self.info)
     }
 
     /// [`open`](Self::open) then [`init`](Self::init) (no vendor setup).
-    pub async fn up<H: Hal>(&mut self, hal: &H) -> Result<&ControllerInfo> {
-        self.open(hal).await?;
-        self.init(hal).await
+    pub async fn up<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<&ControllerInfo>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        self.open(hal, &mut *link.xport).await?;
+        self.init(hal, link).await
     }
 
     /// `hci_init1_sync`: Reset (unless `RESET_ON_CLOSE`), Read Local
     /// Supported Features, Read Local Version Information, Read BD_ADDR.
-    async fn init1<H: Hal>(&mut self, hal: &H) -> Result<()> {
-        if !self.core.cfg.quirks.contains(Quirks::RESET_ON_CLOSE) {
-            self.run(hal, Opcode::RESET, &[]).await?;
+    async fn init1<
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+        const N: usize,
+    >(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<()> {
+        if !self.quirks().contains(Quirks::RESET_ON_CLOSE) {
+            self.run(hal, link, Opcode::RESET, &[]).await?;
         }
-        self.run(hal, Opcode::READ_LOCAL_FEATURES, &[]).await?;
-        self.run(hal, Opcode::READ_LOCAL_VERSION, &[]).await?;
-        self.run(hal, Opcode::READ_BD_ADDR, &[]).await
+        self.run(hal, link, Opcode::READ_LOCAL_FEATURES, &[])
+            .await?;
+        self.run(hal, link, Opcode::READ_LOCAL_VERSION, &[]).await?;
+        self.run(hal, link, Opcode::READ_BD_ADDR, &[]).await
     }
 
     /// `hci_init2_sync`: `hci_init2`, then `br_init2` or `le_init2` by
     /// what the controller supports.
-    async fn init2<H: Hal>(&mut self, hal: &H) -> Result<()> {
-        let q = self.core.cfg.quirks;
-        let h = self.core.cfg.host;
-        if init::read_local_commands(&self.core.info, q) {
-            self.run(hal, Opcode::READ_LOCAL_COMMANDS, &[]).await?;
+    async fn init2<
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+        const N: usize,
+    >(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<()> {
+        let q = self.quirks();
+        let h = self.cfg.host;
+        if init::read_local_commands(&self.info, q) {
+            self.run(hal, link, Opcode::READ_LOCAL_COMMANDS, &[])
+                .await?;
         }
-        if init::write_ssp_mode(&self.core.info, &h) {
+        if init::write_ssp_mode(&self.info, &h) {
             // "force the minimum max_page to 1 at least".
-            self.core.info.features.max_page = 1;
-            self.run(hal, Opcode::WRITE_SSP_MODE, &[1]).await?;
+            self.info.features.max_page = 1;
+            self.run(hal, link, Opcode::WRITE_SSP_MODE, &[1]).await?;
         }
-        if init::write_eir(&self.core.info, &h) {
-            self.run(hal, Opcode::WRITE_EIR, &[0u8; 241]).await?;
+        if init::write_eir(&self.info, &h) {
+            self.run(hal, link, Opcode::WRITE_EIR, &[0u8; 241]).await?;
         }
-        if let Some(m) = init::inquiry_mode(&self.core.info, q) {
-            self.run(hal, Opcode::WRITE_INQUIRY_MODE, &[m]).await?;
+        if let Some(m) = init::inquiry_mode(&self.info, q) {
+            self.run(hal, link, Opcode::WRITE_INQUIRY_MODE, &[m])
+                .await?;
         }
-        if self.core.info.features.inq_tx_pwr() {
-            self.run(hal, Opcode::READ_INQ_RSP_TX_POWER, &[]).await?;
+        if self.info.features.inq_tx_pwr() {
+            self.run(hal, link, Opcode::READ_INQ_RSP_TX_POWER, &[])
+                .await?;
         }
-        if self.core.info.features.ext_features() {
-            self.run(hal, Opcode::READ_LOCAL_EXT_FEATURES, &[1]).await?;
+        if self.info.features.ext_features() {
+            self.run(hal, link, Opcode::READ_LOCAL_EXT_FEATURES, &[1])
+                .await?;
         }
-        if let Some(v) = init::auth_enable(&h, self.core.auth) {
-            self.run(hal, Opcode::WRITE_AUTH_ENABLE, &[v]).await?;
+        if let Some(v) = init::auth_enable(&h, self.auth) {
+            self.run(hal, link, Opcode::WRITE_AUTH_ENABLE, &[v]).await?;
         }
-        if self.core.info.features.bredr() {
+        if self.info.features.bredr() {
             // br_init2.
-            self.run(hal, Opcode::READ_BUFFER_SIZE, &[]).await?;
-            self.run(hal, Opcode::READ_CLASS_OF_DEV, &[]).await?;
-            self.run(hal, Opcode::READ_LOCAL_NAME, &[]).await?;
-            if self.core.info.read_voice_setting_capable(q) {
-                self.run(hal, Opcode::READ_VOICE_SETTING, &[]).await?;
+            self.run(hal, link, Opcode::READ_BUFFER_SIZE, &[]).await?;
+            self.run(hal, link, Opcode::READ_CLASS_OF_DEV, &[]).await?;
+            self.run(hal, link, Opcode::READ_LOCAL_NAME, &[]).await?;
+            if self.info.read_voice_setting_capable(q) {
+                self.run(hal, link, Opcode::READ_VOICE_SETTING, &[]).await?;
             }
-            self.run(hal, Opcode::READ_NUM_SUPPORTED_IAC, &[]).await?;
-            self.run(hal, Opcode::READ_CURRENT_IAC_LAP, &[]).await?;
+            self.run(hal, link, Opcode::READ_NUM_SUPPORTED_IAC, &[])
+                .await?;
+            self.run(hal, link, Opcode::READ_CURRENT_IAC_LAP, &[])
+                .await?;
             // hci_clear_event_filter_sync: only with HCI_EVENT_FILTER_CONFIGURED,
             // which is never set at bring-up.
-            self.run(hal, Opcode::WRITE_CA_TIMEOUT, &cmd::le16(0x7d00))
+            self.run(hal, link, Opcode::WRITE_CA_TIMEOUT, &cmd::le16(0x7d00))
                 .await?;
-            if init::write_sync_flowctl(&self.core.info, q) {
-                self.run(hal, Opcode::WRITE_SYNC_FLOWCTL, &[1]).await?;
+            if init::write_sync_flowctl(&self.info, q) {
+                self.run(hal, link, Opcode::WRITE_SYNC_FLOWCTL, &[1])
+                    .await?;
             }
         } else {
-            self.core.bredr_enabled = false;
+            self.bredr_enabled = false;
         }
-        if self.core.info.features.le() {
+        if self.info.features.le() {
             // le_init2.
-            self.run(hal, Opcode::LE_READ_LOCAL_FEATURES, &[]).await?;
-            if init::le_buffer_size_v2(&self.core.info) {
-                self.run(hal, Opcode::LE_READ_BUFFER_SIZE_V2, &[]).await?;
+            self.run(hal, link, Opcode::LE_READ_LOCAL_FEATURES, &[])
+                .await?;
+            if init::le_buffer_size_v2(&self.info) {
+                self.run(hal, link, Opcode::LE_READ_BUFFER_SIZE_V2, &[])
+                    .await?;
             } else {
-                self.run(hal, Opcode::LE_READ_BUFFER_SIZE, &[]).await?;
+                self.run(hal, link, Opcode::LE_READ_BUFFER_SIZE, &[])
+                    .await?;
             }
-            self.run(hal, Opcode::LE_READ_SUPPORTED_STATES, &[]).await?;
-            if !self.core.info.features.bredr() {
+            self.run(hal, link, Opcode::LE_READ_SUPPORTED_STATES, &[])
+                .await?;
+            if !self.info.features.bredr() {
                 // "LE-only controllers have LE implicitly enabled".
-                self.core.le_enabled = true;
+                self.le_enabled = true;
             }
         }
         Ok(())
     }
 
     /// `hci_init3_sync`: `hci_init3`, then `le_init3`.
-    async fn init3<H: Hal>(&mut self, hal: &H) -> Result<()> {
-        let q = self.core.cfg.quirks;
-        let h = self.core.cfg.host;
-        if let Some(m) = init::event_mask(&self.core.info, q, &h) {
-            self.run(hal, Opcode::SET_EVENT_MASK, &m).await?;
+    async fn init3<
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+        const N: usize,
+    >(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<()> {
+        let q = self.quirks();
+        let h = self.cfg.host;
+        if let Some(m) = init::event_mask(&self.info, q, &h) {
+            self.run(hal, link, Opcode::SET_EVENT_MASK, &m).await?;
         }
-        if init::read_stored_link_key(&self.core.info, q) {
+        if init::read_stored_link_key(&self.info, q) {
             self.run(
                 hal,
+                link,
                 Opcode::READ_STORED_LINK_KEY,
                 &cmd::addr_and_flag(BdAddr::ANY, 1),
             )
             .await?;
         }
-        if let Some(p) = init::link_policy(&self.core.info) {
-            self.run(hal, Opcode::WRITE_DEF_LINK_POLICY, &cmd::le16(p))
+        if let Some(p) = init::link_policy(&self.info) {
+            self.run(hal, link, Opcode::WRITE_DEF_LINK_POLICY, &cmd::le16(p))
                 .await?;
         }
-        if self.core.info.commands.has(8, 0x01) {
-            self.run(hal, Opcode::READ_PAGE_SCAN_ACTIVITY, &[]).await?;
-        }
-        if init::read_err_data_reporting(&self.core.info, q) {
-            self.run(hal, Opcode::READ_DEF_ERR_DATA_REPORTING, &[])
+        if self.info.commands.has(8, 0x01) {
+            self.run(hal, link, Opcode::READ_PAGE_SCAN_ACTIVITY, &[])
                 .await?;
         }
-        if init::read_page_scan_type(&self.core.info, q) {
-            self.run(hal, Opcode::READ_PAGE_SCAN_TYPE, &[]).await?;
-        }
-        for page in init::ext_feature_pages(&self.core.info) {
-            self.run(hal, Opcode::READ_LOCAL_EXT_FEATURES, &[page])
+        if init::read_err_data_reporting(&self.info, q) {
+            self.run(hal, link, Opcode::READ_DEF_ERR_DATA_REPORTING, &[])
                 .await?;
         }
-        if !self.core.info.features.le() {
+        if init::read_page_scan_type(&self.info, q) {
+            self.run(hal, link, Opcode::READ_PAGE_SCAN_TYPE, &[])
+                .await?;
+        }
+        for page in init::ext_feature_pages(&self.info) {
+            self.run(hal, link, Opcode::READ_LOCAL_EXT_FEATURES, &[page])
+                .await?;
+        }
+        if !self.info.features.le() {
             return Ok(());
         }
         // le_init3.
-        let m = init::le_event_mask(&self.core.info, q);
-        self.run(hal, Opcode::LE_SET_EVENT_MASK, &m).await?;
-        let i = &self.core.info;
+        let m = init::le_event_mask(&self.info, q);
+        self.run(hal, link, Opcode::LE_SET_EVENT_MASK, &m).await?;
+        let i = &self.info;
         let (adv_tx, tx, accept, clear_accept, resolv, clear_resolv, rpa, dle, ext_adv) = (
             init::le_read_adv_tx_power(i),
             init::le_read_tx_power(i, q),
@@ -1117,127 +1048,170 @@ impl<X: Transport, const B: usize> Controller<X, B> {
             i.le_features.ext_adv(),
         );
         if adv_tx {
-            self.run(hal, Opcode::LE_READ_ADV_TX_POWER, &[]).await?;
-        }
-        if tx {
-            self.run(hal, Opcode::LE_READ_TRANSMIT_POWER, &[]).await?;
-        }
-        if accept {
-            self.run(hal, Opcode::LE_READ_ACCEPT_LIST_SIZE, &[]).await?;
-        }
-        if clear_accept {
-            self.run(hal, Opcode::LE_CLEAR_ACCEPT_LIST, &[]).await?;
-        }
-        if resolv {
-            self.run(hal, Opcode::LE_READ_RESOLV_LIST_SIZE, &[]).await?;
-        }
-        if clear_resolv {
-            self.run(hal, Opcode::LE_CLEAR_RESOLV_LIST, &[]).await?;
-        }
-        if rpa {
-            self.run(hal, Opcode::LE_SET_RPA_TIMEOUT, &cmd::le16(h.rpa_timeout))
+            self.run(hal, link, Opcode::LE_READ_ADV_TX_POWER, &[])
                 .await?;
         }
+        if tx {
+            self.run(hal, link, Opcode::LE_READ_TRANSMIT_POWER, &[])
+                .await?;
+        }
+        if accept {
+            self.run(hal, link, Opcode::LE_READ_ACCEPT_LIST_SIZE, &[])
+                .await?;
+        }
+        if clear_accept {
+            self.run(hal, link, Opcode::LE_CLEAR_ACCEPT_LIST, &[])
+                .await?;
+        }
+        if resolv {
+            self.run(hal, link, Opcode::LE_READ_RESOLV_LIST_SIZE, &[])
+                .await?;
+        }
+        if clear_resolv {
+            self.run(hal, link, Opcode::LE_CLEAR_RESOLV_LIST, &[])
+                .await?;
+        }
+        if rpa {
+            self.run(
+                hal,
+                link,
+                Opcode::LE_SET_RPA_TIMEOUT,
+                &cmd::le16(h.rpa_timeout),
+            )
+            .await?;
+        }
         if dle {
-            self.run(hal, Opcode::LE_READ_MAX_DATA_LEN, &[]).await?;
-            self.run(hal, Opcode::LE_READ_DEF_DATA_LEN, &[]).await?;
+            self.run(hal, link, Opcode::LE_READ_MAX_DATA_LEN, &[])
+                .await?;
+            self.run(hal, link, Opcode::LE_READ_DEF_DATA_LEN, &[])
+                .await?;
         }
         if ext_adv {
-            self.run(hal, Opcode::LE_READ_NUM_SUPPORTED_ADV_SETS, &[])
+            self.run(hal, link, Opcode::LE_READ_NUM_SUPPORTED_ADV_SETS, &[])
                 .await?;
         }
         let host = Host {
-            le: self.core.le_enabled,
+            le: self.le_enabled,
             ..h
         };
-        if let Some((le, simul)) = init::le_host_supported(&self.core.info, &host) {
-            self.run(hal, Opcode::WRITE_LE_HOST_SUPPORTED, &[le, simul])
+        if let Some((le, simul)) = init::le_host_supported(&self.info, &host) {
+            self.run(hal, link, Opcode::WRITE_LE_HOST_SUPPORTED, &[le, simul])
                 .await?;
         }
         // hci_le_set_host_features_sync: CIS (bit 32) and Channel Sounding
         // (bit 47) host support.
-        let lf = self.core.info.le_features;
+        let lf = self.info.le_features;
         if lf.cis() {
-            let iso = u8::from(self.core.le_enabled && lf.iso());
-            self.set_host_feature(hal, 32, iso).await?;
+            let iso = u8::from(self.le_enabled && lf.iso());
+            self.set_host_feature(hal, link, 32, iso).await?;
         }
         if lf.cs() {
-            self.set_host_feature(hal, 47, 1).await?;
+            self.set_host_feature(hal, link, 47, 1).await?;
         }
         Ok(())
     }
 
     /// `hci_le_set_host_feature_sync` (v2 when the controller has the LL
     /// extended feature set and lists the command).
-    async fn set_host_feature<H: Hal>(&mut self, hal: &H, bit: u16, value: u8) -> Result<()> {
-        let i = &self.core.info;
+    async fn set_host_feature<
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+        const N: usize,
+    >(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        bit: u16,
+        value: u8,
+    ) -> Result<()> {
+        let i = &self.info;
         if i.le_features.ll_ext_feature() && i.commands.has(47, 1 << 4) {
             let b = bit.to_le_bytes();
             return self
-                .run(hal, Opcode::LE_SET_HOST_FEATURE_V2, &[b[0], b[1], value])
+                .run(
+                    hal,
+                    link,
+                    Opcode::LE_SET_HOST_FEATURE_V2,
+                    &[b[0], b[1], value],
+                )
                 .await;
         }
         if bit > 255 {
             return Ok(());
         }
-        self.run(hal, Opcode::LE_SET_HOST_FEATURE, &[bit as u8, value])
+        self.run(hal, link, Opcode::LE_SET_HOST_FEATURE, &[bit as u8, value])
             .await
     }
 
     /// `hci_init4_sync`: `hci_init4`, then `le_init4`.
     #[allow(clippy::many_single_char_names)]
-    async fn init4<H: Hal>(&mut self, hal: &H) -> Result<()> {
-        let q = self.core.cfg.quirks;
-        let h = self.core.cfg.host;
-        if init::delete_stored_link_key(&self.core.info, q) {
+    async fn init4<
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+        const N: usize,
+    >(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<()> {
+        let q = self.quirks();
+        let h = self.cfg.host;
+        if init::delete_stored_link_key(&self.info, q) {
             self.run(
                 hal,
+                link,
                 Opcode::DELETE_STORED_LINK_KEY,
                 &cmd::addr_and_flag(BdAddr::ANY, 1),
             )
             .await?;
         }
-        if let Some(m) = init::event_mask_page2(&self.core.info) {
-            self.run(hal, Opcode::SET_EVENT_MASK_PAGE_2, &m).await?;
-        }
-        if self.core.info.commands.has(41, 0x08) {
-            self.run(hal, Opcode::READ_LOCAL_PAIRING_OPTS, &[]).await?;
-        }
-        if init::mws_transport_config(&self.core.info, q) {
-            self.run(hal, Opcode::GET_MWS_TRANSPORT_CONFIG, &[]).await?;
-        }
-        if self.core.info.features.sync_train() {
-            self.run(hal, Opcode::READ_SYNC_TRAIN_PARAMS, &[]).await?;
-        }
-        if init::write_sc_support(&self.core.info, &h) {
-            self.run(hal, Opcode::WRITE_SC_SUPPORT, &[1]).await?;
-        }
-        if let Some(v) = init::write_err_data_reporting(&self.core.info, q, &h) {
-            self.run(hal, Opcode::WRITE_DEF_ERR_DATA_REPORTING, &[v])
+        if let Some(m) = init::event_mask_page2(&self.info) {
+            self.run(hal, link, Opcode::SET_EVENT_MASK_PAGE_2, &m)
                 .await?;
-            self.core.info.err_data_reporting = v;
         }
-        if !self.core.info.features.le() {
+        if self.info.commands.has(41, 0x08) {
+            self.run(hal, link, Opcode::READ_LOCAL_PAIRING_OPTS, &[])
+                .await?;
+        }
+        if init::mws_transport_config(&self.info, q) {
+            self.run(hal, link, Opcode::GET_MWS_TRANSPORT_CONFIG, &[])
+                .await?;
+        }
+        if self.info.features.sync_train() {
+            self.run(hal, link, Opcode::READ_SYNC_TRAIN_PARAMS, &[])
+                .await?;
+        }
+        if init::write_sc_support(&self.info, &h) {
+            self.run(hal, link, Opcode::WRITE_SC_SUPPORT, &[1]).await?;
+        }
+        if let Some(v) = init::write_err_data_reporting(&self.info, q, &h) {
+            self.run(hal, link, Opcode::WRITE_DEF_ERR_DATA_REPORTING, &[v])
+                .await?;
+            self.info.err_data_reporting = v;
+        }
+        if !self.info.features.le() {
             return Ok(());
         }
         // le_init4.
         if self
-            .core
             .info
             .le_features
             .has(crate::wire::features::le::DATA_LEN_EXT)
         {
-            let m = self.core.info.le_max;
+            let m = self.info.le_max;
             let (l, t) = (m.tx_len.to_le_bytes(), m.tx_time.to_le_bytes());
             self.run(
                 hal,
+                link,
                 Opcode::LE_WRITE_DEF_DATA_LEN,
                 &[l[0], l[1], t[0], t[1]],
             )
             .await?;
         }
-        if let Some((all, tx, rx)) = init::default_phy(&self.core.info, q) {
-            self.run(hal, Opcode::LE_SET_DEFAULT_PHY, &[all, tx, rx])
+        if let Some((all, tx, rx)) = init::default_phy(&self.info, q) {
+            self.run(hal, link, Opcode::LE_SET_DEFAULT_PHY, &[all, tx, rx])
                 .await?;
         }
         Ok(())
@@ -1246,42 +1220,58 @@ impl<X: Transport, const B: usize> Controller<X, B> {
     /// `hci_dev_close_sync`: HCI Reset first when the controller wants it
     /// on close (`HCI_QUIRK_RESET_ON_CLOSE`), then close the transport;
     /// every connection is gone.
-    pub async fn close<H: Hal>(&mut self, hal: &H) -> Result<()> {
-        if matches!(self.core.state, State::Closed) {
+    pub async fn close<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        if self.state == State::Closed {
             return Ok(());
         }
         let mut r = Ok(());
-        if self.core.cfg.quirks.contains(Quirks::RESET_ON_CLOSE)
-            && matches!(self.core.state, State::Up)
-        {
-            let t = self.core.cfg.timeouts.init_cmd;
+        if self.quirks().contains(Quirks::RESET_ON_CLOSE) && self.state == State::Up {
+            let t = self.cfg.timeouts.init_cmd;
             r = self
-                .command_timeout(hal, Opcode::RESET, &[], t)
+                .command_bound(hal, link, Opcode::RESET, &[], t)
                 .await
-                .map(|_| ());
+                .map(drop);
         }
-        let x = self.xport.close(hal).await;
-        self.core.state = State::Closed;
-        self.core.data = DataFlow::new();
-        self.core.cmd.reset();
-        self.core.inquiry = false;
-        self.core.le_scan = false;
-        self.core.backlog = Backlog::new();
+        let x = link.xport.close(hal).await;
+        lifecycle::enter(hal, &mut self.state, State::Closed);
+        link.data.reset();
+        self.cmd.reset();
+        self.answered = false;
+        self.inquiry = false;
+        self.le_scan = false;
         match (r, x) {
-            (Err(Error::ControllerGone), _) | (_, Err(XportError::Gone)) => {
-                Err(Error::ControllerGone)
-            }
+            (Err(Error::Gone), _) | (_, Err(XportError::Gone)) => Err(Error::Gone),
             (_, Err(e)) => Err(e.into()),
             (r, Ok(())) => r,
         }
     }
 
     /// `hci_error_reset`: after a Hardware Error or a controller that
-    /// stopped accepting commands, close and bring it up again.
-    pub async fn recover<H: Hal>(&mut self, hal: &H) -> Result<&ControllerInfo> {
-        log!(hal, Warn, "bt-hci: resetting controller");
-        let _ = self.close(hal).await;
-        self.up(hal).await
+    /// stopped accepting commands, close (its result ignored, as Linux
+    /// does) and bring it up again.
+    pub async fn recover<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<&ControllerInfo>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        // linux: hci_error_reset() ignores hci_dev_do_close()'s result.
+        let closed = self.close(hal, link).await;
+        hw::ignore(hal, Step::Close, closed);
+        self.up(hal, link).await
     }
 
     // ---------------------------------------------------------------
@@ -1289,27 +1279,32 @@ impl<X: Transport, const B: usize> Controller<X, B> {
     // ---------------------------------------------------------------
 
     fn require_up(&self) -> Result<()> {
-        match self.core.state {
+        match self.state {
             State::Up => Ok(()),
             State::Unconfigured => Err(Unsupported::Unconfigured.into()),
             _ => Err(Invalid::State.into()),
         }
     }
 
-    /// `hci_inquiry`: start a General Inquiry of `length` × 1.28 s
-    /// (`hci_inquiry_sync`, Command Status), collect the responses into
-    /// `out` (one entry per address, the latest response wins, as the
-    /// inquiry cache does) until Inquiry Complete, and return how many
-    /// were stored. Responses beyond `out.len()` are dropped.
-    pub async fn inquiry<H: Hal>(
+    /// `hci_inquiry_sync`: start a General Inquiry of `length` × 1.28 s
+    /// (Command Status) and set `HCI_INQUIRY`. Inquiry Result events then
+    /// arrive through [`Demux::push`]; Inquiry Complete clears
+    /// [`inquiring`](Self::inquiring). The sync half of
+    /// [`inquiry`](Self::inquiry), for a caller that keeps its own loop.
+    pub async fn inquiry_start<H, X, F, const N: usize>(
         &mut self,
         hal: &H,
+        link: &mut Link<'_, X, F, N>,
         length: u8,
         num_rsp: u8,
-        out: &mut [InquiryResponse],
-    ) -> Result<usize> {
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
         self.require_up()?;
-        if !self.core.bredr_enabled {
+        if !self.bredr_enabled {
             return Err(Unsupported::Bredr.into());
         }
         if length > 60 {
@@ -1320,89 +1315,126 @@ impl<X: Transport, const B: usize> Controller<X, B> {
             length,
             num_rsp,
         };
-        self.run(hal, Opcode::INQUIRY, &cp.to_bytes()).await?;
-        self.core.inquiry = true;
+        self.run(hal, link, Opcode::INQUIRY, &cp.to_bytes()).await?;
+        self.inquiry = true;
+        Ok(())
+    }
+
+    /// `hci_inquiry`: [`inquiry_start`](Self::inquiry_start), then collect
+    /// the responses into `out` (one entry per address, the latest
+    /// response wins, as the inquiry cache does) until Inquiry Complete,
+    /// and return how many were stored. Responses beyond `out.len()` are
+    /// dropped.
+    pub async fn inquiry<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        length: u8,
+        num_rsp: u8,
+        out: &mut [InquiryResponse],
+    ) -> Result<usize>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        self.inquiry_start(hal, link, length, num_rsp).await?;
         let mut n = 0usize;
-        let t = self.core.cfg.timeouts.inquiry(length);
+        let what = Wait::Event {
+            opcode: Opcode::INQUIRY,
+            event: event::EV_INQUIRY_COMPLETE,
+        };
+        let t = self.cfg.timeouts.inquiry(length);
         let r = self
-            .wait(
-                hal,
-                t,
-                Wait::Event {
-                    opcode: Opcode::INQUIRY,
-                    event: event::EV_INQUIRY_COMPLETE,
-                },
-                |_, a, p| {
-                    if a != Accounted::Surface || p.kind != PacketType::Event {
-                        return if a == Accounted::Surface {
-                            Seen::Keep
-                        } else {
-                            Seen::Drop
-                        };
+            .pump(hal, link, what, t, |_, inb| match inb {
+                Inbound::Event(Event::InquiryResult(r)) => {
+                    for rsp in r.iter() {
+                        store(out, &mut n, rsp, |a, b| a.bdaddr == b.bdaddr);
                     }
-                    match Event::parse(p.bytes) {
-                        Ok(Event::InquiryResult(r)) => {
-                            for rsp in r.iter() {
-                                store(out, &mut n, rsp, |a, b| a.bdaddr == b.bdaddr);
-                            }
-                            Seen::Drop
-                        }
-                        Ok(Event::InquiryComplete { status }) => Seen::Done(status),
-                        _ if is_credit_event(p) => Seen::Drop,
-                        _ => Seen::Keep,
-                    }
-                },
-            )
+                    Seen::Took
+                }
+                Inbound::Event(Event::InquiryComplete { status }) => Seen::Done(*status),
+                _ => Seen::Pass,
+            })
             .await;
-        self.core.inquiry = false;
+        self.inquiry = false;
         match r? {
             0 => Ok(n),
-            status => Err(Error::Status {
-                opcode: Opcode::INQUIRY,
-                status,
-            }),
+            s => Err(status(Opcode::INQUIRY, s)),
         }
     }
 
     /// Inquiry Cancel.
-    pub async fn inquiry_cancel<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn inquiry_cancel<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
         self.require_up()?;
-        self.run(hal, Opcode::INQUIRY_CANCEL, &[]).await?;
-        self.core.inquiry = false;
+        self.run(hal, link, Opcode::INQUIRY_CANCEL, &[]).await?;
+        self.inquiry = false;
         Ok(())
     }
 
     /// Turn the host's LE support on or off on a dual-mode controller
     /// (Write LE Host Supported, what `hci_powered_update_sync` does when
     /// mgmt enables LE) and record `HCI_LE_ENABLED`.
-    pub async fn set_le_enabled<H: Hal>(&mut self, hal: &H, enable: bool) -> Result<()> {
+    pub async fn set_le_enabled<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        enable: bool,
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
         self.require_up()?;
-        if !self.core.info.features.le() {
+        if !self.info.features.le() {
             return Err(Unsupported::Le.into());
         }
-        if self.core.info.features.bredr() {
-            self.run(hal, Opcode::WRITE_LE_HOST_SUPPORTED, &[u8::from(enable), 0])
-                .await?;
-            self.core.info.features.pages[1][0] = if enable {
-                self.core.info.features.pages[1][0] | 0x02
-            } else {
-                self.core.info.features.pages[1][0] & !0x02
-            };
+        if self.info.features.bredr() {
+            self.run(
+                hal,
+                link,
+                Opcode::WRITE_LE_HOST_SUPPORTED,
+                &[u8::from(enable), 0],
+            )
+            .await?;
+            let p = &mut self.info.features.pages[1][0];
+            *p = if enable { *p | 0x02 } else { *p & !0x02 };
         }
-        self.core.le_enabled = enable;
+        self.le_enabled = enable;
         Ok(())
     }
 
     /// LE Set Scan Parameters + LE Set Scan Enable (legacy scanning), with
     /// the configured interval/window, own public address, accept-all
     /// filter and duplicate filtering on (`hci_active_scan_sync`'s
-    /// defaults).
-    pub async fn le_scan_start<H: Hal>(&mut self, hal: &H, active: bool) -> Result<()> {
+    /// defaults). Advertising reports then arrive through
+    /// [`Demux::push`].
+    pub async fn le_scan_start<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        active: bool,
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
         self.require_up()?;
-        if !self.core.le_enabled {
+        if !self.le_enabled {
             return Err(Unsupported::Le.into());
         }
-        let le = self.core.cfg.le;
+        let le = self.cfg.le;
         let p = LeScanParam {
             scan_type: u8::from(active),
             interval: le.scan_interval,
@@ -1410,96 +1442,109 @@ impl<X: Transport, const B: usize> Controller<X, B> {
             own_address_type: 0,
             filter_policy: 0,
         };
-        self.run(hal, Opcode::LE_SET_SCAN_PARAM, &p.to_bytes())
+        self.run(hal, link, Opcode::LE_SET_SCAN_PARAM, &p.to_bytes())
             .await?;
         let e = LeScanEnable {
             enable: 1,
             filter_dup: 1,
         };
-        self.run(hal, Opcode::LE_SET_SCAN_ENABLE, &e.to_bytes())
+        self.run(hal, link, Opcode::LE_SET_SCAN_ENABLE, &e.to_bytes())
             .await?;
-        self.core.le_scan = true;
+        self.le_scan = true;
         Ok(())
     }
 
     /// LE Set Scan Enable (off).
-    pub async fn le_scan_stop<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn le_scan_stop<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
         self.require_up()?;
         let e = LeScanEnable {
             enable: 0,
             filter_dup: 0,
         };
-        self.run(hal, Opcode::LE_SET_SCAN_ENABLE, &e.to_bytes())
+        self.run(hal, link, Opcode::LE_SET_SCAN_ENABLE, &e.to_bytes())
             .await?;
-        self.core.le_scan = false;
+        self.le_scan = false;
         Ok(())
     }
 
     /// Scan for `duration`: start, collect advertising reports into `out`
     /// (one entry per address and type, the latest report wins), stop.
-    /// Returns how many were stored.
-    pub async fn le_scan<H: Hal>(
+    /// Returns how many were stored. The window's end is reported as the
+    /// [`Wait::ScanWindow`] wait timing out, which is how a scan ends.
+    pub async fn le_scan<H, X, F, const N: usize>(
         &mut self,
         hal: &H,
+        link: &mut Link<'_, X, F, N>,
         active: bool,
         duration: Duration,
         out: &mut [AdvSummary],
-    ) -> Result<usize> {
-        self.le_scan_start(hal, active).await?;
+    ) -> Result<usize>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        self.le_scan_start(hal, link, active).await?;
         let mut n = 0usize;
+        let window = self.cfg.timeouts.cmd.with_limit(duration);
         let r = self
-            .wait(hal, duration, Wait::Transport, |_, a, p| {
-                if a != Accounted::Surface || p.kind != PacketType::Event {
-                    return if a == Accounted::Surface {
-                        Seen::Keep
-                    } else {
-                        Seen::Drop
-                    };
-                }
-                match Event::parse(p.bytes) {
-                    Ok(Event::Le(LeEvent::AdvertisingReport(r))) => {
-                        for rep in r.iter() {
-                            store(out, &mut n, AdvSummary::from_report(&rep), |a, b| {
-                                a.addr == b.addr && a.addr_type == b.addr_type
-                            });
-                        }
-                        Seen::<()>::Drop
+            .pump(hal, link, Wait::ScanWindow, window, |_, inb| match inb {
+                Inbound::Event(Event::Le(LeEvent::AdvertisingReport(r))) => {
+                    for rep in r.iter() {
+                        store(out, &mut n, AdvSummary::from_report(&rep), |a, b| {
+                            a.addr == b.addr && a.addr_type == b.addr_type
+                        });
                     }
-                    _ if is_credit_event(p) => Seen::Drop,
-                    _ => Seen::Keep,
+                    Seen::<()>::Took
                 }
+                _ => Seen::Pass,
             })
             .await;
         match r {
             Err(Error::Timeout { .. }) | Ok(()) => {}
             Err(e) => return Err(e),
         }
-        self.le_scan_stop(hal).await?;
+        self.le_scan_stop(hal, link).await?;
         Ok(n)
     }
 
-    /// `hci_acl_create_conn_sync`: cancel a running inquiry, send Create
-    /// Connection (packet types from the features, page scan repetition
-    /// mode R2, role switch allowed when supported), wait for Connection
-    /// Complete for `bdaddr` (`HCI_ACL_CONN_TIMEOUT`); on a timeout send
-    /// Create Connection Cancel. A failed connection is
-    /// [`Error::Status`] with the event's status.
-    pub async fn create_connection<H: Hal>(
+    /// The command half of `hci_acl_create_conn_sync`: cancel a running
+    /// inquiry, send Create Connection (packet types from the features,
+    /// page scan repetition mode R2, role switch allowed when supported)
+    /// and require a successful Command Status. Connection Complete then
+    /// arrives through [`Demux::push`], which adds the connection to the
+    /// data path's table.
+    pub async fn create_connection_start<H, X, F, const N: usize>(
         &mut self,
         hal: &H,
+        link: &mut Link<'_, X, F, N>,
         bdaddr: BdAddr,
-    ) -> Result<ConnComplete> {
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
         self.require_up()?;
-        if !self.core.bredr_enabled {
+        if !self.bredr_enabled {
             return Err(Unsupported::Bredr.into());
         }
-        if self.core.inquiry {
-            if let Err(e) = self.run(hal, Opcode::INQUIRY_CANCEL, &[]).await {
-                log!(hal, Warn, "bt-hci: Failed to cancel inquiry {e:?}");
+        if self.inquiry {
+            if let Err(e) = self.run(hal, link, Opcode::INQUIRY_CANCEL, &[]).await {
+                log!(hal, Warn, "Failed to cancel inquiry {e}");
             }
-            self.core.inquiry = false;
+            self.inquiry = false;
         }
-        let i = &self.core.info;
+        let i = &self.info;
         let cp = CreateConn {
             bdaddr,
             pkt_type: i.pkt_type & !crate::info::pkt::SCO_MASK,
@@ -1508,12 +1553,33 @@ impl<X: Transport, const B: usize> Controller<X, B> {
             clock_offset: 0,
             role_switch: u8::from(i.features.has(crate::wire::features::lmp::RSWITCH)),
         };
-        let t = self.core.cfg.timeouts.acl_conn;
+        self.run(hal, link, Opcode::CREATE_CONN, &cp.to_bytes())
+            .await
+    }
+
+    /// `hci_acl_create_conn_sync`: [`create_connection_start`](Self::create_connection_start),
+    /// then wait for Connection Complete for `bdaddr`
+    /// (`HCI_ACL_CONN_TIMEOUT`); on a timeout send Create Connection
+    /// Cancel. A failed connection is [`Fault::Status`] with the event's
+    /// status.
+    pub async fn create_connection<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        bdaddr: BdAddr,
+    ) -> Result<ConnComplete>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        self.create_connection_start(hal, link, bdaddr).await?;
+        let t = self.cfg.timeouts.acl_conn;
         let r = self
-            .command_event(
+            .await_event(
                 hal,
+                link,
                 Opcode::CREATE_CONN,
-                &cp.to_bytes(),
                 event::EV_CONN_COMPLETE,
                 t,
                 |e| match e {
@@ -1524,37 +1590,43 @@ impl<X: Transport, const B: usize> Controller<X, B> {
             .await;
         match r {
             Ok(c) if c.status == 0 => Ok(c),
-            Ok(c) => Err(Error::Status {
-                opcode: Opcode::CREATE_CONN,
-                status: c.status,
-            }),
+            Ok(c) => Err(status(Opcode::CREATE_CONN, c.status)),
             Err(e @ Error::Timeout { .. }) => {
-                let _ = self.run(hal, Opcode::CREATE_CONN_CANCEL, &bdaddr.0).await;
+                let c = self
+                    .run(hal, link, Opcode::CREATE_CONN_CANCEL, &bdaddr.0)
+                    .await;
+                hw::ignore(hal, Step::CreateConnCancel, c);
                 Err(e)
             }
             Err(e) => Err(e),
         }
     }
 
-    /// `hci_le_create_conn_sync` with the legacy LE Create Connection
-    /// command: stop scanning if it runs, connect to `peer` with the
-    /// configured parameters and own public address, wait for LE
-    /// (Enhanced) Connection Complete (`HCI_LE_CONN_TIMEOUT`); on a
-    /// timeout send LE Create Connection Cancel.
-    pub async fn le_create_connection<H: Hal>(
+    /// The command half of `hci_le_create_conn_sync` with the legacy LE
+    /// Create Connection command: stop scanning if it runs, connect to
+    /// `peer` with the configured parameters and own public address, and
+    /// require a successful Command Status. LE (Enhanced) Connection
+    /// Complete then arrives through [`Demux::push`].
+    pub async fn le_create_connection_start<H, X, F, const N: usize>(
         &mut self,
         hal: &H,
+        link: &mut Link<'_, X, F, N>,
         peer_addr_type: u8,
         peer: BdAddr,
-    ) -> Result<LeConnComplete> {
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
         self.require_up()?;
-        if !self.core.le_enabled {
+        if !self.le_enabled {
             return Err(Unsupported::Le.into());
         }
-        if self.core.le_scan {
-            self.le_scan_stop(hal).await?;
+        if self.le_scan {
+            self.le_scan_stop(hal, link).await?;
         }
-        let le = self.core.cfg.le;
+        let le = self.cfg.le;
         let cp = LeCreateConn {
             scan_interval: le.conn_scan_interval,
             scan_window: le.conn_scan_window,
@@ -1569,35 +1641,50 @@ impl<X: Transport, const B: usize> Controller<X, B> {
             min_ce_len: 0,
             max_ce_len: 0,
         };
-        let sub = if init::use_enhanced_conn_complete(&self.core.info, self.core.cfg.quirks) {
+        self.run(hal, link, Opcode::LE_CREATE_CONN, &cp.to_bytes())
+            .await
+    }
+
+    /// `hci_le_create_conn_sync`: [`le_create_connection_start`](Self::le_create_connection_start),
+    /// then wait for LE (Enhanced) Connection Complete
+    /// (`HCI_LE_CONN_TIMEOUT`); on a timeout send LE Create Connection
+    /// Cancel.
+    pub async fn le_create_connection<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        peer_addr_type: u8,
+        peer: BdAddr,
+    ) -> Result<LeConnComplete>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        self.le_create_connection_start(hal, link, peer_addr_type, peer)
+            .await?;
+        let sub = if init::use_enhanced_conn_complete(&self.info, self.quirks()) {
             event::LE_EV_ENHANCED_CONN_COMPLETE
         } else {
             event::LE_EV_CONN_COMPLETE
         };
-        let t = self.core.cfg.timeouts.le_conn;
+        let t = self.cfg.timeouts.le_conn;
         let r = self
-            .command_event(
-                hal,
-                Opcode::LE_CREATE_CONN,
-                &cp.to_bytes(),
-                sub,
-                t,
-                |e| match e {
-                    Event::Le(LeEvent::ConnComplete(c)) if c.peer_addr == peer || c.status != 0 => {
-                        Some(*c)
-                    }
-                    _ => None,
-                },
-            )
+            .await_event(hal, link, Opcode::LE_CREATE_CONN, sub, t, |e| match e {
+                Event::Le(LeEvent::ConnComplete(c)) if c.peer_addr == peer || c.status != 0 => {
+                    Some(*c)
+                }
+                _ => None,
+            })
             .await;
         match r {
             Ok(c) if c.status == 0 => Ok(c),
-            Ok(c) => Err(Error::Status {
-                opcode: Opcode::LE_CREATE_CONN,
-                status: c.status,
-            }),
+            Ok(c) => Err(status(Opcode::LE_CREATE_CONN, c.status)),
             Err(e @ Error::Timeout { .. }) => {
-                let _ = self.run(hal, Opcode::LE_CREATE_CONN_CANCEL, &[]).await;
+                let c = self
+                    .run(hal, link, Opcode::LE_CREATE_CONN_CANCEL, &[])
+                    .await;
+                hw::ignore(hal, Step::LeCreateConnCancel, c);
                 Err(e)
             }
             Err(e) => Err(e),
@@ -1608,16 +1695,28 @@ impl<X: Transport, const B: usize> Controller<X, B> {
     /// (`HCI_ERROR_REMOTE_USER_TERM` normally) and wait for Disconnection
     /// Complete (`HCI_DISCONN_TIMEOUT`). Returns the reason the event
     /// reports. The connection's in-flight packets return to the pool.
-    pub async fn disconnect<H: Hal>(&mut self, hal: &H, handle: u16, reason: u8) -> Result<u8> {
+    pub async fn disconnect<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        handle: u16,
+        reason: u8,
+    ) -> Result<u8>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
         self.require_up()?;
-        if self.core.data.conn(handle).is_none() {
+        if link.data.flow().conn(handle).is_none() {
             return Err(Invalid::Handle(handle).into());
         }
         let cp = Disconnect { handle, reason };
-        let t = self.core.cfg.timeouts.disconn;
-        let (status, reason) = self
+        let t = self.cfg.timeouts.disconn;
+        let (st, reason) = self
             .command_event(
                 hal,
+                link,
                 Opcode::DISCONNECT,
                 &cp.to_bytes(),
                 event::EV_DISCONN_COMPLETE,
@@ -1632,25 +1731,27 @@ impl<X: Transport, const B: usize> Controller<X, B> {
                 },
             )
             .await?;
-        if status != 0 {
-            return Err(Error::Status {
-                opcode: Opcode::DISCONNECT,
-                status,
-            });
+        if st != 0 {
+            return Err(status(Opcode::DISCONNECT, st));
         }
         Ok(reason)
     }
 
     /// [`disconnect`](Self::disconnect) with `HCI_ERROR_REMOTE_USER_TERM`.
-    pub async fn disconnect_user<H: Hal>(&mut self, hal: &H, handle: u16) -> Result<u8> {
-        self.disconnect(hal, handle, ERR_REMOTE_USER_TERM).await
+    pub async fn disconnect_user<H, X, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        link: &mut Link<'_, X, F, N>,
+        handle: u16,
+    ) -> Result<u8>
+    where
+        H: Sleep + Barrier + Diag,
+        X: Transport,
+        F: FnMut(Packet<'_>, Inbound<'_>),
+    {
+        self.disconnect(hal, link, handle, ERR_REMOTE_USER_TERM)
+            .await
     }
-}
-
-/// A credits-only completion or a Number Of Completed Packets: already
-/// accounted, of no further interest inside a wait.
-fn is_credit_event(p: &Packet<'_>) -> bool {
-    p.kind == PacketType::Event && matches!(p.bytes.first(), Some(&event::EV_NUM_COMP_PKTS))
 }
 
 /// Insert or replace `v` in `out[..*n]` by `same`; drop it when full.
@@ -1668,22 +1769,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backlog_fifo_and_compaction() {
-        let mut b: Backlog<16> = Backlog::new();
-        assert!(b.push(PacketType::Event, &[1, 2, 3]));
-        assert!(b.push(PacketType::Acl, &[4, 5, 6, 7]));
-        assert!(!b.push(PacketType::Event, &[0; 10]));
-        let p = b.pop().unwrap();
-        assert_eq!((p.kind, p.bytes), (PacketType::Event, &[1u8, 2, 3][..]));
-        // Compaction makes room at the end.
-        assert!(b.push(PacketType::Event, &[9; 6]));
-        assert_eq!(b.pop().unwrap().bytes, &[4, 5, 6, 7]);
-        assert_eq!(b.pop().unwrap().bytes, &[9; 6]);
-        assert!(b.pop().is_none() && b.is_empty());
-        assert!(!b.push(PacketType::Event, &[0; 14]));
-    }
-
-    #[test]
     fn store_dedupes() {
         let mut out = [0u32; 2];
         let mut n = 0;
@@ -1695,9 +1780,42 @@ mod tests {
 
     #[test]
     fn inquiry_bound() {
+        let b = Timeouts::LINUX.inquiry(8);
+        assert_eq!(b.limit, ms(8 * 1280 + 2000));
+        assert_eq!(b.poll, Timeouts::LINUX.inquiry_slack.poll);
+    }
+
+    #[test]
+    fn detected_applies_over_configured() {
+        let d = Detected {
+            set: Quirks::BROKEN_STORED_LINK_KEY,
+            clear: Quirks::RESET_ON_CLOSE,
+        };
+        let q = d.apply(Quirks::RESET_ON_CLOSE | Quirks::RAW_DEVICE);
+        assert_eq!(q, Quirks::BROKEN_STORED_LINK_KEY | Quirks::RAW_DEVICE);
+        let mut c = Control::new(Config::with_quirks(Quirks::RESET_ON_CLOSE));
+        // Only while open, before init.
+        assert_eq!(c.set_detected(d), Err(Invalid::State.into()));
+        c.state = State::Open;
+        c.set_detected(d).unwrap();
+        assert_eq!(c.config().quirks, Quirks::RESET_ON_CLOSE);
+        assert!(!c.quirks().contains(Quirks::RESET_ON_CLOSE));
+    }
+
+    #[test]
+    fn submit_takes_the_credit_and_unsubmit_returns_it() {
+        let mut c = Control::new(Config::LINUX);
         assert_eq!(
-            Timeouts::LINUX.inquiry(8),
-            Duration::from_millis(8 * 1280 + 2000)
+            c.submit(Opcode::RESET, &[]),
+            Err(Invalid::State.into()),
+            "closed"
         );
+        c.state = State::Open;
+        let cmd = c.submit(Opcode::READ_BD_ADDR, &[]).unwrap().unwrap();
+        assert_eq!(cmd.bytes(), &[0x09, 0x10, 0x00]);
+        assert_eq!(c.submit(Opcode::READ_BD_ADDR, &[]), Ok(None));
+        c.unsubmit();
+        assert!(c.cmd_flow().can_send());
+        assert!(c.take_reply().is_none());
     }
 }

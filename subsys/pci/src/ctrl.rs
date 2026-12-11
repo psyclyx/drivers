@@ -7,39 +7,46 @@
 //! Everything a function's driver later does to its own configuration
 //! space is a [`Device`] method (FLR, power
 //! states, MSI/MSI-X, AER, ACS/ARI/PTM, DPC in [`crate::dpc`], SR-IOV in
-//! [`crate::sriov`]), and a slot is a [`SlotPort`](crate::hotplug::SlotPort). Every bounded wait they do takes its
-//! bound from [`Timeouts`].
+//! [`crate::sriov`]), and a slot is a [`SlotPort`](crate::hotplug::SlotPort).
+//! Every bounded wait they do takes its bound from [`Timeouts`].
 
 use core::time::Duration;
 
-use hw::Hal;
+use hw::time::{ms, s, us};
+use hw::{Bound, Diag, Sleep};
 
 use crate::assign::{self, AssignOutcome, AssignPolicy, HostWindows};
 use crate::bus::{Bdf, ConfigSpace, FunctionConfig};
 use crate::device::Device;
 use crate::enumerate::{self, ScanPolicy};
-use crate::error::Error;
+use crate::error::{Error, Invalid};
 use crate::topology::{Function, Topology};
 
 /// Every bound and fixed delay of the core, with Linux's values in
-/// [`LINUX`](Self::LINUX). A bound `x` is polled every `x_poll`.
+/// [`LINUX`](Self::LINUX). Tests shorten them; kernels do not.
+///
+/// A [`Bound`] marked *doubling* is polled the way Linux polls a function
+/// that may take seconds: first after `poll`, then after twice that, and
+/// so on, the last sleep cut short at `limit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// Configuration Request Retry Status on a vendor-id read
-    /// (`pci_scan_device()`: `60*1000` ms; polled 1, 2, 4, ... ms by
-    /// `pci_bus_wait_rrs()`).
-    pub rrs: Duration,
-    /// A function to answer after a reset (`PCIE_RESET_READY_POLL_MS`;
-    /// `pci_dev_wait()` polls 1, 2, 4, ... ms).
-    pub reset_ready: Duration,
-    /// First delay of the doubling polls of `rrs` and `reset_ready`.
-    pub reset_ready_poll: Duration,
+    /// Configuration Request Retry Status on a vendor-id read, doubling
+    /// (`pci_scan_device()`: `60*1000` ms; `pci_bus_wait_rrs()` sleeps 1,
+    /// 2, 4, ... ms).
+    pub rrs: Bound,
+    /// After this long in [`rrs`](Self::rrs), each further retry is
+    /// logged (`pci_bus_wait_rrs()`: `delay >= 1000`).
+    pub rrs_note: Duration,
+    /// A function to answer after a reset, doubling
+    /// (`PCIE_RESET_READY_POLL_MS`; `pci_dev_wait()` sleeps 1, 2, 4, ... ms).
+    pub reset_ready: Bound,
     /// After setting `BCR_FLR` before the first access ("a device must
     /// complete an FLR within 100ms", `pcie_flr()`).
     pub flr: Duration,
-    /// `pci_wait_for_pending()`: `DEVSTA.TRPND` is checked four times,
-    /// sleeping 0, 1, 2 and 4 times this between.
-    pub pending_poll: Duration,
+    /// `DEVSTA.TRPND` (or `AF_STATUS.TP`) to clear, doubling
+    /// (`pci_wait_for_pending()`: four looks, sleeping 100, 200, 400 ms
+    /// between).
+    pub pending: Bound,
     /// D3hot to D0 and D0 to D3hot (`PCI_PM_D3HOT_WAIT`, 10 ms).
     pub d3hot: Duration,
     /// To or from D2 (`PCI_PM_D2_DELAY`, 200 µs).
@@ -50,60 +57,49 @@ pub struct Timeouts {
     /// After a link comes up or a reset releases, before the first
     /// configuration request (`PCIE_RESET_CONFIG_WAIT_MS`, 100 ms).
     pub link_settle: Duration,
-    /// `LNKSTA.DLLLA`/`LT` to reach a value (`PCIE_LINK_RETRAIN_TIMEOUT_MS`).
-    pub link: Duration,
-    /// Poll interval for `link` (`pcie_wait_for_link_status()`: `msleep(1)`).
-    pub link_poll: Duration,
-    /// `SLTSTA.CC` after a slot command (`pcie_wait_cmd()`: 1 s).
-    pub slot_command: Duration,
-    /// Poll interval for `slot_command` (`pcie_poll_cmd()`: 10 ms).
-    pub slot_command_poll: Duration,
+    /// `LNKSTA.DLLLA`/`LT` to reach a value (`PCIE_LINK_RETRAIN_TIMEOUT_MS`,
+    /// polled every 1 ms by `pcie_wait_for_link_status()`).
+    pub link: Bound,
+    /// `SLTSTA.CC` after a slot command (`pcie_wait_cmd()`: 1 s;
+    /// `pcie_poll_cmd()`: every 10 ms).
+    pub slot_command: Bound,
     /// `SLTSTA.PDS` after the link came up (`pcie_wait_for_presence()`:
-    /// 1250 ms).
-    pub presence: Duration,
-    /// Poll interval for `presence` (10 ms).
-    pub presence_poll: Duration,
+    /// 1250 ms, every 10 ms).
+    pub presence: Bound,
     /// After powering a slot off (`remove_board()`: "at least 1 second").
     pub slot_power_off: Duration,
-    /// `DPC_STATUS.RP_BUSY` to clear (`dpc_wait_rp_inactive()`: `HZ`).
-    pub dpc_rp_busy: Duration,
-    /// Poll interval for `dpc_rp_busy` (10 ms).
-    pub dpc_rp_busy_poll: Duration,
+    /// `DPC_STATUS.RP_BUSY` to clear (`dpc_wait_rp_inactive()`: `HZ`,
+    /// every 10 ms).
+    pub dpc_rp_busy: Bound,
     /// After `VF Enable` before touching a VF (`sriov_enable()`:
     /// `msleep(100)`).
     pub vf_enable: Duration,
+    /// After clearing `VF Enable` before zeroing `NumVFs`
+    /// (`sriov_disable()`: `ssleep(1)`).
+    pub vf_disable: Duration,
 }
 
 impl Timeouts {
-    /// Linux's numbers (`drivers/pci/pci.c`, `pci.h`, `pciehp_hpc.c`,
-    /// `dpc.c`, `iov.c`).
+    /// Linux's numbers (`drivers/pci/pci.c`, `probe.c`, `pci.h`,
+    /// `pciehp_hpc.c`, `dpc.c`, `iov.c`).
     pub const LINUX: Self = Self {
-        rrs: Duration::from_secs(60),
-        reset_ready: Duration::from_secs(60),
-        reset_ready_poll: Duration::from_millis(1),
-        flr: Duration::from_millis(100),
-        pending_poll: Duration::from_millis(100),
-        d3hot: Duration::from_millis(10),
-        d2: Duration::from_micros(200),
-        bus_reset: Duration::from_millis(2),
-        link_settle: Duration::from_millis(100),
-        link: Duration::from_secs(1),
-        link_poll: Duration::from_millis(1),
-        slot_command: Duration::from_secs(1),
-        slot_command_poll: Duration::from_millis(10),
-        presence: Duration::from_millis(1250),
-        presence_poll: Duration::from_millis(10),
-        slot_power_off: Duration::from_secs(1),
-        dpc_rp_busy: Duration::from_secs(1),
-        dpc_rp_busy_poll: Duration::from_millis(10),
-        vf_enable: Duration::from_millis(100),
+        rrs: Bound::new(s(60), ms(1)),
+        rrs_note: s(1),
+        reset_ready: Bound::new(s(60), ms(1)),
+        flr: ms(100),
+        pending: Bound::new(ms(700), ms(100)),
+        d3hot: ms(10),
+        d2: us(200),
+        bus_reset: ms(2),
+        link_settle: ms(100),
+        link: Bound::new(s(1), ms(1)),
+        slot_command: Bound::new(s(1), ms(10)),
+        presence: Bound::new(ms(1250), ms(10)),
+        slot_power_off: s(1),
+        dpc_rp_busy: Bound::new(s(1), ms(10)),
+        vf_enable: ms(100),
+        vf_disable: s(1),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// What a host bridge is and how the core treats it.
@@ -161,7 +157,7 @@ impl<C: ConfigSpace> Controller<C> {
     /// empty (`max_bus < root_bus`).
     pub fn new(space: C, cfg: Config) -> Result<Self, Error> {
         if cfg.max_bus < cfg.root_bus {
-            return Err(Error::Invalid(crate::error::Invalid::Range));
+            return Err(Invalid::Range.into());
         }
         Ok(Self { space, cfg })
     }
@@ -194,7 +190,7 @@ impl<C: ConfigSpace> Controller<C> {
 
     /// `pci_scan_child_bus()` from the root bus: fill `topo`, numbering
     /// buses as [`ScanPolicy`] says. Returns the highest bus in use.
-    pub async fn enumerate<H: Hal + ?Sized, const N: usize>(
+    pub async fn enumerate<H: Sleep + Diag + ?Sized, const N: usize>(
         &self,
         hal: &H,
         topo: &mut Topology<N>,
@@ -232,7 +228,7 @@ impl<C: ConfigSpace> Controller<C> {
     /// `pci_bus_add_devices()`'s bridge enables. Endpoints are left with
     /// decoding off for their drivers to enable
     /// ([`Device::enable`](crate::device::Device::enable)).
-    pub async fn bring_up<H: Hal + ?Sized, const N: usize>(
+    pub async fn bring_up<H: Sleep + Diag + ?Sized, const N: usize>(
         &self,
         hal: &H,
         topo: &mut Topology<N>,
@@ -244,7 +240,7 @@ impl<C: ConfigSpace> Controller<C> {
         hw::log!(
             hal,
             Info,
-            "pci: {} functions on buses {:02x}-{max:02x}, {} resources assigned, {} failed",
+            "{} functions on buses {:02x}-{max:02x}, {} resources assigned, {} failed",
             topo.len(),
             self.cfg.root_bus,
             out.assigned,
@@ -261,8 +257,8 @@ mod tests {
     #[test]
     fn defaults() {
         let c = Config::new(0, 0xff, HostWindows::default());
-        assert_eq!(c.timeouts, Timeouts::default());
-        assert_eq!(c.timeouts.flr, Duration::from_millis(100));
+        assert_eq!(c.timeouts, Timeouts::LINUX);
+        assert_eq!(c.timeouts.flr, ms(100));
         assert!(c.reassign);
         let bad = Config::new(4, 3, HostWindows::default());
         let m = hw::ArrayMmio::<4>::new();
@@ -270,7 +266,41 @@ mod tests {
         assert!(Controller::new(space, bad).is_err());
         let ok = Controller::new(space, c).unwrap();
         assert_eq!(ok.config().max_bus, 0xff);
-        assert_eq!(ok.timeouts().d3hot, Duration::from_millis(10));
+        assert_eq!(ok.timeouts().d3hot, ms(10));
         assert_eq!(ok.space().buses(), 0);
+    }
+
+    /// The control futures are `Send` when the caller's types are, and their
+    /// sizes (recorded in the README) stay small enough to pin anywhere.
+    #[test]
+    fn control_futures_are_send_and_small() {
+        use hw::NopHal;
+        use hw::dma::HostDma;
+        use hw::testing::assert_send;
+        // An empty segment: `ArrayMmio` is not `Sync` (it is `Cell`s), so a
+        // stateless configuration space stands in for the caller's.
+        #[derive(Clone, Copy)]
+        struct Empty;
+        impl ConfigSpace for Empty {
+            fn read32(&self, _: Bdf, _: u16) -> u32 {
+                u32::MAX
+            }
+            fn write32(&self, _: Bdf, _: u16, _: u32) {}
+        }
+        let hal = NopHal::<hw::ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+        let ctrl = Controller::new(Empty, Config::new(0, 0, HostWindows::default())).unwrap();
+        let mut topo = Topology::<64>::new();
+        let bdf = Bdf::new(0, 0, 0);
+        let f = crate::enumerate::setup_function(&ctrl.function(bdf), bdf, 0x1234_8086, None);
+        let dev = ctrl.device(&f);
+        let bring_up = ctrl.bring_up(&hal, &mut topo);
+        assert_send(&bring_up);
+        let bring_up_size = core::mem::size_of_val(&bring_up);
+        drop(bring_up);
+        let flr = dev.flr(&hal);
+        assert_send(&flr);
+        let sizes = [bring_up_size, core::mem::size_of_val(&flr)];
+        std::println!("future sizes: bring_up {} B, flr {} B", sizes[0], sizes[1]);
+        assert!(sizes.iter().all(|&s| s < 4096), "{sizes:?}");
     }
 }

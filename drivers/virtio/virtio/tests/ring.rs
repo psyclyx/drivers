@@ -64,7 +64,7 @@ fn split_world(cfg: ModelConfig, size: u16, indirect: bool) -> Ring<SplitQ> {
         vq.set_indirect(pool, 4).unwrap();
     }
     setup(&mut ctrl, &vq).unwrap();
-    go_live(&mut ctrl, &[0]);
+    go_live(&sim, &mut ctrl, &[0]);
     let hdrs = sim.alloc(128 * ReqBuf::LEN, 64);
     sim.clear_trace();
     Ring {
@@ -87,7 +87,7 @@ fn packed_world(cfg: ModelConfig, size: u16, indirect: bool) -> Ring<PackedQ> {
         vq.set_indirect(pool, 4).unwrap();
     }
     setup(&mut ctrl, &vq).unwrap();
-    go_live(&mut ctrl, &[0]);
+    go_live(&sim, &mut ctrl, &[0]);
     let hdrs = sim.alloc(128 * ReqBuf::LEN, 64);
     assert!(sim.with_device(|m, _| m.packed()));
     sim.clear_trace();
@@ -323,7 +323,7 @@ fn interrupt_suppression<Q: Virtqueue<u32>>(r: &mut Ring<Q>) {
         !r.sim.asserted_vectors().is_empty() || r.sim.with_device(|m, _| m.isr().0 & 1 != 0)
     };
     let ack = |r: &Ring<Q>| {
-        r.ctrl.isr();
+        r.ctrl.irq_handle().take_irq();
         r.sim.with_device(|m, _| m.clear_vectors());
     };
     // A first disable/enable cycle puts the suppression structures in the
@@ -489,16 +489,8 @@ fn notification_data_and_order_platform() {
         r
     };
     let off = r.vq_notify_offset();
-    let writes: Vec<Access> = r
-        .sim
-        .trace()
-        .into_iter()
-        .filter(|a| matches!(a, Access::Write { offset, .. } if *offset == off))
-        .collect();
-    assert!(
-        matches!(writes[0], Access::Write { width: sim::Width::W32, value, .. } if value == (1 << 16)),
-        "{writes:?}"
-    );
+    let writes = sim::trace::writes(&r.sim.trace(), off);
+    assert_eq!(writes[0], (sim::Width::W32, 1 << 16), "{writes:?}");
     // ORDER_PLATFORM makes every barrier Full.
     let mut cfg = ModelConfig::blk();
     cfg.device_features |= Features::ORDER_PLATFORM;

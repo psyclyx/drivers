@@ -18,14 +18,14 @@
 //! seeing a length and before reading the rest (`dma_rmb()` in
 //! `igc_clean_rx_irq()`).
 
-use hw::{BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Hal, Reg, Slot};
+use hw::{Barrier, BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Mmio, Reg, Slot};
 
 use crate::error::{Error, Invalid};
 use crate::regs::rdt;
 use crate::tx::{RING_ALIGN, check_geometry};
 use crate::wire::rx::{
-    LENGTH_OFFSET, RssType, RxChecksum, RxStatErr, RxWriteback, TS_HDR_LEN, rx_checksum_verdict,
-    rx_read_desc,
+    LENGTH_OFFSET, RssType, RxChecksum, RxStatErr, RxWriteback, TS_HDR_LEN, has_hash,
+    is_frame_error, rx_checksum_verdict, rx_read_desc,
 };
 use crate::wire::{DESC_SHIFT, DESC_SIZE};
 
@@ -142,25 +142,19 @@ impl Rx {
 
 /// A receive ring and its tail register: a [`DescRing`] of 16-byte
 /// advanced descriptors whose doorbell is `RDT(index)`.
-pub struct RxQueue<H: Hal> {
-    ring: DescRing<H::Dma, ConstShift<DESC_SHIFT>>,
-    regs: H::Mmio,
+pub struct RxQueue<M, D> {
+    ring: DescRing<D, ConstShift<DESC_SHIFT>>,
+    regs: M,
     rdt: Reg<u32>,
     index: u8,
     opts: RxOptions,
 }
 
-impl<H: Hal> RxQueue<H> {
+impl<M: Mmio, D: DmaBuffer> RxQueue<M, D> {
     /// A ring of `count` descriptors (64..=4096, a multiple of 8) over
     /// `buf` for queue `index` (0..4). Zeroes the descriptors; the ring
     /// starts empty.
-    pub fn new(
-        buf: H::Dma,
-        regs: H::Mmio,
-        index: u8,
-        count: u32,
-        opts: RxOptions,
-    ) -> Result<Self, Error> {
+    pub fn new(buf: D, regs: M, index: u8, count: u32, opts: RxOptions) -> Result<Self, Error> {
         check_geometry(index, count)?;
         bsizepkt(opts.buffer_len).ok_or(Invalid::RxBufferSize(opts.buffer_len))?;
         let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
@@ -266,7 +260,7 @@ impl<H: Hal> RxQueue<H> {
 
     /// Publish the tail: fence, one 32-bit store to `RDT`.
     #[inline]
-    pub fn ring_doorbell(&mut self, hal: &H) {
+    pub fn ring_doorbell<B: Barrier + ?Sized>(&mut self, hal: &B) {
         self.ring.ring_doorbell(hal, &self.regs, self.rdt);
     }
 
@@ -287,7 +281,7 @@ impl<H: Hal> RxQueue<H> {
     /// Consume the descriptor at the head if written back (the loop body
     /// of `igc_clean_rx_irq()`). The caller re-posts the slot's buffer.
     #[inline]
-    pub fn receive(&mut self, hal: &H) -> Option<Rx> {
+    pub fn receive<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Rx> {
         if !self.has_pending() {
             return None;
         }
@@ -304,7 +298,7 @@ impl<H: Hal> RxQueue<H> {
         let _ = self.ring.pop();
         let se = wb.status_error;
         let eop = se.is_set(RxStatErr::EOP);
-        if eop && se.is_frame_error() && !self.opts.accept_errors {
+        if eop && is_frame_error(se) && !self.opts.accept_errors {
             return Some(Rx::Dropped {
                 slot,
                 reason: RxDrop::FrameError(se),
@@ -329,7 +323,7 @@ impl<H: Hal> RxQueue<H> {
             } else {
                 RxChecksum::None
             },
-            rss: if self.opts.rx_hash && rss_type.has_hash() {
+            rss: if self.opts.rx_hash && has_hash(rss_type) {
                 wb.rss
             } else {
                 0
@@ -346,16 +340,22 @@ impl<H: Hal> RxQueue<H> {
         self.ring.zero();
     }
 
+    /// Give the descriptor memory back (the caller frees or reuses it after
+    /// the queue is disabled in hardware).
+    pub fn into_buffer(self) -> D {
+        self.ring.into_buffer()
+    }
+
     /// The descriptor memory (tests, models).
-    pub fn buffer(&self) -> &H::Dma {
+    pub fn buffer(&self) -> &D {
         self.ring.buffer()
     }
     /// Mutable descriptor memory.
-    pub fn buffer_mut(&mut self) -> &mut H::Dma {
+    pub fn buffer_mut(&mut self) -> &mut D {
         self.ring.buffer_mut()
     }
     /// The register handle.
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.regs
     }
 }
@@ -368,9 +368,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    type TestHal = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
-
-    fn queue(opts: RxOptions) -> RxQueue<TestHal> {
+    fn queue(opts: RxOptions) -> RxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>> {
         RxQueue::new(
             HostDma::new(vec![0xffu8; 64 * 16], BusAddr(0x10_0000)),
             ArrayMmio::new(),
@@ -382,7 +380,7 @@ mod tests {
     }
 
     fn complete(
-        q: &mut RxQueue<TestHal>,
+        q: &mut RxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>>,
         slot: u32,
         se: u32,
         len: u16,
@@ -403,7 +401,7 @@ mod tests {
 
     #[test]
     fn refill_receive_cycle() {
-        let hal = TestHal::new();
+        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
         let mut q = queue(RxOptions::default());
         assert!(!q.has_pending());
         let bufs: Vec<BusAddr> = (0..70).map(|i| BusAddr(0x20_0000 + i * 2048)).collect();
@@ -441,7 +439,7 @@ mod tests {
 
     #[test]
     fn length_not_dd_decides_and_errors() {
-        let hal = TestHal::new();
+        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
         let mut q = queue(RxOptions {
             rx_hash: false,
             vlan_strip: false,

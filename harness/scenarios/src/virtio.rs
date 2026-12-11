@@ -17,12 +17,13 @@ use core::fmt;
 use core::time::Duration;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::PciId;
-use hw::wait::wait_for;
+use hw::{Bound, wait};
 use hw::{DmaBuffer, PciConfig, Segment, hal::block_on};
+use hw::{PciId, PciKey};
 use virtio::DeviceType;
 use virtio::blk::{self, BlkDevice, ReqBuf, Request, Transfer};
 use virtio::ctrl::{Config, Controller};
+use virtio::error::Wait as VWait;
 use virtio::features::Features;
 use virtio::net::rx::{Reassembler, RxStep};
 use virtio::net::tx::{TxOffload, tx_header};
@@ -110,7 +111,9 @@ pub(super) fn attach(
     packed: bool,
 ) -> core::result::Result<Ctrl, Failure> {
     let cfgsp = FunctionConfig::new(&ctx.cfg, func.bdf);
-    let mut cfg = Config::for_pci_config(&cfgsp).map_err(err)?;
+    let Some(mut cfg) = Config::for_pci(PciKey::read_from(&cfgsp)) else {
+        fail!("{} is not a function virtio_pci binds", func.bdf);
+    };
     if !packed {
         cfg.transport_features = cfg.transport_features.without(Features::RING_PACKED);
     }
@@ -174,11 +177,11 @@ pub(super) fn handshake<X: Transport>(
     let t0 = ctx.hal.now();
     block_on(ctrl.reset(&ctx.hal), || {}).map_err(err)?;
     let offered = ctrl.device_features();
-    let f = ctrl.negotiate(wanted).map_err(err)?;
+    let f = ctrl.negotiate(&ctx.hal, wanted).map_err(err)?;
     if net {
         net::validate(ctrl).map_err(err)?;
     }
-    ctrl.features_ok().map_err(err)?;
+    ctrl.features_ok(&ctx.hal).map_err(err)?;
     println!(
         "  reset + negotiated in {:?}: offered {:#x}, got {:#x} {:?}; status {:?}, {} queues",
         ctx.hal.now() - t0,
@@ -421,9 +424,9 @@ pub fn blk_roundtrip(ctx: &mut Ctx) -> Result {
     ctrl.setup_queue(0, RING, &vq.addrs()).map_err(err)?;
     ctrl.set_queue_vector(0, None).map_err(err)?;
     ctrl.set_config_vector(None).map_err(err)?;
-    let dev = BlkDevice::probe(&ctrl, RING).map_err(err)?;
+    let dev = BlkDevice::identify(&ctrl, RING).map_err(err)?;
     ctrl.enable_queue(0);
-    ctrl.driver_ok().map_err(err)?;
+    ctrl.driver_ok(&ctx.hal).map_err(err)?;
     println!(
         "  queue 0: {RING} descriptors at {:#x}, notify +{:#x}, indirect={}, event_idx={}; status {:?}",
         vq.addrs().desc.0,
@@ -470,9 +473,9 @@ pub fn blk_packed_roundtrip(ctx: &mut Ctx) -> Result {
     }
     ctrl.setup_queue(0, RING, &vq.addrs()).map_err(err)?;
     ctrl.set_queue_vector(0, None).map_err(err)?;
-    let dev = BlkDevice::probe(&ctrl, RING).map_err(err)?;
+    let dev = BlkDevice::identify(&ctrl, RING).map_err(err)?;
     ctrl.enable_queue(0);
-    ctrl.driver_ok().map_err(err)?;
+    ctrl.driver_ok(&ctx.hal).map_err(err)?;
     println!(
         "  packed queue 0: {RING} descriptors at {:#x}, driver event {:#x}, device event {:#x}; status {:?}",
         vq.addrs().desc.0,
@@ -510,7 +513,7 @@ pub fn net_arp_roundtrip(ctx: &mut Ctx) -> Result {
     );
     let wanted = net::wanted(ctrl.kind());
     let feats = handshake(ctx, &mut ctrl, wanted, true)?;
-    let dev = NetDevice::probe(&ctrl).map_err(err)?;
+    let dev = NetDevice::identify(&ctrl).map_err(err)?;
     let Some(mac) = dev.mac() else {
         fail!("device offers no MAC (VIRTIO_NET_F_MAC)");
     };
@@ -580,7 +583,7 @@ pub fn net_arp_roundtrip(ctx: &mut Ctx) -> Result {
     if let Some(q) = &cvq {
         ctrl.enable_queue(q.index());
     }
-    ctrl.driver_ok().map_err(err)?;
+    ctrl.driver_ok(&ctx.hal).map_err(err)?;
     let kicked = rx.kick(&ctx.hal);
     println!(
         "  live: {RX_BUFS} rx buffers of {blen} B posted (kicked={kicked}), rx/tx/cvq at {:#x}/{:#x}/{:#x}; status {:?}",
@@ -636,8 +639,13 @@ pub fn net_arp_roundtrip(ctx: &mut Ctx) -> Result {
     .map_err(|e| Failure::new(false, format_args!("transmit: {e:?}")))?;
     let kicked = tx.kick(&ctx.hal);
     let hal = &ctx.hal;
-    let used = block_on(wait_for(hal, WAIT, POLL, || tx.poll_used(hal)), || {})
-        .map_err(|t| Failure::new(false, format_args!("ARP request never completed: {t}")))?;
+    let used = block_on(
+        wait::until(hal, VWait::Request, Bound::new(WAIT, POLL), || {
+            tx.poll_used(hal)
+        }),
+        || {},
+    )
+    .map_err(|t| Failure::new(false, format_args!("ARP request never completed: {t}")))?;
     ensure!(
         used.token == 77,
         "tx used token {} for token 77",
@@ -654,13 +662,18 @@ pub fn net_arp_roundtrip(ctx: &mut Ctx) -> Result {
     let mut others = 0u32;
     let mut frame = [0u8; 2048];
     let (sha, spa) = loop {
-        let used =
-            block_on(wait_for(hal, WAIT, POLL, || rx.poll_used(hal)), || {}).map_err(|t| {
-                Failure::new(
-                    false,
-                    format_args!("no ARP reply ({others} other frames): {t}"),
-                )
-            })?;
+        let used = block_on(
+            wait::until(hal, VWait::Request, Bound::new(WAIT, POLL), || {
+                rx.poll_used(hal)
+            }),
+            || {},
+        )
+        .map_err(|t| {
+            Failure::new(
+                false,
+                format_args!("no ARP reply ({others} other frames): {t}"),
+            )
+        })?;
         let off = used.token as usize * blen as usize;
         pool.sync_for_cpu(off, used.len.min(blen) as usize);
         let hdr_len = dev.hdr_len() as usize;
@@ -751,7 +764,7 @@ pub fn net_arp_roundtrip(ctx: &mut Ctx) -> Result {
         dev.link_up(),
         ev.changed,
         ev.announce,
-        ctrl.isr()
+        ctrl.irq_handle().take_irq()
     );
     block_on(ctrl.reset(&ctx.hal), || {}).map_err(err)?;
     println!("  device reset: status {:?}", ctrl.status());

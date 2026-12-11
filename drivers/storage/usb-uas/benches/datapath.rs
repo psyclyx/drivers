@@ -26,7 +26,7 @@ use core::time::Duration;
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
 use hw::dma::HostDma;
-use hw::{ArrayMmio, BusAddr, DmaBuffer, Hal, NopHal, Segment};
+use hw::{ArrayMmio, BusAddr, DmaBuffer, NopHal, Segment};
 use scsi::{Command, Lun};
 use usb::host::{
     Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, PortOp, Topology, Transfer,
@@ -58,7 +58,7 @@ impl HostController for NopHost {
     fn root_port_op(&mut self, _: u8, _: PortOp) -> Result<(), TransferError> {
         Ok(())
     }
-    fn enable_device<H: Hal>(
+    fn enable_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: Topology,
@@ -67,7 +67,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<DeviceHandle, TransferError>> {
         ready(Ok(DeviceHandle(1)))
     }
-    fn address_device_bsr<H: Hal>(
+    fn address_device_bsr<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -75,7 +75,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn address_device<H: Hal>(
+    fn address_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -83,7 +83,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<u8, TransferError>> {
         ready(Ok(1))
     }
-    fn set_ep0_max_packet<H: Hal>(
+    fn set_ep0_max_packet<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -92,7 +92,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn control<H: Hal>(
+    fn control<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -102,7 +102,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<u32, TransferError>> {
         ready(Ok(0))
     }
-    fn configure_endpoints<H: Hal>(
+    fn configure_endpoints<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -111,7 +111,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn update_hub_device<H: Hal>(
+    fn update_hub_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -120,7 +120,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn reset_device<H: Hal>(
+    fn reset_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -128,7 +128,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn disable_device<H: Hal>(
+    fn disable_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -136,7 +136,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn reset_endpoint<H: Hal>(
+    fn reset_endpoint<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -146,12 +146,17 @@ impl HostController for NopHost {
         ready(Ok(()))
     }
     #[inline]
-    fn submit<H: Hal>(&mut self, _: &H, _: DeviceHandle, x: Transfer) -> Result<(), TransferError> {
+    fn submit<H: hw::Barrier>(
+        &mut self,
+        _: &H,
+        _: DeviceHandle,
+        x: Transfer,
+    ) -> Result<(), TransferError> {
         black_box(x);
         Ok(())
     }
     #[inline]
-    fn submit_stream<H: Hal>(
+    fn submit_stream<H: hw::Barrier>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -161,8 +166,8 @@ impl HostController for NopHost {
         black_box((x, s));
         Ok(())
     }
-    fn poll<H: Hal>(&mut self, _: &H) -> bool {
-        false
+    fn poll<H: hw::Barrier>(&mut self, _: &H) -> usb::Polled {
+        usb::Polled::Idle
     }
     fn take_completion(&mut self, _: DeviceHandle, _: u8) -> Option<Completion> {
         None
@@ -170,7 +175,7 @@ impl HostController for NopHost {
     fn take_any_completion(&mut self) -> Option<Completion> {
         None
     }
-    fn cancel<H: Hal>(
+    fn cancel<H: hw::Sleep + hw::Barrier + hw::Diag>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -242,7 +247,7 @@ fn bench(c: &mut Criterion) {
 
     // Streams.
     let mut u = Uas::<32>::from_parts(DEV, true, intf(), Config::LINUX);
-    u.set_queue(256, true).unwrap();
+    u.set_queue(&hal, 256, true).unwrap();
     let mut io = HostDma::new(vec![0u8; Uas::<32>::IOBUF_SIZE], BusAddr(0x1000));
     io.write_bytes(SLOT - SenseIu::MAX, &good);
     g.bench_function("submit_streams", |b| {
@@ -281,7 +286,7 @@ fn bench(c: &mut Criterion) {
     // with one command in flight both reads (before and after Read Ready)
     // use slot 0.
     let mut u2 = Uas::<32>::from_parts(DEV, false, intf(), Config::LINUX);
-    u2.set_queue(32, false).unwrap();
+    u2.set_queue(&hal, 32, false).unwrap();
     let rr = StatusIu::ready_bytes(false, 1);
     let slot0 = CommandIu::SIZE;
     g.bench_function("cycle_usb2", |b| {

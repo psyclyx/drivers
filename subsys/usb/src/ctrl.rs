@@ -8,6 +8,9 @@
 
 use core::time::Duration;
 
+use hw::Bound;
+use hw::time::ms;
+
 use crate::quirks::Quirks;
 
 /// Every bounded wait and fixed delay, with Linux's values.
@@ -30,10 +33,9 @@ pub struct Timeouts {
     pub port_feature: Duration,
     /// CLEAR_TT_BUFFER (1 s in `hub_clear_tt_buffer`).
     pub tt_clear: Duration,
-    /// Connection debounce total (`HUB_DEBOUNCE_TIMEOUT`, 2000 ms).
-    pub debounce: Duration,
-    /// Debounce poll step (`HUB_DEBOUNCE_STEP`, 25 ms).
-    pub debounce_step: Duration,
+    /// Connection debounce: give up after `HUB_DEBOUNCE_TIMEOUT` (2000 ms),
+    /// looking every `HUB_DEBOUNCE_STEP` (25 ms).
+    pub debounce: Bound,
     /// Debounce stability requirement (`HUB_DEBOUNCE_STABLE`, 100 ms).
     pub debounce_stable: Duration,
     /// First wait after asserting reset on a root port
@@ -92,6 +94,9 @@ pub struct Timeouts {
     /// Settle time after a Bulk-Only Mass Storage Reset before the halts
     /// are cleared (`usb_stor_reset_common`: `HZ*6`).
     pub storage_reset_settle: Duration,
+    /// `US_FL_GO_SLOW`: pause before the data stage
+    /// (`usb_stor_Bulk_transport`: `udelay(125)`).
+    pub storage_go_slow: Duration,
 }
 
 impl Timeouts {
@@ -105,8 +110,7 @@ impl Timeouts {
         hub_status: Duration::from_secs(1),
         port_feature: Duration::from_secs(1),
         tt_clear: Duration::from_secs(1),
-        debounce: Duration::from_millis(2000),
-        debounce_step: Duration::from_millis(25),
+        debounce: Bound::new(ms(2000), ms(25)),
         debounce_stable: Duration::from_millis(100),
         root_reset: Duration::from_millis(60),
         short_reset: Duration::from_millis(10),
@@ -131,13 +135,8 @@ impl Timeouts {
         storage_command: Duration::from_secs(30),
         storage_max_lun: Duration::from_secs(10),
         storage_reset_settle: Duration::from_secs(6),
+        storage_go_slow: Duration::from_micros(125),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// Retry counts (`hub.c`: the normal set and the
@@ -164,6 +163,9 @@ pub struct Retries {
     pub hub_descriptor: u8,
     /// `hid_get_class_descriptor`'s attempts (4).
     pub class_descriptor: u8,
+    /// Consecutive failed status-change transfers before a hub is marked
+    /// for reset (`hub_irq`: `if ((++hub->nerrors < 10) || hub->error)`).
+    pub hub_irq_errors: u8,
 }
 
 impl Retries {
@@ -179,6 +181,7 @@ impl Retries {
         descriptor_read: 3,
         hub_descriptor: 3,
         class_descriptor: 4,
+        hub_irq_errors: 10,
     };
     /// With `CONFIG_USB_FEW_INIT_RETRIES`.
     pub const FEW: Self = Self {
@@ -270,12 +273,6 @@ impl Config {
         retries: Retries::LINUX,
         policy: EnumPolicy::LINUX,
     };
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 #[cfg(test)]

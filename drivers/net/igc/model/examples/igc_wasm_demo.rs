@@ -15,12 +15,14 @@ use igc::irq::IntMode;
 use igc::rx::{Rx, RxQueue};
 use igc::tx::{TxFlags, TxQueue};
 use igc_model::{Fault, IgcModel, ModelConfig, pci_config};
-use sim::{BusAddr, DmaBuffer, Instant, Sim};
+use sim::{DmaBuffer, Instant, Sim};
 
 const RING: u32 = 64;
 const BUF: usize = 2048;
 
 type S = Sim<IgcModel>;
+type M = sim::SimMmio<IgcModel>;
+type Dma = sim::SimDma<IgcModel>;
 
 fn mac_str(m: &[u8]) -> String {
     m.iter()
@@ -29,8 +31,8 @@ fn mac_str(m: &[u8]) -> String {
         .join(":")
 }
 
-fn rings(sim: &S, ctrl: &Controller<S>) -> (TxQueue<S>, RxQueue<S>) {
-    let bytes = Controller::<S>::ring_bytes(RING);
+fn rings(sim: &S, ctrl: &Controller<M>) -> (TxQueue<M, Dma>, RxQueue<M, Dma>) {
+    let bytes = Controller::<M>::ring_bytes(RING);
     let tx = TxQueue::new(sim.alloc(bytes, 4096), ctrl.mmio_handle(), 0, RING).expect("tx ring");
     let rx = RxQueue::new(
         sim.alloc(bytes, 4096),
@@ -43,24 +45,25 @@ fn rings(sim: &S, ctrl: &Controller<S>) -> (TxQueue<S>, RxQueue<S>) {
     (tx, rx)
 }
 
-fn watch_link(sim: &S, ctrl: &mut Controller<S>) -> LinkEvent {
+fn watch_link(sim: &S, ctrl: &mut Controller<M>) -> LinkEvent {
     for _ in 0..100 {
-        let ev = sim.run(ctrl.watchdog(sim)).expect("watchdog");
+        let ev = sim.run(ctrl.watchdog(sim)).expect("watchdog").event;
         if ev != LinkEvent::NoChange {
             return ev;
         }
         sim.advance(Duration::from_millis(100));
-        let _ = ctrl.handle_icr(sim);
-        ctrl.rearm_queue(sim, 1);
+        let irq = ctrl.irq_handle();
+        ctrl.on_irq(irq.take_irq());
+        irq.rearm_queue(1);
     }
     LinkEvent::NoChange
 }
 
 fn open(
     sim: &S,
-    ctrl: &mut Controller<S>,
+    ctrl: &mut Controller<M>,
     bufs: &[sim::SimDma<IgcModel>],
-) -> (TxQueue<S>, RxQueue<S>) {
+) -> (TxQueue<M, Dma>, RxQueue<M, Dma>) {
     let (mut tx, mut rx) = rings(sim, ctrl);
     sim.run(ctrl.power_up_link(sim)).expect("power up");
     sim.run(ctrl.configure(sim, &mut tx, &mut rx, RxMode::default()))
@@ -72,7 +75,7 @@ fn open(
         LinkEvent::Up { speed, duplex } => println!(
             "link up: {} Mb/s {duplex:?}, flow control {:?}, at {:?} virtual",
             speed.mbps(),
-            ctrl.mac().fc.current_mode,
+            ctrl.mac().fc.current,
             sim.now().since(Instant::ZERO)
         ),
         other => panic!("no link: {other:?}"),
@@ -83,15 +86,15 @@ fn open(
 fn main() {
     let model = ModelConfig::default();
     let pci = pci_config(&model);
-    let sim = Sim::new(IgcModel::new(model), BusAddr(0x1000_0000));
+    let sim = Sim::new(IgcModel::new(model), sim::DMA_BASE);
     sim.set_tracing(false);
 
     // probe
-    let mut cfg = Config::for_pci_config(&pci).expect("I225 is in igc_pci_tbl");
+    let mut cfg = Config::for_pci(hw::PciKey::read_from(&pci)).expect("I225 is in igc_pci_tbl");
     cfg.int_mode = IntMode::Legacy;
     let mut ctrl = Controller::new(sim.mmio(), cfg).expect("attach");
     ctrl.init_pci(&pci);
-    let mac = sim.run(ctrl.probe(&sim, None)).expect("probe");
+    let mac = sim.run(ctrl.identify(&sim, None)).expect("identify");
     println!(
         "probe: {:?} PHY id {:#010x} rev {}, NVM {} words (flash {}), MAC {}, quirks {:?}",
         ctrl.board().family,
@@ -143,7 +146,9 @@ fn main() {
     reply[26..30].copy_from_slice(&[66, 9, 149, 187]);
     reply[30..34].copy_from_slice(&[161, 142, 100, 80]);
     assert!(sim.with_device(|m, bus| m.inject_frame(bus, &reply)));
-    let ev = ctrl.handle_icr(&sim);
+    let irq = ctrl.irq_handle();
+    let ev = irq.take_irq();
+    ctrl.on_irq(ev);
     match rx.receive(&sim) {
         Some(Rx::Frame(f)) => {
             let mut got = vec![0u8; usize::from(f.len)];
@@ -162,7 +167,7 @@ fn main() {
         }
         other => panic!("unexpected {other:?}"),
     }
-    ctrl.rearm_queue(&sim, 1);
+    irq.rearm_queue(1);
 
     // The I225 debounce: a link change while up keeps the carrier off a
     // second.
@@ -171,9 +176,9 @@ fn main() {
         m.set_link(true);
     });
     sim.advance(Duration::from_millis(600));
-    let _ = ctrl.handle_icr(&sim);
+    ctrl.on_irq(irq.take_irq());
     let t0 = sim.now();
-    let down = sim.run(ctrl.watchdog(&sim)).expect("watchdog");
+    let down = sim.run(ctrl.watchdog(&sim)).expect("watchdog").event;
     let up = watch_link(&sim, &mut ctrl);
     println!(
         "link flap: {down:?}, then {:?} after {:?}",
@@ -191,7 +196,7 @@ fn main() {
     sim.with_device(|m, _| m.clear_faults());
     sim.run(ctrl.down(&sim));
     sim.run(ctrl.reset(&sim)).expect("reset");
-    ctrl.disable_tx_ring_hw(&sim, 0);
+    ctrl.disable_tx_ring_hw(0);
     let (mut tx, _rx) = open(&sim, &mut ctrl, &bufs);
     let h = tx
         .transmit(&sim, core::iter::once(seg), TxFlags::default())

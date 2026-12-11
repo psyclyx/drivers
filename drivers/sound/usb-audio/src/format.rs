@@ -433,6 +433,15 @@ pub enum SyncError {
     AddressMismatch,
 }
 
+impl core::fmt::Display for SyncError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NotIsochronous => "second endpoint is not a plain isochronous endpoint",
+            Self::AddressMismatch => "bSynchAddress names another endpoint",
+        })
+    }
+}
+
 /// The generic part of `snd_usb_audioformat_set_sync_ep` (the implicit
 /// feedback device tables of `implicit.c` are not applied): an
 /// asynchronous playback or adaptive capture data endpoint with a second

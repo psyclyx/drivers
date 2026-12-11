@@ -32,6 +32,7 @@ mod display {
     use fb::fourcc::DRM_FORMAT_XRGB8888;
     use fb::{Edid, MonoImage, Rect, Rgb, Rop, Surface};
     use hal_baremetal::VolatileMmio;
+    use hw::PciKey;
 
     use crate::bus::FunctionConfig;
     use crate::ctx::Ctx;
@@ -96,7 +97,7 @@ mod display {
             );
         };
         let pci = FunctionConfig::new(&ctx.cfg, func.bdf);
-        let Some(cfg) = Config::for_pci_config(&pci, vram_len, mmio_len) else {
+        let Some(cfg) = Config::for_pci(PciKey::read_from(&pci), vram_len, mmio_len) else {
             fail!(
                 "bochs-drm would not bind {:04x}:{:04x}",
                 func.id().vendor,
@@ -121,7 +122,7 @@ mod display {
         let bar2 = unsafe { VolatileMmio::new(mmio_addr as *mut u8, mmio_len as usize) };
         let mut dev =
             Controller::new(MmioTransport::new(bar2), cfg).map_err(|e| err("attach", e))?;
-        let info = dev.probe(&ctx.hal).map_err(|e| err("probe", e))?;
+        let info = dev.identify(&ctx.hal).map_err(|e| err("identify", e))?;
         println!(
             "  DISPI ID {:#06x}, VRAM {} KiB (fb {} KiB), QEMU ext {} bytes",
             info.id,
@@ -318,7 +319,7 @@ mod vga {
     use fb::fourcc::DRM_FORMAT_XRGB8888;
     use fb::{Edid, Rect, Rgb, Rop, Surface};
     use hal_baremetal::VolatileMmio;
-    use hw::{PciConfig, PortWindow};
+    use hw::{PciConfig, PciKey, PortWindow};
 
     use crate::bus::FunctionConfig;
     use crate::ctx::Ctx;
@@ -348,7 +349,7 @@ mod vga {
         // The enumerator leaves I/O decoding off; the VGA ports need it.
         let cmd = pci.read16(PCI_COMMAND);
         pci.write16(PCI_COMMAND, cmd | PCI_COMMAND_IO);
-        let Some(cfg) = Config::for_pci_config(&pci, vram_len, 0) else {
+        let Some(cfg) = Config::for_pci(PciKey::read_from(&pci), vram_len, 0) else {
             fail!(
                 "bochs-drm would not bind {:04x}:{:04x}",
                 func.id().vendor,
@@ -377,8 +378,8 @@ mod vga {
                 Controller::new(MmioTransport::new(bar2), cfg.with_bars(vram_len, mmio_len))
                     .map_err(|e| err("attach (mmio)", e))?;
             let info = over_mmio
-                .probe(&ctx.hal)
-                .map_err(|e| err("probe (mmio)", e))?;
+                .identify(&ctx.hal)
+                .map_err(|e| err("identify (mmio)", e))?;
             let mut edid = [0u8; 256];
             let pm = over_mmio
                 .read_edid(&mut edid)
@@ -395,7 +396,9 @@ mod vga {
 
         let ports = PortTransport::new(PortWindow::new(ctx.ports, 0));
         let mut dev = Controller::new(ports, cfg).map_err(|e| err("attach (ports)", e))?;
-        let info = dev.probe(&ctx.hal).map_err(|e| err("probe (ports)", e))?;
+        let info = dev
+            .identify(&ctx.hal)
+            .map_err(|e| err("identify (ports)", e))?;
         println!(
             "  ports 0x1ce/0x1cf: DISPI ID {:#06x}, VRAM {} KiB, EDID over ports: {}",
             info.id,

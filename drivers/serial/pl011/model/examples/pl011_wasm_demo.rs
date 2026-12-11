@@ -7,18 +7,17 @@
 //! wasmtime target/wasm32-wasip1/debug/examples/pl011_wasm_demo.wasm
 //! ```
 
-use hw::{BusAddr, Mmio};
+use hw::Mmio;
 use pl011::{Config, LineControl, Port};
 use pl011_model::{ModelConfig, Pl011Model};
-use sim::Sim;
+use sim::{DMA_BASE, Sim};
 
 fn main() {
-    let sim = Sim::new(
-        Pl011Model::new(ModelConfig::default()),
-        BusAddr(0x1000_0000),
-    );
+    let sim = Sim::new(Pl011Model::new(ModelConfig::default()), DMA_BASE);
     sim.set_tracing(false);
-    let cfg = Config::for_regs(&sim.mmio(), 24_000_000).expect("a PL011");
+    let cfg = hw::AmbaId::read_from(&sim.mmio())
+        .and_then(|id| Config::for_amba(id, 24_000_000))
+        .expect("a PL011");
     let mut port = Port::new(sim.mmio(), cfg).expect("attach");
     println!(
         "PL011 id {:#010x} rev {}: FIFO {} deep, uartclk {} Hz",
@@ -57,7 +56,7 @@ fn main() {
     assert_eq!(sent, msg);
 
     sim.with_device(|m, _| m.inject_rx(b"echo!"));
-    let ev = port.handle_irq();
+    let ev = port.take_irq();
     let mut got = Vec::new();
     while let Some(b) = port.get() {
         got.push(b.data);

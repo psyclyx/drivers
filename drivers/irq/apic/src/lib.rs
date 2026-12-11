@@ -48,9 +48,10 @@
 //!   same registers (`&X` is a [`Transport`]) and an [`Msr`] for the
 //!   deadline. It owns `LVTT`/`TDCR`/`TMICT` and its mode; `&mut self`
 //!   for mode changes, `&self` to arm.
-//! * one [`IoApic`] per chip, shared by every CPU. Every access goes
-//!   through the index register, so every method takes `&mut self`; the
-//!   caller serialises (Linux: `ioapic_lock`).
+//! * one [`IoApic`] per chip, shared by every CPU. Every method but
+//!   `set_id` takes `&self`; every access goes through the index register,
+//!   so the caller serialises calls per I/O APIC (Linux: `ioapic_lock`),
+//!   including the pre-0x20 read-modify-write [`IoApic::eoi`].
 //! * `MSR_IA32_APICBASE` transitions ([`mode`]) are free functions over
 //!   the caller's [`Msr`]: once per CPU at boot.
 //!
@@ -58,14 +59,16 @@
 //!
 //! No lock, atomic or interior mutability. A `LocalApic` must only be
 //! used on its own CPU (its registers are per-CPU at one address). An
-//! `IoApic` needs exclusive access per call.
+//! `IoApic` needs the caller's exclusion per call (index/data pairs and
+//! redirection-entry read-modify-writes are not atomic); the type takes
+//! `&self` and documents the invariant instead of demanding `&mut`.
 //!
 //! ## Waiting
 //!
 //! [`eoi`](LocalApic::eoi), [`try_send`](LocalApic::try_send),
 //! [`Timer::set_next_event`] and the I/O APIC operations never wait. An
 //! xAPIC still sending the previous IPI makes `try_send` return
-//! [`Error::Busy`] where Linux spins; [`send`](LocalApic::send) waits for
+//! `Fault::Busy` where Linux spins; [`send`](LocalApic::send) waits for
 //! it under `Timeouts::icr_idle`. [`start_ap`](LocalApic::start_ap) and
 //! [`Timer::calibrate`] are `async` and sleep only through [`Sleep::sleep`](hw::Sleep::sleep).
 //!
@@ -101,9 +104,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "apic";
@@ -128,7 +128,7 @@ pub mod wire;
 mod proofs;
 
 pub use ctrl::{Config, ExtNmi, Timeouts};
-pub use error::{Error, Invalid, Result, Unsupported, Wait};
+pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use ioapic::IoApic;
 pub use lapic::{LocalApic, Spurious};
 pub use mode::{Mode, X2ApicState};

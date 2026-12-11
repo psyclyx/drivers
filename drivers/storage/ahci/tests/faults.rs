@@ -5,8 +5,9 @@
 
 mod common;
 
+use ahci::ctrl::Debounce;
 use ahci::ctrl::{LpmDevice, LpmHints, LpmPolicy, Recovery};
-use ahci::error::{Error, Wait};
+use ahci::error::{Error, Fault as AhciFault, Wait};
 use ahci::port::{Segment, Slot};
 use ahci::regs::{PortCmd, PortIrq, SControl, port_base};
 use ahci::wire::ata::{self, opcode};
@@ -163,7 +164,7 @@ fn interface_error_leads_to_hard_reset() {
         Recovery::None
     );
     let out = sim
-        .run(port.recover_reset(&sim, FAST_DEBOUNCE))
+        .run(port.recover_reset(&sim, Debounce::Normal))
         .expect("reset");
     assert_eq!(out.class, DeviceClass::Ata);
     assert_eq!(out.aborted, s.bit());
@@ -197,7 +198,7 @@ fn host_bus_error_resets_too() {
         Recovery::analyze(&snap, port.config().quirks),
         Recovery::Reset { hotplug: false }
     );
-    let out = sim.run(port.recover_reset(&sim, FAST_DEBOUNCE)).unwrap();
+    let out = sim.run(port.recover_reset(&sim, Debounce::Normal)).unwrap();
     assert_eq!(out.class, DeviceClass::Ata);
 }
 
@@ -223,7 +224,7 @@ fn device_disconnect_and_hotplug() {
     assert!(port.completions(&sim).next().is_none());
     // Recover: the link stays offline, class None, the command is lost.
     let out = sim
-        .run(port.recover_reset(&sim, ahci::ctrl::DebounceTiming::HOTPLUG))
+        .run(port.recover_reset(&sim, Debounce::Hotplug))
         .expect("reset with no device is fine");
     assert_eq!(out.class, DeviceClass::None);
     assert_eq!(out.aborted, s.bit());
@@ -246,7 +247,7 @@ fn device_disconnect_and_hotplug() {
         Recovery::analyze(&snap, port.config().quirks),
         Recovery::Reset { hotplug: true }
     );
-    let out = sim.run(port.recover_reset(&sim, FAST_DEBOUNCE)).unwrap();
+    let out = sim.run(port.recover_reset(&sim, Debounce::Normal)).unwrap();
     assert_eq!(out.class, DeviceClass::Ata);
     let mut idbuf = sim.alloc(512, 512);
     let id = sim.run(port.identify(&sim, &mut idbuf, out.class)).unwrap();
@@ -286,13 +287,13 @@ fn dropped_completion_times_out_with_escalation() {
     );
     let elapsed = sim.now() - t0;
     assert!(elapsed >= ms(140) && elapsed < ms(200), "{elapsed:?}");
-    assert_eq!(
-        sim.logs()
-            .iter()
-            .filter(|(_, m)| m.contains("timed out after"))
-            .count(),
-        2
-    );
+    // Each attempt is one `Event::Waited`, not a driver log line.
+    let timed_out = sim
+        .events()
+        .iter()
+        .filter(|e| e.contains("wait Command timed out"))
+        .count();
+    assert_eq!(timed_out, 3, "{:?}", sim.events());
     // The port is usable afterwards (kick_engine restarted it).
     assert!(port.is_idle() && port.is_running());
     let id = sim
@@ -334,11 +335,11 @@ fn internal_command_device_error_is_reported_and_port_survives() {
     let r = sim.run(port.exec_internal(&sim, &ata::set_features(0x55, 0), &[], &[ms(20)]));
     assert!(matches!(
         r,
-        Err(Error::Command {
+        Err(Error::Device(AhciFault::Command {
             opcode: 0xef,
             status: Status(0x51),
             error
-        }) if error.is_aborted()
+        })) if error.is_aborted()
     ));
     assert!(port.is_idle() && port.is_running());
     assert_eq!(port.irq_status().raw(), 0, "error IRQ acknowledged");
@@ -354,11 +355,8 @@ fn softreset_classifies_the_device() {
     let t = sim.trace();
     // Two CI writes of bit 0 (the two SRST FISes), SRST set then cleared in
     // the command table.
-    let writes: Vec<_> = t
-        .iter()
-        .filter(|a| matches!(a, sim::Access::Write { offset, value, .. } if *offset == port_base(0) + 0x38 && *value == 1))
-        .collect();
-    assert_eq!(writes.len(), 2);
+    let ci = sim::trace::writes(&t, port_base(0) + 0x38);
+    assert_eq!(ci.iter().filter(|(_, v)| *v == 1).count(), 2);
     assert!(port.is_idle());
     // The device forgot its settings.
     sim.with_device(|m, _| assert_eq!(m.disk(0).unwrap().xfer_mode, 0));
@@ -413,7 +411,7 @@ fn lpm_policy_programs_registers_and_device() {
     assert_eq!(SControl(sim.mmio_read(base + 0x2c)).get(SControl::IPM), 0x6);
     assert!(!PortCmd(sim.mmio_read(base + 0x18)).is_set(PortCmd::ALPE));
     // A reset forgets the policy.
-    sim.run(port.reset_link(&sim, FAST_DEBOUNCE)).unwrap();
+    sim.run(port.reset_link(&sim, Debounce::Normal)).unwrap();
     assert_eq!(port.lpm_policy(), LpmPolicy::Unknown);
 }
 

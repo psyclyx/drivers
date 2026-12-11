@@ -25,7 +25,7 @@
 //! rest ("This barrier is needed to keep us from reading any other fields
 //! out of the Rx descriptor until we know the status of DescOwn").
 
-use hw::{BusAddr, DmaBuffer, Fence, Hal, Slot};
+use hw::{Barrier, BusAddr, DmaBuffer, Fence, Slot};
 
 use crate::error::Error;
 use crate::tx::check_ring_buffer;
@@ -33,10 +33,7 @@ use crate::wire::rx::{
     RSS_OPTS1_OFFSET, RSS_OPTS2_OFFSET, RxChecksum, RxDesc, RxStatus, RxVerdict, rss,
     rx_checksum_rss, rx_read_desc, rx_read_desc_rss, rx_to_asic_opts1, rx_verdict, rx_vlan,
 };
-use crate::wire::{ADDR_OFFSET, DESC_SIZE, NUM_RX_DESC, OPTS1_OFFSET, OPTS2_OFFSET, desc};
-
-/// The largest ring (`NUM_RX_DESC`).
-pub const MAX_RING: u32 = NUM_RX_DESC;
+use crate::wire::{ADDR_OFFSET, DESC_SIZE, OPTS1_OFFSET, OPTS2_OFFSET, desc};
 
 /// Which descriptor layout the ring uses (`enum rx_desc_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -86,7 +83,7 @@ pub struct RxQueue<D: DmaBuffer> {
 }
 
 impl<D: DmaBuffer> RxQueue<D> {
-    /// A ring of `count` descriptors (2..=256) over `buf` (256-byte
+    /// A ring of `count` descriptors (at least 2) over `buf` (256-byte
     /// aligned). Zeroes the descriptors and marks the last one `RingEnd`
     /// (`rtl8169_rx_desc_init()` + `rtl8169_mark_as_last_descriptor()`);
     /// nothing is posted until [`post`](Self::post)/[`fill`](Self::fill).
@@ -151,7 +148,7 @@ impl<D: DmaBuffer> RxQueue<D> {
     /// and `opts2 = 0`, fence, then hand `slot` to the device with
     /// `DescOwn | RingEnd? | R8169_RX_BUF_SIZE`.
     #[inline]
-    pub fn post<H: Hal>(&mut self, hal: &H, slot: Slot, addr: BusAddr) {
+    pub fn post<B: Barrier + ?Sized>(&mut self, hal: &B, slot: Slot, addr: BusAddr) {
         let base = self.offset(slot);
         let ring_end = slot.0 == self.size - 1;
         match self.opts.layout {
@@ -183,7 +180,11 @@ impl<D: DmaBuffer> RxQueue<D> {
     /// `rtl8169_rx_fill()`: post `addrs` to slots 0, 1, 2, ... Returns how
     /// many were posted (stops at the ring size).
     #[inline]
-    pub fn fill<H: Hal>(&mut self, hal: &H, addrs: impl Iterator<Item = BusAddr>) -> u32 {
+    pub fn fill<B: Barrier + ?Sized>(
+        &mut self,
+        hal: &B,
+        addrs: impl Iterator<Item = BusAddr>,
+    ) -> u32 {
         let mut n = 0;
         for (i, addr) in addrs.enumerate() {
             if i as u32 >= self.size {
@@ -222,7 +223,7 @@ impl<D: DmaBuffer> RxQueue<D> {
     /// re-posts the slot's buffer (or another) with [`post`](Self::post);
     /// until then the device stalls when it reaches the slot.
     #[inline]
-    pub fn receive<H: Hal>(&mut self, hal: &H) -> Option<Rx> {
+    pub fn receive<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Rx> {
         if !self.has_pending() {
             return None;
         }
@@ -267,7 +268,7 @@ impl<D: DmaBuffer> RxQueue<D> {
     /// `rtl8169_rx_desc_reset()` + `rtl8169_init_ring_indexes()`: after a
     /// chip reset the device starts at descriptor 0 again, so re-mark every
     /// slot to the device (keeping its address) and set `cur_rx = 0`.
-    pub fn reset_descriptors<H: Hal>(&mut self, hal: &H) {
+    pub fn reset_descriptors<B: Barrier + ?Sized>(&mut self, hal: &B) {
         for i in 0..self.size {
             let slot = Slot(i);
             let addr = self.addr_at(slot);
@@ -283,6 +284,10 @@ impl<D: DmaBuffer> RxQueue<D> {
     /// Mutable descriptor memory (a test device writes completions through it).
     pub fn buffer_mut(&mut self) -> &mut D {
         &mut self.buf
+    }
+    /// Give the descriptor memory back (the caller's teardown).
+    pub fn into_buffer(self) -> D {
+        self.buf
     }
 }
 
@@ -514,12 +519,12 @@ mod tests {
         ));
         let r = RxQueue::new(
             HostDma::new(vec![0u8; 64], BusAddr(0x1000)),
-            300,
+            1,
             RxOptions::default(),
         );
         assert!(matches!(
             r.err(),
-            Some(Error::Invalid(Invalid::RingSize(300)))
+            Some(Error::Invalid(Invalid::RingSize(1)))
         ));
     }
 }

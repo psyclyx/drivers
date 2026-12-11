@@ -15,10 +15,10 @@ use usb_audio::clock::{ClockEntity, ClockError};
 use usb_audio::wire::Uac;
 use usb_audio::wire::request::{ClassRequest, Target};
 use usb_audio::{
-    Capture, Controller, Direction, Error, FrameRing, Opened, PcmFormats, Playback, Protocol,
-    Request, SlotRing, SyncEndpoint, SyncInfo, Unsupported, Wait,
+    Capture, Controller, Direction, Error, ErrorExt as _, Fault, FrameRing, Opened, PcmFormats,
+    Playback, Protocol, Request, SlotRing, SyncEndpoint, SyncInfo, Unsupported, Wait,
 };
-use usb_model::audio::Uac2Interface;
+use usb_model::audio::{Uac2Fault, Uac2Interface};
 
 fn req(dir: Direction, format: PcmFormats, rate: u32) -> Request {
     Request {
@@ -31,7 +31,7 @@ fn req(dir: Direction, format: PcmFormats, rate: u32) -> Request {
 
 fn bound() -> (World, Controller) {
     let mut w = uac2_world();
-    let mut audio = w.probe(audio_config()).unwrap();
+    let mut audio = w.controller().unwrap();
     let sim = w.sim.clone();
     sim.run(audio.bind(&mut w.bus())).unwrap();
     (w, audio)
@@ -45,7 +45,7 @@ fn open(w: &mut World, audio: &mut Controller, r: Request) -> usb_audio::Result<
 #[test]
 fn probe_through_interface_association() {
     let w = uac2_world();
-    let audio = w.probe(audio_config()).unwrap();
+    let audio = w.controller().unwrap();
     let f = audio.function();
     assert_eq!((f.uac, f.control_interface), (Uac::V2, 0));
     assert_eq!(f.streaming_interfaces(), &[1, 2]);
@@ -160,15 +160,15 @@ fn rate_and_format_negotiation() {
         .unwrap();
     assert!(last_set_cur < last_alt);
     // Unsupported rate and channel count.
-    assert_eq!(
+    assert!(matches!(
         open(
             &mut w,
             &mut audio,
             req(Direction::Playback, PcmFormats::S16_LE, 32000)
         ),
-        Err(Error::Unsupported(Unsupported::Format))
-    );
-    assert_eq!(
+        Err(Error::Unsupported(Unsupported::Format(_)))
+    ));
+    assert!(matches!(
         open(
             &mut w,
             &mut audio,
@@ -177,8 +177,8 @@ fn rate_and_format_negotiation() {
                 ..req(Direction::Capture, PcmFormats::S32_LE, 48000)
             }
         ),
-        Err(Error::Unsupported(Unsupported::Format))
-    );
+        Err(Error::Unsupported(Unsupported::Format(_)))
+    ));
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn selector_falls_over_from_invalid_external_clock() {
 fn stalled_set_cur_fails_open() {
     let (mut w, mut audio) = bound();
     // Every SET_CUR stalls: the walk cannot set the selector.
-    w.uac2(|d| d.stall_set_cur = true);
+    w.uac2(|d| d.inject(Uac2Fault::StallSetCur));
     let e = open(
         &mut w,
         &mut audio,
@@ -227,12 +227,14 @@ fn stalled_set_cur_fails_open() {
     .unwrap_err();
     assert_eq!(
         e,
-        Error::Protocol(Protocol::Clock(ClockError::SelectorWrite(9)))
+        Error::Device(Fault::Protocol(Protocol::Clock(ClockError::SelectorWrite(
+            9
+        ))))
     );
     // Only the rate write stalls.
     w.uac2(|d| {
-        d.stall_set_cur = false;
-        d.stall_rate_set = true;
+        d.heal();
+        d.inject(Uac2Fault::StallRateSet);
         d.internal_rate = 44100;
     });
     let e = open(
@@ -245,10 +247,10 @@ fn stalled_set_cur_fails_open() {
     assert!(
         matches!(
             e,
-            Error::Transfer {
+            Error::Device(Fault::Transfer {
                 during: Wait::ClockRate,
                 ..
-            }
+            })
         ),
         "{e:?}"
     );
@@ -267,11 +269,11 @@ fn stalled_set_cur_fails_open() {
 #[test]
 fn stalled_range_drops_every_format() {
     let mut w = uac2_world();
-    w.uac2(|d| d.stall_range = true);
-    let mut audio = w.probe(audio_config()).unwrap();
+    w.uac2(|d| d.inject(Uac2Fault::StallRange));
+    let mut audio = w.controller().unwrap();
     let sim = w.sim.clone();
     let e = sim.run(audio.bind(&mut w.bus())).unwrap_err();
-    assert_eq!(e, Error::Protocol(Protocol::NoFormats));
+    assert_eq!(e, Error::Device(Fault::Protocol(Protocol::NoFormats)));
 }
 
 /// Run a playback stream with its feedback endpoint for `ms` of virtual

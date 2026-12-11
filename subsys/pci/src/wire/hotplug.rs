@@ -164,6 +164,19 @@ pub enum SlotState {
     On,
 }
 
+// The slot's states on the shared lifecycle stages (for `hw::Event::Entered`
+// observers; [`Slot`]'s transitions are pure and report nothing themselves).
+hw::staged! {
+    SlotState {
+        Off => Stopped,
+        BlinkingOn => Stopped,
+        PowerOn => Configured,
+        On => Running,
+        BlinkingOff => Running,
+        PowerOff => Stopped,
+    }
+}
+
 /// What the state machine asks its caller to do, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -475,8 +488,14 @@ impl Slot {
 
 /// `pcie_enable_notification()`'s `SLTCTL` command and mask: link events
 /// always; presence detect only without an attention button (else the
-/// button); interrupt and command-completed enables unless polling or
-/// `NCCS`.
+/// button); the hot-plug interrupt enable unless polling.
+///
+/// Unlike Linux, the command-completed interrupt (`CCIE`) is never
+/// enabled: [`SlotPort::wait_command`](crate::hotplug::SlotPort::wait_command)
+/// polls `SLTSTA.CC` from the control context, and the interrupt context
+/// ([`SlotPort::take_irq`](crate::hotplug::SlotPort::take_irq)) leaves `CC`
+/// alone, so the two never race over that RW1C bit. Linux needs the
+/// interrupt because its waiter sleeps on a wait queue the ISR wakes.
 #[must_use]
 pub const fn notification_cmd(caps: SlotCaps, poll_mode: bool) -> (u16, u16) {
     use crate::regs::{
@@ -491,9 +510,6 @@ pub const fn notification_cmd(caps: SlotCaps, poll_mode: bool) -> (u16, u16) {
     }
     if !poll_mode {
         cmd |= PCI_EXP_SLTCTL_HPIE;
-    }
-    if !poll_mode && !caps.no_command_completed {
-        cmd |= PCI_EXP_SLTCTL_CCIE;
     }
     let mask = PCI_EXP_SLTCTL_PDCE
         | PCI_EXP_SLTCTL_ABPE
@@ -638,7 +654,7 @@ mod tests {
     #[test]
     fn notification_bits() {
         let (cmd, mask) = notification_cmd(caps(), false);
-        assert_eq!(cmd, 0x1000 | 0x0001 | 0x0020 | 0x0010);
+        assert_eq!(cmd, 0x1000 | 0x0001 | 0x0020);
         assert_eq!(mask, 0x103f & !0x0004);
         let no_btn = SlotCaps {
             attention_button: false,

@@ -6,12 +6,12 @@
 //!     cargo build -p pure-tpm-model --example tpm_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/tpm_wasm_demo.wasm
 
-use sim::{BusAddr, Instant, Sim};
+use sim::{DMA_BASE, Instant, Sim};
 use tpm::crb::{Crb, CrbLayout, CrbRegion, StartMethod};
 use tpm::ctrl::Interface;
 use tpm::tis::Tis;
 use tpm::wire::cmd::pt;
-use tpm::{Alg, Config, Controller, Digest, StartupType, Timeouts};
+use tpm::{Alg, Config, Controller, Digest, StartupType};
 use tpm_model::{Fault, ModelConfig, TpmModel};
 
 fn hex(b: &[u8]) -> String {
@@ -26,7 +26,7 @@ fn exercise<X: Interface>(sim: &Sim<TpmModel>, tpm: &mut Controller<X>) {
     let mut buf = vec![0u8; tpm::BUFSIZE];
     sim.run(tpm.init(sim)).expect("init");
     sim.run(tpm.start(sim)).expect("start");
-    sim.run(tpm.probe(sim, &mut buf)).expect("probe");
+    sim.run(tpm.identify(sim, &mut buf)).expect("probe");
     let st = sim
         .run(tpm.auto_startup(sim, &mut buf))
         .expect("auto_startup");
@@ -78,9 +78,9 @@ fn exercise<X: Interface>(sim: &Sim<TpmModel>, tpm: &mut Controller<X>) {
 
 fn main() {
     println!("TIS / PTP FIFO:");
-    let sim = Sim::new(TpmModel::new(ModelConfig::tis()), BusAddr(0x1000_0000));
+    let sim = Sim::new(TpmModel::new(ModelConfig::tis()), DMA_BASE);
     sim.set_tracing(false);
-    let mut tpm = Controller::new(Tis::new(sim.mmio()), Config::linux()).expect("attach");
+    let mut tpm = Controller::new(Tis::new(sim.mmio()), Config::LINUX).expect("attach");
     exercise(&sim, &mut tpm);
     let info = tpm.interface().info();
     println!(
@@ -96,14 +96,14 @@ fn main() {
         pre_started: false,
         ..ModelConfig::crb()
     };
-    let sim = Sim::new(TpmModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(TpmModel::new(cfg), DMA_BASE);
     sim.set_tracing(false);
     let (pa, len) = sim.with_device(|m, _| (m.crb().config().region_pa, m.region_len()));
     let regs = sim.mmio();
     let layout = sim
-        .run(CrbLayout::probe(
+        .run(CrbLayout::identify(
             &sim,
-            &Timeouts::LINUX,
+            &Config::LINUX,
             &regs,
             CrbRegion::canonical(pa, len),
             StartMethod::CommandBuffer,
@@ -115,7 +115,7 @@ fn main() {
     );
     let mut tpm = Controller::new(
         Crb::new(sim.mmio(), layout, StartMethod::CommandBuffer, false),
-        Config::linux(),
+        Config::LINUX,
     )
     .expect("attach");
     exercise(&sim, &mut tpm);

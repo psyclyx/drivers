@@ -17,10 +17,8 @@ model-of = "pure-xhci"
 [dependencies]
 hw.workspace = true
 sim.workspace = true
-
-# The library deliberately does not use the driver crate (independent
-# encodings); only the wasm demo example drives the driver against the model.
-[dev-dependencies]
+# For the register offsets (`xhci::regs` maps) only: every bit field, TRB
+# and context encoding the model uses is its own, written from the spec.
 xhci.workspace = true
 
 [lints]

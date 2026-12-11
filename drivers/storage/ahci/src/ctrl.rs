@@ -2,8 +2,9 @@
 //! (COMRESET / software reset), device identification and configuration,
 //! error recovery and link power management.
 //!
-//! Every function here is `async` and yields only through `Hal::sleep`
-//! inside [`wait_for`] or directly. The sequences and timeouts are Linux's:
+//! Every function here is `async` and yields only through
+//! [`Sleep::sleep`], inside a labelled [`hw::wait`] or directly. The
+//! sequences and timeouts are Linux's:
 //!
 //! | Here | Linux |
 //! |------|-------|
@@ -11,6 +12,7 @@
 //! | [`Controller::bios_handoff`] | AHCI 1.3.1 §10.6.3 (Linux has no AHCI BIOS/OS handoff code) |
 //! | [`Controller::reset`] | `ahci_reset_controller()` + `ahci_restore_initial_config()` |
 //! | [`Controller::enable_interrupts`] | `ahci_init_controller()` tail |
+//! | [`IrqHandle::take_irq`] | `ahci_single_level_irq_intr()` + `ahci_port_intr()` (read and acknowledge) |
 //! | [`Port::init`] | `ahci_port_init()` + `ahci_port_resume()` (`ahci_power_up`, `ahci_start_port`, `ahci_pmp_detach`) |
 //! | [`Port::stop_engine`] / [`Port::start_engine`] | `ahci_stop_engine()` / `ahci_start_engine()` |
 //! | [`Port::kick_engine`] | `ahci_kick_engine()` |
@@ -27,13 +29,17 @@
 
 use core::time::Duration;
 
-use hw::wait::{wait_bit, wait_for};
-use hw::{Bits, DmaBuffer, Field, Hal, Instant, Mmio, PciConfig, PciId, Window, log};
+use hw::time::{ms, s, us};
+use hw::{
+    Barrier, Bound, ByteSource, DmaBuffer, DmaBytes, Fence, Field, Instant, Label, Mmio, PciKey,
+    Sleep, Window, ignore, log, wait,
+};
+use hw::{Bits, Diag};
 
-use crate::error::{Error, Invalid, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Unsupported, Wait};
 use crate::port::{ErrorSnapshot, Port, PortConfig, PortLayout, Segment, Slot};
 use crate::quirks::{
-    Board, DevQuirks, HardresetVariant, MAX_SEC_LIMIT, PciIdentity, Quirks, board_for, dev_quirks,
+    Board, DevQuirks, HardresetVariant, MAX_SEC_LIMIT, Quirks, board_for, dev_quirks, mask_caps,
     vendor,
 };
 use crate::regs::{
@@ -41,7 +47,7 @@ use crate::regs::{
     HOST_VERSION, MAX_PORTS, PORT_CMD, PORT_CMD_ISSUE, PORT_DEVSLP, PORT_FIS_ADDR,
     PORT_FIS_ADDR_HI, PORT_IRQ_STAT, PORT_LST_ADDR, PORT_LST_ADDR_HI, PORT_SCR_CTL, PORT_SCR_ERR,
     PORT_SCR_STAT, PORT_SIG, PortCmd, PortDevslp, PortIrq, SControl, SError, SStatus, VERSION_1_2,
-    VERSION_1_3, port_base,
+    VERSION_1_3, port_offset,
 };
 use crate::wire::ata::{
     self, Command, NcqErrorLog, SECTOR_SIZE, features, log as ata_log, sata, xfer,
@@ -50,10 +56,9 @@ use crate::wire::cmd::{CmdHeaderFields, LINUX_MAX_PRDT};
 use crate::wire::fis::{D2hFis, H2dFis};
 use crate::wire::identify::{DeviceIdentity, IDENTIFY_SIZE, Identify};
 use crate::wire::taskfile::{AtaError, DeviceClass, Ready, Status, Taskfile, control};
-use hw::{ByteSource, DmaBytes};
 
 // ---------------------------------------------------------------------------
-// Timeouts
+// Timeouts and retries
 // ---------------------------------------------------------------------------
 
 /// A SATA link debounce schedule (`sata_deb_timing_*[]`,
@@ -73,62 +78,76 @@ impl DebounceTiming {
     /// `sata_deb_timing_normal`: 5 ms, 100 ms, 2 s. Used unless the EH
     /// context says hotplugged.
     pub const NORMAL: Self = Self {
-        interval: Duration::from_millis(5),
-        duration: Duration::from_millis(100),
-        timeout: Duration::from_secs(2),
+        interval: ms(5),
+        duration: ms(100),
+        timeout: s(2),
     };
     /// `sata_deb_timing_hotplug`: 25 ms, 500 ms, 2 s. Used after a
     /// hotplug event (`sata_ehc_deb_timing()`: `ATA_EHI_HOTPLUGGED`).
     pub const HOTPLUG: Self = Self {
-        interval: Duration::from_millis(25),
-        duration: Duration::from_millis(500),
-        timeout: Duration::from_secs(2),
+        interval: ms(25),
+        duration: ms(500),
+        timeout: s(2),
     };
     /// `sata_deb_timing_long`: 100 ms, 2 s, 5 s. For links known to be
     /// slow to settle (not used by `ahci` itself).
     pub const LONG: Self = Self {
-        interval: Duration::from_millis(100),
-        duration: Duration::from_secs(2),
-        timeout: Duration::from_secs(5),
+        interval: ms(100),
+        duration: s(2),
+        timeout: s(5),
     };
 }
 
-/// Every bounded wait the control path performs, with Linux's values.
+/// Which debounce schedule a link reset uses (`sata_ehc_deb_timing()`):
+/// [`Timeouts::debounce`] or [`Timeouts::debounce_hotplug`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Debounce {
+    /// A cold probe or an error reset.
+    #[default]
+    Normal,
+    /// After a hotplug event (`ATA_EHI_HOTPLUGGED`), as
+    /// [`Recovery::Reset { hotplug: true }`](Recovery::Reset) and
+    /// [`Recovery::LinkLost`] report.
+    Hotplug,
+}
+
+impl Debounce {
+    /// `Hotplug` if `hotplug`.
+    #[must_use]
+    pub const fn hotplug(hotplug: bool) -> Self {
+        if hotplug { Self::Hotplug } else { Self::Normal }
+    }
+}
+
+/// Every bounded wait and fixed delay the control path performs, with
+/// Linux's values. A [`Bound`] is a limit polled every `poll`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// `GHC.HR` to self-clear (`ahci_reset_controller()`: "Reset must
     /// complete within 1 second, or the hardware should be considered
-    /// fried").
-    pub hba_reset: Duration,
-    /// Poll interval for `GHC.HR` (`ata_wait_register(.., 10, 1000)`).
-    pub hba_reset_poll: Duration,
-    /// Between `GHC.AE` write attempts (`ahci_enable_ahci()`: `msleep(10)`,
-    /// five tries).
+    /// fried"), polled as `ata_wait_register(.., 10, 1000)` does.
+    pub hba_reset: Bound,
+    /// Between `GHC.AE` write attempts (`ahci_enable_ahci()`: `msleep(10)`).
     pub ahci_enable_retry: Duration,
     /// BIOS/OS handoff: how long the BIOS may take without setting `BB`
     /// (AHCI §10.6.3: 25 ms).
-    pub handoff_initial: Duration,
+    pub handoff_initial: Bound,
     /// Handoff with `BB` set: "a minimum of 2 seconds" (AHCI §10.6.3).
-    pub handoff_busy: Duration,
-    /// Poll interval for `BOHC`.
-    pub handoff_poll: Duration,
+    pub handoff_busy: Bound,
     /// `PxCMD.CR` to clear after `ST` (`ahci_stop_engine()`: "This could be
-    /// as long as 500 msec").
-    pub engine_stop: Duration,
-    /// Poll interval for `CR` and `CLO` (`ata_wait_register(.., 1, 500)`).
-    pub engine_poll: Duration,
+    /// as long as 500 msec"; `ata_wait_register(.., 1, 500)`).
+    pub engine_stop: Bound,
     /// `PxCMD.FR` to clear after `FRE` (`ahci_stop_fis_rx()`: "spec says
-    /// 500ms, give it 1000").
-    pub fis_rx_stop: Duration,
-    /// Poll interval for `FR` (`ata_wait_register(.., 10, 1000)`).
-    pub fis_rx_poll: Duration,
+    /// 500ms, give it 1000"; `ata_wait_register(.., 10, 1000)`).
+    pub fis_rx_stop: Bound,
     /// `PxCMD.CLO` to clear (`ahci_kick_engine()`, 500 ms).
-    pub clo: Duration,
+    pub clo: Bound,
     /// Between the two software reset FISes (`ahci_do_softreset()`: "spec
     /// says at least 5us, but be generous and sleep for 1ms").
     pub srst_gap: Duration,
     /// Poll interval for `PxCI` during the first SRST FIS
-    /// (`ata_wait_register(.., 1, timeout)`).
+    /// (`ata_wait_register(.., 1, timeout)`; the limit is the reset's
+    /// remaining budget).
     pub srst_poll: Duration,
     /// COMRESET assertion (`sata_link_hardreset()`: "AHCI-1.1 10.4.2 says at
     /// least 1 ms").
@@ -137,18 +156,23 @@ pub struct Timeouts {
     /// PHYs react badly if SStatus is pounded immediately after resuming.
     /// Delay 200ms"). Skipped with `ATA_LFLAG_NO_DEBOUNCE_DELAY`.
     pub resume_delay: Duration,
+    /// The debounce schedule of a cold or error reset
+    /// (`sata_deb_timing_normal`).
+    pub debounce: DebounceTiming,
+    /// The debounce schedule after a hotplug event
+    /// (`sata_deb_timing_hotplug`).
+    pub debounce_hotplug: DebounceTiming,
     /// After a reset before the first status read (`ATA_WAIT_AFTER_RESET`,
     /// 150 ms).
     pub wait_after_reset: Duration,
     /// Between `PxTFD` reads while waiting for `BSY` to clear
-    /// (`ata_wait_ready()`: `ata_msleep(ap, 50)`).
+    /// (`ata_wait_ready()`: `ata_msleep(ap, 50)`; the limit is the reset's
+    /// remaining budget).
     pub ready_poll: Duration,
-    /// "link is slow to respond" warning threshold (`ata_wait_ready()`: 5 s
-    /// elapsed and more than 3 s left).
-    pub slow_warn: Duration,
     /// Per-attempt reset budgets (`ata_eh_reset_timeouts[]`: "most drives
     /// spin up by 10sec", "> 99% ... before 20sec", "give > 30 secs of
-    /// idleness for outlier devices", "and sweet one last chance").
+    /// idleness for outlier devices", "and sweet one last chance"). One
+    /// attempt per entry.
     pub reset_deadlines: [Duration; 4],
     /// Minimum spacing between reset attempts (`ATA_EH_RESET_COOL_DOWN`,
     /// 5 s).
@@ -190,55 +214,95 @@ pub struct Timeouts {
 impl Timeouts {
     /// The Linux values.
     pub const LINUX: Self = Self {
-        hba_reset: Duration::from_secs(1),
-        hba_reset_poll: Duration::from_millis(10),
-        ahci_enable_retry: Duration::from_millis(10),
-        handoff_initial: Duration::from_millis(25),
-        handoff_busy: Duration::from_secs(2),
-        handoff_poll: Duration::from_millis(1),
-        engine_stop: Duration::from_millis(500),
-        engine_poll: Duration::from_millis(1),
-        fis_rx_stop: Duration::from_secs(1),
-        fis_rx_poll: Duration::from_millis(10),
-        clo: Duration::from_millis(500),
-        srst_gap: Duration::from_millis(1),
-        srst_poll: Duration::from_millis(1),
-        comreset_hold: Duration::from_millis(1),
-        resume_delay: Duration::from_millis(200),
-        wait_after_reset: Duration::from_millis(150),
-        ready_poll: Duration::from_millis(50),
-        slow_warn: Duration::from_secs(5),
-        reset_deadlines: [
-            Duration::from_secs(10),
-            Duration::from_secs(10),
-            Duration::from_secs(35),
-            Duration::from_secs(5),
-        ],
-        reset_cool_down: Duration::from_secs(5),
-        identify: [
-            Duration::from_secs(5),
-            Duration::from_secs(10),
-            Duration::from_secs(30),
-        ],
-        read_log: [Duration::from_secs(15), Duration::from_secs(15)],
-        flush: [
-            Duration::from_secs(15),
-            Duration::from_secs(15),
-            Duration::from_secs(30),
-        ],
-        other: [Duration::from_secs(5), Duration::from_secs(10)],
-        set_xfermode: Duration::from_secs(15),
-        spinup: Duration::from_secs(30),
-        cmd_poll: Duration::from_micros(100),
-        lpm_wake: Duration::from_millis(10),
-        devslp_idle: Duration::from_secs(1),
-        io: Duration::from_secs(30),
+        hba_reset: Bound::new(s(1), ms(10)),
+        ahci_enable_retry: ms(10),
+        handoff_initial: Bound::new(ms(25), ms(1)),
+        handoff_busy: Bound::new(s(2), ms(1)),
+        engine_stop: Bound::new(ms(500), ms(1)),
+        fis_rx_stop: Bound::new(s(1), ms(10)),
+        clo: Bound::new(ms(500), ms(1)),
+        srst_gap: ms(1),
+        srst_poll: ms(1),
+        comreset_hold: ms(1),
+        resume_delay: ms(200),
+        debounce: DebounceTiming::NORMAL,
+        debounce_hotplug: DebounceTiming::HOTPLUG,
+        wait_after_reset: ms(150),
+        ready_poll: ms(50),
+        reset_deadlines: [s(10), s(10), s(35), s(5)],
+        reset_cool_down: s(5),
+        identify: [s(5), s(10), s(30)],
+        read_log: [s(15), s(15)],
+        flush: [s(15), s(15), s(30)],
+        other: [s(5), s(10)],
+        set_xfermode: s(15),
+        spinup: s(30),
+        cmd_poll: us(100),
+        lpm_wake: ms(10),
+        devslp_idle: s(1),
+        io: s(30),
+    };
+
+    /// The debounce schedule for `which`.
+    #[must_use]
+    pub const fn debounce_for(&self, which: Debounce) -> DebounceTiming {
+        match which {
+            Debounce::Normal => self.debounce,
+            Debounce::Hotplug => self.debounce_hotplug,
+        }
+    }
+}
+
+/// How many times the control path tries what Linux tries more than once
+/// (D8.2). Bounded by time elsewhere: command and reset attempts are one
+/// per [`Timeouts`] entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// `GHC.AE` writes (`ahci_enable_ahci()`: "Some controllers need
+    /// AHCI_EN to be written multiple times. Try a few times before giving
+    /// up and complaining", 5).
+    pub ahci_enable: u8,
+    /// `SControl` writes in `sata_link_resume()` ("Writes to SControl
+    /// sometimes get ignored under certain controllers (ata_piix SIDPR).
+    /// Make sure DET actually is cleared", 5).
+    pub link_resume: u8,
+}
+
+impl Retries {
+    /// The Linux values.
+    pub const LINUX: Self = Self {
+        ahci_enable: 5,
+        link_resume: 5,
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
+/// Steps whose failure Linux ignores, for [`hw::ignore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// `ahci_port_init()`: "failed to stop engine" is only a warning.
+    InitStopEngine,
+    /// `ahci_port_init()`: "failed stop FIS RX" is only a warning.
+    InitStopFisRx,
+    /// `ahci_do_softreset()`: "failed to reset engine" is only a warning.
+    SoftresetKick,
+    /// `ahci_post_internal_cmd()` / `ahci_exec_polled_cmd()`:
+    /// `ahci_kick_engine()`'s result is not checked.
+    KickAfterCommand,
+    /// `ahci_set_aggressive_devslp()`: "failed to enable/disable DEVSLP"
+    /// is only a warning.
+    DevslpFeature,
+}
+
+impl Label for Step {
+    const DEVICE: &'static str = crate::DEVICE;
+    fn name(&self) -> &'static str {
+        match self {
+            Step::InitStopEngine => "InitStopEngine",
+            Step::InitStopFisRx => "InitStopFisRx",
+            Step::SoftresetKick => "SoftresetKick",
+            Step::KickAfterCommand => "KickAfterCommand",
+            Step::DevslpFeature => "DevslpFeature",
+        }
     }
 }
 
@@ -251,8 +315,10 @@ impl Default for Timeouts {
 pub struct Config {
     /// HBA quirks (`hpriv->flags`), from [`crate::quirks::board_for`].
     pub quirks: Quirks,
-    /// The wait bounds (tests shorten them).
+    /// The wait bounds and fixed delays (tests shorten them).
     pub timeouts: Timeouts,
+    /// The retry counts.
+    pub retries: Retries,
     /// `hpriv->mask_port_map`: ports to use, 0 meaning all implemented.
     pub mask_port_map: u32,
     /// `hpriv->saved_port_map` set by the platform: a port map to force
@@ -274,6 +340,7 @@ impl Config {
         Self {
             quirks,
             timeouts: Timeouts::LINUX,
+            retries: Retries::LINUX,
             mask_port_map: 0,
             force_port_map: 0,
             no_debounce_delay: false,
@@ -293,24 +360,12 @@ impl Config {
         }
     }
     /// Linux's defaults for a PCI function: the board `ahci_pci_tbl[]`
-    /// binds it to ([`board_for`]), or `None` if Linux's `ahci` would not
-    /// bind. The caller supplies the class and subsystem ids because some
-    /// rows match on those.
+    /// binds it to ([`board_for`]: id, class, subsystem and revision), or
+    /// `None` if Linux's `ahci` would not bind. Read the key with
+    /// [`PciKey::read_from`].
     #[must_use]
-    pub fn for_pci(pci: &PciIdentity) -> Option<Self> {
-        board_for(pci).map(|b| Self::for_board(&b))
-    }
-    /// [`for_pci`](Self::for_pci) with the identity (id, class code,
-    /// subsystem ids, revision) read from configuration space.
-    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Option<Self> {
-        let subsystem = PciId::read_subsystem_from(cfg);
-        Self::for_pci(&PciIdentity {
-            id: PciId::read_from(cfg),
-            class: PciId::read_class_from(cfg),
-            subsystem_vendor: subsystem.vendor,
-            subsystem_device: subsystem.device,
-            revision: PciId::read_revision_from(cfg),
-        })
+    pub fn for_pci(key: PciKey) -> Option<Self> {
+        board_for(key).map(|b| Self::for_board(&b))
     }
 }
 
@@ -347,8 +402,9 @@ pub struct Controller<M: Mmio> {
 
 impl<M: Mmio> Controller<M> {
     /// Attach: read `CAP`, `VS`, `CAP2`, `PI` and each port's `PxCMD`
-    /// capability bits, apply the quirks (`ahci_save_initial_config()`),
-    /// settle the port map; write nothing.
+    /// capability bits, apply the quirks (`ahci_save_initial_config()`,
+    /// [`CAP_MASKS`](crate::quirks::CAP_MASKS)), settle the port map; write
+    /// nothing.
     ///
     /// Linux writes `GHC.AE` before reading `CAP`; this constructor does
     /// not, so that it changes nothing. `CAP`/`PI` are read-only and valid
@@ -357,9 +413,8 @@ impl<M: Mmio> Controller<M> {
     pub fn new(mmio: M, cfg: Config) -> Result<Self, Error> {
         let ghc: Ghc = mmio.read(HOST_CTL);
         if ghc.raw() == u32::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
-        let q = cfg.quirks;
         let saved_cap: Cap = mmio.read(HOST_CAP);
         let vs = mmio.read(HOST_VERSION);
         // "CAP2 register is only defined for AHCI 1.2 and later"
@@ -368,39 +423,7 @@ impl<M: Mmio> Controller<M> {
         } else {
             Cap2(0)
         };
-        let mut cap = saved_cap;
-        let mut cap2 = saved_cap2;
-        // "some chips have errata preventing 64bit use"
-        if cap.is_set(Cap::S64A) && q.contains(Quirks::BIT32_ONLY) {
-            cap = cap.without(Cap::S64A);
-        }
-        if cap.is_set(Cap::SNCQ) && q.contains(Quirks::NO_NCQ) {
-            cap = cap.without(Cap::SNCQ);
-        }
-        if !cap.is_set(Cap::SNCQ) && q.contains(Quirks::YES_NCQ) {
-            cap = cap.with(Cap::SNCQ, 1);
-        }
-        if cap.is_set(Cap::SPM) && q.contains(Quirks::NO_PMP) {
-            cap = cap.without(Cap::SPM);
-        }
-        if cap.is_set(Cap::SSNTF) && q.contains(Quirks::NO_SNTF) {
-            cap = cap.without(Cap::SSNTF);
-        }
-        if cap2.is_set(Cap2::SDS) && q.contains(Quirks::NO_DEVSLP) {
-            cap2 = cap2.without(Cap2::SDS).without(Cap2::SADM);
-        }
-        if !cap.is_set(Cap::FBSS) && q.contains(Quirks::YES_FBS) {
-            cap = cap.with(Cap::FBSS, 1);
-        }
-        if cap.is_set(Cap::FBSS) && q.contains(Quirks::NO_FBS) {
-            cap = cap.without(Cap::FBSS);
-        }
-        if !cap.is_set(Cap::SALP) && q.contains(Quirks::YES_ALPM) {
-            cap = cap.with(Cap::SALP, 1);
-        }
-        if cap.is_set(Cap::SXS) && q.contains(Quirks::NO_SXS) {
-            cap = cap.without(Cap::SXS);
-        }
+        let (cap, cap2) = mask_caps(saved_cap, saved_cap2, cfg.quirks);
 
         // "Override the HBA ports mapping if the platform needs it"
         let pi = mmio.read(HOST_PORTS_IMPL);
@@ -426,7 +449,8 @@ impl<M: Mmio> Controller<M> {
         let mut saved_port_cmd = [0u32; MAX_PORTS];
         for (i, saved) in saved_port_cmd.iter_mut().enumerate() {
             if port_map & (1 << i) != 0 {
-                *saved = mmio.read32(port_base(i) + PORT_CMD.offset) & PortCmd::CAP_MASK;
+                *saved =
+                    mmio.read(PORT_CMD.at(i, crate::regs::PORT_STRIDE)).raw() & PortCmd::CAP_MASK;
             }
         }
         // ahci_init_one(): "CAP.NP sometimes indicate the index of the last
@@ -501,9 +525,9 @@ impl<M: Mmio> Controller<M> {
     pub fn mmio(&self) -> &M {
         &self.mmio
     }
-    /// Port `n`'s register block.
+    /// Port `n`'s register block (address it with the `PORT_*` constants).
     pub fn port_regs(&self, n: u8) -> Window<&M> {
-        Window::new(&self.mmio, port_base(n as usize))
+        Window::new(&self.mmio, port_offset(n as usize))
     }
     /// Command slots per port (`CAP.NCS + 1`).
     #[must_use]
@@ -542,6 +566,7 @@ impl<M: Mmio> Controller<M> {
             no_dipm: self.cfg.no_dipm,
             hardreset: self.cfg.hardreset,
             timeouts: self.cfg.timeouts,
+            retries: self.cfg.retries,
             layout: PortLayout::new(self.cap.nr_cmd_slots(), prdt_entries)?,
         })
     }
@@ -552,14 +577,15 @@ impl<M: Mmio> Controller<M> {
         self.mmio.read(HOST_CTL).raw() == u32::MAX
     }
 
-    /// `ahci_enable_ahci()`: set `GHC.AE`, up to five times 10 ms apart
-    /// ("Some controllers need AHCI_EN to be written multiple times").
-    pub async fn enable_ahci<H: Hal>(&self, hal: &H) -> Result<(), Error> {
+    /// `ahci_enable_ahci()`: set `GHC.AE`, up to [`Retries::ahci_enable`]
+    /// times [`Timeouts::ahci_enable_retry`] apart ("Some controllers need
+    /// AHCI_EN to be written multiple times").
+    pub async fn enable_ahci<H: Sleep + Diag>(&self, hal: &H) -> Result<(), Error> {
         let mut ghc: Ghc = self.mmio.read(HOST_CTL);
         if ghc.is_set(Ghc::AE) {
             return Ok(());
         }
-        for _ in 0..5 {
+        for _ in 0..self.cfg.retries.ahci_enable {
             ghc = ghc.with(Ghc::AE, 1);
             self.mmio.write(HOST_CTL, ghc);
             ghc = self.mmio.read(HOST_CTL); // flush && sanity check
@@ -568,19 +594,13 @@ impl<M: Mmio> Controller<M> {
             }
             hal.sleep(self.cfg.timeouts.ahci_enable_retry).await;
         }
-        log!(
-            hal,
-            Error,
-            "ahci: GHC.AE will not set (GHC={:#x})",
-            ghc.raw()
-        );
-        Err(Error::AhciEnableFailed { ghc: ghc.raw() })
+        Err(Fault::AhciEnable { ghc: ghc.raw() }.into())
     }
 
     /// BIOS/OS handoff (AHCI 1.3.1 §10.6.3): set `BOHC.OOS`, wait for the
     /// BIOS to clear `BOS` (25 ms, or 2 s if it sets `BB`), then clear
     /// `OOC`. Linux's `ahci` has no equivalent; this is the spec procedure.
-    pub async fn bios_handoff<H: Hal>(&self, hal: &H) -> Result<Handoff, Error> {
+    pub async fn bios_handoff<H: Sleep + Diag>(&self, hal: &H) -> Result<Handoff, Error> {
         if !self.cap2.is_set(Cap2::BOH) {
             return Ok(Handoff::NotSupported);
         }
@@ -590,29 +610,36 @@ impl<M: Mmio> Controller<M> {
         }
         self.mmio.write(HOST_BOHC, bohc.with(Bohc::OOS, 1));
         let t = &self.cfg.timeouts;
-        let bos_clear = |bound| {
-            wait_bit(
-                hal,
-                &self.mmio,
-                HOST_BOHC,
-                Bohc::BOS,
-                false,
-                bound,
-                t.handoff_poll,
-            )
-        };
-        let released = if bos_clear(t.handoff_initial).await.is_ok() {
-            Handoff::Released
-        } else {
-            let b: Bohc = self.mmio.read(HOST_BOHC);
-            if !b.is_set(Bohc::BB) {
-                log!(hal, Error, "ahci: BIOS kept the HBA (BOHC={:#x})", b.raw());
-                return Err(Error::HandoffFailed { bohc: b.raw() });
+        let initial = wait::bit(
+            hal,
+            Wait::BiosRelease,
+            &self.mmio,
+            HOST_BOHC,
+            Bohc::BOS,
+            false,
+            t.handoff_initial,
+        )
+        .await;
+        let released = match initial {
+            Ok(_) => Handoff::Released,
+            Err(wait::Waited::Gone { .. }) => return Err(Error::Gone),
+            Err(wait::Waited::TimedOut { .. }) => {
+                let b: Bohc = self.mmio.read(HOST_BOHC);
+                if !b.is_set(Bohc::BB) {
+                    return Err(Fault::Handoff { bohc: b.raw() }.into());
+                }
+                wait::bit(
+                    hal,
+                    Wait::BiosHandoff,
+                    &self.mmio,
+                    HOST_BOHC,
+                    Bohc::BOS,
+                    false,
+                    t.handoff_busy,
+                )
+                .await?;
+                Handoff::ReleasedAfterBusy
             }
-            bos_clear(t.handoff_busy)
-                .await
-                .map_err(|e| Error::from_wait(Wait::BiosHandoff, e))?;
-            Handoff::ReleasedAfterBusy
         };
         // Acknowledge the ownership change (OOC is RW1C).
         let b: Bohc = self.mmio.read(HOST_BOHC);
@@ -620,7 +647,7 @@ impl<M: Mmio> Controller<M> {
             self.mmio
                 .write(HOST_BOHC, Bohc(0).with(Bohc::OOC, 1).with(Bohc::OOS, 1));
         }
-        log!(hal, Info, "ahci: BIOS/OS handoff: {:?}", released);
+        log!(hal, Info, "BIOS/OS handoff: {:?}", released);
         Ok(released)
     }
 
@@ -628,7 +655,7 @@ impl<M: Mmio> Controller<M> {
     /// 1 s for it to clear, re-enable AHCI mode, write the saved `CAP`,
     /// `CAP2`, `PI` and per-port capability bits back
     /// (`ahci_restore_initial_config()`, skipped with `NO_WRITE_TO_RO`).
-    pub async fn reset<H: Hal>(&self, hal: &H) -> Result<(), Error> {
+    pub async fn reset<H: Sleep + Diag>(&self, hal: &H) -> Result<(), Error> {
         self.enable_ahci(hal).await?;
         let ghc: Ghc = self.mmio.read(HOST_CTL);
         if !ghc.is_set(Ghc::HR) {
@@ -636,21 +663,16 @@ impl<M: Mmio> Controller<M> {
             let _ = self.mmio.read(HOST_CTL); // flush
         }
         let t = &self.cfg.timeouts;
-        let r = wait_bit(
+        wait::bit(
             hal,
+            Wait::HbaReset,
             &self.mmio,
             HOST_CTL,
             Ghc::HR,
             false,
             t.hba_reset,
-            t.hba_reset_poll,
         )
-        .await;
-        if let Err(e) = r {
-            let g: Ghc = self.mmio.read(HOST_CTL);
-            log!(hal, Error, "ahci: controller reset failed ({:#x})", g.raw());
-            return Err(Error::from_wait(Wait::HbaReset, e));
-        }
+        .await?;
         self.enable_ahci(hal).await?;
         if !self.cfg.quirks.contains(Quirks::NO_WRITE_TO_RO) {
             self.restore_initial_config();
@@ -658,7 +680,7 @@ impl<M: Mmio> Controller<M> {
         log!(
             hal,
             Info,
-            "ahci: HBA reset; AHCI {}.{:x}, {} ports (map {:#x}), {} slots, cap {:#x} cap2 {:#x}, quirks {:?}",
+            "HBA reset; AHCI {}.{:x}, {} ports (map {:#x}), {} slots, cap {:#x} cap2 {:#x}, quirks {:?}",
             self.vs >> 16,
             self.vs & 0xffff,
             self.port_map.count_ones(),
@@ -682,8 +704,10 @@ impl<M: Mmio> Controller<M> {
         let _ = self.mmio.read(HOST_PORTS_IMPL); // flush
         for i in 0..MAX_PORTS {
             if self.port_map & (1 << i) != 0 {
-                self.mmio
-                    .write32(port_base(i) + PORT_CMD.offset, self.saved_port_cmd[i]);
+                self.mmio.write(
+                    PORT_CMD.at(i, crate::regs::PORT_STRIDE),
+                    PortCmd(self.saved_port_cmd[i]),
+                );
             }
         }
     }
@@ -697,24 +721,118 @@ impl<M: Mmio> Controller<M> {
     pub fn disable_interrupts(&self) {
         self.mmio.modify(HOST_CTL, |g| g.without(Ghc::IE));
     }
-    /// `IS`: one bit per port with a pending interrupt (unmasked).
+    /// `IS`: one bit per port with a pending interrupt. A peek: it
+    /// acknowledges nothing ([`IrqHandle::take_irq`] does).
     #[must_use]
     pub fn irq_status(&self) -> u32 {
         self.mmio.read(HOST_IRQ_STAT)
     }
-    /// `IS & port_map` (`ahci_single_level_irq_intr()`: `irq_masked`).
-    #[must_use]
-    pub fn pending_ports(&self) -> u32 {
-        self.irq_status() & self.port_map
+
+    /// The interrupt context's handle: the ABAR and the port map, nothing
+    /// else, so it can live in an interrupt handler while a long control
+    /// operation holds the controller and the ports.
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            mmio: self.mmio.clone(),
+            port_map: self.port_map,
+        }
     }
-    /// Clear `IS` bits (RW1C). "HOST_IRQ_STAT behaves as level triggered
-    /// latch meaning that it should be cleared after all the port events
-    /// are cleared; otherwise, it will raise a spurious interrupt after each
-    /// valid one" (`ahci_single_level_irq_intr()`), and "use the unmasked
-    /// value to clear interrupt as spurious pending event on a dummy port
-    /// might cause screaming IRQ".
-    pub fn ack_irq(&self, mask: u32) {
-        self.mmio.write(HOST_IRQ_STAT, mask);
+}
+
+// ---------------------------------------------------------------------------
+// Interrupts
+// ---------------------------------------------------------------------------
+
+/// The interrupt context (D5.2): reads and acknowledges the HBA's cause
+/// registers and returns them as a plain value. It holds no driver state,
+/// takes no `hal` and so cannot log or wait.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    mmio: M,
+    port_map: u32,
+}
+
+/// One interrupt's worth of causes, taken by [`IrqHandle::take_irq`]: which
+/// ports interrupted and each one's `PxIS`, already acknowledged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Irq {
+    /// `IS & port_map`: the ports whose `PxIS` was read.
+    pub ports: u32,
+    /// `IS` read all ones: the HBA has left the bus. Nothing was
+    /// acknowledged.
+    pub gone: bool,
+    status: [PortIrq; MAX_PORTS],
+}
+
+impl Irq {
+    /// Nothing pending (Linux `IRQ_NONE`).
+    pub const NONE: Self = Self {
+        ports: 0,
+        gone: false,
+        status: [PortIrq(0); MAX_PORTS],
+    };
+
+    /// Port `n`'s acknowledged `PxIS` (zero if it did not interrupt). Hand
+    /// it to that port's owner: [`Port::on_irq`].
+    #[inline]
+    #[must_use]
+    pub const fn port(&self, n: u8) -> PortIrq {
+        if (n as usize) < MAX_PORTS {
+            self.status[n as usize]
+        } else {
+            PortIrq(0)
+        }
+    }
+
+    /// Did anything interrupt?
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.ports == 0 && !self.gone
+    }
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// `ahci_single_level_irq_intr()`: read `IS`, then for each implemented
+    /// port with its bit set read `PxIS` and write it back (RW1C,
+    /// `ahci_port_intr()`), then clear `IS` with the unmasked value ("it
+    /// should be cleared after all the port events are cleared; otherwise,
+    /// it will raise a spurious interrupt after each valid one", and "use
+    /// the unmasked value to clear interrupt as spurious pending event on a
+    /// dummy port might cause screaming IRQ").
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        let is: u32 = self.mmio.read(HOST_IRQ_STAT);
+        if is == 0 {
+            return Irq::NONE;
+        }
+        if is == u32::MAX {
+            return Irq {
+                gone: true,
+                ..Irq::NONE
+            };
+        }
+        let mut irq = Irq {
+            ports: is & self.port_map,
+            ..Irq::NONE
+        };
+        for n in hw::tags::Drain::of(irq.ports) {
+            let regs = Window::new(&self.mmio, port_offset(n as usize));
+            let st: PortIrq = regs.read(PORT_IRQ_STAT);
+            regs.write(PORT_IRQ_STAT, st);
+            irq.status[n as usize] = st;
+        }
+        self.mmio.write(HOST_IRQ_STAT, is);
+        irq
+    }
+
+    /// The port map the handle dispatches over.
+    #[must_use]
+    pub const fn port_map(&self) -> u32 {
+        self.port_map
     }
 }
 
@@ -747,7 +865,7 @@ pub struct NcqRecovery {
     pub retry: u32,
 }
 
-impl<H: Hal> Port<H> {
+impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     fn t(&self) -> &Timeouts {
         &self.config().timeouts
     }
@@ -759,28 +877,13 @@ impl<H: Hal> Port<H> {
     /// the engine (unless `DELAY_ENGINE`), clear `PMA`. Leaves the port
     /// frozen (`PxIE = 0`), as Linux does until the IRQ handler is
     /// registered; [`thaw`](Port::thaw) when ready.
-    pub async fn init(&mut self, hal: &H) -> Result<(), Error> {
-        if let Err(e) = self.stop_engine(hal).await {
-            if matches!(e, Error::ControllerGone) {
-                return Err(e);
-            }
-            log!(
-                hal,
-                Warn,
-                "ahci: port {}: failed to stop engine ({})",
-                self.number(),
-                e
-            );
+    pub async fn init<H: Sleep + Diag>(&mut self, hal: &H) -> Result<(), Error> {
+        match self.stop_engine(hal).await {
+            Err(Error::Gone) => return Err(Error::Gone),
+            r => ignore(hal, Step::InitStopEngine, r),
         }
-        if let Err(e) = self.stop_fis_rx(hal).await {
-            log!(
-                hal,
-                Warn,
-                "ahci: port {}: failed stop FIS RX ({})",
-                self.number(),
-                e
-            );
-        }
+        let r = self.stop_fis_rx(hal).await;
+        ignore(hal, Step::InitStopFisRx, r);
         self.clear_pending_irq();
         // ahci_port_resume()
         self.power_up();
@@ -800,7 +903,7 @@ impl<H: Hal> Port<H> {
     /// to clear. A stopped engine drops every issued command (`PxCI` and
     /// `PxSACT` are cleared, AHCI §3.3.14), so the in-flight bookkeeping is
     /// flushed and the mask of what was in flight returned.
-    pub async fn stop_engine(&mut self, hal: &H) -> Result<u32, Error> {
+    pub async fn stop_engine<H: Sleep + Diag>(&mut self, hal: &H) -> Result<u32, Error> {
         // WAKE_BEFORE_STOP: "stopping a port's DMA engine while the port is
         // in ALPM state (partial or slumber) results in failures on subsequent
         // DMA engine starts. ... put the port back in active state before
@@ -812,13 +915,8 @@ impl<H: Hal> Port<H> {
         }
         let cmd: PortCmd = self.regs().read(PORT_CMD);
         if cmd.raw() == u32::MAX {
-            log!(
-                hal,
-                Error,
-                "ahci: port {}: controller unavailable",
-                self.number()
-            );
-            return Err(Error::ControllerGone);
+            // "AHCI controller unavailable!"
+            return Err(Error::Gone);
         }
         let aborted = self.abort_all();
         self.set_running(false);
@@ -827,36 +925,18 @@ impl<H: Hal> Port<H> {
             return Ok(aborted);
         }
         self.regs().write(PORT_CMD, cmd.without(PortCmd::ST));
-        let t = self.t();
-        self.wait_port_bit(
+        let bound = self.t().engine_stop;
+        wait::bit(
             hal,
+            Wait::EngineStop,
+            &self.regs(),
             PORT_CMD,
             PortCmd::CR,
             false,
-            t.engine_stop,
-            t.engine_poll,
-            Wait::EngineStop,
+            bound,
         )
         .await?;
         Ok(aborted)
-    }
-
-    /// [`wait_bit`] on one of this port's registers, with the crate's
-    /// error mapping.
-    #[allow(clippy::too_many_arguments)]
-    async fn wait_port_bit<T: hw::mmio::Access + hw::Register>(
-        &self,
-        hal: &H,
-        reg: hw::Reg<T>,
-        bit: Field<<T as hw::Register>::Raw>,
-        want: bool,
-        bound: Duration,
-        poll: Duration,
-        what: Wait,
-    ) -> Result<T, Error> {
-        wait_bit(hal, &self.regs(), reg, bit, want, bound, poll)
-            .await
-            .map_err(|e| Error::from_wait(what, e))
     }
 
     /// `ahci_start_engine()`: set `PxCMD.ST`, read back.
@@ -895,20 +975,20 @@ impl<H: Hal> Port<H> {
     }
 
     /// `ahci_stop_fis_rx()`: clear `FRE`, wait up to 1 s for `FR`.
-    pub async fn stop_fis_rx(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn stop_fis_rx<H: Sleep + Diag>(&mut self, hal: &H) -> Result<(), Error> {
         self.regs().modify(PORT_CMD, |c| c.without(PortCmd::FRE));
-        let t = self.t();
-        self.wait_port_bit(
+        let bound = self.t().fis_rx_stop;
+        wait::bit(
             hal,
+            Wait::FisRxStop,
+            &self.regs(),
             PORT_CMD,
             PortCmd::FR,
             false,
-            t.fis_rx_stop,
-            t.fis_rx_poll,
-            Wait::FisRxStop,
+            bound,
         )
-        .await
-        .map(drop)
+        .await?;
+        Ok(())
     }
 
     /// `ahci_power_up()`: spin the device up (`SUD`) if the HBA does
@@ -952,7 +1032,7 @@ impl<H: Hal> Port<H> {
     /// `DRQ`, issue Command List Override (if `CAP.SCLO`) and wait for it;
     /// restart the engine. Returns whether CLO was performed. Commands in
     /// flight are gone either way.
-    pub async fn kick_engine(&mut self, hal: &H) -> Result<bool, Error> {
+    pub async fn kick_engine<H: Sleep + Diag>(&mut self, hal: &H) -> Result<bool, Error> {
         let status = Status(self.tfd().status());
         if let Err(e) = self.stop_engine(hal).await {
             self.start_engine();
@@ -970,18 +1050,17 @@ impl<H: Hal> Port<H> {
             return Ok(false);
         }
         self.regs().modify(PORT_CMD, |c| c.with(PortCmd::CLO, 1));
-        let t = self.t();
-        let r = self
-            .wait_port_bit(
-                hal,
-                PORT_CMD,
-                PortCmd::CLO,
-                false,
-                t.clo,
-                t.engine_poll,
-                Wait::CommandListOverride,
-            )
-            .await;
+        let bound = self.t().clo;
+        let r = wait::bit(
+            hal,
+            Wait::CommandListOverride,
+            &self.regs(),
+            PORT_CMD,
+            PortCmd::CLO,
+            false,
+            bound,
+        )
+        .await;
         self.start_engine();
         r?;
         Ok(true)
@@ -1021,44 +1100,29 @@ impl<H: Hal> Port<H> {
     /// 50 ms until `BSY` clears. `0xff` while the link is online is treated
     /// as busy ("some SATA devices take a long time to clear 0xff after
     /// reset"); `0xff` with the link offline is "no device".
-    pub async fn wait_ready(&self, hal: &H, deadline: Instant) -> Result<(), Error> {
-        let start = hal.now();
-        let t = self.t();
-        let mut warned = false;
-        loop {
-            let status = Status(self.tfd().status());
-            match status.check_ready() {
-                Ready::Ready => return Ok(()),
-                Ready::NoDevice if !self.link_online() => return Err(Error::NoDevice),
-                Ready::NoDevice | Ready::Busy => {}
+    pub async fn wait_ready<H: Sleep + Diag>(
+        &self,
+        hal: &H,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let limit = deadline.since(hal.now());
+        let bound = Bound::new(limit, self.t().ready_poll);
+        wait::until(hal, Wait::DeviceReady, bound, || {
+            match Status(self.tfd().status()).check_ready() {
+                Ready::Ready => Some(Ok(())),
+                Ready::NoDevice if !self.link_online() => Some(Err(Fault::NoDevice)),
+                Ready::NoDevice | Ready::Busy => None,
             }
-            let now = hal.now();
-            if now > deadline {
-                return Err(Error::Timeout {
-                    waiting_for: Wait::DeviceReady,
-                    timeout: hw::Timeout::new(deadline.since(start)),
-                });
-            }
-            if !warned && now > start + t.slow_warn && deadline.since(now) > Duration::from_secs(3)
-            {
-                log!(
-                    hal,
-                    Warn,
-                    "ahci: port {}: link is slow to respond, please be patient (status {:#x})",
-                    self.number(),
-                    status.0
-                );
-                warned = true;
-            }
-            hal.sleep(t.ready_poll).await;
-        }
+        })
+        .await??;
+        Ok(())
     }
 
     /// `sata_link_debounce()`: wait for `DET` to be stable for
     /// `timing.duration`, sampling every `timing.interval`, within
     /// `min(deadline, now + timing.timeout)`. `DET == 1` (device present,
     /// no communication) is not accepted as stable until the deadline.
-    async fn link_debounce(
+    async fn link_debounce<H: Sleep + Diag>(
         &self,
         hal: &H,
         timing: DebounceTiming,
@@ -1087,58 +1151,49 @@ impl<H: Hal> Port<H> {
             // "If debouncing failed, return -EPIPE to tell upper layer to
             // lower link speed."
             if now > deadline {
-                return Err(Error::LinkUnstable);
+                return Err(Fault::LinkUnstable.into());
             }
         }
     }
 
     /// `sata_link_resume()`: clear `DET` (keeping the speed field, `IPM =
-    /// 3`), up to five times until `SControl` reads back `0x300` in the
+    /// 3`), up to [`Retries::link_resume`] times until `SControl` reads back `0x300` in the
     /// `DET`/`IPM` nibbles ("Writes to SControl sometimes get ignored"),
     /// with the 200 ms pause before each read-back unless
     /// `no_debounce_delay`; debounce; clear `SError` ("some PHYs require
     /// this even for SRST to work").
-    async fn link_resume(
+    async fn link_resume<H: Sleep + Diag>(
         &self,
         hal: &H,
         timing: DebounceTiming,
         deadline: Instant,
     ) -> Result<(), Error> {
         let regs = self.regs();
-        let t = self.t();
-        let mut tries = 5;
-        let mut sctl: SControl;
-        loop {
+        let delay = self.t().resume_delay;
+        let mut resumed = false;
+        let mut sctl = SControl(0);
+        for _ in 0..self.config().retries.link_resume {
             let cur: SControl = regs.read(PORT_SCR_CTL);
             regs.write(PORT_SCR_CTL, SControl((cur.raw() & 0x0f0) | 0x300));
             if !self.config().no_debounce_delay {
-                hal.sleep(t.resume_delay).await;
+                hal.sleep(delay).await;
             }
             sctl = regs.read(PORT_SCR_CTL);
-            tries -= 1;
-            if sctl.raw() & 0xf0f == 0x300 || tries == 0 {
+            if sctl.raw() & 0xf0f == 0x300 {
+                resumed = true;
                 break;
             }
         }
-        if sctl.raw() & 0xf0f != 0x300 {
+        if !resumed {
             log!(
                 hal,
                 Warn,
-                "ahci: port {}: failed to resume link (SControl {:#x})",
+                "port {}: failed to resume link (SControl {:#x})",
                 self.number(),
                 sctl.raw()
             );
             // Linux returns 0 here and lets onlineness decide.
             return Ok(());
-        }
-        if tries < 4 {
-            log!(
-                hal,
-                Warn,
-                "ahci: port {}: link resume succeeded after {} retries",
-                self.number(),
-                4 - tries
-            );
         }
         self.link_debounce(hal, timing, deadline).await?;
         let serr: SError = regs.read(PORT_SCR_ERR);
@@ -1149,7 +1204,7 @@ impl<H: Hal> Port<H> {
     /// `sata_link_hardreset()` without the speed-limit step: COMRESET
     /// (`PxSCTL.DET = 1`, `IPM = 3`), hold 1 ms, resume. Returns whether
     /// the link came online.
-    async fn link_hardreset(
+    async fn link_hardreset<H: Sleep + Diag>(
         &self,
         hal: &H,
         timing: DebounceTiming,
@@ -1170,19 +1225,22 @@ impl<H: Hal> Port<H> {
     /// (`ahci_check_ready()`), restart the engine, classify from `PxSIG`.
     /// `budget` bounds the whole operation (Linux's `deadline`). Returns
     /// `DeviceClass::None` if the link stays offline.
-    pub async fn hardreset(
+    pub async fn hardreset<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         timing: DebounceTiming,
         budget: Duration,
     ) -> Result<DeviceClass, Error> {
         let deadline = hal.now() + budget;
-        if let Err(e @ Error::ControllerGone) = self.stop_engine(hal).await {
-            return Err(e);
+        if let Err(Error::Gone) = self.stop_engine(hal).await {
+            return Err(Error::Gone);
         }
         let mut busy = Taskfile::new(0);
         busy.command = Status::BSY;
         self.clear_d2h_area(&D2hFis::encode(&busy, 0, false));
+        // The BSY pattern must be in memory before the HBA can post the
+        // signature FIS over it (Linux: the memset precedes writel()).
+        hal.fence(Fence::DmaWrite);
         self.clear_pending_irq();
         let online = self.link_hardreset(hal, timing, deadline).await;
         let online = match online {
@@ -1197,7 +1255,7 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Info,
-                "ahci: port {}: link offline after hardreset (SStatus {:#x})",
+                "port {}: link offline after hardreset (SStatus {:#x})",
                 self.number(),
                 self.sstatus().raw()
             );
@@ -1215,7 +1273,7 @@ impl<H: Hal> Port<H> {
         log!(
             hal,
             Info,
-            "ahci: port {}: link up (SStatus {:#x}), signature {:#010x} -> {:?}",
+            "port {}: link up (SStatus {:#x}), signature {:#010x} -> {:?}",
             self.number(),
             self.sstatus().raw(),
             self.signature(),
@@ -1226,7 +1284,7 @@ impl<H: Hal> Port<H> {
 
     /// `ahci_exec_polled_cmd()`: a Register H2D FIS in slot 0 with explicit
     /// header flags, issued and (optionally) waited for on `PxCI` bit 0.
-    async fn exec_polled(
+    async fn exec_polled<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         tf: &Taskfile,
@@ -1246,20 +1304,22 @@ impl<H: Hal> Port<H> {
             Some(to) => {
                 // Slot 0's PxCI bit clears when the HBA has sent the FIS.
                 let slot0: Field<u32> = Field::bit(0);
-                let r = self
-                    .wait_port_bit(
-                        hal,
-                        PORT_CMD_ISSUE,
-                        slot0,
-                        false,
-                        to,
-                        self.t().srst_poll,
-                        Wait::SoftresetFis,
-                    )
-                    .await;
+                let bound = Bound::new(to, self.t().srst_poll);
+                let regs = self.regs();
+                let r = wait::bit(
+                    hal,
+                    Wait::SoftresetFis,
+                    &regs,
+                    PORT_CMD_ISSUE,
+                    slot0,
+                    false,
+                    bound,
+                )
+                .await;
                 if let Err(e) = r {
-                    let _ = self.kick_engine(hal).await;
-                    return Err(e);
+                    let k = self.kick_engine(hal).await;
+                    ignore(hal, Step::KickAfterCommand, k);
+                    return Err(e.into());
                 }
             }
             None => {
@@ -1274,17 +1334,14 @@ impl<H: Hal> Port<H> {
     /// be accepted, 1 ms, send one with `SRST` clear, then
     /// `ata_wait_after_reset()` and classify. With `SRST_TOUT_IS_OFFLINE`
     /// a readiness timeout is reported as `DeviceClass::None`.
-    pub async fn softreset(&mut self, hal: &H, budget: Duration) -> Result<DeviceClass, Error> {
+    pub async fn softreset<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        budget: Duration,
+    ) -> Result<DeviceClass, Error> {
         let deadline = hal.now() + budget;
-        if let Err(e) = self.kick_engine(hal).await {
-            log!(
-                hal,
-                Warn,
-                "ahci: port {}: failed to reset engine ({})",
-                self.number(),
-                e
-            );
-        }
+        let r = self.kick_engine(hal).await;
+        ignore(hal, Step::SoftresetKick, r);
         let mut tf = Taskfile::new(0);
         tf.ctl |= control::SRST;
         let first = CmdHeaderFields {
@@ -1293,15 +1350,7 @@ impl<H: Hal> Port<H> {
             ..Default::default()
         };
         let msecs = deadline.since(hal.now());
-        if let Err(e) = self.exec_polled(hal, &tf, first, Some(msecs)).await {
-            log!(
-                hal,
-                Error,
-                "ahci: port {}: softreset failed (1st FIS failed)",
-                self.number()
-            );
-            return Err(e);
-        }
+        self.exec_polled(hal, &tf, first, Some(msecs)).await?;
         hal.sleep(self.t().srst_gap).await;
         tf.ctl &= !control::SRST;
         self.exec_polled(hal, &tf, CmdHeaderFields::default(), None)
@@ -1315,20 +1364,12 @@ impl<H: Hal> Port<H> {
                 log!(
                     hal,
                     Info,
-                    "ahci: port {}: device not ready, treating as offline",
+                    "port {}: device not ready, treating as offline",
                     self.number()
                 );
                 Ok(DeviceClass::None)
             }
-            Err(e) => {
-                log!(
-                    hal,
-                    Error,
-                    "ahci: port {}: softreset failed (device not ready)",
-                    self.number()
-                );
-                Err(e)
-            }
+            Err(e) => Err(e),
         }
     }
 
@@ -1346,18 +1387,20 @@ impl<H: Hal> Port<H> {
         }
     }
 
-    /// `ata_eh_reset()`: hardreset with the `ata_eh_reset_timeouts[]`
+    /// `ata_eh_reset()`: hardreset with `debounce`'s schedule from
+    /// [`Timeouts`] and the `ata_eh_reset_timeouts[]`
     /// budgets (10 s, 10 s, 35 s, 5 s), at least `reset_cool_down` apart,
     /// retrying on timeout, an unstable link, or an online link with an
     /// unrecognised signature ("link online but device misclassified,
     /// retrying"). The port is frozen while resetting and thawed on
     /// success; the LPM policy is forgotten (`link->lpm_policy =
     /// ATA_LPM_UNKNOWN`).
-    pub async fn reset_link(
+    pub async fn reset_link<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
-        timing: DebounceTiming,
+        debounce: Debounce,
     ) -> Result<DeviceClass, Error> {
+        let timing = self.t().debounce_for(debounce);
         let deadlines = self.t().reset_deadlines;
         let cool = self.t().reset_cool_down;
         let mut last_reset: Option<Instant> = None;
@@ -1375,7 +1418,7 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Info,
-                "ahci: port {}: hard resetting link (try {} of {})",
+                "port {}: hard resetting link (try {} of {})",
                 self.number(),
                 i + 1,
                 tries
@@ -1387,7 +1430,7 @@ impl<H: Hal> Port<H> {
                     log!(
                         hal,
                         Warn,
-                        "ahci: port {}: link online but device misclassified, retrying",
+                        "port {}: link online but device misclassified, retrying",
                         self.number()
                     );
                 }
@@ -1396,7 +1439,7 @@ impl<H: Hal> Port<H> {
                         log!(
                             hal,
                             Warn,
-                            "ahci: port {}: link online but device misclassified, device detection might fail",
+                            "port {}: link online but device misclassified, device detection might fail",
                             self.number()
                         );
                     }
@@ -1405,24 +1448,12 @@ impl<H: Hal> Port<H> {
                     self.lpm_policy = LpmPolicy::Unknown;
                     return Ok(class);
                 }
-                Err(Error::Timeout { .. } | Error::LinkUnstable | Error::NoDevice) if !last => {
-                    log!(
-                        hal,
-                        Warn,
-                        "ahci: port {}: reset failed, retrying",
-                        self.number()
-                    );
+                Err(
+                    Error::Timeout { .. } | Error::Device(Fault::LinkUnstable | Fault::NoDevice),
+                ) if !last => {
+                    log!(hal, Warn, "port {}: reset failed, retrying", self.number());
                 }
-                Err(e) => {
-                    log!(
-                        hal,
-                        Error,
-                        "ahci: port {}: reset failed ({})",
-                        self.number(),
-                        e
-                    );
-                    return Err(e);
-                }
+                Err(e) => return Err(e),
             }
         }
         unreachable!("reset_deadlines is non-empty")
@@ -1435,10 +1466,10 @@ impl<H: Hal> Port<H> {
     /// `ata_exec_internal()`: issue `cmd` on an idle port and wait for its
     /// completion, retrying on timeout with each successive bound in
     /// `timeouts` (`ata_internal_cmd_timeout()`). Returns the result task
-    /// file; a device error (`ERR`/`DF`) is [`Error::Command`], any other
-    /// port error [`Error::PortError`]; in both cases the engine is kicked
+    /// file; a device error (`ERR`/`DF`) is [`Fault::Command`], any other
+    /// port error [`Fault::PortError`]; in both cases the engine is kicked
     /// (`ahci_post_internal_cmd()`) and the port left usable.
-    pub async fn exec_internal(
+    pub async fn exec_internal<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         cmd: &Command,
@@ -1453,8 +1484,7 @@ impl<H: Hal> Port<H> {
         }
         let opcode = cmd.opcode();
         let poll = self.t().cmd_poll;
-        let mut attempt = 0;
-        loop {
+        for (attempt, &limit) in timeouts.iter().enumerate() {
             let slot = self.reserve().ok_or(Invalid::PortBusy {
                 in_flight: u32::MAX,
             })?;
@@ -1463,10 +1493,10 @@ impl<H: Hal> Port<H> {
                 return Err(e.into());
             }
             let bit = slot.bit();
-            let timeout = timeouts[attempt.min(timeouts.len() - 1)];
             let r = {
                 let port = &*self;
-                wait_for(hal, timeout, poll, || {
+                let what = Wait::Command { opcode };
+                wait::until(hal, what, Bound::new(limit, poll), || {
                     let irq = port.irq_status();
                     if irq.has_error() {
                         return Some(Err(irq));
@@ -1477,7 +1507,7 @@ impl<H: Hal> Port<H> {
             };
             match r {
                 Ok(Ok(())) => {
-                    hal.fence(hw::Fence::DmaRead);
+                    hal.fence(Fence::DmaRead);
                     let tf = if cmd.protocol.result_from_pio_setup() {
                         self.pio_setup_fis().decode()
                     } else {
@@ -1490,11 +1520,12 @@ impl<H: Hal> Port<H> {
                         self.ack_irq(irq);
                     }
                     if tf.status().is_error() {
-                        return Err(Error::Command {
+                        return Err(Fault::Command {
                             opcode,
                             status: tf.status(),
                             error: tf.error(),
-                        });
+                        }
+                        .into());
                     }
                     return Ok(tf);
                 }
@@ -1503,74 +1534,46 @@ impl<H: Hal> Port<H> {
                     self.clear_serror(snap.serror);
                     self.ack_irq(irq);
                     self.release(slot);
-                    let _ = self.kick_engine(hal).await;
+                    let k = self.kick_engine(hal).await;
+                    ignore(hal, Step::KickAfterCommand, k);
                     if irq.is_set(PortIrq::TFES) && !irq.needs_freeze() {
-                        let tf = self.d2h_fis().decode();
-                        log!(
-                            hal,
-                            Debug,
-                            "ahci: port {}: command {:#04x} ({}) failed: status {:#04x} error {:#04x}",
-                            self.number(),
-                            opcode,
-                            ata::opcode_name(opcode),
-                            tf.status().0,
-                            tf.error().0
-                        );
-                        return Err(Error::Command {
+                        return Err(Fault::Command {
                             opcode,
                             status: Status(snap.tfd.status()),
                             error: AtaError(snap.tfd.error()),
-                        });
+                        }
+                        .into());
                     }
                     log!(
                         hal,
                         Error,
-                        "ahci: port {}: command {:#04x} ({}) hit a port error: PxIS {:#x} SERR {:#x}",
+                        "port {}: command {:#04x} ({}) hit a port error: PxIS {:#x} SERR {:#x}",
                         self.number(),
                         opcode,
                         ata::opcode_name(opcode),
                         irq.raw(),
                         snap.serror.raw()
                     );
-                    return Err(Error::PortError {
+                    return Err(Fault::PortError {
                         irq,
                         serror: snap.serror,
                         tfd: snap.tfd.raw(),
-                    });
+                    }
+                    .into());
                 }
                 Err(timeout) => {
                     // ata_internal_cmd_timed_out(): the next attempt gets the
                     // next, longer timeout.
-                    let _ = self.kick_engine(hal).await;
+                    let k = self.kick_engine(hal).await;
+                    ignore(hal, Step::KickAfterCommand, k);
                     self.release(slot);
-                    attempt += 1;
-                    if attempt < timeouts.len() {
-                        log!(
-                            hal,
-                            Warn,
-                            "ahci: port {}: command {:#04x} ({}) timed out after {:?}, retrying",
-                            self.number(),
-                            opcode,
-                            ata::opcode_name(opcode),
-                            timeout.after
-                        );
-                        continue;
+                    if attempt + 1 == timeouts.len() {
+                        return Err(timeout.into());
                     }
-                    log!(
-                        hal,
-                        Error,
-                        "ahci: port {}: command {:#04x} ({}) timed out",
-                        self.number(),
-                        opcode,
-                        ata::opcode_name(opcode)
-                    );
-                    return Err(Error::Timeout {
-                        waiting_for: Wait::Command { opcode },
-                        timeout,
-                    });
                 }
             }
         }
+        Err(Invalid::NoTimeouts.into())
     }
 
     /// `ata_dev_read_id()`: IDENTIFY DEVICE (or IDENTIFY PACKET DEVICE for
@@ -1581,10 +1584,10 @@ impl<H: Hal> Port<H> {
     /// re-identifies when word 2 says the data is incomplete. SEMB
     /// signatures are identified as ATA ("some hard drives report SEMB
     /// sig").
-    pub async fn identify(
+    pub async fn identify<H: Sleep + Barrier + Diag, D2: DmaBuffer>(
         &mut self,
         hal: &H,
-        buf: &mut H::Dma,
+        buf: &mut D2,
         class: DeviceClass,
     ) -> Result<DeviceIdentity, Error> {
         if buf.len() < IDENTIFY_SIZE {
@@ -1612,7 +1615,9 @@ impl<H: Hal> Port<H> {
             };
             match self.exec_internal(hal, &cmd, &seg, &timeouts).await {
                 Ok(_) => {}
-                Err(Error::Command { error, .. }) if error.is_aborted() && may_fallback => {
+                Err(Error::Device(Fault::Command { error, .. }))
+                    if error.is_aborted() && may_fallback =>
+                {
                     may_fallback = false;
                     class = if class == DeviceClass::Ata {
                         DeviceClass::Atapi
@@ -1621,9 +1626,9 @@ impl<H: Hal> Port<H> {
                     };
                     continue;
                 }
-                Err(Error::Command { error, .. }) if error.is_aborted() => {
+                Err(Error::Device(Fault::Command { error, .. })) if error.is_aborted() => {
                     // "both IDENTIFYs aborted, assuming NODEV"
-                    return Err(Error::NoDevice);
+                    return Err(Fault::NoDevice.into());
                 }
                 Err(e) => return Err(e),
             }
@@ -1635,10 +1640,10 @@ impl<H: Hal> Port<H> {
                 log!(
                     hal,
                     Warn,
-                    "ahci: port {}: failed to IDENTIFY (device reports invalid type)",
+                    "port {}: failed to IDENTIFY (device reports invalid type)",
                     self.number()
                 );
-                return Err(Error::InvalidIdentify);
+                return Err(Fault::InvalidIdentify.into());
             }
             if !tried_spinup && id.needs_spinup() {
                 tried_spinup = true;
@@ -1650,13 +1655,7 @@ impl<H: Hal> Port<H> {
                 if let Err(e) = self.exec_internal(hal, &spin, &[], &to).await
                     && word2 != 0x738c
                 {
-                    log!(
-                        hal,
-                        Warn,
-                        "ahci: port {}: SPINUP failed ({})",
-                        self.number(),
-                        e
-                    );
+                    log!(hal, Warn, "port {}: SPINUP failed ({})", self.number(), e);
                     return Err(e);
                 }
                 if word2 == 0x37c8 {
@@ -1667,7 +1666,7 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Info,
-                "ahci: port {}: ATA-{}: {}, {}, {} sectors of {} B{}{}",
+                "port {}: ATA-{}: {}, {}, {} sectors of {} B{}{}",
                 self.number(),
                 identity.major_version,
                 core::str::from_utf8(identity.model_str()).unwrap_or("?"),
@@ -1688,7 +1687,7 @@ impl<H: Hal> Port<H> {
     /// `NOSETXFER`). `adapter_vendor` is the PCI vendor, for
     /// `ATA_QUIRK_NO_NCQ_ON_ATI`. The write cache is left as found (Linux
     /// leaves it to the block layer); see [`set_write_cache`](Self::set_write_cache).
-    pub async fn configure(
+    pub async fn configure<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         id: &DeviceIdentity,
@@ -1702,7 +1701,7 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Warn,
-                "ahci: port {}: model '{}', rev '{}', applying quirks: {:?}",
+                "port {}: model '{}', rev '{}', applying quirks: {:?}",
                 self.number(),
                 core::str::from_utf8(id.model_str()).unwrap_or("?"),
                 core::str::from_utf8(id.firmware_str()).unwrap_or("?"),
@@ -1713,7 +1712,7 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Info,
-                "ahci: port {}: unsupported device, disabling",
+                "port {}: unsupported device, disabling",
                 self.number()
             );
             return Err(Unsupported::Class(id.class).into());
@@ -1745,11 +1744,11 @@ impl<H: Hal> Port<H> {
             let to = self.t().other;
             match self.exec_internal(hal, &cmd, &[], &to).await {
                 Ok(_) => fpdma_aa = true,
-                Err(Error::Command { .. }) => {
+                Err(Error::Device(Fault::Command { .. })) => {
                     log!(
                         hal,
                         Error,
-                        "ahci: port {}: failed to enable AA (device error)",
+                        "port {}: failed to enable AA (device error)",
                         self.number()
                     );
                 }
@@ -1757,7 +1756,7 @@ impl<H: Hal> Port<H> {
                     log!(
                         hal,
                         Error,
-                        "ahci: port {}: failed to enable AA ({})",
+                        "port {}: failed to enable AA ({})",
                         self.number(),
                         e
                     );
@@ -1772,12 +1771,7 @@ impl<H: Hal> Port<H> {
         // ata_dev_knobble(): a PATA drive on a SATA bridge, unless BRIDGE_OK
         let knobble = !id.is_sata && !quirks.contains(DevQuirks::BRIDGE_OK);
         if knobble {
-            log!(
-                hal,
-                Info,
-                "ahci: port {}: applying bridge limits",
-                self.number()
-            );
+            log!(hal, Info, "port {}: applying bridge limits", self.number());
             max_sectors = ata::max_sectors(false);
         }
         if hq.contains(Quirks::SECT255) {
@@ -1809,7 +1803,7 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Info,
-                "ahci: port {}: configured for UDMA/{} (SET_XFERMODE skipped)",
+                "port {}: configured for UDMA/{} (SET_XFERMODE skipped)",
                 self.number(),
                 udma_name(xfer_mode)
             );
@@ -1821,17 +1815,17 @@ impl<H: Hal> Port<H> {
                     log!(
                         hal,
                         Info,
-                        "ahci: port {}: configured for UDMA/{}",
+                        "port {}: configured for UDMA/{}",
                         self.number(),
                         udma_name(xfer_mode)
                     );
                 }
-                Err(Error::Command { .. }) => {
+                Err(Error::Device(Fault::Command { .. })) => {
                     // "if the device is actually configured correctly, ignore dev err"
                     log!(
                         hal,
                         Info,
-                        "ahci: port {}: configured for UDMA/{} (device error ignored)",
+                        "port {}: configured for UDMA/{} (device error ignored)",
                         self.number(),
                         udma_name(xfer_mode)
                     );
@@ -1840,7 +1834,7 @@ impl<H: Hal> Port<H> {
                     log!(
                         hal,
                         Error,
-                        "ahci: port {}: failed to set xfermode ({})",
+                        "port {}: failed to set xfermode ({})",
                         self.number(),
                         e
                     );
@@ -1852,7 +1846,7 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Warn,
-                "ahci: port {}: device requires firmware update to be fully functional",
+                "port {}: device requires firmware update to be fully functional",
                 self.number()
             );
         }
@@ -1876,7 +1870,7 @@ impl<H: Hal> Port<H> {
         log!(
             hal,
             Info,
-            "ahci: port {}: {} sectors, max {} per command: {}{}",
+            "port {}: {} sectors, max {} per command: {}{}",
             self.number(),
             id.sectors,
             max_sectors,
@@ -1894,7 +1888,11 @@ impl<H: Hal> Port<H> {
 
     /// SET FEATURES - enable/disable the volatile write cache
     /// (`SETFEATURES_WC_ON`/`WC_OFF`).
-    pub async fn set_write_cache(&mut self, hal: &H, on: bool) -> Result<(), Error> {
+    pub async fn set_write_cache<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        on: bool,
+    ) -> Result<(), Error> {
         let cmd = ata::set_features(
             if on {
                 features::WC_ON
@@ -1910,7 +1908,11 @@ impl<H: Hal> Port<H> {
     /// FLUSH CACHE (EXT) with the flush timeouts (15 s, 15 s, 30 s), as a
     /// control-path operation (the data path issues `ata::flush_cache` like
     /// any other command).
-    pub async fn flush(&mut self, hal: &H, ext: bool) -> Result<(), Error> {
+    pub async fn flush<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        ext: bool,
+    ) -> Result<(), Error> {
         let to = self.t().flush;
         self.exec_internal(hal, &ata::flush_cache(ext), &[], &to)
             .await
@@ -1919,12 +1921,12 @@ impl<H: Hal> Port<H> {
 
     /// `ata_read_log_page()` for one 512-byte page into `buf`: READ LOG DMA
     /// EXT if `dma`, else READ LOG EXT (PIO).
-    pub async fn read_log(
+    pub async fn read_log<H: Sleep + Barrier + Diag, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         log: u8,
         page: u16,
-        buf: &mut H::Dma,
+        buf: &mut D2,
         dma: bool,
     ) -> Result<(), Error> {
         if buf.len() < SECTOR_SIZE {
@@ -1955,7 +1957,11 @@ impl<H: Hal> Port<H> {
     /// command), then `ata_eh_analyze_ncq_error()` reads log page 10h to
     /// learn which tag the device aborted. `buf` receives the page. Every
     /// other in-flight command is reported for retry.
-    pub async fn recover_ncq(&mut self, hal: &H, buf: &mut H::Dma) -> Result<NcqRecovery, Error> {
+    pub async fn recover_ncq<H: Sleep + Barrier + Diag, D2: DmaBuffer>(
+        &mut self,
+        hal: &H,
+        buf: &mut D2,
+    ) -> Result<NcqRecovery, Error> {
         let ncq = self.ncq_in_flight();
         let snap = self.error_snapshot();
         self.clear_serror(snap.serror);
@@ -1968,16 +1974,16 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Error,
-                "ahci: port {}: log page 10h reports a non-queued error",
+                "port {}: log page 10h reports a non-queued error",
                 self.number()
             );
-            return Err(Error::NcqLogUnusable { tag: None });
+            return Err(Fault::NcqLogUnusable { tag: None }.into());
         };
         if !entry.checksum_ok {
             log!(
                 hal,
                 Warn,
-                "ahci: port {}: invalid checksum on log page 10h",
+                "port {}: invalid checksum on log page 10h",
                 self.number()
             );
         }
@@ -1985,18 +1991,19 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Error,
-                "ahci: port {}: log page 10h reported inactive tag {}",
+                "port {}: log page 10h reported inactive tag {}",
                 self.number(),
                 entry.tag
             );
-            return Err(Error::NcqLogUnusable {
+            return Err(Fault::NcqLogUnusable {
                 tag: Some(entry.tag),
-            });
+            }
+            .into());
         }
         log!(
             hal,
             Warn,
-            "ahci: port {}: NCQ error on tag {}: status {:#04x} error {:#04x} lba {:#x}",
+            "port {}: NCQ error on tag {}: status {:#04x} error {:#04x} lba {:#x}",
             self.number(),
             entry.tag,
             entry.tf.status().0,
@@ -2015,19 +2022,19 @@ impl<H: Hal> Port<H> {
     /// freeze, stop the engine (dropping in-flight commands), clear pending
     /// interrupts, reset the link with Linux's escalation, thaw. The result
     /// says what is attached now and which slots were lost.
-    pub async fn recover_reset(
+    pub async fn recover_reset<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
-        timing: DebounceTiming,
+        debounce: Debounce,
     ) -> Result<ResetOutcome, Error> {
         self.freeze();
         let aborted = match self.stop_engine(hal).await {
             Ok(a) => a,
-            Err(Error::ControllerGone) => return Err(Error::ControllerGone),
+            Err(Error::Gone) => return Err(Error::Gone),
             Err(_) => self.abort_all(),
         };
         self.clear_pending_irq();
-        let class = self.reset_link(hal, timing).await?;
+        let class = self.reset_link(hal, debounce).await?;
         Ok(ResetOutcome { class, aborted })
     }
 
@@ -2037,7 +2044,13 @@ impl<H: Hal> Port<H> {
 
     /// `sata_link_scr_lpm()`: program `PxSCTL.IPM` for `policy` (and `SPM`
     /// for a wakeup), then clear `SError.N`.
-    async fn scr_lpm(&self, hal: &H, policy: LpmPolicy, spm_wakeup: bool, has_device: bool) {
+    async fn scr_lpm<H: Sleep + Diag>(
+        &self,
+        hal: &H,
+        policy: LpmPolicy,
+        spm_wakeup: bool,
+        has_device: bool,
+    ) {
         let regs = self.regs();
         let mut sctl: SControl = regs.read(PORT_SCR_CTL);
         let mut woken = false;
@@ -2085,7 +2098,7 @@ impl<H: Hal> Port<H> {
 
     /// `ahci_set_lpm(ATA_LPM_MAX_POWER, ATA_LPM_WAKE_ONLY)`: bring the
     /// interface to active without changing policy (`WAKE_BEFORE_STOP`).
-    async fn wake_link(&self, hal: &H) {
+    async fn wake_link<H: Sleep + Diag>(&self, hal: &H) {
         if !self.config().alpm {
             return;
         }
@@ -2101,7 +2114,7 @@ impl<H: Hal> Port<H> {
     /// support (`None` for an empty port). The `PRCS` interrupt is masked
     /// while LPM is active ("keeps us from getting woken up due to spurious
     /// phy ready interrupts").
-    pub async fn set_lpm(
+    pub async fn set_lpm<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         policy: LpmPolicy,
@@ -2116,7 +2129,7 @@ impl<H: Hal> Port<H> {
             let cmd = ata::set_sata_feature(sata::DIPM, false);
             let to = self.t().other;
             match self.exec_internal(hal, &cmd, &[], &to).await {
-                Ok(_) | Err(Error::Command { .. }) => {}
+                Ok(_) | Err(Error::Device(Fault::Command { .. })) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -2166,25 +2179,19 @@ impl<H: Hal> Port<H> {
             let cmd = ata::set_sata_feature(sata::DIPM, true);
             let to = self.t().other;
             match self.exec_internal(hal, &cmd, &[], &to).await {
-                Ok(_) | Err(Error::Command { .. }) => {}
+                Ok(_) | Err(Error::Device(Fault::Command { .. })) => {}
                 Err(e) => return Err(e),
             }
         }
         self.lpm_policy = policy;
-        log!(
-            hal,
-            Info,
-            "ahci: port {}: LPM policy {:?}",
-            self.number(),
-            policy
-        );
+        log!(hal, Info, "port {}: LPM policy {:?}", self.number(), policy);
         Ok(())
     }
 
     /// `ahci_set_aggressive_devslp()`: program `PxDEVSLP` (`DITO`, `MDAT`,
     /// `DETO`, `ADSE`) with the engine stopped and enable the device's
     /// DevSlp feature, or disable both.
-    async fn set_aggressive_devslp(
+    async fn set_aggressive_devslp<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         sleep: bool,
@@ -2196,7 +2203,7 @@ impl<H: Hal> Port<H> {
             log!(
                 hal,
                 Info,
-                "ahci: port {}: port does not support device sleep",
+                "port {}: port does not support device sleep",
                 self.number()
             );
             return Ok(());
@@ -2206,17 +2213,8 @@ impl<H: Hal> Port<H> {
             if devslp.is_set(PortDevslp::ADSE) {
                 regs.write(PORT_DEVSLP, devslp.without(PortDevslp::ADSE));
                 let cmd = ata::set_sata_feature(sata::DEVSLP, false);
-                if let Err(e) = self.exec_internal(hal, &cmd, &[], &to).await
-                    && !matches!(e, Error::Command { .. })
-                {
-                    log!(
-                        hal,
-                        Warn,
-                        "ahci: port {}: failed to disable DEVSLP ({})",
-                        self.number(),
-                        e
-                    );
-                }
+                let r = self.exec_internal(hal, &cmd, &[], &to).await;
+                ignore(hal, Step::DevslpFeature, r);
             }
             return Ok(());
         }
@@ -2256,27 +2254,18 @@ impl<H: Hal> Port<H> {
         self.regs().write(PORT_DEVSLP, new);
         self.start_engine();
         let cmd = ata::set_sata_feature(sata::DEVSLP, true);
-        if let Err(e) = self.exec_internal(hal, &cmd, &[], &to).await
-            && !matches!(e, Error::Command { .. })
-        {
-            log!(
-                hal,
-                Warn,
-                "ahci: port {}: failed to enable DEVSLP ({})",
-                self.number(),
-                e
-            );
-        }
+        let r = self.exec_internal(hal, &cmd, &[], &to).await;
+        ignore(hal, Step::DevslpFeature, r);
         Ok(())
     }
 
     /// `ata_dev_config_devslp()`: read the SATA Settings page of the
     /// Identify Device Data log and extract the DevSlp timing variables
     /// (`ATA_LOG_DEVSLP_OFFSET`, 8 bytes).
-    pub async fn read_devslp_timing(
+    pub async fn read_devslp_timing<H: Sleep + Barrier + Diag, D2: DmaBuffer>(
         &mut self,
         hal: &H,
-        buf: &mut H::Dma,
+        buf: &mut D2,
         dma: bool,
     ) -> Result<DevSlpTiming, Error> {
         self.read_log(
@@ -2493,8 +2482,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn for_pci_config_reads_the_identity() {
-        use crate::quirks::class;
+    fn for_pci_reads_the_key_from_config_space() {
+        use crate::quirks::{PciId, class};
         use sim::pci::ConfigBytes;
         let ich9 = PciId::new(0x8086, 0x2922);
         let pci = ConfigBytes::new()
@@ -2502,23 +2491,22 @@ mod tests {
             .with_class(class::SATA_AHCI)
             .with_revision(2)
             .with_subsystem(PciId::new(0x1af4, 0x1100));
-        let cfg = Config::for_pci_config(&pci).expect("ahci_pci_tbl binds ICH9");
-        let direct = Config::for_pci(&PciIdentity {
-            id: ich9,
-            class: class::SATA_AHCI,
-            subsystem_vendor: 0x1af4,
-            subsystem_device: 0x1100,
-            revision: 2,
-        })
-        .unwrap();
-        assert_eq!(cfg.quirks, direct.quirks);
+        let key = PciKey::read_from(&pci);
+        assert_eq!(key.id, ich9);
+        assert_eq!(key.class, class::SATA_AHCI);
+        assert_eq!(key.subsystem, PciId::new(0x1af4, 0x1100));
+        assert_eq!(key.revision, 2);
+        let cfg = Config::for_pci(key).expect("ahci_pci_tbl binds ICH9");
+        assert_eq!(cfg.quirks, Quirks::INTEL_PCS_QUIRK);
+        assert_eq!(cfg.timeouts, Timeouts::LINUX);
+        assert_eq!(cfg.retries, Retries::LINUX);
         // An unknown id binds through the AHCI class row, and only through it.
         let generic = ConfigBytes::new()
             .with_id(PciId::new(0x1234, 0x5678))
             .with_class(class::SATA_AHCI);
-        assert!(Config::for_pci_config(&generic).is_some());
+        assert!(Config::for_pci(PciKey::read_from(&generic)).is_some());
         let not_ahci = ConfigBytes::new().with_id(PciId::new(0x1234, 0x5678));
-        assert!(Config::for_pci_config(&not_ahci).is_none());
+        assert!(Config::for_pci(PciKey::read_from(&not_ahci)).is_none());
     }
     use crate::regs::Tfd;
 
@@ -2621,9 +2609,15 @@ mod tests {
     #[test]
     fn timeouts_are_linux() {
         let t = Timeouts::LINUX;
-        assert_eq!(t.hba_reset, Duration::from_secs(1));
-        assert_eq!(t.engine_stop, Duration::from_millis(500));
-        assert_eq!(t.fis_rx_stop, Duration::from_secs(1));
+        assert_eq!(t.hba_reset, Bound::new(s(1), ms(10)));
+        assert_eq!(t.engine_stop, Bound::new(ms(500), ms(1)));
+        assert_eq!(t.fis_rx_stop, Bound::new(s(1), ms(10)));
+        assert_eq!(t.debounce_for(Debounce::Hotplug), DebounceTiming::HOTPLUG);
+        assert_eq!(
+            t.debounce_for(Debounce::hotplug(false)),
+            DebounceTiming::NORMAL
+        );
+        assert_eq!(Retries::LINUX.ahci_enable, 5);
         assert_eq!(
             t.reset_deadlines.map(|d| d.as_millis()),
             [10_000, 10_000, 35_000, 5_000]

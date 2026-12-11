@@ -11,7 +11,7 @@
 //! controller up over the control/interrupt endpoints (`hci_init1..4`)
 //! and prints its address and version.
 
-use bt_hci::Controller;
+use bt_hci::{Control, Data, Link};
 use bt_hci_model::ModelConfig;
 use btusb::BtUsb;
 use btusb::transport::{CMD_BUFFER, RX_BUFFER};
@@ -23,7 +23,8 @@ use usb_model::ModelHost;
 
 fn main() {
     let (sim, mut host) = ModelHost::world(usb_model::ModelConfig::default());
-    host.with(|m, _| m.attach(1, dongle(ModelConfig::dual_mode(), UsbOptions::default())));
+    let model = btusb_model::ModelConfig::new(ModelConfig::dual_mode(), UsbOptions::default());
+    host.with(|m, _| m.attach(1, dongle(model)));
     let ucfg = usb::Config::LINUX;
     let mut scratch = sim.alloc(4096, 64);
     let mut root = Hub::root(&host);
@@ -67,7 +68,7 @@ fn main() {
     );
     let bcfg = btusb::Config::LINUX;
     let (layout, binding) = sim
-        .run(btusb::probe(
+        .run(btusb::identify(
             &mut host,
             &sim,
             &bcfg,
@@ -75,7 +76,7 @@ fn main() {
             &config,
             &mut scratch,
         ))
-        .expect("probe");
+        .expect("identify");
     println!(
         "btusb: interface {} intr {:#04x} bulk {:#04x}/{:#04x} sco {:?} quirks {:?}",
         layout.ifnum,
@@ -95,16 +96,21 @@ fn main() {
         bcfg,
     )
     .expect("transport");
-    let mut hci = Controller::<_>::new(x, bt_hci::Config::with_quirks(binding.quirks));
-    sim.run(hci.open(&sim)).expect("open");
+    let mut x = x;
+    let mut ctl = Control::new(bt_hci::Config::with_quirks(binding.quirks));
+    let mut data: Data<8> = Data::new();
+    sim.run(ctl.open(&sim, &mut x)).expect("open");
     sim.run(btusb::setup::run(
-        &mut hci,
+        &mut ctl,
+        &mut Link::new(&mut x, &mut data, |_, _| {}),
         &sim,
         binding.setup,
         dev.descriptor.device_version,
     ))
     .expect("setup");
-    let info = sim.run(hci.init(&sim)).expect("init");
+    let info = sim
+        .run(ctl.init(&sim, &mut Link::new(&mut x, &mut data, |_, _| {})))
+        .expect("init");
     println!(
         "hci0: BD_ADDR {} HCI ver {} rev {:#06x} LMP subver {:#06x} manufacturer {}",
         info.bdaddr,
@@ -113,7 +119,7 @@ fn main() {
         info.version.lmp_subver,
         info.version.manufacturer
     );
-    let s = hci.transport().stats();
+    let s = x.stats();
     println!(
         "btusb: {} commands, {} events, {} bytes received",
         s.cmd_tx, s.evt_rx, s.byte_rx

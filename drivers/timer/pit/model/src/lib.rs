@@ -34,7 +34,7 @@
 use hw::Instant;
 use pit::regs::{ControlWord, PIT_TICK_RATE, ReadBack};
 use pit::wire::ctl::{Access, Channel, Control, Mode, ReadBackCmd, StatusInfo};
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 /// Static chip properties and the state firmware leaves it in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,10 +134,12 @@ impl Chan {
 pub struct PitModel {
     cfg: ModelConfig,
     ch: [Chan; 3],
-    now: Instant,
+    /// The time of the last access or tick: what `irq_asserted` (which gets no
+    /// `Ctx`) reports the line at.
+    seen: Instant,
     stuck: bool,
     bogus_status: bool,
-    gone: bool,
+    presence: Presence,
     stats: Stats,
 }
 
@@ -147,10 +149,10 @@ impl PitModel {
     pub fn new(cfg: ModelConfig) -> Self {
         let mut m = Self {
             ch: [Chan::new(true), Chan::new(true), Chan::new(cfg.gate2_high)],
-            now: Instant::ZERO,
+            seen: Instant::ZERO,
             stuck: false,
             bogus_status: false,
-            gone: false,
+            presence: Presence::new(4),
             stats: Stats::default(),
             cfg,
         };
@@ -189,12 +191,12 @@ impl PitModel {
     }
     /// Leave the bus: every read answers all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
 
     /// Channel 2's gate (port `0x61` bit 0).
-    pub fn set_gate2(&mut self, high: bool) {
-        let now = self.now;
+    pub fn set_gate2(&mut self, now: Instant, high: bool) {
+        self.seen = now;
         let c = &mut self.ch[2];
         if c.gate == high {
             return;
@@ -215,8 +217,8 @@ impl PitModel {
     }
     /// Port `0x61` as a PC would read it: bit 0 the gate, bit 5 channel 2's OUT.
     #[must_use]
-    pub fn nmi_sc(&self) -> u8 {
-        u8::from(self.ch[2].gate) | (u8::from(self.out(Channel::Ch2)) << 5)
+    pub fn nmi_sc(&self, now: Instant) -> u8 {
+        u8::from(self.ch[2].gate) | (u8::from(self.out(now, Channel::Ch2)) << 5)
     }
 
     /// The mode a channel is programmed with.
@@ -236,34 +238,34 @@ impl PitModel {
     }
     /// The counting element now.
     #[must_use]
-    pub fn count(&self, ch: Channel) -> u16 {
-        self.state(ch.offset()).0
+    pub fn count(&self, now: Instant, ch: Channel) -> u16 {
+        self.state(now, ch.offset()).0
     }
     /// The OUT pin now.
     #[must_use]
-    pub fn out(&self, ch: Channel) -> bool {
-        self.state(ch.offset()).1
+    pub fn out(&self, now: Instant, ch: Channel) -> bool {
+        self.state(now, ch.offset()).1
     }
     /// Terminal counts (mode 0/4/5) or periods completed (modes 2/3) since
     /// the count was loaded.
     #[must_use]
-    pub fn events(&self, ch: Channel) -> u64 {
-        self.state(ch.offset()).2
+    pub fn events(&self, now: Instant, ch: Channel) -> u64 {
+        self.state(now, ch.offset()).2
     }
 
-    fn ticks(&self, c: &Chan) -> u64 {
+    fn ticks(&self, now: Instant, c: &Chan) -> u64 {
         if self.stuck || !c.armed {
             return 0;
         }
         let mut ns = c.elapsed_ns;
         if let Some(t0) = c.running_since {
-            ns += self.now.since(t0).as_nanos() as u64;
+            ns += now.since(t0).as_nanos() as u64;
         }
         (u128::from(ns) * u128::from(PIT_TICK_RATE) / 1_000_000_000) as u64
     }
 
     /// `(count, out, events)` of channel `n` at the model's time.
-    fn state(&self, n: usize) -> (u16, bool, u64) {
+    fn state(&self, now: Instant, n: usize) -> (u16, bool, u64) {
         let c = &self.ch[n];
         let reload = u64::from(c.reload);
         if !c.armed {
@@ -271,7 +273,7 @@ impl PitModel {
             let out = !matches!(c.mode, Mode::InterruptOnTerminalCount);
             return (c.reload as u16, out, 0);
         }
-        let e = self.ticks(c);
+        let e = self.ticks(now, c);
         match c.mode {
             Mode::InterruptOnTerminalCount | Mode::HardwareOneShot => {
                 // Counts to zero, OUT goes high, keeps wrapping.
@@ -300,9 +302,9 @@ impl PitModel {
         }
     }
 
-    fn status_byte(&self, n: usize) -> u8 {
+    fn status_byte(&self, now: Instant, n: usize) -> u8 {
         let c = &self.ch[n];
-        let (_, out, _) = self.state(n);
+        let (_, out, _) = self.state(now, n);
         StatusInfo {
             out,
             null_count: c.null_count,
@@ -314,8 +316,7 @@ impl PitModel {
         .0
     }
 
-    fn load(&mut self, n: usize, word: u16) {
-        let now = self.now;
+    fn load(&mut self, now: Instant, n: usize, word: u16) {
         let c = &mut self.ch[n];
         c.reload = if word == 0 { 0x10000 } else { u32::from(word) };
         c.armed = true;
@@ -325,7 +326,7 @@ impl PitModel {
         self.stats.count_writes += 1;
     }
 
-    fn write_control(&mut self, w: u8) {
+    fn write_control(&mut self, now: Instant, w: u8) {
         self.stats.control_writes += 1;
         if w >> 6 == 3 {
             if !self.cfg.is_8254 {
@@ -342,12 +343,12 @@ impl PitModel {
                     let s = if self.bogus_status {
                         0xff
                     } else {
-                        self.status_byte(n)
+                        self.status_byte(now, n)
                     };
                     self.ch[n].latched_status = Some(s);
                 }
                 if rb.count && self.ch[n].latched_count.is_none() {
-                    let count = self.state(n).0;
+                    let count = self.state(now, n).0;
                     self.ch[n].latched_count = Some(count);
                 }
             }
@@ -358,7 +359,7 @@ impl PitModel {
         if ctl.access == Access::LatchCount {
             self.stats.latches += 1;
             if self.ch[n].latched_count.is_none() {
-                let count = self.state(n).0;
+                let count = self.state(now, n).0;
                 self.ch[n].latched_count = Some(count);
                 self.ch[n].read_hi = None;
             }
@@ -382,15 +383,15 @@ impl PitModel {
         c.null_count = false;
     }
 
-    fn write_data(&mut self, n: usize, v: u8) {
+    fn write_data(&mut self, now: Instant, n: usize, v: u8) {
         let access = self.ch[n].access;
         match access {
             Access::LatchCount => self.stats.bad_writes += 1,
-            Access::Lsb => self.load(n, u16::from(v)),
-            Access::Msb => self.load(n, u16::from(v) << 8),
+            Access::Lsb => self.load(now, n, u16::from(v)),
+            Access::Msb => self.load(now, n, u16::from(v) << 8),
             Access::LsbMsb => {
                 if let Some(lo) = self.ch[n].write_lo.take() {
-                    self.load(n, u16::from(lo) | u16::from(v) << 8);
+                    self.load(now, n, u16::from(lo) | u16::from(v) << 8);
                 } else {
                     let c = &mut self.ch[n];
                     c.write_lo = Some(v);
@@ -405,7 +406,7 @@ impl PitModel {
         }
     }
 
-    fn read_data(&mut self, n: usize) -> u8 {
+    fn read_data(&mut self, now: Instant, n: usize) -> u8 {
         if let Some(s) = self.ch[n].latched_status.take() {
             return s;
         }
@@ -413,7 +414,7 @@ impl PitModel {
             return hi;
         }
         let latched = self.ch[n].latched_count.take();
-        let count = latched.unwrap_or_else(|| self.state(n).0);
+        let count = latched.unwrap_or_else(|| self.state(now, n).0);
         match self.ch[n].access {
             Access::Lsb => count as u8,
             Access::Msb => (count >> 8) as u8,
@@ -426,81 +427,80 @@ impl PitModel {
 }
 
 impl Device for PitModel {
-    fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+    fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        self.seen = cx.now();
         if width != Width::W8 {
             self.stats.bad_width += 1;
         }
-        if self.gone {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         match offset {
-            0..=2 => u64::from(self.read_data(offset)),
+            0..=2 => u64::from(self.read_data(cx.now(), offset)),
             // The control word register is write-only; reads float high.
             _ => 0xff,
         }
     }
 
-    fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+    fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        self.seen = cx.now();
         if width != Width::W8 {
             self.stats.bad_width += 1;
         }
-        if self.gone {
+        if !self.presence.is_present() {
             return;
         }
         let v = value as u8;
         match offset {
-            0..=2 => self.write_data(offset, v),
-            3 => self.write_control(v),
+            0..=2 => self.write_data(cx.now(), offset, v),
+            3 => self.write_control(cx.now(), v),
             _ => self.stats.bad_writes += 1,
         }
     }
 
+    /// Nothing runs between accesses (the counters are computed from
+    /// `cx.now()`); a tick only moves the instant `irq_asserted` reports at.
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
-        let now = cx.now();
-        self.now = now;
-        // Keep being ticked so `now` tracks virtual time between polls.
-        Some(now + core::time::Duration::from_micros(100))
+        self.seen = cx.now();
+        None
     }
 
-    /// IRQ0: channel 0's OUT as a level.
+    /// IRQ0: channel 0's OUT as a level, at the last access or tick.
     fn irq_asserted(&self) -> bool {
-        self.out(Channel::Ch0)
+        self.out(self.seen, Channel::Ch0)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::time::Duration;
     use hw::BusAddr;
     use pit::regs::Status;
 
-    fn at(m: &mut PitModel, ns: u64) {
-        let mut bus = Ctx::new(BusAddr(0));
-        m.tick(bus.at(Instant::from_nanos(ns)));
+    fn t(ns: u64) -> Instant {
+        Instant::from_nanos(ns)
     }
 
     #[test]
     fn mode0_counts_down_then_wraps() {
         let mut m = PitModel::new(ModelConfig::default());
         let mut bus = Ctx::new(BusAddr(0));
-        m.set_gate2(true);
+        m.set_gate2(t(0), true);
         m.mmio_write(&mut bus, 3, Width::W8, 0xb0);
         m.mmio_write(&mut bus, 2, Width::W8, 0x10);
         assert!(m.ch[2].null_count);
         m.mmio_write(&mut bus, 2, Width::W8, 0x00);
         assert_eq!(m.reload(Channel::Ch2), 16);
-        assert!(!m.out(Channel::Ch2));
+        assert!(!m.out(t(0), Channel::Ch2));
         // 10 ticks = 8381 ns.
-        at(&mut m, 8_381);
-        assert_eq!(m.count(Channel::Ch2), 6);
-        at(&mut m, 16 * 838 + 10);
-        assert!(m.out(Channel::Ch2));
-        assert_eq!(m.count(Channel::Ch2), 0);
-        assert_eq!(m.events(Channel::Ch2), 1);
-        at(&mut m, 17 * 838 + 10);
-        assert_eq!(m.count(Channel::Ch2), 0xffff);
-        assert_eq!(m.nmi_sc(), 0x21);
+        assert_eq!(m.count(t(8_381), Channel::Ch2), 6);
+        let end = t(16 * 838 + 10);
+        assert!(m.out(end, Channel::Ch2));
+        assert_eq!(m.count(end, Channel::Ch2), 0);
+        assert_eq!(m.events(end, Channel::Ch2), 1);
+        let after = t(17 * 838 + 10);
+        assert_eq!(m.count(after, Channel::Ch2), 0xffff);
+        assert_eq!(m.nmi_sc(after), 0x21);
     }
 
     #[test]
@@ -510,15 +510,16 @@ mod tests {
         m.mmio_write(&mut bus, 3, Width::W8, 0xb0);
         m.mmio_write(&mut bus, 2, Width::W8, 0xff);
         m.mmio_write(&mut bus, 2, Width::W8, 0xff);
-        at(&mut m, 1_000_000);
-        assert_eq!(m.count(Channel::Ch2), 0xffff, "gate low: no counting");
-        m.set_gate2(true);
-        at(&mut m, 2_000_000);
-        let c = m.count(Channel::Ch2);
+        assert_eq!(
+            m.count(t(1_000_000), Channel::Ch2),
+            0xffff,
+            "gate low: no counting"
+        );
+        m.set_gate2(t(1_000_000), true);
+        let c = m.count(t(2_000_000), Channel::Ch2);
         assert!((0xffff - 1194..=0xffff - 1192).contains(&c), "{c}");
-        m.set_gate2(false);
-        at(&mut m, 5_000_000);
-        assert_eq!(m.count(Channel::Ch2), c);
+        m.set_gate2(t(2_000_000), false);
+        assert_eq!(m.count(t(5_000_000), Channel::Ch2), c);
     }
 
     #[test]
@@ -526,14 +527,14 @@ mod tests {
         let mut m = PitModel::new(ModelConfig::default());
         let mut bus = Ctx::new(BusAddr(0));
         assert_eq!(m.mode(Channel::Ch0), Mode::SquareWave);
-        at(&mut m, 10_000_000);
-        let c = m.count(Channel::Ch0);
+        let c = m.count(t(10_000_000), Channel::Ch0);
         // 11931.8 ticks, counting by two: 65536 - 23864 = 41672.
         assert!((41670..=41674).contains(&c), "{c}");
+        m.tick(bus.at(t(10_000_000)));
         assert!(m.irq_asserted(), "first half of the square wave is high");
         // Latch, advance, read: the latched value is served.
         m.mmio_write(&mut bus, 3, Width::W8, 0x00);
-        at(&mut m, 20_000_000);
+        bus.set_now(t(20_000_000));
         let lo = m.mmio_read(&mut bus, 0, Width::W8) as u16;
         let hi = m.mmio_read(&mut bus, 0, Width::W8) as u16;
         assert_eq!(lo | hi << 8, c);
@@ -554,21 +555,18 @@ mod tests {
         m.mmio_write(&mut bus, 0, Width::W8, 0x9c); // 11932 = 0x2e9c
         m.mmio_write(&mut bus, 0, Width::W8, 0x2e);
         assert_eq!(m.reload(Channel::Ch0), 11932);
-        at(&mut m, 55_000_000);
-        assert_eq!(m.events(Channel::Ch0), 5);
-        let c = m.count(Channel::Ch0);
+        assert_eq!(m.events(t(55_000_000), Channel::Ch0), 5);
+        let c = m.count(t(55_000_000), Channel::Ch0);
         assert!((5960..=5970).contains(&c), "{c}");
         m.inject(Fault::CounterStuck);
-        at(&mut m, 60_000_000);
         assert_eq!(
-            m.count(Channel::Ch0),
+            m.count(t(60_000_000), Channel::Ch0),
             11932,
             "stuck: reads as zero elapsed, i.e. the reload value"
         );
         m.clear_faults();
         m.vanish();
         assert_eq!(m.mmio_read(&mut bus, 0, Width::W8), 0xff);
-        let _ = Duration::ZERO;
     }
 
     #[test]

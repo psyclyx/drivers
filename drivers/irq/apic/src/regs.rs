@@ -8,7 +8,6 @@
 //! 82093AA I/O APIC datasheet are the specifications.
 
 use hw::bitfield;
-use hw::mmio::Reg;
 
 /// `APIC_DEFAULT_PHYS_BASE`: where the local APIC page is after reset.
 pub const APIC_DEFAULT_PHYS_BASE: u64 = 0xfee0_0000;
@@ -21,71 +20,79 @@ pub const IO_APIC_SLOT_SIZE: usize = 1024;
 
 // --- Local APIC (xAPIC offsets) --------------------------------------------
 
-/// `APIC_ID`. xAPIC: the ID is bits 31:24; x2APIC: all 32 bits.
-pub const APIC_ID: Reg<u32> = Reg::new(0x20);
-/// `APIC_LVR`: version, maximum LVT entry, directed-EOI support.
-pub const APIC_LVR: Reg<Lvr> = Reg::new(0x30);
-/// `APIC_TASKPRI` (TPR).
-pub const APIC_TASKPRI: Reg<u32> = Reg::new(0x80);
+hw::regs! {
+    /// The local APIC page (xAPIC offsets; `arch/x86/include/asm/apicdef.h`).
+    /// The x2APIC reaches the same registers as MSRs ([`x2apic_msr`]).
+    pub map LAPIC {
+        /// `APIC_ID`. xAPIC: the ID is bits 31:24; x2APIC: all 32 bits.
+        APIC_ID: u32 = 0x20;
+        /// `APIC_LVR`: version, maximum LVT entry, directed-EOI support.
+        APIC_LVR: Lvr = 0x30;
+        /// `APIC_TASKPRI` (TPR).
+        APIC_TASKPRI: u32 = 0x80;
+        /// `APIC_ARBPRI` (xAPIC only).
+        APIC_ARBPRI: u32 = 0x90;
+        /// `APIC_PROCPRI` (PPR).
+        APIC_PROCPRI: u32 = 0xa0;
+        /// `APIC_EOI`: ends an interrupt; never publishes memory.
+        APIC_EOI: u32 = 0xb0, unordered;
+        /// `APIC_RRR` (remote read; xAPIC only).
+        APIC_RRR: u32 = 0xc0;
+        /// `APIC_LDR`: logical destination (read-only in x2APIC mode).
+        APIC_LDR: u32 = 0xd0;
+        /// `APIC_DFR`: destination format (xAPIC only).
+        APIC_DFR: u32 = 0xe0;
+        /// `APIC_SPIV`: spurious-interrupt vector and the software enable.
+        APIC_SPIV: Spiv = 0xf0;
+        /// `APIC_ISR`: eight in-service registers, `0x10` apart.
+        APIC_ISR: u32 = 0x100, array(APIC_ISR_NR, 0x10);
+        /// `APIC_TMR`: trigger-mode registers (level = 1), eight of them.
+        APIC_TMR: u32 = 0x180, array(APIC_ISR_NR, 0x10);
+        /// `APIC_IRR`: interrupt-request registers, eight of them.
+        APIC_IRR: u32 = 0x200, array(APIC_ISR_NR, 0x10);
+        /// `APIC_ESR`: error status. Write (any value) to latch the errors
+        /// since the last write, then read.
+        APIC_ESR: Esr = 0x280;
+        /// `APIC_LVTCMCI`: corrected machine-check LVT (maxlvt >= 6).
+        APIC_LVTCMCI: Lvt = 0x2f0;
+        /// `APIC_ICR`: interrupt command, low half (the write sends: an IPI
+        /// usually tells another CPU to look at memory, so it is ordered).
+        APIC_ICR: Icr = 0x300;
+        /// `APIC_ICR2`: interrupt command, destination in bits 31:24 (xAPIC).
+        APIC_ICR2: u32 = 0x310;
+        /// `APIC_LVTT`: timer LVT.
+        APIC_LVTT: Lvt = 0x320;
+        /// `APIC_LVTTHMR`: thermal LVT (maxlvt >= 5).
+        APIC_LVTTHMR: Lvt = 0x330;
+        /// `APIC_LVTPC`: performance-counter LVT (maxlvt >= 4).
+        APIC_LVTPC: Lvt = 0x340;
+        /// `APIC_LVT0`: LINT0.
+        APIC_LVT0: Lvt = 0x350;
+        /// `APIC_LVT1`: LINT1.
+        APIC_LVT1: Lvt = 0x360;
+        /// `APIC_LVTERR`: error LVT (maxlvt >= 3).
+        APIC_LVTERR: Lvt = 0x370;
+        /// `APIC_TMICT`: timer initial count.
+        APIC_TMICT: u32 = 0x380, unordered;
+        /// `APIC_TMCCT`: timer current count.
+        APIC_TMCCT: u32 = 0x390;
+        /// `APIC_TDCR`: timer divide configuration.
+        APIC_TDCR: Tdcr = 0x3e0;
+        /// `APIC_SELF_IPI` (x2APIC only).
+        APIC_SELF_IPI: u32 = 0x3f0;
+    }
+}
+
 /// `APIC_TPRI_MASK`.
 pub const APIC_TPRI_MASK: u32 = 0xff;
-/// `APIC_ARBPRI` (xAPIC only).
-pub const APIC_ARBPRI: Reg<u32> = Reg::new(0x90);
-/// `APIC_PROCPRI` (PPR).
-pub const APIC_PROCPRI: Reg<u32> = Reg::new(0xa0);
-/// `APIC_EOI`.
-pub const APIC_EOI: Reg<u32> = Reg::new(0xb0);
 /// `APIC_EOI_ACK`: "Docs say 0 for future compat."
 pub const APIC_EOI_ACK: u32 = 0;
-/// `APIC_RRR` (remote read; xAPIC only).
-pub const APIC_RRR: Reg<u32> = Reg::new(0xc0);
-/// `APIC_LDR`: logical destination (read-only in x2APIC mode).
-pub const APIC_LDR: Reg<u32> = Reg::new(0xd0);
-/// `APIC_DFR`: destination format (xAPIC only).
-pub const APIC_DFR: Reg<u32> = Reg::new(0xe0);
 /// `APIC_DFR_FLAT`.
 pub const APIC_DFR_FLAT: u32 = 0xffff_ffff;
 /// `APIC_DFR_CLUSTER`.
 pub const APIC_DFR_CLUSTER: u32 = 0x0fff_ffff;
-/// `APIC_SPIV`: spurious-interrupt vector and the software enable.
-pub const APIC_SPIV: Reg<Spiv> = Reg::new(0xf0);
-/// `APIC_ISR`: the first of eight in-service registers, `0x10` apart.
-pub const APIC_ISR: usize = 0x100;
-/// `APIC_ISR_NR`.
+/// `APIC_ISR_NR`: registers in each of the ISR, TMR and IRR banks.
 pub const APIC_ISR_NR: usize = 8;
-/// `APIC_TMR`: trigger-mode registers (level = 1), eight of them.
-pub const APIC_TMR: usize = 0x180;
-/// `APIC_IRR`: interrupt-request registers, eight of them.
-pub const APIC_IRR: usize = 0x200;
-/// `APIC_ESR`: error status. Write (any value) to latch the errors since
-/// the last write, then read.
-pub const APIC_ESR: Reg<Esr> = Reg::new(0x280);
-/// `APIC_LVTCMCI`: corrected machine-check LVT (maxlvt >= 6).
-pub const APIC_LVTCMCI: Reg<Lvt> = Reg::new(0x2f0);
-/// `APIC_ICR`: interrupt command, low half (the write sends).
-pub const APIC_ICR: Reg<Icr> = Reg::new(0x300);
-/// `APIC_ICR2`: interrupt command, destination in bits 31:24 (xAPIC).
-pub const APIC_ICR2: Reg<u32> = Reg::new(0x310);
-/// `APIC_LVTT`: timer LVT.
-pub const APIC_LVTT: Reg<Lvt> = Reg::new(0x320);
-/// `APIC_LVTTHMR`: thermal LVT (maxlvt >= 5).
-pub const APIC_LVTTHMR: Reg<Lvt> = Reg::new(0x330);
-/// `APIC_LVTPC`: performance-counter LVT (maxlvt >= 4).
-pub const APIC_LVTPC: Reg<Lvt> = Reg::new(0x340);
-/// `APIC_LVT0`: LINT0.
-pub const APIC_LVT0: Reg<Lvt> = Reg::new(0x350);
-/// `APIC_LVT1`: LINT1.
-pub const APIC_LVT1: Reg<Lvt> = Reg::new(0x360);
-/// `APIC_LVTERR`: error LVT (maxlvt >= 3).
-pub const APIC_LVTERR: Reg<Lvt> = Reg::new(0x370);
-/// `APIC_TMICT`: timer initial count.
-pub const APIC_TMICT: Reg<u32> = Reg::new(0x380);
-/// `APIC_TMCCT`: timer current count.
-pub const APIC_TMCCT: Reg<u32> = Reg::new(0x390);
-/// `APIC_TDCR`: timer divide configuration.
-pub const APIC_TDCR: Reg<Tdcr> = Reg::new(0x3e0);
-/// `APIC_SELF_IPI` (x2APIC only).
-pub const APIC_SELF_IPI: Reg<u32> = Reg::new(0x3f0);
 
 /// The x2APIC MSR that reaches the xAPIC register at `offset`
 /// (`APIC_BASE_MSR + (reg >> 4)`, `native_apic_msr_read`).
@@ -219,6 +226,21 @@ pub const ESR_REASONS: [&str; 8] = [
     "Illegal register address",
 ];
 
+/// The raw value followed by [`ESR_REASONS`] for each set bit, as
+/// `sysvec_error_interrupt` prints it: `0x24: Send accept error: Send
+/// illegal vector`.
+impl core::fmt::Display for Esr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "ESR {:#x}", self.0)?;
+        for (i, why) in ESR_REASONS.iter().enumerate() {
+            if self.0 & (1 << i) != 0 {
+                write!(f, ": {why}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 bitfield! {
     /// `APIC_TDCR`: the divide value is bits 0, 1 and 3 (see
     /// [`wire::timer::Divide`](crate::wire::timer::Divide)).
@@ -269,12 +291,18 @@ bitfield! {
 
 // --- I/O APIC -----------------------------------------------------------------
 
-/// `struct io_apic`: `index` (IOREGSEL).
-pub const IO_APIC_INDEX: Reg<u32> = Reg::new(0x00);
-/// `struct io_apic`: `data` (IOWIN).
-pub const IO_APIC_DATA: Reg<u32> = Reg::new(0x10);
-/// `struct io_apic`: `eoi` (version 0x20 and later).
-pub const IO_APIC_EOI: Reg<u32> = Reg::new(0x40);
+hw::regs! {
+    /// The I/O APIC's direct registers (`struct io_apic`); everything else
+    /// is indirect, through `IO_APIC_INDEX`/`IO_APIC_DATA`.
+    pub map IOAPIC {
+        /// `index` (IOREGSEL).
+        IO_APIC_INDEX: u32 = 0x00;
+        /// `data` (IOWIN).
+        IO_APIC_DATA: u32 = 0x10;
+        /// `eoi` (version 0x20 and later); never publishes memory.
+        IO_APIC_EOI: u32 = 0x40, unordered;
+    }
+}
 
 /// Indirect register 0: `union IO_APIC_reg_00`.
 pub const IO_APIC_REG_ID: u32 = 0x00;

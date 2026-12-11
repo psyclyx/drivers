@@ -13,18 +13,17 @@
 //! pass. Recursion is an explicit stack of [`DEPTH`] frames, so the walk
 //! is an ordinary `async fn` without allocation.
 
-use core::time::Duration;
+use hw::{Diag, PciConfig, Sleep, log};
 
-use hw::{Hal, PciConfig, log};
-
+use crate::backoff::backoff;
 use crate::bar::read_bases;
 use crate::bridge;
 use crate::bus::{Bdf, ConfigSpace};
 use crate::caps::{PcieCap, cfg_space_size, find_ext_capability};
-use crate::ctrl::Config;
-use crate::error::{Error, Wait};
+use crate::ctrl::{Config, Timeouts};
+use crate::error::{Error, Invalid, Unsupported, Wait};
 use crate::header::{Header, HeaderType, is_present, is_rrs};
-use crate::quirks::{Quirks, quirks_for};
+use crate::quirks::{Quirks, function_quirks};
 use crate::regs::{
     PCI_CAP_ID_AF, PCI_CAP_ID_MSI, PCI_CAP_ID_MSIX, PCI_CAP_ID_PM, PCI_EXP_DEVCAP, PCI_EXP_LNKCAP,
     PCI_EXP_LNKCAP_DLLLARC, PCI_EXP_SLTCAP, PCI_EXP_SLTCAP_HPC, PCI_EXT_CAP_ID_ACS,
@@ -44,7 +43,7 @@ pub const DEPTH: usize = 16;
 /// How the scan numbers buses (the `pcibios_assign_all_busses()` and
 /// `pci_hotplug_bus_size` knobs). Its one bound, the RRS wait, is
 /// [`Timeouts::rrs`](crate::ctrl::Timeouts::rrs); per-function quirks
-/// come from [`quirks_for`].
+/// come from [`function_quirks`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanPolicy {
     /// Renumber every bridge even when firmware's numbers are sane
@@ -72,47 +71,48 @@ impl Default for ScanPolicy {
 
 /// `pci_bus_read_dev_vendor_id()` with `pci_bus_wait_rrs()`: read the
 /// vendor/device dword of `bdf`, waiting out Configuration Request Retry
-/// Status with 1, 2, 4, ... ms sleeps up to `timeout`. `Ok(None)` is an
-/// empty slot; `Err(Timeout)` a device that never became ready.
-pub async fn read_vendor_id<H: Hal + ?Sized, C: ConfigSpace + ?Sized>(
+/// Status for up to `t.rrs` (doubling sleeps, see [`Timeouts`]).
+/// `None` is an empty slot, or (as in Linux) a function that never
+/// became ready: it is skipped, with a warning and an
+/// [`Event::Waited`](hw::Event::Waited) for [`Wait::VendorId`].
+pub async fn read_vendor_id<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized>(
     hal: &H,
     cfg: &C,
     bdf: Bdf,
-    timeout: Duration,
-) -> Result<Option<u32>, Error> {
-    let mut l = cfg.read32(bdf, PCI_VENDOR_ID);
+    t: &Timeouts,
+) -> Option<u32> {
+    let l = cfg.read32(bdf, PCI_VENDOR_ID);
     if !is_present(l) {
-        return Ok(None);
+        return None;
     }
     if !is_rrs(l) {
-        return Ok(Some(l));
+        return Some(l);
     }
-    if timeout.is_zero() {
-        return Ok(None);
+    if t.rrs.limit.is_zero() {
+        return None;
     }
-    let mut delay = Duration::from_millis(1);
-    let mut waited = Duration::ZERO;
-    while is_rrs(l) {
-        if waited > timeout {
-            log!(
-                hal,
-                Warn,
-                "pci: {bdf}: not ready after {waited:?}; giving up"
-            );
-            return Err(Error::timed_out(Wait::VendorId, hw::Timeout::new(timeout)));
+    let r = backoff(hal, Wait::VendorId, t.rrs, |waited| {
+        let l = cfg.read32(bdf, PCI_VENDOR_ID);
+        if !is_rrs(l) {
+            return Some(is_present(l).then_some(l));
         }
-        if waited >= Duration::from_secs(1) {
-            log!(hal, Info, "pci: {bdf}: not ready after {waited:?}; waiting");
+        if waited >= t.rrs_note {
+            log!(hal, Info, "{bdf}: not ready after {waited:?}; waiting");
         }
-        hal.sleep(delay).await;
-        waited += delay;
-        delay *= 2;
-        l = cfg.read32(bdf, PCI_VENDOR_ID);
-        if !is_present(l) {
-            return Ok(None);
-        }
+        None
+    })
+    .await;
+    if let Ok(l) = r {
+        l
+    } else {
+        log!(
+            hal,
+            Warn,
+            "{bdf}: not ready after {:?}; giving up",
+            t.rrs.limit
+        );
+        None
     }
-    Ok(Some(l))
 }
 
 /// `pci_setup_device()` + the read-only parts of `pci_init_capabilities()`:
@@ -125,7 +125,7 @@ pub fn setup_function<C: PciConfig + ?Sized>(
     vendor_dword: u32,
     parent_type: Option<PortType>,
 ) -> Function {
-    let quirks = quirks_for(cfg);
+    let quirks = function_quirks(cfg);
     let mut header = Header::read_present(cfg, vendor_dword);
     if !header.class_matches_header() {
         header.class = u32::from(crate::regs::PCI_CLASS_NOT_DEFINED) << 8;
@@ -245,7 +245,7 @@ struct Frame {
 /// scanned as they are (`pci_scan_bridge_extend()` pass 0); the rest are
 /// assigned `max + 1`. Devices behind more than [`DEPTH`] bridges, or
 /// beyond `max_bus`, are not visited (logged).
-pub async fn scan<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
+pub async fn scan<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
     hal: &H,
     cfg: &C,
     root_bus: u8,
@@ -265,7 +265,7 @@ pub async fn scan<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
 /// numbering buses within its `secondary..=subordinate` range. Returns
 /// how many functions were found. Follow with
 /// [`assign_below`](crate::assign::assign_below).
-pub async fn rescan_bridge<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
+pub async fn rescan_bridge<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
     hal: &H,
     cfg: &C,
     bridge: usize,
@@ -275,9 +275,9 @@ pub async fn rescan_bridge<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: us
     let (b, parent_type) = match topo.get(bridge) {
         Some(f) => match f.bridge {
             Some(b) => (b, f.pcie.map(|p| p.port_type())),
-            None => return Err(Error::Unsupported(crate::error::Unsupported::NotBridge)),
+            None => return Err(Unsupported::NotBridge.into()),
         },
-        None => return Err(Error::Invalid(crate::error::Invalid::Range)),
+        None => return Err(Invalid::Range.into()),
     };
     let (sec, sub) = (b.buses.secondary, b.buses.subordinate);
     topo.remove_buses(sec, sub);
@@ -289,7 +289,7 @@ pub async fn rescan_bridge<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: us
 /// The depth-first walk from `start` (whose upstream port type is
 /// `parent_type`), numbering new buses up to `max_bus`.
 #[allow(clippy::too_many_arguments)]
-async fn scan_tree<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
+async fn scan_tree<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
     hal: &H,
     cfg: &C,
     start: u8,
@@ -351,7 +351,7 @@ async fn scan_tree<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
                     log!(
                         hal,
                         Info,
-                        "pci: {bdf}: bridge configuration invalid ([bus {:02x}-{:02x}]), reconfiguring",
+                        "{bdf}: bridge configuration invalid ([bus {:02x}-{:02x}]), reconfiguring",
                         buses.secondary,
                         buses.subordinate
                     );
@@ -360,7 +360,7 @@ async fn scan_tree<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
                     log!(
                         hal,
                         Warn,
-                        "pci: {bdf}: no bus numbers left for the bridge (max {max_bus:#04x})"
+                        "{bdf}: no bus numbers left for the bridge (max {max_bus:#04x})"
                     );
                     bridge::restore_control(&fc, bctl);
                     continue;
@@ -384,7 +384,7 @@ async fn scan_tree<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
                 log!(
                     hal,
                     Warn,
-                    "pci: {bdf}: bus {child_bus:#04x} not scanned: hierarchy deeper than {DEPTH}"
+                    "{bdf}: bus {child_bus:#04x} not scanned: hierarchy deeper than {DEPTH}"
                 );
                 // Finished on the next iteration with the bus reserved.
                 frame.max = frame.max.max(child_bus);
@@ -435,7 +435,7 @@ async fn scan_tree<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
 }
 
 /// `pci_scan_slot()` for every slot of `bus`: record each function found.
-async fn scan_bus<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
+async fn scan_bus<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
     hal: &H,
     cfg: &C,
     bus: u8,
@@ -449,7 +449,7 @@ async fn scan_bus<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
         let mut multifunction = false;
         loop {
             let bdf = Bdf::new(bus, dev, func);
-            let id = read_vendor_id(hal, cfg, bdf, config.timeouts.rrs).await?;
+            let id = read_vendor_id(hal, cfg, bdf, &config.timeouts).await;
             match id {
                 Some(l) => {
                     let fc = cfg.function(bdf);
@@ -458,16 +458,12 @@ async fn scan_bus<H: Hal + ?Sized, C: ConfigSpace + ?Sized, const N: usize>(
                         multifunction = f.header.multifunction;
                     }
                     if matches!(f.header.header_type, HeaderType::Unknown(_)) {
-                        log!(
-                            hal,
-                            Warn,
-                            "pci: {bdf}: unknown header type, ignoring device"
-                        );
+                        log!(hal, Warn, "{bdf}: unknown header type, ignoring device");
                     } else if topo.push(f).is_err() {
                         log!(
                             hal,
                             Warn,
-                            "pci: {bdf}: topology store full, function not recorded"
+                            "{bdf}: topology store full, function not recorded"
                         );
                     }
                 }

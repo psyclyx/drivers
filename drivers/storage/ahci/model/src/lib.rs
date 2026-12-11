@@ -46,8 +46,42 @@ use ahci::wire::cmd::{
 use ahci::wire::fis::{D2hFis, H2D_FIS_LEN, H2dFis, PioSetupFis, SdbFis, rx_fis};
 use ahci::wire::taskfile::{Status, Taskfile};
 use hw::{Bits, BusAddr, Instant};
-use sim::Ctx;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Ctx, Device, Presence, Width};
+
+/// Register offsets, from the driver's map (`ahci::regs::AHCI`); the
+/// port registers as port 0's, which is how the model decodes every port.
+mod off {
+    use ahci::regs::{
+        HOST_BOHC, HOST_CAP, HOST_CAP2, HOST_CTL, HOST_IRQ_STAT, HOST_PORTS_IMPL, HOST_VERSION,
+        PORT_CMD, PORT_CMD_ISSUE, PORT_DEVSLP, PORT_FBS, PORT_FIS_ADDR, PORT_FIS_ADDR_HI,
+        PORT_IRQ_MASK, PORT_IRQ_STAT, PORT_LST_ADDR, PORT_LST_ADDR_HI, PORT_SCR_ACT, PORT_SCR_CTL,
+        PORT_SCR_ERR, PORT_SCR_NTF, PORT_SCR_STAT, PORT_SIG, PORT_TFDATA,
+    };
+    pub(super) const CAP: usize = HOST_CAP.offset;
+    pub(super) const GHC: usize = HOST_CTL.offset;
+    pub(super) const IS: usize = HOST_IRQ_STAT.offset;
+    pub(super) const PI: usize = HOST_PORTS_IMPL.offset;
+    pub(super) const VS: usize = HOST_VERSION.offset;
+    pub(super) const CAP2: usize = HOST_CAP2.offset;
+    pub(super) const BOHC: usize = HOST_BOHC.offset;
+    pub(super) const CLB: usize = PORT_LST_ADDR.offset;
+    pub(super) const CLBU: usize = PORT_LST_ADDR_HI.offset;
+    pub(super) const FB: usize = PORT_FIS_ADDR.offset;
+    pub(super) const FBU: usize = PORT_FIS_ADDR_HI.offset;
+    pub(super) const PIS: usize = PORT_IRQ_STAT.offset;
+    pub(super) const PIE: usize = PORT_IRQ_MASK.offset;
+    pub(super) const CMD: usize = PORT_CMD.offset;
+    pub(super) const TFD: usize = PORT_TFDATA.offset;
+    pub(super) const SIG: usize = PORT_SIG.offset;
+    pub(super) const SSTS: usize = PORT_SCR_STAT.offset;
+    pub(super) const SCTL: usize = PORT_SCR_CTL.offset;
+    pub(super) const SERR: usize = PORT_SCR_ERR.offset;
+    pub(super) const SACT: usize = PORT_SCR_ACT.offset;
+    pub(super) const CI: usize = PORT_CMD_ISSUE.offset;
+    pub(super) const SNTF: usize = PORT_SCR_NTF.offset;
+    pub(super) const FBS: usize = PORT_FBS.offset;
+    pub(super) const DEVSLP: usize = PORT_DEVSLP.offset;
+}
 
 pub use disk::{Disk, DiskConfig, Outcome, Xfer};
 
@@ -315,7 +349,7 @@ pub struct AhciModel {
     bios_release_at: Option<Instant>,
     hr_at: Option<Instant>,
     hr_hangs: bool,
-    gone: bool,
+    presence: Presence,
     ports: Vec<PortState>,
     faults: Vec<FaultRule>,
     now: Instant,
@@ -342,7 +376,7 @@ impl AhciModel {
             bios_release_at: None,
             hr_at: None,
             hr_hangs: false,
-            gone: false,
+            presence: Presence::new(regs::ABAR_SIZE),
             ports: Vec::new(),
             faults: Vec::new(),
             now: Instant::ZERO,
@@ -485,7 +519,7 @@ impl AhciModel {
     /// The HBA falls off the bus: every register reads all ones and writes
     /// are ignored, from now on.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
     /// Reorder NCQ completions.
     pub fn set_ncq_reverse(&mut self, reverse: bool) {
@@ -983,25 +1017,25 @@ impl AhciModel {
 
     fn read_host(&self, off: usize) -> u32 {
         match off {
-            0x00 => self.cap,
-            0x04 => self.ghc,
-            0x08 => self.is,
-            0x0c => self.pi,
-            0x10 => self.cfg.version,
-            0x24 => self.cap2,
-            0x28 if self.cfg.boh => self.bohc,
+            off::CAP => self.cap,
+            off::GHC => self.ghc,
+            off::IS => self.is,
+            off::PI => self.pi,
+            off::VS => self.cfg.version,
+            off::CAP2 => self.cap2,
+            off::BOHC if self.cfg.boh => self.bohc,
             _ => 0,
         }
     }
 
     fn write_host(&mut self, off: usize, v: u32, now: Instant) {
         match off {
-            0x00 => {
+            off::CAP => {
                 // HwInit SSS/MPS are writable; the rest is read-only.
                 let hw = Cap(0).with(Cap::SSS, 1).with(Cap::SMPS, 1).raw();
                 self.cap = (self.cap & !hw) | (v & hw);
             }
-            0x04 => {
+            off::GHC => {
                 let new = Ghc(v);
                 let mut ghc = Ghc(self.ghc);
                 ghc = ghc.with(Ghc::IE, new.get(Ghc::IE));
@@ -1016,10 +1050,10 @@ impl AhciModel {
                 }
                 self.ghc = ghc.raw();
             }
-            0x08 => self.is &= !v, // RW1C
-            0x0c => self.pi = v,   // write-once in hardware; accepted here
-            0x24 => {}
-            0x28 if self.cfg.boh => {
+            off::IS => self.is &= !v, // RW1C
+            off::PI => self.pi = v,   // write-once in hardware; accepted here
+            off::CAP2 => {}
+            off::BOHC if self.cfg.boh => {
                 let w = Bohc(v);
                 let mut b = Bohc(self.bohc);
                 b = b.with(Bohc::SOOE, w.get(Bohc::SOOE));
@@ -1044,23 +1078,23 @@ impl AhciModel {
     fn read_port(&self, n: usize, off: usize) -> u32 {
         let r = &self.ports[n].r;
         match off {
-            0x00 => r.clb,
-            0x04 => r.clbu,
-            0x08 => r.fb,
-            0x0c => r.fbu,
-            0x10 => r.is,
-            0x14 => r.ie,
-            0x18 => r.cmd,
-            0x20 => r.tfd,
-            0x24 => r.sig,
-            0x28 => r.ssts,
-            0x2c => r.sctl,
-            0x30 => r.serr,
-            0x34 => r.sact,
-            0x38 => r.ci,
-            0x3c => r.sntf,
-            0x40 => r.fbs,
-            0x44 => r.devslp,
+            off::CLB => r.clb,
+            off::CLBU => r.clbu,
+            off::FB => r.fb,
+            off::FBU => r.fbu,
+            off::PIS => r.is,
+            off::PIE => r.ie,
+            off::CMD => r.cmd,
+            off::TFD => r.tfd,
+            off::SIG => r.sig,
+            off::SSTS => r.ssts,
+            off::SCTL => r.sctl,
+            off::SERR => r.serr,
+            off::SACT => r.sact,
+            off::CI => r.ci,
+            off::SNTF => r.sntf,
+            off::FBS => r.fbs,
+            off::DEVSLP => r.devslp,
             _ => 0,
         }
     }
@@ -1072,15 +1106,15 @@ impl AhciModel {
         let s64a = self.cfg.s64a;
         let p = &mut self.ports[n];
         match off {
-            0x00 => p.r.clb = v & !0x3ff,
-            0x04 => p.r.clbu = if s64a { v } else { 0 },
-            0x08 => p.r.fb = v & !0xff,
-            0x0c => p.r.fbu = if s64a { v } else { 0 },
-            0x10 => {
+            off::CLB => p.r.clb = v & !0x3ff,
+            off::CLBU => p.r.clbu = if s64a { v } else { 0 },
+            off::FB => p.r.fb = v & !0xff,
+            off::FBU => p.r.fbu = if s64a { v } else { 0 },
+            off::PIS => {
                 p.r.is &= !v;
             }
-            0x14 => p.r.ie = v,
-            0x18 => {
+            off::PIE => p.r.ie = v,
+            off::CMD => {
                 let old = p.cmd();
                 let new = PortCmd(v);
                 // Read-only: CR, FR, CCS, MPSS, CPS and the HwInit caps.
@@ -1118,7 +1152,7 @@ impl AhciModel {
                     self.start_link(n, now);
                 }
             }
-            0x2c => {
+            off::SCTL => {
                 let old = SControl(p.r.sctl);
                 let new = SControl(v);
                 p.r.sctl = v & 0x0fff;
@@ -1137,12 +1171,12 @@ impl AhciModel {
                     p.r.ssts = SStatus::DET_OFFLINE;
                 }
             }
-            0x30 => p.r.serr &= !v,
-            0x34 => p.r.sact |= v,
-            0x38 => p.r.ci |= v,
-            0x3c => p.r.sntf &= !v,
-            0x40 => p.r.fbs = v & 0x3,
-            0x44 => {
+            off::SERR => p.r.serr &= !v,
+            off::SACT => p.r.sact |= v,
+            off::CI => p.r.ci |= v,
+            off::SNTF => p.r.sntf &= !v,
+            off::FBS => p.r.fbs = v & 0x3,
+            off::DEVSLP => {
                 // DSP is read-only.
                 p.r.devslp = (v & !(1 << 1)) | (p.r.devslp & (1 << 1));
             }
@@ -1163,8 +1197,8 @@ impl AhciModel {
 
 impl Device for AhciModel {
     fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         if width != Width::W32 {
             self.stats.bad_width += 1;
@@ -1174,7 +1208,7 @@ impl Device for AhciModel {
             self.read_host(offset)
         } else {
             let n = (offset - regs::PORT_BASE) / regs::PORT_STRIDE;
-            let off = (offset - regs::PORT_BASE) % regs::PORT_STRIDE;
+            let off = offset - n * regs::PORT_STRIDE;
             if n < self.ports.len() {
                 self.read_port(n, off)
             } else {
@@ -1185,7 +1219,7 @@ impl Device for AhciModel {
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         if width != Width::W32 {
@@ -1198,7 +1232,7 @@ impl Device for AhciModel {
             self.write_host(offset, v, now);
         } else {
             let n = (offset - regs::PORT_BASE) / regs::PORT_STRIDE;
-            let off = (offset - regs::PORT_BASE) % regs::PORT_STRIDE;
+            let off = offset - n * regs::PORT_STRIDE;
             if n < self.ports.len() {
                 self.write_port(n, off, v, now);
                 // A PxCI/PxSACT write is a doorbell: look at the command
@@ -1213,7 +1247,7 @@ impl Device for AhciModel {
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
         let now = cx.now();
         self.now = now;
-        if self.gone {
+        if !self.presence.is_present() {
             return None;
         }
         if let Some(at) = self.hr_at
@@ -1295,7 +1329,7 @@ mod tests {
 
     #[test]
     fn registers_and_reset() {
-        let sim = Sim::new(AhciModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
+        let sim = Sim::new(AhciModel::new(ModelConfig::default()), sim::DMA_BASE);
         let m = sim.mmio();
         let cap = Cap(m.read32(0));
         assert_eq!(cap.nr_ports(), 6);

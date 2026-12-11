@@ -4,46 +4,96 @@
 //! Linux knows except the handful with non-standard BARs, see
 //! `ahci_init_one()`). Generic host control registers live at 0x00..0x2c
 //! (§3.1), the per-port blocks at `0x100 + 0x80 * n` (§3.3,
-//! `__ahci_port_base()`); [`port_base`] computes that and a
-//! [`Window`](hw::Window) over it is what the port code addresses with
-//! the `PORT_*` constants here.
+//! `__ahci_port_base()`). The `PORT_*` constants are port 0's absolute
+//! offsets, declared as arrays in the [`AHCI`] map so a tracer names every
+//! port's registers; the port code addresses port `n` through a
+//! [`Window`](hw::Window) at [`port_offset(n)`](port_offset).
 //!
 //! Names follow `ahci.h` (`HOST_*`, `PORT_*`) with the spec's mnemonics in
 //! the doc comments so either tree can be grepped. Every bit Linux reads or
 //! writes is present.
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
 // ---------------------------------------------------------------------------
 // Generic host control (§3.1)
 // ---------------------------------------------------------------------------
 
-/// Host Capabilities (`HOST_CAP`, CAP), read-only except `SSS`/`MPS`
-/// which are "HwInit" and written back after a reset.
-pub const HOST_CAP: Reg<Cap> = Reg::new(0x00);
-/// Global Host Control (`HOST_CTL`, GHC).
-pub const HOST_CTL: Reg<Ghc> = Reg::new(0x04);
-/// Interrupt Status (`HOST_IRQ_STAT`, IS): one RW1C bit per port.
-pub const HOST_IRQ_STAT: Reg<u32> = Reg::new(0x08);
-/// Ports Implemented (`HOST_PORTS_IMPL`, PI): one bit per implemented port.
-pub const HOST_PORTS_IMPL: Reg<u32> = Reg::new(0x0c);
-/// AHCI Version (`HOST_VERSION`, VS): major in bits 31:16, minor BCD in 15:0.
-pub const HOST_VERSION: Reg<u32> = Reg::new(0x10);
-/// Command Completion Coalescing Control (CCC_CTL).
-pub const HOST_CCC_CTL: Reg<CccCtl> = Reg::new(0x14);
-/// Command Completion Coalescing Ports (CCC_PORTS).
-pub const HOST_CCC_PORTS: Reg<u32> = Reg::new(0x18);
-/// Enclosure Management Location (`HOST_EM_LOC`): buffer size in dwords
-/// (bits 15:0) and offset in dwords (bits 31:16).
-pub const HOST_EM_LOC: Reg<u32> = Reg::new(0x1c);
-/// Enclosure Management Control (`HOST_EM_CTL`).
-pub const HOST_EM_CTL: Reg<EmCtl> = Reg::new(0x20);
-/// Host Capabilities Extended (`HOST_CAP2`, CAP2); only defined for AHCI
-/// 1.2 and later (`ahci_save_initial_config()` reads it only then).
-pub const HOST_CAP2: Reg<Cap2> = Reg::new(0x24);
-/// BIOS/OS Handoff Control and Status (BOHC), §3.1.10. Only present when
-/// `CAP2.BOH` is set.
-pub const HOST_BOHC: Reg<Bohc> = Reg::new(0x28);
+hw::regs! {
+    /// The HBA's registers (AHCI 1.3.1 §3, `drivers/ata/ahci.h`): the
+    /// generic host control block and port 0's register block, which
+    /// repeats every [`PORT_STRIDE`] bytes for 32 ports.
+    ///
+    /// The `PORT_*` constants are port 0's absolute offsets; port `n` is
+    /// `PORT_X.at(n, PORT_STRIDE)`, or `PORT_X` through a
+    /// [`Window`](hw::Window) at [`port_offset(n)`](port_offset), which
+    /// is what the driver does.
+    pub map AHCI {
+        /// Host Capabilities (`HOST_CAP`, CAP), read-only except `SSS`/`MPS`
+        /// which are "HwInit" and written back after a reset.
+        HOST_CAP: Cap = 0x00;
+        /// Global Host Control (`HOST_CTL`, GHC).
+        HOST_CTL: Ghc = 0x04;
+        /// Interrupt Status (`HOST_IRQ_STAT`, IS): one RW1C bit per port.
+        HOST_IRQ_STAT: u32 = 0x08, unordered;
+        /// Ports Implemented (`HOST_PORTS_IMPL`, PI): one bit per implemented port.
+        HOST_PORTS_IMPL: u32 = 0x0c;
+        /// AHCI Version (`HOST_VERSION`, VS): major in bits 31:16, minor BCD in 15:0.
+        HOST_VERSION: u32 = 0x10;
+        /// Command Completion Coalescing Control (CCC_CTL).
+        HOST_CCC_CTL: CccCtl = 0x14;
+        /// Command Completion Coalescing Ports (CCC_PORTS).
+        HOST_CCC_PORTS: u32 = 0x18;
+        /// Enclosure Management Location (`HOST_EM_LOC`): buffer size in dwords
+        /// (bits 15:0) and offset in dwords (bits 31:16).
+        HOST_EM_LOC: u32 = 0x1c;
+        /// Enclosure Management Control (`HOST_EM_CTL`).
+        HOST_EM_CTL: EmCtl = 0x20;
+        /// Host Capabilities Extended (`HOST_CAP2`, CAP2); only defined for AHCI
+        /// 1.2 and later (`ahci_save_initial_config()` reads it only then).
+        HOST_CAP2: Cap2 = 0x24;
+        /// BIOS/OS Handoff Control and Status (BOHC), §10.6.3. Only present when
+        /// `CAP2.BOH` is set.
+        HOST_BOHC: Bohc = 0x28;
+
+        /// Command List Base Address (`PORT_LST_ADDR`, PxCLB), 1 KiB aligned.
+        PORT_LST_ADDR: u32 = PORT_BASE, array(MAX_PORTS, PORT_STRIDE);
+        /// Command List Base Address Upper 32 bits (`PORT_LST_ADDR_HI`, PxCLBU).
+        PORT_LST_ADDR_HI: u32 = PORT_BASE + 0x04, array(MAX_PORTS, PORT_STRIDE);
+        /// FIS Base Address (`PORT_FIS_ADDR`, PxFB), 256 B aligned.
+        PORT_FIS_ADDR: u32 = PORT_BASE + 0x08, array(MAX_PORTS, PORT_STRIDE);
+        /// FIS Base Address Upper 32 bits (`PORT_FIS_ADDR_HI`, PxFBU).
+        PORT_FIS_ADDR_HI: u32 = PORT_BASE + 0x0c, array(MAX_PORTS, PORT_STRIDE);
+        /// Interrupt Status (`PORT_IRQ_STAT`, PxIS), RW1C.
+        PORT_IRQ_STAT: PortIrq = PORT_BASE + 0x10, array(MAX_PORTS, PORT_STRIDE), unordered;
+        /// Interrupt Enable (`PORT_IRQ_MASK`, PxIE); same layout as PxIS.
+        PORT_IRQ_MASK: PortIrq = PORT_BASE + 0x14, array(MAX_PORTS, PORT_STRIDE), unordered;
+        /// Command and Status (`PORT_CMD`, PxCMD).
+        PORT_CMD: PortCmd = PORT_BASE + 0x18, array(MAX_PORTS, PORT_STRIDE);
+        /// Task File Data (`PORT_TFDATA`, PxTFD): status in bits 7:0, error in 15:8.
+        PORT_TFDATA: Tfd = PORT_BASE + 0x20, array(MAX_PORTS, PORT_STRIDE);
+        /// Signature (`PORT_SIG`, PxSIG): the first D2H Register FIS's
+        /// nsect/lbal/lbam/lbah.
+        PORT_SIG: u32 = PORT_BASE + 0x24, array(MAX_PORTS, PORT_STRIDE);
+        /// SATA Status (`PORT_SCR_STAT`, PxSSTS = SStatus).
+        PORT_SCR_STAT: SStatus = PORT_BASE + 0x28, array(MAX_PORTS, PORT_STRIDE);
+        /// SATA Control (`PORT_SCR_CTL`, PxSCTL = SControl).
+        PORT_SCR_CTL: SControl = PORT_BASE + 0x2c, array(MAX_PORTS, PORT_STRIDE);
+        /// SATA Error (`PORT_SCR_ERR`, PxSERR = SError), RW1C.
+        PORT_SCR_ERR: SError = PORT_BASE + 0x30, array(MAX_PORTS, PORT_STRIDE), unordered;
+        /// SATA Active (`PORT_SCR_ACT`, PxSACT): write sets, device completions
+        /// clear.
+        PORT_SCR_ACT: u32 = PORT_BASE + 0x34, array(MAX_PORTS, PORT_STRIDE);
+        /// Command Issue (`PORT_CMD_ISSUE`, PxCI): write sets, HBA clears.
+        PORT_CMD_ISSUE: u32 = PORT_BASE + 0x38, array(MAX_PORTS, PORT_STRIDE);
+        /// SATA Notification (`PORT_SCR_NTF`, PxSNTF), RW1C, one bit per PMP port.
+        PORT_SCR_NTF: u32 = PORT_BASE + 0x3c, array(MAX_PORTS, PORT_STRIDE), unordered;
+        /// FIS-based Switching Control (`PORT_FBS`, PxFBS).
+        PORT_FBS: PortFbs = PORT_BASE + 0x40, array(MAX_PORTS, PORT_STRIDE);
+        /// Device Sleep (`PORT_DEVSLP`, PxDEVSLP).
+        PORT_DEVSLP: PortDevslp = PORT_BASE + 0x44, array(MAX_PORTS, PORT_STRIDE);
+    }
+}
 
 /// Size of the generic host control block.
 pub const HOST_REGS_SIZE: usize = 0x2c;
@@ -61,6 +111,15 @@ pub const ABAR_SIZE: usize = PORT_BASE + MAX_PORTS * PORT_STRIDE;
 #[inline(always)]
 pub const fn port_base(n: usize) -> usize {
     PORT_BASE + n * PORT_STRIDE
+}
+
+/// Offset of port `n`'s register block from port 0's: the base of the
+/// [`Window`](hw::Window) through which the `PORT_*` constants (port 0's
+/// offsets) address port `n`.
+#[must_use]
+#[inline(always)]
+pub const fn port_offset(n: usize) -> usize {
+    n * PORT_STRIDE
 }
 
 /// `VS` value for AHCI version `major.minor` (minor is BCD: 1.3.1 is
@@ -226,47 +285,6 @@ bitfield! {
         PM: [27],
     }
 }
-
-// ---------------------------------------------------------------------------
-// Port registers (§3.3), offsets within a port block
-// ---------------------------------------------------------------------------
-
-/// Command List Base Address (`PORT_LST_ADDR`, PxCLB), 1 KiB aligned.
-pub const PORT_LST_ADDR: Reg<u32> = Reg::new(0x00);
-/// Command List Base Address Upper 32 bits (`PORT_LST_ADDR_HI`, PxCLBU).
-pub const PORT_LST_ADDR_HI: Reg<u32> = Reg::new(0x04);
-/// FIS Base Address (`PORT_FIS_ADDR`, PxFB), 256 B aligned.
-pub const PORT_FIS_ADDR: Reg<u32> = Reg::new(0x08);
-/// FIS Base Address Upper 32 bits (`PORT_FIS_ADDR_HI`, PxFBU).
-pub const PORT_FIS_ADDR_HI: Reg<u32> = Reg::new(0x0c);
-/// Interrupt Status (`PORT_IRQ_STAT`, PxIS), RW1C.
-pub const PORT_IRQ_STAT: Reg<PortIrq> = Reg::new(0x10);
-/// Interrupt Enable (`PORT_IRQ_MASK`, PxIE); same layout as PxIS.
-pub const PORT_IRQ_MASK: Reg<PortIrq> = Reg::new(0x14);
-/// Command and Status (`PORT_CMD`, PxCMD).
-pub const PORT_CMD: Reg<PortCmd> = Reg::new(0x18);
-/// Task File Data (`PORT_TFDATA`, PxTFD): status in bits 7:0, error in 15:8.
-pub const PORT_TFDATA: Reg<Tfd> = Reg::new(0x20);
-/// Signature (`PORT_SIG`, PxSIG): the first D2H Register FIS's
-/// nsect/lbal/lbam/lbah.
-pub const PORT_SIG: Reg<u32> = Reg::new(0x24);
-/// SATA Status (`PORT_SCR_STAT`, PxSSTS = SStatus).
-pub const PORT_SCR_STAT: Reg<SStatus> = Reg::new(0x28);
-/// SATA Control (`PORT_SCR_CTL`, PxSCTL = SControl).
-pub const PORT_SCR_CTL: Reg<SControl> = Reg::new(0x2c);
-/// SATA Error (`PORT_SCR_ERR`, PxSERR = SError), RW1C.
-pub const PORT_SCR_ERR: Reg<SError> = Reg::new(0x30);
-/// SATA Active (`PORT_SCR_ACT`, PxSACT): write sets, device completions
-/// clear.
-pub const PORT_SCR_ACT: Reg<u32> = Reg::new(0x34);
-/// Command Issue (`PORT_CMD_ISSUE`, PxCI): write sets, HBA clears.
-pub const PORT_CMD_ISSUE: Reg<u32> = Reg::new(0x38);
-/// SATA Notification (`PORT_SCR_NTF`, PxSNTF), RW1C, one bit per PMP port.
-pub const PORT_SCR_NTF: Reg<u32> = Reg::new(0x3c);
-/// FIS-based Switching Control (`PORT_FBS`, PxFBS).
-pub const PORT_FBS: Reg<PortFbs> = Reg::new(0x40);
-/// Device Sleep (`PORT_DEVSLP`, PxDEVSLP).
-pub const PORT_DEVSLP: Reg<PortDevslp> = Reg::new(0x44);
 
 bitfield! {
     /// Port Interrupt Status / Enable (PxIS / PxIE), §3.3.5 and §3.3.6.
@@ -607,9 +625,19 @@ mod tests {
         assert_eq!(port_base(0), 0x100);
         assert_eq!(port_base(31), 0x100 + 31 * 0x80);
         assert_eq!(ABAR_SIZE, 0x1100);
-        assert_eq!(PORT_CMD_ISSUE.offset, 0x38);
-        assert_eq!(PORT_SCR_STAT.offset, 0x28);
-        assert_eq!(PORT_DEVSLP.offset, 0x44);
+        assert_eq!(PORT_CMD_ISSUE.offset - PORT_BASE, 0x38);
+        assert_eq!(PORT_SCR_STAT.offset - PORT_BASE, 0x28);
+        assert_eq!(PORT_DEVSLP.offset - PORT_BASE, 0x44);
+        assert_eq!(PORT_CMD.at(3, PORT_STRIDE).offset, port_base(3) + 0x18);
+        assert_eq!(port_base(5), PORT_BASE + port_offset(5));
+        let hit = hw::regmap::lookup(AHCI, port_base(2) + 0x38).unwrap();
+        assert_eq!((hit.reg.name, hit.index), ("PORT_CMD_ISSUE", 2));
+        assert!(
+            !hw::regmap::lookup(AHCI, port_base(2) + 0x10)
+                .unwrap()
+                .reg
+                .ordered
+        );
     }
 
     #[test]

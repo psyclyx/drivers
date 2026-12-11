@@ -13,7 +13,7 @@
 //!   (`hci_conn_del`).
 //!
 //! Both are plain values with `&mut self` methods and no I/O: the
-//! caller (or [`Controller`](crate::Controller)) feeds them events and
+//! caller (or [`Demux`](crate::Demux)) feeds them events and
 //! asks before sending.
 
 use hw::Instant;
@@ -124,7 +124,7 @@ impl CmdFlow {
     /// take one credit back so the next command can go
     /// (`atomic_set(&hdev->cmd_cnt, 1)`).
     #[inline]
-    pub fn timed_out(&mut self) {
+    pub fn forget(&mut self) {
         self.outstanding = None;
         self.resetting = false;
         self.credits = 1;
@@ -209,7 +209,7 @@ pub enum AddError {
 /// Data-path credits and the connection table, for up to `N`
 /// connections.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataFlow<const N: usize = 8> {
+pub struct DataFlow<const N: usize> {
     /// BR/EDR ACL pool.
     pub acl: Credits,
     /// LE pool (unused when `le.pkts == 0`: LE shares the ACL pool).
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(f.ncmd_zero_since(), Some(Instant::from_nanos(5)));
         assert!(!f.answered(Opcode(0), 0, Instant::from_nanos(9)));
         assert_eq!(f.ncmd_zero_since(), Some(Instant::from_nanos(5)));
-        f.timed_out();
+        f.forget();
         assert!(f.can_send() && f.outstanding().is_none());
     }
 

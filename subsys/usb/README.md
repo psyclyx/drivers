@@ -4,8 +4,10 @@ A pure, verified, `no_std` reimplementation of the Linux USB core
 (`drivers/usb/core`) and of the class drivers a machine needs to boot from
 and type on a USB device, over [`pure-hw`](../../base/hw). No allocation, no
 `unsafe`, no locks, no atomics. The core sits on a `HostController` trait
-(Linux's `struct hc_driver` plus URBs); with the `xhci` feature,
-`xhci::XhciHost` implements it over [`pure-xhci`](../../drivers/usb/xhci).
+(Linux's `struct hc_driver` plus URBs); `pure-xhci`'s `hcd::XhciHost` (feature
+`usb` of [`pure-xhci`](../../drivers/usb/xhci)) implements it over xHCI.
+Features: `storage` (Bulk-Only class, pulls in `pure-scsi`) and `hid` (boot
+HID class), both default; class crates use `default-features = false`.
 
 ## Scope
 
@@ -19,7 +21,8 @@ and type on a USB device, over [`pure-hw`](../../base/hw). No allocation, no
 | LPM (`lpm.rs`) | `usb_device_supports_lpm`, the MEL/PEL/SEL arithmetic of `usb_set_lpm_parameters`, the SET_SEL payload, USB 2 hardware LPM policy. |
 | HID boot (`class/hid.rs`) | `usb_kbd_probe`/`usb_mouse_probe` matching, start (SET_PROTOCOL boot, SET_IDLE 0), the report transfer, `usb_kbd_irq`'s key diff and status handling, LEDs via SET_REPORT, mouse reports. |
 | Mass storage (`class/storage.rs`) | `usb_stor_Bulk_transport` (CBW, data stage, CSW with the zero-length and stall retries, tag/status/learnt-signature checks, the INQUIRY/READ CAPACITY residue heuristic, babble), `interpret_urb_result` (stall → CLEAR_HALT), `usb_stor_Bulk_max_lun`, `usb_stor_Bulk_reset` run automatically on a transport error; the transport-relevant `US_FL_*` flags. SCSI commands are built and decoded with [`pure-scsi`](../../spec/scsi) (`scsi`, a direct dependency): `BulkOnly::execute` takes a `scsi::Command` and derives the data stage's direction and length from it; the residue heuristic keys on `scsi::opcode`. |
-| xHCI glue (`xhci.rs`, feature `xhci`) | `XhciHost` over a running `pure-xhci` controller: `xhci_get_port_status`/`xhci_hub_control` for the root hub; `xhci_alloc_dev`, `xhci_setup_device` (BSR and real address), `xhci_check_ep0_maxpacket`, `xhci_check_bandwidth`, `xhci_update_hub_device`, `xhci_discover_or_reset_device`, `xhci_free_dev`, `xhci_endpoint_reset`; events routed into a fixed completion queue. Streams (`xhci_alloc_streams`/`xhci_free_streams`: Stream Context Arrays and per-stream rings carved from the slot's spare rings, Configure Endpoint with MaxPStreams/LSA, stream doorbells, events routed to the stream ring the TRB lives on, per-stream Set TR Dequeue on halt and cancel) and isochronous TDs (`xhci_queue_isoc_tx` per packet: TBC/TLBPC, SIA or a Frame ID with CFC, errors never halt, missed-service skips reported per packet; MFINDEX as the frame number). |
+| Port machine (`port.rs`) | `hub_port_connect` as a synchronous state machine: `hub_port_debounce` (`Debounce`, timed on the caller's clock, so the 2 s window is a deadline the caller holds) and the `PORT_INIT_TRIES` attempts with the power cycle halfway (`PortMachine`, `Action`); `enumerate::port_connect` is the async wrapper. |
+| Host contract (`host.rs`) | `HostController` with the narrowest bounds (`H: Sleep + Barrier + Diag` for control, `B: Barrier` for the data path), `impl HostController for &mut HC`, lossless completion queues (`poll -> Polled`, `Backpressure` instead of dropping), `cancel_transfer` (one URB), `TransferFlags::ZERO_PACKET`, and the halt-on-error rule (documented on the trait: a Stall/TransactionError/Babble halts a bulk or interrupt endpoint until its owner clears it). |
 | Host extensions (`host.rs`) | Additive `HostController` methods with `Unsupported` defaults: `alloc_streams`/`free_streams`/`submit_stream` (`usb_alloc_streams`, `urb->stream_id`) and `submit_isoch` (one `iso_frame_desc` per call, `IsochStart::Asap` or a frame) + `frame_number`. Implemented by `XhciHost` and by `pure-usb-model`'s host. The class drivers that use them are separate crates: [`pure-usb-uas`](../../drivers/storage/usb-uas), [`pure-usb-audio`](../../drivers/sound/usb-audio); [`pure-usb-ncm`](../../drivers/net/usb-ncm) uses bulk and interrupt only. |
 
 Linux files covered: `drivers/usb/core/{hub.c,hub.h,message.c,config.c,quirks.c,generic.c}`,
@@ -51,10 +54,10 @@ src/host.rs       HostController trait, Topology, Transfer, Completion, transfer
 src/hub.rs        Hub (root and external), PortEvent, HubEvent
 src/enumerate.rs  Device, port_connect/port_init, configure, set_configuration, ...
 src/class/        hid.rs (BootInterface, Keyboard), storage.rs (BulkOnly)
-src/xhci.rs       XhciHost (feature "xhci")
+src/port.rs       PortMachine, Debounce (sync hub_port_connect)
 src/ctrl.rs       Config { timeouts: Timeouts::LINUX, retries, policy }
 src/proofs.rs     Kani harnesses
-tests/            enumerate, hid, storage, properties (pure-usb-model); xhci (pure-xhci-model)
+tests/            enumerate, hid, storage, properties, host, send (pure-usb-model; the xHCI host's tests live in pure-xhci)
 benches/          criterion data path against hw::NopHal + HostDma
 ```
 
@@ -74,9 +77,8 @@ shorten only the 6 s storage reset settle.
 
 The default build depends on `pure-hw` and `pure-scsi` (pure codecs with no
 dependency beyond `pure-hw`, shared with `pure-virtio` and `pure-ufs`), for
-the mass-storage class's SCSI commands. The `xhci` feature adds a
-dependency on `pure-xhci` (another driver crate) for the glue; it is off
-by default.
+the mass-storage class's SCSI commands (feature `storage`). With
+`--no-default-features` it depends on `pure-hw` alone.
 
 ## Verification
 
@@ -87,18 +89,22 @@ by default.
 | `quirks` | T0 T1 | table count and order against `quirks.c` (146 rows, its 4 out-of-order rows kept), spot checks, bit numbers |
 | `lpm` | T0 T1 T3 | arithmetic against hand-computed `hub.c` values; proptest monotonicity; Kani: `set_sel_payload_bounds` |
 | `host::Topology`, `ctrl::EnumPolicy` | T0 T1 T3 | Kani: `route_string_nibbles`, `scheme_choice` |
-| `hub`, `enumerate` | T0 T2 | 13 scenarios against `pure-usb-model`: every speed on root ports, ep0 fix-up, SuperSpeed BOS/old scheme, devices behind an external hub (route strings, TT, hub port power), stalled descriptor retry, enable/address failures, retries exhausted, vanished host, disconnect/reconnect, over-current, strings; plus 4 against `pure-xhci-model` through `XhciHost` |
+| `hub`, `enumerate` | T0 T2 | 13 scenarios against `pure-usb-model`: every speed on root ports, ep0 fix-up, SuperSpeed BOS/old scheme, devices behind an external hub (route strings, TT, hub port power), stalled descriptor retry, enable/address failures, retries exhausted, vanished host, disconnect/reconnect, over-current, strings; the port machine: proptest of `Debounce` against Linux's step-counted loop, proptest of the attempt/power-cycle schedule, a scenario driving it by hand while another device's transfers run (`tests/host.rs`), Kani `port_machine_attempts_bounded`, `debounce_poll_within_deadline` |
 | `class::hid` | T0 T1 T2 T3 | 4 scenarios (start requests, LEDs, report → key events, transaction error → resubmit, cancel, disconnect, boot mouse); proptest over random report sequences through the model: events replay to the last report |
 | `class::storage` | T0 T1 T2 | 11 scenarios (max LUN incl. stall and `SINGLE_LUN`, INQUIRY, READ CAPACITY, READ/WRITE(10), CHECK CONDITION + REQUEST SENSE, CSW stall, zero-length CSW, data-stage stall, wrong tag and phase error → reset recovery, bogus residue → `IGNORE_RESIDUE`, unplug, short iobuf); unit tests of the CSW rules; proptest: random block I/O matches a shadow disk |
-| `xhci` | T0 T2 | 2 unit tests (PORTSC → ch11, completion codes), 6 scenarios against `pure-xhci-model` (full/high/super enumeration and configuration, bulk loopback 0..70000 bytes, stall + CLEAR_HALT, NAK timeout + cancel, disconnect and slot reuse; streams: 4 streams per endpoint from 10 spare rings, per-stream loopback served out of order, cancel across streams, free and plain bulk again, double allocation refused; isochronous: OUT packets ASAP and by frame, IN packets of 1024/1000/0/0 bytes with no halt, plain submit refused), and the QEMU scenarios below |
+| `host` contract, `DescriptorHeaders`, `common_endpoints`, `Configuration::raw` | T0 T1 T2 T3 | model scenarios: a full completion queue is `Backpressure` and nothing is lost, one transfer cancelled while the others complete, a borrowed host, raw configuration bytes walked for the HID descriptor, `Hub::irq` as `HubIrq`; proptests of `DescriptorHeaders` against `DescriptorIter` and against `cdc_parse_cdc_header`'s loop; Kani `descriptor_headers_in_range`; `Send` of the main control futures (`tests/send.rs`) |
 
-Counts: 44 unit tests (42 + 2 with `xhci`), 36 integration tests (13
-enumerate, 4 hid, 11 storage, 2 properties, 6 xhci); all pass under
-`cargo nextest run -p pure-usb -p pure-usb-model --features pure-usb/xhci`.
+Counts: 47 unit tests, 37 integration tests (13 enumerate, 4 hid, 11
+storage, 2 properties, 6 host, 1 send); all pass under `cargo nextest run
+-p pure-usb -p pure-usb-model`. (Before cohesion pass 4: 72, plus the 6 xHCI
+scenarios that now live in `pure-xhci`'s `tests/hcd.rs`.)
 
-T0: `#![forbid(unsafe_code)]`, clippy pedantic clean with and without
-`xhci`, builds for `wasm32-unknown-unknown` and `x86_64-unknown-none` (both
-with and without `xhci`). The core, the model and the simulator also build
+Future sizes (debug build, `tests/send.rs`, over `NopHal` and a host that
+answers at once): `enumerate::port_connect` 1416 bytes, `Hub::activate`
+368, `host::transfer_msg` 384. All are `Send` when the host and buffers are.
+
+T0: `#![forbid(unsafe_code)]`, clippy pedantic clean with default and no
+features, builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`. The core, the model and the simulator also build
 for `wasm32-wasip1` and run under wasmtime
 (`subsys/usb/model/examples/usb_wasm_demo.rs`: a hub with a keyboard
 and a disk behind it, INQUIRY, READ(10), one key).
@@ -106,7 +112,7 @@ and a disk behind it, INQUIRY, READ(10), one key).
 Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
 pure-usb --lib` is clean (42 tests).
 
-Kani (`scripts/kani.sh -p pure-usb`): 18 harnesses in `src/proofs.rs`, all
+Kani (`scripts/kani.sh -p pure-usb`): 21 harnesses (18 before pass 4) in `src/proofs.rs`, all
 verified (the longest about 48 s); they are listed in the table above.
 `keyboard_diff_transitions` assumes the boot layout (no 0xE0..=0xE7 usages in the key array).
 
@@ -166,19 +172,23 @@ few percent run to run.
 ## Integrating
 
 ```text
-host  = XhciHost::new(ctrl, cmd_ring, intr0, dcbaa, slot_memory, TRBS_PER_SEGMENT)   // or your HCD
+host  = xhci::hcd::XhciHost::new(ctrl, cmd_ring, intr0, dcbaa, slot_memory, TRBS_PER_SEGMENT)   // or your HCD
 root  = Hub::root(&host)
 bits  = root.activate(&mut host, hal, &cfg, &mut scratch).await?
 for each port in bits / host.take_port_changes():
     ev = root.port_event(&mut host, hal, &cfg, &mut scratch, port, pending).await?
     if ev.connect_change:
         Connect::Device(mut dev) = enumerate::port_connect(&mut root, &mut host, hal, &cfg, &mut scratch, port, ev.status, ev.change).await?
+          (or drive PortMachine::connect(now, &cfg, root.power_on_good_delay(&cfg), ev.status, ev.change)
+           yourself: Poll{at} -> port_status at `at`, Init{attempt} -> port_init, PowerOff/On -> port power)
         config = enumerate::configure::<_, _, _, 8, 16>(&mut host, hal, &cfg, &mut dev, &mut scratch).await?
         hub:      Hub::configure(..).await?.activate(..).await?  and service its ports the same way
         keyboard: k = BootInterface::probe(&config, 0)?; k.start(..).await?; k.submit(..)?
                   on completion: keyboard.report(&bytes) -> KeyEvents; resubmit_after(&status)
         disk:     s = BulkOnly::probe(&config)?; s.get_max_lun(..).await?
                   s.command(.., lun, &cdb, Data::In(seg)).await? -> CommandStatus
+data path: match host.poll(hal) { Polled::Backpressure => take every completion, then poll again, .. }
+halted endpoint (Stall): enumerate::clear_halt(..); (TransactionError/Babble): host.reset_endpoint(..)
 ```
 
 ## Known gaps
@@ -191,17 +201,8 @@ for each port in bits / host.take_port_changes():
   data phase" CSW check (it needs to read the data buffer).
 * The full HID report-descriptor parser: only boot-protocol devices are
   driven.
-* xHCI glue: one polled interrupter; transfer rings use
-  `NO_SOFT_RETRY` (a transaction error halts and is reported rather than
-  soft-retried); `reset_endpoint` on an endpoint that is not halted does
-  not reset the data toggle; command waits use `pure-xhci`'s command
-  timeout rather than the core's bound; no external hub has been run over
-  xHCI (only over the model); a full 64-entry completion queue drops and
-  counts (`dropped_completions`). Streams use primary Stream Context Arrays
-  only (no secondary arrays), sized from the device's spare `SlotMemory`
-  rings, which must be contiguous; isochronous TDs are one packet
-  (service interval) each, with no Block Event Interrupt batching and no
-  `XHCI_AVOID_BEI`/AMD PLL quirks; an isochronous error in the middle of a
-  multi-TRB TD completes the TD at once (Linux waits for the final
-  event); frame numbers are honoured only with HCCPARAMS1.CFC.
+* Hub port handling: only `hub_port_connect` (debounce and attempts) is
+  a sync machine; `hub_port_reset`'s wait loop and `port_init` stay
+  `async` (they are one device's sequence of requests).
+* The xHCI host's gaps are in `pure-xhci`'s README.
 * No T4 (trace equivalence with Linux) yet.

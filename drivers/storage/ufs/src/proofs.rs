@@ -7,8 +7,9 @@
 
 use hw::BusAddr;
 
-use crate::eh::{ErrorState, Plan, UicErrors, uic_err};
-use crate::queue::{Outcome, Tag, TagSet, outcome};
+use crate::eh::{ErrorState, Escalation, UicErrors, uic_err};
+use crate::irq::{CONTROL_PATH_BITS, Irq};
+use crate::queue::{Outcome, Tag, Tags, outcome};
 use crate::quirks::Quirks;
 use crate::regs::{self, Cap};
 use crate::ucd::{index_of, ucd_size};
@@ -295,26 +296,26 @@ fn error_plan() {
     let queued = s.record(is, Some(&u), kani::any(), false);
     if is & regs::INT_FATAL_ERRORS != 0 {
         assert!(queued);
-        assert_eq!(s.plan(), Plan::Reset);
+        assert_eq!(s.next_step(), Escalation::Reset);
     }
     if !queued {
         assert_eq!(s, before);
     }
-    match s.plan() {
-        Plan::Nothing => assert!(!s.pending()),
-        Plan::Abort { .. } => assert!(!s.needs_reset_now() && s.pending()),
-        Plan::Reset => assert!(s.pending()),
+    match s.next_step() {
+        Escalation::Nothing => assert!(!s.pending()),
+        Escalation::Abort { .. } => assert!(!s.needs_reset_now() && s.pending()),
+        Escalation::Reset => assert!(s.pending()),
     }
 }
 
-/// `TagSet` iteration yields exactly the members, ascending.
+/// `Tags` iteration yields exactly the members, ascending.
 #[kani::proof]
 #[kani::unwind(18)]
 fn tag_set_iterates_members() {
     let base: u8 = kani::any();
     let mask: u16 = kani::any();
     kani::assume(u16::from(base) + 16 <= 256);
-    let s = TagSet {
+    let s = Tags {
         base,
         mask: u64::from(mask),
     };
@@ -327,6 +328,28 @@ fn tag_set_iterates_members() {
         n += 1;
     }
     assert_eq!(n, mask.count_ones());
+}
+
+/// An interrupt's classification: errors are exactly `UFSHCD_ERROR_MASK`
+/// bits, the bits the IRQ side leaves for the control path are exactly
+/// the UIC command and power-mode bits, and an all-ones read (a departed
+/// controller) is recognised.
+#[kani::proof]
+fn irq_classification() {
+    let is: u32 = kani::any();
+    let irq = Irq {
+        is: regs::Intr(is),
+        uic: None,
+    };
+    assert_eq!(irq.errors(), is & regs::UFSHCD_ERROR_MASK != 0);
+    assert_eq!(irq.uic_event(), is & CONTROL_PATH_BITS != 0);
+    assert_eq!(
+        CONTROL_PATH_BITS,
+        regs::UIC_COMMAND_COMPL | regs::UIC_POWER_MODE | regs::UFSHCD_UIC_HIBERN8_MASK
+    );
+    assert!(CONTROL_PATH_BITS & regs::UFSHCD_ERROR_MASK == 0);
+    assert_eq!(irq.is_gone(), is == u32::MAX);
+    assert_eq!(irq.is_empty(), is == 0);
 }
 
 /// Query requests round-trip their fields, the data segment length is set

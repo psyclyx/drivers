@@ -1,14 +1,15 @@
 //! Fault injection: every bounded wait reports what it waited for, a
-//! vanished device is `ControllerGone`, `SYSErr` leads to recovery, and a
+//! vanished device is `Gone`, `SYSErr` leads to recovery, and a
 //! failed sequence leaves the controller `Failed` until reset.
 
 mod common;
 
 use common::*;
-use hw::PciConfig;
+use hw::pci::{PCI_STATUS, PciKey};
+use hw::{PciConfig, PciId};
 use r8169::ctrl::{Config, State};
 use r8169::wire::TxOpts;
-use r8169::{Error, PciId, Timeouts, Wait};
+use r8169::{Error, Timeouts, Wait};
 use r8169_model::{Chip, Fault};
 
 fn waited_for(r: Result<impl core::fmt::Debug, Error>) -> Wait {
@@ -28,7 +29,7 @@ fn chip_reset_that_never_completes() {
     // Bounded by Linux's rtl_loop_wait_low(.., 100, 100): 10 ms.
     let took = sim.now().since(t0);
     assert!(
-        took >= Timeouts::LINUX.chip_reset && took < Timeouts::LINUX.chip_reset * 2,
+        took >= Timeouts::LINUX.chip_reset.limit && took < Timeouts::LINUX.chip_reset.limit * 2,
         "{took:?}"
     );
     let e = sim.run(ctrl.reset(&sim)).unwrap_err();
@@ -97,9 +98,9 @@ fn indirect_windows_that_never_answer() {
 
     // CSI: the ASPM entry latency when extended config space is not reachable.
     let pci = pci_for(Chip::Rtl8168h);
-    let mut config = Config::for_pci_config(&pci).unwrap();
+    let mut config = Config::for_pci(PciKey::read_from(&pci)).unwrap();
     config.ext_cfg_space = false;
-    let (sim, mut ctrl) = world_with(model(Chip::Rtl8168h), &config);
+    let (sim, mut ctrl) = world_with(model(Chip::Rtl8168h), config);
     bring_up(&sim, &mut ctrl);
     let (mut tx, mut rx) = rings(&sim, &ctrl, RING);
     sim.with_device(|m, _| m.inject(Fault::CsiNeverDone));
@@ -150,9 +151,9 @@ fn cleanup_resets_even_when_the_fifo_never_drains() {
     assert_eq!(l.sim.with_device(|m, _| m.resets), before + 1);
     assert!(
         l.sim
-            .logs()
+            .events()
             .iter()
-            .any(|(_, s)| s.starts_with("r8169: ") && s.contains("resetting anyway"))
+            .any(|s| s.starts_with("r8169: ignored Quiesce"))
     );
 }
 
@@ -160,42 +161,33 @@ fn cleanup_resets_even_when_the_fifo_never_drains() {
 fn vanished_device() {
     let mut l = live(model(Chip::Rtl8168h));
     l.sim.with_device(|m, _| m.vanish());
-    assert!(matches!(
-        l.ctrl.handle_irq(&l.sim),
-        Err(Error::ControllerGone)
-    ));
+    assert!(irq(&l.ctrl).take_irq().gone);
     assert!(matches!(
         l.sim.run(l.ctrl.check_link(&l.sim)),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     ));
-    assert!(matches!(
-        l.sim.run(l.ctrl.reset(&l.sim)),
-        Err(Error::ControllerGone)
-    ));
+    assert!(matches!(l.sim.run(l.ctrl.reset(&l.sim)), Err(Error::Gone)));
     // A transmit never completes; the data path does not wait.
     let (_b, h) = l.transmit(&test_frame(60), TxOpts::default());
     assert!(!l.tx.reclaim(&l.sim, &h));
     // And a fresh attach refuses.
     let sim = sim::Sim::new(
         r8169_model::R8169Model::new(model(Chip::Rtl8168h)),
-        sim::BusAddr(0),
+        sim::DMA_BASE,
     );
     sim.with_device(|m, _| m.vanish());
-    let cfg = Config::for_pci(PciId::new(0x10ec, 0x8168), None).unwrap();
-    assert!(matches!(
-        Ctrl::new(sim.mmio(), cfg),
-        Err(Error::ControllerGone)
-    ));
+    let cfg = Config::for_pci(PciKey::new(PciId::new(0x10ec, 0x8168))).unwrap();
+    assert!(matches!(Ctrl::new(sim.mmio(), cfg), Err(Error::Gone)));
 }
 
 #[test]
 fn sys_err_on_8169_is_a_pci_error_and_recovers() {
     let mut l = live(model(Chip::Rtl8169sc));
     l.sim.with_device(|m, _| m.inject(Fault::SysErr));
-    let ev = l.ctrl.handle_irq(&l.sim).unwrap();
+    let ev = irq(&l.ctrl).take_irq();
     assert!(ev.ours && ev.pci_error);
     // rtl8169_pcierr_interrupt(): clear PCI_STATUS, reset.
-    l.pci.write16(r8169::pcie::PCI_STATUS, 0x2000);
+    l.pci.write16(PCI_STATUS, 0x2000);
     let _ = r8169::pcie::status_get_and_clear_errors(&l.pci);
     let resets = l.sim.with_device(|m, _| m.resets);
     l.sim
@@ -210,11 +202,11 @@ fn sys_err_on_8169_is_a_pci_error_and_recovers() {
     let (_b, h) = l.transmit(&test_frame(60), TxOpts::default());
     assert!(l.tx.reclaim(&l.sim, &h));
     // On an 8168 SYSErr is neither unmasked nor a PCI error.
-    let mut l = live(model(Chip::Rtl8168h));
+    let l = live(model(Chip::Rtl8168h));
     // Acknowledge the LinkChg left from bring-up.
-    let _ = l.ctrl.handle_irq(&l.sim);
-    l.ctrl.irq_enable(&l.sim);
+    let _ = irq(&l.ctrl).take_irq();
+    l.ctrl.irq_enable();
     l.sim.with_device(|m, _| m.inject(Fault::SysErr));
-    let ev = l.ctrl.handle_irq(&l.sim).unwrap();
+    let ev = irq(&l.ctrl).take_irq();
     assert!(!ev.ours && !ev.pci_error);
 }

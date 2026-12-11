@@ -13,8 +13,8 @@
 
 use core::fmt;
 
-use hw::PciId;
 use hw::{PciConfig, PortWindow, hal::block_on};
+use hw::{PciId, PciKey};
 use i2c::{Addr, Client, ReadWrite};
 use i2c_i801::{Config, Controller, SmbusBar};
 
@@ -45,7 +45,7 @@ pub fn spd_eeprom(ctx: &mut Ctx) -> Result {
         skip!("no ICH9 SMBus on the bus");
     };
     let fcfg = FunctionConfig::new(&ctx.cfg, func.bdf);
-    let Some(cfg) = Config::for_pci_config(&fcfg) else {
+    let Some(cfg) = Config::for_pci(PciKey::read_from(&fcfg)) else {
         fail!("i2c-i801 would not bind {}", func.bdf);
     };
     let port = match SmbusBar::read_from(&fcfg) {

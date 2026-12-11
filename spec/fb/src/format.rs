@@ -243,6 +243,13 @@ const TABLE: [FormatInfo; Format::ALL.len()] = [
     ),
 ];
 
+/// The format's fourcc as `%p4cc` prints it (`XR24 little-endian (0x34325258)`).
+impl core::fmt::Display for Format {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.fourcc(), f)
+    }
+}
+
 impl Format {
     /// Every format, in declaration order.
     pub const ALL: [Format; 24] = [

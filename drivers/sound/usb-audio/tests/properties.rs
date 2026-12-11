@@ -31,10 +31,10 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
     /// Corrupting any bytes of a real descriptor set never panics the
-    /// configuration parser or the function probe, and what the probe
+    /// configuration parser or the function parse, and what the parse
     /// accepts is self-consistent.
     #[test]
-    fn probe_total_on_corruption(which: bool, edits in proptest::collection::vec((any::<usize>(), any::<u8>()), 1..12)) {
+    fn parse_total_on_corruption(which: bool, edits in proptest::collection::vec((any::<usize>(), any::<u8>()), 1..12)) {
         let (mut blob, speed) = blobs()[usize::from(which)].clone();
         for (i, b) in edits {
             let n = blob.len();
@@ -46,7 +46,7 @@ proptest! {
         let ctx = ParseContext::new(speed, 0x0200);
         let Ok(config) = Configuration::<8, 16>::parse(&blob[..], blob.len(), ctx) else { return Ok(()); };
         let info = DeviceInfo { speed, id: UsbId::new(0x1234, 0x5678), quirks: AudioQuirks::NONE };
-        if let Ok(f) = AudioFunction::probe(&config, &blob[..], info, 0) {
+        if let Ok(f) = AudioFunction::parse(&config, info, 0) {
             prop_assert!(!f.formats().is_empty());
             for fmt in f.formats() {
                 prop_assert!(fmt.channels >= 1);
@@ -70,7 +70,7 @@ proptest! {
     #[test]
     fn playback_delivers_committed_frames(ring_frames in 48u32..700, depth in 1u16..10, chunk in 1u32..200, ms in 10usize..60) {
         let mut w = uac1_world();
-        let mut audio = w.probe(audio_config()).unwrap();
+        let mut audio = w.controller().unwrap();
         let sim = w.sim.clone();
         sim.run(audio.bind(&mut w.bus())).unwrap();
         let o = sim.run(audio.open(&mut w.bus(), Request {

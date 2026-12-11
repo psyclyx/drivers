@@ -49,15 +49,15 @@ fn main() {
     println!(
         "one-shot 0x7fff: count after 1 ms {:#06x}, OUT {}",
         pit.read_count(Channel::Ch0),
-        sim.with_device(|m, _| m.out(Channel::Ch0))
+        sim.with_device(|m, cx| m.out(cx.now(), Channel::Ch0))
     );
 
     // pit_calibrate_tsc against a fake 1 GHz TSC (virtual nanoseconds).
-    sim.with_device(|m, _| m.set_gate2(true));
+    sim.with_device(|m, cx| m.set_gate2(cx.now(), true));
     let latch2 = pit.channel2_oneshot_ms(10).expect("10 ms fits");
     let tsc = || sim.now().as_nanos();
     let mut s = PitSamples::start(tsc());
-    while !sim.with_device(|m, _| m.out(Channel::Ch2)) {
+    while !sim.with_device(|m, cx| m.out(cx.now(), Channel::Ch2)) {
         sim.run(sim.sleep(Duration::from_micros(5)));
         s.sample(tsc());
     }

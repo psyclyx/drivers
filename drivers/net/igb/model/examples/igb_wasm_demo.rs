@@ -8,18 +8,22 @@
 //!     cargo build -p pure-igb-model --example igb_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/igb_wasm_demo.wasm
 
+use hw::PciKey;
 use hw::Segment;
 use igb::ctrl::{Config, Controller, LinkEvent, RxMode};
 use igb::irq::IntMode;
 use igb::rx::{Rx, RxQueue};
 use igb::tx::{TxFlags, TxQueue};
 use igb_model::{Fault, IgbModel, ModelConfig, pci_config};
-use sim::{BusAddr, DmaBuffer, Instant, Sim};
+use sim::{DmaBuffer, Instant, Sim, SimDma, SimMmio};
 
 const RING: u32 = 64;
 const BUF: usize = 2048;
 
 type S = Sim<IgbModel>;
+type Mm = SimMmio<IgbModel>;
+type Dma = SimDma<IgbModel>;
+type Ctl = Controller<Mm>;
 
 fn mac_str(m: &[u8]) -> String {
     m.iter()
@@ -28,8 +32,8 @@ fn mac_str(m: &[u8]) -> String {
         .join(":")
 }
 
-fn rings(sim: &S, ctrl: &Controller<S>) -> (TxQueue<S>, RxQueue<S>) {
-    let bytes = Controller::<S>::ring_bytes(RING);
+fn rings(sim: &S, ctrl: &Ctl) -> (TxQueue<Mm, Dma>, RxQueue<Mm, Dma>) {
+    let bytes = Ctl::ring_bytes(RING);
     let tx = TxQueue::new(sim.alloc(bytes, 4096), ctrl.mmio_handle(), 0, RING).expect("tx ring");
     let rx = RxQueue::new(
         sim.alloc(bytes, 4096),
@@ -42,13 +46,13 @@ fn rings(sim: &S, ctrl: &Controller<S>) -> (TxQueue<S>, RxQueue<S>) {
     (tx, rx)
 }
 
-fn bring_up_link(sim: &S, ctrl: &mut Controller<S>) {
+fn bring_up_link(sim: &S, ctrl: &mut Ctl) {
     for _ in 0..100 {
-        if let LinkEvent::Up { speed, duplex } = sim.run(ctrl.watchdog(sim)).expect("watchdog") {
+        if let LinkEvent::Up { speed, duplex } = sim.run(ctrl.watchdog(sim)).expect("watchdog").0 {
             println!(
                 "link up: {} Mbps {duplex:?}, flow control {:?}, at {:?} virtual",
                 speed.mbps(),
-                ctrl.mac().fc.current_mode,
+                ctrl.mac().fc.current,
                 sim.now().since(Instant::ZERO)
             );
             return;
@@ -61,11 +65,11 @@ fn bring_up_link(sim: &S, ctrl: &mut Controller<S>) {
 fn main() {
     let model = ModelConfig::default();
     let pci = pci_config(&model);
-    let sim = Sim::new(IgbModel::new(model), BusAddr(0x1000_0000));
+    let sim = Sim::new(IgbModel::new(model), sim::DMA_BASE);
     sim.set_tracing(false);
 
     // probe
-    let mut cfg = Config::for_pci_config(&pci).expect("82576 is in igb_pci_tbl");
+    let mut cfg = Config::for_pci(PciKey::read_from(&pci)).expect("82576 is in igb_pci_tbl");
     cfg.int_mode = IntMode::Legacy;
     let mut ctrl = Controller::new(sim.mmio(), cfg).expect("attach");
     ctrl.init_pci(&pci);
@@ -126,7 +130,9 @@ fn main() {
         *b = i as u8;
     }
     assert!(sim.with_device(|m, bus| m.inject_frame(bus, &reply)));
-    let ev = ctrl.handle_icr(&sim);
+    let irq = ctrl.irq_handle();
+    let ev = irq.take_irq();
+    ctrl.on_irq(ev);
     match rx.receive(&sim) {
         Some(Rx::Frame(f)) => {
             let mut got = vec![0u8; usize::from(f.len)];
@@ -144,7 +150,7 @@ fn main() {
         }
         other => panic!("unexpected {other:?}"),
     }
-    ctrl.rearm_queue(&sim, 1);
+    irq.rearm_queue(1);
 
     // A fault: the Tx engine stops; the frame is never written back. The
     // caller's timer notices and does what igb_reset_task() does.

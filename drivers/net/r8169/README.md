@@ -23,20 +23,22 @@ not run on silicon.
 
 | Implemented | Where |
 |-------------|-------|
-| Register map with Linux names (`enum rtl_registers`, `rtl8168_8101_registers`, `rtl8168_registers`, `rtl8125_registers`, `rtl_register_content`) as `Reg` consts and `bitfield!` types | `regs.rs` |
+| Register map with Linux names (`enum rtl_registers`, `rtl8168_8101_registers`, `rtl8168_registers`, `rtl8125_registers`, `rtl_register_content`) as one `hw::regs!` map (`R8169`, interrupt masks marked `unordered`; the model imports it) and `bitfield!` types | `regs.rs` |
+| What each chip version does: one `const` behaviour row per `mac_version` (47 rows; quiesce, FIFO-empty wait, probe-time init, jumbo bits and read request, `RxConfig`, exit-L1, D3 PLL, EEE timer, ASPM/CLKREQ/L1.2/LTR, link-change patch, MAC address source, DASH, coalescing block, the `rtl_hw_start_*` and `*_hw_phy_config` programs) | `chip.rs` |
 | Tx/Rx descriptors (default and RTL8127 RSS layouts), csum v1/v2 and TSO encodings, VLAN tags, `rtl_rx()`'s verdict, `rtl8169_rx_csum()`, the tally counter block (`ByteSource`) | `wire/` |
 | Tx ring: a `hw::DescRing` kicked through `TxPoll.NPQ` / `TxPoll_8125` (`rtl8169_start_xmit()`, `rtl8169_tx_map()`, `rtl8169_doorbell()`), `DescOwn`-last publication, in-order handle reclaim and `rtl_tx()`'s per-slot walk, the "8168 hack" re-poll, stop/wake thresholds | `tx.rs` |
 | Rx ring: Linux's `cur_rx` ring (no tail register): post with the `dma_wmb()` before `DescOwn`, receive with `dma_rmb()` after, `rtl8169_rx_desc_reset()` | `rx.rs` |
-| Interrupts: 16-bit, 32-bit 8125 and vector-mapped registers, `rtl8169_interrupt()`'s decode, `rtl_coalesce_info`/`rtl_get_coalesce()`/`rtl_set_coalesce()` as pure functions | `irq.rs` |
-| `rtl_set_rx_mode()`, `ether_crc()` hash, `rtl_rar_set()`/`rtl_rar_exgmac_set()` words, `PHYstatus` decode | `mac.rs` |
+| Interrupts: the interrupt context's `IrqHandle` (`take_irq`: no `hal`, no driver state), 16-bit, 32-bit 8125 and vector-mapped registers, `rtl8169_interrupt()`'s decode, `rtl_coalesce_info`/`rtl_get_coalesce()`/`rtl_set_coalesce()` as pure functions | `irq.rs` |
+| `rtl_set_rx_mode()`, the `eth::crc::ether_crc()` hash, `rtl_rar_set()`/`rtl_rar_exgmac_set()` words, `PHYstatus` decode | `mac.rs` |
 | Indirect windows: ERI, MAC OCP, GPHY OCP, 8168dp OCP, 8168ep OCP-over-ERI, EPHY, CSI, e-fuse, `PHYAR`, the 8168dp MDIO gate, the 8127 SerDes window | `access.rs` |
 | PHY access dispatch (`rtl_writephy()`), `ocp_base` paging, phylib helpers (`phy_modify_paged()`, `r8168d/g_phy_param()`, `rtl8125_phy_param()`, MMD), soft reset, power | `phy.rs` |
 | Every `*_hw_phy_config()` (43 versions) as a `const` table, run by one interpreter | `phy_config.rs` |
 | Every `rtl_hw_start_*()` (`hw_configs[]`) as a `const` table, the `ephy_info` tables, FIFO/pause/ASPM latency/CLKREQ/LTR/exit-L1 helpers, the FIFO-empty waits | `hw_start.rs` |
 | `r8169_firmware.c`: format check, `rtl_fw_data_ok()`, the interpreter as a step function | `fw.rs` |
-| PCI configuration space: CLKREQ, `pcie_set_readrq()`, ASPM latency, `PCI_STATUS` errors, 8169 latency/cache line | `pcie.rs` |
-| Control path: `Controller` (`new` only reads), `reset`, DASH `driver_start`/`driver_stop`, MAC address, `init_phy`, `up`, `hw_start`, `cleanup`, `recover`, `down`, features, filters, coalescing, `handle_irq`, `check_link` (+ `rtl_link_chg_patch()`), tally counters | `ctrl.rs`, `ctx.rs` |
-| `rtl_chip_infos` (54 rows + extended), `rtl8169_pci_tbl` (22 rows), `enum mac_version` and the family predicates | `quirks.rs` |
+| PCI configuration space (the PCIe capability through `hw::pci::pcie`): CLKREQ, `pcie_set_readrq()`, bus mastering, ASPM latency, `PCI_STATUS` errors, 8169 latency/cache line | `pcie.rs` |
+| Control path: `Controller` (`new` only reads), `reset`, DASH `driver_start`/`driver_stop`, MAC address, `init_phy`, `up`, `hw_start`, `cleanup`, `recover`, `down`, features, filters, coalescing, `irq_handle`, `check_link` (+ `rtl_link_chg_patch()`), tally counters; `Timeouts` as `hw::Bound`s | `ctrl.rs`, `ctx.rs` |
+| `rtl_chip_infos` (54 rows + extended), `rtl8169_pci_tbl` (22 rows, `quirks_for(PciKey)`), `enum mac_version` | `quirks.rs` |
+| Errors as an `hw::errors!` vocabulary (`Wait`, `Invalid`, `Unsupported`; the device reports no faults of its own) | `error.rs` |
 
 ### Linux files covered
 
@@ -63,12 +65,27 @@ not run on silicon.
 
 ## Layout and ownership
 
-The caller owns three values and synchronises them as it likes:
+The caller owns four values and synchronises them as it likes; each is
+generic over only what it touches (`M: Mmio`, `D: DmaBuffer`), and each
+method asks for only the effects it uses (`Sleep + Diag` to wait and log,
+`Barrier` to fence, nothing to take an interrupt):
 
-* `Controller<H>`: registers, chip identity, `Phy` (with `ocp_base`), the
-  `CPlusCmd` shadow, the receive filter, link and lifecycle state. One task.
-* `TxQueue<H>`: Tx descriptor memory plus a register handle for `TxPoll`.
-* `RxQueue<D>`: Rx descriptor memory and `cur_rx`; touches no register.
+* `Controller<M>`: registers, chip identity and behaviour row, `Phy` (with
+  `ocp_base`), the `CPlusCmd` shadow, the receive filter, link and
+  lifecycle state (`State` is `hw::Staged`; transitions are
+  `Event::Entered`). One task.
+* `TxQueue<D, M>`: Tx descriptor memory plus a register handle for `TxPoll`;
+  `into_buffers` gives both back.
+* `RxQueue<D>`: Rx descriptor memory and `cur_rx`; touches no register;
+  `into_buffer` gives it back.
+* `IrqHandle<M>`: a register handle and the interrupt masks fixed at
+  attach; `take_irq(&self) -> Irq` reads, masks and acknowledges. An
+  interrupt handler owns it while a control operation holds the controller.
+
+Sizes of the main control futures (debug build, over a 4 KiB `Mmio`,
+`NopHal`, `HostDma`; `tests/bringup.rs::control_futures_are_send`, which
+also checks they are `Send` when the caller's types are): `reset` 768 B,
+`check_link` 600 B, `dump_counters` 296 B, `down` 744 B, `up` 1296 B.
 
 The queues share no state with each other; the controller methods that
 reset or program the rings take them by reference. Fences are the driver's:
@@ -82,17 +99,19 @@ another, Rx `DescOwn` after one, and every descriptor read after seeing
 |-----------|------|-----|
 | `wire/` codecs | T3 | Kani: Tx/Rx descriptors round-trip for all values, the read form is device-owned with the full size and `RingEnd` as asked (`tx_desc_roundtrip`, `rx_desc_roundtrip_and_read_form`); `tx_opts1` field independence (`tx_opts1_fields`); the offload encoding never touches ring bits and refuses exactly the unencodable (`tx_offload_encoding`); `rtl_rx()` verdict consistency for both layouts (`rx_verdict_consistent`, `rx_verdict_rss_consistent`); proptests for the same plus counters |
 | Indirect windows | T3 + T2 | Kani: OCP command word and `rtl_ocp_reg_failure()` (`ocp_command_word`), GPHY OCP address mapping (`gphy_ocp_address_mapping`), SerDes address (`sds_address_fields`); scenario tests drive ERI, MAC/GPHY OCP, `PHYAR`, EPHY and CSI against the model, and each window's "flag never flips" fault |
+| `chip` behaviour rows | T3 | Kani: one row per version, found by `Chip::of`, sorted (`chip_row_lookup`); the columns Linux derives from one range agree on every row (`chip_columns_agree`); unit test: every column against the range or `switch` it replaced |
 | `quirks` chip lookup | T3 | Kani: `rtl8169_get_chip_version()` returns the first matching row (or its 100 Mbit substitute), nothing when none matches (`chip_lookup_is_first_match`); unit tests against `rtl_init_one` cases |
-| `irq`, `mac`, `pcie`, `ctrl` pure decisions | T3 | Kani: legacy masks fit 16 bits and `SYSErr` is unmasked only on 8169 (`irq_mask_fits_its_register`), coalesce scale choice (`coalesce_scale_covers_request`), address words (`rar_words_roundtrip`), `PCI_EXP_DEVCTL_READRQ` (`readrq_field`), feature bits stay local (`feature_bits_are_local`); proptests: coalesce encode/decode, `ether_crc` against an independent formulation |
+| `irq`, `mac`, `pcie`, `ctrl` pure decisions | T3 | Kani: legacy masks fit 16 bits and `SYSErr` is unmasked only on 8169 (`irq_mask_fits_its_register`), coalesce scale choice (`coalesce_scale_covers_request`), address words (`rar_words_roundtrip`), the read request code (`hw::pci::pcie::readrq_code`, `readrq_field`), feature bits stay local (`feature_bits_are_local`); proptests: coalesce encode/decode, the multicast hash (`eth::crc::ether_crc`, itself checked in `eth` against an MSB-first model) against an independent formulation |
 | `fw` | T3 | Kani: action encode/decode, `rlen_word` (`fw_action_and_rlen`); proptest: any validated program runs to completion in bounded steps; unit tests against `rtl_fw_data_ok`/`rtl_fw_write_firmware` |
 | `phy_config`, `hw_start` tables | T1 | Unit tests: every version has Linux's table (or Linux's `NULL`), row counts; `RTL8127A_1` was diffed statement by statement against Linux |
+| `regs` map | T1 | Unit test: the map names `ChipCmd`, `TxPoll`, `TxPoll_8125`, `PHYstatus`; only the interrupt masks are `unordered` |
 | `TxQueue`, `RxQueue` | T2 | Scenario tests on all three model chips: single and scattered frames, offload bits as the device sees them (v1 and v2), ring wrap 3x in both directions with indices agreeing with the device's, ring full, Rx exhaustion (`RxOverflow`) and recovery, CRC errors with and without `RXALL`, checksum verdicts, VLAN stripping, a lost `TxPoll` recovered by the re-poll; a proptest of arbitrary frame splits |
 | `Controller` | T2 | Scenario tests: attach writes nothing; reset order (`RxConfig` before `CmdReset`), 8168g/8125 hw init; MAC address from ERI / `MAC0_BKP` / `MAC0` and `Cfg9346` locking (the model counts locked writes: zero); `rtl_hw_start` register values, ring address order, PCI fixups; link down/up through `LinkChg`; multicast hash checked by an independent model hash on both MAR byte orders; coalescing; features; tally counters; down/up cycles; PHY firmware applied |
-| Fault handling | T2 | `CmdReset` never clears (bounded at Linux's 10 ms), FIFO never empty and link list never ready at reset, ERI/GPHY OCP/`PHYAR`/EPHY/CSI never answer, PHY reset stuck, counters stuck, FIFO never empty during `down` (logged, reset anyway, as Linux), vanished device everywhere, 8169 `SYSErr` -> recover; `Failed` state until reset |
+| Fault handling | T2 | `CmdReset` never clears (bounded at Linux's 10 ms), FIFO never empty and link list never ready at reset, ERI/GPHY OCP/`PHYAR`/EPHY/CSI never answer, PHY reset stuck, counters stuck, FIFO never empty during `down` (`Event::Ignored`, reset anyway, as Linux), vanished device everywhere, 8169 `SYSErr` -> recover; `Failed` state until reset |
 | Whole stack | T2+ | `r8169_wasm_demo` under `wasmtime` for all three chips |
 
-Counts: 38 unit tests (8 proptests), 28 scenario tests (1 proptest) and 2
-model tests; 16 Kani harnesses (`scripts/kani.sh -p pure-r8169`). No QEMU
+Counts: 40 unit tests (8 proptests), 29 scenario tests (1 proptest) and 2
+model tests; 18 Kani harnesses (`scripts/kani.sh -p pure-r8169`). No QEMU
 (no device to emulate against).
 
 ## Performance
@@ -113,14 +132,15 @@ running on the machine):
 
 ## Integrating
 
-See the "Wiring it into a kernel" block in `src/lib.rs`. In short: `Config::
-for_pci_config(&pci)`, `Controller::new(bar, cfg)`, `reset`,
+See the "Wiring it into a kernel" block in `src/lib.rs`. In short:
+`Config::for_pci(PciKey::read_from(&pci))`, `Controller::new(bar, cfg)`, `reset`,
 `read_mac_addr` (+ a random address if `None`) and `set_mac_addr`; at open
 build the rings, `rx.fill`, `up(hal, &pci, fw, &mut tx, &mut rx)`; in the
-interrupt `handle_irq` (masks and acks), `check_link` on `link_change`,
-poll the rings, `irq_enable`; `recover` after `pci_error`, a Tx timeout or
+interrupt `irq.take_irq()` on the `IrqHandle` (masks and acks; no `hal`),
+`check_link` on `link_change` from the control context, poll the rings,
+`irq.enable()`; `recover` after `pci_error`, a Tx timeout or
 a control-path timeout; `down` at close. PHY firmware is optional:
-`Firmware::parse(blob, ctrl.chip().fw_name?)`, as Linux's
+`Firmware::parse(blob, ctrl.chip_info().fw_name?)`, as Linux's
 `request_firmware()`; without it the firmware step is skipped as Linux
 skips it.
 
@@ -133,8 +153,22 @@ skips it.
   the model author's reading.
 * Linux continues after most timed-out `rtl_loop_wait_*()` calls; this crate
   returns `Error::Timeout` and marks the controller `Failed`, except in
-  `cleanup` where a quiesce timeout is logged and the reset goes ahead, as in
+  `cleanup` where a quiesce timeout is reported through `hw::ignore`
+  (`Event::Ignored` under `Wait::Quiesce`) and the reset goes ahead, as in
   Linux.
+* The DASH handshakes wait on a probe that is itself an indirect-window
+  transaction (asynchronous), which `hw::wait::until` cannot take; a local
+  `until_async` with the same `Bound` does it and reports no
+  `Event::Waited` of its own (the inner transactions' waits do).
+* Five single-version checks remain as Linux writes them, each one line:
+  the Gigabyte RTL8110SCd board fixup (`VER_05` and a subsystem id), the
+  8117 OOB base and the 8168dp OCP status register inside the ERI/OCP
+  protocols (`access.rs`), and the `VER_34` ERI copy and `VER_40` suspend
+  quirk are behaviour-row columns; every `switch`/range ladder is a row
+  column.
+* Rings have no 256-descriptor ceiling any more: the ring end is a
+  descriptor bit (`RingEnd`), so any size of at least 2 the caller's memory
+  holds works; `NUM_TX_DESC`/`NUM_RX_DESC` remain as Linux's defaults.
 * `fw.rs`: a blob that loops without touching hardware (Linux would spin in
   the kernel) is abandoned after `4 * len + 4` effect-free actions with
   `FwError::OutOfRange`.

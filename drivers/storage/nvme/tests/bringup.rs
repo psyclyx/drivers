@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use core::time::Duration;
 use nvme::ctrl::{Config, Health, State};
-use nvme::error::{Error, Unsupported, Wait};
+use nvme::error::{Error, Fault, Invalid, Unsupported, Wait};
 use nvme::quirks::{PciId, Quirks};
 use nvme::regs::{self, Cc, Csts};
 use nvme::wire::admin::{CreateSq, QueuePriority, opcode as admin_op};
@@ -67,10 +67,9 @@ fn full_bring_up_to_io_queues() {
         }
     );
     // Every doorbell write is preceded by a DmaWrite fence.
-    for (i, a) in trace.iter().enumerate() {
-        if let Access::Write { offset, .. } = a
-            && *offset == regs::sq_tail_doorbell(0, 0).offset
-        {
+    let db = regs::sq_tail_doorbell(0, 0).offset;
+    for i in 0..trace.len() {
+        if sim::trace::find_write(&trace[i..=i], db, |_| true).is_some() {
             assert_eq!(trace[i - 1], Access::Fence(sim::Fence::DmaWrite), "at {i}");
         }
     }
@@ -104,8 +103,8 @@ fn page_size_outside_cap_range_is_rejected() {
         mpsmin: 1, // 8 KiB minimum
         ..ModelConfig::default()
     };
-    let sim = sim::Sim::new(nvme_model::NvmeModel::new(cfg), sim::BusAddr(0x1000_0000));
-    let r = attach(&sim, Config::for_pci(QEMU_ID));
+    let sim = sim::Sim::new(nvme_model::NvmeModel::new(cfg), sim::DMA_BASE);
+    let r = attach(&sim, config());
     assert!(matches!(
         r,
         Err(Error::Unsupported(Unsupported::PageSize {
@@ -117,7 +116,7 @@ fn page_size_outside_cap_range_is_rejected() {
     // A 64 KiB host page is accepted: CC.MPS = 4.
     let cfg = Config {
         page_shift: 16,
-        ..Config::for_pci(QEMU_ID)
+        ..config()
     };
     let mut ctrl = attach(&sim, cfg).unwrap();
     sim.run(ctrl.enable(&sim)).unwrap();
@@ -131,12 +130,9 @@ fn vanished_controller_is_reported() {
     sim.with_device(|m, _| m.vanish());
     assert_eq!(ctrl.health(), Health::Gone);
     assert!(ctrl.needs_reset());
-    assert_eq!(sim.run(ctrl.enable(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(ctrl.enable(&sim)), Err(Error::Gone));
     assert_eq!(ctrl.state(), State::Failed);
-    assert!(matches!(
-        attach(&sim, Config::for_pci(QEMU_ID)),
-        Err(Error::ControllerGone)
-    ));
+    assert!(matches!(attach(&sim, config()), Err(Error::Gone)));
 }
 
 #[test]
@@ -185,7 +181,7 @@ fn ready_timeout_follows_cap_to_and_crto() {
 fn delay_before_chk_rdy_quirk_waits_2300ms() {
     let cfg = Config {
         quirks: Quirks::DELAY_BEFORE_CHK_RDY,
-        ..Config::for_pci(QEMU_ID)
+        ..config()
     };
     let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     let t0 = sim.now();
@@ -204,10 +200,7 @@ fn medium_prio_sq_quirk_sets_qprio() {
         (Quirks::NONE, QueuePriority::Urgent),
         (Quirks::MEDIUM_PRIO_SQ, QueuePriority::Medium),
     ] {
-        let cfg = Config {
-            quirks,
-            ..Config::for_pci(QEMU_ID)
-        };
+        let cfg = Config { quirks, ..config() };
         let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
         bring_up(&sim, &mut ctrl, 1);
         let _p = make_pair(&sim, &mut ctrl, 1, None);
@@ -236,13 +229,13 @@ fn identify_keyed_quirks_are_applied() {
     bring_up(&sim, &mut ctrl, 1);
     assert!(ctrl.quirks().contains(Quirks::NO_APST));
     // PCI-id quirks come from the table.
-    let intel_qemu = Config::for_pci(PciId::new(0x8086, 0x5845));
+    let intel_qemu = Config::for_pci(hw::PciKey::new(PciId::new(0x8086, 0x5845))).unwrap();
     assert!(intel_qemu.quirks.contains(Quirks::IDENTIFY_CNS));
 }
 
 #[test]
 fn identify_cns_quirk_blocks_active_list() {
-    let cfg = Config::for_pci(PciId::new(0x8086, 0x5845));
+    let cfg = Config::for_pci(hw::PciKey::new(PciId::new(0x8086, 0x5845))).unwrap();
     let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     bring_up(&sim, &mut ctrl, 1);
     let mut buf = sim.alloc(4096, 4096);
@@ -266,14 +259,14 @@ fn queue_depth_policy_from_cap_and_quirks() {
 
     let cfg = Config {
         quirks: Quirks::QDEPTH_ONE,
-        ..Config::for_pci(QEMU_ID)
+        ..config()
     };
     let (_sim, ctrl) = world_with(ModelConfig::default(), cfg);
     assert_eq!(ctrl.geometry().depth, 2);
 
     let cfg = Config {
         quirks: Quirks::SQES_128_BYTES,
-        ..Config::for_pci(QEMU_ID)
+        ..config()
     };
     let (_sim, ctrl) = world_with(ModelConfig::default(), cfg);
     assert_eq!(ctrl.geometry().sqe_shift, 7);
@@ -299,7 +292,7 @@ fn identify_namespace_and_active_list() {
     // Invalid NSID: the model answers with a status, the driver with Error::Command.
     let r = sim.run(ctrl.identify_namespace(&sim, 9, &mut buf));
     assert!(
-        matches!(r, Err(Error::Command { opcode: 0x06, status }) if status.sc() == Status::INVALID_NS.sc())
+        matches!(r, Err(Error::Device(Fault::Command { opcode: 0x06, status })) if status.sc() == Status::INVALID_NS.sc())
     );
     // Active namespace list.
     sim.run(ctrl.identify_active_namespaces(&sim, 0, &mut buf))
@@ -339,7 +332,7 @@ fn set_queue_count_negotiation() {
     // Shared-tags controllers get one queue.
     let cfg = Config {
         quirks: Quirks::SHARED_TAGS,
-        ..Config::for_pci(QEMU_ID)
+        ..config()
     };
     let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.run(ctrl.enable(&sim)).unwrap();
@@ -366,7 +359,10 @@ fn features_roundtrip_through_model() {
         1
     );
     let r = sim.run(ctrl.set_features(&sim, 0x7f, 0));
-    assert!(matches!(r, Err(Error::Command { opcode: 0x09, .. })));
+    assert!(matches!(
+        r,
+        Err(Error::Device(Fault::Command { opcode: 0x09, .. }))
+    ));
 }
 
 #[test]
@@ -386,7 +382,7 @@ fn create_sq_failure_deletes_the_cq() {
     let mut pair = nvme::IoQueuePair::new(1, sq, cq, sim.mmio(), &geo).unwrap();
     let r = sim.run(ctrl.create_io_queue_pair(&sim, &mut pair, Some(1)));
     assert!(
-        matches!(r, Err(Error::Command { opcode: 0x01, .. })),
+        matches!(r, Err(Error::Device(Fault::Command { opcode: 0x01, .. }))),
         "{r:?}"
     );
     assert!(!pair.is_live());
@@ -410,13 +406,13 @@ fn qid_zero_and_oversized_pairs_are_rejected() {
     let sq = sim.alloc(geo.sq_bytes(), 4096);
     let cq = sim.alloc(geo.cq_bytes(), 4096);
     assert!(matches!(
-        nvme::IoQueuePair::<S>::new(0, sq, cq, sim.mmio(), &geo),
+        Pair::new(0, sq, cq, sim.mmio(), &geo),
         Err(Error::Invalid(nvme::error::Invalid::QueueId(0)))
     ));
     let small = sim.alloc(64, 4096);
     let cq = sim.alloc(geo.cq_bytes(), 4096);
     assert!(matches!(
-        nvme::IoQueuePair::<S>::new(1, small, cq, sim.mmio(), &geo),
+        Pair::new(1, small, cq, sim.mmio(), &geo),
         Err(Error::Invalid(nvme::error::Invalid::BufferTooSmall { .. }))
     ));
 }
@@ -464,10 +460,9 @@ fn delete_pairs_then_shutdown() {
     let mut buf = sim.alloc(4096, 4096);
     assert!(matches!(
         sim.run(ctrl.identify_controller(&sim, &mut buf)),
-        Err(Error::State {
-            required: "Ready",
-            ..
-        })
+        Err(Error::Invalid(Invalid::NotReady {
+            state: State::ShutDown
+        }))
     ));
     sim.run(ctrl.enable(&sim)).unwrap();
     assert_eq!(ctrl.state(), State::Ready);
@@ -507,7 +502,7 @@ fn subsystem_reset_when_supported() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     bring_up(&sim, &mut ctrl, 1);
     assert!(ctrl.subsystem_reset_supported());
-    ctrl.subsystem_reset().unwrap();
+    ctrl.subsystem_reset(&sim).unwrap();
     assert_eq!(ctrl.state(), State::Failed);
     // The model reports NSSRO; the driver sees it and clears it on enable.
     assert_eq!(ctrl.health(), Health::SubsystemResetOccurred);
@@ -527,7 +522,7 @@ fn subsystem_reset_when_supported() {
     });
     bring_up(&sim, &mut ctrl, 1);
     assert_eq!(
-        ctrl.subsystem_reset(),
+        ctrl.subsystem_reset(&sim),
         Err(Error::Unsupported(Unsupported::SubsystemReset))
     );
 }
@@ -556,4 +551,63 @@ fn interrupt_mask_registers() {
             value: 8
         }
     );
+}
+
+/// The control futures are `Send` when the caller's types are (D5.4), and
+/// their sizes are what an embedder pinning them in a static needs (the
+/// README records them).
+#[test]
+fn control_futures_are_send() {
+    use hw::dma::HostDma;
+    use hw::testing::assert_send;
+    use hw::{Mmio, NopHal};
+    /// A `Sync` BAR (as `hal-baremetal::VolatileMmio` is; `ArrayMmio` is
+    /// not, and a future holding `&M` across a sleep is `Send` only if `M:
+    /// Sync`): `CAP.MQES` = 1023, everything else zero.
+    struct Bar0;
+    impl Mmio for Bar0 {
+        fn read32(&self, off: usize) -> u32 {
+            if off == regs::CAP.offset { 0x3ff } else { 0 }
+        }
+        fn write32(&self, _: usize, _: u32) {}
+        fn read16(&self, _: usize) -> u16 {
+            0
+        }
+        fn write16(&self, _: usize, _: u16) {}
+        fn read8(&self, _: usize) -> u8 {
+            0
+        }
+        fn write8(&self, _: usize, _: u8) {}
+    }
+    type D = HostDma<Vec<u8>>;
+    let hal = NopHal::<Bar0, D>::new();
+    let regs = Bar0;
+    let page = || HostDma::new(vec![0; 4096], sim::BusAddr(0x10_0000));
+    let mut ctrl = nvme::Controller::new(regs, page(), page(), config()).unwrap();
+    let mut buf = page();
+    let mut sizes = Vec::new();
+    {
+        let f = ctrl.enable(&hal);
+        assert_send(&f);
+        sizes.push(("enable", size_of_val(&f)));
+    }
+    {
+        let f = ctrl.identify_controller(&hal, &mut buf);
+        assert_send(&f);
+        sizes.push(("identify_controller", size_of_val(&f)));
+    }
+    {
+        let f = ctrl.admin_command(&hal, nvme::Sqe::new(0));
+        assert_send(&f);
+        sizes.push(("admin_command", size_of_val(&f)));
+    }
+    {
+        let f = ctrl.shutdown(&hal);
+        assert_send(&f);
+        sizes.push(("shutdown", size_of_val(&f)));
+    }
+    for (name, size) in sizes {
+        eprintln!("{name}: {size} bytes");
+        assert!(size < 1024, "{name} future is {size} bytes");
+    }
 }

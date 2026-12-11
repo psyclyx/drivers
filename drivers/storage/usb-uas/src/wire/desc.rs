@@ -2,7 +2,10 @@
 //! `struct usb_pipe_usage_descriptor`): four bytes after each endpoint
 //! descriptor of a UAS altsetting saying which of the four pipes it is.
 
+use core::ops::Range;
+
 use hw::ByteSource;
+use usb::DescriptorHeaders;
 
 /// `USB_DT_PIPE_USAGE`.
 pub const DT_PIPE_USAGE: u8 = 0x24;
@@ -90,28 +93,19 @@ impl PipeUsage {
 }
 
 /// The inner loop of Linux `uas_find_endpoints` over one endpoint's
-/// class-specific descriptors `extra` (`start..end` of `blob`): walk the
-/// descriptors while at least three bytes remain and return the raw
-/// `bPipeID` of the first one whose type is `USB_DT_PIPE_USAGE`.
-///
-/// Linux steps by `bLength` without checking it (the configuration parser
-/// has already refused descriptors shorter than two bytes); here a
-/// `bLength` below 2 ends the walk, so any input terminates.
+/// class-specific descriptors (`extra`, a range of the configuration
+/// `blob`): the raw `bPipeID` of the first `USB_DT_PIPE_USAGE`
+/// descriptor, over the shared descriptor walk
+/// ([`usb::DescriptorHeaders`], which stops at a `bLength` below 2 so any
+/// input terminates). Linux reads `bPipeID` from any such descriptor of
+/// at least three bytes (`while (extra_len >= 3)`); so does this, for one
+/// that fits the range.
 #[must_use]
-pub fn first_pipe_id<B: ByteSource + ?Sized>(blob: &B, start: usize, end: usize) -> Option<u8> {
-    let end = end.min(blob.len());
-    let mut at = start;
-    while at < end && end - at >= 3 {
-        if blob.u8_at(at + 1) == DT_PIPE_USAGE {
-            return Some(blob.u8_at(at + 2));
-        }
-        let len = usize::from(blob.u8_at(at));
-        if len < 2 {
-            return None;
-        }
-        at += len;
-    }
-    None
+pub fn pipe_usage_id<B: ByteSource + ?Sized>(blob: &B, extra: Range<usize>) -> Option<u8> {
+    DescriptorHeaders::in_range(blob, extra)
+        .find_kind(DT_PIPE_USAGE)
+        .filter(|h| h.len >= 3)
+        .map(|h| h.byte(blob, 2))
 }
 
 #[cfg(test)]
@@ -123,14 +117,14 @@ mod tests {
     fn walk_finds_first_pipe_usage() {
         // An unrelated 5-byte descriptor, then a pipe usage for pipe 3.
         let b = [5u8, 0x30, 0, 0, 0, 4, 0x24, 3, 0];
-        assert_eq!(first_pipe_id(&b[..], 0, b.len()), Some(3));
+        assert_eq!(pipe_usage_id(&b[..], 0..b.len()), Some(3));
         // Fewer than three bytes left: nothing.
-        assert_eq!(first_pipe_id(&b[..], 7, b.len()), None);
+        assert_eq!(pipe_usage_id(&b[..], 7..b.len()), None);
         // A zero bLength stops the walk instead of looping.
         let z = [0u8, 0x30, 0, 0, 4, 0x24, 1, 0];
-        assert_eq!(first_pipe_id(&z[..], 0, z.len()), None);
+        assert_eq!(pipe_usage_id(&z[..], 0..z.len()), None);
         // Range clamps to the blob.
-        assert_eq!(first_pipe_id(&b[..], 5, 100), Some(3));
+        assert_eq!(pipe_usage_id(&b[..], 5..100), Some(3));
     }
 
     proptest! {
@@ -147,7 +141,7 @@ mod tests {
 
         #[test]
         fn walk_is_total(blob in proptest::collection::vec(any::<u8>(), 0..64), s in 0usize..80, e in 0usize..80) {
-            let r = first_pipe_id(&blob[..], s, e);
+            let r = pipe_usage_id(&blob[..], s..e);
             // Whatever it returns is the third byte of a pipe usage header inside the range.
             if let Some(id) = r {
                 prop_assert!(blob.windows(3).enumerate().any(|(i, w)| i >= s && i + 3 <= e.min(blob.len()) && w[1] == DT_PIPE_USAGE && w[2] == id));

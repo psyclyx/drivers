@@ -26,12 +26,12 @@ type BenchHal = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
 
 const RING: u32 = 1024;
 
-fn tx_queue() -> TxQueue<BenchHal> {
+fn tx_queue() -> TxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>> {
     let buf = HostDma::new(vec![0u8; RING as usize * DESC_SIZE], BusAddr(0x10_0000));
     TxQueue::new(buf, ArrayMmio::new(), 0, RING).unwrap()
 }
 
-fn rx_queue() -> RxQueue<BenchHal> {
+fn rx_queue() -> RxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>> {
     let buf = HostDma::new(vec![0u8; RING as usize * DESC_SIZE], BusAddr(0x20_0000));
     RxQueue::new(buf, ArrayMmio::new(), 0, RING, RxOptions::default()).unwrap()
 }
@@ -39,7 +39,7 @@ fn rx_queue() -> RxQueue<BenchHal> {
 /// What a reader inspects with `cargo asm`: one frame, one doorbell.
 #[inline(never)]
 pub fn probe_transmit(
-    tx: &mut TxQueue<BenchHal>,
+    tx: &mut TxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>>,
     hal: &BenchHal,
     seg: Segment,
 ) -> Option<TxHandle> {
@@ -49,20 +49,23 @@ pub fn probe_transmit(
 
 /// What a reader inspects with `cargo asm`: the completion poll.
 #[inline(never)]
-pub fn probe_receive(rx: &mut RxQueue<BenchHal>, hal: &BenchHal) -> Option<Rx> {
+pub fn probe_receive(
+    rx: &mut RxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>>,
+    hal: &BenchHal,
+) -> Option<Rx> {
     rx.receive(hal)
 }
 
 /// A fake transmitter: writes `DD` back on the last descriptor of a handle.
 #[inline(always)]
-fn complete_tx(tx: &mut TxQueue<BenchHal>, h: &TxHandle) {
+fn complete_tx(tx: &mut TxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>>, h: &TxHandle) {
     let off = h.last.offset(DESC_SIZE) + STATUS_OFFSET;
     tx.buffer_mut().bytes_mut()[off..off + 4].copy_from_slice(&STAT_DD.to_le_bytes());
 }
 
 /// A fake receiver: writes back an advanced descriptor at `slot` with `len`.
 #[inline(always)]
-fn complete_rx(rx: &mut RxQueue<BenchHal>, slot: u32, len: u16) {
+fn complete_rx(rx: &mut RxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>>, slot: u32, len: u16) {
     let wb = RxWriteback {
         pkt_info: 0x0011 << 4 | 1,
         hdr_info: 0,

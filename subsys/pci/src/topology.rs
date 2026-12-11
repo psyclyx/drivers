@@ -233,7 +233,7 @@ pub struct Function {
     pub mpss: u8,
     /// `dev->link_active_reporting`.
     pub link_active_reporting: bool,
-    /// What `quirks.c` sets on it ([`quirks_for`](crate::quirks::quirks_for)).
+    /// What `quirks.c` sets on it ([`function_quirks`](crate::quirks::function_quirks)).
     pub quirks: Quirks,
 }
 

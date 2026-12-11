@@ -24,10 +24,11 @@
 use hw::Instant;
 use hw::amba::{AMBA_CID, PCELL_ID, PERIPH_ID};
 use pl031::quirks::Variant;
+use pl031::regs;
 use pl031::wire::stv2::{Stv2, Stv2Time};
-use pl031::wire::time::DateTime;
+use rtc::RtcTime;
 use sim::regfile::DwordRegs;
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 /// What the model looks like at reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +75,7 @@ pub struct RtcModel {
     tcr: u32,
     last_secs: i64,
     alarm_dead: bool,
-    gone: bool,
+    presence: Presence,
     /// How many times `MIS.AI` rose.
     fired: u32,
     last_mis: bool,
@@ -100,7 +101,7 @@ impl RtcModel {
             tcr: 0,
             last_secs: cfg.initial_secs,
             alarm_dead: false,
-            gone: false,
+            presence: Presence::new(regs::SIZE),
             fired: 0,
             last_mis: false,
             st_wday_override: None,
@@ -108,7 +109,7 @@ impl RtcModel {
         if cfg.variant != Variant::Arm {
             // The ST reset value pl031_probe corrects: 2000-01-01 labelled
             // Monday (weekday field 2) instead of Saturday.
-            m.base = DateTime {
+            m.base = RtcTime {
                 year: 2000,
                 month: 1,
                 day: 1,
@@ -135,7 +136,7 @@ impl RtcModel {
     }
     /// Remove the cell from the bus: every read returns all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
     /// The counter now, seconds since the epoch.
     #[must_use]
@@ -170,14 +171,14 @@ impl RtcModel {
         match self.cfg.variant {
             Variant::Arm | Variant::StV1 => self.secs().cast_unsigned() as u32,
             Variant::StV2 => {
-                let tm = DateTime::from_secs(self.secs());
+                let tm = RtcTime::from_secs(self.secs());
                 let e = Stv2Time::encode(&tm, self.st_wday_override).expect("valid weekday");
                 e.time.0
             }
         }
     }
     fn ydr(&self) -> u32 {
-        Stv2Time::encode(&DateTime::from_secs(self.secs()), None)
+        Stv2Time::encode(&RtcTime::from_secs(self.secs()), None)
             .expect("valid")
             .bcd_year
     }
@@ -187,7 +188,7 @@ impl RtcModel {
         match self.cfg.variant {
             Variant::Arm | Variant::StV1 => secs.cast_unsigned() as u32 == self.mr,
             Variant::StV2 => {
-                let e = Stv2Time::encode(&DateTime::from_secs(secs), None).expect("valid");
+                let e = Stv2Time::encode(&RtcTime::from_secs(secs), None).expect("valid");
                 // The weekday field takes part in the comparison on real silicon;
                 // the model compares everything but it, as the alarm is set by date.
                 let mask = !Stv2::WDAY.mask();
@@ -232,27 +233,43 @@ impl RtcModel {
     }
 }
 
+// The driver's register map, as offsets a `match` can name.
+const DR: usize = regs::DR.offset;
+const MR: usize = regs::MR.offset;
+const LR: usize = regs::LR.offset;
+const CR: usize = regs::CR.offset;
+const IMSC: usize = regs::IMSC.offset;
+const RIS: usize = regs::RIS.offset;
+const MIS: usize = regs::MIS.offset;
+const ICR: usize = regs::ICR.offset;
+const TDR: usize = regs::TDR.offset;
+const TLR: usize = regs::TLR.offset;
+const TCR: usize = regs::TCR.offset;
+const YDR: usize = regs::YDR.offset;
+const YMR: usize = regs::YMR.offset;
+const YLR: usize = regs::YLR.offset;
+
 impl DwordRegs for RtcModel {
     fn read_dword(&mut self, _cx: &mut Ctx, offset: usize) -> u32 {
-        if self.gone {
+        if !self.presence.is_present() {
             return u32::MAX;
         }
         let v2 = self.cfg.variant == Variant::StV2;
         let st = self.cfg.variant != Variant::Arm;
         match offset {
-            0x00 => self.dr(),
-            0x04 => self.mr,
+            DR => self.dr(),
+            MR => self.mr,
             // LR and ICR are write-only.
-            0x08 | 0x1c => 0,
-            0x0c => self.cr,
-            0x10 => self.imsc,
-            0x14 => self.ris,
-            0x18 => self.mis(),
-            0x20 | 0x24 if st => self.tlr,
-            0x28 if st => self.tcr,
-            0x30 if v2 => self.ydr(),
-            0x34 if v2 => self.ymr,
-            0x38 if v2 => 0,
+            LR | ICR => 0,
+            CR => self.cr,
+            IMSC => self.imsc,
+            RIS => self.ris,
+            MIS => self.mis(),
+            TDR | TLR if st => self.tlr,
+            TCR if st => self.tcr,
+            YDR if v2 => self.ydr(),
+            YMR if v2 => self.ymr,
+            YLR if v2 => 0,
             PERIPH_ID..=0xfef => {
                 let id: u32 = match self.cfg.variant {
                     Variant::Arm => 0x0004_1031,
@@ -267,18 +284,18 @@ impl DwordRegs for RtcModel {
     }
 
     fn write_dword(&mut self, _cx: &mut Ctx, offset: usize, value: u32) {
-        if self.gone {
+        if !self.presence.is_present() {
             return;
         }
         let v2 = self.cfg.variant == Variant::StV2;
         let st = self.cfg.variant != Variant::Arm;
         match offset {
-            0x04 => {
+            MR => {
                 self.mr = value;
                 // A match register equal to the current second fires at once.
                 self.last_secs = self.secs() - 1;
             }
-            0x08 => {
+            LR => {
                 if v2 {
                     let st = Stv2Time {
                         time: Stv2(value),
@@ -291,16 +308,16 @@ impl DwordRegs for RtcModel {
                     self.load(i64::from(value));
                 }
             }
-            0x0c => self.cr = value & (1 | (1 << 26)),
-            0x10 => self.imsc = value & 0b11,
-            0x1c => self.ris &= !(value & 0b11),
-            0x24 if st => self.tlr = value,
-            0x28 if st => self.tcr = value & 0b10,
-            0x34 if v2 => self.ymr = value & 0xffff,
-            0x38 if v2 => {
+            CR => self.cr = value & (regs::Cr::EN.mask() | regs::Cr::CWEN.mask()),
+            IMSC => self.imsc = value & 0b11,
+            ICR => self.ris &= !(value & 0b11),
+            TLR if st => self.tlr = value,
+            TCR if st => self.tcr = value & regs::Tcr::EN.mask(),
+            YMR if v2 => self.ymr = value & 0xffff,
+            YLR if v2 => {
                 // The year load takes effect with the next LR write; keep the
                 // date and change the year.
-                let tm = DateTime::from_secs(self.secs());
+                let tm = RtcTime::from_secs(self.secs());
                 let year = pl031::wire::stv2::bcd_to_year(value);
                 let mut t = tm;
                 t.year = year;
@@ -413,7 +430,7 @@ mod tests {
         assert_eq!(m.st_weekday_override(), None);
         assert_eq!(m.secs(), 946_684_800);
         // Alarm one minute later by date word.
-        let at = DateTime::from_secs(946_684_860);
+        let at = RtcTime::from_secs(946_684_860);
         let e = Stv2Time::encode(&at, None).unwrap();
         m.write_dwords(&mut bus, 0x34, Width::W32, u64::from(e.bcd_year));
         m.write_dwords(&mut bus, 0x04, Width::W32, u64::from(e.time.0));

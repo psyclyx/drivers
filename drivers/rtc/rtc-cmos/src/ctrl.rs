@@ -10,17 +10,15 @@
 //! | [`Controller::read_alarm`] | `cmos_read_alarm` |
 //! | [`Controller::set_alarm`] | `cmos_validate_alarm` + `cmos_set_alarm` |
 //! | [`Controller::alarm_irq_enable`], [`Controller::periodic_irq_enable`], [`Controller::update_irq_enable`] | `cmos_alarm_irq_enable`, `cmos_irq_enable` / `cmos_irq_disable` |
-//! | [`Controller::handle_irq`] | `cmos_interrupt` |
+//! | [`IrqHandle::take_irq`], [`Controller::on_irq`] | `cmos_interrupt` |
 //! | [`Controller::set_periodic_rate`] | the `RTC_RATE_SELECT` programming of the legacy `rtc_ioctl(RTC_IRQP_SET)` |
 //! | [`Controller::nvram_read`], [`Controller::nvram_write`] | `cmos_nvram_read`, `cmos_nvram_write` |
 //!
 //! Everything that waits is an `async fn` whose only `Pending` comes from
-//! `Hal::sleep`, bounded by [`Timeouts`].
+//! `Sleep::sleep`, bounded by [`Timeouts`].
 
-use core::time::Duration;
-
-use hw::wait::wait_for;
-use hw::{Hal, Mmio, log};
+use hw::time::{ms, us};
+use hw::{Bound, Diag, Mmio, Sleep, log, wait};
 
 use crate::error::{AlarmRange, Error, Invalid, Result, Unsupported, Wait};
 use crate::regs::{
@@ -29,41 +27,32 @@ use crate::regs::{
     Regs,
 };
 use crate::wire::{
-    AlarmKind, AlarmTime, Encoding, RtcTime, decode_alarm_field, encode_alarm_field, month_days,
+    AlarmKind, AlarmTime, Encoding, RtcTime, decode_alarm_field, encode_alarm_field,
     rate_select_for_hz, year_from_registers, year_to_registers,
 };
 
-/// Every bounded wait the control path performs, with Linux's values. A
-/// bound `x` is polled every `x_poll`.
+/// Every bounded wait the control path performs, with Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// `RTC_UIP` to clear for a time read (`cmos_read_time` passes
-    /// `mc146818_get_time(t, 1000)`: 1000 ms).
-    pub uip: Duration,
-    /// Poll interval while `UIP` is set (`UIP_RECHECK_DELAY`: `udelay(100)`).
-    pub uip_poll: Duration,
+    /// `mc146818_get_time(t, 1000)`: 1000 ms), polled every
+    /// `UIP_RECHECK_DELAY` (`udelay(100)`).
+    pub uip: Bound,
     /// `RTC_UIP` to clear for an alarm read or write (`cmos_read_alarm` /
     /// `cmos_set_alarm` pass 10 ms).
-    pub uip_alarm: Duration,
+    pub uip_alarm: Bound,
     /// How long `UIP` may stay set before the chip is "apparently broken
     /// or not present" (`mc146818_does_rtc_work`: 1000 ms).
-    pub rtc_works: Duration,
+    pub rtc_works: Bound,
 }
 
 impl Timeouts {
     /// The Linux values.
     pub const LINUX: Self = Self {
-        uip: Duration::from_millis(1000),
-        uip_poll: Duration::from_micros(100),
-        uip_alarm: Duration::from_millis(10),
-        rtc_works: Duration::from_millis(1000),
+        uip: Bound::new(ms(1000), us(100)),
+        uip_alarm: Bound::new(ms(10), us(100)),
+        rtc_works: Bound::new(ms(1000), us(100)),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// What the platform knows about its RTC: the register indices the FADT
@@ -106,7 +95,7 @@ impl Config {
     /// `pc` machines are this; a real kernel takes `century_reg`,
     /// `day_alarm_reg` and `mon_alarm_reg` from the FADT.
     #[must_use]
-    pub const fn default_pc() -> Self {
+    pub const fn pc() -> Self {
         Self {
             nmi_mask: 0,
             always_bcd: true,
@@ -130,7 +119,7 @@ impl Config {
             century_reg: nz(century),
             day_alarm_reg: nz(day_alrm),
             mon_alarm_reg: nz(mon_alrm),
-            ..Self::default_pc()
+            ..Self::pc()
         }
     }
 
@@ -148,12 +137,6 @@ impl Config {
     #[must_use]
     pub const fn nvram_size(&self) -> u16 {
         self.address_space.saturating_sub(NVRAM_OFFSET as u16)
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::default_pc()
     }
 }
 
@@ -178,6 +161,15 @@ impl IrqStatus {
     #[must_use]
     pub const fn is_intr(&self) -> bool {
         self.irqf && (self.periodic || self.alarm || self.update)
+    }
+
+    /// The flags of an `RTC_INTR_FLAGS` value `flags` that `RTC_CONTROL`
+    /// `control` enables, plus `RTC_IRQF` (`irqstat &= (rtc_control &
+    /// RTC_IRQMASK) | RTC_IRQF`).
+    #[inline]
+    #[must_use]
+    pub const fn masked(flags: u8, control: u8) -> Self {
+        Self::from_masked(flags & ((control & RTC_IRQMASK) | RTC_IRQF))
     }
 
     const fn from_masked(v: u8) -> Self {
@@ -220,7 +212,7 @@ impl<M: Mmio> Controller<M> {
     pub fn new(mmio: M, cfg: Config) -> Result<Self> {
         let regs = Regs::new(mmio, cfg.nmi_mask & INDEX_NMI_DISABLE);
         if regs.read(regs::RTC_VALID) == 0xff {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(Self {
             regs,
@@ -262,34 +254,34 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// `mc146818_avoid_UIP`: run `callback` while no update is in
-    /// progress, bounded by `timeout` on the caller's clock.
+    /// progress, within `bound` on the caller's clock.
     ///
     /// The sequence per attempt is Linux's: read `RTC_SECONDS`, bail out
-    /// (and sleep `uip_poll`) if `RTC_UIP` is set, revalidate the seconds
+    /// (and sleep `bound.poll`) if `RTC_UIP` is set, revalidate the seconds
     /// ("a long lasting NMI which happens to hit after the UIP check
     /// cannot make an update cycle invisible"), run the callback, check
     /// `UIP` again ("if it is set now then the above values may contain
     /// garbage"), and revalidate the seconds once more. Linux bounds the
     /// loop by iteration count (10 per millisecond of `timeout`); this
-    /// bounds it on `Hal::now`, which is the same bound when every
+    /// bounds it on `Clock::now`, which is the same bound when every
     /// iteration sleeps and a shorter one when the chip keeps changing
     /// seconds without raising `UIP`. "Warning: callback may be executed
     /// more then once."
-    async fn avoid_uip<H: Hal + ?Sized, R>(
+    async fn avoid_uip<H: Sleep + Diag + ?Sized, R>(
         &self,
         hal: &H,
-        timeout: Duration,
+        bound: Bound,
         mut callback: impl FnMut(&Regs<M>, u8) -> R,
     ) -> Result<R> {
         let regs = &self.regs;
-        wait_for(hal, timeout, self.cfg.timeouts.uip_poll, || {
+        wait::until(hal, Wait::UipClear, bound, || {
             let seconds = regs.read(regs::RTC_SECONDS);
             let a = regs.read(regs::RTC_FREQ_SELECT);
             // Register A all ones is no chip: `DV = 7` holds the divider
             // in reset, so `UIP` cannot be set with it. Linux would spin
             // out its timeout; report the empty port at once.
             if a == 0xff {
-                return Some(Err(Error::ControllerGone));
+                return Some(Err(Error::Gone));
             }
             if a & RTC_UIP != 0 {
                 return None;
@@ -306,21 +298,20 @@ impl<M: Mmio> Controller<M> {
             }
             Some(Ok(r))
         })
-        .await
-        .map_err(|t| Error::timed_out(Wait::UipClear, t))?
+        .await?
     }
 
     /// `mc146818_does_rtc_work`: "If the UIP (Update-in-progress) bit of
     /// the RTC is set for more then 10ms, the RTC is apparently broken or
     /// not present." Succeeds once a consistent read window is found
     /// within `Timeouts::rtc_works`.
-    pub async fn does_rtc_work<H: Hal + ?Sized>(&self, hal: &H) -> Result<()> {
+    pub async fn does_rtc_work<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         self.avoid_uip(hal, self.cfg.timeouts.rtc_works, |_, _| ())
             .await
     }
 
     /// `mc146818_get_time` + `rtc_valid_tm`: the current time.
-    pub async fn read_time<H: Hal + ?Sized>(&self, hal: &H) -> Result<RtcTime> {
+    pub async fn read_time<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<RtcTime> {
         let century_reg = self.cfg.century_reg;
         // The callback mirrors `mc146818_get_time_callback`: minutes,
         // hours, day, month, year, century, control; seconds come from
@@ -338,20 +329,19 @@ impl<M: Mmio> Controller<M> {
             })
             .await?;
         let enc = Encoding::from_control(ctrl, self.cfg.always_bcd);
-        let t = RtcTime {
-            sec: enc.decode(sec),
-            min: enc.decode(min),
-            hour: enc.decode_hours(hour),
-            mday: enc.decode(mday),
-            // `time->tm_mon--`
-            mon: enc.decode(mon).wrapping_sub(1),
-            year: year_from_registers(year, century, enc),
-        };
-        if !t.is_valid() {
+        let t = RtcTime::new(
+            year_from_registers(year, century, enc),
+            enc.decode(mon),
+            enc.decode(mday),
+            enc.decode_hours(hour),
+            enc.decode(min),
+            enc.decode(sec),
+        );
+        if !valid_tm(&t) {
             log!(
                 hal,
                 Error,
-                "rtc-cmos: invalid date/time read: {t:?} (ctrl {ctrl:#04x})"
+                "invalid date/time read: {t:?} (ctrl {ctrl:#04x})"
             );
             return Err(Invalid::Time.into());
         }
@@ -365,7 +355,7 @@ impl<M: Mmio> Controller<M> {
     /// the chip's current encoding; then control and register A are
     /// restored. No waits: a sync method.
     pub fn set_time(&self, t: &RtcTime) -> Result<()> {
-        if !t.is_valid() {
+        if !valid_tm(t) {
             return Err(Invalid::Time.into());
         }
         let (yrs, century) = year_to_registers(t.year, self.cfg.century_reg.is_some())?;
@@ -376,8 +366,8 @@ impl<M: Mmio> Controller<M> {
             enc.encode(t.sec),
             enc.encode(t.min),
             enc.encode_hours(t.hour),
-            enc.encode(t.mday),
-            enc.encode(t.month()),
+            enc.encode(t.day),
+            enc.encode(t.month),
             enc.encode(yrs),
             enc.encode(century),
         );
@@ -412,7 +402,7 @@ impl<M: Mmio> Controller<M> {
     /// the clock update is in progress"), decoded with the wildcard rules.
     /// A chip in 12-hour mode is [`Unsupported::Alarm12Hour`], as Linux
     /// refuses its alarm interrupt at probe.
-    pub async fn read_alarm<H: Hal + ?Sized>(&self, hal: &H) -> Result<Alarm> {
+    pub async fn read_alarm<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<Alarm> {
         let (day_reg, mon_reg) = (self.cfg.day_alarm_reg, self.cfg.mon_alarm_reg);
         let (sec, min, hour, mday, mon, ctrl) = self
             .avoid_uip(hal, self.cfg.timeouts.uip_alarm, |r, _| {
@@ -440,8 +430,8 @@ impl<M: Mmio> Controller<M> {
                 sec: decode_alarm_field(sec, AlarmKind::Sec, enc),
                 min: decode_alarm_field(min, AlarmKind::Min, enc),
                 hour: decode_alarm_field(hour, AlarmKind::Hour, enc),
-                mday: mday.and_then(|v| decode_alarm_field(v, AlarmKind::Mday, enc)),
-                mon: mon.and_then(|v| decode_alarm_field(v, AlarmKind::Mon, enc)),
+                day: mday.and_then(|v| decode_alarm_field(v, AlarmKind::Mday, enc)),
+                month: mon.and_then(|v| decode_alarm_field(v, AlarmKind::Mon, enc)),
             },
             enabled: ctrl & RTC_AIE != 0,
         })
@@ -450,35 +440,8 @@ impl<M: Mmio> Controller<M> {
     /// `cmos_validate_alarm`: is `alarm` within reach of the alarm
     /// registers, given `now`?
     pub fn validate_alarm(&self, now: &RtcTime, alarm: &RtcTime) -> Result<()> {
-        let t_alrm = alarm.to_time64();
         let range = self.cfg.alarm_range();
-        let t_max_date = match range {
-            AlarmRange::Day => now.to_time64() + 24 * 60 * 60 - 1,
-            AlarmRange::Month => {
-                let mut max_date = *now;
-                if max_date.mon == 11 {
-                    max_date.mon = 0;
-                    max_date.year += 1;
-                } else {
-                    max_date.mon += 1;
-                }
-                let max_mday = month_days(max_date.mon, max_date.full_year());
-                if max_date.mday > max_mday {
-                    max_date.mday = max_mday;
-                }
-                max_date.to_time64() - 1
-            }
-            AlarmRange::Year => {
-                let mut max_date = *now;
-                max_date.year += 1;
-                let max_mday = month_days(max_date.mon, max_date.full_year());
-                if max_date.mday > max_mday {
-                    max_date.mday = max_mday;
-                }
-                max_date.to_time64() - 1
-            }
-        };
-        if t_alrm > t_max_date {
+        if alarm.to_secs() > alarm_limit(now, range) {
             return Err(Invalid::AlarmTooFar { max: range }.into());
         }
         Ok(())
@@ -492,13 +455,13 @@ impl<M: Mmio> Controller<M> {
     /// alarm glue (`hpet_set_alarm_time`) is the caller's. Records
     /// `alarm_expires`. A chip in 12-hour mode is
     /// [`Unsupported::Alarm12Hour`].
-    pub async fn set_alarm<H: Hal + ?Sized>(
+    pub async fn set_alarm<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         alarm: &RtcTime,
         enabled: bool,
     ) -> Result<()> {
-        if !alarm.is_valid() {
+        if !valid_tm(alarm) {
             return Err(Invalid::Time.into());
         }
         let now = self.read_time(hal).await?;
@@ -507,8 +470,8 @@ impl<M: Mmio> Controller<M> {
         if !enc.h24 {
             return Err(Unsupported::Alarm12Hour.into());
         }
-        let mon = encode_alarm_field(alarm.month(), AlarmKind::Mon, enc);
-        let mday = encode_alarm_field(alarm.mday, AlarmKind::Mday, enc);
+        let mon = encode_alarm_field(alarm.month, AlarmKind::Mon, enc);
+        let mday = encode_alarm_field(alarm.day, AlarmKind::Mday, enc);
         let hrs = encode_alarm_field(alarm.hour, AlarmKind::Hour, enc);
         let min = encode_alarm_field(alarm.min, AlarmKind::Min, enc);
         let sec = encode_alarm_field(alarm.sec, AlarmKind::Sec, enc);
@@ -529,7 +492,7 @@ impl<M: Mmio> Controller<M> {
             }
         })
         .await?;
-        self.alarm_expires = Some(alarm.to_time64());
+        self.alarm_expires = Some(alarm.to_secs());
         Ok(())
     }
 
@@ -561,23 +524,37 @@ impl<M: Mmio> Controller<M> {
         }
     }
 
-    /// `cmos_interrupt`: read and clear the flags, mask them with the
-    /// enables, and if the alarm fired disable `RTC_AIE` ("All Linux RTC
-    /// alarms should be treated as if they were oneshot") and read the
-    /// flags once more. Sync; call it from the IRQ 8 handler or a poll
-    /// loop.
+    /// `cmos_interrupt` from the control context (a poll loop, or a
+    /// caller with one context): [`take_irq`](IrqHandle::take_irq) then
+    /// [`on_irq`](Self::on_irq).
     #[inline]
-    pub fn handle_irq(&mut self) -> IrqStatus {
-        let r = &self.regs;
-        let irqstat = r.read(regs::RTC_INTR_FLAGS);
-        let rtc_control = r.read(regs::RTC_CONTROL);
-        let irqstat = irqstat & ((rtc_control & RTC_IRQMASK) | RTC_IRQF);
-        if irqstat & RTC_AIE != 0 {
-            r.write(regs::RTC_CONTROL, rtc_control & !RTC_AIE);
-            r.read(regs::RTC_INTR_FLAGS);
+    pub fn take_irq(&mut self) -> IrqStatus {
+        let irq = take_irq(&self.regs);
+        self.on_irq(irq);
+        irq
+    }
+
+    /// Apply what the interrupt context reported: an alarm that fired is
+    /// spent (`cmos->alarm_expires = 0` in `cmos_interrupt`'s caller).
+    #[inline]
+    pub fn on_irq(&mut self, irq: IrqStatus) {
+        if irq.alarm {
             self.alarm_expires = None;
         }
-        IrqStatus::from_masked(irqstat)
+    }
+
+    /// A handle for the interrupt context: the register pair over a
+    /// second register handle, nothing else. The pair is still one index
+    /// register: the caller keeps the IRQ 8 handler and the control path
+    /// from interleaving accesses (Linux's `rtc_lock`, taken in both).
+    #[must_use]
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            regs: self.regs.clone(),
+        }
     }
 
     /// `cmos_checkintr` on its own: read `RTC_INTR_FLAGS` (clearing it)
@@ -654,13 +631,46 @@ impl<M: Mmio> Controller<M> {
     }
 }
 
+/// The interrupt context's value ([`Controller::irq_handle`]): the
+/// register pair and nothing else. Its one method takes no environment,
+/// so the IRQ path cannot wait or log.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: Regs<M>,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// `cmos_interrupt`: read and clear the flags, mask them with the
+    /// enables, and if the alarm fired disable `RTC_AIE` ("All Linux RTC
+    /// alarms should be treated as if they were oneshot") and read the
+    /// flags once more. Hand the result to [`Controller::on_irq`].
+    #[inline]
+    pub fn take_irq(&self) -> IrqStatus {
+        take_irq(&self.regs)
+    }
+}
+
+/// `cmos_interrupt`'s register half.
+#[inline]
+fn take_irq<M: Mmio>(r: &Regs<M>) -> IrqStatus {
+    let rtc_intr = r.read(regs::RTC_INTR_FLAGS);
+    let rtc_control = r.read(regs::RTC_CONTROL);
+    let irq = IrqStatus::masked(rtc_intr, rtc_control);
+    if irq.alarm {
+        // `irqstat & RTC_AIE`: the alarm flag and its enable share bit 5.
+        r.write(regs::RTC_CONTROL, rtc_control & !RTC_AIE);
+        r.read(regs::RTC_INTR_FLAGS);
+    }
+    irq
+}
+
 /// `cmos_checkintr`: "after changing RTC_xIE bits we always read
 /// INTR_FLAGS; allegedly some older rtcs need that to handle irqs
 /// properly".
 #[inline]
 fn checkintr<M: Mmio>(r: &Regs<M>, rtc_control: u8) -> IrqStatus {
     let rtc_intr = r.read(regs::RTC_INTR_FLAGS);
-    IrqStatus::from_masked(rtc_intr & ((rtc_control & RTC_IRQMASK) | RTC_IRQF))
+    IrqStatus::masked(rtc_intr, rtc_control)
 }
 
 /// `cmos_irq_enable`: "flush any pending IRQ status, notably for update
@@ -689,4 +699,35 @@ impl RegC {
     pub const fn status(self) -> IrqStatus {
         IrqStatus::from_masked(self.0)
     }
+}
+
+/// `rtc_valid_tm`: a real date and time, from 1970 on (`tm_year >= 70`).
+#[inline]
+const fn valid_tm(t: &RtcTime) -> bool {
+    t.year >= 1970 && t.is_valid()
+}
+
+/// `cmos_validate_alarm`'s bound: the last second an alarm may be set to,
+/// `now` plus one day, one month or one year (a day of month the target
+/// month lacks is clamped to its last day), minus one second.
+#[must_use]
+pub const fn alarm_limit(now: &RtcTime, range: AlarmRange) -> i64 {
+    let mut max = *now;
+    match range {
+        AlarmRange::Day => return now.to_secs() + 24 * 60 * 60 - 1,
+        AlarmRange::Month => {
+            if max.month == 12 {
+                max.month = 1;
+                max.year += 1;
+            } else {
+                max.month += 1;
+            }
+        }
+        AlarmRange::Year => max.year += 1,
+    }
+    let last = rtc::days_in_month(max.month, max.year);
+    if max.day > last {
+        max.day = last;
+    }
+    max.to_secs() - 1
 }

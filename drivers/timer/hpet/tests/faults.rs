@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use hpet::{Config, Error, Timeouts, Wait};
 use hpet_model::{Fault, ModelConfig};
+use hw::Bound;
 
 #[test]
 fn counter_not_counting_is_a_timeout() {
@@ -24,13 +25,18 @@ fn counter_not_counting_is_a_timeout() {
         "{r:?}"
     );
     let waited = sim.now().since(t0);
-    assert!(waited >= Timeouts::LINUX.counting, "{waited:?}");
-    assert!(waited < Timeouts::LINUX.counting * 2, "{waited:?}");
+    assert!(waited >= Timeouts::LINUX.counting.limit, "{waited:?}");
+    assert!(waited < Timeouts::LINUX.counting.limit * 2, "{waited:?}");
     assert!(!ctrl.is_enabled());
+    let ev = sim.events();
     assert!(
-        sim.logs()
-            .iter()
-            .any(|(_, l)| l.contains("Counter not counting"))
+        ev.iter()
+            .any(|e| e.starts_with("hpet: wait Counting timed out")),
+        "{ev:?}"
+    );
+    assert!(
+        ev.iter().any(|e| e.ends_with("-> Failed (Failed)")),
+        "{ev:?}"
     );
     let msg = std::format!("{}", r.unwrap_err());
     assert!(msg.contains("counter to move"), "{msg}");
@@ -56,13 +62,15 @@ fn cfg_never_valid_is_gone() {
     sim.with_device(|m, _| m.inject(Fault::CfgInvalidReads(u32::MAX)));
     let t0 = sim.now();
     let r = sim.run(ctrl.enable(&sim));
-    assert!(matches!(r, Err(Error::ControllerGone)), "{r:?}");
+    assert!(matches!(r, Err(Error::Gone)), "{r:?}");
     let waited = sim.now().since(t0);
-    assert!(waited >= Timeouts::LINUX.cfg_working);
+    assert!(waited >= Timeouts::LINUX.cfg_working.limit);
+    // linux: "Config register invalid. Disabling HPET" is the wait event now.
+    let ev = sim.events();
     assert!(
-        sim.logs()
-            .iter()
-            .any(|(_, l)| l.contains("Config register invalid"))
+        ev.iter()
+            .any(|e| e.starts_with("hpet: wait CfgWorking timed out")),
+        "{ev:?}"
     );
 }
 
@@ -71,7 +79,7 @@ fn vanished_block_after_attach() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     sim.with_device(|m, _| m.vanish());
     let r = sim.run(ctrl.enable(&sim));
-    assert!(matches!(r, Err(Error::ControllerGone)), "{r:?}");
+    assert!(matches!(r, Err(Error::Gone)), "{r:?}");
     assert_eq!(ctrl.read_counter(), u32::MAX);
 }
 
@@ -79,13 +87,12 @@ fn vanished_block_after_attach() {
 fn shortened_timeouts_are_honoured() {
     let cfg = Config {
         timeouts: Timeouts {
-            counting: us(50),
-            counting_poll: us(5),
+            counting: Bound::new(us(50), us(5)),
             ..Timeouts::LINUX
         },
-        ..Config::default_x86()
+        ..Config::LINUX
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.with_device(|m, _| m.inject(Fault::CounterStuck));
     let t0 = sim.now();
     assert!(sim.run(ctrl.enable(&sim)).is_err());
@@ -98,11 +105,14 @@ fn errors_display() {
     let e = Error::Invalid(hpet::Invalid::Timer(9));
     assert_eq!(std::format!("{e}"), "invalid argument: no timer 9");
     assert_eq!(
-        std::format!("{}", Error::Elapsed),
+        std::format!("{}", hpet::Elapsed),
         "event already elapsed (-ETIME)"
     );
     assert!(std::format!("{}", Error::Unsupported(hpet::Unsupported::Period(7))).contains("7 fs"));
-    assert!(std::format!("{}", Error::ControllerGone).contains("all ones"));
-    let e = Error::from_wait(Wait::CfgWorking, hw::WaitError::Gone);
-    assert_eq!(e, Error::ControllerGone);
+    assert!(std::format!("{}", Error::Gone).contains("all ones"));
+    let e: Error = hw::Waited::Gone {
+        what: Wait::CfgWorking,
+    }
+    .into();
+    assert_eq!(e, Error::Gone);
 }

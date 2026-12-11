@@ -46,9 +46,14 @@
 use std::time::Duration;
 
 use apic::regs::{
-    APIC_BASE_MSR, ARCH_CAP_XAPIC_DISABLE, ApicBase, Esr, Icr, LEGACY_XAPIC_DISABLED,
-    LVT_TIMER_PERIODIC, LVT_TIMER_TSCDEADLINE, Lvt, MSR_IA32_APICBASE, MSR_IA32_ARCH_CAPABILITIES,
-    MSR_IA32_TSC, MSR_IA32_TSC_DEADLINE, MSR_IA32_XAPIC_DISABLE_STATUS, Rte, Spiv, Tdcr,
+    APIC_BASE_MSR, APIC_DFR, APIC_EOI, APIC_ESR, APIC_ICR, APIC_ICR2, APIC_ID, APIC_IRR, APIC_ISR,
+    APIC_ISR_NR, APIC_LDR, APIC_LVR, APIC_LVT0, APIC_LVT1, APIC_LVTCMCI, APIC_LVTERR, APIC_LVTPC,
+    APIC_LVTT, APIC_LVTTHMR, APIC_PAGE_LEN, APIC_PROCPRI, APIC_SELF_IPI, APIC_SPIV, APIC_TASKPRI,
+    APIC_TDCR, APIC_TMCCT, APIC_TMICT, APIC_TMR, ARCH_CAP_XAPIC_DISABLE, ApicBase, Esr,
+    IO_APIC_DATA, IO_APIC_EOI, IO_APIC_INDEX, IO_APIC_REG_ARB, IO_APIC_REG_ID, IO_APIC_REG_VERSION,
+    Icr, LEGACY_XAPIC_DISABLED, LVT_TIMER_PERIODIC, LVT_TIMER_TSCDEADLINE, Lvt, MSR_IA32_APICBASE,
+    MSR_IA32_ARCH_CAPABILITIES, MSR_IA32_TSC, MSR_IA32_TSC_DEADLINE, MSR_IA32_XAPIC_DISABLE_STATUS,
+    Rte, Spiv, Tdcr,
 };
 use apic::wire::cluster::{x2apic_logical_id, x2apic_logical_match};
 use apic::wire::icr::{Dest, Ipi};
@@ -57,7 +62,7 @@ use apic::wire::vector::{highest_vector, processor_priority};
 use apic::wire::{DeliveryMode, Trigger};
 use hw::Instant;
 use sim::regfile::DwordRegs;
-use sim::{Ctx, Device, Sim, Width};
+use sim::{Ctx, Device, Presence, Sim, Width};
 
 /// Offset of the xAPIC page in the model's register space.
 pub const LAPIC_BASE: usize = 0;
@@ -141,8 +146,43 @@ pub enum Fault {
     DeadCpu(usize),
 }
 
+// Register offsets, from the driver's map (`apic::regs::LAPIC`, `IOAPIC`)
+// so the model and the driver cannot disagree on where a register is.
+const ID: usize = APIC_ID.offset;
+const LVR: usize = APIC_LVR.offset;
+const TASKPRI: usize = APIC_TASKPRI.offset;
+const PROCPRI: usize = APIC_PROCPRI.offset;
+const EOI: usize = APIC_EOI.offset;
+const LDR: usize = APIC_LDR.offset;
+const DFR: usize = APIC_DFR.offset;
+const SPIV: usize = APIC_SPIV.offset;
+const ISR: usize = APIC_ISR.offset;
+const ISR_LAST: usize = ISR + 0x10 * (APIC_ISR_NR - 1);
+const TMR: usize = APIC_TMR.offset;
+const TMR_LAST: usize = TMR + 0x10 * (APIC_ISR_NR - 1);
+const IRR: usize = APIC_IRR.offset;
+const IRR_LAST: usize = IRR + 0x10 * (APIC_ISR_NR - 1);
+const ESR: usize = APIC_ESR.offset;
+const ICR: usize = APIC_ICR.offset;
+const ICR2: usize = APIC_ICR2.offset;
+const TMICT: usize = APIC_TMICT.offset;
+const TMCCT: usize = APIC_TMCCT.offset;
+const TDCR: usize = APIC_TDCR.offset;
+const SELF_IPI: usize = APIC_SELF_IPI.offset;
+const IOREGSEL: usize = IO_APIC_INDEX.offset;
+const IOWIN: usize = IO_APIC_DATA.offset;
+const IOEOI: usize = IO_APIC_EOI.offset;
+
 /// LVT slots, by register offset.
-const LVT_OFFSETS: [usize; 7] = [0x2f0, 0x320, 0x330, 0x340, 0x350, 0x360, 0x370];
+const LVT_OFFSETS: [usize; 7] = [
+    APIC_LVTCMCI.offset,
+    APIC_LVTT.offset,
+    APIC_LVTTHMR.offset,
+    APIC_LVTPC.offset,
+    APIC_LVT0.offset,
+    APIC_LVT1.offset,
+    APIC_LVTERR.offset,
+];
 const LVTT: usize = 1;
 const LVTERR: usize = 6;
 
@@ -320,7 +360,7 @@ pub struct ApicModel {
     irr_stuck: Vec<u8>,
     level_as_edge: Vec<u8>,
     dead: Vec<usize>,
-    gone: bool,
+    presence: Presence,
 }
 
 impl ApicModel {
@@ -356,7 +396,7 @@ impl ApicModel {
             irr_stuck: Vec::new(),
             level_as_edge: Vec::new(),
             dead: Vec::new(),
-            gone: false,
+            presence: Presence::new(IOAPIC_BASE + IOAPIC_LEN),
         }
     }
 
@@ -376,7 +416,7 @@ impl ApicModel {
     }
     /// Leave the bus: every MMIO read returns all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
     /// Make MMIO to the xAPIC page reach CPU `cpu`'s APIC.
     pub fn set_current_cpu(&mut self, cpu: usize) {
@@ -805,36 +845,36 @@ impl ApicModel {
     fn lapic_read(&mut self, cpu: usize, off: usize, x2: bool) -> u32 {
         let l = &self.cpus[cpu];
         match off {
-            0x20 => {
+            ID => {
                 if x2 {
                     l.id
                 } else {
                     l.id << 24
                 }
             }
-            0x30 => {
+            LVR => {
                 u32::from(self.cfg.version)
                     | u32::from(self.cfg.maxlvt) << 16
                     | u32::from(self.cfg.directed_eoi) << 24
             }
-            0x80 => l.tpr,
-            0xa0 => u32::from(l.ppr()),
-            0xd0 => l.logical_id(),
-            0xe0 => l.dfr,
-            0xf0 => l.spiv.0,
-            0x100..=0x170 => l.isr[(off - 0x100) / 0x10],
-            0x180..=0x1f0 => l.tmr[(off - 0x180) / 0x10],
-            0x200..=0x270 => l.irr[(off - 0x200) / 0x10],
-            0x280 => l.esr,
-            0x300 => {
+            TASKPRI => l.tpr,
+            PROCPRI => u32::from(l.ppr()),
+            LDR => l.logical_id(),
+            DFR => l.dfr,
+            SPIV => l.spiv.0,
+            ISR..=ISR_LAST => l.isr[(off - ISR) / 0x10],
+            TMR..=TMR_LAST => l.tmr[(off - TMR) / 0x10],
+            IRR..=IRR_LAST => l.irr[(off - IRR) / 0x10],
+            ESR => l.esr,
+            ICR => {
                 let busy =
                     !x2 && (self.icr_stuck || l.icr_busy_until.is_some_and(|t| self.now < t));
                 Icr(l.icr_lo).with(Icr::BUSY, u32::from(busy)).0
             }
-            0x310 => l.icr_hi,
-            0x380 => l.tmict,
-            0x390 => self.tmcct(cpu),
-            0x3e0 => l.tdcr.0,
+            ICR2 => l.icr_hi,
+            TMICT => l.tmict,
+            TMCCT => self.tmcct(cpu),
+            TDCR => l.tdcr.0,
             o if LVT_OFFSETS.contains(&o) => {
                 let i = LVT_OFFSETS.iter().position(|&x| x == o).unwrap();
                 l.lvt[i].0
@@ -845,12 +885,12 @@ impl ApicModel {
 
     fn lapic_write(&mut self, cpu: usize, off: usize, v: u32, x2: bool) {
         match off {
-            0x20 if !x2 => self.cpus[cpu].id = v >> 24,
-            0x80 => self.cpus[cpu].tpr = v & 0xff,
-            0xb0 => self.do_eoi(cpu),
-            0xd0 if !x2 => self.cpus[cpu].ldr = v & 0xff00_0000,
-            0xe0 if !x2 => self.cpus[cpu].dfr = v | 0x0fff_ffff,
-            0xf0 => {
+            ID if !x2 => self.cpus[cpu].id = v >> 24,
+            TASKPRI => self.cpus[cpu].tpr = v & 0xff,
+            EOI => self.do_eoi(cpu),
+            LDR if !x2 => self.cpus[cpu].ldr = v & 0xff00_0000,
+            DFR if !x2 => self.cpus[cpu].dfr = v | 0x0fff_ffff,
+            SPIV => {
                 let mask = 0x3ff | if self.cfg.directed_eoi { 1 << 12 } else { 0 };
                 let l = &mut self.cpus[cpu];
                 l.spiv = Spiv(v & mask);
@@ -860,12 +900,12 @@ impl ApicModel {
                     }
                 }
             }
-            0x280 => {
+            ESR => {
                 let l = &mut self.cpus[cpu];
                 l.esr = l.esr_pending;
                 l.esr_pending = 0;
             }
-            0x300 => {
+            ICR => {
                 let now = self.now;
                 let l = &mut self.cpus[cpu];
                 l.icr_lo = v & !Icr::BUSY.mask();
@@ -879,10 +919,10 @@ impl ApicModel {
                 let ipi = Ipi::decode(Icr(v), dest);
                 self.send_ipi(cpu, ipi);
             }
-            0x310 if !x2 => self.cpus[cpu].icr_hi = v & 0xff00_0000,
-            0x380 => self.start_timer(cpu, v),
-            0x3e0 => self.cpus[cpu].tdcr = Tdcr(v & 0xb),
-            0x3f0 if x2 => self.raise(cpu, v as u8, false),
+            ICR2 if !x2 => self.cpus[cpu].icr_hi = v & 0xff00_0000,
+            TMICT => self.start_timer(cpu, v),
+            TDCR => self.cpus[cpu].tdcr = Tdcr(v & 0xb),
+            SELF_IPI if x2 => self.raise(cpu, v as u8, false),
             o if LVT_OFFSETS.contains(&o) => {
                 let i = LVT_OFFSETS.iter().position(|&x| x == o).unwrap();
                 if i == 0 && self.cfg.maxlvt < 6 {
@@ -948,14 +988,14 @@ impl ApicModel {
                 let off = ((msr - APIC_BASE_MSR) as usize) << 4;
                 let readable = matches!(
                     off,
-                    0x20 | 0x30 | 0x80 | 0xa0 | 0xd0 | 0xf0 | 0x100
-                        ..=0x270 | 0x280 | 0x300 | 0x380 | 0x390 | 0x3e0
+                    ID | LVR | TASKPRI | PROCPRI | LDR | SPIV | ISR
+                        ..=IRR_LAST | ESR | ICR | TMICT | TMCCT | TDCR
                 ) || LVT_OFFSETS.contains(&off);
                 if !self.cpus[cpu].x2apic() || !readable {
                     self.gp(cpu);
                     return 0;
                 }
-                if off == 0x300 {
+                if off == ICR {
                     let l = &self.cpus[cpu];
                     return u64::from(l.icr_hi) << 32 | u64::from(l.icr_lo);
                 }
@@ -982,14 +1022,14 @@ impl ApicModel {
                 let off = ((msr - APIC_BASE_MSR) as usize) << 4;
                 let writable = matches!(
                     off,
-                    0x80 | 0xb0 | 0xf0 | 0x280 | 0x300 | 0x380 | 0x3e0 | 0x3f0
+                    TASKPRI | EOI | SPIV | ESR | ICR | TMICT | TDCR | SELF_IPI
                 ) || LVT_OFFSETS.contains(&off);
-                let reserved_eoi = off == 0xb0 && v != 0;
+                let reserved_eoi = off == EOI && v != 0;
                 if !self.cpus[cpu].x2apic() || !writable || reserved_eoi {
                     self.gp(cpu);
                     return;
                 }
-                if off == 0x300 {
+                if off == ICR {
                     self.cpus[cpu].icr_hi = (v >> 32) as u32;
                 }
                 self.lapic_write(cpu, off, v as u32, true);
@@ -1025,13 +1065,13 @@ impl ApicModel {
 
 impl DwordRegs for ApicModel {
     fn read_dword(&mut self, _cx: &mut Ctx, offset: usize) -> u32 {
-        if self.gone {
+        if !self.presence.is_present() {
             return u32::MAX;
         }
         if (IOAPIC_BASE..IOAPIC_BASE + IOAPIC_LEN).contains(&offset) {
             return self.ioapic_read(offset - IOAPIC_BASE);
         }
-        if offset < LAPIC_BASE + 0x1000 {
+        if offset < LAPIC_BASE + APIC_PAGE_LEN {
             let cpu = self.current;
             let l = &self.cpus[cpu];
             if l.x2apic() || !l.hw_enabled() {
@@ -1042,14 +1082,14 @@ impl DwordRegs for ApicModel {
         0
     }
     fn write_dword(&mut self, _cx: &mut Ctx, offset: usize, value: u32) {
-        if self.gone {
+        if !self.presence.is_present() {
             return;
         }
         if (IOAPIC_BASE..IOAPIC_BASE + IOAPIC_LEN).contains(&offset) {
             self.ioapic_write(offset - IOAPIC_BASE, value);
             return;
         }
-        if offset < LAPIC_BASE + 0x1000 {
+        if offset < LAPIC_BASE + APIC_PAGE_LEN {
             let cpu = self.current;
             let l = &self.cpus[cpu];
             if l.x2apic() || !l.hw_enabled() {
@@ -1063,12 +1103,14 @@ impl DwordRegs for ApicModel {
 impl ApicModel {
     fn ioapic_read(&mut self, off: usize) -> u32 {
         match off {
-            0x00 => self.io.index,
-            0x10 => {
+            IOREGSEL => self.io.index,
+            IOWIN => {
                 let n = self.io.rte.len();
                 match self.io.index {
-                    0 | 2 => u32::from(self.io.id) << 24,
-                    1 => u32::from(self.cfg.ioapic_version) | ((n as u32 - 1) << 16),
+                    IO_APIC_REG_ID | IO_APIC_REG_ARB => u32::from(self.io.id) << 24,
+                    IO_APIC_REG_VERSION => {
+                        u32::from(self.cfg.ioapic_version) | ((n as u32 - 1) << 16)
+                    }
                     i @ 0x10.. if ((i - 0x10) / 2) < n as u32 => {
                         let e = self.io.rte[((i - 0x10) / 2) as usize];
                         if i % 2 == 0 { e.w1() } else { e.w2() }
@@ -1082,11 +1124,11 @@ impl ApicModel {
 
     fn ioapic_write(&mut self, off: usize, v: u32) {
         match off {
-            0x00 => self.io.index = v & 0xff,
-            0x10 => {
+            IOREGSEL => self.io.index = v & 0xff,
+            IOWIN => {
                 let n = self.io.rte.len() as u32;
                 match self.io.index {
-                    0 => self.io.id = (v >> 24) as u8 & 0xf,
+                    IO_APIC_REG_ID => self.io.id = (v >> 24) as u8 & 0xf,
                     i @ 0x10.. if (i - 0x10) / 2 < n => {
                         let pin = ((i - 0x10) / 2) as usize;
                         let old = self.io.rte[pin];
@@ -1107,7 +1149,7 @@ impl ApicModel {
                     _ => {}
                 }
             }
-            0x40 if self.cfg.ioapic_version >= 0x20 => {
+            IOEOI if self.cfg.ioapic_version >= 0x20 => {
                 self.io.eoi_writes += 1;
                 self.ioapic_eoi(v as u8);
             }

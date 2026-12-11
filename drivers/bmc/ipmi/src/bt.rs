@@ -8,13 +8,13 @@
 //! order and usually cover multiple rows of the state table discussion in
 //! the IPMI spec". Every register access is where Linux puts it.
 
-use hw::Mmio;
+use hw::{Instant, Mmio};
 
 use crate::regs::{
     BT_B_BUSY, BT_B2H_ATN, BT_BMC_HWRST, BT_CLR_RD_PTR, BT_CLR_WR_PTR, BT_CTRL, BT_DATA, BT_H_BUSY,
     BT_H2B_ATN, BT_INTMASK, BT_REGS, BT_SMS_ATN, RegLayout,
 };
-use crate::sm::{SmResult, StartError, SystemInterface, Warning};
+use crate::sm::{SmResult, StartError, SystemInterface, Warning, elapsed_us};
 use crate::wire::{CompletionCode, IPMI_MAX_MSG_LENGTH};
 
 /// `enum bt_states`. "Order is critical in this list": the step compares
@@ -100,6 +100,8 @@ pub struct BtSm {
     cap_retries: u8,
     warnings: [Option<Warning>; WARNINGS],
     nwarnings: usize,
+    /// When the previous step ran (`None` before the first of a transaction).
+    last: Option<Instant>,
 }
 
 impl BtSm {
@@ -123,6 +125,7 @@ impl BtSm {
             cap_retries: timing.retries,
             warnings: [None; WARNINGS],
             nwarnings: 0,
+            last: None,
         }
     }
 
@@ -227,8 +230,8 @@ impl BtSm {
 
     /// `reset_flags`: clear `H_BUSY` if set, reset the write pointer, clear
     /// `SMS_ATN`, pulse `BMC_HWRST`. `bt_detect` does this before anything
-    /// else; [`crate::ctrl::Interface::detect`] calls it through
-    /// [`SystemInterface::prepare`].
+    /// else; [`crate::ctrl::Interface::identify`] calls it through
+    /// [`SystemInterface::handoff`].
     pub fn reset_flags<M: Mmio + ?Sized>(&mut self, regs: &M) {
         if self.status(regs) & BT_H_BUSY != 0 {
             self.control(regs, BT_H_BUSY); // force clear
@@ -341,7 +344,7 @@ impl BtSm {
 
     /// `bt_event`.
     #[inline]
-    fn event<M: Mmio + ?Sized>(&mut self, regs: &M, time: i64) -> SmResult {
+    pub(crate) fn event<M: Mmio + ?Sized>(&mut self, regs: &M, time: i64) -> SmResult {
         let status = self.status(regs);
         self.nonzero_status |= status;
 
@@ -484,19 +487,9 @@ impl BtSm {
     }
 }
 
-impl SystemInterface for BtSm {
-    const NAME: &'static str = "bt";
-    const REGS: u8 = BT_REGS;
-
-    fn reset(&mut self) {
-        self.init();
-        self.nwarnings = 0;
-        self.warnings = [None; WARNINGS];
-    }
-
-    /// `bt_start_transaction`: frame the request as `[size + 1, netfn/lun,
-    /// seq, cmd, data...]` and arm the machine.
-    fn start_transaction(&mut self, data: &[u8]) -> Result<(), StartError> {
+impl BtSm {
+    /// Load and arm a transaction (the body of Linux's `start_transaction`).
+    fn arm(&mut self, data: &[u8]) -> Result<(), StartError> {
         if data.len() < 2 {
             return Err(StartError::TooShort);
         }
@@ -523,16 +516,39 @@ impl SystemInterface for BtSm {
         self.force_result(CompletionCode::UNSPECIFIED);
         Ok(())
     }
+}
+
+impl SystemInterface for BtSm {
+    const NAME: &'static str = "bt";
+    const REGS: u8 = BT_REGS;
+
+    fn reset(&mut self) {
+        self.init();
+        self.last = None;
+        self.nwarnings = 0;
+        self.warnings = [None; WARNINGS];
+    }
+
+    /// `bt_start_transaction`: frame the request as `[size + 1, netfn/lun,
+    /// seq, cmd, data...]` and arm the machine.
+    fn start(&mut self, data: &[u8]) -> Result<(), StartError> {
+        let r = self.arm(data);
+        if r.is_ok() {
+            self.last = None;
+        }
+        r
+    }
 
     #[inline]
-    fn step<M: Mmio + ?Sized>(&mut self, regs: &M, elapsed_us: u64) -> SmResult {
-        let time = i64::try_from(elapsed_us).unwrap_or(i64::MAX);
+    fn step<M: Mmio + ?Sized>(&mut self, regs: &M, now: Instant) -> SmResult {
+        let time = elapsed_us(self.last, now);
+        self.last = Some(now);
         self.event(regs, time)
     }
 
     /// `bt_get_result`: strip the length and seq bytes. Needs at least 3
     /// bytes of `out` (returns 0 otherwise).
-    fn get_result(&mut self, out: &mut [u8]) -> usize {
+    fn take_result(&mut self, out: &mut [u8]) -> usize {
         if out.len() < 3 {
             return 0;
         }
@@ -554,12 +570,12 @@ impl SystemInterface for BtSm {
 
     /// `bt_detect`'s first test: "it's impossible for the BT status and
     /// interrupt registers to be all 1's".
-    fn is_present<M: Mmio + ?Sized>(&self, regs: &M) -> bool {
+    fn detect<M: Mmio + ?Sized>(&self, regs: &M) -> bool {
         !(self.status(regs) == 0xff && self.intmask_r(regs) == 0xff)
     }
 
     /// `bt_detect`'s `reset_flags` before the capabilities probe.
-    fn prepare<M: Mmio + ?Sized>(&mut self, regs: &M) {
+    fn handoff<M: Mmio + ?Sized>(&mut self, regs: &M) {
         self.reset_flags(regs);
     }
 
@@ -591,40 +607,40 @@ mod tests {
     #[test]
     fn framing_and_seq() {
         let mut b = sm();
-        assert_eq!(b.start_transaction(&[1]), Err(StartError::TooShort));
-        assert_eq!(b.start_transaction(&[0x18, 0x01]), Ok(()));
+        assert_eq!(b.start(&[1]), Err(StartError::TooShort));
+        assert_eq!(b.start(&[0x18, 0x01]), Ok(()));
         assert_eq!(&b.write_data[..4], &[3, 0x18, 0, 0x01]);
         assert_eq!(b.write_count, 4);
         assert_eq!(b.seq(), 1);
-        assert_eq!(b.start_transaction(&[0x18, 0x01]), Err(StartError::NotIdle));
+        assert_eq!(b.start(&[0x18, 0x01]), Err(StartError::NotIdle));
         // The pre-forced result is an unspecified error for this command.
         let mut out = [0u8; 8];
-        assert_eq!(b.get_result(&mut out), 3);
+        assert_eq!(b.take_result(&mut out), 3);
         assert_eq!(&out[..3], &[0x1c, 0x01, 0xff]);
         let mut b = sm();
         b.state = BtState::LongBusy;
-        assert_eq!(b.start_transaction(&[0x18, 0x01]), Err(StartError::Busy));
+        assert_eq!(b.start(&[0x18, 0x01]), Err(StartError::Busy));
     }
 
     #[test]
     fn write_sequence_is_linux_order() {
         let m = ArrayMmio::<1>::new();
         let mut b = sm();
-        b.start_transaction(&[0x18, 0x36]).unwrap();
-        assert_eq!(b.step(&m, 0), SmResult::CallWithoutDelay);
+        b.start(&[0x18, 0x36]).unwrap();
+        assert_eq!(b.event(&m, 0), SmResult::CallWithoutDelay);
         assert_eq!(b.state(), BtState::WriteBytes);
-        assert_eq!(b.step(&m, 0), SmResult::CallWithoutDelay);
+        assert_eq!(b.event(&m, 0), SmResult::CallWithoutDelay);
         assert_eq!(b.state(), BtState::WriteConsume);
         // The last control write was H2B_ATN, the last data byte the command.
         assert_eq!(m.read8(0), BT_H2B_ATN);
         assert_eq!(m.read8(1), 0x36);
         // Status zero: consumed, then wait for B2H_ATN.
         m.set_word(0, 0);
-        assert_eq!(b.step(&m, 0), SmResult::CallWithoutDelay);
+        assert_eq!(b.event(&m, 0), SmResult::CallWithoutDelay);
         assert_eq!(b.state(), BtState::ReadWait);
-        assert_eq!(b.step(&m, 100), SmResult::CallWithDelay);
+        assert_eq!(b.event(&m, 100), SmResult::CallWithDelay);
         // 5 s without a response: a retry is scheduled.
-        assert_eq!(b.step(&m, 5_000_000), SmResult::CallWithoutDelay);
+        assert_eq!(b.event(&m, 5_000_000), SmResult::CallWithoutDelay);
         assert_eq!(b.state(), BtState::Restart);
         assert_eq!(
             b.take_warning(),
@@ -635,10 +651,10 @@ mod tests {
     #[test]
     fn presence() {
         let m = ArrayMmio::<1>::new();
-        assert!(sm().is_present(&m));
+        assert!(sm().detect(&m));
         m.set_word(0, 0x00ff_00ff);
-        assert!(!sm().is_present(&m));
+        assert!(!sm().detect(&m));
         m.set_word(0, 0x00ff_0000);
-        assert!(sm().is_present(&m));
+        assert!(sm().detect(&m));
     }
 }

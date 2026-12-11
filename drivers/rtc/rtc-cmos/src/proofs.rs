@@ -2,33 +2,20 @@
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
 //! `scripts/kani.sh -p pure-rtc-cmos`. Where the proptests sample, these
-//! exhaust.
+//! exhaust. The calendar and BCD proofs live with the code in `pure-rtc`
+//! (`spec/rtc/src/proofs.rs`).
 
 #![allow(dead_code)]
 
-use crate::wire::{
-    AlarmKind, Encoding, RtcTime, bcd_is_valid, bcd2bin, bin2bcd, date_from_days,
-    decode_alarm_field, encode_alarm_field, hz_for_rate_select, month_days, rate_select_for_hz,
-    split_day_seconds, year_days, year_from_registers, year_to_registers,
-};
+use rtc::{RtcTime, days_in_month};
 
-/// `bin2bcd` then `bcd2bin` is the identity below 100, produces valid
-/// BCD, and `bcd2bin` of every valid BCD byte is below 100 and
-/// round-trips.
-#[kani::proof]
-fn bcd_roundtrip() {
-    let v: u8 = kani::any();
-    kani::assume(v < 100);
-    let b = bin2bcd(v);
-    assert!(bcd_is_valid(b));
-    assert_eq!(bcd2bin(b), v);
-    let x: u8 = kani::any();
-    if bcd_is_valid(x) {
-        assert!(bcd2bin(x) < 100);
-        assert_eq!(bin2bcd(bcd2bin(x)), x);
-    }
-    assert!(bcd2bin(x) <= 165);
-}
+use crate::ctrl::{IrqStatus, alarm_limit};
+use crate::error::AlarmRange;
+use crate::regs::{RTC_AF, RTC_AIE, RTC_IRQF, RTC_PF, RTC_PIE, RTC_UF, RTC_UIE};
+use crate::wire::{
+    AlarmKind, Encoding, decode_alarm_field, encode_alarm_field, hz_for_rate_select,
+    rate_select_for_hz, year_from_registers, year_to_registers,
+};
 
 /// Hours round-trip through every encoding for every hour of the day, and
 /// the 12-hour form carries PM in bit 7.
@@ -49,16 +36,18 @@ fn hours_roundtrip() {
 }
 
 /// The year split for `set_time` is accepted exactly for the years
-/// Linux accepts, and `get_time` recovers the year when a century
-/// register exists (and the two low digits otherwise).
+/// Linux accepts (`tm_year` 0..=255, at most 169 without a century), and
+/// `get_time` recovers the year when a century register exists (and the
+/// two low digits otherwise).
 #[kani::proof]
 fn year_roundtrip() {
-    let y: u16 = kani::any();
+    let y: i32 = kani::any();
+    kani::assume(y > -100_000 && y < 100_000);
     let c: bool = kani::any();
     let bcd: bool = kani::any();
     let enc = Encoding { bcd, h24: true };
     let r = year_to_registers(y, c);
-    let accepted = y <= 255 && (c || y <= 169);
+    let accepted = (1900..=2155).contains(&y) && (c || y <= 2069);
     assert_eq!(r.is_ok(), accepted);
     if let Ok((yrs, cen)) = r {
         assert!(yrs < 100);
@@ -68,16 +57,16 @@ fn year_roundtrip() {
             enc,
         );
         if c {
-            // tm_year 0..=69 reads back as 100..=169 (the <= 69 rule
+            // 1900..=1969 reads back a century later (the <= 69 rule
             // after the century, which is 19 for those).
-            if y <= 69 {
+            if y <= 1969 {
                 assert_eq!(back, y + 100);
             } else {
                 assert_eq!(back, y);
             }
         } else {
             assert_eq!(back % 100, y % 100);
-            assert!(back >= 70 && back <= 169);
+            assert!(back >= 1970 && back <= 2069);
         }
     }
 }
@@ -100,12 +89,7 @@ fn alarm_field_roundtrip() {
     };
     let raw = encode_alarm_field(v, kind, enc);
     if ok {
-        let want = if matches!(kind, AlarmKind::Mon) {
-            v - 1
-        } else {
-            v
-        };
-        assert_eq!(decode_alarm_field(raw, kind, enc), Some(want));
+        assert_eq!(decode_alarm_field(raw, kind, enc), Some(v));
     } else if bcd {
         // `p.mon = (p.mon <= 12) ? bin2bcd(p.mon) : 0xff`: a month of 0
         // encodes as 0, which reads back as "don't care" like 0xff.
@@ -144,74 +128,36 @@ fn rate_table() {
     }
 }
 
-/// The date half of `rtc_time64_to_tm` (Neri–Schneider over 32-bit day
-/// numbers): every day from 1970-01-01 for 2^17 days (to 2328) maps to a
-/// valid date whose `mktime64` at midnight is that day, with a weekday
-/// and a day of the year that agree with `rtc_year_days`.
+/// `cmos_checkintr`'s masking, for every flags and control byte: an event
+/// is reported exactly when its flag is set and its enable is on, and
+/// `IRQF` passes through unmasked.
 #[kani::proof]
-fn date_from_days_roundtrip() {
-    const EPOCH: u32 = 719_468;
-    let d: u32 = kani::any();
-    kani::assume(d >= EPOCH && d < EPOCH + (1 << 17));
-    let bd = date_from_days(d);
-    let t = bd.time;
-    assert!(t.is_valid());
-    assert_eq!(t.to_time64(), i64::from(d - EPOCH) * 86_400);
-    assert!(bd.wday < 7);
-    // 1970-01-01 was a Thursday.
-    assert_eq!(u32::from(bd.wday), (d - EPOCH + 4) % 7);
-    assert_eq!(bd.yday, year_days(t.mday, t.mon, t.full_year()) + 1);
+fn irq_masking() {
+    let flags: u8 = kani::any();
+    let control: u8 = kani::any();
+    let s = IrqStatus::masked(flags, control);
+    assert_eq!(s.periodic, flags & RTC_PF != 0 && control & RTC_PIE != 0);
+    assert_eq!(s.alarm, flags & RTC_AF != 0 && control & RTC_AIE != 0);
+    assert_eq!(s.update, flags & RTC_UF != 0 && control & RTC_UIE != 0);
+    assert_eq!(s.irqf, flags & RTC_IRQF != 0);
 }
 
-/// The time-of-day half: every second of a day splits into a valid
-/// hour, minute and second that recombine to it.
+/// `cmos_validate_alarm`'s reach: one day exactly; one month is 28..=31
+/// days and one year 365..=366 days (the target day clamped to the
+/// month's last), for every valid time of 1970..2200.
 #[kani::proof]
-fn day_seconds_split() {
-    let s: u32 = kani::any();
-    kani::assume(s < 86_400);
-    let (h, m, sec) = split_day_seconds(s);
-    assert!(h < 24 && m < 60 && sec < 60);
-    assert_eq!(u32::from(h) * 3600 + u32::from(m) * 60 + u32::from(sec), s);
-}
-
-/// `rtc_month_days` agrees with the Gregorian leap rule for every month
-/// of every year below 10 000.
-#[kani::proof]
-fn month_days_leap_rule() {
-    let m: u8 = kani::any();
-    let y: u32 = kani::any();
-    kani::assume(y < 10_000);
-    let d = month_days(m, y);
-    if m >= 12 {
-        assert_eq!(d, 0);
-    } else {
-        assert!(d >= 28 && d <= 31);
-        if m == 1 {
-            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-            assert_eq!(d, if leap { 29 } else { 28 });
-        }
-    }
-}
-
-/// `RtcTime::civil` and the validity rule agree: a civil date with a real
-/// day is valid from 1970 on, and the `tm_mon`/`tm_year` offsets are what
-/// `struct rtc_time` uses.
-#[kani::proof]
-fn civil_and_validity() {
-    let y: u16 = kani::any();
+fn alarm_reach() {
+    let y: i32 = kani::any();
     let mo: u8 = kani::any();
     let d: u8 = kani::any();
-    let h: u8 = kani::any();
-    let mi: u8 = kani::any();
-    let s: u8 = kani::any();
-    kani::assume(y >= 1900 && y < 2200 && mo >= 1 && mo <= 12);
-    let t = RtcTime::civil(y, mo, d, h, mi, s);
-    assert_eq!(t.full_year(), u32::from(y));
-    assert_eq!(t.month(), mo);
-    assert_eq!(t.mon, mo - 1);
-    let real_day = d >= 1 && d <= month_days(mo - 1, u32::from(y));
-    assert_eq!(
-        t.is_valid(),
-        y >= 1970 && real_day && h < 24 && mi < 60 && s < 60
-    );
+    kani::assume(y >= 1970 && y < 2200 && mo >= 1 && mo <= 12);
+    kani::assume(d >= 1 && d <= days_in_month(mo, y));
+    let now = RtcTime::new(y, mo, d, 0, 0, 0);
+    let t = now.to_secs();
+    const DAY: i64 = 86_400;
+    assert_eq!(alarm_limit(&now, AlarmRange::Day), t + DAY - 1);
+    let m = alarm_limit(&now, AlarmRange::Month) + 1 - t;
+    assert!(m >= 28 * DAY && m <= 31 * DAY);
+    let yr = alarm_limit(&now, AlarmRange::Year) + 1 - t;
+    assert!(yr >= 365 * DAY && yr <= 366 * DAY);
 }

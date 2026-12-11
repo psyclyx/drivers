@@ -4,14 +4,14 @@
 //! (Intel, Broadcom patchram, Realtek, MediaTek, Qualcomm) are gaps: the
 //! controller is brought up with whatever its ROM runs.
 //!
-//! A hook runs between [`Controller::open`](bt_hci::Controller::open)
-//! and [`Controller::init`](bt_hci::Controller::init), as
+//! A hook runs between [`Control::open`](bt_hci::Control::open)
+//! and [`Control::init`](bt_hci::Control::init), as
 //! `hdev->setup` runs in `hci_dev_setup_sync`.
 
 use bt_hci::info::{VER_1_1, VER_1_2, VER_2_0, VER_2_1, VER_4_0};
 use bt_hci::wire::rp::LocalVersion;
-use bt_hci::{Controller, Opcode, Quirks, Transport};
-use hw::{Hal, log};
+use bt_hci::{Control, Detected, Fault, Inbound, Link, Opcode, Packet, Quirks, Transport};
+use hw::{Barrier, Diag, Sleep, log};
 
 use crate::quirks::Setup;
 
@@ -58,13 +58,17 @@ pub const CSR_CLONE_SET: Quirks = Quirks(
 pub const CSR_CLONE_CLEAR: Quirks =
     Quirks(Quirks::RESET_ON_CLOSE.0 | Quirks::SIMULTANEOUS_DISCOVERY.0);
 
-/// The quirks after the CSR test.
+/// What the CSR test found, as the [`Detected`] quirks it adds and removes
+/// on top of the id table's.
 #[must_use]
-pub const fn csr_quirks(q: Quirks, fake: bool) -> Quirks {
+pub const fn csr_detected(fake: bool) -> Detected {
     if fake {
-        q.with(CSR_CLONE_SET).without(CSR_CLONE_CLEAR)
+        Detected {
+            set: CSR_CLONE_SET,
+            clear: CSR_CLONE_CLEAR,
+        }
     } else {
-        q
+        Detected::NONE
     }
 }
 
@@ -82,38 +86,43 @@ pub enum SetupOutcome {
     FirmwareSkipped(Setup),
 }
 
-/// Run `setup` on an open controller (`hdev->setup`). Errors from the
-/// commands are returned, except the BCM92035 vendor command's, which
-/// Linux only logs.
-pub async fn run<X: Transport, const B: usize, H: Hal>(
-    hci: &mut Controller<X, B>,
+/// Run `setup` on an open controller (`hdev->setup`), its commands sent
+/// through `link`. What it finds is recorded with
+/// [`Control::set_detected`]. Errors from the commands are returned,
+/// except the BCM92035 vendor command's, which Linux only logs.
+pub async fn run<H, X, F, const N: usize>(
+    ctl: &mut Control,
+    link: &mut Link<'_, X, F, N>,
     hal: &H,
     setup: Setup,
     bcd_device: u16,
-) -> bt_hci::Result<SetupOutcome> {
-    let t = hci.timeouts().init_cmd;
+) -> bt_hci::Result<SetupOutcome>
+where
+    H: Sleep + Barrier + Diag,
+    X: Transport,
+    F: FnMut(Packet<'_>, Inbound<'_>),
+{
+    let t = ctl.timeouts().init_cmd;
     match setup {
         Setup::None => Ok(SetupOutcome::Generic),
         Setup::Csr => {
-            let r = hci
-                .command_timeout(hal, Opcode::READ_LOCAL_VERSION, &[], t)
+            let r = ctl
+                .command_bound(hal, link, Opcode::READ_LOCAL_VERSION, &[], t)
                 .await?;
             let Some(v) = LocalVersion::parse(r.params) else {
-                log!(hal, Error, "btusb: CSR: Local version length mismatch");
-                return Err(bt_hci::Error::Malformed {
+                log!(hal, Error, "CSR: Local version length mismatch");
+                return Err(Fault::Malformed {
                     opcode: Opcode::READ_LOCAL_VERSION,
-                });
+                }
+                .into());
             };
             if v.status != 0 {
-                return Err(bt_hci::Error::Status {
-                    opcode: Opcode::READ_LOCAL_VERSION,
-                    status: v.status,
-                });
+                return Err(bt_hci::error::status(Opcode::READ_LOCAL_VERSION, v.status));
             }
             log!(
                 hal,
                 Info,
-                "btusb: CSR: Setting up dongle with HCI ver={} rev={:04x}",
+                "CSR: Setting up dongle with HCI ver={} rev={:04x}",
                 v.hci_ver,
                 v.hci_rev
             );
@@ -122,16 +131,20 @@ pub async fn run<X: Transport, const B: usize, H: Hal>(
                 log!(
                     hal,
                     Warn,
-                    "btusb: CSR: Unbranded CSR clone detected; adding workarounds"
+                    "CSR: Unbranded CSR clone detected; adding workarounds"
                 );
-                let q = csr_quirks(hci.quirks(), true);
-                hci.set_quirks(q);
+                ctl.set_detected(csr_detected(true))?;
             }
             Ok(SetupOutcome::Csr(fake))
         }
         Setup::Bcm92035 => {
-            if let Err(e) = hci.command_timeout(hal, Opcode(0xfc3b), &[0x00], t).await {
-                log!(hal, Error, "btusb: BCM92035 command failed ({e:?})");
+            let r = ctl
+                .command_bound(hal, link, Opcode(0xfc3b), &[0x00], t)
+                .await
+                .map(drop);
+            // linux: btusb_setup_bcm92035() only logs a failed command.
+            if let Err(e) = r {
+                log!(hal, Error, "BCM92035 command failed ({e})");
             }
             Ok(SetupOutcome::Bcm92035)
         }
@@ -139,7 +152,7 @@ pub async fn run<X: Transport, const B: usize, H: Hal>(
             log!(
                 hal,
                 Warn,
-                "btusb: {other:?} firmware setup not implemented; using the controller's ROM"
+                "{other:?} firmware setup not implemented; using the controller's ROM"
             );
             Ok(SetupOutcome::FirmwareSkipped(other))
         }
@@ -183,10 +196,7 @@ mod tests {
         assert!(csr_is_fake(&v(4, 0x1899, 2, 0x1899), 0x0100));
         // The 0x0134 clone that passes the rest.
         assert!(csr_is_fake(&v(3, 0x0c5c, 10, 0x0c5c), 0x0134));
-        let q = csr_quirks(
-            Quirks::RESET_ON_CLOSE | Quirks::SIMULTANEOUS_DISCOVERY,
-            true,
-        );
+        let q = csr_detected(true).apply(Quirks::RESET_ON_CLOSE | Quirks::SIMULTANEOUS_DISCOVERY);
         assert!(q.contains(CSR_CLONE_SET) && !q.intersects(CSR_CLONE_CLEAR));
     }
 
@@ -198,7 +208,8 @@ mod tests {
             let x = v(ver, rev, m, sub);
             if m != 10 || rev != sub { prop_assert!(csr_is_fake(&x, bcd)); }
             if ver <= 1 && m == 10 && rev == sub && bcd != 0x0134 { prop_assert!(!csr_is_fake(&x, bcd)); }
-            let out = csr_quirks(Quirks(q), true);
+            let out = csr_detected(true).apply(Quirks(q));
+            prop_assert_eq!(csr_detected(false).apply(Quirks(q)), Quirks(q));
             prop_assert!(!out.intersects(CSR_CLONE_CLEAR) && out.contains(CSR_CLONE_SET));
         }
     }

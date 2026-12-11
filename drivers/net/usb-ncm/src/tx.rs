@@ -104,9 +104,10 @@ pub enum Push {
 pub struct Ntb {
     /// The bytes to send.
     pub segment: Segment,
-    /// Follow it with a zero-length packet (`FLAG_SEND_ZLP` and a length
-    /// that is a multiple of the max packet size: usbnet's
-    /// `URB_ZERO_PACKET`).
+    /// Send it with `URB_ZERO_PACKET` (`usb::TransferFlags::ZERO_PACKET`,
+    /// which [`Ncm::transmit`](crate::Ncm::transmit) sets): `FLAG_SEND_ZLP`
+    /// and a length that is a multiple of the max packet size, so the host
+    /// ends the transfer with a zero-length packet.
     pub zlp: bool,
     /// Datagrams in it.
     pub datagrams: u16,

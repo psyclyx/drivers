@@ -25,15 +25,15 @@
 //! `TxPoll` store (`writel()`'s barrier). [`reclaim`](TxQueue::reclaim)
 //! issues [`Fence::DmaRead`] after seeing `DescOwn` clear.
 
-use hw::{BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Hal, Mmio, Slot};
+use hw::{Barrier, BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Mmio, Slot};
 
 pub use hw::Segment;
 
+use crate::chip::Chip;
 use crate::error::{Error, Invalid};
-use crate::quirks::MacVersion;
 use crate::regs::{TX_POLL, TX_POLL_8125, TX_POLL_8125_NPQ, TxPoll};
 use crate::wire::tx::{LEN_MASK, TxDesc, TxOpts, tx_opts1};
-use crate::wire::{DESC_SHIFT, DESC_SIZE, NUM_TX_DESC, OPTS1_OFFSET, RING_ALIGN, desc};
+use crate::wire::{DESC_SHIFT, DESC_SIZE, OPTS1_OFFSET, RING_ALIGN, desc};
 
 /// `R8169_TX_STOP_THRS`: `MAX_SKB_FRAGS + 1`; Linux stops the queue when
 /// fewer slots than this are free.
@@ -41,8 +41,6 @@ pub const STOP_THRESHOLD: u32 = 17 + 1;
 /// `R8169_TX_START_THRS`: `2 * R8169_TX_STOP_THRS`; it restarts the queue
 /// when this many are free.
 pub const START_THRESHOLD: u32 = 2 * STOP_THRESHOLD;
-/// The largest ring (`NUM_TX_DESC`).
-pub const MAX_RING: u32 = NUM_TX_DESC;
 /// The smallest ring a [`hw::Ring`] can be.
 pub const MIN_RING: u32 = 2;
 
@@ -81,7 +79,7 @@ impl From<Invalid> for TxError {
 impl From<TxError> for Error {
     fn from(e: TxError) -> Self {
         match e {
-            TxError::RingFull { .. } => Error::Unsupported("tx ring full"),
+            TxError::RingFull { need, free } => Invalid::RingFull { need, free }.into(),
             TxError::Invalid(i) => Error::Invalid(i),
         }
     }
@@ -97,10 +95,10 @@ pub enum Doorbell {
 }
 
 impl Doorbell {
-    /// The doorbell for `ver`.
+    /// The doorbell for `chip`.
     #[must_use]
-    pub const fn for_chip(ver: MacVersion) -> Self {
-        if ver.is_8125() {
+    pub const fn for_chip(chip: &Chip) -> Self {
+        if chip.is_8125() {
             Self::TxPoll16
         } else {
             Self::TxPoll8
@@ -110,16 +108,19 @@ impl Doorbell {
 
 /// A transmit descriptor ring and its poll register: a [`DescRing`] of
 /// 16-byte descriptors whose doorbell is `TxPoll.NPQ`.
-pub struct TxQueue<H: Hal> {
-    ring: DescRing<H::Dma, ConstShift<DESC_SHIFT>>,
-    regs: H::Mmio,
+pub struct TxQueue<D, M> {
+    ring: DescRing<D, ConstShift<DESC_SHIFT>>,
+    regs: M,
     doorbell: Doorbell,
 }
 
-impl<H: Hal> TxQueue<H> {
-    /// A ring of `count` descriptors (2..=256) over `buf` (256-byte aligned)
-    /// kicked through `regs`. Zeroes the descriptors.
-    pub fn new(buf: H::Dma, regs: H::Mmio, count: u32, ver: MacVersion) -> Result<Self, Error> {
+impl<D: DmaBuffer, M: Mmio> TxQueue<D, M> {
+    /// A ring of `count` descriptors (at least 2; Linux uses
+    /// [`NUM_TX_DESC`](crate::wire::NUM_TX_DESC)) over `buf` (256-byte
+    /// aligned) kicked through `regs`. Zeroes the descriptors. The ring
+    /// end is a descriptor bit (`RingEnd`), not a register, so any size
+    /// the caller's memory holds works.
+    pub fn new(buf: D, regs: M, count: u32, chip: &Chip) -> Result<Self, Error> {
         check_geometry(count)?;
         let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
             .map_err(Invalid::from)?;
@@ -127,7 +128,7 @@ impl<H: Hal> TxQueue<H> {
         Ok(Self {
             ring,
             regs,
-            doorbell: Doorbell::for_chip(ver),
+            doorbell: Doorbell::for_chip(chip),
         })
     }
 
@@ -204,7 +205,12 @@ impl<H: Hal> TxQueue<H> {
     /// written with `DescOwn` set, the last gets `LastFrag`, the first gets
     /// `DescOwn | FirstFrag` after a [`Fence::DmaWrite`].
     #[inline]
-    pub fn enqueue<I>(&mut self, hal: &H, segments: I, opts: TxOpts) -> Result<TxHandle, TxError>
+    pub fn enqueue<B: Barrier + ?Sized, I>(
+        &mut self,
+        hal: &B,
+        segments: I,
+        opts: TxOpts,
+    ) -> Result<TxHandle, TxError>
     where
         I: Iterator<Item = Segment> + Clone,
     {
@@ -256,7 +262,7 @@ impl<H: Hal> TxQueue<H> {
 
     /// `rtl8169_doorbell()`: [`Fence::DmaWrite`], then the one `TxPoll` store.
     #[inline]
-    pub fn ring_doorbell(&mut self, hal: &H) {
+    pub fn ring_doorbell<B: Barrier + ?Sized>(&mut self, hal: &B) {
         let regs = &self.regs;
         let db = self.doorbell;
         self.ring.ring_doorbell_with(hal, || match db {
@@ -267,7 +273,12 @@ impl<H: Hal> TxQueue<H> {
 
     /// [`enqueue`](Self::enqueue) then [`ring_doorbell`](Self::ring_doorbell).
     #[inline]
-    pub fn transmit<I>(&mut self, hal: &H, segments: I, opts: TxOpts) -> Result<TxHandle, TxError>
+    pub fn transmit<B: Barrier + ?Sized, I>(
+        &mut self,
+        hal: &B,
+        segments: I,
+        opts: TxOpts,
+    ) -> Result<TxHandle, TxError>
     where
         I: Iterator<Item = Segment> + Clone,
     {
@@ -281,7 +292,7 @@ impl<H: Hal> TxQueue<H> {
     /// [`Fence::DmaRead`] if so.
     #[inline]
     #[must_use]
-    pub fn is_done(&self, hal: &H, handle: &TxHandle) -> bool {
+    pub fn is_done<B: Barrier + ?Sized>(&self, hal: &B, handle: &TxHandle) -> bool {
         let size = self.ring.size();
         let mut slot = handle.first.0;
         for _ in 0..handle.count {
@@ -301,7 +312,7 @@ impl<H: Hal> TxQueue<H> {
     /// head. Handles must be reclaimed in transmit order; `handle.first`
     /// must be the current head.
     #[inline]
-    pub fn reclaim(&mut self, hal: &H, handle: &TxHandle) -> bool {
+    pub fn reclaim<B: Barrier + ?Sized>(&mut self, hal: &B, handle: &TxHandle) -> bool {
         if handle.first != self.ring.head() || !self.is_done(hal, handle) {
             return false;
         }
@@ -319,7 +330,7 @@ impl<H: Hal> TxQueue<H> {
     /// released (`DescOwn` clear), zero it and advance. Returns the slot.
     /// For callers that track frames by slot rather than by handle.
     #[inline]
-    pub fn reclaim_next(&mut self, hal: &H) -> Option<Slot> {
+    pub fn reclaim_next<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Slot> {
         if self.ring.is_empty() {
             return None;
         }
@@ -342,7 +353,7 @@ impl<H: Hal> TxQueue<H> {
     /// burst of start_xmit activity is detected". Call after a reclaim that
     /// freed something; kicks if descriptors are still in flight.
     #[inline]
-    pub fn repoll_if_pending(&mut self, hal: &H) {
+    pub fn repoll_if_pending<B: Barrier + ?Sized>(&mut self, hal: &B) {
         if !self.ring.is_empty() {
             self.ring_doorbell(hal);
         }
@@ -356,16 +367,21 @@ impl<H: Hal> TxQueue<H> {
     }
 
     /// The descriptor memory (tests, models).
-    pub fn buffer(&self) -> &H::Dma {
+    pub fn buffer(&self) -> &D {
         self.ring.buffer()
     }
     /// Mutable descriptor memory (a test device clears `DescOwn` through it).
-    pub fn buffer_mut(&mut self) -> &mut H::Dma {
+    pub fn buffer_mut(&mut self) -> &mut D {
         self.ring.buffer_mut()
     }
     /// The register handle.
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.regs
+    }
+    /// Give the descriptor memory and the register handle back (the
+    /// caller's teardown; Linux `dma_free_coherent()`).
+    pub fn into_buffers(self) -> (D, M) {
+        (self.ring.into_buffer(), self.regs)
     }
     /// Byte offset of `slot`.
     #[inline(always)]
@@ -377,7 +393,7 @@ impl<H: Hal> TxQueue<H> {
 
 /// The descriptor count a Tx or Rx ring may have.
 pub(crate) const fn check_geometry(count: u32) -> Result<(), Invalid> {
-    if count < MIN_RING || count > MAX_RING {
+    if count < MIN_RING {
         return Err(Invalid::RingSize(count));
     }
     Ok(())
@@ -407,19 +423,22 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    type TestHal = NopHal<ArrayMmio<0x40>, HostDma<Vec<u8>>>;
+    use crate::quirks::MacVersion;
 
-    fn queue(count: u32, ver: MacVersion) -> TxQueue<TestHal> {
+    type TestHal = NopHal<ArrayMmio<0x40>, HostDma<Vec<u8>>>;
+    type Q = TxQueue<HostDma<Vec<u8>>, ArrayMmio<0x40>>;
+
+    fn queue(count: u32, ver: MacVersion) -> Q {
         TxQueue::new(
             HostDma::new(vec![0u8; count as usize * 16], BusAddr(0x10_0000)),
             ArrayMmio::new(),
             count,
-            ver,
+            Chip::of(ver),
         )
         .unwrap()
     }
 
-    fn desc(q: &TxQueue<TestHal>, i: u32) -> TxDesc {
+    fn desc(q: &Q, i: u32) -> TxDesc {
         let mut d = [0u8; 16];
         q.buffer().read_bytes(i as usize * 16, &mut d);
         TxDesc::decode(&d)
@@ -428,11 +447,11 @@ mod tests {
     #[test]
     fn rejects_bad_rings() {
         let bad = |count, len, addr| {
-            TxQueue::<TestHal>::new(
+            Q::new(
                 HostDma::new(vec![0u8; len], BusAddr(addr)),
                 ArrayMmio::new(),
                 count,
-                MacVersion::V46,
+                Chip::of(MacVersion::V46),
             )
             .err()
             .unwrap()
@@ -441,10 +460,18 @@ mod tests {
             bad(1, 4096, 0x1000),
             Error::Invalid(Invalid::RingSize(1))
         ));
-        assert!(matches!(
-            bad(512, 8192, 0x1000),
-            Error::Invalid(Invalid::RingSize(512))
-        ));
+        // No ceiling: the ring end is a descriptor bit, not a register.
+        assert_eq!(
+            Q::new(
+                HostDma::new(vec![0u8; 512 * 16], BusAddr(0x1000)),
+                ArrayMmio::new(),
+                512,
+                Chip::of(MacVersion::V46)
+            )
+            .unwrap()
+            .count(),
+            512
+        );
         assert!(matches!(
             bad(64, 512, 0x1000),
             Error::Invalid(Invalid::BufferTooSmall {

@@ -20,13 +20,15 @@ use igb::wire::tx::{STAT_DD, STATUS_OFFSET};
 use proptest::prelude::*;
 
 type H = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
+type Mm = ArrayMmio<0x4000>;
+type Dma = HostDma<Vec<u8>>;
 
-fn tx_queue(count: u32) -> TxQueue<H> {
+fn tx_queue(count: u32) -> TxQueue<Mm, Dma> {
     let buf = HostDma::new(vec![0u8; count as usize * DESC_SIZE], BusAddr(0x10_0000));
     TxQueue::new(buf, ArrayMmio::new(), 0, count).unwrap()
 }
 
-fn rx_queue(count: u32) -> RxQueue<H> {
+fn rx_queue(count: u32) -> RxQueue<Mm, Dma> {
     let buf = HostDma::new(vec![0u8; count as usize * DESC_SIZE], BusAddr(0x20_0000));
     RxQueue::new(buf, ArrayMmio::new(), 0, count, RxOptions::default()).unwrap()
 }
@@ -263,7 +265,7 @@ proptest! {
     #[test]
     fn resolve_fc_full_needs_both(req in 0u8..4, strict: bool, a: u16, l: u16) {
         let req = [FcMode::None, FcMode::RxPause, FcMode::TxPause, FcMode::Full][req as usize];
-        let r = mac::resolve_fc(req, strict, a, l);
+        let r = eth::pause::resolve(req, strict, a, l);
         if r == FcMode::Full {
             prop_assert!(a & 0x400 != 0 && l & 0x400 != 0 && req == FcMode::Full);
         }

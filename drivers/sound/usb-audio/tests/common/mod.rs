@@ -4,9 +4,11 @@
 
 #![allow(dead_code, unreachable_pub)]
 
+pub mod null_host;
+
 use core::time::Duration;
 
-use hw::{DmaBuffer, DmaBytes};
+use hw::DmaBuffer;
 use sim::{Sim, SimDma};
 use usb::config::Configuration;
 use usb::enumerate::{self, Connect, Device};
@@ -26,11 +28,17 @@ pub fn usb_config() -> usb::Config {
     usb::Config::LINUX
 }
 
-/// The audio driver's configuration: Linux's, with the fixed delays
-/// kept (they are short).
-pub fn audio_config() -> Config {
+/// The audio driver's configuration for tests: Linux's, with the
+/// SET_INTERFACE back-off and the cancel bound shortened (the class
+/// requests' transfer bounds and the quirk pauses stay Linux's; they are
+/// short or never reached).
+pub fn fast() -> Config {
     Config {
-        timeouts: Timeouts::LINUX,
+        timeouts: Timeouts {
+            set_interface_retry: Duration::from_millis(1),
+            cancel: Duration::from_millis(100),
+            ..Timeouts::LINUX
+        },
         ..Config::LINUX
     }
 }
@@ -47,13 +55,15 @@ pub struct World {
     pub dev: Option<Device>,
     pub config: Option<Cfg>,
     pub alts: [u8; 32],
+    /// The audio driver's configuration [`World::controller`] attaches with.
+    pub cfg: Config,
 }
 
 pub fn world() -> World {
-    world_with(ModelConfig::default())
+    world_with(ModelConfig::default(), fast())
 }
 
-pub fn world_with(mc: ModelConfig) -> World {
+pub fn world_with(mc: ModelConfig, cfg: Config) -> World {
     let (sim, host) = ModelHost::world(mc);
     let scratch = sim.alloc(4096, 64);
     let ctl = sim.alloc(256, 64);
@@ -68,6 +78,7 @@ pub fn world_with(mc: ModelConfig) -> World {
         dev: None,
         config: None,
         alts: [0; 32],
+        cfg,
     }
 }
 
@@ -129,11 +140,11 @@ impl World {
         self.dev.expect("no device")
     }
 
-    /// Attach the audio function of the enumerated device (the blob is
-    /// still in `scratch`).
-    pub fn probe(&self, cfg: Config) -> usb_audio::Result<Controller> {
+    /// Attach the audio function of the enumerated device with `self.cfg`
+    /// (its descriptors come from the configuration's raw bytes).
+    pub fn controller(&self) -> usb_audio::Result<Controller> {
         let config = self.config.as_ref().expect("not configured");
-        Controller::probe(config, &DmaBytes(&self.scratch), &self.dev(), cfg, 0)
+        Controller::attach(config, &self.dev(), self.cfg, 0)
     }
 
     /// Lend everything a control-path call needs.
@@ -194,7 +205,7 @@ impl World {
 
     pub fn poll(&mut self) -> bool {
         let sim = self.sim.clone();
-        self.host.poll(&sim)
+        self.host.poll(&sim).any()
     }
 }
 

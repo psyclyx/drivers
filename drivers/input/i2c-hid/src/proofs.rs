@@ -13,13 +13,13 @@
 
 use crate::ctrl::{Config, I2cHid, Input};
 use crate::wire::cmd::{
-    self, Command, MAX_COMMAND_LEN, Opcode, PowerState, REPORT_ID_ESCAPE, ReportType, WORD,
-    format_report, set_report_request,
+    self, Command, MAX_COMMAND_LEN, Opcode, PowerState, REPORT_ID_ESCAPE, WORD, format_report,
+    set_report_request,
 };
 use crate::wire::desc::BCD_VERSION;
-use crate::wire::input::{Frame, LENGTH_SIZE, classify, read_size};
-use crate::wire::rdesc::{ItemType, Items, ReportSizes};
+use crate::wire::input::{self, Frame, LENGTH_SIZE, classify, read_size};
 use crate::wire::{DescError, HidDesc};
+use hid::{ReportSizes, ReportType};
 use i2c::{Addr, Client};
 
 fn any_report_type() -> ReportType {
@@ -256,39 +256,30 @@ fn desc_roundtrip_and_validate() {
     assert_eq!(d.report_desc_len().is_ok(), rl != 0 && rl <= 4096);
 }
 
-/// The item tokenizer over any 6 bytes: terminates, and its items tile
-/// the input exactly (each item's data starts right after its prefix, the
-/// next item right after its data), or it stops at a truncated tail.
+/// Every HID class request has an I2C-HID opcode, none of them reserved,
+/// and no two the same.
 #[kani::proof]
-#[kani::unwind(8)]
-fn items_tile_the_input() {
-    let b: [u8; 6] = kani::any();
-    let mut at = 0usize;
-    for it in Items::new(&b) {
-        match it {
-            Ok(i) => {
-                let head = if i.kind == ItemType::Long { 3 } else { 1 };
-                at += head + i.data.len();
-                assert!(at <= b.len());
-            }
-            Err(t) => {
-                assert_eq!(t.0, at);
-                at = b.len();
-            }
+#[kani::unwind(7)]
+fn class_requests_have_opcodes() {
+    for a in hid::Request::ALL {
+        let o = Opcode::for_request(a);
+        assert!((Opcode::GET_REPORT.0..=Opcode::SET_PROTOCOL.0).contains(&o.0));
+        for b in hid::Request::ALL {
+            assert!((o == Opcode::for_request(b)) == (a == b));
         }
     }
-    assert_eq!(at, b.len());
 }
 
-/// `ReportSizes::scan` over any 4 bytes never panics, and whatever it
-/// finds has a wire length of at least the length field.
+/// Over any 4-byte report descriptor `pure-hid` accepts, every report's
+/// I2C-HID length is its HID length plus the 2-byte length field.
 #[kani::proof]
 #[kani::unwind(6)]
-fn scan_is_total() {
+fn wire_lengths_are_total() {
     let b: [u8; 4] = kani::any();
     if let Ok(s) = ReportSizes::scan(&b) {
         for r in s.reports() {
-            assert!(s.wire_len(r) >= 2);
+            let wl = input::wire_len(&s, r);
+            assert!(wl == s.report_len(r) + 2);
         }
     }
 }

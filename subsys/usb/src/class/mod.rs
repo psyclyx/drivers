@@ -9,5 +9,7 @@
 //! [`HostController`](crate::host::HostController), and keeps its data
 //! path synchronous.
 
+#[cfg(feature = "hid")]
 pub mod hid;
+#[cfg(feature = "storage")]
 pub mod storage;

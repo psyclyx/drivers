@@ -1,14 +1,17 @@
-//! Data-path cost against a `Hal` with no device behind it: the register
+//! Data-path cost with no device behind it: the register
 //! pair is an array, so what remains is the driver's own work: one
-//! `handle_irq` (index write, data read, decode), the BCD and hours
-//! decoders, the calendar arithmetic.
+//! `take_irq` (index write, data read, decode), the BCD and hours
+//! decoders, the calendar arithmetic (`pure-rtc`). The benchmark ids keep
+//! Linux's names (`handle_irq` is `cmos_interrupt`, `time64_to_tm` is
+//! `rtc_time64_to_tm`) so the README's numbers stay comparable.
 
 #![allow(missing_docs)]
 
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::ArrayMmio;
-use rtc_cmos::wire::{Encoding, RtcTime, bcd2bin, time64_to_tm};
+use rtc::{RtcTime, bcd2bin};
+use rtc_cmos::wire::Encoding;
 use rtc_cmos::{Config, Controller};
 
 fn bench(c: &mut Criterion) {
@@ -19,8 +22,8 @@ fn bench(c: &mut Criterion) {
         let mmio = ArrayMmio::<1>::new();
         // Register D reads VRT so attach succeeds; register C holds AF|IRQF.
         mmio.set_word(0, 0x80 << 8);
-        let mut rtc = Controller::new(&mmio, Config::default_pc()).unwrap();
-        b.iter(|| black_box(rtc.handle_irq()));
+        let mut rtc = Controller::new(&mmio, Config::pc()).unwrap();
+        b.iter(|| black_box(rtc.take_irq()));
     });
 
     g.bench_function("bcd2bin", |b| {
@@ -36,12 +39,12 @@ fn bench(c: &mut Criterion) {
     });
 
     g.bench_function("time64_to_tm", |b| {
-        b.iter(|| black_box(time64_to_tm(black_box(1_731_587_696))));
+        b.iter(|| black_box(RtcTime::from_secs(black_box(1_731_587_696))));
     });
 
     g.bench_function("tm_to_time64", |b| {
-        let t = RtcTime::civil(2024, 11, 14, 12, 34, 56);
-        b.iter(|| black_box(black_box(t).to_time64()));
+        let t = RtcTime::new(2024, 11, 14, 12, 34, 56);
+        b.iter(|| black_box(black_box(t).to_secs()));
     });
     g.finish();
 }

@@ -6,7 +6,7 @@
 //!
 //! Everything that waits is an `async fn` whose only `Pending` comes from
 //! `Hal::sleep`, with deadlines measured on `Hal::now` by
-//! [`wait_for`]. Nothing here is called from an
+//! [`hw::wait`]. Nothing here is called from an
 //! interrupt handler.
 //!
 //! ## How completions reach the control path
@@ -22,14 +22,15 @@
 use core::time::Duration;
 
 use hw::dma::{BusAddr, DmaBuffer};
-use hw::hal::Hal;
+use hw::hal::{Barrier, Diag, Sleep};
 use hw::mmio::{Access, Mmio, Reg, Window};
-use hw::wait::{wait_bit, wait_for};
-use hw::{Field, PciConfig, PciId, Register, log};
+use hw::time::{ms, s, us};
+use hw::wait::{self, Bound};
+use hw::{Field, PciKey, Register, log};
 
-use crate::error::{Error, Invalid, Result, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Wait};
 use crate::mem::Dcbaa;
-use crate::quirks::{Quirks, pci_quirks};
+use crate::quirks::{Quirks, quirks_for};
 use crate::regs::{
     CONFIG, CRCR, CRCR_LO, Capabilities, Config as ConfigReg, Crcr, CrcrLo, DCBAAP, DNCTRL,
     DNCTRL_FWAKE, DNCTRL_MASK, InterrupterRegs, LinkState, PAGESIZE, PAGESIZE_MASK, PortMap,
@@ -42,28 +43,34 @@ use crate::wire::TransferEvent;
 use crate::wire::{Command, CommandCompletionEvent, CompletionCode, ContextSize, Trb, TrbType};
 use crate::xfer::{Completion, ControlRequest, Doorbells, TdDone, TransferRing};
 
-/// Every bounded wait the control path performs, with Linux's values.
+/// Every bounded wait and fixed delay of the control path, with Linux's
+/// values. A bound is a limit and the interval it is polled at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// HCHalted after clearing Run/Stop; spec says 16 ms, Linux
-    /// `XHCI_MAX_HALT_USEC` uses 32 ms "as some hosts take longer".
-    pub halt: Duration,
+    /// `XHCI_MAX_HALT_USEC` uses 32 ms "as some hosts take longer". Polled
+    /// every 50 µs (Linux spins with 1 µs delays; a sleeping poll is
+    /// coarser).
+    pub halt: Bound,
     /// HCRST and CNR to clear (Linux `XHCI_RESET_LONG_USEC`, 10 s).
-    pub reset: Duration,
-    /// BIOS to release the legacy semaphore (`quirk_usb_handoff_xhci`, 1 s).
-    pub bios_handoff: Duration,
+    pub reset: Bound,
+    /// BIOS to release the legacy semaphore (`quirk_usb_handoff_xhci`, 1 s,
+    /// `udelay(10)` steps).
+    pub bios_handoff: Bound,
     /// CNR to clear during handoff before the first operational write
     /// (`quirk_usb_handoff_xhci`, 5 s).
-    pub handoff_ready: Duration,
-    /// A command to complete (Linux `XHCI_CMD_DEFAULT_TIMEOUT`, 5 s).
-    pub command: Duration,
+    pub handoff_ready: Bound,
+    /// A command to complete (Linux `XHCI_CMD_DEFAULT_TIMEOUT`, 5 s),
+    /// looking at the event mailbox every `event_poll`.
+    pub command: Bound,
     /// CRCR.CRR to clear after Command Abort (`xhci_abort_cmd_ring`, 5 s).
-    pub abort: Duration,
+    pub abort: Bound,
     /// The Command Ring Stopped event after CRR cleared (`xhci_abort_cmd_ring`,
     /// 2 s).
-    pub abort_event: Duration,
-    /// Port reset to complete (USB core `HUB_RESET_TIMEOUT`, 800 ms).
-    pub port_reset: Duration,
+    pub abort_event: Bound,
+    /// Port reset to complete (USB core `HUB_RESET_TIMEOUT`, 800 ms, in
+    /// `hub_port_wait_reset`'s 10 ms steps).
+    pub port_reset: Bound,
     /// Initial wait after asserting a port reset (USB core
     /// `HUB_ROOT_RESET_TIME` 60 ms for USB 2 root ports, `HUB_BH_RESET_TIME`
     /// 50 ms for warm reset).
@@ -73,103 +80,85 @@ pub struct Timeouts {
     pub port_reset_recovery: Duration,
     /// A USB 3 link to leave Polling (`XHCI_PORT_POLLING_LFPS_TIME` 36 ms,
     /// checked up to ten times).
-    pub link_training: Duration,
-    /// Polling interval for register handshakes (Linux spins with 1 us
-    /// delays; a sleeping poll uses a coarser step).
-    pub reg_poll: Duration,
-    /// Polling interval for the BIOS semaphore during handoff
-    /// (`quirk_usb_handoff_xhci`: `udelay(10)`).
-    pub bios_handoff_poll: Duration,
-    /// Polling interval for event mailboxes while a command or transfer is
-    /// outstanding (an interrupt-driven host wakes the future itself).
-    pub event_poll: Duration,
-    /// Polling interval for PORTSC while a port reset is in progress
-    /// (USB core `hub_port_wait_reset`: 10 ms steps).
-    pub port_reset_poll: Duration,
-    /// Polling interval for the link state during training
-    /// (`XHCI_PORT_POLLING_LFPS_TIME`, 36 ms).
-    pub link_training_poll: Duration,
+    pub link_training: Bound,
     /// A control transfer on EP0 (USB core `USB_CTRL_GET_TIMEOUT`, 5 s).
-    pub control_transfer: Duration,
+    pub control_transfer: Bound,
+    /// Polling interval for the event ring while a transfer the caller
+    /// bounds itself is outstanding (an interrupt-driven host wakes the
+    /// future itself).
+    pub event_poll: Duration,
     /// Fixed delay after setting HCRST on Intel hosts (`xhci_reset`: "may
     /// result in a system hang very rarely" without it, `udelay(1000)`).
     pub intel_reset_delay: Duration,
     /// Fixed delay after a real Address Device (USB 2.0 9.2.6.3 SetAddress
-    /// recovery, `xhci_setup_device`: `msleep(2)`... Linux lets the USB
-    /// core wait; 2 ms is the spec's `TDSETADDR`).
+    /// recovery `TDSETADDR`, 2 ms; Linux lets the USB core wait).
     pub set_address_recovery: Duration,
 }
 
 impl Timeouts {
     /// The Linux values.
     pub const LINUX: Self = Self {
-        halt: Duration::from_millis(32),
-        reset: Duration::from_secs(10),
-        bios_handoff: Duration::from_secs(1),
-        handoff_ready: Duration::from_secs(5),
-        command: Duration::from_secs(5),
-        abort: Duration::from_secs(5),
-        abort_event: Duration::from_secs(2),
-        port_reset: Duration::from_millis(800),
-        port_reset_delay: Duration::from_millis(50),
-        port_reset_recovery: Duration::from_millis(10),
-        link_training: Duration::from_millis(360),
-        reg_poll: Duration::from_micros(50),
-        bios_handoff_poll: Duration::from_micros(10),
-        event_poll: Duration::from_micros(100),
-        port_reset_poll: Duration::from_millis(10),
-        link_training_poll: Duration::from_millis(36),
-        control_transfer: Duration::from_secs(5),
-        intel_reset_delay: Duration::from_millis(1),
-        set_address_recovery: Duration::from_millis(2),
+        halt: Bound::new(ms(32), us(50)),
+        reset: Bound::new(s(10), us(50)),
+        bios_handoff: Bound::new(s(1), us(10)),
+        handoff_ready: Bound::new(s(5), us(50)),
+        command: Bound::new(s(5), us(100)),
+        abort: Bound::new(s(5), us(50)),
+        abort_event: Bound::new(s(2), us(100)),
+        port_reset: Bound::new(ms(800), ms(10)),
+        port_reset_delay: ms(50),
+        port_reset_recovery: ms(10),
+        link_training: Bound::new(ms(360), ms(36)),
+        control_transfer: Bound::new(s(5), us(100)),
+        event_poll: us(100),
+        intel_reset_delay: ms(1),
+        set_address_recovery: ms(2),
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
+/// Retry counts, with Linux's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// Soft retries of a USB Transaction Error on a bulk TD before it is
+    /// given back halted (Linux `MAX_SOFT_RETRY`, 3).
+    pub soft_retry: u32,
+}
+
+impl Retries {
+    /// The Linux values.
+    pub const LINUX: Self = Self { soft_retry: 3 };
 }
 
 /// Caller-supplied configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// Quirks to apply ([`pci_quirks`] for a PCI host); [`Controller::new`]
-    /// adds the version-derived ones.
+    /// Quirks to apply ([`quirks_for`] for a PCI host). What the
+    /// controller itself reveals at attach is kept apart
+    /// ([`Controller::detected`]).
     pub quirks: Quirks,
     /// The wait bounds (tests shorten them).
     pub timeouts: Timeouts,
+    /// Retry counts.
+    pub retries: Retries,
 }
 
 impl Config {
-    /// `quirks` with Linux's timeouts.
+    /// `quirks` with Linux's timeouts and retries.
     #[must_use]
     pub const fn new(quirks: Quirks) -> Self {
         Self {
             quirks,
             timeouts: Timeouts::LINUX,
+            retries: Retries::LINUX,
         }
     }
     /// Linux's defaults for a PCI host: `xhci_pci_quirks()` keyed on the
-    /// id, revision and interface version, and `Timeouts::LINUX`.
+    /// id and revision (`PciKey::read_from(cfg)`) and the interface
+    /// version (`HCIVERSION` from the BAR). Linux binds every xHCI
+    /// class device, so this is always `Some`.
     #[must_use]
-    pub const fn for_pci(id: PciId, revision: u8, hci_version: u16) -> Self {
-        Self::new(pci_quirks(id, revision, hci_version))
-    }
-    /// [`for_pci`](Self::for_pci) with the id and revision read from
-    /// configuration space; `hci_version` is `HCIVERSION` from the BAR.
-    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C, hci_version: u16) -> Self {
-        Self::for_pci(
-            PciId::read_from(cfg),
-            PciId::read_revision_from(cfg),
-            hci_version,
-        )
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::new(Quirks::NONE)
+    pub const fn for_pci(key: PciKey, hci_version: u16) -> Option<Self> {
+        Some(Self::new(quirks_for(key, hci_version)))
     }
 }
 
@@ -186,19 +175,69 @@ pub enum Handoff {
     Forced,
 }
 
-/// What `Controller::irq_status` saw in USBSTS.
+/// What an interrupt was (Linux `xhci_irq`'s classification of USBSTS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IrqStatus {
+pub enum Irq {
     /// EINT was not set: not our interrupt (shared line).
     NotOurs,
-    /// Events are pending; EINT has been acknowledged. Drain the
-    /// interrupters.
+    /// Events are pending (EINT and IMAN.IP acknowledged by
+    /// [`IrqHandle::take_irq`]): drain the interrupter (or hand the value
+    /// to the host's `on_irq`).
     Events,
     /// HCE or HSE is set: the controller has failed and must be halted and
     /// reset (Linux halts in `xhci_irq`).
     ControllerError,
     /// USBSTS read as all ones: the controller is gone.
     Gone,
+}
+
+impl Irq {
+    /// Classify a USBSTS value.
+    #[inline]
+    #[must_use]
+    pub const fn classify(sts: Usbsts) -> Self {
+        if sts.0 == u32::MAX {
+            Self::Gone
+        } else if !sts.is_set(Usbsts::EINT) {
+            Self::NotOurs
+        } else if sts.is_set(Usbsts::HCE) || sts.is_set(Usbsts::HSE) {
+            Self::ControllerError
+        } else {
+            Self::Events
+        }
+    }
+}
+
+/// The interrupt handler's handle (cohesion D5.2): USBSTS and interrupter
+/// 0's IMAN over the caller's BAR handle, fixed at
+/// [`Controller::irq_handle`]. `Clone`, plain data, no `hal`: an
+/// interrupt handler reads and acknowledges with it and formats nothing.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    op: Window<M>,
+    ir: Window<M>,
+    ip_autoclear: bool,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// Read and acknowledge the interrupt (Linux `xhci_irq`): classify
+    /// USBSTS; with events pending write EINT back (RW1C, "so we can
+    /// receive interrupts from other MSI-X interrupters") and clear
+    /// IMAN.IP unless the vector does (`xhci_clear_interrupt_pending`). A
+    /// controller error is left for the control path to halt and reset.
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        let irq = Irq::classify(self.op.read(USBSTS));
+        if irq == Irq::Events {
+            self.op.write(USBSTS, Usbsts(0).with(Usbsts::EINT, 1));
+            if !self.ip_autoclear {
+                self.ir
+                    .modify(InterrupterRegs::IMAN, |v| v.with(crate::regs::Iman::IP, 1));
+                let _ = self.ir.read(InterrupterRegs::IMAN);
+            }
+        }
+        irq
+    }
 }
 
 /// The controller: its registers, what the capability registers said, and
@@ -214,35 +253,65 @@ pub struct Controller<M> {
     caps: Capabilities,
     ports: PortMap,
     cfg: Config,
+    detected: Detected,
+}
+
+/// What the controller reveals about itself at attach, beyond the caller's
+/// [`Config`]: the configuration stays as given, and this is the
+/// observation (cohesion D8.3a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detected {
+    /// Flags implied by the capability registers: `SPURIOUS_SUCCESS` on
+    /// hosts above 0.96 (Linux `xhci_gen_setup()`: they emit a spurious
+    /// Success after a short transfer).
+    pub quirks: Quirks,
+}
+
+impl Detected {
+    /// From the capability registers.
+    #[must_use]
+    pub const fn from_capabilities(caps: &Capabilities) -> Self {
+        Self {
+            quirks: if caps.hci_version > 0x96 {
+                Quirks::SPURIOUS_SUCCESS
+            } else {
+                Quirks::NONE
+            },
+        }
+    }
 }
 
 impl<M: Mmio> Controller<M> {
     /// Attach to a controller: read the capability registers and extended
     /// capabilities (Linux `xhci_gen_setup` and `xhci_setup_port_arrays`),
-    /// changing nothing. Fails with `ControllerGone` if the registers read
-    /// as all ones. CAPLENGTH and HCIVERSION are read with one 32-bit
-    /// access, as Linux does; some controllers (QEMU's among them) ignore
-    /// narrower capability reads. `cfg.quirks` is extended with the
-    /// version-derived flags Linux adds in `xhci_gen_setup`; read the result
-    /// back with [`Controller::quirks`] and use *that* when building rings.
+    /// changing nothing. Fails with `Gone` if the registers read as all
+    /// ones. CAPLENGTH and HCIVERSION are read with one 32-bit access, as
+    /// Linux does; some controllers (QEMU's among them) ignore narrower
+    /// capability reads. What the registers reveal beyond `cfg` (the
+    /// version-derived flags of `xhci_gen_setup`) is kept apart in
+    /// [`Controller::detected`]; [`Controller::quirks`] is both, the set
+    /// to build rings with.
     pub fn new(mmio: M, cfg: Config) -> Result<Self> {
-        let caps = Capabilities::read(&mmio).ok_or(Error::ControllerGone)?;
-        let mut cfg = cfg;
-        // xhci_gen_setup(): hosts above 0.96 emit a spurious Success after a
-        // short transfer; the flag is version-derived, not a PCI ID quirk.
-        if caps.hci_version > 0x96 {
-            cfg.quirks |= Quirks::SPURIOUS_SUCCESS;
-        }
+        let caps = Capabilities::read(&mmio).ok_or(Error::Gone)?;
+        let detected = Detected::from_capabilities(&caps);
         let ports = PortMap::read(&mmio, &caps, cfg.quirks.contains(Quirks::ZHAOXIN_HOST));
         Ok(Self {
             mmio,
             caps,
             ports,
             cfg,
+            detected,
         })
     }
 
-    /// The configuration (with the quirks as refined by [`Controller::new`]).
+    /// What attach found beyond the configuration.
+    #[inline]
+    #[must_use]
+    pub const fn detected(&self) -> Detected {
+        self.detected
+    }
+
+    /// The configuration, as the caller gave it.
     #[inline]
     #[must_use]
     pub const fn config(&self) -> &Config {
@@ -266,11 +335,12 @@ impl<M: Mmio> Controller<M> {
     pub const fn port_map(&self) -> &PortMap {
         &self.ports
     }
-    /// Quirks in effect.
+    /// Quirks in effect: the configured ones and the detected ones (what
+    /// rings are built with).
     #[inline]
     #[must_use]
     pub const fn quirks(&self) -> Quirks {
-        self.cfg.quirks
+        self.cfg.quirks.with(self.detected.quirks)
     }
     /// The BAR.
     #[inline]
@@ -383,29 +453,21 @@ impl<M: Mmio> Controller<M> {
         }
     }
 
-    /// Poll operational register `reg` until `bit` reads `want` or the
-    /// timeout, failing with `ControllerGone` on an all-ones read (Linux
-    /// `xhci_handshake`).
-    async fn handshake<H: Hal, T: Access + Register>(
+    /// Poll operational register `reg` until `bit` reads `want` within
+    /// `bound`; an all-ones read is `Gone` (Linux `xhci_handshake`).
+    async fn handshake<H: Sleep + Diag + ?Sized, T: Access + Register>(
         &self,
         hal: &H,
+        what: Wait,
         reg: Reg<T>,
         bit: Field<T::Raw>,
         want: bool,
-        timeout: Duration,
-        what: Wait,
-    ) -> Result<T> {
-        wait_bit(
-            hal,
-            &self.op(),
-            reg,
-            bit,
-            want,
-            timeout,
-            self.cfg.timeouts.reg_poll,
-        )
-        .await
-        .map_err(|e| Error::from_wait(what, e))
+        bound: Bound,
+    ) -> Result<T>
+    where
+        T::Raw: Into<u64>,
+    {
+        Ok(wait::bit(hal, what, &self.op(), reg, bit, want, bound).await?)
     }
 
     // ------------------------------------------------------------------
@@ -424,7 +486,11 @@ impl<M: Mmio> Controller<M> {
     /// never worked on those parts. Finally wait for CNR to clear and halt
     /// the controller (Linux does this in the same quirk, before the driver
     /// proper runs).
-    pub async fn bios_handoff<H: Hal>(&self, hal: &H, force: bool) -> Result<Handoff> {
+    pub async fn bios_handoff<H: Sleep + Barrier + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        force: bool,
+    ) -> Result<Handoff> {
         let mut outcome = Handoff::NoLegacyCap;
         if let Some(off) = self.ports.legacy_offset {
             let mut legsup = Usblegsup(self.mmio.read32(off));
@@ -438,23 +504,18 @@ impl<M: Mmio> Controller<M> {
             if legsup.is_set(Usblegsup::HC_BIOS_OWNED) {
                 self.mmio
                     .write32(off, legsup.with(Usblegsup::HC_OS_OWNED, 1).0);
-                let released = wait_bit(
+                let released = wait::bit(
                     hal,
+                    Wait::BiosHandoff,
                     &self.mmio,
                     Reg::<Usblegsup>::new(off),
                     Usblegsup::HC_BIOS_OWNED,
                     false,
                     self.cfg.timeouts.bios_handoff,
-                    self.cfg.timeouts.bios_handoff_poll,
                 )
                 .await;
                 if released.is_err() {
-                    log!(
-                        hal,
-                        Warn,
-                        "xhci: BIOS handoff failed (BIOS bug?) {:#x}",
-                        legsup.0
-                    );
+                    log!(hal, Warn, "BIOS handoff failed (BIOS bug?) {:#x}", legsup.0);
                     self.mmio
                         .write32(off, legsup.without(Usblegsup::HC_BIOS_OWNED).0);
                     outcome = Handoff::Forced;
@@ -467,50 +528,39 @@ impl<M: Mmio> Controller<M> {
         }
         // Wait for CNR before any operational write; a stuck controller is
         // reported and bring-up proceeds anyway, as in Linux.
-        if let Err(e) = self
+        // linux: quirk_usb_handoff_xhci() warns "xHCI HW not ready after 5 sec
+        // (HC bug?)" and carries on.
+        match self
             .handshake(
                 hal,
+                Wait::ControllerReady,
                 USBSTS,
                 Usbsts::CNR,
                 false,
                 self.cfg.timeouts.handoff_ready,
-                Wait::ControllerReady,
             )
             .await
         {
-            if e == Error::ControllerGone {
-                return Err(e);
-            }
-            log!(
-                hal,
-                Warn,
-                "xhci: HW not ready after handoff (HC bug?) status={:#x}",
-                self.usbsts().0
-            );
+            Err(Error::Gone) => return Err(Error::Gone),
+            r => hw::ignore(hal, Wait::ControllerReady, r),
         }
         // Halt and disable interrupts; the handoff quirk tolerates failure.
         self.quiesce();
-        if let Err(e) = self
+        // linux: quirk_usb_handoff_xhci() warns "xHCI HW did not halt within
+        // %d usec" and carries on.
+        match self
             .handshake(
                 hal,
+                Wait::Halted,
                 USBSTS,
                 Usbsts::HCH,
                 true,
                 self.cfg.timeouts.halt,
-                Wait::Halted,
             )
             .await
         {
-            if e == Error::ControllerGone {
-                return Err(e);
-            }
-            log!(
-                hal,
-                Warn,
-                "xhci: HW did not halt within {:?} status={:#x}",
-                self.cfg.timeouts.halt,
-                self.usbsts().0
-            );
+            Err(Error::Gone) => return Err(Error::Gone),
+            r => hw::ignore(hal, Wait::Halted, r),
         }
         Ok(outcome)
     }
@@ -524,30 +574,30 @@ impl<M: Mmio> Controller<M> {
 
     /// Clear Run/Stop and the interrupt enables, then wait for HCHalted
     /// (Linux `xhci_quiesce` + `xhci_halt`).
-    pub async fn halt<H: Hal>(&self, hal: &H) -> Result<()> {
+    pub async fn halt<H: Sleep + Barrier + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         self.quiesce();
         self.handshake(
             hal,
+            Wait::Halted,
             USBSTS,
             Usbsts::HCH,
             true,
             self.cfg.timeouts.halt,
-            Wait::Halted,
         )
         .await
         .map(drop)
     }
 
     /// Set Run/Stop and wait for HCHalted to clear (Linux `xhci_start`).
-    pub async fn start<H: Hal>(&self, hal: &H) -> Result<()> {
+    pub async fn start<H: Sleep + Barrier + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         self.op().modify(USBCMD, |c| c.with(Usbcmd::RS, 1));
         self.handshake(
             hal,
+            Wait::Running,
             USBSTS,
             Usbsts::HCH,
             false,
             self.cfg.timeouts.halt,
-            Wait::Running,
         )
         .await
         .map(drop)
@@ -558,22 +608,22 @@ impl<M: Mmio> Controller<M> {
     /// USBSTS.HCH is not set. Intel hosts get the 1 ms delay after setting
     /// HCRST that Linux found necessary ("may result in a system hang very
     /// rarely" without it).
-    pub async fn reset<H: Hal>(&self, hal: &H) -> Result<()> {
+    pub async fn reset<H: Sleep + Barrier + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         let sts = self.usbsts();
         if sts.0 == u32::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         if !sts.is_set(Usbsts::HCH) {
-            return Err(Error::NotHalted);
+            return Err(Error::Invalid(Invalid::NotHalted));
         }
         self.op().modify(USBCMD, |c| c.with(Usbcmd::HCRST, 1));
         if self.cfg.quirks.contains(Quirks::INTEL_HOST) {
             hal.sleep(self.cfg.timeouts.intel_reset_delay).await;
         }
         let t = self.cfg.timeouts.reset;
-        self.handshake(hal, USBCMD, Usbcmd::HCRST, false, t, Wait::Reset)
+        self.handshake(hal, Wait::Reset, USBCMD, Usbcmd::HCRST, false, t)
             .await?;
-        self.handshake(hal, USBSTS, Usbsts::CNR, false, t, Wait::ControllerReady)
+        self.handshake(hal, Wait::ControllerReady, USBSTS, Usbsts::CNR, false, t)
             .await
             .map(drop)
     }
@@ -584,7 +634,7 @@ impl<M: Mmio> Controller<M> {
     /// Error this provokes (cleared by the following reset). Linux applies
     /// it only when the device sits behind a translating IOMMU; the caller
     /// decides that.
-    pub async fn zero_64b_regs<H: Hal>(&self, hal: &H) {
+    pub async fn zero_64b_regs<H: Sleep + Barrier + Diag + ?Sized>(&self, hal: &H) {
         let op = self.op();
         op.write(USBCMD, self.usbcmd().without(Usbcmd::HSEE));
         op.write(USBSTS, Usbsts(0).with(Usbsts::HSE, 1));
@@ -607,18 +657,18 @@ impl<M: Mmio> Controller<M> {
         let seen = self
             .handshake(
                 hal,
+                Wait::HostSystemError,
                 USBSTS,
                 Usbsts::HSE,
                 true,
                 self.cfg.timeouts.halt,
-                Wait::HostSystemError,
             )
             .await;
         if seen.is_ok() {
             log!(
                 hal,
                 Info,
-                "xhci: fault detected after zeroing 64-bit registers (expected)"
+                "fault detected after zeroing 64-bit registers (expected)"
             );
         }
     }
@@ -641,7 +691,7 @@ impl<M: Mmio> Controller<M> {
     /// IMOD, USBCMD.INTE, interrupter 0 enable, Run/Stop, wait running,
     /// and on NEC hosts ring the command doorbell once. `imod_ns` is the
     /// moderation interval (Linux PCI uses 40 000 ns).
-    pub async fn run<H: Hal, M2: Mmio, D: DmaBuffer>(
+    pub async fn run<H: Sleep + Barrier + Diag + ?Sized, M2: Mmio, D: DmaBuffer>(
         &self,
         hal: &H,
         intr0: &crate::xfer::Interrupter<M2, D>,
@@ -651,7 +701,9 @@ impl<M: Mmio> Controller<M> {
         self.op().modify(USBCMD, |c| c.with(Usbcmd::INTE, 1));
         intr0.enable();
         if let Err(e) = self.start(hal).await {
-            let _ = self.halt(hal).await;
+            // linux: xhci_run_finished() halts and returns the start error.
+            let r = self.halt(hal).await;
+            hw::ignore(hal, Wait::Halted, r);
             return Err(e);
         }
         if self.cfg.quirks.contains(Quirks::NEC_HOST) {
@@ -663,7 +715,7 @@ impl<M: Mmio> Controller<M> {
     /// Stop the controller (Linux `xhci_stop`/`xhci_shutdown`): halt, and
     /// reset too if the firmware expects defaults (`RESET_TO_DEFAULT`) or
     /// the caller asks (`reset`). Interrupter 0 is disabled first.
-    pub async fn stop<H: Hal, M2: Mmio, D: DmaBuffer>(
+    pub async fn stop<H: Sleep + Barrier + Diag + ?Sized, M2: Mmio, D: DmaBuffer>(
         &self,
         hal: &H,
         intr0: &crate::xfer::Interrupter<M2, D>,
@@ -677,24 +729,23 @@ impl<M: Mmio> Controller<M> {
         Ok(())
     }
 
-    /// Classify an interrupt (Linux `xhci_irq`): read USBSTS; not ours
-    /// without EINT; a controller error on HCE/HSE; otherwise acknowledge
-    /// EINT (RW1C) so other interrupters can raise again, and report
-    /// events pending.
+    /// Peek at the interrupt cause without acknowledging anything: what
+    /// [`IrqHandle::take_irq`] would report.
     #[inline]
-    pub fn irq_status(&self) -> IrqStatus {
-        let sts = self.usbsts();
-        if sts.0 == u32::MAX {
-            return IrqStatus::Gone;
+    pub fn irq_status(&self) -> Irq {
+        Irq::classify(self.usbsts())
+    }
+
+    /// The interrupt-context handle (cohesion D5.2) over a separately owned
+    /// BAR handle `mmio`, for interrupter 0. `ip_autoclear`: the vector is
+    /// MSI/MSI-X, which clears IMAN.IP by itself (Linux `ir->ip_autoclear`).
+    #[must_use]
+    pub fn irq_handle<M2: Mmio + Clone>(&self, mmio: M2, ip_autoclear: bool) -> IrqHandle<M2> {
+        IrqHandle {
+            op: Window::new(mmio.clone(), self.caps.op_base()),
+            ir: Window::new(mmio, self.caps.rt_base() + interrupter_regs_offset(0)),
+            ip_autoclear,
         }
-        if !sts.is_set(Usbsts::EINT) {
-            return IrqStatus::NotOurs;
-        }
-        if sts.is_set(Usbsts::HCE) || sts.is_set(Usbsts::HSE) {
-            return IrqStatus::ControllerError;
-        }
-        self.op().write(USBSTS, Usbsts(0).with(Usbsts::EINT, 1));
-        IrqStatus::Events
     }
 
     // ------------------------------------------------------------------
@@ -707,55 +758,49 @@ impl<M: Mmio> Controller<M> {
     /// `cx.events` is polled for forwarded completions; completions for
     /// other commands are consumed and matched in ring order. On timeout
     /// the ring is aborted ([`Controller::abort_command_ring`]) and
-    /// `Error::CommandAborted` is returned. A completion with a non-success
-    /// code is `Error::Command(code)`. A halted controller cannot run the
-    /// ring: `Error::Halted` (Linux `xhci_queue_command` refuses too).
-    pub async fn command<H: Hal, D: DmaBuffer, F: FnMut() -> Option<CommandCompletionEvent>>(
+    /// `Error::Device(Fault::CommandAborted)` is returned. A completion with a non-success
+    /// code is `Error::Device(Fault::Command(code))`. A halted controller cannot run the
+    /// ring: `Error::Invalid(Invalid::Halted)` (Linux `xhci_queue_command` refuses too).
+    pub async fn command<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        F: FnMut() -> Option<CommandCompletionEvent>,
+    >(
         &self,
         cx: &mut CommandContext<'_, H, D, F>,
         cmd: Command,
     ) -> Result<CommandCompletionEvent> {
         if self.usbsts().is_set(Usbsts::HCH) {
-            return Err(Error::Halted);
+            return Err(Error::Invalid(Invalid::Halted));
         }
         let hal = cx.hal;
         let token = cx.ring.submit(hal, cmd)?;
         self.doorbells().ring_command(hal);
 
-        let outcome = wait_for(
-            hal,
-            self.cfg.timeouts.command,
-            self.cfg.timeouts.event_poll,
-            || {
-                while let Some(ev) = (cx.events)() {
-                    match cx.ring.complete(&ev) {
-                        Ok(Some(t)) if t == token => return Some(Ok(ev)),
-                        Ok(_) => {}
-                        Err(e) => return Some(Err(e)),
-                    }
+        let outcome = wait::until(hal, Wait::Command, self.cfg.timeouts.command, || {
+            while let Some(ev) = (cx.events)() {
+                match cx.ring.complete(&ev) {
+                    Ok(Some(t)) if t == token => return Some(Ok(ev)),
+                    Ok(_) => {}
+                    Err(e) => return Some(Err(e)),
                 }
-                None
-            },
-        )
+            }
+            None
+        })
         .await;
         match outcome {
             Ok(Ok(ev)) => {
                 if ev.code.is_success() {
                     Ok(ev)
                 } else {
-                    Err(Error::Command(ev.code))
+                    Err(Error::Device(Fault::Command(ev.code)))
                 }
             }
             Ok(Err(e)) => Err(e),
             Err(_) => {
-                log!(
-                    hal,
-                    Warn,
-                    "xhci: command timeout, USBSTS={:#x}",
-                    self.usbsts().0
-                );
+                log!(hal, Warn, "command timeout, USBSTS={:#x}", self.usbsts().0);
                 self.abort_command_ring(cx, token).await?;
-                Err(Error::CommandAborted)
+                Err(Error::Device(Fault::CommandAborted))
             }
         }
     }
@@ -772,7 +817,7 @@ impl<M: Mmio> Controller<M> {
     /// doorbell. If CRR never clears, the controller is halted and
     /// `CommandRingStuck` returned (Linux: "host died").
     pub async fn abort_command_ring<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -783,7 +828,7 @@ impl<M: Mmio> Controller<M> {
         let hal = cx.hal;
         let crcr = self.op().read64(CRCR.offset);
         if crcr == u64::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         if Crcr(crcr).is_set(Crcr::CRR) {
             let next = cx.ring.abort_pointer();
@@ -791,23 +836,28 @@ impl<M: Mmio> Controller<M> {
             let stopped = self
                 .handshake(
                     hal,
+                    Wait::CommandAbort,
                     CRCR_LO,
                     CrcrLo::CRR,
                     false,
                     self.cfg.timeouts.abort,
-                    Wait::CommandAbort,
                 )
                 .await;
             if stopped.is_err() {
-                log!(hal, Error, "xhci: abort failed to stop command ring");
-                let _ = self.halt(hal).await;
-                return Err(Error::CommandRingStuck);
+                log!(hal, Error, "abort failed to stop command ring");
+                // linux: xhci_abort_cmd_ring() calls xhci_halt() and reports
+                // the host dead whatever the halt returned.
+                let r = self.halt(hal).await;
+                hw::ignore(hal, Wait::Halted, r);
+                return Err(Error::Device(Fault::CommandRingStuck));
             }
             // Some hosts clear CRR but never send the stop event; bounded wait.
-            let got_stop = wait_for(
+            // linux: xhci_abort_cmd_ring() waits for the stop event and only
+            // warns "No stop event for abort, ring start fail?".
+            let got_stop = wait::until(
                 hal,
+                Wait::CommandRingStopped,
                 self.cfg.timeouts.abort_event,
-                self.cfg.timeouts.event_poll,
                 || {
                     while let Some(ev) = (cx.events)() {
                         if let Ok(None) = cx.ring.complete(&ev) {
@@ -818,15 +868,9 @@ impl<M: Mmio> Controller<M> {
                 },
             )
             .await;
-            if got_stop.is_err() {
-                log!(
-                    hal,
-                    Debug,
-                    "xhci: no stop event for abort, ring start fail?"
-                );
-            }
+            hw::ignore(hal, Wait::CommandRingStopped, got_stop);
         } else {
-            log!(hal, Debug, "xhci: command timeout on stopped ring");
+            log!(hal, Debug, "command timeout on stopped ring");
         }
         cx.ring.cancel(hal, token);
         Ok(())
@@ -834,21 +878,25 @@ impl<M: Mmio> Controller<M> {
 
     /// Enable Slot (6.4.3.2; Linux `xhci_alloc_dev`). `slot_type` is the
     /// port's protocol Slot Type, 0 for USB. Returns the Slot ID.
-    pub async fn enable_slot<H: Hal, D: DmaBuffer, F: FnMut() -> Option<CommandCompletionEvent>>(
+    pub async fn enable_slot<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        F: FnMut() -> Option<CommandCompletionEvent>,
+    >(
         &self,
         cx: &mut CommandContext<'_, H, D, F>,
         slot_type: u8,
     ) -> Result<u8> {
         let ev = self.command(cx, Command::EnableSlot { slot_type }).await?;
         if ev.slot_id == 0 {
-            return Err(Error::Protocol);
+            return Err(Error::Device(Fault::Protocol));
         }
         Ok(ev.slot_id)
     }
 
     /// Disable Slot (6.4.3.3; Linux `xhci_disable_slot`).
     pub async fn disable_slot<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -874,7 +922,7 @@ impl<M: Mmio> Controller<M> {
     /// After success the USB 2.0 SetAddress recovery interval (2 ms, USB
     /// 2.0 9.2.6.3) is observed when `bsr` is false.
     pub async fn address_device<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -901,7 +949,7 @@ impl<M: Mmio> Controller<M> {
 
     /// Configure Endpoint (6.4.3.5; Linux `xhci_configure_endpoint`).
     pub async fn configure_endpoint<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -926,7 +974,7 @@ impl<M: Mmio> Controller<M> {
     /// Evaluate Context (6.4.3.6; Linux `xhci_configure_endpoint` with
     /// `ctx_change`), used for the EP0 max packet fix-up.
     pub async fn evaluate_context<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -951,7 +999,7 @@ impl<M: Mmio> Controller<M> {
     /// ignores this command's completion code ("will only fail if the
     /// endpoint wasn't halted, but we don't care"); so does this.
     pub async fn reset_endpoint<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -972,7 +1020,7 @@ impl<M: Mmio> Controller<M> {
             )
             .await
         {
-            Ok(_) | Err(Error::Command(_)) => Ok(()),
+            Ok(_) | Err(Error::Device(Fault::Command(_))) => Ok(()),
             Err(e) => Err(e),
         }
     }
@@ -980,10 +1028,10 @@ impl<M: Mmio> Controller<M> {
     /// Stop Endpoint (6.4.3.8; Linux `xhci_queue_stop_endpoint`). A Context
     /// State Error means the endpoint was not running (already stopped or
     /// halted); Linux retries or resets depending on the output context,
-    /// here it is returned as `Error::Command(ContextStateError)` for the
+    /// here it is returned as `Error::Device(Fault::Command(ContextStateError))` for the
     /// caller to inspect the endpoint context.
     pub async fn stop_endpoint<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -1008,7 +1056,7 @@ impl<M: Mmio> Controller<M> {
     /// Set TR Dequeue Pointer (6.4.3.9; Linux `xhci_move_deq_to_next_td`)
     /// on a stopped or halted-then-reset endpoint, stream 0.
     pub async fn set_tr_dequeue<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -1040,7 +1088,7 @@ impl<M: Mmio> Controller<M> {
     /// [`Controller::disable_slot`] and [`Controller::enable_slot`]
     /// (check [`Quirks::ETRON_HOST`]).
     pub async fn reset_device<
-        H: Hal,
+        H: Sleep + Barrier + Diag + ?Sized,
         D: DmaBuffer,
         F: FnMut() -> Option<CommandCompletionEvent>,
     >(
@@ -1054,7 +1102,11 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// No Op Command (6.4.3.1), for exercising the ring.
-    pub async fn noop<H: Hal, D: DmaBuffer, F: FnMut() -> Option<CommandCompletionEvent>>(
+    pub async fn noop<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        F: FnMut() -> Option<CommandCompletionEvent>,
+    >(
         &self,
         cx: &mut CommandContext<'_, H, D, F>,
     ) -> Result<()> {
@@ -1070,7 +1122,11 @@ impl<M: Mmio> Controller<M> {
     /// Transfer Events the interrupt handler forwarded for this endpoint.
     /// On timeout the TD is left in flight for the caller to cancel with
     /// Stop Endpoint and [`TransferRing::cancel`].
-    pub async fn control_transfer<H: Hal, D: DmaBuffer, const N: usize>(
+    pub async fn control_transfer<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        const N: usize,
+    >(
         &self,
         hal: &H,
         slot_id: u8,
@@ -1082,18 +1138,19 @@ impl<M: Mmio> Controller<M> {
         ep0.queue_control(hal, req, superspeed)?;
         self.doorbells().ring(hal, slot_id, 1, 0);
         let token = req.token;
-        wait_for(
+        wait::until(
             hal,
+            Wait::ControlTransfer,
             self.cfg.timeouts.control_transfer,
-            self.cfg.timeouts.event_poll,
             || {
                 while let Some(ev) = events() {
                     match ep0.complete(&ev) {
                         Completion::Done(d) if d.token == token => return Some(Ok(d)),
                         Completion::Unmatched => {
-                            return Some(Err(Error::UnmatchedEvent {
+                            return Some(Err(Fault::UnmatchedEvent {
                                 trb_pointer: ev.trb_pointer,
-                            }));
+                            }
+                            .into()));
                         }
                         _ => {}
                     }
@@ -1101,8 +1158,7 @@ impl<M: Mmio> Controller<M> {
                 None
             },
         )
-        .await
-        .map_err(|t| Error::timed_out(Wait::ControlTransfer, t))?
+        .await?
     }
 
     /// Everything a new device on root port `port_id` needs in its slot
@@ -1139,7 +1195,7 @@ impl<M: Mmio> Controller<M> {
 /// let mut cx = CommandContext { hal: &hal, ring: &mut cmd_ring, events: &mut || mailbox.pop() };
 /// let slot = ctrl.enable_slot(&mut cx, 0).await?;
 /// ```
-pub struct CommandContext<'a, H, D, F> {
+pub struct CommandContext<'a, H: ?Sized, D, F> {
     /// The caller's environment (clock, sleep, fences).
     pub hal: &'a H,
     /// The command ring.
@@ -1177,6 +1233,11 @@ pub struct CommandRing<D> {
 }
 
 impl<D: DmaBuffer> CommandRing<D> {
+    /// Give the ring memory back (after the controller is halted).
+    #[must_use]
+    pub fn into_buffer(self) -> D {
+        self.ring.into_buffer()
+    }
     /// Build over `buf` (64-byte aligned, whole segments of
     /// `trbs_per_segment` TRBs). One 256-TRB segment is what Linux uses.
     pub fn new(buf: D, trbs_per_segment: u32, quirks: Quirks) -> Result<Self> {
@@ -1218,7 +1279,7 @@ impl<D: DmaBuffer> CommandRing<D> {
     /// reserves one TRB for an unfailable command (`cmd_ring_reserved_trbs`);
     /// the ring's own one-slot reserve plays that role here.
     #[inline]
-    pub fn submit<H: Hal>(&mut self, hal: &H, cmd: Command) -> Result<CommandToken> {
+    pub fn submit<H: Barrier + ?Sized>(&mut self, hal: &H, cmd: Command) -> Result<CommandToken> {
         let index = self.ring.push(hal, cmd.encode(false))?;
         self.outstanding += 1;
         self.stopped = false;
@@ -1241,7 +1302,7 @@ impl<D: DmaBuffer> CommandRing<D> {
         let index = self.ring.index().dequeue();
         let addr = self.ring.addr_of(index);
         if self.outstanding == 0 || (ev.trb_pointer & !0xf) != addr.0 {
-            return Err(Error::CommandMismatch);
+            return Err(Error::Device(Fault::CommandMismatch));
         }
         let _ = self.ring.retire_through(index);
         self.outstanding -= 1;
@@ -1264,7 +1325,7 @@ impl<D: DmaBuffer> CommandRing<D> {
     /// next rung, and `complete` will retire it then (Linux
     /// `xhci_handle_stopped_cmd_ring`). If it was consumed (completed with
     /// Command Aborted), nothing to do.
-    pub fn cancel<H: Hal>(&mut self, hal: &H, token: CommandToken) {
+    pub fn cancel<H: Barrier + ?Sized>(&mut self, hal: &H, token: CommandToken) {
         if self.outstanding == 0 {
             return;
         }
@@ -1396,7 +1457,7 @@ impl<M: Mmio> Port<'_, M> {
     /// for PRC (or PR clear) up to `port_reset`, clear PRC, wait the
     /// TRSTRCY recovery. Returns the PORTSC seen when the reset completed,
     /// whose PED and Port Speed describe the attached device.
-    pub async fn reset<H: Hal>(&self, hal: &H) -> Result<Portsc> {
+    pub async fn reset<H: Sleep + Barrier + Diag + ?Sized>(&self, hal: &H) -> Result<Portsc> {
         let v = self.read().neutral();
         self.write(v.with(Portsc::PR, 1));
         let _ = self.read();
@@ -1405,7 +1466,7 @@ impl<M: Mmio> Port<'_, M> {
 
     /// Warm (BH) reset a USB 3 port (`USB_PORT_FEAT_BH_PORT_RESET`): write
     /// WPR, wait for WRC. Returns the final PORTSC.
-    pub async fn warm_reset<H: Hal>(&self, hal: &H) -> Result<Portsc> {
+    pub async fn warm_reset<H: Sleep + Barrier + Diag + ?Sized>(&self, hal: &H) -> Result<Portsc> {
         if !self.is_usb3() {
             return Err(Invalid::NotUsb3Port(self.id).into());
         }
@@ -1415,22 +1476,21 @@ impl<M: Mmio> Port<'_, M> {
         self.wait_reset_done(hal, Portsc::WRC).await
     }
 
-    async fn wait_reset_done<H: Hal>(
+    async fn wait_reset_done<H: Sleep + Barrier + Diag + ?Sized>(
         &self,
         hal: &H,
         change: hw::bits::Field<u32>,
     ) -> Result<Portsc> {
         let t = self.ctrl.cfg.timeouts;
         hal.sleep(t.port_reset_delay).await;
-        let v = wait_for(hal, t.port_reset, t.port_reset_poll, || {
+        let v = wait::until(hal, Wait::PortReset, t.port_reset, || {
             let v = self.read();
             if v.0 == u32::MAX {
-                return Some(Err(Error::ControllerGone));
+                return Some(Err(Error::Gone));
             }
             (v.is_set(change) || !v.is_set(Portsc::PR) && !v.is_set(Portsc::WPR)).then_some(Ok(v))
         })
-        .await
-        .map_err(|t| Error::timed_out(Wait::PortReset, t))??;
+        .await??;
         // Clear the reset-change bits (both: a warm reset also sets PRC).
         self.write(Portsc(
             v.neutral().0 | Portsc::PRC.mask() | Portsc::WRC.mask(),
@@ -1442,14 +1502,16 @@ impl<M: Mmio> Port<'_, M> {
     /// Wait for a USB 3 link to finish training: PLS leaves Polling
     /// (Linux checks ten times with `XHCI_PORT_POLLING_LFPS_TIME` sleeps).
     /// Returns the PORTSC when it did, or the timeout.
-    pub async fn wait_link_trained<H: Hal>(&self, hal: &H) -> Result<Portsc> {
+    pub async fn wait_link_trained<H: Sleep + Barrier + Diag + ?Sized>(
+        &self,
+        hal: &H,
+    ) -> Result<Portsc> {
         let t = self.ctrl.cfg.timeouts;
-        wait_for(hal, t.link_training, t.link_training_poll, || {
+        Ok(wait::until(hal, Wait::LinkTraining, t.link_training, || {
             let v = self.read();
             (v.link_state() != LinkState::Polling).then_some(v)
         })
-        .await
-        .map_err(|t| Error::timed_out(Wait::LinkTraining, t))
+        .await?)
     }
 
     /// Decode what a Port Status Change Event means for this port (Linux

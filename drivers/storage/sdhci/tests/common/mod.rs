@@ -10,28 +10,30 @@
 
 use core::time::Duration;
 
+use hw::Bound;
+use hw::time::us;
 use sdhci::card::{self, Card};
-use sdhci::quirks::PciIdentity;
+use sdhci::quirks::sdhci_key;
 use sdhci::{Config, Controller, HostCaps, PciId, Timeouts};
 use sdhci_model::{CardConfig, ModelConfig, SdhciModel};
-use sim::{BusAddr, DmaBuffer, Sim, SimDma};
+use sim::{DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
 
 pub type S = Sim<SdhciModel>;
-pub type Ctrl = Controller<S>;
+pub type Dma = SimDma<SdhciModel>;
+pub type Ctrl = Controller<SimMmio<SdhciModel>, Dma>;
 
 /// QEMU's `sdhci-pci` identity (Red Hat 1b36:0007, class 08 05 01).
 pub const QEMU_SDHCI: PciId = PciId::new(0x1b36, 0x0007);
 
 /// Linux's bounds scaled down so failures take milliseconds of virtual time.
-pub fn fast_timeouts() -> Timeouts {
-    let ms = Duration::from_millis;
+pub fn fast() -> Timeouts {
     Timeouts {
-        reset: ms(5),
-        clock_stable: ms(5),
-        inhibit: ms(2),
-        request: ms(50),
-        app_op_cond: ms(100),
-        op_cond: ms(100),
+        reset: Bound::new(ms(5), us(10)),
+        clock_stable: Bound::new(ms(5), us(10)),
+        inhibit: Bound::new(ms(2), ms(1)),
+        request: Bound::new(ms(50), us(10)),
+        app_op_cond: Bound::new(ms(100), ms(10)),
+        op_cond: Bound::new(ms(100), ms(4)),
         erase: ms(200),
         blk_busy: ms(100),
         ..Timeouts::LINUX
@@ -40,25 +42,30 @@ pub fn fast_timeouts() -> Timeouts {
 
 /// Linux's configuration for a class-matched controller, fast bounds.
 pub fn config() -> Config {
-    let id = PciIdentity::from_id(QEMU_SDHCI);
     Config {
-        timeouts: fast_timeouts(),
-        ..Config::for_identity(&id)
-            .expect("class row binds")
-            .expect("standard interface")
+        timeouts: fast(),
+        ..Config::for_pci(sdhci_key(QEMU_SDHCI)).expect("class row binds")
     }
 }
 
 /// A simulation around a model built from `cfg` and a controller attached
 /// with [`config`] and an ADMA table.
 pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
-    world_with(cfg, config(), true)
+    world_with(cfg, config())
 }
 
-/// [`world`] with an explicit configuration; `adma` hands the controller a
-/// descriptor table (without one it uses SDMA).
-pub fn world_with(cfg: ModelConfig, config: Config, adma: bool) -> (S, Ctrl) {
-    let sim = Sim::new(SdhciModel::new(cfg), BusAddr(0x1000_0000));
+/// [`world`] with an explicit configuration.
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
+    attach(cfg, config, true)
+}
+
+/// [`world_with`] without an ADMA table: the controller uses SDMA.
+pub fn world_sdma(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
+    attach(cfg, config, false)
+}
+
+fn attach(cfg: ModelConfig, config: Config, adma: bool) -> (S, Ctrl) {
+    let sim = Sim::new(SdhciModel::new(cfg), DMA_BASE);
     let table = adma.then(|| sim.alloc(4096, 4096));
     let ctrl = Controller::new(sim.mmio(), table, config).expect("controller attaches");
     (sim, ctrl)
@@ -147,7 +154,7 @@ pub fn emmc_config() -> Config {
 
 /// World (eMMC slot) + host + eMMC attach.
 pub fn emmc_ready(cfg: ModelConfig) -> (S, Ctrl, Card) {
-    let (sim, mut ctrl) = world_with(cfg, emmc_config(), true);
+    let (sim, mut ctrl) = world_with(cfg, emmc_config());
     bring_up(&sim, &mut ctrl);
     let mut s = scratch(&sim);
     let c = sim

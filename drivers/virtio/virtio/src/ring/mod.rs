@@ -50,9 +50,9 @@ pub mod packed;
 pub mod split;
 pub mod wire;
 
-use hw::{BusAddr, Fence, Hal, Mmio, Segment};
+use hw::{Barrier, Bound, BusAddr, Diag, Fence, Mmio, Segment, Sleep, wait};
 
-use crate::error::Invalid;
+use crate::error::{Error, Fault, Invalid, Wait};
 use crate::features::Features;
 
 /// The id of a chain as the device will report it: the index of its head
@@ -89,7 +89,7 @@ pub enum AddError {
     /// The chain is not usable.
     Invalid(Invalid),
     /// The queue is broken (`-EIO`); see [`Virtqueue::fault`].
-    Broken(Fault),
+    Broken(BadRing),
 }
 
 impl From<Invalid> for AddError {
@@ -101,12 +101,67 @@ impl From<Invalid> for AddError {
 /// How the device broke the queue (Linux `BAD_RING()`; the queue stops
 /// working until [`Virtqueue::reset`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fault {
+pub enum BadRing {
     /// A used entry names a descriptor beyond the ring ("id %u out of range").
     IdOutOfRange(u16),
     /// A used entry names a descriptor that is not the head of a chain the
     /// driver made available ("id %u is not a head!").
     NotAHead(u16),
+}
+
+impl core::fmt::Display for BadRing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::IdOutOfRange(id) => write!(f, "used id {id} out of range"),
+            Self::NotAHead(id) => write!(f, "used id {id} is not a head"),
+        }
+    }
+}
+
+/// A chain a synchronous helper could not add is a control-path error:
+/// a full queue means the caller's queue carries other requests
+/// ([`Invalid::QueueFull`]), a broken one is [`Fault::QueueBroken`].
+impl From<AddError> for Error {
+    fn from(e: AddError) -> Self {
+        match e {
+            AddError::Full { need, free } => Invalid::QueueFull { need, free }.into(),
+            AddError::Invalid(i) => i.into(),
+            AddError::Broken(b) => Fault::QueueBroken(b).into(),
+        }
+    }
+}
+
+/// Kick `vq` and wait under `bound` for the used entry carrying `token`:
+/// the command channel every synchronous virtio helper shares (virtio-net
+/// `virtnet_send_command_reply()`, virtio-console `__send_control_msg()`,
+/// virtio-scsi `virtscsi_tmf()`, virtio-gpu `virtio_gpu_init()`'s
+/// `GET_DISPLAY_INFO`, ...). The caller has added the chain; `what` labels
+/// the wait. A device fault on the queue ends the wait at once as
+/// [`Fault::QueueBroken`]; a used entry with another token is consumed and
+/// dropped, so the queue must carry nothing else.
+pub async fn exec_on<H, T, Q>(
+    hal: &H,
+    vq: &mut Q,
+    token: T,
+    what: Wait,
+    bound: Bound,
+) -> Result<Used<T>, Error>
+where
+    H: Sleep + Barrier + Diag + ?Sized,
+    T: Copy + PartialEq,
+    Q: Virtqueue<T>,
+{
+    vq.kick(hal);
+    wait::until(hal, what, bound, || {
+        if let Some(b) = vq.fault() {
+            return Some(Err(Fault::QueueBroken(b).into()));
+        }
+        match vq.poll_used(hal) {
+            Some(u) if u.token == token => Some(Ok(u)),
+            _ => None,
+        }
+    })
+    .await?
 }
 
 /// The three bus addresses a transport programs for a queue
@@ -278,7 +333,7 @@ pub const fn notification_data(next: u16, index: u16) -> u32 {
 /// `virtio_mb()`: the weak DMA barrier normally, a full one with
 /// `VIRTIO_F_ORDER_PLATFORM`.
 #[inline(always)]
-pub(crate) fn fence<H: Hal>(hal: &H, weak: bool, f: Fence) {
+pub(crate) fn fence<B: Barrier + ?Sized>(hal: &B, weak: bool, f: Fence) {
     hal.fence(if weak { f } else { Fence::Full });
 }
 
@@ -295,15 +350,15 @@ pub trait Virtqueue<T: Copy> {
     /// The addresses to program into the transport.
     fn addrs(&self) -> QueueAddrs;
     /// Is the queue broken (a device fault stopped it)?
-    fn fault(&self) -> Option<Fault>;
+    fn fault(&self) -> Option<BadRing>;
 
     /// Make a chain available: `out` buffers the device reads, then `inp`
     /// buffers it writes (`virtqueue_add_sgs()`). Publishes the available
     /// index (fence first) but does not notify: follow with
     /// [`kick`](Self::kick) once per batch.
-    fn add<H: Hal>(
+    fn add<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        hal: &B,
         out: &[Segment],
         inp: &[Segment],
         token: T,
@@ -313,13 +368,13 @@ pub trait Virtqueue<T: Copy> {
     /// published since the last kick (`virtqueue_kick_prepare()`)? Issues
     /// the full barrier Linux does before reading the device's event
     /// suppression.
-    fn kick_prepare<H: Hal>(&mut self, hal: &H) -> bool;
+    fn kick_prepare<B: Barrier + ?Sized>(&mut self, hal: &B) -> bool;
     /// Store to the notify register (`virtqueue_notify()`).
     fn notify(&self);
     /// `kick_prepare` then `notify` (`virtqueue_kick()`). Returns whether
     /// the device was notified.
     #[inline]
-    fn kick<H: Hal>(&mut self, hal: &H) -> bool {
+    fn kick<B: Barrier + ?Sized>(&mut self, hal: &B) -> bool {
         if self.kick_prepare(hal) {
             self.notify();
             true
@@ -334,7 +389,7 @@ pub trait Virtqueue<T: Copy> {
     /// check, reads the used element, frees its descriptors, and with
     /// `EVENT_IDX` and interrupts enabled publishes `used_event`. `None`
     /// when nothing is used or the queue is broken.
-    fn poll_used<H: Hal>(&mut self, hal: &H) -> Option<Used<T>>;
+    fn poll_used<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Used<T>>;
 
     /// Ask the device not to interrupt (`virtqueue_disable_cb()`). A hint.
     fn disable_callbacks(&mut self);
@@ -343,19 +398,19 @@ pub trait Virtqueue<T: Copy> {
     fn enable_callbacks_prepare(&mut self) -> u16;
     /// Have used chains appeared since `opaque` (`virtqueue_poll()`)?
     /// Issues the full barrier Linux does first.
-    fn poll<H: Hal>(&self, hal: &H, opaque: u16) -> bool;
+    fn poll<B: Barrier + ?Sized>(&self, hal: &B, opaque: u16) -> bool;
     /// `enable_callbacks_prepare` + `poll` (`virtqueue_enable_cb()`):
     /// `true` if interrupts are on and nothing is pending; `false` means
     /// "there is more to do, poll again before sleeping".
     #[inline]
-    fn enable_callbacks<H: Hal>(&mut self, hal: &H) -> bool {
+    fn enable_callbacks<B: Barrier + ?Sized>(&mut self, hal: &B) -> bool {
         let o = self.enable_callbacks_prepare();
         !self.poll(hal, o)
     }
     /// Re-enable interrupts only after about three quarters of the
     /// in-flight chains are used (`virtqueue_enable_cb_delayed()`); same
     /// return as [`enable_callbacks`](Self::enable_callbacks).
-    fn enable_callbacks_delayed<H: Hal>(&mut self, hal: &H) -> bool;
+    fn enable_callbacks_delayed<B: Barrier + ?Sized>(&mut self, hal: &B) -> bool;
     /// The caller's interrupt handler arrived for this queue
     /// (`vring_interrupt()`): remembers that the device has fired (so a
     /// following `disable_callbacks` need not write) and reports whether

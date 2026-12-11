@@ -13,7 +13,7 @@
 //! which one it found is [`Kind::Mmio`]`{ version }`.
 //!
 //! The caller maps the region as an [`Mmio`] window and hands it to
-//! [`MmioTransport::probe`], which reads the identification registers and
+//! [`MmioTransport::attach`], which reads the identification registers and
 //! writes nothing. [`crate::Config::for_mmio`] takes the same [`MmioInfo`].
 
 use hw::{Mmio, Reg};
@@ -21,84 +21,88 @@ use hw::{Mmio, Reg};
 use crate::error::{Error, Invalid, Unsupported};
 use crate::features::Features;
 use crate::pci::legacy::{is_legacy_layout, queue_pfn};
-use crate::pci::{DeviceStatus, Isr, Kind, Transport};
+use crate::pci::{DeviceStatus, IrqHandle, Kind, Transport};
 use crate::quirks::DeviceType;
 use crate::ring::layout::LEGACY_ALIGN;
 use crate::ring::{NotifyMode, NotifyReg, QueueAddrs};
 
 /// The register block (`VIRTIO_MMIO_*`). Every register is 32 bits wide.
 pub mod regs {
-    use super::Reg;
+    hw::regs! {
+        /// The virtio-mmio register block (`VIRTIO_MMIO_*`).
+        pub map VIRTIO_MMIO {
+            /// ro: `"virt"`.
+            VIRTIO_MMIO_MAGIC_VALUE: u32 = 0x000;
+            /// ro: 1, 2 or 3.
+            VIRTIO_MMIO_VERSION: u32 = 0x004;
+            /// ro: the virtio device type, 0 for a placeholder.
+            VIRTIO_MMIO_DEVICE_ID: u32 = 0x008;
+            /// ro.
+            VIRTIO_MMIO_VENDOR_ID: u32 = 0x00c;
+            /// ro: 32 bits of the selected feature set.
+            VIRTIO_MMIO_DEVICE_FEATURES: u32 = 0x010;
+            /// wo.
+            VIRTIO_MMIO_DEVICE_FEATURES_SEL: u32 = 0x014;
+            /// wo.
+            VIRTIO_MMIO_DRIVER_FEATURES: u32 = 0x020;
+            /// wo.
+            VIRTIO_MMIO_DRIVER_FEATURES_SEL: u32 = 0x024;
+            /// wo, version 1 only.
+            VIRTIO_MMIO_GUEST_PAGE_SIZE: u32 = 0x028;
+            /// wo.
+            VIRTIO_MMIO_QUEUE_SEL: u32 = 0x030;
+            /// ro: 0 means the queue does not exist.
+            VIRTIO_MMIO_QUEUE_NUM_MAX: u32 = 0x034;
+            /// wo.
+            VIRTIO_MMIO_QUEUE_NUM: u32 = 0x038;
+            /// wo, version 1 only.
+            VIRTIO_MMIO_QUEUE_ALIGN: u32 = 0x03c;
+            /// rw, version 1 only.
+            VIRTIO_MMIO_QUEUE_PFN: u32 = 0x040;
+            /// rw, version 2+.
+            VIRTIO_MMIO_QUEUE_READY: u32 = 0x044;
+            /// wo: the doorbell (a store publishes the ring).
+            VIRTIO_MMIO_QUEUE_NOTIFY: u32 = 0x050;
+            /// ro.
+            VIRTIO_MMIO_INTERRUPT_STATUS: u32 = 0x060, unordered;
+            /// wo: never publishes memory.
+            VIRTIO_MMIO_INTERRUPT_ACK: u32 = 0x064, unordered;
+            /// rw: `device_status` in the low byte.
+            VIRTIO_MMIO_STATUS: u32 = 0x070;
+            /// wo, version 2+.
+            VIRTIO_MMIO_QUEUE_DESC_LOW: u32 = 0x080;
+            /// wo, version 2+.
+            VIRTIO_MMIO_QUEUE_DESC_HIGH: u32 = 0x084;
+            /// wo, version 2+.
+            VIRTIO_MMIO_QUEUE_AVAIL_LOW: u32 = 0x090;
+            /// wo, version 2+.
+            VIRTIO_MMIO_QUEUE_AVAIL_HIGH: u32 = 0x094;
+            /// wo, version 2+.
+            VIRTIO_MMIO_QUEUE_USED_LOW: u32 = 0x0a0;
+            /// wo, version 2+.
+            VIRTIO_MMIO_QUEUE_USED_HIGH: u32 = 0x0a4;
+            /// wo.
+            VIRTIO_MMIO_SHM_SEL: u32 = 0x0ac, unordered;
+            /// ro.
+            VIRTIO_MMIO_SHM_LEN_LOW: u32 = 0x0b0;
+            /// ro.
+            VIRTIO_MMIO_SHM_LEN_HIGH: u32 = 0x0b4;
+            /// ro.
+            VIRTIO_MMIO_SHM_BASE_LOW: u32 = 0x0b8;
+            /// ro.
+            VIRTIO_MMIO_SHM_BASE_HIGH: u32 = 0x0bc;
+            /// ro, version 2+.
+            VIRTIO_MMIO_CONFIG_GENERATION: u32 = 0x0fc;
+            /// The device-specific configuration starts here (natural
+            /// widths on version 2+, bytes on version 1).
+            VIRTIO_MMIO_CONFIG: u32 = 0x100, region, unordered;
+        }
+    }
 
-    /// `VIRTIO_MMIO_MAGIC_VALUE` (ro): `"virt"`.
-    pub const MAGIC_VALUE: Reg<u32> = Reg::new(0x000);
-    /// `VIRTIO_MMIO_VERSION` (ro): 1, 2 or 3.
-    pub const VERSION: Reg<u32> = Reg::new(0x004);
-    /// `VIRTIO_MMIO_DEVICE_ID` (ro): the virtio device type, 0 for a
-    /// placeholder.
-    pub const DEVICE_ID: Reg<u32> = Reg::new(0x008);
-    /// `VIRTIO_MMIO_VENDOR_ID` (ro).
-    pub const VENDOR_ID: Reg<u32> = Reg::new(0x00c);
-    /// `VIRTIO_MMIO_DEVICE_FEATURES` (ro): 32 bits of the selected set.
-    pub const DEVICE_FEATURES: Reg<u32> = Reg::new(0x010);
-    /// `VIRTIO_MMIO_DEVICE_FEATURES_SEL` (wo).
-    pub const DEVICE_FEATURES_SEL: Reg<u32> = Reg::new(0x014);
-    /// `VIRTIO_MMIO_DRIVER_FEATURES` (wo).
-    pub const DRIVER_FEATURES: Reg<u32> = Reg::new(0x020);
-    /// `VIRTIO_MMIO_DRIVER_FEATURES_SEL` (wo).
-    pub const DRIVER_FEATURES_SEL: Reg<u32> = Reg::new(0x024);
-    /// `VIRTIO_MMIO_GUEST_PAGE_SIZE` (wo, version 1 only).
-    pub const GUEST_PAGE_SIZE: Reg<u32> = Reg::new(0x028);
-    /// `VIRTIO_MMIO_QUEUE_SEL` (wo).
-    pub const QUEUE_SEL: Reg<u32> = Reg::new(0x030);
-    /// `VIRTIO_MMIO_QUEUE_NUM_MAX` (ro): 0 means the queue does not exist.
-    pub const QUEUE_NUM_MAX: Reg<u32> = Reg::new(0x034);
-    /// `VIRTIO_MMIO_QUEUE_NUM` (wo).
-    pub const QUEUE_NUM: Reg<u32> = Reg::new(0x038);
-    /// `VIRTIO_MMIO_QUEUE_ALIGN` (wo, version 1 only).
-    pub const QUEUE_ALIGN: Reg<u32> = Reg::new(0x03c);
-    /// `VIRTIO_MMIO_QUEUE_PFN` (rw, version 1 only).
-    pub const QUEUE_PFN: Reg<u32> = Reg::new(0x040);
-    /// `VIRTIO_MMIO_QUEUE_READY` (rw, version 2+).
-    pub const QUEUE_READY: Reg<u32> = Reg::new(0x044);
-    /// `VIRTIO_MMIO_QUEUE_NOTIFY` (wo).
-    pub const QUEUE_NOTIFY: Reg<u32> = Reg::new(0x050);
-    /// `VIRTIO_MMIO_INTERRUPT_STATUS` (ro).
-    pub const INTERRUPT_STATUS: Reg<u32> = Reg::new(0x060);
-    /// `VIRTIO_MMIO_INTERRUPT_ACK` (wo).
-    pub const INTERRUPT_ACK: Reg<u32> = Reg::new(0x064);
-    /// `VIRTIO_MMIO_STATUS` (rw): `device_status` in the low byte.
-    pub const STATUS: Reg<u32> = Reg::new(0x070);
-    /// `VIRTIO_MMIO_QUEUE_DESC_LOW` (wo, version 2+).
-    pub const QUEUE_DESC_LOW: Reg<u32> = Reg::new(0x080);
-    /// `VIRTIO_MMIO_QUEUE_DESC_HIGH`.
-    pub const QUEUE_DESC_HIGH: Reg<u32> = Reg::new(0x084);
-    /// `VIRTIO_MMIO_QUEUE_AVAIL_LOW`.
-    pub const QUEUE_AVAIL_LOW: Reg<u32> = Reg::new(0x090);
-    /// `VIRTIO_MMIO_QUEUE_AVAIL_HIGH`.
-    pub const QUEUE_AVAIL_HIGH: Reg<u32> = Reg::new(0x094);
-    /// `VIRTIO_MMIO_QUEUE_USED_LOW`.
-    pub const QUEUE_USED_LOW: Reg<u32> = Reg::new(0x0a0);
-    /// `VIRTIO_MMIO_QUEUE_USED_HIGH`.
-    pub const QUEUE_USED_HIGH: Reg<u32> = Reg::new(0x0a4);
-    /// `VIRTIO_MMIO_SHM_SEL` (wo).
-    pub const SHM_SEL: Reg<u32> = Reg::new(0x0ac);
-    /// `VIRTIO_MMIO_SHM_LEN_LOW` (ro).
-    pub const SHM_LEN_LOW: Reg<u32> = Reg::new(0x0b0);
-    /// `VIRTIO_MMIO_SHM_LEN_HIGH` (ro).
-    pub const SHM_LEN_HIGH: Reg<u32> = Reg::new(0x0b4);
-    /// `VIRTIO_MMIO_SHM_BASE_LOW` (ro).
-    pub const SHM_BASE_LOW: Reg<u32> = Reg::new(0x0b8);
-    /// `VIRTIO_MMIO_SHM_BASE_HIGH` (ro).
-    pub const SHM_BASE_HIGH: Reg<u32> = Reg::new(0x0bc);
-    /// `VIRTIO_MMIO_CONFIG_GENERATION` (ro, version 2+).
-    pub const CONFIG_GENERATION: Reg<u32> = Reg::new(0x0fc);
-    /// `VIRTIO_MMIO_CONFIG`: the device-specific configuration starts here.
-    pub const CONFIG: usize = 0x100;
     /// `VIRTIO_MMIO_INT_VRING`.
-    pub const INT_VRING: u32 = 1 << 0;
+    pub const VIRTIO_MMIO_INT_VRING: u32 = 1 << 0;
     /// `VIRTIO_MMIO_INT_CONFIG`.
-    pub const INT_CONFIG: u32 = 1 << 1;
+    pub const VIRTIO_MMIO_INT_CONFIG: u32 = 1 << 1;
 }
 
 /// `('v' | 'i' << 8 | 'r' << 16 | 't' << 24)`: what `MagicValue` reads.
@@ -139,10 +143,10 @@ impl MmioInfo {
     /// Read the identification registers (no writes).
     pub fn read<M: Mmio>(mmio: &M) -> Self {
         Self {
-            magic: mmio.read(regs::MAGIC_VALUE),
-            version: mmio.read(regs::VERSION),
-            device_id: mmio.read(regs::DEVICE_ID),
-            vendor_id: mmio.read(regs::VENDOR_ID),
+            magic: mmio.read(regs::VIRTIO_MMIO_MAGIC_VALUE),
+            version: mmio.read(regs::VIRTIO_MMIO_VERSION),
+            device_id: mmio.read(regs::VIRTIO_MMIO_DEVICE_ID),
+            vendor_id: mmio.read(regs::VIRTIO_MMIO_VENDOR_ID),
         }
     }
     /// Does the region read as absent (all ones)?
@@ -154,7 +158,7 @@ impl MmioInfo {
     /// `1..=3`, a non-zero device id.
     pub const fn check(&self) -> Result<(), Error> {
         if self.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         if self.magic != MAGIC {
             return Err(Error::Invalid(Invalid::MmioMagic(self.magic)));
@@ -185,12 +189,12 @@ impl<M: Mmio + Clone> MmioTransport<M> {
     /// `virtio_mmio_probe()`: read and check the identification registers.
     /// Writes nothing (Linux writes `GuestPageSize` here on version 1; this
     /// transport writes it before each `QueuePFN`, where it is needed).
-    pub fn probe(mmio: M) -> Result<Self, Error> {
+    pub fn attach(mmio: M) -> Result<Self, Error> {
         let info = MmioInfo::read(&mmio);
         info.check()?;
         Ok(Self { mmio, info })
     }
-    /// What the identification registers read at `probe`.
+    /// What the identification registers read at `attach`.
     #[must_use]
     pub const fn info(&self) -> &MmioInfo {
         &self.info
@@ -203,20 +207,21 @@ impl<M: Mmio + Clone> MmioTransport<M> {
     /// `vm_get_shm_region()`: the shared memory region `id`, as `(base,
     /// len)`, or `None` when its length reads all ones.
     pub fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
-        self.mmio.write(regs::SHM_SEL, u32::from(id));
-        let len = u64::from(self.mmio.read(regs::SHM_LEN_LOW))
-            | (u64::from(self.mmio.read(regs::SHM_LEN_HIGH)) << 32);
+        self.mmio.write(regs::VIRTIO_MMIO_SHM_SEL, u32::from(id));
+        let len = u64::from(self.mmio.read(regs::VIRTIO_MMIO_SHM_LEN_LOW))
+            | (u64::from(self.mmio.read(regs::VIRTIO_MMIO_SHM_LEN_HIGH)) << 32);
         if len == u64::MAX {
             return None;
         }
-        let base = u64::from(self.mmio.read(regs::SHM_BASE_LOW))
-            | (u64::from(self.mmio.read(regs::SHM_BASE_HIGH)) << 32);
+        let base = u64::from(self.mmio.read(regs::VIRTIO_MMIO_SHM_BASE_LOW))
+            | (u64::from(self.mmio.read(regs::VIRTIO_MMIO_SHM_BASE_HIGH)) << 32);
         Some((base, len))
     }
 
     #[inline]
     fn select(&self, index: u16) {
-        self.mmio.write(regs::QUEUE_SEL, u32::from(index));
+        self.mmio
+            .write(regs::VIRTIO_MMIO_QUEUE_SEL, u32::from(index));
     }
     #[inline]
     fn write64(&self, lo: Reg<u32>, hi: Reg<u32>, v: u64) {
@@ -241,25 +246,25 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
         &self.mmio
     }
     fn is_gone(&self) -> bool {
-        self.mmio.read(regs::MAGIC_VALUE) == u32::MAX
+        self.mmio.read(regs::VIRTIO_MMIO_MAGIC_VALUE) == u32::MAX
     }
 
     /// `vm_get_status()`: the low byte of the 32-bit register.
     #[inline]
     fn status(&self) -> DeviceStatus {
-        DeviceStatus(self.mmio.read(regs::STATUS) as u8)
+        DeviceStatus(self.mmio.read(regs::VIRTIO_MMIO_STATUS) as u8)
     }
     #[inline]
     fn set_status(&self, s: DeviceStatus) {
-        self.mmio.write(regs::STATUS, u32::from(s.0));
+        self.mmio.write(regs::VIRTIO_MMIO_STATUS, u32::from(s.0));
     }
 
     /// `vm_get_features()`: the high half (select 1) then the low (select 0).
     fn device_features(&self) -> Features {
-        self.mmio.write(regs::DEVICE_FEATURES_SEL, 1);
-        let hi = u64::from(self.mmio.read(regs::DEVICE_FEATURES));
-        self.mmio.write(regs::DEVICE_FEATURES_SEL, 0);
-        let lo = u64::from(self.mmio.read(regs::DEVICE_FEATURES));
+        self.mmio.write(regs::VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
+        let hi = u64::from(self.mmio.read(regs::VIRTIO_MMIO_DEVICE_FEATURES));
+        self.mmio.write(regs::VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
+        let lo = u64::from(self.mmio.read(regs::VIRTIO_MMIO_DEVICE_FEATURES));
         Features(hi << 32 | lo)
     }
     /// `DriverFeatures` is write-only on this transport; the controller
@@ -269,10 +274,12 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
     }
     /// `vm_finalize_features()`: both halves, high first, on every version.
     fn set_driver_features(&self, f: Features) {
-        self.mmio.write(regs::DRIVER_FEATURES_SEL, 1);
-        self.mmio.write(regs::DRIVER_FEATURES, (f.0 >> 32) as u32);
-        self.mmio.write(regs::DRIVER_FEATURES_SEL, 0);
-        self.mmio.write(regs::DRIVER_FEATURES, f.0 as u32);
+        self.mmio.write(regs::VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
+        self.mmio
+            .write(regs::VIRTIO_MMIO_DRIVER_FEATURES, (f.0 >> 32) as u32);
+        self.mmio.write(regs::VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
+        self.mmio
+            .write(regs::VIRTIO_MMIO_DRIVER_FEATURES, f.0 as u32);
     }
 
     /// No such register: probe `QueueNumMax` until it reads zero.
@@ -281,16 +288,18 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
     }
     fn queue_max_size(&self, index: u16) -> u16 {
         self.select(index);
-        self.mmio.read(regs::QUEUE_NUM_MAX).min(u32::from(u16::MAX)) as u16
+        self.mmio
+            .read(regs::VIRTIO_MMIO_QUEUE_NUM_MAX)
+            .min(u32::from(u16::MAX)) as u16
     }
     /// `vm_setup_vq()`'s "Queue shouldn't already be set up": `QueuePFN`
     /// (version 1) or `QueueReady` non-zero.
     fn queue_enabled(&self, index: u16) -> bool {
         self.select(index);
         if self.legacy() {
-            self.mmio.read(regs::QUEUE_PFN) != 0
+            self.mmio.read(regs::VIRTIO_MMIO_QUEUE_PFN) != 0
         } else {
-            self.mmio.read(regs::QUEUE_READY) != 0
+            self.mmio.read(regs::VIRTIO_MMIO_QUEUE_READY) != 0
         }
     }
     /// `vm_setup_vq()`: `QueueNum`, then on version 1 `GuestPageSize`,
@@ -313,21 +322,33 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
                     .into()
                 });
             };
-            self.mmio.write(regs::GUEST_PAGE_SIZE, GUEST_PAGE_SIZE);
+            self.mmio
+                .write(regs::VIRTIO_MMIO_GUEST_PAGE_SIZE, GUEST_PAGE_SIZE);
             self.select(index);
-            self.mmio.write(regs::QUEUE_NUM, u32::from(size));
-            self.mmio.write(regs::QUEUE_ALIGN, VRING_ALIGN as u32);
-            self.mmio.write(regs::QUEUE_PFN, pfn);
+            self.mmio
+                .write(regs::VIRTIO_MMIO_QUEUE_NUM, u32::from(size));
+            self.mmio
+                .write(regs::VIRTIO_MMIO_QUEUE_ALIGN, VRING_ALIGN as u32);
+            self.mmio.write(regs::VIRTIO_MMIO_QUEUE_PFN, pfn);
         } else {
             self.select(index);
-            self.mmio.write(regs::QUEUE_NUM, u32::from(size));
-            self.write64(regs::QUEUE_DESC_LOW, regs::QUEUE_DESC_HIGH, addrs.desc.0);
+            self.mmio
+                .write(regs::VIRTIO_MMIO_QUEUE_NUM, u32::from(size));
             self.write64(
-                regs::QUEUE_AVAIL_LOW,
-                regs::QUEUE_AVAIL_HIGH,
+                regs::VIRTIO_MMIO_QUEUE_DESC_LOW,
+                regs::VIRTIO_MMIO_QUEUE_DESC_HIGH,
+                addrs.desc.0,
+            );
+            self.write64(
+                regs::VIRTIO_MMIO_QUEUE_AVAIL_LOW,
+                regs::VIRTIO_MMIO_QUEUE_AVAIL_HIGH,
                 addrs.driver.0,
             );
-            self.write64(regs::QUEUE_USED_LOW, regs::QUEUE_USED_HIGH, addrs.device.0);
+            self.write64(
+                regs::VIRTIO_MMIO_QUEUE_USED_LOW,
+                regs::VIRTIO_MMIO_QUEUE_USED_HIGH,
+                addrs.device.0,
+            );
         }
         Ok(())
     }
@@ -335,16 +356,16 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
     fn enable_queue(&self, index: u16) {
         if !self.legacy() {
             self.select(index);
-            self.mmio.write(regs::QUEUE_READY, 1);
+            self.mmio.write(regs::VIRTIO_MMIO_QUEUE_READY, 1);
         }
     }
     /// `vm_del_vq()`: `QueuePFN = 0` or `QueueReady = 0`.
     fn deactivate_queue(&self, index: u16) {
         self.select(index);
         if self.legacy() {
-            self.mmio.write(regs::QUEUE_PFN, 0);
+            self.mmio.write(regs::VIRTIO_MMIO_QUEUE_PFN, 0);
         } else {
-            self.mmio.write(regs::QUEUE_READY, 0);
+            self.mmio.write(regs::VIRTIO_MMIO_QUEUE_READY, 0);
         }
     }
     /// `vm_notify()` / `vm_notify_with_data()`: a 32-bit store to
@@ -352,7 +373,7 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
     fn notifier(&self, index: u16, with_data: bool) -> Result<NotifyReg<M>, Error> {
         Ok(NotifyReg::with_mode(
             self.mmio.clone(),
-            regs::QUEUE_NOTIFY.offset,
+            regs::VIRTIO_MMIO_QUEUE_NOTIFY.offset,
             index,
             if with_data {
                 NotifyMode::Data32
@@ -372,11 +393,12 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
     }
     /// `vm_interrupt()`: read `InterruptStatus` and acknowledge exactly
     /// those bits.
-    #[inline]
-    fn isr(&self) -> Isr {
-        let status = self.mmio.read(regs::INTERRUPT_STATUS);
-        self.mmio.write(regs::INTERRUPT_ACK, status);
-        Isr(status as u8)
+    fn irq_handle(&self) -> IrqHandle<M> {
+        IrqHandle::status_ack(
+            self.mmio.clone(),
+            regs::VIRTIO_MMIO_INTERRUPT_STATUS,
+            regs::VIRTIO_MMIO_INTERRUPT_ACK,
+        )
     }
 
     /// `vm_generation()`: 0 on version 1.
@@ -384,7 +406,7 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
         if self.legacy() {
             0
         } else {
-            self.mmio.read(regs::CONFIG_GENERATION) as u8
+            self.mmio.read(regs::VIRTIO_MMIO_CONFIG_GENERATION) as u8
         }
     }
     fn config_len(&self) -> usize {
@@ -393,14 +415,14 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
     /// `vm_get()`: bytewise on version 1, natural width otherwise.
     #[inline]
     fn config_read8(&self, off: usize) -> u8 {
-        self.mmio.read8(regs::CONFIG + off)
+        self.mmio.read8(regs::VIRTIO_MMIO_CONFIG.offset + off)
     }
     #[inline]
     fn config_read16(&self, off: usize) -> u16 {
         if self.legacy() {
             u16::from_le_bytes([self.config_read8(off), self.config_read8(off + 1)])
         } else {
-            self.mmio.read16(regs::CONFIG + off)
+            self.mmio.read16(regs::VIRTIO_MMIO_CONFIG.offset + off)
         }
     }
     #[inline]
@@ -408,11 +430,11 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
         if self.legacy() {
             u32::from(self.config_read16(off)) | (u32::from(self.config_read16(off + 2)) << 16)
         } else {
-            self.mmio.read32(regs::CONFIG + off)
+            self.mmio.read32(regs::VIRTIO_MMIO_CONFIG.offset + off)
         }
     }
     fn config_write8(&self, off: usize, v: u8) {
-        self.mmio.write8(regs::CONFIG + off, v);
+        self.mmio.write8(regs::VIRTIO_MMIO_CONFIG.offset + off, v);
     }
     fn config_write16(&self, off: usize, v: u16) {
         if self.legacy() {
@@ -420,7 +442,7 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
                 self.config_write8(off + i, *b);
             }
         } else {
-            self.mmio.write16(regs::CONFIG + off, v);
+            self.mmio.write16(regs::VIRTIO_MMIO_CONFIG.offset + off, v);
         }
     }
     fn config_write32(&self, off: usize, v: u32) {
@@ -429,7 +451,7 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
                 self.config_write8(off + i, *b);
             }
         } else {
-            self.mmio.write32(regs::CONFIG + off, v);
+            self.mmio.write32(regs::VIRTIO_MMIO_CONFIG.offset + off, v);
         }
     }
 
@@ -437,7 +459,7 @@ impl<M: Mmio + Clone> Transport for MmioTransport<M> {
         false
     }
     fn queue_reset_start(&self, _index: u16) -> Result<(), Error> {
-        Err(Unsupported::Mmio("queue reset").into())
+        Err(Unsupported::QueueReset.into())
     }
     fn queue_reset_pending(&self, _index: u16) -> bool {
         false
@@ -461,17 +483,17 @@ mod tests {
 
     #[test]
     fn register_offsets_match_the_header() {
-        assert_eq!(regs::DEVICE_FEATURES_SEL.offset, 0x14);
-        assert_eq!(regs::DRIVER_FEATURES.offset, 0x20);
-        assert_eq!(regs::QUEUE_NUM_MAX.offset, 0x34);
-        assert_eq!(regs::QUEUE_READY.offset, 0x44);
-        assert_eq!(regs::QUEUE_NOTIFY.offset, 0x50);
-        assert_eq!(regs::INTERRUPT_ACK.offset, 0x64);
-        assert_eq!(regs::STATUS.offset, 0x70);
-        assert_eq!(regs::QUEUE_USED_HIGH.offset, 0xa4);
-        assert_eq!(regs::SHM_BASE_HIGH.offset, 0xbc);
-        assert_eq!(regs::CONFIG_GENERATION.offset, 0xfc);
-        assert_eq!(regs::CONFIG, 0x100);
+        assert_eq!(regs::VIRTIO_MMIO_DEVICE_FEATURES_SEL.offset, 0x14);
+        assert_eq!(regs::VIRTIO_MMIO_DRIVER_FEATURES.offset, 0x20);
+        assert_eq!(regs::VIRTIO_MMIO_QUEUE_NUM_MAX.offset, 0x34);
+        assert_eq!(regs::VIRTIO_MMIO_QUEUE_READY.offset, 0x44);
+        assert_eq!(regs::VIRTIO_MMIO_QUEUE_NOTIFY.offset, 0x50);
+        assert_eq!(regs::VIRTIO_MMIO_INTERRUPT_ACK.offset, 0x64);
+        assert_eq!(regs::VIRTIO_MMIO_STATUS.offset, 0x70);
+        assert_eq!(regs::VIRTIO_MMIO_QUEUE_USED_HIGH.offset, 0xa4);
+        assert_eq!(regs::VIRTIO_MMIO_SHM_BASE_HIGH.offset, 0xbc);
+        assert_eq!(regs::VIRTIO_MMIO_CONFIG_GENERATION.offset, 0xfc);
+        assert_eq!(regs::VIRTIO_MMIO_CONFIG.offset, 0x100);
         assert_eq!(MAGIC, 0x7472_6976);
         assert_eq!(
             QEMU_VIRT_BASE + (QEMU_VIRT_SLOT_LEN * 3) as u64,
@@ -483,33 +505,33 @@ mod tests {
     fn probe_checks_follow_virtio_mmio_probe() {
         let bar = Bar::new();
         assert_eq!(
-            MmioTransport::probe(&bar).err(),
+            MmioTransport::attach(&bar).err(),
             Some(Error::Invalid(Invalid::MmioMagic(0)))
         );
         ident(&bar, 2, 0);
         assert_eq!(
-            MmioTransport::probe(&bar).err(),
+            MmioTransport::attach(&bar).err(),
             Some(Error::Invalid(Invalid::MmioPlaceholder))
         );
         ident(&bar, 4, 2);
         assert_eq!(
-            MmioTransport::probe(&bar).err(),
+            MmioTransport::attach(&bar).err(),
             Some(Error::Unsupported(Unsupported::MmioVersion(4)))
         );
         ident(&bar, 2, 2);
-        let t = MmioTransport::probe(&bar).unwrap();
+        let t = MmioTransport::attach(&bar).unwrap();
         assert_eq!(t.kind(), Kind::Mmio { version: 2 });
         assert_eq!(t.info().device_type(), DeviceType::Block);
         assert_eq!(t.info().vendor_id, 0x554d_4551);
         assert!(!t.is_gone());
         bar.set_word(0, u32::MAX);
         assert!(t.is_gone());
-        assert_eq!(MmioInfo::read(&bar).check(), Err(Error::ControllerGone));
+        assert_eq!(MmioInfo::read(&bar).check(), Err(Error::Gone));
         // Probe writes nothing: every register below CONFIG that we did not
         // set is still zero.
         let bar = Bar::new();
         ident(&bar, 2, 4);
-        let _ = MmioTransport::probe(&bar).unwrap();
+        let _ = MmioTransport::attach(&bar).unwrap();
         for off in (0x10..0x100).step_by(4) {
             assert_eq!(bar.word(off), 0, "register {off:#x} written by probe");
         }
@@ -519,7 +541,7 @@ mod tests {
     fn features_status_and_isr() {
         let bar = Bar::new();
         ident(&bar, 2, 1);
-        let t = MmioTransport::probe(&bar).unwrap();
+        let t = MmioTransport::attach(&bar).unwrap();
         bar.set_word(0x10, 0x8000_0001);
         assert_eq!(t.device_features(), Features(0x8000_0001_8000_0001));
         assert_eq!(bar.word(0x14), 0, "low half selected last");
@@ -532,7 +554,7 @@ mod tests {
         bar.set_word(0x70, 0xffff_ff8f);
         assert_eq!(t.status().0, 0x8f, "low byte only");
         bar.set_word(0x60, 3);
-        assert_eq!(t.isr().0, 3);
+        assert_eq!(t.irq_handle().take_irq().0.0, 3);
         assert_eq!(bar.word(0x64), 3, "acknowledged exactly the bits read");
         assert_eq!(t.set_queue_vector(2, 5), 5);
         assert_eq!(t.set_config_vector(1), 1);
@@ -540,7 +562,7 @@ mod tests {
         assert!(!t.has_queue_reset());
         assert!(matches!(
             t.queue_reset_start(0),
-            Err(Error::Unsupported(Unsupported::Mmio(_)))
+            Err(Error::Unsupported(Unsupported::QueueReset))
         ));
         assert!(!t.queue_reset_pending(0));
         bar.set_word(0xfc, 0x1_0005);
@@ -561,7 +583,7 @@ mod tests {
     fn version_2_queue_programming() {
         let bar = Bar::new();
         ident(&bar, 2, 2);
-        let t = MmioTransport::probe(&bar).unwrap();
+        let t = MmioTransport::attach(&bar).unwrap();
         bar.set_word(0x34, 1024);
         assert_eq!(t.queue_max_size(3), 1024);
         assert_eq!(bar.word(0x30), 3);
@@ -612,7 +634,7 @@ mod tests {
     fn version_1_queue_programming() {
         let bar = Bar::new();
         ident(&bar, 1, 2);
-        let t = MmioTransport::probe(&bar).unwrap();
+        let t = MmioTransport::attach(&bar).unwrap();
         assert_eq!(t.kind(), Kind::Mmio { version: 1 });
         assert!(t.kind().is_legacy());
         bar.set_word(0x34, 128);

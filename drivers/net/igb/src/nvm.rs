@@ -7,13 +7,17 @@
 //! Only reads are implemented: Linux's igb writes the NVM solely from
 //! ethtool (`igb_set_eeprom`), which is out of scope.
 
-use hw::Hal;
+use eth::pause::FcMode;
+use hw::{Diag, Mmio, Sleep};
+pub use intel_eth::fc::from_nvm_word0f as fc_from_word0f;
+use intel_eth::nvm::Eerd;
+pub use intel_eth::nvm::{checksum_of, checksum_word, mac_from_rar};
 
+use crate::ctrl::Timeouts;
 use crate::ctx::Hw;
-use crate::error::{Error, Wait};
-use crate::mac::FcMode;
+use crate::error::{Fault, Invalid, Result, Vocab};
 use crate::quirks::{MacType, MediaType};
-use crate::regs::{EECD, EERD, Eecd, Eerd, INVM_SIZE, invm_data, rah, ral};
+use crate::regs::{EECD, EERD, Eecd, INVM_SIZE, invm_data, rah, ral};
 use crate::sem::Semaphore;
 
 /// Which NVM this part has (`enum e1000_nvm_type`).
@@ -99,6 +103,8 @@ pub struct Nvm {
     /// PCI function (`hw->bus.func`): selects the checksum region and the
     /// alternate MAC slot.
     pub func: u8,
+    /// The `EERD` word transaction (`E1000_NVM_POLL_READ` bound).
+    pub eerd: Eerd<Vocab>,
 }
 
 /// `igb_init_nvm_params_82575()`'s size decode: `EECD.SIZE_EX + 6`, capped
@@ -124,7 +130,7 @@ impl Nvm {
     /// `igb_init_nvm_params_82575()` and `igb_init_nvm_params_i210()`
     /// from `EECD`.
     #[must_use]
-    pub fn probe(eecd: Eecd, mac: MacType, func: u8) -> Self {
+    pub fn probe(eecd: Eecd, mac: MacType, func: u8, t: &Timeouts) -> Self {
         let kind = if mac.at_least(MacType::I210) {
             if flash_present(eecd) {
                 NvmKind::FlashHw
@@ -140,6 +146,7 @@ impl Nvm {
             address_bits_16: eecd.is_set(Eecd::ADDR_BITS),
             mac,
             func,
+            eerd: Eerd::new(EERD, t.eerd_done),
         }
     }
 
@@ -149,56 +156,24 @@ impl Nvm {
         self.mac
     }
 
-    /// `igb_read_nvm_eerd()`'s bounds check.
-    pub fn check_bounds(&self, offset: u16, words: u16) -> Result<(), Error> {
-        if offset >= self.word_size || words > self.word_size - offset || words == 0 {
-            return Err(Error::NvmBounds {
-                offset,
-                words,
-                word_size: self.word_size,
-            });
-        }
-        Ok(())
-    }
-
-    /// `igb_poll_eerd_eewr_done()`: wait for `EERD.DONE`.
-    async fn poll_eerd_done<H: Hal>(hw: &Hw<'_, H>) -> Result<Eerd, Error> {
-        let t = hw.t;
-        hw.wait_bit(
-            Wait::EerdDone,
-            EERD,
-            Eerd::DONE,
-            true,
-            t.eerd_done,
-            t.eerd_poll,
-        )
-        .await
-    }
-
     /// `igb_read_nvm_eerd()`: `data.len()` words at `offset`, one `EERD`
     /// transaction each, no semaphore (the 82575..I354 `nvm.ops.read`).
-    pub async fn read_eerd<H: Hal>(
+    pub async fn read_eerd<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: u16,
         data: &mut [u16],
-    ) -> Result<(), Error> {
-        self.check_bounds(offset, data.len() as u16)?;
-        for (i, d) in data.iter_mut().enumerate() {
-            hw.write(
-                EERD,
-                Eerd(0)
-                    .with(Eerd::ADDR, u32::from(offset) + i as u32)
-                    .with(Eerd::START, 1),
-            );
-            let r = Self::poll_eerd_done(hw).await?;
-            *d = r.get(Eerd::DATA) as u16;
-        }
-        Ok(())
+    ) -> Result<()> {
+        self.eerd
+            .read_checked(hw.hal, hw.regs, self.word_size, offset, data)
+            .await
     }
 
     /// `igb_read_invm_word_i210()`: walk the OTP records for `address`.
-    pub fn read_invm_word<H: Hal>(hw: &Hw<'_, H>, address: u8) -> Result<u16, Error> {
+    pub fn read_invm_word<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+        address: u8,
+    ) -> Result<u16> {
         let mut i = 0;
         while i < INVM_SIZE {
             let dword = hw.read(invm_data(i));
@@ -214,14 +189,18 @@ impl Nvm {
             i += 1;
         }
         // linux: hw_dbg("Requested word 0x%02x not found in OTP");
-        Err(Error::InvmWordNotFound { address })
+        Err(Fault::InvmWordNotFound { address }.into())
     }
 
     /// `igb_read_invm_i210()`: the words Linux maps onto the iNVM. The MAC
     /// address words must exist; configuration words that are missing
     /// leave `data` untouched (Linux returns success with the buffer as
     /// it was); unmapped words are an error.
-    pub fn read_invm<H: Hal>(hw: &Hw<'_, H>, offset: u16, data: &mut [u16]) -> Result<(), Error> {
+    pub fn read_invm<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+        offset: u16,
+        data: &mut [u16],
+    ) -> Result<()> {
         match offset {
             word::MAC_ADDR => {
                 for (i, d) in data.iter_mut().take(3).enumerate() {
@@ -242,11 +221,12 @@ impl Nvm {
                 Ok(())
             }
             word::SUB_DEV_ID | word::SUB_VEN_ID | word::DEV_ID | word::VEN_ID => Ok(()),
-            _ => Err(Error::NvmBounds {
+            _ => Err(Invalid::NvmRange {
                 offset,
                 words: data.len() as u16,
                 word_size: 0,
-            }),
+            }
+            .into()),
         }
     }
 
@@ -254,24 +234,24 @@ impl Nvm {
     /// path this part uses (`igb_read_nvm_eerd`, `igb_read_nvm_srrd_i210`
     /// in `E1000_EERD_EEWR_MAX_COUNT` bursts under the semaphore, or
     /// `igb_read_invm_i210`).
-    pub async fn read<H: Hal>(
+    pub async fn read<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u16,
         data: &mut [u16],
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         match self.kind {
             NvmKind::EepromSpi => self.read_eerd(hw, offset, data).await,
             NvmKind::FlashHw => {
                 let mut i = 0usize;
                 while i < data.len() {
                     let count = (data.len() - i).min(usize::from(word::EERD_EEWR_MAX_COUNT));
-                    sem.acquire_nvm(hw).await?;
+                    crate::sem::acquire_nvm(hw, sem, self.mac).await?;
                     let r = self
                         .read_eerd(hw, offset + i as u16, &mut data[i..i + count])
                         .await;
-                    sem.release_nvm(hw).await;
+                    crate::sem::release_nvm(hw, sem, self.mac).await;
                     r?;
                     i += count;
                 }
@@ -282,12 +262,12 @@ impl Nvm {
     }
 
     /// One word.
-    pub async fn read_word<H: Hal>(
+    pub async fn read_word<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u16,
-    ) -> Result<u16, Error> {
+    ) -> Result<u16> {
         let mut w = [0u16; 1];
         self.read(hw, sem, offset, &mut w).await?;
         Ok(w[0])
@@ -295,19 +275,19 @@ impl Nvm {
 
     /// `igb_validate_nvm_checksum_with_offset()`: words
     /// `offset..=offset+0x3F` sum to `NVM_SUM`.
-    async fn validate_region<H: Hal>(
+    async fn validate_region<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u16,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         let mut sum = 0u16;
         for i in offset..=offset + word::CHECKSUM_REG {
             sum = sum.wrapping_add(self.read_word(hw, sem, i).await?);
         }
         if sum != word::SUM {
             // linux: hw_dbg("NVM Checksum Invalid");
-            return Err(Error::NvmChecksum { sum, offset });
+            return Err(Fault::NvmChecksum { sum, offset }.into());
         }
         Ok(())
     }
@@ -317,17 +297,17 @@ impl Nvm {
     /// `_i350()` (four regions), `_i210()` (one region, under the
     /// semaphore). iNVM parts have no checksum (Linux leaves `validate`
     /// `NULL` and `igb_probe` skips the check).
-    pub async fn validate_checksum<H: Hal>(
+    pub async fn validate_checksum<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         match self.kind {
             NvmKind::Invm => Ok(()),
             NvmKind::FlashHw => {
-                sem.acquire_nvm(hw).await?;
+                crate::sem::acquire_nvm(hw, sem, self.mac).await?;
                 let r = self.validate_eerd_region(hw, 0).await;
-                sem.release_nvm(hw).await;
+                crate::sem::release_nvm(hw, sem, self.mac).await;
                 r
             }
             NvmKind::EepromSpi => match self.mac {
@@ -357,7 +337,11 @@ impl Nvm {
     /// The I210 variant's inner loop: `igb_validate_nvm_checksum()` with
     /// the read op swapped for the plain `EERD` read while the semaphore is
     /// already held.
-    async fn validate_eerd_region<H: Hal>(&self, hw: &Hw<'_, H>, offset: u16) -> Result<(), Error> {
+    async fn validate_eerd_region<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        offset: u16,
+    ) -> Result<()> {
         let mut sum = 0u16;
         let mut w = [0u16; 1];
         for i in offset..=offset + word::CHECKSUM_REG {
@@ -365,14 +349,14 @@ impl Nvm {
             sum = sum.wrapping_add(w[0]);
         }
         if sum != word::SUM {
-            return Err(Error::NvmChecksum { sum, offset });
+            return Err(Fault::NvmChecksum { sum, offset }.into());
         }
         Ok(())
     }
 
     /// `igb_read_mac_addr()`: the address the hardware loaded into `RAR[0]`.
     #[must_use]
-    pub fn read_mac_addr_rar0<H: Hal>(hw: &Hw<'_, H>) -> [u8; 6] {
+    pub fn read_mac_addr_rar0<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) -> [u8; 6] {
         mac_from_rar(hw.read(ral(0)), hw.read(rah(0)).0)
     }
 
@@ -380,11 +364,11 @@ impl Nvm {
     /// address the NVM points to for this port, if there is one and it is
     /// not multicast. The caller programs it into `RAR[0]`. 82580 and newer
     /// leave this to the option ROM.
-    pub async fn check_alt_mac_addr<H: Hal>(
+    pub async fn check_alt_mac_addr<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
-    ) -> Result<Option<[u8; 6]>, Error> {
+    ) -> Result<Option<[u8; 6]>> {
         if self.mac.at_least(MacType::I82580) {
             return Ok(None);
         }
@@ -408,11 +392,11 @@ impl Nvm {
 
     /// `igb_set_default_fc()`: the flow control mode word 0x0F (per port
     /// on I350) asks for.
-    pub async fn default_fc<H: Hal>(
+    pub async fn default_fc<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
-    ) -> Result<FcMode, Error> {
+    ) -> Result<FcMode> {
         let lan_offset = if self.mac == MacType::I350 {
             lan_func_offset(self.func)
         } else {
@@ -426,12 +410,12 @@ impl Nvm {
 
     /// `igb_valid_led_default()` / `igb_valid_led_default_i210()`: word 4,
     /// or the family default when it is blank.
-    pub async fn led_default<H: Hal>(
+    pub async fn led_default<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         media: MediaType,
-    ) -> Result<u16, Error> {
+    ) -> Result<u16> {
         let mut data = 0xFFFFu16;
         let mut w = [0xFFFFu16; 1];
         self.read(hw, sem, word::ID_LED_SETTINGS, &mut w).await?;
@@ -443,11 +427,11 @@ impl Nvm {
 
     /// `igb_reset_mdicnfg_82580()`'s NVM word: `NVM_INIT_CONTROL3_PORT_A`
     /// of this port's region.
-    pub async fn init_control3<H: Hal>(
+    pub async fn init_control3<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
-    ) -> Result<u16, Error> {
+    ) -> Result<u16> {
         self.read_word(
             hw,
             sem,
@@ -460,7 +444,7 @@ impl Nvm {
     /// `igb_reset_hw_82575()` runs the init script and
     /// `igb_get_cfg_done_82575()` the IGP3 PHY script.
     #[must_use]
-    pub fn present<H: Hal>(hw: &Hw<'_, H>) -> bool {
+    pub fn present<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) -> bool {
         hw.read(EECD).is_set(Eecd::PRES)
     }
 }
@@ -523,49 +507,6 @@ pub mod invm {
     pub const PLL_WO_VAL: u16 = 0x0010;
 }
 
-/// `igb_validate_nvm_checksum()`'s sum over `words` (wrapping).
-#[inline]
-#[must_use]
-pub fn checksum_of(words: &[u16]) -> u16 {
-    words.iter().fold(0u16, |a, w| a.wrapping_add(*w))
-}
-
-/// The checksum word that completes `words_before_checksum` (the first
-/// 0x3F words) to `NVM_SUM`.
-#[inline]
-#[must_use]
-pub fn checksum_word(words_before_checksum: &[u16]) -> u16 {
-    word::SUM.wrapping_sub(checksum_of(words_before_checksum))
-}
-
-/// `igb_read_mac_addr()`: `RAL`/`RAH` to bytes.
-#[inline]
-#[must_use]
-pub const fn mac_from_rar(ral: u32, rah: u32) -> [u8; 6] {
-    [
-        ral as u8,
-        (ral >> 8) as u8,
-        (ral >> 16) as u8,
-        (ral >> 24) as u8,
-        rah as u8,
-        (rah >> 8) as u8,
-    ]
-}
-
-/// `igb_set_default_fc()`'s decode of init control word 2.
-#[inline]
-#[must_use]
-pub const fn fc_from_word0f(w: u16) -> FcMode {
-    let pause = w & word::WORD0F_PAUSE_MASK;
-    if pause == 0 {
-        FcMode::None
-    } else if pause == word::WORD0F_ASM_DIR {
-        FcMode::TxPause
-    } else {
-        FcMode::Full
-    }
-}
-
 /// `igb_valid_led_default*()`: `word` from the NVM, or the default for
 /// the MAC and medium when it is `0x0000`/`0xFFFF`.
 #[inline]
@@ -591,18 +532,24 @@ mod tests {
     fn geometry_and_words() {
         // QEMU's 82576: SIZE_EX = 2 -> 256 words, EEPROM present.
         let eecd = Eecd(0).with(Eecd::SIZE_EX, 2).with(Eecd::PRES, 1);
-        let n = Nvm::probe(eecd, MacType::I82576, 0);
+        let t = Timeouts::LINUX;
+        let n = Nvm::probe(eecd, MacType::I82576, 0, &t);
         assert_eq!((n.kind, n.word_size), (NvmKind::EepromSpi, 256));
-        assert!(n.check_bounds(0x3F, 1).is_ok());
-        assert!(n.check_bounds(256, 1).is_err());
-        assert!(n.check_bounds(0, 0).is_err());
         assert_eq!(
             word_size_from_eecd(Eecd(0).with(Eecd::SIZE_EX, 15)),
             1 << 15
         );
-        let i210 = Nvm::probe(Eecd(0).with(Eecd::FLASH_DETECTED_I210, 1), MacType::I210, 0);
+        let i210 = Nvm::probe(
+            Eecd(0).with(Eecd::FLASH_DETECTED_I210, 1),
+            MacType::I210,
+            0,
+            &t,
+        );
         assert_eq!(i210.kind, NvmKind::FlashHw);
-        assert_eq!(Nvm::probe(Eecd(0), MacType::I211, 0).kind, NvmKind::Invm);
+        assert_eq!(
+            Nvm::probe(Eecd(0), MacType::I211, 0, &t).kind,
+            NvmKind::Invm
+        );
         assert_eq!(lan_func_offset(0), 0);
         assert_eq!(lan_func_offset(1), 0x80);
         assert_eq!(lan_func_offset(3), 0x100);

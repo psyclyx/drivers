@@ -30,15 +30,17 @@
 )]
 
 pub mod controller;
+pub mod harness;
 
 use std::collections::VecDeque;
 
 use bt_hci::transport::{Packet, Transport, XportError};
 use bt_hci::wire::PacketType;
-use hw::{BusAddr, Hal, Instant, Segment};
-use sim::{Ctx, Device, Sim, Width};
+use hw::{Instant, Segment};
+use sim::{Ctx, DMA_BASE, Device, Presence, Sim, Width};
 
 pub use controller::{Fault, HciController, LePeer, ModelConfig, ModelConn, Outbound, Peer};
+pub use harness::Harness;
 
 /// The controller as a [`sim::Device`]: no registers, just time.
 #[derive(Debug)]
@@ -47,8 +49,8 @@ pub struct BtHciModel {
     pub ctl: HciController,
     /// The transport is open.
     pub open: bool,
-    /// The device left the bus.
-    pub gone: bool,
+    /// On the bus, or vanished (no register window: presence only).
+    pub presence: Presence,
 }
 
 impl BtHciModel {
@@ -58,7 +60,7 @@ impl BtHciModel {
         Self {
             ctl: HciController::new(cfg),
             open: false,
-            gone: false,
+            presence: Presence::new(0),
         }
     }
 
@@ -66,6 +68,23 @@ impl BtHciModel {
     #[must_use]
     pub fn config(&self) -> &ModelConfig {
         self.ctl.config()
+    }
+
+    /// Queue `fault` at `cx`'s time.
+    pub fn inject(&mut self, cx: &Ctx, fault: Fault) {
+        self.ctl.inject(fault, cx.now().as_nanos());
+    }
+
+    /// The controller leaves the bus: every transport call reports
+    /// [`XportError::Gone`].
+    pub fn vanish(&mut self) {
+        self.presence.vanish();
+    }
+
+    /// Still on the bus?
+    #[must_use]
+    pub const fn is_present(&self) -> bool {
+        self.presence.is_present()
     }
 }
 
@@ -107,7 +126,7 @@ impl ModelTransport {
     /// A simulator around a fresh controller and the transport over it.
     #[must_use]
     pub fn world(cfg: ModelConfig) -> (Sim<BtHciModel>, Self) {
-        let sim = Sim::new(BtHciModel::new(cfg), BusAddr(0x2000_0000));
+        let sim = Sim::new(BtHciModel::new(cfg), DMA_BASE);
         (sim.clone(), Self::new(sim))
     }
 
@@ -118,23 +137,25 @@ impl ModelTransport {
 
     /// Queue a fault at the current virtual time.
     pub fn inject(&self, fault: Fault) {
-        let now = self.sim.now().as_nanos();
-        self.with(|c| c.inject(fault, now));
+        self.sim.with_device(|m, cx| m.inject(cx, fault));
     }
 
     /// The controller leaves the bus: every transport call reports
     /// [`XportError::Gone`].
     pub fn vanish(&self) {
-        self.sim.with_device(|m, _| m.gone = true);
+        self.sim.with_device(|m, _| m.vanish());
     }
 
     fn gone(&self) -> bool {
-        self.sim.with_device(|m, _| m.gone)
+        self.sim.with_device(|m, _| !m.is_present())
     }
 }
 
 impl Transport for ModelTransport {
-    async fn open<H: Hal>(&mut self, _hal: &H) -> Result<(), XportError> {
+    async fn open<H: hw::Sleep + hw::Barrier + hw::Diag>(
+        &mut self,
+        _hal: &H,
+    ) -> Result<(), XportError> {
         if self.gone() {
             return Err(XportError::Gone);
         }
@@ -142,7 +163,10 @@ impl Transport for ModelTransport {
         Ok(())
     }
 
-    async fn close<H: Hal>(&mut self, _hal: &H) -> Result<(), XportError> {
+    async fn close<H: hw::Sleep + hw::Barrier + hw::Diag>(
+        &mut self,
+        _hal: &H,
+    ) -> Result<(), XportError> {
         self.rx_kind = None;
         self.sim.with_device(|m, _| m.open = false);
         if self.gone() {
@@ -151,7 +175,11 @@ impl Transport for ModelTransport {
         Ok(())
     }
 
-    async fn send_command<H: Hal>(&mut self, _hal: &H, packet: &[u8]) -> Result<(), XportError> {
+    async fn send_command<H: hw::Sleep + hw::Barrier + hw::Diag>(
+        &mut self,
+        _hal: &H,
+        packet: &[u8],
+    ) -> Result<(), XportError> {
         if self.gone() {
             return Err(XportError::Gone);
         }
@@ -161,7 +189,7 @@ impl Transport for ModelTransport {
         Ok(())
     }
 
-    fn send_data<H: Hal>(
+    fn send_data<H: hw::Barrier>(
         &mut self,
         _hal: &H,
         kind: PacketType,
@@ -181,7 +209,7 @@ impl Transport for ModelTransport {
         Ok(())
     }
 
-    fn recv<H: Hal>(&mut self, _hal: &H) -> Result<Option<Packet<'_>>, XportError> {
+    fn recv<H: hw::Barrier>(&mut self, _hal: &H) -> Result<Option<Packet<'_>>, XportError> {
         if self.gone() {
             return Err(XportError::Gone);
         }
@@ -208,5 +236,40 @@ impl Transport for ModelTransport {
 
     fn take_sent(&mut self) -> Option<(u32, Result<(), XportError>)> {
         self.sent.pop_front()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_hci::{Config, Error, Opcode, State};
+
+    #[test]
+    fn harness_brings_up_and_vanish_is_gone() {
+        let (sim, x) = ModelTransport::world(ModelConfig::dual_mode());
+        assert_eq!(sim.with_device(|m, _| m.config().acl_pkts), 8);
+        let mut h = Harness::new(x, Config::LINUX);
+        sim.run(h.up(&sim)).unwrap();
+        assert_eq!(h.state(), State::Up);
+        h.transport().vanish();
+        assert_eq!(
+            sim.run(h.run(&sim, Opcode::READ_BD_ADDR, &[])),
+            Err(Error::Gone)
+        );
+    }
+
+    #[test]
+    fn injected_hardware_error_reaches_poll() {
+        let (sim, x) = ModelTransport::world(ModelConfig::dual_mode());
+        let mut h = Harness::new(x, Config::LINUX);
+        sim.run(h.up(&sim)).unwrap();
+        h.transport().inject(Fault::HardwareError(9));
+        let p = h.poll(&sim).unwrap();
+        assert!(matches!(
+            p,
+            Some(bt_hci::Inbound::Event(bt_hci::Event::HardwareError {
+                code: 9
+            }))
+        ));
     }
 }

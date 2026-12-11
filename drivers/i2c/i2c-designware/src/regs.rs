@@ -6,93 +6,95 @@
 //! `DW_apb_i2c` 2.02a: `IC_ENABLE[3]`, `IC_STATUS[11]`,
 //! `IC_TX_ABRT_SOURCE[16..17]`) are marked as such.
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
-// ---------------------------------------------------------------------
-// Offsets (`DW_IC_*`).
-// ---------------------------------------------------------------------
-
-/// `DW_IC_CON`: control (writable only while disabled).
-pub const IC_CON: Reg<Con> = Reg::new(0x00);
-/// `DW_IC_TAR`: target address (writable only while disabled).
-pub const IC_TAR: Reg<Tar> = Reg::new(0x04);
-/// `DW_IC_SAR`: own (slave) address.
-pub const IC_SAR: Reg<u32> = Reg::new(0x08);
-/// `DW_IC_DATA_CMD`: write pushes a command into the TX FIFO, read pops the RX FIFO.
-pub const IC_DATA_CMD: Reg<DataCmd> = Reg::new(0x10);
-/// `DW_IC_SS_SCL_HCNT`.
-pub const IC_SS_SCL_HCNT: Reg<u32> = Reg::new(0x14);
-/// `DW_IC_SS_SCL_LCNT`.
-pub const IC_SS_SCL_LCNT: Reg<u32> = Reg::new(0x18);
-/// `DW_IC_FS_SCL_HCNT` (fast mode and fast mode plus).
-pub const IC_FS_SCL_HCNT: Reg<u32> = Reg::new(0x1c);
-/// `DW_IC_FS_SCL_LCNT`.
-pub const IC_FS_SCL_LCNT: Reg<u32> = Reg::new(0x20);
-/// `DW_IC_HS_SCL_HCNT`.
-pub const IC_HS_SCL_HCNT: Reg<u32> = Reg::new(0x24);
-/// `DW_IC_HS_SCL_LCNT`.
-pub const IC_HS_SCL_LCNT: Reg<u32> = Reg::new(0x28);
-/// `DW_IC_INTR_STAT`: `RAW_INTR_STAT & INTR_MASK`.
-pub const IC_INTR_STAT: Reg<Intr> = Reg::new(0x2c);
-/// `DW_IC_INTR_MASK`: 1 = enabled.
-pub const IC_INTR_MASK: Reg<Intr> = Reg::new(0x30);
-/// `DW_IC_RAW_INTR_STAT`.
-pub const IC_RAW_INTR_STAT: Reg<Intr> = Reg::new(0x34);
-/// `DW_IC_RX_TL`: `RX_FULL` when the RX level exceeds this.
-pub const IC_RX_TL: Reg<u32> = Reg::new(0x38);
-/// `DW_IC_TX_TL`: `TX_EMPTY` when the TX level is at or below this.
-pub const IC_TX_TL: Reg<u32> = Reg::new(0x3c);
-/// `DW_IC_CLR_INTR`: read clears every combined interrupt and the abort source.
-pub const IC_CLR_INTR: Reg<u32> = Reg::new(0x40);
-/// `DW_IC_CLR_RX_UNDER`.
-pub const IC_CLR_RX_UNDER: Reg<u32> = Reg::new(0x44);
-/// `DW_IC_CLR_RX_OVER`.
-pub const IC_CLR_RX_OVER: Reg<u32> = Reg::new(0x48);
-/// `DW_IC_CLR_TX_OVER`.
-pub const IC_CLR_TX_OVER: Reg<u32> = Reg::new(0x4c);
-/// `DW_IC_CLR_RD_REQ`.
-pub const IC_CLR_RD_REQ: Reg<u32> = Reg::new(0x50);
-/// `DW_IC_CLR_TX_ABRT`: read clears `TX_ABRT` and `IC_TX_ABRT_SOURCE` and
-/// releases the flushed TX FIFO.
-pub const IC_CLR_TX_ABRT: Reg<u32> = Reg::new(0x54);
-/// `DW_IC_CLR_RX_DONE`.
-pub const IC_CLR_RX_DONE: Reg<u32> = Reg::new(0x58);
-/// `DW_IC_CLR_ACTIVITY`.
-pub const IC_CLR_ACTIVITY: Reg<u32> = Reg::new(0x5c);
-/// `DW_IC_CLR_STOP_DET`.
-pub const IC_CLR_STOP_DET: Reg<u32> = Reg::new(0x60);
-/// `DW_IC_CLR_START_DET`.
-pub const IC_CLR_START_DET: Reg<u32> = Reg::new(0x64);
-/// `DW_IC_CLR_GEN_CALL`.
-pub const IC_CLR_GEN_CALL: Reg<u32> = Reg::new(0x68);
-/// `DW_IC_ENABLE`.
-pub const IC_ENABLE: Reg<Enable> = Reg::new(0x6c);
-/// `DW_IC_STATUS`.
-pub const IC_STATUS: Reg<Status> = Reg::new(0x70);
-/// `DW_IC_TXFLR`: TX FIFO level.
-pub const IC_TXFLR: Reg<u32> = Reg::new(0x74);
-/// `DW_IC_RXFLR`: RX FIFO level.
-pub const IC_RXFLR: Reg<u32> = Reg::new(0x78);
-/// `DW_IC_SDA_HOLD`: TX hold in bits 15:0, RX hold in bits 23:16.
-pub const IC_SDA_HOLD: Reg<u32> = Reg::new(0x7c);
-/// `DW_IC_TX_ABRT_SOURCE`.
-pub const IC_TX_ABRT_SOURCE: Reg<u32> = Reg::new(0x80);
-/// `DW_IC_ENABLE_STATUS`: bit 0 `IC_EN` (may be unimplemented and read 0).
-pub const IC_ENABLE_STATUS: Reg<u32> = Reg::new(0x9c);
-/// `DW_IC_CLR_RESTART_DET`.
-pub const IC_CLR_RESTART_DET: Reg<u32> = Reg::new(0xa8);
-/// `DW_IC_SMBUS_INTR_STAT`.
-pub const IC_SMBUS_INTR_STAT: Reg<u32> = Reg::new(0xc8);
-/// `DW_IC_SMBUS_INTR_MASK`.
-pub const IC_SMBUS_INTR_MASK: Reg<u32> = Reg::new(0xcc);
-/// `DW_IC_CLR_SMBUS_INTR`.
-pub const IC_CLR_SMBUS_INTR: Reg<u32> = Reg::new(0xd4);
-/// `DW_IC_COMP_PARAM_1`: hardware configuration (FIFO depths, max speed).
-pub const IC_COMP_PARAM_1: Reg<CompParam1> = Reg::new(0xf4);
-/// `DW_IC_COMP_VERSION`: ASCII version, e.g. `0x3230312a` = "201*".
-pub const IC_COMP_VERSION: Reg<u32> = Reg::new(0xf8);
-/// `DW_IC_COMP_TYPE`: [`COMP_TYPE_VALUE`].
-pub const IC_COMP_TYPE: Reg<u32> = Reg::new(0xfc);
+hw::regs! {
+    /// The `DW_apb_i2c` register block (256 bytes; BAR 0 on PCI). No
+    /// register publishes memory: the controller has no DMA here.
+    pub map DW_IC {
+        /// `DW_IC_CON`: control (writable only while disabled).
+        IC_CON: Con = 0x00, unordered;
+        /// `DW_IC_TAR`: target address (writable only while disabled).
+        IC_TAR: Tar = 0x04, unordered;
+        /// `DW_IC_SAR`: own (slave) address.
+        IC_SAR: u32 = 0x08, unordered;
+        /// `DW_IC_DATA_CMD`: write pushes a command into the TX FIFO, read pops the RX FIFO.
+        IC_DATA_CMD: DataCmd = 0x10, unordered;
+        /// `DW_IC_SS_SCL_HCNT`.
+        IC_SS_SCL_HCNT: u32 = 0x14, unordered;
+        /// `DW_IC_SS_SCL_LCNT`.
+        IC_SS_SCL_LCNT: u32 = 0x18, unordered;
+        /// `DW_IC_FS_SCL_HCNT` (fast mode and fast mode plus).
+        IC_FS_SCL_HCNT: u32 = 0x1c, unordered;
+        /// `DW_IC_FS_SCL_LCNT`.
+        IC_FS_SCL_LCNT: u32 = 0x20, unordered;
+        /// `DW_IC_HS_SCL_HCNT`.
+        IC_HS_SCL_HCNT: u32 = 0x24, unordered;
+        /// `DW_IC_HS_SCL_LCNT`.
+        IC_HS_SCL_LCNT: u32 = 0x28, unordered;
+        /// `DW_IC_INTR_STAT`: `RAW_INTR_STAT & INTR_MASK`.
+        IC_INTR_STAT: Intr = 0x2c, unordered;
+        /// `DW_IC_INTR_MASK`: 1 = enabled.
+        IC_INTR_MASK: Intr = 0x30, unordered;
+        /// `DW_IC_RAW_INTR_STAT`.
+        IC_RAW_INTR_STAT: Intr = 0x34, unordered;
+        /// `DW_IC_RX_TL`: `RX_FULL` when the RX level exceeds this.
+        IC_RX_TL: u32 = 0x38, unordered;
+        /// `DW_IC_TX_TL`: `TX_EMPTY` when the TX level is at or below this.
+        IC_TX_TL: u32 = 0x3c, unordered;
+        /// `DW_IC_CLR_INTR`: read clears every combined interrupt and the abort source.
+        IC_CLR_INTR: u32 = 0x40, unordered;
+        /// `DW_IC_CLR_RX_UNDER`.
+        IC_CLR_RX_UNDER: u32 = 0x44, unordered;
+        /// `DW_IC_CLR_RX_OVER`.
+        IC_CLR_RX_OVER: u32 = 0x48, unordered;
+        /// `DW_IC_CLR_TX_OVER`.
+        IC_CLR_TX_OVER: u32 = 0x4c, unordered;
+        /// `DW_IC_CLR_RD_REQ`.
+        IC_CLR_RD_REQ: u32 = 0x50, unordered;
+        /// `DW_IC_CLR_TX_ABRT`: read clears `TX_ABRT` and `IC_TX_ABRT_SOURCE` and
+        /// releases the flushed TX FIFO.
+        IC_CLR_TX_ABRT: u32 = 0x54, unordered;
+        /// `DW_IC_CLR_RX_DONE`.
+        IC_CLR_RX_DONE: u32 = 0x58, unordered;
+        /// `DW_IC_CLR_ACTIVITY`.
+        IC_CLR_ACTIVITY: u32 = 0x5c, unordered;
+        /// `DW_IC_CLR_STOP_DET`.
+        IC_CLR_STOP_DET: u32 = 0x60, unordered;
+        /// `DW_IC_CLR_START_DET`.
+        IC_CLR_START_DET: u32 = 0x64, unordered;
+        /// `DW_IC_CLR_GEN_CALL`.
+        IC_CLR_GEN_CALL: u32 = 0x68, unordered;
+        /// `DW_IC_ENABLE`.
+        IC_ENABLE: Enable = 0x6c, unordered;
+        /// `DW_IC_STATUS`.
+        IC_STATUS: Status = 0x70, unordered;
+        /// `DW_IC_TXFLR`: TX FIFO level.
+        IC_TXFLR: u32 = 0x74, unordered;
+        /// `DW_IC_RXFLR`: RX FIFO level.
+        IC_RXFLR: u32 = 0x78, unordered;
+        /// `DW_IC_SDA_HOLD`: TX hold in bits 15:0, RX hold in bits 23:16.
+        IC_SDA_HOLD: u32 = 0x7c, unordered;
+        /// `DW_IC_TX_ABRT_SOURCE`.
+        IC_TX_ABRT_SOURCE: u32 = 0x80, unordered;
+        /// `DW_IC_ENABLE_STATUS`: bit 0 `IC_EN` (may be unimplemented and read 0).
+        IC_ENABLE_STATUS: u32 = 0x9c, unordered;
+        /// `DW_IC_CLR_RESTART_DET`.
+        IC_CLR_RESTART_DET: u32 = 0xa8, unordered;
+        /// `DW_IC_SMBUS_INTR_STAT`.
+        IC_SMBUS_INTR_STAT: u32 = 0xc8, unordered;
+        /// `DW_IC_SMBUS_INTR_MASK`.
+        IC_SMBUS_INTR_MASK: u32 = 0xcc, unordered;
+        /// `DW_IC_CLR_SMBUS_INTR`.
+        IC_CLR_SMBUS_INTR: u32 = 0xd4, unordered;
+        /// `DW_IC_COMP_PARAM_1`: hardware configuration (FIFO depths, max speed).
+        IC_COMP_PARAM_1: CompParam1 = 0xf4, unordered;
+        /// `DW_IC_COMP_VERSION`: ASCII version, e.g. `0x3230312a` = "201*".
+        IC_COMP_VERSION: u32 = 0xf8, unordered;
+        /// `DW_IC_COMP_TYPE`: [`COMP_TYPE_VALUE`].
+        IC_COMP_TYPE: u32 = 0xfc, unordered;
+    }
+}
 
 /// Size of the register block in bytes (`max_register = DW_IC_COMP_TYPE`).
 pub const REGS_LEN: usize = 0x100;

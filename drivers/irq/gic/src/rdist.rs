@@ -11,11 +11,10 @@
 //! The value is the PE's: only code running on (or on behalf of) that PE
 //! touches it.
 
-use hw::wait::wait_bit;
-use hw::{Hal, Mmio, Window, log};
+use hw::{Diag, Mmio, Sleep, Window, wait};
 
 use crate::banks;
-use crate::ctrl::Config;
+use crate::ctrl::{Config, RwpPending};
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};
 use crate::quirks::Quirks;
 use crate::regs::{
@@ -80,7 +79,7 @@ impl<M: Mmio> Redistributor<M> {
     pub fn new(regs: M, cfg: Config) -> Result<Self> {
         let typer = GicrTyper(regs.read64(gicr::TYPER.offset));
         if typer.0 == u64::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(Self { regs, cfg, typer })
     }
@@ -113,55 +112,63 @@ impl<M: Mmio> Redistributor<M> {
         Window::new(&self.regs, gicr::SGI_BASE)
     }
 
-    /// `gic_redist_wait_for_rwp`.
-    pub async fn wait_for_rwp<H: Hal>(&self, hal: &H) -> Result<()> {
-        let t = &self.cfg.timeouts;
-        wait_bit(
+    /// `gic_redist_wait_for_rwp`: the write behind `pending` has taken
+    /// effect.
+    pub async fn wait_rwp<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        pending: RwpPending,
+    ) -> Result<()> {
+        drop(pending);
+        self.rwp(hal).await
+    }
+
+    /// `gic_redist_wait_for_rwp` after a write this module made.
+    async fn rwp<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        let bound = self.cfg.timeouts.rwp;
+        wait::bit(
             hal,
+            Wait::RedistRwp,
             &self.regs,
             gicr::CTLR,
             GicrCtlr::RWP,
             false,
-            t.rwp,
-            t.rwp_poll,
+            bound,
         )
-        .await
-        .map(|_| ())
-        .map_err(|e| Error::from_wait(Wait::RedistRwp, e))
+        .await?;
+        Ok(())
     }
 
     /// `gic_enable_redist(true)`: clear `ProcessorSleep`, wait for
     /// `ChildrenAsleep` to clear. A no-op with the MSM8996 quirk.
-    pub async fn wake<H: Hal>(&self, hal: &H) -> Result<()> {
+    ///
+    /// Linux logs "redistributor failed to wakeup..." on a timeout; here
+    /// the wait's own `Event::Waited` reports it.
+    pub async fn wake<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         if self.cfg.quirks.contains(Quirks::GICR_WAKER_MSM8996) {
             return Ok(());
         }
         self.regs
             .modify(gicr::WAKER, |w| w.without(GicrWaker::PROCESSOR_SLEEP));
-        let t = &self.cfg.timeouts;
-        match wait_bit(
+        let bound = self.cfg.timeouts.waker;
+        let waker = GicrWaker::CHILDREN_ASLEEP;
+        wait::bit(
             hal,
+            Wait::RedistWake,
             &self.regs,
             gicr::WAKER,
-            GicrWaker::CHILDREN_ASLEEP,
+            waker,
             false,
-            t.waker,
-            t.waker_poll,
+            bound,
         )
-        .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                log!(hal, Error, "gic: redistributor failed to wakeup...");
-                Err(Error::from_wait(Wait::RedistWake, e))
-            }
-        }
+        .await?;
+        Ok(())
     }
 
     /// `gic_enable_redist(false)`: set `ProcessorSleep`; if it sticks, wait
     /// for `ChildrenAsleep`. `Ok(false)` when the bit does not stick ("No
     /// PM support in this redistributor").
-    pub async fn sleep<H: Hal>(&self, hal: &H) -> Result<bool> {
+    pub async fn sleep<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<bool> {
         if self.cfg.quirks.contains(Quirks::GICR_WAKER_MSM8996) {
             return Ok(false);
         }
@@ -174,37 +181,32 @@ impl<M: Mmio> Redistributor<M> {
         {
             return Ok(false);
         }
-        let t = &self.cfg.timeouts;
-        match wait_bit(
+        let bound = self.cfg.timeouts.waker;
+        let waker = GicrWaker::CHILDREN_ASLEEP;
+        wait::bit(
             hal,
+            Wait::RedistSleep,
             &self.regs,
             gicr::WAKER,
-            GicrWaker::CHILDREN_ASLEEP,
+            waker,
             true,
-            t.waker,
-            t.waker_poll,
+            bound,
         )
-        .await
-        {
-            Ok(_) => Ok(true),
-            Err(e) => {
-                log!(hal, Error, "gic: redistributor failed to sleep...");
-                Err(Error::from_wait(Wait::RedistSleep, e))
-            }
-        }
+        .await?;
+        Ok(true)
     }
 
     /// `gic_cpu_init`, the redistributor half: every SGI and PPI
     /// non-secure Group 1, deactivated, disabled, at `prio.irq`; then wait
     /// for `RWP`. Call after [`wake`](Self::wake).
-    pub async fn init<H: Hal>(&self, hal: &H, prio: &Priorities) -> Result<()> {
+    pub async fn init<H: Sleep + Diag + ?Sized>(&self, hal: &H, prio: &Priorities) -> Result<()> {
         let nr = self.nr_ppis() + crate::wire::intid::SGI_NR;
         let sgi = self.sgi();
         for i in (0..nr).step_by(32) {
             sgi.write32(bank::IGROUPR + (i / 8) as usize, !0);
         }
         banks::cpu_config(&sgi, nr, prio.irq);
-        self.wait_for_rwp(hal).await
+        self.rwp(hal).await
     }
 
     #[inline]
@@ -222,17 +224,20 @@ impl<M: Mmio> Redistributor<M> {
         banks::poke(&self.sgi(), b, bank::ISENABLER, i);
         Ok(())
     }
-    /// Clear the enable bit without waiting; see [`mask`](Self::mask).
+    /// `gic_mask_irq`'s synchronous half: clear the enable bit and return
+    /// at once; the interrupt may still be forwarded until
+    /// [`wait_rwp`](Self::wait_rwp) returns.
     #[inline]
-    pub fn disable(&self, intid: u32) -> Result<()> {
+    pub fn mask_nowait(&self, intid: u32) -> Result<RwpPending> {
         let (b, i) = self.slot(intid)?;
         banks::poke(&self.sgi(), b, bank::ICENABLER, i);
-        Ok(())
+        Ok(RwpPending::new())
     }
-    /// `gic_mask_irq`: disable and wait for `GICR_CTLR.RWP`.
-    pub async fn mask<H: Hal>(&self, hal: &H, intid: u32) -> Result<()> {
-        self.disable(intid)?;
-        self.wait_for_rwp(hal).await
+    /// `gic_mask_irq`: [`mask_nowait`](Self::mask_nowait), then
+    /// [`wait_rwp`](Self::wait_rwp) on `GICR_CTLR.RWP`.
+    pub async fn mask<H: Sleep + Diag + ?Sized>(&self, hal: &H, intid: u32) -> Result<()> {
+        let pending = self.mask_nowait(intid)?;
+        self.wait_rwp(hal, pending).await
     }
     /// Is it enabled?
     pub fn is_enabled(&self, intid: u32) -> Result<bool> {

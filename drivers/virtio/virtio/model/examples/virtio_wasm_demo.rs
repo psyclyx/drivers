@@ -9,7 +9,7 @@
 //! write a pattern, read it back. Then a virtio-net device: transmit a frame
 //! through a loopback model and receive it through mergeable buffers.
 
-use hw::{BusAddr, DmaBuffer, DmaBytes, Segment, Window};
+use hw::{DmaBuffer, DmaBytes, Segment, Window};
 use sim::Sim;
 use virtio::blk::{self, BlkDevice, ReqBuf, Request, Transfer};
 use virtio::ctrl::{Config, Controller};
@@ -30,7 +30,7 @@ type Q = SplitQueue<sim::SimDma<VirtioModel>, Window<sim::SimMmio<VirtioModel>>,
 
 fn attach(sim: &S) -> Controller<Modern<Window<sim::SimMmio<VirtioModel>>>> {
     let pci = sim.with_device(|m, _| m.pci_config());
-    let mut cfg = Config::for_pci_config(&pci).expect("a virtio function");
+    let mut cfg = Config::for_pci(hw::PciKey::read_from(&pci)).expect("a virtio function");
     cfg.transport_features = cfg.transport_features.without(Features::RING_PACKED);
     let layout = discover(&pci)
         .expect("capabilities")
@@ -78,16 +78,18 @@ fn blk_demo() {
     println!("virtio-blk:");
     let mut cfg = ModelConfig::blk();
     cfg.capacity = 2048;
-    let sim = Sim::new(VirtioModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(VirtioModel::new(cfg), sim::DMA_BASE);
     sim.set_tracing(false);
     let mut ctrl = attach(&sim);
     sim.run(ctrl.reset(&sim)).expect("reset");
-    let f = ctrl.negotiate(blk::wanted(ctrl.kind())).expect("negotiate");
-    ctrl.features_ok().expect("features ok");
+    let f = ctrl
+        .negotiate(&sim, blk::wanted(ctrl.kind()))
+        .expect("negotiate");
+    ctrl.features_ok(&sim).expect("features ok");
     println!("  features {f:?}");
     let mut vq = queue(&sim, &ctrl, 0, 64);
     ctrl.setup_queue(0, 64, &vq.addrs()).expect("setup");
-    let dev = BlkDevice::probe(&ctrl, 64).expect("probe");
+    let dev = BlkDevice::identify(&ctrl, 64).expect("identify");
     let l = dev.limits();
     println!(
         "  capacity {} sectors, block {} B, {} segments, {} queue(s), writeback={}, discard={}",
@@ -99,7 +101,7 @@ fn blk_demo() {
         l.has_discard()
     );
     ctrl.enable_queue(0);
-    ctrl.driver_ok().expect("driver ok");
+    ctrl.driver_ok(&sim).expect("driver ok");
     let mut hdrs = sim.alloc(ReqBuf::LEN * 2, 64);
     let mut wbuf = sim.alloc(4096, 512);
     let pattern: Vec<u8> = (0..4096u32)
@@ -155,14 +157,15 @@ fn net_demo() {
     println!("virtio-net:");
     let mut cfg = ModelConfig::net();
     cfg.loopback = true;
-    let sim = Sim::new(VirtioModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(VirtioModel::new(cfg), sim::DMA_BASE);
     sim.set_tracing(false);
     let mut ctrl = attach(&sim);
     sim.run(ctrl.reset(&sim)).expect("reset");
-    ctrl.negotiate(net::wanted(ctrl.kind())).expect("negotiate");
+    ctrl.negotiate(&sim, net::wanted(ctrl.kind()))
+        .expect("negotiate");
     net::validate(&mut ctrl).expect("validate");
-    ctrl.features_ok().expect("features ok");
-    let dev = NetDevice::probe(&ctrl).expect("probe");
+    ctrl.features_ok(&sim).expect("features ok");
+    let dev = NetDevice::identify(&ctrl).expect("identify");
     println!(
         "  mac {:02x?} mtu {} hdr {} B {:?} pairs {} link {} {} Mb/s {:?}",
         dev.mac().unwrap_or([0; 6]),
@@ -180,7 +183,7 @@ fn net_demo() {
     ctrl.setup_queue(tx.index(), 64, &tx.addrs()).expect("tx");
     ctrl.enable_queue(rx.index());
     ctrl.enable_queue(tx.index());
-    ctrl.driver_ok().expect("driver ok");
+    ctrl.driver_ok(&sim).expect("driver ok");
     // Receive buffers.
     let blen = dev.rx_buf_len(64);
     let bufs: Vec<_> = (0..8).map(|_| sim.alloc(blen as usize, 64)).collect();

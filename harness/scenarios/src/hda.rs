@@ -12,26 +12,23 @@
 use core::fmt;
 use core::time::Duration;
 
-use hal_baremetal::CoherentDma;
+use hal_baremetal::{CoherentDma, VolatileMmio};
 use hda::codec::init;
 use hda::codec::path;
 use hda::codec::{AutoPinConfig, Codec, ParseFlags, Paths};
-use hda::ctrl::IrqStatus;
 use hda::stream::{Direction, PeriodGeometry};
 use hda::wire::verb::{param, verb};
 use hda::wire::{PowerState, WidgetType};
 use hda::{Config, Controller, PciId, Segment, StreamFormat};
-use hw::{DmaBuffer, PciConfig, hal::block_on};
+use hw::pci::vendor;
+use hw::{DmaBuffer, PciConfig, PciKey, hal::block_on};
 
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::Ctx;
-use crate::hal::QemuHal;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
-/// Intel.
-const VENDOR_INTEL: u16 = 0x8086;
 /// QEMU `-device intel-hda` is an ICH6 (`PCI_DEVICE_ID_INTEL_HDA_ICH6`).
 const DEVICE_INTEL_HDA_ICH6: u16 = 0x2668;
 /// Period size in bytes (`azx_pcm_hw.period_bytes_min` is 128; 4 KiB is a
@@ -88,13 +85,14 @@ fn fill_sine(buf: &mut CoherentDma, bytes: usize) {
 pub fn playback(ctx: &mut Ctx) -> Result {
     let Some(func) = ctx
         .pci
-        .find(PciId::new(VENDOR_INTEL, DEVICE_INTEL_HDA_ICH6))
+        .find(PciId::new(vendor::INTEL, DEVICE_INTEL_HDA_ICH6))
         .copied()
     else {
         skip!("no Intel HDA controller on the bus");
     };
     let regs = bar0(&func)?;
-    let Some(cfg) = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf)) else {
+    let Some(cfg) = Config::for_pci(PciKey::read_from(&FunctionConfig::new(&ctx.cfg, func.bdf)))
+    else {
         fail!(
             "snd-hda-intel would not bind {:04x}:{:04x}",
             func.id().vendor,
@@ -105,7 +103,7 @@ pub fn playback(ctx: &mut Ctx) -> Result {
         "  config: {:?} {:?} subsystem {} position fix {:?} bdl_pos_adj {} frames ssync {:#x}",
         cfg.board.driver,
         cfg.board.caps,
-        cfg.subsystem.unwrap_or(PciId::new(0, 0)),
+        cfg.pci.subsystem,
         cfg.position_fix(),
         cfg.bdl_pos_adj_frames(),
         cfg.ssync_reg().offset
@@ -113,7 +111,7 @@ pub fn playback(ctx: &mut Ctx) -> Result {
 
     let rb = alloc(ctx, 4096)?;
     let posbuf = alloc(ctx, 4096)?;
-    let mut ctrl = Controller::<QemuHal>::new(regs, rb, Some(posbuf), cfg).map_err(err)?;
+    let mut ctrl = Controller::new(regs, rb, Some(posbuf), cfg).map_err(err)?;
     // azx_init_pci: TCSEL bits 0-2 (QEMU leaves the byte read-only; the
     // read-back shows what the device does with it).
     {
@@ -148,13 +146,13 @@ pub fn playback(ctx: &mut Ctx) -> Result {
         ctrl.codec_mask() != 0,
         "no codecs in STATESTS (is hda-duplex attached?)"
     );
-    let mask = block_on(ctrl.probe_codecs(hal), || {}).map_err(err)?;
+    let mask = block_on(ctrl.detect_codecs(hal), || {}).map_err(err)?;
     println!("  codecs probed: mask {mask:#x}");
     let cad = mask.trailing_zeros() as u8;
 
     // Raw parameter dump in the host tests' fixture format.
     println!("  --- fixture begin ---");
-    let dump = |ctrl: &mut Controller<QemuHal>,
+    let dump = |ctrl: &mut Controller<VolatileMmio, CoherentDma>,
                 nid: u8,
                 params: &[u8]|
      -> core::result::Result<(), Failure> {
@@ -240,7 +238,7 @@ pub fn playback(ctx: &mut Ctx) -> Result {
     println!("  --- fixture end (conns below) ---");
 
     // The driver's own enumeration.
-    let codec = block_on(Codec::<16>::probe(hal, &mut ctrl, cad), || {}).map_err(err)?;
+    let codec = block_on(Codec::<16>::identify(hal, &mut ctrl, cad), || {}).map_err(err)?;
     println!(
         "  codec #{cad}: vendor {:#010x} ({}) subsystem {:#010x} rev {:#010x} AFG {:?} widgets {:#x}..+{}",
         codec.vendor_id,
@@ -362,10 +360,9 @@ pub fn playback(ctx: &mut Ctx) -> Result {
     let mut passed_period = false;
     let mut last_report = hal.now();
     while hal.now() - t0 < PLAY_WAIT {
-        if let IrqStatus::Handled { streams, .. } = ctrl.handle_irq(hal)
-            && streams & s.int_mask() != 0
-        {
-            let irq = s.ack_irq();
+        let taken = ctrl.take_irq();
+        ctrl.on_irq(hal, taken);
+        if let Some(irq) = s.on_irq(taken) {
             if irq.is_error() {
                 fail!(
                     "stream error: fifo {} desc {}",

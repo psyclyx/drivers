@@ -11,12 +11,12 @@ use i8042::error::Wait;
 use i8042::psmouse::{MouseRx, MouseState};
 use i8042::regs::CMD_OFF;
 use i8042::wire::MouseProtocol;
-use i8042::{Error, Quirks};
+use i8042::{Error, Fault as DevFault, Quirks};
 use i8042_model::{Fault, ModelConfig};
 
 #[test]
 fn selftest_wrong_answer_gives_up_after_five_retries() {
-    let (sim, ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.with_device(|m, _| m.inject(Fault::SelftestFails));
     let t0 = sim.now();
     let r = sim.run(ctrl.controller_selftest(&sim)).unwrap();
@@ -31,7 +31,7 @@ fn selftest_wrong_answer_gives_up_after_five_retries() {
 
 #[test]
 fn ibf_stuck_times_out_at_the_ctl_bound() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.with_device(|m, _| m.inject(Fault::IbfStuck));
     let t0 = sim.now();
     let r = sim.run(ctrl.controller_selftest(&sim));
@@ -47,7 +47,7 @@ fn ibf_stuck_times_out_at_the_ctl_bound() {
     );
     let waited = sim.now().since(t0);
     assert!(
-        waited >= fast().ctl && waited < fast().ctl + ms(1),
+        waited >= fast().ctl.limit && waited < fast().ctl.limit + ms(1),
         "{waited:?}"
     );
     assert!(
@@ -62,10 +62,10 @@ fn ibf_stuck_times_out_at_the_ctl_bound() {
 
 #[test]
 fn obf_stuck_means_no_controller() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.with_device(|m, _| m.inject(Fault::ObfStuck));
     let r = sim.run(ctrl.controller_check(&sim));
-    assert_eq!(r, Err(Error::NoController));
+    assert_eq!(r, Err(Error::Device(DevFault::NoController)));
     assert!(!ctrl.is_present());
     assert!(
         sim.logs()
@@ -76,16 +76,16 @@ fn obf_stuck_means_no_controller() {
 
 #[test]
 fn vanished_controller_is_gone_not_timeout() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(ctrl.flush(&sim)), Err(Error::ControllerGone));
-    assert_eq!(sim.run(ctrl.probe(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(ctrl.flush(&sim)), Err(Error::Gone));
+    assert_eq!(sim.run(ctrl.probe(&sim)), Err(Error::Gone));
     assert!(ctrl.poll().is_none(), "all ones is not data");
 }
 
 #[test]
 fn inverted_aux_loop_is_a_broken_loop_and_skips_the_irq_test() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.run(ctrl.controller_check(&sim)).unwrap();
     sim.run(ctrl.controller_init(&sim)).unwrap();
     sim.with_device(|m, _| m.inject(Fault::AuxLoopInverted));
@@ -103,7 +103,7 @@ fn at_controller_has_no_aux() {
             mouse: None,
             ..ModelConfig::default()
         },
-        &fast_cfg(),
+        fast_cfg(),
     );
     sim.run(ctrl.controller_check(&sim)).unwrap();
     sim.run(ctrl.controller_init(&sim)).unwrap();
@@ -113,7 +113,7 @@ fn at_controller_has_no_aux() {
     // stale 0x5a as its answer, which is no valid AUX_TEST result:
     // i8042_check_aux returns -1, no AUX. (Linux does exactly this.)
     assert!(
-        matches!(r, Err(Error::NoDevice { got: [0x5a, 0] })),
+        matches!(r, Err(Error::Device(DevFault::NoDevice { got: [0x5a, 0] }))),
         "{r:?}"
     );
     assert!(sim.logs().iter().any(|(_, l)| l.contains("auxerr")));
@@ -128,7 +128,7 @@ fn at_controller_has_no_aux() {
             mouse: None,
             ..ModelConfig::default()
         },
-        &fast_cfg(),
+        fast_cfg(),
     );
     let p = sim.run(ctrl.probe(&sim)).unwrap();
     assert!(p.kbd && p.aux.is_none());
@@ -142,7 +142,7 @@ fn aux_irq_test_timeout_flushes_and_reports() {
     // for the first byte only... simpler: no AUX at all behaves as above;
     // here check the explicit NOLOOP path instead.
     let cfg = fast_cfg().with_quirks(Quirks::NOLOOP);
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.run(ctrl.controller_check(&sim)).unwrap();
     sim.run(ctrl.controller_init(&sim)).unwrap();
     let r = sim.run(ctrl.check_aux(&sim)).unwrap();
@@ -153,16 +153,16 @@ fn aux_irq_test_timeout_flushes_and_reports() {
 
 #[test]
 fn keyboard_nak_and_silence() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
-    let t = ctrl.config().timeouts;
+    let t = *ctrl.config();
     let mut kbd = i8042::Keyboard::new(true);
     // Two NAKs exhaust the two attempts of a parameter-less command.
     sim.with_device(|m, _| m.inject(Fault::KbdNak { n: 2 }));
     {
         let mut port = ctrl.kbd_port();
         let r = sim.run(kbd.activate(&sim, &mut port, &t));
-        assert_eq!(r, Err(Error::Nak));
+        assert_eq!(r, Err(Error::Device(DevFault::Nak)));
     }
     // One NAK is retried transparently.
     sim.with_device(|m, _| m.inject(Fault::KbdNak { n: 1 }));
@@ -187,7 +187,7 @@ fn keyboard_nak_and_silence() {
     );
     let waited = sim.now().since(t0);
     assert!(
-        waited >= fast().ps2_sendbyte && waited < fast().ps2_sendbyte * 2 + ms(1),
+        waited >= fast().ps2_sendbyte.limit && waited < fast().ps2_sendbyte.limit * 2 + ms(1),
         "{waited:?}"
     );
 }
@@ -199,10 +199,10 @@ fn no_keyboard_plugged_in() {
             keyboard: None,
             ..ModelConfig::default()
         },
-        &fast_cfg(),
+        fast_cfg(),
     );
     bring_up(&sim, &mut ctrl);
-    let t = ctrl.config().timeouts;
+    let t = *ctrl.config();
     let mut kbd = i8042::Keyboard::new(true);
     let mut port = ctrl.kbd_port();
     let r = sim.run(kbd.probe(&sim, &mut port, &t, false));
@@ -212,15 +212,15 @@ fn no_keyboard_plugged_in() {
 
 #[test]
 fn mouse_error_reply_and_silence() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
-    let t = ctrl.config().timeouts;
+    let t = *ctrl.config();
     let mut mouse = i8042::Mouse::new();
     sim.with_device(|m, _| m.inject(Fault::MouseError));
     {
         let mut port = ctrl.aux_port(None);
         let r = sim.run(mouse.set_scale(&sim, &mut port, &t, false));
-        assert_eq!(r, Err(Error::DeviceError));
+        assert_eq!(r, Err(Error::Device(DevFault::DeviceError)));
     }
     sim.with_device(|m, _| m.inject(Fault::MouseSilent));
     let mut port = ctrl.aux_port(None);
@@ -244,7 +244,7 @@ fn no_mouse_plugged_in() {
             mouse: None,
             ..ModelConfig::default()
         },
-        &fast_cfg(),
+        fast_cfg(),
     );
     let p = bring_up(&sim, &mut ctrl);
     assert_eq!(
@@ -252,7 +252,7 @@ fn no_mouse_plugged_in() {
         Some(None),
         "the interface exists; the device does not"
     );
-    let t = ctrl.config().timeouts;
+    let t = *ctrl.config();
     let mut mouse = i8042::Mouse::new();
     let mut port = ctrl.aux_port(None);
     let r = sim.run(mouse.reset(&sim, &mut port, &t));
@@ -261,7 +261,7 @@ fn no_mouse_plugged_in() {
 
 #[test]
 fn mouse_out_of_sync_and_reconnect() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     let mut mouse = mouse_up(&sim, &mut ctrl, MouseProtocol::IntelliMouse);
     // A stray byte without bit 3 is a sync loss.
@@ -304,7 +304,7 @@ fn selftest_never_answers_is_an_error_not_give_up() {
     // Linux returns -ENODEV ("selftest timeout") rather than continuing.
     let (sim, mut ctrl) = world_with(
         ModelConfig::default(),
-        &fast_cfg().with_quirks(Quirks::RESET_ALWAYS),
+        fast_cfg().with_quirks(Quirks::RESET_ALWAYS),
     );
     sim.with_device(|m, _| m.inject(Fault::IbfStuck));
     let r = sim.run(ctrl.probe(&sim));

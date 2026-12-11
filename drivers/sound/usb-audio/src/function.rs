@@ -12,10 +12,10 @@ use core::ops::Range;
 
 use hw::{ByteSource, log};
 use usb::config::{Configuration, InterfaceInfo};
-use usb::wire::ch9::{EndpointDescriptor, Speed, TransferKind, descriptor};
+use usb::wire::ch9::{DescriptorHeaders, EndpointDescriptor, Speed, TransferKind, descriptor};
 
 use crate::clock::{ClockEntity, ClockGraph};
-use crate::error::{Protocol, Result, Unsupported};
+use crate::error::{Invalid, Protocol, Result, Unsupported};
 use crate::format::{
     AudioFormat, Direction, PcmFormats, RawEndpoint, TYPE_III_FORMATS, UsbId, datainterval,
     extigy_rejects, fixup_rates_v1, max_periodic_payload, select_sync, type_i_formats,
@@ -30,9 +30,9 @@ use crate::wire::stream::{
     IsoEndpoint, RateSet, rates_v1,
 };
 use crate::wire::{
-    CLASS_AUDIO, CLASS_VENDOR_SPEC, DT_CS_ENDPOINT, DescView, SUBCLASS_AUDIOCONTROL,
-    SUBCLASS_AUDIOSTREAMING, SUBCLASS_MIDISTREAMING, SUBCLASS_VENDOR_SPEC, Uac, find_csint_desc,
-    find_desc,
+    CLASS_AUDIO, CLASS_VENDOR_SPEC, DT_CS_ENDPOINT, DT_CS_INTERFACE, DescView,
+    SUBCLASS_AUDIOCONTROL, SUBCLASS_AUDIOSTREAMING, SUBCLASS_MIDISTREAMING, SUBCLASS_VENDOR_SPEC,
+    Uac, cs_interface,
 };
 
 /// Formats (altsettings) a function keeps.
@@ -113,17 +113,21 @@ const EMPTY_FORMAT: AudioFormat = AudioFormat {
 };
 
 impl AudioFunction {
-    /// Bind the `n`th audio function of `config` (0 = first): find its
+    /// Parse the `n`th audio function of `config` (0 = first): find its
     /// AudioControl interface, the streaming interfaces it owns, and
-    /// every usable altsetting. `blob` is the configuration descriptor
-    /// `config` was parsed from (its byte ranges index into it). Touches
-    /// nothing on the device.
-    pub fn probe<B: ByteSource + ?Sized, const I: usize, const E: usize>(
-        config: &Configuration<I, E>,
-        blob: &B,
+    /// every usable altsetting, reading the class-specific descriptors
+    /// from [`Configuration::raw`] (which must be
+    /// [complete](Configuration::raw_complete)). Touches nothing on the
+    /// device.
+    pub fn parse<const I: usize, const E: usize, const R: usize>(
+        config: &Configuration<I, E, R>,
         info: DeviceInfo,
         n: usize,
     ) -> Result<Self> {
+        if !config.raw_complete() {
+            return Err(Invalid::RawIncomplete.into());
+        }
+        let blob = config.raw();
         let ac = config
             .interfaces()
             .iter()
@@ -154,7 +158,9 @@ impl AudioFunction {
         // snd_usb_create_streams: which interfaces stream.
         match uac {
             Uac::V1 => {
-                let off = find_csint_desc(blob, ac_extra.clone(), None, ac::HEADER)
+                let off = cs_interface(blob, ac_extra.clone(), ac::HEADER)
+                    .next()
+                    .map(|h| h.offset)
                     .ok_or(Protocol::NoHeader)?;
                 let rest = ac_extra.end - off;
                 let h = HeaderV1::parse(&DescView::at(blob, off)).ok_or(Protocol::NoHeader)?;
@@ -210,11 +216,9 @@ impl AudioFunction {
     }
 
     fn collect_clocks<B: ByteSource + ?Sized>(&mut self, blob: &B, range: Range<usize>) {
-        let mut after = None;
-        while let Some(p) = find_desc(blob, range.clone(), after, crate::wire::DT_CS_INTERFACE) {
-            after = Some(p);
-            let v = DescView::at(blob, p);
-            let e = match v.u8_at(2) {
+        for h in DescriptorHeaders::in_range(blob, range).filter(|h| h.kind == DT_CS_INTERFACE) {
+            let v = DescView::at(blob, h.offset);
+            let e = match h.subtype(blob) {
                 ac::CLOCK_SOURCE => ClockSource::parse(&v).map(ClockEntity::Source),
                 ac::CLOCK_SELECTOR => ClockSelector::parse(&v).map(ClockEntity::Selector),
                 ac::CLOCK_MULTIPLIER => ClockMultiplier::parse(&v).map(ClockEntity::Multiplier),
@@ -254,9 +258,9 @@ impl AudioFunction {
     }
 
     /// `snd_usb_create_stream` for one interface number.
-    fn create_stream<B: ByteSource + ?Sized, const I: usize, const E: usize>(
+    fn create_stream<B: ByteSource + ?Sized, const I: usize, const E: usize, const R: usize>(
         &mut self,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         blob: &B,
         ac_extra: &Range<usize>,
         ifnum: u8,
@@ -284,9 +288,9 @@ impl AudioFunction {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn parse_interface<B: ByteSource + ?Sized, const I: usize, const E: usize>(
+    fn parse_interface<B: ByteSource + ?Sized, const I: usize, const E: usize, const R: usize>(
         &mut self,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         blob: &B,
         ac_extra: &Range<usize>,
         ifnum: u8,
@@ -402,7 +406,10 @@ impl AudioFunction {
     ) -> Option<AudioFormat> {
         let d = alts.desc;
         let (ep, companion, ep0_extra) = ep0;
-        let Some(as_off) = find_csint_desc(blob, alts.extra.clone(), None, AS_GENERAL) else {
+        let Some(as_off) = cs_interface(blob, alts.extra.clone(), AS_GENERAL)
+            .next()
+            .map(|h| h.offset)
+        else {
             self.skipped.bad_descriptor += 1;
             return None;
         };
@@ -442,7 +449,10 @@ impl AudioFunction {
                 }
             }
         }
-        let Some(fmt_off) = find_csint_desc(blob, alts.extra.clone(), None, FORMAT_TYPE) else {
+        let Some(fmt_off) = cs_interface(blob, alts.extra.clone(), FORMAT_TYPE)
+            .next()
+            .map(|h| h.offset)
+        else {
             self.skipped.bad_descriptor += 1;
             return None;
         };
@@ -455,15 +465,20 @@ impl AudioFunction {
             return None;
         }
         // parse_uac_endpoint_attributes.
-        let csep = find_desc(blob, ep0_extra, None, DT_CS_ENDPOINT)
+        let cs_endpoint = |r: Range<usize>| {
+            DescriptorHeaders::in_range(blob, r)
+                .find_kind(DT_CS_ENDPOINT)
+                .map(|h| h.offset)
+        };
+        let csep = cs_endpoint(ep0_extra)
             .or_else(|| {
                 if d.num_endpoints >= 2 {
-                    ep1_extra.and_then(|r| find_desc(blob, r, None, DT_CS_ENDPOINT))
+                    ep1_extra.and_then(cs_endpoint)
                 } else {
                     None
                 }
             })
-            .or_else(|| find_desc(blob, alts.extra.clone(), None, DT_CS_ENDPOINT));
+            .or_else(|| cs_endpoint(alts.extra.clone()));
         let attributes = csep
             .and_then(|o| IsoEndpoint::parse(&DescView::at(blob, o), uac))
             .map_or(0, |e| e.v1_attributes(uac));
@@ -559,9 +574,8 @@ fn find_terminal<B: ByteSource + ?Sized>(
     id: u8,
     uac: Uac,
 ) -> Option<usize> {
-    let mut after = None;
-    while let Some(p) = find_csint_desc(blob, range.clone(), after, subtype) {
-        after = Some(p);
+    for h in cs_interface(blob, range.clone(), subtype) {
+        let p = h.offset;
         let v = DescView::at(blob, p);
         let tid = match subtype {
             ac::INPUT_TERMINAL => InputTerminal::parse(&v, uac).map(|t| t.terminal_id),
@@ -579,38 +593,24 @@ fn find_terminal<B: ByteSource + ?Sized>(
 /// endpoint keeps only the standard fields).
 #[must_use]
 pub fn raw_endpoint<B: ByteSource + ?Sized>(blob: &B, from: usize, address: u8) -> RawEndpoint {
-    let end = blob.len();
-    let mut p = from;
-    while p + 2 <= end {
-        let len = usize::from(blob.u8_at(p));
-        if len < 2 || p + len > end {
-            break;
-        }
-        let ty = blob.u8_at(p + 1);
-        if ty == descriptor::INTERFACE {
-            break;
-        }
-        if ty == descriptor::ENDPOINT && len >= 7 && blob.u8_at(p + 2) == address {
-            let at = |i: usize| if i < len { blob.u8_at(p + i) } else { 0 };
-            return RawEndpoint {
-                length: len as u8,
-                refresh: at(7),
-                synch_address: at(8),
-            };
-        }
-        p += len;
-    }
-    RawEndpoint::default()
+    DescriptorHeaders::new(blob, from, blob.len())
+        .take_while(|h| h.kind != descriptor::INTERFACE)
+        .find(|h| h.kind == descriptor::ENDPOINT && h.len >= 7 && h.byte(blob, 2) == address)
+        .map_or_else(RawEndpoint::default, |h| RawEndpoint {
+            length: h.len,
+            refresh: h.byte(blob, 7),
+            synch_address: h.byte(blob, 8),
+        })
 }
 
 /// Log what was skipped (Linux prints one line per skipped altsetting).
-pub(crate) fn log_skipped<H: hw::Hal>(hal: &H, f: &AudioFunction) {
+pub(crate) fn log_skipped<H: hw::Diag + ?Sized>(hal: &H, f: &AudioFunction) {
     let s = f.skipped;
     if s != Skipped::default() {
         log!(
             hal,
             Info,
-            "usb-audio: {}: skipped altsettings: {} not streaming, {} uac3, {} bad, {} unsupported, {} over capacity",
+            "{}: skipped altsettings: {} not streaming, {} uac3, {} bad, {} unsupported, {} over capacity",
             f.control_interface,
             s.not_streaming,
             s.uac3,

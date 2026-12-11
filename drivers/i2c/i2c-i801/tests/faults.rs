@@ -8,7 +8,7 @@ use i2c::{BusError, Client, ErrorKind, SmbusError};
 use i2c_i801::regs::{SMBHSTCNT, SMBHSTSTS};
 use i2c_i801::{Error, Features, Wait};
 use i2c_i801_model::{Fault, I801Model};
-use sim::{BusAddr, Sim};
+use sim::{DMA_BASE, Sim};
 
 fn bus_err<T: core::fmt::Debug>(r: Result<T, SmbusError<Error>>) -> Error {
     match r {
@@ -21,15 +21,15 @@ fn bus_err<T: core::fmt::Debug>(r: Result<T, SmbusError<Error>>) -> Error {
 fn vanished_before_attach_is_controller_gone() {
     let mut m = q35_model();
     m.vanish();
-    let sim = Sim::new(m, BusAddr(0x1000_0000));
+    let sim = Sim::new(m, DMA_BASE);
     let pci = i2c_i801_model::SimPci(sim.clone());
     assert!(
-        i2c_i801::Config::for_pci_config(&pci).is_none(),
+        i2c_i801::Config::for_pci(hw::PciKey::read_from(&pci)).is_none(),
         "id reads all ones"
     );
-    let cfg = i2c_i801::Config::for_pci(i2c_i801_model::ICH9_SMBUS).unwrap();
+    let cfg = i2c_i801::Config::for_pci(hw::PciKey::new(i2c_i801_model::ICH9_SMBUS)).unwrap();
     let r = i2c_i801::Controller::new(sim.mmio(), pci, cfg);
-    assert_eq!(r.err(), Some(Error::ControllerGone));
+    assert_eq!(r.err(), Some(Error::Gone));
 }
 
 #[test]
@@ -38,8 +38,8 @@ fn vanished_after_bring_up_is_controller_gone() {
     bring_up(&sim, &mut smbus);
     sim.with_device(|d, _| d.vanish());
     let e = bus_err(sim.run(spd0().read_byte_data(&mut smbus, &sim, 0)));
-    assert_eq!(e, Error::ControllerGone);
-    assert_eq!(e.kind(), ErrorKind::Gone);
+    assert_eq!(e, Error::Gone);
+    assert_eq!(e.bus_kind(), ErrorKind::Gone);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn nak_is_no_response() {
     bring_up(&sim, &mut smbus);
     let c = Client::new(i2c::Addr::new(0x33));
     let e = bus_err(sim.run(c.read_word_data(&mut smbus, &sim, 0)));
-    assert_eq!(e, Error::NoResponse);
+    assert_eq!(e, Error::Device(i2c_i801::Fault::NoResponse));
     // The next transaction is clean.
     assert_eq!(
         sim.run(spd0().read_byte_data(&mut smbus, &sim, 3)).unwrap(),
@@ -91,8 +91,18 @@ fn hang_through_kill_still_returns_after_two_bounds() {
     sim.with_device(|d, _| d.inject(Fault::HangThroughKill));
     let t0 = sim.now();
     let e = bus_err(sim.run(spd0().read_byte_data(&mut smbus, &sim, 0)));
-    assert_eq!(e.kind(), ErrorKind::Timeout);
+    assert_eq!(e.bus_kind(), ErrorKind::Timeout);
     assert!(sim.now() - t0 < ms(420));
+    // Both waits ran out, each reported as a labelled event.
+    let ev = sim.events();
+    assert!(
+        ev.iter().any(|e| e.contains("Transaction timed out")),
+        "{ev:?}"
+    );
+    assert!(ev.iter().any(|e| e.contains("Kill timed out")), "{ev:?}");
+    if let Error::Timeout { timeout, .. } = e {
+        assert!(timeout.last.is_some(), "the status the wait gave up on");
+    }
     assert!(
         sim.logs()
             .iter()
@@ -100,7 +110,7 @@ fn hang_through_kill_still_returns_after_two_bounds() {
     );
     // Still busy: the next attempt is refused without touching the bus.
     let e = bus_err(sim.run(spd0().read_byte_data(&mut smbus, &sim, 0)));
-    assert_eq!(e, Error::Busy);
+    assert_eq!(e, Error::Device(i2c_i801::Fault::Busy));
 }
 
 #[test]
@@ -134,8 +144,8 @@ fn lost_arbitration_is_retried_like_the_core() {
         d.inject(Fault::LoseArbitration(10));
     });
     let e = bus_err(sim.run(spd0().read_byte_data(&mut smbus, &sim, 4)));
-    assert_eq!(e, Error::ArbitrationLost);
-    assert!(e.kind().is_retryable());
+    assert_eq!(e, Error::Device(i2c_i801::Fault::ArbitrationLost));
+    assert!(e.bus_kind().is_retryable());
     assert_eq!(
         sim.with_device(|d, _| d.stats().started),
         4 + 4,
@@ -150,7 +160,7 @@ fn busy_host_is_refused_before_anything_is_written() {
     sim.with_device(|d, _| d.inject(Fault::BusyIdle));
     sim.clear_trace();
     let e = bus_err(sim.run(spd0().read_byte_data(&mut smbus, &sim, 0)));
-    assert_eq!(e, Error::Busy);
+    assert_eq!(e, Error::Device(i2c_i801::Fault::Busy));
     assert_eq!(sim.trace().len(), 1, "one status read");
 }
 
@@ -162,8 +172,8 @@ fn illegal_block_count_through_the_buffer() {
         sim.with_device(|d, _| d.inject(Fault::BlockCount(bad)));
         let mut out = [0u8; 32];
         let e = bus_err(sim.run(spd0().read_block_data(&mut smbus, &sim, 0, &mut out)));
-        assert_eq!(e, Error::BadBlockLength(bad));
-        assert_eq!(e.kind(), ErrorKind::Protocol);
+        assert_eq!(e, Error::Device(i2c_i801::Fault::BadBlockLength(bad)));
+        assert_eq!(e.bus_kind(), ErrorKind::Protocol);
         assert!(
             sim.logs()
                 .iter()
@@ -185,7 +195,11 @@ fn illegal_block_count_byte_by_byte_is_drained() {
         sim.with_device(|d, _| d.inject(Fault::BlockCount(bad)));
         let mut out = [0u8; 32];
         let e = bus_err(sim.run(spd0().read_block_data(&mut smbus, &sim, 0, &mut out)));
-        assert_eq!(e, Error::BadBlockLength(bad), "count {bad}");
+        assert_eq!(
+            e,
+            Error::Device(i2c_i801::Fault::BadBlockLength(bad)),
+            "count {bad}"
+        );
         // The recovery acknowledged bytes until the host let go, then INTR.
         assert!(
             writes(&sim.trace(), SMBHSTSTS.offset)
@@ -207,17 +221,18 @@ fn corrupt_pec_is_reported_and_cleared() {
     sim.with_device(|d, _| d.inject(Fault::CorruptPec));
     let c = Client::new(ECHO).with_pec(true);
     let e = bus_err(sim.run(c.read_byte_data(&mut smbus, &sim, 0)));
-    assert_eq!(e, Error::Pec);
-    assert_eq!(e.kind(), ErrorKind::Pec);
+    assert_eq!(e, Error::Device(i2c_i801::Fault::Pec));
+    assert_eq!(e.bus_kind(), ErrorKind::Pec);
     sim.with_device(|d, _| d.clear_faults());
     sim.run(c.read_byte_data(&mut smbus, &sim, 0)).unwrap();
 }
 
 #[test]
 fn unsupported_features_are_refused_up_front() {
-    let (sim, mut smbus) = world_with(I801Model::q35(), |c| {
-        c.with_disabled(Features::I2C_BLOCK_READ)
-    });
+    let (sim, mut smbus) = world_with(
+        I801Model::q35(),
+        config().with_disabled(Features::I2C_BLOCK_READ),
+    );
     bring_up(&sim, &mut smbus);
     sim.clear_trace();
     let mut out = [0u8; 4];

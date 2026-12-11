@@ -22,18 +22,19 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements three traits from `pure-hw`: [`Mmio`](hw::Mmio)
-//! over the controller's BAR0, [`DmaBuffer`](hw::DmaBuffer) over memory
-//! the device can reach, and [`Hal`](hw::Hal) for the clock, sleeping,
-//! barriers and logging. Every mutable piece of driver state is a value the
+//! The caller implements the `hw` effect traits: [`Mmio`](hw::Mmio) over
+//! the controller's BAR0, [`DmaBuffer`](hw::DmaBuffer) over memory the
+//! device can reach, [`Barrier`](hw::Barrier) for the data path's fences,
+//! and [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the control path's
+//! waits and diagnostics. Each value asks for only what it touches. Every mutable piece of driver state is a value the
 //! caller owns and can protect however it likes:
 //!
-//! * one [`Controller<H>`](ctrl::Controller): the register handle, the admin
+//! * one [`Controller<M, D>`](ctrl::Controller): the register handle, the admin
 //!   queue memory, the controller state machine ([`State`]: the one piece
 //!   of lifecycle state the hardware does not expose, needed because admin
 //!   commands are legal only when `Ready`) and every control-path
 //!   operation. Driven by one task.
-//! * zero or more [`IoQueuePair<H>`](io::IoQueuePair)s: each owns its SQ and
+//! * zero or more [`IoQueuePair<M, D>`](io::IoQueuePair)s: each owns its SQ and
 //!   CQ memory and a register handle for its doorbells, and is the unit of
 //!   exclusive access on the data path (one per CPU, or whatever the
 //!   caller's concurrency domain is).
@@ -69,7 +70,28 @@
 //! [`Sleep::sleep`](hw::Sleep::sleep); every wait is bounded by a
 //! [`ctrl::Timeouts`] value taken from Linux
 //! ([`Config::timeouts`](ctrl::Config::timeouts)) or derived from a device
-//! register (`CAP.TO`, `CRTO`, Identify `RTD3E`).
+//! register (`CAP.TO`, `CRTO`, Identify `RTD3E`). Each wait is labelled
+//! ([`error::Wait`]), so an observing [`Diag`](hw::Diag) sees its bound,
+//! elapsed time and last `CSTS`; the driver logs no timeouts of its own.
+//!
+//! Admin commands are a command channel with sync primitives under the
+//! async convenience: [`submit_admin`](ctrl::Controller::submit_admin) and
+//! [`poll_admin`](ctrl::Controller::poll_admin) never wait, and
+//! [`admin_command`](ctrl::Controller::admin_command) submits, polls under
+//! [`Timeouts::admin`](ctrl::Timeouts::admin) and matches the cid. A
+//! driver process that receives commands as messages uses the primitives
+//! and holds no future between messages.
+//!
+//! ## Interrupts
+//!
+//! NVMe has no interrupt cause register: a vector says "look at CQ *n*",
+//! and the value that owns that CQ looks. So there is no `IrqHandle`.
+//! An I/O vector's handler drains its pair's
+//! [`completions`](io::IoQueuePair::completions); the admin vector's wakes
+//! the control future (or, with none pending, the controller's owner calls
+//! [`poll_admin`](ctrl::Controller::poll_admin), which never logs). For pin
+//! and MSI interrupts `INTMS`/`INTMC` mask a vector
+//! ([`io::mask_vector`], register-only, `&M`).
 //!
 //! ## Lifecycle
 //!
@@ -91,7 +113,7 @@
 //!
 //! ```text
 //! probe:
-//!   cfg  = Config::for_pci_config(&pci_config)         // quirks::pci_quirks; or for_pci(id)
+//!   cfg  = Config::for_pci(PciKey::read_from(&pci_config))?  // nvme_id_table row, Timeouts::LINUX
 //!   ctrl = Controller::new(bar0, admin_sq, admin_cq, cfg)?
 //!   ctrl.enable(hal).await?                               // disable, program AQ, enable, wait RDY
 //!   id   = ctrl.identify_controller(hal, &mut buf).await? // + identify-keyed quirks
@@ -103,8 +125,9 @@
 //!
 //! interrupt handler, MSI-X vector v of pair q (owns q):
 //!   for Completion { cid, status, result } in q.completions(hal) { .. }   // drop rings the CQ doorbell
-//! interrupt handler, admin vector 0:
-//!   if let Some(event) = ctrl.poll_admin(hal) { .. }      // and wake the sleeping control future
+//! interrupt handler, admin vector 0: wake the control future (admin_command
+//!   polls the admin CQ itself); with no future pending, the owner of ctrl does
+//!   for stale in ctrl.poll_admin(hal) {} ; ctrl.take_event()   // AEN
 //! shared / pin / MSI: q.has_completions() per queue (nvme_irq_check); io::mask_vector if needed
 //!
 //! data path (owner of a pair):
@@ -114,14 +137,13 @@
 //! recovery: on CSTS.CFS or an I/O timeout (Timeouts::io), ctrl.needs_reset(),
 //!   then q.reset() for every pair and back to ctrl.enable()
 //! stop: ctrl.delete_io_queue_pair(hal, &mut q).await? for each, then ctrl.shutdown(hal).await?
+//! teardown: q.into_buffers() and ctrl.into_buffers() hand the queue memory back
 //! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
+
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "nvme";
@@ -141,7 +163,7 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, Health, State, Timeouts};
+pub use ctrl::{Config, Controller, Health, Params, State, Timeouts};
 pub use error::Error;
 pub use io::{Completion, IoQueuePair, QueueGeometry};
 pub use prp::{PageSize, Prps, Segment};

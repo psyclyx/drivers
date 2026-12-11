@@ -2,6 +2,7 @@
 //! I/O scenario, run against the nvme model in `sim`, which records every
 //! register access, fence, DMA access and sync as `probe` records.
 
+use hw::PciKey;
 use nvme::ctrl::{Config, Controller};
 use nvme::io::IoQueuePair;
 use nvme::prp::{PageSize, build_contiguous_prps};
@@ -12,40 +13,19 @@ use nvme_model::{ModelConfig, NvmeModel};
 use probe::{Record, Stamped, audit, decode, metrics::Counters, query};
 use sim::{DMA_BASE, DmaBuffer, Sim};
 
-type S = Sim<NvmeModel>;
-
-#[allow(missing_docs)]
-mod regs {
-    hw::regs! {
-        /// The NVMe registers the scenario touches (`include/linux/nvme.h`),
-        /// until `nvme::regs` declares its map with `hw::regs!` (Phase 3).
-        pub map NVME {
-            NVME_REG_CAP: nvme::regs::Cap = 0x00;
-            NVME_REG_VS: nvme::regs::Vs = 0x08;
-            NVME_REG_INTMS: u32 = 0x0c, unordered;
-            NVME_REG_INTMC: u32 = 0x10, unordered;
-            NVME_REG_CC: nvme::regs::Cc = 0x14;
-            NVME_REG_CSTS: nvme::regs::Csts = 0x1c;
-            NVME_REG_AQA: nvme::regs::Aqa = 0x24;
-            NVME_REG_ASQ: u64 = 0x28;
-            NVME_REG_ACQ: u64 = 0x30;
-            NVME_REG_DBS: u32 = 0x1000, region;
-        }
-    }
-}
-use regs::NVME;
+use nvme::regs::NVME;
 
 /// Bring the controller up, create an I/O queue pair, write a block and
 /// read it back, the way a block layer would: data buffers are synced for
 /// the device after filling and for the CPU before reading.
 fn scenario() -> Vec<Stamped> {
     let sim = Sim::new(NvmeModel::new(ModelConfig::default()), DMA_BASE);
-    let config = Config::for_pci(PciId::new(0x1b36, 0x0010));
+    let config = Config::for_pci(PciKey::new(PciId::new(0x1b36, 0x0010))).expect("class match");
     let depth = config.admin_queue_depth as usize;
     let align = 1u64 << config.page_shift;
     let asq = sim.alloc(depth * 64, align);
     let acq = sim.alloc(depth * 16, align);
-    let mut ctrl: Controller<S> = Controller::new(sim.mmio(), asq, acq, config).expect("attach");
+    let mut ctrl = Controller::new(sim.mmio(), asq, acq, config).expect("attach");
 
     sim.run(ctrl.enable(&sim)).expect("enable");
     let mut id = sim.alloc(4096, 4096);
@@ -115,28 +95,16 @@ fn nvme_bring_up_and_io_is_fenced() {
     for u in &unfenced {
         show(&t, u, u.dma, u.write);
     }
-    // Known findings (Phase 4 fixes them; then this becomes
-    // `assert_eq!(unfenced, [])`): the admin CQ is zeroed and synced, by
-    // `CompletionQueue::new` and again by `AdminQueues::reset` in
-    // `Controller::enable` (linux: nvme_init_queue()'s memset), and then
-    // the next register writes (CC.EN=0 in `disable_inner`, then AQA)
-    // carry no Fence::DmaWrite. Linux gets that barrier from writel(); the
-    // pure driver must issue it, or on arm64 the controller can be enabled
-    // and post completions before the zeroed phase bits land.
-    let acq = query::writes(&t, 0x30).next().expect("ACQ written").1;
-    let in_acq = |i: usize| {
-        t[i].record
-            .dma()
-            .is_some_and(|d| (acq..acq + 512).contains(&d.addr()))
-    };
-    let name = |i: usize| {
-        let off = t[i].record.io().expect("a register write").offset;
-        decode::with(NVME).name(off).expect("named").to_string()
-    };
-    assert_eq!(unfenced.len(), 2, "{unfenced:?}");
-    assert!(unfenced.iter().all(|u| in_acq(u.dma)), "{unfenced:?}");
-    assert_eq!(name(unfenced[0].write), "NVME_REG_CC");
-    assert_eq!(name(unfenced[1].write), "NVME_REG_AQA");
+    // The admin CQ is zeroed and synced by `CompletionQueue::new` and again
+    // by `Controller::enable` (linux: nvme_init_queue()'s memset); the
+    // driver fences both before the next register write (CC.EN = 0, then
+    // AQA), as Linux's writel() does, so the controller can never be
+    // enabled before the zeroed phase bits are visible.
+    assert_eq!(
+        unfenced,
+        [],
+        "nvme: register writes not ordered after DMA writes"
+    );
 }
 
 #[test]
@@ -158,6 +126,6 @@ fn decoded_trace_names_registers_and_fields() {
     let t = scenario();
     let cc = query::find_write(&t, 0x14, |v| v & 1 == 1).expect("CC.EN written");
     let line = decode::with(NVME).record(&t[cc].record).to_string();
-    assert!(line.starts_with("wr32 mmio.NVME_REG_CC <- 0x"), "{line}");
+    assert!(line.starts_with("wr32 mmio.CC <- 0x"), "{line}");
     assert!(line.contains("EN=1"), "{line}");
 }

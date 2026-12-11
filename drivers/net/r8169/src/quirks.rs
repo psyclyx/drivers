@@ -9,6 +9,7 @@
 //! whether the part is a 100 Mbit one (`RTL_CFG_NO_GBIT`). Everything else
 //! keys on [`MacVersion`].
 
+use hw::pci::PciKey;
 use hw::{PciId, flags};
 
 flags! {
@@ -139,92 +140,6 @@ impl MacVersion {
     pub const fn number(self) -> u8 {
         self as u8
     }
-    /// `lo <= self <= hi` (Linux `case RTL_GIGA_MAC_VER_lo ... RTL_GIGA_MAC_VER_hi`).
-    #[inline]
-    #[must_use]
-    pub const fn in_range(self, lo: MacVersion, hi: MacVersion) -> bool {
-        self as u8 >= lo as u8 && self as u8 <= hi as u8
-    }
-    /// `rtl_is_8125()`: `mac_version >= RTL_GIGA_MAC_VER_61`.
-    #[inline]
-    #[must_use]
-    pub const fn is_8125(self) -> bool {
-        self as u8 >= V::V61 as u8
-    }
-    /// `mac_version <= RTL_GIGA_MAC_VER_06`: the PCI RTL8169/8110 parts.
-    #[inline]
-    #[must_use]
-    pub const fn is_8169(self) -> bool {
-        self as u8 <= V::V06 as u8
-    }
-    /// `rtl_is_8168evl_up()`: `>= VER_34 && != VER_39 && <= VER_52`.
-    #[inline]
-    #[must_use]
-    pub const fn is_8168evl_up(self) -> bool {
-        self.in_range(V::V34, V::V52) && !matches!(self, V::V39)
-    }
-    /// `rtl_supports_eee()`: `>= VER_34 && != VER_37 && != VER_39`.
-    #[inline]
-    #[must_use]
-    pub const fn supports_eee(self) -> bool {
-        self as u8 >= V::V34 as u8 && !matches!(self, V::V37 | V::V39)
-    }
-    /// `rtl_chip_supports_csum_v2()`: "Versions RTL8102e and from RTL8168c
-    /// onwards support csum_v2" (everything but 02..06 and 10..17).
-    #[inline]
-    #[must_use]
-    pub const fn supports_csum_v2(self) -> bool {
-        !(self.in_range(V::V02, V::V06) || self.in_range(V::V10, V::V17))
-    }
-    /// Which MDIO protocol `rtl_writephy()`/`rtl_readphy()` use.
-    #[inline]
-    #[must_use]
-    pub const fn phy_access(self) -> PhyAccess {
-        match self {
-            V::V28 | V::V31 => PhyAccess::Dp2,
-            v if v as u8 >= V::V40 as u8 => PhyAccess::GphyOcp,
-            _ => PhyAccess::Phyar,
-        }
-    }
-    /// `rtl_jumbo_max()`: the largest MTU, 0 when `NO_GBIT` ("Non-GBit
-    /// versions don't support jumbo frames").
-    #[must_use]
-    pub const fn jumbo_max(self, gmii: bool) -> u32 {
-        if !gmii {
-            return 0;
-        }
-        match self {
-            v if v.in_range(V::V02, V::V06) => JUMBO_7K,
-            V::V17 => JUMBO_4K,
-            v if v.in_range(V::V18, V::V24) => JUMBO_6K,
-            v if v.is_8125() => JUMBO_16K,
-            _ => JUMBO_9K,
-        }
-    }
-    /// `rtl_get_dash_type()`; `revision` is `PCI_REVISION_ID` (8127A rev
-    /// 0x04 has DASH).
-    #[must_use]
-    pub const fn dash_type(self, revision: u8) -> DashType {
-        match self {
-            V::V28 | V::V31 => DashType::Dp,
-            V::V51 | V::V52 => DashType::Ep,
-            V::V66 => DashType::Bp25,
-            V::V80 if revision == 0x04 => DashType::Bp25,
-            _ => DashType::None,
-        }
-    }
-    /// `rtl_hw_support_rss()`: only RTL8127A.
-    #[inline]
-    #[must_use]
-    pub const fn supports_rss(self) -> bool {
-        matches!(self, V::V80)
-    }
-    /// `get_max_irq_nvecs()`: 32 on RTL8127A, 1 elsewhere.
-    #[inline]
-    #[must_use]
-    pub const fn max_irq_vectors(self) -> u32 {
-        if matches!(self, V::V80) { 32 } else { 1 }
-    }
     /// `RTL_GIGA_MAC_VER_nn` as text.
     #[must_use]
     pub const fn linux_name(self) -> &'static str {
@@ -305,16 +220,16 @@ pub enum DashType {
     Bp25,
 }
 
-/// `VLAN_ETH_HLEN`.
-pub const VLAN_ETH_HLEN: u32 = 18;
+/// `VLAN_ETH_HLEN` (`eth::frame`), as the `u32` the MTU arithmetic uses.
+pub const VLAN_ETH_HLEN: u32 = eth::frame::VLAN_ETH_HLEN as u32;
 /// `ETH_FCS_LEN`.
-pub const ETH_FCS_LEN: u32 = 4;
-/// `ETH_DATA_LEN`.
-pub const ETH_DATA_LEN: u32 = 1500;
+pub const ETH_FCS_LEN: u32 = eth::frame::ETH_FCS_LEN as u32;
+/// `ETH_DATA_LEN`: the default MTU.
+pub const ETH_DATA_LEN: u32 = eth::frame::ETH_DATA_LEN as u32;
 /// `ETH_ZLEN`.
-pub const ETH_ZLEN: u32 = 60;
+pub const ETH_ZLEN: u32 = eth::frame::ETH_ZLEN as u32;
 /// `ETH_HLEN`.
-pub const ETH_HLEN: u32 = 14;
+pub const ETH_HLEN: u32 = eth::frame::ETH_HLEN as u32;
 /// `JUMBO_4K`: `4 * SZ_1K - VLAN_ETH_HLEN - ETH_FCS_LEN`.
 pub const JUMBO_4K: u32 = 4 * 1024 - VLAN_ETH_HLEN - ETH_FCS_LEN;
 /// `JUMBO_6K`.
@@ -612,16 +527,15 @@ pub fn extended_chip_version(xid2: u32) -> Option<ChipInfo> {
         .copied()
 }
 
-/// PCI vendor ids that appear in `rtl8169_pci_tbl` (`PCI_VENDOR_ID_*`).
+/// PCI vendor ids of `rtl8169_pci_tbl` that `hw::pci::vendor` (Linux
+/// `pci_ids.h`'s common ones) does not carry (`PCI_VENDOR_ID_*`).
 pub mod vendor {
     #![allow(missing_docs)]
-    pub const REALTEK: u16 = 0x10ec;
+    pub use hw::pci::vendor::{GIGABYTE, LINKSYS, REALTEK};
     pub const NCUBE: u16 = 0x10ff;
     pub const DLINK: u16 = 0x1186;
     pub const AT: u16 = 0x1259;
     pub const USR: u16 = 0x16ec;
-    pub const LINKSYS: u16 = 0x1737;
-    pub const GIGABYTE: u16 = 0x1458;
 }
 
 /// One row of `rtl8169_pci_tbl`.
@@ -682,19 +596,13 @@ pub const PCI_ID_TABLE: &[PciRow] = &[
 ];
 
 /// `pci_match_id()` over [`PCI_ID_TABLE`]: the quirks of a function the
-/// driver binds, `None` if Linux would not bind it. `subsystem` is the
-/// subsystem vendor/device pair (needed for the two subsystem-keyed rows).
+/// driver binds, `None` if Linux would not bind it. Two rows also match
+/// the subsystem device (`PCI_DEVICE_SUB`).
 #[must_use]
-pub fn pci_quirks(id: PciId, subsystem: Option<PciId>) -> Option<Quirks> {
+pub fn quirks_for(key: PciKey) -> Option<Quirks> {
     PCI_ID_TABLE
         .iter()
-        .find(|r| {
-            r.id == id
-                && match r.subdevice {
-                    None => true,
-                    Some(sd) => subsystem.is_some_and(|s| s.device == sd),
-                }
-        })
+        .find(|r| r.id == key.id && r.subdevice.is_none_or(|sd| key.subsystem.device == sd))
         .map(|r| r.quirks)
 }
 
@@ -765,45 +673,26 @@ mod tests {
     }
 
     #[test]
-    fn predicates_follow_linux() {
-        assert!(V::V61.is_8125() && !V::V52.is_8125());
-        assert!(V::V34.is_8168evl_up() && !V::V39.is_8168evl_up() && !V::V61.is_8168evl_up());
-        assert!(V::V52.is_8168evl_up());
-        assert!(!V::V37.supports_eee() && V::V46.supports_eee() && V::V80.supports_eee());
-        assert!(!V::V06.supports_csum_v2() && !V::V17.supports_csum_v2());
-        assert!(V::V07.supports_csum_v2() && V::V18.supports_csum_v2());
-        assert_eq!(V::V05.jumbo_max(true), 7146);
-        assert_eq!(V::V17.jumbo_max(true), 4074);
-        assert_eq!(V::V22.jumbo_max(true), 6122);
-        assert_eq!(V::V46.jumbo_max(true), 9194);
-        assert_eq!(V::V63.jumbo_max(true), 16362);
-        assert_eq!(V::V63.jumbo_max(false), 0);
-        assert_eq!(V::V28.dash_type(0), DashType::Dp);
-        assert_eq!(V::V52.dash_type(0), DashType::Ep);
-        assert_eq!(V::V66.dash_type(0), DashType::Bp25);
-        assert_eq!(V::V80.dash_type(0x04), DashType::Bp25);
-        assert_eq!(V::V80.dash_type(0x03), DashType::None);
-        assert_eq!(V::V31.phy_access(), PhyAccess::Dp2);
-        assert_eq!(V::V40.phy_access(), PhyAccess::GphyOcp);
-        assert_eq!(V::V39.phy_access(), PhyAccess::Phyar);
-        assert_eq!(V::V80.max_irq_vectors(), 32);
-    }
-
-    #[test]
     fn pci_table() {
         let realtek = |d| PciId::new(vendor::REALTEK, d);
-        assert_eq!(pci_quirks(realtek(0x8168), None), Some(Quirks::NONE));
-        assert_eq!(pci_quirks(realtek(0x8136), None), Some(Quirks::NO_GBIT));
-        assert_eq!(pci_quirks(realtek(0x8125), None), Some(Quirks::NONE));
-        assert_eq!(pci_quirks(PciId::new(vendor::LINKSYS, 0x1032), None), None);
+        assert_eq!(quirks_for(PciKey::new(realtek(0x8168))), Some(Quirks::NONE));
         assert_eq!(
-            pci_quirks(
-                PciId::new(vendor::LINKSYS, 0x1032),
-                Some(PciId::new(0x1737, 0x0024))
+            quirks_for(PciKey::new(realtek(0x8136))),
+            Some(Quirks::NO_GBIT)
+        );
+        assert_eq!(quirks_for(PciKey::new(realtek(0x8125))), Some(Quirks::NONE));
+        assert_eq!(
+            quirks_for(PciKey::new(PciId::new(vendor::LINKSYS, 0x1032))),
+            None
+        );
+        assert_eq!(
+            quirks_for(
+                PciKey::new(PciId::new(vendor::LINKSYS, 0x1032))
+                    .with_subsystem(PciId::new(0x1737, 0x0024))
             ),
             Some(Quirks::NONE)
         );
-        assert_eq!(pci_quirks(PciId::new(0x8086, 0x10d3), None), None);
+        assert_eq!(quirks_for(PciKey::new(PciId::new(0x8086, 0x10d3))), None);
         assert_eq!(PCI_ID_TABLE.len(), 22);
     }
 }

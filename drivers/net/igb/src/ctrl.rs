@@ -9,9 +9,10 @@
 //! `igb_check_for_link_82575()`; `e1000_mac.c`: `igb_setup_link()`,
 //! `igb_check_for_copper_link()`, `igb_config_fc_after_link_up()`).
 //!
-//! Every `async fn` yields only through `Hal::sleep` inside
-//! [`hw::wait::wait_for`]/[`wait_bit`](hw::wait::wait_bit); every
-//! bound is in [`Timeouts`].
+//! Every `async fn` yields only through `Sleep::sleep`, inside the labelled
+//! [`hw::wait::bit`]/[`until`](hw::wait::until) or a loop counted by a
+//! `Bound`; every bound is in [`Timeouts`]. Nothing here sleeps on behalf of
+//! a timer: [`Controller::watchdog`] returns its next deadline.
 //!
 //! | Here | Linux |
 //! |------|-------|
@@ -26,17 +27,20 @@
 //! | [`Controller::up`] / [`Controller::down`] | `igb_up()` after `igb_configure()` / `igb_down()` without the reset |
 //! | [`Controller::watchdog`] | the link half of `igb_watchdog_task()` |
 //! | [`Controller::configure_msix`] / [`Controller::irq_enable`] / [`Controller::irq_disable`] | `igb_configure_msix()` / `igb_irq_enable()` / `igb_irq_disable()` |
-//! | [`Controller::handle_icr`] | the top of `igb_intr()` / `igb_intr_msi()` / `igb_msix_other()` |
+//! | [`Controller::irq_handle`] → [`IrqHandle::take_irq`], then [`Controller::on_irq`] | the top of `igb_intr()` / `igb_intr_msi()` / `igb_msix_other()` |
 
-use hw::{Hal, Mmio, PciConfig, PciId, log};
+use core::time::Duration;
+
+use eth::pause::FcMode;
+use hw::time::{ms, s, us};
+use hw::{Bound, Diag, Instant, Mmio, PciConfig, PciKey, Sleep, lifecycle, log};
 
 use crate::ctx::Hw;
-pub use crate::ctx::Timeouts;
-use crate::error::{Error, Invalid};
-use crate::irq::{self, IntMode, IrqEvents};
-use crate::mac::{self, Duplex, FcMode, Mac, Speed};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported};
+use crate::irq::{self, IntMode, IrqEvents, IrqHandle};
+use crate::mac::{self, Duplex, Mac, Speed};
 use crate::nvm::Nvm;
-use crate::phy::{self, Phy, PhyKind, mii, reg as pr};
+use crate::phy::{self, Phy, PhyKind, attempts, mii, reg as pr};
 use crate::quirks::{self, BoardInfo, IvarScheme, MacType, MediaType, Quirks};
 use crate::regs::{
     self, CTRL, CTRL_EXT, Ctrl, CtrlExt, EECD, EIAC, EIAM, EICS, EIMC, EIMS, FWSM, GCR, GPIE, Gcr,
@@ -47,8 +51,128 @@ use crate::regs::{
 };
 use crate::rss;
 use crate::rx::{self, RxOptions, RxQueue};
-use crate::sem::Semaphore;
+use crate::sem::{self, Semaphore};
 use crate::tx::{MAX_DATA_PER_TXD, TxLimits, TxQueue};
+
+/// Every bounded wait and every fixed delay in the control path, with
+/// Linux's values. Tests shorten them; kernels use [`Timeouts::LINUX`].
+///
+/// A bound is written as Linux's loop count times its per-iteration sleep
+/// so the derivation can be checked against the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// `MDIC.READY`: `E1000_GEN_POLL_TIMEOUT * 3` (1920) × `udelay(50)`
+    /// (`igb_read_phy_reg_mdic()`).
+    pub mdic_ready: Bound,
+    /// `EERD/EEWR.DONE`: 100000 × `udelay(5)` (`igb_poll_eerd_eewr_done()`).
+    pub eerd_done: Bound,
+    /// `EECD.GNT`: `E1000_NVM_GRANT_ATTEMPTS` (1000) × `udelay(5)`
+    /// (`igb_acquire_nvm()`).
+    pub nvm_grant: Bound,
+    /// `STATUS.GIO_MASTER_ENABLE` clear: `MASTER_DISABLE_TIMEOUT` (800) ×
+    /// `udelay(100)` (`igb_disable_pcie_master()`).
+    pub master_disable: Bound,
+    /// `EECD.AUTO_RD`: `AUTO_READ_DONE_TIMEOUT` (10) × `usleep_range(1000,
+    /// 2000)` (`igb_get_auto_rd_done()`).
+    pub auto_rd_done: Bound,
+    /// `EEMNGCTL` config done: `PHY_CFG_TIMEOUT` (100) × `usleep_range(1000,
+    /// 2000)` (`igb_get_cfg_done_82575()`).
+    pub phy_cfg_done: Bound,
+    /// Per-attempt sleep while polling `SWSM.SMBI`/`SWESMBI`: `udelay(50)`;
+    /// the bound is `word_size + 1` attempts (`intel_eth::sem::swsm_bound`).
+    pub swsm_poll: Duration,
+    /// `SW_FW_SYNC` resource free: 200 × `mdelay(5)`
+    /// (`igb_acquire_swfw_sync_82575()`).
+    pub swfw_sync: Bound,
+    /// PHY link after autoneg restart: `COPPER_LINK_UP_LIMIT` (10) ×
+    /// `udelay(10)` (`igb_setup_copper_link()`).
+    pub copper_link_up: Bound,
+    /// PHY link after forcing speed/duplex: `PHY_FORCE_LIMIT` (20) ×
+    /// 100 ms (`igb_phy_force_speed_duplex_m88()`).
+    pub phy_force_link: Bound,
+    /// The IGP3 forced-link poll interval: 10 ms
+    /// (`igb_phy_force_speed_duplex_igp()`), within `phy_force_link`'s
+    /// count.
+    pub phy_force_poll_igp: Duration,
+    /// Autoneg complete: `PHY_AUTO_NEG_LIMIT` (45) × `msleep(100)`
+    /// (`igb_wait_autoneg()`).
+    pub autoneg_complete: Bound,
+    /// `EECD.FLUDONE_I210`: `E1000_FLUDONE_ATTEMPTS` (20000) × `udelay(5)`
+    /// (`igb_pool_flash_update_done_i210()`).
+    pub flash_update: Bound,
+    /// The watchdog's wait for the partner's receiver after a gigabit
+    /// link-up: 20 × `msleep(100)` on `PHY_1000T_STATUS`
+    /// (`igb_watchdog_task()`; "exceed max 2 second" is only logged). Not
+    /// slept: [`Controller::watchdog`] returns a deadline `poll` away.
+    pub remote_rx: Bound,
+    /// The watchdog period: `mod_timer(&adapter->watchdog_timer,
+    /// round_jiffies(jiffies + 2 * HZ))`.
+    pub watchdog: Duration,
+
+    // Fixed delays.
+    /// After disabling Tx and Rx before a MAC reset:
+    /// `usleep_range(10000, 20000)` (`igb_reset_hw_82575()`).
+    pub after_tx_rx_disable: Duration,
+    /// "Add delay to insure DEV_RST has time to complete":
+    /// `usleep_range(5000, 6000)` (`igb_reset_hw_82580()`).
+    pub after_dev_rst: Duration,
+    /// `CTRL.PHY_RST` held: `phy->reset_delay_us` (100 µs).
+    pub phy_reset_assert: Duration,
+    /// After releasing `PHY_RST`: `udelay(150)`.
+    pub phy_reset_settle: Duration,
+    /// After `BMCR.RESET`: `udelay(1)` (`igb_phy_sw_reset()`).
+    pub phy_sw_reset_settle: Duration,
+    /// Between the two PHY id reads: `udelay(20)` (`igb_get_phy_id()`).
+    pub phy_id_gap: Duration,
+    /// After an IGP PHY reset: `msleep(100)` ("Wait 100ms for MAC to
+    /// configure PHY from NVM settings", `igb_copper_link_setup_igp()`).
+    pub after_igp_phy_reset: Duration,
+    /// SFP cage power-up before touching an SGMII PHY: `msleep(300)`.
+    pub sfp_power_up: Duration,
+    /// After `BMCR.PDOWN`: `usleep_range(1000, 2000)`
+    /// (`igb_power_down_phy_copper()`).
+    pub power_down_settle: Duration,
+    /// Between I210 PLL workaround attempts: `usleep_range(1000, 2000)`
+    /// (`igb_pll_workaround_i210()`).
+    pub pll_retry: Duration,
+    /// After disabling the Tx queues in `igb_configure_tx()` and Rx/Tx in
+    /// `igb_down()`: `usleep_range(10000, 20000)` / `(10000, 11000)`.
+    pub queue_disable_settle: Duration,
+}
+
+impl Timeouts {
+    /// The Linux values, each bound written as Linux's loop count times its
+    /// per-iteration sleep so the derivation reads off the source.
+    pub const LINUX: Self = Self {
+        mdic_ready: Bound::new(us(1920 * 50), us(50)),
+        eerd_done: Bound::new(us(100_000 * 5), us(5)),
+        nvm_grant: Bound::new(us(1000 * 5), us(5)),
+        master_disable: Bound::new(us(800 * 100), us(100)),
+        auto_rd_done: Bound::new(ms(10), ms(1)),
+        phy_cfg_done: Bound::new(ms(100), ms(1)),
+        swsm_poll: us(50),
+        swfw_sync: Bound::new(ms(200 * 5), ms(5)),
+        copper_link_up: Bound::new(us(10 * 10), us(10)),
+        phy_force_link: Bound::new(ms(20 * 100), ms(100)),
+        phy_force_poll_igp: ms(10),
+        autoneg_complete: Bound::new(ms(45 * 100), ms(100)),
+        flash_update: Bound::new(us(20_000 * 5), us(5)),
+        remote_rx: Bound::new(ms(20 * 100), ms(100)),
+        watchdog: s(2),
+
+        after_tx_rx_disable: ms(10),
+        after_dev_rst: ms(5),
+        phy_reset_assert: us(100),
+        phy_reset_settle: us(150),
+        phy_sw_reset_settle: us(1),
+        phy_id_gap: us(20),
+        after_igp_phy_reset: ms(100),
+        sfp_power_up: ms(300),
+        power_down_settle: ms(1),
+        pll_retry: ms(1),
+        queue_disable_settle: ms(10),
+    };
+}
 
 /// `ETH_DATA_LEN`.
 pub const ETH_DATA_LEN: u32 = 1500;
@@ -86,27 +210,19 @@ const fn tx_wthresh(mac: MacType, msix: bool) -> u32 {
         16
     }
 }
-/// `PCIE_DEVICE_CONTROL2` relative to the PCIe capability.
-const PCIE_DEVICE_CONTROL2: u16 = 0x28;
 /// `PCIE_DEVICE_CONTROL2_16ms`: completion timeout range 16 ms - 55 ms.
 const PCIE_DEVICE_CONTROL2_16MS: u16 = 0x0005;
-/// `PCI_CAP_ID_EXP`.
-const PCI_CAP_ID_EXP: u8 = 0x10;
 /// The RSS key used unless the caller supplies one. Linux fills it with
 /// random bytes (`netdev_rss_key_fill()`); this is the Microsoft
 /// verification key, so hashes are reproducible.
-pub const DEFAULT_RSS_KEY: [u8; rss::KEY_BYTES] = [
-    0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2, 0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
-    0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4, 0x77, 0xcb, 0x2d, 0xa3, 0x80, 0x30, 0xf2, 0x0c,
-    0x6a, 0x42, 0xb7, 0x3b, 0xbe, 0xac, 0x01, 0xfa,
-];
+pub const DEFAULT_RSS_KEY: [u8; rss::KEY_BYTES] = eth::rss::MS_KEY;
 
 /// Caller-supplied configuration (Linux module parameters, `igb_sw_init()`
 /// and `igb_probe()` defaults).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// The PCI identity.
-    pub pci_id: PciId,
+    /// What `igb_pci_tbl` matched on.
+    pub key: PciKey,
     /// The board table entry (before register-driven refinement).
     pub board: BoardInfo,
     /// Wait bounds (tests shorten them).
@@ -117,8 +233,9 @@ pub struct Config {
     pub rx_buffer_len: u32,
     /// `rx_itr_setting`/`tx_itr_setting` (`IGB_DEFAULT_ITR`, 3).
     pub itr_setting: u32,
-    /// Requested flow control (`fc.requested_mode`; `Default` = from NVM).
-    pub fc: FcMode,
+    /// Requested flow control (`fc.requested_mode`); `None` takes the
+    /// NVM's word (`e1000_fc_default`).
+    pub fc: Option<FcMode>,
     /// Autonegotiate (vs. force `forced_speed_duplex`).
     pub autoneg: bool,
     /// Advertisement (`ADVERTISE_*` bits; 0 = everything the PHY can).
@@ -140,22 +257,20 @@ pub struct Config {
 }
 
 impl Config {
-    /// [`for_pci`](Self::for_pci) with the id read from configuration space.
-    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Result<Self, Error> {
-        Self::for_pci(PciId::read_from(cfg))
-    }
-
-    /// Linux's defaults for a device in `igb_pci_tbl`.
-    pub fn for_pci(pci_id: PciId) -> Result<Self, Error> {
-        let board = quirks::board_for(pci_id).ok_or(Invalid::UnknownDevice(pci_id))?;
-        Ok(Self {
-            pci_id,
+    /// Linux's defaults for a device in `igb_pci_tbl`; `None` when the
+    /// table does not bind it. `Config::for_pci(PciKey::read_from(cfg))`
+    /// reads the key from configuration space.
+    #[must_use]
+    pub fn for_pci(key: PciKey) -> Option<Self> {
+        let board = quirks::board_for(key)?;
+        Some(Self {
+            key,
             board,
             timeouts: Timeouts::LINUX,
             mtu: ETH_DATA_LEN,
             rx_buffer_len: rx::DEFAULT_BUFFER_LEN,
             itr_setting: DEFAULT_ITR,
-            fc: FcMode::Default,
+            fc: None,
             autoneg: true,
             autoneg_advertised: 0,
             forced_speed_duplex: 0,
@@ -192,6 +307,16 @@ pub enum State {
     Down,
     /// A sequence failed; reset again.
     Failed,
+}
+
+hw::staged! {
+    State {
+        New => Attached,
+        Reset => Reset,
+        Up => Running,
+        Down => Stopped,
+        Failed => Failed,
+    }
 }
 
 /// Link state as the watchdog last saw it.
@@ -240,8 +365,8 @@ pub struct RxMode<'a> {
 
 /// The igb controller: registers, the MAC/PHY/NVM components and the
 /// control-path state. See the [crate docs](crate) for ownership.
-pub struct Controller<H: Hal> {
-    regs: H::Mmio,
+pub struct Controller<M> {
+    regs: M,
     cfg: Config,
     board: BoardInfo,
     mac: Mac,
@@ -253,24 +378,26 @@ pub struct Controller<H: Hal> {
     phy_identified: bool,
     mac_read: bool,
     eims_enable_mask: u32,
-    eims_other: u32,
     itr_val: u32,
     tx_timeout_factor: u8,
     pba_kb: u32,
+    /// A gigabit link-up waiting for the partner.s receiver
+    /// (`REMOTE_RX_STATUS`) since this instant.
+    remote_rx_since: Option<Instant>,
 }
 
-impl<H: Hal> Controller<H> {
+impl<M: Mmio> Controller<M> {
     /// Attach: read `STATUS`, `CTRL_EXT`, `FWSM` and `EECD` to refine the
     /// board info (`igb_get_invariants_82575()`: medium, port, firmware)
     /// and size the NVM. Writes nothing.
     ///
     /// SerDes and SGMII ports (`CTRL_EXT.LINK_MODE` other than internal
-    /// PHY) are [`Error::Unsupported`]: the PCS link setup and the SFP
+    /// PHY) are [`Unsupported::SerdesLink`]: the PCS link setup and the SFP
     /// I2C probing are not implemented (README, known gaps).
-    pub fn new(regs: H::Mmio, cfg: Config) -> Result<Self, Error> {
+    pub fn new(regs: M, cfg: Config) -> Result<Self> {
         let status = regs.read(STATUS);
         if status.0 == u32::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let ctrl_ext = regs.read(CTRL_EXT);
         let fwsm = regs.read(FWSM);
@@ -278,20 +405,25 @@ impl<H: Hal> Controller<H> {
             .board
             .refine(ctrl_ext, status, fwsm.get(regs::Fwsm::MODE));
         if board.media != MediaType::Copper || board.sgmii_active {
-            return Err(Error::Unsupported(
-                "SerDes/SGMII link (PCS setup and SFP probing; see README)",
-            ));
+            return Err(Unsupported::SerdesLink.into());
         }
         let mac_type = board.mac;
-        let nvm = Nvm::probe(regs.read(EECD), mac_type, board.func);
+        let t = &cfg.timeouts;
+        let nvm = Nvm::probe(regs.read(EECD), mac_type, board.func, t);
         let mut mac = Mac::new(mac_type, board.media);
         mac.autoneg = cfg.autoneg;
         mac.forced_speed_duplex = cfg.forced_speed_duplex;
-        mac.fc.requested_mode = cfg.fc;
+        mac.fc.requested = cfg.fc;
         mac.arc_subsystem_valid = board.arc_subsystem_valid;
-        let mut phy = Phy::new(mac_type, board.media, board.phy_swfw_mask(), board.func);
+        let mut phy = Phy::new(
+            mac_type,
+            board.media,
+            board.phy_swfw_mask(),
+            board.func,
+            t.mdic_ready,
+        );
         phy.autoneg_advertised = cfg.autoneg_advertised;
-        let sem = Semaphore::new(mac_type, nvm.word_size);
+        let sem = sem::semaphore(mac_type, nvm.word_size, t);
         Ok(Self {
             regs,
             cfg,
@@ -305,10 +437,10 @@ impl<H: Hal> Controller<H> {
             phy_identified: false,
             mac_read: false,
             eims_enable_mask: 0,
-            eims_other: 0,
             itr_val: irq::initial_itr(cfg.itr_setting),
             tx_timeout_factor: 1,
             pba_kb: 0,
+            remote_rx_since: None,
         })
     }
 
@@ -362,13 +494,13 @@ impl<H: Hal> Controller<H> {
         self.link
     }
     /// The register region (BAR0).
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.regs
     }
     /// A second register handle for a [`TxQueue`]/[`RxQueue`].
-    pub fn mmio_handle(&self) -> H::Mmio
+    pub fn mmio_handle(&self) -> M
     where
-        H::Mmio: Clone,
+        M: Clone,
     {
         self.regs.clone()
     }
@@ -425,7 +557,7 @@ impl<H: Hal> Controller<H> {
     }
 
     #[inline(always)]
-    fn hw<'a>(regs: &'a H::Mmio, t: &'a Timeouts, hal: &'a H) -> Hw<'a, H> {
+    fn hw<'a, H: Sleep + Diag + ?Sized>(regs: &'a M, t: &'a Timeouts, hal: &'a H) -> Hw<'a, H, M> {
         Hw::new(hal, regs, t)
     }
 
@@ -443,9 +575,9 @@ impl<H: Hal> Controller<H> {
         if gcr.get(Gcr::CMPL_TMOUT) != 0 || !gcr.is_set(Gcr::CAP_VER2) {
             return;
         }
-        if let Some(cap) = pci.find_capability(PCI_CAP_ID_EXP) {
-            let off = cap.at(PCIE_DEVICE_CONTROL2);
-            pci.write16(off, pci.read16(off) | PCIE_DEVICE_CONTROL2_16MS);
+        if let Some(exp) = hw::pci::pcie::ExpCap::find(pci) {
+            let off = hw::pci::pcie::PCI_EXP_DEVCTL2;
+            exp.write16(pci, off, exp.read16(pci, off) | PCIE_DEVICE_CONTROL2_16MS);
         }
     }
 
@@ -459,21 +591,22 @@ impl<H: Hal> Controller<H> {
     /// probe-time steps that touch the PHY (`igb_init_phy_params_82575()`:
     /// `CTRL_EXT.I2C_ENA`, PHY identification) and reads the MAC address
     /// between `reset_hw` and `init_hw` as `igb_probe()` does.
-    pub async fn reset(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn reset<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let r = self.reset_inner(hal).await;
-        self.state = if r.is_ok() {
+        let to = if r.is_ok() {
             State::Reset
         } else {
             State::Failed
         };
+        lifecycle::enter(hal, &mut self.state, to);
         r
     }
 
-    async fn reset_inner(&mut self, hal: &H) -> Result<(), Error> {
+    async fn reset_inner<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         {
             let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
             if hw.is_gone() {
-                return Err(Error::ControllerGone);
+                return Err(Error::Gone);
             }
         }
         if !self.phy_identified {
@@ -510,7 +643,9 @@ impl<H: Hal> Controller<H> {
         mac.fc.low_water = low;
         mac.fc.pause_time = 0xFFFF;
         mac.fc.send_xon = true;
-        mac.fc.current_mode = mac.fc.requested_mode;
+        if let Some(r) = mac.fc.requested {
+            mac.fc.current = r;
+        }
         self.pba_kb = pba;
 
         // Allow time for pending master requests to run
@@ -528,18 +663,18 @@ impl<H: Hal> Controller<H> {
         hw.write(WUC, 0);
         if let Err(e) = Self::init_hw(&hw, board, mac, phy, nvm, sem).await {
             // igb_reset(): dev_err "Hardware Error" and carry on.
-            log!(hal, Error, "igb: hardware error: {e}");
-            if matches!(e, Error::ControllerGone) {
+            log!(hal, Error, "hardware error: {e}");
+            if matches!(e, Error::Gone) {
                 return Err(e);
             }
         }
         // RAR registers were cleared during init_hw: recover the default
         // RAR entry (igb_set_default_mac_filter()).
-        mac.rar_set_pool(&hw, &mac.addr, 0, 0)?;
+        mac.rar_set_pool(&hw, &mac.addr, 0, Some(0))?;
         // Flow control settings reset on hardware reset, so guarantee flow
         // control is off when forcing speed.
         if !mac.autoneg {
-            let _ = mac.force_mac_fc(&hw);
+            mac.force_mac_fc(&hw);
         }
         // igb_init_dmac(), EEE, PTP, thermal sensor: gaps (README).
         // Enable h/w to recognize an 802.1Q VLAN Ethernet packet
@@ -551,7 +686,7 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_init_phy_params_82575()`'s register work: clear
     /// `CTRL_EXT.I2C_ENA` (internal PHY), read the PHY id and classify it.
-    async fn init_phy_params(&mut self, hal: &H) -> Result<(), Error> {
+    async fn init_phy_params<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let Self {
             regs,
             cfg,
@@ -570,8 +705,8 @@ impl<H: Hal> Controller<H> {
         log!(
             hal,
             Info,
-            "igb: {} {:?} port {} PHY {:?} id {:#010x} rev {} NVM {:?} {} words quirks {:?}",
-            cfg.pci_id,
+            "{} {:?} port {} PHY {:?} id {:#010x} rev {} NVM {:?} {} words quirks {:?}",
+            cfg.key.id,
             mac.mac_type,
             board.func,
             phy.kind,
@@ -588,20 +723,20 @@ impl<H: Hal> Controller<H> {
     /// interrupts, stop Rx/Tx, global reset, wait for the NVM auto-read,
     /// clear interrupts. Returns the alternate MAC address to install in
     /// `RAR[0]` (`igb_check_alt_mac_addr()`), if the NVM names one.
-    async fn reset_hw(
-        hw: &Hw<'_, H>,
+    async fn reset_hw<H: Sleep + Diag + ?Sized>(
+        hw: &Hw<'_, H, M>,
         mac_type: MacType,
         nvm: &Nvm,
         sem: &mut Semaphore,
-    ) -> Result<Option<[u8; 6]>, Error> {
+    ) -> Result<Option<[u8; 6]>> {
         // Prevent the PCI-E bus from sticking if there is no TLP connection
         // on the last TLP read/write transaction when MAC is reset.
         match Mac::disable_pcie_master(hw).await {
-            Err(Error::ControllerGone) => return Err(Error::ControllerGone),
+            Err(Error::Gone) => return Err(Error::Gone),
             Err(e) => log!(
                 hw.hal,
                 Debug,
-                "igb: PCI-E Master disable polling has failed: {e}"
+                "PCI-E Master disable polling has failed: {e}"
             ),
             Ok(()) => {}
         }
@@ -623,11 +758,11 @@ impl<H: Hal> Controller<H> {
         hw.write(CTRL, ctrl.with(Ctrl::RST, 1));
         hw.flush();
         match Mac::get_auto_rd_done(hw).await {
-            Err(Error::ControllerGone) => return Err(Error::ControllerGone),
+            Err(Error::Gone) => return Err(Error::Gone),
             // "When auto config read does not complete, do not return with
             // an error. This can happen in situations where there is no
             // eeprom and prevents getting link."
-            Err(e) => log!(hw.hal, Debug, "igb: Auto Read Done did not complete: {e}"),
+            Err(e) => log!(hw.hal, Debug, "Auto Read Done did not complete: {e}"),
             Ok(()) => {}
         }
         if mac_type >= MacType::I82580 {
@@ -635,17 +770,13 @@ impl<H: Hal> Controller<H> {
             hw.write(STATUS, regs::Status(0).with(regs::Status::DEV_RST_SET, 1));
         } else if !Nvm::present(hw) {
             // igb_reset_init_script_82575(): the 82575 with no EEPROM.
-            log!(
-                hw.hal,
-                Warn,
-                "igb: no EEPROM: 82575 init script not implemented"
-            );
+            log!(hw.hal, Warn, "no EEPROM: 82575 init script not implemented");
         }
         // Clear any pending interrupt events.
         hw.write(IMC, Icr(u32::MAX));
         let _ = hw.read(ICR);
         if hw.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         // Install any alternate MAC address into RAR0
         nvm.check_alt_mac_addr(hw, sem).await
@@ -653,14 +784,14 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_init_hw_82575()`: LEDs, VLAN filter, receive addresses, MTA,
     /// UTA, link setup, statistics.
-    async fn init_hw(
-        hw: &Hw<'_, H>,
+    async fn init_hw<H: Sleep + Diag + ?Sized>(
+        hw: &Hw<'_, H, M>,
         board: &BoardInfo,
         mac: &mut Mac,
         phy: &mut Phy,
         nvm: &Nvm,
         sem: &mut Semaphore,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         if mac.mac_type >= MacType::I82580 {
             let _ = Mac::set_pcie_completion_timeout(hw);
         }
@@ -670,17 +801,13 @@ impl<H: Hal> Controller<H> {
             log!(
                 hw.hal,
                 Warn,
-                "igb: flashless I210 PLL workaround not implemented"
+                "flashless I210 PLL workaround not implemented"
             );
         }
         // Initialize identification LED; not fatal.
         match nvm.led_default(hw, sem, mac.media).await {
             Ok(data) => mac.id_led_init(hw, data),
-            Err(e) => log!(
-                hw.hal,
-                Debug,
-                "igb: Error initializing identification LED: {e}"
-            ),
+            Err(e) => log!(hw.hal, Debug, "Error initializing identification LED: {e}"),
         }
         // Disabling VLAN filtering
         mac.clear_vfta(hw);
@@ -702,13 +829,13 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_setup_link()`: flow control default from the NVM, the copper
     /// link setup, then the flow-control registers.
-    async fn setup_link(
-        hw: &Hw<'_, H>,
+    async fn setup_link<H: Sleep + Diag + ?Sized>(
+        hw: &Hw<'_, H, M>,
         mac: &mut Mac,
         phy: &mut Phy,
         nvm: &Nvm,
         sem: &mut Semaphore,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         // In the case of the phy reset being blocked, we already have a
         // link. We do not need to set it up again.
         if Phy::reset_blocked(hw) {
@@ -716,10 +843,12 @@ impl<H: Hal> Controller<H> {
         }
         // If requested flow control is set to default, set flow control
         // based on the EEPROM flow control settings.
-        if mac.fc.requested_mode == FcMode::Default {
-            mac.fc.requested_mode = nvm.default_fc(hw, sem).await?;
-        }
-        mac.fc.current_mode = mac.fc.requested_mode;
+        let requested = match mac.fc.requested {
+            Some(r) => r,
+            None => nvm.default_fc(hw, sem).await?,
+        };
+        mac.fc.requested = Some(requested);
+        mac.fc.current = requested;
         Self::setup_copper_link(hw, mac, phy, sem).await?;
         // Initialize the flow control address, type, and PAUSE timer
         // registers to their default values.
@@ -728,12 +857,12 @@ impl<H: Hal> Controller<H> {
     }
 
     /// `igb_setup_copper_link_82575()` + `igb_setup_copper_link()`.
-    async fn setup_copper_link(
-        hw: &Hw<'_, H>,
+    async fn setup_copper_link<H: Sleep + Diag + ?Sized>(
+        hw: &Hw<'_, H, M>,
         mac: &mut Mac,
         phy: &mut Phy,
         sem: &mut Semaphore,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         hw.modify(CTRL, |c| {
             c.with(Ctrl::SLU, 1)
                 .without(Ctrl::FRCSPD)
@@ -764,26 +893,24 @@ impl<H: Hal> Controller<H> {
             PhyKind::Igp3 => phy.setup_igp(hw, sem, mac.autoneg).await?,
             PhyKind::I82580 => phy.setup_82580(hw, sem).await?,
             PhyKind::Bcm54616 => {}
-            PhyKind::Unknown | PhyKind::None => return Err(Error::UnknownPhy { id: phy.id }),
+            PhyKind::Unknown | PhyKind::None => return Err(Fault::UnknownPhy { id: phy.id }.into()),
         }
         // igb_setup_copper_link()
         if mac.autoneg {
             // Setup autoneg and flow control advertisement and perform
             // autonegotiation.
-            phy.copper_link_autoneg(hw, sem, mac.fc.current_mode)
-                .await?;
+            phy.copper_link_autoneg(hw, sem, mac.fc.current).await?;
         } else {
             // PHY will be set to 10H, 10F, 100H or 100F depending on user
             // settings.
             phy.force_speed_duplex(hw, sem, mac.forced_speed_duplex)
                 .await?;
-            mac.fc.current_mode = FcMode::None;
+            mac.fc.current = FcMode::None;
         }
         // Check link status. Wait up to 100 microseconds for link to
         // become valid.
-        let t = hw.t;
-        let n = (t.copper_link_up.as_nanos() / t.copper_link_poll.as_nanos().max(1)).max(1) as u32;
-        if phy.has_link(hw, sem, n, t.copper_link_poll).await? {
+        let b = hw.t.copper_link_up;
+        if phy.has_link(hw, sem, attempts(b), b.poll).await? {
             Mac::config_collision_dist(hw);
             Self::config_fc_after_link_up(hw, mac, phy, sem).await?;
         }
@@ -793,12 +920,12 @@ impl<H: Hal> Controller<H> {
     /// `igb_config_fc_after_link_up()` for copper: once autoneg completes,
     /// resolve pause from our advertisement and the partner's, and program
     /// `CTRL.TFCE/RFCE`.
-    async fn config_fc_after_link_up(
-        hw: &Hw<'_, H>,
+    async fn config_fc_after_link_up<H: Sleep + Diag + ?Sized>(
+        hw: &Hw<'_, H, M>,
         mac: &mut Mac,
         phy: &Phy,
         sem: &mut Semaphore,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         let (complete, adv, lpa) = if mac.autoneg {
             // "Read the MII Status Register and check to see if AutoNeg has
             // completed. We read this twice because this reg has some
@@ -815,7 +942,7 @@ impl<H: Hal> Controller<H> {
         } else {
             (false, 0, 0)
         };
-        mac.resolve_fc_after_link_up(hw, complete, adv, lpa)?;
+        mac.resolve_fc_after_link_up(hw, complete, adv, lpa);
         Ok(())
     }
 
@@ -825,7 +952,7 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_read_mac_addr_82575()`: install the NVM's alternate address
     /// if there is one, then read `RAR[0]`. Records `perm_addr` and `addr`.
-    pub async fn read_mac_addr(&mut self, hal: &H) -> Result<[u8; 6], Error> {
+    pub async fn read_mac_addr<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<[u8; 6]> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         if let Some(alt) = self.nvm.check_alt_mac_addr(&hw, &mut self.sem).await? {
             self.mac.rar_set(&hw, &alt, 0)?;
@@ -839,7 +966,10 @@ impl<H: Hal> Controller<H> {
 
     /// The MAC address words of the NVM (what the hardware loaded into
     /// `RAR[0]` at reset), independent of the RAR contents.
-    pub async fn read_mac_addr_from_nvm(&mut self, hal: &H) -> Result<[u8; 6], Error> {
+    pub async fn read_mac_addr_from_nvm<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+    ) -> Result<[u8; 6]> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         let mut w = [0u16; 3];
         let off = crate::nvm::word::MAC_ADDR + crate::nvm::lan_func_offset(self.nvm.func);
@@ -854,37 +984,51 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_set_mac()`: a new station address in `RAR[0]` (with the PF
     /// pool, `igb_set_default_mac_filter()`).
-    pub fn set_mac_addr(&mut self, hal: &H, addr: [u8; 6]) -> Result<(), Error> {
+    pub fn set_mac_addr<H: Sleep + Diag + ?Sized>(&mut self, hal: &H, addr: [u8; 6]) -> Result<()> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         self.mac.addr = addr;
-        self.mac.rar_set_pool(&hw, &addr, 0, 0)
+        self.mac.rar_set_pool(&hw, &addr, 0, Some(0))
     }
 
     /// `hw->nvm.ops.validate` as `igb_probe()` calls it ("The NVM Checksum
     /// Is Not Valid"); I210/I211 without flash have no checksum.
-    pub async fn validate_nvm_checksum(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn validate_nvm_checksum<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         let r = self.nvm.validate_checksum(&hw, &mut self.sem).await;
         if r.is_err() {
-            log!(hal, Error, "igb: The NVM Checksum Is Not Valid");
+            log!(hal, Error, "The NVM Checksum Is Not Valid");
         }
         r
     }
 
     /// Read NVM words (`hw->nvm.ops.read`).
-    pub async fn read_nvm(&mut self, hal: &H, offset: u16, data: &mut [u16]) -> Result<(), Error> {
+    pub async fn read_nvm<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        offset: u16,
+        data: &mut [u16],
+    ) -> Result<()> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         self.nvm.read(&hw, &mut self.sem, offset, data).await
     }
 
     /// Read a PHY register (`igb_read_phy_reg()`).
-    pub async fn read_phy(&mut self, hal: &H, offset: u32) -> Result<u16, Error> {
+    pub async fn read_phy<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        offset: u32,
+    ) -> Result<u16> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         self.phy.read_reg(&hw, &mut self.sem, offset).await
     }
 
     /// Write a PHY register (`igb_write_phy_reg()`).
-    pub async fn write_phy(&mut self, hal: &H, offset: u32, data: u16) -> Result<(), Error> {
+    pub async fn write_phy<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        offset: u32,
+        data: u16,
+    ) -> Result<()> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         self.phy.write_reg(&hw, &mut self.sem, offset, data).await
     }
@@ -895,14 +1039,12 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_get_hw_control()`: `CTRL_EXT.DRV_LOAD`, telling firmware the
     /// driver has taken over.
-    pub fn get_hw_control(&self, hal: &H) {
-        let _ = hal;
+    pub fn get_hw_control(&self) {
         self.regs.modify(CTRL_EXT, |c| c.with(CtrlExt::DRV_LOAD, 1));
     }
 
     /// `igb_release_hw_control()`.
-    pub fn release_hw_control(&self, hal: &H) {
-        let _ = hal;
+    pub fn release_hw_control(&self) {
         self.regs.modify(CTRL_EXT, |c| c.without(CtrlExt::DRV_LOAD));
     }
 
@@ -919,25 +1061,25 @@ impl<H: Hal> Controller<H> {
     /// [`setup_rctl`](Self::setup_rctl), [`disable_tx_queues`](Self::disable_tx_queues),
     /// [`configure_tx_ring`](Self::configure_tx_ring) and
     /// [`configure_rx_ring`](Self::configure_rx_ring) per ring).
-    pub async fn configure(
+    pub async fn configure<H: Sleep + Diag + ?Sized, D: hw::DmaBuffer>(
         &mut self,
         hal: &H,
-        tx: &mut TxQueue<H>,
-        rx: &mut RxQueue<H>,
+        tx: &mut TxQueue<M, D>,
+        rx: &mut RxQueue<M, D>,
         mode: RxMode<'_>,
-    ) -> Result<(), Error> {
-        self.get_hw_control(hal);
+    ) -> Result<()> {
+        self.get_hw_control();
         self.set_rx_mode(hal, mode)?;
         // igb_setup_tx_mode() (I210 Qav), igb_restore_vlan(): gaps.
         self.setup_tctl(hal);
-        self.setup_mrqc(hal);
+        self.setup_mrqc();
         self.setup_rctl(hal);
         self.disable_tx_queues(hal, core::iter::once(tx.index()))
             .await;
         self.configure_tx_ring(hal, tx);
         // igb_configure_rx(): the PF default MAC filter, then each ring.
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
-        self.mac.rar_set_pool(&hw, &self.mac.addr, 0, 0)?;
+        self.mac.rar_set_pool(&hw, &self.mac.addr, 0, Some(0))?;
         self.configure_rx_ring(hal, rx)?;
         // igb_rx_fifo_flush_82575(): 82575 only, a gap.
         Ok(())
@@ -946,7 +1088,7 @@ impl<H: Hal> Controller<H> {
     /// `igb_setup_tctl()`: disable queue 0 ("enabled by default on 82575
     /// and 82576"), then `TCTL` with `PSP`, `RTLC`, the collision
     /// threshold and distance, and `EN`.
-    pub fn setup_tctl(&self, hal: &H) {
+    pub fn setup_tctl<H: Sleep + Diag + ?Sized>(&self, hal: &H) {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         hw.write(txdctl(0), Txdctl(0));
         let tctl = hw
@@ -965,8 +1107,7 @@ impl<H: Hal> Controller<H> {
     /// indirection table over `rss_queues`, `RXCSUM.PCSD` (and `CRCOFL` on
     /// 82576+), and `MRQC` in RSS mode ("so that an RSS hash is calculated
     /// per packet even if we are only using one queue").
-    pub fn setup_mrqc(&self, hal: &H) {
-        let _ = hal;
+    pub fn setup_mrqc(&self) {
         let table = rss::default_indir_table(self.cfg.rss_queues.max(1));
         rss::setup_mrqc(
             &self.regs,
@@ -981,7 +1122,7 @@ impl<H: Hal> Controller<H> {
     /// `igb_setup_rctl()`: `RCTL` with `EN`, `BAM`, the multicast offset,
     /// `SECRC`, `LPE`; queue 0 disabled "to prevent tail write w/o
     /// re-config"; `SBP`/`PMCF` for `rx_all`.
-    pub fn setup_rctl(&self, hal: &H) {
+    pub fn setup_rctl<H: Sleep + Diag + ?Sized>(&self, hal: &H) {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         let mut rctl = hw
             .read(RCTL)
@@ -1012,7 +1153,11 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_configure_tx()`'s first half: disable the given queues, flush,
     /// and let in-flight descriptor fetches settle.
-    pub async fn disable_tx_queues(&self, hal: &H, queues: impl Iterator<Item = u8>) {
+    pub async fn disable_tx_queues<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        queues: impl Iterator<Item = u8>,
+    ) {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         for q in queues {
             hw.write(txdctl(usize::from(q)), Txdctl(0));
@@ -1024,7 +1169,11 @@ impl<H: Hal> Controller<H> {
     /// `igb_configure_tx_ring()`: base, length, head and tail, the
     /// prefetch/host/write-back thresholds and `QUEUE_ENABLE`. Resets the
     /// queue's software state and sets its limits.
-    pub fn configure_tx_ring(&self, hal: &H, tx: &mut TxQueue<H>) {
+    pub fn configure_tx_ring<H: Sleep + Diag + ?Sized, D: hw::DmaBuffer>(
+        &self,
+        hal: &H,
+        tx: &mut TxQueue<M, D>,
+    ) {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         let n = usize::from(tx.index());
         let base = tx.bus_addr().0;
@@ -1051,7 +1200,11 @@ impl<H: Hal> Controller<H> {
     /// enable with several queues and no Rx pause), the PF pool's `VMOLR`,
     /// thresholds and `QUEUE_ENABLE`. Resets the queue's software state
     /// and sets its options.
-    pub fn configure_rx_ring(&self, hal: &H, rx: &mut RxQueue<H>) -> Result<(), Error> {
+    pub fn configure_rx_ring<H: Sleep + Diag + ?Sized, D: hw::DmaBuffer>(
+        &self,
+        hal: &H,
+        rx: &mut RxQueue<M, D>,
+    ) -> Result<()> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         let n = usize::from(rx.index());
         let mac = self.board.mac;
@@ -1075,7 +1228,7 @@ impl<H: Hal> Controller<H> {
         if mac >= MacType::I82580 {
             s = s.with(Srrctl::TIMESTAMP, 1);
         }
-        if !self.mac.fc.current_mode.rx_pause() && self.cfg.rss_queues > 1 {
+        if !self.mac.fc.current.rx_pause() && self.cfg.rss_queues > 1 {
             s = s.with(Srrctl::DROP_EN, 1);
         }
         hw.write(srrctl(n), s);
@@ -1111,7 +1264,11 @@ impl<H: Hal> Controller<H> {
     /// when they run out), VLAN filtering on unless promiscuous or
     /// `rx_all`, `RLPML`, the PF pool's `VMOLR`/UTA on 82576-I350, and
     /// tag stripping.
-    pub fn set_rx_mode(&mut self, hal: &H, mode: RxMode<'_>) -> Result<(), Error> {
+    pub fn set_rx_mode<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        mode: RxMode<'_>,
+    ) -> Result<()> {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         let mac_type = self.board.mac;
         let mut rctl = Rctl(0);
@@ -1140,7 +1297,7 @@ impl<H: Hal> Controller<H> {
             vmolr_bits = vmolr_bits.with(Vmolr::ROPE, 1);
         } else {
             for (i, a) in mode.unicast.iter().enumerate() {
-                self.mac.rar_set_pool(&hw, a, i + 1, 0)?;
+                self.mac.rar_set_pool(&hw, a, i + 1, Some(0))?;
             }
             for i in mode.unicast.len() + 1..self.mac.rar_entry_count {
                 hw.write(ral(i), 0);
@@ -1194,7 +1351,7 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_vlan_rx_add_vid()` / `igb_vlan_rx_kill_vid()` without VFs: set
     /// or clear a VLAN id in the filter table (`igb_vfta_set()`).
-    pub fn set_vlan_filter(&self, hal: &H, vid: u16, on: bool) {
+    pub fn set_vlan_filter<H: Sleep + Diag + ?Sized>(&self, hal: &H, vid: u16, on: bool) {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         let (index, _) = crate::mac::vfta_index(vid);
         let shadow = hw.read(vfta(index));
@@ -1208,27 +1365,27 @@ impl<H: Hal> Controller<H> {
     /// `igb_up()` after `igb_configure()`: the MSI-X layout (or vector 0
     /// for queue pair 0), the queue vector's `EITR`, clear pending causes,
     /// enable interrupts, and ask the watchdog to look at the link.
-    pub fn up(&mut self, hal: &H) {
+    pub fn up<H: Diag + ?Sized>(&mut self, hal: &H) {
         if self.cfg.int_mode == IntMode::MsiX {
-            self.configure_msix(hal);
-            self.assign_vector(hal, 1, Some(0), Some(0));
+            self.configure_msix();
+            self.assign_vector(1, Some(0), Some(0));
         } else {
             self.eims_enable_mask = 0;
-            self.assign_vector(hal, 0, Some(0), Some(0));
+            self.assign_vector(0, Some(0), Some(0));
         }
         // Clear any pending interrupts.
         let _ = self.regs.read(regs::TSICR);
         let _ = self.regs.read(ICR);
-        self.irq_enable(hal);
+        self.irq_enable();
         self.mac.get_link_status = true;
-        self.state = State::Up;
+        lifecycle::enter(hal, &mut self.state, State::Up);
     }
 
     /// `igb_down()` up to the reset: stop Rx and Tx, wait for them,
     /// mask interrupts, forget the link. Linux then calls `igb_reset()`;
     /// the caller does ([`reset`](Self::reset)) and resets its queues
     /// (`TxQueue::reset`, `RxQueue::reset`).
-    pub async fn down(&mut self, hal: &H) {
+    pub async fn down<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         // disable receives in the hardware
         hw.modify(RCTL, |r| r.without(Rctl::EN));
@@ -1237,9 +1394,9 @@ impl<H: Hal> Controller<H> {
         // flush both disables and wait for them to finish
         hw.flush();
         hw.sleep(self.cfg.timeouts.queue_disable_settle).await;
-        self.irq_disable(hal);
+        self.irq_disable();
         self.link = LinkState::default();
-        self.state = State::Down;
+        lifecycle::enter(hal, &mut self.state, State::Down);
     }
 
     // ------------------------------------------------------------------
@@ -1251,8 +1408,7 @@ impl<H: Hal> Controller<H> {
     /// rest `GPIE` in MSI-X mode ("Turn on MSI-X capability first, or our
     /// settings won't stick") and `IVAR_MISC` pointing at vector 0.
     /// Queue vectors follow with [`assign_vector`](Self::assign_vector).
-    pub fn configure_msix(&mut self, hal: &H) {
-        let _ = hal;
+    pub fn configure_msix(&mut self) {
         let scheme = self.board.mac.ivar_scheme();
         match scheme {
             IvarScheme::Msixbm => {
@@ -1277,16 +1433,14 @@ impl<H: Hal> Controller<H> {
                     .write(IVAR_MISC, u32::from(irq::OTHER_VECTOR | IVAR_VALID) << 8);
             }
         }
-        self.eims_other = irq::eims_other(scheme);
-        self.eims_enable_mask = self.eims_other;
+        self.eims_enable_mask = irq::eims_other(scheme);
     }
 
     /// `igb_assign_vector()`: route `rx`/`tx` hardware queues to MSI-X
     /// `vector` (`IVAR`, or `MSIXBM` on the 82575 where vector 0 without
     /// MSI-X also takes the other causes), add its bit to the enable mask,
     /// and program its `EITR`. Returns the vector's `EIMS` value.
-    pub fn assign_vector(&mut self, hal: &H, vector: u8, rx: Option<u8>, tx: Option<u8>) -> u32 {
-        let _ = hal;
+    pub fn assign_vector(&mut self, vector: u8, rx: Option<u8>, tx: Option<u8>) -> u32 {
         let scheme = self.board.mac.ivar_scheme();
         let msix = self.cfg.int_mode == IntMode::MsiX;
         if scheme == IvarScheme::Msixbm {
@@ -1314,8 +1468,7 @@ impl<H: Hal> Controller<H> {
     }
 
     /// `igb_irq_enable()`.
-    pub fn irq_enable(&self, hal: &H) {
-        let _ = hal;
+    pub fn irq_enable(&self) {
         if self.cfg.int_mode == IntMode::MsiX {
             let ims = Icr(0)
                 .with(Icr::LSC, 1)
@@ -1335,8 +1488,7 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_irq_disable()`: only clear what was set ("the VFs are also
     /// mapped into these registers").
-    pub fn irq_disable(&self, hal: &H) {
-        let _ = hal;
+    pub fn irq_disable(&self) {
         if self.cfg.int_mode == IntMode::MsiX {
             let m = self.eims_enable_mask;
             self.regs.modify(EIAM, |v| v & !m);
@@ -1348,50 +1500,43 @@ impl<H: Hal> Controller<H> {
         let _ = self.regs.read(STATUS);
     }
 
-    /// Read `ICR` (which clears it and, with `IAM`, masks the causes) and
-    /// apply the top of `igb_intr()` / `igb_msix_other()`: a link change
-    /// sets `get_link_status` so the next [`watchdog`](Self::watchdog)
-    /// looks. On a shared legacy line, `asserted == false` means "not ours".
+    /// The interrupt context's handle: a register handle plus the
+    /// interrupt mode and "other causes" bit fixed at attach. Its
+    /// [`take_irq`](IrqHandle::take_irq) reads and acknowledges `ICR`
+    /// without this controller; apply the result with
+    /// [`on_irq`](Self::on_irq).
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle::new(
+            self.regs.clone(),
+            self.cfg.int_mode,
+            irq::eims_other(self.board.mac.ivar_scheme()),
+        )
+    }
+
+    /// Apply what [`IrqHandle::take_irq`] found (`igb_intr()` /
+    /// `igb_msix_other()` after the read): a link change sets
+    /// `get_link_status` so the next [`watchdog`](Self::watchdog) looks;
+    /// the caller runs the watchdog now when this returns true.
     /// `reset_required` (`DRSTA`) asks for down, reset, configure, up.
-    pub fn handle_icr(&mut self, hal: &H) -> IrqEvents {
-        let _ = hal;
-        let ev = irq::decode_icr(self.regs.read(ICR));
-        if self.cfg.int_mode == IntMode::Legacy && !ev.asserted {
-            return IrqEvents::default();
-        }
+    pub fn on_irq(&mut self, ev: IrqEvents) -> bool {
         if ev.link_change {
             self.mac.get_link_status = true;
         }
-        ev
-    }
-
-    /// Re-arm the "other" vector after `handle_icr` in MSI-X mode
-    /// (`igb_msix_other()`: `wr32(E1000_EIMS, adapter->eims_other)`).
-    pub fn rearm_other(&self, hal: &H) {
-        let _ = hal;
-        self.regs.write(EIMS, self.eims_other);
-    }
-
-    /// Re-arm a queue vector after its poll (`igb_ring_irq_enable()`):
-    /// `EIMS = eims_value` with MSI-X, the full `igb_irq_enable()` otherwise.
-    pub fn rearm_queue(&self, hal: &H, eims_value: u32) {
-        if self.cfg.int_mode == IntMode::MsiX {
-            self.regs.write(EIMS, eims_value);
-        } else {
-            self.irq_enable(hal);
-        }
+        ev.link_change
     }
 
     /// `igb_set_itr()`/`igb_update_ring_itr()` + `igb_write_itr()` for the
     /// queue vector at `vector`: feed this poll's traffic to the
     /// moderation algorithm and program the result. With
     /// `itr_setting` 1 or 3 only.
-    pub fn update_itr(&mut self, hal: &H, vector: u8, rx: (u32, u32), tx: (u32, u32)) {
-        let _ = hal;
+    pub fn update_itr(&mut self, vector: u8, rx: (u32, u32), tx: (u32, u32)) {
         if !matches!(self.cfg.itr_setting, 1 | 3) {
             return;
         }
-        let link_1000 = self.link.speed == Some(Speed::S1000);
+        let link_1000 = self.link.speed == Some(Speed::M1000);
         let conservative = self.cfg.itr_setting == 3;
         if let Some(v) = irq::update_ring_itr(link_1000, rx.0, rx.1, tx.0, tx.1, conservative)
             && v != self.itr_val
@@ -1406,11 +1551,10 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_watchdog_task()`'s "Cause software interrupt to ensure Rx ring
     /// is cleaned": `EICS` with every queue vector, or `ICS.RXDMT0`.
-    pub fn poke_rx(&self, hal: &H) {
-        let _ = hal;
+    pub fn poke_rx(&self) {
         if self.cfg.int_mode == IntMode::MsiX {
-            self.regs
-                .write(EICS, self.eims_enable_mask & !self.eims_other);
+            let other = irq::eims_other(self.board.mac.ivar_scheme());
+            self.regs.write(EICS, self.eims_enable_mask & !other);
         } else {
             self.regs.write(ICS, Icr(0).with(Icr::RXDMT0, 1));
         }
@@ -1424,7 +1568,7 @@ impl<H: Hal> Controller<H> {
     /// `igb_check_for_copper_link()`: when an interrupt (or `up`) set
     /// `get_link_status`, read the PHY; on link, record downshift, set the
     /// collision distance and resolve flow control.
-    pub async fn has_link(&mut self, hal: &H) -> Result<bool, Error> {
+    pub async fn has_link<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<bool> {
         let Self {
             regs,
             cfg,
@@ -1438,12 +1582,9 @@ impl<H: Hal> Controller<H> {
             return Ok(true);
         }
         if hw.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
-        if !phy
-            .has_link(&hw, sem, 1, core::time::Duration::ZERO)
-            .await?
-        {
+        if !phy.has_link(&hw, sem, 1, Duration::ZERO).await? {
             return Ok(false);
         }
         mac.get_link_status = false;
@@ -1456,26 +1597,60 @@ impl<H: Hal> Controller<H> {
             return Ok(true);
         }
         Mac::config_collision_dist(&hw);
-        if let Err(e) = Self::config_fc_after_link_up(&hw, mac, phy, sem).await {
-            log!(hal, Debug, "igb: Error configuring flow control: {e}");
-        }
+        let r = Self::config_fc_after_link_up(&hw, mac, phy, sem).await;
+        hw::ignore(hal, crate::error::Wait::MdicReady, r);
         Ok(true)
     }
 
-    /// The link half of `igb_watchdog_task()`: detect transitions; on link
-    /// up read speed and duplex, note SmartSpeed downgrades, set the Tx
-    /// timeout factor and, at gigabit, wait (bounded, only logged) for the
-    /// partner's receiver (`PHY_1000T_STATUS.REMOTE_RX_STATUS`).
-    pub async fn watchdog(&mut self, hal: &H) -> Result<LinkEvent, Error> {
+    /// The link half of `igb_watchdog_task()`, as a step the caller
+    /// schedules: detect transitions; on link up read speed and duplex,
+    /// note SmartSpeed downgrades and set the Tx timeout factor. Returns
+    /// what changed and when to run again.
+    ///
+    /// Linux's task sleeps up to 2 s at gigabit for the partner's receiver
+    /// (`PHY_1000T_STATUS.REMOTE_RX_STATUS`, only logged when it never
+    /// comes). Here that wait is not held across the call: the link-up is
+    /// reported as [`LinkEvent::NoChange`] with a deadline
+    /// [`Timeouts::remote_rx`]`.poll` away until the partner is ready or
+    /// the bound passes, then as [`LinkEvent::Up`]. Otherwise the next
+    /// deadline is [`Timeouts::watchdog`] (2 s); an LSC interrupt
+    /// ([`on_irq`](Self::on_irq) returning true) means "now".
+    pub async fn watchdog<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+    ) -> Result<(LinkEvent, Instant)> {
+        let t = self.cfg.timeouts;
         let link = self.has_link(hal).await?;
-        let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
+        let now = hal.now();
+        let later = |d: Duration| now.saturating_add(d);
         if link && !self.link.up {
+            let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
             let (speed, duplex) = self.mac.get_speed_and_duplex(&hw);
+            if speed == Speed::M1000 {
+                // wait for Remote receiver status OK
+                let since = *self.remote_rx_since.get_or_insert(now);
+                match self
+                    .phy
+                    .read_reg(&hw, &mut self.sem, pr::STATUS_1000T)
+                    .await
+                {
+                    Ok(d) if d & mii::SR_1000T_REMOTE_RX_STATUS == 0 => {
+                        if now.since(since) < t.remote_rx.limit {
+                            return Ok((LinkEvent::NoChange, later(t.remote_rx.poll)));
+                        }
+                        log!(hal, Error, "exceed max 2 second");
+                    }
+                    Ok(_) => {}
+                    Err(Error::Gone) => return Err(Error::Gone),
+                    Err(e) => log!(hal, Error, "read 1000Base-T Status Reg: {e}"),
+                }
+            }
+            self.remote_rx_since = None;
             let ctrl = hw.read(CTRL);
             log!(
                 hal,
                 Info,
-                "igb: NIC Link is Up {} Mbps {} Duplex, Flow Control: {}",
+                "NIC Link is Up {} Mbps {} Duplex, Flow Control: {}",
                 speed.mbps(),
                 if duplex == Duplex::Full {
                     "Full"
@@ -1490,53 +1665,24 @@ impl<H: Hal> Controller<H> {
                 }
             );
             if self.phy.speed_downgraded {
-                log!(hal, Warn, "igb: Link Speed was downgraded by SmartSpeed");
+                log!(hal, Warn, "Link Speed was downgraded by SmartSpeed");
             }
-            self.tx_timeout_factor = if speed == Speed::S10 { 14 } else { 1 };
-            if speed == Speed::S1000 {
-                // wait for Remote receiver status OK
-                let t = self.cfg.timeouts;
-                let tries =
-                    (t.remote_rx_status.as_nanos() / t.remote_rx_poll.as_nanos().max(1)) as u32;
-                let mut left = tries;
-                loop {
-                    match self
-                        .phy
-                        .read_reg(&hw, &mut self.sem, pr::STATUS_1000T)
-                        .await
-                    {
-                        Ok(d) if d & mii::SR_1000T_REMOTE_RX_STATUS == 0 && left > 0 => {
-                            hw.sleep(t.remote_rx_poll).await;
-                            left -= 1;
-                        }
-                        Ok(_) => {
-                            if left == 0 {
-                                log!(hal, Error, "igb: exceed max 2 second");
-                            }
-                            break;
-                        }
-                        Err(Error::ControllerGone) => return Err(Error::ControllerGone),
-                        Err(_) => {
-                            log!(hal, Error, "igb: read 1000Base-T Status Reg");
-                            break;
-                        }
-                    }
-                }
-            }
+            self.tx_timeout_factor = if speed == Speed::M10 { 14 } else { 1 };
             self.link = LinkState {
                 up: true,
                 speed: Some(speed),
                 duplex: Some(duplex),
                 downgraded: self.phy.speed_downgraded,
             };
-            return Ok(LinkEvent::Up { speed, duplex });
+            return Ok((LinkEvent::Up { speed, duplex }, later(t.watchdog)));
         }
+        self.remote_rx_since = None;
         if !link && self.link.up {
-            log!(hal, Info, "igb: NIC Link is Down");
+            log!(hal, Info, "NIC Link is Down");
             self.link = LinkState::default();
-            return Ok(LinkEvent::Down);
+            return Ok((LinkEvent::Down, later(t.watchdog)));
         }
-        Ok(LinkEvent::NoChange)
+        Ok((LinkEvent::NoChange, later(t.watchdog)))
     }
 
     // ------------------------------------------------------------------
@@ -1545,7 +1691,7 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_power_up_link()`: PHY hardware reset, clear `BMCR.PDOWN`, and
     /// set the link up again (`igb_setup_link()`).
-    pub async fn power_up_link(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn power_up_link<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let Self {
             regs,
             cfg,
@@ -1563,7 +1709,7 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_power_down_phy_copper_82575()`: power the PHY down unless
     /// manageability pass-through or a firmware reset block needs it.
-    pub async fn power_down_link(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn power_down_link<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let Self {
             regs,
             cfg,
@@ -1580,7 +1726,7 @@ impl<H: Hal> Controller<H> {
 
     /// `igb_enable_mng_pass_thru()`: firmware receives TCO traffic in a
     /// pass-through mode.
-    fn mng_pass_thru(hw: &Hw<'_, H>) -> bool {
+    fn mng_pass_thru<H: Sleep + Diag + ?Sized>(hw: &Hw<'_, H, M>) -> bool {
         let manc = hw.read(regs::MANC);
         if !manc.is_set(regs::Manc::RCV_TCO_EN) {
             return false;
@@ -1600,8 +1746,8 @@ impl<H: Hal> Controller<H> {
 
     /// Mark the controller failed (the caller saw a Tx hang or `DRSTA`);
     /// the next step is [`reset`](Self::reset).
-    pub fn mark_failed(&mut self) {
-        self.state = State::Failed;
+    pub fn mark_failed<H: Diag + ?Sized>(&mut self, hal: &H) {
+        lifecycle::enter(hal, &mut self.state, State::Failed);
     }
 }
 
@@ -1611,16 +1757,14 @@ mod tests {
 
     #[test]
     fn config_defaults_match_igb_sw_init() {
-        let c = Config::for_pci(PciId::new(quirks::VENDOR_INTEL, quirks::dev_id::I82576)).unwrap();
+        let id = hw::PciId::new(quirks::VENDOR_INTEL, quirks::dev_id::I82576);
+        let c = Config::for_pci(PciKey::new(id)).unwrap();
         assert_eq!(c.max_frame_size(), 1526);
         assert_eq!(c.itr_setting, 3);
         assert_eq!(c.int_mode, IntMode::MsiX);
         assert_eq!(c.rx_buffer_len, 2048);
         assert_eq!(c.board.mac, MacType::I82576);
-        assert!(matches!(
-            Config::for_pci(PciId::new(0x1b36, 0x10)),
-            Err(Error::Invalid(Invalid::UnknownDevice(_)))
-        ));
+        assert!(Config::for_pci(PciKey::new(hw::PciId::new(0x1b36, 0x10))).is_none());
     }
 
     #[test]

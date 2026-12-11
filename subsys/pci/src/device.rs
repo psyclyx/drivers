@@ -13,12 +13,13 @@
 //! positions enumeration found, its quirks and the [`Timeouts`]. It holds
 //! no state of its own, so a caller may make one whenever it needs one.
 
-use hw::{Hal, PciConfig, log};
+use hw::{Diag, PciConfig, Sleep, log, wait};
 
+use crate::backoff::backoff;
 use crate::bus::Bdf;
 use crate::caps::{ExtCapability, PcieCap};
 use crate::ctrl::Timeouts;
-use crate::error::{Error, Invalid, Reset, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Reset, Unsupported, Wait};
 use crate::quirks::Quirks;
 use crate::regs::{
     PCI_ACS_CAP, PCI_ACS_CTRL, PCI_AF_CAP, PCI_AF_CAP_FLR, PCI_AF_CAP_TP, PCI_AF_CTRL,
@@ -169,63 +170,56 @@ impl<C: PciConfig> Device<C> {
     }
 
     /// `pci_wait_for_pending()` over `DEVSTA.TRPND` (or `AF_STATUS.TP`):
-    /// four looks, sleeping 0, 1, 2, 4 × [`Timeouts::pending_poll`] before
-    /// them. `true` once clear.
-    async fn wait_pending<H: Hal + ?Sized>(&self, hal: &H, pos: u16, mask: u16) -> bool {
-        for i in 0..4u32 {
-            if i > 0 {
-                hal.sleep(self.timeouts.pending_poll * (1 << (i - 1))).await;
-            }
-            let v = self.cfg.read16(pos);
-            if v == u16::MAX {
-                return false;
-            }
-            if v & mask == 0 {
-                return true;
-            }
-        }
-        false
+    /// look, then sleep and look again under [`Timeouts::pending`]
+    /// (Linux: four looks over 700 ms). `true` once clear, `false` on
+    /// timeout (a function reading all ones never clears, as in Linux).
+    async fn wait_pending<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        what: Wait,
+        pos: u16,
+        mask: u16,
+    ) -> bool {
+        backoff(hal, what, self.timeouts.pending, |_| {
+            (self.cfg.read16(pos) & mask == 0).then_some(())
+        })
+        .await
+        .is_ok()
     }
 
     /// `pci_wait_for_pending_transaction()`.
-    pub async fn wait_for_pending_transaction<H: Hal + ?Sized>(&self, hal: &H) -> bool {
+    pub async fn wait_for_pending_transaction<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> bool {
         match self.pcie {
             None => true,
             Some(p) => {
-                self.wait_pending(hal, p.at(PCI_EXP_DEVSTA), PCI_EXP_DEVSTA_TRPND)
-                    .await
+                self.wait_pending(
+                    hal,
+                    Wait::TransactionsPending,
+                    p.at(PCI_EXP_DEVSTA),
+                    PCI_EXP_DEVSTA_TRPND,
+                )
+                .await
             }
         }
     }
 
     /// `pci_dev_wait()`: poll the command register (all ones until the
-    /// function answers) with 1, 2, 4, ... ms sleeps up to
-    /// [`Timeouts::reset_ready`]. Configuration RRS made visible
-    /// (`config_rrs_sv`) reads as a vendor id of `0x0001` and is waited
-    /// out the same way.
-    pub async fn wait_ready<H: Hal + ?Sized>(&self, hal: &H, after: Reset) -> Result<(), Error> {
-        let mut delay = self.timeouts.reset_ready_poll;
-        let mut waited = core::time::Duration::ZERO;
-        loop {
+    /// function answers) under [`Timeouts::reset_ready`] (doubling
+    /// sleeps). Configuration RRS made visible (`config_rrs_sv`) reads as
+    /// a vendor id of `0x0001` and is waited out the same way. Times out
+    /// as [`Wait::Ready`]`(after)`.
+    pub async fn wait_ready<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        after: Reset,
+    ) -> Result<(), Error> {
+        backoff(hal, Wait::Ready(after), self.timeouts.reset_ready, |_| {
             let id = self.cfg.read32(crate::regs::PCI_VENDOR_ID);
             let cmd = self.cfg.read32(PCI_COMMAND);
-            if !crate::header::is_rrs(id) && cmd != PCI_ERROR_RESPONSE {
-                return Ok(());
-            }
-            if waited > self.timeouts.reset_ready {
-                log!(
-                    hal,
-                    Error,
-                    "pci: {}: not ready {waited:?} after {}; giving up",
-                    self.bdf,
-                    after.as_str()
-                );
-                return Err(Error::NotReady { after });
-            }
-            hal.sleep(delay).await;
-            waited += delay;
-            delay *= 2;
-        }
+            (!crate::header::is_rrs(id) && cmd != PCI_ERROR_RESPONSE).then_some(())
+        })
+        .await?;
+        Ok(())
     }
 
     /// `pcie_flr()`: wait for pending transactions (and go on anyway),
@@ -233,19 +227,19 @@ impl<C: PciConfig> Device<C> {
     /// The caller saves and restores state around it (Linux's
     /// `pci_save_state()`/`pci_restore_state()`): FLR returns every
     /// register to its default.
-    pub async fn flr<H: Hal + ?Sized>(&self, hal: &H) -> Result<(), Error> {
+    pub async fn flr<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<(), Error> {
         if !self.has_flr() {
             return Err(Error::Unsupported(Unsupported::Flr));
         }
         let p = self.exp()?;
         if self.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         if !self.wait_for_pending_transaction(hal).await {
             log!(
                 hal,
                 Error,
-                "pci: {}: timed out waiting for pending transaction; performing function level reset anyway",
+                "{}: timed out waiting for pending transaction; performing function level reset anyway",
                 self.bdf
             );
         }
@@ -256,7 +250,7 @@ impl<C: PciConfig> Device<C> {
 
     /// `pci_af_flr()`: FLR through the Advanced Features capability of a
     /// conventional PCI function.
-    pub async fn af_flr<H: Hal + ?Sized>(&self, hal: &H) -> Result<(), Error> {
+    pub async fn af_flr<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<(), Error> {
         let pos = u16::from(self.caps.af.ok_or(Error::Unsupported(Unsupported::Flr))?);
         let cap = self.cfg.read8(pos + PCI_AF_CAP);
         if cap & PCI_AF_CAP_TP == 0
@@ -270,6 +264,7 @@ impl<C: PciConfig> Device<C> {
         if !self
             .wait_pending(
                 hal,
+                Wait::AfTransactionPending,
                 pos + PCI_AF_STATUS - 1,
                 u16::from(PCI_AF_STATUS_TP) << 8,
             )
@@ -278,7 +273,7 @@ impl<C: PciConfig> Device<C> {
             log!(
                 hal,
                 Error,
-                "pci: {}: timed out waiting for pending transaction; performing AF function level reset anyway",
+                "{}: timed out waiting for pending transaction; performing AF function level reset anyway",
                 self.bdf
             );
         }
@@ -297,7 +292,7 @@ impl<C: PciConfig> Device<C> {
         );
         let pmc = self.cfg.read16(pos + PCI_PM_PMC);
         if pmc == u16::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let info = PmInfo::decode(pmc);
         if !info.is_supported() {
@@ -311,7 +306,7 @@ impl<C: PciConfig> Device<C> {
         let (pos, _) = self.pm()?;
         let pmcsr = self.cfg.read16(pos + PCI_PM_CTRL);
         if pmcsr == u16::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(PowerState::from_pmcsr(pmcsr))
     }
@@ -322,7 +317,7 @@ impl<C: PciConfig> Device<C> {
     /// to or from D3hot, `PCI_PM_D2_DELAY` to or from D2), and a read-back
     /// that must show the new state. Leaving D3hot for D0 resets a
     /// function without `NO_SOFT_RESET`; the caller restores its state.
-    pub async fn set_power_state<H: Hal + ?Sized>(
+    pub async fn set_power_state<H: Sleep + Diag + ?Sized>(
         &self,
         hal: &H,
         target: PowerState,
@@ -330,7 +325,7 @@ impl<C: PciConfig> Device<C> {
         let (pos, info) = self.pm()?;
         let pmcsr = self.cfg.read16(pos + PCI_PM_CTRL);
         if pmcsr == u16::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let current = PowerState::from_pmcsr(pmcsr);
         if target == PowerState::D3hot && self.quirks.contains(Quirks::NO_D3) {
@@ -380,23 +375,18 @@ impl<C: PciConfig> Device<C> {
         }
         let actual = PowerState::from_pmcsr(self.cfg.read16(pos + PCI_PM_CTRL));
         if actual != target {
-            log!(
-                hal,
-                Warn,
-                "pci: {}: Refused to change power state from {current} to {target}",
-                self.bdf
-            );
-            return Err(Error::PowerStateRefused {
+            return Err(Fault::PowerStateRefused {
                 wanted: target,
                 actual,
-            });
+            }
+            .into());
         }
         Ok(())
     }
 
     /// `pci_pm_reset()`: D0 → D3hot → D0, for a function whose D3hot→D0
     /// transition resets it (`NO_SOFT_RESET` clear) and that is in D0.
-    pub async fn pm_reset<H: Hal + ?Sized>(&self, hal: &H) -> Result<(), Error> {
+    pub async fn pm_reset<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<(), Error> {
         let (pos, _) = self.pm()?;
         let pmcsr = self.cfg.read16(pos + PCI_PM_CTRL);
         if pmcsr & PCI_PM_CTRL_NO_SOFT_RESET != 0 || self.quirks.contains(Quirks::NO_PM_RESET) {
@@ -439,12 +429,12 @@ impl<C: PciConfig> Device<C> {
         let p = self.exp()?;
         let v = p.read16(&self.cfg, PCI_EXP_LNKSTA);
         if v == u16::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(LinkStatus::decode(v))
     }
 
-    async fn wait_lnksta<H: Hal + ?Sized>(
+    async fn wait_lnksta<H: Sleep + Diag + ?Sized>(
         &self,
         hal: &H,
         mask: u16,
@@ -453,18 +443,25 @@ impl<C: PciConfig> Device<C> {
     ) -> Result<(), Error> {
         let p = self.exp()?;
         let want = if active { mask } else { 0 };
-        hw::wait_for(hal, self.timeouts.link, self.timeouts.link_poll, || {
+        let v = wait::until(hal, what, self.timeouts.link, || {
             let v = p.read16(&self.cfg, PCI_EXP_LNKSTA);
-            (v & mask == want).then_some(())
+            (v == u16::MAX || v & mask == want).then_some(v)
         })
-        .await
-        .map_err(|t| Error::timed_out(what, t))
+        .await?;
+        if v == u16::MAX {
+            return Err(Error::Gone);
+        }
+        Ok(())
     }
 
     /// `pcie_wait_for_link_status(.., use_lt = false, active)`: wait for
     /// `DLLLA` to read `active` (needs Data Link Layer Link Active
     /// Reporting on the port).
-    pub async fn wait_for_link<H: Hal + ?Sized>(&self, hal: &H, active: bool) -> Result<(), Error> {
+    pub async fn wait_for_link<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        active: bool,
+    ) -> Result<(), Error> {
         self.wait_lnksta(
             hal,
             PCI_EXP_LNKSTA_DLLLA,
@@ -476,7 +473,7 @@ impl<C: PciConfig> Device<C> {
 
     /// `pcie_retrain_link()`: wait out a training in progress, set
     /// `LNKCTL.RL`, wait for `LT` to clear again, and clear `LBMS`.
-    pub async fn retrain_link<H: Hal + ?Sized>(&self, hal: &H) -> Result<(), Error> {
+    pub async fn retrain_link<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<(), Error> {
         let p = self.exp()?;
         if !p.port_type().is_downstream_port() {
             return Err(Error::Unsupported(Unsupported::NotBridge));
@@ -495,7 +492,7 @@ impl<C: PciConfig> Device<C> {
     /// after a reset of the link below (secondary bus reset, DPC,
     /// slot power-on), wait for the link (when the port reports it),
     /// then [`Timeouts::link_settle`], then for `child` to answer.
-    pub async fn wait_for_secondary_bus<H: Hal + ?Sized, D: PciConfig>(
+    pub async fn wait_for_secondary_bus<H: Sleep + Diag + ?Sized, D: PciConfig>(
         &self,
         hal: &H,
         child: &Device<D>,
@@ -515,7 +512,7 @@ impl<C: PciConfig> Device<C> {
     /// `pci_bridge_secondary_bus_reset()` on this bridge: pulse
     /// `BUS_RESET` for [`Timeouts::bus_reset`]. Follow with
     /// [`wait_for_secondary_bus`](Self::wait_for_secondary_bus).
-    pub async fn secondary_bus_reset<H: Hal + ?Sized>(&self, hal: &H) {
+    pub async fn secondary_bus_reset<H: Sleep + Diag + ?Sized>(&self, hal: &H) {
         crate::bridge::reset_secondary_bus(hal, &self.cfg, self.timeouts.bus_reset).await;
     }
 
@@ -588,7 +585,7 @@ impl<C: PciConfig> Device<C> {
         if severity == Severity::Correctable {
             let status = aer.read32(&self.cfg, PCI_ERR_COR_STATUS);
             if status == PCI_ERROR_RESPONSE {
-                return Err(Error::ControllerGone);
+                return Err(Error::Gone);
             }
             return Ok(Report {
                 severity,
@@ -601,7 +598,7 @@ impl<C: PciConfig> Device<C> {
         }
         let status = aer.read32(&self.cfg, PCI_ERR_UNCOR_STATUS);
         if status == PCI_ERROR_RESPONSE {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let mask = aer.read32(&self.cfg, PCI_ERR_UNCOR_MASK);
         let capctl = aer.read32(&self.cfg, PCI_ERR_CAP);
@@ -676,11 +673,11 @@ impl<C: PciConfig> Device<C> {
     /// `aer_irq()`: read and acknowledge the root status, returning the
     /// errors it names (correctable first), or `None` if nothing was
     /// received.
-    pub fn aer_root_poll(&self) -> Result<Option<[Option<RootError>; 2]>, Error> {
+    pub fn take_aer_irq(&self) -> Result<Option<[Option<RootError>; 2]>, Error> {
         let (_, aer) = self.root_aer()?;
         let status = aer.read32(&self.cfg, PCI_ERR_ROOT_STATUS);
         if status == PCI_ERROR_RESPONSE {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let errs = root_errors(status, aer.read32(&self.cfg, PCI_ERR_ROOT_ERR_SRC));
         if errs[0].is_none() {

@@ -11,8 +11,8 @@
 use core::fmt;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::PciId;
 use hw::{DmaBuffer, Mmio, hal::block_on};
+use hw::{PciId, PciKey};
 use xhci::wire::usb::{SetupPacket, descriptor};
 use xhci::wire::{ConfigDescriptor, DeviceDescriptor};
 use xhci::{
@@ -97,7 +97,8 @@ pub fn enumerate_device(ctx: &mut Ctx) -> Result {
     };
     let regs = bar0(&func)?;
     let hci_version = (regs.read32(0) >> 16) as u16;
-    let cfg = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf), hci_version);
+    let key = PciKey::read_from(&FunctionConfig::new(&ctx.cfg, func.bdf));
+    let cfg = Config::for_pci(key, hci_version).ok_or_else(|| err("xhci: no Config"))?;
     let quirks = cfg.quirks;
     let ctrl = Controller::new(regs, cfg).map_err(err)?;
     let caps = ctrl.capabilities();

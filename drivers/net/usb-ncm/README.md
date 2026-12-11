@@ -12,10 +12,10 @@ atomics. Dependencies: `pure-hw` and `pure-usb` only.
 | Wire (`wire/`) | NTH16/NTH32, NDP16/NDP32 headers and datagram pointer entries (encode/decode, both formats in one shape); the NTB parameter structure (GET_NTB_PARAMETERS reply, with Linux's zero-filled short reply) and the NTB input size; CDC functional descriptors (header, union, Ethernet, NCM) and `cdc_parse_cdc_header` (garbage skipping, first-union-wins, duplicate header/Ethernet/MDLM → error); class request codes and SETUP builders; notifications (NETWORK_CONNECTION, CONNECTION_SPEED_CHANGE); the `iMACAddress` hex decode (`hex2bin`). |
 | Negotiation (`negotiate.rs`, `ncm.rs`) | `cdc_ncm_bind_common` / `cdc_ncm_init` / `cdc_ncm_setup` in Linux's order: SET_INTERFACE(data, 1) then (data, 0) unless `AVOID_ALTSETTING_TOGGLE`, GET_NTB_PARAMETERS (required), SET_CRC_MODE(off) when `NCAP_CRC_MODE`, SET_NTB_FORMAT when NTB32 is offered (32 with `PREFER_NTB32`, falling back to 16 on failure), `wNtbOutMaxDatagrams` fix-up, `max_ndp_size`, the 10 ms settle, SET_INTERFACE(data, 1), `cdc_ncm_find_endpoints` (data then control, `maxp != 0`), the MAC string (`usb_string` truncation to 12 characters), `cdc_ncm_update_rxtx_max` (rx clamp, SET_NTB_INPUT_SIZE only on change and failure-tolerant, tx clamp with the "too low" rule, the pad byte, `min_tx_pkt`), `cdc_ncm_fix_modulus`, `cdc_ncm_set_dgram_size` (GET/SET_MAX_DATAGRAM_SIZE when `NCAP_MAX_DATAGRAM_SIZE`), MTU / `max_mtu`, `cdc_ncm_change_mtu`, `cdc_ncm_select_altsetting` (`prefer_mbim`), the union / IAD data-interface rules, `cdc_ncm_update_filter` / `usbnet_cdc_update_filter`. |
 | Quirks (`quirks.rs`) | `cdc_devs[]` (all 22 rows, Linux order) with the six `driver_info`s as data; `FLAG_*` and `CDC_NCM_FLAG_*` bit-compatible `flags!` sets; `Config::for_usb(vid, pid, &intf)`. |
-| Tx (`tx.rs`) | `cdc_ncm_fill_tx_frame` with `cdc_ncm_ndp16`/`32` and `cdc_ncm_align_tail` into a caller-owned DMA buffer: NDP reserved after the NTH (or appended with `NDP_TO_END`), divisor/remainder/alignment padding zeroed, NDP room check with Linux's reserve, "won't fit" drop, NTB-full and max-datagram send reasons, the short-packet rule (pad a large NTB to `tx_max`, else one byte off a packet boundary, else a ZLP with `FLAG_SEND_ZLP`), sequence numbers, statistics. |
+| Tx (`tx.rs`) | `cdc_ncm_fill_tx_frame` with `cdc_ncm_ndp16`/`32` and `cdc_ncm_align_tail` into a caller-owned DMA buffer: NDP reserved after the NTH (or appended with `NDP_TO_END`), divisor/remainder/alignment padding zeroed, NDP room check with Linux's reserve, "won't fit" drop, NTB-full and max-datagram send reasons, the short-packet rule (pad a large NTB to `tx_max`, else one byte off a packet boundary, else `URB_ZERO_PACKET` with `FLAG_SEND_ZLP`: `Ncm::transmit` sets `usb::TransferFlags::ZERO_PACKET`, one transfer, one completion), sequence numbers, statistics. |
 | Rx (`rx.rs`) | `cdc_ncm_rx_fixup` with `cdc_ncm_rx_verify_nth16/32` and `_ndp16/32`: every check and its outcome (reject, skip NDP, end table), the 50-NDP loop bound, the sequence-glitch rule, statistics; yields `(offset, len)` per datagram, no copy. |
 | Status (`status.rs`) | `cdc_ncm_status`: carrier with duplicate suppression, speed change in one packet or split over two (`EVENT_STS_SPLIT`), unexpected notifications. |
-| Recovery (`ncm.rs`) | `After::from_status` (usbnet's `rx_complete`/`tx_complete` classes), `clear_halt` (`EVENT_RX_HALT`/`EVENT_TX_HALT`), throttle + host-side `reset_endpoint` after bus errors, `stop` (cancel), `unbind` (data altsetting 0). |
+| Recovery (`ncm.rs`) | `After::from_status` (usbnet's `rx_complete`/`tx_complete` classes) and `Ncm::recover` under `usb`'s halt-on-error rule: `clear_halt` after a stall (`EVENT_RX_HALT`/`EVENT_TX_HALT`: cancel, CLEAR_FEATURE, host reset), throttle + host-side `reset_endpoint` after transaction errors, `reset_endpoint` alone after babble; `stop` (cancel), `unbind` (data altsetting 0). |
 
 Linux files covered: `drivers/net/usb/cdc_ncm.c` (bind, init, setup,
 rx/tx size handling, `fill_tx_frame`, `rx_fixup`, status, device table),
@@ -37,8 +37,6 @@ Deliberate deviations, each documented where it happens:
 * The tx coalescing timer (400 µs hrtimer, `tx_timer_pending`) is the
   caller's: `Push::Queued { ready }`, `TxAggregator::timer_rearms` and
   `Timeouts::tx_timer` give it the rule and the interval.
-* A ZLP (`URB_ZERO_PACKET`) is sent as a separate zero-length bulk OUT
-  transfer: `usb::Transfer` has no zero-packet flag.
 * The first tx clamp uses `max_datagram_size = 0`, as Linux's does
   (`cdc_ncm_setup` sets the datagram size after it); this is Linux's
   behaviour, kept on purpose.
@@ -50,14 +48,14 @@ src/lib.rs        crate docs: layers, ownership, concurrency, waiting, Lifecycle
 src/wire/         ntb.rs params.rs cdc.rs   (pure codecs)
 src/negotiate.rs  Limits::LINUX and the negotiation arithmetic
 src/quirks.rs     cdc_devs[], InfoFlags, NcmFlags, DriverInfo
-src/ctrl.rs       Config { usb, timeouts: Timeouts::LINUX, limits, info, flags, .. }, Config::for_usb
-src/ncm.rs        Binding::probe, Ncm::bind and the control path, data-path submit calls, After
+src/ctrl.rs       Config { usb, timeouts: Timeouts::LINUX, limits, info, flags, .. }, Config::for_usb, Params (flags resolved)
+src/ncm.rs        Binding::detect, Ncm::bind and the control path, data-path submit calls, After, Ncm::recover
 src/tx.rs         TxAggregator (sync)
 src/rx.rs         RxParser, Datagrams (sync)
 src/status.rs     LinkState (sync)
-src/error.rs      Error { Timeout { waiting_for: Wait, .. }, ControllerGone, Invalid(Invalid), Unsupported, .. }
+src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault (Disconnected, Transfer, Bind, Usb); ErrorExt
 src/proofs.rs     Kani harnesses
-tests/            ncm (scenarios), properties; common/mod.rs: world/world_with/bring_up, Net
+tests/            ncm (scenarios), properties, send (Send + future sizes); common/mod.rs: world/world_with/bring_up, fast, Net
 benches/          criterion data path against hw::NopHal + HostDma
 ```
 
@@ -77,22 +75,49 @@ There is no PCI identity: `Config::for_usb(vendor, product, &intf)` is
 the analogue of `for_pci`, keyed as Linux's `cdc_devs[]` is, and `None`
 where the table does not bind.
 
+### Execution model
+
+* Bounds: the data path (`submit_rx`, `submit_status`, `transmit`,
+  `RxParser::receive`, `LinkState::receive`) takes `B: hw::Barrier`; the
+  control path takes `H: Sleep + Barrier + Diag` (what `usb`'s control
+  messages need). The crate holds no `Mmio` or `DmaBuffer` type of its
+  own: per-call buffers are generic `D: DmaBuffer`, and nothing is kept by
+  value, so there is no `into_buffers`.
+* No interrupt registers of its own (the function's events are host
+  completions), so no `IrqHandle`/`take_irq`: the notification endpoint is
+  read with `submit_status` and decoded by `LinkState::receive`.
+* No lifecycle `State`: an `Ncm` exists only once `bind` returns and the
+  data path is the caller's values, so there is nothing for `staged!` to
+  name. Ignored results where Linux ignores them (the first altsetting
+  toggle, SET_CRC_MODE, SET_NTB_INPUT_SIZE, GET/SET_MAX_DATAGRAM_SIZE,
+  the packet filter) go through `hw::ignore` (an `Event::Ignored`).
+* Quirks: `Config.info` and `Config.flags` (Linux's table and
+  `drvflags`) are resolved once at bind into `ctrl::Params`
+  (`toggle_altsetting`, `preferred_format`, `ndp_to_end`, `zero_packet`,
+  `link_intr`, `filter`), kept in `Ncm::params`; code reads the values,
+  the flags stay for display. Nothing is discovered at run time, so there
+  is no `Detected`.
+* The control futures are `Send` when the caller's types are
+  (`tests/send.rs`, over `NopHal`, `HostDma` and a do-nothing host).
+  Sizes (`size_of_val`, x86_64, that host): `Ncm::bind` 1032 bytes,
+  `change_mtu` 408, `recover` 424, `unbind` 624.
+
 ## Verification
 
 | Component | Tier | How |
 |-----------|------|-----|
 | `wire::ntb` | T0 T1 T3 | proptests: NTH/NDP/DPE round trips per format, decoder totality on arbitrary bytes and offsets, `align_pad` against a model; Kani: `nth_roundtrip`, `ndp_and_dpe_roundtrip`, `ndp_frames_formula`, `align_pad_bounds` |
 | `wire::params` | T0 T1 T3 | proptests: round trip, short reply zero-fill, input size forms; Kani: `ntb_parameters_roundtrip` |
-| `wire::cdc` | T0 T1 T3 | unit tests (NCM function, garbage, duplicates, truncation, wrong lengths); proptests: header-walk totality, MAC decode against `u8::from_str_radix`, notification round trip; Kani: `cdc_header_total`, `parse_mac_total` |
+| `wire::cdc` | T0 T1 T3 | unit tests (NCM function, garbage, duplicates, truncation, wrong lengths); the descriptor walk is `usb::DescriptorHeaders` in CDC mode (its own proptests and Kani harness are in `pure-usb`); proptests: header-walk totality, `cdc_header_walk_matches_linux` (garbage and truncation against a transcription of `cdc_parse_cdc_header`'s loop), MAC decode against `u8::from_str_radix`, notification round trip; Kani: `cdc_header_total`, `parse_mac_total` |
 | `negotiate` | T0 T1 T3 | unit tests with Linux's numbers; proptests: rx/tx clamp bounds, pad and `min_tx_pkt`, `fix_modulus` remainder identity; Kani: `check_rx_max_bounds`, `check_tx_max_bounds`, `fix_modulus_sane`, `tx_datagrams_and_ndp_size` |
-| `quirks` | T0 T1 | table size, order and matching against `cdc_ncm.c`, bit values |
+| `quirks`, `ctrl::Params` | T0 T1 T3 | table size, order and matching against `cdc_ncm.c`, bit values; Kani: `params_resolve` (every flag word resolves to exactly its values) |
 | `tx` | T0 T1 T2 T3 | unit tests of Linux's byte layout (offsets, NDP, padding, short-packet byte, ZLP, `NDP_TO_END`, drop); proptest `tx_into_rx_round_trip` (random device parameters and frames: every queued frame comes back in order, NTBs within `tx_max`, payload on the divisor/remainder boundary, short-packet rule); scenarios; Kani: `tx_push_finish_in_bounds` |
 | `rx` | T0 T1 T2 T3 | unit tests of each check; proptests `rx_matches_linux_on_structured_ntbs` and `rx_matches_linux_on_bytes` against a line-by-line transcription of `cdc_ncm_rx_fixup` (a one-character mutation of the parser is caught); scenarios with every corruption the model can inject; Kani: `rx_verify_nth_total`, `rx_datagrams_in_bounds` |
 | `status` | T0 T1 T2 T3 | unit test; scenarios (connect, speed, split speed change); Kani: `status_decode` |
-| `ncm` (bind, control path) | T0 T2 | 18 scenarios against the model: Linux's request order, NTB32, NTB16-only devices, odd parameters (`dwNtbInMaxSize` below 2048 with SET_NTB_INPUT_SIZE refused, `dwNtbOutMaxSize` 2048, divisor 32 remainder 6, bad alignment, 8 datagrams, `wMaxSegmentSize` 9000), soft failures (format and input size stalls), hard failures (GET_NTB_PARAMETERS stall, refused data altsetting, missing union with and without IAD, bad MAC, no notification endpoint), link notifications, aggregation by count and by size, `NDP_TO_END` at SuperSpeed, oversized frames, malformed rx NTBs, bulk IN/OUT stalls with CLEAR_HALT, transaction errors with throttle and endpoint reset, unplug, vanished host, packet filter, MTU, unbind, sysfs-style `update_rxtx_max`; proptest `frames_through_the_model` (random frame sequences, NTB16/32, NDP placement, divisor and remainder: tx → model → loopback → rx) |
+| `ncm` (bind, control path) | T0 T2 | 19 scenarios against the model: Linux's request order, NTB32, NTB16-only devices, odd parameters (`dwNtbInMaxSize` below 2048 with SET_NTB_INPUT_SIZE refused, `dwNtbOutMaxSize` 2048, divisor 32 remainder 6, bad alignment, 8 datagrams, `wMaxSegmentSize` 9000), soft failures (format and input size stalls), hard failures (GET_NTB_PARAMETERS stall, refused data altsetting, missing union with and without IAD, bad MAC, no notification endpoint), link notifications, aggregation by count and by size, `NDP_TO_END` at SuperSpeed, `FLAG_SEND_ZLP` with `URB_ZERO_PACKET` (the function sees the NTB and one zero-length packet, the host one completion), oversized frames, malformed rx NTBs, bulk IN/OUT stalls with CLEAR_HALT, transaction errors through `Ncm::recover` (throttle and endpoint reset), unplug, vanished host, packet filter, MTU, unbind, sysfs-style `update_rxtx_max`; proptest `frames_through_the_model` (random frame sequences, NTB16/32, NDP placement, divisor and remainder: tx → model → loopback → rx) |
 
-Counts: 34 unit tests (14 of them proptests), 22 integration tests (18
-scenarios, 4 properties); all pass under `cargo nextest run -p
+Counts: 35 unit tests (15 of them proptests), 24 integration tests (19
+scenarios, 4 properties, 1 `Send` check); all pass under `cargo nextest run -p
 pure-usb-ncm`. The model's independent checks of host NTBs (alignment,
 remainder, datagram limit, sequence) report nothing in any scenario or
 property run, which cross-checks Linux's alignment arithmetic against the
@@ -101,7 +126,7 @@ NCM specification's statement of it.
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean, builds for
 `wasm32-unknown-unknown` and `x86_64-unknown-none`.
 
-Kani (`scripts/kani.sh -p pure-usb-ncm`): 15 harnesses in `src/proofs.rs`, all verified (listed in the table above). The longest take about 98 s (`rx_datagrams_in_bounds`, `cdc_header_total`, run on a 24-byte NTB16 with its NDP at offset 12 and a 6-byte descriptor walk respectively: wider symbolic buffers and symbolic NDP offsets ran past 6 minutes, so chains, other offsets and longer blobs are covered by the `rx_matches_linux_*` and `cdc_header_total` proptests) and `tx_push_finish_in_bounds` about 36 s; the rest finish in under 8 s.
+Kani (`scripts/kani.sh -p pure-usb-ncm`): 16 harnesses in `src/proofs.rs`, all verified (listed in the table above). The longest take about 5.5 min, 2 min and 1 min (run in parallel; `rx_datagrams_in_bounds`, `cdc_header_total`, run on a 24-byte NTB16 with its NDP at offset 12 and a 6-byte descriptor walk respectively: wider symbolic buffers and symbolic NDP offsets ran past 6 minutes, so chains, other offsets and longer blobs are covered by the `rx_matches_linux_*` and `cdc_header_total` proptests) and `tx_push_finish_in_bounds`; `cdc_header_total` now runs through `usb::DescriptorHeaders`, which made it slower); the rest finish in under 20 s.
 
 The model (`pure-usb-model::ncm::NcmFunction`, a `ClassFunction`) is
 written from NCM 1.0 / CDC 1.2 / ECM 1.2: an IAD (optional), the
@@ -151,7 +176,7 @@ run to run. The per-transfer cost of the host underneath is
 ```text
 config  = enumerate::configure(&mut host, hal, &usb, &mut dev, &mut scratch).await?
 cfg     = Config::for_usb(vid, pid, &comm_intf)?            // cdc_devs[]
-binding = Binding::probe(&cfg, &config, &DmaBytes(&scratch))?
+binding = Binding::detect(&cfg, &config)?                 // from config.raw()
 ncm     = Ncm::bind(&mut host, hal, &cfg, &mut dev, &config, &binding, &mut alts, &mut scratch).await?
 ncm.set_packet_filter(&mut host, hal, &cfg, &dev, Ncm::packet_filter(false, false)).await?
 tx = ncm.tx_aggregator(&cfg)?; rx = ncm.rx_parser(&cfg); link = ncm.link_state();
@@ -162,7 +187,11 @@ xmit:  match tx.push(&mut ntb_buf, frame) { Queued{ready:false} => arm Timeouts:
          Full => finish + transmit, push again,  Dropped => tx_dropped++ }
 rx:    for d in rx.receive(hal, &rx_buf, c.transferred)? { deliver rx_buf[d.offset..][..d.len] }
 irq:   link.receive(hal, &notify_buf, c.transferred) -> Carrier / Speed
-error: After::from_status(&c.status): Resubmit | ClearHalt -> ncm.clear_halt | Throttle -> sleep, ncm.reset_endpoint | Stop
+poll:  loop { p = host.poll(hal); take every completion (take_completion per endpoint);
+         if p != Polled::Backpressure { break } }   // a full host queue: drain, poll again
+error: a = After::from_status(&c.status); if a == Stop { stop } else { ncm.recover(.., ep, a).await?; resubmit }
+       // usb's halt-on-error rule: stall -> clear_halt, transaction error -> throttle + reset_endpoint,
+       // babble -> reset_endpoint; the transfers queued behind the failed one then resume
 ```
 
 ## Known gaps

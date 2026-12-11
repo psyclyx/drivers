@@ -17,10 +17,10 @@ same code drives the model under `wasmtime`
 
 | Implemented | Where |
 |-------------|-------|
-| Registers with Linux names: data / command-status offsets (`I8042_DATA_REG`, `I8042_COMMAND_REG`), `I8042_STR_*` and `I8042_CTR_*` as `bitfield!` types, `I8042_CTL_TIMEOUT`, `I8042_BUFFER_SIZE`, `I8042_NUM_MUX_PORTS` | `regs.rs` |
+| Registers with Linux names (`hw::regs!` map `I8042`: `I8042_DATA`, `I8042_STATUS`, `I8042_COMMAND`, which the model imports): data / command-status offsets (`I8042_DATA_REG`, `I8042_COMMAND_REG`), `I8042_STR_*` and `I8042_CTR_*` as `bitfield!` types, `I8042_CTL_TIMEOUT`, `I8042_BUFFER_SIZE`, `I8042_NUM_MUX_PORTS` | `regs.rs` |
 | The command word (`opcode \| params << 12 \| results << 8`) with every `I8042_CMD_*`, `ATKBD_CMD_*`, `PSMOUSE_CMD_*`; the `ATKBD_RET_*` / `PSMOUSE_RET_*` bytes; `atkbd_set2_keycode`, `atkbd_set3_keycode`, `atkbd_unxlate_table`, `atkbd_scroll_keys` verbatim; standard / IntelliMouse / Explorer packet decoding and an encoder for models | `wire/` |
-| Controller: `i8042_flush`, `__i8042_command` (with the AUX_LOOP `auxerr` rule and `noloop`), `i8042_controller_check`, `i8042_controller_selftest` (5 retries, 50 ms apart, then give up), `i8042_controller_init` (stable CTR read, keylock, direct mode), `i8042_check_aux` (loopback, AUX_TEST, toggle, polled IRQ test), `i8042_set_mux_mode` / `i8042_check_mux` / `i8042_enable_mux_ports`, port enable/disable, `i8042_controller_reset` (BIOS CTR restored), `i8042_probe`'s ordering; `i8042_handle_data`'s byte classification (MUX port from bits 7:6, MUX errors to `0xfe` + timeout/parity, `notimeout`) as the sync `poll` | `ctrl.rs` |
-| PS/2 protocol: `ps2_do_sendbyte` (NAK retry), `__ps2_command` (ACK, `ps2_adjust_timeout`, `FLAG_CMD`/`FLAG_CMD1`, the 0xaa/0xab id rules), `ps2_sendbyte`, `ps2_drain`, `ps2_handle_ack`/`ps2_handle_response` as `Ps2Dev` | `ps2.rs` |
+| Controller: `i8042_flush`, `__i8042_command` (with the AUX_LOOP `auxerr` rule and `noloop`), `i8042_controller_check`, `i8042_controller_selftest` (5 retries, 50 ms apart, then give up), `i8042_controller_init` (stable CTR read, keylock, direct mode), `i8042_check_aux` (loopback, AUX_TEST, toggle, polled IRQ test), `i8042_set_mux_mode` / `i8042_check_mux` / `i8042_enable_mux_ports`, port enable/disable, `i8042_controller_reset` (BIOS CTR restored), `i8042_probe`'s ordering; `i8042_handle_data`'s byte classification (MUX port from bits 7:6, MUX errors to `0xfe` + timeout/parity, `notimeout`) as `IrqHandle::take_irq` (the register read, no `hal`) + `Controller::on_irq` (classification), or both at once as `poll`; what probing finds is a `Detected` value (present, BIOS direct mode, MUX version), never a change to `Quirks`; every retry count and loop bound is `Config.retries: Retries` with `Retries::LINUX` | `ctrl.rs` |
+| PS/2 protocol: `ps2_do_sendbyte` (NAK retry), `__ps2_command` (ACK, `ps2_adjust_timeout`, `ps2_sendbyte`, `ps2_drain`, `ps2_handle_ack`/`ps2_handle_response` as `Ps2Dev`, with Linux's `PS2_FLAG_*` word as typed state: `Ps2State` (`Idle`, `Ack { then }`, `Response { first }`), `AckMode` (`WAITID`, `PASS_NOACK`), a resend flag and a `Reply` | `ps2.rs` |
 | Keyboard: `atkbd_probe` (GETID, the "ABBA" SETLEDS fallback), `atkbd_select_set`, `atkbd_reset_state`, `atkbd_set_leds`, `atkbd_set_repeat_rate`, `atkbd_activate`/`deactivate`, `atkbd_receive_byte` with translation, `xl_bit` disambiguation, `0xe0`/`0xe1` prefixes, scroll keys, BAT detection | `atkbd.rs` |
 | Mouse: `psmouse_reset`, `psmouse_probe`, `intellimouse_detect`/`im_explorer_detect`, `psmouse_set_rate`/`set_resolution`/`set_scale`, `psmouse_initialize`, `psmouse_activate`/`deactivate`, `psmouse_poll`, `psmouse_receive_byte` (sync loss count, `psmouse_resetafter`, `0xaa 0x00` reconnect) | `psmouse.rs` |
 | `SERIO_QUIRK_*` / `i8042.*` parameters as `hw::flags!` with Linux's bit numbers, `I8042_RESET_*` mode, a sample of the DMI table and its substring lookup | `quirks.rs` |
@@ -37,14 +37,14 @@ same code drives the model under `wasmtime`
 
 ```text
 src/lib.rs      crate docs: layers, ownership, concurrency contract, waiting, Lifecycle, wiring
-src/regs.rs     the two registers, Status and Ctr bitfields, constants
+src/regs.rs     hw::regs! map I8042, Status and Ctr bitfields, constants
 src/wire/       cmd.rs (command words, return bytes), set2.rs (keymaps), mouse.rs (packets): pure
-src/ctrl.rs     Config, Timeouts::LINUX, Controller (sync poll + async control path), Kbd/AuxPort
-src/ps2.rs      Ps2Dev exchange state, command/sendbyte/drain, Ps2Port + Ps2Protocol traits
+src/ctrl.rs     Config, Timeouts::LINUX, Retries::LINUX, Detected, IrqHandle/Irq, Controller (on_irq/poll + async control path), Kbd/AuxPort
+src/ps2.rs      Ps2Dev + Ps2State exchange state, command/sendbyte/drain, Ps2Port + Ps2Protocol traits
 src/atkbd.rs    Keyboard (control) + KbdDecoder (data path)
 src/psmouse.rs  Mouse (control) + MouseDecoder (data path)
 src/quirks.rs   Quirks (flags!), ResetMode, DMI table shape
-src/error.rs    Error, Wait, Invalid, Unsupported
+src/error.rs    hw::errors! vocabulary (Wait, Invalid, Unsupported, Fault), Step labels for hw::ignore
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario tests against pure-i8042-model through pure-sim; proptests
 benches/        criterion data-path benchmark over ArrayMmio
@@ -78,14 +78,15 @@ benches/        criterion data-path benchmark over ArrayMmio
 | `wire::mouse` | T3 | Kani `mouse_packets`: motion within ±255 for every packet, encode→decode identity for every in-range event in all three protocols; proptest `mouse_packet_roundtrip` |
 | `ctrl::classify`, `has_data` | T3 | Kani `classify_routing` over every status × data × MUX state; unit test `classify_matches_handle_data`; proptest `classify_follows_status` |
 | `repeat_rate_param`, `Leds`, `resolution_param`, `rate_param` | T3 | Kani `parameter_encoders` |
+| `Ps2Dev::receive` | T3 | Kani `ps2_receive_total`: every `Ps2State` × `AckMode` × NAK flag × outstanding count ≤ 8 × byte × disposition: in bounds, the count never grows, bytes reach the protocol only from `Idle` or a `PASS_NOACK` ACK wait, an ACK wait ends only on an answer Linux accepts |
 | `KbdDecoder`, `MouseDecoder`, `Ps2Dev` | T1 | Unit tests (set-2 raw, translated with `xl_bit`, Pause, scroll keys, sync loss, reconnect, ACK/NAK/response flow, `ps2_adjust_timeout`); proptest `disabled_decoder_drops` |
 | `Controller` bring-up, keyboard, mouse | T2 | 14 scenario tests: attach touches nothing, flush + self test, `controller_init` register order, BIOS direct mode (raw id `0xab83`), full probe with AUX loopback/toggle/IRQ test and refused MUX handshake, `RESET_ALWAYS`/`NOMUX`/`NOLOOP`/`NOAUX`/`NOKBD`, MUX detection with per-port enables and packets routed as `Port::Mux(0)`, keyboard identify/configure/decode (translated and raw), the no-GETID "ABBA" keyboard, mouse reset/probe/IntelliMouse/Explorer detection and packets, poll routing of both devices and CTR restore, custom register offsets |
-| Fault handling | T2 | 13 fault tests: self test wrong answer (gives up after 6 attempts, 300 ms) vs. never answering (`Timeout`), `IBF` stuck (bounded by `ctl`), `OBF` stuck (no controller), vanished controller (`ControllerGone`, not `Timeout`), AT controller without AUX (stale loopback byte read by AUX_TEST → `NoDevice`, as Linux), inverted loopback (broken loop, IRQ test skipped), `NOLOOP` path, keyboard NAK and silence, mouse error reply and silence, out-of-sync mouse reconnect, no keyboard / no mouse plugged in |
+| Fault handling | T2 | 13 fault tests: self test wrong answer (gives up after 6 attempts, 300 ms) vs. never answering (`Timeout`), `IBF` stuck (bounded by `ctl`), `OBF` stuck (no controller), vanished controller (`Gone`, not `Timeout`), AT controller without AUX (stale loopback byte read by AUX_TEST → `Fault::NoDevice`, as Linux), inverted loopback (broken loop, IRQ test skipped), `NOLOOP` path, keyboard NAK and silence, mouse error reply and silence, out-of-sync mouse reconnect, no keyboard / no mouse plugged in |
 | Model | T2 | 5 model unit tests (self test/CTR, keyboard id and translation, mouse detection sequence, faults and vanish, MUX handshake) |
 | Whole stack | T2+ | `i8042_wasm_demo` under `wasmtime` (probe, keyboard, Explorer mouse, typed keys, a packet, CTR restored) |
 
-Totals: 55 tests (17 unit, 14 bring-up, 13 fault, 6 property, 5 model) and 7
-Kani harnesses (`scripts/kani.sh -p pure-i8042`: 7 of 7 verified). The
+Totals: 56 tests (17 unit, 15 bring-up, 13 fault, 6 property, 5 model) and 8
+Kani harnesses (`scripts/kani.sh -p pure-i8042`: 8 of 8 verified). The
 `no_std`, no-`unsafe`, no-allocation claim is checked by the
 `wasm32-unknown-unknown` and `x86_64-unknown-none` builds.
 
@@ -117,15 +118,34 @@ if p.aux.is_some() { mouse = Mouse::new(); let mut port = ctrl.aux_port(None);
         mouse.reset(..)?; mouse.probe(..)?; mouse.extensions(.., MouseProtocol::Explorer);
         mouse.initialize(..); mouse.activate(..)? }
 IRQ1/IRQ12 or a poll loop:
-  while let Some(b) = ctrl.poll() { match b.port {
+  irq = ctrl.irq_handle()                   // M: Clone; IRQ context holds this
+  while let Some(b) = ctrl.on_irq(irq.take_irq()) { match b.port {   // or ctrl.poll()
     Port::Kbd => kbd.receive_byte(b.rx()),            // KbdEvent::Bat => re-probe
     Port::Aux | Port::Mux(_) => mouse.receive_byte(b.rx()) } }   // MouseRx::Reconnect => re-probe
 shutdown: ctrl.controller_reset(hal, false).await     // BIOS CTR restored
 ```
 
-The full version with every argument is in the `lib.rs` docs. No QEMU
-scenario is wired from this crate; the x86 QEMU harness lives in
-`harness/boot-qemu-x86`.
+The full version with every argument is in the `lib.rs` docs. The QEMU
+scenario is `harness/scenarios/src/i8042.rs` (q35), which reads the
+quiet output buffer through `irq_handle`/`take_irq`/`on_irq`.
+
+### Embedding
+
+* Narrowest bounds: the control path is `async fn` over `H: Sleep + Diag`;
+  `IrqHandle::take_irq`, `Controller::on_irq`/`poll` and the decoders take
+  no environment at all, so an IRQ handler cannot log or sleep by
+  construction. `Ps2Port::read` takes none either.
+* Every bounded wait is labelled (`Wait::{InputBufferEmpty,
+  OutputBufferFull, AuxIrqTest, Ack, Response, Drain}`): an observing
+  `Diag` sees each as `Event::Waited`. Results Linux discards go through
+  `hw::ignore` with a `Step` label. Mouse state changes from the control
+  path (`activate`/`deactivate`) are `Event::Entered` (`MouseState` is
+  `staged!`).
+* The control futures borrow the controller across awaits, so they are
+  `Send` when `M: Sync` (`tests/bringup.rs::control_futures_are_send`).
+  Sizes in a debug build: `Controller::probe` 872 bytes, probe plus
+  keyboard probe and activate 1456 bytes. Poll them with
+  `hw::exec::step` where there is no executor.
 
 ## Known gaps
 

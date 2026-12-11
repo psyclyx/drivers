@@ -1,8 +1,5 @@
 //! Bring-up: BIOS handoff, halt, reset, register programming order, run.
 
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 mod common;
 
 use core::time::Duration;
@@ -105,7 +102,10 @@ fn reset_requires_halted() {
     h.intr.program(false);
     sim.run(h.ctrl.run(&sim, &h.intr, 40_000)).unwrap();
     assert!(!h.ctrl.usbsts().is_set(Usbsts::HCH));
-    assert_eq!(sim.run(h.ctrl.reset(&sim)), Err(Error::NotHalted));
+    assert_eq!(
+        sim.run(h.ctrl.reset(&sim)),
+        Err(Error::Invalid(xhci::Invalid::NotHalted))
+    );
     sim.run(h.ctrl.halt(&sim)).unwrap();
     assert!(h.ctrl.usbsts().is_set(Usbsts::HCH));
 }
@@ -210,26 +210,30 @@ fn stop_resets_to_default_on_quirk() {
 }
 
 #[test]
-fn for_pci_config_reads_id_and_revision() {
-    use hw::PciId;
+fn for_pci_reads_id_and_revision_from_the_key() {
+    use hw::{PciId, PciKey};
     use sim::pci::ConfigBytes;
     use xhci::ctrl::Config;
-    // QEMU's qemu-xhci.
+    // QEMU's qemu-xhci: no PCI quirks; HCIVERSION 1.0 is detected.
     let qemu = ConfigBytes::new()
         .with_id(PciId::new(0x1b36, 0x000d))
         .with_revision(1);
-    let cfg = Config::for_pci_config(&qemu, 0x100);
-    assert_eq!(
-        cfg.quirks,
-        Config::for_pci(PciId::new(0x1b36, 0x000d), 1, 0x100).quirks
-    );
-    // Intel Panther Point: the id-keyed quirks come through the same way.
+    let cfg = Config::for_pci(PciKey::read_from(&qemu), 0x100).unwrap();
+    assert_eq!(cfg.quirks, xhci::Quirks::NONE);
+    // Intel Panther Point: the id-keyed quirks come through the key.
     let pp = ConfigBytes::new()
         .with_id(PciId::new(0x8086, 0x1e31))
         .with_revision(4);
-    assert_eq!(
-        Config::for_pci_config(&pp, 0x100).quirks,
-        Config::for_pci(PciId::new(0x8086, 0x1e31), 4, 0x100).quirks
+    let cfg = Config::for_pci(PciKey::read_from(&pp), 0x100).unwrap();
+    assert!(
+        cfg.quirks
+            .contains(xhci::Quirks::EP_LIMIT_QUIRK | xhci::Quirks::INTEL_HOST)
     );
-    assert!(!Config::for_pci_config(&pp, 0x100).quirks.is_empty());
+    assert_eq!(
+        cfg.quirks,
+        xhci::quirks_for(
+            PciKey::new(PciId::new(0x8086, 0x1e31)).with_revision(4),
+            0x100
+        )
+    );
 }

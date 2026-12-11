@@ -19,7 +19,7 @@ pub mod cap;
 pub mod legacy;
 pub mod modern;
 
-use hw::{Mmio, bitfield};
+use hw::{Mmio, Reg, bitfield};
 
 use crate::error::Error;
 use crate::features::Features;
@@ -60,6 +60,90 @@ bitfield! {
 
 /// `VIRTIO_MSI_NO_VECTOR`.
 pub const MSI_NO_VECTOR: u16 = 0xffff;
+
+/// What one interrupt reported (`vp_interrupt()`, `vm_interrupt()`): the
+/// ISR bits, already read and acknowledged by [`IrqHandle::take_irq`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Irq(pub Isr);
+
+impl Irq {
+    /// Some virtqueue may have used buffers: hand it to each queue's
+    /// `on_interrupt` (`vp_vring_interrupt()`).
+    #[inline]
+    #[must_use]
+    pub const fn queue(self) -> bool {
+        self.0.is_set(Isr::QUEUE)
+    }
+    /// The configuration changed (`vp_config_changed()`): hand it to the
+    /// controller's `on_irq` and the device class's `config_changed`.
+    #[inline]
+    #[must_use]
+    pub const fn config(self) -> bool {
+        self.0.is_set(Isr::CONFIG)
+    }
+    /// Not this device's interrupt (`IRQ_NONE` on a shared line).
+    #[inline]
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        !self.queue() && !self.config()
+    }
+}
+
+/// How a transport reads and acknowledges its interrupt status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IsrAccess {
+    /// One byte that clears on read (the PCI modern ISR structure, legacy
+    /// `VIRTIO_PCI_ISR`).
+    ReadToClear(Reg<Isr>),
+    /// Read a 32-bit status, write the same bits to an acknowledge
+    /// register (virtio-mmio `InterruptStatus`/`InterruptAck`).
+    StatusAck { status: Reg<u32>, ack: Reg<u32> },
+}
+
+/// The interrupt path of a virtio device: a register handle and nothing
+/// else, so it can live in the caller's interrupt context apart from the
+/// [`Controller`](crate::ctrl::Controller) and the queues. It takes no
+/// `hal`: it cannot sleep, log or format.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    mmio: M,
+    access: IsrAccess,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// A read-to-clear ISR byte at `reg` of `mmio`.
+    pub(crate) const fn read_to_clear(mmio: M, reg: Reg<Isr>) -> Self {
+        Self {
+            mmio,
+            access: IsrAccess::ReadToClear(reg),
+        }
+    }
+    /// A status register acknowledged by writing its bits to `ack`.
+    pub(crate) const fn status_ack(mmio: M, status: Reg<u32>, ack: Reg<u32>) -> Self {
+        Self {
+            mmio,
+            access: IsrAccess::StatusAck { status, ack },
+        }
+    }
+    /// Read and acknowledge the interrupt status (the `ioread8(isr)` of
+    /// `vp_interrupt()`; `vm_interrupt()`'s `readl` then `writel`): one
+    /// read on PCI, a read and a write on virtio-mmio.
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        match self.access {
+            IsrAccess::ReadToClear(reg) => Irq(self.mmio.read(reg)),
+            IsrAccess::StatusAck { status, ack } => {
+                let s = self.mmio.read(status);
+                self.mmio.write(ack, s);
+                Irq(Isr(s as u8))
+            }
+        }
+    }
+    /// The register window.
+    pub fn mmio(&self) -> &M {
+        &self.mmio
+    }
+}
 
 /// Which register interface a transport speaks. The lifecycle in
 /// [`crate::ctrl::Controller`] consults it only where the interfaces
@@ -186,8 +270,9 @@ pub trait Transport {
     fn set_queue_vector(&self, index: u16, vector: u16) -> u16;
     /// Write the configuration-change vector and read it back.
     fn set_config_vector(&self, vector: u16) -> u16;
-    /// Read (and clear) the ISR byte.
-    fn isr(&self) -> Isr;
+    /// The interrupt-side handle: a clone of the window holding the ISR
+    /// byte (or virtio-mmio `InterruptStatus`/`InterruptAck`).
+    fn irq_handle(&self) -> IrqHandle<Self::Mmio>;
 
     /// `config_generation` (0 on legacy, which has none).
     fn config_generation(&self) -> u8;

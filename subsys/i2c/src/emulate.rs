@@ -10,7 +10,7 @@
 //! [`Data`]), so both are proved on their own; [`Emulated`] is the glue
 //! that makes any [`I2c`] an [`Smbus`].
 
-use hw::Hal;
+use hw::{Diag, Sleep};
 
 use crate::bus::{Adapter, I2c, Smbus, SmbusError};
 use crate::error::ErrorKind;
@@ -224,7 +224,7 @@ impl<B: I2c> Adapter for Emulated<B> {
 }
 
 impl<B: I2c> Smbus for Emulated<B> {
-    async fn smbus_xfer<H: Hal + ?Sized>(
+    async fn smbus_xfer<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         xfer: &Xfer,
@@ -267,7 +267,7 @@ impl<B: I2c> Smbus for Emulated<B> {
 
 impl<B: I2c> I2c for Emulated<B> {
     #[inline]
-    fn transfer<H: Hal + ?Sized>(
+    fn transfer<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         msgs: &mut [Msg<'_>],

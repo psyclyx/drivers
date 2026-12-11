@@ -10,7 +10,7 @@ use common::*;
 use i2c::smbus::msg_pec;
 use i2c::{Addr, BusError, Client, Emulated, ErrorKind, I2c, Msg, MsgFlags};
 use i2c_designware::regs::{IC_CON, IC_DATA_CMD, IC_TAR};
-use i2c_designware::{Error, Invalid, Irq, Progress};
+use i2c_designware::{Error, Fault, Invalid, Irq, Progress};
 use i2c_designware_model::{DesignWareModel, ModelConfig};
 use i2c_model::{BusEvent, Eeprom};
 
@@ -134,7 +134,7 @@ fn block_eeprom(cmd: u8, payload: &[u8], extra: &[u8]) -> Eeprom {
 fn smbus_block_read_uses_recv_len() {
     let payload = [0x11, 0x22, 0x33, 0x44, 0x55];
     let model = DesignWareModel::new(small_fifo()).with(EEPROM, block_eeprom(0x20, &payload, &[]));
-    let (sim, mut dw) = world_with(model, &cfg());
+    let (sim, mut dw) = world_with(model, cfg());
     bring_up(&sim, &mut dw);
     let mut out = [0u8; 32];
     let n = sim
@@ -149,7 +149,7 @@ fn smbus_block_read_uses_recv_len() {
     // A full 32-byte block through an 8-deep FIFO.
     let big: Vec<u8> = (0..32).collect();
     let model = DesignWareModel::new(small_fifo()).with(EEPROM, block_eeprom(0x60, &big, &[]));
-    let (sim, mut dw) = world_with(model, &cfg());
+    let (sim, mut dw) = world_with(model, cfg());
     bring_up(&sim, &mut dw);
     let n = sim
         .run(Client::new(EEPROM).read_block_data(&mut Emulated(&mut dw), &sim, 0x60, &mut out))
@@ -166,7 +166,7 @@ fn smbus_block_read_with_pec() {
     let pec = msg_pec(partial, EEPROM.wire_byte(true), &frame);
     let model = DesignWareModel::new(ModelConfig::default())
         .with(EEPROM, block_eeprom(0x20, &payload, &[pec]));
-    let (sim, mut dw) = world_with(model, &cfg());
+    let (sim, mut dw) = world_with(model, cfg());
     bring_up(&sim, &mut dw);
     let c = Client::new(EEPROM).with_pec(true);
     let mut out = [0u8; 32];
@@ -184,7 +184,7 @@ fn invalid_block_count_reads_one_byte_like_linux() {
     e.data[0x70] = 0;
     e.data[0x71] = 0x99;
     let model = DesignWareModel::new(ModelConfig::default()).with(EEPROM, e);
-    let (sim, mut dw) = world_with(model, &cfg());
+    let (sim, mut dw) = world_with(model, cfg());
     bring_up(&sim, &mut dw);
     let mut out = [0u8; 32];
     let n = sim
@@ -195,7 +195,7 @@ fn invalid_block_count_reads_one_byte_like_linux() {
     let mut e = eeprom();
     e.data[0x70] = 20;
     let model = DesignWareModel::new(ModelConfig::default()).with(EEPROM, e);
-    let (sim, mut dw) = world_with(model, &cfg());
+    let (sim, mut dw) = world_with(model, cfg());
     bring_up(&sim, &mut dw);
     let mut short = [0u8; 8];
     let r = sim.run(dw.transfer(
@@ -205,8 +205,8 @@ fn invalid_block_count_reads_one_byte_like_linux() {
             Msg::read(EEPROM, &mut short).with_flags(MsgFlags::RECV_LEN),
         ],
     ));
-    assert_eq!(r, Err(Error::BlockOverflow { len: 21 }));
-    assert_eq!(r.unwrap_err().kind(), ErrorKind::Overflow);
+    assert_eq!(r, Err(Error::Device(Fault::BlockOverflow { len: 21 })));
+    assert_eq!(r.unwrap_err().bus_kind(), ErrorKind::Overflow);
     sim.with_device(|d, _| {
         assert!(!d.is_master_active());
         assert!(matches!(d.bus().events().last(), Some(BusEvent::Stop)));
@@ -217,7 +217,7 @@ fn invalid_block_count_reads_one_byte_like_linux() {
 fn ten_bit_address() {
     let ten = Addr::ten(0x2a5).unwrap();
     let model = DesignWareModel::new(ModelConfig::default()).with(ten, eeprom());
-    let (sim, mut dw) = world_with(model, &cfg());
+    let (sim, mut dw) = world_with(model, cfg());
     bring_up(&sim, &mut dw);
     let mut out = [0u8; 3];
     sim.run(Client::new(ten).write_read(&mut dw, &sim, &[0x05], &mut out))
@@ -229,7 +229,7 @@ fn ten_bit_address() {
     // Back to 7-bit: IC_CON's 10-bit bit cleared again.
     let mut b = [0u8; 1];
     let r = sim.run(Client::new(EEPROM).recv(&mut dw, &sim, &mut b));
-    assert_eq!(r.unwrap_err().kind(), ErrorKind::NoAck);
+    assert_eq!(r.unwrap_err().bus_kind(), ErrorKind::NoAck);
     let t = sim.trace();
     let cons = writes(&t, IC_CON.offset);
     assert_eq!(cons.last().unwrap().1 & 1 << 4, 0);
@@ -290,7 +290,7 @@ fn consecutive_writes_get_a_restart() {
     // Without that ability the transaction is refused before the bus.
     let mut c = cfg();
     c.emptyfifo_hold_master = false;
-    let (sim, mut dw) = world_with(DesignWareModel::new(ModelConfig::default()), &c);
+    let (sim, mut dw) = world_with(DesignWareModel::new(ModelConfig::default()), c);
     bring_up(&sim, &mut dw);
     let r = sim.run(dw.transfer(
         &sim,
@@ -338,6 +338,8 @@ fn interrupt_driven_split_api() {
     let mut out = [0u8; 16];
     let mut msgs = [Msg::write(EEPROM, &[0x20]), Msg::read(EEPROM, &mut out)];
     sim.run(dw.begin(&sim, &msgs)).unwrap();
+    // The interrupt context holds only the register handle.
+    let irq = dw.irq_handle();
     let mut irqs = 0;
     loop {
         sim.advance(us(5));
@@ -345,10 +347,11 @@ fn interrupt_driven_split_api() {
             continue;
         }
         irqs += 1;
-        match dw.isr(&mut msgs) {
-            Irq::Handled(Progress::Done) => break,
-            Irq::Handled(Progress::Pending) => {}
-            other => panic!("{other:?}"),
+        let i = irq.take_irq();
+        assert_ne!(i, Irq::None);
+        assert!(!sim.irq_asserted(), "take_irq silences the line");
+        if dw.on_irq(i, &mut msgs) == Progress::Done {
+            break;
         }
         assert!(irqs < 100);
     }
@@ -367,10 +370,7 @@ fn interrupt_driven_split_api() {
 fn intr_mask_quirk_still_transfers() {
     let mut c = cfg();
     c.board.flags |= i2c_designware::Flags::INTR_MASK;
-    let (sim, mut dw) = world_with(
-        DesignWareModel::new(small_fifo()).with(EEPROM, eeprom()),
-        &c,
-    );
+    let (sim, mut dw) = world_with(DesignWareModel::new(small_fifo()).with(EEPROM, eeprom()), c);
     bring_up(&sim, &mut dw);
     let mut out = [0u8; 20];
     sim.run(Client::new(EEPROM).write_read(&mut dw, &sim, &[0], &mut out))

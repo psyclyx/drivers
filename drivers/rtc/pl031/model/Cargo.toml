@@ -18,6 +18,7 @@ model-of = "pure-pl031"
 hw.workspace = true
 sim.workspace = true
 pl031.workspace = true
+rtc.workspace = true
 
 [lints]
 workspace = true

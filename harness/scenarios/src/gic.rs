@@ -28,7 +28,7 @@ use gic::{
 use hal_baremetal::VolatileMmio;
 use hw::Mmio;
 use hw::hal::block_on;
-use hw::wait::wait_for;
+use hw::wait::{self, Bound};
 
 use crate::arm_timer;
 use crate::ctx::Ctx;
@@ -160,16 +160,8 @@ fn isr_irq() -> bool {
 
 /// Poll `ack` for up to 100 ms.
 fn wait_ack<T>(ctx: &Ctx, mut ack: impl FnMut() -> Option<T>) -> Option<T> {
-    block_on(
-        wait_for(
-            &ctx.hal,
-            Duration::from_millis(100),
-            Duration::from_micros(10),
-            &mut ack,
-        ),
-        || {},
-    )
-    .ok()
+    let bound = Bound::new(Duration::from_millis(100), Duration::from_micros(10));
+    block_on(wait::until(&ctx.hal, Delivered, bound, &mut ack), || {}).ok()
 }
 
 /// Bring the GIC up and take three interrupts.
@@ -269,7 +261,7 @@ fn gicv3(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
     );
     ensure!(dt >= Duration::from_millis(1), "delivered early: {dt:?}");
     ensure!(rd.is_active(TIMER_PPI) == Ok(true), "not active after IAR");
-    ensure!(timer.handle_irq(), "timer handler: not ours");
+    ensure!(timer.take_irq(), "timer handler: not ours");
     cpu.eoi(intid);
     ensure!(
         rd.is_active(TIMER_PPI) == Ok(false),
@@ -324,7 +316,9 @@ fn gicv3(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
     if let Err(e) = block_on(rd.mask(hal, TIMER_PPI), || {}) {
         fail!("mask PPI: {e}");
     }
-    ensure!(rd.disable(SGI).is_ok(), "SGI disable");
+    // The sync half alone: the SGI is masked once RWP clears, which this
+    // scenario does not need to wait for.
+    ensure!(rd.mask_nowait(SGI).map(drop).is_ok(), "SGI mask");
     ensure!(cpu.pending().is_none(), "left something pending");
     Ok(())
 }
@@ -365,7 +359,7 @@ fn gicv2(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
         fail!("no interrupt within 100 ms");
     };
     ensure!(a.intid == TIMER_PPI, "acknowledged INTID {}", a.intid);
-    ensure!(timer.handle_irq(), "timer handler: not ours");
+    ensure!(timer.take_irq(), "timer handler: not ours");
     cpu.eoi(a);
     timer.shutdown();
     println!(
@@ -391,7 +385,17 @@ fn gicv2(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
     cpu.eoi(a);
     println!("  SGI {SGI} and SPI {SOFT_SPI} delivered");
     for i in [TIMER_PPI, SGI, SOFT_SPI] {
-        let _ = dist.disable(i);
+        let _ = dist.mask(i);
     }
     Ok(())
+}
+
+/// What the scenario waits for: an interrupt to reach the CPU interface.
+#[derive(Clone, Copy)]
+struct Delivered;
+impl hw::Label for Delivered {
+    const DEVICE: &'static str = gic::DEVICE;
+    fn name(&self) -> &'static str {
+        "Delivered"
+    }
 }

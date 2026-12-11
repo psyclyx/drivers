@@ -7,7 +7,8 @@
 use crate::bind::{AirMode, isoc_alt};
 use crate::quirks::{BtUsbFlags, DeviceIds, InterfaceIds, Match, Params, ath3012_binds, binding};
 use crate::reasm::{Fed, Reassembler};
-use crate::setup::csr_is_fake;
+use crate::setup::{CSR_CLONE_CLEAR, CSR_CLONE_SET, csr_detected, csr_is_fake};
+use bt_hci::Quirks;
 use bt_hci::wire::PacketType;
 use bt_hci::wire::rp::LocalVersion;
 
@@ -190,4 +191,16 @@ fn csr_rule() {
     if v.manufacturer != 10 || v.hci_rev != v.lmp_subver {
         assert!(csr_is_fake(&v, kani::any()));
     }
+}
+
+/// The CSR clone test's findings, applied over any configured quirk set:
+/// a clone gains every workaround and loses the 1.1-era quirks; a real
+/// CSR chip keeps the table's quirks unchanged.
+#[kani::proof]
+fn csr_detected_applies() {
+    let q = Quirks(kani::any());
+    let fake = csr_detected(true).apply(q);
+    assert!(fake.contains(CSR_CLONE_SET) && !fake.intersects(CSR_CLONE_CLEAR));
+    assert!(fake.contains(q.without(CSR_CLONE_CLEAR)));
+    assert_eq!(csr_detected(false).apply(q), q);
 }

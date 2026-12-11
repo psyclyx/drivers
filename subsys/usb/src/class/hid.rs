@@ -14,12 +14,12 @@
 //! for it, as firmware does. A stall on either request is ignored
 //! (`hid_set_idle`'s result is ignored in Linux too).
 
-use hw::{ByteSource, Hal, Segment, log};
+use hw::{Barrier, ByteSource, Diag, Segment, Sleep, log};
 
 use crate::config::Configuration;
 use crate::ctrl::Config;
 use crate::enumerate::{Device, control_msg};
-use crate::error::{Result, Wait};
+use crate::error::{ErrorExt, Result, Wait};
 use crate::host::{HostController, Transfer, TransferError};
 use crate::wire::ch9::{EndpointDescriptor, class};
 use crate::wire::hid::{self as hidwire, KeyEvents, KeyboardReport, boot};
@@ -93,7 +93,7 @@ impl BootInterface {
 
     /// Ask for the boot protocol and an idle rate of 0 (report only on
     /// change). Stalls are ignored; a vanished device is an error.
-    pub async fn start<HC: HostController, H: Hal>(
+    pub async fn start<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -120,7 +120,7 @@ impl BootInterface {
                 Err(e) => log!(
                     hal,
                     Debug,
-                    "usb-hid: interface {} request {:#x}: {e}",
+                    "interface {} request {:#x}: {e}",
                     self.interface,
                     setup.request
                 ),
@@ -133,7 +133,7 @@ impl BootInterface {
     /// Queue the report transfer into `buf` (at least `report_len`
     /// bytes): `usb_submit_urb(kbd->irq)`. Sync; never waits.
     #[inline]
-    pub fn submit<HC: HostController, H: Hal>(
+    pub fn submit<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -144,17 +144,17 @@ impl BootInterface {
         host.submit(
             hal,
             dev.handle,
-            Transfer {
-                endpoint: self.endpoint.address,
-                data: Segment::new(buf.addr, buf.len.min(self.report_len)),
+            Transfer::new(
+                self.endpoint.address,
+                Segment::new(buf.addr, buf.len.min(self.report_len)),
                 token,
-            },
+            ),
         )
     }
 
     /// Set the keyboard LEDs (`usb_kbd_event` → SET_REPORT(output));
     /// `leds` is a [`hidwire::led`] mask written to `iobuf[0]`.
-    pub async fn set_leds<HC: HostController, H: Hal, D: hw::DmaBuffer>(
+    pub async fn set_leds<HC: HostController, H: Sleep + Barrier + Diag, D: hw::DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,

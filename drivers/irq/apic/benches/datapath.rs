@@ -122,7 +122,7 @@ fn bench(c: &mut Criterion) {
 
     let win: &'static ArrayMmio<64> = Box::leak(Box::new(ArrayMmio::new()));
     win.set_word(0x10, 0x0017_0020);
-    let mut io = IoApic::new(win, 0, false).unwrap();
+    let io = IoApic::new(win, 0, false).unwrap();
     c.bench_function("ioapic eoi (register)", |b| {
         b.iter(|| io.eoi(black_box(16), black_box(0x41)).unwrap());
     });

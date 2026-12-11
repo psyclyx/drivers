@@ -1169,11 +1169,18 @@ pub struct EndpointInfo {
     pub extra: Range<usize>,
 }
 
+/// Raw configuration bytes a [`Configuration`] keeps by default.
+pub const RAW_DEFAULT: usize = 512;
+
 /// A fixed-capacity view of a parsed configuration: up to `I` interface
-/// altsettings and `E` endpoints in blob order, plus the notices counted.
-/// Items beyond the capacity are dropped and counted in `overflow`.
+/// altsettings and `E` endpoints in blob order, plus the notices counted,
+/// and the first `R` raw bytes of the blob (Linux keeps the whole blob as
+/// `udev->rawdescriptors[]`), so the class-specific descriptors the
+/// `extra` ranges point at stay readable after the scratch buffer is
+/// reused. Items beyond the capacity are dropped and counted in
+/// `overflow`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Configuration<const I: usize = 8, const E: usize = 16> {
+pub struct Configuration<const I: usize = 8, const E: usize = 16, const R: usize = RAW_DEFAULT> {
     /// The configuration descriptor, fixed up.
     pub desc: ConfigDescriptor,
     /// Class-specific descriptors after the header.
@@ -1188,9 +1195,12 @@ pub struct Configuration<const I: usize = 8, const E: usize = 16> {
     pub notices: u16,
     /// Items that did not fit.
     pub overflow: u16,
+    raw: [u8; R],
+    raw_len: u16,
+    blob_len: u16,
 }
 
-impl<const I: usize, const E: usize> Configuration<I, E> {
+impl<const I: usize, const E: usize, const R: usize> Configuration<I, E, R> {
     /// Parse and collect.
     pub fn parse<B: ByteSource + ?Sized>(
         src: &B,
@@ -1208,8 +1218,17 @@ impl<const I: usize, const E: usize> Configuration<I, E> {
             n_iads: 0,
             notices: 0,
             overflow: 0,
+            raw: [0; R],
+            raw_len: 0,
+            blob_len: 0,
         };
-        for item in ConfigParser::new(src, len, ctx)? {
+        let parser = ConfigParser::new(src, len, ctx)?;
+        let blob = len.min(src.len()).min(usize::from(u16::MAX));
+        let keep = blob.min(R);
+        src.read_into(0, &mut c.raw[..keep]);
+        c.raw_len = keep as u16;
+        c.blob_len = blob as u16;
+        for item in parser {
             match item {
                 ConfigItem::Config { desc, extra } => {
                     c.desc = desc;
@@ -1270,6 +1289,21 @@ impl<const I: usize, const E: usize> Configuration<I, E> {
         Ok(c)
     }
 
+    /// The raw configuration bytes kept (the first `R` of the blob): what
+    /// the `extra` ranges index. Read a class descriptor with
+    /// [`DescriptorHeaders`](crate::wire::ch9::DescriptorHeaders) over it.
+    #[inline]
+    #[must_use]
+    pub fn raw(&self) -> &[u8] {
+        &self.raw[..usize::from(self.raw_len)]
+    }
+    /// Every byte of the parsed blob is in [`raw`](Self::raw) (false when
+    /// the blob was longer than `R`; pick a larger `R` for such devices).
+    #[inline]
+    #[must_use]
+    pub const fn raw_complete(&self) -> bool {
+        self.raw_len == self.blob_len
+    }
     /// The interface altsettings kept, in blob order.
     #[must_use]
     pub fn interfaces(&self) -> &[InterfaceInfo] {
@@ -1310,20 +1344,7 @@ impl<const I: usize, const E: usize> Configuration<I, E> {
     /// bulk IN, bulk OUT, interrupt IN and interrupt OUT endpoints.
     #[must_use]
     pub fn common_endpoints(&self, number: u8, alt: u8) -> CommonEndpoints {
-        let mut c = CommonEndpoints::default();
-        for e in self.endpoints_of(number, alt) {
-            let slot = match (e.desc.kind(), e.desc.is_in()) {
-                (TransferKind::Bulk, true) => &mut c.bulk_in,
-                (TransferKind::Bulk, false) => &mut c.bulk_out,
-                (TransferKind::Interrupt, true) => &mut c.int_in,
-                (TransferKind::Interrupt, false) => &mut c.int_out,
-                _ => continue,
-            };
-            if slot.is_none() {
-                *slot = Some(e.desc);
-            }
-        }
-        c
+        common_endpoints(self.endpoints_of(number, alt).map(|e| &e.desc))
     }
 }
 
@@ -1338,6 +1359,42 @@ pub struct CommonEndpoints {
     pub int_in: Option<EndpointDescriptor>,
     /// First interrupt OUT.
     pub int_out: Option<EndpointDescriptor>,
+}
+
+/// Linux `usb_find_common_endpoints` over any endpoint list (an
+/// altsetting's descriptors in order): the first bulk IN, bulk OUT,
+/// interrupt IN and interrupt OUT.
+pub fn common_endpoints<'a>(
+    endpoints: impl IntoIterator<Item = &'a EndpointDescriptor>,
+) -> CommonEndpoints {
+    let mut c = CommonEndpoints::default();
+    for d in endpoints {
+        let slot = match (d.kind(), d.is_in()) {
+            (TransferKind::Bulk, true) => &mut c.bulk_in,
+            (TransferKind::Bulk, false) => &mut c.bulk_out,
+            (TransferKind::Interrupt, true) => &mut c.int_in,
+            (TransferKind::Interrupt, false) => &mut c.int_out,
+            _ => continue,
+        };
+        if slot.is_none() {
+            *slot = Some(*d);
+        }
+    }
+    c
+}
+
+impl CommonEndpoints {
+    /// Linux `usb_find_common_endpoints` succeeds only when every
+    /// endpoint asked for is present; this is the same test for a bulk
+    /// pair.
+    #[inline]
+    #[must_use]
+    pub const fn bulk_pair(&self) -> Option<(EndpointDescriptor, EndpointDescriptor)> {
+        match (self.bulk_in, self.bulk_out) {
+            (Some(i), Some(o)) => Some((i, o)),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

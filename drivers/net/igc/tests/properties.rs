@@ -4,11 +4,11 @@
 
 use std::collections::VecDeque;
 
+use eth::pause::{FcMode, resolve as resolve_fc};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, NopHal, Segment, Slot};
 use igc::eee::ltr_values;
-use igc::mac::{FcMode, mc_hash, resolve_fc};
-use igc::phy::{AutonegRegs, advertise, autoneg_regs, mii};
+use igc::phy::{AutonegRegs, advertise, autoneg_regs};
 use igc::regs::{rdt, tdt};
 use igc::rx::{Rx, RxOptions, RxQueue};
 use igc::stats::HwStats;
@@ -17,9 +17,13 @@ use igc::wire::rx::{RxStatErr, RxWriteback};
 use igc::wire::tx::{L4Type, TxCmd, TxData, TxDescKind, tx_desc_kind, tx_desc_set_done};
 use proptest::prelude::*;
 
+fn mc_hash(a: [u8; 6], ty: u32) -> u32 {
+    intel_eth::filters::mc_hash(&a, ty, 128)
+}
+
 type H = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
 
-fn txq(count: u32) -> TxQueue<H> {
+fn txq(count: u32) -> TxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>> {
     TxQueue::new(
         HostDma::new(vec![0u8; count as usize * 16], BusAddr(0x10_0000)),
         ArrayMmio::new(),
@@ -29,7 +33,7 @@ fn txq(count: u32) -> TxQueue<H> {
     .unwrap()
 }
 
-fn rxq(count: u32) -> RxQueue<H> {
+fn rxq(count: u32) -> RxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>> {
     RxQueue::new(
         HostDma::new(vec![0u8; count as usize * 16], BusAddr(0x20_0000)),
         ArrayMmio::new(),
@@ -238,15 +242,15 @@ proptest! {
     #[test]
     fn autoneg_regs_keep_foreign_bits(adv: u16, c1000: u16, mg: u16, want in 0u16..256, fc in 0u8..4) {
         let fc = [FcMode::None, FcMode::RxPause, FcMode::TxPause, FcMode::Full][usize::from(fc)];
-        let w = autoneg_regs(AutonegRegs { adv, ctrl_1000t: c1000, multigbt: mg }, want, fc).unwrap();
+        let w = autoneg_regs(AutonegRegs { adv, ctrl_1000t: c1000, multigbt: mg }, want, fc);
         let speed4 = 0x01E0u16;
         prop_assert_eq!(w.adv & !(speed4 | 0x0C00), adv & !(speed4 | 0x0C00));
         prop_assert_eq!(w.ctrl_1000t & !0x0300, c1000 & !0x0300);
-        prop_assert_eq!(w.multigbt & !mii::CR_2500T_FD, mg & !mii::CR_2500T_FD);
+        prop_assert_eq!(w.multigbt & !eth::mmd::MDIO_AN_10GBT_CTRL_ADV2_5G, mg & !eth::mmd::MDIO_AN_10GBT_CTRL_ADV2_5G);
         prop_assert_eq!(w.ctrl_1000t & 0x0300 != 0, want & advertise::FULL_1000 != 0);
-        prop_assert_eq!(w.multigbt & mii::CR_2500T_FD != 0, want & advertise::FULL_2500 != 0);
-        prop_assert_eq!(w.adv & mii::AR_10T_HD != 0, want & advertise::HALF_10 != 0);
-        prop_assert_eq!(w.adv & mii::AR_100TX_FD != 0, want & advertise::FULL_100 != 0);
+        prop_assert_eq!(w.multigbt & eth::mmd::MDIO_AN_10GBT_CTRL_ADV2_5G != 0, want & advertise::FULL_2500 != 0);
+        prop_assert_eq!(w.adv & eth::mii::ADVERTISE_10HALF != 0, want & advertise::HALF_10 != 0);
+        prop_assert_eq!(w.adv & eth::mii::ADVERTISE_100FULL != 0, want & advertise::FULL_100 != 0);
     }
 
     /// `igc_hash_mc_addr()` transcribed with Linux's shift search.
@@ -257,7 +261,7 @@ proptest! {
         while hash_mask >> bit_shift != 0xFF { bit_shift += 1; }
         bit_shift += [0, 1, 2, 4][ty as usize];
         let want = hash_mask & ((u32::from(addr[4]) >> (8 - bit_shift)) | (u32::from(addr[5]) << bit_shift));
-        prop_assert_eq!(mc_hash(&addr, ty), want);
+        prop_assert_eq!(mc_hash(addr, ty), want);
     }
 
     /// `igc_set_ltr_i225()` transcribed (64-bit to rule out overflow) over

@@ -1,26 +1,28 @@
-//! The control path: configuration ([`Config`], [`Timeouts`]) and the
-//! [`Controller`], whose `async fn`s send the class requests Linux sends
-//! at probe and at stream prepare (`snd_usb_init_sample_rate`,
-//! `set_sample_rate_v1`, `set_sample_rate_v2v3`, the clock walk,
-//! `parse_audio_format_rates_v2v3`, `snd_usb_init_pitch`,
-//! `endpoint_set_interface`).
+//! The control path: configuration ([`Config`], [`Timeouts`],
+//! [`Retries`]) and the [`Controller`], whose `async fn`s send the class
+//! requests Linux sends at probe and at stream prepare
+//! (`snd_usb_init_sample_rate`, `set_sample_rate_v1`,
+//! `set_sample_rate_v2v3`, the clock walk, `parse_audio_format_rates_v2v3`,
+//! `snd_usb_init_pitch`, `endpoint_set_interface`).
 //!
 //! Every request goes through the USB core's `control_msg` (so the core's
 //! `DELAY_CTRL_MSG` applies) with Linux's `USB_CTRL_GET/SET_TIMEOUT`, then
 //! pauses as the `CTL_MSG_DELAY*` quirks say. The only `Pending` is
-//! [`Sleep::sleep`](hw::Sleep::sleep), inside the host's bounded waits
-//! and the fixed delays of [`Timeouts`].
+//! [`Sleep::sleep`], inside the host's bounded control transfers and the
+//! fixed delays of [`Timeouts`]. Nothing here polls a register, so there
+//! is no [`hw::Bound`]: every bound is a transfer timeout the host enforces
+//! or a fixed pause.
 
 use core::time::Duration;
 
-use hw::{ByteSource, DmaBuffer, DmaBytes, Hal, Segment, log};
+use hw::{Barrier, ByteSource as _, DmaBuffer, DmaBytes, Segment, Sleep, log};
 use usb::config::Configuration;
 use usb::enumerate::{self, Device};
 use usb::host::{HostController, TransferError};
 use usb::wire::ch9::SetupPacket;
 
 use crate::clock::{Action, Answer, Walk, WalkPolicy};
-use crate::error::{Error, Invalid, Protocol, Result, Unsupported, Wait};
+use crate::error::{self, Error, ErrorExt as _, Invalid, Protocol, Result, Unsupported, Wait};
 use crate::format::{AudioFormat, Request, find_format, fixed_rate_without_range};
 use crate::function::{AudioFunction, DeviceInfo, log_skipped};
 use crate::packet::{PacketSizer, SizerParams};
@@ -30,7 +32,12 @@ use crate::wire::ac::{CX_CLOCK_SELECTOR, control_readable, control_writeable, cs
 use crate::wire::request::{self, rate_bytes_v1};
 use crate::wire::stream::{RateRange, RateSet, ep_attr, range_block_len, range_count, rates_v2};
 
-/// Every bounded wait and fixed delay, with Linux's values.
+/// `USB_ID_VENDOR(chip->usb_id) == 0x0644` in `set_sample_rate_v2v3`:
+/// TEAC devices need the altsetting set again when the base-rate family
+/// changes.
+const VENDOR_TEAC: u16 = 0x0644;
+
+/// Every transfer bound and fixed delay, with Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// A class GET request (`snd_usb_ctl_msg`: `USB_CTRL_GET_TIMEOUT`, 5 s).
@@ -56,21 +63,34 @@ pub struct Timeouts {
 impl Timeouts {
     /// Linux's values.
     pub const LINUX: Self = Self {
-        ctrl_get: Duration::from_secs(5),
-        ctrl_set: Duration::from_secs(5),
-        set_interface_retry: Duration::from_millis(5),
-        iface_delay: Duration::from_millis(50),
-        ctl_msg_delay: Duration::from_millis(20),
-        ctl_msg_delay_1m: Duration::from_millis(1),
-        ctl_msg_delay_5m: Duration::from_millis(5),
-        cancel: Duration::from_millis(1000),
+        ctrl_get: hw::time::s(5),
+        ctrl_set: hw::time::s(5),
+        set_interface_retry: hw::time::ms(5),
+        iface_delay: hw::time::ms(50),
+        ctl_msg_delay: hw::time::ms(20),
+        ctl_msg_delay_1m: hw::time::ms(1),
+        ctl_msg_delay_5m: hw::time::ms(5),
+        cancel: hw::time::ms(1000),
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
+/// Every retry count, with Linux's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// `endpoint_set_interface`: retries of SET_INTERFACE on a
+    /// transaction error (`-EPROTO`, 5).
+    pub set_interface: u8,
+    /// `set_sample_rate_v1`: failed rate read-backs after which the
+    /// read-back is skipped (`chip->sample_rate_read_error > 2`, so 3).
+    pub rate_read_errors: u8,
+}
+
+impl Retries {
+    /// Linux's values.
+    pub const LINUX: Self = Self {
+        set_interface: 5,
+        rate_read_errors: 3,
+    };
 }
 
 /// The driver's configuration.
@@ -78,22 +98,22 @@ impl Default for Timeouts {
 pub struct Config {
     /// Bounds and delays.
     pub timeouts: Timeouts,
+    /// Retry counts.
+    pub retries: Retries,
     /// Device quirks (`chip->quirk_flags`).
     pub quirks: AudioQuirks,
     /// Linux's `autoclock` module parameter (on): fall over to another
     /// clock-selector input when the current source is invalid.
     pub autoclock: bool,
-    /// `endpoint_set_interface`'s retries on a transaction error (5).
-    pub set_interface_retries: u8,
 }
 
 impl Config {
     /// Linux's defaults for a device without quirks.
     pub const LINUX: Self = Self {
         timeouts: Timeouts::LINUX,
+        retries: Retries::LINUX,
         quirks: AudioQuirks::NONE,
         autoclock: true,
-        set_interface_retries: 5,
     };
 
     /// Linux's defaults for the device `vendor:product` with the given
@@ -125,10 +145,51 @@ impl Config {
     }
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
+/// The values the quirks select, resolved once at attach (the flags stay
+/// in [`Config::quirks`] for display).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Params {
+    /// `snd_usb_ctl_msg_quirk`: the pause after each class request
+    /// (`CTL_MSG_DELAY`, else `_1M`, else `_5M`).
+    pub ctl_msg_delay: Option<Duration>,
+    /// `QUIRK_FLAG_IFACE_DELAY`: the pause after SET_INTERFACE.
+    pub iface_delay: Option<Duration>,
+}
+
+impl Params {
+    /// The values `cfg`'s quirks select from its timeouts.
+    #[must_use]
+    pub const fn resolve(cfg: &Config) -> Self {
+        let q = cfg.quirks;
+        let t = &cfg.timeouts;
+        let ctl_msg_delay = if q.contains(AudioQuirks::CTL_MSG_DELAY) {
+            Some(t.ctl_msg_delay)
+        } else if q.contains(AudioQuirks::CTL_MSG_DELAY_1M) {
+            Some(t.ctl_msg_delay_1m)
+        } else if q.contains(AudioQuirks::CTL_MSG_DELAY_5M) {
+            Some(t.ctl_msg_delay_5m)
+        } else {
+            None
+        };
+        Self {
+            ctl_msg_delay,
+            iface_delay: if q.contains(AudioQuirks::IFACE_DELAY) {
+                Some(t.iface_delay)
+            } else {
+                None
+            },
+        }
     }
+}
+
+/// What the driver learned about the device at run time (Linux keeps it
+/// beside the quirks in `struct snd_usb_audio`; here it is apart from the
+/// configuration).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Detected {
+    /// `chip->sample_rate_read_error`: failed UAC1 rate read-backs; at
+    /// [`Retries::rate_read_errors`] the read-back is skipped.
+    pub sample_rate_read_errors: u8,
 }
 
 /// Everything a control-path call touches on the bus, borrowed from the
@@ -137,6 +198,9 @@ impl Default for Config {
 /// it), the device's current altsettings (shared with other class drivers
 /// on the device), and a scratch DMA buffer for data stages (at least
 /// [`Bus::MIN_SCRATCH`] bytes; a UAC2 range reply is truncated to fit).
+///
+/// `HC` may be `&mut XhciHost<..>`: a borrowed host is a
+/// [`HostController`] too.
 pub struct Bus<'a, HC, H, D, const I: usize, const E: usize> {
     /// The host controller.
     pub host: &'a mut HC,
@@ -178,45 +242,35 @@ pub struct Opened {
     pub device_rate: Option<u32>,
 }
 
-/// The bound audio function and the state Linux keeps beside it
-/// (`chip->sample_rate_read_error`).
+/// The bound audio function, its configuration, the values its quirks
+/// select, and what was learned at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Controller {
     function: AudioFunction,
     cfg: Config,
-    /// `chip->sample_rate_read_error`: failed UAC1 rate read-backs; after
-    /// three the read-back is skipped.
-    pub sample_rate_read_errors: u8,
-}
-
-fn ctl_err(what: Wait, e: usb::Error) -> Error {
-    match e {
-        usb::Error::Transfer { error, .. } => Error::transfer(what, error),
-        usb::Error::Timeout { timeout, .. } => Error::Timeout {
-            waiting_for: what,
-            timeout,
-        },
-        other => Error::from(other),
-    }
+    params: Params,
+    detected: Detected,
 }
 
 impl Controller {
-    /// Attach: wrap a parsed function with its configuration. Touches
-    /// nothing.
+    /// Attach: wrap a parsed function with its configuration and resolve
+    /// the quirks' values. Touches nothing.
     #[must_use]
     pub const fn new(function: AudioFunction, cfg: Config) -> Self {
         Self {
             function,
+            params: Params::resolve(&cfg),
             cfg,
-            sample_rate_read_errors: 0,
+            detected: Detected {
+                sample_rate_read_errors: 0,
+            },
         }
     }
 
-    /// [`AudioFunction::probe`] the `n`th audio function of `dev`'s
-    /// configuration and attach it.
-    pub fn probe<B: ByteSource + ?Sized, const I: usize, const E: usize>(
-        config: &Configuration<I, E>,
-        blob: &B,
+    /// Attach to the `n`th audio function of `dev`'s configuration
+    /// ([`AudioFunction::parse`] over its raw bytes). Touches nothing.
+    pub fn attach<const I: usize, const E: usize, const R: usize>(
+        config: &Configuration<I, E, R>,
         dev: &Device,
         cfg: Config,
         n: usize,
@@ -226,7 +280,7 @@ impl Controller {
             id: crate::format::UsbId::new(dev.descriptor.vendor_id, dev.descriptor.product_id),
             quirks: cfg.quirks,
         };
-        AudioFunction::probe(config, blob, info, n).map(|f| Self::new(f, cfg))
+        AudioFunction::parse(config, info, n).map(|f| Self::new(f, cfg))
     }
 
     /// The function.
@@ -244,13 +298,29 @@ impl Controller {
     pub const fn quirks(&self) -> AudioQuirks {
         self.cfg.quirks
     }
+    /// The values the quirks select.
+    #[must_use]
+    pub const fn params(&self) -> &Params {
+        &self.params
+    }
+    /// What was learned at run time.
+    #[must_use]
+    pub const fn detected(&self) -> &Detected {
+        &self.detected
+    }
     /// The timeouts.
     #[must_use]
     pub const fn timeouts(&self) -> &Timeouts {
         &self.cfg.timeouts
     }
 
-    async fn ctl_msg<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, const E: usize>(
+    async fn ctl_msg<
+        HC: HostController,
+        H: Sleep + Barrier + hw::Diag,
+        D: DmaBuffer,
+        const I: usize,
+        const E: usize,
+    >(
         &self,
         bus: &mut Bus<'_, HC, H, D, I, E>,
         setup: SetupPacket,
@@ -286,23 +356,12 @@ impl Controller {
             usb::Wait::ClassRequest,
         )
         .await
-        .map_err(|e| ctl_err(what, e));
+        .map_err(|e| error::usb(what, e));
         if setup.is_in() && len > 0 {
             bus.scratch.sync_for_cpu(0, len);
         }
         // snd_usb_ctl_msg_quirk.
-        let q = self.cfg.quirks;
-        let t = &self.cfg.timeouts;
-        let pause = if q.contains(AudioQuirks::CTL_MSG_DELAY) {
-            Some(t.ctl_msg_delay)
-        } else if q.contains(AudioQuirks::CTL_MSG_DELAY_1M) {
-            Some(t.ctl_msg_delay_1m)
-        } else if q.contains(AudioQuirks::CTL_MSG_DELAY_5M) {
-            Some(t.ctl_msg_delay_5m)
-        } else {
-            None
-        };
-        if let Some(p) = pause {
+        if let Some(p) = self.params.ctl_msg_delay {
             bus.hal.sleep(p).await;
         }
         r
@@ -317,7 +376,7 @@ impl Controller {
     /// error with Linux's back-off, then the `IFACE_DELAY` pause.
     pub async fn set_interface<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -335,26 +394,27 @@ impl Controller {
             .await;
             match r {
                 Ok(()) => break,
-                Err(usb::Error::Transfer {
+                Err(usb::Error::Device(usb::Fault::Transfer {
                     error: TransferError::TransactionError,
                     ..
-                }) if retries < self.cfg.set_interface_retries => {
+                })) if retries < self.cfg.retries.set_interface => {
                     retries += 1;
-                    let ms = self.cfg.timeouts.set_interface_retry * (1u32 << (retries - 1));
-                    bus.hal.sleep(ms).await;
+                    let factor = 1u32.checked_shl(u32::from(retries - 1)).unwrap_or(u32::MAX);
+                    let back_off = self.cfg.timeouts.set_interface_retry.saturating_mul(factor);
+                    bus.hal.sleep(back_off).await;
                 }
                 Err(e) => {
                     log!(
                         bus.hal,
                         Error,
-                        "usb-audio: {interface}:{alt}: usb_set_interface failed ({e})"
+                        "{interface}:{alt}: usb_set_interface failed ({e})"
                     );
-                    return Err(ctl_err(Wait::SetInterface, e));
+                    return Err(error::usb(Wait::SetInterface, e));
                 }
             }
         }
-        if self.cfg.quirks.contains(AudioQuirks::IFACE_DELAY) {
-            bus.hal.sleep(self.cfg.timeouts.iface_delay).await;
+        if let Some(d) = self.params.iface_delay {
+            bus.hal.sleep(d).await;
         }
         Ok(())
     }
@@ -363,7 +423,7 @@ impl Controller {
     /// `index`'s terminal clock, answering its requests on the bus.
     pub async fn find_clock<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -389,12 +449,7 @@ impl Controller {
             match walk.next(&graph, answer) {
                 Action::Done(r) => {
                     if let Err(e) = r {
-                        log!(
-                            bus.hal,
-                            Warn,
-                            "usb-audio: clock walk from {}: {e:?}",
-                            fmt.clock
-                        );
+                        log!(bus.hal, Warn, "clock walk from {}: {e:?}", fmt.clock);
                     }
                     return r.map_err(Error::from);
                 }
@@ -405,7 +460,7 @@ impl Controller {
                         log!(
                             bus.hal,
                             Warn,
-                            "usb-audio: clock selector control is not readable, id {selector}"
+                            "clock selector control is not readable, id {selector}"
                         );
                     }
                     let r = self
@@ -455,7 +510,7 @@ impl Controller {
                         log!(
                             bus.hal,
                             Error,
-                            "usb-audio: setting selector (id {selector}) to {pin} failed"
+                            "setting selector (id {selector}) to {pin} failed"
                         );
                     }
                     answer = Answer::Set(ok);
@@ -470,7 +525,7 @@ impl Controller {
     /// GET_CUR(CLOCK_VALID): `Ok(None)` when the request failed.
     async fn clock_valid_raw<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -491,11 +546,7 @@ impl Controller {
             Ok(n) if n >= 1 => Ok(Some(Self::scratch_u8(bus.scratch) != 0)),
             Err(e) if e.is_gone() => Err(e),
             _ => {
-                log!(
-                    bus.hal,
-                    Warn,
-                    "usb-audio: cannot get clock validity for id {source}"
-                );
+                log!(bus.hal, Warn, "cannot get clock validity for id {source}");
                 Ok(None)
             }
         }
@@ -504,7 +555,7 @@ impl Controller {
     /// `uac_clock_source_is_valid` (with the single-rate fallback).
     async fn clock_source_is_valid<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -535,7 +586,7 @@ impl Controller {
     /// `get_sample_rate_v2v3`: GET_CUR(SAM_FREQ) of `clock`, 0 on failure.
     async fn get_rate_v2<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -563,7 +614,7 @@ impl Controller {
     /// writeable, then read it back. `Ok(0)` when the clock is read-only.
     async fn set_rate_v2<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -599,7 +650,7 @@ impl Controller {
     /// known not to answer. Returns the rate read back.
     async fn set_rate_v1<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -624,7 +675,7 @@ impl Controller {
             log!(
                 bus.hal,
                 Error,
-                "usb-audio: {}:{}: cannot set freq {rate} to ep {:#x}",
+                "{}:{}: cannot set freq {rate} to ep {:#x}",
                 fmt.interface,
                 fmt.altsetting,
                 fmt.endpoint
@@ -632,7 +683,7 @@ impl Controller {
             return Err(e);
         }
         if self.cfg.quirks.contains(AudioQuirks::GET_SAMPLE_RATE)
-            || self.sample_rate_read_errors > 2
+            || self.detected.sample_rate_read_errors >= self.cfg.retries.rate_read_errors
         {
             return Ok(None);
         }
@@ -649,7 +700,8 @@ impl Controller {
             Err(e) if e.is_gone() => return Err(e),
             _ => {
                 // "some devices don't support reading".
-                self.sample_rate_read_errors = self.sample_rate_read_errors.saturating_add(1);
+                self.detected.sample_rate_read_errors =
+                    self.detected.sample_rate_read_errors.saturating_add(1);
                 return Ok(None);
             }
         }
@@ -658,16 +710,16 @@ impl Controller {
             log!(
                 bus.hal,
                 Info,
-                "usb-audio: failed to read current rate; disabling the check"
+                "failed to read current rate; disabling the check"
             );
-            self.sample_rate_read_errors = 3;
+            self.detected.sample_rate_read_errors = self.cfg.retries.rate_read_errors;
             return Ok(None);
         }
         if crate_ != rate {
             log!(
                 bus.hal,
                 Warn,
-                "usb-audio: current rate {crate_} is different from the runtime rate {rate}"
+                "current rate {crate_} is different from the runtime rate {rate}"
             );
         }
         Ok(Some(crate_))
@@ -679,7 +731,7 @@ impl Controller {
     /// rate the clock reports.
     async fn set_rate_v2v3<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -713,7 +765,7 @@ impl Controller {
                     log!(
                         bus.hal,
                         Error,
-                        "usb-audio: {}:{}: cannot set freq {rate} (v2/v3): {e}",
+                        "{}:{}: cannot set freq {rate} (v2/v3): {e}",
                         fmt.interface,
                         fmt.altsetting
                     );
@@ -727,14 +779,14 @@ impl Controller {
                 log!(
                     bus.hal,
                     Debug,
-                    "usb-audio: {}:{}: freq mismatch: req {rate}, clock runs @{cur}",
+                    "{}:{}: freq mismatch: req {rate}, clock runs @{cur}",
                     fmt.interface,
                     fmt.altsetting
                 );
             }
             // TEAC devices need the interface set when the base rate family
             // changes.
-            if self.function.info.id.vendor == 0x0644
+            if self.function.info.id.vendor == VENDOR_TEAC
                 && rate.is_multiple_of(48000) != prev.is_multiple_of(48000)
             {
                 self.set_interface(bus, fmt.interface, fmt.altsetting)
@@ -754,7 +806,7 @@ impl Controller {
     /// reports back, when it does.
     pub async fn set_sample_rate<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -768,7 +820,7 @@ impl Controller {
         log!(
             bus.hal,
             Debug,
-            "usb-audio: {}:{} Set sample rate {rate}, clock {}",
+            "{}:{} Set sample rate {rate}, clock {}",
             fmt.interface,
             fmt.altsetting,
             fmt.clock
@@ -783,7 +835,7 @@ impl Controller {
     /// has one.
     pub async fn init_pitch<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -811,7 +863,7 @@ impl Controller {
     /// Rodecaster that refuses the range gets its fixed 48 kHz.
     pub async fn read_rates<
         HC: HostController,
-        H: Hal,
+        H: Sleep + Barrier + hw::Diag,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -841,7 +893,7 @@ impl Controller {
             log!(
                 bus.hal,
                 Error,
-                "usb-audio: unable to retrieve number of sample rates (clock {clock})"
+                "unable to retrieve number of sample rates (clock {clock})"
             );
             return Err(e);
         }
@@ -866,7 +918,13 @@ impl Controller {
     /// `SET_IFACE_FIRST` set the altsetting first), unless
     /// `SKIP_IFACE_SETUP`; errors there are ignored as in Linux, except a
     /// vanished device. Each streaming interface ends on altsetting 0.
-    pub async fn bind<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, const E: usize>(
+    pub async fn bind<
+        HC: HostController,
+        H: Sleep + Barrier + hw::Diag,
+        D: DmaBuffer,
+        const I: usize,
+        const E: usize,
+    >(
         &mut self,
         bus: &mut Bus<'_, HC, H, D, I, E>,
     ) -> Result<()> {
@@ -886,7 +944,7 @@ impl Controller {
                         log!(
                             bus.hal,
                             Warn,
-                            "usb-audio: {}:{}: no usable sample rates, dropping",
+                            "{}:{}: no usable sample rates, dropping",
                             fmt.interface,
                             fmt.altsetting
                         );
@@ -897,11 +955,9 @@ impl Controller {
             }
             if !self.cfg.quirks.contains(AudioQuirks::SKIP_IFACE_SETUP) {
                 let rate = self.function.formats()[i].rate_max().unwrap_or(0);
-                if let Err(e) = self.prepare(bus, i, rate, true).await
-                    && e.is_gone()
-                {
-                    return Err(e);
-                }
+                // linux: __snd_usb_parse_audio_interface() ignores the setup result.
+                let r = self.prepare(bus, i, rate, true).await;
+                ignore_unless_gone(bus.hal, Wait::FormatSetup, r)?;
             }
             i += 1;
         }
@@ -911,11 +967,10 @@ impl Controller {
         let n = self.function.streaming_interfaces().len();
         for k in 0..n {
             let ifnum = self.function.streaming_interfaces()[k];
-            if self.function.formats().iter().any(|f| f.interface == ifnum)
-                && let Err(e) = self.set_interface(bus, ifnum, 0).await
-                && e.is_gone()
-            {
-                return Err(e);
+            if self.function.formats().iter().any(|f| f.interface == ifnum) {
+                // linux: usb_set_interface(dev, iface, 0) at the end of probe, unchecked.
+                let r = self.set_interface(bus, ifnum, 0).await;
+                ignore_unless_gone(bus.hal, Wait::SetInterface, r)?;
             }
         }
         Ok(())
@@ -926,7 +981,13 @@ impl Controller {
     /// when another altsetting is active), the altsetting before the rate
     /// for UAC1 / `SET_IFACE_FIRST`, pitch, rate, the altsetting after the
     /// rate for UAC2.
-    async fn prepare<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, const E: usize>(
+    async fn prepare<
+        HC: HostController,
+        H: Sleep + Barrier + hw::Diag,
+        D: DmaBuffer,
+        const I: usize,
+        const E: usize,
+    >(
         &mut self,
         bus: &mut Bus<'_, HC, H, D, I, E>,
         index: usize,
@@ -937,12 +998,11 @@ impl Controller {
         let iface = fmt.interface;
         if probe || bus.alts[usize::from(iface) % 32] != 0 {
             let r = self.set_interface(bus, iface, 0).await;
-            if !probe {
+            if probe {
+                // linux: the probe-time snd_usb_init_sample_rate() path ignores it.
+                ignore_unless_gone(bus.hal, Wait::SetInterface, r)?;
+            } else {
                 r?;
-            } else if let Err(e) = r
-                && e.is_gone()
-            {
-                return Err(e);
             }
         }
         let iface_first =
@@ -961,16 +1021,22 @@ impl Controller {
     /// Choose the format for `req` (`find_format`), select its altsetting
     /// and set the rate (`snd_usb_hw_params` + `snd_usb_endpoint_prepare`),
     /// and size its packets (`snd_usb_endpoint_set_params`).
-    pub async fn open<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, const E: usize>(
+    pub async fn open<
+        HC: HostController,
+        H: Sleep + Barrier + hw::Diag,
+        D: DmaBuffer,
+        const I: usize,
+        const E: usize,
+    >(
         &mut self,
         bus: &mut Bus<'_, HC, H, D, I, E>,
         req: Request,
     ) -> Result<Opened> {
-        let index = find_format(self.function.formats(), &req).ok_or(Unsupported::Format)?;
+        let index = find_format(self.function.formats(), &req).ok_or(Unsupported::Format(req))?;
         let fmt = self.function.formats()[index];
-        let sb = req.format.sample_bytes().ok_or(Unsupported::Format)?;
+        let sb = req.format.sample_bytes().ok_or(Unsupported::Format(req))?;
         if self.cfg.quirks.contains(AudioQuirks::TX_LENGTH) {
-            return Err(Unsupported::Quirk.into());
+            return Err(Unsupported::Quirk(AudioQuirks::TX_LENGTH).into());
         }
         let frame_bytes = sb * u32::from(req.channels);
         let implicit = fmt.sync.is_some_and(|s| s.implicit);
@@ -988,7 +1054,7 @@ impl Controller {
         log!(
             bus.hal,
             Info,
-            "usb-audio: {}:{} ep {:#04x}: {} Hz, {} ch, {} bytes/frame, packets {:?} frames",
+            "{}:{} ep {:#04x}: {} Hz, {} ch, {} bytes/frame, packets {:?} frames",
             fmt.interface,
             fmt.altsetting,
             fmt.endpoint,
@@ -1010,7 +1076,13 @@ impl Controller {
     /// Stop a stream (`snd_usb_endpoint_stop` + `snd_usb_endpoint_close`):
     /// cancel its data and sync endpoints' packets, then return the
     /// interface to altsetting 0 unless `IFACE_SKIP_CLOSE`.
-    pub async fn close<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, const E: usize>(
+    pub async fn close<
+        HC: HostController,
+        H: Sleep + Barrier + hw::Diag,
+        D: DmaBuffer,
+        const I: usize,
+        const E: usize,
+    >(
         &self,
         bus: &mut Bus<'_, HC, H, D, I, E>,
         opened: &Opened,
@@ -1024,11 +1096,23 @@ impl Controller {
             bus.host
                 .cancel(bus.hal, bus.dev.handle, ep, t)
                 .await
-                .map_err(|e| Error::transfer(Wait::Cancel, e))?;
+                .map_err(|e| error::transfer(Wait::Cancel, e))?;
         }
         if !self.cfg.quirks.contains(AudioQuirks::IFACE_SKIP_CLOSE) {
             self.set_interface(bus, opened.format.interface, 0).await?;
         }
         Ok(())
+    }
+}
+
+/// A result Linux discards unless the device is gone: a gone device is
+/// still an error; any other failure is reported as `Event::Ignored`.
+fn ignore_unless_gone<H: hw::Diag + ?Sized, T>(hal: &H, what: Wait, r: Result<T>) -> Result<()> {
+    match r {
+        Err(e) if e.is_gone() => Err(e),
+        r => {
+            hw::ignore(hal, what, r);
+            Ok(())
+        }
     }
 }

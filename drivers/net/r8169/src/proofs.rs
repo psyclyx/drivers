@@ -10,7 +10,9 @@ use crate::ctrl::{Features, features_cp_cmd, readrq, rx_config_features};
 use crate::fw::{Action, Opcode};
 use crate::irq::{COALESCE_T_MAX, IrqRegs, coalesce_choose_scale, irq_mask};
 use crate::mac::{mac_from_words, rar_words};
-use crate::pcie::readrq_encoding;
+use hw::pci::pcie::{mps_bytes, readrq_code};
+
+use crate::chip::{Aspm, CHIPS, Chip, FifoEmpty, HwInit, Quiesce};
 use crate::phy::Phy;
 use crate::phy_config::rlen_word;
 use crate::quirks::{CHIP_INFOS, ChipLookup, MacVersion, chip_version};
@@ -24,6 +26,10 @@ fn any_version() -> MacVersion {
     let i: usize = kani::any();
     kani::assume(i < MacVersion::ALL.len());
     MacVersion::ALL[i]
+}
+
+fn any_chip() -> &'static Chip {
+    Chip::of(any_version())
 }
 
 /// Every Tx descriptor decodes to what was encoded.
@@ -244,7 +250,7 @@ fn chip_lookup_is_first_match() {
 /// cannot hold, and `SYSErr` is unmasked only on the 8169.
 #[kani::proof]
 fn irq_mask_fits_its_register() {
-    let v = any_version();
+    let v = any_chip();
     let m = irq_mask(v, 1, 1);
     if IrqRegs::for_chip(v, 1) == IrqRegs::Legacy16 {
         assert_eq!(m.0 & !0xffff, 0);
@@ -288,15 +294,14 @@ fn rar_words_roundtrip() {
 #[kani::proof]
 fn readrq_field() {
     let rq: u32 = kani::any();
-    match readrq_encoding(rq) {
+    match readrq_code(rq) {
         Some(v) => {
-            assert_eq!(v & !0x7000, 0);
-            assert_eq!(128u32 << (v >> 12), rq);
+            assert!(v < 8);
+            assert_eq!(mps_bytes(v), rq);
         }
         None => assert!(rq < 128 || rq > 4096 || !rq.is_power_of_two()),
     }
-    let v = any_version();
-    let r = readrq(v, kani::any());
+    let r = readrq(any_chip(), kani::any());
     assert!(r == 512 || r == 4096);
 }
 
@@ -304,7 +309,7 @@ fn readrq_field() {
 /// their own bits.
 #[kani::proof]
 fn feature_bits_are_local() {
-    let v = any_version();
+    let v = any_chip();
     let f = Features {
         rx_csum: kani::any(),
         rx_vlan: kani::any(),
@@ -348,4 +353,38 @@ fn sds_address_fields() {
     kani::assume(i < 32 && p < 64 && r < 32);
     let a = sds_addr(i, p, r);
     assert_eq!((a >> 11, (a >> 5) & 0x3f, a & 0x1f), (i, p, r));
+}
+
+/// The behaviour table has exactly one row per supported version, and
+/// `Chip::of` finds it, for every version.
+#[kani::proof]
+fn chip_row_lookup() {
+    let v = any_version();
+    assert_eq!(Chip::of(v).ver, v);
+    let i: usize = kani::any();
+    kani::assume(i < CHIPS.len() - 1);
+    assert!(CHIPS[i].ver < CHIPS[i + 1].ver);
+}
+
+/// The columns that Linux derives from one range agree with each other on
+/// every row: the 8168g-style RX gate quiesce comes with the FIFO-empty
+/// wait and the probe-time initialisation; ASPM switches exist from
+/// `VER_32`; the 8125 family is exactly the one without `evl`, with the
+/// backup MAC address and the 32-bit interrupt registers.
+#[kani::proof]
+fn chip_columns_agree() {
+    let v = any_version();
+    let c = Chip::of(v);
+    assert_eq!(c.quiesce == Quiesce::RxDvGate, c.hw_init != HwInit::None);
+    assert_eq!(
+        c.quiesce == Quiesce::RxDvGate,
+        c.fifo_empty != FifoEmpty::None
+    );
+    assert_eq!(c.aspm != Aspm::None, v.number() >= 32);
+    assert_eq!(c.is_8125(), v.number() >= 61);
+    assert!(!(c.is_8125() && c.evl));
+    assert_eq!(IrqRegs::for_chip(c, 1) == IrqRegs::Legacy16, !c.is_8125());
+    assert!(c.jumbo_readrq == 512 || c.jumbo_readrq == 4096);
+    assert!(c.irq_vectors == 1 || c.rss);
+    assert_eq!(c.coalesce_8125.is_some(), c.is_8125());
 }

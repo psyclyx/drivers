@@ -1,52 +1,59 @@
 //! Shared scaffolding: a simulated PL031 and a driver attached to it.
 #![allow(dead_code, unreachable_pub)]
 
-use core::time::Duration;
-
-use pl031::quirks::Variant;
-use pl031::{Config, DateTime, Rtc};
+#[allow(unused_imports)]
+pub use hw::time::{ms, s as secs};
+use pl031::quirks::{self, Variant};
+use pl031::{AmbaId, Config, Controller, RtcTime};
 use pl031_model::{ModelConfig, RtcModel};
-use sim::{BusAddr, Sim, SimMmio};
+use sim::{DMA_BASE, Sim, SimMmio};
 
 pub type S = Sim<RtcModel>;
-pub type R = Rtc<SimMmio<RtcModel>>;
+pub type R = Controller<SimMmio<RtcModel>>;
 
-pub fn secs(n: u64) -> Duration {
-    Duration::from_secs(n)
-}
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
+/// The configuration Linux binds for a variant's PeriphID.
+pub fn config(variant: Variant) -> Config {
+    let vendor = match variant {
+        Variant::Arm => quirks::ARM_PL031,
+        Variant::StV1 => quirks::STV1_PL031,
+        Variant::StV2 => quirks::STV2_PL031,
+    };
+    let id = quirks::PL031_IDS
+        .iter()
+        .find(|m| m.vendor == vendor)
+        .map(|m| AmbaId(m.id))
+        .unwrap();
+    Config::for_amba(id).unwrap()
 }
 
 /// A simulation around a model of `variant`, with the driver attached
-/// through `Config::for_regs` (the PeriphID path).
+/// through the PeriphID path (`AmbaId::read_from` + `Config::for_amba`).
 pub fn world(variant: Variant) -> (S, R) {
-    world_with(ModelConfig {
+    let model = ModelConfig {
         variant,
         ..ModelConfig::default()
-    })
+    };
+    let sim = Sim::new(RtcModel::new(model), DMA_BASE);
+    let cfg = AmbaId::read_from(&sim.mmio())
+        .and_then(Config::for_amba)
+        .expect("a PL031 PeriphID");
+    assert_eq!(cfg, config(variant));
+    let rtc = Controller::new(sim.mmio(), cfg).expect("rtc attaches");
+    (sim, rtc)
 }
 
-pub fn world_with(cfg: ModelConfig) -> (S, R) {
-    let sim = Sim::new(RtcModel::new(cfg), BusAddr(0x1000_0000));
-    let config = Config::for_regs(&sim.mmio()).expect("a PL031 PeriphID");
-    let rtc = Rtc::new(sim.mmio(), config).expect("rtc attaches");
+pub fn world_with(model: ModelConfig, cfg: Config) -> (S, R) {
+    let sim = Sim::new(RtcModel::new(model), DMA_BASE);
+    let rtc = Controller::new(sim.mmio(), cfg).expect("rtc attaches");
     (sim, rtc)
 }
 
 /// `pl031_probe`'s register side.
 pub fn bring_up(rtc: &R) -> bool {
-    rtc.probe()
+    rtc.enable()
 }
 
-pub const NOW: DateTime = DateTime {
-    year: 2026,
-    month: 11,
-    day: 14,
-    hour: 3,
-    min: 46,
-    sec: 7,
-};
+pub const NOW: RtcTime = RtcTime::new(2026, 11, 14, 3, 46, 7);
 
 #[allow(unused_imports)]
 pub use sim::trace::{count_writes, find_write, writes};

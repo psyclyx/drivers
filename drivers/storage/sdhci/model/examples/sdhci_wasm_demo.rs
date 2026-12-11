@@ -8,18 +8,17 @@
 //!     wasmtime target/wasm32-wasip1/debug/examples/sdhci_wasm_demo.wasm
 
 use sdhci::card::{self, Card};
-use sdhci::quirks::PciIdentity;
+use sdhci::quirks::sdhci_key;
 use sdhci::{Config, Controller, HostCaps, PciId, Segment};
 use sdhci_model::{CardConfig, Fault, FaultRule, ModelConfig, SdhciModel};
-use sim::{BusAddr, DmaBuffer, Sim};
+use sim::{DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
 
 type S = Sim<SdhciModel>;
+type Ctrl = Controller<SimMmio<SdhciModel>, SimDma<SdhciModel>>;
 
-fn up(model: ModelConfig, emmc: bool) -> (S, Controller<S>, Card) {
-    let sim = Sim::new(SdhciModel::new(model), BusAddr(0x1000_0000));
-    let mut cfg = Config::for_identity(&PciIdentity::from_id(PciId::new(0x1b36, 0x0007)))
-        .expect("class row")
-        .expect("standard interface");
+fn up(model: ModelConfig, emmc: bool) -> (S, Ctrl, Card) {
+    let sim = Sim::new(SdhciModel::new(model), DMA_BASE);
+    let mut cfg = Config::for_pci(sdhci_key(PciId::new(0x1b36, 0x0007))).expect("class row");
     if emmc {
         cfg.board.caps |= HostCaps::BIT_DATA_8 | HostCaps::NONREMOVABLE;
     }
@@ -36,7 +35,7 @@ fn up(model: ModelConfig, emmc: bool) -> (S, Controller<S>, Card) {
     (sim, ctrl, c)
 }
 
-fn exercise(name: &str, sim: &S, ctrl: &mut Controller<S>, c: &Card) {
+fn exercise(name: &str, sim: &S, ctrl: &mut Ctrl, c: &Card) {
     println!(
         "  {name}: {:?} {:?}, {} sectors, {:?} {:?} at {} Hz, \"{}\"",
         c.kind,

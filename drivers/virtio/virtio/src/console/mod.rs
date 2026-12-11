@@ -20,7 +20,7 @@ use hw::flags;
 
 use crate::console::wire::{F_EMERG_WRITE, MAX_PORTS, config};
 use crate::ctrl::Controller;
-use crate::error::{Error, Invalid, Unsupported};
+use crate::error::{Invalid, Result, Unsupported};
 use crate::features::Features;
 use crate::pci::{Kind, Transport};
 
@@ -83,7 +83,7 @@ impl ConsoleDevice {
     /// `1..=VIRTCONS_MAX_PORTS`), else one port; the console size with
     /// `SIZE` and without `MULTIPORT` (`update_size_from_config()`:
     /// multiport devices resize through control messages).
-    pub fn probe<X: Transport>(ctrl: &Controller<X>) -> Result<Self, Error> {
+    pub fn identify<X: Transport>(ctrl: &Controller<X>) -> Result<Self> {
         let f = ConsoleFeatures::from(ctrl.features());
         let max_nr_ports = if f.contains(ConsoleFeatures::MULTIPORT) {
             let n = ctrl.read_config(|x| x.config_read32(config::MAX_NR_PORTS))?;
@@ -130,7 +130,7 @@ impl ConsoleDevice {
     }
     /// `update_size_from_config()`: re-read `cols`/`rows` (after a
     /// configuration-change interrupt). A no-op on multiport devices.
-    pub fn update_size<X: Transport>(&mut self, ctrl: &Controller<X>) -> Result<(), Error> {
+    pub fn update_size<X: Transport>(&mut self, ctrl: &Controller<X>) -> Result<()> {
         if self.features.contains(ConsoleFeatures::SIZE) && !self.multiport() {
             let (cols, rows) = ctrl
                 .read_config(|x| (x.config_read16(config::COLS), x.config_read16(config::ROWS)))?;
@@ -192,11 +192,7 @@ impl ConsoleDevice {
     /// VIRTIO 1.2 §5.3.6.3 "Emergency Write": write one character to
     /// `emerg_wr` (the low byte is the character), usable without any
     /// queue or even before `DRIVER_OK`. Requires `EMERG_WRITE`.
-    pub fn emergency_write<X: Transport>(
-        &self,
-        ctrl: &Controller<X>,
-        byte: u8,
-    ) -> Result<(), Error> {
+    pub fn emergency_write<X: Transport>(&self, ctrl: &Controller<X>, byte: u8) -> Result<()> {
         if !self.features.contains(ConsoleFeatures::EMERG_WRITE) {
             return Err(Unsupported::Feature(F_EMERG_WRITE).into());
         }
@@ -234,15 +230,14 @@ pub const fn queue_port(index: u16) -> Option<(u32, bool)> {
 
 /// The control queues (`__send_control_msg()`, `handle_control_message()`).
 pub mod control {
-    use hw::wait::wait_for;
-    use hw::{DmaBuffer, Hal, Segment};
+    use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep};
 
     use crate::console::wire::{
         BAD_ID, CONTROL_LEN, Control, ControlEvent, DEVICE_READY, PORT_OPEN, PORT_READY,
     };
     use crate::ctrl::Timeouts;
-    use crate::error::{Error, Invalid, Wait};
-    use crate::ring::{AddError, Slot, Virtqueue};
+    use crate::error::{Invalid, Result, Wait};
+    use crate::ring::{AddError, Slot, Virtqueue, exec_on};
 
     /// `VIRTIO_CONSOLE_DEVICE_READY` for the whole device (`BAD_ID`).
     #[must_use]
@@ -281,7 +276,7 @@ pub mod control {
     /// queue, kick, and spin for the used entry with `token` (bounded by
     /// `Timeouts::ctrl_cmd`; Linux spins unbounded). The queue must carry
     /// nothing else.
-    pub async fn send<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+    pub async fn send<H, D, T, Q>(
         hal: &H,
         cvq: &mut Q,
         buf: &mut D,
@@ -289,39 +284,24 @@ pub mod control {
         msg: &Control,
         token: T,
         timeouts: &Timeouts,
-    ) -> Result<(), Error> {
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        T: Copy + PartialEq,
+        Q: Virtqueue<T>,
+    {
         let seg = stage(buf, offset, msg)?;
-        match cvq.add(hal, &[seg], &[], token) {
-            Ok(_) => {}
-            Err(AddError::Full { .. }) => {
-                return Err(Error::QueueUnavailable { index: cvq.index() });
-            }
-            Err(AddError::Invalid(i)) => return Err(i.into()),
-            Err(AddError::Broken(f)) => return Err(f.into()),
-        }
-        cvq.kick(hal);
-        let r = wait_for(hal, timeouts.ctrl_cmd, timeouts.ctrl_cmd_poll, || {
-            if let Some(f) = cvq.fault() {
-                return Some(Err(Error::QueueBroken(f)));
-            }
-            match cvq.poll_used(hal) {
-                Some(u) if u.token == token => Some(Ok(())),
-                _ => None,
-            }
-        })
-        .await;
-        match r {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(e),
-            Err(t) => Err(Error::timed_out(Wait::CtrlCommand, t)),
-        }
+        cvq.add(hal, &[seg], &[], token)?;
+        exec_on(hal, cvq, token, Wait::CtrlCommand, timeouts.ctrl_cmd).await?;
+        Ok(())
     }
     /// Post one receive buffer on the control receive queue or a port's
     /// receive queue (`add_inbuf()`). The caller kicks.
     #[inline]
-    pub fn post_buf<H: Hal, T: Copy, Q: Virtqueue<T>>(
+    pub fn post_buf<B: Barrier + ?Sized, T: Copy, Q: Virtqueue<T>>(
         vq: &mut Q,
-        hal: &H,
+        hal: &B,
         seg: Segment,
         token: T,
     ) -> Result<Slot, AddError> {
@@ -347,20 +327,19 @@ pub mod control {
 /// A port's receive and transmit queues (`add_inbuf()`, `__send_to_port()`,
 /// `put_chars()`).
 pub mod port {
-    use hw::wait::wait_for;
-    use hw::{Hal, Segment};
+    use hw::{Barrier, Diag, Segment, Sleep};
 
     use crate::ctrl::Timeouts;
-    use crate::error::{Error, Wait};
-    use crate::ring::{AddError, Slot, Virtqueue};
+    use crate::error::{Result, Wait};
+    use crate::ring::{AddError, Slot, Virtqueue, exec_on};
 
     /// `__send_to_port(.., nonblock = true)`: add `data` as out-buffers.
     /// The caller kicks (`virtqueue_kick(out_vq)`) and reclaims the token
     /// from a later `poll_used` (`reclaim_consumed_buffers()`).
     #[inline]
-    pub fn write<H: Hal, T: Copy, Q: Virtqueue<T>>(
+    pub fn write<B: Barrier + ?Sized, T: Copy, Q: Virtqueue<T>>(
         vq: &mut Q,
-        hal: &H,
+        hal: &B,
         data: &[Segment],
         token: T,
     ) -> Result<Slot, AddError> {
@@ -370,37 +349,21 @@ pub mod port {
     /// spin until the host has consumed the buffer (bounded by
     /// `Timeouts::request`; Linux spins unbounded). Returns the bytes
     /// sent. The queue must carry nothing else.
-    pub async fn write_sync<H: Hal, T: Copy + PartialEq, Q: Virtqueue<T>>(
+    pub async fn write_sync<H, T, Q>(
         hal: &H,
         vq: &mut Q,
         data: &[Segment],
         token: T,
         timeouts: &Timeouts,
-    ) -> Result<u32, Error> {
-        match vq.add(hal, data, &[], token) {
-            Ok(_) => {}
-            Err(AddError::Full { .. }) => {
-                return Err(Error::QueueUnavailable { index: vq.index() });
-            }
-            Err(AddError::Invalid(i)) => return Err(i.into()),
-            Err(AddError::Broken(f)) => return Err(f.into()),
-        }
-        vq.kick(hal);
-        let r = wait_for(hal, timeouts.request, timeouts.request_poll, || {
-            if let Some(f) = vq.fault() {
-                return Some(Err(Error::QueueBroken(f)));
-            }
-            match vq.poll_used(hal) {
-                Some(u) if u.token == token => Some(Ok(())),
-                _ => None,
-            }
-        })
-        .await;
-        match r {
-            Ok(Ok(())) => Ok(data.iter().map(|s| s.len).sum()),
-            Ok(Err(e)) => Err(e),
-            Err(t) => Err(Error::timed_out(Wait::Request, t)),
-        }
+    ) -> Result<u32>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        T: Copy + PartialEq,
+        Q: Virtqueue<T>,
+    {
+        vq.add(hal, data, &[], token)?;
+        exec_on(hal, vq, token, Wait::Request, timeouts.request).await?;
+        Ok(data.iter().map(|s| s.len).sum())
     }
     /// `get_inbuf()`: the bytes a used receive buffer holds, `min(len,
     /// size)`.

@@ -16,7 +16,7 @@
 //! the device seen" bookkeeping and the fence-then-store doorbell.
 
 use crate::dma::{BusAddr, DmaBuffer};
-use crate::hal::{Fence, Hal};
+use crate::hal::{Barrier, Fence};
 use crate::mmio::{Mmio, Reg};
 
 /// An index into a ring.
@@ -464,7 +464,12 @@ impl<D: DmaBuffer, S: EntryShift> DescRing<D, S> {
     /// ordering), then one 32-bit store of the tail index to `doorbell`.
     /// Returns the value stored, for callers that read it back.
     #[inline]
-    pub fn ring_doorbell<H: Hal, M: Mmio>(&mut self, hal: &H, mmio: &M, doorbell: Reg<u32>) -> u32 {
+    pub fn ring_doorbell<B: Barrier + ?Sized, M: Mmio>(
+        &mut self,
+        hal: &B,
+        mmio: &M,
+        doorbell: Reg<u32>,
+    ) -> u32 {
         let tail = self.ring.tail().0;
         hal.fence(Fence::DmaWrite);
         mmio.write(doorbell, tail);
@@ -479,7 +484,7 @@ impl<D: DmaBuffer, S: EntryShift> DescRing<D, S> {
     /// [`ring_doorbell`](Self::ring_doorbell): [`needs_doorbell`](Self::needs_doorbell)
     /// is false afterwards. Returns the tail published.
     #[inline]
-    pub fn ring_doorbell_with<H: Hal>(&mut self, hal: &H, kick: impl FnOnce()) -> u32 {
+    pub fn ring_doorbell_with<B: Barrier + ?Sized>(&mut self, hal: &B, kick: impl FnOnce()) -> u32 {
         let tail = self.ring.tail().0;
         hal.fence(Fence::DmaWrite);
         kick();

@@ -8,18 +8,20 @@
 //! ASPM/LTR policy (`rtl_hw_aspm_clkreq_enable()`, `rtl_enable_ltr()`,
 //! `rtl_enable_exit_l1()`) and the FIFO-empty waits.
 //!
-//! One interpreter, [`run`], executes a table; [`program`] maps a
+//! One interpreter, [`run`], executes a table; [`Chip::program`] maps a
 //! [`MacVersion`] to its table. Everything a table needs that is not a
 //! register (the PCI configuration space for `CLKREQ`, the firmware blob
 //! for RTL8117, the vector count) comes in a [`Ctx`].
 
-use hw::{Hal, PciConfig};
+use hw::wait;
+use hw::{Diag, Mmio, PciConfig, Sleep};
 
 use crate::access::{
     self, EphyInfo, ephy, ephy_init, ephy_read, ephy_write, eri_clear_bits, eri_set_bits, eri_w0w1,
     eri_write, mac_ocp_modify, mac_ocp_read, mac_ocp_write,
 };
-use crate::ctx::Hw;
+use crate::chip::{Aspm, Chip, ClkReq, ExitL1, FifoEmpty, Ltr};
+use crate::ctx::{Hw, RegsExt};
 use crate::error::{Error, Wait};
 use crate::fw::Firmware;
 use crate::pcie;
@@ -717,47 +719,6 @@ pub const HW_START_8126A: &[MacOp] = &[
 /// `rtl_hw_start_8127a()`.
 pub const HW_START_8127A: &[MacOp] = &[DefAspmLatency, Sub(HW_START_8125_COMMON)];
 
-/// `rtl_hw_config()`'s `hw_configs[]`: the program for `ver`, empty where
-/// Linux has `NULL` (`VER_02`..`06`, `VER_10`).
-#[must_use]
-pub const fn program(ver: MacVersion) -> &'static [MacOp] {
-    match ver {
-        V::V02 | V::V03 | V::V04 | V::V05 | V::V06 | V::V10 => &[],
-        V::V07 => HW_START_8102E_1,
-        V::V08 => HW_START_8102E_3,
-        V::V09 => HW_START_8102E_2,
-        V::V14 => HW_START_8401,
-        V::V17 => HW_START_8168B,
-        V::V18 => HW_START_8168CP_1,
-        V::V19 => HW_START_8168C_1,
-        V::V20 | V::V21 => HW_START_8168C_2,
-        V::V22 => HW_START_8168C_4,
-        V::V23 => HW_START_8168CP_2,
-        V::V24 => HW_START_8168CP_3,
-        V::V25 | V::V26 | V::V31 => HW_START_8168D,
-        V::V28 => HW_START_8168D_4,
-        V::V29 => HW_START_8105E_1,
-        V::V30 => HW_START_8105E_2,
-        V::V32 | V::V33 => HW_START_8168E_1,
-        V::V34 => HW_START_8168E_2,
-        V::V35 | V::V36 => HW_START_8168F_1,
-        V::V37 => HW_START_8402,
-        V::V38 => HW_START_8411,
-        V::V39 => HW_START_8106,
-        V::V40 => HW_START_8168G_1,
-        V::V42 | V::V43 => HW_START_8168G_2,
-        V::V44 => HW_START_8411_2,
-        V::V46 | V::V48 => HW_START_8168H_1,
-        V::V51 => HW_START_8168EP_3,
-        V::V52 => HW_START_8117,
-        V::V61 => HW_START_8125A_2,
-        V::V63 => HW_START_8125B,
-        V::V64 | V::V65 | V::V66 => HW_START_8125D,
-        V::V70 => HW_START_8126A,
-        V::V80 => HW_START_8127A,
-    }
-}
-
 /// What a program needs besides registers.
 pub struct Ctx<'a, C: PciConfig + ?Sized> {
     /// The chip.
@@ -783,8 +744,8 @@ pub struct Ctx<'a, C: PciConfig + ?Sized> {
 
 /// `rtl_set_fifo_size()`: "Usage of dynamic vs. static FIFO is controlled
 /// by bit TXCFG_AUTO_FIFO. Exact meaning of FIFO values isn't known."
-pub async fn set_fifo_size<H: Hal>(
-    hw: &Hw<'_, H>,
+pub async fn set_fifo_size<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
     ver: MacVersion,
     rx_stat: u16,
     tx_stat: u16,
@@ -810,8 +771,8 @@ pub async fn set_fifo_size<H: Hal>(
 }
 
 /// `rtl8168g_set_pause_thresholds()`: "FIFO thresholds for pause flow control".
-pub async fn set_pause_thresholds<H: Hal>(
-    hw: &Hw<'_, H>,
+pub async fn set_pause_thresholds<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
     ver: MacVersion,
     low: u8,
     high: u8,
@@ -821,92 +782,100 @@ pub async fn set_pause_thresholds<H: Hal>(
 }
 
 /// `rtl_reset_packet_filter()`: clear then set bit 0 of ERI `0xdc`.
-pub async fn reset_packet_filter<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> {
+pub async fn reset_packet_filter<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    ver: MacVersion,
+) -> Result<(), Error> {
     eri_clear_bits(hw, ver, 0xdc, bit(0)).await?;
     eri_set_bits(hw, ver, 0xdc, bit(0)).await
 }
 
 /// `rtl_disable_rxdvgate()`.
 #[inline]
-pub fn disable_rxdvgate<H: Hal>(hw: &Hw<'_, H>) {
+pub fn disable_rxdvgate<R: Mmio>(hw: &R) {
     hw.modify(MISC, |m| m.without(Misc::RXDV_GATED_EN));
 }
 
 /// `rtl_enable_rxdvgate()`: set the gate, `fsleep(2000)`, wait for the FIFOs.
-pub async fn enable_rxdvgate<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> {
+pub async fn enable_rxdvgate<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    chip: &Chip,
+) -> Result<(), Error> {
     hw.modify(MISC, |m| m.with(Misc::RXDV_GATED_EN, 1));
     hw.sleep(hw.t.rxdv_gate_settle).await;
-    wait_txrx_fifo_empty(hw, ver).await
+    wait_txrx_fifo_empty(hw, chip.fifo_empty).await
 }
 
 /// `rtl_wait_txrx_fifo_empty()`.
-pub async fn wait_txrx_fifo_empty<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> {
+pub async fn wait_txrx_fifo_empty<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    what: FifoEmpty,
+) -> Result<(), Error> {
     let t = hw.t;
-    match ver {
-        v if v.in_range(V::V40, V::V52) => {
-            hw.wait_bit(
+    match what {
+        FifoEmpty::None => Ok(()),
+        FifoEmpty::TxcfgRxtx => {
+            wait::bit(
+                hw.hal,
                 Wait::TxcfgEmpty,
+                hw.regs,
                 TX_CONFIG,
                 hw::Field::bit(11),
                 true,
                 t.txcfg_empty,
-                t.fifo_empty_poll,
             )
             .await?;
             wait_rxtx_empty(hw).await
         }
-        V::V61 => wait_rxtx_empty(hw).await,
-        v if v >= V::V63 => {
+        FifoEmpty::Rxtx => wait_rxtx_empty(hw).await,
+        FifoEmpty::StopReqRxtx2 => {
             hw.modify(CHIP_CMD, |c| c.with(ChipCmd::STOP_REQ, 1));
             wait_rxtx_empty(hw).await?;
             // IntrMitigate has new functionality on RTL8125
-            hw.wait(Wait::RxtxEmpty2, t.rxtx_empty_2, t.fifo_empty_poll, || {
+            wait::until(hw.hal, Wait::RxtxEmpty2, t.rxtx_empty_2, || {
                 let v = hw.read(INTR_MITIGATE);
                 if v == u16::MAX {
-                    return Some(Err(Error::ControllerGone));
+                    return Some(Err(Error::Gone));
                 }
                 (v & 0x0103 == 0x0103).then_some(Ok(()))
             })
             .await?
         }
-        _ => Ok(()),
     }
 }
 
 /// `rtl_rxtx_empty_cond`: `MCU & RXTX_EMPTY == RXTX_EMPTY`.
-async fn wait_rxtx_empty<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
-    hw.wait(
-        Wait::RxtxEmpty,
-        hw.t.rxtx_empty,
-        hw.t.fifo_empty_poll,
-        || {
-            let v = hw.read(MCU);
-            if v.0 == u8::MAX {
-                return Some(Err(Error::ControllerGone));
-            }
-            (v.0 & Mcu::RXTX_EMPTY == Mcu::RXTX_EMPTY).then_some(Ok(()))
-        },
-    )
+async fn wait_rxtx_empty<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+) -> Result<(), Error> {
+    wait::until(hw.hal, Wait::RxtxEmpty, hw.t.rxtx_empty, || {
+        let v = hw.read(MCU);
+        if v.0 == u8::MAX {
+            return Some(Err(Error::Gone));
+        }
+        (v.0 & Mcu::RXTX_EMPTY == Mcu::RXTX_EMPTY).then_some(Ok(()))
+    })
     .await?
 }
 
 /// `rtl_pcie_state_l2l3_disable()`: "work around an issue when PCI reset
 /// occurs during L2/L3 state".
 #[inline]
-pub fn pcie_state_l2l3_disable<H: Hal>(hw: &Hw<'_, H>) {
+pub fn pcie_state_l2l3_disable<R: Mmio>(hw: &R) {
     hw.modify(CONFIG3, |v| v & !config3::RDY_TO_L23);
 }
 
 /// `rtl8168ep_stop_cmac()`.
-pub async fn stop_cmac<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
+pub async fn stop_cmac<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) -> Result<(), Error> {
     hw.modify(IBCR2, |v| v & !0x01);
-    hw.wait_bit(
+    wait::bit(
+        hw.hal,
         Wait::OcpTx,
+        hw.regs,
         IBISR0,
         hw::Field::bit(5),
         true,
         hw.t.ocp_tx,
-        hw.t.ocp_tx_poll,
     )
     .await?;
     hw.modify(IBISR0, |v| v | 0x20);
@@ -917,8 +886,8 @@ pub async fn stop_cmac<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
 /// `rtl_set_aspm_entry_latency(val)`: "bit 0..2: L0: 0 = 1us .. 7 = 7us;
 /// bit 3..5: L1: 0 = 1us .. 7 = 64us". ECAM byte `0x070f` when extended
 /// configuration space is reachable, else CSI `0x070c` top byte.
-pub async fn set_aspm_entry_latency<H: Hal, C: PciConfig + ?Sized>(
-    hw: &Hw<'_, H>,
+pub async fn set_aspm_entry_latency<H: Sleep + Diag + ?Sized, M: Mmio, C: PciConfig + ?Sized>(
+    hw: &Hw<'_, H, M>,
     ctx: &Ctx<'_, C>,
     val: u8,
 ) -> Result<(), Error> {
@@ -937,16 +906,20 @@ pub async fn set_aspm_entry_latency<H: Hal, C: PciConfig + ?Sized>(
 }
 
 /// `rtl_set_def_aspm_entry_latency()`: "L0 7us, L1 16us".
-pub async fn set_def_aspm_entry_latency<H: Hal, C: PciConfig + ?Sized>(
-    hw: &Hw<'_, H>,
+pub async fn set_def_aspm_entry_latency<
+    H: Sleep + Diag + ?Sized,
+    M: Mmio,
+    C: PciConfig + ?Sized,
+>(
+    hw: &Hw<'_, H, M>,
     ctx: &Ctx<'_, C>,
 ) -> Result<(), Error> {
     set_aspm_entry_latency(hw, ctx, 0x27).await
 }
 
 /// `rtl_disable_zrxdc_timeout()` (RTL8126A).
-pub async fn disable_zrxdc_timeout<H: Hal, C: PciConfig + ?Sized>(
-    hw: &Hw<'_, H>,
+pub async fn disable_zrxdc_timeout<H: Sleep + Diag + ?Sized, M: Mmio, C: PciConfig + ?Sized>(
+    hw: &Hw<'_, H, M>,
     ctx: &Ctx<'_, C>,
 ) -> Result<(), Error> {
     if ctx.ext_cfg_space {
@@ -968,31 +941,37 @@ pub async fn disable_zrxdc_timeout<H: Hal, C: PciConfig + ?Sized>(
 }
 
 /// `rtl_enable_exit_l1()`: "Bits control which events trigger ASPM L1 exit".
-pub async fn enable_exit_l1<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> {
-    match ver {
-        v if v.in_range(V::V34, V::V36) => eri_set_bits(hw, ver, 0xd4, 0x1f00).await,
-        v if v.in_range(V::V37, V::V38) => eri_set_bits(hw, ver, 0xd4, 0x0c00).await,
-        v if v >= V::V40 => Ok(mac_ocp_modify(hw, 0xc0ac, 0, 0x1f80)?),
-        _ => Ok(()),
+pub async fn enable_exit_l1<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    chip: &Chip,
+) -> Result<(), Error> {
+    match chip.exit_l1 {
+        ExitL1::None => Ok(()),
+        ExitL1::Eri { set } => eri_set_bits(hw, chip.ver, 0xd4, set).await,
+        ExitL1::MacOcp => Ok(mac_ocp_modify(hw, 0xc0ac, 0, 0x1f80)?),
     }
 }
 
 /// `rtl_disable_exit_l1()`.
-pub async fn disable_exit_l1<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> {
-    match ver {
-        v if v.in_range(V::V34, V::V38) => eri_clear_bits(hw, ver, 0xd4, 0x1f00).await,
-        v if v >= V::V40 => Ok(mac_ocp_modify(hw, 0xc0ac, 0x1f80, 0)?),
-        _ => Ok(()),
+pub async fn disable_exit_l1<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    chip: &Chip,
+) -> Result<(), Error> {
+    match chip.exit_l1 {
+        ExitL1::None => Ok(()),
+        ExitL1::Eri { .. } => eri_clear_bits(hw, chip.ver, 0xd4, 0x1f00).await,
+        ExitL1::MacOcp => Ok(mac_ocp_modify(hw, 0xc0ac, 0x1f80, 0)?),
     }
 }
 
 /// `rtl_enable_ltr()`: the LTR snoop/ALDPS tables per version, then "chip
 /// can trigger LTR".
-pub fn enable_ltr<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> {
+pub fn enable_ltr<R: Mmio>(hw: &R, ltr: Ltr) -> Result<(), Error> {
     let w = |r: u16, v: u16| mac_ocp_write(hw, u32::from(r), v);
     let m = |r: u16, mask: u16, set: u16| mac_ocp_modify(hw, u32::from(r), mask, set);
-    match ver {
-        V::V80 => {
+    match ltr {
+        Ltr::None => return Ok(()),
+        Ltr::R8127 => {
             w(0xcdd0, 0x9003)?;
             m(regs::LTR_SNOOP, 0x0000, regs::LTR_SNOOP_EN)?;
             m(regs::ALDPS_LTR, 0x0000, regs::ALDPS_LTR_EN)?;
@@ -1018,7 +997,7 @@ pub fn enable_ltr<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> 
             }
             m(regs::LTR_OBFF_LOCK, 0x0000, regs::LINK_SPEED_CHANGE_EN)?;
         }
-        V::V70 => {
+        Ltr::R8126 => {
             w(0xcdd0, 0x9003)?;
             m(regs::LTR_SNOOP, 0x0000, regs::LTR_SNOOP_EN)?;
             m(regs::ALDPS_LTR, 0x0000, regs::ALDPS_LTR_EN)?;
@@ -1042,7 +1021,7 @@ pub fn enable_ltr<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> 
             }
             m(regs::LTR_OBFF_LOCK, 0x0000, regs::LINK_SPEED_CHANGE_EN)?;
         }
-        v if v.in_range(V::V61, V::V66) => {
+        Ltr::R8125 => {
             w(0xcdd0, 0x9003)?;
             m(regs::LTR_SNOOP, 0x0000, regs::LTR_SNOOP_EN)?;
             m(regs::ALDPS_LTR, 0x0000, regs::ALDPS_LTR_EN)?;
@@ -1064,7 +1043,7 @@ pub fn enable_ltr<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> 
             }
             m(regs::LTR_OBFF_LOCK, 0x0000, regs::LINK_SPEED_CHANGE_EN)?;
         }
-        V::V52 => {
+        Ltr::R8117 => {
             w(0xcdd0, 0x9003)?;
             m(regs::LTR_SNOOP, 0x0000, regs::LTR_SNOOP_EN)?;
             w(0xe02c, 0x1880)?;
@@ -1084,8 +1063,8 @@ pub fn enable_ltr<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> 
             }
             m(regs::LTR_OBFF_LOCK, 0x0000, regs::LINK_SPEED_CHANGE_EN)?;
         }
-        v if v.in_range(V::V46, V::V48) || v == V::V51 => {
-            if v != V::V51 {
+        Ltr::R8168h | Ltr::R8168ep => {
+            if ltr == Ltr::R8168h {
                 m(regs::ALDPS_LTR, 0x0000, regs::ALDPS_LTR_EN)?;
                 hw.modify(COMBO_LTR_EXTEND, |b| b | COMBO_LTR_EXTEND_EN);
             }
@@ -1103,7 +1082,6 @@ pub fn enable_ltr<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> 
                 w(r, v)?;
             }
         }
-        _ => return Ok(()),
     }
     // chip can trigger LTR
     m(regs::LTR_OBFF_LOCK, 0x0003, regs::LTR_OBFF_LOCK_EN)?;
@@ -1114,41 +1092,40 @@ pub fn enable_ltr<H: Hal>(hw: &Hw<'_, H>, ver: MacVersion) -> Result<(), Error> 
 /// `rtl_hw_aspm_clkreq_enable(enable)`. `aspm_manageable` is
 /// `tp->aspm_manageable` ("Don't enable ASPM in the chip if OS can't
 /// control ASPM").
-pub fn hw_aspm_clkreq_enable<H: Hal>(
-    hw: &Hw<'_, H>,
-    ver: MacVersion,
+pub fn hw_aspm_clkreq_enable<R: Mmio>(
+    hw: &R,
+    chip: &Chip,
     aspm_manageable: bool,
     enable: bool,
 ) -> Result<(), Error> {
-    if ver < V::V32 {
+    if chip.aspm == Aspm::None {
         return Ok(());
     }
-    let l12_versions = |v: MacVersion| v.in_range(V::V46, V::V48) || v == V::V52 || v >= V::V61;
     if enable && aspm_manageable {
         // On these chip versions ASPM can even harm bus communication of
         // other PCI devices.
-        if matches!(ver, V::V42 | V::V43) {
+        if chip.aspm == Aspm::Harmful {
             return Ok(());
         }
         hw.mod_reg8(CONFIG5, 0, config5::ASPM_EN);
-        match ver {
-            V::V70 | V::V80 => hw.modify(INT_CFG0_8125, |v| v.with(IntCfg0::CLKREQEN, 1)),
-            _ => hw.mod_reg8(CONFIG2, 0, config2::CLK_REQ_EN),
+        match chip.clkreq {
+            ClkReq::IntCfg0 => hw.modify(INT_CFG0_8125, |v| v.with(IntCfg0::CLKREQEN, 1)),
+            ClkReq::Config2 => hw.mod_reg8(CONFIG2, 0, config2::CLK_REQ_EN),
         }
-        enable_ltr(hw, ver)?;
-        if l12_versions(ver) {
+        enable_ltr(hw, chip.ltr)?;
+        if chip.l12 {
             // reset ephy tx/rx disable timer
             mac_ocp_modify(hw, 0xe094, 0xff00, 0)?;
             // chip can trigger L1.2
             mac_ocp_modify(hw, 0xe092, 0x00ff, 1 << 2)?;
         }
     } else {
-        if l12_versions(ver) {
+        if chip.l12 {
             mac_ocp_modify(hw, 0xe092, 0x00ff, 0)?;
         }
-        match ver {
-            V::V70 | V::V80 => hw.modify(INT_CFG0_8125, |v| v.without(IntCfg0::CLKREQEN)),
-            _ => hw.mod_reg8(CONFIG2, config2::CLK_REQ_EN, 0),
+        match chip.clkreq {
+            ClkReq::IntCfg0 => hw.modify(INT_CFG0_8125, |v| v.without(IntCfg0::CLKREQEN)),
+            ClkReq::Config2 => hw.mod_reg8(CONFIG2, config2::CLK_REQ_EN, 0),
         }
         hw.mod_reg8(CONFIG5, config5::ASPM_EN, 0);
     }
@@ -1156,7 +1133,7 @@ pub fn hw_aspm_clkreq_enable<H: Hal>(
 }
 
 /// `rtl8125_set_rx_q_num()`.
-pub fn rtl8125_set_rx_q_num<H: Hal>(hw: &Hw<'_, H>, num_rx_rings: u32) {
+pub fn rtl8125_set_rx_q_num<R: Mmio>(hw: &R, num_rx_rings: u32) {
     let rx_q_num = num_rx_rings.max(1).ilog2() as u16;
     hw.modify(Q_NUM_CTRL_8125, |q| (q & !0x001c) | (rx_q_num << 2));
 }
@@ -1171,10 +1148,10 @@ pub const fn sw_cnt_1ms_ini(rg_saw_cnt: u16) -> Option<u16> {
     Some(((16_000_000 / rg_saw_cnt as u32) & 0x0fff) as u16)
 }
 
-/// Execute `ops` (normally [`program`]`(ctx.ver)`).
+/// Execute `ops` (normally the chip row's [`Chip::program`]).
 #[allow(clippy::many_single_char_names)] // Linux's argument names
-pub async fn run<H: Hal, C: PciConfig + ?Sized>(
-    hw: &Hw<'_, H>,
+pub async fn run<H: Sleep + Diag + ?Sized, M: Mmio, C: PciConfig + ?Sized>(
+    hw: &Hw<'_, H, M>,
     phy: &mut Phy,
     ctx: &Ctx<'_, C>,
     ops: &[MacOp],
@@ -1254,12 +1231,12 @@ pub async fn run<H: Hal, C: PciConfig + ?Sized>(
                     .await;
             }
             WaitMacOcpE00eLow => {
-                hw.wait(
+                wait::until(
+                    hw.hal,
                     Wait::MacOcpE00e,
                     hw.t.mac_ocp_e00e,
-                    hw.t.mac_ocp_e00e_poll,
                     || match mac_ocp_read(hw, 0xe00e) {
-                        Ok(v) if v == u16::MAX => Some(Err(Error::ControllerGone)),
+                        Ok(v) if v == u16::MAX => Some(Err(Error::Gone)),
                         Ok(v) => (v & (1 << 13) == 0).then_some(Ok(())),
                         Err(e) => Some(Err(Error::Invalid(e))),
                     },
@@ -1299,42 +1276,21 @@ pub async fn run<H: Hal, C: PciConfig + ?Sized>(
 /// later, `TxPacketMax` before.
 #[inline]
 #[must_use]
-pub const fn max_tx_packet_size(ver: MacVersion) -> u8 {
-    if ver.is_8168evl_up() {
+pub const fn max_tx_packet_size(chip: &Chip) -> u8 {
+    if chip.evl {
         regs::EARLY_SIZE
     } else {
         regs::TX_PACKET_MAX
     }
 }
 
-/// `rtl_init_rxcfg()`: the `RxConfig` value per version.
-#[must_use]
-pub const fn init_rxcfg(ver: MacVersion) -> u32 {
-    use regs::rxcfg::{
-        RX_DMA_BURST, RX_EARLY_OFF, RX_FETCH_DFLT_8125, RX_FIFO_THRESH, RX_MULTI_EN,
-        RX_PAUSE_SLOT_ON, RX128_INT_EN,
-    };
-    match ver {
-        v if v.in_range(V::V02, V::V06) || v.in_range(V::V10, V::V17) => {
-            RX_FIFO_THRESH | RX_DMA_BURST
-        }
-        v if v.in_range(V::V18, V::V24) || v.in_range(V::V34, V::V36) || matches!(v, V::V38) => {
-            RX128_INT_EN | RX_MULTI_EN | RX_DMA_BURST
-        }
-        v if v.in_range(V::V40, V::V52) => RX128_INT_EN | RX_MULTI_EN | RX_DMA_BURST | RX_EARLY_OFF,
-        V::V61 => RX_FETCH_DFLT_8125 | RX_DMA_BURST,
-        v if v as u8 >= V::V63 as u8 => RX_FETCH_DFLT_8125 | RX_DMA_BURST | RX_PAUSE_SLOT_ON,
-        _ => RX128_INT_EN | RX_DMA_BURST,
-    }
-}
-
 /// `rtl_set_tx_config_registers()`'s value: `TX_DMA_BURST << TxDMAShift |
 /// InterFrameGap << TxInterFrameGapShift`, plus `TXCFG_AUTO_FIFO` on 8168evl+.
 #[must_use]
-pub const fn tx_config_value(ver: MacVersion) -> u32 {
+pub const fn tx_config_value(chip: &Chip) -> u32 {
     let mut v = (txcfg::TX_DMA_BURST << txcfg::DMA_SHIFT)
         | (txcfg::INTER_FRAME_GAP << txcfg::INTER_FRAME_GAP_SHIFT);
-    if ver.is_8168evl_up() {
+    if chip.evl {
         v |= txcfg::AUTO_FIFO;
     }
     v
@@ -1366,22 +1322,19 @@ mod tests {
 
     #[test]
     fn tables_follow_linux() {
-        for v in MacVersion::ALL {
-            let empty = matches!(v, V::V02 | V::V03 | V::V04 | V::V05 | V::V06 | V::V10);
-            assert_eq!(program(*v).is_empty(), empty, "{v:?}");
-        }
+        let c = Chip::of;
         assert_eq!(RTL8411B_FIX_DATA.len(), 111);
         assert_eq!(E_INFO_8168E_1.len(), 13);
         assert_eq!(leaf_count(HW_START_8168H_1), 24);
         assert_eq!(leaf_count(HW_START_8168F_COMMON), 14);
-        assert_eq!(init_rxcfg(V::V46), 0xc000 | 0x700 | 0x800);
-        assert_eq!(init_rxcfg(V::V63), (8 << 27) | 0x700 | 0x800);
-        assert_eq!(init_rxcfg(V::V05), 0xe000 | 0x700);
-        assert_eq!(init_rxcfg(V::V25), 0x8000 | 0x700);
-        assert_eq!(tx_config_value(V::V46), 0x0300_0780);
-        assert_eq!(tx_config_value(V::V25), 0x0300_0700);
-        assert_eq!(max_tx_packet_size(V::V34), 0x27);
-        assert_eq!(max_tx_packet_size(V::V25), 0x3f);
+        assert_eq!(c(V::V46).rxcfg, 0xc000 | 0x700 | 0x800);
+        assert_eq!(c(V::V63).rxcfg, (8 << 27) | 0x700 | 0x800);
+        assert_eq!(c(V::V05).rxcfg, 0xe000 | 0x700);
+        assert_eq!(c(V::V25).rxcfg, 0x8000 | 0x700);
+        assert_eq!(tx_config_value(c(V::V46)), 0x0300_0780);
+        assert_eq!(tx_config_value(c(V::V25)), 0x0300_0700);
+        assert_eq!(max_tx_packet_size(c(V::V34)), 0x27);
+        assert_eq!(max_tx_packet_size(c(V::V25)), 0x3f);
         assert_eq!(sw_cnt_1ms_ini(0), None);
         assert_eq!(sw_cnt_1ms_ini(16000), Some(1000));
         assert_eq!(sw_cnt_1ms_ini(1), Some((16_000_000u32 & 0x0fff) as u16));

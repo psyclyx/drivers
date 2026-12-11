@@ -18,13 +18,13 @@
 
 use bt_hci::transport::{Packet, Transport, XportError};
 use bt_hci::wire::{MAX_EVENT_SIZE, MAX_FRAME_SIZE, PacketType};
-use hw::{DmaBuffer, DmaBytes, Hal, Segment, log};
+use hw::{Barrier, Diag, DmaBuffer, DmaBytes, Segment, Sleep, lifecycle};
 use usb::wire::ch9::SetupPacket;
-use usb::{Device, HostController, Transfer, TransferError};
+use usb::{Device, HostController, Polled, Transfer, TransferError};
 
 use crate::bind::Layout;
 use crate::ctrl::Config;
-use crate::error::{Invalid, Result};
+use crate::error::{Invalid, Result, Wait};
 use crate::quirks::Binding;
 use crate::reasm::{Fed, Reassembler};
 
@@ -63,6 +63,22 @@ pub struct Stats {
     pub data_tx: u32,
 }
 
+/// Whether the receive path runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum State {
+    /// No transfers in flight (after [`BtUsb::new`] or `close`).
+    Closed,
+    /// The interrupt and bulk receive transfers are in flight (`btusb_open`).
+    Open,
+}
+
+hw::staged! {
+    State {
+        Closed => Stopped,
+        Open => Running,
+    }
+}
+
 /// A bound Bluetooth USB controller: the host controller it talks
 /// through, the device, its layout and binding, the receive and command
 /// DMA buffers and the reassembly state.
@@ -87,7 +103,10 @@ pub struct BtUsb<HC, D> {
     bulk_n: u8,
     /// Which reassembler holds the packet `recv` returned last.
     current: Option<PacketType>,
-    open: bool,
+    state: State,
+    /// Receive endpoints (interrupt, bulk IN) the host halted, with the
+    /// error that halted them.
+    halted: [Option<TransferError>; 2],
     stats: Stats,
 }
 
@@ -142,7 +161,8 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
             bulk_order: [0; 2],
             bulk_n: 0,
             current: None,
-            open: false,
+            state: State::Closed,
+            halted: [None; 2],
             stats: Stats::default(),
         })
     }
@@ -166,6 +186,10 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
     /// Counters.
     pub const fn stats(&self) -> &Stats {
         &self.stats
+    }
+    /// Whether the receive path runs.
+    pub const fn state(&self) -> State {
+        self.state
     }
     /// The host controller.
     pub const fn host(&self) -> &HC {
@@ -193,7 +217,11 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
         }
     }
 
-    fn submit_rx<H: Hal>(&mut self, hal: &H, slot: usize) -> core::result::Result<(), XportError> {
+    fn submit_rx<B: Barrier>(
+        &mut self,
+        hal: &B,
+        slot: usize,
+    ) -> core::result::Result<(), XportError> {
         let (off, len) = slot_range(slot);
         let (ep, len) = if slot == 0 {
             (self.layout.intr_in.address, self.intr_size())
@@ -201,18 +229,55 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
             (self.layout.bulk_in.address, len as u32)
         };
         self.pend[slot] = None;
-        let x = Transfer {
-            endpoint: ep,
-            data: Segment::new(self.rx.bus_addr_at(off), len),
-            token: RX_TOKEN | slot as u32,
-        };
+        let x = Transfer::new(
+            ep,
+            Segment::new(self.rx.bus_addr_at(off), len),
+            RX_TOKEN | slot as u32,
+        );
         self.host
             .submit(hal, self.dev.handle, x)
             .map_err(xport_error)
     }
 
+    /// The receive endpoints the host halted (interrupt, bulk IN), with
+    /// the error that halted each; `open` clears them.
+    pub const fn halted(&self) -> [Option<TransferError>; 2] {
+        self.halted
+    }
+
+    /// Clear the halts reception left (usb's halt rule): after a STALL,
+    /// CLEAR_FEATURE(ENDPOINT_HALT) to the device and then the host's
+    /// `reset_endpoint` (`usb_clear_halt`); after a transaction error or
+    /// babble, the device has not halted, so `reset_endpoint` alone (what
+    /// Linux's xHCI driver does by itself for those). Linux's btusb never
+    /// clears a halt: its resubmit fails and reception stops until the
+    /// device is reset.
+    async fn clear_halts<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+    ) -> core::result::Result<(), XportError> {
+        let t = self.cfg.timeouts.vendor;
+        let eps = [self.layout.intr_in.address, self.layout.bulk_in.address];
+        for (i, ep) in eps.into_iter().enumerate() {
+            let Some(e) = self.halted[i] else { continue };
+            if e == TransferError::Stall {
+                let setup = SetupPacket::clear_endpoint_halt(ep);
+                self.host
+                    .control(hal, self.dev.handle, setup, None, t)
+                    .await
+                    .map_err(xport_error)?;
+            }
+            self.host
+                .reset_endpoint(hal, self.dev.handle, ep, t)
+                .await
+                .map_err(xport_error)?;
+            self.halted[i] = None;
+        }
+        Ok(())
+    }
+
     /// Take the receive completions the host has, in order.
-    fn collect<H: Hal>(&mut self, hal: &H) -> core::result::Result<bool, XportError> {
+    fn collect<B: Barrier>(&mut self, hal: &B) -> core::result::Result<bool, XportError> {
         let mut any = false;
         for ep in [self.layout.intr_in.address, self.layout.bulk_in.address] {
             while let Some(c) = self.host.take_completion(self.dev.handle, ep) {
@@ -240,9 +305,19 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
                         return Err(XportError::Gone);
                     }
                     Err(TransferError::Cancelled) => {}
-                    Err(e) => {
-                        // btusb_*_complete: count it and resubmit.
-                        log!(hal, Debug, "btusb: rx transfer on {ep:#04x} failed: {e:?}");
+                    Err(e) if e.halts() => {
+                        // The host halted the endpoint (usb's halt rule):
+                        // a resubmit would fail until the halt is cleared,
+                        // which needs the control path. Reception stops;
+                        // `open` (after a close, as bt_hci's `recover` does)
+                        // clears it.
+                        self.stats.err_rx += 1;
+                        self.halted[usize::from(slot > 0)] = Some(e);
+                        return Err(XportError::Io);
+                    }
+                    Err(_) => {
+                        // btusb_*_complete: count it and resubmit (the data
+                        // path does not log; Linux's message is a debug line).
                         self.stats.err_rx += 1;
                         self.submit_rx(hal, slot)?;
                     }
@@ -253,9 +328,9 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
     }
 
     /// Feed slot `slot`'s remainder; `Some(kind)` when a packet completed.
-    fn drain_slot<H: Hal>(
+    fn drain_slot<B: Barrier>(
         &mut self,
-        hal: &H,
+        hal: &B,
         slot: usize,
     ) -> core::result::Result<Option<PacketType>, XportError> {
         while let Some((s, e)) = self.pend[slot] {
@@ -295,12 +370,8 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
                     return Ok(Some(kind));
                 }
                 Fed::Corrupt => {
-                    log!(
-                        hal,
-                        Error,
-                        "btusb: corrupted {:?} packet",
-                        if slot == 0 { "event" } else { "ACL" }
-                    );
+                    // linux: "corrupted event packet" / "corrupted ACL packet";
+                    // counted, not logged, on the data path.
                     self.stats.err_rx += 1;
                 }
                 Fed::NeedMore => {}
@@ -313,36 +384,43 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
 impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
     /// `btusb_open`: one interrupt transfer and two bulk transfers in
     /// flight.
-    async fn open<H: Hal>(&mut self, hal: &H) -> core::result::Result<(), XportError> {
-        if self.open {
+    async fn open<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+    ) -> core::result::Result<(), XportError> {
+        if self.state == State::Open {
             return Ok(());
         }
+        self.clear_halts(hal).await?;
         self.evt.reset();
         self.acl.reset();
         self.bulk_n = 0;
         self.current = None;
         self.submit_rx(hal, 0)?;
         if let Err(e) = self.submit_rx(hal, 1) {
-            let _ = self
-                .host
-                .cancel(
-                    hal,
-                    self.dev.handle,
-                    self.layout.intr_in.address,
-                    self.cfg.timeouts.cancel,
-                )
-                .await;
+            // linux: btusb_open() kills the interrupt URB; its result is not checked.
+            let (dev, ep, t) = (
+                self.dev.handle,
+                self.layout.intr_in.address,
+                self.cfg.timeouts.cancel,
+            );
+            let r = self.host.cancel(hal, dev, ep, t).await;
+            hw::ignore(hal, Wait::Cancel, r);
             return Err(e);
         }
-        // Linux ignores a failure of the second bulk URB.
-        let _ = self.submit_rx(hal, 2);
-        self.open = true;
+        // linux: btusb_open() ignores a failure of the second bulk URB.
+        let r = self.submit_rx(hal, 2);
+        hw::ignore(hal, Wait::SubmitRx, r);
+        lifecycle::enter(hal, &mut self.state, State::Open);
         Ok(())
     }
 
     /// `btusb_close`: cancel every transfer, drop partial packets.
-    async fn close<H: Hal>(&mut self, hal: &H) -> core::result::Result<(), XportError> {
-        self.open = false;
+    async fn close<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+    ) -> core::result::Result<(), XportError> {
+        lifecycle::enter(hal, &mut self.state, State::Closed);
         let t = self.cfg.timeouts.cancel;
         let mut gone = false;
         for ep in [
@@ -364,7 +442,7 @@ impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
 
     /// `alloc_ctrl_urb` + `submit_tx_urb` for a command: a control OUT
     /// transfer with Linux's request type and request.
-    async fn send_command<H: Hal>(
+    async fn send_command<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         packet: &[u8],
@@ -398,9 +476,9 @@ impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
     /// which is not implemented (`NoEndpoint`, as Linux's `-ENODEV`
     /// without `data->isoc_tx_ep`).
     #[inline]
-    fn send_data<H: Hal>(
+    fn send_data<B: Barrier>(
         &mut self,
-        hal: &H,
+        hal: &B,
         kind: PacketType,
         packet: Segment,
         token: u32,
@@ -409,11 +487,7 @@ impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
             PacketType::Acl | PacketType::Iso => {}
             _ => return Err(XportError::NoEndpoint),
         }
-        let x = Transfer {
-            endpoint: self.layout.bulk_out.address,
-            data: packet,
-            token,
-        };
+        let x = Transfer::new(self.layout.bulk_out.address, packet, token);
         self.host
             .submit(hal, self.dev.handle, x)
             .map_err(xport_error)?;
@@ -424,9 +498,15 @@ impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
     /// Release the last packet, then reassemble from completed transfers
     /// (events first, then bulk in completion order), polling the host
     /// when nothing is pending.
-    fn recv<H: Hal>(&mut self, hal: &H) -> core::result::Result<Option<Packet<'_>>, XportError> {
-        if !self.open {
+    fn recv<B: Barrier>(
+        &mut self,
+        hal: &B,
+    ) -> core::result::Result<Option<Packet<'_>>, XportError> {
+        if self.state != State::Open {
             return Ok(None);
+        }
+        if self.halted.iter().any(Option::is_some) {
+            return Err(XportError::Io);
         }
         match self.current.take() {
             Some(PacketType::Event) => self.evt.consume(),
@@ -450,8 +530,10 @@ impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
                     return Ok(self.acl.frame().map(|b| Packet { kind: k, bytes: b }));
                 }
             }
-            self.host.poll(hal);
-            if !self.collect(hal)? {
+            // Backpressure: the host holds events until its completion
+            // queue is drained; `collect` drained ours, so look again.
+            let polled = self.host.poll(hal);
+            if !self.collect(hal)? && polled != Polled::Backpressure {
                 return Ok(None);
             }
         }

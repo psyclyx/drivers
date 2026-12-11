@@ -18,9 +18,9 @@
 //! [`Fence::DmaRead`](hw::Fence) after seeing `DD` and before trusting
 //! anything else (Linux `dma_rmb()` in `e1000_clean_tx_irq()`).
 
-use hw::{BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Hal, Mmio, Reg, Slot};
+use hw::{Barrier, BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Mmio, Reg, Slot};
 
-use crate::error::{Error, Invalid};
+use crate::error::{Error, Fault, Invalid};
 use crate::regs::{TCTL, Tctl, tdt};
 use crate::wire::tx::{
     ContextDesc, DTYP_D, EXTCMD_TSTAMP, POPTS_IXSM, POPTS_TXSM, STATUS_OFFSET, TxCmd, TxStatus,
@@ -160,27 +160,27 @@ impl From<Invalid> for TxError {
 impl From<TxError> for Error {
     fn from(e: TxError) -> Self {
         match e {
-            TxError::RingFull { .. } => Error::Config("tx ring full"),
-            TxError::Invalid(i) => Error::Invalid(i),
+            TxError::RingFull { need, free } => Invalid::RingFull { need, free }.into(),
+            TxError::Invalid(i) => i.into(),
         }
     }
 }
 
 /// A transmit descriptor ring and its tail register: a [`DescRing`] of
 /// 16-byte descriptors whose doorbell is `TDT`.
-pub struct TxQueue<H: Hal> {
-    ring: DescRing<H::Dma, ConstShift<DESC_SHIFT>>,
-    regs: H::Mmio,
+pub struct TxQueue<M, D> {
+    ring: DescRing<D, ConstShift<DESC_SHIFT>>,
+    regs: M,
     tdt: Reg<u32>,
     index: u8,
     limits: TxLimits,
 }
 
-impl<H: Hal> TxQueue<H> {
+impl<M: Mmio, D: DmaBuffer> TxQueue<M, D> {
     /// A ring of `count` descriptors (64..=4096, multiple of 8) over `buf`
     /// for hardware queue `index` (0 or 1). `regs` is a handle to BAR0; the
     /// queue only touches `TDT(index)` and `TCTL`. Zeroes the descriptors.
-    pub fn new(buf: H::Dma, regs: H::Mmio, index: u8, count: u32) -> Result<Self, Error> {
+    pub fn new(buf: D, regs: M, index: u8, count: u32) -> Result<Self, Error> {
         check_geometry(index, count)?;
         let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
             .map_err(Invalid::from)?;
@@ -399,21 +399,26 @@ impl<H: Hal> TxQueue<H> {
     /// Publish the tail: fence, one 32-bit store to `TDT`
     /// (`writel(tx_ring->next_to_use, tx_ring->tail)`). With
     /// `verify_tail`, read it back (`e1000e_update_tdt_wa()`): a mismatch
-    /// disables the transmitter and returns [`Error::DoorbellRejected`];
+    /// disables the transmitter and returns `Fault::DoorbellRejected`;
     /// the caller must reset.
     #[inline]
-    pub fn ring_doorbell(&mut self, hal: &H) -> Result<(), Error> {
+    pub fn ring_doorbell<B: Barrier + ?Sized>(&mut self, hal: &B) -> Result<(), Error> {
         let tail = self.ring.ring_doorbell(hal, &self.regs, self.tdt);
         if self.limits.verify_tail && self.regs.read(self.tdt) != tail {
             self.regs.modify(TCTL, |t| t.without(Tctl::EN));
-            return Err(Error::DoorbellRejected);
+            return Err(Fault::DoorbellRejected.into());
         }
         Ok(())
     }
 
     /// [`enqueue`](Self::enqueue) then [`ring_doorbell`](Self::ring_doorbell).
     #[inline]
-    pub fn transmit<I>(&mut self, hal: &H, segments: I, flags: TxFlags) -> Result<TxHandle, TxError>
+    pub fn transmit<B: Barrier + ?Sized, I>(
+        &mut self,
+        hal: &B,
+        segments: I,
+        flags: TxFlags,
+    ) -> Result<TxHandle, TxError>
     where
         I: Iterator<Item = Segment> + Clone,
     {
@@ -428,7 +433,7 @@ impl<H: Hal> TxQueue<H> {
     /// One byte load and a compare, then a `DmaRead` fence if set.
     #[inline]
     #[must_use]
-    pub fn is_done(&self, hal: &H, handle: &TxHandle) -> bool {
+    pub fn is_done<B: Barrier + ?Sized>(&self, hal: &B, handle: &TxHandle) -> bool {
         let off = self.ring.offset(handle.last) + STATUS_OFFSET;
         let buf = self.ring.buffer();
         buf.sync_for_cpu(off, 1);
@@ -444,7 +449,7 @@ impl<H: Hal> TxQueue<H> {
     /// (`DD`, and `EC`/`LC`/`TU` errors). Handles must be reclaimed in
     /// transmit order; `handle.first` must be the current head.
     #[inline]
-    pub fn reclaim(&mut self, hal: &H, handle: &TxHandle) -> Option<TxStatus> {
+    pub fn reclaim<B: Barrier + ?Sized>(&mut self, hal: &B, handle: &TxHandle) -> Option<TxStatus> {
         if handle.first != self.ring.head() || !self.is_done(hal, handle) {
             return None;
         }
@@ -471,16 +476,20 @@ impl<H: Hal> TxQueue<H> {
     }
 
     /// The descriptor memory (tests, models).
-    pub fn buffer(&self) -> &H::Dma {
+    pub fn buffer(&self) -> &D {
         self.ring.buffer()
     }
     /// Mutable descriptor memory (a test device writes `DD` through it).
-    pub fn buffer_mut(&mut self) -> &mut H::Dma {
+    pub fn buffer_mut(&mut self) -> &mut D {
         self.ring.buffer_mut()
     }
     /// The register handle.
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.regs
+    }
+    /// Give back the descriptor memory and the register handle (teardown).
+    pub fn into_buffers(self) -> (D, M) {
+        (self.ring.into_buffer(), self.regs)
     }
 }
 
@@ -540,8 +549,9 @@ mod tests {
     use std::vec::Vec;
 
     type TestHal = NopHal<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
+    type Q = TxQueue<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
 
-    fn queue(count: u32) -> TxQueue<TestHal> {
+    fn queue(count: u32) -> Q {
         TxQueue::new(
             HostDma::new(vec![0u8; count as usize * 16], BusAddr(0x10_0000)),
             ArrayMmio::new(),
@@ -551,7 +561,7 @@ mod tests {
         .unwrap()
     }
 
-    fn desc(q: &TxQueue<TestHal>, i: u32) -> [u8; 16] {
+    fn desc(q: &Q, i: u32) -> [u8; 16] {
         let mut d = [0u8; 16];
         q.buffer().read_bytes(i as usize * 16, &mut d);
         d
@@ -560,7 +570,7 @@ mod tests {
     #[test]
     fn rejects_bad_rings() {
         let bad = |count, len, addr| {
-            TxQueue::<TestHal>::new(
+            Q::new(
                 HostDma::new(vec![0u8; len], BusAddr(addr)),
                 ArrayMmio::new(),
                 0,
@@ -589,7 +599,7 @@ mod tests {
             Error::Invalid(Invalid::BufferMisaligned { align: 16 })
         ));
         assert!(matches!(
-            TxQueue::<TestHal>::new(
+            Q::new(
                 HostDma::new(vec![0u8; 1024], BusAddr(0x1000)),
                 ArrayMmio::new(),
                 2,

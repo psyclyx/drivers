@@ -41,8 +41,11 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use hw::Instant;
-use sim::{Ctx, Device, Width};
-use uart8250::regs::{Fcr, Ier, Iir, Lcr, Lsr, Mcr, Msr};
+use sim::{Ctx, Device, Presence, Width};
+use uart8250::regs::{
+    Fcr, Ier, Iir, Lcr, Lsr, Mcr, Msr, UART_DLL, UART_DLM, UART_FCR, UART_IER, UART_IIR, UART_LCR,
+    UART_LSR, UART_MCR, UART_MSR, UART_RX, UART_SCR, UART_TX,
+};
 use uart8250::wire::{LineSettings, Mctrl};
 
 /// Which chip the model behaves as.
@@ -194,7 +197,7 @@ pub struct Stats {
 pub struct Uart8250Model {
     cfg: ModelConfig,
     now: Instant,
-    gone: bool,
+    presence: Presence,
     faults: Vec<Fault>,
     stats: Stats,
     // Registers.
@@ -235,10 +238,11 @@ impl Uart8250Model {
     #[must_use]
     pub fn new(cfg: ModelConfig) -> Self {
         let levels = cfg.inputs.msr_levels();
+        let presence = Presence::new(8 << cfg.regshift);
         Self {
             cfg,
             now: Instant::ZERO,
-            gone: false,
+            presence,
             faults: Vec::new(),
             stats: Stats::default(),
             ier: 0,
@@ -290,7 +294,7 @@ impl Uart8250Model {
     }
     /// Leave the bus: every read answers all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
 
     /// Bytes that finished transmitting (not in loopback), in order; drained.
@@ -420,7 +424,7 @@ impl Uart8250Model {
     }
 
     fn receive(&mut self, byte: u8, flags: u8) {
-        if self.gone {
+        if !self.presence.is_present() {
             return;
         }
         if self.rx_fifo.len() >= self.fifo_depth() {
@@ -601,8 +605,8 @@ impl Uart8250Model {
     fn write_reg(&mut self, reg: u8, v: u8) {
         let dlab = self.lcr & Lcr::DLAB_BIT != 0;
         match reg {
-            0 if dlab => self.dll = v,
-            0 => {
+            UART_DLL if dlab => self.dll = v,
+            UART_TX => {
                 self.stats.tx_written += 1;
                 self.thri_pending = false;
                 self.tx_since_enable = true;
@@ -615,8 +619,8 @@ impl Uart8250Model {
                 }
                 self.start_tsr_if_free();
             }
-            1 if dlab => self.dlm = v,
-            1 => {
+            UART_DLM if dlab => self.dlm = v,
+            UART_IER => {
                 if self.has(Fault::IerDead) {
                     return;
                 }
@@ -636,7 +640,7 @@ impl Uart8250Model {
                     self.thre_seen = true;
                 }
             }
-            2 => {
+            UART_FCR => {
                 // FCR. EFR writes (LCR == 0xbf) land here on chips without one.
                 let was = self.fifo_enabled;
                 let enable = v & Fcr::ENABLE_FIFO.mask() != 0;
@@ -666,15 +670,15 @@ impl Uart8250Model {
                 }
                 self.fcr = if self.has_fifo_hw() { v } else { 0 };
             }
-            3 => self.lcr = v,
-            4 => {
+            UART_LCR => self.lcr = v,
+            UART_MCR => {
                 self.mcr = v & 0x1f;
                 self.apply_mcr_to_msr();
             }
-            5 | 6 => {
+            UART_LSR | UART_MSR => {
                 // LSR/MSR are read-only (QEMU ignores writes, as do the chips).
             }
-            7 => {
+            UART_SCR => {
                 if self.cfg.chip != Chip::U8250 {
                     self.scr = v;
                 }
@@ -686,8 +690,8 @@ impl Uart8250Model {
     fn read_reg(&mut self, reg: u8) -> u8 {
         let dlab = self.lcr & Lcr::DLAB_BIT != 0;
         match reg {
-            0 if dlab => self.dll,
-            0 => {
+            UART_DLL if dlab => self.dll,
+            UART_RX => {
                 let Some((b, _)) = self.rx_fifo.pop_front() else {
                     return 0;
                 };
@@ -699,34 +703,34 @@ impl Uart8250Model {
                 }
                 b
             }
-            1 if dlab => self.dlm,
-            1 => {
+            UART_DLM if dlab => self.dlm,
+            UART_IER => {
                 if self.has(Fault::IerDead) {
                     0
                 } else {
                     self.ier
                 }
             }
-            2 => {
+            UART_IIR => {
                 let v = self.iir_value();
                 if v & 0x0f == 0x02 {
                     self.thri_pending = false;
                 }
                 v
             }
-            3 => self.lcr,
-            4 => self.mcr,
-            5 => {
+            UART_LCR => self.lcr,
+            UART_MCR => self.mcr,
+            UART_LSR => {
                 let v = self.lsr_value();
                 self.lsr_err = 0;
                 v
             }
-            6 => {
+            UART_MSR => {
                 let v = self.msr_levels | self.msr_delta;
                 self.msr_delta = 0;
                 v
             }
-            7 => {
+            UART_SCR => {
                 if self.cfg.chip == Chip::U8250 {
                     0
                 } else {
@@ -765,7 +769,7 @@ impl Uart8250Model {
 
 impl Device for Uart8250Model {
     fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone {
+        if !self.presence.is_present() {
             return width.mask();
         }
         match self.reg_of(offset, width) {
@@ -775,7 +779,7 @@ impl Device for Uart8250Model {
     }
 
     fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone {
+        if !self.presence.is_present() {
             return;
         }
         if let Some(reg) = self.reg_of(offset, width) {
@@ -796,7 +800,7 @@ impl Device for Uart8250Model {
     }
 
     fn irq_asserted(&self) -> bool {
-        if self.gone {
+        if !self.presence.is_present() {
             return false;
         }
         let gate = !self.cfg.out2_gates_irq || self.mcr & Mcr::OUT2.mask() != 0;

@@ -18,7 +18,8 @@
 //!   as SPD.
 //! * [`SimI2c`]: an ideal adapter implementing [`i2c::I2c`] straight
 //!   over a `TargetBus`, for client-driver tests that want no controller
-//!   in the way.
+//!   in the way; [`ModelConfig`], [`SimI2c::inject`] ([`Fault`]) and
+//!   [`SimI2c::vanish`] (through `sim::Presence`) as every model has.
 //!
 //! Everything here uses `std`; nothing is linked into a kernel.
 
@@ -28,8 +29,9 @@
 
 use std::any::Any;
 
-use hw::{Hal, Instant};
+use hw::{Diag, Instant, Sleep};
 use i2c::{Adapter, Addr, Buf, ErrorKind, Func, I2C_SMBUS_BLOCK_MAX, I2c, Msg, MsgFlags};
+use sim::Presence;
 
 /// A simulated target, driven by bus events.
 pub trait Target: Any {
@@ -462,53 +464,118 @@ impl Target for CrcEcho {
     }
 }
 
+/// How a [`SimI2c`] is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelConfig {
+    /// What the adapter reports (default: plain I2C, 10-bit, the full
+    /// SMBus emulation including `RECV_LEN`).
+    pub func: Func,
+    /// Record bus events ([`TargetBus::events`]); off for benchmarks.
+    pub record: bool,
+}
+
+impl Default for ModelConfig {
+    fn default() -> Self {
+        Self {
+            func: Func::I2C | Func::TEN_BIT_ADDR | Func::SMBUS_EMUL_ALL,
+            record: true,
+        }
+    }
+}
+
+/// A fault [`SimI2c::inject`] arms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Fail the next `times` transfers with `kind` without touching the
+    /// bus (a lost arbitration, a bus that times out), then behave.
+    Fail {
+        /// The error the adapter reports.
+        kind: ErrorKind,
+        /// How many transfers fail.
+        times: u32,
+    },
+}
+
 /// An ideal adapter: [`I2c`] executed directly on a [`TargetBus`], with
 /// no controller and no time. Targets are ticked to `hal.now()` before
 /// each transfer, so time-driven targets (an I2C-HID reset) progress as
 /// the driver sleeps.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SimI2c {
     /// The bus.
     pub bus: TargetBus,
-    /// What the adapter reports (default: plain I2C, 10-bit, the full
-    /// SMBus emulation including `RECV_LEN`).
-    pub func: Func,
+    cfg: ModelConfig,
     /// Transfers executed.
     pub transfers: u64,
-    /// Fail the next `n` transfers with this error, then behave.
-    pub fail_next: Option<(ErrorKind, u32)>,
+    failing: Option<(ErrorKind, u32)>,
+    presence: Presence,
+}
+
+impl Default for SimI2c {
+    fn default() -> Self {
+        Self::new(TargetBus::new())
+    }
 }
 
 impl SimI2c {
-    /// An adapter over `bus`.
+    /// An adapter over `bus` with the default [`ModelConfig`].
     #[must_use]
     pub fn new(bus: TargetBus) -> Self {
+        Self::with_config(bus, ModelConfig::default())
+    }
+
+    /// An adapter over `bus` built as `cfg` says.
+    #[must_use]
+    pub fn with_config(mut bus: TargetBus, cfg: ModelConfig) -> Self {
+        bus.set_recording(cfg.record);
         Self {
             bus,
-            func: Func::I2C | Func::TEN_BIT_ADDR | Func::SMBUS_EMUL_ALL,
+            cfg,
             transfers: 0,
-            fail_next: None,
+            failing: None,
+            presence: Presence::new(0),
         }
+    }
+
+    /// How it was built.
+    #[must_use]
+    pub const fn config(&self) -> &ModelConfig {
+        &self.cfg
+    }
+
+    /// Arm a fault.
+    pub fn inject(&mut self, f: Fault) {
+        match f {
+            Fault::Fail { kind, times } => self.failing = (times > 0).then_some((kind, times)),
+        }
+    }
+
+    /// The adapter leaves (surprise removal): every transfer from now on
+    /// fails with [`ErrorKind::Gone`].
+    pub fn vanish(&mut self) {
+        self.presence.vanish();
     }
 }
 
 impl Adapter for SimI2c {
     type Error = ErrorKind;
     fn functionality(&self) -> Func {
-        self.func
+        self.cfg.func
     }
 }
 
 impl I2c for SimI2c {
-    fn transfer<H: Hal + ?Sized>(
+    fn transfer<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         msgs: &mut [Msg<'_>],
     ) -> impl core::future::Future<Output = Result<(), ErrorKind>> {
         self.bus.tick(hal.now());
         self.transfers += 1;
-        let r = if let Some((e, n)) = self.fail_next {
-            self.fail_next = (n > 1).then_some((e, n - 1));
+        let r = if !self.presence.is_present() {
+            Err(ErrorKind::Gone)
+        } else if let Some((e, n)) = self.failing {
+            self.failing = (n > 1).then_some((e, n - 1));
             Err(e)
         } else {
             self.bus.execute(msgs)
@@ -561,5 +628,28 @@ mod tests {
         bus.execute(&mut [Msg::read(a, &mut b).with_flags(MsgFlags::RECV_LEN)])
             .unwrap();
         assert_eq!(&b[..5], &[3, 3, 3, 3, 0]);
+    }
+
+    #[test]
+    fn injected_faults_and_vanish() {
+        use hw::{ArrayMmio, NopHal, dma::HostDma, hal::block_on};
+        let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+        let a = Addr::new(0x50);
+        let mut i2c = SimI2c::new(TargetBus::new().with(a, Eeprom::default()));
+        let mut b = [0u8; 1];
+        let run = |i2c: &mut SimI2c, b: &mut [u8]| {
+            block_on(i2c.transfer(&hal, &mut [Msg::read(a, b)]), || {})
+        };
+        i2c.inject(Fault::Fail {
+            kind: ErrorKind::ArbitrationLost,
+            times: 2,
+        });
+        assert_eq!(run(&mut i2c, &mut b), Err(ErrorKind::ArbitrationLost));
+        assert_eq!(run(&mut i2c, &mut b), Err(ErrorKind::ArbitrationLost));
+        assert_eq!(run(&mut i2c, &mut b), Ok(()));
+        i2c.vanish();
+        assert_eq!(run(&mut i2c, &mut b), Err(ErrorKind::Gone));
+        assert_eq!(i2c.transfers, 4);
+        assert!(i2c.config().record);
     }
 }

@@ -1,28 +1,28 @@
 //! Shared harness: a dongle from `pure-btusb-model` on root port 1 of
-//! `pure-usb-model`'s bus, enumerated by `pure-usb`, bound by `probe`,
-//! carried by `BtUsb` under a `bt_hci::Controller`.
+//! `pure-usb-model`'s bus, enumerated by `pure-usb`, bound by
+//! `btusb::identify`, carried by `BtUsb` under `bt_hci`'s `Control` and
+//! `Data` (the model crate's `Harness`).
 #![allow(dead_code, unreachable_pub)]
 
-use core::time::Duration;
-
-use bt_hci::Controller;
-use bt_hci_model::ModelConfig;
+use bt_hci_model::Harness;
 use btusb::transport::{CMD_BUFFER, RX_BUFFER};
-use btusb::{Binding, BtUsb, Layout};
-use btusb_model::{BtUsbFunction, UsbOptions, dongle_with_ids};
+use btusb::{Binding, BtUsb, Config, Layout};
+use btusb_model::{BtUsbFunction, ModelConfig, UsbOptions, dongle};
+#[allow(unused_imports)] // not every test binary uses it
+pub use hw::time::ms;
 use sim::{Sim, SimDma};
 use usb::enumerate::{self, Connect, Device};
 use usb::hub::Hub;
-use usb::wire::ch9::Speed;
 use usb_model::{ModelHost, UsbModel};
 
 pub type S = Sim<UsbModel>;
 pub type D = SimDma<UsbModel>;
 pub type Cfg = usb::Configuration<8, 16>;
-pub type Hci = Controller<BtUsb<ModelHost, D>>;
+pub type Hci = Harness<BtUsb<ModelHost, D>>;
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
+/// The dongle over `controller` with `usb` behaviour and the generic ids.
+pub fn model(controller: bt_hci_model::ModelConfig, usb: UsbOptions) -> ModelConfig {
+    ModelConfig::new(controller, usb)
 }
 
 pub struct Bus {
@@ -32,17 +32,25 @@ pub struct Bus {
     pub scratch: D,
 }
 
-/// A bus with the dongle (`vid:pid`, `speed`) on root port 1, enumerated
-/// and configured.
-pub fn enumerate_dongle(
-    model: ModelConfig,
-    opts: UsbOptions,
-    vid: u16,
-    pid: u16,
-    speed: Speed,
-) -> (Bus, Device, Cfg) {
+/// The dongle on root port 1, enumerated and configured, not yet bound.
+pub struct Plugged {
+    pub bus: Bus,
+    pub dev: Device,
+    pub config: Cfg,
+    pub cfg: Config,
+}
+
+/// `world_with` with Linux's configuration.
+pub fn world(m: ModelConfig) -> Plugged {
+    world_with(m, Config::LINUX)
+}
+
+/// A bus with the dongle `m` on root port 1, enumerated and configured by
+/// `pure-usb`; `cfg` is what binding will use.
+#[allow(clippy::needless_pass_by_value)] // the shared `world_with(ModelConfig, Config)` shape
+pub fn world_with(m: ModelConfig, cfg: Config) -> Plugged {
     let (sim, mut host) = ModelHost::world(usb_model::ModelConfig::default());
-    host.with(|m, _| m.attach(1, dongle_with_ids(speed, vid, pid, model, opts)));
+    host.with(|u, _| u.attach(1, dongle(m)));
     let ucfg = usb::Config::LINUX;
     let mut scratch = sim.alloc(4096, 64);
     let mut root = Hub::root(&host);
@@ -77,8 +85,8 @@ pub fn enumerate_dongle(
             &mut scratch,
         ))
         .unwrap();
-    (
-        Bus {
+    Plugged {
+        bus: Bus {
             sim,
             host,
             ucfg,
@@ -86,12 +94,9 @@ pub fn enumerate_dongle(
         },
         dev,
         config,
-    )
+        cfg,
+    }
 }
-
-/// The generic dongle ids.
-pub const VID: u16 = 0x1d6b;
-pub const PID: u16 = 0x0b7e;
 
 pub struct World {
     pub bus: Bus,
@@ -121,19 +126,24 @@ impl World {
     }
 }
 
-/// Enumerate, probe, attach the transport, open, run the setup hook, init.
-pub fn bring_up_ids(
-    model: ModelConfig,
-    opts: UsbOptions,
-    vid: u16,
-    pid: u16,
-    hci_cfg: Option<bt_hci::Config>,
-) -> World {
-    let (mut bus, dev, config) = enumerate_dongle(model, opts, vid, pid, Speed::Full);
+/// `bring_up_with` Linux's HCI configuration.
+pub fn bring_up(m: ModelConfig) -> World {
+    bring_up_with(m, bt_hci::Config::LINUX)
+}
+
+/// Enumerate, identify, attach the transport, open, run the setup hook,
+/// init.
+#[allow(clippy::needless_pass_by_value, clippy::large_types_passed_by_value)]
+pub fn bring_up_with(m: ModelConfig, hcfg: bt_hci::Config) -> World {
+    let Plugged {
+        mut bus,
+        dev,
+        config,
+        cfg,
+    } = world(m);
     let sim = bus.sim.clone();
-    let cfg = btusb::Config::LINUX;
     let (layout, binding) = sim
-        .run(btusb::probe(
+        .run(btusb::identify(
             &mut bus.host,
             &sim,
             &cfg,
@@ -141,12 +151,11 @@ pub fn bring_up_ids(
             &config,
             &mut bus.scratch,
         ))
-        .expect("probe");
+        .expect("identify");
     let rx = sim.alloc(RX_BUFFER, 64);
     let cmd = sim.alloc(CMD_BUFFER, 64);
     let x = BtUsb::new(bus.host.clone(), dev, layout, binding, rx, cmd, cfg).unwrap();
-    let hcfg = hci_cfg.unwrap_or(bt_hci::Config::LINUX);
-    let mut hci = Controller::new(
+    let mut hci = Harness::new(
         x,
         bt_hci::Config {
             quirks: hcfg.quirks.with(binding.quirks),
@@ -154,13 +163,16 @@ pub fn bring_up_ids(
         },
     );
     sim.run(hci.open(&sim)).expect("open");
+    let (ctl, mut link) = hci.split();
     sim.run(btusb::setup::run(
-        &mut hci,
+        ctl,
+        &mut link,
         &sim,
         binding.setup,
         dev.descriptor.device_version,
     ))
     .expect("setup");
+    drop(link);
     sim.run(hci.init(&sim)).expect("init");
     World {
         bus,
@@ -170,8 +182,4 @@ pub fn bring_up_ids(
         binding,
         hci,
     }
-}
-
-pub fn bring_up(model: ModelConfig, opts: UsbOptions) -> World {
-    bring_up_ids(model, opts, VID, PID, None)
 }

@@ -50,12 +50,13 @@ use i2c::Addr;
 use i2c_i801::regs::pci::{HstCfg, SMBHSTCFG, bar_offset};
 use i2c_i801::regs::{
     AuxCtl, AuxSts, HstCnt, HstSts, I801_BLOCK_DATA, I801_BLOCK_PROC_CALL, I801_BYTE,
-    I801_BYTE_DATA, I801_I2C_BLOCK_DATA, I801_PROC_CALL, I801_QUICK, I801_WORD_DATA, SMBAUXCTL,
-    SMBAUXSTS, SMBBLKDAT, SMBHSTADD, SMBHSTCMD, SMBHSTCNT, SMBHSTDAT0, SMBHSTDAT1, SMBHSTSTS,
-    SMBNTFDADD, SMBNTFDDAT_HIGH, SMBNTFDDAT_LOW, SMBPEC, SMBSLVCMD, SMBSLVSTS, SlvCmd, SlvSts,
+    I801_BYTE_DATA, I801_I2C_BLOCK_DATA, I801_PROC_CALL, I801_QUICK, I801_WORD_DATA, SMB_IOSIZE,
+    SMBAUXCTL, SMBAUXSTS, SMBBLKDAT, SMBHSTADD, SMBHSTCMD, SMBHSTCNT, SMBHSTDAT0, SMBHSTDAT1,
+    SMBHSTSTS, SMBNTFDADD, SMBNTFDDAT_HIGH, SMBNTFDDAT_LOW, SMBPEC, SMBSLVCMD, SMBSLVSTS, SlvCmd,
+    SlvSts,
 };
 use i2c_model::{Eeprom, TargetBus, crc8};
-use sim::{Ctx, Device, Sim, Width};
+use sim::{Ctx, Device, Presence, Sim, Width};
 
 /// ICH9 SMBus (`PCI_DEVICE_ID_INTEL_ICH9_6`), what q35 presents.
 pub const ICH9_SMBUS: PciId = PciId::new(0x8086, 0x2930);
@@ -215,7 +216,7 @@ pub struct I801Model {
     run: Run,
     now: Instant,
     faults: Vec<Fault>,
-    gone: bool,
+    presence: Presence,
     stats: Stats,
     wire_crc: u8,
 }
@@ -268,7 +269,7 @@ impl I801Model {
             run: Run::Idle,
             now: Instant::ZERO,
             faults: Vec::new(),
-            gone: false,
+            presence: Presence::new(SMB_IOSIZE),
             stats: Stats::default(),
             wire_crc: 0,
         }
@@ -314,7 +315,7 @@ impl I801Model {
 
     /// The controller leaves the bus: every register reads all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
 
     /// Counters.
@@ -363,7 +364,7 @@ impl I801Model {
     /// Read configuration space (the PCI function's).
     #[must_use]
     pub fn config_read32(&self, offset: u16) -> u32 {
-        if self.gone {
+        if !self.presence.is_present() {
             return u32::MAX;
         }
         let o = usize::from(offset & 0xfc);
@@ -372,7 +373,7 @@ impl I801Model {
 
     /// Write configuration space: BARs (sizing), command, `SMBHSTCFG`.
     pub fn config_write32(&mut self, offset: u16, value: u32) {
-        if self.gone {
+        if !self.presence.is_present() {
             return;
         }
         let o = usize::from(offset & 0xfc);
@@ -928,8 +929,8 @@ impl I801Model {
 
 impl Device for I801Model {
     fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         assert_eq!(
             width,
@@ -940,7 +941,7 @@ impl Device for I801Model {
     }
 
     fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         assert_eq!(

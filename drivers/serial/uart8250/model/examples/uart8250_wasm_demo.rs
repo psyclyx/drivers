@@ -16,14 +16,17 @@ fn main() {
     let sim = Sim::new(Uart8250Model::new(ModelConfig::default()), BusAddr(0));
     sim.set_tracing(false);
     let mut uart = Controller::new(sim.mmio(), Config::pc_com()).expect("attach");
-    let t = sim.run(uart.autoconfig(&sim)).expect("autoconfig");
+    let t = sim
+        .run(uart.autoconfig(&sim))
+        .expect("autoconfig")
+        .port_type;
     println!(
         "detected {} ({:?}): fifo {} bytes, tx_loadsz {}, caps {:?}",
         t.name(),
         t,
-        uart.fifo_size(),
-        uart.tx_loadsz(),
-        uart.caps()
+        uart.detected().fifo_size,
+        uart.detected().tx_loadsz,
+        uart.detected().caps
     );
     sim.run(uart.startup(&sim)).expect("startup");
     let div = uart
@@ -35,7 +38,7 @@ fn main() {
         div.actual,
         uart.lcr().0,
         uart.fcr().0,
-        uart.bugs()
+        uart.detected().bugs
     );
     uart.set_mctrl(Mctrl {
         dtr: true,
@@ -62,6 +65,6 @@ fn main() {
         uart.modem_status()
     );
     assert_eq!(&got[..], msg);
-    uart.shutdown();
+    uart.shutdown(&sim);
     println!("shut down; IER {:#04x}", uart.ier().0);
 }

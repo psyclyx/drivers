@@ -18,17 +18,20 @@ backed by `swtpm` on bare-metal x86_64 (`harness/boot-qemu-x86`, scenario
 
 | Implemented | Where |
 |-------------|-------|
-| TIS/PTP FIFO registers per locality (`TPM_ACCESS`, `TPM_INT_ENABLE/VECTOR/STATUS`, `TPM_INTF_CAPS`, `TPM_STS` incl. burst count and `tpmFamily`, `TPM_DATA_FIFO`, `TPM_INTF_ID`, `TPM_DID_VID`, `TPM_RID`) at `0x1000 * l`; CRB locality head and control area (`TPM_LOC_STATE/CTRL/STS`, `CTRL_REQ/STS/CANCEL/START`, `CTRL_CMD_*`, `CTRL_RSP_*`), Linux's names and bits | `regs.rs` |
+| `hw::regs!` maps (`TIS`, `CRB_HEAD`, `CRB_TAIL`, which the model imports): TIS/PTP FIFO registers per locality (`TPM_ACCESS`, `TPM_INT_ENABLE/VECTOR/STATUS`, `TPM_INTF_CAPS`, `TPM_STS` incl. burst count and `tpmFamily`, `TPM_DATA_FIFO`, `TPM_INTF_ID`, `TPM_DID_VID`, `TPM_RID`) at `0x1000 * l`; CRB locality head and control area (`TPM_LOC_STATE/CTRL/STS`, `CTRL_REQ/STS/CANCEL/START`, `CTRL_CMD_*`, `CTRL_RSP_*`), Linux's names and bits | `regs.rs` |
 | TPM 2.0 framing: header, response codes (format zero/one decode, `tpm2_rc_value`, the `RETRY`/`TESTING` rule), `TPM_ALG_*` with Linux's digest sizes, `tpm_buf` as `CmdWriter`/`RespReader` over caller slices, encoders for `Startup`, `Shutdown`, `SelfTest`, `GetRandom`, `PCR_Read`, `PCR_Extend` (empty password session), `GetCapability` (`TPM_PT_*`, `CAP_PCRS`), the iTPM probe command; decoders for each response; the `tpm2_ordinal_duration` table | `wire/` |
-| `Tis<M>`: `wait_startup`, `request_locality`/`relinquish_locality` (Winbond settle), `send_data` with the burst count, `dataExpect` checks and the Infineon `stsValid` retry, `recv_data`/`try_recv` with `responseRetry`, the `TPM_RETRY` loops of `tpm_tis_send_main`/`tpm_tis_recv`, `probe_itpm`, interrupts left masked (polled) | `tis.rs` |
-| `Crb<M>`: `CrbLayout::probe` (`crb_map_io`: wake-up, buffer discovery, the overlapping-buffer and region-coverage rules), `cmdReady`/`goIdle` (`tpm_crb_has_idle`), locality request/relinquish, `crb_send` (clear cancel, copy, fence, `CTRL_START`), `crb_recv`, `crb_cancel`; ACPI start methods as data (`StartMethod`) | `crb.rs` |
-| `Controller<X: Interface>` (Linux's `tpm_class_ops` as a trait): `tpm_chip_start`/`stop` with the nesting count, `tpm2_probe`, `tpm2_auto_startup` (`tpm2_get_timeouts`, `tpm2_do_selftest`, `Startup(CLEAR)` on `TPM2_RC_INITIALIZE`, field-upgrade detection, `TPM_PT_TOTAL_COMMANDS`), `tpm2_get_pcr_allocation` + `tpm2_init_bank_info`, `tpm_transmit` (save/restore, doubling `RETRY`/`TESTING` back-off to `TPM2_DURATION_LONG`), `tpm_try_transmit` (`cmd_ready`, send, completion poll under the ordinal duration, cancel on timeout, `go_idle` on every exit), `tpm2_get_random` (refill loop), `pcr_read`, `pcr_extend`, `get_tpm_pt`, `self_test`, `startup`, `shutdown` | `ctrl.rs` |
+| `Tis<M>`: `wait_startup`, `request_locality`/`relinquish_locality` (Winbond settle), `send_data` with the burst count, `dataExpect` checks and the Infineon `stsValid` retry, `recv_data`/`try_recv` with `responseRetry`, the `TPM_RETRY` loops of `tpm_tis_send_main`/`tpm_tis_recv`, `probe_itpm` (an iTPM found here is `itpm_detected()`, kept apart from the configured flags), interrupts left masked (polled) | `tis.rs` |
+| `Crb<M>`: `CrbLayout::identify` (`crb_map_io`: wake-up, buffer discovery, the overlapping-buffer and region-coverage rules), `cmdReady`/`goIdle` (`tpm_crb_has_idle`), locality request/relinquish, `crb_send` (clear cancel, copy, fence, `CTRL_START`), `crb_recv`, `crb_cancel`; ACPI start methods as data (`StartMethod`) | `crb.rs` |
+| `Controller<X: Interface>` (Linux's `tpm_class_ops` as a trait): `tpm_chip_start`/`stop` with the nesting count, `tpm2_probe` (`identify`), `tpm2_auto_startup` (`tpm2_get_timeouts`, `tpm2_do_selftest`, `Startup(CLEAR)` on `TPM2_RC_INITIALIZE`, field-upgrade detection, `TPM_PT_TOTAL_COMMANDS`), `tpm2_get_pcr_allocation` + `tpm2_init_bank_info`, `tpm_transmit` (save/restore, doubling `RETRY`/`TESTING` back-off to `TPM2_DURATION_LONG`), `tpm_try_transmit` (`cmd_ready`, send, completion poll under the ordinal duration, cancel on timeout, `go_idle` on every exit), `tpm2_get_random` (refill loop), `pcr_read`, `pcr_extend`, `get_tpm_pt`, `self_test`, `startup`, `shutdown` | `ctrl.rs` |
 | `DidVid`-keyed vendor policy: `enum tpm_tis_flags` as `flags!`, Infineon/Winbond/STM/Atmel checks, `tpm_tis_req_canceled`, `vendor_timeout_overrides`, the Atmel 1.2 poll range | `quirks.rs` |
 
 There is no `Config::for_pci`: a TPM is an ACPI `MSFT0101` device or a fixed
-LPC window, not a PCI function. `Config::LINUX` (also `Config::linux()`,
-`Default`) is the whole default; the vendor quirks are read from
-`TPM_DID_VID` by `Tis::init` itself, as `tpm_tis_core_init` does.
+LPC window, not a PCI function. `Config::LINUX` is the whole default:
+`Timeouts::LINUX` (timeouts A..D, the poll intervals, the `tpm_transmit`
+back-off, CRB's handshake `Bound`) and `Retries::LINUX` (`TPM_RETRY` = 50
+transfer attempts, 5 `GetRandom` refills). The vendor quirks are read
+from `TPM_DID_VID` by `Tis::init` itself, once, as `tpm_tis_core_init`
+does; what the driver discovers later (the iTPM) is reported separately.
 
 ### Linux files covered
 
@@ -66,13 +69,13 @@ LPC window, not a PCI function. `Config::LINUX` (also `Config::linux()`,
 
 ```text
 src/lib.rs        crate docs: layers, ownership, concurrency contract, Lifecycle table, kernel wiring
-src/regs.rs       TIS and CRB register maps (`Reg` consts, `bitfield!` types)
+src/regs.rs       TIS and CRB register maps (`hw::regs!` maps, `bitfield!` types)
 src/wire/         header.rs rc.rs alg.rs buf.rs cmd.rs resp.rs duration.rs (pure, usable alone)
 src/tis.rs        Tis<M: Mmio>: FIFO protocol, locality, vendor flags
 src/crb.rs        Crb<M: Mmio>, CrbLayout, CrbRegion, StartMethod
-src/ctrl.rs       Interface trait, Controller<X>, Config, Timeouts (async control path)
+src/ctrl.rs       Interface trait, Controller<X>, Config, Timeouts, Retries (async control path)
 src/quirks.rs     DidVid, TisFlags (hw::flags!), vendor tables
-src/error.rs      Error { Timeout { waiting_for: Wait, .. }, ControllerGone, Rc, Canceled, Io, BadResponse, Invalid, Unsupported }
+src/error.rs      hw::errors!: Wait, Invalid, Unsupported, Fault { Rc, Canceled, Io, BadResponse }; Error = hw::Error<Vocab>
 src/proofs.rs     Kani harnesses (cfg(kani))
 tests/            scenario, fault and property tests against pure-tpm-model through pure-sim
 benches/          criterion data-path benchmark against ArrayMmio
@@ -81,7 +84,7 @@ benches/          criterion data-path benchmark against ArrayMmio
 ```text
 Controller<X: Interface>   one per TPM; owns the interface, Config, locality nesting count,
   │                        TPM 2.0 flag, timeouts in force, PCR bank allocation
-  ├─ new / init / start / stop / probe / auto_startup / get_pcr_allocation   async control path
+  ├─ new / init / start / stop / identify / auto_startup / get_pcr_allocation   async control path
   ├─ transmit / transmit_cmd                                                 any command in the caller's buffer
   └─ get_random / pcr_read / pcr_extend / get_tpm_pt / self_test / startup / shutdown
 
@@ -117,10 +120,10 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `quirks` | T3 | unit tests; Kani `vendor_policy` (flags per vendor, `tpm_tis_req_canceled` for every status/flag set) |
 | `tis` | T2 | 11 TIS scenario tests: attach reads only, `tpm_tis_core_init` register order, probe/auto startup (started and unstarted TPM), locality nesting, `GetRandom` refill, PCR extend/read against real SHA-256, the `TPM_STS` write order of a transmit, TPM 1.2 rejection, register widths |
 | `crb` | T2 | 7 CRB scenario tests: `crb_map_io` layout (shared and separate buffers, bad layouts), init declines a memory-mapped start, `crb_send`/`crb_recv` sequence, locality hold, PCRs and random, firmware start methods |
-| `ctrl` + faults | T2 | 19 fault tests: never ready (TIS timeout B, CRB `cmdReady`), burst count stall (timeout A, recovery once cleared), locality denied at init and at start (TIS timeout A, CRB), oversize/undersize response retried then rejected, `RETRY` back-off, `TESTING` except for `SelfTest`, never completes → cancel at the ordinal duration (TIS `commandReady`, CRB `CTRL_CANCEL` then `goIdle`), aborted command → `Canceled` on Winbond / timeout elsewhere, CRB cancel by another agent, `goIdle` timeout logged not reported, CRB relinquish timeout, `dataExpect` stuck → `TPM_RETRY` exhausted (and the iTPM workaround), CRB error bit, field-upgrade and failure modes, device vanished before init / during start / mid-command on both interfaces |
+| `ctrl` + faults | T2 | 19 fault tests: never ready (TIS timeout B, CRB `cmdReady`), burst count stall (timeout A, recovery once cleared), locality denied at init and at start (TIS timeout A, CRB), oversize/undersize response retried then rejected, `RETRY` back-off, `TESTING` except for `SelfTest`, never completes → cancel at the ordinal duration (TIS `commandReady`, CRB `CTRL_CANCEL` then `goIdle`), aborted command → `Canceled` on Winbond / timeout elsewhere, CRB cancel by another agent, `goIdle` timeout ignored (an `Event::Ignored`) not reported, CRB relinquish timeout, `dataExpect` stuck → `TPM_RETRY` exhausted (and the iTPM workaround), CRB error bit, field-upgrade and failure modes, device vanished before init / during start / mid-command on both interfaces |
 | whole stack | T2+ | 2 property tests (`GetRandom` of any length over any burst count on TIS and CRB; PCR extend chains); runs under `wasmtime` (`tpm_wasm_demo`) and against QEMU `tpm-tis` + `swtpm` (`boot-qemu-x86`, `tpm_startup_random_extend`: probe, self test, 4 PCR banks, `GetRandom`, `TPM_PT_MANUFACTURER`, PCR 16 extend in every bank, `Shutdown`) |
 
-* Tests: 80 (`pure-tpm` 27 unit + 48 integration across `tis`/`crb`/`faults`/`prop`/`wire`; `pure-tpm-model` 5).
+* Tests: 81 (`pure-tpm` 27 unit + 49 integration across `tis`/`crb`/`faults`/`prop`/`wire`/`send`; `pure-tpm-model` 5). Fault tests assert the `hw` wait events (`tpm: wait CrbLocality timed out ...`) rather than driver log lines.
 * Kani: `scripts/kani.sh -p pure-tpm` → 14 harnesses, 14 verified, 0 failures
   (`pcr_allocation_bounds` is the slow one, about 80 s alone).
 * Miri was not run separately; the crate has no `unsafe`.
@@ -145,6 +148,12 @@ x86_64, one core, no device:
 | `ordinal_duration` | 4.95 ns | the duration table lookup |
 | `cmd_pcr_read_encode` | 5.63 ns | a whole `PCR_Read` command into a buffer |
 
+Control futures (`tests/send.rs`, over `NopHal` and a zero-sized `Send + Sync`
+register type; each is `Send`): `init` 480 bytes, `identify` 1896,
+TIS `transmit` 1824, CRB `transmit` 1368, CRB `auto_startup` 1608.
+A `Sync` register type is needed for `Send` futures, since the
+interface is borrowed shared across sleeps.
+
 A real TPM is slow: the LPC bus takes about 1 µs per FIFO byte and commands
 take milliseconds, so the driver's own work is noise next to the device's.
 These numbers show that no layer adds a call, bounds check or formatting
@@ -152,16 +161,17 @@ to the data path.
 
 ## Integrating
 
-Implement `hw::Mmio` over the TPM's register window and `hw::Hal`
-(monotonic clock, sleep, fences, optional logging). Then:
+Implement `hw::Mmio` over the TPM's register window and `hw::Sleep` +
+`hw::Barrier` + `hw::Diag` (monotonic clock, sleep, fences, optional
+logging and events). Then:
 
 1. **TIS** (ACPI `MSFT0101`/`PNP0C31` with a FIFO, or the fixed LPC window
    `regs::TIS_MEM_X86_LPC_BASE`, `TIS_MEM_LEN` bytes): `Tis::new(mmio)`.
    **CRB** (ACPI `TPM2` table start method 7, or 2/8/11/13/15 whose firmware
-   start is yours): `CrbLayout::probe(hal, &Timeouts::LINUX, &regs,
+   start is yours): `CrbLayout::identify(hal, &Config::LINUX, &regs,
    CrbRegion { .. }, start)` then `Crb::new(regs, layout, start, is_msft0101)`.
 2. `Controller::new(xport, Config::LINUX)` (writes nothing), `init`,
-   `start`, `probe` (refuses TPM 1.2 with `Unsupported::Tpm1`),
+   `start`, `identify` (refuses TPM 1.2 with `Unsupported::Tpm1`),
    `auto_startup`, `get_pcr_allocation`.
 3. Around each use, `start` / `stop` (Linux's `tpm_try_get_ops` /
    `tpm_put_ops`); pass one 4096-byte buffer to every command.
@@ -179,9 +189,16 @@ event log and PPI.
   `PCR_Extend` run unsalted, as Linux with `disable_pcr_integrity`.
 * No resource manager (`tpm2-space.c`), character device, event log,
   PPI, `hwrng` registration, sysfs, or suspend/resume (`tpm_pm_suspend`).
-* Interrupts: `TPM_INT_ENABLE` is left with global enable clear and the
-  supported sources recorded; there is no interrupt test
-  (`tpm_tis_probe_irq`) and no IRQ-driven wait.
+* Interrupts: poll-only, so there is no `IrqHandle`. `TPM_INT_ENABLE` is
+  left with global enable clear and the supported sources recorded; there
+  is no interrupt test (`tpm_tis_probe_irq`) and no IRQ-driven wait (an
+  interrupt would only shorten the same polls, which a `Sleep` that returns
+  early on the TPM's interrupt already gives).
+* `Controller` has no `State` enum (and so no `staged!`): its lifecycle is
+  the locality nesting count and the identify result, which the accessors
+  report.
+* Timeouts A..D stay plain limits rather than `Bound`s: Linux pairs each
+  with different poll intervals depending on the wait.
 * CRB start methods other than the plain `CTRL_START` (ACPI `_DSM`, ARM
   SMC, FF-A, Pluton) are modelled as data and returned as
   `Unsupported::StartMethod` where the firmware call is needed; Intel PTT's

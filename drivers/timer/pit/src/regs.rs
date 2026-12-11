@@ -8,20 +8,26 @@
 //! byte, which carries channel 2's gate and output; it is not a PIT
 //! register and only its layout lives here ([`NmiSc`]).
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
-/// Channel 0's counter (`PIT_CH0`, port `0x40`): the system tick (IRQ0).
-pub const PIT_CH0: Reg<u8> = Reg::new(0);
-/// Channel 1's counter (port `0x41`): DRAM refresh on an original PC; unused.
-pub const PIT_CH1: Reg<u8> = Reg::new(1);
-/// Channel 2's counter (`PIT_CH2`, port `0x42`): the speaker, gated by port `0x61`.
-pub const PIT_CH2: Reg<u8> = Reg::new(2);
-/// The control word register (`PIT_MODE`, port `0x43`): write-only.
-pub const PIT_MODE: Reg<ControlWord> = Reg::new(3);
-/// The same port written with `SC == 3`: the 8254 read-back command. A
-/// second typed view of [`PIT_MODE`], so each command format goes through
-/// its own `bitfield!` type.
-pub const PIT_READBACK: Reg<ReadBack> = Reg::new(3);
+hw::regs! {
+    /// The 8254's four byte ports (`include/linux/i8253.h`), as offsets
+    /// from port `0x40`.
+    pub map PIT {
+        /// Channel 0's counter (`PIT_CH0`, port `0x40`): the system tick (IRQ0).
+        PIT_CH0: u8 = 0;
+        /// Channel 1's counter (port `0x41`): DRAM refresh on an original PC; unused.
+        PIT_CH1: u8 = 1;
+        /// Channel 2's counter (`PIT_CH2`, port `0x42`): the speaker, gated by port `0x61`.
+        PIT_CH2: u8 = 2;
+        /// The control word register (`PIT_MODE`, port `0x43`): write-only.
+        PIT_MODE: ControlWord = 3;
+        /// The same port written with `SC == 3`: the 8254 read-back command. A
+        /// second typed view of [`PIT_MODE`], so each command format goes through
+        /// its own `bitfield!` type.
+        PIT_READBACK: ReadBack = 3;
+    }
+}
 
 /// `PIT_TICK_RATE`: the input clock, 1.193182 MHz (`include/linux/timex.h`).
 pub const PIT_TICK_RATE: u32 = 1_193_182;

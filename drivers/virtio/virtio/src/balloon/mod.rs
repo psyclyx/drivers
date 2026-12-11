@@ -17,15 +17,14 @@
 
 pub mod wire;
 
-use hw::wait::wait_for;
-use hw::{DmaBuffer, Hal, Segment, flags};
+use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, flags};
 
 use crate::balloon::wire::{PFN_SHIFT, config, encode_pfns, towards_target};
 use crate::ctrl::{Controller, Timeouts};
-use crate::error::{Error, Invalid, Wait};
+use crate::error::{Invalid, Result, Wait};
 use crate::features::Features;
 use crate::pci::{Kind, Transport};
-use crate::ring::{AddError, Virtqueue};
+use crate::ring::{Virtqueue, exec_on};
 
 flags! {
     /// `VIRTIO_BALLOON_F_*` as a set.
@@ -98,7 +97,7 @@ impl BalloonDevice {
     /// Attach for a guest with `2^page_shift`-byte pages (`PAGE_SHIFT`,
     /// at least 12). Nothing is read: the balloon's configuration is a
     /// moving target, read on demand ([`target`](Self::target)).
-    pub fn probe<X: Transport>(ctrl: &Controller<X>, page_shift: u32) -> Result<Self, Error> {
+    pub fn identify<X: Transport>(ctrl: &Controller<X>, page_shift: u32) -> Result<Self> {
         if !(PFN_SHIFT..=30).contains(&page_shift) {
             return Err(Invalid::Length(page_shift).into());
         }
@@ -140,12 +139,12 @@ impl BalloonDevice {
         if self.stats_queue().is_some() { 3 } else { 2 }
     }
     /// `virtio_balloon_config.num_pages`: what the host wants.
-    pub fn target<X: Transport>(&self, ctrl: &Controller<X>) -> Result<u32, Error> {
+    pub fn target<X: Transport>(&self, ctrl: &Controller<X>) -> Result<u32> {
         ctrl.read_config(|x| x.config_read32(config::NUM_PAGES))
     }
     /// `towards_target()`: balloon pages to add (positive) or remove
     /// (negative), the target rounded up to a guest page.
-    pub fn towards_target<X: Transport>(&self, ctrl: &Controller<X>) -> Result<i64, Error> {
+    pub fn towards_target<X: Transport>(&self, ctrl: &Controller<X>) -> Result<i64> {
         Ok(towards_target(
             self.target(ctrl)?,
             self.num_pages,
@@ -158,7 +157,7 @@ impl BalloonDevice {
             .config_write32(config::ACTUAL, self.num_pages);
     }
     /// `actual` as the device has it.
-    pub fn actual<X: Transport>(&self, ctrl: &Controller<X>) -> Result<u32, Error> {
+    pub fn actual<X: Transport>(&self, ctrl: &Controller<X>) -> Result<u32> {
         ctrl.read_config(|x| x.config_read32(config::ACTUAL))
     }
     /// `fill_balloon()`'s accounting after a successful `tell_host` on the
@@ -174,7 +173,12 @@ impl BalloonDevice {
     }
     /// `fill_balloon()`: tell the device `pfns` on the inflate queue and
     /// count them.
-    pub async fn inflate<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+    pub async fn inflate<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        T: Copy + PartialEq,
+        Q: Virtqueue<T>,
+    >(
         &mut self,
         hal: &H,
         vq: &mut Q,
@@ -182,7 +186,7 @@ impl BalloonDevice {
         pfns: &[u32],
         token: T,
         timeouts: &Timeouts,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         tell_host(hal, vq, buf, pfns, token, timeouts).await?;
         self.inflated(pfns.len() as u32);
         Ok(())
@@ -190,7 +194,12 @@ impl BalloonDevice {
     /// `leak_balloon()`: tell the device `pfns` on the deflate queue and
     /// uncount them. With `MUST_TELL_HOST` the pages may be reused only
     /// after this returns.
-    pub async fn deflate<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+    pub async fn deflate<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        T: Copy + PartialEq,
+        Q: Virtqueue<T>,
+    >(
         &mut self,
         hal: &H,
         vq: &mut Q,
@@ -198,7 +207,7 @@ impl BalloonDevice {
         pfns: &[u32],
         token: T,
         timeouts: &Timeouts,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         tell_host(hal, vq, buf, pfns, token, timeouts).await?;
         self.deflated(pfns.len() as u32);
         Ok(())
@@ -213,14 +222,19 @@ pub const PFN_BUF_LEN: usize = wire::ARRAY_PFNS_MAX * 4;
 /// `vb->pfns[]`, a buffer of its own), add them as one out-buffer, kick, and
 /// wait for the device to take them (bounded by `Timeouts::request`; Linux
 /// waits unbounded on `vb->acked`). The queue must carry nothing else.
-pub async fn tell_host<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+pub async fn tell_host<
+    H: Sleep + Barrier + Diag + ?Sized,
+    D: DmaBuffer,
+    T: Copy + PartialEq,
+    Q: Virtqueue<T>,
+>(
     hal: &H,
     vq: &mut Q,
     buf: &mut D,
     pfns: &[u32],
     token: T,
     timeouts: &Timeouts,
-) -> Result<(), Error> {
+) -> Result<()> {
     let need = pfns.len() * 4;
     if buf.len() < need {
         return Err(Invalid::BufferTooSmall {
@@ -229,33 +243,17 @@ pub async fn tell_host<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T
         }
         .into());
     }
-    let mut bytes = [0u8; PFN_BUF_LEN];
-    let n = encode_pfns(pfns, &mut bytes)?;
-    buf.write_bytes(0, &bytes[..n]);
-    buf.sync_for_device(0, n);
-    let seg = Segment::new(buf.bus_addr(), n as u32);
-    match vq.add(hal, &[seg], &[], token) {
-        Ok(_) => {}
-        Err(AddError::Full { .. }) => return Err(Error::QueueUnavailable { index: vq.index() }),
-        Err(AddError::Invalid(i)) => return Err(i.into()),
-        Err(AddError::Broken(f)) => return Err(f.into()),
+    {
+        // Scoped so the staging array is not part of the future.
+        let mut bytes = [0u8; PFN_BUF_LEN];
+        let n = encode_pfns(pfns, &mut bytes)?;
+        buf.write_bytes(0, &bytes[..n]);
+        buf.sync_for_device(0, n);
+        let seg = Segment::new(buf.bus_addr(), n as u32);
+        vq.add(hal, &[seg], &[], token)?;
     }
-    vq.kick(hal);
-    let r = wait_for(hal, timeouts.request, timeouts.request_poll, || {
-        if let Some(f) = vq.fault() {
-            return Some(Err(Error::QueueBroken(f)));
-        }
-        match vq.poll_used(hal) {
-            Some(u) if u.token == token => Some(Ok(())),
-            _ => None,
-        }
-    })
-    .await;
-    match r {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(e),
-        Err(t) => Err(Error::timed_out(Wait::Request, t)),
-    }
+    exec_on(hal, vq, token, Wait::Request, timeouts.request).await?;
+    Ok(())
 }
 
 /// The statistics queue: "the driver initializes the virtqueue with a
@@ -263,7 +261,7 @@ pub async fn tell_host<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T
 /// hypervisor request (the buffer is used) which directs us to refill the
 /// virtqueue with a fresh stats buffer" (`stats_request()`).
 pub mod stats {
-    use hw::{DmaBuffer, Hal, Segment};
+    use hw::{Barrier, DmaBuffer, Segment};
 
     use crate::balloon::wire::{STAT_LEN, Stat, encode_stats};
     use crate::error::Invalid;
@@ -275,9 +273,9 @@ pub mod stats {
     /// Encode `stats` at `offset` into `buf`, sync, and add them as one
     /// out-buffer (`init_vqs()` priming and `stats_handle_request()`
     /// refilling alike). The caller kicks.
-    pub fn post<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
+    pub fn post<B: Barrier + ?Sized, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
         vq: &mut Q,
-        hal: &H,
+        hal: &B,
         buf: &mut D,
         offset: usize,
         stats: &[Stat],

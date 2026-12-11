@@ -12,7 +12,11 @@ members = [
   "base/sim",
   # spec
   "spec/scsi",
+  "spec/scsi/model",
   "spec/fb",
+  "spec/hid",
+  "spec/eth",
+  "spec/rtc",
   # subsys
   "subsys/pci",
   "subsys/pci/model",
@@ -32,6 +36,7 @@ members = [
   "drivers/storage/sdhci",
   "drivers/storage/sdhci/model",
   "drivers/storage/usb-uas",
+  "drivers/net/intel-eth",
   "drivers/net/e1000e",
   "drivers/net/e1000e/model",
   "drivers/net/igb",
@@ -131,7 +136,11 @@ hw = { package = "pure-hw", path = "base/hw" }
 probe = { package = "pure-probe", path = "base/probe" }
 sim = { package = "pure-sim", path = "base/sim" }
 scsi = { package = "pure-scsi", path = "spec/scsi" }
+scsi-model = { package = "pure-scsi-model", path = "spec/scsi/model" }
 fb = { package = "pure-fb", path = "spec/fb" }
+hid = { package = "pure-hid", path = "spec/hid" }
+eth = { package = "pure-eth", path = "spec/eth" }
+rtc = { package = "pure-rtc", path = "spec/rtc" }
 pci = { package = "pure-pci", path = "subsys/pci" }
 pci-model = { package = "pure-pci-model", path = "subsys/pci/model" }
 usb = { package = "pure-usb", path = "subsys/usb" }
@@ -149,6 +158,7 @@ ufs-model = { package = "pure-ufs-model", path = "drivers/storage/ufs/model" }
 sdhci = { package = "pure-sdhci", path = "drivers/storage/sdhci" }
 sdhci-model = { package = "pure-sdhci-model", path = "drivers/storage/sdhci/model" }
 usb-uas = { package = "pure-usb-uas", path = "drivers/storage/usb-uas" }
+intel-eth = { package = "pure-intel-eth", path = "drivers/net/intel-eth" }
 e1000e = { package = "pure-e1000e", path = "drivers/net/e1000e" }
 e1000e-model = { package = "pure-e1000e-model", path = "drivers/net/e1000e/model" }
 igb = { package = "pure-igb", path = "drivers/net/igb" }

@@ -1,11 +1,13 @@
 //! Shared scaffolding: a simulated PL011 and a driver attached to it.
 #![allow(dead_code, unreachable_pub)]
 
-use core::time::Duration;
-
+use hw::Bound;
 use pl011::{Config, LineControl, Port, Timeouts};
 use pl011_model::{ModelConfig, Pl011Model, Variant};
-use sim::{BusAddr, Sim, SimMmio};
+use sim::{DMA_BASE, Sim, SimMmio};
+
+#[allow(unused_imports)]
+pub use hw::time::{ms, us};
 
 pub type S = Sim<Pl011Model>;
 pub type P = Port<SimMmio<Pl011Model>>;
@@ -13,34 +15,39 @@ pub type P = Port<SimMmio<Pl011Model>>;
 /// QEMU `virt`: 24 MHz reference clock.
 pub const UARTCLK: u32 = 24_000_000;
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
-pub fn us(n: u64) -> Duration {
-    Duration::from_micros(n)
-}
-
 /// Linux's bounds shortened so fault tests run fast in virtual time.
 pub fn fast() -> Timeouts {
     Timeouts {
-        tx_drain: ms(20),
-        tx_drain_poll: us(10),
+        tx_drain: Bound::new(ms(20), us(10)),
     }
 }
 
 /// A simulation around a model of `variant`, with the driver attached
-/// through `Config::for_regs` (the PeriphID path).
+/// through `AmbaId::read_from` + `Config::for_amba` (the PeriphID path).
 pub fn world(variant: Variant) -> (S, P) {
-    world_with(ModelConfig {
+    let model = ModelConfig {
         variant,
         ..ModelConfig::default()
-    })
+    };
+    world_with(model, config_for(model))
 }
 
-pub fn world_with(cfg: ModelConfig) -> (S, P) {
-    let sim = Sim::new(Pl011Model::new(cfg), BusAddr(0x1000_0000));
-    let mut config = Config::for_regs(&sim.mmio(), cfg.uartclk).expect("a PL011 PeriphID");
-    config.timeouts = fast();
+/// The driver's configuration for `model`, read from its `PeriphID`
+/// registers (`AmbaId::read_from` + `Config::for_amba`), with [`fast`] bounds.
+pub fn config_for(model: ModelConfig) -> Config {
+    let sim = Sim::new(Pl011Model::new(model), DMA_BASE);
+    Config {
+        timeouts: fast(),
+        ..hw::AmbaId::read_from(&sim.mmio())
+            .and_then(|id| Config::for_amba(id, model.uartclk))
+            .expect("a PL011 PeriphID")
+    }
+}
+
+/// A simulation around a model built from `model`, with the driver
+/// attached under `config`.
+pub fn world_with(model: ModelConfig, config: Config) -> (S, P) {
+    let sim = Sim::new(Pl011Model::new(model), DMA_BASE);
     let port = Port::new(sim.mmio(), config).expect("port attaches");
     (sim, port)
 }

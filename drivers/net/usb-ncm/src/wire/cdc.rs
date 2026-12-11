@@ -7,6 +7,7 @@
 use core::ops::Range;
 
 use hw::ByteSource;
+use usb::DescriptorHeaders;
 use usb::wire::ch9::{DIR_IN, DIR_OUT, RECIP_INTERFACE, SetupPacket, TYPE_CLASS, descriptor};
 
 /// Interface subclasses and protocols (`USB_CDC_SUBCLASS_*`, `USB_CDC_*_PROTO_*`).
@@ -233,36 +234,28 @@ pub struct CdcHeader {
 pub struct DuplicateDescriptor(pub u8);
 
 /// `cdc_parse_cdc_header` over `range` of `src`: walk the class
-/// descriptors, skip garbage, keep the first union and the unique
-/// header/Ethernet descriptors. Bounded: each step consumes at least one
-/// byte of the range.
+/// descriptors with [`usb::DescriptorHeaders`] in its CDC mode (a zero
+/// byte is "garbage", a descriptor shorter than 3 bytes or running past
+/// the range is "invalid descriptor buffer length" and stops the walk),
+/// skip non-`CS_INTERFACE` entries as garbage, keep the first union and
+/// the unique header/Ethernet descriptors. Bounded: each step consumes at
+/// least one byte of the range.
 pub fn parse_cdc_header<B: ByteSource + ?Sized>(
     src: &B,
     range: Range<usize>,
 ) -> Result<CdcHeader, DuplicateDescriptor> {
     let mut h = CdcHeader::default();
-    let end = range.end.min(src.len());
-    let mut at = range.start;
     let (mut mdlm, mut detail) = (false, false);
-    while at < end {
-        let buflen = end - at;
-        let elength = usize::from(src.u8_at(at));
-        if elength == 0 {
-            // "skipping garbage byte"
-            h.garbage = h.garbage.saturating_add(1);
-            at += 1;
+    let mut skipped = 0u16;
+    let mut walk = DescriptorHeaders::in_range(src, range).skipping_zero_bytes(3);
+    for d in walk.by_ref() {
+        let elength = usize::from(d.len);
+        if d.kind != descriptor::CS_INTERFACE {
+            // "skipping garbage"
+            skipped = skipped.saturating_add(1);
             continue;
         }
-        if buflen < elength || elength < 3 {
-            // "invalid descriptor buffer length"
-            h.truncated = true;
-            break;
-        }
-        if src.u8_at(at + 1) != descriptor::CS_INTERFACE {
-            h.garbage = h.garbage.saturating_add(1);
-            at += elength;
-            continue;
-        }
+        let at = d.offset;
         let b = |i: usize| src.u8_at(at + i);
         let w = |i: usize| u16::from_le_bytes([b(i), b(i + 1)]);
         let recognised = match b(2) {
@@ -335,8 +328,9 @@ pub fn parse_cdc_header<B: ByteSource + ?Sized>(
         if recognised {
             h.count = h.count.saturating_add(1);
         }
-        at += elength;
     }
+    h.garbage = walk.garbage().saturating_add(skipped);
+    h.truncated = walk.stopped_early();
     Ok(h)
 }
 
@@ -583,10 +577,59 @@ mod tests {
         assert_eq!(Notification::REQUEST_TYPE, 0xa1);
     }
 
+    /// The walk `parse_cdc_header` had before it moved onto
+    /// `usb::DescriptorHeaders`, transcribed from `cdc_parse_cdc_header`'s
+    /// loop: (offsets of the CS_INTERFACE descriptors seen, garbage,
+    /// truncated).
+    fn linux_walk(src: &[u8], range: Range<usize>) -> (Vec<usize>, u16, bool) {
+        let end = range.end.min(src.len());
+        let (mut at, mut seen, mut garbage, mut truncated) = (range.start, Vec::new(), 0u16, false);
+        while at < end {
+            let elength = usize::from(src[at]);
+            if elength == 0 {
+                garbage += 1;
+                at += 1;
+                continue;
+            }
+            if end - at < elength || elength < 3 {
+                truncated = true;
+                break;
+            }
+            if src[at + 1] == descriptor::CS_INTERFACE {
+                seen.push(at);
+            } else {
+                garbage += 1;
+            }
+            at += elength;
+        }
+        (seen, garbage, truncated)
+    }
+
     proptest! {
         #[test]
         fn cdc_header_total(bytes in proptest::collection::vec(any::<u8>(), 0..96), a in 0usize..100, b in 0usize..100) {
             let _ = parse_cdc_header(&bytes[..], a.min(b)..a.max(b));
+        }
+
+        /// Same garbage and truncation as Linux's loop, on blobs made of
+        /// short CS_INTERFACE descriptors of unrecognised subtypes (so
+        /// nothing ends the walk early with a duplicate), zero bytes and
+        /// other descriptor types.
+        #[test]
+        fn cdc_header_walk_matches_linux(parts in proptest::collection::vec((0u8..6, 0u8..3), 0..24), a in 0usize..80, b in 0usize..80) {
+            let mut v = Vec::new();
+            for (len, kind) in parts {
+                if len == 0 { v.push(0); continue; }
+                v.push(len);
+                if len > 1 { v.push(if kind == 0 { 0x05 } else { descriptor::CS_INTERFACE }); }
+                v.extend(core::iter::repeat_n(0x7f, usize::from(len.saturating_sub(2))));
+            }
+            let r = a.min(b)..a.max(b);
+            let (_, garbage, truncated) = linux_walk(&v, r.clone());
+            let h = parse_cdc_header(&v[..], r).unwrap();
+            prop_assert_eq!(h.garbage, garbage);
+            prop_assert_eq!(h.truncated, truncated);
+            prop_assert_eq!(h.count, 0);
         }
 
         #[test]

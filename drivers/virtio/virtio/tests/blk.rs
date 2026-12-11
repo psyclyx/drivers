@@ -40,13 +40,13 @@ fn limits_follow_virtblk_read_limits() {
     cfg.device_features = cfg.device_features.without(BlkFeatures::CONFIG_WCE.into());
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Blk);
-    assert!(BlkDevice::probe(&ctrl, 256).unwrap().limits().writeback);
+    assert!(BlkDevice::identify(&ctrl, 256).unwrap().limits().writeback);
     // Minimal device: no SEG_MAX, no BLK_SIZE, no MQ.
     let mut cfg = ModelConfig::blk();
     cfg.device_features = ModelConfig::TRANSPORT_FEATURES;
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Blk);
-    let l = *BlkDevice::probe(&ctrl, 256).unwrap().limits();
+    let l = *BlkDevice::identify(&ctrl, 256).unwrap().limits();
     assert_eq!(
         (
             l.max_segments,
@@ -153,7 +153,7 @@ fn get_id_discard_write_zeroes() {
             Request::Discard,
             &[Segment::new(ranges.bus_addr(), n as u32)]
         ),
-        Err(Error::Blk(Status::IoErr))
+        Err(Error::Device(virtio::error::Fault::Blk(Status::IoErr)))
     );
     // Secure erase: not offered -> UNSUPP.
     assert_eq!(
@@ -161,7 +161,7 @@ fn get_id_discard_write_zeroes() {
             Request::SecureErase,
             &[Segment::new(ranges.bus_addr(), n as u32)]
         ),
-        Err(Error::Blk(Status::Unsupp))
+        Err(Error::Device(virtio::error::Fault::Blk(Status::Unsupp)))
     );
 }
 
@@ -172,12 +172,15 @@ fn errors_and_limits() {
     let cap = w.dev.limits().capacity;
     assert_eq!(
         w.write(cap - 1, &pattern(0, 1024)),
-        Err(Error::Blk(Status::IoErr))
+        Err(Error::Device(virtio::error::Fault::Blk(Status::IoErr)))
     );
     assert_eq!(w.sim.with_device(|m, _| m.io_errors()), 1);
     // Forced I/O error.
     w.sim.with_device(|m, _| m.inject(Fault::IoError));
-    assert_eq!(w.exec(Request::Flush, &[]), Err(Error::Blk(Status::IoErr)));
+    assert_eq!(
+        w.exec(Request::Flush, &[]),
+        Err(Error::Device(virtio::error::Fault::Blk(Status::IoErr)))
+    );
     assert_eq!(w.exec(Request::Flush, &[]), Ok(1));
     // Read-only device.
     let mut cfg = ModelConfig::blk();
@@ -185,7 +188,10 @@ fn errors_and_limits() {
     cfg.device_features |= BlkFeatures::RO.into();
     let mut w = BlkWorld::new(cfg, 64);
     assert!(w.dev.limits().read_only);
-    assert_eq!(w.write(0, &pattern(0, 512)), Err(Error::Blk(Status::IoErr)));
+    assert_eq!(
+        w.write(0, &pattern(0, 512)),
+        Err(Error::Device(virtio::error::Fault::Blk(Status::IoErr)))
+    );
     assert!(w.read(0, 512).is_ok());
     // Chain shape errors never reach the device.
     assert_eq!(
@@ -203,11 +209,11 @@ fn request_timeout_and_broken_queue() {
     let mut cfg = ModelConfig::blk();
     cfg.process_latency = ms(1000);
     let c = fast_config(&cfg);
-    let (sim, mut ctrl) = world_with(cfg, &c);
+    let (sim, mut ctrl) = world_with(cfg, c);
     bring_up(&sim, &mut ctrl, Backend::Blk);
     let mut vq = split_queue(&sim, &ctrl, 0, 16);
     setup(&mut ctrl, &vq).unwrap();
-    go_live(&mut ctrl, &[0]);
+    go_live(&sim, &mut ctrl, &[0]);
     let mut hdrs = sim.alloc(64, 64);
     let area = ReqBuf { offset: 0 };
     let t0 = sim.now();
@@ -230,7 +236,7 @@ fn request_timeout_and_broken_queue() {
         ),
         "{r:?}"
     );
-    assert!(sim.now() - t0 >= fast().request);
+    assert!(sim.now() - t0 >= fast().request.limit);
     // The late completion arrives; the used entry is still valid.
     sim.advance(ms(1000));
     assert_eq!(vq.poll_used(&sim).unwrap().token, 1);
@@ -242,7 +248,12 @@ fn request_timeout_and_broken_queue() {
     w.sim.with_device(|m, _| m.inject(Fault::UsedBadId));
     let r = w.exec(Request::Flush, &[]);
     assert!(
-        matches!(r, Err(Error::QueueBroken(virtio::Fault::IdOutOfRange(21)))),
+        matches!(
+            r,
+            Err(Error::Device(virtio::error::Fault::QueueBroken(
+                virtio::BadRing::IdOutOfRange(21)
+            )))
+        ),
         "{r:?}"
     );
     assert!(w.vq.fault().is_some());
@@ -252,7 +263,7 @@ fn request_timeout_and_broken_queue() {
 fn multi_queue_blk() {
     let (sim, mut ctrl) = world(ModelConfig::blk());
     bring_up(&sim, &mut ctrl, Backend::Blk);
-    let dev = BlkDevice::probe(&ctrl, 32).unwrap();
+    let dev = BlkDevice::identify(&ctrl, 32).unwrap();
     assert_eq!(dev.limits().num_queues, 2);
     let mut vqs: Vec<SplitQ> = (0..2).map(|i| split_queue(&sim, &ctrl, i, 32)).collect();
     for q in &vqs {
@@ -260,7 +271,7 @@ fn multi_queue_blk() {
     }
     ctrl.set_queue_vector(0, Some(1)).unwrap();
     ctrl.set_queue_vector(1, Some(2)).unwrap();
-    go_live(&mut ctrl, &[0, 1]);
+    go_live(&sim, &mut ctrl, &[0, 1]);
     let mut hdrs = sim.alloc(ReqBuf::LEN * 4, 64);
     let mut bufs: Vec<Dma> = (0..2).map(|_| sim.alloc(512, 512)).collect();
     bufs[0].write_bytes(0, &pattern(10, 512));
@@ -303,8 +314,8 @@ fn packed_ring_blk_round_trip() {
     bring_up(&sim, &mut ctrl, Backend::Blk);
     let mut vq = packed_queue(&sim, &ctrl, 0, 64);
     setup(&mut ctrl, &vq).unwrap();
-    let dev = BlkDevice::probe(&ctrl, 64).unwrap();
-    go_live(&mut ctrl, &[0]);
+    let dev = BlkDevice::identify(&ctrl, 64).unwrap();
+    go_live(&sim, &mut ctrl, &[0]);
     let mut hdrs = sim.alloc(ReqBuf::LEN * 2, 64);
     let mut buf = sim.alloc(4096, 512);
     buf.write_bytes(0, &pattern(42, 4096));

@@ -8,11 +8,12 @@
 //! buffer of `slots` UCDs, 128-byte aligned, each [`ucd_size`] bytes. The
 //! legacy transfer list and every MCQ hardware queue own one each.
 //!
-//! Linux gives the reserved device-management tag a dedicated UCD with a
-//! 4 KiB response area for aggregated query reads; this driver does not
-//! issue aggregated reads (a descriptor is at most 255 bytes, which fits
-//! the 512-byte area after the 32-byte UPIU), so every UCD has the same
-//! shape.
+//! Linux gives the reserved device-management tag a dedicated UCD
+//! (`devman_ucd`); here that is the one-entry pool inside a
+//! [`DevCmdSlot`](crate::queue::DevCmdSlot). Linux's has a 4 KiB response
+//! area for aggregated query reads; this driver does not issue aggregated
+//! reads (a descriptor is at most 255 bytes, which fits the 512-byte area
+//! after the 32-byte UPIU), so every UCD has the same shape.
 
 use hw::{BusAddr, DmaBuffer, Segment};
 
@@ -143,6 +144,10 @@ impl<D: DmaBuffer> UcdPool<D> {
     /// The buffer, mutably (models and tests).
     pub fn buffer_mut(&mut self) -> &mut D {
         &mut self.buf
+    }
+    /// The descriptor memory back.
+    pub fn into_buffer(self) -> D {
+        self.buf
     }
 
     /// Fill UCD `i`: the request UPIU, `data` after it (a WRITE

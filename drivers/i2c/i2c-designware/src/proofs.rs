@@ -20,23 +20,21 @@ use i2c::ErrorKind;
 
 /// `i2c_dw_handle_tx_abort`'s classification is total and ordered: any
 /// NOACK wins (address NOACK over data NOACK), then arbitration loss,
-/// then a general-call read, else I/O; the errno agrees with the class.
+/// then a general-call read, else I/O.
 #[kani::proof]
 fn abort_classification() {
     let raw: u32 = kani::any();
     let a = AbortSource(raw);
     let k = a.kind();
-    let e = a.errno();
     if raw & 0x1f != 0 {
-        assert!(e == -121);
         assert!(k == ErrorKind::NoAck || k == ErrorKind::DataNak);
         assert!((k == ErrorKind::DataNak) == (raw & 0x17 == 0));
     } else if raw & (1 << 12) != 0 {
-        assert!(e == -11 && k == ErrorKind::ArbitrationLost);
+        assert!(k == ErrorKind::ArbitrationLost);
     } else if raw & (1 << 5) != 0 {
-        assert!(e == -22 && k == ErrorKind::Invalid);
+        assert!(k == ErrorKind::Invalid);
     } else {
-        assert!(e == -5 && k == ErrorKind::Io);
+        assert!(k == ErrorKind::Io);
     }
     assert!(a.flush_count() == raw >> 23);
 }

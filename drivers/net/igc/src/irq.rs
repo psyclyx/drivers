@@ -13,7 +13,7 @@
 
 use hw::{Mmio, Reg};
 
-use crate::regs::{IVAR_VALID, Icr, ivar, val};
+use crate::regs::{IVAR_VALID, Icr, ivar};
 
 /// How the caller wired interrupts (`adapter->msix_entries`,
 /// `IGC_FLAG_HAS_MSI`).
@@ -30,7 +30,7 @@ pub enum IntMode {
 /// What an `ICR` read means (the branches of `igc_intr()`,
 /// `igc_intr_msi()` and `igc_msix_other()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct IrqEvents {
+pub struct Irq {
     /// `INT_ASSERTED`; clear on a shared legacy line means "not ours".
     pub asserted: bool,
     /// `LSC` or `RXSEQ`: set `get_link_status` and run the watchdog.
@@ -52,8 +52,8 @@ pub struct IrqEvents {
 /// Decode an `ICR` value.
 #[inline]
 #[must_use]
-pub fn decode_icr(icr: Icr) -> IrqEvents {
-    IrqEvents {
+pub fn decode_icr(icr: Icr) -> Irq {
+    Irq {
         asserted: icr.is_set(Icr::INT_ASSERTED),
         link_change: icr.is_set(Icr::LSC) || icr.is_set(Icr::RXSEQ),
         rx: icr.is_set(Icr::RXT0) || icr.is_set(Icr::RXDMT0) || icr.is_set(Icr::RXO),
@@ -129,90 +129,21 @@ pub const fn eims_value(vector: u8) -> u32 {
 // Interrupt throttling
 // ---------------------------------------------------------------------------
 
-/// `IGC_START_ITR`: ~6000 interrupts/s.
-pub const START_ITR: u32 = 648;
-/// `IGC_4K_ITR`.
-pub const ITR_4K: u32 = 980;
-/// `IGC_20K_ITR`.
-pub const ITR_20K: u32 = 196;
-/// `IGC_70K_ITR`.
-pub const ITR_70K: u32 = 56;
-
-/// `enum latency_range`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub enum LatencyRange {
-    /// `lowest_latency`: 70k ints/s.
-    #[default]
-    Lowest,
-    /// `low_latency`: 20k.
-    Low,
-    /// `bulk_latency`: 4k.
-    Bulk,
-}
+pub use intel_eth::itr::{
+    ITR_4K, ITR_20K, ITR_70K, LatencyRange, START_ITR, initial_itr, update_itr,
+};
 
 /// igc's "non-gigabit speeds": 10 and 100 Mb/s get a fixed 4000/s (no
-/// link, 1000 and 2500 are moderated).
+/// link, 1000 and 2500 are moderated; igb fixes everything but 1000).
 #[inline]
 #[must_use]
 pub const fn fixed_rate_speed(link_mbps: u32) -> bool {
     matches!(link_mbps, 10 | 100)
 }
 
-/// `igc_update_itr()`: the next latency range from one interval's
-/// `packets` and `bytes` on a ring container.
-#[inline]
-#[must_use]
-pub const fn update_itr(current: LatencyRange, packets: u32, bytes: u32) -> LatencyRange {
-    if packets == 0 {
-        return current;
-    }
-    let per = bytes / packets;
-    match current {
-        LatencyRange::Lowest => {
-            if per > 8000 {
-                LatencyRange::Bulk
-            } else if packets < 5 && bytes > 512 {
-                LatencyRange::Low
-            } else {
-                current
-            }
-        }
-        LatencyRange::Low => {
-            if bytes > 10000 {
-                if per > 8000 || packets < 10 || per > 1200 {
-                    LatencyRange::Bulk
-                } else if packets > 35 {
-                    LatencyRange::Lowest
-                } else {
-                    current
-                }
-            } else if per > 2000 {
-                LatencyRange::Bulk
-            } else if packets <= 2 && bytes < 512 {
-                LatencyRange::Lowest
-            } else {
-                current
-            }
-        }
-        LatencyRange::Bulk => {
-            if bytes > 25000 {
-                if packets > 35 {
-                    LatencyRange::Low
-                } else {
-                    current
-                }
-            } else if bytes < 1500 {
-                LatencyRange::Low
-            } else {
-                current
-            }
-        }
-    }
-}
-
-/// `igc_set_itr()`: the new `itr_val` from the Rx and Tx ranges, biased
-/// toward bulk when the rate rises ("adding intermediate steps when
-/// interrupt rate is increasing"). `conservative` is `itr_setting == 3`.
+/// `igc_set_itr()` (`intel-eth`'s, with igc's fixed-rate speeds): the new
+/// `itr_val` from the Rx and Tx ranges. `conservative` is
+/// `itr_setting == 3`.
 #[inline]
 #[must_use]
 pub const fn set_itr(
@@ -222,33 +153,11 @@ pub const fn set_itr(
     link_mbps: u32,
     conservative: bool,
 ) -> u32 {
-    let new_itr = if fixed_rate_speed(link_mbps) {
-        ITR_4K
-    } else {
-        let mut current = if (rx as u8) > (tx as u8) { rx } else { tx };
-        if matches!(current, LatencyRange::Lowest) && conservative {
-            current = LatencyRange::Low;
-        }
-        match current {
-            LatencyRange::Lowest => ITR_70K,
-            LatencyRange::Low => ITR_20K,
-            LatencyRange::Bulk => ITR_4K,
-        }
-    };
-    if new_itr == itr_val {
-        return itr_val;
-    }
-    if new_itr > itr_val {
-        let step = (new_itr * itr_val) / (new_itr + (itr_val >> 2));
-        if step > new_itr { step } else { new_itr }
-    } else {
-        new_itr
-    }
+    intel_eth::itr::set_itr(itr_val, rx, tx, !fixed_rate_speed(link_mbps), conservative)
 }
 
-/// `igc_update_ring_itr()`: the ITR for a queue-pair vector from the
-/// average wire size of the interval; `None` means no work was done
-/// (keep the value).
+/// `igc_update_ring_itr()` (`intel-eth`'s, with igc's fixed-rate speeds):
+/// `None` means no work was done (keep the value).
 #[inline]
 #[must_use]
 pub const fn update_ring_itr(
@@ -259,62 +168,22 @@ pub const fn update_ring_itr(
     tx_bytes: u32,
     conservative: bool,
 ) -> Option<u32> {
-    if fixed_rate_speed(link_mbps) {
-        return Some(ITR_4K);
-    }
-    let mut avg = match rx_bytes.checked_div(rx_packets) {
-        Some(a) => a,
-        None => 0,
-    };
-    if let Some(t) = tx_bytes.checked_div(tx_packets)
-        && t > avg
-    {
-        avg = t;
-    }
-    if avg == 0 {
-        return None;
-    }
-    // "Add 24 bytes to size to account for CRC, preamble, and gap"
-    avg = avg.saturating_add(24);
-    // "Don't starve jumbo frames"
-    if avg > 3000 {
-        avg = 3000;
-    }
-    // "Give a little boost to mid-size frames"
-    let mut new_val = if avg > 300 && avg < 1200 {
-        avg / 3
-    } else {
-        avg / 2
-    };
-    if new_val < ITR_20K && conservative {
-        new_val = ITR_20K;
-    }
-    Some(new_val)
+    intel_eth::itr::update_ring_itr(
+        !fixed_rate_speed(link_mbps),
+        rx_packets,
+        rx_bytes,
+        tx_packets,
+        tx_bytes,
+        conservative,
+    )
 }
 
-/// `igc_write_itr()`: `itr_val & IGC_QVECTOR_MASK`, zero becomes
-/// `IGC_ITR_VAL_MASK`, with `CNT_IGNR`.
+/// `igc_write_itr()`: the interval bits, zero becoming `IGC_ITR_VAL_MASK`,
+/// with `CNT_IGNR`.
 #[inline]
 #[must_use]
 pub const fn eitr_value(itr_val: u32) -> u32 {
-    let mut v = itr_val & val::QVECTOR_MASK;
-    if v == 0 {
-        v = val::ITR_VAL_MASK;
-    }
-    v | val::EITR_CNT_IGNR
-}
-
-/// The initial `itr_val` for an ITR setting: 1 and 3 are dynamic and
-/// start at `IGC_START_ITR`; 0 is "no moderation"; anything else is a
-/// fixed interval.
-#[inline]
-#[must_use]
-pub const fn initial_itr(itr_setting: u32) -> u32 {
-    match itr_setting {
-        1 | 3 => START_ITR,
-        0 => 0,
-        n => n & val::QVECTOR_MASK,
-    }
+    intel_eth::itr::eitr_interval(itr_val) | intel_eth::itr::EITR_CNT_IGNR
 }
 
 #[cfg(test)]

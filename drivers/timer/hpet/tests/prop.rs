@@ -9,7 +9,7 @@ mod common;
 use common::*;
 use core::time::Duration;
 use hpet::wire::{HPET_MAX_PERIOD, HPET_MIN_PERIOD};
-use hpet::{Error, Trigger};
+use hpet::{Elapsed, Trigger};
 use hpet_model::ModelConfig;
 use hw::Mmio;
 use proptest::prelude::*;
@@ -48,12 +48,12 @@ proptest! {
         // Just before: nothing.
         if ns > 20 {
             sim.advance(Duration::from_nanos(ns - 20));
-            prop_assert!(!t.is_pending(), "fired early at delta {delta}");
+            prop_assert!(!t.irq_status(), "fired early at delta {delta}");
             sim.advance(Duration::from_nanos(20));
         } else {
             sim.advance(Duration::from_nanos(ns));
         }
-        prop_assert!(t.is_pending(), "did not fire at delta {delta} (counter {} cmp {})", t.read_counter(), t.comparator());
+        prop_assert!(t.irq_status(), "did not fire at delta {delta} (counter {} cmp {})", t.read_counter(), t.comparator());
         prop_assert_eq!(t.comparator().wrapping_sub(before), delta);
         prop_assert_eq!(sim.with_device(|m, _| m.fired(n)), 1);
     }
@@ -72,7 +72,7 @@ proptest! {
         let linux_ok = res >= 128;
         prop_assert_eq!(r.is_ok(), linux_ok);
         if !linux_ok {
-            prop_assert_eq!(r, Err(Error::Elapsed));
+            prop_assert_eq!(r, Err(Elapsed));
         }
     }
 }

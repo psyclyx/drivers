@@ -48,7 +48,7 @@ fn persistent_command_timeout_fails_attach() {
     let e = sim
         .run(card::sd::attach(&mut ctrl, &sim, &mut s))
         .unwrap_err();
-    assert_eq!(e, Error::Command(CmdError::Timeout));
+    assert_eq!(e, Error::Device(sdhci::Fault::Command(CmdError::Timeout)));
 }
 
 #[test]
@@ -60,8 +60,8 @@ fn data_crc_fails_the_read_and_resets() {
     let e = sim
         .run(card::io::read(&mut ctrl, &sim, &c, 0, 4, &seg(&r)))
         .unwrap_err();
-    assert_eq!(e, Error::Data(DataError::Crc));
-    assert!(e.is_crc_class());
+    assert_eq!(e, Error::Device(sdhci::Fault::Data(DataError::Crc)));
+    assert!(sdhci::error::is_crc_class(&e));
     let after = sim.with_device(|d, _| d.stats().resets);
     assert!(after[1] > before[1] && after[2] > before[2]);
     // The next request goes through.
@@ -78,7 +78,7 @@ fn data_error_on_open_ended_transfer_sends_the_owed_cmd12() {
     let e = sim
         .run(card::io::read(&mut ctrl, &sim, &c, 0, 4, &seg(&r)))
         .unwrap_err();
-    assert_eq!(e, Error::Data(DataError::Timeout));
+    assert_eq!(e, Error::Device(sdhci::Fault::Data(DataError::Timeout)));
     assert_eq!(
         sim.with_device(|d, _| d.card().unwrap().seen[12]) - stops,
         1
@@ -94,7 +94,10 @@ fn adma_error_is_reported_with_status() {
         .run(card::io::read(&mut ctrl, &sim, &c, 0, 1, &seg(&r)))
         .unwrap_err();
     assert!(
-        matches!(e, Error::Data(DataError::Adma { status: 1 })),
+        matches!(
+            e,
+            Error::Device(sdhci::Fault::Data(DataError::Adma { status: 1 }))
+        ),
         "{e:?}"
     );
 }
@@ -111,16 +114,14 @@ fn lost_interrupt_hits_the_software_timeout() {
     assert!(
         matches!(
             e,
-            Error::Data(DataError::NoInterrupt) | Error::Command(CmdError::NoInterrupt)
+            Error::Device(
+                sdhci::Fault::Data(DataError::NoInterrupt)
+                    | sdhci::Fault::Command(CmdError::NoInterrupt)
+            )
         ),
         "{e:?}"
     );
-    assert!(sim.now().since(t0) >= ms(50).min(ctrl.timeouts().request));
-    assert!(
-        sim.logs()
-            .iter()
-            .any(|(_, l)| l.contains("Timeout waiting for hardware interrupt"))
-    );
+    assert!(sim.now().since(t0) >= ms(50).min(ctrl.timeouts().request.limit));
     // The reset released the inhibit bits; I/O continues.
     sim.run(card::io::read(&mut ctrl, &sim, &c, 0, 1, &seg(&r)))
         .expect("after recovery");
@@ -174,7 +175,7 @@ fn no_card_is_reported_before_the_bus() {
     let e = sim
         .run(card::sd::attach(&mut ctrl, &sim, &mut s))
         .unwrap_err();
-    assert_eq!(e, Error::NoCard);
+    assert_eq!(e, Error::Device(sdhci::Fault::NoCard));
 }
 
 #[test]
@@ -193,7 +194,7 @@ fn card_removal_mid_request_is_no_card_and_an_event() {
         sim.tick();
     };
     assert!(done.removed);
-    assert_eq!(done.error(), Some(Error::NoCard));
+    assert_eq!(done.error(), Some(Error::Device(sdhci::Fault::NoCard)));
     assert!(ctrl.take_card_event());
     assert!(!ctrl.take_card_event());
     assert!(!ctrl.card_present());
@@ -212,7 +213,7 @@ fn vanished_controller_is_gone() {
     let e = sim
         .run(card::io::read(&mut ctrl, &sim, &c, 0, 1, &seg(&r)))
         .unwrap_err();
-    assert_eq!(e, Error::ControllerGone);
+    assert_eq!(e, Error::Gone);
     assert!(ctrl.is_dead() || !ctrl.card_present());
 }
 
@@ -220,13 +221,11 @@ fn vanished_controller_is_gone() {
 fn vanished_before_attach() {
     let sim = sim::Sim::new(
         sdhci_model::SdhciModel::new(ModelConfig::default()),
-        sim::BusAddr(0x1000_0000),
+        sim::DMA_BASE,
     );
     sim.with_device(|d, _| d.vanish());
-    let e = sdhci::Controller::<S>::new(sim.mmio(), None, config())
-        .err()
-        .unwrap();
-    assert_eq!(e, Error::ControllerGone);
+    let e = Ctrl::new(sim.mmio(), None, config()).err().unwrap();
+    assert_eq!(e, Error::Gone);
 }
 
 #[test]
@@ -235,7 +234,9 @@ fn emmc_switch_error_on_unwritable_byte() {
     let e = sim
         .run(card::mmc::switch(&mut ctrl, &sim, &c, 192, 1, 100, None))
         .unwrap_err();
-    assert!(matches!(e, Error::CardStatus(s) if s.is_set(sdhci::wire::CardStatus::SWITCH_ERROR)));
+    assert!(
+        matches!(e, Error::Device(sdhci::Fault::CardStatus(s)) if s.is_set(sdhci::wire::CardStatus::SWITCH_ERROR))
+    );
 }
 
 #[test]

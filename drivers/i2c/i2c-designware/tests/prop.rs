@@ -79,7 +79,7 @@ proptest! {
         let model = DesignWareModel::new(m)
             .with(EEPROM, init.clone())
             .with(Addr::ten(TEN).unwrap(), init.clone());
-        let (sim, mut dw) = world_with(model, &cfg());
+        let (sim, mut dw) = world_with(model, cfg());
         bring_up(&sim, &mut dw);
         let mut ideal = TargetBus::new()
             .with(EEPROM, init.clone())
@@ -88,7 +88,7 @@ proptest! {
         for t in &txns {
             let (want_r, want_b) = run_on(t, &mut |msgs| ideal.execute(msgs));
             let (got_r, got_b) = run_on(t, &mut |msgs| {
-                sim.run(dw.transfer(&sim, msgs)).map_err(|e| e.kind())
+                sim.run(dw.transfer(&sim, msgs)).map_err(|e| e.bus_kind())
             });
             prop_assert_eq!(got_r, want_r, "{:?}", t);
             if got_r.is_ok() {
@@ -116,15 +116,15 @@ proptest! {
     #[test]
     fn errors_are_noack_and_irq_quiet(txns in proptest::collection::vec(txn(), 1..4)) {
         let model = DesignWareModel::new(small_fifo()).with(EEPROM, eeprom());
-        let (sim, mut dw) = world_with(model, &cfg());
+        let (sim, mut dw) = world_with(model, cfg());
         bring_up(&sim, &mut dw);
         for t in &txns {
-            let (r, _) = run_on(t, &mut |msgs| sim.run(dw.transfer(&sim, msgs)).map_err(|e| e.kind()));
+            let (r, _) = run_on(t, &mut |msgs| sim.run(dw.transfer(&sim, msgs)).map_err(|e| e.bus_kind()));
             if let Err(k) = r {
                 prop_assert_eq!(k, ErrorKind::NoAck);
             }
             prop_assert!(!sim.irq_asserted());
         }
-        let _ = i2c_designware::Error::Incomplete.kind();
+        let _ = i2c_designware::Error::from(i2c_designware::Fault::Incomplete).bus_kind();
     }
 }

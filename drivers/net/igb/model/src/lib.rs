@@ -42,6 +42,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
+use eth::crc::fcs as ether_crc;
+use eth::ip::ones_sum;
 use hw::{BusAddr, Instant, PciId};
 use igb::mac::{mc_hash, rar_words};
 use igb::nvm::{checksum_word, mac_from_rar};
@@ -58,12 +60,12 @@ use igb::wire::tx::{
 use sim::Ctx;
 use sim::pci::ConfigBytes;
 use sim::regfile::DwordRegs;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Device, Presence, Width};
 
 /// BAR0 is 128 KiB on the 82576.
 pub const BAR0_SIZE: usize = 0x20000;
 /// `PCI_VENDOR_ID_INTEL`.
-pub const VENDOR_INTEL: u16 = 0x8086;
+pub const VENDOR_INTEL: u16 = hw::pci::vendor::INTEL;
 /// The 82576 copper device id (what QEMU's `igb` presents).
 pub const DEVICE_82576: u16 = 0x10C9;
 /// Receive address registers on the 82576 (`RAR[0..24]`).
@@ -153,6 +155,9 @@ pub enum Fault {
     /// The next received frame carries these `status_error` error bits
     /// (`RxStatErr::CE` and friends).
     RxErrors(u32),
+    /// The partner.s receiver never reports ready: `PHY_1000T_STATUS`
+    /// keeps `REMOTE_RX_STATUS` clear (sticky).
+    RemoteRxNotReady,
 }
 
 /// An IGP3-class PHY: 16-bit registers behind `MDIC`, pages selected by
@@ -168,6 +173,8 @@ struct PhyModel {
     aneg_done_at: Option<Instant>,
     /// `BMSR.LSTATUS` latches low until read (IEEE 802.3 22.2.4.2.13).
     lstatus_latched_low: bool,
+    /// `PHY_1000T_STATUS.REMOTE_RX_STATUS` once autoneg is done.
+    remote_rx_ok: bool,
 }
 
 const BMSR_BASE: u16 = 0x7949; // 100/10 FD/HD, ext status, autoneg able, ext caps
@@ -184,6 +191,7 @@ impl PhyModel {
             aneg_done: false,
             aneg_done_at: None,
             lstatus_latched_low: true,
+            remote_rx_ok: true,
         };
         p.reset();
         p
@@ -309,7 +317,13 @@ impl PhyModel {
             // 1000T status: local/remote receiver OK, partner 1000 FD/HD.
             (0, 10) => {
                 if done {
-                    mii::SR_1000T_LOCAL_RX_STATUS | mii::SR_1000T_REMOTE_RX_STATUS | 0x0C00
+                    mii::SR_1000T_LOCAL_RX_STATUS
+                        | if self.remote_rx_ok {
+                            mii::SR_1000T_REMOTE_RX_STATUS
+                        } else {
+                            0
+                        }
+                        | 0x0C00
                 } else {
                     0
                 }
@@ -388,7 +402,7 @@ pub struct IgbModel {
     eerd_done_at: Option<Instant>,
     once: Vec<Fault>,
     sticky: Vec<Fault>,
-    vanished: bool,
+    bus: Presence,
     link_was_up: bool,
     contexts: [TxContexts; QUEUES],
     partial: [Vec<u8>; QUEUES],
@@ -425,7 +439,7 @@ impl IgbModel {
             eerd_done_at: None,
             once: Vec::new(),
             sticky: Vec::new(),
-            vanished: false,
+            bus: Presence::new(BAR0_SIZE),
             link_was_up: false,
             contexts: [TxContexts::default(); QUEUES],
             partial: std::array::from_fn(|_| Vec::new()),
@@ -615,6 +629,10 @@ impl IgbModel {
                 self.phy.aneg_done_at = None;
                 self.sticky.push(f);
             }
+            Fault::RemoteRxNotReady => {
+                self.phy.remote_rx_ok = false;
+                self.sticky.push(f);
+            }
             Fault::FirmwareHoldsSwFwSync
             | Fault::SwsmStuck
             | Fault::MasterNeverDisables
@@ -635,12 +653,13 @@ impl IgbModel {
         let img = nvm_image(self.cfg.mac, self.nvm.len());
         self.nvm[0x3F] = img[0x3F];
         self.phy.id = self.cfg.phy_id;
+        self.phy.remote_rx_ok = true;
     }
 
     /// The device leaves the bus: every register reads all ones and writes
     /// are dropped, from now on.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.bus.vanish();
     }
 
     /// Plug or unplug the cable. Raises `LSC` when `STATUS.LU` changes.
@@ -1428,14 +1447,14 @@ impl DwordRegs for IgbModel {
 
 impl Device for IgbModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.vanished || offset + width.bytes() > BAR0_SIZE {
-            return width.mask();
+        if let Some(v) = self.bus.guard(offset, width) {
+            return v;
         }
         self.read_dwords(cx, offset, width)
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.vanished || offset + width.bytes() > BAR0_SIZE {
+        if !self.bus.accepts(offset, width) {
             return;
         }
         self.write_dwords(cx, offset, width, value);
@@ -1454,7 +1473,7 @@ impl Device for IgbModel {
     /// The legacy/MSI line: `ICR & IMS`; in MSI-X mode, any enabled
     /// extended cause.
     fn irq_asserted(&self) -> bool {
-        if self.vanished {
+        if !self.bus.is_present() {
             return false;
         }
         if self.msix_mode() {
@@ -1474,7 +1493,7 @@ impl Device for IgbModel {
                 Vec::new()
             };
         }
-        if self.vanished {
+        if !self.bus.is_present() {
             return Vec::new();
         }
         let bits = self.get(regs::EICR.offset) & self.get(regs::EIMS.offset);
@@ -1530,22 +1549,6 @@ pub fn pci_config(cfg: &ModelConfig) -> ConfigBytes {
     c
 }
 
-/// The ones' complement sum (RFC 1071) of `data` added to `seed`.
-fn ones_sum(data: &[u8], seed: u32) -> u16 {
-    let mut s = seed;
-    let (pairs, rest) = data.as_chunks::<2>();
-    for c in pairs {
-        s += u32::from(u16::from_be_bytes(*c));
-    }
-    if let [b] = rest {
-        s += u32::from(*b) << 8;
-    }
-    while s >> 16 != 0 {
-        s = (s & 0xFFFF) + (s >> 16);
-    }
-    s as u16
-}
-
 /// TCP/UDP checksum over the IPv4 pseudo-header and `l4`, not inverted
 /// (0xFFFF when the segment's checksum is right).
 fn l4_sum(ip: &[u8], l4: &[u8]) -> u16 {
@@ -1553,25 +1556,7 @@ fn l4_sum(ip: &[u8], l4: &[u8]) -> u16 {
     pseudo[..8].copy_from_slice(&ip[12..20]);
     pseudo[9] = ip[9];
     pseudo[10..12].copy_from_slice(&(l4.len() as u16).to_be_bytes());
-    let p = ones_sum(&pseudo, 0);
-    ones_sum(l4, u32::from(p))
-}
-
-/// The Ethernet FCS (CRC-32, reflected, as transmitted little-endian).
-#[must_use]
-pub fn ether_crc(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
+    ones_sum(l4, u32::from(ones_sum(&pseudo, 0)))
 }
 
 #[cfg(test)]

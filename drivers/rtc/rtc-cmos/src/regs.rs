@@ -17,7 +17,7 @@
 //!
 //! Register indices and bit names are Linux's (`RTC_*`).
 
-use hw::{Mmio, Reg, bitfield};
+use hw::{Mmio, bitfield};
 
 /// `RTC_SECONDS`.
 pub const RTC_SECONDS: u8 = 0;
@@ -126,15 +126,22 @@ pub const RTC_VRT: u8 = 0x80;
 /// value.
 pub const RTC_ALARM_DONT_CARE: u8 = 0xC0;
 
-/// The index register (`RTC_PORT(0)`, byte 0 of the window).
-pub const INDEX: Reg<u8> = Reg::new(0);
-/// The data register (`RTC_PORT(1)`, byte 1 of the window).
-pub const DATA: Reg<u8> = Reg::new(1);
-/// Bank-2 index register (`RTC_PORT(2)`, port `0x72`) for NVRAM bytes
-/// 128..256 on chipsets that have them (`cmos_read_bank2`).
-pub const INDEX2: Reg<u8> = Reg::new(2);
-/// Bank-2 data register (`RTC_PORT(3)`, port `0x73`).
-pub const DATA2: Reg<u8> = Reg::new(3);
+hw::regs! {
+    /// The four ports of the CMOS window (`RTC_PORT(0..=3)`, `0x70..=0x73`
+    /// on a PC). Every chip register is behind the index/data pair; see
+    /// [`Regs`].
+    pub map CMOS {
+        /// The index register (`RTC_PORT(0)`, byte 0 of the window).
+        INDEX: u8 = 0;
+        /// The data register (`RTC_PORT(1)`, byte 1 of the window).
+        DATA: u8 = 1;
+        /// Bank-2 index register (`RTC_PORT(2)`, port `0x72`) for NVRAM bytes
+        /// 128..256 on chipsets that have them (`cmos_read_bank2`).
+        INDEX2: u8 = 2;
+        /// Bank-2 data register (`RTC_PORT(3)`, port `0x73`).
+        DATA2: u8 = 3;
+    }
+}
 /// Bit 7 of the index byte: the PC/AT NMI disable.
 pub const INDEX_NMI_DISABLE: u8 = 0x80;
 

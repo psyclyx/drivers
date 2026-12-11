@@ -10,7 +10,7 @@ use bochs::{Config, Controller, MmioTransport, PciId};
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::dma::HostDma;
-use hw::{ArrayMmio, NopHal};
+use hw::{ArrayMmio, NopHal, PciKey};
 
 type Bar = ArrayMmio<1024>;
 type Hal = NopHal<Bar, HostDma<[u8; 0]>>;
@@ -20,11 +20,12 @@ fn device(bar: &Bar) -> Controller<MmioTransport<&Bar>> {
     bar.set_word(0x500, 0xb0c5);
     bar.set_word(0x514, 256);
     bar.set_word(0x600, 8);
-    let cfg = Config::for_pci(PciId::new(0x1234, 0x1111), PciId::new(0x1af4, 0x1100), 2)
-        .unwrap()
-        .with_bars(16 << 20, 0x1000);
+    let key = PciKey::new(PciId::new(0x1234, 0x1111))
+        .with_subsystem(PciId::new(0x1af4, 0x1100))
+        .with_revision(2);
+    let cfg = Config::for_pci(key, 16 << 20, 0x1000).unwrap();
     let mut c = Controller::new(MmioTransport::new(bar), cfg).unwrap();
-    c.probe(&Hal::new()).unwrap();
+    c.identify(&Hal::new()).unwrap();
     c.set_mode(1024, 768).unwrap();
     c
 }

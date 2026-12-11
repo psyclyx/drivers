@@ -49,7 +49,8 @@ fi
 nostd_pkgs=$(for c in $nostd_crates; do printf -- '-p %s ' "$c"; done)
 harness_pkgs=$(for c in $harness; do printf -- '-p %s ' "$c"; done)
 
-step fmt     inshell 'cargo fmt --all -- --check'
+if [[ "$pkgs" == --workspace ]]; then fmt_scope=--all; else fmt_scope=$pkgs; fi
+step fmt     inshell "cargo fmt $fmt_scope -- --check"
 step deps    inshell 'scripts/crates.sh deps'
 step clippy  inshell "cargo clippy $pkgs --all-targets -- -D warnings"
 # nextest runs test binaries in parallel; doctests still go through cargo test.
@@ -64,8 +65,8 @@ fi
 
 if (( ! fast )); then
   # Docs build alongside Kani (separate target dirs); warnings fail the gate.
-  s_doc=$(date +%s)
-  ( inshell "RUSTDOCFLAGS='-D warnings' cargo doc $pkgs --no-deps" > target/doc.log 2>&1 ) & doc_pid=$!
+  s_doc=$(date +%s); mkdir -p target/logs; doc_log=$(mktemp target/logs/doc.XXXXXX)
+  ( inshell "RUSTDOCFLAGS='-D warnings' cargo doc $pkgs --no-deps" > "$doc_log" 2>&1 ) & doc_pid=$!
   fail=0
   if [[ -x "$HOME/.cargo/bin/cargo-kani" ]]; then
     # Kani: skip crates whose sources (and their path deps') match the last
@@ -73,7 +74,8 @@ if (( ! fast )); then
     # a pool sized so crates x solvers per crate ~= cores.
     mkdir -p target/kani/logs target/kani/stamps
     s=$(date +%s)
-    inshell "scripts/kani-fingerprint.sh $(echo $nostd_crates)" > target/kani/fingerprints
+    fp_file=$(mktemp target/logs/kani-fp.XXXXXX)
+    inshell "scripts/kani-fingerprint.sh $(echo $nostd_crates)" > "$fp_file"
     todo=(); cached=0; declare -A seen=()
     while read -r c fp; do
       # A crate is proved at most once per run (two concurrent Kani runs of
@@ -84,7 +86,7 @@ if (( ! fast )); then
       else
         todo+=("$c")
       fi
-    done < target/kani/fingerprints
+    done < "$fp_file"
     export KANI_JOBS=${KANI_JOBS:-4}
     par=${KANI_PAR:-$(( $(nproc) / KANI_JOBS > 1 ? $(nproc) / KANI_JOBS : 1 ))}
     echo "==> kani (${#todo[@]} to prove, $cached unchanged since last pass; $par crates x $KANI_JOBS solvers)"
@@ -92,7 +94,9 @@ if (( ! fast )); then
       while (( $(jobs -rp | wc -l) >= par + 1 )); do wait -n || true; done
       (
         if scripts/kani.sh --package "$c" > "target/kani/logs/$c.log" 2>&1; then
-          grep "^$c " target/kani/fingerprints | cut -d' ' -f2 > "target/kani/stamps/$c"
+          # Record the pass; a missing fingerprint only costs a re-prove next time.
+          fp=$(grep "^$c " "$fp_file" | cut -d' ' -f2) || fp=""
+          if [[ -n "$fp" ]]; then echo "$fp" > "target/kani/stamps/$c"; else rm -f "target/kani/stamps/$c"; fi
           printf '    %-20s %s\n' "$c" "$(grep -E '^Complete -' "target/kani/logs/$c.log" | tail -1)"
         else
           rm -f "target/kani/stamps/$c"
@@ -113,7 +117,7 @@ if (( ! fast )); then
   fi
   echo "==> docs"
   if wait "$doc_pid"; then echo "    ($(( $(date +%s) - s_doc ))s, alongside kani)"; else
-    fail=1; grep -E '^(warning|error)' -A6 target/doc.log | head -40; echo "DOCS FAILED"
+    fail=1; grep -E '^(warning|error)' -A6 "$doc_log" | head -40; echo "DOCS FAILED"
   fi
   (( fail )) && { echo "GATE FAILED"; exit 1; }
 fi

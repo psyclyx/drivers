@@ -11,7 +11,7 @@ use hw::PciConfig;
 use i2c::{Addr, Data, I2C_SMBUS_BLOCK_MAX, Protocol, ReadWrite, Xfer};
 
 use crate::ctrl::SmbusBar;
-use crate::error::{Error, Unsupported};
+use crate::error::{Error, Fault, Unsupported};
 use crate::quirks::{DISABLEABLE, Features, apply_disable, apply_probe};
 use crate::regs::{
     I801_BLOCK_DATA, I801_BLOCK_PROC_CALL, I801_I2C_BLOCK_DATA, I801_QUICK, STATUS_ERROR_FLAGS,
@@ -113,11 +113,18 @@ fn classify_ladder() {
     let r = classify(s, crce);
     assert_eq!(r.is_ok(), s & STATUS_ERROR_FLAGS == 0);
     if s & 0x08 != 0 {
-        assert_eq!(r, Err(Error::ArbitrationLost));
+        assert_eq!(r, Err(Error::Device(Fault::ArbitrationLost)));
     } else if s & 0x04 != 0 {
-        assert_eq!(r, Err(if crce { Error::Pec } else { Error::NoResponse }));
+        assert_eq!(
+            r,
+            Err(Error::Device(if crce {
+                Fault::Pec
+            } else {
+                Fault::NoResponse
+            }))
+        );
     } else if s & 0x10 != 0 {
-        assert_eq!(r, Err(Error::Failed));
+        assert_eq!(r, Err(Error::Device(Fault::Killed)));
     }
 }
 

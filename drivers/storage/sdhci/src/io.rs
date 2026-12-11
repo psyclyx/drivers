@@ -3,12 +3,15 @@
 //! [`Controller::issue`] is `sdhci_send_command` (plus `sdhci_prepare_data`,
 //! `sdhci_set_transfer_mode`, `sdhci_set_timeout`): it programs the
 //! registers and writes `COMMAND`, synchronously, never waiting.
-//! [`Controller::poll`] is `sdhci_irq` with `sdhci_cmd_irq` and
-//! `sdhci_data_irq` folded in: it reads `INT_STATUS`, acknowledges, drives
-//! the request through its phases (CMD23, the command, the data, the busy
-//! end, CMD12) and reports a [`Completion`] when the request is finished or
-//! failed. Both are `#[inline]`-sized, format nothing and take no
-//! `Duration`; an interrupt handler calls `poll` as `sdhci_irq`.
+//! `sdhci_irq` is split in two. [`IrqHandle::take_irq`] is its register
+//! half, for interrupt context: it reads `INT_STATUS` and acknowledges it,
+//! with or without a request in flight, and returns a plain [`Irq`].
+//! [`Controller::on_irq`] is the rest (`sdhci_cmd_irq`, `sdhci_data_irq`,
+//! the card-detect re-arm): it drives the request through its phases
+//! (CMD23, the command, the data, the busy end, CMD12) and reports a
+//! [`Completion`] when the request is finished or failed.
+//! [`Controller::poll`] is both, for a polling caller. All are
+//! `#[inline]`-sized, format nothing and take no `Duration`.
 //!
 //! [`Controller::request`] is the control-path wrapper: it waits for the
 //! inhibit bits (`sdhci_send_command_retry`), issues, polls under the
@@ -21,11 +24,11 @@
 //! codecs, driven from the caller's own `DATA_AVAIL`/`SPACE_AVAIL`
 //! handling; the request state machine here moves data by DMA only.
 
-use hw::{DmaBuffer, Fence, Hal, Instant, Mmio, Segment, log};
+use hw::{Barrier, Clock, Diag, DmaBuffer, Fence, Instant, Mmio, Segment, Sleep};
 
 use crate::clock;
-use crate::ctrl::{Controller, ResetReason};
-use crate::error::{CmdError, DataError, Error, Invalid, Result, Unsupported, Wait};
+use crate::ctrl::{Controller, ResetReason, State};
+use crate::error::{CmdError, DataError, Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::quirks::{Quirks, Quirks2};
 use crate::regs::{
     self, AutoCmdStatus, BlockSize, HostControl, HostControl2, IntStatus, PresentState,
@@ -157,26 +160,146 @@ impl Completion {
     #[must_use]
     pub const fn error(&self) -> Option<Error> {
         if self.removed {
-            Some(Error::NoCard)
+            Some(Error::Device(Fault::NoCard))
         } else if let Some(e) = self.sbc_error {
-            Some(Error::Command(e))
+            Some(Error::Device(Fault::Command(e)))
         } else if let Some(e) = self.cmd_error {
-            Some(Error::Command(e))
+            Some(Error::Device(Fault::Command(e)))
         } else if let Some(e) = self.data_error {
-            Some(Error::Data(e))
+            Some(Error::Device(Fault::Data(e)))
         } else {
             None
         }
     }
 }
 
-/// What [`Controller::poll`] found.
+/// What [`Controller::on_irq`] / [`Controller::poll`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Poll {
+    /// No request is in flight (the interrupt, if any, was still
+    /// acknowledged and its card-detect state applied).
+    Idle,
     /// The request is still in progress.
     Pending,
     /// The request finished (well or badly).
     Done(Completion),
+}
+
+/// What one interrupt reported: the `INT_STATUS` bits
+/// [`IrqHandle::take_irq`] read and acknowledged, and the two status
+/// registers that only mean something next to them. Plain data: the
+/// controller applies it with [`Controller::on_irq`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Irq {
+    /// Every `INT_STATUS` bit seen, over all rounds.
+    pub status: u32,
+    /// `AUTO_CMD_STATUS`, read when `AUTO_CMD_ERR` was set.
+    pub auto_cmd: u16,
+    /// `ADMA_ERROR`, read when `ADMA_ERROR` was set.
+    pub adma_error: u8,
+    /// `INT_STATUS` read all ones: the controller is gone (`sdhci_irq`:
+    /// `intmask == 0xffffffff`).
+    pub gone: bool,
+}
+
+impl Irq {
+    /// The bits `sdhci_irq` handles but does not acknowledge: the error
+    /// summary (read-only), `RETUNE` and the SDIO card interrupt.
+    pub const NOT_ACKED: u32 = (1 << 15) | (1 << 12) | (1 << 8);
+    /// The bits `sdhci_irq` knows; anything else is "Unexpected interrupt".
+    pub const KNOWN: u32 = IntStatus::CARD_DETECT
+        | IntStatus::CMD_MASK
+        | IntStatus::DATA_MASK
+        | Self::NOT_ACKED
+        | (1 << 23);
+
+    /// Nothing was pending (Linux's `IRQ_NONE`).
+    #[inline]
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        self.status == 0 && !self.gone
+    }
+    /// A card was inserted or removed (`SDHCI_INT_CARD_INSERT` /
+    /// `CARD_REMOVE`): the caller re-detects (`mmc_detect_change`).
+    #[inline]
+    #[must_use]
+    pub const fn card_changed(&self) -> bool {
+        self.status & IntStatus::CARD_DETECT != 0
+    }
+    /// `SDHCI_INT_RETUNE`: the controller asks for re-tuning.
+    #[inline]
+    #[must_use]
+    pub const fn retune(&self) -> bool {
+        self.status & (1 << 12) != 0
+    }
+    /// `SDHCI_INT_BUS_POWER`: "Card is consuming too much power!".
+    #[inline]
+    #[must_use]
+    pub const fn over_current(&self) -> bool {
+        self.status & (1 << 23) != 0
+    }
+    /// Bits `sdhci_irq` reports as "Unexpected interrupt" (acknowledged).
+    #[inline]
+    #[must_use]
+    pub const fn unexpected(&self) -> u32 {
+        self.status & !Self::KNOWN
+    }
+}
+
+/// The slot's interrupt context: a register handle and nothing else, so
+/// it can run while a control operation holds the [`Controller`].
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: M,
+    rounds: u8,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// A handle over `regs` (the slot's register block, or a reference
+    /// to it) reading at most `rounds` rounds per interrupt
+    /// (`Retries::irq_rounds`). [`Controller::irq_handle`] makes one from
+    /// the controller's.
+    #[inline]
+    pub const fn new(regs: M, rounds: u8) -> Self {
+        Self { regs, rounds }
+    }
+
+    /// `sdhci_irq`'s register half: read `INT_STATUS` and acknowledge
+    /// everything it acknowledges, round after round until it reads zero
+    /// (at most `rounds`), with or without a request in flight, so a
+    /// card-detect or stray interrupt never stays asserted. No logging,
+    /// no waiting, no driver state.
+    #[inline]
+    #[must_use]
+    pub fn take_irq(&self) -> Irq {
+        take_irq(&self.regs, self.rounds)
+    }
+}
+
+/// Read and acknowledge `INT_STATUS` up to `rounds` times.
+#[inline]
+pub(crate) fn take_irq<M: Mmio>(regs: &M, rounds: u8) -> Irq {
+    let mut irq = Irq::default();
+    for _ in 0..rounds {
+        let st: IntStatus = regs.read(regs::INT_STATUS);
+        if st.is_all_ones() {
+            irq.gone = true;
+            break;
+        }
+        let m = st.0;
+        if m == 0 {
+            break;
+        }
+        if m & (1 << 24) != 0 {
+            irq.auto_cmd = regs.read(regs::AUTO_CMD_STATUS).0;
+        }
+        if m & (1 << 25) != 0 {
+            irq.adma_error = regs.read(regs::ADMA_ERROR).0;
+        }
+        regs.write(regs::INT_STATUS, IntStatus(m & !Irq::NOT_ACKED));
+        irq.status |= m;
+    }
+    irq
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,7 +391,7 @@ impl InFlight {
     }
 }
 
-impl<H: Hal> Controller<H> {
+impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// Is a request in flight?
     #[inline]
     #[must_use]
@@ -283,15 +406,15 @@ impl<H: Hal> Controller<H> {
     /// for them), `Err(Invalid(Busy))` if a request is already in flight,
     /// `Err(NoCard)` without a card.
     #[inline]
-    pub fn issue(&mut self, hal: &H, req: &Request<'_>) -> Result<()> {
+    pub fn issue<H: Clock + Barrier + ?Sized>(&mut self, hal: &H, req: &Request<'_>) -> Result<()> {
         if self.inflight.is_some() {
             return Err(Invalid::Busy.into());
         }
-        if self.dead {
-            return Err(Error::ControllerGone);
+        if self.is_dead() {
+            return Err(Error::Gone);
         }
         if !self.card_present() {
-            return Err(Error::NoCard);
+            return Err(Error::Device(Fault::NoCard));
         }
         let data = req.data.map(|d| self.validate_data(&d)).transpose()?;
         let manual_sbc = req.sbc.is_some() && !self.info.auto_cmd23;
@@ -383,7 +506,7 @@ impl<H: Hal> Controller<H> {
 
     /// `sdhci_send_command(host, cmd)` with the data of the main command.
     #[inline]
-    fn send_command(
+    fn send_command<H: Clock + Barrier + ?Sized>(
         &mut self,
         hal: &H,
         f: &mut InFlight,
@@ -405,8 +528,8 @@ impl<H: Hal> Controller<H> {
         }
         let ps: PresentState = self.regs.read(regs::PRESENT_STATE);
         if ps.is_all_ones() {
-            self.dead = true;
-            return Err(Error::ControllerGone);
+            self.state = State::Gone;
+            return Err(Error::Gone);
         }
         if ps.0 & mask != 0 {
             return Err(CmdError::Inhibited.into());
@@ -420,14 +543,14 @@ impl<H: Hal> Controller<H> {
             sw_timeout = self.set_timeout(&cmd, data);
         }
         if let Some(d) = data {
-            self.prepare_data(hal, f, d)?;
+            self.prepare_data(f, d)?;
         }
         self.regs.write(regs::ARGUMENT, cmd.arg);
         self.set_transfer_mode(f, &cmd, data);
 
         let deadline = clock::request_deadline(sw_timeout, cmd.busy_timeout_ms, has_data);
         let deadline = if deadline.is_zero() {
-            self.cfg.timeouts.request
+            self.cfg.timeouts.request.limit
         } else {
             deadline
         };
@@ -532,7 +655,7 @@ impl<H: Hal> Controller<H> {
     }
 
     /// `sdhci_prepare_data` + `sdhci_prepare_dma` + `sdhci_set_block_info`.
-    fn prepare_data(&mut self, _hal: &H, f: &mut InFlight, d: &Data<'_>) -> Result<()> {
+    fn prepare_data(&mut self, f: &mut InFlight, d: &Data<'_>) -> Result<()> {
         f.data_pending = true;
         f.data_early = false;
         self.config_dma();
@@ -626,93 +749,71 @@ impl<H: Hal> Controller<H> {
         self.regs.write(regs::TRANSFER_MODE, mode);
     }
 
-    /// `sdhci_irq`: read and acknowledge `INT_STATUS` (up to 16 rounds),
-    /// dispatch command and data events, note card detection and
-    /// re-tuning requests, and check the software deadline. Call it from
-    /// the interrupt handler or a poll loop. `Ok(Pending)` with nothing to
-    /// do is Linux's `IRQ_NONE`.
-    #[inline]
-    pub fn poll(&mut self, hal: &H) -> Result<Poll> {
-        let Some(mut f) = self.inflight else {
-            return Err(Invalid::Idle.into());
-        };
-        let mut rounds = 16;
-        loop {
-            let st: IntStatus = self.regs.read(regs::INT_STATUS);
-            if st.is_all_ones() {
-                self.dead = true;
-                self.inflight = None;
-                return Err(Error::ControllerGone);
-            }
-            let mut intmask = st.0;
-            if intmask == 0 {
-                break;
-            }
-            // Clear selected interrupts.
-            self.regs
-                .write(regs::INT_STATUS, IntStatus(intmask & IntStatus::ACK_MASK));
+    /// The interrupt handle for this slot: a clone of the register handle
+    /// and the round bound, for the caller's interrupt context.
+    #[must_use]
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle::new(self.regs.clone(), self.cfg.retries.irq_rounds)
+    }
 
-            if intmask & IntStatus::CARD_DETECT != 0 {
-                let present = self.present_state().is_set(PresentState::CARD_PRESENT);
-                self.ier &= !IntStatus::CARD_DETECT;
-                self.ier |= if present { 1 << 7 } else { 1 << 6 };
-                self.write_ier();
-                self.regs.write(
-                    regs::INT_STATUS,
-                    IntStatus(intmask & IntStatus::CARD_DETECT),
-                );
-                self.card_event = true;
-                if !present {
-                    // sdhci_card_event: "Card removed during transfer!"
-                    f.done.removed = true;
-                }
-            }
-            if intmask & IntStatus::CMD_MASK != 0 {
-                self.cmd_irq(hal, &mut f, &mut intmask);
-            }
-            if intmask & IntStatus::DATA_MASK != 0 {
-                self.data_irq(hal, &mut f, intmask & IntStatus::DATA_MASK);
-            }
-            if intmask & (1 << 23) != 0 {
-                log!(hal, Error, "sdhci: Card is consuming too much power!");
-            }
-            if intmask & (1 << 12) != 0 {
-                f.done.retune_needed = true;
-            }
-            let unexpected = intmask
-                & !(IntStatus::CARD_DETECT
-                    | IntStatus::CMD_MASK
-                    | IntStatus::DATA_MASK
-                    | (1 << 15)
-                    | (1 << 23)
-                    | (1 << 12)
-                    | (1 << 8));
-            if unexpected != 0 {
-                self.regs.write(regs::INT_STATUS, IntStatus(unexpected));
-                log!(
-                    hal,
-                    Error,
-                    "sdhci: Unexpected interrupt {unexpected:#010x}."
-                );
-            }
-            rounds -= 1;
-            if rounds == 0 {
-                break;
-            }
+    /// `sdhci_irq` for a polling caller: [`IrqHandle::take_irq`] over this
+    /// controller's registers, then [`on_irq`](Self::on_irq).
+    #[inline]
+    pub fn poll<H: Clock + Barrier + ?Sized>(&mut self, hal: &H) -> Result<Poll> {
+        let irq = take_irq(&self.regs, self.cfg.retries.irq_rounds);
+        self.on_irq(hal, irq)
+    }
+
+    /// Apply what [`IrqHandle::take_irq`] acknowledged (`sdhci_irq`'s
+    /// dispatch, `sdhci_cmd_irq`, `sdhci_data_irq`): re-arm card detection
+    /// for the other edge and note the card event, drive the request
+    /// through its phases (CMD23, the command, the data, the busy end,
+    /// CMD12), note re-tuning requests, and check the software deadline.
+    /// `Ok(Idle)` when no request is in flight (the card-detect state is
+    /// still applied); `Err(Gone)` when a register read all ones. Formats
+    /// nothing, never waits.
+    #[inline]
+    pub fn on_irq<H: Clock + Barrier + ?Sized>(&mut self, hal: &H, irq: Irq) -> Result<Poll> {
+        if irq.gone {
+            self.state = State::Gone;
+            self.inflight = None;
+            return Err(Error::Gone);
+        }
+        let mut removed = false;
+        if irq.card_changed() {
+            let present = self.present_state().is_set(PresentState::CARD_PRESENT);
+            self.ier &= !IntStatus::CARD_DETECT;
+            self.ier |= if present { 1 << 7 } else { 1 << 6 };
+            self.write_ier();
+            self.card_event = true;
+            // sdhci_card_event: "Card removed during transfer!"
+            removed = !present;
+        }
+        let Some(mut f) = self.inflight else {
+            return Ok(Poll::Idle);
+        };
+        f.done.removed |= removed;
+        let mut intmask = irq.status;
+        if intmask & IntStatus::CMD_MASK != 0 {
+            self.cmd_irq(hal, &mut f, irq, &mut intmask);
+        }
+        if intmask & IntStatus::DATA_MASK != 0 {
+            self.data_irq(hal, &mut f, irq, intmask & IntStatus::DATA_MASK);
+        }
+        if irq.retune() {
+            f.done.retune_needed = true;
         }
 
-        // Phase transitions and the software timeout.
+        // The software timeout (sdhci_timeout_timer / sdhci_timeout_data_timer).
         if !f.finished()
             && let Some(d) = f.deadline
             && hal.now() >= d
         {
-            log!(hal, Error, "sdhci: Timeout waiting for hardware interrupt.");
-            if f.data_pending || f.busy_pending {
-                if f.data_pending {
-                    f.done.data_error = Some(DataError::NoInterrupt);
-                } else {
-                    f.done.cmd_error = Some(CmdError::NoInterrupt);
-                }
+            if f.data_pending {
+                f.done.data_error = Some(DataError::NoInterrupt);
             } else {
                 f.done.cmd_error = Some(CmdError::NoInterrupt);
             }
@@ -731,11 +832,17 @@ impl<H: Hal> Controller<H> {
     }
 
     /// `sdhci_cmd_irq`.
-    fn cmd_irq(&mut self, hal: &H, f: &mut InFlight, intmask: &mut u32) {
+    fn cmd_irq<B: Barrier + ?Sized>(
+        &mut self,
+        hal: &B,
+        f: &mut InFlight,
+        irq: Irq,
+        intmask: &mut u32,
+    ) {
         let im = *intmask & IntStatus::CMD_MASK;
         // Handle auto-CMD12 error
         if im & (1 << 24) != 0 && f.busy_pending && f.data_pending {
-            let acs: AutoCmdStatus = self.regs.read(regs::AUTO_CMD_STATUS);
+            let acs = AutoCmdStatus(irq.auto_cmd);
             let data_err_bit = if acs.is_set(AutoCmdStatus::TIMEOUT) {
                 1 << 20
             } else {
@@ -748,14 +855,8 @@ impl<H: Hal> Controller<H> {
             }
         }
         if !f.cmd_pending {
-            if f.done.needs_reset {
-                return;
-            }
-            log!(
-                hal,
-                Error,
-                "sdhci: Got command interrupt {im:#010x} even though no command operation was in progress."
-            );
+            // "Got command interrupt even though no command operation was
+            // in progress": spurious, ignored.
             return;
         }
         if im & IntStatus::CMD_ERROR_MASK != 0 {
@@ -784,7 +885,7 @@ impl<H: Hal> Controller<H> {
         }
         // Handle auto-CMD23 error
         if im & (1 << 24) != 0 {
-            let acs: AutoCmdStatus = self.regs.read(regs::AUTO_CMD_STATUS);
+            let acs = AutoCmdStatus(irq.auto_cmd);
             let timeout = acs.is_set(AutoCmdStatus::TIMEOUT);
             if f.auto_cmd23 {
                 f.done.sbc_error = Some(CmdError::AutoCmd23 { timeout });
@@ -799,7 +900,7 @@ impl<H: Hal> Controller<H> {
 
     /// `sdhci_finish_command`: read the response, handle busy signalling,
     /// chain CMD23 → command, finish a data-less request.
-    fn finish_command(&mut self, hal: &H, f: &mut InFlight) {
+    fn finish_command<B: Barrier + ?Sized>(&mut self, hal: &B, f: &mut InFlight) {
         f.cmd_pending = false;
         let resp = match f.cur.resp {
             RespType::None => Response::default(),
@@ -837,7 +938,7 @@ impl<H: Hal> Controller<H> {
                 let data = f.data;
                 if let Err(e) = self.resend_main(hal, f, main, data) {
                     f.done.cmd_error = Some(match e {
-                        Error::Command(c) => c,
+                        Error::Device(Fault::Command(c)) => c,
                         _ => CmdError::Inhibited,
                     });
                     f.fail();
@@ -847,7 +948,7 @@ impl<H: Hal> Controller<H> {
                 if f.data_pending && f.data_early {
                     self.finish_data(hal, f);
                 } else if f.data.is_none() {
-                    self.maybe_stop(hal, f);
+                    self.maybe_stop(f);
                 }
             }
             Phase::Stop => {}
@@ -859,9 +960,9 @@ impl<H: Hal> Controller<H> {
     /// SDMA address programmed then are reused: `prepare_data` ran at
     /// issue time for the main command only if there was no manual CMD23,
     /// so program it now from the saved state.
-    fn resend_main(
+    fn resend_main<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        hal: &B,
         f: &mut InFlight,
         main: Command,
         data: Option<DataState>,
@@ -922,14 +1023,13 @@ impl<H: Hal> Controller<H> {
 
     /// After the main command: send CMD12 if the transfer is open ended
     /// and the controller did not (`__sdhci_finish_data`'s stop rule).
-    fn maybe_stop(&mut self, hal: &H, f: &mut InFlight) {
+    fn maybe_stop(&mut self, f: &mut InFlight) {
         if f.phase == Phase::Cmd && f.stop_needed() {
             f.phase = Phase::Stop;
             let stop = Command::new(opcode::STOP_TRANSMISSION, 0, RespType::R1b);
             f.cur = stop;
             f.cmd_pending = true;
             f.busy_pending = true;
-            let _ = hal;
             let mask = PresentState(0).with(PresentState::CMD_INHIBIT, 1).0;
             let ps: PresentState = self.regs.read(regs::PRESENT_STATE);
             if ps.0 & mask != 0 {
@@ -949,7 +1049,7 @@ impl<H: Hal> Controller<H> {
     }
 
     /// `sdhci_data_irq`.
-    fn data_irq(&mut self, hal: &H, f: &mut InFlight, im: u32) {
+    fn data_irq<B: Barrier + ?Sized>(&mut self, hal: &B, f: &mut InFlight, irq: Irq, im: u32) {
         if !f.data_pending {
             // The "data complete" interrupt is also used to indicate that a
             // busy state has ended.
@@ -973,19 +1073,13 @@ impl<H: Hal> Controller<H> {
                         return;
                     }
                     if f.phase == Phase::Cmd && f.data.is_none() {
-                        self.maybe_stop(hal, f);
+                        self.maybe_stop(f);
                     }
                     return;
                 }
             }
-            if f.done.needs_reset {
-                return;
-            }
-            log!(
-                hal,
-                Error,
-                "sdhci: Got data interrupt {im:#010x} even though no data operation was in progress."
-            );
+            // "Got data interrupt even though no data operation was in
+            // progress": spurious, ignored.
             return;
         }
         let last_op = self.regs.read(regs::COMMAND).opcode();
@@ -1001,9 +1095,9 @@ impl<H: Hal> Controller<H> {
                     .write(regs::HOST_CONTROL2, c2.without(HostControl2::TUNED_CLK));
             }
         } else if im & (1 << 25) != 0 {
-            let status: regs::AdmaError = self.regs.read(regs::ADMA_ERROR);
-            log!(hal, Error, "sdhci: ADMA error: {im:#010x}");
-            f.done.data_error = Some(DataError::Adma { status: status.0 });
+            f.done.data_error = Some(DataError::Adma {
+                status: irq.adma_error,
+            });
         }
         if f.done.data_error.is_some() {
             f.fail();
@@ -1034,7 +1128,7 @@ impl<H: Hal> Controller<H> {
 
     /// `__sdhci_finish_data`: the transfer is complete; every byte moved.
     /// A read's payload is made visible to the caller with `DmaRead`.
-    fn finish_data(&mut self, hal: &H, f: &mut InFlight) {
+    fn finish_data<B: Barrier + ?Sized>(&mut self, hal: &B, f: &mut InFlight) {
         f.data_pending = false;
         f.busy_pending = false;
         if let Some(d) = &mut f.data {
@@ -1044,7 +1138,7 @@ impl<H: Hal> Controller<H> {
                 hal.fence(Fence::DmaRead);
             }
         }
-        self.maybe_stop(hal, f);
+        self.maybe_stop(f);
     }
 
     /// `sdhci_request` + `sdhci_irq` + `sdhci_request_done`, as one control
@@ -1052,7 +1146,11 @@ impl<H: Hal> Controller<H> {
     /// software deadline, then recover as Linux does (`CLOCK_BEFORE_RESET`,
     /// `sdhci_reset_for(REQUEST_ERROR)`, the owed CMD12,
     /// `RESET_AFTER_REQUEST`). Returns the completion or its first error.
-    pub async fn request(&mut self, hal: &H, req: &Request<'_>) -> Result<Completion> {
+    pub async fn request<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        req: &Request<'_>,
+    ) -> Result<Completion> {
         let mut done = self.run_request(hal, req).await?;
         self.recover(hal, &done).await?;
         if done.stop_pending {
@@ -1061,7 +1159,7 @@ impl<H: Hal> Controller<H> {
             self.recover(hal, &stop_done).await?;
             match stop_done.error() {
                 None => done.stop_resp = Some(stop_done.resp),
-                Some(Error::Command(e)) => {
+                Some(Error::Device(Fault::Command(e))) => {
                     if done.data_error.is_none() {
                         done.data_error = Some(DataError::Stop(e));
                     }
@@ -1076,7 +1174,11 @@ impl<H: Hal> Controller<H> {
     }
 
     /// Wait for the inhibit bits, issue, poll to completion.
-    async fn run_request(&mut self, hal: &H, req: &Request<'_>) -> Result<Completion> {
+    async fn run_request<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        req: &Request<'_>,
+    ) -> Result<Completion> {
         let first = if req.sbc.is_some() && !self.info.auto_cmd23 {
             Command::new(opcode::SET_BLOCK_COUNT, req.sbc.unwrap_or(0), RespType::R1)
         } else {
@@ -1085,11 +1187,11 @@ impl<H: Hal> Controller<H> {
         self.wait_inhibit(hal, &first, req.data.is_some() && req.sbc.is_none())
             .await?;
         self.issue(hal, req)?;
-        let t = self.cfg.timeouts;
+        let poll = self.cfg.timeouts.request.poll;
         loop {
             match self.poll(hal)? {
                 Poll::Done(c) => return Ok(c),
-                Poll::Pending => hal.sleep(t.irq_poll).await,
+                Poll::Pending | Poll::Idle => hal.sleep(poll).await,
             }
         }
     }
@@ -1097,10 +1199,10 @@ impl<H: Hal> Controller<H> {
     /// `sdhci_request_done`'s recovery: `CardRemoved` reset and `NoCard`
     /// for a vanished card; `CLOCK_BEFORE_RESET` and
     /// `reset_for(REQUEST_ERROR)` when the request asks for it.
-    async fn recover(&mut self, hal: &H, done: &Completion) -> Result<()> {
+    async fn recover<H: Sleep + Diag>(&mut self, hal: &H, done: &Completion) -> Result<()> {
         if done.removed {
             self.reset_for(hal, ResetReason::CardRemoved).await?;
-            return Err(Error::NoCard);
+            return Err(Error::Device(Fault::NoCard));
         }
         if done.needs_reset {
             // Some controllers need this kick or reset won't work here

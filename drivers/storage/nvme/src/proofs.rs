@@ -236,3 +236,33 @@ fn descriptor_roundtrips() {
     let l = Lbaf { ms, ds, rp };
     assert_eq!(Lbaf::from_bytes(l.to_bytes()), l);
 }
+
+/// Admin command ids: for every admin queue depth the spec allows (AQA is
+/// 12 bits, depth 2..=4096) and every id the counter can hold, the next id
+/// stays below the depth and never equals the AER's reserved id.
+#[kani::proof]
+fn admin_cids_never_reach_the_aer() {
+    let depth: u32 = kani::any();
+    kani::assume((2..=4096).contains(&depth));
+    let cid: u16 = kani::any();
+    kani::assume(u32::from(cid) + 1 < depth); // any id the counter produced
+    let next = crate::ctrl::next_admin_cid(cid, depth);
+    assert!(u32::from(next) + 1 < depth);
+    assert_ne!(next, crate::ctrl::aer_cid(depth));
+}
+
+/// The ready and shutdown bounds: `ready_timeout` is `ceil(TO / 2)` seconds
+/// for every `CAP.TO`/`CRTO.CRWMT` value, and the shutdown bound always
+/// lies in `shutdown_default..=shutdown_max` (Linux's clamp).
+#[kani::proof]
+fn ready_and_shutdown_bounds() {
+    let to: u32 = kani::any();
+    kani::assume(to <= u32::from(u16::MAX));
+    let t = crate::ctrl::ready_timeout(to);
+    assert_eq!(t.as_secs(), u64::from(to.div_ceil(2)));
+    assert_eq!(t.subsec_nanos(), 0);
+    let rtd3e: u32 = kani::any();
+    let lim = crate::ctrl::Timeouts::LINUX;
+    let s = lim.shutdown(rtd3e);
+    assert!(s >= lim.shutdown_default && s <= lim.shutdown_max);
+}

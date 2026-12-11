@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use igb::ctrl::RxMode;
-use igb::rx::{Rx, RxDrop, RxQueue};
+use igb::rx::{Rx, RxDrop};
 use igb::tx::{Offload, Segment, Tso, TxError, TxFlags, TxLimits};
 use igb::wire::rx::{RxChecksum, RxStatErr};
 use igb::wire::tx::{L4Type, TxCmd, TxContext, TxData, TxDescKind, tx_desc_kind};
@@ -78,7 +78,8 @@ fn transmit_one_frame_and_reclaim() {
     assert_eq!(tx.in_flight(), 0);
     assert!(!tx.reclaim(&sim, &h), "a handle reclaims once");
     // TXDW landed and decodes as transmit work.
-    let ev = ctrl.handle_icr(&sim);
+    let ev = irq(&ctrl).take_irq();
+    ctrl.on_irq(ev);
     assert!(ev.asserted && ev.tx);
     // The descriptor before write-back carried DEXT|IFCS|EOP|RS and PAYLEN;
     // after it, DD in the upper dword.
@@ -380,7 +381,7 @@ fn frame_errors_are_dropped_unless_rx_all() {
     // NETIF_F_RXALL: delivered, errors visible.
     let mut c = config();
     c.rx_all = true;
-    let (sim, _ctrl, _tx, mut rx, _bufs) = live_with(ModelConfig::default(), &c);
+    let (sim, _ctrl, _tx, mut rx, _bufs) = live_with(ModelConfig::default(), c);
     sim.with_device(|m, _| m.inject(Fault::RxErrors(RxStatErr(0).with(RxStatErr::CE, 1).0)));
     match inject(&sim, &mut rx, &test_frame(100)) {
         Some(Rx::Frame(fr)) => assert!(fr.status.is_set(RxStatErr::CE)),
@@ -451,16 +452,16 @@ fn loopback_carries_a_frame_from_tx_to_rx() {
 fn ring_construction_is_validated() {
     let (sim, ctrl) = world(ModelConfig::default());
     let ok = sim.alloc(64 * 16, 128);
-    assert!(RxQueue::<S>::new(ok, ctrl.mmio_handle(), 0, 60, ctrl.rx_options()).is_err());
+    assert!(RxQ::new(ok, ctrl.mmio_handle(), 0, 60, ctrl.rx_options()).is_err());
     let small = sim.alloc(32 * 16, 128);
     assert!(
-        igb::tx::TxQueue::<S>::new(small, ctrl.mmio_handle(), 0, 64).is_err(),
+        Tx::new(small, ctrl.mmio_handle(), 0, 64).is_err(),
         "buffer too small"
     );
     let ok = sim.alloc(64 * 16, 128);
-    assert!(igb::tx::TxQueue::<S>::new(ok, ctrl.mmio_handle(), 16, 64).is_err());
+    assert!(Tx::new(ok, ctrl.mmio_handle(), 16, 64).is_err());
     let ok = sim.alloc(64 * 16, 128);
     let mut opts = ctrl.rx_options();
     opts.buffer_len = 1500;
-    assert!(RxQueue::<S>::new(ok, ctrl.mmio_handle(), 0, 64, opts).is_err());
+    assert!(RxQ::new(ok, ctrl.mmio_handle(), 0, 64, opts).is_err());
 }

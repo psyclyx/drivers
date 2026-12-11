@@ -20,10 +20,10 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`wire`] | [`HidDesc`], commands and request builders, input-report framing, a report-descriptor item tokenizer and report sizes; pure, usable alone |
+//! | [`wire`] | [`HidDesc`], commands and request builders, input-report framing and report lengths with the length field; pure, usable alone (what is HID rather than I2C, report descriptors and their sizes, report types, is `pure-hid`) |
 //! | [`quirks`] | [`Quirks`] (`I2C_HID_QUIRK_*`, Linux bit numbers), `i2c_hid_quirks[]`, [`quirks::lookup`] |
 //! | [`ctrl`] | [`Config`]/[`Timeouts`], the devicetree [`Board`] table, [`I2cHid`]: the async sequences and the sync input entry |
-//! | [`error`] | [`Error`] |
+//! | [`error`] | [`Error`]`<E>`: `hw::Error` whose device faults carry the adapter's error |
 //!
 //! ## Who owns what
 //!
@@ -41,7 +41,7 @@
 //!   [`Config::hid_desc_register`].
 //! * The caller owns every buffer: the report descriptor, the input
 //!   buffer (its length plays Linux's `bufsize`; size it from
-//!   [`wire::ReportSizes::buffer_size`]), the scratch a `SET_REPORT` is
+//!   [`wire::input::buffer_size`] over `hid::ReportSizes`), the scratch a `SET_REPORT` is
 //!   built in.
 //! * [`I2cHid`] owns the device's plain state: address, configuration,
 //!   descriptor, quirks, reset-pending flag, last power state.
@@ -58,14 +58,14 @@
 //! ## Waiting
 //!
 //! Every operation that touches the bus is `async`, because the adapter's
-//! transfer is ([`i2c::I2c::transfer`] sleeps through `Hal::sleep`
+//! transfer is ([`i2c::I2c::transfer`] sleeps through `Sleep::sleep`
 //! while the controller works). The driver's own waits (the reset
 //! acknowledgement, the 60 ms after `SET_POWER ON`, the 400 µs wake retry,
 //! the 1 s between reset attempts, the quirk delays) are bounds and delays
 //! in [`Timeouts`] with `LINUX` holding Linux's numbers, measured on
-//! `Hal::now`. Where Linux sleeps on a wait queue its interrupt thread
+//! `Clock::now`. Where Linux sleeps on a wait queue its interrupt thread
 //! wakes, the driver polls the caller's [`Attn`] every
-//! `Timeouts::reset_ack_poll`.
+//! `Timeouts::reset_ack.poll`.
 //!
 //! The one synchronous entry is [`I2cHid::on_input`]: given the bytes an
 //! interrupt handler read from the input register, it classifies them and
@@ -78,10 +78,14 @@
 //! | attach | [`I2cHid::new`] (validates the address; no bus access) | `i2c_hid_core_probe` up to `i2c_hid_core_power_up` |
 //! | handoff | none: firmware leaves nothing to take over; the caller's `power_up` (rails, reset GPIO, [`ctrl::Board`] delays) | `i2chid_ops.power_up` |
 //! | reset | [`I2cHid::reset`] = [`start_reset`](I2cHid::start_reset) + [`finish_reset`](I2cHid::finish_reset) | `i2c_hid_start_hwreset`, `i2c_hid_finish_hwreset` |
-//! | configure | [`I2cHid::probe`] (address probe, descriptor, quirks), [`parse`](I2cHid::parse) (reset with retries, report descriptor) | `__i2c_hid_core_probe`, `i2c_hid_parse` |
+//! | configure | [`I2cHid::identify`] (address detect, descriptor, quirks resolved once), [`parse`](I2cHid::parse) (reset with retries, report descriptor) | `__i2c_hid_core_probe`, `i2c_hid_parse` |
 //! | start | [`I2cHid::start`] (`RE_POWER_ON`), then [`read_input`](I2cHid::read_input) / [`poll_input`](I2cHid::poll_input) / [`on_input`](I2cHid::on_input) on each interrupt | `i2c_hid_core_register_hid`, `i2c_hid_irq` |
 //! | stop | [`I2cHid::suspend`] / [`shutdown`](I2cHid::shutdown) (`SET_POWER SLEEP`) | `i2c_hid_core_suspend`, `i2c_hid_core_shutdown` |
 //! | recover | [`I2cHid::resume`] (power on, or reset with `RESET_ON_RESUME`), or a fresh [`reset`](I2cHid::reset) | `i2c_hid_core_resume` |
+//!
+//! The same table as data: [`State`] (`Attached`, `Identified`, `Resetting`,
+//! `On`, `Asleep`) implements `hw::lifecycle::Staged`, and every control-path
+//! transition reports `Event::Entered`.
 //!
 //! ## Wiring it into a kernel
 //!
@@ -89,9 +93,9 @@
 //! probe (ACPI PNP0C50 at 0x2c, _DSM says descriptor at 0x0020):
 //!   power_up()                                                 // rails, reset GPIO: the caller's
 //!   dev   = I2cHid::new(Client::new(Addr::new(0x2c)), Config::new(0x0020))?
-//!   desc  = dev.probe(&mut bus, hal).await?                    // ControllerGone: nothing there
+//!   desc  = dev.identify(&mut bus, hal).await?                 // Error::Gone: nothing there
 //!   n     = dev.parse(&mut bus, hal, |_| gpio_low(attn), &mut rdesc).await?
-//!   sizes = ReportSizes::scan(&rdesc[..n])?                    // buffer = sizes.buffer_size()
+//!   sizes = hid::ReportSizes::scan(&rdesc[..n])?               // buffer = wire::input::buffer_size(&sizes)
 //!   dev.start(&mut bus, hal).await?
 //! interrupt (ATTN low):
 //!   match dev.read_input(&mut bus, hal, &mut buf).await? {
@@ -124,7 +128,9 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Attn, Board, Config, I2cHid, Input, Polled, ResetAck, Timeouts, polled};
-pub use error::{Error, Invalid, Result, Unsupported, Wait};
+pub use ctrl::{
+    Attn, Board, Config, I2cHid, Input, Polled, ResetAck, Retries, State, Timeouts, polled,
+};
+pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
 pub use quirks::{HidId, Quirks};
-pub use wire::{Command, HidDesc, Opcode, PowerState, ReportSizes, ReportType};
+pub use wire::{Command, HidDesc, Opcode, PowerState};

@@ -17,10 +17,9 @@ model-of = "pure-i2c-hid"
 [dependencies]
 hw.workspace = true
 i2c.workspace = true
+hid.workspace = true
 i2c-model.workspace = true
 i2c-hid.workspace = true
-
-[dev-dependencies]
 sim.workspace = true
 
 [[example]]

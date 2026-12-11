@@ -10,7 +10,11 @@
 //! `FWSM.FW_VALID`) are applied by [`BoardInfo::refine`] once the controller
 //! can read them.
 
-use hw::{PciId, flags};
+use hw::flags;
+use hw::pci::{PciKey, vendor};
+
+#[cfg(test)]
+use hw::PciId;
 
 flags! {
     /// Capability, feature and workaround flags, bit-compatible with Linux
@@ -57,8 +61,6 @@ flags! {
         DISABLE_FC_PAUSE_TIME = 18, "FLAG_DISABLE_FC_PAUSE_TIME";
         /// No unicast wake filters.
         NO_WAKE_UCAST = 19, "FLAG_NO_WAKE_UCAST";
-        /// Manageability pass-through enabled (set at run time).
-        MNG_PT_ENABLED = 20, "FLAG_MNG_PT_ENABLED";
         /// A reset of the other port overwrites our locally administered
         /// address (82571 errata): keep a copy in `RAR[14]`.
         RESET_OVERWRITES_LAA = 21, "FLAG_RESET_OVERWRITES_LAA";
@@ -73,21 +75,13 @@ flags! {
         LSC_GIG_SPEED_DROP = 25, "FLAG_LSC_GIG_SPEED_DROP";
         /// Smart power down is enabled (module parameter).
         SMART_POWER_DOWN = 26, "FLAG_SMART_POWER_DOWN";
-        /// MSI is in use (run time).
-        MSI_ENABLED = 27, "FLAG_MSI_ENABLED";
         /// Force TSO on.
         TSO_FORCE = 29, "FLAG_TSO_FORCE";
-        /// A reset is pending (run time).
-        RESTART_NOW = 30, "FLAG_RESTART_NOW";
-        /// The MSI self-test failed (run time).
-        MSI_TEST_FAILED = 31, "FLAG_MSI_TEST_FAILED";
 
         /// Hardware strips the Ethernet CRC (`RCTL.SECRC`).
         CRC_STRIPPING = 32, "FLAG2_CRC_STRIPPING";
         /// Wakeup is implemented in the PHY (BM/HV wakeup page).
         HAS_PHY_WAKEUP = 33, "FLAG2_HAS_PHY_WAKEUP";
-        /// Discarding a multi-descriptor frame (run time).
-        IS_DISCARDING = 34, "FLAG2_IS_DISCARDING";
         /// Disable PCIe ASPM L1 (errata).
         DISABLE_ASPM_L1 = 35, "FLAG2_DISABLE_ASPM_L1";
         /// Collision statistics live in the PHY (PCH).
@@ -98,8 +92,6 @@ flags! {
         DMA_BURST = 38, "FLAG2_DMA_BURST";
         /// Disable PCIe ASPM L0s (errata).
         DISABLE_ASPM_L0S = 39, "FLAG2_DISABLE_ASPM_L0S";
-        /// Adaptive interrupt moderation off (run time).
-        DISABLE_AIM = 40, "FLAG2_DISABLE_AIM";
         /// Poll the 82574 PHY for a hung state every watchdog tick.
         CHECK_PHY_HANG = 41, "FLAG2_CHECK_PHY_HANG";
         /// Never clear `RCTL.EN` (82574/82583 errata).
@@ -108,8 +100,6 @@ flags! {
         PCIM2PCI_ARBITER_WA = 43, "FLAG2_PCIM2PCI_ARBITER_WA";
         /// Default CRC stripping on.
         DFLT_CRC_STRIPPING = 44, "FLAG2_DFLT_CRC_STRIPPING";
-        /// Check for a stuck Rx timestamp (run time).
-        CHECK_RX_HWTSTAMP = 45, "FLAG2_CHECK_RX_HWTSTAMP";
         /// `SYSTIM` overflows quickly on this part.
         CHECK_SYSTIM_OVERFLOW = 46, "FLAG2_CHECK_SYSTIM_OVERFLOW";
         /// S0ix entry/exit flows.
@@ -455,9 +445,6 @@ impl Board {
     }
 }
 
-/// Intel's PCI vendor id.
-pub const VENDOR_INTEL: u16 = 0x8086;
-
 /// Device ids (`E1000_DEV_ID_*`, `hw.h`).
 pub mod dev_id {
     #![allow(missing_docs)]
@@ -697,8 +684,9 @@ pub const PCI_ID_TABLE: &[(u16, Board)] = &[
 
 /// Which board a PCI id binds to (`pci_match_id()` over `e1000_pci_tbl`).
 #[must_use]
-pub fn board_for(id: PciId) -> Option<Board> {
-    if id.vendor != VENDOR_INTEL {
+pub fn board_for(key: PciKey) -> Option<Board> {
+    let id = key.id;
+    if id.vendor != vendor::INTEL {
         return None;
     }
     PCI_ID_TABLE
@@ -820,8 +808,8 @@ mod tests {
 
     #[test]
     fn qemu_82574l_binds_to_board_82574() {
-        let id = PciId::new(VENDOR_INTEL, d::I82574L);
-        let b = board_for(id).unwrap();
+        let id = PciId::new(vendor::INTEL, d::I82574L);
+        let b = board_for(id.into()).unwrap();
         assert_eq!(b, Board::I82574);
         let info = b.info();
         assert_eq!(info.mac, MacType::I82574);
@@ -832,8 +820,8 @@ mod tests {
         assert!(!info.quirks.contains(Q::IS_ICH));
         assert_eq!(info.pba, 32);
         assert_eq!(media_for(d::I82574L), MediaType::Copper);
-        assert!(board_for(PciId::new(0x1b36, 0x0010)).is_none());
-        assert!(board_for(PciId::new(VENDOR_INTEL, 0x1234)).is_none());
+        assert!(board_for(PciId::new(0x1b36, 0x0010).into()).is_none());
+        assert!(board_for(PciId::new(vendor::INTEL, 0x1234).into()).is_none());
     }
 
     #[test]
@@ -850,12 +838,12 @@ mod tests {
     #[test]
     fn flag_bits_match_linux() {
         assert_eq!(Q::HAS_AMT.0, 1);
-        assert_eq!(Q::MSI_TEST_FAILED.0, 1 << 31);
+        assert_eq!(Q::TSO_FORCE.0, 1 << 29);
         assert_eq!(Q::CRC_STRIPPING.0, 1 << 32);
         assert_eq!(Q::DISABLE_K1.0, 1 << 48);
-        assert_eq!(Q::ALL.len(), 47);
+        assert_eq!(Q::ALL.len(), 40);
         assert_eq!(Q::ALL[0].2, "FLAG_HAS_AMT");
-        assert_eq!(Q::ALL[30].2, "FLAG2_CRC_STRIPPING");
+        assert_eq!(Q::ALL[26].2, "FLAG2_CRC_STRIPPING");
     }
 
     #[test]

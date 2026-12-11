@@ -14,7 +14,7 @@ use gic::{
 use gic_model::{
     CPU_IF_BASE, CPU_IF_LEN, GicModel, ModelConfig, ModelCpuIf, REDIST_BASE, REDIST_STRIDE,
 };
-use hw::{BusAddr, Window};
+use hw::Window;
 use sim::Sim;
 
 fn main() {
@@ -22,7 +22,7 @@ fn main() {
         cpus: 2,
         ..ModelConfig::default()
     };
-    let sim = Sim::new(GicModel::new(model), BusAddr(0x4000_0000));
+    let sim = Sim::new(GicModel::new(model), sim::DMA_BASE);
     sim.set_tracing(false);
     let cfg = Config::for_regs(&sim.mmio(), &Firmware::default(), false);
     let dist = Distributor::new(sim.mmio(), cfg).expect("GICv3");
@@ -89,7 +89,7 @@ fn main() {
     println!("  PE 1 took INTID {i} (SGI from PE 0)");
 
     // GICv2.
-    let sim = Sim::new(GicModel::new(ModelConfig::gicv2()), BusAddr(0x4000_0000));
+    let sim = Sim::new(GicModel::new(ModelConfig::gicv2()), sim::DMA_BASE);
     let cfg = Config::for_gicv2(&Firmware::default(), false, CPU_IF_LEN);
     let dist = v2::Distributor::new(sim.mmio(), cfg).expect("GICv2");
     dist.init();

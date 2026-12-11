@@ -100,6 +100,7 @@ impl Bench {
             max_packet: 1024,
             token: self.token,
             event_data: None,
+            zero_packet: false,
             interrupter: 0,
         };
         self.ring.queue_bulk(&self.hal, &req).unwrap();

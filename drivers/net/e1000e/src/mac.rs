@@ -22,49 +22,23 @@
 //! | [`Mac::reset_adaptive`] / [`Mac::update_adaptive`] | `e1000e_reset_adaptive()` / `e1000e_update_adaptive()` |
 //! | [`fc_thresholds`] | the flow-control part of `e1000e_reset()` |
 
-use hw::{Hal, Mmio, log};
+use hw::{Diag, Mmio, Sleep, log};
 
 use crate::ctx::Hw;
-use crate::error::{Error, Wait};
+use crate::error::{Error, Fault, Unsupported, Wait};
 use crate::nvm::Nvm;
 use crate::phy::{Phy, adv, mii};
 use crate::quirks::{MacType, MediaType, PhyType};
 use crate::regs::{
     self, AIT, CTRL, Ctrl, EECD, Eecd, FC_PAUSE_TIME, FCAH, FCAL, FCRT_MASK, FCRTH, FCRTL,
     FCRTL_XONE, FCT, FCTTV, GCR, LEDCTL, PCS_ANADV, PCS_LCTL, PCS_LCTL_FORCE_FCTRL, PCS_LPAB,
-    PCS_LSTAT, PCS_LSTS_AN_COMPLETE, RXCW, Rah, Rxcw, STATUS, Status, TCTL, TXCW, Tctl, Txcw, led,
-    mta, rah, ral, vfta,
+    PCS_LSTAT, PCS_LSTS_AN_COMPLETE, RXCW, Rxcw, STATUS, Status, TCTL, TXCW, Tctl, Txcw, led, mta,
+    rah, ral, vfta,
 };
 use crate::sem::Semaphore;
 
-/// `enum e1000_fc_mode`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FcMode {
-    /// Flow control disabled.
-    None,
-    /// We honour pause frames but do not send them (`e1000_fc_rx_pause`).
-    RxPause,
-    /// We send pause frames but ignore received ones (`e1000_fc_tx_pause`).
-    TxPause,
-    /// Both (`e1000_fc_full`).
-    Full,
-    /// Not chosen yet: take the NVM default (`e1000_fc_default`).
-    #[default]
-    Default,
-}
-
-impl FcMode {
-    /// Does this mode transmit pause frames (`mode & e1000_fc_tx_pause`)?
-    #[must_use]
-    pub const fn tx_pause(self) -> bool {
-        matches!(self, FcMode::TxPause | FcMode::Full)
-    }
-    /// Does this mode honour received pause frames?
-    #[must_use]
-    pub const fn rx_pause(self) -> bool {
-        matches!(self, FcMode::RxPause | FcMode::Full)
-    }
-}
+pub use eth::FcMode;
+use eth::mii::{ADVERTISE_PAUSE_ASYM, ADVERTISE_PAUSE_CAP};
 
 /// `struct e1000_fc_info`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,8 +55,9 @@ pub struct FlowControl {
     pub send_xon: bool,
     /// Mode in effect (after negotiation).
     pub current_mode: FcMode,
-    /// Mode the caller asked for.
-    pub requested_mode: FcMode,
+    /// Mode the caller asked for; `None` takes the NVM's word or the
+    /// family default (`e1000_fc_default`).
+    pub requested_mode: Option<FcMode>,
 }
 
 impl Default for FlowControl {
@@ -93,43 +68,13 @@ impl Default for FlowControl {
             pause_time: FC_PAUSE_TIME as u16,
             refresh_time: 0,
             send_xon: true,
-            current_mode: FcMode::Default,
-            requested_mode: FcMode::Default,
+            current_mode: FcMode::None,
+            requested_mode: None,
         }
     }
 }
 
-/// Link speed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Speed {
-    /// 10 Mb/s.
-    S10,
-    /// 100 Mb/s.
-    S100,
-    /// 1000 Mb/s.
-    S1000,
-}
-
-impl Speed {
-    /// In Mb/s.
-    #[must_use]
-    pub const fn mbps(self) -> u32 {
-        match self {
-            Speed::S10 => 10,
-            Speed::S100 => 100,
-            Speed::S1000 => 1000,
-        }
-    }
-}
-
-/// Duplex.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Duplex {
-    /// Half.
-    Half,
-    /// Full.
-    Full,
-}
+pub use eth::{Duplex, Speed};
 
 /// `enum e1000_serdes_link_state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -252,13 +197,8 @@ impl Mac {
     /// `init_mac_params_*` set them (MTA/RAR counts, adaptive IFS).
     #[must_use]
     pub fn new(mac_type: MacType, media: MediaType) -> Self {
-        let (mta, rar): (usize, usize) = match mac_type {
-            MacType::Ich8lan => (32, regs::ICH_RAR_ENTRIES - 1),
-            MacType::Ich9lan | MacType::Ich10lan | MacType::Pchlan => (32, regs::ICH_RAR_ENTRIES),
-            MacType::Pch2lan => (32, regs::PCH2_RAR_ENTRIES),
-            m if m >= MacType::PchLpt => (32, regs::PCH_LPT_RAR_ENTRIES),
-            _ => (128, regs::RAR_ENTRIES),
-        };
+        let chip = crate::chip::Chip::of(mac_type);
+        let (mta, rar) = (chip.mta_regs, chip.rar_entries);
         Self {
             mac_type,
             media,
@@ -272,8 +212,8 @@ impl Mac {
             serdes_has_link: false,
             txcw: Txcw(0),
             forced_speed_duplex: 0,
-            mta_reg_count: mta as u16,
-            rar_entry_count: rar as u16,
+            mta_reg_count: mta,
+            rar_entry_count: rar,
             mc_filter_type: 0,
             ledctl_default: 0,
             ledctl_mode1: 0,
@@ -290,7 +230,11 @@ impl Mac {
 
     /// `e1000e_rar_set_generic()`: program `RAL/RAH[index]`, with the
     /// `STATUS` flushes that keep bridges from combining the two writes.
-    pub fn rar_set<H: Hal>(hw: &Hw<'_, H>, addr: &[u8; 6], index: usize) {
+    pub fn rar_set<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+        addr: &[u8; 6],
+        index: usize,
+    ) {
         let (lo, hi) = rar_words(addr);
         hw.write(ral(index), lo);
         hw.flush();
@@ -299,7 +243,11 @@ impl Mac {
     }
 
     /// `e1000e_init_rx_addrs()`: `addr` into `RAR[0]`, zero the rest.
-    pub fn init_rx_addrs<H: Hal>(&self, hw: &Hw<'_, H>, rar_count: usize) {
+    pub fn init_rx_addrs<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        rar_count: usize,
+    ) {
         Self::rar_set(hw, &self.addr, 0);
         for i in 1..rar_count {
             Self::rar_set(hw, &[0; 6], i);
@@ -308,7 +256,11 @@ impl Mac {
 
     /// `e1000e_update_mc_addr_list_generic()`: rebuild the whole MTA from
     /// `addrs`, written highest register first with a final flush.
-    pub fn update_mc_addr_list<H: Hal>(&self, hw: &Hw<'_, H>, addrs: &[[u8; 6]]) {
+    pub fn update_mc_addr_list<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        addrs: &[[u8; 6]],
+    ) {
         let mut shadow = [0u32; regs::MAX_MTA_REG];
         let n = usize::from(self.mta_reg_count).min(regs::MAX_MTA_REG);
         for a in addrs {
@@ -323,14 +275,14 @@ impl Mac {
     }
 
     /// Zero the MTA (`init_hw`: "Zeroing the MTA").
-    pub fn clear_mta<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn clear_mta<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         for i in 0..usize::from(self.mta_reg_count) {
             hw.write(mta(i), 0);
         }
     }
 
     /// `e1000_clear_vfta_generic()`.
-    pub fn clear_vfta<H: Hal>(hw: &Hw<'_, H>) {
+    pub fn clear_vfta<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) {
         for i in 0..regs::VLAN_FILTER_TBL_SIZE {
             hw.write(vfta(i), 0);
             hw.flush();
@@ -338,7 +290,11 @@ impl Mac {
     }
 
     /// `e1000_write_vfta_generic()`.
-    pub fn write_vfta<H: Hal>(hw: &Hw<'_, H>, offset: usize, value: u32) {
+    pub fn write_vfta<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+        offset: usize,
+        value: u32,
+    ) {
         hw.write(vfta(offset), value);
         hw.flush();
     }
@@ -349,15 +305,18 @@ impl Mac {
 
     /// `e1000e_get_speed_and_duplex_copper()` from `STATUS`; fiber/serdes
     /// are always gigabit full (`e1000e_get_speed_and_duplex_fiber_serdes()`).
-    pub fn get_speed_and_duplex<H: Hal>(&self, hw: &Hw<'_, H>) -> (Speed, Duplex) {
+    pub fn get_speed_and_duplex<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+    ) -> (Speed, Duplex) {
         match self.media {
             MediaType::Copper => speed_duplex_from_status(hw.read(STATUS)),
-            _ => (Speed::S1000, Duplex::Full),
+            _ => (Speed::M1000, Duplex::Full),
         }
     }
 
     /// `e1000e_config_collision_dist_generic()`.
-    pub fn config_collision_dist<H: Hal>(hw: &Hw<'_, H>) {
+    pub fn config_collision_dist<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) {
         hw.modify(TCTL, |t| t.with(Tctl::COLD, regs::COLLISION_DISTANCE));
         hw.flush();
     }
@@ -365,9 +324,9 @@ impl Mac {
     /// `e1000e_check_for_copper_link()`. Returns whether link is up. Only
     /// goes to the PHY when `get_link_status` is set (an LSC was seen);
     /// clears it once link is established.
-    pub async fn check_for_copper_link<H: Hal>(
+    pub async fn check_for_copper_link<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         phy: &mut Phy,
         sem: &mut Semaphore,
     ) -> Result<bool, Error> {
@@ -391,20 +350,21 @@ impl Mac {
         // If we are forcing speed/duplex, then we simply return since we
         // have already determined whether we have link or not.
         if !self.autoneg {
-            return Err(Error::Config(
-                "link forced; autoneg off (-E1000_ERR_CONFIG)",
-            ));
+            return Err(Error::Device(Fault::ForcedLink));
         }
         Self::config_collision_dist(hw);
         if let Err(e) = self.config_fc_after_link_up(hw, phy, sem).await {
-            log!(hw.hal, Debug, "e1000e: error configuring flow control: {e}");
+            log!(hw.hal, Debug, "error configuring flow control: {e}");
             return Err(e);
         }
         Ok(link)
     }
 
     /// `e1000e_check_for_fiber_link()`. Returns `STATUS.LU`.
-    pub fn check_for_fiber_link<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<bool, Error> {
+    pub fn check_for_fiber_link<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<bool, Error> {
         let ctrl = hw.read(CTRL);
         let status = hw.read(STATUS);
         let rxcw = hw.read(RXCW);
@@ -426,16 +386,22 @@ impl Mac {
 
     /// "NOT Rx'ing /C/, disable AutoNeg and force link": shared by the fiber
     /// and serdes checks.
-    fn force_fiber_serdes_link<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
+    fn force_fiber_serdes_link<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         hw.write(TXCW, self.txcw.without(Txcw::ANE));
         hw.modify(CTRL, |c| c.with(Ctrl::SLU, 1).with(Ctrl::FD, 1));
         self.config_fc_after_link_up_serdes(hw)
     }
 
     /// `e1000e_check_for_serdes_link()` (the generic one; the 82571 state
-    /// machine is [`crate::i82571::check_for_serdes_link_82571`]). Returns
+    /// machine is [`crate::lan::check_serdes_link`]). Returns
     /// `serdes_has_link`.
-    pub async fn check_for_serdes_link<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<bool, Error> {
+    pub async fn check_for_serdes_link<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<bool, Error> {
         let ctrl = hw.read(CTRL);
         let status = hw.read(STATUS);
         let rxcw = hw.read(RXCW);
@@ -475,29 +441,31 @@ impl Mac {
     ///
     /// `setup_physical_interface` is the family's media-specific step; it
     /// receives this `Mac` and the PHY.
-    pub async fn setup_link_generic<H: Hal, F>(
+    pub async fn setup_link_generic<H: Sleep + Diag + ?Sized, M: Mmio, F>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         phy: &mut Phy,
         nvm: &Nvm,
         sem: &mut Semaphore,
         setup_physical_interface: F,
     ) -> Result<(), Error>
     where
-        F: AsyncFnOnce(&mut Self, &Hw<'_, H>, &mut Phy, &mut Semaphore) -> Result<(), Error>,
+        F: AsyncFnOnce(&mut Self, &Hw<'_, H, M>, &mut Phy, &mut Semaphore) -> Result<(), Error>,
     {
         // In the case of the phy reset being blocked, we already have a link.
         if self.media == MediaType::Copper && phy.check_reset_block(hw).await {
             return Ok(());
         }
-        if self.fc.requested_mode == FcMode::Default {
-            self.fc.requested_mode = nvm.default_fc(hw, sem).await?;
-        }
-        self.fc.current_mode = self.fc.requested_mode;
+        let requested = match self.fc.requested_mode {
+            Some(m) => m,
+            None => nvm.default_fc(hw, sem).await?,
+        };
+        self.fc.requested_mode = Some(requested);
+        self.fc.current_mode = requested;
         log!(
             hw.hal,
             Debug,
-            "e1000e: after fix-ups FlowControl is now = {:?}",
+            "after fix-ups FlowControl is now = {:?}",
             self.fc.current_mode
         );
         setup_physical_interface(self, hw, phy, sem).await?;
@@ -515,9 +483,9 @@ impl Mac {
     /// for `COPPER_LINK_UP_LIMIT` polls and configure flow control if seen.
     /// Returns whether link was seen (Linux only logs "Unable to establish
     /// link"; the watchdog finishes the job).
-    pub async fn setup_copper_link<H: Hal>(
+    pub async fn setup_copper_link<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         phy: &mut Phy,
         sem: &mut Semaphore,
     ) -> Result<bool, Error> {
@@ -526,7 +494,7 @@ impl Mac {
                 .await?;
             self.get_link_status = true;
         } else {
-            log!(hw.hal, Debug, "e1000e: forcing speed and duplex");
+            log!(hw.hal, Debug, "forcing speed and duplex");
             self.force_speed_duplex(hw, phy, sem).await?;
         }
         let t = hw.t;
@@ -534,16 +502,17 @@ impl Mac {
             .has_link(
                 hw,
                 sem,
-                (t.copper_link_up.as_nanos() / t.copper_link_poll.as_nanos().max(1)) as u32,
-                t.copper_link_poll,
+                (t.copper_link_up.limit.as_nanos() / t.copper_link_up.poll.as_nanos().max(1))
+                    as u32,
+                t.copper_link_up.poll,
             )
             .await?;
         if link {
-            log!(hw.hal, Debug, "e1000e: valid link established");
+            log!(hw.hal, Debug, "valid link established");
             Self::config_collision_dist(hw);
             self.config_fc_after_link_up(hw, phy, sem).await?;
         } else {
-            log!(hw.hal, Debug, "e1000e: unable to establish link");
+            log!(hw.hal, Debug, "unable to establish link");
         }
         Ok(link)
     }
@@ -552,9 +521,9 @@ impl Mac {
     /// sequence (`e1000e_phy_force_speed_duplex_{igp,m88,ife}()`,
     /// `e1000_phy_force_speed_duplex_82577()`), without the optional wait
     /// for link (`autoneg_wait_to_complete` is false in Linux).
-    pub async fn force_speed_duplex<H: Hal>(
+    pub async fn force_speed_duplex<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         phy: &mut Phy,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
@@ -611,14 +580,18 @@ impl Mac {
                 let bmcr = self.force_speed_duplex_setup(hw, bmcr);
                 phy.write(hw, sem, mii::BMCR, bmcr).await
             }
-            _ => Err(Error::Unsupported("forced speed/duplex for this PHY")),
+            other => Err(Error::Unsupported(Unsupported::ForcedSpeedDuplex(other))),
         }
     }
 
     /// `e1000e_phy_force_speed_duplex_setup()`: turn flow control off,
     /// force speed/duplex in `CTRL`, disable ASDE, and return the `BMCR`
     /// value to write.
-    pub fn force_speed_duplex_setup<H: Hal>(&mut self, hw: &Hw<'_, H>, bmcr: u16) -> u16 {
+    pub fn force_speed_duplex_setup<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+        bmcr: u16,
+    ) -> u16 {
         self.fc.current_mode = FcMode::None;
         let (ctrl, bmcr) = force_speed_duplex_regs(hw.read(CTRL), bmcr, self.forced_speed_duplex);
         Self::config_collision_dist(hw);
@@ -627,8 +600,11 @@ impl Mac {
     }
 
     /// `e1000_commit_fc_settings_generic()`: `TXCW` from the flow control mode.
-    pub fn commit_fc_settings<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
-        let txcw = txcw_for_fc(self.fc.current_mode)?;
+    pub fn commit_fc_settings<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
+        let txcw = txcw_for_fc(self.fc.current_mode);
         hw.write(TXCW, txcw);
         self.txcw = txcw;
         Ok(())
@@ -637,7 +613,10 @@ impl Mac {
     /// `e1000e_setup_fiber_serdes_link()`: take the link out of reset with
     /// autoneg advertised, then poll for link (if there is a signal) and
     /// fall back to forcing it.
-    pub async fn setup_fiber_serdes_link<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
+    pub async fn setup_fiber_serdes_link<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         let ctrl = hw.read(CTRL).without(Ctrl::LRST);
         Self::config_collision_dist(hw);
         self.commit_fc_settings(hw)?;
@@ -649,28 +628,23 @@ impl Mac {
         if self.media == MediaType::InternalSerdes || hw.read(CTRL).is_set(Ctrl::SWDPIN1) {
             self.poll_fiber_serdes_link(hw).await?;
         } else {
-            log!(hw.hal, Debug, "e1000e: no signal detected");
+            log!(hw.hal, Debug, "no signal detected");
         }
         Ok(())
     }
 
     /// `e1000_poll_fiber_serdes_link_generic()`.
-    async fn poll_fiber_serdes_link<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
+    async fn poll_fiber_serdes_link<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         let t = hw.t;
-        let up = hw
-            .wait(
-                Wait::FiberLinkUp,
-                t.fiber_link_up,
-                t.fiber_link_poll,
-                || hw.read(STATUS).is_set(Status::LU).then_some(()),
-            )
-            .await;
+        let up = hw::wait::until(hw.hal, Wait::FiberLinkUp, t.fiber_link_up, || {
+            hw.read(STATUS).is_set(Status::LU).then_some(())
+        })
+        .await;
         if up.is_err() {
-            log!(
-                hw.hal,
-                Debug,
-                "e1000e: never got a valid link from auto-neg"
-            );
+            log!(hw.hal, Debug, "never got a valid link from auto-neg");
             self.autoneg_failed = true;
             // Force the link up if we detect a signal.
             if self.media == MediaType::Fiber {
@@ -684,17 +658,17 @@ impl Mac {
     }
 
     /// `e1000e_set_fc_watermarks()`.
-    pub fn set_fc_watermarks<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn set_fc_watermarks<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         let (fcrtl, fcrth) = fc_watermark_regs(&self.fc);
         hw.write(FCRTL, fcrtl);
         hw.write(FCRTH, fcrth);
     }
 
     /// `e1000e_force_mac_fc()`: `CTRL.TFCE/RFCE` from the current mode.
-    pub fn force_mac_fc<H: Hal>(&self, hw: &Hw<'_, H>) -> Result<(), Error> {
-        if self.fc.current_mode == FcMode::Default {
-            return Err(Error::Config("flow control param set incorrectly"));
-        }
+    pub fn force_mac_fc<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         let mode = self.fc.current_mode;
         hw.modify(CTRL, |c| {
             c.with(Ctrl::TFCE, u32::from(mode.tx_pause()))
@@ -706,9 +680,9 @@ impl Mac {
     /// `e1000e_config_fc_after_link_up()`, copper part: force the MAC,
     /// then if autoneg completed resolve the mode from the two
     /// advertisement registers and half-duplex, and force the MAC again.
-    pub async fn config_fc_after_link_up<H: Hal>(
+    pub async fn config_fc_after_link_up<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         phy: &mut Phy,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
@@ -724,11 +698,7 @@ impl Mac {
             let _ = phy.read(hw, sem, mii::BMSR).await?;
             let bmsr = phy.read(hw, sem, mii::BMSR).await?;
             if bmsr & mii::BMSR_ANEGCOMPLETE == 0 {
-                log!(
-                    hw.hal,
-                    Debug,
-                    "e1000e: copper PHY and Auto Neg has not completed"
-                );
+                log!(hw.hal, Debug, "copper PHY and Auto Neg has not completed");
                 return Ok(());
             }
             let local = phy.read(hw, sem, mii::ADVERTISE).await?;
@@ -738,7 +708,7 @@ impl Mac {
                 local & mii::ADVERTISE_PAUSE_ASYM != 0,
                 partner & mii::LPA_PAUSE_CAP != 0,
                 partner & mii::LPA_PAUSE_ASYM != 0,
-                self.fc.requested_mode,
+                self.fc.requested_mode.unwrap_or(FcMode::Full),
             );
             // If we auto-negotiated to HALF DUPLEX, flow control should not
             // be enabled per IEEE 802.3 spec.
@@ -747,7 +717,7 @@ impl Mac {
                 mode = FcMode::None;
             }
             self.fc.current_mode = mode;
-            log!(hw.hal, Debug, "e1000e: flow control = {:?}", mode);
+            log!(hw.hal, Debug, "flow control = {:?}", mode);
             self.force_mac_fc(hw)?;
         }
         if self.media == MediaType::InternalSerdes && self.autoneg {
@@ -758,7 +728,10 @@ impl Mac {
 
     /// The SerDes half of `e1000e_config_fc_after_link_up()`: `PCS_LSTAT`,
     /// `PCS_ANADV`, `PCS_LPAB`, then `PCS_LCTL.FORCE_FCTRL` and the MAC.
-    fn config_fc_after_link_up_serdes<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<(), Error> {
+    fn config_fc_after_link_up_serdes<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         if self.autoneg_failed {
             return self.force_mac_fc(hw);
         }
@@ -766,7 +739,7 @@ impl Mac {
             return Ok(());
         }
         if hw.read(PCS_LSTAT) & PCS_LSTS_AN_COMPLETE == 0 {
-            log!(hw.hal, Debug, "e1000e: PCS Auto Neg has not completed");
+            log!(hw.hal, Debug, "PCS Auto Neg has not completed");
             return Ok(());
         }
         let adv = hw.read(PCS_ANADV);
@@ -778,7 +751,7 @@ impl Mac {
             adv & asm != 0,
             lp & pause != 0,
             lp & asm != 0,
-            self.fc.requested_mode,
+            self.fc.requested_mode.unwrap_or(FcMode::Full),
         );
         hw.modify(PCS_LCTL, |v| v | PCS_LCTL_FORCE_FCTRL);
         self.force_mac_fc(hw)
@@ -791,52 +764,54 @@ impl Mac {
     /// `e1000e_disable_pcie_master()`: set `GIO_MASTER_DISABLE`, wait for
     /// `GIO_MASTER_ENABLE` to clear. Linux logs and continues on timeout;
     /// callers do the same.
-    pub async fn disable_pcie_master<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
+    pub async fn disable_pcie_master<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         hw.modify(CTRL, |c| c.with(Ctrl::GIO_MASTER_DISABLE, 1));
         let t = hw.t;
-        let r = hw
-            .wait_bit(
-                Wait::MasterDisable,
-                STATUS,
-                Status::GIO_MASTER_ENABLE,
-                false,
-                t.master_disable,
-                t.master_disable_poll,
-            )
-            .await
-            .map(drop);
+        let r = hw::wait::bit(
+            hw.hal,
+            Wait::MasterDisable,
+            hw.regs,
+            STATUS,
+            Status::GIO_MASTER_ENABLE,
+            false,
+            t.master_disable,
+        )
+        .await
+        .map(drop)
+        .map_err(Error::from);
         if r.is_err() {
-            log!(hw.hal, Debug, "e1000e: Master requests are pending.");
+            log!(hw.hal, Debug, "Master requests are pending.");
         }
         r
     }
 
     /// `e1000e_get_auto_rd_done()`: `EECD.AUTO_RD` after a reset.
-    pub async fn get_auto_rd_done<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
+    pub async fn get_auto_rd_done<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+    ) -> Result<(), Error> {
         let t = hw.t;
-        let r = hw
-            .wait_bit(
-                Wait::AutoReadDone,
-                EECD,
-                Eecd::AUTO_RD,
-                true,
-                t.auto_rd_done,
-                t.auto_rd_poll,
-            )
-            .await
-            .map(drop);
+        let r = hw::wait::bit(
+            hw.hal,
+            Wait::AutoReadDone,
+            hw.regs,
+            EECD,
+            Eecd::AUTO_RD,
+            true,
+            t.auto_rd_done,
+        )
+        .await
+        .map(drop)
+        .map_err(Error::from);
         if r.is_err() {
-            log!(
-                hw.hal,
-                Debug,
-                "e1000e: Auto read by HW from NVM has not completed."
-            );
+            log!(hw.hal, Debug, "Auto read by HW from NVM has not completed.");
         }
         r
     }
 
     /// `e1000e_set_pcie_no_snoop()`.
-    pub fn set_pcie_no_snoop<H: Hal>(hw: &Hw<'_, H>, no_snoop: u32) {
+    pub fn set_pcie_no_snoop<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>, no_snoop: u32) {
         if no_snoop != 0 {
             hw.modify(GCR, |g| (g & !regs::PCIE_NO_SNOOP_ALL) | no_snoop);
         }
@@ -844,13 +819,13 @@ impl Mac {
 
     /// `e1000e_clear_hw_cntrs_base()` plus the family extras: read every
     /// clear-on-read statistics register once.
-    pub fn clear_hw_cntrs<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn clear_hw_cntrs<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         for off in regs::stats::BASE {
             let _ = hw.regs.read32(*off);
         }
-        let extra = match self.mac_type.family() {
-            crate::quirks::Family::Ich8lan => regs::stats::EXTRA_ICH8LAN,
-            _ => regs::stats::EXTRA_82571,
+        let extra = match crate::chip::Chip::of(self.mac_type).stats {
+            crate::chip::Stats::Ich8lan => regs::stats::EXTRA_ICH8LAN,
+            crate::chip::Stats::I82571 => regs::stats::EXTRA_82571,
         };
         for off in extra {
             let _ = hw.regs.read32(*off);
@@ -863,9 +838,9 @@ impl Mac {
 
     /// `e1000e_id_led_init_generic()`: derive `ledctl_mode1/2` from the
     /// NVM ID LED word.
-    pub async fn id_led_init<H: Hal>(
+    pub async fn id_led_init<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         nvm: &Nvm,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
@@ -878,7 +853,7 @@ impl Mac {
     }
 
     /// `e1000e_setup_led_generic()`.
-    pub fn setup_led<H: Hal>(&mut self, hw: &Hw<'_, H>) {
+    pub fn setup_led<H: Sleep + Diag + ?Sized, M: Mmio>(&mut self, hw: &Hw<'_, H, M>) {
         match self.media {
             MediaType::Fiber => {
                 let ledctl = hw.read(LEDCTL);
@@ -895,11 +870,11 @@ impl Mac {
         }
     }
     /// `e1000e_cleanup_led_generic()`.
-    pub fn cleanup_led<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn cleanup_led<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         hw.write(LEDCTL, self.ledctl_default);
     }
     /// `e1000e_led_on_generic()`.
-    pub fn led_on<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn led_on<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         match self.media {
             MediaType::Fiber => {
                 hw.modify(CTRL, |c| c.without(Ctrl::SWDPIN0).with(Ctrl::SWDPIO0, 1));
@@ -909,7 +884,7 @@ impl Mac {
         }
     }
     /// `e1000e_led_off_generic()`.
-    pub fn led_off<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn led_off<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         match self.media {
             MediaType::Fiber => {
                 hw.modify(CTRL, |c| c.with(Ctrl::SWDPIN0, 1).with(Ctrl::SWDPIO0, 1));
@@ -919,7 +894,7 @@ impl Mac {
         }
     }
     /// `e1000e_blink_led_generic()`.
-    pub fn blink_led<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn blink_led<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         let v = if self.media == MediaType::Fiber {
             led::LEDCTL_LED0_BLINK | led::LEDCTL_MODE_LED_ON
         } else {
@@ -933,14 +908,14 @@ impl Mac {
     // ------------------------------------------------------------------
 
     /// `e1000e_reset_adaptive()`.
-    pub fn reset_adaptive<H: Hal>(&mut self, hw: &Hw<'_, H>) {
+    pub fn reset_adaptive<H: Sleep + Diag + ?Sized, M: Mmio>(&mut self, hw: &Hw<'_, H, M>) {
         self.ifs = AdaptiveIfs::default();
         hw.write(AIT, 0);
     }
     /// `e1000e_update_adaptive()`.
-    pub fn update_adaptive<H: Hal>(
+    pub fn update_adaptive<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         collision_delta: u32,
         tx_packet_delta: u32,
     ) {
@@ -956,42 +931,17 @@ impl Mac {
 // Pure functions
 // ----------------------------------------------------------------------
 
-/// `e1000e_rar_set_generic()`'s split of a MAC address into `RAL` and `RAH`
-/// (little-endian; `AV` set unless the address is zero).
-#[must_use]
-pub const fn rar_words(addr: &[u8; 6]) -> (u32, Rah) {
-    let lo =
-        addr[0] as u32 | (addr[1] as u32) << 8 | (addr[2] as u32) << 16 | (addr[3] as u32) << 24;
-    let hi = addr[4] as u32 | (addr[5] as u32) << 8;
-    let av = if lo != 0 || hi != 0 { 1u32 << 31 } else { 0 };
-    (lo, Rah(hi | av))
-}
-
-/// `e1000_hash_mc_addr()`: the MTA bit index for a multicast address.
-#[must_use]
-pub const fn mc_hash(addr: &[u8; 6], mc_filter_type: u32, mta_reg_count: u16) -> u32 {
-    let hash_mask = (mta_reg_count as u32) * 32 - 1;
-    // bit_shift: the number of left-shifts where 0xFF still fits in the mask
-    let mut bit_shift = 0u32;
-    while hash_mask >> bit_shift != 0xFF {
-        bit_shift += 1;
-    }
-    bit_shift += match mc_filter_type {
-        1 => 1,
-        2 => 2,
-        3 => 4,
-        _ => 0,
-    };
-    hash_mask & (((addr[4] as u32) >> (8 - bit_shift)) | ((addr[5] as u32) << bit_shift))
-}
+// `e1000e_rar_set_generic()`'s `RAL`/`RAH` split and `e1000_hash_mc_addr()`
+// are the family's (`intel_eth::filters`).
+pub use intel_eth::filters::{mc_hash, rar_words};
 
 /// `e1000e_get_speed_and_duplex_copper()` decode.
 #[must_use]
 pub fn speed_duplex_from_status(status: Status) -> (Speed, Duplex) {
     let speed = match status.get(Status::SPEED) {
-        regs::STATUS_SPEED_10 => Speed::S10,
-        regs::STATUS_SPEED_100 => Speed::S100,
-        _ => Speed::S1000,
+        regs::STATUS_SPEED_10 => Speed::M10,
+        regs::STATUS_SPEED_100 => Speed::M100,
+        _ => Speed::M1000,
     };
     let duplex = if status.is_set(Status::FD) {
         Duplex::Full
@@ -1013,20 +963,13 @@ pub const fn resolve_fc(
     lp_asm: bool,
     requested: FcMode,
 ) -> FcMode {
-    if local_pause && lp_pause {
-        // Symmetric at both ends; honour an Rx-only request by not sending.
-        if matches!(requested, FcMode::Full) {
-            FcMode::Full
-        } else {
-            FcMode::RxPause
-        }
-    } else if !local_pause && local_asm && lp_pause && lp_asm {
-        FcMode::TxPause
-    } else if local_pause && local_asm && !lp_pause && lp_asm {
-        FcMode::RxPause
-    } else {
-        FcMode::None
-    }
+    // e1000e ends the table with "flow control should be disabled" where
+    // igb grants Rx pause: Intel's resolution with `strict_ieee`.
+    let adv = (if local_pause { ADVERTISE_PAUSE_CAP } else { 0 })
+        | (if local_asm { ADVERTISE_PAUSE_ASYM } else { 0 });
+    let lpa = (if lp_pause { ADVERTISE_PAUSE_CAP } else { 0 })
+        | (if lp_asm { ADVERTISE_PAUSE_ASYM } else { 0 });
+    eth::pause::resolve(requested, true, adv, lpa)
 }
 
 /// `e1000e_set_fc_watermarks()`: `(FCRTL, FCRTH)`; zero unless we transmit
@@ -1045,14 +988,14 @@ pub const fn fc_watermark_regs(fc: &FlowControl) -> (u32, u32) {
 }
 
 /// `e1000_commit_fc_settings_generic()`: `TXCW` for a mode.
-pub fn txcw_for_fc(mode: FcMode) -> Result<Txcw, Error> {
+#[must_use]
+pub const fn txcw_for_fc(mode: FcMode) -> Txcw {
     let base = Txcw(0).with(Txcw::ANE, 1).with(Txcw::FD, 1);
-    Ok(match mode {
+    match mode {
         FcMode::None => base,
         FcMode::RxPause | FcMode::Full => base.with(Txcw::PAUSE, 1).with(Txcw::ASM_DIR, 1),
         FcMode::TxPause => base.with(Txcw::ASM_DIR, 1),
-        FcMode::Default => return Err(Error::Config("flow control param set incorrectly")),
-    })
+    }
 }
 
 /// `e1000e_phy_force_speed_duplex_setup()` register arithmetic: the new
@@ -1162,6 +1105,7 @@ pub fn fc_thresholds(
     jumbo: bool,
     disable_pause_time: bool,
 ) -> FcThresholds {
+    use crate::chip::{Chip, FcProfile};
     let mut pause_time = if disable_pause_time {
         0xFFFF
     } else {
@@ -1169,12 +1113,12 @@ pub fn fc_thresholds(
     };
     let mut refresh_time = 0u16;
     let mut pba_out = None;
-    let (high, low) = match mac {
-        MacType::Ich9lan | MacType::Ich10lan if jumbo => {
+    let (high, low) = match Chip::of(mac).fc {
+        FcProfile::Ich9 if jumbo => {
             pba_out = Some(14);
             (0x2800, 0x2800 - 8)
         }
-        MacType::Pchlan => {
+        FcProfile::Pch => {
             // Workaround PCH LOM adapter hangs with certain network loads.
             refresh_time = 0x1000;
             if jumbo {
@@ -1183,7 +1127,7 @@ pub fn fc_thresholds(
                 (0x5000, 0x3000)
             }
         }
-        m if m >= MacType::Pch2lan => {
+        FcProfile::Pch2 => {
             refresh_time = 0xFFFF;
             pause_time = 0xFFFF;
             if jumbo {
@@ -1194,7 +1138,7 @@ pub fn fc_thresholds(
                 (0x05C20, 0x05048)
             }
         }
-        _ => {
+        FcProfile::Generic | FcProfile::Ich9 => {
             // The high water mark must be low enough to fit one full frame
             // above it in the Rx FIFO: the lower of 90% of the FIFO and the
             // FIFO minus one frame.
@@ -1356,12 +1300,12 @@ mod tests {
         // LED3 (bits 31:24) is "on" and not inverted: it blinks; LED2 is "off": untouched.
         assert_eq!(blink_ledctl(0x0E0F_8302, 0x0706_8302), 0x8E0F_8302);
         let (s, d) = speed_duplex_from_status(Status(0x83));
-        assert_eq!((s, d), (Speed::S1000, Duplex::Full));
+        assert_eq!((s, d), (Speed::M1000, Duplex::Full));
         assert_eq!(
             speed_duplex_from_status(Status(0x40)),
-            (Speed::S100, Duplex::Half)
+            (Speed::M100, Duplex::Half)
         );
-        assert_eq!(txcw_for_fc(FcMode::Full).unwrap().0, 0x8000_01A0);
+        assert_eq!(txcw_for_fc(FcMode::Full).0, 0x8000_01A0);
         assert_eq!(
             fc_watermark_regs(&FlowControl {
                 current_mode: FcMode::RxPause,

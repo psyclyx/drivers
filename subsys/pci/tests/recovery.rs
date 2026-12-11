@@ -22,7 +22,7 @@ fn aer_reports_reach_the_root_port_with_the_source() {
     rp.aer_root_enable().unwrap();
     ep.aer_enable_reporting().unwrap();
     assert!(!sim.irq_asserted());
-    assert_eq!(rp.aer_root_poll(), Ok(None));
+    assert_eq!(rp.take_aer_irq(), Ok(None));
     // A correctable Bad TLP (bit 6) at 04:00.0.
     sim.with_device(|m, _| {
         m.inject(Fault::Aer {
@@ -33,7 +33,7 @@ fn aer_reports_reach_the_root_port_with_the_source() {
         });
     });
     assert!(sim.irq_asserted(), "root port signals the error");
-    let errs = rp.aer_root_poll().unwrap().expect("an error");
+    let errs = rp.take_aer_irq().unwrap().expect("an error");
     let e0 = errs[0].unwrap();
     assert_eq!(e0.severity, Severity::Correctable);
     assert_eq!(Bdf::from_rid(e0.source_id), Bdf::new(4, 0, 0));
@@ -54,7 +54,7 @@ fn aer_reports_reach_the_root_port_with_the_source() {
             fatal: false,
         });
     });
-    let errs = rp.aer_root_poll().unwrap().unwrap();
+    let errs = rp.take_aer_irq().unwrap().unwrap();
     assert_eq!(errs[0].unwrap().severity, Severity::NonFatal);
     let r = ep.aer_report(Severity::NonFatal).unwrap();
     assert_eq!(r.first_error, Some(14));
@@ -68,7 +68,7 @@ fn fatal_error_triggers_dpc_and_recovery_brings_the_link_back() {
     let rp = dev(&ctrl, &topo, Bdf::new(0, 2, 0));
     let ep = dev(&ctrl, &topo, Bdf::new(1, 0, 0));
     rp.dpc_enable().unwrap();
-    assert_eq!(rp.dpc_poll(), Ok(None));
+    assert_eq!(rp.take_dpc_irq(), Ok(None));
     ep.enable(true, false);
     sim.with_device(|m, _| {
         m.inject(Fault::Aer {
@@ -80,7 +80,7 @@ fn fatal_error_triggers_dpc_and_recovery_brings_the_link_back() {
     });
     // Containment: the link is down and the endpoint gone.
     assert!(sim.irq_asserted());
-    let ev = rp.dpc_poll().unwrap().expect("triggered");
+    let ev = rp.take_dpc_irq().unwrap().expect("triggered");
     assert_eq!(ev.reason, TriggerReason::ErrFatal);
     assert_eq!(ev.source_id.map(Bdf::from_rid), Some(Bdf::new(1, 0, 0)));
     assert!(ep.is_gone());
@@ -88,7 +88,7 @@ fn fatal_error_triggers_dpc_and_recovery_brings_the_link_back() {
     sim.run(rp.dpc_reset_link(&sim, Some(&ep))).unwrap();
     assert!(!ep.is_gone());
     assert!(rp.link_status().unwrap().active);
-    assert_eq!(rp.dpc_poll(), Ok(None));
+    assert_eq!(rp.take_dpc_irq(), Ok(None));
     // The endpoint came back reset.
     assert_eq!(peek(&sim, ids.slot_nvme, 4, 2), 0);
 }
@@ -123,7 +123,7 @@ fn hotplug_insertion_and_surprise_removal() {
     let mut pfd = false;
     // Insert a card: presence changes.
     sim.with_device(|m, _| m.inject(Fault::Insert(ids.slot_port)));
-    let ev = sp.poll_events(&mut pfd).unwrap();
+    let ev = sp.take_irq(&mut pfd).unwrap();
     assert_ne!(ev.events & 0x0008, 0, "PDC");
     let acts = slot.presence_or_link_change(ev.events, sp.card_present(), sp.link_active());
     assert_eq!(slot.state, SlotState::PowerOn);
@@ -159,11 +159,11 @@ fn hotplug_insertion_and_surprise_removal() {
         bar.start
     );
     // The link event the power-on caused is acknowledged, not acted on.
-    let ev = sp.poll_events(&mut pfd).unwrap();
+    let ev = sp.take_irq(&mut pfd).unwrap();
     let _ = ev;
     // Surprise removal.
     sim.with_device(|m, _| m.inject(Fault::Remove(ids.slot_port)));
-    let ev = sp.poll_events(&mut pfd).unwrap();
+    let ev = sp.irq_handle().take_irq(&mut pfd).unwrap();
     let acts = slot.presence_or_link_change(ev.events, sp.card_present(), sp.link_active());
     assert!(
         acts.iter()
@@ -198,9 +198,9 @@ fn slot_commands_time_out_and_latch_and_link_failures_are_reported() {
         }
     ));
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, l)| l.contains("Timeout on hotplug command"))
+            .any(|l| l.contains("wait CommandCompleted timed out"))
     );
     // No card: the link never comes up and the slot is turned off again.
     let (mut m, ids) = std_model(ModelConfig::default());
@@ -213,13 +213,13 @@ fn slot_commands_time_out_and_latch_and_link_failures_are_reported() {
     let mut pfd = false;
     assert_eq!(
         sim.run(sp.enable_slot(&sim, &mut pfd)),
-        Err(Error::LinkDown)
+        Err(Error::Device(pci::error::Fault::LinkDown))
     );
     assert!(!sp.powered());
     // A power fault during enable.
     sim.with_device(|m, _| m.inject(Fault::Insert(ids.slot_port)));
     pfd = true;
-    let _ = sp.poll_events(&mut pfd);
+    let _ = sp.take_irq(&mut pfd);
     let mut pf = false;
     sim.with_device(|m, _| m.inject(Fault::PowerFault(ids.slot_port)));
     let r = sim.run(sp.enable_slot(&sim, &mut pf));
@@ -240,7 +240,7 @@ fn attention_button_runs_the_state_machine() {
     let mut slot = Slot::new(sp.caps(), occupied);
     let mut pfd = false;
     sim.with_device(|m, _| m.inject(Fault::AttentionButton(ids.slot_port)));
-    let ev = sp.poll_events(&mut pfd).unwrap();
+    let ev = sp.take_irq(&mut pfd).unwrap();
     assert_eq!(ev.events & 1, 1);
     let acts = slot.button_press();
     assert_eq!(slot.state, SlotState::BlinkingOff);
@@ -256,4 +256,59 @@ fn attention_button_runs_the_state_machine() {
     assert_eq!(slot.state, SlotState::Off);
     assert!(!sp.powered());
     assert!(!sp.link_active());
+}
+
+#[test]
+fn a_port_irq_reports_aer_and_dpc_together() {
+    let (sim, ctrl, ids, topo) = std_world();
+    let rp = dev(&ctrl, &topo, Bdf::new(0, 2, 0));
+    let ep = dev(&ctrl, &topo, Bdf::new(1, 0, 0));
+    rp.aer_root_enable().unwrap();
+    rp.dpc_enable().unwrap();
+    ep.aer_enable_reporting().unwrap();
+    // The interrupt context gets its own copy of the stateless handle.
+    let irq = rp;
+    assert!(irq.take_irq().unwrap().is_none());
+    sim.with_device(|m, _| {
+        m.inject(Fault::Aer {
+            func: ids.slot_nvme,
+            correctable: false,
+            bit: 18,
+            fatal: true,
+        });
+    });
+    assert!(sim.irq_asserted());
+    let got = irq.take_irq().unwrap();
+    assert_eq!(got.dpc.map(|e| e.reason), Some(TriggerReason::ErrFatal));
+    let aer = got.aer.expect("root error")[0].unwrap();
+    assert_eq!(aer.severity, Severity::Fatal);
+    assert!(!sim.irq_asserted(), "both acknowledged");
+    // A port with neither service reports nothing and no error.
+    let ep_irq = dev(&ctrl, &topo, Bdf::new(0, 1, 0));
+    assert!(ep_irq.take_irq().unwrap().is_none());
+}
+
+#[test]
+fn the_slot_irq_leaves_command_completion_to_the_command_wait() {
+    let (sim, ctrl, _ids, topo) = std_world();
+    let f = topo.find_bdf(Bdf::new(0, 2, 0)).unwrap();
+    let mut sp = SlotPort::new(ctrl.function(f.bdf), f.pcie.unwrap(), *ctrl.timeouts()).unwrap();
+    let irq = sp.irq_handle();
+    sp.init();
+    sim.run(sp.enable_notification(&sim, false)).unwrap();
+    // A command issued without waiting completes while the interrupt
+    // context runs: it acknowledges nothing the command wait needs.
+    sim.run(sp.set_indicators(&sim, Some(pci::wire::hotplug::Indicator::Blink), None))
+        .unwrap();
+    assert!(sp.command_pending());
+    sim.run(sp.disable_notification(&sim)).unwrap(); // waits out the previous command
+    let mut pfd = false;
+    let ev = irq.take_irq(&mut pfd).unwrap();
+    assert!(!ev.command_completed);
+    sim.run(sp.wait_command(&sim)).unwrap();
+    assert!(
+        !sim.events()
+            .iter()
+            .any(|l| l.contains("CommandCompleted timed out"))
+    );
 }

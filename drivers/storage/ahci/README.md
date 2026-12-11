@@ -18,11 +18,11 @@ with an `ide-hd` on bare-metal aarch64 (`harness/boot-qemu`, scenario
 
 | Implemented | Where |
 |-------------|-------|
-| HBA registers `CAP GHC IS PI VS CCC_CTL CCC_PORTS EM_LOC EM_CTL CAP2 BOHC`, port registers `PxCLB(U) PxFB(U) PxIS PxIE PxCMD PxTFD PxSIG PxSSTS PxSCTL PxSERR PxSACT PxCI PxSNTF PxFBS PxDEVSLP` as `Reg`/`bitfield!` with `ahci.h` names; port blocks at `0x100 + 0x80 * n` | `regs.rs` |
+| HBA registers `CAP GHC IS PI VS CCC_CTL CCC_PORTS EM_LOC EM_CTL CAP2 BOHC`, port registers `PxCLB(U) PxFB(U) PxIS PxIE PxCMD PxTFD PxSIG PxSSTS PxSCTL PxSERR PxSACT PxCI PxSNTF PxFBS PxDEVSLP` in one `hw::regs!` map `AHCI` with `ahci.h` names (port registers as 32-element arrays at `0x100 + 0x80 * n`; `IS`, `PxIS`, `PxIE`, `PxSERR`, `PxSNTF` marked `unordered` for the fence auditor), `bitfield!` types | `regs.rs` |
 | Command header (32 B), command table layout (CFIS 64 B, ACMD 16 B, PRDT at 0x80), PRDT entries with the 4 MiB-1 / even-byte / word-aligned rules; Register H2D FIS (`ata_tf_to_fis`), D2H, PIO Setup and Set Device Bits FIS decoders; received-FIS area offsets; the ATA task file with LBA28/LBA48/NCQ encoding and status/error decoding; signature classification; ATA command builders (IDENTIFY (PACKET) DEVICE, READ/WRITE DMA (EXT), WRITE DMA FUA EXT, READ/WRITE FPDMA QUEUED with tag/FUA/priority, FLUSH CACHE (EXT), SET FEATURES incl. transfer mode and SATA features, READ LOG (DMA) EXT, DATA SET MANAGEMENT/TRIM with the range encoder, SMART READ DATA / RETURN STATUS, power commands); NCQ Command Error log (10h) codec; IDENTIFY DEVICE accessors over `ByteSource` (model/serial/firmware with the ATA byte swap, LBA48 capacity, logical/physical sector size, NCQ depth, every feature bit Linux reads, SATA generation) and a builder for models | `wire/` |
-| `Port`: command list, received-FIS area and command tables as caller-owned `DmaBuffer`s; 32-bit slot mask (`reserve`/`release`), `issue` (FIS + PRDT + header, fence, `PxSACT` then `PxCI`), one-register completion scan (`PxSACT` with NCQ in flight, else `PxCI`) with status from the SDB / D2H / PIO Setup FIS as the protocol dictates, NCQ/non-NCQ exclusivity (`ata_std_qc_defer`), `PRDBC`, `PxIS` read/ack, `ErrorSnapshot`, freeze/thaw, interrupt mask | `port.rs` |
-| `Controller::new` with `ahci_save_initial_config` (CAP/CAP2 quirk overrides, port map masking/forcing, fabrication below AHCI 1.3, saved port caps), `enable_ahci`, BIOS/OS handoff (`BOHC`, AHCI §10.6.3), HBA reset with the 1 s bound and `ahci_restore_initial_config`, `GHC.IE`, `IS` dispatch/ack; `Port::init` (`ahci_port_init` + `ahci_port_resume`), `stop_engine`/`start_engine` (500 ms `CR` wait, drops in-flight slots), `stop_fis_rx`/`start_fis_rx`, `power_up`/`power_down`, `kick_engine` with CLO, `softreset` (`ahci_do_softreset`), `hardreset` (`ahci_do_hardreset` → `sata_link_hardreset` → `sata_link_resume` → `sata_link_debounce` with the three `sata_deb_timing_*` tables, `ata_wait_ready`/`ahci_check_ready`, `0xff` handling, vt8251 follow-up softreset), `reset_link` (`ata_eh_reset`: 10/10/35/5 s budgets, 5 s cool-down, misclassification retry), `postreset`, `exec_internal` (`ata_exec_internal` with the per-command timeout tables and retry escalation), `identify` (`ata_dev_read_id`: ATA/ATAPI fallback, PUIS spin-up, invalid-type check), `configure` (`ata_dev_configure`: device quirks, LBA48, FLUSH EXT, NCQ depth, FPDMA AA, FUA, max sectors incl. bridge/SB600/MAX_SEC limits, TRIM, LPM allowance, SET FEATURES xfer mode), `set_write_cache`, `flush`, `read_log`, `recover_ncq` (`ata_eh_analyze_ncq_error` / `ata_eh_read_log_10h`), `recover_reset`, `Recovery::analyze` (`ahci_error_intr` + `ata_eh_analyze_serror` + `ata_eh_analyze_tf`), `set_lpm` (`ata_eh_set_lpm` → `ahci_set_lpm`, `sata_link_scr_lpm`, DIPM, `ahci_set_aggressive_devslp`), `read_devslp_timing` | `ctrl.rs` |
-| `ahci_pci_tbl` (306 exact-id rows plus the 5 class/subsystem rows) → `ahci_port_info` boards → `AHCI_HFLAG_*` as `flags!` `Quirks`; `ahci_init_one` revision fixups; `ata_dev_quirks` (140 rows) with a pure `glob_match`; `ATA_QUIRK_*` as `flags!` `DevQuirks`; the Intel PCS fixup as a pure function | `quirks.rs` |
+| `Port`: command list, received-FIS area and command tables as caller-owned `DmaBuffer`s; the slot set as an `hw::tags::TagSet` (`reserve`/`release`), `issue` (FIS + PRDT + header, fence, `PxSACT` then `PxCI`), one-register completion scan (`PxSACT` with NCQ in flight, else `PxCI`) with status from the SDB / D2H / PIO Setup FIS as the protocol dictates, NCQ/non-NCQ exclusivity (`ata_std_qc_defer`), `PRDBC`, `PxIS` read/ack, `on_irq` (the port's share of an `Irq`), `ErrorSnapshot`, freeze/thaw, interrupt mask, `into_buffers` | `port.rs` |
+| `Controller::new` with `ahci_save_initial_config` (the CAP/CAP2 quirk overrides as the `CAP_MASKS` table, port map masking/forcing, fabrication below AHCI 1.3, saved port caps), `enable_ahci`, BIOS/OS handoff (`BOHC`, AHCI §10.6.3), HBA reset with the 1 s bound and `ahci_restore_initial_config`, `GHC.IE`; `IrqHandle::take_irq` (`ahci_single_level_irq_intr`: `IS` and every interrupting `PxIS` read and acknowledged, `IS` last, into a plain `Irq`); `Port::init` (`ahci_port_init` + `ahci_port_resume`), `stop_engine`/`start_engine` (500 ms `CR` wait, drops in-flight slots), `stop_fis_rx`/`start_fis_rx`, `power_up`/`power_down`, `kick_engine` with CLO, `softreset` (`ahci_do_softreset`), `hardreset` (`ahci_do_hardreset` → `sata_link_hardreset` → `sata_link_resume` → `sata_link_debounce` with the three `sata_deb_timing_*` tables, `ata_wait_ready`/`ahci_check_ready`, `0xff` handling, vt8251 follow-up softreset), `reset_link` (`ata_eh_reset`: 10/10/35/5 s budgets, 5 s cool-down, misclassification retry), `postreset`, `exec_internal` (`ata_exec_internal` with the per-command timeout tables and retry escalation), `identify` (`ata_dev_read_id`: ATA/ATAPI fallback, PUIS spin-up, invalid-type check), `configure` (`ata_dev_configure`: device quirks, LBA48, FLUSH EXT, NCQ depth, FPDMA AA, FUA, max sectors incl. bridge/SB600/MAX_SEC limits, TRIM, LPM allowance, SET FEATURES xfer mode), `set_write_cache`, `flush`, `read_log`, `recover_ncq` (`ata_eh_analyze_ncq_error` / `ata_eh_read_log_10h`), `recover_reset`, `Recovery::analyze` (`ahci_error_intr` + `ata_eh_analyze_serror` + `ata_eh_analyze_tf`), `set_lpm` (`ata_eh_set_lpm` → `ahci_set_lpm`, `sata_link_scr_lpm`, DIPM, `ahci_set_aggressive_devslp`), `read_devslp_timing` | `ctrl.rs` |
+| `ahci_pci_tbl` (306 exact-id rows plus the 5 class/subsystem rows, keyed on `hw::PciKey`) → `ahci_port_info` boards → `AHCI_HFLAG_*` as `flags!` `Quirks`; `ahci_init_one` revision fixups; `ata_dev_quirks` (140 rows) with a pure `glob_match`; `ATA_QUIRK_*` as `flags!` `DevQuirks`; the Intel PCS fixup as a pure function; `CAP_MASKS` (`ahci_save_initial_config`'s ten capability fixups as rows) and `mask_caps` | `quirks.rs` |
 
 ### Linux files covered
 
@@ -40,12 +40,14 @@ with an `ide-hd` on bare-metal aarch64 (`harness/boot-qemu`, scenario
 
 ```text
 src/lib.rs        crate docs: layers, ownership, the concurrency contract, kernel wiring
-src/regs.rs       register map (`Reg` consts, `bitfield!` types), port block arithmetic
+src/regs.rs       register map (`hw::regs!` map `AHCI`, `bitfield!` types), port block arithmetic
 src/wire/         taskfile.rs fis.rs cmd.rs ata.rs identify.rs (pure codec, usable alone)
+src/error.rs      hw::errors! vocabulary (Wait, Invalid, Unsupported, Fault), IssueError
 src/port.rs       Port, Completions, PortLayout, PortConfig, ErrorSnapshot (sync, #[inline]); Segment is hw::Segment
-src/ctrl.rs       Controller, Config, Timeouts, DebounceTiming, the Port control-path impl,
-                  DeviceConfig, Recovery, LpmPolicy (async)
-src/quirks.rs     Quirks / DevQuirks (hw::flags!), ahci_pci_tbl (pci_row, board_for), boards, __ata_dev_quirks, glob_match
+src/ctrl.rs       Controller, Config, Timeouts, Retries, Debounce(Timing), IrqHandle, Irq, the Port
+                  control-path impl, DeviceConfig, Recovery, LpmPolicy (async)
+src/quirks.rs     Quirks / DevQuirks (hw::flags!), ahci_pci_tbl (pci_row, board_for), boards, CAP_MASKS,
+                  __ata_dev_quirks, glob_match
 src/proofs.rs     Kani harnesses (cfg(kani))
 tests/            scenario tests against pure-ahci-model through pure-sim
 benches/          criterion data-path benchmark against hw::NopHal + ArrayMmio
@@ -57,17 +59,23 @@ Values the caller owns separately, each `&mut self` on mutation:
 Controller<M: Mmio>           one per HBA; owns the ABAR handle, CAP/CAP2/VS/PI as fixed up, saved regs, Config
   ├─ enable_ahci / bios_handoff / reset                     async, &self
   ├─ enable_interrupts / disable_interrupts                 GHC.IE
-  ├─ irq_status / pending_ports / ack_irq                   IS
+  ├─ irq_status                                            IS (a peek)
+  ├─ irq_handle() -> IrqHandle<M>                           for the interrupt context
   └─ port_config(n) -> PortConfig                           what a Port must be built with
 
-Port<H: Hal>                  one per port; owns the command list, FIS area, command tables, slot masks
-  data path (sync):
-  ├─ reserve / release / abort_all                          32-bit slot mask
+IrqHandle<M: Mmio>            Clone; the ABAR and the port map, no driver state, no hal
+  └─ take_irq() -> Irq                                      IS + each PxIS, read and acknowledged
+
+Port<M: Mmio, D: DmaBuffer>   one per port; owns the command list, FIS area, command tables, slot set
+  data path (sync, B: Barrier):
+  ├─ reserve / release / abort_all                          hw::tags::TagSet
   ├─ issue(&hal, slot, &Command, &[Segment])                FIS + PRDT + header, fence, PxSACT, PxCI
   ├─ has_completions / done_mask                            one 32-bit load
   ├─ completions(&hal)                                      iterator of Completion { slot, status, error }
-  └─ irq_status / ack_irq / error_snapshot / freeze / thaw
-  control path (async, &mut self):
+  ├─ on_irq(PortIrq) -> Option<ErrorSnapshot>               the port's share of an Irq
+  ├─ irq_status / ack_irq / error_snapshot / freeze / thaw
+  └─ into_buffers() -> (cmd_list, rx_fis, cmd_tables)
+  control path (async, &mut self, H: Sleep + Barrier + Diag or less):
   ├─ init / stop_engine / start_engine / kick_engine / power_up
   ├─ softreset / hardreset / reset_link / postreset
   ├─ exec_internal / identify / configure / flush / read_log / set_write_cache
@@ -87,8 +95,9 @@ except for the idempotent `GHC.IE` and `IS` writes. Fences are the driver's:
 between the register read and the FIS-area read. Full wiring in the crate docs
 (`src/lib.rs`).
 
-Slot allocation: the driver manages the 32-bit mask (`reserve` hands out the
-lowest free slot, the completion iterator releases it). The caller keeps its
+Slot allocation: the driver manages the slot set, an `hw::tags::TagSet`
+(`reserve` hands out the lowest free slot, the completion iterator releases
+it). The caller keeps its
 tag → request table, as blk-mq does; the NCQ tag is the slot, written into
 the FIS by `issue`.
 
@@ -99,19 +108,20 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 
 | Component | Tier | Evidence |
 |-----------|------|----------|
-| `regs` (layouts, port block arithmetic) | T3 | unit tests against `ahci.h` values; Kani `port_base_and_slot_mask` |
+| `regs` (layouts, port block arithmetic, the `AHCI` map) | T3 | unit tests against `ahci.h` values and `regmap::lookup` naming `PORT_CMD_ISSUE[2]`; Kani `port_base_and_slot_mask` (window base, array rows, `TagSet::with_count`) |
 | `wire::taskfile` (LBA28/LBA48/NCQ encoding, status/error, signatures) | T3 | proptest round trips; Kani `taskfile_lba48_roundtrip`, `taskfile_lba28_roundtrip`, `taskfile_ncq_roundtrip`, `signature_classes` (exhaustive) |
 | `wire::fis` (H2D/D2H/PIO Setup/SDB) | T3 | proptest; Kani `h2d_fis_roundtrip` (`ata_tf_to_fis`∘`ata_tf_from_fis` = id over all 13 bytes + aux), `d2h_fis_roundtrip`, `sdb_fis_roundtrip` |
 | `wire::cmd` (header, PRDT rules) | T3 | proptest; Kani `cmd_header_roundtrip`, `prdt_entry_rules` (accept exactly even 2..=4 MiB on even addresses, DBC = len-1) |
 | `wire::ata` (builders, TRIM ranges, NCQ error log) | T3 | proptest (range cover, builder decode); Kani `rw_dma_builder` (LBA28 chosen iff `lba_28_ok`), `trim_range_roundtrip`, `ncq_error_log_roundtrip` (512-byte checksum) |
 | `wire::identify` | T1 | proptest string/capacity round trips through the builder; unit tests per `ata_id_*` rule |
-| `quirks` (tables, `glob_match`) | T3 | table lookups incl. revision fixups and class rows, 154-case glob semantics, proptest against a reference matcher; Kani `glob_literal_and_star` |
-| `port` (slots, issue, completion scan) | T1 | unit tests over `ArrayMmio`/`HostDma`: header/FIS/PRDT bytes, SACT-before-CI, out-of-order NCQ release, PIO Setup vs D2H status, protocol mix, freeze/thaw; Miri-compatible (no `unsafe`) |
-| `ctrl` (bring-up, reset, identify, configure, recovery, LPM) | T2 | 16 bring-up + 11 fault + 11 I/O scenario tests against the model: Linux register ordering (AE → HR → CAP/PI restore; FRE off → SERR → IS; CLBU/CLB/FBU/FB → FRE → ST; ST off → DET=1 → DET=0 → ST on), BIOS handoff variants, HBA reset timeout, vanished HBA, empty port, never-ready device through all four reset budgets, slow spin-up covered by the third budget, staggered spin-up, PUIS re-identify, device and HBA quirks reaching `DeviceConfig`, NCQ error → log 10h with the right tag and retry mask, interface/host-bus error → hard reset, disconnect → `LinkLost`, hotplug → re-probe, dropped completion → 5/10/30-style timeout escalation, device error on an internal command, softreset, LPM register programming and DIPM, DevSlp timing |
-| `io` (data path) | T2 | DMA LBA28/LBA48/FUA round trips, PIO IDENTIFY via the data path, all 32 NCQ tags with reverse-order completion in one SDB FIS, FLUSH, TRIM zeroing, multi-segment PRDT + `PRDBC`, interrupt latching (`PxIS` → `IS`, frozen ports), 4 KiB-sector and LBA28-only disks, SMART; plus `prop_io`: random NCQ/DMA write/read/TRIM/FLUSH sequences vs a shadow disk |
+| `quirks` (tables, `glob_match`) | T3 | table lookups incl. revision fixups and class rows, 154-case glob semantics, proptest against a reference matcher; `CAP_MASKS` proptest and Kani `cap_masks_match_linux_chain` against Linux's if-chain for every `CAP`/`CAP2`/quirk set; Kani `glob_literal_and_star` |
+| `port` (slots, issue, completion scan) | T1 | unit tests over `ArrayMmio`/`HostDma`: header/FIS/PRDT bytes, SACT-before-CI, out-of-order NCQ release, PIO Setup vs D2H status, protocol mix, freeze/thaw, `into_buffers`; the slot set is `hw::tags::TagSet` (Kani-proved in `hw`); Miri-compatible (no `unsafe`) |
+| `ctrl` (bring-up, reset, identify, configure, recovery, LPM, IRQ handle) | T2 | 17 bring-up + 11 fault + 12 I/O scenario tests against the model: Linux register ordering (AE → HR → CAP/PI restore; FRE off → SERR → IS; CLBU/CLB/FBU/FB → FRE → ST; ST off → DET=1 → DET=0 → ST on), BIOS handoff variants, HBA reset timeout, vanished HBA, empty port, never-ready device through all four reset budgets, slow spin-up covered by the third budget, staggered spin-up, PUIS re-identify, device and HBA quirks reaching `DeviceConfig`, NCQ error → log 10h with the right tag and retry mask, interface/host-bus error → hard reset, disconnect → `LinkLost`, hotplug → re-probe, dropped completion → 5/10/30-style timeout escalation (one `Event::Waited` per attempt), device error on an internal command, softreset, LPM register programming and DIPM, DevSlp timing, the control futures `Send` over a `Sync` ABAR, an error interrupt through `IrqHandle::take_irq` → `Port::on_irq` → `Recovery::LinkLost` |
+| `io` (data path) | T2 | DMA LBA28/LBA48/FUA round trips, PIO IDENTIFY via the data path, all 32 NCQ tags with reverse-order completion in one SDB FIS, FLUSH, TRIM zeroing, multi-segment PRDT + `PRDBC`, interrupt latching (`PxIS` → `IS`, `take_irq` acknowledging both, frozen ports), 4 KiB-sector and LBA28-only disks, SMART; plus `prop_io`: random NCQ/DMA write/read/TRIM/FLUSH sequences vs a shadow disk |
 | whole stack | T2+ | runs under `wasmtime` (`ahci_wasm_demo`) and against QEMU's `ich9-ahci` + `ide-hd` on bare-metal aarch64 (`boot-qemu`, `ahci_ncq_roundtrip`) |
 
-* Kani: `scripts/kani.sh -p pure-ahci` → 14 harnesses, 14 verified, 0 failures.
+* Kani: `scripts/kani.sh -p pure-ahci` → 15 harnesses, 15 verified, 0 failures.
+* Tests: 98 (54 unit, 17 + 11 + 12 scenario, 1 property scenario, 3 model).
 * T4 (register-trace equivalence with Linux) is not claimed. The scenario tests
   assert the Linux *ordering* of the sequences above, but no Linux trace was
   captured to diff against.
@@ -136,17 +146,32 @@ the two 32-bit register stores. The two bounds checks present belong to the
 bench `Hal` (`Vec` indexing in `HostDma`, array indexing in `ArrayMmio`); a
 kernel `Hal` over raw volatile pointers has none.
 
+### Control futures
+
+Sizes of the main control futures (`size_of_val`, x86_64, debug build, over
+a `Sync` ABAR and `HostDma`), for an embedder that pins them in statics;
+all are `Send` when `M: Sync` and `D: Send`:
+
+| Future | Bytes |
+|--------|-------|
+| `Controller::reset` | 392 |
+| `Port::init` | 456 |
+| `Port::reset_link` | 1104 |
+| `Port::identify` | 896 |
+| `Port::recover_ncq` | 856 |
+
 ## Integrating
 
 Implement `hw::Mmio` over ABAR (BAR5 on PCI; 32-bit volatile accesses),
 `hw::DmaBuffer` over coherent memory with a known bus address, and
-`hw::Hal` (monotonic clock, sleep, barriers, optional logging). Then:
+`hw::{Sleep, Barrier, Diag}` (monotonic clock, sleep, barriers, optional
+logging and events). Then:
 
-1. Look up the board: `Config::for_pci_config(&pci_config)` (or
-   `Config::for_pci(&PciIdentity { id, class, subsystem_vendor,
-   subsystem_device, revision })`; `quirks::board_for` is the table
-   underneath; `None` if Linux's `ahci` would not bind).
-   Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests. Honour the quirks
+1. Look up the board: `Config::for_pci(PciKey::read_from(&pci_config))`
+   (`quirks::board_for` is the table underneath, matching on id, class,
+   subsystem and revision; `None` if Linux's `ahci` would not bind).
+   Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests; the retry
+   counts are `cfg.retries` (`Retries::LINUX`). Honour the quirks
    the driver only reports: `NO_MSI`/`MULTI_MSI` (interrupt setup),
    `BIT32_ONLY`/`BIT43_ONLY` (DMA mask), `INTEL_PCS_QUIRK` (write
    `quirks::intel_pcs::fixup(pcs, ctrl.port_map())` to config offset 0x92
@@ -161,10 +186,13 @@ Implement `hw::Mmio` over ABAR (BAR5 on PCI; 32-bit volatile accesses),
    `trim*`) to shape the block layer's view.
 4. Per I/O: `reserve`, build a `wire::ata` command, map the payload into
    `Segment`s (word aligned, even lengths, at most 4 MiB each, at most
-   `max_segments()` of them), `issue`. Reap from the port's IRQ handler or a
-   poll loop with `completions`; `ack_irq` the port then `Controller::ack_irq`.
-5. Enforce `Timeouts::io` yourself (the data path never waits). On expiry or
-   an error interrupt, take `error_snapshot`, decide with `Recovery::analyze`,
+   `max_segments()` of them), `issue`. In the interrupt handler call
+   `IrqHandle::take_irq` (from `ctrl.irq_handle()`); give each port's owner
+   `irq.port(n)` for `Port::on_irq` and drain `completions`, or poll
+   `completions` in a loop.
+5. Enforce `Timeouts::io` yourself (the data path never waits). On expiry
+   take `error_snapshot` (on an error interrupt `on_irq` returns it), decide
+   with `Recovery::analyze`,
    and run `stop_engine`/`start_engine`, `recover_ncq` or `recover_reset`
    from the control task; retry the slots those return.
 6. LPM: `set_lpm` with the policy, `LpmHints { hipm }` and the device's
@@ -200,5 +228,8 @@ Avoton port bounce), and the I/O timeout timer.
   decoded as capability bits only (`read_devslp_timing` shows the log page
   path).
 * Internal commands (`exec_internal`) poll at `Timeouts::cmd_poll` unless the
-  caller's `Hal::sleep` is woken by the port interrupt.
+  caller's `Sleep::sleep` is woken by the port interrupt.
+* No `hw::staged!` lifecycle state: the HBA has none the driver tracks,
+  and a port's engine and freeze flags mirror `PxCMD.ST` and `PxIE`
+  rather than a lifecycle, so no `Event::Entered` is reported.
 * T4 trace equivalence against a captured Linux register trace is not done.

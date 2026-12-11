@@ -6,7 +6,7 @@
 //! |------|-------|
 //! | [`Tis::new`] | nothing (reads happen in `init`) |
 //! | [`Tis::init`] | `tpm_tis_core_init` up to `tpm2_probe`: `TPM_DID_VID`, vendor flags, `wait_startup`, `TPM_INT_ENABLE`/`TPM_INTF_CAPS`, the interrupt mask written with `GLOBAL_INT_ENABLE` clear, `TPM_RID` |
-//! | [`Tis::after_probe`] | `probe_itpm` |
+//! | [`Tis::after_identify`] | `probe_itpm` |
 //! | [`Tis::request_locality`], [`relinquish_locality`](Tis::relinquish_locality) | `__tpm_tis_request_locality` / `__tpm_tis_relinquish_locality` |
 //! | [`Tis::status`], [`ready`](Tis::ready) | `tpm_tis_status`, `tpm_tis_ready` |
 //! | [`Tis::burst_count`] | `get_burstcount` |
@@ -20,11 +20,10 @@
 
 use core::time::Duration;
 
-use hw::wait::{wait_bit, wait_for};
-use hw::{Hal, Mmio, log};
+use hw::{Barrier, Bound, Diag, Mmio, Sleep, log, wait};
 
-use crate::ctrl::{Interface, Kind, Timeouts};
-use crate::error::{BadResponse, Error, Invalid, Io, Result, Wait};
+use crate::ctrl::{Config, Interface, Kind};
+use crate::error::{BadResponse, Error, Fault, Invalid, Io, Result, Wait};
 use crate::quirks::{self, DidVid, TisFlags};
 use crate::regs::{self, Access, IntEnable, IntfCaps, IntfId, Sts, Sts8};
 use crate::wire::header::{HEADER_SIZE, Header};
@@ -51,13 +50,20 @@ pub struct Tis<M: Mmio> {
     /// `priv->locality`: the locality the status and FIFO registers are
     /// addressed through.
     locality: u8,
+    /// Flags the caller forced (the `itpm` module parameter).
+    forced: TisFlags,
+    /// The flags in force: `forced` plus the `TPM_DID_VID` table, resolved
+    /// once by `init` and not changed after.
     flags: TisFlags,
+    /// `probe_itpm` found an iTPM that needs `ITPM_WORKAROUND`: observed,
+    /// not configured.
+    itpm_detected: bool,
     info: TisInfo,
     /// `TPM_CHIP_FLAG_TPM2`: picks timeout A over D for the burst count.
     tpm2: bool,
-    /// `priv->timeout_min/max`.
-    poll: (Duration, Duration),
-    retries: u32,
+    /// `priv->timeout_max` when a vendor quirk sets it (Atmel 1.2);
+    /// otherwise `Timeouts::stat_poll`.
+    poll: Option<Duration>,
 }
 
 impl<M: Mmio> Tis<M> {
@@ -67,7 +73,9 @@ impl<M: Mmio> Tis<M> {
         Self {
             regs,
             locality: 0,
+            forced: TisFlags::NONE,
             flags: TisFlags::NONE,
+            itpm_detected: false,
             info: TisInfo {
                 did_vid: DidVid(0),
                 rid: 0,
@@ -76,14 +84,14 @@ impl<M: Mmio> Tis<M> {
                 int_mask: IntEnable(0),
             },
             tpm2: false,
-            poll: (Duration::from_micros(100), Duration::from_micros(500)),
-            retries: crate::ctrl::RETRY,
+            poll: None,
         }
     }
     /// [`new`](Self::new) with flags set from the start (the `itpm` module
     /// parameter: `TPM_TIS_ITPM_WORKAROUND`).
     #[must_use]
     pub const fn with_flags(mut self, flags: TisFlags) -> Self {
+        self.forced = flags;
         self.flags = flags;
         self
     }
@@ -93,11 +101,27 @@ impl<M: Mmio> Tis<M> {
     pub const fn regs(&self) -> &M {
         &self.regs
     }
-    /// The flags in force.
+    /// The flags in force (forced plus the vendor table).
     #[inline]
     #[must_use]
     pub const fn flags(&self) -> TisFlags {
         self.flags
+    }
+    /// Did `probe_itpm` detect an iTPM (`ITPM_WORKAROUND` on at run time)?
+    #[inline]
+    #[must_use]
+    pub const fn itpm_detected(&self) -> bool {
+        self.itpm_detected
+    }
+    /// Is the iTPM workaround in effect, forced or detected?
+    #[inline]
+    fn itpm(&self) -> bool {
+        self.itpm_detected || self.flags.contains(TisFlags::ITPM_WORKAROUND)
+    }
+    /// The status poll interval (`priv->timeout_max`).
+    #[inline]
+    fn stat_poll(&self, cfg: &Config) -> Duration {
+        self.poll.unwrap_or(cfg.timeouts.stat_poll)
     }
     /// What `init` found.
     #[inline]
@@ -188,93 +212,111 @@ impl<M: Mmio> Tis<M> {
     // -- waits --------------------------------------------------------------
 
     /// `wait_startup`: `TPM_ACCESS(l).tpmRegValidSts` within timeout A.
-    pub async fn wait_startup<H: Hal>(&self, hal: &H, t: &Timeouts, l: u8) -> Result<()> {
-        wait_bit(
+    pub async fn wait_startup<H: Sleep + Diag>(&self, hal: &H, cfg: &Config, l: u8) -> Result<()> {
+        let bound = Bound::new(cfg.timeouts.timeout_a, cfg.timeouts.startup_poll);
+        let access = regs::tpm_access(l);
+        wait::bit(
             hal,
+            Wait::AccessValid,
             &self.regs,
-            regs::tpm_access(l),
+            access,
             Access::VALID,
             true,
-            t.timeout_a,
-            t.startup_poll,
+            bound,
         )
-        .await
-        .map(|_| ())
-        .map_err(|e| Error::from_wait(Wait::AccessValid, e))
+        .await?;
+        Ok(())
     }
 
     /// `wait_for_tpm_stat` without interrupts: poll the status byte every
-    /// `timeout_max` until `mask` is set, for `timeout`. With
-    /// `check_cancel`, a cancelled command is `Error::Canceled`.
-    async fn wait_for_stat<H: Hal>(
+    /// `timeout_max` until `mask` is set, for `limit`. With
+    /// `check_cancel`, a cancelled command is `Error::Device(Fault::Canceled)`.
+    async fn wait_for_stat<H: Sleep + Diag>(
         &self,
         hal: &H,
+        cfg: &Config,
         mask: u8,
-        timeout: Duration,
+        limit: Duration,
         what: Wait,
         check_cancel: bool,
     ) -> Result<()> {
-        let probe = || {
+        let bound = Bound::new(limit, self.stat_poll(cfg));
+        wait::until(hal, what, bound, || {
             let raw: Sts8 = self.regs.read(regs::tpm_sts8(self.locality));
             if raw.is_all_ones() && self.is_gone() {
-                return Some(Err(Error::ControllerGone));
+                return Some(Err(Error::Gone));
             }
             let status = raw.filtered();
             if status & mask == mask {
                 return Some(Ok(()));
             }
             if check_cancel && self.req_canceled(status) {
-                return Some(Err(Error::Canceled));
+                return Some(Err(Fault::Canceled.into()));
             }
             None
-        };
-        match wait_for(hal, timeout, self.poll.1, probe).await {
-            Ok(r) => r,
-            Err(timeout) => Err(Error::timed_out(what, timeout)),
-        }
+        })
+        .await?
     }
 
     /// `get_burstcount`: a non-zero burst count within timeout A (TPM 2.0)
     /// or D (TPM 1.2), polled every `TPM_TIMEOUT_USECS_MAX`.
-    pub async fn burst_count<H: Hal>(&self, hal: &H, t: &Timeouts) -> Result<u16> {
-        let bound = if self.tpm2 { t.timeout_a } else { t.timeout_d };
-        let probe = || {
-            let s: Sts = self.regs.read(regs::tpm_sts(self.locality));
-            if s.is_all_ones() {
-                return Some(Err(Error::ControllerGone));
-            }
-            let n = s.burst_count();
-            (n != 0).then_some(Ok(n))
+    pub async fn burst_count<H: Sleep + Diag>(&self, hal: &H, cfg: &Config) -> Result<u16> {
+        let t = &cfg.timeouts;
+        let limit = if self.tpm2 {
+            cfg.timeouts.timeout_a
+        } else {
+            cfg.timeouts.timeout_d
         };
-        match wait_for(hal, bound, t.stat_poll_max, probe).await {
-            Ok(r) => r,
-            Err(timeout) => Err(Error::timed_out(Wait::BurstCount, timeout)),
-        }
+        wait::until(
+            hal,
+            Wait::BurstCount,
+            Bound::new(limit, t.stat_poll),
+            || {
+                let s: Sts = self.regs.read(regs::tpm_sts(self.locality));
+                if s.is_all_ones() {
+                    return Some(Err(Error::Gone));
+                }
+                let n = s.burst_count();
+                (n != 0).then_some(Ok(n))
+            },
+        )
+        .await?
     }
 
     /// `tpm_tis_send_data`: the command bytes into the FIFO under the
     /// burst count, checking `dataExpect` the way Linux does (unless
     /// `ITPM_WORKAROUND`). Does not write `GO`. On any error the TPM is
     /// returned to ready.
-    pub async fn send_data<H: Hal>(&self, hal: &H, t: &Timeouts, buf: &[u8]) -> Result<()> {
-        let r = self.send_data_inner(hal, t, buf).await;
+    pub async fn send_data<H: Sleep + Diag>(
+        &self,
+        hal: &H,
+        cfg: &Config,
+        buf: &[u8],
+    ) -> Result<()> {
+        let r = self.send_data_inner(hal, cfg, buf).await;
         if r.is_err() {
             self.ready();
         }
         r
     }
 
-    async fn send_data_inner<H: Hal>(&self, hal: &H, t: &Timeouts, buf: &[u8]) -> Result<()> {
+    async fn send_data_inner<H: Sleep + Diag>(
+        &self,
+        hal: &H,
+        cfg: &Config,
+        buf: &[u8],
+    ) -> Result<()> {
         if buf.is_empty() {
             return Err(Invalid::CommandLength(0).into());
         }
-        let itpm = self.flags.contains(TisFlags::ITPM_WORKAROUND);
+        let itpm = self.itpm();
         if self.status() & Sts8::COMMAND_READY.mask() == 0 {
             self.ready();
             self.wait_for_stat(
                 hal,
+                cfg,
                 Sts8::COMMAND_READY.mask(),
-                t.timeout_b,
+                cfg.timeouts.timeout_b,
                 Wait::CommandReady,
                 false,
             )
@@ -283,16 +325,16 @@ impl<M: Mmio> Tis<M> {
         let len = buf.len();
         let mut count = 0usize;
         while count < len - 1 {
-            let burst = usize::from(self.burst_count(hal, t).await?);
+            let burst = usize::from(self.burst_count(hal, cfg).await?);
             let n = burst.min(len - count - 1);
             self.write_fifo(&buf[count..count + n]);
             count += n;
-            self.wait_sts_valid(hal, t).await?;
+            self.wait_sts_valid(hal, cfg).await?;
             if !itpm && self.status() & Sts8::DATA_EXPECT.mask() == 0 {
                 log!(
                     hal,
                     Error,
-                    "tpm: TPM_STS_DATA_EXPECT should be set. sts = {:#010x}",
+                    "TPM_STS_DATA_EXPECT should be set. sts = {:#010x}",
                     self.status()
                 );
                 return Err(Io::DataExpectClear.into());
@@ -300,12 +342,12 @@ impl<M: Mmio> Tis<M> {
         }
         // Write the last byte.
         self.write_fifo(&buf[count..=count]);
-        self.wait_sts_valid(hal, t).await?;
+        self.wait_sts_valid(hal, cfg).await?;
         if !itpm && self.status() & Sts8::DATA_EXPECT.mask() != 0 {
             log!(
                 hal,
                 Error,
-                "tpm: TPM_STS_DATA_EXPECT should be unset. sts = {:#010x}",
+                "TPM_STS_DATA_EXPECT should be unset. sts = {:#010x}",
                 self.status()
             );
             return Err(Io::DataExpectSet.into());
@@ -316,15 +358,22 @@ impl<M: Mmio> Tis<M> {
     /// `stsValid` within timeout C; on Infineon (`STATUS_VALID_RETRY`) a
     /// timeout is the retryable `-EAGAIN`, reported as `Io::RetriesExhausted`
     /// only once the retries run out in [`send`](Self::send).
-    async fn wait_sts_valid<H: Hal>(&self, hal: &H, t: &Timeouts) -> Result<()> {
-        self.wait_for_stat(hal, Sts8::VALID.mask(), t.timeout_c, Wait::StsValid, false)
-            .await
+    async fn wait_sts_valid<H: Sleep + Diag>(&self, hal: &H, cfg: &Config) -> Result<()> {
+        self.wait_for_stat(
+            hal,
+            cfg,
+            Sts8::VALID.mask(),
+            cfg.timeouts.timeout_c,
+            Wait::StsValid,
+            false,
+        )
+        .await
     }
 
     /// Is `e` what `tpm_tis_send_main` retries (`-EAGAIN`, `-EIO`)?
     fn send_retryable(&self, e: &Error) -> bool {
         match e {
-            Error::Io(Io::DataExpectClear | Io::DataExpectSet) => true,
+            Error::Device(Fault::Io(Io::DataExpectClear | Io::DataExpectSet)) => true,
             Error::Timeout {
                 waiting_for: Wait::StsValid,
                 ..
@@ -335,18 +384,24 @@ impl<M: Mmio> Tis<M> {
 
     /// `recv_data`: `count` response bytes out of the FIFO under the burst
     /// count, each chunk after `dataAvail | stsValid` within timeout C.
-    async fn recv_data<H: Hal>(&self, hal: &H, t: &Timeouts, buf: &mut [u8]) -> Result<()> {
+    async fn recv_data<H: Sleep + Diag>(
+        &self,
+        hal: &H,
+        cfg: &Config,
+        buf: &mut [u8],
+    ) -> Result<()> {
         let mut size = 0usize;
         while size < buf.len() {
             self.wait_for_stat(
                 hal,
+                cfg,
                 Sts8::DATA_AVAIL.mask() | Sts8::VALID.mask(),
-                t.timeout_c,
+                cfg.timeouts.timeout_c,
                 Wait::DataAvail,
                 true,
             )
             .await?;
-            let burst = usize::from(self.burst_count(hal, t).await?);
+            let burst = usize::from(self.burst_count(hal, cfg).await?);
             let n = burst.min(buf.len() - size);
             self.read_fifo(&mut buf[size..size + n]);
             size += n;
@@ -356,8 +411,13 @@ impl<M: Mmio> Tis<M> {
 
     /// `tpm_tis_try_recv`: header, length check, body, then `stsValid`
     /// with no `dataAvail` left.
-    async fn try_recv<H: Hal>(&self, hal: &H, t: &Timeouts, buf: &mut [u8]) -> Result<usize> {
-        self.recv_data(hal, t, &mut buf[..HEADER_SIZE]).await?;
+    async fn try_recv<H: Sleep + Diag>(
+        &self,
+        hal: &H,
+        cfg: &Config,
+        buf: &mut [u8],
+    ) -> Result<usize> {
+        self.recv_data(hal, cfg, &mut buf[..HEADER_SIZE]).await?;
         let expected = Header::parse(buf).ok_or(BadResponse::ShortHeader)?.length;
         if expected as usize > buf.len() || (expected as usize) < HEADER_SIZE {
             return Err(BadResponse::BadLength {
@@ -366,11 +426,11 @@ impl<M: Mmio> Tis<M> {
             }
             .into());
         }
-        self.recv_data(hal, t, &mut buf[HEADER_SIZE..expected as usize])
+        self.recv_data(hal, cfg, &mut buf[HEADER_SIZE..expected as usize])
             .await?;
-        self.wait_sts_valid(hal, t).await?;
+        self.wait_sts_valid(hal, cfg).await?;
         if self.status() & Sts8::DATA_AVAIL.mask() != 0 {
-            log!(hal, Error, "tpm: Error left over data");
+            log!(hal, Error, "Error left over data");
             return Err(Io::LeftoverData.into());
         }
         Ok(expected as usize)
@@ -403,31 +463,26 @@ impl<M: Mmio> Interface for Tis<M> {
     }
 
     /// `tpm_tis_core_init` before `tpm2_probe`.
-    async fn init<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
+    async fn init<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         let did_vid = DidVid(self.regs.read(regs::tpm_did_vid(0)));
         if did_vid.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         self.info.did_vid = did_vid;
-        self.flags |= quirks::tis_flags(did_vid);
-        self.poll = quirks::atml_stat_poll_range(did_vid, self.tpm2)
-            .unwrap_or((t.stat_poll_min, t.stat_poll_max));
-        self.wait_startup(hal, t, 0).await?;
+        // The vendor table is keyed on what identify read: resolved here, once.
+        self.flags = self.forced | quirks::tis_flags(did_vid);
+        self.poll = quirks::atml_stat_poll_range(did_vid, self.tpm2).map(|(_, max)| max);
+        self.wait_startup(hal, cfg, 0).await?;
         // "Take control of the TPM's interrupt hardware and shut it off."
         let intmask: IntEnable = self.regs.read(regs::tpm_int_enable(self.locality));
         let intfcaps: IntfCaps = self.regs.read(regs::tpm_intf_caps(self.locality));
-        log!(
-            hal,
-            Debug,
-            "tpm: TPM interface capabilities ({:#x})",
-            intfcaps.0
-        );
+        log!(hal, Debug, "TPM interface capabilities ({:#x})", intfcaps.0);
         let intmask =
             IntEnable(intmask.0 | intfcaps.int_mask().0).without(IntEnable::GLOBAL_INT_ENABLE);
-        self.request_locality(hal, t, 0).await?;
+        self.request_locality(hal, cfg, 0).await?;
         self.regs
             .write(regs::tpm_int_enable(self.locality), intmask);
-        self.relinquish_locality(hal, t, 0).await?;
+        self.relinquish_locality(hal, cfg, 0).await?;
         self.info.intf_caps = intfcaps;
         self.info.int_mask = intmask;
         self.info.intf_id = self.regs.read(regs::tpm_intf_id(0));
@@ -435,7 +490,7 @@ impl<M: Mmio> Interface for Tis<M> {
         log!(
             hal,
             Info,
-            "tpm: TPM ({did_vid}, rev-id {}) {:?}",
+            "TPM ({did_vid}, rev-id {}) {:?}",
             self.info.rid,
             intfcaps.interface_version()
         );
@@ -445,35 +500,44 @@ impl<M: Mmio> Interface for Tis<M> {
     /// `probe_itpm`: on an Intel chip, send (without `GO`) a TPM 1.2
     /// `GetTicks`; if the `dataExpect` checks fail, set
     /// `ITPM_WORKAROUND` and try again.
-    async fn after_probe<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
+    async fn after_identify<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+    ) -> Result<()> {
         self.tpm2 = true;
-        if self.flags.contains(TisFlags::ITPM_WORKAROUND) {
+        if self.itpm() {
             return Ok(());
         }
         if self.info.did_vid.vendor() != regs::vid::INTEL {
             return Ok(());
         }
-        self.request_locality(hal, t, 0).await?;
+        self.request_locality(hal, cfg, 0).await?;
         let cmd = crate::wire::cmd::CMD_GETTICKS;
-        let mut r = self.send_data(hal, t, &cmd).await;
+        let mut r = self.send_data(hal, cfg, &cmd).await;
         if r.is_err() {
             self.ready();
-            self.flags |= TisFlags::ITPM_WORKAROUND;
-            r = self.send_data(hal, t, &cmd).await;
+            self.itpm_detected = true;
+            r = self.send_data(hal, cfg, &cmd).await;
             if r.is_ok() {
-                log!(hal, Info, "tpm: Detected an iTPM.");
+                log!(hal, Info, "Detected an iTPM.");
             } else {
-                self.flags = self.flags.without(TisFlags::ITPM_WORKAROUND);
+                self.itpm_detected = false;
             }
         }
         self.ready();
-        self.relinquish_locality(hal, t, self.locality).await?;
+        self.relinquish_locality(hal, cfg, self.locality).await?;
         r
     }
 
     /// `__tpm_tis_request_locality`: `requestUse`, then poll
     /// `check_locality` every `TPM_TIMEOUT` for timeout A.
-    async fn request_locality<H: Hal>(&mut self, hal: &H, t: &Timeouts, l: u8) -> Result<()> {
+    async fn request_locality<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+        l: u8,
+    ) -> Result<()> {
         if l > regs::MAX_LOCALITY {
             return Err(Invalid::Locality(l).into());
         }
@@ -483,47 +547,53 @@ impl<M: Mmio> Interface for Tis<M> {
         }
         self.regs
             .write(regs::tpm_access(l), Access(Access::REQUEST_USE.mask()));
-        let probe = || {
+        let bound = Bound::new(cfg.timeouts.timeout_a, cfg.timeouts.startup_poll);
+        wait::until(hal, Wait::Locality { locality: l }, bound, || {
             let a: Access = self.regs.read(regs::tpm_access(l));
             if a.is_all_ones() {
-                return Some(Err(Error::ControllerGone));
+                return Some(Err(Error::Gone));
             }
             a.is_active().then_some(Ok(()))
-        };
-        match wait_for(hal, t.timeout_a, t.startup_poll, probe).await {
-            Ok(r) => r?,
-            Err(timeout) => {
-                return Err(Error::timed_out(Wait::Locality { locality: l }, timeout));
-            }
-        }
+        })
+        .await??;
         self.locality = l;
         Ok(())
     }
 
     /// `__tpm_tis_relinquish_locality`: write `activeLocality`; settle on
     /// Winbond 0x00FE.
-    async fn relinquish_locality<H: Hal>(&mut self, hal: &H, t: &Timeouts, l: u8) -> Result<()> {
+    async fn relinquish_locality<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+        l: u8,
+    ) -> Result<()> {
         self.regs
             .write(regs::tpm_access(l), Access(Access::ACTIVE_LOCALITY.mask()));
         if self.flags.contains(TisFlags::SETTLE_AFTER_RELINQUISH) {
-            hal.sleep(t.startup_poll).await;
+            hal.sleep(cfg.timeouts.startup_poll).await;
         }
         Ok(())
     }
 
     /// `tpm_tis_send_main` (polling): `send_data` up to `TPM_RETRY` times
     /// on a recoverable error, then `TPM_STS_GO`.
-    async fn send<H: Hal>(&mut self, hal: &H, t: &Timeouts, cmd: &[u8]) -> Result<()> {
+    async fn send<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+        cmd: &[u8],
+    ) -> Result<()> {
         let mut last = Ok(());
-        for _ in 0..self.retries {
-            match self.send_data(hal, t, cmd).await {
+        for _ in 0..cfg.retries.transfer {
+            match self.send_data(hal, cfg, cmd).await {
                 Ok(()) => {
                     last = Ok(());
                     break;
                 }
                 Err(e) if self.send_retryable(&e) => {
                     last = Err(e);
-                    hal.sleep(self.poll.1).await;
+                    hal.sleep(self.stat_poll(cfg)).await;
                 }
                 Err(e) => {
                     self.ready();
@@ -535,8 +605,8 @@ impl<M: Mmio> Interface for Tis<M> {
             log!(
                 hal,
                 Error,
-                "tpm: Exhausted {} tpm_tis_send_data retries",
-                self.retries
+                "Exhausted {} tpm_tis_send_data retries",
+                cfg.retries.transfer
             );
             self.ready();
             return Err(Io::RetriesExhausted.into());
@@ -548,7 +618,12 @@ impl<M: Mmio> Interface for Tis<M> {
     /// `tpm_tis_recv`: `try_recv` up to `TPM_RETRY` times, asking the TPM
     /// to resend (`TPM_STS_RESPONSE_RETRY`) after a data error, then
     /// `commandReady`.
-    async fn recv<H: Hal>(&mut self, hal: &H, t: &Timeouts, buf: &mut [u8]) -> Result<usize> {
+    async fn recv<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+        buf: &mut [u8],
+    ) -> Result<usize> {
         if buf.len() < HEADER_SIZE {
             return Err(Invalid::BufferTooSmall {
                 need: HEADER_SIZE,
@@ -557,12 +632,12 @@ impl<M: Mmio> Interface for Tis<M> {
             .into());
         }
         let mut r = Err(Io::RetriesExhausted.into());
-        for _ in 0..self.retries {
-            r = self.try_recv(hal, t, buf).await;
+        for _ in 0..cfg.retries.transfer {
+            r = self.try_recv(hal, cfg, buf).await;
             match r {
-                Err(
-                    Error::BadResponse(BadResponse::BadLength { .. }) | Error::Io(Io::LeftoverData),
-                ) => {
+                Err(Error::Device(
+                    Fault::BadResponse(BadResponse::BadLength { .. }) | Fault::Io(Io::LeftoverData),
+                )) => {
                     // "Data transfer errors, indicated by EIO, can be
                     // recovered by rereading the response."
                     self.regs.write(

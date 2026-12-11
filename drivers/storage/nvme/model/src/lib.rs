@@ -48,7 +48,29 @@ use nvme::wire::sgl::{SglDescriptor, SglType};
 use nvme::wire::{Cqe, Sqe, Status, StatusCodeType};
 use sim::Ctx;
 use sim::regfile::DwordRegs;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Device, Presence, Width};
+
+/// Register offsets, from the driver's map (`nvme::regs::NVME`), as
+/// `usize` constants a `match` can use; `_HI` is the upper dword of a
+/// 64-bit register.
+mod off {
+    use nvme::regs;
+    pub(crate) const CAP: usize = regs::CAP.offset;
+    pub(crate) const CAP_HI: usize = CAP + 4;
+    pub(crate) const VS: usize = regs::VS.offset;
+    pub(crate) const INTMS: usize = regs::INTMS.offset;
+    pub(crate) const INTMC: usize = regs::INTMC.offset;
+    pub(crate) const CC: usize = regs::CC.offset;
+    pub(crate) const CSTS: usize = regs::CSTS.offset;
+    pub(crate) const NSSR: usize = regs::NSSR.offset;
+    pub(crate) const AQA: usize = regs::AQA.offset;
+    pub(crate) const ASQ: usize = regs::ASQ.offset;
+    pub(crate) const ASQ_HI: usize = ASQ + 4;
+    pub(crate) const ACQ: usize = regs::ACQ.offset;
+    pub(crate) const ACQ_HI: usize = ACQ + 4;
+    pub(crate) const CRTO: usize = regs::CRTO.offset;
+    pub(crate) const DBS: usize = regs::DBS.offset;
+}
 
 /// Static controller properties and timing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +274,7 @@ struct Pending {
 #[derive(Debug)]
 pub struct NvmeModel {
     cfg: ModelConfig,
-    gone: bool,
+    presence: Presence,
     cc: Cc,
     cfs: bool,
     nssro: bool,
@@ -286,9 +308,11 @@ impl NvmeModel {
         let ns_bytes = (cfg.ns_blocks << cfg.lba_shift) as usize;
         let namespaces = (0..cfg.nn).map(|_| vec![0u8; ns_bytes]).collect();
         let granted = NumberOfQueues::symmetric(cfg.max_io_queues);
+        // BAR0 reaches the doorbells of every queue id the spec allows.
+        let window = regs::doorbell_bar_size(u32::from(u16::MAX), u32::from(cfg.dstrd));
         Self {
             cfg,
-            gone: false,
+            presence: Presence::new(window),
             cc: Cc(0),
             cfs: false,
             nssro: false,
@@ -440,7 +464,7 @@ impl NvmeModel {
     }
     /// The device falls off the bus: every register reads all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
     /// Post an asynchronous event (completion DW0 = `result`). Delivered
     /// through an outstanding AER if there is one, else queued.
@@ -466,47 +490,47 @@ impl NvmeModel {
     fn dword(&self, off: usize) -> u32 {
         let cap = self.cap().raw();
         match off {
-            0x00 => cap as u32,
-            0x04 => (cap >> 32) as u32,
-            0x08 => self.cfg.version,
-            0x0c | 0x10 => self.intms,
-            0x14 => self.cc.raw(),
-            0x1c => self.csts().raw(),
-            0x24 => self.aqa.raw(),
-            0x28 => self.asq as u32,
-            0x2c => (self.asq >> 32) as u32,
-            0x30 => self.acq as u32,
-            0x34 => (self.acq >> 32) as u32,
-            0x68 => self.cfg.crwmt.map_or(0, u32::from),
+            off::CAP => cap as u32,
+            off::CAP_HI => (cap >> 32) as u32,
+            off::VS => self.cfg.version,
+            off::INTMS | off::INTMC => self.intms,
+            off::CC => self.cc.raw(),
+            off::CSTS => self.csts().raw(),
+            off::AQA => self.aqa.raw(),
+            off::ASQ => self.asq as u32,
+            off::ASQ_HI => (self.asq >> 32) as u32,
+            off::ACQ => self.acq as u32,
+            off::ACQ_HI => (self.acq >> 32) as u32,
+            off::CRTO => self.cfg.crwmt.map_or(0, u32::from),
             _ => 0,
         }
     }
 
     fn write_reg(&mut self, bus: &mut Bus, off: usize, v: u32) {
         match off {
-            0x0c => self.intms |= v,
-            0x10 => self.intms &= !v,
-            0x14 => self.write_cc(bus, Cc(v)),
-            0x1c => {
+            off::INTMS => self.intms |= v,
+            off::INTMC => self.intms &= !v,
+            off::CC => self.write_cc(bus, Cc(v)),
+            off::CSTS => {
                 if Csts(v).is_set(Csts::NSSRO) {
                     self.nssro = false;
                 }
             }
-            0x20 => {
+            off::NSSR => {
                 if v == regs::NSSR_MAGIC && self.cfg.nssrs {
                     self.subsystem_reset();
                 }
             }
-            0x24 => {
+            off::AQA => {
                 if !self.cc.is_set(Cc::EN) {
                     self.aqa = Aqa(v);
                 }
             }
-            0x28 => self.asq = (self.asq & !0xffff_ffff) | u64::from(v),
-            0x2c => self.asq = (self.asq & 0xffff_ffff) | (u64::from(v) << 32),
-            0x30 => self.acq = (self.acq & !0xffff_ffff) | u64::from(v),
-            0x34 => self.acq = (self.acq & 0xffff_ffff) | (u64::from(v) << 32),
-            o if o >= regs::DBS => self.write_doorbell(bus, o, v),
+            off::ASQ => self.asq = (self.asq & !0xffff_ffff) | u64::from(v),
+            off::ASQ_HI => self.asq = (self.asq & 0xffff_ffff) | (u64::from(v) << 32),
+            off::ACQ => self.acq = (self.acq & !0xffff_ffff) | u64::from(v),
+            off::ACQ_HI => self.acq = (self.acq & 0xffff_ffff) | (u64::from(v) << 32),
+            o if o >= off::DBS => self.write_doorbell(bus, o, v),
             _ => {}
         }
     }
@@ -601,7 +625,7 @@ impl NvmeModel {
 
     fn write_doorbell(&mut self, bus: &mut Bus, off: usize, v: u32) {
         let stride = 4usize << self.cfg.dstrd;
-        let rel = off - regs::DBS;
+        let rel = off - off::DBS;
         if !rel.is_multiple_of(stride) {
             self.bad_doorbells += 1;
             return;
@@ -1322,14 +1346,14 @@ impl DwordRegs for NvmeModel {
 
 impl Device for NvmeModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         self.read_dwords(cx, offset, width)
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         // Sub-dword writes are not meaningful for this device (NVMe §3.1:

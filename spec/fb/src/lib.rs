@@ -45,6 +45,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+/// This crate's name as `hw` labels carry it (`errors!` tags its vocabulary
+/// with it). `fb` never logs and never waits.
+pub const DEVICE: &str = "fb";
+
 #[cfg(test)]
 extern crate std;
 
@@ -62,7 +66,7 @@ mod proofs;
 
 pub use draw::{MonoImage, Rop};
 pub use edid::{Edid, Mode};
-pub use error::{Error, Invalid, Unsupported};
+pub use error::{Error, Invalid, Result, Unsupported};
 pub use format::{Channel, Format, FormatInfo};
 pub use fourcc::Fourcc;
 pub use pixel::Rgb;

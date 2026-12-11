@@ -7,7 +7,7 @@
 mod common;
 
 use common::{bring_up, go_live, pattern};
-use hw::{ArrayMmio, BusAddr, DmaBuffer, Segment};
+use hw::{ArrayMmio, DmaBuffer, Segment};
 use proptest::prelude::*;
 use sim::trace::{count_writes, find_write, writes};
 use sim::{Sim, SimDma, SimMmio};
@@ -35,8 +35,8 @@ const RING: u16 = 64;
 /// A model behind a virtio-mmio block of `version` and a controller over
 /// it with `RING_PACKED` refused.
 fn mmio_world(cfg: ModelConfig) -> (S, MCtrl) {
-    let sim = Sim::new(VirtioModel::new(cfg), BusAddr(0x1000_0000));
-    let xport = MmioTransport::probe(sim.mmio()).expect("probe");
+    let sim = Sim::new(VirtioModel::new(cfg), sim::DMA_BASE);
+    let xport = MmioTransport::attach(sim.mmio()).expect("probe");
     let info = sim.with_device(|m, _| m.mmio_info());
     assert_eq!(*xport.info(), info);
     let mut config = Config::for_mmio(xport.info()).expect("config");
@@ -80,8 +80,8 @@ impl MmioBlk {
         let vq = queue(&sim, &ctrl, 0);
         ctrl.setup_queue(0, vq.size(), &vq.addrs())
             .expect("setup queue");
-        let dev = BlkDevice::probe(&ctrl, RING).expect("blk probe");
-        go_live(&mut ctrl, &[0]);
+        let dev = BlkDevice::identify(&ctrl, RING).expect("blk probe");
+        go_live(&sim, &mut ctrl, &[0]);
         let hdrs = sim.alloc(4096, 64);
         Self {
             sim,
@@ -162,7 +162,7 @@ fn probe_identifies_and_config_for_mmio_maps_to_the_modern_pci_row() {
 #[test]
 fn bad_blocks_are_rejected() {
     let regs_ = ArrayMmio::<64>::new();
-    let probe = |r: &ArrayMmio<64>| MmioTransport::probe(r).map(|_| ());
+    let probe = |r: &ArrayMmio<64>| MmioTransport::attach(r).map(|_| ());
     // Empty slot of QEMU's virt machine: magic and version, device id 0.
     regs_.set_word(0x000, MAGIC);
     regs_.set_word(0x004, 2);
@@ -185,14 +185,11 @@ fn bad_blocks_are_rejected() {
     regs_.set_word(0x004, 3);
     assert_eq!(probe(&regs_), Ok(()));
     regs_.set_word(0x000, u32::MAX);
-    assert_eq!(probe(&regs_), Err(Error::ControllerGone));
+    assert_eq!(probe(&regs_), Err(Error::Gone));
     // Probe writes nothing.
-    let sim = Sim::new(
-        VirtioModel::new(ModelConfig::blk().mmio(1)),
-        BusAddr(0x1000_0000),
-    );
+    let sim = Sim::new(VirtioModel::new(ModelConfig::blk().mmio(1)), sim::DMA_BASE);
     sim.clear_trace();
-    MmioTransport::probe(sim.mmio()).unwrap();
+    MmioTransport::attach(sim.mmio()).unwrap();
     assert!(
         sim.trace()
             .iter()
@@ -227,9 +224,12 @@ fn blk_roundtrip_on_both_versions() {
             assert_eq!(m.queue(0).completed, 3);
         });
         // The interrupt status is read and acknowledged.
-        let isr = w.ctrl.isr();
+        let isr = w.ctrl.irq_handle().take_irq().0;
         assert!(isr.is_set(Isr::QUEUE));
-        assert!(!w.ctrl.isr().is_set(Isr::QUEUE), "acknowledged");
+        assert!(
+            !w.ctrl.irq_handle().take_irq().0.is_set(Isr::QUEUE),
+            "acknowledged"
+        );
     }
 }
 
@@ -240,38 +240,44 @@ fn version_2_register_order() {
     bring_up(&sim, &mut ctrl, Backend::Blk);
     let vq = queue(&sim, &ctrl, 0);
     ctrl.setup_queue(0, vq.size(), &vq.addrs()).unwrap();
-    go_live(&mut ctrl, &[0]);
+    go_live(&sim, &mut ctrl, &[0]);
     let t = sim.trace();
-    let status: Vec<u64> = writes(&t, regs::STATUS.offset)
+    let status: Vec<u64> = writes(&t, regs::VIRTIO_MMIO_STATUS.offset)
         .into_iter()
         .map(|(_, v)| v)
         .collect();
     assert_eq!(status, vec![0, 1, 3, 0xb, 0xf]);
     // Driver features: high half then low half.
-    let sel = writes(&t, regs::DRIVER_FEATURES_SEL.offset);
+    let sel = writes(&t, regs::VIRTIO_MMIO_DRIVER_FEATURES_SEL.offset);
     assert_eq!(sel.iter().map(|(_, v)| *v).collect::<Vec<_>>(), vec![1, 0]);
-    let hi = writes(&t, regs::DRIVER_FEATURES.offset)[0].1;
+    let hi = writes(&t, regs::VIRTIO_MMIO_DRIVER_FEATURES.offset)[0].1;
     assert_eq!(hi & 1, 1, "VERSION_1 is bit 32");
     let a = vq.addrs();
-    let num = find_write(&t, regs::QUEUE_NUM.offset, |v| v == u64::from(RING)).unwrap();
-    let desc = find_write(&t, regs::QUEUE_DESC_LOW.offset, |v| {
+    let num = find_write(&t, regs::VIRTIO_MMIO_QUEUE_NUM.offset, |v| {
+        v == u64::from(RING)
+    })
+    .unwrap();
+    let desc = find_write(&t, regs::VIRTIO_MMIO_QUEUE_DESC_LOW.offset, |v| {
         v == a.desc.0 & 0xffff_ffff
     })
     .unwrap();
-    let avail = find_write(&t, regs::QUEUE_AVAIL_LOW.offset, |v| {
+    let avail = find_write(&t, regs::VIRTIO_MMIO_QUEUE_AVAIL_LOW.offset, |v| {
         v == a.driver.0 & 0xffff_ffff
     })
     .unwrap();
-    let used = find_write(&t, regs::QUEUE_USED_LOW.offset, |v| {
+    let used = find_write(&t, regs::VIRTIO_MMIO_QUEUE_USED_LOW.offset, |v| {
         v == a.device.0 & 0xffff_ffff
     })
     .unwrap();
-    let ready = find_write(&t, regs::QUEUE_READY.offset, |v| v == 1).unwrap();
-    let ok = find_write(&t, regs::STATUS.offset, |v| v == 0xf).unwrap();
-    let fok = find_write(&t, regs::STATUS.offset, |v| v == 0xb).unwrap();
+    let ready = find_write(&t, regs::VIRTIO_MMIO_QUEUE_READY.offset, |v| v == 1).unwrap();
+    let ok = find_write(&t, regs::VIRTIO_MMIO_STATUS.offset, |v| v == 0xf).unwrap();
+    let fok = find_write(&t, regs::VIRTIO_MMIO_STATUS.offset, |v| v == 0xb).unwrap();
     assert!(fok < num && num < desc && desc < avail && avail < used && used < ready && ready < ok);
-    assert_eq!(count_writes(&t, regs::QUEUE_PFN.offset), 0);
-    assert_eq!(count_writes(&t, regs::GUEST_PAGE_SIZE.offset), 0);
+    assert_eq!(count_writes(&t, regs::VIRTIO_MMIO_QUEUE_PFN.offset), 0);
+    assert_eq!(
+        count_writes(&t, regs::VIRTIO_MMIO_GUEST_PAGE_SIZE.offset),
+        0
+    );
     sim.with_device(|m, _| {
         let q = m.queue(0);
         assert!(q.enabled);
@@ -289,19 +295,28 @@ fn version_1_programs_a_page_frame() {
     let vq = queue(&sim, &ctrl, 0);
     sim.clear_trace();
     ctrl.setup_queue(0, vq.size(), &vq.addrs()).unwrap();
-    go_live(&mut ctrl, &[0]);
+    go_live(&sim, &mut ctrl, &[0]);
     let t = sim.trace();
     let a = vq.addrs();
-    let gps = find_write(&t, regs::GUEST_PAGE_SIZE.offset, |v| {
+    let gps = find_write(&t, regs::VIRTIO_MMIO_GUEST_PAGE_SIZE.offset, |v| {
         v == u64::from(GUEST_PAGE_SIZE)
     })
     .unwrap();
-    let num = find_write(&t, regs::QUEUE_NUM.offset, |v| v == u64::from(RING)).unwrap();
-    let align = find_write(&t, regs::QUEUE_ALIGN.offset, |v| v == VRING_ALIGN as u64).unwrap();
-    let pfn = find_write(&t, regs::QUEUE_PFN.offset, |v| v == a.desc.0 >> 12).unwrap();
+    let num = find_write(&t, regs::VIRTIO_MMIO_QUEUE_NUM.offset, |v| {
+        v == u64::from(RING)
+    })
+    .unwrap();
+    let align = find_write(&t, regs::VIRTIO_MMIO_QUEUE_ALIGN.offset, |v| {
+        v == VRING_ALIGN as u64
+    })
+    .unwrap();
+    let pfn = find_write(&t, regs::VIRTIO_MMIO_QUEUE_PFN.offset, |v| {
+        v == a.desc.0 >> 12
+    })
+    .unwrap();
     assert!(gps < num && num < align && align < pfn);
-    assert_eq!(count_writes(&t, regs::QUEUE_READY.offset), 0);
-    assert_eq!(count_writes(&t, regs::QUEUE_DESC_LOW.offset), 0);
+    assert_eq!(count_writes(&t, regs::VIRTIO_MMIO_QUEUE_READY.offset), 0);
+    assert_eq!(count_writes(&t, regs::VIRTIO_MMIO_QUEUE_DESC_LOW.offset), 0);
     sim.with_device(|m, _| {
         let q = m.queue(0);
         assert!(q.enabled);
@@ -333,7 +348,7 @@ fn version_1_programs_a_page_frame() {
     sim.clear_trace();
     ctrl.transport().deactivate_queue(0);
     assert_eq!(
-        writes(&sim.trace(), regs::QUEUE_PFN.offset),
+        writes(&sim.trace(), regs::VIRTIO_MMIO_QUEUE_PFN.offset),
         vec![(sim::Width::W32, 0)]
     );
     assert!(!ctrl.transport().queue_enabled(0));
@@ -345,10 +360,10 @@ fn vanished_device_is_controller_gone() {
         let (sim, mut ctrl) = mmio_world(ModelConfig::blk().mmio(version));
         sim.with_device(|m, _| m.vanish());
         assert!(ctrl.transport().is_gone());
-        assert_eq!(sim.run(ctrl.reset(&sim)), Err(Error::ControllerGone));
+        assert_eq!(sim.run(ctrl.reset(&sim)), Err(Error::Gone));
         assert_eq!(
-            MmioTransport::probe(sim.mmio()).map(|_| ()),
-            Err(Error::ControllerGone)
+            MmioTransport::attach(sim.mmio()).map(|_| ()),
+            Err(Error::Gone)
         );
     }
 }
@@ -360,12 +375,12 @@ fn config_generation_retries_and_gives_up() {
     bring_up(&sim, &mut ctrl, Backend::Blk);
     let g0 = ctrl.transport().config_generation();
     sim.with_device(|m, _| m.inject(Fault::ConfigChangeStorm(3)));
-    assert!(BlkDevice::probe(&ctrl, RING).is_ok());
+    assert!(BlkDevice::identify(&ctrl, RING).is_ok());
     assert_ne!(ctrl.transport().config_generation(), g0);
     sim.with_device(|m, _| m.inject(Fault::ConfigChangeStorm(1000)));
     assert_eq!(
-        BlkDevice::probe(&ctrl, RING).map(|_| ()),
-        Err(Error::ConfigUnstable)
+        BlkDevice::identify(&ctrl, RING).map(|_| ()),
+        Err(Error::Device(virtio::error::Fault::ConfigUnstable))
     );
     // Version 1 has no generation register: always 0, never retried.
     let (sim, mut ctrl) = mmio_world(ModelConfig::blk().mmio(1));
@@ -373,11 +388,11 @@ fn config_generation_retries_and_gives_up() {
     sim.with_device(|m, _| m.inject(Fault::ConfigChangeStorm(1000)));
     sim.clear_trace();
     assert_eq!(ctrl.transport().config_generation(), 0);
-    assert!(BlkDevice::probe(&ctrl, RING).is_ok());
+    assert!(BlkDevice::identify(&ctrl, RING).is_ok());
     assert!(
         sim.trace().iter().all(|a| !matches!(
             a,
-            sim::Access::Read { offset, .. } if *offset == regs::CONFIG_GENERATION.offset
+            sim::Access::Read { offset, .. } if *offset == regs::VIRTIO_MMIO_CONFIG_GENERATION.offset
         )),
         "version 1 never reads ConfigGeneration"
     );

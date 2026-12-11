@@ -6,15 +6,16 @@
 //!     cargo build -p pure-i2c-i801-model --example i801_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/i801_wasm_demo.wasm
 
+use hw::PciKey;
 use i2c::{Addr, Client, ReadWrite};
 use i2c_i801::{Config, Controller, SmbusBar};
 use i2c_i801_model::{I801Model, SimPci};
-use sim::{BusAddr, Instant, Sim};
+use sim::{DMA_BASE, Instant, Sim};
 
 fn main() {
-    let sim = Sim::new(I801Model::q35(), BusAddr(0x1000_0000));
+    let sim = Sim::new(I801Model::q35(), DMA_BASE);
     let pci = SimPci(sim.clone());
-    let cfg = Config::for_pci_config(&pci).expect("an i801");
+    let cfg = Config::for_pci(PciKey::read_from(&pci)).expect("an i801");
     println!(
         "smbus: {} features {:?} at {:?}",
         cfg.pci_id,

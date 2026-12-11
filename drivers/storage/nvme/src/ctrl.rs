@@ -1,8 +1,8 @@
 //! The control path: controller reset, initialisation, identification,
 //! queue creation, shutdown and recovery.
 //!
-//! Every function here is `async` and yields only through `Hal::sleep`
-//! inside [`wait_for`]. The sequences and timeouts are Linux's:
+//! Every `async fn` here yields only through [`Sleep::sleep`] inside a
+//! labelled [`hw::wait`]. The sequences and timeouts are Linux's:
 //!
 //! | Here | Linux |
 //! |------|-------|
@@ -17,21 +17,30 @@
 //! | [`Controller::needs_reset`] | `nvme_should_reset()` |
 //! | [`Controller::subsystem_reset`] | `nvme_pci_subsystem_reset()` |
 //!
-//! Admin commands are issued one at a time and their completion is polled
-//! for on the admin CQ; the one Asynchronous Event Request that stays
-//! outstanding has a reserved command id (Linux `NVME_AQ_BLK_MQ_DEPTH`) and
-//! its completion is stashed as an event when it arrives.
+//! ## The admin command channel
+//!
+//! Two synchronous primitives that never wait:
+//! [`submit_admin`](Controller::submit_admin) puts a command on the admin
+//! SQ and rings its doorbell, returning the command id;
+//! [`poll_admin`](Controller::poll_admin) reaps the admin CQ. The one
+//! Asynchronous Event Request that stays outstanding has a reserved command
+//! id (Linux `NVME_AQ_BLK_MQ_DEPTH`) and its completion is stashed as an
+//! event ([`take_event`](Controller::take_event)) when either sees it.
+//! [`admin_command`](Controller::admin_command) is the `async`
+//! convenience over the two: submit, poll under [`Timeouts::admin`],
+//! match the cid. An embedder that drives the controller from messages
+//! (a driver process in a microkernel) uses the primitives and never holds
+//! a future across messages.
 
 use core::time::Duration;
 
-use hw::wait::{WaitError, wait_field, wait_for};
-use hw::{DmaBuffer, Field, Hal, Mmio, PciConfig, log};
+use hw::time::{ms, s, us};
+use hw::{Barrier, Bound, DmaBuffer, Fence, Field, Mmio, Sleep, lifecycle, log, wait};
+use hw::{Diag, PciKey};
 
-use crate::error::{Error, Invalid, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::io::{IoQueuePair, QueueGeometry};
-use crate::prp::{
-    PageSize, PrpError, build_contiguous_prps, page_size_from_shift, prps_for_small_transfer,
-};
+use crate::prp::{PageSize, build_contiguous_prps, page_size_from_shift, prps_for_small_transfer};
 use crate::queue::{ADMIN_QUEUE_DEPTH, CompletionQueue, SQE_SHIFT, SubmissionQueue};
 use crate::quirks::{self, PciId, Quirks};
 use crate::regs::{
@@ -41,21 +50,24 @@ use crate::regs::{
 };
 use crate::wire::admin::{
     Abort, AsyncEvent, CreateCq, CreateSq, DeleteQueue, Features, GetLogPage, Identify,
-    QueuePriority, async_event_request, opcode_name as admin_opcode_name,
+    QueuePriority, async_event_request,
 };
 use crate::wire::features::{AsyncEventConfig, NumberOfQueues, fid};
 use crate::wire::identify::{IDENTIFY_SIZE, IDENTIFY_SIZE as NS_LIST_SIZE};
 use crate::wire::{ControllerIdentity, Cqe, DmaBytes, IdCtrl, IdNs, NamespaceIdentity, Sqe};
 
-/// Every bounded wait the control path performs that does not come from a
-/// device register, with Linux's values. The two that do (`CSTS.RDY` after
-/// `CC.EN`, from `CAP.TO`/`CRTO`; shutdown, from Identify `RTD3E`) are
-/// computed by [`ready_timeout`] and [`Timeouts::shutdown`].
+/// Every bounded wait and fixed delay of the control path that does not
+/// come from a device register, with Linux's values. The two that do
+/// (`CSTS.RDY` after `CC.EN`, from `CAP.TO`/`CRTO`; shutdown, from Identify
+/// `RTD3E`) are computed by [`ready_timeout`] and [`Timeouts::shutdown`]
+/// and polled every [`ready_poll`](Self::ready_poll).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// An admin command to complete (Linux `admin_timeout` module
-    /// parameter, 60 s).
-    pub admin: Duration,
+    /// parameter, 60 s), polled every 100 µs. The poll is not Linux's
+    /// (which is interrupt driven): a caller with interrupts wakes the
+    /// sleeping future early, so it only bounds the latency of a pure poll.
+    pub admin: Bound,
     /// The I/O command deadline the caller should apply (Linux
     /// `nvme_io_timeout`, 30 s). The data path never waits; this is how
     /// long to give a command before calling
@@ -67,30 +79,29 @@ pub struct Timeouts {
     /// Upper bound on the shutdown timeout derived from `RTD3E`
     /// (`nvme_init_identify()`: `clamp_t(.., shutdown_timeout, 60)`).
     pub shutdown_max: Duration,
-    /// Interval between `CSTS` reads while waiting for a ready transition
-    /// (Linux `nvme_wait_ready()`: `usleep_range(1000, 2000)`).
+    /// Interval between `CSTS` reads while waiting for a ready or shutdown
+    /// transition (Linux `nvme_wait_ready()`: `usleep_range(1000, 2000)`).
     pub ready_poll: Duration,
-    /// Interval between admin CQ polls while waiting for a command. Not
-    /// from Linux (which is interrupt driven); a caller with interrupts
-    /// wakes the sleeping future early, so this only bounds the latency of
-    /// a pure poll.
-    pub admin_poll: Duration,
     /// How often, while waiting for an admin completion, `CSTS` is read to
     /// notice `CFS` or a vanished device before the full timeout. Not from
     /// Linux, which only reads `CSTS` when the request timer fires.
     pub fatal_check: Duration,
+    /// The pause after clearing `CC.EN` on a controller with
+    /// `DELAY_BEFORE_CHK_RDY` (`NVME_QUIRK_DELAY_AMOUNT`, 2300 ms); see
+    /// [`Params::delay_before_chk_rdy`].
+    pub quirk_delay: Duration,
 }
 
 impl Timeouts {
     /// The Linux values.
     pub const LINUX: Self = Self {
-        admin: Duration::from_secs(60),
-        io: Duration::from_secs(30),
-        shutdown_default: Duration::from_secs(5),
-        shutdown_max: Duration::from_secs(60),
-        ready_poll: Duration::from_millis(1),
-        admin_poll: Duration::from_micros(100),
-        fatal_check: Duration::from_millis(10),
+        admin: Bound::new(s(60), us(100)),
+        io: s(30),
+        shutdown_default: s(5),
+        shutdown_max: s(60),
+        ready_poll: ms(1),
+        fatal_check: ms(10),
+        quirk_delay: quirks::DELAY_BEFORE_CHK_RDY,
     };
 
     /// Shutdown timeout from Identify `RTD3E` (microseconds):
@@ -111,12 +122,6 @@ impl Timeouts {
         } else {
             secs
         })
-    }
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
     }
 }
 
@@ -145,6 +150,16 @@ pub enum State {
     /// vanished. Linux would schedule `nvme_reset_work()`; the caller
     /// should call [`Controller::enable`] again (or give up).
     Failed,
+}
+
+hw::staged! {
+    State {
+        New => Attached,
+        Disabled => Reset,
+        Ready => Running,
+        ShutDown => Stopped,
+        Failed => Failed,
+    }
 }
 
 /// What `CSTS` says about the controller right now.
@@ -183,47 +198,94 @@ pub struct Config {
 }
 
 impl Config {
-    /// Linux's defaults for a device with this PCI id.
+    /// Linux's defaults for a PCI function: its `nvme_id_table` row and
+    /// [`Timeouts::LINUX`]. Always `Some`: Linux binds every function of
+    /// class `PCI_CLASS_STORAGE_EXPRESS`, quirked or not; the `Option` is
+    /// the shape every driver's `for_pci` shares. Read the key from
+    /// configuration space with [`PciKey::read_from`].
     #[must_use]
-    pub fn for_pci(pci_id: PciId) -> Self {
-        Self {
+    pub fn for_pci(key: PciKey) -> Option<Self> {
+        Some(Self {
             page_shift: 12,
-            pci_id,
-            quirks: quirks::pci_quirks(pci_id),
+            pci_id: key.id,
+            quirks: quirks::pci_quirks(key.id),
             io_queue_depth: quirks::DEFAULT_IO_QUEUE_DEPTH,
             admin_queue_depth: ADMIN_QUEUE_DEPTH,
             timeouts: Timeouts::LINUX,
-        }
+        })
     }
-    /// [`for_pci`](Self::for_pci) with the id read from configuration space.
-    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Self {
-        Self::for_pci(PciId::read_from(cfg))
+}
+
+/// What a quirk set means for one controller, resolved once (at attach,
+/// and again when Identify adds `core_quirks`). The flags stay in
+/// [`Quirks`] for display and cross-reference with Linux; the driver reads
+/// these values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Params {
+    /// `DELAY_BEFORE_CHK_RDY`: pause this long after clearing `CC.EN`
+    /// before polling `CSTS.RDY` (Linux `nvme_disable_ctrl()`:
+    /// `msleep(NVME_QUIRK_DELAY_AMOUNT)`).
+    pub delay_before_chk_rdy: Option<Duration>,
+    /// `log2` of the I/O SQE size: 7 with `128_BYTES_SQES` (`dev->io_sqes`).
+    pub io_sqe_shift: u8,
+    /// The priority I/O SQs are created with: `Medium` with
+    /// `MEDIUM_PRIO_SQ` ("Some drives have a bug that auto-enables WRRU if
+    /// MEDIUM isn't set"), else `Urgent` (zero), as `adapter_alloc_sq()`.
+    pub sq_priority: QueuePriority,
+    /// The most I/O queues to ask for: 1 with `SHARED_TAGS`
+    /// (`nvme_max_io_queues()`).
+    pub max_io_queues: u16,
+    /// Whether Identify CNS 02h (active namespace list) may be issued:
+    /// false with `IDENTIFY_CNS`.
+    pub ns_list: bool,
+    /// Whether Identify `SQES`/`CQES` must admit 64/16-byte entries: false
+    /// with `128_BYTES_SQES` (Apple controllers report other sizes).
+    pub check_entry_sizes: bool,
+    /// The I/O queue depth (`nvme_pci_enable()`, [`quirks::io_queue_depth`]).
+    pub io_queue_depth: u32,
+}
+
+impl Params {
+    /// Resolve `quirks` for a controller with capabilities `cap` under `cfg`.
+    #[must_use]
+    pub fn resolve(quirks: Quirks, cap: Cap, cfg: &Config) -> Self {
+        Self {
+            delay_before_chk_rdy: quirks
+                .contains(Quirks::DELAY_BEFORE_CHK_RDY)
+                .then_some(cfg.timeouts.quirk_delay),
+            io_sqe_shift: quirks::io_sqe_shift(quirks),
+            sq_priority: if quirks.contains(Quirks::MEDIUM_PRIO_SQ) {
+                QueuePriority::Medium
+            } else {
+                QueuePriority::Urgent
+            },
+            max_io_queues: quirks::max_io_queues(quirks, u16::MAX),
+            ns_list: !quirks.contains(Quirks::IDENTIFY_CNS),
+            check_entry_sizes: !quirks.contains(Quirks::SQES_128_BYTES),
+            io_queue_depth: quirks::io_queue_depth(cap, cfg.pci_id, quirks, cfg.io_queue_depth),
+        }
     }
 }
 
 /// The admin queue pair, owned by the controller.
-struct AdminQueue<H: Hal> {
-    sq: SubmissionQueue<H::Dma>,
-    cq: CompletionQueue<H::Dma>,
+struct AdminQueue<D> {
+    sq: SubmissionQueue<D>,
+    cq: CompletionQueue<D>,
     next_cid: u16,
     aer_outstanding: bool,
 }
 
-impl<H: Hal> AdminQueue<H> {
+impl<D: DmaBuffer> AdminQueue<D> {
     /// Command id reserved for the Asynchronous Event Request (Linux
     /// `NVME_AQ_BLK_MQ_DEPTH = NVME_AQ_DEPTH - NVME_NR_AEN_COMMANDS`, i.e.
     /// the last tag).
     fn aer_cid(&self) -> u16 {
-        (self.sq.depth() - 1) as u16
+        aer_cid(self.sq.depth())
     }
 
     fn alloc_cid(&mut self) -> u16 {
         let cid = self.next_cid;
-        self.next_cid = if u32::from(cid) + 2 >= self.sq.depth() {
-            0
-        } else {
-            cid + 1
-        };
+        self.next_cid = next_admin_cid(cid, self.sq.depth());
         cid
     }
 
@@ -235,40 +297,51 @@ impl<H: Hal> AdminQueue<H> {
     }
 }
 
+/// The AER's command id in an admin queue of `depth` entries: the last.
+#[inline]
+pub(crate) const fn aer_cid(depth: u32) -> u16 {
+    (depth - 1) as u16
+}
+
+/// The admin command id after `cid`: ids cycle through `0..depth - 1`,
+/// never reaching [`aer_cid`].
+#[inline]
+pub(crate) const fn next_admin_cid(cid: u16, depth: u32) -> u16 {
+    if cid as u32 + 2 >= depth { 0 } else { cid + 1 }
+}
+
 /// The NVMe controller: registers, admin queue, state.
 ///
-/// See the [crate docs](crate) for the ownership and concurrency contract.
-pub struct Controller<H: Hal> {
-    regs: H::Mmio,
+/// Generic over the caller's register handle `M` (BAR0) and the memory of
+/// the admin queue `D`. See the [crate docs](crate) for the ownership and
+/// concurrency contract.
+pub struct Controller<M, D> {
+    regs: M,
     cfg: Config,
+    quirks: Quirks,
+    params: Params,
     cap: Cap,
     vs: Vs,
     page: PageSize,
     subsystem_reset_supported: bool,
     cc: Cc,
     state: State,
-    admin: AdminQueue<H>,
+    admin: AdminQueue<D>,
     identity: Option<ControllerIdentity>,
     shutdown_timeout: Duration,
-    io_queue_depth: u32,
     pending_event: Option<AsyncEvent>,
 }
 
-impl<H: Hal> Controller<H> {
+impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// Attach to a controller. Reads `CAP`, `VS` and `CSTS` and validates
     /// the caller's configuration against them; does not change anything.
     ///
     /// `admin_sq` and `admin_cq` must be page aligned and hold
     /// `cfg.admin_queue_depth` entries of 64 and 16 bytes.
-    pub fn new(
-        regs: H::Mmio,
-        admin_sq: H::Dma,
-        admin_cq: H::Dma,
-        cfg: Config,
-    ) -> Result<Self, Error> {
+    pub fn new(regs: M, admin_sq: D, admin_cq: D, cfg: Config) -> Result<Self> {
         let csts: Csts = regs.read(CSTS);
         if csts.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let cap: Cap = regs.read(CAP);
         let vs: Vs = regs.read(VS);
@@ -288,11 +361,11 @@ impl<H: Hal> Controller<H> {
         // linux: nvme_pci_configure_admin_queue(): dev->subsystem =
         // readl(VS) >= NVME_VS(1, 1, 0) ? NVME_CAP_NSSRC(cap) : 0
         let subsystem_reset_supported = vs.raw() >= version(1, 1, 0) && cap.is_set(Cap::NSSRS);
-        let io_queue_depth =
-            quirks::io_queue_depth(cap, cfg.pci_id, cfg.quirks, cfg.io_queue_depth);
         Ok(Self {
             regs,
             cfg,
+            quirks: cfg.quirks,
+            params: Params::resolve(cfg.quirks, cap, &cfg),
             cap,
             vs,
             page,
@@ -307,12 +380,18 @@ impl<H: Hal> Controller<H> {
             },
             identity: None,
             shutdown_timeout: cfg.timeouts.shutdown_default,
-            io_queue_depth,
             pending_event: None,
         })
     }
 
-    fn check_page_aligned(page: PageSize, buf: &H::Dma) -> Result<(), Error> {
+    /// Give back the admin SQ and CQ memory (in that order). The controller
+    /// should be disabled or shut down first: an enabled controller still
+    /// owns them.
+    pub fn into_buffers(self) -> (D, D) {
+        (self.admin.sq.into_buffer(), self.admin.cq.into_buffer())
+    }
+
+    fn check_page_aligned<B: DmaBuffer>(page: PageSize, buf: &B) -> Result<()> {
         if buf.bus_addr().is_aligned(page.bytes()) {
             Ok(())
         } else {
@@ -323,7 +402,7 @@ impl<H: Hal> Controller<H> {
         }
     }
 
-    fn check_page_size(cap: Cap, page: PageSize) -> Result<(), Error> {
+    fn check_page_size(cap: Cap, page: PageSize) -> Result<()> {
         // linux: nvme_enable_ctrl(): "Minimum device page size %u too large for host"
         let (min, max) = (cap.mps_min_shift(), cap.mps_max_shift());
         if page.shift() < min || page.shift() > max {
@@ -347,13 +426,18 @@ impl<H: Hal> Controller<H> {
     pub const fn vs(&self) -> Vs {
         self.vs
     }
-    /// Quirks in effect (PCI id ones plus identify-keyed ones once
-    /// identified).
+    /// Quirks in effect: the configured ones plus, once identified, the
+    /// Identify-keyed ones (`core_quirks`).
     #[must_use]
     pub const fn quirks(&self) -> Quirks {
-        self.cfg.quirks
+        self.quirks
     }
-    /// The configuration (with the quirks as refined so far).
+    /// What the quirks in effect resolve to.
+    #[must_use]
+    pub const fn params(&self) -> &Params {
+        &self.params
+    }
+    /// The configuration, as given to [`new`](Self::new).
     #[must_use]
     pub const fn config(&self) -> &Config {
         &self.cfg
@@ -383,13 +467,13 @@ impl<H: Hal> Controller<H> {
     #[must_use]
     pub fn geometry(&self) -> QueueGeometry {
         QueueGeometry {
-            dstrd: self.cap.get(Cap::DSTRD) as u32,
-            sqe_shift: quirks::io_sqe_shift(self.cfg.quirks),
-            depth: self.io_queue_depth,
+            dstrd: self.dstrd(),
+            sqe_shift: self.params.io_sqe_shift,
+            depth: self.params.io_queue_depth,
         }
     }
     /// The register region (BAR0).
-    pub fn mmio(&self) -> &H::Mmio {
+    pub const fn mmio(&self) -> &M {
         &self.regs
     }
     /// The wait bounds in use.
@@ -400,10 +484,10 @@ impl<H: Hal> Controller<H> {
     /// A second handle to the register region for an [`IoQueuePair`], so a
     /// caller with one BAR mapping need not construct another. Register
     /// handles are pointers in practice (`Copy` in `hal-baremetal`, `Rc` in
-    /// `pure-sim`); the pair only touches its own two doorbells.
-    pub fn mmio_handle(&self) -> H::Mmio
+    /// `sim`); the pair only touches its own two doorbells.
+    pub fn mmio_handle(&self) -> M
     where
-        H::Mmio: Clone,
+        M: Clone,
     {
         self.regs.clone()
     }
@@ -419,6 +503,10 @@ impl<H: Hal> Controller<H> {
         self.identity
             .as_ref()
             .and_then(|id| id.max_transfer_bytes(self.cap.mps_min_shift()))
+    }
+
+    fn dstrd(&self) -> u32 {
+        self.cap.get(Cap::DSTRD) as u32
     }
 
     /// Read `CSTS`.
@@ -450,6 +538,26 @@ impl<H: Hal> Controller<H> {
         self.state == State::Failed || !matches!(self.health(), Health::Ok)
     }
 
+    /// Record a failure that needs a reset (Linux would schedule
+    /// `nvme_reset_work()`), and pass the error on.
+    fn fail<H: Diag + ?Sized>(&mut self, hal: &H, e: Error) -> Error {
+        lifecycle::enter(hal, &mut self.state, State::Failed);
+        e
+    }
+
+    /// A wait that failed on a controller reporting `CFS` failed because of
+    /// the `CFS`; one reading all ones failed because the device is gone.
+    fn fatal_or(&self, e: Error) -> Error {
+        let csts = self.csts();
+        if csts.is_gone() {
+            Error::Gone
+        } else if csts.is_set(Csts::CFS) {
+            Fault::Fatal { csts: csts.raw() }.into()
+        } else {
+            e
+        }
+    }
+
     // ----------------------------------------------------------------------
     // Reset / enable / disable / shutdown
     // ----------------------------------------------------------------------
@@ -459,13 +567,15 @@ impl<H: Hal> Controller<H> {
     /// enabled: it is disabled first ("If the device has been passed off to
     /// us in an enabled state, just clear the enabled bit",
     /// `nvme_pci_configure_admin_queue()`).
-    pub async fn enable(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn enable<H: Sleep + Barrier + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         // linux: nvme_pci_enable(): if (readl(CSTS) == -1) -> -ENODEV
         let csts = self.csts();
         if csts.is_gone() {
-            self.state = State::Failed;
-            return Err(Error::ControllerGone);
+            return Err(self.fail(hal, Error::Gone));
         }
+        // The admin CQ zeroed by `new` or `disable` is device memory: order
+        // it before the first register write, as Linux's writel() does.
+        hal.fence(Fence::DmaWrite);
         self.cap = self.regs.read(CAP);
         self.identity = None;
         self.pending_event = None;
@@ -476,31 +586,36 @@ impl<H: Hal> Controller<H> {
         }
 
         self.disable_inner(hal).await?;
-
-        // linux: nvme_pci_configure_admin_queue(): AQA, ASQ, ACQ
-        self.admin.reset();
-        self.regs.write(AQA, Aqa::for_depth(self.admin.sq.depth()));
-        self.regs.write(ASQ, self.admin.sq.bus_addr().0);
-        self.regs.write(ACQ, self.admin.cq.bus_addr().0);
-
+        self.program_admin_queue(hal);
         self.enable_inner(hal).await?;
-        self.state = State::Ready;
+        lifecycle::enter(hal, &mut self.state, State::Ready);
         log!(
             hal,
             Info,
-            "nvme: controller enabled (VS {}.{}.{}, MQES {}, DSTRD {}, quirks {:?})",
+            "enabled (VS {}.{}.{}, MQES {}, DSTRD {}, quirks {:?})",
             self.vs.get(Vs::MJR),
             self.vs.get(Vs::MNR),
             self.vs.get(Vs::TER),
             self.cap.get(Cap::MQES),
             self.cap.get(Cap::DSTRD),
-            self.cfg.quirks
+            self.quirks
         );
         Ok(())
     }
 
+    /// Linux `nvme_pci_configure_admin_queue()`: an empty admin queue
+    /// (`nvme_init_queue()`'s memset of the CQ), published with a
+    /// [`Fence::DmaWrite`], then `AQA`, `ASQ`, `ACQ`.
+    fn program_admin_queue<B: Barrier + ?Sized>(&mut self, b: &B) {
+        self.admin.reset();
+        b.fence(Fence::DmaWrite);
+        self.regs.write(AQA, Aqa::for_depth(self.admin.sq.depth()));
+        self.regs.write(ASQ, self.admin.sq.bus_addr().0);
+        self.regs.write(ACQ, self.admin.cq.bus_addr().0);
+    }
+
     /// Linux `nvme_enable_ctrl()`.
-    async fn enable_inner(&mut self, hal: &H) -> Result<(), Error> {
+    async fn enable_inner<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.cap = self.regs.read(CAP);
         Self::check_page_size(self.cap, self.page)?;
 
@@ -533,7 +648,7 @@ impl<H: Hal> Controller<H> {
                 log!(
                     hal,
                     Warn,
-                    "nvme: bad crto:{:#x} cap:{:#x}",
+                    "bad crto:{:#x} cap:{:#x}",
                     crto.raw(),
                     self.cap.raw()
                 );
@@ -544,32 +659,30 @@ impl<H: Hal> Controller<H> {
 
         self.cc = self.cc.with(Cc::EN, 1);
         self.regs.write(CC, self.cc);
-        self.wait_csts(hal, Csts::RDY, 1, ready_timeout(timeout), Wait::Ready)
+        self.wait_csts(hal, Wait::Ready, Csts::RDY, 1, ready_timeout(timeout))
             .await
     }
 
     /// Linux `nvme_disable_ctrl(ctrl, shutdown = false)`.
-    async fn disable_inner(&mut self, hal: &H) -> Result<(), Error> {
+    async fn disable_inner<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.cc = self.cc.with(Cc::SHN, CC_SHN_NONE).with(Cc::EN, 0);
         self.regs.write(CC, self.cc);
-        if self.cfg.quirks.contains(Quirks::DELAY_BEFORE_CHK_RDY) {
+        if let Some(d) = self.params.delay_before_chk_rdy {
             // linux: msleep(NVME_QUIRK_DELAY_AMOUNT)
-            hal.sleep(quirks::DELAY_BEFORE_CHK_RDY).await;
+            hal.sleep(d).await;
         }
         let to = self.cap.get(Cap::TO) as u32;
-        self.wait_csts(hal, Csts::RDY, 0, ready_timeout(to), Wait::NotReady)
+        self.wait_csts(hal, Wait::NotReady, Csts::RDY, 0, ready_timeout(to))
             .await
     }
 
     /// Clear `CC.EN` and wait for `CSTS.RDY` to clear. The I/O queues are
     /// gone afterwards (the caller should [`IoQueuePair::reset`] them).
-    pub async fn disable(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn disable<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let r = self.disable_inner(hal).await;
-        self.state = if r.is_ok() {
-            State::Disabled
-        } else {
-            State::Failed
-        };
+        if r.is_ok() {
+            lifecycle::enter(hal, &mut self.state, State::Disabled);
+        }
         self.admin.reset();
         r
     }
@@ -578,139 +691,152 @@ impl<H: Hal> Controller<H> {
     /// (Linux `nvme_disable_ctrl(ctrl, true)`). The I/O queues should have
     /// been deleted first (`nvme_dev_disable()` does that); `CC.EN` is left
     /// set, as Linux leaves it.
-    pub async fn shutdown(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn shutdown<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.cc = self.cc.with(Cc::SHN, CC_SHN_NORMAL);
         self.regs.write(CC, self.cc);
-        let timeout = self.shutdown_timeout;
-        let r = self
-            .wait_csts(
-                hal,
-                Csts::SHST,
-                CSTS_SHST_COMPLETE,
-                timeout,
-                Wait::ShutdownComplete,
-            )
-            .await;
-        self.state = if r.is_ok() {
-            State::ShutDown
-        } else {
-            State::Failed
-        };
-        r
+        let limit = self.shutdown_timeout;
+        self.wait_csts(
+            hal,
+            Wait::ShutdownComplete,
+            Csts::SHST,
+            CSTS_SHST_COMPLETE,
+            limit,
+        )
+        .await?;
+        lifecycle::enter(hal, &mut self.state, State::ShutDown);
+        Ok(())
     }
 
     /// NVM Subsystem Reset: write the magic to `NSSR`, then read `CSTS` to
     /// flush the write (Linux `nvme_pci_subsystem_reset()`). Everything,
     /// including the PCI function, resets; the caller re-enables afterwards.
-    pub fn subsystem_reset(&mut self) -> Result<(), Error> {
+    pub fn subsystem_reset<H: Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         if !self.subsystem_reset_supported {
             return Err(Unsupported::SubsystemReset.into());
         }
         self.regs.write(NSSR, NSSR_MAGIC);
-        let _ = self.regs.read(CSTS);
-        self.state = State::Failed;
+        let _flush: Csts = self.regs.read(CSTS);
+        lifecycle::enter(hal, &mut self.state, State::Failed);
         self.admin.reset();
         Ok(())
     }
 
-    /// Linux `nvme_wait_ready()`: poll `CSTS` every millisecond until
-    /// `field` reads `want`, the device vanishes (`csts == ~0`), or
-    /// `timeout` passes.
-    async fn wait_csts(
+    /// Linux `nvme_wait_ready()`: poll `CSTS` every
+    /// [`ready_poll`](Timeouts::ready_poll) until `field` reads `want`, the
+    /// device vanishes (`csts == ~0`), or `limit` passes. Any failure
+    /// leaves the controller [`State::Failed`].
+    async fn wait_csts<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
+        what: Wait,
         field: Field<u32>,
         want: u32,
-        timeout: Duration,
-        what: Wait,
-    ) -> Result<(), Error> {
-        let poll = self.cfg.timeouts.ready_poll;
-        match wait_field(hal, &self.regs, CSTS, field, want, timeout, poll).await {
+        limit: Duration,
+    ) -> Result<()> {
+        let bound = Bound::new(limit, self.cfg.timeouts.ready_poll);
+        match wait::field(hal, what, &self.regs, CSTS, field, want, bound).await {
             Ok(_) => Ok(()),
-            Err(WaitError::Gone) => {
-                self.state = State::Failed;
-                Err(Error::ControllerGone)
-            }
-            Err(WaitError::Timeout(t)) => {
-                self.state = State::Failed;
-                let csts = self.csts();
-                log!(
-                    hal,
-                    Error,
-                    "nvme: device not ready; aborting {:?}, CSTS={:#x}",
-                    what,
-                    csts.raw()
-                );
-                if csts.is_set(Csts::CFS) {
-                    Err(Error::ControllerFatal { csts: csts.raw() })
-                } else {
-                    Err(Error::Timeout {
-                        waiting_for: what,
-                        timeout: t,
-                    })
-                }
+            Err(w) => {
+                let e = self.fatal_or(w.into());
+                Err(self.fail(hal, e))
             }
         }
     }
 
     // ----------------------------------------------------------------------
-    // Admin commands
+    // Admin command channel
     // ----------------------------------------------------------------------
 
-    fn require_ready(&self) -> Result<(), Error> {
+    fn require_ready(&self) -> Result<()> {
         if self.state == State::Ready {
             Ok(())
         } else {
-            Err(Error::State {
-                required: "Ready",
-                actual: self.state,
-            })
+            Err(Invalid::NotReady { state: self.state }.into())
         }
     }
 
-    /// Issue one admin command and wait for its completion. The command id
-    /// is assigned here. Returns the raw completion; use
-    /// [`checked`](Self::checked) to turn a non-success status into an error.
-    pub async fn admin_command(&mut self, hal: &H, mut sqe: Sqe) -> Result<Cqe, Error> {
+    /// Put one admin command on the admin SQ and ring the doorbell
+    /// (fenced); returns the command id assigned. Never waits: the
+    /// completion comes back through [`poll_admin`](Self::poll_admin).
+    ///
+    /// Ids cycle through `0..depth - 1` (the last is the AER's), so at most
+    /// `depth - 2` commands may be outstanding at once. Fails with
+    /// [`Fault::AdminQueueFull`] when the controller has not fetched
+    /// enough of the queue to take another.
+    pub fn submit_admin<B: Barrier + ?Sized>(&mut self, b: &B, mut sqe: Sqe) -> Result<u16> {
         self.require_ready()?;
         let cid = self.admin.alloc_cid();
         sqe.set_cid(cid);
-        let opcode = sqe.opcode();
         if self.admin.sq.push(&sqe).is_err() {
-            // Only possible if the controller never reports SQ head progress.
-            self.state = State::Failed;
-            return Err(Error::Timeout {
-                waiting_for: Wait::AdminCompletion { opcode },
-                timeout: hw::Timeout::new(Duration::ZERO),
-            });
+            return Err(Fault::AdminQueueFull.into());
         }
-        let dstrd = self.cap.get(Cap::DSTRD) as u32;
-        self.admin
-            .sq
-            .ring_doorbell(hal, &self.regs, sq_tail_doorbell(0, dstrd));
+        let db = sq_tail_doorbell(0, self.dstrd());
+        self.admin.sq.ring_doorbell(b, &self.regs, db);
+        Ok(cid)
+    }
 
-        let admin = &mut self.admin;
-        let regs = &self.regs;
-        let pending_event = &mut self.pending_event;
+    /// Reap the admin CQ. Asynchronous Event Request completions become the
+    /// pending event ([`take_event`](Self::take_event)); every other
+    /// completion is yielded. Dropping the iterator rings the CQ head
+    /// doorbell if anything was consumed.
+    ///
+    /// Never waits and never logs: the admin vector's interrupt handler may
+    /// call it (with the controller owner's exclusion), or it may only wake
+    /// the future in [`admin_command`](Self::admin_command), which calls it.
+    pub fn poll_admin<'a, B: Barrier + ?Sized>(
+        &'a mut self,
+        b: &'a B,
+    ) -> AdminCompletions<'a, M, D, B> {
+        AdminCompletions {
+            ctrl: self,
+            b,
+            consumed: false,
+        }
+    }
+
+    /// Issue one admin command and wait for its completion: the
+    /// [`submit_admin`](Self::submit_admin) + [`poll_admin`](Self::poll_admin)
+    /// pair under [`Timeouts::admin`]. Returns the raw completion; use
+    /// [`checked`](Self::checked) to turn a non-success status into an
+    /// error. A completion for any other id is stale and dropped (Linux:
+    /// "invalid id %d completed on queue %d").
+    ///
+    /// On a timeout, `CFS` or a vanished device the controller is
+    /// [`State::Failed`] (linux: `nvme_timeout()` on the admin queue resets
+    /// the controller).
+    pub async fn admin_command<H: Sleep + Barrier + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        sqe: Sqe,
+    ) -> Result<Cqe> {
+        let opcode = sqe.opcode();
+        let cid = match self.submit_admin(hal, sqe) {
+            Ok(cid) => cid,
+            Err(e @ Error::Device(_)) => return Err(self.fail(hal, e)),
+            Err(e) => return Err(e),
+        };
         // Linux learns of a dead controller when the 60 s timer fires and
         // `nvme_timeout()` reads CSTS. Reading CSTS on every poll would be an
-        // MMIO read per 100 us; once per `fatal_check` fails fast on CFS or
-        // a vanished device without that cost.
+        // MMIO read per poll; once per `fatal_check` fails fast on CFS or a
+        // vanished device without that cost.
         let t = self.cfg.timeouts;
         let mut last_check = hal.now();
-        let r = wait_for(hal, t.admin, t.admin_poll, || {
-            if let Some(cqe) = Self::reap_admin(hal, regs, admin, pending_event, dstrd, Some(cid)) {
-                return Some(Ok(cqe));
+        let r = wait::until(hal, Wait::AdminCompletion { opcode }, t.admin, || {
+            for cqe in self.poll_admin(hal) {
+                if cqe.cid() == cid {
+                    return Some(Ok(cqe));
+                }
+                log!(hal, Warn, "invalid id {} completed on queue 0", cqe.cid());
             }
             let now = hal.now();
             if now - last_check >= t.fatal_check {
                 last_check = now;
-                let csts: Csts = regs.read(CSTS);
+                let csts = self.csts();
                 if csts.is_gone() {
-                    return Some(Err(Error::ControllerGone));
+                    return Some(Err(Error::Gone));
                 }
                 if csts.is_set(Csts::CFS) {
-                    return Some(Err(Error::ControllerFatal { csts: csts.raw() }));
+                    return Some(Err(Fault::Fatal { csts: csts.raw() }.into()));
                 }
             }
             None
@@ -718,124 +844,36 @@ impl<H: Hal> Controller<H> {
         .await;
         match r {
             Ok(Ok(cqe)) => Ok(cqe),
-            Ok(Err(e)) => {
-                self.state = State::Failed;
-                log!(
-                    hal,
-                    Error,
-                    "nvme: admin command {:#x} ({}) failed: {}",
-                    opcode,
-                    admin_opcode_name(opcode),
-                    e
-                );
-                Err(e)
-            }
-            Err(t) => {
-                // linux: nvme_timeout() on the admin queue -> reset the controller
-                self.state = State::Failed;
-                let csts = self.csts();
-                log!(
-                    hal,
-                    Error,
-                    "nvme: admin command {:#x} ({}) timed out, CSTS={:#x}",
-                    opcode,
-                    admin_opcode_name(opcode),
-                    csts.raw()
-                );
-                if csts.is_gone() {
-                    Err(Error::ControllerGone)
-                } else if csts.is_set(Csts::CFS) {
-                    Err(Error::ControllerFatal { csts: csts.raw() })
-                } else {
-                    Err(Error::Timeout {
-                        waiting_for: Wait::AdminCompletion { opcode },
-                        timeout: t,
-                    })
-                }
+            Ok(Err(e)) => Err(self.fail(hal, e)),
+            Err(w) => {
+                let e = self.fatal_or(w.into());
+                Err(self.fail(hal, e))
             }
         }
     }
 
-    /// Drain the admin CQ. AER completions become the pending event; a
-    /// completion with id `want` is returned; anything else is logged as
-    /// stale (Linux: "invalid id %d completed on queue %d").
-    fn reap_admin(
-        hal: &H,
-        regs: &H::Mmio,
-        admin: &mut AdminQueue<H>,
-        pending_event: &mut Option<AsyncEvent>,
-        dstrd: u32,
-        want: Option<u16>,
-    ) -> Option<Cqe> {
-        let mut found = None;
-        let mut any = false;
-        while let Some(cqe) = admin.cq.pop(hal) {
-            any = true;
-            if !admin.sq.reclaim(cqe.sq_head()) {
-                log!(
-                    hal,
-                    Warn,
-                    "nvme: admin completion with bad sq_head {}",
-                    cqe.sq_head()
-                );
-            }
-            if cqe.cid() == admin.aer_cid() {
-                admin.aer_outstanding = false;
-                if cqe.status().is_success() {
-                    *pending_event = Some(AsyncEvent::from_result(cqe.result()));
-                }
-            } else if Some(cqe.cid()) == want {
-                found = Some(cqe);
-                break;
-            } else {
-                log!(
-                    hal,
-                    Warn,
-                    "nvme: invalid id {} completed on queue 0",
-                    cqe.cid()
-                );
-            }
-        }
-        if any {
-            admin.cq.ring_doorbell(regs, cq_head_doorbell(0, dstrd));
-        }
-        found
-    }
-
-    /// Turn a completion with a non-success status into [`Error::Command`].
-    pub fn checked(opcode: u8, cqe: Cqe) -> Result<Cqe, Error> {
+    /// Turn a completion with a non-success status into [`Fault::Command`].
+    pub fn checked(opcode: u8, cqe: Cqe) -> Result<Cqe> {
         let status = cqe.status();
         if status.is_success() {
             Ok(cqe)
         } else {
-            Err(Error::Command { opcode, status })
+            Err(Fault::Command { opcode, status }.into())
         }
     }
 
-    async fn admin_checked(&mut self, hal: &H, sqe: Sqe) -> Result<Cqe, Error> {
+    async fn admin_checked<H: Sleep + Barrier + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        sqe: Sqe,
+    ) -> Result<Cqe> {
         let opcode = sqe.opcode();
         let cqe = self.admin_command(hal, sqe).await?;
         Self::checked(opcode, cqe)
     }
 
-    /// Service the admin CQ outside a synchronous command: the admin
-    /// queue's interrupt handler calls this. Returns an Asynchronous Event
-    /// if one completed (also retrievable later with [`take_event`](Self::take_event)).
-    pub fn poll_admin(&mut self, hal: &H) -> Option<AsyncEvent> {
-        let dstrd = self.cap.get(Cap::DSTRD) as u32;
-        let stale = Self::reap_admin(
-            hal,
-            &self.regs,
-            &mut self.admin,
-            &mut self.pending_event,
-            dstrd,
-            None,
-        );
-        debug_assert!(stale.is_none());
-        self.pending_event.take()
-    }
-
-    /// An Asynchronous Event that completed during a synchronous command.
+    /// An Asynchronous Event that [`poll_admin`](Self::poll_admin) (or a
+    /// command waiting in [`admin_command`](Self::admin_command)) reaped.
     pub fn take_event(&mut self) -> Option<AsyncEvent> {
         self.pending_event.take()
     }
@@ -850,7 +888,7 @@ impl<H: Hal> Controller<H> {
     /// (Linux `nvme_pci_submit_async_event()`). Returns whether one was
     /// posted. After an event is consumed, Linux reposts unless
     /// [`AsyncEvent::should_resubmit`] says not to.
-    pub fn submit_aer(&mut self, hal: &H) -> Result<bool, Error> {
+    pub fn submit_aer<B: Barrier + ?Sized>(&mut self, b: &B) -> Result<bool> {
         self.require_ready()?;
         if self.admin.aer_outstanding {
             return Ok(false);
@@ -859,10 +897,8 @@ impl<H: Hal> Controller<H> {
         if self.admin.sq.push(&sqe).is_err() {
             return Ok(false);
         }
-        let dstrd = self.cap.get(Cap::DSTRD) as u32;
-        self.admin
-            .sq
-            .ring_doorbell(hal, &self.regs, sq_tail_doorbell(0, dstrd));
+        let db = sq_tail_doorbell(0, self.dstrd());
+        self.admin.sq.ring_doorbell(b, &self.regs, db);
         self.admin.aer_outstanding = true;
         Ok(true)
     }
@@ -871,7 +907,7 @@ impl<H: Hal> Controller<H> {
     // Identify
     // ----------------------------------------------------------------------
 
-    fn identify_prps(&self, buf: &H::Dma) -> Result<crate::prp::Prps, Error> {
+    fn identify_prps<B: DmaBuffer>(&self, buf: &B) -> Result<crate::prp::Prps> {
         if buf.len() < IDENTIFY_SIZE {
             return Err(Invalid::BufferTooSmall {
                 need: IDENTIFY_SIZE,
@@ -889,25 +925,31 @@ impl<H: Hal> Controller<H> {
 
     /// Identify Controller into `buf` (4 KiB), keep the fields the driver
     /// needs, and apply identify-keyed quirks (Linux `nvme_init_identify()`).
-    pub async fn identify_controller(
+    pub async fn identify_controller<H, B>(
         &mut self,
         hal: &H,
-        buf: &mut H::Dma,
-    ) -> Result<ControllerIdentity, Error> {
+        buf: &mut B,
+    ) -> Result<ControllerIdentity>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        B: DmaBuffer,
+    {
         let prps = self.identify_prps(buf)?;
         let sqe = prps.apply(Identify::controller().encode());
         self.admin_checked(hal, sqe).await?;
         buf.sync_for_cpu(0, IDENTIFY_SIZE);
         let id = IdCtrl::new(DmaBytes(&*buf))?.summarize();
 
-        // linux: for each core_quirks entry, if quirk_matches(id, q) ctrl->quirks |= q->quirks
+        // linux: for each core_quirks entry, if quirk_matches(id, q)
+        // ctrl->quirks |= q->quirks. Resolved from the configured set each
+        // time, so a re-identify never accumulates.
         let extra = quirks::identify_quirks(id.vid, &id.mn, &id.fr);
         if !extra.is_empty() {
-            log!(hal, Info, "nvme: identify-keyed quirks {:?}", extra);
-            self.cfg.quirks |= extra;
+            log!(hal, Info, "identify-keyed quirks {:?}", extra);
         }
-        if !self.cfg.quirks.contains(Quirks::SQES_128_BYTES) && !id.supports_standard_entry_sizes()
-        {
+        self.quirks = self.cfg.quirks | extra;
+        self.params = Params::resolve(self.quirks, self.cap, &self.cfg);
+        if self.params.check_entry_sizes && !id.supports_standard_entry_sizes() {
             return Err(Unsupported::QueueEntrySize {
                 sqes: id.sqes,
                 cqes: id.cqes,
@@ -922,12 +964,16 @@ impl<H: Hal> Controller<H> {
 
     /// Identify Namespace `nsid` into `buf` (4 KiB) and summarise it
     /// (Linux `nvme_identify_ns()`).
-    pub async fn identify_namespace(
+    pub async fn identify_namespace<H, B>(
         &mut self,
         hal: &H,
         nsid: u32,
-        buf: &mut H::Dma,
-    ) -> Result<NamespaceIdentity, Error> {
+        buf: &mut B,
+    ) -> Result<NamespaceIdentity>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        B: DmaBuffer,
+    {
         let prps = self.identify_prps(buf)?;
         let sqe = prps.apply(Identify::namespace(nsid).encode());
         self.admin_checked(hal, sqe).await?;
@@ -940,13 +986,17 @@ impl<H: Hal> Controller<H> {
     /// `IDENTIFY_CNS` mishandle this; Linux then scans `1..=NN` with
     /// Identify Namespace instead (`nvme_scan_ns_sequential()`), and so
     /// should the caller.
-    pub async fn identify_active_namespaces(
+    pub async fn identify_active_namespaces<H, B>(
         &mut self,
         hal: &H,
         after: u32,
-        buf: &mut H::Dma,
-    ) -> Result<(), Error> {
-        if self.cfg.quirks.contains(Quirks::IDENTIFY_CNS) {
+        buf: &mut B,
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        B: DmaBuffer,
+    {
+        if !self.params.ns_list {
             return Err(
                 Unsupported::IdentifyCns(crate::wire::identify::cns::NS_ACTIVE_LIST).into(),
             );
@@ -970,13 +1020,23 @@ impl<H: Hal> Controller<H> {
     // ----------------------------------------------------------------------
 
     /// Set Features `fid` to `dword11`; returns the completion's DW0.
-    pub async fn set_features(&mut self, hal: &H, fid: u8, dword11: u32) -> Result<u32, Error> {
+    pub async fn set_features<H: Sleep + Barrier + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        fid: u8,
+        dword11: u32,
+    ) -> Result<u32> {
         let cqe = self.admin_checked(hal, Features::set(fid, dword11)).await?;
         Ok(cqe.result())
     }
 
     /// Get Features `fid` (current value); returns the completion's DW0.
-    pub async fn get_features(&mut self, hal: &H, fid: u8, sel: u8) -> Result<u32, Error> {
+    pub async fn get_features<H: Sleep + Barrier + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        fid: u8,
+        sel: u8,
+    ) -> Result<u32> {
         let cqe = self.admin_checked(hal, Features::get(fid, sel)).await?;
         Ok(cqe.result())
     }
@@ -986,8 +1046,12 @@ impl<H: Hal> Controller<H> {
     /// error from the controller yields `Ok(0)`: "Degraded controllers might
     /// return an error when setting the queue count. We still want to be
     /// able to bring them online and offer access to the admin queue."
-    pub async fn set_io_queue_count(&mut self, hal: &H, wanted: u16) -> Result<u16, Error> {
-        let want = quirks::max_io_queues(self.cfg.quirks, wanted);
+    pub async fn set_io_queue_count<H: Sleep + Barrier + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        wanted: u16,
+    ) -> Result<u16> {
+        let want = wanted.min(self.params.max_io_queues);
         if want == 0 {
             return Ok(0);
         }
@@ -996,12 +1060,7 @@ impl<H: Hal> Controller<H> {
             .admin_command(hal, Features::set(fid::NUM_QUEUES, dword))
             .await?;
         if !cqe.status().is_success() {
-            log!(
-                hal,
-                Error,
-                "nvme: could not set queue count ({:?})",
-                cqe.status()
-            );
+            log!(hal, Error, "could not set queue count ({:?})", cqe.status());
             return Ok(0);
         }
         let granted = NumberOfQueues::from_dword(cqe.result()).usable_pairs();
@@ -1011,26 +1070,24 @@ impl<H: Hal> Controller<H> {
     /// Enable the asynchronous events Linux enables (`nvme_enable_aen()`)
     /// and post the first AER. Requires identification. A Set Features
     /// failure is logged, not fatal, as in Linux.
-    pub async fn configure_async_events(&mut self, hal: &H) -> Result<AsyncEventConfig, Error> {
-        let id = self.identity.ok_or(Error::State {
-            required: "identified",
-            actual: self.state,
-        })?;
+    pub async fn configure_async_events<H: Sleep + Barrier + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+    ) -> Result<AsyncEventConfig> {
+        let id = self.identity.ok_or(Invalid::NotIdentified)?;
         let cfg = AsyncEventConfig::linux_default(id.oaes);
         if cfg.raw() != 0 {
-            match self
+            let cqe = self
                 .admin_command(hal, Features::set(fid::ASYNC_EVENT, cfg.raw()))
-                .await
-            {
-                Ok(cqe) if cqe.status().is_success() => {}
-                Ok(cqe) => log!(
+                .await?;
+            if !cqe.status().is_success() {
+                log!(
                     hal,
                     Warn,
-                    "nvme: failed to configure AEN (cfg {:#x}): {:?}",
+                    "failed to configure AEN (cfg {:#x}): {:?}",
                     cfg.raw(),
                     cqe.status()
-                ),
-                Err(e) => return Err(e),
+                );
             }
         }
         self.submit_aer(hal)?;
@@ -1039,13 +1096,18 @@ impl<H: Hal> Controller<H> {
 
     /// Get Log Page into `buf`; `list` is PRP list memory for transfers
     /// over two pages (`None` if `req.len` fits without one).
-    pub async fn get_log_page(
+    pub async fn get_log_page<H, B, L>(
         &mut self,
         hal: &H,
         req: GetLogPage,
-        buf: &mut H::Dma,
-        list: Option<&mut H::Dma>,
-    ) -> Result<(), Error> {
+        buf: &mut B,
+        list: Option<&mut L>,
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        B: DmaBuffer,
+        L: DmaBuffer,
+    {
         let len = req.len as usize;
         if buf.len() < len {
             return Err(Invalid::BufferTooSmall {
@@ -1065,7 +1127,12 @@ impl<H: Hal> Controller<H> {
     /// controller says it aborted it (Linux `nvme_timeout()` issues this
     /// once before falling back to a controller reset). The abort limit is
     /// Identify `ACL + 1` concurrent aborts.
-    pub async fn abort(&mut self, hal: &H, sqid: u16, cid: u16) -> Result<bool, Error> {
+    pub async fn abort<H: Sleep + Barrier + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        sqid: u16,
+        cid: u16,
+    ) -> Result<bool> {
         let cqe = self
             .admin_checked(hal, Abort { sqid, cid }.encode())
             .await?;
@@ -1080,12 +1147,17 @@ impl<H: Hal> Controller<H> {
     /// (Linux `nvme_create_queue()`). `vector` is the interrupt vector for
     /// the CQ, or `None` for a polled queue (interrupts disabled). If the SQ
     /// cannot be created the CQ is deleted again.
-    pub async fn create_io_queue_pair(
+    pub async fn create_io_queue_pair<H, PM, PD>(
         &mut self,
         hal: &H,
-        pair: &mut IoQueuePair<H>,
+        pair: &mut IoQueuePair<PM, PD>,
         vector: Option<u16>,
-    ) -> Result<(), Error> {
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        PM: Mmio,
+        PD: DmaBuffer,
+    {
         self.require_ready()?;
         let qid = pair.qid();
         let depth = pair.depth();
@@ -1116,24 +1188,18 @@ impl<H: Hal> Controller<H> {
         };
         self.admin_checked(hal, cq.encode()).await?;
 
-        // linux: adapter_alloc_sq(): "Some drives have a bug that auto-enables
-        // WRRU if MEDIUM isn't set. Since URGENT priority is zeroes, it makes
-        // all queues URGENT."
-        let priority = if self.cfg.quirks.contains(Quirks::MEDIUM_PRIO_SQ) {
-            QueuePriority::Medium
-        } else {
-            QueuePriority::Urgent
-        };
+        // linux: adapter_alloc_sq()
         let sq = CreateSq {
             qid,
             size: depth as u16,
             addr: pair.sq_bus_addr().0,
             cqid: qid,
-            priority,
+            priority: self.params.sq_priority,
         };
         if let Err(e) = self.admin_checked(hal, sq.encode()).await {
-            // linux: release_cq: adapter_delete_cq(dev, qid)
-            let _ = self.admin_command(hal, DeleteQueue::cq(qid)).await;
+            // linux: release_cq: adapter_delete_cq(dev, qid), result ignored
+            let r = self.admin_command(hal, DeleteQueue::cq(qid)).await;
+            hw::ignore(hal, Wait::ReleaseCq { qid }, r);
             return Err(e);
         }
         pair.activate(vector);
@@ -1143,11 +1209,16 @@ impl<H: Hal> Controller<H> {
     /// Delete the submission queue then the completion queue of `pair`
     /// (Linux `nvme_delete_io_queues()`: all SQs, then all CQs). The pair's
     /// ring state is reset; its memory can be reused or freed.
-    pub async fn delete_io_queue_pair(
+    pub async fn delete_io_queue_pair<H, PM, PD>(
         &mut self,
         hal: &H,
-        pair: &mut IoQueuePair<H>,
-    ) -> Result<(), Error> {
+        pair: &mut IoQueuePair<PM, PD>,
+    ) -> Result<()>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        PM: Mmio,
+        PD: DmaBuffer,
+    {
         self.require_ready()?;
         let qid = pair.qid();
         let sq = self.admin_checked(hal, DeleteQueue::sq(qid)).await;
@@ -1167,16 +1238,42 @@ impl<H: Hal> Controller<H> {
     }
 }
 
-impl From<PrpError> for Invalid {
-    fn from(e: PrpError) -> Self {
-        match e {
-            PrpError::ListTooSmall { need, have } => Invalid::BufferTooSmall { need, have },
-            PrpError::ListMisaligned => Invalid::BufferMisaligned { align: 8 },
-            PrpError::PageShift(s) => Invalid::PageShift(s),
-            PrpError::Empty
-            | PrpError::EmptySegment { .. }
-            | PrpError::ListRequired
-            | PrpError::SegmentNotPageAligned { .. } => Invalid::EmptyTransfer,
+/// The admin completions [`Controller::poll_admin`] reaps: every entry
+/// that is not the AER's. Rings the admin CQ head doorbell on drop if
+/// anything was consumed.
+pub struct AdminCompletions<'a, M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> {
+    ctrl: &'a mut Controller<M, D>,
+    b: &'a B,
+    consumed: bool,
+}
+
+impl<M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> Iterator for AdminCompletions<'_, M, D, B> {
+    type Item = Cqe;
+
+    fn next(&mut self) -> Option<Cqe> {
+        let admin = &mut self.ctrl.admin;
+        loop {
+            let cqe = admin.cq.pop(self.b)?;
+            self.consumed = true;
+            // A bad sq_head is the controller's bookkeeping error; the slot
+            // accounting stays where it was (the entry is still delivered).
+            let _ = admin.sq.reclaim(cqe.sq_head());
+            if cqe.cid() != admin.aer_cid() {
+                return Some(cqe);
+            }
+            admin.aer_outstanding = false;
+            if cqe.status().is_success() {
+                self.ctrl.pending_event = Some(AsyncEvent::from_result(cqe.result()));
+            }
+        }
+    }
+}
+
+impl<M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> Drop for AdminCompletions<'_, M, D, B> {
+    fn drop(&mut self) {
+        if self.consumed {
+            let db = cq_head_doorbell(0, self.ctrl.dstrd());
+            self.ctrl.admin.cq.ring_doorbell(&self.ctrl.regs, db);
         }
     }
 }
@@ -1184,27 +1281,61 @@ impl From<PrpError> for Invalid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hw::pci::PciKey;
 
     #[test]
-    fn for_pci_config_reads_the_id() {
+    fn for_pci_reads_the_quirk_row() {
         let pci = sim::pci::ConfigBytes::new().with_id(PciId::new(0x8086, 0x0953));
-        let cfg = Config::for_pci_config(&pci);
-        assert_eq!(cfg, Config::for_pci(PciId::new(0x8086, 0x0953)));
+        let cfg = Config::for_pci(PciKey::read_from(&pci)).unwrap();
+        assert_eq!(
+            Some(cfg),
+            Config::for_pci(PciKey::new(PciId::new(0x8086, 0x0953)))
+        );
         assert!(!cfg.quirks.is_empty(), "the Intel 750 row applies");
+    }
+
+    #[test]
+    fn params_resolve_the_value_quirks() {
+        let cfg = Config::for_pci(PciKey::new(PciId::new(0x1b36, 0x0010))).unwrap();
+        let cap = Cap(0x0000_0020_2001_03ff);
+        let p = Params::resolve(Quirks::NONE, cap, &cfg);
+        assert_eq!(p.delay_before_chk_rdy, None);
+        assert_eq!(p.sq_priority, QueuePriority::Urgent);
+        assert_eq!((p.io_sqe_shift, p.max_io_queues), (6, u16::MAX));
+        assert!(p.ns_list && p.check_entry_sizes);
+        let q = Quirks::DELAY_BEFORE_CHK_RDY
+            .with(Quirks::MEDIUM_PRIO_SQ)
+            .with(Quirks::SHARED_TAGS)
+            .with(Quirks::IDENTIFY_CNS)
+            .with(Quirks::SQES_128_BYTES);
+        let p = Params::resolve(q, cap, &cfg);
+        assert_eq!(p.delay_before_chk_rdy, Some(ms(2300)));
+        assert_eq!(p.sq_priority, QueuePriority::Medium);
+        assert_eq!((p.io_sqe_shift, p.max_io_queues), (7, 1));
+        assert!(!p.ns_list && !p.check_entry_sizes);
+    }
+
+    #[test]
+    fn admin_cids_skip_the_aer() {
+        let mut cid = 0;
+        for _ in 0..100 {
+            assert_ne!(cid, aer_cid(32));
+            cid = next_admin_cid(cid, 32);
+        }
     }
 
     #[test]
     fn timeouts_match_linux_arithmetic() {
         // CAP.TO = 30 (15 s): (30 + 1) / 2 = 15 s
-        assert_eq!(ready_timeout(30), Duration::from_secs(15));
+        assert_eq!(ready_timeout(30), s(15));
         // CAP.TO = 1 (500 ms) rounds up to 1 s; TO = 0 gives 0 s (one check).
-        assert_eq!(ready_timeout(1), Duration::from_secs(1));
+        assert_eq!(ready_timeout(1), s(1));
         assert_eq!(ready_timeout(0), Duration::ZERO);
-        assert_eq!(ready_timeout(255), Duration::from_secs(128));
+        assert_eq!(ready_timeout(255), s(128));
         let t = Timeouts::LINUX;
-        assert_eq!(t.shutdown(0), Duration::from_secs(5));
-        assert_eq!(t.shutdown(1_000_000), Duration::from_secs(5));
-        assert_eq!(t.shutdown(10_000_000), Duration::from_secs(10));
-        assert_eq!(t.shutdown(u32::MAX), Duration::from_secs(60));
+        assert_eq!(t.shutdown(0), s(5));
+        assert_eq!(t.shutdown(1_000_000), s(5));
+        assert_eq!(t.shutdown(10_000_000), s(10));
+        assert_eq!(t.shutdown(u32::MAX), s(60));
     }
 }

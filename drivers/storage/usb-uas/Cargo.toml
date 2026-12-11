@@ -15,7 +15,7 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
-usb = { workspace = true, default-features = false }
+usb = { workspace = true, default-features = false, features = ["storage"] }
 scsi.workspace = true
 
 [dev-dependencies]

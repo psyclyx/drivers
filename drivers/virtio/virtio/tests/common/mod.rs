@@ -3,10 +3,8 @@
 //! controller up, build queues over simulated DMA, and run requests.
 #![allow(dead_code, unreachable_pub)]
 
-use core::time::Duration;
-
-use hw::{BusAddr, DmaBuffer, Mmio, Segment, Window};
-use sim::{Sim, SimDma, SimMmio};
+use hw::{Bound, DmaBuffer, Mmio, PciKey, Segment, Window};
+use sim::{DMA_BASE, Sim, SimDma, SimMmio};
 use virtio::blk::{self, BlkDevice, ReqBuf, Request, Transfer};
 use virtio::ctrl::{Config, Controller, Timeouts};
 use virtio::features::Features;
@@ -34,23 +32,16 @@ pub type SplitQ = SplitQueue<Dma, M, u32, 256>;
 pub type PackedQ = PackedQueue<Dma, M, u32, 256>;
 pub type LSplitQ = SplitQueue<Dma, SimMmio<VirtioModel>, u32, 256>;
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
+pub use hw::time::{ms, us};
 
 /// Short bounds so fault tests run quickly in virtual time.
 pub fn fast() -> Timeouts {
     Timeouts {
-        reset: ms(20),
-        reset_poll: ms(1),
-        queue_reset: ms(20),
-        queue_reset_poll: ms(1),
-        ctrl_cmd: ms(50),
-        ctrl_cmd_poll: Duration::from_micros(10),
-        request: ms(100),
-        request_poll: Duration::from_micros(50),
-        gpu_response: ms(100),
-        gpu_response_poll: Duration::from_micros(50),
+        reset: Bound::new(ms(20), ms(1)),
+        queue_reset: Bound::new(ms(20), ms(1)),
+        ctrl_cmd: Bound::new(ms(50), us(10)),
+        request: Bound::new(ms(100), us(50)),
+        gpu_response: Bound::new(ms(100), us(50)),
     }
 }
 
@@ -59,9 +50,9 @@ pub fn fast() -> Timeouts {
 /// `RING_PACKED` refused (the tests build split queues unless they say
 /// otherwise; see [`world_packed`]).
 pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
-    let sim = Sim::new(VirtioModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(VirtioModel::new(cfg), DMA_BASE);
     let pci = sim.with_device(|m, _| m.pci_config());
-    let mut config = Config::for_pci_config(&pci).expect("virtio id");
+    let mut config = Config::for_pci(PciKey::read_from(&pci)).expect("virtio id");
     config.transport_features = config.transport_features.without(Features::RING_PACKED);
     let ctrl = attach(&sim, config);
     (sim, ctrl)
@@ -69,17 +60,17 @@ pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
 
 /// [`world`] accepting `RING_PACKED`, for packed-ring tests.
 pub fn world_packed(cfg: ModelConfig) -> (S, Ctrl) {
-    let sim = Sim::new(VirtioModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(VirtioModel::new(cfg), DMA_BASE);
     let pci = sim.with_device(|m, _| m.pci_config());
-    let config = Config::for_pci_config(&pci).expect("virtio id");
+    let config = Config::for_pci(PciKey::read_from(&pci)).expect("virtio id");
     let ctrl = attach(&sim, config);
     (sim, ctrl)
 }
 
 /// [`world`] with a caller-tuned `Config`.
-pub fn world_with(cfg: ModelConfig, config: &Config) -> (S, Ctrl) {
-    let sim = Sim::new(VirtioModel::new(cfg), BusAddr(0x1000_0000));
-    let ctrl = attach(&sim, *config);
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
+    let sim = Sim::new(VirtioModel::new(cfg), DMA_BASE);
+    let ctrl = attach(&sim, config);
     (sim, ctrl)
 }
 
@@ -97,14 +88,14 @@ fn attach(sim: &S, config: Config) -> Ctrl {
 /// `Legacy` on the whole BAR.
 pub fn legacy_world(cfg: ModelConfig) -> (S, LCtrl) {
     let msix = cfg.legacy_msix;
-    let sim = Sim::new(VirtioModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(VirtioModel::new(cfg), DMA_BASE);
     let pci = sim.with_device(|m, _| m.pci_config());
     assert_eq!(
         discover(&pci),
         Ok(None),
         "legacy device has no vendor capabilities"
     );
-    let config = Config::for_pci_config(&pci).expect("virtio id");
+    let config = Config::for_pci(PciKey::read_from(&pci)).expect("virtio id");
     assert!(config.legacy_possible());
     let ctrl = Controller::new(Legacy::new(sim.mmio(), msix), config).expect("controller attaches");
     (sim, ctrl)
@@ -124,11 +115,11 @@ pub fn bring_up<X: Transport>(sim: &S, ctrl: &mut Controller<X>, backend: Backen
         Backend::Rng => virtio::rng::wanted(ctrl.kind()),
         Backend::Balloon => virtio::balloon::wanted(ctrl.kind()),
     };
-    ctrl.negotiate(wanted).expect("negotiate");
+    ctrl.negotiate(sim, wanted).expect("negotiate");
     if backend == Backend::Net {
         net::validate(ctrl).expect("validate");
     }
-    ctrl.features_ok().expect("features ok");
+    ctrl.features_ok(sim).expect("features ok");
     ctrl.features()
 }
 
@@ -199,11 +190,11 @@ pub fn setup<X: Transport, Q: Virtqueue<u32>>(
 }
 
 /// Enable `indices` and set `DRIVER_OK`.
-pub fn go_live<X: Transport>(ctrl: &mut Controller<X>, indices: &[u16]) {
+pub fn go_live<X: Transport>(sim: &S, ctrl: &mut Controller<X>, indices: &[u16]) {
     for i in indices {
         ctrl.enable_queue(*i);
     }
-    ctrl.driver_ok().expect("driver ok");
+    ctrl.driver_ok(sim).expect("driver ok");
 }
 
 /// A blk device brought up with one split request queue of `size`, live.
@@ -226,8 +217,8 @@ impl BlkWorld {
             vq.set_indirect(pool, 34).expect("indirect pool");
         }
         setup(&mut ctrl, &vq).expect("setup queue 0");
-        let dev = BlkDevice::probe(&ctrl, size).expect("blk probe");
-        go_live(&mut ctrl, &[0]);
+        let dev = BlkDevice::identify(&ctrl, size).expect("blk probe");
+        go_live(&sim, &mut ctrl, &[0]);
         let hdrs = sim.alloc(4096, 64);
         Self {
             sim,
@@ -302,7 +293,7 @@ impl NetWorld {
     pub fn with_buf_len(cfg: ModelConfig, size: u16, nbufs: usize, buf_len: Option<u32>) -> Self {
         let (sim, mut ctrl) = world(cfg);
         bring_up(&sim, &mut ctrl, Backend::Net);
-        let dev = NetDevice::probe(&ctrl).expect("net probe");
+        let dev = NetDevice::identify(&ctrl).expect("net probe");
         let rx = split_queue(&sim, &ctrl, NetDevice::rx_queue(0), size);
         let mut tx = split_queue(&sim, &ctrl, NetDevice::tx_queue(0), size);
         if ctrl.features().contains(Features::RING_INDIRECT_DESC) {
@@ -324,7 +315,7 @@ impl NetWorld {
             live.push(i);
             q
         });
-        go_live(&mut ctrl, &live);
+        go_live(&sim, &mut ctrl, &live);
         let rx_buf_len = buf_len.unwrap_or_else(|| dev.rx_buf_len(size));
         let cmd_buf = sim.alloc(256, 64);
         let mut w = Self {
@@ -475,7 +466,7 @@ pub fn mmio_word(sim: &S, offset: usize) -> u32 {
 /// refused (split queues), for the fault tests.
 pub fn fast_config(cfg: &ModelConfig) -> Config {
     let pci = virtio_model::PciConfigModel::new(cfg);
-    let mut c = Config::for_pci_config(&pci).expect("virtio id");
+    let mut c = Config::for_pci(PciKey::read_from(&pci)).expect("virtio id");
     c.timeouts = fast();
     c.transport_features = c.transport_features.without(Features::RING_PACKED);
     c

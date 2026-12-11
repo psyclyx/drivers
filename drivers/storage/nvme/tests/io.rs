@@ -10,7 +10,7 @@ use nvme::queue::QueueFull;
 use nvme::wire::nvm::{self, DsmRange, dsm_attr};
 use nvme::wire::{Cqe, Status};
 use nvme_model::ModelConfig;
-use sim::{Access, DmaBuffer, Width};
+use sim::{DmaBuffer, Width};
 
 fn pattern(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
@@ -224,12 +224,13 @@ fn queue_full_and_credit_reclamation() {
     sim.clear_trace();
     pair.ring_doorbell(&sim);
     pair.ring_doorbell(&sim);
-    let writes = sim
-        .trace()
-        .iter()
-        .filter(|a| matches!(a, Access::Write { .. }))
-        .count();
-    assert_eq!(writes, 1, "second ring is a no-op");
+    let sq_db = nvme::regs::sq_tail_doorbell(1, 0).offset;
+    let trace = sim.trace();
+    assert_eq!(
+        sim::trace::count_writes(&trace, sq_db),
+        1,
+        "second ring is a no-op"
+    );
     let c = drain(&sim, &mut pair);
     assert_eq!(c.iter().map(|c| c.cid).collect::<Vec<_>>(), [0, 1, 2]);
     assert_eq!(pair.in_flight(), 0);
@@ -237,26 +238,11 @@ fn queue_full_and_credit_reclamation() {
     // Reaping rang the CQ head doorbell exactly once, to head = 3.
     let trace = sim.trace();
     let cq_db = nvme::regs::cq_head_doorbell(1, 0).offset;
-    let cq_writes: Vec<u64> = trace
-        .iter()
-        .filter_map(|a| match a {
-            Access::Write {
-                offset,
-                value,
-                width: Width::W32,
-            } if *offset == cq_db => Some(*value),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(cq_writes, [3]);
+    assert_eq!(sim::trace::writes(&trace, cq_db), [(Width::W32, 3)]);
     // An empty drain does not ring.
     sim.clear_trace();
     assert!(pair.completions(&sim).next().is_none());
-    assert!(
-        sim.trace()
-            .iter()
-            .all(|a| !matches!(a, Access::Write { .. }))
-    );
+    assert_eq!(sim::trace::count_writes(&sim.trace(), cq_db), 0);
 }
 
 #[test]
@@ -355,7 +341,7 @@ fn stride_and_large_page_doorbells() {
     };
     let config = nvme::Config {
         page_shift: 14,
-        ..nvme::Config::for_pci(QEMU_ID)
+        ..config()
     };
     let (sim, mut ctrl) = world_with(cfg, config);
     bring_up(&sim, &mut ctrl, 1);

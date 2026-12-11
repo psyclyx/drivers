@@ -54,7 +54,7 @@ caller's. This crate owns the register protocols and Linux's sequences.
 
 ```text
 src/lib.rs        crate docs: layers, ownership, lifecycle, kernel wiring
-src/regs.rs       register maps and bit fields
+src/regs.rs       hw::regs! maps LAPIC and IOAPIC (Reg consts + RegMaps the model and tracers read) and bit fields
 src/wire/         vector icr rte msi inti cluster timer cpuid: pure, usable alone
 src/msr.rs        the Msr trait, NoMsr
 src/transport.rs  the Transport trait, XApic<M>, X2Apic<R>
@@ -65,7 +65,7 @@ src/lapic.rs      LocalApic<X: Transport>
 src/ipi.rs        IPIs and the AP start sequence (impl LocalApic)
 src/timer.rs      Timer<X: Transport, R: Msr>
 src/ioapic.rs     IoApic<M: Mmio>
-src/error.rs      Error { Timeout { waiting_for: Wait, .. }, ControllerGone, Invalid, Unsupported, Busy, Delivery, RemoteIrrStuck }
+src/error.rs      hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault { Busy, Delivery(Esr), RemoteIrrStuck } (Error = hw::Error<Vocab>)
 src/proofs.rs     Kani harnesses (cfg(kani))
 tests/            scenario tests against pure-apic-model through pure-sim
 benches/          criterion data-path benchmark
@@ -81,17 +81,23 @@ Carved by who touches the registers, not by `struct apic`:
   registers (`&X` is a `Transport`) and an `Msr` for the deadline. It owns
   `LVTT`/`TDCR`/`TMICT` and its mode: `&mut self` to change mode, `&self`
   to arm.
-* **`IoApic`**: one per chip, shared by every CPU. Every access goes
-  through the index register, so every method (reads too) takes
-  `&mut self`; the caller serialises (Linux: `ioapic_lock`).
+* **`IoApic`**: one per chip, shared by every CPU. Every method but
+  `set_id` takes `&self`; the caller provides Linux's `ioapic_lock` per
+  I/O APIC, because an indirect access is an index write then a data
+  access (`IOREGSEL`/`IOWIN`) another context must not interleave, and
+  `mask`/`unmask` and the pre-0x20 `eoi` (read the entry, rewrite it
+  masked and edge, restore it) are read-modify-writes of an entry. The
+  invariant is documented on the type instead of hidden behind a `&mut`
+  borrow a multi-CPU caller would have to defeat anyway; from version
+  0x20 `eoi` is one store and needs no exclusion.
 * **`mode`**: `MSR_IA32_APICBASE` transitions are free functions over the
   caller's `Msr`, once per CPU at boot.
 
 The xAPIC `ICR` busy bit is the one place Linux spins in a data path
-(`apic_mem_wait_icr_idle`). Here `try_send` returns `Error::Busy` and the
+(`apic_mem_wait_icr_idle`). Here `try_send` returns `Fault::Busy` and the
 caller retries or calls the `async` `send`, which polls under
 `Timeouts::icr_idle` (100 ms, Linux's NMI bound); an `ICR` reading all
-ones is `ControllerGone` at once. Fences are the driver's: every send
+ones is `Error::Gone` at once. Fences are the driver's: every send
 issues `Fence::DmaWrite` (the sender's stores before the IPI), the x2APIC
 transport adds `weak_wrmsr_fence()` through the `Msr`, and the TSC-deadline
 `LVTT` write is followed by `Fence::Full` (Linux's `mfence`).
@@ -104,7 +110,7 @@ with the broadcast to the I/O APIC (suppressed by directed EOI), ESR's
 write-to-latch, every IPI mode/destination/shorthand (flat, cluster and
 x2APIC cluster logical destinations), INIT resetting an AP, STARTUP only
 after INIT, the xAPIC busy bit held for a configurable time, one-shot/
-periodic/TSC-deadline timers under virtual time (caught up at every access with `sim::catch_up`),
+periodic/TSC-deadline timers under virtual time (caught up at every access with `sim::catch_up`: the timers raise IRR bits as time passes, which is state, so the model keeps its tick; register offsets come from the driver's `regs!` maps),
 `MSR_IA32_APICBASE`'s state machine with illegal transitions and accesses
 counted as #GP, and on the I/O APIC side edge and level inputs with
 polarity, remote IRR, the EOI register and the edge-rewrite trick of
@@ -126,15 +132,15 @@ vanished.
 | `wire::cpuid` | T3 | Kani `cpuid_signatures` (every signature whose family fits a byte) |
 | `quirks`, `ctrl`, `mode` | T1 | `deadline_match[]` rows and microcode thresholds, hypervisor trust, `modern_apic`, `init_udelay`; `Config::for_cpu/for_regs`; every `APIC_BASE` transition, lock detection, refusals |
 | `LocalApic` set-up and tear-down | T2 | `setup_local_APIC`'s register order (soft-disable, TPR, ISR EOIs, SPIV, LINT0, LINT1, ESR clear, LVTERR, ESR clear) and the LINT0/LINT1 choices (BSP, AP, PIC mode, `apic_extnmi`); stale ISR EOId once per bit and IRR warned; `clear_local_APIC` with `LVTERR` first; soft disable; virtual wire; disconnect; the same over x2APIC MSRs with no #GP |
-| IPIs | T2 | shorthand (no `ICR2`) vs. addressed (`ICR2` then `ICR`), fence before the write; physical, all, all-but-self, NMI; illegal vector refused (and the APIC's `SENDILL`/error vector when forced); `SEND_ACC` to nobody; `Busy` then `send` waiting out a 250 µs busy bit; stuck ICR → `Timeout { IcrIdle }` at 100 ms; INIT/INIT/STARTUP/STARTUP with modern and legacy (10 ms) timing; delivery error to a dead CPU; `sync_Arb_IDs` only on legacy APICs; x2APIC `SELF_IPI`, physical with `weak_wrmsr_fence`, cluster collapse (one write per cluster) |
-| `Timer` | T2 | calibration to the model's 1 GHz (and `__setup_APIC_LVTT`'s writes), "too slow" refusal; one-shot fires once at 1 ms; periodic reloads 5×; shutdown; TSC-deadline: LVTT mode, `mfence`, no divide writes, deadline = TSC + 8·delta, fires and disarms, shutdown zeroes the MSR; deadline over x2APIC |
+| IPIs | T2 | shorthand (no `ICR2`) vs. addressed (`ICR2` then `ICR`), fence before the write; physical, all, all-but-self, NMI; illegal vector refused (and the APIC's `SENDILL`/error vector when forced); `SEND_ACC` to nobody; `Busy` then `send` waiting out a 250 µs busy bit; stuck ICR → `Timeout { IcrIdle }` at 100 ms, reported as `Event::Waited` with no driver log; INIT/INIT/STARTUP/STARTUP with modern and legacy (10 ms) timing; delivery error to a dead CPU; `sync_Arb_IDs` only on legacy APICs; x2APIC `SELF_IPI`, physical with `weak_wrmsr_fence`, cluster collapse (one write per cluster) |
+| `Timer` | T2 | calibration to the model's 1 GHz (and `__setup_APIC_LVTT`'s writes), "too slow" refusal; one-shot fires once at 1 ms; periodic reloads 5×; shutdown; mode changes reported as `Event::Entered` (`TimerMode` is `staged!`); TSC-deadline: LVTT mode, `mfence`, no divide writes, deadline = TSC + 8·delta, fires and disarms, shutdown zeroes the MSR; deadline over x2APIC |
 | `IoApic` | T2 | level pin: masked until unmasked, IRR+TMR+remote IRR, EOI broadcast clears it; level-as-edge needs the I/O APIC EOI (`eoi_level` says so); version 0x11 EOI by masked-edge rewrite in Linux's word order; edge pins fire on rising edges only, lost while masked; `clear_IO_APIC` unsticks a fired level pin, leaves SMI pins, reports a stuck remote IRR; virtual-wire entry delivers ExtINT; save/mask/restore; ID write-and-verify; argument checks; extended destination IDs |
 | Properties through driver + model | T2 | `delivery_is_ordered_and_exactly_once` (random self-IPI sets under random TPR: each deliverable vector taken once, above the PPR it was taken at, EOI ends the highest; the rest stay requested); `redirection_entries_roundtrip` |
-| Faults | T2 | spurious vector / acked / not pending; illegal vector from the I/O APIC → `RECVILL` through the error vector; vanished before attach and after (`ControllerGone`, no wait); firmware-enabled x2APIC; locked x2APIC refuses to leave |
+| Faults | T2 | spurious vector / acked / not pending; illegal vector from the I/O APIC → `RECVILL` through the error vector; vanished before attach and after (`Error::Gone`, no wait); firmware-enabled x2APIC; locked x2APIC refuses to leave |
 | Whole stack | T2+ | `apic_wasm_demo` under `wasmtime`; `boot-qemu-x86` `apic_ioapic_timer_ipi_delivery` on QEMU 11.1.2 q35 (below) |
 
-`scripts/kani.sh -p pure-apic`: 11 harnesses, 0 failures (7 s). 67 tests
-(24 unit, 39 scenario/fault/property, 4 in the model). Miri runs the unit
+`scripts/kani.sh -p pure-apic`: 11 harnesses, 0 failures (7 s). 68 tests
+(24 unit, 40 scenario/fault/property, 4 in the model). Miri runs the unit
 tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-apic
 --lib`). The `no_std`, no-`unsafe`, no-allocation claim is checked by the
 `wasm32-unknown-unknown` and `x86_64-unknown-none` builds.
@@ -195,6 +201,31 @@ override flags with `wire::inti::decode`. On interrupt entry for vector
 `v`: handle it, then `apic.eoi()` (edge, IPI, timer) or, for a
 level-triggered I/O APIC source, `if apic.eoi_level(v) { io.eoi(pin, v) }`.
 
+### Embedding
+
+* Generic over exactly what each value touches: `LocalApic<X: Transport>`,
+  `Timer<X: Transport, R: Msr>`, `IoApic<M: Mmio>`. Interrupt-entry
+  methods (`eoi`, `eoi_level`, `handle_spurious`, `handle_error`,
+  `IoApic::eoi`) take no environment at all; `try_send`/`send_cluster` take
+  only `B: Barrier` (the fence before the IPI); `setup` and `clear_all`
+  take `Diag` (they log what Linux logs); the waits (`send`, `start_ap`,
+  `sync_arb_ids`, `Timer::calibrate`) take `Sleep + Barrier + Diag`; timer
+  mode changes take `Barrier + Diag`.
+* Control futures are `Send` when the transport is `Sync` (they borrow
+  the APIC) and the `Msr` is `Send` (`tests/bringup.rs::control_futures_are_send`).
+  Sizes in a debug build: `send` 288 bytes, `start_ap` 400, `calibrate` 64.
+* Every wait is labelled (`Wait::IcrIdle`) and every timer mode change goes
+  through `hw::lifecycle::enter` (`apic: Off -> OneShot (Running)`), so an
+  observing `Diag::event` sees them; the driver logs no timeouts.
+* No `IrqHandle`/`take_irq`. A local APIC has no cause register to read
+  and acknowledge: the vector *is* the cause, the CPU's acceptance moves
+  it from IRR to ISR, and the acknowledgement is one `EOI` store. The
+  methods an interrupt handler needs (`eoi`, `eoi_level`, `handle_error`,
+  which reads `ESR` and EOIs, `handle_spurious`) are already `&self` on
+  the per-CPU `LocalApic` with no `hal`, which is what an `IrqHandle`
+  would give; a second type would only duplicate them. The I/O APIC's
+  remote IRR is state the EOI clears, not a cause to read.
+
 ## Known gaps
 
 * ACPI/MP table parsing (MADT, interrupt source overrides) is the
@@ -213,7 +244,7 @@ level-triggered I/O APIC source, `if apic.eoi_level(v) { io.eoi(pin, v) }`.
   NMI watchdog and `hw_nmi.c`, the SEV `x2apic_savic.c` and UV/NumaChip
   variants.
 * `calibrate_APIC_clock` here is the polled measurement against
-  `Hal::now`; Linux's PM-timer cross-check and the jiffies verification
+  `Clock::now`; Linux's PM-timer cross-check and the jiffies verification
   pass are not implemented.
 * `IoApic::mask`/`unmask` read the low word first where Linux writes its
   cached copy (one extra index/data pair); a caller that keeps the

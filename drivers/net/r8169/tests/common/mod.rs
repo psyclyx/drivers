@@ -3,26 +3,30 @@
 //! and frames, and assertions over the access trace.
 #![allow(dead_code, unreachable_pub)]
 
-use core::time::Duration;
-
-use hw::pci::PCI_CAP_ID_EXP;
-use r8169::ctrl::{Config, Controller, LinkEvent};
+use eth::MacAddr;
+use eth::frame::{ETH_P_IP, write};
+use hw::PciId;
+use hw::pci::{PCI_CAP_ID_EXP, PciKey};
+use hw::time::{ms, us};
+use hw::wait::Bound;
+use r8169::Error;
+use r8169::ctrl::{Config, Controller, IrqHandle, LinkEvent, Timeouts};
 use r8169::fw::Firmware;
 use r8169::rx::{Rx, RxQueue};
 use r8169::tx::{Segment, TxHandle, TxQueue};
 use r8169::wire::TxOpts;
-use r8169::{Error, PciId};
 use r8169_model::{Chip, ModelConfig, R8169Model};
 use sim::pci::ConfigBytes;
-use sim::{BusAddr, DmaBuffer, Sim, SimDma};
+use sim::{DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
 
 #[allow(unused_imports)]
 pub use sim::trace::{count_writes, find_write, writes};
 
 pub type S = Sim<R8169Model>;
-pub type Ctrl = Controller<S>;
-pub type Tx = TxQueue<S>;
+pub type Mm = SimMmio<R8169Model>;
+pub type Ctrl = Controller<Mm>;
 pub type Dma = SimDma<R8169Model>;
+pub type Tx = TxQueue<Dma, Mm>;
 pub type RxQ = RxQueue<Dma>;
 
 /// Descriptors per ring in tests.
@@ -35,8 +39,14 @@ pub const MAC: [u8; 6] = [0x00, 0xe0, 0x4c, 0x68, 0x00, 0x01];
 /// A peer.
 pub const PEER: [u8; 6] = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
+/// Linux's bounds with the long waits cut short, for fault tests that
+/// wait for a timeout.
+pub fn fast() -> Timeouts {
+    Timeouts {
+        chip_reset: Bound::new(ms(1), us(100)),
+        ocp_tx: Bound::new(ms(5), ms(1)),
+        ..Timeouts::LINUX
+    }
 }
 
 pub fn model(chip: Chip) -> ModelConfig {
@@ -62,14 +72,15 @@ pub fn pci_for(chip: Chip) -> ConfigBytes {
 /// defaults read from configuration space.
 pub fn world(cfg: ModelConfig) -> (S, Ctrl, ConfigBytes) {
     let pci = pci_for(cfg.chip);
-    let config = Config::for_pci_config(&pci).expect("in rtl8169_pci_tbl");
-    let (sim, ctrl) = world_with(cfg, &config);
+    let config = Config::for_pci(PciKey::read_from(&pci)).expect("in rtl8169_pci_tbl");
+    let (sim, ctrl) = world_with(cfg, config);
     (sim, ctrl, pci)
 }
 
-pub fn world_with(cfg: ModelConfig, config: &Config) -> (S, Ctrl) {
-    let sim = Sim::new(R8169Model::new(cfg), BusAddr(0x1000_0000));
-    let ctrl = Controller::new(sim.mmio(), *config).expect("controller attaches");
+#[allow(clippy::large_types_passed_by_value)] // D7.6: `world_with` takes both by value
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
+    let sim = Sim::new(R8169Model::new(cfg), DMA_BASE);
+    let ctrl = Controller::new(sim.mmio(), config).expect("controller attaches");
     (sim, ctrl)
 }
 
@@ -92,7 +103,7 @@ pub fn rings(sim: &S, ctrl: &Ctrl, count: u32) -> (Tx, RxQ) {
         sim.alloc(bytes, 256),
         ctrl.mmio_handle(),
         count,
-        ctrl.mac_version(),
+        ctrl.chip(),
     )
     .expect("tx ring");
     let rx = RxQueue::new(sim.alloc(bytes, 256), count, ctrl.rx_options()).expect("rx ring");
@@ -117,6 +128,11 @@ pub fn open(
     let posted = rx.fill(sim, bufs.iter().map(DmaBuffer::bus_addr));
     assert_eq!(posted as usize, bufs.len().min(rx.count() as usize));
     sim.run(ctrl.up(sim, pci, fw, tx, rx))
+}
+
+/// The interrupt handler's handle.
+pub fn irq(ctrl: &Ctrl) -> IrqHandle<Mm> {
+    ctrl.irq_handle()
 }
 
 /// Check the link every 50 ms of virtual time until it changes (or 5 s).
@@ -205,11 +221,9 @@ pub fn live(cfg: ModelConfig) -> Live {
 
 /// An Ethernet frame: `dst`, `src`, `ethertype`, then `payload`.
 pub fn frame(dst: [u8; 6], src: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
-    let mut f = Vec::with_capacity(14 + payload.len());
-    f.extend_from_slice(&dst);
-    f.extend_from_slice(&src);
-    f.extend_from_slice(&ethertype.to_be_bytes());
-    f.extend_from_slice(payload);
+    let mut f = vec![0u8; 14 + payload.len()];
+    let n = write(&mut f, MacAddr(dst), MacAddr(src), ethertype, payload).expect("fits");
+    f.truncate(n);
     f
 }
 
@@ -226,7 +240,7 @@ pub fn ipv4_frame(proto: u8, len: usize) -> Vec<u8> {
     let mut p = vec![0u8; len.saturating_sub(14).max(20)];
     p[0] = 0x45;
     p[9] = proto;
-    frame(MAC, PEER, 0x0800, &p)
+    frame(MAC, PEER, ETH_P_IP, &p)
 }
 
 /// Copy `bytes` into fresh DMA and transmit it as one segment.

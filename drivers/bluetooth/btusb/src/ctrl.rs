@@ -31,12 +31,6 @@ impl Timeouts {
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
-}
-
 /// Caller-supplied configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -52,10 +46,4 @@ impl Config {
         timeouts: Timeouts::LINUX,
         params: Params::LINUX,
     };
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }

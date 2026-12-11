@@ -3,8 +3,6 @@
 //! stream, and assertions over the access trace.
 #![allow(dead_code, unreachable_pub)]
 
-use core::time::Duration;
-
 use hda::codec::init;
 use hda::codec::path::{self, InputPaths, OutputPaths};
 use hda::codec::{AutoPinConfig, Codec, ParseFlags, Paths};
@@ -13,12 +11,15 @@ use hda::stream::{Direction, PeriodGeometry, Stream};
 use hda::wire::PowerState;
 use hda::{PciId, Segment, StreamFormat};
 use hda_model::{HdaModel, ModelConfig};
-use sim::{BusAddr, DmaBuffer, Sim, SimDma, SimMmio};
+use hw::Bound;
+use hw::pci::PciKey;
+use sim::{DmaBuffer, Sim, SimDma, SimMmio};
 
 pub type S = Sim<HdaModel>;
-pub type Ctrl = Controller<S>;
+pub type Mmio = SimMmio<HdaModel>;
+pub type Ctrl = Controller<Mmio, Dma>;
 pub type Dma = SimDma<HdaModel>;
-pub type Strm = Stream<SimMmio<HdaModel>, Dma>;
+pub type Strm = Stream<Mmio, Dma>;
 pub type Cdc = Codec<16>;
 pub type Pths = Paths<16>;
 
@@ -29,23 +30,18 @@ pub const RB: usize = 4096;
 /// Position buffer bytes for 8 streams.
 pub const POSBUF: usize = 64;
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
-pub fn us(n: u64) -> Duration {
-    Duration::from_micros(n)
-}
+pub use hw::time::{ms, us};
 
 /// Linux's bounds with the long ones shortened so fault tests run fast
 /// in virtual time (the simulator jumps time, so this is about iteration
 /// counts, not wall time).
 pub fn fast() -> Timeouts {
     Timeouts {
-        response: ms(20),
-        response_fast_window: ms(2),
-        link_reset: ms(5),
-        cmd_dma_stop: ms(2),
-        power_state: ms(20),
+        response: Bound::new(ms(20), ms(2)),
+        response_fast: Bound::new(ms(2), us(10)),
+        link_reset: Bound::new(ms(5), us(500)),
+        cmd_dma_stop: Bound::new(ms(2), us(10)),
+        power_state: Bound::new(ms(20), ms(1)),
         ..Timeouts::LINUX
     }
 }
@@ -53,26 +49,32 @@ pub fn fast() -> Timeouts {
 /// A simulation with a model built from `cfg` and a controller attached
 /// with Linux's defaults for QEMU's ICH6.
 pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
-    world_with(cfg, &Config::for_pci(QEMU_ID).expect("ICH6 is in azx_ids"))
+    world_with(cfg, qemu_config())
 }
 
-pub fn world_with(cfg: ModelConfig, config: &Config) -> (S, Ctrl) {
-    let sim = Sim::new(HdaModel::new(cfg), BusAddr(0x1000_0000));
+/// Linux's defaults for QEMU's ICH6.
+pub fn qemu_config() -> Config {
+    Config::for_pci(PciKey::new(QEMU_ID)).expect("ICH6 is in azx_ids")
+}
+
+#[allow(clippy::large_types_passed_by_value)] // by value in every crate (cohesion D7.6)
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
+    let sim = Sim::new(HdaModel::new(cfg), sim::DMA_BASE);
     let rb = sim.alloc(RB, 4096);
     let posbuf = sim.alloc(POSBUF, 128);
-    let ctrl = Controller::new(sim.mmio(), rb, Some(posbuf), *config).expect("controller attaches");
+    let ctrl = Controller::new(sim.mmio(), rb, Some(posbuf), config).expect("controller attaches");
     (sim, ctrl)
 }
 
 /// `azx_first_init` + `azx_probe_codecs`: chip up, codecs probed. Returns the codec mask.
 pub fn bring_up(sim: &S, ctrl: &mut Ctrl) -> u16 {
     sim.run(ctrl.init_chip(sim, true)).expect("init_chip");
-    sim.run(ctrl.probe_codecs(sim)).expect("probe_codecs")
+    sim.run(ctrl.detect_codecs(sim)).expect("detect_codecs")
 }
 
-/// Enumerate codec 0.
+/// Enumerate codec `cad`.
 pub fn probe_codec(sim: &S, ctrl: &mut Ctrl, cad: u8) -> Cdc {
-    sim.run(Codec::<16>::probe(sim, ctrl, cad))
+    sim.run(Codec::<16>::identify(sim, ctrl, cad))
         .expect("codec probe")
 }
 

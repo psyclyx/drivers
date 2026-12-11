@@ -67,8 +67,8 @@ impl DeviceIds {
 
 /// The first interface (altsetting 0, in blob order) `btusb_probe` would
 /// bind, with its flags; the last reason for declining when none binds.
-pub fn find_interface<const I: usize, const E: usize>(
-    config: &Configuration<I, E>,
+pub fn find_interface<const I: usize, const E: usize, const R: usize>(
+    config: &Configuration<I, E, R>,
     dev: &DeviceDescriptor,
 ) -> Result<(InterfaceIds, BtUsbFlags), Decline> {
     let d = DeviceIds::from_descriptor(dev);
@@ -98,8 +98,8 @@ pub fn find_interface<const I: usize, const E: usize>(
 /// claims it and it exists. `None` when an endpoint is missing ("failed
 /// to enumerate endpoints").
 #[must_use]
-pub fn layout<const I: usize, const E: usize>(
-    config: &Configuration<I, E>,
+pub fn layout<const I: usize, const E: usize, const R: usize>(
+    config: &Configuration<I, E, R>,
     ifnum: u8,
     binding: &Binding,
 ) -> Option<Layout> {

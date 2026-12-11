@@ -32,7 +32,7 @@ fn world_for(binary: bool, h24: bool, century: bool) -> (S, Ctrl) {
         century_reg: century.then_some(0x32),
         ..fast_cfg()
     };
-    world_with(mcfg, &cfg)
+    world_with(mcfg, cfg)
 }
 
 proptest! {
@@ -42,7 +42,7 @@ proptest! {
     fn set_then_read_round_trips(t in 0..=MAX_T, (binary, h24, century) in chip()) {
         let t = if century { t } else { t % (MAX_T_2DIGIT + 1) };
         let (sim, ctrl) = world_for(binary, h24, century);
-        let tm = RtcTime::from_time64(t);
+        let tm = RtcTime::from_secs(t);
         ctrl.set_time(&tm).unwrap();
         prop_assert_eq!(sim.with_device(|m, _| m.time()), t);
         prop_assert_eq!(sim.run(ctrl.read_time(&sim)).unwrap(), tm);
@@ -55,11 +55,11 @@ proptest! {
         (binary, h24, century) in chip(),
     ) {
         let (sim, ctrl) = world_for(binary, h24, century);
-        ctrl.set_time(&RtcTime::from_time64(t)).unwrap();
+        ctrl.set_time(&RtcTime::from_secs(t)).unwrap();
         // Land mid-second so no update window is involved.
         sim.advance(ms(secs * 1000 + 500));
         let now = sim.run(ctrl.read_time(&sim)).unwrap();
-        prop_assert_eq!(now.to_time64(), t + i64::try_from(secs).unwrap());
+        prop_assert_eq!(now.to_secs(), t + i64::try_from(secs).unwrap());
     }
 
     #[test]
@@ -69,8 +69,8 @@ proptest! {
         binary in any::<bool>(),
     ) {
         let (sim, mut ctrl) = world_for(binary, true, true);
-        ctrl.set_time(&RtcTime::from_time64(t)).unwrap();
-        let at = RtcTime::from_time64(t + ahead);
+        ctrl.set_time(&RtcTime::from_secs(t)).unwrap();
+        let at = RtcTime::from_secs(t + ahead);
         sim.run(ctrl.set_alarm(&sim, &at, true)).unwrap();
         let alarm = sim.run(ctrl.read_alarm(&sim)).unwrap();
         prop_assert_eq!(alarm.time.hour, Some(at.hour));
@@ -81,6 +81,6 @@ proptest! {
         prop_assert!(!sim.irq_asserted());
         sim.advance(ms(1000));
         prop_assert!(sim.irq_asserted());
-        prop_assert!(ctrl.handle_irq().alarm);
+        prop_assert!(ctrl.take_irq().alarm);
     }
 }

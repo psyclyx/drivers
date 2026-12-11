@@ -1,7 +1,7 @@
 //! Shared harness: a simulated bus (`pure-usb-model`) and the hub event
 //! loop a kernel would run, written once here.
 
-#![allow(dead_code, unreachable_pub)]
+#![allow(dead_code, unreachable_pub, clippy::large_types_passed_by_value)]
 
 use core::time::Duration;
 
@@ -21,7 +21,7 @@ pub type Cfg = Configuration<8, 16>;
 
 /// Linux's timeouts, with the long fixed delays shortened so scenarios
 /// run in little virtual time (the bounds themselves stay Linux's).
-pub fn config() -> Config {
+pub fn fast() -> Config {
     let mut c = Config::LINUX;
     c.timeouts = Timeouts {
         storage_reset_settle: Duration::from_millis(10),
@@ -43,17 +43,17 @@ pub struct World {
 }
 
 pub fn world() -> World {
-    world_with(ModelConfig::default())
+    world_with(ModelConfig::default(), fast())
 }
 
-pub fn world_with(mc: ModelConfig) -> World {
+pub fn world_with(mc: ModelConfig, cfg: Config) -> World {
     let (sim, host) = ModelHost::world(mc);
     let scratch = sim.alloc(4096, 64);
     let root = Hub::root(&host);
     World {
         sim,
         host,
-        cfg: config(),
+        cfg,
         scratch,
         root,
         hubs: Vec::new(),

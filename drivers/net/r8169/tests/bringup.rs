@@ -4,19 +4,22 @@
 mod common;
 
 use common::*;
+use eth::Speed;
+use hw::ArrayMmio;
 use hw::Mmio;
 use hw::PciConfig;
-use hw::dma::HostDma;
-use hw::{ArrayMmio, NopHal};
+use hw::PciId;
+use hw::pci::pcie::ExpCap;
+use hw::pci::{PCI_COMMAND, PciKey};
 use r8169::ctrl::{Config, Controller, Features, LinkEvent, State};
 use r8169::fw::Firmware;
 use r8169::irq::Coalesce;
-use r8169::mac::{RxMode, Speed};
+use r8169::mac::RxMode;
 use r8169::quirks::firmware;
 use r8169::regs::{self, ChipCmd, cpcmd, rxcfg};
-use r8169::{Error, Invalid, MacVersion, PciId};
+use r8169::{Error, Invalid, MacVersion, Unsupported};
 use r8169_model::Chip;
-use sim::{Access, Width};
+use sim::Width;
 
 const CHIPS: [Chip; 3] = [Chip::Rtl8168h, Chip::Rtl8125b, Chip::Rtl8169sc];
 
@@ -31,68 +34,60 @@ fn attach_identifies_and_only_reads() {
         assert_eq!(ctrl.mac_version(), ver);
         assert_eq!(ctrl.xid(), (chip.xid(), false));
         assert_eq!(ctrl.state(), State::New);
-        let writes = sim
-            .trace()
-            .iter()
-            .filter(|a| matches!(a, Access::Write { .. }))
-            .count();
+        let writes = probe::query::count(&sim.trace(), |r| r.io().is_some_and(probe::Io::is_write));
         assert_eq!(writes, 0, "{chip:?}: Controller::new must not write");
     }
     let (_, ctrl, _) = world(model(Chip::Rtl8168h));
-    assert_eq!(ctrl.chip().name, "RTL8168h/8111h");
-    assert_eq!(ctrl.chip().fw_name, Some(firmware::FIRMWARE_8168H_2));
+    assert_eq!(ctrl.chip_info().name, "RTL8168h/8111h");
+    assert_eq!(ctrl.chip_info().fw_name, Some(firmware::FIRMWARE_8168H_2));
 }
 
 #[test]
 fn config_follows_the_pci_table() {
     let pci = pci_for(Chip::Rtl8168h);
-    let c = Config::for_pci_config(&pci).unwrap();
-    assert_eq!(c.pci_id, PciId::new(0x10ec, 0x8168));
-    assert_eq!(c.revision, 0x15);
+    let c = Config::for_pci(PciKey::read_from(&pci)).unwrap();
+    assert_eq!(c.key.id, PciId::new(0x10ec, 0x8168));
+    assert_eq!(c.key.revision, 0x15);
     assert!(c.gmii());
-    assert!(matches!(
-        Config::for_pci(PciId::new(0x8086, 0x10d3), None),
-        Err(Error::Invalid(Invalid::UnknownDevice(_)))
-    ));
+    assert_eq!(
+        Config::for_pci(PciKey::new(PciId::new(0x8086, 0x10d3))),
+        None
+    );
     // The 8136 row is a 100 Mbit part: an 8168h MAC id becomes the 8107e.
-    let mut c = Config::for_pci(PciId::new(0x10ec, 0x8136), None).unwrap();
+    let mut c = Config::for_pci(PciKey::new(PciId::new(0x10ec, 0x8136))).unwrap();
     assert!(!c.gmii());
-    let (_, ctrl) = world_with(model(Chip::Rtl8168h), &c);
+    let (_, ctrl) = world_with(model(Chip::Rtl8168h), c);
     assert_eq!(ctrl.mac_version(), MacVersion::V48);
     // A jumbo MTU beyond the chip's limit is refused at attach.
-    c = Config::for_pci(PciId::new(0x10ec, 0x8168), None).unwrap();
+    c = Config::for_pci(PciKey::new(PciId::new(0x10ec, 0x8168))).unwrap();
     c.mtu = 9195;
     let sim = sim::Sim::new(
         r8169_model::R8169Model::new(model(Chip::Rtl8168h)),
-        sim::BusAddr(0),
+        sim::DMA_BASE,
     );
     assert!(Ctrl::new(sim.mmio(), c).is_err());
 }
 
 #[test]
 fn unknown_chip_and_absent_device() {
-    type H = NopHal<ArrayMmio<0x40>, HostDma<Vec<u8>>>;
-    let cfg = Config::for_pci(PciId::new(0x10ec, 0x8168), None).unwrap();
+    let cfg = Config::for_pci(PciKey::new(PciId::new(0x10ec, 0x8168))).unwrap();
     let m = ArrayMmio::<0x40>::new();
     Mmio::write32(&m, regs::TX_CONFIG.offset, 0x0010_0000);
     assert!(matches!(
-        Controller::<H>::new(m, cfg),
-        Err(Error::UnknownChip {
+        Controller::new(m, cfg),
+        Err(Error::Unsupported(Unsupported::Chip {
             xid: 0x001,
             extended: false
-        })
+        }))
     ));
     let m = ArrayMmio::<0x40>::new();
     Mmio::write32(&m, regs::TX_CONFIG.offset, u32::MAX);
-    assert!(matches!(
-        Controller::<H>::new(m, cfg),
-        Err(Error::ControllerGone)
-    ));
+    assert!(matches!(Controller::new(m, cfg), Err(Error::Gone)));
     // The extended-id marker sends the lookup to TX_CONFIG_V2, which an
     // ArrayMmio this small reads as zero: RTL9151AS.
     let m = ArrayMmio::<0x2000>::new();
     Mmio::write32(&m, regs::TX_CONFIG.offset, 0x7c8 << 20);
-    let c = Controller::<NopHal<ArrayMmio<0x2000>, HostDma<Vec<u8>>>>::new(m, cfg).unwrap();
+    let c = Controller::new(m, cfg).unwrap();
     assert_eq!(c.mac_version(), MacVersion::V64);
     assert_eq!(c.xid(), (0, true));
 }
@@ -115,9 +110,15 @@ fn reset_follows_rtl_init_one() {
             assert_eq!(m.imr(), 0, "interrupts masked");
             assert_eq!(m.reg(regs::CHIP_CMD.offset, Width::W8) & 0x10, 0);
         });
+        // The sink adds the device; messages carry no hand-typed prefix.
         for (_, line) in sim.logs() {
-            assert!(line.starts_with("r8169: "), "{line}");
+            assert!(!line.starts_with("r8169: "), "{line}");
         }
+        assert!(
+            sim.device_logs()
+                .iter()
+                .all(|(_, d, _)| *d == r8169::DEVICE)
+        );
     }
     // 8168g and later run rtl_hw_init_8168g(): RXDV gate, OOB off, e8de.
     let (sim, mut ctrl, _) = world(model(Chip::Rtl8168h));
@@ -206,7 +207,7 @@ fn up_programs_the_chip_like_rtl_hw_start() {
         );
         assert_eq!(
             read(regs::TX_CONFIG.offset, Width::W32) as u32 & 0x0007_ffff & !regs::txcfg::EMPTY,
-            r8169::hw_start::tx_config_value(ver) & 0x0007_ffff
+            r8169::hw_start::tx_config_value(r8169::Chip::of(ver)) & 0x0007_ffff
         );
         assert_eq!(l.sim.with_device(|m, _| m.imr()), l.ctrl.irq_mask().0);
         assert_eq!(read(regs::RX_MAX_SIZE.offset, Width::W16), 0x4000);
@@ -217,9 +218,12 @@ fn up_programs_the_chip_like_rtl_hw_start() {
         );
         assert_eq!(l.sim.with_device(|m, _| m.locked_writes), 0, "{chip:?}");
         // Bus mastering on; max read request 4096 on a gigabit part.
-        assert_ne!(l.pci.read16(r8169::pcie::PCI_COMMAND) & 4, 0);
-        let cap = r8169::pcie::pcie_cap(&l.pci).unwrap();
-        assert_eq!(l.pci.read16(cap + 8) & 0x7000, 5 << 12);
+        assert_ne!(l.pci.read16(PCI_COMMAND) & 4, 0);
+        let cap = ExpCap::find(&l.pci).unwrap();
+        assert_eq!(
+            cap.read16(&l.pci, hw::pci::pcie::PCI_EXP_DEVCTL) & 0x7000,
+            5 << 12
+        );
     }
     // 8168h: the version program and the PHY table ran.
     let l = live(model(Chip::Rtl8168h));
@@ -254,7 +258,7 @@ fn up_programs_the_chip_like_rtl_hw_start() {
 #[test]
 fn link_up_down_and_interrupts() {
     let mut l = live(model(Chip::Rtl8168h));
-    assert_eq!(l.ctrl.link().speed, Some(Speed::S1000));
+    assert_eq!(l.ctrl.link().speed, Some(Speed::M1000));
     assert!(
         l.sim
             .logs()
@@ -264,7 +268,7 @@ fn link_up_down_and_interrupts() {
     // Pull the cable: LinkChg, then Down.
     l.sim.with_device(|m, _| m.set_link(false));
     assert!(l.sim.irq_asserted());
-    let ev = l.ctrl.handle_irq(&l.sim).unwrap();
+    let ev = irq(&l.ctrl).take_irq();
     assert!(ev.ours && ev.link_change && !ev.rx && !ev.tx);
     assert!(!l.sim.irq_asserted(), "masked and acknowledged");
     assert_eq!(l.sim.with_device(|m, _| m.isr()), 0);
@@ -272,7 +276,7 @@ fn link_up_down_and_interrupts() {
         l.sim.run(l.ctrl.check_link(&l.sim)).unwrap(),
         LinkEvent::Down
     );
-    l.ctrl.irq_enable(&l.sim);
+    l.ctrl.irq_enable();
     // Back: autoneg completes after the model's latency.
     l.sim.with_device(|m, _| m.set_link(true));
     assert_eq!(
@@ -283,14 +287,14 @@ fn link_up_down_and_interrupts() {
     assert_eq!(
         ev,
         LinkEvent::Up {
-            speed: Some(Speed::S1000),
+            speed: Some(Speed::M1000),
             full_duplex: true
         }
     );
     // A shared-line interrupt that is not ours is left alone.
-    let _ = l.ctrl.handle_irq(&l.sim);
-    l.ctrl.irq_enable(&l.sim);
-    let ev = l.ctrl.handle_irq(&l.sim).unwrap();
+    let _ = irq(&l.ctrl).take_irq();
+    l.ctrl.irq_enable();
+    let ev = irq(&l.ctrl).take_irq();
     assert!(!ev.ours);
 }
 
@@ -312,13 +316,10 @@ fn receive_filter_and_multicast_hash() {
         assert!(!deliver(&mut l, group), "{chip:?}: no multicast by default");
         assert!(deliver(&mut l, [0xff; 6]), "broadcast");
         assert!(!deliver(&mut l, PEER), "someone else's unicast");
-        l.ctrl.set_rx_mode(
-            &l.sim,
-            RxMode {
-                multicast: &[group],
-                ..RxMode::default()
-            },
-        );
+        l.ctrl.set_rx_mode(RxMode {
+            multicast: &[group],
+            ..RxMode::default()
+        });
         assert!(
             deliver(&mut l, group),
             "{chip:?}: the hash the driver computed is the one the chip checks"
@@ -327,13 +328,10 @@ fn receive_filter_and_multicast_hash() {
             !deliver(&mut l, other),
             "{chip:?}: a group in another bucket"
         );
-        l.ctrl.set_rx_mode(
-            &l.sim,
-            RxMode {
-                promiscuous: true,
-                ..RxMode::default()
-            },
-        );
+        l.ctrl.set_rx_mode(RxMode {
+            promiscuous: true,
+            ..RxMode::default()
+        });
         assert!(deliver(&mut l, PEER), "promiscuous");
     }
 }
@@ -347,12 +345,12 @@ fn coalescing_and_features() {
         rx_usecs: 10,
         rx_frames: 8,
     };
-    l.ctrl.set_coalesce(&l.sim, c).unwrap();
-    assert_eq!(l.ctrl.coalesce(&l.sim), Some(c));
+    l.ctrl.set_coalesce(c).unwrap();
+    assert_eq!(l.ctrl.coalesce(), Some(c));
     let mut l8125 = live(model(Chip::Rtl8125b));
     assert!(matches!(
-        l8125.ctrl.set_coalesce(&l8125.sim, c),
-        Err(Error::Invalid(Invalid::NotOnThisChip))
+        l8125.ctrl.set_coalesce(c),
+        Err(Error::Unsupported(Unsupported::Feature))
     ));
     // RXALL: the accept-error bits; no RxChkSum.
     let f = Features {
@@ -360,7 +358,7 @@ fn coalescing_and_features() {
         rx_csum: false,
         ..Features::LINUX
     };
-    l.ctrl.set_features(&l.sim, f);
+    l.ctrl.set_features(f);
     let rxc = l
         .sim
         .with_device(|m, _| m.reg(regs::RX_CONFIG.offset, Width::W32)) as u32;
@@ -368,13 +366,10 @@ fn coalescing_and_features() {
     assert_eq!(l.ctrl.cp_cmd() & cpcmd::RX_CHK_SUM, 0);
     assert!(l.ctrl.rx_options().rx_all);
     // 8125: VLAN stripping is an RxConfig bit.
-    l8125.ctrl.set_features(
-        &l8125.sim,
-        Features {
-            rx_vlan: false,
-            ..Features::LINUX
-        },
-    );
+    l8125.ctrl.set_features(Features {
+        rx_vlan: false,
+        ..Features::LINUX
+    });
     let rxc = l8125
         .sim
         .with_device(|m, _| m.reg(regs::RX_CONFIG.offset, Width::W32)) as u32;
@@ -425,11 +420,7 @@ fn down_quiesces_and_resets() {
             .run(l.ctrl.down(&l.sim, &l.pci, &mut l.tx))
             .expect("down");
         assert_eq!(l.ctrl.state(), State::Down);
-        assert_eq!(
-            l.pci.read16(r8169::pcie::PCI_COMMAND) & 4,
-            0,
-            "bus master off"
-        );
+        assert_eq!(l.pci.read16(PCI_COMMAND) & 4, 0, "bus master off");
         l.sim.with_device(|m, _| {
             assert_eq!(m.imr(), 0);
             let cmd = ChipCmd(m.reg(regs::CHIP_CMD.offset, Width::W8) as u8);
@@ -479,4 +470,103 @@ fn phy_firmware_is_applied_where_linux_applies_it() {
     let bufs = rx_buffers(&sim, RING as usize);
     open(&sim, &mut ctrl, &pci, &mut tx, &mut rx, &bufs, Some(&fw)).unwrap();
     assert_eq!(sim.with_device(|m, _| m.phy_ocp(0xb820)), 0x1234);
+}
+
+/// The control futures are `Send` whenever the caller's types are (D5.4),
+/// and their sizes are what an embedder pinning them in a static needs
+/// (recorded in the README).
+#[test]
+fn control_futures_are_send() {
+    use hw::NopHal;
+    use hw::dma::HostDma;
+    use hw::testing::assert_send;
+    type M = SyncMmio;
+    type D = HostDma<Vec<u8>>;
+    let hal = NopHal::<M, D>::new();
+    let m = M::new();
+    m.write32(regs::TX_CONFIG.offset, 0x541 << 20); // RTL8168h
+    let cfg = Config::for_pci(PciKey::new(PciId::new(0x10ec, 0x8168))).unwrap();
+    let mut ctrl = Controller::new(m, cfg).unwrap();
+    let pci = pci_for(Chip::Rtl8168h);
+    let buf = D::new(vec![0u8; 4096], hw::BusAddr(0x10_0000));
+    let mut tx = r8169::TxQueue::new(
+        D::new(vec![0u8; 4096], hw::BusAddr(0x20_0000)),
+        M::new(),
+        64,
+        ctrl.chip(),
+    )
+    .unwrap();
+    let mut rx = r8169::RxQueue::new(
+        D::new(vec![0u8; 4096], hw::BusAddr(0x30_0000)),
+        64,
+        ctrl.rx_options(),
+    )
+    .unwrap();
+    {
+        let f = ctrl.reset(&hal);
+        assert_send(&f);
+        std::println!("reset: {} bytes", core::mem::size_of_val(&f));
+    }
+    {
+        let f = ctrl.check_link(&hal);
+        assert_send(&f);
+        std::println!("check_link: {} bytes", core::mem::size_of_val(&f));
+    }
+    {
+        let f = ctrl.dump_counters(&hal, &buf);
+        assert_send(&f);
+        std::println!("dump_counters: {} bytes", core::mem::size_of_val(&f));
+    }
+    // `up`/`down` borrow the caller's `PciConfig`: `Send` iff it is `Sync`
+    // (`sim::pci::ConfigBytes` is not), so only their sizes are checked.
+    {
+        let f = ctrl.down(&hal, &pci, &mut tx);
+        std::println!("down: {} bytes", core::mem::size_of_val(&f));
+    }
+    let f = ctrl.up(&hal, &pci, None, &mut tx, &mut rx);
+    std::println!("up: {} bytes", core::mem::size_of_val(&f));
+}
+
+/// A register file that is `Sync` (`ArrayMmio` keeps `Cell`s, so a future
+/// borrowing it is not `Send`): what a kernel's MMIO handle is.
+struct SyncMmio(Vec<core::sync::atomic::AtomicU32>);
+
+impl SyncMmio {
+    fn new() -> Self {
+        Self(
+            (0..0x800)
+                .map(|_| core::sync::atomic::AtomicU32::new(0))
+                .collect(),
+        )
+    }
+    fn word(&self, off: usize) -> &core::sync::atomic::AtomicU32 {
+        &self.0[(off / 4) % self.0.len()]
+    }
+}
+
+impl Mmio for SyncMmio {
+    fn read32(&self, offset: usize) -> u32 {
+        self.word(offset)
+            .load(core::sync::atomic::Ordering::Relaxed)
+    }
+    fn write32(&self, offset: usize, value: u32) {
+        self.word(offset)
+            .store(value, core::sync::atomic::Ordering::Relaxed);
+    }
+    fn read16(&self, offset: usize) -> u16 {
+        (self.read32(offset & !3) >> ((offset & 2) * 8)) as u16
+    }
+    fn write16(&self, offset: usize, value: u16) {
+        let sh = (offset & 2) * 8;
+        let w = self.read32(offset & !3) & !(0xffff << sh);
+        self.write32(offset & !3, w | (u32::from(value) << sh));
+    }
+    fn read8(&self, offset: usize) -> u8 {
+        (self.read32(offset & !3) >> ((offset & 3) * 8)) as u8
+    }
+    fn write8(&self, offset: usize, value: u8) {
+        let sh = (offset & 3) * 8;
+        let w = self.read32(offset & !3) & !(0xff << sh);
+        self.write32(offset & !3, w | (u32::from(value) << sh));
+    }
 }

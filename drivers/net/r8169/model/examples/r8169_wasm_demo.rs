@@ -5,15 +5,16 @@
 //!     cargo build -p pure-r8169-model --example r8169_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/r8169_wasm_demo.wasm
 
+use hw::PciId;
 use hw::pci::PCI_CAP_ID_EXP;
-use r8169::PciId;
+use hw::pci::PciKey;
 use r8169::ctrl::{Config, Controller, LinkEvent};
 use r8169::rx::RxQueue;
 use r8169::tx::{Segment, TxQueue};
 use r8169::wire::{RxVerdict, TxOpts};
 use r8169_model::{Chip, Fault, ModelConfig, R8169Model};
 use sim::pci::ConfigBytes;
-use sim::{BusAddr, DmaBuffer, Instant, Sim};
+use sim::{DmaBuffer, Instant, Sim};
 
 const RING: u32 = 64;
 
@@ -36,17 +37,17 @@ fn run(chip: Chip) {
             chip,
             ..ModelConfig::default()
         }),
-        BusAddr(0x1000_0000),
+        sim::DMA_BASE,
     );
     sim.set_tracing(false);
     let mut pci = ConfigBytes::new().with_id(PciId::new(0x10ec, chip.device_id()));
     pci.add_capability(PCI_CAP_ID_EXP, 0x3c, &[0x02, 0x00]);
-    let config = Config::for_pci_config(&pci).expect("in rtl8169_pci_tbl");
+    let config = Config::for_pci(PciKey::read_from(&pci)).expect("in rtl8169_pci_tbl");
     let mut ctrl = Controller::new(sim.mmio(), config).expect("attach");
     println!(
         "{:?}: {} ({}), XID {:x}",
         chip,
-        ctrl.chip().name,
+        ctrl.chip_info().name,
         ctrl.mac_version().linux_name(),
         ctrl.xid().0
     );
@@ -63,14 +64,9 @@ fn run(chip: Chip) {
         mac_str(&mac)
     );
 
-    let bytes = Controller::<Sim<R8169Model>>::ring_bytes(RING);
-    let mut tx = TxQueue::new(
-        sim.alloc(bytes, 256),
-        ctrl.mmio_handle(),
-        RING,
-        ctrl.mac_version(),
-    )
-    .expect("tx ring");
+    let bytes = Controller::<sim::SimMmio<R8169Model>>::ring_bytes(RING);
+    let mut tx = TxQueue::new(sim.alloc(bytes, 256), ctrl.mmio_handle(), RING, ctrl.chip())
+        .expect("tx ring");
     let mut rx = RxQueue::new(sim.alloc(bytes, 256), RING, ctrl.rx_options()).expect("rx ring");
     let bufs: Vec<_> = (0..RING).map(|_| sim.alloc(16 << 10, 64)).collect();
     rx.fill(&sim, bufs.iter().map(DmaBuffer::bus_addr));
@@ -134,12 +130,12 @@ fn run(chip: Chip) {
         }
         rx.post(&sim, r.slot, rx.addr_at(r.slot));
     }
-    let ev = ctrl.handle_irq(&sim).expect("irq");
+    let ev = ctrl.irq_handle().take_irq();
     println!(
         "  interrupt: rx {} tx {} link {}",
         ev.rx, ev.tx, ev.link_change
     );
-    ctrl.irq_enable(&sim);
+    ctrl.irq_enable();
 
     sim.run(ctrl.down(&sim, &pci, &mut tx)).expect("down");
     println!("  down; state {:?}", ctrl.state());

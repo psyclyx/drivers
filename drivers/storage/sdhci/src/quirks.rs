@@ -9,6 +9,7 @@
 //! (O2's PLL setup, GLI's PHY tuning, Intel's DSM and LTR) are the
 //! caller's, listed in the README's gaps.
 
+use hw::pci::PciKey;
 use hw::{PciId, flags};
 
 flags! {
@@ -510,12 +511,12 @@ impl Board {
     )
     .rpm();
     /// `sdhci_jmicron` (`jmicron_probe_slot` adds `MMC_CAP_BUS_WIDTH_TEST`;
-    /// the revision-0 quirks are in [`board_for_identity`]).
+    /// the revision-0 quirks are in [`board_for`]).
     pub const JMICRON: Self =
         Self::new(Chip::Jmicron, Quirks::NONE, Quirks2::NONE).caps(HostCaps::BUS_WIDTH_TEST);
     /// `sdhci_syskt`.
     pub const SYSKT: Self = Self::new(Chip::Syskt, Quirks::NO_SIMULT_VDD_AND_POWER, Quirks2::NONE);
-    /// `sdhci_via` (revision 0x10 adds `DELAY_AFTER_POWER`, see [`board_for_identity`]).
+    /// `sdhci_via` (revision 0x10 adds `DELAY_AFTER_POWER`, see [`board_for`]).
     pub const VIA: Self = Self::new(Chip::Via, Quirks::NONE, Quirks2::NONE);
     /// `sdhci_rtsx`.
     pub const RTSX: Self = Self::new(
@@ -531,7 +532,7 @@ impl Board {
     /// device's revision: the caller's).
     pub const AMD: Self = Self::new(Chip::Amd, Quirks::NONE, Quirks2::NONE);
     /// `sdhci_o2` (`sdhci_pci_o2_probe_slot` adds `BROKEN_DDR50` to every
-    /// slot and per-device extras, see [`board_for_identity`]).
+    /// slot and per-device extras, see [`board_for`]).
     pub const O2: Self = Self::new(
         Chip::O2,
         Quirks::NO_ENDATTR_IN_NOPDESC,
@@ -589,42 +590,28 @@ impl Board {
     };
 }
 
-/// PCI vendor ids (`include/linux/pci_ids.h`).
+/// PCI vendor ids (`include/linux/pci_ids.h`): `hw::pci::vendor`'s, plus
+/// the ones only `sdhci-pci` names.
 pub mod vendor {
+    pub use hw::pci::vendor::{
+        AMD, INTEL, JMICRON, MARVELL, REALTEK, SAMSUNG, SONY, SYNOPSYS, VIA,
+    };
     /// `PCI_VENDOR_ID_RICOH`.
     pub const RICOH: u16 = 0x1180;
     /// `PCI_VENDOR_ID_ENE`.
     pub const ENE: u16 = 0x1524;
-    /// `PCI_VENDOR_ID_MARVELL`.
-    pub const MARVELL: u16 = 0x11ab;
-    /// `PCI_VENDOR_ID_JMICRON`.
-    pub const JMICRON: u16 = 0x197b;
     /// `PCI_VENDOR_ID_SYSKONNECT`.
     pub const SYSKONNECT: u16 = 0x1148;
-    /// `PCI_VENDOR_ID_VIA`.
-    pub const VIA: u16 = 0x1106;
-    /// `PCI_VENDOR_ID_REALTEK`.
-    pub const REALTEK: u16 = 0x10ec;
-    /// `PCI_VENDOR_ID_INTEL`.
-    pub const INTEL: u16 = 0x8086;
     /// `PCI_VENDOR_ID_O2`.
     pub const O2: u16 = 0x1217;
     /// `PCI_VENDOR_ID_ARASAN`.
     pub const ARASAN: u16 = 0x16e6;
-    /// `PCI_VENDOR_ID_SYNOPSYS`.
-    pub const SYNOPSYS: u16 = 0x16c3;
     /// `PCI_VENDOR_ID_GLI`.
     pub const GLI: u16 = 0x17a0;
-    /// `PCI_VENDOR_ID_AMD`.
-    pub const AMD: u16 = 0x1022;
     /// `PCI_VENDOR_ID_NI`.
     pub const NI: u16 = 0x1093;
-    /// `PCI_VENDOR_ID_SAMSUNG`.
-    pub const SAMSUNG: u16 = 0x144d;
-    /// `PCI_VENDOR_ID_SONY`.
-    pub const SONY: u16 = 0x104d;
-    /// `PCI_VENDOR_ID_REDHAT_QUMRANET`: QEMU's `sdhci-pci`.
-    pub const REDHAT_QEMU: u16 = 0x1b36;
+    /// `PCI_VENDOR_ID_REDHAT`: QEMU's `sdhci-pci`.
+    pub const REDHAT_QEMU: u16 = hw::pci::vendor::REDHAT;
 }
 
 /// QEMU's `-device sdhci-pci` (`PCI_DEVICE_ID_REDHAT_SDHCI`): class
@@ -636,7 +623,7 @@ const fn id(vendor: u16, device: u16) -> PciId {
 }
 
 /// `pci_ids[]` of `sdhci-pci-core.c`, in order, without the subdevice and
-/// class rows (which [`board_for_identity`] applies).
+/// class rows (which [`board_for`] applies).
 pub const PCI_IDS: &[(PciId, Board)] = &[
     (id(vendor::RICOH, 0x0822), Board::RICOH),
     (id(vendor::RICOH, 0x0843), Board::RICOH_MMC),
@@ -741,49 +728,33 @@ pub const PCI_SUBDEVICE_IDS: &[(PciId, PciId, Board)] = &[(
 )];
 
 /// `pci_match_id(pci_ids, ..)` on vendor/device alone: the row for `id`,
-/// `None` when only a class match could bind it (use [`board_for_identity`]).
+/// `None` when only a class match could bind it (use [`board_for`]).
 #[must_use]
-pub fn board_for(id: PciId) -> Option<Board> {
+pub fn board_for_id(id: PciId) -> Option<Board> {
     PCI_IDS.iter().find(|(i, _)| *i == id).map(|(_, b)| *b)
 }
 
-/// Everything configuration space tells `sdhci_pci_probe` about a function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PciIdentity {
-    /// Vendor/device.
-    pub id: PciId,
-    /// Subsystem vendor/device.
-    pub subsystem: PciId,
-    /// `PCI_REVISION_ID`.
-    pub revision: u8,
-    /// The 24-bit class code (`pci_dev.class`).
-    pub class: u32,
+/// The key of a function with the standard SDHCI class (`0x080501`, DMA
+/// interface), zero subsystem and revision: a table lookup by id alone.
+#[inline]
+#[must_use]
+pub const fn sdhci_key(id: PciId) -> PciKey {
+    PciKey::new(id)
+        .with_class(crate::regs::pci::CLASS_SYSTEM_SDHCI | crate::regs::pci::IF_DMA as u32)
 }
 
-impl PciIdentity {
-    /// An identity with an SDHCI class, zero subsystem and revision (for
-    /// a table lookup by id alone).
-    #[must_use]
-    pub const fn from_id(id: PciId) -> Self {
-        Self {
-            id,
-            subsystem: PciId::new(0, 0),
-            revision: 0,
-            class: crate::regs::pci::CLASS_SYSTEM_SDHCI | 0x01,
-        }
-    }
-    /// `(class & 0xFF)`: the programming interface (`PCI_SDHCI_IF*`).
-    #[inline]
-    #[must_use]
-    pub const fn interface(&self) -> u8 {
-        (self.class & 0xff) as u8
-    }
-    /// Does the class match `SYSTEM_SDHCI` under `PCI_CLASS_MASK`?
-    #[inline]
-    #[must_use]
-    pub const fn is_sdhci_class(&self) -> bool {
-        self.class & crate::regs::pci::CLASS_MASK == crate::regs::pci::CLASS_SYSTEM_SDHCI
-    }
+/// `(class & 0xFF)`: the programming interface (`PCI_SDHCI_IF*`).
+#[inline]
+#[must_use]
+pub const fn interface(class: u32) -> u8 {
+    (class & 0xff) as u8
+}
+
+/// Does `class` match `SYSTEM_SDHCI` under `PCI_CLASS_MASK`?
+#[inline]
+#[must_use]
+pub const fn is_sdhci_class(class: u32) -> bool {
+    class & crate::regs::pci::CLASS_MASK == crate::regs::pci::CLASS_SYSTEM_SDHCI
 }
 
 /// The whole of `pci_ids[]` plus the `probe`/`probe_slot` adjustments that
@@ -794,21 +765,26 @@ impl PciIdentity {
 /// * `ricoh_probe`: Samsung/Sony subsystems get `NO_CARD_NO_RESET`;
 /// * `jmicron_probe`: revision 0 gets the 32-bit DMA, reset-after-request
 ///   and small-PIO quirks (the ADMA engine check needs the vendor version
-///   register, see [`crate::ctrl::Controller::jmicron_vendor_quirks`]);
+///   register; [`Controller::new`](crate::Controller::new) applies [`jmicron_adma_broken`]);
 /// * `via_probe`: revision 0x10 gets `DELAY_AFTER_POWER`;
 /// * `sdhci_pci_o2_probe_slot`: Seabird1 and GG8 get `PRESET_VALUE_BROKEN`.
 ///
 /// `None` when `sdhci-pci` would not bind: not in the table and not the
-/// SDHCI class.
+/// SDHCI class, or the SDHCI class with a vendor-specific programming
+/// interface (`sdhci_pci_probe`: "Vendor specific interface. Aborting.",
+/// `-ENODEV`).
 #[must_use]
-pub fn board_for_identity(pci: &PciIdentity) -> Option<Board> {
+pub fn board_for(pci: PciKey) -> Option<Board> {
+    if is_sdhci_class(pci.class) && interface(pci.class) >= crate::regs::pci::IF_VENDOR {
+        return None;
+    }
     let mut board = PCI_SUBDEVICE_IDS
         .iter()
         .find(|(i, s, _)| *i == pci.id && *s == pci.subsystem)
         .map(|(_, _, b)| *b)
-        .or_else(|| board_for(pci.id))
+        .or_else(|| board_for_id(pci.id))
         .or_else(|| {
-            if pci.is_sdhci_class() {
+            if is_sdhci_class(pci.class) {
                 Some(if pci.id.vendor == vendor::AMD {
                     Board::AMD
                 } else {
@@ -902,9 +878,9 @@ mod tests {
             92,
             "pci_ids[] rows minus subdevice and class rows"
         );
-        assert_eq!(board_for(id(vendor::RICOH, 0x0822)), Some(Board::RICOH));
-        assert_eq!(board_for(QEMU_SDHCI), None);
-        let b = board_for_identity(&PciIdentity {
+        assert_eq!(board_for_id(id(vendor::RICOH, 0x0822)), Some(Board::RICOH));
+        assert_eq!(board_for_id(QEMU_SDHCI), None);
+        let b = board_for(PciKey {
             id: QEMU_SDHCI,
             subsystem: id(0x1af4, 0x1100),
             revision: 0,
@@ -912,10 +888,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(b.chip, Chip::Generic);
+        // The SDHCI class with a vendor-specific interface: "Aborting.".
+        assert!(board_for(PciKey::new(QEMU_SDHCI).with_class(0x08_0502)).is_none());
+        assert_eq!(interface(0x08_0501), crate::regs::pci::IF_DMA);
         assert!(b.quirks.is_empty() && b.quirks2.is_empty());
         // Not SDHCI class, not in the table: no bind.
         assert!(
-            board_for_identity(&PciIdentity {
+            board_for(PciKey {
                 id: id(0x1234, 0x5678),
                 subsystem: id(0, 0),
                 revision: 0,
@@ -924,7 +903,7 @@ mod tests {
             .is_none()
         );
         // AMD class row.
-        let amd = board_for_identity(&PciIdentity {
+        let amd = board_for(PciKey {
             id: id(vendor::AMD, 0x7906),
             subsystem: id(0, 0),
             revision: 0,
@@ -933,7 +912,7 @@ mod tests {
         .unwrap();
         assert_eq!(amd.chip, Chip::Amd);
         // NI subdevice row beats the plain Baytrail SDIO row.
-        let ni = board_for_identity(&PciIdentity {
+        let ni = board_for(PciKey {
             id: id(vendor::INTEL, 0x0f15),
             subsystem: id(vendor::NI, 0x7884),
             revision: 0,
@@ -941,14 +920,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ni.chip, Chip::NiBytSdio);
-        let byt = board_for_identity(&PciIdentity::from_id(id(vendor::INTEL, 0x0f15))).unwrap();
+        let byt = board_for(sdhci_key(id(vendor::INTEL, 0x0f15))).unwrap();
         assert_eq!(byt.chip, Chip::IntelBytSdio);
         assert!(byt.quirks2.contains(Quirks2::PRESET_VALUE_BROKEN));
     }
 
     #[test]
     fn probe_adjustments() {
-        let ricoh = board_for_identity(&PciIdentity {
+        let ricoh = board_for(PciKey {
             id: id(vendor::RICOH, 0x0822),
             subsystem: id(vendor::SONY, 1),
             revision: 0,
@@ -957,34 +936,34 @@ mod tests {
         .unwrap();
         assert!(ricoh.quirks.contains(Quirks::NO_CARD_NO_RESET));
         assert!(!Board::RICOH.quirks.contains(Quirks::NO_CARD_NO_RESET));
-        let jm0 = board_for_identity(&PciIdentity::from_id(id(vendor::JMICRON, 0x2381))).unwrap();
+        let jm0 = board_for(sdhci_key(id(vendor::JMICRON, 0x2381))).unwrap();
         assert!(
             jm0.quirks
                 .contains(Quirks::RESET_AFTER_REQUEST | Quirks::BROKEN_SMALL_PIO)
         );
-        let mut jm1 = PciIdentity::from_id(id(vendor::JMICRON, 0x2381));
+        let mut jm1 = sdhci_key(id(vendor::JMICRON, 0x2381));
         jm1.revision = 1;
-        assert_eq!(board_for_identity(&jm1).unwrap().quirks, Quirks::NONE);
+        assert_eq!(board_for(jm1).unwrap().quirks, Quirks::NONE);
         assert!(
             jmicron_adma_broken(0, 0xab)
                 && !jmicron_adma_broken(0, 0xac)
                 && !jmicron_adma_broken(1, 0)
         );
-        let mut via = PciIdentity::from_id(id(vendor::VIA, 0x95d0));
+        let mut via = sdhci_key(id(vendor::VIA, 0x95d0));
         via.revision = 0x10;
         assert!(
-            board_for_identity(&via)
+            board_for(via)
                 .unwrap()
                 .quirks
                 .contains(Quirks::DELAY_AFTER_POWER)
         );
-        let o2 = board_for_identity(&PciIdentity::from_id(id(vendor::O2, 0x8621))).unwrap();
+        let o2 = board_for(sdhci_key(id(vendor::O2, 0x8621))).unwrap();
         assert!(
             o2.quirks2
                 .contains(Quirks2::PRESET_VALUE_BROKEN | Quirks2::BROKEN_DDR50)
         );
         assert!(o2.caps.contains(HostCaps::NO_SDIO));
-        let gg8 = board_for_identity(&PciIdentity::from_id(id(vendor::O2, 0x9860))).unwrap();
+        let gg8 = board_for(sdhci_key(id(vendor::O2, 0x9860))).unwrap();
         assert!(gg8.caps.contains(HostCaps::SD_EXP | HostCaps::HW_RESET));
         assert_eq!(
             o2_vendor_setting_quirks(0x8520, 1),
@@ -992,13 +971,13 @@ mod tests {
         );
         assert_eq!(o2_vendor_setting_quirks(0x8320, 1), Quirks::NONE);
         assert_eq!(
-            board_for(id(vendor::INTEL, 0x2294))
+            board_for_id(id(vendor::INTEL, 0x2294))
                 .unwrap()
                 .timeout_clk_khz,
             None
         );
         assert_eq!(
-            board_for_identity(&PciIdentity::from_id(id(vendor::INTEL, 0x2294)))
+            board_for(sdhci_key(id(vendor::INTEL, 0x2294)))
                 .unwrap()
                 .timeout_clk_khz,
             Some(1000)

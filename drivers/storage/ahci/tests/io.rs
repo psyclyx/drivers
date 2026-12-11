@@ -199,10 +199,7 @@ fn ncq_tags_are_slots_and_sact_before_ci() {
         bus.read(port.table_addr(s), &mut fis);
         assert_eq!(ahci::wire::H2dFis(fis).decode().ncq_tag(), s.0);
     });
-    assert!(matches!(
-        t.iter().find(|a| matches!(a, sim::Access::Fence(_))),
-        Some(sim::Access::Fence(hw::Fence::DmaWrite))
-    ));
+    assert_eq!(first_fence(&t), Some(hw::Fence::DmaWrite));
     wait_completions(&sim, &mut port, 1, ms(50));
 }
 
@@ -365,19 +362,20 @@ fn interrupts_latch_and_clear() {
     );
     sim.advance(ms(1));
     assert!(sim.irq_asserted(), "D2H FIS raises PxIS.DHRS, IS bit 0");
-    assert_eq!(ctrl.pending_ports(), 1);
-    let irq = port.irq_status();
-    assert!(irq.is_set(PortIrq::DHRS) && !irq.has_error());
+    assert_eq!(ctrl.irq_status() & ctrl.port_map(), 1);
+    // The interrupt context: read and acknowledge PxIS, then IS.
+    let handle = ctrl.irq_handle();
+    let irq = handle.take_irq();
+    assert_eq!(irq.ports, 1);
+    assert!(!sim.irq_asserted(), "take_irq acknowledged PxIS and IS");
+    assert!(irq.port(0).is_set(PortIrq::DHRS) && !irq.port(0).has_error());
+    assert_eq!(port.irq_status().raw(), 0);
+    // The port's owner applies it: no error, so drain completions.
+    assert_eq!(port.on_irq(irq.port(0)), None);
     let done: Vec<_> = port.completions(&sim).collect();
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].slot, s);
-    port.ack_irq(irq);
-    assert!(
-        sim.irq_asserted(),
-        "IS is a latch: still set until acknowledged"
-    );
-    ctrl.ack_irq(ctrl.irq_status());
-    assert!(!sim.irq_asserted());
+    assert!(handle.take_irq().is_empty());
     // Frozen: PxIE = 0, so no IS bit.
     port.freeze();
     issue(
@@ -455,4 +453,30 @@ impl MmioRead for S {
         use hw::Mmio;
         self.mmio().read32(off)
     }
+}
+
+/// An error interrupt through the IRQ context: `take_irq` acknowledges
+/// `PxIS` and `IS`, `on_irq` freezes the port when the error needs it and
+/// hands back the snapshot recovery decides on.
+#[test]
+fn error_interrupt_through_the_irq_handle() {
+    let (sim, ctrl, mut port, _id, _dev) = ready(ModelConfig::default());
+    ctrl.enable_interrupts();
+    let handle = ctrl.irq_handle();
+    sim.with_device(|m, _| m.disconnect(0));
+    sim.tick();
+    assert!(sim.irq_asserted());
+    let irq = handle.take_irq();
+    assert_eq!(irq.ports, 1);
+    assert!(!sim.irq_asserted());
+    let snap = port.on_irq(irq.port(0)).expect("an error");
+    assert!(snap.irq.is_set(PortIrq::PRCS));
+    assert!(port.is_frozen(), "PhyRdy change freezes the port");
+    assert_eq!(
+        ahci::ctrl::Recovery::analyze(&snap, ctrl.quirks()),
+        ahci::ctrl::Recovery::LinkLost
+    );
+    // A vanished HBA: `gone`, nothing acknowledged.
+    sim.with_device(|m, _| m.vanish());
+    assert!(handle.take_irq().gone);
 }

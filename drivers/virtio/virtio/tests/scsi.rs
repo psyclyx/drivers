@@ -39,7 +39,7 @@ impl ScsiWorld {
     fn new(cfg: ModelConfig) -> Self {
         let (sim, mut ctrl) = world(cfg);
         bring_up(&sim, &mut ctrl, Backend::Scsi);
-        let mut dev = ScsiDevice::probe(&ctrl).expect("scsi probe");
+        let mut dev = ScsiDevice::identify(&ctrl).expect("scsi probe");
         let cvq = split_queue(&sim, &ctrl, scsi::CTRL_QUEUE, 16);
         let evq = split_queue(&sim, &ctrl, scsi::EVENT_QUEUE, 16);
         setup(&mut ctrl, &cvq).expect("setup ctrl");
@@ -54,7 +54,7 @@ impl ScsiWorld {
             reqs.push(q);
         }
         dev.configure(&ctrl);
-        go_live(&mut ctrl, &live);
+        go_live(&sim, &mut ctrl, &live);
         let area = sim.alloc(ReqBuf::LEN, 64);
         let cbuf = sim.alloc(control::LEN, 64);
         Self {
@@ -156,7 +156,7 @@ fn probe_reads_linux_defaults_and_configure_writes_sizes() {
         m.scsi_mut().sense_size = 0;
         m.scsi_mut().cdb_size = 0;
     });
-    let mut d = ScsiDevice::probe(&ctrl).unwrap();
+    let mut d = ScsiDevice::identify(&ctrl).unwrap();
     assert_eq!(d.num_queues(), 2);
     assert_eq!(d.seg_max(), 126);
     assert_eq!(d.max_sectors(), 0xffff);
@@ -191,7 +191,7 @@ fn probe_reads_linux_defaults_and_configure_writes_sizes() {
     cfg.scsi.cmd_per_lun = 0;
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Scsi);
-    let d = ScsiDevice::probe(&ctrl).unwrap();
+    let d = ScsiDevice::identify(&ctrl).unwrap();
     assert_eq!(
         (
             d.num_queues(),
@@ -322,7 +322,9 @@ fn wrong_lun_and_bad_target() {
     let t1 = Lun::new(1, 0).unwrap();
     assert_eq!(
         w.exec_on(0, t1, Command::test_unit_ready().cdb.as_bytes(), &[], &[]),
-        Err(Error::Scsi(Response::BadTarget))
+        Err(Error::Device(virtio::error::Fault::Scsi(
+            Response::BadTarget
+        )))
     );
     // Injected transport failure.
     w.sim.with_device(|m, _| m.inject(Fault::ScsiFailure));
@@ -334,7 +336,7 @@ fn wrong_lun_and_bad_target() {
             &[],
             &[]
         ),
-        Err(Error::Scsi(Response::Failure))
+        Err(Error::Device(virtio::error::Fault::Scsi(Response::Failure)))
     );
     // And the next works.
     assert!(
@@ -390,7 +392,12 @@ fn task_management_and_async_notify() {
         3u32,
         &t,
     ));
-    assert_eq!(r, Err(Error::Scsi(Response::BadTarget)));
+    assert_eq!(
+        r,
+        Err(Error::Device(virtio::error::Fault::Scsi(
+            Response::BadTarget
+        )))
+    );
     w.sim.with_device(|m, _| {
         let tmfs = &m.scsi().tmfs;
         assert_eq!(tmfs.len(), 3);

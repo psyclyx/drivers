@@ -8,14 +8,13 @@
 use core::fmt;
 use core::time::Duration;
 
-use ahci::ctrl::{Config, Controller, DebounceTiming};
+use ahci::ctrl::{Config, Controller, Debounce};
 use ahci::port::{Completion, Port, Segment, Slot};
-use ahci::quirks::{self, PciId, PciIdentity, Quirks};
+use ahci::quirks::{self, PciId, PciKey, Quirks};
 use ahci::wire::DeviceClass;
 use ahci::wire::ata;
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::wait::wait_for;
-use hw::{DmaBuffer, hal::block_on};
+use hw::{Bound, DmaBuffer, hal::block_on, wait};
 
 use crate::bus::{FunctionConfig, bar};
 use crate::ctx::Ctx;
@@ -36,6 +35,19 @@ const LBA0: u64 = 2048;
 /// How long to wait for a batch of completions.
 const IO_WAIT: Duration = Duration::from_secs(5);
 const IO_POLL: Duration = Duration::from_micros(50);
+
+/// The port as the scenario owns it.
+type AhciPort = Port<VolatileMmio, CoherentDma>;
+
+/// What the scenario waits for (the driver's data path never waits).
+#[derive(Clone, Copy)]
+struct Completions;
+impl hw::Label for Completions {
+    const DEVICE: &'static str = ahci::DEVICE;
+    fn name(&self) -> &'static str {
+        "Completions"
+    }
+}
 
 fn err(e: impl fmt::Display) -> Failure {
     Failure::new(false, format_args!("{e}"))
@@ -61,13 +73,13 @@ fn ascii(bytes: &[u8]) -> &str {
 /// Wait until `n` completions arrived (or a port error shows in PxIS).
 fn wait_done(
     hal: &QemuHal,
-    port: &mut Port<QemuHal>,
+    port: &mut AhciPort,
     n: usize,
     done: &mut [Option<Completion>; 32],
 ) -> core::result::Result<(), Failure> {
     let mut got = 0usize;
     let r = block_on(
-        wait_for(hal, IO_WAIT, IO_POLL, || {
+        wait::until(hal, Completions, Bound::new(IO_WAIT, IO_POLL), || {
             let irq = port.irq_status();
             if irq.has_error() {
                 return Some(Err(port.error_snapshot()));
@@ -91,8 +103,8 @@ fn wait_done(
                 snap.tfd.raw()
             )
         }
-        Err(t) => fail!(
-            "{got}/{n} completions after {t}, in flight {:#x}",
+        Err(_) => fail!(
+            "{got}/{n} completions after {IO_WAIT:?}, in flight {:#x}",
             port.in_flight()
         ),
     }
@@ -105,16 +117,9 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
     };
     let regs = bar(&func, 5)?;
     let cfgsp = FunctionConfig::new(&ctx.cfg, func.bdf);
-    let subsystem = PciId::read_subsystem_from(&cfgsp);
-    let ident = PciIdentity {
-        id: PciId::read_from(&cfgsp),
-        class: PciId::read_class_from(&cfgsp),
-        subsystem_vendor: subsystem.vendor,
-        subsystem_device: subsystem.device,
-        revision: PciId::read_revision_from(&cfgsp),
-    };
-    let class = ident.class;
-    let board = quirks::board_for(&ident).ok_or_else(|| {
+    let key = PciKey::read_from(&cfgsp);
+    let class = key.class;
+    let board = quirks::board_for(key).ok_or_else(|| {
         Failure::new(
             false,
             format_args!("ahci_pci_tbl does not bind {}", func.bdf),
@@ -124,7 +129,7 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
         "  board {} quirks {:?}, class {class:#08x} rev {}",
         board.name, board.quirks, func.header.revision
     );
-    let cfg = Config::for_pci_config(&cfgsp).expect("board_for bound it");
+    let cfg = Config::for_pci(key).expect("board_for bound it");
     let ctrl = Controller::<VolatileMmio>::new(regs, cfg).map_err(err)?;
     println!(
         "  cap {:#010x} cap2 {:#x} version {}.{:x} ports {:#x} ({} implemented) slots {} 64-bit {}",
@@ -157,7 +162,7 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
     let rx_fis = alloc(ctx, layout.rx_fis_bytes(), 256)?;
     let tables = alloc(ctx, layout.cmd_tables_bytes(), 128)?;
     let hal = &ctx.hal;
-    let mut port = Port::<QemuHal>::new(pc, regs, cmd_list, rx_fis, tables).map_err(err_dbg)?;
+    let mut port: AhciPort = Port::new(pc, regs, cmd_list, rx_fis, tables).map_err(err_dbg)?;
     block_on(port.init(hal), || {}).map_err(err)?;
     println!(
         "  port {PORT} initialised: PxCMD {:#x} PxSSTS {:#x} PxSIG {:#010x}",
@@ -167,7 +172,7 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
     );
 
     let t0 = hal.now();
-    let class = block_on(port.reset_link(hal, DebounceTiming::NORMAL), || {}).map_err(err)?;
+    let class = block_on(port.reset_link(hal, Debounce::Normal), || {}).map_err(err)?;
     println!(
         "  link reset in {:?}: SStatus {:#x}, signature {:#010x} -> {class:?}",
         hal.now() - t0,

@@ -2,7 +2,7 @@
 //! `rtc-pl031.c`. All registers are 32-bit; the ST variants add a
 //! periodic timer and a year register.
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
 bitfield! {
     /// Control register (`RTC_CR`).
@@ -25,6 +25,15 @@ bitfield! {
     }
 }
 
+impl Irq {
+    /// The alarm interrupt (`AI`) is among these causes.
+    #[inline]
+    #[must_use]
+    pub const fn alarm(self) -> bool {
+        self.is_set(Self::AI)
+    }
+}
+
 bitfield! {
     /// Timer control (`RTC_TCR`), ST variants only.
     pub struct Tcr(u32) {
@@ -33,34 +42,39 @@ bitfield! {
     }
 }
 
-/// Data read register (`RTC_DR`): the counter, seconds.
-pub const DR: Reg<u32> = Reg::new(0x00);
-/// Match register (`RTC_MR`): the alarm.
-pub const MR: Reg<u32> = Reg::new(0x04);
-/// Data load register (`RTC_LR`): writes set the counter.
-pub const LR: Reg<u32> = Reg::new(0x08);
-/// Control register (`RTC_CR`).
-pub const CR: Reg<Cr> = Reg::new(0x0c);
-/// Interrupt mask set/clear (`RTC_IMSC`): 1 enables.
-pub const IMSC: Reg<Irq> = Reg::new(0x10);
-/// Raw interrupt status (`RTC_RIS`).
-pub const RIS: Reg<Irq> = Reg::new(0x14);
-/// Masked interrupt status (`RTC_MIS`): `RIS & IMSC`.
-pub const MIS: Reg<Irq> = Reg::new(0x18);
-/// Interrupt clear (`RTC_ICR`), write 1 to clear.
-pub const ICR: Reg<Irq> = Reg::new(0x1c);
-/// Timer data read (`RTC_TDR`), ST.
-pub const TDR: Reg<u32> = Reg::new(0x20);
-/// Timer data load (`RTC_TLR`), ST.
-pub const TLR: Reg<u32> = Reg::new(0x24);
-/// Timer control (`RTC_TCR`), ST.
-pub const TCR: Reg<Tcr> = Reg::new(0x28);
-/// Year data read (`RTC_YDR`), ST v2: BCD year.
-pub const YDR: Reg<u32> = Reg::new(0x30);
-/// Year match (`RTC_YMR`), ST v2.
-pub const YMR: Reg<u32> = Reg::new(0x34);
-/// Year data load (`RTC_YLR`), ST v2.
-pub const YLR: Reg<u32> = Reg::new(0x38);
+hw::regs! {
+    /// The PL031 registers (`rtc-pl031.c`'s `RTC_*` offsets).
+    pub map PL031 {
+        /// Data read register (`RTC_DR`): the counter, seconds (ST v2: the packed date).
+        DR: u32 = 0x00;
+        /// Match register (`RTC_MR`): the alarm.
+        MR: u32 = 0x04;
+        /// Data load register (`RTC_LR`): writes set the counter.
+        LR: u32 = 0x08;
+        /// Control register (`RTC_CR`).
+        CR: Cr = 0x0c;
+        /// Interrupt mask set/clear (`RTC_IMSC`): 1 enables.
+        IMSC: Irq = 0x10;
+        /// Raw interrupt status (`RTC_RIS`).
+        RIS: Irq = 0x14;
+        /// Masked interrupt status (`RTC_MIS`): `RIS & IMSC`.
+        MIS: Irq = 0x18;
+        /// Interrupt clear (`RTC_ICR`), write 1 to clear.
+        ICR: Irq = 0x1c;
+        /// Timer data read (`RTC_TDR`), ST.
+        TDR: u32 = 0x20;
+        /// Timer data load (`RTC_TLR`), ST.
+        TLR: u32 = 0x24;
+        /// Timer control (`RTC_TCR`), ST.
+        TCR: Tcr = 0x28;
+        /// Year data read (`RTC_YDR`), ST v2: BCD year.
+        YDR: u32 = 0x30;
+        /// Year match (`RTC_YMR`), ST v2.
+        YMR: u32 = 0x34;
+        /// Year data load (`RTC_YLR`), ST v2.
+        YLR: u32 = 0x38;
+    }
+}
 /// The ST periodic timer's clock (`RTC_TIMER_FREQ`), Hz.
 pub const TIMER_FREQ: u32 = 32768;
 /// Bytes in the register page (one PrimeCell page).

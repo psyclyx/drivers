@@ -66,12 +66,6 @@ impl Limits {
     };
 }
 
-impl Default for Limits {
-    fn default() -> Self {
-        Self::LINUX
-    }
-}
-
 /// The largest datagram table this crate builds: header, 40 entries and
 /// the null entry of the 32-bit form.
 pub const MAX_NDP_BYTES: usize = 16 + (40 + 1) * 8;

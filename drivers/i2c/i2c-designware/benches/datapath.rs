@@ -19,7 +19,7 @@ use i2c_designware::timing::{self, SclCounts, TimingInputs};
 use i2c_designware::{AbortSource, Config, Controller, Progress};
 use i2c_designware_model::{DesignWareModel, ModelConfig};
 use i2c_model::Eeprom;
-use sim::{BusAddr, Sim};
+use sim::{DMA_BASE, Sim};
 
 type Regs = ArrayMmio<64>;
 type BenchHal = NopHal<Regs, HostDma<Vec<u8>>>;
@@ -33,7 +33,7 @@ fn controller(regs: &Regs) -> Controller<&Regs> {
         IC_COMP_PARAM_1.offset,
         (63 << 16) | (63 << 8) | (3 << 2) | 0x82,
     );
-    let cfg = Config::for_pci(hw::PciId::new(0x8086, 0x51e8)).unwrap();
+    let cfg = Config::for_pci(hw::PciKey::new(hw::PciId::new(0x8086, 0x51e8))).unwrap();
     let mut dw = Controller::new(regs, cfg).unwrap();
     block_on(dw.init(&BenchHal::new()), || {}).unwrap();
     dw
@@ -149,10 +149,10 @@ fn bench(c: &mut Criterion) {
     g.bench_function("write_read_16_sim", |b| {
         let a = Addr::new(0x50);
         let model = DesignWareModel::new(ModelConfig::default()).with(a, Eeprom::default());
-        let sim = Sim::new(model, BusAddr(0x1000_0000));
+        let sim = Sim::new(model, DMA_BASE);
         sim.set_tracing(false);
         sim.with_device(|d, _| d.bus_mut().set_recording(false));
-        let cfg = Config::for_pci(hw::PciId::new(0x8086, 0x51e8)).unwrap();
+        let cfg = Config::for_pci(hw::PciKey::new(hw::PciId::new(0x8086, 0x51e8))).unwrap();
         let mut dw = Controller::new(sim.mmio(), cfg).unwrap();
         sim.run(dw.init(&sim)).unwrap();
         let c = Client::new(a);

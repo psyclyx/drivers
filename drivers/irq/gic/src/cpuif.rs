@@ -12,7 +12,7 @@
 //! | [`CpuInterface::send_sgi`] | `gic_ipi_send_mask` → `gic_compute_target_list`, `gic_send_sgi` |
 //! | [`CpuInterface::stop`] | `gic_cpu_pm_notifier(CPU_PM_ENTER)` |
 
-use hw::{Fence, Hal};
+use hw::{Barrier, Fence};
 
 use crate::ctrl::Config;
 use crate::error::{Invalid, Result, Unsupported};
@@ -179,7 +179,12 @@ impl<C: CpuIf> CpuInterface<C> {
     /// (routing affinities, in the caller's CPU order). Stores to normal
     /// memory are ordered before the SGI (`dsb(ishst)`, here
     /// [`Fence::DmaWrite`]) and an `isb` follows the writes.
-    pub fn send_sgi<H: Hal>(&self, hal: &H, targets: &[u64], intid: u32) -> Result<()> {
+    pub fn send_sgi<B: Barrier + ?Sized>(
+        &self,
+        hal: &B,
+        targets: &[u64],
+        intid: u32,
+    ) -> Result<()> {
         if intid >= SGI_NR {
             return Err(Invalid::NotSgi { intid }.into());
         }

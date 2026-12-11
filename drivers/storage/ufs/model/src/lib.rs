@@ -48,7 +48,7 @@ use scsi::{
 };
 use sim::Ctx;
 use sim::regfile::DwordRegs;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Device, Presence, Width};
 use ufs::regs::{self, mcq_cfg, mcq_opr, upmcrs};
 use ufs::wire::desc::{
     self, DeviceDesc, GeometryDesc, UnitDesc, attr_idn, desc_idn, flag_idn, query_opcode,
@@ -74,6 +74,69 @@ pub const OPR_STRIDE: usize = 0x30;
 pub const QCFGPTR: u32 = 2;
 /// Size of the register region the model decodes.
 pub const BAR_SIZE: usize = 0x2000;
+
+/// Register offsets the model decodes, from the driver's `regs` (never
+/// retyped as hex).
+mod off {
+    use ufs::regs::{self, mcq_cfg, mcq_opr};
+
+    pub(super) const CAP: usize = regs::REG_CONTROLLER_CAPABILITIES.offset;
+    pub(super) const MCQCAP: usize = regs::REG_MCQCAP.offset;
+    pub(super) const VER: usize = regs::REG_UFS_VERSION.offset;
+    pub(super) const AHIT: usize = regs::REG_AUTO_HIBERNATE_IDLE_TIMER.offset;
+    pub(super) const IS: usize = regs::REG_INTERRUPT_STATUS.offset;
+    pub(super) const IE: usize = regs::REG_INTERRUPT_ENABLE.offset;
+    pub(super) const HCS: usize = regs::REG_CONTROLLER_STATUS.offset;
+    pub(super) const HCE: usize = regs::REG_CONTROLLER_ENABLE.offset;
+    pub(super) const UECPA: usize = regs::REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER.offset;
+    pub(super) const UECDME: usize = regs::REG_UIC_ERROR_CODE_DME.offset;
+    pub(super) const UTRIACR: usize = regs::REG_UTP_TRANSFER_REQ_INT_AGG_CONTROL.offset;
+    pub(super) const UTRLBA: usize = regs::REG_UTP_TRANSFER_REQ_LIST_BASE_L.offset;
+    pub(super) const UTRLBAU: usize = regs::REG_UTP_TRANSFER_REQ_LIST_BASE_H.offset;
+    pub(super) const UTRLDBR: usize = regs::REG_UTP_TRANSFER_REQ_DOOR_BELL.offset;
+    pub(super) const UTRLCLR: usize = regs::REG_UTP_TRANSFER_REQ_LIST_CLEAR.offset;
+    pub(super) const UTRLRSR: usize = regs::REG_UTP_TRANSFER_REQ_LIST_RUN_STOP.offset;
+    pub(super) const UTMRLBA: usize = regs::REG_UTP_TASK_REQ_LIST_BASE_L.offset;
+    pub(super) const UTMRLBAU: usize = regs::REG_UTP_TASK_REQ_LIST_BASE_H.offset;
+    pub(super) const UTMRLDBR: usize = regs::REG_UTP_TASK_REQ_DOOR_BELL.offset;
+    pub(super) const UTMRLCLR: usize = regs::REG_UTP_TASK_REQ_LIST_CLEAR.offset;
+    pub(super) const UTMRLRSR: usize = regs::REG_UTP_TASK_REQ_LIST_RUN_STOP.offset;
+    pub(super) const UICCMD: usize = regs::REG_UIC_COMMAND.offset;
+    pub(super) const UICARG1: usize = regs::REG_UIC_COMMAND_ARG_1.offset;
+    pub(super) const UICARG2: usize = regs::REG_UIC_COMMAND_ARG_2.offset;
+    pub(super) const UICARG3: usize = regs::REG_UIC_COMMAND_ARG_3.offset;
+    pub(super) const MEM_CFG: usize = regs::REG_UFS_MEM_CFG.offset;
+    pub(super) const MCQ_CFG: usize = regs::REG_UFS_MCQ_CFG.offset;
+
+    // One queue's configuration block.
+    pub(super) const SQATTR: usize = mcq_cfg::REG_SQATTR.offset;
+    pub(super) const SQLBA: usize = mcq_cfg::REG_SQLBA.offset;
+    pub(super) const SQUBA: usize = mcq_cfg::REG_SQUBA.offset;
+    pub(super) const SQDAO: usize = mcq_cfg::REG_SQDAO.offset;
+    pub(super) const SQISAO: usize = mcq_cfg::REG_SQISAO.offset;
+    pub(super) const CQATTR: usize = mcq_cfg::REG_CQATTR.offset;
+    pub(super) const CQLBA: usize = mcq_cfg::REG_CQLBA.offset;
+    pub(super) const CQUBA: usize = mcq_cfg::REG_CQUBA.offset;
+    pub(super) const CQDAO: usize = mcq_cfg::REG_CQDAO.offset;
+    pub(super) const CQISAO: usize = mcq_cfg::REG_CQISAO.offset;
+
+    // One queue's operation/runtime block in the model's layout: SQ
+    // doorbells at +0x00, CQ doorbells at +0x1C, CQ interrupt status at +0x24.
+    pub(super) const SQD: usize = 0x00;
+    pub(super) const SQIS: usize = 0x14;
+    pub(super) const CQD: usize = 0x1C;
+    pub(super) const CQIS: usize = 0x24;
+    pub(super) const SQHP: usize = SQD + mcq_opr::REG_SQHP.offset;
+    pub(super) const SQTP: usize = SQD + mcq_opr::REG_SQTP.offset;
+    pub(super) const SQRTC: usize = SQD + mcq_opr::REG_SQRTC.offset;
+    pub(super) const SQCTI: usize = SQD + mcq_opr::REG_SQCTI.offset;
+    pub(super) const SQRTS: usize = SQD + mcq_opr::REG_SQRTS.offset;
+    pub(super) const CQHP: usize = CQD + mcq_opr::REG_CQHP.offset;
+    pub(super) const CQTP: usize = CQD + mcq_opr::REG_CQTP.offset;
+    pub(super) const CQISR: usize = CQIS + mcq_opr::REG_CQIS.offset;
+    pub(super) const CQIE: usize = CQIS + mcq_opr::REG_CQIE.offset;
+    pub(super) const MCQIACR: usize = CQIS + mcq_opr::REG_MCQIACR.offset;
+}
 
 /// Static controller and device properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,7 +356,7 @@ impl McqQueue {
 pub struct UfsModel {
     cfg: ModelConfig,
     now: Instant,
-    gone: bool,
+    presence: Presence,
     // ---- host controller registers ----
     is: u32,
     ie: u32,
@@ -338,7 +401,7 @@ impl UfsModel {
         let queues = vec![McqQueue::default(); usize::from(cfg.mcq_queues)];
         let mut m = Self {
             now: Instant::ZERO,
-            gone: false,
+            presence: Presence::new(BAR_SIZE),
             is: 0,
             ie: 0,
             hcs: 0,
@@ -386,7 +449,12 @@ impl UfsModel {
     fn reset_queue_daos(&mut self) {
         for (i, q) in self.queues.iter_mut().enumerate() {
             let b = (OPR_BASE + OPR_STRIDE * i) as u32;
-            q.daos = [b, b + 0x14, b + 0x1C, b + 0x24];
+            q.daos = [
+                b,
+                b + off::SQIS as u32,
+                b + off::CQD as u32,
+                b + off::CQIS as u32,
+            ];
         }
     }
 
@@ -508,7 +576,7 @@ impl UfsModel {
     }
     /// The device leaves the bus: every register reads all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
 
     fn take_fault(&mut self, pred: impl Fn(&Fault) -> bool) -> Option<Fault> {
@@ -1255,25 +1323,25 @@ impl UfsModel {
             return;
         };
         match rel % regs::MCQ_QCFG_SIZE {
-            0x00 => {
+            off::SQATTR => {
                 q.sq_attr = v;
                 q.sq_head = 0;
                 q.sq_tail = 0;
                 q.sqrts = 0;
             }
-            0x04 => q.sq_base = (q.sq_base & !0xffff_ffff) | u64::from(v),
-            0x08 => q.sq_base = (q.sq_base & 0xffff_ffff) | (u64::from(v) << 32),
-            0x0C => q.daos[0] = v,
-            0x10 => q.daos[1] = v,
-            0x20 => {
+            off::SQLBA => q.sq_base = (q.sq_base & !0xffff_ffff) | u64::from(v),
+            off::SQUBA => q.sq_base = (q.sq_base & 0xffff_ffff) | (u64::from(v) << 32),
+            off::SQDAO => q.daos[0] = v,
+            off::SQISAO => q.daos[1] = v,
+            off::CQATTR => {
                 q.cq_attr = v;
                 q.cq_head = 0;
                 q.cq_tail = 0;
             }
-            0x24 => q.cq_base = (q.cq_base & !0xffff_ffff) | u64::from(v),
-            0x28 => q.cq_base = (q.cq_base & 0xffff_ffff) | (u64::from(v) << 32),
-            0x2C => q.daos[2] = v,
-            0x30 => q.daos[3] = v,
+            off::CQLBA => q.cq_base = (q.cq_base & !0xffff_ffff) | u64::from(v),
+            off::CQUBA => q.cq_base = (q.cq_base & 0xffff_ffff) | (u64::from(v) << 32),
+            off::CQDAO => q.daos[2] = v,
+            off::CQISAO => q.daos[3] = v,
             _ => {}
         }
     }
@@ -1285,16 +1353,16 @@ impl UfsModel {
             return 0;
         };
         match rel % regs::MCQ_QCFG_SIZE {
-            0x00 => q.sq_attr,
-            0x04 => q.sq_base as u32,
-            0x08 => (q.sq_base >> 32) as u32,
-            0x0C => q.daos[0],
-            0x10 => q.daos[1],
-            0x20 => q.cq_attr,
-            0x24 => q.cq_base as u32,
-            0x28 => (q.cq_base >> 32) as u32,
-            0x2C => q.daos[2],
-            0x30 => q.daos[3],
+            off::SQATTR => q.sq_attr,
+            off::SQLBA => q.sq_base as u32,
+            off::SQUBA => (q.sq_base >> 32) as u32,
+            off::SQDAO => q.daos[0],
+            off::SQISAO => q.daos[1],
+            off::CQATTR => q.cq_attr,
+            off::CQLBA => q.cq_base as u32,
+            off::CQUBA => (q.cq_base >> 32) as u32,
+            off::CQDAO => q.daos[2],
+            off::CQISAO => q.daos[3],
             _ => 0,
         }
     }
@@ -1306,12 +1374,12 @@ impl UfsModel {
             return;
         };
         match rel % OPR_STRIDE {
-            0x04 => {
+            off::SQTP => {
                 q.sq_tail = v / UTRD_SIZE as u32;
                 let lat = self.cfg.cmd_latency;
                 self.schedule(lat, Work::Sq(qi as u8));
             }
-            0x08 => {
+            off::SQRTC => {
                 q.sqrtc = v;
                 if v & mcq_opr::SQ_ICU != 0 {
                     self.sq_cleanup(bus, qi as u8);
@@ -1323,16 +1391,16 @@ impl UfsModel {
                     self.schedule(lat, Work::Sq(qi as u8));
                 }
             }
-            0x0C => q.sqcti = v,
-            0x1C => q.cq_head = v / CQE_SIZE as u32,
-            0x24 => {
+            off::SQCTI => q.sqcti = v,
+            off::CQHP => q.cq_head = v / CQE_SIZE as u32,
+            off::CQISR => {
                 q.cqis &= !v;
                 if self.queues.iter().all(|q| q.cqis == 0) {
                     self.is &= !regs::MCQ_CQ_EVENT_STATUS;
                 }
             }
-            0x28 => q.cqie = v,
-            0x2C => q.iacr = v,
+            off::CQIE => q.cqie = v,
+            off::MCQIACR => q.iacr = v,
             _ => {}
         }
     }
@@ -1343,16 +1411,16 @@ impl UfsModel {
             return 0;
         };
         match rel % OPR_STRIDE {
-            0x00 => q.sq_head * UTRD_SIZE as u32,
-            0x04 => q.sq_tail * UTRD_SIZE as u32,
-            0x08 => q.sqrtc,
-            0x0C => q.sqcti,
-            0x10 => q.sqrts,
-            0x1C => q.cq_head * CQE_SIZE as u32,
-            0x20 => q.cq_tail * CQE_SIZE as u32,
-            0x24 => q.cqis,
-            0x28 => q.cqie,
-            0x2C => q.iacr,
+            off::SQHP => q.sq_head * UTRD_SIZE as u32,
+            off::SQTP => q.sq_tail * UTRD_SIZE as u32,
+            off::SQRTC => q.sqrtc,
+            off::SQCTI => q.sqcti,
+            off::SQRTS => q.sqrts,
+            off::CQHP => q.cq_head * CQE_SIZE as u32,
+            off::CQTP => q.cq_tail * CQE_SIZE as u32,
+            off::CQISR => q.cqis,
+            off::CQIE => q.cqie,
+            off::MCQIACR => q.iacr,
             _ => 0,
         }
     }
@@ -1389,39 +1457,36 @@ fn gather(bus: &mut Bus, prdt: &[(u64, u32)], want: usize) -> Vec<u8> {
 
 impl DwordRegs for UfsModel {
     fn read_dword(&mut self, _cx: &mut Ctx, offset: usize) -> u32 {
-        if self.gone {
-            return u32::MAX;
-        }
         let qcfg = QCFGPTR as usize * 0x200;
         match offset {
-            0x00 => self.cap(),
-            0x04 => self.mcqcap(),
-            0x08 => self.cfg.version,
-            0x18 => self.ahit,
-            0x20 => self.is,
-            0x24 => self.ie,
-            0x30 => self.hcs,
-            0x34 => self.hce,
-            0x38..=0x48 => {
-                let i = (offset - 0x38) / 4;
+            off::CAP => self.cap(),
+            off::MCQCAP => self.mcqcap(),
+            off::VER => self.cfg.version,
+            off::AHIT => self.ahit,
+            off::IS => self.is,
+            off::IE => self.ie,
+            off::HCS => self.hcs,
+            off::HCE => self.hce,
+            off::UECPA..=off::UECDME => {
+                let i = (offset - off::UECPA) / 4;
                 core::mem::take(&mut self.uec[i])
             }
-            0x4C => self.utriacr,
-            0x50 => self.utrlba as u32,
-            0x54 => (self.utrlba >> 32) as u32,
-            0x58 => self.utrldbr,
-            0x5C => 0,
-            0x60 => self.utrlrsr,
-            0x70 => self.utmrlba as u32,
-            0x74 => (self.utmrlba >> 32) as u32,
-            0x78 => self.utmrldbr,
-            0x80 => self.utmrlrsr,
-            0x90 => self.uiccmd,
-            0x94 => self.uicarg[0],
-            0x98 => self.uicarg[1],
-            0x9C => self.uicarg[2],
-            0x300 => self.mem_cfg,
-            0x380 => self.mcq_cfg_reg,
+            off::UTRIACR => self.utriacr,
+            off::UTRLBA => self.utrlba as u32,
+            off::UTRLBAU => (self.utrlba >> 32) as u32,
+            off::UTRLDBR => self.utrldbr,
+            off::UTRLCLR => 0,
+            off::UTRLRSR => self.utrlrsr,
+            off::UTMRLBA => self.utmrlba as u32,
+            off::UTMRLBAU => (self.utmrlba >> 32) as u32,
+            off::UTMRLDBR => self.utmrldbr,
+            off::UTMRLRSR => self.utmrlrsr,
+            off::UICCMD => self.uiccmd,
+            off::UICARG1 => self.uicarg[0],
+            off::UICARG2 => self.uicarg[1],
+            off::UICARG3 => self.uicarg[2],
+            off::MEM_CFG => self.mem_cfg,
+            off::MCQ_CFG => self.mcq_cfg_reg,
             o if self.cfg.mcq
                 && o >= qcfg
                 && o < qcfg + regs::MCQ_QCFG_SIZE * self.queues.len() =>
@@ -1438,15 +1503,12 @@ impl DwordRegs for UfsModel {
     }
 
     fn write_dword(&mut self, cx: &mut Ctx, offset: usize, v: u32) {
-        if self.gone {
-            return;
-        }
         let qcfg = QCFGPTR as usize * 0x200;
         match offset {
-            0x18 => self.ahit = v,
-            0x20 => self.is &= !v,
-            0x24 => self.ie = v,
-            0x34 => {
+            off::AHIT => self.ahit = v,
+            off::IS => self.is &= !v,
+            off::IE => self.ie = v,
+            off::HCE => {
                 if v & 1 != 0 && self.hce & 1 == 0 {
                     self.host_reset();
                     if !self.has_fault(|f| *f == Fault::HceStuck) {
@@ -1459,10 +1521,10 @@ impl DwordRegs for UfsModel {
                     self.work.retain(|(_, w)| !matches!(w, Work::HceReady));
                 }
             }
-            0x4C => self.utriacr = v,
-            0x50 => self.utrlba = (self.utrlba & !0xffff_ffff) | u64::from(v),
-            0x54 => self.utrlba = (self.utrlba & 0xffff_ffff) | (u64::from(v) << 32),
-            0x58 => {
+            off::UTRIACR => self.utriacr = v,
+            off::UTRLBA => self.utrlba = (self.utrlba & !0xffff_ffff) | u64::from(v),
+            off::UTRLBAU => self.utrlba = (self.utrlba & 0xffff_ffff) | (u64::from(v) << 32),
+            off::UTRLDBR => {
                 let new = v & !self.utrldbr & ((1u64 << self.cfg.nutrs) - 1) as u32;
                 self.utrldbr |= new;
                 let lat = self.cfg.cmd_latency;
@@ -1472,7 +1534,7 @@ impl DwordRegs for UfsModel {
                     }
                 }
             }
-            0x5C => {
+            off::UTRLCLR => {
                 // A 0 bit clears the slot.
                 let clear = !v & self.utrldbr;
                 self.utrldbr &= !clear;
@@ -1481,10 +1543,10 @@ impl DwordRegs for UfsModel {
                 self.work
                     .retain(|(_, w)| !matches!(w, Work::Transfer(s) if clear & (1 << s) != 0));
             }
-            0x60 => self.utrlrsr = v & 1,
-            0x70 => self.utmrlba = (self.utmrlba & !0xffff_ffff) | u64::from(v),
-            0x74 => self.utmrlba = (self.utmrlba & 0xffff_ffff) | (u64::from(v) << 32),
-            0x78 => {
+            off::UTRLRSR => self.utrlrsr = v & 1,
+            off::UTMRLBA => self.utmrlba = (self.utmrlba & !0xffff_ffff) | u64::from(v),
+            off::UTMRLBAU => self.utmrlba = (self.utmrlba & 0xffff_ffff) | (u64::from(v) << 32),
+            off::UTMRLDBR => {
                 let new = v & !self.utmrldbr & ((1u32 << self.cfg.nutmrs) - 1);
                 self.utmrldbr |= new;
                 let lat = self.cfg.cmd_latency;
@@ -1494,23 +1556,23 @@ impl DwordRegs for UfsModel {
                     }
                 }
             }
-            0x7C => {
+            off::UTMRLCLR => {
                 let clear = !v & self.utmrldbr;
                 self.utmrldbr &= !clear;
                 self.work
                     .retain(|(_, w)| !matches!(w, Work::Task(s) if clear & (1 << s) != 0));
             }
-            0x80 => self.utmrlrsr = v & 1,
-            0x90 => {
+            off::UTMRLRSR => self.utmrlrsr = v & 1,
+            off::UICCMD => {
                 self.uiccmd = v;
                 let lat = self.cfg.uic_latency;
                 self.schedule(lat, Work::Uic);
             }
-            0x94 => self.uicarg[0] = v,
-            0x98 => self.uicarg[1] = v,
-            0x9C => self.uicarg[2] = v,
-            0x300 => self.mem_cfg = v & 0x3,
-            0x380 => self.mcq_cfg_reg = v,
+            off::UICARG1 => self.uicarg[0] = v,
+            off::UICARG2 => self.uicarg[1] = v,
+            off::UICARG3 => self.uicarg[2] = v,
+            off::MEM_CFG => self.mem_cfg = v & 0x3,
+            off::MCQ_CFG => self.mcq_cfg_reg = v,
             o if self.cfg.mcq
                 && o >= qcfg
                 && o < qcfg + regs::MCQ_QCFG_SIZE * self.queues.len() =>
@@ -1529,14 +1591,16 @@ impl DwordRegs for UfsModel {
 
 impl Device for UfsModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         self.read_dwords(cx, offset, width)
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        self.write_dwords(cx, offset, width, value);
+        if self.presence.accepts(offset, width) {
+            self.write_dwords(cx, offset, width, value);
+        }
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
@@ -1551,7 +1615,7 @@ impl Device for UfsModel {
             .map(|(i, _)| i)
         {
             let (_, w) = self.work.remove(i);
-            if self.gone {
+            if !self.presence.is_present() {
                 continue;
             }
             match w {
@@ -1569,6 +1633,6 @@ impl Device for UfsModel {
     }
 
     fn irq_asserted(&self) -> bool {
-        !self.gone && self.is & self.ie != 0
+        self.presence.is_present() && self.is & self.ie != 0
     }
 }

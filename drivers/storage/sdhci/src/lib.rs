@@ -18,27 +18,35 @@
 //! |--------|----------|
 //! | [`regs`] | the register map (`Reg` consts, `bitfield!` types) and PCI config bits |
 //! | [`wire`] | commands and responses, ADMA2 descriptors, CID / CSD / SCR / SD Status / CMD6 status / EXT_CSD, OCR; usable alone |
-//! | [`io`] | the sync data path: [`Controller::issue`] / [`Controller::poll`] (`sdhci_send_command` / `sdhci_irq`) and the async [`Controller::request`] with Linux's recovery |
+//! | [`io`] | the sync data path: [`Controller::issue`] (`sdhci_send_command`), the interrupt split [`IrqHandle::take_irq`] / [`Controller::on_irq`] (`sdhci_irq`), and the async [`Controller::request`] with Linux's recovery |
 //! | [`ctrl`] | attach, reset, init, clock, power, `set_ios`, signal voltage, tuning, card detection |
 //! | [`clock`] | the pure clock and timeout arithmetic (`sdhci_calc_clk`, `sdhci_calc_timeout`, `mmc_set_data_timeout`) |
 //! | [`card`] | the card protocol: command helpers, SD and eMMC bring-up, block request shape and busy wait |
-//! | [`quirks`] | `sdhci-pci`'s table (`board_for`, `board_for_identity`), `SDHCI_QUIRK*` as `hw::flags!` |
+//! | [`quirks`] | `sdhci-pci`'s table (`board_for` on a `PciKey`, `board_for_id`), `SDHCI_QUIRK*` as `hw::flags!` |
 //! | [`ios`] | `struct mmc_ios` as plain data |
-//! | [`error`] | the error types |
+//! | [`error`] | `hw::Error` over this crate's vocabulary (`hw::errors!`) |
 //!
 //! ## Who owns what
 //!
-//! The caller implements [`Hal`](hw::Hal) (clock, sleep, fences,
-//! logging) with its `Mmio` over the slot's register BAR and its
-//! `DmaBuffer` for memory the controller can reach. Every mutable piece of
-//! driver state is a value the caller owns:
+//! The caller supplies its `Mmio` over the slot's register BAR, its
+//! `DmaBuffer` for memory the controller can reach, and a `hal` with only
+//! what each call needs: [`Clock`](hw::Clock) + [`Barrier`](hw::Barrier)
+//! for the data path, [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) (+
+//! `Barrier` where a request runs) for the control path, nothing for the
+//! interrupt handle. Every mutable piece of driver state is a value the
+//! caller owns:
 //!
-//! * one [`Controller<H>`] per slot: the register handle, the capability
+//! * one [`Controller<M, D>`] per slot: the register handle, the capability
 //!   decisions of `sdhci_setup_host` ([`HostInfo`]), the bus settings in
 //!   force ([`Ios`]), the cached interrupt enables, the ADMA descriptor
 //!   table (a caller-allocated `DmaBuffer`), and the one request in flight
 //!   (the SD bus carries one at a time). Every method that changes the
 //!   slot takes `&mut self`.
+//! * one [`IrqHandle<M>`] per slot for the interrupt context: a clone of
+//!   the register handle. [`take_irq`](IrqHandle::take_irq) reads and
+//!   acknowledges `INT_STATUS` whether or not a request is in flight and
+//!   returns a plain [`Irq`]; the holder of the controller applies it with
+//!   [`Controller::on_irq`].
 //! * one [`card::Card`] per card: identity, registers, addressing, the
 //!   timing and width it was brought up at. Plain `Copy` data, produced by
 //!   [`card::sd::attach`] / [`card::mmc::attach`], read by the block path.
@@ -52,8 +60,10 @@
 //!
 //! There is no lock, atomic or interior mutability in this crate. The
 //! controller is one value and the bus is serial: the caller decides who
-//! holds the `&mut Controller` (a spinlock around issue / poll, or one
-//! task that owns the slot and an interrupt handler that only wakes it).
+//! holds the `&mut Controller` (a spinlock around issue / on_irq, or one
+//! task that owns the slot); the interrupt handler needs only its
+//! [`IrqHandle`], so it can acknowledge the line while a long control
+//! operation (a 2 s ACMD41 poll, a 10 s request) holds the controller.
 //! Slots of a multi-slot function are independent `Controller`s over
 //! disjoint register blocks. Memory ordering is the driver's: `issue`
 //! fences `DmaWrite` after the ADMA table and before `COMMAND`, and the
@@ -62,8 +72,8 @@
 //!
 //! ## Waiting
 //!
-//! [`Controller::issue`], [`Controller::poll`], [`card::io::rw_request`]
-//! never wait, format or take a `Duration`. Everything else is `async fn`
+//! [`Controller::issue`], [`IrqHandle::take_irq`], [`Controller::on_irq`],
+//! [`card::io::rw_request`] never wait, format or take a `Duration`. Everything else is `async fn`
 //! and yields only through [`Sleep::sleep`](hw::Sleep::sleep), bounded by
 //! [`Timeouts`] (`LINUX`: `sdhci_reset` 100 ms, `sdhci_enable_clk`
 //! 150 ms, the 10 s software request timeout, ACMD41 2 s / CMD1 1 s,
@@ -75,11 +85,11 @@
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`Controller::new`] (reads `HOST_VERSION`, `CAPABILITIES`, `MAX_CURRENT`; writes nothing), [`Config::for_pci_config`] | `sdhci_pci_probe`, `__sdhci_read_caps`, `sdhci_setup_host` |
+//! | attach | [`Controller::new`] (reads `HOST_VERSION`, `CAPABILITIES`, `MAX_CURRENT`; writes nothing; resolves the JMicron ADMA check), [`Config::for_pci`] | `sdhci_pci_probe`, `__sdhci_read_caps`, `sdhci_setup_host` |
 //! | handoff | none (the spec has no firmware ownership) | |
 //! | reset | [`Controller::reset`], [`reset_for_all`](Controller::reset_for_all), [`reset_for`](Controller::reset_for) | `sdhci_reset`, `sdhci_reset_for_reason` |
 //! | configure | [`Controller::add_host`] / [`init`](Controller::init), then [`card::sd::attach`] or [`card::mmc::attach`] (power up, identify, select, speed, width) | `__sdhci_add_host`, `mmc_rescan` → `mmc_attach_sd` / `mmc_attach_mmc` |
-//! | start | the data path is live once a card is attached: [`card::io::rw_request`] + [`Controller::issue`] / [`poll`](Controller::poll), or [`card::io::read`] / [`write`](card::io::write) | `mmc_blk_mq_issue_rq` → `sdhci_request` |
+//! | start | the data path is live once a card is attached: [`card::io::rw_request`] + [`Controller::issue`] / [`on_irq`](Controller::on_irq), or [`card::io::read`] / [`write`](card::io::write) | `mmc_blk_mq_issue_rq` → `sdhci_request` |
 //! | stop | [`card::mmc::flush_cache`], [`card::ops::power_off`], [`Controller::remove_host`] | `mmc_flush_cache`, `mmc_power_off`, `sdhci_remove_host` |
 //! | recover | inside [`Controller::request`]: `CLOCK_BEFORE_RESET`, [`reset_for`](Controller::reset_for)`(RequestError)`, the owed CMD12; after removal [`take_card_event`](Controller::take_card_event) and re-attach | `sdhci_request_done`, `sdhci_card_event`, `mmc_detect_change` |
 //!
@@ -87,7 +97,7 @@
 //!
 //! ```text
 //! probe:
-//!   cfg  = Config::for_pci_config(&pci)??                         // sdhci_pci_ids row or the class row
+//!   cfg  = Config::for_pci(PciKey::read_from(&pci))?              // sdhci_pci_ids row or the class row
 //!   (slots, bar) = Config::slot_info(&pci)?                       // PCI_SLOT_INFO
 //!   enable bus mastering                                         // sdhci_pci_enable_dma
 //!   ctrl = Controller::new(regs, Some(adma_table), cfg)?          // 8-byte aligned, >= 2 descriptors
@@ -101,8 +111,12 @@
 //!   req = card::io::rw_request(&ctrl, &card, Direction::Read, lba, n, &segments)?
 //!   ctrl.issue(hal, &req)?                                        // ADMA table, registers, fence, COMMAND
 //!
-//! interrupt handler:
-//!   match ctrl.poll(hal)? { Poll::Done(c) => complete(c), Poll::Pending => {} }
+//! interrupt handler (holds only irq = ctrl.irq_handle()):
+//!   let i = irq.take_irq()                                       // read + ack INT_STATUS, always
+//!   wake the slot's task with i
+//!
+//! slot task (holder of &mut ctrl):
+//!   match ctrl.on_irq(hal, i)? { Poll::Done(c) => complete(c), _ => {} }
 //!   on a write: card::io::busy_detect(&mut ctrl, hal, &card).await (CMD13 until TRAN)
 //!   if c.needs_reset: ctrl.reset_for(hal, ResetReason::RequestError).await
 //!   if ctrl.take_card_event(): re-attach or drop the card
@@ -114,9 +128,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "sdhci";
@@ -137,9 +148,11 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, HostInfo, ResetReason, Timeouts};
-pub use error::{BadRegister, CmdError, DataError, Error, Invalid, Result, Unsupported, Wait};
+pub use ctrl::{Config, Controller, HostInfo, ResetReason, Retries, State, Timeouts};
+pub use error::{
+    BadRegister, CmdError, DataError, Error, Fault, Invalid, Result, Unsupported, Vocab, Wait,
+};
 pub use hw::{PciId, Segment};
-pub use io::{Completion, Data, Poll, Request};
+pub use io::{Completion, Data, Irq, IrqHandle, Poll, Request};
 pub use ios::{BusWidth, DriverType, Ios, PowerMode, SignalVoltage, Timing};
-pub use quirks::{Board, Chip, HostCaps, Quirks, Quirks2, board_for, board_for_identity};
+pub use quirks::{Board, Chip, HostCaps, Quirks, Quirks2, board_for, board_for_id};

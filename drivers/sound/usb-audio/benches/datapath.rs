@@ -14,27 +14,17 @@
 //!   (fence, frame truncation, period accounting).
 //! * `feedback_complete`: a feedback packet's completion: DMA read of the
 //!   value, decode, the format detection and window check.
-//! * `probe_uac2`: the control-path descriptor parse of the UAC2 model's
+//! * `parse_uac2`: the control-path descriptor parse of the UAC2 model's
 //!   configuration into an `AudioFunction`, for scale.
 
-#![allow(
-    missing_docs,
-    clippy::unused_async_trait_impl,
-    clippy::many_single_char_names
-)]
-
-use core::time::Duration;
+#![allow(missing_docs, clippy::many_single_char_names)]
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
 use hw::dma::HostDma;
-use hw::{ArrayMmio, BusAddr, Clock as _, DmaBuffer, NopHal, Segment};
+use hw::{ArrayMmio, BusAddr, Clock as _, DmaBuffer, NopHal};
 use usb::config::{Configuration, ParseContext};
-use usb::host::{
-    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, PortOp, Topology,
-    Transfer, TransferError,
-};
-use usb::wire::ch9::{SetupPacket, Speed};
-use usb::wire::hub::{PortChange, PortStatus};
+use usb::host::{Completion, DeviceHandle};
+use usb::wire::ch9::Speed;
 use usb_audio::wire::feedback::encode_high_speed;
 use usb_audio::wire::stream::{RateRange, RateSet};
 use usb_audio::{
@@ -46,150 +36,9 @@ use usb_model::audio::Uac2Interface;
 type Dma = HostDma<Vec<u8>>;
 type Hal = NopHal<ArrayMmio<4>, Dma>;
 
-/// A host that accepts every isochronous packet and does nothing else.
-struct NullHost;
-
-impl HostController for NullHost {
-    fn root_ports(&self) -> u8 {
-        0
-    }
-    fn root_port_is_usb3(&self, _: u8) -> bool {
-        false
-    }
-    fn root_port_status(&self, _: u8) -> Option<(PortStatus, PortChange)> {
-        None
-    }
-    fn root_port_op(&mut self, _: u8, _: PortOp) -> Result<(), TransferError> {
-        Ok(())
-    }
-    async fn enable_device<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: Topology,
-        _: Speed,
-        _: Duration,
-    ) -> Result<DeviceHandle, TransferError> {
-        Ok(DeviceHandle(1))
-    }
-    async fn address_device_bsr<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Duration,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    async fn address_device<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Duration,
-    ) -> Result<u8, TransferError> {
-        Ok(1)
-    }
-    async fn set_ep0_max_packet<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: u16,
-        _: Duration,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    async fn control<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: SetupPacket,
-        _: Option<Segment>,
-        _: Duration,
-    ) -> Result<u32, TransferError> {
-        Ok(0)
-    }
-    async fn configure_endpoints<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: &[EndpointInfo],
-        _: Duration,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    async fn update_hub_device<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: HubInfo,
-        _: Duration,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    async fn reset_device<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Duration,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    async fn disable_device<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Duration,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    async fn reset_endpoint<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: u8,
-        _: Duration,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    fn submit<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Transfer,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    fn poll<H: hw::Hal>(&mut self, _: &H) -> bool {
-        false
-    }
-    fn take_completion(&mut self, _: DeviceHandle, _: u8) -> Option<Completion> {
-        None
-    }
-    fn take_any_completion(&mut self) -> Option<Completion> {
-        None
-    }
-    async fn cancel<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: u8,
-        _: Duration,
-    ) -> Result<(), TransferError> {
-        Ok(())
-    }
-    fn take_port_changes(&mut self) -> u64 {
-        0
-    }
-    #[inline]
-    fn submit_isoch<H: hw::Hal>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        xfer: Transfer,
-        _: IsochStart,
-    ) -> Result<(), TransferError> {
-        black_box(xfer);
-        Ok(())
-    }
-}
+#[path = "../tests/common/null_host.rs"]
+mod null_host;
+use null_host::NullHost;
 
 fn function() -> AudioFunction {
     let blob = Uac2Interface::device().config_descriptor();
@@ -200,7 +49,7 @@ fn function() -> AudioFunction {
         id: UsbId::new(0x1209, 2),
         quirks: AudioQuirks::NONE,
     };
-    AudioFunction::probe(&cfg, &blob[..], info, 0).unwrap()
+    AudioFunction::parse(&cfg, info, 0).unwrap()
 }
 
 fn opened(f: &AudioFunction, index: usize, rate: u32) -> Opened {
@@ -356,10 +205,10 @@ fn bench(c: &mut Criterion) {
         id: UsbId::new(0x1209, 2),
         quirks: AudioQuirks::NONE,
     };
-    g.bench_function("probe_uac2", |b| {
+    g.bench_function("parse_uac2", |b| {
         b.iter(|| {
             black_box(
-                AudioFunction::probe(&cfg, black_box(&blob[..]), info, 0)
+                AudioFunction::parse(black_box(&cfg), info, 0)
                     .unwrap()
                     .formats()
                     .len(),

@@ -24,7 +24,7 @@
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
 use fb::Format;
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 use simplefb::wire::formats::by_format;
 
 /// How firmware hands the framebuffer over.
@@ -107,7 +107,7 @@ pub struct FirmwareFb {
     cfg: ModelConfig,
     mem: Vec<u8>,
     faults: Vec<Fault>,
-    gone: bool,
+    presence: Presence,
 }
 
 /// `EFI_GRAPHICS_PIXEL_FORMAT` values.
@@ -122,7 +122,7 @@ impl FirmwareFb {
         Self {
             mem: vec![0; cfg.vram],
             faults: Vec::new(),
-            gone: false,
+            presence: Presence::new(cfg.vram),
             cfg,
         }
     }
@@ -137,7 +137,7 @@ impl FirmwareFb {
     }
     /// The display goes away.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
     /// The framebuffer memory.
     #[must_use]
@@ -232,7 +232,7 @@ impl FirmwareFb {
     #[must_use]
     pub fn screen_info(&self) -> [u8; 64] {
         let mut b = [0u8; 64];
-        if self.gone {
+        if !self.presence.is_present() {
             return b;
         }
         let info = self.cfg.format.info();
@@ -318,8 +318,8 @@ impl FirmwareFb {
 
 impl Device for FirmwareFb {
     fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         let mut v = 0u64;
         for k in (0..width.bytes()).rev() {
@@ -329,7 +329,7 @@ impl Device for FirmwareFb {
     }
 
     fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         for k in 0..width.bytes() {

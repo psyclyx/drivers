@@ -14,7 +14,7 @@
 //! | [`CpuInterface::ack`] / [`eoi`](CpuInterface::eoi) | `gic_handle_irq` / `gic_eoi_irq`, `gic_eoimode1_eoi_irq` |
 //! | [`CpuInterface::stop`] | `gic_cpu_if_down` |
 
-use hw::{Fence, Hal, Mmio};
+use hw::{Barrier, Fence, Mmio};
 
 use crate::banks;
 use crate::ctrl::Config;
@@ -38,7 +38,7 @@ impl<M: Mmio> Distributor<M> {
     pub fn new(regs: M, cfg: Config) -> Result<Self> {
         let typer = regs.read(gicv2::CTR);
         if typer.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(Self {
             gic_irqs: line_nr(typer),
@@ -121,9 +121,9 @@ impl<M: Mmio> Distributor<M> {
         banks::poke(&self.regs, Bank::Normal, bank::ISENABLER, self.slot(intid)?);
         Ok(())
     }
-    /// `gic_mask_irq` (GICv2 has no `RWP`).
+    /// `gic_mask_irq`: synchronous, GICv2 has no `RWP`.
     #[inline]
-    pub fn disable(&self, intid: u32) -> Result<()> {
+    pub fn mask(&self, intid: u32) -> Result<()> {
         banks::poke(&self.regs, Bank::Normal, bank::ICENABLER, self.slot(intid)?);
         Ok(())
     }
@@ -230,7 +230,7 @@ impl<M: Mmio> Distributor<M> {
     /// `gic_ipi_send_mask`: raise SGI `intid` on the CPU interfaces in
     /// `cpu_map` (an OR of [`cpu_mask`](Self::cpu_mask) values), stores to
     /// normal memory ordered before it (`dmb(ishst)`).
-    pub fn send_sgi<H: Hal>(&self, hal: &H, cpu_map: u8, intid: u32) -> Result<()> {
+    pub fn send_sgi<B: Barrier + ?Sized>(&self, hal: &B, cpu_map: u8, intid: u32) -> Result<()> {
         if intid >= SGI_NR {
             return Err(Invalid::NotSgi { intid }.into());
         }
@@ -310,7 +310,7 @@ impl<M: Mmio> CpuInterface<M> {
         self.regs.write(gicc::PRIMASK, u32::from(self.pmr));
         if self.is_arm_gicv2() {
             for i in 0..4 {
-                self.regs.write32(gicc::ACTIVEPRIO + i * 4, 0);
+                self.regs.write(gicc::ACTIVEPRIO.at(i, 4), 0);
             }
         }
         let bypass = self.regs.read(gicc::CTRL).get(GiccCtlr::DIS_BYPASS);

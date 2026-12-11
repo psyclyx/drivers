@@ -8,7 +8,7 @@ use virtio::blk::Request;
 use virtio::ctrl::State;
 use virtio::error::Wait;
 use virtio::pci::Isr;
-use virtio::ring::{AddError, Fault as RingFault, Virtqueue};
+use virtio::ring::{AddError, BadRing as RingFault, Virtqueue};
 use virtio::{Error, Transport};
 use virtio_model::{Fault, ModelConfig};
 
@@ -17,7 +17,12 @@ fn used_entry_with_bad_id_breaks_the_queue_until_reset() {
     let mut w = BlkWorld::new(ModelConfig::blk(), 16);
     w.sim.with_device(|m, _| m.inject(Fault::UsedBadId));
     let r = w.exec(Request::Flush, &[]);
-    assert_eq!(r, Err(Error::QueueBroken(RingFault::IdOutOfRange(21))));
+    assert_eq!(
+        r,
+        Err(Error::Device(virtio::error::Fault::QueueBroken(
+            RingFault::IdOutOfRange(21)
+        )))
+    );
     assert_eq!(w.vq.fault(), Some(RingFault::IdOutOfRange(21)));
     // Adding to a broken queue is refused; polling yields nothing.
     let seg = hw::Segment::new(hw::BusAddr(0x1000), 1);
@@ -34,13 +39,13 @@ fn used_entry_with_bad_id_breaks_the_queue_until_reset() {
 
 fn bring_up_again(w: &mut BlkWorld) {
     w.ctrl
-        .negotiate(virtio::blk::wanted(w.ctrl.kind()))
+        .negotiate(&w.sim, virtio::blk::wanted(w.ctrl.kind()))
         .unwrap();
-    w.ctrl.features_ok().unwrap();
+    w.ctrl.features_ok(&w.sim).unwrap();
     w.vq.reset();
     assert_eq!(w.vq.fault(), None);
     setup(&mut w.ctrl, &w.vq).unwrap();
-    go_live(&mut w.ctrl, &[0]);
+    go_live(&w.sim, &mut w.ctrl, &[0]);
 }
 
 #[test]
@@ -49,7 +54,12 @@ fn used_entry_not_a_head() {
     w.sim.with_device(|m, _| m.inject(Fault::UsedNotAHead));
     let r = w.exec(Request::Flush, &[]);
     assert!(
-        matches!(r, Err(Error::QueueBroken(RingFault::NotAHead(_)))),
+        matches!(
+            r,
+            Err(Error::Device(virtio::error::Fault::QueueBroken(
+                RingFault::NotAHead(_)
+            )))
+        ),
         "{r:?}"
     );
 }
@@ -68,11 +78,11 @@ fn dropped_kick_is_recovered_by_the_next_kick() {
     let mut cfg = ModelConfig::blk();
     let c = fast_config(&cfg);
     cfg.kick_policy = virtio_model::KickPolicy::Notify;
-    let (sim, mut ctrl) = world_with(cfg, &c);
+    let (sim, mut ctrl) = world_with(cfg, c);
     bring_up(&sim, &mut ctrl, virtio_model::Backend::Blk);
     let mut vq = split_queue(&sim, &ctrl, 0, 16);
     setup(&mut ctrl, &vq).unwrap();
-    go_live(&mut ctrl, &[0]);
+    go_live(&sim, &mut ctrl, &[0]);
     sim.with_device(|m, _| m.inject(Fault::DropKick));
     let mut hdrs = sim.alloc(64, 64);
     let area = virtio::blk::ReqBuf { offset: 0 };
@@ -105,11 +115,12 @@ fn dropped_kick_is_recovered_by_the_next_kick() {
     assert!(!vq.kick(&sim));
     assert_eq!(vq.free(), 12);
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.negotiate(virtio::blk::wanted(ctrl.kind())).unwrap();
-    ctrl.features_ok().unwrap();
+    ctrl.negotiate(&sim, virtio::blk::wanted(ctrl.kind()))
+        .unwrap();
+    ctrl.features_ok(&sim).unwrap();
     vq.reset();
     setup(&mut ctrl, &vq).unwrap();
-    go_live(&mut ctrl, &[0]);
+    go_live(&sim, &mut ctrl, &[0]);
     let r = sim.run(virtio::blk::exec(
         &sim,
         &mut vq,
@@ -129,14 +140,14 @@ fn config_change_storm_and_needs_reset() {
         .with_device(|m, _| m.inject(Fault::ConfigChangeStorm(64)));
     assert_eq!(
         w.ctrl.read_config(|x| x.config_read32(8)),
-        Err(Error::ConfigUnstable)
+        Err(Error::Device(virtio::error::Fault::ConfigUnstable))
     );
     // Single-field reads through the transport do not loop.
     let _ = w.ctrl.transport().config_read32(8);
     w.sim.with_device(|m, _| m.clear_faults());
     w.sim.with_device(|m, _| m.inject(Fault::NeedsReset));
     assert!(w.ctrl.needs_reset());
-    assert!(w.ctrl.isr().is_set(Isr::CONFIG));
+    assert!(w.ctrl.irq_handle().take_irq().0.is_set(Isr::CONFIG));
     assert!(
         w.sim
             .with_device(|m, _| m.status())
@@ -150,7 +161,7 @@ fn device_vanishes_mid_flight() {
     w.sim.with_device(|m, _| m.vanish());
     assert!(w.ctrl.transport().is_gone());
     let r = w.sim.run(w.ctrl.reset(&w.sim));
-    assert_eq!(r, Err(Error::ControllerGone));
+    assert_eq!(r, Err(Error::Gone));
     assert_eq!(w.ctrl.state(), State::Failed);
     // Data path keeps returning nothing rather than hanging.
     assert!(w.vq.poll_used(&w.sim).is_none());
@@ -161,21 +172,23 @@ fn features_rejected_then_accepted_after_clearing() {
     let (sim, mut ctrl) = world(ModelConfig::net());
     sim.with_device(|m, _| m.inject(Fault::RejectFeaturesOk));
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.negotiate(virtio::net::wanted(ctrl.kind())).unwrap();
+    ctrl.negotiate(&sim, virtio::net::wanted(ctrl.kind()))
+        .unwrap();
     assert!(matches!(
-        ctrl.features_ok(),
-        Err(Error::FeaturesRejected { .. })
+        ctrl.features_ok(&sim),
+        Err(Error::Device(virtio::error::Fault::FeaturesRejected { .. }))
     ));
     sim.with_device(|m, _| m.clear_faults());
     sim.run(ctrl.reset(&sim)).unwrap();
-    ctrl.negotiate(virtio::net::wanted(ctrl.kind())).unwrap();
-    assert!(ctrl.features_ok().is_ok());
+    ctrl.negotiate(&sim, virtio::net::wanted(ctrl.kind()))
+        .unwrap();
+    assert!(ctrl.features_ok(&sim).is_ok());
 }
 
 #[test]
 fn stuck_status_reset_times_out_in_bound() {
     let c = fast_config(&ModelConfig::net());
-    let (sim, mut ctrl) = world_with(ModelConfig::net(), &c);
+    let (sim, mut ctrl) = world_with(ModelConfig::net(), c);
     sim.run(ctrl.reset(&sim)).unwrap();
     sim.with_device(|m, _| m.inject(Fault::StatusStuckOnReset));
     let t0 = sim.now();
@@ -189,7 +202,7 @@ fn stuck_status_reset_times_out_in_bound() {
     ));
     let waited = sim.now() - t0;
     assert!(
-        waited >= fast().reset && waited < fast().reset + ms(5),
+        waited >= fast().reset.limit && waited < fast().reset.limit + ms(5),
         "{waited:?}"
     );
 }

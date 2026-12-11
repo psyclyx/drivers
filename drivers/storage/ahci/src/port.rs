@@ -14,7 +14,8 @@
 //! ## Slots and tags
 //!
 //! AHCI has up to 32 command slots per port, and an NCQ command's tag is
-//! its slot (`qc->hw_tag`). The driver owns the free mask: [`Port::reserve`]
+//! its slot (`qc->hw_tag`). The driver owns the slot set (an
+//! [`hw::tags::TagSet`]): [`Port::reserve`]
 //! hands out the lowest free slot, [`Port::issue`] fills it and publishes
 //! it, and the slot returns to the pool when [`Port::completions`] yields it
 //! (or [`Port::abort_all`] flushes it). The caller keeps its own tag →
@@ -48,14 +49,15 @@
 //!   register, so [`Port::completions`] issues [`Fence::DmaRead`] before
 //!   it (Linux reads `rx_fis` after `readl(PORT_SCR_ACT)`).
 
-use hw::{Bits, BusAddr, DmaBuffer, Fence, Hal, Mmio, Window};
+use hw::tags::{Drain, TagSet};
+use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio, Window};
 
-use crate::ctrl::{LpmPolicy, Timeouts};
+use crate::ctrl::{LpmPolicy, Retries, Timeouts};
 use crate::error::{Invalid, IssueError};
 use crate::quirks::{HardresetVariant, Quirks};
 use crate::regs::{
     PORT_CMD, PORT_CMD_ISSUE, PORT_IRQ_MASK, PORT_IRQ_STAT, PORT_SCR_ACT, PORT_SCR_ERR,
-    PORT_SCR_STAT, PORT_TFDATA, PortCmd, PortIrq, SError, SStatus, Tfd, port_base,
+    PORT_SCR_STAT, PORT_TFDATA, PortCmd, PortIrq, SError, SStatus, Tfd, port_offset,
 };
 use crate::wire::ata::Command;
 use crate::wire::cmd::{
@@ -169,6 +171,8 @@ pub struct PortConfig {
     pub hardreset: HardresetVariant,
     /// The wait bounds.
     pub timeouts: Timeouts,
+    /// The retry counts.
+    pub retries: Retries,
     /// Memory geometry.
     pub layout: PortLayout,
 }
@@ -221,17 +225,18 @@ pub struct ErrorSnapshot {
 /// A SATA port: registers, DMA memory, slot state.
 ///
 /// See the [crate docs](crate) for the ownership and concurrency contract.
-pub struct Port<H: Hal> {
-    mmio: H::Mmio,
+pub struct Port<M: Mmio, D: DmaBuffer> {
+    mmio: M,
+    /// `port_offset(port)`: the window base for the `PORT_*` constants.
     base: usize,
-    cmd_list: H::Dma,
-    rx_fis: H::Dma,
-    cmd_tables: H::Dma,
+    cmd_list: D,
+    rx_fis: D,
+    cmd_tables: D,
     cfg: PortConfig,
     table_size: usize,
     prdt_capacity: u16,
     /// Slots handed out by `reserve` and not yet released.
-    reserved: u32,
+    tags: TagSet,
     /// Of `reserved`, the slots written to `PxCI` and not yet observed complete.
     issued: u32,
     /// Of `in_flight`, the NCQ ones (completion by `PxSACT`).
@@ -248,7 +253,7 @@ pub struct Port<H: Hal> {
     pub(crate) lpm_policy: LpmPolicy,
 }
 
-impl<H: Hal> Port<H> {
+impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// Assemble a port over caller-provided memory. Reads nothing and
     /// writes nothing to the hardware; [`init`](crate::ctrl) does.
     ///
@@ -258,10 +263,10 @@ impl<H: Hal> Port<H> {
     /// must be below 4 GiB.
     pub fn new(
         cfg: PortConfig,
-        mmio: H::Mmio,
-        cmd_list: H::Dma,
-        rx_fis: H::Dma,
-        cmd_tables: H::Dma,
+        mmio: M,
+        cmd_list: D,
+        rx_fis: D,
+        cmd_tables: D,
     ) -> Result<Self, Invalid> {
         let layout = cfg.layout;
         check_buffer(&cmd_list, layout.cmd_list_bytes(), CMD_LIST_ALIGN, cfg.s64a)?;
@@ -274,14 +279,14 @@ impl<H: Hal> Port<H> {
         )?;
         Ok(Self {
             mmio,
-            base: port_base(cfg.port as usize),
+            base: port_offset(cfg.port as usize),
             cmd_list,
             rx_fis,
             cmd_tables,
             cfg,
             table_size: layout.table_size(),
             prdt_capacity: prdt_capacity(layout.table_size()).min(u16::MAX as usize) as u16,
-            reserved: 0,
+            tags: TagSet::with_count(u32::from(layout.slots)),
             issued: 0,
             ncq_in_flight: 0,
             pio_in: 0,
@@ -298,12 +303,12 @@ impl<H: Hal> Port<H> {
 
     /// The port's register block.
     #[inline(always)]
-    pub fn regs(&self) -> Window<&H::Mmio> {
+    pub fn regs(&self) -> Window<&M> {
         Window::new(&self.mmio, self.base)
     }
     /// The whole ABAR (for the control path's `IS` writes).
     #[inline(always)]
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.mmio
     }
     /// Port number.
@@ -358,8 +363,8 @@ impl<H: Hal> Port<H> {
     /// Slots reserved (issued or not) and not yet released.
     #[inline(always)]
     #[must_use]
-    pub const fn reserved(&self) -> u32 {
-        self.reserved
+    pub fn reserved(&self) -> u32 {
+        self.tags.reserved()
     }
     /// Of those, the NCQ slots.
     #[inline(always)]
@@ -370,8 +375,8 @@ impl<H: Hal> Port<H> {
     /// Nothing reserved or outstanding.
     #[inline(always)]
     #[must_use]
-    pub const fn is_idle(&self) -> bool {
-        self.reserved == 0
+    pub fn is_idle(&self) -> bool {
+        self.tags.is_empty()
     }
     /// Has the driver started the command engine (`PxCMD.ST`)?
     #[inline(always)]
@@ -392,16 +397,25 @@ impl<H: Hal> Port<H> {
         self.intr_mask
     }
     /// The received-FIS buffer (models and tests write FISes through it).
-    pub fn rx_fis_mut(&mut self) -> &mut H::Dma {
+    pub fn rx_fis_mut(&mut self) -> &mut D {
         &mut self.rx_fis
     }
     /// The command list buffer.
-    pub fn cmd_list(&self) -> &H::Dma {
+    pub fn cmd_list(&self) -> &D {
         &self.cmd_list
     }
     /// The command tables buffer.
-    pub fn cmd_tables(&self) -> &H::Dma {
+    pub fn cmd_tables(&self) -> &D {
         &self.cmd_tables
+    }
+
+    /// Take the port apart and return its memory, command list, received-FIS
+    /// area and command tables (D5.6). Stop the engine and FIS receive
+    /// first ([`stop_engine`](Self::stop_engine),
+    /// [`stop_fis_rx`](Self::stop_fis_rx)): the HBA must no longer reach
+    /// the buffers when the caller reuses them.
+    pub fn into_buffers(self) -> (D, D, D) {
+        (self.cmd_list, self.rx_fis, self.cmd_tables)
     }
 
     // -----------------------------------------------------------------------
@@ -412,13 +426,7 @@ impl<H: Hal> Port<H> {
     /// Nothing is written until [`issue`](Self::issue).
     #[inline(always)]
     pub fn reserve(&mut self) -> Option<Slot> {
-        let free = !self.reserved & u32::low_mask(u32::from(self.cfg.layout.slots));
-        if free == 0 {
-            return None;
-        }
-        let s = free.trailing_zeros() as u8;
-        self.reserved |= 1 << s;
-        Some(Slot(s))
+        self.tags.reserve().map(Slot)
     }
 
     /// Give back a reserved slot that was never issued (or whose issue
@@ -426,7 +434,7 @@ impl<H: Hal> Port<H> {
     #[inline(always)]
     pub fn release(&mut self, slot: Slot) {
         let b = slot.bit();
-        self.reserved &= !b;
+        self.tags.release(slot.0);
         self.issued &= !b;
         self.ncq_in_flight &= !b;
         self.pio_in &= !b;
@@ -438,7 +446,7 @@ impl<H: Hal> Port<H> {
     #[inline]
     pub fn abort_all(&mut self) -> u32 {
         let m = self.issued;
-        self.reserved = 0;
+        self.tags.take_all();
         self.issued = 0;
         self.ncq_in_flight = 0;
         self.pio_in = 0;
@@ -455,9 +463,9 @@ impl<H: Hal> Port<H> {
     /// For NCQ the tag is written into the FIS here. On error the slot
     /// stays reserved; [`release`](Self::release) it or retry.
     #[inline]
-    pub fn issue(
+    pub fn issue<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        hal: &B,
         slot: Slot,
         cmd: &Command,
         segments: &[Segment],
@@ -466,7 +474,7 @@ impl<H: Hal> Port<H> {
         if slot.0 >= self.cfg.layout.slots {
             return Err(IssueError::SlotOutOfRange);
         }
-        if self.reserved & bit == 0 {
+        if !self.tags.is_reserved(slot.0) {
             return Err(IssueError::NotReserved);
         }
         if self.issued & bit != 0 {
@@ -572,7 +580,7 @@ impl<H: Hal> Port<H> {
     }
 
     /// Fence and write `PxCI` for `slot` only (control path).
-    pub(crate) fn kick(&self, hal: &H, slot: Slot) {
+    pub(crate) fn kick<B: Barrier + ?Sized>(&self, hal: &B, slot: Slot) {
         hal.fence(Fence::DmaWrite);
         self.regs().write(PORT_CMD_ISSUE, slot.bit());
     }
@@ -620,14 +628,14 @@ impl<H: Hal> Port<H> {
     /// yields each finished slot with its status/error from the right FIS
     /// and releases it.
     #[inline]
-    pub fn completions<'a>(&'a mut self, hal: &'a H) -> Completions<'a, H> {
+    pub fn completions<B: Barrier + ?Sized>(&mut self, hal: &B) -> Completions<'_, M, D> {
         let done = self.done_mask();
         if done != 0 {
             hal.fence(Fence::DmaRead);
         }
         Completions {
             port: self,
-            done,
+            done: Drain::of(done),
             sdb: None,
         }
     }
@@ -700,10 +708,11 @@ impl<H: Hal> Port<H> {
         self.regs().read(PORT_IRQ_STAT)
     }
 
-    /// Clear the given `PxIS` bits (RW1C). The HBA-level `IS` bit is
-    /// cleared by [`Controller::ack_irq`](crate::ctrl::Controller::ack_irq)
-    /// afterwards ("it should be cleared after all the port events are
-    /// cleared", `ahci_single_level_irq_intr()`).
+    /// Clear the given `PxIS` bits (RW1C), for the control path. The
+    /// interrupt context uses
+    /// [`IrqHandle::take_irq`](crate::ctrl::IrqHandle::take_irq), which
+    /// clears `IS` after the port bits ("it should be cleared after all the
+    /// port events are cleared", `ahci_single_level_irq_intr()`).
     #[inline(always)]
     pub fn ack_irq(&self, irq: PortIrq) {
         self.regs().write(PORT_IRQ_STAT, irq);
@@ -778,6 +787,28 @@ impl<H: Hal> Port<H> {
         self.frozen = false;
     }
 
+    /// Apply this port's share of an [`Irq`](crate::ctrl::Irq) (its `PxIS`,
+    /// already acknowledged by
+    /// [`IrqHandle::take_irq`](crate::ctrl::IrqHandle::take_irq)): the
+    /// first half of `ahci_handle_port_interrupt()`. On an error the port is
+    /// frozen if the error needs it (`ahci_error_intr()`) and the snapshot
+    /// for [`Recovery::analyze`](crate::ctrl::Recovery::analyze) is
+    /// returned; otherwise `None`, and the owner drains
+    /// [`completions`](Self::completions).
+    #[inline]
+    pub fn on_irq(&mut self, irq: PortIrq) -> Option<ErrorSnapshot> {
+        if !irq.has_error() {
+            return None;
+        }
+        if irq.needs_freeze() {
+            self.freeze();
+        }
+        Some(ErrorSnapshot {
+            irq,
+            ..self.error_snapshot()
+        })
+    }
+
     /// Change the interrupts to enable (`pp->intr_mask`); written now
     /// unless frozen (`ahci_pmp_attach()`/`ahci_set_lpm()` convention).
     #[inline]
@@ -815,24 +846,20 @@ fn check_buffer<D: DmaBuffer>(buf: &D, need: usize, align: u64, s64a: bool) -> R
 }
 
 /// Iterator over newly completed slots; see [`Port::completions`].
-pub struct Completions<'a, H: Hal> {
-    port: &'a mut Port<H>,
-    done: u32,
+pub struct Completions<'a, M: Mmio, D: DmaBuffer> {
+    port: &'a mut Port<M, D>,
+    done: Drain<u32>,
     /// The SDB status/error, read once for the whole batch.
     sdb: Option<(Status, AtaError)>,
 }
 
-impl<H: Hal> Iterator for Completions<'_, H> {
+impl<M: Mmio, D: DmaBuffer> Iterator for Completions<'_, M, D> {
     type Item = Completion;
 
     #[inline]
     fn next(&mut self) -> Option<Completion> {
-        if self.done == 0 {
-            return None;
-        }
-        let s = self.done.trailing_zeros() as u8;
+        let s = self.done.next()?;
         let bit = 1u32 << s;
-        self.done &= !bit;
         let slot = Slot(s);
         let (status, error) = if self.port.ncq_in_flight & bit != 0 {
             *self.sdb.get_or_insert_with(|| self.port.read_sdb())
@@ -863,6 +890,7 @@ mod tests {
     type M = ArrayMmio<1088>;
     type D = HostDma<Vec<u8>>;
     type TestHal = NopHal<M, D>;
+    type P = Port<M, D>;
 
     fn cfg(slots: u32) -> PortConfig {
         PortConfig {
@@ -880,11 +908,12 @@ mod tests {
             no_dipm: false,
             hardreset: HardresetVariant::Standard,
             timeouts: Timeouts::LINUX,
+            retries: Retries::LINUX,
             layout: PortLayout::new(slots, 8).unwrap(),
         }
     }
 
-    fn port(slots: u32) -> Port<TestHal> {
+    fn port(slots: u32) -> P {
         let c = cfg(slots);
         let l = c.layout;
         let mut p = Port::new(
@@ -919,7 +948,7 @@ mod tests {
     fn new_checks_buffers() {
         let c = cfg(32);
         let l = c.layout;
-        let bad_align = Port::<TestHal>::new(
+        let bad_align = P::new(
             c,
             ArrayMmio::new(),
             HostDma::new(vec![0; 1024], BusAddr(0x10_0200)),
@@ -930,7 +959,7 @@ mod tests {
             bad_align,
             Err(Invalid::BufferMisaligned { align: 1024 })
         ));
-        let small = Port::<TestHal>::new(
+        let small = P::new(
             c,
             ArrayMmio::new(),
             HostDma::new(vec![0; 1024], BusAddr(0x10_0000)),
@@ -946,7 +975,7 @@ mod tests {
         ));
         let mut c32 = c;
         c32.s64a = false;
-        let high = Port::<TestHal>::new(
+        let high = P::new(
             c32,
             ArrayMmio::new(),
             HostDma::new(vec![0; 1024], BusAddr(1 << 32)),
@@ -966,7 +995,7 @@ mod tests {
         p.issue(&hal, slot, &cmd, &[Segment::new(BusAddr(0x4000), 8192)])
             .unwrap();
         // PxSACT then PxCI, bit 0, at port 2's block.
-        let base = port_base(2);
+        let base = port_offset(2);
         assert_eq!(p.mmio.word(base + PORT_SCR_ACT.offset), 1);
         assert_eq!(p.mmio.word(base + PORT_CMD_ISSUE.offset), 1);
         // Header: cfl 5, read, 1 PRDT entry, CTBA = table 0.
@@ -1072,7 +1101,7 @@ mod tests {
     fn completions_ncq_out_of_order() {
         let hal = TestHal::new();
         let mut p = port(32);
-        let base = port_base(2);
+        let base = port_offset(2);
         let mut slots = Vec::new();
         for i in 0..5u64 {
             let s = p.reserve().unwrap();
@@ -1119,7 +1148,7 @@ mod tests {
     fn completions_non_ncq_and_pio() {
         let hal = TestHal::new();
         let mut p = port(32);
-        let base = port_base(2);
+        let base = port_offset(2);
         let s0 = p.reserve().unwrap();
         p.issue(
             &hal,
@@ -1167,9 +1196,18 @@ mod tests {
     }
 
     #[test]
+    fn into_buffers_returns_the_memory() {
+        let p = port(4);
+        let (cl, fis, tables) = p.into_buffers();
+        assert_eq!(cl.bus_addr(), BusAddr(0x10_0000));
+        assert_eq!(fis.bus_addr(), BusAddr(0x20_0000));
+        assert_eq!(tables.bus_addr(), BusAddr(0x30_0000));
+    }
+
+    #[test]
     fn freeze_thaw_and_snapshot() {
         let mut p = port(32);
-        let base = port_base(2);
+        let base = port_offset(2);
         assert!(p.is_frozen());
         p.thaw();
         assert!(!p.is_frozen());

@@ -4,19 +4,18 @@
 //!
 //! | Here | Linux |
 //! |------|-------|
-//! | [`Config::for_pci`] / [`for_pci_config`](Config::for_pci_config) | `i801_ids[]` + `disable_features` + the BLOCK_PROC rule |
+//! | [`Config::for_pci`] | `i801_ids[]` + `disable_features` + the BLOCK_PROC rule |
 //! | [`SmbusBar::read_from`] | `pci_resource_start(dev, SMBBAR)` check, the BAR 0 MMIO preference |
 //! | [`Controller::new`] | (attach: reads the status register, writes nothing) |
 //! | [`Controller::init_pci`] | `i801_setup_hstcfg`, the SMI#/SPD_WD checks, clearing `SMBAUXCTL`, saving `SMBHSTCNT`/`SMBSLVCMD` |
 //! | [`Controller::enable_host_notify`] / [`disable_host_notify`](Controller::disable_host_notify) | `i801_enable_host_notify` / `i801_disable_host_notify` |
-//! | [`Controller::poll_host_notify`] | `i801_host_notify_isr` |
+//! | [`IrqHandle::take_irq`] / [`Controller::take_irq`] | `i801_host_notify_isr` |
 //! | [`Controller::restore`] | `i801_remove`/`i801_shutdown`: `i801_disable_host_notify` + `i801_restore_regs` |
 //!
 //! The transaction engine (`i801_access`) is in [`crate::xfer`].
 
-use core::time::Duration;
-
-use hw::{Hal, Mmio, PciConfig, PciId, log};
+use hw::time::{ms, us};
+use hw::{Bound, Diag, Mmio, PciConfig, PciId, PciKey, log};
 use i2c::{Addr, Func};
 
 use crate::error::{Error, Result, Unsupported};
@@ -30,26 +29,19 @@ use crate::regs::{
 /// Every bounded wait the driver performs, with Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// `adapter.timeout` (`HZ / 5`, 200 ms): the bound on each wait for
-    /// completion or `BYTE_DONE`, and on `__i2c_smbus_xfer`'s retries.
-    pub transaction: Duration,
-    /// The poll interval of `i801_wait_intr`/`i801_wait_byte_done`
-    /// (`usleep_range(250, 500)`).
-    pub transaction_poll: Duration,
+    /// Each wait for completion, `BYTE_DONE` or the kill: `adapter.timeout`
+    /// (`HZ / 5`, 200 ms), polled as `i801_wait_intr`/`i801_wait_byte_done`
+    /// do (`usleep_range(250, 500)`). The limit also bounds
+    /// `__i2c_smbus_xfer`'s retries; the poll is also the settle before
+    /// the first status read.
+    pub transaction: Bound,
 }
 
 impl Timeouts {
     /// Linux's values.
     pub const LINUX: Self = Self {
-        transaction: Duration::from_millis(200),
-        transaction_poll: Duration::from_micros(250),
+        transaction: Bound::new(ms(200), us(250)),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// `adapter.retries` in `i801_probe`: attempts after a lost arbitration.
@@ -73,16 +65,11 @@ pub struct Config {
 }
 
 impl Config {
-    /// Linux's defaults for `id`, or `None` if `i2c-i801` does not bind it.
+    /// Linux's defaults for the function `key` (`Config::for_pci(PciKey::read_from(cfg))`),
+    /// or `None` if `i2c-i801` does not bind it.
     #[must_use]
-    pub fn for_pci(id: PciId) -> Option<Self> {
-        quirks::pci_quirks(id).map(|features| Self::for_features(id, features))
-    }
-
-    /// [`for_pci`](Self::for_pci) with the id read from configuration space.
-    #[must_use]
-    pub fn for_pci_config<C: PciConfig + ?Sized>(pci: &C) -> Option<Self> {
-        Self::for_pci(PciId::read_from(pci))
+    pub fn for_pci(key: PciKey) -> Option<Self> {
+        quirks::quirks_for(key).map(|features| Self::for_features(key.id, features))
     }
 
     /// A configuration for an explicit feature set (a chip outside the
@@ -163,7 +150,9 @@ impl SmbusBar {
     }
 }
 
-/// What `init_pci` found and saved.
+/// What `init_pci` found and saved: the firmware's settings, which are
+/// also what the driver learned about the platform (completion routed to
+/// SMI#, SPD write disable) after attach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Saved {
     /// `original_hstcfg`.
@@ -172,6 +161,15 @@ pub struct Saved {
     pub hstcnt: u8,
     /// `original_slvcmd` (read only with Host Notify).
     pub slvcmd: u8,
+}
+
+impl Saved {
+    /// `SMBHSTCFG_SMB_SMI_EN`: completion goes to SMI#, so no interrupt.
+    #[inline]
+    #[must_use]
+    pub const fn smi(&self) -> bool {
+        HstCfg(self.hstcfg).is_set(HstCfg::SMB_SMI_EN)
+    }
 }
 
 /// A Host Notify message: a target asking for attention
@@ -184,6 +182,55 @@ pub struct HostNotify {
     pub data: u16,
 }
 
+/// What one interrupt brought: the i801 interrupts only for Host Notify
+/// here (transactions are polled), so this is the message, if one arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Irq {
+    /// The Host Notify message read and acknowledged, if any.
+    pub host_notify: Option<HostNotify>,
+}
+
+/// The interrupt context's handle (`i801_host_notify_isr`): the register
+/// block and whether Host Notify is on, nothing else. Sync, never waits,
+/// no `hal`; build it with [`Controller::irq_handle`] after
+/// [`init_pci`](Controller::init_pci), which settles whether the platform
+/// gives the controller an interrupt at all.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: M,
+    host_notify: bool,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// Read and acknowledge the interrupt cause.
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        take_irq(&self.regs, self.host_notify)
+    }
+}
+
+/// `i801_host_notify_isr`: if a Host Notify arrived, read who sent it and
+/// acknowledge it.
+#[inline]
+fn take_irq<M: Mmio>(regs: &M, host_notify: bool) -> Irq {
+    if !host_notify {
+        return Irq::default();
+    }
+    let sts = regs.read(SMBSLVSTS);
+    if sts.0 == 0xff || !sts.is_set(SlvSts::HST_NTFY_STS) {
+        return Irq::default();
+    }
+    let addr = regs.read(SMBNTFDADD) >> 1;
+    let data = u16::from_le_bytes([regs.read(SMBNTFDDAT_LOW), regs.read(SMBNTFDDAT_HIGH)]);
+    regs.write(SMBSLVSTS, SlvSts(0).with(SlvSts::HST_NTFY_STS, 1));
+    Irq {
+        host_notify: Some(HostNotify {
+            addr: Addr::new(addr),
+            data,
+        }),
+    }
+}
+
 /// One i801 SMBus host controller: its register block `M`, its PCI
 /// configuration space `C` (the driver touches `SMBHSTCFG` per I2C block
 /// write, not only at probe), the configuration and what probe saved.
@@ -194,7 +241,9 @@ pub struct Controller<M, C> {
     pub(crate) regs: M,
     pub(crate) pci: C,
     pub(crate) cfg: Config,
-    pub(crate) features: Features,
+    /// The features resolved at attach (the table row, the user's
+    /// `disable_features`, the interrupt line); never changed after.
+    pub(crate) resolved: Features,
     pub(crate) saved: Option<Saved>,
 }
 
@@ -207,14 +256,13 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
         // INUSE_STS semaphore. START reads as zero on a live controller, so
         // all ones means nothing answers.
         if regs.read(SMBHSTCNT).0 == 0xff {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
-        let features = quirks::apply_probe(cfg.features, false, cfg.irq_connected);
         Ok(Self {
             regs,
             pci,
             cfg,
-            features,
+            resolved: quirks::apply_probe(cfg.features, false, cfg.irq_connected),
             saved: None,
         })
     }
@@ -239,11 +287,16 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     pub const fn timeouts(&self) -> &Timeouts {
         &self.cfg.timeouts
     }
-    /// The feature set in force (the table's, less what the user, the
-    /// interrupt rules and probe removed).
+    /// The feature set in force: the one resolved at attach, less the
+    /// interrupt (and with it Host Notify) if `init_pci` found completion
+    /// routed to SMI#.
     #[inline]
     pub const fn features(&self) -> Features {
-        self.features
+        let smi = match &self.saved {
+            Some(s) => s.smi(),
+            None => false,
+        };
+        quirks::apply_probe(self.resolved, smi, self.cfg.irq_connected)
     }
     /// What `init_pci` saved, once it has run.
     #[inline]
@@ -264,7 +317,7 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     /// `i801_func`: what the adapter offers.
     #[must_use]
     pub const fn func(&self) -> Func {
-        let f = self.features;
+        let f = self.features();
         let mut x = Func::SMBUS_QUICK.0
             | Func::SMBUS_BYTE.0
             | Func::SMBUS_BYTE_DATA.0
@@ -288,57 +341,57 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     }
 
     /// The probe-time hardware setup of `i801_probe`: enable the host in
-    /// `SMBHSTCFG` with SMBus timing (`i801_setup_hstcfg`), drop the
-    /// interrupt if completion goes to SMI#, clear `SMBAUXCTL`'s CRC and
-    /// E32B, and save `SMBHSTCNT` (and `SMBSLVCMD` with Host Notify) for
-    /// [`restore`](Self::restore).
-    pub fn init_pci<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<Saved> {
+    /// `SMBHSTCFG` with SMBus timing (`i801_setup_hstcfg`), note whether
+    /// completion goes to SMI# (then no interrupt), clear `SMBAUXCTL`'s
+    /// CRC and E32B, and save `SMBHSTCNT` (and `SMBSLVCMD` with Host
+    /// Notify) for [`restore`](Self::restore). Sync: it only logs.
+    pub fn init_pci<H: Diag + ?Sized>(&mut self, hal: &H) -> Result<Saved> {
         if self.regs.read(SMBHSTCNT).0 == 0xff {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let orig = HstCfg(self.pci.read8(SMBHSTCFG));
         self.write_hstcfg(orig.without(HstCfg::I2C_EN).with(HstCfg::HST_EN, 1).0);
         if !orig.is_set(HstCfg::HST_EN) {
-            log!(hal, Info, "i2c-i801: enabling SMBus device");
+            log!(hal, Info, "enabling SMBus device");
         }
         let smi = orig.is_set(HstCfg::SMB_SMI_EN);
         if smi {
-            log!(hal, Debug, "i2c-i801: SMBus using interrupt SMI#");
+            log!(hal, Debug, "SMBus using interrupt SMI#");
         }
         if orig.is_set(HstCfg::SPD_WD) {
-            log!(hal, Info, "i2c-i801: SPD Write Disable is set");
+            log!(hal, Info, "SPD Write Disable is set");
         }
         if self
-            .features
+            .resolved
             .intersects(Features::SMBUS_PEC.with(Features::BLOCK_BUFFER))
         {
             self.regs
                 .modify(SMBAUXCTL, |a| a.without(AuxCtl::CRC).without(AuxCtl::E32B));
         }
-        self.features = quirks::apply_probe(self.features, smi, self.cfg.irq_connected);
-        let hstcnt = self.regs.read(SMBHSTCNT).without(HstCnt::KILL).0;
-        let slvcmd = if self.features.contains(Features::HOST_NOTIFY) {
-            self.regs.read(SMBSLVCMD).0
-        } else {
-            0
-        };
+        let host_notify = quirks::apply_probe(self.resolved, smi, self.cfg.irq_connected)
+            .contains(Features::HOST_NOTIFY);
         let saved = Saved {
             hstcfg: orig.0,
-            hstcnt,
-            slvcmd,
+            hstcnt: self.regs.read(SMBHSTCNT).without(HstCnt::KILL).0,
+            slvcmd: if host_notify {
+                self.regs.read(SMBSLVCMD).0
+            } else {
+                0
+            },
         };
         self.saved = Some(saved);
+        let f = self.features();
         log!(
             hal,
             Info,
-            "i2c-i801: SMBus {} {} features {:?}",
-            if self.features.contains(Features::IDF) {
+            "SMBus {} {} features {:?}",
+            if f.contains(Features::IDF) {
                 "I801 IDF"
             } else {
                 "I801"
             },
             self.cfg.pci_id,
-            self.features
+            f
         );
         Ok(saved)
     }
@@ -351,7 +404,7 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     /// SMBALERT#, and clear a pending notification. Does nothing without
     /// `FEATURE_HOST_NOTIFY`; returns whether it was enabled.
     pub fn enable_host_notify(&mut self) -> bool {
-        if !self.features.contains(Features::HOST_NOTIFY) {
+        if !self.features().contains(Features::HOST_NOTIFY) {
             return false;
         }
         let orig = self.saved.map_or(0, |s| s.slvcmd);
@@ -368,45 +421,42 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
 
     /// `i801_disable_host_notify`: put `SMBSLVCMD` back.
     pub fn disable_host_notify(&mut self) {
-        if self.features.contains(Features::HOST_NOTIFY) {
+        if self.features().contains(Features::HOST_NOTIFY) {
             self.regs
                 .write(SMBSLVCMD, SlvCmd(self.saved.map_or(0, |s| s.slvcmd)));
         }
     }
 
-    /// `i801_host_notify_isr`: if a Host Notify arrived, return who sent
-    /// it and acknowledge it. Synchronous and never waits: call it from
-    /// the interrupt handler or a poll loop.
+    /// The interrupt entry for a caller that keeps the controller in its
+    /// interrupt context: read and acknowledge a Host Notify
+    /// (`i801_host_notify_isr`). Sync, never waits.
     #[inline]
-    pub fn poll_host_notify(&mut self) -> Option<HostNotify> {
-        if !self.features.contains(Features::HOST_NOTIFY) {
-            return None;
+    pub fn take_irq(&self) -> Irq {
+        take_irq(&self.regs, self.features().contains(Features::HOST_NOTIFY))
+    }
+
+    /// A handle for the interrupt context, separate from the controller a
+    /// control path may be holding across a transaction.
+    #[must_use]
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            regs: self.regs.clone(),
+            host_notify: self.features().contains(Features::HOST_NOTIFY),
         }
-        let sts = self.regs.read(SMBSLVSTS);
-        if sts.0 == 0xff || !sts.is_set(SlvSts::HST_NTFY_STS) {
-            return None;
-        }
-        let addr = self.regs.read(SMBNTFDADD) >> 1;
-        let data = u16::from_le_bytes([
-            self.regs.read(SMBNTFDDAT_LOW),
-            self.regs.read(SMBNTFDDAT_HIGH),
-        ]);
-        self.regs
-            .write(SMBSLVSTS, SlvSts(0).with(SlvSts::HST_NTFY_STS, 1));
-        Some(HostNotify {
-            addr: Addr::new(addr),
-            data,
-        })
     }
 
     /// `i801_remove` / `i801_shutdown`: disable Host Notify and put
     /// `SMBHSTCNT` and `SMBHSTCFG` back as firmware left them. A no-op
     /// before `init_pci`.
     pub fn restore(&mut self) {
+        let host_notify = self.features().contains(Features::HOST_NOTIFY);
         let Some(s) = self.saved.take() else {
             return;
         };
-        if self.features.contains(Features::HOST_NOTIFY) {
+        if host_notify {
             self.regs.write(SMBSLVCMD, SlvCmd(s.slvcmd));
         }
         self.regs.write(SMBHSTCNT, HstCnt(s.hstcnt));

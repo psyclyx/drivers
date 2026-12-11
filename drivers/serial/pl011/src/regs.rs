@@ -4,7 +4,7 @@
 //! vendor says `access_32b` is false, which only affects the width of the
 //! access, not the layout).
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
 bitfield! {
     /// Data register (`UART01x_DR`): the byte plus the receive status of
@@ -248,48 +248,54 @@ bitfield! {
     }
 }
 
-/// Data register.
-pub const DR: Reg<Dr> = Reg::new(0x00);
-/// Receive status (read).
-pub const RSR: Reg<Rsr> = Reg::new(0x04);
-/// Error clear (write).
-pub const ECR: Reg<u32> = Reg::new(0x04);
-/// ST DMA watermark (`ST_UART011_DMAWM`).
-pub const ST_DMAWM: Reg<u32> = Reg::new(0x08);
-/// ST timeout period (`ST_UART011_TIMEOUT`).
-pub const ST_TIMEOUT: Reg<u32> = Reg::new(0x0c);
-/// Flag register.
-pub const FR: Reg<Fr> = Reg::new(0x18);
-/// ST receive line control (`ST_UART011_LCRH_RX`).
-pub const ST_LCRH_RX: Reg<LcrH> = Reg::new(0x1c);
-/// IrDA low-power counter (`UART01x_ILPR`).
-pub const ILPR: Reg<u32> = Reg::new(0x20);
-/// Integer baud rate divisor (`UART011_IBRD`), 16 bits.
-pub const IBRD: Reg<u32> = Reg::new(0x24);
-/// Fractional baud rate divisor (`UART011_FBRD`), 6 bits.
-pub const FBRD: Reg<u32> = Reg::new(0x28);
-/// Line control (`UART011_LCRH`); the transmit side on ST (`ST_UART011_LCRH_TX`).
-pub const LCRH: Reg<LcrH> = Reg::new(0x2c);
-/// Control register.
-pub const CR: Reg<Cr> = Reg::new(0x30);
-/// Interrupt FIFO level select.
-pub const IFLS: Reg<Ifls> = Reg::new(0x34);
-/// Interrupt mask set/clear: 1 enables.
-pub const IMSC: Reg<Irq> = Reg::new(0x38);
-/// Raw interrupt status.
-pub const RIS: Reg<Irq> = Reg::new(0x3c);
-/// Masked interrupt status (`RIS & IMSC`).
-pub const MIS: Reg<Irq> = Reg::new(0x40);
-/// Interrupt clear, write 1 to clear.
-pub const ICR: Reg<Irq> = Reg::new(0x44);
-/// DMA control.
-pub const DMACR: Reg<Dmacr> = Reg::new(0x48);
-/// ST XON/XOFF control (`ST_UART011_XFCR`).
-pub const ST_XFCR: Reg<u32> = Reg::new(0x50);
-/// ST autobaud control (`ST_UART011_ABCR`).
-pub const ST_ABCR: Reg<u32> = Reg::new(0x100);
-/// ST autobaud interrupt mask/clear (`ST_UART011_ABIMSC`).
-pub const ST_ABIMSC: Reg<u32> = Reg::new(0x15c);
+hw::regs! {
+    /// The PL011 register page (ARM DDI 0183 3.2; `include/linux/amba/serial.h`).
+    /// The UART publishes no memory to a device, so every row is `unordered`.
+    pub map PL011 {
+        /// Data register.
+        DR: Dr = 0x00, unordered;
+        /// Receive status (read).
+        RSR: Rsr = 0x04, unordered;
+        /// Error clear (write).
+        ECR: u32 = 0x04, unordered;
+        /// ST DMA watermark (`ST_UART011_DMAWM`).
+        ST_DMAWM: u32 = 0x08, unordered;
+        /// ST timeout period (`ST_UART011_TIMEOUT`).
+        ST_TIMEOUT: u32 = 0x0c, unordered;
+        /// Flag register.
+        FR: Fr = 0x18, unordered;
+        /// ST receive line control (`ST_UART011_LCRH_RX`).
+        ST_LCRH_RX: LcrH = 0x1c, unordered;
+        /// IrDA low-power counter (`UART01x_ILPR`).
+        ILPR: u32 = 0x20, unordered;
+        /// Integer baud rate divisor (`UART011_IBRD`), 16 bits.
+        IBRD: u32 = 0x24, unordered;
+        /// Fractional baud rate divisor (`UART011_FBRD`), 6 bits.
+        FBRD: u32 = 0x28, unordered;
+        /// Line control (`UART011_LCRH`); the transmit side on ST (`ST_UART011_LCRH_TX`).
+        LCRH: LcrH = 0x2c, unordered;
+        /// Control register.
+        CR: Cr = 0x30, unordered;
+        /// Interrupt FIFO level select.
+        IFLS: Ifls = 0x34, unordered;
+        /// Interrupt mask set/clear: 1 enables.
+        IMSC: Irq = 0x38, unordered;
+        /// Raw interrupt status.
+        RIS: Irq = 0x3c, unordered;
+        /// Masked interrupt status (`RIS & IMSC`).
+        MIS: Irq = 0x40, unordered;
+        /// Interrupt clear, write 1 to clear.
+        ICR: Irq = 0x44, unordered;
+        /// DMA control.
+        DMACR: Dmacr = 0x48, unordered;
+        /// ST XON/XOFF control (`ST_UART011_XFCR`).
+        ST_XFCR: u32 = 0x50, unordered;
+        /// ST autobaud control (`ST_UART011_ABCR`).
+        ST_ABCR: u32 = 0x100, unordered;
+        /// ST autobaud interrupt mask/clear (`ST_UART011_ABIMSC`).
+        ST_ABIMSC: u32 = 0x15c, unordered;
+    }
+}
 /// Bytes in the register page.
 pub const SIZE: usize = 0x1000;
 
@@ -352,5 +358,6 @@ mod tests {
         assert_eq!(Irq::RX_IRQ.or(Irq::TX_IRQ).and(Irq::TX_IRQ), Irq::TX_IRQ);
         assert_eq!(Dmacr::DMAONERR.mask(), 4);
         assert_eq!(ISR_PASS_LIMIT, 256);
+        assert_eq!(hw::regmap::lookup(PL011, 0x44).unwrap().reg.name, "ICR");
     }
 }

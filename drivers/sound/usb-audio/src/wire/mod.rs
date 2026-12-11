@@ -17,6 +17,7 @@
 use core::ops::Range;
 
 use hw::ByteSource;
+use usb::wire::ch9::{DescriptorHeader, DescriptorHeaders};
 
 pub mod ac;
 pub mod feedback;
@@ -84,55 +85,18 @@ impl Uac {
     }
 }
 
-/// Linux `snd_usb_find_desc`: the offset of the first descriptor of type
-/// `dtype` in `src[range]` that starts after `after`. The walk stops at a
-/// descriptor shorter than 2 bytes or one running past the range end.
-#[must_use]
-pub fn find_desc<B: ByteSource + ?Sized>(
+/// Linux `snd_usb_find_csint_desc`, every match in order: the
+/// CS_INTERFACE descriptors of `subtype` (bLength at least 3) in
+/// `src[range]`, over the USB core's descriptor walk
+/// ([`DescriptorHeaders`], `snd_usb_find_desc`'s rules: it stops at a
+/// descriptor shorter than 2 bytes or running past the range).
+pub fn cs_interface<B: ByteSource + ?Sized>(
     src: &B,
     range: Range<usize>,
-    after: Option<usize>,
-    dtype: u8,
-) -> Option<usize> {
-    let end = range.end.min(src.len());
-    let mut p = range.start;
-    while p < end {
-        if p + 1 >= end {
-            return None;
-        }
-        let len = usize::from(src.u8_at(p));
-        if len < 2 {
-            return None;
-        }
-        let next = p + len;
-        if next > end {
-            return None;
-        }
-        if src.u8_at(p + 1) == dtype && after.is_none_or(|a| p > a) {
-            return Some(p);
-        }
-        p = next;
-    }
-    None
-}
-
-/// Linux `snd_usb_find_csint_desc`: the next CS_INTERFACE descriptor of
-/// subtype `subtype` (bLength at least 3) after `after`.
-#[must_use]
-pub fn find_csint_desc<B: ByteSource + ?Sized>(
-    src: &B,
-    range: Range<usize>,
-    after: Option<usize>,
     subtype: u8,
-) -> Option<usize> {
-    let mut after = after;
-    while let Some(p) = find_desc(src, range.clone(), after, DT_CS_INTERFACE) {
-        if src.u8_at(p) >= 3 && src.u8_at(p + 2) == subtype {
-            return Some(p);
-        }
-        after = Some(p);
-    }
-    None
+) -> impl Iterator<Item = DescriptorHeader> + '_ {
+    DescriptorHeaders::in_range(src, range)
+        .filter(move |h| h.kind == DT_CS_INTERFACE && h.len >= 3 && h.subtype(src) == subtype)
 }
 
 /// The bytes of the descriptor at `off` (its bLength, clamped to the
@@ -182,15 +146,35 @@ mod tests {
     use proptest::prelude::*;
     use std::vec::Vec;
 
+    /// `snd_usb_find_csint_desc` transcribed: every CS_INTERFACE
+    /// descriptor of `subtype` with bLength >= 3, walking until a
+    /// descriptor is shorter than 2 bytes or runs past the end.
+    fn linux_csint(b: &[u8], subtype: u8) -> Vec<usize> {
+        let (mut p, mut out) = (0, Vec::new());
+        while p + 1 < b.len() {
+            let len = usize::from(b[p]);
+            if len < 2 || p + len > b.len() {
+                break;
+            }
+            if b[p + 1] == DT_CS_INTERFACE && len >= 3 && b[p + 2] == subtype {
+                out.push(p);
+            }
+            p += len;
+        }
+        out
+    }
+
     #[test]
-    fn find_walks_and_stops() {
+    fn walks_and_stops() {
         let b = [3u8, 0x24, 1, 4, 0x24, 2, 9, 2, 0, 0x24];
-        assert_eq!(find_desc(&b[..], 0..10, None, 0x24), Some(0));
-        assert_eq!(find_desc(&b[..], 0..10, Some(0), 0x24), Some(3));
-        assert_eq!(find_csint_desc(&b[..], 0..10, None, 2), Some(3));
+        let found: Vec<usize> = cs_interface(&b[..], 0..10, 2).map(|h| h.offset).collect();
         // The third descriptor runs past the end: the walk stops.
-        assert_eq!(find_desc(&b[..], 0..10, Some(3), 0x24), None);
-        assert_eq!(find_desc(&[1u8, 0x24][..], 0..2, None, 0x24), None);
+        assert_eq!(found, [3]);
+        assert_eq!(
+            cs_interface(&b[..], 0..10, 1).next().map(|h| h.offset),
+            Some(0)
+        );
+        assert_eq!(cs_interface(&[2u8, 0x24][..], 0..2, 0).next(), None);
         assert_eq!(Uac::from_protocol(0x20), Some(Uac::V2));
         assert_eq!(Uac::from_protocol(7), Some(Uac::V1));
         assert_eq!(Uac::from_protocol(0x30), None);
@@ -198,20 +182,20 @@ mod tests {
     }
 
     proptest! {
-        /// The walk is total on arbitrary bytes and only reports offsets of
-        /// in-range descriptors of the type asked for, in increasing order.
+        /// `cs_interface` over the core's walk finds exactly what Linux's
+        /// `snd_usb_find_csint_desc` loop finds, on arbitrary bytes.
         #[test]
-        fn find_desc_total(bytes in proptest::collection::vec(any::<u8>(), 0..64), ty in 0u8..8) {
-            let mut after = None;
-            let mut seen = Vec::new();
-            while let Some(p) = find_desc(&bytes[..], 0..bytes.len(), after, ty) {
-                prop_assert!(p + usize::from(bytes[p]) <= bytes.len());
-                prop_assert_eq!(bytes[p + 1], ty);
-                if let Some(a) = after { prop_assert!(p > a); }
-                seen.push(p);
-                after = Some(p);
+        fn cs_interface_matches_linux(
+            mut bytes in proptest::collection::vec(any::<u8>(), 0..64),
+            kinds in proptest::collection::vec(any::<bool>(), 64),
+            subtype in 0u8..4,
+        ) {
+            // Make CS_INTERFACE common so matches happen.
+            for (i, k) in kinds.iter().enumerate() {
+                if *k && i + 1 < bytes.len() { bytes[i + 1] = DT_CS_INTERFACE; }
             }
-            prop_assert!(seen.len() <= bytes.len() / 2);
+            let got: Vec<usize> = cs_interface(&bytes[..], 0..bytes.len(), subtype).map(|h| h.offset).collect();
+            prop_assert_eq!(got, linux_csint(&bytes, subtype));
         }
     }
 }

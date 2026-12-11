@@ -37,8 +37,8 @@ impl GpuWorld {
         let cursor = split_queue(&sim, &ctrl, gpu::CURSOR_QUEUE, 16);
         setup(&mut ctrl, &cq).expect("setup ctrl");
         setup(&mut ctrl, &cursor).expect("setup cursor");
-        let dev = GpuDevice::probe(&ctrl).expect("gpu probe");
-        go_live(&mut ctrl, &[gpu::CTRL_QUEUE, gpu::CURSOR_QUEUE]);
+        let dev = GpuDevice::identify(&ctrl).expect("gpu probe");
+        go_live(&sim, &mut ctrl, &[gpu::CTRL_QUEUE, gpu::CURSOR_QUEUE]);
         let cmds = sim.alloc(CmdBuf::LEN, 64);
         Self {
             sim,
@@ -214,10 +214,10 @@ fn framebuffer_roundtrip_through_transfer_and_flush() {
             offset: 0,
             resource_id: 1,
         }),
-        Err(Error::Gpu {
+        Err(Error::Device(virtio::error::Fault::Gpu {
             command: gw::CMD_TRANSFER_TO_HOST_2D,
             response: Response::ErrUnspec
-        })
+        }))
     );
     w.cmd(Command::ResourceUnref { resource_id: 1 }).unwrap();
     w.sim
@@ -309,20 +309,20 @@ fn error_responses_map_to_gpu_errors() {
     let mut w = GpuWorld::new(ModelConfig::gpu());
     assert_eq!(
         w.cmd(Command::GetEdid { scanout: 4 }),
-        Err(Error::Gpu {
+        Err(Error::Device(virtio::error::Fault::Gpu {
             command: gw::CMD_GET_EDID,
             response: Response::ErrInvalidScanoutId
-        })
+        }))
     );
     assert_eq!(
         w.cmd(Command::ResourceFlush {
             r: Rect::new(0, 0, 1, 1),
             resource_id: 77
         }),
-        Err(Error::Gpu {
+        Err(Error::Device(virtio::error::Fault::Gpu {
             command: gw::CMD_RESOURCE_FLUSH,
             response: Response::ErrInvalidResourceId
-        })
+        }))
     );
     assert_eq!(
         w.cmd(Command::ResourceCreate2d {
@@ -331,10 +331,10 @@ fn error_responses_map_to_gpu_errors() {
             width: 4,
             height: 4
         }),
-        Err(Error::Gpu {
+        Err(Error::Device(virtio::error::Fault::Gpu {
             command: gw::CMD_RESOURCE_CREATE_2D,
             response: Response::ErrInvalidParameter
-        })
+        }))
     );
     // Resource id 0 is invalid; a duplicate id too.
     assert!(
@@ -350,10 +350,10 @@ fn error_responses_map_to_gpu_errors() {
     let r = w.cmd(Command::GetDisplayInfo);
     assert_eq!(
         r,
-        Err(Error::Gpu {
+        Err(Error::Device(virtio::error::Fault::Gpu {
             command: gw::CMD_GET_DISPLAY_INFO,
             response: Response::ErrUnspec
-        })
+        }))
     );
     // check_response classifies the header the dequeue loop sees.
     let resp = CmdBuf { offset: 0 }.response(&w.cmds);
@@ -369,7 +369,7 @@ fn display_event_raises_config_change_and_is_cleared() {
     let mut w = GpuWorld::new(ModelConfig::gpu());
     assert_eq!(w.dev.config_changed(&w.ctrl), Ok(false));
     w.sim.with_device(|m, _| m.gpu_display_event());
-    assert!(w.ctrl.isr().is_set(Isr::CONFIG));
+    assert!(w.ctrl.irq_handle().take_irq().0.is_set(Isr::CONFIG));
     assert_eq!(w.dev.config_changed(&w.ctrl), Ok(true));
     w.sim
         .with_device(|m, _| assert_eq!(m.gpu().events_read, 0, "EVENTS_CLEAR written"));

@@ -7,6 +7,7 @@
 //! | [`get`] | one iteration of `pl011_fifo_to_tty` |
 //! | [`tx_empty`] | `pl011_tx_empty` |
 //! | [`pending`] | `pl011_int`'s `status = readw(REG_RIS) & uap->im` |
+//! | [`take_irq`] | one pass of `pl011_int` (status from `MIS`, the CTS workaround, the acknowledge) |
 //! | [`ack`] | `pl011_int`'s `writew(status & ~(TXIS \| RTIS \| RXIS), REG_ICR)` |
 
 use hw::Mmio;
@@ -131,6 +132,51 @@ pub fn masked_status<M: Mmio>(regs: &M) -> Irq {
 #[inline(always)]
 pub fn ack<M: Mmio>(regs: &M, status: Irq) {
     regs.write(regs::ICR, status.minus(Irq::SELF_CLEARING));
+}
+
+/// What one pass of the interrupt handler found (`pl011_int`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IrqEvents {
+    /// `RTIS | RXIS`: characters (or a receive timeout) are waiting;
+    /// drain them with [`get`].
+    pub rx: bool,
+    /// `TXIS`: the transmit FIFO fell below its trigger; refill with
+    /// [`put`] (up to `fifosize / 2` characters are guaranteed to fit).
+    pub tx: bool,
+    /// A modem status line changed (`DSRMIS | DCDMIS | CTSMIS | RIMIS`).
+    pub modem: bool,
+    /// The full masked status this pass acknowledged; empty means the
+    /// interrupt was not this UART's (`IRQ_NONE`).
+    pub status: Irq,
+}
+
+/// One pass of `pl011_int`: read the masked status, apply the ST CTS
+/// workaround (`cts_event_workaround`), acknowledge, classify.
+///
+/// Linux computes the status as `RIS & uap->im`; this reads `MIS`, which
+/// the cell computes as `RIS & IMSC`, and `IMSC` is what the driver last
+/// wrote from `im`. The result is the same and the IRQ context needs no
+/// driver state.
+#[inline]
+pub fn take_irq<M: Mmio>(regs: &M, cts_event_workaround: bool) -> IrqEvents {
+    let status = masked_status(regs);
+    if status.is_empty() {
+        return IrqEvents::default();
+    }
+    if cts_event_workaround {
+        // check_apply_cts_event_workaround: "make sure that all bits are
+        // unlocked", then two dummy reads for one UART clock of delay.
+        regs.write(regs::ICR, Irq(0));
+        let _ = regs.read(regs::ICR);
+        let _ = regs.read(regs::ICR);
+    }
+    ack(regs, status);
+    IrqEvents {
+        rx: !status.and(Irq::RX_ENABLE).is_empty(),
+        tx: status.is_set(Irq::TX),
+        modem: !status.and(Irq::MODEM).is_empty(),
+        status,
+    }
 }
 
 /// The modem inputs (`FR & UART01x_FR_MODEM_ANY`), for

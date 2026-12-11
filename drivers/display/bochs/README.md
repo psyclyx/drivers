@@ -23,7 +23,7 @@ over the legacy I/O ports (`boot-qemu-x86` scenario `bochs_vga_ports`).
 | `Transport`: `MmioTransport` (BAR2) and `PortTransport` (`outw` index to `0x1ce`, data at `0x1cf`, VGA ports) behind one `Controller<X: Transport>` (`bochs_dispi_read/write`, `bochs_vga_readb/writeb`, `bochs_uses_mmio`) | `transport.rs` |
 | `bochs_mode_config_mode_valid` (plus `mode_config.max_*` and the device's 8-pixel width granularity), the `bochs_hw_setmode` layout (32 bpp, stride, virtual height), the `bochs_hw_setbase` arithmetic (`VIRT_WIDTH`, `X_OFFSET`, `Y_OFFSET`), page offsets | `mode.rs` |
 | `bochs_pci_tbl[]` and `enum bochs_types` (`board_for`) | `quirks.rs` |
-| `Config::for_pci`/`for_pci_config` (id, subsystem, revision, BAR sizes); `Controller`: `probe` (`bochs_hw_init`: ID check, `VIDEO_MEMORY_64K` vs BAR0, QEMU extension discovery on revision ≥ 2, native byte order), `set_mode`, `set_format` (`XRGB8888`/`BGRX8888` through the byte-order register), `set_base`/`flip` (panning, page flip), `blank`, `disable`, `read_edid` (header check, base block and extensions within the 1 KiB window), `preferred_mode` (EDID, else `defx`x`defy`), `scanout_geometry` (a `fb::Geometry` over VRAM), `read_state` | `ctrl.rs` |
+| `Config::for_pci` (a `hw::PciKey`: id, subsystem, revision; plus the BAR sizes); `Controller`: `identify` (`bochs_hw_init`: ID check, `VIDEO_MEMORY_64K` vs BAR0, QEMU extension discovery on revision ≥ 2, native byte order), `set_mode`, `set_format` (`XRGB8888`/`BGRX8888` through the byte-order register), `set_base`/`flip` (panning, page flip), `blank`, `disable`, `read_edid` (header check, base block and extensions within the 1 KiB window), `preferred_mode` (EDID, else `defx`x`defy`), `scanout_geometry` (a `fb::Geometry` over VRAM), `read_state` | `ctrl.rs` |
 
 ### Linux files covered
 
@@ -44,19 +44,19 @@ over the legacy I/O ports (`boot-qemu-x86` scenario `bochs_vga_ports`).
 ## Layout and ownership
 
 ```text
-src/regs.rs       register map
+src/regs.rs       DISPI indices, BAR layout, the BOCHS_MMIO/BOCHS_PORTS hw::regs! maps
 src/transport.rs  Transport, MmioTransport, PortTransport
 src/mode.rs       mode_valid, Layout, pan (pure)
 src/quirks.rs     bochs_pci_tbl, BochsType
 src/ctrl.rs       Config, Controller, HwInfo, ByteOrder, DispiState
-src/error.rs      Error { ControllerGone, Invalid, Unsupported }
+src/error.rs      hw::errors! vocabulary: Invalid, Unsupported (no Wait: nothing is waited on)
 src/proofs.rs     Kani harnesses
 tests/            scenario tests against pure-bochs-model through pure-sim
 benches/          criterion: the per-frame register cost against ArrayMmio
 ```
 
 One `Controller<X>` per display: it owns the register interface and what
-`struct bochs_device` caches (probe results, programmed mode, scanout byte
+`struct bochs_device` caches (identification results, programmed mode, scanout byte
 order, stride). Register-writing methods take `&mut self`; `blank` takes
 `&self` (it only touches the VGA attribute controller). VRAM (BAR0) is the
 caller's mapping, described by `scanout_geometry()`; the driver never
@@ -88,8 +88,8 @@ ignored writes, vanished device).
 | `mode` | T3 | Kani `layout_fits_{1024,1920,8192}` (any height, any VRAM up to 4 GiB: accepted modes fit, virtual height ≥ height), `pan_inverts_{4096,7680,32768}` (the registers address exactly the requested byte, `X_OFFSET` inside a line); unit test `every_width_at_its_memory_boundary` (every width × 8 VRAM sizes at the exact boundary); proptests over the model |
 | `regs`, `transport` placement | T3 | Kani `register_windows` (every DISPI index and VGA port maps into its window, nothing else does); unit tests against `bochs-vbe.h` |
 | `quirks` | T3 | Kani `pci_table` (exactly Linux's three rows bind); unit tests |
-| Probe, mode set, format, base, blank, EDID | T2 | 15 bring-up scenarios: attach touches nothing, missing BAR0, PCI table via `ConfigBytes`, probe reads and the single byte-order write, revision 1 has no extensions, `bochs_hw_setmode`'s exact write order, invalid modes write nothing, EDID base + extension and preferred mode, no-EDID and unusable-EDID fall back to 1024x768, a test pattern drawn with `fb` is what the model scans out, `BGRX8888` through the byte-order register, page flip and panning, blanking on `VGA` and a no-op on `bochs-display`, the whole sequence over I/O ports, `disable` |
-| Fault handling | T2 | 6 fault scenarios: vanished device (`ControllerGone`), wrong `ID`, VRAM smaller than BAR0 and the reverse, a wedged device visible in `read_state`, scanouts outside VRAM and unexpressible pans refused without writes |
+| Identify, mode set, format, base, blank, EDID | T2 | 15 bring-up scenarios: attach touches nothing, missing BAR0, PCI table via `ConfigBytes`, identify reads and the single byte-order write, revision 1 has no extensions, `bochs_hw_setmode`'s exact write order, invalid modes write nothing, EDID base + extension and preferred mode, no-EDID and unusable-EDID fall back to 1024x768, a test pattern drawn with `fb` is what the model scans out, `BGRX8888` through the byte-order register, page flip and panning, blanking on `VGA` and a no-op on `bochs-display`, the whole sequence over I/O ports, `disable` |
+| Fault handling | T2 | 6 fault scenarios: vanished device (`Error::Gone`), wrong `ID`, VRAM smaller than BAR0 and the reverse, a wedged device visible in `read_state`, scanouts outside VRAM and unexpressible pans refused without writes |
 | Driver vs model | T1 | 3 proptests: every valid mode programs what the device then shows (incl. QEMU's own virtual height); every in-VRAM pan lands on the byte computed; random rectangles drawn through `fb` are exactly the scanout |
 | Whole stack | T2+ | `bochs_wasm_demo` under `wasmtime`; QEMU aarch64 `bochs-display` (MMIO, EDID 800x600, draw, read back, flip; screendump checksum match) and x86 `VGA` (I/O ports and MMIO agree; draw, XOR, read back, flip) |
 
@@ -116,9 +116,9 @@ release). Drawing the frame is `pure-fb`'s bench.
 ## Integrating
 
 ```text
-cfg  = Config::for_pci_config(&pci, bar0_len, bar2_len)?   // bochs_pci_tbl
+cfg  = Config::for_pci(PciKey::read_from(&pci), bar0_len, bar2_len)?  // bochs_pci_tbl
 dev  = Controller::new(MmioTransport::new(bar2), cfg)?    // or PortTransport::new(PortWindow::new(ports, 0)), bar2_len = 0
-info = dev.probe(hal)?
+info = dev.identify(hal)?
 (w, h) = dev.preferred_mode()
 dev.set_mode(w, h)?; dev.set_format(DRM_FORMAT_XRGB8888)?; dev.blank(false)
 fb   = fb::Surface::new(vram_mapping, dev.scanout_geometry()?)?

@@ -36,6 +36,20 @@ pub const I8042_NUM_MUX_PORTS: u8 = 4;
 /// `i8042_wait_write` take before giving up.
 pub const I8042_CTL_TIMEOUT: u32 = 10000;
 
+hw::regs! {
+    /// The two registers at their PC layout ([`DATA_OFF`], [`CMD_OFF`]
+    /// from port `0x60`). A caller that moves them
+    /// (`Config::data_off`/`cmd_off`) moves these offsets with them.
+    pub map I8042 {
+        /// The data register (`i8042_read_data` / `i8042_write_data`).
+        I8042_DATA: u8 = DATA_OFF;
+        /// The status register (read side of `I8042_STATUS_REG`).
+        I8042_STATUS: Status = CMD_OFF;
+        /// The command register (write side, `I8042_COMMAND_REG`).
+        I8042_COMMAND: u8 = CMD_OFF;
+    }
+}
+
 bitfield! {
     /// The status register (`I8042_STR_*`).
     pub struct Status(u8) {

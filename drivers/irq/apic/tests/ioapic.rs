@@ -191,18 +191,22 @@ fn clear_io_apic_unsticks_and_reports() {
     .unwrap();
     line(&w, 11, true);
     assert_eq!(
-        w.io.clear_pin(&w.sim, 11),
-        Err(Error::RemoteIrrStuck { pin: 11 })
+        w.io.clear_pin(11),
+        Err(Error::Device(apic::Fault::RemoteIrrStuck { pin: 11 }))
+    );
+    assert!(
+        w.sim.logs().is_empty(),
+        "clear_pin reports through its error"
+    );
+    assert_eq!(
+        w.io.clear_all(&w.sim),
+        Err(Error::Device(apic::Fault::RemoteIrrStuck { pin: 11 }))
     );
     assert!(
         w.sim
             .logs()
             .iter()
-            .any(|(l, s)| *l == Level::Error && s.contains("unable to reset IRR"))
-    );
-    assert_eq!(
-        w.io.clear_all(&w.sim),
-        Err(Error::RemoteIrrStuck { pin: 11 })
+            .any(|(l, s)| *l == Level::Error && s.contains("unable to reset IRR for pin 11"))
     );
 }
 
@@ -277,7 +281,7 @@ fn ids_and_argument_checks() {
         .into())
     );
     // With a hypervisor's extended destination ID the entry takes it.
-    let mut ext = IoApic::new(Window::new(w.sim.mmio(), IOAPIC_BASE), 24, true).unwrap();
+    let ext = IoApic::new(Window::new(w.sim.mmio(), IOAPIC_BASE), 24, true).unwrap();
     ext.set_route(1, far).unwrap();
     assert_eq!(ext.route(1).unwrap().dest, 0x300);
     assert_eq!(ext.pin_of(24), Some(0));

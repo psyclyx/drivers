@@ -6,8 +6,8 @@
 use hw::bitfield;
 
 use crate::error::Invalid;
-use crate::wire::bcd::{bcd2bin, bin2bcd};
-use crate::wire::time::DateTime;
+use rtc::RtcTime;
+use rtc::bcd::{bcd2bin, bin2bcd};
 
 bitfield! {
     /// The packed date word (`RTC_SEC_SHIFT` .. `RTC_MON_SHIFT`).
@@ -55,11 +55,11 @@ impl Stv2Time {
     /// `pl031_stv2_tm_to_time`: encode `tm` with `wday` (0 = Sunday, 0..=6)
     /// or, when `None`, the weekday computed from the date ("wday masking
     /// is not working in hardware so wday must be valid").
-    pub fn encode(tm: &DateTime, wday: Option<u8>) -> Result<Self, Invalid> {
+    pub fn encode(tm: &RtcTime, wday: Option<u8>) -> Result<Self, Invalid> {
         let wday = match wday {
             Some(w) if w > 6 => return Err(Invalid::Weekday(w)),
             Some(w) => w,
-            None => DateTime::from_secs(tm.to_secs()).weekday(),
+            None => RtcTime::from_secs(tm.to_secs()).weekday(),
         };
         let time = Stv2(0)
             .with(Stv2::MON, u32::from(tm.month))
@@ -77,9 +77,9 @@ impl Stv2Time {
     /// `pl031_stv2_time_to_tm`: the date held, and its weekday (0 = Sunday)
     /// as the register says it.
     #[must_use]
-    pub fn decode(&self) -> (DateTime, u8) {
+    pub fn decode(&self) -> (RtcTime, u8) {
         let t = self.time;
-        let tm = DateTime {
+        let tm = RtcTime {
             year: bcd_to_year(self.bcd_year),
             month: t.get(Stv2::MON) as u8,
             day: t.get(Stv2::MDAY) as u8,
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn linux_encoding() {
-        let tm = DateTime {
+        let tm = RtcTime {
             year: 2026,
             month: 11,
             day: 14,
@@ -155,7 +155,7 @@ mod tests {
     proptest! {
         #[test]
         fn roundtrip(secs in -62_167_219_200i64..=253_402_300_799, wday in 0u8..7) {
-            let tm = DateTime::from_secs(secs);
+            let tm = RtcTime::from_secs(secs);
             let e = Stv2Time::encode(&tm, Some(wday)).unwrap();
             let (back, w) = e.decode();
             prop_assert_eq!(back, tm);

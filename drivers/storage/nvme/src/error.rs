@@ -5,155 +5,102 @@
 //! giving up; Linux makes those decisions in `nvme_timeout()`,
 //! `nvme_should_reset()` and `nvme_reset_work()`, and the equivalent policy
 //! helpers here live in [`crate::ctrl`].
+//!
+//! [`Error`] is `hw::Error` over this crate's vocabulary: `Timeout`
+//! (a [`Wait`] that elapsed), `Gone` (`CSTS` read all ones: Linux
+//! `nvme_wait_ready()` checks `csts == ~0`), `Invalid`, `Unsupported` and
+//! `Device` (a [`Fault`] the controller reported).
 
-use hw::{RingError, Timeout};
+use hw::RingError;
 
+use crate::ctrl::State;
 use crate::prp::PrpError;
 use crate::wire::status::Status;
 
-/// A control-path failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    /// A bounded wait on the controller elapsed.
-    Timeout {
-        /// What the driver was waiting for.
-        waiting_for: Wait,
-        /// The bound that was missed.
-        timeout: Timeout,
-    },
-    /// `CSTS` read as all ones: the device is no longer answering on the
-    /// bus (surprise removal, link down). Linux: `nvme_wait_ready()` checks
-    /// `csts == ~0`, `nvme_pci_enable()` checks it before anything else.
-    ControllerGone,
-    /// `CSTS.CFS` is set: the controller declared a fatal error and must be
-    /// reset. Linux: `nvme_should_reset()`.
-    ControllerFatal {
-        /// The `CSTS` value observed.
-        csts: u32,
-    },
-    /// An admin command completed with a non-success status.
-    Command {
-        /// Opcode of the failed command.
-        opcode: u8,
-        /// The 15-bit status field (SCT, SC, CRD, M, DNR).
-        status: Status,
-    },
-    /// The controller advertises something this driver cannot work with.
-    Unsupported(Unsupported),
-    /// The caller passed something the driver cannot use.
-    Invalid(Invalid),
-    /// The operation is not legal in the controller's current state.
-    State {
-        /// What the operation required.
-        required: &'static str,
-        /// The state the controller is in.
-        actual: crate::ctrl::State,
-    },
-    /// Building a PRP list or SGL for a transfer failed.
-    Prp(PrpError),
-}
+hw::errors! {
+    /// What a timed-out wait was for.
+    pub enum Wait {
+        /// `CSTS.RDY` to become 1 after setting `CC.EN` (Linux: "initialisation").
+        Ready => "CSTS.RDY to set (initialisation)",
+        /// `CSTS.RDY` to become 0 after clearing `CC.EN` (Linux: "reset").
+        NotReady => "CSTS.RDY to clear (reset)",
+        /// `CSTS.SHST` to report shutdown complete (Linux: "shutdown").
+        ShutdownComplete => "CSTS.SHST = complete (shutdown)",
+        /// An admin command's completion entry.
+        AdminCompletion { opcode: u8 } => "completion of admin command {opcode:#04x}",
+        /// Deleting the CQ of a pair whose SQ could not be created
+        /// (`adapter_delete_cq()`, whose result Linux ignores).
+        ReleaseCq { qid: u16 } => "deletion of CQ {qid} after a failed SQ creation",
+    }
 
-/// What a timed-out wait was for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Wait {
-    /// `CSTS.RDY` to become 1 after setting `CC.EN` (Linux: "initialisation").
-    Ready,
-    /// `CSTS.RDY` to become 0 after clearing `CC.EN` (Linux: "reset").
-    NotReady,
-    /// `CSTS.SHST` to report shutdown complete (Linux: "shutdown").
-    ShutdownComplete,
-    /// An admin command's completion entry.
-    AdminCompletion {
-        /// Opcode of the command that did not complete.
-        opcode: u8,
-    },
-}
+    /// Arguments the driver rejected.
+    pub enum Invalid {
+        /// A buffer is too short for its purpose.
+        BufferTooSmall { need: usize, have: usize } => "buffer too small: need {need} bytes, have {have}",
+        /// A buffer's bus address is not aligned as the spec requires.
+        BufferMisaligned { align: u64 } => "buffer not {align}-byte aligned",
+        /// A queue depth outside `min..=max`.
+        QueueDepth { depth: u32, min: u32, max: u32 } => "queue depth {depth} outside {min}..={max}",
+        /// Queue id 0 is the admin queue and cannot be an I/O queue.
+        QueueId(u16) => "invalid I/O queue id {}",
+        /// A page shift outside 12..=27 (`CC.MPS` is 4 bits).
+        PageShift(u8) => "page shift {} outside 12..=27",
+        /// A transfer of zero bytes.
+        EmptyTransfer => "transfer has no bytes",
+        /// Too many LBAs for the 16-bit `NLB` field.
+        BlockCount(u32) => "block count {} outside 1..=65536",
+        /// A DSM range count outside 1..=256.
+        RangeCount(u32) => "range count {} outside 1..=256",
+        /// Admin commands are legal only in [`State::Ready`].
+        NotReady { state: State } => "controller is {state:?}, operation requires Ready",
+        /// The operation needs Identify Controller data
+        /// ([`identify_controller`](crate::ctrl::Controller::identify_controller)).
+        NotIdentified => "controller not identified yet",
+        /// Building a PRP list or SGL for a transfer failed.
+        Prp(PrpError) => "data pointer construction failed: {}",
+    }
 
-/// Controller properties this driver does not support.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unsupported {
-    /// The host page size is outside `CAP.MPSMIN..=CAP.MPSMAX`. Linux fails
-    /// with "Minimum device page size too large for host" (`nvme_enable_ctrl`).
-    PageSize {
-        /// Host page shift (12 for 4 KiB).
-        host_shift: u8,
-        /// `CAP.MPSMIN` as a page shift.
-        min_shift: u8,
-        /// `CAP.MPSMAX` as a page shift.
-        max_shift: u8,
-    },
-    /// Identify Controller says the controller cannot do 64-byte SQEs and
-    /// 16-byte CQEs (`SQES`/`CQES` ranges exclude 6/4).
-    QueueEntrySize {
-        /// Identify `SQES` byte.
-        sqes: u8,
-        /// Identify `CQES` byte.
-        cqes: u8,
-    },
-    /// `CAP.CSS` offers neither the NVM command set nor the CSI selector.
-    CommandSet {
-        /// Raw `CAP.CSS`.
-        css: u8,
-    },
-    /// `CAP.NSSRS` is clear (or VS < 1.1): no NVM Subsystem Reset.
-    SubsystemReset,
-    /// The controller has the `IDENTIFY_CNS` quirk and the requested CNS is
-    /// one it mishandles.
-    IdentifyCns(u8),
-    /// SGLs were requested but Identify `SGLS` says they are not supported.
-    Sgl,
-    /// `CAP.MQES` is smaller than the admin queue the caller supplied.
-    QueueDepth {
-        /// `CAP.MQES + 1`.
-        max: u32,
-    },
-}
+    /// Controller properties this driver does not support.
+    pub enum Unsupported {
+        /// The host page size is outside `CAP.MPSMIN..=CAP.MPSMAX`. Linux
+        /// fails with "Minimum device page size too large for host"
+        /// (`nvme_enable_ctrl`).
+        PageSize { host_shift: u8, min_shift: u8, max_shift: u8 }
+            => "host page shift {host_shift} outside controller range {min_shift}..={max_shift}",
+        /// Identify Controller says the controller cannot do 64-byte SQEs
+        /// and 16-byte CQEs (`SQES`/`CQES` ranges exclude 6/4).
+        QueueEntrySize { sqes: u8, cqes: u8 }
+            => "controller cannot use 64/16-byte queue entries (SQES={sqes:#x}, CQES={cqes:#x})",
+        /// `CAP.CSS` offers neither the NVM command set nor the CSI selector.
+        CommandSet { css: u8 } => "no usable command set (CAP.CSS={css:#x})",
+        /// `CAP.NSSRS` is clear (or VS < 1.1): no NVM Subsystem Reset.
+        SubsystemReset => "NVM subsystem reset not supported",
+        /// The controller has the `IDENTIFY_CNS` quirk and the requested CNS
+        /// is one it mishandles.
+        IdentifyCns(u8) => "Identify CNS {:#x} broken on this controller",
+        /// SGLs were requested but Identify `SGLS` says they are not supported.
+        Sgl => "SGLs not supported by the controller",
+        /// `CAP.MQES` is smaller than the admin queue the caller supplied.
+        QueueDepth { max: u32 } => "queue depth above controller maximum {max}",
+    }
 
-/// Arguments the driver rejected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Invalid {
-    /// A buffer is too short for its purpose.
-    BufferTooSmall {
-        /// Bytes required.
-        need: usize,
-        /// Bytes supplied.
-        have: usize,
-    },
-    /// A buffer's bus address is not aligned as the spec requires.
-    BufferMisaligned {
-        /// Required alignment in bytes.
-        align: u64,
-    },
-    /// A queue depth outside the allowed range.
-    QueueDepth {
-        /// Requested depth.
-        depth: u32,
-        /// Smallest allowed.
-        min: u32,
-        /// Largest allowed.
-        max: u32,
-    },
-    /// Queue id 0 is the admin queue and cannot be an I/O queue.
-    QueueId(u16),
-    /// A page shift outside 12..=27 (`CC.MPS` is 4 bits).
-    PageShift(u8),
-    /// A transfer of zero bytes.
-    EmptyTransfer,
-    /// Too many LBAs for the 16-bit `NLB` field.
-    BlockCount(u32),
-    /// A DSM range count outside 1..=256.
-    RangeCount(u32),
-}
-
-impl From<PrpError> for Error {
-    fn from(e: PrpError) -> Self {
-        Error::Prp(e)
+    /// What the controller reported.
+    pub enum Fault {
+        /// `CSTS.CFS` is set: the controller declared a fatal error and must
+        /// be reset. Linux: `nvme_should_reset()`.
+        Fatal { csts: u32 } => "controller fatal status (CSTS={csts:#x})",
+        /// An admin command completed with a non-success status.
+        Command { opcode: u8, status: Status } => "command {opcode:#04x} failed: {status}",
+        /// The admin SQ is full: the controller has not reported SQ head
+        /// progress for a whole queue of commands.
+        AdminQueueFull => "admin submission queue full",
     }
 }
 
-impl From<Invalid> for Error {
-    fn from(e: Invalid) -> Self {
-        Error::Invalid(e)
+impl From<PrpError> for Error {
+    #[inline]
+    fn from(e: PrpError) -> Self {
+        Invalid::Prp(e).into()
     }
 }
 
@@ -162,102 +109,6 @@ impl From<RingError> for Invalid {
         match e {
             RingError::TooSmall { need, have } => Invalid::BufferTooSmall { need, have },
             RingError::Misaligned { align } => Invalid::BufferMisaligned { align },
-        }
-    }
-}
-
-impl From<Unsupported> for Error {
-    fn from(e: Unsupported) -> Self {
-        Error::Unsupported(e)
-    }
-}
-
-impl core::fmt::Display for Error {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Error::Timeout {
-                waiting_for,
-                timeout,
-            } => write!(f, "{timeout} waiting for {waiting_for:?}"),
-            Error::ControllerGone => f.write_str("controller not responding (CSTS reads all ones)"),
-            Error::ControllerFatal { csts } => {
-                write!(f, "controller fatal status (CSTS={csts:#x})")
-            }
-            Error::Command { opcode, status } => {
-                write!(f, "command {opcode:#04x} failed: {}", status.name())
-            }
-            Error::Unsupported(u) => write!(f, "unsupported controller property: {u:?}"),
-            Error::Invalid(i) => write!(f, "invalid argument: {i:?}"),
-            Error::State { required, actual } => {
-                write!(f, "controller is {actual:?}, operation requires {required}")
-            }
-            Error::Prp(p) => write!(f, "data pointer construction failed: {p:?}"),
-        }
-    }
-}
-
-impl core::error::Error for Error {}
-
-impl core::fmt::Display for Wait {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Wait::Ready => f.write_str("CSTS.RDY to set (initialisation)"),
-            Wait::NotReady => f.write_str("CSTS.RDY to clear (reset)"),
-            Wait::ShutdownComplete => f.write_str("CSTS.SHST = complete (shutdown)"),
-            Wait::AdminCompletion { opcode } => {
-                write!(f, "completion of admin command {opcode:#04x}")
-            }
-        }
-    }
-}
-
-impl core::fmt::Display for Unsupported {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Unsupported::PageSize {
-                host_shift,
-                min_shift,
-                max_shift,
-            } => write!(
-                f,
-                "host page shift {host_shift} outside controller range {min_shift}..={max_shift}"
-            ),
-            Unsupported::QueueEntrySize { sqes, cqes } => {
-                write!(
-                    f,
-                    "controller cannot use 64/16-byte queue entries (SQES={sqes:#x}, CQES={cqes:#x})"
-                )
-            }
-            Unsupported::CommandSet { css } => {
-                write!(f, "no usable command set (CAP.CSS={css:#x})")
-            }
-            Unsupported::SubsystemReset => f.write_str("NVM subsystem reset not supported"),
-            Unsupported::IdentifyCns(cns) => {
-                write!(f, "Identify CNS {cns:#x} broken on this controller")
-            }
-            Unsupported::Sgl => f.write_str("SGLs not supported by the controller"),
-            Unsupported::QueueDepth { max } => {
-                write!(f, "queue depth above controller maximum {max}")
-            }
-        }
-    }
-}
-
-impl core::fmt::Display for Invalid {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Invalid::BufferTooSmall { need, have } => {
-                write!(f, "buffer too small: need {need} bytes, have {have}")
-            }
-            Invalid::BufferMisaligned { align } => write!(f, "buffer not {align}-byte aligned"),
-            Invalid::QueueDepth { depth, min, max } => {
-                write!(f, "queue depth {depth} outside {min}..={max}")
-            }
-            Invalid::QueueId(q) => write!(f, "invalid I/O queue id {q}"),
-            Invalid::PageShift(s) => write!(f, "page shift {s} outside 12..=27"),
-            Invalid::EmptyTransfer => f.write_str("transfer has no bytes"),
-            Invalid::BlockCount(n) => write!(f, "block count {n} outside 1..=65536"),
-            Invalid::RangeCount(n) => write!(f, "range count {n} outside 1..=256"),
         }
     }
 }

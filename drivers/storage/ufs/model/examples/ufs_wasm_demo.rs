@@ -9,19 +9,19 @@
 use core::time::Duration;
 
 use scsi::Command;
-use sim::{BusAddr, DmaBuffer, Sim};
+use sim::{DMA_BASE, DmaBuffer, Sim};
 use ufs::ctrl::{Config, Controller, McqQueues};
 use ufs::quirks::QEMU_UFS;
-use ufs::{HwQueue, Queue, Quirks, Segment, TaskList, TransferList};
+use ufs::{DevCmdSlot, PciKey, Queue, Quirks, Segment, TaskList, TransferList, utmrl_bytes};
 use ufs_model::{ModelConfig, UfsModel};
 
 fn main() {
     // Legacy single-doorbell controller.
-    let sim = Sim::new(UfsModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
+    let sim = Sim::new(UfsModel::new(ModelConfig::default()), DMA_BASE);
     sim.set_tracing(false);
     let cfg = Config {
         use_mcq: false,
-        ..Config::for_pci(QEMU_UFS).expect("in ufshcd_pci_tbl")
+        ..Config::for_pci(PciKey::new(QEMU_UFS)).expect("in ufshcd_pci_tbl")
     };
     let mut ctrl = Controller::new(sim.mmio(), cfg).expect("attach");
     let lc = ctrl.list_config(8).expect("legacy doorbell");
@@ -37,11 +37,14 @@ fn main() {
         n,
         ctrl.quirks(),
         sim.mmio(),
-        sim.alloc(TaskList::<Sim<UfsModel>>::bytes(n), 1024),
+        sim.alloc(utmrl_bytes(n), 1024),
     )
     .expect("tasks");
+    let mut dev = ctrl
+        .dev_cmd_slot(sim.alloc(DevCmdSlot::<sim::SimDma<UfsModel>>::BYTES, 128))
+        .expect("dev slot");
     let info = sim
-        .run(ctrl.bring_up(&sim, &mut list, &mut tasks))
+        .run(ctrl.bring_up(&sim, &mut list, &mut dev, &mut tasks))
         .expect("bring up");
     println!(
         "UFSHCI {:#x}: device {:?} spec {:#06x}, link gear {} x{} after {:?} virtual",
@@ -81,14 +84,17 @@ fn main() {
     println!("legacy: wrote and read back 4 KiB at LBA 8: equal");
 
     // MCQ controller, two hardware queues.
-    let sim = Sim::new(UfsModel::new(ModelConfig::mcq()), BusAddr(0x1000_0000));
+    let sim = Sim::new(UfsModel::new(ModelConfig::mcq()), DMA_BASE);
     sim.set_tracing(false);
-    let mut ctrl =
-        Controller::new(sim.mmio(), Config::for_pci(QEMU_UFS).expect("in table")).expect("attach");
-    let mut qs: Vec<HwQueue<Sim<UfsModel>>> = (0..2u8)
+    let mut ctrl = Controller::new(
+        sim.mmio(),
+        Config::for_pci(PciKey::new(QEMU_UFS)).expect("in table"),
+    )
+    .expect("attach");
+    let mut qs: Vec<_> = (0..2u8)
         .map(|i| {
             let c = ctrl.mcq_queue_config(i, i * 8, 8, 8).expect("queue config");
-            HwQueue::new(
+            ufs::HwQueue::new(
                 c,
                 sim.mmio(),
                 sim.alloc(c.sq_bytes(), 1024),
@@ -102,11 +108,19 @@ fn main() {
         n,
         ctrl.quirks(),
         sim.mmio(),
-        sim.alloc(TaskList::<Sim<UfsModel>>::bytes(n), 1024),
+        sim.alloc(utmrl_bytes(n), 1024),
     )
     .expect("tasks");
-    sim.run(ctrl.bring_up(&sim, &mut McqQueues { queues: &mut qs }, &mut tasks))
-        .expect("mcq bring up");
+    let mut dev = ctrl
+        .dev_cmd_slot(sim.alloc(DevCmdSlot::<sim::SimDma<UfsModel>>::BYTES, 128))
+        .expect("dev slot");
+    sim.run(ctrl.bring_up(
+        &sim,
+        &mut McqQueues { queues: &mut qs },
+        &mut dev,
+        &mut tasks,
+    ))
+    .expect("mcq bring up");
     let back = sim.alloc(4096, 4096);
     let tag = qs[1].reserve().expect("tag");
     qs[1]

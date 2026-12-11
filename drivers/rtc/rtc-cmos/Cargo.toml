@@ -15,6 +15,7 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+rtc.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -11,8 +11,7 @@
 
 pub mod wire;
 
-use hw::wait::wait_for;
-use hw::{DmaBuffer, Hal, Segment, flags};
+use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, flags};
 
 use crate::blk::wire::{
     DISCARD_SEGMENT_LEN, DiscardSegment, ID_BYTES, OUT_HDR_LEN, OutHdr, SECTOR_SIZE, STATUS_LEN,
@@ -20,10 +19,10 @@ use crate::blk::wire::{
     WRITE_ZEROES_FLAG_UNMAP, config,
 };
 use crate::ctrl::{Controller, Timeouts};
-use crate::error::{Error, Invalid, Wait};
+use crate::error::{Fault, Invalid, Result, Wait};
 use crate::features::Features;
 use crate::pci::{Kind, Transport};
-use crate::ring::{AddError, Slot, Virtqueue};
+use crate::ring::{AddError, Slot, Virtqueue, exec_on};
 
 flags! {
     /// `VIRTIO_BLK_F_*` as a set.
@@ -191,7 +190,7 @@ impl BlkDevice {
     /// `virtblk_read_limits()` + the probe-time reads: `ctrl` has passed
     /// `features_ok`; `min_ring_size` is the smallest ring among the request
     /// queues (it caps `max_segments`).
-    pub fn probe<X: Transport>(ctrl: &Controller<X>, min_ring_size: u16) -> Result<Self, Error> {
+    pub fn identify<X: Transport>(ctrl: &Controller<X>, min_ring_size: u16) -> Result<Self> {
         let f = BlkFeatures::from(ctrl.features());
         let has = |b: BlkFeatures| f.contains(b);
         // We need to know how many segments before we allocate.
@@ -375,7 +374,7 @@ impl BlkDevice {
     }
     /// `virtblk_update_capacity()`: re-read `capacity` after a
     /// configuration change (the disk was resized).
-    pub fn update_capacity<X: Transport>(&mut self, ctrl: &Controller<X>) -> Result<u64, Error> {
+    pub fn update_capacity<X: Transport>(&mut self, ctrl: &Controller<X>) -> Result<u64> {
         self.limits.capacity = ctrl.read_config(|x| x.config_read64(config::CAPACITY))?;
         Ok(self.limits.capacity)
     }
@@ -618,9 +617,9 @@ impl<'a> Transfer<'a> {
 /// header area in `buf`, build the chain, add it. `scratch` must hold
 /// `data.len() + 2` segments.
 #[inline]
-pub fn submit<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
+pub fn submit<B: Barrier + ?Sized, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
     vq: &mut Q,
-    hal: &H,
+    hal: &B,
     xfer: &Transfer<'_>,
     area: &ReqBuf,
     buf: &mut D,
@@ -637,7 +636,7 @@ pub fn submit<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
 /// used entry with `token` (bounded by `Timeouts::request`), decode the
 /// status. The queue must carry nothing else; the data may have up to 32
 /// segments. Returns the used length.
-pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+pub async fn exec<H, D, T, Q>(
     hal: &H,
     vq: &mut Q,
     xfer: &Transfer<'_>,
@@ -645,33 +644,22 @@ pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
     buf: &mut D,
     token: T,
     timeouts: &Timeouts,
-) -> Result<u32, Error> {
-    let mut scratch = [Segment::default(); 34];
-    match submit(vq, hal, xfer, area, buf, token, &mut scratch) {
-        Ok(_) => {}
-        Err(AddError::Full { .. }) => return Err(Error::QueueUnavailable { index: vq.index() }),
-        Err(AddError::Invalid(i)) => return Err(i.into()),
-        Err(AddError::Broken(f)) => return Err(f.into()),
+) -> Result<u32>
+where
+    H: Sleep + Barrier + Diag + ?Sized,
+    D: DmaBuffer,
+    T: Copy + PartialEq,
+    Q: Virtqueue<T>,
+{
+    {
+        // Scoped so the scratch is not part of the future.
+        let mut scratch = [Segment::default(); 34];
+        submit(vq, hal, xfer, area, buf, token, &mut scratch)?;
     }
-    vq.kick(hal);
-    let r = wait_for(hal, timeouts.request, timeouts.request_poll, || {
-        if let Some(f) = vq.fault() {
-            return Some(Err(Error::QueueBroken(f)));
-        }
-        match vq.poll_used(hal) {
-            Some(u) if u.token == token => Some(Ok(u.len)),
-            _ => None,
-        }
-    })
-    .await;
-    let len = match r {
-        Ok(Ok(len)) => len,
-        Ok(Err(e)) => return Err(e),
-        Err(t) => return Err(Error::timed_out(Wait::Request, t)),
-    };
+    let used = exec_on(hal, vq, token, Wait::Request, timeouts.request).await?;
     match area.status(buf) {
-        Status::Ok => Ok(len),
-        s => Err(Error::Blk(s)),
+        Status::Ok => Ok(used.len),
+        s => Err(Fault::Blk(s).into()),
     }
 }
 

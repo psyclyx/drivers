@@ -6,9 +6,9 @@
 //! Everything here is a pure function of register bytes; the control path
 //! in [`crate::ctrl`] only sequences the accesses.
 
-use super::bcd::{bcd2bin, bin2bcd};
 use crate::error::Invalid;
 use crate::regs::{RTC_24H, RTC_ALARM_DONT_CARE, RTC_DM_BINARY};
+use rtc::bcd::{bcd2bin, bin2bcd};
 
 /// How the chip's time bytes are encoded, from `RTC_CONTROL`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -83,47 +83,52 @@ impl Encoding {
     }
 }
 
-/// `tm_year` from the `RTC_YEAR` byte and the century byte, as
+/// The year from the `RTC_YEAR` byte and the century byte, as
 /// `mc146818_get_time` combines them: both decoded, `year += (century -
-/// 19) * 100` when the century reads above 19, then `year <= 69` means
-/// 2000..2069 ("Account for differences between how the RTC uses the
-/// values and how they are defined in a struct rtc_time").
+/// 19) * 100` when the century reads above 19, then a two-digit year of
+/// 69 or less is 2000..2069 ("Account for differences between how the RTC
+/// uses the values and how they are defined in a struct rtc_time"). The
+/// result is the full year, 1970..=2225.
 #[must_use]
-pub const fn year_from_registers(year_raw: u8, century_raw: Option<u8>, enc: Encoding) -> u16 {
-    let mut year = enc.decode(year_raw) as u16;
+pub const fn year_from_registers(year_raw: u8, century_raw: Option<u8>, enc: Encoding) -> i32 {
+    // Linux works in `tm_year` (years since 1900) here.
+    let mut tm_year = enc.decode(year_raw) as i32;
     if let Some(c) = century_raw {
-        let c = enc.decode(c) as u16;
+        let c = enc.decode(c) as i32;
         if c > 19 {
-            year += (c - 19) * 100;
+            tm_year += (c - 19) * 100;
         }
     }
-    if year <= 69 {
-        year += 100;
+    if tm_year <= 69 {
+        tm_year += 100;
     }
-    year
+    tm_year + 1900
 }
 
-/// The binary `RTC_YEAR` and century values for a `tm_year`, as
+/// The binary `RTC_YEAR` and century values for a full `year`, as
 /// `mc146818_set_time` splits them: with a century register `century =
-/// (yrs + 1900) / 100; yrs %= 100`; without, two digits only, so
-/// `tm_year > 169` is `-EINVAL` and 100..=169 drops the hundred.
-pub const fn year_to_registers(tm_year: u16, has_century: bool) -> Result<(u8, u8), Invalid> {
-    if tm_year > 255 {
-        return Err(Invalid::Year(tm_year));
+/// year / 100; yrs = year % 100`; without, two digits only, so a year
+/// after 2069 is `-EINVAL` and 2000..=2069 drops the hundred. Years
+/// outside 1900..=2155 (`tm_year` 0..=255) are `-EINVAL` too.
+pub const fn year_to_registers(year: i32, has_century: bool) -> Result<(u8, u8), Invalid> {
+    let tm_year = year - 1900;
+    if tm_year < 0 || tm_year > 255 {
+        return Err(Invalid::Year(year));
     }
     let mut yrs = tm_year;
     let mut century = 0;
     if has_century {
-        century = (yrs + 1900) / 100;
+        century = year / 100;
         yrs %= 100;
     }
     if yrs > 169 {
-        return Err(Invalid::Year(tm_year));
+        return Err(Invalid::Year(year));
     }
     if yrs >= 100 {
         yrs -= 100;
     }
-    Ok((yrs as u8, century as u8))
+    // Both in 0..=99 here: `tm_year` is 0..=255 and `year` 1900..=2155.
+    Ok((yrs.cast_unsigned() as u8, century.cast_unsigned() as u8))
 }
 
 /// An alarm field: a value, or "don't care" (match every value; Linux's
@@ -142,9 +147,9 @@ pub struct AlarmTime {
     /// Hour.
     pub hour: AlarmField,
     /// Day of month (enhanced alarms only).
-    pub mday: AlarmField,
-    /// Month 0..=11 (enhanced alarms only).
-    pub mon: AlarmField,
+    pub day: AlarmField,
+    /// Month 1..=12 (enhanced alarms only).
+    pub month: AlarmField,
 }
 
 /// Which alarm byte is being decoded or encoded.
@@ -168,7 +173,7 @@ pub enum AlarmKind {
 /// ("ignore upper bits on readback per ACPI spec") and 0 is "don't care"
 /// for day and month. Binary (not Linux's case, see
 /// [`Encoding::bcd`]): the chip's own rule, both MSBs set is "don't
-/// care". Months are returned 0-based.
+/// care". Months are 1..=12, as the chip stores them.
 #[must_use]
 pub const fn decode_alarm_field(raw: u8, kind: AlarmKind, enc: Encoding) -> AlarmField {
     match kind {
@@ -189,14 +194,14 @@ pub const fn decode_alarm_field(raw: u8, kind: AlarmKind, enc: Encoding) -> Alar
             }
             if enc.bcd {
                 if raw <= 0x12 {
-                    Some(bcd2bin(raw).wrapping_sub(1))
+                    Some(bcd2bin(raw))
                 } else {
                     None
                 }
             } else if raw & RTC_ALARM_DONT_CARE == RTC_ALARM_DONT_CARE {
                 None
             } else {
-                Some(raw.wrapping_sub(1))
+                Some(raw)
             }
         }
         _ => {
@@ -307,17 +312,18 @@ mod tests {
 
     #[test]
     fn year_rules() {
-        assert_eq!(year_from_registers(0x24, Some(0x20), BCD24), 124);
-        assert_eq!(year_from_registers(0x99, Some(0x19), BCD24), 99);
-        assert_eq!(year_from_registers(0x05, None, BCD24), 105);
-        assert_eq!(year_from_registers(0x70, None, BCD24), 70);
-        assert_eq!(year_from_registers(0x69, Some(0x21), BCD24), 269);
-        assert_eq!(year_to_registers(124, true), Ok((24, 20)));
-        assert_eq!(year_to_registers(124, false), Ok((24, 0)));
-        assert_eq!(year_to_registers(99, false), Ok((99, 0)));
-        assert_eq!(year_to_registers(170, false), Err(Invalid::Year(170)));
-        assert_eq!(year_to_registers(256, true), Err(Invalid::Year(256)));
-        assert_eq!(year_to_registers(255, true), Ok((55, 21)));
+        assert_eq!(year_from_registers(0x24, Some(0x20), BCD24), 2024);
+        assert_eq!(year_from_registers(0x99, Some(0x19), BCD24), 1999);
+        assert_eq!(year_from_registers(0x05, None, BCD24), 2005);
+        assert_eq!(year_from_registers(0x70, None, BCD24), 1970);
+        assert_eq!(year_from_registers(0x69, Some(0x21), BCD24), 2169);
+        assert_eq!(year_to_registers(2024, true), Ok((24, 20)));
+        assert_eq!(year_to_registers(2024, false), Ok((24, 0)));
+        assert_eq!(year_to_registers(1999, false), Ok((99, 0)));
+        assert_eq!(year_to_registers(2070, false), Err(Invalid::Year(2070)));
+        assert_eq!(year_to_registers(2156, true), Err(Invalid::Year(2156)));
+        assert_eq!(year_to_registers(1899, true), Err(Invalid::Year(1899)));
+        assert_eq!(year_to_registers(2155, true), Ok((55, 21)));
     }
 
     #[test]
@@ -332,12 +338,12 @@ mod tests {
             Some(31)
         );
         assert_eq!(decode_alarm_field(0x00, AlarmKind::Mday, BCD24), None);
-        assert_eq!(decode_alarm_field(0x12, AlarmKind::Mon, BCD24), Some(11));
+        assert_eq!(decode_alarm_field(0x12, AlarmKind::Mon, BCD24), Some(12));
         assert_eq!(decode_alarm_field(0x13, AlarmKind::Mon, BCD24), None);
         assert_eq!(decode_alarm_field(0, AlarmKind::Mon, BCD24), None);
         assert_eq!(decode_alarm_field(0xff, AlarmKind::Sec, BIN12), None);
         assert_eq!(decode_alarm_field(59, AlarmKind::Sec, BIN12), Some(59));
-        assert_eq!(decode_alarm_field(3, AlarmKind::Mon, BIN12), Some(2));
+        assert_eq!(decode_alarm_field(3, AlarmKind::Mon, BIN12), Some(3));
         assert_eq!(encode_alarm_field(59, AlarmKind::Sec, BCD24), 0x59);
         assert_eq!(encode_alarm_field(60, AlarmKind::Sec, BCD24), 0xff);
         assert_eq!(encode_alarm_field(24, AlarmKind::Hour, BCD24), 0xff);
@@ -371,9 +377,9 @@ mod tests {
         }
 
         #[test]
-        fn year_roundtrip(y in 70u16..=255, c: bool) {
+        fn year_roundtrip(y in 1970i32..=2155, c: bool) {
             let enc = Encoding { bcd: true, h24: true };
-            if !c && y > 169 {
+            if !c && y > 2069 {
                 // mc146818_set_time: "if (yrs > 169) return -EINVAL".
                 prop_assert_eq!(year_to_registers(y, c), Err(Invalid::Year(y)));
                 return Ok(());
@@ -385,7 +391,7 @@ mod tests {
             } else {
                 // Two digits: the century is recovered by the <= 69 rule only.
                 prop_assert_eq!(back % 100, y % 100);
-                prop_assert_eq!(back, if y % 100 <= 69 { y % 100 + 100 } else { y % 100 });
+                prop_assert_eq!(back, if y % 100 <= 69 { 2000 + y % 100 } else { 1900 + y % 100 });
             }
         }
 
@@ -407,7 +413,7 @@ mod tests {
                 prop_assert_eq!(decode_alarm_field(encode_alarm_field(v, AlarmKind::Mday, enc), AlarmKind::Mday, enc), Some(v));
             }
             if (1..=12).contains(&v) {
-                prop_assert_eq!(decode_alarm_field(encode_alarm_field(v, AlarmKind::Mon, enc), AlarmKind::Mon, enc), Some(v - 1));
+                prop_assert_eq!(decode_alarm_field(encode_alarm_field(v, AlarmKind::Mon, enc), AlarmKind::Mon, enc), Some(v));
             }
         }
     }

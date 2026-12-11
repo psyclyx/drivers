@@ -25,63 +25,30 @@
 //! registers 0..32 (`PHY_REG()`), with register bits above 5 moved to bit
 //! 21 for the wakeup page (`BM_PHY_REG()`); see [`PhyReg`].
 
-use hw::{Hal, log};
+use hw::{Diag, Mmio, Sleep, log};
 
 use crate::ctx::Hw;
-use crate::error::{Error, Invalid, Wait};
+use crate::error::{Error, Fault, Invalid, Step, Unsupported, Wait};
 use crate::quirks::{MacType, PhyType};
-use crate::regs::{
-    CTRL, Ctrl, FWSM, Fwsm, KMRNCTRLSTA, Kmrn, MANC, MDIC, MDIC_OP_READ, MDIC_OP_WRITE, Manc, Mdic,
-};
+use crate::regs::{CTRL, Ctrl, FWSM, Fwsm, KMRNCTRLSTA, Kmrn, MANC, MDIC, Manc, Mdic};
 use crate::sem::Semaphore;
 
-/// Standard MII registers and bits (`include/uapi/linux/mii.h`).
+/// Standard MII registers and bits (`include/uapi/linux/mii.h`): the bits
+/// are `eth::mii`'s; the register numbers are widened to the `u32` PHY
+/// offsets this driver's paging schemes take.
 pub mod mii {
     #![allow(missing_docs)]
-    pub const BMCR: u32 = 0x00;
-    pub const BMSR: u32 = 0x01;
-    pub const PHYSID1: u32 = 0x02;
-    pub const PHYSID2: u32 = 0x03;
-    pub const ADVERTISE: u32 = 0x04;
-    pub const LPA: u32 = 0x05;
-    pub const EXPANSION: u32 = 0x06;
-    pub const CTRL1000: u32 = 0x09;
-    pub const STAT1000: u32 = 0x0a;
-    pub const ESTATUS: u32 = 0x0f;
-
-    pub const BMCR_RESET: u16 = 0x8000;
-    pub const BMCR_LOOPBACK: u16 = 0x4000;
-    pub const BMCR_SPEED100: u16 = 0x2000;
-    pub const BMCR_ANENABLE: u16 = 0x1000;
-    pub const BMCR_PDOWN: u16 = 0x0800;
-    pub const BMCR_ISOLATE: u16 = 0x0400;
-    pub const BMCR_ANRESTART: u16 = 0x0200;
-    pub const BMCR_FULLDPLX: u16 = 0x0100;
-    pub const BMCR_SPEED1000: u16 = 0x0040;
-
-    pub const BMSR_LSTATUS: u16 = 0x0004;
-    pub const BMSR_ANEGCOMPLETE: u16 = 0x0020;
-
-    pub const ADVERTISE_10HALF: u16 = 0x0020;
-    pub const ADVERTISE_10FULL: u16 = 0x0040;
-    pub const ADVERTISE_100HALF: u16 = 0x0080;
-    pub const ADVERTISE_100FULL: u16 = 0x0100;
-    pub const ADVERTISE_PAUSE_CAP: u16 = 0x0400;
-    pub const ADVERTISE_PAUSE_ASYM: u16 = 0x0800;
-    pub const LPA_10HALF: u16 = 0x0020;
-    pub const LPA_10FULL: u16 = 0x0040;
-    pub const LPA_100HALF: u16 = 0x0080;
-    pub const LPA_100FULL: u16 = 0x0100;
-    pub const LPA_PAUSE_CAP: u16 = 0x0400;
-    pub const LPA_PAUSE_ASYM: u16 = 0x0800;
-    pub const EXPANSION_NWAY: u16 = 0x0001;
-
-    pub const ADVERTISE_1000FULL: u16 = 0x0200;
-    pub const ADVERTISE_1000HALF: u16 = 0x0100;
-    pub const CTL1000_AS_MASTER: u16 = 0x0800;
-    pub const CTL1000_ENABLE_MASTER: u16 = 0x1000;
-    pub const LPA_1000LOCALRXOK: u16 = 0x2000;
-    pub const LPA_1000REMRXOK: u16 = 0x1000;
+    pub use eth::mii::*;
+    pub const BMCR: u32 = MII_BMCR as u32;
+    pub const BMSR: u32 = MII_BMSR as u32;
+    pub const PHYSID1: u32 = MII_PHYSID1 as u32;
+    pub const PHYSID2: u32 = MII_PHYSID2 as u32;
+    pub const ADVERTISE: u32 = MII_ADVERTISE as u32;
+    pub const LPA: u32 = MII_LPA as u32;
+    pub const EXPANSION: u32 = MII_EXPANSION as u32;
+    pub const CTRL1000: u32 = MII_CTRL1000 as u32;
+    pub const STAT1000: u32 = MII_STAT1000 as u32;
+    pub const ESTATUS: u32 = MII_ESTATUS as u32;
 }
 
 /// e1000 `ADVERTISE_*` speed/duplex bits (`defines.h`), the driver's own
@@ -532,16 +499,8 @@ impl Phy {
     /// access and reset-block schemes.
     #[must_use]
     pub const fn new(mac: MacType) -> Self {
-        let (kind, access, reset_block) = match mac {
-            MacType::I82571 | MacType::I82572 => (PhyType::Igp2, Access::Igp, ResetBlock::Manc),
-            MacType::I82573 => (PhyType::M88, Access::M88, ResetBlock::Manc),
-            MacType::I82574 | MacType::I82583 => (PhyType::Bm, Access::Bm2, ResetBlock::Manc),
-            MacType::I80003es2lan => (PhyType::Gg82563, Access::Igp, ResetBlock::Manc),
-            MacType::Ich8lan | MacType::Ich9lan | MacType::Ich10lan => {
-                (PhyType::Unknown, Access::Igp, ResetBlock::FwsmRspciphy)
-            }
-            _ => (PhyType::Unknown, Access::Hv, ResetBlock::FwsmRspciphy),
-        };
+        let chip = crate::chip::Chip::of(mac);
+        let (kind, access, reset_block) = (chip.phy, chip.phy_access, chip.reset_block);
         Self {
             kind,
             id: 0,
@@ -557,12 +516,8 @@ impl Phy {
             disable_polarity_correction: false,
             ms_type: MasterSlave::HwDefault,
             original_ms_type: MasterSlave::HwDefault,
-            retry_count: if matches!(mac, MacType::PchMtp | MacType::PchPtp) {
-                2
-            } else {
-                0
-            },
-            retry_enabled: matches!(mac, MacType::PchMtp | MacType::PchPtp),
+            retry_count: chip.mdic_retries,
+            retry_enabled: chip.mdic_retries != 0,
             speed_downgraded: false,
             cable_polarity: Polarity::Undefined,
             polarity_correction: false,
@@ -624,9 +579,9 @@ impl Phy {
     /// One MDI transaction with the `READY` poll and the three checks Linux
     /// makes (`READY` set, `ERROR` clear, returned register == requested),
     /// retried `retry_count` times when retries are enabled.
-    async fn mdic<H: Hal>(
+    async fn mdic<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         reg: u8,
         write: Option<u16>,
     ) -> Result<u16, Error> {
@@ -638,39 +593,38 @@ impl Phy {
         };
         let mut attempt = 0;
         loop {
-            let mut cmd = Mdic(0)
-                .with(Mdic::REG, u32::from(reg))
-                .with(Mdic::PHY, u32::from(self.addr));
-            cmd = match write {
-                Some(v) => cmd
-                    .with(Mdic::OP, MDIC_OP_WRITE)
-                    .with(Mdic::DATA, u32::from(v)),
-                None => cmd.with(Mdic::OP, MDIC_OP_READ),
+            // The command encoding is the family's; the retry, offset check
+            // and 82579 gap around it are e1000e's.
+            let cmd = match write {
+                Some(v) => intel_eth::mdic::write_command(self.addr, u32::from(reg), v),
+                None => intel_eth::mdic::read_command(self.addr, u32::from(reg)),
             };
             hw.write(MDIC, cmd);
             // Poll the ready bit to see if the MDI transaction completed.
-            let ready = hw
-                .wait_bit(
-                    Wait::MdicReady,
-                    MDIC,
-                    Mdic::READY,
-                    true,
-                    t.mdic_ready,
-                    t.mdic_poll,
-                )
-                .await;
+            let ready = hw::wait::bit(
+                hw.hal,
+                Wait::MdicReady,
+                hw.regs,
+                MDIC,
+                Mdic::READY,
+                true,
+                t.mdic_ready,
+            )
+            .await;
             // "Allow some time after each MDIC transaction to avoid reading
             // duplicate data in the next MDIC transaction."
             if self.mac == MacType::Pch2lan {
                 hw.sleep(t.mdic_pch2lan_gap).await;
             }
             let outcome = match ready {
-                Err(e) => Err(e),
-                Ok(m) if m.is_set(Mdic::ERROR) => Err(Error::MdicError { reg }),
-                Ok(m) if m.get(Mdic::REG) != u32::from(reg) => Err(Error::MdicOffsetMismatch {
-                    requested: reg,
-                    returned: m.get(Mdic::REG) as u8,
-                }),
+                Err(e) => Err(Error::from(e)),
+                Ok(m) if m.is_set(Mdic::ERROR) => Err(Error::Device(Fault::Mdi { reg })),
+                Ok(m) if m.get(Mdic::REG) != u32::from(reg) => {
+                    Err(Error::Device(Fault::MdicOffset {
+                        requested: reg,
+                        returned: m.get(Mdic::REG) as u8,
+                    }))
+                }
                 Ok(m) => Ok(m.get(Mdic::DATA) as u16),
             };
             match outcome {
@@ -687,7 +641,11 @@ impl Phy {
 
     /// `e1000e_read_phy_reg_mdic()`: read register `reg` (0..32) at the
     /// current PHY address. No semaphore, no paging.
-    pub async fn mdic_read<H: Hal>(&self, hw: &Hw<'_, H>, reg: u32) -> Result<u16, Error> {
+    pub async fn mdic_read<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        reg: u32,
+    ) -> Result<u16, Error> {
         if reg > reg::MAX_PHY_REG_ADDRESS {
             return Err(Invalid::PhyRegister(reg).into());
         }
@@ -695,9 +653,9 @@ impl Phy {
     }
 
     /// `e1000e_write_phy_reg_mdic()`.
-    pub async fn mdic_write<H: Hal>(
+    pub async fn mdic_write<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         reg: u32,
         data: u16,
     ) -> Result<(), Error> {
@@ -709,9 +667,9 @@ impl Phy {
 
     /// `e1000_set_page_igp()`: select `page` (already shifted left by 5)
     /// through register 31 on PHY address 1.
-    pub async fn set_page_igp<H: Hal>(
+    pub async fn set_page_igp<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         page_shifted: u16,
     ) -> Result<(), Error> {
         self.addr = 1;
@@ -724,9 +682,9 @@ impl Phy {
     // ------------------------------------------------------------------
 
     /// Read with the semaphore already held (`*_locked`).
-    pub async fn read_locked<H: Hal>(
+    pub async fn read_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: impl Into<PhyReg>,
     ) -> Result<u16, Error> {
         let offset = offset.into();
@@ -740,9 +698,9 @@ impl Phy {
     }
 
     /// Write with the semaphore already held.
-    pub async fn write_locked<H: Hal>(
+    pub async fn write_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: impl Into<PhyReg>,
         data: u16,
     ) -> Result<(), Error> {
@@ -764,18 +722,18 @@ impl Phy {
 
     /// HV read with the semaphore held *and* the page already set
     /// (`e1000_read_phy_reg_page_hv()`).
-    pub async fn read_page_hv<H: Hal>(
+    pub async fn read_page_hv<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: PhyReg,
     ) -> Result<u16, Error> {
         self.hv_locked(hw, offset, None, true).await
     }
     /// HV write with the semaphore held and the page already set
     /// (`e1000_write_phy_reg_page_hv()`).
-    pub async fn write_page_hv<H: Hal>(
+    pub async fn write_page_hv<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: PhyReg,
         data: u16,
     ) -> Result<(), Error> {
@@ -785,9 +743,9 @@ impl Phy {
     }
 
     /// `__e1000e_read_phy_reg_igp()` / `__e1000e_write_phy_reg_igp()`.
-    async fn igp_locked<H: Hal>(
+    async fn igp_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: PhyReg,
         write: Option<u16>,
     ) -> Result<u16, Error> {
@@ -813,9 +771,9 @@ impl Phy {
     }
 
     /// `e1000e_read_phy_reg_bm()` / `e1000e_write_phy_reg_bm()`.
-    async fn bm_locked<H: Hal>(
+    async fn bm_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: PhyReg,
         write: Option<u16>,
     ) -> Result<u16, Error> {
@@ -842,9 +800,9 @@ impl Phy {
     }
 
     /// `e1000e_read_phy_reg_bm2()` / `e1000e_write_phy_reg_bm2()`.
-    async fn bm2_locked<H: Hal>(
+    async fn bm2_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: PhyReg,
         write: Option<u16>,
     ) -> Result<u16, Error> {
@@ -874,9 +832,9 @@ impl Phy {
     }
 
     /// `__e1000_read_phy_reg_hv()` / `__e1000_write_phy_reg_hv()`.
-    async fn hv_locked<H: Hal>(
+    async fn hv_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: PhyReg,
         write: Option<u16>,
         page_set: bool,
@@ -921,9 +879,9 @@ impl Phy {
 
     /// `e1000_access_phy_debug_regs_hv()`: vendor-specific high registers
     /// through an address port and a data port on PHY address 2.
-    async fn access_debug_regs_hv<H: Hal>(
+    async fn access_debug_regs_hv<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: PhyReg,
         write: Option<u16>,
     ) -> Result<u16, Error> {
@@ -946,9 +904,9 @@ impl Phy {
     /// `e1000_enable_phy_wakeup_reg_access_bm()`: select page 769, set
     /// 769.17.2 (and clear ME/host wakeup), select page 800. Returns the
     /// original 769.17 to restore.
-    pub async fn enable_wakeup_reg_access_bm<H: Hal>(
+    pub async fn enable_wakeup_reg_access_bm<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
     ) -> Result<u16, Error> {
         self.addr = 1;
         self.set_page_igp(hw, reg::BM_PORT_CTRL_PAGE << 5).await?;
@@ -963,9 +921,9 @@ impl Phy {
     }
 
     /// `e1000_disable_phy_wakeup_reg_access_bm()`: restore 769.17.
-    pub async fn disable_wakeup_reg_access_bm<H: Hal>(
+    pub async fn disable_wakeup_reg_access_bm<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         orig: u16,
     ) -> Result<(), Error> {
         self.set_page_igp(hw, reg::BM_PORT_CTRL_PAGE << 5).await?;
@@ -975,9 +933,9 @@ impl Phy {
     /// `e1000_access_phy_wakeup_reg_bm()`: the five-step wakeup register
     /// protocol (enable, address opcode 0x11, data opcode 0x12, disable).
     /// With `page_set` the caller has already enabled access.
-    pub async fn access_wakeup_reg_bm<H: Hal>(
+    pub async fn access_wakeup_reg_bm<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: PhyReg,
         write: Option<u16>,
         page_set: bool,
@@ -1010,9 +968,9 @@ impl Phy {
     // ------------------------------------------------------------------
 
     /// `e1e_rphy()`: acquire the PHY semaphore, read, release.
-    pub async fn read<H: Hal>(
+    pub async fn read<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: impl Into<PhyReg>,
     ) -> Result<u16, Error> {
@@ -1023,9 +981,9 @@ impl Phy {
     }
 
     /// `e1e_wphy()`: acquire, write, release.
-    pub async fn write<H: Hal>(
+    pub async fn write<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: impl Into<PhyReg>,
         data: u16,
@@ -1037,9 +995,9 @@ impl Phy {
     }
 
     /// Read-modify-write under one acquire.
-    pub async fn modify<H: Hal>(
+    pub async fn modify<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: impl Into<PhyReg>,
         f: impl FnOnce(u16) -> u16,
@@ -1060,9 +1018,9 @@ impl Phy {
     // ------------------------------------------------------------------
 
     /// `__e1000_read_kmrn_reg(locked = true)`.
-    pub async fn read_kmrn_locked<H: Hal>(
+    pub async fn read_kmrn_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: u32,
     ) -> Result<u16, Error> {
         hw.write(
@@ -1074,9 +1032,9 @@ impl Phy {
         Ok(hw.read(KMRNCTRLSTA).get(Kmrn::DATA) as u16)
     }
     /// `__e1000_write_kmrn_reg(locked = true)`.
-    pub async fn write_kmrn_locked<H: Hal>(
+    pub async fn write_kmrn_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         offset: u32,
         data: u16,
     ) -> Result<(), Error> {
@@ -1091,9 +1049,9 @@ impl Phy {
         Ok(())
     }
     /// `e1000e_read_kmrn_reg()`.
-    pub async fn read_kmrn<H: Hal>(
+    pub async fn read_kmrn<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u32,
     ) -> Result<u16, Error> {
@@ -1103,9 +1061,9 @@ impl Phy {
         r
     }
     /// `e1000e_write_kmrn_reg()`.
-    pub async fn write_kmrn<H: Hal>(
+    pub async fn write_kmrn<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         offset: u32,
         data: u16,
@@ -1122,12 +1080,12 @@ impl Phy {
 
     /// `e1000e_get_phy_id()`: read `PHYSID1`/`PHYSID2` (twice if the first
     /// result is 0 or all ones), record `id` and `revision`.
-    pub async fn get_id<H: Hal>(
+    pub async fn get_id<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<u32, Error> {
-        for _ in 0..2 {
+        for _ in 0..hw.retries.phy_id {
             let hi = self.read(hw, sem, mii::PHYSID1).await?;
             hw.sleep(hw.t.phy_id_gap).await;
             let lo = self.read(hw, sem, mii::PHYSID2).await?;
@@ -1142,7 +1100,10 @@ impl Phy {
 
     /// `e1000e_get_phy_id()` with the semaphore already held
     /// (`e1000_phy_is_accessible_pchlan()` uses the locked reads).
-    pub async fn get_id_locked<H: Hal>(&mut self, hw: &Hw<'_, H>) -> Result<u32, Error> {
+    pub async fn get_id_locked<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &mut self,
+        hw: &Hw<'_, H, M>,
+    ) -> Result<u32, Error> {
         let hi = self.read_locked(hw, mii::PHYSID1).await?;
         let lo = self.read_locked(hw, mii::PHYSID2).await?;
         self.id = (u32::from(hi) << 16) | (u32::from(lo) & id::REVISION_MASK);
@@ -1152,31 +1113,31 @@ impl Phy {
 
     /// `e1000e_determine_phy_address()`: try every MDIO address until the
     /// id decodes to a known type.
-    pub async fn determine_address<H: Hal>(
+    pub async fn determine_address<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         for addr in 0..reg::MAX_PHY_ADDR {
             self.addr = addr;
-            for _ in 0..10 {
-                let _ = self.get_id(hw, sem).await;
+            for _ in 0..hw.retries.phy_address {
+                hw::ignore(hw.hal, Step::PhyId, self.get_id(hw, sem).await);
                 if Self::type_from_id(self.id) != PhyType::Unknown {
                     return Ok(());
                 }
                 hw.sleep(hw.t.phy_addr_probe_gap).await;
             }
         }
-        Err(Error::UnknownPhy { id: self.id })
+        Err(Error::Device(Fault::UnknownPhy { id: self.id }))
     }
 
     /// `e1000e_phy_has_link_generic()`: poll `BMSR.LSTATUS` up to
     /// `iterations` times, `interval` apart, reading twice each time
     /// because the link bit is sticky. Returns whether link was seen; a
     /// read failure on the first read is retried after one interval.
-    pub async fn has_link<H: Hal>(
+    pub async fn has_link<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         iterations: u32,
         interval: core::time::Duration,
@@ -1197,18 +1158,22 @@ impl Phy {
     }
 
     /// `phy.ops.check_reset_block`: is firmware blocking PHY reset?
-    pub async fn check_reset_block<H: Hal>(&self, hw: &Hw<'_, H>) -> bool {
+    pub async fn check_reset_block<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+    ) -> bool {
         match self.reset_block {
             ResetBlock::Manc => hw.read(MANC).is_set(Manc::BLK_PHY_RST_ON_IDE),
             ResetBlock::FwsmRspciphy => {
                 let t = hw.t;
-                hw.wait_bit(
+                hw::wait::bit(
+                    hw.hal,
                     Wait::ResetBlock,
+                    hw.regs,
                     FWSM,
                     Fwsm::RSPCIPHY,
                     true,
                     t.reset_block,
-                    t.reset_block_poll,
                 )
                 .await
                 .is_err()
@@ -1219,9 +1184,9 @@ impl Phy {
     /// `e1000e_phy_hw_reset_generic()`: unless blocked, pulse `CTRL.PHY_RST`
     /// under the semaphore, then wait for configuration per `cfg_done`.
     /// Returns `Ok(false)` if the reset was blocked (Linux returns 0 too).
-    pub async fn hw_reset_generic<H: Hal>(
+    pub async fn hw_reset_generic<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         cfg_done: CfgDone,
         port_b: bool,
@@ -1243,9 +1208,9 @@ impl Phy {
     }
 
     /// `phy.ops.get_cfg_done`.
-    pub async fn get_cfg_done<H: Hal>(
+    pub async fn get_cfg_done<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         cfg_done: CfgDone,
         port_b: bool,
@@ -1255,27 +1220,27 @@ impl Phy {
                 hw.sleep(hw.t.phy_cfg_done_generic).await;
                 Ok(())
             }
-            CfgDone::Eemngctl => crate::i82571::get_cfg_done_82571(hw, port_b).await,
-            CfgDone::Ich8lan => crate::ich8lan::get_cfg_done_ich8lan(hw, self, sem).await,
+            CfgDone::Eemngctl => crate::lan::wait_cfg_done(hw, port_b).await,
+            CfgDone::Ich8lan => crate::pch::wait_cfg_done(hw, self, sem).await,
         }
     }
 
     /// `e1000e_phy_sw_reset()`: set `BMCR.RESET`.
-    pub async fn sw_reset<H: Hal>(
+    pub async fn sw_reset<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         self.modify(hw, sem, mii::BMCR, |c| c | mii::BMCR_RESET)
             .await?;
-        hw.sleep(core::time::Duration::from_micros(1)).await;
+        hw.sleep(hw.t.phy_sw_reset_settle).await;
         Ok(())
     }
 
     /// `e1000e_phy_reset_dsp()`.
-    pub async fn reset_dsp<H: Hal>(
+    pub async fn reset_dsp<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         self.write(hw, sem, reg::M88E1000_PHY_GEN_CONTROL, 0xC1)
@@ -1284,18 +1249,18 @@ impl Phy {
     }
 
     /// `e1000_power_up_phy_copper()`: clear `BMCR.PDOWN`.
-    pub async fn power_up<H: Hal>(
+    pub async fn power_up<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         self.modify(hw, sem, mii::BMCR, |c| c & !mii::BMCR_PDOWN)
             .await
     }
     /// `e1000_power_down_phy_copper()`: set `BMCR.PDOWN`.
-    pub async fn power_down<H: Hal>(
+    pub async fn power_down<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         self.modify(hw, sem, mii::BMCR, |c| c | mii::BMCR_PDOWN)
@@ -1309,9 +1274,9 @@ impl Phy {
     // ------------------------------------------------------------------
 
     /// `e1000_set_master_slave_mode()`.
-    pub async fn set_master_slave_mode<H: Hal>(
+    pub async fn set_master_slave_mode<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         let mut v = self.read(hw, sem, mii::CTRL1000).await?;
@@ -1339,9 +1304,9 @@ impl Phy {
     /// `e1000e_copper_link_setup_m88()`: CRS on Tx, MDI/MDI-X, polarity,
     /// BM downshift, TX_CLK for old M88 revisions, the two magic register
     /// writes for BM R2, then commit.
-    pub async fn copper_link_setup_m88<H: Hal>(
+    pub async fn copper_link_setup_m88<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         let mut pscr = self.read(hw, sem, reg::M88E1000_PHY_SPEC_CTRL).await?;
@@ -1426,9 +1391,9 @@ impl Phy {
     /// that need the MAC: MDI/MDI-X and master/slave. The caller
     /// ([`crate::mac::Mac::setup_copper_link`]) does the reset, the 100 ms
     /// settle and `set_d0_lplu_state(false)` first.
-    pub async fn copper_link_setup_igp<H: Hal>(
+    pub async fn copper_link_setup_igp<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         autoneg: bool,
     ) -> Result<(), Error> {
@@ -1460,9 +1425,9 @@ impl Phy {
 
     /// `e1000_copper_link_setup_82577()`: CRS on Tx, downshift, MDI/MDI-X,
     /// master/slave.
-    pub async fn copper_link_setup_82577<H: Hal>(
+    pub async fn copper_link_setup_82577<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         self.modify(hw, sem, reg::I82577_CFG_REG, |v| {
@@ -1485,9 +1450,9 @@ impl Phy {
     /// `e1000_phy_setup_autoneg()`: program `ADVERTISE` and `CTRL1000` from
     /// `autoneg_advertised` and the flow control mode. Returns the
     /// advertisement word written (for tests and the flow control resolver).
-    pub async fn setup_autoneg<H: Hal>(
+    pub async fn setup_autoneg<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         fc: crate::mac::FcMode,
     ) -> Result<u16, Error> {
@@ -1507,7 +1472,7 @@ impl Phy {
         if self.autoneg_advertised & adv::ADVERTISE_1000_FULL != 0 {
             ctrl1000 |= mii::ADVERTISE_1000FULL;
         }
-        mii_adv = apply_fc_to_advertisement(mii_adv, fc)?;
+        mii_adv = apply_fc_to_advertisement(mii_adv, fc);
         self.write(hw, sem, mii::ADVERTISE, mii_adv).await?;
         if self.autoneg_mask & adv::ADVERTISE_1000_FULL != 0 {
             self.write(hw, sem, mii::CTRL1000, ctrl1000).await?;
@@ -1518,9 +1483,9 @@ impl Phy {
     /// `e1000_copper_link_autoneg()`: bound the advertisement, program it,
     /// restart autoneg; optionally wait for completion
     /// (`autoneg_wait_to_complete`, off in Linux).
-    pub async fn copper_link_autoneg<H: Hal>(
+    pub async fn copper_link_autoneg<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
         fc: crate::mac::FcMode,
         wait_to_complete: bool,
@@ -1532,7 +1497,7 @@ impl Phy {
         log!(
             hw.hal,
             Debug,
-            "e1000e: reconfiguring auto-neg advertisement {:#x}",
+            "reconfiguring auto-neg advertisement {:#x}",
             self.autoneg_advertised
         );
         self.setup_autoneg(hw, sem, fc).await?;
@@ -1551,13 +1516,13 @@ impl Phy {
     /// `e1000_wait_autoneg()`: poll `BMSR.ANEGCOMPLETE` (double read) up to
     /// `PHY_AUTO_NEG_LIMIT` times. Expiry is not an error ("doesn't
     /// guarantee auto-negotiation has completed").
-    pub async fn wait_autoneg<H: Hal>(
+    pub async fn wait_autoneg<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<bool, Error> {
         let t = hw.t;
-        let deadline = hw.hal.now() + t.autoneg_complete;
+        let deadline = t.autoneg_complete.deadline(hw.hal.now());
         loop {
             let _ = self.read(hw, sem, mii::BMSR).await?;
             let s = self.read(hw, sem, mii::BMSR).await?;
@@ -1567,15 +1532,15 @@ impl Phy {
             if hw.hal.now() >= deadline {
                 return Ok(false);
             }
-            hw.sleep(t.autoneg_poll).await;
+            hw.sleep(t.autoneg_complete.poll).await;
         }
     }
 
     /// `e1000e_check_downshift()`: record whether SmartSpeed downgraded
     /// the link, for PHYs that report it.
-    pub async fn check_downshift<H: Hal>(
+    pub async fn check_downshift<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         let (offset, mask) = match self.kind {
@@ -1597,9 +1562,9 @@ impl Phy {
     }
 
     /// `e1000_check_polarity_{m88,igp,ife,82577}()`.
-    pub async fn check_polarity<H: Hal>(
+    pub async fn check_polarity<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<Polarity, Error> {
         let (offset, mask) = match self.kind {
@@ -1653,9 +1618,9 @@ impl Phy {
     /// `e1000e_get_cable_length_m88()`, `e1000e_get_cable_length_igp_2()`,
     /// `e1000_get_cable_length_82577()`. Records `cable_length` and the
     /// bounds; returns the estimate in metres.
-    pub async fn get_cable_length<H: Hal>(
+    pub async fn get_cable_length<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<u16, Error> {
         match self.kind {
@@ -1664,7 +1629,7 @@ impl Phy {
                 let index = ((v & reg::M88E1000_PSSR_CABLE_LENGTH)
                     >> reg::M88E1000_PSSR_CABLE_LENGTH_SHIFT) as usize;
                 let (min, max) =
-                    m88_cable_length(index).ok_or(Error::Config("M88 cable length index"))?;
+                    m88_cable_length(index).ok_or(Error::Device(Fault::CableLengthIndex))?;
                 self.min_cable_length = min;
                 self.max_cable_length = max;
                 self.cable_length = u16::midpoint(min, max);
@@ -1682,7 +1647,8 @@ impl Phy {
                 {
                     agc[i] = self.read(hw, sem, r).await?;
                 }
-                let (min, max) = igp2_cable_length(agc).ok_or(Error::Config("IGP2 AGC index"))?;
+                let (min, max) =
+                    igp2_cable_length(agc).ok_or(Error::Device(Fault::CableLengthIndex))?;
                 self.min_cable_length = min;
                 self.max_cable_length = max;
                 self.cable_length = u16::midpoint(min, max);
@@ -1692,25 +1658,29 @@ impl Phy {
                 let len = (v & reg::I82577_DSTATUS_CABLE_LENGTH)
                     >> reg::I82577_DSTATUS_CABLE_LENGTH_SHIFT;
                 if len == reg::CABLE_LENGTH_UNDEFINED {
-                    return Err(Error::Config("82577 cable length undefined"));
+                    return Err(Error::Device(Fault::CableLengthIndex));
                 }
                 self.cable_length = len;
             }
-            _ => return Err(Error::Unsupported("cable length for this PHY")),
+            _ => return Err(Error::Unsupported(Unsupported::CableLength(self.kind))),
         }
         Ok(self.cable_length)
     }
 
     /// `e1000e_phy_init_script_igp3()`: the register script for an IGP3
     /// without an EEPROM.
-    pub async fn init_script_igp3<H: Hal>(
+    pub async fn init_script_igp3<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<(), Error> {
         for (r, v) in IGP3_INIT_SCRIPT {
             // Linux ignores the return values here.
-            let _ = self.write(hw, sem, *r, *v).await;
+            hw::ignore(
+                hw.hal,
+                Step::Igp3InitScript,
+                self.write(hw, sem, *r, *v).await,
+            );
         }
         Ok(())
     }
@@ -1775,18 +1745,13 @@ pub const fn advertisement_to_mii(advertised: u16) -> u16 {
 
 /// The pause bits of `MII_ADVERTISE` for a flow control mode
 /// (`e1000_phy_setup_autoneg()`'s `switch (hw->fc.current_mode)`).
-pub fn apply_fc_to_advertisement(mii_adv: u16, fc: crate::mac::FcMode) -> Result<u16, Error> {
-    use crate::mac::FcMode;
-    Ok(match fc {
-        FcMode::None => mii_adv & !(mii::ADVERTISE_PAUSE_ASYM | mii::ADVERTISE_PAUSE_CAP),
-        // "there really isn't a way to advertise that we are capable of Rx
-        // Pause ONLY": advertise both and turn Tx off after link up.
-        FcMode::RxPause | FcMode::Full => {
-            mii_adv | mii::ADVERTISE_PAUSE_ASYM | mii::ADVERTISE_PAUSE_CAP
-        }
-        FcMode::TxPause => (mii_adv | mii::ADVERTISE_PAUSE_ASYM) & !mii::ADVERTISE_PAUSE_CAP,
-        FcMode::Default => return Err(Error::Config("flow control param set incorrectly")),
-    })
+/// "There really isn't a way to advertise that we are capable of Rx Pause
+/// ONLY": receive-only advertises both bits and turns Tx off after link up
+/// (`intel_eth::fc::advertisement`).
+#[must_use]
+pub const fn apply_fc_to_advertisement(mii_adv: u16, fc: crate::mac::FcMode) -> u16 {
+    (mii_adv & !(mii::ADVERTISE_PAUSE_ASYM | mii::ADVERTISE_PAUSE_CAP))
+        | intel_eth::fc::advertisement(fc)
 }
 
 /// `e1000_m88_cable_length_table`: `(min, max)` metres for a `PSSR` cable
@@ -1885,18 +1850,17 @@ mod tests {
         assert_eq!(advertisement_to_mii(adv::ALL_SPEED_DUPLEX), 0x01E0);
         assert_eq!(advertisement_to_mii(adv::ADVERTISE_1000_FULL), 0);
         assert_eq!(
-            apply_fc_to_advertisement(0x01E0, crate::mac::FcMode::Full).unwrap(),
+            apply_fc_to_advertisement(0x01E0, crate::mac::FcMode::Full),
             0x01E0 | 0x0C00
         );
         assert_eq!(
-            apply_fc_to_advertisement(0x0DE0, crate::mac::FcMode::None).unwrap(),
+            apply_fc_to_advertisement(0x0DE0, crate::mac::FcMode::None),
             0x01E0
         );
         assert_eq!(
-            apply_fc_to_advertisement(0x0DE0, crate::mac::FcMode::TxPause).unwrap(),
+            apply_fc_to_advertisement(0x0DE0, crate::mac::FcMode::TxPause),
             0x09E0
         );
-        assert!(apply_fc_to_advertisement(0, crate::mac::FcMode::Default).is_err());
     }
 
     #[test]

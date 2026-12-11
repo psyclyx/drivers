@@ -18,6 +18,7 @@ model-of = "pure-igc"
 hw.workspace = true
 sim.workspace = true
 igc.workspace = true
+eth.workspace = true
 
 [lints]
 workspace = true

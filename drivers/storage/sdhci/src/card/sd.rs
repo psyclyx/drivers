@@ -8,12 +8,12 @@
 //! without `S18A` and stays at 3.3 V, exactly as Linux treats a host
 //! without UHS capabilities.
 
-use hw::{DmaBuffer, Hal, log};
+use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep, log};
 
 use crate::card::ops;
 use crate::card::{Card, CardKind};
 use crate::ctrl::Controller;
-use crate::error::{BadRegister, Error, Result};
+use crate::error::{BadRegister, Error, Fault, Result, Wait};
 use crate::ios::{BusWidth, Timing};
 use crate::quirks::HostCaps;
 use crate::wire::cmd::{Command, RespType, opcode};
@@ -34,19 +34,20 @@ pub const SD_BUS_WIDTH_4: u32 = 2;
 /// inquiry, voltage selection, then [`init_card`]. `Err(Command(Timeout))`
 /// from the inquiry means no SD card answers (try
 /// [`mmc::attach`](crate::card::mmc::attach)).
-pub async fn attach<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn attach<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
-    scratch: &mut D,
+    scratch: &mut S,
 ) -> Result<Card> {
     if !ctrl.card_present() {
-        return Err(Error::NoCard);
+        return Err(Error::Device(Fault::NoCard));
     }
     let avail = ctrl.info().ocr_avail;
     ops::power_up(ctrl, hal, avail).await?;
     ops::go_idle(ctrl, hal).await?;
     // mmc_send_if_cond_pcie: a v2 card must see CMD8 before ACMD41.
-    let _ = ops::send_if_cond(ctrl, hal, avail).await;
+    let r = ops::send_if_cond(ctrl, hal, avail).await;
+    hw::ignore(hal, Wait::IfCond, r);
     let ocr = ops::send_app_op_cond(ctrl, hal, 0).await?;
     let ocr = ocr & !0x7f;
     let rocr = ops::select_voltage(ctrl, hal, ocr)?;
@@ -56,8 +57,8 @@ pub async fn attach<H: Hal, D: DmaBuffer>(
 /// `mmc_sd_get_cid`: CMD0, CMD8 (CCS if answered), ACMD41 with the
 /// negotiated window until power-up, CMD2. Returns the raw CID and the
 /// card's OCR.
-pub async fn get_cid<H: Hal>(
-    ctrl: &mut Controller<H>,
+pub async fn get_cid<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
 ) -> Result<([u32; 4], u32)> {
@@ -82,11 +83,11 @@ pub async fn get_cid<H: Hal>(
 /// `mmc_sd_init_card(host, ocr, NULL)`: identify, address, read the CSD,
 /// select, set up (SCR, SD Status, switch caps, read-only), then high
 /// speed, the clock, and a 4-bit bus.
-pub async fn init_card<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn init_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
-    scratch: &mut D,
+    scratch: &mut S,
 ) -> Result<Card> {
     let (raw_cid, rocr) = get_cid(ctrl, hal, ocr).await?;
     let mut card = Card::blank(CardKind::Sd, ocr);
@@ -95,7 +96,7 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
     card.rca = ops::send_relative_addr(ctrl, hal).await?;
     card.raw_csd = ops::send_csd(ctrl, hal, card.rca).await?;
     card.csd = Csd::decode_sd(&card.raw_csd, ocr::Ocr(rocr).is_sduc())
-        .ok_or(Error::BadRegister(BadRegister::Csd))?;
+        .ok_or(Error::Device(Fault::BadRegister(BadRegister::Csd)))?;
     card.cid = Cid::decode_sd(&card.raw_cid);
     card.blockaddr = card.csd.blockaddr;
     card.sectors = card.csd.sectors();
@@ -123,7 +124,7 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
     log!(
         hal,
         Info,
-        "sdhci: new {} SD card at address {:04x}, {} sectors",
+        "new {} SD card at address {:04x}, {} sectors",
         if card.timing == Timing::SdHs {
             "high speed"
         } else {
@@ -137,11 +138,11 @@ pub async fn init_card<H: Hal, D: DmaBuffer>(
 
 /// `mmc_sd_setup_card`: SCR, SD Status, the erase geometry, the switch
 /// capabilities, and the write-protect switch.
-pub async fn setup_card<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn setup_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &mut Card,
-    scratch: &mut D,
+    scratch: &mut S,
 ) -> Result<()> {
     // mmc_app_send_scr
     ops::read_reg(
@@ -156,7 +157,7 @@ pub async fn setup_card<H: Hal, D: DmaBuffer>(
     .await?;
     let mut b = [0u8; 8];
     scratch.read_bytes(0, &mut b);
-    let s = Scr::decode(&b).ok_or(Error::BadRegister(BadRegister::Scr))?;
+    let s = Scr::decode(&b).ok_or(Error::Device(Fault::BadRegister(BadRegister::Scr)))?;
     card.scr = Some(s);
     card.erased_byte = s.erased_byte;
 
@@ -176,7 +177,7 @@ pub async fn setup_card<H: Hal, D: DmaBuffer>(
         scratch.read_bytes(0, &mut b);
         card.ssr = Some(SdStatus::decode(&b, s.sda_spec3));
     } else {
-        log!(hal, Warn, "sdhci: card lacks mandatory SD Status function");
+        log!(hal, Warn, "card lacks mandatory SD Status function");
     }
     card.init_erase();
 
@@ -190,11 +191,11 @@ pub async fn setup_card<H: Hal, D: DmaBuffer>(
 /// `mmc_read_switch`: CMD6 mode 0 for the function groups; fills
 /// `sw_caps`. Cards before SCR v1.10 or without the switch class are
 /// skipped; a failed read is a warning (`-EINVAL`-class), not an error.
-pub async fn read_switch<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn read_switch<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &mut Card,
-    scratch: &mut D,
+    scratch: &mut S,
 ) -> Result<()> {
     let Some(s) = card.scr else { return Ok(()) };
     if s.sda_vsn < scr::spec::V1 {
@@ -204,7 +205,7 @@ pub async fn read_switch<H: Hal, D: DmaBuffer>(
         log!(
             hal,
             Warn,
-            "sdhci: card lacks mandatory switch function, performance might suffer"
+            "card lacks mandatory switch function, performance might suffer"
         );
         return Ok(());
     }
@@ -215,8 +216,8 @@ pub async fn read_switch<H: Hal, D: DmaBuffer>(
     );
     match ops::read_reg(ctrl, hal, card, c, None, scratch, 64).await {
         Ok(()) => {}
-        Err(Error::Command(_) | Error::Data(_)) => {
-            log!(hal, Warn, "sdhci: problem reading Bus Speed modes");
+        Err(Error::Device(Fault::Command(_) | Fault::Data(_))) => {
+            log!(hal, Warn, "problem reading Bus Speed modes");
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -239,11 +240,11 @@ pub async fn read_switch<H: Hal, D: DmaBuffer>(
 /// can. `Ok(true)` if the card switched; `Ok(false)` if not attempted or
 /// the card stayed at default speed ("Problem switching card into
 /// high-speed mode!").
-pub async fn switch_hs<H: Hal, D: DmaBuffer>(
-    ctrl: &mut Controller<H>,
+pub async fn switch_hs<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &mut Card,
-    scratch: &mut D,
+    scratch: &mut S,
 ) -> Result<bool> {
     let Some(s) = card.scr else { return Ok(false) };
     if s.sda_vsn < scr::spec::V1
@@ -262,11 +263,7 @@ pub async fn switch_hs<H: Hal, D: DmaBuffer>(
     let mut b = [0u8; 64];
     scratch.read_bytes(0, &mut b);
     if SwitchStatus(&b).selected(switch::GRP_ACCESS) != switch::ACCESS_HS {
-        log!(
-            hal,
-            Warn,
-            "sdhci: Problem switching card into high-speed mode!"
-        );
+        log!(hal, Warn, "Problem switching card into high-speed mode!");
         return Ok(false);
     }
     Ok(true)

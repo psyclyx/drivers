@@ -37,21 +37,26 @@
 pub mod spec;
 
 use hw::Instant;
+use hw::time::ms;
 use pci::regs::{
-    PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET, PCI_ERR_ROOT_COMMAND, PCI_ERR_ROOT_COR_RCV,
-    PCI_ERR_ROOT_ERR_SRC, PCI_ERR_ROOT_FATAL_RCV, PCI_ERR_ROOT_FIRST_FATAL,
-    PCI_ERR_ROOT_MULTI_COR_RCV, PCI_ERR_ROOT_MULTI_UNCOR_RCV, PCI_ERR_ROOT_NONFATAL_RCV,
-    PCI_ERR_ROOT_STATUS, PCI_ERR_ROOT_UNCOR_RCV, PCI_EXP_DEVCTL, PCI_EXP_DEVCTL_BCR_FLR,
-    PCI_EXP_DPC_CTL_EN_FATAL, PCI_EXP_DPC_CTL_INT_EN, PCI_EXP_DPC_RP_BUSY,
-    PCI_EXP_DPC_STATUS_INTERRUPT, PCI_EXP_DPC_STATUS_TRIGGER, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_LD,
-    PCI_EXP_LNKCTL_RL, PCI_EXP_LNKSTA, PCI_EXP_SLTCTL, PCI_EXP_SLTCTL_HPIE, PCI_EXP_SLTCTL_PCC,
-    PCI_EXP_SLTSTA, PCI_EXP_SLTSTA_ABP, PCI_EXP_SLTSTA_CC, PCI_EXP_SLTSTA_DLLSC,
-    PCI_EXP_SLTSTA_PDC, PCI_EXP_SLTSTA_PDS, PCI_EXP_SLTSTA_PFD, PCI_PM_CTRL,
-    PCI_PM_CTRL_NO_SOFT_RESET, PCI_SECONDARY_BUS, PCI_SUBORDINATE_BUS,
+    PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET, PCI_ERR_CAP, PCI_ERR_COR_STATUS,
+    PCI_ERR_ROOT_COMMAND, PCI_ERR_ROOT_COR_RCV, PCI_ERR_ROOT_ERR_SRC, PCI_ERR_ROOT_FATAL_RCV,
+    PCI_ERR_ROOT_FIRST_FATAL, PCI_ERR_ROOT_MULTI_COR_RCV, PCI_ERR_ROOT_MULTI_UNCOR_RCV,
+    PCI_ERR_ROOT_NONFATAL_RCV, PCI_ERR_ROOT_STATUS, PCI_ERR_ROOT_UNCOR_RCV, PCI_ERR_UNCOR_STATUS,
+    PCI_EXP_DEVCTL, PCI_EXP_DEVCTL_BCR_FLR, PCI_EXP_DPC_CAP, PCI_EXP_DPC_CAP_RP_EXT,
+    PCI_EXP_DPC_CTL, PCI_EXP_DPC_CTL_EN_FATAL, PCI_EXP_DPC_CTL_INT_EN, PCI_EXP_DPC_RP_BUSY,
+    PCI_EXP_DPC_SOURCE_ID, PCI_EXP_DPC_STATUS, PCI_EXP_DPC_STATUS_INTERRUPT,
+    PCI_EXP_DPC_STATUS_TRIGGER, PCI_EXP_FLAGS, PCI_EXP_FLAGS_SLOT, PCI_EXP_LNKCTL,
+    PCI_EXP_LNKCTL_LD, PCI_EXP_LNKCTL_RL, PCI_EXP_LNKSTA, PCI_EXP_LNKSTA_DLLLA,
+    PCI_EXP_LNKSTA_LABS, PCI_EXP_LNKSTA_LBMS, PCI_EXP_LNKSTA_LT, PCI_EXP_LNKSTA_SLC,
+    PCI_EXP_SLTCTL, PCI_EXP_SLTCTL_HPIE, PCI_EXP_SLTCTL_PCC, PCI_EXP_SLTSTA, PCI_EXP_SLTSTA_ABP,
+    PCI_EXP_SLTSTA_CC, PCI_EXP_SLTSTA_DLLSC, PCI_EXP_SLTSTA_PDC, PCI_EXP_SLTSTA_PDS,
+    PCI_EXP_SLTSTA_PFD, PCI_PM_CAP_D1, PCI_PM_CAP_D2, PCI_PM_CTRL, PCI_PM_CTRL_NO_SOFT_RESET,
+    PCI_PM_PMC, PCI_SECONDARY_BUS, PCI_SUBORDINATE_BUS,
 };
 use pci::wire::pcie::PortType;
 use sim::pci::ConfigBytes;
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 pub use spec::{CapMap, Spec};
 
@@ -179,12 +184,8 @@ pub struct PciModel {
     now: Instant,
     funcs: Vec<Func>,
     buses: Vec<BusNode>,
-    gone: bool,
+    presence: Presence,
     config_writes: u64,
-}
-
-fn ms(n: u64) -> core::time::Duration {
-    core::time::Duration::from_millis(n)
 }
 
 impl PciModel {
@@ -196,7 +197,7 @@ impl PciModel {
             now: Instant::ZERO,
             funcs: Vec::new(),
             buses: vec![BusNode::default()],
-            gone: false,
+            presence: Presence::new(usize::from(cfg.ecam_buses) << 20),
             config_writes: 0,
         }
     }
@@ -335,7 +336,7 @@ impl PciModel {
 
     /// The whole segment leaves the bus: every read returns all ones.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
 
     /// The routing id function `f` has now (`None` while it is not
@@ -400,8 +401,11 @@ impl PciModel {
         self.funcs[f.0].spec.port_type
     }
     fn has_slot(&self, f: FuncId) -> bool {
-        self.exp(f)
-            .is_some_and(|p| self.funcs[f.0].spec.image[usize::from(p) + 3] & 0x01 != 0)
+        self.exp(f).is_some_and(|p| {
+            self.funcs[f.0].spec.image[usize::from(p + PCI_EXP_FLAGS) + 1]
+                & (PCI_EXP_FLAGS_SLOT >> 8) as u8
+                != 0
+        })
     }
     fn is_pcie_downstream(&self, f: FuncId) -> bool {
         self.port_type(f).is_some_and(PortType::is_downstream_port)
@@ -531,15 +535,19 @@ impl PciModel {
             let up = self.link_up(f);
             let fu = &self.funcs[f.0];
             let training = fu.training_stuck || fu.lt_until.is_some_and(|t| t > self.now);
-            let mut lnksta = self.raw16(f, e + PCI_EXP_LNKSTA) & 0xc000;
+            let mut lnksta =
+                self.raw16(f, e + PCI_EXP_LNKSTA) & (PCI_EXP_LNKSTA_LBMS | PCI_EXP_LNKSTA_LABS);
             if up {
-                lnksta |= 0x2000 | 0x0010 | 0x0001; // DLLLA, x1, 2.5 GT/s
+                lnksta |= PCI_EXP_LNKSTA_DLLLA | 0x0010 | 0x0001; // x1, 2.5 GT/s
             }
             if training {
-                lnksta |= 0x0800;
+                lnksta |= PCI_EXP_LNKSTA_LT;
             }
-            if self.funcs[f.0].spec.image[usize::from(e) + 0x12] & 0x10 != 0 {
-                lnksta |= 0x1000; // slot clock
+            if self.funcs[f.0].spec.image[usize::from(e + PCI_EXP_LNKSTA) + 1]
+                & (PCI_EXP_LNKSTA_SLC >> 8) as u8
+                != 0
+            {
+                lnksta |= PCI_EXP_LNKSTA_SLC;
             }
             self.set_raw16(f, e + PCI_EXP_LNKSTA, lnksta);
             if self.has_slot(f) {
@@ -555,11 +563,11 @@ impl PciModel {
             self.funcs[f.0].link_was_up = up;
         }
         if let Some(d) = self.funcs[f.0].spec.caps.dpc {
-            let mut st = self.raw16(f, d + 8) & !PCI_EXP_DPC_RP_BUSY;
+            let mut st = self.raw16(f, d + PCI_EXP_DPC_STATUS) & !PCI_EXP_DPC_RP_BUSY;
             if self.funcs[f.0].rp_busy_until.is_some_and(|t| t > self.now) {
                 st |= PCI_EXP_DPC_RP_BUSY;
             }
-            self.set_raw16(f, d + 8, st);
+            self.set_raw16(f, d + PCI_EXP_DPC_STATUS, st);
         }
     }
 
@@ -602,12 +610,16 @@ impl PciModel {
     fn aer_error(&mut self, func: FuncId, correctable: bool, bit: u8, fatal: bool) {
         let bit = 1u32 << (bit & 31);
         if let Some(a) = self.funcs[func.0].spec.caps.aer {
-            let reg = if correctable { a + 0x10 } else { a + 0x04 };
+            let reg = if correctable {
+                a + PCI_ERR_COR_STATUS
+            } else {
+                a + PCI_ERR_UNCOR_STATUS
+            };
             let v = self.raw32(func, reg) | bit;
             self.set_raw32(func, reg, v);
             if !correctable {
-                let cap = self.raw32(func, a + 0x18) & !0x1f;
-                self.set_raw32(func, a + 0x18, cap | (bit.trailing_zeros()));
+                let cap = self.raw32(func, a + PCI_ERR_CAP) & !0x1f;
+                self.set_raw32(func, a + PCI_ERR_CAP, cap | (bit.trailing_zeros()));
             }
         }
         let rid = self
@@ -618,15 +630,16 @@ impl PciModel {
             let mut cur = self.upstream_bridge(func);
             while let Some(p) = cur {
                 if let Some(d) = self.funcs[p.0].spec.caps.dpc {
-                    let ctl = self.raw16(p, d + 6);
+                    let ctl = self.raw16(p, d + PCI_EXP_DPC_CTL);
                     if ctl & PCI_EXP_DPC_CTL_EN_FATAL != 0 {
                         let st = PCI_EXP_DPC_STATUS_TRIGGER
                             | pci::regs::PCI_EXP_DPC_STATUS_TRIGGER_RSN_FE
                             | PCI_EXP_DPC_STATUS_INTERRUPT;
-                        self.set_raw16(p, d + 8, st);
-                        self.set_raw16(p, d + 0x0a, rid as u16);
+                        self.set_raw16(p, d + PCI_EXP_DPC_STATUS, st);
+                        self.set_raw16(p, d + PCI_EXP_DPC_SOURCE_ID, rid as u16);
                         self.funcs[p.0].dpc_triggered = true;
-                        let rp_ext = self.raw16(p, d + 4) & 0x0020 != 0;
+                        let rp_ext =
+                            self.raw16(p, d + PCI_EXP_DPC_CAP) & PCI_EXP_DPC_CAP_RP_EXT != 0;
                         if rp_ext {
                             self.funcs[p.0].rp_busy_until =
                                 Some(self.now + ms(self.cfg.dpc_busy_ms));
@@ -690,9 +703,6 @@ impl PciModel {
         } else {
             (1u32 << (8 * len)) - 1
         };
-        if self.gone {
-            return all;
-        }
         let Some(f) = self.route(bus, devfn) else {
             return all;
         };
@@ -706,9 +716,6 @@ impl PciModel {
     }
 
     fn cfg_write(&mut self, bus: u8, devfn: u8, off: u16, len: usize, v: u32) {
-        if self.gone {
-            return;
-        }
         let Some(f) = self.route(bus, devfn) else {
             return;
         };
@@ -798,13 +805,13 @@ impl PciModel {
         if let Some(p) = caps.pm
             && touched(p + PCI_PM_CTRL, 2)
         {
-            let pmc = self.raw16(f, p + 2);
+            let pmc = self.raw16(f, p + PCI_PM_PMC);
             let new = self.raw16(f, p + PCI_PM_CTRL);
             let old_state = old16(p + PCI_PM_CTRL).map_or(new & 3, |o| o & 3);
             let st = new & 3;
             let ok = match st {
-                1 => pmc & 0x0200 != 0,
-                2 => pmc & 0x0400 != 0,
+                1 => pmc & PCI_PM_CAP_D1 != 0,
+                2 => pmc & PCI_PM_CAP_D2 != 0,
                 _ => true,
             };
             if !ok || self.funcs[f.0].stuck_power {
@@ -818,9 +825,9 @@ impl PciModel {
         }
         // DPC: clearing the trigger releases the link.
         if let Some(d) = caps.dpc
-            && touched(d + 8, 2)
+            && touched(d + PCI_EXP_DPC_STATUS, 2)
             && self.funcs[f.0].dpc_triggered
-            && self.raw16(f, d + 8) & PCI_EXP_DPC_STATUS_TRIGGER == 0
+            && self.raw16(f, d + PCI_EXP_DPC_STATUS) & PCI_EXP_DPC_STATUS_TRIGGER == 0
         {
             self.funcs[f.0].dpc_triggered = false;
             self.funcs[f.0].link_ready_at = Some(self.now + ms(self.cfg.link_up_ms));
@@ -844,8 +851,8 @@ impl PciModel {
                     && self.raw32(f, a + PCI_ERR_ROOT_COMMAND) & 7 != 0
             });
             let dpc = fu.spec.caps.dpc.is_some_and(|d| {
-                self.raw16(f, d + 8) & PCI_EXP_DPC_STATUS_INTERRUPT != 0
-                    && self.raw16(f, d + 6) & PCI_EXP_DPC_CTL_INT_EN != 0
+                self.raw16(f, d + PCI_EXP_DPC_STATUS) & PCI_EXP_DPC_STATUS_INTERRUPT != 0
+                    && self.raw16(f, d + PCI_EXP_DPC_CTL) & PCI_EXP_DPC_CTL_INT_EN != 0
             });
             let slot = self.has_slot(f)
                 && self.exp(f).is_some_and(|e| {
@@ -864,13 +871,6 @@ impl PciModel {
 impl PciModel {
     /// An ECAM read of `len` bytes (a 64-bit access is two dwords).
     fn ecam_read(&self, offset: usize, len: usize) -> u32 {
-        if offset >= self.ecam_len() {
-            return if len == 4 {
-                u32::MAX
-            } else {
-                (1 << (8 * len)) - 1
-            };
-        }
         self.cfg_read(
             (offset >> 20) as u8,
             (offset >> 12) as u8,
@@ -879,15 +879,13 @@ impl PciModel {
         )
     }
     fn ecam_write(&mut self, offset: usize, len: usize, value: u32) {
-        if offset < self.ecam_len() {
-            self.cfg_write(
-                (offset >> 20) as u8,
-                (offset >> 12) as u8,
-                (offset & 0xfff) as u16,
-                len,
-                value,
-            );
-        }
+        self.cfg_write(
+            (offset >> 20) as u8,
+            (offset >> 12) as u8,
+            (offset & 0xfff) as u16,
+            len,
+            value,
+        );
     }
 }
 
@@ -895,6 +893,9 @@ impl Device for PciModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
         // Time-driven state: catch up to the access time first.
         sim::catch_up(self, cx);
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
+        }
         if width == Width::W64 {
             let lo = u64::from(self.ecam_read(offset, 4));
             let hi = u64::from(self.ecam_read(offset + 4, 4));
@@ -904,6 +905,9 @@ impl Device for PciModel {
     }
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
         sim::catch_up(self, cx);
+        if !self.presence.accepts(offset, width) {
+            return;
+        }
         if width == Width::W64 {
             self.ecam_write(offset, 4, value as u32);
             self.ecam_write(offset + 4, 4, (value >> 32) as u32);

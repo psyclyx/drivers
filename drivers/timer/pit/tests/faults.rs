@@ -29,11 +29,18 @@ fn stuck_counter_times_out_within_the_bound() {
         "{r:?}"
     );
     let waited = sim.now().since(t0);
-    let bound = Timeouts::LINUX.counting;
+    let bound = Timeouts::LINUX.counting.limit;
     assert!(waited >= bound, "{waited:?}");
     assert!(
-        waited <= bound + Timeouts::LINUX.counting_poll * 2,
+        waited <= bound + Timeouts::LINUX.counting.poll * 2,
         "{waited:?}"
+    );
+    // The wait reports itself: no log line in the driver.
+    let ev = sim.events();
+    assert!(
+        ev.iter()
+            .any(|e| e.starts_with("pit: wait Counting timed out")),
+        "{ev:?}"
     );
     // Every poll was a latch command plus two reads, nothing else.
     let trace = sim.trace();
@@ -52,12 +59,12 @@ fn stuck_counter_recovers_when_the_clock_returns() {
 }
 
 #[test]
-fn vanished_chip_is_controller_gone() {
+fn vanished_chip_is_gone() {
     let (sim, pit) = world(ModelConfig::default());
     sim.with_device(|m, _| m.vanish());
     assert_eq!(pit.read_count(Channel::Ch0), 0xffff);
     let r = sim.run(pit.verify_counting(&sim, Channel::Ch0));
-    assert_eq!(r, Err(Error::ControllerGone));
+    assert_eq!(r, Err(Error::Gone));
     // Programming a vanished chip is harmless and still validates arguments.
     assert_eq!(pit.set_periodic(100), Ok(11932));
     pit.disable();
@@ -82,7 +89,7 @@ fn read_back_on_an_8253_is_refused_without_touching_the_chip() {
             is_8254: false,
             ..ModelConfig::default()
         },
-        &Config {
+        Config {
             is_8254: false,
             ..Config::pc()
         },
@@ -125,7 +132,7 @@ fn channel2_with_gate_low_does_not_count() {
         "gate low freezes channel 2: {r:?}"
     );
     // tsc.c raises the gate on port 0x61 bit 0; then it counts.
-    sim.with_device(|m, _| m.set_gate2(true));
+    sim.with_device(|m, cx| m.set_gate2(cx.now(), true));
     assert!(sim.run(pit.verify_counting(&sim, Channel::Ch2)).is_ok());
 }
 
@@ -137,11 +144,11 @@ fn channel2_out_rises_at_terminal_count() {
     });
     let latch = pit.channel2_oneshot_ms(10).unwrap();
     sim.tick();
-    assert!(!sim.with_device(|m, _| m.out(Channel::Ch2)));
-    assert_eq!(sim.with_device(|m, _| m.nmi_sc()) & 0x20, 0);
+    assert!(!sim.with_device(|m, cx| m.out(cx.now(), Channel::Ch2)));
+    assert_eq!(sim.with_device(|m, cx| m.nmi_sc(cx.now())) & 0x20, 0);
     sim.advance(ms(11));
-    assert!(sim.with_device(|m, _| m.out(Channel::Ch2)));
-    assert_eq!(sim.with_device(|m, _| m.nmi_sc()) & 0x20, 0x20);
+    assert!(sim.with_device(|m, cx| m.out(cx.now(), Channel::Ch2)));
+    assert_eq!(sim.with_device(|m, cx| m.nmi_sc(cx.now())) & 0x20, 0x20);
     assert_eq!(latch, 11931);
 }
 

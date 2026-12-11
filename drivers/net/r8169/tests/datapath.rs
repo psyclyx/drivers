@@ -34,9 +34,9 @@ fn transmit_reaches_the_wire_and_is_reclaimed() {
         assert_eq!(sent.descriptors, 1);
         assert!(l.tx.reclaim(&l.sim, &h));
         assert_eq!(l.tx.in_flight(), 0);
-        let ev = l.ctrl.handle_irq(&l.sim).unwrap();
+        let ev = irq(&l.ctrl).take_irq();
         assert!(ev.ours && ev.tx, "{chip:?}: TxOK");
-        l.ctrl.irq_enable(&l.sim);
+        l.ctrl.irq_enable();
     }
 }
 
@@ -213,9 +213,9 @@ fn receive_verdicts() {
         }
     ));
     l.repost(&r);
-    let ev = l.ctrl.handle_irq(&l.sim).unwrap();
+    let ev = irq(&l.ctrl).take_irq();
     assert!(ev.rx);
-    l.ctrl.irq_enable(&l.sim);
+    l.ctrl.irq_enable();
     // ... and delivered with it.
     l.rx.set_options(RxOptions {
         rx_all: true,
@@ -237,9 +237,9 @@ fn rx_exhaustion_then_recovery() {
     // RxOverflow (RxDescUnavail).
     let f = test_frame(100);
     assert!(!l.sim.with_device(|m, bus| m.inject_frame(bus, &f)));
-    let ev = l.ctrl.handle_irq(&l.sim).unwrap();
+    let ev = irq(&l.ctrl).take_irq();
     assert!(ev.rx_overflow && ev.rx);
-    l.ctrl.irq_enable(&l.sim);
+    l.ctrl.irq_enable();
     for r in &taken {
         l.repost(r);
     }

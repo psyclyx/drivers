@@ -3,8 +3,8 @@
 //! request chain of `__virtscsi_add_cmd()`, the response of
 //! `virtscsi_complete_cmd()`, task management on the control queue
 //! (`virtscsi_tmf()`), the event queue (`virtscsi_kick_event()`,
-//! `virtscsi_handle_event()`). The SCSI commands themselves are the
-//! transport-independent [`scsi`] crate.
+//! `virtscsi_handle_event()`). The SCSI commands themselves are bytes
+//! here; the transport-independent `pure-scsi` crate builds them.
 //!
 //! | Module | Contents |
 //! |--------|----------|
@@ -18,14 +18,13 @@
 
 pub mod wire;
 
-use hw::wait::wait_for;
-use hw::{DmaBuffer, Hal, Segment, flags};
+use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, flags};
 
 use crate::ctrl::{Controller, Timeouts};
-use crate::error::{Error, Invalid, Wait};
+use crate::error::{Fault, Invalid, Result, Wait};
 use crate::features::Features;
 use crate::pci::{Kind, Transport};
-use crate::ring::{AddError, Slot, Virtqueue};
+use crate::ring::{AddError, Slot, Virtqueue, exec_on};
 use crate::scsi::wire::{
     ATTR_SIMPLE, CDB_SIZE, CmdReq, CmdResp, Lun, REQ_LEN, RESP_HDR_LEN, RESP_LEN, SENSE_SIZE,
     config,
@@ -102,7 +101,7 @@ impl ScsiDevice {
     /// `virtscsi_probe()`'s configuration reads with its defaults:
     /// `num_queues ?: 1`, `seg_max ?: 1`, `max_sectors ?: 0xFFFF`,
     /// `cmd_per_lun ?: 1`. `ctrl` has passed `features_ok`.
-    pub fn probe<X: Transport>(ctrl: &Controller<X>) -> Result<Self, Error> {
+    pub fn identify<X: Transport>(ctrl: &Controller<X>) -> Result<Self> {
         let f = ScsiFeatures::from(ctrl.features());
         let (num_queues, seg_max, max_sectors, cmd_per_lun) = ctrl.read_config(|x| {
             (
@@ -385,9 +384,9 @@ impl<'a> Transfer<'a> {
 /// (Linux never issues one). `scratch` must hold `data_out.len() +
 /// data_in.len() + 2` segments.
 #[inline]
-pub fn submit<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
+pub fn submit<B: Barrier + ?Sized, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
     vq: &mut Q,
-    hal: &H,
+    hal: &B,
     area: &ReqBuf,
     buf: &mut D,
     xfer: &Transfer<'_>,
@@ -416,11 +415,16 @@ pub fn submit<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
 /// Issue one request and wait for it (what `scsi_execute_cmd()` does for
 /// `sd`'s probe commands): submit, kick, poll the queue for the used entry
 /// with `token` (bounded by `Timeouts::request`), decode the response. A
-/// `response` other than `OK` is [`Error::Scsi`]; the SCSI `status` and
+/// `response` other than `OK` is [`Fault::Scsi`]; the SCSI `status` and
 /// sense are the caller's to read (`CHECK CONDITION` is a successful
 /// transport). The queue must carry nothing else; data may have up to 30
 /// segments in all.
-pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+pub async fn exec<
+    H: Sleep + Barrier + Diag + ?Sized,
+    D: DmaBuffer,
+    T: Copy + PartialEq,
+    Q: Virtqueue<T>,
+>(
     hal: &H,
     vq: &mut Q,
     area: &ReqBuf,
@@ -428,35 +432,18 @@ pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
     xfer: &Transfer<'_>,
     token: T,
     timeouts: &Timeouts,
-) -> Result<CmdResp, Error> {
-    let mut scratch = [Segment::default(); 32];
-    match submit(vq, hal, area, buf, xfer, token, &mut scratch) {
-        Ok(_) => {}
-        Err(AddError::Full { .. }) => return Err(Error::QueueUnavailable { index: vq.index() }),
-        Err(AddError::Invalid(i)) => return Err(i.into()),
-        Err(AddError::Broken(f)) => return Err(f.into()),
+) -> Result<CmdResp> {
+    {
+        // Scoped so the scratch is not part of the future.
+        let mut scratch = [Segment::default(); 32];
+        submit(vq, hal, area, buf, xfer, token, &mut scratch)?;
     }
-    vq.kick(hal);
-    let r = wait_for(hal, timeouts.request, timeouts.request_poll, || {
-        if let Some(f) = vq.fault() {
-            return Some(Err(Error::QueueBroken(f)));
-        }
-        match vq.poll_used(hal) {
-            Some(u) if u.token == token => Some(Ok(())),
-            _ => None,
-        }
-    })
-    .await;
-    match r {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e),
-        Err(t) => return Err(Error::timed_out(Wait::Request, t)),
-    }
+    exec_on(hal, vq, token, Wait::Request, timeouts.request).await?;
     let resp = area.response(buf);
     if resp.response().is_ok() {
         Ok(resp)
     } else {
-        Err(Error::Scsi(resp.response()))
+        Err(Fault::Scsi(resp.response()).into())
     }
 }
 
@@ -464,12 +451,11 @@ pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
 /// `virtscsi_device_reset()`, `virtscsi_abort()`) and asynchronous
 /// notification.
 pub mod control {
-    use hw::wait::wait_for;
-    use hw::{DmaBuffer, Hal, Segment};
+    use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep};
 
     use crate::ctrl::Timeouts;
-    use crate::error::{Error, Invalid, Wait};
-    use crate::ring::{AddError, Virtqueue};
+    use crate::error::{Fault, Invalid, Result, Wait};
+    use crate::ring::{Virtqueue, exec_on};
     use crate::scsi::wire::{
         AN_REQ_LEN, AN_RESP_LEN, AnReq, AnResp, Lun, Response, TMF_LOGICAL_UNIT_RESET, TMF_REQ_LEN,
         TMF_RESP_LEN, TmfReq,
@@ -499,7 +485,12 @@ pub mod control {
 
     /// Send `req` at `offset` of `buf` with a `resp_len`-byte response
     /// after it, and wait for it.
-    async fn roundtrip<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+    async fn roundtrip<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        T: Copy + PartialEq,
+        Q: Virtqueue<T>,
+    >(
         hal: &H,
         cvq: &mut Q,
         buf: &mut D,
@@ -507,7 +498,7 @@ pub mod control {
         (req, resp_len): (&[u8], usize),
         token: T,
         timeouts: &Timeouts,
-    ) -> Result<(), Error> {
+    ) -> Result<()> {
         if buf.len() < offset + LEN {
             return Err(Invalid::BufferTooSmall {
                 need: offset + LEN,
@@ -520,30 +511,8 @@ pub mod control {
         buf.sync_for_device(offset, req.len() + resp_len);
         let out = Segment::new(buf.bus_addr_at(offset), req.len() as u32);
         let inp = Segment::new(buf.bus_addr_at(offset + req.len()), resp_len as u32);
-        match cvq.add(hal, &[out], &[inp], token) {
-            Ok(_) => {}
-            Err(AddError::Full { .. }) => {
-                return Err(Error::QueueUnavailable { index: cvq.index() });
-            }
-            Err(AddError::Invalid(i)) => return Err(i.into()),
-            Err(AddError::Broken(f)) => return Err(f.into()),
-        }
-        cvq.kick(hal);
-        let r = wait_for(hal, timeouts.ctrl_cmd, timeouts.ctrl_cmd_poll, || {
-            if let Some(f) = cvq.fault() {
-                return Some(Err(Error::QueueBroken(f)));
-            }
-            match cvq.poll_used(hal) {
-                Some(u) if u.token == token => Some(Ok(())),
-                _ => None,
-            }
-        })
-        .await;
-        match r {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(e),
-            Err(t) => return Err(Error::timed_out(Wait::CtrlCommand, t)),
-        }
+        cvq.add(hal, &[out], &[inp], token)?;
+        exec_on(hal, cvq, token, Wait::CtrlCommand, timeouts.ctrl_cmd).await?;
         buf.sync_for_cpu(offset + req.len(), resp_len);
         Ok(())
     }
@@ -551,10 +520,15 @@ pub mod control {
     /// `virtscsi_tmf()`: send `req` on the control queue, wait for the
     /// one-byte response (bounded by `Timeouts::ctrl_cmd`; Linux waits
     /// unbounded). `OK` or `FUNCTION_SUCCEEDED` is success; anything else
-    /// is [`Error::Scsi`]. The spec guarantees every request the TMF
+    /// is [`Fault::Scsi`]. The spec guarantees every request the TMF
     /// concerns has completed when the response arrives; the caller polls
     /// its request queues once (`virtscsi_poll_requests()`).
-    pub async fn tmf<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+    pub async fn tmf<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        T: Copy + PartialEq,
+        Q: Virtqueue<T>,
+    >(
         hal: &H,
         cvq: &mut Q,
         buf: &mut D,
@@ -562,7 +536,7 @@ pub mod control {
         req: &TmfReq,
         token: T,
         timeouts: &Timeouts,
-    ) -> Result<Response, Error> {
+    ) -> Result<Response> {
         roundtrip(
             hal,
             cvq,
@@ -577,14 +551,19 @@ pub mod control {
         if r.tmf_succeeded() {
             Ok(r)
         } else {
-            Err(Error::Scsi(r))
+            Err(Fault::Scsi(r).into())
         }
     }
 
     /// An asynchronous-notification query or subscription (VIRTIO 1.2
     /// §5.6.6.3; Linux does not issue these). Returns the events the
-    /// device will deliver; a `response` other than `OK` is [`Error::Scsi`].
-    pub async fn async_notify<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+    /// device will deliver; a `response` other than `OK` is [`Fault::Scsi`].
+    pub async fn async_notify<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: DmaBuffer,
+        T: Copy + PartialEq,
+        Q: Virtqueue<T>,
+    >(
         hal: &H,
         cvq: &mut Q,
         buf: &mut D,
@@ -592,7 +571,7 @@ pub mod control {
         req: &AnReq,
         token: T,
         timeouts: &Timeouts,
-    ) -> Result<AnResp, Error> {
+    ) -> Result<AnResp> {
         roundtrip(
             hal,
             cvq,
@@ -609,14 +588,14 @@ pub mod control {
         if Response::from_u8(resp.response).is_ok() {
             Ok(resp)
         } else {
-            Err(Error::Scsi(Response::from_u8(resp.response)))
+            Err(Fault::Scsi(Response::from_u8(resp.response)).into())
         }
     }
 }
 
 /// The event queue (`virtscsi_kick_event_all()`, `virtscsi_handle_event()`).
 pub mod event {
-    use hw::{DmaBuffer, Hal, Segment};
+    use hw::{Barrier, DmaBuffer, Segment};
 
     use crate::error::Invalid;
     use crate::ring::{AddError, Slot, Virtqueue};
@@ -625,9 +604,9 @@ pub mod event {
     /// `virtscsi_kick_event()`: post one 16-byte in-buffer. `seg.len` must
     /// be [`EVENT_LEN`]. The caller kicks.
     #[inline]
-    pub fn post<H: Hal, T: Copy, Q: Virtqueue<T>>(
+    pub fn post<B: Barrier + ?Sized, T: Copy, Q: Virtqueue<T>>(
         vq: &mut Q,
-        hal: &H,
+        hal: &B,
         seg: Segment,
         token: T,
     ) -> Result<Slot, AddError> {

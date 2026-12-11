@@ -13,14 +13,26 @@ name = "xhci"
 [package.metadata.drivers]
 role = "driver"
 
+[features]
+default = []
+# `hcd`: the USB core's `HostController` over this driver (`XhciHost`),
+# what Linux's `xhci.c` device and endpoint paths and `xhci-hub.c` do for
+# `drivers/usb/core`.
+usb = ["dep:usb"]
+
 [dependencies]
 hw.workspace = true
+usb = { workspace = true, optional = true, default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true
 sim.workspace = true
 xhci-model.workspace = true
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[test]]
+name = "hcd"
+required-features = ["usb"]
 
 [[bench]]
 name = "datapath"

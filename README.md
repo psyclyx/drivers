@@ -31,8 +31,10 @@ the `pure-` prefix, code names the bare lib (`use hw::..`, `use nvme::..`).
 
 | Crate              | Role                                                             |
 |--------------------|------------------------------------------------------------------|
-| `pure-scsi`        | SCSI CDB, sense, INQUIRY, READ CAPACITY, MODE SENSE codecs (`scsi_common.c`, `sd.c`), shared by virtio-scsi, USB BOT and UAS |
+| `pure-scsi`        | SCSI CDB, sense, INQUIRY, READ CAPACITY, MODE SENSE codecs (`scsi_common.c`, `sd.c`), shared by virtio-scsi, USB BOT and UAS + `pure-scsi-model` (a SCSI disk target: unit attention, sense, fault injection, for the transport models) |
 | `pure-fb`          | Framebuffer primitives shared by display drivers: DRM fourccs and format info, Linux's pixel conversions, clip rects and damage, fill/copy/1-bit glyph/damage blit with conversion, EDID decoding (`drm_fourcc.c`, `drm_format_helper.c`, `drm_rect.c`, `drm_edid.c`, fbdev `cfb*.c`) |
+| `pure-hid`         | HID class codecs shared by every HID transport: report-descriptor items and report sizes, report types, class requests, the HID descriptor, usage pages, boot keyboard/mouse reports (HID 1.11, `hid-core.c` sizing, `usbkbd.c`/`usbmouse.c`) |
+| `pure-rtc`         | Real-time-clock vocabulary shared by RTC drivers: `RtcTime`, seconds ↔ date and time of day over the proleptic Gregorian calendar (years 0..9999 and beyond), leap years, month/year days, weekday, BCD (`drivers/rtc/lib.c`, `include/linux/bcd.h`) |
 
 ### Subsystems (`subsys/`): cores other drivers plug into
 
@@ -76,8 +78,8 @@ the `pure-` prefix, code names the bare lib (`use hw::..`, `use nvme::..`).
 | `pure-arm-timer`   | Arm generic timer: rate, counter width, one-shot clockevent, handler, event stream, errata table (`drivers/clocksource/arm_arch_timer.c`) + `pure-arm-timer-model` |
 | `pure-apic`        | x86 local APIC (xAPIC MMIO and x2APIC MSRs behind a caller trait), its timer (one-shot, periodic, TSC-deadline) and IPIs incl. INIT/STARTUP, and the I/O APIC (redirection table, level/edge, both EOI paths) (`arch/x86/kernel/apic/{apic,io_apic,ipi,x2apic_*}.c`) + `pure-apic-model` |
 | `pure-gic`         | Arm GICv3 (distributor, redistributors, system-register CPU interface behind a caller trait) and GICv2 (`drivers/irqchip/irq-gic-v3.c`, `irq-gic.c`, `irq-gic-common.c`) + `pure-gic-model` |
-| `pure-rtc-cmos`    | MC146818 RTC + CMOS NVRAM: update-cycle-safe time read/set, alarms, interrupts, NVRAM (`drivers/rtc/{rtc-cmos,rtc-mc146818-lib,lib}.c`) + `pure-rtc-cmos-model` |
-| `pure-pl031`       | Arm PrimeCell PL031 RTC with the ST variants and the calendar arithmetic (`drivers/rtc/{rtc-pl031,lib}.c`) + `pure-pl031-model` |
+| `pure-rtc-cmos`    | MC146818 RTC + CMOS NVRAM: update-cycle-safe time read/set, alarms, interrupts, NVRAM, calendar from `pure-rtc` (`drivers/rtc/{rtc-cmos,rtc-mc146818-lib}.c`) + `pure-rtc-cmos-model` |
+| `pure-pl031`       | Arm PrimeCell PL031 RTC with the ST variants, calendar from `pure-rtc` (`drivers/rtc/rtc-pl031.c`) + `pure-pl031-model` |
 | `pure-i2c-designware` | Synopsys DesignWare I2C master: SCL/SDA timing math, FIFO-driven transfers (sync service step / ISR body), abort-source decoding, disable-with-abort, SDA-stuck recovery, the dw PCI and Intel LPSS board tables (`drivers/i2c/busses/i2c-designware-{common,master,pcidrv,platdrv}.c`, `drivers/mfd/intel-lpss-pci.c`); model-only + `pure-i2c-designware-model` |
 | `pure-i2c-i801`    | Intel ICH/PCH SMBus host (82801AA..Nova Lake): every transaction type in block-buffer and byte-by-byte modes, hardware PEC, kill sequence, Host Notify, id/feature table (`drivers/i2c/busses/i2c-i801.c`) + `pure-i2c-i801-model` (ICH9 SMBus with SPD EEPROMs) |
 | `pure-btusb`       | Bluetooth USB transport over `pure-usb`: `btusb_table`/`quirks_table` (408 rows) and `BTUSB_*` to `HCI_QUIRK_*`, endpoint layout and SCO altsetting policy, event/ACL reassembly from interrupt/bulk transfers, CSR-clone and BCM92035 setup (`drivers/bluetooth/btusb_main.c`) + `pure-btusb-model` (dongle on `pure-usb-model`); model-only (QEMU dropped `usb-bt-dongle`) |

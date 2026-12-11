@@ -35,15 +35,15 @@ fn bench(c: &mut Criterion) {
     g.bench_function("set_next_event", |b| {
         b.iter(|| black_box(probe_set_next_event(&t, black_box(62_500))));
     });
-    g.bench_function("handle_irq_fired", |b| {
+    g.bench_function("take_irq_fired", |b| {
         b.iter(|| {
             regs.set_word(0x3c, 0b101);
-            black_box(t.handle_irq())
+            black_box(t.take_irq())
         });
     });
-    g.bench_function("handle_irq_not_ours", |b| {
+    g.bench_function("take_irq_not_ours", |b| {
         regs.set_word(0x3c, 0b001);
-        b.iter(|| black_box(t.handle_irq()));
+        b.iter(|| black_box(t.take_irq()));
     });
     g.bench_function("now_ns", |b| {
         b.iter(|| black_box(t.now_ns()));

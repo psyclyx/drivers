@@ -3,7 +3,7 @@
 
 mod common;
 
-use bt_hci::{BdAddr, Config, Error, Opcode, Quirks, State, Unsupported};
+use bt_hci::{BdAddr, Config, Error, Fault, Opcode, Quirks, State, Unsupported};
 use bt_hci_model::ModelConfig;
 use common::*;
 
@@ -211,16 +211,16 @@ fn custom_command_reply() {
     let r = sim
         .run(hci.command(&sim, Opcode::READ_BD_ADDR, &[]))
         .unwrap();
-    assert_eq!(r.status, 0);
-    assert_eq!(&r.params[1..7], &hci_addr());
+    assert_eq!(r.0, 0);
+    assert_eq!(&r.1[1..7], &hci_addr());
     // An unknown vendor command completes with Unknown HCI Command.
     let e = sim.run(hci.run(&sim, Opcode(0xfc00), &[1, 2]));
     assert_eq!(
         e,
-        Err(Error::Status {
+        Err(Error::Device(Fault::Status {
             opcode: Opcode(0xfc00),
             status: 0x01
-        })
+        }))
     );
 }
 

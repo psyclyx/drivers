@@ -9,173 +9,263 @@
 //! | [`Controller::init_chip`] | `azx_init_chip` → `snd_hdac_bus_init_chip` (`reset_link`, `azx_int_clear`, `init_cmd_io`, `azx_int_enable`, `DPLBASE`) |
 //! | [`Controller::reset_link`] | `snd_hdac_bus_reset_link` |
 //! | [`Controller::stop_chip`] | `snd_hdac_bus_stop_chip` |
-//! | [`Controller::probe_codecs`] | `azx_probe_codecs` (`probe_codec`) |
-//! | [`Controller::exec_verb`] | `snd_hdac_bus_exec_verb_unlocked` + `azx_send_cmd` / `azx_get_response` / `azx_rirb_get_response` + `codec_exec_verb`'s bus-reset retry |
-//! | [`Controller::handle_irq`] | the controller half of `azx_interrupt` |
+//! | [`Controller::detect_codecs`] | `azx_probe_codecs` (`probe_codec`) |
+//! | [`Controller::submit_verb`], [`poll_verb`](Controller::poll_verb) | `azx_send_cmd` / `azx_single_send_cmd`, one look of `azx_rirb_get_response` / `azx_single_wait_for_response` |
+//! | [`Controller::escalate`], [`recover`](Controller::recover) | the fallback ladder of `azx_rirb_get_response` and `codec_exec_verb`'s bus reset |
+//! | [`Controller::exec_verb`] | `snd_hdac_bus_exec_verb_unlocked` over the above |
+//! | [`Controller::take_irq`], [`IrqHandle`], [`Controller::on_irq`] | the controller half of `azx_interrupt` |
 //! | [`Controller::prepare_stream`], [`start_streams`](Controller::start_streams), [`stop_streams`](Controller::stop_streams) | `azx_pcm_prepare`, `azx_pcm_trigger` with `snd_hdac_stream_sync_trigger` / `snd_hdac_stream_sync` |
 //! | [`Controller::shutdown`] | `__azx_shutdown_chip` |
 //!
 //! Everything that waits is an `async fn` whose only `Pending` comes from
-//! `Hal::sleep`, bounded by [`Timeouts`].
+//! `Sleep::sleep`, bounded by [`Timeouts`].
+//!
+//! ## Verbs without a future
+//!
+//! [`exec_verb`](Controller::exec_verb) is a convenience over three sync
+//! primitives that never wait, so an embedder that cannot hold a future
+//! across its own events (a driver process fed by IPC, an interrupt-driven
+//! state machine) drives verbs itself:
+//!
+//! ```text
+//! ctrl.submit_verb(&b, verb)?          // Submit::Sent, or Busy: poll and retry
+//! loop {                               // on the embedder's own schedule
+//!     if let Some(r) = ctrl.poll_verb(&b, verb.cad())? { break r }
+//!     if timed_out { match ctrl.escalate(&diag, verb.cad()) { .. } }
+//! }
+//! ```
+//!
+//! [`Escalation`] is Linux's ladder as a value: polling mode, bus reset,
+//! single-command mode, give up. [`Config::verb_recovery`] chooses whether
+//! `exec_verb` climbs it by itself ([`Recovery::Linux`], the default) or
+//! returns after one step ([`Recovery::Manual`]).
 
 use core::time::Duration;
 
-use hw::wait::{WaitError, wait_bit, wait_field, wait_for};
-use hw::{DmaBuffer, Field, Hal, Mmio, PciConfig, PciId, log};
+use hw::pci::PciKey;
+use hw::time::{ms, us};
+use hw::{Barrier, Bound, Diag, DmaBuffer, Field, Mmio, PciConfig, Sleep, lifecycle, log, wait};
 
-use crate::cmd::{CommandIo, SendError, immediate};
-use crate::error::{Error, Invalid, Result, Unsupported, Wait};
+use crate::cmd::{CommandIo, RirbUpdate, SendError, immediate};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::quirks::{
     self, Board, DriverCaps, DriverType, PositionFix, PositionMethod, PositionPolicy,
 };
 use crate::regs::{
-    self, Corbctl, Corbrp, Dplbase, Gcap, Gctl, Intctl, Intsts, Rirbctl, Rirbsts, Rirbwp, SdCtl,
-    SdSts, sd,
+    self, Corbctl, Corbrp, Dplbase, Gcap, Gctl, Intctl, Intsts, Irs, Rirbctl, Rirbsts, Rirbwp,
+    SdCtl, SdSts, sd,
 };
 use crate::stream::{
     BdlOptions, Direction, PeriodGeometry, Stream, StreamInfo, StreamLayout, bdl_pos_adj_bytes,
 };
 use crate::wire::verb::param;
-use crate::wire::{StreamFormat, Verb};
+use crate::wire::{Response, StreamFormat, Verb};
 
 /// Every bounded wait and fixed delay the control path performs, with
-/// Linux's values. A bound `x` is polled every `x_poll`.
+/// Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// `CORBRP.RST` to read set, then `CORBRP` to read zero
     /// (`azx_clear_corbrp`: 1000 × `udelay(1)`).
-    pub corb_rp_reset: Duration,
-    /// Poll interval for the above (`udelay(1)`).
-    pub corb_rp_reset_poll: Duration,
-    /// The CORB and RIRB DMA engines to stop (`hdac_wait_for_cmd_dmas`: 100 ms each).
-    pub cmd_dma_stop: Duration,
-    /// Poll interval for the above (`udelay(10)`).
-    pub cmd_dma_stop_poll: Duration,
+    pub corb_rp_reset: Bound,
+    /// The CORB and RIRB DMA engines to stop (`hdac_wait_for_cmd_dmas`:
+    /// 100 ms each, `udelay(10)`).
+    pub cmd_dma_stop: Bound,
     /// `GCTL.CRST` to follow a write, entering and leaving reset
-    /// (`snd_hdac_bus_enter/exit_link_reset`: 100 ms).
-    pub link_reset: Duration,
-    /// Poll interval for the above (`usleep_range(500, 1000)`).
-    pub link_reset_poll: Duration,
+    /// (`snd_hdac_bus_enter/exit_link_reset`: 100 ms, `usleep_range(500, 1000)`).
+    pub link_reset: Bound,
     /// Settle time in reset "for codec PLL ... per spec Rev 0.9 section
     /// 5.5.1" (`usleep_range(500, 1000)`).
     pub pll_settle: Duration,
     /// Time for codecs to initialise after leaving reset ("Brent Chartrand
     /// said to wait >= 540us", `usleep_range(1000, 1200)`).
     pub codec_init: Duration,
-    /// A codec response (`snd_hdac_bus_get_response_rirb`: 1000 ms).
-    pub response: Duration,
-    /// RIRB poll interval in polling mode (`udelay(10)`).
-    pub response_poll: Duration,
-    /// RIRB poll interval when not polling (`schedule_timeout(msecs_to_jiffies(2))`),
-    /// and the "too slow response" interval (`msleep(2)`) after
-    /// [`response_fast_window`](Self::response_fast_window) or always with
+    /// A codec response (`snd_hdac_bus_get_response_rirb`: 1000 ms), at
+    /// the slow interval: `schedule_timeout(msecs_to_jiffies(2))` when not
+    /// polling, the "too slow response" `msleep(2)` after
+    /// [`response_fast`](Self::response_fast), always with
     /// `needs_damn_long_delay` (NVIDIA).
-    pub response_slow_poll: Duration,
-    /// How long polling mode polls fast before switching to the slow
-    /// interval (`LOOP_COUNT_MAX` = 3000 iterations of `udelay(10)`).
-    pub response_fast_window: Duration,
+    pub response: Bound,
+    /// The first part of [`response`](Self::response) in polling mode:
+    /// `LOOP_COUNT_MAX` = 3000 iterations of `udelay(10)`.
+    pub response_fast: Bound,
     /// The immediate command interface to become free, then to deliver
     /// (`azx_single_send_cmd`, `azx_single_wait_for_response`: 50 × `udelay(1)`).
-    pub immediate: Duration,
-    /// Poll interval for the above (`udelay(1)`).
-    pub immediate_poll: Duration,
-    /// A stream to enter or leave reset (`snd_hdac_stream_reset`: 300 us).
-    pub stream_reset: Duration,
-    /// Poll interval for the above (3 us).
-    pub stream_reset_poll: Duration,
-    /// `SD_FIFOSIZE` to become non-zero (`snd_hdac_stream_setup`: 300 us).
-    pub fifo_size: Duration,
-    /// Poll interval for the above (3 us).
-    pub fifo_size_poll: Duration,
+    pub immediate: Bound,
+    /// A stream to enter or leave reset (`snd_hdac_stream_reset`: 300 us, 3 us).
+    pub stream_reset: Bound,
+    /// `SD_FIFOSIZE` to become non-zero (`snd_hdac_stream_setup`: 300 us, 3 us).
+    pub fifo_size: Bound,
     /// Every synchronised stream's FIFO to become ready on start, or `RUN`
     /// to clear on stop (`snd_hdac_stream_sync`: 5000 × `cpu_relax()`,
-    /// bounded here at 5 ms).
-    pub stream_sync: Duration,
-    /// Poll interval for the above (1 us).
-    pub stream_sync_poll: Duration,
-    /// A node to reach a requested power state (`snd_hdac_sync_power_state`: 500 ms).
-    pub power_state: Duration,
-    /// Poll interval for the above (`msleep(1)`).
-    pub power_state_poll: Duration,
+    /// bounded here at 5 ms, 1 us).
+    pub stream_sync: Bound,
+    /// A node to reach a requested power state (`snd_hdac_sync_power_state`:
+    /// 500 ms, `msleep(1)`).
+    pub power_state: Bound,
     /// Delay after a codec rejects a power state (`msleep(20)`).
     pub power_state_error_delay: Duration,
-    /// Settle after a path power change (`sync_power_state_change`: `msleep(10)`).
-    pub path_power_settle: Duration,
     /// De-pop delay before D3 (`hda_set_power_state`: `msleep(100)`).
     pub depop: Duration,
     /// De-pop delay before D3 on EPSS codecs (`msleep(10)`).
     pub depop_epss: Duration,
-    /// Delay before reading the RIRB on Creative X-Fi (`AZX_DCAPS_CTX_WORKAROUND`: `udelay(80)`).
-    pub ctx_rirb_delay: Duration,
     /// Delay after `SRST` on a running stream (`bus->dma_stop_delay`, zero on PCI).
     pub dma_stop_delay: Duration,
-    /// `ML_LCTL.CPA` to follow `SPA` (`intel_ml_lctl_set_power`: 50 × `udelay(10)`).
-    pub link_power: Duration,
-    /// Poll interval for the above (`udelay(10)`), also the settle after it (`udelay(100)`).
-    pub link_power_poll: Duration,
 }
 
 impl Timeouts {
     /// The Linux values.
     pub const LINUX: Self = Self {
-        corb_rp_reset: Duration::from_millis(1),
-        corb_rp_reset_poll: Duration::from_micros(1),
-        cmd_dma_stop: Duration::from_millis(100),
-        cmd_dma_stop_poll: Duration::from_micros(10),
-        link_reset: Duration::from_millis(100),
-        link_reset_poll: Duration::from_micros(500),
-        pll_settle: Duration::from_micros(500),
-        codec_init: Duration::from_millis(1),
-        response: Duration::from_millis(1000),
-        response_poll: Duration::from_micros(10),
-        response_slow_poll: Duration::from_millis(2),
-        response_fast_window: Duration::from_millis(30),
-        immediate: Duration::from_micros(50),
-        immediate_poll: Duration::from_micros(1),
-        stream_reset: Duration::from_micros(300),
-        stream_reset_poll: Duration::from_micros(3),
-        fifo_size: Duration::from_micros(300),
-        fifo_size_poll: Duration::from_micros(3),
-        stream_sync: Duration::from_millis(5),
-        stream_sync_poll: Duration::from_micros(1),
-        power_state: Duration::from_millis(500),
-        power_state_poll: Duration::from_millis(1),
-        power_state_error_delay: Duration::from_millis(20),
-        path_power_settle: Duration::from_millis(10),
-        depop: Duration::from_millis(100),
-        depop_epss: Duration::from_millis(10),
-        ctx_rirb_delay: Duration::from_micros(80),
+        corb_rp_reset: Bound::new(ms(1), us(1)),
+        cmd_dma_stop: Bound::new(ms(100), us(10)),
+        link_reset: Bound::new(ms(100), us(500)),
+        pll_settle: us(500),
+        codec_init: ms(1),
+        response: Bound::new(ms(1000), ms(2)),
+        response_fast: Bound::new(ms(30), us(10)),
+        immediate: Bound::new(us(50), us(1)),
+        stream_reset: Bound::new(us(300), us(3)),
+        fifo_size: Bound::new(us(300), us(3)),
+        stream_sync: Bound::new(ms(5), us(1)),
+        power_state: Bound::new(ms(500), ms(1)),
+        power_state_error_delay: ms(20),
+        depop: ms(100),
+        depop_epss: ms(10),
         dma_stop_delay: Duration::ZERO,
-        link_power: Duration::from_micros(500),
-        link_power_poll: Duration::from_micros(10),
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
+/// How many times the control path repeats a step Linux repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// `hda_set_power_state`: `SET_POWER_STATE` and sync, while the codec
+    /// reports an error (`for (count = 0; count < 10; count++)`).
+    pub power_state: u8,
+}
+
+impl Retries {
+    /// The Linux values.
+    pub const LINUX: Self = Self { power_state: 10 };
+}
+
+/// Who climbs the verb-timeout ladder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// [`Controller::exec_verb`] climbs it as Linux does: polling mode,
+    /// then a bus reset if allowed, then single-command mode.
+    Linux,
+    /// `exec_verb` takes the decision ([`Controller::escalate`]) and
+    /// returns it in [`Fault::NoResponse`]; the caller performs the step
+    /// with [`Controller::recover`] and re-issues the verb if it wants to.
+    Manual,
+}
+
+/// The `single_cmd` module parameter: whether verbs may go through the
+/// immediate command interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleCmd {
+    /// `-1`: the CORB, falling back to the immediate interface after a
+    /// response timeout (`azx_rirb_get_response`).
+    Fallback,
+    /// `1`: the immediate interface from the start.
+    Always,
+    /// `0`: the CORB only; a lost response fails the verb.
+    Never,
+}
+
+/// What [`Controller::exec_verb`] does when a codec does not answer
+/// (`azx_rirb_get_response`, `codec_exec_verb`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerbRecovery {
+    /// Who climbs the ladder.
+    pub mode: Recovery,
+    /// `bus->allow_bus_reset`: reset the bus once on a fatal communication
+    /// error before switching to single-command mode (codec drivers set
+    /// it; off by default).
+    pub bus_reset: bool,
+    /// The `single_cmd` module parameter.
+    pub single_cmd: SingleCmd,
+}
+
+impl VerbRecovery {
+    /// Linux's defaults: automatic, no bus reset, single-command fallback.
+    pub const LINUX: Self = Self {
+        mode: Recovery::Linux,
+        bus_reset: false,
+        single_cmd: SingleCmd::Fallback,
+    };
+}
+
+/// A recovery step after a verb's response did not arrive in time: the
+/// rungs of `azx_rirb_get_response`'s ladder, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escalation {
+    /// Switched to polling mode ("azx_get_response timeout, switching to
+    /// polling mode"): wait for the same response again, polling fast.
+    PollingMode,
+    /// A bus reset is due ("No response from codec, resetting bus"):
+    /// [`Controller::bus_reset`], then send the verb again
+    /// (`codec_exec_verb`). Codec state is lost.
+    BusReset,
+    /// Switched to single-command mode ("switching to single_cmd mode"):
+    /// the CORB and RIRB DMA engines stop ([`Controller::stop_cmd_io`]) and
+    /// every later verb uses the immediate interface. The verb failed.
+    SingleCmd,
+    /// No step left (probing a codec slot, `single_cmd=0`, or the
+    /// immediate interface itself timed out): the verb failed.
+    GiveUp,
+}
+
+impl core::fmt::Display for Escalation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Escalation::PollingMode => "switched to polling mode",
+            Escalation::BusReset => "bus reset due",
+            Escalation::SingleCmd => "switched to single-command mode",
+            Escalation::GiveUp => "no fallback left",
+        })
+    }
+}
+
+/// The rung of `azx_rirb_get_response`'s ladder a response timeout calls
+/// for, from the controller's flags: not yet polling → `PollingMode`;
+/// probing a codec slot or `single_cmd=0` → `GiveUp`; a bus reset allowed
+/// (`allow_bus_reset`) and not `reset_spent` (tried since the last answer,
+/// `response_reset`, or in progress, `in_reset`) → `BusReset`; else
+/// `SingleCmd`. [`Controller::escalate`] applies it (sets `polling`,
+/// `response_reset`, the command mode).
+#[must_use]
+pub const fn next_escalation(
+    polling: bool,
+    probing: bool,
+    reset_spent: bool,
+    recovery: VerbRecovery,
+) -> Escalation {
+    if !polling {
+        Escalation::PollingMode
+    } else if probing || matches!(recovery.single_cmd, SingleCmd::Never) {
+        Escalation::GiveUp
+    } else if recovery.bus_reset && !reset_spent {
+        Escalation::BusReset
+    } else {
+        Escalation::SingleCmd
     }
 }
 
 /// Caller-supplied configuration: Linux's module parameters and the
 /// decisions `azx_create` / `azx_bus_init` / `azx_first_init` take from
-/// the PCI id.
+/// the PCI function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// The PCI identity.
-    pub pci_id: PciId,
+    /// The PCI identity: id, subsystem (for the subsystem-keyed quirk
+    /// lists), revision, class.
+    pub pci: PciKey,
     /// The `azx_ids` row: driver type and `AZX_DCAPS_*` flags.
     pub board: Board,
-    /// PCI subsystem id, for the subsystem-keyed quirk lists.
-    pub subsystem: Option<PciId>,
     /// `position_fix` module parameter; `None` is `-1` (decide from the chip).
     pub position_fix: Option<PositionFix>,
     /// `bdl_pos_adj` module parameter in frames; `None` is the chip default.
     pub bdl_pos_adj: Option<u32>,
-    /// `single_cmd` module parameter: `None` (`-1`) allows the fallback to
-    /// single-command mode after a response timeout, `Some(true)` uses it
-    /// from the start, `Some(false)` never.
-    pub single_cmd: Option<bool>,
     /// Start in polling mode (`bus->polling_mode`); Linux sets it for
     /// Glenfly, Loongson and Zhaoxin HDMI, and switches to it after the
     /// first response timeout.
@@ -187,67 +277,57 @@ pub struct Config {
     pub align_buffer_size: Option<bool>,
     /// `probe_mask` module parameter; `None` is `-1` (subsystem list, else all).
     pub codec_probe_mask: Option<u16>,
-    /// `bus->allow_bus_reset`: reset the bus once on a fatal communication
-    /// error before switching to single-command mode (codec drivers set
-    /// it; off by default).
-    pub allow_bus_reset: bool,
+    /// The response-timeout policy: `single_cmd`, `allow_bus_reset`, and
+    /// who climbs the ladder.
+    pub verb_recovery: VerbRecovery,
     /// The wait bounds (tests shorten them).
     pub timeouts: Timeouts,
+    /// The repeat counts.
+    pub retries: Retries,
 }
 
 impl Config {
-    /// Linux's defaults for a PCI function: the `azx_ids` row (`None` if
-    /// `snd-hda-intel` would not bind this id), no module parameters,
-    /// `Timeouts::LINUX`.
-    #[must_use]
-    pub fn for_pci(pci_id: PciId) -> Option<Self> {
-        quirks::board_for(pci_id).map(|board| Self::for_board(pci_id, board))
-    }
-
-    /// [`for_pci`](Self::for_pci) with the id and subsystem id read from
-    /// configuration space, so the subsystem-keyed lists (`probe_mask`,
-    /// `position_fix`) apply; `None` also when the pair is on
+    /// Linux's defaults for a PCI function: the `azx_ids` row, no module
+    /// parameters, `Timeouts::LINUX`. `None` if `snd-hda-intel` would not
+    /// bind it: no row matches, or the id and subsystem are on
     /// `driver_denylist` (`azx_probe`: "Skipping the device on the
-    /// denylist").
+    /// denylist"). The subsystem in `key` drives the subsystem-keyed lists
+    /// (`probe_mask`, `position_fix`); read the whole key with
+    /// `PciKey::read_from(cfg)`.
     #[must_use]
-    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Option<Self> {
-        let pci_id = PciId::read_from(cfg);
-        let subsystem = PciId::read_subsystem_from(cfg);
-        if quirks::is_denylisted(pci_id, subsystem) {
+    pub fn for_pci(key: PciKey) -> Option<Self> {
+        if quirks::is_denylisted(key) {
             return None;
         }
-        let mut c = Self::for_pci(pci_id)?;
-        c.subsystem = Some(subsystem);
-        Some(c)
+        quirks::board_for(key).map(|board| Self::for_board(key, board))
     }
 
     /// A configuration for an explicit board row.
     #[must_use]
-    pub const fn for_board(pci_id: PciId, board: Board) -> Self {
+    pub const fn for_board(pci: PciKey, board: Board) -> Self {
         let polling_mode = matches!(
             board.driver,
             DriverType::GfHdmi | DriverType::Loongson | DriverType::ZhaoxinHdmi
         );
         Self {
-            pci_id,
+            pci,
             board,
-            subsystem: None,
             position_fix: None,
             bdl_pos_adj: None,
-            single_cmd: None,
             polling_mode,
             snoop: !board.caps.contains(DriverCaps::SNOOP_OFF),
             align_buffer_size: None,
             codec_probe_mask: None,
-            allow_bus_reset: false,
+            verb_recovery: VerbRecovery::LINUX,
             timeouts: Timeouts::LINUX,
+            retries: Retries::LINUX,
         }
     }
 
     /// `check_position_fix` for this configuration.
     #[must_use]
     pub fn position_fix(&self) -> PositionFix {
-        quirks::check_position_fix(self.board, self.subsystem, self.position_fix)
+        quirks::check_position_fix(self.board, self.pci.subsystem, self.position_fix)
     }
     /// `assign_position_fix` for this configuration.
     #[must_use]
@@ -259,7 +339,7 @@ impl Config {
     pub const fn bdl_pos_adj_frames(&self) -> u32 {
         match self.bdl_pos_adj {
             Some(v) => v,
-            None => quirks::default_bdl_pos_adj(self.pci_id, self.board.driver),
+            None => quirks::default_bdl_pos_adj(self.pci.id, self.board.driver),
         }
     }
     /// `azx_bus_init`: `bus->corbrp_self_clear`.
@@ -286,7 +366,7 @@ impl Config {
     #[must_use]
     pub const fn access_sdnctl_in_dword(&self) -> bool {
         matches!(self.board.driver, DriverType::Loongson)
-            || (matches!(self.board.driver, DriverType::Hygon) && self.pci_id.device == 0x14a9)
+            || (matches!(self.board.driver, DriverType::Hygon) && self.pci.id.device == 0x14a9)
     }
     /// `azx_first_init`: `bus->not_use_interrupts` (Loongson: no RIRB IRQ).
     #[must_use]
@@ -304,10 +384,8 @@ impl Config {
     /// `check_probe_mask`: the codec probe mask (bits 0..7), `None` for all.
     #[must_use]
     pub fn codec_probe_mask(&self) -> Option<u16> {
-        if let Some(m) = self.codec_probe_mask {
-            return Some(m);
-        }
-        self.subsystem.and_then(quirks::probe_mask_quirk)
+        self.codec_probe_mask
+            .or_else(|| quirks::probe_mask_quirk(self.pci.subsystem))
     }
     /// The `SSYNC` register for this chip (`AZX_DCAPS_OLD_SSYNC`).
     #[must_use]
@@ -329,62 +407,163 @@ pub enum CmdMode {
     Single,
 }
 
-/// What [`Controller::handle_irq`] found.
+/// What [`Controller::submit_verb`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IrqStatus {
+#[must_use]
+pub enum Submit {
+    /// The verb is on its way; [`Controller::poll_verb`] for its response.
+    Sent,
+    /// Not now: the CORB is full (Linux `-EAGAIN`: the controller has not
+    /// fetched the previous 255 entries) or the immediate interface is
+    /// busy (`IRS.BUSY`). Poll for responses and submit again.
+    Busy,
+}
+
+/// The controller's lifecycle (`staged!` maps it onto the shared stages).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Attached: registers read, nothing written.
+    New,
+    /// `init_chip` done: link out of reset, command rings and interrupts
+    /// up (`bus->chip_init`).
+    Ready,
+    /// `stop_chip` done: interrupts and command rings off.
+    Stopped,
+    /// `shutdown` done: the link is in reset.
+    LinkReset,
+}
+
+hw::staged! {
+    State {
+        New => Attached,
+        Ready => Running,
+        Stopped => Stopped,
+        LinkReset => Reset,
+    }
+}
+
+/// What one interrupt was for, read and acknowledged by
+/// [`IrqHandle::take_irq`] / [`Controller::take_irq`] (the register half of
+/// `azx_interrupt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Irq {
     /// `INTSTS` was zero: not this device's interrupt (shared line).
     NotOurs,
     /// `INTSTS` read all ones: the controller is gone.
     Gone,
     /// Something to do.
-    Handled {
-        /// Streams whose `INTSTS` bit was set; the owner of each should
-        /// call [`Stream::ack_irq`].
+    Ours {
+        /// Streams whose `INTSTS` bit was set; each owner hands the value
+        /// to [`Stream::on_irq`], which acknowledges its `SD_STS`.
         streams: u32,
-        /// `RIRBSTS` reported responses (they have been consumed into the
-        /// command I/O; unsolicited ones are in [`Controller::take_unsol`]).
+        /// `RIRBSTS` reported responses (acknowledged; the controller's
+        /// [`Controller::on_irq`] consumes them).
         rirb: bool,
-        /// `RIRBSTS` reported an overrun (`RIRBOIS`).
+        /// `RIRBSTS` reported an overrun (`RIRBOIS`, acknowledged).
         rirb_overrun: bool,
-        /// `STATESTS` changed (a codec appeared or woke); the mask.
+        /// `STATESTS` changed (a codec appeared or woke); the mask, acknowledged.
         statests: u16,
     },
+}
+
+impl Irq {
+    /// Did `INTSTS` have stream `index`'s bit?
+    #[inline]
+    #[must_use]
+    pub const fn stream(self, index: u8) -> bool {
+        matches!(self, Irq::Ours { streams, .. } if streams & (1 << index) != 0)
+    }
+}
+
+/// Read and acknowledge the controller's interrupt causes (`INTSTS`,
+/// `RIRBSTS`, `STATESTS`) through `regs`; never touches DMA memory.
+#[inline]
+fn take_irq_on<M: Mmio>(regs: &M) -> Irq {
+    let sts: Intsts = regs.read(regs::INTSTS);
+    if sts.0 == 0 {
+        return Irq::NotOurs;
+    }
+    if sts.is_all_ones() {
+        return Irq::Gone;
+    }
+    let streams = sts.get(Intsts::STREAMS);
+    let (mut rirb, mut rirb_overrun, mut statests) = (false, false, 0);
+    if sts.is_set(Intsts::CIE) {
+        let r: Rirbsts = regs.read(regs::RIRBSTS);
+        if r.0 & regs::RIRB_INT_MASK != 0 {
+            // "Clearing the interrupt status here ensures that no
+            // interrupt gets masked after the RIRB wp is read"
+            regs.write(regs::RIRBSTS, Rirbsts(regs::RIRB_INT_MASK));
+            rirb_overrun = r.is_set(Rirbsts::OVERRUN);
+            rirb = r.is_set(Rirbsts::IRQ);
+        }
+        statests = regs.read(regs::STATESTS) & regs::STATESTS_INT_MASK;
+        if statests != 0 {
+            regs.write(regs::STATESTS, statests);
+        }
+    }
+    Irq::Ours {
+        streams,
+        rirb,
+        rirb_overrun,
+        statests,
+    }
+}
+
+/// The interrupt context's view of the controller: a register handle and
+/// nothing else, so an interrupt handler can read and acknowledge the
+/// causes without the [`Controller`] (which the control task owns) and
+/// without a `hal` (so it cannot log or wait).
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: M,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// Read and acknowledge `INTSTS`'s controller causes; see [`Irq`]. The
+    /// owner of the [`Controller`] applies the result with
+    /// [`Controller::on_irq`], each stream owner with [`Stream::on_irq`].
+    /// Linux loops up to ten times while anything was active; a caller
+    /// doing the same calls this again while it returns [`Irq::Ours`].
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        take_irq_on(&self.regs)
+    }
 }
 
 /// The HD Audio controller: registers, the command rings, the position
 /// buffer and the bring-up state.
 ///
 /// See the [crate docs](crate) for the ownership and concurrency contract.
-pub struct Controller<H: Hal> {
-    regs: H::Mmio,
+pub struct Controller<M, D> {
+    regs: M,
     cfg: Config,
     gcap: Gcap,
     version: (u8, u8),
     layout: StreamLayout,
     dma64: bool,
-    cmd: CommandIo<H::Dma>,
-    posbuf: Option<H::Dma>,
+    cmd: CommandIo<D>,
+    posbuf: Option<D>,
     position: PositionPolicy,
     codec_mask: u16,
-    chip_init: bool,
+    state: State,
     mode: CmdMode,
     polling: bool,
     probing: bool,
     response_reset: bool,
     in_reset: bool,
-    posbuf_enabled: bool,
 }
 
-impl<H: Hal> Controller<H> {
+impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// Attach: read `GCAP`, `VMIN`/`VMAJ`, derive the stream layout and
     /// 64-bit capability (`azx_first_init` before its first write),
     /// validate the ring page (`rb`, one 4 KiB page, 128-byte aligned) and
     /// the position buffer (`posbuf`, 8 bytes per stream, 128-byte
     /// aligned; `None` forces `LPIB` positions). Writes nothing.
-    pub fn new(regs: H::Mmio, rb: H::Dma, posbuf: Option<H::Dma>, cfg: Config) -> Result<Self> {
+    pub fn new(regs: M, rb: D, posbuf: Option<D>, cfg: Config) -> Result<Self> {
         let gcap: Gcap = regs.read(regs::GCAP);
         if gcap.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let vmin: u8 = regs.read(regs::VMIN);
         let vmaj: u8 = regs.read(regs::VMAJ);
@@ -392,18 +571,14 @@ impl<H: Hal> Controller<H> {
         let mut playback = gcap.get(Gcap::OSS) as u8;
         if capture == 0 && playback == 0 {
             // "gcap didn't give any info, switching to old method"
-            let (p, c) = quirks::fallback_streams(cfg.board.driver);
-            playback = p;
-            capture = c;
+            (playback, capture) = quirks::fallback_streams(cfg.board.driver);
         }
         if capture == 0 && playback == 0 {
             return Err(Unsupported::NoStreams.into());
         }
-        let mut separate_tags = cfg.board.caps.contains(DriverCaps::SEPARATE_STREAM_TAG);
-        if u16::from(capture) + u16::from(playback) > 15 && !separate_tags {
-            // "number of I/O streams is %d, forcing separate stream tags"
-            separate_tags = true;
-        }
+        // "number of I/O streams is %d, forcing separate stream tags"
+        let separate_tags = cfg.board.caps.contains(DriverCaps::SEPARATE_STREAM_TAG)
+            || u16::from(capture) + u16::from(playback) > 15;
         let layout = StreamLayout {
             capture_streams: capture,
             playback_streams: playback,
@@ -432,11 +607,12 @@ impl<H: Hal> Controller<H> {
                 delay: [quirks::DelayMethod::None; 2],
             };
         }
-        let mode = if cfg.single_cmd == Some(true) || cfg.use_pio_for_commands() {
-            CmdMode::Single
-        } else {
-            CmdMode::Corb
-        };
+        let mode =
+            if cfg.verb_recovery.single_cmd == SingleCmd::Always || cfg.use_pio_for_commands() {
+                CmdMode::Single
+            } else {
+                CmdMode::Corb
+            };
         Ok(Self {
             regs,
             cfg,
@@ -448,13 +624,12 @@ impl<H: Hal> Controller<H> {
             posbuf,
             position,
             codec_mask: 0,
-            chip_init: false,
+            state: State::New,
             mode,
             polling: cfg.polling_mode,
             probing: false,
             response_reset: false,
             in_reset: false,
-            posbuf_enabled: false,
         })
     }
 
@@ -483,8 +658,14 @@ impl<H: Hal> Controller<H> {
     /// The register region (BAR0).
     #[inline]
     #[must_use]
-    pub const fn mmio(&self) -> &H::Mmio {
+    pub const fn mmio(&self) -> &M {
         &self.regs
+    }
+    /// The lifecycle state.
+    #[inline]
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
     }
     /// `GCAP` as read at attach.
     #[inline]
@@ -520,7 +701,7 @@ impl<H: Hal> Controller<H> {
     #[inline]
     #[must_use]
     pub const fn is_chip_init(&self) -> bool {
-        self.chip_init
+        matches!(self.state, State::Ready)
     }
     /// Current command mode.
     #[inline]
@@ -542,17 +723,17 @@ impl<H: Hal> Controller<H> {
     }
     /// The command rings.
     #[inline]
-    pub fn command_io(&mut self) -> &mut CommandIo<H::Dma> {
+    pub fn command_io(&mut self) -> &mut CommandIo<D> {
         &mut self.cmd
     }
     /// The position buffer, if any.
     #[inline]
-    pub fn posbuf(&self) -> Option<&H::Dma> {
+    pub fn posbuf(&self) -> Option<&D> {
         self.posbuf.as_ref()
     }
     /// The position buffer, mutably.
     #[inline]
-    pub fn posbuf_mut(&mut self) -> Option<&mut H::Dma> {
+    pub fn posbuf_mut(&mut self) -> Option<&mut D> {
         self.posbuf.as_mut()
     }
     /// Does the controller program the position buffer (`bus->use_posbuf`)?
@@ -567,7 +748,7 @@ impl<H: Hal> Controller<H> {
     pub fn wallclk(&self) -> u32 {
         self.regs.read(regs::WALLCLK)
     }
-    /// `INTSTS`.
+    /// `INTSTS`: a peek that acknowledges nothing.
     #[inline]
     #[must_use]
     pub fn intsts(&self) -> Intsts {
@@ -581,7 +762,7 @@ impl<H: Hal> Controller<H> {
     }
     /// Take the oldest unsolicited response.
     #[inline]
-    pub fn take_unsol(&mut self) -> Option<crate::wire::Response> {
+    pub fn take_unsol(&mut self) -> Option<Response> {
         self.cmd.unsol().pop()
     }
 
@@ -664,70 +845,62 @@ impl<H: Hal> Controller<H> {
     // ------------------------------------------------------------------
 
     /// `snd_hdac_bus_enter_link_reset`: clear `CRST`, wait for it to read 0.
-    pub async fn enter_link_reset(&mut self, hal: &H) -> Result<()> {
-        let t = self.cfg.timeouts;
+    pub async fn enter_link_reset<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         self.regs.modify(regs::GCTL, |g| g.without(Gctl::RESET));
-        match wait_bit(
+        let t = self.cfg.timeouts.link_reset;
+        // Linux logs nothing here and carries on; the caller learns from
+        // `reset_link`'s GCTL check. We report it.
+        wait::bit(
             hal,
+            Wait::LinkResetEnter,
             &self.regs,
             regs::GCTL_B,
             Field::bit(0),
             false,
-            t.link_reset,
-            t.link_reset_poll,
+            t,
         )
-        .await
-        {
-            Ok(_) => Ok(()),
-            Err(WaitError::Gone) => Err(Error::ControllerGone),
-            Err(WaitError::Timeout(to)) => {
-                // Linux only logs nothing here and carries on; the caller
-                // learns from `reset_link`'s GCTL check. We report it.
-                Err(Error::timed_out(Wait::LinkResetEnter, to))
-            }
-        }
+        .await?;
+        Ok(())
     }
 
     /// `snd_hdac_bus_exit_link_reset`: set `CRST`, wait for `GCTL` to read
     /// non-zero.
-    pub async fn exit_link_reset(&mut self, hal: &H) -> Result<()> {
-        let t = self.cfg.timeouts;
+    pub async fn exit_link_reset<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         if self.cfg.access_sdnctl_in_dword() {
             self.regs.modify(regs::GCTL, |g| g.with(Gctl::RESET, 1));
         } else {
             self.regs.modify(regs::GCTL_B, |g| g | 1);
         }
-        let r = wait_for(hal, t.link_reset, t.link_reset_poll, || {
-            let g: u8 = self.regs.read(regs::GCTL_B);
-            if g == u8::MAX {
-                Some(Err(Error::ControllerGone))
-            } else {
-                (g != 0).then_some(Ok(()))
-            }
-        })
-        .await;
-        match r {
-            Ok(r) => r,
-            Err(to) => Err(Error::timed_out(Wait::LinkResetExit, to)),
-        }
+        let regs = &self.regs;
+        wait::until(
+            hal,
+            Wait::LinkResetExit,
+            self.cfg.timeouts.link_reset,
+            || match regs.read(regs::GCTL_B) {
+                u8::MAX => Some(Err(Error::Gone)),
+                0 => None,
+                _ => Some(Ok(())),
+            },
+        )
+        .await?
     }
 
     /// `snd_hdac_bus_reset_link(bus, full_reset)`: with `full_reset`, clear
     /// `STATESTS` if the link is up, enter reset, settle, leave reset, wait
     /// for codecs; then check `GCTL` is non-zero and record the codecs
     /// `STATESTS` reports (only if none are known yet, as Linux does).
-    pub async fn reset_link(&mut self, hal: &H, full_reset: bool) -> Result<()> {
+    pub async fn reset_link<H: Sleep + Diag>(&mut self, hal: &H, full_reset: bool) -> Result<()> {
         let t = self.cfg.timeouts;
         if full_reset {
             // "clear STATESTS if not in reset"
             let g: Gctl = self.regs.read(regs::GCTL);
             if g.is_all_ones() {
-                return Err(Error::ControllerGone);
+                return Err(Error::Gone);
             }
             if g.is_set(Gctl::RESET) {
                 self.regs.write(regs::STATESTS, regs::STATESTS_INT_MASK);
             }
-            // Linux ignores the enter-reset timeout and goes on to the GCTL check.
+            // Linux ignores both timeouts and goes on to the GCTL check.
             match self.enter_link_reset(hal).await {
                 Ok(()) | Err(Error::Timeout { .. }) => {}
                 Err(e) => return Err(e),
@@ -740,18 +913,15 @@ impl<H: Hal> Controller<H> {
             hal.sleep(t.codec_init).await;
         }
         // "check to see if controller is ready"
-        let g: u8 = self.regs.read(regs::GCTL_B);
-        if g == u8::MAX {
-            return Err(Error::ControllerGone);
-        }
-        if g == 0 {
-            log!(hal, Debug, "hda: controller not ready!");
-            return Err(Error::NotReady);
+        match self.regs.read(regs::GCTL_B) {
+            u8::MAX => return Err(Error::Gone),
+            0 => return Err(Fault::NotReady.into()),
+            _ => {}
         }
         // "detect codecs"
         if self.codec_mask == 0 {
             self.codec_mask = self.regs.read(regs::STATESTS) & regs::STATESTS_INT_MASK;
-            log!(hal, Debug, "hda: codec_mask = {:#x}", self.codec_mask);
+            log!(hal, Debug, "codec_mask = {:#x}", self.codec_mask);
         }
         Ok(())
     }
@@ -794,47 +964,34 @@ impl<H: Hal> Controller<H> {
     }
 
     /// `azx_clear_corbrp`: wait for `CORBRP.RST` to read set, write 0, wait
-    /// for `CORBRP` to read 0. Both timeouts are logged, not fatal.
-    async fn clear_corbrp(&mut self, hal: &H) -> Result<()> {
-        let t = self.cfg.timeouts;
-        match wait_bit(
+    /// for `CORBRP` to read 0. Linux logs both timeouts ("CORB reset
+    /// timeout#1/#2") and carries on; here they are `Event::Ignored`.
+    async fn clear_corbrp<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+        let t = self.cfg.timeouts.corb_rp_reset;
+        let r = wait::bit(
             hal,
+            Wait::CorbRpResetSet,
             &self.regs,
             regs::CORBRP,
             Corbrp::RST,
             true,
-            t.corb_rp_reset,
-            t.corb_rp_reset_poll,
+            t,
         )
-        .await
-        {
-            Ok(_) => {}
-            Err(WaitError::Gone) => return Err(Error::ControllerGone),
-            Err(WaitError::Timeout(_)) => {
-                let rp: Corbrp = self.regs.read(regs::CORBRP);
-                log!(hal, Error, "hda: CORB reset timeout#1, CORBRP = {}", rp.0);
-            }
-        }
+        .await;
+        gone_or_ignore(hal, Wait::CorbRpResetSet, r)?;
         self.regs.write(regs::CORBRP, Corbrp(0));
-        match wait_field(
+        let rp = Field::new(0, 16);
+        let r = wait::field(
             hal,
+            Wait::CorbRpResetClear,
             &self.regs,
             regs::CORBRP,
-            Field::new(0, 16),
+            rp,
             0,
-            t.corb_rp_reset,
-            t.corb_rp_reset_poll,
+            t,
         )
-        .await
-        {
-            Ok(_) => {}
-            Err(WaitError::Gone) => return Err(Error::ControllerGone),
-            Err(WaitError::Timeout(_)) => {
-                let rp: Corbrp = self.regs.read(regs::CORBRP);
-                log!(hal, Error, "hda: CORB reset timeout#2, CORBRP = {}", rp.0);
-            }
-        }
-        Ok(())
+        .await;
+        gone_or_ignore(hal, Wait::CorbRpResetClear, r)
     }
 
     /// `snd_hdac_bus_init_cmd_io`: program the CORB and RIRB bases, sizes
@@ -842,9 +999,12 @@ impl<H: Hal> Controller<H> {
     /// chip clears it itself), `RINTCNT = 1`, enable both DMA engines (the
     /// RIRB with its interrupt unless `not_use_interrupts`), accept
     /// unsolicited responses. In single-command mode the CORB DMA is left
-    /// off (`use_pio_for_commands`).
-    pub async fn init_cmd_io(&mut self, hal: &H) -> Result<()> {
+    /// off (`use_pio_for_commands`). The zeroed ring page is published
+    /// with the [`Fence::DmaWrite`](hw::Fence) Linux's `writel()` implies
+    /// before the first base write.
+    pub async fn init_cmd_io<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
         self.cmd.reset();
+        hal.fence(hw::Fence::DmaWrite);
         let corb = self.cmd.corb_bus_addr().0;
         self.regs.write(regs::CORBLBASE, corb as u32);
         self.regs.write(regs::CORBUBASE, (corb >> 32) as u32);
@@ -880,39 +1040,34 @@ impl<H: Hal> Controller<H> {
     }
 
     /// `snd_hdac_bus_stop_cmd_io`: disable both DMA engines, wait for them
-    /// to stop (100 ms each, logged), stop accepting unsolicited responses.
-    pub async fn stop_cmd_io(&mut self, hal: &H) -> Result<()> {
-        let t = self.cfg.timeouts;
+    /// to stop (100 ms each; Linux carries on after a timeout), stop
+    /// accepting unsolicited responses.
+    pub async fn stop_cmd_io<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+        let t = self.cfg.timeouts.cmd_dma_stop;
         self.regs.write(regs::RIRBCTL, Rirbctl(0));
         self.regs.write(regs::CORBCTL, Corbctl(0));
-        match wait_bit(
+        let r = wait::bit(
             hal,
+            Wait::RirbDmaStop,
             &self.regs,
             regs::RIRBCTL,
             Rirbctl::DMA_EN,
             false,
-            t.cmd_dma_stop,
-            t.cmd_dma_stop_poll,
+            t,
         )
-        .await
-        {
-            Ok(_) | Err(WaitError::Timeout(_)) => {}
-            Err(WaitError::Gone) => return Err(Error::ControllerGone),
-        }
-        match wait_bit(
+        .await;
+        gone_or_ignore(hal, Wait::RirbDmaStop, r)?;
+        let r = wait::bit(
             hal,
+            Wait::CorbDmaStop,
             &self.regs,
             regs::CORBCTL,
             Corbctl::RUN,
             false,
-            t.cmd_dma_stop,
-            t.cmd_dma_stop_poll,
+            t,
         )
-        .await
-        {
-            Ok(_) | Err(WaitError::Timeout(_)) => {}
-            Err(WaitError::Gone) => return Err(Error::ControllerGone),
-        }
+        .await;
+        gone_or_ignore(hal, Wait::CorbDmaStop, r)?;
         self.regs.modify(regs::GCTL, |g| g.without(Gctl::UNSOL));
         Ok(())
     }
@@ -924,8 +1079,12 @@ impl<H: Hal> Controller<H> {
     /// to 0xc0. No-op if already initialised. A controller that detects
     /// no codecs still initialises (Linux: "keep running the rest for the
     /// runtime PM"); read [`codec_mask`](Self::codec_mask) afterwards.
-    pub async fn init_chip(&mut self, hal: &H, full_reset: bool) -> Result<()> {
-        if self.chip_init {
+    pub async fn init_chip<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        full_reset: bool,
+    ) -> Result<()> {
+        if self.is_chip_init() {
             return Ok(());
         }
         self.reset_link(hal, full_reset).await?;
@@ -940,15 +1099,14 @@ impl<H: Hal> Controller<H> {
                 .write(regs::DPLBASE, Dplbase::for_addr(addr as u32, false));
             self.regs.write(regs::DPUBASE, (addr >> 32) as u32);
         }
-        self.posbuf_enabled = false;
         if self.cfg.board.caps.contains(DriverCaps::CTX_WORKAROUND) {
             self.regs.write(regs::RINTCNT, 0xc0);
         }
-        self.chip_init = true;
+        lifecycle::enter(hal, &mut self.state, State::Ready);
         log!(
             hal,
             Info,
-            "hda: chip initialised (v{}.{}, {} in / {} out streams, 64-bit {}, codecs {:#x}, {:?})",
+            "chip initialised (v{}.{}, {} in / {} out streams, 64-bit {}, codecs {:#x}, {:?})",
             self.version.0,
             self.version.1,
             self.layout.capture_streams,
@@ -963,8 +1121,8 @@ impl<H: Hal> Controller<H> {
     /// `snd_hdac_bus_stop_chip`: disable and clear interrupts, stop the
     /// command rings, clear the position buffer base. No-op if not
     /// initialised. Streams should be stopped first.
-    pub async fn stop_chip(&mut self, hal: &H) -> Result<()> {
-        if !self.chip_init {
+    pub async fn stop_chip<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+        if !self.is_chip_init() {
             return Ok(());
         }
         self.int_disable();
@@ -974,21 +1132,22 @@ impl<H: Hal> Controller<H> {
             self.regs.write(regs::DPLBASE, Dplbase(0));
             self.regs.write(regs::DPUBASE, 0);
         }
-        self.posbuf_enabled = false;
-        self.chip_init = false;
+        lifecycle::enter(hal, &mut self.state, State::Stopped);
         r
     }
 
     /// `__azx_shutdown_chip`: stop the chip and put the link in reset.
-    pub async fn shutdown(&mut self, hal: &H) -> Result<()> {
+    pub async fn shutdown<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         self.stop_chip(hal).await?;
-        self.enter_link_reset(hal).await
+        self.enter_link_reset(hal).await?;
+        lifecycle::enter(hal, &mut self.state, State::LinkReset);
+        Ok(())
     }
 
     /// `snd_hda_bus_reset`: stop and re-initialise the chip with a full
     /// link reset. The codecs' state is lost; the caller re-initialises
     /// them (`snd_hda_bus_reset_codecs`).
-    pub async fn bus_reset(&mut self, hal: &H) -> Result<()> {
+    pub async fn bus_reset<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
         self.in_reset = true;
         let r = async {
             self.stop_chip(hal).await?;
@@ -1001,7 +1160,7 @@ impl<H: Hal> Controller<H> {
     }
 
     // ------------------------------------------------------------------
-    // Codec probing and verbs
+    // Codec detection
     // ------------------------------------------------------------------
 
     /// `azx_probe_codecs`: for each codec address in the mask (up to
@@ -1010,19 +1169,14 @@ impl<H: Hal> Controller<H> {
     /// chip is reset ("accessing to a non-existing codec often screws up
     /// the controller chip"). Returns the surviving mask; `NoCodecs` if
     /// none.
-    pub async fn probe_codecs(&mut self, hal: &H) -> Result<u16> {
+    pub async fn detect_codecs<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<u16> {
         let max_slots = quirks::max_codecs(self.cfg.board.driver);
         let probe_mask = self.cfg.codec_probe_mask();
         if let Some(m) = probe_mask
             && m & quirks::FORCE_CODEC_MASK != 0
         {
             self.codec_mask = m & 0xff;
-            log!(
-                hal,
-                Info,
-                "hda: codec_mask forced to {:#x}",
-                self.codec_mask
-            );
+            log!(hal, Info, "codec_mask forced to {:#x}", self.codec_mask);
         }
         let allowed = probe_mask.map_or(0xffff, |m| m & 0xff);
         for c in 0..max_slots {
@@ -1034,12 +1188,10 @@ impl<H: Hal> Controller<H> {
             let r = self.exec_verb(hal, verb).await;
             self.probing = false;
             match r {
-                Ok(v) if v != u32::MAX => {
-                    log!(hal, Debug, "hda: codec #{} probed OK", c);
-                }
-                Ok(_) | Err(Error::NoResponse { .. } | Error::Timeout { .. }) => {
+                Ok(v) if v != u32::MAX => log!(hal, Debug, "codec #{} probed OK", c),
+                Ok(_) | Err(Error::Device(Fault::NoResponse { .. }) | Error::Timeout { .. }) => {
                     // "Some BIOSen give you wrong codec addresses that don't exist"
-                    log!(hal, Warn, "hda: Codec #{} probe error; disabling it...", c);
+                    log!(hal, Warn, "Codec #{} probe error; disabling it...", c);
                     self.codec_mask &= !(1 << c);
                     if self.codec_mask == 0 {
                         break;
@@ -1051,263 +1203,329 @@ impl<H: Hal> Controller<H> {
             }
         }
         if self.codec_mask & allowed == 0 {
-            log!(hal, Error, "hda: no codecs initialized");
-            return Err(Error::NoCodecs);
+            log!(hal, Error, "no codecs initialized");
+            return Err(Fault::NoCodecs.into());
         }
         Ok(self.codec_mask & allowed)
     }
 
-    /// Poll the RIRB once: acknowledge `RIRBSTS` (as `azx_interrupt` does
-    /// before `snd_hdac_bus_update_rirb`, so the controller keeps producing
-    /// after `RINTCNT` responses) and consume new entries. `false` if the
+    // ------------------------------------------------------------------
+    // Verbs: the sync primitives
+    // ------------------------------------------------------------------
+
+    /// Send `verb` without waiting: in CORB mode queue and publish it
+    /// (`snd_hdac_bus_send_cmd_corb`, fencing for itself); in
+    /// single-command mode start the immediate command if `IRS.BUSY` is
+    /// clear (`azx_single_send_cmd` after its wait). `Busy` means try
+    /// again after [`poll_verb`](Self::poll_verb) (Linux: "process pending
+    /// verbs"). One verb per codec is outstanding at a time in
+    /// single-command mode.
+    pub fn submit_verb<B: Barrier>(&mut self, b: &B, verb: Verb) -> Result<Submit> {
+        if verb == Verb::INVALID {
+            return Err(Invalid::Verb.into());
+        }
+        match self.mode {
+            CmdMode::Corb => match self.cmd.send(b, &self.regs, verb) {
+                Ok(()) => Ok(Submit::Sent),
+                Err(SendError::Full) => Ok(Submit::Busy),
+                Err(SendError::Gone) => Err(Error::Gone),
+            },
+            CmdMode::Single => {
+                let irs: Irs = self.regs.read(regs::IRS);
+                if irs.is_all_ones() {
+                    return Err(Error::Gone);
+                }
+                if irs.is_set(Irs::BUSY) {
+                    return Ok(Submit::Busy);
+                }
+                self.cmd.note_sent(verb);
+                immediate::start(&self.regs, verb);
+                Ok(Submit::Sent)
+            }
+        }
+    }
+
+    /// Look once for the response to the last verb sent to codec `cad`,
+    /// without waiting. In CORB mode: acknowledge `RIRBSTS` (as
+    /// `azx_interrupt` does before `snd_hdac_bus_update_rirb`, so the
+    /// controller keeps producing after `RINTCNT` responses), consume new
+    /// RIRB entries (fencing for itself), and return the codec's response
+    /// once nothing is outstanding for it. In single-command mode: read
+    /// `IR` once `IRS.VALID` is set. `Err(Gone)` if a register reads all
+    /// ones.
+    pub fn poll_verb<B: Barrier>(&mut self, b: &B, cad: u8) -> Result<Option<u32>> {
+        match self.mode {
+            CmdMode::Corb => {
+                self.poll_rirb(b).ok_or(Error::Gone)?;
+                Ok(self.cmd.response(cad))
+            }
+            CmdMode::Single => {
+                let irs: Irs = self.regs.read(regs::IRS);
+                if irs.is_all_ones() {
+                    return Err(Error::Gone);
+                }
+                if !irs.is_set(Irs::VALID) {
+                    return Ok(None);
+                }
+                let v: u32 = self.regs.read(regs::IR);
+                self.cmd.set_response(cad, v);
+                Ok(Some(v))
+            }
+        }
+    }
+
+    /// Acknowledge `RIRBSTS` and consume new RIRB entries; `None` if the
     /// controller is gone.
-    fn poll_rirb(&mut self, hal: &H) -> bool {
+    fn poll_rirb<B: Barrier>(&mut self, b: &B) -> Option<RirbUpdate> {
         let sts: Rirbsts = self.regs.read(regs::RIRBSTS);
         if sts.0 == u8::MAX {
-            return false;
+            return None;
         }
         if sts.0 & regs::RIRB_INT_MASK != 0 {
             self.regs.write(regs::RIRBSTS, Rirbsts(regs::RIRB_INT_MASK));
         }
-        self.cmd.update_rirb(hal, &self.regs).is_some()
+        self.cmd.update_rirb(b, &self.regs)
     }
 
-    /// `snd_hdac_bus_get_response_rirb`: poll until codec `cad` has no
-    /// verb outstanding, fast (10 us) in polling mode for the first 30 ms
-    /// then every 2 ms ("too slow response"), every 2 ms otherwise, for
-    /// at most one second.
-    async fn get_response_rirb(&mut self, hal: &H, cad: u8) -> Result<u32> {
-        let t = self.cfg.timeouts;
-        let slow = !self.polling || self.cfg.needs_damn_long_delay();
-        let deadline = hal.now() + t.response;
-        let fast_until = hal.now() + t.response_fast_window;
-        let mut warned = false;
-        loop {
-            if !self.poll_rirb(hal) {
-                return Err(Error::ControllerGone);
-            }
-            if let Some(r) = self.cmd.response(cad) {
-                return Ok(r);
-            }
-            let now = hal.now();
-            if now >= deadline {
-                return Err(Error::timed_out(
-                    Wait::Response { cad },
-                    hw::Timeout::new(t.response),
-                ));
-            }
-            let interval = if slow || now >= fast_until {
-                if !slow && !warned {
-                    log!(
-                        hal,
-                        Debug,
-                        "hda: too slow response, last cmd={:#010x}",
-                        self.cmd.last_cmd(cad)
-                    );
-                    warned = true;
-                }
-                t.response_slow_poll
-            } else {
-                t.response_poll
-            };
-            hal.sleep(interval).await;
-        }
-    }
-
-    /// `azx_rirb_get_response`: the RIRB wait with Linux's escalation. On
-    /// a timeout: switch to polling mode and retry once; while probing,
-    /// fail (a non-existent codec slot); if single-command fallback is
-    /// forbidden, fail; if a bus reset is allowed and not yet tried, ask
-    /// the caller for one (`Err(BusResetNeeded)`); else switch to
-    /// single-command mode, stop the rings and fail with `NoResponse`.
-    async fn rirb_get_response(
-        &mut self,
-        hal: &H,
-        cad: u8,
-    ) -> core::result::Result<u32, Escalation> {
-        loop {
-            match self.get_response_rirb(hal, cad).await {
-                Ok(r) => return Ok(r),
-                Err(Error::Timeout { .. }) => {}
-                Err(e) => return Err(Escalation::Fail(e)),
-            }
-            let last = self.cmd.last_cmd(cad);
-            if !self.polling {
+    /// The decision `azx_rirb_get_response` takes when codec `cad` did not
+    /// answer within [`Timeouts::response`]: the next rung of the ladder,
+    /// with the controller's state already moved onto it.
+    ///
+    /// 1. not polling: switch to polling mode ([`Escalation::PollingMode`]:
+    ///    the response may still come; wait again);
+    /// 2. probing a codec slot, or `single_cmd=0`: [`Escalation::GiveUp`];
+    /// 3. a bus reset allowed and not yet tried: [`Escalation::BusReset`];
+    /// 4. else switch to single-command mode ([`Escalation::SingleCmd`]).
+    ///
+    /// For every step but `PollingMode` the codec's outstanding count is
+    /// reset (`snd_hdac_bus_reset_response_counter`) so the lost response
+    /// cannot block the next verb. Logs as Linux does. The I/O a step
+    /// needs is [`recover`](Self::recover).
+    pub fn escalate<H: Diag>(&mut self, hal: &H, cad: u8) -> Escalation {
+        let last = self.cmd.last_cmd(cad);
+        let step = next_escalation(
+            self.polling,
+            self.probing,
+            self.response_reset || self.in_reset,
+            self.cfg.verb_recovery,
+        );
+        match step {
+            Escalation::PollingMode => {
                 log!(
                     hal,
                     Warn,
-                    "hda: azx_get_response timeout, switching to polling mode: last cmd={:#010x}",
+                    "azx_get_response timeout, switching to polling mode: last cmd={:#010x}",
                     last
                 );
                 self.polling = true;
-                continue;
+                return step;
             }
-            if self.probing {
-                return Err(Escalation::Fail(Error::NoResponse {
-                    cad,
-                    last_cmd: last,
-                }));
-            }
-            if self.cfg.single_cmd == Some(false) {
-                return Err(Escalation::Fail(Error::NoResponse {
-                    cad,
-                    last_cmd: last,
-                }));
-            }
-            if self.cfg.allow_bus_reset && !self.response_reset && !self.in_reset {
-                self.response_reset = true;
+            Escalation::GiveUp => {}
+            Escalation::BusReset => {
                 log!(
                     hal,
                     Error,
-                    "hda: No response from codec, resetting bus: last cmd={:#010x}",
+                    "No response from codec, resetting bus: last cmd={:#010x}",
                     last
                 );
-                return Err(Escalation::BusReset);
+                self.response_reset = true;
             }
-            log!(
-                hal,
-                Error,
-                "hda: azx_get_response timeout, switching to single_cmd mode: last cmd={:#010x}",
-                last
-            );
-            self.mode = CmdMode::Single;
-            self.response_reset = false;
-            if let Err(e) = self.stop_cmd_io(hal).await {
-                return Err(Escalation::Fail(e));
-            }
-            return Err(Escalation::Fail(Error::NoResponse {
-                cad,
-                last_cmd: last,
-            }));
-        }
-    }
-
-    /// `azx_single_send_cmd` + `azx_single_wait_for_response`: the
-    /// immediate command interface, 50 us to become free, 50 us to answer.
-    async fn single_cmd(&mut self, hal: &H, verb: Verb) -> Result<u32> {
-        let t = self.cfg.timeouts;
-        let cad = verb.cad();
-        // "wait until the interface is free" (IRS.ICB clear)
-        match wait_bit(
-            hal,
-            &self.regs,
-            regs::IRS,
-            regs::Irs::BUSY,
-            false,
-            t.immediate,
-            t.immediate_poll,
-        )
-        .await
-        {
-            Ok(_) => {}
-            Err(WaitError::Gone) => return Err(Error::ControllerGone),
-            Err(WaitError::Timeout(_)) => {
-                let irs: regs::Irs = self.regs.read(regs::IRS);
+            Escalation::SingleCmd => {
                 log!(
                     hal,
-                    Debug,
-                    "hda: send_cmd timeout: IRS={:#x}, val={:#x}",
-                    irs.0,
-                    verb.0
+                    Error,
+                    "azx_get_response timeout, switching to single_cmd mode: last cmd={:#010x}",
+                    last
                 );
-                return Err(Error::NoResponse {
-                    cad,
-                    last_cmd: verb.0,
-                });
+                self.mode = CmdMode::Single;
+                self.response_reset = false;
             }
         }
-        immediate::start(&self.regs, verb);
-        // "wait until the response is ready" (IRS.IRV set), then read IR
-        match wait_bit(
-            hal,
-            &self.regs,
-            regs::IRS,
-            regs::Irs::VALID,
-            true,
-            t.immediate,
-            t.immediate_poll,
-        )
-        .await
-        {
-            Ok(_) => {
-                let v: u32 = self.regs.read(regs::IR);
-                self.cmd.set_response(cad, v);
-                Ok(v)
-            }
-            Err(WaitError::Gone) => Err(Error::ControllerGone),
-            Err(WaitError::Timeout(_)) => {
-                let irs: regs::Irs = self.regs.read(regs::IRS);
-                log!(hal, Debug, "hda: get_response timeout: IRS={:#x}", irs.0);
-                self.cmd.set_response(cad, u32::MAX);
-                Err(Error::NoResponse {
-                    cad,
-                    last_cmd: verb.0,
-                })
-            }
+        self.cmd.reset_response_counter(cad);
+        step
+    }
+
+    /// Perform the I/O an [`Escalation`] needs: a bus reset for
+    /// `BusReset` (`codec_exec_verb`), stopping the command DMA engines
+    /// for `SingleCmd` (`snd_hdac_bus_stop_cmd_io`), nothing otherwise.
+    pub async fn recover<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        step: Escalation,
+    ) -> Result<()> {
+        match step {
+            Escalation::BusReset => self.bus_reset(hal).await,
+            Escalation::SingleCmd => self.stop_cmd_io(hal).await,
+            Escalation::PollingMode | Escalation::GiveUp => Ok(()),
         }
     }
 
+    // ------------------------------------------------------------------
+    // Verbs: the async convenience
+    // ------------------------------------------------------------------
+
     /// Send `verb` and wait for its response (`snd_hdac_bus_exec_verb_unlocked`
-    /// with `sync_write`, as `azx_bus_init` sets it): through the CORB
-    /// (draining responses and retrying when it is full) or the immediate
-    /// interface in single-command mode, with the fallbacks of
-    /// `azx_rirb_get_response` and the one bus reset of `codec_exec_verb`
-    /// when [`Config::allow_bus_reset`]. After a timeout the outstanding
-    /// count for the codec is reset (`snd_hdac_bus_reset_response_counter`).
-    pub async fn exec_verb(&mut self, hal: &H, verb: Verb) -> Result<u32> {
-        if verb == Verb::INVALID {
-            return Err(Invalid::Verb.into());
-        }
+    /// with `sync_write`, as `azx_bus_init` sets it) over
+    /// [`submit_verb`](Self::submit_verb) and [`poll_verb`](Self::poll_verb):
+    /// through the CORB (draining responses while it is full) or the
+    /// immediate interface in single-command mode, under
+    /// [`Timeouts::response`] (or [`Timeouts::immediate`]). On a timeout it
+    /// takes [`escalate`](Self::escalate)'s step: with [`Recovery::Linux`]
+    /// it climbs the whole ladder (polling mode, the one bus reset of
+    /// `codec_exec_verb` when [`VerbRecovery::bus_reset`], single-command
+    /// mode); with [`Recovery::Manual`] it returns after the first step.
+    /// Either way a failure is [`Fault::NoResponse`] carrying the step, and
+    /// the codec's outstanding count is reset.
+    pub async fn exec_verb<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        verb: Verb,
+    ) -> Result<u32> {
         let cad = verb.cad();
         loop {
-            if self.mode == CmdMode::Single {
-                return self.single_cmd(hal, verb).await;
-            }
-            // send, draining the RIRB while the CORB is full
-            let r = loop {
-                match self.cmd.send(hal, &self.regs, verb) {
-                    Ok(()) => break Ok(()),
-                    Err(SendError::Gone) => break Err(Escalation::Fail(Error::ControllerGone)),
-                    Err(SendError::Full) => {
-                        // "process pending verbs"
-                        if let Err(e) = self.rirb_get_response(hal, cad).await {
-                            self.cmd.reset_response_counter(cad);
-                            break Err(e);
-                        }
-                    }
-                }
-            };
-            let r = match r {
-                Ok(()) => self.rirb_get_response(hal, cad).await,
-                Err(e) => Err(e),
+            let r = match self.mode {
+                CmdMode::Corb => self.corb_cmd(hal, verb).await,
+                CmdMode::Single => self.single_cmd(hal, verb).await,
             };
             match r {
                 Ok(v) => {
                     self.response_reset = false;
                     return Ok(v);
                 }
-                Err(Escalation::Fail(e)) => {
+                Err(Error::Device(Fault::NoResponse {
+                    escalation: Escalation::BusReset,
+                    ..
+                })) if self.cfg.verb_recovery.mode == Recovery::Linux => {
+                    // codec_exec_verb: "resetting BUS due to fatal communication error", then again
+                    self.recover(hal, Escalation::BusReset).await?;
+                }
+                Err(e) => {
                     self.cmd.reset_response_counter(cad);
                     return Err(e);
-                }
-                Err(Escalation::BusReset) => {
-                    self.cmd.reset_response_counter(cad);
-                    // codec_exec_verb: "resetting BUS due to fatal communication error", then again
-                    self.bus_reset(hal).await?;
                 }
             }
         }
     }
 
+    /// One verb through the CORB: submit (draining the RIRB while it is
+    /// full), then the response.
+    async fn corb_cmd<H: Sleep + Barrier + Diag>(&mut self, hal: &H, verb: Verb) -> Result<u32> {
+        let cad = verb.cad();
+        while self.submit_verb(hal, verb)? == Submit::Busy {
+            // "process pending verbs"
+            self.get_response(hal, cad).await?;
+        }
+        self.get_response(hal, cad).await
+    }
+
+    /// `azx_rirb_get_response`: the RIRB wait, then the ladder on a timeout.
+    async fn get_response<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cad: u8) -> Result<u32> {
+        loop {
+            match self.wait_response(hal, cad).await {
+                Err(Error::Timeout { .. }) => {}
+                r => return r,
+            }
+            let escalation = self.escalate(hal, cad);
+            match (self.cfg.verb_recovery.mode, escalation) {
+                (Recovery::Linux, Escalation::PollingMode) => continue,
+                (Recovery::Linux, Escalation::SingleCmd) => self.recover(hal, escalation).await?,
+                // The caller abandons this verb: forget it.
+                (Recovery::Manual, Escalation::PollingMode) => self.cmd.reset_response_counter(cad),
+                _ => {}
+            }
+            return Err(Fault::NoResponse {
+                cad,
+                last_cmd: self.cmd.last_cmd(cad),
+                escalation,
+            }
+            .into());
+        }
+    }
+
+    /// `snd_hdac_bus_get_response_rirb`: poll until codec `cad` has no
+    /// verb outstanding, fast ([`Timeouts::response_fast`]) in polling
+    /// mode, then at the slow interval for the rest of
+    /// [`Timeouts::response`] ("too slow response"); only slow when not
+    /// polling or on NVIDIA.
+    async fn wait_response<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cad: u8) -> Result<u32> {
+        let t = self.cfg.timeouts;
+        let mut slow = t.response;
+        if self.polling && !self.cfg.needs_damn_long_delay() {
+            let fast = wait::until(hal, Wait::ResponseFast { cad }, t.response_fast, || {
+                self.poll_verb(hal, cad).transpose()
+            })
+            .await;
+            if let Ok(r) = fast {
+                return r;
+            }
+            slow = slow.with_limit(t.response.limit.saturating_sub(t.response_fast.limit));
+        }
+        wait::until(hal, Wait::Response { cad }, slow, || {
+            self.poll_verb(hal, cad).transpose()
+        })
+        .await?
+    }
+
+    /// `azx_single_send_cmd` + `azx_single_wait_for_response`: the
+    /// immediate command interface, [`Timeouts::immediate`] to become free
+    /// and again to answer. A timeout is `NoResponse` with no fallback
+    /// (Linux logs "send_cmd timeout" / "get_response timeout", `-EIO`).
+    async fn single_cmd<H: Sleep + Barrier + Diag>(&mut self, hal: &H, verb: Verb) -> Result<u32> {
+        let t = self.cfg.timeouts.immediate;
+        let cad = verb.cad();
+        let no_response = Fault::NoResponse {
+            cad,
+            last_cmd: verb.0,
+            escalation: Escalation::GiveUp,
+        };
+        // "wait until the interface is free" (IRS.ICB clear)
+        let free = wait::bit(
+            hal,
+            Wait::ImmediateBusy,
+            &self.regs,
+            regs::IRS,
+            Irs::BUSY,
+            false,
+            t,
+        )
+        .await;
+        match free.map_err(Error::from) {
+            Err(Error::Timeout { .. }) => return Err(no_response.into()),
+            r => r?,
+        };
+        if self.submit_verb(hal, verb)? == Submit::Busy {
+            return Err(no_response.into());
+        }
+        // "wait until the response is ready" (IRS.IRV set), then read IR
+        let r = wait::until(hal, Wait::ImmediateValid, t, || {
+            self.poll_verb(hal, cad).transpose()
+        })
+        .await;
+        match r.map_err(Error::from) {
+            Ok(r) => r,
+            Err(Error::Timeout { .. }) => {
+                self.cmd.set_response(cad, u32::MAX);
+                Err(no_response.into())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Read parameter `param` of node `nid` on codec `cad`
     /// (`snd_hdac_read_parm`).
-    pub async fn read_parm(&mut self, hal: &H, cad: u8, nid: u8, param: u8) -> Result<u32> {
+    pub async fn read_parm<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cad: u8,
+        nid: u8,
+        param: u8,
+    ) -> Result<u32> {
         self.exec_verb(hal, Verb::get_parameter(cad, nid, param)?)
             .await
     }
     /// Send `verb` with `payload` to `nid` and return the response
     /// (`snd_hdac_codec_read`).
-    pub async fn codec_read(
+    pub async fn codec_read<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         cad: u8,
@@ -1320,7 +1538,7 @@ impl<H: Hal> Controller<H> {
     }
     /// Send `verb` with `payload` to `nid`, discarding the response
     /// (`snd_hdac_codec_write`; with `sync_write` Linux waits too).
-    pub async fn codec_write(
+    pub async fn codec_write<H: Sleep + Barrier + Diag>(
         &mut self,
         hal: &H,
         cad: u8,
@@ -1337,48 +1555,38 @@ impl<H: Hal> Controller<H> {
     // Interrupts
     // ------------------------------------------------------------------
 
-    /// The controller half of `azx_interrupt`: read `INTSTS` (zero: not
-    /// ours; all ones: gone), acknowledge and consume `RIRBSTS` responses,
-    /// read-and-clear `STATESTS`, and report which streams have status to
-    /// acknowledge (their owners call [`Stream::ack_irq`]). Linux loops up
-    /// to ten times while anything was active; a caller doing the same
-    /// calls this again while it returns `Handled`.
-    pub fn handle_irq(&mut self, hal: &H) -> IrqStatus {
-        let sts: Intsts = self.regs.read(regs::INTSTS);
-        if sts.0 == 0 {
-            return IrqStatus::NotOurs;
+    /// A handle for the interrupt context: the register region and
+    /// nothing else (`M: Clone`: a second mapping or a shared reference).
+    #[must_use]
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            regs: self.regs.clone(),
         }
-        if sts.is_all_ones() {
-            return IrqStatus::Gone;
-        }
-        let streams = sts.get(Intsts::STREAMS);
-        let mut rirb = false;
-        let mut rirb_overrun = false;
-        let mut statests = 0;
-        if sts.is_set(Intsts::CIE) {
-            let r: Rirbsts = self.regs.read(regs::RIRBSTS);
-            if r.0 & regs::RIRB_INT_MASK != 0 {
-                // "Clearing the interrupt status here ensures that no
-                // interrupt gets masked after the RIRB wp is read"
-                self.regs.write(regs::RIRBSTS, Rirbsts(regs::RIRB_INT_MASK));
-                rirb_overrun = r.is_set(Rirbsts::OVERRUN);
-                if r.is_set(Rirbsts::IRQ) {
-                    rirb = true;
-                    // CTX_WORKAROUND's udelay(80) before update_rirb cannot
-                    // be issued from a sync path; see the README.
-                    let _ = self.cmd.update_rirb(hal, &self.regs);
-                }
-            }
-            statests = self.regs.read(regs::STATESTS) & regs::STATESTS_INT_MASK;
-            if statests != 0 {
-                self.regs.write(regs::STATESTS, statests);
-            }
-        }
-        IrqStatus::Handled {
-            streams,
-            rirb,
-            rirb_overrun,
-            statests,
+    }
+
+    /// [`IrqHandle::take_irq`] through the controller's own register
+    /// handle, for a caller that handles interrupts where it owns the
+    /// controller.
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        take_irq_on(&self.regs)
+    }
+
+    /// Apply the controller's part of `irq`: consume the RIRB entries its
+    /// `RIRBSTS` bit announced (`snd_hdac_bus_update_rirb`, fencing for
+    /// itself; responses complete outstanding verbs, unsolicited ones go
+    /// to [`take_unsol`](Self::take_unsol)). Stream bits are the streams'
+    /// ([`Stream::on_irq`]). Returns what the RIRB held; `None` when
+    /// there was nothing to consume or the controller is gone.
+    /// (`AZX_DCAPS_CTX_WORKAROUND`'s `udelay(80)` before the update has no
+    /// sync equivalent; see the README.)
+    pub fn on_irq<B: Barrier>(&mut self, b: &B, irq: Irq) -> Option<RirbUpdate> {
+        match irq {
+            Irq::Ours { rirb: true, .. } => self.cmd.update_rirb(b, &self.regs),
+            _ => None,
         }
     }
 
@@ -1462,7 +1670,7 @@ impl<H: Hal> Controller<H> {
     }
 
     /// `snd_hdac_stream_reset` for `s`, zeroing its position buffer entry.
-    pub async fn reset_stream<M2: Mmio, D2: DmaBuffer>(
+    pub async fn reset_stream<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         s: &mut Stream<M2, D2>,
@@ -1473,7 +1681,7 @@ impl<H: Hal> Controller<H> {
 
     /// `snd_hdac_stream_setup` for `s`, then enable the position buffer
     /// (`DPLBASE.ENABLE`) if this controller uses it and it is not yet on.
-    pub async fn setup_stream<M2: Mmio, D2: DmaBuffer>(
+    pub async fn setup_stream<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         s: &mut Stream<M2, D2>,
@@ -1490,7 +1698,6 @@ impl<H: Hal> Controller<H> {
                     Dplbase::for_addr(pb.bus_addr().0 as u32, true),
                 );
             }
-            self.posbuf_enabled = true;
         }
         Ok(())
     }
@@ -1499,7 +1706,7 @@ impl<H: Hal> Controller<H> {
     /// BDL for `segments`/`geometry`/`format` with this chip's BDL options,
     /// and set the descriptor up. The codec side
     /// ([`crate::codec::init::setup_stream`]) follows.
-    pub async fn prepare_stream<M2: Mmio, D2: DmaBuffer>(
+    pub async fn prepare_stream<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         s: &mut Stream<M2, D2>,
@@ -1518,18 +1725,20 @@ impl<H: Hal> Controller<H> {
     /// `azx_pcm_trigger(START)` for a group of streams: set their `SSYNC`
     /// bits, enable their `INTCTL` bits and `RUN` each (recording
     /// `WALLCLK`), wait for every FIFO to report ready
-    /// (`snd_hdac_stream_sync`), clear the `SSYNC` bits. A single stream
-    /// is a group of one.
-    pub async fn start_streams<M2: Mmio, D2: DmaBuffer>(
+    /// (`snd_hdac_stream_sync`, whose timeout Linux ignores), clear the
+    /// `SSYNC` bits. A single stream is a group of one. The payload is
+    /// published with a [`Fence::DmaWrite`](hw::Fence) before `RUN`.
+    pub async fn start_streams<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         streams: &mut [&mut Stream<M2, D2>],
     ) -> Result<()> {
-        let t = self.cfg.timeouts;
         let ssync = self.cfg.ssync_reg();
         let sbits = streams.iter().fold(0u32, |m, s| m | s.int_mask());
         // "first, set SYNC bits of corresponding streams"
         self.regs.modify(ssync, |v| v | sbits);
+        // The caller's payload is the device's once RUN is set.
+        hal.fence(hw::Fence::DmaWrite);
         let wallclk = self.wallclk();
         for s in streams.iter_mut() {
             self.set_stream_irq(s.index(), true);
@@ -1537,7 +1746,7 @@ impl<H: Hal> Controller<H> {
             s.start_sd(wallclk);
         }
         // "check FIFO gets ready"
-        let r = wait_for(hal, t.stream_sync, t.stream_sync_poll, || {
+        let r = wait::until(hal, Wait::FifoReady, self.cfg.timeouts.stream_sync, || {
             streams
                 .iter()
                 .all(|s| s.status().is_set(SdSts::FIFORDY))
@@ -1546,14 +1755,7 @@ impl<H: Hal> Controller<H> {
         .await;
         // "reset SYNC bits"
         self.regs.modify(ssync, |v| v & !sbits);
-        if r.is_err() {
-            log!(
-                hal,
-                Warn,
-                "hda: streams {:#x} did not report FIFO ready",
-                sbits
-            );
-        }
+        hw::ignore(hal, Wait::FifoReady, r);
         Ok(())
     }
 
@@ -1562,7 +1764,7 @@ impl<H: Hal> Controller<H> {
     /// bits, wait for every `RUN` bit to read clear (resetting any stream
     /// that does not stop in time, as `snd_hdac_stream_sync` does on its
     /// last iteration), clear `SSYNC`.
-    pub async fn stop_streams<M2: Mmio, D2: DmaBuffer>(
+    pub async fn stop_streams<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         streams: &mut [&mut Stream<M2, D2>],
@@ -1575,7 +1777,7 @@ impl<H: Hal> Controller<H> {
             s.stop_sd();
             self.set_stream_irq(s.index(), false);
         }
-        let r = wait_for(hal, t.stream_sync, t.stream_sync_poll, || {
+        let r = wait::until(hal, Wait::StreamsStopped, t.stream_sync, || {
             streams
                 .iter()
                 .all(|s| !s.ctl().is_set(SdCtl::RUN))
@@ -1602,24 +1804,39 @@ impl<H: Hal> Controller<H> {
     }
 
     /// Give the ring page and position buffer back.
-    pub fn into_buffers(self) -> (H::Dma, Option<H::Dma>) {
+    pub fn into_buffers(self) -> (D, Option<D>) {
         (self.cmd.into_buffer(), self.posbuf)
     }
 }
 
-/// Internal: what `rirb_get_response` wants the caller of `exec_verb` to do.
-enum Escalation {
-    Fail(Error),
-    BusReset,
+/// A wait whose timeout Linux logs and ignores: `Gone` still fails, a
+/// timeout becomes [`Event::Ignored`](hw::Event).
+pub(crate) fn gone_or_ignore<H: Diag, T>(
+    hal: &H,
+    what: Wait,
+    r: core::result::Result<T, wait::Waited<Wait>>,
+) -> Result<()> {
+    match r {
+        Err(wait::Waited::Gone { .. }) => Err(Error::Gone),
+        r => {
+            hw::ignore(hal, what, r);
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hw::PciId;
+
+    fn key(vendor: u16, device: u16) -> PciKey {
+        PciKey::new(PciId::new(vendor, device))
+    }
 
     #[test]
     fn config_defaults() {
-        let cfg = Config::for_pci(PciId::new(0x8086, 0x2668)).unwrap();
+        let cfg = Config::for_pci(key(0x8086, 0x2668)).unwrap();
         assert_eq!(cfg.board.driver, DriverType::Ich);
         assert_eq!(cfg.position_fix(), PositionFix::Auto);
         assert_eq!(cfg.bdl_pos_adj_frames(), 1);
@@ -1631,36 +1848,80 @@ mod tests {
         assert!(!cfg.use_pio_for_commands());
         assert_eq!(cfg.codec_probe_mask(), None);
         assert_eq!(cfg.timeouts, Timeouts::LINUX);
-        let skl = Config::for_pci(PciId::new(0x8086, 0xa170)).unwrap();
+        assert_eq!(cfg.verb_recovery, VerbRecovery::LINUX);
+        let skl = Config::for_pci(key(0x8086, 0xa170)).unwrap();
         assert_eq!(skl.ssync_reg(), regs::SSYNC);
         assert_eq!(skl.position_fix(), PositionFix::Skl);
         assert_eq!(skl.bdl_pos_adj_frames(), 32);
-        let lnl = Config::for_pci(PciId::new(0x8086, 0xa828)).unwrap();
+        let lnl = Config::for_pci(key(0x8086, 0xa828)).unwrap();
         assert!(lnl.use_pio_for_commands());
-        let nv = Config::for_pci(PciId::new(0x10de, 0x0be3)).unwrap();
+        let nv = Config::for_pci(key(0x10de, 0x0be3)).unwrap();
         assert!(nv.needs_damn_long_delay());
         assert!(nv.corbrp_self_clear());
-        let loong = Config::for_pci(PciId::new(0x0014, 0x7a07)).unwrap();
+        let loong = Config::for_pci(key(0x0014, 0x7a07)).unwrap();
         assert!(loong.polling_mode && loong.not_use_interrupts() && loong.access_sdnctl_in_dword());
-        let hygon = Config::for_pci(PciId::new(0x1d94, 0x14a9)).unwrap();
+        let hygon = Config::for_pci(key(0x1d94, 0x14a9)).unwrap();
         assert!(hygon.access_sdnctl_in_dword());
-        let cthda = Config::for_pci(PciId::new(0x1102, 0x0010)).unwrap();
+        let cthda = Config::for_pci(key(0x1102, 0x0010)).unwrap();
         assert!(!cthda.snoop && cthda.align_bdle_4k());
-        assert!(Config::for_pci(PciId::new(0x1b36, 0x0010)).is_none());
-        let mut with_sub = cfg;
-        with_sub.subsystem = Some(PciId::new(0x1043, 0x1262));
+        assert!(Config::for_pci(key(0x1b36, 0x0010)).is_none());
+        let with_sub =
+            Config::for_pci(key(0x8086, 0x2668).with_subsystem(PciId::new(0x1043, 0x1262)))
+                .unwrap();
         assert_eq!(with_sub.codec_probe_mask(), Some(0x103));
+        // driver_denylist: the AMD function exposed without codecs.
+        let denied = key(0x1022, 0x1487).with_subsystem(PciId::new(0x1462, 0xcb60));
+        assert!(Config::for_pci(denied).is_none());
     }
 
     #[test]
     fn timeouts_are_linux() {
         let t = Timeouts::LINUX;
-        assert_eq!(t.response, Duration::from_secs(1));
-        assert_eq!(t.link_reset, Duration::from_millis(100));
-        assert_eq!(t.corb_rp_reset, Duration::from_millis(1));
-        assert_eq!(t.immediate, Duration::from_micros(50));
-        assert_eq!(t.stream_reset, Duration::from_micros(300));
-        assert_eq!(t.power_state, Duration::from_millis(500));
-        assert_eq!(Timeouts::default(), t);
+        assert_eq!(t.response, Bound::new(Duration::from_secs(1), ms(2)));
+        assert_eq!(t.response_fast, Bound::new(ms(30), us(10)));
+        assert_eq!(t.link_reset.limit, ms(100));
+        assert_eq!(t.corb_rp_reset.limit, ms(1));
+        assert_eq!(t.immediate.limit, us(50));
+        assert_eq!(t.stream_reset.limit, us(300));
+        assert_eq!(t.power_state.limit, ms(500));
+        assert_eq!(Retries::LINUX.power_state, 10);
+    }
+
+    proptest::proptest! {
+        /// The ladder Kani proves (`proofs::escalation_ladder_terminates`),
+        /// against a direct model of `azx_rirb_get_response`'s branches.
+        #[test]
+        fn ladder_matches_linux(
+            polling: bool, probing: bool, response_reset: bool, in_reset: bool,
+            bus_reset: bool, sc in 0u8..3,
+        ) {
+            let single_cmd = [SingleCmd::Fallback, SingleCmd::Always, SingleCmd::Never][usize::from(sc)];
+            let r = VerbRecovery { mode: Recovery::Linux, bus_reset, single_cmd };
+            let linux = if !polling {
+                Escalation::PollingMode
+            } else if probing || single_cmd == SingleCmd::Never {
+                Escalation::GiveUp
+            } else if bus_reset && !response_reset && !in_reset {
+                Escalation::BusReset
+            } else {
+                Escalation::SingleCmd
+            };
+            proptest::prop_assert_eq!(
+                next_escalation(polling, probing, response_reset || in_reset, r),
+                linux
+            );
+        }
+    }
+
+    #[test]
+    fn irq_stream_bits() {
+        let irq = Irq::Ours {
+            streams: 0b1_0010,
+            rirb: false,
+            rirb_overrun: false,
+            statests: 0,
+        };
+        assert!(irq.stream(1) && irq.stream(4) && !irq.stream(0));
+        assert!(!Irq::NotOurs.stream(0) && !Irq::Gone.stream(4));
     }
 }

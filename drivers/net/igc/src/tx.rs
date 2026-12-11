@@ -22,7 +22,7 @@
 //! issues [`Fence::DmaRead`](hw::Fence) after seeing `DD` (`smp_rmb()`
 //! in `igc_clean_tx_irq()`).
 
-use hw::{BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Hal, Reg, Slot};
+use hw::{Barrier, BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Mmio, Reg, Slot};
 
 use crate::error::{Error, Invalid};
 use crate::regs::{MAX_QUEUES, tdt};
@@ -151,26 +151,26 @@ impl From<Invalid> for TxError {
 impl From<TxError> for Error {
     fn from(e: TxError) -> Self {
         match e {
-            TxError::RingFull { .. } => Error::Config("tx ring full"),
-            TxError::Invalid(i) => Error::Invalid(i),
+            TxError::RingFull { need, free } => Invalid::TxRingFull { need, free }.into(),
+            TxError::Invalid(i) => i.into(),
         }
     }
 }
 
 /// A transmit ring and its tail register: a [`DescRing`] of 16-byte
 /// descriptors whose doorbell is `TDT(index)`.
-pub struct TxQueue<H: Hal> {
-    ring: DescRing<H::Dma, ConstShift<DESC_SHIFT>>,
-    regs: H::Mmio,
+pub struct TxQueue<M, D> {
+    ring: DescRing<D, ConstShift<DESC_SHIFT>>,
+    regs: M,
     tdt: Reg<u32>,
     index: u8,
 }
 
-impl<H: Hal> TxQueue<H> {
+impl<M: Mmio, D: DmaBuffer> TxQueue<M, D> {
     /// A ring of `count` descriptors (64..=4096, a multiple of 8) over
     /// `buf` for hardware queue `index` (0..4). `regs` is a handle to BAR0
     /// used only for `TDT(index)`. Zeroes the descriptors.
-    pub fn new(buf: H::Dma, regs: H::Mmio, index: u8, count: u32) -> Result<Self, Error> {
+    pub fn new(buf: D, regs: M, index: u8, count: u32) -> Result<Self, Error> {
         check_geometry(index, count)?;
         let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
             .map_err(Invalid::from)?;
@@ -330,6 +330,7 @@ impl<H: Hal> TxQueue<H> {
                     tstamp_reg,
                     timer1: timer1 && first_data,
                     cmd,
+                    idx: 0,
                     popts: if first_data { popts } else { 0 },
                     paylen: if first_data { paylen } else { 0 },
                 };
@@ -361,13 +362,18 @@ impl<H: Hal> TxQueue<H> {
 
     /// Publish the tail: fence, one 32-bit store to `TDT`.
     #[inline]
-    pub fn ring_doorbell(&mut self, hal: &H) {
+    pub fn ring_doorbell<B: Barrier + ?Sized>(&mut self, hal: &B) {
         self.ring.ring_doorbell(hal, &self.regs, self.tdt);
     }
 
     /// [`enqueue`](Self::enqueue) then [`ring_doorbell`](Self::ring_doorbell).
     #[inline]
-    pub fn transmit<I>(&mut self, hal: &H, segments: I, flags: TxFlags) -> Result<TxHandle, TxError>
+    pub fn transmit<B: Barrier + ?Sized, I>(
+        &mut self,
+        hal: &B,
+        segments: I,
+        flags: TxFlags,
+    ) -> Result<TxHandle, TxError>
     where
         I: Iterator<Item = Segment> + Clone,
     {
@@ -380,7 +386,7 @@ impl<H: Hal> TxQueue<H> {
     /// One load and a compare, then a `DmaRead` fence if set.
     #[inline]
     #[must_use]
-    pub fn is_done(&self, hal: &H, handle: &TxHandle) -> bool {
+    pub fn is_done<B: Barrier + ?Sized>(&self, hal: &B, handle: &TxHandle) -> bool {
         let off = self.ring.offset(handle.last) + STATUS_OFFSET;
         let buf = self.ring.buffer();
         buf.sync_for_cpu(off, 4);
@@ -394,7 +400,7 @@ impl<H: Hal> TxQueue<H> {
     /// Reclaim `handle` if it is done (`igc_clean_tx_irq()`). Handles go
     /// back in transmit order: `handle.first` must be the head.
     #[inline]
-    pub fn reclaim(&mut self, hal: &H, handle: &TxHandle) -> bool {
+    pub fn reclaim<B: Barrier + ?Sized>(&mut self, hal: &B, handle: &TxHandle) -> bool {
         if handle.first != self.ring.head() || !self.is_done(hal, handle) {
             return false;
         }
@@ -425,16 +431,22 @@ impl<H: Hal> TxQueue<H> {
         self.ring.zero();
     }
 
+    /// Give the descriptor memory back (the caller frees or reuses it after
+    /// the queue is disabled in hardware).
+    pub fn into_buffer(self) -> D {
+        self.ring.into_buffer()
+    }
+
     /// The descriptor memory (tests, models).
-    pub fn buffer(&self) -> &H::Dma {
+    pub fn buffer(&self) -> &D {
         self.ring.buffer()
     }
     /// Mutable descriptor memory.
-    pub fn buffer_mut(&mut self) -> &mut H::Dma {
+    pub fn buffer_mut(&mut self) -> &mut D {
         self.ring.buffer_mut()
     }
     /// The register handle.
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.regs
     }
     /// Is descriptor `slot` written back as done (tests)?
@@ -478,9 +490,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    type TestHal = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
-
-    fn queue(count: u32) -> TxQueue<TestHal> {
+    fn queue(count: u32) -> TxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>> {
         TxQueue::new(
             HostDma::new(vec![0u8; count as usize * 16], BusAddr(0x10_0000)),
             ArrayMmio::new(),
@@ -490,13 +500,13 @@ mod tests {
         .unwrap()
     }
 
-    fn desc(q: &TxQueue<TestHal>, i: u32) -> [u8; 16] {
+    fn desc(q: &TxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>>, i: u32) -> [u8; 16] {
         let mut d = [0u8; 16];
         q.buffer().read_bytes(i as usize * 16, &mut d);
         d
     }
 
-    fn complete(q: &mut TxQueue<TestHal>, slot: Slot) {
+    fn complete(q: &mut TxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>>, slot: Slot) {
         let mut d = [0u8; 16];
         q.buffer().read_bytes(slot.offset(16), &mut d);
         tx_desc_set_done(&mut d);
@@ -506,7 +516,7 @@ mod tests {
     #[test]
     fn rejects_bad_rings() {
         let bad = |count, len, addr, idx| {
-            TxQueue::<TestHal>::new(
+            TxQueue::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new(
                 HostDma::new(vec![0u8; len], BusAddr(addr)),
                 ArrayMmio::new(),
                 idx,
@@ -538,7 +548,7 @@ mod tests {
 
     #[test]
     fn plain_frame_fills_like_igc_tx_map() {
-        let hal = TestHal::new();
+        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
         let mut q = queue(64);
         let segs = [
             Segment::new(BusAddr(0x2000), 40000),
@@ -571,7 +581,7 @@ mod tests {
 
     #[test]
     fn offloads_and_timestamps() {
-        let hal = TestHal::new();
+        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
         let mut q = queue(64);
         let segs = [Segment::new(BusAddr(0x2000), 1000)];
         let flags = TxFlags {
@@ -621,7 +631,7 @@ mod tests {
 
     #[test]
     fn reserve_short_frames_and_errors() {
-        let hal = TestHal::new();
+        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
         let mut q = queue(64);
         let seg = [Segment::new(BusAddr(0x2000), 60)];
         let mut handles = Vec::new();

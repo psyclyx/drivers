@@ -8,7 +8,7 @@
 //! These two types are the shared core of the admin queue (owned by the
 //! controller) and of every I/O queue pair (owned by whoever owns the pair).
 //! They hold the ring indices and the `DmaBuffer`; the owner supplies the
-//! doorbell register and the `Hal` for barriers, because those are the
+//! doorbell register and the `Barrier`, because those are the
 //! owner's.
 //!
 //! ## Memory ordering
@@ -23,7 +23,7 @@
 //!   `nvme_poll_cq()`, "load-load control dependency between phase and the
 //!   rest of the cqe requires a full read memory barrier").
 
-use hw::{BusAddr, DescRing, DmaBuffer, DynShift, Fence, Hal, Mmio, PhaseRing, Reg, Slot};
+use hw::{Barrier, BusAddr, DescRing, DmaBuffer, DynShift, Fence, Mmio, PhaseRing, Reg, Slot};
 
 use crate::error::Invalid;
 use crate::wire::{Cqe, Sqe};
@@ -146,7 +146,12 @@ impl<D: DmaBuffer> SubmissionQueue<D> {
     /// Publish the tail: fence, then one 32-bit store to the doorbell.
     /// Linux `nvme_write_sq_db()`: `writel(nvmeq->sq_tail, nvmeq->q_db)`.
     #[inline]
-    pub fn ring_doorbell<H: Hal, M: Mmio>(&mut self, hal: &H, mmio: &M, doorbell: Reg<u32>) {
+    pub fn ring_doorbell<B: Barrier + ?Sized, M: Mmio>(
+        &mut self,
+        hal: &B,
+        mmio: &M,
+        doorbell: Reg<u32>,
+    ) {
         self.ring.ring_doorbell(hal, mmio, doorbell);
     }
 
@@ -249,7 +254,7 @@ impl<D: DmaBuffer> CompletionQueue<D> {
     /// the phase check and the read of the rest of the entry.
     /// Linux `nvme_poll_cq()` loop body + `nvme_update_cq_head()`.
     #[inline]
-    pub fn pop<H: Hal>(&mut self, hal: &H) -> Option<Cqe> {
+    pub fn pop<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Cqe> {
         if !self.has_pending() {
             return None;
         }
@@ -298,37 +303,19 @@ mod tests {
     use super::*;
     use crate::wire::Status;
     use core::cell::Cell;
+    use hw::ArrayMmio;
     use hw::dma::HostDma;
-    use hw::{ArrayMmio, Instant, Level};
     use proptest::prelude::*;
     use std::vec;
-    use std::vec::Vec;
 
+    /// Counts fences: the data path's only effect besides memory and MMIO.
     struct TestHal {
         fences: Cell<u32>,
-    }
-    impl hw::Clock for TestHal {
-        fn now(&self) -> Instant {
-            Instant::ZERO
-        }
-    }
-    impl hw::Sleep for TestHal {
-        type Delay<'a> = core::future::Ready<()>;
-        fn sleep(&self, _: core::time::Duration) -> Self::Delay<'_> {
-            core::future::ready(())
-        }
     }
     impl hw::Barrier for TestHal {
         fn fence(&self, _: Fence) {
             self.fences.set(self.fences.get() + 1);
         }
-    }
-    impl hw::Diag for TestHal {
-        fn log(&self, _: Level, _: &'static str, _: core::fmt::Arguments<'_>) {}
-    }
-    impl Hal for TestHal {
-        type Mmio = ArrayMmio<1>;
-        type Dma = HostDma<Vec<u8>>;
     }
 
     fn hal() -> TestHal {

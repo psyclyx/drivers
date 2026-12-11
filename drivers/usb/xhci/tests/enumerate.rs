@@ -1,9 +1,6 @@
 //! Device attach, port reset and the Linux enumeration sequence, at both
 //! context sizes and all speeds.
 
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 mod common;
 
 use common::Harness;
@@ -160,7 +157,9 @@ fn enable_slot_exhaustion_and_errors() {
     let e = sim.run(h.enable_slot(0));
     assert_eq!(
         e,
-        Err(Error::Command(xhci::CompletionCode::NoSlotsAvailableError))
+        Err(Error::Device(xhci::Fault::Command(
+            xhci::CompletionCode::NoSlotsAvailableError
+        )))
     );
     // Address Device on a port with nothing attached: the device does not answer.
     h.alloc_slot(s1);
@@ -174,20 +173,26 @@ fn enable_slot_exhaustion_and_errors() {
     let e = sim.run(h.address_device(s1, addr, false));
     assert_eq!(
         e,
-        Err(Error::Command(xhci::CompletionCode::UsbTransactionError))
+        Err(Error::Device(xhci::Fault::Command(
+            xhci::CompletionCode::UsbTransactionError
+        )))
     );
     // Commands on a disabled slot.
     sim.run(h.disable_slot(s2)).unwrap();
     let e = sim.run(h.command(Command::ResetDevice { slot_id: s2 }));
     assert_eq!(
         e,
-        Err(Error::Command(xhci::CompletionCode::SlotNotEnabledError))
+        Err(Error::Device(xhci::Fault::Command(
+            xhci::CompletionCode::SlotNotEnabledError
+        )))
     );
     // Configure Endpoint on an unaddressed slot is a Context State Error.
     let e = sim.run(h.configure_endpoint(s1, addr, false));
     assert_eq!(
         e,
-        Err(Error::Command(xhci::CompletionCode::ContextStateError))
+        Err(Error::Device(xhci::Fault::Command(
+            xhci::CompletionCode::ContextStateError
+        )))
     );
 }
 

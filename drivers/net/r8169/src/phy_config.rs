@@ -1,5 +1,5 @@
 //! `r8169_phy_config.c`: every `*_hw_phy_config()` as a `const` table of
-//! [`PhyOp`]s keyed on [`MacVersion`], and the one interpreter that runs
+//! [`PhyOp`]s keyed on [`MacVersion`](crate::MacVersion), and the one interpreter that runs
 //! them ([`run`]). The tables are transcribed row for row from Linux; the
 //! few sequences with data-dependent branches
 //! (`rtl8168d_1_common()`, the e-fuse check of `rtl8168d_{1,2}`,
@@ -10,14 +10,15 @@
 //! from the blob the caller parsed with [`Firmware::parse`]; without a blob
 //! the step is skipped, as Linux skips it when `request_firmware()` failed.
 
-use hw::{Hal, log};
+use hw::{Diag, Mmio, Sleep, log};
 
 use crate::access::{efuse_read, mac_ocp_read, mac_ocp_write};
 use crate::ctx::Hw;
 use crate::error::Error;
 use crate::fw::{self, Firmware};
-use crate::phy::{Phy, PhyFw, mii};
-use crate::quirks::MacVersion;
+use eth::mmd;
+
+use crate::phy::{Phy, PhyFw};
 
 /// One step of a PHY configuration sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,7 +466,7 @@ pub const RTL8168E_1: &[PhyOp] = &[
     D(0x8b85, 0x2000, 0x0000),
     ExtPage(0x0020, 0x15, 0x1100, 0x0000),
     WP(0x0006, 0x00, 0x5a00),
-    MmdW(mii::MDIO_MMD_AN, mii::MDIO_AN_EEE_ADV, 0x0000),
+    MmdW(mmd::MDIO_MMD_AN, mmd::MDIO_AN_EEE_ADV, 0x0000),
 ];
 
 /// `rtl8168e_2_hw_phy_config()`.
@@ -1014,56 +1015,11 @@ pub const RTL8127A_1: &[PhyOp] = &[
     Sub(R8125_COMMON_CONFIG_EEE),
 ];
 
-/// `r8169_hw_phy_config()`'s `phy_configs[]`: the table for `ver`, empty
-/// where Linux has `NULL` (`VER_10`, `VER_31`).
-#[must_use]
-pub const fn table(ver: MacVersion) -> &'static [PhyOp] {
-    use MacVersion as V;
-    match ver {
-        V::V02 | V::V03 => RTL8169S,
-        V::V04 => RTL8169SB,
-        V::V05 => RTL8169SCD,
-        V::V06 => RTL8169SCE,
-        V::V07 | V::V08 | V::V09 => RTL8102E,
-        V::V10 | V::V31 => &[],
-        V::V14 => RTL8401,
-        V::V17 => RTL8168BEF,
-        V::V18 => RTL8168CP_1,
-        V::V19 => RTL8168C_1,
-        V::V20 => RTL8168C_2,
-        V::V21 | V::V22 => RTL8168C_3,
-        V::V23 | V::V24 => RTL8168CP_2,
-        V::V25 => RTL8168D_1,
-        V::V26 => RTL8168D_2,
-        V::V28 => RTL8168D_4,
-        V::V29 | V::V30 => RTL8105E,
-        V::V32 | V::V33 => RTL8168E_1,
-        V::V34 => RTL8168E_2,
-        V::V35 => RTL8168F_1,
-        V::V36 => RTL8168F_2,
-        V::V37 => RTL8402,
-        V::V38 => RTL8411,
-        V::V39 => RTL8106E,
-        V::V40 => RTL8168G_1,
-        V::V42 | V::V43 | V::V44 => RTL8168G_2,
-        V::V46 | V::V48 => RTL8168H_2,
-        V::V51 => RTL8168EP_2,
-        V::V52 => RTL8117,
-        V::V61 => RTL8125A_2,
-        V::V63 => RTL8125B,
-        V::V64 => RTL8125D,
-        V::V65 => RTL8125CP,
-        V::V66 => RTL8125BP,
-        V::V70 => RTL8126A,
-        V::V80 => RTL8127A_1,
-    }
-}
-
 /// `r8169_apply_firmware()`: run the blob, reset `ocp_base` ("At least one
 /// firmware doesn't reset tp->ocp_base"), wait out a PHY soft reset the
 /// blob may have started. Nothing without a blob.
-pub async fn apply_firmware<H: Hal>(
-    hw: &Hw<'_, H>,
+pub async fn apply_firmware<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
     phy: &mut Phy,
     fw: Option<&Firmware<'_>>,
 ) -> Result<(), Error> {
@@ -1079,7 +1035,7 @@ pub async fn apply_firmware<H: Hal>(
 }
 
 /// `rtl8168h_2_get_adc_bias_ioffset()`.
-pub fn rtl8168h_2_get_adc_bias_ioffset<H: Hal>(hw: &Hw<'_, H>) -> Result<u16, Error> {
+pub fn rtl8168h_2_get_adc_bias_ioffset<R: Mmio>(hw: &R) -> Result<u16, Error> {
     mac_ocp_write(hw, 0xdd02, 0x807d)?;
     let data1 = mac_ocp_read(hw, 0xdd02)?;
     let data2 = mac_ocp_read(hw, 0xdd00)?;
@@ -1103,9 +1059,9 @@ pub const fn rlen_word(data: u16) -> u16 {
 }
 
 /// `r8169_hw_phy_config(tp, phydev, ver)`: run `ops` (normally
-/// [`table`]`(ver)`) over `phy`.
-pub async fn run<H: Hal>(
-    hw: &Hw<'_, H>,
+/// [`Chip::phy_config`](crate::chip::Chip::phy_config)) over `phy`.
+pub async fn run<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
     phy: &mut Phy,
     fw: Option<&Firmware<'_>>,
     ops: &[PhyOp],
@@ -1165,7 +1121,7 @@ pub async fn run<H: Hal>(
                     log!(
                         hw.hal,
                         Warn,
-                        "r8169: chipset not ready for firmware ({got:#06x} != {want:#06x})"
+                        "chipset not ready for firmware ({got:#06x} != {want:#06x})"
                     );
                 }
             }
@@ -1210,7 +1166,10 @@ pub async fn run<H: Hal>(
 }
 
 /// `rtl8168d_1_common()`.
-async fn rtl8168d_1_common<H: Hal>(hw: &Hw<'_, H>, phy: &mut Phy) -> Result<(), Error> {
+async fn rtl8168d_1_common<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    phy: &mut Phy,
+) -> Result<(), Error> {
     phy.write_paged(hw, 0x0002, 0x05, 0x669a).await?;
     phy.r8168d_phy_param(hw, 0x8330, 0xffff, 0x669a).await?;
     phy.write(hw, 0x1f, 0x0002).await?;
@@ -1243,12 +1202,7 @@ mod tests {
 
     #[test]
     fn tables_are_complete() {
-        // Every version has a table (possibly empty, as Linux has NULL).
-        for v in MacVersion::ALL {
-            let t = table(*v);
-            let empty = matches!(v, MacVersion::V10 | MacVersion::V31);
-            assert_eq!(t.is_empty(), empty, "{v:?}");
-        }
+        // Every version's table is a `Chip::phy_config` column (checked in `chip`).
         // A few row counts against the Linux source.
         assert_eq!(leaf_count(RTL8169S), 1);
         assert_eq!(

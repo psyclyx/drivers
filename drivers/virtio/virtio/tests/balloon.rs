@@ -53,11 +53,11 @@ fn sample_stats(round: u64) -> Vec<Stat> {
 impl BalloonWorld {
     fn new(cfg: ModelConfig, config: Option<&Config>, page_shift: u32) -> Self {
         let (sim, mut ctrl) = match config {
-            Some(c) => world_with(cfg, c),
+            Some(c) => world_with(cfg, *c),
             None => world(cfg),
         };
         bring_up(&sim, &mut ctrl, Backend::Balloon);
-        let dev = BalloonDevice::probe(&ctrl, page_shift).expect("probe");
+        let dev = BalloonDevice::identify(&ctrl, page_shift).expect("probe");
         let infl = split_queue(&sim, &ctrl, INFLATE_QUEUE, 16);
         let defl = split_queue(&sim, &ctrl, DEFLATE_QUEUE, 16);
         setup(&mut ctrl, &infl).unwrap();
@@ -73,7 +73,7 @@ impl BalloonWorld {
             live.push(i);
             q
         });
-        go_live(&mut ctrl, &live);
+        go_live(&sim, &mut ctrl, &live);
         let pfn_buf = sim.alloc(PFN_BUF_LEN, 64);
         Self {
             sim,
@@ -186,7 +186,7 @@ fn probe_and_queue_layout() {
     assert_eq!(w.dev.target(&w.ctrl), Ok(0));
     assert_eq!(w.dev.actual(&w.ctrl), Ok(0));
     assert_eq!(
-        BalloonDevice::probe(&w.ctrl, 11),
+        BalloonDevice::identify(&w.ctrl, 11),
         Err(Error::Invalid(Invalid::Length(11)))
     );
 }
@@ -195,7 +195,7 @@ fn probe_and_queue_layout() {
 fn target_change_raises_config_interrupt_and_inflates() {
     let mut w = BalloonWorld::new(ModelConfig::balloon(), None, 12);
     w.sim.with_device(|m, _| m.set_balloon_target(600));
-    assert!(w.ctrl.isr().is_set(Isr::CONFIG));
+    assert!(w.ctrl.irq_handle().take_irq().0.is_set(Isr::CONFIG));
     assert_eq!(w.dev.towards_target(&w.ctrl), Ok(600));
     w.converge();
     assert_eq!(w.dev.num_pages(), 600);
@@ -378,7 +378,7 @@ fn dropped_kick_times_out_and_does_not_count() {
     );
     let waited = w.sim.now() - t0;
     assert!(
-        waited >= fast().request && waited < fast().request + ms(5),
+        waited >= fast().request.limit && waited < fast().request.limit + ms(5),
         "{waited:?}"
     );
     assert_eq!(
@@ -392,10 +392,13 @@ fn dropped_kick_times_out_and_does_not_count() {
 fn broken_queue_and_vanished_device() {
     let mut w = BalloonWorld::new(ModelConfig::balloon(), None, 12);
     w.sim.with_device(|m, _| m.inject(Fault::UsedBadId));
-    assert!(matches!(w.fill(4), Err(Error::QueueBroken(_))));
+    assert!(matches!(
+        w.fill(4),
+        Err(Error::Device(virtio::error::Fault::QueueBroken(_)))
+    ));
     assert_eq!(w.dev.num_pages(), 0);
     w.sim.with_device(|m, _| m.vanish());
-    assert_eq!(w.sim.run(w.ctrl.reset(&w.sim)), Err(Error::ControllerGone));
+    assert_eq!(w.sim.run(w.ctrl.reset(&w.sim)), Err(Error::Gone));
 }
 
 #[test]
@@ -403,17 +406,20 @@ fn config_storm_is_reported() {
     let w = BalloonWorld::new(ModelConfig::balloon(), None, 12);
     w.sim
         .with_device(|m, _| m.inject(Fault::ConfigChangeStorm(1000)));
-    assert_eq!(w.dev.target(&w.ctrl), Err(Error::ConfigUnstable));
+    assert_eq!(
+        w.dev.target(&w.ctrl),
+        Err(Error::Device(virtio::error::Fault::ConfigUnstable))
+    );
 }
 
 #[test]
 fn legacy_transport_balloon() {
     let (sim, mut ctrl) = legacy_world(ModelConfig::balloon().legacy());
     bring_up(&sim, &mut ctrl, Backend::Balloon);
-    let mut dev = BalloonDevice::probe(&ctrl, 12).unwrap();
+    let mut dev = BalloonDevice::identify(&ctrl, 12).unwrap();
     let mut infl = legacy_queue(&sim, &ctrl, INFLATE_QUEUE);
     setup(&mut ctrl, &infl).unwrap();
-    go_live(&mut ctrl, &[INFLATE_QUEUE]);
+    go_live(&sim, &mut ctrl, &[INFLATE_QUEUE]);
     sim.with_device(|m, _| m.set_balloon_target(3));
     assert_eq!(dev.towards_target(&ctrl), Ok(3));
     let mut buf = sim.alloc(PFN_BUF_LEN, 64);

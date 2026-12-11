@@ -1,0 +1,24 @@
+[package]
+name = "pure-scsi-model"
+description = "A software SCSI disk target (INQUIRY, READ CAPACITY, READ/WRITE (10)/(16), MODE SENSE, REPORT LUNS, unit attentions, sense data, fault injection) for the USB mass-storage, UAS, virtio-scsi and UFS device models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "scsi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-scsi"
+
+[dependencies]
+scsi.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

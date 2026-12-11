@@ -10,7 +10,7 @@ use igb::mac::{Duplex, FcMode, Speed};
 use igb::phy::{PhyKind, id as phy_id};
 use igb::quirks::{MacType, dev_id};
 use igb::regs::{self, Ctrl, CtrlExt, Gpie, Icr, Rctl, Srrctl, Tctl, Txdctl, Vmolr};
-use igb::{Error, PciId};
+use igb::{Error, PciId, PciKey};
 use igb_model::{ModelConfig, pci_config};
 use sim::Access;
 
@@ -30,15 +30,15 @@ fn attach_only_reads() {
 
 #[test]
 fn unknown_device_is_refused() {
-    assert!(Config::for_pci(PciId::new(0x8086, 0xffff)).is_err());
-    assert!(Config::for_pci(PciId::new(0x1234, 0x10c9)).is_err());
+    assert!(Config::for_pci(PciKey::new(PciId::new(0x8086, 0xffff))).is_none());
+    assert!(Config::for_pci(PciKey::new(PciId::new(0x1234, 0x10c9))).is_none());
 }
 
 #[test]
 fn for_pci_config_reads_the_id() {
     let pci = pci_config(&ModelConfig::default());
-    let c = Config::for_pci_config(&pci).unwrap();
-    assert_eq!(c.pci_id, QEMU_ID);
+    let c = Config::for_pci(PciKey::read_from(&pci)).unwrap();
+    assert_eq!(c.key.id, QEMU_ID);
     assert_eq!(c.board.mac, MacType::I82576);
     assert_eq!(c.int_mode, IntMode::MsiX);
 }
@@ -47,7 +47,7 @@ fn for_pci_config_reads_the_id() {
 fn serdes_and_sgmii_ports_are_honestly_unsupported() {
     let sim = sim::Sim::new(
         igb_model::IgbModel::new(ModelConfig::default()),
-        sim::BusAddr(0x1000_0000),
+        sim::DMA_BASE,
     );
     sim.with_device(|m, _| {
         let v = CtrlExt(m.reg(regs::CTRL_EXT.offset))
@@ -55,10 +55,11 @@ fn serdes_and_sgmii_ports_are_honestly_unsupported() {
             .0;
         m.set_reg(regs::CTRL_EXT.offset, v);
     });
-    let r = igb::ctrl::Controller::<S>::new(sim.mmio(), config());
+    let r = Igb::new(sim.mmio(), config());
     assert!(matches!(r, Err(Error::Unsupported(_))));
     let mut c = config();
-    c.board = igb::quirks::board_for(PciId::new(0x8086, dev_id::I82576_SERDES)).unwrap();
+    c.board =
+        igb::quirks::board_for(PciKey::new(PciId::new(0x8086, dev_id::I82576_SERDES))).unwrap();
     sim.with_device(|m, _| {
         let v = CtrlExt(m.reg(regs::CTRL_EXT.offset))
             .with(CtrlExt::LINK_MODE, CtrlExt::LINK_MODE_PCIE_SERDES)
@@ -66,7 +67,7 @@ fn serdes_and_sgmii_ports_are_honestly_unsupported() {
         m.set_reg(regs::CTRL_EXT.offset, v);
     });
     assert!(matches!(
-        igb::ctrl::Controller::<S>::new(sim.mmio(), c),
+        Igb::new(sim.mmio(), c),
         Err(Error::Unsupported(_))
     ));
 }
@@ -89,7 +90,7 @@ fn reset_identifies_the_phy_and_reads_the_mac() {
         (hi, lo)
     );
     // NVM word 0x0F asks for symmetric pause.
-    assert_eq!(ctrl.mac().fc.requested_mode, FcMode::Full);
+    assert_eq!(ctrl.mac().fc.requested, Some(FcMode::Full));
     // RAR[0] holds the address with AV (and the PF pool bit on the 82576).
     let (lo, hi) = igb::mac::rar_words(&MAC);
     assert_eq!(reg(&sim, regs::ral(0).offset), lo);
@@ -116,9 +117,9 @@ fn reset_identifies_the_phy_and_reads_the_mac() {
     let fcrth = find_write(&trace, regs::FCRTH.offset, |_| true).expect("FCRTH");
     let vet = find_write(&trace, regs::VET.offset, |v| v == 0x8100).expect("VET");
     assert!(master < rctl0 && rctl0 < rst && rst < slu && slu < fcrth && fcrth < vet);
-    // Every log line carries the prefix.
+    // No log line carries a hand-typed prefix: the sink adds `igb`.
     for (_, line) in sim.logs() {
-        assert!(line.starts_with("igb: "), "{line}");
+        assert!(!line.starts_with("igb"), "{line}");
     }
 }
 
@@ -151,18 +152,18 @@ fn link_comes_up_through_the_watchdog() {
     assert_eq!(
         ev,
         LinkEvent::Up {
-            speed: Speed::S1000,
+            speed: Speed::M1000,
             duplex: Duplex::Full
         }
     );
     assert!(ctrl.link().up);
     assert_eq!(ctrl.tx_timeout_factor(), 1);
     // Flow control resolved from both advertisements: symmetric pause.
-    assert_eq!(ctrl.mac().fc.current_mode, FcMode::Full);
+    assert_eq!(ctrl.mac().fc.current, FcMode::Full);
     let c = Ctrl(reg(&sim, regs::CTRL.offset));
     assert!(c.is_set(Ctrl::RFCE) && c.is_set(Ctrl::TFCE));
     // A quiet second tick.
-    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap(), LinkEvent::NoChange);
+    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap().0, LinkEvent::NoChange);
 }
 
 #[test]
@@ -170,9 +171,10 @@ fn link_flaps_are_reported_in_order() {
     let (sim, mut ctrl, _tx, _rx, _bufs) = live(ModelConfig::default());
     sim.with_device(|m, _| m.set_link(false));
     sim.tick();
-    let ev = ctrl.handle_icr(&sim);
+    let ev = irq(&ctrl).take_irq();
+    ctrl.on_irq(ev);
     assert!(ev.asserted && ev.link_change, "LSC on link loss: {ev:?}");
-    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap(), LinkEvent::Down);
+    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap().0, LinkEvent::Down);
     assert!(!ctrl.link().up);
     sim.with_device(|m, _| m.set_link(true));
     let ev = wait_link(&sim, &mut ctrl).unwrap();
@@ -241,7 +243,7 @@ fn legacy_interrupts_route_queue_pair_zero_to_vector_zero() {
     assert_eq!(irq::ivar_vector(reg(&sim, e.reg.offset), e.shift), Some(0));
     // IMS = IMS_ENABLE_MASK | DRSTA, and the same in IAM (an ICR read
     // auto-masks; re-arm as the poll loop would).
-    ctrl.rearm_queue(&sim, 1);
+    irq(&ctrl).rearm_queue(1);
     let want = Icr(Icr::ENABLE_MASK.0).with(Icr::DRSTA, 1).0;
     assert_eq!(reg(&sim, regs::IMS.offset) & want, want);
     assert_eq!(reg(&sim, regs::IAM.offset), want);
@@ -257,7 +259,7 @@ fn legacy_interrupts_route_queue_pair_zero_to_vector_zero() {
 fn msix_layout_matches_igb_configure_msix() {
     let mut c = config();
     c.int_mode = IntMode::MsiX;
-    let (sim, ctrl, mut tx, _rx, _bufs) = live_with(ModelConfig::default(), &c);
+    let (sim, ctrl, mut tx, _rx, _bufs) = live_with(ModelConfig::default(), c);
     let gpie = Gpie(reg(&sim, regs::GPIE.offset));
     assert!(gpie.is_set(Gpie::MSIX_MODE) && gpie.is_set(Gpie::EIAME) && gpie.is_set(Gpie::NSICR));
     assert_eq!(reg(&sim, regs::IVAR_MISC.offset), 0x80 << 8);
@@ -433,10 +435,93 @@ fn forced_speed_turns_flow_control_off() {
     let mut c = config();
     c.autoneg = false;
     c.forced_speed_duplex = igb::phy::adv::ADVERTISE_100_FULL;
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &c);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), c);
     bring_up(&sim, &mut ctrl);
-    assert_eq!(ctrl.mac().fc.current_mode, FcMode::None);
+    assert_eq!(ctrl.mac().fc.current, FcMode::None);
     let ctrl_reg = Ctrl(reg(&sim, regs::CTRL.offset));
     assert!(ctrl_reg.is_set(Ctrl::FRCSPD) && ctrl_reg.is_set(Ctrl::FRCDPX));
     assert!(!ctrl_reg.is_set(Ctrl::RFCE) && !ctrl_reg.is_set(Ctrl::TFCE));
+}
+
+#[test]
+fn watchdog_returns_its_next_deadline() {
+    let (sim, mut ctrl, _tx, _rx, _bufs) = live(ModelConfig::default());
+    let t = ctrl.timeouts().watchdog;
+    let (ev, next) = sim.run(ctrl.watchdog(&sim)).unwrap();
+    assert_eq!(ev, LinkEvent::NoChange);
+    assert_eq!(next, sim.now().saturating_add(t));
+    // A link interrupt asks for the watchdog now.
+    sim.with_device(|m, _| m.set_link(false));
+    sim.tick();
+    assert!(ctrl.on_irq(irq(&ctrl).take_irq()));
+}
+
+#[test]
+fn gigabit_link_up_waits_for_the_partner_without_sleeping() {
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    sim.with_device(|m, _| m.inject(igb_model::Fault::RemoteRxNotReady));
+    bring_up(&sim, &mut ctrl);
+    let (mut tx, mut rx) = rings(&sim, &ctrl, RING);
+    let bufs = rx_buffers(&sim, 8);
+    configure(&sim, &mut ctrl, &mut tx, &mut rx, &bufs);
+    let bound = ctrl.timeouts().remote_rx;
+    // Autoneg completes; the first look that sees link waits for the
+    // partner's receiver by returning a deadline one poll away.
+    let mut waited = None;
+    for _ in 0..200 {
+        let t0 = sim.now();
+        let (ev, next) = sim.run(ctrl.watchdog(&sim)).unwrap();
+        assert_eq!(sim.now(), t0, "the watchdog never sleeps");
+        if let LinkEvent::Up { .. } = ev {
+            break;
+        }
+        if next == t0.saturating_add(bound.poll) {
+            waited.get_or_insert(t0);
+        }
+        sim.advance(next.since(t0));
+        ctrl.on_irq(irq(&ctrl).take_irq());
+    }
+    let first = waited.expect("waited for the remote receiver");
+    // Linux gives up after 2 s ("exceed max 2 second") and reports the link.
+    assert!(sim.now().since(first) >= bound.limit);
+    assert!(ctrl.link().up);
+    assert!(
+        sim.logs()
+            .iter()
+            .any(|(_, s)| s.contains("exceed max 2 second"))
+    );
+}
+
+#[test]
+fn control_futures_are_send() {
+    use hw::dma::HostDma;
+    use hw::testing::assert_send;
+    // A stateless register block (ArrayMmio's cells are not `Sync`): every
+    // read is zero, which `new` accepts.
+    #[derive(Clone, Copy)]
+    struct Bar0;
+    impl hw::Mmio for Bar0 {
+        fn read32(&self, _: usize) -> u32 {
+            0
+        }
+        fn write32(&self, _: usize, _: u32) {}
+        fn read16(&self, _: usize) -> u16 {
+            0
+        }
+        fn write16(&self, _: usize, _: u16) {}
+        fn read8(&self, _: usize) -> u8 {
+            0
+        }
+        fn write8(&self, _: usize, _: u8) {}
+    }
+    let hal = hw::NopHal::<Bar0, HostDma<Vec<u8>>>::new();
+    let mut ctrl = igb::Controller::new(Bar0, config()).unwrap();
+    assert_send(&ctrl.reset(&hal));
+    assert_send(&ctrl.watchdog(&hal));
+    assert_send(&ctrl.validate_nvm_checksum(&hal));
+    let reset = size_of_val(&ctrl.reset(&hal));
+    let watchdog = size_of_val(&ctrl.watchdog(&hal));
+    let read_mac = size_of_val(&ctrl.read_mac_addr(&hal));
+    let sizes = [reset, watchdog, read_mac];
+    println!("future sizes (reset, watchdog, read_mac_addr): {sizes:?}");
 }

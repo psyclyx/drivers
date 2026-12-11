@@ -23,7 +23,7 @@
 //!
 //! The caller implements [`Mmio`](hw::Mmio) over the four registers
 //! (on a PC `hw::PortWindow` at port `0x40`, byte offsets 0..3) and
-//! [`Hal`](hw::Hal) for the clock and sleeping. No DMA, no
+//! [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for the one wait. No DMA, no
 //! interrupts: channel 0's output is IRQ0 and the caller's 8259/IOAPIC
 //! decide what to do with it.
 //!
@@ -48,7 +48,7 @@
 //!
 //! Every programming operation is synchronous and never waits. The one
 //! `async fn`, [`ctrl::Controller::verify_counting`], polls the latched count
-//! through `Hal::sleep` for at most [`ctrl::Timeouts::counting`].
+//! through `Sleep::sleep` for at most [`ctrl::Timeouts::counting`].
 //!
 //! ## Lifecycle
 //!
@@ -78,9 +78,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
+
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "pit";

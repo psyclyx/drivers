@@ -1,171 +1,120 @@
-//! Errors the UAS transport reports.
+//! Errors the UAS transport reports: the shared [`hw::Error`] shape with
+//! this crate's vocabulary.
+//!
+//! | Kind | Here |
+//! |------|------|
+//! | `Timeout { waiting_for, .. }` | a command, task management function or drain missed its [`Timeouts`](crate::Timeouts) bound, or a host operation timed out ([`Wait`] names it) |
+//! | `Gone` | the device left the bus or its host controller is gone (Linux `DID_NO_CONNECT`): retrying is pointless |
+//! | `Invalid(_)` | the caller passed something the transport cannot use, or called it in the wrong state ([`Invalid`]) |
+//! | `Unsupported(_)` | the device or host cannot do UAS as asked ([`Unsupported`]) |
+//! | `Device(_)` | a transfer failed, the USB core reported an error, or no tag is free ([`Fault`]) |
 
-use core::fmt;
-
-use hw::Timeout;
 use usb::TransferError;
 
-/// Why an operation failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    /// A bounded wait elapsed.
-    Timeout {
-        /// What was being waited for.
-        waiting_for: Wait,
-        /// The bound that was missed.
-        timeout: Timeout,
-    },
-    /// The host controller is gone.
-    ControllerGone,
-    /// The device left the bus (Linux `DID_NO_CONNECT`).
-    Disconnected,
-    /// A host operation failed (`during` says which).
-    Transfer {
-        /// The failure.
-        error: TransferError,
-        /// What the transport was doing.
-        during: Wait,
-    },
-    /// A USB core request failed (SET_INTERFACE, CLEAR_HALT).
-    Usb(usb::Error),
-    /// No free tag, or the host's ring is full and nothing was queued
-    /// (Linux `SCSI_MLQUEUE_DEVICE_BUSY`): retry after completions.
-    Busy,
-    /// The binding is being reset or torn down (`devinfo->resetting`).
-    Resetting,
-    /// The caller passed something the transport cannot use.
-    Invalid(Invalid),
-    /// The device or host cannot do what was asked (no UAS altsetting,
-    /// streams refused on a SuperSpeed device, a quirk forbids UAS).
-    Unsupported,
-}
+use crate::detect::Decline;
 
-/// What a wait or a failing host operation was for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Wait {
-    /// A command's Sense or Response IU.
-    Command,
-    /// A task management function's Response IU.
-    TaskManagement,
-    /// In-flight commands to drain (`uas_wait_for_pending_cmnds`).
-    Drain,
-    /// SET_INTERFACE.
-    SetInterface,
-    /// Stream allocation (`usb_alloc_streams`).
-    AllocStreams,
-    /// Stream release (`usb_free_streams`).
-    FreeStreams,
-    /// Cancelling transfers on a pipe (`usb_kill_anchored_urbs`).
-    Cancel,
-    /// CLEAR_FEATURE(ENDPOINT_HALT) after a stalled pipe.
-    ClearHalt,
-}
-
-/// Arguments the transport rejected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Invalid {
-    /// The IU buffer is too short for the tag table.
-    BufferTooSmall {
-        /// Bytes required.
-        need: usize,
-        /// Bytes supplied.
-        have: usize,
-    },
-    /// The IU buffer's bus address is not aligned as required.
-    BufferMisaligned {
-        /// Required alignment.
-        align: u64,
-    },
-    /// A CDB longer than 16 bytes (additional CDB bytes are not carried).
-    CdbTooLong(u8),
-    /// [`Uas::command`](crate::Uas::command) needs the tag table to be
-    /// otherwise idle (it would swallow other commands' completions).
-    CommandsInFlight,
-    /// A tag that is not in flight.
-    Tag(u16),
-}
-
-/// A `Result` with this crate's [`Error`].
-pub type Result<T> = core::result::Result<T, Error>;
-
-impl Error {
-    /// A host transfer error during `what`, with disconnects and
-    /// controller loss mapped to their own variants.
-    #[must_use]
-    pub const fn transfer(what: Wait, e: TransferError) -> Self {
-        match e {
-            TransferError::Disconnected => Self::Disconnected,
-            TransferError::ControllerGone => Self::ControllerGone,
-            TransferError::Timeout(t) => Self::Timeout {
-                waiting_for: what,
-                timeout: t,
-            },
-            TransferError::Unsupported => Self::Unsupported,
-            e => Self::Transfer {
-                error: e,
-                during: what,
-            },
-        }
+hw::errors! {
+    /// What a wait or a failing host operation was for.
+    pub enum Wait {
+        /// A command's Sense or Response IU.
+        Command => "command status",
+        /// A task management function's Response IU.
+        TaskManagement => "task management response",
+        /// In-flight commands to drain (`uas_wait_for_pending_cmnds`).
+        Drain => "pending commands to drain",
+        /// SET_INTERFACE.
+        SetInterface => "SET_INTERFACE",
+        /// Stream allocation (`usb_alloc_streams`).
+        AllocStreams => "stream allocation",
+        /// Stream release (`usb_free_streams`).
+        FreeStreams => "stream release",
+        /// Cancelling transfers (`usb_kill_anchored_urbs`, `usb_unlink_urb`).
+        Cancel => "transfer cancellation",
+        /// CLEAR_FEATURE(ENDPOINT_HALT) after a stalled pipe.
+        ClearHalt => "CLEAR_FEATURE(ENDPOINT_HALT)",
+        /// The host-side endpoint reset after a transaction error or babble.
+        ResetEndpoint => "the host endpoint reset",
     }
-    /// Is the device or controller gone (retrying is pointless)?
-    #[must_use]
-    pub const fn is_gone(&self) -> bool {
-        match self {
-            Self::Disconnected | Self::ControllerGone => true,
-            Self::Usb(e) => e.is_gone(),
-            _ => false,
-        }
+    /// Arguments the transport rejected.
+    pub enum Invalid {
+        /// The IU buffer is too short for the tag table.
+        BufferTooSmall { need: usize, have: usize } => "need {need} bytes, have {have}",
+        /// The IU buffer's bus address is not aligned as required.
+        BufferMisaligned { align: u64 } => "buffer not aligned to {align} bytes",
+        /// A CDB longer than 16 bytes (additional CDB bytes are not carried).
+        CdbTooLong(u8) => "CDB of {} bytes (at most 16)",
+        /// [`Uas::command`](crate::Uas::command) needs the tag table to be
+        /// otherwise idle (it would swallow other commands' completions).
+        CommandsInFlight => "other commands in flight",
+        /// A tag that is not in flight.
+        Tag(u16) => "tag {} not in flight",
+        /// The binding has no configured endpoints (before
+        /// [`configure_endpoints`](crate::Uas::configure_endpoints), after
+        /// [`disconnect`](crate::Uas::disconnect) or
+        /// [`unbind`](crate::Uas::unbind)).
+        NotConfigured => "endpoints not configured",
+    }
+    /// What the device or host cannot do.
+    pub enum Unsupported {
+        /// No mass-storage interface, or `uas_use_uas_driver` declined a
+        /// UAS-only interface.
+        Declined(Option<Decline>) => "no usable mass-storage interface ({:?})",
+        /// The host refused streams on a SuperSpeed device.
+        Streams => "the host cannot do bulk streams",
+        /// Fewer than 3 streams (or tags) leave no usable command tag.
+        QueueDepth(u16) => "queue depth {} leaves no command tag",
+        /// The host controller cannot do an operation the transport needs
+        /// (per-transfer cancel, for one).
+        Host => "the host controller cannot do this",
+    }
+    /// What went wrong on the bus.
+    pub enum Fault {
+        /// A host operation failed (`during` says which).
+        Transfer { error: TransferError, during: Wait } => "{error} during {during}",
+        /// A USB core request failed (SET_INTERFACE, CLEAR_HALT).
+        Usb(usb::Error) => "{}",
+        /// No free tag, or the host's ring is full and nothing was queued
+        /// (Linux `SCSI_MLQUEUE_DEVICE_BUSY`): retry after completions.
+        Busy => "busy: retry after completions",
     }
 }
 
-impl From<Invalid> for Error {
-    fn from(i: Invalid) -> Self {
-        Self::Invalid(i)
+/// No free tag, or nothing could be queued: `Error::Device(Fault::Busy)`.
+pub const BUSY: Error = Error::Device(Fault::Busy);
+
+/// A host transfer status during `what`, with a departed device or
+/// controller as [`Error::Gone`] and a host timeout as
+/// [`Error::Timeout`].
+#[must_use]
+pub const fn transfer(what: Wait, e: TransferError) -> Error {
+    match e {
+        TransferError::Disconnected | TransferError::ControllerGone => Error::Gone,
+        TransferError::Timeout(t) => Error::Timeout {
+            waiting_for: what,
+            timeout: t,
+        },
+        TransferError::Unsupported => Error::Unsupported(Unsupported::Host),
+        e => Error::Device(Fault::Transfer {
+            error: e,
+            during: what,
+        }),
     }
 }
 
-impl From<usb::Error> for Error {
-    fn from(e: usb::Error) -> Self {
-        match e {
-            usb::Error::Disconnected => Self::Disconnected,
-            usb::Error::ControllerGone => Self::ControllerGone,
-            e => Self::Usb(e),
-        }
-    }
+/// Is the device or controller gone (retrying is pointless)?
+#[inline]
+#[must_use]
+pub const fn is_gone(e: &Error) -> bool {
+    matches!(e.kind(), hw::Kind::Gone)
 }
 
-impl fmt::Display for Wait {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Command => "command status",
-            Self::TaskManagement => "task management response",
-            Self::Drain => "pending commands to drain",
-            Self::SetInterface => "SET_INTERFACE",
-            Self::AllocStreams => "stream allocation",
-            Self::FreeStreams => "stream release",
-            Self::Cancel => "transfer cancellation",
-            Self::ClearHalt => "CLEAR_FEATURE(ENDPOINT_HALT)",
-        })
+/// A USB core error (SET_INTERFACE, CLEAR_HALT) as this crate's: a
+/// departed device or controller is [`Error::Gone`], anything else
+/// [`Fault::Usb`].
+#[must_use]
+pub const fn usb(e: usb::Error) -> Error {
+    match e {
+        usb::Error::Gone | usb::Error::Device(usb::Fault::Disconnected) => Error::Gone,
+        e => Error::Device(Fault::Usb(e)),
     }
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Timeout {
-                waiting_for,
-                timeout,
-            } => write!(f, "uas: timed out waiting for {waiting_for} ({timeout})"),
-            Self::ControllerGone => f.write_str("uas: host controller gone"),
-            Self::Disconnected => f.write_str("uas: device disconnected"),
-            Self::Transfer { error, during } => write!(f, "uas: {error:?} during {during}"),
-            Self::Usb(e) => write!(f, "uas: {e:?}"),
-            Self::Busy => f.write_str("uas: busy"),
-            Self::Resetting => f.write_str("uas: resetting"),
-            Self::Invalid(i) => write!(f, "uas: invalid argument: {i:?}"),
-            Self::Unsupported => f.write_str("uas: unsupported"),
-        }
-    }
-}
-
-impl core::error::Error for Error {}

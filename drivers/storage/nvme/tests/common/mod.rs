@@ -5,29 +5,31 @@
 
 use core::time::Duration;
 
-use nvme::ctrl::{Config, Controller};
+use hw::Bound;
+use hw::PciKey;
+use nvme::ctrl::{Config, Controller, Timeouts};
 use nvme::io::{Completion, IoQueuePair};
 use nvme::prp::{PageSize, Prps, build_contiguous_prps};
 use nvme::quirks::PciId;
 use nvme::wire::nvm::ReadWrite;
 use nvme::wire::{ControllerIdentity, Status};
 use nvme_model::{ModelConfig, NvmeModel};
-use sim::{BusAddr, DmaBuffer, Sim, SimDma};
+use sim::{DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
 
 pub type S = Sim<NvmeModel>;
-pub type Ctrl = Controller<S>;
-pub type Pair = IoQueuePair<S>;
+pub type Ctrl = Controller<SimMmio<NvmeModel>, SimDma<NvmeModel>>;
+pub type Pair = IoQueuePair<SimMmio<NvmeModel>, SimDma<NvmeModel>>;
 
 pub const QEMU_ID: PciId = PciId::new(0x1b36, 0x0010);
 
 /// A simulation with a model built from `cfg` and a controller attached
 /// with Linux's default configuration for a QEMU-like PCI id.
 pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
-    world_with(cfg, Config::for_pci(QEMU_ID))
+    world_with(cfg, config())
 }
 
 pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
-    let sim = Sim::new(NvmeModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(NvmeModel::new(cfg), DMA_BASE);
     let ctrl = attach(&sim, config).expect("controller attaches");
     (sim, ctrl)
 }
@@ -120,8 +122,24 @@ pub fn assert_ok(c: &[Completion], cid: u16) {
 #[allow(unused_imports)]
 pub use sim::trace::find_write;
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
+#[allow(unused_imports)]
+pub use hw::time::ms;
+
+/// Linux's configuration for the QEMU-like PCI id the model answers to.
+pub fn config() -> Config {
+    Config::for_pci(PciKey::new(QEMU_ID)).expect("nvme binds every class-matched function")
+}
+
+/// [`config`] with `timeouts`' admin bound shortened to `admin`, for
+/// tests that let commands time out.
+pub fn fast(admin: Duration) -> Config {
+    Config {
+        timeouts: Timeouts {
+            admin: Bound::new(admin, admin / 10),
+            ..Timeouts::LINUX
+        },
+        ..config()
+    }
 }
 
 pub fn assert_no_completions(sim: &S, pair: &mut Pair) {

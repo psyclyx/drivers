@@ -12,7 +12,7 @@ use e1000e::rx::{Rx, RxQueue};
 use e1000e::tx::{Offload, Segment, TxFlags, TxQueue};
 use e1000e::{Error, PciId};
 use e1000e_model::{E1000eModel, Fault, ModelConfig};
-use sim::{BusAddr, DmaBuffer, Instant, Sim};
+use sim::{DmaBuffer, Instant, Sim};
 
 const RING: u32 = 64;
 const BUF: usize = 2048;
@@ -25,12 +25,9 @@ fn mac_str(m: &[u8]) -> String {
 }
 
 fn main() {
-    let sim = Sim::new(
-        E1000eModel::new(ModelConfig::default()),
-        BusAddr(0x1000_0000),
-    );
+    let sim = Sim::new(E1000eModel::new(ModelConfig::default()), sim::DMA_BASE);
     sim.set_tracing(false);
-    let config = Config::for_pci(PciId::new(0x8086, 0x10d3)).expect("82574L");
+    let config = Config::for_pci(PciId::new(0x8086, 0x10d3).into()).expect("82574L");
     println!(
         "config: {:?} {:?} mtu {} rx {:?} itr {} int {:?}",
         config.board.mac,
@@ -57,7 +54,7 @@ fn main() {
     let mac = sim.run(ctrl.read_mac_addr(&sim)).expect("mac");
     println!("nvm checksum valid; MAC {}", mac_str(&mac));
 
-    let bytes = Controller::<Sim<E1000eModel>>::ring_bytes(RING);
+    let bytes = Controller::<sim::SimMmio<E1000eModel>>::ring_bytes(RING);
     let mut tx =
         TxQueue::new(sim.alloc(bytes, 4096), ctrl.mmio_handle(), 0, RING).expect("tx ring");
     let mut rx = RxQueue::new(
@@ -81,7 +78,7 @@ fn main() {
 
     let mut up = None;
     for _ in 0..100 {
-        match sim.run(ctrl.watchdog(&sim)).expect("watchdog") {
+        match sim.run(ctrl.watchdog(&sim, sim.now())).expect("watchdog").0 {
             LinkEvent::Up { speed, duplex } => {
                 up = Some((speed, duplex));
                 break;
@@ -168,7 +165,9 @@ fn main() {
         }
         other => panic!("unexpected {other:?}"),
     }
-    let ev = ctrl.handle_icr(&sim);
+    let irq = ctrl.irq_handle().take_irq();
+    ctrl.on_irq(&irq);
+    let ev = irq.events;
     println!("icr: tx {} rx {} link {}", ev.tx, ev.rx, ev.link_change);
 
     // A fault: the PHY stops answering; the driver reports it in Linux's time.

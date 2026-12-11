@@ -103,10 +103,10 @@ fn bench(c: &mut Criterion) {
     d.set_word(gicd::PIDR2.offset, 0x3b);
     d.set_word(gicd::TYPER.offset, 8);
     let dist = Distributor::new(&d, cfg).unwrap();
-    c.bench_function("v3 SPI enable+disable", |b| {
+    c.bench_function("v3 SPI enable+mask_nowait", |b| {
         b.iter(|| {
             dist.enable(black_box(40)).unwrap();
-            dist.disable(black_box(40)).unwrap();
+            drop(dist.mask_nowait(black_box(40)).unwrap());
         });
     });
 

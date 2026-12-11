@@ -44,6 +44,11 @@ pub struct Dcbaa<D> {
 }
 
 impl<D: DmaBuffer> Dcbaa<D> {
+    /// Give the memory back (after the controller stopped using it).
+    #[must_use]
+    pub fn into_buffer(self) -> D {
+        self.buf
+    }
     /// Wrap `buf` for `max_slots` slots (`Capabilities::max_slots`). Zeroed.
     pub fn new(mut buf: D, max_slots: u8) -> Result<Self> {
         check_buffer(&buf, 8 * (max_slots as usize + 1))?;
@@ -106,6 +111,11 @@ pub struct Scratchpad<D> {
 }
 
 impl<D: DmaBuffer> Scratchpad<D> {
+    /// Give the memory back (after the controller stopped using it).
+    #[must_use]
+    pub fn into_buffer(self) -> D {
+        self.buf
+    }
     /// Wrap `buf` for `count` entries (`Capabilities::max_scratchpad_buffers`).
     pub fn new(mut buf: D, count: u32) -> Result<Self> {
         check_buffer(&buf, 8 * count as usize)?;
@@ -146,6 +156,11 @@ pub struct DeviceContext<D> {
 }
 
 impl<D: DmaBuffer> DeviceContext<D> {
+    /// Give the memory back (once the slot is disabled).
+    #[must_use]
+    pub fn into_buffer(self) -> D {
+        self.buf
+    }
     /// Wrap and zero `buf`.
     pub fn new(mut buf: D, csz: ContextSize) -> Result<Self> {
         check_buffer(&buf, device_context_len(csz))?;
@@ -200,6 +215,11 @@ pub struct InputContext<D> {
 }
 
 impl<D: DmaBuffer> InputContext<D> {
+    /// Give the memory back (once no command refers to it).
+    #[must_use]
+    pub fn into_buffer(self) -> D {
+        self.buf
+    }
     /// Wrap and zero `buf`.
     pub fn new(mut buf: D, csz: ContextSize) -> Result<Self> {
         check_buffer(&buf, input_context_len(csz))?;

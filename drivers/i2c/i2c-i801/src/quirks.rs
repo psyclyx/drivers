@@ -3,10 +3,8 @@
 //! probe-time adjustments `i801_probe` makes to it (`disable_features`,
 //! the block-process-call dependency, the interrupt rules).
 
-use hw::{PciId, flags};
-
-/// `PCI_VENDOR_ID_INTEL`.
-pub const PCI_VENDOR_ID_INTEL: u16 = 0x8086;
+use hw::pci::vendor::INTEL;
+use hw::{PciId, PciKey, flags};
 
 flags! {
     /// `FEATURE_*`, bit-compatible with `i801_priv.features` and with the
@@ -59,367 +57,367 @@ pub struct I801 {
 /// `i801_ids[]`, in Linux's order.
 pub const I801_IDS: &[I801] = &[
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x2413),
+        id: PciId::new(INTEL, 0x2413),
         name: "82801AA_3",
         features: Features::NONE,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x2423),
+        id: PciId::new(INTEL, 0x2423),
         name: "82801AB_3",
         features: Features::NONE,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x2443),
+        id: PciId::new(INTEL, 0x2443),
         name: "82801BA_2",
         features: Features::NONE,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x2483),
+        id: PciId::new(INTEL, 0x2483),
         name: "82801CA_3",
         features: Features::HOST_NOTIFY,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x24c3),
+        id: PciId::new(INTEL, 0x24c3),
         name: "82801DB_3",
         features: FEATURES_ICH4,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x24d3),
+        id: PciId::new(INTEL, 0x24d3),
         name: "82801EB_3",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x25a4),
+        id: PciId::new(INTEL, 0x25a4),
         name: "ESB_4",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x266a),
+        id: PciId::new(INTEL, 0x266a),
         name: "ICH6_16",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x27da),
+        id: PciId::new(INTEL, 0x27da),
         name: "ICH7_17",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x269b),
+        id: PciId::new(INTEL, 0x269b),
         name: "ESB2_17",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x283e),
+        id: PciId::new(INTEL, 0x283e),
         name: "ICH8_5",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x2930),
+        id: PciId::new(INTEL, 0x2930),
         name: "ICH9_6",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x5032),
+        id: PciId::new(INTEL, 0x5032),
         name: "EP80579_1",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x3a30),
+        id: PciId::new(INTEL, 0x3a30),
         name: "ICH10_4",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x3a60),
+        id: PciId::new(INTEL, 0x3a60),
         name: "ICH10_5",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x3b30),
+        id: PciId::new(INTEL, 0x3b30),
         name: "5_3400_SERIES_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x1c22),
+        id: PciId::new(INTEL, 0x1c22),
         name: "COUGARPOINT_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x1d22),
+        id: PciId::new(INTEL, 0x1d22),
         name: "PATSBURG_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x1d70),
+        id: PciId::new(INTEL, 0x1d70),
         name: "PATSBURG_SMBUS_IDF0",
         features: FEATURES_ICH5.with(Features::IDF),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x1d71),
+        id: PciId::new(INTEL, 0x1d71),
         name: "PATSBURG_SMBUS_IDF1",
         features: FEATURES_ICH5.with(Features::IDF),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x1d72),
+        id: PciId::new(INTEL, 0x1d72),
         name: "PATSBURG_SMBUS_IDF2",
         features: FEATURES_ICH5.with(Features::IDF),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x2330),
+        id: PciId::new(INTEL, 0x2330),
         name: "DH89XXCC_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x1e22),
+        id: PciId::new(INTEL, 0x1e22),
         name: "PANTHERPOINT_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x8c22),
+        id: PciId::new(INTEL, 0x8c22),
         name: "LYNXPOINT_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x9c22),
+        id: PciId::new(INTEL, 0x9c22),
         name: "LYNXPOINT_LP_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x1f3c),
+        id: PciId::new(INTEL, 0x1f3c),
         name: "AVOTON_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x8d22),
+        id: PciId::new(INTEL, 0x8d22),
         name: "WELLSBURG_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x8d7d),
+        id: PciId::new(INTEL, 0x8d7d),
         name: "WELLSBURG_SMBUS_MS0",
         features: FEATURES_ICH5.with(Features::IDF),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x8d7e),
+        id: PciId::new(INTEL, 0x8d7e),
         name: "WELLSBURG_SMBUS_MS1",
         features: FEATURES_ICH5.with(Features::IDF),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x8d7f),
+        id: PciId::new(INTEL, 0x8d7f),
         name: "WELLSBURG_SMBUS_MS2",
         features: FEATURES_ICH5.with(Features::IDF),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x23b0),
+        id: PciId::new(INTEL, 0x23b0),
         name: "COLETOCREEK_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x31d4),
+        id: PciId::new(INTEL, 0x31d4),
         name: "GEMINILAKE_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x8ca2),
+        id: PciId::new(INTEL, 0x8ca2),
         name: "WILDCATPOINT_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x9ca2),
+        id: PciId::new(INTEL, 0x9ca2),
         name: "WILDCATPOINT_LP_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x0f12),
+        id: PciId::new(INTEL, 0x0f12),
         name: "BAYTRAIL_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x2292),
+        id: PciId::new(INTEL, 0x2292),
         name: "BRASWELL_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xa123),
+        id: PciId::new(INTEL, 0xa123),
         name: "SUNRISEPOINT_H_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_SPT),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x9d23),
+        id: PciId::new(INTEL, 0x9d23),
         name: "SUNRISEPOINT_LP_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_SPT),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x18df),
+        id: PciId::new(INTEL, 0x18df),
         name: "CDF_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x19df),
+        id: PciId::new(INTEL, 0x19df),
         name: "DNV_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_SPT),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x1bc9),
+        id: PciId::new(INTEL, 0x1bc9),
         name: "EBG_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x5ad4),
+        id: PciId::new(INTEL, 0x5ad4),
         name: "BROXTON_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xa1a3),
+        id: PciId::new(INTEL, 0xa1a3),
         name: "LEWISBURG_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_SPT),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xa223),
+        id: PciId::new(INTEL, 0xa223),
         name: "LEWISBURG_SSKU_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_SPT),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xa2a3),
+        id: PciId::new(INTEL, 0xa2a3),
         name: "KABYLAKE_PCH_H_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_SPT),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xa323),
+        id: PciId::new(INTEL, 0xa323),
         name: "CANNONLAKE_H_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x9da3),
+        id: PciId::new(INTEL, 0x9da3),
         name: "CANNONLAKE_LP_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x34a3),
+        id: PciId::new(INTEL, 0x34a3),
         name: "ICELAKE_LP_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x38a3),
+        id: PciId::new(INTEL, 0x38a3),
         name: "ICELAKE_N_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x02a3),
+        id: PciId::new(INTEL, 0x02a3),
         name: "COMETLAKE_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x06a3),
+        id: PciId::new(INTEL, 0x06a3),
         name: "COMETLAKE_H_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xa3a3),
+        id: PciId::new(INTEL, 0xa3a3),
         name: "COMETLAKE_V_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_SPT),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x4b23),
+        id: PciId::new(INTEL, 0x4b23),
         name: "ELKHART_LAKE_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xa0a3),
+        id: PciId::new(INTEL, 0xa0a3),
         name: "TIGERLAKE_LP_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x43a3),
+        id: PciId::new(INTEL, 0x43a3),
         name: "TIGERLAKE_H_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x4da3),
+        id: PciId::new(INTEL, 0x4da3),
         name: "JASPER_LAKE_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x7aa3),
+        id: PciId::new(INTEL, 0x7aa3),
         name: "ALDER_LAKE_S_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x51a3),
+        id: PciId::new(INTEL, 0x51a3),
         name: "ALDER_LAKE_P_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x54a3),
+        id: PciId::new(INTEL, 0x54a3),
         name: "ALDER_LAKE_M_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x7a23),
+        id: PciId::new(INTEL, 0x7a23),
         name: "RAPTOR_LAKE_S_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x7e22),
+        id: PciId::new(INTEL, 0x7e22),
         name: "METEOR_LAKE_P_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xae22),
+        id: PciId::new(INTEL, 0xae22),
         name: "METEOR_LAKE_SOC_S_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x7f23),
+        id: PciId::new(INTEL, 0x7f23),
         name: "METEOR_LAKE_PCH_S_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x5796),
+        id: PciId::new(INTEL, 0x5796),
         name: "BIRCH_STREAM_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x5827),
+        id: PciId::new(INTEL, 0x5827),
         name: "DIAMOND_RAPIDS_SMBUS",
         features: FEATURES_ICH5,
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x7722),
+        id: PciId::new(INTEL, 0x7722),
         name: "ARROW_LAKE_H_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xe322),
+        id: PciId::new(INTEL, 0xe322),
         name: "PANTHER_LAKE_H_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0xe422),
+        id: PciId::new(INTEL, 0xe422),
         name: "PANTHER_LAKE_P_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x4d22),
+        id: PciId::new(INTEL, 0x4d22),
         name: "WILDCAT_LAKE_U_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
     I801 {
-        id: PciId::new(PCI_VENDOR_ID_INTEL, 0x6e23),
+        id: PciId::new(INTEL, 0x6e23),
         name: "NOVA_LAKE_S_SMBUS",
         features: FEATURES_ICH5.with(Features::TCO_CNL),
     },
 ];
 
-/// The `i801_ids[]` row for `id`, if `i2c-i801` binds it.
+/// The `i801_ids[]` row that matches `key`, if `i2c-i801` binds it.
 #[must_use]
-pub fn board_for(id: PciId) -> Option<&'static I801> {
-    I801_IDS.iter().find(|r| r.id == id)
+pub fn board_for(key: PciKey) -> Option<&'static I801> {
+    I801_IDS.iter().find(|r| r.id == key.id)
 }
 
-/// The table's feature set for `id` (`id->driver_data`).
+/// The table's feature set for `key` (`id->driver_data`).
 #[must_use]
-pub fn pci_quirks(id: PciId) -> Option<Features> {
-    board_for(id).map(|r| r.features)
+pub fn quirks_for(key: PciKey) -> Option<Features> {
+    board_for(key).map(|r| r.features)
 }
 
 /// What `i801_probe` leaves of the table's features before touching the
@@ -457,24 +455,24 @@ mod tests {
     #[test]
     fn table_rows() {
         assert_eq!(I801_IDS.len(), 70);
-        let ich9 = board_for(PciId::new(PCI_VENDOR_ID_INTEL, 0x2930)).unwrap();
+        let ich9 = board_for(PciKey::new(PciId::new(INTEL, 0x2930))).unwrap();
         assert_eq!(ich9.name, "ICH9_6");
         assert_eq!(ich9.features, FEATURES_ICH5);
         assert_eq!(FEATURES_ICH5.0, 0x3f);
         assert_eq!(
-            pci_quirks(PciId::new(PCI_VENDOR_ID_INTEL, 0x2483)),
+            quirks_for(PciKey::new(PciId::new(INTEL, 0x2483))),
             Some(Features::HOST_NOTIFY)
         );
         assert_eq!(
-            pci_quirks(PciId::new(PCI_VENDOR_ID_INTEL, 0x2413)),
+            quirks_for(PciKey::new(PciId::new(INTEL, 0x2413))),
             Some(Features::NONE)
         );
         assert!(
-            pci_quirks(PciId::new(PCI_VENDOR_ID_INTEL, 0xa323))
+            quirks_for(PciKey::new(PciId::new(INTEL, 0xa323)))
                 .unwrap()
                 .contains(Features::TCO_CNL)
         );
-        assert!(pci_quirks(PciId::new(0x1022, 0x790b)).is_none());
+        assert!(quirks_for(PciKey::new(PciId::new(0x1022, 0x790b))).is_none());
         // Ids are unique.
         for (i, a) in I801_IDS.iter().enumerate() {
             assert!(I801_IDS[i + 1..].iter().all(|b| b.id != a.id), "{}", a.name);

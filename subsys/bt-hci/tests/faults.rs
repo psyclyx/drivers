@@ -4,7 +4,7 @@
 
 mod common;
 
-use bt_hci::{Config, Error, Opcode, State, Wait};
+use bt_hci::{Config, Error, Fault as HciFault, Opcode, State, Wait};
 use bt_hci_model::{Fault, ModelConfig};
 use common::*;
 
@@ -31,7 +31,11 @@ fn command_timeout_restores_the_credit() {
     assert!(hci.cmd_flow().can_send());
     assert_eq!(hci.cmd_flow().outstanding(), None);
     assert_eq!(hci.stats().cmd_timeouts, 1);
-    assert!(sim.logs().iter().any(|(_, l)| l.contains("tx timeout")));
+    assert!(
+        sim.events()
+            .iter()
+            .any(|e| e.contains("Command") && e.contains("timed out"))
+    );
     // Linux's next step for a failed bring-up: close and open again.
     sim.run(hci.recover(&sim)).unwrap();
     assert_eq!(hci.state(), State::Up);
@@ -44,10 +48,10 @@ fn controller_status_fails_bring_up() {
         .inject(Fault::Status(Opcode::READ_LOCAL_VERSION, 0x0c));
     assert_eq!(
         sim.run(hci.up(&sim)).err(),
-        Some(Error::Status {
+        Some(Error::Device(HciFault::Status {
             opcode: Opcode::READ_LOCAL_VERSION,
             status: 0x0c
-        })
+        }))
     );
     // An unusable buffer size is Linux's own INVALID_PARAMETERS.
     let mut m = ModelConfig::dual_mode();
@@ -55,10 +59,10 @@ fn controller_status_fails_bring_up() {
     let (sim, mut hci) = world_with(m, cfg());
     assert_eq!(
         sim.run(hci.up(&sim)).err(),
-        Some(Error::Status {
+        Some(Error::Device(HciFault::Status {
             opcode: Opcode::READ_BUFFER_SIZE,
             status: 0x12
-        })
+        }))
     );
 }
 
@@ -97,7 +101,7 @@ fn hardware_error_then_recover() {
     let (sim, mut hci) = bring_up(ModelConfig::dual_mode(), cfg());
     hci.transport().inject(Fault::HardwareError(0x42));
     let r = sim.run(hci.run(&sim, Opcode::READ_BD_ADDR, &[]));
-    assert_eq!(r, Err(Error::HardwareError { code: 0x42 }));
+    assert_eq!(r, Err(Error::Device(HciFault::Hardware { code: 0x42 })));
     let resets = hci.transport().with(|c| c.resets);
     sim.run(hci.recover(&sim)).unwrap();
     assert_eq!(hci.transport().with(|c| c.resets), resets + 1);
@@ -140,7 +144,7 @@ fn bogus_nocp_is_counted_not_trusted() {
         .handle;
     hci.transport().inject(Fault::BogusNocp(h, 5));
     while hci.poll(&sim).unwrap().is_some() {}
-    assert_eq!(hci.stats().nocp_overrun, 1);
+    assert_eq!(hci.data_stats().nocp_overrun, 1);
     assert_eq!(hci.flow().acl.cnt, hci.flow().acl.pkts);
     assert_eq!(hci.flow().conn(h).unwrap().sent, 0);
 }
@@ -151,10 +155,10 @@ fn vanished_controller() {
     hci.transport().vanish();
     assert_eq!(
         sim.run(hci.run(&sim, Opcode::READ_BD_ADDR, &[])),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     );
-    assert_eq!(hci.poll(&sim).err(), Some(Error::ControllerGone));
-    assert_eq!(sim.run(hci.close(&sim)), Err(Error::ControllerGone));
+    assert_eq!(hci.poll(&sim).err(), Some(Error::Gone));
+    assert_eq!(sim.run(hci.close(&sim)), Err(Error::Gone));
     assert_eq!(hci.state(), State::Closed);
 }
 

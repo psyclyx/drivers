@@ -15,9 +15,9 @@
 //! | [`IoApic::save`], [`mask_saved`](IoApic::mask_saved), [`restore`](IoApic::restore) | `save_ioapic_entries`, `mask_ioapic_entries`, `restore_ioapic_entries` |
 //! | [`IoApic::set_id`] | `io_apic_unique_id`'s write-and-verify of register 0 |
 
-use hw::{Hal, Mmio, log};
+use hw::{Diag, Mmio, log};
 
-use crate::error::{Error, Invalid, Result, Unsupported};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported};
 use crate::regs::{
     IO_APIC_DATA, IO_APIC_EOI, IO_APIC_INDEX, IO_APIC_REG_ARB, IO_APIC_REG_ID, IO_APIC_REG_VERSION,
     IO_APIC_VERSION_EOI, IoApicReg00, IoApicReg01, Rte, io_apic_redtbl,
@@ -27,10 +27,31 @@ use crate::wire::{DeliveryMode, Trigger};
 
 /// One I/O APIC.
 ///
-/// Every access goes through the index register, so a read is a write
-/// followed by a read and two callers interleaving would read each
-/// other's registers: every method takes `&mut self` (Linux holds
-/// `ioapic_lock`). The caller decides how CPUs share it.
+/// Every method but [`set_id`](Self::set_id) takes `&self`: the only
+/// software state is what attach read, and the register protocol is the
+/// hardware's. That protocol is not atomic, and the caller provides the
+/// exclusion Linux gets from `ioapic_lock`, **per I/O APIC**:
+///
+/// * every indirect access is an index write (`IOREGSEL`) followed by a
+///   data access (`IOWIN`); two contexts interleaving those pairs read or
+///   write each other's registers. Hold the exclusion across each call
+///   ([`read`](Self::read), [`write`](Self::write) and everything built
+///   on them);
+/// * a redirection entry is two 32-bit halves: [`write_entry`](Self::write_entry),
+///   [`mask`](Self::mask)/[`unmask`](Self::unmask) (read-modify-write of
+///   the low half) and [`clear_pin`](Self::clear_pin) are sequences of
+///   pairs, also under the exclusion;
+/// * [`eoi`](Self::eoi) before version `0x20` has no EOI register and
+///   simulates the EOI message (Linux `__eoi_ioapic_pin`): read the entry,
+///   write it back masked and edge-triggered, then restore it. That
+///   read-modify-write races with any other access to the same entry
+///   (another CPU's `mask`, a second EOI), so on such a part it must run
+///   under the same exclusion. From `0x20` on it is one store to
+///   `IO_APIC_EOI` and needs none.
+///
+/// `&self` makes the requirement a documented invariant rather than a
+/// `&mut` borrow the caller would have to defeat anyway to share one chip
+/// between CPUs (an `IoApic` over a `Sync` register handle is `Sync`).
 #[derive(Debug)]
 pub struct IoApic<M: Mmio> {
     regs: M,
@@ -48,7 +69,7 @@ impl<M: Mmio> IoApic<M> {
     /// `msi_ext_dest_id()`). Reads registers 0-2 and writes only the
     /// index.
     ///
-    /// `ControllerGone` when all three read all ones
+    /// `Error::Gone` when all three read all ones
     /// (`bad_ioapic_register`: "registers return all ones, skipping!").
     pub fn new(regs: M, gsi_base: u32, ext_dest_id: bool) -> Result<Self> {
         let mut io = Self {
@@ -63,7 +84,7 @@ impl<M: Mmio> IoApic<M> {
         let r1 = io.read(IO_APIC_REG_VERSION);
         let r2 = io.read(IO_APIC_REG_ARB);
         if r0 == u32::MAX && r1 == u32::MAX && r2 == u32::MAX {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let r1 = IoApicReg01(r1);
         io.id = IoApicReg00(r0).get(IoApicReg00::ID) as u8;
@@ -116,13 +137,13 @@ impl<M: Mmio> IoApic<M> {
 
     /// `native_io_apic_read`: write the index, read the data window.
     #[inline]
-    pub fn read(&mut self, reg: u32) -> u32 {
+    pub fn read(&self, reg: u32) -> u32 {
         self.regs.write(IO_APIC_INDEX, reg);
         self.regs.read(IO_APIC_DATA)
     }
     /// `io_apic_write`.
     #[inline]
-    pub fn write(&mut self, reg: u32, value: u32) {
+    pub fn write(&self, reg: u32, value: u32) {
         self.regs.write(IO_APIC_INDEX, reg);
         self.regs.write(IO_APIC_DATA, value);
     }
@@ -141,7 +162,7 @@ impl<M: Mmio> IoApic<M> {
     }
 
     /// `__ioapic_read_entry`: low word, then high word.
-    pub fn read_entry(&mut self, pin: u8) -> Result<Rte> {
+    pub fn read_entry(&self, pin: u8) -> Result<Rte> {
         self.check(pin)?;
         let w1 = self.read(io_apic_redtbl(pin));
         let w2 = self.read(io_apic_redtbl(pin) + 1);
@@ -152,7 +173,7 @@ impl<M: Mmio> IoApic<M> {
     /// the mask bit in the low word is clear, we will enable the
     /// interrupt, and we need to make sure the entry is fully populated
     /// before that happens."
-    pub fn write_entry(&mut self, pin: u8, e: Rte) -> Result<()> {
+    pub fn write_entry(&self, pin: u8, e: Rte) -> Result<()> {
         self.check(pin)?;
         self.write(io_apic_redtbl(pin) + 1, e.w2());
         self.write(io_apic_redtbl(pin), e.w1());
@@ -161,7 +182,7 @@ impl<M: Mmio> IoApic<M> {
 
     /// `ioapic_mask_entry`: an all-zero masked entry, low word first "in
     /// order to set the mask bit before we change the high bits".
-    pub fn mask_entry(&mut self, pin: u8) -> Result<()> {
+    pub fn mask_entry(&self, pin: u8) -> Result<()> {
         self.check(pin)?;
         let e = Rte(0).with(Rte::MASKED, 1);
         self.write(io_apic_redtbl(pin), e.w1());
@@ -170,7 +191,7 @@ impl<M: Mmio> IoApic<M> {
     }
 
     /// Program `pin` from a typed route (`ioapic_configure_entry`).
-    pub fn set_route(&mut self, pin: u8, route: Route) -> Result<()> {
+    pub fn set_route(&self, pin: u8, route: Route) -> Result<()> {
         let e = route.encode(self.ext_dest_id).ok_or(
             if matches!(route.mode, DeliveryMode::StartUp | DeliveryMode::RemoteRead) {
                 Error::Invalid(Invalid::DeliveryMode)
@@ -182,7 +203,7 @@ impl<M: Mmio> IoApic<M> {
     }
 
     /// The route `pin` holds.
-    pub fn route(&mut self, pin: u8) -> Result<Route> {
+    pub fn route(&self, pin: u8) -> Result<Route> {
         Ok(Route::decode(self.read_entry(pin)?))
     }
 
@@ -190,7 +211,7 @@ impl<M: Mmio> IoApic<M> {
     /// `io_apic_sync` ("Synchronize the IO-APIC and the CPU by doing a
     /// dummy read"). Linux writes its cached low word; here the low word
     /// is read first (one more index/data pair).
-    pub fn mask(&mut self, pin: u8) -> Result<()> {
+    pub fn mask(&self, pin: u8) -> Result<()> {
         self.check(pin)?;
         let reg = io_apic_redtbl(pin);
         let w1 = self.read(reg);
@@ -200,7 +221,7 @@ impl<M: Mmio> IoApic<M> {
     }
 
     /// `unmask_ioapic_irq`: clear the mask in the low word.
-    pub fn unmask(&mut self, pin: u8) -> Result<()> {
+    pub fn unmask(&self, pin: u8) -> Result<()> {
         self.check(pin)?;
         let reg = io_apic_redtbl(pin);
         let w1 = self.read(reg);
@@ -211,8 +232,10 @@ impl<M: Mmio> IoApic<M> {
     /// `__eoi_ioapic_pin`: end a level-triggered interrupt at the I/O
     /// APIC, clearing remote IRR. Version 0x20+: write the vector to the
     /// EOI register. Older ("simulate the EOI message manually"): rewrite
-    /// the entry masked and edge-triggered, then restore it.
-    pub fn eoi(&mut self, pin: u8, vector: u8) -> Result<()> {
+    /// the entry masked and edge-triggered, then restore it: a
+    /// read-modify-write that needs the caller's per-I/O-APIC exclusion
+    /// (see the [type docs](Self)).
+    pub fn eoi(&self, pin: u8, vector: u8) -> Result<()> {
         if self.has_eoi_register() {
             self.regs.write(IO_APIC_EOI, u32::from(vector));
             return Ok(());
@@ -226,7 +249,7 @@ impl<M: Mmio> IoApic<M> {
     /// `ioapic_irq_get_chip_state(IRQCHIP_STATE_ACTIVE)`: remote IRR set
     /// on a level-triggered entry ("The remote IRR is only valid in level
     /// trigger mode").
-    pub fn is_active(&mut self, pin: u8) -> Result<bool> {
+    pub fn is_active(&self, pin: u8) -> Result<bool> {
         self.check(pin)?;
         let e = Rte(u64::from(self.read(io_apic_redtbl(pin))));
         Ok(e.is_set(Rte::IRR) && e.is_set(Rte::IS_LEVEL))
@@ -236,8 +259,8 @@ impl<M: Mmio> IoApic<M> {
     /// left alone. A level entry with remote IRR set gets an EOI first
     /// (switched to level if needed: "Explicit EOI doesn't clear the
     /// remote-IRR if the trigger mode is not set to level"). A remote IRR
-    /// that survives is [`Error::RemoteIrrStuck`] ("Unable to reset IRR").
-    pub fn clear_pin<H: Hal>(&mut self, hal: &H, pin: u8) -> Result<()> {
+    /// that survives is [`Fault::RemoteIrrStuck`] ("Unable to reset IRR").
+    pub fn clear_pin(&self, pin: u8) -> Result<()> {
         let mut e = self.read_entry(pin)?;
         if DeliveryMode::from_bits(e.get(Rte::DELIVERY_MODE) as u32) == DeliveryMode::Smi {
             return Ok(());
@@ -256,23 +279,21 @@ impl<M: Mmio> IoApic<M> {
         }
         self.mask_entry(pin)?;
         if self.read_entry(pin)?.is_set(Rte::IRR) {
-            log!(
-                hal,
-                Error,
-                "ioapic: unable to reset IRR for apic {}, pin {pin}",
-                self.id
-            );
-            return Err(Error::RemoteIrrStuck { pin });
+            return Err(Fault::RemoteIrrStuck { pin }.into());
         }
         Ok(())
     }
 
     /// `clear_IO_APIC`: [`clear_pin`](Self::clear_pin) on every pin; every
-    /// pin is attempted, the first failure is returned.
-    pub fn clear_all<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    /// pin is attempted, each failure is logged as Linux logs it ("Unable
+    /// to reset IRR for apic .., pin .."), the first is returned.
+    pub fn clear_all<H: Diag>(&self, hal: &H) -> Result<()> {
         let mut first = Ok(());
         for pin in 0..self.entries {
-            let r = self.clear_pin(hal, pin);
+            let r = self.clear_pin(pin);
+            if let Err(e) = r {
+                log!(hal, Error, "I/O APIC {}: {e}", self.id);
+            }
             if first.is_ok() {
                 first = r;
             }
@@ -282,7 +303,7 @@ impl<M: Mmio> IoApic<M> {
 
     /// `enable_IO_APIC`'s search: the first unmasked ExtINT entry, where
     /// firmware wired the 8259 (`ioapic_i8259.pin`).
-    pub fn find_extint(&mut self) -> Option<u8> {
+    pub fn find_extint(&self) -> Option<u8> {
         (0..self.entries).find(|&pin| {
             self.read_entry(pin).is_ok_and(|e| {
                 !e.is_set(Rte::MASKED)
@@ -296,12 +317,12 @@ impl<M: Mmio> IoApic<M> {
     /// virtual-wire mode, ExtINT to the boot CPU, before handing the
     /// machine back (pair with
     /// [`LocalApic::disconnect`](crate::LocalApic::disconnect)`(true)`).
-    pub fn restore_virtual_wire(&mut self, pin: u8, boot_apic_id: u32) -> Result<()> {
+    pub fn restore_virtual_wire(&self, pin: u8, boot_apic_id: u32) -> Result<()> {
         self.set_route(pin, Route::virtual_wire(boot_apic_id))
     }
 
     /// `save_ioapic_entries`: every entry into `out`.
-    pub fn save(&mut self, out: &mut [Rte]) -> Result<()> {
+    pub fn save(&self, out: &mut [Rte]) -> Result<()> {
         let n = usize::from(self.entries);
         if out.len() < n {
             return Err(Invalid::BufferTooSmall {
@@ -318,7 +339,7 @@ impl<M: Mmio> IoApic<M> {
 
     /// `mask_ioapic_entries`: write back, masked, every saved entry that
     /// was unmasked.
-    pub fn mask_saved(&mut self, saved: &[Rte]) -> Result<()> {
+    pub fn mask_saved(&self, saved: &[Rte]) -> Result<()> {
         for (pin, e) in saved.iter().take(usize::from(self.entries)).enumerate() {
             if !e.is_set(Rte::MASKED) {
                 self.write_entry(pin as u8, e.with(Rte::MASKED, 1))?;
@@ -328,7 +349,7 @@ impl<M: Mmio> IoApic<M> {
     }
 
     /// `restore_ioapic_entries`.
-    pub fn restore(&mut self, saved: &[Rte]) -> Result<()> {
+    pub fn restore(&self, saved: &[Rte]) -> Result<()> {
         let n = usize::from(self.entries);
         if saved.len() < n {
             return Err(Invalid::BufferTooSmall {
@@ -366,7 +387,7 @@ impl<M: Mmio> IoApic<M> {
     /// [`inti::PCI_DEFAULT`](crate::wire::inti::PCI_DEFAULT)), masked
     /// when level-triggered as Linux preconfigures it. Returns the pin.
     pub fn route_gsi(
-        &mut self,
+        &self,
         gsi: u32,
         vector: u8,
         dest: u32,

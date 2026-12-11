@@ -15,112 +15,221 @@
 //! submodule, because [`bitfield!`] rejects overlapping fields; the rest are
 //! `bitfield!` types.
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
+
+hw::regs! {
+    /// Every MMIO register of the RTL8169/8168/8101/8125 family, by Linux name
+    /// (`enum rtl_registers`, `rtl8168_8101_registers`, `rtl8168_registers`,
+    /// `rtl8125_registers`). Aliases at one offset (`EarlyTxThres`/`MaxTxPacketSize`,
+    /// `FuncEvent`/`MISC`, ...) each have a row; a tracer names the first.
+    /// Interrupt masks never publish memory (`unordered`).
+    pub map R8169 {
+        /// `MAC0`: Ethernet hardware address, bytes 0..4 (32-bit write).
+        MAC0: u32 = 0x00;
+        /// `MAC4`: hardware address bytes 4..6 (32-bit write; upper half ignored).
+        MAC4: u32 = 0x04;
+        /// `MAR0`: multicast filter, low dword.
+        MAR0: u32 = 0x08;
+        /// `MAR0 + 4`: multicast filter, high dword.
+        MAR4: u32 = 0x0c;
+        /// `CounterAddrLow`: tally counter DMA address, low dword, with the
+        /// `CounterReset`/`CounterDump` command bits.
+        COUNTER_ADDR_LOW: u32 = 0x10;
+        /// `CounterAddrHigh`.
+        COUNTER_ADDR_HIGH: u32 = 0x14;
+        /// `TxDescStartAddrLow`.
+        TX_DESC_START_ADDR_LOW: u32 = 0x20;
+        /// `TxDescStartAddrHigh`.
+        TX_DESC_START_ADDR_HIGH: u32 = 0x24;
+        /// `TxHDescStartAddrLow` (high-priority queue, unused by Linux).
+        TX_HDESC_START_ADDR_LOW: u32 = 0x28;
+        /// `TxHDescStartAddrHigh`.
+        TX_HDESC_START_ADDR_HIGH: u32 = 0x2c;
+        /// `FLASH`.
+        FLASH: u32 = 0x30;
+        /// `ERSR`.
+        ERSR: u8 = 0x36;
+        /// `ChipCmd`.
+        CHIP_CMD: ChipCmd = 0x37;
+        /// `TxPoll` (8169/8168/8101).
+        TX_POLL: TxPoll = 0x38;
+        /// `IntrMask` (16-bit, 8169/8168/8101).
+        INTR_MASK: u16 = 0x3c, unordered;
+        /// `IntrStatus` (16-bit, 8169/8168/8101), write-1-to-clear.
+        INTR_STATUS: u16 = 0x3e;
+        /// `TxConfig`: the chip version lives in bits 31:20 (`xid`).
+        TX_CONFIG: u32 = 0x40;
+        /// `TX_CONFIG_V2`: the extended chip version id (RTL9151AS).
+        TX_CONFIG_V2: u32 = 0x60b0;
+        /// `RxConfig`.
+        RX_CONFIG: u32 = 0x44;
+        /// `Cfg9346`: the configuration register lock.
+        CFG9346: u8 = 0x50;
+        /// `Config0`.
+        CONFIG0: u8 = 0x51;
+        /// `Config1`.
+        CONFIG1: u8 = 0x52;
+        /// `Config2`.
+        CONFIG2: u8 = 0x53;
+        /// `Config3`.
+        CONFIG3: u8 = 0x54;
+        /// `Config4`.
+        CONFIG4: u8 = 0x55;
+        /// `Config5`.
+        CONFIG5: u8 = 0x56;
+        /// `PHYAR`: the MDIO window of the 8169/8168 (`r8169_mdio_write()`).
+        PHYAR: Phyar = 0x60;
+        /// `PHYstatus`.
+        PHY_STATUS: PhyStatus = 0x6c;
+        /// `RxMaxSize`.
+        RX_MAX_SIZE: u16 = 0xda;
+        /// `CPlusCmd`.
+        CPLUS_CMD: u16 = 0xe0;
+        /// `IntrMitigate`: interrupt coalescing (see [`crate::irq::Coalesce`]).
+        INTR_MITIGATE: u16 = 0xe2;
+        /// `RxDescAddrLow`.
+        RX_DESC_ADDR_LOW: u32 = 0xe4;
+        /// `RxDescAddrHigh`.
+        RX_DESC_ADDR_HIGH: u32 = 0xe8;
+        /// `EarlyTxThres` (8169, unit of 32 bytes) and `MaxTxPacketSize`
+        /// (8101/8168, unit of 128 bytes) share this offset.
+        EARLY_TX_THRES: u8 = 0xec;
+        /// `MaxTxPacketSize` (alias of [`EARLY_TX_THRES`] on 8101/8168).
+        MAX_TX_PACKET_SIZE: u8 = 0xec;
+        /// `FuncEvent` (and `MISC` on 8168e and later).
+        FUNC_EVENT: u32 = 0xf0;
+        /// `FuncEventMask`.
+        FUNC_EVENT_MASK: u32 = 0xf4;
+        /// `FuncPresetState`.
+        FUNC_PRESET_STATE: u32 = 0xf8;
+        /// `IBCR0` (8168ep CMAC).
+        IBCR0: u8 = 0xf8;
+        /// `IBCR2`.
+        IBCR2: u8 = 0xf9;
+        /// `IBIMR0`.
+        IBIMR0: u8 = 0xfa;
+        /// `IBISR0`.
+        IBISR0: u8 = 0xfb;
+        /// `FuncForceEvent`.
+        FUNC_FORCE_EVENT: u32 = 0xfc;
+        /// The undocumented register `rtl8169_set_magic_reg()` writes on
+        /// RTL8169sc (also `EPHY_RXER_NUM` on 8168).
+        MAGIC_7C: u32 = 0x7c;
+        /// "set undocumented MAC Reg C+CR Offset 0x82h" (`rtl8169_init_phy()`,
+        /// 8169 only).
+        REG_82: u8 = 0x82;
+        /// `CSIDR`: CSI (configuration space indirect) data.
+        CSIDR: u32 = 0x64;
+        /// `CSIAR`: CSI address/command.
+        CSIAR: Csiar = 0x68;
+        /// `PMCH`.
+        PMCH: Pmch = 0x6f;
+        /// `EPHYAR`: PCIe PHY (EPHY) window.
+        EPHYAR: Ephyar = 0x80;
+        /// `DLLPR`.
+        DLLPR: Dllpr = 0xd0;
+        /// `DBG_REG`.
+        DBG_REG: DbgReg = 0xd1;
+        /// `TWSI`.
+        TWSI: u8 = 0xd2;
+        /// `MCU`.
+        MCU: Mcu = 0xd3;
+        /// `EFUSEAR`.
+        EFUSEAR: Efusear = 0xdc;
+        /// `MISC_1`.
+        MISC_1: Misc1 = 0xf2;
+        /// `LED_CTRL` (8168).
+        LED_CTRL: u16 = 0x18;
+        /// `LED_FREQ`.
+        LED_FREQ: u8 = 0x1a;
+        /// `EEE_LED`.
+        EEE_LED: u8 = 0x1b;
+        /// `ERIDR`: ERI (extended register interface) data.
+        ERIDR: u32 = 0x70;
+        /// `ERIAR`: ERI address/command.
+        ERIAR: Eriar = 0x74;
+        /// `EPHY_RXER_NUM`.
+        EPHY_RXER_NUM: u32 = 0x7c;
+        /// `OCPDR`: MAC OCP data / GPHY data on 8168dp.
+        OCPDR: Ocpdr = 0xb0;
+        /// `OCPAR`: 8168dp OCP address.
+        OCPAR: Ocpar = 0xb4;
+        /// `GPHY_OCP`: the GPHY OCP window of 8168g and later.
+        GPHY_OCP: Ocpdr = 0xb8;
+        /// `RDSAR1` (8168c only).
+        RDSAR1: u32 = 0xd0;
+        /// The 32-bit register at `0xd0` whose bit 17 gates MDIO on 8168dp
+        /// (`R8168DP_1_MDIO_ACCESS_BIT`, `r8168dp_2_mdio_start()`).
+        DP_MDIO_ACCESS: u32 = 0xd0;
+        /// `MISC` (8168e and later; same offset as `FuncEvent`).
+        MISC: Misc = 0xf0;
+        /// `COMBO_LTR_EXTEND`.
+        COMBO_LTR_EXTEND: u8 = 0xb6;
+        /// `LEDSEL0`.
+        LEDSEL0: u16 = 0x18;
+        /// `INT_CFG0_8125`.
+        INT_CFG0_8125: IntCfg0 = 0x34;
+        /// `IntrMask_8125` (32-bit).
+        INTR_MASK_8125: u32 = 0x38, unordered;
+        /// `IntrStatus_8125` (32-bit), write-1-to-clear.
+        INTR_STATUS_8125: u32 = 0x3c;
+        /// `INT_CFG1_8125`.
+        INT_CFG1_8125: u16 = 0x7a;
+        /// `LEDSEL2`.
+        LEDSEL2: u16 = 0x84;
+        /// `LEDSEL1`.
+        LEDSEL1: u16 = 0x86;
+        /// `TxPoll_8125` (16-bit; `BIT(0)` is the normal-priority poll).
+        TX_POLL_8125: u16 = 0x90;
+        /// `LEDSEL3`.
+        LEDSEL3: u16 = 0x96;
+        /// `RDSAR_Q1_LOW`: Rx descriptor start address of queue 1 (8127 RSS).
+        RDSAR_Q1_LOW: u32 = 0x4000;
+        /// `RSS_CTRL_8125`.
+        RSS_CTRL_8125: u32 = 0x4500;
+        /// `Q_NUM_CTRL_8125`.
+        Q_NUM_CTRL_8125: u16 = 0x4800;
+        /// `EEE_TXIDLE_TIMER_8125`.
+        EEE_TXIDLE_TIMER_8125: u16 = 0x6048;
+        /// `IMR_CLEAR_VEC_MAP_REG`.
+        IMR_CLEAR_VEC_MAP_REG: u32 = 0x0d00, unordered;
+        /// `ISR_VEC_MAP_REG`.
+        ISR_VEC_MAP_REG: u32 = 0x0d04;
+        /// `IMR_SET_VEC_MAP_REG`.
+        IMR_SET_VEC_MAP_REG: u32 = 0x0d0c, unordered;
+        /// `RTL_DESC_TYPE_CTRL`.
+        RTL_DESC_TYPE_CTRL: u8 = 0xd8;
+        /// The 16-bit register at `0x382` `rtl_hw_start_8125_common()` writes `0x221b` to.
+        REG_382: u16 = 0x382;
+        /// The 16-bit register at `0x1880` `rtl_hw_start_8125_common()` clears `0x30` in.
+        REG_1880: u16 = 0x1880;
+        /// `R8127_SDS_CMD`.
+        R8127_SDS_CMD: u16 = 0x2348;
+        /// `R8127_SDS_ADDR`.
+        R8127_SDS_ADDR: u16 = 0x234a;
+        /// `R8127_SDS_DATA_IN`.
+        R8127_SDS_DATA_IN: u16 = 0x234c;
+        /// `R8127_SDS_DATA_OUT`.
+        R8127_SDS_DATA_OUT: u16 = 0x234e;
+        /// The SerDes PHY reset bit register of `r8127_sfp_sds_phy_reset()`.
+        SDS_PHY_RESET_2350: u8 = 0x2350;
+        /// `0x233a`.
+        SDS_233A: u16 = 0x233a;
+        /// `0x233e`.
+        SDS_233E: u16 = 0x233e;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // `enum rtl_registers`
 // ---------------------------------------------------------------------------
 
-/// `MAC0`: Ethernet hardware address, bytes 0..4 (32-bit write).
-pub const MAC0: Reg<u32> = Reg::new(0x00);
-/// `MAC4`: hardware address bytes 4..6 (32-bit write; upper half ignored).
-pub const MAC4: Reg<u32> = Reg::new(0x04);
-/// `MAR0`: multicast filter, low dword.
-pub const MAR0: Reg<u32> = Reg::new(0x08);
-/// `MAR0 + 4`: multicast filter, high dword.
-pub const MAR4: Reg<u32> = Reg::new(0x0c);
-/// `CounterAddrLow`: tally counter DMA address, low dword, with the
-/// `CounterReset`/`CounterDump` command bits.
-pub const COUNTER_ADDR_LOW: Reg<u32> = Reg::new(0x10);
-/// `CounterAddrHigh`.
-pub const COUNTER_ADDR_HIGH: Reg<u32> = Reg::new(0x14);
-/// `TxDescStartAddrLow`.
-pub const TX_DESC_START_ADDR_LOW: Reg<u32> = Reg::new(0x20);
-/// `TxDescStartAddrHigh`.
-pub const TX_DESC_START_ADDR_HIGH: Reg<u32> = Reg::new(0x24);
-/// `TxHDescStartAddrLow` (high-priority queue, unused by Linux).
-pub const TX_HDESC_START_ADDR_LOW: Reg<u32> = Reg::new(0x28);
-/// `TxHDescStartAddrHigh`.
-pub const TX_HDESC_START_ADDR_HIGH: Reg<u32> = Reg::new(0x2c);
-/// `FLASH`.
-pub const FLASH: Reg<u32> = Reg::new(0x30);
-/// `ERSR`.
-pub const ERSR: Reg<u8> = Reg::new(0x36);
-/// `ChipCmd`.
-pub const CHIP_CMD: Reg<ChipCmd> = Reg::new(0x37);
-/// `TxPoll` (8169/8168/8101).
-pub const TX_POLL: Reg<TxPoll> = Reg::new(0x38);
-/// `IntrMask` (16-bit, 8169/8168/8101).
-pub const INTR_MASK: Reg<u16> = Reg::new(0x3c);
-/// `IntrStatus` (16-bit, 8169/8168/8101), write-1-to-clear.
-pub const INTR_STATUS: Reg<u16> = Reg::new(0x3e);
-/// `TxConfig`: the chip version lives in bits 31:20 (`xid`).
-pub const TX_CONFIG: Reg<u32> = Reg::new(0x40);
-/// `TX_CONFIG_V2`: the extended chip version id (RTL9151AS).
-pub const TX_CONFIG_V2: Reg<u32> = Reg::new(0x60b0);
-/// `RxConfig`.
-pub const RX_CONFIG: Reg<u32> = Reg::new(0x44);
-/// `Cfg9346`: the configuration register lock.
-pub const CFG9346: Reg<u8> = Reg::new(0x50);
-/// `Config0`.
-pub const CONFIG0: Reg<u8> = Reg::new(0x51);
-/// `Config1`.
-pub const CONFIG1: Reg<u8> = Reg::new(0x52);
-/// `Config2`.
-pub const CONFIG2: Reg<u8> = Reg::new(0x53);
-/// `Config3`.
-pub const CONFIG3: Reg<u8> = Reg::new(0x54);
-/// `Config4`.
-pub const CONFIG4: Reg<u8> = Reg::new(0x55);
-/// `Config5`.
-pub const CONFIG5: Reg<u8> = Reg::new(0x56);
-/// `PHYAR`: the MDIO window of the 8169/8168 (`r8169_mdio_write()`).
-pub const PHYAR: Reg<Phyar> = Reg::new(0x60);
-/// `PHYstatus`.
-pub const PHY_STATUS: Reg<PhyStatus> = Reg::new(0x6c);
-/// `RxMaxSize`.
-pub const RX_MAX_SIZE: Reg<u16> = Reg::new(0xda);
-/// `CPlusCmd`.
-pub const CPLUS_CMD: Reg<u16> = Reg::new(0xe0);
-/// `IntrMitigate`: interrupt coalescing (see [`crate::irq::Coalesce`]).
-pub const INTR_MITIGATE: Reg<u16> = Reg::new(0xe2);
-/// `RxDescAddrLow`.
-pub const RX_DESC_ADDR_LOW: Reg<u32> = Reg::new(0xe4);
-/// `RxDescAddrHigh`.
-pub const RX_DESC_ADDR_HIGH: Reg<u32> = Reg::new(0xe8);
-/// `EarlyTxThres` (8169, unit of 32 bytes) and `MaxTxPacketSize`
-/// (8101/8168, unit of 128 bytes) share this offset.
-pub const EARLY_TX_THRES: Reg<u8> = Reg::new(0xec);
-/// `MaxTxPacketSize` (alias of [`EARLY_TX_THRES`] on 8101/8168).
-pub const MAX_TX_PACKET_SIZE: Reg<u8> = Reg::new(0xec);
 /// `NoEarlyTx`: "Max value : no early transmit."
 pub const NO_EARLY_TX: u8 = 0x3f;
 /// `TxPacketMax`: `8064 >> 7`.
 pub const TX_PACKET_MAX: u8 = (8064 >> 7) as u8;
 /// `EarlySize`.
 pub const EARLY_SIZE: u8 = 0x27;
-/// `FuncEvent` (and `MISC` on 8168e and later).
-pub const FUNC_EVENT: Reg<u32> = Reg::new(0xf0);
-/// `FuncEventMask`.
-pub const FUNC_EVENT_MASK: Reg<u32> = Reg::new(0xf4);
-/// `FuncPresetState`.
-pub const FUNC_PRESET_STATE: Reg<u32> = Reg::new(0xf8);
-/// `IBCR0` (8168ep CMAC).
-pub const IBCR0: Reg<u8> = Reg::new(0xf8);
-/// `IBCR2`.
-pub const IBCR2: Reg<u8> = Reg::new(0xf9);
-/// `IBIMR0`.
-pub const IBIMR0: Reg<u8> = Reg::new(0xfa);
-/// `IBISR0`.
-pub const IBISR0: Reg<u8> = Reg::new(0xfb);
-/// `FuncForceEvent`.
-pub const FUNC_FORCE_EVENT: Reg<u32> = Reg::new(0xfc);
-/// The undocumented register `rtl8169_set_magic_reg()` writes on
-/// RTL8169sc (also `EPHY_RXER_NUM` on 8168).
-pub const MAGIC_7C: Reg<u32> = Reg::new(0x7c);
-/// "set undocumented MAC Reg C+CR Offset 0x82h" (`rtl8169_init_phy()`,
-/// 8169 only).
-pub const REG_82: Reg<u8> = Reg::new(0x82);
 
 // MAC OCP addresses (`enum rtl_registers` tail): accessed through
 // [`OCPDR`], not as MMIO offsets.
@@ -171,60 +280,12 @@ pub const SDS_CMD_READ: u16 = 0x0001;
 // `enum rtl8168_8101_registers`
 // ---------------------------------------------------------------------------
 
-/// `CSIDR`: CSI (configuration space indirect) data.
-pub const CSIDR: Reg<u32> = Reg::new(0x64);
-/// `CSIAR`: CSI address/command.
-pub const CSIAR: Reg<Csiar> = Reg::new(0x68);
-/// `PMCH`.
-pub const PMCH: Reg<Pmch> = Reg::new(0x6f);
-/// `EPHYAR`: PCIe PHY (EPHY) window.
-pub const EPHYAR: Reg<Ephyar> = Reg::new(0x80);
-/// `DLLPR`.
-pub const DLLPR: Reg<Dllpr> = Reg::new(0xd0);
-/// `DBG_REG`.
-pub const DBG_REG: Reg<DbgReg> = Reg::new(0xd1);
-/// `TWSI`.
-pub const TWSI: Reg<u8> = Reg::new(0xd2);
-/// `MCU`.
-pub const MCU: Reg<Mcu> = Reg::new(0xd3);
-/// `EFUSEAR`.
-pub const EFUSEAR: Reg<Efusear> = Reg::new(0xdc);
-/// `MISC_1`.
-pub const MISC_1: Reg<Misc1> = Reg::new(0xf2);
-
 // ---------------------------------------------------------------------------
 // `enum rtl8168_registers`
 // ---------------------------------------------------------------------------
 
-/// `LED_CTRL` (8168).
-pub const LED_CTRL: Reg<u16> = Reg::new(0x18);
-/// `LED_FREQ`.
-pub const LED_FREQ: Reg<u8> = Reg::new(0x1a);
-/// `EEE_LED`.
-pub const EEE_LED: Reg<u8> = Reg::new(0x1b);
-/// `ERIDR`: ERI (extended register interface) data.
-pub const ERIDR: Reg<u32> = Reg::new(0x70);
-/// `ERIAR`: ERI address/command.
-pub const ERIAR: Reg<Eriar> = Reg::new(0x74);
-/// `EPHY_RXER_NUM`.
-pub const EPHY_RXER_NUM: Reg<u32> = Reg::new(0x7c);
-/// `OCPDR`: MAC OCP data / GPHY data on 8168dp.
-pub const OCPDR: Reg<Ocpdr> = Reg::new(0xb0);
-/// `OCPAR`: 8168dp OCP address.
-pub const OCPAR: Reg<Ocpar> = Reg::new(0xb4);
-/// `GPHY_OCP`: the GPHY OCP window of 8168g and later.
-pub const GPHY_OCP: Reg<Ocpdr> = Reg::new(0xb8);
-/// `RDSAR1` (8168c only).
-pub const RDSAR1: Reg<u32> = Reg::new(0xd0);
-/// The 32-bit register at `0xd0` whose bit 17 gates MDIO on 8168dp
-/// (`R8168DP_1_MDIO_ACCESS_BIT`, `r8168dp_2_mdio_start()`).
-pub const DP_MDIO_ACCESS: Reg<u32> = Reg::new(0xd0);
 /// `R8168DP_1_MDIO_ACCESS_BIT`.
 pub const R8168DP_1_MDIO_ACCESS_BIT: u32 = 0x0002_0000;
-/// `MISC` (8168e and later; same offset as `FuncEvent`).
-pub const MISC: Reg<Misc> = Reg::new(0xf0);
-/// `COMBO_LTR_EXTEND`.
-pub const COMBO_LTR_EXTEND: Reg<u8> = Reg::new(0xb6);
 /// `COMBO_LTR_EXTEND_EN`.
 pub const COMBO_LTR_EXTEND_EN: u8 = 1 << 0;
 
@@ -232,52 +293,14 @@ pub const COMBO_LTR_EXTEND_EN: u8 = 1 << 0;
 // `enum rtl8125_registers`
 // ---------------------------------------------------------------------------
 
-/// `LEDSEL0`.
-pub const LEDSEL0: Reg<u16> = Reg::new(0x18);
-/// `INT_CFG0_8125`.
-pub const INT_CFG0_8125: Reg<IntCfg0> = Reg::new(0x34);
-/// `IntrMask_8125` (32-bit).
-pub const INTR_MASK_8125: Reg<u32> = Reg::new(0x38);
-/// `IntrStatus_8125` (32-bit), write-1-to-clear.
-pub const INTR_STATUS_8125: Reg<u32> = Reg::new(0x3c);
-/// `INT_CFG1_8125`.
-pub const INT_CFG1_8125: Reg<u16> = Reg::new(0x7a);
-/// `LEDSEL2`.
-pub const LEDSEL2: Reg<u16> = Reg::new(0x84);
-/// `LEDSEL1`.
-pub const LEDSEL1: Reg<u16> = Reg::new(0x86);
-/// `TxPoll_8125` (16-bit; `BIT(0)` is the normal-priority poll).
-pub const TX_POLL_8125: Reg<u16> = Reg::new(0x90);
-/// `LEDSEL3`.
-pub const LEDSEL3: Reg<u16> = Reg::new(0x96);
 /// `MAC0_BKP`: the backup copy of the MAC address 8125 parts keep.
 pub const MAC0_BKP: usize = 0x19e0;
-/// `RDSAR_Q1_LOW`: Rx descriptor start address of queue 1 (8127 RSS).
-pub const RDSAR_Q1_LOW: Reg<u32> = Reg::new(0x4000);
-/// `RSS_CTRL_8125`.
-pub const RSS_CTRL_8125: Reg<u32> = Reg::new(0x4500);
 /// `RSS_KEY_REG`.
 pub const RSS_KEY_REG: usize = 0x4600;
 /// `RSS_INDIRECTION_TBL_REG`.
 pub const RSS_INDIRECTION_TBL_REG: usize = 0x4700;
-/// `Q_NUM_CTRL_8125`.
-pub const Q_NUM_CTRL_8125: Reg<u16> = Reg::new(0x4800);
-/// `EEE_TXIDLE_TIMER_8125`.
-pub const EEE_TXIDLE_TIMER_8125: Reg<u16> = Reg::new(0x6048);
-/// `IMR_CLEAR_VEC_MAP_REG`.
-pub const IMR_CLEAR_VEC_MAP_REG: Reg<u32> = Reg::new(0x0d00);
-/// `ISR_VEC_MAP_REG`.
-pub const ISR_VEC_MAP_REG: Reg<u32> = Reg::new(0x0d04);
-/// `IMR_SET_VEC_MAP_REG`.
-pub const IMR_SET_VEC_MAP_REG: Reg<u32> = Reg::new(0x0d0c);
-/// `RTL_DESC_TYPE_CTRL`.
-pub const RTL_DESC_TYPE_CTRL: Reg<u8> = Reg::new(0xd8);
 /// `RTL_DESC_TYPE_RSS`.
 pub const RTL_DESC_TYPE_RSS: u8 = 1 << 1;
-/// The 16-bit register at `0x382` `rtl_hw_start_8125_common()` writes `0x221b` to.
-pub const REG_382: Reg<u16> = Reg::new(0x382);
-/// The 16-bit register at `0x1880` `rtl_hw_start_8125_common()` clears `0x30` in.
-pub const REG_1880: Reg<u16> = Reg::new(0x1880);
 /// First of the 8125 interrupt coalescing registers cleared in
 /// `rtl_hw_start_8125()` (`for (i = 0xa00; i < 0xb00; i += 4)`).
 pub const COALESCE_8125_START: usize = 0xa00;
@@ -289,24 +312,10 @@ pub const COALESCE_8125B_END: usize = 0xa80;
 pub const MSIX_ID_VEC_MAP_LINKCHG: u32 = 29;
 /// `LEDSEL_MASK_8125`.
 pub const LEDSEL_MASK_8125: u16 = 0x23f;
-/// `R8127_SDS_CMD`.
-pub const R8127_SDS_CMD: Reg<u16> = Reg::new(0x2348);
-/// `R8127_SDS_ADDR`.
-pub const R8127_SDS_ADDR: Reg<u16> = Reg::new(0x234a);
-/// `R8127_SDS_DATA_IN`.
-pub const R8127_SDS_DATA_IN: Reg<u16> = Reg::new(0x234c);
-/// `R8127_SDS_DATA_OUT`.
-pub const R8127_SDS_DATA_OUT: Reg<u16> = Reg::new(0x234e);
 /// `R8127_SDS_CMD_EXEC`.
 pub const R8127_SDS_CMD_EXEC: u16 = 1 << 0;
 /// `R8127_SDS_CMD_WE`.
 pub const R8127_SDS_CMD_WE: u16 = 1 << 1;
-/// The SerDes PHY reset bit register of `r8127_sfp_sds_phy_reset()`.
-pub const SDS_PHY_RESET_2350: Reg<u8> = Reg::new(0x2350);
-/// `0x233a`.
-pub const SDS_233A: Reg<u16> = Reg::new(0x233a);
-/// `0x233e`.
-pub const SDS_233E: Reg<u16> = Reg::new(0x233e);
 
 // ---------------------------------------------------------------------------
 // `enum rtl_register_content`
@@ -879,5 +888,28 @@ mod tests {
         assert_eq!(Mcu::RXTX_EMPTY, 0x30);
         assert_eq!(Pmch::D3_NO_PLL_DOWN, 0xc0);
         assert_eq!(PhyStatus(0).with(PhyStatus::SPEED_1000F, 1).0, 0x10);
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    /// The map names what a tracer sees, and the interrupt masks are the
+    /// rows that never publish memory.
+    #[test]
+    fn map_names_registers() {
+        let name = |off| hw::regmap::lookup(R8169, off).map(|h| h.reg.name);
+        assert_eq!(name(0x37), Some("CHIP_CMD"));
+        assert_eq!(name(0x38), Some("TX_POLL"));
+        assert_eq!(name(0x90), Some("TX_POLL_8125"));
+        assert_eq!(name(0x6c), Some("PHY_STATUS"));
+        let unordered: std::vec::Vec<_> = R8169
+            .iter()
+            .filter(|r| !r.ordered)
+            .map(|r| r.name)
+            .collect();
+        assert!(unordered.contains(&"INTR_MASK") && unordered.contains(&"INTR_MASK_8125"));
+        assert!(!unordered.contains(&"TX_POLL"));
     }
 }

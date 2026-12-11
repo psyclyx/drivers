@@ -12,9 +12,9 @@
 
 use core::time::Duration;
 
-use hw::{Hal, Mmio};
+use hw::{Mmio, Sleep};
 
-use crate::error::{Error, Invalid, Result, Unsupported};
+use crate::error::{Elapsed, Invalid, Result, Unsupported};
 use crate::regs::{
     Cfg, HPET_CFG, HPET_COUNTER, HPET_STATUS, TnCfg, hpet_tn_cfg, hpet_tn_cmp, hpet_tn_cmp_hi,
     hpet_tn_route, hpet_tn_route_addr,
@@ -111,16 +111,25 @@ impl<M: Mmio> Timer<M> {
     pub fn read_counter(&self) -> u32 {
         self.regs.read(HPET_COUNTER)
     }
-    /// Is this timer's `HPET_STATUS` bit set (level mode only)?
+    /// Is this timer's `HPET_STATUS` bit set (level mode only)? Not
+    /// acknowledged.
     #[inline]
     #[must_use]
-    pub fn is_pending(&self) -> bool {
+    pub fn irq_status(&self) -> bool {
         self.regs.read(HPET_STATUS) & (1 << self.n) != 0
     }
-    /// Clear this timer's `HPET_STATUS` bit (write one to clear).
+    /// The interrupt entry for this timer's line: read its `HPET_STATUS`
+    /// bit and, if set, acknowledge it (write one to clear). Returns
+    /// whether it was set. Sync, no environment: the timer is its own
+    /// interrupt handle, a separate value from the controller, so it can
+    /// live with the CPU it interrupts.
     #[inline]
-    pub fn ack(&self) {
-        self.regs.write(HPET_STATUS, 1 << self.n);
+    pub fn take_irq(&self) -> bool {
+        let pending = self.irq_status();
+        if pending {
+            self.regs.write(HPET_STATUS, 1 << self.n);
+        }
+        pending
     }
 
     #[inline]
@@ -187,10 +196,10 @@ impl<M: Mmio> Timer<M> {
 
     /// `hpet_clkevt_set_next_event(delta)`: comparator = counter + delta,
     /// then the `-ETIME` decision: read the counter back and report
-    /// [`Error::Elapsed`] unless the event is still at least
+    /// [`Elapsed`] unless the event is still at least
     /// `HPET_MIN_CYCLES` ahead. Sync, no waiting.
     #[inline]
-    pub fn set_next_event(&mut self, delta: u32) -> Result<()> {
+    pub fn set_next_event(&mut self, delta: u32) -> core::result::Result<(), Elapsed> {
         let cnt = self.read_counter().wrapping_add(delta);
         self.regs.write(hpet_tn_cmp(self.n), cnt);
         // linux: "Return ETIME if the counter value after the write is
@@ -199,7 +208,7 @@ impl<M: Mmio> Timer<M> {
         if next_event_ok(cnt, self.read_counter()) {
             Ok(())
         } else {
-            Err(Error::Elapsed)
+            Err(Elapsed)
         }
     }
 
@@ -221,7 +230,7 @@ impl<M: Mmio> Timer<M> {
     /// Errors: `Unsupported::NoPeriodic` unless the timer has
     /// `PERIODIC_CAP` (or is timer 0 under `legacy_assume_periodic`),
     /// `Invalid::Period` for a delta outside the clockevent bounds.
-    pub async fn set_state_periodic<H: Hal>(&mut self, hal: &H, period_ns: u64) -> Result<u32> {
+    pub async fn set_state_periodic<H: Sleep>(&mut self, hal: &H, period_ns: u64) -> Result<u32> {
         if !(self.caps.periodic || self.assume_periodic) {
             return Err(Unsupported::NoPeriodic(self.n).into());
         }

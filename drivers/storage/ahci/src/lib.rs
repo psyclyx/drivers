@@ -13,19 +13,22 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`regs`] | HBA and per-port register map, `Reg` consts and `bitfield!` types |
+//! | [`regs`] | the `hw::regs!` map `AHCI` (host block, port registers as 32-element arrays), `bitfield!` types |
 //! | [`wire`] | command header / table / PRDT, FISes, task file, ATA command builders, IDENTIFY accessors; usable alone |
 //! | [`port`] | the sync data path: one `Port` per SATA port, slots, issue, completion scan, error snapshot |
-//! | [`ctrl`] | the async control path: HBA reset, port init, COMRESET, identification, recovery, link power management |
-//! | [`quirks`] | Linux's HBA and device quirk tables as data (`hw::flags!`, keyed on `PciId`) |
+//! | [`ctrl`] | the async control path: HBA reset, port init, COMRESET, identification, recovery, link power management; the IRQ handle |
+//! | [`quirks`] | Linux's HBA and device quirk tables as data (`hw::flags!`, `board_for` keyed on `PciKey`, the `CAP_MASKS` capability fixups) |
 //! | [`error`] | the error types |
 //!
 //! ## Who owns what
 //!
-//! The caller implements three traits from `pure-hw`: [`Mmio`](hw::Mmio)
+//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over the HBA's ABAR, [`DmaBuffer`](hw::DmaBuffer) over memory the
-//! HBA can reach, and [`Hal`](hw::Hal) for the clock, sleeping,
-//! barriers and logging. Every mutable piece of driver state is a value
+//! HBA can reach, and [`Sleep`](hw::Sleep), [`Barrier`](hw::Barrier) and
+//! [`Diag`](hw::Diag) for the clock, sleeping, barriers and diagnostics.
+//! Each method asks for the narrowest of those: the data path
+//! ([`Port::issue`](port::Port::issue), [`Port::completions`](port::Port::completions))
+//! only `Barrier`, a wait `Sleep + Diag`, the IRQ handle nothing. Every mutable piece of driver state is a value
 //! the caller owns and can protect however it likes:
 //!
 //! * one [`Controller<M>`](ctrl::Controller): the ABAR handle, the
@@ -33,7 +36,7 @@
 //!   (`ahci_save_initial_config()`), the port map, the timeouts. Immutable
 //!   after construction; all methods take `&self`. The HBA-level
 //!   operations (handoff, reset, interrupt enable, `IS` dispatch) are here.
-//! * one [`Port<H>`](port::Port) per implemented port: the command list,
+//! * one [`Port<M, D>`](port::Port) per implemented port: the command list,
 //!   the received-FIS area and the command tables (caller-allocated
 //!   `DmaBuffer`s), the in-flight slot masks, and a handle to the ABAR
 //!   for its register block. The unit of exclusive access: whoever
@@ -41,9 +44,17 @@
 //!   port (`init`, `hardreset`, `identify`, `recover`, `set_lpm`) take
 //!   `&mut Port` too, so the type system keeps them off a port with
 //!   commands in flight.
-//! * the tag space: slots are claimed with [`Port::reserve`](port::Port::reserve)
-//!   and released when the completion is observed; the caller maps tags to
-//!   its requests.
+//! * the tag space: slots are a [`hw::tags::TagSet`], claimed with
+//!   [`Port::reserve`](port::Port::reserve) and released when the
+//!   completion is observed; the caller maps tags to its requests.
+//!   [`Port::into_buffers`](port::Port::into_buffers) returns the port's
+//!   memory.
+//! * one [`IrqHandle<M>`](ctrl::IrqHandle) for the interrupt context: the
+//!   ABAR and the port map, no driver state. Its
+//!   [`take_irq`](ctrl::IrqHandle::take_irq) reads and acknowledges `IS`
+//!   and every interrupting port's `PxIS` and returns them as a plain
+//!   [`Irq`], so the interrupt is serviced even while a long
+//!   control operation (a 10 s COMRESET, a 30 s IDENTIFY) holds the port.
 //! * all payload memory, handed in as [`hw::Segment`]s per command;
 //!   identify and log buffers, handed in as `DmaBuffer`s per call.
 //!
@@ -73,11 +84,14 @@
 //! [`Port::completions`](port::Port::completions),
 //! [`Port::irq_status`](port::Port::irq_status)) never wait. Control-path
 //! methods are `async fn` and yield only through
-//! [`Sleep::sleep`](hw::Sleep::sleep); every wait is bounded by a
-//! [`ctrl::Timeouts`] value whose `LINUX` constant holds Linux's numbers
+//! [`Sleep::sleep`](hw::Sleep::sleep); every wait is a labelled
+//! [`hw::wait`] (so an observing caller gets `Event::Waited` for each),
+//! bounded by a [`ctrl::Timeouts`] value whose `LINUX` constant holds
+//! Linux's numbers
 //! (`ahci_reset_controller()` 1 s, `ahci_stop_engine()` 500 ms,
 //! `sata_deb_timing_*`, `ATA_WAIT_AFTER_RESET`, `ata_eh_reset_timeouts[]`,
-//! the internal command timeouts of `libata-eh.c`).
+//! the internal command timeouts of `libata-eh.c`), and every retry count
+//! is a [`ctrl::Retries`] value (`Retries::LINUX`).
 //!
 //! ## Lifecycle
 //!
@@ -101,7 +115,7 @@
 //!
 //! ```text
 //! probe:
-//!   cfg   = Config::for_pci_config(&pci_config)?                           // quirks::board_for; or for_pci(&PciIdentity { .. })
+//!   cfg   = Config::for_pci(PciKey::read_from(&pci_config))?               // quirks::board_for: id, class, subsystem, revision
 //!   ctrl  = Controller::new(abar, cfg)?                                  // reads CAP/CAP2/VS/PI, applies the quirks
 //!   ctrl.bios_handoff(hal).await?                                       // if CAP2.BOH (AHCI §10.6.3)
 //!   ctrl.reset(hal).await?                                              // GHC.AE, GHC.HR, restore CAP/PI
@@ -110,10 +124,11 @@
 //!     cfg  = ctrl.port_config(n)?                                       // slots, PRDT size, caps, timeouts
 //!     port = Port::new(cfg, abar, cmd_list, rx_fis, cmd_tables)?        // caller-allocated, 1 KiB / 256 B / 128 B aligned
 //!     port.init(hal).await?                                             // ahci_port_init + ahci_port_resume; stays frozen
+//!   irq   = ctrl.irq_handle()                                           // for the interrupt context
 //!   ctrl.enable_interrupts()                                            // GHC.IE
 //!
 //! per port (control task, owns the port):
-//!   class = port.reset_link(hal, DebounceTiming::NORMAL).await?         // COMRESET with ata_eh_reset_timeouts[], thaws
+//!   class = port.reset_link(hal, Debounce::Normal).await?               // COMRESET with ata_eh_reset_timeouts[], thaws
 //!   id    = port.identify(hal, &mut buf, class).await?                  // IDENTIFY DEVICE into a 512-byte DmaBuffer
 //!   dev   = port.configure(hal, &id, pci_vendor).await?                 // dev quirks, SET FEATURES xfer, NCQ depth, FUA
 //!
@@ -124,19 +139,20 @@
 //!   ...
 //!   for Completion { slot, status, error } in port.completions(hal) { .. }  // one PxSACT (or PxCI) read
 //!
-//! interrupt handler:
-//!   for n in bits(ctrl.pending_ports()):
-//!     irq = port[n].irq_status()
-//!     if irq.has_error() { snapshot = port[n].error_snapshot(); hand it to the control task }
-//!     else { drain port[n].completions(hal) }
-//!     port[n].ack_irq(irq)
-//!   ctrl.ack_irq(ctrl.irq_status())                                     // after the port bits
+//! interrupt handler (no driver state, no hal):
+//!   irq = handle.take_irq()                                             // IS, each PxIS, acknowledged
+//!
+//! each port's owner, for n in bits(irq.ports):
+//!   match port[n].on_irq(irq.port(n)) {                                 // freezes if the error needs it
+//!     Some(snapshot) => hand it to the control task,
+//!     None => drain port[n].completions(hal),
+//!   }
 //!
 //! recovery (control task): match Recovery::analyze(&snapshot, ctrl.quirks()) {
 //!   DeviceError { slot, .. } => port.stop_engine(hal).await?; port.start_engine(); fail `slot`
 //!   NcqError                 => port.recover_ncq(hal, &mut buf).await?      // READ LOG EXT 10h: failed tag, retry the rest
-//!   Reset { hotplug }        => port.recover_reset(hal, timing).await?     // freeze, stop, hardreset with escalation, thaw
-//!   LinkLost                 => port.recover_reset(hal, HOTPLUG).await?; re-probe if a device came back
+//!   Reset { hotplug }        => port.recover_reset(hal, Debounce::hotplug(hotplug)).await?  // freeze, stop, hardreset, thaw
+//!   LinkLost                 => port.recover_reset(hal, Debounce::Hotplug).await?; re-probe if a device came back
 //!   None                     => {}
 //! }
 //! ```
@@ -144,9 +160,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "ahci";
@@ -164,8 +177,11 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, DebounceTiming, DeviceConfig, LpmPolicy, Recovery, Timeouts};
-pub use error::{Error, Invalid, IssueError, Unsupported, Wait};
+pub use ctrl::{
+    Config, Controller, Debounce, DebounceTiming, DeviceConfig, Irq, IrqHandle, LpmPolicy,
+    Recovery, Retries, Timeouts,
+};
+pub use error::{Error, Fault, Invalid, IssueError, Result, Unsupported, Wait};
 pub use port::{Completion, Port, PortConfig, PortLayout, Segment, Slot};
-pub use quirks::{Board, DevQuirks, PciId, PciIdentity, Quirks};
+pub use quirks::{Board, DevQuirks, PciId, PciKey, Quirks};
 pub use wire::{Command, DeviceClass, DeviceIdentity, Protocol, Status, Taskfile};

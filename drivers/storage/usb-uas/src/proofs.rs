@@ -11,8 +11,10 @@ use crate::detect::{
     Decline, DeviceInfo, Pipe, PipeSource, Pipes, UasInterface, ss_max_streams, use_uas_driver,
 };
 use crate::quirks::{ScsiHints, UasFlags};
-use crate::tags::{Kind, TOKEN_INDEX_MAX, decode_token, residue, token};
-use crate::wire::desc::{PipeId, first_pipe_id};
+use crate::tags::{
+    Action, Cmd, CmdPhase, DataPhase, Kind, TOKEN_INDEX_MAX, decode_token, residue, token,
+};
+use crate::wire::desc::{PipeId, pipe_usage_id};
 use crate::wire::iu::HostIu;
 use crate::wire::{
     CommandIu, ResponseCode, SENSE_BUFFERSIZE, SenseIu, StatusIu, TaskAttribute, TaskManagementIu,
@@ -155,8 +157,9 @@ fn pipe_id_decode() {
     }
 }
 
-/// The `uas_find_endpoints` descriptor walk terminates on any 12-byte
-/// blob and range (Linux would loop on a zero `bLength`), and what it
+/// The `uas_find_endpoints` descriptor walk (over `usb::DescriptorHeaders`)
+/// terminates on any 12-byte blob and range (Linux would loop on a zero
+/// `bLength`), and what it
 /// returns is the third byte of a Pipe Usage header inside the range.
 #[kani::proof]
 #[kani::unwind(14)]
@@ -165,7 +168,7 @@ fn pipe_walk_terminates() {
     let start: usize = kani::any();
     let end: usize = kani::any();
     kani::assume(start <= 16 && end <= 16);
-    if let Some(id) = first_pipe_id(&blob, start, end) {
+    if let Some(id) = pipe_usage_id(&blob, start..end) {
         // Some offset in range has the header.
         let mut found = false;
         let mut i = start;
@@ -252,4 +255,62 @@ fn scsi_hints_total() {
     assert_eq!(h.queue_depth, q.saturating_sub(2));
     assert!(h.read_before_ms);
     assert!(matches!(h.max_hw_sectors, None | Some(64 | 240)));
+}
+
+fn any_cmd() -> Cmd {
+    Cmd {
+        phase: match kani::any::<u8>() % 4 {
+            0 => CmdPhase::Queued,
+            1 => CmdPhase::Issued,
+            2 => CmdPhase::Ended,
+            _ => CmdPhase::Aborted,
+        },
+        data: match kani::any::<u8>() % 4 {
+            0 => DataPhase::Idle,
+            1 => DataPhase::Submit,
+            2 => DataPhase::InFlight,
+            _ => DataPhase::Unlink,
+        },
+        status_read: kani::any(),
+        command_urb: kani::any(),
+        retry: kani::any(),
+    }
+}
+
+/// The pending-action list of every command state is `uas_submit_urbs`'s
+/// order (status read, data, Command IU), holds exactly the due
+/// transfers, and a command with anything pending or outstanding is never
+/// reported (`uas_try_complete`).
+#[kani::proof]
+#[kani::unwind(5)]
+fn pending_actions_in_linux_order() {
+    let c = any_cmd();
+    let mut list = [None; 3];
+    let mut n = 0;
+    for a in c.pending() {
+        list[n] = Some(a);
+        n += 1;
+    }
+    let want = [
+        c.status_read.then_some(Action::StatusRead),
+        (c.data == DataPhase::Submit).then_some(Action::Data),
+        (c.phase == CmdPhase::Queued).then_some(Action::Command),
+    ];
+    let mut k = 0;
+    for w in want.into_iter().flatten() {
+        assert_eq!(list[k], Some(w));
+        k += 1;
+    }
+    assert_eq!(k, n);
+    assert_eq!(c.pending().is_empty(), n == 0);
+    if n != 0 || c.command_urb || c.data.with_host() || c.phase.expects_iu() {
+        assert!(c.busy());
+    }
+    assert_eq!(
+        c.busy(),
+        !(c.phase == CmdPhase::Ended
+            && c.data == DataPhase::Idle
+            && !c.command_urb
+            && !c.status_read)
+    );
 }

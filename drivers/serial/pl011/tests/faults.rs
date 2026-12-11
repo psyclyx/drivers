@@ -7,24 +7,31 @@ use common::*;
 use hw::AmbaId;
 use pl011::{Config, Error, Port, Unsupported, Wait};
 use pl011_model::{Fault, ModelConfig, Pl011Model, Variant};
-use sim::{BusAddr, FlatRegs, Sim};
+use sim::{DMA_BASE, FlatRegs, Sim};
 
 #[test]
 fn vanished_cell_is_gone() {
-    let sim = Sim::new(Pl011Model::new(ModelConfig::default()), BusAddr(0));
-    let cfg = Config::for_regs(&sim.mmio(), UARTCLK).unwrap();
+    let sim = Sim::new(Pl011Model::new(ModelConfig::default()), DMA_BASE);
+    let cfg = hw::AmbaId::read_from(&sim.mmio())
+        .and_then(|id| Config::for_amba(id, UARTCLK))
+        .unwrap();
     sim.with_device(|m, _| m.vanish());
-    assert!(Config::for_regs(&sim.mmio(), UARTCLK).is_none());
-    assert!(matches!(
-        Port::new(sim.mmio(), cfg),
-        Err(Error::ControllerGone)
-    ));
+    assert!(
+        hw::AmbaId::read_from(&sim.mmio())
+            .and_then(|id| Config::for_amba(id, UARTCLK))
+            .is_none()
+    );
+    assert!(matches!(Port::new(sim.mmio(), cfg), Err(Error::Gone)));
 }
 
 #[test]
 fn not_a_pl011_and_zte() {
-    let sim = Sim::new(FlatRegs::new(0x1000), BusAddr(0));
-    assert!(Config::for_regs(&sim.mmio(), UARTCLK).is_none());
+    let sim = Sim::new(FlatRegs::new(0x1000), DMA_BASE);
+    assert!(
+        hw::AmbaId::read_from(&sim.mmio())
+            .and_then(|id| Config::for_amba(id, UARTCLK))
+            .is_none()
+    );
     assert_eq!(
         Config::for_amba_checked(AmbaId(0x0004_1031), UARTCLK).err(),
         Some(Error::Unsupported(Unsupported::NotPl011))
@@ -51,8 +58,8 @@ fn stuck_transmitter_times_out_the_flush() {
             ..
         })
     ));
-    assert_eq!(sim.now().since(t0), fast().tx_drain);
+    assert_eq!(sim.now().since(t0), fast().tx_drain.limit);
     // Gone mid-wait: reported as such, not as a timeout.
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(sim.run(port.flush(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(port.flush(&sim)), Err(Error::Gone));
 }

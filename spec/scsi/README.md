@@ -75,6 +75,40 @@ pure-scsi --lib`, 8 cases per proptest); `scripts/kani.sh -p
 pure-scsi` verifies the 4 harnesses. Builds for `wasm32-unknown-unknown`
 and `x86_64-unknown-none`.
 
+## The disk target model (`model/`, `pure-scsi-model`, lib `scsi_model`)
+
+A software SCSI disk target for the transport models (USB Bulk-Only and
+UAS in `pure-usb-model`, `pure-virtio-model`'s virtio-scsi, the UFS
+model's logical units; they adopt it in cohesion pass 4 phase 4). It knows
+no bus: a transport model unwraps the CDB from its framing, calls
+`ScsiModel::execute(lun, cdb, data_out) -> Option<Response>` and wraps
+the `Response` (status, data-in cut to the allocation length, autosense)
+back. `ModelConfig` (LUNs, geometry, write protect, removable, write
+cache, fixed or descriptor sense, power-on unit attention, INQUIRY
+strings, serial) + `config()`, `inject(Fault)`, `vanish()` (then
+`execute` returns `None`), `reset()` (RESET unit attention on every
+unit), `store`/`store_mut` per LUN, `data_out_len(cdb)`.
+
+Commands: TEST UNIT READY, REQUEST SENSE (pending unit attention, else
+the latched CHECK CONDITION sense, else the not-ready state, else NO
+SENSE; `DESC` selects the format), INQUIRY (standard, VPD `0x00`/`0x80`,
+qualifier 3 / type `0x1f` for a missing LUN), READ CAPACITY (10)/(16),
+READ/WRITE (6)/(10)/(16), MODE SENSE (6)/(10) with block descriptor and
+Caching page, SYNCHRONIZE CACHE (10)/(16), START STOP UNIT, PREVENT
+ALLOW MEDIUM REMOVAL, REPORT LUNS (through any LUN); anything else is
+ILLEGAL REQUEST / INVALID COMMAND OPERATION CODE. Unit attention per
+SPC-4 5.14: INQUIRY, REPORT LUNS and REQUEST SENSE pass it, any other
+command reports and clears it. Faults: becoming ready for *n* commands,
+medium removed/inserted (then MEDIUM CHANGED), unrecoverable read error
+at an LBA (INFORMATION field set, both sense formats), BUSY for *n*
+commands, write-protect switch, queued unit attentions. Every reply is
+built with this crate's encoders and every test decodes it with this
+crate's parsers.
+
+Tests: 9 (7 scenario tests and 2 proptests: a random read/write sequence
+matches a flat byte array; every reply to a random CDB honours its
+allocation length and every CHECK CONDITION's sense normalises).
+
 ## Performance
 
 `cargo bench -p pure-scsi` (criterion, x86_64, release, one operation per
@@ -103,7 +137,7 @@ cap  = Capacity::from_last_lba(last_lba, block_len, fix_capacity, heuristics)
 * Only the block-device subset: no tape, changer, enclosure, persistent
   reservations, UNMAP/WRITE SAME, VPD page decoders (block limits, device
   identification), ATA PASS-THROUGH CDB construction (opcodes only), or
-  REPORT LUNS list decoding.
+  REPORT LUNS list decoding (the model encodes the list by hand).
 * READ/WRITE (6) are decoded (for a model) but not built; Linux `sd` uses
   them only for `use_10_for_rw = 0` devices.
 * No error-handling policy (`scsi_check_sense`'s retry/fail decisions); the

@@ -5,33 +5,43 @@
 
 use core::time::Duration;
 
-use ahci::ctrl::{Config, Controller, DebounceTiming, DeviceConfig, Timeouts};
+use ahci::ctrl::{Config, Controller, Debounce, DebounceTiming, DeviceConfig, Timeouts};
 use ahci::port::{Completion, Port, Segment, Slot};
-use ahci::quirks::{self, PciIdentity, QEMU_ICH9};
+use ahci::quirks::{self, PciKey, QEMU_ICH9};
 use ahci::wire::ata::Command;
 use ahci::wire::{DeviceClass, DeviceIdentity};
 use ahci_model::{AhciModel, DiskConfig, ModelConfig};
-use sim::{BusAddr, DmaBuffer, Sim, SimDma, SimMmio};
+use hw::Bound;
+use sim::{DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
 
 pub type S = Sim<AhciModel>;
 pub type Ctrl = Controller<SimMmio<AhciModel>>;
-pub type P = Port<S>;
+pub type P = Port<SimMmio<AhciModel>, SimDma<AhciModel>>;
+
+/// Fast debounce schedules matching [`fast`].
+pub const FAST_DEBOUNCE: DebounceTiming = DebounceTiming {
+    interval: Duration::from_micros(500),
+    duration: Duration::from_millis(1),
+    timeout: Duration::from_millis(20),
+};
 
 /// Linux's bounds scaled down so a failing scenario runs in milliseconds
 /// of virtual time instead of minutes.
-pub fn fast_timeouts() -> Timeouts {
+pub fn fast() -> Timeouts {
     let ms = Duration::from_millis;
+    let t = Timeouts::LINUX;
     Timeouts {
-        hba_reset: ms(50),
-        handoff_initial: ms(5),
-        handoff_busy: ms(50),
-        engine_stop: ms(20),
-        fis_rx_stop: ms(20),
-        clo: ms(20),
+        hba_reset: t.hba_reset.with_limit(ms(50)),
+        handoff_initial: t.handoff_initial.with_limit(ms(5)),
+        handoff_busy: t.handoff_busy.with_limit(ms(50)),
+        engine_stop: t.engine_stop.with_limit(ms(20)),
+        fis_rx_stop: Bound::new(ms(20), ms(1)),
+        clo: t.clo.with_limit(ms(20)),
         resume_delay: ms(2),
+        debounce: FAST_DEBOUNCE,
+        debounce_hotplug: FAST_DEBOUNCE,
         wait_after_reset: ms(2),
         ready_poll: ms(1),
-        slow_warn: ms(100),
         reset_deadlines: [ms(60), ms(60), ms(120), ms(30)],
         reset_cool_down: ms(5),
         identify: [ms(20), ms(40), ms(80)],
@@ -41,21 +51,14 @@ pub fn fast_timeouts() -> Timeouts {
         set_xfermode: ms(40),
         spinup: ms(50),
         io: ms(100),
-        ..Timeouts::LINUX
+        ..t
     }
 }
 
-/// Fast debounce schedules matching `fast_timeouts`.
-pub const FAST_DEBOUNCE: DebounceTiming = DebounceTiming {
-    interval: Duration::from_micros(500),
-    duration: Duration::from_millis(1),
-    timeout: Duration::from_millis(20),
-};
-
 pub fn config() -> Config {
     Config {
-        timeouts: fast_timeouts(),
-        ..Config::for_pci(&PciIdentity::from_id(QEMU_ICH9)).expect("ICH9 is in the table")
+        timeouts: fast(),
+        ..Config::for_pci(PciKey::new(QEMU_ICH9)).expect("ICH9 is in the table")
     }
 }
 
@@ -66,7 +69,7 @@ pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
 }
 
 pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
-    let sim = Sim::new(AhciModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(AhciModel::new(cfg), DMA_BASE);
     let ctrl = Controller::new(sim.mmio(), config).expect("controller attaches");
     (sim, ctrl)
 }
@@ -95,7 +98,9 @@ pub fn make_port(sim: &S, ctrl: &Ctrl, n: u8) -> P {
 
 /// Hard reset the link, identify and configure the device.
 pub fn probe(sim: &S, port: &mut P) -> (DeviceClass, DeviceIdentity, DeviceConfig) {
-    let class = sim.run(port.reset_link(sim, FAST_DEBOUNCE)).expect("reset");
+    let class = sim
+        .run(port.reset_link(sim, Debounce::Normal))
+        .expect("reset");
     let mut buf = sim.alloc(512, 512);
     let id = sim
         .run(port.identify(sim, &mut buf, class))
@@ -190,4 +195,27 @@ pub fn one_disk(disk: DiskConfig) -> ModelConfig {
         disks: vec![Some(disk), None, None, None, None, None],
         ..ModelConfig::default()
     }
+}
+
+/// [`find_write`] at or after index `from`.
+pub fn find_write_from(
+    t: &[sim::Access],
+    from: usize,
+    offset: usize,
+    pred: impl Fn(u64) -> bool,
+) -> Option<usize> {
+    find_write(t.get(from..)?, offset, pred).map(|i| i + from)
+}
+
+/// Does the trace hold no register write at all?
+pub fn no_writes(t: &[sim::Access]) -> bool {
+    !t.iter().any(|a| matches!(a, sim::Access::Write { .. }))
+}
+
+/// The first barrier in the trace.
+pub fn first_fence(t: &[sim::Access]) -> Option<hw::Fence> {
+    t.iter().find_map(|a| match a {
+        sim::Access::Fence(f) => Some(*f),
+        _ => None,
+    })
 }

@@ -52,9 +52,10 @@ pub enum FixupAction {
 /// A fixup function (`HDA_FIXUP_FUNC`): called with the codec and the action.
 pub type FixupFn<const N: usize> = fn(&mut Codec<N>, FixupAction);
 
-/// What a fixup does (`enum hda_fixup.type` and the `v` union).
+/// One fixup (`struct hda_fixup`): what it does (`enum hda_fixup.type`
+/// and the `v` union).
 #[derive(Debug, Clone, Copy)]
-pub enum FixupKind<const N: usize> {
+pub enum Fixup<const N: usize> {
     /// Override pin configurations (`HDA_FIXUP_PINS`), at `PreProbe`.
     Pins(&'static [PinTbl]),
     /// Send init verbs (`HDA_FIXUP_VERBS`), at `Probe`.
@@ -65,16 +66,12 @@ pub enum FixupKind<const N: usize> {
     Func(FixupFn<N>),
 }
 
-/// One fixup (`struct hda_fixup`).
-#[derive(Debug, Clone, Copy)]
-pub struct Fixup<const N: usize> {
-    /// What it does.
-    pub kind: FixupKind<N>,
-    /// Another fixup to apply after (or before, with `chained_before`) this one.
-    pub chain: Option<usize>,
-    /// Apply the chained fixup first.
-    pub chained_before: bool,
-}
+/// A fixup chain: one fixup and everything Linux chains to it, in the
+/// order `__snd_hda_apply_fixup` applies them (a `chained_before` fixup's
+/// chain comes first). Where Linux links fixups by index (`.chain_id`)
+/// and stops at a depth of ten, a chain here is a slice: finite by
+/// construction, and readable in one place.
+pub type FixupChain<const N: usize> = &'static [Fixup<N>];
 
 /// A quirk table row (`struct hda_quirk` / `SND_PCI_QUIRK`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +84,8 @@ pub struct FixupQuirk {
     pub subdevice_mask: u16,
     /// Match the codec's subsystem id instead of the PCI function's.
     pub match_codec_ssid: bool,
-    /// Index into the fixup list.
+    /// The fixup id (`HDA_FIXUP_*`): an index into the caller's list of
+    /// [`FixupChain`]s.
     pub fixup: usize,
     /// Board name (Linux keeps it under `CONFIG_SND_DEBUG_VERBOSE`).
     pub name: &'static str,
@@ -140,102 +138,51 @@ pub fn pick_fixup(pci_ssid: Option<PciId>, codec_ssid: u32, table: &[FixupQuirk]
 
 /// `__snd_hda_apply_fixup(codec, id, action, depth)` for the parts that act
 /// on the codec object: pin configurations at `PreProbe`, functions at
-/// every action; follows chains up to ten deep. Verbs and pin controls
-/// need the controller: collect them with [`fixup_verbs`] and send them.
-pub fn apply_fixup<const N: usize>(
-    codec: &mut Codec<N>,
-    list: &[Fixup<N>],
-    mut id: usize,
-    action: FixupAction,
-) {
-    let mut depth = 0;
-    loop {
-        let Some(fix) = list.get(id) else {
-            return;
-        };
-        depth += 1;
-        if depth > 10 {
-            return;
-        }
-        if fix.chained_before
-            && let Some(c) = fix.chain
-        {
-            apply_fixup(codec, list, c, action);
-        }
-        match fix.kind {
-            FixupKind::Pins(pins) if action == FixupAction::PreProbe => {
+/// every action, along the chain. Verbs and pin controls need the
+/// controller: collect them with [`fixup_verbs`] and send them.
+pub fn apply_fixup<const N: usize>(codec: &mut Codec<N>, chain: &[Fixup<N>], action: FixupAction) {
+    for fix in chain {
+        match *fix {
+            Fixup::Pins(pins) if action == FixupAction::PreProbe => {
                 for p in pins {
                     codec.set_pin_cfg(p.nid, PinConfig(p.val));
                 }
             }
-            FixupKind::Func(f) => f(codec, action),
+            Fixup::Func(f) => f(codec, action),
             _ => {}
-        }
-        if fix.chained_before {
-            return;
-        }
-        match fix.chain {
-            Some(c) => id = c,
-            None => return,
         }
     }
 }
 
 /// The verbs a fixup chain sends at `Probe` (`HDA_FIXUP_VERBS`, and
 /// `HDA_FIXUP_PINCTLS` as `SET_PIN_WIDGET_CONTROL` verbs), as encoded
-/// [`Verb`]s for codec `cad`; `None` entries are out-of-range verbs.
-pub fn fixup_verbs<const N: usize>(
-    list: &[Fixup<N>],
-    mut id: usize,
-    cad: u8,
-) -> impl Iterator<Item = Verb> + '_ {
-    let mut out: [Option<Verb>; 64] = [None; 64];
-    let mut n = 0;
-    let mut depth = 0;
-    while let Some(fix) = list.get(id) {
-        depth += 1;
-        if depth > 10 {
-            break;
-        }
-        match fix.kind {
-            FixupKind::Verbs(vs) => {
-                for v in vs {
-                    if n < out.len() {
-                        out[n] = Verb::new(cad, v.nid, v.verb, v.param).ok();
-                        n += 1;
-                    }
-                }
-            }
-            FixupKind::PinCtls(pins) => {
-                for p in pins {
-                    if n < out.len() {
-                        out[n] = Verb::new(
-                            cad,
-                            p.nid,
-                            crate::wire::verb::verb::SET_PIN_WIDGET_CONTROL,
-                            (p.val & 0xff) as u16,
-                        )
-                        .ok();
-                        n += 1;
-                    }
-                }
-            }
-            _ => {}
-        }
-        if fix.chained_before {
-            break;
-        }
-        match fix.chain {
-            Some(c) => id = c,
-            None => break,
-        }
-    }
-    out.into_iter().take(n).flatten()
+/// [`Verb`]s for codec `cad`; out-of-range verbs are skipped.
+pub fn fixup_verbs<const N: usize>(chain: &[Fixup<N>], cad: u8) -> impl Iterator<Item = Verb> + '_ {
+    chain.iter().flat_map(move |fix| {
+        let (verbs, pinctls): (&[FixupVerb], &[PinTbl]) = match *fix {
+            Fixup::Verbs(v) => (v, &[]),
+            Fixup::PinCtls(p) => (&[], p),
+            _ => (&[], &[]),
+        };
+        let verbs = verbs
+            .iter()
+            .filter_map(move |v| Verb::new(cad, v.nid, v.verb, v.param).ok());
+        let pinctls = pinctls.iter().filter_map(move |p| {
+            Verb::new(
+                cad,
+                p.nid,
+                crate::wire::verb::verb::SET_PIN_WIDGET_CONTROL,
+                (p.val & 0xff) as u16,
+            )
+            .ok()
+        });
+        verbs.chain(pinctls)
+    })
 }
 
 /// Illustrative entries from `alc269_fixups[]`.
 pub mod alc269 {
-    use super::{Fixup, FixupAction, FixupKind, FixupQuirk, PinTbl};
+    use super::{Fixup, FixupAction, FixupChain, FixupQuirk, PinTbl};
     use crate::codec::Codec;
 
     /// `ALC269_FIXUP_INV_DMIC`: a function fixup (`alc_fixup_inv_dmic`
@@ -281,31 +228,19 @@ pub mod alc269 {
 
     fn marker<const N: usize>(_: &mut Codec<N>, _: FixupAction) {}
 
-    /// The fixup list, indexed by the constants above.
-    #[must_use]
-    pub const fn fixups<const N: usize>() -> [Fixup<N>; 4] {
-        [
-            Fixup {
-                kind: FixupKind::Func(marker::<N>),
-                chain: None,
-                chained_before: false,
-            },
-            Fixup {
-                kind: FixupKind::Func(marker::<N>),
-                chain: None,
-                chained_before: false,
-            },
-            Fixup {
-                kind: FixupKind::Pins(ACER_AC700_PINS),
-                chain: Some(ALC271_DMIC),
-                chained_before: false,
-            },
-            Fixup {
-                kind: FixupKind::Pins(WUJIE_PINS),
-                chain: None,
-                chained_before: false,
-            },
-        ]
+    /// The fixup chains for a codec of `N` widgets.
+    #[derive(Debug)]
+    pub struct Fixups<const N: usize>;
+
+    impl<const N: usize> Fixups<N> {
+        /// The chains, indexed by the ids above; `ACER_AC700` carries
+        /// `ALC271_DMIC` after its pins (Linux `.chain_id`).
+        pub const LIST: &'static [FixupChain<N>] = &[
+            &[Fixup::Func(marker::<N>)],
+            &[Fixup::Func(marker::<N>)],
+            &[Fixup::Pins(ACER_AC700_PINS), Fixup::Func(marker::<N>)],
+            &[Fixup::Pins(WUJIE_PINS)],
+        ];
     }
 
     /// Rows of `alc269_fixup_tbl[]` for the fixups above.
@@ -353,17 +288,17 @@ mod tests {
             w.pin_caps = PinCaps(0x30);
             c.push_widget(w).unwrap();
         }
-        let list = alc269::fixups::<16>();
-        apply_fixup(&mut c, &list, alc269::ACER_AC700, FixupAction::PreProbe);
+        let list = alc269::Fixups::<16>::LIST;
+        apply_fixup(&mut c, list[alc269::ACER_AC700], FixupAction::PreProbe);
         assert_eq!(c.pin_cfg(0x14).0, 0x9913_0110);
         assert_eq!(c.pin_cfg(0x21).0, 0x0321_101f);
         assert_eq!(c.pin_cfg(0x13).0, 0);
         let mut c2 = c;
-        apply_fixup(&mut c2, &list, alc269::WUJIE_SPEAKERS, FixupAction::Probe);
+        apply_fixup(&mut c2, list[alc269::WUJIE_SPEAKERS], FixupAction::Probe);
         assert_eq!(c2.pin_cfg(0x1b).0, 0, "pins apply at PreProbe only");
-        assert_eq!(fixup_verbs(&list, alc269::ACER_AC700, 0).count(), 0);
-        let verbs: [Fixup<16>; 1] = [Fixup {
-            kind: FixupKind::Verbs(&[
+        assert_eq!(fixup_verbs(list[alc269::ACER_AC700], 0).count(), 0);
+        let verbs: [Fixup<16>; 2] = [
+            Fixup::Verbs(&[
                 FixupVerb {
                     nid: 0x20,
                     verb: 0x500,
@@ -375,22 +310,40 @@ mod tests {
                     param: 0x8c,
                 },
             ]),
-            chain: None,
-            chained_before: false,
-        }];
-        let vs: std::vec::Vec<Verb> = fixup_verbs(&verbs, 0, 1).collect();
-        assert_eq!(vs.len(), 2);
-        assert_eq!(vs[0].0, 0x1205_001a);
-        let ctls: [Fixup<16>; 1] = [Fixup {
-            kind: FixupKind::PinCtls(&[PinTbl {
+            Fixup::PinCtls(&[PinTbl {
                 nid: 0x21,
                 val: 0xc0,
             }]),
-            chain: None,
-            chained_before: false,
-        }];
-        let vs: std::vec::Vec<Verb> = fixup_verbs(&ctls, 0, 0).collect();
+        ];
+        let vs: std::vec::Vec<Verb> = fixup_verbs(&verbs, 1).collect();
+        assert_eq!(vs.len(), 3);
+        assert_eq!(vs[0].0, 0x1205_001a);
+        let vs: std::vec::Vec<Verb> = fixup_verbs(&verbs[1..], 0).collect();
         assert_eq!(vs[0].0, 0x0217_07c0);
         assert!(FixupQuirk::new(0x1025, 0, "any Acer", 0).matches(PciId::new(0x1025, 0x1234)));
+    }
+
+    #[test]
+    fn a_chain_runs_in_order() {
+        fn mark<const N: usize>(c: &mut Codec<N>, a: FixupAction) {
+            if a == FixupAction::PreProbe {
+                // Runs after the pins: sees and overrides them.
+                assert_eq!(c.pin_cfg(0x12).0, 0x1111);
+                c.set_pin_cfg(0x12, PinConfig(0x2222));
+            }
+        }
+        let mut c = Codec::<4>::empty(0);
+        c.start_nid = 0x12;
+        c.push_widget(Codec::<4>::make_widget(0x12, WidgetCaps(4 << 20), &[]))
+            .unwrap();
+        let chain: [Fixup<4>; 2] = [
+            Fixup::Pins(&[PinTbl {
+                nid: 0x12,
+                val: 0x1111,
+            }]),
+            Fixup::Func(mark::<4>),
+        ];
+        apply_fixup(&mut c, &chain, FixupAction::PreProbe);
+        assert_eq!(c.pin_cfg(0x12).0, 0x2222);
     }
 }

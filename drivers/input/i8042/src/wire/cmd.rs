@@ -13,6 +13,12 @@
 #[repr(transparent)]
 pub struct Cmd(pub u16);
 
+impl core::fmt::Display for Cmd {
+    /// The opcode as it goes on the wire (`0xd4`).
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{:#04x}", self.opcode())
+    }
+}
 impl Cmd {
     /// A command with `opcode`, sending `params` bytes and expecting
     /// `results` bytes back. Counts above 15 do not fit and are masked

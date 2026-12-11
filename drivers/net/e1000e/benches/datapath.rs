@@ -21,33 +21,31 @@ use hw::{ArrayMmio, BusAddr, NopHal};
 
 /// BAR0 is 128 KiB; the queue registers end below 0x4000.
 type BenchHal = NopHal<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
+type Tx = TxQueue<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
+type Rxq = RxQueue<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
 
 const RING: u32 = 1024;
 
-fn tx_queue() -> TxQueue<BenchHal> {
+fn tx_queue() -> Tx {
     let buf = HostDma::new(vec![0u8; RING as usize * DESC_SIZE], BusAddr(0x10_0000));
     TxQueue::new(buf, ArrayMmio::new(), 0, RING).unwrap()
 }
 
-fn rx_queue() -> RxQueue<BenchHal> {
+fn rx_queue() -> Rxq {
     let buf = HostDma::new(vec![0u8; RING as usize * DESC_SIZE], BusAddr(0x20_0000));
     RxQueue::new(buf, ArrayMmio::new(), 0, RING, RxOptions::default()).unwrap()
 }
 
 /// What a reader inspects with `cargo asm`: one frame, one doorbell.
 #[inline(never)]
-pub fn probe_transmit(
-    tx: &mut TxQueue<BenchHal>,
-    hal: &BenchHal,
-    seg: Segment,
-) -> Option<TxHandle> {
+pub fn probe_transmit(tx: &mut Tx, hal: &BenchHal, seg: Segment) -> Option<TxHandle> {
     tx.transmit(hal, core::iter::once(seg), TxFlags::default())
         .ok()
 }
 
 /// A fake transmitter: sets `DD` on the last descriptor of a handle.
 #[inline(always)]
-fn complete_tx(tx: &mut TxQueue<BenchHal>, h: &TxHandle) {
+fn complete_tx(tx: &mut Tx, h: &TxHandle) {
     let off = h.last.offset(DESC_SIZE) + STATUS_OFFSET;
     let b = tx.buffer_mut().bytes_mut();
     b[off] |= TxStatus(0).with(TxStatus::DD, 1).0;
@@ -55,7 +53,7 @@ fn complete_tx(tx: &mut TxQueue<BenchHal>, h: &TxHandle) {
 
 /// A fake receiver: writes back an extended descriptor at `slot` with `len`.
 #[inline(always)]
-fn complete_rx(rx: &mut RxQueue<BenchHal>, slot: u32, len: u16) {
+fn complete_rx(rx: &mut Rxq, slot: u32, len: u16) {
     let wb = RxExtWriteback {
         mrq: 0,
         rss: 0,

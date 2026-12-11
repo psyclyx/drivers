@@ -13,8 +13,8 @@ use pit_model::ModelConfig;
 use proptest::prelude::*;
 use sim::Width;
 
-/// The model's clock advances in 100 µs steps between polls: about 120
-/// input ticks of slack on any count read.
+/// Slack on a count read against the elapsed time: the model reads
+/// `cx.now()` exactly, so this only absorbs rounding (kept generous).
 const SLACK: u32 = 125;
 
 proptest! {
@@ -66,7 +66,7 @@ proptest! {
         sim.tick();
         sim.advance(us(after_us));
         let got = u32::from(pit.read_count(Channel::Ch0));
-        let model = u32::from(sim.with_device(|m, _| m.count(Channel::Ch0)));
+        let model = u32::from(sim.with_device(|m, cx| m.count(cx.now(), Channel::Ch0)));
         prop_assert_eq!(got, model, "the latch reads the counting element");
         // Mode 2 counts latch..=1 and reloads.
         prop_assert!((1..=latch).contains(&got), "{} not in 1..={}", got, latch);
@@ -83,9 +83,9 @@ proptest! {
         sim.tick();
         let ns = u64::from(latch) * 1_000_000_000 / u64::from(PIT_TICK_RATE);
         sim.advance(core::time::Duration::from_nanos(ns.saturating_sub(200_000)));
-        prop_assert!(!sim.with_device(|m, _| m.out(Channel::Ch2)), "OUT early");
+        prop_assert!(!sim.with_device(|m, cx| m.out(cx.now(), Channel::Ch2)), "OUT early");
         sim.advance(us(400));
-        prop_assert!(sim.with_device(|m, _| m.out(Channel::Ch2)), "OUT late");
+        prop_assert!(sim.with_device(|m, cx| m.out(cx.now(), Channel::Ch2)), "OUT late");
     }
 
     #[test]

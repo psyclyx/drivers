@@ -10,7 +10,8 @@ use hw::Mmio;
 use pl031::quirks::Variant;
 use pl031::regs::{self, Cr, Irq};
 use pl031::wire::stv2::Stv2Time;
-use pl031::{Config, DateTime, Error, Invalid, Rtc, Unsupported};
+use pl031::{Config, Error, Invalid, RtcTime, Unsupported};
+use pl031_model::ModelConfig;
 use sim::{Access, Width};
 
 #[test]
@@ -19,7 +20,7 @@ fn attach_reads_only_and_identifies() {
     let trace = sim.trace();
     assert!(
         trace.iter().all(|a| matches!(a, Access::Read { .. })),
-        "Rtc::new wrote: {trace:?}"
+        "Controller::new wrote: {trace:?}"
     );
     assert_eq!(rtc.variant(), Variant::Arm);
     assert_eq!(rtc.config().id.0, 0x0004_1031);
@@ -67,7 +68,7 @@ fn time_round_trips_and_advances() {
     assert_eq!((later.hour, later.min, later.sec), (3, 47, 37));
     // Out of range and invalid dates are refused before any write.
     sim.clear_trace();
-    let far = DateTime::from_secs(i64::from(u32::MAX) + 1);
+    let far = RtcTime::from_secs(i64::from(u32::MAX) + 1);
     assert_eq!(
         rtc.set_time(&far),
         Err(Error::Invalid(Invalid::OutOfRange {
@@ -77,7 +78,7 @@ fn time_round_trips_and_advances() {
         }))
     );
     assert_eq!(
-        rtc.set_time(&DateTime {
+        rtc.set_time(&RtcTime {
             day: 31,
             month: 11,
             ..NOW
@@ -93,7 +94,7 @@ fn alarm_fires_and_is_acknowledged() {
     bring_up(&rtc);
     rtc.set_time(&NOW).unwrap();
     sim.clear_trace();
-    let at = DateTime::from_secs(NOW.to_secs() + 3);
+    let at = RtcTime::from_secs(NOW.to_secs() + 3);
     rtc.set_alarm(&at, true).unwrap();
     // MR, then ICR.AI, then IMSC with AI: pl031_set_alarm -> pl031_alarm_irq_enable.
     let trace = sim.trace();
@@ -109,18 +110,18 @@ fn alarm_fires_and_is_acknowledged() {
     assert!(a.enabled && !a.pending);
     sim.advance(ms(2900));
     assert!(!sim.irq_asserted());
-    assert!(!rtc.handle_irq());
+    assert!(!rtc.take_irq().alarm());
     sim.advance(ms(200));
     assert!(sim.irq_asserted());
-    assert!(rtc.irq_pending());
+    assert!(rtc.irq_status().alarm());
     assert!(rtc.read_alarm().pending);
-    assert!(rtc.handle_irq());
+    assert!(rtc.take_irq().alarm());
     assert!(!sim.irq_asserted());
-    assert!(!rtc.irq_pending());
+    assert!(!rtc.irq_status().alarm());
     assert_eq!(sim.with_device(|m, _| m.fired()), 1);
     // Disable: the next match raises RIS but not MIS.
     rtc.alarm_irq_enable(false).unwrap();
-    rtc.set_alarm(&DateTime::from_secs(NOW.to_secs() + 5), false)
+    rtc.set_alarm(&RtcTime::from_secs(NOW.to_secs() + 5), false)
         .unwrap();
     sim.advance(secs(3));
     assert!(!sim.irq_asserted());
@@ -161,16 +162,16 @@ fn stv2_uses_the_date_word_and_fixes_the_reset_weekday() {
     sim.advance(secs(60));
     assert_eq!(rtc.read_time().to_secs(), NOW.to_secs() + 60);
     // Alarm by date word and year.
-    let at = DateTime::from_secs(NOW.to_secs() + 62);
+    let at = RtcTime::from_secs(NOW.to_secs() + 62);
     rtc.set_alarm(&at, true).unwrap();
     assert_eq!(rtc.read_alarm().time, at);
     sim.advance(secs(1));
     assert!(!sim.irq_asserted());
     sim.advance(secs(1));
     assert!(sim.irq_asserted());
-    assert!(rtc.handle_irq());
+    assert!(rtc.take_irq().alarm());
     // Year 0 and 9999 are representable here but not on ARM silicon.
-    let y0 = DateTime::from_secs(-62_167_219_200);
+    let y0 = RtcTime::from_secs(-62_167_219_200);
     assert!(rtc.set_alarm(&y0, false).is_ok());
     assert_eq!(rtc.read_alarm().time, y0);
     let regs = rtc.into_regs();
@@ -179,12 +180,11 @@ fn stv2_uses_the_date_word_and_fixes_the_reset_weekday() {
 
 #[test]
 fn no_irq_line_means_no_alarm() {
-    let (sim, _) = world(Variant::Arm);
     let cfg = Config {
         has_irq: false,
-        ..Config::for_regs(&sim.mmio()).unwrap()
+        ..config(Variant::Arm)
     };
-    let rtc = Rtc::new(sim.mmio(), cfg).unwrap();
+    let (_, rtc) = world_with(ModelConfig::default(), cfg);
     assert_eq!(
         rtc.alarm_irq_enable(true),
         Err(Error::Unsupported(Unsupported::NoAlarm))

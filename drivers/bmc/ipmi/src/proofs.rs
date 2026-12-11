@@ -7,10 +7,10 @@
 //! `#[kani::unwind(n)]`.
 //!
 //! The state-machine harnesses drive `KcsSm`/`BtSm` through their public
-//! API only (`start_transaction`, `step`, `get_result`) with a register
+//! API only (`start`, `event` under `step`, `take_result`) with a register
 //! file whose every byte is symbolic at every step: whatever a BMC (or a
 //! bus returning garbage) puts in the status and data registers, a step
-//! never panics, never indexes outside its buffers, and `get_result`
+//! never panics, never indexes outside its buffers, and `take_result`
 //! never claims more bytes than it wrote.
 
 #![allow(dead_code)]
@@ -238,7 +238,7 @@ fn kcs_start_rules() {
     let data: [u8; 4] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= 4);
-    let r = k.start_transaction(&data[..len]);
+    let r = k.start(&data[..len]);
     if len < 2 {
         assert_eq!(r, Err(StartError::TooShort));
         assert!(k.is_idle());
@@ -246,10 +246,10 @@ fn kcs_start_rules() {
         assert_eq!(r, Ok(()));
         assert_eq!(k.state(), KcsState::StartOp);
         assert_eq!(k.write_remaining(), len);
-        assert_eq!(k.start_transaction(&data[..len]), Err(StartError::NotIdle));
+        assert_eq!(k.start(&data[..len]), Err(StartError::NotIdle));
     }
     let big = [0u8; MAX_KCS_WRITE_SIZE + 1];
-    assert_eq!(kcs().start_transaction(&big), Err(StartError::TooLong));
+    assert_eq!(kcs().start(&big), Err(StartError::TooLong));
 }
 
 fn any_kcs_state() -> KcsState {
@@ -304,14 +304,14 @@ fn kcs_steps_are_total() {
     let req: [u8; 3] = kani::any();
     let len: usize = kani::any();
     kani::assume((2..=3).contains(&len));
-    k.start_transaction(&req[..len]).unwrap();
+    k.start(&req[..len]).unwrap();
     k.force_state(any_kcs_state());
     let mut i = 0;
     while i < 3 {
         symbolic_regs(&m);
-        let t: u64 = kani::any();
-        kani::assume(t <= 10_000_000);
-        let r = k.step(&m, t);
+        let t: i64 = kani::any();
+        kani::assume((0..=10_000_000).contains(&t));
+        let r = k.event(&m, t);
         assert!(k.write_remaining() <= len);
         assert!(k.read_len() <= MAX_KCS_WRITE_SIZE);
         if r == SmResult::Hosed {
@@ -322,7 +322,7 @@ fn kcs_steps_are_total() {
     let mut out = [0u8; 8];
     let olen: usize = kani::any();
     kani::assume(olen <= 8);
-    let n = k.get_result(&mut out[..olen]);
+    let n = k.take_result(&mut out[..olen]);
     assert!(n <= olen);
     if olen >= 3 {
         assert!(n >= 3);
@@ -339,7 +339,7 @@ fn bt_start_rules() {
     let len: usize = kani::any();
     kani::assume(len <= 4);
     let seq = b.seq();
-    let r = b.start_transaction(&data[..len]);
+    let r = b.start(&data[..len]);
     if len < 2 {
         assert_eq!(r, Err(StartError::TooShort));
         assert_eq!(b.seq(), seq);
@@ -347,10 +347,10 @@ fn bt_start_rules() {
         assert_eq!(r, Ok(()));
         assert_eq!(b.state(), BtState::XactionStart);
         assert_eq!(b.seq(), seq.wrapping_add(1));
-        assert_eq!(b.start_transaction(&data[..len]), Err(StartError::NotIdle));
+        assert_eq!(b.start(&data[..len]), Err(StartError::NotIdle));
         // Until the BMC answers, the result is the pre-forced "unspecified".
         let mut out = [0u8; 4];
-        assert_eq!(b.get_result(&mut out), 3);
+        assert_eq!(b.take_result(&mut out), 3);
         assert_eq!(
             out[..3],
             [data[0] | 4, data[1], CompletionCode::UNSPECIFIED.0]
@@ -358,13 +358,13 @@ fn bt_start_rules() {
     }
     // The length byte cannot wrap: one past `MAX_BT_REQUEST` is refused.
     let big = [0u8; MAX_BT_REQUEST + 1];
-    assert_eq!(bt().start_transaction(&big), Err(StartError::TooLong));
+    assert_eq!(bt().start(&big), Err(StartError::TooLong));
 }
 
 /// From any state of a loaded transaction (`PRINTME` and the reset states
 /// included), two `bt_event`s against arbitrary register contents (a data
 /// register whose length byte is bounded so the read and drain loops
-/// are), arbitrary elapsed times: never panic, and `get_result` stays
+/// are), arbitrary elapsed times: never panic, and `take_result` stays
 /// within `out` and returns at least the three bytes it promises.
 #[kani::proof]
 #[kani::unwind(10)]
@@ -374,7 +374,7 @@ fn bt_steps_are_total() {
     let req: [u8; 3] = kani::any();
     let len: usize = kani::any();
     kani::assume((2..=3).contains(&len));
-    b.start_transaction(&req[..len]).unwrap();
+    b.start(&req[..len]).unwrap();
     b.force_state(any_bt_state());
     let mut i = 0;
     while i < 2 {
@@ -382,17 +382,38 @@ fn bt_steps_are_total() {
         // The data register (byte 1) doubles as the response length.
         kani::assume((w >> 8) & 0xff <= 6);
         m.set_word(0, w);
-        let t: u64 = kani::any();
-        kani::assume(t <= 10_000_000);
-        let _ = b.step(&m, t);
+        let t: i64 = kani::any();
+        kani::assume((0..=10_000_000).contains(&t));
+        let _ = b.event(&m, t);
         i += 1;
     }
     let mut out = [0u8; 8];
     let olen: usize = kani::any();
     kani::assume(olen <= 8);
-    let n = b.get_result(&mut out[..olen]);
+    let n = b.take_result(&mut out[..olen]);
     assert!(n <= olen);
     if olen >= 3 {
         assert!(n >= 3);
     }
+}
+
+/// `step(now)` turns the caller's clock into Linux's elapsed-microsecond
+/// countdown unit: for every pair of instants it is total, never negative,
+/// zero for a first step or a clock that went backwards, and exactly the
+/// whole microseconds between them otherwise.
+#[kani::proof]
+fn elapsed_us_is_the_microseconds_between_steps() {
+    let last: u64 = kani::any();
+    let now: u64 = kani::any();
+    let e = crate::sm::elapsed_us(
+        Some(hw::Instant::from_nanos(last)),
+        hw::Instant::from_nanos(now),
+    );
+    assert!(e >= 0);
+    if now <= last {
+        assert_eq!(e, 0);
+    } else {
+        assert_eq!(e as u64, (now - last) / 1000);
+    }
+    assert_eq!(crate::sm::elapsed_us(None, hw::Instant::from_nanos(now)), 0);
 }

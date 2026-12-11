@@ -2,7 +2,7 @@
 //!
 //! | Here | Linux |
 //! |------|-------|
-//! | [`CrbLayout::probe`] | `crb_map_io`: request locality 0, `cmdReady` ("PTT HW bug w/a"), read the command/response buffer addresses and sizes, the overlapping-buffer rule, `goIdle`, relinquish |
+//! | [`CrbLayout::identify`] | `crb_map_io`: request locality 0, `cmdReady` ("PTT HW bug w/a"), read the command/response buffer addresses and sizes, the overlapping-buffer rule, `goIdle`, relinquish |
 //! | [`Crb::new`] | `crb_acpi_probe`'s `priv` fields (nothing touched) |
 //! | [`Crb::request_locality`], [`relinquish_locality`](Crb::relinquish_locality) | `__crb_request_locality` / `__crb_relinquish_locality` |
 //! | [`Crb::cmd_ready`], [`go_idle`](Crb::go_idle) | `__crb_cmd_ready` / `__crb_go_idle` (no-ops for start methods without idle) |
@@ -15,13 +15,12 @@
 //! passed in as [`StartMethod`] and [`CrbLayout`]; the start methods that
 //! need firmware to run the command are reported as `Unsupported`.
 
-use hw::wait::wait_for;
-use hw::{Fence, Hal, Mmio, log};
+use hw::{Barrier, Diag, Fence, Mmio, Sleep, log, wait};
 
-use crate::ctrl::{Interface, Kind, Timeouts};
+use crate::ctrl::{Config, Interface, Kind};
 use crate::error::{BadResponse, Error, Invalid, Io, Result, Unsupported, Wait};
 use crate::regs::crb::{self, LocState};
-use crate::wire::header::{HEADER_SIZE, Header};
+use crate::wire::header::HEADER_SIZE;
 
 /// The `TPM2` ACPI table's `start_method` (`ACPI_TPM2_*` in
 /// `include/acpi/actbl3.h`).
@@ -165,9 +164,9 @@ impl CrbLayout {
     /// map). Touches the device the way Linux does: locality 0 is
     /// requested, `cmdReady` asserted to wake the registers, then `goIdle`
     /// and relinquish.
-    pub async fn probe<H: Hal, M: Mmio>(
+    pub async fn identify<H: Sleep + Barrier + Diag, M: Mmio>(
         hal: &H,
-        t: &Timeouts,
+        cfg: &Config,
         regs: &M,
         region: CrbRegion,
         start: StartMethod,
@@ -180,12 +179,12 @@ impl CrbLayout {
         let control = control_pa
             .checked_sub(region_pa)
             .filter(|c| *c as usize + crb::TAIL_LEN <= region_len)
-            .ok_or(Invalid::BufferMisaligned { align: 0 })? as usize;
+            .ok_or(Invalid::OutsideRegion { pa: control_pa })? as usize;
         let head = if start.has_head() {
             if control == crb::TAIL {
                 Some(0)
             } else {
-                log!(hal, Warn, "tpm: Bad ACPI memory layout");
+                log!(hal, Warn, "Bad ACPI memory layout");
                 None
             }
         } else {
@@ -200,11 +199,11 @@ impl CrbLayout {
             rsp_size: 0,
         };
         let mut crb = Crb::new(regs, layout, start, false);
-        crb.request_locality(hal, t, 0).await?;
+        crb.request_locality(hal, cfg, 0).await?;
         // "PTT HW bug w/a: wake up the device to access possibly not
         // retained registers."
         let r: Result<()> = async {
-            crb.cmd_ready(hal, t).await?;
+            crb.cmd_ready(hal, cfg).await?;
             let pa_high: u32 = crb.tail().read(crb::CTRL_CMD_PA_HIGH);
             let pa_low: u32 = crb.tail().read(crb::CTRL_CMD_PA_LOW);
             let cmd_pa = (u64::from(pa_high) << 32) | u64::from(pa_low);
@@ -214,14 +213,14 @@ impl CrbLayout {
             log!(
                 hal,
                 Debug,
-                "tpm: cmd_hi = {pa_high:X} cmd_low = {pa_low:X} cmd_size {cmd_size:X}"
+                "cmd_hi = {pa_high:X} cmd_low = {pa_low:X} cmd_size {cmd_size:X}"
             );
             let within = |pa: u64, size: u32| -> Result<(usize, u32)> {
                 let off = pa
                     .checked_sub(region_pa)
-                    .ok_or(Invalid::BufferMisaligned { align: 0 })?;
+                    .ok_or(Invalid::OutsideRegion { pa })?;
                 if off as usize >= region_len {
-                    return Err(Invalid::BufferMisaligned { align: 0 }.into());
+                    return Err(Invalid::OutsideRegion { pa }.into());
                 }
                 // crb_fixup_cmd_size: trust the region over a size that
                 // overruns it.
@@ -230,7 +229,7 @@ impl CrbLayout {
                     log!(
                         hal,
                         Error,
-                        "tpm: ACPI region does not cover the entire command/response buffer"
+                        "ACPI region does not cover the entire command/response buffer"
                     );
                     room
                 } else {
@@ -244,7 +243,7 @@ impl CrbLayout {
                 log!(
                     hal,
                     Error,
-                    "tpm: overlapping command and response buffer sizes are not identical"
+                    "overlapping command and response buffer sizes are not identical"
                 );
                 return Err(Invalid::BufferTooSmall {
                     need: cmd_size as usize,
@@ -259,10 +258,9 @@ impl CrbLayout {
             Ok(())
         }
         .await;
-        if let Err(e) = crb.go_idle(hal, t).await {
-            log!(hal, Warn, "tpm: {e}");
-        }
-        crb.relinquish_locality(hal, t, 0).await?;
+        // linux: crb_map_io() ignores __crb_go_idle()'s result.
+        hw::ignore(hal, Wait::CrbGoIdle, crb.go_idle(hal, cfg).await);
+        crb.relinquish_locality(hal, cfg, 0).await?;
         r?;
         Ok(layout)
     }
@@ -359,25 +357,22 @@ impl<M: Mmio> Crb<M> {
     }
 
     /// `crb_wait_for_reg_32`: `(reg & mask) == value` in `regs` (the head
-    /// or the tail window) within `t.crb`.
-    async fn wait_reg<H: Hal>(
+    /// or the tail window) within `Timeouts::crb`.
+    async fn wait_reg<H: Sleep + Diag>(
         &self,
         hal: &H,
-        t: &Timeouts,
+        cfg: &Config,
         regs: hw::Window<&M>,
         w: RegWait,
     ) -> Result<()> {
-        let probe = || {
+        wait::until(hal, w.what, cfg.timeouts.crb, || {
             let v: u32 = regs.read(w.reg);
             if v == u32::MAX {
-                return Some(Err(Error::ControllerGone));
+                return Some(Err(Error::Gone));
             }
             (v & w.mask == w.value).then_some(Ok(()))
-        };
-        match wait_for(hal, t.crb, t.crb_poll, probe).await {
-            Ok(r) => r,
-            Err(timeout) => Err(Error::timed_out(w.what, timeout)),
-        }
+        })
+        .await?
     }
 }
 
@@ -450,9 +445,9 @@ impl<M: Mmio> Interface for Crb<M> {
         self.tail().write(crb::CTRL_CANCEL, crb::CANCEL_INVOKE);
     }
 
-    /// Nothing: `crb_map_io`'s handshake is [`CrbLayout::probe`], which
+    /// Nothing: `crb_map_io`'s handshake is [`CrbLayout::identify`], which
     /// the caller runs to learn the layout before constructing `Crb`.
-    async fn init<H: Hal>(&mut self, _hal: &H, _t: &Timeouts) -> Result<()> {
+    async fn init<H: Sleep + Barrier + Diag>(&mut self, _hal: &H, _cfg: &Config) -> Result<()> {
         // The trait is `async` for TIS's sake; CRB has nothing to wait for here.
         core::future::ready(()).await;
         if self.start == StartMethod::MemoryMapped {
@@ -460,21 +455,26 @@ impl<M: Mmio> Interface for Crb<M> {
             return Err(Unsupported::StartMethod(self.start.acpi()).into());
         }
         if self.is_gone() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(())
     }
 
     /// `__crb_request_locality`: `requestAccess`, then `locAssigned |
     /// tpmRegValidSts` within `TPM2_TIMEOUT_C`. Nothing without a head.
-    async fn request_locality<H: Hal>(&mut self, hal: &H, t: &Timeouts, _l: u8) -> Result<()> {
+    async fn request_locality<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+        _l: u8,
+    ) -> Result<()> {
         let Some(head) = self.head() else {
             return Ok(());
         };
         head.write(crb::LOC_CTRL, crb::LOC_CTRL_REQUEST_ACCESS);
         self.wait_reg(
             hal,
-            t,
+            cfg,
             head,
             RegWait {
                 reg: hw::Reg::new(crb::LOC_STATE.offset),
@@ -484,18 +484,22 @@ impl<M: Mmio> Interface for Crb<M> {
             },
         )
         .await
-        .inspect_err(|_| log!(hal, Warn, "tpm: TPM_LOC_STATE_x.requestAccess timed out"))
     }
 
     /// `__crb_relinquish_locality`.
-    async fn relinquish_locality<H: Hal>(&mut self, hal: &H, t: &Timeouts, _l: u8) -> Result<()> {
+    async fn relinquish_locality<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        cfg: &Config,
+        _l: u8,
+    ) -> Result<()> {
         let Some(head) = self.head() else {
             return Ok(());
         };
         head.write(crb::LOC_CTRL, crb::LOC_CTRL_RELINQUISH);
         self.wait_reg(
             hal,
-            t,
+            cfg,
             head,
             RegWait {
                 reg: hw::Reg::new(crb::LOC_STATE.offset),
@@ -505,19 +509,18 @@ impl<M: Mmio> Interface for Crb<M> {
             },
         )
         .await
-        .inspect_err(|_| log!(hal, Warn, "tpm: TPM_LOC_STATE_x.Relinquish timed out"))
     }
 
     /// `__crb_cmd_ready`: `CTRL_REQ.cmdReady`, cleared by the device within
     /// `TPM2_TIMEOUT_C`.
-    async fn cmd_ready<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
+    async fn cmd_ready<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         if !self.start.has_idle() {
             return Ok(());
         }
         self.tail().write(crb::CTRL_REQ, crb::CTRL_REQ_CMD_READY);
         self.wait_reg(
             hal,
-            t,
+            cfg,
             self.tail(),
             RegWait {
                 reg: crb::CTRL_REQ,
@@ -527,19 +530,18 @@ impl<M: Mmio> Interface for Crb<M> {
             },
         )
         .await
-        .inspect_err(|_| log!(hal, Warn, "tpm: cmdReady timed out"))
     }
 
     /// `__crb_go_idle`: `CTRL_REQ.goIdle`, cleared by the device within
     /// `TPM2_TIMEOUT_C`.
-    async fn go_idle<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
+    async fn go_idle<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         if !self.start.has_idle() {
             return Ok(());
         }
         self.tail().write(crb::CTRL_REQ, crb::CTRL_REQ_GO_IDLE);
         self.wait_reg(
             hal,
-            t,
+            cfg,
             self.tail(),
             RegWait {
                 reg: crb::CTRL_REQ,
@@ -549,11 +551,15 @@ impl<M: Mmio> Interface for Crb<M> {
             },
         )
         .await
-        .inspect_err(|_| log!(hal, Warn, "tpm: goIdle timed out"))
     }
 
     /// `crb_send`.
-    async fn send<H: Hal>(&mut self, hal: &H, _t: &Timeouts, cmd: &[u8]) -> Result<()> {
+    async fn send<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        _cfg: &Config,
+        cmd: &[u8],
+    ) -> Result<()> {
         core::future::ready(()).await;
         // "Zero the cancel register so that the next command will not get
         // canceled."
@@ -562,7 +568,7 @@ impl<M: Mmio> Interface for Crb<M> {
             log!(
                 hal,
                 Error,
-                "tpm: invalid command count value {} {}",
+                "invalid command count value {} {}",
                 cmd.len(),
                 self.layout.cmd_size
             );
@@ -583,7 +589,12 @@ impl<M: Mmio> Interface for Crb<M> {
     }
 
     /// `crb_recv`: the error bit, eight bytes for the length, the rest.
-    async fn recv<H: Hal>(&mut self, _hal: &H, _t: &Timeouts, buf: &mut [u8]) -> Result<usize> {
+    async fn recv<H: Sleep + Barrier + Diag>(
+        &mut self,
+        _hal: &H,
+        _cfg: &Config,
+        buf: &mut [u8],
+    ) -> Result<usize> {
         core::future::ready(()).await;
         if buf.len() < HEADER_SIZE {
             return Err(Invalid::BufferTooSmall {
@@ -616,7 +627,6 @@ impl<M: Mmio> Interface for Crb<M> {
             self.layout.rsp + 8,
             &mut buf[8..expected as usize],
         );
-        let _ = Header::parse(buf);
         Ok(expected as usize)
     }
 }

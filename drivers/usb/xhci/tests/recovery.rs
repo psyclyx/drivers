@@ -1,9 +1,6 @@
 //! Error recovery: stalls, Stop Endpoint cancellation, disconnect, command
 //! timeout and abort, controller errors, event ring full.
 
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 mod common;
 
 use core::time::Duration;
@@ -14,7 +11,7 @@ use xhci::quirks::Quirks;
 use xhci::wire::usb::SetupPacket;
 use xhci::wire::{Command, CompletionCode, EpState};
 use xhci::xfer::{CancelAction, Completion, Recovery};
-use xhci::{Error, IrqStatus};
+use xhci::{Error, Irq};
 use xhci_model::{DeviceSpeed, ModelConfig, Record};
 
 fn setup() -> (Harness, common::Enumerated) {
@@ -198,7 +195,12 @@ fn stop_endpoint_cancels_pending_td() {
     sim.run(h.stop_endpoint(dev.slot, dev.bulk_in, false))
         .unwrap();
     let e = sim.run(h.stop_endpoint(dev.slot, dev.bulk_in, false));
-    assert_eq!(e, Err(Error::Command(CompletionCode::ContextStateError)));
+    assert_eq!(
+        e,
+        Err(Error::Device(xhci::Fault::Command(
+            CompletionCode::ContextStateError
+        )))
+    );
     // Ringing the doorbell restarts it.
     h.ctrl.doorbells().ring(&h.sim, dev.slot, dev.bulk_in, 0);
     sim.run(h.loopback(&dev, &pattern(10, 8), false)).unwrap();
@@ -253,10 +255,11 @@ fn command_timeout_abort_and_recover() {
     let sim = h.sim.clone();
     // The ring reports running but never executes: the command times out
     // after 5 s, the driver aborts, the model stops the ring.
-    h.sim.with_device(|m, _| m.faults.stall_command_ring = true);
+    h.sim
+        .with_device(|m, _| m.inject(xhci_model::Fault::StallCommandRing));
     let t0 = sim.now();
     let e = sim.run(h.command(Command::NoOp));
-    assert_eq!(e, Err(Error::CommandAborted));
+    assert_eq!(e, Err(Error::Device(xhci::Fault::CommandAborted)));
     assert!(sim.now() - t0 >= Duration::from_secs(5));
     assert!(
         h.sim
@@ -280,12 +283,12 @@ fn command_abort_without_stop_event() {
     let (mut h, _dev) = setup();
     let sim = h.sim.clone();
     h.sim.with_device(|m, _| {
-        m.faults.stall_command_ring = true;
-        m.faults.drop_command_stop_event = true;
+        m.inject(xhci_model::Fault::StallCommandRing);
+        m.inject(xhci_model::Fault::DropCommandStopEvent);
     });
     let t0 = sim.now();
     let e = sim.run(h.command(Command::NoOp));
-    assert_eq!(e, Err(Error::CommandAborted));
+    assert_eq!(e, Err(Error::Device(xhci::Fault::CommandAborted)));
     // 5 s command timeout + 2 s waiting for the stop event that never came.
     assert!(sim.now() - t0 >= Duration::from_secs(7));
     assert!(sim.run(h.command(Command::NoOp)).is_ok());
@@ -296,11 +299,11 @@ fn command_ring_stuck_halts_controller() {
     let (mut h, _dev) = setup();
     let sim = h.sim.clone();
     h.sim.with_device(|m, _| {
-        m.faults.stall_command_ring = true;
-        m.faults.ignore_abort = true;
+        m.inject(xhci_model::Fault::StallCommandRing);
+        m.inject(xhci_model::Fault::IgnoreAbort);
     });
     let e = sim.run(h.command(Command::NoOp));
-    assert_eq!(e, Err(Error::CommandRingStuck));
+    assert_eq!(e, Err(Error::Device(xhci::Fault::CommandRingStuck)));
     assert!(h.ctrl.usbsts().is_set(xhci::regs::Usbsts::HCH));
 }
 
@@ -309,16 +312,26 @@ fn forced_command_failure_codes() {
     let (mut h, dev) = setup();
     let sim = h.sim.clone();
     h.sim
-        .with_device(|m, _| m.faults.force_next_command_code = Some(7));
+        .with_device(|m, _| m.inject(xhci_model::Fault::ForceNextCommandCode(7)));
     let e = sim.run(h.command(Command::NoOp));
-    assert_eq!(e, Err(Error::Command(CompletionCode::ResourceError)));
+    assert_eq!(
+        e,
+        Err(Error::Device(xhci::Fault::Command(
+            CompletionCode::ResourceError
+        )))
+    );
     // Reset Endpoint on a running endpoint fails with Context State Error,
     // which the driver ignores like Linux does.
     sim.run(h.reset_endpoint(dev.slot, dev.bulk_out, true))
         .unwrap();
     // Set TR Dequeue on a running endpoint is refused and reported.
     let e = sim.run(h.set_tr_dequeue(dev.slot, dev.bulk_out, hw::BusAddr(0x1000), true));
-    assert_eq!(e, Err(Error::Command(CompletionCode::ContextStateError)));
+    assert_eq!(
+        e,
+        Err(Error::Device(xhci::Fault::Command(
+            CompletionCode::ContextStateError
+        )))
+    );
 }
 
 #[test]
@@ -330,13 +343,13 @@ fn dropped_command_event_is_detected_as_mismatch() {
     // driver still thinks is at the dequeue, which is reported rather than
     // silently accepted.
     h.sim
-        .with_device(|m, _| m.faults.drop_next_command_event = true);
+        .with_device(|m, _| m.inject(xhci_model::Fault::DropNextCommandEvent));
     assert_eq!(
         sim.run(h.command(Command::NoOp)),
-        Err(Error::CommandAborted)
+        Err(Error::Device(xhci::Fault::CommandAborted))
     );
     let e = sim.run(h.command(Command::NoOp));
-    assert_eq!(e, Err(Error::CommandMismatch));
+    assert_eq!(e, Err(Error::Device(xhci::Fault::CommandMismatch)));
 }
 
 #[test]
@@ -394,17 +407,19 @@ fn no_soft_retry_quirk_hard_resets() {
 fn host_controller_error_is_reported() {
     let (mut h, _dev) = setup();
     let sim = h.sim.clone();
-    h.sim.with_device(|m, _| m.faults.raise_hce = true);
+    h.sim
+        .with_device(|m, _| m.inject(xhci_model::Fault::RaiseHce));
     h.advance(Duration::from_millis(1));
     assert!(h.ctrl.usbsts().is_set(xhci::regs::Usbsts::HCE));
     // The controller halted itself; commands are refused without touching it.
     let e = sim.run(h.command(Command::NoOp));
-    assert_eq!(e, Err(Error::Halted), "halted controller refuses commands");
-    let st = h.ctrl.irq_status();
-    assert!(matches!(
-        st,
-        IrqStatus::NotOurs | IrqStatus::ControllerError
-    ));
+    assert_eq!(
+        e,
+        Err(Error::Invalid(xhci::Invalid::Halted)),
+        "halted controller refuses commands"
+    );
+    let st = h.ctrl.irq_handle(sim.mmio(), false).take_irq();
+    assert!(matches!(st, Irq::NotOurs | Irq::ControllerError));
     // Recovery: halt, reset, bring up again.
     sim.run(h.ctrl.halt(&sim)).unwrap();
     sim.run(h.ctrl.reset(&sim)).unwrap();
@@ -470,4 +485,26 @@ fn event_ring_full_is_signalled_and_recovers() {
     h.intr.program(false);
     sim.run(h.ctrl.run(&sim, &h.intr, 40_000)).unwrap();
     assert!(sim.run(h.command(Command::NoOp)).is_ok());
+}
+
+/// A controller that leaves the bus (`XhciModel::vanish`): every wait
+/// that reads a register sees all ones and reports `Gone` at once, not
+/// after its bound, and the interrupt handle says `Gone`.
+#[test]
+fn vanished_controller_is_gone_at_once() {
+    let h = Harness::new(ModelConfig::default(), Quirks::NONE, 1, 16);
+    let sim = h.sim.clone();
+    sim.with_device(|m, _| m.vanish());
+    let start = sim.now();
+    assert_eq!(sim.run(h.ctrl.halt(&sim)), Err(Error::Gone));
+    assert_eq!(sim.run(h.ctrl.reset(&sim)), Err(Error::Gone));
+    assert_eq!(sim.now(), start, "no wait ran out its bound");
+    assert_eq!(h.ctrl.irq_handle(sim.mmio(), false).take_irq(), Irq::Gone);
+    assert!(
+        sim.events()
+            .iter()
+            .any(|e| e.contains("Halted") && e.contains("gone")),
+        "{:?}",
+        sim.events()
+    );
 }

@@ -23,7 +23,8 @@ use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, Mmio, NopHal};
 use sdhci::card::{Card, CardKind, io};
-use sdhci::quirks::PciIdentity;
+use sdhci::quirks::sdhci_key;
+use sdhci::regs;
 use sdhci::wire::Direction;
 use sdhci::wire::adma::{self, AdmaLayout, AdmaRules};
 use sdhci::{Config, Controller, PciId, Poll, Segment};
@@ -39,7 +40,7 @@ impl Mmio for W1cStatus {
     }
     #[inline(always)]
     fn write32(&self, o: usize, v: u32) {
-        if o == 0x30 {
+        if o == regs::INT_STATUS.offset {
             self.0.set_word(o, self.0.word(o) & !v);
         } else {
             self.0.write32(o, v);
@@ -64,18 +65,17 @@ impl Mmio for W1cStatus {
 }
 
 type BenchHal = NopHal<W1cStatus, HostDma<Vec<u8>>>;
+type Ctrl = Controller<W1cStatus, HostDma<Vec<u8>>>;
 
-fn controller() -> Controller<BenchHal> {
+fn controller() -> Ctrl {
     let m = W1cStatus::default();
     // v3.00; SDMA, ADMA2, 64-bit, high speed, 3.3 V, 200 MHz, 52 MHz timeout clock.
-    m.0.set_word(0xfc, 2 << 16);
-    m.0.set_word(0x40, 0x15e8_c8b4);
+    m.0.set_word(regs::SLOT_INT_STATUS.offset, 2 << 16);
+    m.0.set_word(regs::CAPABILITIES.offset, 0x15e8_c8b4);
     // PRESENT_STATE: card present, stable, write enabled, lines high.
-    m.0.set_word(0x24, 0x01ff_0000);
+    m.0.set_word(regs::PRESENT_STATE.offset, 0x01ff_0000);
     let table = HostDma::new(vec![0u8; 4096], BusAddr(0x10_0000));
-    let cfg = Config::for_identity(&PciIdentity::from_id(PciId::new(0x1b36, 0x0007)))
-        .unwrap()
-        .unwrap();
+    let cfg = Config::for_pci(sdhci_key(PciId::new(0x1b36, 0x0007))).unwrap();
     Controller::new(m, Some(table), cfg).unwrap()
 }
 
@@ -89,16 +89,16 @@ fn card() -> Card {
 }
 
 #[inline(always)]
-fn round_trip(ctrl: &mut Controller<BenchHal>, hal: &BenchHal, c: &Card, segs: &[Segment], n: u16) {
+fn round_trip(ctrl: &mut Ctrl, hal: &BenchHal, c: &Card, segs: &[Segment], n: u16) {
     let req = io::rw_request(ctrl, c, Direction::Read, 0, n, segs).unwrap();
     ctrl.issue(hal, &req).unwrap();
     // The fake controller: command and transfer complete.
-    ctrl.mmio().0.set_word(0x30, 0b11);
+    ctrl.mmio().0.set_word(regs::INT_STATUS.offset, 0b11);
     match ctrl.poll(hal).unwrap() {
         Poll::Done(d) => {
             black_box(d);
         }
-        Poll::Pending => unreachable!(),
+        Poll::Pending | Poll::Idle => unreachable!(),
     }
 }
 

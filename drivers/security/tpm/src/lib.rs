@@ -22,10 +22,11 @@
 //!
 //! ## Who owns what
 //!
-//! The caller implements two traits from `pure-hw`: [`Mmio`](hw::Mmio)
+//! The caller implements the `pure-hw` effect traits: [`Mmio`](hw::Mmio)
 //! over the TPM's register region (the LPC window at `0xFED40000` for TIS,
-//! the ACPI `TPM2` table's region for CRB) and [`Hal`](hw::Hal) for
-//! the clock, sleeping and logging. A TPM does no DMA: the CRB "buffers"
+//! the ACPI `TPM2` table's region for CRB), and [`Sleep`](hw::Sleep) +
+//! [`Barrier`](hw::Barrier) + [`Diag`](hw::Diag) for the clock, sleeping,
+//! CRB's one fence and diagnostics. A TPM does no DMA: the CRB "buffers"
 //! are registers, so no `DmaBuffer` is involved. Every mutable piece of
 //! driver state is a value the caller owns:
 //!
@@ -58,9 +59,9 @@
 //! The data-path methods ([`Tis::write_fifo`], [`Tis::read_fifo`],
 //! [`Tis::status`], [`Tis::burst_count_now`], [`Crb::copy_to_cmd`],
 //! [`Crb::copy_from_rsp`], [`Crb::status`]) never wait. Everything else is
-//! an `async fn` yielding only through `Hal::sleep`; every wait is bounded
-//! by a [`Timeouts`] value taken from Linux and carried in
-//! [`Config::timeouts`], except the per-command duration, which is the pure
+//! an `async fn` yielding only through `Sleep::sleep`; every wait is a
+//! labelled `hw::wait` bounded by a [`Timeouts`] value taken from Linux and
+//! carried in [`Config::timeouts`] (retry counts are [`Config::retries`]), except the per-command duration, which is the pure
 //! table [`wire::ordinal_duration`] (capped by `Timeouts::response_cap` for
 //! tests).
 //!
@@ -69,9 +70,9 @@
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
 //! | attach | [`Controller::new`] (one `TPM_DID_VID` / `CTRL_STS` read; writes nothing) | `tpmm_chip_alloc` |
-//! | handoff | [`Controller::init`] → [`Tis::init`](ctrl::Interface::init) (`tpmRegValidSts`, interrupts off), [`CrbLayout::probe`](crb::CrbLayout::probe) (`crb_map_io`) | `tpm_tis_core_init`, `crb_map_io` |
+//! | handoff | [`Controller::init`] → [`Tis::init`](ctrl::Interface::init) (`tpmRegValidSts`, interrupts off, vendor flags from `TPM_DID_VID`), [`CrbLayout::identify`](crb::CrbLayout::identify) (`crb_map_io`) | `tpm_tis_core_init`, `crb_map_io` |
 //! | reset | none: a TPM has no software reset; `TPM2_Startup(CLEAR)` after a platform reset is [`Controller::startup`] | `tpm2_startup` |
-//! | configure | [`Controller::probe`], [`Controller::auto_startup`], [`Controller::get_pcr_allocation`] | `tpm2_probe`, `tpm_chip_bootstrap` → `tpm2_auto_startup`, `tpm2_get_pcr_allocation` |
+//! | configure | [`Controller::identify`], [`Controller::auto_startup`], [`Controller::get_pcr_allocation`] | `tpm2_probe`, `tpm_chip_bootstrap` → `tpm2_auto_startup`, `tpm2_get_pcr_allocation` |
 //! | start / stop | [`Controller::start`] / [`Controller::stop`] (locality held / released) | `tpm_chip_start` / `tpm_chip_stop` |
 //! | recover | `tpm_transmit`'s `RETRY`/`TESTING` back-off, the `TPM_RETRY` send/receive loops, `cancel` on a timed-out command; [`Controller::shutdown`] | `tpm_transmit`, `tpm_tis_send_main`, `tpm_tis_recv`, `tpm_try_transmit`'s cancel, `tpm2_shutdown` |
 //!
@@ -80,16 +81,16 @@
 //! ```text
 //! probe (TIS):
 //!   tis  = Tis::new(lpc_window)                       // 0xFED40000, 0x5000 bytes
-//!   tpm  = Controller::new(tis, Config::linux())?
+//!   tpm  = Controller::new(tis, Config::LINUX)?
 //!   tpm.init(hal).await?                              // tpm_tis_core_init: valid bit, interrupts off
-//!   tpm.start(hal).await?; tpm.probe(hal, &mut buf).await?   // tpm2_probe (+ probe_itpm)
+//!   tpm.start(hal).await?; tpm.identify(hal, &mut buf).await?   // tpm2_probe (+ probe_itpm)
 //!   st = tpm.auto_startup(hal, &mut buf).await?       // self test, Startup(CLEAR) if needed
 //!   banks = tpm.get_pcr_allocation(hal, &mut buf).await?
 //!
 //! probe (CRB):
-//!   layout = CrbLayout::probe(hal, &Timeouts::LINUX, &regs, CrbRegion { pa, len, control_pa: tpm2_table.control_address }, start).await?
+//!   layout = CrbLayout::identify(hal, &Config::LINUX, &regs, CrbRegion { pa, len, control_pa: tpm2_table.control_address }, start).await?
 //!   crb    = Crb::new(regs, layout, start, hid == "MSFT0101")
-//!   tpm    = Controller::new(crb, Config::linux())?;  tpm.init(hal).await?;  ... as above
+//!   tpm    = Controller::new(crb, Config::LINUX)?;  tpm.init(hal).await?;  ... as above
 //!
 //! use:
 //!   tpm.start(hal).await?                             // tpm_try_get_ops
@@ -108,9 +109,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "tpm";
@@ -130,8 +128,8 @@ pub mod wire;
 mod proofs;
 
 pub use crb::{Crb, CrbLayout, CrbRegion, StartMethod};
-pub use ctrl::{BUFSIZE, Config, Controller, Interface, Kind, Startup, Timeouts};
-pub use error::{BadResponse, Error, Invalid, Io, Result, Unsupported, Wait};
+pub use ctrl::{BUFSIZE, Config, Controller, Interface, Kind, Retries, Startup, Timeouts};
+pub use error::{BadResponse, Error, Fault, Invalid, Io, Result, Unsupported, Wait};
 pub use quirks::{DidVid, TisFlags};
 pub use tis::{Tis, TisInfo};
 pub use wire::{Alg, Banks, Digest, Header, Rc, StartupType};

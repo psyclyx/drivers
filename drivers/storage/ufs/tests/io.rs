@@ -17,7 +17,7 @@ const BS: u32 = 4096;
 
 #[test]
 fn write_then_read_back_4k() {
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(ModelConfig::default());
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(ModelConfig::default());
     let mut out = alloc(&sim, 4096);
     fill(&mut out, 7);
     let c = run_scsi(
@@ -45,7 +45,7 @@ fn write_then_read_back_4k() {
 
 #[test]
 fn doorbell_follows_a_dma_write_fence() {
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(ModelConfig::default());
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(ModelConfig::default());
     sim.clear_trace();
     let buf = alloc(&sim, 4096);
     let tag = list.reserve().unwrap();
@@ -72,7 +72,7 @@ fn doorbell_follows_a_dma_write_fence() {
 
 #[test]
 fn scatter_gather_across_segments() {
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(ModelConfig::default());
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(ModelConfig::default());
     let mut parts: Vec<_> = (0..4).map(|_| alloc(&sim, 2048)).collect();
     for (i, p) in parts.iter_mut().enumerate() {
         fill(p, i as u32);
@@ -94,7 +94,7 @@ fn scatter_gather_across_segments() {
 
 #[test]
 fn inquiry_and_capacity() {
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(ModelConfig::default());
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(ModelConfig::default());
     let buf = alloc(&sim, 4096);
     let c = run_scsi(
         &sim,
@@ -122,7 +122,7 @@ fn inquiry_and_capacity() {
 
 #[test]
 fn check_condition_carries_sense() {
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(ModelConfig::default());
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(ModelConfig::default());
     let buf = alloc(&sim, 4096);
     let tag = list.reserve().unwrap();
     list.issue(
@@ -166,7 +166,7 @@ fn check_condition_carries_sense() {
 
 #[test]
 fn ocs_errors_map_to_host_errors() {
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(ModelConfig::default());
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(ModelConfig::default());
     sim.with_device(|d, _| d.inject(Fault::Ocs(ocs::FATAL_ERROR)));
     let c = run_scsi(&sim, &mut list, &Command::test_unit_ready(), &[]);
     assert!(matches!(
@@ -180,7 +180,7 @@ fn ocs_errors_map_to_host_errors() {
 
 #[test]
 fn many_tags_in_flight_complete_in_one_scan() {
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(ModelConfig::default());
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(ModelConfig::default());
     let bufs: Vec<_> = (0..31).map(|_| alloc(&sim, 4096)).collect();
     let mut tags = Vec::new();
     for (i, b) in bufs.iter().enumerate() {
@@ -211,7 +211,7 @@ fn many_tags_in_flight_complete_in_one_scan() {
 
 #[test]
 fn issue_checks() {
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(ModelConfig::default());
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(ModelConfig::default());
     let cmd = Command::test_unit_ready();
     assert_eq!(
         list.issue(&sim, Tag(5), 0, &cmd, false, &[]),
@@ -241,7 +241,7 @@ fn issue_checks() {
 
 #[test]
 fn mcq_bring_up_and_io_on_two_queues() {
-    let (sim, _ctrl, mut qs, _tasks, info) = ready_mcq(ModelConfig::mcq(), 2, 8);
+    let (sim, _ctrl, mut qs, _dev, _tasks, info) = ready_mcq(ModelConfig::mcq(), 2, 8);
     assert_eq!(info.model(), "pure-ufs model");
     sim.with_device(|d, _| {
         assert!(d.mcq_mode());
@@ -289,7 +289,7 @@ fn mcq_bring_up_and_io_on_two_queues() {
 
 #[test]
 fn mcq_ring_wraps_many_times() {
-    let (sim, _ctrl, mut qs, _tasks, _info) = ready_mcq(ModelConfig::mcq(), 1, 4);
+    let (sim, _ctrl, mut qs, _dev, _tasks, _info) = ready_mcq(ModelConfig::mcq(), 1, 4);
     let buf = alloc(&sim, 4096);
     for i in 0..40u32 {
         let mut tags = Vec::new();
@@ -315,7 +315,7 @@ fn mcq_ring_wraps_many_times() {
 
 #[test]
 fn mcq_device_management_defers_other_completions() {
-    let (sim, ctrl, mut qs, _tasks, _info) = ready_mcq(ModelConfig::mcq(), 1, 8);
+    let (sim, ctrl, mut qs, mut dev, _tasks, _info) = ready_mcq(ModelConfig::mcq(), 1, 8);
     let buf = alloc(&sim, 4096);
     let t = qs[0].reserve().unwrap();
     qs[0]
@@ -333,6 +333,7 @@ fn mcq_device_management_defers_other_completions() {
     let v = sim
         .run(ctrl.query_flag(
             &sim,
+            &mut dev,
             &mut McqQueues { queues: &mut qs },
             query_opcode::READ_FLAG,
             flag_idn::FDEVICEINIT,
@@ -351,7 +352,7 @@ fn mcq_with_tag_in_cqe() {
         version: 0x0410,
         ..ModelConfig::mcq()
     };
-    let (sim, _ctrl, mut qs, _tasks, _info) = ready_mcq(cfg, 2, 4);
+    let (sim, _ctrl, mut qs, _dev, _tasks, _info) = ready_mcq(cfg, 2, 4);
     assert!(qs[1].config().tag_in_cqe);
     let buf = alloc(&sim, 4096);
     let t = qs[1].reserve().unwrap();
@@ -380,7 +381,7 @@ fn unit_attention_after_link_startup_is_reported_once() {
         unit_attention: true,
         ..ModelConfig::default()
     };
-    let (sim, _ctrl, mut list, _tasks, _info) = ready(cfg);
+    let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(cfg);
     let buf = alloc(&sim, 4096);
     // INQUIRY is exempt.
     let c = run_scsi(

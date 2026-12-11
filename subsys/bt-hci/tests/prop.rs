@@ -4,7 +4,7 @@
 
 mod common;
 
-use bt_hci::ctrl::TxError;
+use bt_hci::TxError;
 use bt_hci::wire::data::{ACL_START, AclHeader};
 use bt_hci::{BdAddr, Config, PacketType};
 use bt_hci_model::ModelConfig;

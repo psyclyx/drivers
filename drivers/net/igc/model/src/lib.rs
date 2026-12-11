@@ -36,11 +36,12 @@
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
-use hw::{BusAddr, Instant, PciConfig};
+use hw::pci::vendor::INTEL;
+use hw::{BusAddr, Instant};
+use hw::{PciId, PciKey};
 use igc::regs::{
     self, Ctrl, Eecd, Eeer, Eerd, Gpie, Icr, Ipcnfg, Manc, Mdic, Phpm, Rah, Rctl, Rxcsum, Rxdctl,
     Srrctl, Status, Swsm, Tctl, Txdctl, stats,
@@ -51,13 +52,12 @@ use igc::wire::tx::{
     L4Type, POPTS_IXSM, POPTS_TXSM, STAT_DD, TxCmd, TxContext, TxData, TxDescKind, tx_desc_kind,
 };
 use sim::Ctx;
+use sim::pci::ConfigBytes;
 use sim::regfile::DwordRegs;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Device, Presence, Width};
 
 /// BAR0: 128 KiB.
 pub const BAR0_SIZE: usize = 0x20000;
-/// `PCI_VENDOR_ID_INTEL`.
-pub const VENDOR_INTEL: u16 = 0x8086;
 /// The default MAC address in the NVM image.
 pub const DEFAULT_MAC: [u8; 6] = [0x00, 0x1B, 0x21, 0xAA, 0xBB, 0xCC];
 /// The PHY id the model answers (`I225_I_PHY_ID`, a GPY211).
@@ -69,7 +69,7 @@ pub const MAX_NON_JUMBO: usize = 1522;
 /// Queues per direction.
 pub const QUEUES: usize = regs::MAX_QUEUES;
 /// Where the model's L1 PM Substates extended capability sits.
-pub const L1SS_OFFSET: u16 = 0x1C0;
+pub const L1SS_OFFSET: u16 = 0x148;
 
 /// Link speeds a partner can offer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -470,109 +470,38 @@ impl PhyModel {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Configuration space with an extended region
-// ---------------------------------------------------------------------------
-
-/// A 4 KiB PCI Express configuration space (the shared
-/// `sim::pci::ConfigBytes` stops at 256 bytes; the I226 erratum lives
-/// in the extended region).
-#[derive(Debug, Clone)]
-pub struct ExtConfig {
-    bytes: RefCell<Vec<u8>>,
-}
-
-impl ExtConfig {
-    /// All zeros.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            bytes: RefCell::new(vec![0; 4096]),
-        }
-    }
-    fn set8(&self, off: u16, v: u8) {
-        if let Some(b) = self.bytes.borrow_mut().get_mut(usize::from(off)) {
-            *b = v;
-        }
-    }
-    fn get8(&self, off: u16) -> u8 {
-        *self.bytes.borrow().get(usize::from(off)).unwrap_or(&0xFF)
-    }
-    /// Set a little-endian word.
-    pub fn set16(&self, off: u16, v: u16) {
-        for (i, b) in v.to_le_bytes().into_iter().enumerate() {
-            self.set8(off + i as u16, b);
-        }
-    }
-    /// Set a little-endian dword.
-    pub fn set32(&self, off: u16, v: u32) {
-        for (i, b) in v.to_le_bytes().into_iter().enumerate() {
-            self.set8(off + i as u16, b);
-        }
-    }
-    /// Read a little-endian dword.
-    #[must_use]
-    pub fn get32(&self, off: u16) -> u32 {
-        u32::from_le_bytes([
-            self.get8(off),
-            self.get8(off + 1),
-            self.get8(off + 2),
-            self.get8(off + 3),
-        ])
-    }
-}
-
-impl Default for ExtConfig {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PciConfig for ExtConfig {
-    fn read32(&self, offset: u16) -> u32 {
-        if offset >= 4096 {
-            return u32::MAX;
-        }
-        self.get32(offset & !3)
-    }
-    fn write32(&self, offset: u16, value: u32) {
-        if offset < 4096 {
-            self.set32(offset & !3, value);
-        }
-    }
-}
-
 /// Configuration space of the model's function: the id, class Ethernet,
 /// PM/MSI/MSI-X/PCIe capabilities, and extended capabilities AER (0x100),
 /// L1 PM Substates ([`L1SS_OFFSET`], with PCI-PM and ASPM L1.1/L1.2
 /// enabled) and PTM (0x1F0).
 #[must_use]
-pub fn pci_config(cfg: &ModelConfig) -> ExtConfig {
-    let c = ExtConfig::new();
-    c.set16(0x00, VENDOR_INTEL);
-    c.set16(0x02, cfg.device_id);
-    c.set32(0x08, 0x0200_0003); // class 02/00/00, revision 3
-    c.set16(0x2C, VENDOR_INTEL);
-    c.set16(0x2E, 0x0000);
-    c.set16(0x06, 0x0010); // capability list
-    c.set8(0x34, 0x40);
-    // PM at 0x40 -> MSI at 0x50 -> MSI-X at 0x70 -> PCIe at 0xA0
-    c.set32(0x40, 0x0003_5001);
-    c.set32(0x50, 0x0180_7005);
-    c.set32(0x70, 0x0004_A011); // 5 vectors
-    c.set32(0x74, 0x0000_0003); // table BAR3
-    c.set32(0x78, 0x0000_2003); // PBA BAR3 + 0x2000
-    c.set32(0xA0, 0x0002_0010);
-    // Extended: AER -> L1SS -> PTM
-    c.set32(0x100, (u32::from(L1SS_OFFSET) << 20) | (1 << 16) | 0x0001);
-    c.set32(
-        u32::from(L1SS_OFFSET) as u16,
-        (0x1F0 << 20) | (1 << 16) | 0x001E,
+pub fn pci_config(cfg: &ModelConfig) -> ConfigBytes<4096> {
+    let mut c = ConfigBytes::extended()
+        .with_id(PciId::new(INTEL, cfg.device_id))
+        .with_subsystem(PciId::new(INTEL, 0))
+        .with_revision(3)
+        .with_class(0x02_0000);
+    c.add_capability(0x01, 8, &[0x03, 0x00]); // PM
+    c.add_capability(0x05, 24, &[0x80, 0x01]); // MSI, 64-bit, maskable
+    // MSI-X: 5 vectors, table in BAR3, PBA at BAR3 + 0x2000.
+    c.add_capability(
+        0x11,
+        12,
+        &[0x04, 0x00, 0x03, 0x00, 0x00, 0x00, 0x03, 0x20, 0x00, 0x00],
     );
-    c.set32(L1SS_OFFSET + 4, 0x0000_001F); // capabilities: PCI-PM/ASPM L1.1/L1.2
-    c.set32(L1SS_OFFSET + 8, 0x0000_000F); // control 1: all enabled
-    c.set32(0x1F0, (1 << 16) | 0x001F);
+    c.add_capability(0x10, 60, &[0x02, 0x00]); // PCIe v2
+    c.add_ext_capability(0x0001, 1, 0x48, &[]); // AER
+    // L1 PM Substates: capabilities PCI-PM/ASPM L1.1/L1.2, control 1 all enabled.
+    let l1ss = c.add_ext_capability(0x001E, 1, 0x10, &[0x1F, 0, 0, 0, 0x0F, 0, 0, 0]);
+    debug_assert_eq!(l1ss, L1SS_OFFSET);
+    c.add_ext_capability(0x001F, 1, 0x0C, &[]); // PTM
     c
+}
+
+/// The model's [`PciKey`] (what `Config::for_pci` matches on).
+#[must_use]
+pub fn pci_key(cfg: &ModelConfig) -> PciKey {
+    PciKey::read_from(&pci_config(cfg))
 }
 
 // ---------------------------------------------------------------------------
@@ -596,7 +525,7 @@ pub struct IgcModel {
     fludone_at: Option<Instant>,
     once: Vec<Fault>,
     sticky: Vec<Fault>,
-    vanished: bool,
+    presence: Presence,
     link_was_up: bool,
     contexts: [TxContext; QUEUES],
     partial: [Vec<u8>; QUEUES],
@@ -640,7 +569,7 @@ impl IgcModel {
             fludone_at: None,
             once: Vec::new(),
             sticky: Vec::new(),
-            vanished: false,
+            presence: Presence::new(BAR0_SIZE),
             link_was_up: false,
             contexts: [TxContext::default(); QUEUES],
             partial: std::array::from_fn(|_| Vec::new()),
@@ -836,7 +765,7 @@ impl IgcModel {
 
     /// The device leaves the bus: every read returns all ones.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.presence.vanish();
     }
 
     /// Plug or unplug the cable.
@@ -1078,7 +1007,7 @@ impl IgcModel {
         let mut st = 0u32;
         if rxcsum.is_set(Rxcsum::IPOFL) {
             st |= RxStatErr(0).with(RxStatErr::IPCS, 1).0;
-            if ones_sum(&ip[..ihl], 0) != 0xFFFF {
+            if eth::ip::ones_sum(&ip[..ihl], 0) != 0xFFFF {
                 st |= RxStatErr(0).with(RxStatErr::IPE, 1).0;
             }
         }
@@ -1098,7 +1027,7 @@ impl IgcModel {
         if rxcsum.is_set(Rxcsum::TUOFL) {
             st |= RxStatErr(0).with(bit, 1).0;
             if !ok {
-                st |= RxStatErr(0).with(RxStatErr::L4E, 1).0;
+                st |= RxStatErr(0).with(RxStatErr::TCPE, 1).0;
             }
         }
         (ptype, st)
@@ -1131,7 +1060,7 @@ impl IgcModel {
         if with_ports {
             input.extend_from_slice(l4ports.unwrap_or(&[]));
         }
-        (ty, toeplitz(&key, &input))
+        (ty, eth::rss::toeplitz(&key, &input))
     }
 
     fn rss_queue(&self, rss_type: u16, hash: u32) -> usize {
@@ -1340,7 +1269,7 @@ impl IgcModel {
             if first.popts & POPTS_IXSM != 0 && frame.len() >= mac + ipl.max(20) {
                 frame[mac + 10] = 0;
                 frame[mac + 11] = 0;
-                let s = !ones_sum(&frame[mac..mac + ipl.max(20)], 0);
+                let s = !eth::ip::ones_sum(&frame[mac..mac + ipl.max(20)], 0);
                 frame[mac + 10..mac + 12].copy_from_slice(&s.to_be_bytes());
             }
             if first.popts & POPTS_TXSM != 0 {
@@ -1354,7 +1283,7 @@ impl IgcModel {
                     && frame.len() >= start + f + 2
                 {
                     // The stack seeds the field with the pseudo-header sum.
-                    let mut s = !ones_sum(&frame[start..], 0);
+                    let mut s = !eth::ip::ones_sum(&frame[start..], 0);
                     if s == 0 && ctx.l4 == L4Type::Udp {
                         s = 0xFFFF;
                     }
@@ -1710,14 +1639,14 @@ impl DwordRegs for IgcModel {
 
 impl Device for IgcModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.vanished || offset + width.bytes() > BAR0_SIZE {
-            return width.mask();
+        if let Some(gone) = self.presence.guard(offset, width) {
+            return gone;
         }
         self.read_dwords(cx, offset, width)
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.vanished || offset + width.bytes() > BAR0_SIZE {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         self.write_dwords(cx, offset, width, value);
@@ -1736,7 +1665,7 @@ impl Device for IgcModel {
     /// The legacy/MSI line: `ICR & IMS`; in MSI-X mode any enabled
     /// extended cause.
     fn irq_asserted(&self) -> bool {
-        if self.vanished {
+        if !self.presence.is_present() {
             return false;
         }
         if self.msix_mode() {
@@ -1749,7 +1678,7 @@ impl Device for IgcModel {
     /// In MSI-X mode each bit of `EICR & EIMS` is a vector; otherwise the
     /// line is vector 0.
     fn asserted_vectors(&self) -> Vec<u16> {
-        if self.vanished {
+        if !self.presence.is_present() {
             return Vec::new();
         }
         if !self.msix_mode() {
@@ -1776,8 +1705,8 @@ pub fn nvm_image(mac: [u8; 6], words: usize) -> Vec<u16> {
     w[1] = u16::from_le_bytes([mac[2], mac[3]]);
     w[2] = u16::from_le_bytes([mac[4], mac[5]]);
     w[0x0A] = 0x0C03;
-    w[0x0C] = VENDOR_INTEL;
-    w[0x0E] = VENDOR_INTEL;
+    w[0x0C] = INTEL;
+    w[0x0E] = INTEL;
     let sum = w[..0x3F].iter().fold(0u16, |a, x| a.wrapping_add(*x));
     w[0x3F] = 0xBABAu16.wrapping_sub(sum);
     w
@@ -1799,40 +1728,6 @@ fn ipv4(data: &[u8]) -> Option<(usize, u8, Option<&[u8]>)> {
     Some((ihl, ip[9], l4))
 }
 
-/// The Toeplitz hash of `input` under `key` (Microsoft RSS).
-#[must_use]
-pub fn toeplitz(key: &[u8; 40], input: &[u8]) -> u32 {
-    let mut result = 0u32;
-    let mut window = u32::from_be_bytes([key[0], key[1], key[2], key[3]]);
-    for (next, byte) in (4..).zip(input.iter()) {
-        for bit in (0..8).rev() {
-            if byte & (1 << bit) != 0 {
-                result ^= window;
-            }
-            let kbyte = *key.get(next).unwrap_or(&0);
-            let kbit = (kbyte >> bit) & 1;
-            window = (window << 1) | u32::from(kbit);
-        }
-    }
-    result
-}
-
-fn ones_sum(data: &[u8], seed: u32) -> u16 {
-    let mut s = seed;
-    let mut i = 0;
-    while i + 1 < data.len() {
-        s += u32::from(u16::from_be_bytes([data[i], data[i + 1]]));
-        i += 2;
-    }
-    if i < data.len() {
-        s += u32::from(data[i]) << 8;
-    }
-    while s >> 16 != 0 {
-        s = (s & 0xFFFF) + (s >> 16);
-    }
-    s as u16
-}
-
 fn l4_sum(ip: &[u8], l4: &[u8]) -> u16 {
     let mut s = 0u32;
     for i in (12..20).step_by(2) {
@@ -1840,16 +1735,15 @@ fn l4_sum(ip: &[u8], l4: &[u8]) -> u16 {
     }
     s += u32::from(ip[9]);
     s += l4.len() as u32;
-    ones_sum(l4, s)
+    eth::ip::ones_sum(l4, s)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hw::PciId;
 
     fn bus() -> Ctx {
-        Ctx::new(BusAddr(0x1000_0000))
+        Ctx::new(sim::DMA_BASE)
     }
     fn rd(m: &mut IgcModel, b: &mut Ctx, off: usize) -> u32 {
         m.mmio_read(b, off, Width::W32) as u32
@@ -1872,18 +1766,6 @@ mod tests {
     }
 
     #[test]
-    fn toeplitz_matches_the_microsoft_vectors() {
-        let key = igc::ctrl::DEFAULT_RSS_KEY;
-        // 66.9.149.187:2794 -> 161.142.100.80:1766
-        let ips = [66, 9, 149, 187, 161, 142, 100, 80];
-        assert_eq!(toeplitz(&key, &ips), 0x323e_8fc2);
-        let mut with_ports = ips.to_vec();
-        with_ports.extend_from_slice(&2794u16.to_be_bytes());
-        with_ports.extend_from_slice(&1766u16.to_be_bytes());
-        assert_eq!(toeplitz(&key, &with_ports), 0x51cc_c178);
-    }
-
-    #[test]
     fn nvm_flash_and_checksum() {
         let mut m = IgcModel::new(ModelConfig::default());
         let mut b = bus();
@@ -1894,7 +1776,7 @@ mod tests {
         wr(&mut m, &mut b, regs::EERD.offset, (0x0C << 2) | 1);
         let v = Eerd(rd(&mut m, &mut b, regs::EERD.offset));
         assert!(v.is_set(Eerd::DONE));
-        assert_eq!(v.get(Eerd::DATA), u32::from(VENDOR_INTEL));
+        assert_eq!(v.get(Eerd::DATA), u32::from(INTEL));
         wr(
             &mut m,
             &mut b,
@@ -2018,10 +1900,11 @@ mod tests {
 
     #[test]
     fn pci_config_has_l1ss() {
+        use hw::PciConfig;
         let c = pci_config(&ModelConfig::default());
         assert_eq!(
             PciId::read_from(&c),
-            PciId::new(VENDOR_INTEL, igc::quirks::dev_id::I225_LM)
+            PciId::new(INTEL, igc::quirks::dev_id::I225_LM)
         );
         assert_eq!(c.read32(L1SS_OFFSET) & 0xFFFF, 0x1E);
         assert_eq!(c.read32(L1SS_OFFSET + 8), 0xF);

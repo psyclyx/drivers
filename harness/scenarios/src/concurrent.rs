@@ -25,7 +25,7 @@ use core::fmt;
 use core::pin::pin;
 use core::time::Duration;
 
-use ahci::ctrl::DebounceTiming;
+use ahci::ctrl::Debounce;
 use ahci::port::Port;
 use ahci::wire::DeviceClass;
 use hal_baremetal::{CoherentDma, VolatileMmio};
@@ -122,7 +122,7 @@ impl Progress {
 async fn nvme_up(
     hal: &PollingQemuHal,
     log: &Progress,
-    mut ctrl: nvme::Controller<PollingQemuHal>,
+    mut ctrl: nvme::Controller<VolatileMmio, CoherentDma>,
     mut idbuf: CoherentDma,
 ) -> Res<()> {
     log.mark(NVME, "start");
@@ -156,7 +156,7 @@ async fn ahci_up(
     hal: &PollingQemuHal,
     log: &Progress,
     ctrl: ahci::ctrl::Controller<VolatileMmio>,
-    mut port: Port<PollingQemuHal>,
+    mut port: Port<VolatileMmio, CoherentDma>,
     mut idbuf: CoherentDma,
 ) -> Res<()> {
     log.mark(AHCI, "start");
@@ -165,10 +165,7 @@ async fn ahci_up(
     log.mark(AHCI, "hba reset");
     port.init(hal).await.map_err(err)?;
     log.mark(AHCI, "port init");
-    let class = port
-        .reset_link(hal, DebounceTiming::NORMAL)
-        .await
-        .map_err(err)?;
+    let class = port.reset_link(hal, Debounce::Normal).await.map_err(err)?;
     ensure!(class == DeviceClass::Ata, "ahci: found {class:?}, not ATA");
     log.mark(AHCI, "link up");
     let id = port.identify(hal, &mut idbuf, class).await.map_err(err)?;
@@ -203,9 +200,9 @@ async fn third_up(hal: &PollingQemuHal, log: &Progress, dev: VirtioBlk) -> Res<(
     ctrl.reset(hal).await.map_err(err)?;
     log.mark(THIRD, "reset");
     let f = ctrl
-        .negotiate(blk::wanted(ctrl.kind()).without(Features::RING_PACKED))
+        .negotiate(hal, blk::wanted(ctrl.kind()).without(Features::RING_PACKED))
         .map_err(err)?;
-    ctrl.features_ok().map_err(err)?;
+    ctrl.features_ok(hal).map_err(err)?;
     let opts = QueueOptions::from_features(f).polled();
     let mut vq: Split = SplitQueue::new(
         RING,
@@ -219,7 +216,7 @@ async fn third_up(hal: &PollingQemuHal, log: &Progress, dev: VirtioBlk) -> Res<(
     ctrl.set_queue_vector(0, None).map_err(err)?;
     ctrl.set_config_vector(None).map_err(err)?;
     ctrl.enable_queue(0);
-    ctrl.driver_ok().map_err(err)?;
+    ctrl.driver_ok(hal).map_err(err)?;
     log.mark(THIRD, "driver ok");
     let segs = [Segment::new(data.bus_addr(), 4096)];
     let xfer = Transfer::new(Request::In { sector: 0 }, &segs);
@@ -275,14 +272,14 @@ fn third(ctx: &mut Ctx) -> Res<VirtioBlk> {
 async fn third_up(
     hal: &PollingQemuHal,
     log: &Progress,
-    mut ctrl: hda::Controller<PollingQemuHal>,
+    mut ctrl: hda::Controller<VolatileMmio, CoherentDma>,
 ) -> Res<()> {
     use hda::wire::verb::param;
     log.mark(THIRD, "start");
     ctrl.init_chip(hal, true).await.map_err(err)?;
     ensure!(ctrl.codec_mask() != 0, "hda: no codecs in STATESTS");
     log.mark(THIRD, "chip init");
-    let mask = ctrl.probe_codecs(hal).await.map_err(err)?;
+    let mask = ctrl.detect_codecs(hal).await.map_err(err)?;
     log.mark(THIRD, "codecs");
     let cad = mask.trailing_zeros() as u8;
     let vendor = ctrl
@@ -297,7 +294,7 @@ async fn third_up(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn third(ctx: &mut Ctx) -> Res<hda::Controller<PollingQemuHal>> {
+fn third(ctx: &mut Ctx) -> Res<hda::Controller<VolatileMmio, CoherentDma>> {
     use crate::ctx::DEVICE_INTEL_HDA_ICH6;
     let Some(func) = ctx
         .pci
@@ -307,7 +304,7 @@ fn third(ctx: &mut Ctx) -> Res<hda::Controller<PollingQemuHal>> {
         skip!("no Intel HDA controller on the bus");
     };
     let cfgsp = FunctionConfig::new(&ctx.cfg, func.bdf);
-    let Some(cfg) = hda::Config::for_pci_config(&cfgsp) else {
+    let Some(cfg) = hda::Config::for_pci(hw::PciKey::read_from(&cfgsp)) else {
         fail!("snd-hda-intel would not bind {}", func.bdf);
     };
     let rb = alloc(ctx, 4096, 4096)?;
@@ -329,11 +326,15 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
     else {
         skip!("no NVMe controller on the bus");
     };
-    let nv_cfg = nvme::Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, nv.bdf));
+    let Some(nv_cfg) = nvme::Config::for_pci(hw::PciKey::read_from(&FunctionConfig::new(
+        &ctx.cfg, nv.bdf,
+    ))) else {
+        fail!("nvme_id_table does not bind {}", nv.bdf);
+    };
     let sq = alloc(ctx, 4096, 4096)?;
     let cq = alloc(ctx, 4096, 4096)?;
     let nv_id = alloc(ctx, 4096, 4096)?;
-    let nvme = nvme::Controller::<PollingQemuHal>::new(bar0(&nv)?, sq, cq, nv_cfg).map_err(err)?;
+    let nvme = nvme::Controller::new(bar0(&nv)?, sq, cq, nv_cfg).map_err(err)?;
     println!("  nvme at {}", nv.bdf);
 
     let Some(ah) = ctx
@@ -343,8 +344,9 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
     else {
         skip!("no ICH9 AHCI controller on the bus");
     };
-    let Some(ah_cfg) = ahci::ctrl::Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, ah.bdf))
-    else {
+    let Some(ah_cfg) = ahci::ctrl::Config::for_pci(hw::PciKey::read_from(&FunctionConfig::new(
+        &ctx.cfg, ah.bdf,
+    ))) else {
         fail!("ahci_pci_tbl does not bind {}", ah.bdf);
     };
     let ah_regs = bar(&ah, 5)?;
@@ -358,8 +360,8 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
     let rx_fis = alloc(ctx, pc.layout.rx_fis_bytes(), 256)?;
     let tables = alloc(ctx, pc.layout.cmd_tables_bytes(), 128)?;
     let ah_id = alloc(ctx, 512, 512)?;
-    let port =
-        Port::<PollingQemuHal>::new(pc, ah_regs, cmd_list, rx_fis, tables).map_err(err_dbg)?;
+    let port: Port<VolatileMmio, CoherentDma> =
+        Port::new(pc, ah_regs, cmd_list, rx_fis, tables).map_err(err_dbg)?;
     println!("  ahci at {}", ah.bdf);
 
     let dev3 = third(ctx)?;
@@ -372,7 +374,7 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
     let (mut nvme, mut port, mut dev3) = (nvme, port, dev3);
     assert_send(&nvme.enable(&hal));
     assert_send(&ahci.reset(&hal));
-    assert_send(&port.reset_link(&hal, DebounceTiming::NORMAL));
+    assert_send(&port.reset_link(&hal, Debounce::Normal));
     #[cfg(target_arch = "aarch64")]
     assert_send(&dev3.ctrl.reset(&hal));
     #[cfg(target_arch = "x86_64")]

@@ -16,10 +16,10 @@
 
 pub mod wire;
 
-use hw::{DmaBuffer, Hal, Segment};
+use hw::{Barrier, DmaBuffer, Segment};
 
 use crate::ctrl::Controller;
-use crate::error::{Error, Invalid, Unsupported};
+use crate::error::{Invalid, Result, Unsupported};
 use crate::features::Features;
 use crate::input::wire::{
     AbsInfo, CFG_ABS_INFO, CFG_EV_BITS, CFG_ID_DEVIDS, CFG_ID_NAME, CFG_ID_SERIAL, CFG_PROP_BITS,
@@ -166,7 +166,7 @@ impl InputDevice {
     /// `VIRTIO_F_VERSION_1` (Linux refuses a legacy device with
     /// `-ENODEV`). The queries write `select`/`subsel`, so they go through
     /// the transport directly rather than the generation loop.
-    pub fn probe<X: Transport>(ctrl: &Controller<X>) -> Result<Self, Error> {
+    pub fn identify<X: Transport>(ctrl: &Controller<X>) -> Result<Self> {
         if !ctrl.features().contains(Features::VERSION_1) {
             return Err(Unsupported::NoVersion1.into());
         }
@@ -315,9 +315,9 @@ impl InputDevice {
 /// `virtinput_queue_evtbuf()`: post one 8-byte in-buffer on the event
 /// queue. `seg.len` must be [`EVENT_LEN`].
 #[inline]
-pub fn post_event_buf<H: Hal, T: Copy, Q: Virtqueue<T>>(
+pub fn post_event_buf<B: Barrier + ?Sized, T: Copy, Q: Virtqueue<T>>(
     vq: &mut Q,
-    hal: &H,
+    hal: &B,
     seg: Segment,
     token: T,
 ) -> Result<Slot, AddError> {
@@ -340,9 +340,9 @@ pub fn event_at<D: DmaBuffer>(buf: &D, offset: usize) -> Event {
 /// `virtinput_send_status()`: write `event` at `offset` into `buf`, sync,
 /// add it as one out-buffer on the status queue. The caller kicks.
 #[inline]
-pub fn send_status<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
+pub fn send_status<B: Barrier + ?Sized, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
     vq: &mut Q,
-    hal: &H,
+    hal: &B,
     buf: &mut D,
     offset: usize,
     event: &Event,

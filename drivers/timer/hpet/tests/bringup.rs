@@ -60,7 +60,7 @@ fn attach_rejects_bad_period_gone_and_policy() {
         sim::BusAddr(0),
     );
     assert!(matches!(
-        hpet::Controller::new(sim.mmio(), Config::default_x86()),
+        hpet::Controller::new(sim.mmio(), Config::LINUX),
         Err(Error::Unsupported(Unsupported::Period(0)))
     ));
     let sim = sim::Sim::new(
@@ -71,7 +71,7 @@ fn attach_rejects_bad_period_gone_and_policy() {
         sim::BusAddr(0),
     );
     assert!(matches!(
-        hpet::Controller::new(sim.mmio(), Config::default_x86()),
+        hpet::Controller::new(sim.mmio(), Config::LINUX),
         Err(Error::Unsupported(Unsupported::Period(100_000_001)))
     ));
     let sim = sim::Sim::new(
@@ -80,17 +80,20 @@ fn attach_rejects_bad_period_gone_and_policy() {
     );
     sim.with_device(|m, _| m.vanish());
     assert!(matches!(
-        hpet::Controller::new(sim.mmio(), Config::default_x86()),
-        Err(Error::ControllerGone)
+        hpet::Controller::new(sim.mmio(), Config::LINUX),
+        Err(Error::Gone)
     ));
     // hpet=disable
     let sim = sim::Sim::new(
         hpet_model::HpetModel::new(ModelConfig::default()),
         sim::BusAddr(0),
     );
-    let mut cfg = Config::default_x86();
+    let mut cfg = Config::LINUX;
     cfg.policy.disable = true;
-    assert!(hpet::Controller::new(sim.mmio(), cfg).is_err());
+    assert!(matches!(
+        hpet::Controller::new(sim.mmio(), cfg),
+        Err(Error::Unsupported(Unsupported::Disabled))
+    ));
     // CONFIG_HPET_EMULATE_RTC with one timer.
     let sim = sim::Sim::new(
         hpet_model::HpetModel::new(ModelConfig {
@@ -100,10 +103,10 @@ fn attach_rejects_bad_period_gone_and_policy() {
         sim::BusAddr(0),
     );
     assert!(matches!(
-        hpet::Controller::new(sim.mmio(), Config::default_x86()),
+        hpet::Controller::new(sim.mmio(), Config::LINUX),
         Err(Error::Unsupported(Unsupported::NoLegacyRouting))
     ));
-    let mut cfg = Config::default_x86();
+    let mut cfg = Config::LINUX;
     cfg.emulate_rtc = false;
     assert!(hpet::Controller::new(sim.mmio(), cfg).is_ok());
 }
@@ -158,7 +161,14 @@ fn enable_follows_hpet_enable_order() {
         logs.iter()
             .any(|(_, l)| l.contains("Channel #0 config: Unknown bits 0x80"))
     );
-    assert!(logs.iter().any(|(_, l)| l.starts_with("hpet: ")));
+    assert!(sim.device_logs().iter().all(|(_, d, _)| *d == "hpet"));
+    assert!(
+        sim.events()
+            .iter()
+            .any(|e| e == "hpet: Attached -> Enabled (Running)"),
+        "{:?}",
+        sim.events()
+    );
 }
 
 #[test]
@@ -212,7 +222,7 @@ fn disable_restores_boot_configuration() {
     let mut t0 = timer(&sim, &ctrl, 0);
     t0.set_state_oneshot();
     sim.clear_trace();
-    ctrl.disable();
+    ctrl.disable(&sim);
     assert!(!ctrl.is_enabled());
     let trace = sim.trace();
     let gcfg = writes(&trace, regs::HPET_CFG.offset);
@@ -229,15 +239,15 @@ fn disable_restores_boot_configuration() {
     // A block that was stopped at boot stays stopped.
     let (sim, mut ctrl) = world(ModelConfig::default());
     bring_up(&sim, &mut ctrl);
-    ctrl.disable();
+    ctrl.disable(&sim);
     assert!(!sim.with_device(|m, _| m.running()));
 }
 
 #[test]
 fn legacy_routing_policy() {
-    let mut cfg = Config::default_x86();
+    let mut cfg = Config::LINUX;
     cfg.legacy_routing = false;
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     bring_up(&sim, &mut ctrl);
     assert!(!ctrl.legacy_routing());
     ctrl.set_legacy_routing(true).unwrap();
@@ -266,11 +276,58 @@ fn status_is_rw1c() {
     t.set_state_oneshot();
     t.set_next_event(1000).unwrap();
     sim.advance(us(20));
-    assert_eq!(ctrl.status(), 1 << 2);
-    assert!(t.is_pending());
-    ctrl.ack_status(1 << 1);
-    assert_eq!(ctrl.status(), 1 << 2, "acking another bit leaves it");
-    t.ack();
-    assert_eq!(ctrl.status(), 0);
-    assert_eq!(sim.with_device(|m, _| m.stats().status_acks), 2);
+    assert_eq!(ctrl.irq_status(), 1 << 2);
+    assert!(t.irq_status());
+    assert_eq!(
+        ctrl.take_irq(),
+        1 << 2,
+        "reads and acknowledges what it saw"
+    );
+    assert_eq!(ctrl.irq_status(), 0);
+    assert!(!t.take_irq(), "nothing left for the timer");
+    assert_eq!(sim.with_device(|m, _| m.stats().status_acks), 1);
+}
+
+/// Registers that are `Sync` (unlike `ArrayMmio`): every HPET block
+/// answers with a valid period here, so attach succeeds.
+struct SyncRegs;
+impl hw::Mmio for SyncRegs {
+    fn read32(&self, offset: usize) -> u32 {
+        // HPET_PERIOD: QEMU's 10 ns; everything else zero.
+        if offset == hpet::regs::HPET_PERIOD.offset {
+            PERIOD_FS
+        } else {
+            0
+        }
+    }
+    fn write32(&self, _: usize, _: u32) {}
+    fn read16(&self, _: usize) -> u16 {
+        0
+    }
+    fn write16(&self, _: usize, _: u16) {}
+    fn read8(&self, _: usize) -> u8 {
+        0
+    }
+    fn write8(&self, _: usize, _: u8) {}
+}
+
+#[test]
+fn control_futures_are_send() {
+    let cfg = Config {
+        legacy_routing: false,
+        ..Config::LINUX
+    };
+    let mut ctrl = hpet::Controller::new(SyncRegs, cfg).unwrap();
+    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
+    let mut t = ctrl.timer(0, SyncRegs).unwrap();
+    let periodic = t.set_state_periodic(&hal, 1_000_000);
+    hw::testing::assert_send(&periodic);
+    println!(
+        "set_state_periodic future: {} bytes",
+        size_of_val(&periodic)
+    );
+    drop(periodic);
+    let enable = ctrl.enable(&hal);
+    hw::testing::assert_send(&enable);
+    println!("enable future: {} bytes", size_of_val(&enable));
 }

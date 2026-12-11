@@ -100,7 +100,7 @@ impl Bank {
                 bank::ICACTIVER => espi::ICACTIVER,
                 bank::IPRIORITYR => espi::IPRIORITYR,
                 bank::ICFGR => espi::ICFGR,
-                crate::regs::gicd::IROUTER => espi::IROUTER,
+                o if o == crate::regs::gicd::IROUTER.offset => espi::IROUTER,
                 o => o,
             },
         }

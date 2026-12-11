@@ -3,10 +3,12 @@
 
 mod common;
 
-use bt_hci::ctrl::{AdvSummary, Inbound, TxError};
 use bt_hci::wire::data::{ACL_START, AclHeader};
 use bt_hci::wire::event::InquiryResponse;
-use bt_hci::{BdAddr, Config, Error, Event, LinkType, Opcode, PacketType, Unsupported, Wait};
+use bt_hci::{AdvSummary, Inbound, TxError};
+use bt_hci::{
+    BdAddr, Config, Error, Event, Fault, LinkType, Opcode, PacketType, Unsupported, Wait,
+};
 use bt_hci_model::ModelConfig;
 use common::*;
 use hw::{DmaBuffer, Segment};
@@ -189,10 +191,10 @@ fn page_timeout_is_a_status() {
     let r = sim.run(hci.create_connection(&sim, BdAddr::from_msb([9, 9, 9, 9, 9, 9])));
     assert_eq!(
         r,
-        Err(Error::Status {
+        Err(Error::Device(Fault::Status {
             opcode: Opcode::CREATE_CONN,
             status: 0x04
-        })
+        }))
     );
     assert_eq!(hci.flow().conns().count(), 0);
 }

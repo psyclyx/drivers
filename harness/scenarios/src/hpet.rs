@@ -15,7 +15,7 @@ use core::time::Duration;
 
 use hal_baremetal::VolatileMmio;
 use hpet::regs::TnCfg;
-use hpet::{Config, Controller, Error, Trigger};
+use hpet::{Config, Controller, Elapsed, Trigger};
 use hw::{Hal, hal::block_on};
 
 use crate::clock::HPET_BASE;
@@ -52,7 +52,7 @@ pub fn clockevent(ctx: &mut Ctx) -> Result {
     // tables; the boot-time calibration is done with it and nothing else
     // touches it while this scenario runs.
     let mmio = unsafe { VolatileMmio::new(HPET_BASE as *mut u8, HPET_LEN) };
-    let mut hpet = Controller::new(mmio, Config::default_x86()).map_err(|e| err("attach", e))?;
+    let mut hpet = Controller::new(mmio, Config::LINUX).map_err(|e| err("attach", e))?;
     let caps = *hpet.caps();
     println!(
         "  {caps:?}: {} Hz; boot cfg {:?}",
@@ -86,42 +86,38 @@ pub fn clockevent(ctx: &mut Ctx) -> Result {
     let mut t = hpet.timer_ref(0).map_err(|e| err("timer 0", e))?;
     println!("  timer 0: {:?}, route {:?}", t.caps(), t.route());
     t.set_trigger(Trigger::Level);
-    if t.is_pending() {
-        t.ack();
-    }
+    t.take_irq();
 
     // One-shot 1 ms out.
     t.set_state_oneshot();
     let delta = hpet.ns_to_ticks(1_000_000) as u32;
     t.set_next_event(delta)
         .map_err(|e| err("set_next_event", e))?;
-    let took = poll_until(hal, Duration::from_millis(100), || t.is_pending())
+    let took = poll_until(hal, Duration::from_millis(100), || t.irq_status())
         .ok_or_else(|| Failure::new(false, format_args!("one-shot never fired")))?;
-    t.ack();
+    t.take_irq();
     println!(
         "  one-shot {delta} ticks fired after {took:?}; acked, pending {}",
-        t.is_pending()
+        t.irq_status()
     );
-    ensure!(!t.is_pending(), "status did not clear on ack");
+    ensure!(!t.irq_status(), "status did not clear on ack");
     ensure!(took >= Duration::from_micros(900), "fired early: {took:?}");
 
     // A comparator already in the past: clockevents' -ETIME.
     match t.set_next_event(0) {
-        Err(Error::Elapsed) => {}
+        Err(Elapsed) => {}
         r => ensure!(false, "set_next_event(0) -> {r:?}, expected Elapsed"),
     }
-    if t.is_pending() {
-        t.ack();
-    }
+    t.take_irq();
 
     // Periodic at 1 kHz: count ten periods.
     let period =
         block_on(t.set_state_periodic(hal, 1_000_000), || {}).map_err(|e| err("periodic", e))?;
     let t0 = hal.now();
     for i in 0..10 {
-        poll_until(hal, Duration::from_millis(100), || t.is_pending())
+        poll_until(hal, Duration::from_millis(100), || t.irq_status())
             .ok_or_else(|| Failure::new(false, format_args!("period {i} never fired")))?;
-        t.ack();
+        t.take_irq();
     }
     let ten = hal.now().since(t0);
     println!(
@@ -134,9 +130,7 @@ pub fn clockevent(ctx: &mut Ctx) -> Result {
     );
 
     t.shutdown();
-    if t.is_pending() {
-        t.ack();
-    }
+    t.take_irq();
     ensure!(
         !t.cfg().is_set(TnCfg::ENABLE),
         "timer 0 still enabled: {:?}",

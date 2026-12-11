@@ -6,7 +6,8 @@ mod common;
 
 use common::*;
 use core::time::Duration;
-use e1000e::ctrl::{Config, LinkEvent, State};
+use e1000e::ctrl::{LinkEvent, State};
+use e1000e::error::Fault as DriverFault;
 use e1000e::error::{SemaphoreKind, Wait};
 use e1000e::regs::{self, Tctl};
 use e1000e::tx::TxLimits;
@@ -37,8 +38,11 @@ fn mdic_never_ready_times_out_after_96ms() {
     assert_eq!(ctrl.state(), State::Failed);
     let waited = sim.now().since(t0);
     // e1000e_read_phy_reg_mdic: 1920 iterations of 50 us.
-    assert!(waited >= Timeouts::LINUX.mdic_ready, "{waited:?}");
-    assert!(waited < Timeouts::LINUX.mdic_ready + ms(50), "{waited:?}");
+    assert!(waited >= Timeouts::LINUX.mdic_ready.limit, "{waited:?}");
+    assert!(
+        waited < Timeouts::LINUX.mdic_ready.limit + ms(50),
+        "{waited:?}"
+    );
     // The fault was one-shot: a second reset succeeds.
     assert!(sim.run(ctrl.reset(&sim)).is_ok());
     assert_eq!(ctrl.state(), State::Reset);
@@ -50,11 +54,17 @@ fn mdic_errors_are_reported() {
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::MdicError));
     let r = sim.run(ctrl.read_phy(&sim, 1));
-    assert!(matches!(r, Err(Error::MdicError { reg: 1 })), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(DriverFault::Mdi { reg: 1 }))),
+        "{r:?}"
+    );
     sim.with_device(|m, _| m.inject(Fault::MdicWrongRegister));
     let r = sim.run(ctrl.read_phy(&sim, 1));
     assert!(
-        matches!(r, Err(Error::MdicOffsetMismatch { requested: 1, .. })),
+        matches!(
+            r,
+            Err(Error::Device(DriverFault::MdicOffset { requested: 1, .. }))
+        ),
         "{r:?}"
     );
     // The semaphore is released on both paths.
@@ -73,7 +83,7 @@ fn nvm_checksum_failure() {
     sim.run(ctrl.reset(&sim)).unwrap();
     let r = sim.run(ctrl.validate_nvm_checksum(&sim));
     assert!(
-        matches!(r, Err(Error::NvmChecksum { sum }) if sum != 0xBABA),
+        matches!(r, Err(Error::Device(DriverFault::NvmChecksum { sum })) if sum != 0xBABA),
         "{r:?}"
     );
     assert!(
@@ -104,7 +114,7 @@ fn eerd_never_done() {
         "{r:?}"
     );
     // e1000e_poll_eerd_eewr_done: E1000_NVM_POLL_READ iterations of 5 us.
-    assert!(sim.now().since(t0) >= Timeouts::LINUX.eerd_done);
+    assert!(sim.now().since(t0) >= Timeouts::LINUX.eerd_done.limit);
     assert!(sim.run(ctrl.read_nvm(&sim, 0, &mut w)).is_ok());
 }
 
@@ -115,12 +125,17 @@ fn firmware_holding_mdio_blocks_the_phy_until_released() {
     let t0 = sim.now();
     let r = sim.run(ctrl.reset(&sim));
     assert!(
-        matches!(r, Err(Error::SemaphoreBusy(SemaphoreKind::MdioOwnership))),
+        matches!(
+            r,
+            Err(Error::Device(DriverFault::SemaphoreBusy(
+                SemaphoreKind::MdioOwnership
+            )))
+        ),
         "{r:?}"
     );
     // e1000_get_hw_semaphore_82574: 200 attempts, 100 us apart... Linux's
     // 82574 path actually polls SWFLAG for up to 20 ms.
-    assert!(sim.now().since(t0) >= Timeouts::LINUX.mdio_ownership);
+    assert!(sim.now().since(t0) >= Timeouts::LINUX.mdio_ownership.limit);
     sim.with_device(|m, _| m.clear_faults());
     assert!(sim.run(ctrl.reset(&sim)).is_ok());
 }
@@ -175,7 +190,10 @@ fn dropped_tdt_is_caught_with_verify_tail() {
     tx.enqueue(core::iter::once(seg), e1000e::tx::TxFlags::default())
         .unwrap();
     let r = tx.ring_doorbell(&sim);
-    assert!(matches!(r, Err(Error::DoorbellRejected)), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(DriverFault::DoorbellRejected))),
+        "{r:?}"
+    );
     // e1000e_update_tdt_wa: "the transmitter is disabled; schedule a reset".
     sim.with_device(|m, _| assert!(!Tctl(m.reg(regs::TCTL.offset)).is_set(Tctl::EN)));
     assert!(sim.with_device(|m, _| m.transmitted().is_empty()));
@@ -200,7 +218,7 @@ fn device_vanishes() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     sim.with_device(|m, _| m.vanish());
     let r = sim.run(ctrl.reset(&sim));
-    assert!(matches!(r, Err(Error::ControllerGone)), "{r:?}");
+    assert!(matches!(r, Err(Error::Gone)), "{r:?}");
     assert_eq!(ctrl.state(), State::Failed);
     assert!(elapsed(&sim) < ms(1), "no waiting on a dead device");
 }
@@ -211,9 +229,9 @@ fn device_vanishes_after_bring_up() {
     sim.with_device(|m, _| m.vanish());
     // Everything reads all ones: the watchdog's PHY access fails fast or the
     // link check sees garbage; either way no panic and an error or no-change.
-    let r = sim.run(ctrl.watchdog(&sim));
+    let r = watchdog(&sim, &mut ctrl);
     assert!(r.is_err() || r == Ok(LinkEvent::NoChange), "{r:?}");
-    let ev = ctrl.handle_icr(&sim);
+    let ev = take_irq(&mut ctrl);
     assert!(
         ev.asserted,
         "all-ones ICR looks asserted; the caller checks for 0xFFFFFFFF"
@@ -227,7 +245,7 @@ fn device_vanishes_after_bring_up() {
     let (_b, _h) = transmit(&sim, &mut tx, &f);
     assert!(matches!(
         tx.ring_doorbell(&sim),
-        Err(Error::DoorbellRejected)
+        Err(Error::Device(DriverFault::DoorbellRejected))
     ));
 }
 
@@ -236,10 +254,13 @@ fn hung_phy_is_detected_by_the_watchdog() {
     let (sim, mut ctrl, _tx, _rx, _bufs) = live(ModelConfig::default());
     sim.with_device(|m, _| m.inject(Fault::PhyHung));
     // e1000_watchdog_task: "phy_hang_count > 1" over consecutive runs.
-    let first = sim.run(ctrl.watchdog(&sim));
+    let first = watchdog(&sim, &mut ctrl);
     assert_eq!(first, Ok(LinkEvent::NoChange));
-    let second = sim.run(ctrl.watchdog(&sim));
-    assert!(matches!(second, Err(Error::PhyHung)), "{second:?}");
+    let second = watchdog(&sim, &mut ctrl);
+    assert!(
+        matches!(second, Err(Error::Device(DriverFault::PhyHung))),
+        "{second:?}"
+    );
     assert!(
         sim.logs()
             .iter()
@@ -247,16 +268,16 @@ fn hung_phy_is_detected_by_the_watchdog() {
     );
     // A healthy PHY resets the count.
     sim.with_device(|m, _| m.clear_faults());
-    assert_eq!(sim.run(ctrl.watchdog(&sim)), Ok(LinkEvent::NoChange));
+    assert_eq!(watchdog(&sim, &mut ctrl), Ok(LinkEvent::NoChange));
     sim.with_device(|m, _| m.inject(Fault::PhyHung));
-    assert_eq!(sim.run(ctrl.watchdog(&sim)), Ok(LinkEvent::NoChange));
+    assert_eq!(watchdog(&sim, &mut ctrl), Ok(LinkEvent::NoChange));
 }
 
 #[test]
 fn shortened_timeouts_are_honoured() {
-    let mut config = Config::for_pci(QEMU_ID).unwrap();
-    config.timeouts.mdic_ready = ms(2);
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &config);
+    let mut config = config();
+    config.timeouts.mdic_ready = config.timeouts.mdic_ready.with_limit(ms(2));
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), config);
     sim.with_device(|m, _| m.inject(Fault::MdicNeverReady));
     let t0 = sim.now();
     let r = sim.run(ctrl.reset(&sim));
@@ -296,9 +317,9 @@ fn errors_display_with_context() {
         s.to_lowercase().contains("mdic") && s.contains("96ms"),
         "{s}"
     );
-    assert!(format!("{}", Error::ControllerGone).contains("not responding"));
+    assert!(format!("{}", Error::Gone).contains("not responding"));
     assert!(
-        format!("{}", Error::NvmChecksum { sum: 1 })
+        format!("{}", Error::Device(DriverFault::NvmChecksum { sum: 1 }))
             .to_lowercase()
             .contains("checksum")
     );

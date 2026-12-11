@@ -45,7 +45,17 @@
 //!
 //! Control-path waits (`RWP`, `GICR_WAKER`) are `async` and bounded by
 //! [`Timeouts`]. Linux logs and carries on when they expire; here they
-//! return [`Error::Timeout`] and the caller may do the same.
+//! return [`Error::Timeout`] (and report `Event::Waited`) and the caller
+//! may do the same.
+//!
+//! Masking has a sync half for contexts that cannot wait (an interrupt
+//! handler masking a misbehaving line): [`Distributor::mask_nowait`] and
+//! [`Redistributor::mask_nowait`] clear the enable bit and return an
+//! [`RwpPending`] token at once; the owner of a `hal`
+//! awaits `wait_rwp(hal, token)` when it needs the mask to have taken
+//! effect. `mask` is the two together (Linux `gic_mask_irq`). The
+//! interrupt entry itself is the [`CpuInterface`]: `ack`/`eoi` take `&self`
+//! and no `hal`.
 //!
 //! ## Lifecycle
 //!
@@ -76,9 +86,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "gic";
@@ -102,7 +109,7 @@ pub mod wire;
 mod proofs;
 
 pub use cpuif::CpuInterface;
-pub use ctrl::{Config, Timeouts};
+pub use ctrl::{Config, RwpPending, Timeouts};
 pub use dist::Distributor;
 pub use error::{Error, Invalid, Result, Unsupported, Wait};
 pub use hw::Mmio;

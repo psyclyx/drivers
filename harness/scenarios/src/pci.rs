@@ -157,17 +157,19 @@ pub fn port_services(ctx: &mut Ctx) -> Result {
         fail!("command completion: {e}");
     }
     let mut pfd = false;
-    let ev = slot.poll_events(&mut pfd);
+    // The interrupt context's handle: configuration space only.
+    let ev = slot.irq_handle().take_irq(&mut pfd);
     println!("  slot events after setup: {ev:?}");
     // AER on the root port, ACS.
     if rp.caps.aer.is_some() {
         if let Err(e) = port.aer_root_enable() {
             fail!("AER root enable: {e}");
         }
-        match port.aer_root_poll() {
-            Ok(None) => {}
-            Ok(Some(errs)) => println!("  AER: stale root errors {errs:?}"),
-            Err(e) => fail!("AER poll: {e}"),
+        // The port's shared vector: AER (and DPC, if the port has it).
+        match port.take_irq() {
+            Ok(irq) if irq.is_none() => {}
+            Ok(irq) => println!("  port IRQ: stale {irq:?}"),
+            Err(e) => fail!("port IRQ: {e}"),
         }
     }
     if rp.caps.acs.is_some() {

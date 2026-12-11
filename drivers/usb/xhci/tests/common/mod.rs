@@ -25,7 +25,7 @@ use xhci::wire::usb::{
 };
 use xhci::wire::{Command, CommandCompletionEvent, EndpointContext, Event, TransferEvent};
 use xhci::xfer::{BulkRequest, Completion, ControlRequest, Interrupter, TdDone, TransferRing};
-use xhci::{IrqStatus, Result};
+use xhci::{Irq, Result};
 use xhci_model::{DeviceSpeed, ModelConfig, VirtualDevice, XhciModel};
 
 pub type M = SimMmio<XhciModel>;
@@ -93,14 +93,14 @@ pub fn pump(
         Event::PortStatusChange { port_id, .. } => mailbox.ports.push(port_id),
         other => mailbox.other.push(other),
     };
-    match ctrl.irq_status() {
-        IrqStatus::Events => {
+    match ctrl.irq_handle(sim.mmio(), false).take_irq() {
+        Irq::Events => {
             mailbox.irqs += 1;
             for ev in intr.events(sim) {
                 route(mailbox, ev);
             }
         }
-        IrqStatus::NotOurs => {
+        Irq::NotOurs => {
             // Pure polling fallback: events may be waiting without EINT (a
             // host with MSI auto-clear). Drain anyway if the ring has one.
             if intr.peek_raw().is_some() {
@@ -109,7 +109,7 @@ pub fn pump(
                 }
             }
         }
-        IrqStatus::ControllerError | IrqStatus::Gone => {}
+        Irq::ControllerError | Irq::Gone => {}
     }
 }
 
@@ -119,16 +119,12 @@ impl Harness {
     /// `segments` segments (small values exercise links and wraps).
     pub fn new(cfg: ModelConfig, quirks: Quirks, segments: usize, trbs_per_segment: u32) -> Self {
         let model = XhciModel::new(cfg);
-        let sim = Sim::new(model, BusAddr(0x1000_0000));
+        let sim = Sim::new(model, sim::DMA_BASE);
         // Keep the tests fast: Linux's 10 s reset / 5 s command timeouts
         // stay, but polling can be coarser than real hardware needs.
         let config = Config {
-            quirks,
-            timeouts: Timeouts {
-                reg_poll: Duration::from_micros(100),
-                event_poll: Duration::from_micros(100),
-                ..Timeouts::LINUX
-            },
+            timeouts: fast(),
+            ..Config::new(quirks)
         };
         let ctrl = Controller::new(sim.mmio(), config).expect("probe");
         let caps = *ctrl.capabilities();
@@ -241,19 +237,14 @@ impl Harness {
             mailbox,
             ..
         } = self;
-        hw::wait::wait_for(
-            &sim,
-            Duration::from_secs(2),
-            Duration::from_millis(1),
-            || {
-                pump(&sim, ctrl, intr, mailbox);
-                let pos = mailbox.ports.iter().position(|&p| p == port)?;
-                mailbox.ports.remove(pos);
-                Some(())
-            },
-        )
-        .await
-        .map_err(|t| xhci::Error::timed_out(xhci::Wait::PortReset, t))?;
+        let bound = hw::Bound::new(Duration::from_secs(2), Duration::from_millis(1));
+        hw::wait::until(&sim, xhci::Wait::PortReset, bound, || {
+            pump(&sim, ctrl, intr, mailbox);
+            let pos = mailbox.ports.iter().position(|&p| p == port)?;
+            mailbox.ports.remove(pos);
+            Some(())
+        })
+        .await?;
         Ok(())
     }
 
@@ -282,7 +273,7 @@ impl Harness {
     pub async fn enable_slot(&mut self, slot_type: u8) -> Result<u8> {
         let ev = self.command(Command::EnableSlot { slot_type }).await?;
         if ev.slot_id == 0 {
-            return Err(xhci::Error::Protocol);
+            return Err(xhci::Fault::Protocol.into());
         }
         Ok(ev.slot_id)
     }
@@ -479,6 +470,7 @@ impl Harness {
                 max_packet: maxp,
                 token,
                 event_data: event_data.then_some(u64::from(token) << 8 | 0xED),
+                zero_packet: false,
                 interrupter: 0,
             },
         )?;
@@ -504,7 +496,8 @@ impl Harness {
             ..
         } = self;
         let ring = slots.get_mut(&slot).unwrap().eps.get_mut(&dci).unwrap();
-        let r = hw::wait::wait_for(&sim, timeout, Duration::from_micros(100), || {
+        let bound = hw::Bound::new(timeout, Duration::from_micros(100));
+        let r = hw::wait::until(&sim, xhci::Wait::ControlTransfer, bound, || {
             pump(&sim, ctrl, intr, mailbox);
             while let Some(ev) = mailbox
                 .transfers
@@ -536,8 +529,7 @@ impl Harness {
             }
             None
         })
-        .await
-        .map_err(|t| xhci::Error::timed_out(xhci::Wait::ControlTransfer, t))?;
+        .await?;
         Ok(r)
     }
 
@@ -750,4 +742,22 @@ pub fn pattern(len: usize, seed: u32) -> Vec<u8> {
             (x >> 8) as u8
         })
         .collect()
+}
+
+/// The test timeouts: Linux's limits (10 s reset, 5 s commands stay),
+/// polled every 100 µs instead of every 50 µs or 10 µs so virtual time
+/// moves in coarser steps.
+pub fn fast() -> Timeouts {
+    let p = Duration::from_micros(100);
+    let t = Timeouts::LINUX;
+    let poll = |b: hw::Bound| hw::Bound::new(b.limit, p);
+    Timeouts {
+        halt: poll(t.halt),
+        reset: poll(t.reset),
+        bios_handoff: poll(t.bios_handoff),
+        handoff_ready: poll(t.handoff_ready),
+        abort: poll(t.abort),
+        event_poll: p,
+        ..t
+    }
 }

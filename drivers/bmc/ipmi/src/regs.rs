@@ -159,6 +159,42 @@ pub const BT_BMC_HWRST: u8 = 0x80;
 
 // --- Geometry ------------------------------------------------------------------
 
+/// The KCS registers as a [`hw::regs!`] map at the default layout (byte
+/// registers one apart, [`RegLayout::DEFAULT`]), for tracing and decoding.
+/// The driver reaches them through [`RegLayout`], which scales the same
+/// indices by `regspacing`.
+pub mod kcs_map {
+    use super::KcsStatus;
+
+    hw::regs! {
+        /// KCS (IPMI 2.0 9.2). No DMA: every row is `unordered`.
+        pub map KCS {
+            /// Data in/out (`KCS_DATA`).
+            DATA: u8 = super::KCS_DATA as usize, unordered;
+            /// Status on read, command on write (`KCS_STATUS`).
+            STATUS: KcsStatus = super::KCS_STATUS as usize, unordered;
+        }
+    }
+}
+
+/// The BT registers as a [`hw::regs!`] map at the default layout; see
+/// [`kcs_map`].
+pub mod bt_map {
+    use super::{BtCtrl, BtIntmask};
+
+    hw::regs! {
+        /// BT (IPMI 2.0 11.6). Every row is `unordered`.
+        pub map BT {
+            /// Control and status (`BT_CTRL`).
+            CTRL: BtCtrl = super::BT_CTRL as usize, unordered;
+            /// The `HOST2BMC`/`BMC2HOST` buffers (`BT_DATA`).
+            DATA: u8 = super::BT_DATA as usize, unordered;
+            /// Interrupt mask (`BT_INTMASK`).
+            INTMASK: BtIntmask = super::BT_INTMASK as usize, unordered;
+        }
+    }
+}
+
 /// `DEFAULT_REGSPACING` (`ipmi_si.h`).
 pub const DEFAULT_REGSPACING: u8 = 1;
 /// `DEFAULT_REGSIZE` (`ipmi_si.h`).

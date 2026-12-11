@@ -16,15 +16,15 @@ use i2c_i801::{Config, Controller, quirks::FEATURES_ICH5};
 use i2c_i801_model::{I801Model, ICH9_SMBUS, SimPci};
 use i2c_model::Eeprom;
 use sim::pci::ConfigBytes;
-use sim::{BusAddr, Sim};
+use sim::{DMA_BASE, Sim};
 
 type H = NopHal<ArrayMmio<8>, HostDma<Vec<u8>>>;
 
-/// What a reader inspects with `cargo asm`: the Host Notify poll when
+/// What a reader inspects with `cargo asm`: the interrupt handle when
 /// nothing arrived (one status load, a test, a return).
 #[inline(never)]
-pub fn probe_poll_host_notify(c: &mut Controller<&ArrayMmio<8>, &ConfigBytes>) -> bool {
-    c.poll_host_notify().is_some()
+pub fn probe_take_irq(c: &i2c_i801::IrqHandle<&ArrayMmio<8>>) -> bool {
+    c.take_irq().host_notify.is_some()
 }
 
 fn bench(c: &mut Criterion) {
@@ -43,7 +43,7 @@ fn bench(c: &mut Criterion) {
     let regs = ArrayMmio::<8>::new();
     let pci = ConfigBytes::new();
     let hal = H::new();
-    let cfg = Config::for_pci(ICH9_SMBUS).unwrap();
+    let cfg = Config::for_pci(hw::PciKey::new(ICH9_SMBUS)).unwrap();
     let mut ctrl = Controller::new(&regs, &pci, cfg).unwrap();
     g.bench_function("read_byte_data_arraymmio", |b| {
         let spd = Client::new(Addr::new(0x50));
@@ -52,8 +52,9 @@ fn bench(c: &mut Criterion) {
             black_box(block_on(spd.read_byte_data(&mut ctrl, &hal, 0x10), || {}).unwrap())
         });
     });
-    g.bench_function("poll_host_notify_idle", |b| {
-        b.iter(|| black_box(probe_poll_host_notify(&mut ctrl)));
+    let irq = ctrl.irq_handle();
+    g.bench_function("take_irq_idle", |b| {
+        b.iter(|| black_box(probe_take_irq(&irq)));
     });
 
     // Whole transactions against the model: driver + model + pure-sim's
@@ -61,7 +62,7 @@ fn bench(c: &mut Criterion) {
     let mut m = I801Model::q35();
     m.bus_mut().attach(Addr::new(0x50), Eeprom::from_fn(|i| i));
     m.bus_mut().set_recording(false);
-    let sim = Sim::new(m, BusAddr(0x1000_0000));
+    let sim = Sim::new(m, DMA_BASE);
     sim.set_tracing(false);
     let mut smbus = Controller::new(sim.mmio(), SimPci(sim.clone()), cfg).unwrap();
     smbus.init_pci(&sim).unwrap();

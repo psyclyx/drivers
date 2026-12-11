@@ -39,9 +39,11 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
+use hid::ReportType;
 use hw::Instant;
-use i2c_hid::wire::{Command, HidDesc, Opcode, PowerState, ReportType};
+use i2c_hid::wire::{Command, HidDesc, Opcode, PowerState};
 use i2c_model::Target;
+use sim::Presence;
 
 /// Register addresses of the default device: the layout of the spec's
 /// example (descriptor at 1, then report descriptor, input, output,
@@ -180,7 +182,7 @@ struct Reading {
 pub struct I2cHidModel {
     cfg: ModelConfig,
     faults: Vec<Fault>,
-    vanished: bool,
+    presence: Presence,
     now: Instant,
     power: PowerState,
     reset_done_at: Option<Instant>,
@@ -200,7 +202,7 @@ impl I2cHidModel {
         Self {
             cfg,
             faults: Vec::new(),
-            vanished: false,
+            presence: Presence::new(0),
             now: Instant::ZERO,
             power: PowerState::On,
             reset_done_at: None,
@@ -232,7 +234,7 @@ impl I2cHidModel {
 
     /// Leave the bus: NAK every address from now on, drop the line.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.presence.vanish();
     }
 
     /// Queue an input report (`report` is what follows the length field:
@@ -484,7 +486,7 @@ impl I2cHidModel {
 
 impl Target for I2cHidModel {
     fn start(&mut self, read: bool) -> bool {
-        if self.vanished {
+        if !self.presence.is_present() {
             return false;
         }
         if let Some(i) = self
@@ -519,7 +521,7 @@ impl Target for I2cHidModel {
     }
 
     fn write(&mut self, byte: u8) -> bool {
-        if self.vanished {
+        if !self.presence.is_present() {
             return false;
         }
         self.wbuf.push(byte);
@@ -543,7 +545,7 @@ impl Target for I2cHidModel {
     }
 
     fn irq_asserted(&self) -> bool {
-        !self.vanished
+        self.presence.is_present()
             && self.power == PowerState::On
             && (self.reset_ack_pending
                 || !self.queue.is_empty()

@@ -5,7 +5,7 @@
 //! `cdc_ncm_update_filter`), and the thin data-path calls that hand NTBs
 //! and receive buffers to the host.
 //!
-//! [`Binding::probe`] reads descriptors only. [`Ncm::bind`] sends Linux's
+//! [`Binding::detect`] reads descriptors only. [`Ncm::bind`] sends Linux's
 //! sequence: SET_INTERFACE(data, 1) then (data, 0) to reset the data
 //! interface, GET_NTB_PARAMETERS, SET_CRC_MODE(off) when the function has
 //! CRC mode, SET_NTB_FORMAT when it has NTB32, the 10 ms settle,
@@ -13,17 +13,17 @@
 //! clamped rx size differs from the device's, and GET/SET_MAX_DATAGRAM_SIZE
 //! when the function has it.
 
-use hw::{ByteSource, DmaBuffer, DmaBytes, Fence, Hal, Segment, log};
+use hw::{Barrier, ByteSource, Diag, DmaBuffer, DmaBytes, Fence, Segment, Sleep, log};
 use usb::config::Configuration;
 use usb::enumerate::{self, Device, control_msg};
-use usb::host::{HostController, Transfer, TransferError};
-use usb::wire::ch9::{EndpointDescriptor, TransferKind};
+use usb::host::{HostController, Transfer, TransferError, TransferFlags};
+use usb::wire::ch9::EndpointDescriptor;
 use usb::wire::string::StringDescriptor;
 
-use crate::ctrl::Config;
-use crate::error::{Bind, Error, Invalid, Result, Wait};
+use crate::ctrl::{Config, Params};
+use crate::error::{Bind, Error, ErrorExt, Invalid, Result, Unsupported, Wait};
 use crate::negotiate::{self, TxAlignment};
-use crate::quirks::{DriverInfo, FilterPolicy, InfoFlags, NcmFlags, is_ncm_triple};
+use crate::quirks::{DriverInfo, FilterPolicy, NcmFlags, is_ncm_triple};
 use crate::rx::RxParser;
 use crate::status::LinkState;
 use crate::tx::{Ntb, TxAggregator, TxParams};
@@ -57,28 +57,26 @@ pub struct Binding {
 
 impl Binding {
     /// `cdc_ncm_bind` on the first altsetting-0 interface with the NCM
-    /// class triple. `blob` is the configuration the class descriptor
-    /// ranges of `config` point into (`scratch` after
-    /// [`enumerate::configure`]).
-    pub fn probe<B: ByteSource + ?Sized, const I: usize, const E: usize>(
+    /// class triple: which interfaces form the function and what its
+    /// class descriptors say, read from [`Configuration::raw`]. Touches
+    /// nothing.
+    pub fn detect<const I: usize, const E: usize>(
         cfg: &Config,
         config: &Configuration<I, E>,
-        blob: &B,
     ) -> Result<Self> {
         let intf = config
             .interfaces()
             .iter()
             .find(|i| i.desc.alternate_setting == 0 && is_ncm_triple(&i.desc))
             .ok_or(Bind::NotNcm)?;
-        Self::probe_interface(cfg, config, blob, intf.desc.interface_number)
+        Self::detect_interface(cfg, config, intf.desc.interface_number)
     }
 
     /// `cdc_ncm_bind` on interface `control` (the interface Linux's table
     /// matched, which for the Apple rows is a number, not a class).
-    pub fn probe_interface<B: ByteSource + ?Sized, const I: usize, const E: usize>(
+    pub fn detect_interface<const I: usize, const E: usize>(
         cfg: &Config,
         config: &Configuration<I, E>,
-        blob: &B,
         control: u8,
     ) -> Result<Self> {
         let intf = config.interface(control, 0).ok_or(Bind::NotNcm)?;
@@ -96,10 +94,10 @@ impl Binding {
         }
         if intf.desc.sub_class == cdc_class::SUBCLASS_MBIM {
             // cdc_mbim.c's business.
-            return Err(Error::Unsupported);
+            return Err(Unsupported::Mbim.into());
         }
-        let cdc = parse_cdc_header(blob, intf.extra.clone())
-            .map_err(|d| Error::Bind(Bind::DuplicateDescriptor(d.0)))?;
+        let cdc = parse_cdc_header(config.raw(), intf.extra.clone())
+            .map_err(|d| Bind::DuplicateDescriptor(d.0))?;
         let exists = |n: u8| config.interface(n, 0).is_some();
         let mut data = cdc.union_desc.map(|u| u.slave).filter(|&n| exists(n));
         // "some buggy devices have an IAD but no CDC Union".
@@ -127,32 +125,26 @@ impl Binding {
     }
 }
 
-/// `cdc_ncm_find_endpoints` over one altsetting: the first bulk IN, bulk
-/// OUT and interrupt IN with a non-zero max packet size, keeping what an
-/// earlier interface already supplied.
+/// `cdc_ncm_find_endpoints` over one altsetting: `usb_find_common_endpoints`
+/// ([`usb::common_endpoints`]) over the endpoints that can transfer data
+/// (non-zero max packet size), keeping what an earlier interface already
+/// supplied (bulk IN, bulk OUT, interrupt IN).
 fn find_endpoints<const I: usize, const E: usize>(
     config: &Configuration<I, E>,
     intf: u8,
     alt: u8,
     eps: &mut [Option<EndpointDescriptor>; 3],
 ) {
-    let mut found: [Option<EndpointDescriptor>; 3] = [None; 3];
-    for e in config.endpoints_of(intf, alt) {
-        let d = e.desc;
-        if d.maxp() == 0 {
-            continue;
-        }
-        let slot = match (d.kind(), d.is_in()) {
-            (TransferKind::Interrupt, true) => 2,
-            (TransferKind::Bulk, true) => 0,
-            (TransferKind::Bulk, false) => 1,
-            _ => continue,
-        };
-        if found[slot].is_none() {
-            found[slot] = Some(d);
-        }
-    }
-    for (have, new) in eps.iter_mut().zip(found) {
+    let found = usb::common_endpoints(
+        config
+            .endpoints_of(intf, alt)
+            .map(|e| &e.desc)
+            .filter(|d| d.maxp() != 0),
+    );
+    for (have, new) in eps
+        .iter_mut()
+        .zip([found.bulk_in, found.bulk_out, found.int_in])
+    {
         if have.is_none() {
             *have = new;
         }
@@ -160,23 +152,28 @@ fn find_endpoints<const I: usize, const E: usize>(
 }
 
 /// What to do after a data transfer completes (usbnet's `rx_complete`,
-/// `tx_complete`, `intr_complete` error handling).
-///
-/// A host that halts an endpoint on any error (xHCI without soft retry,
-/// as `pure-usb`'s glue runs it) also needs [`Ncm::reset_endpoint`]
-/// before a resubmit after an error; Linux's HCDs do that themselves.
+/// `tx_complete`, `intr_complete` error handling), under `usb`'s
+/// halt-on-error rule: a stall, transaction error or babble leaves the
+/// endpoint halted on the host, and the owner of the endpoint (this
+/// driver's caller) clears it before the queued transfers run again.
+/// [`Ncm::recover`] does what each variant asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum After {
-    /// Use the data (if any) and queue the buffer again (success;
-    /// `-EOVERFLOW` and other errors are counted and resubmitted).
+    /// Use the data (if any) and queue the buffer again (success, and
+    /// errors that do not halt the endpoint: counted and resubmitted).
     Resubmit,
-    /// The endpoint stalled: run [`Ncm::clear_halt`] before resubmitting
+    /// The endpoint stalled: [`Ncm::clear_halt`] before resubmitting
     /// (`EVENT_RX_HALT` / `EVENT_TX_HALT`).
     ClearHalt,
-    /// A bus error (`-EPROTO`, `-ETIME`, `-EILSEQ`): count it and resubmit
-    /// after [`Timeouts::throttle`](crate::Timeouts::throttle)
-    /// ("rx throttle", `THROTTLE_JIFFIES`).
+    /// A bus error (`-EPROTO`, `-ETIME`, `-EILSEQ`): count it, wait
+    /// [`Timeouts::throttle`](crate::Timeouts::throttle) ("rx throttle",
+    /// `THROTTLE_JIFFIES`), [`Ncm::reset_endpoint`] (the host halted it)
+    /// and resubmit.
     Throttle,
+    /// Babble (`-EOVERFLOW`): counted and resubmitted at once, as in
+    /// Linux, after [`Ncm::reset_endpoint`] (the host halted it; the
+    /// device did not).
+    ResetEndpoint,
     /// Cancelled, unplugged or the host is gone: stop.
     Stop,
 }
@@ -189,6 +186,7 @@ impl After {
         match status {
             Err(TransferError::Stall) => Self::ClearHalt,
             Err(TransferError::TransactionError | TransferError::Timeout(_)) => Self::Throttle,
+            Err(TransferError::Babble) => Self::ResetEndpoint,
             Err(
                 TransferError::Cancelled
                 | TransferError::Disconnected
@@ -221,7 +219,7 @@ pub struct Ncm {
     /// The MAC address from `iMACAddress`.
     pub mac: [u8; 6],
     /// The GET_NTB_PARAMETERS reply.
-    pub params: NtbParameters,
+    pub ntb: NtbParameters,
     /// `bmNetworkCapabilities`.
     pub capabilities: u8,
     /// The NTB format in use.
@@ -246,21 +244,29 @@ pub struct Ncm {
     pub max_mtu: u32,
     /// `ctx->filtering_supported`.
     pub filtering_supported: bool,
-    /// The table's `driver_info`.
+    /// The table's `driver_info` (for display; code reads [`Ncm::params`]).
     pub info: DriverInfo,
-    /// `ctx->drvflags`.
+    /// `ctx->drvflags` (for display; code reads [`Ncm::params`]).
     pub flags: NcmFlags,
+    /// What `info` and `flags` select, resolved at bind.
+    pub params: Params,
 }
 
 impl Ncm {
     /// `cdc_ncm_bind_common` from claiming the data interface to the end
-    /// of `cdc_ncm_setup`. `dev` must be configured with `config`, whose
-    /// blob `binding` was probed from; `alts` is the caller's record of
-    /// each interface's altsetting (see [`enumerate::set_interface`]).
+    /// of `cdc_ncm_setup`. `dev` must be configured with `config`, which
+    /// `binding` was detected in; `alts` is the caller's record of each
+    /// interface's altsetting (see [`enumerate::set_interface`]).
     /// `scratch` carries the control data stages (at least 28 bytes; a
     /// MAC string needs 26).
     #[allow(clippy::too_many_arguments)]
-    pub async fn bind<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, const E: usize>(
+    pub async fn bind<
+        HC: HostController,
+        H: Sleep + Barrier + Diag,
+        D: DmaBuffer,
+        const I: usize,
+        const E: usize,
+    >(
         host: &mut HC,
         hal: &H,
         cfg: &Config,
@@ -278,24 +284,26 @@ impl Ncm {
             .into());
         }
         let lim = &cfg.limits;
+        let params = cfg.params();
         let data = binding.data;
         let control = binding.control;
         let setif = async |host: &mut HC, alts: &mut [u8; 32], alt: u8| {
             enumerate::set_interface(host, hal, &cfg.usb, dev, config, alts, data, alt)
                 .await
-                .map_err(|e| Error::from_usb(Wait::SetInterface, e))
+                .map_err(|e| Wait::SetInterface.usb(e))
         };
 
         // "Reset data interface ... Toggle the altsetting to force a reset."
-        if !cfg.flags.contains(NcmFlags::AVOID_ALTSETTING_TOGGLE)
-            && let Err(e) = setif(host, alts, DATA_ALTSETTING_NCM).await
-            && e.is_gone()
-        {
-            return Err(e);
+        if params.toggle_altsetting {
+            match setif(host, alts, DATA_ALTSETTING_NCM).await {
+                Err(e) if e.is_gone() => return Err(e),
+                // linux: cdc_ncm_bind_common() ignores the toggle's result.
+                r => hw::ignore(hal, Wait::SetInterface, r),
+            }
         }
-        setif(host, alts, 0).await.inspect_err(|e| {
-            log!(hal, Debug, "usb-ncm: set interface failed: {e}");
-        })?;
+        setif(host, alts, 0)
+            .await
+            .inspect_err(|e| log!(hal, Debug, "set interface failed: {e}"))?;
 
         // cdc_ncm_init.
         scratch.zero(0, NtbParameters::SIZE);
@@ -316,16 +324,12 @@ impl Ncm {
             usb::Wait::ClassRequest,
         )
         .await
-        .map_err(|e| {
-            log!(hal, Error, "usb-ncm: failed GET_NTB_PARAMETERS");
-            Error::from_usb(Wait::NtbParameters, e)
-        })?;
+        .map_err(|e| Wait::NtbParameters.usb(e))?;
         scratch.sync_for_cpu(0, NtbParameters::SIZE);
-        let params = NtbParameters::parse_prefix(&DmaBytes(&*scratch), n as usize);
+        let ntb = NtbParameters::parse_prefix(&DmaBytes(&*scratch), n as usize);
         let caps = binding.func.capabilities;
 
         if caps & ncap::CRC_MODE != 0 {
-            log!(hal, Debug, "usb-ncm: Setting CRC mode off");
             let r = Self::write_cmd(
                 host,
                 hal,
@@ -340,27 +344,22 @@ impl Ncm {
             .await;
             match r {
                 Err(e) if e.is_gone() => return Err(e),
-                Err(_) => log!(hal, Error, "usb-ncm: SET_CRC_MODE failed"),
-                Ok(()) => {}
+                // linux: cdc_ncm_init() logs "SET_CRC_MODE failed" and goes on.
+                r => hw::ignore(hal, Wait::CrcMode, r),
             }
         }
 
         // "use ndp16 by default"; SET_NTB_FORMAT only when both are on offer.
         let mut format = NtbFormat::Ntb16;
-        if params.supports_ntb32() {
-            let want = if cfg.flags.contains(NcmFlags::PREFER_NTB32) {
-                NtbFormat::Ntb32
-            } else {
-                NtbFormat::Ntb16
-            };
-            format = want;
+        if ntb.supports_ntb32() {
+            format = params.preferred_format;
             let r = Self::write_cmd(
                 host,
                 hal,
                 cfg,
                 dev,
                 request::SET_NTB_FORMAT,
-                want.request_value(),
+                format.request_value(),
                 control,
                 None,
                 Wait::NtbFormat,
@@ -368,25 +367,25 @@ impl Ncm {
             .await;
             match r {
                 Err(e) if e.is_gone() => return Err(e),
-                Err(_) => {
+                Err(e) => {
                     format = NtbFormat::Ntb16;
-                    log!(hal, Error, "usb-ncm: SET_NTB_FORMAT failed");
+                    log!(hal, Error, "SET_NTB_FORMAT failed: {e}");
                 }
                 Ok(()) => {}
             }
         }
-        let tx_max_datagrams = negotiate::tx_max_datagrams(lim, params.ntb_out_max_datagrams);
+        let tx_max_datagrams = negotiate::tx_max_datagrams(lim, ntb.ntb_out_max_datagrams);
         let max_ndp_size = negotiate::max_ndp_size(format, tx_max_datagrams);
         log!(
             hal,
             Debug,
-            "usb-ncm: dwNtbInMaxSize={} dwNtbOutMaxSize={} wNdpOutPayloadRemainder={} wNdpOutDivisor={} wNdpOutAlignment={} wNtbOutMaxDatagrams={} flags={:#x}",
-            params.ntb_in_max_size,
-            params.ntb_out_max_size,
-            params.ndp_out_payload_remainder,
-            params.ndp_out_divisor,
-            params.ndp_out_alignment,
-            params.ntb_out_max_datagrams,
+            "dwNtbInMaxSize={} dwNtbOutMaxSize={} wNdpOutPayloadRemainder={} wNdpOutDivisor={} wNdpOutAlignment={} wNtbOutMaxDatagrams={} flags={:#x}",
+            ntb.ntb_in_max_size,
+            ntb.ntb_out_max_size,
+            ntb.ndp_out_payload_remainder,
+            ntb.ndp_out_divisor,
+            ntb.ndp_out_alignment,
+            ntb.ntb_out_max_datagrams,
             caps
         );
 
@@ -394,28 +393,28 @@ impl Ncm {
         hal.sleep(cfg.timeouts.init_settle).await;
         setif(host, alts, DATA_ALTSETTING_NCM)
             .await
-            .inspect_err(|e| log!(hal, Debug, "usb-ncm: set interface failed: {e}"))?;
+            .inspect_err(|e| log!(hal, Debug, "set interface failed: {e}"))?;
 
         // cdc_ncm_find_endpoints(data) then (control).
         let mut eps = [None; 3];
         find_endpoints(config, data, DATA_ALTSETTING_NCM, &mut eps);
         find_endpoints(config, control, 0, &mut eps);
         let [Some(bulk_in), Some(bulk_out), status] = eps else {
-            log!(hal, Debug, "usb-ncm: failed to collect endpoints");
+            log!(hal, Debug, "failed to collect endpoints");
             return Err(Bind::MissingEndpoints.into());
         };
-        if status.is_none() && cfg.info.flags.contains(InfoFlags::LINK_INTR) {
-            log!(hal, Debug, "usb-ncm: failed to collect endpoints");
+        if status.is_none() && params.link_intr {
+            log!(hal, Debug, "failed to collect endpoints");
             return Err(Bind::MissingEndpoints.into());
         }
 
         let mac = Self::mac_address(host, hal, cfg, dev, scratch, binding.ether.mac_string)
             .await
-            .inspect_err(|_| log!(hal, Error, "usb-ncm: failed to get mac address"))?;
+            .inspect_err(|_| log!(hal, Error, "failed to get mac address"))?;
         log!(
             hal,
             Info,
-            "usb-ncm: MAC-Address: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            "MAC-Address: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             mac[0],
             mac[1],
             mac[2],
@@ -433,17 +432,17 @@ impl Ncm {
             bulk_out,
             status,
             mac,
-            params,
+            ntb,
             capabilities: caps,
             format,
-            rx_max: params.ntb_in_max_size,
-            tx_max: params.ntb_out_max_size,
+            rx_max: ntb.ntb_in_max_size,
+            tx_max: ntb.ntb_out_max_size,
             tx_max_datagrams,
             max_ndp_size,
             alignment: TxAlignment {
-                ndp_modulus: params.ndp_out_alignment,
-                modulus: params.ndp_out_divisor,
-                remainder: params.ndp_out_payload_remainder,
+                ndp_modulus: ntb.ndp_out_alignment,
+                modulus: ntb.ndp_out_divisor,
+                remainder: ntb.ndp_out_payload_remainder,
             },
             min_tx_pkt: 0,
             // Not yet set when cdc_ncm_setup first clamps tx_max.
@@ -453,10 +452,11 @@ impl Ncm {
             filtering_supported: caps & ncap::ETH_FILTER != 0,
             info: cfg.info,
             flags: cfg.flags,
+            params,
         };
 
         // cdc_ncm_setup.
-        let (def_rx, def_tx) = negotiate::default_sizes(lim, &params);
+        let (def_rx, def_tx) = negotiate::default_sizes(lim, &ntb);
         ncm.update_rxtx_max(
             host,
             hal,
@@ -469,18 +469,18 @@ impl Ncm {
         .await?;
         ncm.alignment = negotiate::fix_modulus(
             lim,
-            params.ndp_out_alignment,
-            params.ndp_out_divisor,
-            params.ndp_out_payload_remainder,
+            ntb.ndp_out_alignment,
+            ntb.ndp_out_divisor,
+            ntb.ndp_out_payload_remainder,
             ncm.tx_max,
         );
         ncm.set_dgram_size(host, hal, cfg, dev, scratch, max_dgram)
             .await?;
-        if cfg.flags.contains(NcmFlags::NDP_TO_END) {
+        if params.ndp_to_end {
             log!(
                 hal,
                 Info,
-                "usb-ncm: NDP will be placed at end of frame for this device."
+                "NDP will be placed at end of frame for this device."
             );
         }
         Ok(ncm)
@@ -489,7 +489,7 @@ impl Ncm {
     /// `usbnet_write_cmd` of a class request to the communication
     /// interface, with an optional OUT data stage already in place.
     #[allow(clippy::too_many_arguments)]
-    async fn write_cmd<HC: HostController, H: Hal>(
+    async fn write_cmd<HC: HostController, H: Sleep + Barrier + Diag>(
         host: &mut HC,
         hal: &H,
         cfg: &Config,
@@ -513,13 +513,13 @@ impl Ncm {
         )
         .await
         .map(|_| ())
-        .map_err(|e| Error::from_usb(what, e))
+        .map_err(|e| what.usb(e))
     }
 
     /// `usbnet_get_ethernet_addr`: read string `index` as at most 12
     /// characters (`usb_string` into a 13-byte buffer) and require exactly
     /// 12 hex digits.
-    async fn mac_address<HC: HostController, H: Hal, D: DmaBuffer>(
+    async fn mac_address<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         host: &mut HC,
         hal: &H,
         cfg: &Config,
@@ -529,9 +529,9 @@ impl Ncm {
     ) -> Result<[u8; 6]> {
         let n = match enumerate::get_string(host, hal, &cfg.usb, dev, scratch, index).await {
             Ok(n) => n,
-            Err(e) if e.is_gone() => return Err(Error::from_usb(Wait::MacAddress, e)),
+            Err(e) if usb::ErrorExt::is_gone(&e) => return Err(Wait::MacAddress.usb(e)),
             Err(e) => {
-                log!(hal, Debug, "usb-ncm: bad MAC string {index} fetch, {e}");
+                log!(hal, Debug, "bad MAC string {index} fetch, {e}");
                 return Err(Bind::BadMacAddress.into());
             }
         };
@@ -542,10 +542,10 @@ impl Ncm {
         let mut text = [0u8; 12];
         let got = StringDescriptor::new(&raw[..n]).map_or(0, |s| s.copy_utf8(&mut text));
         if got != 12 {
-            log!(hal, Debug, "usb-ncm: bad MAC string {index} fetch, {got}");
+            log!(hal, Debug, "bad MAC string {index} fetch, {got}");
             return Err(Bind::BadMacAddress.into());
         }
-        parse_mac(&text).ok_or(Error::Bind(Bind::BadMacAddress))
+        parse_mac(&text).ok_or(Error::from(Bind::BadMacAddress))
     }
 
     /// `cdc_ncm_update_rxtx_max`: clamp and set the rx and tx NTB sizes,
@@ -553,7 +553,7 @@ impl Ncm {
     /// failure keeps the old size, as Linux does). Rebuild the
     /// [`TxAggregator`] and [`RxParser`] afterwards.
     #[allow(clippy::too_many_arguments)]
-    pub async fn update_rxtx_max<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn update_rxtx_max<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -564,9 +564,9 @@ impl Ncm {
         new_tx: u32,
     ) -> Result<()> {
         let lim = &cfg.limits;
-        let val = negotiate::check_rx_max(lim, self.params.ntb_in_max_size, new_rx);
+        let val = negotiate::check_rx_max(lim, self.ntb.ntb_in_max_size, new_rx);
         if val != self.rx_max {
-            log!(hal, Info, "usb-ncm: setting rx_max = {val}");
+            log!(hal, Info, "setting rx_max = {val}");
             scratch.write_u32_le(0, val);
             scratch.sync_for_device(0, 4);
             let r = Self::write_cmd(
@@ -584,7 +584,9 @@ impl Ncm {
             match r {
                 Ok(()) => self.rx_max = val,
                 Err(e) if e.is_gone() => return Err(e),
-                Err(_) => log!(hal, Debug, "usb-ncm: Setting NTB Input Size failed"),
+                // linux: cdc_ncm_update_rxtx_max() keeps the old size
+                // ("Setting NTB Input Size failed").
+                r => hw::ignore(hal, Wait::NtbInputSize, r),
             }
         }
         let val = negotiate::check_tx_max(
@@ -592,24 +594,24 @@ impl Ncm {
             self.format,
             self.max_datagram_size,
             self.max_ndp_size,
-            self.params.ntb_out_max_size,
+            self.ntb.ntb_out_max_size,
             new_tx,
         );
         if val != self.tx_max {
-            log!(hal, Info, "usb-ncm: setting tx_max = {val}");
+            log!(hal, Info, "setting tx_max = {val}");
         }
         let mp = self.bulk_out.maxp();
-        self.tx_max = negotiate::tx_max_with_pad(val, self.params.ntb_out_max_size, mp);
+        self.tx_max = negotiate::tx_max_with_pad(val, self.ntb.ntb_out_max_size, mp);
         self.min_tx_pkt = negotiate::min_tx_pkt(lim, self.tx_max, mp);
         Ok(())
     }
 
     /// `cdc_ncm_set_dgram_size`: clamp `new_size` to [1514, 8192]; when the
     /// function has GET/SET_MAX_DATAGRAM_SIZE, read the device's value and
-    /// write ours if it differs (failures are logged, as in Linux); cap
+    /// write ours if it differs (failures are ignored, as in Linux); cap
     /// the MTU at the datagram size less the Ethernet header.
     #[allow(clippy::too_many_arguments)]
-    pub async fn set_dgram_size<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn set_dgram_size<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -632,9 +634,10 @@ impl Ncm {
                 cfg.timeouts.ctrl_get,
                 usb::Wait::ClassRequest,
             )
-            .await;
+            .await
+            .map_err(|e| Wait::MaxDatagramSize.usb(e));
             match r {
-                Err(e) if e.is_gone() => return Err(Error::from_usb(Wait::MaxDatagramSize, e)),
+                Err(e) if e.is_gone() => return Err(e),
                 Ok(2) => {
                     scratch.sync_for_cpu(0, 2);
                     let cur = u32::from(scratch.read_u16_le(0));
@@ -655,14 +658,14 @@ impl Ncm {
                         .await;
                         match r {
                             Err(e) if e.is_gone() => return Err(e),
-                            Err(_) => {
-                                log!(hal, Debug, "usb-ncm: SET_MAX_DATAGRAM_SIZE failed");
-                            }
-                            Ok(()) => {}
+                            // linux: cdc_ncm_set_dgram_size() logs
+                            // "SET_MAX_DATAGRAM_SIZE failed" and goes on.
+                            r => hw::ignore(hal, Wait::MaxDatagramSize, r),
                         }
                     }
                 }
-                _ => log!(hal, Debug, "usb-ncm: GET_MAX_DATAGRAM_SIZE failed"),
+                // linux: "GET_MAX_DATAGRAM_SIZE failed" (a short reply too).
+                r => hw::ignore(hal, Wait::MaxDatagramSize, r.map(drop)),
             }
         }
         self.mtu = self
@@ -674,7 +677,7 @@ impl Ncm {
     /// `cdc_ncm_change_mtu`: set the MTU and renegotiate the datagram size.
     /// An MTU above `max_mtu` is refused (the net core's check).
     #[allow(clippy::too_many_arguments)]
-    pub async fn change_mtu<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn change_mtu<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -684,7 +687,7 @@ impl Ncm {
         new_mtu: u32,
     ) -> Result<()> {
         if new_mtu > self.max_mtu {
-            return Err(Invalid::Params.into());
+            return Err(Invalid::Mtu(new_mtu).into());
         }
         self.mtu = new_mtu;
         self.set_dgram_size(host, hal, cfg, dev, scratch, new_mtu + ETH_HLEN)
@@ -711,7 +714,7 @@ impl Ncm {
     /// send SET_ETHERNET_PACKET_FILTER(`filter`) when the table's policy
     /// and the function's capabilities say so. Returns whether it was
     /// sent; the device's answer is ignored, as in Linux.
-    pub async fn set_packet_filter<HC: HostController, H: Hal>(
+    pub async fn set_packet_filter<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -719,7 +722,7 @@ impl Ncm {
         dev: &Device,
         filter: u16,
     ) -> Result<bool> {
-        if self.info.filter == FilterPolicy::IfSupported && !self.filtering_supported {
+        if self.params.filter == FilterPolicy::IfSupported && !self.filtering_supported {
             return Ok(false);
         }
         let r = Self::write_cmd(
@@ -736,11 +739,11 @@ impl Ncm {
         .await;
         match r {
             Err(e) if e.is_gone() => Err(e),
-            Err(e) => {
-                log!(hal, Debug, "usb-ncm: packet filter: {e}");
+            r => {
+                // linux: usbnet_cdc_update_filter() ignores the result.
+                hw::ignore(hal, Wait::PacketFilter, r);
                 Ok(true)
             }
-            Ok(()) => Ok(true),
         }
     }
 
@@ -757,8 +760,8 @@ impl Ncm {
             max_ndp_size: self.max_ndp_size,
             min_tx_pkt: self.min_tx_pkt,
             maxpacket: self.bulk_out.maxp(),
-            ndp_to_end: self.flags.contains(NcmFlags::NDP_TO_END),
-            send_zlp: self.info.flags.contains(InfoFlags::SEND_ZLP),
+            ndp_to_end: self.params.ndp_to_end,
+            send_zlp: self.params.zero_packet,
         }
     }
     /// A transmit aggregator for the negotiated parameters.
@@ -775,7 +778,7 @@ impl Ncm {
     #[must_use]
     pub const fn link_state(&self) -> LinkState {
         let mut l = LinkState::new();
-        if !self.info.flags.contains(InfoFlags::LINK_INTR) {
+        if !self.params.link_intr {
             l.set_carrier(true);
         }
         l
@@ -784,32 +787,29 @@ impl Ncm {
     /// Queue a receive transfer of up to `rx_max` bytes into `buf`
     /// (`rx_submit` with `rx_urb_size = rx_max`). Sync; never waits.
     #[inline]
-    pub fn submit_rx<HC: HostController, H: Hal>(
+    pub fn submit_rx<HC: HostController, B: Barrier>(
         &self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         dev: &Device,
         buf: Segment,
         token: u32,
     ) -> core::result::Result<(), TransferError> {
+        let data = Segment::new(buf.addr, buf.len.min(self.rx_max));
         host.submit(
             hal,
             dev.handle,
-            Transfer {
-                endpoint: self.bulk_in.address,
-                data: Segment::new(buf.addr, buf.len.min(self.rx_max)),
-                token,
-            },
+            Transfer::new(self.bulk_in.address, data, token),
         )
     }
 
     /// Queue a read of the notification endpoint (`init_status`: one
     /// max-packet transfer). Sync; never waits.
     #[inline]
-    pub fn submit_status<HC: HostController, H: Hal>(
+    pub fn submit_status<HC: HostController, B: Barrier>(
         &self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         dev: &Device,
         buf: Segment,
         token: u32,
@@ -817,52 +817,38 @@ impl Ncm {
         let Some(ep) = self.status else {
             return Err(TransferError::Unsupported);
         };
-        host.submit(
-            hal,
-            dev.handle,
-            Transfer {
-                endpoint: ep.address,
-                data: Segment::new(buf.addr, buf.len.min(u32::from(ep.maxp()))),
-                token,
-            },
-        )
+        let data = Segment::new(buf.addr, buf.len.min(u32::from(ep.maxp())));
+        host.submit(hal, dev.handle, Transfer::new(ep.address, data, token))
     }
 
-    /// Hand a finished NTB to the bulk OUT endpoint, fenced, followed by
-    /// a zero-length transfer when [`Ntb::zlp`] says so (both complete
-    /// with `token`). Sync; never waits.
+    /// Hand a finished NTB to the bulk OUT endpoint, fenced, with
+    /// `URB_ZERO_PACKET` ([`TransferFlags::ZERO_PACKET`]) when [`Ntb::zlp`]
+    /// says so (usbnet's `FLAG_SEND_ZLP` handling: the host ends the
+    /// transfer with a zero-length packet; one completion). Sync; never
+    /// waits.
     #[inline]
-    pub fn transmit<HC: HostController, H: Hal>(
+    pub fn transmit<HC: HostController, B: Barrier>(
         &self,
         host: &mut HC,
-        hal: &H,
+        hal: &B,
         dev: &Device,
         ntb: &Ntb,
         token: u32,
     ) -> core::result::Result<(), TransferError> {
         hal.fence(Fence::DmaWrite);
-        let x = Transfer {
-            endpoint: self.bulk_out.address,
-            data: ntb.segment,
-            token,
+        let flags = if ntb.zlp {
+            TransferFlags::ZERO_PACKET
+        } else {
+            TransferFlags::NONE
         };
-        host.submit(hal, dev.handle, x)?;
-        if ntb.zlp {
-            host.submit(
-                hal,
-                dev.handle,
-                Transfer {
-                    data: Segment::new(ntb.segment.addr, 0),
-                    ..x
-                },
-            )?;
-        }
-        Ok(())
+        let x = Transfer::new(self.bulk_out.address, ntb.segment, token).with_flags(flags);
+        host.submit(hal, dev.handle, x)
     }
 
     /// Recover a halted endpoint (usbnet's `EVENT_RX_HALT`/`EVENT_TX_HALT`
-    /// → `usb_clear_halt`).
-    pub async fn clear_halt<HC: HostController, H: Hal>(
+    /// → `unlink_urbs` + `usb_clear_halt`): cancel what is queued on it,
+    /// then CLEAR_FEATURE(ENDPOINT_HALT) and the host-side reset.
+    pub async fn clear_halt<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -872,16 +858,17 @@ impl Ncm {
     ) -> Result<()> {
         host.cancel(hal, dev.handle, endpoint, cfg.timeouts.cancel)
             .await
-            .map_err(|e| Error::transfer(Wait::Cancel, e))?;
+            .map_err(|e| Wait::Cancel.transfer(e))?;
         enumerate::clear_halt(host, hal, &cfg.usb, dev, endpoint)
             .await
-            .map_err(|e| Error::from_usb(Wait::ClearHalt, e))
+            .map_err(|e| Wait::ClearHalt.usb(e))
     }
 
     /// Reset `endpoint` on the host only (no request to the device) after
-    /// a non-stall error halted it there: what Linux's HCDs do on their
-    /// own before usbnet resubmits.
-    pub async fn reset_endpoint<HC: HostController, H: Hal>(
+    /// a transaction error or babble halted it there (`usb`'s halt-on-error
+    /// rule; Linux's HCDs do this on their own before usbnet resubmits).
+    /// The transfers queued behind the failed one resume.
+    pub async fn reset_endpoint<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -891,12 +878,36 @@ impl Ncm {
     ) -> Result<()> {
         host.reset_endpoint(hal, dev.handle, endpoint, cfg.timeouts.cancel)
             .await
-            .map_err(|e| Error::transfer(Wait::ClearHalt, e))
+            .map_err(|e| Wait::ResetEndpoint.transfer(e))
+    }
+
+    /// Do what `after` asks for `endpoint` before the caller resubmits:
+    /// [`clear_halt`](Self::clear_halt) after a stall, the throttle pause
+    /// and [`reset_endpoint`](Self::reset_endpoint) after a bus error, the
+    /// reset alone after babble, nothing otherwise.
+    pub async fn recover<HC: HostController, H: Sleep + Barrier + Diag>(
+        &self,
+        host: &mut HC,
+        hal: &H,
+        cfg: &Config,
+        dev: &Device,
+        endpoint: u8,
+        after: After,
+    ) -> Result<()> {
+        match after {
+            After::Resubmit | After::Stop => Ok(()),
+            After::ClearHalt => self.clear_halt(host, hal, cfg, dev, endpoint).await,
+            After::Throttle => {
+                hal.sleep(cfg.timeouts.throttle).await;
+                self.reset_endpoint(host, hal, cfg, dev, endpoint).await
+            }
+            After::ResetEndpoint => self.reset_endpoint(host, hal, cfg, dev, endpoint).await,
+        }
     }
 
     /// Stop the data path (`usbnet_stop` → `usbnet_terminate_urbs`):
     /// cancel every queued transfer on the three endpoints.
-    pub async fn stop<HC: HostController, H: Hal>(
+    pub async fn stop<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -914,14 +925,19 @@ impl Ncm {
         {
             host.cancel(hal, dev.handle, ep, cfg.timeouts.cancel)
                 .await
-                .map_err(|e| Error::transfer(Wait::Cancel, e))?;
+                .map_err(|e| Wait::Cancel.transfer(e))?;
         }
         Ok(())
     }
 
     /// `cdc_ncm_unbind`: stop, then release the data interface, which
     /// returns it to altsetting 0 (`usb_driver_release_interface`).
-    pub async fn unbind<HC: HostController, H: Hal, const I: usize, const E: usize>(
+    pub async fn unbind<
+        HC: HostController,
+        H: Sleep + Barrier + Diag,
+        const I: usize,
+        const E: usize,
+    >(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -933,7 +949,7 @@ impl Ncm {
         self.stop(host, hal, cfg, dev).await?;
         enumerate::set_interface(host, hal, &cfg.usb, dev, config, alts, self.data, 0)
             .await
-            .map_err(|e| Error::from_usb(Wait::SetInterface, e))?;
+            .map_err(|e| Wait::SetInterface.usb(e))?;
         self.data_alt = 0;
         Ok(())
     }

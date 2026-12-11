@@ -1,43 +1,50 @@
 //! Configuration shared by every part of the GIC: the quirk set, the EOI
 //! mode, the priority mask, the bounds on Linux's register polls.
 
-use core::time::Duration;
-
-use hw::Mmio;
+use hw::time::{s, us};
+use hw::{Bound, Mmio};
 
 use crate::quirks::{Firmware, GICV2_QUIRKS, GICV3_QUIRKS, Quirks, quirks_for};
 use crate::regs::{gicc, gicd};
 use crate::wire::prio::DEFAULT_PMR_VALUE;
 
-/// Every bounded wait the control path performs. A bound `x` is polled
-/// every `x_poll`.
+/// Every bounded wait the control path performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// `GICD_CTLR.RWP`/`GICR_CTLR.RWP` to clear (`gic_do_wait_for_rwp`:
-    /// `readl_relaxed_poll_timeout_atomic(.., 1, USEC_PER_SEC)`).
-    pub rwp: Duration,
-    /// Poll interval for the above (1 µs).
-    pub rwp_poll: Duration,
+    /// `readl_relaxed_poll_timeout_atomic(.., 1, USEC_PER_SEC)`): 1 s,
+    /// polled every 1 µs.
+    pub rwp: Bound,
     /// `GICR_WAKER.ChildrenAsleep` to follow `ProcessorSleep`
     /// (`gic_enable_redist`: 1 s, polled every 1 µs).
-    pub waker: Duration,
-    /// Poll interval for the above.
-    pub waker_poll: Duration,
+    pub waker: Bound,
 }
 
 impl Timeouts {
     /// The Linux-derived values.
     pub const LINUX: Self = Self {
-        rwp: Duration::from_secs(1),
-        rwp_poll: Duration::from_micros(1),
-        waker: Duration::from_secs(1),
-        waker_poll: Duration::from_micros(1),
+        rwp: Bound::new(s(1), us(1)),
+        waker: Bound::new(s(1), us(1)),
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
+/// A distributor or redistributor write whose effect the GIC applies
+/// asynchronously: until `GICD_CTLR.RWP`/`GICR_CTLR.RWP` clears, the
+/// interrupt may still be forwarded. Returned by the sync `mask_nowait`
+/// (callable from any context: `&self`, no `hal`); hand it to the same
+/// frame's `wait_rwp` where the caller needs the mask to have taken effect
+/// (Linux `gic_mask_irq` waits at once). Dropping it is allowed: the
+/// write still happens, only the confirmation is skipped.
+#[must_use = "the mask has taken effect only once wait_rwp returns"]
+#[derive(Debug, PartialEq, Eq)]
+pub struct RwpPending {
+    _private: (),
+}
+
+impl RwpPending {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
     }
 }
 
@@ -107,7 +114,7 @@ mod tests {
         assert_eq!(c.quirks, Quirks::NONE);
         assert!(!c.split_eoi);
         assert_eq!(c.pmr, 0xf0);
-        assert_eq!(c.timeouts, Timeouts::default());
+        assert_eq!(c.timeouts, Timeouts::LINUX);
         let m = ArrayMmio::<4>::new();
         m.set_word(8, 0xa000_034c);
         let c = Config::for_regs(&m, &Firmware::default(), true);

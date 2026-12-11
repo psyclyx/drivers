@@ -21,8 +21,10 @@
 //! `MULTI_MSI`, `43BIT_ONLY`, `NO_SUSPEND`, `SUSPEND_PHYS`, `MV_PATA` are
 //! for the caller's interrupt, DMA-mask and power code.
 
-use hw::flags;
-pub use hw::pci::PciId;
+use hw::{Bits, Field, flags};
+
+use crate::regs::{Cap, Cap2};
+pub use hw::pci::{PciId, PciKey};
 
 flags! {
     /// HBA quirks, bit-compatible with Linux `AHCI_HFLAG_*`
@@ -81,6 +83,63 @@ flags! {
         /// Force ATAPI to DMA (`ATA_QUIRK_ATAPI_MOD16_DMA`).
         ATAPI_DMA_QUIRK = 29, "AHCI_HFLAG_ATAPI_DMA_QUIRK";
     }
+}
+
+/// Which capability register a [`CAP_MASKS`] row edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapReg {
+    /// `HOST_CAP`.
+    Cap,
+    /// `HOST_CAP2`.
+    Cap2,
+}
+
+/// What a [`CAP_MASKS`] row does to its field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mask {
+    /// The HBA claims it but cannot do it: clear the bit.
+    Clear,
+    /// The HBA can do it but does not say so: set the bit.
+    Set,
+}
+
+/// `ahci_save_initial_config()`'s capability fixups as a table, in Linux's
+/// order (later rows win: `YES_FBS` and `NO_FBS` together clear `FBSS`).
+/// A row applies when its quirk is in the set.
+pub const CAP_MASKS: &[(Quirks, CapReg, Field<u32>, Mask)] = &[
+    // "some chips have errata preventing 64bit use"
+    (Quirks::BIT32_ONLY, CapReg::Cap, Cap::S64A, Mask::Clear),
+    (Quirks::NO_NCQ, CapReg::Cap, Cap::SNCQ, Mask::Clear),
+    (Quirks::YES_NCQ, CapReg::Cap, Cap::SNCQ, Mask::Set),
+    (Quirks::NO_PMP, CapReg::Cap, Cap::SPM, Mask::Clear),
+    (Quirks::NO_SNTF, CapReg::Cap, Cap::SSNTF, Mask::Clear),
+    (Quirks::NO_DEVSLP, CapReg::Cap2, Cap2::SDS, Mask::Clear),
+    (Quirks::NO_DEVSLP, CapReg::Cap2, Cap2::SADM, Mask::Clear),
+    (Quirks::YES_FBS, CapReg::Cap, Cap::FBSS, Mask::Set),
+    (Quirks::NO_FBS, CapReg::Cap, Cap::FBSS, Mask::Clear),
+    (Quirks::YES_ALPM, CapReg::Cap, Cap::SALP, Mask::Set),
+    (Quirks::NO_SXS, CapReg::Cap, Cap::SXS, Mask::Clear),
+];
+
+/// `CAP` and `CAP2` as the driver uses them: [`CAP_MASKS`] applied for
+/// `quirks`.
+#[must_use]
+pub fn mask_caps(cap: Cap, cap2: Cap2, quirks: Quirks) -> (Cap, Cap2) {
+    let (mut cap, mut cap2) = (cap.raw(), cap2.raw());
+    for &(q, reg, field, mask) in CAP_MASKS {
+        if !quirks.contains(q) {
+            continue;
+        }
+        let r = match reg {
+            CapReg::Cap => &mut cap,
+            CapReg::Cap2 => &mut cap2,
+        };
+        *r = match mask {
+            Mask::Clear => r.without(field),
+            Mask::Set => r.with(field, 1),
+        };
+    }
+    (Cap(cap), Cap2(cap2))
 }
 
 /// How a board's hardreset deviates from `ahci_hardreset()`.
@@ -216,31 +275,18 @@ pub mod board {
     };
 }
 
-/// PCI vendor ids in the table (`PCI_VENDOR_ID_*`).
+/// PCI vendor ids in the table (`PCI_VENDOR_ID_*`): `hw::pci::vendor`
+/// plus the few it does not name.
 pub mod vendor {
     #![allow(missing_docs)]
-    pub const INTEL: u16 = 0x8086;
+    pub use hw::pci::vendor::*;
     pub const AL: u16 = 0x10b9;
-    pub const JMICRON: u16 = 0x197b;
-    pub const ATI: u16 = 0x1002;
     pub const AMAZON_ANNAPURNA_LABS: u16 = 0x1c36;
-    pub const AMD: u16 = 0x1022;
-    pub const VIA: u16 = 0x1106;
-    pub const NVIDIA: u16 = 0x10de;
     pub const SI: u16 = 0x1039;
     pub const STMICRO: u16 = 0x104a;
-    pub const MARVELL: u16 = 0x11ab;
-    pub const MARVELL_EXT: u16 = 0x1b4b;
     pub const TTI: u16 = 0x1103;
     pub const PROMISE: u16 = 0x105a;
-    pub const ASMEDIA: u16 = 0x1b21;
-    pub const SAMSUNG: u16 = 0x144d;
-    pub const LOONGSON: u16 = 0x0014;
     pub const ENMOTUS: u16 = 0x1c44;
-    pub const HUAWEI: u16 = 0x19e5;
-    pub const CAVIUM: u16 = 0x177d;
-    /// `PCI_SUBVENDOR_ID_DELL`.
-    pub const DELL: u16 = 0x1028;
 }
 
 /// PCI class codes (`PCI_CLASS_STORAGE_*`), 24-bit base/sub/prog-if.
@@ -592,43 +638,6 @@ pub const PCI_ID_TABLE: &[PciQuirk] = rows! {
     LOONGSON 0x7a08 AHCI "Loongson";
 };
 
-/// What the caller read from configuration space, for the rows of
-/// `ahci_pci_tbl[]` that match on more than vendor/device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PciIdentity {
-    /// Vendor/device.
-    pub id: PciId,
-    /// 24-bit class code (base, sub-class, programming interface).
-    pub class: u32,
-    /// Subsystem vendor id.
-    pub subsystem_vendor: u16,
-    /// Subsystem device id.
-    pub subsystem_device: u16,
-    /// Revision id.
-    pub revision: u8,
-}
-
-impl Default for PciIdentity {
-    fn default() -> Self {
-        Self::from_id(PciId::new(0, 0))
-    }
-}
-
-impl PciIdentity {
-    /// An identity with only vendor/device known; class-matched rows
-    /// cannot match it.
-    #[must_use]
-    pub const fn from_id(id: PciId) -> Self {
-        Self {
-            id,
-            class: 0,
-            subsystem_vendor: 0,
-            subsystem_device: 0,
-            revision: 0,
-        }
-    }
-}
-
 /// The exact-id row for `id`, if any (`pci_match_id()`, first match wins).
 #[must_use]
 pub fn pci_row(id: PciId) -> Option<&'static PciQuirk> {
@@ -639,7 +648,7 @@ pub fn pci_row(id: PciId) -> Option<&'static PciQuirk> {
 /// including the class/subsystem rows, then the `ahci_init_one()` fixups
 /// that depend on the revision. `None` if Linux's table would not bind.
 #[must_use]
-pub fn board_for(pci: &PciIdentity) -> Option<Board> {
+pub fn board_for(pci: PciKey) -> Option<Board> {
     let base = pci_row(pci.id).map(|r| r.board).or_else(|| {
         // The table rows that are not exact ids, in table order.
         let is_ahci = pci.class == class::SATA_AHCI;
@@ -650,13 +659,13 @@ pub fn board_for(pci: &PciIdentity) -> Option<Board> {
         } else if pci.id.vendor == vendor::AMD && is_raid {
             // "AMD is using RAID class only for ahci controllers"
             Some(board::AHCI)
-        } else if pci.id.vendor == vendor::INTEL && pci.subsystem_vendor == vendor::DELL && is_raid
+        } else if pci.id.vendor == vendor::INTEL && pci.subsystem.vendor == vendor::DELL && is_raid
         {
             // Dell S140/S150
             Some(board::AHCI_PCS_QUIRK)
         } else if pci.id == PciId::new(vendor::MARVELL_EXT, 0x9178)
-            && pci.subsystem_vendor == vendor::MARVELL_EXT
-            && pci.subsystem_device == 0x9170
+            && pci.subsystem.vendor == vendor::MARVELL_EXT
+            && pci.subsystem.device == 0x9170
         {
             // 88se9170
             Some(board::AHCI_YES_FBS)
@@ -672,14 +681,14 @@ pub fn board_for(pci: &PciIdentity) -> Option<Board> {
 
 /// The revision-dependent adjustments in `ahci_init_one()`.
 #[must_use]
-pub fn revision_fixups(mut board: Board, pci: &PciIdentity) -> Board {
+pub fn revision_fixups(mut board: Board, pci: PciKey) -> Board {
     // "MCP65 revision A1 and A2 can't do MSI"
     if board.name == board::AHCI_MCP65.name
         && pci.id.vendor == vendor::NVIDIA
         && (0x044c..=0x045f).contains(&pci.id.device)
         && matches!(pci.revision, 0xa1 | 0xa2)
     {
-        board.quirks |= Quirks::NO_MSI;
+        board.quirks = board.quirks.with(Quirks::NO_MSI);
     }
     // "SB800 does NOT need the workaround to ignore SERR_INTERNAL"
     if board.name == board::AHCI_SB700.name && pci.revision >= 0x40 {
@@ -687,7 +696,7 @@ pub fn revision_fixups(mut board: Board, pci: &PciIdentity) -> Board {
     }
     // Huawei 0xa235 before revision 0x30 (arm64): no SXS.
     if pci.id == PciId::new(vendor::HUAWEI, 0xa235) && pci.revision < 0x30 {
-        board.quirks |= Quirks::NO_SXS;
+        board.quirks = board.quirks.with(Quirks::NO_SXS);
     }
     board
 }
@@ -1337,84 +1346,80 @@ mod tests {
 
     #[test]
     fn class_rows_and_fixups() {
-        let jm = PciIdentity {
+        let jm = PciKey {
             id: PciId::new(vendor::JMICRON, 0x2360),
             class: class::SATA_AHCI,
-            ..Default::default()
+            ..PciKey::new(PciId::new(0, 0))
         };
-        assert_eq!(board_for(&jm), Some(board::AHCI_IGN_IFERR));
-        let jm_ide = PciIdentity {
+        assert_eq!(board_for(jm), Some(board::AHCI_IGN_IFERR));
+        let jm_ide = PciKey {
             id: PciId::new(vendor::JMICRON, 0x2360),
             class: 0x01_018a,
-            ..Default::default()
+            ..PciKey::new(PciId::new(0, 0))
         };
-        assert_eq!(board_for(&jm_ide), None);
-        let amd_raid = PciIdentity {
+        assert_eq!(board_for(jm_ide), None);
+        let amd_raid = PciKey {
             id: PciId::new(vendor::AMD, 0x43eb),
             class: class::RAID,
-            ..Default::default()
+            ..PciKey::new(PciId::new(0, 0))
         };
-        assert_eq!(board_for(&amd_raid), Some(board::AHCI));
-        let dell = PciIdentity {
+        assert_eq!(board_for(amd_raid), Some(board::AHCI));
+        let dell = PciKey {
             id: PciId::new(vendor::INTEL, 0xbeef),
             class: class::RAID,
-            subsystem_vendor: vendor::DELL,
-            ..Default::default()
+            subsystem: PciId::new(vendor::DELL, 0),
+            ..PciKey::new(PciId::new(0, 0))
         };
-        assert_eq!(board_for(&dell), Some(board::AHCI_PCS_QUIRK));
-        let mv9170 = PciIdentity {
+        assert_eq!(board_for(dell), Some(board::AHCI_PCS_QUIRK));
+        let mv9170 = PciKey {
             id: PciId::new(vendor::MARVELL_EXT, 0x9178),
-            subsystem_vendor: vendor::MARVELL_EXT,
-            subsystem_device: 0x9170,
-            ..Default::default()
+            subsystem: PciId::new(vendor::MARVELL_EXT, 0x9170),
+            ..PciKey::new(PciId::new(0, 0))
         };
-        assert_eq!(board_for(&mv9170), Some(board::AHCI_YES_FBS));
-        let generic = PciIdentity {
+        assert_eq!(board_for(mv9170), Some(board::AHCI_YES_FBS));
+        let generic = PciKey {
             id: PciId::new(0x1af4, 0x1234),
             class: class::SATA_AHCI,
-            ..Default::default()
+            ..PciKey::new(PciId::new(0, 0))
         };
-        assert_eq!(board_for(&generic), Some(board::AHCI));
-        assert_eq!(
-            board_for(&PciIdentity::from_id(PciId::new(0x1af4, 0x1234))),
-            None
-        );
+        assert_eq!(board_for(generic), Some(board::AHCI));
+        assert_eq!(board_for(PciKey::new(PciId::new(0x1af4, 0x1234))), None);
         // MCP65 A1/A2 cannot do MSI.
-        let mcp = PciIdentity {
+        let mcp = PciKey {
             id: PciId::new(vendor::NVIDIA, 0x044c),
             revision: 0xa2,
-            ..Default::default()
+            ..PciKey::new(PciId::new(0, 0))
         };
-        assert!(board_for(&mcp).unwrap().quirks.contains(Quirks::NO_MSI));
-        let mcp_b = PciIdentity {
+        assert!(board_for(mcp).unwrap().quirks.contains(Quirks::NO_MSI));
+        let mcp_b = PciKey {
             revision: 0xb0,
             ..mcp
         };
-        assert!(!board_for(&mcp_b).unwrap().quirks.contains(Quirks::NO_MSI));
+        assert!(!board_for(mcp_b).unwrap().quirks.contains(Quirks::NO_MSI));
         // SB800 (rev >= 0x40) does not need IGN_SERR_INTERNAL.
-        let sb800 = PciIdentity {
+        let sb800 = PciKey {
             id: PciId::new(vendor::ATI, 0x4391),
             revision: 0x40,
-            ..Default::default()
+            ..PciKey::new(PciId::new(0, 0))
         };
         assert!(
-            !board_for(&sb800)
+            !board_for(sb800)
                 .unwrap()
                 .quirks
                 .contains(Quirks::IGN_SERR_INTERNAL)
         );
-        let sb700 = PciIdentity {
+        let sb700 = PciKey {
             revision: 0x3f,
             ..sb800
         };
         assert!(
-            board_for(&sb700)
+            board_for(sb700)
                 .unwrap()
                 .quirks
                 .contains(Quirks::IGN_SERR_INTERNAL)
         );
         // QEMU
-        let q = board_for(&PciIdentity::from_id(QEMU_ICH9)).unwrap();
+        let q = board_for(PciKey::new(QEMU_ICH9)).unwrap();
         assert_eq!(q.quirks, Quirks::INTEL_PCS_QUIRK);
         assert_eq!(intel_pcs::fixup(0x0000, 0x3f), Some(0x3f));
         assert_eq!(intel_pcs::fixup(0x003f, 0x3f), None);
@@ -1524,6 +1529,61 @@ mod tests {
             let mut full = s.clone().into_bytes();
             full.extend_from_slice(t.as_bytes());
             prop_assert!(glob_match(&pat, &full));
+        }
+    }
+
+    /// `ahci_save_initial_config()`'s if-chain as Linux writes it: the model
+    /// [`mask_caps`] is checked against.
+    pub(crate) fn linux_cap_fixups(cap: Cap, cap2: Cap2, q: Quirks) -> (Cap, Cap2) {
+        let (mut cap, mut cap2) = (cap, cap2);
+        if cap.is_set(Cap::S64A) && q.contains(Quirks::BIT32_ONLY) {
+            cap = cap.without(Cap::S64A);
+        }
+        if cap.is_set(Cap::SNCQ) && q.contains(Quirks::NO_NCQ) {
+            cap = cap.without(Cap::SNCQ);
+        }
+        if !cap.is_set(Cap::SNCQ) && q.contains(Quirks::YES_NCQ) {
+            cap = cap.with(Cap::SNCQ, 1);
+        }
+        if cap.is_set(Cap::SPM) && q.contains(Quirks::NO_PMP) {
+            cap = cap.without(Cap::SPM);
+        }
+        if cap.is_set(Cap::SSNTF) && q.contains(Quirks::NO_SNTF) {
+            cap = cap.without(Cap::SSNTF);
+        }
+        if cap2.is_set(Cap2::SDS) && q.contains(Quirks::NO_DEVSLP) {
+            cap2 = cap2.without(Cap2::SDS).without(Cap2::SADM);
+        }
+        if !cap.is_set(Cap::FBSS) && q.contains(Quirks::YES_FBS) {
+            cap = cap.with(Cap::FBSS, 1);
+        }
+        if cap.is_set(Cap::FBSS) && q.contains(Quirks::NO_FBS) {
+            cap = cap.without(Cap::FBSS);
+        }
+        if !cap.is_set(Cap::SALP) && q.contains(Quirks::YES_ALPM) {
+            cap = cap.with(Cap::SALP, 1);
+        }
+        if cap.is_set(Cap::SXS) && q.contains(Quirks::NO_SXS) {
+            cap = cap.without(Cap::SXS);
+        }
+        (cap, cap2)
+    }
+
+    proptest! {
+        /// The table equals Linux's if-chain, except that `NO_DEVSLP`
+        /// clears `SADM` even when `SDS` is already clear (Linux leaves
+        /// it; aggressive DevSlp needs both, so nothing reads the difference).
+        #[test]
+        fn cap_masks_are_linux(cap: u32, cap2: u32, q: u32) {
+            let q = Quirks(q);
+            let (c, c2) = mask_caps(Cap(cap), Cap2(cap2), q);
+            let (lc, lc2) = linux_cap_fixups(Cap(cap), Cap2(cap2), q);
+            prop_assert_eq!(c, lc);
+            if Cap2(cap2).is_set(Cap2::SDS) || !q.contains(Quirks::NO_DEVSLP) {
+                prop_assert_eq!(c2, lc2);
+            } else {
+                prop_assert_eq!(c2, lc2.without(Cap2::SADM));
+            }
         }
     }
 }

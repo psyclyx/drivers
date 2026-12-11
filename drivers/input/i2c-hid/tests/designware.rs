@@ -5,13 +5,13 @@
 
 use core::time::Duration;
 
+use hid::{ReportSizes, ReportType};
 use i2c::{Addr, Client};
 use i2c_designware::{Config as DwConfig, Controller};
 use i2c_designware_model::{DesignWareModel, ModelConfig as DwModelConfig};
-use i2c_hid::wire::ReportSizes;
-use i2c_hid::{Config, I2cHid, Input, PowerState, ReportType, ResetAck};
+use i2c_hid::{Config, I2cHid, Input, PowerState, ResetAck};
 use i2c_hid_model::{I2cHidModel, MOUSE_RDESC, ModelConfig, regs};
-use sim::{BusAddr, Sim, SimMmio};
+use sim::{DMA_BASE, Sim, SimMmio};
 
 const ADDR: Addr = Addr::new(0x2c);
 
@@ -21,7 +21,7 @@ type Dw = Controller<SimMmio<DesignWareModel>>;
 fn world() -> (S, Dw, I2cHid) {
     let model = DesignWareModel::new(DwModelConfig::default())
         .with(ADDR, I2cHidModel::new(ModelConfig::default()));
-    let sim = Sim::new(model, BusAddr(0x1000_0000));
+    let sim = Sim::new(model, DMA_BASE);
     let mut dw = Controller::new(sim.mmio(), DwConfig::new(Some(133_000), 400_000))
         .expect("designware attaches");
     sim.run(dw.init(&sim)).expect("designware init");
@@ -43,7 +43,7 @@ fn hid(sim: &S) -> impl FnOnce(&mut dyn FnMut(&mut I2cHidModel)) + '_ {
 #[test]
 fn bring_up_and_reports_over_designware() {
     let (sim, mut dw, mut dev) = world();
-    let desc = sim.run(dev.probe(&mut dw, &sim)).expect("probe");
+    let desc = sim.run(dev.identify(&mut dw, &sim)).expect("probe");
     assert_eq!(desc, ModelConfig::default().desc);
     let mut rdesc = [0u8; 256];
     let n = sim
@@ -104,7 +104,7 @@ fn bring_up_and_reports_over_designware() {
 #[test]
 fn reset_and_vanish_over_designware() {
     let (sim, mut dw, mut dev) = world();
-    sim.run(dev.probe(&mut dw, &sim)).expect("probe");
+    sim.run(dev.identify(&mut dw, &sim)).expect("probe");
     assert_eq!(
         sim.run(dev.reset(&mut dw, &sim, attn(&sim))),
         Ok(ResetAck::Acked)
@@ -113,6 +113,6 @@ fn reset_and_vanish_over_designware() {
     let mut buf = [0u8; 64];
     assert_eq!(
         sim.run(dev.read_input(&mut dw, &sim, &mut buf)),
-        Err(i2c_hid::Error::ControllerGone)
+        Err(i2c_hid::Error::Gone)
     );
 }

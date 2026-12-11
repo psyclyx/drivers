@@ -14,6 +14,7 @@
 #![allow(clippy::unreadable_literal)]
 
 use hw::bitfield;
+use hw::regmap::{RegInfo, RegMap, Width};
 
 pub use hw::pci::{
     PCI_CAP_FLAGS, PCI_CAP_ID_EXP, PCI_CAP_ID_MSI, PCI_CAP_ID_MSIX, PCI_CAP_ID_VNDR,
@@ -492,8 +493,8 @@ bitfield! {
 // PCI Express capability (`PCI_EXP_*`)
 // ---------------------------------------------------------------------------
 
-/// `PCI_EXP_FLAGS`.
-pub const PCI_EXP_FLAGS: u16 = 0x02;
+/// `PCI_EXP_FLAGS` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_FLAGS;
 /// `PCI_EXP_FLAGS_VERS`.
 pub const PCI_EXP_FLAGS_VERS: u16 = 0x000f;
 /// `PCI_EXP_FLAGS_TYPE`.
@@ -539,8 +540,8 @@ bitfield! {
     }
 }
 
-/// `PCI_EXP_DEVCAP`.
-pub const PCI_EXP_DEVCAP: u16 = 0x04;
+/// `PCI_EXP_DEVCAP` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_DEVCAP;
 /// `PCI_EXP_DEVCAP_PAYLOAD`.
 pub const PCI_EXP_DEVCAP_PAYLOAD: u32 = 0x0000_0007;
 /// `PCI_EXP_DEVCAP_PHANTOM`.
@@ -588,8 +589,8 @@ bitfield! {
     }
 }
 
-/// `PCI_EXP_DEVCTL`.
-pub const PCI_EXP_DEVCTL: u16 = 0x08;
+/// `PCI_EXP_DEVCTL` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_DEVCTL;
 /// `PCI_EXP_DEVCTL_CERE`.
 pub const PCI_EXP_DEVCTL_CERE: u16 = 0x0001;
 /// `PCI_EXP_DEVCTL_NFERE`.
@@ -649,8 +650,8 @@ bitfield! {
     }
 }
 
-/// `PCI_EXP_DEVSTA`.
-pub const PCI_EXP_DEVSTA: u16 = 0x0a;
+/// `PCI_EXP_DEVSTA` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_DEVSTA;
 /// `PCI_EXP_DEVSTA_CED`.
 pub const PCI_EXP_DEVSTA_CED: u16 = 0x0001;
 /// `PCI_EXP_DEVSTA_NFED`.
@@ -684,8 +685,8 @@ bitfield! {
 
 /// `PCI_CAP_EXP_RC_ENDPOINT_SIZEOF_V1`.
 pub const PCI_CAP_EXP_RC_ENDPOINT_SIZEOF_V1: u16 = 12;
-/// `PCI_EXP_LNKCAP`.
-pub const PCI_EXP_LNKCAP: u16 = 0x0c;
+/// `PCI_EXP_LNKCAP` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_LNKCAP;
 /// `PCI_EXP_LNKCAP_SLS`.
 pub const PCI_EXP_LNKCAP_SLS: u32 = 0x0000_000f;
 /// `PCI_EXP_LNKCAP_SLS_2_5GB`.
@@ -743,8 +744,8 @@ bitfield! {
     }
 }
 
-/// `PCI_EXP_LNKCTL`.
-pub const PCI_EXP_LNKCTL: u16 = 0x10;
+/// `PCI_EXP_LNKCTL` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_LNKCTL;
 /// `PCI_EXP_LNKCTL_ASPMC`.
 pub const PCI_EXP_LNKCTL_ASPMC: u16 = 0x0003;
 /// `PCI_EXP_LNKCTL_ASPM_L0S`.
@@ -796,8 +797,8 @@ bitfield! {
     }
 }
 
-/// `PCI_EXP_LNKSTA`.
-pub const PCI_EXP_LNKSTA: u16 = 0x12;
+/// `PCI_EXP_LNKSTA` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_LNKSTA;
 /// `PCI_EXP_LNKSTA_CLS`.
 pub const PCI_EXP_LNKSTA_CLS: u16 = 0x000f;
 /// `PCI_EXP_LNKSTA_NLW`.
@@ -1056,8 +1057,8 @@ pub const PCI_EXP_RTSTA_PME_RQ_ID: u32 = 0x0000_ffff;
 pub const PCI_EXP_RTSTA_PME: u32 = 0x0001_0000;
 /// `PCI_EXP_RTSTA_PENDING`.
 pub const PCI_EXP_RTSTA_PENDING: u32 = 0x0002_0000;
-/// `PCI_EXP_DEVCAP2`.
-pub const PCI_EXP_DEVCAP2: u16 = 0x24;
+/// `PCI_EXP_DEVCAP2` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_DEVCAP2;
 /// `PCI_EXP_DEVCAP2_COMP_TMOUT_DIS`.
 pub const PCI_EXP_DEVCAP2_COMP_TMOUT_DIS: u32 = 0x0000_0010;
 /// `PCI_EXP_DEVCAP2_ARI`.
@@ -1066,8 +1067,8 @@ pub const PCI_EXP_DEVCAP2_ARI: u32 = 0x0000_0020;
 pub const PCI_EXP_DEVCAP2_ATOMIC_ROUTE: u32 = 0x0000_0040;
 /// `PCI_EXP_DEVCAP2_LTR`.
 pub const PCI_EXP_DEVCAP2_LTR: u32 = 0x0000_0800;
-/// `PCI_EXP_DEVCTL2`.
-pub const PCI_EXP_DEVCTL2: u16 = 0x28;
+/// `PCI_EXP_DEVCTL2` (from `hw::pci::pcie`).
+pub use hw::pci::pcie::PCI_EXP_DEVCTL2;
 /// `PCI_EXP_DEVCTL2_COMP_TIMEOUT`.
 pub const PCI_EXP_DEVCTL2_COMP_TIMEOUT: u16 = 0x000f;
 /// `PCI_EXP_DEVCTL2_COMP_TMOUT_DIS`.
@@ -1725,5 +1726,124 @@ mod tests {
         assert_eq!(RootStatus::AER_IRQ.mask(), PCI_ERR_ROOT_AER_IRQ);
         assert_eq!(ExpFlags::IRQ.mask(), PCI_EXP_FLAGS_IRQ);
         assert_eq!(DevCap::PWR_VAL.mask(), 0x03fc_0000);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The headers as register maps, for tracing an ECAM window
+// ---------------------------------------------------------------------------
+
+/// Functions an ECAM window addresses (256 buses × 32 devices × 8
+/// functions), 4 KiB of configuration space each.
+pub const ECAM_FUNCTIONS: usize = 256 * 32 * 8;
+
+/// Rows repeated for every function of an ECAM window. Configuration
+/// writes never publish memory to a device, so the rows are `unordered`
+/// for the fence auditor, except `PCI_COMMAND` (bus mastering on lets the
+/// function start reading memory).
+macro_rules! ecam_map {
+    ($($name:ident = $off:expr, $w:ident $(, $attr:ident)?;)*) => {
+        &[$(
+            RegInfo::new(stringify!($name), $off as usize, Width::$w, &[])
+                .array(ECAM_FUNCTIONS, 0x1000)
+                $(.$attr())?,
+        )*]
+    };
+}
+
+/// The type 0 (endpoint) header of every function behind an ECAM window,
+/// for `probe::decode` over a traced [`Ecam`](crate::bus::Ecam) (`rd16
+/// ecam.PCI_COMMAND[0x08]` is 00:01.0's command register). Use
+/// [`ECAM_BRIDGE`] for a trace of bridges.
+pub const ECAM: RegMap = ecam_map! {
+    PCI_VENDOR_ID = PCI_VENDOR_ID, W16, unordered;
+    PCI_DEVICE_ID = PCI_DEVICE_ID, W16, unordered;
+    PCI_COMMAND = PCI_COMMAND, W16;
+    PCI_STATUS = PCI_STATUS, W16, unordered;
+    PCI_CLASS_REVISION = PCI_CLASS_REVISION, W32, unordered;
+    PCI_CACHE_LINE_SIZE = PCI_CACHE_LINE_SIZE, W8, unordered;
+    PCI_LATENCY_TIMER = PCI_LATENCY_TIMER, W8, unordered;
+    PCI_HEADER_TYPE = PCI_HEADER_TYPE, W8, unordered;
+    PCI_BIST = PCI_BIST, W8, unordered;
+    PCI_BASE_ADDRESS_0 = PCI_BASE_ADDRESS_0, W32, unordered;
+    PCI_BASE_ADDRESS_1 = PCI_BASE_ADDRESS_0 + 4, W32, unordered;
+    PCI_BASE_ADDRESS_2 = PCI_BASE_ADDRESS_0 + 8, W32, unordered;
+    PCI_BASE_ADDRESS_3 = PCI_BASE_ADDRESS_0 + 12, W32, unordered;
+    PCI_BASE_ADDRESS_4 = PCI_BASE_ADDRESS_0 + 16, W32, unordered;
+    PCI_BASE_ADDRESS_5 = PCI_BASE_ADDRESS_0 + 20, W32, unordered;
+    PCI_CARDBUS_CIS = PCI_CARDBUS_CIS, W32, unordered;
+    PCI_SUBSYSTEM_VENDOR_ID = PCI_SUBSYSTEM_VENDOR_ID, W16, unordered;
+    PCI_SUBSYSTEM_ID = PCI_SUBSYSTEM_ID, W16, unordered;
+    PCI_ROM_ADDRESS = PCI_ROM_ADDRESS, W32, unordered;
+    PCI_CAPABILITY_LIST = PCI_CAPABILITY_LIST, W8, unordered;
+    PCI_INTERRUPT_LINE = PCI_INTERRUPT_LINE, W8, unordered;
+    PCI_INTERRUPT_PIN = PCI_INTERRUPT_PIN, W8, unordered;
+    PCI_MIN_GNT = PCI_MIN_GNT, W8, unordered;
+    PCI_MAX_LAT = PCI_MAX_LAT, W8, unordered;
+};
+
+/// [`ECAM`] for type 1 (bridge) headers.
+pub const ECAM_BRIDGE: RegMap = ecam_map! {
+    PCI_VENDOR_ID = PCI_VENDOR_ID, W16, unordered;
+    PCI_DEVICE_ID = PCI_DEVICE_ID, W16, unordered;
+    PCI_COMMAND = PCI_COMMAND, W16;
+    PCI_STATUS = PCI_STATUS, W16, unordered;
+    PCI_CLASS_REVISION = PCI_CLASS_REVISION, W32, unordered;
+    PCI_CACHE_LINE_SIZE = PCI_CACHE_LINE_SIZE, W8, unordered;
+    PCI_LATENCY_TIMER = PCI_LATENCY_TIMER, W8, unordered;
+    PCI_HEADER_TYPE = PCI_HEADER_TYPE, W8, unordered;
+    PCI_BIST = PCI_BIST, W8, unordered;
+    PCI_BASE_ADDRESS_0 = PCI_BASE_ADDRESS_0, W32, unordered;
+    PCI_BASE_ADDRESS_1 = PCI_BASE_ADDRESS_0 + 4, W32, unordered;
+    PCI_PRIMARY_BUS = PCI_PRIMARY_BUS, W8, unordered;
+    PCI_SECONDARY_BUS = PCI_SECONDARY_BUS, W8, unordered;
+    PCI_SUBORDINATE_BUS = PCI_SUBORDINATE_BUS, W8, unordered;
+    PCI_SEC_LATENCY_TIMER = PCI_SEC_LATENCY_TIMER, W8, unordered;
+    PCI_IO_BASE = PCI_IO_BASE, W8, unordered;
+    PCI_IO_LIMIT = PCI_IO_LIMIT, W8, unordered;
+    PCI_SEC_STATUS = PCI_SEC_STATUS, W16, unordered;
+    PCI_MEMORY_BASE = PCI_MEMORY_BASE, W16, unordered;
+    PCI_MEMORY_LIMIT = PCI_MEMORY_LIMIT, W16, unordered;
+    PCI_PREF_MEMORY_BASE = PCI_PREF_MEMORY_BASE, W16, unordered;
+    PCI_PREF_MEMORY_LIMIT = PCI_PREF_MEMORY_LIMIT, W16, unordered;
+    PCI_PREF_BASE_UPPER32 = PCI_PREF_BASE_UPPER32, W32, unordered;
+    PCI_PREF_LIMIT_UPPER32 = PCI_PREF_LIMIT_UPPER32, W32, unordered;
+    PCI_IO_BASE_UPPER16 = PCI_IO_BASE_UPPER16, W16, unordered;
+    PCI_IO_LIMIT_UPPER16 = PCI_IO_LIMIT_UPPER16, W16, unordered;
+    PCI_CAPABILITY_LIST = PCI_CAPABILITY_LIST, W8, unordered;
+    PCI_ROM_ADDRESS1 = PCI_ROM_ADDRESS1, W32, unordered;
+    PCI_INTERRUPT_LINE = PCI_INTERRUPT_LINE, W8, unordered;
+    PCI_INTERRUPT_PIN = PCI_INTERRUPT_PIN, W8, unordered;
+    PCI_BRIDGE_CONTROL = PCI_BRIDGE_CONTROL, W16, unordered;
+};
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+    use hw::regmap::lookup;
+
+    #[test]
+    fn ecam_maps_name_every_function() {
+        // 01:00.0's command register, 02:03.1's BAR2, a bridge's buses.
+        let at = |b: usize, d: usize, f: usize, off: u16| {
+            (b << 20) | (d << 15) | (f << 12) | off as usize
+        };
+        let hit = lookup(ECAM, at(1, 0, 0, PCI_COMMAND)).unwrap();
+        assert_eq!((hit.reg.name, hit.index), ("PCI_COMMAND", 256));
+        assert!(hit.reg.ordered);
+        let hit = lookup(ECAM, at(2, 3, 1, PCI_BASE_ADDRESS_0 + 8)).unwrap();
+        assert_eq!(hit.reg.name, "PCI_BASE_ADDRESS_2");
+        assert!(!hit.reg.ordered);
+        let hit = lookup(ECAM_BRIDGE, at(0, 2, 0, PCI_SECONDARY_BUS)).unwrap();
+        assert_eq!(hit.reg.name, "PCI_SECONDARY_BUS");
+        // Rows never overlap within a header.
+        for map in [ECAM, ECAM_BRIDGE] {
+            for (i, a) in map.iter().enumerate() {
+                for b in &map[i + 1..] {
+                    let (ae, be) = (a.offset + a.width.bytes(), b.offset + b.width.bytes());
+                    assert!(ae <= b.offset || be <= a.offset, "{} / {}", a.name, b.name);
+                }
+            }
+        }
     }
 }

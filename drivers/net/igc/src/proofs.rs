@@ -13,30 +13,34 @@ use crate::irq::{
     ivar_entry, ivar_misc, ivar_vector, set_itr, update_itr, update_ring_itr,
 };
 use crate::mac::{
-    Duplex, FcMode, FilterType, FlowControl, Speed, fc_ctrl, fc_thresholds, fc_watermark_regs,
-    mac_filter_words, mc_hash, mta_slot, rar_words, resolve_fc, speed_duplex_from_status,
+    Duplex, FcMode, FilterType, FlowControl, Speed, fc_ctrl, fc_thresholds, mac_filter_words,
+    speed_duplex_from_status,
 };
-use crate::nvm::{eerd_start, eewr_start, is_valid_ether_addr, mac_from_rar, word_size_from_eecd};
-use crate::phy::{AutonegRegs, ForcedSpeedDuplex, advertise, autoneg_regs, forced_phy_ctrl, mii};
-use crate::quirks::{Family, Quirks, VENDOR_INTEL, board_for, dev_id};
+use crate::nvm::word_size_from_eecd;
+use crate::phy::{AutonegRegs, ForcedSpeedDuplex, advertise, autoneg_regs, forced_phy_ctrl};
+use crate::quirks::{Family, Quirks, board_for, dev_id};
 use crate::regs::{Ctrl, Eecd, Eeer, Eerd, IVAR_VALID, Ipcnfg, Rah, Rxcsum, Status, rdt, tdt, val};
 use crate::rss::{mrqc_value, rxcsum_value};
 use crate::rx::bsizepkt;
 use crate::tx::{MAX_DATA_PER_TXD, data_descriptors_needed};
 use crate::wire::rx::{
     LENGTH_OFFSET, RssType, RxChecksum, RxReadDesc, RxStatErr, RxTimestamps, RxWriteback, Systim,
-    rx_checksum_verdict, rx_read_desc,
+    has_hash, is_frame_error, rx_checksum_verdict, rx_read_desc,
 };
 use crate::wire::tx::{L4Type, MAX_PAYLEN, TxCmd, TxContext, TxData, TxDescKind, tx_desc_kind};
+use eth::pause::resolve as resolve_fc;
+use hw::PciKey;
+use hw::pci::vendor::INTEL;
 use hw::{BusAddr, PciId, Segment};
+use intel_eth::filters::{mta_position, rar_words};
+use intel_eth::nvm::{mac_from_rar, read_command as eerd_start, write_command as eewr_start};
 
 fn any_fc() -> FcMode {
-    match kani::any::<u8>() % 5 {
+    match kani::any::<u8>() % 4 {
         0 => FcMode::None,
         1 => FcMode::RxPause,
         2 => FcMode::TxPause,
-        3 => FcMode::Full,
-        _ => FcMode::Default,
+        _ => FcMode::Full,
     }
 }
 
@@ -75,11 +79,16 @@ fn tx_data_roundtrip() {
         tstamp_reg: reg,
         timer1: kani::any(),
         cmd: TxCmd(kani::any::<u8>() | TxCmd(0).with(TxCmd::DEXT, 1).0),
+        idx: 0,
         popts,
         paylen,
     };
     let b = d.encode();
-    assert_eq!(TxData::decode(&b), d);
+    // The I225 never sets a context index; `idx` bit 1 aliases `timer1`
+    // (`olinfo_status` bit 5) on decode.
+    let back = TxData::decode(&b);
+    assert_eq!(TxData { idx: 0, ..back }, d);
+    assert_eq!(back.idx, if d.timer1 { 2 } else { 0 });
     assert_eq!(tx_desc_kind(&b), TxDescKind::Data);
 }
 
@@ -162,9 +171,9 @@ fn rss_type_roundtrip() {
     let t = RssType::from_bits(b);
     assert_eq!(t.bits(), b & 0xF);
     assert_eq!(RssType::from_bits(t.bits()), t);
-    assert_eq!(t.has_hash(), (1..=9).contains(&(b & 0xF)));
+    assert_eq!(has_hash(t), (1..=9).contains(&(b & 0xF)));
     if t.is_l4() {
-        assert!(t.has_hash());
+        assert!(has_hash(t));
     }
 }
 
@@ -174,7 +183,7 @@ fn rss_type_roundtrip() {
 fn rx_checksum_verdict_rules() {
     let se = RxStatErr(kani::any());
     let v = rx_checksum_verdict(se);
-    let err = se.is_set(RxStatErr::L4E) || se.is_set(RxStatErr::IPE);
+    let err = se.is_set(RxStatErr::TCPE) || se.is_set(RxStatErr::IPE);
     let ok = se.is_set(RxStatErr::TCPCS) || se.is_set(RxStatErr::UDPCS);
     if se.is_set(RxStatErr::IXSM) {
         assert_eq!(v, RxChecksum::None);
@@ -185,7 +194,7 @@ fn rx_checksum_verdict_rules() {
     } else {
         assert_eq!(v, RxChecksum::None);
     }
-    assert_eq!(se.is_frame_error(), se.0 & 0x8000_0000 != 0);
+    assert_eq!(is_frame_error(se), se.0 & 0x8000_0000 != 0);
 }
 
 /// The inline timestamp header round-trips.
@@ -252,29 +261,27 @@ fn mc_hash_in_table() {
     let a: [u8; 6] = kani::any();
     let ty: u32 = kani::any();
     kani::assume(ty < 4);
-    let h = mc_hash(&a, ty);
+    let h = intel_eth::filters::mc_hash(&a, ty, 128);
     assert!(h < 4096);
     let shift = [4u32, 5, 6, 8][ty as usize];
     assert_eq!(
         h,
         ((u32::from(a[4]) >> (8 - shift)) | (u32::from(a[5]) << shift)) & 0xFFF
     );
-    let (r, b) = mta_slot(h);
+    let (r, b) = mta_position(h, 128);
     assert!(r < 128);
     assert_eq!(b.count_ones(), 1);
 }
 
-/// Pause resolution never yields `Default`, never sends pause frames
+/// Pause resolution (`eth::pause::resolve`) never sends pause frames
 /// unless we advertised asymmetric pause or asked for full, and a `None`
 /// request with no symmetric partner yields `None`.
 #[kani::proof]
 fn resolve_fc_bounds() {
     let req = any_fc();
-    kani::assume(req != FcMode::Default);
     let adv: u16 = kani::any();
     let lpa: u16 = kani::any();
     let m = resolve_fc(req, kani::any(), adv, lpa);
-    assert_ne!(m, FcMode::Default);
     if m == FcMode::TxPause {
         assert!(adv & 0x0800 != 0 && adv & 0x0400 == 0);
     }
@@ -284,19 +291,15 @@ fn resolve_fc_bounds() {
 }
 
 /// `igc_force_mac_fc()`: `RFCE`/`TFCE` mirror the mode; nothing else
-/// changes; `Default` is refused.
+/// changes.
 #[kani::proof]
 fn fc_ctrl_matches_mode() {
     let c = Ctrl(kani::any());
     let m = any_fc();
-    match fc_ctrl(c, m) {
-        Ok(n) => {
-            assert_eq!(n.is_set(Ctrl::RFCE), m.rx_pause());
-            assert_eq!(n.is_set(Ctrl::TFCE), m.tx_pause());
-            assert_eq!(n.0 & !0x1800_0000, c.0 & !0x1800_0000);
-        }
-        Err(_) => assert_eq!(m, FcMode::Default),
-    }
+    let n = fc_ctrl(c, m);
+    assert_eq!(n.is_set(Ctrl::RFCE), m.rx_pause());
+    assert_eq!(n.is_set(Ctrl::TFCE), m.tx_pause());
+    assert_eq!(n.0 & !0x1800_0000, c.0 & !0x1800_0000);
 }
 
 /// `igc_reset()`'s thresholds: 16-byte aligned, low 16 below high, both
@@ -326,14 +329,14 @@ fn fc_watermark_regs_only_with_tx_pause() {
         pause_time: kani::any(),
         send_xon: kani::any(),
         strict_ieee: kani::any(),
-        current_mode: any_fc(),
-        requested_mode: any_fc(),
+        current: any_fc(),
+        requested: if kani::any() { Some(any_fc()) } else { None },
     };
-    let (l, h) = fc_watermark_regs(&fc);
-    if fc.current_mode.tx_pause() {
+    let (l, h) = fc.watermark_regs();
+    if fc.current.tx_pause() {
         assert_eq!(h, fc.high_water);
         assert_eq!(l & 0x7FFF_FFFF, low);
-        assert_eq!(l & val::FCRTL_XONE != 0, fc.send_xon);
+        assert_eq!(l & intel_eth::fc::FCRTL_XONE != 0, fc.send_xon);
     } else {
         assert_eq!((l, h), (0, 0));
     }
@@ -345,10 +348,10 @@ fn speed_duplex_decode() {
     let s = Status(kani::any());
     let (sp, d) = speed_duplex_from_status(s);
     assert_eq!(
-        sp == Speed::S2500,
+        sp == Speed::M2500,
         s.is_set(Status::SPEED_1000) && s.is_set(Status::SPEED_2500)
     );
-    assert_eq!(sp >= Speed::S1000, s.is_set(Status::SPEED_1000));
+    assert_eq!(sp >= Speed::M1000, s.is_set(Status::SPEED_1000));
     assert_eq!(d == Duplex::Full, s.is_set(Status::FD));
 }
 
@@ -386,7 +389,7 @@ fn eerd_eewr_encodings() {
 #[kani::proof]
 fn valid_ether_addr() {
     let a: [u8; 6] = kani::any();
-    assert_eq!(is_valid_ether_addr(&a), a[0] & 1 == 0 && a != [0; 6]);
+    assert_eq!(eth::MacAddr(a).is_valid(), a[0] & 1 == 0 && a != [0; 6]);
 }
 
 // ---------------------------------------------------------------------------
@@ -404,31 +407,35 @@ fn autoneg_regs_rules() {
     };
     let want: u16 = kani::any();
     let fc = any_fc();
-    match autoneg_regs(read, want, fc) {
-        Err(_) => assert_eq!(fc, FcMode::Default),
-        Ok(w) => {
-            assert_eq!(w.ctrl_1000t & mii::CR_1000T_HD, 0);
-            assert_eq!(
-                w.ctrl_1000t & mii::CR_1000T_FD != 0,
-                want & advertise::FULL_1000 != 0
-            );
-            assert_eq!(
-                w.multigbt & mii::CR_2500T_FD != 0,
-                want & advertise::FULL_2500 != 0
-            );
-            assert_eq!(
-                w.adv & mii::AR_100TX_HD != 0,
-                want & advertise::HALF_100 != 0
-            );
-            assert_eq!(w.adv & mii::AR_10T_FD != 0, want & advertise::FULL_10 != 0);
-            assert_eq!(
-                w.adv & mii::AR_PAUSE != 0,
-                matches!(fc, FcMode::RxPause | FcMode::Full)
-            );
-            assert_eq!(w.adv & mii::AR_ASM_DIR != 0, fc != FcMode::None);
-            assert_eq!(w.adv & !0x0DE0, read.adv & !0x0DE0);
-            assert_eq!(w.multigbt & !0x80, read.multigbt & !0x80);
-        }
+    let w = autoneg_regs(read, want, fc);
+    {
+        assert_eq!(w.ctrl_1000t & eth::mii::ADVERTISE_1000HALF, 0);
+        assert_eq!(
+            w.ctrl_1000t & eth::mii::ADVERTISE_1000FULL != 0,
+            want & advertise::FULL_1000 != 0
+        );
+        assert_eq!(
+            w.multigbt & eth::mmd::MDIO_AN_10GBT_CTRL_ADV2_5G != 0,
+            want & advertise::FULL_2500 != 0
+        );
+        assert_eq!(
+            w.adv & eth::mii::ADVERTISE_100HALF != 0,
+            want & advertise::HALF_100 != 0
+        );
+        assert_eq!(
+            w.adv & eth::mii::ADVERTISE_10FULL != 0,
+            want & advertise::FULL_10 != 0
+        );
+        assert_eq!(
+            w.adv & eth::mii::ADVERTISE_PAUSE_CAP != 0,
+            matches!(fc, FcMode::RxPause | FcMode::Full)
+        );
+        assert_eq!(
+            w.adv & eth::mii::ADVERTISE_PAUSE_ASYM != 0,
+            fc != FcMode::None
+        );
+        assert_eq!(w.adv & !0x0DE0, read.adv & !0x0DE0);
+        assert_eq!(w.multigbt & !0x80, read.multigbt & !0x80);
     }
 }
 
@@ -445,11 +452,11 @@ fn forced_phy_ctrl_consistent() {
     };
     let n = forced_phy_ctrl(c, f);
     assert_eq!(
-        n & (mii::CR_AUTO_NEG_EN | mii::CR_RESTART_AUTO_NEG | (1 << 6)),
+        n & (eth::mii::BMCR_ANENABLE | eth::mii::BMCR_ANRESTART | (1 << 6)),
         0
     );
-    assert_eq!(n & mii::CR_SPEED_100 != 0, f.is_100());
-    assert_eq!(n & mii::CR_FULL_DUPLEX != 0, !f.is_half());
+    assert_eq!(n & eth::mii::BMCR_SPEED100 != 0, f.is_100());
+    assert_eq!(n & eth::mii::BMCR_FULLDPLX != 0, !f.is_half());
     assert_eq!(n & !0x3340, c & !0x3340);
 }
 
@@ -650,10 +657,10 @@ fn ltr_values_fit() {
     let su: u32 = kani::any();
     kani::assume((1..=40).contains(&kb));
     let speed = match mbps {
-        10 => Speed::S10,
-        100 => Speed::S100,
-        1000 => Speed::S1000,
-        _ => Speed::S2500,
+        10 => Speed::M10,
+        100 => Speed::M100,
+        1000 => Speed::M1000,
+        _ => Speed::M2500,
     };
     let tw = tw_system_ns(kani::any(), speed, su);
     assert!(tw <= 255 * 500);
@@ -670,7 +677,7 @@ fn ltr_values_fit() {
 #[kani::proof]
 fn board_flags_follow_family() {
     let device: u16 = kani::any();
-    if let Some(b) = board_for(PciId::new(VENDOR_INTEL, device)) {
+    if let Some(b) = board_for(PciKey::new(PciId::new(INTEL, device))) {
         assert_eq!(b.quirks.contains(Quirks::I225), b.family == Family::I225);
         assert_eq!(b.quirks.contains(Quirks::I226), b.family == Family::I226);
         assert_eq!(

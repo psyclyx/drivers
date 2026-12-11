@@ -3,9 +3,8 @@
 //! topologies the scenarios run against.
 #![allow(dead_code, unreachable_pub, clippy::large_types_passed_by_value)]
 
-use core::time::Duration;
-
-use hw::PciId;
+use hw::time::ms;
+use hw::{Bound, PciId};
 use pci::Device;
 use pci::assign::HostWindows;
 use pci::bus::{Bdf, Ecam};
@@ -15,7 +14,7 @@ use pci::wire::Range;
 use pci::wire::bar::BarKind;
 use pci::wire::pcie::PortType;
 use pci_model::{FuncId, ModelConfig, PciModel, Spec};
-use sim::{BusAddr, Sim, SimMmio};
+use sim::{DMA_BASE, Sim, SimMmio};
 
 pub type S = Sim<PciModel>;
 pub type E = Ecam<SimMmio<PciModel>>;
@@ -24,13 +23,13 @@ pub type Topo = Topology<64>;
 
 /// Linux's bounds with the long ones shortened so a failing scenario
 /// fails in virtual milliseconds.
-pub fn fast_timeouts() -> Timeouts {
-    let ms = Duration::from_millis;
+pub fn fast() -> Timeouts {
     Timeouts {
-        rrs: ms(500),
-        reset_ready: ms(500),
+        rrs: Bound::new(ms(500), ms(1)),
+        reset_ready: Bound::new(ms(500), ms(1)),
         slot_power_off: ms(10),
-        presence: ms(50),
+        vf_disable: ms(10),
+        presence: Bound::new(ms(50), ms(10)),
         ..Timeouts::LINUX
     }
 }
@@ -48,7 +47,7 @@ pub fn host() -> HostWindows {
 
 pub fn config() -> Config {
     Config {
-        timeouts: fast_timeouts(),
+        timeouts: fast(),
         ..Config::new(0, 0xff, host())
     }
 }
@@ -59,7 +58,7 @@ pub fn world(model: PciModel) -> (S, Ctrl) {
 
 pub fn world_with(model: PciModel, config: Config) -> (S, Ctrl) {
     let len = model.ecam_len();
-    let sim = Sim::new(model, BusAddr(0x1000_0000));
+    let sim = Sim::new(model, DMA_BASE);
     let ecam = Ecam::with_len(sim.mmio(), len);
     let ctrl = Controller::new(ecam, config).expect("controller attaches");
     (sim, ctrl)

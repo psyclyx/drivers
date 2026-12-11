@@ -21,7 +21,7 @@
 //! Masking a vector with `INTMS` only applies to pin and MSI interrupts;
 //! with MSI-X the caller masks in the MSI-X table.
 
-use hw::{BusAddr, Hal, Mmio, Reg};
+use hw::{Barrier, BusAddr, DmaBuffer, Mmio, Reg};
 
 use crate::error::{Error, Invalid};
 use crate::queue::{CompletionQueue, QueueFull, SubmissionQueue};
@@ -75,10 +75,10 @@ pub struct Completion {
 }
 
 /// An I/O submission/completion queue pair.
-pub struct IoQueuePair<H: Hal> {
-    sq: SubmissionQueue<H::Dma>,
-    cq: CompletionQueue<H::Dma>,
-    regs: H::Mmio,
+pub struct IoQueuePair<M, D> {
+    sq: SubmissionQueue<D>,
+    cq: CompletionQueue<D>,
+    regs: M,
     sq_db: Reg<u32>,
     cq_db: Reg<u32>,
     qid: u16,
@@ -87,7 +87,7 @@ pub struct IoQueuePair<H: Hal> {
     desync: bool,
 }
 
-impl<H: Hal> IoQueuePair<H> {
+impl<M: Mmio, D: DmaBuffer> IoQueuePair<M, D> {
     /// Assemble a pair for queue id `qid` (1..) over caller-provided
     /// memory. `regs` is a handle to the controller's register region (the
     /// pair only touches its two doorbells). The pair is not usable until
@@ -95,9 +95,9 @@ impl<H: Hal> IoQueuePair<H> {
     /// has told the controller about it.
     pub fn new(
         qid: u16,
-        sq_buf: H::Dma,
-        cq_buf: H::Dma,
-        regs: H::Mmio,
+        sq_buf: D,
+        cq_buf: D,
+        regs: M,
         geometry: &QueueGeometry,
     ) -> Result<Self, Error> {
         if qid == 0 {
@@ -170,7 +170,7 @@ impl<H: Hal> IoQueuePair<H> {
     /// fence and one 32-bit store. Linux `nvme_queue_rq()` →
     /// `nvme_sq_copy_cmd()` + `nvme_write_sq_db(write_sq = true)`.
     #[inline]
-    pub fn submit(&mut self, hal: &H, cmd: &Sqe) -> Result<(), QueueFull> {
+    pub fn submit<B: Barrier + ?Sized>(&mut self, hal: &B, cmd: &Sqe) -> Result<(), QueueFull> {
         self.sq.push(cmd)?;
         self.sq.ring_doorbell(hal, &self.regs, self.sq_db);
         Ok(())
@@ -186,7 +186,7 @@ impl<H: Hal> IoQueuePair<H> {
 
     /// Publish any pushed-but-unrung entries. No-op if there are none.
     #[inline]
-    pub fn ring_doorbell(&mut self, hal: &H) {
+    pub fn ring_doorbell<B: Barrier + ?Sized>(&mut self, hal: &B) {
         if self.sq.needs_doorbell() {
             self.sq.ring_doorbell(hal, &self.regs, self.sq_db);
         }
@@ -205,7 +205,10 @@ impl<H: Hal> IoQueuePair<H> {
     /// dropping the iterator rings the CQ head doorbell once if anything
     /// was consumed (Linux `nvme_poll_cq()`).
     #[inline]
-    pub fn completions<'a>(&'a mut self, hal: &'a H) -> Completions<'a, H> {
+    pub fn completions<'a, B: Barrier + ?Sized>(
+        &'a mut self,
+        hal: &'a B,
+    ) -> Completions<'a, M, D, B> {
         Completions {
             q: self,
             hal,
@@ -245,27 +248,33 @@ impl<H: Hal> IoQueuePair<H> {
     }
 
     /// The submission queue (for tests and models).
-    pub fn sq(&self) -> &SubmissionQueue<H::Dma> {
+    pub fn sq(&self) -> &SubmissionQueue<D> {
         &self.sq
     }
     /// The completion queue (for tests and models).
-    pub fn cq(&self) -> &CompletionQueue<H::Dma> {
+    pub fn cq(&self) -> &CompletionQueue<D> {
         &self.cq
     }
     /// Mutable completion queue (a test device writes CQEs through it).
-    pub fn cq_mut(&mut self) -> &mut CompletionQueue<H::Dma> {
+    pub fn cq_mut(&mut self) -> &mut CompletionQueue<D> {
         &mut self.cq
+    }
+    /// Give back the SQ and CQ memory (in that order). Delete the pair on
+    /// the controller first ([`Controller::delete_io_queue_pair`](crate::ctrl::Controller::delete_io_queue_pair)):
+    /// a live queue is the device's.
+    pub fn into_buffers(self) -> (D, D) {
+        (self.sq.into_buffer(), self.cq.into_buffer())
     }
 }
 
 /// Iterator over newly completed commands; see [`IoQueuePair::completions`].
-pub struct Completions<'a, H: Hal> {
-    q: &'a mut IoQueuePair<H>,
-    hal: &'a H,
+pub struct Completions<'a, M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> {
+    q: &'a mut IoQueuePair<M, D>,
+    hal: &'a B,
     consumed: bool,
 }
 
-impl<H: Hal> Iterator for Completions<'_, H> {
+impl<M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> Iterator for Completions<'_, M, D, B> {
     type Item = Completion;
 
     #[inline]
@@ -283,7 +292,7 @@ impl<H: Hal> Iterator for Completions<'_, H> {
     }
 }
 
-impl<H: Hal> Drop for Completions<'_, H> {
+impl<M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> Drop for Completions<'_, M, D, B> {
     #[inline]
     fn drop(&mut self) {
         if self.consumed {

@@ -13,10 +13,10 @@
 
 #![allow(missing_docs)]
 
-use ahci::ctrl::Timeouts;
+use ahci::ctrl::{Retries, Timeouts};
 use ahci::port::{Port, PortConfig, PortLayout, Segment, Slot};
 use ahci::quirks::{HardresetVariant, Quirks};
-use ahci::regs::{PORT_SCR_ACT, port_base};
+use ahci::regs::PORT_SCR_ACT;
 use ahci::wire::ata;
 use ahci::wire::fis::{H2dFis, SdbFis, rx_fis};
 use core::hint::black_box;
@@ -26,8 +26,9 @@ use hw::{ArrayMmio, BusAddr, NopHal};
 
 /// The whole ABAR: 0x100 of host registers plus 32 port blocks.
 type BenchHal = NopHal<ArrayMmio<1088>, HostDma<Vec<u8>>>;
+type BenchPort = Port<ArrayMmio<1088>, HostDma<Vec<u8>>>;
 
-fn port() -> Port<BenchHal> {
+fn port() -> BenchPort {
     let layout = PortLayout::new(32, 8).unwrap();
     let cfg = PortConfig {
         port: 0,
@@ -44,6 +45,7 @@ fn port() -> Port<BenchHal> {
         no_dipm: false,
         hardreset: HardresetVariant::Standard,
         timeouts: Timeouts::LINUX,
+        retries: Retries::LINUX,
         layout,
     };
     let mut p = Port::new(
@@ -61,7 +63,7 @@ fn port() -> Port<BenchHal> {
 /// The probe a reader inspects with `--emit asm`: one NCQ issue.
 #[inline(never)]
 pub fn probe_issue(
-    port: &mut Port<BenchHal>,
+    port: &mut BenchPort,
     hal: &BenchHal,
     slot: Slot,
     cmd: &ata::Command,
@@ -72,12 +74,11 @@ pub fn probe_issue(
 
 /// A fake HBA + device: completes `mask` NCQ tags with one SDB FIS.
 #[inline(always)]
-fn complete_ncq(port: &mut Port<BenchHal>, mask: u32) {
+fn complete_ncq(port: &mut BenchPort, mask: u32) {
     let fis = SdbFis::encode(0x50, 0, mask, true, false);
     port.rx_fis_mut().bytes_mut()[rx_fis::SDB..rx_fis::SDB + 8].copy_from_slice(&fis.0);
-    let sact = port.mmio().word(port_base(0) + PORT_SCR_ACT.offset) & !mask;
-    port.mmio()
-        .set_word(port_base(0) + PORT_SCR_ACT.offset, sact);
+    let sact = port.mmio().word(PORT_SCR_ACT.offset) & !mask;
+    port.mmio().set_word(PORT_SCR_ACT.offset, sact);
 }
 
 fn bench(c: &mut Criterion) {

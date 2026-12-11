@@ -29,8 +29,8 @@ fn uip_stuck_times_out_on_the_linux_bound() {
     );
     let waited = sim.now().since(t0);
     // mc146818_get_time(t, 1000): one second, polled every 100 µs.
-    assert!(waited >= Timeouts::LINUX.uip, "{waited:?}");
-    assert!(waited < Timeouts::LINUX.uip + ms(1), "{waited:?}");
+    assert!(waited >= Timeouts::LINUX.uip.limit, "{waited:?}");
+    assert!(waited < Timeouts::LINUX.uip.limit + ms(1), "{waited:?}");
     assert!(
         reg_writes(&sim.trace()).is_empty(),
         "a failed read writes nothing"
@@ -39,7 +39,7 @@ fn uip_stuck_times_out_on_the_linux_bound() {
 
 #[test]
 fn uip_stuck_fails_does_rtc_work_and_alarms() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     let now = sim.run(ctrl.read_time(&sim)).unwrap();
     sim.with_device(|m, _| m.inject(Fault::UipStuck));
     assert!(matches!(
@@ -54,7 +54,7 @@ fn uip_stuck_fails_does_rtc_work_and_alarms() {
     ));
     let waited = sim.now().since(t0);
     assert!(waited >= ms(10) && waited < ms(11), "{waited:?}");
-    let r = sim.run(ctrl.set_alarm(&sim, &RtcTime::from_time64(now.to_time64() + 5), true));
+    let r = sim.run(ctrl.set_alarm(&sim, &RtcTime::from_secs(now.to_secs() + 5), true));
     assert!(matches!(r, Err(Error::Timeout { .. })), "{r:?}");
     assert_eq!(ctrl.alarm_expires(), None, "a failed set records nothing");
 }
@@ -65,7 +65,7 @@ fn uip_for_a_few_reads_is_waited_out() {
     sim.with_device(|m, _| m.inject(Fault::UipReads(3)));
     let t0 = sim.now();
     let t = sim.run(ctrl.read_time(&sim)).unwrap();
-    assert_eq!(t.to_time64(), START);
+    assert_eq!(t.to_secs(), START);
     let waited = sim.now().since(t0);
     // UIP_RECHECK_DELAY between attempts.
     assert!(waited >= us(300) && waited < us(400), "{waited:?}");
@@ -80,7 +80,7 @@ fn seconds_race_retries_the_window() {
     sim.with_device(|m, _| m.inject(Fault::SecondsRace(2)));
     sim.clear_trace();
     let t = sim.run(ctrl.read_time(&sim)).unwrap();
-    assert_eq!(t.to_time64(), START);
+    assert_eq!(t.to_secs(), START);
     let idx = indices(&sim.trace());
     let count = |r: u8| idx.iter().copied().filter(|&i| i == r).count();
     // Two voided windows (2 seconds reads each), then a whole one (3).
@@ -120,7 +120,7 @@ fn garbage_in_the_time_registers_is_invalid_time() {
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, l)| l.starts_with("rtc-cmos: invalid date/time"))
+            .any(|(_, l)| l.starts_with("invalid date/time"))
     );
 }
 
@@ -129,14 +129,14 @@ fn invalid_times_are_refused_before_any_write() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     sim.clear_trace();
     let bad = RtcTime {
-        mday: 31,
-        mon: 10, // November has 30 days
-        ..RtcTime::civil(2024, 1, 1, 0, 0, 0)
+        day: 31,
+        month: 11, // November has 30 days
+        ..RtcTime::new(2024, 1, 1, 0, 0, 0)
     };
     assert_eq!(ctrl.set_time(&bad), Err(Invalid::Time.into()));
     let bad_hour = RtcTime {
         hour: 24,
-        ..RtcTime::civil(2024, 1, 1, 0, 0, 0)
+        ..RtcTime::new(2024, 1, 1, 0, 0, 0)
     };
     assert_eq!(ctrl.set_time(&bad_hour), Err(Invalid::Time.into()));
     assert_eq!(
@@ -150,8 +150,8 @@ fn invalid_times_are_refused_before_any_write() {
 fn empty_port_at_attach_is_controller_gone() {
     let sim = Sim::new(RtcModel::new(ModelConfig::default()), BusAddr(0));
     sim.with_device(|m, _| m.vanish());
-    let r = Controller::new(sim.mmio(), Config::default_pc());
-    assert!(matches!(r, Err(Error::ControllerGone)));
+    let r = Controller::new(sim.mmio(), Config::pc());
+    assert!(matches!(r, Err(Error::Gone)));
 }
 
 #[test]
@@ -160,11 +160,8 @@ fn vanishing_later_is_controller_gone_at_once() {
     bring_up(&sim, &ctrl);
     sim.with_device(|m, _| m.vanish());
     let t0 = sim.now();
-    assert_eq!(sim.run(ctrl.read_time(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(ctrl.read_time(&sim)), Err(Error::Gone));
     assert_eq!(sim.now(), t0, "no waiting on an all-ones register A");
-    assert_eq!(
-        sim.run(ctrl.does_rtc_work(&sim)),
-        Err(Error::ControllerGone)
-    );
+    assert_eq!(sim.run(ctrl.does_rtc_work(&sim)), Err(Error::Gone));
     assert!(!sim.irq_asserted());
 }

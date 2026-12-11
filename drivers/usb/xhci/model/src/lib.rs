@@ -153,6 +153,28 @@ pub struct Faults {
     pub raise_hce: bool,
 }
 
+/// A fault to inject ([`XhciModel::inject`]): the controller-side
+/// misbehaviours only the model can express. Device-side faults are per
+/// device ([`DeviceFaults`]); bus-level ones (an all-ones read, a stuck
+/// bit) come from `probe::Faulty` around the register handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Ignore command doorbells until a Command Abort or Stop.
+    StallCommandRing,
+    /// Execute the next command without writing its completion event.
+    DropNextCommandEvent,
+    /// Complete the next command with this code instead of executing it.
+    ForceNextCommandCode(u8),
+    /// Do not write the Command Ring Stopped event on abort.
+    DropCommandStopEvent,
+    /// Ignore Command Abort (CRR never clears).
+    IgnoreAbort,
+    /// Do not write the next Transfer Event.
+    DropNextTransferEvent,
+    /// Report a Host Controller Error on the next tick and stop.
+    RaiseHce,
+}
+
 /// What the model did, for assertions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
@@ -268,6 +290,7 @@ pub struct XhciModel {
     pub(crate) cmd_work_at: Option<Instant>,
     pub(crate) xfer_work_at: Option<Instant>,
     pub(crate) port_event_pending: Vec<u8>,
+    presence: sim::Presence,
 }
 
 impl XhciModel {
@@ -307,6 +330,7 @@ impl XhciModel {
             cmd_work_at: None,
             xfer_work_at: None,
             port_event_pending: Vec::new(),
+            presence: sim::Presence::new(MMIO_LEN),
             cfg,
         };
         m.reset_slots();
@@ -318,6 +342,26 @@ impl XhciModel {
             m.legsup = CAP_LEGACY | (4 << 8) | LEGSUP_BIOS_OWNED;
         }
         m
+    }
+
+    /// Inject a controller fault.
+    pub fn inject(&mut self, fault: Fault) {
+        let f = &mut self.faults;
+        match fault {
+            Fault::StallCommandRing => f.stall_command_ring = true,
+            Fault::DropNextCommandEvent => f.drop_next_command_event = true,
+            Fault::ForceNextCommandCode(c) => f.force_next_command_code = Some(c),
+            Fault::DropCommandStopEvent => f.drop_command_stop_event = true,
+            Fault::IgnoreAbort => f.ignore_abort = true,
+            Fault::DropNextTransferEvent => f.drop_next_transfer_event = true,
+            Fault::RaiseHce => f.raise_hce = true,
+        }
+    }
+
+    /// Leave the bus (surprise removal): every register reads all ones
+    /// and writes go nowhere.
+    pub fn vanish(&mut self) {
+        self.presence.vanish();
     }
 
     /// Number of root hub ports.
@@ -450,18 +494,18 @@ impl XhciModel {
     fn cap_read(&self, off: usize) -> u32 {
         let caps = &self.cfg;
         match off {
-            0x00 => (OP_BASE as u32) | (u32::from(caps.hci_version) << 16),
-            0x04 => {
+            HC_CAPBASE => (OP_BASE as u32) | (u32::from(caps.hci_version) << 16),
+            HCSPARAMS1 => {
                 u32::from(caps.max_slots)
                     | (u32::from(caps.max_interrupters) << 8)
                     | (u32::from(self.num_ports()) << 24)
             }
-            0x08 => {
+            HCSPARAMS2 => {
                 let sp = caps.scratchpad_count;
                 (u32::from(caps.erst_max_exp) << 4) | ((sp >> 5) & 0x1f) << 21 | (sp & 0x1f) << 27
             }
-            0x0c => 0,
-            0x10 => {
+            HCSPARAMS3 => 0,
+            HCCPARAMS1 => {
                 u32::from(caps.ac64)
                     | (u32::from(caps.csz64) << 2)
                     | (1 << 3) // PPC
@@ -469,9 +513,9 @@ impl XhciModel {
                     | (7 << 12) // MaxPSASize: 2^(7+1) = 256 primary stream contexts
                     | (((XECP_BASE as u32) >> 2) << 16)
             }
-            0x14 => DB_BASE as u32,
-            0x18 => RT_BASE as u32,
-            0x1c => 0,
+            DBOFF => DB_BASE as u32,
+            RTSOFF => RT_BASE as u32,
+            HCCPARAMS2 => 0,
             _ => 0,
         }
     }
@@ -538,11 +582,11 @@ impl XhciModel {
         if (XECP_BASE..XECP_BASE + 0x100).contains(&off) {
             return self.ext_read(off);
         }
-        if (PORT_BASE..PORT_BASE + 0x10 * self.ports.len()).contains(&off) {
+        if (PORT_BASE..PORT_BASE + PORT_STRIDE * self.ports.len()).contains(&off) {
             let rel = off - PORT_BASE;
-            let port = rel / 0x10;
-            return match rel % 0x10 {
-                0x0 => self.ports[port].portsc,
+            let port = rel / PORT_STRIDE;
+            return match rel % PORT_STRIDE {
+                PORTSC => self.ports[port].portsc,
                 _ => 0,
             };
         }
@@ -618,10 +662,10 @@ impl XhciModel {
             }
             return;
         }
-        if (PORT_BASE..PORT_BASE + 0x10 * self.ports.len()).contains(&off) {
+        if (PORT_BASE..PORT_BASE + PORT_STRIDE * self.ports.len()).contains(&off) {
             let rel = off - PORT_BASE;
-            let port = (rel / 0x10) as u8 + 1;
-            if rel.is_multiple_of(0x10) {
+            let port = (rel / PORT_STRIDE) as u8 + 1;
+            if rel % PORT_STRIDE == PORTSC {
                 self.portsc_write(port, v, bus);
             }
             return;
@@ -684,7 +728,7 @@ impl XhciModel {
             return;
         }
         if (DB_BASE..DB_BASE + 0x400).contains(&off) {
-            let slot = ((off - DB_BASE) / 4) as u8;
+            let slot = ((off - DB_BASE) / DB_STRIDE) as u8;
             self.doorbell(slot, v, bus);
         }
     }
@@ -829,10 +873,16 @@ impl DwordRegs for XhciModel {
 
 impl Device for XhciModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
+        }
         self.read_dwords(cx, offset, width)
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        if !self.presence.accepts(offset, width) {
+            return;
+        }
         // A native 64-bit write of CRCR is atomic: the abort/stop bits are
         // processed and the pointer latches only if the ring was stopped.
         // Everything else is dwords; narrow writes only make sense on plain
@@ -855,5 +905,32 @@ impl Device for XhciModel {
         self.usbcmd & CMD_INTE != 0
             && self.irs[0].iman & IMAN_IE != 0
             && self.irs[0].iman & IMAN_IP != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inject_sets_faults_and_vanish_floats_the_bus() {
+        let mut m = XhciModel::new(ModelConfig::default());
+        let mut cx = Ctx::new(sim::DMA_BASE);
+        assert_eq!(
+            m.mmio_read(&mut cx, HC_CAPBASE, Width::W32) & 0xff,
+            OP_BASE as u64
+        );
+        m.inject(Fault::ForceNextCommandCode(7));
+        m.inject(Fault::RaiseHce);
+        assert_eq!(m.faults.force_next_command_code, Some(7));
+        assert!(m.faults.raise_hce);
+        m.vanish();
+        assert_eq!(m.mmio_read(&mut cx, HC_CAPBASE, Width::W32), 0xffff_ffff);
+        assert_eq!(
+            m.mmio_read(&mut cx, OP_BASE + USBSTS, Width::W32),
+            0xffff_ffff
+        );
+        m.mmio_write(&mut cx, OP_BASE + USBCMD, Width::W32, 1);
+        assert_eq!(m.usbcmd, 0, "writes go nowhere");
     }
 }

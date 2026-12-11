@@ -23,9 +23,9 @@
 //! | [`clock`] | The UAC2 clock graph and `__uac_clock_find_source` as a resumable, cycle-safe state machine. |
 //! | [`packet`] | [`PacketSizer`]: the Q16.16 accumulators of `next_packet_size` / `synced_next_packet_size` and the feedback-format detection of `snd_usb_handle_sync_urb`. |
 //! | [`stream`] | The data path: [`Playback`], [`Capture`], [`SyncEndpoint`]. |
-//! | [`ctrl`] | [`Config`], [`Timeouts`], and the [`Controller`]'s `async` control path. |
+//! | [`ctrl`] | [`Config`], [`Timeouts`], [`Retries`], the quirk-selected [`Params`], and the [`Controller`]'s `async` control path. |
 //! | [`quirks`] | `quirk_flags_table[]` (all rows) and the `QUIRK_FLAG_*` bits. |
-//! | [`error`] | [`Error`] with what was being waited for. |
+//! | [`error`] | [`Error`]: the shared [`hw::Error`] shape with this crate's vocabulary ([`Wait`], [`Invalid`], [`Unsupported`], [`Fault`]). |
 //!
 //! ## Who owns what
 //!
@@ -61,13 +61,25 @@
 //! The data path never waits. Control-path methods are `async fn` whose
 //! only `Pending` is [`Sleep::sleep`](hw::Sleep::sleep), inside the
 //! host's bounded control transfers and the fixed delays of [`Timeouts`]
-//! (`Config::timeouts`, Linux's values in [`Timeouts::LINUX`]).
+//! (`Config::timeouts`, Linux's values in [`Timeouts::LINUX`]). Nothing
+//! polls a register, so there is no `hw::Bound`; retry counts are
+//! [`Retries`] (`Config::retries`, [`Retries::LINUX`]).
+//!
+//! ## Interrupts
+//!
+//! None of its own: the function has no registers. Completions arrive
+//! through the host's [`take_completion`](usb::HostController::take_completion)
+//! after the caller's [`poll`](usb::HostController::poll), so there is no
+//! `IrqHandle`. The data path follows the host's rules: isochronous
+//! endpoints never halt (an error is that packet's status), and every
+//! endpoint of a stream is drained, as the host's lossless inbox
+//! (`Polled::Backpressure`) requires.
 //!
 //! ## Lifecycle
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`Controller::probe`] / [`Controller::new`] (parse the configuration; touches nothing) | `usb_audio_probe()` → `snd_usb_create_streams()`, `snd_usb_parse_audio_interface()` |
+//! | attach | [`Controller::attach`] / [`Controller::new`] (parse the configuration; touches nothing) | `usb_audio_probe()` → `snd_usb_create_streams()`, `snd_usb_parse_audio_interface()` |
 //! | handoff | — (the USB core enumerates; nothing for a class driver) | — |
 //! | reset | [`Controller::set_interface`] to altsetting 0 | `usb_set_interface(dev, iface, 0)` |
 //! | configure | [`Controller::bind`] (UAC2 rates via GET_RANGE, per-altsetting pitch and rate, altsetting 0) | `parse_audio_format_rates_v2v3()`, `snd_usb_init_pitch()`, `snd_usb_init_sample_rate()` |
@@ -78,9 +90,9 @@
 //! ## Wiring it into a kernel
 //!
 //! ```text
-//! after usb::enumerate::configure(..) returned `config` (scratch still holds the blob):
-//!   let mut audio = Controller::probe(&config, &DmaBytes(&scratch), &dev, Config::for_device(&dev), 0)?;
-//!   let mut bus = Bus { host, hal, usb: &usb_cfg, dev: &dev, config: &config, alts: &mut alts, scratch: &mut ctl };
+//! after usb::enumerate::configure(..) returned `config` (it keeps the raw descriptors):
+//!   let mut audio = Controller::attach(&config, &dev, Config::for_device(&dev), 0)?;
+//!   let mut bus = Bus { host: &mut host, hal, usb: &usb_cfg, dev: &dev, config: &config, alts: &mut alts, scratch: &mut ctl };
 //!   audio.bind(&mut bus).await?;                                       // probe-time rate setup
 //!   let opened = audio.open(&mut bus, Request { direction: Playback, format: PcmFormats::S16_LE, rate: 48000, channels: 2 }).await?;
 //!   let mut play = Playback::new(&opened, dev.handle, ring, 16, period)?;
@@ -89,7 +101,7 @@
 //! data path (wherever the host lives):
 //!   app writes frames into the ring (mirroring its first `guard` bytes after the end), then play.commit(n);
 //!   play.fill(host, hal)?; if let Some(s) = &mut sync { s.fill(host, hal)?; }
-//!   host.poll(hal);
+//!   while host.poll(hal) == Polled::Backpressure { take completions below, then poll again }
 //!   while let Some(c) = host.take_completion(dev.handle, play.endpoint()) { play.complete(&c); }
 //!   while let Some(c) = host.take_completion(dev.handle, fb_ep) { if let Some(f) = sync.complete(hal, &c) { play.feedback(f); } }
 //! ```
@@ -128,8 +140,10 @@ pub mod wire;
 mod proofs;
 
 pub use clock::{ClockError, ClockGraph, Walk, WalkPolicy};
-pub use ctrl::{Bus, Config, Controller, Opened, Timeouts};
-pub use error::{Error, Invalid, Protocol, Result, Unsupported, Wait};
+pub use ctrl::{Bus, Config, Controller, Detected, Opened, Params, Retries, Timeouts};
+pub use error::{
+    DISCONNECTED, Error, ErrorExt, Fault, Invalid, Protocol, Result, Unsupported, Vocab, Wait,
+};
 pub use format::{AudioFormat, Direction, PcmFormats, Request, SyncInfo, UsbId, find_format};
 pub use function::{AudioFunction, DeviceInfo};
 pub use packet::{PacketSizer, SizerParams};

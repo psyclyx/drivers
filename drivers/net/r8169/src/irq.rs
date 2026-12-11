@@ -12,9 +12,10 @@
 
 use hw::Mmio;
 
-use crate::error::Invalid;
-use crate::mac::Speed;
-use crate::quirks::MacVersion;
+use eth::Speed;
+
+use crate::chip::Chip;
+use crate::error::{Error, Invalid, Unsupported};
 use crate::regs::{
     IMR_CLEAR_VEC_MAP_REG, IMR_SET_VEC_MAP_REG, INTR_MASK, INTR_MASK_8125, INTR_STATUS,
     INTR_STATUS_8125, ISR_VEC_MAP_REG, IntrStatus, cpcmd,
@@ -34,8 +35,8 @@ pub enum IrqRegs {
 impl IrqRegs {
     /// Which register set `ver` with `nvecs` vectors uses.
     #[must_use]
-    pub const fn for_chip(ver: MacVersion, nvecs: u32) -> Self {
-        if ver.is_8125() {
+    pub const fn for_chip(chip: &Chip, nvecs: u32) -> Self {
+        if chip.is_8125() {
             if nvecs > 1 {
                 Self::VecMap
             } else {
@@ -49,7 +50,7 @@ impl IrqRegs {
 
 /// `rtl_set_irq_mask()`: the causes the driver unmasks.
 #[must_use]
-pub const fn irq_mask(ver: MacVersion, nvecs: u32, num_rx_rings: u32) -> IntrStatus {
+pub const fn irq_mask(chip: &Chip, nvecs: u32, num_rx_rings: u32) -> IntrStatus {
     if nvecs > 1 {
         let mut m = IntrStatus(0)
             .with(IntrStatus::LINK_CHG_8125, 1)
@@ -68,7 +69,7 @@ pub const fn irq_mask(ver: MacVersion, nvecs: u32, num_rx_rings: u32) -> IntrSta
             .with(IntrStatus::TX_OK, 1)
             .with(IntrStatus::TX_ERR, 1)
             .with(IntrStatus::LINK_CHG, 1);
-        if ver.is_8169() {
+        if chip.is_8169() {
             m = m
                 .with(IntrStatus::SYS_ERR, 1)
                 .with(IntrStatus::RX_FIFO_OVER, 1);
@@ -134,7 +135,10 @@ pub fn enable_vector<M: Mmio>(regs: &M, message_id: u32) {
 
 /// What `rtl8169_interrupt()` concluded from a status read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct IrqEvents {
+pub struct Irq {
+    /// `IntrStatus` read all ones: the device has left the bus (nothing
+    /// else in the value is meaningful).
+    pub gone: bool,
     /// The raw status.
     pub status: IntrStatus,
     /// The interrupt was ours (`status & irq_mask != 0`); false means
@@ -159,11 +163,12 @@ pub struct IrqEvents {
 /// (`rtl8169_interrupt()`'s branches, minus the all-ones "gone" check the
 /// controller does first).
 #[must_use]
-pub fn decode_events(status: IntrStatus, mask: IntrStatus, ver: MacVersion) -> IrqEvents {
+pub fn decode_events(status: IntrStatus, mask: IntrStatus, is_8169: bool) -> Irq {
     let ours = status.0 & mask.0 != 0;
-    let pci_error = status.is_set(IntrStatus::SYS_ERR) && ver.is_8169();
-    IrqEvents {
+    let pci_error = status.is_set(IntrStatus::SYS_ERR) && is_8169;
+    Irq {
         status,
+        gone: false,
         ours,
         pci_error,
         link_change: status.is_set(IntrStatus::LINK_CHG)
@@ -208,17 +213,19 @@ pub struct Coalesce {
 /// `None` for a speed the table lacks (`-ELNRNG`); an unknown speed uses
 /// the first (gigabit) row.
 #[must_use]
-pub const fn coalesce_scales(ver: MacVersion, speed: Option<Speed>) -> Option<[u32; 4]> {
+pub const fn coalesce_scales(chip: &Chip, speed: Option<Speed>) -> Option<[u32; 4]> {
     let base = match speed {
-        None | Some(Speed::S1000) => {
-            if ver.is_8169() {
+        None | Some(Speed::M1000) => {
+            if chip.is_8169() {
                 320
             } else {
                 5000
             }
         }
-        Some(Speed::S100) => 2560,
-        Some(Speed::S10) => 40960,
+        Some(Speed::M100) => 2560,
+        Some(Speed::M10) => 40960,
+        // rtl_coalesce_info has no row: -ELNRNG
+        Some(_) => return None,
     };
     Some([base, 8 * base, 16 * base, 32 * base])
 }
@@ -227,15 +234,15 @@ pub const fn coalesce_scales(ver: MacVersion, speed: Option<Speed>) -> Option<[u
 /// selects. `None` for an 8125 (`-EOPNOTSUPP`).
 #[must_use]
 pub fn coalesce_decode(
-    ver: MacVersion,
+    chip: &Chip,
     speed: Option<Speed>,
     cp01: u16,
     intrmit: u16,
 ) -> Option<Coalesce> {
-    if ver.is_8125() {
+    if chip.is_8125() {
         return None;
     }
-    let scale = coalesce_scales(ver, speed)?[usize::from(cp01 & 3)];
+    let scale = coalesce_scales(chip, speed)?[usize::from(cp01 & 3)];
     let field = |shift: u32| u32::from((intrmit >> shift) & 0xf);
     let tx_us = field(12);
     let tx_fr = field(8);
@@ -286,19 +293,19 @@ pub const fn coalesce_choose_scale(scales: [u32; 4], usec: u32) -> Option<(u16, 
 
 /// `rtl_set_coalesce()` as a pure function.
 pub fn coalesce_encode(
-    ver: MacVersion,
+    chip: &Chip,
     speed: Option<Speed>,
     c: Coalesce,
-) -> Result<CoalesceRegs, Invalid> {
-    if ver.is_8125() {
-        return Err(Invalid::NotOnThisChip);
+) -> Result<CoalesceRegs, Error> {
+    if chip.is_8125() {
+        return Err(Unsupported::Feature.into());
     }
     let mut rx_fr = c.rx_frames;
     let mut tx_fr = c.tx_frames;
     if rx_fr > COALESCE_FRAME_MAX || tx_fr > COALESCE_FRAME_MAX {
-        return Err(Invalid::Coalesce);
+        return Err(Invalid::Coalesce.into());
     }
-    let scales = coalesce_scales(ver, speed).ok_or(Invalid::Coalesce)?;
+    let scales = coalesce_scales(chip, speed).ok_or(Invalid::Coalesce)?;
     let coal_usec_max = c.rx_usecs.max(c.tx_usecs);
     let (cp01, scale) = coalesce_choose_scale(scales, coal_usec_max).ok_or(Invalid::Coalesce)?;
     // Accept max_frames=1 we returned in rtl_get_coalesce.
@@ -310,7 +317,7 @@ pub fn coalesce_encode(
     }
     // HW requires time limit to be set if frame limit is set.
     if (tx_fr != 0 && c.tx_usecs == 0) || (rx_fr != 0 && c.rx_usecs == 0) {
-        return Err(Invalid::Coalesce);
+        return Err(Invalid::Coalesce.into());
     }
     let mut w: u16 = 0;
     w |= (tx_fr.div_ceil(4) as u16 & 0xf) << 8;
@@ -322,7 +329,7 @@ pub fn coalesce_encode(
     Ok(CoalesceRegs {
         intrmit: w,
         cp01,
-        pkt_cntr_disable: ver.is_8168evl_up().then_some(rx_fr == 0 && tx_fr == 0),
+        pkt_cntr_disable: chip.evl.then_some(rx_fr == 0 && tx_fr == 0),
     })
 }
 
@@ -343,30 +350,40 @@ pub const fn apply_coalesce_cp_cmd(cp_cmd: u16, regs: CoalesceRegs) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quirks::MacVersion;
     use proptest::prelude::*;
 
     #[test]
     fn masks_follow_rtl_set_irq_mask() {
-        assert_eq!(irq_mask(MacVersion::V46, 1, 1).0, 0x002f);
-        assert_eq!(irq_mask(MacVersion::V05, 1, 1).0, 0x806f);
-        assert_eq!(irq_mask(MacVersion::V63, 1, 1).0, 0x002f);
+        assert_eq!(irq_mask(Chip::of(MacVersion::V46), 1, 1).0, 0x002f);
+        assert_eq!(irq_mask(Chip::of(MacVersion::V05), 1, 1).0, 0x806f);
+        assert_eq!(irq_mask(Chip::of(MacVersion::V63), 1, 1).0, 0x002f);
         assert_eq!(
-            irq_mask(MacVersion::V80, 32, 4).0,
+            irq_mask(Chip::of(MacVersion::V80), 32, 4).0,
             (1 << 29) | (1 << 8) | 0xf
         );
-        assert_eq!(IrqRegs::for_chip(MacVersion::V46, 1), IrqRegs::Legacy16);
-        assert_eq!(IrqRegs::for_chip(MacVersion::V63, 1), IrqRegs::Wide32);
-        assert_eq!(IrqRegs::for_chip(MacVersion::V80, 30), IrqRegs::VecMap);
+        assert_eq!(
+            IrqRegs::for_chip(Chip::of(MacVersion::V46), 1),
+            IrqRegs::Legacy16
+        );
+        assert_eq!(
+            IrqRegs::for_chip(Chip::of(MacVersion::V63), 1),
+            IrqRegs::Wide32
+        );
+        assert_eq!(
+            IrqRegs::for_chip(Chip::of(MacVersion::V80), 30),
+            IrqRegs::VecMap
+        );
         let ev = decode_events(
             IntrStatus(0x8021),
-            irq_mask(MacVersion::V05, 1, 1),
-            MacVersion::V05,
+            irq_mask(Chip::of(MacVersion::V05), 1, 1),
+            true,
         );
         assert!(ev.ours && ev.pci_error && ev.link_change && ev.rx && !ev.tx);
         let ev = decode_events(
             IntrStatus(0x8000),
-            irq_mask(MacVersion::V46, 1, 1),
-            MacVersion::V46,
+            irq_mask(Chip::of(MacVersion::V46), 1, 1),
+            false,
         );
         assert!(
             !ev.ours && !ev.pci_error,
@@ -374,8 +391,8 @@ mod tests {
         );
         let ev = decode_events(
             IntrStatus(0x0084),
-            irq_mask(MacVersion::V46, 1, 1),
-            MacVersion::V46,
+            irq_mask(Chip::of(MacVersion::V46), 1, 1),
+            false,
         );
         assert!(ev.ours && ev.tx && ev.tx_desc_unavail && !ev.rx);
     }
@@ -384,8 +401,8 @@ mod tests {
     fn coalesce_matches_linux_examples() {
         // 8168 at gigabit, CPlusCmd[1:0] = 0: 5 us units.
         let regs = coalesce_encode(
-            MacVersion::V46,
-            Some(Speed::S1000),
+            Chip::of(MacVersion::V46),
+            Some(Speed::M1000),
             Coalesce {
                 tx_usecs: 50,
                 tx_frames: 4,
@@ -398,8 +415,13 @@ mod tests {
         // tx: 10 units (50 us / 5 us), 1 frame unit; rx: 2 units, 2 frame units.
         assert_eq!(regs.intrmit, (10 << 12) | (1 << 8) | (2 << 4) | 2);
         assert_eq!(regs.pkt_cntr_disable, Some(false));
-        let back =
-            coalesce_decode(MacVersion::V46, Some(Speed::S1000), regs.cp01, regs.intrmit).unwrap();
+        let back = coalesce_decode(
+            Chip::of(MacVersion::V46),
+            Some(Speed::M1000),
+            regs.cp01,
+            regs.intrmit,
+        )
+        .unwrap();
         assert_eq!(
             back,
             Coalesce {
@@ -411,8 +433,8 @@ mod tests {
         );
         // Larger timeouts pick a coarser scale: 100 us > 15 * 5 us -> *8.
         let regs = coalesce_encode(
-            MacVersion::V46,
-            Some(Speed::S1000),
+            Chip::of(MacVersion::V46),
+            Some(Speed::M1000),
             Coalesce {
                 tx_usecs: 100,
                 ..Coalesce::default()
@@ -422,28 +444,28 @@ mod tests {
         assert_eq!(regs.cp01, 1);
         assert_eq!(regs.intrmit >> 12, 3); // 100 us / 40 us, rounded up
         // Zero everything: max_frames reads back as 1, PktCntrDisable set.
-        let regs = coalesce_encode(MacVersion::V34, None, Coalesce::default()).unwrap();
+        let regs = coalesce_encode(Chip::of(MacVersion::V34), None, Coalesce::default()).unwrap();
         assert_eq!(regs.intrmit, 0);
         assert_eq!(regs.pkt_cntr_disable, Some(true));
-        let back = coalesce_decode(MacVersion::V34, None, 0, 0).unwrap();
+        let back = coalesce_decode(Chip::of(MacVersion::V34), None, 0, 0).unwrap();
         assert_eq!((back.tx_frames, back.rx_frames), (1, 1));
         // Frames without a time limit is -EINVAL.
         assert_eq!(
             coalesce_encode(
-                MacVersion::V46,
+                Chip::of(MacVersion::V46),
                 None,
                 Coalesce {
                     rx_frames: 8,
                     ..Coalesce::default()
                 }
             ),
-            Err(Invalid::Coalesce)
+            Err(Invalid::Coalesce.into())
         );
         // Too long for any scale is -ERANGE: 8169 at gigabit maxes at 15 * 320 * 32 ns.
         assert!(
             coalesce_encode(
-                MacVersion::V05,
-                Some(Speed::S1000),
+                Chip::of(MacVersion::V05),
+                Some(Speed::M1000),
                 Coalesce {
                     rx_usecs: 200,
                     ..Coalesce::default()
@@ -451,13 +473,13 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(coalesce_decode(MacVersion::V63, None, 0, 0), None);
+        assert_eq!(coalesce_decode(Chip::of(MacVersion::V63), None, 0, 0), None);
         assert_eq!(
-            coalesce_encode(MacVersion::V63, None, Coalesce::default()),
-            Err(Invalid::NotOnThisChip)
+            coalesce_encode(Chip::of(MacVersion::V63), None, Coalesce::default()),
+            Err(Unsupported::Feature.into())
         );
         // PktCntrDisable only changes on 8168evl+ chips.
-        let regs = coalesce_encode(MacVersion::V25, None, Coalesce::default()).unwrap();
+        let regs = coalesce_encode(Chip::of(MacVersion::V25), None, Coalesce::default()).unwrap();
         assert_eq!(regs.pkt_cntr_disable, None);
         assert_eq!(apply_coalesce_cp_cmd(0x2063, regs), 0x2060);
         assert_eq!(
@@ -479,8 +501,8 @@ mod tests {
         /// unit) and the frame counts are rounded up to a multiple of 4.
         #[test]
         fn coalesce_roundtrip(tx_us in 0u32..600, tx_fr in 0u32..=60, rx_us in 0u32..600, rx_fr in 0u32..=60, v in 0usize..MacVersion::ALL.len(), s in 0u8..4) {
-            let ver = MacVersion::ALL[v];
-            let speed = match s { 0 => None, 1 => Some(Speed::S10), 2 => Some(Speed::S100), _ => Some(Speed::S1000) };
+            let ver = Chip::of(MacVersion::ALL[v]);
+            let speed = match s { 0 => None, 1 => Some(Speed::M10), 2 => Some(Speed::M100), _ => Some(Speed::M1000) };
             let c = Coalesce { tx_usecs: tx_us, tx_frames: tx_fr, rx_usecs: rx_us, rx_frames: rx_fr };
             match coalesce_encode(ver, speed, c) {
                 Ok(regs) => {
@@ -491,7 +513,7 @@ mod tests {
                     if let Some(w) = want_fr(rx_fr) { prop_assert_eq!(back.rx_frames, w); }
                     prop_assert!(regs.cp01 < 4);
                 }
-                Err(e) => prop_assert!(matches!(e, Invalid::Coalesce | Invalid::NotOnThisChip)),
+                Err(e) => prop_assert!(matches!(e, Error::Invalid(Invalid::Coalesce) | Error::Unsupported(Unsupported::Feature))),
             }
         }
     }

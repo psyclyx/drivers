@@ -6,8 +6,9 @@ mod common;
 
 use common::*;
 use core::time::Duration;
+use hw::time::ms;
 use igb::ctrl::{LinkEvent, State};
-use igb::error::{SemaphoreKind, Wait};
+use igb::error::{Fault as DevFault, Unsupported, Wait};
 use igb::regs::{self, Icr};
 use igb::{Error, Timeouts};
 use igb_model::{Fault, ModelConfig};
@@ -30,8 +31,11 @@ fn mdic_never_ready_times_out_after_96ms() {
     assert_eq!(ctrl.state(), State::Failed);
     let waited = sim.now().since(t0);
     // igb_read_phy_reg_mdic: 1920 iterations of 50 us.
-    assert!(waited >= Timeouts::LINUX.mdic_ready, "{waited:?}");
-    assert!(waited < Timeouts::LINUX.mdic_ready + ms(50), "{waited:?}");
+    assert!(waited >= Timeouts::LINUX.mdic_ready.limit, "{waited:?}");
+    assert!(
+        waited < Timeouts::LINUX.mdic_ready.limit + ms(50),
+        "{waited:?}"
+    );
     // The fault was one-shot, and the PHY semaphore was released: a second
     // reset succeeds.
     assert_eq!(reg(&sim, regs::SW_FW_SYNC.offset) & 0xFFFF, 0);
@@ -45,7 +49,10 @@ fn mdic_errors_are_reported() {
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::MdicError));
     let r = sim.run(ctrl.read_phy(&sim, 1));
-    assert!(matches!(r, Err(Error::MdicError { reg: 1 })), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(DevFault::Mdi { reg: 1 }))),
+        "{r:?}"
+    );
     assert_eq!(reg(&sim, regs::SW_FW_SYNC.offset) & 0xFFFF, 0);
     assert!(sim.run(ctrl.read_phy(&sim, 1)).is_ok());
 }
@@ -56,7 +63,10 @@ fn unknown_phy_fails_the_first_reset() {
     sim.with_device(|m, _| m.inject(Fault::UnknownPhyId));
     let r = sim.run(ctrl.reset(&sim));
     assert!(
-        matches!(r, Err(Error::UnknownPhy { id: 0x1234_5670 })),
+        matches!(
+            r,
+            Err(Error::Device(DevFault::UnknownPhy { id: 0x1234_5670 }))
+        ),
         "{r:?}"
     );
     assert_eq!(ctrl.state(), State::Failed);
@@ -69,7 +79,7 @@ fn nvm_checksum_failure() {
     sim.with_device(|m, _| m.inject(Fault::BadChecksum));
     let r = sim.run(ctrl.validate_nvm_checksum(&sim));
     assert!(
-        matches!(r, Err(Error::NvmChecksum { offset: 0, sum }) if sum != 0xBABA),
+        matches!(r, Err(Error::Device(DevFault::NvmChecksum { offset: 0, sum })) if sum != 0xBABA),
         "{r:?}"
     );
     assert!(
@@ -89,7 +99,10 @@ fn eerd_never_done() {
     assert_eq!(timeout_for(&r), Some(Wait::EerdDone), "{r:?}");
     // igb_poll_eerd_eewr_done: 100000 x 5 us.
     let waited = sim.now().since(t0);
-    assert!(waited >= Timeouts::LINUX.eerd_done && waited < Timeouts::LINUX.eerd_done + ms(10));
+    assert!(
+        waited >= Timeouts::LINUX.eerd_done.limit
+            && waited < Timeouts::LINUX.eerd_done.limit + ms(10)
+    );
     assert!(sim.run(ctrl.validate_nvm_checksum(&sim)).is_ok());
 }
 
@@ -113,7 +126,7 @@ fn master_disable_failure_is_only_logged() {
     sim.with_device(|m, _| m.inject(Fault::MasterNeverDisables));
     let t0 = sim.now();
     sim.run(ctrl.reset(&sim)).expect("reset carries on");
-    assert!(sim.now().since(t0) >= Timeouts::LINUX.master_disable);
+    assert!(sim.now().since(t0) >= Timeouts::LINUX.master_disable.limit);
     assert!(
         sim.logs()
             .iter()
@@ -128,7 +141,7 @@ fn cfg_done_never_set_is_only_logged() {
     let t0 = sim.now();
     sim.run(ctrl.reset(&sim)).expect("reset carries on");
     // igb_get_cfg_done_82575: 100 x 1 ms after the PHY reset in setup_igp.
-    assert!(sim.now().since(t0) >= Timeouts::LINUX.phy_cfg_done);
+    assert!(sim.now().since(t0) >= Timeouts::LINUX.phy_cfg_done.limit);
 }
 
 #[test]
@@ -137,20 +150,11 @@ fn firmware_holding_the_phy_semaphore() {
     sim.with_device(|m, _| m.inject(Fault::FirmwareHoldsSwFwSync));
     let t0 = sim.now();
     let r = sim.run(ctrl.reset(&sim));
-    assert!(
-        matches!(r, Err(Error::SemaphoreBusy(SemaphoreKind::SwFwSync))),
-        "{r:?}"
-    );
+    assert!(timeout_for(&r) == Some(Wait::SwFwSync), "{r:?}");
     // igb_acquire_swfw_sync_82575: 200 x 5 ms.
     let waited = sim.now().since(t0);
     // (200 attempts, 199 sleeps between them.)
-    assert!(
-        waited
-            >= Timeouts::LINUX
-                .swfw_sync
-                .saturating_sub(Timeouts::LINUX.swfw_sync_poll),
-        "{waited:?}"
-    );
+    assert!(waited >= Timeouts::LINUX.swfw_sync.limit, "{waited:?}");
     // SMBI/SWESMBI are dropped between attempts and at the end.
     assert_eq!(reg(&sim, regs::SWSM.offset) & 0x3, 0);
     sim.with_device(|m, _| m.clear_faults());
@@ -163,11 +167,8 @@ fn stuck_swsm_semaphore() {
     sim.with_device(|m, _| m.inject(Fault::SwsmStuck));
     let r = sim.run(ctrl.reset(&sim));
     // igb_get_hw_semaphore(): "Driver can't access device - SMBI bit is
-    // set." -> -E1000_ERR_NVM.
-    assert!(
-        matches!(r, Err(Error::SemaphoreBusy(SemaphoreKind::Swsm))),
-        "{r:?}"
-    );
+    // set." -> -E1000_ERR_NVM; here the bounded wait for SMBI names itself.
+    assert!(timeout_for(&r) == Some(Wait::SwsmSmbi), "{r:?}");
 }
 
 #[test]
@@ -193,7 +194,7 @@ fn tx_hang_is_visible_to_the_caller() {
     // recovers: down, reset, configure, up.
     assert!(!tx.reclaim(&sim, &h));
     assert_eq!(ctrl.tx_timeout_factor(), 1);
-    ctrl.mark_failed();
+    ctrl.mark_failed(&sim);
     sim.with_device(|m, _| m.clear_faults());
     sim.run(ctrl.down(&sim));
     sim.run(ctrl.reset(&sim)).unwrap();
@@ -207,20 +208,22 @@ fn tx_hang_is_visible_to_the_caller() {
 #[test]
 fn device_reset_asserted_is_reported() {
     let (sim, mut ctrl, _tx, _rx, _bufs) = live(ModelConfig::default());
-    let _ = ctrl.handle_icr(&sim);
-    ctrl.rearm_queue(&sim, 1);
+    ctrl.on_irq(irq(&ctrl).take_irq());
+    irq(&ctrl).rearm_queue(1);
     // The device signals DRSTA (another function reset it); ICS raises it.
     hw::Mmio::write(ctrl.mmio(), regs::ICS, Icr(0).with(Icr::DRSTA, 1));
     sim.tick();
-    let ev = ctrl.handle_icr(&sim);
+    let ev = irq(&ctrl).take_irq();
+    ctrl.on_irq(ev);
     assert!(ev.asserted && ev.reset_required, "{ev:?}");
 }
 
 #[test]
 fn not_our_interrupt_on_a_shared_line() {
-    let (sim, mut ctrl, _tx, _rx, _bufs) = live(ModelConfig::default());
-    let _ = ctrl.handle_icr(&sim);
-    let ev = ctrl.handle_icr(&sim);
+    let (_sim, mut ctrl, _tx, _rx, _bufs) = live(ModelConfig::default());
+    ctrl.on_irq(irq(&ctrl).take_irq());
+    let ev = irq(&ctrl).take_irq();
+    ctrl.on_irq(ev);
     assert!(!ev.asserted && !ev.rx && !ev.tx && !ev.link_change);
 }
 
@@ -228,11 +231,11 @@ fn not_our_interrupt_on_a_shared_line() {
 fn device_vanishes_before_attach() {
     let sim = sim::Sim::new(
         igb_model::IgbModel::new(ModelConfig::default()),
-        sim::BusAddr(0x1000_0000),
+        sim::DMA_BASE,
     );
     sim.with_device(|m, _| m.vanish());
-    let r = igb::ctrl::Controller::<S>::new(sim.mmio(), config());
-    assert!(matches!(r, Err(Error::ControllerGone)));
+    let r = Igb::new(sim.mmio(), config());
+    assert!(matches!(r, Err(Error::Gone)));
 }
 
 #[test]
@@ -240,20 +243,20 @@ fn device_vanishes_after_bring_up() {
     let (sim, mut ctrl, _tx, _rx, _bufs) = live(ModelConfig::default());
     sim.with_device(|m, _| m.vanish());
     let r = sim.run(ctrl.reset(&sim));
-    assert!(matches!(r, Err(Error::ControllerGone)), "{r:?}");
+    assert!(matches!(r, Err(Error::Gone)), "{r:?}");
     assert_eq!(ctrl.state(), State::Failed);
     // The watchdog notices too (it only looks when get_link_status is set).
-    let _ = ctrl.handle_icr(&sim);
+    ctrl.on_irq(irq(&ctrl).take_irq());
     let mut c2 = ctrl;
     let r = sim.run(c2.read_phy(&sim, 1));
-    assert!(matches!(r, Err(Error::ControllerGone)), "{r:?}");
+    assert!(matches!(r, Err(Error::Gone)), "{r:?}");
 }
 
 #[test]
 fn shortened_timeouts_are_honoured() {
     let mut c = config();
-    c.timeouts.mdic_ready = ms(2);
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &c);
+    c.timeouts = fast();
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), c);
     sim.with_device(|m, _| m.inject(Fault::MdicNeverReady));
     let t0 = sim.now();
     let r = sim.run(ctrl.reset(&sim));
@@ -278,6 +281,6 @@ fn errors_display_with_context() {
     let e = sim.run(ctrl.reset(&sim)).unwrap_err();
     let s = format!("{e}");
     assert!(s.contains("MDIC.READY"), "{s}");
-    assert!(format!("{}", Error::ControllerGone).contains("all ones"));
-    assert!(format!("{}", Error::Unsupported("x")).contains("not implemented"));
+    assert!(format!("{}", Error::Gone).contains("all ones"));
+    assert!(format!("{}", Error::from(Unsupported::I2cPhy)).contains("unsupported: SGMII PHY"));
 }

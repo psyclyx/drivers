@@ -11,48 +11,37 @@
 //! | [`Port::set_line`] | `pl011_set_termios` |
 //! | [`Port::break_ctl`] | `pl011_break_ctl` |
 //! | [`Port::start_tx`] / [`Port::stop_tx`] / [`Port::stop_rx`] / [`Port::enable_ms`] | the `uart_ops` of the same names |
-//! | [`Port::handle_irq`] | one pass of `pl011_int` |
+//! | [`Port::take_irq`], [`IrqHandle::take_irq`] | one pass of `pl011_int` |
 //! | [`Port::shutdown`] | `pl011_shutdown` (`pl011_disable_interrupts`, `pl011_disable_uart`) |
 //! | [`Port::flush`] | `pl011_console_write`'s wait for `fr_busy` to clear |
 
-use core::time::Duration;
-
-use hw::wait::wait_bit;
-use hw::{AmbaId, Hal, Mmio};
+use hw::time::{s, us};
+use hw::{AmbaId, Bound, Diag, Mmio, Sleep, wait};
 
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};
-use crate::io::{self, RxByte};
+use crate::io::{self, IrqEvents, RxByte};
 use crate::quirks::{self, Vendor};
 use crate::regs::{self, Cr, Fr, Irq, LcrH};
 use crate::wire::baud::{Divisor, actual_baud, needs_ovsfact};
 use crate::wire::line::LineControl;
 
-/// Every bounded wait the control path performs. A bound `x` is polled
-/// every `x_poll`.
+/// Every bounded wait the control path performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// The transmitter to drain in [`Port::flush`]. Linux's console write
     /// spins unbounded on `fr_busy` (`pl011_console_write`); the tty core's
     /// `uart_wait_until_sent` bounds it by the FIFO's worst-case drain time
     /// plus 20 ms. A 16-deep FIFO at 300 baud drains in 530 ms, so one
-    /// second covers every rate a console uses.
-    pub tx_drain: Duration,
-    /// Poll interval for the above (`cpu_relax()`; 10 µs here).
-    pub tx_drain_poll: Duration,
+    /// second covers every rate a console uses. Polled every 10 µs
+    /// (Linux: `cpu_relax()`).
+    pub tx_drain: Bound,
 }
 
 impl Timeouts {
     /// The Linux-derived values.
     pub const LINUX: Self = Self {
-        tx_drain: Duration::from_secs(1),
-        tx_drain_poll: Duration::from_micros(10),
+        tx_drain: Bound::new(s(1), us(10)),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// Caller-supplied configuration: the `pl011_ids` row and what the clock
@@ -96,11 +85,6 @@ impl Config {
         }
         Self::for_amba(id, uartclk).ok_or(Unsupported::NotPl011.into())
     }
-    /// [`for_amba`](Self::for_amba) with the id read from the cell's
-    /// `PeriphID` registers; `None` also when the page is not a PrimeCell.
-    pub fn for_regs<M: Mmio + ?Sized>(regs: &M, uartclk: u32) -> Option<Self> {
-        Self::for_amba(AmbaId::read_from(regs)?, uartclk)
-    }
     /// `sbsa_uart_probe`: the SBSA generic UART at `baud` (`None` for
     /// Linux's default 115200), `fifosize` from the firmware description
     /// (`None` for 32).
@@ -115,22 +99,6 @@ impl Config {
             timeouts: Timeouts::LINUX,
         }
     }
-}
-
-/// What one pass of the interrupt handler found (`pl011_int`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct IrqEvents {
-    /// `RTIS | RXIS`: characters (or a receive timeout) are waiting;
-    /// drain them with [`Port::get`].
-    pub rx: bool,
-    /// `TXIS`: the transmit FIFO fell below its trigger; refill with
-    /// [`Port::put`] (up to `fifosize / 2` characters are guaranteed to fit).
-    pub tx: bool,
-    /// A modem status line changed (`DSRMIS | DCDMIS | CTSMIS | RIMIS`).
-    pub modem: bool,
-    /// The full masked status this pass acknowledged; empty means the
-    /// interrupt was not this UART's (`IRQ_NONE`).
-    pub status: Irq,
 }
 
 /// The modem-control outputs `pl011_set_mctrl` drives (`TIOCM_DTR`,
@@ -166,7 +134,7 @@ impl<M: Mmio> Port<M> {
     pub fn new(regs: M, cfg: Config) -> Result<Self> {
         let fr: Fr = regs.read(regs::FR);
         if fr.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         Ok(Self {
             regs,
@@ -239,9 +207,10 @@ impl<M: Mmio> Port<M> {
     pub fn tx_empty(&self) -> bool {
         io::tx_empty(&self.regs, self.cfg.vendor.fr_busy)
     }
-    /// The interrupts raised and enabled (`RIS & im`).
+    /// The interrupts raised and enabled (`RIS & im`), without
+    /// acknowledging them.
     #[inline(always)]
-    pub fn pending(&self) -> Irq {
+    pub fn irq_status(&self) -> Irq {
         io::pending(&self.regs, self.im)
     }
     /// Acknowledge `status` as `pl011_int` does.
@@ -255,29 +224,29 @@ impl<M: Mmio> Port<M> {
         self.regs.read(regs::FR)
     }
 
-    /// One pass of `pl011_int`: read `RIS & im`, apply the ST CTS
-    /// workaround, acknowledge, classify. The caller drains the receive
-    /// FIFO, refills the transmit FIFO and reads the modem lines as the
-    /// flags say, then calls again until `status` is empty (Linux loops up
-    /// to `AMBA_ISR_PASS_LIMIT` times).
-    pub fn handle_irq(&mut self) -> IrqEvents {
-        let status = self.pending();
-        if status.is_empty() {
-            return IrqEvents::default();
-        }
-        if self.cfg.vendor.cts_event_workaround {
-            // check_apply_cts_event_workaround: "make sure that all bits are
-            // unlocked", then two dummy reads for one UART clock of delay.
-            self.regs.write(regs::ICR, Irq(0));
-            let _ = self.regs.read(regs::ICR);
-            let _ = self.regs.read(regs::ICR);
-        }
-        self.ack(status);
-        IrqEvents {
-            rx: !status.and(Irq::RX_ENABLE).is_empty(),
-            tx: status.is_set(Irq::TX),
-            modem: !status.and(Irq::MODEM).is_empty(),
-            status,
+    /// One pass of `pl011_int` ([`io::take_irq`]): read the masked status,
+    /// apply the ST CTS workaround, acknowledge, classify. The caller
+    /// drains the receive FIFO, refills the transmit FIFO and reads the
+    /// modem lines as the flags say, then calls again until `status` is
+    /// empty (Linux loops up to [`ISR_PASS_LIMIT`](regs::ISR_PASS_LIMIT) times).
+    ///
+    /// `&self` and no `hal`: callable from IRQ context on a shared port;
+    /// [`irq_handle`](Self::irq_handle) splits it off for a context that
+    /// does not own the port.
+    #[inline]
+    pub fn take_irq(&self) -> IrqEvents {
+        io::take_irq(&self.regs, self.cfg.vendor.cts_event_workaround)
+    }
+
+    /// The IRQ context's handle: the register handle and the vendor's CTS
+    /// workaround flag, fixed at attach.
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            regs: self.regs.clone(),
+            cts_event_workaround: self.cfg.vendor.cts_event_workaround,
         }
     }
 
@@ -472,24 +441,45 @@ impl<M: Mmio> Port<M> {
     /// Wait for the transmitter to drain (`FR.BUSY` clear), as
     /// `pl011_console_write` does before restoring `CR`, bounded by
     /// [`Timeouts::tx_drain`].
-    pub async fn flush<H: Hal>(&self, hal: &H) -> Result<()> {
-        let t = self.cfg.timeouts;
-        wait_bit(
+    pub async fn flush<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        let bound = self.cfg.timeouts.tx_drain;
+        wait::bit(
             hal,
+            Wait::TxDrain,
             &self.regs,
             regs::FR,
             Fr::BUSY,
             false,
-            t.tx_drain,
-            t.tx_drain_poll,
+            bound,
         )
-        .await
-        .map(|_| ())
-        .map_err(|e| Error::from_wait(Wait::TxDrain, e))
+        .await?;
+        Ok(())
     }
 
     /// Give the register handle back.
     pub fn into_regs(self) -> M {
         self.regs
+    }
+}
+
+/// The interrupt context of one UART (D5.2): a register handle and the
+/// vendor's CTS workaround flag, nothing the control path changes. Cheap
+/// to clone; holds no driver state, takes no `hal`, so it cannot log.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: M,
+    cts_event_workaround: bool,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// One pass of `pl011_int` ([`io::take_irq`]).
+    #[inline]
+    pub fn take_irq(&self) -> IrqEvents {
+        io::take_irq(&self.regs, self.cts_event_workaround)
+    }
+    /// The masked status (`MIS`), without acknowledging it.
+    #[inline]
+    pub fn irq_status(&self) -> Irq {
+        io::masked_status(&self.regs)
     }
 }

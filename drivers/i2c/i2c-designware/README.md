@@ -72,13 +72,13 @@ on it directly and every SMBus client through `i2c::Emulated`.
 |--------|----------|
 | `regs` | `DW_IC_*` offsets and `bitfield!` types, abort bits, LPSS private registers |
 | `timing` | pure: `scl_hcnt`/`scl_lcnt`, `set_timings_master`, `master_cfg`, speeds, `sda_hold`, `fifo_depths`, `queue_budget`, `rx_threshold`, `recv_len` |
-| `abort` | pure: `AbortSource`, `Cause` with Linux's strings, errno and `ErrorKind` |
+| `abort` | pure: `AbortSource`, `Cause` with Linux's strings and the `ErrorKind` class (no errno) |
 | `quirks` | `Flags`, `Board`, `Chip`, `Lpss`, the two id tables, `board_for` |
 | `xfer` | `Transfer` (the per-transfer state) and the sync service/ISR step |
-| `ctrl` | `Config`, `Timeouts`, `Controller`, `impl Adapter + I2c` |
+| `ctrl` | `Config` (`for_pci(PciKey)`), `Timeouts` (`Bound`s), `Controller`, `IrqHandle`, `impl Adapter + I2c` |
 | `access` | `Swab`, `Word16` register access wrappers |
 | `lpss` | LPSS reset/remap before attach |
-| `error` | `Error`, `Wait`, `Invalid`, `Unsupported`; `impl i2c::BusError` |
+| `error` | the `hw::errors!` table: `Wait`, `Invalid`, `Unsupported`, `Fault` (`Abort(AbortSource)`, `SpuriousStop`, `Incomplete`, `BlockOverflow`, `BusStuck`); `impl i2c::FaultKind` |
 
 The caller owns the `Controller` (register handle, `Config`, the attach
 results, the `Transfer` in flight) and the messages; nothing is
@@ -117,7 +117,7 @@ byte/word/I2C-block/receive-byte through `Emulated`; SMBus block read with
 invalid-count substitution and the overflow report; 10-bit addressing and
 the return to 7-bit; `I2C_M_STOP` splits; consecutive writes with RESTART
 and their refusal without `emptyfifo_hold_master`; message checks before
-the bus; the interrupt-driven `begin`/`isr`/`end` API; `ACCESS_INTR_MASK`),
+the bus; the interrupt-driven `begin` + `IrqHandle::take_irq` + `on_irq` + `end` API, the line silenced between the two halves; `ACCESS_INTR_MASK`),
 `faults` 12 (absent target, injected address and data NAKs with
 `TX_FLUSH_CNT`, arbitration loss retried and exhausted, SDA stuck without
 and with `BUS_CLEAR_CTRL` (recoverable and not), a hung target through the
@@ -129,11 +129,13 @@ targets through random FIFO depths 2..=16, compared with the same messages
 on an ideal controller (`TargetBus::execute`): same result class, same
 bytes, same EEPROM contents, same bus event sequence, no FIFO
 overflow/underflow; 96 cases; and every random failure is a NOACK with the
-interrupt line quiet afterwards). Model unit tests: 2. **58 tests** in all.
+interrupt line quiet afterwards), `send` 1 (`init` and `transfer` futures
+are `Send`; `IrqHandle` is `Send + Sync`). Model unit tests: 2. **59
+tests** in all.
 
 * Kani: `scripts/kani.sh -p pure-i2c-designware` → **11 harnesses, 11
   verified, 0 failures** (about 70 s, dominated by the SCL rounding harness).
-* Miri: all 56 driver tests (unit, `bringup`, `xfer`, `faults`, `prop`) pass
+* Miri (before cohesion pass 4, not re-run): all 56 driver tests (unit, `bringup`, `xfer`, `faults`, `prop`) pass
   under `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
   pure-i2c-designware` (about 3 minutes).
 * T4 (register-trace equivalence with Linux) is not claimed; the bring-up
@@ -173,6 +175,8 @@ expect a few percent of noise), criterion point estimates:
 | `set_timings_master` (133 MHz, all four modes' arithmetic) | 8.0 ns |
 | `write_read_16_sim` (1-byte write + 16-byte read through `I2c::transfer` against the model in pure-sim, simulator included) | 3.28 µs |
 
+Control futures (`tests/send.rs`, debug build; `Send` when `M` is `Send +
+Sync`): `init` 632 bytes, `I2c::transfer` 968 bytes.
 The step benches run against `hw::NopHal` + `ArrayMmio`. `ArrayMmio`
 stores are plain `Cell` stores, so the compiler may merge the 64 stores to
 `IC_DATA_CMD` into one: the fill figure is the driver's own work (status
@@ -184,7 +188,7 @@ driver's share of a transfer is negligible either way.
 ## Integrating
 
 ```text
-cfg = Config::for_pci_config(&pci)?                // pcidrv or LPSS row; None = Linux would not bind
+cfg = Config::for_pci(PciKey::read_from(&pci))?     // pcidrv or LPSS row; None = Linux would not bind
 cfg = cfg.with_acpi(&params)                       // if the firmware has SSCN/FMCN/FPCN/HSCN
 if cfg.board.is_lpss() { lpss::init(&bar0, bar0_bus_address) }
 let mut dw = Controller::new(bar0, cfg)?;          // or Controller::new(access::Swab(bar0), cfg)
@@ -193,11 +197,18 @@ Client::new(Addr::new(0x50)).write_read(&mut dw, hal, &[reg], &mut buf).await?;
 let mut smbus = i2c::Emulated(&mut dw);       // SMBus clients
 ```
 
-`I2c::transfer` polls the service step every `Timeouts::transfer_poll`
+`I2c::transfer` polls the service step every `Timeouts::transfer.poll`
 (Linux's `ACCESS_POLLING` interval). A caller with the interrupt wired
-calls `begin`, runs `isr` from its handler until `Progress::Done`, then
-`end`. On `Error::Timeout { waiting_for: Wait::BusIdle }` or
-`Error::BusStuck` run the platform's GPIO bus recovery, then `recover`.
+gives its interrupt context `dw.irq_handle()` (the register block alone,
+`M: Clone`), calls `begin`, and on each interrupt runs `take_irq()` there
+(it says whether the interrupt is ours and masks the line) and
+`dw.on_irq(irq, &mut msgs)` wherever the controller lives (it clears,
+moves the transfer and unmasks) until `Progress::Done`, then `end`. No
+control operation holds the handle. On `Error::Timeout { waiting_for:
+Wait::BusIdle }` or `Fault::BusStuck` run the platform's GPIO bus
+recovery, then `recover`. The waits report themselves (`Event::Waited`,
+with the last `IC_STATUS` for the register waits); the driver no longer
+logs "timeout waiting for bus ready".
 
 ## Known gaps
 
@@ -224,7 +235,8 @@ calls `begin`, runs `isr` from its handler until `Progress::Done`, then
   the caller's buffer finishes the bus transaction like Linux's invalid
   count but returns `BlockOverflow` (Linux's buffers always fit). (3)
   `ErrorKind` splits Linux's `-EREMOTEIO` into `NoAck` (address) and
-  `DataNak` (data); `AbortSource::errno` still gives `-EREMOTEIO`. (4)
+  `DataNak` (data); a Linux glue layer maps both back to `-EREMOTEIO`
+  (`pure-i2c`'s README). (4)
   `I2C_M_RECV_LEN` on a write message is ignored rather than stalling.
 * Protocol-mangling flags other than `I2C_M_STOP` (`IGNORE_NAK`,
   `NO_RD_ACK`, `REV_DIR_ADDR`, `NOSTART`) are accepted and ignored, as

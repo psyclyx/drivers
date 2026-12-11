@@ -1,28 +1,30 @@
 //! Shared scaffolding for the scenario tests: a simulated I225, helpers to
-//! probe and bring the controller up, rings and frames.
+//! identify and bring the controller up, rings and frames.
 #![allow(dead_code, unreachable_pub, unused_imports)]
 
 use core::time::Duration;
 
-use igc::ctrl::{Config, Controller, LinkEvent, RxMode};
+use eth::MacAddr;
+use eth::ip::Ipv4Addrs;
+use hw::{Bound, PciId, PciKey};
+use igc::ctrl::{Config, Controller, LinkEvent, RxMode, Timeouts};
 use igc::irq::IntMode;
-use igc::quirks::{VENDOR_INTEL, dev_id};
 use igc::rx::{Rx, RxFrame, RxQueue};
 use igc::tx::{Segment, TxFlags, TxHandle, TxQueue};
-use igc::{Error, PciId};
+use igc::{Error, IrqHandle};
 use igc_model::{IgcModel, ModelConfig};
-use sim::{BusAddr, DmaBuffer, Sim, SimDma};
+use sim::{BusAddr, DmaBuffer, Sim, SimDma, SimMmio};
 
+pub use hw::time::{ms, us};
 pub use sim::trace::{count_writes, find_write, writes};
 
 pub type S = Sim<IgcModel>;
-pub type Ctrl = Controller<S>;
-pub type Tx = TxQueue<S>;
-pub type RxQ = RxQueue<S>;
+pub type M = SimMmio<IgcModel>;
 pub type Dma = SimDma<IgcModel>;
+pub type Ctrl = Controller<M>;
+pub type Tx = TxQueue<M, Dma>;
+pub type RxQ = RxQueue<M, Dma>;
 
-/// The model's default id: an I225-LM.
-pub const ID: PciId = PciId::new(VENDOR_INTEL, dev_id::I225_LM);
 /// Descriptors per ring in tests (`IGC_MIN_TXD`).
 pub const RING: u32 = 64;
 /// Rx buffer size (`IGC_RXBUFFER_2048`).
@@ -32,42 +34,46 @@ pub const MAC: [u8; 6] = igc_model::DEFAULT_MAC;
 /// A peer.
 pub const PEER: [u8; 6] = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
-
 /// Linux's defaults for the model's id, polled (legacy interrupts).
-pub fn config() -> Config {
-    config_for(ID)
-}
-
-pub fn config_for(id: PciId) -> Config {
-    let mut c = Config::for_pci(id).expect("id is in igc_pci_tbl");
+pub fn config(cfg: &ModelConfig) -> Config {
+    let mut c = Config::for_pci(igc_model::pci_key(cfg)).expect("id is in igc_pci_tbl");
     c.int_mode = IntMode::Legacy;
     c
+}
+
+/// [`Timeouts::LINUX`] with the waits a fault test runs out shortened.
+pub fn fast() -> Timeouts {
+    Timeouts {
+        mdic: Bound::new(ms(2), us(50)),
+        eerd: Bound::new(ms(2), us(5)),
+        swfw_sync: Bound::new(ms(10), ms(5)),
+        master_disable: Bound::new(ms(4), ms(2)),
+        ..Timeouts::LINUX
+    }
 }
 
 /// A simulation with a model built from `cfg` and a controller attached
 /// with [`config`].
 pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
-    let id = PciId::new(VENDOR_INTEL, cfg.device_id);
-    world_with(cfg, &config_for(id))
+    let c = config(&cfg);
+    world_with(cfg, c)
 }
 
-pub fn world_with(cfg: ModelConfig, config: &Config) -> (S, Ctrl) {
-    let sim = Sim::new(IgcModel::new(cfg), BusAddr(0x1000_0000));
-    let ctrl = Controller::new(sim.mmio(), *config).expect("controller attaches");
+#[allow(clippy::large_types_passed_by_value)] // D7.6: `(ModelConfig, Config)` by value
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
+    let sim = Sim::new(IgcModel::new(cfg), sim::DMA_BASE);
+    let ctrl = Controller::new(sim.mmio(), config).expect("controller attaches");
     (sim, ctrl)
 }
 
 /// `igc_probe()`'s hardware half. Returns the MAC address.
 pub fn bring_up(sim: &S, ctrl: &mut Ctrl) -> [u8; 6] {
-    sim.run(ctrl.probe(sim, None)).expect("probe")
+    sim.run(ctrl.identify(sim, None)).expect("identify")
 }
 
 /// One Tx and one Rx ring of `count` descriptors.
 pub fn rings(sim: &S, ctrl: &Ctrl, count: u32) -> (Tx, RxQ) {
-    let bytes = Controller::<S>::ring_bytes(count);
+    let bytes = Ctrl::ring_bytes(count);
     let tx = TxQueue::new(sim.alloc(bytes, 4096), ctrl.mmio_handle(), 0, count).expect("tx ring");
     let rx = RxQueue::new(
         sim.alloc(bytes, 4096),
@@ -108,28 +114,30 @@ pub fn configure_mode(
 }
 
 /// Run the watchdog every 100 ms of virtual time until it reports a
-/// transition (or 10 s pass).
+/// transition (or 10 s pass). A polled caller reads `ICR` (an LSC sets
+/// `get_link_status`) and re-arms, as an interrupt handler would.
 pub fn wait_link(sim: &S, ctrl: &mut Ctrl) -> Result<LinkEvent, Error> {
+    let irq = ctrl.irq_handle();
     for _ in 0..100 {
-        let ev = sim.run(ctrl.watchdog(sim))?;
-        if ev != LinkEvent::NoChange {
-            return Ok(ev);
+        let w = sim.run(ctrl.watchdog(sim))?;
+        if w.event != LinkEvent::NoChange {
+            return Ok(w.event);
         }
         sim.advance(ms(100));
-        // A polled caller reads ICR (LSC sets get_link_status) and re-arms.
-        let _ = ctrl.handle_icr(sim);
-        ctrl.rearm_queue(sim, 1);
+        ctrl.on_irq(irq.take_irq());
+        irq.rearm_queue(1);
     }
     Ok(LinkEvent::NoChange)
 }
 
 /// Full bring-up to a live link.
 pub fn live(cfg: ModelConfig) -> (S, Ctrl, Tx, RxQ, Vec<Dma>) {
-    let id = PciId::new(VENDOR_INTEL, cfg.device_id);
-    live_with(cfg, &config_for(id))
+    let c = config(&cfg);
+    live_with(cfg, c)
 }
 
-pub fn live_with(cfg: ModelConfig, config: &Config) -> (S, Ctrl, Tx, RxQ, Vec<Dma>) {
+#[allow(clippy::large_types_passed_by_value)]
+pub fn live_with(cfg: ModelConfig, config: Config) -> (S, Ctrl, Tx, RxQ, Vec<Dma>) {
     let (sim, mut ctrl) = world_with(cfg, config);
     bring_up(&sim, &mut ctrl);
     let (mut tx, mut rx) = rings(&sim, &ctrl, RING);
@@ -145,11 +153,10 @@ pub fn live_with(cfg: ModelConfig, config: &Config) -> (S, Ctrl, Tx, RxQ, Vec<Dm
 
 /// An Ethernet frame.
 pub fn frame(dst: [u8; 6], src: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
-    let mut f = Vec::with_capacity(14 + payload.len());
-    f.extend_from_slice(&dst);
-    f.extend_from_slice(&src);
-    f.extend_from_slice(&ethertype.to_be_bytes());
-    f.extend_from_slice(payload);
+    let mut f = vec![0u8; eth::frame::ETH_HLEN + payload.len()];
+    let n =
+        eth::frame::write(&mut f, dst.into(), src.into(), ethertype, payload).expect("frame fits");
+    f.truncate(n);
     f
 }
 
@@ -161,7 +168,7 @@ pub fn test_frame(len: usize) -> Vec<u8> {
     frame(MAC, PEER, 0x88B5, &payload)
 }
 
-/// An IPv4/UDP or TCP frame with correct checksums.
+/// An IPv4/UDP or TCP frame from [`PEER`] with correct checksums.
 pub fn ipv4_frame(
     dst: [u8; 6],
     tcp: bool,
@@ -171,52 +178,21 @@ pub fn ipv4_frame(
     dport: u16,
     payload: &[u8],
 ) -> Vec<u8> {
-    let l4_len = if tcp { 20 } else { 8 } + payload.len();
-    let mut ip = vec![0u8; 20];
-    ip[0] = 0x45;
-    ip[2..4].copy_from_slice(&((20 + l4_len) as u16).to_be_bytes());
-    ip[8] = 64;
-    ip[9] = if tcp { 6 } else { 17 };
-    ip[12..16].copy_from_slice(&src_ip);
-    ip[16..20].copy_from_slice(&dst_ip);
-    let c = !sum16(&ip, 0);
-    ip[10..12].copy_from_slice(&c.to_be_bytes());
-    let mut l4 = Vec::with_capacity(l4_len);
-    l4.extend_from_slice(&sport.to_be_bytes());
-    l4.extend_from_slice(&dport.to_be_bytes());
-    if tcp {
-        l4.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x10, 0xFF, 0xFF, 0, 0, 0, 0]);
+    let a = Ipv4Addrs {
+        dst_mac: MacAddr(dst),
+        src_mac: MacAddr(PEER),
+        src: src_ip,
+        dst: dst_ip,
+    };
+    let mut f = vec![0u8; 14 + 20 + 20 + payload.len()];
+    let n = if tcp {
+        eth::ip::tcp_frame(&mut f, a, sport, dport, payload)
     } else {
-        l4.extend_from_slice(&(l4_len as u16).to_be_bytes());
-        l4.extend_from_slice(&[0, 0]);
+        eth::ip::udp_frame(&mut f, a, sport, dport, payload)
     }
-    l4.extend_from_slice(payload);
-    let pseudo = pseudo_sum(&ip, l4_len);
-    let c = !sum16(&l4, pseudo);
-    let at = if tcp { 16 } else { 6 };
-    l4[at..at + 2].copy_from_slice(&c.to_be_bytes());
-    let mut p = ip;
-    p.extend_from_slice(&l4);
-    frame(dst, PEER, 0x0800, &p)
-}
-
-pub fn pseudo_sum(ip: &[u8], l4_len: usize) -> u32 {
-    let mut s = 0u32;
-    for i in (12..20).step_by(2) {
-        s += u32::from(u16::from_be_bytes([ip[i], ip[i + 1]]));
-    }
-    s + u32::from(ip[9]) + l4_len as u32
-}
-
-pub fn sum16(data: &[u8], seed: u32) -> u16 {
-    let mut s = seed;
-    for c in data.chunks(2) {
-        s += u32::from(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]));
-    }
-    while s >> 16 != 0 {
-        s = (s & 0xFFFF) + (s >> 16);
-    }
-    s as u16
+    .expect("frame fits");
+    f.truncate(n);
+    f
 }
 
 /// Copy `bytes` into a fresh DMA buffer and transmit it as one segment.
@@ -227,6 +203,7 @@ pub fn transmit(sim: &S, tx: &mut Tx, bytes: &[u8]) -> (Dma, TxHandle) {
 pub fn transmit_with(sim: &S, tx: &mut Tx, bytes: &[u8], flags: TxFlags) -> (Dma, TxHandle) {
     let mut buf = sim.alloc(bytes.len().max(64), 64);
     buf.write_bytes(0, bytes);
+    buf.sync_for_device(0, bytes.len());
     let seg = Segment::new(buf.bus_addr(), bytes.len() as u32);
     let h = tx
         .transmit(sim, core::iter::once(seg), flags)

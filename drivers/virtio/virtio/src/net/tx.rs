@@ -7,7 +7,7 @@
 //! device (`can_push = false` path: `sg_set_buf(sq->sg, hdr, hdr_len)` then
 //! the frame).
 
-use hw::{Hal, Segment};
+use hw::{Barrier, Segment};
 
 use crate::error::Invalid;
 use crate::net::wire::{
@@ -154,9 +154,9 @@ pub fn chain<'a>(
 /// Queue one frame (`xmit_skb()`): build the chain and add it. Does not
 /// kick; batch with [`Virtqueue::kick`].
 #[inline]
-pub fn transmit<H: Hal, T: Copy, Q: Virtqueue<T>>(
+pub fn transmit<B: Barrier + ?Sized, T: Copy, Q: Virtqueue<T>>(
     vq: &mut Q,
-    hal: &H,
+    hal: &B,
     hdr: Segment,
     payload: &[Segment],
     token: T,

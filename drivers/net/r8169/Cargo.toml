@@ -15,11 +15,13 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+eth.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 criterion = { version = "0.5", default-features = false }
 sim.workspace = true
+probe.workspace = true
 r8169-model.workspace = true
 
 [[bench]]

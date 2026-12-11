@@ -2,7 +2,7 @@
 //! `qemu-xhci` with `usb-storage` and `usb-kbd` attached.
 //!
 //! Bring the controller up with `pure-xhci`, hand it to
-//! `usb::xhci::XhciHost`, then run the hub driver the way Linux's
+//! `xhci::hcd::XhciHost`, then run the hub driver the way Linux's
 //! `hub_event` does: `hub_activate` on the root hub, `port_event` and
 //! `hub_port_connect` for each changed port, `usb_new_device` (choose and
 //! set a configuration). Bind the class drivers: Bulk-Only mass storage
@@ -14,18 +14,19 @@ use core::fmt;
 use core::time::Duration;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::PciId;
-use hw::{DmaBuffer, DmaBytes, Mmio, Segment, hal::block_on};
+use hw::{Barrier, Diag, DmaBuffer, DmaBytes, Mmio, PciId, PciKey, Segment, Sleep, hal::block_on};
 use scsi::{Command, Inquiry, ReadCapacity10};
 use usb::class::storage::BulkOnly;
 use usb::config::Configuration;
-use usb::enumerate::{self, Connect, Device};
-use usb::host::HostController;
+use usb::enumerate::{self, Device};
+use usb::host::{HostController, Polled, PortOp};
 use usb::hub::Hub;
+use usb::port::{Action, PortMachine};
 use usb::wire::bot::CswStatus;
 use usb::wire::hid::led;
-use usb::xhci::{SlotMemory, XhciHost};
+use usb::wire::hub::{PortChange, PortStatus, port_feature};
 use usb::{BootInterface, BootKind};
+use xhci::hcd::{SlotMemory, XhciHost};
 use xhci::{
     CommandRing, Config, Controller, Dcbaa, EventRing, Interrupter, Scratchpad, TRBS_PER_SEGMENT,
 };
@@ -74,7 +75,8 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
     };
     let regs = bar0(&func)?;
     let hci_version = (regs.read32(0) >> 16) as u16;
-    let cfg = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf), hci_version);
+    let key = PciKey::read_from(&FunctionConfig::new(&ctx.cfg, func.bdf));
+    let cfg = Config::for_pci(key, hci_version).ok_or_else(|| err("xhci: no Config"))?;
     let quirks = cfg.quirks;
     let ctrl = Controller::new(regs, cfg).map_err(err)?;
     let caps = *ctrl.capabilities();
@@ -148,21 +150,17 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
         if !ev.connect_change {
             continue;
         }
-        let c = block_on(
-            enumerate::port_connect(
-                &mut root,
-                &mut host,
-                hal,
-                &ucfg,
-                &mut scratch,
-                port,
-                ev.status,
-                ev.change,
-            ),
-            || {},
-        )
-        .map_err(err)?;
-        let Connect::Device(mut dev) = c else {
+        let Some(mut dev) = connect(
+            &mut root,
+            &mut host,
+            hal,
+            &ucfg,
+            &mut scratch,
+            port,
+            ev.status,
+            ev.change,
+        )?
+        else {
             continue;
         };
         let config: Cfg = block_on(
@@ -318,7 +316,14 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
                 .map_err(errd)?;
             // Nobody is typing: the report stays pending (NAKed).
             block_on(hal.sleep(Duration::from_millis(30)), || {});
-            host.poll(hal);
+            // The interrupt path: take the cause, hand it to the host.
+            let irq = host.controller().irq_handle(regs, false).take_irq();
+            let p = host.on_irq(hal, irq);
+            ensure!(p != Polled::Backpressure, "completion queue full: {p:?}");
+            ensure!(
+                host.poll(hal) != Polled::Backpressure,
+                "completion queue full"
+            );
             if let Some(c) = host.take_completion(dev.handle, b.endpoint.address) {
                 fail!("keyboard report completed with nobody typing: {c:?}");
             }
@@ -341,8 +346,87 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
         )
         .map_err(err)?;
     }
-    let (ctrl, _cmd, intr, _dcbaa) = host.into_parts();
-    block_on(ctrl.stop(hal, &intr, true), || {}).map_err(err)?;
+    let parts = host.into_parts();
+    block_on(parts.ctrl.stop(hal, &parts.intr, true), || {}).map_err(err)?;
     println!("  devices released, controller stopped and reset");
     Ok(())
+}
+
+/// `hub_port_connect` driven through the sync `usb::PortMachine`: this
+/// loop performs each action (port reads, change clears, enumeration
+/// attempts, power steps); the 2 s debounce is a deadline it sleeps to,
+/// not a borrow of the host held across it.
+#[allow(clippy::too_many_arguments)]
+fn connect<H: Sleep + Barrier + Diag>(
+    root: &mut Hub,
+    host: &mut Host,
+    hal: &H,
+    ucfg: &usb::Config,
+    scratch: &mut CoherentDma,
+    port: u8,
+    status: PortStatus,
+    change: PortChange,
+) -> core::result::Result<Option<Device>, Failure> {
+    let (mut pm, mut action) = PortMachine::connect(
+        hal.now(),
+        ucfg,
+        root.power_on_good_delay(ucfg),
+        status,
+        change,
+    );
+    let mut polls = 0u32;
+    loop {
+        action = match action {
+            Action::Poll {
+                at,
+                clear_connect_change,
+            } => {
+                polls += 1;
+                if clear_connect_change {
+                    let op = PortOp::Clear(port_feature::C_CONNECTION);
+                    block_on(root.port_op(host, hal, ucfg, port, op), || {}).map_err(err)?;
+                }
+                while hal.now() < at {
+                    block_on(hal.sleep(at.since(hal.now())), || {});
+                }
+                let (s, c) = block_on(root.port_status(host, hal, ucfg, scratch, port), || {})
+                    .map_err(err)?;
+                pm.on_status(hal.now(), s, c)
+            }
+            Action::Settled { status, .. } => {
+                if !status.connected() {
+                    pm.stop();
+                    return Ok(None);
+                }
+                pm.start()
+            }
+            Action::Init { attempt } => {
+                match block_on(
+                    enumerate::port_init(root, host, hal, ucfg, scratch, port, attempt, None),
+                    || {},
+                ) {
+                    Ok(mut dev) => {
+                        pm.on_init(hal.now(), true, false);
+                        dev.state = usb::DeviceState::Address;
+                        root.set_attached(port, true);
+                        println!("  port {port}: debounced in {polls} looks, attempt {attempt}");
+                        return Ok(Some(dev));
+                    }
+                    Err(e) => {
+                        println!("  port {port}: attempt {attempt} failed: {e}");
+                        pm.on_init(hal.now(), false, !usb::ErrorExt::is_gone(&e))
+                    }
+                }
+            }
+            Action::PowerOff { until } | Action::PowerOn { until } => {
+                let on = matches!(action, Action::PowerOn { .. });
+                block_on(root.set_port_power(host, hal, ucfg, port, on), || {}).map_err(err)?;
+                while hal.now() < until {
+                    block_on(hal.sleep(until.since(hal.now())), || {});
+                }
+                pm.on_power(hal.now())
+            }
+            Action::GiveUp | Action::Done => fail!("port {port}: unable to enumerate"),
+        };
+    }
 }

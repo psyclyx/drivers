@@ -399,3 +399,30 @@ fn clock_walk_first_step() {
         Action::CheckValid { source } => assert!(g.source(source).is_some()),
     }
 }
+
+/// The class-descriptor walks over the core's `DescriptorHeaders` are
+/// total on any 8 bytes: `cs_interface` yields only in-range
+/// CS_INTERFACE descriptors of the subtype asked for, and `raw_endpoint`
+/// reports only an endpoint descriptor that fits.
+#[kani::proof]
+#[kani::unwind(10)]
+fn descriptor_walks_total() {
+    let b: [u8; 8] = kani::any();
+    let subtype: u8 = kani::any();
+    let mut last = None;
+    for h in crate::wire::cs_interface(&b[..], 0..8, subtype) {
+        assert!(h.offset + usize::from(h.len) <= 8);
+        assert!(h.len >= 3);
+        assert_eq!(b[h.offset + 1], crate::wire::DT_CS_INTERFACE);
+        assert_eq!(b[h.offset + 2], subtype);
+        if let Some(l) = last {
+            assert!(h.offset > l);
+        }
+        last = Some(h.offset);
+    }
+    let address: u8 = kani::any();
+    let r = crate::function::raw_endpoint(&b[..], 0, address);
+    if r != RawEndpoint::default() {
+        assert!(r.length >= 7 && usize::from(r.length) <= 8);
+    }
+}

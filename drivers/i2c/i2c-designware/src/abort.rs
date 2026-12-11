@@ -1,5 +1,6 @@
 //! `IC_TX_ABRT_SOURCE` decoded: Linux's `abort_sources[]` table and the
-//! errno choice of `i2c_dw_handle_tx_abort`, as pure functions.
+//! classification of `i2c_dw_handle_tx_abort` (as an I2C fault class, not
+//! an errno), as pure functions.
 
 use core::fmt;
 
@@ -169,22 +170,6 @@ impl AbortSource {
         self.0 >> TX_FLUSH_CNT_SHIFT
     }
 
-    /// The errno `i2c_dw_handle_tx_abort` returns: any NOACK is
-    /// `-EREMOTEIO`, else arbitration loss `-EAGAIN`, a read after a
-    /// general call `-EINVAL`, anything else `-EIO`.
-    #[must_use]
-    pub const fn errno(self) -> i32 {
-        if self.is_noack() {
-            -121 // EREMOTEIO
-        } else if self.0 & (1 << ARB_LOST) != 0 {
-            -11 // EAGAIN
-        } else if self.0 & (1 << ABRT_GCALL_READ) != 0 {
-            -22 // EINVAL
-        } else {
-            -5 // EIO
-        }
-    }
-
     /// The class a client sees, in the order `i2c_dw_handle_tx_abort`
     /// tests: an address NOACK is [`ErrorKind::NoAck`] (Linux's
     /// `-EREMOTEIO`; nothing answered), a data NOACK alone
@@ -251,18 +236,18 @@ mod tests {
     use std::format;
 
     #[test]
-    fn linux_strings_and_errnos() {
+    fn linux_strings_and_classes() {
         let a = AbortSource(1 << ABRT_7B_ADDR_NOACK);
         assert_eq!(format!("{a}"), "slave address not acknowledged (7bit mode)");
-        assert_eq!((a.errno(), a.kind()), (-121, ErrorKind::NoAck));
+        assert_eq!(a.kind(), ErrorKind::NoAck);
         let d = AbortSource(1 << 3);
-        assert_eq!((d.errno(), d.kind()), (-121, ErrorKind::DataNak));
+        assert_eq!(d.kind(), ErrorKind::DataNak);
         let arb = AbortSource(1 << ARB_LOST);
-        assert_eq!((arb.errno(), arb.kind()), (-11, ErrorKind::ArbitrationLost));
+        assert_eq!(arb.kind(), ErrorKind::ArbitrationLost);
         let g = AbortSource(1 << ABRT_GCALL_READ);
-        assert_eq!((g.errno(), g.kind()), (-22, ErrorKind::Invalid));
+        assert_eq!(g.kind(), ErrorKind::Invalid);
         let u = AbortSource(1 << 16 | 3 << TX_FLUSH_CNT_SHIFT);
-        assert_eq!((u.errno(), u.kind()), (-5, ErrorKind::Io));
+        assert_eq!(u.kind(), ErrorKind::Io);
         assert_eq!(u.flush_count(), 3);
         assert_eq!(format!("{u:?}"), "{UserAbort, flushed 3}");
         assert_eq!(format!("{}", AbortSource(0)), "unknown abort source 0x0");
@@ -278,18 +263,18 @@ mod tests {
         #[test]
         fn kind_matches_linux_order(raw: u32) {
             let a = AbortSource(raw);
-            let e = a.errno();
+
             let k = a.kind();
             if raw & 0x1f != 0 {
-                prop_assert_eq!(e, -121);
+
                 prop_assert!(matches!(k, ErrorKind::NoAck | ErrorKind::DataNak));
                 prop_assert_eq!(k == ErrorKind::DataNak, raw & 0x17 == 0);
             } else if raw & (1 << 12) != 0 {
-                prop_assert_eq!((e, k), (-11, ErrorKind::ArbitrationLost));
+                prop_assert_eq!(k, ErrorKind::ArbitrationLost);
             } else if raw & (1 << 5) != 0 {
-                prop_assert_eq!((e, k), (-22, ErrorKind::Invalid));
+                prop_assert_eq!(k, ErrorKind::Invalid);
             } else {
-                prop_assert_eq!((e, k), (-5, ErrorKind::Io));
+                prop_assert_eq!(k, ErrorKind::Io);
             }
             prop_assert_eq!(a.causes().count() as u32, (raw & CAUSE_MASK).count_ones());
         }

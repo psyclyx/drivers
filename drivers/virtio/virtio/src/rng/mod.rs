@@ -8,14 +8,13 @@
 //! past sizeof(vi->data)") and requests again when it runs dry. Linux keeps
 //! exactly one request pending ("we always have a pending entropy request").
 
-use hw::wait::wait_for;
-use hw::{Hal, Segment};
+use hw::{Barrier, Diag, Segment, Sleep};
 
 use crate::ctrl::Timeouts;
-use crate::error::{Error, Wait};
+use crate::error::{Result, Wait};
 use crate::features::Features;
 use crate::pci::Kind;
-use crate::ring::{AddError, Slot, Virtqueue};
+use crate::ring::{AddError, Slot, Virtqueue, exec_on};
 
 /// The one queue (`"input"`).
 pub const QUEUE: u16 = 0;
@@ -34,9 +33,9 @@ pub fn wanted(_kind: Kind) -> Features {
 /// `request_entropy()` without the kick: post `seg` as one in-buffer. The
 /// caller kicks.
 #[inline]
-pub fn request<H: Hal, T: Copy, Q: Virtqueue<T>>(
+pub fn request<B: Barrier + ?Sized, T: Copy, Q: Virtqueue<T>>(
     vq: &mut Q,
-    hal: &H,
+    hal: &B,
     seg: Segment,
     token: T,
 ) -> Result<Slot, AddError> {
@@ -59,35 +58,21 @@ pub const fn received(used_len: u32, buf_len: u32) -> u32 {
 /// true)`): post, kick, poll for the used entry with `token` (bounded by
 /// `Timeouts::request`). Returns the bytes delivered, clamped to the buffer.
 /// The queue must carry nothing else.
-pub async fn read<H: Hal, T: Copy + PartialEq, Q: Virtqueue<T>>(
+pub async fn read<H, T, Q>(
     hal: &H,
     vq: &mut Q,
     seg: Segment,
     token: T,
     timeouts: &Timeouts,
-) -> Result<u32, Error> {
-    match request(vq, hal, seg, token) {
-        Ok(_) => {}
-        Err(AddError::Full { .. }) => return Err(Error::QueueUnavailable { index: vq.index() }),
-        Err(AddError::Invalid(i)) => return Err(i.into()),
-        Err(AddError::Broken(f)) => return Err(f.into()),
-    }
-    vq.kick(hal);
-    let r = wait_for(hal, timeouts.request, timeouts.request_poll, || {
-        if let Some(f) = vq.fault() {
-            return Some(Err(Error::QueueBroken(f)));
-        }
-        match vq.poll_used(hal) {
-            Some(u) if u.token == token => Some(Ok(u.len)),
-            _ => None,
-        }
-    })
-    .await;
-    match r {
-        Ok(Ok(len)) => Ok(received(len, seg.len)),
-        Ok(Err(e)) => Err(e),
-        Err(t) => Err(Error::timed_out(Wait::Request, t)),
-    }
+) -> Result<u32>
+where
+    H: Sleep + Barrier + Diag + ?Sized,
+    T: Copy + PartialEq,
+    Q: Virtqueue<T>,
+{
+    request(vq, hal, seg, token)?;
+    let used = exec_on(hal, vq, token, Wait::Request, timeouts.request).await?;
+    Ok(received(used.len, seg.len))
 }
 
 #[cfg(test)]

@@ -4,8 +4,8 @@
 //! device initialisation sequence.
 //!
 //! Every function here that waits is `async` and yields only through
-//! `Hal::sleep` inside [`wait_for`] or directly. The sequences and bounds
-//! are Linux's:
+//! [`Sleep::sleep`] inside [`hw::wait`] or directly. The sequences and
+//! bounds are Linux's:
 //!
 //! | Here | Linux (`drivers/ufs/core/ufshcd.c`) |
 //! |------|-------|
@@ -28,14 +28,15 @@
 
 use core::time::Duration;
 
-use hw::wait::{wait_bit, wait_for};
-use hw::{BusAddr, Hal, Mmio, PciConfig, PciId, WaitError, log};
+use hw::time::{ms, s, us};
+use hw::{Barrier, BusAddr, Diag, DmaBuffer, Mmio, PciKey, Sleep, lifecycle, log, wait};
 
 use crate::eh::ErrorState;
-use crate::error::{Error, Invalid, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Unsupported, Wait, is_query_unsupported};
+use crate::irq::{self, Irq, IrqHandle};
 use crate::list::ListConfig;
 use crate::mcq::{HwQueue, McqConfig, McqRegs};
-use crate::queue::{Completion, Queue, Tag, TagSet};
+use crate::queue::{Completion, DevCmdSlot, Queue, Tag, Tags};
 use crate::quirks::{Board, DevQuirks, McqOpr, Quirks, board_for, dev_quirks};
 use crate::regs::{
     self, Cap, Hce, Hcs, Intr, McqCap, REG_CONTROLLER_CAPABILITIES, REG_CONTROLLER_ENABLE,
@@ -53,75 +54,96 @@ use crate::wire::desc::{
 };
 use crate::wire::uic::{self, PaLayerAttr, UicCommand, attr, mib, mib_sel, pwr_mode};
 use crate::wire::upiu::{self, Query, TaskRequest, tm_function, trans};
-use crate::wire::utrd::{DataDirection, ocs};
+use crate::wire::utrd::ocs;
 
-/// `QUERY_REQ_RETRIES`.
-pub const QUERY_REQ_RETRIES: u32 = 3;
-/// `UFS_UIC_COMMAND_RETRIES`: peer DME accesses are retried this often.
-pub const UFS_UIC_COMMAND_RETRIES: u32 = 3;
-/// `DME_LINKSTARTUP_RETRIES`.
-pub const DME_LINKSTARTUP_RETRIES: u32 = 3;
-/// `MAX_HOST_RESET_RETRIES`.
-pub const MAX_HOST_RESET_RETRIES: u32 = 5;
-/// `MAX_ERR_HANDLER_RETRIES`.
-pub const MAX_ERR_HANDLER_RETRIES: u32 = 5;
-/// `NOP_OUT_RETRIES`.
-pub const NOP_OUT_RETRIES: u32 = 10;
-/// `ufshcd_hba_execute_hce()`'s attempts.
-pub const HCE_RETRIES: u32 = 3;
-/// `ufshcd_try_to_abort_task()`'s QUERY TASK polls.
-pub const ABORT_QUERY_POLLS: u32 = 100;
+/// Every retry count of the control path, with Linux's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// Attempts per query (`QUERY_REQ_RETRIES`).
+    pub query: u32,
+    /// Attempts per peer DME access (`UFS_UIC_COMMAND_RETRIES`).
+    pub uic_peer: u32,
+    /// Extra `DME_LINK_STARTUP` attempts (`DME_LINKSTARTUP_RETRIES`).
+    pub link_startup: u32,
+    /// Attempts of `ufshcd_host_reset_and_restore()` (`MAX_HOST_RESET_RETRIES`).
+    pub host_reset: u32,
+    /// Rounds of the error handler (`MAX_ERR_HANDLER_RETRIES`).
+    pub err_handler: u32,
+    /// NOP OUT attempts (`NOP_OUT_RETRIES`).
+    pub nop_out: u32,
+    /// `HCE` write attempts (`ufshcd_hba_execute_hce()`'s `retry = 3`).
+    pub hce: u32,
+    /// QUERY TASK polls before an abort (`ufshcd_try_to_abort_task()`: 100).
+    pub abort_query: u32,
+}
+
+impl Retries {
+    /// Linux's values.
+    pub const LINUX: Self = Self {
+        query: 3,
+        uic_peer: 3,
+        link_startup: 3,
+        host_reset: 5,
+        err_handler: 5,
+        nop_out: 10,
+        hce: 3,
+        abort_query: 100,
+    };
+}
+
+/// Who runs the error handler's escalation ladder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Recovery {
+    /// [`err_handler`](Controller::err_handler) climbs it itself, up to
+    /// [`Retries::err_handler`] rounds, as `ufshcd_err_handler()` does.
+    Linux,
+    /// `err_handler` takes one step and returns the next
+    /// ([`Escalation`](crate::eh::Escalation)); the caller decides
+    /// whether and when to take it.
+    Manual,
+}
 
 /// Every bounded wait and fixed delay of the control path, with Linux's
 /// values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// `HCE` to read back 1 (`ufshcd_hba_execute_hce()`: 50 ms).
-    pub hce: Duration,
-    /// Poll interval for `HCE` (1000 µs).
-    pub hce_poll: Duration,
+    /// `HCE` to read back 1 (`ufshcd_hba_execute_hce()`: 50 ms, polled
+    /// every 1000 µs).
+    pub hce: hw::Bound,
     /// Delay between writing `HCE` and the first read-back
     /// (`hba->vps->hba_enable_delay_us`, 1000 µs: "without this delay the
     /// value HCE = 1, set in the previous instruction might be read back").
     pub hce_delay: Duration,
-    /// `HCE` to read back 0 (`ufshcd_hba_stop()`: 1 ms).
-    pub hba_stop: Duration,
-    /// Poll interval for that (10 µs).
-    pub hba_stop_poll: Duration,
-    /// A UIC command's completion, and `UCRDY` before it (`uic_cmd_timeout`,
-    /// `UIC_CMD_TIMEOUT_DEFAULT` 500 ms).
-    pub uic_cmd: Duration,
-    /// Poll interval for `UCRDY` (`ufshcd_ready_for_uic_cmd()`: 500 µs).
-    pub uic_ready_poll: Duration,
-    /// Poll interval for `IS.UCCS`/`UPMS`. Not from Linux, which takes the
-    /// interrupt; a caller with interrupts wakes the sleeping future early.
-    pub uic_poll: Duration,
+    /// `HCE` to read back 0 (`ufshcd_hba_stop()`: 1 ms, every 10 µs).
+    pub hba_stop: hw::Bound,
+    /// `UCRDY` before a UIC command (`uic_cmd_timeout`,
+    /// `UIC_CMD_TIMEOUT_DEFAULT` 500 ms; `ufshcd_ready_for_uic_cmd()`
+    /// polls every 500 µs).
+    pub uic_ready: hw::Bound,
+    /// A UIC command's completion (`UIC_CMD_TIMEOUT_DEFAULT` 500 ms). The
+    /// 10 µs poll is ours: Linux takes the interrupt, and a caller with
+    /// interrupts wakes the sleeping future early.
+    pub uic_cmd: hw::Bound,
     /// Minimum gap between DME commands with `DELAY_BEFORE_DME_CMDS`
     /// (`MIN_DELAY_BEFORE_DME_CMDS_US`, 1000 µs).
     pub dme_gap: Duration,
-    /// NOP OUT completion (`NOP_OUT_TIMEOUT` 50 ms; 200 ms on Intel LKF/ADL).
-    pub nop_out: Duration,
+    /// NOP OUT completion (`NOP_OUT_TIMEOUT` 50 ms; 200 ms on Intel
+    /// LKF/ADL). The 20 µs poll is ours.
+    pub nop_out: hw::Bound,
     /// A query request's completion (`dev_cmd_timeout`,
-    /// `QUERY_REQ_TIMEOUT_DEFAULT` 1500 ms).
-    pub query: Duration,
-    /// Poll interval for device management completions (ours).
-    pub dev_cmd_poll: Duration,
-    /// `fDeviceInit` to clear (`FDEVICEINIT_COMPL_TIMEOUT`, 1500 ms).
-    pub fdeviceinit: Duration,
-    /// Between `fDeviceInit` reads (`usleep_range(500, 1000)`).
-    pub fdeviceinit_poll: Duration,
-    /// A task management request (`TM_CMD_TIMEOUT`, 100 ms).
-    pub tm_cmd: Duration,
-    /// Poll interval for that (ours).
-    pub tm_poll: Duration,
-    /// A doorbell bit to drop after `UTRLCLR`/`UTMRLCLR` (1 s).
-    pub clear_cmd: Duration,
-    /// Poll interval for that (1000 µs).
-    pub clear_cmd_poll: Duration,
-    /// MCQ SQ run-time state changes (`MCQ_POLL_US`, 500 ms).
-    pub mcq: Duration,
-    /// Poll interval for that (20 µs).
-    pub mcq_poll: Duration,
+    /// `QUERY_REQ_TIMEOUT_DEFAULT` 1500 ms; 20 µs poll, ours).
+    pub query: hw::Bound,
+    /// `fDeviceInit` to clear (`FDEVICEINIT_COMPL_TIMEOUT`, 1500 ms; read
+    /// every 500 µs, `usleep_range(500, 1000)`).
+    pub fdeviceinit: hw::Bound,
+    /// A task management request (`TM_CMD_TIMEOUT`, 100 ms; 20 µs poll,
+    /// ours).
+    pub tm_cmd: hw::Bound,
+    /// A doorbell bit to drop after `UTRLCLR`/`UTMRLCLR` (1 s, every
+    /// 1000 µs).
+    pub clear_cmd: hw::Bound,
+    /// MCQ SQ run-time state changes (`MCQ_POLL_US`, 500 ms, every 20 µs).
+    pub mcq: hw::Bound,
     /// How long `ufshcd_quirk_dl_nac_errors()` waits for further errors
     /// (50 ms).
     pub dl_nac_wait: Duration,
@@ -137,47 +159,38 @@ pub struct Timeouts {
 impl Timeouts {
     /// Linux's values.
     pub const LINUX: Self = Self {
-        hce: Duration::from_millis(50),
-        hce_poll: Duration::from_micros(1000),
-        hce_delay: Duration::from_micros(1000),
-        hba_stop: Duration::from_millis(1),
-        hba_stop_poll: Duration::from_micros(10),
-        uic_cmd: Duration::from_millis(500),
-        uic_ready_poll: Duration::from_micros(500),
-        uic_poll: Duration::from_micros(10),
-        dme_gap: Duration::from_micros(1000),
-        nop_out: Duration::from_millis(50),
-        query: Duration::from_millis(1500),
-        dev_cmd_poll: Duration::from_micros(20),
-        fdeviceinit: Duration::from_millis(1500),
-        fdeviceinit_poll: Duration::from_micros(500),
-        tm_cmd: Duration::from_millis(100),
-        tm_poll: Duration::from_micros(20),
-        clear_cmd: Duration::from_secs(1),
-        clear_cmd_poll: Duration::from_micros(1000),
-        mcq: Duration::from_millis(500),
-        mcq_poll: Duration::from_micros(20),
-        dl_nac_wait: Duration::from_millis(50),
-        abort_poll: Duration::from_micros(100),
-        io: Duration::from_secs(30),
+        hce: hw::Bound::new(ms(50), us(1000)),
+        hce_delay: us(1000),
+        hba_stop: hw::Bound::new(ms(1), us(10)),
+        uic_ready: hw::Bound::new(ms(500), us(500)),
+        uic_cmd: hw::Bound::new(ms(500), us(10)),
+        dme_gap: us(1000),
+        nop_out: hw::Bound::new(ms(50), us(20)),
+        query: hw::Bound::new(ms(1500), us(20)),
+        fdeviceinit: hw::Bound::new(ms(1500), us(500)),
+        tm_cmd: hw::Bound::new(ms(100), us(20)),
+        clear_cmd: hw::Bound::new(s(1), us(1000)),
+        mcq: hw::Bound::new(ms(500), us(20)),
+        dl_nac_wait: ms(50),
+        abort_poll: us(100),
+        io: s(30),
     };
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
 }
 
 /// Caller-supplied configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// Controller quirks (`hba->quirks`).
+    /// Controller quirks (`hba->quirks`), resolved from the board at
+    /// attach and never changed.
     pub quirks: Quirks,
     /// Variant behaviour (`ufshcd_pci_tbl[]` driver data).
     pub board: Board,
     /// The wait bounds (tests shorten them).
     pub timeouts: Timeouts,
+    /// The retry counts.
+    pub retries: Retries,
+    /// Who climbs the error handler's escalation ladder.
+    pub recovery: Recovery,
     /// Use MCQ if the controller and board support it (`use_mcq_mode`
     /// module parameter, default on).
     pub use_mcq: bool,
@@ -194,26 +207,24 @@ impl Config {
     #[must_use]
     pub const fn for_board(board: Board) -> Self {
         let mut timeouts = Timeouts::LINUX;
-        timeouts.nop_out = board.nop_out_timeout;
+        timeouts.nop_out = timeouts.nop_out.with_limit(board.nop_out_timeout);
         Self {
             quirks: board.quirks,
             board,
             timeouts,
+            retries: Retries::LINUX,
+            recovery: Recovery::Linux,
             use_mcq: true,
             gear_up: true,
             lanes_per_direction: 0,
         }
     }
     /// Linux's defaults for a PCI function, or `None` if `ufshcd-pci`
-    /// would not bind it ([`board_for`]).
+    /// would not bind it ([`board_for`]). Read the key with
+    /// `PciKey::read_from(&cfg)`.
     #[must_use]
-    pub fn for_pci(id: PciId) -> Option<Self> {
-        board_for(id).map(Self::for_board)
-    }
-    /// [`for_pci`](Self::for_pci) with the id read from configuration
-    /// space.
-    pub fn for_pci_config<C: PciConfig + ?Sized>(cfg: &C) -> Option<Self> {
-        Self::for_pci(PciId::read_from(cfg))
+    pub fn for_pci(key: PciKey) -> Option<Self> {
+        board_for(key).map(Self::for_board)
     }
 }
 
@@ -231,6 +242,16 @@ pub enum State {
     EhScheduledFatal,
     /// Recovery failed; every command fails.
     Error,
+}
+
+hw::staged! {
+    State {
+        Reset => Reset,
+        Operational => Running,
+        EhScheduledNonFatal => Running,
+        EhScheduledFatal => Failed,
+        Error => Failed,
+    }
 }
 
 /// The UniPro link state (`enum uic_link_state`).
@@ -274,7 +295,7 @@ impl DeviceInfo {
 /// Where requests go, as the controller's start-up and recovery see it:
 /// the legacy [`TransferList`](crate::list::TransferList) or a set of MCQ
 /// queues ([`McqQueues`]).
-pub trait Transport<H: Hal>: Queue<H> {
+pub trait Transport: Queue {
     /// `UTRLBA` to program, if this is the legacy list.
     fn utrl_addr(&self) -> Option<BusAddr>;
     /// Is this MCQ? Then the queues are programmed and MCQ mode selected
@@ -287,10 +308,10 @@ pub trait Transport<H: Hal>: Queue<H> {
     fn on_operational(&mut self);
     /// The controller was stopped: forget everything outstanding and stop
     /// issuing. Returns what was outstanding.
-    fn on_stop(&mut self) -> TagSet;
+    fn on_stop(&mut self) -> Tags;
 }
 
-impl<H: Hal> Transport<H> for crate::list::TransferList<H> {
+impl<M: Mmio, D: DmaBuffer> Transport for crate::list::TransferList<M, D> {
     fn utrl_addr(&self) -> Option<BusAddr> {
         Some(crate::list::TransferList::utrl_addr(self))
     }
@@ -303,7 +324,7 @@ impl<H: Hal> Transport<H> for crate::list::TransferList<H> {
     fn on_operational(&mut self) {
         self.set_running(true);
     }
-    fn on_stop(&mut self) -> TagSet {
+    fn on_stop(&mut self) -> Tags {
         self.set_running(false);
         self.abort_all()
     }
@@ -311,52 +332,54 @@ impl<H: Hal> Transport<H> for crate::list::TransferList<H> {
 
 /// A set of MCQ hardware queues as one [`Transport`]: start-up and
 /// recovery program all of them; device management uses `queues[0]`.
-pub struct McqQueues<'a, H: Hal> {
+pub struct McqQueues<'a, M, D> {
     /// The queues; index 0 carries device management.
-    pub queues: &'a mut [HwQueue<H>],
+    pub queues: &'a mut [HwQueue<M, D>],
 }
 
-impl<H: Hal> Queue<H> for McqQueues<'_, H> {
+impl<M: Mmio, D: DmaBuffer> Queue for McqQueues<'_, M, D> {
     fn tags(&self) -> core::ops::Range<u16> {
         self.queues[0].tags()
+    }
+    fn dev_tag(&self) -> Tag {
+        self.queues[0].dev_tag()
     }
     fn reserve(&mut self) -> Option<Tag> {
         self.queues[0].reserve()
     }
-    fn reserve_devman(&mut self) -> Option<Tag> {
-        self.queues[0].reserve_devman()
-    }
     fn release(&mut self, tag: Tag) {
         self.queues[0].release(tag);
     }
-    fn issue_upiu(
+    fn issue_upiu<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        b: &B,
         tag: Tag,
         upiu: &upiu::RequestUpiu,
         data: &[u8],
-        dir: DataDirection,
+        dir: crate::wire::utrd::DataDirection,
         segments: &[hw::Segment],
     ) -> Result<(), crate::error::IssueError> {
-        self.queues[0].issue_upiu(hal, tag, upiu, data, dir, segments)
+        self.queues[0].issue_upiu(b, tag, upiu, data, dir, segments)
     }
-    fn take(&mut self, hal: &H, tag: Tag) -> Option<Completion> {
-        self.queues[0].take(hal, tag)
-    }
-    fn read_response(&self, tag: Tag, off: usize, dst: &mut [u8]) {
-        self.queues[0].read_response(tag, off, dst);
+    fn take<B: Barrier + ?Sized>(&mut self, b: &B, tag: Tag) -> Option<Completion> {
+        self.queues[0].take(b, tag)
     }
     fn lun(&self, tag: Tag) -> u8 {
         self.queues[0].lun(tag)
     }
-    fn outstanding(&self) -> TagSet {
+    fn outstanding(&self) -> Tags {
         self.queues[0].outstanding()
     }
-    async fn clear(&mut self, hal: &H, timeouts: &Timeouts, tag: Tag) -> Result<(), Error> {
+    async fn clear<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        timeouts: &Timeouts,
+        tag: Tag,
+    ) -> Result<(), Error> {
         self.queues[0].clear(hal, timeouts, tag).await
     }
-    fn abort_all(&mut self) -> TagSet {
-        let mut first = TagSet::default();
+    fn abort_all(&mut self) -> Tags {
+        let mut first = Tags::default();
         for (i, q) in self.queues.iter_mut().enumerate() {
             let s = q.abort_all();
             if i == 0 {
@@ -365,9 +388,25 @@ impl<H: Hal> Queue<H> for McqQueues<'_, H> {
         }
         first
     }
+    fn submit_dev<B: Barrier + ?Sized, D2: DmaBuffer>(
+        &mut self,
+        b: &B,
+        slot: &mut DevCmdSlot<D2>,
+        upiu: &upiu::RequestUpiu,
+        data: &[u8],
+    ) -> Result<Tag, crate::error::IssueError> {
+        self.queues[0].submit_dev(b, slot, upiu, data)
+    }
+    fn take_dev<B: Barrier + ?Sized, D2: DmaBuffer>(
+        &mut self,
+        b: &B,
+        slot: &mut DevCmdSlot<D2>,
+    ) -> Option<Completion> {
+        self.queues[0].take_dev(b, slot)
+    }
 }
 
-impl<H: Hal> Transport<H> for McqQueues<'_, H> {
+impl<M: Mmio, D: DmaBuffer> Transport for McqQueues<'_, M, D> {
     fn utrl_addr(&self) -> Option<BusAddr> {
         None
     }
@@ -385,7 +424,7 @@ impl<H: Hal> Transport<H> for McqQueues<'_, H> {
             q.make_operational();
         }
     }
-    fn on_stop(&mut self) -> TagSet {
+    fn on_stop(&mut self) -> Tags {
         for q in self.queues.iter_mut() {
             q.set_stopped();
         }
@@ -425,7 +464,7 @@ impl<M: Mmio> Controller<M> {
         let cap: Cap = mmio.read(REG_CONTROLLER_CAPABILITIES);
         let hcs: Hcs = mmio.read(REG_CONTROLLER_STATUS);
         if cap.is_all_ones() || hcs.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let version = regs::normalize_version(mmio.read(REG_UFS_VERSION));
         let mcq_cap: McqCap = mmio.read(REG_MCQCAP);
@@ -579,6 +618,17 @@ impl<M: Mmio> Controller<M> {
         })
     }
 
+    /// The device-management slot over `buf` ([`DevCmdSlot::BYTES`],
+    /// 128-byte aligned): Linux's `devman_ucd`.
+    pub fn dev_cmd_slot<D: DmaBuffer>(&self, buf: D) -> Result<DevCmdSlot<D>, Error> {
+        crate::list::check_reach(&buf, self.cap.is_set(Cap::S64AS))?;
+        Ok(DevCmdSlot::new(
+            buf,
+            self.cfg.quirks,
+            self.cap.is_set(Cap::S64AS),
+        )?)
+    }
+
     fn read_mcq_opr(&self) -> Option<(McqRegs, u32)> {
         let cfg0 = self.mcq_cap.queue_cfg_addr();
         match self.cfg.board.mcq {
@@ -663,16 +713,20 @@ impl<M: Mmio> Controller<M> {
     // Interrupts (sync)
     // ---------------------------------------------------------------------
 
-    /// `IS`.
+    /// The interrupt side: a register-only handle whose
+    /// [`take_irq`](IrqHandle::take_irq) reads and acknowledges `IS`.
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle::new(self.mmio.clone())
+    }
+
+    /// `IS`, without acknowledging anything.
     #[inline]
     #[must_use]
     pub fn irq_status(&self) -> Intr {
         self.mmio.read(REG_INTERRUPT_STATUS)
-    }
-    /// Clear `IS` bits (RW1C).
-    #[inline]
-    pub fn ack(&self, is: Intr) {
-        self.mmio.write(REG_INTERRUPT_STATUS, is);
     }
     /// `ufshcd_enable_intr()`: set bits in `IE`.
     pub fn enable_intr(&self, mask: u32) {
@@ -684,25 +738,35 @@ impl<M: Mmio> Controller<M> {
         let ie: Intr = self.mmio.read(REG_INTERRUPT_ENABLE);
         self.mmio.write(REG_INTERRUPT_ENABLE, Intr(ie.0 & !mask));
     }
+    /// Clear `IS` bits (RW1C).
+    #[inline]
+    fn ack(&self, bits: u32) {
+        self.mmio.write(REG_INTERRUPT_STATUS, Intr(bits));
+    }
 
-    /// `ufshcd_check_errors()` for an `IS` value the caller's interrupt
-    /// handler read: record the error bits (reading the UIC error code
-    /// registers for `UE`) and say whether the error handler must run.
-    /// Moves the state to `EhScheduled*` when it must.
-    pub fn check_errors(&mut self, is: Intr) -> bool {
-        let uic = if is.0 & regs::UIC_ERROR != 0 {
-            Some(crate::eh::UicErrors::read(&self.mmio))
-        } else {
-            None
-        };
+    /// Apply an interrupt the [`IrqHandle`] took: `ufshcd_check_errors()`
+    /// records the error bits and the UIC error codes, and says whether
+    /// the error handler must run. Moves the state to `EhScheduled*` when
+    /// it must.
+    pub fn on_irq(&mut self, irq: Irq) -> bool {
+        if irq.is_gone() || !irq.errors() {
+            return false;
+        }
         let nac = self
             .dev_quirks
             .contains(DevQuirks::RECOVERY_FROM_DL_NAC_ERRORS);
-        let queue = self.errors.record(is.0, uic.as_ref(), nac, false);
+        let queue = self.errors.record(irq.is.0, irq.uic.as_ref(), nac, false);
         if queue {
             self.schedule_eh();
         }
         queue
+    }
+
+    /// Take only the error bits of `IS` (the control path polls instead
+    /// of taking the interrupt) and apply them.
+    pub(crate) fn poll_errors(&mut self) {
+        let irq = irq::take(&self.mmio, regs::UFSHCD_ERROR_MASK);
+        self.on_irq(irq);
     }
 
     /// `ufshcd_schedule_eh_work()`: pick the scheduled state.
@@ -714,6 +778,12 @@ impl<M: Mmio> Controller<M> {
                 State::EhScheduledNonFatal
             };
         }
+    }
+
+    /// Enter `to`, reporting the transition to an observing caller.
+    #[inline]
+    pub(crate) fn enter<H: Diag + ?Sized>(&mut self, hal: &H, to: State) {
+        lifecycle::enter(hal, &mut self.state, to);
     }
 
     /// Ask for a full reset on the next error handler run
@@ -736,35 +806,29 @@ impl<M: Mmio> Controller<M> {
 
     /// `ufshcd_hba_stop()`: clear `HCE` and wait (1 ms) for it to read 0.
     /// Linux only logs a failure; it is returned here.
-    pub async fn stop<H: Hal>(&mut self, hal: &H) -> Result<(), Error> {
+    pub async fn stop<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         self.mmio.write(REG_CONTROLLER_ENABLE, Hce(0));
         self.link = LinkState::Off;
         let t = self.cfg.timeouts;
-        match wait_bit(
+        wait::bit(
             hal,
+            Wait::HceDisable,
             &self.mmio,
             REG_CONTROLLER_ENABLE,
             Hce::HCE,
             false,
             t.hba_stop,
-            t.hba_stop_poll,
         )
-        .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                log!(hal, Error, "ufs: controller disable failed");
-                Err(wait_err(e, Wait::HceDisable))
-            }
-        }
+        .await?;
+        Ok(())
     }
 
     /// `ufshcd_hba_enable()`: bring the controller out of reset. With
     /// `BROKEN_HCE`: enable the UIC interrupts, `DME_RESET`, `DME_ENABLE`.
-    /// Otherwise `ufshcd_hba_execute_hce()`: up to three times, stop if
-    /// active, write `HCE`, wait `hce_delay`, wait for `HCE` to read 1;
-    /// then enable the UIC interrupts.
-    pub async fn enable<H: Hal>(&mut self, hal: &H) -> Result<(), Error> {
+    /// Otherwise `ufshcd_hba_execute_hce()`: up to [`Retries::hce`] times,
+    /// stop if active, write `HCE`, wait `hce_delay`, wait for `HCE` to
+    /// read 1; then enable the UIC interrupts.
+    pub async fn enable<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         self.link = LinkState::Off;
         if self.cfg.quirks.contains(Quirks::BROKEN_HCE) {
             self.enable_intr(regs::UFSHCD_UIC_MASK);
@@ -774,21 +838,23 @@ impl<M: Mmio> Controller<M> {
         }
         let t = self.cfg.timeouts;
         let mut ok = false;
-        for _ in 0..HCE_RETRIES {
+        for _ in 0..self.cfg.retries.hce {
             if self.is_active() {
-                let _ = self.stop(hal).await;
+                // linux: ufshcd_hba_stop() logs and carries on.
+                let r = self.stop(hal).await;
+                hw::ignore(hal, Wait::HceDisable, r);
             }
             self.mmio
                 .write(REG_CONTROLLER_ENABLE, Hce(0).with(Hce::HCE, 1));
             hal.sleep(t.hce_delay).await;
-            match wait_bit(
+            match wait::bit(
                 hal,
+                Wait::HceEnable,
                 &self.mmio,
                 REG_CONTROLLER_ENABLE,
                 Hce::HCE,
                 true,
                 t.hce,
-                t.hce_poll,
             )
             .await
             {
@@ -796,14 +862,13 @@ impl<M: Mmio> Controller<M> {
                     ok = true;
                     break;
                 }
-                Err(WaitError::Gone) => return Err(Error::ControllerGone),
-                Err(WaitError::Timeout(_)) => {
-                    log!(hal, Error, "ufs: Enabling the controller failed");
-                }
+                Err(wait::Waited::Gone { .. }) => return Err(Error::Gone),
+                Err(wait::Waited::TimedOut { .. }) => {}
             }
         }
         if !ok {
-            return Err(Error::EnableFailed);
+            log!(hal, Error, "Enabling the controller failed");
+            return Err(Fault::EnableFailed.into());
         }
         self.enable_intr(regs::UFSHCD_UIC_MASK);
         Ok(())
@@ -815,7 +880,7 @@ impl<M: Mmio> Controller<M> {
 
     /// `ufshcd_add_delay_before_dme_cmd()` (only with
     /// `DELAY_BEFORE_DME_CMDS`).
-    async fn dme_gap<H: Hal>(&mut self, hal: &H) {
+    async fn dme_gap<H: Sleep + ?Sized>(&mut self, hal: &H) {
         if !self.cfg.quirks.contains(Quirks::DELAY_BEFORE_DME_CMDS) {
             return;
         }
@@ -833,30 +898,22 @@ impl<M: Mmio> Controller<M> {
     /// Wait for `UCRDY`, clear stale `UCCS` (and, for power control, the
     /// power-mode status bits), write the arguments and the opcode
     /// (`__ufshcd_send_uic_cmd()`, `ufshcd_dispatch_uic_cmd()`).
-    async fn dispatch_uic<H: Hal>(&mut self, hal: &H, cmd: &UicCommand) -> Result<(), Error> {
-        let t = self.cfg.timeouts;
-        match wait_bit(
+    async fn dispatch_uic<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        cmd: &UicCommand,
+    ) -> Result<(), Error> {
+        wait::bit(
             hal,
+            Wait::UicReady,
             &self.mmio,
             REG_CONTROLLER_STATUS,
             Hcs::UCRDY,
             true,
-            t.uic_cmd,
-            t.uic_ready_poll,
+            self.cfg.timeouts.uic_ready,
         )
-        .await
-        {
-            Ok(_) => {}
-            Err(e) => {
-                log!(
-                    hal,
-                    Error,
-                    "ufs: Controller not ready to accept UIC commands"
-                );
-                return Err(wait_err(e, Wait::UicReady));
-            }
-        }
-        self.ack(Intr(regs::UIC_COMMAND_COMPL | regs::UFSHCD_UIC_PWR_MASK));
+        .await?;
+        self.ack(regs::UIC_COMMAND_COMPL | regs::UFSHCD_UIC_PWR_MASK);
         self.mmio.write(REG_UIC_COMMAND_ARG_1, cmd.arg1);
         self.mmio.write(
             REG_UIC_COMMAND_ARG_2,
@@ -867,67 +924,55 @@ impl<M: Mmio> Controller<M> {
         Ok(())
     }
 
-    /// Wait for any of `bits` in `IS`, recording error bits seen on the
-    /// way.
-    async fn wait_is<H: Hal>(&mut self, hal: &H, bits: u32, waiting: Wait) -> Result<Intr, Error> {
-        let t = self.cfg.timeouts;
+    /// Wait for any of `bits` in `IS` and acknowledge them.
+    async fn wait_is<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        bits: u32,
+        what: Wait,
+    ) -> Result<Intr, Error> {
         let mmio = &self.mmio;
-        let r = wait_for(hal, t.uic_cmd, t.uic_poll, || {
+        let is = wait::until(hal, what, self.cfg.timeouts.uic_cmd, || {
             let is: Intr = mmio.read(REG_INTERRUPT_STATUS);
             if is.is_all_ones() {
-                return Some(Err(Error::ControllerGone));
+                return Some(Err(Error::Gone));
             }
             (is.0 & bits != 0).then_some(Ok(is))
         })
-        .await;
-        match r {
-            Ok(Ok(is)) => {
-                self.ack(Intr(is.0 & bits));
-                Ok(is)
-            }
-            Ok(Err(e)) => Err(e),
-            Err(timeout) => Err(Error::Timeout {
-                waiting_for: waiting,
-                timeout,
-            }),
-        }
+        .await??;
+        self.ack(is.0 & bits);
+        Ok(is)
     }
 
     /// Send a UIC command and wait for `UCCS` (`ufshcd_send_uic_cmd()`).
     /// Returns `ARG3` (the attribute value of a DME get). A nonzero result
-    /// code is [`Error::Uic`]. With `BROKEN_UIC_CMD` nothing is sent and 0
+    /// code is [`Fault::Uic`]. With `BROKEN_UIC_CMD` nothing is sent and 0
     /// is returned.
-    pub async fn uic_command<H: Hal>(&mut self, hal: &H, cmd: UicCommand) -> Result<u32, Error> {
+    pub async fn uic_command<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        cmd: UicCommand,
+    ) -> Result<u32, Error> {
         if self.cfg.quirks.contains(Quirks::BROKEN_UIC_CMD) {
             return Ok(0);
         }
         self.dme_gap(hal).await;
         self.enable_intr(regs::UIC_COMMAND_COMPL);
         self.dispatch_uic(hal, &cmd).await?;
-        if let Err(e) = self
-            .wait_is(
-                hal,
-                regs::UIC_COMMAND_COMPL,
-                Wait::UicCompletion { opcode: cmd.opcode },
-            )
-            .await
-        {
-            log!(
-                hal,
-                Error,
-                "ufs: uic cmd {:#x} with arg3 {:#x} completion timeout",
-                cmd.opcode,
-                cmd.arg3
-            );
-            return Err(e);
-        }
+        self.wait_is(
+            hal,
+            regs::UIC_COMMAND_COMPL,
+            Wait::UicCompletion { opcode: cmd.opcode },
+        )
+        .await?;
         let result = uic::result_code(self.mmio.read(REG_UIC_COMMAND_ARG_2));
         let value = self.mmio.read(REG_UIC_COMMAND_ARG_3);
         if result != uic::result::SUCCESS {
-            return Err(Error::Uic {
+            return Err(Fault::Uic {
                 opcode: cmd.opcode,
                 result,
-            });
+            }
+            .into());
         }
         Ok(value)
     }
@@ -938,9 +983,13 @@ impl<M: Mmio> Controller<M> {
     /// `HCS.UPMCRS == PWR_LOCAL`. A failure marks the link broken and
     /// schedules the error handler, as Linux does outside power
     /// management.
-    pub async fn uic_pwr_ctrl<H: Hal>(&mut self, hal: &H, cmd: UicCommand) -> Result<(), Error> {
+    pub async fn uic_pwr_ctrl<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        cmd: UicCommand,
+    ) -> Result<(), Error> {
         if self.link == LinkState::Broken {
-            return Err(Error::LinkBroken);
+            return Err(Fault::LinkBroken.into());
         }
         self.dme_gap(hal).await;
         self.disable_intr(regs::UIC_COMMAND_COMPL);
@@ -958,62 +1007,67 @@ impl<M: Mmio> Controller<M> {
                 log!(
                     hal,
                     Error,
-                    "ufs: pwr ctrl cmd {:#x} with mode {:#x} failed, host upmcrs:{:#x}",
+                    "pwr ctrl cmd {:#x} with mode {:#x} failed, host upmcrs:{:#x}",
                     cmd.opcode,
                     cmd.arg3,
                     status
                 );
-                return Err(Error::PowerMode {
+                return Err(Fault::PowerMode {
                     opcode: cmd.opcode,
                     upmcrs: status as u8,
-                });
+                }
+                .into());
             }
             Ok(())
         }
         .await;
         // The UCCS that accompanies the power status is not wanted.
-        self.ack(Intr(regs::UIC_COMMAND_COMPL));
+        self.ack(regs::UIC_COMMAND_COMPL);
         if r.is_err() {
             self.link = LinkState::Broken;
             self.errors.link_broken = true;
-            self.schedule_eh();
+            let to = if self.state == State::Error {
+                State::Error
+            } else {
+                State::EhScheduledFatal
+            };
+            self.enter(hal, to);
         }
         r
     }
 
     /// `DME_GET` / `DME_PEER_GET` (`ufshcd_dme_get_attr()`): peer accesses
-    /// are retried `UFS_UIC_COMMAND_RETRIES` times.
-    pub async fn dme_get_attr<H: Hal>(
+    /// are tried [`Retries::uic_peer`] times.
+    pub async fn dme_get_attr<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         attr_sel: u32,
         peer: bool,
     ) -> Result<u32, Error> {
         let cmd = UicCommand::dme_get(attr_sel, peer);
-        let mut tries = if peer { UFS_UIC_COMMAND_RETRIES } else { 1 };
-        loop {
-            match self.uic_command(hal, cmd).await {
-                Ok(v) => return Ok(v),
-                Err(e) => {
-                    tries -= 1;
-                    if tries == 0 {
-                        log!(
-                            hal,
-                            Error,
-                            "ufs: dme-{}get: attr-id {:#x} failed: {}",
-                            if peer { "peer-" } else { "" },
-                            uic::attr_id(attr_sel),
-                            e
-                        );
-                        return Err(e);
-                    }
-                }
+        let tries = if peer { self.cfg.retries.uic_peer } else { 1 };
+        let mut r = Err(Fault::Busy.into());
+        for _ in 0..tries.max(1) {
+            r = self.uic_command(hal, cmd).await;
+            if r.is_ok() {
+                return r;
             }
         }
+        if let Err(e) = &r {
+            log!(
+                hal,
+                Error,
+                "dme-{}get: attr-id {:#x} failed: {}",
+                if peer { "peer-" } else { "" },
+                uic::attr_id(attr_sel),
+                e
+            );
+        }
+        r
     }
 
     /// `DME_SET` / `DME_PEER_SET` (`ufshcd_dme_set_attr()`).
-    pub async fn dme_set_attr<H: Hal>(
+    pub async fn dme_set_attr<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         attr_sel: u32,
@@ -1022,43 +1076,55 @@ impl<M: Mmio> Controller<M> {
         peer: bool,
     ) -> Result<(), Error> {
         let cmd = UicCommand::dme_set(attr_sel, attr_set, value, peer);
-        let mut tries = if peer { UFS_UIC_COMMAND_RETRIES } else { 1 };
-        loop {
-            match self.uic_command(hal, cmd).await {
-                Ok(_) => return Ok(()),
-                Err(e) => {
-                    tries -= 1;
-                    if tries == 0 {
-                        log!(
-                            hal,
-                            Error,
-                            "ufs: dme-{}set: attr-id {:#x} val {:#x} failed: {}",
-                            if peer { "peer-" } else { "" },
-                            uic::attr_id(attr_sel),
-                            value,
-                            e
-                        );
-                        return Err(e);
-                    }
-                }
+        let tries = if peer { self.cfg.retries.uic_peer } else { 1 };
+        let mut r = Err(Fault::Busy.into());
+        for _ in 0..tries.max(1) {
+            r = self.uic_command(hal, cmd).await.map(drop);
+            if r.is_ok() {
+                return r;
             }
         }
+        if let Err(e) = &r {
+            log!(
+                hal,
+                Error,
+                "dme-{}set: attr-id {:#x} val {:#x} failed: {}",
+                if peer { "peer-" } else { "" },
+                uic::attr_id(attr_sel),
+                value,
+                e
+            );
+        }
+        r
     }
 
     /// `ufshcd_dme_get()`.
-    pub async fn dme_get<H: Hal>(&mut self, hal: &H, attr: u16) -> Result<u32, Error> {
+    pub async fn dme_get<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        attr: u16,
+    ) -> Result<u32, Error> {
         self.dme_get_attr(hal, mib(attr), false).await
     }
     /// `ufshcd_dme_peer_get()`.
-    pub async fn dme_peer_get<H: Hal>(&mut self, hal: &H, attr: u16) -> Result<u32, Error> {
+    pub async fn dme_peer_get<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        attr: u16,
+    ) -> Result<u32, Error> {
         self.dme_get_attr(hal, mib(attr), true).await
     }
     /// `ufshcd_dme_set()`.
-    pub async fn dme_set<H: Hal>(&mut self, hal: &H, attr: u16, value: u32) -> Result<(), Error> {
+    pub async fn dme_set<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        attr: u16,
+        value: u32,
+    ) -> Result<(), Error> {
         self.dme_set_attr(hal, mib(attr), 0, value, false).await
     }
     /// `ufshcd_dme_peer_set()`.
-    pub async fn dme_peer_set<H: Hal>(
+    pub async fn dme_peer_set<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         attr: u16,
@@ -1068,28 +1134,26 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// `ufshcd_uic_hibern8_enter()`.
-    pub async fn hibern8_enter<H: Hal>(&mut self, hal: &H) -> Result<(), Error> {
-        let r = self.uic_pwr_ctrl(hal, UicCommand::HIBER_ENTER).await;
-        match r {
-            Ok(()) => self.link = LinkState::Hibern8,
-            Err(e) => log!(hal, Error, "ufs: hibern8 enter failed: {}", e),
-        }
-        r
+    pub async fn hibern8_enter<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
+        self.uic_pwr_ctrl(hal, UicCommand::HIBER_ENTER).await?;
+        self.link = LinkState::Hibern8;
+        Ok(())
     }
 
     /// `ufshcd_uic_hibern8_exit()`.
-    pub async fn hibern8_exit<H: Hal>(&mut self, hal: &H) -> Result<(), Error> {
-        let r = self.uic_pwr_ctrl(hal, UicCommand::HIBER_EXIT).await;
-        match r {
-            Ok(()) => self.link = LinkState::Active,
-            Err(e) => log!(hal, Error, "ufs: hibern8 exit failed: {}", e),
-        }
-        r
+    pub async fn hibern8_exit<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
+        self.uic_pwr_ctrl(hal, UicCommand::HIBER_EXIT).await?;
+        self.link = LinkState::Active;
+        Ok(())
     }
 
     /// `ufshcd_disable_tx_lcc()`: write 0 to `TX_LCC_ENABLE` of every
     /// connected TX lane, locally or on the peer.
-    pub async fn disable_tx_lcc<H: Hal>(&mut self, hal: &H, peer: bool) -> Result<(), Error> {
+    pub async fn disable_tx_lcc<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        peer: bool,
+    ) -> Result<(), Error> {
         let lanes = self
             .dme_get_attr(hal, mib(attr::PA_CONNECTEDTXDATALANES), peer)
             .await
@@ -1101,16 +1165,17 @@ impl<M: Mmio> Controller<M> {
         Ok(())
     }
 
-    /// `ufshcd_link_startup()`: `DME_LINK_STARTUP` with up to three
-    /// retries (re-enabling the controller between attempts), twice if
-    /// the device was not active, then `HCS.DP`, the LCC and lane checks,
-    /// and the UECPA read that clears the LINERESET of link startup. The
-    /// lists are started separately ([`make_operational`](Self::make_operational)).
-    pub async fn link_startup<H: Hal>(&mut self, hal: &H) -> Result<(), Error> {
+    /// `ufshcd_link_startup()`: `DME_LINK_STARTUP` with up to
+    /// [`Retries::link_startup`] retries (re-enabling the controller
+    /// between attempts), twice if the device was not active, then
+    /// `HCS.DP`, the LCC and lane checks, and the UECPA read that clears
+    /// the LINERESET of link startup. The lists are started separately
+    /// ([`make_operational`](Self::make_operational)).
+    pub async fn link_startup<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         let mut again =
             !self.cfg.quirks.contains(Quirks::PERFORM_LINK_STARTUP_ONCE) && !self.device_active;
         loop {
-            let mut retries = DME_LINKSTARTUP_RETRIES;
+            let mut retries = self.cfg.retries.link_startup;
             let mut ret;
             loop {
                 if self.cfg.board.disable_host_lcc {
@@ -1121,7 +1186,8 @@ impl<M: Mmio> Controller<M> {
                         .unwrap_or(0)
                         != 0
                     {
-                        let _ = self.disable_tx_lcc(hal, false).await;
+                        let r = self.disable_tx_lcc(hal, false).await;
+                        hw::ignore(hal, Wait::LccDisable, r);
                     }
                 }
                 ret = self
@@ -1131,26 +1197,20 @@ impl<M: Mmio> Controller<M> {
                 if ret.is_ok() {
                     let hcs: Hcs = self.mmio.read(REG_CONTROLLER_STATUS);
                     if !hcs.is_set(Hcs::DP) {
-                        log!(hal, Error, "ufs: link startup: Device not present");
-                        return Err(Error::NoDevice);
+                        log!(hal, Error, "link startup: Device not present");
+                        return Err(Fault::NoDevice.into());
                     }
                     break;
                 }
-                if matches!(ret, Err(Error::ControllerGone)) {
-                    return ret;
-                }
-                if retries == 0 {
+                if matches!(ret, Err(Error::Gone)) || retries == 0 {
                     break;
                 }
                 retries -= 1;
                 // "reset the local Uni-Pro and try again"
-                if let Err(e) = self.enable(hal).await {
-                    log!(hal, Error, "ufs: link startup failed {}", e);
-                    return Err(e);
-                }
+                self.enable(hal).await?;
             }
             if let Err(e) = ret {
-                log!(hal, Error, "ufs: link startup failed {}", e);
+                log!(hal, Error, "link startup failed {}", e);
                 return Err(e);
             }
             if !again {
@@ -1170,12 +1230,12 @@ impl<M: Mmio> Controller<M> {
                 log!(
                     hal,
                     Error,
-                    "ufs: lane mismatch: want {}, tx {}, rx {}",
+                    "lane mismatch: want {}, tx {}, rx {}",
                     want,
                     tx,
                     rx
                 );
-                return Err(Error::LinkBroken);
+                return Err(Fault::LinkBroken.into());
             }
         }
         // "Clear UECPA once due to LINERESET has happened during LINK_STARTUP"
@@ -1194,11 +1254,11 @@ impl<M: Mmio> Controller<M> {
     /// `UTMRLBA`, require `UCRDY`/`UTRLRDY`/`UTMRLRDY`, set both run-stop
     /// registers. For MCQ then `ufshcd_config_mcq()` (queue programming,
     /// `MAC`) and `ufshcd_mcq_enable()`.
-    pub fn make_operational<H: Hal, T: Transport<H>>(
+    pub fn make_operational<H: Diag + ?Sized, T: Transport, TM: Mmio, TD: DmaBuffer>(
         &mut self,
         hal: &H,
         t: &mut T,
-        tasks: &mut TaskList<H>,
+        tasks: &mut TaskList<TM, TD>,
     ) -> Result<(), Error> {
         self.enable_intr(regs::UFSHCD_ENABLE_INTRS);
         self.mmio
@@ -1215,15 +1275,11 @@ impl<M: Mmio> Controller<M> {
             .write(REG_UTP_TASK_REQ_LIST_BASE_H, (tm.0 >> 32) as u32);
         let hcs: Hcs = self.mmio.read(REG_CONTROLLER_STATUS);
         if hcs.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         if !hcs.lists_ready() {
-            log!(
-                hal,
-                Error,
-                "ufs: Host controller not ready to process requests"
-            );
-            return Err(Error::NotReady { hcs: hcs.0 });
+            log!(hal, Error, "Host controller not ready to process requests");
+            return Err(Fault::NotReady { hcs: hcs.0 }.into());
         }
         self.mmio.write(
             REG_UTP_TASK_REQ_LIST_RUN_STOP,
@@ -1261,77 +1317,94 @@ impl<M: Mmio> Controller<M> {
     // Device management requests
     // ---------------------------------------------------------------------
 
-    /// `ufshcd_exec_dev_cmd()`: on the device-management tag, issue
-    /// `upiu` (built for that tag) with `data` after it, wait `timeout` for
-    /// its completion, and require OCS success. On timeout the request is
-    /// cleared from the controller. The completion's response UPIU stays in
-    /// the tag's descriptor for the caller to read.
-    async fn exec_dev_cmd<H: Hal, Q: Queue<H>>(
+    /// `ufshcd_exec_dev_cmd()`: issue `upiu` (built for the
+    /// device-management tag) with `data` after it from `dev` on `q`, wait
+    /// `bound` for its completion, and require OCS success. On timeout the
+    /// request is cleared from the controller. The response UPIU stays in
+    /// `dev` for the caller to read.
+    ///
+    /// The thin wrapper over [`Queue::submit_dev`] / [`Queue::take_dev`];
+    /// an embedder that must keep issuing I/O on `q` during a long query
+    /// drives those itself (each borrows `q` for one call).
+    async fn exec_dev_cmd<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         build: impl FnOnce(u8) -> upiu::RequestUpiu,
         data: &[u8],
-        timeout: Duration,
-    ) -> Result<Completion, Error> {
-        let tag = q.reserve_devman().ok_or(Error::Busy)?;
-        let u = build(tag.0);
-        if let Err(e) = q.issue_upiu(hal, tag, &u, data, DataDirection::None, &[]) {
-            q.release(tag);
-            return Err(e.into());
-        }
-        let t = self.cfg.timeouts;
-        match wait_for(hal, timeout, t.dev_cmd_poll, || q.take(hal, tag)).await {
-            Ok(c) => {
-                if c.ocs != ocs::SUCCESS {
-                    return Err(Error::Ocs { ocs: c.ocs });
-                }
-                Ok(c)
-            }
-            Err(timeout) => {
-                let _ = q.clear(hal, &t, tag).await;
-                let _ = q.take(hal, tag);
-                q.release(tag);
-                Err(Error::Timeout {
-                    waiting_for: Wait::DeviceCommand {
-                        transaction_code: u[0],
-                    },
-                    timeout,
-                })
+        bound: hw::Bound,
+    ) -> Result<Completion, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
+        let request = build(q.dev_tag().0);
+        let tag = q.submit_dev(hal, dev, &request, data)?;
+        let what = Wait::DeviceCommand {
+            transaction_code: request[0],
+        };
+        match wait::until(hal, what, bound, || q.take_dev(hal, dev)).await {
+            Ok(done) if done.ocs != ocs::SUCCESS => Err(Fault::Ocs { ocs: done.ocs }.into()),
+            Ok(done) => Ok(done),
+            Err(e) => {
+                let timeouts = self.cfg.timeouts;
+                let r = q.clear(hal, &timeouts, tag).await;
+                hw::ignore(hal, Wait::ClearTransfer { tag: tag.0 }, r);
+                dev.forget();
+                Err(e.into())
             }
         }
     }
 
     /// `ufshcd_verify_dev_init()`: NOP OUT until a NOP IN comes back, up
-    /// to `NOP_OUT_RETRIES` times; a timeout ends the retries.
-    pub async fn verify_dev_init<H: Hal, Q: Queue<H>>(
+    /// to [`Retries::nop_out`] times; a timeout ends the retries.
+    pub async fn verify_dev_init<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         let mut err = Ok(());
-        for _ in 0..NOP_OUT_RETRIES {
-            err = self.nop_out(hal, q).await;
+        for _ in 0..self.cfg.retries.nop_out {
+            err = self.nop_out(hal, dev, q).await;
             match err {
                 Ok(()) | Err(Error::Timeout { .. }) => break,
                 Err(_) => {}
             }
         }
         if let Err(e) = err {
-            log!(hal, Error, "ufs: NOP OUT failed {}", e);
+            log!(hal, Error, "NOP OUT failed {}", e);
         }
         err
     }
 
     /// One NOP OUT / NOP IN exchange.
-    pub async fn nop_out<H: Hal, Q: Queue<H>>(&self, hal: &H, q: &mut Q) -> Result<(), Error> {
+    pub async fn nop_out<H, Q, D>(
+        &self,
+        hal: &H,
+        dev: &mut DevCmdSlot<D>,
+        q: &mut Q,
+    ) -> Result<(), Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         let c = self
-            .exec_dev_cmd(hal, q, upiu::nop_out, &[], self.cfg.timeouts.nop_out)
+            .exec_dev_cmd(hal, dev, q, upiu::nop_out, &[], self.cfg.timeouts.nop_out)
             .await?;
         if c.header.transaction_code != trans::NOP_IN {
-            return Err(Error::UnexpectedResponse {
+            return Err(Fault::UnexpectedResponse {
                 transaction_code: c.header.transaction_code,
-            });
+            }
+            .into());
         }
         Ok(())
     }
@@ -1342,18 +1415,26 @@ impl<M: Mmio> Controller<M> {
     /// the descriptor is copied into `data_in` (at most `req.length`
     /// bytes, which must be no more than `data_in.len()`). Returns the
     /// response's query fields.
-    pub async fn query<H: Hal, Q: Queue<H>>(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn query<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         req: Query,
         data_out: &[u8],
         data_in: Option<&mut [u8]>,
-    ) -> Result<Query, Error> {
+    ) -> Result<Query, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         let function = query_function::for_opcode(req.opcode);
         let c = self
             .exec_dev_cmd(
                 hal,
+                dev,
                 q,
                 |tag| upiu::query_request(tag, function, &req),
                 data_out,
@@ -1362,28 +1443,30 @@ impl<M: Mmio> Controller<M> {
             .await?;
         let tc = c.header.transaction_code;
         if tc != trans::QUERY_RSP {
-            log!(hal, Error, "ufs: unexpected response {:#x}", tc);
-            return Err(Error::UnexpectedResponse {
+            log!(hal, Error, "unexpected response {:#x}", tc);
+            return Err(Fault::UnexpectedResponse {
                 transaction_code: tc,
-            });
+            }
+            .into());
         }
         if c.header.response != query_result::SUCCESS {
             if c.header.response != query_result::INVALID_IDN {
                 log!(
                     hal,
                     Error,
-                    "ufs: unexpected response in Query RSP: {:#x}",
+                    "unexpected response in Query RSP: {:#x}",
                     c.header.response
                 );
             }
-            return Err(Error::Query {
+            return Err(Fault::Query {
                 opcode: req.opcode,
                 idn: req.idn,
                 response: c.header.response,
-            });
+            }
+            .into());
         }
         let mut b = [0u8; upiu::GENERAL_UPIU_REQUEST_SIZE];
-        q.read_response(c.tag, 0, &mut b);
+        dev.read_response(0, &mut b);
         let rsp = Query::read(&b[..], 0);
         if req.opcode == query_opcode::READ_DESC
             && let Some(buf) = data_in
@@ -1394,60 +1477,67 @@ impl<M: Mmio> Controller<M> {
                 log!(
                     hal,
                     Warn,
-                    "ufs: rsp size {} is bigger than buffer size {}",
+                    "rsp size {} is bigger than buffer size {}",
                     resp_len,
                     buf_len
                 );
-                return Err(Error::Invalid(Invalid::DescriptorLength(resp_len)));
+                return Err(Invalid::DescriptorLength(resp_len).into());
             }
-            q.read_response(c.tag, upiu::GENERAL_UPIU_REQUEST_SIZE, &mut buf[..resp_len]);
+            dev.read_response(upiu::GENERAL_UPIU_REQUEST_SIZE, &mut buf[..resp_len]);
         }
         Ok(rsp)
     }
 
     /// `ufshcd_query_flag()`: read, set, clear or toggle a flag. Returns
     /// the flag value the device reports.
-    pub async fn query_flag<H: Hal, Q: Queue<H>>(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn query_flag<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         opcode: u8,
         idn: u8,
         index: u8,
-    ) -> Result<bool, Error> {
-        let r = self
-            .query(
-                hal,
-                q,
-                Query {
-                    opcode,
-                    idn,
-                    index,
-                    ..Query::default()
-                },
-                &[],
-                None,
-            )
-            .await?;
+    ) -> Result<bool, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
+        let req = Query {
+            opcode,
+            idn,
+            index,
+            ..Query::default()
+        };
+        let r = self.query(hal, dev, q, req, &[], None).await?;
         Ok(desc::flag_value(r.value))
     }
 
-    /// `ufshcd_query_flag_retry()`: up to `QUERY_REQ_RETRIES` attempts,
+    /// `ufshcd_query_flag_retry()`: up to [`Retries::query`] attempts,
     /// stopping on `INVALID_IDN`.
-    pub async fn query_flag_retry<H: Hal, Q: Queue<H>>(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn query_flag_retry<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         opcode: u8,
         idn: u8,
         index: u8,
-    ) -> Result<bool, Error> {
-        let mut r = Err(Error::Busy);
-        for _ in 0..QUERY_REQ_RETRIES {
-            r = self.query_flag(hal, q, opcode, idn, index).await;
+    ) -> Result<bool, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
+        let mut r = Err(Fault::Busy.into());
+        for _ in 0..self.cfg.retries.query {
+            r = self.query_flag(hal, dev, q, opcode, idn, index).await;
             match &r {
                 Ok(_) => break,
-                Err(e) if e.is_query_unsupported() => return r,
+                Err(e) if is_query_unsupported(e) => return r,
                 Err(_) => {}
             }
         }
@@ -1455,7 +1545,7 @@ impl<M: Mmio> Controller<M> {
             log!(
                 hal,
                 Error,
-                "ufs: query flag, opcode {}, idn {}, failed: {}",
+                "query flag, opcode {}, idn {}, failed: {}",
                 opcode,
                 idn,
                 e
@@ -1466,52 +1556,59 @@ impl<M: Mmio> Controller<M> {
 
     /// `ufshcd_query_attr()`: read or write an attribute; returns the value
     /// the device reports.
-    pub async fn query_attr<H: Hal, Q: Queue<H>>(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn query_attr<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         opcode: u8,
         attr: Idn,
         value: u32,
-    ) -> Result<u32, Error> {
-        let r = self
-            .query(
-                hal,
-                q,
-                Query {
-                    opcode,
-                    idn: attr.idn,
-                    index: attr.index,
-                    selector: attr.selector,
-                    length: 0,
-                    value: if opcode == query_opcode::WRITE_ATTR {
-                        value
-                    } else {
-                        0
-                    },
-                },
-                &[],
-                None,
-            )
-            .await?;
+    ) -> Result<u32, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
+        let req = Query {
+            opcode,
+            idn: attr.idn,
+            index: attr.index,
+            selector: attr.selector,
+            length: 0,
+            value: if opcode == query_opcode::WRITE_ATTR {
+                value
+            } else {
+                0
+            },
+        };
+        let r = self.query(hal, dev, q, req, &[], None).await?;
         Ok(r.value)
     }
 
     /// `ufshcd_query_attr_retry()`.
-    pub async fn query_attr_retry<H: Hal, Q: Queue<H>>(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn query_attr_retry<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         opcode: u8,
         attr: Idn,
         value: u32,
-    ) -> Result<u32, Error> {
-        let mut r = Err(Error::Busy);
-        for _ in 0..QUERY_REQ_RETRIES {
-            r = self.query_attr(hal, q, opcode, attr, value).await;
+    ) -> Result<u32, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
+        let mut r = Err(Fault::Busy.into());
+        for _ in 0..self.cfg.retries.query {
+            r = self.query_attr(hal, dev, q, opcode, attr, value).await;
             match &r {
                 Ok(_) => break,
-                Err(e) if e.is_query_unsupported() => return r,
+                Err(e) if is_query_unsupported(e) => return r,
                 Err(_) => {}
             }
         }
@@ -1521,17 +1618,23 @@ impl<M: Mmio> Controller<M> {
     /// `ufshcd_query_descriptor_retry(READ_DESC)`: read descriptor `idn`
     /// (`index`, `selector`) into `buf` (2..=255 bytes; the length asked
     /// for is `buf.len()`). Retries timeouts and OCS errors up to
-    /// `QUERY_REQ_RETRIES` times. Returns the length field of the
-    /// response.
-    pub async fn read_descriptor<H: Hal, Q: Queue<H>>(
+    /// [`Retries::query`] times. Returns the length field of the response.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn read_descriptor<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         idn: u8,
         index: u8,
         selector: u8,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         if buf.len() < desc::QUERY_DESC_MIN_SIZE || buf.len() > QUERY_DESC_MAX_SIZE {
             return Err(Invalid::DescriptorLength(buf.len()).into());
         }
@@ -1543,9 +1646,9 @@ impl<M: Mmio> Controller<M> {
             length: buf.len() as u16,
             value: 0,
         };
-        let mut r = Err(Error::Busy);
-        for _ in 0..QUERY_REQ_RETRIES {
-            r = self.query(hal, q, req, &[], Some(&mut *buf)).await;
+        let mut r = Err(Fault::Busy.into());
+        for _ in 0..self.cfg.retries.query {
+            r = self.query(hal, dev, q, req, &[], Some(&mut *buf)).await;
             if !r.as_ref().is_err_and(retry_descriptor) {
                 break;
             }
@@ -1555,15 +1658,22 @@ impl<M: Mmio> Controller<M> {
 
     /// `ufshcd_query_descriptor_retry(WRITE_DESC)`: write `data` as
     /// descriptor `idn`.
-    pub async fn write_descriptor<H: Hal, Q: Queue<H>>(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn write_descriptor<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         idn: u8,
         index: u8,
         selector: u8,
         data: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         if data.len() < desc::QUERY_DESC_MIN_SIZE || data.len() > QUERY_DESC_MAX_SIZE {
             return Err(Invalid::DescriptorLength(data.len()).into());
         }
@@ -1575,9 +1685,9 @@ impl<M: Mmio> Controller<M> {
             length: data.len() as u16,
             value: 0,
         };
-        let mut r = Err(Error::Busy);
-        for _ in 0..QUERY_REQ_RETRIES {
-            r = self.query(hal, q, req, data, None).await.map(|_| ());
+        let mut r = Err(Fault::Busy.into());
+        for _ in 0..self.cfg.retries.query {
+            r = self.query(hal, dev, q, req, data, None).await.map(drop);
             if !r.as_ref().is_err_and(retry_descriptor) {
                 break;
             }
@@ -1586,38 +1696,56 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// The device descriptor (`ufshcd_read_desc_param(QUERY_DESC_IDN_DEVICE)`).
-    pub async fn read_device_desc<H: Hal, Q: Queue<H>>(
+    pub async fn read_device_desc<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
-    ) -> Result<DeviceDesc, Error> {
+    ) -> Result<DeviceDesc, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         let mut b = [0u8; QUERY_DESC_MAX_SIZE];
-        self.read_descriptor(hal, q, desc_idn::DEVICE, 0, 0, &mut b)
+        self.read_descriptor(hal, dev, q, desc_idn::DEVICE, 0, 0, &mut b)
             .await?;
         Ok(DeviceDesc::parse(&b[..])?)
     }
 
     /// The geometry descriptor.
-    pub async fn read_geometry_desc<H: Hal, Q: Queue<H>>(
+    pub async fn read_geometry_desc<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
-    ) -> Result<GeometryDesc, Error> {
+    ) -> Result<GeometryDesc, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         let mut b = [0u8; QUERY_DESC_MAX_SIZE];
-        self.read_descriptor(hal, q, desc_idn::GEOMETRY, 0, 0, &mut b)
+        self.read_descriptor(hal, dev, q, desc_idn::GEOMETRY, 0, 0, &mut b)
             .await?;
         Ok(GeometryDesc::parse(&b[..])?)
     }
 
     /// The unit descriptor of `lun`.
-    pub async fn read_unit_desc<H: Hal, Q: Queue<H>>(
+    pub async fn read_unit_desc<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         lun: u8,
-    ) -> Result<UnitDesc, Error> {
+    ) -> Result<UnitDesc, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         let mut b = [0u8; QUERY_DESC_MAX_SIZE];
-        self.read_descriptor(hal, q, desc_idn::UNIT, lun, 0, &mut b)
+        self.read_descriptor(hal, dev, q, desc_idn::UNIT, lun, 0, &mut b)
             .await?;
         Ok(UnitDesc::parse(&b[..])?)
     }
@@ -1625,54 +1753,81 @@ impl<M: Mmio> Controller<M> {
     /// String descriptor `index` as ASCII into `dst`
     /// (`ufshcd_read_string_desc(SD_ASCII_STD)`). Returns the bytes
     /// written.
-    pub async fn read_string<H: Hal, Q: Queue<H>>(
+    pub async fn read_string<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         index: u8,
         dst: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         let mut b = [0u8; QUERY_DESC_MAX_SIZE];
-        self.read_descriptor(hal, q, desc_idn::STRING, index, 0, &mut b)
+        self.read_descriptor(hal, dev, q, desc_idn::STRING, index, 0, &mut b)
             .await?;
         Ok(desc::string_ascii(&b[..], dst)?)
     }
 
     /// `ufshcd_complete_dev_init()`: set `fDeviceInit`, then read it every
-    /// `fdeviceinit_poll` until the device clears it, for at most
-    /// `fdeviceinit`.
-    pub async fn complete_dev_init<H: Hal, Q: Queue<H>>(
+    /// `fdeviceinit.poll` until the device clears it, for at most
+    /// `fdeviceinit.limit`. (Each read is itself a query, so this is the
+    /// one wait that is not a `hw::wait` call: its probe is `async`.)
+    pub async fn complete_dev_init<H, Q, D>(
         &self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
-    ) -> Result<(), Error> {
-        let t = self.cfg.timeouts;
+    ) -> Result<(), Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
+        let bound = self.cfg.timeouts.fdeviceinit;
         if let Err(e) = self
-            .query_flag_retry(hal, q, query_opcode::SET_FLAG, flag_idn::FDEVICEINIT, 0)
+            .query_flag_retry(
+                hal,
+                dev,
+                q,
+                query_opcode::SET_FLAG,
+                flag_idn::FDEVICEINIT,
+                0,
+            )
             .await
         {
-            log!(hal, Error, "ufs: setting fDeviceInit flag failed: {}", e);
+            log!(hal, Error, "setting fDeviceInit flag failed: {}", e);
             return Err(e);
         }
-        let deadline = hal.now() + t.fdeviceinit;
+        let deadline = bound.deadline(hal.now());
         let mut last;
         loop {
             last = self
-                .query_flag(hal, q, query_opcode::READ_FLAG, flag_idn::FDEVICEINIT, 0)
+                .query_flag(
+                    hal,
+                    dev,
+                    q,
+                    query_opcode::READ_FLAG,
+                    flag_idn::FDEVICEINIT,
+                    0,
+                )
                 .await;
             if matches!(last, Ok(false)) || hal.now() >= deadline {
                 break;
             }
-            hal.sleep(t.fdeviceinit_poll).await;
+            hal.sleep(bound.poll).await;
         }
         match last {
             Ok(false) => Ok(()),
             Ok(true) => {
-                log!(hal, Error, "ufs: fDeviceInit was not cleared by the device");
-                Err(Error::DeviceInitPending)
+                log!(hal, Error, "fDeviceInit was not cleared by the device");
+                Err(Fault::DeviceInitPending.into())
             }
             Err(e) => {
-                log!(hal, Error, "ufs: reading fDeviceInit flag failed: {}", e);
+                log!(hal, Error, "reading fDeviceInit flag failed: {}", e);
                 Err(e)
             }
         }
@@ -1682,31 +1837,39 @@ impl<M: Mmio> Controller<M> {
     /// name, device quirks (`ufs_fixup_device_setup()`), `fPowerOnWPEn`,
     /// and the maximum power mode (`ufshcd_get_max_pwr_mode()`, whose
     /// failure Linux only logs).
-    pub async fn read_device_info<H: Hal, Q: Queue<H>>(
+    pub async fn read_device_info<H, Q, D>(
         &mut self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
-    ) -> Result<DeviceInfo, Error> {
-        let geometry = self.read_geometry_desc(hal, q).await?;
-        let device = self.read_device_desc(hal, q).await?;
+    ) -> Result<DeviceInfo, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
+        let geometry = self.read_geometry_desc(hal, dev, q).await?;
+        let device = self.read_device_desc(hal, dev, q).await?;
         let mut model = [0u8; 32];
         let model_len = self
-            .read_string(hal, q, device.product_name, &mut model)
+            .read_string(hal, dev, q, device.product_name, &mut model)
             .await?;
         let quirks = dev_quirks(device.manufacturer_id, &model[..model_len]);
         self.dev_quirks = quirks;
         let power_on_wp = self
-            .query_flag_retry(hal, q, query_opcode::READ_FLAG, flag_idn::PWR_ON_WPE, 0)
+            .query_flag_retry(
+                hal,
+                dev,
+                q,
+                query_opcode::READ_FLAG,
+                flag_idn::PWR_ON_WPE,
+                0,
+            )
             .await
             .unwrap_or(false);
         match self.get_max_pwr_mode(hal).await {
             Ok(m) => self.max_pwr_info = Some(m),
-            Err(e) => log!(
-                hal,
-                Error,
-                "ufs: Failed getting max supported power mode: {}",
-                e
-            ),
+            Err(e) => log!(hal, Error, "Failed getting max supported power mode: {}", e),
         }
         Ok(DeviceInfo {
             device,
@@ -1721,7 +1884,10 @@ impl<M: Mmio> Controller<M> {
     /// `ufshcd_get_max_pwr_mode()`: FAST (FASTAUTO with `HIBERN_FASTAUTO`)
     /// at HS series B with the connected lanes (1 or 2, symmetric) and the
     /// highest HS gear each side reports, falling back to PWM (SLOW) gears.
-    pub async fn get_max_pwr_mode<H: Hal>(&mut self, hal: &H) -> Result<PaLayerAttr, Error> {
+    pub async fn get_max_pwr_mode<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+    ) -> Result<PaLayerAttr, Error> {
         if let Some(m) = self.max_pwr_info {
             return Ok(m);
         }
@@ -1775,7 +1941,7 @@ impl<M: Mmio> Controller<M> {
     /// [`PaLayerAttr::dme_sets`], then `PA_PWRMODE` through
     /// [`uic_pwr_ctrl`](Self::uic_pwr_ctrl) (with `PA_RXHSUNTERMCAP` set
     /// first under `BROKEN_PA_RXHSUNTERMCAP`).
-    pub async fn config_pwr_mode<H: Hal>(
+    pub async fn config_pwr_mode<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         p: &PaLayerAttr,
@@ -1790,40 +1956,40 @@ impl<M: Mmio> Controller<M> {
                 .contains(Quirks::SKIP_DEF_UNIPRO_TIMEOUT_SETTING),
         );
         for (a, v) in &sets[..n] {
-            // Linux ignores the result of each of these sets.
-            let _ = self.dme_set(hal, *a, *v).await;
+            // linux: ufshcd_change_power_mode() ignores each of these.
+            let r = self.dme_set(hal, *a, *v).await;
+            hw::ignore(hal, Wait::DmeSet, r);
         }
         if self.cfg.quirks.contains(Quirks::BROKEN_PA_RXHSUNTERMCAP) {
             self.dme_set_attr(hal, mib_sel(attr::PA_RXHSUNTERMCAP, 0), 0, 1, false)
                 .await?;
         }
         let cmd = UicCommand::dme_set(mib(attr::PA_PWRMODE), 0, p.pwr_mode(), false);
-        match self.uic_pwr_ctrl(hal, cmd).await {
-            Ok(()) => {
-                self.pwr_info = *p;
-                Ok(())
-            }
-            Err(e) => {
-                log!(hal, Error, "ufs: power mode change failed {}", e);
-                Err(e)
-            }
-        }
+        self.uic_pwr_ctrl(hal, cmd).await?;
+        self.pwr_info = *p;
+        Ok(())
     }
 
     /// `ufshcd_device_init()` from the NOP OUT on, plus
     /// `ufshcd_post_device_init()`: verify the device's UTP layer, finish
     /// its initialisation (`fDeviceInit`), read its descriptors when
     /// `read_info` (first probe), and gear up. Returns what was read.
-    pub async fn init_device<H: Hal, Q: Queue<H>>(
+    pub async fn init_device<H, Q, D>(
         &mut self,
         hal: &H,
+        dev: &mut DevCmdSlot<D>,
         q: &mut Q,
         read_info: bool,
-    ) -> Result<Option<DeviceInfo>, Error> {
-        self.verify_dev_init(hal, q).await?;
-        self.complete_dev_init(hal, q).await?;
+    ) -> Result<Option<DeviceInfo>, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
+        self.verify_dev_init(hal, dev, q).await?;
+        self.complete_dev_init(hal, dev, q).await?;
         let info = if read_info {
-            Some(self.read_device_info(hal, q).await?)
+            Some(self.read_device_info(hal, dev, q).await?)
         } else {
             None
         };
@@ -1833,7 +1999,7 @@ impl<M: Mmio> Controller<M> {
         {
             self.config_pwr_mode(hal, &m, false).await?;
         }
-        self.state = State::Operational;
+        self.enter(hal, State::Operational);
         Ok(info)
     }
 
@@ -1841,23 +2007,31 @@ impl<M: Mmio> Controller<M> {
     /// `ufshcd_link_startup()`, `ufshcd_make_hba_operational()`,
     /// `ufshcd_device_init()`): enable, link up, start the lists, then
     /// [`init_device`](Self::init_device) with descriptors.
-    pub async fn bring_up<H: Hal, T: Transport<H>>(
+    pub async fn bring_up<H, T, D, TM, TD>(
         &mut self,
         hal: &H,
         t: &mut T,
-        tasks: &mut TaskList<H>,
-    ) -> Result<DeviceInfo, Error> {
+        dev: &mut DevCmdSlot<D>,
+        tasks: &mut TaskList<TM, TD>,
+    ) -> Result<DeviceInfo, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        T: Transport,
+        D: DmaBuffer,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
         if t.is_mcq() && !self.use_mcq() {
             return Err(Unsupported::Mcq.into());
         }
         if !t.is_mcq() && !self.lsdb_supported() {
             return Err(Unsupported::LegacyDoorbell.into());
         }
-        self.state = State::Reset;
+        self.enter(hal, State::Reset);
         self.enable(hal).await?;
         self.link_startup(hal).await?;
         self.make_operational(hal, t, tasks)?;
-        let info = self.init_device(hal, t, true).await?;
+        let info = self.init_device(hal, dev, t, true).await?;
         Ok(info.expect("read_info"))
     }
 
@@ -1869,14 +2043,19 @@ impl<M: Mmio> Controller<M> {
     /// `lun` acting on `target` and wait `TM_CMD_TIMEOUT` for it; on a
     /// timeout the slot is cleared. Returns the service response
     /// ([`upiu::tm_response`]).
-    pub async fn task_management<H: Hal>(
+    pub async fn task_management<H, TM, TD>(
         &self,
         hal: &H,
-        tasks: &mut TaskList<H>,
+        tasks: &mut TaskList<TM, TD>,
         lun: u8,
         target: Tag,
         function: u8,
-    ) -> Result<u8, Error> {
+    ) -> Result<u8, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
         let t = self.cfg.timeouts;
         let slot = tasks.issue(
             hal,
@@ -1888,45 +2067,34 @@ impl<M: Mmio> Controller<M> {
                 param3: 0,
             },
         )?;
-        match wait_for(hal, t.tm_cmd, t.tm_poll, || tasks.take(hal, slot)).await {
-            Ok((o, rsp)) => {
-                if o != ocs::SUCCESS {
-                    log!(hal, Error, "ufs: task management failed, ocs = {:#x}", o);
-                    return Err(Error::Ocs { ocs: o });
-                }
-                Ok(rsp.service_response())
+        let what = Wait::TaskManagement { function };
+        match wait::until(hal, what, t.tm_cmd, || tasks.take(hal, slot)).await {
+            Ok((o, _)) if o != ocs::SUCCESS => {
+                log!(hal, Error, "task management failed, ocs = {:#x}", o);
+                Err(Fault::Ocs { ocs: o }.into())
             }
-            Err(timeout) => {
-                log!(
-                    hal,
-                    Error,
-                    "ufs: task management cmd {:#x} timed-out",
-                    function
-                );
-                if tasks.clear(hal, &t, slot).await.is_err() {
-                    log!(
-                        hal,
-                        Error,
-                        "ufs: unable to clear tm cmd (slot {}) after timeout",
-                        slot
-                    );
-                }
-                Err(Error::Timeout {
-                    waiting_for: Wait::TaskManagement { function },
-                    timeout,
-                })
+            Ok((_, rsp)) => Ok(rsp.service_response()),
+            Err(e) => {
+                let r = tasks.clear(hal, &t, slot).await;
+                hw::ignore(hal, Wait::ClearTask { slot }, r);
+                Err(e.into())
             }
         }
     }
 
     /// `ufshcd_eh_device_reset_handler()`'s request: LOGICAL UNIT RESET of
     /// `lun`. Returns the service response.
-    pub async fn lu_reset<H: Hal>(
+    pub async fn lu_reset<H, TM, TD>(
         &self,
         hal: &H,
-        tasks: &mut TaskList<H>,
+        tasks: &mut TaskList<TM, TD>,
         lun: u8,
-    ) -> Result<u8, Error> {
+    ) -> Result<u8, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
         self.task_management(hal, tasks, lun, Tag(0), tm_function::LOGICAL_RESET)
             .await
     }
@@ -1938,8 +2106,10 @@ impl<M: Mmio> Controller<M> {
 /// timeouts, OCS errors and the `-EPERM` of a REJECT UPIU.
 fn retry_descriptor(e: &Error) -> bool {
     match e {
-        Error::Timeout { .. } | Error::Ocs { .. } | Error::Busy => true,
-        Error::UnexpectedResponse { transaction_code } => *transaction_code == trans::REJECT_UPIU,
+        Error::Timeout { .. } | Error::Device(Fault::Ocs { .. } | Fault::Busy) => true,
+        Error::Device(Fault::UnexpectedResponse { transaction_code }) => {
+            *transaction_code == trans::REJECT_UPIU
+        }
         _ => false,
     }
 }
@@ -1964,16 +2134,5 @@ impl Idn {
             index: 0,
             selector: 0,
         }
-    }
-}
-
-/// A `WaitError` as this crate's error.
-pub(crate) fn wait_err(e: WaitError, what: Wait) -> Error {
-    match e {
-        WaitError::Gone => Error::ControllerGone,
-        WaitError::Timeout(t) => Error::Timeout {
-            waiting_for: what,
-            timeout: t,
-        },
     }
 }

@@ -4,8 +4,9 @@
 
 mod common;
 
+use ahci::ctrl::Debounce;
 use ahci::ctrl::{Config, DeviceConfig, Handoff, Timeouts};
-use ahci::error::{Error, Invalid, Unsupported, Wait};
+use ahci::error::{Error, Fault, Invalid, Unsupported, Wait};
 use ahci::quirks::{self, Quirks};
 use ahci::regs::{self, Cap, PortCmd, port_base};
 use ahci::wire::DeviceClass;
@@ -13,7 +14,6 @@ use ahci::wire::ata::xfer;
 use ahci_model::{DiskConfig, ModelConfig};
 use common::*;
 use core::time::Duration;
-use sim::Access;
 
 #[test]
 fn controller_new_reads_and_fixes_up_caps() {
@@ -28,9 +28,7 @@ fn controller_new_reads_and_fixes_up_caps() {
     assert_eq!(ctrl.ports().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
     // new() changes nothing: no writes in the trace.
     assert!(
-        sim.trace()
-            .iter()
-            .all(|a| !matches!(a, Access::Write { .. })),
+        no_writes(&sim.trace()),
         "Controller::new wrote to the device"
     );
     assert!(matches!(
@@ -47,7 +45,7 @@ fn controller_new_reads_and_fixes_up_caps() {
 fn quirks_override_caps_and_port_map() {
     // NO_NCQ and 32BIT_ONLY turn capabilities off (ahci_save_initial_config).
     let cfg = Config {
-        timeouts: fast_timeouts(),
+        timeouts: fast(),
         ..Config::new(Quirks::NO_NCQ | Quirks::BIT32_ONLY | Quirks::NO_SNTF)
     };
     let (_sim, ctrl) = world_with(ModelConfig::default(), cfg);
@@ -64,7 +62,7 @@ fn quirks_override_caps_and_port_map() {
     let (_sim, ctrl) = world_with(
         model.clone(),
         Config {
-            timeouts: fast_timeouts(),
+            timeouts: fast(),
             ..Config::new(Quirks::YES_NCQ)
         },
     );
@@ -138,7 +136,7 @@ fn hba_reset_sequence_and_restore() {
     let (sim, ctrl) = world_with(
         ModelConfig::default(),
         Config {
-            timeouts: fast_timeouts(),
+            timeouts: fast(),
             ..Config::new(Quirks::NO_WRITE_TO_RO)
         },
     );
@@ -177,7 +175,7 @@ fn hba_reset_timeout_and_gone() {
     let (sim, _ctrl) = world(ModelConfig::default());
     sim.with_device(|m, _| m.vanish());
     let r = ahci::ctrl::Controller::new(sim.mmio(), config());
-    assert!(matches!(r, Err(Error::ControllerGone)));
+    assert!(matches!(r, Err(Error::Gone)));
 }
 
 #[test]
@@ -231,7 +229,7 @@ fn bios_handoff_variants() {
     });
     assert!(matches!(
         sim.run(ctrl.bios_handoff(&sim)),
-        Err(Error::HandoffFailed { .. })
+        Err(Error::Device(Fault::Handoff { .. }))
     ));
 }
 
@@ -254,22 +252,8 @@ fn port_init_order_matches_linux() {
     let clb = find_write(&t, base, |v| v == port.cmd_list_addr().0 & 0xffff_ffff).expect("CLB");
     let clbu = find_write(&t, base + 0x04, |_| true).expect("CLBU");
     let fb = find_write(&t, base + 0x08, |v| v == port.rx_fis_addr().0 & 0xffff_ffff).expect("FB");
-    let fre_on = t
-        .iter()
-        .enumerate()
-        .position(|(i, a)| {
-            i > fb
-                && matches!(a, Access::Write { offset, value, .. } if *offset == base + 0x18 && value & (1 << 4) != 0)
-        })
-        .expect("FRE on");
-    let st_on = t
-        .iter()
-        .enumerate()
-        .position(|(i, a)| {
-            i > fre_on
-                && matches!(a, Access::Write { offset, value, .. } if *offset == base + 0x18 && value & 1 != 0)
-        })
-        .expect("ST on");
+    let fre_on = find_write_from(&t, fb + 1, base + 0x18, |v| v & (1 << 4) != 0).expect("FRE on");
+    let st_on = find_write_from(&t, fre_on + 1, base + 0x18, |v| v & 1 != 0).expect("ST on");
     assert!(is_bit < clbu && clbu < clb && clb < fb && fb < fre_on && fre_on < st_on);
     let cmd = PortCmd(sim.mmio_read(base + 0x18));
     assert!(cmd.is_set(PortCmd::ST) && cmd.is_set(PortCmd::FRE));
@@ -287,22 +271,19 @@ fn comreset_signature_identify_configure() {
     let mut port = make_port(&sim, &ctrl, 0);
     sim.clear_trace();
     let class = sim
-        .run(port.reset_link(&sim, FAST_DEBOUNCE))
+        .run(port.reset_link(&sim, Debounce::Normal))
         .expect("reset");
     assert_eq!(class, DeviceClass::Ata);
     let t = sim.trace();
     let base = port_base(0);
     // COMRESET: SCTL.DET=1 then DET=0, engine stopped before and started after.
     let det1 = find_write(&t, base + 0x2c, |v| v & 0xf == 1).expect("DET=1");
-    let det0 = t
-        .iter()
-        .enumerate()
-        .position(|(i, a)| i > det1 && matches!(a, Access::Write { offset, value, .. } if *offset == base + 0x2c && value.trailing_zeros() >= 4))
-        .expect("DET=0");
+    let det0 =
+        find_write_from(&t, det1 + 1, base + 0x2c, |v| v.trailing_zeros() >= 4).expect("DET=0");
     let st_off = find_write(&t, base + 0x18, |v| v & 1 == 0).expect("engine stop");
     assert!(st_off < det1 && det1 < det0);
     assert!(
-        t.iter().enumerate().any(|(i, a)| i > det0 && matches!(a, Access::Write { offset, value, .. } if *offset == base + 0x18 && value & 1 != 0)),
+        find_write_from(&t, det0 + 1, base + 0x18, |v| v & 1 != 0).is_some(),
         "engine restarted after reset"
     );
     assert!(port.link_online());
@@ -356,7 +337,7 @@ fn empty_port_reports_no_device() {
     bring_up(&sim, &ctrl);
     let mut port = make_port(&sim, &ctrl, 1);
     let class = sim
-        .run(port.reset_link(&sim, FAST_DEBOUNCE))
+        .run(port.reset_link(&sim, Debounce::Normal))
         .expect("reset");
     assert_eq!(class, DeviceClass::None);
     assert!(!port.link_online());
@@ -374,7 +355,7 @@ fn never_ready_device_exhausts_reset_deadlines() {
     let mut port = make_port(&sim, &ctrl, 0);
     sim.with_device(|m, _| m.set_never_ready(0, true));
     let t0 = sim.now();
-    let r = sim.run(port.reset_link(&sim, FAST_DEBOUNCE));
+    let r = sim.run(port.reset_link(&sim, Debounce::Normal));
     assert!(
         matches!(
             r,
@@ -405,7 +386,7 @@ fn slow_spinup_is_covered_by_a_later_deadline() {
     // budgets, inside the third (120 ms).
     sim.with_device(|m, _| m.set_spinup(0, ms(100)));
     let class = sim
-        .run(port.reset_link(&sim, FAST_DEBOUNCE))
+        .run(port.reset_link(&sim, Debounce::Normal))
         .expect("reset");
     assert_eq!(class, DeviceClass::Ata);
     let warns = sim
@@ -498,7 +479,7 @@ fn device_quirks_shape_configuration() {
     }));
     bring_up(&sim, &ctrl);
     let mut port = make_port(&sim, &ctrl, 0);
-    let class = sim.run(port.reset_link(&sim, FAST_DEBOUNCE)).unwrap();
+    let class = sim.run(port.reset_link(&sim, Debounce::Normal)).unwrap();
     let mut buf = sim.alloc(512, 512);
     let id = sim.run(port.identify(&sim, &mut buf, class)).unwrap();
     assert!(matches!(
@@ -511,7 +492,7 @@ fn device_quirks_shape_configuration() {
 fn hba_quirks_reach_the_device_configuration() {
     // SECT255 caps max_sectors; NO_FPDMA_AA skips the AA enable.
     let cfg = Config {
-        timeouts: fast_timeouts(),
+        timeouts: fast(),
         ..Config::new(Quirks::SECT255 | Quirks::NO_FPDMA_AA)
     };
     let (sim, ctrl) = world_with(ModelConfig::default(), cfg);
@@ -527,5 +508,85 @@ fn hba_quirks_reach_the_device_configuration() {
 fn timeouts_default_to_linux() {
     let cfg = Config::new(Quirks::NONE);
     assert_eq!(cfg.timeouts, Timeouts::LINUX);
-    assert_eq!(cfg.timeouts.hba_reset, Duration::from_secs(1));
+    assert_eq!(cfg.timeouts.hba_reset.limit, Duration::from_secs(1));
+}
+
+/// The control futures are `Send` when the caller's types are (D5.4), and
+/// their sizes are what an embedder pinning them in a static needs (the
+/// README records them).
+#[test]
+fn control_futures_are_send() {
+    use ahci::port::Port;
+    use hw::dma::HostDma;
+    use hw::testing::assert_send;
+    use hw::{Mmio, NopHal};
+    /// A `Sync` ABAR (as `hal-baremetal::VolatileMmio` is; `ArrayMmio` is
+    /// not, and a future holding `&M` across a sleep is `Send` only if `M:
+    /// Sync`): one port, 32 slots, AHCI 1.3, everything else zero.
+    #[derive(Clone, Copy)]
+    struct Abar;
+    impl Mmio for Abar {
+        fn read32(&self, off: usize) -> u32 {
+            match off {
+                o if o == regs::HOST_CAP.offset => Cap(0).with(Cap::NCS, 31).raw(),
+                o if o == regs::HOST_PORTS_IMPL.offset => 1,
+                o if o == regs::HOST_VERSION.offset => regs::version(1, 0x300),
+                _ => 0,
+            }
+        }
+        fn write32(&self, _: usize, _: u32) {}
+        fn read16(&self, _: usize) -> u16 {
+            0
+        }
+        fn write16(&self, _: usize, _: u16) {}
+        fn read8(&self, _: usize) -> u8 {
+            0
+        }
+        fn write8(&self, _: usize, _: u8) {}
+    }
+    type D = HostDma<Vec<u8>>;
+    let hal = NopHal::<Abar, D>::new();
+    let ctrl = ahci::Controller::new(Abar, config()).unwrap();
+    let pc = ctrl.port_config(0).unwrap();
+    let l = pc.layout;
+    let buf = |n: usize| HostDma::new(vec![0; n], sim::BusAddr(0x10_0000));
+    let mut port: Port<Abar, D> = Port::new(
+        pc,
+        Abar,
+        buf(l.cmd_list_bytes()),
+        buf(256),
+        buf(l.cmd_tables_bytes()),
+    )
+    .unwrap();
+    let mut id = buf(512);
+    let mut sizes = Vec::new();
+    {
+        let f = ctrl.reset(&hal);
+        assert_send(&f);
+        sizes.push(("Controller::reset", size_of_val(&f)));
+    }
+    {
+        let f = port.init(&hal);
+        assert_send(&f);
+        sizes.push(("Port::init", size_of_val(&f)));
+    }
+    {
+        let f = port.reset_link(&hal, Debounce::Normal);
+        assert_send(&f);
+        sizes.push(("Port::reset_link", size_of_val(&f)));
+    }
+    {
+        let f = port.identify(&hal, &mut id, DeviceClass::Ata);
+        assert_send(&f);
+        sizes.push(("Port::identify", size_of_val(&f)));
+    }
+    {
+        let f = port.recover_ncq(&hal, &mut id);
+        assert_send(&f);
+        sizes.push(("Port::recover_ncq", size_of_val(&f)));
+    }
+    for (name, size) in sizes {
+        eprintln!("{name}: {size} bytes");
+        assert!(size < 4096, "{name} future is {size} bytes");
+    }
 }

@@ -28,7 +28,7 @@
 //! the I/O block at `SMBBAR`: a `hw::PortWindow` at the port
 //! [`SmbusBar::read_from`] returns; on newer PCHs optionally the memory
 //! block at BAR 0), `hw::PciConfig` over the function's
-//! configuration space, and `hw::Hal`. One [`Controller<M, C>`]
+//! configuration space, and `Sleep + Diag` (no `Barrier`: no DMA). One [`Controller<M, C>`]
 //! owns both handles: unlike most drivers here, the i801 touches
 //! configuration space during transfers (`SMBHSTCFG_I2C_EN` around every
 //! I2C block write), not only at probe. There is no DMA.
@@ -46,17 +46,22 @@
 //!
 //! Every transaction is polled as Linux does without `FEATURE_IRQ`
 //! (`i801_wait_intr`/`i801_wait_byte_done`): `SMBHSTSTS` read every
-//! [`Timeouts::transaction_poll`] (250 µs), for at most
-//! [`Timeouts::transaction`] (`adapter.timeout`, 200 ms) per wait, sleeping
-//! through `Hal::sleep` in between. A timeout runs the kill sequence.
-//! Interrupts are used only for Host Notify: [`Controller::poll_host_notify`]
-//! is synchronous and never waits, for an interrupt handler or a poll loop.
+//! `Timeouts::transaction.poll` (250 µs), for at most
+//! `Timeouts::transaction.limit` (`adapter.timeout`, 200 ms) per wait, sleeping
+//! through `Sleep::sleep` in between (`H: Sleep + Diag`; no `Barrier`, no
+//! DMA). A timeout runs the kill sequence.
+//! Interrupts are used only for Host Notify: [`IrqHandle::take_irq`] (or
+//! [`Controller::take_irq`])
+//! is synchronous, takes no `hal` and never waits, for an interrupt
+//! handler or a poll loop; the handle is the register block alone, so it
+//! can live in the interrupt context while a transaction holds the
+//! controller.
 //!
 //! ## Lifecycle
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`Config::for_pci_config`], [`SmbusBar::read_from`], [`Controller::new`] (reads `SMBHSTCNT` for the all-ones test; writes nothing) | `i801_ids[]`, `pci_resource_start(SMBBAR)` |
+//! | attach | [`Config::for_pci`], [`SmbusBar::read_from`], [`Controller::new`] (reads `SMBHSTCNT` for the all-ones test; writes nothing) | `i801_ids[]`, `pci_resource_start(SMBBAR)` |
 //! | handoff | [`Controller::init_pci`] (take the host from firmware: `HST_EN`, SMBus timing, SMI# check, `SPD_WD`) | `i801_setup_hstcfg`, the probe checks |
 //! | reset | `init_pci` clears `SMBAUXCTL` (CRC, E32B); each transaction's `check_pre` clears stale status | probe's "clear special mode bits", `i801_check_pre` |
 //! | configure | [`Controller::enable_host_notify`] | `i801_enable_host_notify` |
@@ -68,17 +73,18 @@
 //!
 //! ```text
 //! probe (PCI 8086:2930 etc.):
-//!   cfg  = Config::for_pci_config(&pci)?                         // None: not an i801
+//!   cfg  = Config::for_pci(PciKey::read_from(&pci))?             // None: not an i801
 //!   regs = match SmbusBar::read_from(&pci)? {                     // "upgrade BIOS" if unassigned
 //!            SmbusBar::Io(port) => PortWindow::new(ports, port),  // enable PCI_COMMAND_IO first
 //!            SmbusBar::Mem(addr) => map(addr, 32) }
-//!   smbus = Controller::new(regs, pci, cfg.with_irq(has_irq))?    // all ones → ControllerGone
+//!   smbus = Controller::new(regs, pci, cfg.with_irq(has_irq))?    // all ones → Error::Gone
 //!   smbus.init_pci(hal)?; smbus.enable_host_notify();
+//!   irq  = smbus.irq_handle()                                     // M: Clone; to the irq context
 //! clients:
 //!   let spd = i2c::Client::new(Addr::new(0x50));
 //!   let b = spd.read_byte_data(&mut smbus, hal, 0).await?;       // native SMBus
 //! irq (shared line, Host Notify only):
-//!   while let Some(n) = smbus.poll_host_notify() { notify(n.addr) }
+//!   if let Some(n) = irq.take_irq().host_notify { notify(n.addr) }
 //! remove:
 //!   smbus.restore();
 //! ```
@@ -86,9 +92,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "i2c-i801";
@@ -105,6 +108,6 @@ pub mod xfer;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, HostNotify, Saved, SmbusBar, Timeouts};
-pub use error::{Error, Invalid, Result, Unsupported, Wait};
+pub use ctrl::{Config, Controller, HostNotify, Irq, IrqHandle, Saved, SmbusBar, Timeouts};
+pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
 pub use quirks::Features;

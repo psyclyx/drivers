@@ -33,7 +33,13 @@ pub fn probe_put(port: &Port<&Regs>, b: u8) -> bool {
 
 fn bench(c: &mut Criterion) {
     let r = regs();
-    let mut port = Port::new(&r, Config::for_regs(&r, 24_000_000).unwrap()).unwrap();
+    let mut port = Port::new(
+        &r,
+        hw::AmbaId::read_from(&r)
+            .and_then(|id| Config::for_amba(id, 24_000_000))
+            .unwrap(),
+    )
+    .unwrap();
     port.startup();
     port.set_line(115_200, LineControl::N8_1, false).unwrap();
     r.set_word(0x18, 1 << 7);
@@ -46,13 +52,13 @@ fn bench(c: &mut Criterion) {
     });
     g.bench_function("get", |b| b.iter(|| black_box(port.get())));
     g.bench_function("tx_empty", |b| b.iter(|| black_box(port.tx_empty())));
-    g.bench_function("handle_irq_rx", |b| {
+    g.bench_function("take_irq_rx", |b| {
         r.set_word(0x3c, 0x10);
-        b.iter(|| black_box(port.handle_irq()));
+        b.iter(|| black_box(port.take_irq()));
     });
-    g.bench_function("handle_irq_none", |b| {
+    g.bench_function("take_irq_none", |b| {
         r.set_word(0x3c, 0);
-        b.iter(|| black_box(port.handle_irq()));
+        b.iter(|| black_box(port.take_irq()));
     });
     g.bench_function("divisor_for_baud", |b| {
         b.iter(|| {

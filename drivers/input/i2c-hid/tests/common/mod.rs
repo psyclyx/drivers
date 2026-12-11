@@ -5,11 +5,12 @@
 
 use core::time::Duration;
 
+use hw::Bound;
 use i2c::{Addr, Client};
 use i2c_hid::{Config, HidDesc, I2cHid, ResetAck, Timeouts};
 use i2c_hid_model::{I2cHidModel, ModelConfig, regs};
 use i2c_model::{BusEvent, SimI2c, TargetBus};
-use sim::{BusAddr, FlatRegs, Sim};
+use sim::{DMA_BASE, FlatRegs, Sim};
 
 /// The clock: the device lives on the I2C bus, so the Sim's own device
 /// is an empty register file.
@@ -34,20 +35,20 @@ pub fn linux_cfg() -> Config {
 /// Linux's bounds with the reset acknowledgement wait shortened.
 pub fn fast() -> Timeouts {
     Timeouts {
-        reset_ack: ms(50),
+        reset_ack: Bound::new(ms(50), ms(1)),
         ..Timeouts::LINUX
     }
 }
 
 /// A simulation around a model built from `cfg`, with Linux's defaults.
 pub fn world(cfg: ModelConfig) -> (S, SimI2c, I2cHid) {
-    world_with(cfg, &linux_cfg())
+    world_with(cfg, linux_cfg())
 }
 
-pub fn world_with(cfg: ModelConfig, config: &Config) -> (S, SimI2c, I2cHid) {
-    let sim = Sim::new(FlatRegs::new(4), BusAddr(0));
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, SimI2c, I2cHid) {
+    let sim = Sim::new(FlatRegs::new(4), DMA_BASE);
     let bus = SimI2c::new(TargetBus::new().with(ADDR, I2cHidModel::new(cfg)));
-    let dev = I2cHid::new(Client::new(ADDR), *config).expect("valid address");
+    let dev = I2cHid::new(Client::new(ADDR), config).expect("valid address");
     (sim, bus, dev)
 }
 
@@ -67,11 +68,11 @@ pub fn model(bus: &mut SimI2c) -> &mut I2cHidModel {
         .expect("model attached")
 }
 
-/// Probe, parse (reset + report descriptor), start: what Linux's probe
+/// Identify, parse (reset + report descriptor), start: what Linux'"'"'s probe
 /// and `hid_add_device` do. Returns the descriptor and the report
 /// descriptor.
 pub fn bring_up(sim: &S, bus: &mut SimI2c, dev: &mut I2cHid) -> (HidDesc, Vec<u8>) {
-    let desc = sim.run(dev.probe(bus, sim)).expect("probe");
+    let desc = sim.run(dev.identify(bus, sim)).expect("identify");
     let mut rdesc = vec![0u8; 4096];
     let n = sim
         .run(dev.parse(bus, sim, attn(sim), &mut rdesc))
@@ -81,7 +82,7 @@ pub fn bring_up(sim: &S, bus: &mut SimI2c, dev: &mut I2cHid) -> (HidDesc, Vec<u8
     (desc, rdesc)
 }
 
-/// Reset only (after a probe), returning how it ended.
+/// Reset only (after identify), returning how it ended.
 pub fn reset(sim: &S, bus: &mut SimI2c, dev: &mut I2cHid) -> ResetAck {
     sim.run(dev.reset(bus, sim, attn(sim))).expect("reset")
 }

@@ -28,7 +28,7 @@ ahci = { workspace = true, optional = true }
 ufs = { workspace = true, optional = true }
 sdhci = { workspace = true, optional = true }
 xhci = { workspace = true, optional = true }
-usb = { workspace = true, optional = true, features = ["xhci"] }
+usb = { workspace = true, optional = true, features = ["storage", "hid"] }
 usb-uas = { workspace = true, optional = true }
 usb-audio = { workspace = true, optional = true }
 e1000e = { workspace = true, optional = true }
@@ -51,6 +51,7 @@ i2c-i801 = { workspace = true, optional = true }
 # The spec crates scenarios name directly.
 scsi = { workspace = true, optional = true }
 fb = { workspace = true, optional = true }
+eth = { workspace = true, optional = true }         # arp.rs, for every NIC scenario
 
 # The consoles are drivers too: PL011 on virt, the 8250 at COM1 on q35.
 [target.'cfg(target_arch = "aarch64")'.dependencies]
@@ -64,14 +65,14 @@ default = []
 # Scenarios that run on either machine.
 nvme = ["dep:nvme"]
 ahci = ["dep:ahci"]
-e1000e = ["dep:e1000e"]
+e1000e = ["dep:e1000e", "dep:eth"]
 hda = ["dep:hda"]
-virtio = ["dep:virtio", "dep:scsi"]
+virtio = ["dep:virtio", "dep:scsi", "dep:fb", "dep:eth"]      # virtio-gpu names fb formats and EDID
 bochs = ["dep:bochs", "dep:fb"]
 bochs-hold = ["bochs"]                              # keep the test pattern up for scripts/qemu-screendump.sh
-igb = ["dep:igb"]
+igb = ["dep:igb", "dep:eth"]
 xhci = ["dep:xhci"]
-usb = ["dep:usb", "dep:scsi", "xhci"]
+usb = ["dep:usb", "dep:scsi", "xhci", "xhci/usb"]
 usb-classes = ["usb", "dep:usb-uas", "dep:usb-audio"]
 pci = []                                            # pure-pci is always in; this adds pci_port_services
 ufs = ["dep:ufs", "dep:scsi"]

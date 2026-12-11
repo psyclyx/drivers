@@ -9,6 +9,7 @@
 use hw::dma::HostDma;
 use hw::{BusAddr, Segment};
 
+use crate::ctrl::{Escalation, Recovery, SingleCmd, VerbRecovery, next_escalation};
 use crate::quirks::{DriverCaps, PositionFix, PositionMethod, PositionPolicy};
 use crate::regs::sd_base;
 use crate::stream::{BdlOptions, PeriodGeometry, StreamLayout, bdl_pos_adj_bytes, build_bdl};
@@ -274,4 +275,59 @@ fn bdl_build_one_segment() {
         assert!(e.ioc);
         i += 1;
     }
+}
+
+/// The verb-timeout ladder (`azx_rirb_get_response`) from any flags and
+/// any policy: climbing it as `Controller::escalate` does (`PollingMode`
+/// sets `polling`, `BusReset` sets `response_reset`) ends in `SingleCmd`
+/// or `GiveUp` within three timeouts; a bus reset happens at most once and
+/// only when allowed; `GiveUp` only when probing or `single_cmd=0`.
+#[kani::proof]
+#[kani::unwind(5)]
+fn escalation_ladder_terminates() {
+    let mut polling: bool = kani::any();
+    let probing: bool = kani::any();
+    let mut response_reset: bool = kani::any();
+    let in_reset: bool = kani::any();
+    let single_cmd = match kani::any::<u8>() % 3 {
+        0 => SingleCmd::Fallback,
+        1 => SingleCmd::Always,
+        _ => SingleCmd::Never,
+    };
+    let r = VerbRecovery {
+        mode: if kani::any() {
+            Recovery::Linux
+        } else {
+            Recovery::Manual
+        },
+        bus_reset: kani::any(),
+        single_cmd,
+    };
+    let mut steps = 0;
+    let mut bus_resets = 0;
+    loop {
+        let e = next_escalation(polling, probing, response_reset || in_reset, r);
+        steps += 1;
+        match e {
+            Escalation::PollingMode => {
+                assert!(!polling);
+                polling = true;
+            }
+            Escalation::BusReset => {
+                assert!(r.bus_reset && !in_reset && !response_reset);
+                bus_resets += 1;
+                response_reset = true;
+            }
+            Escalation::GiveUp => {
+                assert!(probing || matches!(r.single_cmd, SingleCmd::Never));
+                break;
+            }
+            Escalation::SingleCmd => {
+                assert!(!probing && !matches!(r.single_cmd, SingleCmd::Never));
+                break;
+            }
+        }
+        assert!(steps <= 3);
+    }
+    assert!(steps <= 3 && bus_resets <= 1);
 }

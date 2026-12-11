@@ -62,7 +62,7 @@ proptest! {
 
     #[test]
     fn legacy_batches_match_a_shadow_disk(batches in prop::collection::vec(prop::collection::vec(op(), 1..12), 1..5)) {
-        let (sim, _ctrl, mut list, _tasks, _info) = ready(cfg());
+        let (sim, _ctrl, mut list, _dev, _tasks, _info) = ready(cfg());
         let mut shadow = vec![0u8; BLOCKS as usize * BS];
         for batch in batches {
             // Writes in one batch may overlap each other; apply them one
@@ -116,7 +116,7 @@ proptest! {
     #[test]
     fn mcq_queues_match_a_shadow_disk(ops in prop::collection::vec((op(), 0usize..3), 1..30)) {
         let mcfg = ModelConfig { lu0_blocks: u64::from(BLOCKS), ..ModelConfig::mcq() };
-        let (sim, _ctrl, mut qs, _tasks, _info) = ready_mcq(mcfg, 3, 4);
+        let (sim, _ctrl, mut qs, _dev, _tasks, _info) = ready_mcq(mcfg, 3, 4);
         let mut shadow = vec![0u8; BLOCKS as usize * BS];
         for (o, qi) in ops {
             let q = &mut qs[qi];

@@ -10,7 +10,7 @@
 use hw::PciConfig;
 
 use crate::bus::Bdf;
-use crate::error::{Error, Invalid};
+use crate::error::{Error, Fault, Invalid};
 use crate::regs::{
     IO_SPACE_LIMIT, PCI_BASE_ADDRESS_0, PCI_COMMAND, PCI_COMMAND_DECODE_ENABLE, PCI_COMMAND_MEMORY,
     PCI_ROM_ADDRESS_MASK,
@@ -164,7 +164,7 @@ pub fn program_bar<C: PciConfig + ?Sized>(
     if ok {
         Ok(())
     } else {
-        Err(Error::BarMismatch { bdf, bar: index })
+        Err(Fault::BarMismatch { bdf, bar: index }.into())
     }
 }
 
@@ -189,7 +189,7 @@ pub fn program_rom<C: PciConfig + ?Sized>(
     if (new ^ check) & PCI_ROM_ADDRESS_MASK == 0 {
         Ok(())
     } else {
-        Err(Error::BarMismatch { bdf, bar: 6 })
+        Err(Fault::BarMismatch { bdf, bar: 6 }.into())
     }
 }
 
@@ -328,7 +328,7 @@ mod tests {
                 0x1001_0000,
                 false
             ),
-            Err(Error::BarMismatch { bdf, bar: 0 })
+            Err(Fault::BarMismatch { bdf, bar: 0 }.into())
         );
         // 64-bit: decoding off around the two writes, then restored.
         PciConfig::write16(&d, PCI_COMMAND, 0x0007);
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(PciConfig::read32(&d, PCI_ROM_ADDRESS), 0xfe10_0000);
         assert_eq!(
             program_rom(&d, bdf, PCI_ROM_ADDRESS, 0xfe00_8000, true, false),
-            Err(Error::BarMismatch { bdf, bar: 6 })
+            Err(Fault::BarMismatch { bdf, bar: 6 }.into())
         );
     }
 

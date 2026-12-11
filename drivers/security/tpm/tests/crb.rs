@@ -64,14 +64,11 @@ fn separate_response_buffer_and_bad_layouts() {
     );
 
     // A control address outside the region is refused before any access.
-    let sim2 = sim::Sim::new(
-        tpm_model::TpmModel::new(ModelConfig::crb()),
-        sim::BusAddr(0x1000_0000),
-    );
+    let sim2 = sim::Sim::new(tpm_model::TpmModel::new(ModelConfig::crb()), sim::DMA_BASE);
     let regs = sim2.mmio();
-    let r = sim2.run(CrbLayout::probe(
+    let r = sim2.run(CrbLayout::identify(
         &sim2,
-        &tpm::Timeouts::LINUX,
+        &tpm::Config::LINUX,
         &regs,
         CrbRegion {
             pa: 0xFED4_0000,
@@ -82,13 +79,13 @@ fn separate_response_buffer_and_bad_layouts() {
     ));
     assert!(matches!(
         r,
-        Err(Error::Invalid(Invalid::BufferMisaligned { .. }))
+        Err(Error::Invalid(Invalid::OutsideRegion { .. }))
     ));
     // A start method without a head: probe skips the locality registers
     // and warns about the layout.
-    let r = sim2.run(CrbLayout::probe(
+    let r = sim2.run(CrbLayout::identify(
         &sim2,
-        &tpm::Timeouts::LINUX,
+        &tpm::Config::LINUX,
         &regs,
         CrbRegion::canonical(0xFED4_0000, 0x1000),
         StartMethod::CommandBufferWithAcpiStart,
@@ -101,10 +98,7 @@ fn separate_response_buffer_and_bad_layouts() {
 
 #[test]
 fn attach_reads_only_and_init_declines_memory_mapped() {
-    let sim = sim::Sim::new(
-        tpm_model::TpmModel::new(ModelConfig::crb()),
-        sim::BusAddr(0x1000_0000),
-    );
+    let sim = sim::Sim::new(tpm_model::TpmModel::new(ModelConfig::crb()), sim::DMA_BASE);
     sim.clear_trace();
     let crb = Crb::new(
         sim.mmio(),
@@ -135,7 +129,7 @@ fn attach_reads_only_and_init_declines_memory_mapped() {
     );
     assert!(matches!(
         CrbCtrl::new(crb, tpm::Config::LINUX),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     ));
 }
 
@@ -232,10 +226,7 @@ fn pcrs_and_random_over_crb() {
 
 #[test]
 fn firmware_start_methods_are_the_callers() {
-    let sim = sim::Sim::new(
-        tpm_model::TpmModel::new(ModelConfig::crb()),
-        sim::BusAddr(0x1000_0000),
-    );
+    let sim = sim::Sim::new(tpm_model::TpmModel::new(ModelConfig::crb()), sim::DMA_BASE);
     for sm in [
         StartMethod::AcpiStart,
         StartMethod::CommandBufferWithAcpiStart,

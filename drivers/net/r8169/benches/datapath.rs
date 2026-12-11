@@ -13,12 +13,12 @@ use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, NopHal, Slot};
-use r8169::MacVersion;
 use r8169::irq::{IrqRegs, decode_events, get_events, irq_mask};
 use r8169::rx::{RxOptions, RxQueue};
 use r8169::tx::{Segment, TxHandle, TxQueue};
 use r8169::wire::tx::{L3, L4};
 use r8169::wire::{DESC_SIZE, TxOffload, TxOpts, desc};
+use r8169::{Chip, MacVersion};
 
 /// The register file below `0x100` is all the data path touches.
 type BenchHal = NopHal<ArrayMmio<0x40>, HostDma<Vec<u8>>>;
@@ -26,9 +26,9 @@ type BenchHal = NopHal<ArrayMmio<0x40>, HostDma<Vec<u8>>>;
 /// Linux's ring size (`NUM_TX_DESC`/`NUM_RX_DESC`).
 const RING: u32 = 256;
 
-fn tx_queue() -> TxQueue<BenchHal> {
+fn tx_queue() -> TxQueue<HostDma<Vec<u8>>, ArrayMmio<0x40>> {
     let buf = HostDma::new(vec![0u8; RING as usize * DESC_SIZE], BusAddr(0x10_0000));
-    TxQueue::new(buf, ArrayMmio::new(), RING, MacVersion::V46).unwrap()
+    TxQueue::new(buf, ArrayMmio::new(), RING, Chip::of(MacVersion::V46)).unwrap()
 }
 
 fn rx_queue() -> RxQueue<HostDma<Vec<u8>>> {
@@ -39,7 +39,7 @@ fn rx_queue() -> RxQueue<HostDma<Vec<u8>>> {
 /// What a reader inspects with `cargo asm`: one frame, one doorbell.
 #[inline(never)]
 pub fn probe_transmit(
-    tx: &mut TxQueue<BenchHal>,
+    tx: &mut TxQueue<HostDma<Vec<u8>>, ArrayMmio<0x40>>,
     hal: &BenchHal,
     seg: Segment,
 ) -> Option<TxHandle> {
@@ -49,7 +49,7 @@ pub fn probe_transmit(
 
 /// A fake transmitter: clears `DescOwn` on every descriptor of a handle.
 #[inline(always)]
-fn complete_tx(tx: &mut TxQueue<BenchHal>, h: &TxHandle) {
+fn complete_tx(tx: &mut TxQueue<HostDma<Vec<u8>>, ArrayMmio<0x40>>, h: &TxHandle) {
     let mut s = h.first.0;
     for _ in 0..h.count {
         let off = s as usize * DESC_SIZE + 3;
@@ -157,10 +157,10 @@ fn bench(c: &mut Criterion) {
 
     g.bench_function("irq_status_decode", |b| {
         let regs = ArrayMmio::<0x40>::new();
-        let mask = irq_mask(MacVersion::V46, 1, 1);
+        let mask = irq_mask(Chip::of(MacVersion::V46), 1, 1);
         b.iter(|| {
             let s = get_events(&regs, IrqRegs::Legacy16);
-            black_box(decode_events(s, mask, MacVersion::V46))
+            black_box(decode_events(s, mask, false))
         });
     });
 

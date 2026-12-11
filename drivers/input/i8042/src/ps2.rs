@@ -8,17 +8,16 @@
 //! (`__ps2_command`). Here [`Ps2Dev`] is the state, [`Ps2Dev::receive`] is
 //! the interrupt half (sync, one byte), and [`command`] / [`sendbyte`] are
 //! the command half: `async fn`s that write through a [`Ps2Port`], poll it
-//! for the device's bytes and yield only through `Hal::sleep`, bounded by
-//! the controller's [`Timeouts`].
+//! for the device's bytes and yield only through `Sleep::sleep`, bounded by
+//! the [`Config`]'s [`Timeouts`](crate::ctrl::Timeouts) and [`Retries`](crate::ctrl::Retries).
 
 use core::future::Future;
 use core::time::Duration;
 
-use hw::wait::wait_for;
-use hw::{Hal, Timeout, log};
+use hw::{Bound, Diag, Sleep, Timeout, log, wait};
 
-use crate::ctrl::Timeouts;
-use crate::error::{Error, Invalid, Result, Wait};
+use crate::ctrl::Config;
+use crate::error::{Error, Fault, Invalid, Result, Wait};
 use crate::wire::Cmd;
 use crate::wire::cmd::{is_keyboard_id, ret};
 
@@ -57,11 +56,11 @@ pub struct RxByte {
 /// A serio port a PS/2 device hangs off: a byte sink and a polled byte
 /// source. `Controller::kbd_port` / `aux_port` implement it; so can any
 /// caller with its own routing.
-pub trait Ps2Port<H: Hal> {
+pub trait Ps2Port<H: Sleep + Diag> {
     /// Send `byte` to the device (`serio_write`).
     fn write(&mut self, hal: &H, byte: u8) -> impl Future<Output = Result<()>>;
     /// The next byte from the device, if one is waiting. Never waits.
-    fn read(&mut self, hal: &H) -> Option<RxByte>;
+    fn read(&mut self) -> Option<RxByte>;
 }
 
 /// `enum ps2_disposition`: what the protocol layer says about a byte
@@ -89,20 +88,104 @@ pub trait Ps2Protocol {
     fn receive(&mut self, data: u8);
 }
 
-const FLAG_ACK: u8 = 1 << 0;
-const FLAG_CMD: u8 = 1 << 1;
-const FLAG_CMD1: u8 = 1 << 2;
-const FLAG_WAITID: u8 = 1 << 3;
-const FLAG_NAK: u8 = 1 << 4;
-const FLAG_PASS_NOACK: u8 = 1 << 5;
+/// What a command exchange expects after the current byte's ACK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Expect {
+    /// No response bytes.
+    #[default]
+    Nothing,
+    /// Response bytes, none received yet (`PS2_FLAG_CMD | PS2_FLAG_CMD1`).
+    First,
+    /// The rest of the response (`PS2_FLAG_CMD`).
+    Rest,
+}
+
+/// Where one device's command exchange stands: the `PS2_FLAG_ACK`,
+/// `PS2_FLAG_CMD` and `PS2_FLAG_CMD1` bits of Linux's `ps2dev->flags` as
+/// one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Ps2State {
+    /// No exchange: bytes belong to the protocol layer.
+    #[default]
+    Idle,
+    /// A byte was sent and its ACK is awaited (`PS2_FLAG_ACK`); `then` is
+    /// what follows it.
+    Ack {
+        /// The response phase after the ACK.
+        then: Expect,
+    },
+    /// Collecting response bytes (`PS2_FLAG_CMD`); `first` while none has
+    /// arrived (`PS2_FLAG_CMD1`).
+    Response {
+        /// No response byte has arrived yet.
+        first: bool,
+    },
+}
+
+impl Ps2State {
+    /// The response phase this state is in or leads to.
+    #[inline(always)]
+    #[must_use]
+    pub const fn expect(self) -> Expect {
+        match self {
+            Self::Idle => Expect::Nothing,
+            Self::Ack { then } => then,
+            Self::Response { first: true } => Expect::First,
+            Self::Response { first: false } => Expect::Rest,
+        }
+    }
+    /// The state that collects `e` (no ACK pending).
+    #[inline(always)]
+    #[must_use]
+    pub const fn collecting(e: Expect) -> Self {
+        match e {
+            Expect::Nothing => Self::Idle,
+            Expect::First => Self::Response { first: true },
+            Expect::Rest => Self::Response { first: false },
+        }
+    }
+}
+
+/// How unexpected bytes are treated while an ACK is awaited, for the
+/// whole command (`PS2_FLAG_WAITID`, `PS2_FLAG_PASS_NOACK`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum AckMode {
+    /// Unexpected bytes are skipped.
+    #[default]
+    Plain,
+    /// "Some mice do not ACK the "get ID" command": `0x00`, `0x03`,
+    /// `0x04` stand in for the ACK and are the first id byte.
+    WaitId,
+    /// `SETLEDS`/`SETREP`: an unexpected byte (a key arriving meanwhile)
+    /// is handed to the protocol layer.
+    PassNoAck,
+}
+
+/// The answer to the last byte sent (`ps2dev->nak`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Reply {
+    /// Nothing yet, or the exchange was aborted (`nak = 1`).
+    #[default]
+    Pending,
+    /// `PS2_RET_ACK` (or a WAITID id).
+    Ack,
+    /// `PS2_RET_NAK`: resend.
+    Nak,
+    /// `PS2_RET_ERR` after a NAK.
+    Err,
+}
 
 /// `struct ps2dev`: the command-exchange state of one device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Ps2Dev {
-    flags: u8,
+    state: Ps2State,
+    mode: AckMode,
+    /// The previous attempt was NAKed (`PS2_FLAG_NAK`): an `0xfc` now is
+    /// the device giving up.
+    resend: bool,
+    reply: Reply,
     cmdbuf: [u8; 8],
     cmdcnt: u8,
-    nak: u8,
 }
 
 impl Ps2Dev {
@@ -110,21 +193,57 @@ impl Ps2Dev {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            flags: 0,
+            state: Ps2State::Idle,
+            mode: AckMode::Plain,
+            resend: false,
+            reply: Reply::Pending,
             cmdbuf: [0; 8],
             cmdcnt: 0,
-            nak: 0,
         }
+    }
+    /// Where the exchange stands.
+    #[inline(always)]
+    #[must_use]
+    pub const fn state(&self) -> Ps2State {
+        self.state
     }
     /// Is a command exchange in progress (waiting for an ACK or a response)?
     #[inline(always)]
     #[must_use]
     pub const fn busy(&self) -> bool {
-        self.flags & (FLAG_ACK | FLAG_CMD) != 0
+        !matches!(self.state, Ps2State::Idle)
+    }
+    /// A device in an arbitrary exchange state, for the proof harnesses.
+    #[cfg(kani)]
+    pub(crate) const fn from_parts(
+        state: Ps2State,
+        mode: AckMode,
+        resend: bool,
+        cmdcnt: u8,
+    ) -> Self {
+        Self {
+            state,
+            mode,
+            resend,
+            reply: Reply::Pending,
+            cmdbuf: [0; 8],
+            cmdcnt,
+        }
+    }
+    /// Response bytes still expected.
+    #[cfg(kani)]
+    pub(crate) const fn cmdcnt(&self) -> u8 {
+        self.cmdcnt
+    }
+    /// `ps2dev->flags = 0`: no exchange, no pending NAK.
+    fn clear(&mut self) {
+        self.state = Ps2State::Idle;
+        self.mode = AckMode::Plain;
+        self.resend = false;
     }
     /// Reset the exchange state (`psmouse_set_state` does `ps2dev.flags = 0`).
     pub fn reset(&mut self) {
-        self.flags = 0;
+        self.clear();
         self.cmdcnt = 0;
     }
 
@@ -140,16 +259,14 @@ impl Ps2Dev {
                 None
             }
             Disposition::Ignore => None,
-            Disposition::Process => {
-                if self.flags & FLAG_ACK != 0 {
-                    self.handle_ack(b.data)
-                } else if self.flags & FLAG_CMD != 0 {
+            Disposition::Process => match self.state {
+                Ps2State::Ack { then } => self.handle_ack(then, b.data),
+                Ps2State::Response { .. } => {
                     self.handle_response(b.data);
                     None
-                } else {
-                    Some(b.data)
                 }
-            }
+                Ps2State::Idle => Some(b.data),
+            },
         }
     }
 
@@ -157,74 +274,76 @@ impl Ps2Dev {
     fn handle_response(&mut self, data: u8) {
         if self.cmdcnt != 0 {
             self.cmdcnt -= 1;
-            self.cmdbuf[usize::from(self.cmdcnt)] = data;
+            self.cmdbuf[usize::from(self.cmdcnt & 7)] = data;
         }
-        if self.flags & FLAG_CMD1 != 0 {
-            self.flags &= !FLAG_CMD1;
-        }
-        if self.cmdcnt == 0 {
-            self.flags &= !FLAG_CMD;
+        if let Ps2State::Response { .. } = self.state {
+            self.state = if self.cmdcnt == 0 {
+                Ps2State::Idle
+            } else {
+                Ps2State::Response { first: false }
+            };
         }
     }
 
     /// `ps2_handle_ack`, including the "mice which don't ACK the Get ID
     /// command" workaround and the pass-through of unexpected data for
     /// `PS2_FLAG_PASS_NOACK` commands (returned to the caller).
-    fn handle_ack(&mut self, data: u8) -> Option<u8> {
+    fn handle_ack(&mut self, then: Expect, data: u8) -> Option<u8> {
         match data {
-            ret::ACK => self.nak = 0,
+            ret::ACK => self.reply = Reply::Ack,
             ret::NAK => {
-                self.flags |= FLAG_NAK;
-                self.nak = ret::NAK;
+                self.resend = true;
+                self.reply = Reply::Nak;
             }
-            ret::ERR if self.flags & FLAG_NAK != 0 => {
-                self.flags &= !FLAG_NAK;
-                self.nak = ret::ERR;
+            ret::ERR if self.resend => {
+                self.resend = false;
+                self.reply = Reply::Err;
             }
-            0x00 | 0x03 | 0x04 if self.flags & FLAG_WAITID != 0 => self.nak = 0,
+            0x00 | 0x03 | 0x04 if self.mode == AckMode::WaitId => self.reply = Reply::Ack,
             _ => {
                 // Unexpected while waiting for an ACK: the device may still
                 // be delivering data. Not an error; keep waiting.
-                let pass = self.flags & FLAG_PASS_NOACK != 0;
-                self.flags &= !(FLAG_WAITID | FLAG_PASS_NOACK);
+                let pass = self.mode == AckMode::PassNoAck;
+                self.mode = AckMode::Plain;
                 return pass.then_some(data);
             }
         }
-        if self.nak == 0 {
-            self.flags &= !FLAG_NAK;
+        if self.reply == Reply::Ack {
+            self.resend = false;
         }
-        self.flags &= !FLAG_ACK;
-        if self.nak == 0 && data != ret::ACK {
+        self.state = Ps2State::collecting(then);
+        if self.reply == Reply::Ack && data != ret::ACK {
             self.handle_response(data);
         }
         None
     }
 
-    /// `ps2_cleanup`: after a communication error, reset every flag but
+    /// `ps2_cleanup`: after a communication error, reset everything but
     /// the last NAK and fail a pending ACK wait.
     fn cleanup(&mut self) {
-        let old = self.flags;
-        self.flags &= FLAG_NAK;
-        if old & FLAG_ACK != 0 {
-            self.nak = 1;
+        if let Ps2State::Ack { .. } = self.state {
+            self.reply = Reply::Pending;
         }
+        self.state = Ps2State::Idle;
+        self.mode = AckMode::Plain;
     }
 }
 
-/// Pump bytes from `port` through `dev` until `done(dev)` or `timeout`.
-/// Returns how much of `timeout` was left (zero on timeout).
-async fn pump<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
+/// Pump bytes from `port` through `dev` until `done(dev)` or `bound`.
+/// Returns how much of the bound was left (zero on timeout); a timeout is
+/// reported by the caller from what `dev` holds.
+async fn pump<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     hal: &H,
+    what: Wait,
     port: &mut P,
     dev: &mut Ps2Dev,
     proto: &mut D,
-    t: &Timeouts,
-    timeout: Duration,
+    bound: Bound,
     done: impl Fn(&Ps2Dev) -> bool,
 ) -> Duration {
     let t0 = hal.now();
-    let r = wait_for(hal, timeout, t.ps2_poll, || {
-        while let Some(b) = port.read(hal) {
+    let r = wait::until(hal, what, bound, || {
+        while let Some(b) = port.read() {
             let disp = proto.pre_receive(b.flags);
             if let Some(data) = dev.receive(b, disp) {
                 proto.receive(data);
@@ -237,135 +356,121 @@ async fn pump<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     })
     .await;
     match r {
-        Ok(()) => timeout.saturating_sub(hal.now() - t0),
+        Ok(()) => bound.limit.saturating_sub(hal.now().since(t0)),
         Err(_) => Duration::ZERO,
     }
 }
 
-/// How [`do_sendbyte`] waits: `timeout` for each ACK, up to `attempts`
-/// sends while the device NAKs (`ps2_do_sendbyte`'s `timeout` and
-/// `max_attempts`).
-#[derive(Clone, Copy)]
-struct AckPolicy {
-    timeout: Duration,
-    attempts: u32,
-}
-
-/// `ps2_do_sendbyte`: send `byte`, wait `ack.timeout` for its ACK, retrying a
-/// NAK up to `ack.attempts` times.
-async fn do_sendbyte<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
+/// `ps2_do_sendbyte`: send `byte`, wait `ack` for its ACK, retrying a
+/// NAK up to `attempts` times.
+#[allow(clippy::too_many_arguments)]
+async fn do_sendbyte<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     hal: &H,
     port: &mut P,
     dev: &mut Ps2Dev,
     proto: &mut D,
-    t: &Timeouts,
     byte: u8,
-    ack: AckPolicy,
+    ack: Bound,
+    attempts: u32,
 ) -> Result<()> {
     let mut attempt = 0;
+    let then = dev.state.expect();
     loop {
-        dev.nak = 1;
-        dev.flags |= FLAG_ACK;
+        dev.reply = Reply::Pending;
+        dev.state = Ps2State::Ack { then };
         if let Err(e) = port.write(hal, byte).await {
-            log!(hal, Debug, "i8042: failed to write {byte:#04x}: {e}");
-            dev.flags &= !FLAG_ACK;
+            log!(hal, Debug, "failed to write {byte:#04x}: {e}");
+            dev.state = Ps2State::collecting(then);
             return Err(e);
         }
-        pump(hal, port, dev, proto, t, ack.timeout, |d| {
-            d.flags & FLAG_ACK == 0
+        let what = Wait::Ack { byte };
+        pump(hal, what, port, dev, proto, ack, |d| {
+            !matches!(d.state, Ps2State::Ack { .. })
         })
         .await;
         attempt += 1;
-        if dev.nak != ret::NAK || attempt >= ack.attempts {
+        if dev.reply != Reply::Nak || attempt >= attempts {
             break;
         }
     }
-    dev.flags &= !FLAG_ACK;
-    let r = match dev.nak {
-        0 => Ok(()),
-        ret::NAK => Err(Error::Nak),
-        ret::ERR => Err(Error::DeviceError),
-        1 => Err(Error::timed_out(
-            Wait::Ack { byte },
-            Timeout::new(ack.timeout),
-        )),
-        other => Err(Error::UnexpectedReply { byte: other }),
+    if let Ps2State::Ack { then } = dev.state {
+        dev.state = Ps2State::collecting(then);
+    }
+    let r = match dev.reply {
+        Reply::Ack => Ok(()),
+        Reply::Nak => Err(Fault::Nak.into()),
+        Reply::Err => Err(Fault::DeviceError.into()),
+        Reply::Pending => Err(Error::Timeout {
+            waiting_for: Wait::Ack { byte },
+            timeout: Timeout::new(ack.limit),
+        }),
     };
     if r.is_err() || attempt > 1 {
         log!(
             hal,
             Debug,
-            "i8042: {byte:#04x} - {r:?} ({:#x}), attempt {attempt}",
-            dev.nak
+            "{byte:#04x} - {r:?} ({:?}), attempt {attempt}",
+            dev.reply
         );
     }
     r
 }
 
-/// `ps2_sendbyte`: one byte, one attempt, `timeout` for the ACK.
-pub async fn sendbyte<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
+/// `ps2_sendbyte`: one byte, one attempt, `timeout` for the ACK (polled
+/// at the configured PS/2 rate).
+pub async fn sendbyte<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     hal: &H,
     port: &mut P,
     dev: &mut Ps2Dev,
     proto: &mut D,
-    t: &Timeouts,
+    cfg: &Config,
     byte: u8,
     timeout: Duration,
 ) -> Result<()> {
-    do_sendbyte(
-        hal,
-        port,
-        dev,
-        proto,
-        t,
-        byte,
-        AckPolicy {
-            timeout,
-            attempts: 1,
-        },
-    )
-    .await
+    let ack = cfg.timeouts.ps2_sendbyte.with_limit(timeout);
+    do_sendbyte(hal, port, dev, proto, byte, ack, 1).await
 }
 
 /// `ps2_drain`: wait up to `timeout` for `maxbytes` bytes and discard them.
-pub async fn drain<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
+pub async fn drain<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     hal: &H,
     port: &mut P,
     dev: &mut Ps2Dev,
     proto: &mut D,
-    t: &Timeouts,
+    cfg: &Config,
     maxbytes: u8,
     timeout: Duration,
 ) {
-    dev.flags = FLAG_CMD;
+    // linux: `ps2dev->flags = PS2_FLAG_CMD` (everything else cleared).
+    dev.clear();
+    dev.state = Ps2State::Response { first: false };
     dev.cmdcnt = maxbytes.min(8);
-    pump(hal, port, dev, proto, t, timeout, |d| {
-        d.flags & FLAG_CMD == 0
+    let bound = cfg.timeouts.ps2_command.with_limit(timeout);
+    pump(hal, Wait::Drain, port, dev, proto, bound, |d| {
+        d.state.expect() == Expect::Nothing
     })
     .await;
-    dev.flags = 0;
-    dev.cmdcnt = 0;
+    dev.reset();
 }
 
 /// `ps2_adjust_timeout`: once the first response byte is in, how much
 /// longer to wait for the rest.
-fn adjust_timeout(dev: &mut Ps2Dev, cmd: Cmd, remaining: Duration, t: &Timeouts) -> Duration {
+fn adjust_timeout(dev: &mut Ps2Dev, cmd: Cmd, remaining: Duration, cfg: &Config) -> Duration {
     match cmd {
-        Cmd::PS2_RESET_BAT => remaining.min(t.ps2_reset_tail),
+        Cmd::PS2_RESET_BAT => remaining.min(cfg.timeouts.ps2_reset_tail),
         Cmd::PS2_GETID => {
             let mut timeout = remaining;
             // "Microsoft Natural Elite keyboard responds to the GET ID
             // command as it were a mouse, with a single byte. Fail the
             // command so atkbd will use alternative probe to detect it."
             if dev.cmdbuf[1] == ret::BAT {
-                dev.flags = 0;
+                dev.clear();
                 timeout = Duration::ZERO;
             }
             // "If device behind the port is not a keyboard there won't be
             // 2nd byte of ID response."
             if !is_keyboard_id(dev.cmdbuf[1]) {
-                dev.flags = 0;
-                dev.cmdcnt = 0;
+                dev.reset();
                 timeout = Duration::ZERO;
             }
             timeout
@@ -375,16 +480,19 @@ fn adjust_timeout(dev: &mut Ps2Dev, cmd: Cmd, remaining: Duration, t: &Timeouts)
 }
 
 /// `__ps2_command`: send `cmd`'s opcode and `cmd.params()` bytes of
-/// `param`, each acknowledged (two attempts per byte), then collect
-/// `cmd.results()` bytes into `param`, with Linux's special cases for
-/// `RESET_BAT` (longer waits, a mouse's one-byte answer accepted) and
-/// `GETID` (unacknowledged mouse ids, single-byte ids).
-pub async fn command<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
+/// `param`, each acknowledged ([`Retries::ps2_send_attempts`] attempts
+/// per byte), then collect `cmd.results()` bytes into `param`, with
+/// Linux's special cases for `RESET_BAT` (longer waits, a mouse's one-byte
+/// answer accepted) and `GETID` (unacknowledged mouse ids, single-byte
+/// ids).
+///
+/// [`Retries::ps2_send_attempts`]: crate::ctrl::Retries::ps2_send_attempts
+pub async fn command<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     hal: &H,
     port: &mut P,
     dev: &mut Ps2Dev,
     proto: &mut D,
-    t: &Timeouts,
+    cfg: &Config,
     cmd: Cmd,
     param: &mut [u8],
 ) -> Result<()> {
@@ -402,80 +510,76 @@ pub async fn command<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
         .into());
     }
 
+    dev.clear();
     dev.cmdcnt = receive as u8;
-    dev.flags = match cmd {
+    dev.mode = match cmd {
         // "Some mice do not ACK the "get ID" command, prepare to handle this."
-        Cmd::PS2_GETID => FLAG_WAITID,
-        Cmd::PS2_SETLEDS | Cmd::PS2_EX_SETLEDS | Cmd::PS2_SETREP => FLAG_PASS_NOACK,
-        _ => 0,
+        Cmd::PS2_GETID => AckMode::WaitId,
+        Cmd::PS2_SETLEDS | Cmd::PS2_EX_SETLEDS | Cmd::PS2_SETREP => AckMode::PassNoAck,
+        _ => AckMode::Plain,
     };
-    if receive > 0 {
-        dev.flags |= FLAG_CMD | FLAG_CMD1;
+    dev.state = if receive > 0 {
         for i in 0..receive {
             dev.cmdbuf[receive - 1 - i] = param[i];
         }
-    }
+        Ps2State::Response { first: true }
+    } else {
+        Ps2State::Idle
+    };
 
-    let r = exchange(hal, port, dev, proto, t, cmd, param, send, receive).await;
-    dev.flags = 0;
+    let r = exchange(hal, port, dev, proto, cfg, cmd, param, send, receive).await;
+    dev.clear();
     log!(
         hal,
         Debug,
-        "i8042: ps2 {:#04x} [{} param] -> {r:?}, nak {:#x}, {receive} result(s)",
-        cmd.opcode(),
-        send,
-        dev.nak
+        "ps2 {cmd} [{send} param] -> {r:?}, reply {:?}, {receive} result(s)",
+        dev.reply
     );
     // "ps_command() handles resends itself, so do not leak -EAGAIN"
     r
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn exchange<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
+async fn exchange<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     hal: &H,
     port: &mut P,
     dev: &mut Ps2Dev,
     proto: &mut D,
-    t: &Timeouts,
+    cfg: &Config,
     cmd: Cmd,
     param: &mut [u8],
     send: usize,
     receive: usize,
 ) -> Result<()> {
+    let t = &cfg.timeouts;
+    let attempts = cfg.retries.ps2_send_attempts;
     // "Some devices (Synaptics) perform the reset before ACKing the reset
     // command, and so it can take a long time before the ACK arrives."
-    let ack_timeout = if cmd == Cmd::PS2_RESET_BAT {
+    let ack = if cmd == Cmd::PS2_RESET_BAT {
         t.ps2_sendbyte_reset
     } else {
         t.ps2_sendbyte
     };
-    let ack = AckPolicy {
-        timeout: ack_timeout,
-        attempts: 2,
-    };
-    do_sendbyte(hal, port, dev, proto, t, cmd.opcode(), ack).await?;
-    let ack = AckPolicy {
-        timeout: t.ps2_sendbyte,
-        attempts: 2,
-    };
+    do_sendbyte(hal, port, dev, proto, cmd.opcode(), ack, attempts).await?;
     for &b in &param[..send] {
-        do_sendbyte(hal, port, dev, proto, t, b, ack).await?;
+        do_sendbyte(hal, port, dev, proto, b, t.ps2_sendbyte, attempts).await?;
     }
 
     // "The reset command takes a long time to execute."
-    let timeout = if cmd == Cmd::PS2_RESET_BAT {
+    let bound = if cmd == Cmd::PS2_RESET_BAT {
         t.ps2_reset
     } else {
         t.ps2_command
     };
-    let remaining = pump(hal, port, dev, proto, t, timeout, |d| {
-        d.flags & FLAG_CMD1 == 0
+    let what = Wait::Response { cmd };
+    let remaining = pump(hal, what, port, dev, proto, bound, |d| {
+        d.state.expect() != Expect::First
     })
     .await;
-    if dev.cmdcnt != 0 && dev.flags & FLAG_CMD1 == 0 {
-        let timeout = adjust_timeout(dev, cmd, remaining, t);
-        pump(hal, port, dev, proto, t, timeout, |d| {
-            d.flags & FLAG_CMD == 0
+    if dev.cmdcnt != 0 && dev.state.expect() != Expect::First {
+        let rest = bound.with_limit(adjust_timeout(dev, cmd, remaining, cfg));
+        pump(hal, what, port, dev, proto, rest, |d| {
+            d.state.expect() == Expect::Nothing
         })
         .await;
     }
@@ -484,15 +588,16 @@ async fn exchange<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
         param[i] = dev.cmdbuf[receive - 1 - i];
     }
     if dev.cmdcnt != 0 && (cmd != Cmd::PS2_RESET_BAT || dev.cmdcnt != 1) {
-        if dev.flags & FLAG_CMD1 != 0 {
-            return Err(Error::timed_out(
-                Wait::Response { cmd },
-                Timeout::new(timeout),
-            ));
+        if dev.state.expect() == Expect::First {
+            return Err(Error::Timeout {
+                waiting_for: what,
+                timeout: Timeout::new(bound.limit),
+            });
         }
-        return Err(Error::ShortResponse {
+        return Err(Fault::ShortResponse {
             missing: dev.cmdcnt,
-        });
+        }
+        .into());
     }
     Ok(())
 }
@@ -500,18 +605,18 @@ async fn exchange<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
 /// `ps2_sliced_command`: the "sliced" syntax advanced mice understand:
 /// `SETSCALE11`, then `SETRES` with each 2-bit slice of `command`, high
 /// bits first.
-pub async fn sliced_command<H: Hal, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
+pub async fn sliced_command<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     hal: &H,
     port: &mut P,
     dev: &mut Ps2Dev,
     proto: &mut D,
-    t: &Timeouts,
+    cfg: &Config,
     cmd: u8,
 ) -> Result<()> {
-    command(hal, port, dev, proto, t, Cmd::PS2_SETSCALE11, &mut []).await?;
+    command(hal, port, dev, proto, cfg, Cmd::PS2_SETSCALE11, &mut []).await?;
     for shift in [6u8, 4, 2, 0] {
         let mut d = [(cmd >> shift) & 3];
-        command(hal, port, dev, proto, t, Cmd::PS2_SETRES, &mut d).await?;
+        command(hal, port, dev, proto, cfg, Cmd::PS2_SETRES, &mut d).await?;
     }
     Ok(())
 }
@@ -531,11 +636,20 @@ impl Ps2Protocol for RawProtocol {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hw::time::ms;
 
     fn rx(d: u8) -> RxByte {
         RxByte {
             data: d,
             flags: RxFlags::NONE,
+        }
+    }
+
+    fn acking(mode: AckMode, then: Expect) -> Ps2Dev {
+        Ps2Dev {
+            state: Ps2State::Ack { then },
+            mode,
+            ..Ps2Dev::new()
         }
     }
 
@@ -545,64 +659,72 @@ mod tests {
         // Idle: data passes through.
         assert_eq!(d.receive(rx(0x1c), Disposition::Process), Some(0x1c));
         // Waiting for ACK: ACK consumed.
-        d.flags = FLAG_ACK;
-        d.nak = 1;
+        let mut d = acking(AckMode::Plain, Expect::Nothing);
         assert_eq!(d.receive(rx(ret::ACK), Disposition::Process), None);
-        assert_eq!(d.nak, 0);
+        assert_eq!(d.reply, Reply::Ack);
         assert!(!d.busy());
         // NAK then ERR.
-        d.flags = FLAG_ACK;
-        d.nak = 1;
+        let mut d = acking(AckMode::Plain, Expect::Nothing);
         assert_eq!(d.receive(rx(ret::NAK), Disposition::Process), None);
-        assert_eq!(d.nak, ret::NAK);
-        d.flags |= FLAG_ACK;
+        assert_eq!(d.reply, Reply::Nak);
+        assert!(d.resend);
+        d.state = Ps2State::Ack {
+            then: Expect::Nothing,
+        };
         assert_eq!(d.receive(rx(ret::ERR), Disposition::Process), None);
-        assert_eq!(d.nak, ret::ERR);
+        assert_eq!(d.reply, Reply::Err);
         // GETID without ACK: 0x00 is accepted as the id itself.
-        d.flags = FLAG_ACK | FLAG_WAITID | FLAG_CMD | FLAG_CMD1;
+        let mut d = acking(AckMode::WaitId, Expect::First);
         d.cmdcnt = 2;
-        d.nak = 1;
         assert_eq!(d.receive(rx(0x00), Disposition::Process), None);
-        assert_eq!(d.nak, 0);
+        assert_eq!(d.reply, Reply::Ack);
         assert_eq!(d.cmdcnt, 1);
         assert_eq!(d.cmdbuf[1], 0);
-        assert_eq!(d.flags & FLAG_CMD1, 0);
+        assert_eq!(d.state, Ps2State::Response { first: false });
         // Unexpected byte while waiting for ACK under PASS_NOACK is handed up.
-        d.flags = FLAG_ACK | FLAG_PASS_NOACK;
-        d.nak = 1;
+        let mut d = acking(AckMode::PassNoAck, Expect::Nothing);
         assert_eq!(d.receive(rx(0x1c), Disposition::Process), Some(0x1c));
-        assert_eq!(d.flags, FLAG_ACK);
+        assert_eq!(
+            (d.state, d.mode),
+            (
+                Ps2State::Ack {
+                    then: Expect::Nothing
+                },
+                AckMode::Plain
+            )
+        );
         // Error disposition fails the pending ACK.
+        d.reply = Reply::Ack;
         assert_eq!(d.receive(rx(0), Disposition::Error), None);
-        assert_eq!(d.nak, 1);
-        assert_eq!(d.flags & FLAG_ACK, 0);
+        assert_eq!(d.reply, Reply::Pending);
+        assert_eq!(d.state, Ps2State::Idle);
         assert_eq!(d.receive(rx(0), Disposition::Ignore), None);
     }
 
     #[test]
     fn adjust_timeout_rules() {
-        let t = Timeouts::LINUX;
+        let cfg = Config::LINUX;
         let mut d = Ps2Dev::new();
         assert_eq!(
-            adjust_timeout(&mut d, Cmd::PS2_RESET_BAT, Duration::from_secs(3), &t),
-            t.ps2_reset_tail
+            adjust_timeout(&mut d, Cmd::PS2_RESET_BAT, ms(3000), &cfg),
+            cfg.timeouts.ps2_reset_tail
         );
         d.cmdbuf[1] = 0xab;
         d.cmdcnt = 1;
-        d.flags = FLAG_CMD;
+        d.state = Ps2State::Response { first: false };
         assert_eq!(
-            adjust_timeout(&mut d, Cmd::PS2_GETID, Duration::from_millis(400), &t),
-            Duration::from_millis(400)
+            adjust_timeout(&mut d, Cmd::PS2_GETID, ms(400), &cfg),
+            ms(400)
         );
         d.cmdbuf[1] = 0x00;
         assert_eq!(
-            adjust_timeout(&mut d, Cmd::PS2_GETID, Duration::from_millis(400), &t),
+            adjust_timeout(&mut d, Cmd::PS2_GETID, ms(400), &cfg),
             Duration::ZERO
         );
-        assert_eq!((d.flags, d.cmdcnt), (0, 0));
+        assert_eq!((d.state, d.cmdcnt), (Ps2State::Idle, 0));
         assert_eq!(
-            adjust_timeout(&mut d, Cmd::ATKBD_ENABLE, Duration::from_millis(7), &t),
-            Duration::from_millis(7)
+            adjust_timeout(&mut d, Cmd::ATKBD_ENABLE, ms(7), &cfg),
+            ms(7)
         );
     }
 }

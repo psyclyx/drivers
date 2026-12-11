@@ -31,7 +31,7 @@ proptest! {
         sim.advance(Duration::from_nanos(timer.ns_for_ticks(1)));
         prop_assert!(timer.is_pending(), "counter {} cval {}", timer.counter(), timer.regs().cval(arm_timer::Timer::Virt));
         prop_assert!(sim.irq_asserted());
-        prop_assert!(timer.handle_irq());
+        prop_assert!(timer.take_irq());
         prop_assert!(!sim.irq_asserted());
     }
 }

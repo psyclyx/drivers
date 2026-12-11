@@ -5,35 +5,46 @@
 mod common;
 
 use common::*;
-use hda::ctrl::{CmdMode, Config, IrqStatus};
+use hda::ctrl::{CmdMode, Config, Escalation, Irq, Recovery, SingleCmd};
 use hda::error::Wait;
 use hda::regs;
 use hda::stream::Direction;
 use hda::wire::verb::param;
-use hda::{Error, Timeouts};
+use hda::{Error, Fault as HdaFault, PciId, Timeouts};
 use hda_model::{Fault, ModelConfig};
+use hw::pci::PciKey;
 use sim::Instant;
 
 fn fast_cfg() -> Config {
     Config {
         timeouts: fast(),
-        ..Config::for_pci(QEMU_ID).unwrap()
+        ..qemu_config()
     }
 }
 
 #[test]
 fn rirb_never_responds_switches_to_polling_then_single_cmd() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::RirbNeverResponds));
     let t0 = sim.now();
     let r = sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID));
-    assert!(matches!(r, Err(Error::NoResponse { cad: 0, .. })), "{r:?}");
+    assert!(
+        matches!(
+            r,
+            Err(Error::Device(HdaFault::NoResponse {
+                cad: 0,
+                escalation: Escalation::SingleCmd,
+                ..
+            }))
+        ),
+        "{r:?}"
+    );
     // Already in polling mode (every verb polls), so one response timeout
     // then the single_cmd switch: one `response` bound.
     let waited = sim.now().since(t0);
-    assert!(waited >= fast().response, "{waited:?}");
-    assert!(waited < fast().response * 3, "{waited:?}");
+    assert!(waited >= fast().response.limit, "{waited:?}");
+    assert!(waited < fast().response.limit * 3, "{waited:?}");
     assert_eq!(ctrl.cmd_mode(), CmdMode::Single);
     assert!(
         sim.logs()
@@ -46,7 +57,10 @@ fn rirb_never_responds_switches_to_polling_then_single_cmd() {
     // Still faulted: the immediate interface times out too, fast (50 us).
     let t1 = sim.now();
     let r = sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID));
-    assert!(matches!(r, Err(Error::NoResponse { .. })), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(HdaFault::NoResponse { .. }))),
+        "{r:?}"
+    );
     assert!(sim.now().since(t1) < ms(1));
     // Fault cleared: single_cmd works.
     sim.with_device(|m, _| m.clear_faults());
@@ -65,25 +79,31 @@ fn rirb_never_responds_switches_to_polling_then_single_cmd() {
 #[test]
 fn no_single_cmd_fallback_when_forbidden() {
     let mut cfg = fast_cfg();
-    cfg.single_cmd = Some(false);
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    cfg.verb_recovery.single_cmd = SingleCmd::Never;
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::RirbNeverResponds));
     let r = sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID));
-    assert!(matches!(r, Err(Error::NoResponse { .. })), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(HdaFault::NoResponse { .. }))),
+        "{r:?}"
+    );
     assert_eq!(ctrl.cmd_mode(), CmdMode::Corb);
 }
 
 #[test]
 fn bus_reset_once_when_allowed() {
     let mut cfg = fast_cfg();
-    cfg.allow_bus_reset = true;
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    cfg.verb_recovery.bus_reset = true;
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::RirbNeverResponds));
     sim.clear_trace();
     let r = sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID));
-    assert!(matches!(r, Err(Error::NoResponse { .. })), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(HdaFault::NoResponse { .. }))),
+        "{r:?}"
+    );
     assert!(sim.logs().iter().any(|(_, l)| l.contains("resetting bus")));
     // A full link reset happened in between (CRST cleared), then single_cmd.
     let gctl = writes(&sim.trace(), regs::GCTL.offset);
@@ -100,7 +120,7 @@ fn slow_responses_within_the_bound_keep_polling_off() {
         response_latency: ms(5),
         ..ModelConfig::default()
     };
-    let (sim, mut ctrl) = world_with(mc, &cfg);
+    let (sim, mut ctrl) = world_with(mc, cfg);
     bring_up(&sim, &mut ctrl);
     assert!(
         !ctrl.polling_mode(),
@@ -118,12 +138,15 @@ fn slow_responses_within_the_bound_keep_polling_off() {
 fn polling_flip_is_logged_on_first_timeout() {
     let mut cfg = fast_cfg();
     cfg.polling_mode = false;
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     sim.run(ctrl.init_chip(&sim, true)).unwrap();
     sim.with_device(|m, _| m.inject(Fault::RirbNeverResponds));
     let t0 = sim.now();
     let r = sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID));
-    assert!(matches!(r, Err(Error::NoResponse { .. })), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(HdaFault::NoResponse { .. }))),
+        "{r:?}"
+    );
     assert!(
         sim.logs()
             .iter()
@@ -131,33 +154,36 @@ fn polling_flip_is_logged_on_first_timeout() {
     );
     assert!(ctrl.polling_mode());
     // Two response bounds: one non-polling, one polling.
-    assert!(sim.now().since(t0) >= fast().response * 2);
+    assert!(sim.now().since(t0) >= fast().response.limit * 2);
 }
 
 #[test]
 fn crst_stuck_times_out_at_linux_bound() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.with_device(|m, _| m.inject(Fault::CrstStuck));
     let t0 = sim.now();
     let r = sim.run(ctrl.init_chip(&sim, true));
     // Linux ignores the enter/exit timeouts and fails on GCTL == 0.
-    assert!(matches!(r, Err(Error::NotReady)), "{r:?}");
+    assert!(matches!(r, Err(Error::Device(HdaFault::NotReady))), "{r:?}");
     let waited = sim.now().since(t0);
-    assert!(waited >= fast().link_reset, "{waited:?}");
+    assert!(waited >= fast().link_reset.limit, "{waited:?}");
     assert!(!ctrl.is_chip_init());
     // Linux's number for the real thing:
-    assert_eq!(Timeouts::LINUX.link_reset, ms(100));
+    assert_eq!(Timeouts::LINUX.link_reset.limit, ms(100));
 }
 
 #[test]
 fn corbrp_reset_stuck_is_logged_not_fatal() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.with_device(|m, _| m.inject(Fault::CorbRpResetStuck));
     sim.run(ctrl.init_chip(&sim, true)).unwrap();
+    // Linux logs "CORB reset timeout#1"; here the ignored wait is an event.
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, l)| l.contains("CORB reset timeout#1"))
+            .any(|l| l.contains("ignored CorbRpResetSet")),
+        "{:?}",
+        sim.events()
     );
     // Linux carries on; verbs still work (the model's pointer is reset).
     assert_eq!(
@@ -168,34 +194,30 @@ fn corbrp_reset_stuck_is_logged_not_fatal() {
     // And NVIDIA's CORBRP_SELF_CLEAR skips the dance entirely.
     let nv = Config {
         timeouts: fast(),
-        ..Config::for_pci(hda::PciId::new(0x10de, 0x0be3)).unwrap()
+        ..Config::for_pci(PciKey::new(PciId::new(0x10de, 0x0be3))).unwrap()
     };
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &nv);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), nv);
     sim.with_device(|m, _| m.inject(Fault::CorbRpResetStuck));
     sim.run(ctrl.init_chip(&sim, true)).unwrap();
-    assert!(
-        !sim.logs()
-            .iter()
-            .any(|(_, l)| l.contains("CORB reset timeout"))
-    );
+    assert!(!sim.events().iter().any(|l| l.contains("CorbRp")));
 }
 
 #[test]
 fn no_codecs_present() {
     let mut mc = ModelConfig::default();
     mc.codecs.clear();
-    let (sim, mut ctrl) = world_with(mc, &fast_cfg());
+    let (sim, mut ctrl) = world_with(mc, fast_cfg());
     sim.run(ctrl.init_chip(&sim, true)).unwrap();
     assert_eq!(ctrl.codec_mask(), 0);
     assert!(matches!(
-        sim.run(ctrl.probe_codecs(&sim)),
-        Err(Error::NoCodecs)
+        sim.run(ctrl.detect_codecs(&sim)),
+        Err(Error::Device(HdaFault::NoCodecs))
     ));
 }
 
 #[test]
 fn stream_dma_errors_are_reported() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     let mut s = stream(&sim, &ctrl, Direction::Playback, 0);
     let (_buf, segs, geom) = buffer(&sim, 2, 4096);
@@ -205,10 +227,9 @@ fn stream_dma_errors_are_reported() {
     sim.run(ctrl.start_streams(&sim, &mut [&mut s])).unwrap();
     sim.advance(ms(2));
     assert!(sim.irq_asserted());
-    assert!(
-        matches!(ctrl.handle_irq(&sim), IrqStatus::Handled { streams, .. } if streams & (1 << 4) != 0)
-    );
-    let irq = s.ack_irq();
+    let taken = ctrl.take_irq();
+    assert!(taken.stream(4), "{taken:?}");
+    let irq = s.on_irq(taken).expect("stream 4's bit");
     assert!(irq.fifo_error && !irq.desc_error);
     assert!(
         sim.with_device(|m, _| m.stream_running(4)),
@@ -226,15 +247,17 @@ fn stream_dma_errors_are_reported() {
     sim.clear_trace();
     sim.run(ctrl.stop_streams(&sim, &mut [&mut s])).unwrap();
     assert!(
-        !sim.logs()
+        !sim.events()
             .iter()
-            .any(|(_, l)| l.contains("did not enter reset"))
+            .any(|l| l.contains("ignored StreamReset")),
+        "{:?}",
+        sim.events()
     );
 }
 
 #[test]
 fn position_stuck_is_too_early_forever() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     let mut s = stream(&sim, &ctrl, Direction::Playback, 0);
     let (_buf, segs, geom) = buffer(&sim, 2, 4096);
@@ -258,12 +281,16 @@ fn position_stuck_is_too_early_forever() {
     // RUN still clears on stop: no stream reset needed.
     sim.clear_trace();
     sim.run(ctrl.stop_streams(&sim, &mut [&mut s])).unwrap();
-    assert!(!sim.logs().iter().any(|(_, l)| l.contains("did not")));
+    assert!(
+        !sim.events()
+            .iter()
+            .any(|l| l.contains("ignored StreamReset"))
+    );
 }
 
 #[test]
 fn unsolicited_storm_is_bounded() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| {
         m.inject(Fault::UnsolStorm {
@@ -275,11 +302,9 @@ fn unsolicited_storm_is_bounded() {
     sim.tick();
     // 200 responses overflow the 256-entry RIRB by nothing but the 64-entry
     // unsolicited queue by a lot.
-    let st = ctrl.handle_irq(&sim);
-    assert!(
-        matches!(st, IrqStatus::Handled { rirb: true, .. }),
-        "{st:?}"
-    );
+    let st = ctrl.take_irq();
+    assert!(matches!(st, Irq::Ours { rirb: true, .. }), "{st:?}");
+    assert!(ctrl.on_irq(&sim, st).is_some_and(|u| u.unsolicited == 200));
     let mut n = 0;
     while ctrl.take_unsol().is_some() {
         n += 1;
@@ -296,7 +321,7 @@ fn unsolicited_storm_is_bounded() {
 
 #[test]
 fn rirb_overrun_is_reported() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.inject(Fault::RirbOverrun));
     assert_eq!(
@@ -318,8 +343,8 @@ fn rirb_overrun_is_reported() {
     .unwrap();
     sim.with_device(|m, _| m.inject(Fault::RirbOverrun));
     sim.with_device(|m, bus| m.plug_jack(bus, 0, 4, true));
-    match ctrl.handle_irq(&sim) {
-        IrqStatus::Handled { rirb_overrun, .. } => assert!(rirb_overrun),
+    match ctrl.take_irq() {
+        Irq::Ours { rirb_overrun, .. } => assert!(rirb_overrun),
         other => panic!("{other:?}"),
     }
 }
@@ -328,29 +353,27 @@ use hw::Mmio;
 
 #[test]
 fn vanished_device() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     sim.with_device(|m, _| m.vanish());
     assert!(matches!(
         sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID)),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     ));
-    assert_eq!(ctrl.handle_irq(&sim), IrqStatus::Gone);
-    assert!(matches!(
-        sim.run(ctrl.stop_chip(&sim)),
-        Err(Error::ControllerGone)
-    ));
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    assert_eq!(ctrl.take_irq(), Irq::Gone);
+    assert_eq!(ctrl.irq_handle().take_irq(), Irq::Gone);
+    assert!(matches!(sim.run(ctrl.stop_chip(&sim)), Err(Error::Gone)));
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     sim.with_device(|m, _| m.vanish());
     assert!(matches!(
         sim.run(ctrl.init_chip(&sim, true)),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     ));
 }
 
 #[test]
 fn power_state_timeout_names_the_node() {
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &fast_cfg());
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
     bring_up(&sim, &mut ctrl);
     let _c = probe_codec(&sim, &mut ctrl, 0);
     // The model's nodes follow power requests at once; a node without
@@ -374,6 +397,141 @@ fn power_state_timeout_names_the_node() {
         ),
         "{r:?}"
     );
-    assert!(sim.now().since(t0) >= fast().power_state);
+    assert!(sim.now().since(t0) >= fast().power_state.limit);
     assert!(sim.now() > Instant::ZERO);
+}
+
+#[test]
+fn manual_recovery_returns_one_step_at_a_time() {
+    let mut cfg = fast_cfg();
+    cfg.polling_mode = false;
+    cfg.verb_recovery.mode = Recovery::Manual;
+    cfg.verb_recovery.bus_reset = true;
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
+    bring_up(&sim, &mut ctrl);
+    sim.with_device(|m, _| m.inject(Fault::RirbNeverResponds));
+    let step = |r: hda::Result<u32>| match r {
+        Err(Error::Device(HdaFault::NoResponse {
+            cad: 0, escalation, ..
+        })) => escalation,
+        other => panic!("{other:?}"),
+    };
+
+    // 1: one response bound, then polling mode; the verb is abandoned.
+    let t0 = sim.now();
+    let e = step(sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID)));
+    assert_eq!(e, Escalation::PollingMode);
+    assert!(
+        sim.now().since(t0) < fast().response.limit * 2,
+        "one bound only"
+    );
+    assert!(ctrl.polling_mode());
+    assert_eq!(
+        ctrl.command_io().pending(0),
+        0,
+        "a lost response cannot block the next verb"
+    );
+    sim.run(ctrl.recover(&sim, e)).unwrap();
+
+    // 2: a bus reset is due, and it is the caller's to perform.
+    sim.clear_trace();
+    let e = step(sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID)));
+    assert_eq!(e, Escalation::BusReset);
+    let crst_low = |sim: &S| {
+        writes(&sim.trace(), regs::GCTL.offset)
+            .iter()
+            .any(|(_, v)| v & 1 == 0)
+    };
+    assert!(!crst_low(&sim), "Manual: exec_verb did not reset the bus");
+    sim.run(ctrl.recover(&sim, e)).unwrap();
+    assert!(crst_low(&sim), "recover did");
+    assert!(ctrl.is_chip_init());
+
+    // 3: single-command mode; recover stops the CORB/RIRB engines.
+    sim.clear_trace();
+    let e = step(sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID)));
+    assert_eq!(e, Escalation::SingleCmd);
+    assert_eq!(ctrl.cmd_mode(), CmdMode::Single);
+    assert!(find_write(&sim.trace(), regs::CORBCTL.offset, |v| v == 0).is_none());
+    sim.run(ctrl.recover(&sim, e)).unwrap();
+    assert!(find_write(&sim.trace(), regs::CORBCTL.offset, |v| v == 0).is_some());
+
+    // The immediate interface works once the device answers again.
+    sim.with_device(|m, _| m.clear_faults());
+    assert_eq!(
+        sim.run(ctrl.read_parm(&sim, 0, 0, param::VENDOR_ID))
+            .unwrap(),
+        0x1af4_0099
+    );
+}
+
+#[test]
+fn verbs_through_the_sync_primitives() {
+    use hda::Submit;
+    use hda::wire::Verb;
+    for single in [false, true] {
+        let mut cfg = fast_cfg();
+        if single {
+            cfg.verb_recovery.single_cmd = SingleCmd::Always;
+        }
+        let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
+        bring_up(&sim, &mut ctrl);
+        let verb = Verb::get_parameter(0, 0, param::VENDOR_ID).unwrap();
+        // No future: submit, then look on the embedder's own schedule.
+        assert_eq!(ctrl.submit_verb(&sim, verb).unwrap(), Submit::Sent);
+        let mut looks = 0;
+        let r = loop {
+            if let Some(r) = ctrl.poll_verb(&sim, 0).unwrap() {
+                break r;
+            }
+            looks += 1;
+            assert!(looks < 1000, "no response");
+            sim.advance(us(10));
+        };
+        assert_eq!(r, 0x1af4_0099, "single={single}");
+        assert_eq!(ctrl.command_io().last_cmd(0), verb.0);
+        // A timeout's next step is a value, without a hal that waits.
+        sim.with_device(|m, _| m.inject(Fault::RirbNeverResponds));
+        if !single {
+            assert_eq!(ctrl.submit_verb(&sim, verb).unwrap(), Submit::Sent);
+            if !ctrl.polling_mode() {
+                assert_eq!(ctrl.escalate(&sim, 0), Escalation::PollingMode);
+                assert_eq!(ctrl.command_io().pending(0), 1, "still waiting for it");
+            }
+            assert_eq!(ctrl.escalate(&sim, 0), Escalation::SingleCmd);
+            assert_eq!(ctrl.command_io().pending(0), 0);
+        }
+    }
+}
+
+#[test]
+fn irq_handle_acks_without_the_controller() {
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast_cfg());
+    bring_up(&sim, &mut ctrl);
+    let irq = ctrl.irq_handle();
+    let mut s = stream(&sim, &ctrl, Direction::Playback, 0);
+    let (_buf, segs, geom) = buffer(&sim, 2, 4096);
+    sim.run(ctrl.prepare_stream(&sim, &mut s, &segs, geom, FMT_48K_16_2, false))
+        .unwrap();
+    sim.run(ctrl.start_streams(&sim, &mut [&mut s])).unwrap();
+    sim.advance(ms(30));
+    assert!(sim.irq_asserted());
+    let taken = irq.take_irq();
+    assert!(taken.stream(s.index()), "{taken:?}");
+    // The controller has nothing to consume; the stream acks its own bit.
+    assert_eq!(ctrl.on_irq(&sim, taken), None);
+    assert!(s.on_irq(taken).is_some_and(|st| st.completed));
+    assert!(
+        s.on_irq(Irq::NotOurs).is_none(),
+        "another device's interrupt"
+    );
+    assert!(!sim.irq_asserted());
+    sim.run(ctrl.stop_streams(&sim, &mut [&mut s])).unwrap();
+}
+
+#[test]
+fn denylisted_and_unknown_functions_do_not_bind() {
+    let denied = PciKey::new(PciId::new(0x1022, 0x1487)).with_subsystem(PciId::new(0x1462, 0xcb60));
+    assert!(Config::for_pci(denied).is_none());
+    assert!(Config::for_pci(PciKey::new(PciId::new(0x1b36, 0x0010))).is_none());
 }

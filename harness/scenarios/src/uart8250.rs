@@ -37,21 +37,20 @@ pub fn loopback_roundtrip(ctx: &mut Ctx) -> Result {
     let hal = &ctx.hal;
     let mut uart = Controller::new(PortWindow::new(ctx.ports, COM2), Config::pc_com())
         .map_err(|e| err("attach", e))?;
-    let kind = block_on(uart.autoconfig(hal), || {}).map_err(|e| err("autoconfig", e))?;
+    let found = block_on(uart.autoconfig(hal), || {}).map_err(|e| err("autoconfig", e))?;
+    let kind = found.port_type;
     println!(
         "  COM2 {COM2:#x}: {kind:?}, caps {:?}, bugs {:?}, fifo {} B, tx_loadsz {}",
-        uart.caps(),
-        uart.bugs(),
-        uart.fifo_size(),
-        uart.tx_loadsz()
+        found.caps, found.bugs, found.fifo_size, found.tx_loadsz
     );
     ensure!(
         kind == PortType::Port16550A,
         "QEMU's serial is a 16550A, found {kind:?}"
     );
-    ensure!(uart.fifo_size() == 16, "fifo size {}", uart.fifo_size());
+    ensure!(found.fifo_size == 16, "fifo size {}", found.fifo_size);
 
-    block_on(uart.startup(hal), || {}).map_err(|e| err("startup", e))?;
+    let found = block_on(uart.startup(hal), || {}).map_err(|e| err("startup", e))?;
+    println!("  startup observed bugs {:?}", found.bugs);
     let div = uart
         .configure(LineSettings::EIGHT_N1, 115_200, false)
         .map_err(|e| err("configure", e))?;
@@ -97,7 +96,7 @@ pub fn loopback_roundtrip(ctx: &mut Ctx) -> Result {
     println!("  {PATTERN_LEN} bytes looped back in {us} µs");
 
     uart.set_mctrl(Mctrl::NONE);
-    uart.shutdown();
+    uart.shutdown(hal);
     ensure!(!uart.is_started(), "still started after shutdown");
     println!("  shut down; IER {:?}, MCR {:?}", uart.ier(), uart.mcr());
     Ok(())

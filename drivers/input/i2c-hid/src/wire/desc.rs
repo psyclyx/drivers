@@ -9,7 +9,7 @@ use hw::ByteSource;
 
 /// `HID_MAX_DESCRIPTOR_SIZE` (`include/uapi/linux/hid.h`): the longest
 /// report descriptor `i2c_hid_parse` accepts.
-pub const HID_MAX_DESCRIPTOR_SIZE: u16 = 4096;
+pub const HID_MAX_DESCRIPTOR_SIZE: u16 = hid::HidDescriptor::MAX_REPORT_SIZE;
 
 /// The only `bcdVersion` the spec (and Linux) accepts: 1.00.
 pub const BCD_VERSION: u16 = 0x0100;

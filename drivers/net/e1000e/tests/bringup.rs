@@ -30,8 +30,8 @@ fn attach_only_reads() {
 
 #[test]
 fn unknown_device_is_refused() {
-    assert!(Config::for_pci(PciId::new(0x8086, 0xffff)).is_err());
-    assert!(Config::for_pci(PciId::new(0x1234, 0x10d3)).is_err());
+    assert!(Config::for_pci(PciId::new(0x8086, 0xffff).into()).is_none());
+    assert!(Config::for_pci(PciId::new(0x1234, 0x10d3).into()).is_none());
 }
 
 #[test]
@@ -61,9 +61,9 @@ fn reset_reads_nvm_and_mac() {
     let fcrth = find_write(&trace, regs::FCRTH.offset, |_| true).expect("FCRTH");
     assert!(rst < fcrth, "watermarks are programmed after the reset");
     assert!(ctrl.mac().fc.high_water > ctrl.mac().fc.low_water);
-    // Every log line carries the prefix.
+    // The sink adds the device name; no line types it by hand.
     for (_, line) in sim.logs() {
-        assert!(line.starts_with("e1000e: "), "{line}");
+        assert!(!line.starts_with("e1000e:"), "{line}");
     }
 }
 
@@ -76,7 +76,7 @@ fn link_comes_up_through_the_watchdog() {
     configure(&sim, &mut ctrl, &mut tx, &mut rx, &bufs);
     assert_eq!(ctrl.state(), State::Up);
     // Autoneg takes the model 500 ms; the transmitter stays off until then.
-    let ev = sim.run(ctrl.watchdog(&sim)).unwrap();
+    let ev = watchdog(&sim, &mut ctrl).unwrap();
     assert_eq!(ev, LinkEvent::NoChange);
     assert!(!ctrl.link().up);
     sim.with_device(|m, _| assert!(!Tctl(m.reg(regs::TCTL.offset)).is_set(Tctl::EN)));
@@ -84,12 +84,12 @@ fn link_comes_up_through_the_watchdog() {
     assert_eq!(
         ev,
         LinkEvent::Up {
-            speed: Speed::S1000,
+            speed: Speed::M1000,
             duplex: Duplex::Full
         }
     );
     assert!(ctrl.link().up);
-    assert_eq!(ctrl.link().speed, Some(Speed::S1000));
+    assert_eq!(ctrl.link().speed, Some(Speed::M1000));
     sim.with_device(|m, _| assert!(Tctl(m.reg(regs::TCTL.offset)).is_set(Tctl::EN)));
     assert!(
         sim.logs()
@@ -98,7 +98,7 @@ fn link_comes_up_through_the_watchdog() {
     );
     // Steady state: nothing to report.
     sim.advance(ms(2000));
-    assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap(), LinkEvent::NoChange);
+    assert_eq!(watchdog(&sim, &mut ctrl).unwrap(), LinkEvent::NoChange);
 }
 
 #[test]
@@ -108,18 +108,15 @@ fn link_flaps_are_reported_in_order() {
         sim.with_device(|m, _| m.set_link(false));
         sim.tick();
         // LSC lands in ICR; handle_icr marks the link for re-check.
-        let ev = ctrl.handle_icr(&sim);
+        let ev = take_irq(&mut ctrl);
         assert!(ev.link_change, "flap {i}: LSC expected");
-        assert_eq!(sim.run(ctrl.watchdog(&sim)).unwrap(), LinkEvent::Down);
+        assert_eq!(watchdog(&sim, &mut ctrl).unwrap(), LinkEvent::Down);
         assert!(!ctrl.link().up);
         sim.with_device(|m, _| m.set_link(true));
         // Autoneg again: LSC only once the model completes it.
         sim.advance(ms(600));
         sim.tick();
-        assert!(
-            ctrl.handle_icr(&sim).link_change,
-            "flap {i}: LSC on link up"
-        );
+        assert!(take_irq(&mut ctrl).link_change, "flap {i}: LSC on link up");
         let ev = wait_link(&sim, &mut ctrl).unwrap();
         assert!(matches!(ev, LinkEvent::Up { .. }), "flap {i}: {ev:?}");
     }
@@ -181,16 +178,16 @@ fn msix_vectors_and_itr_are_programmed() {
     assert!(sim.irq_asserted());
     let vectors = sim.asserted_vectors();
     assert_eq!(vectors, vec![2]);
-    let ev = ctrl.handle_icr(&sim);
+    let ev = take_irq(&mut ctrl);
     assert!(ev.asserted && ev.link_change);
     assert!(!sim.irq_asserted());
 }
 
 #[test]
 fn legacy_interrupt_mode_uses_itr() {
-    let mut config = Config::for_pci(QEMU_ID).unwrap();
+    let mut config = config();
     config.int_mode = IntMode::Legacy;
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &config);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), config);
     bring_up(&sim, &mut ctrl);
     let (mut tx, mut rx) = rings(&sim, &ctrl, RING);
     configure(&sim, &mut ctrl, &mut tx, &mut rx, &rx_buffers(&sim, 4));
@@ -201,7 +198,7 @@ fn legacy_interrupt_mode_uses_itr() {
         assert_eq!(m.reg(regs::IMS.offset), Icr::ENABLE_MASK.0);
     });
     // Adaptive moderation: a bulk Rx sample lowers the rate.
-    ctrl.update_itr(&sim, 0, 0, 100, 150_000);
+    ctrl.update_itr(0, 0, 100, 150_000);
     sim.with_device(|m, _| assert!(m.reg(regs::ITR.offset) > 195));
 }
 
@@ -216,14 +213,11 @@ fn rx_mode_programs_filters() {
         [0x33, 0x33, 0x00, 0x00, 0x00, 0x02],
     ];
     let ucast = [[0x02, 0x00, 0x00, 0x00, 0x00, 0x99]];
-    ctrl.set_rx_mode(
-        &sim,
-        RxMode {
-            multicast: &mcast,
-            unicast: &ucast,
-            ..RxMode::default()
-        },
-    );
+    ctrl.set_rx_mode(RxMode {
+        multicast: &mcast,
+        unicast: &ucast,
+        ..RxMode::default()
+    });
     sim.with_device(|m, _| {
         let rctl = Rctl(m.reg(regs::RCTL.offset));
         assert!(!rctl.is_set(Rctl::UPE) && !rctl.is_set(Rctl::MPE));
@@ -240,24 +234,18 @@ fn rx_mode_programs_filters() {
         assert_eq!(m.reg(regs::rah(top - 1).offset), 0);
         assert_eq!(m.reg(regs::rah(1).offset), 0);
     });
-    ctrl.set_rx_mode(
-        &sim,
-        RxMode {
-            promiscuous: true,
-            ..RxMode::default()
-        },
-    );
+    ctrl.set_rx_mode(RxMode {
+        promiscuous: true,
+        ..RxMode::default()
+    });
     sim.with_device(|m, _| {
         let rctl = Rctl(m.reg(regs::RCTL.offset));
         assert!(rctl.is_set(Rctl::UPE) && rctl.is_set(Rctl::MPE));
     });
-    ctrl.set_rx_mode(
-        &sim,
-        RxMode {
-            all_multicast: true,
-            ..RxMode::default()
-        },
-    );
+    ctrl.set_rx_mode(RxMode {
+        all_multicast: true,
+        ..RxMode::default()
+    });
     sim.with_device(|m, _| {
         let rctl = Rctl(m.reg(regs::RCTL.offset));
         assert!(!rctl.is_set(Rctl::UPE) && rctl.is_set(Rctl::MPE));
@@ -315,7 +303,7 @@ fn phy_registers_are_reachable_through_the_controller() {
     assert_eq!(w, [0x5452, 0x1200, 0x5634]);
     assert!(matches!(
         sim.run(ctrl.read_nvm(&sim, 63, &mut w)),
-        Err(Error::NvmBounds { .. })
+        Err(Error::Invalid(e1000e::error::Invalid::NvmRange { .. }))
     ));
 }
 
@@ -331,17 +319,15 @@ fn mmio_handle_is_bar0() {
 }
 
 #[test]
-fn for_pci_config_reads_the_id() {
+fn for_pci_reads_the_key_from_config_space() {
     use sim::pci::ConfigBytes;
     let pci = ConfigBytes::new().with_id(QEMU_ID);
-    let cfg = Config::for_pci_config(&pci).expect("e1000_pci_tbl binds the 82574L");
+    let cfg =
+        Config::for_pci(hw::pci::PciKey::read_from(&pci)).expect("e1000_pci_tbl binds the 82574L");
     assert_eq!(cfg.pci_id, QEMU_ID);
-    assert_eq!(cfg.board.mac, Config::for_pci(QEMU_ID).unwrap().board.mac);
+    assert_eq!(cfg.board.mac, config().board.mac);
     let unknown = ConfigBytes::new().with_id(PciId::new(0x8086, 0x0001));
-    assert!(matches!(
-        Config::for_pci_config(&unknown),
-        Err(Error::Invalid(e1000e::error::Invalid::UnknownDevice(_)))
-    ));
+    assert!(Config::for_pci(hw::pci::PciKey::read_from(&unknown)).is_none());
 }
 
 #[test]

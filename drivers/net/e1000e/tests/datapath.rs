@@ -5,9 +5,8 @@
 mod common;
 
 use common::*;
-use e1000e::ctrl::Config;
 use e1000e::regs::{self, Icr, Rctl};
-use e1000e::rx::{Rx, RxDrop, RxFormat, RxQueue};
+use e1000e::rx::{Rx, RxDrop, RxFormat};
 use e1000e::tx::{Offload, Segment, Tso, TxError, TxFlags, TxLimits};
 use e1000e::wire::rx::{RxChecksum, RxErrors};
 use e1000e::wire::tx::{TxDescKind, TxStatus, tx_desc_kind};
@@ -36,7 +35,7 @@ fn transmit_one_frame_and_reclaim() {
     assert_eq!(tx.in_flight(), 0);
     assert!(tx.reclaim(&sim, &h).is_none(), "a handle reclaims once");
     // TXDW landed and decodes as transmit work.
-    let ev = ctrl.handle_icr(&sim);
+    let ev = take_irq(&mut ctrl);
     assert!(ev.tx);
     // The last descriptor carries EOP|IFCS|RS|IDE (TxIntDelay != 0).
     let mut d = [0u8; 16];
@@ -232,7 +231,7 @@ fn receive_one_frame_extended() {
     assert!(rx.needs_doorbell());
     rx.ring_doorbell(&sim).unwrap();
     assert_eq!(rx.posted(), RING - 1);
-    let ev = ctrl.handle_icr(&sim);
+    let ev = take_irq(&mut ctrl);
     assert!(ev.rx && !ev.rx_overrun);
 }
 
@@ -271,7 +270,7 @@ fn rx_ring_overrun_is_reported() {
         !sim.with_device(|m, bus| m.inject_frame(bus, &f)),
         "no descriptor left"
     );
-    let ev = ctrl.handle_icr(&sim);
+    let ev = take_irq(&mut ctrl);
     assert!(ev.rx && ev.rx_overrun);
     assert_eq!(sim.with_device(|m, _| m.reg(regs::stats::RNBC)), 1);
     let mut n = 0;
@@ -345,10 +344,10 @@ fn oversized_frame_fragments_are_discarded() {
 
 #[test]
 fn legacy_descriptors_without_crc_stripping() {
-    let mut config = Config::for_pci(QEMU_ID).unwrap();
+    let mut config = config();
     config.rx_format = RxFormat::Legacy;
     config.crc_stripping = false;
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &config);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), config);
     bring_up(&sim, &mut ctrl);
     let (mut tx, mut rx) = rings(&sim, &ctrl, RING);
     let bufs = rx_buffers(&sim, RING as usize - 1);
@@ -371,7 +370,7 @@ fn legacy_descriptors_without_crc_stripping() {
     assert_eq!(frame_bytes(&bufs, &posted, &fr), f);
     let mut with_fcs = vec![0u8; f.len() + 4];
     bufs[0].read_bytes(0, &mut with_fcs);
-    let crc = !e1000e::ich8lan::ether_crc_le(&f);
+    let crc = !eth::crc::ether_crc_le(&f);
     assert_eq!(&with_fcs[f.len()..], &crc.to_le_bytes());
 }
 
@@ -400,20 +399,20 @@ fn rx_buffer_sizes_round_trip_through_rctl() {
 fn ring_construction_is_validated() {
     let (sim, ctrl) = world(ModelConfig::default());
     let small = sim.alloc(16 * 8, 4096);
-    assert!(RxQueue::<S>::new(small, ctrl.mmio_handle(), 0, 64, ctrl.rx_options()).is_err());
+    assert!(RxQ::new(small, ctrl.mmio_handle(), 0, 64, ctrl.rx_options()).is_err());
     let odd = sim.alloc(4096, 4096);
-    assert!(RxQueue::<S>::new(odd, ctrl.mmio_handle(), 0, 100, ctrl.rx_options()).is_err());
+    assert!(RxQ::new(odd, ctrl.mmio_handle(), 0, 100, ctrl.rx_options()).is_err());
     let q2 = sim.alloc(4096, 4096);
-    assert!(RxQueue::<S>::new(q2, ctrl.mmio_handle(), 2, 64, ctrl.rx_options()).is_err());
+    assert!(RxQ::new(q2, ctrl.mmio_handle(), 2, 64, ctrl.rx_options()).is_err());
     let ok = sim.alloc(4096, 4096);
-    assert!(RxQueue::<S>::new(ok, ctrl.mmio_handle(), 1, 64, ctrl.rx_options()).is_ok());
+    assert!(RxQ::new(ok, ctrl.mmio_handle(), 1, 64, ctrl.rx_options()).is_ok());
 }
 
 #[test]
 fn icr_decoding_and_rearm() {
     let (sim, mut ctrl, mut tx, mut rx, _bufs) = live(ModelConfig::default());
     // Drain whatever bring-up left.
-    let _ = ctrl.handle_icr(&sim);
+    let _ = take_irq(&mut ctrl);
     assert!(!sim.irq_asserted());
     let f = test_frame(80);
     let (_b, h) = transmit(&sim, &mut tx, &f);
@@ -426,16 +425,16 @@ fn icr_decoding_and_rearm() {
     assert!(!Icr(sim.with_device(|m, _| m.reg(regs::IMS.offset))).is_set(Icr::TXQ0));
     tx.reclaim(&sim, &h).unwrap();
     // TXDW is still latched for a legacy-style reader.
-    let ev = ctrl.handle_icr(&sim);
+    let ev = take_irq(&mut ctrl);
     assert!(ev.tx && !ev.rx && !ev.link_change);
     // e1000_intr_msix_tx: ew32(IMS, tx_ring->ims_val).
-    ctrl.rearm_queue(&sim, Icr(0).with(Icr::TXQ0, 1).with(Icr::RXQ0, 1));
+    ctrl.rearm_queue(Icr(0).with(Icr::TXQ0, 1).with(Icr::RXQ0, 1));
     assert!(Icr(sim.with_device(|m, _| m.reg(regs::IMS.offset))).is_set(Icr::TXQ0));
     assert!(inject(&sim, &mut rx, &f).is_some());
     assert_eq!(sim.asserted_vectors(), vec![0]);
     sim.with_device(|m, _| m.deliver_vector());
-    let ev = ctrl.handle_icr(&sim);
+    let ev = take_irq(&mut ctrl);
     assert!(ev.rx && !ev.tx);
-    ctrl.poke_rx(&sim);
-    assert!(ctrl.handle_icr(&sim).rx);
+    ctrl.poke_rx();
+    assert!(take_irq(&mut ctrl).rx);
 }

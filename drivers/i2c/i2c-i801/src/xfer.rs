@@ -13,14 +13,15 @@
 //! | `Smbus::smbus_xfer` | `__i2c_smbus_xfer`'s retry on arbitration loss around `i801_access` |
 //!
 //! Every transaction is polled (`i801_wait_intr`, `i801_wait_byte_done`:
-//! read `SMBHSTSTS` every `Timeouts::transaction_poll` for at most
-//! `Timeouts::transaction`), as Linux does without `FEATURE_IRQ`.
+//! read `SMBHSTSTS` every `Timeouts::transaction.poll` for at most
+//! `Timeouts::transaction.limit`), as Linux does without `FEATURE_IRQ`.
 
-use hw::{Hal, Mmio, PciConfig, log, wait_for};
+use hw::wait::{self, Waited};
+use hw::{Diag, Mmio, PciConfig, Sleep, log};
 use i2c::{Adapter, Data, Func, I2C_SMBUS_BLOCK_MAX, Protocol, Smbus, Xfer};
 
 use crate::ctrl::Controller;
-use crate::error::{Error, Invalid, Result, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::quirks::Features;
 use crate::regs::pci::HstCfg;
 use crate::regs::{
@@ -152,13 +153,17 @@ pub fn plan(xfer: &Xfer, data: &Data, features: Features, spd_wd: bool) -> Resul
 pub const fn classify(flags: u8, crce: bool) -> Result<()> {
     let s = HstSts(flags);
     if s.is_set(HstSts::BUS_ERR) {
-        return Err(Error::ArbitrationLost);
+        return Err(Error::Device(Fault::ArbitrationLost));
     }
     if s.is_set(HstSts::DEV_ERR) {
-        return Err(if crce { Error::Pec } else { Error::NoResponse });
+        return Err(Error::Device(if crce {
+            Fault::Pec
+        } else {
+            Fault::NoResponse
+        }));
     }
     if s.is_set(HstSts::FAILED) {
-        return Err(Error::Failed);
+        return Err(Error::Device(Fault::Killed));
     }
     Ok(())
 }
@@ -166,8 +171,8 @@ pub const fn classify(flags: u8, crce: bool) -> Result<()> {
 /// How a transaction ended before `check_post` looks at it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Raw {
-    /// The wait for `wait` ran out.
-    TimedOut(Wait),
+    /// A wait ran out.
+    TimedOut(Waited<Wait>),
     /// The status read all ones.
     Gone,
     /// The target's block count was out of range.
@@ -176,6 +181,12 @@ enum Raw {
 
 type RawResult = core::result::Result<u8, Raw>;
 
+/// A finished status poll: the wait's own outcome folded into the probe's.
+#[inline]
+fn settle(r: core::result::Result<RawResult, Waited<Wait>>) -> RawResult {
+    r.unwrap_or_else(|w| Err(Raw::TimedOut(w)))
+}
+
 impl<M: Mmio, C: PciConfig> Controller<M, C> {
     #[inline]
     fn status(&self) -> HstSts {
@@ -183,20 +194,22 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     }
 
     /// `i801_wait_intr`: `HOST_BUSY` clear and `INTR` or an error flag;
-    /// returns the error flags.
-    async fn wait_intr<H: Hal + ?Sized>(&self, hal: &H) -> RawResult {
-        let t = &self.cfg.timeouts;
-        hal.sleep(t.transaction_poll).await;
-        let r = wait_for(hal, t.transaction, t.transaction_poll, || {
-            let s = self.status();
-            if s.0 == 0xff {
-                return Some(Err(Raw::Gone));
-            }
-            let done = s.0 & (STATUS_ERROR_FLAGS | HstSts(0).with(HstSts::INTR, 1).0);
-            (!s.is_set(HstSts::HOST_BUSY) && done != 0).then_some(Ok(done & STATUS_ERROR_FLAGS))
-        })
-        .await;
-        r.unwrap_or(Err(Raw::TimedOut(Wait::Transaction)))
+    /// returns the error flags. `what` labels the wait (a transaction, or
+    /// the kill sequence).
+    async fn wait_intr<H: Sleep + Diag + ?Sized>(&self, hal: &H, what: Wait) -> RawResult {
+        let t = self.cfg.timeouts.transaction;
+        hal.sleep(t.poll).await;
+        settle(
+            wait::until(hal, what, t, || {
+                let s = self.status();
+                if s.0 == 0xff {
+                    return Some(Err(Raw::Gone));
+                }
+                let done = s.0 & (STATUS_ERROR_FLAGS | HstSts(0).with(HstSts::INTR, 1).0);
+                (!s.is_set(HstSts::HOST_BUSY) && done != 0).then_some(Ok(done & STATUS_ERROR_FLAGS))
+            })
+            .await,
+        )
     }
 
     /// `i801_wait_byte_done`: `BYTE_DONE` or an error flag; returns the
@@ -205,47 +218,48 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     /// (no `BYTE_DONE` once `LAST_BYTE` is set), where Linux's polled loop
     /// would time out; on hardware `INTR` only follows the last handshake,
     /// so this is a superset of Linux's condition.
-    async fn wait_byte_done<H: Hal + ?Sized>(&self, hal: &H) -> RawResult {
-        let t = &self.cfg.timeouts;
-        hal.sleep(t.transaction_poll).await;
-        let r = wait_for(hal, t.transaction, t.transaction_poll, || {
-            let s = self.status();
-            if s.0 == 0xff {
-                return Some(Err(Raw::Gone));
-            }
-            let done = s.0 & (STATUS_ERROR_FLAGS | 0x80) != 0
-                || (s.is_set(HstSts::INTR) && !s.is_set(HstSts::HOST_BUSY));
-            done.then_some(Ok(s.0 & STATUS_ERROR_FLAGS))
-        })
-        .await;
-        r.unwrap_or(Err(Raw::TimedOut(Wait::ByteDone)))
+    async fn wait_byte_done<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> RawResult {
+        let t = self.cfg.timeouts.transaction;
+        hal.sleep(t.poll).await;
+        settle(
+            wait::until(hal, Wait::ByteDone, t, || {
+                let s = self.status();
+                if s.0 == 0xff {
+                    return Some(Err(Raw::Gone));
+                }
+                let done = s.0 & (STATUS_ERROR_FLAGS | 0x80) != 0
+                    || (s.is_set(HstSts::INTR) && !s.is_set(HstSts::HOST_BUSY));
+                done.then_some(Ok(s.0 & STATUS_ERROR_FLAGS))
+            })
+            .await,
+        )
     }
 
     /// `i801_check_pre`: refuse a busy host, clear stale status flags and
     /// a stale CRC error.
-    fn check_pre<H: Hal + ?Sized>(&self, hal: &H) -> Result<()> {
+    fn check_pre<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         let s = self.status();
         if s.0 == 0xff {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         if s.is_set(HstSts::HOST_BUSY) {
-            log!(hal, Error, "i2c-i801: SMBus is busy, can't use it!");
-            return Err(Error::Busy);
+            log!(hal, Error, "SMBus is busy, can't use it!");
+            return Err(Fault::Busy.into());
         }
         let stale = s.0 & STATUS_FLAGS;
         if stale != 0 {
-            log!(hal, Debug, "i2c-i801: clearing status flags ({stale:02x})");
+            log!(hal, Debug, "clearing status flags ({stale:02x})");
             self.regs.write(SMBHSTSTS, HstSts(stale));
         }
         if self.take_crc_error() {
-            log!(hal, Debug, "i2c-i801: clearing aux status flag CRCE");
+            log!(hal, Debug, "clearing aux status flag CRCE");
         }
         Ok(())
     }
 
     /// `i801_check_and_clear_pec_error`: was `CRCE` set (and clear it).
     fn take_crc_error(&self) -> bool {
-        if !self.features.contains(Features::SMBUS_PEC) {
+        if !self.features().contains(Features::SMBUS_PEC) {
             return false;
         }
         let a = self.regs.read(SMBAUXSTS).0 & AuxSts(0).with(AuxSts::CRCE, 1).0;
@@ -256,14 +270,14 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     }
 
     /// `i801_transaction`, polled: start `xact` and wait for it.
-    async fn transaction<H: Hal + ?Sized>(&self, hal: &H, xact: u8) -> RawResult {
+    async fn transaction<H: Sleep + Diag + ?Sized>(&self, hal: &H, xact: u8) -> RawResult {
         self.regs
             .write(SMBHSTCNT, HstCnt(xact).with(HstCnt::START, 1));
-        self.wait_intr(hal).await
+        self.wait_intr(hal, Wait::Transaction).await
     }
 
     /// `i801_simple_transaction`.
-    async fn simple<H: Hal + ?Sized>(
+    async fn simple<H: Sleep + Diag + ?Sized>(
         &self,
         hal: &H,
         p: &Plan,
@@ -320,7 +334,7 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     }
 
     /// `i801_block_transaction_by_block`: the 32-byte buffer.
-    async fn by_block<H: Hal + ?Sized>(
+    async fn by_block<H: Sleep + Diag + ?Sized>(
         &self,
         hal: &H,
         p: &Plan,
@@ -349,7 +363,7 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
                     Ok(0)
                 }
                 Err(n) => {
-                    log!(hal, Error, "i2c-i801: illegal SMBus block read size {n}");
+                    log!(hal, Error, "illegal SMBus block read size {n}");
                     Err(Raw::BadLen(n))
                 }
             };
@@ -359,7 +373,7 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     }
 
     /// `i801_block_transaction_byte_by_byte`, polled.
-    async fn byte_by_byte<H: Hal + ?Sized>(
+    async fn byte_by_byte<H: Sleep + Diag + ?Sized>(
         &self,
         hal: &H,
         plan: &Plan,
@@ -391,11 +405,11 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
                         data.block[0] = count;
                     }
                     Err(bad) => {
-                        log!(hal, Error, "i2c-i801: illegal SMBus block read size {bad}");
+                        log!(hal, Error, "illegal SMBus block read size {bad}");
                         // Recover: acknowledge bytes until the host lets go
                         // (unbounded in Linux; bounded here), then INTR.
-                        let t = &self.cfg.timeouts;
-                        let drained = wait_for(hal, t.transaction, t.transaction_poll, || {
+                        let bound = self.cfg.timeouts.transaction;
+                        let drained = wait::until(hal, Wait::Drain, bound, || {
                             let s = self.status();
                             if s.0 == 0xff || !s.is_set(HstSts::HOST_BUSY) {
                                 return Some(());
@@ -407,7 +421,7 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
                         self.regs.write(SMBHSTSTS, HstSts(0).with(HstSts::INTR, 1));
                         return Err(match drained {
                             Ok(()) => Raw::BadLen(bad),
-                            Err(_) => Raw::TimedOut(Wait::Drain),
+                            Err(w) => Raw::TimedOut(w),
                         });
                     }
                 }
@@ -425,7 +439,7 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
             self.regs.write(SMBHSTSTS, byte_done);
             i += 1;
         }
-        self.wait_intr(hal).await
+        self.wait_intr(hal, Wait::Transaction).await
     }
 
     /// `i801_check_post`: a timed-out transaction is killed
@@ -433,30 +447,33 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
     /// ranked by [`classify`], `DEV_ERR` checked against `SMBAUXSTS_CRCE`.
     /// ("No response" is not logged, unlike Linux's `pci_dbg`: a bus scan
     /// would log once per empty address; the error says it.)
-    async fn check_post<H: Hal + ?Sized>(&self, hal: &H, r: RawResult) -> Result<()> {
+    async fn check_post<H: Sleep + Diag + ?Sized>(&self, hal: &H, r: RawResult) -> Result<()> {
         let flags = match r {
             Ok(f) => f,
-            Err(Raw::Gone) => return Err(Error::ControllerGone),
+            Err(Raw::Gone) => return Err(Error::Gone),
             Err(Raw::TimedOut(w)) => {
+                // The status the wait gave up on, for the error.
+                let last = self.status().0;
                 self.kill(hal).await?;
-                return Err(Error::Timeout {
-                    waiting_for: w,
-                    timeout: hw::Timeout::new(self.cfg.timeouts.transaction),
-                });
+                let mut e = Error::from(w);
+                if let Error::Timeout { timeout, .. } = &mut e {
+                    timeout.last = Some(u64::from(last));
+                }
+                return Err(e);
             }
             Err(Raw::BadLen(n)) => {
                 // Linux reaches the kill sequence here too (-EPROTO < 0),
                 // and reports -ETIMEDOUT; the cause is kept here.
                 self.kill(hal).await?;
-                return Err(Error::BadBlockLength(n));
+                return Err(Fault::BadBlockLength(n).into());
             }
         };
         let crce = HstSts(flags).is_set(HstSts::DEV_ERR) && self.take_crc_error();
         let r = classify(flags, crce);
         match r {
-            Err(Error::Failed) => log!(hal, Error, "i2c-i801: transaction failed"),
-            Err(Error::Pec) => log!(hal, Debug, "i2c-i801: PEC error"),
-            Err(Error::ArbitrationLost) => log!(hal, Debug, "i2c-i801: lost arbitration"),
+            Err(Error::Device(Fault::Killed)) => log!(hal, Error, "transaction failed"),
+            Err(Error::Device(Fault::Pec)) => log!(hal, Debug, "PEC error"),
+            Err(Error::Device(Fault::ArbitrationLost)) => log!(hal, Debug, "lost arbitration"),
             _ => {}
         }
         r
@@ -464,15 +481,15 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
 
     /// The kill sequence: `SMBHSTCNT_KILL`, wait for the host to stop,
     /// clear `SMBHSTCNT`.
-    async fn kill<H: Hal + ?Sized>(&self, hal: &H) -> Result<()> {
+    async fn kill<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         self.regs.write(SMBHSTCNT, HstCnt(0).with(HstCnt::KILL, 1));
-        let s = self.wait_intr(hal).await;
+        let s = self.wait_intr(hal, Wait::Kill).await;
         self.regs.write(SMBHSTCNT, HstCnt(0));
         match s {
-            Err(Raw::Gone) => Err(Error::ControllerGone),
+            Err(Raw::Gone) => Err(Error::Gone),
             Ok(f) if HstSts(f).is_set(HstSts::FAILED) => Ok(()),
             _ => {
-                log!(hal, Debug, "i2c-i801: failed terminating the transaction");
+                log!(hal, Debug, "failed terminating the transaction");
                 Ok(())
             }
         }
@@ -480,13 +497,13 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
 
     /// `i801_access`: one SMBus transaction, without the retry on lost
     /// arbitration (that is [`Smbus::smbus_xfer`]).
-    pub async fn access<H: Hal + ?Sized>(
+    pub async fn access<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         xfer: &Xfer,
         data: &mut Data,
     ) -> Result<()> {
-        let p = plan(xfer, data, self.features, self.spd_write_disabled())?;
+        let p = plan(xfer, data, self.features(), self.spd_write_disabled())?;
         self.check_pre(hal)?;
         self.regs.modify(SMBAUXCTL, |a| {
             if p.hwpec {
@@ -550,7 +567,7 @@ impl<M: Mmio, C: PciConfig> Smbus for Controller<M, C> {
     /// `__i2c_smbus_xfer` over `i801_access`: the core's argument check,
     /// then up to `Config::retries` more attempts after a lost
     /// arbitration, while within `Timeouts::transaction` of the first.
-    async fn smbus_xfer<H: Hal + ?Sized>(
+    async fn smbus_xfer<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         xfer: &Xfer,
@@ -563,9 +580,9 @@ impl<M: Mmio, C: PciConfig> Smbus for Controller<M, C> {
         let mut tries = 0u8;
         loop {
             let r = self.access(hal, xfer, data).await;
-            if r != Err(Error::ArbitrationLost)
+            if r != Err(Error::Device(Fault::ArbitrationLost))
                 || tries >= self.cfg.retries
-                || hal.now() - start > self.cfg.timeouts.transaction
+                || hal.now() - start > self.cfg.timeouts.transaction.limit
             {
                 return r;
             }

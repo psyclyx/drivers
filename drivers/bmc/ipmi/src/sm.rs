@@ -4,15 +4,16 @@
 //! path to log.
 //!
 //! A state machine here is a plain value that owns its message buffers.
-//! [`SystemInterface::step`] is one call of Linux's `event(smi, time)`: it
-//! reads the status register, performs whatever register accesses that
+//! [`SystemInterface::step`] is one call of Linux's `event(smi, time)`, given
+//! the time now instead of the time since the last call: it reads the
+//! status register, performs whatever register accesses that
 //! state calls for, and says what to do next. It never waits and never
 //! formats; the `async` loop that sleeps between steps lives in
 //! [`crate::ctrl::Interface`].
 
 use core::fmt;
 
-use hw::Mmio;
+use hw::{Instant, Mmio};
 
 use crate::wire::CompletionCode;
 
@@ -48,6 +49,17 @@ pub enum StartError {
     NotIdle,
     /// BT is in `LONG_BUSY` (`IPMI_NODE_BUSY_ERR`).
     Busy,
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TooShort => "request shorter than netfn and command",
+            Self::TooLong => "request longer than the interface carries",
+            Self::NotIdle => "a transaction is in progress",
+            Self::Busy => "the BMC is long busy",
+        })
+    }
 }
 
 impl StartError {
@@ -108,24 +120,34 @@ pub enum Warning {
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::KcsIbfTimeout => f.write_str("kcs: IBF not ready in time"),
-            Self::KcsObfTimeout => f.write_str("kcs: OBF not ready in time"),
-            Self::KcsBadState { got } => write!(f, "kcs: BMC in unexpected state {got}"),
-            Self::KcsHosed => f.write_str("kcs: hosed"),
+            Self::KcsIbfTimeout => f.write_str("KCS IBF not ready in time"),
+            Self::KcsObfTimeout => f.write_str("KCS OBF not ready in time"),
+            Self::KcsBadState { got } => write!(f, "KCS BMC in unexpected state {got}"),
+            Self::KcsHosed => f.write_str("KCS hosed"),
             Self::BtTimeout { retries_left } => {
-                write!(f, "bt: timeout, {retries_left} retries left")
+                write!(f, "BT timeout, {retries_left} retries left")
             }
-            Self::BtSeqMismatch => f.write_str("bt: bad packet (netfn/seq/cmd mismatch)"),
-            Self::BtStuck => f.write_str("bt: stuck, try power cycle"),
-            Self::BtReset => f.write_str("bt: BMC soft reset (takes 5 secs)"),
-            Self::BtDrained { bytes } => write!(f, "bt: drained {bytes} stale bytes"),
-            Self::BtBadLength { len } => write!(f, "bt: bad raw response length {len}"),
-            Self::BtLongBusy => f.write_str("bt: BMC long busy"),
+            Self::BtSeqMismatch => f.write_str("BT bad packet (netfn/seq/cmd mismatch)"),
+            Self::BtStuck => f.write_str("BT stuck, try power cycle"),
+            Self::BtReset => f.write_str("BT BMC soft reset (takes 5 secs)"),
+            Self::BtDrained { bytes } => write!(f, "BT drained {bytes} stale bytes"),
+            Self::BtBadLength { len } => write!(f, "BT bad raw response length {len}"),
+            Self::BtLongBusy => f.write_str("BT BMC long busy"),
         }
     }
 }
 
-/// `struct si_sm_handlers`: one system interface's state machine.
+/// `struct si_sm_handlers`: one system interface's state machine, with
+/// its methods named for what they do in the lifecycle (Linux's names in
+/// each doc).
+///
+/// This is the sync primitive under [`Interface`](crate::ctrl::Interface)'s
+/// `async` API: [`start`](Self::start) a transaction, call
+/// [`step`](Self::step) with the time now until it says
+/// [`SmResult::TransactionComplete`] (waiting between calls as
+/// [`Timeouts::delay`](crate::ctrl::Timeouts::delay) says, from a timer,
+/// a poll loop or the interface's interrupt), then
+/// [`take_result`](Self::take_result).
 pub trait SystemInterface {
     /// The interface's name for logs (`"kcs"`, `"bt"`).
     const NAME: &'static str;
@@ -137,25 +159,40 @@ pub trait SystemInterface {
     fn reset(&mut self);
     /// `start_transaction`: load `data` (netfn/LUN, cmd, data) and arm the
     /// machine. Fails if a transaction is in progress or the size is wrong.
-    fn start_transaction(&mut self, data: &[u8]) -> Result<(), StartError>;
-    /// `event(smi, time)`: one step, `elapsed_us` microseconds after the
-    /// previous one. Reads and writes registers; never waits.
-    fn step<M: Mmio + ?Sized>(&mut self, regs: &M, elapsed_us: u64) -> SmResult;
+    fn start(&mut self, data: &[u8]) -> Result<(), StartError>;
+    /// `event(smi, time)`: one step at `now`. The machine measures the
+    /// time since its previous step itself (the first step after
+    /// [`start`](Self::start) or [`reset`](Self::reset) counts zero), so a
+    /// caller only reads its clock. Reads and writes registers; never waits.
+    fn step<M: Mmio + ?Sized>(&mut self, regs: &M, now: Instant) -> SmResult;
     /// `get_result`: copy the response (netfn/LUN, cmd, completion code,
     /// data) into `out` and return its length; at least 3 bytes when `out`
     /// has room for them, with a synthesised completion code if the BMC
     /// sent fewer.
-    fn get_result(&mut self, out: &mut [u8]) -> usize;
+    fn take_result(&mut self, out: &mut [u8]) -> usize;
     /// `detect`'s first half: does something answer at these registers (a
     /// status register that is not all ones)?
-    fn is_present<M: Mmio + ?Sized>(&self, regs: &M) -> bool;
-    /// What `detect` does before its first transaction (BT: `reset_flags`;
-    /// KCS: nothing). Default: nothing.
-    fn prepare<M: Mmio + ?Sized>(&mut self, regs: &M) {
+    fn detect<M: Mmio + ?Sized>(&self, regs: &M) -> bool;
+    /// Take the interface over from whoever used it before (firmware, a
+    /// crashed kernel): what `detect` does before its first transaction
+    /// (BT: `reset_flags`; KCS: nothing). Default: nothing.
+    fn handoff<M: Mmio + ?Sized>(&mut self, regs: &M) {
         let _ = regs;
     }
     /// Is the machine idle (a transaction may start)?
     fn is_idle(&self) -> bool;
     /// The oldest recorded diagnostic, if any.
     fn take_warning(&mut self) -> Option<Warning>;
+}
+
+/// Microseconds from `last` to `now` (zero for the first step, or when the
+/// caller's clock went backwards), as the signed countdown unit Linux's
+/// state machines use.
+#[inline]
+pub(crate) fn elapsed_us(last: Option<Instant>, now: Instant) -> i64 {
+    match last {
+        // u64 nanoseconds / 1000 always fits an i64.
+        Some(l) => (now.as_nanos().saturating_sub(l.as_nanos()) / 1000).cast_signed(),
+        None => 0,
+    }
 }

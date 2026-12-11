@@ -16,15 +16,15 @@ same code drives the model under `wasmtime`
 
 | Implemented | Where |
 |-------------|-------|
-| The 1 KiB block with Linux's `HPET_*` names: `HPET_ID`, `HPET_PERIOD`, `HPET_CFG`, `HPET_STATUS`, `HPET_COUNTER`/`_HI`, per timer `HPET_Tn_CFG`, `Tn_INT_ROUTE_CAP`, `HPET_Tn_CMP`, `HPET_Tn_ROUTE` as `Reg`s and `bitfield!` types | `regs.rs` |
+| The 1 KiB block with Linux's `HPET_*` names: `HPET_ID`, `HPET_PERIOD`, `HPET_CFG`, `HPET_STATUS`, `HPET_COUNTER`/`_HI`, per timer `HPET_Tn_CFG`, `Tn_INT_ROUTE_CAP`, `HPET_Tn_CMP`, `HPET_Tn_ROUTE` as one `hw::regs!` map `HPET` (the timer blocks are `array(32, 0x20)` rows) and `bitfield!` types | `regs.rs` |
 | Capability decode (`HPET_ID`), period → frequency, ticks ↔ ns, `clocks_calc_mult_shift()`, `hpet_cnt_ahead()`, the `-ETIME` rule of `hpet_clkevt_set_next_event()`, the periodic delta bounds, the FSB route word | `wire/` |
-| `hpet_enable()`: attach reads only; `hpet_cfg_working()` (the SB700 all-ones warm-up, bounded), period range check, the "Unknown bits" sanitising of `HPET_CFG` and each `Tn_CFG`, `hpet_counting()`, legacy routing; `hpet_disable()` restoring the boot configuration; `hpet_{stop,start,reset,restart}_counter()`; the hi-lo-hi 64-bit read | `ctrl.rs` |
-| One comparator as `struct hpet_channel`: I/O APIC route checked against `Tn_INT_ROUTE_CAP`, FSB route (`hpet_msi_write()` data then address, then `FSB_EN`), edge/level trigger, `hpet_clkevt_set_state_{oneshot,periodic,shutdown}()` with the periodic write-twice/`SETVAL` protocol and `udelay(1)`, `hpet_clkevt_set_next_event()`, `hpet_msi_{mask,unmask}()`, status ack | `timer.rs` |
+| `hpet_enable()`: attach reads only; `hpet_cfg_working()` (the SB700 all-ones warm-up, bounded), period range check, the "Unknown bits" sanitising of `HPET_CFG` and each `Tn_CFG`, `hpet_counting()`, legacy routing; `hpet_disable()` restoring the boot configuration; `hpet_{stop,start,reset,restart}_counter()`; the hi-lo-hi 64-bit read (at most four loads, no retry loop); `State` (`staged!`) through `hw::lifecycle::enter` | `ctrl.rs` |
+| One comparator as `struct hpet_channel`: I/O APIC route checked against `Tn_INT_ROUTE_CAP`, FSB route (`hpet_msi_write()` data then address, then `FSB_EN`), edge/level trigger, `hpet_clkevt_set_state_{oneshot,periodic,shutdown}()` with the periodic write-twice/`SETVAL` protocol and `udelay(1)`, `hpet_clkevt_set_next_event()`, `hpet_msi_{mask,unmask}()`, `take_irq` (read and acknowledge its `HPET_STATUS` bit) | `timer.rs` |
 | `hpet=` policy, `hpet_is_pc10_damaged()`, the RTC-emulation/legacy rule, well-known identities | `quirks.rs` |
 
 There is no PCI table: the block is found through ACPI (`hpet_address`) or
 forced by the chipset quirks in `arch/x86/kernel/quirks.c`; both are the
-caller's, and `Config::default_x86()` holds Linux's x86 defaults.
+caller's, and `Config::LINUX` holds Linux's x86 defaults.
 
 ### Linux files covered
 
@@ -45,7 +45,7 @@ src/wire/       mod.rs (capabilities), clock.rs (frequency, mult/shift, cnt_ahea
 src/ctrl.rs     Config, Timeouts::LINUX, Controller (attach, enable, disable, counter)
 src/timer.rs    Timer: one comparator (sync data path, async periodic programming)
 src/quirks.rs   Policy, pc10_damaged, identities
-src/error.rs    Error { Timeout, ControllerGone, Elapsed, Invalid, Unsupported }, Wait, Invalid, Unsupported
+src/error.rs    hw::errors! vocabulary (Wait, Invalid, Unsupported) and `Elapsed`, the data path's -ETIME answer
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario tests against pure-hpet-model through pure-sim
 benches/        criterion data path against ArrayMmio
@@ -69,18 +69,19 @@ benches/        criterion data path against ArrayMmio
 | `regs`, `quirks` | T1 | Unit tests: offsets and masks against `hpet.h`, the PC10 rule |
 | `Controller` (attach, enable, disable, counter) | T2 | 8 bring-up scenarios: attach reads only, `hpet_enable()` write order, legacy routing policy, counter rate, stop/restart, hi-lo-hi across a 32-bit wrap, RW1C status, boot configuration restored |
 | `Timer` | T2 | 9 timer scenarios: one-shot level/edge, `-ETIME`, periodic write-twice with `SETVAL` firing at the period, periodic → one-shot, 32-bit comparator wrap, I/O APIC route mask, FSB route order and MSI vector, `timer_ref` |
-| Fault handling | T2 | 6 fault scenarios: `HPET_CFG` never valid (`ControllerGone`), SB700 warm-up within the bound, counter not counting (`Timeout { Counting }`), block vanishing after attach, shortened `Timeouts`, `Display` |
+| Fault handling | T2 | 6 fault scenarios: `HPET_CFG` never valid (`Gone`, reported as `Event::Waited` with no log line), SB700 warm-up within the bound, counter not counting (`Timeout { Counting }`, the block `Failed`), block vanishing after attach, shortened `Timeouts`, `Display` |
 | Driver vs model | T1 | 3 proptests: counter tracks virtual time at any legal period; a one-shot fires exactly at the comparator, never before; `set_next_event`'s verdict equals Linux's arithmetic |
 | Whole stack | T2+ | `hpet_wasm_demo` under `wasmtime` |
 
-Counts: 12 unit/proptest tests in `src/`, 26 scenario/property tests in
-`tests/`; `scripts/kani.sh -p pure-hpet` runs 5 harnesses (about 10 s).
+Counts: 39 tests (12 unit/proptest in `src/`, 27 scenario/property in
+`tests/`); `scripts/kani.sh -p pure-hpet` runs 5 harnesses (about 10 s).
 
 The model (`pure-hpet-model`) follows QEMU `hw/timer/hpet.c` (identity
-`0x8086a201`, 3 timers, 100 MHz, 64-bit, legacy routing). `sim` hands a
-model the time only through `Device::tick`, so the model asks to be ticked at
-every whole microsecond as well as at its next comparator match; register
-accesses after `Sim::advance` by whole microseconds see the exact counter.
+`0x8086a201`, 3 timers, 100 MHz, 64-bit, legacy routing). It brings its
+counter and comparators to `cx.now()` at every register access, so a read
+sees the exact counter at any virtual time, and asks to be ticked only at
+its next comparator match (the only thing that raises an interrupt between
+accesses).
 
 ## Performance
 
@@ -99,15 +100,37 @@ for `cargo asm`.
 ## Integrating
 
 ```text
-hpet = Controller::new(mmio_at(acpi_hpet_address), Config::default_x86())?   // reads only
+hpet = Controller::new(mmio_at(acpi_hpet_address), Config::LINUX)?   // reads only
 hpet.enable(hal).await?                         // cfg_working, sanitise, counting, legacy routing
 clocksource: hpet.read_counter() / read_counter64() at hpet.frequency_hz()
 t0 = hpet.timer(0, mmio)?; t0.set_state_oneshot();
-match t0.set_next_event(delta) { Err(Error::Elapsed) => re-arm further out, .. }
+match t0.set_next_event(delta) { Err(Elapsed) => re-arm further out, .. }
 or: t0.set_state_periodic(hal, period_ns).await?
-irq: t.is_pending() / t.ack() for level-triggered timers
-stop: t.shutdown(); hpet.disable()
+irq: if t.take_irq() { .. }   // level-triggered: read and ack this timer's HPET_STATUS bit
+stop: t.shutdown(); hpet.disable(hal)
 ```
+
+### Embedding
+
+* `Controller<M: Mmio>` and `Timer<M>` are generic over the register handle
+  only. `enable` asks for `H: Sleep + Diag`, `Timer::set_state_periodic`
+  for `H: Sleep` (its one `udelay(1)`), `disable` for `Diag` (it reports
+  the transition); everything else takes no environment.
+* Futures (debug build): `enable` 384 bytes, `set_state_periodic` 40
+  bytes; both `Send` when `M: Sync` (`tests/bringup.rs::control_futures_are_send`).
+* Interrupts: each `Timer` is its own interrupt handle, a separate value
+  that can live with the CPU it interrupts. `take_irq()` reads its
+  `HPET_STATUS` bit and acknowledges it; `irq_status()` peeks. A caller
+  with one line for the block uses `Controller::take_irq()` (read all,
+  ack what was read). Edge-triggered and FSB timers have nothing to
+  acknowledge.
+* `set_next_event` returns `Result<(), Elapsed>`: `-ETIME` is the data
+  path's answer, not a failure, so it is a one-word type rather than the
+  crate's `Error`.
+* Observability: the two waits are labelled (`Wait::CfgWorking`,
+  `Wait::Counting`) and the block's `State` is `staged!`, so a caller
+  observing `Diag::event` sees `hpet: wait Counting timed out after ..`
+  and `hpet: Attached -> Enabled (Running)` with no driver log line.
 
 ## Known gaps
 

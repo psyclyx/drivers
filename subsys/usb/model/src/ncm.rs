@@ -149,6 +149,25 @@ pub struct NcmFaults {
     pub corrupt_in: Option<Corrupt>,
 }
 
+/// One fault to arm with [`NcmFunction::inject`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NcmFault {
+    /// STALL GET_NTB_PARAMETERS.
+    StallGetParams,
+    /// STALL SET_NTB_FORMAT.
+    StallSetFormat,
+    /// STALL SET_NTB_INPUT_SIZE.
+    StallInputSize,
+    /// STALL SET_INTERFACE(data, 1) (persistent).
+    RefuseDataAlt,
+    /// STALL the next bulk IN transfer.
+    StallIn,
+    /// STALL the next bulk OUT transfer.
+    StallOut,
+    /// Corrupt the next IN NTB.
+    CorruptIn(Corrupt),
+}
+
 /// The function's state.
 #[derive(Debug, Clone)]
 pub struct NcmFunction {
@@ -211,6 +230,26 @@ fn pow2_at_least_4(v: u16) -> bool {
 }
 
 impl NcmFunction {
+    /// The construction parameters.
+    #[must_use]
+    pub const fn config(&self) -> &NcmModelConfig {
+        &self.cfg
+    }
+
+    /// Arm `fault` (one-shot unless its doc says otherwise).
+    pub fn inject(&mut self, fault: NcmFault) {
+        let f = &mut self.faults;
+        match fault {
+            NcmFault::StallGetParams => f.stall_get_params = true,
+            NcmFault::StallSetFormat => f.stall_set_format = true,
+            NcmFault::StallInputSize => f.stall_input_size = true,
+            NcmFault::RefuseDataAlt => f.refuse_data_alt = true,
+            NcmFault::StallIn => f.stall_in = true,
+            NcmFault::StallOut => f.stall_out = true,
+            NcmFault::CorruptIn(c) => f.corrupt_in = Some(c),
+        }
+    }
+
     /// A function in the Default state.
     #[must_use]
     pub fn new(cfg: NcmModelConfig) -> Self {

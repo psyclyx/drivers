@@ -4,11 +4,12 @@
 
 use core::time::Duration;
 
+use hw::PciKey;
 use i2c::{Addr, Client};
 use i2c_i801::{Config, Controller, Features, SmbusBar, Timeouts};
-use i2c_i801_model::{I801Model, ModelConfig, SimPci};
+use i2c_i801_model::{I801Model, ICH9_SMBUS, ModelConfig, SimPci};
 use i2c_model::{CrcEcho, Eeprom};
-use sim::{BusAddr, Sim, SimMmio};
+use sim::{DMA_BASE, Sim, SimMmio};
 
 pub type ISim = Sim<I801Model>;
 pub type Smbus = Controller<SimMmio<I801Model>, SimPci>;
@@ -41,24 +42,25 @@ pub fn q35_model() -> I801Model {
 }
 
 /// A simulation around `model`, the driver attached with Linux's defaults
-/// for its id (`Config::for_pci_config`), not yet initialised.
-pub fn world_with(model: I801Model, tweak: impl FnOnce(Config) -> Config) -> (ISim, Smbus) {
-    let sim = Sim::new(model, BusAddr(0x1000_0000));
+/// for its id (`Config::for_pci(PciKey::read_from(..))`) unless `cfg`
+/// says otherwise, not yet initialised.
+pub fn world_with(model: I801Model, cfg: Config) -> (ISim, Smbus) {
+    let sim = Sim::new(model, DMA_BASE);
     let pci = SimPci(sim.clone());
-    let cfg = Config::for_pci_config(&pci).expect("i801 binds the model's id");
+    assert_eq!(Config::for_pci(PciKey::read_from(&pci)), Some(config()));
     assert_eq!(SmbusBar::read_from(&pci), Ok(SmbusBar::Io(0xb100)));
-    let ctrl = Controller::new(sim.mmio(), pci, tweak(cfg)).expect("attach");
+    let ctrl = Controller::new(sim.mmio(), pci, cfg).expect("attach");
     (sim, ctrl)
 }
 
 /// q35, Linux's defaults.
 pub fn world() -> (ISim, Smbus) {
-    world_with(q35_model(), |c| c)
+    world_with(q35_model(), config())
 }
 
 /// Without the block buffer (`disable_features=0x2`): blocks go byte by byte.
 pub fn world_no_buffer() -> (ISim, Smbus) {
-    world_with(q35_model(), |c| c.with_disabled(Features::BLOCK_BUFFER))
+    world_with(q35_model(), config().with_disabled(Features::BLOCK_BUFFER))
 }
 
 /// A model with SPD write disable set by firmware.
@@ -83,3 +85,8 @@ pub fn spd0_data(sim: &ISim) -> [u8; 256] {
 
 #[allow(unused_imports)]
 pub use sim::trace::{count_writes, find_write, writes};
+
+/// Linux's configuration for the model's id.
+pub fn config() -> Config {
+    Config::for_pci(PciKey::new(ICH9_SMBUS)).expect("i801 binds the model's id")
+}

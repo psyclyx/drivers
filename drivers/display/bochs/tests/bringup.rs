@@ -20,6 +20,7 @@ use bochs_model::ModelConfig;
 use common::*;
 use fb::fourcc::{DRM_FORMAT_BGRX8888, DRM_FORMAT_RGB565, DRM_FORMAT_XRGB8888};
 use fb::{Edid, Rect, Rgb, Rop};
+use hw::PciKey;
 use sim::Access;
 use sim::pci::ConfigBytes;
 
@@ -49,7 +50,7 @@ fn pci_table_binds_like_linux() {
         .with_subsystem(QEMU_SUB)
         .with_revision(2)
         .with_class(0x03_00_00);
-    let c = Config::for_pci_config(&pci, 16 << 20, 0x1000).unwrap();
+    let c = Config::for_pci(PciKey::read_from(&pci), 16 << 20, 0x1000).unwrap();
     assert_eq!(c.kind, BochsType::QemuStdvga);
     assert_eq!((c.revision, c.vram_bar, c.mmio_bar), (2, 16 << 20, 0x1000));
     assert_eq!(c.default_mode, (1024, 768));
@@ -57,17 +58,19 @@ fn pci_table_binds_like_linux() {
         .with_id(QEMU_ID)
         .with_subsystem(bochs::PciId::new(0x15ad, 1));
     assert_eq!(
-        Config::for_pci_config(&other, 1, 1).unwrap().kind,
+        Config::for_pci(PciKey::read_from(&other), 1, 1)
+            .unwrap()
+            .kind,
         BochsType::Unknown
     );
     let virtio_gpu = ConfigBytes::new().with_id(bochs::PciId::new(0x1af4, 0x1050));
-    assert!(Config::for_pci_config(&virtio_gpu, 1, 1).is_none());
+    assert!(Config::for_pci(PciKey::read_from(&virtio_gpu), 1, 1).is_none());
 }
 
 #[test]
 fn probe_reads_id_memory_and_extensions() {
     let (sim, mut ctrl) = world(ModelConfig::default());
-    let info = ctrl.probe(&sim).unwrap();
+    let info = ctrl.identify(&sim).unwrap();
     assert_eq!(info.id, 0xb0c5);
     assert_eq!(info.vram, 16 << 20);
     assert_eq!(info.fb_size, 16 << 20);
@@ -81,7 +84,7 @@ fn probe_reads_id_memory_and_extensions() {
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, l)| l.starts_with("bochs: found bochs VGA"))
+            .any(|(_, l)| l.starts_with("found bochs VGA"))
     );
     // The only writes are the byte order.
     assert_eq!(
@@ -97,7 +100,7 @@ fn old_revision_has_no_extensions() {
     let cfg = ModelConfig::default();
     let c = config_for(&cfg);
     let (sim, mut ctrl) = world_with(cfg, Config { revision: 1, ..c });
-    let info = ctrl.probe(&sim).unwrap();
+    let info = ctrl.identify(&sim).unwrap();
     assert_eq!(info.qext_size, 0);
     assert!(
         sim.trace()
@@ -116,7 +119,7 @@ fn old_revision_has_no_extensions() {
 #[test]
 fn set_mode_writes_in_linux_order() {
     let (sim, mut ctrl) = world(ModelConfig::default());
-    ctrl.probe(&sim).unwrap();
+    ctrl.identify(&sim).unwrap();
     sim.clear_trace();
     let l = ctrl.set_mode(800, 600).unwrap();
     assert_eq!((l.xres, l.yres, l.bpp, l.stride), (800, 600, 32, 3200));
@@ -167,9 +170,9 @@ fn invalid_modes_are_refused_without_writes() {
     });
     assert_eq!(
         ctrl.set_mode(640, 480),
-        Err(Error::Invalid(Invalid::NotProbed))
+        Err(Error::Invalid(Invalid::NotIdentified))
     );
-    ctrl.probe(&sim).unwrap();
+    ctrl.identify(&sim).unwrap();
     sim.clear_trace();
     for (w, h, s) in [
         (1366, 768, ModeStatus::BadWidth),
@@ -195,7 +198,7 @@ fn edid_and_preferred_mode() {
         edid: Some((1280, 800)),
         ..ModelConfig::default()
     });
-    ctrl.probe(&sim).unwrap();
+    ctrl.identify(&sim).unwrap();
     let mut buf = [0u8; 1024];
     let n = ctrl.read_edid(&mut buf).unwrap();
     assert_eq!(n, 256, "base block and one extension");
@@ -220,7 +223,7 @@ fn no_edid_falls_back_to_defx_defy() {
         edid: None,
         ..ModelConfig::default()
     });
-    ctrl.probe(&sim).unwrap();
+    ctrl.identify(&sim).unwrap();
     assert_eq!(ctrl.read_edid(&mut [0u8; 128]), None);
     assert_eq!(ctrl.preferred_mode(), (1024, 768));
     // An EDID mode the device cannot show also falls back.
@@ -228,7 +231,7 @@ fn no_edid_falls_back_to_defx_defy() {
         edid: Some((1366, 768)),
         ..ModelConfig::default()
     });
-    ctrl.probe(&sim).unwrap();
+    ctrl.identify(&sim).unwrap();
     assert_eq!(ctrl.preferred_mode(), (1024, 768));
 }
 
@@ -340,7 +343,7 @@ fn blanking_drives_the_attribute_controller() {
 #[test]
 fn legacy_io_ports_drive_the_same_device() {
     let (sim, mut ctrl) = port_world(ModelConfig::vga_ports());
-    let info = ctrl.probe(&sim).unwrap();
+    let info = ctrl.identify(&sim).unwrap();
     assert_eq!((info.id, info.qext_size), (0xb0c5, 0));
     sim.clear_trace();
     ctrl.set_mode(1024, 768).unwrap();

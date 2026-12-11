@@ -69,7 +69,7 @@ fn sdma_restarts_at_each_boundary() {
         caps: ModelConfig::default().caps & !cap::BIT64,
         ..ModelConfig::default()
     };
-    let (sim, mut ctrl) = world_with(model, config(), false);
+    let (sim, mut ctrl) = world_sdma(model, config());
     assert!(ctrl.info().use_sdma && !ctrl.info().use_adma);
     bring_up(&sim, &mut ctrl);
     let mut scr = scratch(&sim);
@@ -160,10 +160,7 @@ fn sync_data_path_issue_and_poll() {
     let got = read_all(&r);
     assert!(got.iter().enumerate().all(|(i, b)| *b == i as u8));
     assert!(!ctrl.in_flight());
-    assert!(matches!(
-        ctrl.poll(&sim),
-        Err(Error::Invalid(Invalid::Idle))
-    ));
+    assert_eq!(ctrl.poll(&sim), Ok(Poll::Idle));
 }
 
 #[test]
@@ -247,4 +244,60 @@ fn stuck_programming_times_out_as_card_ready() {
             ..
         }
     ));
+}
+
+#[test]
+fn irq_handle_acks_card_detect_with_no_request_in_flight() {
+    let (sim, mut ctrl, _c) = sd_ready(ModelConfig::default());
+    let irq = ctrl.irq_handle();
+    assert!(irq.take_irq().is_none());
+    // The card leaves while the slot is idle: the line must still drop
+    // after one take_irq (a level-triggered storm otherwise).
+    sim.with_device(|d, _| d.remove_card());
+    assert!(sim.irq_asserted());
+    let i = irq.take_irq();
+    assert!(i.card_changed() && !i.gone && i.unexpected() == 0);
+    assert!(!sim.irq_asserted());
+    // The controller applies it: re-armed for insertion, event noted.
+    assert_eq!(ctrl.on_irq(&sim, i), Ok(Poll::Idle));
+    assert!(ctrl.take_card_event());
+    assert_eq!(ctrl.ier() & sdhci::regs::IntStatus::CARD_DETECT, 1 << 6);
+    sim.with_device(|d, _| d.insert_card(CardConfig::sdhc(1 << 16)));
+    let i = irq.take_irq();
+    assert!(i.card_changed());
+    assert_eq!(ctrl.on_irq(&sim, i), Ok(Poll::Idle));
+    assert!(ctrl.card_present());
+    assert_eq!(ctrl.ier() & sdhci::regs::IntStatus::CARD_DETECT, 1 << 7);
+}
+
+#[test]
+fn irq_handle_runs_beside_a_request() {
+    // The interrupt context needs only the handle: issue, take the
+    // interrupt from the handle, apply it on the controller.
+    let (sim, mut ctrl, c) = sd_ready(ModelConfig::default());
+    let irq = ctrl.irq_handle();
+    let r = alloc(&sim, 512);
+    let segs = seg(&r);
+    let req = card::io::rw_request(&ctrl, &c, Direction::Read, 0, 1, &segs).unwrap();
+    ctrl.issue(&sim, &req).unwrap();
+    let done = loop {
+        sim.tick();
+        let i = irq.take_irq();
+        if let Poll::Done(d) = ctrl.on_irq(&sim, i).unwrap() {
+            break d;
+        }
+    };
+    assert!(done.is_ok());
+    assert!(!sim.irq_asserted());
+}
+
+#[test]
+fn a_vanished_controller_is_gone_from_the_irq_path() {
+    let (sim, mut ctrl, _c) = sd_ready(ModelConfig::default());
+    let irq = ctrl.irq_handle();
+    sim.with_device(|d, _| d.vanish());
+    let i = irq.take_irq();
+    assert!(i.gone);
+    assert_eq!(ctrl.on_irq(&sim, i), Err(Error::Gone));
+    assert!(ctrl.is_dead());
 }

@@ -133,7 +133,7 @@ fn probe_finds_aux_and_enables_ports() {
 #[test]
 fn probe_with_selftest_and_quirks() {
     let cfg = Config::LINUX.with_quirks(Quirks::RESET_ALWAYS | Quirks::NOMUX | Quirks::NOLOOP);
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     let p = bring_up(&sim, &mut ctrl);
     assert_eq!(p.selftest, Some(Selftest::Passed { attempts: 1 }));
     // NOLOOP: AUX_LOOP never written; the IRQ test was skipped.
@@ -143,7 +143,7 @@ fn probe_with_selftest_and_quirks() {
     // KBDDIS); NOAUX never touches AUX, so its bits stay as the BIOS left
     // them (0x45: enabled, no interrupt), exactly as i8042_controller_init.
     let cfg = Config::LINUX.with_quirks(Quirks::NOAUX | Quirks::NOKBD);
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     let p = bring_up(&sim, &mut ctrl);
     assert!(!p.kbd && p.aux.is_none());
     assert!(ctrl.ctr().is_set(Ctr::KBDDIS) && !ctrl.ctr().is_set(Ctr::KBDINT));
@@ -228,7 +228,7 @@ fn keyboard_identify_configure_and_decode() {
         .collect();
     assert_eq!(data, [0xf2, 0xf5, 0xed, 0x00, 0xf3, 0x00, 0xf4]);
     // LEDs.
-    let t = ctrl.config().timeouts;
+    let t = *ctrl.config();
     {
         let mut port = ctrl.kbd_port();
         sim.run(kbd.set_leds(
@@ -293,7 +293,7 @@ fn keyboard_identify_configure_and_decode() {
 fn keyboard_on_direct_controller_decodes_set2() {
     let (sim, mut ctrl) = world_with(
         ModelConfig::default(),
-        &Config::LINUX.with_quirks(Quirks::DIRECT),
+        Config::LINUX.with_quirks(Quirks::DIRECT),
     );
     bring_up(&sim, &mut ctrl);
     assert!(ctrl.is_direct() && !ctrl.ctr().is_set(Ctr::XLATE));
@@ -331,7 +331,7 @@ fn keyboard_without_getid_is_abba() {
     bring_up(&sim, &mut ctrl);
     // A keyboard that NAKs GETID (both attempts) but takes SETLEDS.
     sim.with_device(|m, _| m.inject(i8042_model::Fault::KbdNak { n: 2 }));
-    let t = ctrl.config().timeouts;
+    let t = *ctrl.config();
     let mut kbd = i8042::Keyboard::new(true);
     let mut port = ctrl.kbd_port();
     let id = sim.run(kbd.probe(&sim, &mut port, &t, false)).unwrap();
@@ -467,10 +467,44 @@ fn custom_register_offsets() {
         cmd_off: 0x18,
         ..Config::LINUX
     };
-    let (sim, mut ctrl) = world_with(mc, &cfg);
+    let (sim, mut ctrl) = world_with(mc, cfg);
     let p = bring_up(&sim, &mut ctrl);
     assert!(p.kbd);
     assert!(count_writes(&sim.trace(), 0x18) > 0);
     assert_eq!(count_writes(&sim.trace(), CMD_OFF), 0);
     let _ = KbdDesc::default();
+}
+
+/// Registers that are `Sync` (unlike `ArrayMmio`): the control futures
+/// borrow the controller across awaits, so they are `Send` iff `M: Sync`.
+struct SyncRegs;
+impl hw::Mmio for SyncRegs {
+    fn read32(&self, _: usize) -> u32 {
+        0
+    }
+    fn write32(&self, _: usize, _: u32) {}
+    fn read16(&self, _: usize) -> u16 {
+        0
+    }
+    fn write16(&self, _: usize, _: u16) {}
+    fn read8(&self, _: usize) -> u8 {
+        0
+    }
+    fn write8(&self, _: usize, _: u8) {}
+}
+
+#[test]
+fn control_futures_are_send() {
+    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
+    let mut ctrl = i8042::Controller::new(SyncRegs, i8042::Config::LINUX);
+    let fut = ctrl.probe(&hal);
+    hw::testing::assert_send(&fut);
+    // The README records these (debug build).
+    let probe = size_of_val(&fut);
+    drop(fut);
+    let fut = bring_up_any(&hal, &mut ctrl);
+    hw::testing::assert_send(&fut);
+    let kbd = size_of_val(&fut);
+    std::println!("probe future {probe} B, probe + keyboard bring-up {kbd} B");
+    assert!(probe <= 16 * 1024 && kbd <= 32 * 1024, "{probe} {kbd}");
 }

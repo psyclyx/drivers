@@ -51,7 +51,7 @@ fn main() {
         apic.task_priority()
     );
 
-    let mut io = IoApic::new(Window::new(sim.mmio(), IOAPIC_BASE), 0, false).expect("I/O APIC");
+    let io = IoApic::new(Window::new(sim.mmio(), IOAPIC_BASE), 0, false).expect("I/O APIC");
     io.clear_all(&sim).expect("clear_IO_APIC");
     println!(
         "I/O APIC {} version {:#x}, {} pins",

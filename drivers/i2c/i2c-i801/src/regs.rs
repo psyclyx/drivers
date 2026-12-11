@@ -5,41 +5,48 @@
 //!
 //! Every register is one byte. The block is 32 bytes on ICH3 and later.
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
-/// `SMBHSTSTS`: host status (write 1 to clear).
-pub const SMBHSTSTS: Reg<HstSts> = Reg::new(0);
-/// `SMBHSTCNT`: host control. Reading it resets the block-buffer index.
-pub const SMBHSTCNT: Reg<HstCnt> = Reg::new(2);
-/// `SMBHSTCMD`: the command byte sent after the address.
-pub const SMBHSTCMD: Reg<u8> = Reg::new(3);
-/// `SMBHSTADD`: target address in bits 7:1, R/W# in bit 0.
-pub const SMBHSTADD: Reg<u8> = Reg::new(4);
-/// `SMBHSTDAT0`: data 0 (the byte, the word's low byte, the block count).
-pub const SMBHSTDAT0: Reg<u8> = Reg::new(5);
-/// `SMBHSTDAT1`: data 1 (the word's high byte; the command for an I2C
-/// block read).
-pub const SMBHSTDAT1: Reg<u8> = Reg::new(6);
-/// `SMBBLKDAT`: block data (the 32-byte buffer in E32B mode, one byte at a
-/// time otherwise).
-pub const SMBBLKDAT: Reg<u8> = Reg::new(7);
-/// `SMBPEC`: packet error check byte (ICH3 and later).
-pub const SMBPEC: Reg<u8> = Reg::new(8);
-/// `SMBAUXSTS`: auxiliary status (ICH4 and later).
-pub const SMBAUXSTS: Reg<AuxSts> = Reg::new(12);
-/// `SMBAUXCTL`: auxiliary control (ICH4 and later).
-pub const SMBAUXCTL: Reg<AuxCtl> = Reg::new(13);
-/// `SMBSLVSTS`: target (slave) status: Host Notify (ICH3 and later).
-pub const SMBSLVSTS: Reg<SlvSts> = Reg::new(16);
-/// `SMBSLVCMD`: target (slave) command: Host Notify enables (ICH3 and later).
-pub const SMBSLVCMD: Reg<SlvCmd> = Reg::new(17);
-/// `SMBNTFDADD`: address of the device that sent a Host Notify (bits 7:1).
-pub const SMBNTFDADD: Reg<u8> = Reg::new(20);
-/// `SMBNTFDDAT`: the Host Notify data word, low byte (Linux notes it reads
-/// 0 on every platform tested and ignores it).
-pub const SMBNTFDDAT_LOW: Reg<u8> = Reg::new(22);
-/// `SMBNTFDDAT`, high byte.
-pub const SMBNTFDDAT_HIGH: Reg<u8> = Reg::new(23);
+hw::regs! {
+    /// The SMBus host register block (`SMB_IOSIZE` bytes at `SMBBAR`, or
+    /// the memory block at BAR 0). No register publishes memory: the
+    /// i801 has no DMA.
+    pub map I801 {
+        /// `SMBHSTSTS`: host status (write 1 to clear).
+        SMBHSTSTS: HstSts = 0, unordered;
+        /// `SMBHSTCNT`: host control. Reading it resets the block-buffer index.
+        SMBHSTCNT: HstCnt = 2, unordered;
+        /// `SMBHSTCMD`: the command byte sent after the address.
+        SMBHSTCMD: u8 = 3, unordered;
+        /// `SMBHSTADD`: target address in bits 7:1, R/W# in bit 0.
+        SMBHSTADD: u8 = 4, unordered;
+        /// `SMBHSTDAT0`: data 0 (the byte, the word's low byte, the block count).
+        SMBHSTDAT0: u8 = 5, unordered;
+        /// `SMBHSTDAT1`: data 1 (the word's high byte; the command for an I2C
+        /// block read).
+        SMBHSTDAT1: u8 = 6, unordered;
+        /// `SMBBLKDAT`: block data (the 32-byte buffer in E32B mode, one byte at a
+        /// time otherwise).
+        SMBBLKDAT: u8 = 7, unordered;
+        /// `SMBPEC`: packet error check byte (ICH3 and later).
+        SMBPEC: u8 = 8, unordered;
+        /// `SMBAUXSTS`: auxiliary status (ICH4 and later).
+        SMBAUXSTS: AuxSts = 12, unordered;
+        /// `SMBAUXCTL`: auxiliary control (ICH4 and later).
+        SMBAUXCTL: AuxCtl = 13, unordered;
+        /// `SMBSLVSTS`: target (slave) status: Host Notify (ICH3 and later).
+        SMBSLVSTS: SlvSts = 16, unordered;
+        /// `SMBSLVCMD`: target (slave) command: Host Notify enables (ICH3 and later).
+        SMBSLVCMD: SlvCmd = 17, unordered;
+        /// `SMBNTFDADD`: address of the device that sent a Host Notify (bits 7:1).
+        SMBNTFDADD: u8 = 20, unordered;
+        /// `SMBNTFDDAT`: the Host Notify data word, low byte (Linux notes it reads
+        /// 0 on every platform tested and ignores it).
+        SMBNTFDDAT_LOW: u8 = 22, unordered;
+        /// `SMBNTFDDAT`, high byte.
+        SMBNTFDDAT_HIGH: u8 = 23, unordered;
+    }
+}
 
 /// Size of the register block on ICH3 and later.
 pub const SMB_IOSIZE: usize = 32;

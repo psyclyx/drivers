@@ -192,7 +192,7 @@ fn wrong_tag_and_phase_error_reset_the_device() {
     d.faults(|f| f.storage_bad_tag = true);
     assert_eq!(
         d.exec(&TEST_UNIT_READY),
-        Err(Error::Protocol(Protocol::StorageTransport))
+        Err(Error::from(Protocol::StorageTransport))
     );
     assert_eq!(d.storage(|s| s.resets), 1);
     // Works again after the reset.
@@ -200,7 +200,7 @@ fn wrong_tag_and_phase_error_reset_the_device() {
     d.faults(|f| f.storage_phase_error = true);
     assert_eq!(
         d.exec(&TEST_UNIT_READY),
-        Err(Error::Protocol(Protocol::StorageTransport))
+        Err(Error::from(Protocol::StorageTransport))
     );
     assert_eq!(d.storage(|s| s.resets), 2);
 }
@@ -239,7 +239,7 @@ fn max_lun_stall_means_one_lun() {
 fn unplugged_disk_reports_disconnected() {
     let mut d = disk();
     d.w.host.with(|m, _| m.detach(1));
-    assert_eq!(d.exec(&TEST_UNIT_READY), Err(Error::Disconnected));
+    assert_eq!(d.exec(&TEST_UNIT_READY), Err(usb::error::DISCONNECTED));
 }
 
 #[test]

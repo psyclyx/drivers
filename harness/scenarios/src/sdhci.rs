@@ -12,6 +12,7 @@ use core::fmt;
 
 use hal_baremetal::CoherentDma;
 use hw::PciId;
+use hw::pci::PciKey;
 use hw::{DmaBuffer, hal::block_on};
 use sdhci::card;
 use sdhci::{Config, Controller, Segment};
@@ -19,7 +20,6 @@ use sdhci::{Config, Controller, Segment};
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::{Ctx, VENDOR_REDHAT_QEMU};
-use crate::hal::QemuHal;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -54,14 +54,11 @@ pub fn sd_roundtrip(ctx: &mut Ctx) -> Result {
     };
     let regs = bar0(&func)?;
     let fcfg = FunctionConfig::new(&ctx.cfg, func.bdf);
-    let cfg: Config = match Config::for_pci_config(&fcfg) {
-        Some(Ok(c)) => c,
-        Some(Err(e)) => return Err(err("config", e)),
-        None => fail!("sdhci-pci would not bind {}", func.bdf),
+    let Some(cfg) = Config::for_pci(PciKey::read_from(&fcfg)) else {
+        fail!("sdhci-pci would not bind {}", func.bdf);
     };
     let table = alloc(ctx, 4096)?;
-    let mut ctrl =
-        Controller::<QemuHal>::new(regs, Some(table), cfg).map_err(|e| err("attach", e))?;
+    let mut ctrl = Controller::new(regs, Some(table), cfg).map_err(|e| err("attach", e))?;
     let info = *ctrl.info();
     println!(
         "  host: spec {} {} base {} MHz, ocr {:#010x}, 4-bit {}, auto CMD12/23 {}/{}",

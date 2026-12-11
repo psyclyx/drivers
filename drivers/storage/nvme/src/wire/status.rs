@@ -391,6 +391,14 @@ impl core::fmt::Debug for Status {
     }
 }
 
+/// The status's name (`"Invalid Field in Command"`), as Linux
+/// `nvme_get_error_status_str()` prints it.
+impl core::fmt::Display for Status {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

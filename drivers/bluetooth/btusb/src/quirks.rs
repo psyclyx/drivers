@@ -1473,6 +1473,16 @@ pub enum Decline {
     Ignored,
 }
 
+impl core::fmt::Display for Decline {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NoMatch => "no btusb_table row matches",
+            Self::Ifnum => "BTUSB_IFNUM_2 on an interface other than 0 or 2",
+            Self::Ignored => "BTUSB_IGNORE",
+        })
+    }
+}
+
 /// The table half of `btusb_probe`: the binding row, its flags, or the
 /// `quirks_table` row's when the binding row carries none; `IFNUM_2` and
 /// `IGNORE` applied. The `ATH3012` firmware check needs the device (see

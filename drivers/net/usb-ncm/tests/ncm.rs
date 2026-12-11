@@ -9,9 +9,10 @@ use common::*;
 use hw::{DmaBuffer, Segment};
 use usb::host::{HostController, TransferError};
 use usb::wire::ch9::Speed;
-use usb_model::ncm::{Corrupt, EP_IN, NcmModelConfig, Params};
+use usb_model::ncm::{Corrupt, EP_IN, NcmFault, NcmModelConfig, Params};
+use usb_ncm::quirks::CDC_NCM_ZLP_INFO;
 use usb_ncm::wire::cdc::{ncap, request};
-use usb_ncm::{After, Bind, Error, LinkEvent, NcmFlags, NtbFormat, Wait};
+use usb_ncm::{After, Bind, Error, ErrorExt, Fault, LinkEvent, NcmFlags, NtbFormat, Wait};
 
 #[test]
 fn binds_with_linux_defaults() {
@@ -250,6 +251,63 @@ fn ndp_to_end_round_trip() {
     assert_eq!(n.recv_all(), frames);
 }
 
+/// `FLAG_SEND_ZLP`: an NTB that ends exactly on a packet boundary (only
+/// possible at `tx_max == dwNtbOutMaxSize`, which is not padded) goes out
+/// as one transfer with `URB_ZERO_PACKET`; the function sees the NTB and
+/// then a zero-length packet, and the host reports one completion.
+#[test]
+fn send_zlp_uses_zero_packet_flag() {
+    let mc = NcmModelConfig {
+        params: Params {
+            out_max: 16384,
+            ..Params::default()
+        },
+        ..NcmModelConfig::default()
+    };
+    let mut n = net_with(mc, Speed::High, |c| c.info = CDC_NCM_ZLP_INFO);
+    assert!(n.ncm.params.zero_packet);
+    assert_eq!(n.ncm.tx_max, 16384);
+    n.model(|m| m.loopback = true);
+    // Fill with full frames, then find the last frame size that ends the
+    // NTB exactly at tx_max.
+    let i = n.next_buf;
+    let mut frames = Vec::new();
+    while n.ncm.tx_max - n.tx.len() > 1500 {
+        let room = n.ncm.tx_max - n.tx.len();
+        let f = frame(
+            if room > 1514 + 1600 { 1514 } else { 200 },
+            frames.len() as u8,
+        );
+        assert!(matches!(
+            n.tx.push(&mut n.ntb_bufs[i], &f),
+            usb_ncm::Push::Queued { .. }
+        ));
+        frames.push(f);
+    }
+    let last = (14..=1514usize)
+        .rev()
+        .find(|&s| {
+            let mut t = n.tx;
+            let mut scratch = hw::dma::HostDma::new(vec![0u8; t.buffer_len()], hw::BusAddr(0));
+            matches!(
+                t.push(&mut scratch, &frame(s, 0)),
+                usb_ncm::Push::Queued { .. }
+            ) && t.len() == n.ncm.tx_max
+        })
+        .expect("a frame size that fills the NTB exactly");
+    let f = frame(last, 0xee);
+    n.tx.push(&mut n.ntb_bufs[i], &f);
+    frames.push(f);
+    let ntb = n.flush().unwrap();
+    assert!(ntb.zlp);
+    assert_eq!(ntb.segment.len, 16384);
+    n.model(|m| {
+        assert_eq!(m.zlps, 1);
+        assert_eq!(m.received, frames);
+        assert!(m.out_errors.is_empty(), "{:?}", m.out_errors);
+    });
+}
+
 #[test]
 fn oversized_frame_dropped() {
     let mut n = net();
@@ -273,7 +331,7 @@ fn malformed_rx_ntbs_rejected() {
         Corrupt::DatagramPastEnd,
     ] {
         n.model(|m| {
-            m.faults.corrupt_in = Some(c);
+            m.inject(NcmFault::CorruptIn(c));
             m.send_to_host(frame(100, 1));
         });
         assert_eq!(n.recv_once().unwrap(), Vec::<Vec<u8>>::new(), "{c:?}");
@@ -302,7 +360,7 @@ fn bind_failures() {
         ..NcmModelConfig::default()
     };
     let (.., r, _) = try_net(mc, Speed::High, |_| {}, |_| {});
-    assert_eq!(r.unwrap_err(), Error::Bind(Bind::NoDataInterface));
+    assert_eq!(r.unwrap_err(), Error::from(Bind::NoDataInterface));
     // No union but an IAD of two interfaces: the next interface.
     let mc = NcmModelConfig {
         union: false,
@@ -317,29 +375,29 @@ fn bind_failures() {
     };
     let (.., r, _) = try_net(mc, Speed::High, |_| {}, |_| {});
     // usb_string truncates to 12 characters: "02:00:5e:10:" is not hex.
-    assert_eq!(r.unwrap_err(), Error::Bind(Bind::BadMacAddress));
+    assert_eq!(r.unwrap_err(), Error::from(Bind::BadMacAddress));
     // No notification endpoint for a FLAG_LINK_INTR function.
     let mc = NcmModelConfig {
         notify_endpoint: false,
         ..NcmModelConfig::default()
     };
     let (.., r, _) = try_net(mc, Speed::High, |_| {}, |_| {});
-    assert_eq!(r.unwrap_err(), Error::Bind(Bind::MissingEndpoints));
+    assert_eq!(r.unwrap_err(), Error::from(Bind::MissingEndpoints));
     // The data altsetting refused.
     let (w, .., r, _) = try_net(
         NcmModelConfig::default(),
         Speed::High,
         |_| {},
         |m| {
-            m.faults.refuse_data_alt = true;
+            m.inject(NcmFault::RefuseDataAlt);
         },
     );
     assert!(matches!(
         r.unwrap_err(),
-        Error::Transfer {
+        Error::Device(Fault::Transfer {
             error: TransferError::Stall,
             during: Wait::SetInterface
-        }
+        })
     ));
     drop(w);
 }
@@ -351,15 +409,15 @@ fn get_ntb_parameters_stall_fails_bind() {
         Speed::High,
         |_| {},
         |m| {
-            m.faults.stall_get_params = true;
+            m.inject(NcmFault::StallGetParams);
         },
     );
     assert!(matches!(
         r.unwrap_err(),
-        Error::Transfer {
+        Error::Device(Fault::Transfer {
             error: TransferError::Stall,
             during: Wait::NtbParameters
-        }
+        })
     ));
 }
 
@@ -372,8 +430,8 @@ fn soft_negotiation_failures_are_tolerated() {
         Speed::High,
         |c| c.flags = NcmFlags::PREFER_NTB32,
         |m| {
-            m.faults.stall_set_format = true;
-            m.faults.stall_input_size = true;
+            m.inject(NcmFault::StallSetFormat);
+            m.inject(NcmFault::StallInputSize);
         },
     );
     let ncm = r.unwrap();
@@ -387,7 +445,7 @@ fn stalled_bulk_endpoints_recover() {
     let mut n = net();
     n.model(|m| {
         m.loopback = true;
-        m.faults.stall_in = true;
+        m.inject(NcmFault::StallIn);
         m.send_to_host(frame(80, 3));
     });
     let c = n.recv_once().unwrap_err();
@@ -398,7 +456,7 @@ fn stalled_bulk_endpoints_recover() {
     assert_eq!(n.recv_once().unwrap(), [frame(80, 3)]);
 
     // OUT: the NTB stalls; clear the halt and send again.
-    n.model(|m| m.faults.stall_out = true);
+    n.model(|m| m.inject(NcmFault::StallOut));
     let i = n.next_buf;
     n.tx.push(&mut n.ntb_bufs[i], &frame(70, 4));
     let ntb = n.tx.finish(&mut n.ntb_bufs[i]).unwrap();
@@ -427,15 +485,17 @@ fn transaction_errors_are_resubmitted() {
     let c = n.recv_once().unwrap_err();
     assert_eq!(c.status, Err(TransferError::TransactionError));
     assert_eq!(After::from_status(&c.status), After::Throttle);
-    // usbnet waits THROTTLE_JIFFIES; the model host (like pure-usb's xHCI
-    // glue) halted the endpoint on the error, so reset it host-side.
+    // usbnet waits THROTTLE_JIFFIES; the host halted the endpoint on the
+    // error (usb's halt-on-error rule), so `recover` also resets it
+    // host-side.
     let sim = n.w.sim.clone();
-    sim.run(hw::Sleep::sleep(&sim, n.cfg.timeouts.throttle));
+    let t0 = sim.now();
     sim.run(
         n.ncm
-            .reset_endpoint(&mut n.w.host, &sim, &n.cfg, &n.dev, EP_IN),
+            .recover(&mut n.w.host, &sim, &n.cfg, &n.dev, EP_IN, After::Throttle),
     )
     .unwrap();
+    assert!(sim.now() - t0 >= n.cfg.timeouts.throttle);
     assert_eq!(n.recv_once().unwrap(), [frame(90, 5)]);
 }
 
@@ -465,18 +525,9 @@ fn disconnect_and_vanish() {
     // A host that vanished mid-bind.
     let (mut w, mut dev, config, cfg, _, mut alts) =
         try_net(NcmModelConfig::default(), Speed::High, |_| {}, |_| {});
-    // The first bind reused scratch; read the configuration back into it.
+    // The class descriptors come from the configuration's own copy.
     let sim = w.sim.clone();
-    let blob = sim.run(usb::enumerate::read_configuration(
-        &mut w.host,
-        &sim,
-        &w.usb,
-        &dev,
-        &mut w.scratch,
-        0,
-    ));
-    blob.unwrap();
-    let b = usb_ncm::Binding::probe(&cfg, &config, &hw::DmaBytes(&w.scratch)).unwrap();
+    let b = usb_ncm::Binding::detect(&cfg, &config).unwrap();
     w.host.vanish();
     let r = sim.run(usb_ncm::Ncm::bind(
         &mut w.host,
@@ -488,7 +539,7 @@ fn disconnect_and_vanish() {
         &mut alts,
         &mut w.scratch,
     ));
-    assert_eq!(r.unwrap_err(), Error::ControllerGone);
+    assert_eq!(r.unwrap_err(), Error::Gone);
 }
 
 #[test]

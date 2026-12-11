@@ -6,11 +6,14 @@
 
 #![allow(dead_code)]
 
-use crate::ctrl::Backlog;
+use crate::ctrl::{Config, Control};
+use crate::data::{Data, Inbound};
+use crate::demux::Demux;
 use crate::flow::{CmdFlow, Credits, DataFlow, LinkType};
 use crate::info::ControllerInfo;
 use crate::init::{self, Host};
 use crate::quirks::Quirks;
+use crate::transport::Packet;
 use crate::wire::data::{AclFragments, AclHeader, IsoHeader, ScoHeader};
 use crate::wire::event::{Event, LeEvent};
 use crate::wire::{CommandHeader, Opcode, PacketType, encode_command};
@@ -170,7 +173,7 @@ fn cmd_flow_credits() {
                 f.answered(op, kani::any(), Instant::from_nanos(kani::any()));
             }
             _ => {
-                f.timed_out();
+                f.forget();
                 assert!(f.can_send() && f.outstanding().is_none());
             }
         }
@@ -293,17 +296,73 @@ fn default_phy_sane() {
     }
 }
 
-/// The backlog returns what was pushed, in order.
+/// `Demux` routes a data packet to `Data` alone: whatever its bytes, the
+/// command channel is untouched, and the packet comes back decoded only
+/// when its header's length matches.
 #[kani::proof]
-fn backlog_fifo() {
-    let mut b: Backlog<16> = Backlog::new();
-    let x: [u8; 4] = kani::any();
-    let y: [u8; 3] = kani::any();
-    assert!(b.push(PacketType::Event, &x));
-    assert!(b.push(PacketType::Acl, &y));
-    let p = b.pop().unwrap();
-    assert!(p.kind == PacketType::Event && p.bytes == x);
-    let p = b.pop().unwrap();
-    assert!(p.kind == PacketType::Acl && p.bytes == y);
-    assert!(b.pop().is_none());
+#[kani::unwind(9)]
+fn demux_data_leaves_control_alone() {
+    let mut ctl = Control::new(Config::LINUX);
+    let mut data: Data<2> = Data::new();
+    let bytes: [u8; 8] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 8);
+    let kind = match kani::any::<u8>() % 3 {
+        0 => PacketType::Acl,
+        1 => PacketType::Sco,
+        _ => PacketType::Iso,
+    };
+    let (stats, cmd) = (*ctl.stats(), *ctl.cmd_flow());
+    let p = Packet {
+        kind,
+        bytes: &bytes[..len],
+    };
+    let inb = Demux::new(&mut ctl, &mut data).push(Instant::ZERO, p);
+    assert!(*ctl.stats() == stats && *ctl.cmd_flow() == cmd);
+    let s = data.stats();
+    assert_eq!(s.acl_rx + s.sync_rx + s.err_rx, 1);
+    match inb {
+        Inbound::Acl { header, payload } => {
+            assert!(kind == PacketType::Acl && usize::from(header.dlen) == payload.len());
+            assert_eq!(payload.len() + 4, len);
+        }
+        Inbound::Sco { header, payload } => {
+            assert!(kind == PacketType::Sco && usize::from(header.dlen) == payload.len());
+            assert_eq!(payload.len() + 3, len);
+        }
+        Inbound::Iso { header, payload } => {
+            assert!(kind == PacketType::Iso && usize::from(header.dlen) == payload.len());
+            assert_eq!(payload.len() + 4, len);
+        }
+        Inbound::Malformed { .. } => assert_eq!(s.err_rx, 1),
+        Inbound::Event(_) => unreachable!(),
+    }
+}
+
+/// The command channel's sync pair: a submitted command's Command Status,
+/// pushed through `Demux`, is taken exactly once, and an answer carrying
+/// a credit makes the next command sendable.
+#[kani::proof]
+fn submit_reply_once() {
+    let mut ctl = Control::new(Config::LINUX);
+    let mut data: Data<1> = Data::new();
+    // `open` without a transport: the state the async `open` leaves.
+    ctl.force_open();
+    let op = Opcode(kani::any());
+    kani::assume(!op.is_nop());
+    let cmd = ctl.submit(op, &[]).unwrap().unwrap();
+    assert_eq!(cmd.opcode(), op);
+    assert!(!ctl.cmd_flow().can_send());
+    let (status, ncmd): (u8, u8) = (kani::any(), kani::any());
+    let o = op.0.to_le_bytes();
+    let ev = [0x0f, 4, status, ncmd, o[0], o[1]];
+    let p = Packet {
+        kind: PacketType::Event,
+        bytes: &ev,
+    };
+    let _ = Demux::new(&mut ctl, &mut data).push(Instant::ZERO, p);
+    let r = ctl.take_reply().unwrap();
+    assert!(r.status == status && r.params.is_empty());
+    assert!(ctl.take_reply().is_none());
+    assert_eq!(ctl.cmd_flow().can_send(), ncmd > 0);
 }

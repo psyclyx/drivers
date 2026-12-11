@@ -156,7 +156,7 @@ fn transmits_in_order_at_the_rate_and_flushes() {
     assert!(!sim.irq_asserted(), "above the trigger");
     sim.advance(us(87 * 9));
     assert!(sim.irq_asserted());
-    let ev = port.handle_irq();
+    let ev = port.take_irq();
     assert!(ev.tx && !ev.rx && !ev.modem);
     port.stop_tx();
     assert!(!sim.irq_asserted());
@@ -171,10 +171,14 @@ fn receives_with_trigger_timeout_and_flags() {
     assert_eq!(port.get(), None);
     sim.with_device(|m, _| m.inject_rx(b"abcdefg"));
     assert!(!sim.irq_asserted(), "7 of 16 is below the 4/8 trigger");
-    assert_eq!(port.handle_irq().status, Irq(0));
+    assert_eq!(port.take_irq().status, Irq(0));
     sim.with_device(|m, _| m.inject_rx(b"h"));
     assert!(sim.irq_asserted());
-    let ev = port.handle_irq();
+    // The IRQ context's handle sees the same status without the port.
+    let irq = port.irq_handle();
+    assert_eq!(irq.irq_status(), Irq::RX_IRQ);
+    assert_eq!(port.irq_status(), Irq::RX_IRQ);
+    let ev = irq.take_irq();
     assert!(ev.rx && !ev.tx);
     assert_eq!(ev.status, Irq::RX_IRQ);
     let mut got = Vec::new();
@@ -188,7 +192,7 @@ fn receives_with_trigger_timeout_and_flags() {
     assert!(!sim.irq_asserted());
     sim.advance(us(300));
     assert!(sim.irq_asserted());
-    let ev = port.handle_irq();
+    let ev = port.take_irq();
     assert!(ev.rx);
     assert_eq!(ev.status, Irq::RT_IRQ);
     assert_eq!(port.get().unwrap().data, b'x');
@@ -207,7 +211,7 @@ fn receives_with_trigger_timeout_and_flags() {
         );
     });
     sim.advance(us(300));
-    let ev = port.handle_irq();
+    let ev = port.take_irq();
     assert!(ev.rx);
     // The handler acknowledges BE/PE through ICR but not RX/RT.
     let icr = writes(&sim.trace(), regs::ICR.offset);
@@ -224,7 +228,7 @@ fn receives_with_trigger_timeout_and_flags() {
             ..Modem::default()
         });
     });
-    let ev = port.handle_irq();
+    let ev = port.take_irq();
     assert!(ev.modem);
     let (delta, status) = port.modem_status();
     assert_eq!((delta, status), (1, 1));
@@ -237,10 +241,11 @@ fn receives_with_trigger_timeout_and_flags() {
 
 #[test]
 fn st_variant_splits_lcrh_and_applies_the_cts_workaround() {
-    let (sim, mut port) = world_with(pl011_model::ModelConfig {
+    let model = pl011_model::ModelConfig {
         variant: Variant::St,
         uartclk: 48_000_000,
-    });
+    };
+    let (sim, mut port) = world_with(model, config_for(model));
     port.startup();
     assert_eq!(
         writes(&sim.trace(), regs::IFLS.offset),
@@ -270,7 +275,7 @@ fn st_variant_splits_lcrh_and_applies_the_cts_workaround() {
     // The CTS workaround writes ICR 0 and reads it twice before the real ack.
     sim.with_device(|m, _| m.inject_rx(&[1u8; 40]));
     sim.clear_trace();
-    let ev = port.handle_irq();
+    let ev = port.take_irq();
     assert!(ev.rx);
     let t = sim.trace();
     assert!(matches!(t[1], Access::Write { offset, value: 0, .. } if offset == regs::ICR.offset));

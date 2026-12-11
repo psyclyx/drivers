@@ -19,7 +19,7 @@
 //! | [`transport`] | [`BtUsb`]: the transport over a host controller. |
 //! | [`setup`] | `btusb_setup_csr` (CSR clone detection) and `btusb_setup_bcm92035`; firmware setups are reported, not run. |
 //! | [`ctrl`] | [`Config`]/[`Timeouts`]. |
-//! | [`error`] | [`Error`]. |
+//! | [`error`] | [`Error`] (`hw::errors!`): [`Wait`], [`Invalid`], [`Unsupported`], [`Fault`]. |
 //!
 //! ## Who owns what
 //!
@@ -29,9 +29,12 @@
 //!   [`Layout`] and [`Binding`], two caller DMA buffers (receive:
 //!   [`transport::RX_BUFFER`] bytes for the interrupt and two bulk
 //!   transfers; command: [`transport::CMD_BUFFER`]) and the reassembly
-//!   state. It is the `X` of a `bt_hci::Controller<X>`, which owns it
-//!   while the controller is up ([`bt_hci::Controller::into_transport`]
-//!   gives it back).
+//!   state. It is the transport `X` the caller hands `bt_hci`'s
+//!   [`Data::send`](bt_hci::Data::send), [`Demux::poll`](bt_hci::Demux::poll)
+//!   and, inside a [`Link`](bt_hci::Link), the `async` [`Control`](bt_hci::Control)
+//!   methods; [`BtUsb::into_parts`] gives the host and buffers back. A
+//!   caller that keeps its host for other devices passes `&mut host` as
+//!   `HC` (`usb` implements [`HostController`] for `&mut HC`).
 //! * Outbound ACL payload stays in the caller's memory; inbound packets
 //!   are copied once, from the transfer's DMA buffer into the frame
 //!   buffer, as Linux's `skb_put_data`.
@@ -47,32 +50,33 @@
 //! [`Transport::recv`](bt_hci::Transport::recv),
 //! [`send_data`](bt_hci::Transport::send_data) and
 //! [`take_sent`](bt_hci::Transport::take_sent) never wait. Commands
-//! (`send_command`), `open`, `close`, [`probe()`](fn@probe) and the setup hooks are
+//! (`send_command`), `open`, `close`, [`identify`] and the setup hooks are
 //! `async`, bounded by [`Timeouts`] or the HCI core's.
 //!
 //! ## Lifecycle
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`probe()`](fn@probe) (match the tables, read endpoints, the ATH3012 ROM check), [`BtUsb::new`] (no I/O) | `btusb_probe` |
-//! | handoff | none (no firmware ownership to take over) | — |
-//! | reset | HCI Reset in `bt_hci::Controller::init` (`RESET_ON_CLOSE` moves it to close) | `hci_reset_sync`; the `reset` parameter |
-//! | configure | [`setup::run`] between `Controller::open` and `init`; [`BtUsb::select_isoc_alt`] | `hdev->setup`, `btusb_work` |
-//! | start | `Transport::open` (one interrupt and two bulk transfers in flight) | `btusb_open` |
-//! | stop | `Transport::close` (cancel every transfer, drop partial packets) | `btusb_close`, `btusb_flush` |
-//! | recover | a failed receive transfer is counted and resubmitted; a corrupt packet is dropped and counted; USB reset of the device is the caller's (`usb::enumerate::port_init` with `existing`) | `btusb_intr_complete`, `btusb_reset` → `usb_queue_reset_device` |
+//! | attach | [`identify`] (match the tables, read endpoints, the ATH3012 ROM check), [`BtUsb::new`] (no I/O) | `btusb_probe` |
+//! | handoff | [`setup::run`] between `Control::open` and `init` (the HCI core's handoff stage) | `hdev->setup` |
+//! | reset | HCI Reset in `bt_hci::Control::init` (`RESET_ON_CLOSE` moves it to close) | `hci_reset_sync`; the `reset` parameter |
+//! | configure | [`BtUsb::select_isoc_alt`] | `btusb_work` |
+//! | start | `Transport::open` ([`State::Open`]) (one interrupt and two bulk transfers in flight) | `btusb_open` |
+//! | stop | `Transport::close` ([`State::Closed`]) (cancel every transfer, drop partial packets) | `btusb_close`, `btusb_flush` |
+//! | recover | a failed receive transfer is counted and resubmitted (an endpoint the host halted after a Stall is not cleared, as Linux does not: the resubmit fails and `recv` reports it); a corrupt packet is dropped and counted; USB reset of the device is the caller's (`usb::enumerate::port_init` with `existing`) | `btusb_intr_complete`, `btusb_reset` → `usb_queue_reset_device` |
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
 //! after pure-usb enumerated and configured the device (config = its Configuration):
-//!   (layout, binding) = btusb::probe(&mut host, hal, &usb_cfg, &dev, &config, &mut scratch).await?
+//!   (layout, binding) = btusb::identify(&mut host, hal, &usb_cfg, &dev, &config, &mut scratch).await?
 //!   xport = BtUsb::new(host, dev, layout, binding, rx_dma, cmd_dma, btusb::Config::LINUX)?
-//!   hci   = bt_hci::Controller::new(xport, bt_hci::Config::with_quirks(binding.quirks))
-//!   hci.open(hal).await?
-//!   btusb::setup::run(&mut hci, hal, binding.setup, dev.descriptor.device_version).await?
-//!   info  = hci.init(hal).await?
-//!   then bt_hci's data path: hci.poll(hal), hci.send_data(..)
+//!   ctl   = bt_hci::Control::new(bt_hci::Config::with_quirks(binding.quirks)); data = bt_hci::Data::<8>::new()
+//!   ctl.open(hal, &mut xport).await?
+//!   link  = bt_hci::Link::new(&mut xport, &mut data, deliver)
+//!   btusb::setup::run(&mut ctl, &mut link, hal, binding.setup, dev.descriptor.device_version).await?
+//!   info  = ctl.init(hal, &mut link).await?
+//!   then bt_hci's data path: Demux::new(&mut ctl, &mut data).poll(hal, &mut xport), data.send(..)
 //! ```
 //!
 //! ## Not implemented
@@ -108,33 +112,41 @@ pub mod transport;
 #[cfg(kani)]
 mod proofs;
 
-use hw::{DmaBuffer, Hal, Segment, log};
+use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, log};
 use usb::wire::ch9::SetupPacket;
 use usb::{Configuration, Device, HostController};
 
 pub use bind::{AirMode, Ep, Layout, isoc_alt};
 pub use ctrl::{Config, Timeouts};
-pub use error::{Error, Invalid, Result, Unsupported, Wait};
+pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
 pub use quirks::{Binding, BtUsbFlags, Decline, DeviceIds, InterfaceIds, Params, Setup};
 pub use reasm::{Fed, Reassembler};
-pub use transport::BtUsb;
+pub use transport::{BtUsb, State};
 
 /// `QCA_GET_TARGET_VERSION`.
 pub const QCA_GET_TARGET_VERSION: u8 = 0x09;
 /// `sizeof(struct qca_version)`.
 pub const QCA_VERSION_SIZE: usize = 20;
 
-/// `btusb_probe` for a configured device: pick the interface and its
+/// `btusb_probe` for a configured device (it reads the device: D8.7
+/// `identify`): pick the interface and its
 /// flags, run the `ATH3012` ROM check (a `QCA_GET_TARGET_VERSION` vendor
 /// request into `scratch`, at least 20 bytes), derive the [`Binding`] and
 /// read the endpoint [`Layout`]. Bulk Serialization Mode is detected and
 /// logged; the legacy protocol is used.
-pub async fn probe<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, const E: usize>(
+pub async fn identify<
+    HC: HostController,
+    H: Sleep + Barrier + Diag,
+    D: DmaBuffer,
+    const I: usize,
+    const E: usize,
+    const R: usize,
+>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
     dev: &Device,
-    config: &Configuration<I, E>,
+    config: &Configuration<I, E, R>,
     scratch: &mut D,
 ) -> Result<(Layout, Binding)> {
     let (intf, flags) =
@@ -160,8 +172,8 @@ pub async fn probe<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, con
             }
             Ok(_) => None,
             Err(e) => {
-                let e = Error::transfer(Wait::VendorRequest, e);
-                if e == Error::ControllerGone {
+                let e = error::transfer(Wait::VendorRequest, e);
+                if e == Error::Gone {
                     return Err(e);
                 }
                 None
@@ -177,14 +189,14 @@ pub async fn probe<HC: HostController, H: Hal, D: DmaBuffer, const I: usize, con
         log!(
             hal,
             Info,
-            "btusb: interface {} offers Bulk Serialization Mode; using the legacy protocol",
+            "interface {} offers Bulk Serialization Mode; using the legacy protocol",
             intf.number
         );
     }
     log!(
         hal,
         Info,
-        "btusb: {:04x}:{:04x} interface {} flags {:?}",
+        "{:04x}:{:04x} interface {} flags {:?}",
         ids.vendor,
         ids.product,
         intf.number,
@@ -199,7 +211,7 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
     /// `usb::enumerate::set_interface`). `current_alts` is the
     /// caller's per-interface altsetting record. Choose `alt` with
     /// [`isoc_alt`].
-    pub async fn select_isoc_alt<H: Hal, const I: usize, const E: usize>(
+    pub async fn select_isoc_alt<H: Sleep + Barrier + Diag, const I: usize, const E: usize>(
         &mut self,
         hal: &H,
         usb_cfg: &usb::Config,
@@ -224,8 +236,10 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
         )
         .await
         .map_err(|e| match e {
-            usb::Error::Transfer { error, .. } => Error::transfer(Wait::SetInterface, error),
-            usb::Error::ControllerGone => Error::ControllerGone,
+            usb::Error::Device(usb::Fault::Transfer { error, .. }) => {
+                error::transfer(Wait::SetInterface, error)
+            }
+            usb::Error::Gone => Error::Gone,
             _ => Error::Invalid(Invalid::Altsetting(alt)),
         })
     }

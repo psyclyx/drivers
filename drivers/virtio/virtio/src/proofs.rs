@@ -6,8 +6,10 @@
 //! exhaust.
 
 use crate::blk::wire::{DiscardSegment, OutHdr, Status};
+#[cfg(feature = "blk")]
 use crate::blk::{Request, chain_segments};
 use crate::features::{Features, negotiate};
+#[cfg(feature = "net")]
 use crate::net::rx::{mergeable_buf_len, mergeable_min_buf_len};
 use crate::net::wire::{CtrlHdr, GOOD_PACKET_LEN, HDR_LEN_V1, NetHdr, PAGE_SIZE};
 use crate::pci::legacy::queue_pfn;
@@ -193,6 +195,7 @@ fn net_header_roundtrip() {
 /// `GOOD_PACKET_LEN`, a full ring of them holds the largest packet, and
 /// `get_mergeable_buf_len` is header plus a clamped payload rounded to the
 /// cache line, never above a page.
+#[cfg(feature = "net")]
 #[kani::proof]
 fn mergeable_sizing_bounds() {
     let ring: u16 = kani::any();
@@ -215,6 +218,7 @@ fn mergeable_sizing_bounds() {
 /// virtio-blk codecs round-trip and `Request` chains have the header
 /// first, the status last, and data on the side `virtblk_add_req()` puts
 /// it, for every request type and segment count the scratch allows.
+#[cfg(feature = "blk")]
 #[kani::proof]
 #[kani::unwind(6)]
 fn blk_request_chain_shape() {
@@ -365,6 +369,7 @@ fn gpu_header_and_rect() {
 /// virtio-console: `init_vqs()`'s queue numbering is a bijection between
 /// (port, direction) and the non-control queues, for every port whose
 /// queues fit in a 16-bit index.
+#[cfg(feature = "console")]
 #[kani::proof]
 fn console_queue_numbering() {
     use crate::console::{queue_port, rx_queue_index, tx_queue_index};
@@ -413,6 +418,7 @@ fn balloon_target_and_pfns() {
 /// virtio-rng `copy_data()` and virtio-input: the delivered length is
 /// clamped to both the buffer and the used length; the event codec
 /// round-trips; setting a bitmap bit sets exactly that bit.
+#[cfg(feature = "rng")]
 #[kani::proof]
 fn rng_clamp_and_input_codecs() {
     use crate::input::wire::{Event, bit_set, set_bit};
@@ -429,4 +435,24 @@ fn rng_clamp_and_input_codecs() {
     set_bit(&mut bits, bit);
     assert_eq!(bit_set(&bits, bit), bit < 32);
     assert_eq!(bit_set(&bits, other), other == bit && bit < 32);
+}
+
+/// virtio-gpu: `virtio_gpu_translate_format()`'s table is a bijection on
+/// the formats it names: every `VIRTIO_GPU_FORMAT_*` it maps comes back to
+/// itself, and every DRM format it accepts maps to one that does.
+#[cfg(feature = "gpu")]
+#[kani::proof]
+#[kani::unwind(10)]
+fn gpu_format_table_roundtrips() {
+    use crate::gpu::{fb_format, virtio_format};
+    let v: u32 = kani::any();
+    if let Some(f) = fb_format(v) {
+        assert_eq!(virtio_format(f), Some(v));
+    }
+    let i: usize = kani::any();
+    kani::assume(i < fb::Format::ALL.len());
+    let f = fb::Format::ALL[i];
+    if let Some(v) = virtio_format(f) {
+        assert_eq!(fb_format(v), Some(f));
+    }
 }

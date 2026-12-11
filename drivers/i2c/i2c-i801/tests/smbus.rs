@@ -48,7 +48,7 @@ fn attach_reads_the_table_and_writes_nothing() {
 fn init_pci_enables_the_host_with_smbus_timing_and_saves_state() {
     let mut m = q35_model();
     m.config_write32(0x40, 0x04); // firmware left I2C_EN set and the host off
-    let (sim, mut smbus) = world_with(m, |c| c);
+    let (sim, mut smbus) = world_with(m, config());
     sim.with_device(|d, _| d.config_write32(0x40, 0x04));
     let saved = smbus.init_pci(&sim).unwrap();
     assert_eq!(saved.hstcfg, 0x04);
@@ -79,7 +79,7 @@ fn quick_probe_finds_exactly_the_eeproms() {
         match sim.run(c.quick(&mut smbus, &sim, ReadWrite::Write)) {
             Ok(()) => found.push(a),
             Err(e) => assert_eq!(
-                i2c::BusError::kind(&e),
+                i2c::BusError::bus_kind(&e),
                 i2c::ErrorKind::NoAck,
                 "{a:#x}: {e}"
             ),
@@ -186,7 +186,7 @@ fn block_write_and_read_through_the_block_buffer() {
     assert_eq!(&out[..], &payload[..]);
     let short = sim.run(c.read_block_data(&mut smbus, &sim, 0x60, &mut [0u8; 4]));
     assert_eq!(
-        short.map_err(|e| i2c::BusError::kind(&e)),
+        short.map_err(|e| i2c::BusError::bus_kind(&e)),
         Err(i2c::ErrorKind::Overflow)
     );
 }
@@ -362,21 +362,22 @@ fn host_notify_is_latched_acknowledged_and_restored() {
     let t = sim.trace();
     assert_eq!(writes(&t, SMBSLVCMD.offset).last().unwrap().1, 0x05);
     assert!(find_write(&t, SMBSLVSTS.offset, |v| v == 1).is_some());
-    assert_eq!(smbus.poll_host_notify(), None);
+    let irq = smbus.irq_handle();
+    assert_eq!(irq.take_irq().host_notify, None);
     sim.with_device(|d, _| d.host_notify(0x2a, 0x1234));
     assert!(sim.irq_asserted());
-    let n = smbus.poll_host_notify().unwrap();
+    let n = irq.take_irq().host_notify.unwrap();
     assert_eq!(n.addr, Addr::new(0x2a));
     assert_eq!(n.data, 0x1234);
     assert!(!sim.irq_asserted(), "acknowledged");
-    assert_eq!(smbus.poll_host_notify(), None);
+    assert_eq!(smbus.take_irq().host_notify, None);
     smbus.restore();
     assert_eq!(sim.with_device(|d, _| d.slvcmd()), 0);
 }
 
 #[test]
 fn no_irq_line_means_no_host_notify() {
-    let (sim, mut smbus) = world_with(q35_model(), |c| c.with_irq(false));
+    let (sim, mut smbus) = world_with(q35_model(), config().with_irq(false));
     bring_up(&sim, &mut smbus);
     assert!(!smbus.features().contains(Features::HOST_NOTIFY));
     assert!(!smbus.enable_host_notify());
@@ -385,7 +386,7 @@ fn no_irq_line_means_no_host_notify() {
 
 #[test]
 fn spd_write_disable_sets_the_read_bit_and_blocks_writes() {
-    let (sim, mut smbus) = world_with(spd_wd_model(), |c| c);
+    let (sim, mut smbus) = world_with(spd_wd_model(), config());
     bring_up(&sim, &mut smbus);
     assert!(smbus.spd_write_disabled());
     assert!(
@@ -446,7 +447,7 @@ fn i2c_block_read_survives_qemus_last_byte_semantics() {
         ..i2c_i801_model::ModelConfig::q35()
     });
     m.bus_mut().attach(SPD0, Eeprom::from_fn(|i| i));
-    let (sim, mut smbus) = world_with(m, |c| c);
+    let (sim, mut smbus) = world_with(m, config());
     bring_up(&sim, &mut smbus);
     for len in [1usize, 2, 16, 32] {
         let mut out = vec![0u8; len];

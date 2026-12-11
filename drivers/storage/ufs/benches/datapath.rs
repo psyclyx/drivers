@@ -31,11 +31,12 @@ use ufs::{ListConfig, Queue, Quirks, Segment, TransferList, Transport};
 /// 0x2000 bytes of registers: the standard block and one MCQ queue's
 /// operation/runtime registers at 0x1000.
 type M = ArrayMmio<2048>;
-type BenchHal = NopHal<M, HostDma<Vec<u8>>>;
+type Dma = HostDma<Vec<u8>>;
+type BenchHal = NopHal<M, Dma>;
 
 const PRDT: u16 = 8;
 
-fn list() -> TransferList<BenchHal> {
+fn list() -> TransferList<M, Dma> {
     let cfg = ListConfig {
         nutrs: 32,
         prdt_entries: PRDT,
@@ -59,7 +60,7 @@ const RSP_OFF: usize = 512;
 /// A fake controller finishing legacy `tag`: OCS success in the UTRD, a
 /// RESPONSE UPIU header in the UCD, doorbell bit cleared.
 #[inline(always)]
-fn complete_legacy(l: &mut TransferList<BenchHal>, tag: u8, rsp: &[u8; 12]) {
+fn complete_legacy(l: &mut TransferList<M, Dma>, tag: u8, rsp: &[u8; 12]) {
     let size = ucd_size(PRDT);
     let (utrl, ucds) = l.buffers_mut();
     utrl.bytes_mut()[usize::from(tag) * UTRD_SIZE + 8] = 0;
@@ -70,7 +71,7 @@ fn complete_legacy(l: &mut TransferList<BenchHal>, tag: u8, rsp: &[u8; 12]) {
         .set_word(REG_UTP_TRANSFER_REQ_DOOR_BELL.offset, db & !(1 << tag));
 }
 
-fn mcq() -> HwQueue<BenchHal> {
+fn mcq() -> HwQueue<M, Dma> {
     let cfg = McqConfig {
         id: 0,
         base: 0,
@@ -192,10 +193,10 @@ fn bench(c: &mut Criterion) {
     g.finish();
 }
 
-fn q_mmio_word(q: &HwQueue<BenchHal>, off: usize) -> u32 {
+fn q_mmio_word(q: &HwQueue<M, Dma>, off: usize) -> u32 {
     q.mmio().word(off)
 }
-fn q_set_word(q: &HwQueue<BenchHal>, off: usize, v: u32) {
+fn q_set_word(q: &HwQueue<M, Dma>, off: usize, v: u32) {
     q.mmio().set_word(off, v);
 }
 

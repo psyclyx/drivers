@@ -4,7 +4,7 @@
 //! | Here | Linux |
 //! |------|-------|
 //! | [`Controller::new`] | the static state of `i8042.c` (touches nothing) |
-//! | [`Controller::poll`] | `i8042_handle_data` / `i8042_interrupt` (the byte, its port and flags; the serio delivery is the caller's) |
+//! | [`IrqHandle::take_irq`] + [`Controller::on_irq`], or [`Controller::poll`] | `i8042_interrupt` / `i8042_handle_data` (the byte, its port and flags; the serio delivery is the caller's) |
 //! | [`Controller::flush`] | `i8042_flush` |
 //! | [`Controller::command`] | `__i8042_command` / `i8042_command` |
 //! | [`Controller::kbd_write`], [`aux_write`](Controller::aux_write) | `i8042_kbd_write`, `i8042_aux_write` |
@@ -17,15 +17,16 @@
 //! | [`Controller::controller_reset`] | `i8042_controller_reset` |
 //! | [`Controller::probe`] | `i8042_init` + `i8042_probe` (`i8042_setup_aux`, `i8042_setup_kbd`) |
 //!
-//! Everything that waits is an `async fn` whose only `Pending` comes from
-//! `Hal::sleep`, bounded by [`Timeouts`].
+//! Everything that waits is an `async fn` over `H: Sleep + Diag` whose only
+//! `Pending` comes from `Sleep::sleep`, bounded by [`Timeouts`]; every
+//! retry count is in [`Retries`].
 
 use core::time::Duration;
 
-use hw::wait::{wait_bit, wait_for};
-use hw::{Hal, Mmio, Reg, log};
+use hw::time::{ms, us};
+use hw::{Bound, Diag, Mmio, Reg, Sleep, ignore, log, wait};
 
-use crate::error::{Error, Invalid, Result, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Step, Unsupported, Wait, is_controller_failure};
 use crate::ps2::{Ps2Port, RxByte, RxFlags};
 use crate::quirks::{Quirks, ResetMode};
 use crate::regs::{
@@ -35,14 +36,12 @@ use crate::regs::{
 use crate::wire::Cmd;
 
 /// Every bounded wait and fixed delay the control path performs, with
-/// Linux's values. A bound `x` is polled every `x_poll`.
+/// Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// `IBF` to clear / `OBF` to set (`i8042_wait_write` / `i8042_wait_read`:
-    /// `I8042_CTL_TIMEOUT` × `udelay(50)` = 500 ms).
-    pub ctl: Duration,
-    /// Poll interval for the above (`udelay(50)`).
-    pub ctl_poll: Duration,
+    /// `I8042_CTL_TIMEOUT` × `udelay(50)` = 500 ms, polled every 50 µs).
+    pub ctl: Bound,
     /// Pause between flushed bytes (`i8042_flush`: `udelay(50)`).
     pub flush_delay: Duration,
     /// Pause between self-test attempts (`i8042_controller_selftest`: `msleep(50)`).
@@ -51,67 +50,74 @@ pub struct Timeouts {
     pub ctr_reread_delay: Duration,
     /// `CTR.AUXDIS` to follow an AUX enable/disable (`i8042_toggle_aux`:
     /// 100 × `udelay(50)` = 5 ms).
-    pub aux_toggle: Duration,
-    /// Poll interval for the above (`udelay(50)`).
-    pub aux_toggle_poll: Duration,
+    pub aux_toggle: Bound,
     /// The loopback byte of the AUX IRQ test (`i8042_check_aux`: 250 ms).
-    pub aux_irq_test: Duration,
-    /// A device's ACK to a byte (`__ps2_command`: 200 ms).
-    pub ps2_sendbyte: Duration,
+    pub aux_irq_test: Bound,
+    /// A device's ACK to a byte (`__ps2_command`: 200 ms). The poll is how
+    /// often the port is read while a PS/2 command waits (Linux sleeps on
+    /// a wait queue; 50 µs here), for this and the three below.
+    pub ps2_sendbyte: Bound,
     /// A device's ACK to `RESET_BAT` ("Synaptics perform the reset before
     /// ACKing": 1000 ms).
-    pub ps2_sendbyte_reset: Duration,
+    pub ps2_sendbyte_reset: Bound,
     /// A device's response (`__ps2_command`: 500 ms).
-    pub ps2_command: Duration,
+    pub ps2_command: Bound,
     /// The response to `RESET_BAT` (4000 ms).
-    pub ps2_reset: Duration,
+    pub ps2_reset: Bound,
     /// The second response byte of `RESET_BAT` once the first arrived
     /// (`ps2_adjust_timeout`: 100 ms).
     pub ps2_reset_tail: Duration,
-    /// How often the port is polled for a device's byte while a PS/2
-    /// command waits (Linux sleeps on a wait queue; 50 µs here).
-    pub ps2_poll: Duration,
 }
 
 impl Timeouts {
     /// The Linux values.
     pub const LINUX: Self = Self {
-        ctl: Duration::from_micros(50 * I8042_CTL_TIMEOUT as u64),
-        ctl_poll: Duration::from_micros(50),
-        flush_delay: Duration::from_micros(50),
-        selftest_retry: Duration::from_millis(50),
-        ctr_reread_delay: Duration::from_micros(50),
-        // 100 polls x udelay(50) in i8042_toggle_aux().
-        aux_toggle: Duration::from_millis(5),
-        aux_toggle_poll: Duration::from_micros(50),
-        aux_irq_test: Duration::from_millis(250),
-        ps2_sendbyte: Duration::from_millis(200),
-        ps2_sendbyte_reset: Duration::from_millis(1000),
-        ps2_command: Duration::from_millis(500),
-        ps2_reset: Duration::from_millis(4000),
-        ps2_reset_tail: Duration::from_millis(100),
-        ps2_poll: Duration::from_micros(50),
+        ctl: Bound::new(us(50 * I8042_CTL_TIMEOUT as u64), us(50)),
+        flush_delay: us(50),
+        selftest_retry: ms(50),
+        ctr_reread_delay: us(50),
+        aux_toggle: Bound::new(ms(5), us(50)),
+        aux_irq_test: Bound::new(ms(250), us(50)),
+        ps2_sendbyte: Bound::new(ms(200), us(50)),
+        ps2_sendbyte_reset: Bound::new(ms(1000), us(50)),
+        ps2_command: Bound::new(ms(500), us(50)),
+        ps2_reset: Bound::new(ms(4000), us(50)),
+        ps2_reset_tail: ms(100),
     };
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
-    }
+/// Every retry count and loop bound the control path uses, with Linux's
+/// values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retries {
+    /// `i8042_controller_selftest` retries this many times after the
+    /// first attempt (`do { .. } while (i++ < 5)`: six attempts in all).
+    pub selftest: u32,
+    /// `i8042_controller_init` reads CTR at most this many times looking
+    /// for two equal reads (`n < 10`).
+    pub ctr_reads: u32,
+    /// `i8042_flush` gives up after this many bytes with `OBF` still set
+    /// (`I8042_BUFFER_SIZE`).
+    pub flush_bytes: usize,
+    /// `__ps2_command` sends each byte at most this many times while the
+    /// device NAKs (`ps2_do_sendbyte(.., 2)`).
+    pub ps2_send_attempts: u32,
 }
 
-/// `i8042_controller_selftest` retries this many times after the first
-/// attempt (`do { .. } while (i++ < 5)`: six attempts in all).
-pub const SELFTEST_RETRIES: u32 = 5;
-/// `i8042_controller_init` reads CTR at most this many times looking for
-/// two equal reads.
-pub const CTR_READ_ATTEMPTS: u32 = 10;
-/// `psmouse_resetafter`: out-of-sync packets before the mouse is
-/// reconnected.
-pub const PSMOUSE_RESETAFTER: u8 = 5;
+impl Retries {
+    /// The Linux values.
+    pub const LINUX: Self = Self {
+        selftest: 5,
+        ctr_reads: 10,
+        flush_bytes: I8042_BUFFER_SIZE,
+        ps2_send_attempts: 2,
+    };
+}
 
 /// Caller-supplied configuration: the module parameters and DMI quirks as
-/// one [`Quirks`] set, where the two registers sit, the wait bounds.
+/// one [`Quirks`] set, where the two registers sit, the wait bounds and
+/// retry counts. The PS/2 layer ([`crate::ps2`], [`crate::atkbd`],
+/// [`crate::psmouse`]) reads its bounds and retries from the same value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     /// `i8042.*` parameters and `SERIO_QUIRK_*` flags.
@@ -122,16 +128,20 @@ pub struct Config {
     pub cmd_off: usize,
     /// The wait bounds (tests shorten them).
     pub timeouts: Timeouts,
+    /// The retry counts.
+    pub retries: Retries,
 }
 
 impl Config {
     /// Linux's defaults: no quirks, registers at `0` and `4` (ports `0x60`
-    /// and `0x64` through a `PortWindow` based at `0x60`), `Timeouts::LINUX`.
+    /// and `0x64` through a `PortWindow` based at `0x60`),
+    /// `Timeouts::LINUX`, `Retries::LINUX`.
     pub const LINUX: Self = Self {
         quirks: Quirks::NONE,
         data_off: DATA_OFF,
         cmd_off: CMD_OFF,
         timeouts: Timeouts::LINUX,
+        retries: Retries::LINUX,
     };
 
     /// [`LINUX`](Self::LINUX) with `quirks` (what `i8042_pnp_init` ORs the
@@ -152,15 +162,30 @@ impl Config {
         Reg::new(self.data_off)
     }
     #[inline(always)]
-    const fn cmd(&self) -> Reg<Status> {
+    const fn status(&self) -> Reg<Status> {
+        Reg::new(self.cmd_off)
+    }
+    #[inline(always)]
+    const fn command(&self) -> Reg<u8> {
         Reg::new(self.cmd_off)
     }
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
-    }
+/// What the control path found out about the controller, kept apart from
+/// the configured [`Quirks`] so a caller can always tell configuration
+/// from observation (the quirks are never changed after attach).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Detected {
+    /// `controller_check` found a controller (`i8042_present`).
+    pub present: bool,
+    /// `controller_init` found the BIOS left `CTR.XLATE` clear, so the
+    /// keyboard interface does not translate even without `DIRECT`
+    /// ("If the chip is configured into nontranslated mode by the BIOS,
+    /// don't bother enabling translating and be happy").
+    pub bios_direct: bool,
+    /// `check_mux` found an active-multiplexing controller: its version
+    /// byte (`i8042_mux_present`).
+    pub mux: Option<u8>,
 }
 
 /// Which interface a received byte came from (`I8042_KBD_PORT_NO`,
@@ -315,23 +340,54 @@ pub struct Probe {
     pub aux: Option<Option<u8>>,
 }
 
+/// What one interrupt (or one poll) found: the status register and, when
+/// `OBF` was set, the data byte it read. Plain data, taken with no `hal`
+/// ([`IrqHandle::take_irq`]) and applied by the owner of the controller
+/// ([`Controller::on_irq`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Irq {
+    /// The status register as read.
+    pub status: Status,
+    /// The data byte, when `status` said one was waiting (`OBF`, and not
+    /// all ones).
+    pub data: Option<u8>,
+}
+
+/// The interrupt-side view of the controller: the register handle and the
+/// two offsets, `Clone` when `M` is. `i8042_interrupt` reads the status
+/// and, if `OBF`, the data byte; that read is the acknowledge.
+#[derive(Debug, Clone)]
+pub struct IrqHandle<M> {
+    regs: M,
+    data: Reg<u8>,
+    status: Reg<Status>,
+}
+
+impl<M: Mmio> IrqHandle<M> {
+    /// `i8042_interrupt`'s register half: one status read, and one data
+    /// read if a byte waits. Never waits, never logs.
+    #[inline]
+    pub fn take_irq(&self) -> Irq {
+        let status = self.regs.read(self.status);
+        let data = has_data(status).then(|| self.regs.read(self.data));
+        Irq { status, data }
+    }
+}
+
 /// The i8042.
 ///
 /// Owns the register handle and the state `i8042.c` keeps in statics: the
 /// shadow of CTR (`i8042_ctr`), its value at probe (`i8042_initial_ctr`),
-/// whether the chip translates, whether a MUX was found. One task drives
-/// it; `poll` and the PS/2 ports both need `&mut`.
+/// what was [`Detected`]. One task drives it; `on_irq`/`poll` and the PS/2
+/// ports both need `&mut`.
 #[derive(Debug)]
 pub struct Controller<M: Mmio> {
     regs: M,
     cfg: Config,
     ctr: Ctr,
     initial_ctr: Ctr,
-    direct: bool,
-    mux_present: bool,
-    mux_version: u8,
+    det: Detected,
     last_mux_port: Option<u8>,
-    present: bool,
 }
 
 impl<M: Mmio> Controller<M> {
@@ -344,11 +400,12 @@ impl<M: Mmio> Controller<M> {
             cfg,
             ctr: Ctr(0),
             initial_ctr: Ctr(0),
-            direct: cfg.quirks.contains(Quirks::DIRECT),
-            mux_present: false,
-            mux_version: 0,
+            det: Detected {
+                present: false,
+                bios_direct: false,
+                mux: None,
+            },
             last_mux_port: None,
-            present: false,
         }
     }
 
@@ -364,6 +421,12 @@ impl<M: Mmio> Controller<M> {
     pub const fn mmio(&self) -> &M {
         &self.regs
     }
+    /// What the control path has found so far.
+    #[inline(always)]
+    #[must_use]
+    pub const fn detected(&self) -> &Detected {
+        &self.det
+    }
     /// The driver's shadow of the command byte (`i8042_ctr`).
     #[inline(always)]
     #[must_use]
@@ -376,35 +439,31 @@ impl<M: Mmio> Controller<M> {
     pub const fn initial_ctr(&self) -> Ctr {
         self.initial_ctr
     }
-    /// Is the keyboard interface non-translating (`i8042_direct`, after
-    /// `controller_init` also when the BIOS left `XLATE` clear)? The
-    /// keyboard layer's `translated` is the negation.
+    /// Is the keyboard interface non-translating (`i8042_direct`: the
+    /// `DIRECT` quirk, or after `controller_init` a BIOS that left `XLATE`
+    /// clear)? The keyboard layer's `translated` is the negation.
     #[inline(always)]
     #[must_use]
     pub const fn is_direct(&self) -> bool {
-        self.direct
+        self.cfg.quirks.contains(Quirks::DIRECT) || self.det.bios_direct
     }
     /// Was an active-multiplexing controller found (`i8042_mux_present`)?
     #[inline(always)]
     #[must_use]
     pub const fn mux_present(&self) -> bool {
-        self.mux_present
+        self.det.mux.is_some()
     }
     /// The MUX version byte, if a MUX was found.
     #[inline(always)]
     #[must_use]
     pub const fn mux_version(&self) -> Option<u8> {
-        if self.mux_present {
-            Some(self.mux_version)
-        } else {
-            None
-        }
+        self.det.mux
     }
     /// Did `controller_check` find a controller (`i8042_present`)?
     #[inline(always)]
     #[must_use]
     pub const fn is_present(&self) -> bool {
-        self.present
+        self.det.present
     }
 
     // --- sync register access -------------------------------------------------
@@ -412,7 +471,7 @@ impl<M: Mmio> Controller<M> {
     /// Read the status register (`i8042_read_status`).
     #[inline(always)]
     pub fn read_status(&self) -> Status {
-        self.regs.read(self.cfg.cmd())
+        self.regs.read(self.cfg.status())
     }
     /// Read the data register (`i8042_read_data`).
     #[inline(always)]
@@ -427,24 +486,34 @@ impl<M: Mmio> Controller<M> {
     /// Write the command register (`i8042_write_command`).
     #[inline(always)]
     pub fn write_command(&self, v: u8) {
-        self.regs.write(Reg::<u8>::new(self.cfg.cmd_off), v);
+        self.regs.write(self.cfg.command(), v);
     }
 
-    /// The data path: take one byte if the controller has one
-    /// (`i8042_handle_data`). One status read, and if `OBF` one data
-    /// read; never waits. The caller delivers the byte to the PS/2 layer
-    /// of `byte.port`.
-    #[inline]
-    pub fn poll(&mut self) -> Option<Byte> {
-        let status = self.read_status();
-        if !has_data(status) {
-            return None;
+    /// The interrupt-side handle: a clone of the register handle and the
+    /// two offsets, for a caller that reads the controller from its IRQ
+    /// handler and applies the result here with [`on_irq`](Self::on_irq).
+    #[must_use]
+    pub fn irq_handle(&self) -> IrqHandle<M>
+    where
+        M: Clone,
+    {
+        IrqHandle {
+            regs: self.regs.clone(),
+            data: self.cfg.data(),
+            status: self.cfg.status(),
         }
-        let data = self.read_data();
+    }
+
+    /// Apply what an interrupt read (`i8042_handle_data`): classify the
+    /// byte by port and flags with what this controller knows (MUX, the
+    /// last MUX port written, `NOTIMEOUT`). `None` when no byte was taken.
+    #[inline]
+    pub fn on_irq(&mut self, irq: Irq) -> Option<Byte> {
+        let data = irq.data?;
         let b = classify(
-            status,
+            irq.status,
             data,
-            self.mux_present,
+            self.det.mux.is_some(),
             self.cfg.quirks.contains(Quirks::NOTIMEOUT),
             self.last_mux_port,
         );
@@ -454,59 +523,63 @@ impl<M: Mmio> Controller<M> {
         Some(b)
     }
 
+    /// The data path in one call, for a caller that polls rather than
+    /// splitting the interrupt read from its application: take one byte if
+    /// the controller has one (one status read, and if `OBF` one data
+    /// read; never waits). The caller delivers the byte to the PS/2 layer
+    /// of `byte.port`.
+    #[inline]
+    pub fn poll(&mut self) -> Option<Byte> {
+        let status = self.read_status();
+        let data = has_data(status).then(|| self.read_data());
+        self.on_irq(Irq { status, data })
+    }
+
     // --- waits ---------------------------------------------------------------------
 
     /// `i8042_wait_write`: `IBF` clear.
-    async fn wait_write<H: Hal>(&self, hal: &H) -> Result<()> {
-        let t = &self.cfg.timeouts;
-        wait_bit(
+    async fn wait_write<H: Sleep + Diag>(&self, hal: &H) -> Result<()> {
+        let to = self.cfg.timeouts.ctl;
+        let st = self.cfg.status();
+        wait::bit(
             hal,
+            Wait::InputBufferEmpty,
             &self.regs,
-            self.cfg.cmd(),
+            st,
             Status::IBF,
             false,
-            t.ctl,
-            t.ctl_poll,
+            to,
         )
-        .await
-        .map(|_| ())
-        .map_err(|e| Error::from_wait(Wait::InputBufferEmpty, e))
+        .await?;
+        Ok(())
     }
 
     /// `i8042_wait_read`: `OBF` set. Returns the status that satisfied it.
-    async fn wait_read<H: Hal>(&self, hal: &H, cmd: Cmd) -> Result<Status> {
-        let t = &self.cfg.timeouts;
-        wait_bit(
-            hal,
-            &self.regs,
-            self.cfg.cmd(),
-            Status::OBF,
-            true,
-            t.ctl,
-            t.ctl_poll,
-        )
-        .await
-        .map_err(|e| Error::from_wait(Wait::OutputBufferFull { cmd }, e))
+    async fn wait_read<H: Sleep + Diag>(&self, hal: &H, cmd: Cmd) -> Result<Status> {
+        let to = self.cfg.timeouts.ctl;
+        let what = Wait::OutputBufferFull { cmd };
+        let st = self.cfg.status();
+        Ok(wait::bit(hal, what, &self.regs, st, Status::OBF, true, to).await?)
     }
 
     // --- control path --------------------------------------------------------------
 
     /// `i8042_flush`: discard whatever waits in the output buffer. Returns
-    /// how many bytes went; [`Error::NoController`] after
-    /// `I8042_BUFFER_SIZE` with `OBF` still set, [`Error::ControllerGone`]
+    /// how many bytes went; [`Fault::NoController`] after
+    /// [`Retries::flush_bytes`] with `OBF` still set, [`Error::Gone`]
     /// when the status reads all ones.
-    pub async fn flush<H: Hal>(&self, hal: &H) -> Result<usize> {
+    pub async fn flush<H: Sleep + Diag>(&self, hal: &H) -> Result<usize> {
         let mut count = 0;
         loop {
             let status = self.read_status();
             if status.is_all_ones() {
-                return Err(Error::ControllerGone);
+                return Err(Error::Gone);
             }
             if !status.is_set(Status::OBF) {
                 return Ok(count);
             }
-            if count >= I8042_BUFFER_SIZE {
-                return Err(Error::NoController);
+            if count >= self.cfg.retries.flush_bytes {
+                return Err(Fault::NoController.into());
             }
             count += 1;
             hal.sleep(self.cfg.timeouts.flush_delay).await;
@@ -514,7 +587,7 @@ impl<M: Mmio> Controller<M> {
             log!(
                 hal,
                 Debug,
-                "i8042: {data:#04x} <- i8042 (flush, {})",
+                "{data:#04x} <- i8042 (flush, {})",
                 if status.is_set(Status::AUXDATA) {
                     "aux"
                 } else {
@@ -527,8 +600,13 @@ impl<M: Mmio> Controller<M> {
     /// `__i8042_command`: write the opcode, send `cmd.params()` bytes from
     /// `param`, read `cmd.results()` bytes back into `param`. `AUX_LOOP`
     /// is refused under `NOLOOP` and fails when the byte comes back
-    /// without `AUXDATA` ([`Error::AuxLoop`]).
-    pub async fn command<H: Hal>(&self, hal: &H, cmd: Cmd, param: &mut [u8]) -> Result<()> {
+    /// without `AUXDATA` ([`Fault::AuxLoop`]).
+    pub async fn command<H: Sleep + Diag>(
+        &self,
+        hal: &H,
+        cmd: Cmd,
+        param: &mut [u8],
+    ) -> Result<()> {
         let need = cmd.params().max(cmd.results());
         if param.len() < need {
             return Err(Invalid::BufferTooSmall {
@@ -538,37 +616,32 @@ impl<M: Mmio> Controller<M> {
             .into());
         }
         if self.cfg.quirks.contains(Quirks::NOLOOP) && cmd == Cmd::AUX_LOOP {
-            return Err(Error::AuxLoop);
+            return Err(Fault::AuxLoop.into());
         }
         self.wait_write(hal).await?;
-        log!(
-            hal,
-            Debug,
-            "i8042: {:#04x} -> i8042 (command)",
-            cmd.opcode()
-        );
+        log!(hal, Debug, "{cmd} -> i8042 (command)");
         self.write_command(cmd.opcode());
         for &p in &param[..cmd.params()] {
             self.wait_write(hal).await?;
-            log!(hal, Debug, "i8042: {p:#04x} -> i8042 (parameter)");
+            log!(hal, Debug, "{p:#04x} -> i8042 (parameter)");
             self.write_data(p);
         }
         for r in &mut param[..cmd.results()] {
             let status = self.wait_read(hal, cmd).await?;
             if cmd == Cmd::AUX_LOOP && !status.is_set(Status::AUXDATA) {
-                log!(hal, Debug, "i8042:      -- i8042 (auxerr)");
-                return Err(Error::AuxLoop);
+                log!(hal, Debug, "     -- i8042 (auxerr)");
+                return Err(Fault::AuxLoop.into());
             }
             *r = self.read_data();
-            log!(hal, Debug, "i8042: {:#04x} <- i8042 (return)", *r);
+            log!(hal, Debug, "{:#04x} <- i8042 (return)", *r);
         }
         Ok(())
     }
 
     /// `i8042_kbd_write`: a byte to the keyboard.
-    pub async fn kbd_write<H: Hal>(&self, hal: &H, byte: u8) -> Result<()> {
+    pub async fn kbd_write<H: Sleep + Diag>(&self, hal: &H, byte: u8) -> Result<()> {
         self.wait_write(hal).await?;
-        log!(hal, Debug, "i8042: {byte:#04x} -> i8042 (kbd-data)");
+        log!(hal, Debug, "{byte:#04x} -> i8042 (kbd-data)");
         self.write_data(byte);
         Ok(())
     }
@@ -576,9 +649,14 @@ impl<M: Mmio> Controller<M> {
     /// `i8042_aux_write`: a byte to the mouse, through `AUX_SEND` on a
     /// legacy controller or `MUX_SEND + port` on a multiplexing one
     /// (`port` is ignored without a MUX).
-    pub async fn aux_write<H: Hal>(&mut self, hal: &H, port: Option<u8>, byte: u8) -> Result<()> {
+    pub async fn aux_write<H: Sleep + Diag>(
+        &mut self,
+        hal: &H,
+        port: Option<u8>,
+        byte: u8,
+    ) -> Result<()> {
         let mut p = [byte];
-        let cmd = match (self.mux_present, port) {
+        let cmd = match (self.det.mux.is_some(), port) {
             (true, Some(n)) => {
                 if n >= I8042_NUM_MUX_PORTS {
                     return Err(Invalid::MuxPort(n).into());
@@ -593,29 +671,29 @@ impl<M: Mmio> Controller<M> {
 
     /// `i8042_controller_check`: flush; a buffer that never empties means
     /// no controller (`-ENODEV`).
-    pub async fn controller_check<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn controller_check<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         match self.flush(hal).await {
             Ok(_) => {
-                self.present = true;
+                self.det.present = true;
                 Ok(())
             }
             Err(e) => {
-                log!(hal, Info, "i8042: No controller found");
+                log!(hal, Info, "No controller found");
                 Err(e)
             }
         }
     }
 
     /// `i8042_controller_selftest`: `CTL_TEST` until it answers `0x55`,
-    /// up to [`SELFTEST_RETRIES`] retries 50 ms apart. A controller that
+    /// up to [`Retries::selftest`] retries 50 ms apart. A controller that
     /// never answers is an error (`-ENODEV`); one that keeps answering
     /// wrong is [`Selftest::GaveUp`] (what Linux does on x86).
-    pub async fn controller_selftest<H: Hal>(&self, hal: &H) -> Result<Selftest> {
+    pub async fn controller_selftest<H: Sleep + Diag>(&self, hal: &H) -> Result<Selftest> {
         let mut param = [0u8];
         let mut i = 0;
         loop {
             if let Err(e) = self.command(hal, Cmd::CTL_TEST, &mut param).await {
-                log!(hal, Error, "i8042: i8042 controller selftest timeout");
+                log!(hal, Error, "i8042 controller selftest timeout");
                 return Err(e);
             }
             if param[0] == I8042_RET_CTL_TEST {
@@ -624,16 +702,16 @@ impl<M: Mmio> Controller<M> {
             log!(
                 hal,
                 Debug,
-                "i8042: i8042 controller selftest: {:#x} != {:#x}",
+                "i8042 controller selftest: {:#x} != {:#x}",
                 param[0],
                 I8042_RET_CTL_TEST
             );
             hal.sleep(self.cfg.timeouts.selftest_retry).await;
-            if i >= SELFTEST_RETRIES {
+            if i >= self.cfg.retries.selftest {
                 log!(
                     hal,
                     Info,
-                    "i8042: giving up on controller selftest, continuing anyway..."
+                    "giving up on controller selftest, continuing anyway..."
                 );
                 return Ok(Selftest::GaveUp { last: param[0] });
             }
@@ -641,16 +719,17 @@ impl<M: Mmio> Controller<M> {
         }
     }
 
-    /// `i8042_controller_init`: read a stable CTR, disable the keyboard
-    /// interface and its interrupt, handle the keylock, decide on
-    /// translation, write CTR back, flush. Returns the CTR written.
-    pub async fn controller_init<H: Hal>(&mut self, hal: &H) -> Result<Ctr> {
+    /// `i8042_controller_init`: read a stable CTR (at most
+    /// [`Retries::ctr_reads`] reads), disable the keyboard interface and
+    /// its interrupt, handle the keylock, decide on translation, write CTR
+    /// back, flush. Returns the CTR written.
+    pub async fn controller_init<H: Sleep + Diag>(&mut self, hal: &H) -> Result<Ctr> {
         let mut ctr = [0u8; 2];
         let mut n = 0u32;
         loop {
-            if n >= CTR_READ_ATTEMPTS {
-                log!(hal, Error, "i8042: Unable to get stable CTR read");
-                return Err(Error::UnstableCtr);
+            if n >= self.cfg.retries.ctr_reads {
+                log!(hal, Error, "Unable to get stable CTR read");
+                return Err(Fault::UnstableCtr.into());
             }
             if n != 0 {
                 hal.sleep(self.cfg.timeouts.ctr_reread_delay).await;
@@ -660,7 +739,7 @@ impl<M: Mmio> Controller<M> {
                 .command(hal, Cmd::CTL_RCTR, &mut ctr[slot..=slot])
                 .await
             {
-                log!(hal, Error, "i8042: Can't read CTR while initializing i8042");
+                log!(hal, Error, "Can't read CTR while initializing i8042");
                 return Err(e);
             }
             n += 1;
@@ -676,70 +755,67 @@ impl<M: Mmio> Controller<M> {
             if self.cfg.quirks.contains(Quirks::UNLOCK) {
                 c = c.with(Ctr::IGNKEYLOCK, 1);
             } else {
-                log!(hal, Warn, "i8042: Warning: Keylock active");
+                log!(hal, Warn, "Warning: Keylock active");
             }
         }
 
         // "If the chip is configured into nontranslated mode by the BIOS,
         // don't bother enabling translating and be happy."
-        if !c.is_set(Ctr::XLATE) {
-            self.direct = true;
-        }
-        if self.direct {
+        self.det.bios_direct = !c.is_set(Ctr::XLATE);
+        if self.is_direct() {
             c = c.without(Ctr::XLATE);
         }
 
         self.ctr = c;
         let mut p = [c.0];
         if let Err(e) = self.command(hal, Cmd::CTL_WCTR, &mut p).await {
-            log!(
-                hal,
-                Error,
-                "i8042: Can't write CTR while initializing i8042"
-            );
+            log!(hal, Error, "Can't write CTR while initializing i8042");
             return Err(e);
         }
         // Flush whatever accumulated while the keyboard port was disabled.
-        let _ = self.flush(hal).await;
+        // linux: i8042_controller_init() ignores i8042_flush()'s result.
+        ignore(hal, Step::Flush, self.flush(hal).await);
         Ok(c)
     }
 
     /// Write the CTR shadow (`i8042_command(&i8042_ctr, I8042_CMD_CTL_WCTR)`).
-    async fn write_ctr<H: Hal>(&self, hal: &H) -> Result<()> {
+    async fn write_ctr<H: Sleep + Diag>(&self, hal: &H) -> Result<()> {
         let mut p = [self.ctr.0];
         self.command(hal, Cmd::CTL_WCTR, &mut p).await
     }
 
     /// `i8042_toggle_aux`: enable or disable the AUX interface by command
-    /// and wait for `CTR.AUXDIS` to agree.
-    pub async fn toggle_aux<H: Hal>(&self, hal: &H, on: bool) -> Result<()> {
+    /// and wait for `CTR.AUXDIS` to agree (within [`Timeouts::aux_toggle`]).
+    pub async fn toggle_aux<H: Sleep + Diag>(&self, hal: &H, on: bool) -> Result<()> {
         let mut param = [0u8];
-        self.command(
-            hal,
-            if on {
-                Cmd::AUX_ENABLE
-            } else {
-                Cmd::AUX_DISABLE
-            },
-            &mut param,
-        )
-        .await?;
-        let t = self.cfg.timeouts;
+        let cmd = if on {
+            Cmd::AUX_ENABLE
+        } else {
+            Cmd::AUX_DISABLE
+        };
+        self.command(hal, cmd, &mut param).await?;
         // "some chips need some time to set the I8042_CTR_AUXDIS bit":
-        // 100 × (udelay(50), read CTR, compare).
-        let deadline = hal.now() + t.aux_toggle;
+        // 100 × (udelay(50), read CTR, compare). Each look is itself an
+        // awaited controller command, which `wait::until`'s sync probe
+        // cannot run, so the loop is written out under the same `Bound`.
+        let t = self.cfg.timeouts.aux_toggle;
+        let start = hal.now();
+        let deadline = t.deadline(start);
         loop {
-            hal.sleep(t.aux_toggle_poll).await;
+            hal.sleep(t.poll).await;
             let mut p = [0u8];
             self.command(hal, Cmd::CTL_RCTR, &mut p).await?;
             if Ctr(p[0]).is_set(Ctr::AUXDIS) != on {
                 return Ok(());
             }
             if hal.now() >= deadline {
-                return Err(Error::timed_out(
-                    Wait::AuxToggle,
-                    hw::Timeout::new(t.aux_toggle),
-                ));
+                return Err(Error::Timeout {
+                    waiting_for: Wait::AuxToggle,
+                    timeout: hw::Timeout {
+                        after: t.limit,
+                        last: Some(u64::from(p[0])),
+                    },
+                });
             }
         }
     }
@@ -752,8 +828,9 @@ impl<M: Mmio> Controller<M> {
     /// it, and see it arrive on the AUX interface within 250 ms (Linux
     /// waits for the IRQ; here the byte is polled). The interface is
     /// disabled again at the end. `Err` means no AUX port.
-    pub async fn check_aux<H: Hal>(&mut self, hal: &H) -> Result<AuxCheck> {
-        let _ = self.flush(hal).await;
+    pub async fn check_aux<H: Sleep + Diag>(&mut self, hal: &H) -> Result<AuxCheck> {
+        // linux: i8042_check_aux() ignores i8042_flush()'s result.
+        ignore(hal, Step::Flush, self.flush(hal).await);
         let mut r = AuxCheck {
             loop_ok: false,
             loop_broken: false,
@@ -771,7 +848,7 @@ impl<M: Mmio> Controller<M> {
             self.command(hal, Cmd::AUX_TEST, &mut p).await?;
             r.aux_test = Some(p[0]);
             if p[0] != 0 && p[0] != 0xfa && p[0] != 0xff {
-                return Err(Error::NoDevice { got: [p[0], 0] });
+                return Err(Fault::NoDevice { got: [p[0], 0] }.into());
             }
             if lp.is_ok() {
                 r.loop_broken = true;
@@ -785,12 +862,12 @@ impl<M: Mmio> Controller<M> {
             log!(
                 hal,
                 Warn,
-                "i8042: Failed to disable AUX port, but continuing anyway... Is this a SiS?"
+                "Failed to disable AUX port, but continuing anyway... Is this a SiS?"
             );
             log!(
                 hal,
                 Warn,
-                "i8042: If AUX port is really absent please use the 'i8042.noaux' option"
+                "If AUX port is really absent please use the 'i8042.noaux' option"
             );
             r.disable_failed = true;
         }
@@ -800,9 +877,10 @@ impl<M: Mmio> Controller<M> {
             log!(
                 hal,
                 Warn,
-                "i8042: Attempting to reset device connected to KBD port"
+                "Attempting to reset device connected to KBD port"
             );
-            let _ = self.kbd_write(hal, 0xff).await;
+            // linux: i8042_check_aux() ignores i8042_kbd_write()'s result.
+            ignore(hal, Step::KbdReset, self.kbd_write(hal, 0xff).await);
         }
 
         let result = if self.cfg.quirks.contains(Quirks::NOLOOP) || r.loop_broken {
@@ -820,20 +898,24 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// The polled form of the AUX IRQ delivery test inside `i8042_check_aux`.
-    async fn aux_irq_test<H: Hal>(&mut self, hal: &H, r: &mut AuxCheck) -> Result<()> {
+    async fn aux_irq_test<H: Sleep + Diag>(&mut self, hal: &H, r: &mut AuxCheck) -> Result<()> {
         self.enable_aux_port(hal).await?;
         let mut param = [0xa5];
         self.command(hal, Cmd::AUX_LOOP.with_results(0), &mut param)
             .await?;
-        let t = self.cfg.timeouts;
-        let got = wait_for(hal, t.aux_irq_test, t.ctl_poll, || {
-            let status = self.read_status();
-            if !status.is_set(Status::OBF) {
-                return None;
-            }
-            let data = self.read_data();
-            Some(status.is_set(Status::AUXDATA) && data == 0xa5)
-        })
+        let got = wait::until(
+            hal,
+            Wait::AuxIrqTest,
+            self.cfg.timeouts.aux_irq_test,
+            || {
+                let status = self.read_status();
+                if !status.is_set(Status::OBF) {
+                    return None;
+                }
+                let data = self.read_data();
+                Some(status.is_set(Status::AUXDATA) && data == 0xa5)
+            },
+        )
         .await;
         if got == Ok(true) {
             r.irq_test = Some(true);
@@ -841,13 +923,14 @@ impl<M: Mmio> Controller<M> {
         }
         // "AUX IRQ was never delivered so we need to flush the
         // controller to get rid of the byte we put there"
-        log!(hal, Debug, "i8042:      -- i8042 (aux irq test timeout)");
+        log!(hal, Debug, "     -- i8042 (aux irq test timeout)");
         r.irq_test = Some(false);
-        let _ = self.flush(hal).await;
-        Err(Error::timed_out(
-            Wait::AuxIrqTest,
-            hw::Timeout::new(t.aux_irq_test),
-        ))
+        // linux: i8042_check_aux() ignores i8042_flush()'s result.
+        ignore(hal, Step::Flush, self.flush(hal).await);
+        Err(Error::Timeout {
+            waiting_for: Wait::AuxIrqTest,
+            timeout: hw::Timeout::new(self.cfg.timeouts.aux_irq_test.limit),
+        })
     }
 
     /// `i8042_set_mux_mode`: the three-byte loopback handshake that puts
@@ -855,74 +938,70 @@ impl<M: Mmio> Controller<M> {
     /// 0xa4`) or legacy (`0xf0 0xf6 0xa5`) mode. Returns the version byte
     /// the third loopback answers with. `Err` means no MUX (including the
     /// `0xac` "USB Legacy emulation interference" answer).
-    pub async fn set_mux_mode<H: Hal>(&mut self, hal: &H, multiplex: bool) -> Result<u8> {
-        let _ = self.flush(hal).await;
+    pub async fn set_mux_mode<H: Sleep + Diag>(&mut self, hal: &H, multiplex: bool) -> Result<u8> {
+        // linux: i8042_set_mux_mode() ignores i8042_flush()'s result.
+        ignore(hal, Step::Flush, self.flush(hal).await);
         let mut p = [0xf0];
         self.command(hal, Cmd::AUX_LOOP, &mut p).await?;
         if p[0] != 0xf0 {
-            return Err(Error::NoDevice { got: [p[0], 0] });
+            return Err(Fault::NoDevice { got: [p[0], 0] }.into());
         }
         let val = if multiplex { 0x56 } else { 0xf6 };
         p = [val];
         self.command(hal, Cmd::AUX_LOOP, &mut p).await?;
         if p[0] != val {
-            return Err(Error::NoDevice { got: [p[0], 0] });
+            return Err(Fault::NoDevice { got: [p[0], 0] }.into());
         }
         let val = if multiplex { 0xa4 } else { 0xa5 };
         p = [val];
         self.command(hal, Cmd::AUX_LOOP, &mut p).await?;
         if p[0] == val || p[0] == 0xac {
-            return Err(Error::NoDevice { got: [p[0], 0] });
+            return Err(Fault::NoDevice { got: [p[0], 0] }.into());
         }
         Ok(p[0])
     }
 
     /// `i8042_check_mux`: detect a MUX, then disable all its ports by
     /// disabling AUX. `Ok(Some(version))` when found, `Ok(None)` when not.
-    pub async fn check_mux<H: Hal>(&mut self, hal: &H) -> Result<Option<u8>> {
+    pub async fn check_mux<H: Sleep + Diag>(&mut self, hal: &H) -> Result<Option<u8>> {
         let Ok(version) = self.set_mux_mode(hal, true).await else {
             return Ok(None);
         };
         log!(
             hal,
             Info,
-            "i8042: Detected active multiplexing controller, rev {}.{}",
+            "Detected active multiplexing controller, rev {}.{}",
             (version >> 4) & 0xf,
             version & 0xf
         );
         self.ctr = self.ctr.with(Ctr::AUXDIS, 1).without(Ctr::AUXINT);
         if let Err(e) = self.write_ctr(hal).await {
-            log!(
-                hal,
-                Error,
-                "i8042: Failed to disable AUX port, can't use MUX"
-            );
+            log!(hal, Error, "Failed to disable AUX port, can't use MUX");
             return Err(e);
         }
-        self.mux_present = true;
-        self.mux_version = version;
+        self.det.mux = Some(version);
         Ok(Some(version))
     }
 
     /// `i8042_enable_kbd_port`: clear `KBDDIS`, set `KBDINT`.
-    pub async fn enable_kbd_port<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn enable_kbd_port<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         let old = self.ctr;
         self.ctr = self.ctr.without(Ctr::KBDDIS).with(Ctr::KBDINT, 1);
         if let Err(e) = self.write_ctr(hal).await {
             self.ctr = old.with(Ctr::KBDDIS, 1).without(Ctr::KBDINT);
-            log!(hal, Error, "i8042: Failed to enable KBD port");
+            log!(hal, Error, "Failed to enable KBD port");
             return Err(e);
         }
         Ok(())
     }
 
     /// `i8042_enable_aux_port`: clear `AUXDIS`, set `AUXINT`.
-    pub async fn enable_aux_port<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn enable_aux_port<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         let old = self.ctr;
         self.ctr = self.ctr.without(Ctr::AUXDIS).with(Ctr::AUXINT, 1);
         if let Err(e) = self.write_ctr(hal).await {
             self.ctr = old.with(Ctr::AUXDIS, 1).without(Ctr::AUXINT);
-            log!(hal, Error, "i8042: Failed to enable AUX port");
+            log!(hal, Error, "Failed to enable AUX port");
             return Err(e);
         }
         Ok(())
@@ -930,31 +1009,35 @@ impl<M: Mmio> Controller<M> {
 
     /// `i8042_enable_mux_ports`: `MUX_PFX + n`, `AUX_ENABLE` for each of
     /// the four ports, then the AUX port.
-    pub async fn enable_mux_ports<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn enable_mux_ports<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         let mut param = [0u8];
         for i in 0..I8042_NUM_MUX_PORTS {
-            let _ = self.command(hal, Cmd::MUX_PFX.mux(i), &mut param).await;
-            let _ = self.command(hal, Cmd::AUX_ENABLE, &mut param).await;
+            // linux: i8042_enable_mux_ports() ignores both commands' results.
+            let r = self.command(hal, Cmd::MUX_PFX.mux(i), &mut param).await;
+            ignore(hal, Step::MuxPortEnable, r);
+            let r = self.command(hal, Cmd::AUX_ENABLE, &mut param).await;
+            ignore(hal, Step::MuxPortEnable, r);
         }
         self.enable_aux_port(hal).await
     }
 
     /// `i8042_port_close` for the keyboard: set `KBDDIS`, clear `KBDINT`.
-    pub async fn disable_kbd_port<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn disable_kbd_port<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         self.ctr = self.ctr.with(Ctr::KBDDIS, 1).without(Ctr::KBDINT);
         self.write_ctr(hal).await
     }
 
     /// `i8042_port_close` for AUX: set `AUXDIS`, clear `AUXINT`.
-    pub async fn disable_aux_port<H: Hal>(&mut self, hal: &H) -> Result<()> {
+    pub async fn disable_aux_port<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
         self.ctr = self.ctr.with(Ctr::AUXDIS, 1).without(Ctr::AUXINT);
         self.write_ctr(hal).await
     }
 
     /// `i8042_controller_reset`: flush, disable both interfaces, leave MUX
     /// mode, self-test if the reset mode wants it, restore the BIOS's CTR.
-    pub async fn controller_reset<H: Hal>(&mut self, hal: &H, s2r_wants_reset: bool) {
-        let _ = self.flush(hal).await;
+    pub async fn controller_reset<H: Sleep + Diag>(&mut self, hal: &H, s2r_wants_reset: bool) {
+        // linux: i8042_controller_reset() ignores i8042_flush()'s result.
+        ignore(hal, Step::Flush, self.flush(hal).await);
         self.ctr = self
             .ctr
             .with(Ctr::KBDDIS, 1)
@@ -962,17 +1045,20 @@ impl<M: Mmio> Controller<M> {
             .without(Ctr::KBDINT)
             .without(Ctr::AUXINT);
         if self.write_ctr(hal).await.is_err() {
-            log!(hal, Warn, "i8042: Can't write CTR while resetting");
+            log!(hal, Warn, "Can't write CTR while resetting");
         }
-        if self.mux_present {
-            let _ = self.set_mux_mode(hal, false).await;
+        if self.det.mux.is_some() {
+            // linux: i8042_controller_reset() ignores i8042_set_mux_mode()'s result.
+            let r = self.set_mux_mode(hal, false).await;
+            ignore(hal, Step::MuxLegacy, r);
         }
         if self.cfg.reset_mode().wants_selftest(s2r_wants_reset) {
-            let _ = self.controller_selftest(hal).await;
+            // linux: i8042_controller_reset() ignores the self test's result.
+            ignore(hal, Step::Selftest, self.controller_selftest(hal).await);
         }
         let mut p = [self.initial_ctr.0];
         if self.command(hal, Cmd::CTL_WCTR, &mut p).await.is_err() {
-            log!(hal, Warn, "i8042: Can't restore CTR");
+            log!(hal, Warn, "Can't restore CTR");
         }
     }
 
@@ -982,7 +1068,7 @@ impl<M: Mmio> Controller<M> {
     /// (`i8042_setup_kbd`) unless `NOKBD`. An absent AUX port is not an
     /// error (`-ENODEV` is tolerated); a keyboard enable failure resets
     /// the controller and fails.
-    pub async fn probe<H: Hal>(&mut self, hal: &H) -> Result<Probe> {
+    pub async fn probe<H: Sleep + Diag>(&mut self, hal: &H) -> Result<Probe> {
         self.controller_check(hal).await?;
         let selftest = if self.cfg.reset_mode() == ResetMode::Always {
             Some(self.controller_selftest(hal).await?)
@@ -994,7 +1080,7 @@ impl<M: Mmio> Controller<M> {
         if !self.cfg.quirks.contains(Quirks::NOAUX) {
             match self.setup_aux(hal).await {
                 Ok(a) => aux = Some(a),
-                Err(e) if e.is_controller_failure() => {
+                Err(e) if is_controller_failure(&e) => {
                     self.controller_reset(hal, false).await;
                     return Err(e);
                 }
@@ -1019,7 +1105,7 @@ impl<M: Mmio> Controller<M> {
 
     /// `i8042_setup_aux`: `Ok(None)` legacy AUX enabled, `Ok(Some(v))` MUX
     /// ports enabled.
-    async fn setup_aux<H: Hal>(&mut self, hal: &H) -> Result<Option<u8>> {
+    async fn setup_aux<H: Sleep + Diag>(&mut self, hal: &H) -> Result<Option<u8>> {
         self.check_aux(hal).await?;
         let mux = if self.cfg.quirks.contains(Quirks::NOMUX) {
             None
@@ -1051,11 +1137,11 @@ pub struct KbdPort<'a, M: Mmio> {
     ctrl: &'a mut Controller<M>,
 }
 
-impl<M: Mmio, H: Hal> Ps2Port<H> for KbdPort<'_, M> {
+impl<M: Mmio, H: Sleep + Diag> Ps2Port<H> for KbdPort<'_, M> {
     fn write(&mut self, hal: &H, byte: u8) -> impl Future<Output = Result<()>> {
         self.ctrl.kbd_write(hal, byte)
     }
-    fn read(&mut self, _hal: &H) -> Option<RxByte> {
+    fn read(&mut self) -> Option<RxByte> {
         let b = self.ctrl.poll()?;
         (b.port == Port::Kbd).then(|| b.rx())
     }
@@ -1069,13 +1155,13 @@ pub struct AuxPort<'a, M: Mmio> {
     mux: Option<u8>,
 }
 
-impl<M: Mmio, H: Hal> Ps2Port<H> for AuxPort<'_, M> {
+impl<M: Mmio, H: Sleep + Diag> Ps2Port<H> for AuxPort<'_, M> {
     fn write(&mut self, hal: &H, byte: u8) -> impl Future<Output = Result<()>> {
         self.ctrl.aux_write(hal, self.mux, byte)
     }
-    fn read(&mut self, _hal: &H) -> Option<RxByte> {
+    fn read(&mut self) -> Option<RxByte> {
         let b = self.ctrl.poll()?;
-        let mine = match (b.port, self.mux, self.ctrl.mux_present) {
+        let mine = match (b.port, self.mux, self.ctrl.mux_present()) {
             (Port::Aux, _, false) | (Port::Mux(_), None, true) => true,
             (Port::Mux(p), Some(m), true) => p == m,
             _ => false,
@@ -1141,7 +1227,7 @@ mod tests {
         let b = classify(s, 0x12, true, false, None);
         assert!(b.flags.timeout);
         assert!(has_data(Status(0x01)) && !has_data(Status(0xff)) && !has_data(Status(0x14)));
-        assert_eq!(Timeouts::LINUX.ctl, Duration::from_millis(500));
+        assert_eq!(Timeouts::LINUX.ctl.limit, ms(500));
         assert_eq!(Config::LINUX.reset_mode(), ResetMode::OnS2ram);
         assert_eq!(
             port_disabled(Quirks::NOKBD, Port::Kbd),

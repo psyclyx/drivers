@@ -32,7 +32,7 @@ use hpet::regs::{self, Cfg, HPET_MMAP_SIZE, Id, TnCfg};
 use hpet::wire::Capabilities;
 use hw::Instant;
 use sim::regfile::DwordRegs;
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 /// Static block properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +148,7 @@ pub struct HpetModel {
     timers: Vec<TimerState>,
     stuck: bool,
     cfg_invalid_reads: u32,
-    gone: bool,
+    presence: Presence,
     stats: Stats,
 }
 
@@ -176,7 +176,7 @@ impl HpetModel {
             timers,
             stuck: false,
             cfg_invalid_reads: 0,
-            gone: false,
+            presence: Presence::new(HPET_MMAP_SIZE),
             stats: Stats::default(),
             cfg,
         };
@@ -224,7 +224,7 @@ impl HpetModel {
     }
     /// Leave the bus: every read answers all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
 
     /// The capabilities the block reports.
@@ -310,7 +310,7 @@ impl HpetModel {
 
     fn timer_mask(&self, n: usize) -> u64 {
         let t = &self.timers[n];
-        if self.cfg.count_size_64 && self.cfg.timer_64bit && t.cfg & 0x100 == 0 {
+        if self.cfg.count_size_64 && self.cfg.timer_64bit && t.cfg & T_32BIT == 0 {
             u64::MAX
         } else {
             u64::from(u32::MAX)
@@ -338,14 +338,14 @@ impl HpetModel {
                 }
                 let t = &mut self.timers[n];
                 t.fired += 1;
-                if t.cfg & 0x4 != 0 {
-                    if t.cfg & 0x2 != 0 {
+                if t.cfg & T_ENABLE != 0 {
+                    if t.cfg & T_LEVEL != 0 {
                         t.pending = true;
                     } else {
                         t.edge = true;
                     }
                 }
-                if t.cfg & 0x8 != 0 && (t.period & mask) != 0 {
+                if t.cfg & T_PERIODIC != 0 && (t.period & mask) != 0 {
                     t.cmp = (t.cmp.wrapping_add(t.period)) & mask;
                 } else {
                     break;
@@ -373,35 +373,35 @@ impl HpetModel {
 
     fn read_dword_inner(&mut self, offset: usize) -> u32 {
         match offset {
-            0x000 => self.capabilities().encode_id().raw(),
-            0x004 => self.cfg.period_fs,
-            0x010 => {
+            ID => self.capabilities().encode_id().raw(),
+            PERIOD => self.cfg.period_fs,
+            CFG => {
                 if self.cfg_invalid_reads > 0 {
                     self.cfg_invalid_reads -= 1;
                     return u32::MAX;
                 }
                 self.gcfg
             }
-            0x020 => self
+            STATUS => self
                 .timers
                 .iter()
                 .enumerate()
                 .fold(0u32, |s, (i, t)| s | (u32::from(t.pending) << i)),
-            0x0f0 => self.counter_at(self.now) as u32,
-            0x0f4 => (self.counter_at(self.now) >> 32) as u32,
-            0x100..=0x4ff => {
-                let n = (offset - 0x100) / 0x20;
+            COUNTER => self.counter_at(self.now) as u32,
+            COUNTER_HI => (self.counter_at(self.now) >> 32) as u32,
+            TIMERS..=TIMERS_END => {
+                let n = (offset - TIMERS) / TIMER_STRIDE;
                 if n >= self.timers.len() {
                     return 0;
                 }
                 let t = &self.timers[n];
-                match (offset - 0x100) % 0x20 {
-                    0x00 => t.cfg,
-                    0x04 => self.cfg.route_cap,
-                    0x08 => t.cmp as u32,
-                    0x0c => (t.cmp >> 32) as u32,
-                    0x10 => t.route as u32,
-                    0x14 => (t.route >> 32) as u32,
+                match (offset - TIMERS) % TIMER_STRIDE {
+                    T_CFG => t.cfg,
+                    T_ROUTE_CAP => self.cfg.route_cap,
+                    T_CMP => t.cmp as u32,
+                    T_CMP_HI => (t.cmp >> 32) as u32,
+                    T_ROUTE => t.route as u32,
+                    T_ROUTE_ADDR => (t.route >> 32) as u32,
                     _ => 0,
                 }
             }
@@ -411,7 +411,7 @@ impl HpetModel {
 
     fn write_dword_inner(&mut self, offset: usize, value: u32) {
         match offset {
-            0x010 => {
+            CFG => {
                 let was_running = self.running();
                 let now_running = value & 1 != 0;
                 if was_running && !now_running {
@@ -423,7 +423,7 @@ impl HpetModel {
                 }
                 self.gcfg = value & 3;
             }
-            0x020 => {
+            STATUS => {
                 self.stats.status_acks += 1;
                 for (i, t) in self.timers.iter_mut().enumerate() {
                     if value & (1 << i) != 0 {
@@ -431,12 +431,12 @@ impl HpetModel {
                     }
                 }
             }
-            0x0f0 | 0x0f4 => {
+            COUNTER | COUNTER_HI => {
                 if self.running() {
                     self.stats.counter_writes_running += 1;
                 }
                 let cur = self.counter_at(self.now);
-                let new = if offset == 0x0f0 {
+                let new = if offset == COUNTER {
                     (cur & !0xffff_ffff) | u64::from(value)
                 } else {
                     (cur & 0xffff_ffff) | (u64::from(value) << 32)
@@ -447,34 +447,34 @@ impl HpetModel {
                 }
                 self.last = self.base & self.width_mask();
             }
-            0x100..=0x4ff => {
-                let n = (offset - 0x100) / 0x20;
+            TIMERS..=TIMERS_END => {
+                let n = (offset - TIMERS) / TIMER_STRIDE;
                 if n >= self.timers.len() {
                     self.stats.bad_writes += 1;
                     return;
                 }
                 let caps = Self::cap_bits(&self.cfg);
-                match (offset - 0x100) % 0x20 {
-                    0x00 => {
+                match (offset - TIMERS) % TIMER_STRIDE {
+                    T_CFG => {
                         // QEMU HPET_TN_CFG_WRITE_MASK: LEVEL, ENABLE, PERIODIC,
                         // SETVAL, 32BIT, ROUTE, FSB; capability bits stay.
                         let mut writable = 0x7f4e;
                         if !self.cfg.fsb_cap {
-                            writable &= !0x4000;
+                            writable &= !T_FSB;
                         }
                         let t = &mut self.timers[n];
                         t.cfg = (value & writable) | caps;
                         if !self.cfg.timer_64bit {
-                            t.cfg &= !0x100;
+                            t.cfg &= !T_32BIT;
                         }
                     }
-                    0x08 | 0x0c => {
+                    T_CMP | T_CMP_HI => {
                         self.stats.comparator_writes += 1;
                         let mask = self.timer_mask(n);
                         let t = &mut self.timers[n];
-                        let periodic = t.cfg & 0x8 != 0;
-                        let setval = t.cfg & 0x40 != 0;
-                        let hi = offset & 0xc == 0xc;
+                        let periodic = t.cfg & T_PERIODIC != 0;
+                        let setval = t.cfg & T_SETVAL != 0;
+                        let hi = (offset - TIMERS) % TIMER_STRIDE == T_CMP_HI;
                         let merge = |old: u64, v: u32| {
                             if hi {
                                 (old & 0xffff_ffff) | (u64::from(v) << 32)
@@ -494,13 +494,13 @@ impl HpetModel {
                         if periodic {
                             t.period = merge(t.period, value) & (mask >> 1);
                         }
-                        t.cfg &= !0x40;
+                        t.cfg &= !T_SETVAL;
                     }
-                    0x10 => {
+                    T_ROUTE => {
                         let t = &mut self.timers[n];
                         t.route = (t.route & !0xffff_ffff) | u64::from(value);
                     }
-                    0x14 => {
+                    T_ROUTE_ADDR => {
                         let t = &mut self.timers[n];
                         t.route = (t.route & 0xffff_ffff) | (u64::from(value) << 32);
                     }
@@ -523,20 +523,30 @@ impl DwordRegs for HpetModel {
 
 impl Device for HpetModel {
     fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone || offset + width.bytes() > HPET_MMAP_SIZE {
-            return width.mask();
+        // The counter and the comparators are functions of time: bring
+        // them to the access's instant.
+        self.advance(cx.now());
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         self.read_dwords(cx, offset, width)
     }
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone || offset + width.bytes() > HPET_MMAP_SIZE {
+        self.advance(cx.now());
+        if !self.presence.accepts(offset, width) {
             return;
         }
         if width != Width::W32 {
             self.stats.bad_width += 1;
         }
         self.write_dwords(cx, offset, width, value);
+        // A new comparator or a counter start may bring the next match forward.
+        if let Some(t) = self.next_match() {
+            cx.wake_at(t);
+        }
     }
+    /// Ticked only at the next comparator match, which is what raises an
+    /// interrupt between accesses.
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
         let now = cx.now();
         // An edge pulse stays visible until the next scheduled match.
@@ -547,26 +557,21 @@ impl Device for HpetModel {
         }
         self.advance(now);
         self.match_due = self.next_match();
-        // `Sim` hands the model the time only through `tick`, so ask for
-        // one at every whole microsecond as well as at the next match: a
-        // register access after `Sim::advance` by whole microseconds then
-        // sees (and starts or stops the counter at) the exact time.
-        let boundary = Instant::from_nanos((now.as_nanos() / TRACK_NS + 1) * TRACK_NS);
-        Some(self.match_due.map_or(boundary, |n| n.min(boundary)))
+        self.match_due
     }
     fn irq_asserted(&self) -> bool {
         self.timers
             .iter()
-            .any(|t| t.cfg & 0x4 != 0 && (t.pending || t.edge))
+            .any(|t| t.cfg & T_ENABLE != 0 && (t.pending || t.edge))
     }
     fn asserted_vectors(&self) -> Vec<u16> {
         let mut v: Vec<u16> = self
             .timers
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.cfg & 0x4 != 0 && (t.pending || t.edge))
+            .filter(|(_, t)| t.cfg & T_ENABLE != 0 && (t.pending || t.edge))
             .map(|(i, t)| {
-                if t.cfg & 0x4000 != 0 {
+                if t.cfg & T_FSB != 0 {
                     (t.route & 0xff) as u16
                 } else if self.legacy_routing() && i < 2 {
                     if i == 0 { 2 } else { 8 }
@@ -586,5 +591,26 @@ pub const QEMU_ID: Id = Id(0x8086_a201);
 /// `Cfg` with only `ENABLE`, for tests.
 pub const CFG_ENABLE: Cfg = Cfg(1);
 
-/// How often the model asks to be ticked while its counter runs, in ns.
-const TRACK_NS: u64 = 1_000;
+// The driver's register map, as offsets a `match` can name.
+const ID: usize = regs::HPET_ID.offset;
+const PERIOD: usize = regs::HPET_PERIOD.offset;
+const CFG: usize = regs::HPET_CFG.offset;
+const STATUS: usize = regs::HPET_STATUS.offset;
+const COUNTER: usize = regs::HPET_COUNTER.offset;
+const COUNTER_HI: usize = regs::HPET_COUNTER_HI.offset;
+const TIMERS: usize = regs::timer_base(0);
+const TIMER_STRIDE: usize = regs::timer_base(1) - TIMERS;
+const TIMERS_END: usize = regs::timer_base(31) + TIMER_STRIDE - 1;
+const T_CFG: usize = regs::hpet_tn_cfg(0).offset - TIMERS;
+const T_ROUTE_CAP: usize = regs::hpet_tn_route_cap(0).offset - TIMERS;
+const T_CMP: usize = regs::hpet_tn_cmp(0).offset - TIMERS;
+const T_CMP_HI: usize = regs::hpet_tn_cmp_hi(0).offset - TIMERS;
+const T_ROUTE: usize = regs::hpet_tn_route(0).offset - TIMERS;
+const T_ROUTE_ADDR: usize = regs::hpet_tn_route_addr(0).offset - TIMERS;
+// And its `Tn_CFG` bits.
+const T_LEVEL: u32 = 1 << TnCfg::LEVEL.shift;
+const T_ENABLE: u32 = 1 << TnCfg::ENABLE.shift;
+const T_PERIODIC: u32 = 1 << TnCfg::PERIODIC.shift;
+const T_SETVAL: u32 = 1 << TnCfg::SETVAL.shift;
+const T_32BIT: u32 = 1 << TnCfg::BIT32.shift;
+const T_FSB: u32 = 1 << TnCfg::FSB.shift;

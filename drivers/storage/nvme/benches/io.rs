@@ -21,10 +21,11 @@ use nvme::wire::{Cqe, Status};
 
 /// 0x1000 bytes of control registers + 8 KiB of doorbells.
 type BenchHal = NopHal<ArrayMmio<3072>, HostDma<Vec<u8>>>;
+type Pair = IoQueuePair<ArrayMmio<3072>, HostDma<Vec<u8>>>;
 
 const DEPTH: u32 = 1024;
 
-fn pair() -> IoQueuePair<BenchHal> {
+fn pair() -> Pair {
     let geo = QueueGeometry {
         dstrd: 0,
         sqe_shift: 6,
@@ -37,7 +38,7 @@ fn pair() -> IoQueuePair<BenchHal> {
 
 /// The probe `scripts`/a reader inspects with `--emit asm`: one submit.
 #[inline(never)]
-pub fn probe_submit(pair: &mut IoQueuePair<BenchHal>, hal: &BenchHal, cmd: &nvme::Sqe) -> bool {
+pub fn probe_submit(pair: &mut Pair, hal: &BenchHal, cmd: &nvme::Sqe) -> bool {
     pair.submit(hal, cmd).is_ok()
 }
 
@@ -50,7 +51,7 @@ struct FakeDevice {
 
 impl FakeDevice {
     #[inline(always)]
-    fn complete(&mut self, pair: &mut IoQueuePair<BenchHal>, cid: u16) {
+    fn complete(&mut self, pair: &mut Pair, cid: u16) {
         self.sq_head = (self.sq_head + 1) % DEPTH as u16;
         let cqe = Cqe::new(cid, 1, self.sq_head, Status::SUCCESS, self.phase, 0);
         pair.cq_mut().buffer_mut().bytes_mut()

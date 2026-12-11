@@ -15,7 +15,7 @@ use core::time::Duration;
 
 use arm_timer::{ArchTimer, Cntkctl, Config, Ctl, Error, Invalid, SysReg, Timer};
 use hw::hal::block_on;
-use hw::wait::wait_for;
+use hw::wait::{self, Bound};
 
 use crate::ctx::Ctx;
 use crate::runner::Result;
@@ -166,13 +166,11 @@ pub fn oneshot(ctx: &mut Ctx) -> Result {
         cval == c0 + timer.ticks_for_ns(1_000_000) || cval > c0,
         "CVAL {cval} vs counter {c0}"
     );
+    let bound = Bound::new(Duration::from_millis(100), Duration::from_micros(10));
     let fired = block_on(
-        wait_for(
-            hal,
-            Duration::from_millis(100),
-            Duration::from_micros(10),
-            || timer.is_pending().then_some(()),
-        ),
+        wait::until(hal, TimerPending, bound, || {
+            timer.is_pending().then_some(())
+        }),
         || {},
     );
     let elapsed = hal.now() - t0;
@@ -191,7 +189,7 @@ pub fn oneshot(ctx: &mut Ctx) -> Result {
         "fired early: {elapsed:?}"
     );
     ensure!(timer.counter() >= cval, "ISTATUS before CVAL");
-    ensure!(timer.handle_irq(), "handler did not claim it");
+    ensure!(timer.take_irq(), "handler did not claim it");
     ensure!(
         El1Timer.ctl(Timer::Virt).is_set(Ctl::IMASK),
         "handler did not mask"
@@ -213,4 +211,14 @@ pub fn oneshot(ctx: &mut Ctx) -> Result {
         "event stream left on"
     );
     Ok(())
+}
+
+/// What the scenario waits for (the driver itself never waits).
+#[derive(Clone, Copy)]
+struct TimerPending;
+impl hw::Label for TimerPending {
+    const DEVICE: &'static str = arm_timer::DEVICE;
+    fn name(&self) -> &'static str {
+        "TimerPending"
+    }
 }

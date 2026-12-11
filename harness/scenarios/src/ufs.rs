@@ -9,17 +9,18 @@
 //! `ufs_mcq_roundtrip` uses two MCQ hardware queues on one with `mcq=on`.
 
 use core::fmt;
-use core::time::Duration;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::PciId;
-use hw::wait::wait_for;
-use hw::{DmaBuffer, hal::block_on};
+use hw::time::{s, us};
+use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
 use scsi::{Command, Inquiry, ReadCapacity10, Sense, SenseKey};
 use ufs::ctrl::{Config, Controller, McqQueues};
 use ufs::quirks::QEMU_UFS;
 use ufs::regs::Cap;
-use ufs::{Completion, HwQueue, Outcome, Queue, Quirks, Segment, Tag, TaskList, TransferList};
+use ufs::{
+    Completion, DevCmdSlot, HwQueue, Outcome, Queue, Quirks, Segment, Tag, TaskList, TransferList,
+    utmrl_bytes,
+};
 
 use crate::bus::bar0;
 use crate::bus::{Function, FunctionConfig};
@@ -34,10 +35,31 @@ const PRDT: u16 = 8;
 const LBA0: u32 = 64;
 /// Bytes written and read back: two 4 KiB blocks, one PRDT entry each.
 const XFER_BYTES: usize = 8192;
-const IO_WAIT: Duration = Duration::from_secs(5);
-const IO_POLL: Duration = Duration::from_micros(20);
+/// How long to wait for a SCSI completion.
+const IO_WAIT: Bound = Bound::new(s(5), us(20));
 /// Tags per MCQ hardware queue.
 const DEPTH: u8 = 16;
+
+/// The wait label for a SCSI completion (the driver's data path never
+/// waits; this scenario does).
+#[derive(Debug, Clone, Copy)]
+struct ScsiCompletion;
+impl hw::Label for ScsiCompletion {
+    const DEVICE: &'static str = ufs::DEVICE;
+    fn name(&self) -> &'static str {
+        "ScsiCompletion"
+    }
+}
+impl fmt::Display for ScsiCompletion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a SCSI completion")
+    }
+}
+
+type List = TransferList<VolatileMmio, CoherentDma>;
+type Hwq = HwQueue<VolatileMmio, CoherentDma>;
+type Tasks = TaskList<VolatileMmio, CoherentDma>;
+type Dev = DevCmdSlot<CoherentDma>;
 
 fn err(e: impl fmt::Display) -> Failure {
     Failure::new(false, format_args!("{e}"))
@@ -71,7 +93,7 @@ fn find(ctx: &Ctx, mcq: bool) -> Option<Function> {
 }
 
 /// Something requests can be issued on and completions taken from.
-trait Io: Queue<QemuHal> {
+trait Io: Queue {
     fn issue_scsi(
         &mut self,
         hal: &QemuHal,
@@ -82,7 +104,7 @@ trait Io: Queue<QemuHal> {
     fn sense_of(&self, tag: Tag) -> ([u8; 18], usize);
 }
 
-impl Io for TransferList<QemuHal> {
+impl Io for List {
     fn issue_scsi(
         &mut self,
         hal: &QemuHal,
@@ -97,7 +119,7 @@ impl Io for TransferList<QemuHal> {
     }
 }
 
-impl Io for HwQueue<QemuHal> {
+impl Io for Hwq {
     fn issue_scsi(
         &mut self,
         hal: &QemuHal,
@@ -124,7 +146,11 @@ fn scsi_raw<Q: Io>(
         .reserve()
         .ok_or_else(|| Failure::new(false, format_args!("no free tag")))?;
     q.issue_scsi(hal, tag, cmd, segs).map_err(err_dbg)?;
-    let c = block_on(wait_for(hal, IO_WAIT, IO_POLL, || q.take(hal, tag)), || {}).map_err(|t| {
+    let c = block_on(
+        wait::until(hal, ScsiCompletion, IO_WAIT, || q.take(hal, tag)),
+        || {},
+    )
+    .map_err(|t| {
         q.release(tag);
         Failure::new(
             false,
@@ -298,10 +324,15 @@ struct Hw {
 fn attach(ctx: &Ctx, func: &Function) -> core::result::Result<Hw, Failure> {
     let regs = bar0(func)?;
     let cfgsp = FunctionConfig::new(&ctx.cfg, func.bdf);
-    let Some(cfg) = Config::for_pci_config(&cfgsp) else {
+    let Some(cfg) = Config::for_pci(PciKey::read_from(&cfgsp)) else {
         fail!("ufshcd_pci_tbl does not bind {}", func.bdf);
     };
     Ok(Hw { regs, cfg })
+}
+
+fn dev_slot(ctx: &mut Ctx, ctrl: &Controller<VolatileMmio>) -> core::result::Result<Dev, Failure> {
+    let buf = alloc(ctx, Dev::BYTES, 128)?;
+    ctrl.dev_cmd_slot(buf).map_err(err)
 }
 
 fn print_ctrl(ctrl: &Controller<VolatileMmio>, label: &str) {
@@ -352,14 +383,14 @@ pub fn legacy_roundtrip(ctx: &mut Ctx) -> Result {
     let lc = ctrl.list_config(PRDT).map_err(err)?;
     let utrl = alloc(ctx, lc.utrl_bytes(), 1024)?;
     let ucds = alloc(ctx, lc.ucd_bytes(), 128)?;
-    let tm = alloc(ctx, TaskList::<QemuHal>::bytes(ctrl.nutmrs()), 1024)?;
-    let mut list = TransferList::<QemuHal>::new(lc, hw.regs, utrl, ucds).map_err(err)?;
-    let mut tasks =
-        TaskList::<QemuHal>::new(ctrl.nutmrs(), ctrl.quirks(), hw.regs, tm).map_err(err_dbg)?;
+    let tm = alloc(ctx, utmrl_bytes(ctrl.nutmrs()), 1024)?;
+    let mut list = List::new(lc, hw.regs, utrl, ucds).map_err(err)?;
+    let mut dev = dev_slot(ctx, &ctrl)?;
+    let mut tasks = Tasks::new(ctrl.nutmrs(), ctrl.quirks(), hw.regs, tm).map_err(err_dbg)?;
     let hal = &ctx.hal;
-    let info = block_on(ctrl.bring_up(hal, &mut list, &mut tasks), || {}).map_err(err)?;
+    let info = block_on(ctrl.bring_up(hal, &mut list, &mut dev, &mut tasks), || {}).map_err(err)?;
     print_info(&ctrl, &info, "legacy");
-    let u = block_on(ctrl.read_unit_desc(hal, &mut list, 0), || {}).map_err(err)?;
+    let u = block_on(ctrl.read_unit_desc(hal, &mut dev, &mut list, 0), || {}).map_err(err)?;
     println!(
         "  [legacy] unit descriptor LU0: enabled {} block size {} blocks {}",
         u.lu_enable,
@@ -369,7 +400,13 @@ pub fn legacy_roundtrip(ctx: &mut Ctx) -> Result {
     ensure!(u.lu_enable == 1, "LU0 not enabled");
     let mut serial = [0u8; 32];
     let n = block_on(
-        ctrl.read_string(hal, &mut list, info.device.serial_number, &mut serial),
+        ctrl.read_string(
+            hal,
+            &mut dev,
+            &mut list,
+            info.device.serial_number,
+            &mut serial,
+        ),
         || {},
     )
     .map_err(err)?;
@@ -386,7 +423,7 @@ pub fn legacy_roundtrip(ctx: &mut Ctx) -> Result {
     let hal = &ctx.hal;
     block_on(ctrl.hibern8_enter(hal), || {}).map_err(err)?;
     block_on(ctrl.hibern8_exit(hal), || {}).map_err(err)?;
-    block_on(ctrl.verify_dev_init(hal, &mut list), || {}).map_err(err)?;
+    block_on(ctrl.verify_dev_init(hal, &mut dev, &mut list), || {}).map_err(err)?;
     println!("  [legacy] hibernate enter/exit, NOP OUT after: ok");
     io_roundtrip(ctx, &mut list, 0xa5, "legacy")?;
     let _ = block_on(ctrl.stop(&ctx.hal), || {});
@@ -405,7 +442,7 @@ pub fn mcq_roundtrip(ctx: &mut Ctx) -> Result {
         ctrl.use_mcq(),
         "controller advertises MCQ but the board has no layout"
     );
-    let mk = |ctx: &mut Ctx, id: u8| -> core::result::Result<HwQueue<QemuHal>, Failure> {
+    let mk = |ctx: &mut Ctx, id: u8| -> core::result::Result<Hwq, Failure> {
         let c = ctrl
             .mcq_queue_config(id, id * DEPTH, DEPTH, PRDT)
             .map_err(err)?;
@@ -424,12 +461,17 @@ pub fn mcq_roundtrip(ctx: &mut Ctx) -> Result {
             "UCD address"
         }
     );
-    let tm = alloc(ctx, TaskList::<QemuHal>::bytes(ctrl.nutmrs()), 1024)?;
-    let mut tasks =
-        TaskList::<QemuHal>::new(ctrl.nutmrs(), ctrl.quirks(), hw.regs, tm).map_err(err_dbg)?;
+    let mut dev = dev_slot(ctx, &ctrl)?;
+    let tm = alloc(ctx, utmrl_bytes(ctrl.nutmrs()), 1024)?;
+    let mut tasks = Tasks::new(ctrl.nutmrs(), ctrl.quirks(), hw.regs, tm).map_err(err_dbg)?;
     let hal = &ctx.hal;
     let info = block_on(
-        ctrl.bring_up(hal, &mut McqQueues { queues: &mut qs }, &mut tasks),
+        ctrl.bring_up(
+            hal,
+            &mut McqQueues { queues: &mut qs },
+            &mut dev,
+            &mut tasks,
+        ),
         || {},
     )
     .map_err(err)?;

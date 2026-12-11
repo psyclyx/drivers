@@ -48,7 +48,7 @@ pub fn device_id_kcs_and_bt(ctx: &mut Ctx) -> Result {
 
     let mut kcs = Interface::kcs(PortWindow::new(ctx.ports, ISA_KCS_PORT), Config::isa_kcs())
         .map_err(|e| err("kcs attach", e))?;
-    let kid = block_on(kcs.detect(hal), || {}).map_err(|e| err("kcs detect", e))?;
+    let kid = block_on(kcs.identify(hal), || {}).map_err(|e| err("kcs detect", e))?;
     show("kcs", &kid);
     ensure!(sane(&kid), "kcs: implausible Get Device ID {:?}", kid);
     let ge = block_on(
@@ -70,7 +70,7 @@ pub fn device_id_kcs_and_bt(ctx: &mut Ctx) -> Result {
         ),
         Err(e) => println!("  bt: Get BT Capabilities failed ({e}), using defaults"),
     }
-    let bid = block_on(bt.detect(hal), || {}).map_err(|e| err("bt detect", e))?;
+    let bid = block_on(bt.identify(hal), || {}).map_err(|e| err("bt detect", e))?;
     show("bt", &bid);
     ensure!(sane(&bid), "bt: implausible Get Device ID {:?}", bid);
     let ge = block_on(

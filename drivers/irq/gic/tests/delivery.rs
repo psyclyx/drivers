@@ -84,10 +84,13 @@ fn higher_priority_preempts_a_running_handler() {
 
 #[test]
 fn split_eoi_drops_at_ack_and_deactivates_at_eoi() {
-    let mut w = world_with(ModelConfig::default(), 0, |c| gic::Config {
-        split_eoi: true,
-        ..c
-    });
+    let mut w = world_with(
+        ModelConfig::default(),
+        gic::Config {
+            split_eoi: true,
+            ..config(ModelConfig::default())
+        },
+    );
     bring_up(&mut w);
     w.dist.enable(50).unwrap();
     w.sim.with_device(|m, _| m.set_line(0, 50, true));
@@ -130,7 +133,7 @@ fn spis_follow_their_route() {
         cpus: 2,
         ..ModelConfig::default()
     };
-    let mut w0 = world_with(model, 0, |c| c);
+    let mut w0 = world(model);
     bring_up(&mut w0);
     // PE 1 shares the simulation: its own redistributor and CPU interface.
     let sim = w0.sim.clone();
@@ -157,7 +160,7 @@ fn spis_follow_their_route() {
     assert_eq!(w0.dist.is_enabled(70), Ok(true), "re-enabled");
     let t = sim.trace();
     let dis = find_write(&t, gic::regs::bank::ICENABLER + 8, |v| v == 1 << 6).unwrap();
-    let rt = find_write(&t, gic::regs::gicd::IROUTER + 70 * 8, |v| v == 1).unwrap();
+    let rt = find_write(&t, gic::regs::gicd::IROUTER.offset + 70 * 8, |v| v == 1).unwrap();
     let en = find_write(&t, gic::regs::bank::ISENABLER + 8, |v| v == 1 << 6).unwrap();
     assert!(dis < rt && rt < en);
     sim.with_device(|m, _| m.set_line(0, 70, true));
@@ -193,10 +196,13 @@ fn spis_follow_their_route() {
 
 #[test]
 fn erratum_2941627_flags_remote_spis() {
-    let w = world_with(ModelConfig::default(), 0, |c| gic::Config {
-        quirks: gic::Quirks::ARM64_2941627,
-        ..c
-    });
+    let w = world_with(
+        ModelConfig::default(),
+        gic::Config {
+            quirks: gic::Quirks::ARM64_2941627,
+            ..config(ModelConfig::default())
+        },
+    );
     assert!(w.cpu.needs_dist_deactivate(70, false));
     assert!(!w.cpu.needs_dist_deactivate(70, true));
     assert!(!w.cpu.needs_dist_deactivate(27, false), "PPIs are local");

@@ -119,6 +119,8 @@ pub struct VirtualDevice {
     pub isoch: bool,
     /// Bytes written to EP2 OUT and not yet read from EP2 IN.
     pub isoch_loopback: VecDeque<u8>,
+    /// Zero-length bulk OUT packets received (the `URB_ZERO_PACKET` TD).
+    pub zero_length_out: u32,
     strings: Vec<String>,
 }
 
@@ -169,6 +171,7 @@ impl VirtualDevice {
             stream_loopback: Vec::new(),
             isoch: false,
             isoch_loopback: VecDeque::new(),
+            zero_length_out: 0,
             strings: vec!["pure-xhci".into(), "loopback".into(), "0001".into()],
         }
     }
@@ -398,6 +401,9 @@ impl VirtualDevice {
 
     /// A bulk OUT packet arrived on `ep` (address with direction bit clear).
     pub fn bulk_out(&mut self, ep: u8, data: &[u8]) -> BulkResult {
+        if data.is_empty() {
+            self.zero_length_out += 1;
+        }
         if self.isoch && ep == Self::ISO_OUT && self.configuration != 0 {
             self.isoch_loopback.extend(data);
             return BulkResult::Ok(Vec::new());

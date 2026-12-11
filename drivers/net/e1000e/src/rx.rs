@@ -15,9 +15,9 @@
 //! seeing `DD` and before reading the rest of the descriptor (`dma_rmb()`
 //! in `e1000_clean_rx_irq()`).
 
-use hw::{BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Hal, Mmio, Reg, Slot};
+use hw::{Barrier, BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Mmio, Reg, Slot};
 
-use crate::error::{Error, Invalid};
+use crate::error::{Error, Fault, Invalid};
 use crate::regs::{RCTL, Rctl, rdt};
 use crate::tx::{RING_ALIGN, check_geometry};
 use crate::wire::rx::{
@@ -204,27 +204,21 @@ impl Rx {
 /// A receive descriptor ring and its tail register: a [`DescRing`] of
 /// 16-byte descriptors whose doorbell is `RDT`. The driver is the producer
 /// of empty buffers; the hardware consumes them and writes frames back.
-pub struct RxQueue<H: Hal> {
-    ring: DescRing<H::Dma, ConstShift<DESC_SHIFT>>,
-    regs: H::Mmio,
+pub struct RxQueue<M, D> {
+    ring: DescRing<D, ConstShift<DESC_SHIFT>>,
+    regs: M,
     rdt: Reg<u32>,
     index: u8,
     opts: RxOptions,
     discarding: bool,
 }
 
-impl<H: Hal> RxQueue<H> {
+impl<M: Mmio, D: DmaBuffer> RxQueue<M, D> {
     /// A ring of `count` descriptors (64..=4096, multiple of 8) over `buf`
     /// for hardware queue `index`. Zeroes the descriptors so no stale `DD`
     /// is seen. The ring starts empty: post buffers with
     /// [`refill`](Self::refill).
-    pub fn new(
-        buf: H::Dma,
-        regs: H::Mmio,
-        index: u8,
-        count: u32,
-        opts: RxOptions,
-    ) -> Result<Self, Error> {
+    pub fn new(buf: D, regs: M, index: u8, count: u32, opts: RxOptions) -> Result<Self, Error> {
         check_geometry(index, count)?;
         let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
             .map_err(Invalid::from)?;
@@ -336,13 +330,13 @@ impl<H: Hal> RxQueue<H> {
 
     /// Publish the tail: fence, one 32-bit store to `RDT`. With
     /// `verify_tail`, read it back (`e1000e_update_rdt_wa()`): a mismatch
-    /// disables the receiver and returns [`Error::DoorbellRejected`].
+    /// disables the receiver and returns `Fault::DoorbellRejected`.
     #[inline]
-    pub fn ring_doorbell(&mut self, hal: &H) -> Result<(), Error> {
+    pub fn ring_doorbell<B: Barrier + ?Sized>(&mut self, hal: &B) -> Result<(), Error> {
         let tail = self.ring.ring_doorbell(hal, &self.regs, self.rdt);
         if self.opts.verify_tail && self.regs.read(self.rdt) != tail {
             self.regs.modify(RCTL, |r| r.without(Rctl::EN));
-            return Err(Error::DoorbellRejected);
+            return Err(Fault::DoorbellRejected.into());
         }
         Ok(())
     }
@@ -373,7 +367,7 @@ impl<H: Hal> RxQueue<H> {
     /// (`e1000_clean_rx_irq()` loop body). The caller re-posts the slot's
     /// buffer (or a new one) with [`post`](Self::post)/[`refill`](Self::refill).
     #[inline]
-    pub fn receive(&mut self, hal: &H) -> Option<Rx> {
+    pub fn receive<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Rx> {
         if !self.has_pending() {
             return None;
         }
@@ -448,16 +442,20 @@ impl<H: Hal> RxQueue<H> {
     }
 
     /// The descriptor memory (tests, models).
-    pub fn buffer(&self) -> &H::Dma {
+    pub fn buffer(&self) -> &D {
         self.ring.buffer()
     }
     /// Mutable descriptor memory (a test device writes completions through it).
-    pub fn buffer_mut(&mut self) -> &mut H::Dma {
+    pub fn buffer_mut(&mut self) -> &mut D {
         self.ring.buffer_mut()
     }
     /// The register handle.
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.regs
+    }
+    /// Give back the descriptor memory and the register handle (teardown).
+    pub fn into_buffers(self) -> (D, M) {
+        (self.ring.into_buffer(), self.regs)
     }
 }
 
@@ -470,8 +468,9 @@ mod tests {
     use std::vec::Vec;
 
     type TestHal = NopHal<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
+    type Q = RxQueue<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
 
-    fn queue(count: u32, opts: RxOptions) -> RxQueue<TestHal> {
+    fn queue(count: u32, opts: RxOptions) -> Q {
         RxQueue::new(
             HostDma::new(vec![0xffu8; count as usize * 16], BusAddr(0x10_0000)),
             ArrayMmio::new(),
@@ -482,7 +481,7 @@ mod tests {
         .unwrap()
     }
 
-    fn complete(q: &mut RxQueue<TestHal>, slot: u32, status: u8, errors: u8, len: u16, vlan: u16) {
+    fn complete(q: &mut Q, slot: u32, status: u8, errors: u8, len: u16, vlan: u16) {
         let wb = RxExtWriteback {
             mrq: 0,
             rss: 0xABCD,

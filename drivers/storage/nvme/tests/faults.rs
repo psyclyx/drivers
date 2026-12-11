@@ -117,14 +117,14 @@ fn admin_timeout_marks_controller_failed() {
     let admin_timeout = if cfg!(miri) {
         ms(200)
     } else {
-        Timeouts::LINUX.admin
+        Timeouts::LINUX.admin.limit
     };
     let config = nvme::Config {
         timeouts: Timeouts {
-            admin: admin_timeout,
+            admin: Timeouts::LINUX.admin.with_limit(admin_timeout),
             ..Timeouts::LINUX
         },
-        ..nvme::Config::for_pci(QEMU_ID)
+        ..config()
     };
     let (sim, mut ctrl) = world_with(ModelConfig::default(), config);
     sim.run(ctrl.enable(&sim)).unwrap();
@@ -155,27 +155,19 @@ fn admin_timeout_marks_controller_failed() {
 fn stale_admin_completion_is_ignored() {
     // A command whose completion arrives after we gave up must not be
     // mistaken for anything; Linux logs "invalid id %d completed on queue".
-    let config = nvme::Config {
-        timeouts: Timeouts {
-            admin: ms(10),
-            ..Timeouts::LINUX
-        },
-        ..nvme::Config::for_pci(QEMU_ID)
-    };
+    let config = fast(ms(10));
     let (sim, mut ctrl) = world_with(ModelConfig::default(), config);
     sim.run(ctrl.enable(&sim)).unwrap();
     sim.with_device(|m, _| m.inject(rule(0, admin_op::GET_FEATURES, Fault::Delay(ms(50)))));
     let r = sim.run(ctrl.get_features(&sim, 0x07, 0));
     assert!(matches!(r, Err(Error::Timeout { .. })));
     assert_eq!(ctrl.state(), State::Failed);
-    // The late completion lands; servicing the admin queue discards it.
+    // The late completion lands; servicing the admin queue hands it back
+    // to the caller, whose id table no longer has it.
     sim.advance(ms(100));
-    assert!(ctrl.poll_admin(&sim).is_none());
-    assert!(
-        sim.logs().iter().any(|(_, l)| l.contains("invalid id")),
-        "{:?}",
-        sim.logs()
-    );
+    let stale: Vec<_> = ctrl.poll_admin(&sim).collect();
+    assert_eq!(stale.len(), 1, "{stale:?}");
+    assert_eq!(ctrl.take_event(), None);
     assert!(!ctrl.aer_outstanding());
 }
 
@@ -201,8 +193,11 @@ fn fatal_status_detected_and_recovered_by_reset() {
     // An admin command now fails fast with the fatal status, not a 60 s timeout.
     let t0 = sim.now();
     let r = sim.run(ctrl.get_features(&sim, 0x07, 0));
-    assert!(matches!(r, Err(Error::ControllerFatal { .. })), "{r:?}");
-    assert!(sim.now() - t0 <= Timeouts::LINUX.admin + ms(1));
+    assert!(
+        matches!(r, Err(Error::Device(nvme::error::Fault::Fatal { .. }))),
+        "{r:?}"
+    );
+    assert!(sim.now() - t0 <= Timeouts::LINUX.admin.limit + ms(1));
 
     // linux nvme_reset_work(): disable, enable, identify, queues again.
     sim.run(ctrl.enable(&sim)).unwrap();
@@ -231,7 +226,10 @@ fn cfs_during_ready_wait_is_reported_as_fatal() {
     });
     sim.with_device(|m, _| m.set_fatal());
     let r = sim.run(ctrl.enable(&sim));
-    assert!(matches!(r, Err(Error::ControllerFatal { .. })), "{r:?}");
+    assert!(
+        matches!(r, Err(Error::Device(nvme::error::Fault::Fatal { .. }))),
+        "{r:?}"
+    );
 }
 
 #[test]
@@ -239,12 +237,14 @@ fn async_events_flow_through_the_admin_queue() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     bring_up(&sim, &mut ctrl, 1);
     assert!(ctrl.aer_outstanding());
-    assert!(ctrl.poll_admin(&sim).is_none());
+    assert_eq!(ctrl.poll_admin(&sim).count(), 0);
+    assert!(ctrl.take_event().is_none());
     // A namespace change notice.
     let ev = event(aer_type::NOTICE, aer_notice::NS_CHANGED, 0x04);
     sim.with_device(|m, _| m.raise_event(ev));
     sim.tick();
-    let got = ctrl.poll_admin(&sim).expect("event");
+    assert_eq!(ctrl.poll_admin(&sim).count(), 0, "only the AER completed");
+    let got = ctrl.take_event().expect("event");
     assert_eq!(got.event_type, aer_type::NOTICE);
     assert_eq!(got.info, aer_notice::NS_CHANGED);
     assert_eq!(got.log_page, 4);
@@ -278,7 +278,13 @@ fn delete_queue_errors_are_reported_but_pair_is_reset() {
         ));
     });
     let r = sim.run(ctrl.delete_io_queue_pair(&sim, &mut p));
-    assert!(matches!(r, Err(Error::Command { opcode: 0x04, .. })));
+    assert!(matches!(
+        r,
+        Err(Error::Device(nvme::error::Fault::Command {
+            opcode: 0x04,
+            ..
+        }))
+    ));
     assert!(!p.is_live());
     assert_eq!(p.in_flight(), 0);
 }

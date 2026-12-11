@@ -6,112 +6,21 @@
 //! The link-setup sequences that drive the PHY live in [`crate::phy`]; the
 //! orchestration of reset/init is in [`crate::ctrl`].
 
-use hw::Hal;
+use hw::{Diag, Mmio, Sleep, wait};
+use intel_eth::filters::{mta_shadow, write_mta, write_rar, write_vfta};
 
 use crate::ctx::Hw;
-use crate::error::{Error, Invalid};
+use crate::error::{Invalid, Result, Wait};
 use crate::quirks::{MacType, MediaType};
 use crate::regs::{
     self, CTRL, Ctrl, EECD, Eecd, FCRTH, FCRTL, Fcrtl, GCR, Gcr, LEDCTL, MTA_REG_COUNT, Rah,
-    STATUS, Status, TCTL, Tctl, UTA_REG_COUNT, VFTA_SIZE, mta, rah, ral, uta, val, vfta,
+    STATUS, Status, TCTL, Tctl, UTA_REG_COUNT, VFTA_SIZE, mta, uta, val,
 };
 
-/// Flow control mode (`enum e1000_fc_mode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FcMode {
-    /// Neither direction.
-    None,
-    /// Receive pause frames only (`e1000_fc_rx_pause`).
-    RxPause,
-    /// Transmit pause frames only (`e1000_fc_tx_pause`).
-    TxPause,
-    /// Both (`e1000_fc_full`).
-    Full,
-    /// Take the mode from the NVM (`e1000_fc_default`).
-    #[default]
-    Default,
-}
-
-impl FcMode {
-    /// Does this mode send pause frames (`CTRL.TFCE`)?
-    #[must_use]
-    pub const fn tx_pause(self) -> bool {
-        matches!(self, Self::TxPause | Self::Full)
-    }
-    /// Does this mode honour pause frames (`CTRL.RFCE`)?
-    #[must_use]
-    pub const fn rx_pause(self) -> bool {
-        matches!(self, Self::RxPause | Self::Full)
-    }
-}
-
-/// `struct e1000_fc_info`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FlowControl {
-    /// `FCRTH`, bytes (16-byte granularity).
-    pub high_water: u32,
-    /// `FCRTL`, bytes.
-    pub low_water: u32,
-    /// `FCTTV`.
-    pub pause_time: u16,
-    /// Set `FCRTL.XONE`.
-    pub send_xon: bool,
-    /// Resolve strictly per IEEE (no "Rx pause when partner advertises nothing").
-    pub strict_ieee: bool,
-    /// What is in effect after autoneg.
-    pub current_mode: FcMode,
-    /// What the caller or the NVM asked for.
-    pub requested_mode: FcMode,
-}
-
-impl Default for FlowControl {
-    fn default() -> Self {
-        Self {
-            high_water: 0,
-            low_water: 0,
-            pause_time: 0xFFFF,
-            send_xon: true,
-            strict_ieee: false,
-            current_mode: FcMode::Default,
-            requested_mode: FcMode::Default,
-        }
-    }
-}
-
-/// Link speed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Speed {
-    /// 10 Mb/s.
-    S10,
-    /// 100 Mb/s.
-    S100,
-    /// 1000 Mb/s.
-    S1000,
-    /// 2500 Mb/s (I354 2.5G backplane SKU).
-    S2500,
-}
-
-impl Speed {
-    /// In megabits per second (`SPEED_*`).
-    #[must_use]
-    pub const fn mbps(self) -> u32 {
-        match self {
-            Self::S10 => 10,
-            Self::S100 => 100,
-            Self::S1000 => 1000,
-            Self::S2500 => 2500,
-        }
-    }
-}
-
-/// Link duplex.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Duplex {
-    /// `HALF_DUPLEX`.
-    Half,
-    /// `FULL_DUPLEX`.
-    Full,
-}
+pub use eth::link::{Duplex, Speed};
+pub use eth::pause::FcMode;
+pub use intel_eth::fc::FlowControl;
+pub use intel_eth::filters::{mc_hash as mc_hash_bits, rar_words, vfta_index};
 
 /// Owned MAC state (`struct e1000_mac_info`, the parts that are state).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +75,7 @@ impl Mac {
             media,
             addr: [0; 6],
             perm_addr: [0; 6],
-            fc: FlowControl::default(),
+            fc: FlowControl::LINUX,
             autoneg: true,
             forced_speed_duplex: 0,
             get_link_status: true,
@@ -182,88 +91,75 @@ impl Mac {
     // --- receive address and filters ---
 
     /// `igb_rar_set()`: program `RAL/RAH(index)` with `addr`, `AV` set
-    /// unless the address is zero. Two flushed 32-bit writes ("Some
-    /// bridges will combine consecutive 32-bit writes into a single burst
-    /// write, which will malfunction on some parts").
-    pub fn rar_set<H: Hal>(
+    /// unless the address is zero, as two flushed writes
+    /// ([`intel_eth::filters::write_rar`]).
+    pub fn rar_set<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         addr: &[u8; 6],
         index: usize,
-    ) -> Result<(), Error> {
-        if index >= self.rar_entry_count {
-            return Err(Invalid::RarIndex(index).into());
-        }
-        let (lo, hi) = rar_words(addr);
-        hw.write(ral(index), lo);
-        hw.flush();
-        hw.write(rah(index), hi);
-        hw.flush();
-        Ok(())
+    ) -> Result<()> {
+        self.rar_set_pool(hw, addr, index, None)
     }
 
-    /// `igb_rar_set_index()` for the PF's default filter: `RAR[index]`
-    /// with `AV` and the pool bit for `pool` (82575/I210 store the pool
-    /// number, the rest a bitmap: `E1000_RAH_POOL_1 * queue` vs `<< queue`).
-    pub fn rar_set_pool<H: Hal>(
+    /// `igb_rar_set_index()`: `RAR[index]` with `AV` and, for `Some(pool)`,
+    /// the pool bit (82575/I210 store the pool number, the rest a bitmap:
+    /// `E1000_RAH_POOL_1 * queue` vs `<< queue`).
+    pub fn rar_set_pool<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         addr: &[u8; 6],
         index: usize,
-        pool: u8,
-    ) -> Result<(), Error> {
+        pool: Option<u8>,
+    ) -> Result<()> {
         if index >= self.rar_entry_count {
             return Err(Invalid::RarIndex(index).into());
         }
         let (lo, hi) = rar_words(addr);
-        let hi = rah_with_pool(self.mac_type, hi, pool);
-        hw.write(ral(index), lo);
-        hw.flush();
-        hw.write(rah(index), hi);
-        hw.flush();
+        let hi = match pool {
+            Some(p) => rah_with_pool(self.mac_type, hi, p),
+            None => hi,
+        };
+        write_rar(hw.regs, index, lo, hi);
         Ok(())
     }
 
     /// `igb_init_rx_addrs()`: `mac.addr` into `RAR[0]`, the rest cleared.
-    pub fn init_rx_addrs<H: Hal>(&self, hw: &Hw<'_, H>) {
-        let _ = self.rar_set(hw, &self.addr, 0);
-        for i in 1..self.rar_entry_count {
-            let _ = self.rar_set(hw, &[0; 6], i);
+    pub fn init_rx_addrs<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
+        for i in 0..self.rar_entry_count {
+            let a = if i == 0 { self.addr } else { [0; 6] };
+            let (lo, hi) = rar_words(&a);
+            write_rar(hw.regs, i, lo, hi);
         }
     }
 
-    /// `igb_update_mc_addr_list()`: rebuild the whole MTA from `addrs`.
-    pub fn update_mc_addr_list<H: Hal>(&self, hw: &Hw<'_, H>, addrs: &[[u8; 6]]) {
-        let mut shadow = [0u32; MTA_REG_COUNT];
-        for a in addrs {
-            let hash = mc_hash(a, self.mc_filter_type);
-            let reg = ((hash >> 5) & (MTA_REG_COUNT as u32 - 1)) as usize;
-            let bit = hash & 0x1F;
-            shadow[reg] |= 1 << bit;
-        }
-        // replace the entire MTA table, highest register first
-        for i in (0..MTA_REG_COUNT).rev() {
-            hw.write(mta(i), shadow[i]);
-        }
-        hw.flush();
+    /// `igb_update_mc_addr_list()`: rebuild the whole MTA from `addrs`,
+    /// highest register first.
+    pub fn update_mc_addr_list<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        addrs: &[[u8; 6]],
+    ) {
+        let shadow = mta_shadow(addrs, self.mc_filter_type, MTA_REG_COUNT as u16);
+        write_mta(hw.regs, &shadow);
     }
 
     /// Zero the MTA (`igb_init_hw_82575()`).
-    pub fn clear_mta<H: Hal>(hw: &Hw<'_, H>) {
+    pub fn clear_mta<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) {
         for i in 0..MTA_REG_COUNT {
             hw.write(mta(i), 0);
         }
     }
 
     /// Zero the UTA (`igb_init_hw_82575()`), 82576+.
-    pub fn clear_uta<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn clear_uta<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         for i in 0..self.mac_type.uta_reg_count() {
             hw.write(uta(i), 0);
         }
     }
 
     /// `igb_set_uta()`: all ones or all zeros (only meaningful with VFs).
-    pub fn set_uta<H: Hal>(&self, hw: &Hw<'_, H>, set: bool) {
+    pub fn set_uta<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>, set: bool) {
         let v = if set { !0 } else { 0 };
         for i in (0..self.mac_type.uta_reg_count().min(UTA_REG_COUNT)).rev() {
             hw.write(uta(i), v);
@@ -271,7 +167,7 @@ impl Mac {
     }
 
     /// `igb_clear_vfta()`.
-    pub fn clear_vfta<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn clear_vfta<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         for offset in (0..VFTA_SIZE).rev() {
             self.write_vfta(hw, offset, 0);
         }
@@ -281,22 +177,30 @@ impl Mac {
     /// times: "if the host tries to configure the VFTA register while
     /// performing queries from the BMC or DMA, then the VFTA in some cases
     /// won't be written").
-    pub fn write_vfta<H: Hal>(&self, hw: &Hw<'_, H>, offset: usize, value: u32) {
+    pub fn write_vfta<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        offset: usize,
+        value: u32,
+    ) {
         let times = if matches!(self.mac_type, MacType::I350 | MacType::I354) {
             10
         } else {
             1
         };
-        for _ in 0..times {
-            hw.write(vfta(offset), value);
-        }
-        hw.flush();
+        write_vfta(hw.regs, offset, value, times);
     }
 
     /// `igb_vfta_set()` without VFs (`vfta_update` path): set or clear one
     /// VLAN's bit, given the current word (the caller keeps
     /// `shadow_vfta`). Returns the new word.
-    pub fn vfta_set<H: Hal>(&self, hw: &Hw<'_, H>, shadow: u32, vid: u16, on: bool) -> u32 {
+    pub fn vfta_set<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        shadow: u32,
+        vid: u16,
+        on: bool,
+    ) -> u32 {
         let (reg, bit) = vfta_index(vid);
         let new = if on { shadow | bit } else { shadow & !bit };
         if new != shadow {
@@ -311,40 +215,38 @@ impl Mac {
     /// (`igb_get_speed_and_duplex_copper()` is shared; the 2.5G decode is
     /// `igb_check_for_link_media_swap`'s sibling in `igb_get_link_up_info`).
     #[must_use]
-    pub fn get_speed_and_duplex<H: Hal>(&self, hw: &Hw<'_, H>) -> (Speed, Duplex) {
+    pub fn get_speed_and_duplex<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+    ) -> (Speed, Duplex) {
         speed_duplex_from_status(hw.read(STATUS), self.mac_type)
     }
 
     /// `igb_config_collision_dist()`: `TCTL.COLD = 63`.
-    pub fn config_collision_dist<H: Hal>(hw: &Hw<'_, H>) {
+    pub fn config_collision_dist<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) {
         hw.modify(TCTL, |t| t.with(Tctl::COLD, val::COLLISION_DISTANCE));
         hw.flush();
     }
 
-    /// `igb_force_mac_fc()`: `CTRL.TFCE/RFCE` from `fc.current_mode`.
-    pub fn force_mac_fc<H: Hal>(&self, hw: &Hw<'_, H>) -> Result<(), Error> {
-        let mode = self.fc.current_mode;
-        if mode == FcMode::Default {
-            // linux: hw_dbg("Flow control param set incorrectly"); -E1000_ERR_CONFIG
-            return Err(Error::Config("flow control mode not resolved"));
-        }
+    /// `igb_force_mac_fc()`: `CTRL.TFCE/RFCE` from `fc.current`.
+    pub fn force_mac_fc<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
+        let mode = self.fc.current;
         hw.modify(CTRL, |c| {
             c.with(Ctrl::TFCE, u32::from(mode.tx_pause()))
                 .with(Ctrl::RFCE, u32::from(mode.rx_pause()))
         });
-        Ok(())
     }
 
     /// `igb_set_fc_watermarks()`.
-    pub fn set_fc_watermarks<H: Hal>(&self, hw: &Hw<'_, H>) {
-        let (l, h) = fc_watermark_regs(&self.fc);
+    pub fn set_fc_watermarks<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
+        let (l, h) = self.fc.watermark_regs();
         hw.write(FCRTL, Fcrtl(l));
         hw.write(FCRTH, h);
     }
 
     /// `igb_setup_link()`'s tail: flow control address, type and pause
     /// timer, then the watermarks.
-    pub fn init_fc_regs<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn init_fc_regs<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         hw.write(regs::FCT, val::FLOW_CONTROL_TYPE);
         hw.write(regs::FCAH, val::FLOW_CONTROL_ADDRESS_HIGH);
         hw.write(regs::FCAL, val::FLOW_CONTROL_ADDRESS_LOW);
@@ -354,31 +256,32 @@ impl Mac {
 
     /// `igb_config_fc_after_link_up()`'s resolution step for copper with
     /// autoneg: given the PHY's advertisement and the partner's ability,
-    /// set `fc.current_mode` (half duplex forces `None`) and program the
+    /// set `fc.current` (half duplex forces `None`) and program the
     /// MAC. Returns `false` if autoneg has not completed (nothing done).
-    pub fn resolve_fc_after_link_up<H: Hal>(
+    pub fn resolve_fc_after_link_up<H: Sleep + Diag + ?Sized, M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H>,
+        hw: &Hw<'_, H, M>,
         aneg_complete: bool,
         adv: u16,
         lpa: u16,
-    ) -> Result<bool, Error> {
+    ) -> bool {
         // copper: force the MAC to the requested mode first
-        self.force_mac_fc(hw)?;
+        self.force_mac_fc(hw);
         if !self.autoneg {
-            return Ok(true);
+            return true;
         }
         if !aneg_complete {
             // linux: hw_dbg("Copper PHY and Auto Neg has not completed.");
-            return Ok(false);
+            return false;
         }
-        self.fc.current_mode = resolve_fc(self.fc.requested_mode, self.fc.strict_ieee, adv, lpa);
+        let requested = self.fc.requested.unwrap_or(self.fc.current);
+        self.fc.current = eth::pause::resolve(requested, self.fc.strict_ieee, adv, lpa);
         let (_, duplex) = self.get_speed_and_duplex(hw);
         if duplex == Duplex::Half {
-            self.fc.current_mode = FcMode::None;
+            self.fc.current = FcMode::None;
         }
-        self.force_mac_fc(hw)?;
-        Ok(true)
+        self.force_mac_fc(hw);
+        true
     }
 
     // --- reset helpers ---
@@ -386,34 +289,38 @@ impl Mac {
     /// `igb_disable_pcie_master()`: set `CTRL.GIO_MASTER_DISABLE` and wait
     /// for `STATUS.GIO_MASTER_ENABLE` to clear. A timeout is reported but
     /// callers continue ("PCI-E Master disable polling has failed").
-    pub async fn disable_pcie_master<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
-        let t = hw.t;
+    pub async fn disable_pcie_master<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+    ) -> Result<()> {
         hw.modify(CTRL, |c| c.with(Ctrl::GIO_MASTER_DISABLE, 1));
-        hw.wait_bit(
-            crate::error::Wait::MasterDisable,
+        wait::bit(
+            hw.hal,
+            Wait::MasterDisable,
+            hw.regs,
             STATUS,
             Status::GIO_MASTER_ENABLE,
             false,
-            t.master_disable,
-            t.master_disable_poll,
+            hw.t.master_disable,
         )
-        .await
-        .map(|_| ())
+        .await?;
+        Ok(())
     }
 
     /// `igb_get_auto_rd_done()`: wait for `EECD.AUTO_RD` after reset.
-    pub async fn get_auto_rd_done<H: Hal>(hw: &Hw<'_, H>) -> Result<(), Error> {
-        let t = hw.t;
-        hw.wait_bit(
-            crate::error::Wait::AutoReadDone,
+    pub async fn get_auto_rd_done<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+    ) -> Result<()> {
+        wait::bit(
+            hw.hal,
+            Wait::AutoReadDone,
+            hw.regs,
             EECD,
             Eecd::AUTO_RD,
             true,
-            t.auto_rd_done,
-            t.auto_rd_poll,
+            hw.t.auto_rd_done,
         )
-        .await
-        .map(|_| ())
+        .await?;
+        Ok(())
     }
 
     /// `igb_set_pcie_completion_timeout()`: on a capability-version-1
@@ -422,7 +329,9 @@ impl Mac {
     /// `DEVICE_CONTROL2` through configuration space (see
     /// [`crate::ctrl::Controller::init_pci`]); this returns whether it is
     /// needed.
-    pub fn set_pcie_completion_timeout<H: Hal>(hw: &Hw<'_, H>) -> bool {
+    pub fn set_pcie_completion_timeout<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+    ) -> bool {
         let mut gcr = hw.read(GCR);
         let mut need_cfg_write = false;
         if gcr.get(Gcr::CMPL_TMOUT) == 0 {
@@ -438,7 +347,7 @@ impl Mac {
 
     /// `igb_id_led_init()`: derive the LED modes from NVM word 4 (already
     /// defaulted by [`crate::nvm::led_default_for`]).
-    pub fn id_led_init<H: Hal>(&mut self, hw: &Hw<'_, H>, data: u16) {
+    pub fn id_led_init<H: Sleep + Diag + ?Sized, M: Mmio>(&mut self, hw: &Hw<'_, H, M>, data: u16) {
         let default = hw.read(LEDCTL);
         let (mode1, mode2) = id_led_modes(default, data);
         self.ledctl = LedCtl {
@@ -449,21 +358,21 @@ impl Mac {
     }
 
     /// `igb_led_on()`: copper parts use mode 2.
-    pub fn led_on<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn led_on<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         if self.media == MediaType::Copper {
             hw.write(LEDCTL, self.ledctl.mode2);
         }
     }
 
     /// `igb_led_off()`: copper parts use mode 1.
-    pub fn led_off<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn led_off<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         if self.media == MediaType::Copper {
             hw.write(LEDCTL, self.ledctl.mode1);
         }
     }
 
     /// `igb_cleanup_led()`.
-    pub fn cleanup_led<H: Hal>(&self, hw: &Hw<'_, H>) {
+    pub fn cleanup_led<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
         hw.write(LEDCTL, self.ledctl.default);
     }
 
@@ -471,45 +380,17 @@ impl Mac {
     /// ("It is important that we do this after we have tried to establish
     /// link because the symbol error count will increment wildly if there
     /// is no link"). `SCVPC` only on serdes/SGMII.
-    pub fn clear_hw_cntrs<H: Hal>(&self, hw: &Hw<'_, H>, sgmii_active: bool) {
-        use regs::stats::{
-            ALGNERRC, BPRC, BPTC, CEXTERR, COLC, CRCERRS, DC, ECOL, FCRUC, GORCH, GORCL, GOTCH,
-            GOTCL, GPRC, GPTC, HGORCH, HGORCL, HGOTCH, HGOTCL, HGPTC, IAC, ICRXATC, ICRXDMTC,
-            ICRXOC, ICTXATC, ICTXPTC, ICTXQMTC, LATECOL, LENERRS, MCC, MGTPDC, MGTPRC, MGTPTC, MPC,
-            MPRC, MPTC, PRC64, PRC127, PRC255, PRC511, PRC1023, PRC1522, PTC64, PTC127, PTC255,
-            PTC511, PTC1023, PTC1522, RFC, RJC, RLEC, RNBC, ROC, RPTHC, RUC, RXERRC, SCC, SCVPC,
-            SEC, SYMERRS, TNCRS, TORH, TORL, TOTH, TOTL, TPR, TPT, TSCTC, TSCTFC, XOFFRXC, XOFFTXC,
-            XONRXC, XONTXC,
-        };
-        const BASE: &[usize] = &[
-            CRCERRS, SYMERRS, MPC, SCC, ECOL, MCC, LATECOL, COLC, DC, SEC, RLEC, XONRXC, XONTXC,
-            XOFFRXC, XOFFTXC, FCRUC, GPRC, BPRC, MPRC, GPTC, GORCL, GORCH, GOTCL, GOTCH, RNBC, RUC,
-            RFC, ROC, RJC, TORL, TORH, TOTL, TOTH, TPR, TPT, MPTC, BPTC,
-        ];
-        const EXTRA: &[usize] = &[
-            PRC64, PRC127, PRC255, PRC511, PRC1023, PRC1522, PTC64, PTC127, PTC255, PTC511,
-            PTC1023, PTC1522, ALGNERRC, RXERRC, TNCRS, CEXTERR, TSCTC, TSCTFC, MGTPRC, MGTPDC,
-            MGTPTC, IAC, ICRXOC, RPTHC, ICRXATC, ICTXPTC, ICTXATC, HGPTC, ICTXQMTC, ICRXDMTC,
-            HGORCL, HGORCH, HGOTCL, HGOTCH, LENERRS,
-        ];
-        for &o in BASE.iter().chain(EXTRA) {
-            let _ = hw.read(hw::Reg::<u32>::new(o));
-        }
+    pub fn clear_hw_cntrs<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        sgmii_active: bool,
+    ) {
+        intel_eth::stats::read_clear(hw.regs, intel_eth::stats::BASE);
+        intel_eth::stats::read_clear(hw.regs, intel_eth::stats::EXTRA_82575);
         if self.media == MediaType::InternalSerdes || sgmii_active {
-            let _ = hw.read(hw::Reg::<u32>::new(SCVPC));
+            let _ = hw.read(hw::Reg::<u32>::new(intel_eth::stats::SCVPC));
         }
     }
-}
-
-/// `igb_rar_set()`'s words: `RAL` and `RAH` with `AV` unless zero.
-#[inline]
-#[must_use]
-pub const fn rar_words(addr: &[u8; 6]) -> (u32, Rah) {
-    let lo =
-        addr[0] as u32 | (addr[1] as u32) << 8 | (addr[2] as u32) << 16 | (addr[3] as u32) << 24;
-    let hi = addr[4] as u32 | (addr[5] as u32) << 8;
-    let av = if lo != 0 || hi != 0 { 1 } else { 0 };
-    (lo, Rah(hi).with(Rah::AV, av))
 }
 
 /// `igb_rar_set_index()`'s pool bits: 82575/I210 take the pool *number*
@@ -530,27 +411,7 @@ pub const fn rah_with_pool(mac: MacType, rah: Rah, pool: u8) -> Rah {
 #[inline]
 #[must_use]
 pub const fn mc_hash(addr: &[u8; 6], mc_filter_type: u32) -> u32 {
-    let hash_mask: u32 = (MTA_REG_COUNT as u32 * 32) - 1;
-    // For a mc_filter_type of 0, bit_shift is the number of left-shifts
-    // where 0xFF would still fall within the hash mask (4 for 0xFFF).
-    let mut bit_shift: u32 = 1;
-    while hash_mask >> bit_shift != 0xFF && bit_shift < 4 {
-        bit_shift += 1;
-    }
-    bit_shift += match mc_filter_type & 3 {
-        1 => 1,
-        2 => 2,
-        3 => 4,
-        _ => 0,
-    };
-    hash_mask & (((addr[4] as u32) >> (8 - bit_shift)) | ((addr[5] as u32) << bit_shift))
-}
-
-/// `igb_vfta_set()`'s index math: `(vid / 32, BIT(vid % 32))`.
-#[inline]
-#[must_use]
-pub const fn vfta_index(vid: u16) -> (usize, u32) {
-    ((vid as usize >> 5) & (VFTA_SIZE - 1), 1 << (vid & 0x1F))
+    mc_hash_bits(addr, mc_filter_type, MTA_REG_COUNT as u16)
 }
 
 /// `igb_get_speed_and_duplex_copper()`: `STATUS.SPEED`/`FD`. On an I354
@@ -560,16 +421,16 @@ pub const fn vfta_index(vid: u16) -> (usize, u32) {
 #[must_use]
 pub fn speed_duplex_from_status(status: Status, mac: MacType) -> (Speed, Duplex) {
     let speed = match status.get(Status::SPEED) {
-        0 => Speed::S10,
-        1 => Speed::S100,
+        0 => Speed::M10,
+        1 => Speed::M100,
         _ => {
             if mac == MacType::I354
                 && status.is_set(Status::SKU_2P5)
                 && !status.is_set(Status::SKU_2P5_OVER)
             {
-                Speed::S2500
+                Speed::M2500
             } else {
-                Speed::S1000
+                Speed::M1000
             }
         }
     };
@@ -579,55 +440,6 @@ pub fn speed_duplex_from_status(status: Status, mac: MacType) -> (Speed, Duplex)
         Duplex::Half
     };
     (speed, duplex)
-}
-
-/// `NWAY_AR_PAUSE` / `NWAY_LPAR_PAUSE`.
-pub const NWAY_PAUSE: u16 = 0x0400;
-/// `NWAY_AR_ASM_DIR` / `NWAY_LPAR_ASM_DIR`.
-pub const NWAY_ASM_DIR: u16 = 0x0800;
-
-/// The IEEE 802.3 pause resolution table of `igb_config_fc_after_link_up()`:
-/// local advertisement `adv` (register 4) against partner ability `lpa`
-/// (register 5), with Linux's two deviations (an `Rx pause` request that
-/// had to advertise full is trimmed back; a partner advertising nothing
-/// still gets Rx pause unless `strict_ieee` or we asked for none/tx).
-#[inline]
-#[must_use]
-pub const fn resolve_fc(requested: FcMode, strict_ieee: bool, adv: u16, lpa: u16) -> FcMode {
-    let adv_pause = adv & NWAY_PAUSE != 0;
-    let adv_asm = adv & NWAY_ASM_DIR != 0;
-    let lp_pause = lpa & NWAY_PAUSE != 0;
-    let lp_asm = lpa & NWAY_ASM_DIR != 0;
-    if adv_pause && lp_pause {
-        if matches!(requested, FcMode::Full) {
-            FcMode::Full
-        } else {
-            FcMode::RxPause
-        }
-    } else if !adv_pause && adv_asm && lp_pause && lp_asm {
-        FcMode::TxPause
-    } else if adv_pause && adv_asm && !lp_pause && lp_asm {
-        FcMode::RxPause
-    } else if matches!(requested, FcMode::None | FcMode::TxPause) || strict_ieee {
-        FcMode::None
-    } else {
-        FcMode::RxPause
-    }
-}
-
-/// `igb_set_fc_watermarks()`: `(FCRTL, FCRTH)` register values.
-#[inline]
-#[must_use]
-pub const fn fc_watermark_regs(fc: &FlowControl) -> (u32, u32) {
-    if fc.current_mode.tx_pause() {
-        let mut l = fc.low_water;
-        if fc.send_xon {
-            l |= 0x8000_0000; // E1000_FCRTL_XONE
-        }
-        (l, fc.high_water)
-    } else {
-        (0, 0)
-    }
 }
 
 /// `igb_reset()`'s flow control thresholds for a packet buffer of `pba`
@@ -746,25 +558,6 @@ mod tests {
 
     #[test]
     fn fc_and_pba_arithmetic() {
-        assert_eq!(
-            resolve_fc(FcMode::Full, false, 0x0400, 0x0400),
-            FcMode::Full
-        );
-        assert_eq!(
-            resolve_fc(FcMode::RxPause, false, 0x0C00, 0x0400),
-            FcMode::RxPause
-        );
-        assert_eq!(
-            resolve_fc(FcMode::TxPause, false, 0x0800, 0x0C00),
-            FcMode::TxPause
-        );
-        assert_eq!(
-            resolve_fc(FcMode::Full, false, 0x0C00, 0x0800),
-            FcMode::RxPause
-        );
-        assert_eq!(resolve_fc(FcMode::Full, false, 0x0C00, 0), FcMode::RxPause);
-        assert_eq!(resolve_fc(FcMode::Full, true, 0x0C00, 0), FcMode::None);
-        assert_eq!(resolve_fc(FcMode::None, false, 0, 0x0C00), FcMode::None);
         // igb_reset() with the QEMU 82576: RXPBS = 0x40 -> 64 KiB; mtu 1500.
         assert_eq!(pba_for(MacType::I82576, 0x40), 64);
         let (h, l) = fc_thresholds(64, 1522);
@@ -777,35 +570,21 @@ mod tests {
         // 82575: 34 KiB Rx, Tx currently 20 KiB (PBA >> 16), 1522-byte frames.
         assert_eq!(pba_82575(34, 20, 1522), 34);
         assert_eq!(pba_82575(34, 0, 9234), 34 - 19);
-        let fc = FlowControl {
-            high_water: 0x1000,
-            low_water: 0x0FF0,
-            current_mode: FcMode::Full,
-            ..FlowControl::default()
-        };
-        assert_eq!(fc_watermark_regs(&fc), (0x8000_0FF0, 0x1000));
-        assert_eq!(
-            fc_watermark_regs(&FlowControl {
-                current_mode: FcMode::RxPause,
-                ..fc
-            }),
-            (0, 0)
-        );
         assert_eq!(
             speed_duplex_from_status(Status(0x83), MacType::I82576),
-            (Speed::S1000, Duplex::Full)
+            (Speed::M1000, Duplex::Full)
         );
         assert_eq!(
             speed_duplex_from_status(Status(0x40), MacType::I82576),
-            (Speed::S100, Duplex::Half)
+            (Speed::M100, Duplex::Half)
         );
         assert_eq!(
             speed_duplex_from_status(Status(0x80 | 0x1000), MacType::I354),
-            (Speed::S2500, Duplex::Half)
+            (Speed::M2500, Duplex::Half)
         );
         assert_eq!(
             speed_duplex_from_status(Status(0x80 | 0x3000), MacType::I354),
-            (Speed::S1000, Duplex::Half)
+            (Speed::M1000, Duplex::Half)
         );
         // id_led_init with ID_LED_DEFAULT (0x8911): LED0 off/on, LED1 off/off...
         let (m1, m2) = id_led_modes(0x0706_0302, 0x8911);
@@ -821,16 +600,6 @@ mod tests {
         #[test]
         fn mc_hash_in_range(addr: [u8; 6], ty in 0u32..4) {
             prop_assert!(mc_hash(&addr, ty) < 4096);
-        }
-
-        #[test]
-        fn resolve_fc_is_full_only_with_both_pause(req in 0u8..4, strict: bool, adv: u16, lpa: u16) {
-            let req = [FcMode::None, FcMode::RxPause, FcMode::TxPause, FcMode::Full][req as usize];
-            let r = resolve_fc(req, strict, adv, lpa);
-            if r == FcMode::Full {
-                prop_assert!(adv & 0x400 != 0 && lpa & 0x400 != 0 && req == FcMode::Full);
-            }
-            prop_assert_ne!(r, FcMode::Default);
         }
     }
 }

@@ -52,7 +52,7 @@ fn fifo_less_port_writes_one_byte_at_a_time() {
     });
     bring_up(&sim, &mut ctrl);
     loopback(&mut ctrl, true);
-    assert_eq!(ctrl.tx_loadsz(), 1);
+    assert_eq!(ctrl.detected().tx_loadsz, 1);
     assert_eq!(ctrl.write_fifo(b"abc"), 1);
     // The first byte moves to the shift register at once, so the holding
     // register takes one more; the third must wait.
@@ -152,27 +152,34 @@ fn overrun_is_reported_once() {
     assert!(got[1..].iter().all(|(_, s)| !s.overrun));
 }
 
+/// One interrupt through the IRQ triple: take (IIR, LSR), apply.
+fn irq(ctrl: &mut Ctrl) -> IrqEvent {
+    let i = ctrl.take_irq();
+    ctrl.on_irq(i);
+    i.event
+}
+
 #[test]
 fn iir_reports_sources_in_priority() {
     let (sim, mut ctrl) = world(ModelConfig::default());
     bring_up(&sim, &mut ctrl);
-    assert_eq!(ctrl.poll_irq(), IrqEvent::None);
+    assert_eq!(irq(&mut ctrl), IrqEvent::None);
     ctrl.set_interrupts(Ier(Ier::ALL_INTR));
     assert_eq!(ctrl.ier().0, 0x0f);
     // THRI is pending right after enabling with an empty transmitter.
-    assert_eq!(ctrl.poll_irq(), IrqEvent::Pending(IrqSource::TxEmpty));
-    assert_eq!(ctrl.poll_irq(), IrqEvent::None, "reading IIR clears THRI");
+    assert_eq!(irq(&mut ctrl), IrqEvent::Pending(IrqSource::TxEmpty));
+    assert_eq!(irq(&mut ctrl), IrqEvent::None, "reading IIR clears THRI");
     // Below the trigger level (8) nothing until four frame times pass.
     sim.with_device(|m, _| m.push_rx(&[1, 2, 3]));
-    assert_eq!(ctrl.poll_irq(), IrqEvent::None);
+    assert_eq!(irq(&mut ctrl), IrqEvent::None);
     sim.advance(us(400));
-    assert_eq!(ctrl.poll_irq(), IrqEvent::Pending(IrqSource::RxTimeout));
+    assert_eq!(irq(&mut ctrl), IrqEvent::Pending(IrqSource::RxTimeout));
     sim.with_device(|m, _| m.push_rx(&[4, 5, 6, 7, 8]));
-    assert_eq!(ctrl.poll_irq(), IrqEvent::Pending(IrqSource::RxData));
+    assert_eq!(irq(&mut ctrl), IrqEvent::Pending(IrqSource::RxData));
     // A line error outranks data.
     sim.with_device(|m, _| m.push_break());
     drain_rx(&sim, &mut ctrl, 8, ms(1));
-    assert_eq!(ctrl.poll_irq(), IrqEvent::Pending(IrqSource::LineStatus));
+    assert_eq!(irq(&mut ctrl), IrqEvent::Pending(IrqSource::LineStatus));
     drain_rx(&sim, &mut ctrl, 1, ms(1));
     // Modem status after a line change.
     sim.with_device(|m, _| {
@@ -181,10 +188,10 @@ fn iir_reports_sources_in_priority() {
             ..Inputs::default()
         });
     });
-    assert_eq!(ctrl.poll_irq(), IrqEvent::Pending(IrqSource::ModemStatus));
+    assert_eq!(irq(&mut ctrl), IrqEvent::Pending(IrqSource::ModemStatus));
     let ms_ = ctrl.modem_status();
     assert!(ms_.cts && ms_.cts_changed && !ms_.dsr);
-    assert_eq!(ctrl.poll_irq(), IrqEvent::None);
+    assert_eq!(irq(&mut ctrl), IrqEvent::None);
     // The interrupt line follows OUT2 on a PC.
     sim.with_device(|m, _| m.push_rx(&[0u8; 8]));
     assert!(!sim.irq_asserted(), "OUT2 low: the line is gated");
@@ -252,7 +259,7 @@ fn regshift_two_dword_port() {
             regshift: 2,
             ..ModelConfig::default()
         },
-        &cfg,
+        cfg,
     );
     assert_eq!(bring_up(&sim, &mut ctrl), uart8250::PortType::Port16550A);
     loopback(&mut ctrl, true);
@@ -273,4 +280,23 @@ fn regshift_two_dword_port() {
             ..
         }
     )));
+}
+
+#[test]
+fn irq_handle_takes_and_the_owner_applies() {
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    bring_up(&sim, &mut ctrl);
+    let handle = ctrl.irq_handle();
+    ctrl.set_interrupts(Ier(Ier::RLSI.mask() | Ier::RDI.mask()));
+    assert_eq!(handle.take_irq().event, IrqEvent::None);
+    assert_eq!(ctrl.on_irq(handle.take_irq()), uart8250::Work::NONE);
+    // A break: the handle's LSR read acknowledges it, the owner keeps the
+    // error bits for the byte it reads next.
+    sim.with_device(|m, _| m.push_break());
+    let irq = handle.take_irq();
+    assert_eq!(irq.event, IrqEvent::Pending(IrqSource::LineStatus));
+    let w = ctrl.on_irq(irq);
+    assert!(w.rx && !w.tx && !w.modem, "{w:?}");
+    let (_, st) = ctrl.read_byte().expect("the break reads as a byte");
+    assert_eq!(st.flag, RxFlag::Break);
 }

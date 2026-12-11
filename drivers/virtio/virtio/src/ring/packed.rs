@@ -10,7 +10,7 @@
 //! ring, a caller-provided pool holds one table per buffer id
 //! ([`PackedQueue::set_indirect`]).
 
-use hw::{DmaBuffer, Fence, Hal, Mmio, Segment};
+use hw::{Barrier, DmaBuffer, Fence, Mmio, Segment};
 
 use crate::error::{Error, Invalid, Unsupported};
 use crate::ring::layout::{PackedLayout, valid_queue_size};
@@ -21,8 +21,8 @@ use crate::ring::wire::{
     off_wrap_idx, pack_off_wrap, packed_avail_flags, packed_is_used,
 };
 use crate::ring::{
-    AddError, Fault, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue, fence, need_event,
-    notification_data,
+    AddError, BadRing, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue, fence,
+    need_event, notification_data,
 };
 
 /// A pool of indirect tables for a packed queue: table `id` is at
@@ -50,10 +50,18 @@ impl<D: DmaBuffer> IndirectPool<D> {
 pub struct PackedQueue<D, M, T, const N: usize> {
     buf: D,
     notify: NotifyReg<M>,
+    indirect: Option<IndirectPool<D>>,
+    st: PackedState<T, N>,
+}
+
+/// Everything a [`PackedQueue`] knows besides its memory and its notify
+/// register: the ring indices and wrap counters, the free list and the
+/// token table, as plain `Copy` data ([`PackedQueue::state`]).
+#[derive(Debug, Clone, Copy)]
+pub struct PackedState<T, const N: usize> {
     lay: PackedLayout,
     num: u16,
     opts: QueueOptions,
-    indirect: Option<IndirectPool<D>>,
     // struct vring_virtqueue_packed
     next_avail_idx: u16,
     avail_wrap_counter: bool,
@@ -65,7 +73,7 @@ pub struct PackedQueue<D, M, T, const N: usize> {
     num_free: u16,
     num_added: u16,
     event_triggered: bool,
-    broken: Option<Fault>,
+    broken: Option<BadRing>,
     tokens: [Option<T>; N],
     state_num: [u16; N],
     state_last: [u16; N],
@@ -101,24 +109,26 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> PackedQueue<D, M, T, N> {
         let mut q = Self {
             buf,
             notify,
-            lay,
-            num,
-            opts,
             indirect: None,
-            next_avail_idx: 0,
-            avail_wrap_counter: true,
-            avail_used_flags: 0,
-            event_flags_shadow: 0,
-            last_used_idx: 0,
-            free_head: 0,
-            num_free: 0,
-            num_added: 0,
-            event_triggered: false,
-            broken: None,
-            tokens: [None; N],
-            state_num: [0; N],
-            state_last: [0; N],
-            next: [0; N],
+            st: PackedState {
+                lay,
+                num,
+                opts,
+                next_avail_idx: 0,
+                avail_wrap_counter: true,
+                avail_used_flags: 0,
+                event_flags_shadow: 0,
+                last_used_idx: 0,
+                free_head: 0,
+                num_free: 0,
+                num_added: 0,
+                event_triggered: false,
+                broken: None,
+                tokens: [None; N],
+                state_num: [0; N],
+                state_last: [0; N],
+                next: [0; N],
+            },
         };
         q.init();
         Ok(q)
@@ -133,7 +143,7 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> PackedQueue<D, M, T, N> {
                 max: max_sg,
             });
         }
-        let need = IndirectPool::<D>::size(self.num, max_sg);
+        let need = IndirectPool::<D>::size(self.st.num, max_sg);
         if pool.len() < need {
             return Err(Invalid::BufferTooSmall {
                 need,
@@ -150,68 +160,68 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> PackedQueue<D, M, T, N> {
     /// `virtqueue_reset_packed()`: zero everything, `virtqueue_init()`,
     /// `virtqueue_vring_init_packed()`.
     fn init(&mut self) {
-        self.buf.zero(0, self.lay.total);
-        let num = self.num;
+        self.buf.zero(0, self.st.lay.total);
+        let num = self.st.num;
         for i in 0..num as usize {
-            self.tokens[i] = None;
-            self.next[i] = (i as u16).wrapping_add(1);
-            self.state_num[i] = 0;
-            self.state_last[i] = 0;
+            self.st.tokens[i] = None;
+            self.st.next[i] = (i as u16).wrapping_add(1);
+            self.st.state_num[i] = 0;
+            self.st.state_last[i] = 0;
         }
-        self.free_head = 0;
-        self.num_free = num;
-        self.num_added = 0;
-        self.last_used_idx = pack_off_wrap(0, true);
-        self.event_triggered = false;
-        self.broken = None;
-        self.next_avail_idx = 0;
-        self.avail_wrap_counter = true;
-        self.event_flags_shadow = PACKED_EVENT_FLAG_ENABLE;
-        self.avail_used_flags = packed_avail_flags(true);
-        if !self.opts.interrupts {
-            self.event_flags_shadow = PACKED_EVENT_FLAG_DISABLE;
+        self.st.free_head = 0;
+        self.st.num_free = num;
+        self.st.num_added = 0;
+        self.st.last_used_idx = pack_off_wrap(0, true);
+        self.st.event_triggered = false;
+        self.st.broken = None;
+        self.st.next_avail_idx = 0;
+        self.st.avail_wrap_counter = true;
+        self.st.event_flags_shadow = PACKED_EVENT_FLAG_ENABLE;
+        self.st.avail_used_flags = packed_avail_flags(true);
+        if !self.st.opts.interrupts {
+            self.st.event_flags_shadow = PACKED_EVENT_FLAG_DISABLE;
             self.buf
-                .write_u16_le(self.lay.driver_flags(), self.event_flags_shadow);
+                .write_u16_le(self.st.lay.driver_flags(), self.st.event_flags_shadow);
         }
-        self.buf.sync_for_device(0, self.lay.total);
+        self.buf.sync_for_device(0, self.st.lay.total);
     }
 
     /// The layout in use.
     #[inline(always)]
     #[must_use]
     pub const fn layout(&self) -> &PackedLayout {
-        &self.lay
+        &self.st.lay
     }
     /// The options in use.
     #[inline(always)]
     #[must_use]
     pub const fn options(&self) -> QueueOptions {
-        self.opts
+        self.st.opts
     }
     /// Next ring position the driver will fill (`next_avail_idx`).
     #[inline(always)]
     #[must_use]
     pub const fn next_avail_idx(&self) -> u16 {
-        self.next_avail_idx
+        self.st.next_avail_idx
     }
     /// The driver's available wrap counter.
     #[inline(always)]
     #[must_use]
     pub const fn avail_wrap_counter(&self) -> bool {
-        self.avail_wrap_counter
+        self.st.avail_wrap_counter
     }
     /// Next used position with the used wrap counter in bit 15
     /// (`last_used_idx`).
     #[inline(always)]
     #[must_use]
     pub const fn last_used_idx(&self) -> u16 {
-        self.last_used_idx
+        self.st.last_used_idx
     }
     /// Descriptors added since the last kick (`num_added`).
     #[inline(always)]
     #[must_use]
     pub const fn num_added(&self) -> u16 {
-        self.num_added
+        self.st.num_added
     }
     /// The ring memory (tests, models).
     pub fn buffer(&self) -> &D {
@@ -226,15 +236,47 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> PackedQueue<D, M, T, N> {
         &self.notify
     }
 
+    /// Give back the ring memory and the indirect pool, if any (after a
+    /// device or queue reset, or to tear the queue down).
+    pub fn into_buffers(self) -> (D, Option<D>) {
+        (self.buf, self.indirect.map(|p| p.buf))
+    }
+    /// The queue's indices, wrap counters, free list and tokens: with the
+    /// buffers, all a [`from_parts`](Self::from_parts) needs.
+    #[inline]
+    #[must_use]
+    pub const fn state(&self) -> PackedState<T, N> {
+        self.st
+    }
+    /// Rebuild a queue from [`into_buffers`](Self::into_buffers)' ring
+    /// memory, a notify register and a [`state`](Self::state) snapshot,
+    /// touching neither the memory nor the device. An indirect pool is
+    /// handed back with [`set_indirect`](Self::set_indirect).
+    pub fn from_parts(buf: D, notify: NotifyReg<M>, st: PackedState<T, N>) -> Result<Self, Error> {
+        if buf.len() < st.lay.total {
+            return Err(Invalid::BufferTooSmall {
+                need: st.lay.total,
+                have: buf.len(),
+            }
+            .into());
+        }
+        Ok(Self {
+            buf,
+            notify,
+            indirect: None,
+            st,
+        })
+    }
+
     #[inline(always)]
     fn toggle_wrap_flags(&mut self) {
-        self.avail_used_flags ^= (1 << PACKED_DESC_F_AVAIL) | (1 << PACKED_DESC_F_USED);
+        self.st.avail_used_flags ^= (1 << PACKED_DESC_F_AVAIL) | (1 << PACKED_DESC_F_USED);
     }
 
     /// `is_used_desc_packed(last_used, used_wrap_counter)`.
     #[inline(always)]
     fn is_used(&self, idx: u16, wrap: bool) -> bool {
-        let off = self.lay.desc(idx) + DESC_FLAGS_OFFSET;
+        let off = self.st.lay.desc(idx) + DESC_FLAGS_OFFSET;
         self.buf.sync_for_cpu(off, 2);
         packed_is_used(self.buf.read_u16_le(off), wrap)
     }
@@ -243,26 +285,26 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> PackedQueue<D, M, T, N> {
     #[inline(always)]
     fn more_used(&self) -> bool {
         self.is_used(
-            off_wrap_idx(self.last_used_idx),
-            off_wrap_counter(self.last_used_idx),
+            off_wrap_idx(self.st.last_used_idx),
+            off_wrap_counter(self.st.last_used_idx),
         )
     }
 
-    fn fail(&mut self, f: Fault) {
-        self.broken = Some(f);
+    fn fail(&mut self, f: BadRing) {
+        self.st.broken = Some(f);
     }
 
     /// `virtqueue_add_indirect_packed()`.
-    fn add_indirect<H: Hal>(
+    fn add_indirect<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        hal: &B,
         out: &[Segment],
         inp: &[Segment],
         total: u16,
         id: u16,
         token: T,
     ) -> Result<Slot, AddError> {
-        let weak = !self.opts.order_platform;
+        let weak = !self.st.opts.order_platform;
         let Some(pool) = self.indirect.as_mut() else {
             unreachable!()
         };
@@ -273,13 +315,13 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> PackedQueue<D, M, T, N> {
             }
             .into());
         }
-        if self.num_free < 1 {
+        if self.st.num_free < 1 {
             return Err(AddError::Full {
                 need: 1,
-                free: self.num_free,
+                free: self.st.num_free,
             });
         }
-        let head = self.next_avail_idx;
+        let head = self.st.next_avail_idx;
         let table = pool.table(id);
         for (k, seg) in out.iter().chain(inp.iter()).enumerate() {
             let d = PackedDesc {
@@ -294,7 +336,7 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> PackedQueue<D, M, T, N> {
         }
         pool.buf.sync_for_device(table, total as usize * DESC_SIZE);
         let addr = pool.buf.bus_addr_at(table).0;
-        let off = self.lay.desc(head);
+        let off = self.st.lay.desc(head);
         let d = PackedDesc {
             addr,
             len: u32::from(total) * DESC_SIZE as u32,
@@ -310,34 +352,34 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> PackedQueue<D, M, T, N> {
         fence(hal, weak, Fence::DmaWrite);
         self.buf.write_u16_le(
             off + DESC_FLAGS_OFFSET,
-            DESC_F_INDIRECT | self.avail_used_flags,
+            DESC_F_INDIRECT | self.st.avail_used_flags,
         );
         self.buf.sync_for_device(off + DESC_FLAGS_OFFSET, 2);
-        self.num_free -= 1;
+        self.st.num_free -= 1;
         let mut n = head + 1;
-        if n >= self.num {
+        if n >= self.st.num {
             n = 0;
-            self.avail_wrap_counter = !self.avail_wrap_counter;
+            self.st.avail_wrap_counter = !self.st.avail_wrap_counter;
             self.toggle_wrap_flags();
         }
-        self.next_avail_idx = n;
-        self.free_head = self.next[id as usize];
-        self.state_num[id as usize] = 1;
-        self.state_last[id as usize] = id;
-        self.tokens[id as usize] = Some(token);
-        self.num_added = self.num_added.wrapping_add(1);
+        self.st.next_avail_idx = n;
+        self.st.free_head = self.st.next[id as usize];
+        self.st.state_num[id as usize] = 1;
+        self.st.state_last[id as usize] = id;
+        self.st.tokens[id as usize] = Some(token);
+        self.st.num_added = self.st.num_added.wrapping_add(1);
         Ok(Slot(id))
     }
 
     /// `detach_buf_packed()`.
     #[inline]
     fn detach(&mut self, id: u16) -> u16 {
-        let last = self.state_last[id as usize];
-        self.next[last as usize] = self.free_head;
-        self.free_head = id;
-        let n = self.state_num[id as usize];
-        self.num_free = self.num_free.wrapping_add(n);
-        self.tokens[id as usize] = None;
+        let last = self.st.state_last[id as usize];
+        self.st.next[last as usize] = self.st.free_head;
+        self.st.free_head = id;
+        let n = self.st.state_num[id as usize];
+        self.st.num_free = self.st.num_free.wrapping_add(n);
+        self.st.tokens[id as usize] = None;
         n
     }
 }
@@ -349,34 +391,34 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
     }
     #[inline(always)]
     fn size(&self) -> u16 {
-        self.num
+        self.st.num
     }
     #[inline(always)]
     fn free(&self) -> u16 {
-        self.num_free
+        self.st.num_free
     }
     fn addrs(&self) -> QueueAddrs {
         QueueAddrs {
-            desc: self.buf.bus_addr_at(self.lay.desc),
-            driver: self.buf.bus_addr_at(self.lay.driver),
-            device: self.buf.bus_addr_at(self.lay.device),
+            desc: self.buf.bus_addr_at(self.st.lay.desc),
+            driver: self.buf.bus_addr_at(self.st.lay.driver),
+            device: self.buf.bus_addr_at(self.st.lay.device),
         }
     }
     #[inline(always)]
-    fn fault(&self) -> Option<Fault> {
-        self.broken
+    fn fault(&self) -> Option<BadRing> {
+        self.st.broken
     }
 
     /// `virtqueue_add_packed()`.
     #[inline]
-    fn add<H: Hal>(
+    fn add<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        hal: &B,
         out: &[Segment],
         inp: &[Segment],
         token: T,
     ) -> Result<Slot, AddError> {
-        if let Some(f) = self.broken {
+        if let Some(f) = self.st.broken {
             return Err(AddError::Broken(f));
         }
         let total = out.len() + inp.len();
@@ -386,36 +428,36 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
         let Ok(total) = u16::try_from(total) else {
             return Err(Invalid::ChainTooLong {
                 need: u16::MAX,
-                max: self.num,
+                max: self.st.num,
             }
             .into());
         };
-        let id = self.free_head;
-        if self.opts.indirect && total > 1 && self.indirect.is_some() {
+        let id = self.st.free_head;
+        if self.st.opts.indirect && total > 1 && self.indirect.is_some() {
             return self.add_indirect(hal, out, inp, total, id, token);
         }
-        if total > self.num {
+        if total > self.st.num {
             return Err(Invalid::ChainTooLong {
                 need: total,
-                max: self.num,
+                max: self.st.num,
             }
             .into());
         }
-        if self.num_free < total {
+        if self.st.num_free < total {
             return Err(AddError::Full {
                 need: total,
-                free: self.num_free,
+                free: self.st.num_free,
             });
         }
-        let weak = !self.opts.order_platform;
-        let head = self.next_avail_idx;
+        let weak = !self.st.opts.order_platform;
+        let head = self.st.next_avail_idx;
         let mut i = head;
         let mut curr = id;
         let mut prev = id;
         let mut head_flags = 0u16;
         for (k, seg) in out.iter().chain(inp.iter()).enumerate() {
             let last = k + 1 == total as usize;
-            let flags = self.avail_used_flags
+            let flags = self.st.avail_used_flags
                 | (if last { 0 } else { DESC_F_NEXT })
                 | (if k >= out.len() { DESC_F_WRITE } else { 0 });
             let d = PackedDesc {
@@ -424,7 +466,7 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
                 id,
                 flags,
             };
-            let off = self.lay.desc(i);
+            let off = self.st.lay.desc(i);
             if i == head {
                 head_flags = flags;
                 self.buf.write_bytes(off, &d.encode()[..DESC_FLAGS_OFFSET]);
@@ -434,43 +476,43 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
                 self.buf.sync_for_device(off, DESC_SIZE);
             }
             prev = curr;
-            curr = self.next[curr as usize];
+            curr = self.st.next[curr as usize];
             i += 1;
-            if i >= self.num {
+            if i >= self.st.num {
                 i = 0;
                 self.toggle_wrap_flags();
             }
         }
         if i <= head {
-            self.avail_wrap_counter = !self.avail_wrap_counter;
+            self.st.avail_wrap_counter = !self.st.avail_wrap_counter;
         }
-        self.num_free -= total;
-        self.next_avail_idx = i;
-        self.free_head = curr;
-        self.state_num[id as usize] = total;
-        self.state_last[id as usize] = prev;
-        self.tokens[id as usize] = Some(token);
+        self.st.num_free -= total;
+        self.st.next_avail_idx = i;
+        self.st.free_head = curr;
+        self.st.state_num[id as usize] = total;
+        self.st.state_last[id as usize] = prev;
+        self.st.tokens[id as usize] = Some(token);
         // A driver MUST NOT make the first descriptor in the list available
         // before all subsequent descriptors comprising the list are made
         // available.
         fence(hal, weak, Fence::DmaWrite);
-        let off = self.lay.desc(head) + DESC_FLAGS_OFFSET;
+        let off = self.st.lay.desc(head) + DESC_FLAGS_OFFSET;
         self.buf.write_u16_le(off, head_flags);
         self.buf.sync_for_device(off, 2);
-        self.num_added = self.num_added.wrapping_add(total);
+        self.st.num_added = self.st.num_added.wrapping_add(total);
         Ok(Slot(id))
     }
 
     /// `virtqueue_kick_prepare_packed()`.
     #[inline]
-    fn kick_prepare<H: Hal>(&mut self, hal: &H) -> bool {
+    fn kick_prepare<B: Barrier + ?Sized>(&mut self, hal: &B) -> bool {
         // We need to expose the new flags value before checking notification
         // suppressions.
         hal.fence(Fence::Full);
-        let new = self.next_avail_idx;
-        let old = new.wrapping_sub(self.num_added);
-        self.num_added = 0;
-        let off = self.lay.device_off_wrap();
+        let new = self.st.next_avail_idx;
+        let old = new.wrapping_sub(self.st.num_added);
+        self.st.num_added = 0;
+        let off = self.st.lay.device_off_wrap();
         self.buf.sync_for_cpu(off, 4);
         let snapshot = self.buf.read_u32_le(off);
         let off_wrap = snapshot as u16;
@@ -480,8 +522,8 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
         }
         let wrap_counter = off_wrap_counter(off_wrap);
         let mut event_idx = off_wrap_idx(off_wrap);
-        if wrap_counter != self.avail_wrap_counter {
-            event_idx = event_idx.wrapping_sub(self.num);
+        if wrap_counter != self.st.avail_wrap_counter {
+            event_idx = event_idx.wrapping_sub(self.st.num);
         }
         need_event(event_idx, new, old)
     }
@@ -489,7 +531,7 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
     #[inline(always)]
     fn notify(&self) {
         self.notify.notify(notification_data(
-            pack_off_wrap(self.next_avail_idx, self.avail_wrap_counter),
+            pack_off_wrap(self.st.next_avail_idx, self.st.avail_wrap_counter),
             self.notify.index(),
         ));
     }
@@ -501,40 +543,40 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
 
     /// `virtqueue_get_buf_ctx_packed()` + `update_last_used_idx_packed()`.
     #[inline]
-    fn poll_used<H: Hal>(&mut self, hal: &H) -> Option<Used<T>> {
-        if self.broken.is_some() || !self.more_used() {
+    fn poll_used<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Used<T>> {
+        if self.st.broken.is_some() || !self.more_used() {
             return None;
         }
-        let weak = !self.opts.order_platform;
+        let weak = !self.st.opts.order_platform;
         // Only get used elements after they have been exposed by host.
         fence(hal, weak, Fence::DmaRead);
-        let mut used_wrap = off_wrap_counter(self.last_used_idx);
-        let mut last_used = off_wrap_idx(self.last_used_idx);
-        let off = self.lay.desc(last_used);
+        let mut used_wrap = off_wrap_counter(self.st.last_used_idx);
+        let mut last_used = off_wrap_idx(self.st.last_used_idx);
+        let off = self.st.lay.desc(last_used);
         self.buf.sync_for_cpu(off + DESC_LEN_OFFSET, 6);
         let id = self.buf.read_u16_le(off + PACKED_DESC_ID_OFFSET);
         let len = self.buf.read_u32_le(off + DESC_LEN_OFFSET);
-        if id >= self.num {
-            self.fail(Fault::IdOutOfRange(id));
+        if id >= self.st.num {
+            self.fail(BadRing::IdOutOfRange(id));
             return None;
         }
-        let Some(token) = self.tokens[id as usize] else {
-            self.fail(Fault::NotAHead(id));
+        let Some(token) = self.st.tokens[id as usize] else {
+            self.fail(BadRing::NotAHead(id));
             return None;
         };
         let n = self.detach(id);
         last_used = last_used.wrapping_add(n);
-        if last_used >= self.num {
-            last_used -= self.num;
+        if last_used >= self.st.num {
+            last_used -= self.st.num;
             used_wrap = !used_wrap;
         }
-        self.last_used_idx = pack_off_wrap(last_used, used_wrap);
+        self.st.last_used_idx = pack_off_wrap(last_used, used_wrap);
         // If we expect an interrupt for the next entry, tell host by writing
         // event index and flush out the write before the read in the next
         // get_buf call.
-        if self.event_flags_shadow == PACKED_EVENT_FLAG_DESC {
-            let off = self.lay.driver_off_wrap();
-            self.buf.write_u16_le(off, self.last_used_idx);
+        if self.st.event_flags_shadow == PACKED_EVENT_FLAG_DESC {
+            let off = self.st.lay.driver_off_wrap();
+            self.buf.write_u16_le(off, self.st.last_used_idx);
             self.buf.sync_for_device(off, 2);
             hal.fence(Fence::Full);
         }
@@ -548,13 +590,13 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
     /// `virtqueue_disable_cb_packed()`.
     #[inline]
     fn disable_callbacks(&mut self) {
-        if self.event_flags_shadow != PACKED_EVENT_FLAG_DISABLE {
-            self.event_flags_shadow = PACKED_EVENT_FLAG_DISABLE;
-            if self.event_triggered {
+        if self.st.event_flags_shadow != PACKED_EVENT_FLAG_DISABLE {
+            self.st.event_flags_shadow = PACKED_EVENT_FLAG_DISABLE;
+            if self.st.event_triggered {
                 return;
             }
-            let off = self.lay.driver_flags();
-            self.buf.write_u16_le(off, self.event_flags_shadow);
+            let off = self.st.lay.driver_flags();
+            self.buf.write_u16_le(off, self.st.event_flags_shadow);
             self.buf.sync_for_device(off, 2);
         }
     }
@@ -562,63 +604,63 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
     /// `virtqueue_enable_cb_prepare_packed()`.
     #[inline]
     fn enable_callbacks_prepare(&mut self) -> u16 {
-        self.event_triggered = false;
-        if self.opts.event_idx {
-            let off = self.lay.driver_off_wrap();
-            self.buf.write_u16_le(off, self.last_used_idx);
+        self.st.event_triggered = false;
+        if self.st.opts.event_idx {
+            let off = self.st.lay.driver_off_wrap();
+            self.buf.write_u16_le(off, self.st.last_used_idx);
             self.buf.sync_for_device(off, 2);
             // We need to update event offset and event wrap counter first
             // before updating event flags. (The DmaBuffer sync orders the
             // two stores for the device; the caller's fence policy is
             // applied by `poll`, which follows.)
         }
-        if self.event_flags_shadow == PACKED_EVENT_FLAG_DISABLE {
-            self.event_flags_shadow = if self.opts.event_idx {
+        if self.st.event_flags_shadow == PACKED_EVENT_FLAG_DISABLE {
+            self.st.event_flags_shadow = if self.st.opts.event_idx {
                 PACKED_EVENT_FLAG_DESC
             } else {
                 PACKED_EVENT_FLAG_ENABLE
             };
-            let off = self.lay.driver_flags();
-            self.buf.write_u16_le(off, self.event_flags_shadow);
+            let off = self.st.lay.driver_flags();
+            self.buf.write_u16_le(off, self.st.event_flags_shadow);
             self.buf.sync_for_device(off, 2);
         }
-        self.last_used_idx
+        self.st.last_used_idx
     }
 
     /// `virtqueue_poll_packed()` after `virtio_mb()`.
     #[inline]
-    fn poll<H: Hal>(&self, hal: &H, opaque: u16) -> bool {
+    fn poll<B: Barrier + ?Sized>(&self, hal: &B, opaque: u16) -> bool {
         hal.fence(Fence::Full);
         self.is_used(off_wrap_idx(opaque), off_wrap_counter(opaque))
     }
 
     /// `virtqueue_enable_cb_delayed_packed()`.
     #[inline]
-    fn enable_callbacks_delayed<H: Hal>(&mut self, hal: &H) -> bool {
-        self.event_triggered = false;
-        if self.opts.event_idx {
+    fn enable_callbacks_delayed<B: Barrier + ?Sized>(&mut self, hal: &B) -> bool {
+        self.st.event_triggered = false;
+        if self.st.opts.event_idx {
             // TODO: tune this threshold
-            let bufs = (self.num - self.num_free).wrapping_mul(3) / 4;
-            let mut wrap_counter = off_wrap_counter(self.last_used_idx);
-            let mut used_idx = off_wrap_idx(self.last_used_idx).wrapping_add(bufs);
-            if used_idx >= self.num {
-                used_idx -= self.num;
+            let bufs = (self.st.num - self.st.num_free).wrapping_mul(3) / 4;
+            let mut wrap_counter = off_wrap_counter(self.st.last_used_idx);
+            let mut used_idx = off_wrap_idx(self.st.last_used_idx).wrapping_add(bufs);
+            if used_idx >= self.st.num {
+                used_idx -= self.st.num;
                 wrap_counter = !wrap_counter;
             }
-            let off = self.lay.driver_off_wrap();
+            let off = self.st.lay.driver_off_wrap();
             self.buf
                 .write_u16_le(off, pack_off_wrap(used_idx, wrap_counter));
             self.buf.sync_for_device(off, 2);
-            fence(hal, !self.opts.order_platform, Fence::DmaWrite);
+            fence(hal, !self.st.opts.order_platform, Fence::DmaWrite);
         }
-        if self.event_flags_shadow == PACKED_EVENT_FLAG_DISABLE {
-            self.event_flags_shadow = if self.opts.event_idx {
+        if self.st.event_flags_shadow == PACKED_EVENT_FLAG_DISABLE {
+            self.st.event_flags_shadow = if self.st.opts.event_idx {
                 PACKED_EVENT_FLAG_DESC
             } else {
                 PACKED_EVENT_FLAG_ENABLE
             };
-            let off = self.lay.driver_flags();
-            self.buf.write_u16_le(off, self.event_flags_shadow);
+            let off = self.st.lay.driver_flags();
+            self.buf.write_u16_le(off, self.st.event_flags_shadow);
             self.buf.sync_for_device(off, 2);
         }
         // We need to update event suppression structure first before
@@ -633,8 +675,8 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for PackedQueu
         if !self.more_used() {
             return false;
         }
-        if self.opts.event_idx {
-            self.event_triggered = true;
+        if self.st.opts.event_idx {
+            self.st.event_triggered = true;
         }
         true
     }
@@ -740,6 +782,28 @@ mod tests {
             }
             Some(last_id)
         }
+    }
+
+    #[test]
+    fn state_and_buffers_move_the_queue() {
+        let hal = H::new();
+        let mut q = queue(4, opts());
+        let mut dev = Dev::new();
+        let s = Segment::new(BusAddr(0x9000), 64);
+        for t in 0..3 {
+            q.add(&hal, &[s], &[], t).unwrap();
+        }
+        q.kick(&hal);
+        let notify = NotifyReg::new(ArrayMmio::new(), 8, 5, false);
+        let st = q.state();
+        let (buf, pool) = q.into_buffers();
+        assert!(pool.is_none());
+        let mut q = Q::from_parts(buf, notify, st).unwrap();
+        assert_eq!((q.free(), q.next_avail_idx()), (1, 3));
+        dev.use_next(&mut q, 0).unwrap();
+        assert_eq!(q.poll_used(&hal).map(|u| u.token), Some(0));
+        q.add(&hal, &[s], &[], 9).unwrap();
+        assert_eq!((q.next_avail_idx(), q.avail_wrap_counter()), (0, false));
     }
 
     #[test]
@@ -1018,7 +1082,7 @@ mod tests {
             .encode(),
         );
         assert!(q.poll_used(&hal).is_none());
-        assert_eq!(q.fault(), Some(Fault::IdOutOfRange(9)));
+        assert_eq!(q.fault(), Some(BadRing::IdOutOfRange(9)));
         q.reset();
         assert_eq!(q.fault(), None);
         assert_eq!(q.free(), 4);
@@ -1036,7 +1100,7 @@ mod tests {
             .encode(),
         );
         assert!(q.poll_used(&hal).is_none());
-        assert_eq!(q.fault(), Some(Fault::NotAHead(2)));
+        assert_eq!(q.fault(), Some(BadRing::NotAHead(2)));
     }
 
     #[test]

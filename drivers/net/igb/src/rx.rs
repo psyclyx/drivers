@@ -19,9 +19,9 @@
 //! seeing `DD` and before reading the rest of the descriptor (`dma_rmb()`
 //! in `igb_clean_rx_irq()`).
 
-use hw::{BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Hal, Reg, Slot};
+use hw::{Barrier, BusAddr, ConstShift, DescRing, DmaBuffer, Fence, Mmio, Reg, Slot};
 
-use crate::error::{Error, Invalid};
+use crate::error::{Invalid, Result};
 use crate::regs::rdt;
 use crate::tx::{RING_ALIGN, check_geometry};
 use crate::wire::rx::{
@@ -141,26 +141,20 @@ impl Rx {
 /// 16-byte advanced descriptors whose doorbell is `RDT(index)`. The driver
 /// is the producer of empty buffers; the hardware consumes them and writes
 /// frames back.
-pub struct RxQueue<H: Hal> {
-    ring: DescRing<H::Dma, ConstShift<DESC_SHIFT>>,
-    regs: H::Mmio,
+pub struct RxQueue<M, D> {
+    ring: DescRing<D, ConstShift<DESC_SHIFT>>,
+    regs: M,
     rdt: Reg<u32>,
     index: u8,
     opts: RxOptions,
 }
 
-impl<H: Hal> RxQueue<H> {
+impl<M: Mmio, D: DmaBuffer> RxQueue<M, D> {
     /// A ring of `count` descriptors (64..=4096, multiple of 8) over `buf`
     /// for hardware queue `index`. Zeroes the descriptors so no stale `DD`
     /// is seen. The ring starts empty: post buffers with
     /// [`refill`](Self::refill).
-    pub fn new(
-        buf: H::Dma,
-        regs: H::Mmio,
-        index: u8,
-        count: u32,
-        opts: RxOptions,
-    ) -> Result<Self, Error> {
+    pub fn new(buf: D, regs: M, index: u8, count: u32, opts: RxOptions) -> Result<Self> {
         check_geometry(index, count)?;
         bsizepkt(opts.buffer_len).ok_or(Invalid::RxBufferSize(opts.buffer_len))?;
         let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
@@ -230,7 +224,7 @@ impl<H: Hal> RxQueue<H> {
         self.opts
     }
     /// Change the options (the controller does this in `configure_rx`).
-    pub fn set_options(&mut self, opts: RxOptions) -> Result<(), Error> {
+    pub fn set_options(&mut self, opts: RxOptions) -> Result<()> {
         bsizepkt(opts.buffer_len).ok_or(Invalid::RxBufferSize(opts.buffer_len))?;
         self.opts = opts;
         Ok(())
@@ -267,7 +261,7 @@ impl<H: Hal> RxQueue<H> {
 
     /// Publish the tail: fence, one 32-bit store to `RDT`.
     #[inline]
-    pub fn ring_doorbell(&mut self, hal: &H) {
+    pub fn ring_doorbell<B: Barrier + ?Sized>(&mut self, hal: &B) {
         self.ring.ring_doorbell(hal, &self.regs, self.rdt);
     }
 
@@ -289,7 +283,7 @@ impl<H: Hal> RxQueue<H> {
     /// (`igb_clean_rx_irq()` loop body). The caller re-posts the slot's
     /// buffer (or a new one) with [`post`](Self::post)/[`refill`](Self::refill).
     #[inline]
-    pub fn receive(&mut self, hal: &H) -> Option<Rx> {
+    pub fn receive<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Rx> {
         if !self.has_pending() {
             return None;
         }
@@ -343,16 +337,21 @@ impl<H: Hal> RxQueue<H> {
     }
 
     /// The descriptor memory (tests, models).
-    pub fn buffer(&self) -> &H::Dma {
+    pub fn buffer(&self) -> &D {
         self.ring.buffer()
     }
     /// Mutable descriptor memory (a test device writes completions through it).
-    pub fn buffer_mut(&mut self) -> &mut H::Dma {
+    pub fn buffer_mut(&mut self) -> &mut D {
         self.ring.buffer_mut()
     }
     /// The register handle.
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.regs
+    }
+    /// Hand back the descriptor memory and the register handle (after
+    /// the queue is disabled), for the caller to free or reuse.
+    pub fn into_buffers(self) -> (D, M) {
+        (self.ring.into_buffer(), self.regs)
     }
 }
 
@@ -365,8 +364,9 @@ mod tests {
     use std::vec::Vec;
 
     type TestHal = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
+    type Q = RxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
 
-    fn queue(count: u32, opts: RxOptions) -> RxQueue<TestHal> {
+    fn queue(count: u32, opts: RxOptions) -> Q {
         RxQueue::new(
             HostDma::new(vec![0xffu8; count as usize * 16], BusAddr(0x10_0000)),
             ArrayMmio::new(),
@@ -377,15 +377,7 @@ mod tests {
         .unwrap()
     }
 
-    fn complete(
-        q: &mut RxQueue<TestHal>,
-        slot: u32,
-        se: u32,
-        len: u16,
-        vlan: u16,
-        pkt_info: u16,
-        rss: u32,
-    ) {
+    fn complete(q: &mut Q, slot: u32, se: u32, len: u16, vlan: u16, pkt_info: u16, rss: u32) {
         let wb = RxWriteback {
             pkt_info,
             hdr_info: 0,

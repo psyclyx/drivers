@@ -69,12 +69,12 @@ fn bench(c: &mut Criterion) {
         b.iter(|| black_box(uart.read_byte()));
     });
 
-    g.bench_function("poll_irq", |b| {
+    g.bench_function("take_irq", |b| {
         let m = Mmio::new();
         // IIR = 0xc4: FIFO enabled, RDI pending.
         m.set_word(0, 0xc4 << 16);
         let uart = controller(&m);
-        b.iter(|| black_box(uart.poll_irq()));
+        b.iter(|| black_box(uart.take_irq()));
     });
     g.finish();
 }

@@ -25,9 +25,6 @@ meta() { cargo metadata --no-deps --format-version 1 2>/dev/null; }
 # `deps` reports these as known; an entry whose edge no longer exists is an
 # error, so the list only shrinks. Format: "<from-package> <to-package>".
 known_violations=(
-  # subsys -> driver: XhciHost moves into xhci as `hcd` behind feature `usb`
-  # (Phase 3, family F3, finding C10).
-  "pure-usb pure-xhci"
 )
 
 case "${1:-}" in
@@ -85,7 +82,7 @@ case "${1:-}" in
       | ([ .packages[] as $p | $p.dependencies[] | select(.path != null) | "\($p.name) \(.name)" ] | unique) as $edges
       | $lines + [ $known[] | select(($edges | index(.)) == null) | "BAD  stale known-violation entry \"\(.)\": the edge is gone, remove it from scripts/crates.sh" ]
       | .[]' | sort -u > target/deps-check.txt
-    grep -c '^KNOWN' target/deps-check.txt | xargs -I{} echo "    {} known violation(s), each removed by a later phase:"
+    { grep -c '^KNOWN' target/deps-check.txt || true; } | xargs -I{} echo "    {} known violation(s), each removed by a later phase:"
     grep '^KNOWN' target/deps-check.txt | sed 's/^KNOWN /      /' || true
     if grep -q '^BAD' target/deps-check.txt; then grep '^BAD' target/deps-check.txt; exit 1; fi
     ;;

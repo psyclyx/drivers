@@ -4,21 +4,21 @@
 
 use core::time::Duration;
 
+use hw::Bound;
+use hw::time::{ms, us};
+
 use crate::quirks::{Quirks, quirks_for};
 use crate::regs::{APIC_LVR, Lvr};
 use crate::transport::Transport;
 use crate::wire::cpuid::{CpuId, Features};
 use crate::wire::vector::{ERROR_APIC_VECTOR, LOCAL_TIMER_VECTOR, SPURIOUS_APIC_VECTOR};
 
-/// Every bounded wait and fixed delay, with Linux's values. A bound `x`
-/// is polled every `x_poll`.
+/// Every bounded wait and fixed delay, with Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// `APIC_ICR_BUSY` to clear before the next IPI
     /// (`apic_mem_wait_icr_idle_timeout`: 1000 polls 100 µs apart).
-    pub icr_idle: Duration,
-    /// Poll interval for the above.
-    pub icr_idle_poll: Duration,
+    pub icr_idle: Bound,
     /// How long INIT stays asserted (`init_udelay`: 0 on modern CPUs,
     /// `UDELAY_10MS_LEGACY` otherwise).
     pub init_assert: Duration,
@@ -36,19 +36,18 @@ pub struct Timeouts {
 impl Timeouts {
     /// Linux's values on a modern CPU (`init_udelay == 0`).
     pub const LINUX: Self = Self {
-        icr_idle: Duration::from_millis(100),
-        icr_idle_poll: Duration::from_micros(100),
+        icr_idle: Bound::new(ms(100), us(100)),
         init_assert: Duration::ZERO,
-        sipi_send: Duration::from_micros(10),
-        sipi_accept: Duration::from_micros(10),
-        calibration: Duration::from_millis(100),
+        sipi_send: us(10),
+        sipi_accept: us(10),
+        calibration: ms(100),
     };
     /// Linux's values on a CPU that needs the MP-specification delays
     /// ([`Quirks::INIT_DELAY_10MS`]).
     pub const LINUX_LEGACY: Self = Self {
-        init_assert: Duration::from_millis(10),
-        sipi_send: Duration::from_micros(300),
-        sipi_accept: Duration::from_micros(200),
+        init_assert: ms(10),
+        sipi_send: us(300),
+        sipi_accept: us(200),
         ..Self::LINUX
     };
 
@@ -60,12 +59,6 @@ impl Timeouts {
         } else {
             Self::LINUX
         }
-    }
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self::LINUX
     }
 }
 
@@ -168,12 +161,6 @@ impl Config {
     }
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self::LINUX
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,13 +170,13 @@ mod tests {
 
     #[test]
     fn defaults_follow_linux() {
-        let c = Config::default();
+        let c = Config::LINUX;
         assert_eq!(c.task_priority, 0x10);
         assert_eq!(
             (c.spurious_vector, c.error_vector, c.timer_vector),
             (0xff, 0xfe, 0xec)
         );
-        assert_eq!(c.timeouts.icr_idle, Duration::from_millis(100));
+        assert_eq!(c.timeouts.icr_idle.limit, ms(100));
         let skl = CpuId {
             vendor: Vendor::Intel,
             family: 6,

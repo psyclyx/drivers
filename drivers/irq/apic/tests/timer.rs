@@ -21,7 +21,10 @@ fn no_deadline(c: Config) -> Config {
 
 #[test]
 fn calibrate_measures_the_bus_clock() {
-    let mut w = world_with(ModelConfig::default(), no_deadline);
+    let mut w = world_with(
+        ModelConfig::default(),
+        no_deadline(config(&ModelConfig::default())),
+    );
     bring_up(&mut w);
     let mut t = Timer::new(w.apic.regs(), NoMsr, &w.cfg, true);
     let hz = w
@@ -51,20 +54,23 @@ fn too_slow_a_clock_is_refused() {
         bus_hz: 500_000,
         ..ModelConfig::default()
     };
-    let mut w = world_with(model, no_deadline);
+    let mut w = world_with(model, no_deadline(config(&model)));
     bring_up(&mut w);
     let mut t = Timer::new(w.apic.regs(), NoMsr, &w.cfg, true);
     let r = w.sim.run(t.calibrate(&w.sim, Duration::from_millis(100)));
     assert_eq!(r, Err(Unsupported::TimerTooSlow { hz: 500_000 }.into()));
-    assert!(w.sim.logs().iter().any(|(_, s)| s.contains("too slow")));
+    assert!(format!("{}", r.unwrap_err()).contains("too slow"));
 }
 
 #[test]
 fn one_shot_fires_once_after_delta() {
-    let mut w = world_with(ModelConfig::default(), |c| Config {
-        timer_hz: Some(1_000_000_000),
-        ..no_deadline(c)
-    });
+    let mut w = world_with(
+        ModelConfig::default(),
+        Config {
+            timer_hz: Some(1_000_000_000),
+            ..no_deadline(config(&ModelConfig::default()))
+        },
+    );
     bring_up(&mut w);
     let mut t = Timer::new(w.apic.regs(), NoMsr, &w.cfg, true);
     t.set_state_oneshot(&w.sim);
@@ -85,7 +91,16 @@ fn one_shot_fires_once_after_delta() {
     assert!(!t.is_pending(), "one shot only");
     // Re-arm, then shut down before it fires.
     t.set_next_event(delta);
-    t.shutdown();
+    t.shutdown(&w.sim);
+    let ev = w.sim.events();
+    assert!(
+        ev.iter().any(|e| e == "apic: Off -> OneShot (Running)"),
+        "{ev:?}"
+    );
+    assert!(
+        ev.iter().any(|e| e == "apic: OneShot -> Off (Stopped)"),
+        "{ev:?}"
+    );
     w.sim.advance(Duration::from_millis(5));
     assert!(!t.is_pending());
     assert!(t.lvtt().is_set(apic::regs::Lvt::MASKED));
@@ -93,10 +108,13 @@ fn one_shot_fires_once_after_delta() {
 
 #[test]
 fn periodic_reloads() {
-    let mut w = world_with(ModelConfig::default(), |c| Config {
-        timer_hz: Some(1_000_000_000),
-        ..no_deadline(c)
-    });
+    let mut w = world_with(
+        ModelConfig::default(),
+        Config {
+            timer_hz: Some(1_000_000_000),
+            ..no_deadline(config(&ModelConfig::default()))
+        },
+    );
     bring_up(&mut w);
     let mut t = Timer::new(w.apic.regs(), NoMsr, &w.cfg, true);
     assert_eq!(
@@ -112,7 +130,7 @@ fn periodic_reloads() {
         assert_eq!(accept(&w.sim, 0), Some(0xec));
         w.apic.eoi();
     }
-    t.shutdown();
+    t.shutdown(&w.sim);
     w.sim.advance(Duration::from_millis(3));
     assert!(!t.is_pending());
 }
@@ -152,7 +170,7 @@ fn tsc_deadline_mode() {
     // Absolute arm, then shutdown zeroes the MSR.
     let now = w.sim.with_device(|m, _| m.tsc());
     t.arm_deadline(now + 1_000_000);
-    t.shutdown();
+    t.shutdown(&w.sim);
     assert_eq!(w.sim.with_device(|m, _| m.tsc_deadline(0)), 0);
     w.sim.advance(Duration::from_millis(2));
     assert!(!t.is_pending());

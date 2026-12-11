@@ -23,16 +23,20 @@ fn gic_dist_init_order_follows_linux() {
     let act = find_write(&t, bank::ICACTIVER + 4, |v| v == 0xffff_ffff).expect("deactivate");
     let dis = find_write(&t, bank::ICENABLER + 4, |v| v == 0xffff_ffff).expect("disable SPIs");
     let on = find_write(&t, gicd::CTLR.offset, |v| v == 0x13).expect("enable");
-    let route = find_write(&t, gicd::IROUTER + 32 * 8, |v| v == 0).expect("route SPI 32");
+    let route = find_write(&t, gicd::IROUTER.offset + 32 * 8, |v| v == 0).expect("route SPI 32");
     assert!(
         off < grp && grp < cfg && cfg < pri && pri < act && act < dis && dis < on && on < route
     );
     assert_eq!(
-        count_writes(&t, gicd::IROUTER + 287 * 8),
+        count_writes(&t, gicd::IROUTER.offset + 287 * 8),
         1,
         "every SPI routed"
     );
-    assert_eq!(count_writes(&t, gicd::IROUTER + 288 * 8), 0, "and no more");
+    assert_eq!(
+        count_writes(&t, gicd::IROUTER.offset + 288 * 8),
+        0,
+        "and no more"
+    );
     let g = w.sim.with_device(|m, _| m.gicd_ctlr());
     assert_eq!(GicdCtlr(g), GicdCtlr(0x13));
     assert_eq!(w.dist.line_nr(), 288);
@@ -91,15 +95,15 @@ fn gic_cpu_init_order_follows_linux() {
 
 #[test]
 fn split_eoi_with_el2_and_eight_priority_bits() {
+    let model = ModelConfig {
+        pribits: 8,
+        ..ModelConfig::default()
+    };
     let mut w = world_with(
-        ModelConfig {
-            pribits: 8,
-            ..ModelConfig::default()
-        },
-        0,
-        |c| gic::Config {
+        model,
+        gic::Config {
             split_eoi: true,
-            ..c
+            ..config(model)
         },
     );
     w.sim.with_device(|m, _| m.clear_sysreg_writes());
@@ -167,14 +171,14 @@ fn rk3399_insecure_integration_sets_ds() {
             iidr: 0x0000_043b,
             ..ModelConfig::default()
         },
-        0,
-        |_| {
-            let fw = gic::Firmware {
+        gic::Config::for_iidr(
+            0x0000_043b,
+            &gic::Firmware {
                 machine: &["rockchip,rk3399"],
                 ..gic::Firmware::default()
-            };
-            gic::Config::for_iidr(0x0000_043b, &fw, false)
-        },
+            },
+            false,
+        ),
     );
     assert!(w.cfg.quirks.contains(gic::Quirks::INSECURE));
     w.cpu.enable_sre().unwrap();
@@ -193,16 +197,16 @@ fn rk3399_insecure_integration_sets_ds() {
             .any(|(_, l)| l.contains("security disabled"))
     );
     // Without Group 0 the quirk can only warn.
+    let model = ModelConfig {
+        security_disabled: false,
+        ds_writable: true,
+        ..ModelConfig::default()
+    };
     let w2 = world_with(
-        ModelConfig {
-            security_disabled: false,
-            ds_writable: true,
-            ..ModelConfig::default()
-        },
-        0,
-        |c| gic::Config {
+        model,
+        gic::Config {
             quirks: gic::Quirks::INSECURE,
-            ..c
+            ..config(model)
         },
     );
     assert!(
@@ -225,7 +229,7 @@ fn redistributors_are_found_by_affinity() {
         cpus: 4,
         ..ModelConfig::default()
     };
-    let w = world_with(model, 3, |c| c);
+    let w = world_on(model, 3, config(model));
     assert_eq!(w.rd.processor_number(), 3);
     assert!(w.rd.typer().is_set(gic::regs::GicrTyper::LAST));
     let region = Window::new(w.sim.mmio(), REDIST_BASE);

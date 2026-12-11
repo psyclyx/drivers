@@ -24,19 +24,24 @@
 //! |--------|----------|
 //! | [`pci`] | `Transport` trait; [`pci::modern::Modern`] (capability-located structures, `Reg`/`bitfield!` common config) and [`pci::legacy::Legacy`] (I/O block); [`pci::cap`] walks the vendor capabilities over a caller [`PciConfig`] |
 //! | [`mmio`] | [`MmioTransport`]: the virtio-mmio register block (version 1 PFN queues, version 2/3 64-bit addresses), [`MmioInfo`] identification |
-//! | [`ring`] | `Virtqueue` trait; [`ring::split::SplitQueue`] and [`ring::packed::PackedQueue`] with indirect tables and `EVENT_IDX`; [`ring::wire`] descriptor codecs; [`ring::layout`] |
+//! | [`ring`] | `Virtqueue` trait and [`ring::exec_on`] (kick, wait for a token's used entry); [`ring::split::SplitQueue`] and [`ring::packed::PackedQueue`] with indirect tables and `EVENT_IDX`; [`ring::wire`] descriptor codecs; [`ring::layout`] |
 //! | [`net`] | virtio-net: header, feature policy, mergeable reassembly, tx chain, control queue, config space |
 //! | [`blk`] | virtio-blk: request header/status, limits, request chains for every request type |
-//! | [`scsi`] | virtio-scsi: request/response headers, LUN addressing, TMF and AN on the control queue, events; the CDBs come from the [`scsi`](::scsi) crate |
+//! | [`scsi`] | virtio-scsi: request/response headers, LUN addressing, TMF and AN on the control queue, events; CDBs are the caller's bytes (the `pure-scsi` crate builds them) |
 //! | [`console`] | virtio-console: multiport control messages, port queues, console size, emergency write |
 //! | [`rng`] | virtio-rng: the entropy request and `copy_data()`'s clamp |
 //! | [`input`] | virtio-input: configuration-space queries (name, ids, bitmaps, `absinfo`), event and status queues |
-//! | [`gpu`] | virtio-gpu 2D: the control-queue command channel, fences, cursor queue, display info and EDID |
+//! | [`gpu`] | virtio-gpu 2D: the control-queue command channel, fences, cursor queue, display info; `fb::Format` ↔ `VIRTIO_GPU_FORMAT_*`, EDID through `fb::Edid`, damage through `fb::rect` |
 //! | [`balloon`] | virtio-balloon: inflate/deflate PFN arrays, target and `actual`, the statistics queue |
 //! | [`ctrl`] | `Controller`, `Config`, `Timeouts`, `State`: the async control path over any `Transport` |
 //! | [`features`] | the 64-bit feature set and the transport negotiation policy |
 //! | [`quirks`] | the PCI id arithmetic and the (platform-policy) quirk set |
-//! | [`error`] | the error type |
+//! | [`error`] | `hw::Error` over this crate's vocabulary (`Wait`, `Invalid`, `Unsupported`, `Fault`) |
+//!
+//! The eight device classes are cargo features (`net`, `blk`, `scsi`,
+//! `console`, `rng`, `input`, `gpu`, `balloon`; all on by default). Without
+//! one, its module holds only its `wire` codecs; the transports, rings and
+//! control path are always built. `gpu` pulls in `pure-fb`.
 //!
 //! ## Who owns what
 //!
@@ -95,13 +100,20 @@
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`pci::cap::discover`], [`Modern::map`](pci::modern::Modern::map) / [`Legacy::new`](pci::legacy::Legacy::new) / [`MmioTransport::probe`], [`Controller::new`](ctrl::Controller::new) (reads features and `num_queues`; writes nothing) | `virtio_pci_probe()`, `vp_modern_probe()` / `vp_legacy_probe()` / `virtio_mmio_probe()` |
+//! | attach | [`pci::cap::discover`], [`Modern::map`](pci::modern::Modern::map) / [`Legacy::new`](pci::legacy::Legacy::new) / [`MmioTransport::attach`], [`Controller::new`](ctrl::Controller::new) (reads features and `num_queues`; writes nothing) | `virtio_pci_probe()`, `vp_modern_probe()` / `vp_legacy_probe()` / `virtio_mmio_probe()` |
 //! | handoff | none (no firmware owns a virtio device) | |
 //! | reset | [`Controller::reset`](ctrl::Controller::reset): status 0, wait for 0, `ACKNOWLEDGE` | `virtio_reset_device()`, `register_virtio_device()` |
 //! | configure | [`negotiate`](ctrl::Controller::negotiate) → [`net::validate`] / [`refine_features`](ctrl::Controller::refine_features) → [`features_ok`](ctrl::Controller::features_ok); [`setup_queue`](ctrl::Controller::setup_queue), [`set_queue_vector`](ctrl::Controller::set_queue_vector), [`set_config_vector`](ctrl::Controller::set_config_vector), [`enable_queue`](ctrl::Controller::enable_queue) | `virtio_dev_probe()`, `virtio_features_ok()`, `vp_find_vqs()`, `vp_modern_find_vqs()` |
 //! | start | [`driver_ok`](ctrl::Controller::driver_ok) | `virtio_device_ready()` |
 //! | stop | [`reset`](ctrl::Controller::reset) again (virtio has no quiesce short of reset); per queue, [`reset_queue`](ctrl::Controller::reset_queue) with `VIRTIO_F_RING_RESET` | `virtio_reset_device()`, `vp_modern_disable_vq_and_reset()` |
-//! | recover | [`needs_reset`](ctrl::Controller::needs_reset) / [`Virtqueue::fault`] → `reset`, negotiate, set up again | `virtio_break_device()` + a driver reset |
+//! | recover | [`on_irq`](ctrl::Controller::on_irq) (a configuration interrupt with `DEVICE_NEEDS_RESET` is `Fault::NeedsReset`) / [`Virtqueue::fault`] → `reset`, negotiate, set up again | `virtio_break_device()` + a driver reset |
+//!
+//! The interrupt path is its own value: [`Controller::irq_handle`](ctrl::Controller::irq_handle)
+//! gives an [`IrqHandle`] whose [`take_irq`](IrqHandle::take_irq) reads and
+//! acknowledges the ISR with no `hal`, and the owner applies the [`Irq`]
+//! (queues: `on_interrupt`; controller: `on_irq`; device class:
+//! `config_changed`). Each virtqueue's indices are a `Copy` snapshot
+//! (`state()`/`from_parts`) and its memory comes back with `into_buffers`.
 //!
 //! ## Wiring it into a kernel
 //!
@@ -110,16 +122,17 @@
 //!
 //! ```text
 //! probe:
-//!   cfg    = Config::for_pci_config(&pci_config)?            // id arithmetic, Timeouts::LINUX
+//!   cfg    = Config::for_pci(PciKey::read_from(&pci_config))?  // id arithmetic, Timeouts::LINUX
 //!   layout = cap::discover(&pci_config)?                     // None -> legacy BAR0
 //!   xport  = Modern::map(&layout, |cap| map BAR cap.bar at cap.offset for cap.length)?
 //!   ctrl   = Controller::new(xport, cfg)?                     // reads only
 //!   ctrl.reset(hal).await?                                    // status 0, wait, ACKNOWLEDGE
-//!   ctrl.negotiate(net::wanted(ctrl.kind()))?;  net::validate(&mut ctrl)?;  ctrl.features_ok()?
-//!   dev    = NetDevice::probe(&ctrl)?                         // hdr_len, rx mode, pairs, MAC, MTU
+//!   ctrl.negotiate(hal, net::wanted(ctrl.kind()))?;  net::validate(&mut ctrl)?;  ctrl.features_ok(hal)?
+//!   dev    = NetDevice::identify(&ctrl)?                      // hdr_len, rx mode, pairs, MAC, MTU
 //!   for each queue i: vq = SplitQueue::new(size, ring_mem, align, ctrl.notifier(i)?, QueueOptions::from_features(ctrl.features()))?
 //!                     ctrl.setup_queue(i, size, &vq.addrs())?;  ctrl.set_queue_vector(i, Some(v))?
-//!   ctrl.set_config_vector(Some(0))?;  for each i: ctrl.enable_queue(i);  ctrl.driver_ok()?
+//!   ctrl.set_config_vector(Some(0))?;  for each i: ctrl.enable_queue(i);  ctrl.driver_ok(hal)?
+//!   irq    = ctrl.irq_handle()                                // for the INTx handler
 //!
 //! data path (owner of a queue):
 //!   vq.add(hal, &out_segments, &in_segments, token)?;  vq.kick(hal);
@@ -132,17 +145,15 @@
 //! virtio-net ctrl: net::ctrl::exec(hal, &mut cvq, &mut cmd_buf, &Command::new(class, cmd, payload), token, ctrl.timeouts()).await
 //! virtio-blk: blk::submit(vq, hal, &Request::Out { sector }, 0, &area, &mut hdr_buf, &data, token, &mut scratch)?; vq.kick(hal)
 //!
-//! config change (ISR CONFIG bit or the config vector):
+//! interrupt (INTx): let i = irq.take_irq();  ctrl.on_irq(hal, i)?;  i.queue() -> each vq.on_interrupt()
+//! config change (i.config() or the config vector):
 //!   ev = dev.config_changed(&ctrl)?;  if ev.announce { ARP; net::ctrl::announce_ack() }
-//! recovery: on Error::NeedsReset or vq.fault(): ctrl.reset(hal).await, negotiate.., vq.reset(), setup again
+//! recovery: on Fault::NeedsReset or vq.fault(): ctrl.reset(hal).await, negotiate.., vq.reset(), setup again
 //! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "virtio";
@@ -150,32 +161,79 @@ pub const DEVICE: &str = "virtio";
 #[cfg(test)]
 extern crate std;
 
-pub mod balloon;
-pub mod blk;
-pub mod console;
 pub mod ctrl;
 pub mod error;
 pub mod features;
-pub mod gpu;
-pub mod input;
 pub mod mmio;
-pub mod net;
 pub mod pci;
 pub mod quirks;
 pub mod ring;
+
+// Each device class is a cargo feature; its `wire` codecs are built
+// without it (a trace reader or fuzzer wants them alone, and the error
+// vocabulary names their status types).
+#[cfg(feature = "balloon")]
+pub mod balloon;
+/// virtio-balloon's wire formats (the `balloon` feature adds the driver).
+#[cfg(not(feature = "balloon"))]
+pub mod balloon {
+    pub mod wire;
+}
+#[cfg(feature = "blk")]
+pub mod blk;
+/// virtio-blk's wire formats (the `blk` feature adds the driver).
+#[cfg(not(feature = "blk"))]
+pub mod blk {
+    pub mod wire;
+}
+#[cfg(feature = "console")]
+pub mod console;
+/// virtio-console's wire formats (the `console` feature adds the driver).
+#[cfg(not(feature = "console"))]
+pub mod console {
+    pub mod wire;
+}
+#[cfg(feature = "gpu")]
+pub mod gpu;
+/// virtio-gpu's wire formats (the `gpu` feature adds the driver).
+#[cfg(not(feature = "gpu"))]
+pub mod gpu {
+    pub mod wire;
+}
+#[cfg(feature = "input")]
+pub mod input;
+/// virtio-input's wire formats (the `input` feature adds the driver).
+#[cfg(not(feature = "input"))]
+pub mod input {
+    pub mod wire;
+}
+#[cfg(feature = "net")]
+pub mod net;
+/// virtio-net's wire formats (the `net` feature adds the driver).
+#[cfg(not(feature = "net"))]
+pub mod net {
+    pub mod wire;
+}
+#[cfg(feature = "rng")]
 pub mod rng;
+#[cfg(feature = "scsi")]
 pub mod scsi;
+/// virtio-scsi's wire formats (the `scsi` feature adds the driver).
+#[cfg(not(feature = "scsi"))]
+pub mod scsi {
+    pub mod wire;
+}
 
 #[cfg(kani)]
 mod proofs;
 
 pub use ctrl::{Config, Controller, State, Timeouts};
-pub use error::Error;
+pub use error::{Error, Result};
 pub use features::Features;
-pub use hw::{PciConfig, PciId, Segment};
+pub use hw::{PciConfig, PciId, PciKey, Segment};
 pub use mmio::{MmioInfo, MmioTransport};
-pub use pci::{DeviceStatus, Isr, Kind, Transport};
+pub use pci::{DeviceStatus, Irq, IrqHandle, Isr, Kind, Transport};
 pub use quirks::{DeviceType, Quirks, VirtioIdentity};
 pub use ring::{
-    AddError, Fault, NotifyMode, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue,
+    AddError, BadRing, NotifyMode, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue,
 };

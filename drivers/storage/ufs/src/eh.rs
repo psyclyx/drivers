@@ -6,22 +6,24 @@
 //! restore the power mode, or reset and restore the host and device
 //! (`ufshcd_reset_and_restore()`, `ufshcd_host_reset_and_restore()`).
 //!
+//! With [`Recovery::Manual`] the handler takes
+//! one step of the ladder and returns the next ([`Escalation`]), so the
+//! caller decides whether to escalate; [`Recovery::Linux`]
+//! climbs it as Linux does.
+//!
 //! ```text
-//!   IRQ: is = ctrl.irq_status(); ctrl.ack(is)
-//!        if is & UFSHCD_ERROR_MASK: if ctrl.check_errors(is) { wake the control task }
-//!   control task: ctrl.err_handler(hal, &mut transport, &mut tasks, &mut on_complete).await
+//!   IRQ: irq = handle.take_irq(); if irq.errors() { wake the control task }
+//!   control task: if ctrl.on_irq(irq) { ctrl.err_handler(hal, &mut transport, &mut dev, &mut tasks, &mut on_complete).await }
 //! ```
 
-use hw::{Hal, Mmio, log};
+use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep, log};
 
-use crate::ctrl::{
-    Controller, LinkState, MAX_ERR_HANDLER_RETRIES, MAX_HOST_RESET_RETRIES, State, Transport,
-};
-use crate::error::Error;
-use crate::queue::{Completion, Queue, Tag};
+use crate::ctrl::{Controller, LinkState, Recovery, State, Transport};
+use crate::error::{Error, Fault, Wait};
+use crate::queue::{Completion, DevCmdSlot, Queue, Tag};
 use crate::quirks::DevQuirks;
 use crate::regs::{
-    self, Intr, REG_UIC_ERROR_CODE_DATA_LINK_LAYER, REG_UIC_ERROR_CODE_DME,
+    self, REG_UIC_ERROR_CODE_DATA_LINK_LAYER, REG_UIC_ERROR_CODE_DME,
     REG_UIC_ERROR_CODE_NETWORK_LAYER, REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER,
     REG_UIC_ERROR_CODE_TRANSPORT_LAYER,
 };
@@ -136,9 +138,12 @@ pub struct ErrorState {
     pub link_broken: bool,
 }
 
-/// What the error handler decided (`ufshcd_err_handler()`'s branches).
+/// The next step of the error handler's escalation ladder
+/// (`ufshcd_err_handler()`'s branches): what [`ErrorState::next_step`]
+/// decides, and what [`Controller::err_handler`] reports is left after a
+/// [`Recovery::Manual`] step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Plan {
+pub enum Escalation {
     /// Nothing to do.
     Nothing,
     /// Reset and restore the host and device.
@@ -202,16 +207,16 @@ impl ErrorState {
 
     /// `ufshcd_err_handler()`'s decision after the DL NAC quirk check.
     #[must_use]
-    pub const fn plan(&self) -> Plan {
+    pub const fn next_step(&self) -> Escalation {
         if !self.pending() {
-            return Plan::Nothing;
+            return Escalation::Nothing;
         }
         let nac_or_replay = self.saved_err & regs::UIC_ERROR != 0
             && self.saved_uic_err & (uic_err::DL_NAC_RECEIVED | uic_err::DL_TCX_REPLAY) != 0;
         if self.needs_reset_now() || nac_or_replay {
-            return Plan::Reset;
+            return Escalation::Reset;
         }
-        Plan::Abort {
+        Escalation::Abort {
             check_pwr_mode: self.saved_uic_err & uic_err::PA_GENERIC != 0,
         }
     }
@@ -230,6 +235,18 @@ pub enum Recovered {
     /// The host and device were reset and restored; every outstanding
     /// request was handed to the callback for requeueing.
     Reset,
+}
+
+/// What one [`err_handler`](Controller::err_handler) run did and what is
+/// left: `next` is [`Escalation::Nothing`] once the errors are handled
+/// (always, under [`Recovery::Linux`]); under [`Recovery::Manual`] it is
+/// the step a further run would take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Handled {
+    /// The last thing done.
+    pub recovered: Recovered,
+    /// The next step, if errors remain.
+    pub next: Escalation,
 }
 
 /// A completion for a request the controller dropped (reset, clear):
@@ -261,13 +278,13 @@ pub const fn dropped(tag: Tag) -> Completion {
 impl<M: Mmio> Controller<M> {
     /// Deliver every outstanding request whose completion is already there
     /// (`ufshcd_complete_requests()` before recovery).
-    fn complete_done<H: Hal, Q: Queue<H>>(
-        hal: &H,
+    fn complete_done<B: Barrier + ?Sized, Q: Queue>(
+        b: &B,
         q: &mut Q,
         on_complete: &mut impl FnMut(Completion),
     ) {
         for tag in q.outstanding() {
-            if let Some(c) = q.take(hal, tag) {
+            if let Some(c) = q.take(b, tag) {
                 on_complete(c);
             }
         }
@@ -277,18 +294,24 @@ impl<M: Mmio> Controller<M> {
     /// command is pending (or it completed meanwhile), ABORT TASK, then
     /// clear it from the controller. The request's completion (or a
     /// [`dropped`] one) goes to `on_complete`.
-    pub async fn abort_task<H: Hal, Q: Queue<H>>(
+    pub async fn abort_task<H, Q, TM, TD>(
         &self,
         hal: &H,
         q: &mut Q,
-        tasks: &mut TaskList<H>,
+        tasks: &mut TaskList<TM, TD>,
         tag: Tag,
         on_complete: &mut impl FnMut(Completion),
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
         let lun = q.lun(tag);
         let t = *self.timeouts();
         let mut pending = false;
-        for _ in 0..crate::ctrl::ABORT_QUERY_POLLS {
+        for _ in 0..self.config().retries.abort_query {
             let resp = self
                 .task_management(hal, tasks, lun, tag, tm_function::QUERY_TASK)
                 .await?;
@@ -304,24 +327,26 @@ impl<M: Mmio> Controller<M> {
                 }
                 hal.sleep(t.abort_poll).await;
             } else {
-                log!(hal, Error, "ufs: no response from device. tag = {}", tag.0);
-                return Err(Error::TaskManagement {
+                log!(hal, Error, "no response from device. tag = {}", tag.0);
+                return Err(Fault::TaskManagement {
                     function: tm_function::QUERY_TASK,
                     response: resp,
-                });
+                }
+                .into());
             }
         }
         if !pending {
-            return Err(Error::Busy);
+            return Err(Fault::Busy.into());
         }
         let resp = self
             .task_management(hal, tasks, lun, tag, tm_function::ABORT_TASK)
             .await?;
         if resp != tm_response::COMPL {
-            return Err(Error::TaskManagement {
+            return Err(Fault::TaskManagement {
                 function: tm_function::ABORT_TASK,
                 response: resp,
-            });
+            }
+            .into());
         }
         q.clear(hal, &t, tag).await?;
         if let Some(c) = q.take(hal, tag) {
@@ -336,23 +361,23 @@ impl<M: Mmio> Controller<M> {
     /// `ufshcd_abort_all()`: abort every outstanding request, then clear
     /// every outstanding task management request. Returns whether a reset
     /// is needed (an abort failed).
-    pub async fn abort_all<H: Hal, Q: Queue<H>>(
+    pub async fn abort_all<H, Q, TM, TD>(
         &self,
         hal: &H,
         q: &mut Q,
-        tasks: &mut TaskList<H>,
+        tasks: &mut TaskList<TM, TD>,
         on_complete: &mut impl FnMut(Completion),
-    ) -> bool {
+    ) -> bool
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
         for tag in q.outstanding() {
             let r = self.abort_task(hal, q, tasks, tag, on_complete).await;
-            log!(
-                hal,
-                Error,
-                "ufs: Aborting tag {} {}",
-                tag.0,
-                if r.is_ok() { "succeeded" } else { "failed" }
-            );
-            if r.is_err() {
+            if let Err(e) = r {
+                log!(hal, Error, "Aborting tag {} failed: {}", tag.0, e);
                 return true;
             }
         }
@@ -371,57 +396,76 @@ impl<M: Mmio> Controller<M> {
     /// outstanding request to `on_complete` as [`dropped`], enable, link
     /// startup, start the lists, re-initialise the device and restore the
     /// power mode.
-    pub async fn host_reset_and_restore<H: Hal, T: Transport<H>>(
+    pub async fn host_reset_and_restore<H, T, D, TM, TD>(
         &mut self,
         hal: &H,
         t: &mut T,
-        tasks: &mut TaskList<H>,
+        dev: &mut DevCmdSlot<D>,
+        tasks: &mut TaskList<TM, TD>,
         on_complete: &mut impl FnMut(Completion),
-    ) -> Result<(), Error> {
-        let _ = self.stop(hal).await;
+    ) -> Result<(), Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        T: Transport,
+        D: DmaBuffer,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
+        // linux: ufshcd_hba_stop() only logs a failure here.
+        let r = self.stop(hal).await;
+        hw::ignore(hal, Wait::HceDisable, r);
         for tag in t.on_stop() {
             on_complete(dropped(tag));
         }
+        dev.forget();
         tasks.abort_all();
         tasks.set_running(false);
         self.enable(hal).await?;
         self.link_startup(hal).await?;
         self.make_operational(hal, t, tasks)?;
-        self.init_device(hal, t, false).await?;
+        self.init_device(hal, dev, t, false).await?;
         Ok(())
     }
 
-    /// `ufshcd_reset_and_restore()`: up to `MAX_HOST_RESET_RETRIES`
+    /// `ufshcd_reset_and_restore()`: up to [`Retries::host_reset`](crate::ctrl::Retries::host_reset)
     /// attempts of [`host_reset_and_restore`](Self::host_reset_and_restore),
     /// each starting from a clean error state; on failure the state is
     /// `Error` and the saved errors are put back.
-    pub async fn reset_and_restore<H: Hal, T: Transport<H>>(
+    pub async fn reset_and_restore<H, T, D, TM, TD>(
         &mut self,
         hal: &H,
         t: &mut T,
-        tasks: &mut TaskList<H>,
+        dev: &mut DevCmdSlot<D>,
+        tasks: &mut TaskList<TM, TD>,
         on_complete: &mut impl FnMut(Completion),
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        T: Transport,
+        D: DmaBuffer,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
         let mut saved = ErrorState::default();
-        let mut r = Err(Error::Dead);
-        for _ in 0..MAX_HOST_RESET_RETRIES {
+        let mut r = Err(Fault::Dead.into());
+        for _ in 0..self.config().retries.host_reset {
             saved.saved_err |= self.errors.saved_err;
             saved.saved_uic_err |= self.errors.saved_uic_err;
             self.errors = ErrorState::default();
-            self.state = State::Reset;
+            self.enter(hal, State::Reset);
             r = self
-                .host_reset_and_restore(hal, t, tasks, on_complete)
+                .host_reset_and_restore(hal, t, dev, tasks, on_complete)
                 .await;
-            if r.is_ok() {
-                break;
+            match &r {
+                Ok(()) => break,
+                Err(e) => log!(hal, Error, "Host init failed {}", e),
             }
-            log!(hal, Error, "ufs: Host init failed {}", r.unwrap_err());
-            if matches!(r, Err(Error::ControllerGone)) {
+            if matches!(r, Err(Error::Gone)) {
                 break;
             }
         }
         if r.is_err() {
-            self.state = State::Error;
+            self.enter(hal, State::Error);
             self.errors.saved_err |= saved.saved_err;
             self.errors.saved_uic_err |= saved.saved_uic_err;
         }
@@ -430,7 +474,7 @@ impl<M: Mmio> Controller<M> {
 
     /// `ufshcd_is_pwr_mode_restore_needed()`: does `PA_PWRMODE` differ from
     /// what was configured?
-    async fn pwr_mode_restore_needed<H: Hal>(&mut self, hal: &H) -> bool {
+    async fn pwr_mode_restore_needed<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> bool {
         let Ok(mode) = self.dme_get(hal, attr::PA_PWRMODE).await else {
             return true;
         };
@@ -438,20 +482,15 @@ impl<M: Mmio> Controller<M> {
         rx != self.pwr_info().pwr_rx || tx != self.pwr_info().pwr_tx
     }
 
-    /// Record any error bits currently in `IS` (the control path polls
-    /// instead of taking the interrupt).
-    fn poll_errors(&mut self) {
-        let is = self.irq_status();
-        if is.0 & regs::UFSHCD_ERROR_MASK != 0 {
-            self.ack(Intr(is.0 & regs::UFSHCD_ERROR_MASK));
-            let _ = self.check_errors(is);
-        }
-    }
-
     /// `ufshcd_quirk_dl_nac_errors()`: with the DL NAC device quirk, a NAC
     /// alone is checked with a NOP OUT after 50 ms rather than reset.
     /// Returns whether error handling must go on.
-    async fn dl_nac_check<H: Hal, Q: Queue<H>>(&mut self, hal: &H, q: &mut Q) -> bool {
+    async fn dl_nac_check<H, Q, D>(&mut self, hal: &H, dev: &mut DevCmdSlot<D>, q: &mut Q) -> bool
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        Q: Queue,
+        D: DmaBuffer,
+    {
         let e = self.errors;
         if e.saved_err & (regs::CONTROLLER_FATAL_ERROR | regs::SYSTEM_BUS_FATAL_ERROR) != 0 {
             return true;
@@ -471,7 +510,7 @@ impl<M: Mmio> Controller<M> {
             {
                 return true;
             }
-            if self.verify_dev_init(hal, q).await.is_err() {
+            if self.verify_dev_init(hal, dev, q).await.is_err() {
                 return true;
             }
             if self.errors.saved_uic_err == uic_err::DL_NAC_RECEIVED {
@@ -485,110 +524,165 @@ impl<M: Mmio> Controller<M> {
         true
     }
 
-    /// `ufshcd_err_handler()` without the workqueue: deliver completions
-    /// already there, then (up to `MAX_ERR_HANDLER_RETRIES` times) decide
-    /// ([`ErrorState::plan`]) and act: abort everything outstanding,
+    /// One step of `ufshcd_err_handler()`: decide
+    /// ([`ErrorState::next_step`]) and act: abort everything outstanding,
     /// restore the power mode after a LINERESET, or reset and restore.
-    /// Ends `Operational` or `Error`. Every request that finishes or is
-    /// dropped along the way goes to `on_complete`.
-    pub async fn err_handler<H: Hal, T: Transport<H>>(
+    async fn err_step<H, T, D, TM, TD>(
         &mut self,
         hal: &H,
         t: &mut T,
-        tasks: &mut TaskList<H>,
+        dev: &mut DevCmdSlot<D>,
+        tasks: &mut TaskList<TM, TD>,
         on_complete: &mut impl FnMut(Completion),
-    ) -> Result<Recovered, Error> {
+        outcome: &mut Recovered,
+    ) where
+        H: Sleep + Barrier + Diag + ?Sized,
+        T: Transport,
+        D: DmaBuffer,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
+        self.enter(hal, State::Reset);
+        if !self.errors.pending() {
+            self.enter(hal, State::Operational);
+            return;
+        }
+        if self
+            .dev_quirks()
+            .contains(DevQuirks::RECOVERY_FROM_DL_NAC_ERRORS)
+            && !self.errors.force_reset
+            && !self.dl_nac_check(hal, dev, t).await
+            && !self.errors.pending()
+        {
+            self.enter(hal, State::Operational);
+            return;
+        }
+        let mut needs_reset = false;
+        let mut needs_restore = false;
+        let mut escalated = false;
+        match self.errors.next_step() {
+            Escalation::Nothing => {}
+            Escalation::Reset => needs_reset = true,
+            Escalation::Abort { check_pwr_mode } => {
+                let mut skip = false;
+                if check_pwr_mode {
+                    self.errors.saved_uic_err &= !uic_err::PA_GENERIC;
+                    if self.errors.saved_uic_err == 0 {
+                        self.errors.saved_err &= !regs::UIC_ERROR;
+                    }
+                    needs_restore = self.pwr_mode_restore_needed(hal).await;
+                    skip = self.errors.saved_err == 0 && !needs_restore;
+                }
+                if !skip {
+                    needs_reset = self.abort_all(hal, t, tasks, on_complete).await;
+                    escalated = needs_reset;
+                    *outcome = Recovered::Aborted;
+                    if !needs_reset && needs_restore {
+                        let p = *self.pwr_info();
+                        if self.config_pwr_mode(hal, &p, true).await.is_err() {
+                            needs_reset = true;
+                            escalated = true;
+                        } else {
+                            *outcome = Recovered::PowerModeRestored;
+                        }
+                    }
+                }
+            }
+        }
+        if needs_reset && escalated && self.config().recovery == Recovery::Manual {
+            // The abort or the power-mode restore failed: the next rung is a
+            // reset, which the caller takes (or not) with another call.
+            self.errors.force_reset = true;
+            return;
+        }
+        if needs_reset {
+            self.errors.force_reset = false;
+            match self
+                .reset_and_restore(hal, t, dev, tasks, on_complete)
+                .await
+            {
+                Ok(()) => *outcome = Recovered::Reset,
+                Err(e) => log!(hal, Error, "reset and restore failed with err {}", e),
+            }
+        } else if self.state == State::Reset {
+            self.enter(hal, State::Operational);
+            if self.link == LinkState::Broken {
+                self.link = LinkState::Active;
+            }
+        }
+    }
+
+    /// `ufshcd_err_handler()` without the workqueue: deliver completions
+    /// already there, then take steps of the escalation ladder
+    /// ([`ErrorState::next_step`]): abort everything outstanding, restore
+    /// the power mode after a LINERESET, or reset and restore. Every
+    /// request that finishes or is dropped along the way goes to
+    /// `on_complete`.
+    ///
+    /// Under [`Recovery::Linux`] it runs up to
+    /// [`Retries::err_handler`](crate::ctrl::Retries::err_handler) steps
+    /// and ends `Operational` or `Error`. Under [`Recovery::Manual`] it
+    /// runs one and returns the next ([`Handled::next`]); the state is
+    /// `EhScheduled*` while errors remain.
+    pub async fn err_handler<H, T, D, TM, TD>(
+        &mut self,
+        hal: &H,
+        t: &mut T,
+        dev: &mut DevCmdSlot<D>,
+        tasks: &mut TaskList<TM, TD>,
+        on_complete: &mut impl FnMut(Completion),
+    ) -> Result<Handled, Error>
+    where
+        H: Sleep + Barrier + Diag + ?Sized,
+        T: Transport,
+        D: DmaBuffer,
+        TM: Mmio,
+        TD: DmaBuffer,
+    {
         if self.state == State::Error {
-            return Err(Error::Dead);
+            return Err(Fault::Dead.into());
         }
         log!(
             hal,
             Info,
-            "ufs: err_handler started; saved_err = {:#x}; saved_uic_err = {:#x}; force_reset = {}",
+            "err_handler started; saved_err = {:#x}; saved_uic_err = {:#x}; force_reset = {}",
             self.errors.saved_err,
             self.errors.saved_uic_err,
             self.errors.force_reset
         );
+        let mut recovered = Recovered::Nothing;
         if !self.errors.pending() {
-            self.state = State::Operational;
-            return Ok(Recovered::Nothing);
+            self.enter(hal, State::Operational);
+            return Ok(Handled {
+                recovered,
+                next: Escalation::Nothing,
+            });
         }
         Self::complete_done(hal, t, on_complete);
-        let mut outcome = Recovered::Nothing;
-        for _ in 0..MAX_ERR_HANDLER_RETRIES {
-            self.state = State::Reset;
-            if !self.errors.pending() {
-                self.state = State::Operational;
-                break;
-            }
-            if self
-                .dev_quirks()
-                .contains(DevQuirks::RECOVERY_FROM_DL_NAC_ERRORS)
-                && !self.errors.force_reset
-                && !self.dl_nac_check(hal, t).await
-                && !self.errors.pending()
-            {
-                self.state = State::Operational;
-                break;
-            }
-            let mut needs_reset = false;
-            let mut needs_restore = false;
-            match self.errors.plan() {
-                Plan::Nothing => {}
-                Plan::Reset => needs_reset = true,
-                Plan::Abort { check_pwr_mode } => {
-                    let mut skip = false;
-                    if check_pwr_mode {
-                        self.errors.saved_uic_err &= !uic_err::PA_GENERIC;
-                        if self.errors.saved_uic_err == 0 {
-                            self.errors.saved_err &= !regs::UIC_ERROR;
-                        }
-                        needs_restore = self.pwr_mode_restore_needed(hal).await;
-                        skip = self.errors.saved_err == 0 && !needs_restore;
-                    }
-                    if !skip {
-                        needs_reset = self.abort_all(hal, t, tasks, on_complete).await;
-                        outcome = Recovered::Aborted;
-                        if !needs_reset && needs_restore {
-                            let p = *self.pwr_info();
-                            if self.config_pwr_mode(hal, &p, true).await.is_err() {
-                                needs_reset = true;
-                            } else {
-                                outcome = Recovered::PowerModeRestored;
-                            }
-                        }
-                    }
-                }
-            }
-            if needs_reset {
-                self.errors.force_reset = false;
-                match self.reset_and_restore(hal, t, tasks, on_complete).await {
-                    Ok(()) => outcome = Recovered::Reset,
-                    Err(e) => log!(hal, Error, "ufs: reset and restore failed with err {}", e),
-                }
-            } else if self.state == State::Reset {
-                self.state = State::Operational;
-                if self.link == LinkState::Broken {
-                    self.link = LinkState::Active;
-                }
-            }
+        let steps = match self.config().recovery {
+            Recovery::Linux => self.config().retries.err_handler,
+            Recovery::Manual => 1,
+        };
+        for _ in 0..steps {
+            self.err_step(hal, t, dev, tasks, on_complete, &mut recovered)
+                .await;
             if matches!(self.state, State::Operational | State::Error) {
                 break;
             }
         }
+        let mut next = Escalation::Nothing;
         if !matches!(self.state, State::Operational | State::Error) {
-            self.state = State::Error;
+            if self.config().recovery == Recovery::Manual && self.errors.pending() {
+                next = self.errors.next_step();
+                self.schedule_eh();
+            } else {
+                self.enter(hal, State::Error);
+            }
         }
-        log!(
-            hal,
-            Info,
-            "ufs: err_handler finished; state {:?}",
-            self.state
-        );
         if self.state == State::Error {
-            Err(Error::Dead)
+            Err(Fault::Dead.into())
         } else {
-            Ok(outcome)
+            Ok(Handled { recovered, next })
         }
     }
 }
@@ -649,10 +743,10 @@ mod tests {
     #[test]
     fn plans() {
         let mut s = ErrorState::default();
-        assert_eq!(s.plan(), Plan::Nothing);
+        assert_eq!(s.next_step(), Escalation::Nothing);
         assert!(!s.record(regs::UTP_TRANSFER_REQ_COMPL, None, false, false));
         assert!(s.record(regs::CONTROLLER_FATAL_ERROR, None, false, false));
-        assert_eq!(s.plan(), Plan::Reset);
+        assert_eq!(s.next_step(), Escalation::Reset);
         let mut s = ErrorState::default();
         let tl = UicErrors {
             tl: 0x8000_0001,
@@ -660,8 +754,8 @@ mod tests {
         };
         assert!(s.record(regs::UIC_ERROR, Some(&tl), false, false));
         assert_eq!(
-            s.plan(),
-            Plan::Abort {
+            s.next_step(),
+            Escalation::Abort {
                 check_pwr_mode: false
             }
         );
@@ -672,8 +766,8 @@ mod tests {
         };
         assert!(s.record(regs::UIC_ERROR, Some(&lr), false, false));
         assert_eq!(
-            s.plan(),
-            Plan::Abort {
+            s.next_step(),
+            Escalation::Abort {
                 check_pwr_mode: true
             }
         );
@@ -685,13 +779,13 @@ mod tests {
             link_broken: true,
             ..ErrorState::default()
         };
-        assert_eq!(s.plan(), Plan::Reset);
+        assert_eq!(s.next_step(), Escalation::Reset);
         let s = ErrorState {
             saved_err: regs::UIC_ERROR,
             saved_uic_err: uic_err::DL_NAC_RECEIVED,
             ..ErrorState::default()
         };
-        assert_eq!(s.plan(), Plan::Reset);
+        assert_eq!(s.next_step(), Escalation::Reset);
         assert!(!s.needs_reset_now());
     }
 

@@ -9,10 +9,8 @@
 //! differs is which family an id belongs to, and that is what the I225 and
 //! I226 errata key on.
 
-use hw::{PciId, flags};
-
-/// `PCI_VENDOR_ID_INTEL`.
-pub const VENDOR_INTEL: u16 = 0x8086;
+use hw::pci::vendor::INTEL;
+use hw::{PciKey, flags};
 
 /// `IGC_DEV_ID_*` (`igc_hw.h`).
 pub mod dev_id {
@@ -156,17 +154,18 @@ pub const fn family(device: u16) -> Family {
     }
 }
 
-/// The per-id flags for an id in `igc_pci_tbl` (`None` otherwise).
+/// The per-id flags for a device in `igc_pci_tbl` (`None` otherwise).
 #[must_use]
-pub fn pci_quirks(id: PciId) -> Option<Quirks> {
-    board_for(id).map(|b| b.quirks)
+pub fn quirks_for(key: PciKey) -> Option<Quirks> {
+    board_for(key).map(|b| b.quirks)
 }
 
 /// `igc_pci_tbl` → board, with the flags `igc_sw_init()` and `igc_probe()`
 /// set unconditionally (`HAS_MSIX`, `WOL_SUPPORTED`) and the per-id ones.
 #[must_use]
-pub fn board_for(id: PciId) -> Option<BoardInfo> {
-    if id.vendor != VENDOR_INTEL || !PCI_ID_TABLE.contains(&id.device) {
+pub fn board_for(key: PciKey) -> Option<BoardInfo> {
+    let id = key.id;
+    if id.vendor != INTEL || !PCI_ID_TABLE.contains(&id.device) {
         return None;
     }
     let family = family(id.device);
@@ -192,6 +191,7 @@ pub fn board_for(id: PciId) -> Option<BoardInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hw::PciId;
 
     #[test]
     fn table_matches_igc_pci_tbl() {
@@ -205,19 +205,19 @@ mod tests {
             .filter(|d| family(**d) == Family::I226)
             .count();
         assert_eq!((n225, n226), (7, 4));
-        let v = board_for(PciId::new(VENDOR_INTEL, dev_id::I225_V)).unwrap();
+        let v = board_for(PciKey::new(PciId::new(INTEL, dev_id::I225_V))).unwrap();
         assert!(v.quirks.contains(Quirks::NO_PTM_CROSSTSTAMP | Quirks::I225));
         assert!(!v.quirks.contains(Quirks::DISABLE_ASPM_L1_2));
-        let i226 = board_for(PciId::new(VENDOR_INTEL, dev_id::I226_V)).unwrap();
+        let i226 = board_for(PciKey::new(PciId::new(INTEL, dev_id::I226_V))).unwrap();
         assert!(i226.quirks.contains(Quirks::DISABLE_ASPM_L1_2));
         assert!(!i226.quirks.contains(Quirks::NO_PTM_CROSSTSTAMP));
-        let blank = board_for(PciId::new(VENDOR_INTEL, dev_id::I226_BLANK_NVM)).unwrap();
+        let blank = board_for(PciKey::new(PciId::new(INTEL, dev_id::I226_BLANK_NVM))).unwrap();
         assert_eq!(blank.family, Family::Other);
         assert!(blank.quirks.contains(Quirks::BLANK_NVM | Quirks::HAS_MSIX));
-        assert!(board_for(PciId::new(VENDOR_INTEL, 0x10C9)).is_none());
-        assert!(board_for(PciId::new(0x1234, dev_id::I225_V)).is_none());
+        assert!(board_for(PciKey::new(PciId::new(INTEL, 0x10C9))).is_none());
+        assert!(board_for(PciKey::new(PciId::new(0x1234, dev_id::I225_V))).is_none());
         assert_eq!(
-            pci_quirks(PciId::new(VENDOR_INTEL, dev_id::I221_V)),
+            quirks_for(PciKey::new(PciId::new(INTEL, dev_id::I221_V))),
             Some(Quirks::HAS_MSIX | Quirks::WOL_SUPPORTED)
         );
     }

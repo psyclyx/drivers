@@ -15,14 +15,14 @@
 //! returned and the caller issues REQUEST SENSE), and the "device
 //! skipped the data phase" check, which needs to read the data buffer.
 
-use hw::{BusAddr, DmaBuffer, DmaBytes, Hal, Segment, flags, log};
+use hw::{Barrier, BusAddr, Diag, DmaBuffer, DmaBytes, Segment, Sleep, flags, log};
 use scsi::opcode::{INQUIRY, READ_CAPACITY};
 use scsi::{Command, Direction};
 
 use crate::config::Configuration;
 use crate::ctrl::Config;
 use crate::enumerate::{Device, clear_halt, control_msg};
-use crate::error::{Error, Protocol, Result, Wait};
+use crate::error::{DISCONNECTED, Error, ErrorExt, Protocol, Result, Wait};
 use crate::host::{HostController, Transfer, TransferError, transfer_msg};
 use crate::wire::bot::{self, Cbw, Csw, CswStatus};
 use crate::wire::ch9::{DIR_IN, DIR_OUT, RECIP_INTERFACE, SetupPacket, TYPE_CLASS};
@@ -167,7 +167,7 @@ impl BulkOnly {
 
     /// `usb_stor_Bulk_max_lun`: GET_MAX_LUN; any failure, an empty reply
     /// or a value above 15 means one LUN. Sets and returns `max_lun`.
-    pub async fn get_max_lun<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn get_max_lun<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -203,11 +203,7 @@ impl BulkOnly {
                 if v <= bot::MAX_LUN_LIMIT {
                     v
                 } else {
-                    log!(
-                        hal,
-                        Info,
-                        "usb-storage: Max LUN {v} is not valid, using 0 instead"
-                    );
+                    log!(hal, Info, "Max LUN {v} is not valid, using 0 instead");
                     0
                 }
             }
@@ -226,7 +222,7 @@ impl BulkOnly {
     /// `cmd.data_len` bytes at `data` (ignored when the command has no data
     /// stage). What `usb_stor_transparent_scsi_command` hands the transport.
     #[allow(clippy::too_many_arguments)]
-    pub async fn execute<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn execute<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -251,7 +247,7 @@ impl BulkOnly {
     /// stage is bounded by `storage_command`; a stage that times out is
     /// cancelled and handled as a transport error.
     #[allow(clippy::too_many_arguments)]
-    pub async fn command<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn command<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -275,7 +271,7 @@ impl BulkOnly {
         {
             Ok(Some(s)) => Ok(s),
             Ok(None) => {
-                log!(hal, Debug, "usb-storage: transport error, resetting");
+                log!(hal, Debug, "transport error, resetting");
                 self.reset_recovery(host, hal, cfg, dev).await?;
                 Err(Protocol::StorageTransport.into())
             }
@@ -286,7 +282,7 @@ impl BulkOnly {
     /// `usb_stor_bulk_transfer_buf` + `interpret_urb_result`: one bulk
     /// transfer; a stall clears the halt (`usb_stor_clear_halt`).
     #[allow(clippy::too_many_arguments)]
-    async fn bulk<HC: HostController, H: Hal>(
+    async fn bulk<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -296,11 +292,7 @@ impl BulkOnly {
         seg: Segment,
         token: u32,
     ) -> Result<Xfer> {
-        let xfer = Transfer {
-            endpoint,
-            data: seg,
-            token,
-        };
+        let xfer = Transfer::new(endpoint, seg, token);
         let r = transfer_msg(
             host,
             hal,
@@ -319,15 +311,15 @@ impl BulkOnly {
                 Err(_) => Xfer::Error,
             },
             Err(TransferError::Babble) => Xfer::Long,
-            Err(TransferError::Disconnected) => return Err(Error::Disconnected),
-            Err(TransferError::ControllerGone) => return Err(Error::ControllerGone),
+            Err(TransferError::Disconnected) => return Err(DISCONNECTED),
+            Err(TransferError::ControllerGone) => return Err(Error::Gone),
             Err(_) => Xfer::Error,
         })
     }
 
     /// The transport proper; `Ok(None)` is `USB_STOR_TRANSPORT_ERROR`.
     #[allow(clippy::too_many_arguments)]
-    async fn transport<HC: HostController, H: Hal, D: DmaBuffer>(
+    async fn transport<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -366,7 +358,7 @@ impl BulkOnly {
 
         // DATA STAGE.
         if self.flags.contains(StorageFlags::GO_SLOW) {
-            hal.sleep(core::time::Duration::from_micros(125)).await;
+            hal.sleep(cfg.timeouts.storage_go_slow).await;
         }
         let mut transferred = 0;
         let mut babble = false;
@@ -395,11 +387,7 @@ impl BulkOnly {
             .bulk(host, hal, cfg, dev, self.bulk_in, csw_seg, tag)
             .await?;
         if r == Xfer::Short(0) {
-            log!(
-                hal,
-                Debug,
-                "usb-storage: received 0-length CSW; retrying..."
-            );
+            log!(hal, Debug, "received 0-length CSW; retrying...");
             r = self
                 .bulk(host, hal, cfg, dev, self.bulk_in, csw_seg, tag)
                 .await?;
@@ -476,7 +464,7 @@ impl BulkOnly {
     /// request, `storage_reset_settle`, then clear the halt on bulk IN and
     /// bulk OUT. The first failure is returned.
     #[allow(clippy::too_many_arguments)]
-    pub async fn reset_recovery<HC: HostController, H: Hal>(
+    pub async fn reset_recovery<HC: HostController, H: Sleep + Barrier + Diag>(
         &mut self,
         host: &mut HC,
         hal: &H,

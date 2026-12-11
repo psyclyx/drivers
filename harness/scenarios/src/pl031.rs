@@ -1,17 +1,18 @@
 //! The PL031 RTC through `pure-pl031` (QEMU virt `pl031@9010000`, which
 //! starts the counter at the host's time).
 //!
-//! * `pl031_rtc`: identify the cell by its PrimeCell id, `pl031_probe`,
+//! * `pl031_rtc`: identify the cell by its PrimeCell id, enable it (`pl031_probe`),
 //!   read the time (it must be this century), load the counter an hour
 //!   ahead and read it back, restore it, then arm the alarm two seconds out
-//!   and poll the raw interrupt status until it fires; the handler clears it.
+//!   and poll the interrupt status until it fires; `take_irq` on the
+//!   interrupt handle clears it.
 
 use core::time::Duration;
 
 use hal_baremetal::VolatileMmio;
 use hw::hal::block_on;
-use hw::wait::wait_for;
-use pl031::{Config, DateTime, Rtc};
+use hw::{Bound, wait};
+use pl031::{Config, Controller, RtcTime};
 
 use crate::ctx::Ctx;
 use crate::runner::Result;
@@ -20,7 +21,7 @@ use crate::{ensure, fail, println, skip};
 /// `VIRT_PL031` (QEMU `hw/arm/virt.c`).
 const BASE: usize = 0x0901_0000;
 
-struct Show(DateTime);
+struct Show(RtcTime);
 
 impl core::fmt::Display for Show {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -33,7 +34,7 @@ impl core::fmt::Display for Show {
     }
 }
 
-fn show(t: &DateTime) -> Show {
+fn show(t: &RtcTime) -> Show {
     Show(*t)
 }
 
@@ -42,14 +43,14 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
     // SAFETY: the PL031's 4 KiB register page on every `-M virt`, device
     // memory, touched only through this value for the scenario's duration.
     let regs = unsafe { VolatileMmio::new(BASE as *mut u8, 0x1000) };
-    let Some(cfg) = Config::for_regs(&regs) else {
+    let Some(cfg) = pl031::AmbaId::read_from(&regs).and_then(Config::for_amba) else {
         skip!("no PL031 at {BASE:#x}");
     };
-    let rtc = match Rtc::new(regs, cfg) {
+    let rtc = match Controller::new(regs, cfg) {
         Ok(r) => r,
         Err(e) => fail!("attach: {e}"),
     };
-    let fixed = rtc.probe();
+    let fixed = rtc.enable();
     println!(
         "  PL031 id {:#010x} {:?}, weekday fix {fixed}, enabled {}",
         cfg.id.0,
@@ -66,7 +67,7 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
     );
 
     let secs = now.to_secs();
-    let ahead = DateTime::from_secs(secs + 3600);
+    let ahead = RtcTime::from_secs(secs + 3600);
     if let Err(e) = rtc.set_time(&ahead) {
         fail!("set_time: {e}");
     }
@@ -76,11 +77,11 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
         "read {back}, wrote {}",
         secs + 3600
     );
-    if let Err(e) = rtc.set_time(&DateTime::from_secs(back - 3600)) {
+    if let Err(e) = rtc.set_time(&RtcTime::from_secs(back - 3600)) {
         fail!("restore: {e}");
     }
 
-    let at = DateTime::from_secs(i64::from(rtc.read_counter()) + 2);
+    let at = RtcTime::from_secs(i64::from(rtc.read_counter()) + 2);
     if let Err(e) = rtc.set_alarm(&at, true) {
         fail!("set_alarm: {e}");
     }
@@ -90,13 +91,13 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
         "alarm read back {a:?}"
     );
     let t0 = ctx.hal.now();
+    // The interrupt context's value: `take_irq` reads and acknowledges MIS.
+    let irq = rtc.irq_handle();
+    let bound = Bound::new(Duration::from_secs(4), Duration::from_millis(5));
     let fired = block_on(
-        wait_for(
-            &ctx.hal,
-            Duration::from_secs(4),
-            Duration::from_millis(5),
-            || rtc.irq_pending().then_some(()),
-        ),
+        wait::until(&ctx.hal, AlarmPending, bound, || {
+            irq.irq_status().alarm().then_some(())
+        }),
         || {},
     );
     if fired.is_err() {
@@ -111,10 +112,20 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
         ctx.hal.now() - t0,
         show(&rtc.read_time())
     );
-    ensure!(rtc.handle_irq(), "handler did not claim the alarm");
-    ensure!(!rtc.irq_pending(), "alarm still pending");
+    ensure!(irq.take_irq().alarm(), "handler did not claim the alarm");
+    ensure!(!rtc.irq_status().alarm(), "alarm still pending");
     if let Err(e) = rtc.alarm_irq_enable(false) {
         fail!("alarm off: {e}");
     }
     Ok(())
+}
+
+/// What the scenario waits for (the driver itself never waits).
+#[derive(Clone, Copy)]
+struct AlarmPending;
+impl hw::Label for AlarmPending {
+    const DEVICE: &'static str = pl031::DEVICE;
+    fn name(&self) -> &'static str {
+        "AlarmPending"
+    }
 }

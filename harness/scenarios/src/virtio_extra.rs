@@ -28,13 +28,14 @@ use core::time::Duration;
 
 use ::scsi::{Inquiry, PeripheralType, ReadCapacity10, Sense, Status};
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::PciId;
-use hw::{DmaBuffer, Segment, hal::block_on};
+use hw::time::us;
+use hw::{Bound, DmaBuffer, PciId, Segment, hal::block_on, wait};
 use virtio::balloon::{self, BalloonDevice};
 use virtio::blk::{self, BlkDevice};
 use virtio::console::{self, ConsoleDevice, wire::ControlEvent};
 use virtio::ctrl::{Config, Controller};
-use virtio::gpu::wire::{Command as GpuCmd, FORMAT_B8G8R8X8_UNORM, Rect};
+use virtio::error::Wait as VWait;
+use virtio::gpu::wire::{Command as GpuCmd, Rect};
 use virtio::gpu::{self, CmdBuf, Fences, GpuDevice};
 use virtio::input::{self, InputDevice, wire::Event as InputEvent, wire::ev};
 use virtio::mmio::{self as vmmio, MmioInfo, MmioTransport};
@@ -119,12 +120,12 @@ fn queue<X: Transport<Mmio = VolatileMmio>>(
 }
 
 /// Enable `queues` and set `DRIVER_OK`.
-fn go_live<X: Transport>(ctrl: &mut Controller<X>, queues: &[u16]) -> Res<()> {
+fn go_live<X: Transport>(ctx: &Ctx, ctrl: &mut Controller<X>, queues: &[u16]) -> Res<()> {
     ctrl.set_config_vector(None).map_err(err)?;
     for q in queues {
         ctrl.enable_queue(*q);
     }
-    ctrl.driver_ok().map_err(err)?;
+    ctrl.driver_ok(&ctx.hal).map_err(err)?;
     Ok(())
 }
 
@@ -136,17 +137,17 @@ fn finish<X: Transport>(ctx: &Ctx, ctrl: &mut Controller<X>) -> Result {
 
 /// Poll `vq` for any used entry until `WAIT` passes.
 fn wait_used<Q: Virtqueue<u32>>(ctx: &Ctx, vq: &mut Q, what: &str) -> Res<(u32, u32)> {
-    let t0 = ctx.hal.now();
-    loop {
-        if let Some(f) = vq.fault() {
-            fail!("{what}: queue broken: {f:?}");
-        }
-        if let Some(u) = vq.poll_used(&ctx.hal) {
-            return Ok((u.token, u.len));
-        }
-        if ctx.hal.now() - t0 > WAIT {
-            fail!("{what}: no used entry after {WAIT:?}");
-        }
+    let hal = &ctx.hal;
+    let used = block_on(
+        wait::until(hal, VWait::Request, Bound::new(WAIT, us(10)), || {
+            vq.fault().map(Err).or_else(|| vq.poll_used(hal).map(Ok))
+        }),
+        || {},
+    )
+    .map_err(|e| Failure::new(false, format_args!("{what}: {e}")))?;
+    match used {
+        Ok(u) => Ok((u.token, u.len)),
+        Err(f) => fail!("{what}: queue broken: {f}"),
     }
 }
 
@@ -218,7 +219,7 @@ fn find_mmio(ty: DeviceType) -> Res<Option<(usize, MmioCtrl)>> {
         if info.device_type() != ty {
             continue;
         }
-        let xport = MmioTransport::probe(m).map_err(err)?;
+        let xport = MmioTransport::attach(m).map_err(err)?;
         let cfg = Config::for_mmio(&info).map_err(err)?;
         println!(
             "  slot {n} at {:#x}: version {}, device {} ({:?}), vendor {:#x}; config {} revision {}",
@@ -260,7 +261,7 @@ pub fn mmio_rng(ctx: &mut Ctx) -> Result {
     let wanted = rng::wanted(ctrl.kind());
     handshake(ctx, &mut ctrl, wanted, false)?;
     let mut vq = queue(ctx, &mut ctrl, rng::QUEUE, vmmio::VRING_ALIGN)?;
-    go_live(&mut ctrl, &[rng::QUEUE])?;
+    go_live(ctx, &mut ctrl, &[rng::QUEUE])?;
     println!(
         "  {:?}: queue 0 of {} at {:#x}; status {:?}",
         ctrl.kind(),
@@ -281,8 +282,8 @@ pub fn mmio_blk_roundtrip(ctx: &mut Ctx) -> Result {
     handshake(ctx, &mut ctrl, wanted, false)?;
     let mut vq = queue(ctx, &mut ctrl, 0, vmmio::VRING_ALIGN)?;
     ensure!(vq.size() == RING, "queue of {} < {RING}", vq.size());
-    let dev = BlkDevice::probe(&ctrl, vq.size()).map_err(err)?;
-    go_live(&mut ctrl, &[0])?;
+    let dev = BlkDevice::identify(&ctrl, vq.size()).map_err(err)?;
+    go_live(ctx, &mut ctrl, &[0])?;
     println!("  {:?}: status {:?}", ctrl.kind(), ctrl.status());
     blk_roundtrip_on(ctx, &mut ctrl, &dev, &mut vq)?;
     finish(ctx, &mut ctrl)
@@ -300,7 +301,7 @@ pub fn rng_read(ctx: &mut Ctx) -> Result {
     let wanted = rng::wanted(ctrl.kind());
     handshake(ctx, &mut ctrl, wanted, false)?;
     let mut vq = queue(ctx, &mut ctrl, rng::QUEUE, MODERN_ALIGN)?;
-    go_live(&mut ctrl, &[rng::QUEUE])?;
+    go_live(ctx, &mut ctrl, &[rng::QUEUE])?;
     entropy(ctx, &ctrl, &mut vq)?;
     finish(ctx, &mut ctrl)
 }
@@ -315,7 +316,7 @@ pub fn console_write(ctx: &mut Ctx) -> Result {
     };
     let wanted = console::wanted(ctrl.kind());
     handshake(ctx, &mut ctrl, wanted, false)?;
-    let dev = ConsoleDevice::probe(&ctrl).map_err(err)?;
+    let dev = ConsoleDevice::identify(&ctrl).map_err(err)?;
     println!(
         "  {:?}, {} ports max, {} queues",
         dev.features(),
@@ -342,7 +343,7 @@ pub fn console_write(ctx: &mut Ctx) -> Result {
         let seg = Segment::new(cbuf.bus_addr_at(i as usize * CBUF), CBUF as u32);
         console::control::post_buf(&mut crx, &ctx.hal, seg, i).map_err(derr)?;
     }
-    go_live(&mut ctrl, &[rx_i, tx_i, crx_i, ctx_i])?;
+    go_live(ctx, &mut ctrl, &[rx_i, tx_i, crx_i, ctx_i])?;
     rx.kick(&ctx.hal);
     crx.kick(&ctx.hal);
     for &b in b"pure-virtio: emergency write\n" {
@@ -423,7 +424,7 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
     };
     let wanted = scsi::wanted(ctrl.kind());
     handshake(ctx, &mut ctrl, wanted, false)?;
-    let mut dev = ScsiDevice::probe(&ctrl).map_err(err)?;
+    let mut dev = ScsiDevice::identify(&ctrl).map_err(err)?;
     println!(
         "  {} request queue(s), seg_max {}, max_sectors {}, cmd_per_lun {}, max_target {}, max_lun {}",
         dev.num_queues(),
@@ -446,7 +447,7 @@ pub fn scsi_roundtrip(ctx: &mut Ctx) -> Result {
         );
         scsi::event::post(&mut eq, &ctx.hal, seg, i).map_err(derr)?;
     }
-    go_live(&mut ctrl, &[scsi::CTRL_QUEUE, scsi::EVENT_QUEUE, rq_i])?;
+    go_live(ctx, &mut ctrl, &[scsi::CTRL_QUEUE, scsi::EVENT_QUEUE, rq_i])?;
     eq.kick(&ctx.hal);
     let lun = Lun::new(0, 0).map_err(derr)?;
     let mut area_buf = alloc(ctx, 4096)?;
@@ -611,7 +612,7 @@ pub fn input_probe(ctx: &mut Ctx) -> Result {
         let mut ctrl = attach(ctx, &func, false)?;
         let wanted = input::wanted(ctrl.kind());
         handshake(ctx, &mut ctrl, wanted, false)?;
-        let dev = InputDevice::probe(&ctrl).map_err(err)?;
+        let dev = InputDevice::identify(&ctrl).map_err(err)?;
         let ids = dev.ids();
         let is_kbd = dev.has_type(ev::KEY) && dev.keys().is_set(usize::from(ev::KEY_A));
         let is_tablet = dev.has_type(ev::ABS) && dev.abs().is_set(usize::from(ev::ABS_X));
@@ -647,7 +648,7 @@ pub fn input_probe(ctx: &mut Ctx) -> Result {
             );
             input::post_event_buf(&mut evq, &ctx.hal, seg, i).map_err(derr)?;
         }
-        go_live(&mut ctrl, &[input::EVENT_QUEUE, input::STATUS_QUEUE])?;
+        go_live(ctx, &mut ctrl, &[input::EVENT_QUEUE, input::STATUS_QUEUE])?;
         evq.kick(&ctx.hal);
         if is_kbd && dev.has_type(ev::LED) {
             // LED_CAPSL on, then off (`virtinput_status()`).
@@ -694,7 +695,7 @@ pub fn balloon_inflate(ctx: &mut Ctx) -> Result {
     };
     let wanted = balloon::wanted(ctrl.kind());
     handshake(ctx, &mut ctrl, wanted, false)?;
-    let mut dev = BalloonDevice::probe(&ctrl, 12).map_err(err)?;
+    let mut dev = BalloonDevice::identify(&ctrl, 12).map_err(err)?;
     let mut iq = queue(ctx, &mut ctrl, balloon::INFLATE_QUEUE, MODERN_ALIGN)?;
     let mut dq = queue(ctx, &mut ctrl, balloon::DEFLATE_QUEUE, MODERN_ALIGN)?;
     let mut live = [balloon::INFLATE_QUEUE, balloon::DEFLATE_QUEUE, 0];
@@ -717,7 +718,7 @@ pub fn balloon_inflate(ctx: &mut Ctx) -> Result {
         ];
         balloon::stats::post(q, &ctx.hal, &mut sbuf, 0, &stats, 0).map_err(derr)?;
     }
-    go_live(&mut ctrl, &live[..nlive])?;
+    go_live(ctx, &mut ctrl, &live[..nlive])?;
     if let Some(q) = sq.as_mut() {
         q.kick(&ctx.hal);
     }
@@ -779,10 +780,10 @@ pub fn gpu_scanout(ctx: &mut Ctx) -> Result {
     };
     let wanted = gpu::wanted(ctrl.kind());
     handshake(ctx, &mut ctrl, wanted, false)?;
-    let dev = GpuDevice::probe(&ctrl).map_err(err)?;
+    let dev = GpuDevice::identify(&ctrl).map_err(err)?;
     let mut cq = queue(ctx, &mut ctrl, gpu::CTRL_QUEUE, MODERN_ALIGN)?;
     let curq = queue(ctx, &mut ctrl, gpu::CURSOR_QUEUE, MODERN_ALIGN)?;
-    go_live(&mut ctrl, &[gpu::CTRL_QUEUE, gpu::CURSOR_QUEUE])?;
+    go_live(ctx, &mut ctrl, &[gpu::CTRL_QUEUE, gpu::CURSOR_QUEUE])?;
     println!(
         "  {:?}: {} scanout(s), {} capset(s)",
         dev.features(),
@@ -813,32 +814,39 @@ pub fn gpu_scanout(ctx: &mut Ctx) -> Result {
             &mut cq,
             &gpu::Transfer::new(GpuCmd::GetEdid { scanout }),
         )?;
-        let mut edid = [0u8; 128];
-        let n = area.edid(&g.buf, &mut edid);
+        let mut raw = [0u8; gpu::wire::EDID_MAX];
+        let edid = area
+            .edid_block(&g.buf, &mut raw)
+            .map_err(|e| Failure::new(false, format_args!("EDID: {e:?}")))?;
+        let (ver, rev) = edid.version();
+        let m = edid.manufacturer();
         println!(
-            "  EDID: {n} bytes, header {:02x?}, manufacturer {:02x}{:02x}",
-            &edid[..8],
-            edid[8],
-            edid[9]
-        );
-        ensure!(
-            n >= 128 && edid[..8] == [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0],
-            "bad EDID header"
+            "  EDID {ver}.{rev}: {}{}{} product {:#06x}, preferred {:?}",
+            char::from(m[0]),
+            char::from(m[1]),
+            char::from(m[2]),
+            edid.product(),
+            edid.preferred_mode()
         );
     }
     let rid = 1;
     let r = Rect::new(0, 0, W, H);
+    // What fbcon draws in (`DRM_FORMAT_HOST_XRGB8888`), as virtio-gpu names it.
+    let geom = fb::Geometry::packed(W, H, fb::Format::Xrgb8888).map_err(derr)?;
+    let Some(format) = gpu::virtio_format(geom.format()) else {
+        fail!("no virtio-gpu format for {:?}", geom.format());
+    };
     g.exec(
         ctx,
         &mut cq,
         &gpu::Transfer::new(GpuCmd::ResourceCreate2d {
             resource_id: rid,
-            format: FORMAT_B8G8R8X8_UNORM,
+            format,
             width: W,
             height: H,
         }),
     )?;
-    let fb_len = (W * H * 4) as usize;
+    let fb_len = geom.size();
     let mut fb = alloc(ctx, fb_len)?;
     for y in 0..H as usize {
         let mut row = [0u8; W as usize * 4];
@@ -875,21 +883,13 @@ pub fn gpu_scanout(ctx: &mut Ctx) -> Result {
             resource_id: rid,
         }),
     )?;
-    g.exec(
-        ctx,
-        &mut cq,
-        &gpu::Transfer::new(GpuCmd::TransferToHost2d {
-            r,
-            offset: 0,
-            resource_id: rid,
-        }),
-    )?;
+    // The whole surface is damaged: the plane update transfers and flushes it.
+    let Some([transfer, flush]) = gpu::damage(&geom, &[geom.bounds()], rid) else {
+        fail!("no damage");
+    };
+    g.exec(ctx, &mut cq, &gpu::Transfer::new(transfer))?;
     let mut fences = Fences::new();
-    let flush = gpu::Transfer::new(GpuCmd::ResourceFlush {
-        r,
-        resource_id: rid,
-    })
-    .fenced(&mut fences);
+    let flush = gpu::Transfer::new(flush).fenced(&mut fences);
     let resp = g.exec(ctx, &mut cq, &flush)?;
     fences.process(&resp);
     println!(

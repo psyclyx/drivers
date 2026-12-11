@@ -13,99 +13,231 @@
 
 use hw::{Reg, bitfield};
 
+/// The registers igc shares with igb and e1000e, laid out as `intel-eth`
+/// declares them (`MDIC`, `SWSM` and `EERD`/`EEWR`; the I225 moves the
+/// latter to the flash interface at `0x12014`).
+pub use intel_eth::regs::{Eerd, Mdic, Mrqc, Swsm, swfw};
+
 /// Queues per direction (`IGC_MAX_RX_QUEUES`, `IGC_MAX_TX_QUEUES`).
 pub const MAX_QUEUES: usize = 4;
+
+hw::regs! {
+    /// Every fixed I225/I226 register, named as Linux names it, for
+    /// tracers and auditors (`probe::decode`); the per-queue and table
+    /// registers are the array rows below, reached through the functions
+    /// that index them.
+    pub map IGC {
+        /// Device Control (`IGC_CTRL`).
+        CTRL: Ctrl = 0x00000;
+        /// Device Status (`IGC_STATUS`).
+        STATUS: Status = 0x00008;
+        /// EEPROM/Flash Control (`IGC_EECD`).
+        EECD: Eecd = 0x00010;
+        /// Extended Device Control (`IGC_CTRL_EXT`).
+        CTRL_EXT: CtrlExt = 0x00018;
+        /// MDI Control (`IGC_MDIC`).
+        MDIC: Mdic = 0x00020;
+        /// Flow Control Address Low (`IGC_FCAL`).
+        FCAL: u32 = 0x00028;
+        /// Flow Control Address High (`IGC_FCAH`).
+        FCAH: u32 = 0x0002C;
+        /// Flow Control Type (`IGC_FCT`).
+        FCT: u32 = 0x00030;
+        /// Copper/Fiber switch control (`IGC_CONNSW`).
+        CONNSW: u32 = 0x00034;
+        /// VLAN Ether Type (`IGC_VET`).
+        VET: u32 = 0x00038;
+        /// Receive Control (`IGC_RCTL`).
+        RCTL: Rctl = 0x00100;
+        /// Flow Control Transmit Timer Value (`IGC_FCTTV`).
+        FCTTV: u32 = 0x00170;
+        /// Latency Tolerance Reporting Control (`IGC_LTRC`).
+        LTRC: u32 = 0x001A0;
+        /// Transmit Control (`IGC_TCTL`).
+        TCTL: Tctl = 0x00400;
+        /// Transmit Inter-Packet Gap (`IGC_TIPG`).
+        TIPG: u32 = 0x00410;
+        /// Retry Buffer Control (`IGC_RETX_CTL`).
+        RETX_CTL: u32 = 0x0041C;
+        /// LED Control (`IGC_LEDCTL`).
+        LEDCTL: u32 = 0x00E00;
+        /// PHY Power Management (`IGC_I225_PHPM`).
+        PHPM: Phpm = 0x00E14;
+        /// Energy Efficient Ethernet control (`IGC_EEER`).
+        EEER: Eeer = 0x00E30;
+        /// EEE Setup (`IGC_EEE_SU`).
+        EEE_SU: u32 = 0x00E34;
+        /// Internal PHY Configuration (`IGC_IPCNFG`).
+        IPCNFG: Ipcnfg = 0x00E38;
+        /// Interrupt Cause Read (`IGC_ICR`), read-to-clear.
+        ICR: Icr = 0x01500;
+        /// Interrupt Cause Set (`IGC_ICS`).
+        ICS: Icr = 0x01504, unordered;
+        /// Interrupt Mask Set/Read (`IGC_IMS`).
+        IMS: Icr = 0x01508, unordered;
+        /// Interrupt Mask Clear (`IGC_IMC`).
+        IMC: Icr = 0x0150C, unordered;
+        /// Interrupt Acknowledge Auto Mask (`IGC_IAM`).
+        IAM: Icr = 0x01510, unordered;
+        /// General Purpose Interrupt Enable (`IGC_GPIE`).
+        GPIE: Gpie = 0x01514;
+        /// Extended Interrupt Cause Set (`IGC_EICS`).
+        EICS: u32 = 0x01520, unordered;
+        /// Extended Interrupt Mask Set/Read (`IGC_EIMS`).
+        EIMS: u32 = 0x01524, unordered;
+        /// Extended Interrupt Mask Clear (`IGC_EIMC`).
+        EIMC: u32 = 0x01528, unordered;
+        /// Extended Interrupt Auto Clear (`IGC_EIAC`).
+        EIAC: u32 = 0x0152C, unordered;
+        /// Extended Interrupt Auto Mask (`IGC_EIAM`).
+        EIAM: u32 = 0x01530, unordered;
+        /// Extended Interrupt Cause Read (`IGC_EICR`).
+        EICR: u32 = 0x01580;
+        /// IVAR for "other" causes (`IGC_IVAR_MISC`).
+        IVAR_MISC: u32 = 0x01740;
+        /// Flow Control Receive Threshold Low (`IGC_FCRTL`).
+        FCRTL: u32 = 0x02160;
+        /// Flow Control Receive Threshold High (`IGC_FCRTH`).
+        FCRTH: u32 = 0x02168;
+        /// Rx Packet Buffer Size (`IGC_RXPBS`).
+        RXPBS: u32 = 0x02404;
+        /// Flow Control Refresh Timer Value (`IGC_FCRTV`).
+        FCRTV: u32 = 0x02460;
+        /// Tx Packet Buffer Size (`IGC_TXPBS`).
+        TXPBS: u32 = 0x03404;
+        /// Tx DMA max packet size (`IGC_DTXMXPKTSZ`).
+        DTXMXPKTSZ: u32 = 0x0355C;
+        /// Transmit scheduling control (`IGC_TQAVCTRL`).
+        TQAVCTRL: u32 = 0x03570;
+        /// Launch-time offset (`IGC_GTXOFFSET`).
+        GTXOFFSET: u32 = 0x03310;
+        /// Qbv base time low (`IGC_BASET_L`).
+        BASET_L: u32 = 0x03314;
+        /// Qbv base time high (`IGC_BASET_H`).
+        BASET_H: u32 = 0x03318;
+        /// Qbv cycle time (`IGC_QBVCYCLET`).
+        QBVCYCLET: u32 = 0x0331C;
+        /// Qbv cycle time shadow (`IGC_QBVCYCLET_S`).
+        QBVCYCLET_S: u32 = 0x03320;
+        /// Tx arbitration control (`IGC_TXARB`).
+        TXARB: u32 = 0x03354;
+        /// Rx Checksum Control (`IGC_RXCSUM`).
+        RXCSUM: Rxcsum = 0x05000;
+        /// Rx Long Packet Max Length (`IGC_RLPML`).
+        RLPML: u32 = 0x05004;
+        /// Receive Filter Control (`IGC_RFCTL`).
+        RFCTL: u32 = 0x05008;
+        /// VLAN Priority Queue Filter (`IGC_VLANPQF`).
+        VLANPQF: u32 = 0x055B0;
+        /// Wakeup Control (`IGC_WUC`).
+        WUC: u32 = 0x05800;
+        /// Wakeup Filter Control (`IGC_WUFC`).
+        WUFC: u32 = 0x05808;
+        /// Wakeup Status (`IGC_WUS`).
+        WUS: u32 = 0x05810;
+        /// Multiple Receive Control (`IGC_MRQC`).
+        MRQC: Mrqc = 0x05818;
+        /// Management Control (`IGC_MANC`).
+        MANC: Manc = 0x05820;
+        /// Function Active and Power State to MNG (`IGC_FACTPS`).
+        FACTPS: u32 = 0x05B30;
+        /// SW Semaphore (`IGC_SWSM`).
+        SWSM: Swsm = 0x05B50;
+        /// FW Semaphore (`IGC_FWSM`).
+        FWSM: u32 = 0x05B54;
+        /// SW-FW Synchronization (`IGC_SW_FW_SYNC`).
+        SW_FW_SYNC: u32 = 0x05B5C;
+        /// LTR Minimum Value (`IGC_LTRMINV`).
+        LTRMINV: u32 = 0x05BB0;
+        /// LTR Maximum Value (`IGC_LTRMAXV`).
+        LTRMAXV: u32 = 0x05BB4;
+        /// Unicast Table Array (`IGC_UTA`).
+        UTA: u32 = 0x0A000;
+        /// Time Sync Interrupt Cause (`IGC_TSICR`).
+        TSICR: u32 = 0x0B66C;
+        /// Shadow RAM read (`IGC_EERD`).
+        EERD: Eerd = 0x12014;
+        /// Shadow RAM write (`IGC_EEWR`, `IGC_SRWR`).
+        EEWR: Eerd = 0x12018;
+        /// PTM Control (`IGC_PTM_CTRL`).
+        PTM_CTRL: u32 = 0x12540;
+        /// PTM Status (`IGC_PTM_STAT`).
+        PTM_STAT: u32 = 0x12544;
+        // Arrays (index with the functions below).
+        /// Interrupt Throttle (`IGC_EITR(n)`).
+        EITR: u32 = 0x01680, array(10, 4);
+        /// Interrupt Vector Allocation (`IGC_IVAR0`).
+        IVAR0: u32 = 0x01700, array(2, 4);
+        /// Qbv start time (`IGC_STQT(n)`).
+        STQT: u32 = 0x03324, array(4, 4);
+        /// Qbv end time (`IGC_ENDQT(n)`).
+        ENDQT: u32 = 0x03334, array(4, 4);
+        /// Tx queue control (`IGC_TXQCTL(n)`).
+        TXQCTL: u32 = 0x03344, array(4, 4);
+        /// Multicast Table Array (`IGC_MTA`).
+        MTA: u32 = 0x05200, array(128, 4);
+        /// Receive Address Low (`IGC_RAL(n)`).
+        RAL: u32 = 0x05400, array(16, 8);
+        /// Receive Address High (`IGC_RAH(n)`).
+        RAH: Rah = 0x05404, array(16, 8);
+        /// Redirection Table (`IGC_RETA(i)`).
+        RETA: u32 = 0x05C00, array(32, 4);
+        /// RSS Random Key (`IGC_RSSRK(i)`).
+        RSSRK: u32 = 0x05C80, array(10, 4);
+        /// EType Queue Filter (`IGC_ETQF(n)`).
+        ETQF: u32 = 0x05CB0, array(8, 4);
+        /// Rx Descriptor Base Low (`IGC_RDBAL(n)`).
+        RDBAL: u32 = 0x0C000, array(4, 0x40);
+        /// Rx Descriptor Base High (`IGC_RDBAH(n)`).
+        RDBAH: u32 = 0x0C004, array(4, 0x40);
+        /// Rx Descriptor Length (`IGC_RDLEN(n)`).
+        RDLEN: u32 = 0x0C008, array(4, 0x40);
+        /// Split and Replication Receive Control (`IGC_SRRCTL(n)`).
+        SRRCTL: Srrctl = 0x0C00C, array(4, 0x40);
+        /// Rx Descriptor Head (`IGC_RDH(n)`).
+        RDH: u32 = 0x0C010, array(4, 0x40);
+        /// Rx Descriptor Tail (`IGC_RDT(n)`): the Rx doorbell.
+        RDT: u32 = 0x0C018, array(4, 0x40);
+        /// Rx Descriptor Control (`IGC_RXDCTL(n)`).
+        RXDCTL: Rxdctl = 0x0C028, array(4, 0x40);
+        /// Rx Queue Drop Packet Count (`IGC_RQDPC(n)`).
+        RQDPC: u32 = 0x0C030, array(4, 0x40);
+        /// Tx Descriptor Base Low (`IGC_TDBAL(n)`).
+        TDBAL: u32 = 0x0E000, array(4, 0x40);
+        /// Tx Descriptor Base High (`IGC_TDBAH(n)`).
+        TDBAH: u32 = 0x0E004, array(4, 0x40);
+        /// Tx Descriptor Length (`IGC_TDLEN(n)`).
+        TDLEN: u32 = 0x0E008, array(4, 0x40);
+        /// Tx Descriptor Head (`IGC_TDH(n)`).
+        TDH: u32 = 0x0E010, array(4, 0x40);
+        /// Tx Descriptor Tail (`IGC_TDT(n)`): the Tx doorbell.
+        TDT: u32 = 0x0E018, array(4, 0x40);
+        /// Tx Descriptor Control (`IGC_TXDCTL(n)`).
+        TXDCTL: Txdctl = 0x0E028, array(4, 0x40);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // General
 // ---------------------------------------------------------------------------
 
-/// Device Control (`IGC_CTRL`).
-pub const CTRL: Reg<Ctrl> = Reg::new(0x00000);
-/// Device Status (`IGC_STATUS`).
-pub const STATUS: Reg<Status> = Reg::new(0x00008);
-/// EEPROM/Flash Control (`IGC_EECD`).
-pub const EECD: Reg<Eecd> = Reg::new(0x00010);
-/// Extended Device Control (`IGC_CTRL_EXT`).
-pub const CTRL_EXT: Reg<CtrlExt> = Reg::new(0x00018);
-/// MDI Control (`IGC_MDIC`).
-pub const MDIC: Reg<Mdic> = Reg::new(0x00020);
-/// Flow Control Address Low (`IGC_FCAL`).
-pub const FCAL: Reg<u32> = Reg::new(0x00028);
-/// Flow Control Address High (`IGC_FCAH`).
-pub const FCAH: Reg<u32> = Reg::new(0x0002C);
-/// Flow Control Type (`IGC_FCT`).
-pub const FCT: Reg<u32> = Reg::new(0x00030);
-/// Copper/Fiber switch control (`IGC_CONNSW`).
-pub const CONNSW: Reg<u32> = Reg::new(0x00034);
-/// VLAN Ether Type (`IGC_VET`).
-pub const VET: Reg<u32> = Reg::new(0x00038);
-/// Receive Control (`IGC_RCTL`).
-pub const RCTL: Reg<Rctl> = Reg::new(0x00100);
-/// Flow Control Transmit Timer Value (`IGC_FCTTV`).
-pub const FCTTV: Reg<u32> = Reg::new(0x00170);
-/// Latency Tolerance Reporting Control (`IGC_LTRC`).
-pub const LTRC: Reg<u32> = Reg::new(0x001A0);
-/// Transmit Control (`IGC_TCTL`).
-pub const TCTL: Reg<Tctl> = Reg::new(0x00400);
-/// Transmit Inter-Packet Gap (`IGC_TIPG`).
-pub const TIPG: Reg<u32> = Reg::new(0x00410);
-/// Retry Buffer Control (`IGC_RETX_CTL`).
-pub const RETX_CTL: Reg<u32> = Reg::new(0x0041C);
-/// LED Control (`IGC_LEDCTL`).
-pub const LEDCTL: Reg<u32> = Reg::new(0x00E00);
-/// PHY Power Management (`IGC_I225_PHPM`).
-pub const PHPM: Reg<Phpm> = Reg::new(0x00E14);
-/// Energy Efficient Ethernet control (`IGC_EEER`).
-pub const EEER: Reg<Eeer> = Reg::new(0x00E30);
-/// EEE Setup (`IGC_EEE_SU`).
-pub const EEE_SU: Reg<u32> = Reg::new(0x00E34);
-/// Internal PHY Configuration (`IGC_IPCNFG`).
-pub const IPCNFG: Reg<Ipcnfg> = Reg::new(0x00E38);
-
 // ---------------------------------------------------------------------------
 // Interrupts
 // ---------------------------------------------------------------------------
 
-/// Interrupt Cause Read (`IGC_ICR`), read-to-clear.
-pub const ICR: Reg<Icr> = Reg::new(0x01500);
-/// Interrupt Cause Set (`IGC_ICS`).
-pub const ICS: Reg<Icr> = Reg::new(0x01504);
-/// Interrupt Mask Set/Read (`IGC_IMS`).
-pub const IMS: Reg<Icr> = Reg::new(0x01508);
-/// Interrupt Mask Clear (`IGC_IMC`).
-pub const IMC: Reg<Icr> = Reg::new(0x0150C);
-/// Interrupt Acknowledge Auto Mask (`IGC_IAM`).
-pub const IAM: Reg<Icr> = Reg::new(0x01510);
-/// General Purpose Interrupt Enable (`IGC_GPIE`).
-pub const GPIE: Reg<Gpie> = Reg::new(0x01514);
-/// Extended Interrupt Cause Set (`IGC_EICS`).
-pub const EICS: Reg<u32> = Reg::new(0x01520);
-/// Extended Interrupt Mask Set/Read (`IGC_EIMS`).
-pub const EIMS: Reg<u32> = Reg::new(0x01524);
-/// Extended Interrupt Mask Clear (`IGC_EIMC`).
-pub const EIMC: Reg<u32> = Reg::new(0x01528);
-/// Extended Interrupt Auto Clear (`IGC_EIAC`).
-pub const EIAC: Reg<u32> = Reg::new(0x0152C);
-/// Extended Interrupt Auto Mask (`IGC_EIAM`).
-pub const EIAM: Reg<u32> = Reg::new(0x01530);
-/// Extended Interrupt Cause Read (`IGC_EICR`).
-pub const EICR: Reg<u32> = Reg::new(0x01580);
 /// Interrupt Throttle (`IGC_EITR(n)`), `n` in 0..10 (`MAX_MSIX_ENTRIES`).
 #[inline]
 #[must_use]
 pub const fn eitr(n: usize) -> Reg<u32> {
-    Reg::new(0x01680 + 4 * n)
+    EITR.at(n, 4)
 }
 /// Interrupt Vector Allocation (`IGC_IVAR0 + 4n`), `n` in 0..2 (two
 /// queues per row).
 #[inline]
 #[must_use]
 pub const fn ivar(n: usize) -> Reg<u32> {
-    Reg::new(0x01700 + 4 * n)
+    IVAR0.at(n, 4)
 }
-/// IVAR for "other" causes (`IGC_IVAR_MISC`).
-pub const IVAR_MISC: Reg<u32> = Reg::new(0x01740);
 /// `IGC_IVAR_VALID`: bit 7 of each `IVAR` byte.
 pub const IVAR_VALID: u8 = 0x80;
 
@@ -113,66 +245,34 @@ pub const IVAR_VALID: u8 = 0x80;
 // Flow control, packet buffers
 // ---------------------------------------------------------------------------
 
-/// Flow Control Receive Threshold Low (`IGC_FCRTL`).
-pub const FCRTL: Reg<u32> = Reg::new(0x02160);
-/// Flow Control Receive Threshold High (`IGC_FCRTH`).
-pub const FCRTH: Reg<u32> = Reg::new(0x02168);
-/// Rx Packet Buffer Size (`IGC_RXPBS`).
-pub const RXPBS: Reg<u32> = Reg::new(0x02404);
-/// Flow Control Refresh Timer Value (`IGC_FCRTV`).
-pub const FCRTV: Reg<u32> = Reg::new(0x02460);
-/// Tx Packet Buffer Size (`IGC_TXPBS`).
-pub const TXPBS: Reg<u32> = Reg::new(0x03404);
-/// Tx DMA max packet size (`IGC_DTXMXPKTSZ`).
-pub const DTXMXPKTSZ: Reg<u32> = Reg::new(0x0355C);
-/// Transmit scheduling control (`IGC_TQAVCTRL`).
-pub const TQAVCTRL: Reg<u32> = Reg::new(0x03570);
-/// Launch-time offset (`IGC_GTXOFFSET`).
-pub const GTXOFFSET: Reg<u32> = Reg::new(0x03310);
-/// Qbv base time low (`IGC_BASET_L`).
-pub const BASET_L: Reg<u32> = Reg::new(0x03314);
-/// Qbv base time high (`IGC_BASET_H`).
-pub const BASET_H: Reg<u32> = Reg::new(0x03318);
-/// Qbv cycle time (`IGC_QBVCYCLET`).
-pub const QBVCYCLET: Reg<u32> = Reg::new(0x0331C);
-/// Qbv cycle time shadow (`IGC_QBVCYCLET_S`).
-pub const QBVCYCLET_S: Reg<u32> = Reg::new(0x03320);
 /// Queue window start (`IGC_STQT(n)`).
 #[inline]
 #[must_use]
 pub const fn stqt(n: usize) -> Reg<u32> {
-    Reg::new(0x03324 + 4 * n)
+    STQT.at(n, 4)
 }
 /// Queue window end (`IGC_ENDQT(n)`).
 #[inline]
 #[must_use]
 pub const fn endqt(n: usize) -> Reg<u32> {
-    Reg::new(0x03334 + 4 * n)
+    ENDQT.at(n, 4)
 }
 /// Per-queue transmit scheduling control (`IGC_TXQCTL(n)`).
 #[inline]
 #[must_use]
 pub const fn txqctl(n: usize) -> Reg<u32> {
-    Reg::new(0x03344 + 4 * n)
+    TXQCTL.at(n, 4)
 }
-/// Tx arbitration control (`IGC_TXARB`).
-pub const TXARB: Reg<u32> = Reg::new(0x03354);
 
 // ---------------------------------------------------------------------------
 // Receive filtering
 // ---------------------------------------------------------------------------
 
-/// Rx Checksum Control (`IGC_RXCSUM`).
-pub const RXCSUM: Reg<Rxcsum> = Reg::new(0x05000);
-/// Rx Long Packet Max Length (`IGC_RLPML`).
-pub const RLPML: Reg<u32> = Reg::new(0x05004);
-/// Receive Filter Control (`IGC_RFCTL`).
-pub const RFCTL: Reg<u32> = Reg::new(0x05008);
 /// Multicast Table Array (`IGC_MTA + 4i`), `i` in 0..128.
 #[inline]
 #[must_use]
 pub const fn mta(i: usize) -> Reg<u32> {
-    Reg::new(0x05200 + 4 * i)
+    MTA.at(i, 4)
 }
 /// `mac->mta_reg_count`.
 pub const MTA_REG_COUNT: usize = 128;
@@ -180,179 +280,131 @@ pub const MTA_REG_COUNT: usize = 128;
 #[inline]
 #[must_use]
 pub const fn ral(n: usize) -> Reg<u32> {
-    Reg::new(0x05400 + 8 * n)
+    RAL.at(n, 8)
 }
 /// Receive Address High (`IGC_RAH(n)`).
 #[inline]
 #[must_use]
 pub const fn rah(n: usize) -> Reg<Rah> {
-    Reg::new(0x05404 + 8 * n)
+    RAH.at(n, 8)
 }
 /// `IGC_RAR_ENTRIES`.
 pub const RAR_ENTRIES: usize = 16;
-/// VLAN Priority Queue Filter (`IGC_VLANPQF`).
-pub const VLANPQF: Reg<u32> = Reg::new(0x055B0);
-/// Wakeup Control (`IGC_WUC`).
-pub const WUC: Reg<u32> = Reg::new(0x05800);
-/// Wakeup Filter Control (`IGC_WUFC`).
-pub const WUFC: Reg<u32> = Reg::new(0x05808);
-/// Wakeup Status (`IGC_WUS`).
-pub const WUS: Reg<u32> = Reg::new(0x05810);
-/// Multiple Receive Control (`IGC_MRQC`).
-pub const MRQC: Reg<Mrqc> = Reg::new(0x05818);
-/// Management Control (`IGC_MANC`).
-pub const MANC: Reg<Manc> = Reg::new(0x05820);
-/// Function Active and Power State to MNG (`IGC_FACTPS`).
-pub const FACTPS: Reg<u32> = Reg::new(0x05B30);
-/// SW Semaphore (`IGC_SWSM`).
-pub const SWSM: Reg<Swsm> = Reg::new(0x05B50);
-/// FW Semaphore (`IGC_FWSM`).
-pub const FWSM: Reg<u32> = Reg::new(0x05B54);
-/// SW-FW Synchronization (`IGC_SW_FW_SYNC`).
-pub const SW_FW_SYNC: Reg<u32> = Reg::new(0x05B5C);
-/// LTR Minimum Value (`IGC_LTRMINV`).
-pub const LTRMINV: Reg<u32> = Reg::new(0x05BB0);
-/// LTR Maximum Value (`IGC_LTRMAXV`).
-pub const LTRMAXV: Reg<u32> = Reg::new(0x05BB4);
 /// Redirection Table (`IGC_RETA(i)`), `i` in 0..32.
 #[inline]
 #[must_use]
 pub const fn reta(i: usize) -> Reg<u32> {
-    Reg::new(0x05C00 + 4 * i)
+    RETA.at(i, 4)
 }
 /// RSS Random Key (`IGC_RSSRK(i)`), `i` in 0..10.
 #[inline]
 #[must_use]
 pub const fn rssrk(i: usize) -> Reg<u32> {
-    Reg::new(0x05C80 + 4 * i)
+    RSSRK.at(i, 4)
 }
 /// EType Queue Filter (`IGC_ETQF(n)`), `n` in 0..8.
 #[inline]
 #[must_use]
 pub const fn etqf(n: usize) -> Reg<u32> {
-    Reg::new(0x05CB0 + 4 * n)
+    ETQF.at(n, 4)
 }
-/// Unicast Table Array (`IGC_UTA`).
-pub const UTA: Reg<u32> = Reg::new(0x0A000);
-/// Time Sync Interrupt Cause (`IGC_TSICR`).
-pub const TSICR: Reg<u32> = Reg::new(0x0B66C);
 
 // ---------------------------------------------------------------------------
 // NVM (the flash interface)
 // ---------------------------------------------------------------------------
-
-/// Shadow RAM read (`IGC_EERD`).
-pub const EERD: Reg<Eerd> = Reg::new(0x12014);
-/// Shadow RAM write (`IGC_EEWR`, `IGC_SRWR`).
-pub const EEWR: Reg<Eerd> = Reg::new(0x12018);
 
 // ---------------------------------------------------------------------------
 // PCIe PTM (timing measurement; the PTP side is a gap, the offsets are here
 // for the quirk and the model)
 // ---------------------------------------------------------------------------
 
-/// PTM Control (`IGC_PTM_CTRL`).
-pub const PTM_CTRL: Reg<u32> = Reg::new(0x12540);
-/// PTM Status (`IGC_PTM_STAT`).
-pub const PTM_STAT: Reg<u32> = Reg::new(0x12544);
-
 // ---------------------------------------------------------------------------
 // Queues
 // ---------------------------------------------------------------------------
-
-/// `0xC000 + 0x40 n + off` (Rx) / `0xE000 + 0x40 n + off` (Tx).
-#[inline]
-#[must_use]
-pub const fn queue_reg(base: usize, n: usize, off: usize) -> usize {
-    base + 0x40 * n + off
-}
-
-const RXQ: usize = 0x0C000;
-const TXQ: usize = 0x0E000;
 
 /// Rx Descriptor Base Low (`IGC_RDBAL(n)`).
 #[inline]
 #[must_use]
 pub const fn rdbal(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(RXQ, n, 0x00))
+    RDBAL.at(n, 0x40)
 }
 /// Rx Descriptor Base High (`IGC_RDBAH(n)`).
 #[inline]
 #[must_use]
 pub const fn rdbah(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(RXQ, n, 0x04))
+    RDBAH.at(n, 0x40)
 }
 /// Rx Descriptor Length (`IGC_RDLEN(n)`).
 #[inline]
 #[must_use]
 pub const fn rdlen(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(RXQ, n, 0x08))
+    RDLEN.at(n, 0x40)
 }
 /// Split and Replication Receive Control (`IGC_SRRCTL(n)`).
 #[inline]
 #[must_use]
 pub const fn srrctl(n: usize) -> Reg<Srrctl> {
-    Reg::new(queue_reg(RXQ, n, 0x0C))
+    SRRCTL.at(n, 0x40)
 }
 /// Rx Descriptor Head (`IGC_RDH(n)`).
 #[inline]
 #[must_use]
 pub const fn rdh(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(RXQ, n, 0x10))
+    RDH.at(n, 0x40)
 }
 /// Rx Descriptor Tail (`IGC_RDT(n)`).
 #[inline]
 #[must_use]
 pub const fn rdt(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(RXQ, n, 0x18))
+    RDT.at(n, 0x40)
 }
 /// Rx Descriptor Control (`IGC_RXDCTL(n)`).
 #[inline]
 #[must_use]
 pub const fn rxdctl(n: usize) -> Reg<Rxdctl> {
-    Reg::new(queue_reg(RXQ, n, 0x28))
+    RXDCTL.at(n, 0x40)
 }
 /// Rx Queue Drop Packet Count (`IGC_RQDPC(n)`), cleared by writing 0.
 #[inline]
 #[must_use]
 pub const fn rqdpc(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(RXQ, n, 0x30))
+    RQDPC.at(n, 0x40)
 }
 /// Tx Descriptor Base Low (`IGC_TDBAL(n)`).
 #[inline]
 #[must_use]
 pub const fn tdbal(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(TXQ, n, 0x00))
+    TDBAL.at(n, 0x40)
 }
 /// Tx Descriptor Base High (`IGC_TDBAH(n)`).
 #[inline]
 #[must_use]
 pub const fn tdbah(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(TXQ, n, 0x04))
+    TDBAH.at(n, 0x40)
 }
 /// Tx Descriptor Length (`IGC_TDLEN(n)`).
 #[inline]
 #[must_use]
 pub const fn tdlen(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(TXQ, n, 0x08))
+    TDLEN.at(n, 0x40)
 }
 /// Tx Descriptor Head (`IGC_TDH(n)`).
 #[inline]
 #[must_use]
 pub const fn tdh(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(TXQ, n, 0x10))
+    TDH.at(n, 0x40)
 }
 /// Tx Descriptor Tail (`IGC_TDT(n)`).
 #[inline]
 #[must_use]
 pub const fn tdt(n: usize) -> Reg<u32> {
-    Reg::new(queue_reg(TXQ, n, 0x18))
+    TDT.at(n, 0x40)
 }
 /// Tx Descriptor Control (`IGC_TXDCTL(n)`).
 #[inline]
 #[must_use]
 pub const fn txdctl(n: usize) -> Reg<Txdctl> {
-    Reg::new(queue_reg(TXQ, n, 0x28))
+    TXDCTL.at(n, 0x40)
 }
 
 // ---------------------------------------------------------------------------
@@ -361,138 +413,17 @@ pub const fn txdctl(n: usize) -> Reg<Txdctl> {
 
 /// Statistics register offsets (`IGC_CRCERRS` ... `IGC_LENERRS`). All
 /// are read-to-clear; the 64-bit octet counters clear on reading the high
-/// half.
+/// half. The counters every Intel MAC shares are `intel-eth`'s; the I225
+/// renames or adds the rest.
 pub mod stats {
-    /// CRC Error Count.
-    pub const CRCERRS: usize = 0x04000;
-    /// Alignment Error Count.
-    pub const ALGNERRC: usize = 0x04004;
-    /// Receive Error Count.
-    pub const RXERRC: usize = 0x0400C;
-    /// Missed Packet Count.
-    pub const MPC: usize = 0x04010;
-    /// Single Collision Count.
-    pub const SCC: usize = 0x04014;
-    /// Excessive Collision Count.
-    pub const ECOL: usize = 0x04018;
-    /// Multiple Collision Count.
-    pub const MCC: usize = 0x0401C;
-    /// Late Collision Count.
-    pub const LATECOL: usize = 0x04020;
-    /// Collision Count.
-    pub const COLC: usize = 0x04028;
+    pub use intel_eth::stats::*;
+
     /// Receive Error Count (`IGC_RERC`).
     pub const RERC: usize = 0x0402C;
-    /// Defer Count.
-    pub const DC: usize = 0x04030;
-    /// Tx with No CRS.
-    pub const TNCRS: usize = 0x04034;
     /// Host Transmit Discarded by MAC.
     pub const HTDPMC: usize = 0x0403C;
-    /// Receive Length Error Count.
-    pub const RLEC: usize = 0x04040;
-    /// XON Rx Count.
-    pub const XONRXC: usize = 0x04048;
-    /// XON Tx Count.
-    pub const XONTXC: usize = 0x0404C;
-    /// XOFF Rx Count.
-    pub const XOFFRXC: usize = 0x04050;
-    /// XOFF Tx Count.
-    pub const XOFFTXC: usize = 0x04054;
-    /// Flow Control Rx Unsupported Count.
-    pub const FCRUC: usize = 0x04058;
-    /// Packets Rx (64 bytes).
-    pub const PRC64: usize = 0x0405C;
-    /// Packets Rx (65-127 bytes).
-    pub const PRC127: usize = 0x04060;
-    /// Packets Rx (128-255 bytes).
-    pub const PRC255: usize = 0x04064;
-    /// Packets Rx (256-511 bytes).
-    pub const PRC511: usize = 0x04068;
-    /// Packets Rx (512-1023 bytes).
-    pub const PRC1023: usize = 0x0406C;
-    /// Packets Rx (1024-1522 bytes).
-    pub const PRC1522: usize = 0x04070;
-    /// Good Packets Rx Count.
-    pub const GPRC: usize = 0x04074;
-    /// Broadcast Packets Rx Count.
-    pub const BPRC: usize = 0x04078;
-    /// Multicast Packets Rx Count.
-    pub const MPRC: usize = 0x0407C;
-    /// Good Packets Tx Count.
-    pub const GPTC: usize = 0x04080;
-    /// Good Octets Rx Count Low.
-    pub const GORCL: usize = 0x04088;
-    /// Good Octets Rx Count High.
-    pub const GORCH: usize = 0x0408C;
-    /// Good Octets Tx Count Low.
-    pub const GOTCL: usize = 0x04090;
-    /// Good Octets Tx Count High.
-    pub const GOTCH: usize = 0x04094;
-    /// Rx No Buffers Count.
-    pub const RNBC: usize = 0x040A0;
-    /// Rx Undersize Count.
-    pub const RUC: usize = 0x040A4;
-    /// Rx Fragment Count.
-    pub const RFC: usize = 0x040A8;
-    /// Rx Oversize Count.
-    pub const ROC: usize = 0x040AC;
-    /// Rx Jabber Count.
-    pub const RJC: usize = 0x040B0;
-    /// Management Packets Rx Count.
-    pub const MGTPRC: usize = 0x040B4;
-    /// Management Packets Dropped Count.
-    pub const MGTPDC: usize = 0x040B8;
-    /// Management Packets Tx Count.
-    pub const MGTPTC: usize = 0x040BC;
-    /// Total Octets Rx Low.
-    pub const TORL: usize = 0x040C0;
-    /// Total Octets Rx High.
-    pub const TORH: usize = 0x040C4;
-    /// Total Octets Tx Low.
-    pub const TOTL: usize = 0x040C8;
-    /// Total Octets Tx High.
-    pub const TOTH: usize = 0x040CC;
-    /// Total Packets Rx.
-    pub const TPR: usize = 0x040D0;
-    /// Total Packets Tx.
-    pub const TPT: usize = 0x040D4;
-    /// Packets Tx (64 bytes).
-    pub const PTC64: usize = 0x040D8;
-    /// Packets Tx (65-127 bytes).
-    pub const PTC127: usize = 0x040DC;
-    /// Packets Tx (128-255 bytes).
-    pub const PTC255: usize = 0x040E0;
-    /// Packets Tx (256-511 bytes).
-    pub const PTC511: usize = 0x040E4;
-    /// Packets Tx (512-1023 bytes).
-    pub const PTC1023: usize = 0x040E8;
-    /// Packets Tx (1024-1522 bytes).
-    pub const PTC1522: usize = 0x040EC;
-    /// Multicast Packets Tx Count.
-    pub const MPTC: usize = 0x040F0;
-    /// Broadcast Packets Tx Count.
-    pub const BPTC: usize = 0x040F4;
-    /// TCP Segmentation Context Tx.
-    pub const TSCTC: usize = 0x040F8;
-    /// Interrupt Assertion Count.
-    pub const IAC: usize = 0x04100;
-    /// Rx Packets To Host.
-    pub const RPTHC: usize = 0x04104;
-    /// Host Good Packets Tx Count.
-    pub const HGPTC: usize = 0x04118;
     /// Rx Descriptor Minimum Threshold Count.
     pub const RXDMTC: usize = 0x04120;
-    /// Host Good Octets Received Count Low.
-    pub const HGORCL: usize = 0x04128;
-    /// Host Good Octets Received Count High.
-    pub const HGORCH: usize = 0x0412C;
-    /// Host Good Octets Transmit Count Low.
-    pub const HGOTCL: usize = 0x04130;
-    /// Host Good Octets Transmit Count High.
-    pub const HGOTCH: usize = 0x04134;
-    /// Length Errors Count.
-    pub const LENERRS: usize = 0x04138;
     /// EEE Tx LPI Count.
     pub const TLPIC: usize = 0x04148;
     /// EEE Rx LPI Count.
@@ -534,14 +465,6 @@ pub mod val {
     pub const FLOW_CONTROL_ADDRESS_HIGH: u32 = 0x0000_0100;
     /// `FLOW_CONTROL_TYPE`.
     pub const FLOW_CONTROL_TYPE: u32 = 0x8808;
-    /// `IGC_FCRTL_XONE`.
-    pub const FCRTL_XONE: u32 = 0x8000_0000;
-    /// `IGC_EITR_CNT_IGNR`.
-    pub const EITR_CNT_IGNR: u32 = 0x8000_0000;
-    /// `IGC_QVECTOR_MASK`.
-    pub const QVECTOR_MASK: u32 = 0x7FFC;
-    /// `IGC_ITR_VAL_MASK`: what a zero interval becomes.
-    pub const ITR_VAL_MASK: u32 = 0x04;
     /// `IGC_RXPBSIZE_EXP_BMC_DEFAULT`: 34 KiB express + 2 KiB BMC
     /// (I225/I226 SW User Manual §8.3.1).
     pub const RXPBSIZE_EXP_BMC_DEFAULT: u32 = 0x22 | (2 << 6);
@@ -551,16 +474,6 @@ pub mod val {
     pub const RXPBS_SIZE_MASK: u32 = 0x3F;
     /// `IGC_DTXMXPKTSZ_DEFAULT`: 9728-byte jumbo frames.
     pub const DTXMXPKTSZ_DEFAULT: u32 = 0x98;
-    /// `IGC_SWFW_EEP_SM`.
-    pub const SWFW_EEP_SM: u16 = 0x1;
-    /// `IGC_SWFW_PHY0_SM`.
-    pub const SWFW_PHY0_SM: u16 = 0x2;
-    /// `IGC_EERD_EEWR_MAX_COUNT`: words per semaphore hold.
-    pub const EERD_EEWR_MAX_COUNT: u16 = 512;
-    /// `NVM_CHECKSUM_REG`.
-    pub const NVM_CHECKSUM_REG: u16 = 0x3F;
-    /// `NVM_SUM`.
-    pub const NVM_SUM: u16 = 0xBABA;
     /// `IGC_LTRMINV_LSNP_REQ` / `IGC_LTRMAXV_LSNP_REQ`.
     pub const LTR_LSNP_REQ: u32 = 0x8000;
     /// `IGC_LTRMINV_SCALE_SHIFT` / `IGC_LTRMAXV_SCALE_SHIFT`.
@@ -684,21 +597,6 @@ bitfield! {
 }
 
 bitfield! {
-    /// Shadow RAM read/write (`IGC_NVM_RW_*`): start, done, word address,
-    /// data.
-    pub struct Eerd(u32) {
-        /// Start (`IGC_NVM_RW_REG_START`).
-        START: [0],
-        /// Done (`IGC_NVM_RW_REG_DONE`).
-        DONE: [1],
-        /// Word address (`IGC_NVM_RW_ADDR_SHIFT`).
-        ADDR: [2..16],
-        /// Data (`IGC_NVM_RW_REG_DATA`).
-        DATA: [16..32],
-    }
-}
-
-bitfield! {
     /// Extended Device Control (`IGC_CTRL_EXT_*`).
     pub struct CtrlExt(u32) {
         /// SDP2 direction.
@@ -708,31 +606,6 @@ bitfield! {
         /// Driver loaded (`IGC_CTRL_EXT_DRV_LOAD`).
         DRV_LOAD: [28],
     }
-}
-
-bitfield! {
-    /// MDI Control (`IGC_MDIC_*`).
-    pub struct Mdic(u32) {
-        /// Data.
-        DATA: [0..16],
-        /// PHY register.
-        REG: [16..21],
-        /// PHY address.
-        PHY: [21..26],
-        /// Op: 1 = write, 2 = read.
-        OP: [26..28],
-        /// Ready.
-        READY: [28],
-        /// Error.
-        ERROR: [30],
-    }
-}
-
-impl Mdic {
-    /// `IGC_MDIC_OP_WRITE >> 26`.
-    pub const OP_WRITE: u32 = 1;
-    /// `IGC_MDIC_OP_READ >> 26`.
-    pub const OP_READ: u32 = 2;
 }
 
 bitfield! {
@@ -910,35 +783,6 @@ bitfield! {
 }
 
 bitfield! {
-    /// Multiple Receive Control (`IGC_MRQC_*`).
-    pub struct Mrqc(u32) {
-        /// Mode (`IGC_MRQC_ENABLE_RSS_MQ` = 2).
-        ENABLE: [0..3],
-        /// Default queue (`IGC_MRQC_DEFAULT_QUEUE_MASK`).
-        DEFAULT_QUEUE: [3..6],
-        /// Hash TCP/IPv4.
-        RSS_FIELD_IPV4_TCP: [16],
-        /// Hash IPv4.
-        RSS_FIELD_IPV4: [17],
-        /// Hash TCP/IPv6 with extensions.
-        RSS_FIELD_IPV6_TCP_EX: [18],
-        /// Hash IPv6.
-        RSS_FIELD_IPV6: [20],
-        /// Hash TCP/IPv6.
-        RSS_FIELD_IPV6_TCP: [21],
-        /// Hash UDP/IPv4.
-        RSS_FIELD_IPV4_UDP: [22],
-        /// Hash UDP/IPv6.
-        RSS_FIELD_IPV6_UDP: [23],
-    }
-}
-
-impl Mrqc {
-    /// `IGC_MRQC_ENABLE_RSS_MQ`.
-    pub const ENABLE_RSS_MQ: u32 = 2;
-}
-
-bitfield! {
     /// Receive Address High (`IGC_RAH_*`).
     pub struct Rah(u32) {
         /// Address bytes 4..6.
@@ -965,16 +809,6 @@ bitfield! {
         RCV_TCO_EN: [17],
         /// Firmware blocks PHY resets (`IGC_MANC_BLK_PHY_RST_ON_IDE`).
         BLK_PHY_RST_ON_IDE: [18],
-    }
-}
-
-bitfield! {
-    /// Software semaphore (`IGC_SWSM_*`).
-    pub struct Swsm(u32) {
-        /// Driver semaphore (set by the read that finds it clear).
-        SMBI: [0],
-        /// Firmware semaphore (latches when software wins).
-        SWESMBI: [1],
     }
 }
 

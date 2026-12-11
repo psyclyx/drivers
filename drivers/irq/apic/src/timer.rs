@@ -16,7 +16,7 @@
 
 use core::time::Duration;
 
-use hw::{Fence, Hal, log};
+use hw::{Barrier, Diag, Fence, Sleep, lifecycle, log};
 
 use crate::ctrl::Config;
 use crate::error::{Invalid, Result, Unsupported};
@@ -40,6 +40,15 @@ pub enum TimerMode {
     Periodic,
     /// Fires at `MSR_IA32_TSC_DEADLINE`.
     TscDeadline,
+}
+
+hw::staged! {
+    TimerMode {
+        Off => Stopped,
+        OneShot => Running,
+        Periodic => Running,
+        TscDeadline => Running,
+    }
 }
 
 /// One CPU's local APIC timer. Owned by that CPU's clockevent code; it
@@ -111,7 +120,7 @@ impl<X: Transport, R: Msr> Timer<X, R> {
     /// ([`Fence::Full`]) orders the LVT write before a following
     /// `TSC_DEADLINE` write ("writing to the APIC LVTT and TSC_DEADLINE
     /// MSR isn't serialized").
-    fn setup_lvtt<H: Hal>(&mut self, hal: &H, clocks: u32, oneshot: bool, irqen: bool) {
+    fn setup_lvtt<H: Barrier + Diag>(&mut self, hal: &H, clocks: u32, oneshot: bool, irqen: bool) {
         let mode = if !oneshot {
             LVT_TIMER_PERIODIC
         } else if self.deadline {
@@ -129,11 +138,12 @@ impl<X: Transport, R: Msr> Timer<X, R> {
             lvtt = lvtt.with(Lvt::MASKED, 1);
         }
         self.regs.set(APIC_LVTT, lvtt);
-        self.mode = match mode {
+        let next = match mode {
             LVT_TIMER_PERIODIC => TimerMode::Periodic,
             LVT_TIMER_TSCDEADLINE => TimerMode::TscDeadline,
             _ => TimerMode::OneShot,
         };
+        lifecycle::enter(hal, &mut self.mode, next);
         if mode == LVT_TIMER_TSCDEADLINE {
             hal.fence(Fence::Full);
             return;
@@ -153,7 +163,11 @@ impl<X: Transport, R: Msr> Timer<X, R> {
     /// `Unsupported::TimerTooSlow` ("APIC frequency too slow"). Linux
     /// skips calibration with a TSC-deadline timer; this works in either
     /// mode.
-    pub async fn calibrate<H: Hal>(&mut self, hal: &H, window: Duration) -> Result<u64> {
+    pub async fn calibrate<H: Sleep + Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        window: Duration,
+    ) -> Result<u64> {
         let deadline = self.deadline;
         self.deadline = false;
         self.setup_lvtt(hal, u32::MAX, false, false);
@@ -163,21 +177,16 @@ impl<X: Transport, R: Msr> Timer<X, R> {
         hal.sleep(window).await;
         let c1 = self.regs.read32(APIC_TMCCT.offset);
         let t1 = hal.now();
-        self.shutdown();
+        self.shutdown(hal);
         let elapsed = t1.since(t0).as_nanos() as u64;
         let hz = bus_hz(c0.wrapping_sub(c1), Divide::By16, elapsed);
         log!(
             hal,
             Debug,
-            "apic: timer delta {} over {elapsed} ns: {hz} Hz input clock",
+            "timer delta {} over {elapsed} ns: {hz} Hz input clock",
             c0.wrapping_sub(c1)
         );
         if hz < MIN_TIMER_HZ {
-            log!(
-                hal,
-                Warn,
-                "apic: APIC frequency too slow, disabling apic timer"
-            );
             return Err(Unsupported::TimerTooSlow { hz }.into());
         }
         self.hz = Some(hz);
@@ -187,7 +196,7 @@ impl<X: Transport, R: Msr> Timer<X, R> {
     /// `lapic_timer_set_oneshot`: unmasked one-shot (or TSC-deadline)
     /// mode; nothing fires until [`set_next_event`](Self::set_next_event)
     /// / [`set_next_deadline`](Self::set_next_deadline).
-    pub fn set_state_oneshot<H: Hal>(&mut self, hal: &H) {
+    pub fn set_state_oneshot<H: Barrier + Diag>(&mut self, hal: &H) {
         self.setup_lvtt(hal, 0, true, true);
     }
 
@@ -196,7 +205,11 @@ impl<X: Transport, R: Msr> Timer<X, R> {
     /// ([`calibrate`](Self::calibrate) or `Config::timer_hz`); a period
     /// that rounds to no count is `Invalid::ZeroCount`. Returns the
     /// programmed `TMICT`.
-    pub fn set_state_periodic<H: Hal>(&mut self, hal: &H, period_ns: u64) -> Result<u32> {
+    pub fn set_state_periodic<H: Barrier + Diag>(
+        &mut self,
+        hal: &H,
+        period_ns: u64,
+    ) -> Result<u32> {
         let clocks = ns_to_counts(self.hz.unwrap_or(0), period_ns);
         if clocks / APIC_DIVISOR == 0 {
             return Err(Invalid::ZeroCount.into());
@@ -238,7 +251,7 @@ impl<X: Transport, R: Msr> Timer<X, R> {
     /// `lapic_timer_shutdown`: mask (keeping the vector), then "belt and
     /// suspenders": zero `TSC_DEADLINE` in deadline mode, `TMICT`
     /// otherwise (AMD erratum 411).
-    pub fn shutdown(&mut self) {
+    pub fn shutdown<H: Diag>(&mut self, hal: &H) {
         let v = self.regs.get(APIC_LVTT);
         let v = v
             .with(Lvt::MASKED, 1)
@@ -249,7 +262,7 @@ impl<X: Transport, R: Msr> Timer<X, R> {
         } else {
             self.regs.write32(APIC_TMICT.offset, 0);
         }
-        self.mode = TimerMode::Off;
+        lifecycle::enter(hal, &mut self.mode, TimerMode::Off);
     }
 
     /// `APIC_TMCCT`.
@@ -265,7 +278,7 @@ impl<X: Transport, R: Msr> Timer<X, R> {
     #[inline]
     pub fn is_pending(&self) -> bool {
         let (off, mask) = ir_position(self.vector);
-        self.regs.read32(crate::regs::APIC_IRR + off) & mask != 0
+        self.regs.read32(crate::regs::APIC_IRR.offset + off) & mask != 0
     }
 
     /// The register handle.

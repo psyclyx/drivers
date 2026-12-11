@@ -20,10 +20,10 @@ scenario `i2c_i801_spd_eeprom`).
 |-------------|-------|
 | The SMBus register block (`SMBHSTSTS` .. `SMBNTFDDAT`) and `SMBHSTCFG` with Linux's names and bits, the `I801_*` transaction types, `STATUS_FLAGS`/`STATUS_ERROR_FLAGS` | `regs.rs` |
 | `FEATURE_*` as `Features` (Linux bit numbers), all 70 rows of `i801_ids[]` with each chip's feature set and name, `disable_features` and the BLOCK_PROC rule (`apply_disable`), the SMI#/no-IRQ/Host-Notify rules (`apply_probe`) | `quirks.rs` |
-| `Config::for_pci`/`for_pci_config` (the table row, `adapter.retries` = 3, `Timeouts::LINUX`: `adapter.timeout` = 200 ms, 250 µs poll), `with_disabled`, `with_irq`; `SmbusBar::read_from` (unassigned `SMBBAR` → "upgrade BIOS"; BAR 0 MMIO preferred when present) | `ctrl.rs` |
-| `Controller::new` (all-ones test on `SMBHSTCNT`, writes nothing), `init_pci` (`i801_setup_hstcfg`: `HST_EN`, SMBus timing; SMI# drops the IRQ feature; `SPD_WD` noted; `SMBAUXCTL` CRC/E32B cleared; `SMBHSTCNT`/`SMBSLVCMD` saved), `restore` (`i801_disable_host_notify` + `i801_restore_regs`), `enable_host_notify`/`disable_host_notify`, `poll_host_notify` (`i801_host_notify_isr`), `func` (`i801_func`) | `ctrl.rs` |
+| `Config::for_pci(PciKey)` (the table row via `quirks_for`, `adapter.retries` = 3, `Timeouts::LINUX`: `transaction: Bound` of `adapter.timeout` = 200 ms polled every 250 µs), `with_disabled`, `with_irq`; `SmbusBar::read_from` (unassigned `SMBBAR` → "upgrade BIOS"; BAR 0 MMIO preferred when present) | `ctrl.rs` |
+| `Controller::new` (all-ones test on `SMBHSTCNT`, writes nothing), `init_pci` (sync, only logs; `i801_setup_hstcfg`: `HST_EN`, SMBus timing; SMI# recorded in `Saved`, and `features()` then drops the IRQ feature: the attach-time feature set is never mutated; `SPD_WD` noted; `SMBAUXCTL` CRC/E32B cleared; `SMBHSTCNT`/`SMBSLVCMD` saved), `restore` (`i801_disable_host_notify` + `i801_restore_regs`), `enable_host_notify`/`disable_host_notify`, `irq_handle()` → `IrqHandle::take_irq` (and `Controller::take_irq`; `i801_host_notify_isr`: register-only, no `hal`), `func` (`i801_func`) | `ctrl.rs` |
 | `i801_access`: `check_pre` (busy → `Busy`, stale flags and CRCE cleared), hardware PEC on/off around the transaction, `i801_simple_transaction` (quick, byte, byte data, word data, process call), `i801_block_transaction_by_block` (32-byte buffer, block and block process call), `i801_block_transaction_byte_by_byte` polled (`BYTE_DONE` handshakes, `LAST_BYTE`, the `SMBUS_LEN_SENTINEL` length discovery and its drain-on-bad-length recovery), `i801_i2c_block_transaction` (command in `SMBHSTDAT1` for reads, R/W# per `SPD_WD`, `SMBHSTCFG_I2C_EN` around writes), `check_post` (the kill sequence on timeout; `BUS_ERR` > `DEV_ERR` (PEC or no response) > `FAILED`), the final `INUSE_STS | STATUS_FLAGS` release; `__i2c_smbus_xfer`'s retry on lost arbitration | `xfer.rs` |
-| `Error` with `Timeout { waiting_for: Wait, .. }`, `ControllerGone`, `Busy`, `NoResponse`, `Pec`, `ArbitrationLost`, `Failed`, `BadBlockLength`, `Invalid(Invalid)`, `Unsupported(Unsupported)`; `i2c::BusError` maps each to Linux's errno class | `error.rs` |
+| `hw::errors!` vocabulary: `Wait` (`Transaction`, `ByteDone`, `Drain`, `Kill`), `Invalid`, `Unsupported`, and `Fault` (`Busy`, `NoResponse`, `Pec`, `ArbitrationLost`, `Killed`, `BadBlockLength`); `Error = hw::Error<Vocab>` (`Timeout`, `Gone`, `Invalid`, `Unsupported`, `Device(Fault)`), an `i2c::BusError` through `i2c::FaultKind`. No errno. | `error.rs` |
 
 ### Linux files covered
 
@@ -43,8 +43,8 @@ scenario `i2c_i801_spd_eeprom`).
 Deviations from Linux, each deliberate:
 
 * Transactions are always polled (Linux's path without `FEATURE_IRQ`); an
-  interrupt line is used only for Host Notify (`poll_host_notify` from the
-  ISR). `FEATURE_IRQ` is still tracked so the Host Notify rule holds.
+  interrupt line is used only for Host Notify (`IrqHandle::take_irq` from
+  the ISR). `FEATURE_IRQ` is still tracked so the Host Notify rule holds.
 * The controller owns its `PciConfig` handle: the i801 writes `SMBHSTCFG`
   around every I2C block write, not only at probe.
 * Arguments are checked before the hardware is touched: an unsupported I2C
@@ -52,7 +52,7 @@ Deviations from Linux, each deliberate:
   length is refused without the kill sequence Linux runs on it (Linux
   reaches `i801_check_post` with a negative status and reports
   `-ETIMEDOUT`). A target's illegal block count still runs the kill
-  sequence but is reported as `BadBlockLength`, not as a timeout.
+  sequence but is reported as `Fault::BadBlockLength`, not as a timeout.
 * The bad-block-length drain (`while (HOST_BUSY) BYTE_DONE`) is bounded by
   `Timeouts::transaction`.
 * `wait_byte_done` also ends on `INTR` with the host idle. QEMU's
@@ -63,6 +63,13 @@ Deviations from Linux, each deliberate:
   (`ModelConfig::qemu_last_byte`).
 * `SmbusBar::read_from` refuses an I/O BAR above the 16-bit port space
   instead of truncating it (found by Kani).
+* `SMBHSTSTS_FAILED` is `Fault::Killed`: the host only sets it when told to
+  stop (`SMBHSTCNT_KILL`), so on a transaction this driver did not kill it
+  means another agent (firmware) did. Linux returns `-EIO` ("Transaction
+  failed").
+* A timed-out wait reports itself (`Event::Waited` with its label and
+  bound) and the error carries the last `SMBHSTSTS` (`Timeout::last`);
+  the driver no longer logs its own timeouts.
 * The "No response" debug line is not logged (a bus scan would log it per
   empty address); the error carries it.
 
@@ -70,13 +77,13 @@ Deviations from Linux, each deliberate:
 
 ```text
 src/lib.rs     crate docs: layers, ownership, concurrency, waiting, Lifecycle, kernel wiring
-src/regs.rs    register block, SMBHSTCFG, bitfields, I801_* types, hstadd()
-src/quirks.rs  Features, FEATURES_ICH4/5, I801_IDS (70 rows), board_for, pci_quirks, apply_disable, apply_probe
-src/ctrl.rs    Timeouts, Config, SmbusBar, Saved, HostNotify, Controller (new, init_pci, host notify, restore)
+src/regs.rs    the `hw::regs!` map I801 (register block), SMBHSTCFG, bitfields, I801_* types, hstadd()
+src/quirks.rs  Features, FEATURES_ICH4/5, I801_IDS (70 rows), board_for, quirks_for (PciKey), apply_disable, apply_probe
+src/ctrl.rs    Timeouts, Config, SmbusBar, Saved, HostNotify, Irq, IrqHandle, Controller (new, init_pci, host notify, restore)
 src/xfer.rs    plan(), classify() (pure); the polled transaction engine; impl Adapter + Smbus
-src/error.rs   Error, Wait, Invalid, Unsupported
+src/error.rs   the errors! table: Wait, Invalid, Unsupported, Fault; FaultKind
 src/proofs.rs  Kani harnesses (cfg(kani))
-tests/         smbus.rs faults.rs prop.rs against pure-i2c-i801-model through pure-sim
+tests/         smbus.rs faults.rs prop.rs send.rs against pure-i2c-i801-model through pure-sim
 benches/       criterion: plan/classify, a whole transaction over ArrayMmio + NopHal, transactions over the model
 ```
 
@@ -85,7 +92,8 @@ Controller<M: Mmio, C: PciConfig>   one per SMBus function; owns the register bl
   │                                 the config-space handle, the Config and what probe saved
   ├─ new / init_pci / restore       attach, take the host from firmware, give it back
   ├─ smbus_xfer / access            async, &mut self; one transaction at a time (i2c::Smbus)
-  ├─ enable_host_notify / poll_host_notify   sync, never waits (ISR or poll loop)
+  ├─ enable_host_notify / irq_handle  sync
+IrqHandle<M>                        Clone, register-only: take_irq() in the interrupt context
   └─ config() / features() / func() / saved() / spd_write_disabled()
 xfer::plan / xfer::classify         pure; usable alone
 ```
@@ -110,9 +118,9 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | control path and transaction engine | T2 | 16 scenario tests: attach writes nothing, `init_pci` (HST_EN, I2C_EN cleared, AUXCTL cleared, restore), quick scan finds exactly the targets, Linux's register order for Read Byte Data (`HSTADD`, `HSTCMD`, `HSTCNT=0x48`, final `HSTSTS=0xde`), word/byte/process call, block write+read through the buffer (32 `BLKDAT` writes, E32B on/off), byte-by-byte block read (sentinel, `LAST_BYTE`, one `BYTE_DONE` per byte), I2C block read for 1/2/5/32 bytes (command in `DAT1`, `LAST_BYTE` up front only for 1), I2C block write (`I2C_EN` around it, restored), block process call, hardware PEC on writes and reads, raw `Xfer`/`Data`, Host Notify (latched, acknowledged, irq line, restored), no IRQ → no Host Notify, `SPD_WD` (R/W# set on I2C block read, writes refused), 256 bytes written and read back, QEMU's last-byte semantics; 12 fault tests: vanish before/after attach, NAK, hang → kill → recovery, hang through kill, byte-by-byte hang, lost arbitration retried 3 times then reported, busy host refused after one read, illegal block count (0, 33, 255) through the buffer and (0, 40) byte by byte with the drain, corrupted PEC, unsupported features refused before any access; proptest `eeprom_traffic_matches_reference` (random mixes of 8 transaction types against a reference array, with and without the block buffer) |
 | whole stack | T2+ | `wasmtime` demo; QEMU q35 ICH9 SMBus (`i2c_i801_spd_eeprom`: quick scan finds 0x50..0x57, SPD header, byte/word/I2C block/SMBus block round trips, restore) |
 
-* Tests: 37 (4 unit, 16 scenario, 12 fault, 5 property) plus 2 in the model.
+* Tests: 38 (4 unit, 16 scenario, 12 fault, 5 property, 1 `Send` check) plus 2 in the model.
 * Kani: `scripts/kani.sh -p pure-i2c-i801` → 5 harnesses, 5 verified, 0 failures (about 10 s).
-* Miri: all 37 tests pass under `MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=4 miri test -p pure-i2c-i801` (and the 15 of `pure-i2c`).
+* Miri (before cohesion pass 4, not re-run): all 37 tests passed under `MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=4 miri test -p pure-i2c-i801` (and the 15 of `pure-i2c`).
 * T4 (register-trace equivalence with Linux) is not claimed: the scenarios
   assert Linux's ordering, but no Linux trace was captured to diff against.
 
@@ -126,28 +134,34 @@ one core:
 | `plan_block_read` | 7.5 ns | deciding how to run an SMBus block read |
 | `classify_status` | 5.6 ns | the status → error ladder |
 | `read_byte_data_arraymmio` | 19 ns | a whole Read Byte Data through `Client` and `smbus_xfer` against `ArrayMmio` + `NopHal` (status preset to done): check_pre, AUXCTL, address, command, START, one poll, DAT0, release |
-| `poll_host_notify_idle` | 1.5 ns | the Host Notify poll when nothing arrived (one load, one test) |
+| `take_irq_idle` | 1.5 ns | `IrqHandle::take_irq` when nothing arrived (one load, one test; measured as `poll_host_notify_idle` before pass 4) |
 | `read_byte_data_sim` | 0.16 µs | the same against the controller model in pure-sim (upper bound on the driver's share) |
 | `read_i2c_block_32_sim` | 2.3 µs | a 32-byte I2C block read, byte by byte, against the model |
 
 Real transactions are bounded by the bus: at 100 kHz a Read Byte Data is
 about 0.4 ms on the wire and Linux polls every 250 µs.
 
+Control futures (`tests/send.rs`, debug build; `Send` when `M` and `C` are
+`Send + Sync`): `smbus_xfer` 560 bytes, `Client::read_byte_data` 672
+bytes. An embedder that pins them in statics sizes the slot from these.
+
 ## Integrating
 
 Implement `hw::Mmio` over the register block (`PortWindow` at the port
 `SmbusBar::read_from` returns, after setting `PCI_COMMAND_IO`; or a memory
 window for `SmbusBar::Mem`), `hw::PciConfig` bound to the function,
-and `hw::Hal`. Then:
+and `Sleep + Diag` (no `Barrier`: no DMA). Then:
 
-1. `Config::for_pci_config(&pci)` (`None`: not an i801), optionally
+1. `Config::for_pci(PciKey::read_from(&pci))` (`None`: not an i801), optionally
    `.with_disabled(Features::..)` (`disable_features`) and
    `.with_irq(has_irq_line)`.
 2. `Controller::new(regs, pci, cfg)?`, then `init_pci(hal)?`.
 3. Clients: `i2c::Client::new(addr).read_byte_data(&mut ctrl, hal, cmd).await`
    and friends, or `ctrl.smbus_xfer(hal, &xfer, &mut data).await`.
-4. With an interrupt line: `enable_host_notify()`, and in the ISR
-   `while let Some(n) = ctrl.poll_host_notify() { .. }`.
+4. With an interrupt line: `enable_host_notify()`, `let irq =
+   ctrl.irq_handle()` (`M: Clone`), and in the ISR
+   `if let Some(n) = irq.take_irq().host_notify { .. }`; the handle never
+   needs the controller a transaction may be holding.
 5. On remove/shutdown: `restore()`.
 
 ACPI may own the controller (`i801_acpi_io_handler`); arbitrating that is

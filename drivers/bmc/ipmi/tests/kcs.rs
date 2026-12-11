@@ -7,9 +7,9 @@ mod common;
 use common::*;
 use ipmi::regs::{KCS_READ_BYTE, KCS_WRITE_END, KCS_WRITE_START, RegLayout};
 use ipmi::wire::{AdditionalSupport, CompletionCode, DeviceId, Request, cmd, netfn};
-use ipmi::{Config, Error, Interface, Invalid, KcsState, SmResult, StartError, SystemInterface};
+use ipmi::{Config, Error, Interface, Invalid, KcsState, SmResult, SystemInterface};
 use ipmi_model::{KcsModel, ModelConfig};
-use sim::{BusAddr, Sim};
+use sim::{DMA_BASE, Sim};
 
 #[test]
 fn detect_reads_qemu_device_id() {
@@ -75,10 +75,10 @@ fn commands_and_completion_codes() {
     let r = sim.run(kcs.command(&sim, &Request::new(netfn::APP_REQUEST, 0x99), &mut buf));
     assert_eq!(
         r,
-        Err(Error::Completion {
+        Err(Error::Device(ipmi::Fault::Completion {
             cmd: 0x99,
             code: CompletionCode::INVALID_COMMAND
-        })
+        }))
     );
     // `transaction` hands back the non-zero code without failing.
     let rsp = sim
@@ -130,7 +130,10 @@ fn long_request_reaches_the_bmc_intact() {
         &Request::new(netfn::STORAGE_REQUEST, cmd::ADD_SEL_ENTRY).with_data(&data),
         &mut buf,
     ));
-    assert!(matches!(r, Err(Error::Completion { .. })));
+    assert!(matches!(
+        r,
+        Err(Error::Device(ipmi::Fault::Completion { .. }))
+    ));
     sim.with_device(|m, _| {
         let (nf, _, c, d) = m.bmc.log.last().unwrap().clone();
         assert_eq!((nf, c), (netfn::STORAGE_REQUEST, cmd::ADD_SEL_ENTRY));
@@ -167,7 +170,7 @@ fn wide_and_shifted_registers() {
                 layout,
                 ..ModelConfig::default()
             },
-            &Config::isa_kcs().with_layout(layout),
+            Config::isa_kcs().with_layout(layout),
         );
         assert_eq!(
             bring_up(&sim, &mut kcs),
@@ -185,7 +188,7 @@ fn invalid_layout_and_buffers_are_rejected() {
         regsize: 2,
         regshift: 12,
     };
-    let sim = Sim::new(KcsModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
+    let sim = Sim::new(KcsModel::new(ModelConfig::default()), DMA_BASE);
     let r = Interface::kcs(sim.mmio(), Config::isa_kcs().with_layout(bad));
     assert!(matches!(r, Err(Error::Invalid(Invalid::RegLayout(l))) if l == bad));
 
@@ -198,12 +201,16 @@ fn invalid_layout_and_buffers_are_rejected() {
     let mut buf = [0u8; 8];
     assert_eq!(
         sim.run(kcs.exec(&sim, &[0x18], &mut buf)),
-        Err(Error::Refused(StartError::TooShort))
+        Err(Error::Invalid(ipmi::Invalid::Refused(
+            ipmi::StartError::TooShort
+        )))
     );
     let long = [0u8; 273];
     assert_eq!(
         sim.run(kcs.exec(&sim, &long, &mut buf)),
-        Err(Error::Refused(StartError::TooLong))
+        Err(Error::Invalid(ipmi::Invalid::Refused(
+            ipmi::StartError::TooLong
+        )))
     );
     // Nothing reached the device.
     assert!(
@@ -230,9 +237,9 @@ fn attention_is_reported_when_idle() {
         attention: true,
         ..ModelConfig::default()
     });
-    assert_eq!(kcs.step(0), SmResult::Attn);
+    assert_eq!(kcs.step(sim.now()), SmResult::Attn);
     sim.with_device(|m, _| m.set_attention(false));
-    assert_eq!(kcs.step(0), SmResult::Idle);
+    assert_eq!(kcs.step(sim.now()), SmResult::Idle);
     // Attention does not get in the way of a transaction.
     sim.with_device(|m, _| m.set_attention(true));
     assert_eq!(bring_up(&sim, &mut kcs), ModelConfig::QEMU_DEVICE_ID);
@@ -243,21 +250,26 @@ fn attention_is_reported_when_idle() {
 #[test]
 fn callers_own_loop() {
     let (sim, mut kcs) = world(ModelConfig::default());
-    kcs.sm_mut().start_transaction(&[0x18, 0x01]).unwrap();
+    kcs.sm_mut().start(&[0x18, 0x01]).unwrap();
     let mut steps = 0;
     loop {
         sim.tick();
-        match kcs.step(50) {
+        match kcs.step(sim.now()) {
             SmResult::TransactionComplete => break,
-            SmResult::CallWithoutDelay => {}
-            SmResult::CallWithDelay | SmResult::CallWithTickDelay => sim.advance(us(50)),
+            r @ (SmResult::CallWithoutDelay
+            | SmResult::CallWithDelay
+            | SmResult::CallWithTickDelay) => {
+                if let Some(d) = kcs.config().timeouts.delay(r) {
+                    sim.advance(d);
+                }
+            }
             r => panic!("{r:?}"),
         }
         steps += 1;
         assert!(steps < 10_000);
     }
     let mut out = [0u8; 32];
-    let n = kcs.sm_mut().get_result(&mut out);
+    let n = kcs.sm_mut().take_result(&mut out);
     assert_eq!(n, 3 + 11);
     assert_eq!(out[..3], [0x1c, 0x01, 0x00]);
     assert_eq!(kcs.sm().state(), KcsState::Idle);
@@ -268,12 +280,10 @@ fn callers_own_loop() {
 #[test]
 fn reset_mid_transaction_then_continue() {
     let (sim, mut kcs) = world(ModelConfig::default());
-    kcs.sm_mut()
-        .start_transaction(&[0x18, 0x04, 1, 2, 3])
-        .unwrap();
+    kcs.sm_mut().start(&[0x18, 0x04, 1, 2, 3]).unwrap();
     for _ in 0..3 {
         sim.tick();
-        kcs.step(0);
+        kcs.step(sim.now());
         sim.advance(us(100));
     }
     assert!(!kcs.sm().is_idle());

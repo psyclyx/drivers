@@ -6,7 +6,8 @@
 
 use core::time::Duration;
 
-use hw::{DmaBuffer, DmaBytes, Segment};
+use hw::time::ms;
+use hw::{DmaBuffer, Segment};
 use sim::{Sim, SimDma};
 use usb::Completion;
 use usb::config::Configuration;
@@ -16,7 +17,9 @@ use usb::hub::Hub;
 use usb::wire::ch9::Speed;
 use usb_model::ncm::{EP_IN, EP_NOTIFY, NcmFunction, NcmModelConfig};
 use usb_model::{ModelConfig, ModelHost, UsbModel, VirtualDevice};
-use usb_ncm::{After, Binding, Config, LinkEvent, LinkState, Ncm, Push, RxParser, TxAggregator};
+use usb_ncm::{
+    After, Binding, Config, LinkEvent, LinkState, Ncm, Push, RxParser, Timeouts, TxAggregator,
+};
 
 pub type S = Sim<UsbModel>;
 pub type D = SimDma<UsbModel>;
@@ -32,17 +35,18 @@ pub struct World {
 }
 
 pub fn world() -> World {
-    world_with(ModelConfig::default())
+    world_with(ModelConfig::default(), usb::Config::LINUX)
 }
 
-pub fn world_with(mc: ModelConfig) -> World {
+#[allow(clippy::large_types_passed_by_value)] // the workspace convention: `world_with` takes its configs by value
+pub fn world_with(mc: ModelConfig, usb: usb::Config) -> World {
     let (sim, host) = ModelHost::world(mc);
     let scratch = sim.alloc(4096, 64);
     let root = Hub::root(&host);
     World {
         sim,
         host,
-        usb: usb::Config::LINUX,
+        usb,
         scratch,
         root,
         devices: Vec::new(),
@@ -130,7 +134,20 @@ impl World {
 /// Config for the model's function, keyed as Linux's table is.
 pub fn config_for(dev: &Device, config: &Cfg) -> Config {
     let intf = config.interface(0, 0).unwrap().desc;
-    Config::for_usb(dev.descriptor.vendor_id, dev.descriptor.product_id, &intf).unwrap()
+    Config {
+        timeouts: fast(),
+        ..Config::for_usb(dev.descriptor.vendor_id, dev.descriptor.product_id, &intf).unwrap()
+    }
+}
+
+/// Linux's bounds shortened for virtual time (the model answers at once).
+pub fn fast() -> Timeouts {
+    Timeouts {
+        ctrl_get: ms(100),
+        ctrl_set: ms(100),
+        cancel: ms(100),
+        ..Timeouts::LINUX
+    }
 }
 
 /// A bound NCM function and buffers for every pipe.
@@ -176,7 +193,7 @@ pub fn try_net(
     tweak(&mut cfg);
     let mut alts = [0u8; 32];
     let sim = w.sim.clone();
-    let r = Binding::probe(&cfg, &config, &DmaBytes(&w.scratch)).and_then(|b| {
+    let r = Binding::detect(&cfg, &config).and_then(|b| {
         sim.run(Ncm::bind(
             &mut w.host,
             &sim,
@@ -245,13 +262,12 @@ impl Net {
             .transmit(&mut self.w.host, &sim, &self.dev, &ntb, i as u32)
             .unwrap();
         let out = self.ncm.bulk_out.address;
-        for _ in 0..=usize::from(ntb.zlp) {
-            let c = self
-                .w
-                .wait_completion(&self.dev.clone(), out, LIMIT)
-                .unwrap();
-            assert_eq!(c.status, Ok(()));
-        }
+        // One completion, with or without URB_ZERO_PACKET.
+        let c = self
+            .w
+            .wait_completion(&self.dev.clone(), out, LIMIT)
+            .unwrap();
+        assert_eq!(c.status, Ok(()));
         Some(ntb)
     }
 

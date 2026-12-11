@@ -9,7 +9,22 @@ use std::time::Duration;
 
 use hw::Instant;
 use sim::Width;
-use tpm::regs::{Access, IntfCaps, Sts8};
+use tpm::regs::{self, Access, IntfCaps, Sts8};
+
+/// Locality-0 offsets, from the driver's `regs::TIS` map.
+mod off {
+    use super::regs;
+    pub(super) const ACCESS: usize = regs::TPM_ACCESS.offset;
+    pub(super) const INT_ENABLE: usize = regs::TPM_INT_ENABLE.offset;
+    pub(super) const INT_VECTOR: usize = regs::TPM_INT_VECTOR.offset;
+    pub(super) const INT_STATUS: usize = regs::TPM_INT_STATUS.offset;
+    pub(super) const INTF_CAPS: usize = regs::TPM_INTF_CAPS.offset;
+    pub(super) const STS: usize = regs::TPM_STS.offset;
+    pub(super) const DATA_FIFO: usize = regs::TPM_DATA_FIFO.offset;
+    pub(super) const INTF_ID: usize = regs::TPM_INTF_ID.offset;
+    pub(super) const DID_VID: usize = regs::TPM_DID_VID.offset;
+    pub(super) const RID: usize = regs::TPM_RID.offset;
+}
 
 use crate::responder::Responder;
 use crate::{Fault, Faults};
@@ -280,13 +295,13 @@ impl TisModel {
             return width.mask();
         }
         let dword: u32 = match reg & !3 {
-            0x000 => u32::from(self.access(l, faults)),
-            0x008 => self.int_enable[l],
-            0x00c => u32::from(self.int_vector[l]),
-            0x010 => self.int_status[l],
-            0x014 => self.cfg.intf_caps,
-            0x018 => self.sts(l, faults),
-            0x024 => {
+            off::ACCESS => u32::from(self.access(l, faults)),
+            off::INT_ENABLE => self.int_enable[l],
+            off::INT_VECTOR => u32::from(self.int_vector[l]),
+            off::INT_STATUS => self.int_status[l],
+            off::INTF_CAPS => self.cfg.intf_caps,
+            off::STS => self.sts(l, faults),
+            off::DATA_FIFO => {
                 // The FIFO: one byte per byte read, regardless of width.
                 let mut v: u64 = 0;
                 if self.state == State::Completion && self.active == Some(l as u8) {
@@ -297,9 +312,9 @@ impl TisModel {
                 }
                 return v;
             }
-            0x030 => self.cfg.intf_id,
-            0xf00 => self.cfg.did_vid,
-            0xf04 => u32::from(self.cfg.rid),
+            off::INTF_ID => self.cfg.intf_id,
+            off::DID_VID => self.cfg.did_vid,
+            off::RID => u32::from(self.cfg.rid),
             _ => 0, // 0x034 (TPM_INTF_ID high), reserved
         };
         (u64::from(dword) >> ((offset & 3) * 8)) & width.mask()
@@ -314,12 +329,12 @@ impl TisModel {
         }
         let byte = (value & 0xff) as u8;
         match reg {
-            0x000 => self.write_access(l, byte),
-            0x008 => self.int_enable[l] = value as u32,
-            0x00c => self.int_vector[l] = byte,
-            0x010 => self.int_status[l] &= !(value as u32),
-            0x018 if self.active == Some(l as u8) => self.write_sts(byte, faults),
-            0x024 if self.active == Some(l as u8) => {
+            off::ACCESS => self.write_access(l, byte),
+            off::INT_ENABLE => self.int_enable[l] = value as u32,
+            off::INT_VECTOR => self.int_vector[l] = byte,
+            off::INT_STATUS => self.int_status[l] &= !(value as u32),
+            off::STS if self.active == Some(l as u8) => self.write_sts(byte, faults),
+            off::DATA_FIFO if self.active == Some(l as u8) => {
                 for i in 0..width.bytes() {
                     self.write_fifo(((value >> (8 * i)) & 0xff) as u8, faults);
                 }

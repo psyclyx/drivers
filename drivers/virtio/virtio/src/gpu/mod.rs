@@ -7,7 +7,7 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`wire`] | `virtio_gpu_ctrl_hdr`, the 2D command bodies, `virtio_gpu_update_cursor`, responses, config offsets |
-//! | here | [`GpuDevice`] (probe, events), [`Fences`], the command channel ([`CmdBuf`], [`submit`], [`exec`]), the cursor queue |
+//! | here | [`GpuDevice`] (identify, events), [`Fences`], the command channel ([`CmdBuf`], [`submit`], [`exec`]), the cursor queue, [`FORMATS`] (`fb::Format` ↔ `VIRTIO_GPU_FORMAT_*`), [`damage`], [`CmdBuf::edid_block`] |
 //!
 //! A control command is `[ctrl_hdr + body][data]` out-segments and one
 //! `[response]` in-segment (`virtio_gpu_queue_fenced_ctrl_buffer()`:
@@ -18,18 +18,19 @@
 
 pub mod wire;
 
-use hw::wait::wait_for;
-use hw::{DmaBuffer, Hal, Segment, flags};
+use fb::edid::EdidError;
+use fb::{Edid, Format, Geometry};
+use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, flags};
 
 use crate::ctrl::{Controller, Timeouts};
-use crate::error::{Error, Invalid, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Wait};
 use crate::features::Features;
 use crate::gpu::wire::{
     CTRL_HDR_LEN, Command, CtrlHdr, DisplayInfo, EVENT_DISPLAY, FLAG_FENCE, MAX_SCANOUTS,
     MEM_ENTRY_LEN, MemEntry, RESP_EDID_LEN, UPDATE_CURSOR_LEN, UpdateCursor, config,
 };
 use crate::pci::{Kind, Transport};
-use crate::ring::{AddError, Slot, Virtqueue};
+use crate::ring::{AddError, Slot, Virtqueue, exec_on};
 
 flags! {
     /// `VIRTIO_GPU_F_*` as a set.
@@ -88,6 +89,72 @@ pub const CURSOR_QUEUE: u16 = 1;
 /// Virtqueues a virtio-gpu has (`virtio_gpu_find_vqs()`).
 pub const NUM_QUEUES: u16 = 2;
 
+/// `virtio_gpu_translate_format()`'s table, both ways: the
+/// `VIRTIO_GPU_FORMAT_*` whose memory layout is the DRM format's on a
+/// little-endian host. Linux's plane offers the first four
+/// (`virtio_gpu_formats[]`); the other four are the same byte orders the
+/// spec names, for a device that offers them.
+pub const FORMATS: [(Format, u32); 8] = [
+    (Format::Xrgb8888, wire::FORMAT_B8G8R8X8_UNORM),
+    (Format::Argb8888, wire::FORMAT_B8G8R8A8_UNORM),
+    (Format::Bgrx8888, wire::FORMAT_X8R8G8B8_UNORM),
+    (Format::Bgra8888, wire::FORMAT_A8R8G8B8_UNORM),
+    (Format::Xbgr8888, wire::FORMAT_R8G8B8X8_UNORM),
+    (Format::Abgr8888, wire::FORMAT_R8G8B8A8_UNORM),
+    (Format::Rgbx8888, wire::FORMAT_X8B8G8R8_UNORM),
+    (Format::Rgba8888, wire::FORMAT_A8B8G8R8_UNORM),
+];
+
+/// `virtio_gpu_translate_format()`: the `VIRTIO_GPU_FORMAT_*` for
+/// `format` (`RESOURCE_CREATE_2D`), or `None` if virtio-gpu has none.
+#[must_use]
+pub const fn virtio_format(format: Format) -> Option<u32> {
+    let mut i = 0;
+    while i < FORMATS.len() {
+        if FORMATS[i].0 as u8 == format as u8 {
+            return Some(FORMATS[i].1);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The DRM format a `VIRTIO_GPU_FORMAT_*` stores, or `None` for a value
+/// outside the table.
+#[must_use]
+pub const fn fb_format(virtio: u32) -> Option<Format> {
+    let mut i = 0;
+    while i < FORMATS.len() {
+        if FORMATS[i].1 == virtio {
+            return Some(FORMATS[i].0);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `virtio_gpu_primary_plane_update()` for a dumb framebuffer: merge the
+/// damage `clips` within the scanout (`drm_atomic_helper_damage_merged()`)
+/// and return the `TRANSFER_TO_HOST_2D` of that rectangle from a backing
+/// laid out as `geom` (`virtio_gpu_update_dumb_bo()`: offset `y * pitch +
+/// x * cpp`) followed by its `RESOURCE_FLUSH`; `None` when nothing visible
+/// is damaged.
+#[must_use]
+pub fn damage(geom: &Geometry, clips: &[fb::Rect], resource_id: u32) -> Option<[Command; 2]> {
+    let d = fb::rect::merge_damage(clips, &geom.bounds())?;
+    // merge_damage clips to the bounds, so the corner is non-negative.
+    let (x, y) = (d.x1.unsigned_abs(), d.y1.unsigned_abs());
+    let r = wire::Rect::new(x, y, d.width(), d.height());
+    Some([
+        Command::TransferToHost2d {
+            r,
+            offset: geom.offset(x, y) as u64,
+            resource_id,
+        },
+        Command::ResourceFlush { r, resource_id },
+    ])
+}
+
 /// The pure state of a virtio-gpu after `virtio_gpu_init()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuDevice {
@@ -101,7 +168,7 @@ impl GpuDevice {
     /// `virtio_gpu_init()`'s configuration reads: `num_scanouts` clamped to
     /// `VIRTIO_GPU_MAX_SCANOUTS`, `num_capsets`, `blob_alignment` when
     /// offered. `ctrl` has passed `features_ok`.
-    pub fn probe<X: Transport>(ctrl: &Controller<X>) -> Result<Self, Error> {
+    pub fn identify<X: Transport>(ctrl: &Controller<X>) -> Result<Self> {
         let f = GpuFeatures::from(ctrl.features());
         let (num_scanouts, num_capsets) = ctrl.read_config(|x| {
             (
@@ -157,7 +224,7 @@ impl GpuDevice {
     /// `virtio_gpu_config_changed_work_func()`: read `events_read`, clear
     /// what was read, and say whether `VIRTIO_GPU_EVENT_DISPLAY` was among
     /// it (the caller then re-issues `GET_DISPLAY_INFO` and `GET_EDID`).
-    pub fn config_changed<X: Transport>(&self, ctrl: &Controller<X>) -> Result<bool, Error> {
+    pub fn config_changed<X: Transport>(&self, ctrl: &Controller<X>) -> Result<bool> {
         let events = ctrl.read_config(|x| x.config_read32(config::EVENTS_READ))?;
         let display = events & EVENT_DISPLAY != 0;
         if display {
@@ -306,6 +373,18 @@ impl CmdBuf {
         buf.sync_for_cpu(self.response_offset(), RESP_EDID_LEN);
         wire::edid_bytes(&hw::DmaBytes(buf), self.response_offset(), out)
     }
+    /// The EDID of a `GET_EDID` response, copied into `out` and checked as
+    /// an EDID base block (`virtio_get_edid_block()`, then
+    /// `drm_edid_block_valid()`): read modes and names through
+    /// [`fb::Edid`].
+    pub fn edid_block<'o, D: DmaBuffer>(
+        &self,
+        buf: &D,
+        out: &'o mut [u8; wire::EDID_MAX],
+    ) -> Result<Edid<&'o [u8]>, EdidError> {
+        let n = self.edid(buf, out);
+        Edid::new(&out[..n])
+    }
 }
 
 /// One control command and what goes with it (`struct virtio_gpu_vbuffer`:
@@ -355,9 +434,9 @@ impl<'a> Transfer<'a> {
 /// `xfer.data.len() + 1` segments. The caller kicks when its batch is done
 /// (`virtio_gpu_notify()`).
 #[inline]
-pub fn submit<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
+pub fn submit<B: Barrier + ?Sized, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
     vq: &mut Q,
-    hal: &H,
+    hal: &B,
     area: &CmdBuf,
     buf: &mut D,
     xfer: &Transfer<'_>,
@@ -383,9 +462,14 @@ pub fn submit<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
 /// `resp_wq` for `5 * HZ`): submit, kick, poll the queue for the used entry
 /// with `token` (bounded by `Timeouts::gpu_response`), decode the response
 /// header. A response other than the one the command expects is
-/// [`Error::Gpu`]. The queue must carry nothing else; `data` may have up to
+/// [`Fault::Gpu`]. The queue must carry nothing else; `data` may have up to
 /// 15 segments.
-pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+pub async fn exec<
+    H: Sleep + Barrier + Diag + ?Sized,
+    D: DmaBuffer,
+    T: Copy + PartialEq,
+    Q: Virtqueue<T>,
+>(
     hal: &H,
     vq: &mut Q,
     area: &CmdBuf,
@@ -393,56 +477,35 @@ pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
     xfer: &Transfer<'_>,
     token: T,
     timeouts: &Timeouts,
-) -> Result<CtrlHdr, Error> {
+) -> Result<CtrlHdr> {
     let cmd = &xfer.cmd;
-    let mut scratch = [Segment::default(); 16];
-    match submit(vq, hal, area, buf, xfer, token, &mut scratch) {
-        Ok(_) => {}
-        Err(AddError::Full { .. }) => return Err(Error::QueueUnavailable { index: vq.index() }),
-        Err(AddError::Invalid(i)) => return Err(i.into()),
-        Err(AddError::Broken(f)) => return Err(f.into()),
+    {
+        // Scoped so the scratch is not part of the future.
+        let mut scratch = [Segment::default(); 16];
+        submit(vq, hal, area, buf, xfer, token, &mut scratch)?;
     }
-    vq.kick(hal);
-    let r = wait_for(
-        hal,
-        timeouts.gpu_response,
-        timeouts.gpu_response_poll,
-        || {
-            if let Some(f) = vq.fault() {
-                return Some(Err(Error::QueueBroken(f)));
-            }
-            match vq.poll_used(hal) {
-                Some(u) if u.token == token => Some(Ok(())),
-                _ => None,
-            }
-        },
-    )
-    .await;
-    match r {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e),
-        Err(t) => return Err(Error::timed_out(Wait::GpuResponse, t)),
-    }
+    exec_on(hal, vq, token, Wait::GpuResponse, timeouts.gpu_response).await?;
     let resp = area.response(buf);
     if resp.response() == cmd.expected_response() {
         Ok(resp)
     } else {
-        Err(Error::Gpu {
+        Err(Fault::Gpu {
             command: cmd.type_(),
             response: resp.response(),
-        })
+        }
+        .into())
     }
 }
 
 /// Which response type `resp` is, as the dequeue loop classifies it
 /// (`virtio_gpu_dequeue_ctrl_func()`): `Ok(())` for a success, the error
 /// otherwise.
-pub const fn check_response(command: &Command, resp: &CtrlHdr) -> Result<(), Error> {
+pub const fn check_response(command: &Command, resp: &CtrlHdr) -> Result<()> {
     if resp.response().is_err() {
-        Err(Error::Gpu {
+        Err(Error::Device(Fault::Gpu {
             command: command.type_(),
             response: resp.response(),
-        })
+        }))
     } else {
         Ok(())
     }
@@ -452,7 +515,7 @@ pub const fn check_response(command: &Command, resp: &CtrlHdr) -> Result<(), Err
 /// one out-buffer per command, no response.
 pub mod cursor {
     use super::{
-        AddError, DmaBuffer, Hal, Invalid, Segment, Slot, UPDATE_CURSOR_LEN, UpdateCursor,
+        AddError, Barrier, DmaBuffer, Invalid, Segment, Slot, UPDATE_CURSOR_LEN, UpdateCursor,
         Virtqueue,
     };
     use crate::gpu::wire::{CMD_MOVE_CURSOR, CMD_UPDATE_CURSOR, CtrlHdr, CursorPos};
@@ -484,9 +547,9 @@ pub mod cursor {
     /// out-buffer (`virtio_gpu_queue_cursor()` without the notify; the
     /// caller kicks).
     #[inline]
-    pub fn submit<H: Hal, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
+    pub fn submit<B: Barrier + ?Sized, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
         vq: &mut Q,
-        hal: &H,
+        hal: &B,
         buf: &mut D,
         offset: usize,
         cmd: &UpdateCursor,
@@ -584,10 +647,10 @@ mod tests {
         ));
         assert_eq!(
             check_response(&cmd, &CtrlHdr::new(wire::RESP_ERR_INVALID_SCANOUT_ID)),
-            Err(Error::Gpu {
+            Err(Error::Device(Fault::Gpu {
                 command: wire::CMD_GET_EDID,
                 response: Response::ErrInvalidScanoutId
-            })
+            }))
         );
         assert_eq!(
             check_response(&cmd, &CtrlHdr::new(wire::RESP_OK_EDID)),
@@ -608,5 +671,68 @@ mod tests {
         assert!(GpuFeatures::LINUX.contains(GpuFeatures::VIRGL));
         assert!(!GpuFeatures::SUPPORTED.contains(GpuFeatures::VIRGL));
         assert_eq!(wanted(Kind::Modern), Features(GpuFeatures::EDID.0));
+    }
+
+    #[test]
+    fn formats_follow_virtio_gpu_translate_format() {
+        assert_eq!(
+            virtio_format(Format::Xrgb8888),
+            Some(wire::FORMAT_B8G8R8X8_UNORM)
+        );
+        assert_eq!(
+            virtio_format(Format::Bgra8888),
+            Some(wire::FORMAT_A8R8G8B8_UNORM)
+        );
+        assert_eq!(virtio_format(Format::Rgb565), None);
+        assert_eq!(
+            fb_format(wire::FORMAT_R8G8B8A8_UNORM),
+            Some(Format::Abgr8888)
+        );
+        assert_eq!(fb_format(0), None);
+        for (f, v) in FORMATS {
+            assert_eq!((virtio_format(f), fb_format(v)), (Some(v), Some(f)));
+            assert_eq!(f.cpp(), 4);
+        }
+    }
+
+    #[test]
+    fn damage_is_merged_clipped_transfer_then_flush() {
+        let g = Geometry::packed(64, 32, Format::Xrgb8888).unwrap();
+        let clips = [fb::Rect::new(4, 2, 8, 8), fb::Rect::new(60, 30, 10, 10)];
+        let [t, f] = damage(&g, &clips, 3).unwrap();
+        let r = wire::Rect::new(4, 2, 60, 30);
+        assert_eq!(
+            t,
+            Command::TransferToHost2d {
+                r,
+                offset: (2 * 64 * 4 + 4 * 4) as u64,
+                resource_id: 3
+            }
+        );
+        assert_eq!(f, Command::ResourceFlush { r, resource_id: 3 });
+        assert!(r.fits(64, 32));
+        assert_eq!(damage(&g, &[fb::Rect::new(-9, -9, 4, 4)], 3), None);
+        assert_eq!(damage(&g, &[], 3), None);
+    }
+
+    #[test]
+    fn edid_block_validates_through_fb() {
+        let area = CmdBuf { offset: 0 };
+        let mut buf = HostDma::new(vec![0u8; CmdBuf::LEN], BusAddr(0x9000));
+        let mut block = [0u8; 128];
+        block[..8].copy_from_slice(&fb::edid::HEADER);
+        block[8] = 0x49; // "RHT": QEMU's manufacturer id
+        block[9] = 0x14;
+        let sum = block.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+        block[127] = 0u8.wrapping_sub(sum);
+        let off = area.response_offset();
+        buf.write_bytes(off + CTRL_HDR_LEN, &128u32.to_le_bytes());
+        buf.write_bytes(off + CTRL_HDR_LEN + 8, &block);
+        let mut raw = [0u8; wire::EDID_MAX];
+        let e = area.edid_block(&buf, &mut raw).unwrap();
+        assert_eq!(e.manufacturer(), *b"RHT");
+        block[127] ^= 1;
+        buf.write_bytes(off + CTRL_HDR_LEN + 8, &block);
+        assert!(area.edid_block(&buf, &mut raw).is_err());
     }
 }

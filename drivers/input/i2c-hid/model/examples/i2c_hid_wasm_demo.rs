@@ -7,19 +7,20 @@
 //!     cargo build -p pure-i2c-hid-model --example i2c_hid_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/i2c_hid_wasm_demo.wasm
 
+use hid::{ReportSizes, ReportType};
 use i2c::{Addr, Client};
-use i2c_hid::wire::ReportSizes;
-use i2c_hid::{Config, I2cHid, Input, ReportType};
+use i2c_hid::wire::input::buffer_size;
+use i2c_hid::{Config, I2cHid, Input};
 use i2c_hid_model::{I2cHidModel, ModelConfig, regs};
 use i2c_model::{SimI2c, TargetBus};
-use sim::{BusAddr, FlatRegs, Instant, Sim};
+use sim::{DMA_BASE, FlatRegs, Instant, Sim};
 
 const ADDR: Addr = Addr::new(0x2c);
 
 fn main() {
     // The Sim is only the clock and the executor here: the device is on
     // the I2C bus, so the Sim's own Device is an empty register file.
-    let sim = Sim::new(FlatRegs::new(4), BusAddr(0));
+    let sim = Sim::new(FlatRegs::new(4), DMA_BASE);
     let mut bus =
         SimI2c::new(TargetBus::new().with(ADDR, I2cHidModel::new(ModelConfig::default())));
     let attn = |b: &mut SimI2c| {
@@ -29,7 +30,7 @@ fn main() {
 
     let mut dev =
         I2cHid::new(Client::new(ADDR), Config::new(regs::HID_DESC)).expect("valid address");
-    let desc = sim.run(dev.probe(&mut bus, &sim)).expect("probe");
+    let desc = sim.run(dev.identify(&mut bus, &sim)).expect("identify");
     println!(
         "i2c-hid: {:04x}:{:04x} version {:#06x}, report descriptor {} bytes, max input {}",
         desc.vendor_id,
@@ -49,7 +50,7 @@ fn main() {
     println!(
         "reset acknowledged at {:?} virtual; buffer size {}",
         sim.now().since(Instant::ZERO),
-        sizes.buffer_size()
+        buffer_size(&sizes)
     );
     sim.run(dev.start(&mut bus, &sim)).expect("start");
 

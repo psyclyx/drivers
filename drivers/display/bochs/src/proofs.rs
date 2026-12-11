@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use hw::PciId;
+use hw::{PciId, PciKey};
 
 use crate::mode::{self, Layout, ModeStatus};
 use crate::quirks::{BochsType, board_for};
@@ -100,7 +100,7 @@ fn register_windows() {
 fn pci_table() {
     let id = PciId::new(kani::any(), kani::any());
     let sub = PciId::new(kani::any(), kani::any());
-    match board_for(id, sub) {
+    match board_for(PciKey::new(id).with_subsystem(sub)) {
         Some(BochsType::QemuStdvga) => {
             assert!(id == PciId::new(0x1234, 0x1111) && sub == PciId::new(0x1af4, 0x1100));
         }

@@ -5,7 +5,8 @@
 use bochs::{Config, Controller, MmioTransport, PciId, PortTransport};
 use bochs_model::{BochsModel, Interface, ModelConfig};
 use fb::Surface;
-use sim::{BusAddr, Sim, SimMmio};
+use hw::PciKey;
+use sim::{DMA_BASE, Sim, SimMmio};
 
 pub type S = Sim<BochsModel>;
 pub type Mmio = Controller<MmioTransport<SimMmio<BochsModel>>>;
@@ -26,9 +27,10 @@ pub fn config_for(cfg: &ModelConfig) -> Config {
     } else {
         0
     };
-    Config::for_pci(QEMU_ID, QEMU_SUB, rev)
-        .unwrap()
-        .with_bars(cfg.vram as u64, mmio)
+    let key = PciKey::new(QEMU_ID)
+        .with_subsystem(QEMU_SUB)
+        .with_revision(rev);
+    Config::for_pci(key, cfg.vram as u64, mmio).unwrap()
 }
 
 /// A simulation of `cfg` and a controller over its MMIO BAR.
@@ -38,7 +40,7 @@ pub fn world(cfg: ModelConfig) -> (S, Mmio) {
 }
 
 pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Mmio) {
-    let sim = Sim::new(BochsModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(BochsModel::new(cfg), DMA_BASE);
     let ctrl = Controller::new(MmioTransport::new(sim.mmio()), config).expect("attach");
     (sim, ctrl)
 }
@@ -46,14 +48,14 @@ pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Mmio) {
 /// A simulation of `cfg` (an I/O-port model) and a controller over ports.
 pub fn port_world(cfg: ModelConfig) -> (S, Ports) {
     let c = config_for(&cfg);
-    let sim = Sim::new(BochsModel::new(cfg), BusAddr(0x1000_0000));
+    let sim = Sim::new(BochsModel::new(cfg), DMA_BASE);
     let ctrl = Controller::new(PortTransport::new(sim.mmio()), c).expect("attach");
     (sim, ctrl)
 }
 
 /// Probe, set `w` x `h`, `XRGB8888`, unblank.
 pub fn bring_up(sim: &S, ctrl: &mut Mmio, w: u16, h: u16) {
-    ctrl.probe(sim).expect("probe");
+    ctrl.identify(sim).expect("identify");
     ctrl.set_mode(w, h).expect("set_mode");
     ctrl.set_format(fb::fourcc::DRM_FORMAT_XRGB8888)
         .expect("set_format");

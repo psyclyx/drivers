@@ -16,7 +16,7 @@
 //! | [`LocalApic::handle_error`] | `sysvec_error_interrupt` |
 //! | [`LocalApic::irr`], [`isr`](LocalApic::isr), [`tmr`](LocalApic::tmr) | `lapic_vector_set_in_irr`, `apic_check_and_eoi_isr` |
 
-use hw::{Hal, log};
+use hw::{Diag, log};
 
 use crate::ctrl::{Config, ExtNmi, Timeouts};
 use crate::error::{Error, Result};
@@ -61,12 +61,12 @@ pub struct LocalApic<X: Transport> {
 impl<X: Transport> LocalApic<X> {
     /// Attach: read `APIC_LVR` and the APIC ID. Writes nothing.
     ///
-    /// `ControllerGone` when `APIC_LVR` reads all ones (no APIC at the
+    /// `Error::Gone` when `APIC_LVR` reads all ones (no APIC at the
     /// address, or the xAPIC page read while x2APIC mode is on).
     pub fn new(regs: X, cfg: Config) -> Result<Self> {
         let lvr = regs.get(APIC_LVR);
         if lvr.is_all_ones() {
-            return Err(Error::ControllerGone);
+            return Err(Error::Gone);
         }
         let id = regs.apic_id();
         let integrated = lvr.get(Lvr::VERSION) & 0xf0 != 0;
@@ -211,7 +211,7 @@ impl<X: Transport> LocalApic<X> {
     /// Stale ISR/IRR bits and an `ESR` that changed when the error vector
     /// went in are logged as Linux logs them; the return value is
     /// whether every stale in-service vector cleared.
-    pub fn setup<H: Hal>(&self, hal: &H) -> bool {
+    pub fn setup<H: Diag>(&self, hal: &H) -> bool {
         let r = &self.regs;
         let cfg = &self.cfg;
         let spiv = r.get(APIC_SPIV);
@@ -235,7 +235,7 @@ impl<X: Transport> LocalApic<X> {
         let lvt0_masked = r.get(APIC_LVT0).is_set(Lvt::MASKED);
         let extint = Lvt(0).with(Lvt::DELIVERY_MODE, DeliveryMode::ExtInt.bits());
         let lvt0 = if cfg.bsp && (cfg.pic_mode || !lvt0_masked || cfg.ioapic_disabled) {
-            log!(hal, Debug, "apic: enabled ExtINT on CPU (APIC {})", self.id);
+            log!(hal, Debug, "enabled ExtINT on CPU (APIC {})", self.id);
             extint
         } else {
             extint.with(Lvt::MASKED, 1)
@@ -263,7 +263,7 @@ impl<X: Transport> LocalApic<X> {
     /// bit ("If a CPU services an interrupt and crashes before issuing EOI
     /// ... these slots would be locked forever"), re-read; warn about what
     /// is left and about pending IRR bits.
-    fn clear_isr<H: Hal>(&self, hal: &H) -> bool {
+    fn clear_isr<H: Diag>(&self, hal: &H) -> bool {
         let isr = self.isr_bits();
         if isr.iter().any(|&w| w != 0) {
             for w in isr {
@@ -275,11 +275,11 @@ impl<X: Transport> LocalApic<X> {
         let isr = self.isr_bits();
         let clean = isr.iter().all(|&w| w == 0);
         if !clean {
-            log!(hal, Warn, "apic: stale ISR: {isr:08x?}");
+            log!(hal, Warn, "stale ISR: {isr:08x?}");
         }
         let irr = self.irr_bits();
         if irr.iter().any(|&w| w != 0) {
-            log!(hal, Warn, "apic: stale IRR: {irr:08x?}");
+            log!(hal, Warn, "stale IRR: {irr:08x?}");
         }
         clean
     }
@@ -287,10 +287,10 @@ impl<X: Transport> LocalApic<X> {
     /// `lapic_setup_esr`: clear `ESR`, program `APIC_LVTERR` with the
     /// error vector ("enables sending errors"), clear again ("spec says
     /// clear errors after enabling vector").
-    fn setup_esr<H: Hal>(&self, hal: &H) {
+    fn setup_esr<H: Diag>(&self, hal: &H) {
         let r = &self.regs;
         if !self.is_integrated() {
-            log!(hal, Info, "apic: no ESR for 82489DX");
+            log!(hal, Info, "no ESR for 82489DX");
             return;
         }
         if self.maxlvt > 3 {
@@ -309,7 +309,7 @@ impl<X: Transport> LocalApic<X> {
             log!(
                 hal,
                 Debug,
-                "apic: ESR value before enabling vector: {:#010x}  after: {:#010x}",
+                "ESR value before enabling vector: {:#010x}  after: {:#010x}",
                 old.0,
                 new.0
             );
@@ -450,29 +450,29 @@ impl<X: Transport> LocalApic<X> {
     /// masked at the CPU this is where a delivered interrupt waits.
     #[inline]
     pub fn irr(&self, vector: u8) -> bool {
-        self.bit(APIC_IRR, vector)
+        self.bit(APIC_IRR.offset, vector)
     }
     /// Is `vector` in service?
     #[inline]
     pub fn isr(&self, vector: u8) -> bool {
-        self.bit(APIC_ISR, vector)
+        self.bit(APIC_ISR.offset, vector)
     }
     /// Was `vector` accepted as level-triggered?
     #[inline]
     pub fn tmr(&self, vector: u8) -> bool {
-        self.bit(APIC_TMR, vector)
+        self.bit(APIC_TMR.offset, vector)
     }
     /// The eight IRR registers.
     pub fn irr_bits(&self) -> [u32; 8] {
-        self.bits(APIC_IRR)
+        self.bits(APIC_IRR.offset)
     }
     /// The eight ISR registers.
     pub fn isr_bits(&self) -> [u32; 8] {
-        self.bits(APIC_ISR)
+        self.bits(APIC_ISR.offset)
     }
     /// The eight TMR registers.
     pub fn tmr_bits(&self) -> [u32; 8] {
-        self.bits(APIC_TMR)
+        self.bits(APIC_TMR.offset)
     }
     /// The highest requested vector (`apic_find_highest_vector` over IRR).
     pub fn highest_requested(&self) -> Option<u8> {

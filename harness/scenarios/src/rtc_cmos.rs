@@ -32,12 +32,7 @@ fn show(t: &RtcTime) -> impl core::fmt::Display {
             write!(
                 f,
                 "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-                t.full_year(),
-                t.month(),
-                t.mday,
-                t.hour,
-                t.min,
-                t.sec
+                t.year, t.month, t.day, t.hour, t.min, t.sec
             )
         }
     }
@@ -48,7 +43,7 @@ fn show(t: &RtcTime) -> impl core::fmt::Display {
 /// flag, round-trip an NVRAM byte.
 pub fn clock_alarm_nvram(ctx: &mut Ctx) -> Result {
     let hal = &ctx.hal;
-    let mut rtc = Controller::new(PortWindow::new(ctx.ports, RTC_PORT), Config::default_pc())
+    let mut rtc = Controller::new(PortWindow::new(ctx.ports, RTC_PORT), Config::pc())
         .map_err(|e| err("attach", e))?;
     println!(
         "  valid {} encoding {:?}, alarm range {:?}, nvram {} B",
@@ -63,17 +58,17 @@ pub fn clock_alarm_nvram(ctx: &mut Ctx) -> Result {
     let now = block_on(rtc.read_time(hal), || {}).map_err(|e| err("read_time", e))?;
     println!("  time {}", show(&now));
     ensure!(
-        now.is_valid() && now.full_year() >= 2024,
+        now.is_valid() && now.year >= 2024,
         "implausible time {:?}",
         now
     );
 
     // mc146818_set_time with a known value, read back, restore.
     let t0 = hal.now();
-    let known = RtcTime::civil(2038, 1, 19, 3, 14, 7);
+    let known = RtcTime::new(2038, 1, 19, 3, 14, 7);
     rtc.set_time(&known).map_err(|e| err("set_time", e))?;
     let back = block_on(rtc.read_time(hal), || {}).map_err(|e| err("read_time", e))?;
-    let drift = back.to_time64() - known.to_time64();
+    let drift = back.to_secs() - known.to_secs();
     println!(
         "  set {} -> read {} (+{drift} s)",
         show(&known),
@@ -83,20 +78,19 @@ pub fn clock_alarm_nvram(ctx: &mut Ctx) -> Result {
         (0..=1).contains(&drift),
         "set_time round trip drifted {drift} s"
     );
-    let restore =
-        RtcTime::from_time64(now.to_time64() + hal.now().since(t0).as_secs().cast_signed());
+    let restore = RtcTime::from_secs(now.to_secs() + hal.now().since(t0).as_secs().cast_signed());
     rtc.set_time(&restore).map_err(|e| err("restore", e))?;
 
     // A wake alarm two seconds out, polled through cmos_interrupt.
     let now = block_on(rtc.read_time(hal), || {}).map_err(|e| err("read_time", e))?;
-    let at = RtcTime::from_time64(now.to_time64() + 2);
+    let at = RtcTime::from_secs(now.to_secs() + 2);
     block_on(rtc.set_alarm(hal, &at, true), || {}).map_err(|e| err("set_alarm", e))?;
     let alarm = block_on(rtc.read_alarm(hal), || {}).map_err(|e| err("read_alarm", e))?;
     println!("  alarm at {} armed: {alarm:?}", show(&at));
     ensure!(alarm.enabled, "RTC_AIE not set");
     let t0 = hal.now();
     let st = loop {
-        let st = rtc.handle_irq();
+        let st = rtc.take_irq();
         if st.alarm {
             break st;
         }
@@ -113,7 +107,7 @@ pub fn clock_alarm_nvram(ctx: &mut Ctx) -> Result {
         show(&fired),
         block_on(rtc.read_alarm(hal), || {}).map_or(true, |a| a.enabled)
     );
-    ensure!(fired.to_time64() >= at.to_time64(), "alarm fired early");
+    ensure!(fired.to_secs() >= at.to_secs(), "alarm fired early");
 
     // Periodic flag at 1024 Hz.
     let a = rtc

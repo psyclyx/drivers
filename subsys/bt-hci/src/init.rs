@@ -1,7 +1,7 @@
 //! The decisions of the bring-up sequence (`hci_init1_sync` ..
 //! `hci_init4_sync` in `net/bluetooth/hci_sync.c`) as pure functions of
 //! what the controller reported, the quirks and the host's settings.
-//! [`Controller::init`](crate::Controller::init) runs the commands; this
+//! [`Control::init`](crate::Control::init) runs the commands; this
 //! module decides which commands and with which parameters, so the
 //! choices can be tested and proved without a controller.
 

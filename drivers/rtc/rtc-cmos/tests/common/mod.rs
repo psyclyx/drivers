@@ -4,11 +4,11 @@
 //! accesses.
 #![allow(dead_code, unreachable_pub)]
 
-use core::time::Duration;
-
+#[allow(unused_imports)]
+pub use hw::time::{ms, us};
 use rtc_cmos::ctrl::{Config, Controller, Timeouts};
 use rtc_cmos_model::{ModelConfig, RtcModel};
-use sim::{Access, BusAddr, Sim, SimMmio};
+use sim::{Access, DMA_BASE, Sim, SimMmio};
 
 pub type S = Sim<RtcModel>;
 pub type Ctrl = Controller<SimMmio<RtcModel>>;
@@ -16,20 +16,14 @@ pub type Ctrl = Controller<SimMmio<RtcModel>>;
 /// The model's default clock: 2024-11-14 12:34:56 UTC.
 pub const START: i64 = 1_731_587_696;
 
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
-pub fn us(n: u64) -> Duration {
-    Duration::from_micros(n)
-}
-
 /// Linux's bounds with the 1 s ones shortened so fault tests run fast in
 /// virtual time.
 pub fn fast() -> Timeouts {
+    let l = Timeouts::LINUX;
     Timeouts {
-        uip: ms(50),
-        rtc_works: ms(50),
-        ..Timeouts::LINUX
+        uip: l.uip.with_limit(ms(50)),
+        rtc_works: l.rtc_works.with_limit(ms(50)),
+        ..l
     }
 }
 
@@ -37,18 +31,18 @@ pub fn fast() -> Timeouts {
 pub fn fast_cfg() -> Config {
     Config {
         timeouts: fast(),
-        ..Config::default_pc()
+        ..Config::pc()
     }
 }
 
 /// A simulation of `cfg` and a controller attached with the PC defaults.
 pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
-    world_with(cfg, &Config::default_pc())
+    world_with(cfg, Config::pc())
 }
 
-pub fn world_with(cfg: ModelConfig, config: &Config) -> (S, Ctrl) {
-    let sim = Sim::new(RtcModel::new(cfg), BusAddr(0x1000_0000));
-    let ctrl = Controller::new(sim.mmio(), *config).expect("controller attaches");
+pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
+    let sim = Sim::new(RtcModel::new(cfg), DMA_BASE);
+    let ctrl = Controller::new(sim.mmio(), config).expect("controller attaches");
     (sim, ctrl)
 }
 

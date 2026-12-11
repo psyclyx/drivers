@@ -45,10 +45,10 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use hw::Instant;
-use i8042::regs::{CMD_OFF, Ctr, DATA_OFF, I8042_RET_CTL_TEST, Status};
+use i8042::regs::{Ctr, I8042_COMMAND, I8042_DATA, I8042_RET_CTL_TEST, Status};
 use i8042::wire::mouse::{MouseEvent, MouseProtocol, encode_packet};
 use i8042::wire::set2::xlate;
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 /// Scancode set 2 bytes the model understands as prefixes.
 const RELEASE: u8 = 0xf0;
@@ -133,8 +133,8 @@ impl Default for ModelConfig {
     /// IntelliMouse-Explorer-capable mouse.
     fn default() -> Self {
         Self {
-            data_off: DATA_OFF,
-            cmd_off: CMD_OFF,
+            data_off: I8042_DATA.offset,
+            cmd_off: I8042_COMMAND.offset,
             has_aux: true,
             has_mux: false,
             mux_version: 0x51,
@@ -563,7 +563,7 @@ pub struct I8042Model {
     kbd: Option<KbdModel>,
     mouse: Option<MouseModel>,
     faults: Vec<Fault>,
-    vanished: bool,
+    presence: Presence,
     /// Counters.
     pub stats: Stats,
 }
@@ -574,6 +574,7 @@ impl I8042Model {
     pub fn new(cfg: ModelConfig) -> Self {
         let kbd = cfg.keyboard.clone().map(KbdModel::new);
         let mouse = cfg.mouse.clone().map(MouseModel::new);
+        let window = cfg.data_off.max(cfg.cmd_off) + 1;
         Self {
             ctr: cfg.initial_ctr,
             cfg,
@@ -588,7 +589,7 @@ impl I8042Model {
             kbd,
             mouse,
             faults: Vec::new(),
-            vanished: false,
+            presence: Presence::new(window),
             stats: Stats::default(),
         }
     }
@@ -647,7 +648,7 @@ impl I8042Model {
     }
     /// Leave the bus: every read answers all ones, writes vanish.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.presence.vanish();
     }
     /// The command byte as the controller holds it.
     #[must_use]
@@ -994,8 +995,9 @@ impl I8042Model {
 }
 
 impl Device for I8042Model {
-    fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.vanished {
+    fn mmio_read(&mut self, cx: &mut Ctx, offset: usize, width: Width) -> u64 {
+        self.now = self.now.max(cx.now());
+        if !self.presence.is_present() {
             return width.mask();
         }
         if width != Width::W8 {
@@ -1021,8 +1023,9 @@ impl Device for I8042Model {
         }
     }
 
-    fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.vanished {
+    fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
+        self.now = self.now.max(cx.now());
+        if !self.presence.is_present() {
             return;
         }
         if width != Width::W8 {

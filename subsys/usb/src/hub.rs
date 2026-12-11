@@ -17,11 +17,11 @@
 
 use core::time::Duration;
 
-use hw::{DmaBuffer, Hal, Segment, log};
+use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, log};
 
 use crate::ctrl::{Config, PortQuirks};
 use crate::enumerate::Device;
-use crate::error::{BadHub, Error, Result, Wait};
+use crate::error::{BadHub, DISCONNECTED, Error, ErrorExt, Fault, Result, Wait};
 use crate::host::{DeviceHandle, HostController, HubInfo, PortOp, Topology, TransferError};
 use crate::lpm::{self, Usb3Lpm};
 use crate::quirks::{HubQuirks, Quirks, hub_quirks};
@@ -126,6 +126,22 @@ pub struct PortEvent {
     /// The port's device must be reset and re-verified
     /// (`usb_reset_device`: "do warm reset, full device").
     pub reset_device: bool,
+}
+
+/// What a completed status-change transfer means ([`Hub::irq`], Linux
+/// `hub_irq`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubIrq {
+    /// Ports or the hub changed: bit 0 is the hub, bit `n` port `n`. Run
+    /// [`Hub::hub_event`] / [`Hub::port_event`] for them and resubmit.
+    Changed(u64),
+    /// A transfer error below the threshold: resubmit, nothing else.
+    Resubmit,
+    /// Too many errors in a row: the hub is marked for reset
+    /// (`hub->error`). Reset it, then resubmit.
+    Reset,
+    /// Cancelled, or the hub or host is gone: do not resubmit.
+    Stop,
 }
 
 /// What `hub_event` decided for the hub's own status change.
@@ -265,7 +281,7 @@ impl Hub {
     // ------------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
-    async fn hub_control<HC: HostController, H: Hal>(
+    async fn hub_control<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -277,13 +293,13 @@ impl Hub {
     ) -> Result<u32> {
         host.control(hal, dev, setup, data, timeout)
             .await
-            .map_err(|e| Error::transfer(what, e))
+            .map_err(|e| e.during(what))
     }
 
     /// `usb_hub_port_status`: the port's status and change words. On an
     /// external hub a timeout or stall is retried `USB_STS_RETRIES` times
     /// (`get_port_status`); a short reply is `-EIO`.
-    pub async fn port_status<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn port_status<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -292,13 +308,13 @@ impl Hub {
         port: u8,
     ) -> Result<(PortStatus, PortChange)> {
         match self.kind {
-            HubKind::Root => host.root_port_status(port).ok_or(Error::ControllerGone),
+            HubKind::Root => host.root_port_status(port).ok_or(Error::Gone),
             HubKind::External { dev, .. } => {
                 let setup = hubwire::get_port_status(port, port_status_type::PORT_STATUS, 4);
-                let mut last = Err(Error::timed_out(
-                    Wait::PortStatus,
-                    hw::Timeout::new(cfg.timeouts.hub_status),
-                ));
+                let mut last = Err(Error::Timeout {
+                    waiting_for: Wait::PortStatus,
+                    timeout: hw::Timeout::new(cfg.timeouts.hub_status),
+                });
                 for _ in 0..cfg.retries.status {
                     let r = self
                         .hub_control(
@@ -315,7 +331,7 @@ impl Hub {
                         Ok(n) if n >= 4 => {
                             scratch.sync_for_cpu(0, 4);
                             let b = hw::DmaBytes(&*scratch);
-                            return hubwire::parse_port_status(&b).ok_or(Error::Protocol(
+                            return hubwire::parse_port_status(&b).ok_or(Error::from(
                                 crate::error::Protocol::ShortDescriptor {
                                     need: 4,
                                     got: n as u16,
@@ -323,7 +339,7 @@ impl Hub {
                             ));
                         }
                         Ok(n) => {
-                            return Err(Error::Protocol(crate::error::Protocol::ShortDescriptor {
+                            return Err(Error::from(crate::error::Protocol::ShortDescriptor {
                                 need: 4,
                                 got: n as u16,
                             }));
@@ -338,7 +354,7 @@ impl Hub {
     }
 
     /// `get_hub_status` + `hub_hub_status`.
-    pub async fn hub_status<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn hub_status<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -348,10 +364,10 @@ impl Hub {
         let HubKind::External { dev, .. } = self.kind else {
             return Ok(HubStatus::default());
         };
-        let mut last = Err(Error::timed_out(
-            Wait::HubStatus,
-            hw::Timeout::new(cfg.timeouts.hub_status),
-        ));
+        let mut last = Err(Error::Timeout {
+            waiting_for: Wait::HubStatus,
+            timeout: hw::Timeout::new(cfg.timeouts.hub_status),
+        });
         for _ in 0..cfg.retries.status {
             let r = self
                 .hub_control(
@@ -367,12 +383,12 @@ impl Hub {
             match r {
                 Ok(n) if n >= 4 => {
                     scratch.sync_for_cpu(0, 4);
-                    return HubStatus::parse(&hw::DmaBytes(&*scratch)).ok_or(Error::Protocol(
+                    return HubStatus::parse(&hw::DmaBytes(&*scratch)).ok_or(Error::from(
                         crate::error::Protocol::ShortDescriptor { need: 4, got: 4 },
                     ));
                 }
                 Ok(n) => {
-                    return Err(Error::Protocol(crate::error::Protocol::ShortDescriptor {
+                    return Err(Error::from(crate::error::Protocol::ShortDescriptor {
                         need: 4,
                         got: n as u16,
                     }));
@@ -386,7 +402,7 @@ impl Hub {
 
     /// `set_port_feature` / `usb_clear_port_feature` /
     /// `hub_set_port_link_state`.
-    pub async fn port_op<HC: HostController, H: Hal>(
+    pub async fn port_op<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -397,7 +413,7 @@ impl Hub {
         match self.kind {
             HubKind::Root => host
                 .root_port_op(port, op)
-                .map_err(|e| Error::transfer(Wait::PortFeature, e)),
+                .map_err(|e| e.during(Wait::PortFeature)),
             HubKind::External { dev, .. } => {
                 let setup = match op {
                     PortOp::Set(f) => hubwire::set_port_feature(port, f),
@@ -420,7 +436,7 @@ impl Hub {
     }
 
     /// `clear_hub_feature`.
-    pub async fn clear_hub_feature<HC: HostController, H: Hal>(
+    pub async fn clear_hub_feature<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -444,7 +460,7 @@ impl Hub {
     }
 
     /// `hub_clear_tt_buffer`: both directions for a control endpoint.
-    pub async fn clear_tt_buffer<HC: HostController, H: Hal>(
+    pub async fn clear_tt_buffer<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -487,7 +503,7 @@ impl Hub {
     /// `hub_power_on`: SET_FEATURE(PORT_POWER) on every port (Linux sends
     /// them even to non-switchable hubs: "the ports won't work unless we
     /// send these messages"), then the power-good delay if asked.
-    pub async fn power_on<HC: HostController, H: Hal>(
+    pub async fn power_on<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -505,7 +521,7 @@ impl Hub {
     }
 
     /// `usb_hub_set_port_power` for one port.
-    pub async fn set_port_power<HC: HostController, H: Hal>(
+    pub async fn set_port_power<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -540,7 +556,7 @@ impl Hub {
     /// hub (`update_hub_device`), and return the hub ready for
     /// [`activate`](Self::activate). `parent` is the hub it hangs off.
     #[allow(clippy::too_many_arguments)]
-    pub async fn configure<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn configure<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         host: &mut HC,
         hal: &H,
         cfg: &Config,
@@ -585,12 +601,12 @@ impl Hub {
                         return Err(BadHub::BadDescriptor.into());
                     }
                 }
-                Err(TransferError::Disconnected) => return Err(Error::Disconnected),
-                Err(TransferError::ControllerGone) => return Err(Error::ControllerGone),
+                Err(TransferError::Disconnected) => return Err(DISCONNECTED),
+                Err(TransferError::ControllerGone) => return Err(Error::Gone),
                 Err(_) => {}
             }
         }
-        let descriptor = descriptor.ok_or(Error::BadHub(BadHub::BadDescriptor))?;
+        let descriptor = descriptor.ok_or(Error::from(BadHub::BadDescriptor))?;
         let maxchild = if superspeed {
             HubDescriptor::SS_MAX_PORTS
         } else {
@@ -607,12 +623,7 @@ impl Hub {
         } else {
             0
         };
-        log!(
-            hal,
-            Info,
-            "usb: hub {} port(s) detected",
-            descriptor.num_ports
-        );
+        log!(hal, Info, "hub {} port(s) detected", descriptor.num_ports);
         let chars = descriptor.characteristics;
         let (unit_load, full_load): (u16, u16) = if superspeed { (150, 900) } else { (100, 500) };
         // TT setup by protocol (hub_configure switch on bDeviceProtocol).
@@ -636,7 +647,7 @@ impl Hub {
                     .await
                     .is_ok();
                 if !multi {
-                    log!(hal, Warn, "usb: hub using single TT (SET_INTERFACE failed)");
+                    log!(hal, Warn, "hub using single TT (SET_INTERFACE failed)");
                 }
                 tt = Some(Tt {
                     multi,
@@ -644,7 +655,7 @@ impl Hub {
                 });
             }
             HubProtocol::FullSpeedOrNoTt | HubProtocol::SuperSpeed => {}
-            HubProtocol::Other(p) => log!(hal, Debug, "usb: unrecognized hub protocol {p}"),
+            HubProtocol::Other(p) => log!(hal, Debug, "unrecognized hub protocol {p}"),
         }
         // Linux only reports a think time for protocol != 0 at the 8-bit
         // setting; the other settings are reported regardless. The HCD
@@ -659,9 +670,9 @@ impl Hub {
                 cfg.timeouts.ctrl_get,
             )
             .await
-            .map_err(|e| Error::transfer(Wait::DeviceStatus, e))?;
+            .map_err(|e| e.during(Wait::DeviceStatus))?;
         if n < 2 {
-            return Err(Error::Protocol(crate::error::Protocol::ShortDescriptor {
+            return Err(Error::from(crate::error::Protocol::ShortDescriptor {
                 need: 2,
                 got: n as u16,
             }));
@@ -674,7 +685,7 @@ impl Hub {
                 log!(
                     hal,
                     Warn,
-                    "usb: hub: insufficient power available to use all downstream ports"
+                    "hub: insufficient power available to use all downstream ports"
                 );
             }
             (unit_load, true)
@@ -714,7 +725,7 @@ impl Hub {
             log!(
                 hal,
                 Debug,
-                "usb: hub local power source is {}",
+                "hub local power source is {}",
                 if hs.status & HubStatus::LOCAL_POWER != 0 {
                     "lost (inactive)"
                 } else {
@@ -723,7 +734,7 @@ impl Hub {
             );
         }
         if chars.0 & HubCharacteristics::OCPM == 0 && hs.status & HubStatus::OVERCURRENT != 0 {
-            log!(hal, Warn, "usb: hub over-current condition exists");
+            log!(hal, Warn, "hub over-current condition exists");
         }
         // update_hub_device.
         host.update_hub_device(
@@ -737,7 +748,7 @@ impl Hub {
             cfg.timeouts.ctrl_set,
         )
         .await
-        .map_err(|e| Error::transfer(Wait::ConfigureEndpoints, e))?;
+        .map_err(|e| e.during(Wait::ConfigureEndpoints))?;
         hub.status_endpoint = Some(endpoints[0]);
         Ok(hub)
     }
@@ -750,7 +761,7 @@ impl Hub {
     /// loop (`hub->change_bits`: connected, over-current, or a device
     /// whose power session is gone). If any change bits were cleared the
     /// debounce-stable wait is taken once for all ports.
-    pub async fn activate<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn activate<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -776,7 +787,7 @@ impl Hub {
                 if e.is_gone() {
                     return Err(e);
                 }
-                log!(hal, Error, "usb: set hub depth failed");
+                log!(hal, Error, "set hub depth failed");
             }
         }
         self.power_on(host, hal, cfg, true).await?;
@@ -847,7 +858,7 @@ impl Hub {
     /// `debounce_stable`, clearing connect changes as they appear; give
     /// up after `debounce` ("connect-debounce failed"). With
     /// `must_be_connected` only a stable *connected* state counts.
-    pub async fn debounce<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn debounce<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -866,7 +877,7 @@ impl Hub {
             status = s;
             if !change.any(PortChange::CONNECTION) && connection == Some(s.connected()) {
                 if !must_be_connected || s.connected() {
-                    stable += t.debounce_step;
+                    stable += t.debounce.poll;
                 }
                 if stable >= t.debounce_stable {
                     break;
@@ -885,20 +896,20 @@ impl Hub {
                 )
                 .await?;
             }
-            if hal.now() - start >= t.debounce {
+            if hal.now() - start >= t.debounce.limit {
                 break;
             }
-            hal.sleep(t.debounce_step).await;
+            hal.sleep(t.debounce.poll).await;
         }
         log!(
             hal,
             Debug,
-            "usb: port {port} debounce total {:?} stable {stable:?} status {:#x}",
+            "port {port} debounce total {:?} stable {stable:?} status {:#x}",
             hal.now() - start,
             status.0
         );
         if stable < t.debounce_stable {
-            return Err(Error::DebounceFailed);
+            return Err(Error::Device(Fault::DebounceFailed));
         }
         Ok(status)
     }
@@ -910,7 +921,7 @@ impl Hub {
     /// `-ENOTCONN` (also when a warm reset is now required), and a
     /// connect-change with the device still connected on a USB 2 hub is
     /// cleared and reported as `Retry` (`-EAGAIN`).
-    async fn wait_reset<HC: HostController, H: Hal, D: DmaBuffer>(
+    async fn wait_reset<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -934,11 +945,7 @@ impl Hub {
             if delay_time >= t.short_reset * 2 {
                 delay = t.long_reset;
             }
-            log!(
-                hal,
-                Debug,
-                "usb: port {port} not reset yet, waiting {delay:?}"
-            );
+            log!(hal, Debug, "port {port} not reset yet, waiting {delay:?}");
         }
         if status.in_reset() {
             return Ok(ResetWait::Busy);
@@ -989,7 +996,7 @@ impl Hub {
     /// handle of an existing device on the port, which is told about the
     /// reset (`hcd->driver->reset_device`).
     #[allow(clippy::too_many_arguments)]
-    pub async fn reset_port<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn reset_port<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1012,7 +1019,7 @@ impl Hub {
             warm = true;
         }
         self.warm_reset_bits &= !(1 << port);
-        let mut outcome: Result<PortStatus> = Err(Error::PortNotEnabled);
+        let mut outcome: Result<PortStatus> = Err(Error::Device(Fault::PortNotEnabled));
         let tries = cfg.retries.port_reset;
         for i in 0..tries {
             let feat = if warm {
@@ -1026,7 +1033,7 @@ impl Hub {
                     log!(
                         hal,
                         Error,
-                        "usb: port {port} cannot {}reset: {e}",
+                        "port {port} cannot {}reset: {e}",
                         if warm { "warm " } else { "" }
                     );
                     Err(e)
@@ -1036,15 +1043,17 @@ impl Hub {
                     .await?
                 {
                     ResetWait::Done(s) => Ok(s),
-                    ResetWait::NotConnected => Err(Error::Disconnected),
-                    ResetWait::Busy => Err(Error::PortNotEnabled),
-                    ResetWait::Retry => Err(Error::DebounceFailed),
+                    ResetWait::NotConnected => Err(DISCONNECTED),
+                    ResetWait::Busy => Err(Error::Device(Fault::PortNotEnabled)),
+                    ResetWait::Retry => Err(Error::Device(Fault::DebounceFailed)),
                 },
             };
             let final_try = i + 1 == tries;
-            let done_or_gone =
-                matches!(r, Ok(_) | Err(Error::Disconnected | Error::ControllerGone))
-                    || (matches!(r, Err(Error::PortNotEnabled)) && final_try);
+            let done_or_gone = matches!(
+                r,
+                Ok(_) | Err(Error::Device(Fault::Disconnected) | Error::Gone)
+            ) || (matches!(r, Err(Error::Device(Fault::PortNotEnabled)))
+                && final_try);
             if done_or_gone {
                 outcome = r;
                 self.port_op(host, hal, cfg, port, PortOp::Clear(port_feature::C_RESET))
@@ -1086,27 +1095,27 @@ impl Hub {
                 }
                 // Hot or warm reset failed: SS.Inactive / Compliance Mode.
                 if !warm {
-                    log!(hal, Debug, "usb: port {port} hot reset failed, warm reset");
+                    log!(hal, Debug, "port {port} hot reset failed, warm reset");
                     warm = true;
                 }
             }
             log!(
                 hal,
                 Debug,
-                "usb: port {port} not enabled, trying {}reset again...",
+                "port {port} not enabled, trying {}reset again...",
                 if warm { "warm " } else { "" }
             );
             delay = cfg.timeouts.long_reset;
         }
         let status = match outcome {
             Ok(s) => s,
-            Err(Error::PortNotEnabled) => {
+            Err(Error::Device(Fault::PortNotEnabled)) => {
                 log!(
                     hal,
                     Error,
-                    "usb: port {port}: Cannot enable. Maybe the USB cable is bad?"
+                    "port {port}: Cannot enable. Maybe the USB cable is bad?"
                 );
-                return Err(Error::PortNotEnabled);
+                return Err(Error::Device(Fault::PortNotEnabled));
             }
             Err(e) => return Err(e),
         };
@@ -1122,8 +1131,10 @@ impl Hub {
         };
         hal.sleep(recovery).await;
         if let Some(dev) = device {
-            // The xHC may think the device is already reset; ignore errors.
-            let _ = host.reset_device(hal, dev, cfg.timeouts.ctrl_set).await;
+            // linux: hub_port_reset(): "The xHC may think the device is already
+            // reset, so ignore the status."
+            let r = host.reset_device(hal, dev, cfg.timeouts.ctrl_set).await;
+            hw::ignore(hal, Wait::ResetDevice, r);
         }
         Ok((status, status.speed(ss)))
     }
@@ -1131,7 +1142,7 @@ impl Hub {
     /// `hub_port_disable`: USB 3 ports are put in U3 (after the
     /// `hub_usb3_port_prepare_disable` link-state check), USB 2 ports have
     /// PORT_ENABLE cleared. Nothing is sent when the hub is in error.
-    pub async fn disable_port<HC: HostController, H: Hal>(
+    pub async fn disable_port<HC: HostController, H: Sleep + Barrier + Diag>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -1150,7 +1161,7 @@ impl Hub {
         };
         match r {
             Err(e) if !e.is_gone() => {
-                log!(hal, Error, "usb: port {port} cannot disable: {e}");
+                log!(hal, Error, "port {port} cannot disable: {e}");
                 Err(e)
             }
             r => r,
@@ -1167,7 +1178,7 @@ impl Hub {
     /// and clears every change bit, the over-current cool-down, and the
     /// SS.Inactive/Compliance warm-reset rule. `connect_change_pending`
     /// is the port's bit in `hub->change_bits` from [`activate`](Self::activate).
-    pub async fn port_event<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn port_event<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1204,7 +1215,7 @@ impl Hub {
                 log!(
                     hal,
                     Error,
-                    "usb: port {port} disabled by hub (EMI?), re-enabling..."
+                    "port {port} disabled by hub (EMI?), re-enabling..."
                 );
                 ev.connect_change = true;
             }
@@ -1223,7 +1234,7 @@ impl Hub {
             self.power_on(host, hal, cfg, true).await?;
             let (s, _) = self.port_status(host, hal, cfg, scratch, port).await?;
             if s.overcurrent() {
-                log!(hal, Error, "usb: port {port} over-current condition");
+                log!(hal, Error, "port {port} over-current condition");
                 ev.over_current_persists = true;
             }
         }
@@ -1253,7 +1264,7 @@ impl Hub {
                 .await?;
             }
             if change.any(PortChange::CONFIG_ERROR) {
-                log!(hal, Warn, "usb: port {port} config error");
+                log!(hal, Warn, "port {port} config error");
                 self.port_op(
                     host,
                     hal,
@@ -1275,11 +1286,11 @@ impl Hub {
                 log!(
                     hal,
                     Debug,
-                    "usb: port {port} wait for inactive link disconnect detect"
+                    "port {port} wait for inactive link disconnect detect"
                 );
                 continue;
             } else if !has_child || !status.connected() {
-                log!(hal, Debug, "usb: port {port} do warm reset, port only");
+                log!(hal, Debug, "port {port} do warm reset, port only");
                 ev.warm_reset = true;
                 match self
                     .reset_port(
@@ -1294,7 +1305,9 @@ impl Hub {
                     )
                     .await
                 {
-                    Err(Error::Disconnected) if !has_child => ev.connect_change = false,
+                    Err(Error::Device(Fault::Disconnected)) if !has_child => {
+                        ev.connect_change = false;
+                    }
                     Err(e) if e.is_gone() => return Err(e),
                     Err(_) => {
                         self.disable_port(host, hal, cfg, port).await?;
@@ -1302,7 +1315,7 @@ impl Hub {
                     Ok(_) => {}
                 }
             } else {
-                log!(hal, Debug, "usb: port {port} do warm reset, full device");
+                log!(hal, Debug, "port {port} do warm reset, full device");
                 ev.reset_device = true;
                 ev.connect_change = false;
             }
@@ -1315,7 +1328,7 @@ impl Hub {
     /// `hub_event`'s hub-status half: for bit 0 of the status-change
     /// bitmap, read the hub status and handle local-power and
     /// over-current changes (500 ms cool-down, then power on again).
-    pub async fn hub_event<HC: HostController, H: Hal, D: DmaBuffer>(
+    pub async fn hub_event<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1338,38 +1351,42 @@ impl Hub {
             self.power_on(host, hal, cfg, true).await?;
             let hs = self.hub_status(host, hal, cfg, scratch).await?;
             if hs.status & HubStatus::OVERCURRENT != 0 {
-                log!(hal, Error, "usb: hub over-current condition");
+                log!(hal, Error, "hub over-current condition");
                 ev.over_current_persists = true;
             }
         }
         Ok(ev)
     }
 
-    /// `hub_irq`: a completed status-change transfer. On success the
-    /// bitmap is returned (bit 0 hub, bit `n` port `n`) and the error
-    /// count reset; on an error the count goes up and after ten in a row
-    /// the hub is marked for reset (`hub->error`), which the caller does
-    /// with `usb_reset_device`. Returns `None` when there is nothing to do
-    /// but resubmit.
-    pub fn irq(&mut self, result: core::result::Result<u64, TransferError>) -> Option<u64> {
+    /// `hub_irq`: what a completed status-change transfer means. Success
+    /// resets the error count; an error counts towards
+    /// `cfg.retries.hub_irq_errors` in a row, after which the hub is marked
+    /// for reset (`hub->error`), which the caller does with
+    /// `usb_reset_device`.
+    pub fn irq(
+        &mut self,
+        cfg: &Config,
+        result: core::result::Result<u64, TransferError>,
+    ) -> HubIrq {
         match result {
             Ok(bits) => {
                 self.nerrors = 0;
-                Some(bits)
+                HubIrq::Changed(bits)
             }
+            // linux: -ENOENT, -ECONNRESET, -ESHUTDOWN: return, no resubmit.
             Err(
                 TransferError::Cancelled
                 | TransferError::Disconnected
                 | TransferError::ControllerGone,
-            ) => None,
+            ) => HubIrq::Stop,
             Err(_) => {
-                self.nerrors += 1;
-                if self.nerrors < 10 || self.error {
-                    return None;
+                self.nerrors = self.nerrors.saturating_add(1);
+                if self.nerrors < cfg.retries.hub_irq_errors || self.error {
+                    return HubIrq::Resubmit;
                 }
                 self.error = true;
                 self.nerrors = 0;
-                Some(0)
+                HubIrq::Reset
             }
         }
     }

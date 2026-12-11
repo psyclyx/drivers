@@ -59,16 +59,17 @@ resource tree or port-service framework. Zero dependencies beyond
 
 | Module | Contents |
 |--------|----------|
-| `regs` | `pci_regs.h` offsets and bits, `bitfield!` types |
+| `regs` | `pci_regs.h` offsets and bits (the PCIe capability register offsets re-exported from `hw::pci::pcie`), `bitfield!` types, and the type 0 / type 1 headers as ECAM register maps (`ECAM`, `ECAM_BRIDGE`) for `probe::decode` and the fence auditor |
 | `wire` | pure codecs: BAR sizing, bridge windows, bus numbers, link/MPS, MSI, PM rules, AER decode and names, ASPM latencies and L1.2 timing, hotplug state machine, DPC reasons, SR-IOV routing, PTM/ACS/ARI |
 | `bus`, `header`, `caps` | `Bdf`, `ConfigSpace`, `Ecam`, `FunctionConfig`; the common header; capability walks; `PcieCap` with `pcie_capability_*()`'s rules |
 | `bar`, `bridge` | BAR sizing/programming and bridge window/bus/reset programming over one `PciConfig` |
 | `enumerate`, `topology` | the scan into a caller-sized `Topology<N>`; `rescan_bridge` |
 | `assign` | pure planning (`size_bridges`, `assign`, `assign_below`, `release`) and `program` |
-| `ctrl` | `Controller` (one host bridge), `Config`, `Timeouts::LINUX` |
+| `ctrl` | `Controller` (one host bridge), `Config`, `Timeouts::LINUX` (`hw::Bound`s and fixed delays) |
+| `backoff` (private) | the doubling poll Linux uses for RRS, reset readiness and pending transactions, on the same deadline rule as `hw::wait` and reporting the same `Event::Waited` |
 | `device`, `msi`, `dpc`, `sriov`, `aspm`, `hotplug` | per-function, per-link and per-slot services |
-| `quirks` | `Quirks` (`hw::flags!`), `pci_quirks(PciId)`, `quirks_for(&impl PciConfig)` |
-| `error` | `Error` with `Timeout { waiting_for: Wait, .. }`, `ControllerGone`, `Invalid`, `Unsupported`, and the PCI-specific refusals |
+| `quirks` | `Quirks` (`hw::flags!`), the id table `pci_quirks(PciId)`, the class table `CLASS_QUIRKS`, `quirks_for(PciKey)`, and `function_quirks(&impl PciConfig)` (adds the one register-keyed fixup); resolved once per function at enumeration, never changed after |
+| `error` | the `hw::errors!` vocabulary: `Wait` (what a timeout was for, including `Ready(Reset)` for `pci_dev_wait()`), `Invalid`, `Unsupported`, `Fault` (link down, power fault, latch open, refused power state, BAR mismatch, inconsistent SR-IOV capability); `Error = hw::Error<Vocab>` |
 
 The caller owns the `Controller` (immutable), the `Topology<N>` (the
 device table: enumeration fills it, assignment plans in it), one
@@ -81,16 +82,27 @@ The shared driver shape, adapted to a bus core: `Controller::new(space,
 Config)` touches nothing; `Config::new(root_bus, max_bus, apertures)`
 fills Linux's defaults (there is no `Config::for_pci`: a host bridge is
 not a PCI function keyed in a table; the per-function quirk lookup is
-`quirks::pci_quirks`/`quirks_for`). Every bound and fixed delay is in
-`Timeouts` (`LINUX`: 60 s RRS and reset readiness, 100 ms after FLR,
-10 ms/200 µs around D3hot/D2, 2 ms `Trst`, 100 ms link settle, 1 s link
-and slot command, 1.25 s presence, 1 s DPC `RP_BUSY`, 100 ms after VF
-enable).
+`quirks::quirks_for(PciKey)`). Every bound and fixed delay is in
+`Timeouts` (`LINUX`: 60 s RRS and reset readiness polled 1, 2, 4 ... ms,
+700 ms for pending transactions polled 100, 200, 400 ms, 100 ms after
+FLR, 10 ms/200 µs around D3hot/D2, 2 ms `Trst`, 100 ms link settle, 1 s
+link and slot command, 1.25 s presence, 1 s DPC `RP_BUSY`, 100 ms after
+VF enable, 1 s after VF disable).
+
+Three contexts: the control context owns the `Controller`, the
+`Topology` and each `SlotPort`; the interrupt context holds a
+`SlotIrq` per slot (`SlotPort::irq_handle`) and a copy of each port's
+`Device`, and calls `take_irq` on them (read and acknowledge, no `hal`,
+so no logging); a PCI core has no data path. Control futures are `Send`
+when the caller's configuration space and `hal` are (unit test
+`control_futures_are_send_and_small`); sizes in a debug build:
+`Controller::bring_up` 1256 B, `Device::flr` 272 B.
 
 ## Verification
 
 | Component | Tier | Evidence |
 |-----------|------|----------|
+| `backoff`, `regs::ECAM` | T3 | unit tests (the schedule is Linux's 0/100/300/700 ms and 16 RRS sleeps); Kani (above) |
 | `wire` codecs | T3 | 16 proptests against models; Kani: BAR and ROM sizing round trips over every kind/size/address, bridge mem/pref/IO windows, bus numbers, MSI multiple/mask, MPS, supported speeds, SR-IOV routing ids and page size, L1.2 threshold, ASPM state rules, DPC reasons, hotplug ISR and "no event overflows `Actions`" |
 | `bus` | T3 | unit tests; Kani: `Bdf` routing id / ECAM offset injective and inverse |
 | `assign` | T3 | unit + proptests; Kani: first-fit allocator results inside the window, aligned, disjoint (3 symbolic requests), the 32-bit limit, host window choice by type; random-hierarchy property test (below) |
@@ -99,9 +111,11 @@ enable).
 | whole core | T2 | `random_hierarchies`: random trees of switches and endpoints (random BAR kinds and sizes) are found completely at the routing ids the model gives them; every BAR aligned, below 4 GiB when 32-bit, nested in its bridges' windows, endpoint BARs disjoint (run with 3000 cases while developing) |
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, builds for `wasm32-unknown-unknown` and `x86_64-unknown-none` |
 
-Counts: 78 unit tests (16 of them proptests), 30 scenario tests plus the
-random-hierarchy property test, 23 Kani harnesses (all pass:
-`scripts/kani.sh -p pure-pci`). Miri: the unit tests and the 30 scenario tests are clean
+Counts: 81 unit tests (16 of them proptests), 32 scenario tests plus the
+random-hierarchy property test, 25 Kani harnesses (all pass:
+`scripts/kani.sh -p pure-pci`; new in cohesion pass 4: the back-off step
+never overshoots its bound, the ECAM maps resolve every header offset
+within its own function). Miri: the unit tests and the scenario tests were clean before cohesion pass 4 (not re-run)
 (`MIRIFLAGS=-Zmiri-disable-isolation`, for proptest's persistence).
 
 QEMU (`scripts/qemu-run.sh`, feature `pci`): `pci_port_services` runs on
@@ -147,15 +161,25 @@ for f in topo.iter() {
 
 To keep a firmware layout, set `Config::reassign = false`: firmware's BARs
 and windows are claimed and only what it left unassigned is placed (after
-the last claimed address in each window). For hotplug, poll
-`SlotPort::poll_events` (or call it from the port's interrupt), feed the
-events to `wire::hotplug::Slot`, and carry out its `Action`s:
+the last claimed address in each window). For hotplug, call
+`SlotIrq::take_irq` from the port's interrupt (or poll
+`SlotPort::take_irq`), feed the events to `wire::hotplug::Slot`, and carry out its `Action`s:
 `enable_slot` → `enumerate::rescan_bridge` → `assign::assign_below` →
 `Controller::program`; on removal, `Topology::remove_buses` and
 `disable_slot`.
 
 ## Known gaps
 
+* **Deliberate deviations from Linux in cohesion pass 4**: the slot's
+  command-completed interrupt (`CCIE`) is never enabled and the
+  interrupt context never acknowledges `SLTSTA.CC`: `wait_command` polls
+  it from the control context, so the two contexts never race over that
+  RW1C bit (Linux sleeps on a wait queue its ISR wakes). A function that
+  never leaves Configuration RRS during the scan is skipped (as Linux
+  does), where pure-pci used to abort the scan with a timeout.
+* `wire::hotplug::Slot`'s transitions are pure and take no `hal`, so
+  they emit no `Event::Entered`; `SlotState` implements `Staged` for
+  callers that report them.
 * **Window sizing deviates from Linux in one place**: a bridge window's
   start alignment is the largest alignment inside it, not
   `calculate_head_align()`'s smaller value. With first-fit placement the

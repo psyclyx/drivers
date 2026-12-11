@@ -15,42 +15,50 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`] | register map: `Reg` consts and `bitfield!` types, Linux names |
-//! | [`wire`] | advanced Tx data/context and Rx descriptors, encode/decode, usable alone |
+//! | [`wire`] | `intel_eth::desc`: the advanced Tx data/context and Rx descriptors igb shares with igc, usable alone |
 //! | [`tx`] / [`rx`] | the data path: `hw::DescRing`s of 16-byte descriptors, sync, `#[inline]` |
-//! | [`irq`] | cause decoding, IVAR/MSIXBM placement, `EIMS` masks, ITR moderation as pure functions |
+//! | [`irq`] | [`IrqHandle`], cause decoding, IVAR/MSIXBM placement, `EIMS` masks; ITR moderation from `intel_eth::itr` |
 //! | [`rss`] | RSS key, redirection table and `MRQC` encoders |
 //! | [`mac`] | receive address/multicast/VLAN filters, flow control, PCIe master disable, LEDs, counters |
 //! | [`phy`] | `MDIC` access (IGP paging, direct 82580+), identification, reset, autoneg, per-PHY link setup |
 //! | [`nvm`] | `EERD` reads, I210 shadow RAM and iNVM, checksums per MAC, MAC address, configuration words |
-//! | [`sem`] | `SWSM`, `SW_FW_SYNC` and `EECD` grant as pure protocols |
-//! | [`hw`] | the borrowed register/clock context and [`Timeouts`] |
-//! | [`ctrl`] | the async control path: [`Controller`], [`Config`] |
+//! | [`sem`] | igb's use of `intel_eth::sem` (`SMBI` policy per MAC, the 82575 NVM grant) |
+//! | [`ctx`] | the borrowed register/clock context a register sequence runs in |
+//! | [`ctrl`] | the async control path: [`Controller`], [`Config`], [`Timeouts`] |
 //! | [`quirks`] | `igb_pci_tbl`, `enum e1000_mac_type` and `IGB_FLAG_*` as data |
-//! | [`error`] | the error type |
+//! | [`error`] | the `hw::errors!` vocabulary (shared rows take `intel_eth`'s values) |
 //!
 //! ## Who owns what
 //!
 //! The caller implements three traits from `pure-hw`: [`Mmio`](hw::Mmio)
 //! over BAR0, [`DmaBuffer`](hw::DmaBuffer) over memory the device can
-//! reach, and [`Hal`](hw::Hal) for the clock, sleeping, barriers and
-//! logging. Every mutable piece of driver state is a value the caller owns
+//! reach, and the clock, sleep, barrier and diagnostics traits of
+//! `pure-hw`: the data path asks only for [`Barrier`](hw::Barrier), a wait
+//! for [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag), the interrupt path for
+//! nothing. Every mutable piece of driver state is a value the caller owns
 //! and protects however it likes:
 //!
-//! * one [`Controller<H>`](ctrl::Controller): the register handle and the
+//! * one [`Controller<M>`](ctrl::Controller): the register handle and the
 //!   [`Mac`](mac::Mac), [`Phy`](phy::Phy), [`Nvm`](nvm::Nvm) and
 //!   [`Semaphore`](sem::Semaphore) components, plus link, interrupt-mask
 //!   and lifecycle state. Driven by one task (its `async fn`s hold
 //!   `&mut self`).
-//! * one [`TxQueue<H>`](tx::TxQueue) per hardware transmit queue (up to 16):
+//! * one [`TxQueue<M, D>`](tx::TxQueue) per hardware transmit queue (up to 16):
 //!   the descriptor memory and a register handle it uses only for its
 //!   `TDT`. The unit of exclusive access for transmit.
-//! * one [`RxQueue<H>`](rx::RxQueue) per receive queue: the descriptor
+//! * one [`RxQueue<M, D>`](rx::RxQueue) per receive queue: the descriptor
 //!   memory and its `RDT`. The unit of exclusive access for receive.
 //! * all frame buffers: the caller maps them and hands in `BusAddr`s
 //!   ([`hw::Segment`], [`RxQueue::refill`](rx::RxQueue::refill)); it
 //!   keeps each transmit's [`TxHandle`] until
 //!   [`reclaim`](tx::TxQueue::reclaim) says the hardware is done. The
 //!   driver never reads or writes payload.
+//! * any number of [`IrqHandle<M>`](irq::IrqHandle)s (`Controller::irq_handle`, `M:
+//!   Clone`): a register handle and the masks fixed at attach.
+//!   `take_irq` reads and acknowledges `ICR` with no `hal` and none of
+//!   the controller's state, so an interrupt is taken even while a
+//!   control operation holds the controller; its owner applies the result
+//!   with [`Controller::on_irq`](ctrl::Controller::on_irq).
 //!
 //! ## Concurrency contract
 //!
@@ -95,7 +103,7 @@
 //! | configure | [`configure`](ctrl::Controller::configure) (filters, `TCTL`, RSS, `RCTL`, rings) | `igb_configure()` |
 //! | start | [`up`](ctrl::Controller::up) | `igb_up()` |
 //! | stop | [`down`](ctrl::Controller::down) | `igb_down()` |
-//! | recover | `IrqEvents::reset_required` (`DRSTA`), a Tx hang, [`Error::ControllerGone`] → down, reset, configure, up | `igb_reset_task()` |
+//! | recover | `IrqEvents::reset_required` (`DRSTA`), a Tx hang, `Error::Gone` → down, reset, configure, up | `igb_reset_task()` |
 //!
 //! ## Wiring it into a kernel
 //!
@@ -103,7 +111,7 @@
 //!
 //! ```text
 //! probe:
-//!   cfg  = Config::for_pci_config(&pci_config)?                 // quirks::board_for
+//!   cfg  = Config::for_pci(PciKey::read_from(&pci_config))?     // quirks::board_for; None: not ours
 //!   ctrl = Controller::new(bar0, cfg)?                          // reads STATUS/CTRL_EXT/FWSM/EECD only
 //!   ctrl.init_pci(&pci_config)                                  // PCIe completion timeout
 //!   ctrl.reset(hal).await?                                      // PHY id, igb_reset
@@ -116,15 +124,17 @@
 //!   ctrl.configure(hal, &mut tx, &mut rx, RxMode { .. }).await? // DRV_LOAD, filters, TCTL, MRQC, RCTL, rings
 //!   rx.refill(buffers.map(|b| b.bus_addr)); rx.ring_doorbell(hal)  // post every buffer
 //!   ctrl.up(hal)                                                // GPIE/IVAR, EITR, IMS/EIMS
+//!   irq  = ctrl.irq_handle()                                    // for the interrupt context
 //!   ctrl.set_vlan_filter(hal, 0, true)                          // what the 8021q core adds
 //!
 //! interrupt (legacy/MSI, or the MSI-X "other" vector):
-//!   ev = ctrl.handle_icr(hal)                                   // reads ICR; LSC -> get_link_status
-//!   if ev.link_change { run the watchdog }   if ev.reset_required { schedule recovery }
-//!   poll rx and tx; ctrl.rearm_queue(hal, eims) / ctrl.rearm_other(hal)
+//!   ev = irq.take_irq()                                         // reads ICR; no hal, no controller
+//!   (owner) if ctrl.on_irq(ev) { run the watchdog now }   if ev.reset_required { schedule recovery }
+//!   poll rx and tx; irq.rearm_queue(eims) / irq.rearm_other()
 //!
-//! watchdog (every 2 s and after LSC):
-//!   match ctrl.watchdog(hal).await? { LinkEvent::Up{..} => carrier on, Down => carrier off, NoChange => {} }
+//! watchdog (at the deadline it returns, and at once after an LSC):
+//!   (ev, next) = ctrl.watchdog(hal).await?                     // never sleeps; next is 2 s away,
+//!   match ev { LinkEvent::Up{..} => carrier on, Down => off, NoChange => {} }  // or 100 ms while the partner's receiver settles
 //!
 //! transmit (owner of tx):
 //!   h = tx.transmit(hal, segments.iter().copied(), TxFlags { offload, vlan, .. })?
@@ -136,14 +146,11 @@
 //!                                         rx.post(new_buffer); }
 //!   rx.ring_doorbell(hal)
 //!
-//! close: ctrl.down(hal).await; ctrl.reset(hal).await; tx.reset(); rx.reset(); ctrl.release_hw_control(hal)
+//! close: ctrl.down(hal).await; ctrl.reset(hal).await; tx.reset(); rx.reset(); ctrl.release_hw_control()
 //! ```
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "igb";
@@ -164,16 +171,15 @@ pub mod rss;
 pub mod rx;
 pub mod sem;
 pub mod tx;
-pub mod wire;
+pub use intel_eth::desc as wire;
 
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, LinkEvent, LinkState, RxMode, State};
-pub use ctx::Timeouts;
-pub use error::{Error, Invalid, Wait};
-pub use hw::PciId;
-pub use irq::{IntMode, IrqEvents};
+pub use ctrl::{Config, Controller, LinkEvent, LinkState, RxMode, State, Timeouts};
+pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
+pub use hw::{PciId, PciKey};
+pub use irq::{IntMode, IrqEvents, IrqHandle};
 pub use mac::{Duplex, FcMode, Speed};
 pub use quirks::{BoardInfo, MacType, MediaType, Quirks};
 pub use rx::{Rx, RxDrop, RxFrame, RxOptions, RxQueue};

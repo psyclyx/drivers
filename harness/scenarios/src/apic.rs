@@ -297,7 +297,7 @@ pub fn delivery(ctx: &mut Ctx) -> Result {
     // SAFETY: the I/O APIC window of every q35, mapped uncached; the PICs
     // and every entry are masked, nothing else programs it.
     let window = unsafe { VolatileMmio::new(IOAPIC_BASE as *mut u8, 0x100) };
-    let mut io = IoApic::new(window, 0, false).map_err(|e| err("I/O APIC", e))?;
+    let io = IoApic::new(window, 0, false).map_err(|e| err("I/O APIC", e))?;
     let mut saved = [Rte(0); 64];
     io.save(&mut saved).map_err(|e| err("save", e))?;
     println!(
@@ -310,7 +310,7 @@ pub fn delivery(ctx: &mut Ctx) -> Result {
     io.clear_all(hal).map_err(|e| err("clear_IO_APIC", e))?;
 
     let old_idt = build_idt();
-    let r = run(ctx, &apic, &mut io, &msr, &cfg, features, old_idt);
+    let r = run(ctx, &apic, &io, &msr, &cfg, features, old_idt);
 
     // Hand back as Linux does before kexec/reboot: I/O APIC entries as
     // found, the local APIC in virtual-wire mode.
@@ -326,7 +326,7 @@ pub fn delivery(ctx: &mut Ctx) -> Result {
 fn run(
     ctx: &Ctx,
     apic: &LocalApic<XApic<VolatileMmio>>,
-    io: &mut IoApic<VolatileMmio>,
+    io: &IoApic<VolatileMmio>,
     msr: &CpuMsr,
     cfg: &Config,
     features: Features,
@@ -337,8 +337,8 @@ fn run(
     // --- HPET timer 2 → I/O APIC pin → local APIC ---------------------------------
     // SAFETY: the HPET block, uncached; the hpet scenario is done with it.
     let hmmio = unsafe { VolatileMmio::new(HPET_BASE as *mut u8, 0x400) };
-    let mut hpet = hpet::Controller::new(hmmio, hpet::Config::default_x86())
-        .map_err(|e| err("hpet attach", e))?;
+    let mut hpet =
+        hpet::Controller::new(hmmio, hpet::Config::LINUX).map_err(|e| err("hpet attach", e))?;
     block_on(hpet.enable(hal), || {}).map_err(|e| err("hpet enable", e))?;
     let mut t = hpet.timer_ref(2).map_err(|e| err("hpet timer 2", e))?;
     let cap = t.caps().route_cap;
@@ -357,9 +357,7 @@ fn run(
     t.set_trigger(HpetTrigger::Level);
     t.set_route(HpetRoute::IoApic(pin))
         .map_err(|e| err("hpet route", e))?;
-    if t.is_pending() {
-        t.ack();
-    }
+    t.take_irq();
     t.set_state_oneshot();
     t.set_next_event(hpet.ns_to_ticks(1_000_000) as u32)
         .map_err(|e| err("hpet arm", e))?;
@@ -381,7 +379,7 @@ fn run(
         "took {hits} interrupts, last {last:#x}"
     );
     ensure!(apic.isr(V_IOAPIC) && !apic.irr(V_IOAPIC), "IRR → ISR");
-    t.ack(); // the handler quiets the source
+    t.take_irq(); // the handler quiets the source
     let ioapic_eoi = apic.eoi_level(V_IOAPIC);
     if ioapic_eoi {
         io.eoi(pin, V_IOAPIC).map_err(|e| err("ioapic eoi", e))?;
@@ -394,9 +392,7 @@ fn run(
     ensure!(!apic.isr(V_IOAPIC) && !remote, "EOI did not end it");
     t.shutdown();
     io.mask(pin).map_err(|e| err("mask", e))?;
-    if t.is_pending() {
-        t.ack();
-    }
+    t.take_irq();
 
     // --- self IPI ---------------------------------------------------------------------
     apic.try_send(hal, Ipi::to(Dest::SelfOnly, V_IPI))
@@ -436,7 +432,7 @@ fn run(
         "timer: {hits} taken, last {last:#x}"
     );
     apic.eoi();
-    timer.shutdown();
+    timer.shutdown(hal);
 
     // --- TSC deadline -----------------------------------------------------------------
     if cfg.tsc_deadline {
@@ -450,7 +446,7 @@ fn run(
         let (hits, _) = take_interrupts(old_idt);
         ensure!(hits == 1, "deadline: {hits} taken");
         apic.eoi();
-        dl.shutdown();
+        dl.shutdown(hal);
     } else {
         println!("  TSC-deadline timer: not offered by this CPU model");
     }

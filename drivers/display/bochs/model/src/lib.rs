@@ -30,14 +30,16 @@
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
 use bochs::regs::{
-    Enable, PCI_VGA_BOCHS_OFFSET, PCI_VGA_EDID_SIZE, PCI_VGA_IOPORT_OFFSET, PCI_VGA_QEXT_OFFSET,
-    VBE_DISPI_ID5, VBE_DISPI_INDEX_BANK, VBE_DISPI_INDEX_BPP, VBE_DISPI_INDEX_ENABLE,
-    VBE_DISPI_INDEX_ID, VBE_DISPI_INDEX_NB, VBE_DISPI_INDEX_VIDEO_MEMORY_64K,
-    VBE_DISPI_INDEX_VIRT_HEIGHT, VBE_DISPI_INDEX_VIRT_WIDTH, VBE_DISPI_INDEX_X_OFFSET,
-    VBE_DISPI_INDEX_XRES, VBE_DISPI_INDEX_Y_OFFSET, VBE_DISPI_INDEX_YRES, VBE_DISPI_IOPORT_DATA,
-    VBE_DISPI_IOPORT_INDEX,
+    Enable, PCI_VGA_BOCHS_OFFSET, PCI_VGA_EDID_SIZE, PCI_VGA_IOPORT_OFFSET, PCI_VGA_MMIO_SIZE,
+    PCI_VGA_QEXT_BIG_ENDIAN, PCI_VGA_QEXT_LITTLE_ENDIAN, PCI_VGA_QEXT_OFFSET,
+    PCI_VGA_QEXT_REG_BYTEORDER, PCI_VGA_QEXT_REG_SIZE, VBE_DISPI_ID5, VBE_DISPI_INDEX_BANK,
+    VBE_DISPI_INDEX_BPP, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_INDEX_ID, VBE_DISPI_INDEX_NB,
+    VBE_DISPI_INDEX_VIDEO_MEMORY_64K, VBE_DISPI_INDEX_VIRT_HEIGHT, VBE_DISPI_INDEX_VIRT_WIDTH,
+    VBE_DISPI_INDEX_X_OFFSET, VBE_DISPI_INDEX_XRES, VBE_DISPI_INDEX_Y_OFFSET, VBE_DISPI_INDEX_YRES,
+    VBE_DISPI_IOPORT_DATA, VBE_DISPI_IOPORT_INDEX, VGA_ATT_W, VGA_IS1_RC, VGA_MIS_R, VGA_MIS_W,
+    VGA_PORT_FIRST,
 };
-use sim::{Ctx, Device, Width};
+use sim::{Ctx, Device, Presence, Width};
 
 /// `VBE_DISPI_MAX_XRES` in QEMU.
 pub const MAX_XRES: u16 = 16000;
@@ -172,7 +174,7 @@ pub struct BochsModel {
     fault_id: Option<u16>,
     fault_mem: Option<u16>,
     frozen: bool,
-    gone: bool,
+    presence: Presence,
     stats: Stats,
 }
 
@@ -201,7 +203,10 @@ impl BochsModel {
             fault_id: None,
             fault_mem: None,
             frozen: false,
-            gone: false,
+            presence: Presence::new(match cfg.interface {
+                Interface::Mmio => PCI_VGA_MMIO_SIZE,
+                Interface::Ports => 0x1_0000,
+            }),
             stats: Stats::default(),
             cfg,
         }
@@ -222,7 +227,7 @@ impl BochsModel {
     }
     /// Leave the bus: every read returns all ones, writes are dropped.
     pub fn vanish(&mut self) {
-        self.gone = true;
+        self.presence.vanish();
     }
     /// Counters.
     #[must_use]
@@ -441,10 +446,11 @@ impl BochsModel {
             return 0;
         }
         match port {
-            0x3cc => self.misc,
+            VGA_MIS_R => self.misc,
+            // VGA_ATT_R and VGA_IS1_RM: ports the driver never touches.
             0x3c1 => self.ar_index,
             // IS1 answers where the misc colour bit puts it, else open bus.
-            0x3da if self.misc & 1 != 0 => {
+            VGA_IS1_RC if self.misc & 1 != 0 => {
                 self.ar_flip = false;
                 0
             }
@@ -461,8 +467,8 @@ impl BochsModel {
             return;
         }
         match port {
-            0x3c2 => self.misc = v,
-            0x3c0 => {
+            VGA_MIS_W => self.misc = v,
+            VGA_ATT_W => {
                 if !self.ar_flip {
                     self.ar_index = v & 0x3f;
                 }
@@ -486,7 +492,7 @@ impl BochsModel {
             return v;
         }
         if (PCI_VGA_IOPORT_OFFSET..PCI_VGA_IOPORT_OFFSET + 0x20).contains(&offset) {
-            let port = 0x3c0 + (offset - PCI_VGA_IOPORT_OFFSET) as u16;
+            let port = VGA_PORT_FIRST + (offset - PCI_VGA_IOPORT_OFFSET) as u16;
             let mut v = 0u64;
             for k in (0..n as u16).rev() {
                 v = (v << 8) | u64::from(self.vga_read(port + k));
@@ -506,24 +512,24 @@ impl BochsModel {
         }
         if self.cfg.qext && (PCI_VGA_QEXT_OFFSET..PCI_VGA_QEXT_OFFSET + 8).contains(&offset) {
             let v = match offset - PCI_VGA_QEXT_OFFSET {
-                0 => 8,
-                4 => {
+                PCI_VGA_QEXT_REG_SIZE => 8,
+                PCI_VGA_QEXT_REG_BYTEORDER => {
                     if self.big_endian {
-                        0xbebe_bebe
+                        PCI_VGA_QEXT_BIG_ENDIAN
                     } else {
-                        0x1e1e_1e1e
+                        PCI_VGA_QEXT_LITTLE_ENDIAN
                     }
                 }
                 _ => 0,
             };
-            return v & width.mask();
+            return u64::from(v) & width.mask();
         }
         0
     }
 
     fn mmio_write_one(&mut self, offset: usize, width: Width, value: u64) {
         if (PCI_VGA_IOPORT_OFFSET..PCI_VGA_IOPORT_OFFSET + 0x20).contains(&offset) {
-            let port = 0x3c0 + (offset - PCI_VGA_IOPORT_OFFSET) as u16;
+            let port = VGA_PORT_FIRST + (offset - PCI_VGA_IOPORT_OFFSET) as u16;
             for k in 0..width.bytes() as u16 {
                 self.vga_write(port + k, (value >> (8 * k)) as u8);
             }
@@ -543,10 +549,10 @@ impl BochsModel {
                     self.dispi_write(idx + 1, (value >> 16) as u16);
                 }
             }
-        } else if self.cfg.qext && offset == PCI_VGA_QEXT_OFFSET + 4 {
+        } else if self.cfg.qext && offset == PCI_VGA_QEXT_OFFSET + PCI_VGA_QEXT_REG_BYTEORDER {
             match value as u32 {
-                0xbebe_bebe => self.big_endian = true,
-                0x1e1e_1e1e => self.big_endian = false,
+                PCI_VGA_QEXT_BIG_ENDIAN => self.big_endian = true,
+                PCI_VGA_QEXT_LITTLE_ENDIAN => self.big_endian = false,
                 _ => {}
             }
         }
@@ -573,8 +579,8 @@ impl BochsModel {
 
 impl Device for BochsModel {
     fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.gone {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         match self.cfg.interface {
             Interface::Mmio => self.mmio_read_one(offset, width),
@@ -583,7 +589,7 @@ impl Device for BochsModel {
     }
 
     fn mmio_write(&mut self, _cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.gone {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         match self.cfg.interface {

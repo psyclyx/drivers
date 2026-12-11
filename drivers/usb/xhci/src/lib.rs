@@ -7,8 +7,9 @@
 //! machine over caller-owned memory, with every effect behind a trait the
 //! caller implements.
 //!
-//! What this crate is **not**: a USB core. It knows nothing about hubs,
-//! class drivers or URBs. It enumerates a device far enough to run control
+//! What this crate is **not**: a USB core. It knows nothing about hubs or
+//! class drivers; with feature `usb`, `hcd` implements `pure-usb`'s
+//! `HostController` (the URB layer) over it. It enumerates a device far enough to run control
 //! and bulk/interrupt transfers on it and hands everything else to a USB
 //! stack on top.
 //!
@@ -22,7 +23,8 @@
 //! | [`mem`]   | DCBAA, scratchpad array, Device and Input context views. |
 //! | [`ctrl`]  | `Config`/`Timeouts`; `async` control path: BIOS handoff, halt/reset/init/run, the command ring and every command, root hub ports, control transfers. |
 //! | [`xfer`]  | Sync data path: queueing bulk/interrupt/control TDs, completing Transfer Events, the interrupter / event ring service loop, doorbells. |
-//! | [`quirks`]| Linux `xhci_pci_quirks()` as a `const fn` keyed on `PciId`, the flag set as a `hw::flags!`, and the behaviour each flag changes here. |
+//! | [`quirks`]| Linux `xhci_pci_quirks()` as a `const` table read by [`quirks_for`] (keyed on `PciKey` and HCIVERSION), the flag set as a `hw::flags!`, and the behaviour each flag changes here. |
+//! | `hcd`   | (feature `usb`) `XhciHost`: `pure-usb`'s `HostController` over this crate. |
 //!
 //! ## Who owns what
 //!
@@ -86,21 +88,21 @@
 //! | configure | [`program`](ctrl::Controller::program), [`Interrupter::program`](xfer::Interrupter::program) | `xhci_init()`, `xhci_add_interrupter()` |
 //! | start | [`run`](ctrl::Controller::run) | `xhci_run()` |
 //! | stop | [`stop`](ctrl::Controller::stop) | `xhci_stop()` / `xhci_shutdown()` |
-//! | recover | [`irq_status`](ctrl::Controller::irq_status) = `ControllerError` → halt, reset, configure, run; [`abort_command_ring`](ctrl::Controller::abort_command_ring) for a stuck command | `xhci_irq()` HCE path, `xhci_abort_cmd_ring()` |
+//! | recover | [`take_irq`](ctrl::IrqHandle::take_irq) = `ControllerError` → halt, reset, configure, run; [`abort_command_ring`](ctrl::Controller::abort_command_ring) for a stuck command | `xhci_irq()` HCE path, `xhci_abort_cmd_ring()` |
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
 //! probe:
-//!   ctrl = Controller::new(bar, Config::for_pci_config(&pci_config, hciversion))?  // or for_pci(id, rev, hciversion)
+//!   ctrl = Controller::new(bar, Config::for_pci(PciKey::read_from(&pci_config), hciversion)?)?
 //!   ctrl.bios_handoff(hal, force).await?            // once, before anything else
 //!   ctrl.halt(hal).await?; ctrl.reset(hal).await?    // xhci_gen_setup
 //!   allocate: Dcbaa, Scratchpad (+ page buffers), CommandRing, EventRing + ERST
 //!   ctrl.program(&dcbaa, &cmd_ring); intr0.program(write_hi_lo)  // xhci_init
 //!   ctrl.run(hal, &intr0, 40_000).await?            // xhci_run
 //!
-//! interrupt handler (owns intr0):
-//!   match ctrl.irq_status() {
+//! interrupt handler (owns intr0 and irq = ctrl.irq_handle(bar, msi), made once):
+//!   match irq.take_irq() {
 //!     Events => for ev in intr0.events(hal) { route(ev) }   // drop publishes ERDP
 //!     ControllerError => schedule halt + reset
 //!     NotOurs | Gone => ...
@@ -136,9 +138,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "xhci";
@@ -148,6 +147,8 @@ extern crate std;
 
 pub mod ctrl;
 pub mod error;
+#[cfg(feature = "usb")]
+pub mod hcd;
 pub mod mem;
 pub mod quirks;
 pub mod regs;
@@ -159,16 +160,16 @@ pub mod xfer;
 mod proofs;
 
 pub use ctrl::{
-    CommandContext, CommandRing, CommandToken, Config, Controller, Handoff, IrqStatus, Port,
-    PortStatus, Timeouts,
+    CommandContext, CommandRing, CommandToken, Config, Controller, Detected, Handoff, Irq,
+    IrqHandle, Port, PortStatus, Retries, Timeouts,
 };
-pub use error::{Error, Invalid, Result, Wait};
+pub use error::{Error, Fault, Invalid, Result, Wait};
 pub use mem::{Dcbaa, DeviceContext, InputContext, Scratchpad};
-pub use quirks::{Quirks, pci_quirks};
+pub use quirks::{Quirks, quirks_for};
 pub use regs::{Capabilities, LinkState, PortMap, Portsc, ProtocolCap, Speed};
 pub use ring::{EventRing, RingIndex, TRB_SEGMENT_SIZE, TRBS_PER_SEGMENT, TrbRing};
 pub use wire::{Command, CommandCompletionEvent, CompletionCode, Event, TransferEvent, Trb};
 pub use xfer::{
-    BulkRequest, CancelAction, Completion, ControlRequest, Doorbells, Events, Interrupter,
+    BulkRequest, CancelAction, Completion, ControlRequest, Doorbells, Drained, Events, Interrupter,
     Recovery, TdDone, TransferRing,
 };

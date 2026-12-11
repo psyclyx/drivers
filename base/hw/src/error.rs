@@ -263,12 +263,13 @@ impl Label for Never {
 /// ```
 ///
 /// Each block is `enum <Wait|Invalid|Unsupported|Fault> { rows }`, in any
-/// order, each at most once; `Wait` is required, the others may be
-/// omitted. A row is `Variant => "message"`, `Variant(T, ..) => "message
-/// with {} per field"` (fields are passed positionally, at most four, and
-/// each must be used) or `Variant { a: T, .. } => "message with {a}"`
-/// (fields by name). Doc comments and attributes on blocks and rows are
-/// kept.
+/// order, each at most once; any may be omitted (an omitted `Wait`, for a
+/// driver that never waits, is `pub type Wait = hw::error::Never`). A row
+/// is `Variant => "message"`, `Variant(T, ..) => "message with {} per
+/// field"` (fields are passed positionally, at most four, and each must be
+/// used) or `Variant { a: T, .. } => "message with {a}"` (fields by name;
+/// the message documents them, so they need no doc comments). Doc comments
+/// and attributes on blocks and rows are kept.
 ///
 /// The example expands to what one would write by hand:
 ///
@@ -314,8 +315,18 @@ macro_rules! errors {
         $(#[$m:meta])* $vis:vis enum Fault { $($rows:tt)* } $($rest:tt)*) => {
         $crate::errors!(@munch [$($w)*] [$($i)*] [$($u)*] [$(#[$m])* ($vis) Fault { $($rows)* }] $($rest)*);
     };
+    // An omitted `Wait` block: the crate never waits (a timer whose
+    // registers are its whole state), so the label is `Never`.
+    (@munch [] [$($i:tt)*] [$($u:tt)*] [$($f:tt)*]) => {
+        /// What a timed-out wait was for: nothing, this crate never waits.
+        pub type Wait = $crate::error::Never;
+        $crate::errors!(@vocab [$($i)*] [$($u)*] [$($f)*]);
+    };
     (@munch [$($w:tt)+] [$($i:tt)*] [$($u:tt)*] [$($f:tt)*]) => {
         $crate::errors!(@enum $($w)+);
+        $crate::errors!(@vocab [$($i)*] [$($u)*] [$($f)*]);
+    };
+    (@vocab [$($i:tt)*] [$($u:tt)*] [$($f:tt)*]) => {
         $crate::errors!(@opt Invalid $($i)*);
         $crate::errors!(@opt Unsupported $($u)*);
         $crate::errors!(@opt Fault $($f)*);
@@ -372,12 +383,13 @@ macro_rules! errors {
         $vis enum $Name {
             $(
                 $(#[$vm])*
-                $V $( ( $($T),+ ) )? $( { $($F : $FT),+ } )?,
+                // Fields are documented by the row's message.
+                $V $( ( $($T),+ ) )? $( { $( #[allow(missing_docs)] $F : $FT ),+ } )?,
             )*
         }
 
         impl ::core::fmt::Display for $Name {
-            #[allow(unused_variables)]
+            #[allow(unused_variables, unreachable_patterns)] // one-row blocks: the `_` arm is dead
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     $(
@@ -515,6 +527,22 @@ mod tests {
             Error::Gone
         );
         assert!(std::format!("{e:?}").starts_with("Timeout { waiting_for: Ready"));
+    }
+
+    /// A crate that never waits omits `Wait`.
+    #[allow(unreachable_pub, dead_code)]
+    mod no_wait {
+        crate::errors! {
+            pub enum Invalid { Delta(u64) => "delta {}" }
+        }
+    }
+
+    #[test]
+    fn wait_block_may_be_omitted() {
+        let e: no_wait::Error = no_wait::Invalid::Delta(3).into();
+        assert_eq!(e.to_string(), "invalid argument: delta 3");
+        let none: Option<no_wait::Wait> = None::<super::Never>;
+        assert!(none.is_none());
     }
 
     #[test]

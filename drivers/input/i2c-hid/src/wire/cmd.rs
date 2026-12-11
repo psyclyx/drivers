@@ -14,6 +14,8 @@
 
 use core::fmt;
 
+use hid::ReportType;
+
 /// A command opcode (`I2C_HID_OPCODE_*`). The spec reserves values 0 and
 /// 9..=15; they encode and decode like any other.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -37,6 +39,20 @@ impl Opcode {
     /// `I2C_HID_OPCODE_SET_POWER`.
     pub const SET_POWER: Self = Self(0x08);
 
+    /// The opcode that carries the HID class request `r` (HID over I2C
+    /// §7.2: the same six requests as USB HID, numbered differently).
+    #[must_use]
+    pub const fn for_request(r: hid::Request) -> Self {
+        match r {
+            hid::Request::GetReport => Self::GET_REPORT,
+            hid::Request::SetReport => Self::SET_REPORT,
+            hid::Request::GetIdle => Self::GET_IDLE,
+            hid::Request::SetIdle => Self::SET_IDLE,
+            hid::Request::GetProtocol => Self::GET_PROTOCOL,
+            hid::Request::SetProtocol => Self::SET_PROTOCOL,
+        }
+    }
+
     /// The Linux name, for logs.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -57,34 +73,6 @@ impl Opcode {
 impl fmt::Debug for Opcode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}({:#x})", self.name(), self.0)
-    }
-}
-
-/// A report's type, as the command byte carries it (bits 5:4) and as
-/// Linux passes it (`0x01` input, `0x02` output, `0x03` feature; the
-/// same numbering as USB HID's `HID_REPORT_TYPE_*`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum ReportType {
-    /// Input report.
-    Input = 1,
-    /// Output report.
-    Output = 2,
-    /// Feature report.
-    Feature = 3,
-}
-
-impl ReportType {
-    /// From the 2-bit field; `None` for the reserved value 0.
-    #[inline]
-    #[must_use]
-    pub const fn from_bits(b: u8) -> Option<Self> {
-        match b & 3 {
-            1 => Some(Self::Input),
-            2 => Some(Self::Output),
-            3 => Some(Self::Feature),
-            _ => None,
-        }
     }
 }
 
@@ -409,6 +397,9 @@ mod tests {
         assert_eq!(Command::decode(&b[..2]), None);
         assert_eq!(Command::decode(&[0x00]), None);
         assert_eq!(std::format!("{:?}", Opcode::SET_POWER), "SET_POWER(0x8)");
-        assert_eq!(ReportType::from_bits(0), None);
+        for r in hid::Request::ALL {
+            assert_ne!(Opcode::for_request(r).name(), "reserved");
+        }
+        assert_eq!(Opcode::for_request(hid::Request::SetIdle), Opcode::SET_IDLE);
     }
 }

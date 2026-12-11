@@ -4,15 +4,14 @@
 
 mod common;
 
-use bt_hci::ctrl::{Inbound, TxError};
 use bt_hci::wire::data::{ACL_START, AclHeader};
 use bt_hci::{BdAddr, Error, Event, PacketType, Quirks, State, Transport};
+use bt_hci::{Inbound, TxError};
 use bt_hci_model::ModelConfig;
 use btusb::{Decline, Setup, Unsupported};
 use btusb_model::UsbOptions;
 use common::*;
 use hw::{DmaBuffer, Segment};
-use usb::wire::ch9::Speed;
 
 fn peer() -> BdAddr {
     BdAddr::from_msb([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])
@@ -20,7 +19,7 @@ fn peer() -> BdAddr {
 
 #[test]
 fn generic_dongle_comes_up() {
-    let w = bring_up(ModelConfig::dual_mode(), UsbOptions::default());
+    let w = bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()));
     assert_eq!(w.hci.state(), State::Up);
     let i = w.hci.info();
     assert_eq!(
@@ -62,7 +61,7 @@ fn events_split_across_interrupt_transfers() {
             event_chunk: chunk,
             ..UsbOptions::default()
         };
-        let w = bring_up(ModelConfig::dual_mode(), opts);
+        let w = bring_up(model(ModelConfig::dual_mode(), opts));
         assert_eq!(w.hci.state(), State::Up, "chunk {chunk}");
         assert_eq!(w.hci.info().name_str(), Some("pure-bt-hci-model"));
         assert_eq!(w.hci.transport().stats().err_rx, 0);
@@ -79,7 +78,7 @@ fn acl_over_bulk_with_coalesced_and_split_transfers() {
             acl_chunk,
             ..UsbOptions::default()
         };
-        let mut w = bring_up(m, opts);
+        let mut w = bring_up(model(m, opts));
         let sim = w.sim();
         let h = sim
             .run(w.hci.create_connection(&sim, peer()))
@@ -138,13 +137,13 @@ fn acl_over_bulk_with_coalesced_and_split_transfers() {
 
 #[test]
 fn le_scan_over_usb() {
-    let mut w = bring_up(
+    let mut w = bring_up(model(
         ModelConfig::le_only(),
         UsbOptions {
             coalesce: true,
             ..UsbOptions::default()
         },
-    );
+    ));
     let sim = w.sim();
     let mut out = [bt_hci::AdvSummary::default(); 4];
     let n = sim
@@ -161,7 +160,7 @@ fn vendor_and_amp_request_types() {
         cmdreq_type: 0x40,
         ..UsbOptions::default()
     };
-    let w = bring_up_ids(ModelConfig::dual_mode(), opts, 0x08fd, 0x0001, None);
+    let w = bring_up(model(ModelConfig::dual_mode(), opts).with_ids(0x08fd, 0x0001));
     assert_eq!(w.binding.cmdreq_type, 0x40);
     assert!(w.binding.quirks.contains(Quirks::RESET_ON_CLOSE));
     assert!(!w.opcodes().contains(&0x0c03));
@@ -173,13 +172,8 @@ fn csr_clone_detection() {
     // 0a12:0001 with bcdDevice 0x0100: RESET_ON_CLOSE by the CSR rule, the
     // CSR setup hook runs. A controller that is not CSR is a clone: the
     // quirk goes, Reset happens at init, the clone quirks are set.
-    let w = bring_up_ids(
-        ModelConfig::dual_mode(),
-        UsbOptions::default(),
-        0x0a12,
-        0x0001,
-        None,
-    );
+    let w =
+        bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()).with_ids(0x0a12, 0x0001));
     assert_eq!(w.binding.setup, Setup::Csr);
     assert!(w.binding.quirks.contains(Quirks::RESET_ON_CLOSE));
     let q = w.hci.quirks();
@@ -191,26 +185,15 @@ fn csr_clone_detection() {
     assert!(!ops.contains(&0x0c0d) && !ops.contains(&0x0c25));
     // A real CSR BlueCore (manufacturer 10, matching build numbers) keeps
     // RESET_ON_CLOSE: no Reset at init.
-    let w = bring_up_ids(
-        ModelConfig::bt11(),
-        UsbOptions::default(),
-        0x0a12,
-        0x0001,
-        None,
-    );
+    let w = bring_up(model(ModelConfig::bt11(), UsbOptions::default()).with_ids(0x0a12, 0x0001));
     assert!(w.hci.quirks().contains(Quirks::RESET_ON_CLOSE));
     assert!(!w.opcodes().contains(&0x0c03));
 }
 
 #[test]
 fn swave_quirks_reach_the_hci_core() {
-    let w = bring_up_ids(
-        ModelConfig::dual_mode(),
-        UsbOptions::default(),
-        0x0c10,
-        0x0000,
-        None,
-    );
+    let w =
+        bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()).with_ids(0x0c10, 0x0000));
     assert!(
         w.binding
             .quirks
@@ -221,18 +204,17 @@ fn swave_quirks_reach_the_hci_core() {
 
 #[test]
 fn declined_devices() {
-    let (mut bus, dev, config) = enumerate_dongle(
-        ModelConfig::dual_mode(),
-        UsbOptions::default(),
-        0x0a5c,
-        0x2033,
-        Speed::Full,
-    );
+    let Plugged {
+        mut bus,
+        dev,
+        config,
+        cfg,
+    } = world(model(ModelConfig::dual_mode(), UsbOptions::default()).with_ids(0x0a5c, 0x2033));
     let sim = bus.sim.clone();
-    let r = sim.run(btusb::probe(
+    let r = sim.run(btusb::identify(
         &mut bus.host,
         &sim,
-        &btusb::Config::LINUX,
+        &cfg,
         &dev,
         &config,
         &mut bus.scratch,
@@ -247,13 +229,13 @@ fn declined_devices() {
 
 #[test]
 fn h4_altsetting_detected_legacy_used() {
-    let w = bring_up(
+    let w = bring_up(model(
         ModelConfig::dual_mode(),
         UsbOptions {
             h4_alt: true,
             ..UsbOptions::default()
         },
-    );
+    ));
     assert!(w.layout.h4_alt);
     assert_eq!(w.dongle(|f| f.hci_alt), 0);
     assert_eq!(w.hci.state(), State::Up);
@@ -261,7 +243,7 @@ fn h4_altsetting_detected_legacy_used() {
 
 #[test]
 fn sco_altsetting_selection() {
-    let mut w = bring_up(ModelConfig::dual_mode(), UsbOptions::default());
+    let mut w = bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()));
     let sim = w.sim();
     let alt = btusb::isoc_alt(
         1,
@@ -302,19 +284,19 @@ fn sco_altsetting_selection() {
 
 #[test]
 fn unplug_is_controller_gone() {
-    let mut w = bring_up(ModelConfig::dual_mode(), UsbOptions::default());
+    let mut w = bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()));
     let sim = w.sim();
     w.bus.host.with(|m, _| m.detach(1));
     let r = sim.run(w.hci.run(&sim, bt_hci::Opcode::READ_BD_ADDR, &[]));
-    assert_eq!(r, Err(Error::ControllerGone));
+    assert_eq!(r, Err(Error::Gone));
 }
 
 #[test]
 fn hardware_error_event_through_usb_then_recover() {
-    let mut w = bring_up(ModelConfig::dual_mode(), UsbOptions::default());
+    let mut w = bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()));
     let sim = w.sim();
     let now = sim.now().as_nanos();
-    w.dongle(|f| f.ctl.inject(btusb_model::Fault::HardwareError(3), now));
+    w.dongle(|f| f.ctl.inject(bt_hci_model::Fault::HardwareError(3), now));
     let mut seen = false;
     for _ in 0..5 {
         sim.advance(ms(1));
@@ -327,4 +309,65 @@ fn hardware_error_event_through_usb_then_recover() {
     assert_eq!(w.hci.state(), State::Up);
     // close cancelled the transfers and open resubmitted them.
     assert_eq!(w.opcodes().iter().filter(|&&o| o == 0x0c03).count(), 2);
+}
+
+/// The dongle refuses one command (a STALL on endpoint 0): the HCI core
+/// gets a transport fault, the credit comes back, the next command works.
+#[test]
+fn refused_command_restores_the_credit() {
+    let mut w = bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()));
+    let sim = w.sim();
+    let now = sim.now().as_nanos();
+    w.dongle(|f| f.inject(btusb_model::Fault::StallCommand, now));
+    let r = sim.run(w.hci.run(&sim, bt_hci::Opcode::READ_BD_ADDR, &[]));
+    assert_eq!(
+        r,
+        Err(Error::Device(bt_hci::Fault::Transport(
+            bt_hci::XportError::Io
+        )))
+    );
+    assert!(w.hci.cmd_flow().can_send());
+    assert_eq!(w.dongle(|f| f.refused), 1);
+    sim.run(w.hci.run(&sim, bt_hci::Opcode::READ_BD_ADDR, &[]))
+        .unwrap();
+}
+
+/// The interrupt endpoint babbles: the host halts it, reception stops
+/// with a transport error, and `recover` (close + open) clears the halt
+/// on the host and brings the controller back.
+#[test]
+fn babbling_event_endpoint_then_recover() {
+    let mut w = bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()));
+    let sim = w.sim();
+    let now = sim.now().as_nanos();
+    w.dongle(|f| f.inject(btusb_model::Fault::BabbleEvent, now));
+    let r = sim.run(w.hci.run(&sim, bt_hci::Opcode::READ_BD_ADDR, &[]));
+    assert_eq!(
+        r,
+        Err(Error::Device(bt_hci::Fault::Transport(
+            bt_hci::XportError::Io
+        )))
+    );
+    assert_eq!(
+        w.hci.transport().halted(),
+        [Some(usb::TransferError::Babble), None]
+    );
+    assert_eq!(w.hci.transport().stats().err_rx, 1);
+    sim.run(w.hci.recover(&sim)).unwrap();
+    assert_eq!(w.hci.transport().halted(), [None, None]);
+    assert_eq!(w.hci.state(), State::Up);
+    sim.run(w.hci.run(&sim, bt_hci::Opcode::READ_BD_ADDR, &[]))
+        .unwrap();
+}
+
+/// A dongle that stops answering: commands fail on the bus.
+#[test]
+fn vanished_function() {
+    let mut w = bring_up(model(ModelConfig::dual_mode(), UsbOptions::default()));
+    let sim = w.sim();
+    w.dongle(btusb_model::BtUsbFunction::vanish);
+    assert!(
+        sim.run(w.hci.run(&sim, bt_hci::Opcode::READ_BD_ADDR, &[]))
+            .is_err()
+    );
 }

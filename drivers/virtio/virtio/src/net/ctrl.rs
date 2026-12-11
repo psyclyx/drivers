@@ -8,17 +8,16 @@
 //! it out) and the control queue; [`exec`] runs one command to completion,
 //! polling the queue the way Linux spins.
 
-use hw::wait::wait_for;
-use hw::{DmaBuffer, Hal, Segment};
+use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep};
 
 use crate::ctrl::Timeouts;
-use crate::error::{Error, Invalid, Wait};
+use crate::error::{Fault, Invalid, Result, Wait};
 use crate::net::wire::{
     CTRL_ACK_LEN, CTRL_ANNOUNCE, CTRL_ANNOUNCE_ACK, CTRL_GUEST_OFFLOADS, CTRL_GUEST_OFFLOADS_SET,
     CTRL_HDR_LEN, CTRL_MAC, CTRL_MAC_ADDR_SET, CTRL_MAC_TABLE_SET, CTRL_MQ, CTRL_MQ_VQ_PAIRS_SET,
     CTRL_RX, CTRL_VLAN, CTRL_VLAN_ADD, CTRL_VLAN_DEL, CtrlHdr, ETH_ALEN, NET_OK, encode_mac_table,
 };
-use crate::ring::{AddError, Virtqueue};
+use crate::ring::{Virtqueue, exec_on};
 
 /// One control command's bytes as laid out in the caller's buffer:
 /// header at 0, payload at 2, ack after the payload.
@@ -160,48 +159,37 @@ pub const fn guest_offloads_set(offloads: u64) -> ([u8; 8], u8, u8) {
 /// (`virtnet_send_command_reply()`): stage, add, kick, poll for the used
 /// entry (bounded by `Timeouts::ctrl_cmd`), check the ack. `token` is what
 /// the queue hands back; the queue must carry nothing else.
-pub async fn exec<H: Hal, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
+pub async fn exec<H, D, T, Q>(
     hal: &H,
     cvq: &mut Q,
     buf: &mut D,
     cmd: &Command<'_>,
     token: T,
     timeouts: &Timeouts,
-) -> Result<(), Error> {
-    let mut out = [Segment::default(); 2];
-    let mut inp = [Segment::default(); 1];
-    let n = cmd.stage(buf, &mut out, &mut inp)?;
-    match cvq.add(hal, &out[..n], &inp, token) {
-        Ok(_) => {}
-        Err(AddError::Full { .. }) => return Err(Error::QueueUnavailable { index: cvq.index() }),
-        Err(AddError::Invalid(i)) => return Err(i.into()),
-        Err(AddError::Broken(f)) => return Err(f.into()),
+) -> Result<()>
+where
+    H: Sleep + Barrier + Diag + ?Sized,
+    D: DmaBuffer,
+    T: Copy + PartialEq,
+    Q: Virtqueue<T>,
+{
+    {
+        let mut out = [Segment::default(); 2];
+        let mut inp = [Segment::default(); 1];
+        let n = cmd.stage(buf, &mut out, &mut inp)?;
+        cvq.add(hal, &out[..n], &inp, token)?;
     }
-    cvq.kick(hal);
     // Spin for a response, the kick causes an ioport write, trapping into
     // the hypervisor, so the request should be handled immediately.
-    let r = wait_for(hal, timeouts.ctrl_cmd, timeouts.ctrl_cmd_poll, || {
-        if let Some(f) = cvq.fault() {
-            return Some(Err(Error::QueueBroken(f)));
-        }
-        match cvq.poll_used(hal) {
-            Some(u) if u.token == token => Some(Ok(())),
-            _ => None,
-        }
-    })
-    .await;
-    match r {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e),
-        Err(t) => return Err(Error::timed_out(Wait::CtrlCommand, t)),
-    }
+    exec_on(hal, cvq, token, Wait::CtrlCommand, timeouts.ctrl_cmd).await?;
     if cmd.ack(buf) == NET_OK {
         Ok(())
     } else {
-        Err(Error::CtrlRejected {
+        Err(Fault::CtrlRejected {
             class: cmd.hdr.class,
             cmd: cmd.hdr.cmd,
-        })
+        }
+        .into())
     }
 }
 

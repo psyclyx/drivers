@@ -80,7 +80,7 @@ fn capabilities_are_applied() {
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, l)| l.starts_with("ipmi: bt req2rsp=10 secs retries=0"))
+            .any(|(_, l)| l.starts_with("BT req2rsp=10 secs retries=0"))
     );
 }
 
@@ -91,7 +91,7 @@ fn capabilities_failure_keeps_defaults() {
     sim.with_device(|m, _| m.inject(ipmi_model::Fault::Completion(0xc1)));
     let r = sim.run(bt.read_bt_capabilities(&sim));
     assert!(
-        matches!(r, Err(Error::Completion { code, .. }) if code == CompletionCode::INVALID_COMMAND)
+        matches!(r, Err(Error::Device(ipmi::Fault::Completion { code, .. })) if code == CompletionCode::INVALID_COMMAND)
     );
     assert_eq!(bt.sm().retries(), 2);
 }
@@ -132,7 +132,7 @@ fn wide_and_shifted_registers() {
                 layout,
                 ..ModelConfig::default()
             },
-            &Config::isa_bt().with_layout(layout),
+            Config::isa_bt().with_layout(layout),
         );
         assert_eq!(bring_up_bt(&sim, &mut bt), ModelConfig::QEMU_DEVICE_ID);
         sim.with_device(|m, _| assert_eq!(m.bmc.stats.bad_width, 0, "{layout:?}"));
@@ -145,9 +145,9 @@ fn sms_attention_is_reported_and_cleared() {
         attention: true,
         ..ModelConfig::default()
     });
-    assert_eq!(bt.step(0), SmResult::Attn);
+    assert_eq!(bt.step(sim.now()), SmResult::Attn);
     sim.with_device(|m, _| assert_eq!(m.status() & BT_SMS_ATN, 0));
-    assert_eq!(bt.step(0), SmResult::Idle);
+    assert_eq!(bt.step(sim.now()), SmResult::Idle);
 }
 
 /// The B2H interrupt: a caller that enables it (Linux `BT_INTMASK_W`
@@ -160,12 +160,12 @@ fn b2h_interrupt_line() {
     let layout = bt.config().layout;
     layout.write(bt.regs(), BT_INTMASK, BT_INTMASK_B2H_IRQEN);
     assert!(!sim.irq_asserted());
-    bt.sm_mut().start_transaction(&[0x18, 0x01]).unwrap();
+    bt.sm_mut().start(&[0x18, 0x01]).unwrap();
     let mut saw_irq = false;
     for _ in 0..100 {
         sim.tick();
         saw_irq |= sim.irq_asserted();
-        if bt.step(100) == SmResult::TransactionComplete {
+        if bt.step(sim.now()) == SmResult::TransactionComplete {
             break;
         }
         sim.advance(us(100));
@@ -199,7 +199,9 @@ fn longest_request() {
     sim.clear_trace();
     assert_eq!(
         sim.run(bt.exec(&sim, &req, &mut out)),
-        Err(Error::Refused(ipmi::StartError::TooLong))
+        Err(Error::Invalid(ipmi::Invalid::Refused(
+            ipmi::StartError::TooLong
+        )))
     );
     assert_eq!(sim.trace(), vec![]);
 }

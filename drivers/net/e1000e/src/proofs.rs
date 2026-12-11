@@ -285,3 +285,41 @@ fn descriptors_needed_is_sum_of_chunks() {
     );
     assert_eq!(m, n + 1);
 }
+
+/// Every MAC type's row is the one at its index, so `Chip::of` never
+/// returns another chip's behaviour, for all 20 MAC types.
+#[kani::proof]
+fn chip_rows_are_indexed_by_mac_type() {
+    let i: usize = kani::any();
+    kani::assume(i < crate::chip::CHIPS.len());
+    let row = crate::chip::CHIPS[i];
+    assert_eq!(row.mac as usize, i);
+    assert_eq!(crate::chip::Chip::of(row.mac), row);
+}
+
+/// The rows are internally consistent for every MAC type: the 82571-only
+/// columns never appear on an ICH part and vice versa, the ECC cause bit
+/// only exists on PCH-LPT and later, and the receive-address table fits
+/// the register block.
+#[kani::proof]
+fn chip_rows_are_consistent() {
+    use crate::chip::{CHIPS, NvmPath, SmbiInit};
+    use crate::quirks::{Family, MacType};
+    let i: usize = kani::any();
+    kani::assume(i < CHIPS.len());
+    let c = CHIPS[i];
+    if c.family == Family::Ich8lan {
+        assert_eq!(c.nvm_path, NvmPath::IchFlash);
+        assert_eq!(c.smbi_init, SmbiInit::None);
+        assert!(!c.nvm_grant && !c.laa_copy && c.tarc0_init == 0);
+        assert_eq!(c.mta_regs, 32);
+    } else {
+        assert_eq!(c.nvm_path, NvmPath::Eerd);
+        assert!(!c.icr_ecc);
+    }
+    assert_eq!(c.icr_ecc, c.mac >= MacType::PchLpt);
+    assert!(
+        c.rar_entries as usize <= crate::regs::PCH_LPT_RAR_ENTRIES.max(crate::regs::RAR_ENTRIES)
+    );
+    assert!(c.mdic_retries <= 2);
+}

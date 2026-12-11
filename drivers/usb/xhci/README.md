@@ -8,7 +8,10 @@ memory and every wait goes through a trait the caller implements.
 It is the hardware half of a USB stack: it brings a controller up,
 enumerates devices far enough to run control and bulk/interrupt transfers
 on them, and recovers from the errors the controller reports. Hubs, class
-drivers and request queueing policy belong to a USB core on top.
+drivers and request queueing policy belong to a USB core on top: with feature
+`usb`, module `hcd` (`XhciHost`) implements [`pure-usb`](../../../subsys/usb)'s
+`HostController` over this crate (moved here from `pure-usb` in cohesion
+pass 4: a driver may depend on a subsystem, not the reverse).
 
 ## Scope
 
@@ -19,7 +22,9 @@ drivers and request queueing policy belong to a USB core on top.
 | Rings | Segmented command/transfer rings with Link TRBs, Toggle Cycle, chain-across-link, first-TRB cycle handoff; event ring consumer with ERDP/EHB. |
 | Control path | BIOS handoff (`USBLEGSUP`, SMI disable), halt, reset (HCRST, CNR), register programming in Linux's order, run/stop, command ring with every command (Enable/Disable Slot, Address Device with BSR, Configure Endpoint, Evaluate Context, Reset/Stop Endpoint, Set TR Dequeue Pointer, Reset Device, No Op), command timeout with CRCR.CA abort and restart, ports (reset, warm reset, power, link state, change bits, speed decode), control transfers. |
 | Data path | Bulk/interrupt TDs across TRB/segment/link boundaries with the TD-fragment alignment rule, Event Data TRBs, isochronous TDs (`queue_isoch`: Isoch TRB with TBC/TLBPC per `xhci_get_burst_count`/`xhci_get_last_burst_packet_count`, SIA or Frame ID; errors never halt an isoch ring; a TD skipped by a Missed Service is reported as `Completion::Skipped`; late events ignored), control TDs (Setup/Data/Status with TRT and direction rules), Transfer Event classification (short packet, stall, babble, transaction error with soft retry, stopped variants, spurious success), cancellation after Stop Endpoint, interrupter service loop. |
-| Quirks | Linux `xhci_pci_quirks()` as a `const fn` table (bit-compatible with `xhci->quirks`), with the flags that change register/TRB behaviour implemented: `LINK_TRB_QUIRK`, `NEC_HOST`, `SPURIOUS_SUCCESS`, `INTEL_HOST`, `MTK_HOST`, `NO_64BIT_SUPPORT`, `BROKEN_PORT_PED`, `LIMIT_ENDPOINT_INTERVAL_7/9`, `ZERO_64B_REGS`, `WRITE_64_HI_LO`, `ETRON_HOST`, `NO_SOFT_RETRY`, `RESET_TO_DEFAULT`, `ZHAOXIN_HOST`, `TRB_OVERFETCH` (advisory), `EP_LIMIT_QUIRK` (advisory). The rest are kept and documented as not applicable here. |
+| Quirks | Linux `xhci_pci_quirks()` as a `const` table of rows (`PCI_QUIRKS`, one row per `if` of Linux, read by `quirks_for(PciKey, hci)`; a proptest checks it against the old if-chain transcription) (bit-compatible with `xhci->quirks`), with the flags that change register/TRB behaviour implemented: `LINK_TRB_QUIRK`, `NEC_HOST`, `SPURIOUS_SUCCESS`, `INTEL_HOST`, `MTK_HOST`, `NO_64BIT_SUPPORT`, `BROKEN_PORT_PED`, `LIMIT_ENDPOINT_INTERVAL_7/9`, `ZERO_64B_REGS`, `WRITE_64_HI_LO`, `ETRON_HOST`, `NO_SOFT_RETRY`, `RESET_TO_DEFAULT`, `ZHAOXIN_HOST`, `TRB_OVERFETCH` (advisory), `EP_LIMIT_QUIRK` (advisory). The rest are kept and documented as not applicable here. |
+| Interrupts | `Controller::irq_handle(bar, msi) -> IrqHandle` (Clone, plain data), `IrqHandle::take_irq() -> Irq` (USBSTS classify, EINT and IMAN.IP acknowledged, no hal, no log), `XhciHost::on_irq(hal, irq)`; `irq_status()` is the non-acknowledging peek. |
+| HCD (`hcd.rs`, feature `usb`) | `XhciHost<M, D, SLOTS, EPS, Q = 64>`: `xhci_get_port_status`/`xhci_hub_control` for the root hub; `xhci_alloc_dev`, `xhci_setup_device` (BSR and real address), `xhci_check_ep0_maxpacket`, `xhci_check_bandwidth`, `xhci_update_hub_device`, `xhci_discover_or_reset_device`, `xhci_free_dev`, `xhci_endpoint_reset`; streams (`xhci_alloc_streams`/`xhci_free_streams` over the slot's spare rings, per-stream routing and Set TR Dequeue); isochronous TDs; per-transfer cancel (`xhci_urb_dequeue` for one TD); `URB_ZERO_PACKET` as a zero-length second TD; a `Q`-entry completion queue and 8-entry command mailbox that never drop (a full one leaves events on the event ring: `Polled::Backpressure`); `into_parts` returns every slot's memory. |
 
 Linux files covered: `drivers/usb/host/xhci.c`, `xhci.h`, `xhci-caps.h`,
 `xhci-port.h`, `xhci-ext-caps.h`, `xhci-ring.c`, `xhci-mem.c`,
@@ -37,7 +42,9 @@ src/ring.rs     RingIndex (pure), TrbRing, EventRing
 src/mem.rs      Dcbaa, Scratchpad, DeviceContext, InputContext
 src/ctrl.rs     Controller, Config, Timeouts, CommandRing, CommandContext, Port (async)
 src/xfer.rs     TransferRing, Interrupter, Events, Doorbells (sync, #[inline])
-src/quirks.rs   Quirks (hw::flags!), pci_quirks(PciId, ..) under Config::for_pci, dma_mask_bits()
+src/quirks.rs   Quirks (hw::flags!), the PCI_QUIRKS table, quirks_for(PciKey, hci) under Config::for_pci, dma_mask_bits()
+src/hcd.rs      XhciHost, SlotMemory, HostParts (feature "usb")
+src/error.rs    hw::errors! vocabulary (Wait, Invalid, Fault)
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario tests against pure-xhci-model through pure-sim
 benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio
@@ -74,10 +81,11 @@ picks the mailbox. Fences are the driver's: the caller only implements
 | `wire::td` (TD Size, 64 KiB chunking) | T0 T1 T3 | proptest against the spec formula; isoch TBC/TLBPC reassemble the packet count (proptest); Kani: `td_size_bounded_and_zero_on_last`, `td_size_matches_formula`, `len_to_boundary_hits_boundary`, `count_trbs_sound`, `chunks_cover_and_do_not_cross`, `isoch_burst_fields_describe_the_td`, `isoch_packets_cover_the_buffer` |
 | `ring::RingIndex` | T0 T1 T3 | proptest vs. a walk model; Kani: `ring_index_push_invariants`, `ring_index_distance_matches_walk` |
 | `ring::TrbRing`, `ring::EventRing` | T0 T1 T2 | unit tests over `HostDma`; every scenario test |
-| `regs`, `quirks` | T0 T1 | unit tests; quirk table spot-checked against `xhci-pci.c` |
+| `regs`, `quirks` | T0 T1 | unit tests; `hw::regs!` maps (`XHCI_CAP`, `XHCI_OP` with the port sets, `XHCI_RT` with the interrupter sets, `XHCI_DB`), whose offsets the model uses; quirk table spot-checked against `xhci-pci.c` and proptested against the if-chain it replaced |
+| `hcd` (feature `usb`) | T0 T2 | 2 unit tests (PORTSC -> ch11, completion codes), 9 scenarios against `pure-xhci-model` through `pure-usb`: full/high/super enumeration and configuration, bulk loopback 0..70000 bytes, stall + CLEAR_HALT, NAK timeout + cancel, disconnect and slot reuse, streams, isochronous, `ZERO_PACKET`, a 2-entry completion queue under 4 completions (`Backpressure`, each exactly once, also through `IrqHandle` + `on_irq`), cancel one of three queued transfers; `Send` of the main futures (`tests/send.rs`) |
 | `xfer::TransferRing` | T0 T1 T2 | unit tests for every completion class; isoch TD layout (Isoch + chained Normal, SIA vs Frame ID) and isoch completion rules (no halt, Missed Service skip, late events ignored); loopback across links/wraps, random sizes and offsets (proptest), stall/stop/disconnect/soft-retry scenarios |
 | `xfer::Interrupter` | T0 T2 | every scenario; event ring full handling |
-| `ctrl` (bring-up, commands, ports) | T0 T2 T4 | BIOS handoff (released / forced / absent), halt/reset/init/run; `init_register_order_matches_linux` asserts the register write sequence of `xhci_gen_setup` -> `xhci_init` -> `xhci_run`; command timeout + abort + restart, abort without stop event, stuck ring; HCE; 32- and 64-byte contexts; every device speed |
+| `ctrl` (bring-up, commands, ports) | T0 T2 T4 | BIOS handoff (released / forced / absent), halt/reset/init/run; `init_register_order_matches_linux` asserts the register write sequence of `xhci_gen_setup` -> `xhci_init` -> `xhci_run`; command timeout + abort + restart, abort without stop event, stuck ring; HCE; 32- and 64-byte contexts; every device speed; fault injection through `XhciModel::inject` (stuck ring, dropped events, forced codes, HCE) and `vanish` (every wait reports `Gone` at once, `take_irq` says `Gone`) |
 | `mem` | T0 T1 T2 | unit tests at both context sizes; scenarios |
 
 T0 holds for the crate: `#![forbid(unsafe_code)]`, clippy pedantic clean
@@ -86,7 +94,7 @@ T0 holds for the crate: `#![forbid(unsafe_code)]`, clippy pedantic clean
 The driver + model + simulator also build for `wasm32-wasip1` and run under
 wasmtime (`drivers/usb/xhci/model/examples/xhci_wasm_demo.rs`).
 
-Kani (`scripts/kani.sh -p pure-xhci`): 19 harnesses in `src/proofs.rs`, all
+Kani (`scripts/kani.sh -p pure-xhci`): 19 harnesses (unchanged by pass 4) in `src/proofs.rs`, all
 verified (the longest, `endpoint_commands_roundtrip`, takes 17 s):
 `td_size_bounded_and_zero_on_last`, `td_size_matches_formula`,
 `len_to_boundary_hits_boundary`, `count_trbs_sound`,
@@ -102,7 +110,7 @@ verified (the longest, `endpoint_commands_roundtrip`, takes 17 s):
 support each verify in under a second).
 
 Streams and isochronous TDs are also exercised end to end through
-`pure-usb`'s `XhciHost` against `pure-xhci-model` (which models primary
+`hcd::XhciHost` against `pure-xhci-model` (which models primary
 Stream Context Arrays, stream doorbells and Set TR Dequeue per stream, and
 an isochronous loopback pair on its device) and against QEMU.
 
@@ -115,9 +123,21 @@ tests, clippy, fmt, the wasm32 and bare-metal builds, Kani; the
 `xhci_wasm_demo` example builds for `wasm32-wasip1` and enumerates and
 loops back 3000 bytes under wasmtime.
 
-The model (`pure-xhci-model`) is written from the specification with its
-own raw register and TRB encodings, not through this crate's `wire`
-module, so the two are independent descriptions of the same layout.
+The model (`pure-xhci-model`) takes its register offsets from this
+crate's `regs!` maps and writes every bit field, TRB and context encoding
+from the specification itself, not through this crate's `wire` module, so
+the two are independent descriptions of the same layout. It follows the
+model conventions: `ModelConfig` + `config()`, `inject(Fault)`, `vanish()`
+(through `sim::Presence`).
+
+Counts: 112 tests without features (was 111), 124 with `usb` (the 6 HCD
+scenarios that lived in `pure-usb` plus 3 new, 2 HCD unit tests, the send
+test); all pass under `cargo nextest run -p pure-xhci --features usb`.
+
+Future sizes (debug build, `tests/send.rs`, over `NopHal`, `HostDma` and
+`Sync` registers): `Controller::reset` 512 bytes, `bios_handoff` 480,
+`command` 664; `XhciHost::control` 1120, `configure_endpoints` 1008,
+`cancel_transfer` 944. All are `Send` when the caller's types are.
 
 Real hardware: the `boot-qemu` crate in this workspace runs this driver on
 bare-metal aarch64 against QEMU's `qemu-xhci` through enumeration (not
@@ -154,10 +174,10 @@ same single instruction over a raw pointer (`scripts/asm-check.sh`).
 See the crate docs (`cargo doc -p pure-xhci --open`, module `xhci`)
 for the wiring sketch. The short version:
 
-1. `Controller::new(bar, Config::for_pci_config(&pci_config, hciversion))`
-   (or `Config::for_pci(PciId::new(vendor, device), revision, hciversion)`;
-   `quirks::pci_quirks` is the table underneath). Read the resulting `ctrl.quirks()` (it adds the
-   version-derived flags) and use that for every ring. Shorten
+1. `Controller::new(bar, Config::for_pci(PciKey::read_from(&pci_config), hciversion)?)`
+   (`quirks_for` is the table underneath). `ctrl.quirks()` is the
+   configured set plus what attach detected (`ctrl.detected()`: the
+   version-derived `SPURIOUS_SUCCESS`); use it for every ring. Shorten
    `cfg.timeouts` (`Timeouts::LINUX`) only in tests.
 2. `ctrl.bios_handoff(hal, force).await`, `ctrl.halt(hal).await`,
    `ctrl.reset(hal).await`.
@@ -166,9 +186,11 @@ for the wiring sketch. The short version:
    `Interrupter::new(ctrl.interrupter_window(bar, 0), ring, erst, quirks)`.
 4. `ctrl.program(&dcbaa, &cmd_ring)`, `intr.program(write_hi_lo)`,
    `ctrl.run(hal, &intr, 40_000).await`.
-5. Interrupt handler: `ctrl.irq_status()`, then
-   `for ev in intr.events(hal) { route(ev) }` (the iterator acknowledges
-   IMAN.IP first and publishes ERDP/EHB when dropped).
+5. Interrupt handler: `irq = handle.take_irq()` (`handle =
+   ctrl.irq_handle(bar, msi)`, made once), then on the owner
+   `for ev in intr.events(hal) { route(ev) }` (or `intr.drain_while(hal,
+   take)` to stop at an event there is no room for; with `XhciHost`,
+   `host.on_irq(hal, irq)`).
 6. Per device: `port.reset(hal).await`, `enable_slot`, `Dcbaa::set`,
    `InputContext::prepare_address`, `address_device(.., bsr = true)`,
    GET_DESCRIPTOR(8) via `control_transfer`,
@@ -193,8 +215,7 @@ below 4 GiB; `dma_mask_bits` gives Linux's answer.
 
 * Streams: the pieces are here (`StreamContext`, `stream_sizing`, Set TR
   Dequeue with a stream ID, doorbells with one); the stream endpoint state
-  machine (arrays, per-stream rings, routing) lives in `pure-usb`'s
-  `XhciHost`. Secondary stream arrays are not supported.
+  machine (arrays, per-stream rings, routing) lives in `hcd::XhciHost`. Secondary stream arrays are not supported.
 * Isochronous: `queue_isoch` queues one TD per call (no multi-frame URBs,
   no Block Event Interrupt batching, no `XHCI_AVOID_BEI`); an error in the
   middle of a multi-TRB isoch TD retires it at once (Linux waits for the
@@ -213,6 +234,19 @@ below 4 GiB; `dma_mask_bits` gives Linux's answer.
   the one case where that cannot work (a short first TRB before a link on
   segments of fewer than three payload TRBs) is excluded by requiring
   segments of at least four TRBs.
+* `XhciHost`: one interrupter; no soft retry of transaction errors (Linux
+  issues the soft Reset Endpoint from its event handler; here a
+  transaction error halts and is reported, the `HostController` halt
+  rule); `reset_endpoint` on an endpoint that is not halted does not
+  reset the data toggle; command waits use this crate's `Timeouts::command`
+  rather than the core's bound; a waiter on one endpoint cannot progress
+  while other endpoints' completions fill the queue (drain them); no
+  external hub has been run over xHCI (only over the usb model); streams
+  need contiguous spare `SlotMemory` rings.
+* `Unsupported`: the old payload-less variant was never constructed, so
+  the vocabulary has no `Unsupported` block (`hw::error::Never`).
+  `Controller` has no cached lifecycle state (USBSTS is authoritative), so
+  there is no `State`/`staged!`.
 * FS isochronous `Interval` above 15 is clamped (Linux writes 16..18 into
   an 8-bit field whose valid range is 0..15).
 

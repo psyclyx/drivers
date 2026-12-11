@@ -10,7 +10,7 @@ use apic::{
 };
 use apic_model::{ApicModel, ModelConfig, ModelMsr};
 use common::*;
-use hw::BusAddr;
+use sim::DMA_BASE;
 use sim::Sim;
 
 #[test]
@@ -43,7 +43,10 @@ fn illegal_vector_from_the_ioapic_raises_the_error_vector() {
     assert_eq!(accept(&w.sim, 0), Some(0xfe));
     let esr = w.apic.handle_error();
     assert!(esr.is_set(Esr::RECVILL));
-    assert!(format!("{}", Error::Delivery(esr)).contains("Received illegal vector"));
+    assert!(
+        format!("{}", Error::Device(apic::Fault::Delivery(esr)))
+            .contains("Received illegal vector")
+    );
 }
 
 #[test]
@@ -53,13 +56,13 @@ fn vanished_after_attach() {
     w.sim.with_device(|m, _| m.vanish());
     assert_eq!(
         w.apic.try_send(&w.sim, Ipi::to(Dest::SelfOnly, 0x40)),
-        Err(Error::ControllerGone)
+        Err(Error::Gone)
     );
     // The bounded wait reports the APIC gone at once, not after 100 ms.
     let r = w
         .sim
         .run(w.apic.send(&w.sim, Ipi::to(Dest::SelfOnly, 0x40)));
-    assert_eq!(r, Err(Error::ControllerGone));
+    assert_eq!(r, Err(Error::Gone));
     assert_eq!(w.sim.now(), hw::Instant::ZERO);
     assert_eq!(count_writes(&w.sim.trace(), APIC_ICR.offset), 0);
 }
@@ -70,7 +73,7 @@ fn firmware_enabled_x2apic() {
         start_x2apic: true,
         ..ModelConfig::default()
     };
-    let sim = Sim::new(ApicModel::new(model), BusAddr(0));
+    let sim = Sim::new(ApicModel::new(model), DMA_BASE);
     let msr = ModelMsr::new(&sim, 0);
     let f = features(&model);
     assert_eq!(mode::check_x2apic(&msr, &f, false), X2ApicState::On);

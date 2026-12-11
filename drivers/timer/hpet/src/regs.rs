@@ -17,65 +17,85 @@ pub const HPET_MAX_TIMERS: usize = 32;
 /// Femtoseconds per second (`FSEC_PER_SEC`).
 pub const FSEC_PER_SEC: u64 = 1_000_000_000_000_000;
 
-/// `HPET_ID`: low dword of General Capabilities and ID.
-pub const HPET_ID: Reg<Id> = Reg::new(0x000);
-/// `HPET_PERIOD`: high dword of General Capabilities and ID, the main
-/// counter tick period in femtoseconds (`COUNTER_CLK_PERIOD`).
-pub const HPET_PERIOD: Reg<u32> = Reg::new(0x004);
-/// `HPET_CFG`: General Configuration (low dword; the high dword is reserved).
-pub const HPET_CFG: Reg<Cfg> = Reg::new(0x010);
-/// `HPET_STATUS`: General Interrupt Status, one RW1C bit per timer (level
-/// mode only; edge-triggered timers leave it alone).
-pub const HPET_STATUS: Reg<u32> = Reg::new(0x020);
-/// `HPET_COUNTER`: low dword of the main counter.
-pub const HPET_COUNTER: Reg<u32> = Reg::new(0x0f0);
-/// High dword of the main counter.
-pub const HPET_COUNTER_HI: Reg<u32> = Reg::new(0x0f4);
+hw::regs! {
+    /// The HPET register block (HPET 1.0a §2.3, Linux `asm/hpet.h`).
+    pub map HPET {
+        /// `HPET_ID`: low dword of General Capabilities and ID.
+        HPET_ID: Id = 0x000;
+        /// `HPET_PERIOD`: high dword of General Capabilities and ID, the main
+        /// counter tick period in femtoseconds (`COUNTER_CLK_PERIOD`).
+        HPET_PERIOD: u32 = 0x004;
+        /// `HPET_CFG`: General Configuration (low dword; the high dword is reserved).
+        HPET_CFG: Cfg = 0x010;
+        /// `HPET_STATUS`: General Interrupt Status, one RW1C bit per timer (level
+        /// mode only; edge-triggered timers leave it alone).
+        HPET_STATUS: u32 = 0x020;
+        /// `HPET_COUNTER`: low dword of the main counter.
+        HPET_COUNTER: u32 = 0x0f0;
+        /// High dword of the main counter.
+        HPET_COUNTER_HI: u32 = 0x0f4;
+        /// `HPET_Tn_CFG(n)`: timer configuration and capabilities, low dword.
+        HPET_TN_CFG: TnCfg = 0x100, array(HPET_MAX_TIMERS, TIMER_STRIDE);
+        /// High dword of `HPET_Tn_CFG(n)`: `Tn_INT_ROUTE_CAP`, one bit per
+        /// I/O APIC input the timer can be routed to.
+        HPET_TN_ROUTE_CAP: u32 = 0x104, array(HPET_MAX_TIMERS, TIMER_STRIDE);
+        /// `HPET_Tn_CMP(n)`: comparator, low dword.
+        HPET_TN_CMP: u32 = 0x108, array(HPET_MAX_TIMERS, TIMER_STRIDE);
+        /// High dword of `HPET_Tn_CMP(n)` (64-bit timers only).
+        HPET_TN_CMP_HI: u32 = 0x10c, array(HPET_MAX_TIMERS, TIMER_STRIDE);
+        /// `HPET_Tn_ROUTE(n)`: FSB interrupt route, low dword = message value
+        /// (`Tn_FSB_INT_VAL`, what Linux writes `msg->data` to).
+        HPET_TN_ROUTE: u32 = 0x110, array(HPET_MAX_TIMERS, TIMER_STRIDE);
+        /// `HPET_Tn_ROUTE(n) + 4`: FSB interrupt route, high dword = message
+        /// address (`Tn_FSB_INT_ADDR`, what Linux writes `msg->address_lo` to).
+        HPET_TN_ROUTE_ADDR: u32 = 0x114, array(HPET_MAX_TIMERS, TIMER_STRIDE);
+    }
+}
+
+/// Bytes between two timers' register blocks.
+pub const TIMER_STRIDE: usize = 0x20;
 
 /// Byte offset of timer `n`'s block.
 #[inline(always)]
 #[must_use]
 pub const fn timer_base(n: u8) -> usize {
-    0x100 + 0x20 * n as usize
+    HPET_TN_CFG.at(n as usize, TIMER_STRIDE).offset
 }
-/// `HPET_Tn_CFG(n)`: timer configuration and capabilities, low dword.
+/// `HPET_Tn_CFG(n)`.
 #[inline(always)]
 #[must_use]
 pub const fn hpet_tn_cfg(n: u8) -> Reg<TnCfg> {
-    Reg::new(timer_base(n))
+    HPET_TN_CFG.at(n as usize, TIMER_STRIDE)
 }
-/// High dword of `HPET_Tn_CFG(n)`: `Tn_INT_ROUTE_CAP`, one bit per
-/// I/O APIC input the timer can be routed to.
+/// `Tn_INT_ROUTE_CAP` of timer `n`.
 #[inline(always)]
 #[must_use]
 pub const fn hpet_tn_route_cap(n: u8) -> Reg<u32> {
-    Reg::new(timer_base(n) + 4)
+    HPET_TN_ROUTE_CAP.at(n as usize, TIMER_STRIDE)
 }
-/// `HPET_Tn_CMP(n)`: comparator, low dword.
+/// `HPET_Tn_CMP(n)`.
 #[inline(always)]
 #[must_use]
 pub const fn hpet_tn_cmp(n: u8) -> Reg<u32> {
-    Reg::new(timer_base(n) + 8)
+    HPET_TN_CMP.at(n as usize, TIMER_STRIDE)
 }
-/// High dword of `HPET_Tn_CMP(n)` (64-bit timers only).
+/// High dword of `HPET_Tn_CMP(n)`.
 #[inline(always)]
 #[must_use]
 pub const fn hpet_tn_cmp_hi(n: u8) -> Reg<u32> {
-    Reg::new(timer_base(n) + 0xc)
+    HPET_TN_CMP_HI.at(n as usize, TIMER_STRIDE)
 }
-/// `HPET_Tn_ROUTE(n)`: FSB interrupt route, low dword = message value
-/// (`Tn_FSB_INT_VAL`, what Linux writes `msg->data` to).
+/// `HPET_Tn_ROUTE(n)`.
 #[inline(always)]
 #[must_use]
 pub const fn hpet_tn_route(n: u8) -> Reg<u32> {
-    Reg::new(timer_base(n) + 0x10)
+    HPET_TN_ROUTE.at(n as usize, TIMER_STRIDE)
 }
-/// `HPET_Tn_ROUTE(n) + 4`: FSB interrupt route, high dword = message
-/// address (`Tn_FSB_INT_ADDR`, what Linux writes `msg->address_lo` to).
+/// `HPET_Tn_ROUTE(n) + 4`.
 #[inline(always)]
 #[must_use]
 pub const fn hpet_tn_route_addr(n: u8) -> Reg<u32> {
-    Reg::new(timer_base(n) + 0x14)
+    HPET_TN_ROUTE_ADDR.at(n as usize, TIMER_STRIDE)
 }
 
 bitfield! {

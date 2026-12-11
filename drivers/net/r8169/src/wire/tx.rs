@@ -5,7 +5,7 @@
 //! `opts1` is `OWN | EOR | FS | LS | offload bits | length`; `opts2` is the
 //! VLAN tag and (on csum-v2 chips) the checksum/MSS bits. Two generations
 //! of offload encoding exist: v1 on 8169, 8168b and 810x except 8102e, v2 on
-//! 8102e, 8168c and everything later ([`crate::quirks::MacVersion::supports_csum_v2`]).
+//! 8102e, 8168c and everything later ([`Chip::csum_v2`](crate::chip::Chip::csum_v2)).
 
 use super::{DESC_SIZE, desc, le32, le64, put32, put64};
 use crate::error::Invalid;
@@ -235,7 +235,7 @@ impl TxOpts {
                     o.opts2 |= u32::from(transport_offset) << v2::TCPHO_SHIFT;
                 } else {
                     if l3 == L3::Ipv6 {
-                        return Err(Invalid::NotOnThisChip);
+                        return Err(Invalid::Ipv6Offload);
                     }
                     o.opts1 |= v1::IP_CS
                         | match l4 {
@@ -264,7 +264,7 @@ impl TxOpts {
                     o.opts2 |= u32::from(mss) << v2::MSS_SHIFT;
                 } else {
                     if l3 == L3::Ipv6 {
-                        return Err(Invalid::NotOnThisChip);
+                        return Err(Invalid::Ipv6Offload);
                     }
                     o.opts1 |= TD_LSO | (u32::from(mss) << v1::MSS_SHIFT);
                 }
@@ -368,7 +368,7 @@ mod tests {
                 None,
                 false
             ),
-            Err(Invalid::NotOnThisChip)
+            Err(Invalid::Ipv6Offload)
         ));
         assert_eq!(tx_opts1(0, 60, true, true), desc::OWN | desc::EOR | 60);
         let d = TxDesc {

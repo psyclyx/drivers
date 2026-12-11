@@ -20,10 +20,10 @@ pub mod init;
 pub mod parser;
 pub mod path;
 
-use hw::{Hal, log};
+use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep, log};
 
 use crate::ctrl::Controller;
-use crate::error::{BadCodec, Error, Result};
+use crate::error::{BadCodec, Fault, Result};
 use crate::wire::verb::{NODE_ROOT, param, verb};
 use crate::wire::{
     AfgCaps, AmpCaps, ConnListForm, ConnListLen, FunctionGroup, FunctionType, NodeCount, PcmCaps,
@@ -367,13 +367,14 @@ impl<const N: usize> Codec<N> {
     /// `start_nid`.
     pub fn push_widget(&mut self, w: Widget) -> Result<()> {
         if self.len >= N {
-            return Err(Error::BadCodec {
+            return Err(Fault::BadCodec {
                 cad: self.cad,
                 reason: BadCodec::TooManyWidgets {
                     count: self.num_nodes,
                     capacity: N,
                 },
-            });
+            }
+            .into());
         }
         self.widgets[self.len] = w;
         self.len += 1;
@@ -425,7 +426,11 @@ impl<const N: usize> Codec<N> {
     /// Enumerate codec `cad` through `ctrl` (`snd_hdac_device_init` +
     /// `snd_hdac_refresh_widgets` + per-widget parameter and connection
     /// reads). Every parameter read is a verb round trip.
-    pub async fn probe<H: Hal>(hal: &H, ctrl: &mut Controller<H>, cad: u8) -> Result<Self> {
+    pub async fn identify<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
+        hal: &H,
+        ctrl: &mut Controller<M, D>,
+        cad: u8,
+    ) -> Result<Self> {
         let mut c = Self::empty(cad);
         c.vendor_id = ctrl
             .read_parm(hal, cad, NODE_ROOT, param::VENDOR_ID)
@@ -437,10 +442,11 @@ impl<const N: usize> Codec<N> {
                 .await?;
         }
         if c.vendor_id == u32::MAX {
-            return Err(Error::BadCodec {
+            return Err(Fault::BadCodec {
                 cad,
                 reason: BadCodec::NoAnswer,
-            });
+            }
+            .into());
         }
         c.subsystem_id = ctrl
             .read_parm(hal, cad, NODE_ROOT, param::SUBSYSTEM_ID)
@@ -466,11 +472,12 @@ impl<const N: usize> Codec<N> {
             }
         }
         let Some(fg) = c.fg() else {
-            log!(hal, Error, "hda: codec #{}: no AFG or MFG node found", cad);
-            return Err(Error::BadCodec {
+            log!(hal, Error, "codec #{}: no AFG or MFG node found", cad);
+            return Err(Fault::BadCodec {
                 cad,
                 reason: BadCodec::NoFunctionGroup,
-            });
+            }
+            .into());
         };
 
         // snd_hdac_refresh_widgets
@@ -480,23 +487,25 @@ impl<const N: usize> Codec<N> {
             log!(
                 hal,
                 Error,
-                "hda: codec #{}: cannot read sub nodes for FG {:#x}",
+                "codec #{}: cannot read sub nodes for FG {:#x}",
                 cad,
                 fg
             );
-            return Err(Error::BadCodec {
+            return Err(Fault::BadCodec {
                 cad,
                 reason: BadCodec::BadNodeCount,
-            });
+            }
+            .into());
         }
         if usize::from(nums) > N {
-            return Err(Error::BadCodec {
+            return Err(Fault::BadCodec {
                 cad,
                 reason: BadCodec::TooManyWidgets {
                     count: nums,
                     capacity: N,
                 },
-            });
+            }
+            .into());
         }
         c.start_nid = start_nid;
         c.num_nodes = nums;
@@ -564,7 +573,7 @@ impl<const N: usize> Codec<N> {
         log!(
             hal,
             Info,
-            "hda: codec #{}: vendor {:#010x} ({}) subsystem {:#010x} rev {:#010x}, afg {:?}, {} widgets from {:#x}",
+            "codec #{}: vendor {:#010x} ({}) subsystem {:#010x} rev {:#010x}, afg {:?}, {} widgets from {:#x}",
             cad,
             c.vendor_id,
             c.vendor_name().unwrap_or("Generic"),
@@ -579,9 +588,9 @@ impl<const N: usize> Codec<N> {
 
     /// `snd_hdac_get_connections`: read the list in its short or long
     /// form, expanding ranges, tolerating one null entry.
-    async fn read_connections<H: Hal>(
+    async fn read_connections<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
         hal: &H,
-        ctrl: &mut Controller<H>,
+        ctrl: &mut Controller<M, D>,
         cad: u8,
         nid: u8,
         len: ConnListLen,
@@ -626,7 +635,7 @@ impl<const N: usize> Codec<N> {
                     log!(
                         hal,
                         Debug,
-                        "hda: codec #{}: invalid CONNECT_LIST verb {:#x}[{}]:{:#x}",
+                        "codec #{}: invalid CONNECT_LIST verb {:#x}[{}]:{:#x}",
                         cad,
                         nid,
                         i,
@@ -642,7 +651,7 @@ impl<const N: usize> Codec<N> {
                     log!(
                         hal,
                         Warn,
-                        "hda: codec #{}: invalid dep_range_val {:#x}:{:#x}",
+                        "codec #{}: invalid dep_range_val {:#x}:{:#x}",
                         cad,
                         prev,
                         e.nid

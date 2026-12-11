@@ -168,5 +168,10 @@ fn uas_only_interface_binds_at_altsetting_zero_or_not_at_all() {
         flags: UasFlags::IGNORE_UAS,
         ..Config::LINUX
     });
-    assert_eq!(r, Err(Error::Unsupported));
+    assert_eq!(
+        r,
+        Err(Error::Unsupported(usb_uas::Unsupported::Declined(Some(
+            Decline::IgnoreUas
+        ))))
+    );
 }

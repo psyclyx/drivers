@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use pl031::DateTime;
+use pl031::RtcTime;
 use pl031::quirks::Variant;
 use proptest::prelude::*;
 
@@ -17,11 +17,11 @@ proptest! {
         let variant = [Variant::Arm, Variant::StV1, Variant::StV2][variant as usize];
         let (sim, rtc) = world(variant);
         bring_up(&rtc);
-        let tm = DateTime::from_secs(secs_in);
+        let tm = RtcTime::from_secs(secs_in);
         rtc.set_time(&tm).unwrap();
         prop_assert_eq!(rtc.read_time(), tm);
         sim.advance(secs(7));
-        prop_assert_eq!(rtc.read_time(), DateTime::from_secs(secs_in + 7));
+        prop_assert_eq!(rtc.read_time(), RtcTime::from_secs(secs_in + 7));
     }
 
     #[test]
@@ -30,14 +30,14 @@ proptest! {
         let (sim, rtc) = world(variant);
         bring_up(&rtc);
         rtc.set_time(&NOW).unwrap();
-        let at = DateTime::from_secs(NOW.to_secs() + ahead.cast_signed());
+        let at = RtcTime::from_secs(NOW.to_secs() + ahead.cast_signed());
         rtc.set_alarm(&at, true).unwrap();
         prop_assert_eq!(rtc.read_alarm().time, at);
         sim.advance(secs(ahead).checked_sub(ms(1)).unwrap());
         prop_assert!(!sim.irq_asserted());
         sim.advance(ms(1));
         prop_assert!(sim.irq_asserted());
-        prop_assert!(rtc.handle_irq());
+        prop_assert!(rtc.take_irq().alarm());
         prop_assert!(!sim.irq_asserted());
     }
 }

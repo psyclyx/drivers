@@ -22,84 +22,111 @@ pub const MAX_LOCALITY: u8 = 4;
 /// Bytes between one locality's registers and the next.
 pub const LOCALITY_STRIDE: usize = 0x1000;
 
-#[inline(always)]
-const fn loc(base: usize, l: u8) -> usize {
-    base | ((l as usize) << 12)
+hw::regs! {
+    /// The TIS/FIFO registers of locality 0; each repeats for localities
+    /// 0..=4, [`LOCALITY_STRIDE`] apart (the accessor functions below pick
+    /// the locality). The TPM does no DMA: nothing here publishes memory.
+    pub map TIS {
+        /// `TPM_ACCESS(l)`: locality request/relinquish and `tpmRegValidSts`.
+        TPM_ACCESS: Access = 0x0000, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_INT_ENABLE(l)`.
+        TPM_INT_ENABLE: IntEnable = 0x0008, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_INT_VECTOR(l)`: the interrupt vector byte.
+        TPM_INT_VECTOR: u8 = 0x000C, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_INT_STATUS(l)`: write-one-to-clear interrupt status.
+        TPM_INT_STATUS: u32 = 0x0010, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_INTF_CAPS(l)`: interface capabilities.
+        TPM_INTF_CAPS: IntfCaps = 0x0014, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_STS(l)` as the 32-bit word Linux's `get_burstcount` reads:
+        /// the status byte, the 16-bit burst count, `TPM_STS3`.
+        TPM_STS: Sts = 0x0018, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_STS(l)` as the status byte Linux's `tpm_tis_status` reads
+        /// and `tpm_tis_ready` writes.
+        TPM_STS8: Sts8 = 0x0018, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_STS3(l)`: the fourth status byte (TPM family bits).
+        TPM_STS3: u8 = 0x001b, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_DATA_FIFO(l)`: the byte FIFO.
+        TPM_DATA_FIFO: u8 = 0x0024, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_INTF_ID(l)`: interface identifier (PTP, TPM 2.0).
+        TPM_INTF_ID: IntfId = 0x0030, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_DID_VID(l)`: vendor id in the low half, device id in the high.
+        TPM_DID_VID: u32 = 0x0F00, array(5, LOCALITY_STRIDE), unordered;
+        /// `TPM_RID(l)`: revision id.
+        TPM_RID: u8 = 0x0F04, array(5, LOCALITY_STRIDE), unordered;
+    }
 }
 
-/// `TPM_ACCESS(l)`: locality request/relinquish and `tpmRegValidSts`.
+/// `TPM_ACCESS(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_access(l: u8) -> Reg<Access> {
-    Reg::new(loc(0x0000, l))
+    TPM_ACCESS.at(l as usize, LOCALITY_STRIDE)
 }
 /// `TPM_INT_ENABLE(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_int_enable(l: u8) -> Reg<IntEnable> {
-    Reg::new(loc(0x0008, l))
+    TPM_INT_ENABLE.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_INT_VECTOR(l)`: the interrupt vector byte.
+/// `TPM_INT_VECTOR(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_int_vector(l: u8) -> Reg<u8> {
-    Reg::new(loc(0x000C, l))
+    TPM_INT_VECTOR.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_INT_STATUS(l)`: write-one-to-clear interrupt status.
+/// `TPM_INT_STATUS(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_int_status(l: u8) -> Reg<u32> {
-    Reg::new(loc(0x0010, l))
+    TPM_INT_STATUS.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_INTF_CAPS(l)`: interface capabilities.
+/// `TPM_INTF_CAPS(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_intf_caps(l: u8) -> Reg<IntfCaps> {
-    Reg::new(loc(0x0014, l))
+    TPM_INTF_CAPS.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_STS(l)` as the 32-bit word Linux's `get_burstcount` reads: the
-/// status byte, the 16-bit burst count, `TPM_STS3`.
+/// `TPM_STS(l)`, 32 bits.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_sts(l: u8) -> Reg<Sts> {
-    Reg::new(loc(0x0018, l))
+    TPM_STS.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_STS(l)` as the status byte Linux's `tpm_tis_status` reads and
-/// `tpm_tis_ready` writes.
+/// `TPM_STS(l)`, the status byte.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_sts8(l: u8) -> Reg<Sts8> {
-    Reg::new(loc(0x0018, l))
+    TPM_STS8.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_STS3(l)`: the fourth status byte (TPM family bits).
+/// `TPM_STS3(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_sts3(l: u8) -> Reg<u8> {
-    Reg::new(loc(0x001b, l))
+    TPM_STS3.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_DATA_FIFO(l)`: the byte FIFO.
+/// `TPM_DATA_FIFO(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_data_fifo(l: u8) -> Reg<u8> {
-    Reg::new(loc(0x0024, l))
+    TPM_DATA_FIFO.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_INTF_ID(l)`: interface identifier (PTP, TPM 2.0).
+/// `TPM_INTF_ID(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_intf_id(l: u8) -> Reg<IntfId> {
-    Reg::new(loc(0x0030, l))
+    TPM_INTF_ID.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_DID_VID(l)`: vendor id in the low half, device id in the high.
+/// `TPM_DID_VID(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_did_vid(l: u8) -> Reg<u32> {
-    Reg::new(loc(0x0F00, l))
+    TPM_DID_VID.at(l as usize, LOCALITY_STRIDE)
 }
-/// `TPM_RID(l)`: revision id.
+/// `TPM_RID(l)`.
 #[inline(always)]
 #[must_use]
 pub const fn tpm_rid(l: u8) -> Reg<u8> {
-    Reg::new(loc(0x0F04, l))
+    TPM_RID.at(l as usize, LOCALITY_STRIDE)
 }
 
 bitfield! {
@@ -351,7 +378,7 @@ pub mod vid {
 /// region starts at the head area and continues to include the control
 /// area").
 pub mod crb {
-    use hw::{Reg, bitfield};
+    use hw::bitfield;
 
     /// `sizeof(struct crb_regs_head)`: where the control area starts in
     /// the canonical layout.
@@ -359,40 +386,52 @@ pub mod crb {
     /// `sizeof(struct crb_regs_tail)`.
     pub const TAIL_LEN: usize = 0x30;
 
-    /// `TPM_LOC_STATE_x` (head).
-    pub const LOC_STATE: Reg<LocState> = Reg::new(0x00);
-    /// `TPM_LOC_CTRL_x` (head).
-    pub const LOC_CTRL: Reg<u32> = Reg::new(0x08);
-    /// `TPM_LOC_STS_x` (head).
-    pub const LOC_STS: Reg<u32> = Reg::new(0x0C);
-    /// `TPM_CRB_INTF_ID_x` (head), 64 bits.
-    pub const INTF_ID: Reg<u64> = Reg::new(0x30);
-    /// `TPM_CRB_CTRL_EXT_x` (head), 64 bits.
-    pub const CTRL_EXT: Reg<u64> = Reg::new(0x38);
+    hw::regs! {
+        /// `struct crb_regs_head`, at the start of the region.
+        pub map CRB_HEAD {
+            /// `TPM_LOC_STATE_x`.
+            LOC_STATE: LocState = 0x00, unordered;
+            /// `TPM_LOC_CTRL_x`.
+            LOC_CTRL: u32 = 0x08, unordered;
+            /// `TPM_LOC_STS_x`.
+            LOC_STS: u32 = 0x0C, unordered;
+            /// `TPM_CRB_INTF_ID_x`, 64 bits.
+            INTF_ID: u64 = 0x30, unordered;
+            /// `TPM_CRB_CTRL_EXT_x`, 64 bits.
+            CTRL_EXT: u64 = 0x38, unordered;
+        }
+    }
 
-    /// `TPM_CRB_CTRL_REQ_x` (tail + 0x00).
-    pub const CTRL_REQ: Reg<u32> = Reg::new(0x00);
-    /// `TPM_CRB_CTRL_STS_x` (tail + 0x04).
-    pub const CTRL_STS: Reg<u32> = Reg::new(0x04);
-    /// `TPM_CRB_CTRL_CANCEL_x` (tail + 0x08).
-    pub const CTRL_CANCEL: Reg<u32> = Reg::new(0x08);
-    /// `TPM_CRB_CTRL_START_x` (tail + 0x0C).
-    pub const CTRL_START: Reg<u32> = Reg::new(0x0C);
-    /// `TPM_CRB_INT_ENABLE_x` (tail + 0x10).
-    pub const CTRL_INT_ENABLE: Reg<u32> = Reg::new(0x10);
-    /// `TPM_CRB_INT_STS_x` (tail + 0x14).
-    pub const CTRL_INT_STS: Reg<u32> = Reg::new(0x14);
-    /// `TPM_CRB_CTRL_CMD_SIZE_x` (tail + 0x18).
-    pub const CTRL_CMD_SIZE: Reg<u32> = Reg::new(0x18);
-    /// `TPM_CRB_CTRL_CMD_LADDR_x` (tail + 0x1C).
-    pub const CTRL_CMD_PA_LOW: Reg<u32> = Reg::new(0x1C);
-    /// `TPM_CRB_CTRL_CMD_HADDR_x` (tail + 0x20).
-    pub const CTRL_CMD_PA_HIGH: Reg<u32> = Reg::new(0x20);
-    /// `TPM_CRB_CTRL_RSP_SIZE_x` (tail + 0x24).
-    pub const CTRL_RSP_SIZE: Reg<u32> = Reg::new(0x24);
-    /// `TPM_CRB_CTRL_RSP_ADDR_x` (tail + 0x28), 64 bits (Linux reads it
-    /// with an 8-byte `memcpy_fromio`).
-    pub const CTRL_RSP_PA: Reg<u64> = Reg::new(0x28);
+    hw::regs! {
+        /// `struct crb_regs_tail`, at the ACPI `control_address` ([`TAIL`]
+        /// on the canonical layout). Offsets are from the tail.
+        pub map CRB_TAIL {
+            /// `TPM_CRB_CTRL_REQ_x`.
+            CTRL_REQ: u32 = 0x00, unordered;
+            /// `TPM_CRB_CTRL_STS_x`.
+            CTRL_STS: u32 = 0x04, unordered;
+            /// `TPM_CRB_CTRL_CANCEL_x`.
+            CTRL_CANCEL: u32 = 0x08, unordered;
+            /// `TPM_CRB_CTRL_START_x`: publishes the command buffer (the
+            /// driver's `wmb()` comes first).
+            CTRL_START: u32 = 0x0C;
+            /// `TPM_CRB_INT_ENABLE_x`.
+            CTRL_INT_ENABLE: u32 = 0x10, unordered;
+            /// `TPM_CRB_INT_STS_x`.
+            CTRL_INT_STS: u32 = 0x14, unordered;
+            /// `TPM_CRB_CTRL_CMD_SIZE_x`.
+            CTRL_CMD_SIZE: u32 = 0x18, unordered;
+            /// `TPM_CRB_CTRL_CMD_LADDR_x`.
+            CTRL_CMD_PA_LOW: u32 = 0x1C, unordered;
+            /// `TPM_CRB_CTRL_CMD_HADDR_x`.
+            CTRL_CMD_PA_HIGH: u32 = 0x20, unordered;
+            /// `TPM_CRB_CTRL_RSP_SIZE_x`.
+            CTRL_RSP_SIZE: u32 = 0x24, unordered;
+            /// `TPM_CRB_CTRL_RSP_ADDR_x`, 64 bits (Linux reads it with an
+            /// 8-byte `memcpy_fromio`).
+            CTRL_RSP_PA: u64 = 0x28, unordered;
+        }
+    }
 
     /// `CRB_LOC_CTRL_REQUEST_ACCESS`.
     pub const LOC_CTRL_REQUEST_ACCESS: u32 = 1 << 0;

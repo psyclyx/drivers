@@ -81,7 +81,7 @@ fn targets_and_split_eoi() {
 fn rmw_quirk_and_state() {
     let sim = sim::Sim::new(
         gic_model::GicModel::new(ModelConfig::gicv2()),
-        hw::BusAddr(0),
+        sim::DMA_BASE,
     );
     let fw = gic::Firmware {
         compatible: &["arm,pl390"],
@@ -112,7 +112,7 @@ fn rmw_quirk_and_state() {
     d.set_active(41, false).unwrap();
     d.enable(41).unwrap();
     assert_eq!(d.is_enabled(41), Ok(true));
-    d.disable(41).unwrap();
+    d.mask(41).unwrap();
     assert_eq!(d.is_enabled(41), Ok(false));
     assert!(d.enable(288).is_err());
     assert_eq!(d.iidr().0, 0x0200_043b);

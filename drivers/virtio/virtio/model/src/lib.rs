@@ -76,11 +76,12 @@ pub use scsi::{ScsiConfig, ScsiState};
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
+use hw::pci::vendor::REDHAT_QUMRANET as VENDOR_REDHAT_QUMRANET;
 use hw::pci::{PCI_CAP_ID_VNDR, PCI_COMMAND, PciConfig};
 use hw::{BusAddr, Instant, PciId};
 use sim::Ctx;
 use sim::pci::ConfigBytes;
-use sim::{Bus, Device, Width};
+use sim::{Bus, Device, Presence, Width};
 use virtio::blk::BlkFeatures;
 use virtio::blk::wire as blkw;
 use virtio::features::Features;
@@ -89,7 +90,7 @@ use virtio::net::wire as netw;
 use virtio::pci::cap;
 use virtio::pci::legacy::regs as lregs;
 use virtio::pci::{DeviceStatus, Isr, MSI_NO_VECTOR};
-use virtio::quirks::{DEVICE_ID_MODERN_MIN, DEVICE_ID_TRANSITIONAL_MIN, VENDOR_REDHAT_QUMRANET};
+use virtio::quirks::{DEVICE_ID_MODERN_MIN, DEVICE_ID_TRANSITIONAL_MIN};
 use virtio::ring::layout::{LEGACY_ALIGN, SplitLayout};
 use virtio::ring::need_event;
 use virtio::ring::wire::{
@@ -97,6 +98,39 @@ use virtio::ring::wire::{
     PackedDesc, USED_F_NO_NOTIFY, UsedElem, off_wrap_counter, off_wrap_idx, packed_is_avail,
     packed_used_flags,
 };
+
+/// The driver's `regs!` offsets as `usize` constants a `match` can use:
+/// the model names every register the way the driver does and types none
+/// as a literal.
+macro_rules! offsets {
+    ($regs:ident: $($name:ident),* $(,)?) => {
+        $( pub(crate) const $name: usize = $regs::$name.offset; )*
+    };
+}
+pub(crate) use offsets;
+
+/// The PCI register offsets (common configuration and the legacy block),
+/// from the driver's maps.
+mod off {
+    use virtio::pci::legacy::regs as l;
+    use virtio::pci::modern::regs as c;
+    crate::offsets!(c:
+        VIRTIO_PCI_COMMON_DFSELECT, VIRTIO_PCI_COMMON_DF, VIRTIO_PCI_COMMON_GFSELECT,
+        VIRTIO_PCI_COMMON_GF, VIRTIO_PCI_COMMON_MSIX, VIRTIO_PCI_COMMON_NUMQ,
+        VIRTIO_PCI_COMMON_STATUS, VIRTIO_PCI_COMMON_CFGGENERATION, VIRTIO_PCI_COMMON_Q_SELECT,
+        VIRTIO_PCI_COMMON_Q_SIZE, VIRTIO_PCI_COMMON_Q_MSIX, VIRTIO_PCI_COMMON_Q_ENABLE,
+        VIRTIO_PCI_COMMON_Q_NOFF, VIRTIO_PCI_COMMON_Q_DESCLO, VIRTIO_PCI_COMMON_Q_DESCHI,
+        VIRTIO_PCI_COMMON_Q_AVAILLO, VIRTIO_PCI_COMMON_Q_AVAILHI, VIRTIO_PCI_COMMON_Q_USEDLO,
+        VIRTIO_PCI_COMMON_Q_USEDHI, VIRTIO_PCI_COMMON_Q_RESET,
+    );
+    crate::offsets!(l:
+        VIRTIO_PCI_HOST_FEATURES, VIRTIO_PCI_GUEST_FEATURES, VIRTIO_PCI_QUEUE_PFN,
+        VIRTIO_PCI_QUEUE_NUM, VIRTIO_PCI_QUEUE_SEL, VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_PCI_STATUS,
+        VIRTIO_PCI_ISR, VIRTIO_MSI_CONFIG_VECTOR, VIRTIO_MSI_QUEUE_VECTOR,
+    );
+}
+#[allow(clippy::wildcard_imports)] // the offsets are the register names
+use off::*;
 
 /// Offset of the common configuration in the BAR (QEMU).
 pub const COMMON_OFF: usize = 0x0000;
@@ -642,7 +676,7 @@ pub struct NetState {
 /// The software virtio device.
 pub struct VirtioModel {
     cfg: ModelConfig,
-    vanished: bool,
+    presence: Presence,
     status: u8,
     dev_feat_sel: u32,
     drv_feat_sel: u32,
@@ -716,7 +750,7 @@ impl VirtioModel {
             mmio_queue_align: 4096,
             mmio_bad_width: 0,
             cfg,
-            vanished: false,
+            presence: Presence::new(BAR_SIZE),
             status: 0,
             dev_feat_sel: 0,
             drv_feat_sel: 0,
@@ -777,7 +811,7 @@ impl VirtioModel {
     }
     /// The device leaves the bus: reads return all ones, writes are ignored.
     pub fn vanish(&mut self) {
-        self.vanished = true;
+        self.presence.vanish();
     }
     /// Clear every sticky fault (a vanished device stays gone).
     pub fn clear_faults(&mut self) {
@@ -1094,7 +1128,7 @@ impl VirtioModel {
     // ------------------------------------------------------------------
 
     fn live(&self) -> bool {
-        DeviceStatus(self.status).is_set(DeviceStatus::DRIVER_OK) && !self.vanished
+        DeviceStatus(self.status).is_set(DeviceStatus::DRIVER_OK) && self.presence.is_present()
     }
 
     fn reset(&mut self) {
@@ -1282,39 +1316,41 @@ impl VirtioModel {
         let q = &self.queues[self.queue_select as usize % self.queues.len().max(1)];
         let sel_ok = (self.queue_select as usize) < self.queues.len();
         let v: u64 = match off {
-            0 => u64::from(self.dev_feat_sel),
-            4 => u64::from(if self.dev_feat_sel < 2 {
+            VIRTIO_PCI_COMMON_DFSELECT => u64::from(self.dev_feat_sel),
+            VIRTIO_PCI_COMMON_DF => u64::from(if self.dev_feat_sel < 2 {
                 (self.cfg.device_features.0 >> (32 * self.dev_feat_sel)) as u32
             } else {
                 0
             }),
-            8 => u64::from(self.drv_feat_sel),
-            12 => u64::from(if self.drv_feat_sel < 2 {
+            VIRTIO_PCI_COMMON_GFSELECT => u64::from(self.drv_feat_sel),
+            VIRTIO_PCI_COMMON_GF => u64::from(if self.drv_feat_sel < 2 {
                 (self.driver_features >> (32 * self.drv_feat_sel)) as u32
             } else {
                 0
             }),
-            16 => u64::from(self.msix_config),
-            18 => self.queues.len() as u64,
-            20 => u64::from(self.status),
-            21 => {
+            VIRTIO_PCI_COMMON_MSIX => u64::from(self.msix_config),
+            VIRTIO_PCI_COMMON_NUMQ => self.queues.len() as u64,
+            VIRTIO_PCI_COMMON_STATUS => u64::from(self.status),
+            VIRTIO_PCI_COMMON_CFGGENERATION => {
                 if self.generation_storm > 0 {
                     self.generation_storm -= 1;
                     self.generation = self.generation.wrapping_add(1);
                 }
                 u64::from(self.generation)
             }
-            22 | 30 => u64::from(self.queue_select),
-            24 => u64::from(if sel_ok { q.info.size } else { 0 }),
-            26 => u64::from(if sel_ok { q.info.vector } else { MSI_NO_VECTOR }),
-            28 => u64::from(sel_ok && q.info.enabled),
-            32 => q.info.desc & 0xffff_ffff,
-            36 => q.info.desc >> 32,
-            40 => q.info.driver & 0xffff_ffff,
-            44 => q.info.driver >> 32,
-            48 => q.info.device & 0xffff_ffff,
-            52 => q.info.device >> 32,
-            58 => u64::from(sel_ok && q.reset),
+            VIRTIO_PCI_COMMON_Q_SELECT | VIRTIO_PCI_COMMON_Q_NOFF => u64::from(self.queue_select),
+            VIRTIO_PCI_COMMON_Q_SIZE => u64::from(if sel_ok { q.info.size } else { 0 }),
+            VIRTIO_PCI_COMMON_Q_MSIX => {
+                u64::from(if sel_ok { q.info.vector } else { MSI_NO_VECTOR })
+            }
+            VIRTIO_PCI_COMMON_Q_ENABLE => u64::from(sel_ok && q.info.enabled),
+            VIRTIO_PCI_COMMON_Q_DESCLO => q.info.desc & 0xffff_ffff,
+            VIRTIO_PCI_COMMON_Q_DESCHI => q.info.desc >> 32,
+            VIRTIO_PCI_COMMON_Q_AVAILLO => q.info.driver & 0xffff_ffff,
+            VIRTIO_PCI_COMMON_Q_AVAILHI => q.info.driver >> 32,
+            VIRTIO_PCI_COMMON_Q_USEDLO => q.info.device & 0xffff_ffff,
+            VIRTIO_PCI_COMMON_Q_USEDHI => q.info.device >> 32,
+            VIRTIO_PCI_COMMON_Q_RESET => u64::from(sel_ok && q.reset),
             _ => 0,
         };
         v & width.mask()
@@ -1324,38 +1360,38 @@ impl VirtioModel {
         let sel = self.queue_select as usize;
         let sel_ok = sel < self.queues.len();
         match off {
-            0 => self.dev_feat_sel = value as u32,
-            8 => self.drv_feat_sel = value as u32,
-            12 => {
+            VIRTIO_PCI_COMMON_DFSELECT => self.dev_feat_sel = value as u32,
+            VIRTIO_PCI_COMMON_GFSELECT => self.drv_feat_sel = value as u32,
+            VIRTIO_PCI_COMMON_GF => {
                 if self.drv_feat_sel < 2 {
                     let shift = 32 * self.drv_feat_sel;
                     self.driver_features = (self.driver_features & !(0xffff_ffffu64 << shift))
                         | ((value & 0xffff_ffff) << shift);
                 }
             }
-            16 => {
+            VIRTIO_PCI_COMMON_MSIX => {
                 self.msix_config = if self.reject_config_vector {
                     MSI_NO_VECTOR
                 } else {
                     value as u16
                 }
             }
-            20 => self.set_status(value as u8),
-            22 => self.queue_select = value as u16,
-            24 if sel_ok => {
+            VIRTIO_PCI_COMMON_STATUS => self.set_status(value as u8),
+            VIRTIO_PCI_COMMON_Q_SELECT => self.queue_select = value as u16,
+            VIRTIO_PCI_COMMON_Q_SIZE if sel_ok => {
                 let v = value as u16;
                 if v != 0 && v.is_power_of_two() && v <= self.cfg.queue_size {
                     self.queues[sel].info.size = v;
                 }
             }
-            26 if sel_ok => {
+            VIRTIO_PCI_COMMON_Q_MSIX if sel_ok => {
                 self.queues[sel].info.vector = if self.reject_queue_vector {
                     MSI_NO_VECTOR
                 } else {
                     value as u16
                 }
             }
-            28 if sel_ok => {
+            VIRTIO_PCI_COMMON_Q_ENABLE if sel_ok => {
                 let on = value & 1 != 0;
                 let q = &mut self.queues[sel];
                 q.info.enabled = on;
@@ -1370,31 +1406,31 @@ impl VirtioModel {
                     q.in_flight.clear();
                 }
             }
-            32 if sel_ok => {
+            VIRTIO_PCI_COMMON_Q_DESCLO if sel_ok => {
                 self.queues[sel].info.desc =
                     (self.queues[sel].info.desc & !0xffff_ffff) | (value & 0xffff_ffff);
             }
-            36 if sel_ok => {
+            VIRTIO_PCI_COMMON_Q_DESCHI if sel_ok => {
                 self.queues[sel].info.desc =
                     (self.queues[sel].info.desc & 0xffff_ffff) | (value << 32);
             }
-            40 if sel_ok => {
+            VIRTIO_PCI_COMMON_Q_AVAILLO if sel_ok => {
                 self.queues[sel].info.driver =
                     (self.queues[sel].info.driver & !0xffff_ffff) | (value & 0xffff_ffff);
             }
-            44 if sel_ok => {
+            VIRTIO_PCI_COMMON_Q_AVAILHI if sel_ok => {
                 self.queues[sel].info.driver =
                     (self.queues[sel].info.driver & 0xffff_ffff) | (value << 32);
             }
-            48 if sel_ok => {
+            VIRTIO_PCI_COMMON_Q_USEDLO if sel_ok => {
                 self.queues[sel].info.device =
                     (self.queues[sel].info.device & !0xffff_ffff) | (value & 0xffff_ffff);
             }
-            52 if sel_ok => {
+            VIRTIO_PCI_COMMON_Q_USEDHI if sel_ok => {
                 self.queues[sel].info.device =
                     (self.queues[sel].info.device & 0xffff_ffff) | (value << 32);
             }
-            58 if sel_ok && value & 1 != 0 => {
+            VIRTIO_PCI_COMMON_Q_RESET if sel_ok && value & 1 != 0 => {
                 // Queue reset completes at once; the queue reads disabled.
                 let vector = self.queues[sel].info.vector;
                 let size = self.cfg.queue_size;
@@ -1415,25 +1451,25 @@ impl VirtioModel {
         let sel = self.queue_select as usize;
         let sel_ok = sel < self.queues.len();
         let v: u64 = match off {
-            0 => u64::from(self.cfg.device_features.low32()),
-            4 => self.driver_features & 0xffff_ffff,
-            8 => {
+            VIRTIO_PCI_HOST_FEATURES => u64::from(self.cfg.device_features.low32()),
+            VIRTIO_PCI_GUEST_FEATURES => self.driver_features & 0xffff_ffff,
+            VIRTIO_PCI_QUEUE_PFN => {
                 if sel_ok {
-                    self.queues[sel].info.desc >> lregs::QUEUE_ADDR_SHIFT
+                    self.queues[sel].info.desc >> lregs::VIRTIO_PCI_QUEUE_ADDR_SHIFT
                 } else {
                     0
                 }
             }
-            12 => u64::from(if sel_ok { self.cfg.queue_size } else { 0 }),
-            14 => u64::from(self.queue_select),
-            18 => u64::from(self.status),
-            19 => {
+            VIRTIO_PCI_QUEUE_NUM => u64::from(if sel_ok { self.cfg.queue_size } else { 0 }),
+            VIRTIO_PCI_QUEUE_SEL => u64::from(self.queue_select),
+            VIRTIO_PCI_STATUS => u64::from(self.status),
+            VIRTIO_PCI_ISR => {
                 let v = self.isr;
                 self.isr = 0;
                 u64::from(v)
             }
-            20 if self.cfg.legacy_msix => u64::from(self.msix_config),
-            22 if self.cfg.legacy_msix => u64::from(if sel_ok {
+            VIRTIO_MSI_CONFIG_VECTOR if self.cfg.legacy_msix => u64::from(self.msix_config),
+            VIRTIO_MSI_QUEUE_VECTOR if self.cfg.legacy_msix => u64::from(if sel_ok {
                 self.queues[sel].info.vector
             } else {
                 MSI_NO_VECTOR
@@ -1452,15 +1488,15 @@ impl VirtioModel {
         let sel = self.queue_select as usize;
         let sel_ok = sel < self.queues.len();
         match off {
-            4 => self.driver_features = value & 0xffff_ffff,
-            8 if sel_ok => {
+            VIRTIO_PCI_GUEST_FEATURES => self.driver_features = value & 0xffff_ffff,
+            VIRTIO_PCI_QUEUE_PFN if sel_ok => {
                 let pfn = value & 0xffff_ffff;
                 let q = &mut self.queues[sel];
                 if pfn == 0 {
                     q.info.enabled = false;
                     q.info.desc = 0;
                 } else {
-                    let desc = pfn << lregs::QUEUE_ADDR_SHIFT;
+                    let desc = pfn << lregs::VIRTIO_PCI_QUEUE_ADDR_SHIFT;
                     let l = SplitLayout::new(self.cfg.queue_size, LEGACY_ALIGN);
                     q.info.size = self.cfg.queue_size;
                     q.info.desc = desc;
@@ -1472,17 +1508,17 @@ impl VirtioModel {
                     q.in_flight.clear();
                 }
             }
-            14 => self.queue_select = value as u16,
-            16 => self.notify(bus, value as u16),
-            18 => self.set_status(value as u8),
-            20 if self.cfg.legacy_msix => {
+            VIRTIO_PCI_QUEUE_SEL => self.queue_select = value as u16,
+            VIRTIO_PCI_QUEUE_NOTIFY => self.notify(bus, value as u16),
+            VIRTIO_PCI_STATUS => self.set_status(value as u8),
+            VIRTIO_MSI_CONFIG_VECTOR if self.cfg.legacy_msix => {
                 self.msix_config = if self.reject_config_vector {
                     MSI_NO_VECTOR
                 } else {
                     value as u16
                 }
             }
-            22 if self.cfg.legacy_msix && sel_ok => {
+            VIRTIO_MSI_QUEUE_VECTOR if self.cfg.legacy_msix && sel_ok => {
                 self.queues[sel].info.vector = if self.reject_queue_vector {
                     MSI_NO_VECTOR
                 } else {
@@ -2288,8 +2324,8 @@ fn bus_u16(bus: &Bus, addr: u64) -> u16 {
 
 impl Device for VirtioModel {
     fn mmio_read(&mut self, _cx: &mut Ctx, offset: usize, width: Width) -> u64 {
-        if self.vanished || offset + width.bytes() > BAR_SIZE {
-            return width.mask();
+        if let Some(v) = self.presence.guard(offset, width) {
+            return v;
         }
         match self.cfg.transport {
             TransportKind::Legacy => self.legacy_read(offset, width),
@@ -2314,7 +2350,7 @@ impl Device for VirtioModel {
     }
 
     fn mmio_write(&mut self, cx: &mut Ctx, offset: usize, width: Width, value: u64) {
-        if self.vanished || offset + width.bytes() > BAR_SIZE {
+        if !self.presence.accepts(offset, width) {
             return;
         }
         match self.cfg.transport {
@@ -2341,7 +2377,7 @@ impl Device for VirtioModel {
             }
         }
         if self.cfg.transport == TransportKind::Legacy
-            && offset == lregs::STATUS.offset
+            && offset == lregs::VIRTIO_PCI_STATUS.offset
             && self.live()
         {
             self.init_suppression(cx);

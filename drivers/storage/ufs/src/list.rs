@@ -23,11 +23,12 @@
 //! with `sync_for_device`, issues [`Fence::DmaWrite`], then writes the
 //! doorbell (Linux: `writel()` ordering).
 
-use hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio, Segment, wait::wait_for};
+use hw::tags::{Drain, TagSet};
+use hw::{Barrier, BusAddr, Diag, DmaBuffer, Fence, Mmio, Segment, Sleep, wait};
 
 use crate::ctrl::Timeouts;
 use crate::error::{Error, Invalid, IssueError, Unsupported, Wait};
-use crate::queue::{Completion, Queue, Tag, TagSet};
+use crate::queue::{Completion, DevCmdSlot, Queue, Tag, Tags};
 use crate::quirks::Quirks;
 use crate::regs::{REG_UTP_TRANSFER_REQ_DOOR_BELL, REG_UTP_TRANSFER_REQ_LIST_CLEAR};
 use crate::ucd::UcdPool;
@@ -70,16 +71,19 @@ impl ListConfig {
 /// The UTP Transfer Request List.
 ///
 /// See the [crate docs](crate) for the ownership and concurrency contract.
-pub struct TransferList<H: Hal> {
-    mmio: H::Mmio,
-    utrl: H::Dma,
-    ucds: UcdPool<H::Dma>,
+pub struct TransferList<M, D> {
+    mmio: M,
+    utrl: D,
+    ucds: UcdPool<D>,
     cfg: ListConfig,
-    /// Tags handed out and not yet released.
-    reserved: u32,
-    /// Of `reserved`, the tags whose doorbell bit was written and whose
-    /// completion has not been consumed.
+    /// Data-path tags handed out and not yet released (tag 0, the
+    /// device-management tag, is not usable here).
+    tags: TagSet<u32>,
+    /// Of the reserved tags, those whose doorbell bit was written and
+    /// whose completion has not been consumed.
     issued: u32,
+    /// The device-management request is on tag 0.
+    dev_issued: bool,
     running: bool,
 }
 
@@ -87,18 +91,18 @@ pub struct TransferList<H: Hal> {
 /// controller cannot reach memory above 4 GiB.
 pub(crate) fn check_reach<D: DmaBuffer>(buf: &D, s64: bool) -> Result<(), Error> {
     if !s64 && buf.bus_addr().0 + buf.len() as u64 > 1 << 32 {
-        return Err(Error::Unsupported(Unsupported::AddressWidth));
+        return Err(Unsupported::AddressWidth.into());
     }
     Ok(())
 }
 
-impl<H: Hal> TransferList<H> {
+impl<M: Mmio, D: DmaBuffer> TransferList<M, D> {
     /// Assemble a list over caller memory: `utrl` of
     /// [`ListConfig::utrl_bytes`] (1 KiB aligned) and `ucds` of
     /// [`ListConfig::ucd_bytes`] (128-byte aligned). Writes nothing; the
     /// controller programs `UTRLBA` in
     /// [`make_operational`](crate::ctrl::Controller::make_operational).
-    pub fn new(cfg: ListConfig, mmio: H::Mmio, utrl: H::Dma, ucds: H::Dma) -> Result<Self, Error> {
+    pub fn new(cfg: ListConfig, mmio: M, utrl: D, ucds: D) -> Result<Self, Error> {
         if cfg.nutrs == 0 || cfg.nutrs > 32 {
             return Err(Invalid::Depth {
                 depth: u32::from(cfg.nutrs),
@@ -125,13 +129,15 @@ impl<H: Hal> TransferList<H> {
             cfg.quirks.contains(Quirks::PRDT_BYTE_GRAN),
             cfg.s64,
         )?;
+        let all: TagSet<u32> = TagSet::with_count(u32::from(cfg.nutrs));
         Ok(Self {
             mmio,
             utrl,
             ucds,
             cfg,
-            reserved: 0,
+            tags: TagSet::with_usable(all.usable() & !1),
             issued: 0,
+            dev_issued: false,
             running: false,
         })
     }
@@ -151,7 +157,7 @@ impl<H: Hal> TransferList<H> {
     /// The command descriptors.
     #[inline]
     #[must_use]
-    pub fn ucds(&self) -> &UcdPool<H::Dma> {
+    pub fn ucds(&self) -> &UcdPool<D> {
         &self.ucds
     }
     /// Has the controller been told to run this list (`UTRLRSR`)?
@@ -172,41 +178,37 @@ impl<H: Hal> TransferList<H> {
     /// Nothing reserved?
     #[inline(always)]
     #[must_use]
-    pub const fn is_idle(&self) -> bool {
-        self.reserved == 0
+    pub fn is_idle(&self) -> bool {
+        self.tags.is_empty()
     }
     /// The register region.
     #[inline(always)]
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.mmio
     }
     /// The UTRL buffer (models and tests).
-    pub fn utrl(&self) -> &H::Dma {
+    pub fn utrl(&self) -> &D {
         &self.utrl
     }
     /// The UTRL and command descriptor buffers, mutably: a benchmark's or
     /// test's stand-in for the controller writes OCS and responses
     /// through these.
-    pub fn buffers_mut(&mut self) -> (&mut H::Dma, &mut UcdPool<H::Dma>) {
+    pub fn buffers_mut(&mut self) -> (&mut D, &mut UcdPool<D>) {
         (&mut self.utrl, &mut self.ucds)
     }
-
-    #[inline(always)]
-    const fn tag_mask(&self) -> u32 {
-        if self.cfg.nutrs >= 32 {
-            u32::MAX
-        } else {
-            (1 << self.cfg.nutrs) - 1
-        }
+    /// The UTRL and command descriptor memory back (after the controller
+    /// was stopped).
+    pub fn into_buffers(self) -> (D, D) {
+        (self.utrl, self.ucds.into_buffer())
     }
 
     /// Issue a SCSI command to `lun` on `tag` (`ufshcd_queuecommand()`:
     /// `ufshcd_comp_scsi_upiu()`, `ufshcd_map_sg()`, `ufshcd_send_command()`).
     /// `priority` sets `UPIU_CMD_FLAGS_CP` (Linux: `IOPRIO_CLASS_RT`).
     #[inline]
-    pub fn issue(
+    pub fn issue<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        b: &B,
         tag: Tag,
         lun: u8,
         cmd: &scsi::Command,
@@ -219,7 +221,7 @@ impl<H: Hal> TransferList<H> {
             flags |= upiu::flags::CP;
         }
         let u = upiu::command(lun, tag.0, flags, cmd.data_len, cmd.cdb.as_bytes());
-        self.issue_upiu(hal, tag, &u, &[], dir, segments)
+        self.issue_upiu(b, tag, &u, &[], dir, segments)
     }
 
     /// Tags whose doorbell bit the controller has cleared: one `UTRLDBR`
@@ -244,23 +246,30 @@ impl<H: Hal> TransferList<H> {
     /// tag with its OCS and response header; each yielded tag is
     /// released.
     #[inline]
-    pub fn completions<'a>(&'a mut self, hal: &'a H) -> Completions<'a, H> {
+    pub fn completions<B: Barrier + ?Sized>(&mut self, b: &B) -> Completions<'_, M, D> {
         let done = self.done_mask();
         if done != 0 {
-            hal.fence(Fence::DmaRead);
+            b.fence(Fence::DmaRead);
         }
-        Completions { list: self, done }
+        Completions {
+            list: self,
+            done: Drain::of(done),
+        }
+    }
+
+    #[inline(always)]
+    fn ocs(&self, i: u32) -> u8 {
+        let off = i as usize * UTRD_SIZE + OCS_OFFSET;
+        self.utrl.sync_for_cpu(off, 1);
+        self.utrl.read_u8(off) & ocs::MASK
     }
 
     #[inline(always)]
     fn read_completion(&self, i: u32) -> Completion {
-        let off = i as usize * UTRD_SIZE + OCS_OFFSET;
-        self.utrl.sync_for_cpu(off, 1);
-        let o = self.utrl.read_u8(off) & ocs::MASK;
         let (header, residual) = self.ucds.response(i);
         Completion {
             tag: Tag(i as u8),
-            ocs: o,
+            ocs: self.ocs(i),
             header,
             residual,
         }
@@ -277,7 +286,18 @@ impl<H: Hal> TransferList<H> {
     #[inline(always)]
     fn forget(&mut self, bit: u32) {
         self.issued &= !bit;
-        self.reserved &= !bit;
+        self.tags.release_mask(bit);
+    }
+
+    /// Write UTRD `tag` and ring its doorbell bit.
+    #[inline(always)]
+    fn publish<B: Barrier + ?Sized>(&mut self, b: &B, tag: u8, utrd: &[u8; UTRD_SIZE]) {
+        let off = tag as usize * UTRD_SIZE;
+        self.utrl.write_bytes(off, utrd);
+        self.utrl.sync_for_device(off, UTRD_SIZE);
+        // ufshcd_send_command(): writel(1 << tag, REG_UTP_TRANSFER_REQ_DOOR_BELL).
+        b.fence(Fence::DmaWrite);
+        self.mmio.write(REG_UTP_TRANSFER_REQ_DOOR_BELL, 1u32 << tag);
     }
 }
 
@@ -297,43 +317,33 @@ pub(crate) fn read_sense<D: DmaBuffer>(ucds: &UcdPool<D>, i: u32) -> ([u8; SENSE
     (s, len)
 }
 
-impl<H: Hal> Queue<H> for TransferList<H> {
+impl<M: Mmio, D: DmaBuffer> Queue for TransferList<M, D> {
     #[inline]
     fn tags(&self) -> core::ops::Range<u16> {
         0..u16::from(self.cfg.nutrs)
     }
 
     #[inline(always)]
-    fn reserve(&mut self) -> Option<Tag> {
-        let free = !self.reserved & self.tag_mask() & !1;
-        if free == 0 {
-            return None;
-        }
-        let t = free.trailing_zeros();
-        self.reserved |= 1 << t;
-        Some(Tag(t as u8))
+    fn dev_tag(&self) -> Tag {
+        Tag(0)
     }
 
-    #[inline]
-    fn reserve_devman(&mut self) -> Option<Tag> {
-        if self.reserved & 1 != 0 {
-            return None;
-        }
-        self.reserved |= 1;
-        Some(Tag(0))
+    #[inline(always)]
+    fn reserve(&mut self) -> Option<Tag> {
+        self.tags.reserve().map(Tag)
     }
 
     #[inline(always)]
     fn release(&mut self, tag: Tag) {
-        if tag.0 < 32 {
+        if tag.0 != 0 && tag.0 < 32 {
             self.forget(1 << tag.0);
         }
     }
 
     #[inline]
-    fn issue_upiu(
+    fn issue_upiu<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        b: &B,
         tag: Tag,
         upiu: &RequestUpiu,
         data: &[u8],
@@ -344,7 +354,7 @@ impl<H: Hal> Queue<H> for TransferList<H> {
             return Err(IssueError::TagOutOfRange);
         }
         let bit = 1u32 << tag.0;
-        if self.reserved & bit == 0 {
+        if !self.tags.is_reserved(tag.0) {
             return Err(IssueError::NotReserved);
         }
         if self.issued & bit != 0 {
@@ -356,18 +366,13 @@ impl<H: Hal> Queue<H> for TransferList<H> {
         let i = u32::from(tag.0);
         let prdt = self.ucds.prepare(i, upiu, data, segments)?;
         let utrd = self.ucds.utrd(i, dir, self.cfg.interrupt, prdt);
-        let off = tag.0 as usize * UTRD_SIZE;
-        self.utrl.write_bytes(off, &utrd);
-        self.utrl.sync_for_device(off, UTRD_SIZE);
         self.issued |= bit;
-        // ufshcd_send_command(): writel(1 << tag, REG_UTP_TRANSFER_REQ_DOOR_BELL).
-        hal.fence(Fence::DmaWrite);
-        self.mmio.write(REG_UTP_TRANSFER_REQ_DOOR_BELL, bit);
+        self.publish(b, tag.0, &utrd);
         Ok(())
     }
 
     #[inline]
-    fn take(&mut self, hal: &H, tag: Tag) -> Option<Completion> {
+    fn take<B: Barrier + ?Sized>(&mut self, b: &B, tag: Tag) -> Option<Completion> {
         if tag.0 >= 32 {
             return None;
         }
@@ -375,15 +380,10 @@ impl<H: Hal> Queue<H> for TransferList<H> {
         if self.done_mask() & bit == 0 {
             return None;
         }
-        hal.fence(Fence::DmaRead);
+        b.fence(Fence::DmaRead);
         let c = self.read_completion(u32::from(tag.0));
         self.forget(bit);
         Some(c)
-    }
-
-    #[inline]
-    fn read_response(&self, tag: Tag, off: usize, dst: &mut [u8]) {
-        self.ucds.read_response(u32::from(tag.0), off, dst);
     }
 
     #[inline]
@@ -392,14 +392,19 @@ impl<H: Hal> Queue<H> for TransferList<H> {
     }
 
     #[inline]
-    fn outstanding(&self) -> TagSet {
-        TagSet {
+    fn outstanding(&self) -> Tags {
+        Tags {
             base: 0,
             mask: u64::from(self.issued),
         }
     }
 
-    async fn clear(&mut self, hal: &H, timeouts: &Timeouts, tag: Tag) -> Result<(), Error> {
+    async fn clear<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        timeouts: &Timeouts,
+        tag: Tag,
+    ) -> Result<(), Error> {
         if tag.0 >= 32 {
             return Ok(());
         }
@@ -413,51 +418,82 @@ impl<H: Hal> Queue<H> for TransferList<H> {
         self.mmio.write(REG_UTP_TRANSFER_REQ_LIST_CLEAR, v);
         // "wait for h/w to clear corresponding bit in door-bell. max. wait is 1 sec."
         let mmio = &self.mmio;
-        let r = wait_for(hal, timeouts.clear_cmd, timeouts.clear_cmd_poll, || {
-            let d = mmio.read(REG_UTP_TRANSFER_REQ_DOOR_BELL);
-            if d == u32::MAX {
-                return Some(Err(Error::ControllerGone));
-            }
-            (d & mask == 0).then_some(Ok(()))
-        })
+        let r = wait::until(
+            hal,
+            Wait::ClearTransfer { tag: tag.0 },
+            timeouts.clear_cmd,
+            || {
+                let d = mmio.read(REG_UTP_TRANSFER_REQ_DOOR_BELL);
+                if d == u32::MAX {
+                    return Some(Err(Error::Gone));
+                }
+                (d & mask == 0).then_some(Ok(()))
+            },
+        )
         .await;
         self.issued &= !mask;
-        match r {
-            Ok(r) => r,
-            Err(t) => Err(Error::Timeout {
-                waiting_for: Wait::ClearTransfer { tag: tag.0 },
-                timeout: t,
-            }),
+        if tag.0 == 0 {
+            self.dev_issued = false;
         }
+        r?
     }
 
     #[inline]
-    fn abort_all(&mut self) -> TagSet {
+    fn abort_all(&mut self) -> Tags {
         let m = self.issued;
         self.forget(m);
-        TagSet {
+        self.dev_issued = false;
+        Tags {
             base: 0,
             mask: u64::from(m),
         }
     }
+
+    fn submit_dev<B: Barrier + ?Sized, D2: DmaBuffer>(
+        &mut self,
+        b: &B,
+        slot: &mut DevCmdSlot<D2>,
+        upiu: &RequestUpiu,
+        data: &[u8],
+    ) -> Result<Tag, IssueError> {
+        if self.dev_issued {
+            return Err(IssueError::TagBusy);
+        }
+        if !self.running {
+            return Err(IssueError::NotRunning);
+        }
+        let utrd = slot.prepare(Tag(0), upiu, data, self.cfg.interrupt)?;
+        self.dev_issued = true;
+        self.publish(b, 0, &utrd);
+        Ok(Tag(0))
+    }
+
+    fn take_dev<B: Barrier + ?Sized, D2: DmaBuffer>(
+        &mut self,
+        b: &B,
+        slot: &mut DevCmdSlot<D2>,
+    ) -> Option<Completion> {
+        if !self.dev_issued || self.mmio.read(REG_UTP_TRANSFER_REQ_DOOR_BELL) & 1 != 0 {
+            return None;
+        }
+        b.fence(Fence::DmaRead);
+        self.dev_issued = false;
+        slot.finish(self.ocs(0))
+    }
 }
 
 /// Iterator over finished tags; see [`TransferList::completions`].
-pub struct Completions<'a, H: Hal> {
-    list: &'a mut TransferList<H>,
-    done: u32,
+pub struct Completions<'a, M, D> {
+    list: &'a mut TransferList<M, D>,
+    done: Drain<u32>,
 }
 
-impl<H: Hal> Iterator for Completions<'_, H> {
+impl<M: Mmio, D: DmaBuffer> Iterator for Completions<'_, M, D> {
     type Item = Completion;
     #[inline]
     fn next(&mut self) -> Option<Completion> {
-        if self.done == 0 {
-            return None;
-        }
-        let i = self.done.trailing_zeros();
-        self.done &= self.done - 1;
-        let c = self.list.read_completion(i);
+        let i = self.done.next()?;
+        let c = self.list.read_completion(u32::from(i));
         self.list.forget(1 << i);
         Some(c)
     }

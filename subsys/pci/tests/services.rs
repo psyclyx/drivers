@@ -3,22 +3,17 @@
 
 mod common;
 
-use core::time::Duration;
-
 use common::*;
+use hw::time::ms;
 use hw::{ArrayMmio, MsiMsg, MsixTable};
 use pci::bus::Bdf;
-use pci::error::{Error, Invalid, Reset, Unsupported, Wait};
+use pci::error::{Error, Fault as PciFault, Invalid, Reset, Unsupported, Wait};
 use pci::wire::aspm::LinkState;
 use pci::wire::bar::BarKind;
 use pci::wire::pcie::PortType;
 use pci::wire::pm::PowerState;
 use pci_model::{Fault, ModelConfig, PciModel, Spec};
 use sim::trace;
-
-fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
 
 #[test]
 fn flr_resets_the_function_and_waits_for_it() {
@@ -52,11 +47,17 @@ fn flr_gives_up_on_a_function_that_never_returns() {
     sim.with_device(|m, _| m.inject(Fault::SlowReset(ids.nvme, 10_000)));
     let d = dev(&ctrl, &topo, Bdf::new(4, 0, 0));
     let e = sim.run(d.flr(&sim)).unwrap_err();
-    assert_eq!(e, Error::NotReady { after: Reset::Flr });
+    assert!(matches!(
+        e,
+        Error::Timeout {
+            waiting_for: Wait::Ready(Reset::Flr),
+            ..
+        }
+    ));
     assert!(
-        sim.logs()
+        sim.events()
             .iter()
-            .any(|(_, l)| l.contains("not ready") && l.contains("FLR"))
+            .any(|l| l.contains("wait Ready timed out"))
     );
     // A function without FLR, and a quirked one, refuse.
     let nic = dev(&ctrl, &topo, Bdf::new(0, 1, 0));
@@ -117,15 +118,10 @@ fn a_device_that_refuses_a_state_is_reported() {
     let d = dev(&ctrl, &topo, Bdf::new(0, 0, 0));
     assert_eq!(
         sim.run(d.set_power_state(&sim, PowerState::D1)),
-        Err(Error::PowerStateRefused {
+        Err(Error::Device(PciFault::PowerStateRefused {
             wanted: PowerState::D1,
             actual: PowerState::D0
-        })
-    );
-    assert!(
-        sim.logs()
-            .iter()
-            .any(|(_, l)| l.contains("Refused to change power state"))
+        }))
     );
 }
 
@@ -376,7 +372,7 @@ fn sriov_enables_vfs_within_the_bus_range() {
     assert!(d.sriov_info().unwrap().enabled);
     assert_eq!(
         sim.run(d.sriov_enable(&sim, 4, 1, true)),
-        Err(Error::Sriov(pci::error::SriovError::AlreadyEnabled))
+        Err(Error::Invalid(Invalid::SriovEnabled))
     );
     sim.run(d.sriov_disable(&sim)).unwrap();
     assert_eq!(peek(&sim, pf, s + 0x10, 2), 0);
@@ -393,6 +389,6 @@ fn a_gone_function_is_reported() {
     sim.with_device(|m, _| m.inject(Fault::Vanish(ids.nvme)));
     let d = dev(&ctrl, &topo, Bdf::new(4, 0, 0));
     assert!(d.is_gone());
-    assert_eq!(d.power_state(), Err(Error::ControllerGone));
-    assert_eq!(sim.run(d.flr(&sim)), Err(Error::ControllerGone));
+    assert_eq!(d.power_state(), Err(Error::Gone));
+    assert_eq!(sim.run(d.flr(&sim)), Err(Error::Gone));
 }

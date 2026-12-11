@@ -1,15 +1,21 @@
 //! Where the model's registers live and the raw field encodings it uses.
 //!
-//! Written from the specification (xHCI 1.2 chapters 5 and 6) with plain
-//! shifts and masks, deliberately not through `xhci::wire`, so that the
-//! driver's codec and the model's are independent descriptions of the same
-//! layout and a symmetric mistake in one is caught by the other.
+//! Register offsets come from the driver's `hw::regs!` maps
+//! (`xhci::regs::XHCI_OP`, `XHCI_RT`, the port and interrupter strides),
+//! one source for both. Bit fields, TRB and context encodings are written
+//! from the specification (xHCI 1.2 chapters 5 and 6) with plain shifts and
+//! masks, deliberately not through `xhci::wire` or the driver's
+//! `bitfield!`s, so the driver's codec and the model's are independent
+//! descriptions of the same layout and a symmetric mistake in one is
+//! caught by the other.
 #![allow(missing_docs)]
 
 /// CAPLENGTH: operational registers start here.
 pub const OP_BASE: usize = 0x20;
 /// Port register sets start at operational offset 0x400.
-pub const PORT_BASE: usize = OP_BASE + 0x400;
+pub const PORT_BASE: usize = OP_BASE + xhci::regs::PORT_REGS_BASE;
+/// Bytes between port register sets.
+pub const PORT_STRIDE: usize = xhci::regs::PORT_REGS_STRIDE;
 /// Extended capabilities start here (dword offset 0x140 in HCCPARAMS1.XECP).
 pub const XECP_BASE: usize = 0x500;
 /// Runtime registers (RTSOFF).
@@ -19,16 +25,31 @@ pub const DB_BASE: usize = 0x2000;
 /// Total register space.
 pub const MMIO_LEN: usize = 0x2400;
 
+// Capability register offsets.
+pub const HC_CAPBASE: usize = xhci::regs::HC_CAPBASE.offset;
+pub const HCSPARAMS1: usize = xhci::regs::HCSPARAMS1.offset;
+pub const HCSPARAMS2: usize = xhci::regs::HCSPARAMS2.offset;
+pub const HCSPARAMS3: usize = xhci::regs::HCSPARAMS3.offset;
+pub const HCCPARAMS1: usize = xhci::regs::HCCPARAMS1.offset;
+pub const DBOFF: usize = xhci::regs::DBOFF.offset;
+pub const RTSOFF: usize = xhci::regs::RTSOFF.offset;
+pub const HCCPARAMS2: usize = xhci::regs::HCCPARAMS2.offset;
+
+// Port register set offsets (from the set's base).
+pub const PORTSC: usize = xhci::regs::PortRegs::PORTSC.offset;
+/// Bytes between doorbells.
+pub const DB_STRIDE: usize = xhci::regs::doorbell_offset(1);
+
 // Operational register offsets from OP_BASE.
-pub const USBCMD: usize = 0x00;
-pub const USBSTS: usize = 0x04;
-pub const PAGESIZE: usize = 0x08;
-pub const DNCTRL: usize = 0x14;
-pub const CRCR_LO: usize = 0x18;
-pub const CRCR_HI: usize = 0x1c;
-pub const DCBAAP_LO: usize = 0x30;
-pub const DCBAAP_HI: usize = 0x34;
-pub const CONFIG: usize = 0x38;
+pub const USBCMD: usize = xhci::regs::USBCMD.offset;
+pub const USBSTS: usize = xhci::regs::USBSTS.offset;
+pub const PAGESIZE: usize = xhci::regs::PAGESIZE.offset;
+pub const DNCTRL: usize = xhci::regs::DNCTRL.offset;
+pub const CRCR_LO: usize = xhci::regs::CRCR.offset;
+pub const CRCR_HI: usize = xhci::regs::CRCR.offset + 4;
+pub const DCBAAP_LO: usize = xhci::regs::DCBAAP.offset;
+pub const DCBAAP_HI: usize = xhci::regs::DCBAAP.offset + 4;
+pub const CONFIG: usize = xhci::regs::CONFIG.offset;
 
 // USBCMD bits.
 pub const CMD_RS: u32 = 1 << 0;
@@ -99,15 +120,15 @@ pub const PLS_RXDETECT: u32 = 5;
 pub const PLS_POLLING: u32 = 7;
 
 // Interrupter register set (runtime offset 0x20 + 0x20 * n).
-pub const IR_BASE: usize = 0x20;
-pub const IR_STRIDE: usize = 0x20;
-pub const IMAN: usize = 0x00;
-pub const IMOD: usize = 0x04;
-pub const ERSTSZ: usize = 0x08;
-pub const ERSTBA_LO: usize = 0x10;
-pub const ERSTBA_HI: usize = 0x14;
-pub const ERDP_LO: usize = 0x18;
-pub const ERDP_HI: usize = 0x1c;
+pub const IR_BASE: usize = xhci::regs::IR_SET_BASE;
+pub const IR_STRIDE: usize = xhci::regs::IR_SET_STRIDE;
+pub const IMAN: usize = xhci::regs::InterrupterRegs::IMAN.offset;
+pub const IMOD: usize = xhci::regs::InterrupterRegs::IMOD.offset;
+pub const ERSTSZ: usize = xhci::regs::InterrupterRegs::ERSTSZ.offset;
+pub const ERSTBA_LO: usize = xhci::regs::InterrupterRegs::ERSTBA.offset;
+pub const ERSTBA_HI: usize = xhci::regs::InterrupterRegs::ERSTBA.offset + 4;
+pub const ERDP_LO: usize = xhci::regs::InterrupterRegs::ERDP.offset;
+pub const ERDP_HI: usize = xhci::regs::InterrupterRegs::ERDP.offset + 4;
 pub const IMAN_IP: u32 = 1 << 0;
 pub const IMAN_IE: u32 = 1 << 1;
 pub const ERDP_EHB: u64 = 1 << 3;

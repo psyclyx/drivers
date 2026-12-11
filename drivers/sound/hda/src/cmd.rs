@@ -26,7 +26,7 @@
 //! that one page ([`RB_BYTES`], 128-byte aligned because `CORBLBASE` and
 //! `RIRBLBASE` have seven reserved low bits).
 
-use hw::{BusAddr, DmaBuffer, Fence, Hal, Mmio};
+use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio};
 
 use crate::error::Invalid;
 use crate::regs::{self, Corbrp, Corbwp, Irs, MAX_CODEC_ADDRESS, Rirbwp};
@@ -248,6 +248,13 @@ impl<D: DmaBuffer> CommandIo<D> {
     pub fn set_response(&mut self, cad: u8, resp: u32) {
         self.last_response[usize::from(cad & 0xf)] = resp;
     }
+    /// Record `verb` as the last one sent to its codec, for a verb that
+    /// went out through the immediate interface (`azx_single_send_cmd`:
+    /// `bus->last_cmd[addr] = val`).
+    #[inline]
+    pub fn note_sent(&mut self, verb: Verb) {
+        self.last_cmd[usize::from(verb.cad())] = verb.0;
+    }
     /// `snd_hdac_bus_reset_response_counter`: forget outstanding verbs for
     /// `cad` after a timeout "so that a lost response won't leave the
     /// counter non-zero forever and block all later verbs".
@@ -282,9 +289,9 @@ impl<D: DmaBuffer> CommandIo<D> {
     /// full), write the entry, `sync_for_device`, [`Fence::DmaWrite`], one
     /// 16-bit store of the new write pointer.
     #[inline]
-    pub fn send<H: Hal, M: Mmio>(
+    pub fn send<B: Barrier, M: Mmio>(
         &mut self,
-        hal: &H,
+        b: &B,
         mmio: &M,
         verb: Verb,
     ) -> Result<(), SendError> {
@@ -303,7 +310,7 @@ impl<D: DmaBuffer> CommandIo<D> {
         let off = CORB_OFFSET + usize::from(wp) * Verb::SIZE;
         self.buf.write_u32_le(off, verb.0);
         self.buf.sync_for_device(off, Verb::SIZE);
-        hal.fence(Fence::DmaWrite);
+        b.fence(Fence::DmaWrite);
         mmio.write(regs::CORBWP, Corbwp(wp));
         self.corb_wp = wp;
         Ok(())
@@ -316,7 +323,7 @@ impl<D: DmaBuffer> CommandIo<D> {
     /// [`Fence::DmaRead`] between the pointer read and the entry reads
     /// (the controller wrote the entries before advancing the pointer).
     #[inline]
-    pub fn update_rirb<H: Hal, M: Mmio>(&mut self, hal: &H, mmio: &M) -> Option<RirbUpdate> {
+    pub fn update_rirb<B: Barrier, M: Mmio>(&mut self, b: &B, mmio: &M) -> Option<RirbUpdate> {
         let mut u = RirbUpdate::default();
         let wp: Rirbwp = mmio.read(regs::RIRBWP);
         if wp.is_all_ones() {
@@ -327,7 +334,7 @@ impl<D: DmaBuffer> CommandIo<D> {
             return Some(u);
         }
         self.rirb_wp = wp;
-        hal.fence(Fence::DmaRead);
+        b.fence(Fence::DmaRead);
         while self.rirb_rp != wp {
             self.rirb_rp = (self.rirb_rp + 1) % regs::MAX_RIRB_ENTRIES as u16;
             let off = RIRB_OFFSET + usize::from(self.rirb_rp) * RESPONSE_SIZE;
@@ -376,9 +383,8 @@ pub mod immediate {
     use super::{Irs, Mmio, Verb, regs};
 
     /// Start `verb` (`azx_single_send_cmd` once `IRS.BUSY` is clear): clear
-    /// `VALID` (RW1C), write `IC`, set `BUSY`. The waits around it
-    /// (`BUSY` clear before, `VALID` set after, then `IR`) are
-    /// `hw::wait::wait_bit` in `Controller::single_cmd`.
+    /// `VALID` (RW1C), write `IC`, set `BUSY`. `Controller::submit_verb`
+    /// checks `BUSY` first; `Controller::poll_verb` reads `VALID`, then `IR`.
     #[inline]
     pub fn start<M: Mmio>(mmio: &M, verb: Verb) {
         mmio.modify(regs::IRS, |irs| irs.with(Irs::VALID, 1));

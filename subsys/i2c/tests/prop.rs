@@ -9,7 +9,7 @@ use i2c::{
     Addr, BusError, Client, Data, Emulated, ErrorKind, I2C_SMBUS_BLOCK_MAX, Msg, MsgFlags,
     SmbusError,
 };
-use i2c_model::{CrcEcho, Eeprom, SimI2c, TargetBus, crc8};
+use i2c_model::{CrcEcho, Eeprom, Fault, SimI2c, TargetBus, crc8};
 use proptest::prelude::*;
 
 type H = NopHal<ArrayMmio<1>, HostDma<Vec<u8>>>;
@@ -113,7 +113,7 @@ proptest! {
                         prop_assert_eq!(k, usize::from(n));
                         for i in 0..k { prop_assert_eq!(out[i], mem[at(o, i + 1)]); }
                     } else {
-                        prop_assert_eq!(r.map_err(|e| e.kind()), Err(ErrorKind::Protocol));
+                        prop_assert_eq!(r.map_err(|e| e.bus_kind()), Err(ErrorKind::Protocol));
                     }
                 }
                 Op::WriteI2c(o, v) => {
@@ -168,10 +168,13 @@ fn bus_errors_pass_through_the_emulation() {
     let c = Client::new(Addr::new(0x33));
     let r = block_on(c.read_byte_data(&mut bus, &hal, 0), || {});
     assert_eq!(r, Err(SmbusError::Bus(SmbusError::Bus(ErrorKind::NoAck))));
-    assert_eq!(r.unwrap_err().kind(), ErrorKind::NoAck);
-    bus.0.fail_next = Some((ErrorKind::ArbitrationLost, 1));
+    assert_eq!(r.unwrap_err().bus_kind(), ErrorKind::NoAck);
+    bus.0.inject(Fault::Fail {
+        kind: ErrorKind::ArbitrationLost,
+        times: 1,
+    });
     let r = block_on(Client::new(A).read_byte_data(&mut bus, &hal, 0), || {});
-    assert!(r.unwrap_err().kind().is_retryable());
+    assert!(r.unwrap_err().bus_kind().is_retryable());
     // RECV_LEN with a short buffer is refused by the adapter.
     let mut short = [0u8; 2];
     let r = bus.0.bus.execute(&mut [

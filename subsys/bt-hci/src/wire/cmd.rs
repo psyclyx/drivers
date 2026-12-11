@@ -22,6 +22,15 @@ pub enum EncodeError {
     },
 }
 
+impl core::fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::ParamsTooLong { len } => write!(f, "{len} parameter bytes, at most 255"),
+            Self::BufferTooSmall { need, have } => write!(f, "need {need} bytes, have {have}"),
+        }
+    }
+}
+
 /// `struct hci_command_hdr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CommandHeader {

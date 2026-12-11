@@ -11,150 +11,12 @@
 use hw::{Reg, bitfield};
 
 // ---------------------------------------------------------------------------
-// General
-// ---------------------------------------------------------------------------
-
-/// Device Control (`E1000_CTRL`).
-pub const CTRL: Reg<Ctrl> = Reg::new(0x00000);
-/// Device Status (`E1000_STATUS`), mostly read-only; `LAN_INIT_DONE` and
-/// `PHYRA` are cleared by writing them back as 0 (ICH).
-pub const STATUS: Reg<Status> = Reg::new(0x00008);
-/// EEPROM/Flash Control (`E1000_EECD`).
-pub const EECD: Reg<Eecd> = Reg::new(0x00010);
-/// EEPROM Read (`E1000_EERD`).
-pub const EERD: Reg<Eerd> = Reg::new(0x00014);
-/// Extended Device Control (`E1000_CTRL_EXT`).
-pub const CTRL_EXT: Reg<CtrlExt> = Reg::new(0x00018);
 /// `PCICFG_DESC_RING_STATUS`: the PCI configuration word
 /// `e1000_flush_desc_rings()` reads (SPT+).
 pub const PCICFG_DESC_RING_STATUS: u16 = 0xe4;
 /// `FLUSH_DESC_REQUIRED` in `PCICFG_DESC_RING_STATUS`: the descriptor rings
 /// must be flushed before the reset.
 pub const FLUSH_DESC_REQUIRED: u16 = 0x100;
-/// Flash Access (`E1000_FLA`).
-pub const FLA: Reg<u32> = Reg::new(0x0001C);
-/// MDI Control (`E1000_MDIC`).
-pub const MDIC: Reg<Mdic> = Reg::new(0x00020);
-/// SerDes Control (`E1000_SCTL`).
-pub const SCTL: Reg<u32> = Reg::new(0x00024);
-/// Flow Control Address Low (`E1000_FCAL`).
-pub const FCAL: Reg<u32> = Reg::new(0x00028);
-/// Flow Control Address High (`E1000_FCAH`).
-pub const FCAH: Reg<u32> = Reg::new(0x0002C);
-/// Future Extended (`E1000_FEXT`, aliases FCAH on ICH parts).
-pub const FEXT: Reg<u32> = Reg::new(0x0002C);
-/// Future Extended NVM (`E1000_FEXTNVM`, aliases FCAL on ICH parts).
-pub const FEXTNVM: Reg<u32> = Reg::new(0x00028);
-/// Future Extended NVM 3 (`E1000_FEXTNVM3`).
-pub const FEXTNVM3: Reg<u32> = Reg::new(0x0003C);
-/// Future Extended NVM 4 (`E1000_FEXTNVM4`, aliases SCTL).
-pub const FEXTNVM4: Reg<u32> = Reg::new(0x00024);
-/// Future Extended NVM 6 (`E1000_FEXTNVM6`, aliases EECD on PCH-LPT).
-pub const FEXTNVM6: Reg<u32> = Reg::new(0x00010);
-/// Future Extended NVM 7 (`E1000_FEXTNVM7`).
-pub const FEXTNVM7: Reg<u32> = Reg::new(0x000E4);
-/// Future Extended NVM 9 (`E1000_FEXTNVM9`).
-pub const FEXTNVM9: Reg<u32> = Reg::new(0x5BB4);
-/// Future Extended NVM 11 (`E1000_FEXTNVM11`).
-pub const FEXTNVM11: Reg<u32> = Reg::new(0x5BBC);
-/// Future Extended NVM 12 (`E1000_FEXTNVM12`).
-pub const FEXTNVM12: Reg<u32> = Reg::new(0x5BC0);
-/// PCIe Analog Config (`E1000_PCIEANACFG`).
-pub const PCIEANACFG: Reg<u32> = Reg::new(0x00F18);
-/// Flow Control Type (`E1000_FCT`).
-pub const FCT: Reg<u32> = Reg::new(0x00030);
-/// MAC-PHY (Kumeran) interface (`E1000_KMRNCTRLSTA`).
-pub const KMRNCTRLSTA: Reg<Kmrn> = Reg::new(0x00034);
-/// VLAN Ether Type (`E1000_VET`).
-pub const VET: Reg<u32> = Reg::new(0x00038);
-/// Interrupt Cause Read (`E1000_ICR`), read-to-clear.
-pub const ICR: Reg<Icr> = Reg::new(0x000C0);
-/// Interrupt Throttling Rate (`E1000_ITR`).
-pub const ITR: Reg<u32> = Reg::new(0x000C4);
-/// Interrupt Cause Set (`E1000_ICS`), write-only.
-pub const ICS: Reg<Icr> = Reg::new(0x000C8);
-/// Interrupt Mask Set/Read (`E1000_IMS`).
-pub const IMS: Reg<Icr> = Reg::new(0x000D0);
-/// Interrupt Mask Clear (`E1000_IMC`), write-only.
-pub const IMC: Reg<Icr> = Reg::new(0x000D8);
-/// Extended Interrupt Auto Clear, 82574 (`E1000_EIAC_82574`).
-pub const EIAC_82574: Reg<u32> = Reg::new(0x000DC);
-/// Interrupt Acknowledge Auto Mask (`E1000_IAM`).
-pub const IAM: Reg<u32> = Reg::new(0x000E0);
-/// Interrupt Vector Allocation, 82574 (`E1000_IVAR`).
-pub const IVAR: Reg<Ivar> = Reg::new(0x000E4);
-/// Latency Tolerance Reporting, PCH-LPT (`E1000_LTRV`).
-pub const LTRV: Reg<u32> = Reg::new(0x000F8);
-/// Receive Control (`E1000_RCTL`).
-pub const RCTL: Reg<Rctl> = Reg::new(0x00100);
-/// Flow Control Transmit Timer Value (`E1000_FCTTV`).
-pub const FCTTV: Reg<u32> = Reg::new(0x00170);
-/// Tx Configuration Word (`E1000_TXCW`), fiber/serdes.
-pub const TXCW: Reg<Txcw> = Reg::new(0x00178);
-/// Rx Configuration Word (`E1000_RXCW`), fiber/serdes, read-only.
-pub const RXCW: Reg<Rxcw> = Reg::new(0x00180);
-/// Transmit Control (`E1000_TCTL`).
-pub const TCTL: Reg<Tctl> = Reg::new(0x00400);
-/// Extended Transmit Control (`E1000_TCTL_EXT`).
-pub const TCTL_EXT: Reg<u32> = Reg::new(0x00404);
-/// Transmit Inter-Packet Gap (`E1000_TIPG`).
-pub const TIPG: Reg<Tipg> = Reg::new(0x00410);
-/// Adaptive Interframe Spacing Throttle (`E1000_AIT`).
-pub const AIT: Reg<u32> = Reg::new(0x00458);
-/// LED Control (`E1000_LEDCTL`).
-pub const LEDCTL: Reg<u32> = Reg::new(0x00E00);
-/// Extended Configuration Control (`E1000_EXTCNF_CTRL`).
-pub const EXTCNF_CTRL: Reg<ExtcnfCtrl> = Reg::new(0x00F00);
-/// Extended Configuration Size (`E1000_EXTCNF_SIZE`).
-pub const EXTCNF_SIZE: Reg<u32> = Reg::new(0x00F08);
-/// PHY Control in CSR space (`E1000_PHY_CTRL`, also `E1000_POEMB`).
-pub const PHY_CTRL: Reg<PhyCtrl> = Reg::new(0x00F10);
-/// IOSF packet control, SPT (`E1000_IOSFPC`).
-pub const IOSFPC: Reg<u32> = Reg::new(0x00F28);
-/// Packet Buffer Allocation (`E1000_PBA`).
-pub const PBA: Reg<Pba> = Reg::new(0x01000);
-/// Packet Buffer Size (`E1000_PBS`).
-pub const PBS: Reg<u32> = Reg::new(0x01008);
-/// Packet Buffer ECC Status (`E1000_PBECCSTS`).
-pub const PBECCSTS: Reg<u32> = Reg::new(0x0100C);
-/// Manageability EEPROM Control (`E1000_EEMNGCTL`).
-pub const EEMNGCTL: Reg<u32> = Reg::new(0x01010);
-/// EEPROM Write (`E1000_EEWR`).
-pub const EEWR: Reg<Eerd> = Reg::new(0x0102C);
-/// Flash Opcode (`E1000_FLOP`).
-pub const FLOP: Reg<u32> = Reg::new(0x0103C);
-/// PBA ECC (`E1000_PBA_ECC`), 82571.
-pub const PBA_ECC: Reg<u32> = Reg::new(0x01100);
-/// Early Receive Threshold (`E1000_ERT`).
-pub const ERT: Reg<u32> = Reg::new(0x02008);
-/// Flow Control Receive Threshold Low (`E1000_FCRTL`).
-pub const FCRTL: Reg<u32> = Reg::new(0x02160);
-/// Flow Control Receive Threshold High (`E1000_FCRTH`).
-pub const FCRTH: Reg<u32> = Reg::new(0x02168);
-/// Packet Split Receive Control (`E1000_PSRCTL`).
-pub const PSRCTL: Reg<u32> = Reg::new(0x02170);
-/// Receive Delay Timer (`E1000_RDTR`).
-pub const RDTR: Reg<u32> = Reg::new(0x02820);
-/// Receive Interrupt Absolute Delay (`E1000_RADV`).
-pub const RADV: Reg<u32> = Reg::new(0x0282C);
-/// AFE Band Gap Transmit Ref Data (`E1000_KABGTXD`).
-pub const KABGTXD: Reg<u32> = Reg::new(0x03004);
-/// Transmit Interrupt Delay Value (`E1000_TIDV`).
-pub const TIDV: Reg<u32> = Reg::new(0x03820);
-/// Transmit Absolute Interrupt Delay (`E1000_TADV`).
-pub const TADV: Reg<u32> = Reg::new(0x0382C);
-/// PCS Link Control (`E1000_PCS_LCTL`).
-pub const PCS_LCTL: Reg<u32> = Reg::new(0x04208);
-/// PCS Link Status (`E1000_PCS_LSTAT`).
-pub const PCS_LSTAT: Reg<u32> = Reg::new(0x0420C);
-/// PCS Autoneg Advertisement (`E1000_PCS_ANADV`).
-pub const PCS_ANADV: Reg<u32> = Reg::new(0x04218);
-/// PCS Link Partner Ability (`E1000_PCS_LPAB`).
-pub const PCS_LPAB: Reg<u32> = Reg::new(0x0421C);
-/// Receive Checksum Control (`E1000_RXCSUM`).
-pub const RXCSUM: Reg<Rxcsum> = Reg::new(0x05000);
-/// Receive Filter Control (`E1000_RFCTL`).
-pub const RFCTL: Reg<Rfctl> = Reg::new(0x05008);
 /// Multicast Table Array base (`E1000_MTA`); see [`mta`].
 pub const MTA_BASE: usize = 0x05200;
 /// Receive Address base (`E1000_RA`); see [`ral`]/[`rah`].
@@ -165,49 +27,231 @@ pub const SHRA_BASE: usize = 0x05438;
 pub const SHRA_PCH_LPT_BASE: usize = 0x05408;
 /// VLAN Filter Table Array base (`E1000_VFTA`); see [`vfta`].
 pub const VFTA_BASE: usize = 0x05600;
-/// Wakeup Control (`E1000_WUC`).
-pub const WUC: Reg<u32> = Reg::new(0x05800);
-/// Wakeup Filter Control (`E1000_WUFC`).
-pub const WUFC: Reg<u32> = Reg::new(0x05808);
-/// Wakeup Status (`E1000_WUS`).
-pub const WUS: Reg<u32> = Reg::new(0x05810);
-/// Multiple Receive Queues Command (`E1000_MRQC`).
-pub const MRQC: Reg<u32> = Reg::new(0x05818);
-/// Management Control (`E1000_MANC`).
-pub const MANC: Reg<Manc> = Reg::new(0x05820);
-/// Management Control To Host (`E1000_MANC2H`).
-pub const MANC2H: Reg<u32> = Reg::new(0x05860);
-/// PCIe Control (`E1000_GCR`).
-pub const GCR: Reg<u32> = Reg::new(0x05B00);
-/// Function Active and Power State to MNG (`E1000_FACTPS`).
-pub const FACTPS: Reg<u32> = Reg::new(0x05B30);
-/// Software Semaphore (`E1000_SWSM`).
-pub const SWSM: Reg<Swsm> = Reg::new(0x05B50);
-/// Host to ME, PCH-LPT (`E1000_H2ME`, aliases SWSM).
-pub const H2ME: Reg<u32> = Reg::new(0x05B50);
-/// Firmware Semaphore (`E1000_FWSM`).
-pub const FWSM: Reg<Fwsm> = Reg::new(0x05B54);
-/// Extended FW Semaphore / driver-only SW semaphore (`E1000_SWSM2`).
-pub const SWSM2: Reg<u32> = Reg::new(0x05B58);
-/// SW-FW Synchronisation (`E1000_SW_FW_SYNC`).
-pub const SW_FW_SYNC: Reg<u32> = Reg::new(0x05B5C);
-/// PCIe Control 2 (`E1000_GCR2`).
-pub const GCR2: Reg<u32> = Reg::new(0x05B64);
-/// Flow Control Refresh Timer, PCH (`E1000_FCRTV_PCH`).
-pub const FCRTV_PCH: Reg<u32> = Reg::new(0x05F40);
-/// CRC Offset (`E1000_CRC_OFFSET`).
-pub const CRC_OFFSET: Reg<u32> = Reg::new(0x05F50);
-/// Flexible Filter Length Table debug (`E1000_FFLT_DBG`).
-pub const FFLT_DBG: Reg<u32> = Reg::new(0x05F04);
-/// Host Interface Control (`E1000_HICR`).
-pub const HICR: Reg<u32> = Reg::new(0x08F00);
-/// Strapping option register (`E1000_STRAP`), PCH.
-pub const STRAP: Reg<u32> = Reg::new(0x0000C);
-/// Rx time sync control (`E1000_TSYNCRXCTL`).
-pub const TSYNCRXCTL: Reg<u32> = Reg::new(0x0B620);
-/// Rx timestamp high (`E1000_RXSTMPH`).
-pub const RXSTMPH: Reg<u32> = Reg::new(0x0B628);
 
+hw::regs! {
+    /// Every single register the driver names, for tracing and auditing
+    /// (`probe::decode`, `probe::audit`). The queue and table registers are
+    /// rows with their array shape; the interrupt masks are `unordered`
+    /// (they never publish memory).
+    pub map E1000E {
+    // General
+    // ---------------------------------------------------------------------------
+
+    /// Device Control (`E1000_CTRL`).
+    CTRL: Ctrl = 0x00000;
+    /// Device Status (`E1000_STATUS`), mostly read-only; `LAN_INIT_DONE` and
+    /// `PHYRA` are cleared by writing them back as 0 (ICH).
+    STATUS: Status = 0x00008;
+    /// EEPROM/Flash Control (`E1000_EECD`).
+    EECD: Eecd = 0x00010;
+    /// EEPROM Read (`E1000_EERD`).
+    EERD: Eerd = 0x00014;
+    /// Extended Device Control (`E1000_CTRL_EXT`).
+    CTRL_EXT: CtrlExt = 0x00018;
+    /// Flash Access (`E1000_FLA`).
+    FLA: u32 = 0x0001C;
+    /// MDI Control (`E1000_MDIC`).
+    MDIC: Mdic = 0x00020;
+    /// SerDes Control (`E1000_SCTL`).
+    SCTL: u32 = 0x00024;
+    /// Flow Control Address Low (`E1000_FCAL`).
+    FCAL: u32 = 0x00028;
+    /// Flow Control Address High (`E1000_FCAH`).
+    FCAH: u32 = 0x0002C;
+    /// Future Extended (`E1000_FEXT`, aliases FCAH on ICH parts).
+    FEXT: u32 = 0x0002C;
+    /// Future Extended NVM (`E1000_FEXTNVM`, aliases FCAL on ICH parts).
+    FEXTNVM: u32 = 0x00028;
+    /// Future Extended NVM 3 (`E1000_FEXTNVM3`).
+    FEXTNVM3: u32 = 0x0003C;
+    /// Future Extended NVM 4 (`E1000_FEXTNVM4`, aliases SCTL).
+    FEXTNVM4: u32 = 0x00024;
+    /// Future Extended NVM 6 (`E1000_FEXTNVM6`, aliases EECD on PCH-LPT).
+    FEXTNVM6: u32 = 0x00010;
+    /// Future Extended NVM 7 (`E1000_FEXTNVM7`).
+    FEXTNVM7: u32 = 0x000E4;
+    /// Future Extended NVM 9 (`E1000_FEXTNVM9`).
+    FEXTNVM9: u32 = 0x5BB4;
+    /// Future Extended NVM 11 (`E1000_FEXTNVM11`).
+    FEXTNVM11: u32 = 0x5BBC;
+    /// Future Extended NVM 12 (`E1000_FEXTNVM12`).
+    FEXTNVM12: u32 = 0x5BC0;
+    /// PCIe Analog Config (`E1000_PCIEANACFG`).
+    PCIEANACFG: u32 = 0x00F18;
+    /// Flow Control Type (`E1000_FCT`).
+    FCT: u32 = 0x00030;
+    /// MAC-PHY (Kumeran) interface (`E1000_KMRNCTRLSTA`).
+    KMRNCTRLSTA: Kmrn = 0x00034;
+    /// VLAN Ether Type (`E1000_VET`).
+    VET: u32 = 0x00038;
+    /// Interrupt Cause Read (`E1000_ICR`), read-to-clear.
+    ICR: Icr = 0x000C0;
+    /// Interrupt Throttling Rate (`E1000_ITR`).
+    ITR: u32 = 0x000C4, unordered;
+    /// Interrupt Cause Set (`E1000_ICS`), write-only.
+    ICS: Icr = 0x000C8, unordered;
+    /// Interrupt Mask Set/Read (`E1000_IMS`).
+    IMS: Icr = 0x000D0, unordered;
+    /// Interrupt Mask Clear (`E1000_IMC`), write-only.
+    IMC: Icr = 0x000D8, unordered;
+    /// Extended Interrupt Auto Clear, 82574 (`E1000_EIAC_82574`).
+    EIAC_82574: u32 = 0x000DC, unordered;
+    /// Interrupt Acknowledge Auto Mask (`E1000_IAM`).
+    IAM: u32 = 0x000E0, unordered;
+    /// Interrupt Vector Allocation, 82574 (`E1000_IVAR`).
+    IVAR: Ivar = 0x000E4, unordered;
+    /// Latency Tolerance Reporting, PCH-LPT (`E1000_LTRV`).
+    LTRV: u32 = 0x000F8;
+    /// Receive Control (`E1000_RCTL`).
+    RCTL: Rctl = 0x00100;
+    /// Flow Control Transmit Timer Value (`E1000_FCTTV`).
+    FCTTV: u32 = 0x00170;
+    /// Tx Configuration Word (`E1000_TXCW`), fiber/serdes.
+    TXCW: Txcw = 0x00178;
+    /// Rx Configuration Word (`E1000_RXCW`), fiber/serdes, read-only.
+    RXCW: Rxcw = 0x00180;
+    /// Transmit Control (`E1000_TCTL`).
+    TCTL: Tctl = 0x00400;
+    /// Extended Transmit Control (`E1000_TCTL_EXT`).
+    TCTL_EXT: u32 = 0x00404;
+    /// Transmit Inter-Packet Gap (`E1000_TIPG`).
+    TIPG: Tipg = 0x00410;
+    /// Adaptive Interframe Spacing Throttle (`E1000_AIT`).
+    AIT: u32 = 0x00458;
+    /// LED Control (`E1000_LEDCTL`).
+    LEDCTL: u32 = 0x00E00;
+    /// Extended Configuration Control (`E1000_EXTCNF_CTRL`).
+    EXTCNF_CTRL: ExtcnfCtrl = 0x00F00;
+    /// Extended Configuration Size (`E1000_EXTCNF_SIZE`).
+    EXTCNF_SIZE: u32 = 0x00F08;
+    /// PHY Control in CSR space (`E1000_PHY_CTRL`, also `E1000_POEMB`).
+    PHY_CTRL: PhyCtrl = 0x00F10;
+    /// IOSF packet control, SPT (`E1000_IOSFPC`).
+    IOSFPC: u32 = 0x00F28;
+    /// Packet Buffer Allocation (`E1000_PBA`).
+    PBA: Pba = 0x01000;
+    /// Packet Buffer Size (`E1000_PBS`).
+    PBS: u32 = 0x01008;
+    /// Packet Buffer ECC Status (`E1000_PBECCSTS`).
+    PBECCSTS: u32 = 0x0100C;
+    /// Manageability EEPROM Control (`E1000_EEMNGCTL`).
+    EEMNGCTL: u32 = 0x01010;
+    /// EEPROM Write (`E1000_EEWR`).
+    EEWR: Eerd = 0x0102C;
+    /// Flash Opcode (`E1000_FLOP`).
+    FLOP: u32 = 0x0103C;
+    /// PBA ECC (`E1000_PBA_ECC`), 82571.
+    PBA_ECC: u32 = 0x01100;
+    /// Early Receive Threshold (`E1000_ERT`).
+    ERT: u32 = 0x02008;
+    /// Flow Control Receive Threshold Low (`E1000_FCRTL`).
+    FCRTL: u32 = 0x02160;
+    /// Flow Control Receive Threshold High (`E1000_FCRTH`).
+    FCRTH: u32 = 0x02168;
+    /// Packet Split Receive Control (`E1000_PSRCTL`).
+    PSRCTL: u32 = 0x02170;
+    /// Receive Delay Timer (`E1000_RDTR`).
+    RDTR: u32 = 0x02820;
+    /// Receive Interrupt Absolute Delay (`E1000_RADV`).
+    RADV: u32 = 0x0282C;
+    /// AFE Band Gap Transmit Ref Data (`E1000_KABGTXD`).
+    KABGTXD: u32 = 0x03004;
+    /// Transmit Interrupt Delay Value (`E1000_TIDV`).
+    TIDV: u32 = 0x03820;
+    /// Transmit Absolute Interrupt Delay (`E1000_TADV`).
+    TADV: u32 = 0x0382C;
+    /// PCS Link Control (`E1000_PCS_LCTL`).
+    PCS_LCTL: u32 = 0x04208;
+    /// PCS Link Status (`E1000_PCS_LSTAT`).
+    PCS_LSTAT: u32 = 0x0420C;
+    /// PCS Autoneg Advertisement (`E1000_PCS_ANADV`).
+    PCS_ANADV: u32 = 0x04218;
+    /// PCS Link Partner Ability (`E1000_PCS_LPAB`).
+    PCS_LPAB: u32 = 0x0421C;
+    /// Receive Checksum Control (`E1000_RXCSUM`).
+    RXCSUM: Rxcsum = 0x05000;
+    /// Receive Filter Control (`E1000_RFCTL`).
+    RFCTL: Rfctl = 0x05008;
+    /// Wakeup Control (`E1000_WUC`).
+    WUC: u32 = 0x05800;
+    /// Wakeup Filter Control (`E1000_WUFC`).
+    WUFC: u32 = 0x05808;
+    /// Wakeup Status (`E1000_WUS`).
+    WUS: u32 = 0x05810;
+    /// Multiple Receive Queues Command (`E1000_MRQC`).
+    MRQC: u32 = 0x05818;
+    /// Management Control (`E1000_MANC`).
+    MANC: Manc = 0x05820;
+    /// Management Control To Host (`E1000_MANC2H`).
+    MANC2H: u32 = 0x05860;
+    /// PCIe Control (`E1000_GCR`).
+    GCR: u32 = 0x05B00;
+    /// Function Active and Power State to MNG (`E1000_FACTPS`).
+    FACTPS: u32 = 0x05B30;
+    /// Software Semaphore (`E1000_SWSM`).
+    SWSM: Swsm = 0x05B50;
+    /// Host to ME, PCH-LPT (`E1000_H2ME`, aliases SWSM).
+    H2ME: u32 = 0x05B50;
+    /// Firmware Semaphore (`E1000_FWSM`).
+    FWSM: Fwsm = 0x05B54;
+    /// Extended FW Semaphore / driver-only SW semaphore (`E1000_SWSM2`).
+    SWSM2: u32 = 0x05B58;
+    /// SW-FW Synchronisation (`E1000_SW_FW_SYNC`).
+    SW_FW_SYNC: u32 = 0x05B5C;
+    /// PCIe Control 2 (`E1000_GCR2`).
+    GCR2: u32 = 0x05B64;
+    /// Flow Control Refresh Timer, PCH (`E1000_FCRTV_PCH`).
+    FCRTV_PCH: u32 = 0x05F40;
+    /// CRC Offset (`E1000_CRC_OFFSET`).
+    CRC_OFFSET: u32 = 0x05F50;
+    /// Flexible Filter Length Table debug (`E1000_FFLT_DBG`).
+    FFLT_DBG: u32 = 0x05F04;
+    /// Host Interface Control (`E1000_HICR`).
+    HICR: u32 = 0x08F00;
+    /// Strapping option register (`E1000_STRAP`), PCH.
+    STRAP: u32 = 0x0000C;
+    /// Rx time sync control (`E1000_TSYNCRXCTL`).
+    TSYNCRXCTL: u32 = 0x0B620;
+    /// Rx timestamp high (`E1000_RXSTMPH`).
+    RXSTMPH: u32 = 0x0B628;
+
+    // Queue registers (`E1000_RDBAL(n)` .. `E1000_TXDCTL(n)`), queues 0 and 1.
+    /// Rx Descriptor Base Address Low, per queue.
+    RDBAL: u32 = 0x02800, array(2, 0x100);
+    /// Rx Descriptor Base Address High, per queue.
+    RDBAH: u32 = 0x02804, array(2, 0x100);
+    /// Rx Descriptor Length, per queue.
+    RDLEN: u32 = 0x02808, array(2, 0x100);
+    /// Rx Descriptor Head, per queue.
+    RDH: u32 = 0x02810, array(2, 0x100);
+    /// Rx Descriptor Tail, per queue: the Rx doorbell.
+    RDT: u32 = 0x02818, array(2, 0x100);
+    /// Rx Descriptor Control, per queue.
+    RXDCTL: u32 = 0x02828, array(2, 0x100);
+    /// Tx Descriptor Base Address Low, per queue.
+    TDBAL: u32 = 0x03800, array(2, 0x100);
+    /// Tx Descriptor Base Address High, per queue.
+    TDBAH: u32 = 0x03804, array(2, 0x100);
+    /// Tx Descriptor Length, per queue.
+    TDLEN: u32 = 0x03808, array(2, 0x100);
+    /// Tx Descriptor Head, per queue.
+    TDH: u32 = 0x03810, array(2, 0x100);
+    /// Tx Descriptor Tail, per queue: the Tx doorbell.
+    TDT: u32 = 0x03818, array(2, 0x100);
+    /// Tx Descriptor Control, per queue.
+    TXDCTL: Txdctl = 0x03828, array(2, 0x100);
+    /// Tx Arbitration Control, per queue.
+    TARC: u32 = 0x03840, array(2, 0x100);
+    /// Interrupt Throttling Rate per MSI-X vector, 82574.
+    EITR_82574: u32 = 0x000E8, array(5, 4), unordered;
+    /// Multicast Table Array.
+    MTA: u32 = 0x05200, array(128, 4);
+    /// Receive Address Low/High, entries 0..=15 (RAL at +0, RAH at +4).
+    RA: u32 = 0x05400, array(32, 4);
+    /// VLAN Filter Table Array.
+    VFTA: u32 = 0x05600, array(128, 4);
+    }
+}
 /// Interrupt Throttling Rate per MSI-X vector, 82574 (`E1000_EITR_82574(n)`).
 #[must_use]
 pub const fn eitr_82574(n: usize) -> Reg<u32> {
@@ -699,25 +743,8 @@ bitfield! {
 /// `E1000_CTRL_EXT_LINK_MODE_PCIE_SERDES`.
 pub const CTRL_EXT_LINK_MODE_PCIE_SERDES: u32 = 3;
 
-bitfield! {
-    /// MDI Control (`E1000_MDIC_*`).
-    pub struct Mdic(u32) {
-        /// Data.
-        DATA: [0..16],
-        /// PHY register address.
-        REG: [16..21],
-        /// PHY address.
-        PHY: [21..26],
-        /// Opcode: 1 = write, 2 = read.
-        OP: [26..28],
-        /// Ready: the transaction completed.
-        READY: [28],
-        /// Interrupt enable.
-        IE: [29],
-        /// Error.
-        ERROR: [30],
-    }
-}
+/// MDI Control: the family layout (`intel_eth::regs::Mdic`).
+pub use intel_eth::regs::Mdic;
 
 /// `E1000_MDIC_OP_WRITE` as an [`Mdic::OP`] value.
 pub const MDIC_OP_WRITE: u32 = 1;
@@ -966,17 +993,8 @@ bitfield! {
     }
 }
 
-bitfield! {
-    /// Receive Address High (`E1000_RAH_AV`).
-    pub struct Rah(u32) {
-        /// Address bytes 4..6.
-        ADDR: [0..16],
-        /// Address select (queue), unused here.
-        ASEL: [16..18],
-        /// Address valid.
-        AV: [31],
-    }
-}
+/// Receive Address High: the family layout (`intel_eth::regs::Rah`).
+pub use intel_eth::regs::Rah;
 
 bitfield! {
     /// Packet Buffer Allocation (`E1000_PBA`): Rx KiB in the low half, Tx

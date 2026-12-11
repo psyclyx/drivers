@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use hpet::regs::{self, TnCfg};
 use hpet::wire::HPET_MIN_PROG_DELTA;
-use hpet::{Error, FsbRoute, Invalid, Route, Trigger, Unsupported};
+use hpet::{Elapsed, Error, FsbRoute, Invalid, Route, Trigger, Unsupported};
 use hpet_model::ModelConfig;
 use hw::Mmio;
 use sim::{Access, Width};
@@ -27,14 +27,14 @@ fn oneshot_fires_once_and_level_status_shows_it() {
     t0.set_next_event(100_000).unwrap(); // 1 ms
     assert_eq!(t0.comparator().wrapping_sub(before), 100_000);
     sim.advance(us(900));
-    assert!(!t0.is_pending());
+    assert!(!t0.irq_status());
     assert_eq!(sim.with_device(|m, _| m.fired(0)), 0);
     sim.advance(us(200));
-    assert!(t0.is_pending());
+    assert!(t0.irq_status());
     assert_eq!(sim.with_device(|m, _| m.fired(0)), 1);
     // Legacy routing: timer 0 is IOAPIC input 2.
     assert_eq!(sim.asserted_vectors(), vec![2]);
-    t0.ack();
+    t0.take_irq();
     assert!(!sim.irq_asserted());
     sim.advance(ms(50));
     assert_eq!(sim.with_device(|m, _| m.fired(0)), 1, "one-shot fires once");
@@ -48,12 +48,12 @@ fn set_next_event_reports_etime_when_too_close() {
     t1.set_state_oneshot();
     // A delta below HPET_MIN_CYCLES is too close even with the counter frozen
     // between the two reads (virtual time does not move inside the call).
-    assert_eq!(t1.set_next_event(127), Err(Error::Elapsed));
+    assert_eq!(t1.set_next_event(127), Err(Elapsed));
     assert_eq!(t1.set_next_event(128), Ok(()));
     assert_eq!(t1.set_next_event(HPET_MIN_PROG_DELTA), Ok(()));
     // Zero / wrapped deltas are "already ahead".
-    assert_eq!(t1.set_next_event(0), Err(Error::Elapsed));
-    assert_eq!(t1.set_next_event(u32::MAX), Err(Error::Elapsed));
+    assert_eq!(t1.set_next_event(0), Err(Elapsed));
+    assert_eq!(t1.set_next_event(u32::MAX), Err(Elapsed));
     // The comparator write landed each time (Linux writes before deciding).
     assert_eq!(sim.with_device(|m, _| m.stats().comparator_writes), 5);
 }
@@ -105,14 +105,14 @@ fn periodic_writes_twice_with_setval_and_fires_at_the_period() {
     assert_eq!(sim.with_device(|m, _| m.fired(1)), 0);
     sim.advance(us(600));
     assert_eq!(sim.with_device(|m, _| m.fired(1)), 1);
-    assert!(t1.is_pending());
-    t1.ack();
+    assert!(t1.irq_status());
+    t1.take_irq();
     sim.advance(ms(5));
     assert_eq!(sim.with_device(|m, _| m.fired(1)), 6);
     assert_eq!(sim.asserted_vectors(), vec![8], "legacy: timer 1 is IRQ8");
     t1.shutdown();
     assert!(!t1.cfg().is_set(TnCfg::ENABLE));
-    t1.ack();
+    t1.take_irq();
     let fired = sim.with_device(|m, _| m.fired(1));
     sim.advance(ms(5));
     // The comparator keeps matching but no interrupt is raised.
@@ -152,14 +152,14 @@ fn periodic_rejects_bad_periods_and_missing_capability() {
     // "Legacy horrors": timer 0 is assumed periodic anyway.
     let mut t0 = timer(&sim, &ctrl, 0);
     assert!(sim.run(t0.set_state_periodic(&sim, 1_000_000)).is_ok());
-    let mut cfg = hpet::Config::default_x86();
+    let mut cfg = hpet::Config::LINUX;
     cfg.legacy_assume_periodic = false;
     let (sim, mut ctrl) = world_with(
         ModelConfig {
             periodic_cap: false,
             ..ModelConfig::default()
         },
-        &cfg,
+        cfg,
     );
     bring_up(&sim, &mut ctrl);
     let mut t0 = timer(&sim, &ctrl, 0);
@@ -183,9 +183,9 @@ fn oneshot_after_periodic_clears_periodic() {
 
 #[test]
 fn ioapic_routing_checks_the_capability_mask() {
-    let mut cfg = hpet::Config::default_x86();
+    let mut cfg = hpet::Config::LINUX;
     cfg.legacy_routing = false;
-    let (sim, mut ctrl) = world_with(ModelConfig::default(), &cfg);
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
     bring_up(&sim, &mut ctrl);
     let mut t2 = timer(&sim, &ctrl, 2);
     t2.set_route(Route::IoApic(23)).unwrap();
@@ -210,11 +210,11 @@ fn ioapic_routing_checks_the_capability_mask() {
     sim.advance(us(20));
     assert_eq!(sim.asserted_vectors(), vec![23]);
     // Edge mode: no status bit, a pulse on the tick that fires.
-    t2.ack();
+    t2.take_irq();
     t2.set_trigger(Trigger::Edge);
     t2.set_next_event(1000).unwrap();
     sim.advance(us(20));
-    assert!(!t2.is_pending());
+    assert!(!t2.irq_status());
     assert_eq!(sim.with_device(|m, _| m.fired(2)), 2);
 }
 
@@ -300,7 +300,7 @@ fn comparator_32bit_mode_wraps_at_32_bits() {
     t0.set_next_event(0x2_0000).unwrap(); // wraps to 0x1_0000
     assert_eq!(t0.comparator(), 0x1_0000);
     sim.advance(us(1300)); // 130000 ticks > 0x20000 = 131072? no: 0x20000 = 131072 ticks = 1310.72 us
-    assert!(!t0.is_pending());
+    assert!(!t0.irq_status());
     sim.advance(us(20));
-    assert!(t0.is_pending());
+    assert!(t0.irq_status());
 }

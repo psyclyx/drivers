@@ -9,7 +9,7 @@ mod common;
 use common::*;
 use i2c::{Addr, BusError, Client, ErrorKind, I2c, Msg};
 use i2c_designware::regs::{IC_ENABLE, IC_TX_ABRT_SOURCE};
-use i2c_designware::{AbortSource, Cause, Error, Wait};
+use i2c_designware::{AbortSource, Cause, Error, Fault as DwFault, Wait};
 use i2c_designware_model::{DesignWareModel, Fault, ModelConfig};
 use i2c_model::Eeprom;
 
@@ -27,12 +27,12 @@ fn absent_target_is_address_noack() {
     bring_up(&sim, &mut dw);
     let r = sim.run(dw.transfer(&sim, &mut [Msg::write(Addr::new(0x51), &[1])]));
     let e = r.unwrap_err();
-    let Error::Abort(src) = e else {
+    let Error::Device(DwFault::Abort(src)) = e else {
         panic!("{e:?}")
     };
     assert!(src.has(Cause::SevenBitAddrNoAck));
     assert_eq!(src.flush_count(), 1);
-    assert_eq!((e.kind(), src.errno()), (ErrorKind::NoAck, -121));
+    assert_eq!(e.bus_kind(), ErrorKind::NoAck);
     // NOACK aborts are logged at debug level only (Linux: dev_dbg).
     assert!(
         sim.logs()
@@ -53,12 +53,18 @@ fn injected_nak_on_address_and_data() {
     let (sim, mut dw) = world(ModelConfig::default());
     bring_up(&sim, &mut dw);
     sim.with_device(|d, _| d.inject(Fault::NakAddress));
-    assert_eq!(read4(&sim, &mut dw).unwrap_err().kind(), ErrorKind::NoAck);
+    assert_eq!(
+        read4(&sim, &mut dw).unwrap_err().bus_kind(),
+        ErrorKind::NoAck
+    );
     sim.with_device(|d, _| d.inject(Fault::NakData { after: 2 }));
     let r = sim.run(dw.transfer(&sim, &mut [Msg::write(EEPROM, &[0x40, 1, 2, 3, 4])]));
     let e = r.unwrap_err();
-    assert_eq!(e, Error::Abort(AbortSource(1 << 3 | 2 << 23)));
-    assert_eq!(e.kind(), ErrorKind::DataNak);
+    assert_eq!(
+        e,
+        Error::Device(DwFault::Abort(AbortSource(1 << 3 | 2 << 23)))
+    );
+    assert_eq!(e.bus_kind(), ErrorKind::DataNak);
     sim.with_device(|d, _| {
         // Offset and one data byte landed; the NAKed byte and the rest did not.
         let ee = d.bus().target::<Eeprom>(EEPROM).unwrap();
@@ -78,8 +84,8 @@ fn arbitration_loss_is_retried() {
     // Persistent: 1 + `retries` attempts, then -EAGAIN.
     sim.with_device(|d, _| d.inject(Fault::ArbitrationLost { times: 100 }));
     let e = read4(&sim, &mut dw).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::ArbitrationLost);
-    assert!(e.kind().is_retryable());
+    assert_eq!(e.bus_kind(), ErrorKind::ArbitrationLost);
+    assert!(e.bus_kind().is_retryable());
     sim.with_device(|d, _| {
         assert_eq!(d.stats().aborts, 2 + 4);
         d.clear_faults();
@@ -98,7 +104,7 @@ fn sda_stuck_without_bus_clear_looks_like_arbitration_loss() {
     bring_up(&sim, &mut dw);
     sim.with_device(|d, _| d.inject(Fault::SdaStuck { recoverable: true }));
     let e = read4(&sim, &mut dw).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::ArbitrationLost);
+    assert_eq!(e.bus_kind(), ErrorKind::ArbitrationLost);
     // GPIO recovery is the caller's; afterwards `recover` re-inits.
     sim.with_device(|d, _| d.release_sda());
     sim.run(dw.recover(&sim)).unwrap();
@@ -120,19 +126,19 @@ fn sda_stuck_with_bus_clear_recovers_in_the_controller() {
     );
     sim.with_device(|d, _| d.inject(Fault::SdaStuck { recoverable: true }));
     let e = read4(&sim, &mut dw).unwrap_err();
-    let Error::Abort(src) = e else {
+    let Error::Device(DwFault::Abort(src)) = e else {
         panic!("{e:?}")
     };
     assert!(src.has(Cause::SdaStuckAtLow));
-    assert_eq!(e.kind(), ErrorKind::Io);
+    assert_eq!(e.bus_kind(), ErrorKind::Io);
     let t = sim.trace();
     assert!(find_write(&t, IC_ENABLE.offset, |v| v == 0b1001).is_some());
     sim.with_device(|d, _| assert_eq!(d.stats().bus_clears, 1));
     assert_eq!(read4(&sim, &mut dw), Ok(GOOD));
     // Not recoverable: BusStuck, the caller's GPIO recovery is next.
     sim.with_device(|d, _| d.inject(Fault::SdaStuck { recoverable: false }));
-    assert_eq!(read4(&sim, &mut dw), Err(Error::BusStuck));
-    assert_eq!(Error::BusStuck.kind(), ErrorKind::Busy);
+    assert_eq!(read4(&sim, &mut dw), Err(Error::from(DwFault::BusStuck)));
+    assert_eq!(Error::from(DwFault::BusStuck).bus_kind(), ErrorKind::Busy);
     sim.with_device(|d, _| d.release_sda());
     sim.run(dw.recover(&sim)).unwrap();
     assert_eq!(read4(&sim, &mut dw), Ok(GOOD));
@@ -142,7 +148,7 @@ fn sda_stuck_with_bus_clear_recovers_in_the_controller() {
 fn hung_target_times_out_and_reinitialises() {
     let (sim, mut dw) = world_with(
         DesignWareModel::new(ModelConfig::default()).with(EEPROM, eeprom()),
-        &fast_cfg(),
+        fast_cfg(),
     );
     bring_up(&sim, &mut dw);
     sim.with_device(|d, _| d.inject(Fault::Hang));
@@ -155,19 +161,15 @@ fn hung_target_times_out_and_reinitialises() {
             ..
         }
     ));
-    assert_eq!(e.kind(), ErrorKind::Timeout);
-    assert!(sim.now().since(t0) >= fast().transfer);
-    assert!(
-        sim.logs()
-            .iter()
-            .any(|(_, m)| m == "i2c-designware: controller timed out")
-    );
+    assert_eq!(e.bus_kind(), ErrorKind::Timeout);
+    assert!(sim.now().since(t0) >= fast().transfer.limit);
+    assert!(sim.logs().iter().any(|(_, m)| m == "controller timed out"));
     // A target holding SCL keeps the master active without a hold flag,
     // so Linux's disable cannot complete either: it warns and carries on.
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, m)| m == "i2c-designware: timeout in disabling adapter")
+            .any(|(_, m)| m == "timeout in disabling adapter")
     );
     sim.with_device(|d, _| assert!(d.is_master_active()));
     // The caller's GPIO recovery (i2c_recover_bus) frees the bus; then
@@ -182,7 +184,7 @@ fn hung_target_times_out_and_reinitialises() {
 fn clock_stretching_is_tolerated_until_the_adapter_timeout() {
     let (sim, mut dw) = world_with(
         DesignWareModel::new(ModelConfig::default()).with(EEPROM, eeprom()),
-        &fast_cfg(),
+        fast_cfg(),
     );
     bring_up(&sim, &mut dw);
     sim.with_device(|d, _| d.inject(Fault::Stretch(us(500))));
@@ -198,7 +200,7 @@ fn clock_stretching_is_tolerated_until_the_adapter_timeout() {
         d.inject(Fault::Stretch(ms(10)));
     });
     let e = read4(&sim, &mut dw).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Timeout);
+    assert_eq!(e.bus_kind(), ErrorKind::Timeout);
     sim.with_device(|d, _| d.clear_faults());
     assert_eq!(read4(&sim, &mut dw), Ok(GOOD));
 }
@@ -216,11 +218,12 @@ fn busy_bus_times_out_before_touching_it() {
             ..
         }
     ));
-    assert!(
-        sim.logs()
-            .iter()
-            .any(|(_, m)| m == "i2c-designware: timeout waiting for bus ready")
-    );
+    // No log of its own: the wait reports itself, with the IC_STATUS it saw.
+    assert!(sim.events().iter().any(|e| e.contains("BusIdle timed out")));
+    let Error::Timeout { timeout, .. } = e else {
+        unreachable!()
+    };
+    assert!(timeout.last.is_some_and(|s| s & 1 != 0), "ACTIVITY set");
     sim.with_device(|d, _| {
         assert_eq!(d.stats().starts, 0, "nothing started on a busy bus");
         d.clear_faults();
@@ -239,7 +242,7 @@ fn master_active_after_stop_is_reinitialised() {
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, m)| m == "i2c-designware: controller active after xfer, recovering")
+            .any(|(_, m)| m == "controller active after xfer, recovering")
     );
     sim.with_device(|d, _| {
         d.clear_faults();
@@ -254,9 +257,9 @@ fn vanish_mid_life_is_controller_gone() {
     bring_up(&sim, &mut dw);
     sim.with_device(|d, _| d.vanish());
     let e = read4(&sim, &mut dw).unwrap_err();
-    assert_eq!(e, Error::ControllerGone);
-    assert_eq!(e.kind(), ErrorKind::Gone);
-    assert_eq!(sim.run(dw.disable(&sim)), Err(Error::ControllerGone));
+    assert_eq!(e, Error::Gone);
+    assert_eq!(e.bus_kind(), ErrorKind::Gone);
+    assert_eq!(sim.run(dw.disable(&sim)), Err(Error::Gone));
 }
 
 #[test]
@@ -270,7 +273,7 @@ fn vanish_during_a_transfer_is_controller_gone() {
     sim.advance(us(100));
     sim.with_device(|d, _| d.vanish());
     assert_eq!(dw.service(&mut msgs), i2c_designware::Progress::Gone);
-    assert_eq!(sim.run(dw.end(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(dw.end(&sim)), Err(Error::Gone));
 }
 
 #[test]

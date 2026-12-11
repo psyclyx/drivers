@@ -44,8 +44,14 @@ dependencies = [
 name = "pure-e1000e"
 version = "0.1.0"
 dependencies = [
+ "pure-eth",
  "pure-hw",
+ "pure-intel-eth",
 ]
+
+[[package]]
+name = "pure-eth"
+version = "0.1.0"
 
 [[package]]
 name = "pure-fb"
@@ -95,6 +101,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-intel-eth"
+version = "0.1.0"
+dependencies = [
+ "pure-eth",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-ipmi"
 version = "0.1.0"
 dependencies = [
@@ -130,10 +144,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-rtc"
+version = "0.1.0"
+
+[[package]]
 name = "pure-rtc-cmos"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-rtc",
 ]
 
 [[package]]
@@ -168,8 +187,8 @@ dependencies = [
 name = "pure-virtio"
 version = "0.1.0"
 dependencies = [
+ "pure-fb",
  "pure-hw",
- "pure-scsi",
 ]
 
 [[package]]
@@ -181,6 +200,7 @@ dependencies = [
  "pure-apic",
  "pure-bochs",
  "pure-e1000e",
+ "pure-eth",
  "pure-fb",
  "pure-hda",
  "pure-hpet",

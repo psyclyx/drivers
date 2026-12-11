@@ -13,9 +13,10 @@ use usb::host::{HostController, TransferError};
 use usb_audio::wire::Uac;
 use usb_audio::wire::stream::{RateRange, ep_attr};
 use usb_audio::{
-    Controller, Direction, Error, FrameRing, Opened, PcmFormats, Playback, Request, Unsupported,
-    Wait,
+    Controller, Direction, Error, ErrorExt as _, Fault, FrameRing, Opened, PcmFormats, Playback,
+    Request, Unsupported, Wait,
 };
+use usb_model::audio::Uac1Fault;
 
 fn req(rate: u32) -> Request {
     Request {
@@ -28,7 +29,7 @@ fn req(rate: u32) -> Request {
 
 fn bound() -> (World, Controller) {
     let mut w = uac1_world();
-    let mut audio = w.probe(audio_config()).unwrap();
+    let mut audio = w.controller().unwrap();
     let sim = w.sim.clone();
     sim.run(audio.bind(&mut w.bus())).unwrap();
     (w, audio)
@@ -37,7 +38,7 @@ fn bound() -> (World, Controller) {
 #[test]
 fn probe_finds_qemu_style_function() {
     let w = uac1_world();
-    let audio = w.probe(audio_config()).unwrap();
+    let audio = w.controller().unwrap();
     let f = audio.function();
     assert_eq!((f.uac, f.control_interface), (Uac::V1, 0));
     assert_eq!(f.streaming_interfaces(), &[1]);
@@ -84,7 +85,7 @@ fn bind_runs_linux_probe_sequence() {
         (vec![48000], 0)
     );
     assert_eq!(w.alts[1], 0);
-    assert_eq!(audio.sample_rate_read_errors, 0);
+    assert_eq!(audio.detected().sample_rate_read_errors, 0);
 }
 
 fn open(w: &mut World, audio: &mut Controller, rate: u32) -> usb_audio::Result<Opened> {
@@ -104,10 +105,10 @@ fn open_selects_altsetting_and_reads_rate_back() {
     assert_eq!(w.speaker(|s| s.alt), 1);
     assert_eq!(w.alts[1], 1);
     // Nothing offers 44.1 kHz or one channel.
-    assert_eq!(
+    assert!(matches!(
         open(&mut w, &mut audio, 44100),
-        Err(Error::Unsupported(Unsupported::Format))
-    );
+        Err(Error::Unsupported(Unsupported::Format(_)))
+    ));
 }
 
 /// The "application": a source of frames written into the ring as space
@@ -236,15 +237,15 @@ fn underrun_waits_for_frames() {
 #[test]
 fn stalled_set_cur_fails_open() {
     let (mut w, mut audio) = bound();
-    w.speaker(|s| s.stall_rate_set = true);
+    w.speaker(|s| s.inject(Uac1Fault::StallRateSet));
     let e = open(&mut w, &mut audio, 48000).unwrap_err();
     assert!(e.is_stall());
     assert!(matches!(
         e,
-        Error::Transfer {
+        Error::Device(Fault::Transfer {
             during: Wait::EndpointRate,
             ..
-        }
+        })
     ));
     // The next attempt works.
     assert!(open(&mut w, &mut audio, 48000).is_ok());
@@ -253,10 +254,10 @@ fn stalled_set_cur_fails_open() {
 #[test]
 fn unreadable_rate_disables_read_back() {
     let (mut w, mut audio) = bound();
-    w.speaker(|s| s.zero_rate_read = true);
+    w.speaker(|s| s.inject(Uac1Fault::ZeroRateRead));
     let o = open(&mut w, &mut audio, 48000).unwrap();
     assert_eq!(o.device_rate, None);
-    assert_eq!(audio.sample_rate_read_errors, 3);
+    assert_eq!(audio.detected().sample_rate_read_errors, 3);
     // No GET_CUR any more.
     let before = w.requests().iter().filter(|s| s.request == 0x81).count();
     let _ = open(&mut w, &mut audio, 48000).unwrap();

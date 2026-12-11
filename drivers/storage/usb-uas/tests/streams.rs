@@ -15,7 +15,7 @@ use common::*;
 use hw::{DmaBuffer, Segment};
 use scsi::{Command, Lun, ReadCapacity10, ReadCapacity16, SenseKey, Status};
 use usb::wire::ch9::Speed;
-use usb_model::uas::{ServiceOrder, UasConfig};
+use usb_model::uas::{ServiceOrder, UasConfig, UasFault};
 use usb_uas::wire::{ResponseCode, TmFunction};
 use usb_uas::{
     Config, Error, HostByte, Invalid, Request, Submitted, UasFlags, Wait, detect::PipeSource,
@@ -140,6 +140,43 @@ fn many_in_flight_finish_out_of_order() {
     assert!(u.is_idle());
 }
 
+/// A host whose completion queue holds two: `poll` reports
+/// `Polled::Backpressure` with completions still on the controller, and
+/// the binding drains and polls again until every command is reported.
+#[test]
+fn backpressure_from_a_small_completion_queue_loses_nothing() {
+    let mut w = world_with(
+        usb_model::ModelConfig {
+            completion_queue: 2,
+            queue_depth: 64,
+            ..usb_model::ModelConfig::default()
+        },
+        Speed::Super,
+        UasConfig {
+            latency_ns: 0,
+            ..UasConfig::default()
+        },
+        |h| h,
+    );
+    let mut u = w.uas::<32>(Config::LINUX);
+    let mut io = w.alloc(usb_uas::Uas::<32>::IOBUF_SIZE);
+    let bufs: Vec<D> = (0..8).map(|_| w.alloc(512)).collect();
+    for (i, b) in bufs.iter().enumerate() {
+        let r = req(&Command::read10(40 + i as u32, 1, false, 512), b);
+        assert!(matches!(
+            w.submit(&mut u, &mut io, &r),
+            Ok(Submitted::Queued(_))
+        ));
+    }
+    let done = w.collect(&mut u, &mut io, 8, Duration::from_millis(50));
+    assert_eq!(done.len(), 8);
+    assert!(done.iter().all(usb_uas::Finished::is_good));
+    for (i, b) in bufs.iter().enumerate() {
+        assert!(bytes(b, 512).iter().all(|&x| x as usize == 40 + i));
+    }
+    assert!(u.is_idle());
+}
+
 #[test]
 fn check_condition_carries_sense_and_unlinks_data() {
     let (mut w, mut u, mut io) = ss();
@@ -157,7 +194,12 @@ fn check_condition_carries_sense_and_unlinks_data() {
     let s = f.sense.unwrap();
     assert_eq!((s.sense_key, s.asc), (SenseKey::IllegalRequest, 0x21));
     assert_eq!((f.sense_len, f.sense_bytes[0], f.residue), (18, 0x70, 512));
-    assert!(w.host_log().iter().any(|l| l.ends_with("0x83")));
+    let t = usb_uas::tags::token(usb_uas::tags::Kind::DataIn, f.tag);
+    assert!(
+        w.host_log()
+            .iter()
+            .any(|l| l.starts_with("cancel_transfer") && l.ends_with(&format!("0x83 {t}")))
+    );
     assert!(u.is_idle());
     // An unknown opcode.
     let mut c = Command::test_unit_ready();
@@ -177,7 +219,7 @@ fn check_condition_carries_sense_and_unlinks_data() {
 }
 
 #[test]
-fn failed_command_among_others_requeues_their_data() {
+fn failed_command_among_others_unlinks_only_its_data() {
     let (mut w, mut u, mut io) = ss_with(
         UasConfig {
             order: ServiceOrder::Lifo,
@@ -187,8 +229,8 @@ fn failed_command_among_others_requeues_their_data() {
         Config::LINUX,
     );
     let bufs: Vec<D> = (0..4).map(|_| w.alloc(512)).collect();
-    // Tag 4 (served first) fails; its data-in is cancelled, which also
-    // cancels tags 1..3's: they must be requeued and still complete.
+    // Tag 4 (served first) fails; its data-in alone is unlinked
+    // (`usb_unlink_urb`): tags 1..3's keep running and complete.
     for (i, b) in bufs.iter().enumerate() {
         let lba = if i == 3 { 5000 } else { 20 + i as u32 };
         w.submit(
@@ -213,11 +255,14 @@ fn failed_command_among_others_requeues_their_data() {
             );
         }
     }
-    assert!(
-        w.host_log()
-            .iter()
-            .any(|l| l.contains("cancel") && l.ends_with("0x83"))
-    );
+    let t = usb_uas::tags::token(usb_uas::tags::Kind::DataIn, 4);
+    let cancels: Vec<String> = w
+        .host_log()
+        .into_iter()
+        .filter(|l| l.starts_with("cancel"))
+        .collect();
+    assert_eq!(cancels.len(), 1, "{cancels:?}");
+    assert!(cancels[0].ends_with(&format!("0x83 {t}")), "{cancels:?}");
     assert!(u.is_idle());
 }
 
@@ -225,7 +270,7 @@ fn failed_command_among_others_requeues_their_data() {
 fn response_ius_end_commands_with_did_error() {
     let (mut w, mut u, mut io) = ss();
     let buf = w.alloc(512);
-    w.disk(|d| d.faults.overlapped_tag = true);
+    w.disk(|d| d.inject(UasFault::OverlappedTag));
     let f = w
         .command(
             &mut u,
@@ -238,7 +283,7 @@ fn response_ius_end_commands_with_did_error() {
         (HostByte::Error, Some(ResponseCode::OverlappedTag))
     );
     assert_eq!(f.residue, 512);
-    w.disk(|d| d.faults.invalid_iu = true);
+    w.disk(|d| d.inject(UasFault::InvalidIu));
     let f = w
         .command(&mut u, &mut io, &req(&Command::test_unit_ready(), &buf))
         .unwrap();
@@ -267,7 +312,7 @@ fn response_ius_end_commands_with_did_error() {
 fn stalled_data_pipe_is_cleared() {
     let (mut w, mut u, mut io) = ss();
     let buf = w.alloc(512);
-    w.disk(|d| d.faults.stall_data_in = true);
+    w.disk(|d| d.inject(UasFault::StallDataIn));
     let f = w
         .command(
             &mut u,
@@ -301,15 +346,54 @@ fn stalled_data_pipe_is_cleared() {
     assert!(bytes(&buf, 512).iter().all(|&x| x == 3));
 }
 
+/// The halt rule after a transaction error: the host halted the endpoint,
+/// the device did not, so the host endpoint reset alone clears it (no
+/// CLEAR_FEATURE(ENDPOINT_HALT) to the device) and the pipe runs again.
+#[test]
+fn transaction_error_resets_the_host_endpoint_only() {
+    let (mut w, mut u, mut io) = ss();
+    let buf = w.alloc(512);
+    w.disk(|d| d.inject(UasFault::TransactionErrorDataIn));
+    let f = w
+        .command(
+            &mut u,
+            &mut io,
+            &req(&Command::read10(3, 1, false, 512), &buf),
+        )
+        .unwrap();
+    assert_eq!(
+        (f.host, f.status),
+        (HostByte::Error, Status::CheckCondition)
+    );
+    assert!(!u.needs_recovery());
+    let port = w.port;
+    let cleared = w.model.with(|m, _| {
+        m.device_mut(port)
+            .unwrap()
+            .requests
+            .iter()
+            .any(|r| r.request == 1 && r.request_type == 2)
+    });
+    assert!(!cleared);
+    for lba in [4, 5] {
+        let f = w
+            .command(
+                &mut u,
+                &mut io,
+                &req(&Command::read10(lba, 1, false, 512), &buf),
+            )
+            .unwrap();
+        assert!(f.is_good());
+        assert!(bytes(&buf, 512).iter().all(|&x| u32::from(x) == lba));
+    }
+}
+
 #[test]
 fn lost_status_times_out_and_aborts_the_task() {
-    let cfg = Config {
-        timeouts: short_timeouts(),
-        ..Config::LINUX
-    };
+    let cfg = fast();
     let (mut w, mut u, mut io) = ss_with(UasConfig::default(), cfg);
     let buf = w.alloc(512);
-    w.disk(|d| d.faults.drop_status = true);
+    w.disk(|d| d.inject(UasFault::DropStatus));
     let r = w.command(&mut u, &mut io, &req(&Command::test_unit_ready(), &buf));
     assert!(
         matches!(
@@ -339,13 +423,10 @@ fn lost_status_times_out_and_aborts_the_task() {
 
 #[test]
 fn bogus_iu_is_counted_and_the_command_aborted() {
-    let cfg = Config {
-        timeouts: short_timeouts(),
-        ..Config::LINUX
-    };
+    let cfg = fast();
     let (mut w, mut u, mut io) = ss_with(UasConfig::default(), cfg);
     let buf = w.alloc(512);
-    w.disk(|d| d.faults.bogus_iu = true);
+    w.disk(|d| d.inject(UasFault::BogusIu));
     let r = w.command(&mut u, &mut io, &req(&Command::test_unit_ready(), &buf));
     assert!(matches!(r, Err(Error::Timeout { .. })));
     assert_eq!(u.stats.bogus_iu, 1);
@@ -390,7 +471,7 @@ fn abort_task_on_a_queued_command() {
         .unwrap();
     assert_eq!(rc, ResponseCode::TmfComplete);
     assert_eq!(u.in_flight(), 1);
-    assert!(u.state(1).is_none());
+    assert!(u.cmd(1).is_none());
     // Tag 2's data transfer was cancelled with tag 1's and requeued.
     let done = w.collect(&mut u, &mut io, 1, Duration::from_millis(200));
     assert_eq!(done.len(), 1);
@@ -468,7 +549,7 @@ fn tag_exhaustion_says_busy() {
     for t in 1..=4 {
         assert_eq!(w.submit(&mut u, &mut io, &r), Ok(Submitted::Queued(t)));
     }
-    assert_eq!(w.submit(&mut u, &mut io, &r), Err(Error::Busy));
+    assert_eq!(w.submit(&mut u, &mut io, &r), Err(usb_uas::error::BUSY));
     let done = w.collect(&mut u, &mut io, 1, Duration::from_millis(50));
     assert_ne!(done.len(), 0);
     let freed = done.iter().map(|f| f.tag).min().unwrap();
@@ -549,7 +630,7 @@ fn reset_zaps_pending_and_reconfigures() {
     sim.run(u.post_reset(&mut w.host, &sim, &w.usb, &dev, &config, &mut w.alts))
         .unwrap();
     assert!(u.uses_streams());
-    w.disk(|d| d.cfg.latency_ns = 100_000);
+    w.disk(|d| d.set_latency_ns(100_000));
     assert!(
         w.command(&mut u, &mut io, &req(&Command::test_unit_ready(), &buf))
             .unwrap()
@@ -586,8 +667,9 @@ fn disconnect_with_commands_pending() {
     // Nothing more can be submitted.
     assert_eq!(
         w.submit(&mut u, &mut io, &req(&Command::test_unit_ready(), &bufs[0])),
-        Err(Error::Unsupported)
+        Err(Error::Invalid(Invalid::NotConfigured))
     );
+    assert_eq!(u.state(), usb_uas::State::Stopped);
 }
 
 #[test]
@@ -637,4 +719,38 @@ fn request_helper_clamps_to_the_buffer() {
     assert_eq!(r.data, usb::Data::In(Segment::new(buf.bus_addr(), 100)));
     let r = Request::new(0, &Command::test_unit_ready(), Segment::default());
     assert_eq!(r.data, usb::Data::None);
+}
+
+/// The sizes of the main control futures over the model host and `Sim`
+/// (recorded in the README; `--nocapture` prints them).
+#[test]
+fn control_future_sizes() {
+    use core::mem::size_of_val;
+    let mut w = world(Speed::Super, UasConfig::default());
+    w.bring_up().unwrap();
+    let sim = w.sim.clone();
+    let dev = w.device();
+    let config = w.config.clone().unwrap();
+    let mut alts = [0u8; 32];
+    let bind = size_of_val(&usb_uas::bind::<_, _, 32, 8, 16>(
+        &mut w.host,
+        &sim,
+        &w.usb,
+        &dev,
+        &config,
+        &mut alts,
+        Config::LINUX,
+        (None, None),
+    ));
+    let mut u = w.uas::<32>(Config::LINUX);
+    let mut io = w.alloc(usb_uas::Uas::<32>::IOBUF_SIZE);
+    let r = req(&Command::test_unit_ready(), &io);
+    let command = size_of_val(&u.command(&mut w.host, &sim, &w.usb, &dev, &mut io, &r));
+    let recover = size_of_val(&u.recover(&mut w.host, &sim, &w.usb, &dev, &mut io, |_| {}));
+    let abort = size_of_val(&u.abort_task(&mut w.host, &sim, &w.usb, &dev, &mut io, 1, |_| {}));
+    let disconnect = size_of_val(&u.disconnect(&mut w.host, &sim, |_| {}));
+    println!(
+        "bind {bind} command {command} recover {recover} abort_task {abort} disconnect {disconnect}"
+    );
+    assert!(bind > 0 && command > 0 && recover > 0 && abort > 0 && disconnect > 0);
 }

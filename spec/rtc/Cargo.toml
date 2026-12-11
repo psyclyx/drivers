@@ -1,0 +1,20 @@
+[package]
+name = "pure-rtc"
+description = "Pure, verified, no_std real-time-clock vocabulary every RTC driver shares: the proleptic Gregorian calendar (seconds <-> date and time of day, leap years, month and year days, weekday) and binary-coded decimal, with the semantics of Linux drivers/rtc/lib.c and include/linux/bcd.h"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rtc"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

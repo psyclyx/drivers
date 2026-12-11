@@ -24,7 +24,7 @@
 //! Payload never passes through here: only bus addresses.
 
 use hw::dma::{BusAddr, DmaBuffer};
-use hw::hal::{Fence, Hal};
+use hw::hal::{Barrier, Fence};
 use hw::mmio::{Mmio, Window};
 
 use crate::error::{Error, Invalid, Result};
@@ -36,10 +36,6 @@ use crate::wire::{
     SetupPacket, SetupStage, StatusStage, TransferEvent, TransferType, Trb, TrbType, isoch_burst,
     isoch_packets, len_to_boundary, td_size,
 };
-
-/// Soft-retry budget for USB Transaction Errors before giving the TD back
-/// (Linux `MAX_SOFT_RETRY`).
-pub const MAX_SOFT_RETRY: u32 = 3;
 
 /// Smallest segment this crate accepts for a transfer ring. Linux uses 256;
 /// the TD-fragment alignment argument in [`TransferRing::queue_bulk`]
@@ -63,6 +59,13 @@ pub struct BulkRequest {
     /// of IOC on the last Normal TRB (spec 4.11.5.2). The completion then
     /// reports the TD's total transferred length from the event's EDTLA.
     pub event_data: Option<u64>,
+    /// End the transfer with a zero-length packet (Linux `URB_ZERO_PACKET`
+    /// with `need_zero_pkt`): a second, one-TRB TD of length 0 with IOC
+    /// follows the data, whose last TRB then has no IOC. Both are tracked
+    /// as one transfer and complete once. Only for OUT transfers whose
+    /// length is a non-zero multiple of `max_packet`; ignored with
+    /// `event_data`.
+    pub zero_packet: bool,
     /// Interrupter Target for the event.
     pub interrupter: u16,
 }
@@ -369,7 +372,7 @@ impl BulkPlan {
         }
         let more = self.enqd + len < self.total;
         if self.idx.push().is_none() {
-            return Some(Err(Error::RingFull));
+            return Some(Err(Error::Invalid(Invalid::RingFull)));
         }
         let chunk = Chunk {
             addr: self.addr,
@@ -386,7 +389,7 @@ impl BulkPlan {
 /// One endpoint's transfer ring and the TDs in flight on it.
 ///
 /// `N` bounds the number of TDs in flight; a `queue_*` call with `N` TDs
-/// outstanding returns `Error::RingFull` just like a ring without room.
+/// outstanding returns `Error::Invalid(Invalid::RingFull)` just like a ring without room.
 #[derive(Debug)]
 pub struct TransferRing<D, const N: usize = 32> {
     ring: TrbRing<D>,
@@ -401,9 +404,17 @@ pub struct TransferRing<D, const N: usize = 32> {
     isoch: bool,
     /// Consecutive USB Transaction Errors (Linux `ep->err_count`).
     err_count: u32,
+    /// Soft retries before a transaction error is given back (0: none).
+    soft_retries: u32,
 }
 
 impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
+    /// Give the ring memory back (after the endpoint is dropped or the
+    /// slot disabled; TDs in flight are forgotten).
+    #[must_use]
+    pub fn into_buffer(self) -> D {
+        self.ring.into_buffer()
+    }
     /// Build an endpoint ring over `buf` (64-byte aligned, a whole number
     /// of segments of `trbs_per_segment >= 4` TRBs; 256 is Linux's size).
     pub fn new(buf: D, trbs_per_segment: u32, quirks: Quirks, hci_version: u16) -> Result<Self> {
@@ -418,7 +429,22 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
             last_code: CompletionCode::Invalid,
             isoch: false,
             err_count: 0,
+            soft_retries: if quirks.contains(Quirks::NO_SOFT_RETRY) {
+                0
+            } else {
+                crate::ctrl::Retries::LINUX.soft_retry
+            },
         })
+    }
+
+    /// The same ring retrying a USB Transaction Error `n` times with a
+    /// soft Reset Endpoint ([`Completion::SoftRetry`]) before giving the
+    /// TD back halted (`Config::retries.soft_retry`; 0 never retries, what
+    /// `NO_SOFT_RETRY` hosts get).
+    #[must_use]
+    pub const fn with_soft_retries(mut self, n: u32) -> Self {
+        self.soft_retries = n;
+        self
     }
 
     /// The TR Dequeue Pointer and DCS to put in the endpoint context when
@@ -441,6 +467,12 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     #[must_use]
     pub fn in_flight(&self) -> usize {
         self.tds.len
+    }
+    /// Is the TD with `token` in flight on this ring?
+    #[inline]
+    #[must_use]
+    pub fn has_token(&self, token: u32) -> bool {
+        self.tds.position(|t| t.token == token).is_some()
     }
     /// The token of the oldest TD in flight, if any.
     #[inline]
@@ -466,7 +498,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     #[inline]
     fn reserve(&self, trbs: u32) -> Result<()> {
         if self.tds.is_full() || self.ring.free() < trbs {
-            return Err(Error::RingFull);
+            return Err(Error::Invalid(Invalid::RingFull));
         }
         Ok(())
     }
@@ -474,7 +506,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// Push a standalone No Op TRB (not part of any TD) to move the enqueue
     /// past the next link.
     #[inline]
-    fn pad_noop<H: Hal>(&mut self, hal: &H, interrupter: u16) -> Result<()> {
+    fn pad_noop<H: Barrier + ?Sized>(&mut self, hal: &H, interrupter: u16) -> Result<()> {
         let noop = NoOp {
             interrupter,
             ..Default::default()
@@ -500,16 +532,16 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// controller (fenced) before this returns; the caller then rings the
     /// doorbell with [`Doorbells::ring`].
     #[inline]
-    pub fn queue_bulk<H: Hal>(&mut self, hal: &H, req: &BulkRequest) -> Result<()> {
+    pub fn queue_bulk<H: Barrier + ?Sized>(&mut self, hal: &H, req: &BulkRequest) -> Result<()> {
         if self.tds.is_full() {
-            return Err(Error::RingFull);
+            return Err(Error::Invalid(Invalid::RingFull));
         }
         let total = req.len;
         // Dry run: count TRBs exactly as they will be laid out.
         let mut dry = BulkPlan::new(*self.ring.index(), req.buffer.0, total, req.max_packet);
         let pad = dry.needs_pad();
         if pad && dry.idx.push().is_none() {
-            return Err(Error::RingFull);
+            return Err(Error::Invalid(Invalid::RingFull));
         }
         let mut trbs = 0u32;
         while let Some(c) = dry.next() {
@@ -518,7 +550,14 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         }
         if req.event_data.is_some() {
             if dry.idx.push().is_none() {
-                return Err(Error::RingFull);
+                return Err(Error::Invalid(Invalid::RingFull));
+            }
+            trbs += 1;
+        }
+        let zlp = req.zero_packet && req.event_data.is_none();
+        if zlp {
+            if dry.idx.push().is_none() {
+                return Err(Error::Invalid(Invalid::RingFull));
             }
             trbs += 1;
         }
@@ -530,7 +569,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         let mut last = 0;
         while let Some(c) = plan.next() {
             let Chunk { addr, len, more } = c?;
-            let final_trb = !more && req.event_data.is_none();
+            let final_trb = !more && req.event_data.is_none() && !zlp;
             let flags = NormalFlags {
                 isp: req.dir_in && req.event_data.is_none(),
                 chain: more || req.event_data.is_some(),
@@ -555,6 +594,21 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
             };
             last = self.ring.push_td_trb(hal, &mut td, ed.encode(false))?;
         }
+        if zlp {
+            // linux: xhci_queue_bulk_tx(), need_zero_pkt: a second TD of one
+            // zero-length Normal TRB with IOC.
+            let zero = Normal {
+                buffer: 0,
+                length: 0,
+                td_size: 0,
+                interrupter: req.interrupter,
+                flags: NormalFlags {
+                    ioc: true,
+                    ..Default::default()
+                },
+            };
+            last = self.ring.push_td_trb(hal, &mut td, zero.encode(false))?;
+        }
         self.finish_td(
             hal,
             &td,
@@ -578,7 +632,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// halts it ([`Recovery::None`]), a skipped TD is reported as
     /// [`Completion::Skipped`], and events that match no TD are ignored.
     #[inline]
-    pub fn queue_isoch<H: Hal>(&mut self, hal: &H, req: &IsochRequest) -> Result<()> {
+    pub fn queue_isoch<H: Barrier + ?Sized>(&mut self, hal: &H, req: &IsochRequest) -> Result<()> {
         let total = req.len;
         let trbs = crate::wire::count_trbs(req.buffer.0, u64::from(total));
         self.reserve(trbs)?;
@@ -638,7 +692,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// devices. The Setup Stage's Transfer Type is set on 1.0+ hosts and
     /// MediaTek hosts.
     #[inline]
-    pub fn queue_control<H: Hal>(
+    pub fn queue_control<H: Barrier + ?Sized>(
         &mut self,
         hal: &H,
         req: &ControlRequest,
@@ -740,7 +794,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
 
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn finish_td<H: Hal>(
+    fn finish_td<H: Barrier + ?Sized>(
         &mut self,
         hal: &H,
         td: &TdStart,
@@ -934,10 +988,10 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         // Soft retry on transaction errors (Linux process_bulk_intr_td).
         if code == CompletionCode::UsbTransactionError
             && matches!(front.kind, TdKind::Bulk)
-            && !self.quirks.contains(Quirks::NO_SOFT_RETRY)
+            && self.soft_retries > 0
         {
             self.err_count += 1;
-            if self.err_count <= MAX_SOFT_RETRY {
+            if self.err_count <= self.soft_retries {
                 return Completion::SoftRetry { token: front.token };
             }
         }
@@ -1058,7 +1112,7 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
     /// the TD the caller must issue Set TR Dequeue Pointer as returned;
     /// otherwise the TD's TRBs become No Ops in place. `None` if no TD has
     /// that token.
-    pub fn cancel<H: Hal>(
+    pub fn cancel<H: Barrier + ?Sized>(
         &mut self,
         hal: &H,
         token: u32,
@@ -1158,7 +1212,7 @@ impl<M: Mmio> Doorbells<M> {
     /// `DB_VALUE(ep_index, stream)` where `ep_index + 1 == dci`; the fence
     /// is the one `writel()` implies on weakly ordered hosts).
     #[inline(always)]
-    pub fn ring<H: Hal>(&self, hal: &H, slot: u8, dci: u8, stream_id: u16) {
+    pub fn ring<H: Barrier + ?Sized>(&self, hal: &H, slot: u8, dci: u8, stream_id: u16) {
         hal.fence(Fence::DmaWrite);
         self.regs
             .write(doorbell_reg(slot), Doorbell::endpoint(dci, stream_id));
@@ -1167,7 +1221,7 @@ impl<M: Mmio> Doorbells<M> {
     /// Ring the command ring (Linux `xhci_ring_cmd_db`, `DB_VALUE_HOST`):
     /// fence, then one 32-bit store.
     #[inline(always)]
-    pub fn ring_command<H: Hal>(&self, hal: &H) {
+    pub fn ring_command<H: Barrier + ?Sized>(&self, hal: &H) {
         hal.fence(Fence::DmaWrite);
         self.regs.write(doorbell_reg(0), Doorbell::HOST);
     }
@@ -1200,6 +1254,12 @@ pub struct Interrupter<M, D> {
 pub const ERDP_UPDATE_INTERVAL: u32 = 128;
 
 impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
+    /// Give the memory back: the event ring's and the ERST's (after the
+    /// controller is halted).
+    #[must_use]
+    pub fn into_buffers(self) -> (D, D) {
+        (self.ring.into_buffer(), self.erst)
+    }
     /// Build interrupter `n`'s state. `regs` is the interrupter register
     /// set window (`Controller::interrupter_window`); `ring` the event ring;
     /// `erst` a 64-byte aligned buffer of at least `16 * segments` bytes for
@@ -1303,7 +1363,18 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
     /// without clearing EHB (Linux `xhci_handle_events`). Undecodable TRBs
     /// are skipped (Linux warns "unknown event type" and moves on).
     #[inline]
-    pub fn poll<H: Hal>(&mut self, hal: &H) -> Option<Event> {
+    pub fn poll<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Event> {
+        let ev = self.peek_event(hal)?;
+        self.consume();
+        Some(ev)
+    }
+
+    /// The next event without consuming it: the same event comes back
+    /// until [`consume`](Self::consume) (undecodable TRBs on the way are
+    /// consumed and skipped). What a consumer with bounded room uses to
+    /// leave an event on the ring until it can take it.
+    #[inline]
+    pub fn peek_event<B: Barrier + ?Sized>(&mut self, hal: &B) -> Option<Event> {
         loop {
             if !self.ring.has_event() {
                 return None;
@@ -1311,16 +1382,49 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
             // Order the cycle-bit load before the rest of the TRB (Linux rmb()).
             hal.fence(Fence::DmaRead);
             let trb = self.ring.read_dequeue();
-            self.ring.advance();
-            self.since_erdp += 1;
-            if self.since_erdp >= ERDP_UPDATE_INTERVAL {
-                self.since_erdp = 0;
-                self.write_erdp(false);
-            }
             if let Some(ev) = Event::decode(&trb, self.nec_host) {
                 return Some(ev);
             }
+            self.consume();
         }
+    }
+
+    /// Consume the event at the dequeue slot (the one
+    /// [`peek_event`](Self::peek_event) returned).
+    #[inline]
+    pub fn consume(&mut self) {
+        self.ring.advance();
+        self.since_erdp += 1;
+        if self.since_erdp >= ERDP_UPDATE_INTERVAL {
+            self.since_erdp = 0;
+            self.write_erdp(false);
+        }
+    }
+
+    /// One service pass ([`begin`](Self::begin) … [`finish`](Self::finish))
+    /// that hands each event to `take` and stops at the first one it
+    /// refuses (`take` returns `false`), leaving that event on the ring for
+    /// the next pass. Nothing is lost when the consumer has no room.
+    pub fn drain_while<B: Barrier + ?Sized>(
+        &mut self,
+        hal: &B,
+        mut take: impl FnMut(Event) -> bool,
+    ) -> Drained {
+        self.begin();
+        let mut d = Drained {
+            taken: 0,
+            refused: false,
+        };
+        while let Some(ev) = self.peek_event(hal) {
+            if !take(ev) {
+                d.refused = true;
+                break;
+            }
+            self.consume();
+            d.taken += 1;
+        }
+        self.finish();
+        d
     }
 
     /// End a service pass: publish the dequeue pointer and clear EHB
@@ -1343,14 +1447,14 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
     /// [`poll`]: Interrupter::poll
     /// [`finish`]: Interrupter::finish
     #[inline]
-    pub fn events<'a, H: Hal>(&'a mut self, hal: &'a H) -> Events<'a, M, D, H> {
+    pub fn events<'a, H: Barrier + ?Sized>(&'a mut self, hal: &'a H) -> Events<'a, M, D, H> {
         self.begin();
         Events { intr: self, hal }
     }
 
     /// Drain every pending event through `f` in one service pass.
     #[inline]
-    pub fn drain<H: Hal>(&mut self, hal: &H, mut f: impl FnMut(Event)) {
+    pub fn drain<H: Barrier + ?Sized>(&mut self, hal: &H, mut f: impl FnMut(Event)) {
         for ev in self.events(hal) {
             f(ev);
         }
@@ -1386,15 +1490,25 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
     }
 }
 
+/// What [`Interrupter::drain_while`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drained {
+    /// Events taken and consumed.
+    pub taken: u32,
+    /// The pass stopped at an event the consumer refused; it is still on
+    /// the ring.
+    pub refused: bool,
+}
+
 /// One interrupt service pass over an [`Interrupter`]; see
 /// [`Interrupter::events`]. Dropping it publishes the dequeue pointer and
 /// clears EHB.
-pub struct Events<'a, M: Mmio, D: DmaBuffer, H> {
+pub struct Events<'a, M: Mmio, D: DmaBuffer, H: ?Sized> {
     intr: &'a mut Interrupter<M, D>,
     hal: &'a H,
 }
 
-impl<M: Mmio, D: DmaBuffer, H: Hal> Iterator for Events<'_, M, D, H> {
+impl<M: Mmio, D: DmaBuffer, H: Barrier + ?Sized> Iterator for Events<'_, M, D, H> {
     type Item = Event;
 
     #[inline]
@@ -1403,7 +1517,7 @@ impl<M: Mmio, D: DmaBuffer, H: Hal> Iterator for Events<'_, M, D, H> {
     }
 }
 
-impl<M: Mmio, D: DmaBuffer, H> Drop for Events<'_, M, D, H> {
+impl<M: Mmio, D: DmaBuffer, H: ?Sized> Drop for Events<'_, M, D, H> {
     #[inline]
     fn drop(&mut self) {
         self.intr.finish();
@@ -1455,6 +1569,7 @@ mod tests {
                 max_packet: 512,
                 token: 7,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1494,6 +1609,7 @@ mod tests {
                 max_packet: 1024,
                 token: 1,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1545,6 +1661,7 @@ mod tests {
                 max_packet: 512,
                 token: 1,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1558,6 +1675,7 @@ mod tests {
                 max_packet: 512,
                 token: 2,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1573,6 +1691,7 @@ mod tests {
                 max_packet: 512,
                 token: 3,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1594,6 +1713,7 @@ mod tests {
                 max_packet: 512,
                 token: 3,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1630,6 +1750,7 @@ mod tests {
                 max_packet: 512,
                 token: 1,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1643,6 +1764,7 @@ mod tests {
                 max_packet: 512,
                 token: 2,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1747,6 +1869,7 @@ mod tests {
                     max_packet: 512,
                     token: t,
                     event_data: None,
+                    zero_packet: false,
                     interrupter: 0,
                 },
             )
@@ -1799,11 +1922,12 @@ mod tests {
                 max_packet: 512,
                 token: 1,
                 event_data: None,
+                zero_packet: false,
                 interrupter: 0,
             },
         )
         .unwrap();
-        for _ in 0..MAX_SOFT_RETRY {
+        for _ in 0..crate::ctrl::Retries::LINUX.soft_retry {
             assert_eq!(
                 r.complete(&event(&r, 0, CompletionCode::UsbTransactionError, 512)),
                 Completion::SoftRetry { token: 1 }
@@ -1831,6 +1955,7 @@ mod tests {
                 max_packet: 512,
                 token: 5,
                 event_data: Some(0xdead_beef),
+                zero_packet: false,
                 interrupter: 0,
             },
         )
@@ -1960,6 +2085,7 @@ mod tests {
                     max_packet: 8,
                     token: n,
                     event_data: None,
+                    zero_packet: false,
                     interrupter: 0,
                 },
             )

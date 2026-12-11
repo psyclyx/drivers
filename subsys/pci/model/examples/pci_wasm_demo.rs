@@ -17,7 +17,7 @@ use pci::wire::bar::BarKind;
 use pci::wire::hotplug::Slot;
 use pci::wire::pcie::PortType;
 use pci_model::{Fault, ModelConfig, PciModel, Spec};
-use sim::{BusAddr, Sim};
+use sim::{DMA_BASE, Sim};
 
 fn main() {
     let mut m = PciModel::new(ModelConfig::default());
@@ -54,7 +54,7 @@ fn main() {
         .pcie(PortType::Endpoint, 0x1000_0001, 0x11, None);
     m.add(m.child(slot), 0, 0, nvme);
     let len = m.ecam_len();
-    let sim = Sim::new(m, BusAddr(0));
+    let sim = Sim::new(m, DMA_BASE);
     sim.set_tracing(false);
     let host = HostWindows {
         io: Some(Range::new(0x1000, 0xffff)),
@@ -104,7 +104,7 @@ fn main() {
     let mut state = Slot::new(sp.caps(), sp.init());
     sim.with_device(|m, _| m.inject(Fault::Insert(slot)));
     let mut pfd = false;
-    let ev = sp.poll_events(&mut pfd).unwrap();
+    let ev = sp.take_irq(&mut pfd).unwrap();
     let _ = state.presence_or_link_change(ev.events, sp.card_present(), sp.link_active());
     sim.run(sp.enable_slot(&sim, &mut pfd)).expect("slot on");
     let _ = state.enable_done(true);

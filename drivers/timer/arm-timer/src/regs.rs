@@ -3,7 +3,7 @@
 //! `CNTBaseN` frame offsets (Arm ARM I5.8; Linux `arch_timer_mem`,
 //! `CNTPCT_LO` .. `CNTV_CTL` in `arm_arch_timer.c`).
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
 bitfield! {
     /// `CNTP_CTL_EL0` / `CNTV_CTL_EL0`, also `CNTP_CTL`/`CNTV_CTL` of a frame.
@@ -43,30 +43,36 @@ bitfield! {
 
 /// The memory-mapped timer frame (`CNTBaseN`), 4 KiB.
 pub mod frame {
-    use super::{Ctl, Reg};
+    use super::Ctl;
 
-    /// Physical count (`CNTPCT_LO`/`_HI`).
-    pub const CNTPCT: Reg<u64> = Reg::new(0x00);
-    /// Virtual count (`CNTVCT_LO`/`_HI`).
-    pub const CNTVCT: Reg<u64> = Reg::new(0x08);
-    /// Counter frequency (`CNTFRQ`), Hz.
-    pub const CNTFRQ: Reg<u32> = Reg::new(0x10);
-    /// EL0 access control (`CNTEL0ACR`); the frame's `CNTKCTL` analogue.
-    pub const CNTEL0ACR: Reg<u32> = Reg::new(0x14);
-    /// Virtual offset (`CNTVOFF`), read-only in a frame.
-    pub const CNTVOFF: Reg<u64> = Reg::new(0x18);
-    /// Physical timer compare value (`CNTP_CVAL_LO`/`_HI`).
-    pub const CNTP_CVAL: Reg<u64> = Reg::new(0x20);
-    /// Physical timer value (`CNTP_TVAL`): `CVAL - CNT`, signed 32-bit.
-    pub const CNTP_TVAL: Reg<u32> = Reg::new(0x28);
-    /// Physical timer control (`CNTP_CTL`).
-    pub const CNTP_CTL: Reg<Ctl> = Reg::new(0x2c);
-    /// Virtual timer compare value (`CNTV_CVAL_LO`/`_HI`).
-    pub const CNTV_CVAL: Reg<u64> = Reg::new(0x30);
-    /// Virtual timer value (`CNTV_TVAL`).
-    pub const CNTV_TVAL: Reg<u32> = Reg::new(0x38);
-    /// Virtual timer control (`CNTV_CTL`).
-    pub const CNTV_CTL: Reg<Ctl> = Reg::new(0x3c);
+    hw::regs! {
+        /// One `CNTBaseN` frame (Arm ARM I5.8; Linux `arch_timer_mem`).
+        /// Nothing here publishes memory: every row is `unordered`.
+        pub map CNTBASE {
+            /// Physical count (`CNTPCT_LO`/`_HI`).
+            CNTPCT: u64 = 0x00, unordered;
+            /// Virtual count (`CNTVCT_LO`/`_HI`).
+            CNTVCT: u64 = 0x08, unordered;
+            /// Counter frequency (`CNTFRQ`), Hz.
+            CNTFRQ: u32 = 0x10, unordered;
+            /// EL0 access control (`CNTEL0ACR`); the frame's `CNTKCTL` analogue.
+            CNTEL0ACR: u32 = 0x14, unordered;
+            /// Virtual offset (`CNTVOFF`), read-only in a frame.
+            CNTVOFF: u64 = 0x18, unordered;
+            /// Physical timer compare value (`CNTP_CVAL_LO`/`_HI`).
+            CNTP_CVAL: u64 = 0x20, unordered;
+            /// Physical timer value (`CNTP_TVAL`): `CVAL - CNT`, signed 32-bit.
+            CNTP_TVAL: u32 = 0x28, unordered;
+            /// Physical timer control (`CNTP_CTL`).
+            CNTP_CTL: Ctl = 0x2c, unordered;
+            /// Virtual timer compare value (`CNTV_CVAL_LO`/`_HI`).
+            CNTV_CVAL: u64 = 0x30, unordered;
+            /// Virtual timer value (`CNTV_TVAL`).
+            CNTV_TVAL: u32 = 0x38, unordered;
+            /// Virtual timer control (`CNTV_CTL`).
+            CNTV_CTL: Ctl = 0x3c, unordered;
+        }
+    }
     /// Bytes in a frame.
     pub const SIZE: usize = 0x1000;
 }
@@ -110,5 +116,7 @@ mod tests {
         assert_eq!(frame::CNTV_CVAL.offset, 0x30);
         assert_eq!(frame::CNTV_CTL.offset, 0x3c);
         assert_eq!(cnthctl::ECV, 1 << 12);
+        let hit = hw::regmap::lookup(frame::CNTBASE, 0x3c).unwrap();
+        assert_eq!((hit.reg.name, frame::CNTBASE.len()), ("CNTV_CTL", 11));
     }
 }

@@ -14,7 +14,7 @@ use sim::{BusAddr, Sim};
 fn main() {
     let sim = Sim::new(HpetModel::new(ModelConfig::default()), BusAddr(0x1000_0000));
     sim.set_tracing(false);
-    let mut hpet = Controller::new(sim.mmio(), Config::default_x86()).expect("attach");
+    let mut hpet = Controller::new(sim.mmio(), Config::LINUX).expect("attach");
     let caps = *hpet.caps();
     println!(
         "attached: rev {} vendor {:#06x} {} timers, 64-bit {}, legacy {}, period {} fs = {} Hz",
@@ -50,10 +50,10 @@ fn main() {
     sim.run(sim.sleep(Duration::from_millis(2)));
     println!(
         "one-shot 1 ms: status pending {} (fired {})",
-        t0.is_pending(),
+        t0.irq_status(),
         sim.with_device(|m, _| m.fired(0))
     );
-    t0.ack();
+    t0.take_irq();
 
     let mut t1 = hpet.timer(1, sim.mmio()).expect("timer 1");
     t1.set_route(Route::IoApic(8)).expect("route");
@@ -69,7 +69,7 @@ fn main() {
     );
     t1.shutdown();
     t0.shutdown();
-    hpet.disable();
+    hpet.disable(&sim);
     println!(
         "disabled: counter running {}",
         sim.with_device(|m, _| m.running())

@@ -24,11 +24,13 @@ and `ufs_mcq_roundtrip`).
 | UIC command encoding (`UIC_ARG_MIB_SEL`, attribute set type, result codes), UniPro/M-PHY attribute ids, `PA_PWRMODE` packing, `struct ufs_pa_layer_attr` and the DME_SET sequence of `ufshcd_dme_change_power_mode()` | `wire/uic.rs` |
 | Query opcodes, functions, result codes, descriptor/flag/attribute IDNs; device, geometry, unit, interconnect and string descriptor parsers with `ufshcd_read_desc_param()`'s header checks | `wire/desc.rs` |
 | Command descriptor (UCD) pool: layout, PRDT fill, UTRD build, response read, the UFSHCI 4.0 CQE→tag derivation | `ucd.rs` |
-| Legacy data path: tag allocation with the reserved device-management tag, issue (fence + one doorbell store), one-load completion scan, `UTRLCLR` with `BROKEN_REQ_LIST_CLR` | `list.rs` |
+| Legacy data path: tag allocation (`hw::tags::TagSet`) with the reserved device-management tag, issue (fence + one doorbell store), one-load completion scan, `UTRLCLR` with `BROKEN_REQ_LIST_CLR` | `list.rs` |
 | MCQ data path: per-queue SQ (`hw::DescRing`, byte-offset tail doorbell) and CQ, disjoint tag ranges, tag from CQE (4.1+) or UCD address (4.0), deferred completions for device management, SQ stop / cleanup (`SQCTI`, `SQ_ICU`) / start, `CQIS` ack, queue programming | `mcq.rs` |
 | Task management list: issue, completion, `UTMRLCLR` | `tmf.rs` |
+| Device-management slot (`DevCmdSlot`, Linux's `devman_ucd`): its own command descriptor, the sync `Queue::submit_dev`/`take_dev` pair the async queries wrap | `queue.rs` |
+| Interrupt context: `IrqHandle::take_irq` reads and acknowledges `IS` and the UIC error codes and returns a `Copy` `Irq`; `Controller::on_irq` applies it (`ufshcd_intr()`, `ufshcd_check_errors()`) | `irq.rs` |
 | Control path: HCE enable with retries (or `BROKEN_HCE` DME reset/enable), stop, UIC commands with `UCRDY`, DME get/set (peer retries), `DELAY_BEFORE_DME_CMDS`, power-control commands with `UPMCRS` and the broken-link rule, hibernate enter/exit, link startup with retries, double startup, host LCC disable (Intel) and `BROKEN_LCC`, lane validation, list start, MCQ config (`MAC`, `MCQ_MODE_SELECT`), NOP OUT (`NOP_OUT_RETRIES`), query flag/attribute/descriptor with Linux's retry policies, `fDeviceInit`, device info (geometry, device descriptor, product name, `fPowerOnWPEn`, device quirks), `ufshcd_get_max_pwr_mode()`, power mode change, task management, LU reset | `ctrl.rs` |
-| Errors: `ufshcd_update_uic_error()` as a pure function, `ufshcd_check_errors()`, the scheduled state, `ufshcd_err_handler()` as one `async fn` (DL NAC quirk check, LINERESET power-mode check and restore, `ufshcd_abort_all()` → `ufshcd_try_to_abort_task()` with QUERY TASK / ABORT TASK / clear, `ufshcd_reset_and_restore()` with 5 attempts and the saved-error restore, `MAX_ERR_HANDLER_RETRIES`), completions and dropped requests delivered to a caller callback | `eh.rs` |
+| Errors: `ufshcd_update_uic_error()` as a pure function, `ufshcd_check_errors()`, the scheduled state, `ufshcd_err_handler()` as an `async fn` that climbs the escalation ladder (`Recovery::Linux`) or takes one step and returns the next `Escalation` (`Recovery::Manual`) (DL NAC quirk check, LINERESET power-mode check and restore, `ufshcd_abort_all()` → `ufshcd_try_to_abort_task()` with QUERY TASK / ABORT TASK / clear, `ufshcd_reset_and_restore()` with `Retries::host_reset` attempts and the saved-error restore, `Retries::err_handler` rounds), completions and dropped requests delivered to a caller callback | `eh.rs` |
 | `enum ufshcd_quirks`, `ufshcd_pci_tbl[]` (15 rows: QEMU, Samsung, Intel CNL/EHL/LKF/ADL/MTL, AMD) with each variant's decisions (quirks, NOP OUT timeout, MCQ register layout, MAC, LCC), `ufs_fixups[]` with `ufshcd_fixup_dev_quirks()` matching | `quirks.rs` |
 
 ### Linux files covered
@@ -75,45 +77,55 @@ and `ufs_mcq_roundtrip`).
 
 ```text
 src/lib.rs      crate docs: layers, ownership, concurrency, Lifecycle, kernel wiring
-src/regs.rs     register map (Reg consts, bitfield! types), MCQ blocks, version math
+src/regs.rs     register map (hw::regs! map UFS, bitfield! types), MCQ blocks, version math
 src/wire/       upiu.rs utrd.rs uic.rs desc.rs (pure codecs)
 src/ucd.rs      UTP command descriptor pool
-src/queue.rs    Tag, TagSet, Completion, Outcome, the Queue trait
+src/queue.rs    Tag, Tags, Completion, Outcome, the Queue trait, DevCmdSlot
 src/list.rs     TransferList (legacy data path)
 src/mcq.rs      HwQueue (MCQ data path)
 src/tmf.rs      TaskList (task management)
-src/ctrl.rs     Controller, Config, Timeouts, Transport, McqQueues (async control path)
-src/eh.rs       ErrorState, UicErrors, Plan, err_handler / reset_and_restore
+src/irq.rs      IrqHandle, Irq (interrupt context)
+src/ctrl.rs     Controller, Config, Timeouts, Retries, Recovery, Transport, McqQueues (async control path)
+src/eh.rs       ErrorState, UicErrors, Escalation, Handled, err_handler / reset_and_restore
+src/error.rs    hw::errors! vocabulary (Wait, Invalid, Unsupported, Fault), IssueError
 src/quirks.rs   Quirks, Board, ufshcd_pci_tbl, DevQuirks, ufs_fixups
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario and property tests against pure-ufs-model through pure-sim
 benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio
 ```
 
-Values the caller owns separately, each `&mut self` on mutation:
+Values the caller owns separately, each `&mut self` on mutation, each
+generic over only what it touches (`M: Mmio`, `D: DmaBuffer`; methods ask
+for `B: Barrier` on the data path and `H: Sleep + Barrier + Diag` on the
+control path):
 
 ```text
 Controller<M: Mmio>            one per controller: BAR handle, CAP/MCQCAP/VER, State, LinkState,
   │                            ErrorState, power mode, device quirks
   ├─ enable / stop / link_startup / make_operational / bring_up         async
   ├─ uic_command / uic_pwr_ctrl / dme_get / dme_set / hibern8_*         async
-  ├─ nop_out / query* / read_*_desc / read_string / complete_dev_init   async, borrow a Queue
+  ├─ nop_out / query* / read_*_desc / read_string / complete_dev_init   async, borrow DevCmdSlot + Queue
   ├─ config_pwr_mode / get_max_pwr_mode / task_management / lu_reset    async
-  ├─ irq_status / ack / check_errors / force_reset                      sync
-  └─ err_handler / abort_all / abort_task / reset_and_restore           async, borrow Transport + TaskList
+  ├─ irq_handle / irq_status / on_irq / force_reset                     sync
+  └─ err_handler / abort_all / abort_task / reset_and_restore           async, borrow Transport + DevCmdSlot + TaskList
 
-TransferList<H: Hal>           legacy: UTRL + UCDs + tags 0..nutrs (tag 0: device management)
+IrqHandle<M>                   Clone; take_irq(&self) -> Irq: reads and acks IS (not the UIC bits
+                               the control path polls), reads the UIC error codes; no hal, no logs
+
+TransferList<M, D>             legacy: UTRL + UCDs + tags 1..nutrs (tag 0: device management)
   ├─ reserve / issue / issue_upiu        fence + one UTRLDBR store        #[inline], sync
   ├─ has_completions / completions        one UTRLDBR load per scan
-  └─ sense(tag)                           the 18 bytes Linux copies
+  ├─ submit_dev / take_dev                the device-management request on tag 0
+  └─ sense(tag) / into_buffers
 
-HwQueue<H: Hal>                MCQ: SQ + CQ + UCDs + tags base..base+depth (base: device management)
+HwQueue<M, D>                  MCQ: SQ + CQ + UCDs + tags base+1..base+depth (base: device management)
   ├─ reserve / issue                      fence + one SQTP store           #[inline], sync
   ├─ has_completions / completions        one CQTP load, one CQHP store per scan
-  └─ make_operational / ack_cq_events / sense
+  └─ make_operational / ack_cq_events / sense / submit_dev / take_dev / into_buffers
 
-McqQueues<'a, H>               &mut [HwQueue] as one Transport for start-up and recovery
-TaskList<H: Hal>               UTMRL, up to 8 slots
+DevCmdSlot<D>                  the device-management command descriptor (Linux devman_ucd)
+McqQueues<'a, M, D>            &mut [HwQueue] as one Transport for start-up and recovery
+TaskList<M, D>                 UTMRL, up to 8 slots (hw::tags::TagSet<u8>)
 wire::*                        pure encode/decode usable without the driver
 quirks::*                      const tables + lookup functions
 ```
@@ -127,17 +139,18 @@ quirks::*                      const tables + lookup functions
 | `wire::utrd` | T1, T3 | 4 proptests (request header, UTRD, PRDT rules against a model, CQE) + 4 unit tests; Kani: `request_header_roundtrip`, `utrd_roundtrip`, `prdt_entry_spec`, `cqe_roundtrip` |
 | `wire::uic` | T1, T3 | 3 proptests + 1 unit test; Kani: `uic_packing` |
 | `wire::desc` | T1, T3 | 5 proptests (device/unit/geometry/string round trips, parsers total on arbitrary bytes) + 4 unit tests; Kani: `descriptor_parsers_total` |
-| `regs` | T1, T3 | 3 unit tests (masks equal Linux's literal values); Kani: `cap_and_version` |
+| `regs` | T1, T3 | 4 unit tests (masks equal Linux's literal values, the `hw::regs!` map names and orders rows); Kani: `cap_and_version` |
 | `ucd` | T1, T3 | 2 unit tests; Kani: `ucd_size_bounds`, `ucd_index_of_inverts` |
-| `queue` (outcome, tag sets) | T1, T3 | 2 unit tests; Kani: `outcome_follows_linux`, `tag_set_iterates_members` |
+| `queue` (outcome, tag sets) | T1, T3 | 2 unit tests; Kani: `outcome_follows_linux`, `tag_set_iterates_members`; tag reservation is `hw::tags::TagSet` (Kani-proved in `hw`) |
+| `irq` (classification) | T3 | Kani: `irq_classification` (error bits, control-path bits, all-ones) |
 | `mcq::cqe_index` | T3 | Kani: `cqe_task_tag_in_range` |
-| `eh` (UIC flags, record, plan) | T1, T2, T3 | 3 unit tests, 14 fault scenarios; Kani: `uic_error_flags`, `error_plan` |
-| `list`, `mcq`, `tmf`, `ctrl` | T2 | 41 scenario tests against `pure-ufs-model` (14 bring-up, 13 I/O incl. MCQ, 14 faults) and 2 property tests (random write/read batches through the legacy list and three MCQ queues against a shadow disk) |
+| `eh` (UIC flags, record, escalation) | T1, T2, T3 | 3 unit tests, 15 fault scenarios (incl. `Recovery::Manual` stopping before a reset); Kani: `uic_error_flags`, `error_plan` |
+| `list`, `mcq`, `tmf`, `ctrl` | T2 | 43 scenario tests against `pure-ufs-model` (15 bring-up incl. the `Send` check, 13 I/O incl. MCQ, 15 faults) and 2 property tests (random write/read batches through the legacy list and three MCQ queues against a shadow disk) |
 | QEMU | — | `ufs_legacy_roundtrip` and `ufs_mcq_roundtrip` pass against QEMU 11.1 `-device ufs` (UFSHCI 4.1) with `ufs-lu` |
 
-Totals: 84 tests (41 unit incl. 16 proptests, 41 scenario, 2 property
-scenario), 16 Kani harnesses (all pass; the slowest, `ucd_index_of_inverts`,
-takes about 45 s, everything else under 12 s). Miri: the library unit
+Totals: 87 tests (42 unit incl. 16 proptests, 43 scenario, 2 property
+scenario), 17 Kani harnesses (`scripts/kani.sh -p ufs`; the slowest,
+`ucd_index_of_inverts`, takes about 45 s, everything else under 12 s). Miri: the library unit
 tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
 pure-ufs --lib`; isolation must be off for proptest's failure
 persistence).
@@ -153,6 +166,21 @@ change, controller and system bus fatal errors with requests in flight
 ABORT TASK / `UTRLCLR` and through MCQ SQ cleanup, resets that keep failing
 (`Error` state, saved errors restored), OCS errors, CHECK CONDITION, UNIT
 ATTENTION after link startup.
+
+## Control futures
+
+Every control future is `Send` when the caller's `M`, `D` and `H` are
+(`tests/bringup.rs` `control_futures_are_send`, with a `Sync` BAR as
+`hal-baremetal::VolatileMmio` is). Sizes on x86_64 (debug), for an
+embedder that pins them in a static:
+
+| Future | Bytes |
+|--------|-------|
+| `Controller::bring_up` (legacy list) | 1800 |
+| `Controller::bring_up` (MCQ) | 2024 |
+| `Controller::err_handler` | 2208 |
+| `Controller::read_descriptor` | 1152 |
+| `Controller::task_management` | 744 |
 
 ## Performance
 
@@ -172,24 +200,46 @@ ATTENTION after link startup.
 The sequence a kernel runs is in the crate docs ("Wiring it into a
 kernel"). Points that matter:
 
+* Every retry count is `Config.retries` (`Retries::LINUX` holds Linux's
+  `QUERY_REQ_RETRIES`, `NOP_OUT_RETRIES`, `DME_LINKSTARTUP_RETRIES`, ...),
+  every bound `Config.timeouts` (`hw::Bound`s); every wait reports
+  `Event::Waited` to a caller whose `Diag` wants events, so the driver logs
+  no timeouts of its own.
 * Allocate the UTRL and UTMRL 1 KiB aligned, the command descriptors 128
   bytes aligned, MCQ SQs and CQs 1 KiB aligned. Sizes come from
-  `ListConfig`, `McqConfig` and `TaskList::bytes`.
+  `ListConfig`, `McqConfig`, `utmrl_bytes` and `DevCmdSlot::BYTES` (128-byte
+  aligned, for the device-management slot).
 * The first tag of each list/queue is the device-management tag;
   `reserve()` never returns it. Give MCQ queues disjoint tag ranges
   (`mcq_queue_config(id, base, depth, ..)`), at most 64 tags each.
-* The interrupt handler acks `IS`, drains completions, and hands error bits
-  to `Controller::check_errors`; when it returns true, run
-  `Controller::err_handler` on the control task. While a control-path
-  future holds the controller it polls `IS` for its own UIC bits; an
-  interrupt handler with a raw register handle must not ack `UCCS`,
-  `UPMS`, `UHES` or `UHXS` meanwhile.
+* The interrupt handler calls `IrqHandle::take_irq()` (sync, no `hal`, no
+  logging; it acknowledges everything but `UCCS`/`UPMS`/`UHES`/`UHXS`,
+  which the control path polls and acknowledges itself), drains
+  completions, and hands the `Irq` to the control task; when
+  `Controller::on_irq(irq)` returns true, run `Controller::err_handler`.
+  With `Config.recovery = Recovery::Manual` each call takes one step of
+  the ladder and returns the next (`Handled::next`): abort, then (if that
+  fails) reset.
+* Device-management requests (NOP OUT, queries) live in a `DevCmdSlot`.
+  The async query methods borrow the slot and the queue for the whole
+  query (up to 1.5 s per attempt); an embedder that must keep issuing I/O
+  on that queue meanwhile drives `Queue::submit_dev` / `take_dev` itself,
+  each of which borrows the queue for one call.
 * After bring-up the device reports UNIT ATTENTION (29h/00h) once, as
   QEMU's does; the caller's SCSI layer (or a TEST UNIT READY loop, see the
   QEMU scenario) consumes it.
 
 ## Known gaps
 
+* The device-management completion is observed through the queue that
+  carries it (`UTRLDBR` and the UTRD's OCS in legacy mode, the shared CQ
+  in MCQ mode), so the async queries borrow that queue; a dedicated MCQ
+  hardware queue for device management would let them borrow only the
+  slot. The transfer list's and each queue's UCD pool still has an
+  (unused) entry for the reserved tag.
+* `complete_dev_init` polls `fDeviceInit` with a query per probe, so it
+  is a hand-written loop on the `Timeouts::fdeviceinit` bound and emits no
+  `Event::Waited` (`hw::wait::until` takes a sync probe).
 * No interrupt aggregation (PCI hosts do not set `UFSHCD_CAP_INTR_AGGR`),
   no auto-hibernate programming (`AHIT`) and so no auto-hibernate error
   handling, no clock gating/scaling, no runtime or system PM (device power

@@ -3,12 +3,12 @@
 //! and `card_busy_detect`'s wait after a write.
 //!
 //! [`rw_request`] is pure and synchronous: a data-path caller builds the
-//! request and drives it with [`Controller::issue`] / [`Controller::poll`]
-//! from its interrupt handler, then confirms a write with
+//! request and drives it with [`Controller::issue`] / [`Controller::on_irq`]
+//! (fed by the interrupt handler's [`IrqHandle::take_irq`](crate::IrqHandle::take_irq)), then confirms a write with
 //! [`busy_detect`]. [`read`](fn@read) and [`write`](fn@write) are the control-path wrappers
 //! that do all of it.
 
-use hw::{Hal, Segment};
+use hw::{Barrier, Diag, DmaBuffer, Mmio, Segment, Sleep};
 
 use crate::card::{Card, ops};
 use crate::ctrl::Controller;
@@ -90,8 +90,8 @@ pub const fn rw_shape(
 /// [`rw_shape`] with the payload: the [`Request`] for
 /// [`Controller::issue`]. `segments` must add up to `blocks * 512` bytes.
 #[inline]
-pub fn rw_request<'a, H: Hal>(
-    ctrl: &Controller<H>,
+pub fn rw_request<'a, M: Mmio, D: DmaBuffer>(
+    ctrl: &Controller<M, D>,
     card: &Card,
     dir: Direction,
     lba: u64,
@@ -121,15 +121,19 @@ pub fn rw_request<'a, H: Hal>(
 
 /// `card_busy_detect(card, MMC_BLK_TIMEOUT_MS, ..)`: after a write, poll
 /// CMD13 until the card leaves programming.
-pub async fn busy_detect<H: Hal>(ctrl: &mut Controller<H>, hal: &H, card: &Card) -> Result<()> {
+pub async fn busy_detect<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+    ctrl: &mut Controller<M, D>,
+    hal: &H,
+    card: &Card,
+) -> Result<()> {
     let bound = ctrl.timeouts().blk_busy;
     ops::poll_for_busy(ctrl, hal, card.rca, bound).await?;
     Ok(())
 }
 
 /// Read `blocks` sectors at `lba` into `segments`.
-pub async fn read<H: Hal>(
-    ctrl: &mut Controller<H>,
+pub async fn read<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
     lba: u64,
@@ -142,8 +146,8 @@ pub async fn read<H: Hal>(
 
 /// Write `blocks` sectors at `lba` from `segments`, then wait for the
 /// card to finish programming.
-pub async fn write<H: Hal>(
-    ctrl: &mut Controller<H>,
+pub async fn write<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+    ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
     lba: u64,

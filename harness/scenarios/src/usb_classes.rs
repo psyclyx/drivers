@@ -18,19 +18,19 @@ use core::fmt;
 use core::time::Duration;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::PciId;
 use hw::{BusAddr, DmaBuffer, DmaBytes, Mmio, Segment, hal::block_on};
+use hw::{PciId, PciKey};
 use scsi::{Command, Inquiry, ReadCapacity10, Status};
 use usb::config::Configuration;
 use usb::enumerate::{self, Connect, Device};
 use usb::host::HostController;
 use usb::hub::Hub;
-use usb::xhci::{SlotMemory, XhciHost};
 use usb_audio::{
     Bus as AudioBus, Config as AudioConfig, Controller as AudioController,
     Direction as AudioDirection, FrameRing, PcmFormats, Playback, Request as AudioRequest,
 };
 use usb_uas::{Bound, Config as UasConfig, Request, Submitted, Uas};
+use xhci::hcd::{SlotMemory, XhciHost};
 use xhci::{
     CommandRing, Config, Controller, Dcbaa, EventRing, Interrupter, Scratchpad, TRBS_PER_SEGMENT,
 };
@@ -96,7 +96,11 @@ fn with_bus<const S: usize, const E: usize>(
     };
     let regs = bar0(&func)?;
     let hci_version = (regs.read32(0) >> 16) as u16;
-    let cfg = Config::for_pci_config(&FunctionConfig::new(&ctx.cfg, func.bdf), hci_version);
+    let cfg = Config::for_pci(
+        PciKey::read_from(&FunctionConfig::new(&ctx.cfg, func.bdf)),
+        hci_version,
+    )
+    .ok_or_else(|| err("xhci config"))?;
     let quirks = cfg.quirks;
     let ctrl = Controller::new(regs, cfg).map_err(err)?;
     let caps = *ctrl.capabilities();
@@ -234,8 +238,8 @@ impl<const S: usize, const E: usize> Bus<S, E> {
             )
             .map_err(err)?;
         }
-        let (ctrl, _cmd, intr, _dcbaa) = host.into_parts();
-        block_on(ctrl.stop(hal, &intr, true), || {}).map_err(err)?;
+        let parts = host.into_parts();
+        block_on(parts.ctrl.stop(hal, &parts.intr, true), || {}).map_err(err)?;
         let _ = scratch.len();
         println!("  devices released, controller stopped and reset");
         Ok(())
@@ -254,30 +258,20 @@ pub fn uas_streams(ctx: &mut Ctx) -> Result {
         let Some((dev, config)) = bus.devices[0].clone() else {
             fail!("nothing enumerated on the second controller");
         };
-        let mut cfgbuf = alloc(ctx, 4096)?;
         let mut iobuf = alloc(ctx, Uas::<UAS_TAGS>::IOBUF_SIZE)?;
         let mut data = alloc(ctx, 3 * 4096)?;
         let hal = &ctx.hal;
         let ucfg = usb::Config::LINUX;
         let host = &mut bus.host;
-        // The raw configuration, for the Pipe Usage descriptors.
-        let n = block_on(
-            enumerate::read_configuration(host, hal, &ucfg, &dev, &mut cfgbuf, 0),
-            || {},
-        )
-        .map_err(err)?;
-        let mut blob = [0u8; 512];
-        let n = n.min(blob.len());
-        cfgbuf.read_bytes(0, &mut blob[..n]);
         let mut alts = [0u8; 32];
         let bound = block_on(
-            usb_uas::bind::<_, _, _, UAS_TAGS, 8, 32>(
+            // The Pipe Usage descriptors come from `config.raw()`.
+            usb_uas::bind::<_, _, UAS_TAGS, 8, 32>(
                 host,
                 hal,
                 &ucfg,
                 &dev,
                 &config,
-                &blob[..n],
                 &mut alts,
                 UasConfig::for_device(&dev),
                 (None, None),
@@ -425,7 +419,6 @@ pub fn audio_playback(ctx: &mut Ctx) -> Result {
         else {
             skip!("no USB audio device on the first controller");
         };
-        let mut cfgbuf = alloc(ctx, 4096)?;
         let mut ctl = alloc(ctx, 256)?;
         let stride = 4u32; // S16 stereo
         let ring_bytes = AUDIO_RING_FRAMES * stride;
@@ -433,17 +426,9 @@ pub fn audio_playback(ctx: &mut Ctx) -> Result {
         let mut ring = alloc(ctx, (ring_bytes + guard) as usize)?;
         let hal = &ctx.hal;
         let ucfg = usb::Config::LINUX;
-        let n = block_on(
-            enumerate::read_configuration(&mut bus.host, hal, &ucfg, &dev, &mut cfgbuf, 0),
-            || {},
-        )
-        .map_err(err)?;
-        let mut blob = [0u8; 512];
-        let n = n.min(blob.len());
-        cfgbuf.read_bytes(0, &mut blob[..n]);
-        let mut audio =
-            AudioController::probe(&config, &blob[..n], &dev, AudioConfig::for_device(&dev), 0)
-                .map_err(errd)?;
+        // The descriptors come from the configuration's raw bytes.
+        let mut audio = AudioController::attach(&config, &dev, AudioConfig::for_device(&dev), 0)
+            .map_err(errd)?;
         let f = audio.function();
         println!(
             "  usb-audio: {:?} control interface {}, {} format(s)",
@@ -523,16 +508,23 @@ pub fn audio_playback(ctx: &mut Ctx) -> Result {
                 play.commit(AUDIO_RING_FRAMES / 2);
             }
             play.fill(host, hal).map_err(errd)?;
-            host.poll(hal);
-            while let Some(c) = host.take_completion(dev.handle, play.endpoint()) {
-                if c.transferred == 0 {
-                    zero += 1;
+            // A full completion inbox (`Backpressure`) is drained and
+            // polled again.
+            loop {
+                let polled = host.poll(hal);
+                while let Some(c) = host.take_completion(dev.handle, play.endpoint()) {
+                    if c.transferred == 0 {
+                        zero += 1;
+                    }
+                    if let Some(r) = play.complete(&c) {
+                        packets += 1;
+                        retired += r.frames;
+                        periods += u32::from(r.period_elapsed);
+                        errors += u32::from(r.status.is_err());
+                    }
                 }
-                if let Some(r) = play.complete(&c) {
-                    packets += 1;
-                    retired += r.frames;
-                    periods += u32::from(r.period_elapsed);
-                    errors += u32::from(r.status.is_err());
+                if polled != usb::Polled::Backpressure {
+                    break;
                 }
             }
             block_on(hal.sleep(Duration::from_micros(250)), || {});

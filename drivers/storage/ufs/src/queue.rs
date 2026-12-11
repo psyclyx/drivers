@@ -1,7 +1,7 @@
 //! What the legacy transfer request list and an MCQ hardware queue have
-//! in common: tags, completions, the SCSI outcome of a completion, and the
-//! [`Queue`] trait the control path issues device management requests
-//! through.
+//! in common: tags, completions, the SCSI outcome of a completion, the
+//! [`Queue`] trait the control path issues through, and the
+//! [`DevCmdSlot`] device-management requests live in.
 //!
 //! ## Tags
 //!
@@ -9,35 +9,49 @@
 //! outstanding to the device. The legacy list owns tags `0..nutrs`; each
 //! MCQ hardware queue owns a caller-chosen disjoint range
 //! `base..base + depth`, so queues never coordinate. The first tag of
-//! every queue is reserved for device management (Linux
-//! `UFSHCD_NUM_RESERVED`): [`Queue::reserve`] never hands it out,
-//! [`Queue::reserve_devman`] hands out nothing else.
+//! every queue ([`Queue::dev_tag`]) is reserved for device management
+//! (Linux `UFSHCD_NUM_RESERVED`): [`Queue::reserve`] never hands it out
+//! (the free set is a [`hw::tags::TagSet`] without it), and only
+//! [`Queue::submit_dev`] issues on it.
+//!
+//! ## Device management
+//!
+//! A NOP OUT or query request lives in a [`DevCmdSlot`]: its own command
+//! descriptor (Linux's dedicated `devman_ucd`), split from the transfer
+//! list's pool, so the response is read from the slot and not from the
+//! queue. The sync pair [`Queue::submit_dev`] / [`Queue::take_dev`] borrows
+//! the queue for one call each; the `async` query methods on the
+//! controller are thin wrappers that poll `take_dev` under the
+//! [`Timeouts`] bound.
 
 use core::future::Future;
 
-use hw::{Hal, Segment};
+use hw::tags::Drain;
+use hw::{Barrier, BusAddr, Diag, DmaBuffer, Segment, Sleep};
 
 use crate::ctrl::Timeouts;
-use crate::error::{Error, IssueError};
+use crate::error::{Error, Invalid, IssueError};
 use crate::quirks::Quirks;
+use crate::ucd::UcdPool;
 use crate::wire::upiu::{Header, RequestUpiu, trans};
-use crate::wire::utrd::{DataDirection, ocs};
+use crate::wire::utrd::{DataDirection, UTRD_SIZE, ocs};
 
 /// A task tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct Tag(pub u8);
 
-/// A set of tags of one queue: `base + i` for every bit `i` of `mask`.
+/// A set of tags of one queue: `base + i` for every bit `i` of `mask`
+/// (what was outstanding, what an abort dropped).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct TagSet {
+pub struct Tags {
     /// The queue's first tag.
     pub base: u8,
     /// Bit `i` set: tag `base + i` is in the set.
     pub mask: u64,
 }
 
-impl TagSet {
+impl Tags {
     /// Is the set empty?
     #[inline(always)]
     #[must_use]
@@ -61,30 +75,30 @@ impl TagSet {
     }
 }
 
-impl IntoIterator for TagSet {
+impl IntoIterator for Tags {
     type Item = Tag;
     type IntoIter = TagIter;
     #[inline]
     fn into_iter(self) -> TagIter {
-        TagIter(self)
+        TagIter {
+            base: self.base,
+            bits: Drain::of(self.mask),
+        }
     }
 }
 
-/// The tags of a [`TagSet`], ascending.
+/// The tags of a [`Tags`], ascending.
 #[derive(Debug, Clone)]
-pub struct TagIter(TagSet);
+pub struct TagIter {
+    base: u8,
+    bits: Drain<u64>,
+}
 
 impl Iterator for TagIter {
     type Item = Tag;
     #[inline]
     fn next(&mut self) -> Option<Tag> {
-        let s = &mut self.0;
-        if s.mask == 0 {
-            return None;
-        }
-        let i = s.mask.trailing_zeros();
-        s.mask &= s.mask - 1;
-        Some(Tag(s.base.wrapping_add(i as u8)))
+        self.bits.next().map(|i| Tag(self.base.wrapping_add(i)))
     }
 }
 
@@ -214,22 +228,24 @@ impl Completion {
 
 /// The operations the control path needs from wherever requests go: the
 /// legacy [`TransferList`](crate::list::TransferList) or an MCQ
-/// [`HwQueue`](crate::mcq::HwQueue).
-pub trait Queue<H: Hal> {
-    /// The tags this queue owns.
+/// [`HwQueue`](crate::mcq::HwQueue). Each method takes only what it
+/// touches: a fence for the doorbell and completion paths, a clock and
+/// sleep for [`clear`](Self::clear).
+pub trait Queue {
+    /// The tags this queue owns (the device-management tag included).
     fn tags(&self) -> core::ops::Range<u16>;
+    /// The device-management tag (the queue's first).
+    fn dev_tag(&self) -> Tag;
     /// Claim a free data-path tag (never the device-management tag).
     fn reserve(&mut self) -> Option<Tag>;
-    /// Claim the device-management tag if it is free.
-    fn reserve_devman(&mut self) -> Option<Tag>;
     /// Give back a reserved tag that is not outstanding.
     fn release(&mut self, tag: Tag);
     /// Write `upiu` (and `data` after it) into `tag`'s command
     /// descriptor with a PRDT for `segments`, and hand it to the
     /// controller: fence, doorbell.
-    fn issue_upiu(
+    fn issue_upiu<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        b: &B,
         tag: Tag,
         upiu: &RequestUpiu,
         data: &[u8],
@@ -238,17 +254,15 @@ pub trait Queue<H: Hal> {
     ) -> Result<(), IssueError>;
     /// If `tag` has completed, consume and return its completion; other
     /// completions stay pending for the data path.
-    fn take(&mut self, hal: &H, tag: Tag) -> Option<Completion>;
-    /// Copy bytes of `tag`'s response UPIU starting at `off`.
-    fn read_response(&self, tag: Tag, off: usize, dst: &mut [u8]);
+    fn take<B: Barrier + ?Sized>(&mut self, b: &B, tag: Tag) -> Option<Completion>;
     /// The LUN `tag`'s command was addressed to.
     fn lun(&self, tag: Tag) -> u8;
-    /// Tags issued and not yet completed.
-    fn outstanding(&self) -> TagSet;
+    /// Data-path tags issued and not yet completed.
+    fn outstanding(&self) -> Tags;
     /// Remove `tag` from the controller without a completion
     /// (`ufshcd_clear_cmd()`: `UTRLCLR` in legacy mode, SQ cleanup in
     /// MCQ mode) and forget it. The tag stays reserved.
-    fn clear(
+    fn clear<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
         timeouts: &Timeouts,
@@ -256,8 +270,104 @@ pub trait Queue<H: Hal> {
     ) -> impl Future<Output = Result<(), Error>>;
     /// Forget everything outstanding (after the controller was stopped or
     /// reset, which drops every request); returns what was outstanding so
-    /// the caller can requeue it.
-    fn abort_all(&mut self) -> TagSet;
+    /// the caller can requeue it. An in-flight device-management request
+    /// is forgotten too.
+    fn abort_all(&mut self) -> Tags;
+    /// Issue the device-management request in `slot` on
+    /// [`dev_tag`](Self::dev_tag): `upiu` (built for that tag) and `data`
+    /// into the slot's descriptor, a UTRD pointing at it, fence, doorbell
+    /// (`ufshcd_issue_dev_cmd()`).
+    fn submit_dev<B: Barrier + ?Sized, D: DmaBuffer>(
+        &mut self,
+        b: &B,
+        slot: &mut DevCmdSlot<D>,
+        upiu: &RequestUpiu,
+        data: &[u8],
+    ) -> Result<Tag, IssueError>;
+    /// If the device-management request has completed, consume it: its
+    /// OCS and the response header from `slot`.
+    fn take_dev<B: Barrier + ?Sized, D: DmaBuffer>(
+        &mut self,
+        b: &B,
+        slot: &mut DevCmdSlot<D>,
+    ) -> Option<Completion>;
+}
+
+/// The command descriptor device-management requests (NOP OUT, query)
+/// live in: Linux's `devman_ucd`, outside the transfer list's pool.
+/// Create it with [`Controller::dev_cmd_slot`](crate::ctrl::Controller::dev_cmd_slot)
+/// over [`DevCmdSlot::BYTES`] of 128-byte aligned memory; it pairs with
+/// whichever queue carries device management.
+#[derive(Debug)]
+pub struct DevCmdSlot<D> {
+    ucd: UcdPool<D>,
+    pending: Option<Tag>,
+}
+
+impl<D: DmaBuffer> DevCmdSlot<D> {
+    /// Bytes of descriptor memory: one command descriptor with no PRDT.
+    pub const BYTES: usize = crate::ucd::ucd_size(0);
+
+    /// A slot over `buf` (at least [`BYTES`](Self::BYTES), 128-byte
+    /// aligned). `quirks` and `s64` are the controller's.
+    pub fn new(buf: D, quirks: Quirks, s64: bool) -> Result<Self, Invalid> {
+        Ok(Self {
+            ucd: UcdPool::new(buf, 1, 0, quirks.contains(Quirks::PRDT_BYTE_GRAN), s64)?,
+            pending: None,
+        })
+    }
+    /// The tag of the request in flight, if any.
+    #[inline]
+    #[must_use]
+    pub const fn pending(&self) -> Option<Tag> {
+        self.pending
+    }
+    /// Bus address of the descriptor (what a UTRD or CQE names).
+    #[inline]
+    #[must_use]
+    pub fn addr(&self) -> BusAddr {
+        self.ucd.addr(0)
+    }
+    /// Copy bytes of the last response UPIU starting at `off`.
+    #[inline]
+    pub fn read_response(&self, off: usize, dst: &mut [u8]) {
+        self.ucd.read_response(0, off, dst);
+    }
+    /// The descriptor memory back.
+    pub fn into_buffer(self) -> D {
+        self.ucd.into_buffer()
+    }
+
+    /// Write the request and return its UTRD for `tag`.
+    #[inline]
+    pub(crate) fn prepare(
+        &mut self,
+        tag: Tag,
+        upiu: &RequestUpiu,
+        data: &[u8],
+        interrupt: bool,
+    ) -> Result<[u8; UTRD_SIZE], IssueError> {
+        self.ucd.prepare(0, upiu, data, &[])?;
+        self.pending = Some(tag);
+        Ok(self.ucd.utrd(0, DataDirection::None, interrupt, 0))
+    }
+    /// The request finished with `ocs`: its completion.
+    #[inline]
+    pub(crate) fn finish(&mut self, ocs: u8) -> Option<Completion> {
+        let tag = self.pending.take()?;
+        let (header, residual) = self.ucd.response(0);
+        Some(Completion {
+            tag,
+            ocs,
+            header,
+            residual,
+        })
+    }
+    /// Forget the request in flight (it was cleared or dropped).
+    #[inline]
+    pub(crate) fn forget(&mut self) {
+        self.pending = None;
+    }
 }
 
 #[cfg(test)]
@@ -317,7 +427,7 @@ mod tests {
 
     #[test]
     fn tag_sets() {
-        let s = TagSet {
+        let s = Tags {
             base: 10,
             mask: 0b1011,
         };
@@ -327,6 +437,6 @@ mod tests {
         );
         assert!(s.contains(Tag(13)) && !s.contains(Tag(12)) && !s.contains(Tag(9)));
         assert_eq!(s.len(), 3);
-        assert!(TagSet::default().is_empty());
+        assert!(Tags::default().is_empty());
     }
 }

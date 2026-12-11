@@ -4,26 +4,20 @@ mod common;
 
 use common::*;
 use core::time::Duration;
-use gic::{Config, Distributor, Error, Firmware, Priorities, Timeouts, Unsupported, Wait};
+use gic::{Config, Distributor, Error, Firmware, Priorities, Unsupported, Wait};
 use gic_model::{Fault, GicModel, ModelConfig};
-use hw::BusAddr;
-use sim::Sim;
+use sim::{DMA_BASE, Sim};
 
-fn short(c: Config) -> Config {
+fn short() -> Config {
     Config {
-        timeouts: Timeouts {
-            rwp: Duration::from_micros(50),
-            rwp_poll: Duration::from_micros(1),
-            waker: Duration::from_micros(50),
-            waker_poll: Duration::from_micros(1),
-        },
-        ..c
+        timeouts: fast(),
+        ..config(ModelConfig::default())
     }
 }
 
 #[test]
 fn rwp_stuck_times_out_naming_the_register() {
-    let w = world_with(ModelConfig::default(), 0, short);
+    let w = world_with(ModelConfig::default(), short());
     w.sim.with_device(|m, _| m.inject(Fault::RwpStuck));
     let prio = Priorities::new(true, true);
     match w.sim.run(w.dist.init(&w.sim, &prio, 0)) {
@@ -44,9 +38,36 @@ fn rwp_stuck_times_out_naming_the_register() {
     ));
 }
 
+/// `mask_nowait` is the sync half: it returns at once even while RWP is
+/// stuck (an IRQ context can call it), and only `wait_rwp` waits.
+#[test]
+fn mask_nowait_returns_while_rwp_is_stuck() {
+    let w = world_with(ModelConfig::default(), short());
+    w.sim.with_device(|m, _| m.inject(Fault::RwpStuck));
+    let t0 = w.sim.now();
+    let pending = w.dist.mask_nowait(40).unwrap();
+    assert_eq!(w.sim.now(), t0, "no time passed");
+    assert_eq!(w.dist.is_enabled(40), Ok(false));
+    assert!(matches!(
+        w.sim.run(w.dist.wait_rwp(&w.sim, pending)),
+        Err(Error::Timeout {
+            waiting_for: Wait::DistRwp,
+            ..
+        })
+    ));
+    let pending = w.rd.mask_nowait(27).unwrap();
+    assert!(matches!(
+        w.sim.run(w.rd.wait_rwp(&w.sim, pending)),
+        Err(Error::Timeout {
+            waiting_for: Wait::RedistRwp,
+            ..
+        })
+    ));
+}
+
 #[test]
 fn redistributor_that_never_wakes() {
-    let w = world_with(ModelConfig::default(), 0, short);
+    let w = world_with(ModelConfig::default(), short());
     w.sim.with_device(|m, _| m.inject(Fault::WakerStuck(0)));
     assert!(matches!(
         w.sim.run(w.rd.wake(&w.sim)),
@@ -57,15 +78,18 @@ fn redistributor_that_never_wakes() {
     ));
     assert!(
         w.sim
-            .logs()
+            .events()
             .iter()
-            .any(|(_, l)| l.contains("failed to wakeup"))
+            .any(|e| e.contains("RedistWake") && e.contains("timed out"))
     );
     // MSM8996 firmware: the driver never touches GICR_WAKER.
-    let w = world_with(ModelConfig::default(), 0, |c| Config {
-        quirks: gic::Quirks::GICR_WAKER_MSM8996,
-        ..short(c)
-    });
+    let w = world_with(
+        ModelConfig::default(),
+        Config {
+            quirks: gic::Quirks::GICR_WAKER_MSM8996,
+            ..short()
+        },
+    );
     w.sim.with_device(|m, _| m.inject(Fault::WakerStuck(0)));
     w.sim.clear_trace();
     assert_eq!(w.sim.run(w.rd.wake(&w.sim)), Ok(()));
@@ -92,26 +116,20 @@ fn fixed_ppi_configuration_is_a_warning_not_an_error() {
 #[test]
 fn not_a_gicv3_and_gone() {
     // A GICv2 distributor at the address.
-    let sim = Sim::new(GicModel::new(ModelConfig::gicv2()), BusAddr(0));
+    let sim = Sim::new(GicModel::new(ModelConfig::gicv2()), DMA_BASE);
     let cfg = Config::for_iidr(0, &Firmware::default(), false);
     assert_eq!(
         Distributor::new(sim.mmio(), cfg).err(),
         Some(Unsupported::NotGicV3 { arch: 0 }.into())
     );
-    let sim = Sim::new(GicModel::new(ModelConfig::default()), BusAddr(0));
+    let sim = Sim::new(GicModel::new(ModelConfig::default()), DMA_BASE);
     sim.with_device(|m, _| m.vanish());
-    assert_eq!(
-        Distributor::new(sim.mmio(), cfg).err(),
-        Some(Error::ControllerGone)
-    );
+    assert_eq!(Distributor::new(sim.mmio(), cfg).err(), Some(Error::Gone));
     assert!(gic::v2::Distributor::new(sim.mmio(), cfg).is_err());
     // Gone after attach: a wait reports it at once.
     let w = world(ModelConfig::default());
     w.sim.with_device(|m, _| m.vanish());
-    assert_eq!(
-        w.sim.run(w.dist.wait_for_rwp(&w.sim)),
-        Err(Error::ControllerGone)
-    );
+    assert_eq!(w.sim.run(w.dist.mask(&w.sim, 40)), Err(Error::Gone));
 }
 
 #[test]
@@ -122,7 +140,7 @@ fn quirks_change_attach() {
             nassgi_cap: true,
             ..ModelConfig::default()
         }),
-        BusAddr(0),
+        DMA_BASE,
     );
     let cav = Config::for_iidr(0xa000_034c, &Firmware::default(), false);
     let d = Distributor::new(sim.mmio(), cav).unwrap();

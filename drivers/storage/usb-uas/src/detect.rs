@@ -4,15 +4,14 @@
 //! for it or leave it to the Bulk-Only transport.
 //!
 //! All pure: inputs are the parsed configuration (`usb::Configuration`)
-//! and the configuration blob its byte ranges point into.
+//! (its raw bytes hold the class descriptors).
 
-use hw::ByteSource;
 use usb::config::{Configuration, EndpointInfo, InterfaceInfo};
 use usb::wire::ch9::{InterfaceDescriptor, Speed};
 
 use crate::quirks::UasFlags;
 use crate::wire::class;
-use crate::wire::desc::{PipeId, first_pipe_id};
+use crate::wire::desc::{PipeId, pipe_usage_id};
 
 /// One endpoint of a UAS altsetting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -144,19 +143,17 @@ fn pipe_of(e: &EndpointInfo) -> Pipe {
 /// Linux `uas_find_endpoints`: for each endpoint of the altsetting, the
 /// first Pipe Usage descriptor among its class-specific descriptors
 /// names its pipe (a later endpoint naming the same pipe wins). `None`
-/// unless all four pipes are named. `blob` is the configuration the
-/// parsed ranges point into.
+/// unless all four pipes are named. The class descriptors are read from
+/// the configuration's raw bytes ([`Configuration::raw`]).
 #[must_use]
-pub fn find_endpoints<B: ByteSource + ?Sized, const I: usize, const E: usize>(
+pub fn find_endpoints<const I: usize, const E: usize>(
     config: &Configuration<I, E>,
-    blob: &B,
     interface: u8,
     alt: u8,
 ) -> Option<Pipes> {
     let mut eps: [Option<Pipe>; 4] = [None; 4];
     for e in config.endpoints_of(interface, alt) {
-        if let Some(p) = first_pipe_id(blob, e.extra.start, e.extra.end).and_then(PipeId::from_raw)
-        {
+        if let Some(p) = pipe_usage_id(config.raw(), e.extra.clone()).and_then(PipeId::from_raw) {
             eps[p.index()] = Some(pipe_of(e));
         }
     }
@@ -289,9 +286,9 @@ pub fn use_uas_driver(
     Ok(flags)
 }
 
-/// What [`probe`] found.
+/// What [`detect`] decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Probe {
+pub enum Detection {
     /// Bind UAS on this altsetting with these flags.
     Uas(UasInterface, UasFlags),
     /// Use the Bulk-Only transport on altsetting 0 of `interface`
@@ -313,37 +310,36 @@ pub enum Probe {
 /// ([`find_endpoints`], or [`fixed_order_endpoints`] when
 /// `fixed_order_fallback`); then [`use_uas_driver`]. When UAS is
 /// declined and altsetting 0 speaks Bulk-Only, the answer is
-/// [`Probe::BulkOnly`].
+/// [`Detection::BulkOnly`].
 #[must_use]
-pub fn probe<B: ByteSource + ?Sized, const I: usize, const E: usize>(
+pub fn detect<const I: usize, const E: usize>(
     config: &Configuration<I, E>,
-    blob: &B,
     dev: &DeviceInfo<'_>,
     flags: UasFlags,
     fixed_order_fallback: bool,
     host_can_do_streams: bool,
-) -> Probe {
+) -> Detection {
     let Some(alt0) = config
         .interfaces()
         .iter()
         .find(|i| i.desc.alternate_setting == 0 && matches_class(&i.desc))
     else {
-        return Probe::None(None);
+        return Detection::None(None);
     };
     let n = alt0.desc.interface_number;
     let bot = alt0.desc.protocol == class::PROTOCOL_BULK;
     let fallback = |why| {
         if bot {
-            Probe::BulkOnly { interface: n, why }
+            Detection::BulkOnly { interface: n, why }
         } else {
-            Probe::None(Some(why))
+            Detection::None(Some(why))
         }
     };
     let Some(alt) = find_uas_alt_setting(config, n) else {
         return fallback(Decline::NoUasAltsetting);
     };
     let a = alt.desc.alternate_setting;
-    let (pipes, source) = match find_endpoints(config, blob, n, a) {
+    let (pipes, source) = match find_endpoints(config, n, a) {
         Some(p) => (p, PipeSource::Descriptors),
         None if fixed_order_fallback => match fixed_order_endpoints(config, n, a) {
             Some(p) => (p, PipeSource::FixedOrder),
@@ -358,7 +354,7 @@ pub fn probe<B: ByteSource + ?Sized, const I: usize, const E: usize>(
         source,
     };
     match use_uas_driver(&intf, dev, flags, host_can_do_streams) {
-        Ok(f) => Probe::Uas(intf, f),
+        Ok(f) => Detection::Uas(intf, f),
         Err(why) => fallback(why),
     }
 }
@@ -421,8 +417,10 @@ mod tests {
     fn finds_uas_altsetting_and_pipes() {
         let b = blob(true, true);
         let c = parse(&b, Speed::Super);
-        let p = probe(&c, &b[..], &info(Speed::Super), UasFlags::NONE, false, true);
-        let Probe::Uas(i, f) = p else { panic!("{p:?}") };
+        let p = detect(&c, &info(Speed::Super), UasFlags::NONE, false, true);
+        let Detection::Uas(i, f) = p else {
+            panic!("{p:?}")
+        };
         assert_eq!(
             (i.interface, i.alt, i.source),
             (0, 1, PipeSource::Descriptors)
@@ -436,17 +434,10 @@ mod tests {
     fn no_streams_on_superspeed_falls_back_to_bot() {
         let b = blob(true, true);
         let c = parse(&b, Speed::Super);
-        let p = probe(
-            &c,
-            &b[..],
-            &info(Speed::Super),
-            UasFlags::NONE,
-            false,
-            false,
-        );
+        let p = detect(&c, &info(Speed::Super), UasFlags::NONE, false, false);
         assert_eq!(
             p,
-            Probe::BulkOnly {
+            Detection::BulkOnly {
                 interface: 0,
                 why: Decline::NoStreams
             }
@@ -455,8 +446,8 @@ mod tests {
         let b = blob(true, false);
         let c = parse(&b, Speed::High);
         assert!(matches!(
-            probe(&c, &b[..], &info(Speed::High), UasFlags::NONE, false, false),
-            Probe::Uas(..)
+            detect(&c, &info(Speed::High), UasFlags::NONE, false, false),
+            Detection::Uas(..)
         ));
     }
 
@@ -465,13 +456,13 @@ mod tests {
         let b = blob(false, true);
         let c = parse(&b, Speed::Super);
         assert_eq!(
-            probe(&c, &b[..], &info(Speed::Super), UasFlags::NONE, false, true),
-            Probe::BulkOnly {
+            detect(&c, &info(Speed::Super), UasFlags::NONE, false, true),
+            Detection::BulkOnly {
                 interface: 0,
                 why: Decline::NoPipes
             }
         );
-        let Probe::Uas(i, _) = probe(&c, &b[..], &info(Speed::Super), UasFlags::NONE, true, true)
+        let Detection::Uas(i, _) = detect(&c, &info(Speed::Super), UasFlags::NONE, true, true)
         else {
             panic!()
         };
@@ -483,8 +474,7 @@ mod tests {
     fn quirk_rules() {
         let b = blob(true, true);
         let c = parse(&b, Speed::Super);
-        let Probe::Uas(intf, _) =
-            probe(&c, &b[..], &info(Speed::Super), UasFlags::NONE, false, true)
+        let Detection::Uas(intf, _) = detect(&c, &info(Speed::Super), UasFlags::NONE, false, true)
         else {
             panic!()
         };
@@ -554,27 +544,20 @@ mod tests {
         v[3] = t[1];
         let c = parse(&v, Speed::High);
         assert!(matches!(
-            probe(&c, &v[..], &info(Speed::High), UasFlags::NONE, false, true),
-            Probe::Uas(UasInterface { alt: 0, .. }, _)
+            detect(&c, &info(Speed::High), UasFlags::NONE, false, true),
+            Detection::Uas(UasInterface { alt: 0, .. }, _)
         ));
         assert_eq!(
-            probe(
-                &c,
-                &v[..],
-                &info(Speed::High),
-                UasFlags::IGNORE_UAS,
-                false,
-                true
-            ),
-            Probe::None(Some(Decline::IgnoreUas))
+            detect(&c, &info(Speed::High), UasFlags::IGNORE_UAS, false, true),
+            Detection::None(Some(Decline::IgnoreUas))
         );
         // A HID-only configuration: nothing.
         let mut h = vec![9, 2, 25, 0, 1, 1, 0, 0x80, 50];
         h.extend_from_slice(&[9, 4, 0, 0, 1, 3, 1, 1, 0, 7, 5, 0x81, 3, 8, 0, 10]);
         let c = parse(&h, Speed::High);
         assert_eq!(
-            probe(&c, &h[..], &info(Speed::High), UasFlags::NONE, false, true),
-            Probe::None(None)
+            detect(&c, &info(Speed::High), UasFlags::NONE, false, true),
+            Detection::None(None)
         );
     }
 }

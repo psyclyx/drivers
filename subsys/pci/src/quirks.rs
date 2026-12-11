@@ -4,12 +4,13 @@
 //! acts on (`mmio_always_on`, `io_window_1k`) above them.
 //!
 //! [`pci_quirks`] is the id table; [`quirks_for`] adds what Linux keys on
-//! the class code or on a configuration register, so the enumerator calls
-//! it once per function.
+//! the class code ([`CLASS_QUIRKS`]); [`function_quirks`] adds the one
+//! fixup keyed on a configuration register, so the enumerator calls it
+//! once per function.
 
-use hw::{PciConfig, PciId};
+use hw::{PciConfig, PciId, PciKey};
 
-use crate::regs::{PCI_CLASS_BRIDGE_HOST, PCI_CLASS_REVISION, PCI_VENDOR_ID};
+use crate::regs::PCI_CLASS_BRIDGE_HOST;
 
 hw::flags! {
     /// What `quirks.c` sets on a function, bit-compatible with Linux's
@@ -35,25 +36,11 @@ hw::flags! {
     }
 }
 
-/// `PCI_VENDOR_ID_AMD`.
-const AMD: u16 = 0x1022;
-/// `PCI_VENDOR_ID_INTEL`.
-const INTEL: u16 = 0x8086;
-/// `PCI_VENDOR_ID_ATHEROS`.
+use hw::pci::vendor::{AMD, ASMEDIA, ATI, CAVIUM, INTEL, MELLANOX, NVIDIA, QCOM, TI};
+
+/// `PCI_VENDOR_ID_ATHEROS` (not in `hw::pci::vendor`).
 const ATHEROS: u16 = 0x168c;
-/// `PCI_VENDOR_ID_QCOM`.
-const QCOM: u16 = 0x17cb;
-/// `PCI_VENDOR_ID_NVIDIA`.
-const NVIDIA: u16 = 0x10de;
-/// `PCI_VENDOR_ID_CAVIUM`.
-const CAVIUM: u16 = 0x177d;
-/// `PCI_VENDOR_ID_TI`.
-const TI: u16 = 0x104c;
-/// `PCI_VENDOR_ID_ASMEDIA`.
-const ASMEDIA: u16 = 0x1b21;
-/// `PCI_VENDOR_ID_MELLANOX`.
-const MELLANOX: u16 = 0x15b3;
-/// `PCI_VENDOR_ID_MEDIATEK`.
+/// `PCI_VENDOR_ID_MEDIATEK` (not in `hw::pci::vendor`).
 const MEDIATEK: u16 = 0x14c3;
 
 const fn q(vendor: u16, device: u16, f: Quirks) -> (PciId, Quirks) {
@@ -109,34 +96,48 @@ pub fn pci_quirks(id: PciId) -> Quirks {
         .map_or(Quirks::NONE, |(_, f)| *f)
 }
 
-/// `PCI_VENDOR_ID_ATI`.
-const ATI: u16 = 0x1002;
 /// `PCI_CLASS_DISPLAY_VGA`.
 const PCI_CLASS_DISPLAY_VGA: u16 = 0x0300;
+
+/// The class-keyed fixups: `(vendor, 16-bit class, flags)`, any vendor
+/// when `None`.
+pub const CLASS_QUIRKS: &[(Option<u16>, u16, Quirks)] = &[
+    // quirk_mmio_always_on(): DECLARE_PCI_FIXUP_CLASS_EARLY(PCI_ANY_ID, ..,
+    // PCI_CLASS_BRIDGE_HOST, ..)
+    (None, PCI_CLASS_BRIDGE_HOST, Quirks::MMIO_ALWAYS_ON),
+    // quirk_no_pm_reset(): DECLARE_PCI_FIXUP_CLASS_HEADER(PCI_VENDOR_ID_ATI,
+    // PCI_ANY_ID, PCI_CLASS_DISPLAY_VGA, ..)
+    (Some(ATI), PCI_CLASS_DISPLAY_VGA, Quirks::NO_PM_RESET),
+];
+
+/// What Linux's id- and class-keyed fixups set for `key` (the id
+/// table, then [`CLASS_QUIRKS`]).
+#[must_use]
+pub fn quirks_for(key: PciKey) -> Quirks {
+    let class16 = (key.class >> 8) as u16;
+    CLASS_QUIRKS
+        .iter()
+        .filter(|(v, c, _)| *c == class16 && v.is_none_or(|v| v == key.id.vendor))
+        .fold(pci_quirks(key.id), |q, (_, _, f)| q.with(*f))
+}
+
 /// Intel P64H2 (`quirk_p64h2_1k_io()`).
 const P64H2: PciId = PciId::new(INTEL, 0x1460);
 /// The P64H2 register and bit enabling 1 KiB I/O granularity.
 const P64H2_EN1K: (u16, u16) = (0x40, 0x0200);
 
-/// Everything Linux's fixups set for the function behind `cfg`: the id
-/// table, the class-keyed fixups (`quirk_mmio_always_on()` for host
-/// bridges; `quirk_no_pm_reset()` for ATI VGA) and the register-keyed one
-/// (`quirk_p64h2_1k_io()`).
-pub fn quirks_for<C: PciConfig + ?Sized>(cfg: &C) -> Quirks {
-    let l = cfg.read32(PCI_VENDOR_ID);
-    let id = PciId::new(l as u16, (l >> 16) as u16);
-    let class16 = (cfg.read32(PCI_CLASS_REVISION) >> 16) as u16;
-    let mut q = pci_quirks(id);
-    if class16 == PCI_CLASS_BRIDGE_HOST {
-        q |= Quirks::MMIO_ALWAYS_ON;
-    }
-    if id.vendor == ATI && class16 == PCI_CLASS_DISPLAY_VGA {
-        q |= Quirks::NO_PM_RESET;
-    }
-    if id == P64H2 && cfg.read16(P64H2_EN1K.0) & P64H2_EN1K.1 != 0 {
-        q |= Quirks::IO_WINDOW_1K;
-    }
-    q
+/// Everything Linux's fixups set for the function behind `cfg`: its
+/// [`PciKey`] through [`quirks_for`], plus the one fixup keyed on a
+/// configuration register (`quirk_p64h2_1k_io()`). The enumerator calls
+/// it once per function; the result is never changed afterwards.
+pub fn function_quirks<C: PciConfig + ?Sized>(cfg: &C) -> Quirks {
+    let key = PciKey::new(PciId::read_from(cfg)).with_class(PciId::read_class_from(cfg));
+    let io_1k = key.id == P64H2 && cfg.read16(P64H2_EN1K.0) & P64H2_EN1K.1 != 0;
+    quirks_for(key).with(if io_1k {
+        Quirks::IO_WINDOW_1K
+    } else {
+        Quirks::NONE
+    })
 }
 
 #[cfg(test)]
@@ -153,17 +154,19 @@ mod tests {
         for (i, (a, _)) in PCI_QUIRKS.iter().enumerate() {
             assert!(PCI_QUIRKS[i + 1..].iter().all(|(b, _)| a != b), "{a:?}");
         }
+        let vga = PciKey::new(PciId::new(ATI, 0x6810)).with_class(0x03_0000);
+        assert_eq!(quirks_for(vga), Quirks::NO_PM_RESET);
         let c = ArrayMmio::<64>::new();
         PciConfig::write32(&c, 0, 0x29c0_8086);
         PciConfig::write32(&c, 8, 0x0600_0000);
-        assert_eq!(quirks_for(&c), Quirks::MMIO_ALWAYS_ON);
+        assert_eq!(function_quirks(&c), Quirks::MMIO_ALWAYS_ON);
         PciConfig::write32(&c, 0, 0x1460_8086);
         PciConfig::write32(&c, 8, 0x0604_0000);
-        assert_eq!(quirks_for(&c), Quirks::NONE);
+        assert_eq!(function_quirks(&c), Quirks::NONE);
         PciConfig::write16(&c, 0x40, 0x0200);
-        assert_eq!(quirks_for(&c), Quirks::IO_WINDOW_1K);
+        assert_eq!(function_quirks(&c), Quirks::IO_WINDOW_1K);
         PciConfig::write32(&c, 0, 0x6810_1002);
         PciConfig::write32(&c, 8, 0x0300_0000);
-        assert_eq!(quirks_for(&c), Quirks::NO_PM_RESET);
+        assert_eq!(function_quirks(&c), Quirks::NO_PM_RESET);
     }
 }

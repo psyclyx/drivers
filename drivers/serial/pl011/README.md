@@ -32,10 +32,28 @@ second virt UART (`boot-qemu` scenario `pl011_loopback`).
 One `Port<M: Mmio>` per UART. `put`, `get`, the flag reads and the
 interrupt acknowledge take `&self` (a console can live in a `static`); the
 interrupt-mask and line-setting methods take `&mut self` (Linux's
-`uap->im`). Bytes never pass through a buffer here. Only `flush` waits,
-bounded by `Timeouts::tx_drain` (1 s at 10 µs). Errors: `Timeout {
-waiting_for: TxDrain }`, `ControllerGone`, `Invalid(Baud | NoClock)`,
-`Unsupported(NotPl011 | ZteLayout | FixedOptions | AlwaysEnabled)`.
+`uap->im`). Bytes never pass through a buffer here. Only `flush` waits, a labelled
+`hw::wait::bit` bounded by `Timeouts::tx_drain` (a `Bound`: 1 s, polled
+every 10 µs), so a missed drain is an `Event::Waited` with the last `FR`
+value and no log line. Errors are `hw::Error` over an `errors!`
+vocabulary: `Timeout { waiting_for: TxDrain }`, `Gone`,
+`Invalid(Baud | NoClock)`, `Unsupported(NotPl011 | ZteLayout |
+FixedOptions | AlwaysEnabled)`. The crate never logs.
+
+The interrupt context is an `IrqHandle<M>` (`Port::irq_handle`, `M:
+Clone`): the register handle and the vendor's CTS-workaround flag. Its
+`take_irq(&self) -> IrqEvents` reads `MIS`, acknowledges and classifies
+(one pass of `pl011_int`) with no `hal` and no driver state, so it runs
+beside a control path holding `&mut Port`; `Port::take_irq(&self)` is the
+same for a caller that shares the port. Linux computes the status as
+`RIS & uap->im`; `MIS` is the cell's `RIS & IMSC`, and `IMSC` is what the
+driver last wrote from `im`, so the result is the same without the state.
+`regs::PL011` is the `hw::regs!` map (every row `unordered`: the UART
+publishes no memory); the model and the harness's aarch64 console take
+their offsets from it.
+
+Control future size (`tests/send.rs`, `Send` when the register type is
+`Send + Sync`): `flush` 376 bytes.
 
 `set_mctrl` takes an `Mctrl { dtr, rts, out1, out2, loopback }` (Linux's
 `TIOCM_*` set) rather than five booleans.
@@ -54,8 +72,8 @@ faults (a stuck transmitter, a vanished cell).
 | `Port` | T2 | scenario tests against the model: attach reads only and identifies; `pl011_startup` and `pl011_shutdown` register sequences; `set_termios` writes divisors, then `LCRH`, then `CR`; transmit in order at the programmed rate and drain; receive with trigger level, timeout and error flags; the ST split `LCRH` and CTS workaround; SBSA fixed options; faults (stuck transmitter times out the flush, not a PL011 / ZTE, vanished cell); proptests `baud_is_reproduced_by_the_divisors` (the model's bit time from the registers) and `bytes_roundtrip` |
 | Whole stack | T2+ | `pl011_wasm_demo` under `wasmtime`; `boot-qemu` `pl011_loopback` on QEMU 11.1.2's second virt UART: PrimeCell id `0x00141011`, startup, 115200 8N1 from the 24 MHz clock (115246 actual), internal loopback, 64 bytes out and back error-free, drain, shutdown |
 
-`scripts/kani.sh -p pure-pl011`: 4 harnesses. 21 driver tests (8 unit, 11
-scenario/fault, 2 property) and 3 in the model.
+`scripts/kani.sh -p pure-pl011`: 4 harnesses. 22 driver tests (8 unit, 11
+scenario/fault, 2 property, 1 `Send`) and 3 in the model.
 
 ## Performance
 
@@ -67,8 +85,8 @@ release; host busy with other builds):
 | `put` (FR load, DR store) | 1.36 ns |
 | `get` (FR load, DR load, flag decode) | 1.57 ns |
 | `tx_empty` | 0.64 ns |
-| `handle_irq`, RX pending (MIS load, ICR store, classify) | 1.14 ns |
-| `handle_irq`, nothing pending | 0.45 ns |
+| `take_irq`, RX pending (MIS load, ICR store, classify) | 1.14 ns |
+| `take_irq`, nothing pending | 0.45 ns |
 | `Divisor::for_baud` | 4.91 ns |
 
 ## Known gaps

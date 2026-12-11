@@ -45,12 +45,12 @@ pub mod uas;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use hw::{BusAddr, Hal, Instant, Segment};
+use hw::{Barrier, BusAddr, Diag, Instant, Segment, Sleep};
 use sim::Ctx;
 use sim::{Bus, Device, Sim, Width};
 use usb::host::{
-    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, PortOp, Topology,
-    Transfer, TransferError,
+    Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, Polled, PortOp,
+    Topology, Transfer, TransferError,
 };
 use usb::wire::ch9::{SetupPacket, Speed};
 use usb::wire::hub::{PortChange, PortStatus};
@@ -78,6 +78,9 @@ pub struct ModelConfig {
     pub reset_duration: Duration,
     /// Transfers queued per endpoint before `submit` says `Busy`.
     pub queue_depth: usize,
+    /// Completions the host holds before `poll` stops and reports
+    /// `Polled::Backpressure` (the xHCI host keeps 64).
+    pub completion_queue: usize,
 }
 
 impl Default for ModelConfig {
@@ -88,6 +91,7 @@ impl Default for ModelConfig {
             max_slots: 16,
             reset_duration: Duration::from_millis(10),
             queue_depth: 8,
+            completion_queue: 64,
         }
     }
 }
@@ -145,6 +149,8 @@ pub struct UsbModel {
     gone: bool,
     /// Every host operation, for assertions.
     pub log: Vec<String>,
+    /// Zero-length packets sent for `URB_ZERO_PACKET` transfers.
+    pub zero_packets: u32,
 }
 
 impl UsbModel {
@@ -162,6 +168,7 @@ impl UsbModel {
             faults: Vec::new(),
             gone: false,
             log: Vec::new(),
+            zero_packets: 0,
             cfg,
         }
     }
@@ -269,7 +276,7 @@ impl ModelHost {
     /// A simulator around a fresh bus, and the host over it.
     #[must_use]
     pub fn world(cfg: ModelConfig) -> (Sim<UsbModel>, Self) {
-        let sim = Sim::new(UsbModel::new(cfg), BusAddr(0x1000_0000));
+        let sim = Sim::new(UsbModel::new(cfg), sim::DMA_BASE);
         (sim.clone(), Self::new(sim))
     }
 
@@ -425,7 +432,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn enable_device<H: Hal>(
+    async fn enable_device<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         topology: Topology,
@@ -460,7 +467,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn address_device_bsr<H: Hal>(
+    async fn address_device_bsr<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -474,7 +481,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn address_device<H: Hal>(
+    async fn address_device<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -493,7 +500,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn set_ep0_max_packet<H: Hal>(
+    async fn set_ep0_max_packet<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -509,7 +516,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn control<H: Hal>(
+    async fn control<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -549,7 +556,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn configure_endpoints<H: Hal>(
+    async fn configure_endpoints<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -573,7 +580,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn update_hub_device<H: Hal>(
+    async fn update_hub_device<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -589,7 +596,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn reset_device<H: Hal>(
+    async fn reset_device<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -608,7 +615,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn disable_device<H: Hal>(
+    async fn disable_device<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -628,7 +635,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn reset_endpoint<H: Hal>(
+    async fn reset_endpoint<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -644,25 +651,33 @@ impl HostController for ModelHost {
         })
     }
 
-    fn submit<H: Hal>(
+    fn submit<B: Barrier>(
         &mut self,
-        _hal: &H,
+        _hal: &B,
         dev: DeviceHandle,
         xfer: Transfer,
     ) -> Result<(), TransferError> {
         self.with(|m, _| m.enqueue(dev, xfer, 0, None))
     }
 
-    fn poll<H: Hal>(&mut self, _hal: &H) -> bool {
+    fn poll<B: Barrier>(&mut self, _hal: &B) -> Polled {
         let now = self.now_ns();
         self.with(|m, bus| {
             m.settle(now);
             let mut progressed = false;
+            let mut full = false;
             let mut keep = VecDeque::new();
             // Only the head of each (endpoint, stream) queue runs: a ring
             // executes in order, and each stream is a ring of its own.
             let mut blocked: Vec<(DeviceHandle, u8, u16)> = Vec::new();
             while let Some(p) = m.pending.pop_front() {
+                if m.completions.len() >= m.cfg.completion_queue {
+                    // Lossless: what does not fit waits on the "ring".
+                    full = true;
+                    keep.push_back(p);
+                    keep.extend(m.pending.drain(..));
+                    break;
+                }
                 let (dev, x) = (p.dev, p.xfer);
                 let key = (dev, x.endpoint, p.stream);
                 let halted = m.slots[usize::from(dev.0)]
@@ -696,7 +711,23 @@ impl HostController for ModelHost {
                             bus.write(x.data.addr, &v);
                             Some((Ok(()), v.len() as u32))
                         }
-                        Pkt::Data(_) => Some((Ok(()), x.data.len)),
+                        Pkt::Data(_) => {
+                            // URB_ZERO_PACKET: the zero-length packet after a
+                            // transfer of whole packets, which the function sees.
+                            let maxp = m.slots[usize::from(dev.0)].as_ref().and_then(|s| {
+                                s.infos
+                                    .iter()
+                                    .find(|i| i.desc.address == x.endpoint)
+                                    .map(|i| i.desc.max_packet_size & 0x7ff)
+                            });
+                            if maxp.is_some_and(|mp| x.needs_zero_packet(mp)) {
+                                m.zero_packets += 1;
+                                if let Some(d) = m.slot_device(dev) {
+                                    let _ = d.transfer_stream(x.endpoint, p.stream, &[], 0, now);
+                                }
+                            }
+                            Some((Ok(()), x.data.len))
+                        }
                         Pkt::Stall => Some((Err(TransferError::Stall), 0)),
                         Pkt::Babble => Some((Err(TransferError::Babble), 0)),
                         Pkt::TransactionError => Some((Err(TransferError::TransactionError), 0)),
@@ -731,7 +762,13 @@ impl HostController for ModelHost {
                 }
             }
             m.pending = keep;
-            progressed
+            if full {
+                Polled::Backpressure
+            } else if progressed {
+                Polled::Progress
+            } else {
+                Polled::Idle
+            }
         })
     }
 
@@ -749,7 +786,7 @@ impl HostController for ModelHost {
         self.with(|m, _| m.completions.pop_front())
     }
 
-    async fn cancel<H: Hal>(
+    async fn cancel<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -767,7 +804,26 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn alloc_streams<H: Hal>(
+    async fn cancel_transfer<H: Sleep + Barrier + Diag>(
+        &mut self,
+        _hal: &H,
+        dev: DeviceHandle,
+        endpoint: u8,
+        token: u32,
+        _timeout: Duration,
+    ) -> Result<bool, TransferError> {
+        self.with(|m, _| {
+            m.log
+                .push(format!("cancel_transfer {} {endpoint:#04x} {token}", dev.0));
+            let before = m.pending.len();
+            m.pending.retain(|p| {
+                !(p.dev == dev && p.xfer.endpoint == endpoint && p.xfer.token == token)
+            });
+            Ok(m.pending.len() != before)
+        })
+    }
+
+    async fn alloc_streams<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -812,7 +868,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn free_streams<H: Hal>(
+    async fn free_streams<H: Sleep + Barrier + Diag>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -831,9 +887,9 @@ impl HostController for ModelHost {
         })
     }
 
-    fn submit_stream<H: Hal>(
+    fn submit_stream<B: Barrier>(
         &mut self,
-        _hal: &H,
+        _hal: &B,
         dev: DeviceHandle,
         xfer: Transfer,
         stream: u16,
@@ -856,9 +912,9 @@ impl HostController for ModelHost {
         })
     }
 
-    fn submit_isoch<H: Hal>(
+    fn submit_isoch<B: Barrier>(
         &mut self,
-        _hal: &H,
+        _hal: &B,
         dev: DeviceHandle,
         xfer: Transfer,
         start: IsochStart,
@@ -979,5 +1035,25 @@ impl UsbModel {
             isoch_due,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vanish_and_inject() {
+        let (sim, mut host) = ModelHost::world(ModelConfig::default());
+        assert_eq!(host.config().completion_queue, 64);
+        assert!(host.root_port_status(1).is_some());
+        host.inject(Fault::OverCurrent(1));
+        assert_eq!(host.poll(&sim), Polled::Idle);
+        host.vanish();
+        assert!(host.root_port_status(1).is_none());
+        assert_eq!(
+            host.root_port_op(1, PortOp::Clear(0)),
+            Err(TransferError::ControllerGone)
+        );
     }
 }

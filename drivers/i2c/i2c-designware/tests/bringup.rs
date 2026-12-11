@@ -6,7 +6,7 @@
 mod common;
 
 use common::*;
-use hw::PciId;
+use hw::{PciId, PciKey};
 use i2c::{Adapter, Func};
 use i2c_designware::regs::{
     IC_CON, IC_ENABLE, IC_FS_SCL_HCNT, IC_FS_SCL_LCNT, IC_HS_SCL_HCNT, IC_INTR_MASK, IC_RX_TL,
@@ -18,7 +18,7 @@ use i2c_designware::{
 };
 use i2c_designware_model::{DesignWareModel, Fault, ModelConfig};
 use sim::pci::ConfigBytes;
-use sim::{Access, BusAddr, Sim};
+use sim::{Access, DMA_BASE, Sim};
 
 #[test]
 fn attach_reads_and_writes_nothing() {
@@ -88,9 +88,9 @@ fn init_programs_linux_sequence() {
 #[test]
 fn standard_mode_and_firmware_counts() {
     // Baytrail: the table's counts, no clock, SDA hold 6.
-    let byt = Config::for_pci(PciId::new(0x8086, 0x0f41)).unwrap();
+    let byt = Config::for_pci(PciKey::new(PciId::new(0x8086, 0x0f41))).unwrap();
     let model = DesignWareModel::new(ModelConfig::default()).with(EEPROM, eeprom());
-    let (sim, mut dw) = world_with(model, &byt.with_bus_freq(100_000));
+    let (sim, mut dw) = world_with(model, byt.with_bus_freq(100_000));
     bring_up(&sim, &mut dw);
     let t = sim.trace();
     let w = |reg: usize| writes(&t, reg)[0].1 as u32;
@@ -106,7 +106,7 @@ fn standard_mode_and_firmware_counts() {
     assert_eq!(w(IC_CON.offset), 0x63);
     // A platform controller without clock keeps what firmware left.
     let model = DesignWareModel::new(ModelConfig::default());
-    let (sim, mut dw) = world_with(model, &Config::new(None, 400_000));
+    let (sim, mut dw) = world_with(model, Config::new(None, 400_000));
     bring_up(&sim, &mut dw);
     let t = sim.trace();
     let w = |reg: usize| writes(&t, reg)[0].1 as u32;
@@ -130,7 +130,7 @@ fn acpi_parameters_override_computed_counts() {
     };
     let c = cfg().with_acpi(&p);
     let model = DesignWareModel::new(ModelConfig::default());
-    let (sim, mut dw) = world_with(model, &c);
+    let (sim, mut dw) = world_with(model, c);
     bring_up(&sim, &mut dw);
     let t = sim.trace();
     let w = |reg: usize| writes(&t, reg)[0].1 as u32;
@@ -147,21 +147,21 @@ fn high_speed_falls_back_when_not_synthesised() {
         max_speed_mode: 2,
         ..ModelConfig::default()
     };
-    let (sim, mut dw) = world_with(DesignWareModel::new(m), &cfg().with_bus_freq(3_400_000));
+    let (sim, mut dw) = world_with(DesignWareModel::new(m), cfg().with_bus_freq(3_400_000));
     assert!(dw.info().timings.hs_fallback);
     assert_eq!(dw.info().timings.bus_freq_hz, 400_000);
     bring_up(&sim, &mut dw);
     assert!(
         sim.logs()
             .iter()
-            .any(|(_, l)| l == "i2c-designware: High Speed not supported!")
+            .any(|(_, l)| l == "High Speed not supported!")
     );
     let t = sim.trace();
     assert_eq!(writes(&t, IC_CON.offset)[0].1, 0x65);
     // On a high-speed part: HS counts and the HS speed bits.
     let (sim, mut dw) = world_with(
         DesignWareModel::new(ModelConfig::default()),
-        &cfg().with_bus_freq(3_400_000),
+        cfg().with_bus_freq(3_400_000),
     );
     bring_up(&sim, &mut dw);
     let t = sim.trace();
@@ -174,7 +174,7 @@ fn high_speed_falls_back_when_not_synthesised() {
 
 #[test]
 fn bad_speed_and_component_types_are_refused() {
-    let sim = Sim::new(DesignWareModel::new(ModelConfig::default()), BusAddr(0));
+    let sim = Sim::new(DesignWareModel::new(ModelConfig::default()), DMA_BASE);
     assert_eq!(
         Controller::new(sim.mmio(), cfg().with_bus_freq(250_000)).err(),
         Some(Error::Invalid(Invalid::BusSpeed(250_000)))
@@ -188,7 +188,7 @@ fn bad_speed_and_component_types_are_refused() {
             comp_type: ty,
             ..ModelConfig::default()
         };
-        let sim = Sim::new(DesignWareModel::new(m), BusAddr(0));
+        let sim = Sim::new(DesignWareModel::new(m), DMA_BASE);
         assert_eq!(
             Controller::new(sim.mmio(), cfg()).err(),
             Some(Error::Unsupported(want))
@@ -200,15 +200,12 @@ fn bad_speed_and_component_types_are_refused() {
 fn vanished_controller_is_gone() {
     let mut m = DesignWareModel::new(ModelConfig::default());
     m.vanish();
-    let sim = Sim::new(m, BusAddr(0));
-    assert_eq!(
-        Controller::new(sim.mmio(), cfg()).err(),
-        Some(Error::ControllerGone)
-    );
+    let sim = Sim::new(m, DMA_BASE);
+    assert_eq!(Controller::new(sim.mmio(), cfg()).err(), Some(Error::Gone));
     // Attached, then gone: init reports it.
     let (sim, mut dw) = world(ModelConfig::default());
     sim.with_device(|d, _| d.vanish());
-    assert_eq!(sim.run(dw.init(&sim)), Err(Error::ControllerGone));
+    assert_eq!(sim.run(dw.init(&sim)), Err(Error::Gone));
 }
 
 #[test]
@@ -240,19 +237,22 @@ fn firmware_left_the_bus_held_handoff_aborts() {
 #[test]
 fn board_rows_from_config_space() {
     let c = ConfigBytes::new().with_id(PciId::new(0x8086, 0x9d61));
-    let cfg = Config::for_pci_config(&c).unwrap();
+    let cfg = Config::for_pci(PciKey::read_from(&c)).unwrap();
     assert_eq!(cfg.board.chip, Chip::Lpss(Lpss::Spt));
     assert_eq!(cfg.clk_khz, Some(120_000));
     assert_eq!(cfg.sda_hold_time, 28);
-    let navi = Config::for_pci(PciId::new(0x1002, 0x7314)).unwrap();
+    let navi = Config::for_pci(PciKey::new(PciId::new(0x1002, 0x7314))).unwrap();
     assert!(navi.flags().contains(Flags::POLLING));
     assert_eq!(navi.bus_freq_hz, 100_000);
     assert!(
-        Config::for_pci_config(&ConfigBytes::new().with_id(PciId::new(0x1b36, 0x0001))).is_none()
+        Config::for_pci(PciKey::read_from(
+            &ConfigBytes::new().with_id(PciId::new(0x1b36, 0x0001))
+        ))
+        .is_none()
     );
     // Navi parts attach but refuse transfers (amd_i2c_dw_xfer_quirk).
     let model = DesignWareModel::new(ModelConfig::default());
-    let (sim, mut dw) = world_with(model, &navi);
+    let (sim, mut dw) = world_with(model, navi);
     assert!(!dw.functionality().contains(Func::PROTOCOL_MANGLING));
     bring_up(&sim, &mut dw);
     let r = sim.run(i2c::I2c::transfer(
@@ -269,7 +269,7 @@ fn polling_flag_keeps_the_hardware_mask_zero() {
     c.board.flags |= Flags::POLLING;
     let (sim, mut dw) = world_with(
         DesignWareModel::new(ModelConfig::default()).with(EEPROM, eeprom()),
-        &c,
+        c,
     );
     bring_up(&sim, &mut dw);
     let mut b = [0u8; 4];

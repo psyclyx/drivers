@@ -15,10 +15,10 @@
 //! through `atkbd_unxlate_table` on a translating controller); a caller
 //! wanting `setkeycodes` remaps [`KbdEvent::Key::scancode`].
 
-use hw::{Hal, log};
+use hw::{Diag, Sleep, ignore, log};
 
-use crate::ctrl::Timeouts;
-use crate::error::{Error, Result, Unsupported};
+use crate::ctrl::Config;
+use crate::error::{Fault, Result, Step, Unsupported};
 use crate::ps2::{self, Disposition, Ps2Dev, Ps2Port, Ps2Protocol, RxByte, RxFlags};
 use crate::wire::Cmd;
 use crate::wire::cmd::{is_keyboard_id, ret};
@@ -398,15 +398,15 @@ impl Keyboard {
     }
 
     /// `ps2_command` on this keyboard.
-    pub async fn command<H: Hal, P: Ps2Port<H>>(
+    pub async fn command<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         cmd: Cmd,
         param: &mut [u8],
     ) -> Result<()> {
-        ps2::command(hal, port, &mut self.ps2, &mut self.dec, t, cmd, param).await
+        ps2::command(hal, port, &mut self.ps2, &mut self.dec, cfg, cmd, param).await
     }
 
     /// `atkbd_probe`: optionally reset the keyboard (`atkbd.reset`; off
@@ -414,50 +414,50 @@ impl Keyboard {
     /// that fails GETID but takes `SETLEDS` is `0xabba`), refuse
     /// non-keyboard ids and NCD terminals on translating controllers, then
     /// deactivate so nothing disturbs the rest of the setup. Returns the id.
-    pub async fn probe<H: Hal, P: Ps2Port<H>>(
+    pub async fn probe<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         reset: bool,
     ) -> Result<u16> {
         if reset
             && self
-                .command(hal, port, t, Cmd::ATKBD_RESET_BAT, &mut [0; 2])
+                .command(hal, port, cfg, Cmd::ATKBD_RESET_BAT, &mut [0; 2])
                 .await
                 .is_err()
         {
-            log!(hal, Warn, "i8042: atkbd: keyboard reset failed");
+            log!(hal, Warn, "keyboard reset failed");
         }
         let mut param = [0xa5u8; 2];
         if self
-            .command(hal, port, t, Cmd::ATKBD_GETID, &mut param)
+            .command(hal, port, cfg, Cmd::ATKBD_GETID, &mut param)
             .await
             .is_err()
         {
             // "If the get ID command failed, we check if we can at least set
             // the LEDs on the keyboard. This should work on every keyboard."
             let mut p = [0u8];
-            self.command(hal, port, t, Cmd::ATKBD_SETLEDS, &mut p)
+            self.command(hal, port, cfg, Cmd::ATKBD_SETLEDS, &mut p)
                 .await?;
             self.id = 0xabba;
             return Ok(self.id);
         }
         if !is_keyboard_id(param[0]) {
-            return Err(Error::NoDevice { got: param });
+            return Err(Fault::NoDevice { got: param }.into());
         }
         self.id = (u16::from(param[0]) << 8) | u16::from(param[1]);
         if self.id == 0xaca1 && self.dec.translated {
             log!(
                 hal,
                 Error,
-                "i8042: atkbd: NCD terminal keyboards are only supported on non-translating controllers. Use i8042.direct=1 to disable translation."
+                "NCD terminal keyboards are only supported on non-translating controllers. Use i8042.direct=1 to disable translation."
             );
             return Err(Unsupported::NcdTranslated.into());
         }
         // "Make sure nothing is coming from the keyboard and disturbs our
         // internal state."
-        self.deactivate(hal, port, t).await;
+        self.deactivate(hal, port, cfg).await;
         Ok(self.id)
     }
 
@@ -465,27 +465,27 @@ impl Keyboard {
     /// the known special keyboards, the IBM extra keys (`allow_extra`) and
     /// the terminal mode left at Linux's defaults (off). Records and
     /// returns the set in use.
-    pub async fn select_set<H: Hal, P: Ps2Port<H>>(
+    pub async fn select_set<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         target_set: u8,
         allow_extra: bool,
     ) -> u8 {
         self.extra = false;
         let set = self
-            .do_select_set(hal, port, t, target_set, allow_extra)
+            .do_select_set(hal, port, cfg, target_set, allow_extra)
             .await;
         self.dec.set = set;
         set
     }
 
-    async fn do_select_set<H: Hal, P: Ps2Port<H>>(
+    async fn do_select_set<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         target_set: u8,
         allow_extra: bool,
     ) -> u8 {
@@ -495,15 +495,16 @@ impl Keyboard {
         }
         if self.id == 0xaca1 {
             param[0] = 3;
-            let _ = self
-                .command(hal, port, t, Cmd::ATKBD_SSCANSET, &mut param)
+            let r = self
+                .command(hal, port, cfg, Cmd::ATKBD_SSCANSET, &mut param)
                 .await;
+            ignore(hal, Step::SelectSet, r);
             return 3;
         }
         if allow_extra {
             param[0] = 0x71;
             if self
-                .command(hal, port, t, Cmd::ATKBD_EX_ENABLE, &mut param)
+                .command(hal, port, cfg, Cmd::ATKBD_EX_ENABLE, &mut param)
                 .await
                 .is_ok()
             {
@@ -515,7 +516,7 @@ impl Keyboard {
             return 2;
         }
         if self
-            .command(hal, port, t, Cmd::ATKBD_OK_GETID, &mut param)
+            .command(hal, port, cfg, Cmd::ATKBD_OK_GETID, &mut param)
             .await
             .is_ok()
         {
@@ -524,7 +525,7 @@ impl Keyboard {
         }
         param[0] = 3;
         if self
-            .command(hal, port, t, Cmd::ATKBD_SSCANSET, &mut param)
+            .command(hal, port, cfg, Cmd::ATKBD_SSCANSET, &mut param)
             .await
             .is_err()
         {
@@ -532,7 +533,7 @@ impl Keyboard {
         }
         param[0] = 0;
         if self
-            .command(hal, port, t, Cmd::ATKBD_GSCANSET, &mut param)
+            .command(hal, port, cfg, Cmd::ATKBD_GSCANSET, &mut param)
             .await
             .is_err()
         {
@@ -541,43 +542,47 @@ impl Keyboard {
         if param[0] != 3 {
             param[0] = 2;
             if self
-                .command(hal, port, t, Cmd::ATKBD_SSCANSET, &mut param)
+                .command(hal, port, cfg, Cmd::ATKBD_SSCANSET, &mut param)
                 .await
                 .is_err()
             {
                 return 2;
             }
         }
-        let _ = self
-            .command(hal, port, t, Cmd::ATKBD_SETALL_MBR, &mut param)
+        let r = self
+            .command(hal, port, cfg, Cmd::ATKBD_SETALL_MBR, &mut param)
             .await;
+        ignore(hal, Step::SelectSet, r);
         3
     }
 
     /// `atkbd_reset_state`: LEDs off, autorepeat fastest.
-    pub async fn reset_state<H: Hal, P: Ps2Port<H>>(
+    pub async fn reset_state<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
     ) -> Result<()> {
-        self.command(hal, port, t, Cmd::ATKBD_SETLEDS, &mut [0])
+        self.command(hal, port, cfg, Cmd::ATKBD_SETLEDS, &mut [0])
             .await?;
-        self.command(hal, port, t, Cmd::ATKBD_SETREP, &mut [0])
+        self.command(hal, port, cfg, Cmd::ATKBD_SETREP, &mut [0])
             .await
     }
 
     /// `atkbd_activate`: enable scanning (`0xf4`). Also enables the
     /// decoder (`atkbd_enable`, which Linux does just before).
-    pub async fn activate<H: Hal, P: Ps2Port<H>>(
+    pub async fn activate<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
     ) -> Result<()> {
         self.dec.enable();
-        if let Err(e) = self.command(hal, port, t, Cmd::ATKBD_ENABLE, &mut []).await {
-            log!(hal, Error, "i8042: atkbd: Failed to enable keyboard");
+        if let Err(e) = self
+            .command(hal, port, cfg, Cmd::ATKBD_ENABLE, &mut [])
+            .await
+        {
+            log!(hal, Error, "Failed to enable keyboard");
             return Err(e);
         }
         Ok(())
@@ -585,29 +590,34 @@ impl Keyboard {
 
     /// `atkbd_deactivate`: reset to defaults and disable scanning (`0xf5`).
     /// Failure is logged, as in Linux.
-    pub async fn deactivate<H: Hal, P: Ps2Port<H>>(&mut self, hal: &H, port: &mut P, t: &Timeouts) {
+    pub async fn deactivate<H: Sleep + Diag, P: Ps2Port<H>>(
+        &mut self,
+        hal: &H,
+        port: &mut P,
+        cfg: &Config,
+    ) {
         if self
-            .command(hal, port, t, Cmd::ATKBD_RESET_DIS, &mut [])
+            .command(hal, port, cfg, Cmd::ATKBD_RESET_DIS, &mut [])
             .await
             .is_err()
         {
-            log!(hal, Error, "i8042: atkbd: Failed to deactivate keyboard");
+            log!(hal, Error, "Failed to deactivate keyboard");
         }
     }
 
     /// `atkbd_set_leds` for the three standard LEDs (the extra LEDs of
     /// `EX_SETLEDS` are left off).
-    pub async fn set_leds<H: Hal, P: Ps2Port<H>>(
+    pub async fn set_leds<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         leds: Leds,
     ) -> Result<()> {
-        self.command(hal, port, t, Cmd::ATKBD_SETLEDS, &mut [leds.param()])
+        self.command(hal, port, cfg, Cmd::ATKBD_SETLEDS, &mut [leds.param()])
             .await?;
         if self.extra {
-            self.command(hal, port, t, Cmd::ATKBD_EX_SETLEDS, &mut [0, 0])
+            self.command(hal, port, cfg, Cmd::ATKBD_EX_SETLEDS, &mut [0, 0])
                 .await?;
         }
         Ok(())
@@ -615,16 +625,16 @@ impl Keyboard {
 
     /// `atkbd_set_repeat_rate`: program the typematic period and delay
     /// (ms); returns what the keyboard will use.
-    pub async fn set_repeat_rate<H: Hal, P: Ps2Port<H>>(
+    pub async fn set_repeat_rate<H: Sleep + Diag, P: Ps2Port<H>>(
         &mut self,
         hal: &H,
         port: &mut P,
-        t: &Timeouts,
+        cfg: &Config,
         period_ms: u16,
         delay_ms: u16,
     ) -> Result<(u16, u16)> {
         let (p, period, delay) = repeat_rate_param(period_ms, delay_ms);
-        self.command(hal, port, t, Cmd::ATKBD_SETREP, &mut [p])
+        self.command(hal, port, cfg, Cmd::ATKBD_SETREP, &mut [p])
             .await?;
         Ok((period, delay))
     }

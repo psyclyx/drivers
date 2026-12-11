@@ -1,17 +1,14 @@
 //! Quirk application observable through the model.
 
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 mod common;
 
 use core::time::Duration;
 
 use common::Harness;
 use hw::DmaBuffer;
-use hw::PciId;
+use hw::{PciId, PciKey};
 use sim::Access;
-use xhci::quirks::{Quirks, device, pci_quirks, vendor};
+use xhci::quirks::{Quirks, device, quirks_for, vendor};
 use xhci::wire::usb::SetupPacket;
 use xhci::wire::{Command, TrbType};
 use xhci_model::{DeviceSpeed, ModelConfig, Record};
@@ -118,7 +115,10 @@ fn etron_host_pads_setup_before_link_on_superspeed() {
         }
     }
     assert!(noops >= 1, "no padding No Op found");
-    let plain_quirks = pci_quirks(PciId::new(vendor::ETRON, device::ETRON_EJ168), 0, 0x100);
+    let plain_quirks = quirks_for(
+        PciKey::new(PciId::new(vendor::ETRON, device::ETRON_EJ168)),
+        0x100,
+    );
     assert!(plain_quirks.contains(Quirks::ETRON_HOST));
 }
 

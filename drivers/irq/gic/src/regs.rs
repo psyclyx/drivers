@@ -7,7 +7,7 @@
 //! one-bit-, two-bit- and eight-bit-per-interrupt banks; [`bank`] holds
 //! those offsets once.
 
-use hw::{Reg, bitfield};
+use hw::bitfield;
 
 /// Offsets of the per-interrupt banks, common to `GICD_*`, the
 /// redistributor's `SGI_base` (`GICR_*0`) and the GICv2 distributor
@@ -145,26 +145,74 @@ bitfield! {
 
 /// The distributor's own registers (GICv3 `GICD_*`).
 pub mod gicd {
-    use super::{GicdCtlr, GicdTyper, GicdTyper2, Iidr, Reg};
+    use super::{GicdCtlr, GicdTyper, GicdTyper2, Iidr, Irouter, bank, espi};
 
-    /// `GICD_CTLR`.
-    pub const CTLR: Reg<GicdCtlr> = Reg::new(0x0000);
-    /// `GICD_TYPER`.
-    pub const TYPER: Reg<GicdTyper> = Reg::new(0x0004);
-    /// `GICD_IIDR`.
-    pub const IIDR: Reg<Iidr> = Reg::new(0x0008);
-    /// `GICD_TYPER2`.
-    pub const TYPER2: Reg<GicdTyper2> = Reg::new(0x000c);
-    /// `GICD_STATUSR`.
-    pub const STATUSR: Reg<u32> = Reg::new(0x0010);
-    /// `GICD_SETSPI_NSR`.
-    pub const SETSPI_NSR: Reg<u32> = Reg::new(0x0040);
-    /// `GICD_CLRSPI_NSR`.
-    pub const CLRSPI_NSR: Reg<u32> = Reg::new(0x0048);
-    /// `GICD_IROUTER`: 64 bits per INTID, indexed from 0 (SPIs only).
-    pub const IROUTER: usize = 0x6000;
-    /// `GICD_PIDR2`: the architecture revision in bits 7:4.
-    pub const PIDR2: Reg<u32> = Reg::new(0xffe8);
+    hw::regs! {
+        /// The GICv3 distributor (IHI 0069 12.9). Nothing here publishes
+        /// memory, so every row is `unordered`.
+        pub map GICD {
+            /// `GICD_CTLR`.
+            CTLR: GicdCtlr = 0x0000, unordered;
+            /// `GICD_TYPER`.
+            TYPER: GicdTyper = 0x0004, unordered;
+            /// `GICD_IIDR`.
+            IIDR: Iidr = 0x0008, unordered;
+            /// `GICD_TYPER2`.
+            TYPER2: GicdTyper2 = 0x000c, unordered;
+            /// `GICD_STATUSR`.
+            STATUSR: u32 = 0x0010, unordered;
+            /// `GICD_SETSPI_NSR`.
+            SETSPI_NSR: u32 = 0x0040, unordered;
+            /// `GICD_CLRSPI_NSR`.
+            CLRSPI_NSR: u32 = 0x0048, unordered;
+            /// `GICD_IGROUPR<n>`.
+            IGROUPR: u32 = bank::IGROUPR, array(32, 4), unordered;
+            /// `GICD_ISENABLER<n>`.
+            ISENABLER: u32 = bank::ISENABLER, array(32, 4), unordered;
+            /// `GICD_ICENABLER<n>`.
+            ICENABLER: u32 = bank::ICENABLER, array(32, 4), unordered;
+            /// `GICD_ISPENDR<n>`.
+            ISPENDR: u32 = bank::ISPENDR, array(32, 4), unordered;
+            /// `GICD_ICPENDR<n>`.
+            ICPENDR: u32 = bank::ICPENDR, array(32, 4), unordered;
+            /// `GICD_ISACTIVER<n>`.
+            ISACTIVER: u32 = bank::ISACTIVER, array(32, 4), unordered;
+            /// `GICD_ICACTIVER<n>`.
+            ICACTIVER: u32 = bank::ICACTIVER, array(32, 4), unordered;
+            /// `GICD_IPRIORITYR<n>`: a byte per INTID, written a word at a time.
+            IPRIORITYR: u32 = bank::IPRIORITYR, array(255, 4), unordered;
+            /// `GICD_ICFGR<n>`.
+            ICFGR: u32 = bank::ICFGR, array(64, 4), unordered;
+            /// `GICD_IGRPMODR<n>`.
+            IGRPMODR: u32 = bank::IGRPMODR, array(32, 4), unordered;
+            /// `GICD_NSACR<n>`.
+            NSACR: u32 = bank::NSACR, array(64, 4), unordered;
+            /// `GICD_IGROUPR<n>E`.
+            IGROUPRE: u32 = espi::IGROUPR, array(32, 4), unordered;
+            /// `GICD_ISENABLER<n>E`.
+            ISENABLERE: u32 = espi::ISENABLER, array(32, 4), unordered;
+            /// `GICD_ICENABLER<n>E`.
+            ICENABLERE: u32 = espi::ICENABLER, array(32, 4), unordered;
+            /// `GICD_ISPENDR<n>E`.
+            ISPENDRE: u32 = espi::ISPENDR, array(32, 4), unordered;
+            /// `GICD_ICPENDR<n>E`.
+            ICPENDRE: u32 = espi::ICPENDR, array(32, 4), unordered;
+            /// `GICD_ISACTIVER<n>E`.
+            ISACTIVERE: u32 = espi::ISACTIVER, array(32, 4), unordered;
+            /// `GICD_ICACTIVER<n>E`.
+            ICACTIVERE: u32 = espi::ICACTIVER, array(32, 4), unordered;
+            /// `GICD_IPRIORITYR<n>E`.
+            IPRIORITYRE: u32 = espi::IPRIORITYR, array(256, 4), unordered;
+            /// `GICD_ICFGR<n>E`.
+            ICFGRE: u32 = espi::ICFGR, array(64, 4), unordered;
+            /// `GICD_IROUTER<n>`: 64 bits per INTID, indexed from 0 (SPIs only).
+            IROUTER: Irouter = 0x6000, array(1020, 8), unordered;
+            /// `GICD_IROUTER<n>E`.
+            IROUTERE: Irouter = espi::IROUTER, array(1024, 8), unordered;
+            /// `GICD_PIDR2`: the architecture revision in bits 7:4.
+            PIDR2: u32 = 0xffe8, unordered;
+        }
+    }
     /// `GIC_V3_DIST_SIZE`.
     pub const SIZE: usize = 0x1_0000;
 }
@@ -247,20 +295,48 @@ bitfield! {
 /// One redistributor's `RD_base` frame (GICv3 `GICR_*`); `SGI_base`
 /// follows at [`SGI_BASE`](gicr::SGI_BASE) with the [`bank`] layout.
 pub mod gicr {
-    use super::{GicrCtlr, GicrTyper, GicrWaker, Iidr, Reg};
+    use super::{GicrCtlr, GicrTyper, GicrWaker, Iidr, bank};
 
-    /// `GICR_CTLR`.
-    pub const CTLR: Reg<GicrCtlr> = Reg::new(0x0000);
-    /// `GICR_IIDR`.
-    pub const IIDR: Reg<Iidr> = Reg::new(0x0004);
-    /// `GICR_TYPER` (64-bit).
-    pub const TYPER: Reg<GicrTyper> = Reg::new(0x0008);
-    /// `GICR_STATUSR`.
-    pub const STATUSR: Reg<u32> = Reg::new(0x0010);
-    /// `GICR_WAKER`.
-    pub const WAKER: Reg<GicrWaker> = Reg::new(0x0014);
-    /// `GICR_PIDR2`.
-    pub const PIDR2: Reg<u32> = Reg::new(0xffe8);
+    hw::regs! {
+        /// One GICv3 redistributor, `RD_base` then `SGI_base` (IHI 0069
+        /// 12.10, 12.11). Every row is `unordered`.
+        pub map GICR {
+            /// `GICR_CTLR`.
+            CTLR: GicrCtlr = 0x0000, unordered;
+            /// `GICR_IIDR`.
+            IIDR: Iidr = 0x0004, unordered;
+            /// `GICR_TYPER` (64-bit).
+            TYPER: GicrTyper = 0x0008, unordered;
+            /// `GICR_STATUSR`.
+            STATUSR: u32 = 0x0010, unordered;
+            /// `GICR_WAKER`.
+            WAKER: GicrWaker = 0x0014, unordered;
+            /// `GICR_PIDR2`.
+            PIDR2: u32 = 0xffe8, unordered;
+            /// `GICR_IGROUPR0` and the two EPPI banks.
+            IGROUPR0: u32 = SGI_BASE + bank::IGROUPR, array(3, 4), unordered;
+            /// `GICR_ISENABLER0`.
+            ISENABLER0: u32 = SGI_BASE + bank::ISENABLER, array(3, 4), unordered;
+            /// `GICR_ICENABLER0`.
+            ICENABLER0: u32 = SGI_BASE + bank::ICENABLER, array(3, 4), unordered;
+            /// `GICR_ISPENDR0`.
+            ISPENDR0: u32 = SGI_BASE + bank::ISPENDR, array(3, 4), unordered;
+            /// `GICR_ICPENDR0`.
+            ICPENDR0: u32 = SGI_BASE + bank::ICPENDR, array(3, 4), unordered;
+            /// `GICR_ISACTIVER0`.
+            ISACTIVER0: u32 = SGI_BASE + bank::ISACTIVER, array(3, 4), unordered;
+            /// `GICR_ICACTIVER0`.
+            ICACTIVER0: u32 = SGI_BASE + bank::ICACTIVER, array(3, 4), unordered;
+            /// `GICR_IPRIORITYR<n>`.
+            IPRIORITYR0: u32 = SGI_BASE + bank::IPRIORITYR, array(24, 4), unordered;
+            /// `GICR_ICFGR0`, `GICR_ICFGR1` and the EPPI banks.
+            ICFGR0: u32 = SGI_BASE + bank::ICFGR, array(6, 4), unordered;
+            /// `GICR_IGRPMODR0`.
+            IGRPMODR0: u32 = SGI_BASE + bank::IGRPMODR, array(3, 4), unordered;
+            /// `GICR_NSACR`.
+            NSACR: u32 = SGI_BASE + bank::NSACR, unordered;
+        }
+    }
     /// `SGI_base`: the frame holding `GICR_IGROUPR0` .. `GICR_ICFGR1`
     /// (`gic_data_rdist_sgi_base`: `rd_base + SZ_64K`).
     pub const SGI_BASE: usize = 0x1_0000;
@@ -352,30 +428,35 @@ bitfield! {
 
 /// The GICv2 CPU interface (`GIC_CPU_*`), 8 KiB.
 pub mod gicc {
-    use super::{GiccCtlr, Iidr, Reg};
+    use super::{GiccCtlr, Iidr};
 
-    /// `GIC_CPU_CTRL`.
-    pub const CTRL: Reg<GiccCtlr> = Reg::new(0x00);
-    /// `GIC_CPU_PRIMASK`.
-    pub const PRIMASK: Reg<u32> = Reg::new(0x04);
-    /// `GIC_CPU_BINPOINT`.
-    pub const BINPOINT: Reg<u32> = Reg::new(0x08);
-    /// `GIC_CPU_INTACK`: bits 9:0 the INTID, 12:10 the SGI source CPU.
-    pub const INTACK: Reg<u32> = Reg::new(0x0c);
-    /// `GIC_CPU_EOI`.
-    pub const EOI: Reg<u32> = Reg::new(0x10);
-    /// `GIC_CPU_RUNNINGPRI`.
-    pub const RUNNINGPRI: Reg<u32> = Reg::new(0x14);
-    /// `GIC_CPU_HIGHPRI`.
-    pub const HIGHPRI: Reg<u32> = Reg::new(0x18);
-    /// `GIC_CPU_ALIAS_BINPOINT`.
-    pub const ALIAS_BINPOINT: Reg<u32> = Reg::new(0x1c);
-    /// `GIC_CPU_ACTIVEPRIO`: four words (`GICC_APRn`).
-    pub const ACTIVEPRIO: usize = 0xd0;
-    /// `GIC_CPU_IDENT` (`GICC_IIDR`).
-    pub const IDENT: Reg<Iidr> = Reg::new(0xfc);
-    /// `GIC_CPU_DEACTIVATE` (`GICC_DIR`), in the second 4 KiB page.
-    pub const DEACTIVATE: Reg<u32> = Reg::new(0x1000);
+    hw::regs! {
+        /// The GICv2 CPU interface (IHI 0048 4.4). Every row is `unordered`.
+        pub map GICC {
+            /// `GIC_CPU_CTRL`.
+            CTRL: GiccCtlr = 0x00, unordered;
+            /// `GIC_CPU_PRIMASK`.
+            PRIMASK: u32 = 0x04, unordered;
+            /// `GIC_CPU_BINPOINT`.
+            BINPOINT: u32 = 0x08, unordered;
+            /// `GIC_CPU_INTACK`: bits 9:0 the INTID, 12:10 the SGI source CPU.
+            INTACK: u32 = 0x0c, unordered;
+            /// `GIC_CPU_EOI`.
+            EOI: u32 = 0x10, unordered;
+            /// `GIC_CPU_RUNNINGPRI`.
+            RUNNINGPRI: u32 = 0x14, unordered;
+            /// `GIC_CPU_HIGHPRI`.
+            HIGHPRI: u32 = 0x18, unordered;
+            /// `GIC_CPU_ALIAS_BINPOINT`.
+            ALIAS_BINPOINT: u32 = 0x1c, unordered;
+            /// `GIC_CPU_ACTIVEPRIO`: four words (`GICC_APRn`).
+            ACTIVEPRIO: u32 = 0xd0, array(4, 4), unordered;
+            /// `GIC_CPU_IDENT` (`GICC_IIDR`).
+            IDENT: Iidr = 0xfc, unordered;
+            /// `GIC_CPU_DEACTIVATE` (`GICC_DIR`), in the second 4 KiB page.
+            DEACTIVATE: u32 = 0x1000, unordered;
+        }
+    }
     /// `GICC_IAR_INT_ID_MASK`.
     pub const IAR_INT_ID_MASK: u32 = 0x3ff;
     /// `GICC_INT_SPURIOUS`.
@@ -386,22 +467,49 @@ pub mod gicc {
 
 /// The GICv2 distributor's own registers (`GIC_DIST_*`).
 pub mod gicv2 {
-    use super::{GicdCtlr, GicdTyper, Iidr, Reg};
+    use super::{GicdCtlr, GicdTyper, Iidr, bank};
 
-    /// `GIC_DIST_CTRL`.
-    pub const CTRL: Reg<GicdCtlr> = Reg::new(0x000);
-    /// `GIC_DIST_CTR` (`GICD_TYPER`).
-    pub const CTR: Reg<GicdTyper> = Reg::new(0x004);
-    /// `GIC_DIST_IIDR`.
-    pub const IIDR: Reg<Iidr> = Reg::new(0x008);
-    /// `GIC_DIST_SOFTINT` (`GICD_SGIR`).
-    pub const SOFTINT: Reg<u32> = Reg::new(0xf00);
-    /// `GIC_DIST_SGI_PENDING_CLEAR`.
-    pub const SGI_PENDING_CLEAR: usize = 0xf10;
-    /// `GIC_DIST_SGI_PENDING_SET`.
-    pub const SGI_PENDING_SET: usize = 0xf20;
-    /// `ICPIDR2`: the architecture revision in bits 7:4.
-    pub const PIDR2: Reg<u32> = Reg::new(0xfe8);
+    hw::regs! {
+        /// The GICv2 distributor (IHI 0048 4.3). `SOFTINT` publishes the
+        /// sender's memory to the target CPU (Linux `dmb(ishst)` before
+        /// it), so it alone is ordered.
+        pub map GICV2_DIST {
+            /// `GIC_DIST_CTRL`.
+            CTRL: GicdCtlr = 0x000, unordered;
+            /// `GIC_DIST_CTR` (`GICD_TYPER`).
+            CTR: GicdTyper = 0x004, unordered;
+            /// `GIC_DIST_IIDR`.
+            IIDR: Iidr = 0x008, unordered;
+            /// `GIC_DIST_IGROUP`.
+            IGROUPR: u32 = bank::IGROUPR, array(32, 4), unordered;
+            /// `GIC_DIST_ENABLE_SET`.
+            ISENABLER: u32 = bank::ISENABLER, array(32, 4), unordered;
+            /// `GIC_DIST_ENABLE_CLEAR`.
+            ICENABLER: u32 = bank::ICENABLER, array(32, 4), unordered;
+            /// `GIC_DIST_PENDING_SET`.
+            ISPENDR: u32 = bank::ISPENDR, array(32, 4), unordered;
+            /// `GIC_DIST_PENDING_CLEAR`.
+            ICPENDR: u32 = bank::ICPENDR, array(32, 4), unordered;
+            /// `GIC_DIST_ACTIVE_SET`.
+            ISACTIVER: u32 = bank::ISACTIVER, array(32, 4), unordered;
+            /// `GIC_DIST_ACTIVE_CLEAR`.
+            ICACTIVER: u32 = bank::ICACTIVER, array(32, 4), unordered;
+            /// `GIC_DIST_PRI`.
+            IPRIORITYR: u32 = bank::IPRIORITYR, array(255, 4), unordered;
+            /// `GIC_DIST_TARGET`.
+            ITARGETSR: u32 = bank::ITARGETSR, array(255, 4), unordered;
+            /// `GIC_DIST_CONFIG`.
+            ICFGR: u32 = bank::ICFGR, array(64, 4), unordered;
+            /// `GIC_DIST_SOFTINT` (`GICD_SGIR`).
+            SOFTINT: u32 = 0xf00;
+            /// `GIC_DIST_SGI_PENDING_CLEAR`.
+            SGI_PENDING_CLEAR: u32 = 0xf10, array(4, 4), unordered;
+            /// `GIC_DIST_SGI_PENDING_SET`.
+            SGI_PENDING_SET: u32 = 0xf20, array(4, 4), unordered;
+            /// `ICPIDR2`: the architecture revision in bits 7:4.
+            PIDR2: u32 = 0xfe8, unordered;
+        }
+    }
     /// `GICD_INT_DEF_PRI`: the priority GICv2 Linux programs everywhere.
     pub const INT_DEF_PRI: u8 = 0xa0;
 }
@@ -450,7 +558,18 @@ mod tests {
         assert_eq!(GiccCtlr::EOIMODE_NS.mask(), 1 << 9);
         assert_eq!(Irouter::IRM.mask(), 1 << 31);
         assert_eq!(gicd::PIDR2.offset, 0xffe8);
-        assert_eq!(gicd::IROUTER, 0x6000);
+        assert_eq!(gicd::IROUTER.offset, 0x6000);
+        assert_eq!(gicd::IROUTER.at(32, 8).offset, 0x6100);
+        let hit = hw::regmap::lookup(gicd::GICD, 0x6000 + 70 * 8).unwrap();
+        assert_eq!((hit.reg.name, hit.index), ("IROUTER", 70));
+        let hit = hw::regmap::lookup(gicr::GICR, gicr::SGI_BASE + 0x104).unwrap();
+        assert_eq!((hit.reg.name, hit.index), ("ISENABLER0", 1));
+        assert!(
+            hw::regmap::lookup(gicv2::GICV2_DIST, 0xf00)
+                .unwrap()
+                .reg
+                .ordered
+        );
         assert_eq!(espi::IROUTER, 0x8000);
         assert_eq!(gicr::WAKER.offset, 0x14);
         assert_eq!(gicc::DEACTIVATE.offset, 0x1000);

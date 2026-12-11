@@ -21,15 +21,16 @@
 //! address, `ufshcd_mcq_get_tag()`), 16 bytes of response UPIU, and one
 //! `CQHP` write at the end (`ufshcd_mcq_poll_cqe_lock()`).
 
+use hw::tags::TagSet;
 use hw::{
-    BusAddr, ConstShift, DescRing, DmaBuffer, DmaBytes, Fence, Hal, Mmio, Reg, Segment,
-    wait::wait_for,
+    Barrier, BusAddr, ConstShift, DescRing, Diag, DmaBuffer, DmaBytes, Fence, Mmio, Reg, Segment,
+    Sleep, wait,
 };
 
 use crate::ctrl::Timeouts;
 use crate::error::{Error, Invalid, IssueError, Wait};
 use crate::list::{check_reach, read_sense};
-use crate::queue::{Completion, Queue, Tag, TagSet};
+use crate::queue::{Completion, DevCmdSlot, Queue, Tag, Tags};
 use crate::quirks::Quirks;
 use crate::regs::{mcq_cfg, mcq_opr};
 use crate::ucd::UcdPool;
@@ -130,43 +131,45 @@ pub const fn cqe_index(
 }
 
 /// One MCQ hardware queue: SQ + CQ + command descriptors + tag state.
-pub struct HwQueue<H: Hal> {
+pub struct HwQueue<M, D> {
     cfg: McqConfig,
-    mmio: H::Mmio,
-    sq: DescRing<H::Dma, ConstShift<5>>,
-    cq: H::Dma,
+    mmio: M,
+    sq: DescRing<D, ConstShift<5>>,
+    cq: D,
     cq_head: u32,
-    ucds: UcdPool<H::Dma>,
-    reserved: u64,
+    ucds: UcdPool<D>,
+    /// Data-path tags reserved, as indices from `base` (index 0, the
+    /// device-management tag, is not usable here).
+    tags: TagSet<u64>,
     issued: u64,
     /// Completions [`take`](Queue::take) read off the CQ while looking for
     /// another tag, kept for the data path.
     deferred: u64,
     deferred_ocs: [u8; 64],
+    /// The device-management request in flight: the descriptor address
+    /// its CQE names (before UFSHCI 4.1).
+    dev_ucd: Option<u64>,
+    /// Its completion, when the data path read it off the CQ first.
+    dev_done: Option<u8>,
     running: bool,
 }
 
-#[inline(always)]
-const fn mask_of(depth: u8) -> u64 {
-    if depth >= 64 {
-        u64::MAX
-    } else {
-        (1 << depth) - 1
-    }
+/// One CQE as this queue sees it.
+enum Popped {
+    /// A data-path tag (index) and its OCS.
+    Data(u32, u8),
+    /// The device-management request (its OCS is stashed in `dev_done`).
+    Dev,
+    /// An entry naming nothing outstanding.
+    Stray,
 }
 
-impl<H: Hal> HwQueue<H> {
+impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
     /// Assemble a queue over caller memory: `sq` and `cq` of
     /// [`McqConfig::sq_bytes`]/[`cq_bytes`](McqConfig::cq_bytes) (1 KiB
     /// aligned), `ucds` of [`McqConfig::ucd_bytes`] (128-byte aligned).
     /// Writes nothing.
-    pub fn new(
-        cfg: McqConfig,
-        mmio: H::Mmio,
-        sq: H::Dma,
-        cq: H::Dma,
-        ucds: H::Dma,
-    ) -> Result<Self, Error> {
+    pub fn new(cfg: McqConfig, mmio: M, sq: D, cq: D, ucds: D) -> Result<Self, Error> {
         if cfg.depth == 0 || cfg.depth > 64 {
             return Err(Invalid::Depth {
                 depth: u32::from(cfg.depth),
@@ -203,6 +206,7 @@ impl<H: Hal> HwQueue<H> {
             cfg.quirks.contains(Quirks::PRDT_BYTE_GRAN),
             cfg.s64,
         )?;
+        let all: TagSet<u64> = TagSet::with_count(u32::from(cfg.depth));
         Ok(Self {
             cfg,
             mmio,
@@ -210,10 +214,12 @@ impl<H: Hal> HwQueue<H> {
             cq,
             cq_head: 0,
             ucds,
-            reserved: 0,
+            tags: TagSet::with_usable(all.usable() & !1),
             issued: 0,
             deferred: 0,
             deferred_ocs: [0; 64],
+            dev_ucd: None,
+            dev_done: None,
             running: false,
         })
     }
@@ -251,19 +257,24 @@ impl<H: Hal> HwQueue<H> {
     /// The command descriptors.
     #[inline]
     #[must_use]
-    pub fn ucds(&self) -> &UcdPool<H::Dma> {
+    pub fn ucds(&self) -> &UcdPool<D> {
         &self.ucds
     }
     /// The register region.
     #[inline(always)]
-    pub fn mmio(&self) -> &H::Mmio {
+    pub fn mmio(&self) -> &M {
         &self.mmio
     }
     /// The CQ and command descriptor buffers, mutably: a benchmark's or
     /// test's stand-in for the controller posts CQEs and responses through
     /// these.
-    pub fn buffers_mut(&mut self) -> (&mut H::Dma, &mut UcdPool<H::Dma>) {
+    pub fn buffers_mut(&mut self) -> (&mut D, &mut UcdPool<D>) {
         (&mut self.cq, &mut self.ucds)
+    }
+    /// The SQ, CQ and command descriptor memory back (after the controller
+    /// was stopped).
+    pub fn into_buffers(self) -> (D, D, D) {
+        (self.sq.into_buffer(), self.cq, self.ucds.into_buffer())
     }
 
     #[inline(always)]
@@ -292,6 +303,8 @@ impl<H: Hal> HwQueue<H> {
         self.sq.reset();
         self.cq_head = 0;
         self.deferred = 0;
+        self.dev_ucd = None;
+        self.dev_done = None;
         let len = self.cfg.cq_bytes();
         self.cq.zero(0, len);
         self.cq.sync_for_device(0, len);
@@ -317,9 +330,9 @@ impl<H: Hal> HwQueue<H> {
 
     /// Issue a SCSI command (as [`TransferList::issue`](crate::list::TransferList::issue)).
     #[inline]
-    pub fn issue(
+    pub fn issue<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        b: &B,
         tag: Tag,
         lun: u8,
         cmd: &scsi::Command,
@@ -332,7 +345,7 @@ impl<H: Hal> HwQueue<H> {
             flags |= upiu::flags::CP;
         }
         let u = upiu::command(lun, tag.0, flags, cmd.data_len, cmd.cdb.as_bytes());
-        self.issue_upiu(hal, tag, &u, &[], dir, segments)
+        self.issue_upiu(b, tag, &u, &[], dir, segments)
     }
 
     #[inline(always)]
@@ -360,10 +373,9 @@ impl<H: Hal> HwQueue<H> {
         self.deferred != 0 || self.cq_tail().is_some_and(|t| t != self.cq_head)
     }
 
-    /// Read the CQE at the head and advance; `(index, ocs)` or `None` for
-    /// an entry naming no tag of this queue.
+    /// Read the CQE at the head and advance.
     #[inline(always)]
-    fn pop_cqe(&mut self) -> Option<(u32, u8)> {
+    fn pop_cqe(&mut self) -> Popped {
         let off = self.cq_head as usize * CQE_SIZE;
         self.cq.sync_for_cpu(off, CQE_SIZE);
         let cqe = CqEntry::read(&DmaBytes(&self.cq), off);
@@ -371,15 +383,35 @@ impl<H: Hal> HwQueue<H> {
         if self.cq_head == self.cfg.entries() {
             self.cq_head = 0;
         }
-        let i = cqe_index(
+        if let Some(ucd) = self.dev_ucd {
+            let dev = if self.cfg.tag_in_cqe {
+                cqe.task_tag == self.cfg.base
+            } else {
+                cqe.ucd_base() == ucd
+            };
+            if dev {
+                self.dev_ucd = None;
+                self.dev_done = Some(cqe.ocs());
+                return Popped::Dev;
+            }
+        }
+        match cqe_index(
             &cqe,
             self.cfg.tag_in_cqe,
             self.cfg.base,
             self.cfg.depth,
             self.ucds.addr(0).0,
             self.ucds.ucd_size(),
-        )?;
-        (self.issued & (1 << i) != 0).then_some((i, cqe.ocs()))
+        ) {
+            Some(i) if self.issued & (1 << i) != 0 => Popped::Data(i, cqe.ocs()),
+            _ => Popped::Stray,
+        }
+    }
+
+    #[inline(always)]
+    fn defer(&mut self, i: u32, ocs: u8) {
+        self.deferred |= 1 << i;
+        self.deferred_ocs[i as usize] = ocs;
     }
 
     #[inline(always)]
@@ -404,10 +436,10 @@ impl<H: Hal> HwQueue<H> {
     /// Drain completions: deferred ones first, then the CQ up to `CQTP`;
     /// `CQHP` is written once when the iterator is dropped.
     #[inline]
-    pub fn completions<'a>(&'a mut self, hal: &'a H) -> Completions<'a, H> {
+    pub fn completions<B: Barrier + ?Sized>(&mut self, b: &B) -> Completions<'_, M, D> {
         let tail = self.cq_tail().unwrap_or(self.cq_head);
         if tail != self.cq_head || self.deferred != 0 {
-            hal.fence(Fence::DmaRead);
+            b.fence(Fence::DmaRead);
         }
         let moved = tail != self.cq_head;
         Completions {
@@ -441,11 +473,33 @@ impl<H: Hal> HwQueue<H> {
     #[inline(always)]
     fn forget(&mut self, bit: u64) {
         self.issued &= !bit;
-        self.reserved &= !bit;
+        self.tags.release_mask(bit);
         self.deferred &= !bit;
     }
 
-    async fn sq_run_state(
+    /// Wait for `SQRTS` & `bits` to read `want` (`ufshcd_mcq_sq_stop()`,
+    /// `_start()`, `ufshcd_mcq_sq_cleanup()`).
+    async fn wait_sqrts<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        what: Wait,
+        bound: hw::Bound,
+        bits: u32,
+        want: bool,
+    ) -> Result<(), Error> {
+        let r = Self::reg(self.cfg.regs.sqd, mcq_opr::REG_SQRTS);
+        let m = &self.mmio;
+        wait::until(hal, what, bound, || {
+            let v = m.read(r);
+            if v == u32::MAX {
+                return Some(Err(Error::Gone));
+            }
+            ((v & bits != 0) == want).then_some(Ok(()))
+        })
+        .await?
+    }
+
+    async fn sq_run_state<H: Sleep + Diag + ?Sized>(
         &self,
         hal: &H,
         timeouts: &Timeouts,
@@ -454,61 +508,67 @@ impl<H: Hal> HwQueue<H> {
     ) -> Result<(), Error> {
         let sqd = self.cfg.regs.sqd;
         self.mmio.write(Self::reg(sqd, mcq_opr::REG_SQRTC), cmd);
+        let what = Wait::SqRunState { queue: self.cfg.id };
+        self.wait_sqrts(hal, what, timeouts.mcq, mcq_opr::SQ_STS, want_stopped)
+            .await
+    }
+
+    /// Put `utrd` in the SQ and ring the tail doorbell.
+    #[inline(always)]
+    fn push<B: Barrier + ?Sized>(
+        &mut self,
+        b: &B,
+        utrd: &[u8; UTRD_SIZE],
+    ) -> Result<(), IssueError> {
+        if self.sq.is_full() {
+            // At most `depth` requests are outstanding in a ring of
+            // `depth + 1`, so a full ring only means the head is stale.
+            let h = self
+                .mmio
+                .read(Self::reg(self.cfg.regs.sqd, mcq_opr::REG_SQHP))
+                / UTRD_SIZE as u32;
+            // A head out of range leaves the ring full; the push below fails.
+            let _ = self.sq.set_head(h);
+        }
+        if self.sq.push(utrd).is_none() {
+            return Err(IssueError::TagBusy);
+        }
+        // ufshcd_inc_sq_tail(): writel(sq_tail_slot * sizeof(utrd), mcq_sq_tail).
+        let tail = self.sq.tail().0 * UTRD_SIZE as u32;
         let m = &self.mmio;
-        wait_for(hal, timeouts.mcq, timeouts.mcq_poll, || {
-            let v = m.read(Self::reg(sqd, mcq_opr::REG_SQRTS));
-            if v == u32::MAX {
-                return Some(Err(Error::ControllerGone));
-            }
-            ((v & mcq_opr::SQ_STS != 0) == want_stopped).then_some(Ok(()))
-        })
-        .await
-        .unwrap_or_else(|t| {
-            Err(Error::Timeout {
-                waiting_for: Wait::SqRunState { queue: self.cfg.id },
-                timeout: t,
-            })
-        })
+        let r = Self::reg(self.cfg.regs.sqd, mcq_opr::REG_SQTP);
+        self.sq.ring_doorbell_with(b, || m.write(r, tail));
+        Ok(())
     }
 }
 
-impl<H: Hal> Queue<H> for HwQueue<H> {
+impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
     #[inline]
     fn tags(&self) -> core::ops::Range<u16> {
         u16::from(self.cfg.base)..u16::from(self.cfg.base) + u16::from(self.cfg.depth)
     }
 
     #[inline(always)]
-    fn reserve(&mut self) -> Option<Tag> {
-        let free = !self.reserved & mask_of(self.cfg.depth) & !1;
-        if free == 0 {
-            return None;
-        }
-        let i = free.trailing_zeros();
-        self.reserved |= 1 << i;
-        Some(Tag(self.cfg.base + i as u8))
+    fn dev_tag(&self) -> Tag {
+        Tag(self.cfg.base)
     }
 
-    #[inline]
-    fn reserve_devman(&mut self) -> Option<Tag> {
-        if self.reserved & 1 != 0 {
-            return None;
-        }
-        self.reserved |= 1;
-        Some(Tag(self.cfg.base))
+    #[inline(always)]
+    fn reserve(&mut self) -> Option<Tag> {
+        self.tags.reserve().map(|i| Tag(self.cfg.base + i))
     }
 
     #[inline(always)]
     fn release(&mut self, tag: Tag) {
-        if let Some(i) = self.index(tag) {
+        if let Some(i) = self.index(tag).filter(|&i| i != 0) {
             self.forget(1 << i);
         }
     }
 
     #[inline]
-    fn issue_upiu(
+    fn issue_upiu<B: Barrier + ?Sized>(
         &mut self,
-        hal: &H,
+        b: &B,
         tag: Tag,
         upiu: &RequestUpiu,
         data: &[u8],
@@ -517,7 +577,7 @@ impl<H: Hal> Queue<H> for HwQueue<H> {
     ) -> Result<(), IssueError> {
         let i = self.index(tag).ok_or(IssueError::TagOutOfRange)?;
         let bit = 1u64 << i;
-        if self.reserved & bit == 0 {
+        if !self.tags.is_reserved(i as u8) {
             return Err(IssueError::NotReserved);
         }
         if self.issued & bit != 0 {
@@ -528,28 +588,12 @@ impl<H: Hal> Queue<H> for HwQueue<H> {
         }
         let prdt = self.ucds.prepare(i, upiu, data, segments)?;
         let utrd = self.ucds.utrd(i, dir, self.cfg.interrupt, prdt);
-        if self.sq.is_full() {
-            // At most `depth` requests are outstanding in a ring of
-            // `depth + 1`, so a full ring only means the head is stale.
-            let h = self
-                .mmio
-                .read(Self::reg(self.cfg.regs.sqd, mcq_opr::REG_SQHP))
-                / UTRD_SIZE as u32;
-            let _ = self.sq.set_head(h);
-        }
-        let Some(_) = self.sq.push(&utrd) else {
-            return Err(IssueError::TagBusy);
-        };
+        self.push(b, &utrd)?;
         self.issued |= bit;
-        // ufshcd_inc_sq_tail(): writel(sq_tail_slot * sizeof(utrd), mcq_sq_tail).
-        let tail = self.sq.tail().0 * UTRD_SIZE as u32;
-        let m = &self.mmio;
-        let r = Self::reg(self.cfg.regs.sqd, mcq_opr::REG_SQTP);
-        self.sq.ring_doorbell_with(hal, || m.write(r, tail));
         Ok(())
     }
 
-    fn take(&mut self, hal: &H, tag: Tag) -> Option<Completion> {
+    fn take<B: Barrier + ?Sized>(&mut self, b: &B, tag: Tag) -> Option<Completion> {
         let i = self.index(tag)?;
         let bit = 1u64 << i;
         if self.deferred & bit != 0 {
@@ -561,28 +605,20 @@ impl<H: Hal> Queue<H> for HwQueue<H> {
         if tail == self.cq_head {
             return None;
         }
-        hal.fence(Fence::DmaRead);
+        b.fence(Fence::DmaRead);
         let mut found = None;
         while self.cq_head != tail {
-            if let Some((j, ocs)) = self.pop_cqe() {
+            if let Popped::Data(j, ocs) = self.pop_cqe() {
                 if j == i {
                     found = Some(self.completion(i, ocs));
                     self.forget(bit);
                     break;
                 }
-                self.deferred |= 1 << j;
-                self.deferred_ocs[j as usize] = ocs;
+                self.defer(j, ocs);
             }
         }
         self.ring_cq_head();
         found
-    }
-
-    #[inline]
-    fn read_response(&self, tag: Tag, off: usize, dst: &mut [u8]) {
-        if let Some(i) = self.index(tag) {
-            self.ucds.read_response(i, off, dst);
-        }
     }
 
     #[inline]
@@ -591,8 +627,8 @@ impl<H: Hal> Queue<H> for HwQueue<H> {
     }
 
     #[inline]
-    fn outstanding(&self) -> TagSet {
-        TagSet {
+    fn outstanding(&self) -> Tags {
+        Tags {
             base: self.cfg.base,
             mask: self.issued,
         }
@@ -602,64 +638,110 @@ impl<H: Hal> Queue<H> for HwQueue<H> {
     /// (`lun << 8 | tag`) to `SQCTI`, set `SQ_ICU`, wait for `SQRTS.CUS`,
     /// start the SQ again. The tag stays outstanding until the cleanup's
     /// completion entry is consumed or the tag is released.
-    async fn clear(&mut self, hal: &H, timeouts: &Timeouts, tag: Tag) -> Result<(), Error> {
+    async fn clear<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        timeouts: &Timeouts,
+        tag: Tag,
+    ) -> Result<(), Error> {
         if self.index(tag).is_none() {
             return Ok(());
         }
+        let what = Wait::SqCleanup { queue: self.cfg.id };
         if self.cfg.quirks.contains(Quirks::MCQ_BROKEN_RTC) {
             return Err(Error::Timeout {
-                waiting_for: Wait::SqCleanup { queue: self.cfg.id },
+                waiting_for: what,
                 timeout: hw::Timeout::new(core::time::Duration::ZERO),
             });
         }
         self.sq_run_state(hal, timeouts, mcq_opr::SQ_STOP, true)
             .await?;
         let sqd = self.cfg.regs.sqd;
-        let nexus = (u32::from(self.lun(tag)) << 8) | u32::from(tag.0);
+        let lun = if tag == self.dev_tag() {
+            0
+        } else {
+            self.lun(tag)
+        };
+        let nexus = (u32::from(lun) << 8) | u32::from(tag.0);
         self.mmio.write(Self::reg(sqd, mcq_opr::REG_SQCTI), nexus);
         let rtc = self.mmio.read(Self::reg(sqd, mcq_opr::REG_SQRTC));
         self.mmio
             .write(Self::reg(sqd, mcq_opr::REG_SQRTC), rtc | mcq_opr::SQ_ICU);
-        let m = &self.mmio;
-        let r = wait_for(hal, timeouts.mcq, timeouts.mcq_poll, || {
-            let v = m.read(Self::reg(sqd, mcq_opr::REG_SQRTS));
-            if v == u32::MAX {
-                return Some(Err(Error::ControllerGone));
-            }
-            (v & mcq_opr::SQ_CUS != 0).then_some(Ok(()))
-        })
-        .await
-        .unwrap_or_else(|t| {
-            Err(Error::Timeout {
-                waiting_for: Wait::SqCleanup { queue: self.cfg.id },
-                timeout: t,
-            })
-        });
+        let r = self
+            .wait_sqrts(hal, what, timeouts.mcq, mcq_opr::SQ_CUS, true)
+            .await;
         let s = self
             .sq_run_state(hal, timeouts, mcq_opr::SQ_START, false)
             .await;
+        if tag == self.dev_tag() {
+            self.dev_ucd = None;
+            self.dev_done = None;
+        }
         r.and(s)
     }
 
     #[inline]
-    fn abort_all(&mut self) -> TagSet {
+    fn abort_all(&mut self) -> Tags {
         let m = self.issued | self.deferred;
         self.forget(m);
-        TagSet {
+        self.dev_ucd = None;
+        self.dev_done = None;
+        Tags {
             base: self.cfg.base,
             mask: m,
         }
     }
+
+    fn submit_dev<B: Barrier + ?Sized, D2: DmaBuffer>(
+        &mut self,
+        b: &B,
+        slot: &mut DevCmdSlot<D2>,
+        upiu: &RequestUpiu,
+        data: &[u8],
+    ) -> Result<Tag, IssueError> {
+        if self.dev_ucd.is_some() || self.dev_done.is_some() {
+            return Err(IssueError::TagBusy);
+        }
+        if !self.running {
+            return Err(IssueError::NotRunning);
+        }
+        let tag = self.dev_tag();
+        let utrd = slot.prepare(tag, upiu, data, self.cfg.interrupt)?;
+        self.push(b, &utrd)?;
+        self.dev_ucd = Some(slot.addr().0);
+        Ok(tag)
+    }
+
+    fn take_dev<B: Barrier + ?Sized, D2: DmaBuffer>(
+        &mut self,
+        b: &B,
+        slot: &mut DevCmdSlot<D2>,
+    ) -> Option<Completion> {
+        if self.dev_done.is_none() && self.dev_ucd.is_some() {
+            let tail = self.cq_tail()?;
+            if tail != self.cq_head {
+                b.fence(Fence::DmaRead);
+                while self.cq_head != tail && self.dev_done.is_none() {
+                    if let Popped::Data(j, ocs) = self.pop_cqe() {
+                        self.defer(j, ocs);
+                    }
+                }
+                self.ring_cq_head();
+            }
+        }
+        let ocs = self.dev_done.take()?;
+        slot.finish(ocs)
+    }
 }
 
 /// Iterator over a hardware queue's completions; see [`HwQueue::completions`].
-pub struct Completions<'a, H: Hal> {
-    q: &'a mut HwQueue<H>,
+pub struct Completions<'a, M: Mmio, D: DmaBuffer> {
+    q: &'a mut HwQueue<M, D>,
     tail: u32,
     moved: bool,
 }
 
-impl<H: Hal> Iterator for Completions<'_, H> {
+impl<M: Mmio, D: DmaBuffer> Iterator for Completions<'_, M, D> {
     type Item = Completion;
     #[inline]
     fn next(&mut self) -> Option<Completion> {
@@ -671,7 +753,7 @@ impl<H: Hal> Iterator for Completions<'_, H> {
             return Some(c);
         }
         while q.cq_head != self.tail {
-            if let Some((i, ocs)) = q.pop_cqe() {
+            if let Popped::Data(i, ocs) = q.pop_cqe() {
                 let c = q.completion(i, ocs);
                 q.forget(1 << i);
                 return Some(c);
@@ -681,15 +763,14 @@ impl<H: Hal> Iterator for Completions<'_, H> {
     }
 }
 
-impl<H: Hal> Drop for Completions<'_, H> {
+impl<M: Mmio, D: DmaBuffer> Drop for Completions<'_, M, D> {
     fn drop(&mut self) {
         if self.moved {
             // Entries not yet yielded still advance the head: drain them
             // into the deferred set so the doorbell covers them.
             while self.q.cq_head != self.tail {
-                if let Some((i, ocs)) = self.q.pop_cqe() {
-                    self.q.deferred |= 1 << i;
-                    self.q.deferred_ocs[i as usize] = ocs;
+                if let Popped::Data(i, ocs) = self.q.pop_cqe() {
+                    self.q.defer(i, ocs);
                 }
             }
             self.q.ring_cq_head();

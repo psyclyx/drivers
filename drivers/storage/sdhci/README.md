@@ -4,7 +4,8 @@ A pure, verified, `no_std` SD Host Controller (SDHCI) driver with the SD
 memory card and eMMC card protocol: the hardware knowledge of Linux's
 `sdhci` host driver and the MMC core, without the kernel. `#![no_std]`,
 `#![forbid(unsafe_code)]`, no dependencies beyond `pure-hw`, no allocation,
-no locks; one `Controller<H: Hal>` per slot.
+no locks; one `Controller<M: Mmio, D: DmaBuffer>` per slot and an
+`IrqHandle<M>` for its interrupt context.
 
 ## Scope
 
@@ -29,7 +30,8 @@ no locks; one `Controller<H: Hal>` per slot.
   (CMD17/18/24/25, CMD23 or CMD12), the post-write busy wait, cache flush,
   power off.
 * **Quirks**: `sdhci-pci-core.c`'s id table, subdevice and class rows and
-  probe-time adjustments as data (`board_for`, `board_for_identity`), every
+  probe-time adjustments as data (`board_for` on a `hw::pci::PciKey`,
+  `board_for_id`), every
   `SDHCI_QUIRK*`/`SDHCI_QUIRK2*` bit Linux defines.
 
 ### Linux files covered
@@ -37,7 +39,7 @@ no locks; one `Controller<H: Hal>` per slot.
 | Linux | Here |
 |-------|------|
 | `drivers/mmc/host/sdhci.c`, `sdhci.h` | `regs`, `ctrl`, `io`, `clock`, `wire::adma`, `wire::cmd` |
-| `drivers/mmc/host/sdhci-pci-core.c`, `sdhci-pci.h` (+ `sdhci-pci-gli.c`, `-o2micro.c`, `-arasan.c`, `-dwc-mshc.c` rows) | `quirks`, `Config::for_pci*`, `Config::slot_info` |
+| `drivers/mmc/host/sdhci-pci-core.c`, `sdhci-pci.h` (+ `sdhci-pci-gli.c`, `-o2micro.c`, `-arasan.c`, `-dwc-mshc.c` rows) | `quirks`, `Config::for_pci`, `Config::slot_info` |
 | `drivers/mmc/core/core.c` (`mmc_power_up/off`, `mmc_set_*`, `mmc_select_voltage`, `mmc_set_data_timeout`, `mmc_init_erase`) | `card::ops`, `card::Card::init_erase`, `clock::data_timeout` |
 | `drivers/mmc/core/sd.c`, `sd_ops.c` | `card::sd`, `wire::{cid,csd,scr,ocr}` |
 | `drivers/mmc/core/mmc.c`, `mmc_ops.c` | `card::mmc`, `wire::ext_csd` |
@@ -48,10 +50,10 @@ no locks; one `Controller<H: Hal>` per slot.
 
 | Module | Contents |
 |--------|----------|
-| `regs` | register map, `bitfield!` types, PCI config bits |
+| `regs` | the `hw::regs!` map `SDHCI` (names for tracing, `unordered` interrupt registers), `bitfield!` types, PCI config bits |
 | `wire` | commands/responses, ADMA2 descriptors, CID/CSD/SCR/SD Status/CMD6 status/EXT_CSD, OCR; usable alone |
-| `ctrl` | `Controller::new`, reset/init, clock, power, `set_ios`, voltage switch, tuning, card detection |
-| `io` | sync `issue` / `poll`, async `request` with recovery |
+| `ctrl` | `Config` (`Timeouts`, `Retries`), `Controller::new`, `State` (`hw::staged!`), reset/init, clock, power, `set_ios`, voltage switch, tuning, card detection |
+| `io` | sync `issue`; the interrupt split `IrqHandle::take_irq` (read + ack, interrupt context) / `Controller::on_irq` (apply); `poll` = both; async `request` with recovery |
 | `clock` | pure clock, timeout and deadline arithmetic |
 | `card` | `ops` (command helpers, polls, power), `sd`, `mmc`, `io` (block request shape, busy wait) |
 | `quirks` | board table, quirk flag sets, host capability flags |
@@ -60,7 +62,12 @@ The caller owns: the `Controller` (register handle, `HostInfo`, `Ios`, the
 ADMA table it lent, the one request in flight), each `card::Card` (plain
 `Copy` data), a 512-byte scratch `DmaBuffer` lent to the register reads,
 and all payload memory as `Segment`s. The SD bus is serial, so the slot is
-one `&mut` value; the caller picks the lock or the owning task.
+one `&mut` value; the caller picks the lock or the owning task. The
+interrupt context holds only an `IrqHandle` (a clone of the register
+handle): `take_irq` acknowledges `INT_STATUS` with or without a request in
+flight (so a card-detect interrupt never stays asserted), takes no `hal`
+and cannot log; the slot's owner applies the returned `Irq` with
+`on_irq`. `into_buffer` hands the ADMA table back at teardown.
 
 ## Verification
 
@@ -78,26 +85,27 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `wire::ocr` | T3 | proptest; Kani `select_voltage`, `vdd_mapping` |
 | `clock` | T3 | unit tests, proptest; Kani `calc_clk_v2_never_overclocks`, `calc_clk_v3_never_overclocks` (card clocks >= 10 MHz), `calc_timeout_covers_target`, `data_timeout_bounds` |
 | `card::io::rw_shape`, `card::ops` pure parts | T3 | proptest vs a model; Kani `rw_shape_properties` |
-| `quirks` | T1 | table lookups, class and subdevice rows, revision fixups (unit tests) |
-| `ctrl`, `io`, `card` | T2 | 40 scenario tests against `pure-sdhci-model` (below); Miri clean on the 37 unit and 15 bring-up tests (the fault and I/O suites exceed a 15-minute Miri budget; no UB seen in the part that ran) |
+| `quirks` | T1 | table lookups, class and subdevice rows, revision fixups, the vendor-interface abort (unit tests) |
+| `regs` (`hw::regs!` map) | T1 | unit test: names, the `RESPONSE` array, `unordered` interrupt registers |
+| `ctrl`, `io`, `card` | T2 | 45 scenario tests against `pure-sdhci-model` (below); Miri clean on the 37 unit and 15 bring-up tests (the fault and I/O suites exceed a 15-minute Miri budget; no UB seen in the part that ran) |
 | whole stack | T2+ | `sdhci_wasm_demo` under wasmtime; QEMU `sdhci-pci` + `sd-card` on bare-metal x86_64 (`boot-qemu-x86`, `sdhci_sd_roundtrip`) |
 
-Scenario tests (`tests/`): `bringup` 15 (attach writes nothing, RESET_ALL
+Scenario tests (`tests/`): `bringup` 17 (the JMicron revision-0 ADMA check resolved at attach, control futures `Send` with their sizes, attach writes nothing, RESET_ALL
 before interrupt enables, SDHC HS 4-bit with the identification clock at
 <= 400 kHz, v1.x SDSC byte addressed at default speed, QEMU's v2 caps, v4
 mode with 64-bit v4 ADMA, eMMC HS 8-bit with cache/HPI/power-off
 notification, 8-bit fallback to 4 when the slot wires 4 lines, boot
 partition switched back to user, byte-addressed eMMC, SD attach failing on
-eMMC then MMC attach, write protect, power cycle and re-attach); `io` 10
+eMMC then MMC attach, write protect, power cycle and re-attach); `io` 13
 (Auto CMD23 round trips, ADMA scatter order, SDMA boundary restarts, CMD12
 for a v1 card, eMMC round trip, the sync `issue`/`poll` path by hand, the
 interrupt line, rejection before the bus, `card_busy_detect` polling,
-stuck programming); `faults` 15 (CMD CRC retried, persistent CMD timeout,
+stuck programming, the interrupt handle acknowledging a card-detect interrupt with no request in flight, driving a request beside the controller, and reporting a vanished controller); `faults` 15 (CMD CRC retried, persistent CMD timeout,
 data CRC with CMD+DAT reset and recovery, the owed CMD12 after a data
 timeout, ADMA error status, lost interrupt → software timeout → recovery,
 hung reset, unstable clock, no card, removal mid-request with the card
 event, vanished controller before and after attach, CMD6 switch error,
-eMMC without HS, op-cond never ready); `prop` 13. Unit tests: 37.
+eMMC without HS, op-cond never ready); `prop` 13. Unit tests: 38. Model: 2.
 
 * Kani: `scripts/kani.sh -p pure-sdhci` → 17 harnesses, 17 verified, 0 failures.
 * T4 (register-trace equivalence with Linux) is not claimed; the scenario
@@ -132,11 +140,12 @@ error, lost interrupt), hung reset, unstable clock, card removal/insertion,
 ## Integrating
 
 See the crate docs' "Wiring it into a kernel" for the sequence. In short:
-`Config::for_pci_config(&pci)`, enable bus mastering, `Controller::new(regs,
-Some(adma_table), cfg)`, `add_host`, then `card::sd::attach` (falling back
+`Config::for_pci(PciKey::read_from(&pci))`, enable bus mastering,
+`Controller::new(regs, Some(adma_table), cfg)`, `add_host`, then `card::sd::attach` (falling back
 to `card::mmc::attach`) with a 512-byte scratch buffer. The data path is
 `card::io::rw_request` + `Controller::issue` from the submitter and
-`Controller::poll` from the interrupt handler (or poll loop), with
+`IrqHandle::take_irq` in the interrupt handler and `Controller::on_irq`
+in the slot's owner (or `Controller::poll` from a poll loop), with
 `card::io::busy_detect` after writes; `card::io::read`/`write` do all of it
 on the control path. `harness/scenarios/src/sdhci.rs` is a
 complete polled integration.
@@ -164,3 +173,34 @@ complete polled integration.
 * T4 not claimed; QEMU coverage is an SDSC card on a v2.00 controller
   (QEMU's `sdhci-pci` default); the v3/v4, SDHC and eMMC paths are covered
   by the model only. `boot-qemu` (aarch64) has no SDHCI scenario.
+
+## Shape (cohesion pass 4)
+
+* `Controller<M: Mmio, D: DmaBuffer>`; every method asks only for what it
+  uses: `issue`/`on_irq`/`poll` take `Clock + Barrier`, the waits
+  `Sleep + Diag`, anything that runs a request `Sleep + Barrier + Diag`.
+* `IrqHandle<M>` (`Controller::irq_handle`, `M: Clone`) with `take_irq`
+  for interrupt context; `Controller::on_irq` applies the `Irq`. Card
+  detect is `Irq::card_changed`; over-current, re-tune and unexpected bits
+  are `Irq` methods, not log lines.
+* Errors are `hw::Error` over an `hw::errors!` vocabulary: what the
+  controller or card reported is `Error::Device(Fault::..)`
+  (`NoCard`, `Command`, `Data`, `CardStatus`, ...); a departed controller
+  is `Error::Gone`.
+* `Timeouts` fields are `hw::Bound`s (limit + poll) or fixed `Duration`s;
+  retry counts and loop bounds are `Config.retries: Retries`
+  (`MMC_CMD_RETRIES`, `MAX_TUNING_LOOP`, `sdhci_irq`'s 16 rounds).
+* `State` (`New`/`Up`/`Removed`/`Gone`) is `hw::staged!`; transitions are
+  `hw::lifecycle` events. Waits are `hw::wait::{until, bit}` with `Wait`
+  labels; results Linux ignores go through `hw::ignore`.
+* Quirks are never changed after attach: the JMicron revision-0 ADMA check
+  (`jmicron_probe_slot`, which needs the vendor version register) is
+  resolved in `Controller::new` into `HostInfo::use_adma` from
+  `Config.pci.revision`.
+* `Config::for_pci(PciKey) -> Option<Config>`: `None` both when no row
+  binds and for a vendor-specific programming interface (Linux returns
+  `-ENODEV` for both).
+* Control-future sizes (`size_of_val`, x86_64 debug, from
+  `tests/bringup.rs`): `add_host` 400 B, `card::sd::attach` 1712 B,
+  `card::mmc::attach` 2248 B, `card::io::write` 1656 B. They are `Send`
+  when `M: Sync` (a future holds `&M` across its sleeps) and `D: Send`.

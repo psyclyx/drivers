@@ -16,7 +16,7 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`regs`] | `include/uapi/linux/pci_regs.h`: offsets, bits, `bitfield!` types |
+//! | [`regs`] | `include/uapi/linux/pci_regs.h`: offsets, bits, `bitfield!` types; the headers as ECAM register maps ([`regs::ECAM`], [`regs::ECAM_BRIDGE`]) for tracing |
 //! | [`wire`] | pure codecs: BAR sizing reads, bridge windows, link/MPS arithmetic, MSI, PM rules, AER decode, ASPM latencies and L1.2 timing, hotplug state machine, DPC reasons, SR-IOV routing ids, PTM/ACS/ARI; usable alone |
 //! | [`bus`] | [`Bdf`], the bus-level [`ConfigSpace`] trait, [`Ecam`], the per-function [`FunctionConfig`] |
 //! | [`header`], [`caps`] | the common header, standard and extended capability walks, the PCIe capability with `pcie_capability_*()`'s rules |
@@ -27,14 +27,14 @@
 //! | [`device`], [`msi`], [`dpc`], [`sriov`] | per-function services: command register, FLR, PM, link, MPS, AER, ACS/ARI/PTM, MSI/MSI-X, DPC, SR-IOV |
 //! | [`aspm`] | one link's ASPM / L1SS configuration |
 //! | [`hotplug`] | a slot's registers ([`SlotPort`](hotplug::SlotPort)); the decisions are [`wire::hotplug::Slot`] |
-//! | [`quirks`] | `PCI_DEV_FLAGS_*` and friends as a `hw::flags!` set keyed on `PciId` |
-//! | [`error`] | the error types |
+//! | [`quirks`] | `PCI_DEV_FLAGS_*` and friends as a `hw::flags!` set: id and class tables keyed on [`PciKey`](hw::PciKey), resolved once per function |
+//! | [`error`] | the `hw::errors!` vocabulary: [`Wait`](error::Wait), [`Invalid`](error::Invalid), [`Unsupported`](error::Unsupported), [`Fault`](error::Fault) |
 //!
 //! ## Who owns what
 //!
 //! The caller implements [`ConfigSpace`] for its
 //! configuration mechanism (or wraps an ECAM window's [`Mmio`](hw::Mmio)
-//! in [`Ecam`]) and [`Hal`](hw::Hal) for time and logging.
+//! in [`Ecam`]) and, for the control path, [`Sleep`](hw::Sleep) + [`Diag`](hw::Diag) for time, waits and logging. Nothing here asks for `Barrier`: configuration space publishes no memory.
 //! It owns:
 //!
 //! * one [`Controller`] per host bridge: the
@@ -63,13 +63,30 @@
 //! are disjoint. A `SlotPort` is `&mut self` for every slot command, so a
 //! slot is driven from one context at a time.
 //!
+//! Three contexts, as in every driver here:
+//!
+//! | Context | Owns | Calls |
+//! |---------|------|-------|
+//! | control | the `Controller`, the `Topology`, each `SlotPort` and `Slot` | the `async fn`s |
+//! | irq | a [`SlotIrq`](hotplug::SlotIrq) per slot (from [`SlotPort::irq_handle`](hotplug::SlotPort::irq_handle)); a copy of the port's [`Device`] | [`SlotIrq::take_irq`](hotplug::SlotIrq::take_irq), [`Device::take_irq`](device::Device::take_irq) (AER + DPC): read and acknowledge, no `hal` |
+//! | data | none: a PCI core has no data path | |
+//!
+//! The interrupt context never touches `SLTSTA.CC`: command completion
+//! is polled by the slot's owner (and `CCIE` is never enabled), so a
+//! slot command in flight and a hotplug interrupt cannot race.
+//!
 //! ## Waiting
 //!
-//! Every wait is an `async fn` whose only suspension is `Hal::sleep`,
-//! bounded by a field of [`Timeouts`]
+//! Every wait is an `async fn` whose only suspension is `Sleep::sleep`,
+//! bounded by a [`Bound`](hw::Bound) or a delay in [`Timeouts`]
 //! ([`LINUX`](ctrl::Timeouts::LINUX) holds Linux's values: 60 s for RRS
 //! and reset readiness, 100 ms after FLR, 10 ms around D3hot, 1 s for a
-//! link or a slot command). Nothing here waits without a bound.
+//! link or a slot command). Register waits are `hw::wait::until` with a
+//! [`Wait`](error::Wait) label; the three Linux polls with doubling sleeps
+//! (RRS, reset readiness, pending transactions) use the same deadline
+//! rule with a doubling interval. Every wait reports `hw::Event::Waited`
+//! to an observing caller, so nothing here logs its own timeouts.
+//! Nothing waits without a bound.
 //!
 //! ## Lifecycle
 //!
@@ -81,7 +98,7 @@
 //! | configure | [`Controller::assign`](ctrl::Controller::assign) + [`program`](ctrl::Controller::program) (or [`bring_up`](ctrl::Controller::bring_up)); [`Device::msi_enable`](device::Device::msi_enable)/[`msix_enable`](device::Device::msix_enable); [`aspm::configure`]; [`Device::sriov_enable`](device::Device::sriov_enable) |
 //! | start | [`Device::enable`](device::Device::enable) + [`set_master`](device::Device::set_master); [`SlotPort::enable_notification`](hotplug::SlotPort::enable_notification), [`Device::aer_root_enable`](device::Device::aer_root_enable), [`dpc_enable`](device::Device::dpc_enable) |
 //! | stop | [`Device::disable`](device::Device::disable), [`msi_disable`](device::Device::msi_disable)/[`msix_disable`](device::Device::msix_disable), [`set_power_state`](device::Device::set_power_state)(D3hot); [`SlotPort::disable_slot`](hotplug::SlotPort::disable_slot) |
-//! | recover | [`Device::aer_root_poll`](device::Device::aer_root_poll) + [`aer_report`](device::Device::aer_report)/[`aer_clear`](device::Device::aer_clear); [`dpc_poll`](device::Device::dpc_poll) + [`dpc_reset_link`](device::Device::dpc_reset_link); hotplug: [`SlotPort::poll_events`](hotplug::SlotPort::poll_events) → [`Slot`](wire::hotplug::Slot) → [`enable_slot`](hotplug::SlotPort::enable_slot) → [`enumerate::rescan_bridge`] → [`assign::assign_below`] |
+//! | recover | [`Device::take_aer_irq`](device::Device::take_aer_irq) + [`aer_report`](device::Device::aer_report)/[`aer_clear`](device::Device::aer_clear); [`take_dpc_irq`](device::Device::take_dpc_irq) + [`dpc_reset_link`](device::Device::dpc_reset_link); hotplug: [`SlotIrq::take_irq`](hotplug::SlotIrq::take_irq) → [`Slot`](wire::hotplug::Slot) → [`enable_slot`](hotplug::SlotPort::enable_slot) → [`enumerate::rescan_bridge`] → [`assign::assign_below`] |
 //!
 //! ## Wiring it into a kernel
 //!
@@ -99,15 +116,14 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "pci";
 
 #[cfg(test)]
 extern crate std;
+
+mod backoff;
 
 pub mod aspm;
 pub mod assign;

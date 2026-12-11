@@ -23,7 +23,7 @@ pub mod wire;
 use hw::flags;
 
 use crate::ctrl::Controller;
-use crate::error::{Error, Invalid};
+use crate::error::{Invalid, Result};
 use crate::features::Features;
 use crate::net::rx::RxMode;
 use crate::net::wire::{
@@ -214,7 +214,7 @@ const NEEDS_CTRL_VQ: [u32; 7] = [18, 19, 21, 22, 23, 60, 57];
 /// queue (`Invalid::FeatureDependency`); drop `MTU` when the device's MTU
 /// is below `ETH_MIN_MTU`. Runs between [`Controller::negotiate`] and
 /// [`Controller::features_ok`].
-pub fn validate<X: Transport>(ctrl: &mut Controller<X>) -> Result<(), Error> {
+pub fn validate<X: Transport>(ctrl: &mut Controller<X>) -> Result<()> {
     let f = ctrl.features();
     if !f.has(NetFeatures::CTRL_VQ.0.trailing_zeros()) {
         for bit in NEEDS_CTRL_VQ {
@@ -286,7 +286,7 @@ pub struct NetDevice {
 impl NetDevice {
     /// `virtnet_probe()`'s derivation from the negotiated features and the
     /// configuration space. `ctrl` must have passed `features_ok`.
-    pub fn probe<X: Transport>(ctrl: &Controller<X>) -> Result<Self, Error> {
+    pub fn identify<X: Transport>(ctrl: &Controller<X>) -> Result<Self> {
         let all = ctrl.features();
         let f = NetFeatures::from(all);
         // Find if host supports multiqueue/rss virtio_net device
@@ -491,7 +491,7 @@ impl NetDevice {
 
     /// `virtnet_update_settings()`: speed and duplex from the configuration
     /// when `VIRTIO_NET_F_SPEED_DUPLEX`.
-    pub fn update_settings<X: Transport>(&mut self, ctrl: &Controller<X>) -> Result<(), Error> {
+    pub fn update_settings<X: Transport>(&mut self, ctrl: &Controller<X>) -> Result<()> {
         if !self.features.contains(NetFeatures::SPEED_DUPLEX) {
             return Ok(());
         }
@@ -516,10 +516,7 @@ impl NetDevice {
     /// `virtnet_config_changed_work()`: re-read the status after a
     /// configuration-change interrupt. Without `VIRTIO_NET_F_STATUS` nothing
     /// can change.
-    pub fn config_changed<X: Transport>(
-        &mut self,
-        ctrl: &Controller<X>,
-    ) -> Result<LinkEvent, Error> {
+    pub fn config_changed<X: Transport>(&mut self, ctrl: &Controller<X>) -> Result<LinkEvent> {
         if !self.features.contains(NetFeatures::STATUS) {
             return Ok(LinkEvent::default());
         }

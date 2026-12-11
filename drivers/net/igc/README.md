@@ -33,10 +33,10 @@ against. Real hardware has not been tried.
 | MAC: `RAR` with flushes (`igc_rar_set()`), MAC filters with source match and queue steering (`igc_set_mac_filter_hw()`, `igc_add/del_mac_filter()`), the MTA hash, flow-control thresholds for `IGC_PBA_34K`, watermarks, pause resolution, `igc_force_mac_fc()`, `STATUS` speed with the 2.5G bit, PCIe master disable (800 x 2 ms), auto-read, collision distance, `igc_clear_hw_cntrs_base()`, manageability pass-through | `mac.rs` |
 | PHY: `MDIC` at address 0 with `READY`/`ERROR` under the `PHY0` semaphore per transaction, the Clause-45 `MMDAC`/`MMDAAD` window (five transactions, as Linux), identification, `igc_phy_hw_reset()` with the `PHPM.RST_COMP` handshake and the firmware reset block, the 10/100/1000/2500 advertisement (7.32), autoneg restart, forced 10/100, link polling, power up/down, gPHY firmware version | `phy.rs` |
 | NVM through the flash interface: geometry and flash detection from `EECD`, shadow-RAM reads in 512-word bursts under `EEP_SM` (plain `EERD` without flash), writes through `EEWR`, `0xBABA` validation under one hold, `igc_update_nvm_checksum_i225()` with the `FLUPD`/`FLUDONE` commit, MAC address from `RAR[0]` | `nvm.rs` |
-| Semaphores: `SWSM.SMBI`/`SWESMBI` with the I225's one-shot "clear a stale `SMBI`", `SW_FW_SYNC` with 200 x 5 ms retries, the release that gives up rather than hang | `sem.rs` |
+| Semaphores: `SWSM.SMBI`/`SWESMBI` with the I225's one-shot "clear a stale `SMBI`" (`SmbiPolicy::ClearOnce`), `SW_FW_SYNC` within 200 x 5 ms, the release that reports rather than hang | `intel_eth::sem` (`ctx::Semaphore`) |
 | EEE: `igc_set_eee_i225()`'s `IPCNFG`/`EEER`, `igc_ethtool_get_eee()`'s status with the half-duplex correction; LTR: `igc_set_ltr_i225()`'s thresholds from `RXPBS`, speed and the EEE wake time, written only on change | `eee.rs` |
 | Statistics: `igc_update_stats()`'s register half in Linux's read order (`GORCL` then `GORCH`, `TORH` alone, `RERC` into `colc`), per-queue `RQDPC` read-and-clear, the derived interface counters | `stats.rs` |
-| Control path: `Controller::new` (reads only), `init_pci` (I226 ASPM L1.2 off), `probe` (`igc_probe()`'s hardware half: PHY reset and id, `reset_hw`, NVM checksum, MAC address with a platform override, `RXPBS`/`TXPBS`, `igc_reset()`, `DRV_LOAD`, EEE off), `reset` (`igc_reset()` incl. PHY power-down when not running and `igc_tsn_disable_offload()`'s idle TSN state), `configure` (`igc_configure()`: rx mode, VLAN mode, `TCTL`, RSS, `RCTL`, default filter, rings, `igc_rx_fifo_flush_base()` with its IPv6-options erratum), `up`/`down`, `handle_icr`, re-arm, `update_itr`, `watchdog` (the link half of `igc_watchdog_task()` with the I225 one-second `IGC_FLAG_NEED_LINK_UPDATE` debounce, EEE off at half duplex, the 1000 Mb/s remote-receiver wait, LTR via `igc_check_for_copper_link()`, statistics), `power_up_link`/`power_down_link`, EEE, filters, NVM/PHY access, `Timeouts::LINUX` | `ctrl.rs`, `ctx.rs` |
+| Control path: `Controller::new` (reads only), `init_pci` (I226 ASPM L1.2 off, through `hw::pci::find_ext_capability`), `identify` (`igc_probe()`'s hardware half: PHY reset and id, `reset_hw`, NVM checksum, MAC address with a platform override, `RXPBS`/`TXPBS`, `igc_reset()`, `DRV_LOAD`, EEE off), `reset` (`igc_reset()` incl. PHY power-down when not running and `igc_tsn_disable_offload()`'s idle TSN state), `configure` (`igc_configure()`: rx mode, VLAN mode, `TCTL`, RSS, `RCTL`, default filter, rings, `igc_rx_fifo_flush_base()` with its IPv6-options erratum), `up`/`down`, `on_irq`, `update_itr`, `watchdog` (the link half of `igc_watchdog_task()` with the I225 one-second `IGC_FLAG_NEED_LINK_UPDATE` debounce, EEE off at half duplex, the 1000 Mb/s remote-receiver wait as a pending link-up re-checked each run, LTR via `igc_check_for_copper_link()`, statistics; returns `Watchdog { event, next }`, the deadline of its next run); `IrqHandle` (`take_irq`: `ICR` read and acknowledged with no `hal`; `rearm_queue`/`rearm_other`), `power_up_link`/`power_down_link`, EEE, filters, NVM/PHY access, `Timeouts::LINUX` | `ctrl.rs`, `ctx.rs` |
 | `igc_pci_tbl` (16 ids), the I225/I226 families, `IGC_FLAG_*` bit for bit plus the per-id errata as named flags (`DISABLE_ASPM_L1_2` on I226, `NO_PTM_CROSSTSTAMP` on I225-V, `BLANK_NVM`) | `quirks.rs` |
 
 ### Linux files covered
@@ -80,43 +80,52 @@ src/rss.rs      RSS encoders
 src/mac.rs      Mac: filters, flow control, speed/duplex, reset helpers, counters
 src/phy.rs      Phy: MDIC, MMD window, id, reset, autoneg, forced speed, power
 src/nvm.rs      Nvm: the flash interface
-src/sem.rs      Semaphore: SWSM / SW_FW_SYNC
 src/eee.rs      EEE and LTR
 src/stats.rs    HwStats, NetStats
-src/ctrl.rs     Controller, Config, State, LinkEvent, RxMode (async control path)
-src/ctx.rs      Hw (borrowed context), Timeouts::LINUX
+src/ctrl.rs     Controller, Config, Timeouts::LINUX, State, Watchdog, LinkEvent, RxMode, IrqHandle
+src/ctx.rs      Hw (the borrowed hal/registers/bounds a component takes), Semaphore
 src/quirks.rs   igc_pci_tbl, Family, Quirks
-src/error.rs    Error, Wait, SemaphoreKind, Invalid
+src/error.rs    hw::errors! vocabulary: Wait, Invalid, Unsupported, Fault (+ From intel_eth's)
 src/proofs.rs   Kani harnesses (cfg(kani))
 tests/          scenario tests against pure-igc-model; property tests
 benches/        criterion data path against hw::NopHal + ArrayMmio + HostDma
 ```
 
 Ownership follows the hardware's units of exclusive access, as in
-`pure-igb`: one `Controller<H>` (registers plus the `Mac`, `Phy`, `Nvm`,
+`pure-igb`: one `Controller<M: Mmio>` (registers plus the `Mac`, `Phy`, `Nvm`,
 `Semaphore` components, link, interrupt, EEE and statistics state), one
-`TxQueue<H>` per transmit queue and one `RxQueue<H>` per receive queue (each
-touching only its own tail register), all frame buffers the caller's. The
-driver issues every `Fence`.
+`TxQueue<M, D>` per transmit queue and one `RxQueue<M, D>` per receive queue
+(each touching only its own tail register; `into_buffer` hands the
+descriptor memory back), one `IrqHandle<M>` per interrupt context (`ICR`
+and the `EIMS`/`IMS` re-arm only), all frame buffers the caller's. Each
+method asks for the narrowest effect: the data path `B: Barrier`, the
+control path `H: Sleep + Diag`, the IRQ handle nothing. The driver issues
+every `Fence`.
 
-`Controller::new` reads `STATUS` and `EECD` and writes nothing. `probe`
+`Controller::new` reads `STATUS` and `EECD` and writes nothing. `identify`
 does the register work `igc_probe()` does, in its order; `reset` is
 `igc_reset()` for recovery and close.
 
-### Sharing with pure-igb
+### Sharing with pure-igb and pure-e1000e
 
-The I225 is an igb descendant, and the descriptor codecs, the ITR state
-machine, the RSS encoders, the multicast hash and the pause resolution are
-the same functions in both drivers. They are **duplicated with a
-cross-reference** rather than shared: driver crates depend on `pure-hw`
-alone, this logic is Intel-specific (not `pure-hw` material), and the
-differences matter where they occur (Rx completion by length rather than
-`DD`, `RXE`-only drops, no 82575 context index or `RETA` shift, launch time
-in the context descriptor, igc's 4000/s rule only at 10/100, `ICR` at
-`0x1500`). The duplicated pure functions each carry their own Kani proofs and
-proptests. When ixgbe/i40e arrive, a `pure-intel-eth` crate for the shared
-advanced-descriptor/ITR/RSS core is the natural lift; that is a cohesion-pass
-decision (it would add a second dependency to two driver crates).
+The I225 is an igb descendant. What the Intel family shares is in
+`pure-intel-eth` (role `family`, docs/cohesion-pass-4.md D1/C4) and what
+IEEE 802.3 defines is in `pure-eth` (role `spec`); this crate keeps only
+what the I225 does differently:
+
+| Shared, from | Here |
+|--------------|------|
+| `intel_eth::desc` (advanced Tx/Rx descriptors) | `wire/`: completion by `length` not `DD`, `RXE`-only drops, `SMD` types, the inline timestamp, the verdict without the 82576 SCTP erratum |
+| `intel_eth::mdic`, `nvm::Eerd`, `sem::Semaphore` | `phy.rs` (MMD window, `settle_first` for "Poll the ready bit"), `nvm.rs` (flash bursts, `FLUPD` commit), `ctx::Semaphore` with `SmbiPolicy::ClearOnce` and no `EECD` grant |
+| `intel_eth::itr` | `irq.rs`: the fixed 4000/s only at 10/100 (igb: everything but 1000) |
+| `intel_eth::rss` | `rss.rs`: `RetaLayout::LOW2` (four queues), `RXCSUM` |
+| `intel_eth::filters`, `fc::FlowControl`, `stats` | `mac.rs`: the I225 filters with source match and queue steering (`Rah::QSEL`), `IGC_PBA_34K` thresholds; `regs::stats`: `RERC`, `HTDPMC`, `TLPIC`/`RLPIC` |
+| `eth::{MacAddr, link::{Speed, Duplex}, pause::{FcMode, resolve}, mii, mmd, rss::MS_KEY}` | the PHY register names (`phy::reg` values are `eth::mii`/`eth::mmd`'s), the default RSS key |
+
+The shared protocols report in this crate's error vocabulary: `error.rs`
+has a same-named variant for each `intel_eth::{Wait, Invalid, Fault}` and
+three `From` impls, so an `MDIC` timeout is `Error::Timeout { waiting_for:
+Wait::MdicReady, .. }` and its `Event::Waited` says `igc: wait MdicReady`.
 
 ## Verification
 
@@ -135,9 +144,22 @@ decision (it would add a second dependency to two driver crates).
 | Fault handling | T2 | `MDIC` never ready (96 ms, semaphores released, next probe works), `MDIC` error, bad checksum, `EERD` never done (500 ms), flashless parts (no validation, writes refused), flash update and `EEWR` timeouts, `AUTO_RD` and master disable (1.6 s) logged not fatal, firmware holding `SW_FW_SYNC` (1 s), stuck `SWSM` vs a stale `SMBI` cleared once, `RST_COMP` never set (logged), PHY reset blocked by firmware (no reset, no link setup, no power down), link never up (no LTR), Tx hang and recovery, lost link with queued Tx, `DRSTA`, the device vanishing at attach/reset/watchdog, slow `MDIC`/`EERD`, error display |
 | Whole stack | T2+ | `igc_wasm_demo` under `wasmtime`: probe, 2.5G link, Tx, Rx with RSS hash, the debounce, a Tx hang and recovery, counters |
 
-Counts: 33 unit tests, 49 scenario tests (`bringup` 18, `datapath` 13,
-`faults` 18), 8 property tests, 6 model unit tests; 34 Kani harnesses
-(`scripts/kani.sh -p pure-igc`, all verified, slowest 1.4 s). Miri: the unit
+Counts: 26 unit tests, 49 scenario tests (`bringup` 18, `datapath` 13,
+`faults` 18), 8 property tests, 5 model unit tests; 34 Kani harnesses
+(`scripts/kani.sh -p igc`, all verified). Cohesion pass 4 moved the
+shared encoders to `intel-eth`/`eth`; their unit tests went with them
+(eight here duplicated tests the family crate carries), while the Kani
+harnesses stay here, instantiated with igc's parameters (128 `MTA` words,
+`RetaLayout::LOW2`, igc's fixed-rate speeds, the `timer1`/`idx` alias), so
+the count is unchanged. The fault tests assert the timed-out wait's label
+and bound (`Error::Timeout { waiting_for, timeout }`) and, where Linux only
+logs, the `Event::Ignored` the driver emits (`sim.events()`).
+
+Control futures are `Send` whenever the register block is `Sync`
+(`ctrl::tests::control_futures_are_send`; `ArrayMmio` is `Cell`-backed, so
+the test uses an inert `Sync` block). Their sizes (x86_64, debug):
+`identify` 1376 B, `reset` 1272 B, `watchdog` 1144 B, `power_up_link`
+1160 B. Miri: the unit
 tests pass under `MIRIFLAGS=-Zmiri-disable-isolation` (proptest's failure
 persistence needs `getcwd`). `wasm32-unknown-unknown` and
 `x86_64-unknown-none` builds check the `no_std`, no-`unsafe`,
@@ -165,16 +187,18 @@ benchmark:
 ## Integrating
 
 ```text
-let cfg = Config::for_pci_config(&pci)?;                 // or Config::for_pci(id); int_mode = Legacy to poll
+let cfg = Config::for_pci(PciKey::read_from(&pci)).ok_or(..)?; // int_mode = Legacy to poll
 let mut ctrl = Controller::new(bar0, cfg)?;              // reads only
 ctrl.init_pci(&pci);                                     // I226: ASPM L1.2 off on this function
-let mac = ctrl.probe(hal, platform_mac).await?;          // igc_probe()'s hardware half
+let irq = ctrl.irq_handle();                             // to the interrupt context
+let mac = ctrl.identify(hal, platform_mac).await?;       // igc_probe()'s hardware half
 let tx = TxQueue::new(dma, ctrl.mmio_handle(), 0, 256)?; let rx = RxQueue::new(dma, ctrl.mmio_handle(), 0, 256, ctrl.rx_options())?;
 ctrl.power_up_link(hal).await?; ctrl.configure(hal, &mut tx, &mut rx, RxMode { .. }).await?;
 rx.refill(buffers); rx.ring_doorbell(hal); ctrl.up(hal);
-every ctrl.next_watchdog() and on LSC: match ctrl.watchdog(hal).await? { .. }
-irq: let ev = ctrl.handle_icr(hal); poll; ctrl.update_itr(hal, v, rx_work, tx_work); ctrl.rearm_queue(hal, eims)
-close: ctrl.down(hal).await; ctrl.reset(hal).await?; ctrl.disable_tx_ring_hw(hal, 0); tx.reset(); rx.reset()
+at w.next and on LSC: let w = ctrl.watchdog(hal).await?; match w.event { .. }; schedule w.next
+irq: let i = irq.take_irq(); (owner) ctrl.on_irq(i); poll; ctrl.update_itr(v, rx_work, tx_work); irq.rearm_queue(eims)
+close: ctrl.down(hal).await; ctrl.reset(hal).await?; ctrl.disable_tx_ring_hw(0); tx.reset(); rx.reset()
+remove: ctrl.release_hw_control(); let mem = (tx.into_buffer(), rx.into_buffer());
 ```
 
 * `Config::for_pci` applies `igc_pci_tbl` and `igc_sw_init()`/`igc_probe()`'s
@@ -182,17 +206,28 @@ close: ctrl.down(hal).await; ctrl.reset(hal).await?; ctrl.disable_tx_ring_hw(hal
   flow control resolved to full, VLAN stripping on, EEE off, one RSS queue.
   The RSS key is the Microsoft verification key rather than Linux's random
   one; set `Config::rss_key` to randomise.
-* `probe` takes the platform's MAC address (`eth_platform_get_mac_address()`)
+* `identify` takes the platform's MAC address (`eth_platform_get_mac_address()`)
   if the caller has one; a blank-NVM part needs it.
-* The watchdog wants to run every `next_watchdog()` (1 s while debouncing a
-  link change, else 2 s) and right after an `LSC`. On `LinkEvent::Down` with
+* The watchdog never sleeps: it returns `Watchdog::next`, when it wants to
+  run again (`Timeouts::watchdog` 2 s, `watchdog_debounce` 1 s while
+  debouncing a link change, one 100 ms `remote_rx_status` poll while a
+  1000 Mb/s link-up waits for the partner's receiver, up to 2 s, as Linux's
+  `msleep` loop did inside the task), and wants to run right after an
+  `LSC`. On `LinkEvent::Down` with
   `TxQueue::has_pending_work()`, do what `igc_reset_task()` does.
 * `Quirks::DISABLE_ASPM_L1_2` asks the caller's PCIe core to disable L1.2 on
   the upstream port too (`init_pci` only owns this function's config space).
   `Quirks::NO_PTM_CROSSTSTAMP` marks the I225-V, where Linux refuses PTM
   cross-timestamping ("lockups when bringing the interface up/down").
-* The data path never blocks; `Error::ControllerGone` comes from `STATUS`
-  reading all ones at the start of `probe`/`reset`/the watchdog.
+* The data path never blocks; `Error::Gone` comes from `STATUS` reading
+  all ones at the start of `identify`/`reset`/the watchdog, or from any
+  labelled register wait reading all ones.
+* Interrupt context gets an `IrqHandle` (a register handle and the
+  interrupt mode): `take_irq` reads and acknowledges `ICR` and returns a
+  plain `Irq`; it takes no `hal`, so it cannot log or sleep, and it runs
+  while a control-path future holds the `Controller`. The owner applies
+  the result with `on_irq` (an `LSC` makes the next watchdog look at the
+  PHY).
 
 ## Known gaps
 

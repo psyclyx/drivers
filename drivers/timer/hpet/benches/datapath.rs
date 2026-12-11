@@ -34,7 +34,7 @@ pub fn probe_set_next_event(t: &mut Timer<&&Regs>, delta: u32) -> bool {
 
 fn bench(c: &mut Criterion) {
     let regs = block();
-    let hpet = Controller::new(&regs, Config::default_x86()).unwrap();
+    let hpet = Controller::new(&regs, Config::LINUX).unwrap();
     let mut g = c.benchmark_group("datapath");
     g.throughput(Throughput::Elements(1));
 

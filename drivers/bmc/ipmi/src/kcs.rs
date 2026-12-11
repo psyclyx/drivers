@@ -10,14 +10,14 @@
 //! state calls for. Every register access of every state is exactly where
 //! Linux puts it, so a trace of the model matches a trace of Linux.
 
-use hw::Mmio;
+use hw::{Instant, Mmio};
 
 use crate::regs::{
     KCS_ATN, KCS_DATA, KCS_GET_STATUS_ABORT, KCS_IBF, KCS_IDLE_STATE, KCS_OBF, KCS_READ_BYTE,
     KCS_READ_STATE, KCS_REGS, KCS_STATUS, KCS_WRITE_END, KCS_WRITE_START, KCS_WRITE_STATE,
     RegLayout, kcs_state,
 };
-use crate::sm::{SmResult, StartError, SystemInterface, Warning};
+use crate::sm::{SmResult, StartError, SystemInterface, Warning, elapsed_us};
 use crate::wire::{CompletionCode, IPMI_MAX_MSG_LENGTH};
 
 /// `MAX_KCS_READ_SIZE`.
@@ -98,6 +98,8 @@ pub struct KcsSm {
     error0_timeout: i64,
     warnings: [Option<Warning>; WARNINGS],
     nwarnings: usize,
+    /// When the previous step ran (`None` before the first of a transaction).
+    last: Option<Instant>,
 }
 
 impl KcsSm {
@@ -121,6 +123,7 @@ impl KcsSm {
             error0_timeout: 0,
             warnings: [None; WARNINGS],
             nwarnings: 0,
+            last: None,
         }
     }
 
@@ -297,7 +300,7 @@ impl KcsSm {
     /// `kcs_event`. See the file comment: "divide that flowchart into
     /// sections delimited by 'Wait for IBF' and this will become clear".
     #[inline]
-    fn event<M: Mmio + ?Sized>(&mut self, regs: &M, time: i64) -> SmResult {
+    pub(crate) fn event<M: Mmio + ?Sized>(&mut self, regs: &M, time: i64) -> SmResult {
         let status = self.read_status(regs);
 
         // ERROR0's wait is wall-clock in Linux (`jiffies` against
@@ -447,18 +450,9 @@ impl KcsSm {
     }
 }
 
-impl SystemInterface for KcsSm {
-    const NAME: &'static str = "kcs";
-    const REGS: u8 = KCS_REGS;
-
-    fn reset(&mut self) {
-        self.init();
-        self.nwarnings = 0;
-        self.warnings = [None; WARNINGS];
-    }
-
-    /// `start_kcs_transaction`.
-    fn start_transaction(&mut self, data: &[u8]) -> Result<(), StartError> {
+impl KcsSm {
+    /// Load and arm a transaction (the body of Linux's `start_transaction`).
+    fn arm(&mut self, data: &[u8]) -> Result<(), StartError> {
         if data.len() < 2 {
             return Err(StartError::TooShort);
         }
@@ -480,10 +474,32 @@ impl SystemInterface for KcsSm {
         self.obf_timeout = self.timing.obf_retry_us;
         Ok(())
     }
+}
+
+impl SystemInterface for KcsSm {
+    const NAME: &'static str = "kcs";
+    const REGS: u8 = KCS_REGS;
+
+    fn reset(&mut self) {
+        self.init();
+        self.last = None;
+        self.nwarnings = 0;
+        self.warnings = [None; WARNINGS];
+    }
+
+    /// `start_kcs_transaction`.
+    fn start(&mut self, data: &[u8]) -> Result<(), StartError> {
+        let r = self.arm(data);
+        if r.is_ok() {
+            self.last = None;
+        }
+        r
+    }
 
     #[inline]
-    fn step<M: Mmio + ?Sized>(&mut self, regs: &M, elapsed_us: u64) -> SmResult {
-        let time = i64::try_from(elapsed_us).unwrap_or(i64::MAX);
+    fn step<M: Mmio + ?Sized>(&mut self, regs: &M, now: Instant) -> SmResult {
+        let time = elapsed_us(self.last, now);
+        self.last = Some(now);
         self.event(regs, time)
     }
 
@@ -491,7 +507,7 @@ impl SystemInterface for KcsSm {
     /// `IPMI_ERR_UNSPECIFIED` as the completion code of a response that
     /// was shorter, and `IPMI_ERR_MSG_TRUNCATED` for one that was longer
     /// than the buffers.
-    fn get_result(&mut self, out: &mut [u8]) -> usize {
+    fn take_result(&mut self, out: &mut [u8]) -> usize {
         if out.len() < self.read_pos {
             self.read_pos = out.len();
             self.truncated = true;
@@ -513,7 +529,7 @@ impl SystemInterface for KcsSm {
 
     /// `kcs_detect`: "it's impossible for the KCS status register to be all
     /// 1's ... but that's what you get from reading a bogus address".
-    fn is_present<M: Mmio + ?Sized>(&self, regs: &M) -> bool {
+    fn detect<M: Mmio + ?Sized>(&self, regs: &M) -> bool {
         self.read_status(regs) != 0xff
     }
 
@@ -545,14 +561,14 @@ mod tests {
     #[test]
     fn start_rules() {
         let mut k = sm();
-        assert_eq!(k.start_transaction(&[1]), Err(StartError::TooShort));
+        assert_eq!(k.start(&[1]), Err(StartError::TooShort));
         let big = [0u8; MAX_KCS_WRITE_SIZE + 1];
-        assert_eq!(k.start_transaction(&big), Err(StartError::TooLong));
+        assert_eq!(k.start(&big), Err(StartError::TooLong));
         assert!(k.is_idle());
-        assert_eq!(k.start_transaction(&[0x18, 0x01]), Ok(()));
+        assert_eq!(k.start(&[0x18, 0x01]), Ok(()));
         assert_eq!(k.state(), KcsState::StartOp);
         assert!(!k.is_idle());
-        assert_eq!(k.start_transaction(&[0x18, 0x01]), Err(StartError::NotIdle));
+        assert_eq!(k.start(&[0x18, 0x01]), Err(StartError::NotIdle));
         assert_eq!(k.write_remaining(), 2);
     }
 
@@ -560,19 +576,19 @@ mod tests {
     fn write_start_is_written_when_idle() {
         let m = ArrayMmio::<1>::new();
         let mut k = sm();
-        k.start_transaction(&[0x18, 0x01]).unwrap();
+        k.start(&[0x18, 0x01]).unwrap();
         // Status idle, IBF clear: WRITE_START goes to the command register (byte 1).
-        assert_eq!(k.step(&m, 0), SmResult::CallWithoutDelay);
+        assert_eq!(k.event(&m, 0), SmResult::CallWithoutDelay);
         assert_eq!(k.state(), KcsState::WaitWriteStart);
         assert_eq!(m.read8(1), KCS_WRITE_START);
         // IBF set: wait.
         m.set_word(0, u32::from(KCS_IBF | KCS_WRITE_STATE << 6) << 8);
-        assert_eq!(k.step(&m, 1000), SmResult::CallWithDelay);
+        assert_eq!(k.event(&m, 1000), SmResult::CallWithDelay);
         assert_eq!(k.state(), KcsState::WaitWriteStart);
         // IBF set for too long: recovery starts and, as in Linux (check_ibf
         // falls through into the KCS_ERROR0 case), the abort goes out in
         // the same step.
-        assert_eq!(k.step(&m, 5_000_000), SmResult::CallWithoutDelay);
+        assert_eq!(k.event(&m, 5_000_000), SmResult::CallWithoutDelay);
         assert_eq!(k.state(), KcsState::Error1);
         assert_eq!(m.read8(1), KCS_GET_STATUS_ABORT);
         assert_eq!(k.take_warning(), Some(Warning::KcsIbfTimeout));
@@ -583,25 +599,25 @@ mod tests {
     fn get_result_synthesises_three_bytes() {
         let mut k = sm();
         let mut out = [0u8; 8];
-        assert_eq!(k.get_result(&mut out), 3);
+        assert_eq!(k.take_result(&mut out), 3);
         assert_eq!(out[2], CompletionCode::UNSPECIFIED.0);
         let mut k = sm();
         k.read_data[..5].copy_from_slice(&[0x1c, 1, 0, 0x20, 1]);
         k.read_pos = 5;
         let mut small = [0u8; 4];
-        assert_eq!(k.get_result(&mut small), 4);
+        assert_eq!(k.take_result(&mut small), 4);
         assert_eq!(small[2], CompletionCode::MSG_TRUNCATED.0);
         let mut tiny = [0u8; 2];
         let mut k = sm();
-        assert_eq!(k.get_result(&mut tiny), 0);
+        assert_eq!(k.take_result(&mut tiny), 0);
     }
 
     #[test]
     fn presence_is_not_all_ones() {
         let m = ArrayMmio::<1>::new();
         let k = sm();
-        assert!(k.is_present(&m));
+        assert!(k.detect(&m));
         m.set_word(0, 0xffff_ffff);
-        assert!(!k.is_present(&m));
+        assert!(!k.detect(&m));
     }
 }

@@ -6,12 +6,12 @@
 
 use core::time::Duration;
 
-use hw::PciId;
+use hw::{Bound, PciId, PciKey};
 use i2c::Addr;
 use i2c_designware::{Config, Controller, Timeouts};
 use i2c_designware_model::{DesignWareModel, ModelConfig};
 use i2c_model::Eeprom;
-use sim::{BusAddr, Sim, SimMmio};
+use sim::{DMA_BASE, Sim, SimMmio};
 
 pub type DwSim = Sim<DesignWareModel>;
 pub type Dw = Controller<SimMmio<DesignWareModel>>;
@@ -33,15 +33,14 @@ pub fn us(n: u64) -> Duration {
 /// in few iterations of virtual time.
 pub fn fast() -> Timeouts {
     Timeouts {
-        transfer: ms(20),
-        transfer_poll: us(10),
+        transfer: Bound::new(ms(20), us(10)),
         ..Timeouts::LINUX
     }
 }
 
 /// `Config::for_pci(ADL_I2C)`: Linux's row.
 pub fn cfg() -> Config {
-    Config::for_pci(ADL_I2C).expect("LPSS row")
+    Config::for_pci(PciKey::new(ADL_I2C)).expect("LPSS row")
 }
 
 /// The same with the fast bounds.
@@ -60,12 +59,13 @@ pub fn eeprom() -> Eeprom {
 /// A model built from `mcfg` with the EEPROM at [`EEPROM`], attached with
 /// Linux's configuration.
 pub fn world(mcfg: ModelConfig) -> (DwSim, Dw) {
-    world_with(DesignWareModel::new(mcfg).with(EEPROM, eeprom()), &cfg())
+    world_with(DesignWareModel::new(mcfg).with(EEPROM, eeprom()), cfg())
 }
 
-pub fn world_with(model: DesignWareModel, config: &Config) -> (DwSim, Dw) {
-    let sim = Sim::new(model, BusAddr(0x1000_0000));
-    let dw = Controller::new(sim.mmio(), *config).expect("designware attaches");
+#[allow(clippy::large_types_passed_by_value)] // D7.6: `world_with` takes the configuration by value
+pub fn world_with(model: DesignWareModel, config: Config) -> (DwSim, Dw) {
+    let sim = Sim::new(model, DMA_BASE);
+    let dw = Controller::new(sim.mmio(), config).expect("designware attaches");
     (sim, dw)
 }
 

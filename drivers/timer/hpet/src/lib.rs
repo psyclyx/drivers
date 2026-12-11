@@ -64,16 +64,16 @@
 //! | configure | [`enable`](ctrl::Controller::enable), [`Timer::set_route`](timer::Timer::set_route), [`set_trigger`](timer::Timer::set_trigger) | `hpet_enable()`, `hpet_msi_write()`, `hpet_setup_irq()` |
 //! | start | [`Timer::set_state_oneshot`](timer::Timer::set_state_oneshot) + [`set_next_event`](timer::Timer::set_next_event), [`set_state_periodic`](timer::Timer::set_state_periodic), [`unmask`](timer::Timer::unmask) | `hpet_clkevt_set_state_*`, `hpet_clkevt_set_next_event()`, `hpet_msi_unmask()` |
 //! | stop | [`Timer::shutdown`](timer::Timer::shutdown), [`mask`](timer::Timer::mask), [`Controller::disable`](ctrl::Controller::disable) | `hpet_clkevt_set_state_shutdown()`, `hpet_msi_mask()`, `hpet_disable()` |
-//! | recover | [`Error::Elapsed`] → re-arm (the clockevents `-ETIME` retry) | `clockevents_program_event()` retry |
+//! | recover | [`Elapsed`] → re-arm (the clockevents `-ETIME` retry) | `clockevents_program_event()` retry |
 //!
 //! ## Wiring it into a kernel
 //!
 //! ```text
-//! hpet = Controller::new(mmio_at(acpi_hpet_address), Config::default_x86())?
+//! hpet = Controller::new(mmio_at(acpi_hpet_address), Config::LINUX)?
 //! hpet.enable(hal).await?                       // hpet_cfg_working, sanitise, hpet_counting, legacy routing
 //! clocksource: hpet.read_counter() at hpet.frequency_hz()  (MultShift::calc(freq, 1e9, maxsec) for cyc2ns)
 //! t0 = hpet.timer(0, mmio)?                      // the tick timer (legacy: IRQ0)
-//! t0.set_state_oneshot(); match t0.set_next_event(delta) { Err(Error::Elapsed) => re-arm further out, .. }
+//! t0.set_state_oneshot(); match t0.set_next_event(delta) { Err(Elapsed) => re-arm further out, .. }
 //! or: t0.set_state_periodic(hal, 1_000_000).await?   // 1 kHz, write-twice
 //! per-CPU timers: t = hpet.timer(n, mmio)?; t.set_route(Route::Fsb(msi))?; t.unmask()?; t.set_state_oneshot(); ..
 //! shutdown: t.shutdown(); hpet.disable()
@@ -82,9 +82,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 /// This crate's device name: what `log!` lines and `hw` events from it
 /// are tagged with.
 pub const DEVICE: &str = "hpet";
@@ -102,7 +99,7 @@ pub mod wire;
 #[cfg(kani)]
 mod proofs;
 
-pub use ctrl::{Config, Controller, Timeouts};
-pub use error::{Error, Invalid, Result, Unsupported, Wait};
+pub use ctrl::{Config, Controller, State, Timeouts};
+pub use error::{Elapsed, Error, Invalid, Result, Unsupported, Wait};
 pub use timer::{Route, Timer, Trigger};
 pub use wire::{Capabilities, FsbRoute, MultShift, TimerCaps};

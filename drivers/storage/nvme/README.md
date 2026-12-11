@@ -61,19 +61,23 @@ benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio
 Values the caller owns separately, each `&mut self` on mutation:
 
 ```text
-Controller<H: Hal>            one per device; owns H::Mmio (BAR0), admin SQ/CQ memory, State
-  ├─ enable / disable / shutdown / subsystem_reset        async, &mut self
+Controller<M: Mmio, D>        one per device; owns M (BAR0), admin SQ/CQ memory (D), State, Params
+  ├─ enable / disable / shutdown                         async, &mut self; H: Sleep + Barrier + Diag
+  ├─ submit_admin / poll_admin                           sync admin channel, B: Barrier, never logs
+  ├─ admin_command                                       async wrapper: submit, poll under Timeouts::admin, match cid
   ├─ identify_controller / identify_namespace / ...       async, &mut self, caller's 4 KiB buffer
   ├─ set_io_queue_count / create_io_queue_pair / delete_io_queue_pair
-  ├─ configure_async_events / submit_aer / poll_admin / take_event
+  ├─ configure_async_events / submit_aer / take_event / subsystem_reset
   ├─ health / needs_reset / csts                          sync reads
-  └─ geometry() -> QueueGeometry                          what pairs must be built with
+  ├─ geometry() -> QueueGeometry                          what pairs must be built with
+  └─ into_buffers() -> (D, D)                             the admin queue memory back
 
-IoQueuePair<H: Hal>           one per CPU (or per caller-defined domain); owns its SQ/CQ memory
-  ├─ submit(&hal, &Sqe)        push + fence + one doorbell store          #[inline], sync
+IoQueuePair<M, D>             one per CPU (or per caller-defined domain); owns its SQ/CQ memory
+  ├─ submit(&b, &Sqe)          push + fence + one doorbell store (B: Barrier) #[inline], sync
   ├─ push / ring_doorbell      batched submission
   ├─ has_completions()         one 16-bit load (IRQ check)
-  └─ completions(&hal)         iterator of Completion { cid, status, result }; rings CQ doorbell on drop
+  ├─ completions(&b)           iterator of Completion { cid, status, result }; rings CQ doorbell on drop
+  └─ into_buffers()            the SQ/CQ memory back
 
 wire::*                       pure encode/decode usable without the driver
 prp::*                        PRP/SGL builders over a caller-provided list DmaBuffer
@@ -87,8 +91,11 @@ else is read from `CSTS` when it matters.
 Concurrency: there is no shared state. `Controller` is driven by one task
 (its futures hold `&mut self`); each `IoQueuePair` is used by one context at
 a time; different pairs need no coordination. The IRQ handler for a pair's
-vector drains `pair.completions(&hal)`; the admin vector's handler calls
-`ctrl.poll_admin(&hal)` and wakes whatever control-path future is sleeping.
+vector drains `pair.completions(&b)`; the admin vector's handler wakes
+whatever control-path future is sleeping (it polls the admin CQ itself),
+or, with none, the controller's owner calls `ctrl.poll_admin(&b)`. NVMe has
+no interrupt cause register, so there is no `IrqHandle`: the CQ owner is
+the handler.
 Fences are the driver's: `submit` fences before the doorbell store,
 `completions` fences between the phase check and the entry read. Full
 wiring in the crate docs (`src/lib.rs`).
@@ -106,11 +113,19 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `prp` (PRP list / SGL construction, format heuristic) | T3 | proptest against an independent spec walker (every page visited exactly once, chaining across list pages, random segment shapes and page sizes); Kani `prps_for_two_pages`, `prp_entry_count_bounds` |
 | `queue` (SQ/CQ rings, phase detection) | T1 | proptest FIFO model with arbitrary producer/consumer interleaving over all depths 2..17; Miri clean |
 | `quirks` | T1 | table lookups incl. duplicated ids (first match wins), string matching semantics, depth policy |
-| `ctrl` (bring-up, reset, shutdown, queue create/delete, AER, timeouts, quirk sequencing) | T2 | 20 scenario tests + 9 fault-injection tests against the model: register ordering, `CAP.TO`/`CRTO` timeouts to the millisecond, 2300 ms quirk delay, medium-priority SQ, identify-keyed quirks, CFS detection and recovery, admin timeouts, stale completions, vanished device, subsystem reset |
+| `ctrl` (bring-up, reset, shutdown, queue create/delete, AER, timeouts, quirk sequencing) | T2 | 21 scenario tests + 9 fault-injection tests against the model: register ordering, fence audit, `Send` control futures, `CAP.TO`/`CRTO` timeouts to the millisecond, 2300 ms quirk delay, medium-priority SQ, identify-keyed quirks, CFS detection and recovery, admin timeouts, stale completions, vanished device, subsystem reset |
 | `io` (data path) | T2 | 9 scenario tests (page-boundary and >1-page PRP lists, SGLs, flush/zeroes/discard, queue full, 500 completions over a 5-deep ring, SQHD reclaim, desync detection, vector tracking, 16 KiB pages with DSTRD=2) + property test of random I/O sequences vs a shadow namespace |
 | whole stack | T2+ | runs under `wasmtime` (`nvme_wasm_demo`) and against QEMU's controller on bare-metal aarch64 (`harness/boot-qemu`) |
 
-* Kani: `scripts/kani.sh -p pure-nvme` → 10 harnesses, 10 verified, 0 failures.
+* Kani: `scripts/kani.sh -p pure-nvme` → 12 harnesses, 12 verified, 0 failures
+  (`admin_cids_never_reach_the_aer`, `ready_and_shutdown_bounds` added in
+  cohesion pass 4).
+* Audit: `base/probe/tests/nvme_audit.rs` runs `probe::audit::{fences, sync}`
+  over bring-up and I/O with the crate's `regs::NVME` map: no findings.
+* Control futures are `Send` over `Send + Sync` register and buffer types
+  (`tests/bringup.rs` `control_futures_are_send`); sizes in the test
+  profile: `enable` 440 B, `admin_command` 576 B, `identify_controller`
+  784 B, `shutdown` 400 B.
 * Miri: `miri test -p pure-nvme` → clean, 93 tests (about 30 minutes: the 2 MiB PRP-list transfer scenarios dominate; proptest case counts and one 60 s timeout are reduced under `cfg(miri)`).
 * T4 (register-trace equivalence with Linux) is not claimed. The scenario tests
   assert the Linux *ordering* (EN=0 → AQA → ASQ → ACQ → CC → EN=1, CQ before
@@ -142,11 +157,13 @@ No calls on the hot path. The two bounds checks present belong to the bench
 
 Implement `hw::Mmio` over BAR0 (volatile 32/64-bit accesses),
 `hw::DmaBuffer` over coherent memory with a known bus address, and
-`hw::Hal` (monotonic clock, sleep, barriers, optional logging). Then:
+`hw::Barrier` (fences) for the data path and `hw::Sleep` + `hw::Diag`
+(monotonic clock, sleep, optional logs and events) for the control path. Then:
 
-1. Look up quirks: `Config::for_pci_config(&pci_config)` (or
-   `Config::for_pci(PciId::new(vendor, device))`), optionally `|= quirks::vendor_combination_quirks(id,
-   &dmi)`. Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests. Honour
+1. Look up quirks: `Config::for_pci(PciKey::read_from(&pci_config))` (always
+   `Some`: Linux binds the whole class), optionally `cfg.quirks |= quirks::vendor_combination_quirks(id,
+   &dmi)` before attaching. What a quirk changes in the sequences is resolved once into
+   `ctrl.params()` (`Params`); the flags stay for display. Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests. Honour
    the quirks the driver only reports: `DMA_ADDRESS_BITS_48` (DMA mask),
    `BROKEN_MSI` (use MSI-X/INTx), `SINGLE_VECTOR`,
    `NO_DEEPEST_PS`/`NO_APST` (power management, not implemented here),
@@ -167,7 +184,8 @@ Implement `hw::Mmio` over BAR0 (volatile 32/64-bit accesses),
    expiry try `ctrl.abort`, then if `ctrl.needs_reset()` or the abort does
    not help, `pair.reset()` every pair and re-run step 2 onwards
    (Linux `nvme_timeout` → `nvme_reset_work`).
-6. To stop: `delete_io_queue_pair` each pair, then `shutdown`.
+6. To stop: `delete_io_queue_pair` each pair, then `shutdown`; `into_buffers`
+   on each pair and the controller hands the queue memory back.
 
 The caller owns: the cid space, all payload/list/identify memory, interrupt
 vectors, the PCI config space (including the FLR fallback Linux uses when
@@ -186,9 +204,12 @@ vectors, the PCI config space (including the FLR fallback Linux uses when
   commands, no Compare/Verify/Reservations builders beyond the shared layout.
 * SGL: builder emits a single Last Segment (as Linux); the model accepts
   chained segments and bit buckets but the driver never produces them.
-* Admin commands are issued one at a time; Linux runs them concurrently from
-  blk-mq. Admin completions are polled at `Timeouts::admin_poll` unless the
-  caller's `Hal::sleep` is woken by the admin interrupt.
+* `admin_command` issues one admin command at a time; Linux runs them
+  concurrently from blk-mq. A caller that wants several in flight uses
+  `submit_admin`/`poll_admin` (at most `depth - 2` outstanding: cids are a
+  counter that skips the AER's). Admin completions are polled at
+  `Timeouts::admin.poll` unless the caller's `Sleep::sleep` is woken by the
+  admin interrupt.
 * Namespace scanning policy (`nvme_scan_work`, sequential fallback for
   `IDENTIFY_CNS` controllers) is left to the caller; the primitives are here.
 * No keep-alive, firmware download/commit, format, sanitize, security, directives, ZNS.

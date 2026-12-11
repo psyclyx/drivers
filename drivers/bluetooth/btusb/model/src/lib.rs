@@ -27,11 +27,63 @@
 use std::collections::VecDeque;
 
 use bt_hci::wire::PacketType;
-use bt_hci_model::{HciController, ModelConfig};
+use bt_hci_model::HciController;
+use sim::Presence;
 use usb::wire::ch9::{SetupPacket, Speed};
 use usb_model::{ClassFunction, Ctrl, Pkt, VirtualDevice};
 
-pub use bt_hci_model::{Fault, LePeer, Peer};
+pub use bt_hci_model::{LePeer, Peer};
+
+/// The dongle: the controller, how its USB side behaves, its speed and ids.
+#[derive(Debug, Clone)]
+pub struct ModelConfig {
+    /// The HCI controller behind the USB function.
+    pub controller: bt_hci_model::ModelConfig,
+    /// USB behaviour.
+    pub usb: UsbOptions,
+    /// Bus speed.
+    pub speed: Speed,
+    /// `idVendor`.
+    pub vendor: u16,
+    /// `idProduct`.
+    pub product: u16,
+}
+
+impl ModelConfig {
+    /// A full-speed dongle with a generic id (QEMU's old `usb-bt-dongle`
+    /// ids, 0a12:0001, are the CSR row of `quirks_table`).
+    #[must_use]
+    pub fn new(controller: bt_hci_model::ModelConfig, usb: UsbOptions) -> Self {
+        Self {
+            controller,
+            usb,
+            speed: Speed::Full,
+            vendor: 0x1d6b,
+            product: 0x0b7e,
+        }
+    }
+
+    /// The same dongle with other ids.
+    #[must_use]
+    pub fn with_ids(self, vendor: u16, product: u16) -> Self {
+        Self {
+            vendor,
+            product,
+            ..self
+        }
+    }
+}
+
+/// What [`BtUsbFunction::inject`] can make go wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// A controller fault (`pure-bt-hci-model`'s).
+    Hci(bt_hci_model::Fault),
+    /// The next command control request is refused with a STALL.
+    StallCommand,
+    /// The next interrupt IN transfer babbles.
+    BabbleEvent,
+}
 
 /// How the USB side behaves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,15 +181,21 @@ pub struct BtUsbFunction {
     pub refused: u32,
     /// Commands received over the control endpoint.
     pub commands: u32,
+    cfg: ModelConfig,
+    faults: Vec<Fault>,
+    presence: Presence,
 }
 
 impl BtUsbFunction {
-    /// A function around a controller built from `cfg`.
+    /// A function built from `cfg`.
     #[must_use]
-    pub fn new(cfg: ModelConfig, opts: UsbOptions) -> Self {
+    pub fn new(cfg: ModelConfig) -> Self {
         Self {
-            ctl: HciController::new(cfg),
-            opts,
+            ctl: HciController::new(cfg.controller.clone()),
+            opts: cfg.usb.clone(),
+            cfg,
+            faults: Vec::new(),
+            presence: Presence::new(0),
             events: Stream::default(),
             acl: Stream::default(),
             sco_alt: 0,
@@ -145,6 +203,33 @@ impl BtUsbFunction {
             refused: 0,
             commands: 0,
         }
+    }
+
+    /// The configuration it was built from.
+    #[must_use]
+    pub const fn config(&self) -> &ModelConfig {
+        &self.cfg
+    }
+
+    /// Queue `fault` at `now_ns`: a controller fault is scheduled by the
+    /// controller, a USB fault hits the next matching request.
+    pub fn inject(&mut self, fault: Fault, now_ns: u64) {
+        match fault {
+            Fault::Hci(f) => self.ctl.inject(f, now_ns),
+            f => self.faults.push(f),
+        }
+    }
+
+    /// The function stops answering: every control request stalls and
+    /// every transfer fails with three bus errors. (Surprise removal of
+    /// the whole device is `usb_model::UsbModel::detach`.)
+    pub fn vanish(&mut self) {
+        self.presence.vanish();
+    }
+
+    fn take_fault(&mut self, f: &Fault) -> bool {
+        let i = self.faults.iter().position(|x| x == f);
+        i.map(|i| self.faults.remove(i)).is_some()
     }
 
     /// Move what the controller has made due into the endpoint streams.
@@ -208,7 +293,14 @@ impl ClassFunction for BtUsbFunction {
     }
 
     fn control(&mut self, setup: SetupPacket, out: &[u8], now_ns: u64) -> Ctrl {
+        if !self.presence.is_present() {
+            return Ctrl::Stall;
+        }
         if setup.request_type == self.opts.cmdreq_type && setup.request == self.opts.cmdreq {
+            if self.take_fault(&Fault::StallCommand) {
+                self.refused += 1;
+                return Ctrl::Stall;
+            }
             self.commands += 1;
             self.ctl.command(out, now_ns);
             return Ctrl::Ok(Vec::new());
@@ -244,6 +336,12 @@ impl ClassFunction for BtUsbFunction {
     }
 
     fn transfer(&mut self, ep: u8, _stream: u16, data: &[u8], max: usize, now_ns: u64) -> Pkt {
+        if !self.presence.is_present() {
+            return Pkt::TransactionError;
+        }
+        if ep == 0x81 && self.take_fault(&Fault::BabbleEvent) {
+            return Pkt::Babble;
+        }
         self.pump(now_ns);
         let o = self.opts.clone();
         match ep {
@@ -278,28 +376,11 @@ impl ClassFunction for BtUsbFunction {
     }
 }
 
-/// A full-speed dongle (QEMU's old `usb-bt-dongle` ids, 0a12:0001 is the
-/// CSR row of `quirks_table`, so a generic id is used by default).
+/// The dongle as a device for `usb_model`'s bus.
 #[must_use]
-pub fn dongle(cfg: ModelConfig, opts: UsbOptions) -> VirtualDevice {
-    dongle_with_ids(Speed::Full, 0x1d6b, 0x0b7e, cfg, opts)
-}
-
-/// A dongle with chosen ids and speed.
-#[must_use]
-pub fn dongle_with_ids(
-    speed: Speed,
-    vendor: u16,
-    product: u16,
-    cfg: ModelConfig,
-    opts: UsbOptions,
-) -> VirtualDevice {
-    VirtualDevice::with_class(
-        speed,
-        vendor,
-        product,
-        Box::new(BtUsbFunction::new(cfg, opts)),
-    )
+pub fn dongle(cfg: ModelConfig) -> VirtualDevice {
+    let (speed, vendor, product) = (cfg.speed, cfg.vendor, cfg.product);
+    VirtualDevice::with_class(speed, vendor, product, Box::new(BtUsbFunction::new(cfg)))
 }
 
 #[cfg(test)]

@@ -983,16 +983,71 @@ impl<'a> Iterator for DescriptorIter<'a> {
     }
 }
 
+/// One descriptor header found by [`DescriptorHeaders`]: where the
+/// descriptor starts, its `bLength` and its `bDescriptorType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DescriptorHeader {
+    /// Offset of `bLength` in the source.
+    pub offset: usize,
+    /// `bLength`: at least 2, and the descriptor fits the walked range.
+    pub len: u8,
+    /// `bDescriptorType`.
+    pub kind: u8,
+}
+
+impl DescriptorHeader {
+    /// The descriptor's bytes as a range of the source.
+    #[inline]
+    #[must_use]
+    pub const fn range(&self) -> core::ops::Range<usize> {
+        self.offset..self.offset + self.len as usize
+    }
+    /// Byte `i` of the descriptor (`0` is `bLength`), or 0 past its end.
+    #[inline]
+    #[must_use]
+    pub fn byte<B: ByteSource + ?Sized>(&self, src: &B, i: usize) -> u8 {
+        if i < usize::from(self.len) && self.offset + i < src.len() {
+            src.u8_at(self.offset + i)
+        } else {
+            0
+        }
+    }
+    /// The class-specific subtype (byte 2) of a `CS_*` descriptor, or 0
+    /// when the descriptor has no third byte.
+    #[inline]
+    #[must_use]
+    pub fn subtype<B: ByteSource + ?Sized>(&self, src: &B) -> u8 {
+        self.byte(src, 2)
+    }
+}
+
 /// Walk the descriptor headers of a blob behind a [`ByteSource`] (a DMA
-/// buffer the device filled), yielding `(offset, bDescriptorType, bLength)`
-/// for every descriptor whose length is at least 2 and fits in `end`.
-/// Stops at the first one that does not, like Linux
-/// `usb_parse_configuration`'s pre-scan ("skipping remainder").
+/// buffer the device filled, a configuration's raw bytes, a slice) with
+/// Linux's tolerant rules. The one walk every class driver needs for its
+/// class-specific descriptors (`extra` ranges): UAS pipe usage, CDC
+/// functional descriptors, UAC entities, HID.
+///
+/// * Default (Linux `usb_parse_configuration`'s pre-scan, `__usb_get_extra_descriptor`,
+///   `snd_usb_find_desc`): yields every descriptor whose `bLength` is at
+///   least 2 and fits the range; stops at the first that does not
+///   ("skipping remainder"). Any input terminates: each step consumes at
+///   least two bytes.
+/// * [`skipping_zero_bytes`](Self::skipping_zero_bytes) (Linux
+///   `cdc_parse_cdc_header`): a zero `bLength` is a garbage byte, skipped
+///   one at a time and counted; a descriptor shorter than `min_len` or
+///   running past the range still stops the walk.
+///
+/// [`stopped_early`](Self::stopped_early) says whether bytes were left
+/// unwalked (Linux's "invalid descriptor length" warnings).
 #[derive(Debug, Clone)]
 pub struct DescriptorHeaders<'a, B: ?Sized> {
     src: &'a B,
     pos: usize,
     end: usize,
+    min_len: u8,
+    skip_zero: bool,
+    garbage: u16,
+    stopped: bool,
 }
 
 impl<'a, B: ByteSource + ?Sized> DescriptorHeaders<'a, B> {
@@ -1003,32 +1058,85 @@ impl<'a, B: ByteSource + ?Sized> DescriptorHeaders<'a, B> {
             src,
             pos: start,
             end: end.min(src.len()),
+            min_len: 2,
+            skip_zero: false,
+            garbage: 0,
+            stopped: false,
         }
     }
-    /// Where the walk stopped.
+    /// Headers in `src[range]`.
+    #[must_use]
+    pub fn in_range(src: &'a B, range: core::ops::Range<usize>) -> Self {
+        Self::new(src, range.start, range.end)
+    }
+    /// `cdc_parse_cdc_header`'s rules: skip zero bytes one at a time
+    /// (counted in [`garbage`](Self::garbage)) and stop at a descriptor
+    /// shorter than `min_len` (CDC: 3) or running past the range.
+    #[must_use]
+    pub const fn skipping_zero_bytes(self, min_len: u8) -> Self {
+        Self {
+            skip_zero: true,
+            min_len: if min_len < 2 { 2 } else { min_len },
+            ..self
+        }
+    }
+    /// The first remaining descriptor of type `kind` (Linux
+    /// `snd_usb_find_desc`, `__usb_get_extra_descriptor`).
+    pub fn find_kind(&mut self, kind: u8) -> Option<DescriptorHeader> {
+        Iterator::find(self, |h| h.kind == kind)
+    }
+    /// Where the walk is (the next descriptor's offset, or where it
+    /// stopped).
     #[inline]
     #[must_use]
     pub const fn position(&self) -> usize {
         self.pos
     }
+    /// Zero bytes skipped so far (only with
+    /// [`skipping_zero_bytes`](Self::skipping_zero_bytes)).
+    #[inline]
+    #[must_use]
+    pub const fn garbage(&self) -> u16 {
+        self.garbage
+    }
+    /// The walk stopped at a malformed descriptor with bytes left over.
+    #[inline]
+    #[must_use]
+    pub const fn stopped_early(&self) -> bool {
+        self.stopped
+    }
 }
 
 impl<B: ByteSource + ?Sized> Iterator for DescriptorHeaders<'_, B> {
-    type Item = (usize, u8, u8);
+    type Item = DescriptorHeader;
 
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.pos + 2 > self.end {
-            return None;
+    fn next(&mut self) -> Option<DescriptorHeader> {
+        loop {
+            if self.pos >= self.end {
+                return None;
+            }
+            let len = self.src.u8_at(self.pos);
+            if len == 0 && self.skip_zero {
+                self.garbage = self.garbage.saturating_add(1);
+                self.pos += 1;
+                continue;
+            }
+            if self.pos + 2 > self.end
+                || len < self.min_len
+                || self.pos + usize::from(len) > self.end
+            {
+                self.stopped = true;
+                self.pos = self.end;
+                return None;
+            }
+            let h = DescriptorHeader {
+                offset: self.pos,
+                len,
+                kind: self.src.u8_at(self.pos + 1),
+            };
+            self.pos += usize::from(len);
+            return Some(h);
         }
-        let len = self.src.u8_at(self.pos);
-        if len < 2 || self.pos + usize::from(len) > self.end {
-            self.end = self.pos;
-            return None;
-        }
-        let ty = self.src.u8_at(self.pos + 1);
-        let off = self.pos;
-        self.pos += usize::from(len);
-        Some((off, ty, len))
     }
 }
 
@@ -1084,10 +1192,32 @@ mod tests {
         /// The two walkers agree on every blob and never run past it.
         #[test]
         fn walkers_agree(blob in prop::collection::vec(any::<u8>(), 0..64)) {
-            let a: Vec<(usize, u8, u8)> = DescriptorHeaders::new(&blob[..], 0, blob.len()).collect();
+            let a: Vec<(usize, u8, u8)> = DescriptorHeaders::new(&blob[..], 0, blob.len()).map(|h| (h.offset, h.kind, h.len)).collect();
             let mut off = 0;
             let b: Vec<(usize, u8, u8)> = DescriptorIter::new(&blob).map(|(t, d)| { let o = off; off += d.len(); (o, t, d.len() as u8) }).collect();
             prop_assert_eq!(a, b);
+        }
+
+        /// The CDC mode against a direct transcription of
+        /// `cdc_parse_cdc_header`'s loop, over arbitrary ranges.
+        #[test]
+        fn skipping_walk_matches_cdc_loop(blob in prop::collection::vec(any::<u8>(), 0..64), a in 0usize..70, b in 0usize..70, min in 0u8..5) {
+            let (start, end) = (a.min(b), a.max(b));
+            let mut w = DescriptorHeaders::new(&blob[..], start, end).skipping_zero_bytes(min);
+            let got: Vec<DescriptorHeader> = w.by_ref().collect();
+            let (mut want, mut garbage, mut at) = (Vec::new(), 0u16, start);
+            let end = end.min(blob.len());
+            let min = min.max(2);
+            while at < end {
+                let l = blob[at];
+                if l == 0 { garbage += 1; at += 1; continue; }
+                if end - at < 2 || l < min || at + usize::from(l) > end { break; }
+                want.push(DescriptorHeader { offset: at, len: l, kind: blob[at + 1] });
+                at += usize::from(l);
+            }
+            prop_assert_eq!(&got, &want);
+            prop_assert_eq!(w.garbage(), garbage);
+            for h in &got { prop_assert!(h.range().end <= end && h.len >= min); }
         }
     }
 

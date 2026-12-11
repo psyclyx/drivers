@@ -410,6 +410,52 @@ impl<M: Mmio> Regs<M> {
     }
 }
 
+/// The register file at `regshift 0` (a PC COM port, `UPIO_PORT`) as an
+/// `hw::regs!` map: what a `probe::Traced` port window decodes with
+/// (`wr8 UART_LCR <- {WLEN=3 STOP=0 PARITY=0 .. DLAB=0}`). The driver
+/// addresses registers by index through [`Regs`] (the constants above),
+/// because the byte offset depends on the port's `regshift`; at `regshift
+/// 0` index and offset coincide, which `map_matches_indices` checks.
+///
+/// Registers sharing an offset (`RX`/`TX`/`DLL`, `IER`/`DLM`, `IIR`/`FCR`/`EFR`,
+/// the `LCR == 0xbf` bank) have one row per direction or bank; a lookup
+/// names the first.
+pub mod map {
+    use super::{Efr, Fcr, Ier, Iir, Lcr, Lsr, Mcr, Msr};
+
+    hw::regs! {
+        /// The 8250 register file at `regshift 0` (`serial_reg.h`).
+        pub map UART8250 {
+            /// `UART_RX` (read, DLAB=0); `UART_TX` on write.
+            UART_RX: u8 = 0;
+            /// `UART_IER` (DLAB=0): interrupt enables never publish memory.
+            UART_IER: Ier = 1, unordered;
+            /// `UART_IIR` (read).
+            UART_IIR: Iir = 2;
+            /// `UART_LCR`.
+            UART_LCR: Lcr = 3;
+            /// `UART_MCR`.
+            UART_MCR: Mcr = 4;
+            /// `UART_LSR`.
+            UART_LSR: Lsr = 5;
+            /// `UART_MSR`.
+            UART_MSR: Msr = 6;
+            /// `UART_SCR`.
+            UART_SCR: u8 = 7;
+            /// `UART_TX` (write, DLAB=0).
+            UART_TX: u8 = 0;
+            /// `UART_FCR` (write).
+            UART_FCR: Fcr = 2;
+            /// `UART_EFR` (`LCR == 0xbf`).
+            UART_EFR: Efr = 2;
+            /// `UART_DLL` (DLAB=1).
+            UART_DLL: u8 = 0;
+            /// `UART_DLM` (DLAB=1).
+            UART_DLM: u8 = 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +488,32 @@ mod tests {
         r.dl_write(0x1234);
         assert_eq!(m.word(0) & 0xffff, 0x1234);
         assert_eq!(r.dl_read(), 0x1234);
+    }
+
+    #[test]
+    fn map_matches_indices() {
+        let pairs = [
+            (map::UART_RX.offset, UART_RX),
+            (map::UART_TX.offset, UART_TX),
+            (map::UART_IER.offset, UART_IER),
+            (map::UART_IIR.offset, UART_IIR),
+            (map::UART_FCR.offset, UART_FCR),
+            (map::UART_EFR.offset, UART_EFR),
+            (map::UART_LCR.offset, UART_LCR),
+            (map::UART_MCR.offset, UART_MCR),
+            (map::UART_LSR.offset, UART_LSR),
+            (map::UART_MSR.offset, UART_MSR),
+            (map::UART_SCR.offset, UART_SCR),
+            (map::UART_DLL.offset, UART_DLL),
+            (map::UART_DLM.offset, UART_DLM),
+        ];
+        for (off, idx) in pairs {
+            assert_eq!(off, usize::from(idx));
+        }
+        assert_eq!(
+            hw::regmap::lookup(map::UART8250, 5).unwrap().reg.name,
+            "UART_LSR"
+        );
     }
 
     #[test]

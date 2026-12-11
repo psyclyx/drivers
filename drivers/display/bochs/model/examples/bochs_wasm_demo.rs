@@ -12,7 +12,7 @@ use bochs::{Config, Controller, MmioTransport, PciId};
 use bochs_model::{BochsModel, ModelConfig};
 use fb::fourcc::DRM_FORMAT_XRGB8888;
 use fb::{Edid, MonoImage, Rect, Rgb, Rop, Surface};
-use hw::BusAddr;
+use hw::{BusAddr, PciKey};
 use sim::Sim;
 
 fn main() {
@@ -23,11 +23,12 @@ fn main() {
     let vram = mcfg.vram as u64;
     let sim = Sim::new(BochsModel::new(mcfg), BusAddr(0));
     sim.set_tracing(false);
-    let cfg = Config::for_pci(PciId::new(0x1234, 0x1111), PciId::new(0x1af4, 0x1100), 2)
-        .expect("bochs-drm binds 1234:1111")
-        .with_bars(vram, 0x1000);
+    let key = PciKey::new(PciId::new(0x1234, 0x1111))
+        .with_subsystem(PciId::new(0x1af4, 0x1100))
+        .with_revision(2);
+    let cfg = Config::for_pci(key, vram, 0x1000).expect("bochs-drm binds 1234:1111");
     let mut dev = Controller::new(MmioTransport::new(sim.mmio()), cfg).expect("attach");
-    let info = dev.probe(&sim).expect("probe");
+    let info = dev.identify(&sim).expect("identify");
     println!(
         "bochs ID {:#06x}, {} KiB VRAM, qext {} bytes",
         info.id,

@@ -15,7 +15,7 @@ use sim::{BusAddr, Sim};
 fn main() {
     let sim = Sim::new(RtcModel::new(ModelConfig::default()), BusAddr(0x1000));
     sim.set_tracing(false);
-    let mut rtc = Controller::new(sim.mmio(), Config::default_pc()).expect("attach");
+    let mut rtc = Controller::new(sim.mmio(), Config::pc()).expect("attach");
     println!(
         "attached: VRT {} encoding {:?} century reg {:?}",
         rtc.is_valid(),
@@ -26,15 +26,15 @@ fn main() {
     let now = sim.run(rtc.read_time(&sim)).expect("read_time");
     println!(
         "time: {:04}-{:02}-{:02} {:02}:{:02}:{:02} (unix {})",
-        now.full_year(),
-        now.month(),
-        now.mday,
+        now.year,
+        now.month,
+        now.day,
         now.hour,
         now.min,
         now.sec,
-        now.to_time64()
+        now.to_secs()
     );
-    let alarm = RtcTime::from_time64(now.to_time64() + 3);
+    let alarm = RtcTime::from_secs(now.to_secs() + 3);
     sim.run(rtc.set_alarm(&sim, &alarm, true))
         .expect("set_alarm");
     let back = sim.run(rtc.read_alarm(&sim)).expect("read_alarm");
@@ -43,7 +43,7 @@ fn main() {
     for _ in 0..50 {
         sim.advance(Duration::from_millis(100));
         if sim.irq_asserted() {
-            fired = Some(rtc.handle_irq());
+            fired = Some(rtc.take_irq());
             break;
         }
     }
@@ -57,8 +57,8 @@ fn main() {
     let later = sim.run(rtc.read_time(&sim)).expect("read_time");
     println!(
         "time now unix {} (+{} s)",
-        later.to_time64(),
-        later.to_time64() - now.to_time64()
+        later.to_secs(),
+        later.to_secs() - now.to_secs()
     );
     println!("ok");
 }

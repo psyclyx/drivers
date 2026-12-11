@@ -7,12 +7,12 @@
 //!     cargo build -p pure-i2c-designware-model --example designware_wasm_demo --target wasm32-wasip1
 //!     wasmtime target/wasm32-wasip1/debug/examples/designware_wasm_demo.wasm
 
-use hw::{Instant, PciId};
+use hw::{Instant, PciId, PciKey};
 use i2c::{Addr, Client, Emulated, I2c, Msg};
 use i2c_designware::{Config, Controller};
 use i2c_designware_model::{DesignWareModel, Fault, ModelConfig};
 use i2c_model::Eeprom;
-use sim::{BusAddr, Sim};
+use sim::{DMA_BASE, Sim};
 
 fn main() {
     let spd = Addr::new(0x50);
@@ -22,10 +22,10 @@ fn main() {
         ..ModelConfig::default()
     })
     .with(spd, Eeprom::from_fn(|i| i.wrapping_mul(3)));
-    let sim = Sim::new(model, BusAddr(0x1000_0000));
+    let sim = Sim::new(model, DMA_BASE);
 
     // An Alder Lake-P LPSS I2C function, as Linux configures it.
-    let cfg = Config::for_pci(PciId::new(0x8086, 0x51e8)).expect("LPSS I2C row");
+    let cfg = Config::for_pci(PciKey::new(PciId::new(0x8086, 0x51e8))).expect("LPSS I2C row");
     let mut dw = Controller::new(sim.mmio(), cfg).expect("DesignWare present");
     sim.run(dw.init(&sim)).expect("init");
     let hw = dw.info();

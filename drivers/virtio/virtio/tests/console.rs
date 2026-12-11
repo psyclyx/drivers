@@ -57,11 +57,11 @@ struct ConsoleWorld {
 impl ConsoleWorld {
     fn new(cfg: ModelConfig, config: Option<&Config>) -> Self {
         let (sim, mut ctrl) = match config {
-            Some(c) => world_with(cfg, c),
+            Some(c) => world_with(cfg, *c),
             None => world(cfg),
         };
         bring_up(&sim, &mut ctrl, Backend::Console);
-        let dev = ConsoleDevice::probe(&ctrl).expect("probe");
+        let dev = ConsoleDevice::identify(&ctrl).expect("probe");
         assert!(dev.multiport());
         let crx = split_queue(&sim, &ctrl, dev.ctrl_rx_queue().unwrap(), 16);
         let ctx = split_queue(&sim, &ctrl, dev.ctrl_tx_queue().unwrap(), 16);
@@ -72,7 +72,7 @@ impl ConsoleWorld {
             setup(&mut ctrl, q).expect("setup");
             live.push(q.index());
         }
-        go_live(&mut ctrl, &live);
+        go_live(&sim, &mut ctrl, &live);
         let crx_bufs = sim.alloc(CTRL_BUFS * CTRL_BUF_LEN, 64);
         let rx_bufs = [0, 1].map(|_| sim.alloc(PORT_BUFS * RX_BUF_LEN, 64));
         let cmd_buf = sim.alloc(64, 64);
@@ -206,7 +206,7 @@ fn probe_reads_max_nr_ports_and_lays_out_queues() {
     let (sim, mut ctrl) = world(ModelConfig::console());
     let f = bring_up(&sim, &mut ctrl, Backend::Console);
     assert!(ConsoleFeatures::from(f).contains(ConsoleFeatures::SUPPORTED));
-    let dev = ConsoleDevice::probe(&ctrl).unwrap();
+    let dev = ConsoleDevice::identify(&ctrl).unwrap();
     assert_eq!(dev.max_nr_ports(), 4);
     assert_eq!(dev.num_queues(), 10);
     assert_eq!(u32::from(ctrl.num_queues().unwrap()), dev.num_queues());
@@ -229,7 +229,7 @@ fn single_port_device_reads_its_size() {
     cfg.console.rows = 43;
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Console);
-    let dev = ConsoleDevice::probe(&ctrl).unwrap();
+    let dev = ConsoleDevice::identify(&ctrl).unwrap();
     assert!(!dev.multiport());
     assert_eq!(dev.max_nr_ports(), 1);
     assert_eq!(dev.num_queues(), 2);
@@ -241,7 +241,7 @@ fn single_port_device_reads_its_size() {
     let mut tx = split_queue(&sim, &ctrl, dev.tx_queue(0).unwrap(), 16);
     setup(&mut ctrl, &rx).unwrap();
     setup(&mut ctrl, &tx).unwrap();
-    go_live(&mut ctrl, &[0, 1]);
+    go_live(&sim, &mut ctrl, &[0, 1]);
     let buf = sim.alloc(RX_BUF_LEN, 64);
     control::post_buf(
         &mut rx,
@@ -282,7 +282,7 @@ fn bad_max_nr_ports_is_rejected() {
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Console);
     assert_eq!(
-        ConsoleDevice::probe(&ctrl),
+        ConsoleDevice::identify(&ctrl),
         Err(Error::Invalid(Invalid::Port(0)))
     );
 }
@@ -399,7 +399,7 @@ fn ports_receive_and_transmit() {
 fn emergency_write_needs_no_queue() {
     let (sim, mut ctrl) = world(ModelConfig::console());
     bring_up(&sim, &mut ctrl, Backend::Console);
-    let dev = ConsoleDevice::probe(&ctrl).unwrap();
+    let dev = ConsoleDevice::identify(&ctrl).unwrap();
     // Before DRIVER_OK, with no queue set up.
     for b in b"panic!" {
         dev.emergency_write(&ctrl, *b).unwrap();
@@ -415,7 +415,7 @@ fn emergency_write_needs_no_queue() {
         .without(ConsoleFeatures::EMERG_WRITE.into());
     let (sim, mut ctrl) = world(cfg);
     bring_up(&sim, &mut ctrl, Backend::Console);
-    let dev = ConsoleDevice::probe(&ctrl).unwrap();
+    let dev = ConsoleDevice::identify(&ctrl).unwrap();
     assert!(matches!(
         dev.emergency_write(&ctrl, b'x'),
         Err(Error::Unsupported(Unsupported::Feature(_)))
@@ -443,7 +443,7 @@ fn dropped_kicks_time_out_in_bound() {
     );
     let waited = w.sim.now() - t0;
     assert!(
-        waited >= fast().ctrl_cmd && waited < fast().ctrl_cmd + ms(5),
+        waited >= fast().ctrl_cmd.limit && waited < fast().ctrl_cmd.limit + ms(5),
         "{waited:?}"
     );
     w.sim.with_device(|m, _| m.inject(Fault::DropKick));
@@ -474,10 +474,10 @@ fn broken_control_queue_and_vanished_device() {
     w.sim.with_device(|m, _| m.inject(Fault::UsedBadId));
     assert!(matches!(
         w.send(control::device_ready(true)),
-        Err(Error::QueueBroken(_))
+        Err(Error::Device(virtio::error::Fault::QueueBroken(_)))
     ));
     w.sim.with_device(|m, _| m.vanish());
-    assert_eq!(w.sim.run(w.ctrl.reset(&w.sim)), Err(Error::ControllerGone));
+    assert_eq!(w.sim.run(w.ctrl.reset(&w.sim)), Err(Error::Gone));
     assert!(w.rx[0].poll_used(&w.sim).is_none());
 }
 

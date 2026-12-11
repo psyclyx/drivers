@@ -3,9 +3,6 @@
 //! `CVAL` is written before `CTL`, and the control-path wait primitives
 //! compose with the timer.
 
-// Cohesion pass 4: this crate still calls the pre-label `hw::wait_*` shims.
-// Phase 3 moves it to `hw::wait::{until, field, bit}` and drops this allow.
-#![allow(deprecated)]
 mod common;
 
 use arm_timer::regs::{Cntkctl, Ctl, frame};
@@ -13,7 +10,6 @@ use arm_timer::{Config, Error, Invalid, SysReg, Timer};
 use arm_timer_model::ModelConfig;
 use common::*;
 use core::time::Duration;
-use hw::wait::wait_for;
 use sim::Access;
 
 #[test]
@@ -58,12 +54,12 @@ fn oneshot_fires_on_time_and_handler_masks() {
     sim.advance(us(500));
     assert!(!sim.irq_asserted());
     assert!(!timer.is_pending());
-    assert!(!timer.handle_irq(), "not ours yet");
+    assert!(!timer.take_irq(), "not ours yet");
     sim.advance(us(500));
     assert!(sim.irq_asserted());
     assert_eq!(sim.asserted_vectors(), vec![1]);
     assert!(timer.is_pending());
-    assert!(timer.handle_irq());
+    assert!(timer.take_irq());
     assert!(!sim.irq_asserted(), "IMASK drops the level output");
     assert!(timer.regs().ctl(Timer::Virt).is_set(Ctl::IMASK));
     assert!(
@@ -89,13 +85,16 @@ fn wait_for_composes_with_the_timer() {
     bring_up(&timer);
     timer.set_next_event_ns(3_000_000).unwrap();
     let t0 = sim.now();
-    let r = sim.run(wait_for(&sim, ms(10), us(100), || {
-        timer.is_pending().then_some(())
-    }));
+    let r = sim.run(wait::until(
+        &sim,
+        TimerPending,
+        Bound::new(ms(10), us(100)),
+        || timer.is_pending().then_some(()),
+    ));
     assert!(r.is_ok());
     let dt = sim.now().since(t0);
     assert!(dt >= ms(3) && dt < ms(4), "{dt:?}");
-    assert!(timer.handle_irq());
+    assert!(timer.take_irq());
 }
 
 #[test]
@@ -156,7 +155,7 @@ fn physical_timer_variant_and_broken_cval() {
     assert_eq!(count_writes(&sim.trace(), frame::CNTP_CTL.offset), 1);
     sim.advance(ms(1));
     assert_eq!(sim.asserted_vectors(), vec![0]);
-    assert!(timer.handle_irq());
+    assert!(timer.take_irq());
     let regs = timer.into_regs();
     assert_eq!(regs.ctl(Timer::Phys).0, 0b111);
 }
