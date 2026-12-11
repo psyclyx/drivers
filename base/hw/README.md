@@ -1,0 +1,189 @@
+# pure-hw (`hw`)
+
+The vocabulary every driver in this workspace is written in: the effect
+traits a caller implements, the verified primitives over them, the bus
+*views* a function driver needs, and the shared error and observation
+vocabulary. `no_std`, no dependencies, `#![forbid(unsafe_code)]`.
+
+## Scope: the charter
+
+`hw` is the `core` layer of `docs/cohesion-pass-4.md` D1. A module belongs
+here only if it is one of the following **and** at least two driver
+families use it:
+
+* **an effect trait:** `mmio`, `portio`, `dma`, `hal`;
+* **a verified primitive over those traits:** `bits`, `flags`, `ring`,
+  `tags`, `wait`, `bytes`, `exec`, `time`;
+* **a function-side bus view:** `pci`, `amba`;
+* **the shared error and observation vocabulary:** `error`, `event`,
+  `lifecycle`, `regmap`.
+
+Anything bus-owner-side (enumeration, resource assignment, AER, hotplug)
+belongs in a subsys (`subsys/pci`), anything about one external
+specification in a `spec` crate, anything about one vendor's family in a
+family crate. Changes here are additive and small; prefer a new module to
+a changed signature.
+
+## API tour for driver authors
+
+### Effects: what a driver may ask of its caller
+
+| Trait | Methods | Who asks for it |
+|-------|---------|-----------------|
+| `Mmio` | `read32/write32/..`, `read(Reg<T>)`, `write`, `modify`, `window` | anything with registers (`M: Mmio`) |
+| `PortIo` | `inb/outb/..`; `PortWindow` makes a port range an `Mmio` | x86 port devices |
+| `DmaBuffer` | `bus_addr`, `read_*`/`write_*`, `sync_for_device/cpu` | rings and tables (`D: DmaBuffer`) |
+| `Clock` | `now() -> Instant` | anything that measures time |
+| `Sleep: Clock` | `sleep(d) -> Self::Delay<'_>` (may return early) | control paths that wait |
+| `Barrier` | `fence(Fence)` | data paths that publish or consume memory |
+| `Diag` | `log`, `log_enabled`, `events_enabled`, `event` (all defaulted) | control paths that report |
+| `Hal: Sleep + Barrier + Diag` | still names `type Mmio`/`type Dma` during pass 4 | existing drivers |
+
+Ask for the narrowest bound: a data path takes `B: Barrier`, a wait
+`H: Sleep + Diag`, an IRQ entry nothing. `Sleep::Delay` is a named type so
+generic embedders can require `Send`; `hw` ships two: `core::future::Ready`
+(a blocking sleep) and `time::Deadline` (an embedder that polls).
+
+### Waiting: `wait::{until, field, bit}` and `Bound`
+
+```rust
+use hw::{Bound, wait, time::{ms, us}};
+
+pub struct Timeouts { pub ready: Bound }                    // was ready + ready_poll
+impl Timeouts { pub const LINUX: Self = Self { ready: Bound::new(ms(500), us(100)) }; }
+
+wait::bit(hal, Wait::Ready, &self.regs, CSTS, Csts::RDY, true, t.ready).await?;
+let c = wait::until(hal, Wait::Counting, t.counting, || (self.count() != first).then(|| ..)).await?;
+```
+
+Each returns `Result<T, Waited<W>>`; `?` turns it into the crate's
+`Error::Timeout { waiting_for, timeout }` or `Error::Gone` (an all-ones
+register read). `timeout.last` carries the last register value a `field`/
+`bit` wait read. Every wait reports `Event::Waited` (label, bound,
+elapsed, outcome) to an observing caller, so drivers do not log their own
+timeouts. The pre-label `wait_for`/`wait_field`/`wait_bit` and `WaitError`
+remain as `#[deprecated]` shims until every driver has moved.
+
+### Errors: `errors!` and `Error<V>`
+
+```rust
+hw::errors! {
+    /// What a timed-out wait was for.
+    pub enum Wait { Ready => "CSTS.RDY to set", Port(u8) => "port {} to settle" }
+    pub enum Invalid { BufferTooSmall { need: usize, have: usize } => "need {need} bytes, have {have}" }
+    pub enum Unsupported { Bcd => "BCD counting" }
+    pub enum Fault { Fatal { csts: u32 } => "controller fatal status (CSTS {csts:#x})" }
+}
+```
+
+expands to the four enums (with `Debug`, `Clone`, `Copy`, `Eq`, a `Display`
+from the messages and a `Label` from the variant names), `From` impls
+into the error, a marker `Vocab`, and `pub type Error = hw::Error<Vocab>;
+pub type Result<T, E = Error>`. `hw::Error` has five variants —
+`Timeout { waiting_for, timeout }`, `Gone`, `Invalid(_)`, `Unsupported(_)`,
+`Device(_)` — and `kind() -> Kind` classifies any driver's error the same
+way. Omitted blocks become `hw::error::Never`. The macro's rustdoc lists
+the row forms and the expansion.
+
+### Lifecycle: `staged!` and `lifecycle::enter`
+
+```rust
+hw::staged! { State { New => Attached, Disabled => Reset, Ready => Running, Failed => Failed } }
+lifecycle::enter(hal, &mut self.state, State::Ready);   // Event::Entered { nvme, Disabled -> Ready }
+```
+
+`Stage` is the shared vocabulary of every `lib.rs` Lifecycle table
+(`Attached`, `Handoff`, `Reset`, `Configured`, `Running`, `Stopped`,
+`Failed`).
+
+### Logging and ignored results
+
+* `log!(hal, Warn, "bad crto {:#x}", x)` passes the crate's
+  `pub const DEVICE: &str` (one line in each `lib.rs`); messages carry no
+  hand-typed prefix.
+* `hw::ignore(hal, Wait::X, result)` replaces `let _ = …await` where
+  Linux discards a result: a failure becomes `Event::Ignored`.
+
+### Registers: `regs!`, `RegMap`, `bitfield!`
+
+```rust
+hw::regs! {
+    /// NVMe controller registers.
+    pub map NVME {
+        NVME_REG_CAP: u64 = 0x00;
+        NVME_REG_CC: Cc = 0x14;
+        NVME_REG_INTMS: u32 = 0x0c, unordered;
+        NVME_REG_DBS: u32 = 0x1000, region;
+        PORT_CMD: PortCmd = 0x118, array(32, 0x80);
+    }
+}
+```
+
+emits the same `pub const NVME_REG_CC: Reg<Cc> = Reg::new(0x14);` a driver
+writes by hand, plus `pub const NVME: RegMap` naming every row (width,
+fields from `bitfield!`, shape, whether a write may publish memory).
+`regmap::lookup(map, offset)` resolves an access for tracers and auditors.
+
+### Memory and tags
+
+* `ring::{Ring, PhaseRing, DescRing}`: verified index math and the
+  host-produced descriptor ring with its doorbell.
+* `tags::TagSet<T>`: command slots as a bit set — `reserve` (lowest
+  free), `reserve_in(mask)`, `reserve_tag(n)`, `release`, `take_all`, and
+  `drain(done)` (release and iterate the finished tags, lowest first).
+* `dma::Segment`, `bytes::ByteSource` as before.
+
+### PCI function view
+
+* `PciConfig`, `Capabilities`, `MsixCap`/`MsixTable` as before.
+* `pci::{ExtCapabilities, find_ext_capability}`: the extended list at
+  `0x100`, bounded at 480 headers (`subsys/pci` re-exports it).
+* `pci::pcie::{ExpCap, Devctl, Lnkctl, mps_code, readrq_code, mps_bytes}`:
+  Device and Link Control for a function driver.
+* `pci::PciKey { id, subsystem, revision, class }` with `read_from(cfg)`:
+  everything an id table matches on; `pci::vendor::{INTEL, AMD, ..}`
+  from `pci_ids.h`.
+
+### Running futures without an executor
+
+`exec::step(fut)` polls once with a no-op waker; `exec::Task` holds a
+pinned future and its output so one loop can advance several bring-ups.
+With `Sleep::Delay = time::Deadline` (`hal-baremetal::PollingHal`) a
+sleeping driver yields instead of blocking. `testing::assert_send(&fut)`
+checks a control future is `Send`.
+
+## Verification
+
+| Component | Tier | Evidence |
+|-----------|------|----------|
+| `bits`, `flags`, `ring`, `bytes`, `portio`, `pci` (narrow access, MSI-X) | T3 | Kani harnesses (pre-existing) and proptests |
+| `tags::TagSet` | T3 | Kani: reserve takes the lowest free (all u32 states), reserve_tag/release, drain yields exactly done ∩ reserved in order (all u8 states); proptest against a list model |
+| `pci::ExtCapabilities` | T3 | Kani: the walk reads at most 480 headers from an adversarial device (inductive step plus initial budget); doc test over a built list |
+| `wait::Bound` | T3 | Kani: deadline saturation for all u64; `max_probes` covers the wait loop under any clock that advances ≥ `poll` per sleep; proptests of the same |
+| `wait::{until, field, bit}` | T1 | unit tests: immediate, late, timeout with last value, all-ones, events emitted / not built when disabled |
+| `errors!`, `Error<V>` | T1 | unit tests and doctests: every row form, `Display`, `Kind`, `?` from `Waited` |
+| `regs!`, `regmap::lookup` | T1 | unit tests and proptest (array rows invert `Reg::at`), doctest |
+| `lifecycle`, `event`, `exec`, `time` | T1 | unit tests and doctests |
+| `pci::pcie` | T1 | field positions against `pci_regs.h`, proptests of the size codes |
+
+Counts: 58 unit tests, 22 doctests, 21 Kani harnesses
+(`scripts/kani.sh -p hw`).
+
+## Performance
+
+Every method is `#[inline]` and generic; nothing allocates or uses `dyn`.
+Events cost nothing unobserved: `Diag::events_enabled` defaults to
+`false`, and `hw` builds an `Event` (and reads the clock for its elapsed
+time) only behind it, so with `NopHal` or a caller that ignores events the
+code is not emitted. No event or log comes from a data path.
+`scripts/asm-check.sh` asserts a doorbell write, a completion poll and a
+descriptor write each compile to one memory instruction.
+
+## Known gaps
+
+* Transitional until the end of cohesion pass 4: `Hal` still carries
+  `type Mmio`/`type Dma`, `NopHal` still has its `<M, D>` parameters, and
+  the deprecated `wait_*` shims remain (crates still using them carry a
+  marked `#![allow(deprecated)]`).
+* `errors!` tuple rows take at most four fields, each used by the
+  message.

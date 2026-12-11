@@ -980,6 +980,7 @@ name = "pure-usb-model"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-scsi",
  "pure-sim",
  "pure-usb",
  "pure-usb-audio",

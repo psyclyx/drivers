@@ -1,0 +1,24 @@
+[package]
+name = "pure-virtio-model"
+description = "Software virtio device (PCI modern and legacy, MMIO v1 and v2; split and packed rings; net, blk, scsi, console, rng, input, gpu and balloon backends) implementing pure_sim::Device, for testing pure-virtio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "virtio_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-virtio"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+virtio.workspace = true
+scsi.workspace = true
+
+[lints]
+workspace = true

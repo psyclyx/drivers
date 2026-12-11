@@ -1,0 +1,28 @@
+[package]
+name = "pure-i2c-designware-model"
+description = "Synopsys DesignWare I2C controller model (FIFOs, the master state machine executing on a pure-i2c-model TargetBus, TX_ABRT sources, read-to-clear interrupts, fault injection) implementing pure_sim::Device, for testing pure-i2c-designware and I2C client drivers behind it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "i2c_designware_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-i2c-designware"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+i2c-designware.workspace = true
+
+[[example]]
+name = "designware_wasm_demo"
+
+[lints]
+workspace = true

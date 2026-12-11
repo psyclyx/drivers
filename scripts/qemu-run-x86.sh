@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build crates/boot-qemu-x86 and run it on QEMU's q35 machine with an NVMe
+# Build harness/boot-qemu-x86 and run it on QEMU's q35 machine with an NVMe
 # controller, the built-in ICH9 AHCI (with a SATA disk), an e1000e, an Intel
 # HDA controller with a codec, virtio-blk (split and packed) and virtio-net
 # attached, plus IPMI KCS and BT interfaces for the platform scenarios. The
@@ -25,7 +25,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CRATE="$ROOT/crates/boot-qemu-x86"
+CRATE="$ROOT/harness/boot-qemu-x86"
 IMG_DIR="${BOOT_QEMU_X86_IMG_DIR:-/tmp/boot-qemu-x86}"
 TIMEOUT="${BOOT_QEMU_X86_TIMEOUT:-90}"
 FEATURES="${BOOT_QEMU_X86_FEATURES-nvme,ahci,e1000e,hda,virtio,pit,hpet,apic,rtc-cmos,i8042,uart8250,ipmi,tpm,sdhci,i2c-i801,bochs}"
@@ -60,7 +60,7 @@ if [ "$BUILD" = 1 ]; then
   args=(cargo build)
   [ "$PROFILE" = release ] && args+=(--release)
   [ -n "$FEATURES" ] && args+=(--features "$FEATURES")
-  echo "==> (cd crates/boot-qemu-x86 && ${args[*]})" >&2
+  echo "==> (cd harness/boot-qemu-x86 && ${args[*]})" >&2
   (cd "$CRATE" && in_shell "${args[@]}")
 fi
 [ -n "$ELF" ] || ELF="$CRATE/target/x86_64-unknown-none/$PROFILE/boot-qemu-x86"

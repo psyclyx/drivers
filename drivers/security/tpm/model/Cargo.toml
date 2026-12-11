@@ -1,0 +1,23 @@
+[package]
+name = "pure-tpm-model"
+description = "Software TPM 2.0 behind a TIS/FIFO register set and a CRB register set, implementing pure_sim::Device, for testing pure-tpm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tpm_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-tpm"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+tpm.workspace = true
+
+[lints]
+workspace = true

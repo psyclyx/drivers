@@ -1,0 +1,104 @@
+[package]
+name = "boot-qemu"
+description = "Bare-metal aarch64 harness that runs the pure drivers against QEMU's device models on the `virt` machine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-only OR MIT"
+repository = "https://github.com/psyclyx/drivers"
+publish = false
+
+# This crate is deliberately *not* a member of the root workspace: it only
+# builds for `aarch64-unknown-none` (see `.cargo/config.toml`), and the root
+# `cargo test --workspace` must stay a host build. The root manifest lists it
+# under `[workspace] exclude`.
+[workspace]
+
+[dependencies]
+hw = { package = "pure-hw", path = "../../base/hw" }
+hal-baremetal = { path = "../hal-baremetal" }
+nvme = { package = "pure-nvme", path = "../../drivers/storage/nvme", optional = true }
+xhci = { package = "pure-xhci", path = "../../drivers/usb/xhci", optional = true }
+ahci = { package = "pure-ahci", path = "../../drivers/storage/ahci", optional = true }
+e1000e = { package = "pure-e1000e", path = "../../drivers/net/e1000e", optional = true }
+igb = { package = "pure-igb", path = "../../drivers/net/igb", optional = true }
+hda = { package = "pure-hda", path = "../../drivers/sound/hda", optional = true }
+virtio = { package = "pure-virtio", path = "../../drivers/virtio/virtio", optional = true }
+usb = { package = "pure-usb", path = "../../subsys/usb", optional = true, features = [
+  "xhci",
+] }
+usb-uas = { package = "pure-usb-uas", path = "../../drivers/storage/usb-uas", optional = true }
+usb-audio = { package = "pure-usb-audio", path = "../../drivers/sound/usb-audio", optional = true }
+arm-timer = { package = "pure-arm-timer", path = "../../drivers/timer/arm-timer", optional = true }
+gic = { package = "pure-gic", path = "../../drivers/irq/gic", optional = true }
+pl011 = { package = "pure-pl011", path = "../../drivers/serial/pl011", optional = true }
+pl031 = { package = "pure-pl031", path = "../../drivers/rtc/pl031", optional = true }
+pci = { package = "pure-pci", path = "../../subsys/pci", optional = true }
+ufs = { package = "pure-ufs", path = "../../drivers/storage/ufs", optional = true }
+bochs = { package = "pure-bochs", path = "../../drivers/display/bochs", optional = true }
+# The spec crates the scenarios name directly (the drivers no longer re-export them).
+scsi = { package = "pure-scsi", path = "../../spec/scsi", optional = true }
+fb = { package = "pure-fb", path = "../../spec/fb", optional = true }
+
+[features]
+default = []
+# Milestone 2 scenarios. Each pulls in the corresponding pure driver crate,
+# which is being written concurrently. The path dependencies are added when
+# the crate is integrated (cargo parses optional path deps even when off).
+nvme = ["dep:nvme"]
+xhci = ["dep:xhci"]
+ahci = ["dep:ahci"]
+e1000e = ["dep:e1000e"]
+igb = ["dep:igb"]
+hda = ["dep:hda"]
+virtio = ["dep:virtio", "dep:scsi"]
+usb = ["dep:usb", "dep:scsi", "xhci"]
+usb-classes = ["usb", "dep:usb-uas", "dep:usb-audio"]
+arm-timer = ["dep:arm-timer"]
+gic = ["dep:gic", "arm-timer"]
+pl011 = ["dep:pl011"]
+pl031 = ["dep:pl031"]
+pci = ["dep:pci"]
+ufs = ["dep:ufs", "dep:scsi"]
+bochs = ["dep:bochs", "dep:fb"]
+bochs-hold = ["bochs"]                                # keep the test pattern up for scripts/qemu-screendump.sh
+# Deliberately take an exception (`brk #0`) to check the vector table and
+# exit-code plumbing; the run must end with status 2.
+selftest-exception = []
+# Stretch goal: boot with an identity-mapped MMU (cacheable RAM, non-cacheable
+# DMA region, Device MMIO). See src/mmu.rs.
+mmu = []
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+debug = 1
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# Caller side of the boundary: unsafe is allowed, every block justified.
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+# (`unreachable_pub` is omitted: in a binary crate every `pub` is unreachable.)
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+module_name_repetitions = "allow"
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+inline_always = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+# No allocator: a scenario's `Err` carries its message in an inline buffer.
+result_large_err = "allow"
+doc_markdown = "allow"

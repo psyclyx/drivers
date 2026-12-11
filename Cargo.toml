@@ -1,86 +1,93 @@
 [workspace]
 resolver = "3"
 # Explicit, not a glob: with many authors adding crates concurrently, a
-# half-written directory under crates/ must not break every cargo command.
-# Add your crate here (one line, alphabetical) as soon as it loads.
+# half-written directory must not break every cargo command. Grouped by
+# layer (docs/cohesion-pass-4.md D1/D3); add your crate (one line, in its
+# group) as soon as it loads, and its entry in [workspace.dependencies].
+# Every crate declares its layer in `[package.metadata.drivers] role`.
 members = [
-  "crates/hal-baremetal",
-  "crates/pure-ahci",
-  "crates/pure-ahci-model",
-  "crates/pure-apic",
-  "crates/pure-apic-model",
-  "crates/pure-arm-timer",
-  "crates/pure-arm-timer-model",
-  "crates/pure-bochs",
-  "crates/pure-bochs-model",
-  "crates/pure-bt-hci",
-  "crates/pure-bt-hci-model",
-  "crates/pure-btusb",
-  "crates/pure-btusb-model",
-  "crates/pure-e1000e",
-  "crates/pure-e1000e-model",
-  "crates/pure-fb",
-  "crates/pure-gic",
-  "crates/pure-gic-model",
-  "crates/pure-hda",
-  "crates/pure-hda-model",
-  "crates/pure-hpet",
-  "crates/pure-hpet-model",
-  "crates/pure-hw",
-  "crates/pure-i2c",
-  "crates/pure-i2c-designware",
-  "crates/pure-i2c-designware-model",
-  "crates/pure-i2c-hid",
-  "crates/pure-i2c-hid-model",
-  "crates/pure-i2c-i801",
-  "crates/pure-i2c-i801-model",
-  "crates/pure-i2c-model",
-  "crates/pure-i8042",
-  "crates/pure-i8042-model",
-  "crates/pure-igb",
-  "crates/pure-igb-model",
-  "crates/pure-igc",
-  "crates/pure-igc-model",
-  "crates/pure-ipmi",
-  "crates/pure-ipmi-model",
-  "crates/pure-nvme",
-  "crates/pure-nvme-model",
-  "crates/pure-pci",
-  "crates/pure-pci-model",
-  "crates/pure-pit",
-  "crates/pure-pit-model",
-  "crates/pure-pl011",
-  "crates/pure-pl011-model",
-  "crates/pure-pl031",
-  "crates/pure-pl031-model",
-  "crates/pure-r8169",
-  "crates/pure-r8169-model",
-  "crates/pure-rtc-cmos",
-  "crates/pure-rtc-cmos-model",
-  "crates/pure-scsi",
-  "crates/pure-sdhci",
-  "crates/pure-sdhci-model",
-  "crates/pure-sim",
-  "crates/pure-simplefb",
-  "crates/pure-simplefb-model",
-  "crates/pure-tpm",
-  "crates/pure-tpm-model",
-  "crates/pure-uart8250",
-  "crates/pure-uart8250-model",
-  "crates/pure-ufs",
-  "crates/pure-ufs-model",
-  "crates/pure-usb",
-  "crates/pure-usb-audio",
-  "crates/pure-usb-model",
-  "crates/pure-usb-ncm",
-  "crates/pure-usb-uas",
-  "crates/pure-virtio",
-  "crates/pure-virtio-model",
-  "crates/pure-xhci",
-  "crates/pure-xhci-model",
+  # base
+  "base/hw",
+  "base/sim",
+  # spec
+  "spec/scsi",
+  "spec/fb",
+  # subsys
+  "subsys/pci",
+  "subsys/pci/model",
+  "subsys/usb",
+  "subsys/usb/model",
+  "subsys/i2c",
+  "subsys/i2c/model",
+  "subsys/bt-hci",
+  "subsys/bt-hci/model",
+  # drivers
+  "drivers/storage/nvme",
+  "drivers/storage/nvme/model",
+  "drivers/storage/ahci",
+  "drivers/storage/ahci/model",
+  "drivers/storage/ufs",
+  "drivers/storage/ufs/model",
+  "drivers/storage/sdhci",
+  "drivers/storage/sdhci/model",
+  "drivers/storage/usb-uas",
+  "drivers/net/e1000e",
+  "drivers/net/e1000e/model",
+  "drivers/net/igb",
+  "drivers/net/igb/model",
+  "drivers/net/igc",
+  "drivers/net/igc/model",
+  "drivers/net/r8169",
+  "drivers/net/r8169/model",
+  "drivers/net/usb-ncm",
+  "drivers/usb/xhci",
+  "drivers/usb/xhci/model",
+  "drivers/sound/hda",
+  "drivers/sound/hda/model",
+  "drivers/sound/usb-audio",
+  "drivers/display/bochs",
+  "drivers/display/bochs/model",
+  "drivers/display/simplefb",
+  "drivers/display/simplefb/model",
+  "drivers/input/i8042",
+  "drivers/input/i8042/model",
+  "drivers/input/i2c-hid",
+  "drivers/input/i2c-hid/model",
+  "drivers/serial/uart8250",
+  "drivers/serial/uart8250/model",
+  "drivers/serial/pl011",
+  "drivers/serial/pl011/model",
+  "drivers/timer/pit",
+  "drivers/timer/pit/model",
+  "drivers/timer/hpet",
+  "drivers/timer/hpet/model",
+  "drivers/timer/arm-timer",
+  "drivers/timer/arm-timer/model",
+  "drivers/irq/apic",
+  "drivers/irq/apic/model",
+  "drivers/irq/gic",
+  "drivers/irq/gic/model",
+  "drivers/rtc/rtc-cmos",
+  "drivers/rtc/rtc-cmos/model",
+  "drivers/rtc/pl031",
+  "drivers/rtc/pl031/model",
+  "drivers/i2c/i2c-designware",
+  "drivers/i2c/i2c-designware/model",
+  "drivers/i2c/i2c-i801",
+  "drivers/i2c/i2c-i801/model",
+  "drivers/bluetooth/btusb",
+  "drivers/bluetooth/btusb/model",
+  "drivers/security/tpm",
+  "drivers/security/tpm/model",
+  "drivers/bmc/ipmi",
+  "drivers/bmc/ipmi/model",
+  "drivers/virtio/virtio",
+  "drivers/virtio/virtio/model",
+  # harness
+  "harness/hal-baremetal",
 ]
-# Bare-metal only (aarch64-unknown-none / x86_64-unknown-none); each has its own workspace. See crates/boot-qemu*.
-exclude = ["crates/boot-qemu", "crates/boot-qemu-x86"]
+# Bare-metal only (aarch64-unknown-none / x86_64-unknown-none); each has its own workspace. See harness/boot-qemu*.
+exclude = ["harness/boot-qemu", "harness/boot-qemu-x86"]
 
 [workspace.package]
 version = "0.1.0"
@@ -117,7 +124,82 @@ std_instead_of_core = "warn"
 alloc_instead_of_core = "warn"
 
 [workspace.dependencies]
-pure-hw = { path = "crates/pure-hw" }
+# Internal crates: package `pure-x`, lib and dependency key `x` (D4 option B).
+hw = { package = "pure-hw", path = "base/hw" }
+sim = { package = "pure-sim", path = "base/sim" }
+scsi = { package = "pure-scsi", path = "spec/scsi" }
+fb = { package = "pure-fb", path = "spec/fb" }
+pci = { package = "pure-pci", path = "subsys/pci" }
+pci-model = { package = "pure-pci-model", path = "subsys/pci/model" }
+usb = { package = "pure-usb", path = "subsys/usb" }
+usb-model = { package = "pure-usb-model", path = "subsys/usb/model" }
+i2c = { package = "pure-i2c", path = "subsys/i2c" }
+i2c-model = { package = "pure-i2c-model", path = "subsys/i2c/model" }
+bt-hci = { package = "pure-bt-hci", path = "subsys/bt-hci" }
+bt-hci-model = { package = "pure-bt-hci-model", path = "subsys/bt-hci/model" }
+nvme = { package = "pure-nvme", path = "drivers/storage/nvme" }
+nvme-model = { package = "pure-nvme-model", path = "drivers/storage/nvme/model" }
+ahci = { package = "pure-ahci", path = "drivers/storage/ahci" }
+ahci-model = { package = "pure-ahci-model", path = "drivers/storage/ahci/model" }
+ufs = { package = "pure-ufs", path = "drivers/storage/ufs" }
+ufs-model = { package = "pure-ufs-model", path = "drivers/storage/ufs/model" }
+sdhci = { package = "pure-sdhci", path = "drivers/storage/sdhci" }
+sdhci-model = { package = "pure-sdhci-model", path = "drivers/storage/sdhci/model" }
+usb-uas = { package = "pure-usb-uas", path = "drivers/storage/usb-uas" }
+e1000e = { package = "pure-e1000e", path = "drivers/net/e1000e" }
+e1000e-model = { package = "pure-e1000e-model", path = "drivers/net/e1000e/model" }
+igb = { package = "pure-igb", path = "drivers/net/igb" }
+igb-model = { package = "pure-igb-model", path = "drivers/net/igb/model" }
+igc = { package = "pure-igc", path = "drivers/net/igc" }
+igc-model = { package = "pure-igc-model", path = "drivers/net/igc/model" }
+r8169 = { package = "pure-r8169", path = "drivers/net/r8169" }
+r8169-model = { package = "pure-r8169-model", path = "drivers/net/r8169/model" }
+usb-ncm = { package = "pure-usb-ncm", path = "drivers/net/usb-ncm" }
+xhci = { package = "pure-xhci", path = "drivers/usb/xhci" }
+xhci-model = { package = "pure-xhci-model", path = "drivers/usb/xhci/model" }
+hda = { package = "pure-hda", path = "drivers/sound/hda" }
+hda-model = { package = "pure-hda-model", path = "drivers/sound/hda/model" }
+usb-audio = { package = "pure-usb-audio", path = "drivers/sound/usb-audio" }
+bochs = { package = "pure-bochs", path = "drivers/display/bochs" }
+bochs-model = { package = "pure-bochs-model", path = "drivers/display/bochs/model" }
+simplefb = { package = "pure-simplefb", path = "drivers/display/simplefb" }
+simplefb-model = { package = "pure-simplefb-model", path = "drivers/display/simplefb/model" }
+i8042 = { package = "pure-i8042", path = "drivers/input/i8042" }
+i8042-model = { package = "pure-i8042-model", path = "drivers/input/i8042/model" }
+i2c-hid = { package = "pure-i2c-hid", path = "drivers/input/i2c-hid" }
+i2c-hid-model = { package = "pure-i2c-hid-model", path = "drivers/input/i2c-hid/model" }
+uart8250 = { package = "pure-uart8250", path = "drivers/serial/uart8250" }
+uart8250-model = { package = "pure-uart8250-model", path = "drivers/serial/uart8250/model" }
+pl011 = { package = "pure-pl011", path = "drivers/serial/pl011" }
+pl011-model = { package = "pure-pl011-model", path = "drivers/serial/pl011/model" }
+pit = { package = "pure-pit", path = "drivers/timer/pit" }
+pit-model = { package = "pure-pit-model", path = "drivers/timer/pit/model" }
+hpet = { package = "pure-hpet", path = "drivers/timer/hpet" }
+hpet-model = { package = "pure-hpet-model", path = "drivers/timer/hpet/model" }
+arm-timer = { package = "pure-arm-timer", path = "drivers/timer/arm-timer" }
+arm-timer-model = { package = "pure-arm-timer-model", path = "drivers/timer/arm-timer/model" }
+apic = { package = "pure-apic", path = "drivers/irq/apic" }
+apic-model = { package = "pure-apic-model", path = "drivers/irq/apic/model" }
+gic = { package = "pure-gic", path = "drivers/irq/gic" }
+gic-model = { package = "pure-gic-model", path = "drivers/irq/gic/model" }
+rtc-cmos = { package = "pure-rtc-cmos", path = "drivers/rtc/rtc-cmos" }
+rtc-cmos-model = { package = "pure-rtc-cmos-model", path = "drivers/rtc/rtc-cmos/model" }
+pl031 = { package = "pure-pl031", path = "drivers/rtc/pl031" }
+pl031-model = { package = "pure-pl031-model", path = "drivers/rtc/pl031/model" }
+i2c-designware = { package = "pure-i2c-designware", path = "drivers/i2c/i2c-designware" }
+i2c-designware-model = { package = "pure-i2c-designware-model", path = "drivers/i2c/i2c-designware/model" }
+i2c-i801 = { package = "pure-i2c-i801", path = "drivers/i2c/i2c-i801" }
+i2c-i801-model = { package = "pure-i2c-i801-model", path = "drivers/i2c/i2c-i801/model" }
+btusb = { package = "pure-btusb", path = "drivers/bluetooth/btusb" }
+btusb-model = { package = "pure-btusb-model", path = "drivers/bluetooth/btusb/model" }
+tpm = { package = "pure-tpm", path = "drivers/security/tpm" }
+tpm-model = { package = "pure-tpm-model", path = "drivers/security/tpm/model" }
+ipmi = { package = "pure-ipmi", path = "drivers/bmc/ipmi" }
+ipmi-model = { package = "pure-ipmi-model", path = "drivers/bmc/ipmi/model" }
+virtio = { package = "pure-virtio", path = "drivers/virtio/virtio" }
+virtio-model = { package = "pure-virtio-model", path = "drivers/virtio/virtio/model" }
+
+# External.
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [profile.release]

@@ -1,0 +1,29 @@
+[package]
+name = "pure-btusb-model"
+description = "A Bluetooth USB dongle for pure-usb-model's bus: the HCI controller of pure-bt-hci-model behind the btusb interface layout (control endpoint commands, interrupt events, bulk ACL, isochronous altsettings), with fault injection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "btusb_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-btusb"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+usb.workspace = true
+usb-model.workspace = true
+bt-hci.workspace = true
+bt-hci-model.workspace = true
+
+[dev-dependencies]
+btusb.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,30 @@
+[package]
+name = "pure-pl011"
+description = "Pure, verified, no_std ARM PrimeCell PL011 UART driver: the hardware knowledge of Linux drivers/tty/serial/amba-pl011.c without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pl011"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+pl011-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

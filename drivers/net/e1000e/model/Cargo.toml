@@ -1,0 +1,23 @@
+[package]
+name = "pure-e1000e-model"
+description = "Software Intel 82574L model implementing pure_sim::Device, for testing pure-e1000e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "e1000e_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-e1000e"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+e1000e.workspace = true
+
+[lints]
+workspace = true

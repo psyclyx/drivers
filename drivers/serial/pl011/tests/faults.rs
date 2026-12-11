@@ -1,0 +1,58 @@
+//! Faults: a cell that is not there, a page that is not a PL011, the ZTE
+//! layout, a transmitter that never drains.
+
+mod common;
+
+use common::*;
+use hw::AmbaId;
+use pl011::{Config, Error, Port, Unsupported, Wait};
+use pl011_model::{Fault, ModelConfig, Pl011Model, Variant};
+use sim::{BusAddr, FlatRegs, Sim};
+
+#[test]
+fn vanished_cell_is_gone() {
+    let sim = Sim::new(Pl011Model::new(ModelConfig::default()), BusAddr(0));
+    let cfg = Config::for_regs(&sim.mmio(), UARTCLK).unwrap();
+    sim.with_device(|m, _| m.vanish());
+    assert!(Config::for_regs(&sim.mmio(), UARTCLK).is_none());
+    assert!(matches!(
+        Port::new(sim.mmio(), cfg),
+        Err(Error::ControllerGone)
+    ));
+}
+
+#[test]
+fn not_a_pl011_and_zte() {
+    let sim = Sim::new(FlatRegs::new(0x1000), BusAddr(0));
+    assert!(Config::for_regs(&sim.mmio(), UARTCLK).is_none());
+    assert_eq!(
+        Config::for_amba_checked(AmbaId(0x0004_1031), UARTCLK).err(),
+        Some(Error::Unsupported(Unsupported::NotPl011))
+    );
+    assert_eq!(
+        Config::for_amba_checked(AmbaId(0x0008_c011), UARTCLK).err(),
+        Some(Error::Unsupported(Unsupported::ZteLayout))
+    );
+    assert!(Config::for_amba_checked(AmbaId(0x0014_1011), UARTCLK).is_ok());
+}
+
+#[test]
+fn stuck_transmitter_times_out_the_flush() {
+    let (sim, mut port) = world(Variant::Arm { rev: 1 });
+    bring_up(&mut port);
+    sim.with_device(|m, _| m.inject(Fault::TxStuck));
+    assert!(port.put(b'x'));
+    let t0 = sim.now();
+    let r = sim.run(port.flush(&sim));
+    assert!(matches!(
+        r,
+        Err(Error::Timeout {
+            waiting_for: Wait::TxDrain,
+            ..
+        })
+    ));
+    assert_eq!(sim.now().since(t0), fast().tx_drain);
+    // Gone mid-wait: reported as such, not as a timeout.
+    sim.with_device(|m, _| m.vanish());
+    assert_eq!(sim.run(port.flush(&sim)), Err(Error::ControllerGone));
+}

@@ -1,0 +1,24 @@
+[package]
+name = "pure-bochs-model"
+description = "Software Bochs/QEMU DISPI display (VBE registers with QEMU's fix-ups, VRAM, VGA attribute blanking, EDID, the QEMU byte-order extension) implementing pure_sim::Device, for testing pure-bochs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "bochs_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-bochs"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+bochs.workspace = true
+fb.workspace = true
+
+[lints]
+workspace = true

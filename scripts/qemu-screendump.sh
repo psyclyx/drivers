@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check what pure-bochs drew is what QEMU shows: boot crates/boot-qemu with
+# Check what pure-bochs drew is what QEMU shows: boot harness/boot-qemu with
 # only the bochs scenario (feature bochs-hold keeps the test pattern up for
 # a few seconds), take a QMP `screendump` of the bochs-display while it is
 # held, checksum the PPM the way the guest checksums its frame, and compare

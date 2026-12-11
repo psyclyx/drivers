@@ -1,0 +1,23 @@
+[package]
+name = "pure-pit-model"
+description = "Software Intel 8254 PIT (three channels counting at 1.193182 MHz under virtual time, modes 0-5, latch, read-back, channel 2 gate, fault injection) implementing pure_sim::Device, for testing pure-pit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pit_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-pit"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+pit.workspace = true
+
+[lints]
+workspace = true

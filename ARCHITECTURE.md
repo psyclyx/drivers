@@ -55,7 +55,7 @@ A driver crate in this workspace:
 ## Layers inside a driver crate
 
 ```
-crates/pure-<dev>/
+drivers/<class>/<dev>/        package `pure-<dev>`, lib `<dev>`
   src/
     lib.rs          public API; the concurrency contract in the crate docs
     regs.rs         register map: `Reg<_>` consts and `bitfield!` types
@@ -70,7 +70,7 @@ crates/pure-<dev>/
   tests/            scenario tests against the device model
   benches/          criterion: data path against a no-op Hal
   README.md         what is implemented, what is verified, how fast
-crates/pure-<dev>-model/   device model implementing `pure_sim::Device`
+  model/            `pure-<dev>-model`: device model implementing `sim::Device`
 ```
 
 The `wire/` layer must be usable on its own: a reader of a packet capture or
@@ -87,20 +87,20 @@ Every driver crate reads the same way:
   HDA). Its arguments are whatever Linux's table is keyed on (an id; id,
   revision and `HCIVERSION`; id, class and subsystem; id, subsystem and
   revision), and `Config::for_pci_config(&impl PciConfig, ..)` beside it
-  reads everything configuration space holds (`pure_hw::PciId::read_from`,
+  reads everything configuration space holds (`hw::PciId::read_from`,
   `read_subsystem_from`, `read_revision_from`, `read_class_from`) and takes
   only what it does not. `Controller::config()`, `quirks()`, `timeouts()`
   and `mmio()` read it back.
-* Configuration space is the caller's (`pure_hw::PciConfig`, bound to one
+* Configuration space is the caller's (`hw::PciConfig`, bound to one
   function); what Linux does to it at probe time is a `Controller` method
-  taking `&impl PciConfig` (`pure_hda::Controller::init_pci` for
-  `azx_init_pci`, `pure_e1000e::Controller::flush_desc_rings` for
-  `e1000_flush_desc_rings`, `pure_virtio::pci::cap::discover` for
+  taking `&impl PciConfig` (`hda::Controller::init_pci` for
+  `azx_init_pci`, `e1000e::Controller::flush_desc_rings` for
+  `e1000_flush_desc_rings`, `virtio::pci::cap::discover` for
   `vp_modern_probe`), never a value the caller has to read and pass in.
   Quirks keyed on DMI strings stay the caller's (`nvme::quirks::vendor_combination_quirks`).
 * A device with more than one register interface for one lifecycle (virtio's
   modern capabilities and legacy I/O block) puts the register access behind
-  a crate trait (`pure_virtio::Transport`) whose methods are plain accesses
+  a crate trait (`virtio::Transport`) whose methods are plain accesses
   and keeps one `Controller<X: Transport>` with the waits and the state
   machine; `Controller::new(xport, cfg)`. A new interface (virtio-mmio) is
   a new implementation of the trait and nothing else.
@@ -115,15 +115,15 @@ Every driver crate reads the same way:
   `Abort` → reset; xHCI `CommandAborted`/`CommandRingStuck`; HDA polling
   mode → bus reset → single-command mode), with the outstanding count
   reset so a lost response cannot block the next command.
-* `quirks.rs` declares its flag set with `pure_hw::flags!` (bit numbers
-  identical to Linux's) and keys its lookup on `pure_hw::PciId`: `pci_quirks`
+* `quirks.rs` declares its flag set with `hw::flags!` (bit numbers
+  identical to Linux's) and keys its lookup on `hw::PciId`: `pci_quirks`
   when Linux's table maps an id to a flag set, `board_for` when it maps an
   id to a board (flags plus per-board behaviour).
 * Every bounded control-path wait takes its bound from the `Timeouts` value
   in `Config` (`LINUX` holds Linux's numbers; a bound `x` polled every
   `x_poll`; fixed delays live there too; bounds derived from device
   registers are pure functions next to it); tests shorten it, kernels do
-  not. A wait for one register field is `pure_hw::wait::wait_bit`/`wait_field`
+  not. A wait for one register field is `hw::wait::wait_bit`/`wait_field`
   (which reports an all-ones read as the device being gone); anything else
   is `wait_for` with a probe closure.
 * Errors are an enum with `Timeout { waiting_for: Wait, timeout }` (the
@@ -133,11 +133,11 @@ Every driver crate reads the same way:
   `BufferMisaligned { align }` for ring and table memory), and
   `Unsupported`. Device-fault variants keep the spec's name
   (`ControllerFatal`/CFS, `ControllerError`/HCE, `PortError`/PxIS).
-* A caller describes payload as `pure_hw::Segment { addr, len }` scatter
+* A caller describes payload as `hw::Segment { addr, len }` scatter
   elements; the driver turns them into PRPs, PRDT entries or descriptors
   and never sees the bytes.
 * A host-produced descriptor ring with a tail register is a
-  `pure_hw::DescRing` (NVMe SQ, e1000e Tx/Rx): slot claim, entry write with
+  `hw::DescRing` (NVMe SQ, e1000e Tx/Rx): slot claim, entry write with
   `sync_for_device`, `needs_doorbell`, fence-then-store `ring_doorbell`.
   Rings with another geometry (xHCI's segmented TRB rings with Link TRBs,
   AHCI's mask-addressed command slots) keep their own index type next to it.
@@ -148,20 +148,20 @@ Every driver crate reads the same way:
   spec's known state), **configure** (program caller memory into the
   device), **start**/**stop** (the data path runs or is quiesced),
   **recover** (after a device-reported fault).
-* Fields of DMA'd spec structures are read through `pure_hw::ByteSource`,
+* Fields of DMA'd spec structures are read through `hw::ByteSource`,
   so the same accessor runs over a `DmaBuffer` and over a `&[u8]`.
 * Diagnostics go through `log!` with the crate name as prefix (`"nvme: "`,
   `"xhci: "`).
-* The bench and unit tests measure against `pure_hw::NopHal` with
+* The bench and unit tests measure against `hw::NopHal` with
   `ArrayMmio` and `HostDma`; no crate writes its own no-op `Hal`.
 
 Every device model reads the same way too: `ModelConfig` + `XModel::new` +
 `config()`, `inject(..)` for faults, `vanish()` to leave the bus,
 `Device::irq_asserted` for its interrupt line and `Device::asserted_vectors`
 when it emulates MSI-X (the default reports vector 0 on the line), the
-`pure_sim::regfile::DwordRegs` shim under `Device` when its registers are
-dwords, and `pure_sim::pci::ConfigBytes` when a driver reads its
-configuration space. Scenario tests share `pure_sim::trace::{find_write,
+`sim::regfile::DwordRegs` shim under `Device` when its registers are
+dwords, and `sim::pci::ConfigBytes` when a driver reads its
+configuration space. Scenario tests share `sim::trace::{find_write,
 count_writes, writes}` for register-order assertions and
 `Sim::asserted_vectors()` beside `Sim::irq_asserted()`.
 

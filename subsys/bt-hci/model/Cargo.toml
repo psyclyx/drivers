@@ -1,0 +1,25 @@
+[package]
+name = "pure-bt-hci-model"
+description = "Software Bluetooth controller speaking HCI (commands, events, ACL with Number Of Completed Packets, inquiry, LE scanning, connections) with fault injection, for testing pure-bt-hci directly or behind a transport model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "bt_hci_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-bt-hci"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+# For the Transport trait and decoding command/ACL headers; every event and
+# return parameter the controller produces is built here independently.
+bt-hci.workspace = true
+
+[lints]
+workspace = true

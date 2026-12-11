@@ -1,0 +1,30 @@
+[package]
+name = "pure-rtc-cmos"
+description = "Pure, verified, no_std MC146818 real-time clock / CMOS driver: the hardware knowledge of Linux drivers/rtc/rtc-cmos.c and rtc-mc146818-lib.c without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rtc_cmos"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+rtc-cmos-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

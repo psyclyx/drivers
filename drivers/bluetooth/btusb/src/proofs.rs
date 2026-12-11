@@ -1,0 +1,193 @@
+//! Kani bounded proofs: reassembly, the id-match rules, the binding's
+//! request type, the ATH3012 rule, the SCO altsetting policy and the CSR
+//! clone test. Run with `scripts/kani.sh -p pure-btusb`.
+
+#![allow(dead_code)]
+
+use crate::bind::{AirMode, isoc_alt};
+use crate::quirks::{BtUsbFlags, DeviceIds, InterfaceIds, Match, Params, ath3012_binds, binding};
+use crate::reasm::{Fed, Reassembler};
+use crate::setup::csr_is_fake;
+use bt_hci::wire::PacketType;
+use bt_hci::wire::rp::LocalVersion;
+
+/// An event of up to 6 bytes split at any point reassembles to itself,
+/// and the reassembler is empty afterwards.
+#[kani::proof]
+#[kani::unwind(8)]
+fn event_any_split() {
+    let plen: u8 = kani::any();
+    kani::assume(plen <= 4);
+    let mut e = [0u8; 6];
+    e[0] = kani::any();
+    e[1] = plen;
+    for b in e.iter_mut().skip(2) {
+        *b = kani::any();
+    }
+    let total = 2 + usize::from(plen);
+    let cut: usize = kani::any();
+    kani::assume(cut <= total);
+    let mut r: Reassembler<8> = Reassembler::new(PacketType::Event);
+    let (n1, f1) = r.feed(&e[..], 0, cut);
+    assert_eq!(n1, cut);
+    if cut == total {
+        assert_eq!(f1, Fed::Complete);
+    } else {
+        assert_eq!(f1, Fed::NeedMore);
+        let (n2, f2) = r.feed(&e[..], cut, total - cut);
+        assert_eq!(n2, total - cut);
+        assert_eq!(f2, Fed::Complete);
+    }
+    assert_eq!(r.frame().unwrap(), &e[..total]);
+    r.consume();
+    assert_eq!(r.pending(), 0);
+}
+
+/// Any 10 bytes, fed as two transfers of 5, into a 6-byte ACL reassembler:
+/// nothing is read past a transfer, pending never exceeds the buffer, and
+/// a complete frame is exactly header plus announced length (the
+/// proptests run the same property over long streams and every split).
+#[kani::proof]
+#[kani::unwind(6)]
+fn acl_never_overflows() {
+    let b: [u8; 10] = kani::any();
+    let mut r: Reassembler<6> = Reassembler::new(PacketType::Acl);
+    for t in 0..2 {
+        let mut off = 5 * t;
+        let end = off + 5;
+        for _ in 0..3 {
+            if off >= end {
+                break;
+            }
+            let (n, f) = r.feed(&b[..], off, end - off);
+            assert!(n <= end - off);
+            off += n;
+            assert!(r.pending() <= 6);
+            if f == Fed::Complete {
+                let fr = r.frame().unwrap();
+                let dlen = usize::from(u16::from_le_bytes([fr[2], fr[3]]));
+                assert_eq!(fr.len(), 4 + dlen);
+                r.consume();
+            }
+        }
+    }
+}
+
+/// `usb_match_one_id`: an interface-class row without a vendor never
+/// matches a vendor-specific device; a device row matches exactly its ids.
+#[kani::proof]
+fn match_rules() {
+    let d = DeviceIds {
+        vendor: kani::any(),
+        product: kani::any(),
+        bcd_device: kani::any(),
+        class: kani::any(),
+        sub_class: kani::any(),
+        protocol: kani::any(),
+    };
+    let i = InterfaceIds {
+        number: kani::any(),
+        class: kani::any(),
+        sub_class: kani::any(),
+        protocol: kani::any(),
+    };
+    let (c, s, p): (u8, u8, u8) = (kani::any(), kani::any(), kani::any());
+    if Match::InterfaceInfo(c, s, p).matches(&d, &i) {
+        assert!(d.class != 0xff && i.class == c && i.sub_class == s && i.protocol == p);
+    }
+    let (v, pr): (u16, u16) = (kani::any(), kani::any());
+    assert_eq!(
+        Match::Device(v, pr).matches(&d, &i),
+        d.vendor == v && d.product == pr
+    );
+}
+
+/// The command request type is always one of Linux's three, AMP never
+/// claims the SCO interface, and the `reset` parameter alone decides
+/// `RESET_ON_CLOSE` absent the CSR/Digianswer rules.
+#[kani::proof]
+fn binding_shape() {
+    let f = BtUsbFlags(kani::any());
+    let d = DeviceIds {
+        vendor: kani::any(),
+        product: kani::any(),
+        bcd_device: kani::any(),
+        class: 0xe0,
+        sub_class: 1,
+        protocol: 1,
+    };
+    let reset: bool = kani::any();
+    let b = binding(
+        f,
+        &d,
+        &Params {
+            reset,
+            ..Params::LINUX
+        },
+    );
+    assert!(b.cmdreq_type == 0x20 || b.cmdreq_type == 0x21 || b.cmdreq_type == 0x40);
+    if f.contains(BtUsbFlags::AMP) {
+        assert!(!b.isoc);
+    }
+    if !f.intersects(BtUsbFlags::CSR.with(BtUsbFlags::DIGIANSWER)) {
+        assert_eq!(b.quirks.contains(bt_hci::Quirks::RESET_ON_CLOSE), !reset);
+    }
+}
+
+/// `btusb_probe`'s ATH3012 rule.
+#[kani::proof]
+fn ath3012_rule() {
+    let bcd: u16 = kani::any();
+    let rom: Option<u32> = if kani::any() { Some(kani::any()) } else { None };
+    let binds = ath3012_binds(bcd, rom);
+    if bcd > 1 {
+        assert!(binds);
+    } else {
+        assert_eq!(binds, rom.is_some_and(|v| v < 0x1_0000));
+    }
+}
+
+/// `btusb_work`'s altsetting is 0 exactly without SCO links, one of
+/// 2/4/5 for 16-bit CVSD, and one of 1/3/6 for transparent.
+#[kani::proof]
+fn isoc_alt_policy() {
+    let n: u8 = kani::any();
+    let cvsd: bool = kani::any();
+    let v: u16 = kani::any();
+    let alt = isoc_alt(
+        n,
+        if cvsd {
+            AirMode::Cvsd
+        } else {
+            AirMode::Transparent
+        },
+        v,
+        kani::any(),
+        kani::any(),
+        kani::any(),
+    );
+    assert_eq!(alt == 0, n == 0);
+    if n > 0 && cvsd && v & 0x20 != 0 {
+        assert!(alt == 2 || alt == 4 || alt == 5);
+    }
+    if n > 0 && !cvsd {
+        assert!(alt == 1 || alt == 3 || alt == 6);
+    }
+}
+
+/// `btusb_setup_csr`: anything not reporting CSR with matching build
+/// numbers is a clone.
+#[kani::proof]
+fn csr_rule() {
+    let v = LocalVersion {
+        status: 0,
+        hci_ver: kani::any(),
+        hci_rev: kani::any(),
+        lmp_ver: kani::any(),
+        manufacturer: kani::any(),
+        lmp_subver: kani::any(),
+    };
+    if v.manufacturer != 10 || v.hci_rev != v.lmp_subver {
+        assert!(csr_is_fake(&v, kani::any()));
+    }
+}

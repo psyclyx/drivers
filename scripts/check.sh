@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # The gate.
 #
-#   scripts/check.sh              full: fmt, clippy, tests, docs, all targets, Kani
+#   scripts/check.sh              full: fmt, deps, clippy, tests, docs, all targets, Kani
 #                                 (Kani skips crates unchanged since their last pass;
 #                                 KANI_FORCE=1 re-proves all; KANI_PAR/KANI_JOBS size the pool)
-#   scripts/check.sh --fast       fmt, clippy, tests, targets; no docs, no Kani
-#   scripts/check.sh -p <crate>   scope clippy/tests/targets/Kani to <crate> (+ its -model)
+#   scripts/check.sh --fast       fmt, deps, clippy, tests, targets; no docs, no Kani
+#   scripts/check.sh -p <crate>   scope clippy/tests/targets/Kani to <crate> (+ its models);
+#                                 <crate> is a package, lib or dependency-key name (`nvme`, `pure-nvme`)
 #
+# Crate sets come from `[package.metadata.drivers]` via scripts/crates.sh.
 # Iterate with `--fast -p <crate>`; run the full gate once before declaring done.
-# QEMU scenarios are a separate step: scripts/qemu-run.sh.
+# QEMU scenarios are a separate step: scripts/qemu-run.sh, scripts/qemu-run-x86.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,29 +23,43 @@ while (($#)); do
   esac
 done
 
-# Workspace members (explicit list in the root Cargo.toml), driver crates only.
-pure_crates() { grep -oE '"crates/pure-[^"]+"' Cargo.toml | tr -d '"' | sed 's#crates/##' | grep -v -- '-model$' | grep -v '^pure-sim$' | sort -u; }
-if [[ -n "$crate" ]]; then
-  pkgs="-p $crate"; [[ -d crates/$crate-model ]] && pkgs="$pkgs -p $crate-model"
-  nostd_crates="$crate"
-else
-  pkgs="--workspace"
-  nostd_crates=$(pure_crates)
-fi
-nostd_pkgs=$(for c in $nostd_crates; do printf -- '-p %s ' "$c"; done)
-
 t0=$(date +%s)
 step() { local name=$1; shift; local s=$(date +%s); echo "==> $name"; "$@"; echo "    ($(( $(date +%s) - s ))s)"; }
 inshell() { nix-shell -A shell --run "$*"; }
 
+# One nix-shell entry for every crate-set query.
+q='scripts/crates.sh nostd | sed "s/^/nostd /"; scripts/crates.sh harness | sed "s/^/harness /"'
+if [[ -n "$crate" ]]; then
+  q+="; p=\$(scripts/crates.sh resolve $(printf %q "$crate")) && echo pkg \$p && scripts/crates.sh models \$p | sed 's/^/model /'"
+fi
+sets=$(inshell "$q")
+all_nostd=$(awk '$1 == "nostd" {print $2}' <<<"$sets")
+harness=$(awk '$1 == "harness" {print $2}' <<<"$sets")
+if [[ -n "$crate" ]]; then
+  pkg=$(awk '$1 == "pkg" {print $2}' <<<"$sets")
+  [[ -n "$pkg" ]] || exit 2
+  models=$(awk '$1 == "model" {print $2}' <<<"$sets")
+  pkgs="-p $pkg$(for m in $models; do printf ' -p %s' "$m"; done)"
+  # Only a no_std crate is built for the bare targets and proved.
+  nostd_crates=$(grep -Fx -- "$pkg" <<<"$all_nostd" || true)
+else
+  pkgs="--workspace"
+  nostd_crates=$all_nostd
+fi
+nostd_pkgs=$(for c in $nostd_crates; do printf -- '-p %s ' "$c"; done)
+harness_pkgs=$(for c in $harness; do printf -- '-p %s ' "$c"; done)
+
 step fmt     inshell 'cargo fmt --all -- --check'
+step deps    inshell 'scripts/crates.sh deps'
 step clippy  inshell "cargo clippy $pkgs --all-targets -- -D warnings"
 # nextest runs test binaries in parallel; doctests still go through cargo test.
 step tests   inshell "cargo nextest run $pkgs --no-fail-fast && cargo test $pkgs --doc"
-step wasm32  inshell "cargo build $nostd_pkgs --target wasm32-unknown-unknown"
-step nostd   inshell "cargo build $nostd_pkgs -p hal-baremetal --target x86_64-unknown-none"
+if [[ -n "$nostd_pkgs" ]]; then
+  step wasm32  inshell "cargo build $nostd_pkgs --target wasm32-unknown-unknown"
+fi
+step nostd   inshell "cargo build $nostd_pkgs $harness_pkgs --target x86_64-unknown-none"
 if [[ -z "$crate" ]]; then
-  step aarch64 inshell 'cargo build -p hal-baremetal --target aarch64-unknown-none'
+  step aarch64 inshell "cargo build $harness_pkgs --target aarch64-unknown-none"
 fi
 
 if (( ! fast )); then
@@ -58,8 +74,11 @@ if (( ! fast )); then
     mkdir -p target/kani/logs target/kani/stamps
     s=$(date +%s)
     inshell "scripts/kani-fingerprint.sh $(echo $nostd_crates)" > target/kani/fingerprints
-    todo=(); cached=0
+    todo=(); cached=0; declare -A seen=()
     while read -r c fp; do
+      # A crate is proved at most once per run (two concurrent Kani runs of
+      # one crate share its target dir).
+      [[ -n "${seen[$c]:-}" ]] && continue; seen[$c]=1
       if [[ -z "${KANI_FORCE:-}" && "$fp" != none && -f "target/kani/stamps/$c" && "$(cat "target/kani/stamps/$c")" == "$fp" ]]; then
         cached=$((cached + 1))
       else
@@ -72,7 +91,7 @@ if (( ! fast )); then
     for c in "${todo[@]}"; do
       while (( $(jobs -rp | wc -l) >= par + 1 )); do wait -n || true; done
       (
-        if scripts/kani.sh -p "$c" > "target/kani/logs/$c.log" 2>&1; then
+        if scripts/kani.sh --package "$c" > "target/kani/logs/$c.log" 2>&1; then
           grep "^$c " target/kani/fingerprints | cut -d' ' -f2 > "target/kani/stamps/$c"
           printf '    %-20s %s\n' "$c" "$(grep -E '^Complete -' "target/kani/logs/$c.log" | tail -1)"
         else

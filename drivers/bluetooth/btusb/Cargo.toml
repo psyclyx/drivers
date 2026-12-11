@@ -1,0 +1,36 @@
+[package]
+name = "pure-btusb"
+description = "Pure, verified, no_std Bluetooth USB transport: the btusb device tables and quirks, endpoint layout, HCI packet reassembly and the generic setup of Linux drivers/bluetooth/btusb.c, over pure-usb's HostController and pure-bt-hci's Transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "btusb"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+# The USB core this class driver binds through, and the HCI core it
+# carries packets for (as pure-virtio's SCSI transport depends on pure-scsi).
+usb.workspace = true
+bt-hci.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+usb-model.workspace = true
+bt-hci-model.workspace = true
+btusb-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

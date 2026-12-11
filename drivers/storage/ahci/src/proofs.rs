@@ -1,0 +1,341 @@
+//! Kani bounded proofs for the pure functions of this crate.
+//!
+//! Compiled only under `cargo kani` (`cfg(kani)`); run with
+//! `scripts/kani.sh -p pure-ahci`. Each harness states a property over
+//! *all* inputs of the given width, so where the proptests sample, these
+//! exhaust.
+
+use hw::{Bits, BusAddr};
+
+use crate::quirks::glob_match;
+use crate::regs::port_base;
+use crate::wire::ata::{NcqErrorLog, TrimRange, read_write_dma, read_write_fpdma, trim_pages_for};
+use crate::wire::cmd::{CmdHeader, CmdHeaderFields, PRDT_MAX_BYTES, PrdtEntry, PrdtError};
+use crate::wire::fis::{D2hFis, H2dFis, SdbFis};
+use crate::wire::taskfile::{DeviceClass, NcqPrio, Taskfile, lba28_ok, lba48_ok};
+
+fn any_taskfile() -> Taskfile {
+    Taskfile {
+        command: kani::any(),
+        feature: kani::any(),
+        hob_feature: kani::any(),
+        nsect: kani::any(),
+        hob_nsect: kani::any(),
+        lbal: kani::any(),
+        lbam: kani::any(),
+        lbah: kani::any(),
+        hob_lbal: kani::any(),
+        hob_lbam: kani::any(),
+        hob_lbah: kani::any(),
+        device: kani::any(),
+        ctl: kani::any(),
+        auxiliary: kani::any(),
+        lba48: true,
+    }
+}
+
+/// `ata_tf_to_fis` followed by `ata_tf_from_fis` (plus the bytes Linux's
+/// decoder ignores) is the identity on every task file, for every PMP and
+/// C bit.
+#[kani::proof]
+fn h2d_fis_roundtrip() {
+    let tf = any_taskfile();
+    let pmp: u8 = kani::any();
+    kani::assume(pmp < 16);
+    let is_cmd: bool = kani::any();
+    let f = H2dFis::encode(&tf, pmp, is_cmd);
+    assert!(f.is_valid());
+    assert_eq!(f.decode(), tf);
+    assert_eq!(f.pmp(), pmp);
+    assert_eq!(f.is_command(), is_cmd);
+}
+
+/// The D2H FIS decoder returns what the model encoded, for every status,
+/// error and address byte.
+#[kani::proof]
+fn d2h_fis_roundtrip() {
+    let tf = any_taskfile();
+    let f = D2hFis::encode(&tf, 0, kani::any());
+    let d = f.decode();
+    assert_eq!(d.status().0, tf.command);
+    assert_eq!(d.error().0, tf.feature);
+    assert_eq!(d.lbal, tf.lbal);
+    assert_eq!(d.lbam, tf.lbam);
+    assert_eq!(d.lbah, tf.lbah);
+    assert_eq!(d.hob_lbal, tf.hob_lbal);
+    assert_eq!(d.hob_lbam, tf.hob_lbam);
+    assert_eq!(d.hob_lbah, tf.hob_lbah);
+    assert_eq!(d.nsect, tf.nsect);
+    assert_eq!(d.hob_nsect, tf.hob_nsect);
+    assert_eq!(d.device, tf.device);
+    // PxSIG layout: lbah:lbam:lbal:nsect
+    let sig = f.signature();
+    assert_eq!((sig >> 24) as u8, tf.lbah);
+    assert_eq!((sig >> 16) as u8, tf.lbam);
+    assert_eq!((sig >> 8) as u8, tf.lbal);
+    assert_eq!(sig as u8, tf.nsect);
+    assert_eq!(
+        DeviceClass::from_signature(sig),
+        DeviceClass::from_signature(f.signature())
+    );
+}
+
+/// SDB FIS fields decode to what was encoded; status bits 7 and 3 are
+/// never transmitted.
+#[kani::proof]
+fn sdb_fis_roundtrip() {
+    let status: u8 = kani::any();
+    let error: u8 = kani::any();
+    let sact: u32 = kani::any();
+    let i: bool = kani::any();
+    let n: bool = kani::any();
+    let f = SdbFis::encode(status, error, sact, i, n);
+    assert!(f.is_valid());
+    assert_eq!(f.status().0, status & 0x77);
+    assert_eq!(f.error(), error);
+    assert_eq!(f.sactive(), sact);
+    assert_eq!(f.is_notification(), n);
+}
+
+/// LBA48 encoding puts the address back together for every 48-bit block
+/// and 16-bit count, and leaves the upper device nibble alone.
+#[kani::proof]
+fn taskfile_lba48_roundtrip() {
+    let block: u64 = kani::any();
+    kani::assume(block < (1 << 48));
+    let n: u32 = kani::any();
+    kani::assume(n >= 1 && n <= 65535);
+    let dev: u8 = kani::any();
+    let tf = Taskfile {
+        device: dev,
+        ..Taskfile::ZERO
+    }
+    .with_lba48(block, n);
+    assert_eq!(tf.lba(), block);
+    assert_eq!(tf.count(), n);
+    assert_eq!(tf.device & 0xf0, (dev & 0xf0) | 0x40);
+    assert!(tf.lba48);
+}
+
+/// LBA28 encoding round-trips for every 28-bit block and count 1..=256,
+/// with 256 encoded as 0.
+#[kani::proof]
+fn taskfile_lba28_roundtrip() {
+    let block: u64 = kani::any();
+    kani::assume(block < (1 << 28));
+    let n: u32 = kani::any();
+    kani::assume(n >= 1 && n <= 256);
+    let tf = Taskfile::ZERO.with_lba28(block, n);
+    assert_eq!(tf.lba(), block);
+    assert_eq!(tf.count(), n);
+    assert_eq!(tf.nsect == 0, n == 256);
+    assert!(!tf.lba48);
+    assert_eq!(tf.device & 0x40, 0x40);
+}
+
+/// The NCQ layout keeps tag, count and LBA apart for every value, and
+/// FUA/priority only touch their own bits.
+#[kani::proof]
+fn taskfile_ncq_roundtrip() {
+    let block: u64 = kani::any();
+    kani::assume(block < (1 << 48));
+    let n: u32 = kani::any();
+    kani::assume(n >= 1 && n <= 65535);
+    let tag: u8 = kani::any();
+    kani::assume(tag < 32);
+    let fua: bool = kani::any();
+    let tf = Taskfile::ZERO
+        .with_ncq(tag, block, n)
+        .with_fua(fua)
+        .with_ncq_prio(NcqPrio::High);
+    assert_eq!(tf.lba(), block);
+    assert_eq!(tf.ncq_count(), n);
+    assert_eq!(tf.ncq_tag(), tag);
+    assert_eq!(tf.device & 0x80 != 0, fua);
+    assert_eq!(tf.device & 0x40, 0x40);
+    assert_eq!(tf.hob_nsect >> 6, 2);
+    let tag2: u8 = kani::any();
+    kani::assume(tag2 < 32);
+    assert_eq!(tf.with_ncq_tag(tag2).ncq_tag(), tag2);
+    assert_eq!(tf.with_ncq_tag(tag2).ncq_count(), n);
+}
+
+/// `read_write_dma` picks LBA28 exactly when Linux's `lba_28_ok()` holds
+/// (and no FUA), and the result decodes to the request.
+#[kani::proof]
+fn rw_dma_builder() {
+    let block: u64 = kani::any();
+    kani::assume(block < (1 << 48));
+    let n: u32 = kani::any();
+    kani::assume(n >= 1 && n <= 65535);
+    // The last sector must be addressable: `lba_48_ok()`.
+    kani::assume(block + n as u64 <= (1 << 48));
+    let write: bool = kani::any();
+    let c = read_write_dma(block, n, write, false, true).unwrap();
+    assert_eq!(c.tf.lba(), block);
+    assert_eq!(c.tf.count(), n);
+    assert_eq!(c.protocol.is_write(), write);
+    assert_eq!(!c.tf.lba48, lba28_ok(block, n));
+    assert!(lba48_ok(block, n));
+    let q = read_write_fpdma(block, n, write, false, NcqPrio::None).unwrap();
+    assert_eq!(q.tf.lba(), block);
+    assert_eq!(q.tf.ncq_count(), n);
+    assert!(q.protocol.is_ncq());
+}
+
+/// A PRDT entry is accepted exactly for even lengths in 2..=4 MiB on even
+/// addresses, and its DBC field is `len - 1`.
+#[kani::proof]
+fn prdt_entry_rules() {
+    let addr: u64 = kani::any();
+    let len: u32 = kani::any();
+    let ioc: bool = kani::any();
+    let s64a: bool = kani::any();
+    let r = PrdtEntry::new(BusAddr(addr), len, ioc, s64a);
+    let ok = len != 0
+        && len <= PRDT_MAX_BYTES
+        && len & 1 == 0
+        && addr & 1 == 0
+        && (s64a || addr >> 32 == 0);
+    assert_eq!(r.is_ok(), ok);
+    if let Ok(e) = r {
+        assert_eq!(e.addr(), BusAddr(addr));
+        assert_eq!(e.byte_count(), len);
+        assert_eq!(e.ioc(), ioc);
+    } else {
+        let e = r.unwrap_err();
+        match e {
+            PrdtError::Empty => assert_eq!(len, 0),
+            PrdtError::TooLong(l) => assert!(l > PRDT_MAX_BYTES),
+            PrdtError::OddLength(l) => assert!(l & 1 == 1),
+            PrdtError::Misaligned(a) => assert!(a.0 & 1 == 1),
+            PrdtError::Address64(a) => assert!(a.0 >> 32 != 0 && !s64a),
+            PrdtError::TableFull => unreachable!(),
+        }
+    }
+}
+
+/// Every command header field survives encode/decode.
+#[kani::proof]
+fn cmd_header_roundtrip() {
+    let cfl: u8 = kani::any();
+    kani::assume(cfl < 32);
+    let pmp: u8 = kani::any();
+    kani::assume(pmp < 16);
+    let f = CmdHeaderFields {
+        cfl,
+        atapi: kani::any(),
+        write: kani::any(),
+        prefetch: kani::any(),
+        reset: kani::any(),
+        bist: kani::any(),
+        clear_busy: kani::any(),
+        pmp,
+        prdtl: kani::any(),
+        prdbc: kani::any(),
+        ctba: BusAddr(kani::any()),
+    };
+    assert_eq!(CmdHeader::encode(&f).decode(), f);
+    assert_eq!(CmdHeaderFields::from_opts(f.opts()).opts(), f.opts());
+}
+
+/// TRIM range entries round-trip and the page count formula covers the
+/// request.
+#[kani::proof]
+fn trim_range_roundtrip() {
+    let lba: u64 = kani::any();
+    kani::assume(lba < (1 << 48));
+    let count: u16 = kani::any();
+    let r = TrimRange { lba, count };
+    assert_eq!(TrimRange::decode(r.encode()), r);
+    let total: u64 = kani::any();
+    kani::assume(total < (1 << 40));
+    let pages = trim_pages_for(total);
+    assert!(pages >= 1);
+    // 64 entries per page, 65535 sectors per entry.
+    assert!(pages * 64 * 65535 >= total);
+    assert!(total == 0 || (pages - 1) * 64 * 65535 < total);
+}
+
+/// The NCQ error log encoder produces a page the parser accepts with the
+/// same tag and task file, and the checksum verifies.
+#[kani::proof]
+#[kani::unwind(513)]
+fn ncq_error_log_roundtrip() {
+    let tag: u8 = kani::any();
+    kani::assume(tag < 32);
+    let tf = Taskfile {
+        command: kani::any(),
+        feature: kani::any(),
+        lbal: kani::any(),
+        lbam: kani::any(),
+        lbah: kani::any(),
+        hob_lbal: kani::any(),
+        hob_lbam: kani::any(),
+        hob_lbah: kani::any(),
+        nsect: kani::any(),
+        hob_nsect: kani::any(),
+        device: kani::any(),
+        lba48: true,
+        ..Taskfile::ZERO
+    };
+    let page = NcqErrorLog::encode(tag, &tf, false);
+    let log = NcqErrorLog::parse(&page).unwrap();
+    assert_eq!(log.tag, tag);
+    assert_eq!(log.tf, tf);
+    assert!(log.checksum_ok);
+    assert!(NcqErrorLog::parse(&NcqErrorLog::encode(tag, &tf, true)).is_none());
+}
+
+/// Port block addressing, and the slot mask `Port::reserve` draws from
+/// (`hw::Bits::low_mask`): exactly `slots` low bits for 1..=32.
+#[kani::proof]
+fn port_base_and_slot_mask() {
+    let n: usize = kani::any();
+    kani::assume(n < 32);
+    assert_eq!(port_base(n), 0x100 + n * 0x80);
+    assert!(port_base(n) + 0x80 <= 0x1100);
+    let slots: u8 = kani::any();
+    kani::assume(slots >= 1 && slots <= 32);
+    let m = u32::low_mask(u32::from(slots));
+    assert_eq!(m.count_ones(), slots as u32);
+    assert_eq!(m.trailing_ones(), slots as u32);
+    // The lowest free slot is the one `reserve` hands out.
+    let reserved: u32 = kani::any();
+    let free = !reserved & m;
+    if free != 0 {
+        let s = free.trailing_zeros();
+        assert!(s < u32::from(slots));
+        assert_eq!(reserved & (1 << s), 0);
+    }
+}
+
+/// Signature classification is a partition of the (lbam, lbah) pairs and
+/// inverts `signature()` for every class that has one.
+#[kani::proof]
+fn signature_classes() {
+    let sig: u32 = kani::any();
+    let c = DeviceClass::from_signature(sig);
+    if let Some(s) = c.signature() {
+        assert_eq!(DeviceClass::from_signature(s), c);
+        assert_eq!(s >> 16, sig >> 16);
+    } else {
+        assert_eq!(c, DeviceClass::Unknown);
+    }
+}
+
+/// The glob matcher: a pattern without metacharacters matches exactly
+/// itself, and `*` alone matches everything, for all short byte strings.
+#[kani::proof]
+#[kani::unwind(10)]
+fn glob_literal_and_star() {
+    let p: [u8; 4] = kani::any();
+    let s: [u8; 4] = kani::any();
+    for b in p {
+        kani::assume(b != b'*' && b != b'?' && b != b'[' && b != b'\\');
+    }
+    assert_eq!(glob_match(&p, &s), p == s);
+    assert!(glob_match(b"*", &s));
+    assert!(glob_match(b"??*", &s));
+    assert!(!glob_match(b"?????", &s));
+}

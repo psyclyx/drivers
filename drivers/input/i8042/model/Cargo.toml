@@ -1,0 +1,23 @@
+[package]
+name = "pure-i8042-model"
+description = "Software i8042 controller with a PS/2 keyboard and mouse behind it, implementing pure_sim::Device, for testing pure-i8042"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "i8042_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-i8042"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+i8042.workspace = true
+
+[lints]
+workspace = true

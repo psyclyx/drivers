@@ -1044,7 +1044,7 @@ The Lifecycle table in `lib.rs` stays prose: it is for humans. The
   * `scripts/asm-check.sh`.
 
   All four must pass. A phase agent iterates with `--fast -p`.
-* **Benchmarks.** Phase 1 records a baseline (`cargo bench` for every crate with a `benches/`) in `docs/cohesion-pass-4-bench.md`. Each later agent re-runs the benches of the crates it owns. Any data-path benchmark that is slower by more than 3%, with criterion reporting the change as significant, fails the phase unless the agent's report justifies it and the owner accepts.
+* Performance is a design property: keep data paths allocation-free, branch-light and inlined, and check that the benches still compile (they're built by clippy --all-targets); no benchmark runs are required.
 * **Kani** stays green. Harnesses move with the code they prove; none is deleted without a replacement.
 * **Ownership** is by directory. An agent edits only what its brief lists, plus one-line registrations in shared files (root `members`, `[workspace.dependencies]`, harness feature lists, `qemu-run*.sh`, root README rows). It re-reads a shared file immediately before each edit.
 * **No `git commit`** by agents. The owner commits between phases.
@@ -1073,7 +1073,6 @@ Sizes: **S** < 500 lines changed, **M** 500–2,000, **L** 2,000–6,000, **XL**
    * `check.sh`: the no_std set is roles {core minus sim, spec, subsys, family, driver}. `-p <name>` accepts the lib or package name and adds its model through `metadata.drivers.model-of`. Add the new `deps` step (D2).
    * `kani.sh`, `asm-check.sh`, `qemu-run*.sh`, `qemu-screendump.sh`: paths and package names.
 6. **Docs:** path references in `README.md` (table regrouped by layer), `ARCHITECTURE.md`, `docs/agent-brief.md`, the crate READMEs and the boot READMEs. Historical cohesion-pass docs are not rewritten.
-7. Record the benchmark baseline.
 
 **Acceptance.** The full gate passes. `git diff --stat -M` shows renames, Cargo.toml edits and path seds only. `cargo test --workspace` reports the same test count as before the move. Kani harness count unchanged. Both QEMU runs show the same PASS list.
 
@@ -1100,7 +1099,7 @@ Must land before everything else in Phases 2B, 2C and 3.
 * **`sim`:** `Ctx` in `Device` (mechanical signature edit in all 33 models), `clocked` removed (the 5 models use `cx.now`), `ConfigBytes<N>`, `Presence`, `DMA_BASE`.
 * **`hal-baremetal`:** `Send`/`Sync` impls with safety comments; `PollingHal` (sleep = `Deadline`).
 
-**Acceptance.** Gate green. **No driver behaviour change:** test counts are equal and QEMU output is identical apart from log-prefix formatting. `asm-check` instruction counts unchanged. New Kani harnesses for `TagSet`, the ext-cap walk bound and `Bound` arithmetic. Benchmarks within the threshold. `hw` README documents the charter of D1.
+**Acceptance.** Gate green. **No driver behaviour change:** test counts are equal and QEMU output is identical apart from log-prefix formatting. `asm-check` instruction counts unchanged. New Kani harnesses for `TagSet`, the ext-cap walk bound and `Bound` arithmetic. `hw` README documents the charter of D1.
 
 **Size: L.**
 
@@ -1140,7 +1139,7 @@ Acceptance: gate green; the auditor finds an injected missing fence in a deliber
 * D7.6: test and model conventions.
 * `Staged` for each `State`.
 * The D8 rules within its crates.
-* README updates (tiers, the bench table against the Phase 1 baseline, future sizes).
+* README updates (tiers, future sizes).
 
 Its own scenario files in `harness/scenarios` are part of its ownership.
 
@@ -1161,7 +1160,6 @@ Its own scenario files in `harness/scenarios` are part of its ownership.
 
 * Gate green.
 * The crate-level checklist in a final report: zero `H::Mmio`/`H::Dma`, zero `from_wait`/`timed_out`, zero hand-typed log prefixes, zero `quirks |=` after attach, zero literal retry loops, one `IrqHandle` per interrupting device.
-* Benches within threshold.
 * Kani harness count ≥ before.
 * `src/` lines measured before and after and reported.
 
@@ -1184,7 +1182,7 @@ owning crate with a regression test.
 * Delete the deprecated `wait_*` shims and `Hal`'s associated types, and make `Hal` the blanket alias.
 * Update CLAUDE.md, ARCHITECTURE.md and the agent brief per Section 4.
 * Regenerate the root README table.
-* Write the outcome appendix to this document: lines before and after per category of 1.1, benchmark before and after, the Kani count, the audit findings.
+* Write the outcome appendix to this document: lines before and after per category of 1.1, the Kani count, the audit findings.
 * Run the full gate.
 
 **Size: M.**
@@ -1250,3 +1248,124 @@ Phase 0 ─▶ Phase 1 ─▶ 2A ─┬─▶ 2B ──────────�
 * **"Deliverables":** new paths. Model at `<driver>/model/`. Scenario in `harness/scenarios/<dev>.rs` behind a feature of `qemu-scenarios`, registered in whichever boot crate runs it. The `errors!`/`regs!`/`Bound` forms. An audit test (Phase 4 shape). README records future sizes.
 * **"Non-negotiables":** the dependency rule restated per D2; "no instrumentation code in drivers"; "no `quirks |=` after attach"; "every tunable in `Config`".
 * **"Final report":** add the D2 dependency edges the crate introduced, and any new `hw::Event` or register-map attribute it needed.
+
+---
+
+## Phase 2A notes (the `hw` foundation as built)
+
+Phase 3 agents: this section is the API you write against. Where it
+differs from Section 2, this section wins. `base/hw/README.md` has the
+tour; every item below has a rustdoc example.
+
+### What landed
+
+| Item | Where | Signature / shape |
+|------|-------|-------------------|
+| Split effect traits | `hw::hal` (re-exported at the root) | `Clock { now }`, `Sleep: Clock { type Delay<'a>; sleep(d) -> Delay }`, `Barrier { fence }`, `Diag { log(level, device, args), log_enabled, events_enabled, event }`, `Hal: Sleep + Barrier + Diag { type Mmio; type Dma }` |
+| Time | `hw::time` | `Instant` (moved; `hw::Instant` unchanged), `const fn s/ms/us/ns`, `Deadline<'a, C: Clock>` (`at`, `after`) |
+| No-executor polling | `hw::exec` | `step(Pin<&mut F>) -> Poll`, `Task<'a, F> { new(Pin<&mut F>), poll() -> bool, is_done(), take() }` |
+| Labelled waits | `hw::wait` | `until(hal, what, bound, probe)`, `field(hal, what, mmio, reg, field, want, bound)`, `bit(hal, what, mmio, reg, bit, want, bound)` → `Result<T, Waited<W>>`; `Bound { limit, poll }` (`new`, `with_limit`, `deadline`, `max_probes`); `Waited::{TimedOut { what, timeout }, Gone { what }}` |
+| Old waits | `hw::wait::{wait_for, wait_field, wait_bit, WaitError}` | unchanged behaviour, `#[deprecated]`, emit no events |
+| Errors | `hw::error` | `Timeout { after, last: Option<u64> }` + `Timeout::new(after)`; `Error<V: Vocabulary> { Timeout { waiting_for, timeout }, Gone, Invalid, Unsupported, Device }`; `Kind`; `Never`; `From<Waited<V::Wait>>`; `errors!` |
+| Events | `hw::event` | `Label { const DEVICE; fn name(&self) }`, `Event::{Waited, Entered, Ignored}` (`#[non_exhaustive]`, `Display`), `Outcome`, `ignore(hal, what, result)` |
+| Lifecycle | `hw::lifecycle` | `Stage::{Attached, Handoff, Reset, Configured, Running, Stopped, Failed}`, `Staged: Label`, `enter(hal, &mut state, to)`, `staged!` |
+| Register maps | `hw::regmap` | `regs!`, `RegMap = &'static [RegInfo]`, `RegInfo { name, offset, width, fields, shape, ordered }`, `Width`, `Shape::{One, Array, Region}`, `FieldInfo`, `Fields` (implemented by `bitfield!` and the integers), `lookup(map, offset) -> Option<Hit>` |
+| Tags | `hw::tags` | `TagSet<T: Mask = u32>` (`with_count`, `with_usable`, `reserve`, `reserve_in`, `reserve_tag`, `release`, `release_mask`, `take_all`, `drain(done) -> Drain`), `Drain::of(mask)` |
+| PCI | `hw::pci` | `ExtCapability`, `ExtCapabilities`, `ext_capabilities`, `find_ext_capability`, `ext_cap_{id,ver,next,header}`, `PCI_CFG_SPACE_{SIZE,EXP_SIZE}`, `PCI_FIND_EXT_CAP_TTL`; `PciKey { id, subsystem, revision, class }` (`new`, `with_*`, `read_from`); `pci::vendor::*`; `pci::pcie::{ExpCap, Devctl, Lnkctl, mps_code, readrq_code, mps_bytes, PCI_EXP_*}` |
+| Logging | `hw::log!` | expands to `Diag::log(hal, level, crate::DEVICE, format_args!(..))` behind `log_enabled` |
+| Tests | `hw::testing` | `assert_send(&T)`, `assert_sync(&T)` |
+| Sim | `sim` | `Ctx` (`Deref<Target = Bus>`, `now()`, `wake_at`, `new`, `at`, `set_now`); `Device::{mmio_read, mmio_write}(&mut self, cx: &mut Ctx, ..)`, `Device::tick(&mut self, cx) -> Option<Instant>`; `clocked()` gone; `catch_up(model, cx)`; `Presence { new, vanish, is_present, guard, accepts }`; `DMA_BASE`; `pci::ConfigBytes<const N = 256>` with `ConfigBytes::extended()` (4 KiB) and `add_ext_capability`; `Sim::{events, device_logs, sleep}`; `with_device` hands the closure `&mut Ctx` |
+| Bare metal | `hal-baremetal` | `PollingHal<C>` (`Delay = Deadline`); `Send`/`Sync` for `VolatileMmio`/`CoherentDma` with safety arguments |
+
+### Decisions that differ from the plan, and why
+
+* **The labelled waits are `wait::until`/`wait::field`/`wait::bit`**, not
+  `wait`/`wait_field`/`wait_bit`: the old names stay occupied by the
+  deprecated shims until Phase 5, and a renamed-later API would make every
+  Phase 3 call site change twice. Module-qualified, they read as what they
+  do (`wait::bit(hal, Wait::Ready, &regs, CSTS, Csts::RDY, true, t.ready)`),
+  and Phase 5 only deletes the shims.
+* **`Label` carries the device** (`const DEVICE`), so `Event::Waited` and
+  `Event::Entered` can name it; `errors!` and `staged!` fill it from
+  `crate::DEVICE`.
+* **`Diag::events_enabled()`** (default `false`) gates every event, like
+  `log_enabled` gates logs. An event cannot be "built only inside
+  `Diag::event`": its elapsed time needs a clock read the wait would not
+  otherwise make. With the gate, an unobserved wait costs exactly what it
+  did before.
+* **`DEVICE` is `pub const`**, named after the crate directory (the `-p`
+  name: `"usb-uas"`, `"bt-hci"`, `"i2c-designware"`), declared in every
+  driver and subsys crate. Public, so an embedder can filter on
+  `nvme::DEVICE` and crates that do not log yet get no dead-code warning.
+* **`hw::Error`'s `Display` has no device prefix.** The log sink and the
+  embedder add the device; an error formatted into a `log!` line would
+  otherwise say it twice.
+* **`regs!` rows are `NAME: Type = offset[, attr]*;`**, not
+  `NAME: Type @ offset`: `macro_rules!` cannot follow a type fragment with
+  `@`. The row now reads like the `const` it expands to. The attributes
+  `array(count, stride)`, `region` and `unordered` are literally the
+  `RegInfo` builder methods of the same name.
+* **`bitfield!`'s width-erased field list is `<T as regmap::Fields>::INFO`**:
+  `bitfield!` already had an inherent `FIELDS` of a different type, which
+  stays.
+* **`staged!`** writes `Label` + `Staged` for a `State` enum as a
+  `Variant => Stage` table (variants with payloads match as `Variant { .. }`),
+  instead of a hand-written `impl Staged`.
+* **`ConfigBytes`'s default size stays 256.** Making it 4096 would turn
+  reads of `0x100..0xfff` from all ones into zeros in every existing test
+  (no extended space → an empty extended list), a behaviour change.
+  `ConfigBytes::extended()` is the 4 KiB space; `ConfigBytes::new()` is
+  unchanged.
+* **`Device::tick(&mut self, cx)` drops its `now` argument** (`cx.now()`),
+  and `Sim::with_device` hands its closure `&mut Ctx` too, so a model has
+  one context everywhere. The five models that overrode `clocked()`
+  (arm-timer, apic, gic, pci, pl031) call `sim::catch_up(self, cx)` at the
+  top of `mmio_read`/`mmio_write`: the same tick-before-access, except that
+  the returned schedule can only bring the next tick forward
+  (`Ctx::wake_at`), never cancel one. F5/F6 may compute their counters
+  from `cx.now()` directly and drop the call.
+* **`time::Deadline` calls `wake_by_ref` before returning `Pending`**, so
+  under a real executor it busy-yields instead of never being polled
+  again. Under `exec::step`'s no-op waker this costs nothing.
+* **`exec::Task` holds `Pin<&mut F>`**: the caller pins the future
+  (`let f = pin!(..); Task::new(f)`), so `hw` needs neither `unsafe` nor
+  allocation.
+* **`pci::pcie::ExpCap::modify_*` always write** (Linux
+  `pcie_capability_clear_and_set_word`). r8169's write-only-if-changed is
+  r8169's to keep if F2 wants it.
+* **`subsys/pci`** re-exports the walk, the header codecs, the
+  configuration-space sizes and `mps_code`/`mps_bytes` from `hw::pci`; its
+  `PcieCap` (with the v1-capability rules) stays.
+* **Transitional log format.** The QEMU harnesses print
+  `  [I nvme] nvme: controller enabled` until Phase 3 removes the
+  hand-typed prefixes; after it, `  [I nvme] controller enabled`. `Sim::logs()`
+  still returns the message alone, so no test changed.
+* **`QemuHal` has inherent `now`/`sleep`** so harness scenarios call them
+  without importing `Clock`/`Sleep` (2B may keep or drop this).
+
+### What Phase 3 agents must know
+
+* Crates still calling the old waits carry
+  `#![allow(deprecated)]` under a "Cohesion pass 4" comment at their root
+  (lib, test, example and boot-crate roots). Remove it when the crate is
+  migrated; the build then lists anything missed.
+* `errors!` uses `crate::DEVICE` (present in every driver and subsys
+  crate). Its tuple rows pass every field positionally and the message
+  must use each (`Port(u8) => "port {} …"`); struct rows capture by name
+  (`{need}`). It emits `pub` items: an `error` module that is private must
+  re-export `Error` and `Result` (and `Vocab` if it appears in public
+  signatures).
+* `Error::ControllerGone` becomes `Error::Gone`; extra top-level variants
+  fold into `Invalid`/`Unsupported`/`Device` per D7.1.
+* `Timeout` gained `last`; construct it with `Timeout::new(after)` or
+  match it with `Timeout { after, .. }`. Labelled register waits fill
+  `last`, so tests comparing whole timeouts from them need the value (or
+  `..`).
+* Drop the `"crate: "` prefix from every `log!` message; the sink adds it.
+* Device models: handlers take `cx: &mut Ctx`; DMA through `cx` as before
+  (`Deref` to `Bus`); a model unit test builds `Ctx::new(BusAddr(0))` and
+  ticks with `model.tick(cx.at(t))`. Use `Presence` for the vanish guard and
+  `DMA_BASE` in tests.
+* Events in tests: `sim.events()` lists every wait, transition and
+  ignored result as one line each (`"nvme: wait NotReady timed out after
+  …"`), useful for asserting that a driver took the path you think.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build crates/boot-qemu and run it on QEMU's virt machine with an NVMe
+# Build harness/boot-qemu and run it on QEMU's virt machine with an NVMe
 # controller, an xHCI controller (with a USB mass-storage device) and an ICH9
 # AHCI controller (with a SATA disk) attached.
 #
@@ -21,7 +21,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CRATE="$ROOT/crates/boot-qemu"
+CRATE="$ROOT/harness/boot-qemu"
 IMG_DIR="${BOOT_QEMU_IMG_DIR:-/tmp/boot-qemu}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
@@ -58,7 +58,7 @@ if [ "$BUILD" = 1 ]; then
   args=(cargo build)
   [ "$PROFILE" = release ] && args+=(--release)
   [ -n "$FEATURES" ] && args+=(--features "$FEATURES")
-  echo "==> (cd crates/boot-qemu && ${args[*]})" >&2
+  echo "==> (cd harness/boot-qemu && ${args[*]})" >&2
   (cd "$CRATE" && in_shell "${args[@]}")
 fi
 [ -n "$ELF" ] || ELF="$CRATE/target/aarch64-unknown-none/$PROFILE/boot-qemu"

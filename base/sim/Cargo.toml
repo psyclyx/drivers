@@ -1,0 +1,22 @@
+[package]
+name = "pure-sim"
+description = "Deterministic simulation harness: virtual clock, bus memory and device-model plumbing for testing pure drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sim"
+
+[package.metadata.drivers]
+role = "core"
+# Hosted (std): not part of the no_std build and Kani sets.
+std = true
+
+[dependencies]
+hw.workspace = true
+
+[lints]
+workspace = true

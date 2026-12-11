@@ -1,0 +1,23 @@
+[package]
+name = "pure-igc-model"
+description = "Software Intel I225/I226 model implementing pure_sim::Device, for testing pure-igc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "igc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-igc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+igc.workspace = true
+
+[lints]
+workspace = true

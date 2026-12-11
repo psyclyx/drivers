@@ -1,0 +1,73 @@
+//! # pure-pl031
+//!
+//! A pure, verified, `no_std` driver for the ARM PrimeCell PL031 real-time
+//! clock and its ST Microelectronics derivatives: the hardware knowledge of
+//! Linux `drivers/rtc/rtc-pl031.c` (plus the calendar arithmetic of
+//! `drivers/rtc/lib.c` it relies on) without the kernel: no `rtc_device`,
+//! no `rtc_class_ops`, no wake-IRQ or PM plumbing.
+//!
+//! ## Layers
+//!
+//! | Module | Contents |
+//! |--------|----------|
+//! | [`regs`] | the register map with Linux's `RTC_*` names, `CR`, the interrupt bits |
+//! | [`wire`] | calendar arithmetic (`rtc_time64_to_tm`, `rtc_tm_to_time64`, `rtc_year_days`), BCD, the ST v2 packed date word; pure, usable alone |
+//! | [`quirks`] | `pl031_ids[]` as `AmbaMatch` rows and the three `pl031_vendor_data` variants |
+//! | [`ctrl`] | `Config`, [`Rtc`]: probe, read/set time, alarm, interrupt handler |
+//! | [`error`] | the error type |
+//!
+//! ## Who owns what
+//!
+//! One [`Rtc<M>`] per cell: it owns the register handle and the vendor
+//! variant. Every method is synchronous and takes `&self` (the registers
+//! are the state; the driver caches nothing), so a kernel can share it
+//! under whatever lock protects its RTC. Nothing waits: the PL031 has no
+//! busy bit, so there is no `Timeouts` struct.
+//!
+//! ## Lifecycle
+//!
+//! | Stage | Here | Linux |
+//! |-------|------|-------|
+//! | attach | [`Rtc::new`] (reads `CR`; writes nothing) | `pl031_probe` up to the first `writel` |
+//! | handoff | — (the counter keeps running across resets; nothing to take over) | — |
+//! | reset | — (the PL031 has no reset bit) | — |
+//! | configure | [`Rtc::probe`] (`CR.EN` or `CR.CWEN`, the ST weekday fix) | `pl031_probe` |
+//! | start | [`Rtc::set_alarm`], [`Rtc::alarm_irq_enable`] | `pl031_set_alarm`, `pl031_alarm_irq_enable` |
+//! | stop | [`Rtc::alarm_irq_enable`]`(false)` | `pl031_alarm_irq_enable(0)` |
+//! | recover | [`Rtc::handle_irq`] acknowledges `MIS.AI` | `pl031_interrupt` |
+//!
+//! ## Wiring it into a kernel
+//!
+//! ```text
+//! cfg = Config::for_regs(&regs)?            // PeriphID -> pl031_ids row (None: not a PL031)
+//! rtc = Rtc::new(regs, cfg)?; rtc.probe()   // CR.EN
+//! now = rtc.read_time()                     // DateTime, or read_counter() for the raw seconds
+//! rtc.set_alarm(&at, true)?                 // MR (+ YMR on ST v2), ICR, IMSC
+//! irq: if rtc.handle_irq() { alarm fired }  // MIS.AI -> ICR.AI
+//! ```
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+/// This crate's device name: what `log!` lines and `hw` events from it
+/// are tagged with.
+pub const DEVICE: &str = "pl031";
+
+#[cfg(test)]
+extern crate std;
+
+pub mod ctrl;
+pub mod error;
+pub mod quirks;
+pub mod regs;
+pub mod wire;
+
+#[cfg(kani)]
+mod proofs;
+
+pub use ctrl::{Alarm, Config, Rtc};
+pub use error::{Error, Invalid, Result, Unsupported};
+pub use hw::AmbaId;
+pub use quirks::{AmbaMatch, Variant, Vendor};
+pub use wire::DateTime;

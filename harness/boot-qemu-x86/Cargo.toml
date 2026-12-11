@@ -1,0 +1,98 @@
+[package]
+name = "boot-qemu-x86"
+description = "Bare-metal x86_64 harness that runs the pure drivers against QEMU's device models on the `q35` machine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-only OR MIT"
+repository = "https://github.com/psyclyx/drivers"
+publish = false
+
+# This crate is deliberately *not* a member of the root workspace: it only
+# builds for `x86_64-unknown-none` (see `.cargo/config.toml`), and the root
+# `cargo test --workspace` must stay a host build. The root manifest lists it
+# under `[workspace] exclude`.
+[workspace]
+
+[dependencies]
+hw = { package = "pure-hw", path = "../../base/hw" }
+hal-baremetal = { path = "../hal-baremetal" }
+nvme = { package = "pure-nvme", path = "../../drivers/storage/nvme", optional = true }
+ahci = { package = "pure-ahci", path = "../../drivers/storage/ahci", optional = true }
+e1000e = { package = "pure-e1000e", path = "../../drivers/net/e1000e", optional = true }
+hda = { package = "pure-hda", path = "../../drivers/sound/hda", optional = true }
+virtio = { package = "pure-virtio", path = "../../drivers/virtio/virtio", optional = true }
+pit = { package = "pure-pit", path = "../../drivers/timer/pit", optional = true }
+rtc-cmos = { package = "pure-rtc-cmos", path = "../../drivers/rtc/rtc-cmos", optional = true }
+i8042 = { package = "pure-i8042", path = "../../drivers/input/i8042", optional = true }
+hpet = { package = "pure-hpet", path = "../../drivers/timer/hpet", optional = true }
+apic = { package = "pure-apic", path = "../../drivers/irq/apic", optional = true }
+uart8250 = { package = "pure-uart8250", path = "../../drivers/serial/uart8250", optional = true }
+ipmi = { package = "pure-ipmi", path = "../../drivers/bmc/ipmi", optional = true }
+tpm = { package = "pure-tpm", path = "../../drivers/security/tpm", optional = true }
+sdhci = { package = "pure-sdhci", path = "../../drivers/storage/sdhci", optional = true }
+i2c = { package = "pure-i2c", path = "../../subsys/i2c", optional = true }
+i2c-i801 = { package = "pure-i2c-i801", path = "../../drivers/i2c/i2c-i801", optional = true }
+bochs = { package = "pure-bochs", path = "../../drivers/display/bochs", optional = true }
+# The framebuffer spec crate the bochs scenario names directly.
+fb = { package = "pure-fb", path = "../../spec/fb", optional = true }
+
+[features]
+default = []
+# Driver scenarios. Each pulls in the corresponding pure driver crate and
+# adds its scenario to `scenarios::ALL`.
+nvme = ["dep:nvme"]
+ahci = ["dep:ahci"]
+e1000e = ["dep:e1000e"]
+hda = ["dep:hda"]
+virtio = ["dep:virtio"]
+sdhci = ["dep:sdhci"]
+# PC platform devices at fixed ports/addresses (no PCI).
+pit = ["dep:pit"]
+rtc-cmos = ["dep:rtc-cmos"]
+i8042 = ["dep:i8042"]
+hpet = ["dep:hpet"]
+# The local and I/O APICs; the HPET is the interrupt source it routes.
+apic = ["dep:apic", "dep:hpet"]
+uart8250 = ["dep:uart8250"]
+ipmi = ["dep:ipmi"]
+tpm = ["dep:tpm"]
+i2c-i801 = ["dep:i2c-i801", "dep:i2c"]
+bochs = ["dep:bochs", "dep:fb"]
+# Deliberately take an exception (`ud2`) to check the IDT and exit-code
+# plumbing; the run must end with status 2.
+selftest-exception = []
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+debug = 1
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# Caller side of the boundary: unsafe is allowed, every block justified.
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+# (`unreachable_pub` is omitted: in a binary crate every `pub` is unreachable.)
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+module_name_repetitions = "allow"
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+inline_always = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+# No allocator: a scenario's `Err` carries its message in an inline buffer.
+result_large_err = "allow"
+doc_markdown = "allow"

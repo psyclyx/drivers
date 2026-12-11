@@ -1,0 +1,23 @@
+[package]
+name = "pure-pl031-model"
+description = "Software ARM PrimeCell PL031 RTC (ARM and ST variants, virtual-time counter, alarm) implementing pure_sim::Device, for testing pure-pl031"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pl031_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-pl031"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+pl031.workspace = true
+
+[lints]
+workspace = true

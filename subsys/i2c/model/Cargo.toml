@@ -1,0 +1,22 @@
+[package]
+name = "pure-i2c-model"
+description = "Simulated I2C/SMBus targets (an event-level Target trait, a bus of targets, an SMBus EEPROM) and an ideal I2C adapter over them, for testing pure-i2c adapters and client drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "i2c_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-i2c"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+
+[lints]
+workspace = true

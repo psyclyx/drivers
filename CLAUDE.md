@@ -32,7 +32,7 @@ cargo fmt --all && treefmt                   # before committing
   caller should own.
 - Data path: sync, `#[inline]`, no waiting, no formatting, no `Duration`.
 - Control path: `async fn`, only `Hal::sleep` yields, timeouts via
-  `pure_hw::wait::wait_bit`/`wait_field` (one register field) or `wait_for`
+  `hw::wait::wait_bit`/`wait_field` (one register field) or `wait_for`
   (anything else), measured on `Hal::now`. Every static bound and fixed
   delay lives in a `Timeouts` struct with a `LINUX` constant, carried in
   `Config.timeouts` (bound `x`, poll interval `x_poll`); bounds computed
@@ -43,26 +43,26 @@ cargo fmt --all && treefmt                   # before committing
   `Config::for_pci_config(&impl PciConfig, ..)` reads the key from
   configuration space; anything Linux does to configuration space at probe
   is a `Controller` method taking `&impl PciConfig` (`init_pci`,
-  `flush_desc_rings`); the quirk set is a `pure_hw::flags!` type keyed on
-  `pure_hw::PciId` (`pci_quirks` for id → flags tables, `board_for` for id →
-  board tables); payload arrives as `pure_hw::Segment`s; a host-produced ring
-  with a tail register is a `pure_hw::DescRing`; a device with several
+  `flush_desc_rings`); the quirk set is a `hw::flags!` type keyed on
+  `hw::PciId` (`pci_quirks` for id → flags tables, `board_for` for id →
+  board tables); payload arrives as `hw::Segment`s; a host-produced ring
+  with a tail register is a `hw::DescRing`; a device with several
   register interfaces puts them behind a crate trait and keeps one
   `Controller<X: Transport>`; a command ring with a response ring follows
   the "command channel" shape in ARCHITECTURE.md; the error enum has
   `Timeout { waiting_for: Wait, .. }`, `ControllerGone`, `Invalid(Invalid)`,
   `Unsupported`; `lib.rs` has a "Lifecycle" table (attach / handoff / reset /
   configure / start / stop / recover) and the same headings as the other
-  five; DMA'd spec structures are read through `pure_hw::ByteSource`; `log!`
+  five; DMA'd spec structures are read through `hw::ByteSource`; `log!`
   messages start with the crate name (`"nvme: "`, `"xhci: "`); benches and
-  unit tests use `pure_hw::NopHal` with `ArrayMmio`/`HostDma`, never a
+  unit tests use `hw::NopHal` with `ArrayMmio`/`HostDma`, never a
   private no-op `Hal`.
 - Device models: `ModelConfig` + `config()`, `inject(..)`, `vanish()`,
   `Device::asserted_vectors` when the model emulates MSI-X, and
-  `pure_sim::regfile::DwordRegs` under `Device` for a dword register file;
+  `sim::regfile::DwordRegs` under `Device` for a dword register file;
   the model decodes with the driver's `wire` module but writes its
-  behaviour independently. Tests use `pure_sim::trace::*` for trace
-  assertions and `pure_sim::pci::ConfigBytes` for a configuration space;
+  behaviour independently. Tests use `sim::trace::*` for trace
+  assertions and `sim::pci::ConfigBytes` for a configuration space;
   `tests/common/mod.rs` keeps `world`/`world_with`/`bring_up`.
 - Fences are the driver's job. A method that hands memory to the device
   (doorbell, cycle-bit flip, descriptor publish) takes `hal: &H` and issues
@@ -78,7 +78,7 @@ cargo fmt --all && treefmt                   # before committing
 - Every pure function (encode/decode, index math, size computation) gets a
   proptest against a model and, where the input is bounded, a `#[cfg(kani)]`
   proof harness in `src/proofs.rs` (declare `#[cfg(kani)] mod proofs;` in
-  lib.rs). Run them with `scripts/kani.sh -p <crate>`; `pure-hw/src/proofs.rs`
+  lib.rs). Run them with `scripts/kani.sh -p <crate>`; `base/hw/src/proofs.rs`
   shows the style. Bound symbolic widths *before* doing arithmetic on them in
   `kani::assume`, and give loops an explicit `#[kani::unwind(n)]`.
 - Every driver crate has a README stating: scope, what Linux files it covers,

@@ -1,0 +1,30 @@
+[package]
+name = "pure-gic"
+description = "Pure, verified, no_std Arm Generic Interrupt Controller (GICv3 and GICv2) driver: the hardware knowledge of Linux drivers/irqchip/irq-gic-v3.c and irq-gic.c without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gic"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+gic-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

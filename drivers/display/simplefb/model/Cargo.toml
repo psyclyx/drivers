@@ -1,0 +1,24 @@
+[package]
+name = "pure-simplefb-model"
+description = "Firmware framebuffer model (UEFI GOP, VESA, device-tree simple-framebuffer handoff and the linear framebuffer memory) implementing pure_sim::Device, for testing pure-simplefb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "simplefb_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-simplefb"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+simplefb.workspace = true
+fb.workspace = true
+
+[lints]
+workspace = true

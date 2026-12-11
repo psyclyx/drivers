@@ -1,0 +1,23 @@
+[package]
+name = "pure-arm-timer-model"
+description = "Software Arm Generic Timer (a CNTBaseN memory frame driven by virtual time) implementing pure_sim::Device, for testing pure-arm-timer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_timer_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-arm-timer"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+arm-timer.workspace = true
+
+[lints]
+workspace = true

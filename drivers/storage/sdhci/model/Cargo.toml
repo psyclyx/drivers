@@ -1,0 +1,23 @@
+[package]
+name = "pure-sdhci-model"
+description = "Software SD Host Controller with an SD card and an eMMC device behind it, implementing pure_sim::Device, for testing pure-sdhci"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sdhci_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-sdhci"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+sdhci.workspace = true
+
+[lints]
+workspace = true

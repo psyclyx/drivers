@@ -9,6 +9,7 @@
   nixfmt,
   taplo,
   cargo-show-asm,
+  jq,
   qemu,
   swtpm,
 }:
@@ -56,6 +57,8 @@ mkShell {
     treefmt
     nixfmt
     taplo
+    # Scripts read crate roles and dependency edges from `cargo metadata`.
+    jq
     # Inspect generated code for the data paths (`cargo asm`).
     cargo-show-asm
     # Run drivers against QEMU's device models from a bare-metal harness.

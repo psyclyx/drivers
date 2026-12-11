@@ -1,0 +1,34 @@
+[package]
+name = "pure-i2c-hid"
+description = "Pure, verified, no_std HID-over-I2C protocol driver: the descriptor, command, reset, power and input-report handling of Linux drivers/hid/i2c-hid/i2c-hid-core.c over any pure-i2c adapter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "i2c_hid"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+i2c-model.workspace = true
+i2c-hid-model.workspace = true
+i2c-designware.workspace = true
+i2c-designware-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
