@@ -1272,6 +1272,7 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
         for (i, e) in ring.erst_entries().enumerate() {
             erst.write_bytes(i * ErstEntry::SIZE, &e.to_bytes());
         }
+        erst.sync_for_device(0, erst.len());
         Ok(Self {
             regs,
             ring,
@@ -1284,8 +1285,11 @@ impl<M: Mmio, D: DmaBuffer> Interrupter<M, D> {
 
     /// Program ERSTSZ, ERSTBA and ERDP (Linux `xhci_add_interrupter` +
     /// `xhci_set_hc_event_deq`). Called with the controller halted.
-    /// `write_hi_lo` is `XHCI_WRITE_64_HI_LO`.
-    pub fn program(&self, write_hi_lo: bool) {
+    /// `write_hi_lo` is `XHCI_WRITE_64_HI_LO`. Issues [`Fence::DmaWrite`]
+    /// first: the ERST and the zeroed event ring must be visible before
+    /// ERSTBA is (Linux: `writel()`'s barrier).
+    pub fn program<B: Barrier + ?Sized>(&self, hal: &B, write_hi_lo: bool) {
+        hal.fence(Fence::DmaWrite);
         let size = self.regs.read(InterrupterRegs::ERSTSZ) & !InterrupterRegs::ERSTSZ_MASK;
         self.regs
             .write(InterrupterRegs::ERSTSZ, size | self.ring.segments());

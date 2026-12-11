@@ -136,7 +136,9 @@ impl BulkOnly {
     /// mass-storage interface speaking Bulk-Only, with its first bulk IN
     /// and OUT endpoints (`get_pipes`). `None` if there is none.
     #[must_use]
-    pub fn probe<const I: usize, const E: usize>(config: &Configuration<I, E>) -> Option<Self> {
+    pub fn probe<const I: usize, const E: usize, const R: usize>(
+        config: &Configuration<I, E, R>,
+    ) -> Option<Self> {
         config.interfaces().iter().find_map(|i| {
             let d = i.desc;
             if d.alternate_setting != 0
@@ -339,13 +341,16 @@ impl BulkOnly {
                 have: cdb.len(),
             }),
         )?;
+        iobuf.write_bytes(0, &cbw.to_bytes());
+        // linux: usb_stor_Bulk_transport(): `if (us->fflags & US_FL_BULK32)
+        // { cbwlen = 32; us->iobuf[31] = 0; }`: the pad byte is written only
+        // when it is sent (and synced with the CBW).
         let cbwlen = if self.flags.contains(StorageFlags::BULK32) {
+            iobuf.write_u8(Cbw::SIZE, 0);
             32
         } else {
             Cbw::SIZE
         };
-        iobuf.write_bytes(0, &cbw.to_bytes());
-        iobuf.write_u8(Cbw::SIZE, 0);
         iobuf.sync_for_device(0, cbwlen);
         let seg = Segment::new(iobuf.bus_addr(), cbwlen as u32);
         match self

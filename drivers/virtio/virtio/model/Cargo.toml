@@ -19,6 +19,7 @@ hw.workspace = true
 sim.workspace = true
 virtio.workspace = true
 scsi.workspace = true
+scsi-model.workspace = true
 
 [lints]
 workspace = true

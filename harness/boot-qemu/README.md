@@ -26,8 +26,9 @@ BOOT_QEMU_GDB=1 scripts/qemu-run.sh          # -s -S: wait for gdb on :1234
 ```
 
 The script wraps QEMU in `timeout 60` (override with `BOOT_QEMU_TIMEOUT`) and
-creates the backing images it needs under `/tmp/boot-qemu` (override with
-`BOOT_QEMU_IMG_DIR`). Exit status: `0` every scenario passed or was skipped,
+creates the backing images it needs in a fresh directory per run, removed
+on exit, so concurrent runs never share a disk (set `BOOT_QEMU_IMG_DIR` to
+keep them in a directory of your choice). Exit status: `0` every scenario passed or was skipped,
 `1` a scenario failed or the guest panicked, `2` the guest took a CPU
 exception, `124` timeout.
 

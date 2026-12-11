@@ -487,7 +487,6 @@ fn control_futures_are_send() {
     m.write32(regs::TX_CONFIG.offset, 0x541 << 20); // RTL8168h
     let cfg = Config::for_pci(PciKey::new(PciId::new(0x10ec, 0x8168))).unwrap();
     let mut ctrl = Controller::new(m, cfg).unwrap();
-    let pci = pci_for(Chip::Rtl8168h);
     let buf = D::new(vec![0u8; 4096], hw::BusAddr(0x10_0000));
     let mut tx = r8169::TxQueue::new(
         D::new(vec![0u8; 4096], hw::BusAddr(0x20_0000)),
@@ -518,13 +517,29 @@ fn control_futures_are_send() {
         std::println!("dump_counters: {} bytes", core::mem::size_of_val(&f));
     }
     // `up`/`down` borrow the caller's `PciConfig`: `Send` iff it is `Sync`
-    // (`sim::pci::ConfigBytes` is not), so only their sizes are checked.
+    // (`sim::pci::ConfigBytes` is not; a kernel's config accessor is).
+    let cfg_space = ZeroConfig;
     {
-        let f = ctrl.down(&hal, &pci, &mut tx);
+        let f = ctrl.down(&hal, &cfg_space, &mut tx);
+        assert_send(&f);
         std::println!("down: {} bytes", core::mem::size_of_val(&f));
     }
-    let f = ctrl.up(&hal, &pci, None, &mut tx, &mut rx);
-    std::println!("up: {} bytes", core::mem::size_of_val(&f));
+    {
+        let f = ctrl.up(&hal, &cfg_space, None, &mut tx, &mut rx);
+        assert_send(&f);
+        std::println!("up: {} bytes", core::mem::size_of_val(&f));
+    }
+}
+
+/// A configuration space that is `Sync`: reads zero, drops writes. Only
+/// the types matter to `assert_send`.
+struct ZeroConfig;
+
+impl hw::PciConfig for ZeroConfig {
+    fn read32(&self, _: u16) -> u32 {
+        0
+    }
+    fn write32(&self, _: u16, _: u32) {}
 }
 
 /// A register file that is `Sync` (`ArrayMmio` keeps `Cell`s, so a future

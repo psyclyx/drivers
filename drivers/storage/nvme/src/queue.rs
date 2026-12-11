@@ -47,6 +47,37 @@ pub const QUEUE_ALIGN: u64 = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueFull;
 
+/// Slots from `from` forward to `to` in a ring of `size`.
+#[inline]
+#[must_use]
+pub const fn ring_distance(size: u32, from: u32, to: u32) -> u32 {
+    if to >= from {
+        to - from
+    } else {
+        size - from + to
+    }
+}
+
+/// Are these submission-queue indices one a queue of `size` slots can be
+/// in? All in range, and the rung tail lies on the way from the head to the
+/// tail (entries are rung in the order they were pushed).
+#[inline]
+#[must_use]
+pub const fn sq_indices_valid(size: u32, head: u32, rung: u32, tail: u32) -> bool {
+    head < size
+        && rung < size
+        && tail < size
+        && ring_distance(size, head, rung) <= ring_distance(size, head, tail)
+}
+
+/// A barrier for bookkeeping that publishes nothing.
+struct NoBarrier;
+
+impl Barrier for NoBarrier {
+    #[inline(always)]
+    fn fence(&self, _: Fence) {}
+}
+
 fn check_depth(depth: u32) -> Result<(), Invalid> {
     if (MIN_QUEUE_DEPTH..=MAX_QUEUE_DEPTH).contains(&depth) {
         Ok(())
@@ -170,6 +201,39 @@ impl<D: DmaBuffer> SubmissionQueue<D> {
         self.ring.reset();
     }
 
+    /// The tail last written to the doorbell.
+    #[inline(always)]
+    #[must_use]
+    pub const fn rung_tail(&self) -> u16 {
+        self.ring.rung_tail().0 as u16
+    }
+
+    /// Put the indices back as [`head`](Self::head), [`rung_tail`](Self::rung_tail)
+    /// and [`tail`](Self::tail) reported them (a queue moving between
+    /// contexts). `false` (queue reset to empty) unless
+    /// [`sq_indices_valid`] holds. Touches no memory and no register.
+    pub fn restore(&mut self, head: u16, rung: u16, tail: u16) -> bool {
+        self.ring.reset();
+        let size = self.ring.size();
+        let (head, rung, tail) = (u32::from(head), u32::from(rung), u32::from(tail));
+        if !sq_indices_valid(size, head, rung, tail) {
+            return false;
+        }
+        // `DescRing` is rebuilt the way it got there: slots claimed up to
+        // the rung tail with the head at 0 (never full: rung < size), the
+        // doorbell recorded without a store, then the head moved and the
+        // unrung slots claimed (never full: head..tail holds < size).
+        for _ in 0..rung {
+            let _ = self.ring.claim();
+        }
+        self.ring.ring_doorbell_with(&NoBarrier, || {});
+        let _ = self.ring.set_head(head);
+        for _ in 0..ring_distance(size, rung, tail) {
+            let _ = self.ring.claim();
+        }
+        true
+    }
+
     /// The underlying buffer.
     pub fn buffer(&self) -> &D {
         self.ring.buffer()
@@ -194,6 +258,14 @@ impl<D: DmaBuffer> CompletionQueue<D> {
     /// A queue of `depth` 16-byte entries over `buf`. The buffer is zeroed
     /// so stale phase bits cannot be mistaken for new entries.
     pub fn new(buf: D, depth: u32) -> Result<Self, Invalid> {
+        let mut q = Self::attach(buf, depth)?;
+        q.reset();
+        Ok(q)
+    }
+
+    /// [`new`](Self::new) without zeroing: for memory that already holds a
+    /// live queue (see [`restore`](Self::restore)).
+    pub fn attach(buf: D, depth: u32) -> Result<Self, Invalid> {
         check_depth(depth)?;
         let need = (depth as usize) << CQE_SHIFT;
         if buf.len() < need {
@@ -205,12 +277,10 @@ impl<D: DmaBuffer> CompletionQueue<D> {
         if !buf.bus_addr().is_aligned(QUEUE_ALIGN) {
             return Err(Invalid::BufferMisaligned { align: QUEUE_ALIGN });
         }
-        let mut q = Self {
+        Ok(Self {
             buf,
             ring: PhaseRing::new(depth, true),
-        };
-        q.reset();
-        Ok(q)
+        })
     }
 
     /// Queue depth in entries.
@@ -281,6 +351,22 @@ impl<D: DmaBuffer> CompletionQueue<D> {
         self.buf.zero(0, len);
         self.buf.sync_for_device(0, len);
         self.ring.reset(true);
+    }
+
+    /// Put the consumer state back as [`head`](Self::head) and
+    /// [`expected_phase`](Self::expected_phase) reported it. `false` (queue
+    /// state unchanged) if `head` is out of range. Touches no memory.
+    pub fn restore(&mut self, head: u16, phase: bool) -> bool {
+        if u32::from(head) >= self.ring.size() {
+            return false;
+        }
+        self.ring.reset(phase);
+        // Advancing from slot 0 to `head < size` never wraps, so the phase
+        // stays the one given.
+        for _ in 0..head {
+            self.ring.advance();
+        }
+        true
     }
 
     /// The underlying buffer.
@@ -440,6 +526,80 @@ mod tests {
                 }
                 prop_assert_eq!(cq.has_pending(), read != written);
             }
+        }
+    }
+
+    proptest! {
+        /// A submission queue driven by any push/ring/reclaim sequence and
+        /// restored from its reported indices over the same memory behaves
+        /// identically afterwards.
+        #[test]
+        fn sq_restore_matches_the_original(
+            depth in 2u32..17,
+            ops in prop::collection::vec(0u8..3, 0..120),
+            heads in prop::collection::vec(any::<u16>(), 120),
+        ) {
+            let hal = hal();
+            let mmio = ArrayMmio::<1>::new();
+            let db = Reg::<u32>::new(0);
+            let buf = || HostDma::new(vec![0; depth as usize * 64], BusAddr(0x1000));
+            let mut sq = SubmissionQueue::new(buf(), depth, SQE_SHIFT).unwrap();
+            for (op, h) in ops.iter().zip(&heads) {
+                match op {
+                    0 => { let _ = sq.push(&Sqe::new(1)); }
+                    1 => sq.ring_doorbell(&hal, &mmio, db),
+                    // The device reports a head between the old head and the rung tail.
+                    _ => {
+                        let span = ring_distance(depth, u32::from(sq.head()), u32::from(sq.rung_tail()));
+                        let adv = u32::from(*h) % (span + 1);
+                        let new = (u32::from(sq.head()) + adv) % depth;
+                        prop_assert!(sq.reclaim(new as u16));
+                    }
+                }
+            }
+            let mut back = SubmissionQueue::new(buf(), depth, SQE_SHIFT).unwrap();
+            prop_assert!(back.restore(sq.head(), sq.rung_tail(), sq.tail()));
+            prop_assert_eq!(
+                (back.head(), back.rung_tail(), back.tail(), back.in_flight(), back.needs_doorbell()),
+                (sq.head(), sq.rung_tail(), sq.tail(), sq.in_flight(), sq.needs_doorbell())
+            );
+            // And continues the same way.
+            prop_assert_eq!(back.push(&Sqe::new(1)).ok(), sq.push(&Sqe::new(1)).ok());
+        }
+
+        /// Restoring rejects (and empties) any triple the ring cannot be in.
+        #[test]
+        fn sq_restore_rejects_impossible_indices(depth in 2u32..17, h in 0u16..20, r in 0u16..20, t in 0u16..20) {
+            let mut sq = SubmissionQueue::new(HostDma::new(vec![0; depth as usize * 64], BusAddr(0x1000)), depth, SQE_SHIFT).unwrap();
+            let ok = sq.restore(h, r, t);
+            prop_assert_eq!(ok, sq_indices_valid(depth, h.into(), r.into(), t.into()));
+            if !ok {
+                prop_assert_eq!((sq.head(), sq.tail(), sq.in_flight()), (0, 0, 0));
+            }
+        }
+
+        /// A completion queue restored from `head`/`expected_phase` takes
+        /// the same entries as the original.
+        #[test]
+        fn cq_restore_matches_the_original(depth in 2u32..17, n in 0u32..60) {
+            let hal = hal();
+            let mut cq = CompletionQueue::new(HostDma::new(vec![0; depth as usize * 16], BusAddr(0x2000)), depth).unwrap();
+            let mut phase = true;
+            for i in 0..n {
+                let slot = (i % depth) as usize * 16;
+                let st = crate::wire::cqe::offset::STATUS;
+                cq.buffer_mut().write_u16_le(slot + st, u16::from(phase));
+                prop_assert!(cq.pop(&hal).is_some());
+                if (i + 1) % depth == 0 { phase = !phase; }
+            }
+            let mem = cq.into_buffer();
+            let bytes = mem.bytes().to_vec();
+            let mut back = CompletionQueue::attach(HostDma::new(bytes, BusAddr(0x2000)), depth).unwrap();
+            prop_assert!(back.restore((n % depth) as u16, phase));
+            prop_assert_eq!(back.head(), (n % depth) as u16);
+            prop_assert_eq!(back.expected_phase(), phase);
+            prop_assert!(!back.has_pending());
+            prop_assert!(!back.restore(depth as u16, true));
         }
     }
 }

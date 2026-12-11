@@ -375,6 +375,11 @@ impl<M: Mmio> Controller<M> {
         let save_control = r.read(regs::RTC_CONTROL);
         r.write(regs::RTC_CONTROL, save_control | RTC_SET);
         let save_freq_select = r.read(regs::RTC_FREQ_SELECT);
+        // Register A all ones is no chip (see `avoid_uip`): the writes
+        // below would go nowhere and the clock would silently stay unset.
+        if save_freq_select == 0xff {
+            return Err(Error::Gone);
+        }
         if self.cfg.amd_register_a {
             r.write(
                 regs::RTC_FREQ_SELECT,
@@ -574,7 +579,12 @@ impl<M: Mmio> Controller<M> {
             None => 0,
             Some(hz) => rate_select_for_hz(hz).ok_or(Invalid::Rate(hz))?,
         };
-        let a = self.regs.reg_a().with(RegA::RATE_SELECT, rs);
+        let a = self.regs.reg_a();
+        // All ones is no chip (see `avoid_uip`), not a rate to preserve.
+        if a.0 == 0xff {
+            return Err(Error::Gone);
+        }
+        let a = a.with(RegA::RATE_SELECT, rs);
         self.regs.write(regs::RTC_FREQ_SELECT, a.raw());
         Ok(a)
     }
@@ -588,13 +598,23 @@ impl<M: Mmio> Controller<M> {
     /// `cmos_nvram_read` of one byte: `off` counts from the first NVRAM
     /// byte (`NVRAM_OFFSET`); bytes at 128 and above go through bank 2
     /// when the address space has it.
+    ///
+    /// `0xff` is a valid NVRAM byte and what an empty port reads, so a
+    /// byte of `0xff` is confirmed against register D, whose bits 0..=6
+    /// read zero on a live chip: all ones there is [`Error::Gone`]. Linux
+    /// returns the byte unchecked; one extra index/data pair on the rare
+    /// `0xff` byte keeps a departed chip from reading as erased NVRAM.
     pub fn nvram_read(&self, off: u16) -> Result<u8> {
         let addr = self.nvram_addr(off)?;
-        Ok(if addr < 128 {
+        let b = if addr < 128 {
             self.regs.read(addr as u8)
         } else {
             self.regs.read_bank2((addr - 128) as u8)
-        })
+        };
+        if b == 0xff && self.regs.reg_d().0 == 0xff {
+            return Err(Error::Gone);
+        }
+        Ok(b)
     }
 
     /// `cmos_nvram_write` of one byte. The FADT's alarm and century

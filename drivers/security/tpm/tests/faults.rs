@@ -607,3 +607,55 @@ fn vanished_during_start_and_before_crb_init() {
     let r = sim.run(ctrl.init(&sim));
     assert_eq!(r, Err(Error::Gone), "{r:?}");
 }
+
+/// Run `fut`, vanishing the TPM `after` into it.
+fn vanish_during<F: core::future::Future>(
+    sim: &S,
+    after: core::time::Duration,
+    fut: F,
+) -> F::Output {
+    let mut fut = core::pin::pin!(fut);
+    let mut timer = core::pin::pin!(sim.sleep(after));
+    let mut gone = false;
+    sim.run(core::future::poll_fn(|cx| {
+        if !gone && timer.as_mut().poll(cx).is_ready() {
+            sim.with_device(|m, _| m.vanish());
+            gone = true;
+        }
+        fut.as_mut().poll(cx)
+    }))
+}
+
+/// Fault sweep finding: a TPM that left while executing a command was
+/// polled to the command's duration (TIS: the all-ones status filters to
+/// 0, "not complete") or reported as canceled (CRB: `CTRL_CANCEL` reads
+/// all ones), as Linux does. Now the completion poll checks the bus and
+/// says `Gone` at the next poll.
+#[test]
+fn leaving_mid_command_is_gone_at_the_next_poll() {
+    for crb in [false, true] {
+        let mut cfg = if crb {
+            ModelConfig::crb()
+        } else {
+            ModelConfig::tis()
+        };
+        cfg.tis.exec_latency = ms(50);
+        cfg.crb.exec_latency = ms(50);
+        let mut b = buf();
+        let r = if crb {
+            let (sim, mut ctrl) = world_crb_with(cfg, fast());
+            bring_up(&sim, &mut ctrl, &mut b);
+            let t0 = sim.now();
+            let r = vanish_during(&sim, ms(5), ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
+            (r, sim.now().since(t0))
+        } else {
+            let (sim, mut ctrl) = world_with(cfg, fast());
+            bring_up(&sim, &mut ctrl, &mut b);
+            let t0 = sim.now();
+            let r = vanish_during(&sim, ms(5), ctrl.get_tpm_pt(&sim, &mut b, pt::MANUFACTURER));
+            (r, sim.now().since(t0))
+        };
+        assert_eq!(r.0, Err(Error::Gone), "crb={crb}");
+        assert!(r.1 < ms(10), "crb={crb}: {:?}", r.1);
+    }
+}

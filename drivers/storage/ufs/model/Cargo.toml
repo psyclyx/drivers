@@ -18,6 +18,7 @@ model-of = "pure-ufs"
 hw.workspace = true
 sim.workspace = true
 scsi.workspace = true
+scsi-model.workspace = true
 ufs.workspace = true
 
 [lints]

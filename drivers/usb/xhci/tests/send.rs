@@ -1,7 +1,7 @@
 //! The main control futures are `Send` when the caller's types are
 //! (cohesion D5.4), and how big they are (the README records the sizes).
-//! Instantiated over `NopHal` and `HostDma`, with registers that are
-//! `Sync` (unlike `ArrayMmio`): the futures borrow the controller, so they
+//! Instantiated over `NopHal` and `HostDma`, with `hw::testing::ZeroMmio`
+//! registers, which are `Sync` (unlike `ArrayMmio`): the futures borrow the controller, so they
 //! are `Send` iff `M: Sync`.
 
 #![allow(clippy::std_instead_of_core, clippy::missing_panics_doc)]
@@ -9,29 +9,11 @@
 use std::mem::size_of_val;
 
 use hw::dma::HostDma;
-use hw::testing::assert_send;
+use hw::testing::{ZeroMmio, assert_send};
 use hw::{BusAddr, NopHal};
 use xhci::ctrl::{CommandContext, CommandRing, Config, Controller};
 use xhci::quirks::Quirks;
 use xhci::wire::Command;
-
-/// Registers that read zero and are `Sync`.
-#[derive(Clone, Copy)]
-struct SyncRegs;
-impl hw::Mmio for SyncRegs {
-    fn read32(&self, _: usize) -> u32 {
-        0
-    }
-    fn write32(&self, _: usize, _: u32) {}
-    fn read16(&self, _: usize) -> u16 {
-        0
-    }
-    fn write16(&self, _: usize, _: u16) {}
-    fn read8(&self, _: usize) -> u8 {
-        0
-    }
-    fn write8(&self, _: usize, _: u8) {}
-}
 
 type Dma = HostDma<Vec<u8>>;
 
@@ -41,8 +23,8 @@ fn dma(len: usize) -> Dma {
 
 #[test]
 fn control_futures_are_send() {
-    let ctrl = Controller::new(SyncRegs, Config::new(Quirks::NONE)).unwrap();
-    let hal = NopHal::<SyncRegs, Dma>::new();
+    let ctrl = Controller::new(ZeroMmio, Config::new(Quirks::NONE)).unwrap();
+    let hal = NopHal::<ZeroMmio, Dma>::new();
     let reset = ctrl.reset(&hal);
     assert_send(&reset);
     println!("reset future: {} bytes", size_of_val(&reset));
@@ -70,12 +52,12 @@ fn host_futures_are_send() {
     use xhci::hcd::{SlotMemory, XhciHost};
     use xhci::ring::EventRing;
     use xhci::xfer::Interrupter;
-    let ctrl = Controller::new(SyncRegs, Config::new(Quirks::NONE)).unwrap();
-    let hal = NopHal::<SyncRegs, Dma>::new();
+    let ctrl = Controller::new(ZeroMmio, Config::new(Quirks::NONE)).unwrap();
+    let hal = NopHal::<ZeroMmio, Dma>::new();
     let commands = CommandRing::new(dma(64 * 16), 64, Quirks::NONE).unwrap();
     let ev = EventRing::new(dma(16 * 16), 16).unwrap();
     let intr = Interrupter::new(
-        ctrl.interrupter_window(SyncRegs, 0),
+        ctrl.interrupter_window(ZeroMmio, 0),
         ev,
         dma(64),
         Quirks::NONE,
@@ -89,7 +71,7 @@ fn host_futures_are_send() {
         rings: core::array::from_fn::<_, 2, _>(|_| dma(64 * 16)),
     }];
     let mut host =
-        XhciHost::<SyncRegs, Dma, 1, 2>::new(ctrl, commands, intr, dcbaa, memory, 64).unwrap();
+        XhciHost::<ZeroMmio, Dma, 1, 2>::new(ctrl, commands, intr, dcbaa, memory, 64).unwrap();
     let t = core::time::Duration::from_secs(1);
     let f = host.control(
         &hal,

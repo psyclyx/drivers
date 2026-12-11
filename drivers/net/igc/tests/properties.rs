@@ -11,7 +11,7 @@ use igc::eee::ltr_values;
 use igc::phy::{AutonegRegs, advertise, autoneg_regs};
 use igc::regs::{rdt, tdt};
 use igc::rx::{Rx, RxOptions, RxQueue};
-use igc::stats::HwStats;
+use igc::stats::{HwStats, UPDATE};
 use igc::tx::{GAP, MAX_DATA_PER_TXD, Offload, TxError, TxFlags, TxQueue, data_descriptors_needed};
 use igc::wire::rx::{RxStatErr, RxWriteback};
 use igc::wire::tx::{L4Type, TxCmd, TxData, TxDescKind, tx_desc_kind, tx_desc_set_done};
@@ -286,11 +286,11 @@ proptest! {
     fn stats_accumulate_additively(a in prop::collection::vec(any::<u16>(), 64), b in prop::collection::vec(any::<u16>(), 64)) {
         let read = |v: &Vec<u16>| { let v = v.clone(); move |o: usize| u32::from(v[(o / 4) % 64]) };
         let mut two = HwStats::default();
-        two.accumulate(read(&a));
-        two.accumulate(read(&b));
+        two.accumulate(UPDATE, read(&a));
+        two.accumulate(UPDATE, read(&b));
         let sum: Vec<u32> = a.iter().zip(&b).map(|(x, y)| u32::from(*x) + u32::from(*y)).collect();
         let mut one = HwStats::default();
-        one.accumulate(move |o| sum[(o / 4) % 64]);
+        one.accumulate(UPDATE, move |o| sum[(o / 4) % 64]);
         prop_assert_eq!(one, two);
     }
 }

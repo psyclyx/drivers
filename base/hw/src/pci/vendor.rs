@@ -29,6 +29,8 @@ pub const AI: u16 = 0x1025;
 pub const DELL: u16 = 0x1028;
 /// `PCI_VENDOR_ID_NEC`.
 pub const NEC: u16 = 0x1033;
+/// `PCI_VENDOR_ID_SI` (SiS).
+pub const SI: u16 = 0x1039;
 /// `PCI_VENDOR_ID_HP`.
 pub const HP: u16 = 0x103c;
 /// `PCI_VENDOR_ID_ASUSTEK`.
@@ -41,6 +43,8 @@ pub const SONY: u16 = 0x104d;
 pub const APPLE: u16 = 0x106b;
 /// `PCI_VENDOR_ID_PLX`.
 pub const PLX: u16 = 0x10b5;
+/// `PCI_VENDOR_ID_AL` (ALi / ULi).
+pub const AL: u16 = 0x10b9;
 /// `PCI_VENDOR_ID_NVIDIA`.
 pub const NVIDIA: u16 = 0x10de;
 /// `PCI_VENDOR_ID_REALTEK`.
@@ -53,6 +57,8 @@ pub const VIA: u16 = 0x1106;
 pub const TOSHIBA: u16 = 0x1179;
 /// `PCI_VENDOR_ID_MARVELL`.
 pub const MARVELL: u16 = 0x11ab;
+/// `PCI_VENDOR_ID_CMEDIA`.
+pub const CMEDIA: u16 = 0x13f6;
 /// `PCI_VENDOR_ID_SAMSUNG`.
 pub const SAMSUNG: u16 = 0x144d;
 /// `PCI_VENDOR_ID_GIGABYTE`.
@@ -75,6 +81,8 @@ pub const LENOVO: u16 = 0x17aa;
 pub const QCOM: u16 = 0x17cb;
 /// `PCI_VENDOR_ID_CDNS`.
 pub const CDNS: u16 = 0x17cd;
+/// `PCI_VENDOR_ID_RDC`.
+pub const RDC: u16 = 0x17f3;
 /// `PCI_VENDOR_ID_RENESAS`.
 pub const RENESAS: u16 = 0x1912;
 /// `PCI_VENDOR_ID_SOLARFLARE`.
@@ -99,5 +107,13 @@ pub const ZHAOXIN: u16 = 0x1d17;
 pub const HYGON: u16 = 0x1d94;
 /// `PCI_VENDOR_ID_ALIBABA`.
 pub const ALIBABA: u16 = 0x1ded;
+/// Lisuan. Not in `pci_ids.h`: `sound/hda/controllers/intel.c` matches the
+/// raw id (`PCI_DEVICE(0x4c54, 0x5010)`).
+pub const LISUAN: u16 = 0x4c54;
+/// Teradici. Not in `pci_ids.h`: `sound/hda/controllers/intel.c` matches
+/// the raw id (`PCI_DEVICE(0x6549, 0x1200)`).
+pub const TERADICI: u16 = 0x6549;
+/// `PCI_VENDOR_ID_GLENFLY`.
+pub const GLENFLY: u16 = 0x6766;
 /// `PCI_VENDOR_ID_INTEL`.
 pub const INTEL: u16 = 0x8086;

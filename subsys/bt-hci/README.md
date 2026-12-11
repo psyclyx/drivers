@@ -107,8 +107,26 @@ shorten them.
 | `flow` | T0 T1 T2 T3 | unit tests of `handle_cmd_cnt_and_timer` cases; proptest: random add/remove/send/complete sequences keep every pool within size and free + in flight = pool; Kani: `cmd_flow_credits`, `credits_clamped`, `data_flow_conservation` |
 | `ctrl`, `data`, `demux` | T0 T1 T2 T3 | 32 scenarios against `pure-bt-hci-model`: the dual-mode bring-up equals `hci_init1..4`'s sequence opcode for opcode (40 commands) with Linux's event mask bytes; LE-only and Bluetooth 1.1 sequences; 8 quirk deviations, `FIXUP_BUFFER_SIZE`, `FIXUP_INQUIRY_MODE`, `RESET_ON_CLOSE` on close, raw and unconfigured controllers, `bluetoothd` host settings; inquiry (extended results, full duration), LE scan (active/passive, needs LE enabled), ACL credits to exhaustion and back via NOCP with echo, disconnect returning in-flight credits, page timeout status, LE connect and cancel on timeout, unsolicited traffic during commands delivered; 16 KiB of ACL data during a 5 s inquiry all delivered within one poll interval of arrival; the sync primitives (submit, ACL send while the command is outstanding, reply through `Demux::poll`); lifecycle transitions as `hw` events; faults: command timeout (credit restored, then recover), controller status and invalid buffer size, ncmd 0 then credits-only event, ncmd stuck (credit timeout), hardware error during a command and through `poll`, then recover, corrupt event, bogus NOCP, vanished controller, state checks. Proptest through the model: random send/advance/poll schedules never overrun the controller's buffers and every credit returns. Kani: `demux_data_leaves_control_alone` (a data packet of any bytes touches only `Data` and decodes only with a matching length), `submit_reply_once` (a submitted command's answer is taken exactly once; the credit follows ncmd) |
 
-Counts: 37 unit tests, 32 integration tests (9 init, 8 discovery, 10
-faults, 1 property, 4 split); all pass under `cargo nextest run -p pure-bt-hci`.
+Surprise removal (cohesion pass 4, P4-e): `tests/gone.rs` makes the
+controller leave the bus at transport call `k`
+(`ModelTransport::vanish_after`) for every call of bring-up and of the
+last 200 (data, disconnection, close) and 500 spread over the
+inquiry and scan polling between (13 705 calls in a clean run): every
+run ends `Gone`, none panics or hangs. No finding. There is no DMA audit
+here: the core writes no DMA memory (the caller lays out ACL packets;
+`pure-btusb`'s audit covers the USB transport's buffers).
+
+`Connecting` (from `create_connection_start` /
+`le_create_connection_start`) is connection setup as a value: the
+caller keeps its data path running (its own `Demux::poll`, `Data::send`
+on other connections) and hands events to `Connecting::on_event` until
+the connection completes or `expired` says to send `cancel_opcode`; the
+async `create_connection`/`le_create_connection` are that loop over a
+borrowed `Link` (scenario `connecting_is_a_value_the_data_path_runs_beside`).
+
+Counts: 37 unit tests, 34 integration tests (9 init, 9 discovery, 10
+faults, 1 property, 4 split, 1 removal sweep; 32 before Phase 4 of
+cohesion pass 4); all pass under `cargo nextest run -p pure-bt-hci`.
 
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean, builds for
 `wasm32-unknown-unknown` and `x86_64-unknown-none`. The core, the model

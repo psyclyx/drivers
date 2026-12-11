@@ -345,6 +345,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
         let cap: Cap = regs.read(CAP);
         let vs: Vs = regs.read(VS);
+        // A removal between the CSTS check and these reads.
+        if cap.is_gone() || vs.is_gone() {
+            return Err(Error::Gone);
+        }
         let page = page_size_from_shift(cfg.page_shift)?;
         Self::check_page_size(cap, page)?;
         // AQA is 12 bits per queue, so the admin queue is at most 4096 deep
@@ -545,6 +549,15 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         e
     }
 
+    /// Read `CAP`; all ones means the device left the bus (Failed, `Gone`).
+    fn read_cap<H: Diag + ?Sized>(&mut self, hal: &H) -> Result<Cap> {
+        let cap: Cap = self.regs.read(CAP);
+        if cap.is_gone() {
+            return Err(self.fail(hal, Error::Gone));
+        }
+        Ok(cap)
+    }
+
     /// A wait that failed on a controller reporting `CFS` failed because of
     /// the `CFS`; one reading all ones failed because the device is gone.
     fn fatal_or(&self, e: Error) -> Error {
@@ -576,7 +589,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         // The admin CQ zeroed by `new` or `disable` is device memory: order
         // it before the first register write, as Linux's writel() does.
         hal.fence(Fence::DmaWrite);
-        self.cap = self.regs.read(CAP);
+        self.cap = self.read_cap(hal)?;
         self.identity = None;
         self.pending_event = None;
 
@@ -616,7 +629,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// Linux `nvme_enable_ctrl()`.
     async fn enable_inner<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
-        self.cap = self.regs.read(CAP);
+        self.cap = self.read_cap(hal)?;
         Self::check_page_size(self.cap, self.page)?;
 
         // CSS: use the CSI selector if the controller offers it, else NVM.
@@ -637,7 +650,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.regs.write(CC, self.cc);
 
         // "CAP value may change after initial CC write"
-        self.cap = self.regs.read(CAP);
+        self.cap = self.read_cap(hal)?;
         let mut timeout = self.cap.get(Cap::TO) as u32;
         if self.cap.is_set(Cap::CRWMS) {
             let crto: Crto = self.regs.read(CRTO);
@@ -1225,6 +1238,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         let cq = self.admin_checked(hal, DeleteQueue::cq(qid)).await;
         pair.deactivate();
         pair.reset();
+        // `reset` zeroed the CQ; order that before whatever register write
+        // comes next (a shutdown's `CC`, a re-creation's doorbell), as
+        // Linux's writel() would, so the device never sees the stores late.
+        hal.fence(Fence::DmaWrite);
         sq.and(cq).map(|_| ())
     }
 

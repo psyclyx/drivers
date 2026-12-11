@@ -271,6 +271,28 @@ impl Label for Never {
 /// the message documents them, so they need no doc comments). Doc comments
 /// and attributes on blocks and rows are kept.
 ///
+/// A row's attributes also go on its `Display` and `Label` match arms, so
+/// a `#[cfg(..)]` row is a per-feature variant: with the feature off, the
+/// variant and both arms are gone together (a block itself cannot be
+/// `cfg`'d; gate its rows).
+///
+/// ```
+/// pub const DEVICE: &str = "virtio";
+/// hw::errors! {
+///     pub enum Wait {
+///         Reset => "the device to finish resetting",
+///         /// Only with the network class.
+///         #[cfg(any())] // a real driver: #[cfg(feature = "net")]
+///         Ctrl { cmd: u8 } => "control command {cmd} to complete",
+///     }
+/// }
+/// fn main() {
+///     use hw::Label;
+///     assert_eq!(Wait::Reset.name(), "Reset");
+///     // `Wait::Ctrl` does not exist in this build.
+/// }
+/// ```
+///
 /// The example expands to what one would write by hand:
 ///
 /// ```ignore
@@ -390,9 +412,13 @@ macro_rules! errors {
 
         impl ::core::fmt::Display for $Name {
             #[allow(unused_variables, unreachable_patterns)] // one-row blocks: the `_` arm is dead
+            // A row's attributes go on its arms too, so a `#[cfg(..)]` row
+            // drops its arm with its variant; its doc comment there is inert.
+            #[allow(unused_doc_comments)]
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                match self {
+                match *self {
                     $(
+                        $(#[$vm])*
                         Self::$V { .. } => $crate::errors!(
                             @fmt f self $V $( ( $($T),+ ) )? $( { $($F),+ } )? $msg
                         ),
@@ -404,9 +430,10 @@ macro_rules! errors {
         impl $crate::event::Label for $Name {
             const DEVICE: &'static str = crate::DEVICE;
             #[inline]
+            #[allow(unused_doc_comments)]
             fn name(&self) -> &'static str {
-                match self {
-                    $( Self::$V { .. } => ::core::stringify!($V), )*
+                match *self {
+                    $( $(#[$vm])* Self::$V { .. } => ::core::stringify!($V), )*
                 }
             }
         }
@@ -542,6 +569,41 @@ mod tests {
         let e: no_wait::Error = no_wait::Invalid::Delta(3).into();
         assert_eq!(e.to_string(), "invalid argument: delta 3");
         let none: Option<no_wait::Wait> = None::<super::Never>;
+        assert!(none.is_none());
+    }
+
+    /// Rows gated on a `cfg`: the variant and its arms come and go together.
+    #[allow(unreachable_pub, dead_code)]
+    mod gated {
+        crate::errors! {
+            pub enum Wait {
+                Always => "always",
+                /// Gated off.
+                #[cfg(any())]
+                Off { x: u8 } => "off {x}",
+                #[cfg(all())]
+                On(u8) => "on {}",
+            }
+            pub enum Fault {
+                #[cfg(any())]
+                Gone => "only variant, gated off",
+            }
+        }
+    }
+
+    #[test]
+    fn cfg_rows_gate_variant_and_arms() {
+        use crate::event::Label;
+        assert_eq!(gated::Wait::On(2).to_string(), "on 2");
+        assert_eq!(gated::Wait::On(2).name(), "On");
+        assert_eq!(gated::Wait::Always.name(), "Always");
+        // `Off` is gone: the enum has the other two variants only.
+        let all = [gated::Wait::Always, gated::Wait::On(0)];
+        assert!(all.iter().all(|w| match w {
+            gated::Wait::Always | gated::Wait::On(_) => true,
+        }));
+        // A block whose only row is gated off is an empty enum.
+        let none: Option<gated::Fault> = None;
         assert!(none.is_none());
     }
 

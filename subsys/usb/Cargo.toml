@@ -20,20 +20,25 @@ default = ["storage", "hid"]
 # Mass storage over the Bulk-Only Transport (`class::storage`, `BulkOnly`);
 # brings in `pure-scsi` for the commands.
 storage = ["dep:scsi"]
-# HID boot keyboards and mice (`class::hid`).
-hid = []
+# HID boot keyboards and mice (`class::hid`) and `wire::hid`; brings in
+# `pure-hid` for the reports and the HID descriptor.
+hid = ["dep:hid"]
 
 [dependencies]
 hw.workspace = true
 # SCSI command building and response decoding for the mass-storage class
 # (another pure codec crate with no dependency beyond pure-hw).
 scsi = { workspace = true, optional = true }
+# The HID class codecs (boot reports, the HID descriptor), shared with
+# I2C-HID (another pure codec crate with no dependency beyond pure-hw).
+hid = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 sim.workspace = true
 usb-model.workspace = true
+probe.workspace = true
 
 [[bench]]
 name = "datapath"
@@ -54,6 +59,14 @@ required-features = ["hid"]
 
 [[test]]
 name = "properties"
+required-features = ["storage", "hid"]
+
+[[test]]
+name = "gone"
+required-features = ["storage", "hid"]
+
+[[test]]
+name = "audit"
 required-features = ["storage", "hid"]
 
 [lints]

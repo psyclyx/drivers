@@ -27,7 +27,7 @@ fn rng_world(cfg: ModelConfig, config: Option<&virtio::Config>, size: u16) -> (S
     assert_eq!(f.device().0, 0, "virtio-rng has no device features");
     assert_eq!(ctrl.num_queues(), Some(rng::NUM_QUEUES));
     let vq = split_queue(&sim, &ctrl, rng::QUEUE, size);
-    setup(&mut ctrl, &vq).expect("setup");
+    setup(&sim, &mut ctrl, &vq).expect("setup");
     go_live(&sim, &mut ctrl, &[rng::QUEUE]);
     (sim, ctrl, vq)
 }
@@ -167,7 +167,7 @@ fn legacy_transport_serves_entropy() {
     let (sim, mut ctrl) = legacy_world(ModelConfig::rng().legacy());
     bring_up(&sim, &mut ctrl, Backend::Rng);
     let mut vq = legacy_queue(&sim, &ctrl, rng::QUEUE);
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     go_live(&sim, &mut ctrl, &[rng::QUEUE]);
     let buf = sim.alloc(64, 64);
     let t = *ctrl.timeouts();
@@ -202,4 +202,20 @@ proptest! {
             prop_assert_eq!(rng::received(u32::MAX, len), len);
         }
     }
+}
+
+/// `probe`'s auditors over virtio-rng bring-up and 40 entropy requests
+/// (the ring wraps twice), the buffer synced back as `copy_data()`'s
+/// caller would.
+#[test]
+fn rng_bring_up_and_reads_pass_the_fence_and_sync_audits() {
+    let (sim, ctrl, mut vq) = rng_world(ModelConfig::rng(), None, 16);
+    let buf = sim.alloc(rng::LINUX_REQUEST_LEN as usize, 64);
+    for token in 1..=40u32 {
+        let n = read(&sim, &ctrl, &mut vq, &buf, rng::LINUX_REQUEST_LEN, token).unwrap();
+        buf.sync_for_cpu(0, n as usize);
+        let mut b = vec![0u8; n as usize];
+        buf.read_bytes(0, &mut b);
+    }
+    assert_audits_clean(&sim, modern_map(&sim));
 }

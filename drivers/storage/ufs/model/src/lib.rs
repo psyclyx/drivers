@@ -21,10 +21,11 @@
 //! * the device: NOP OUT → NOP IN; query requests for the device,
 //!   geometry, unit, string, interconnect, configuration, power and
 //!   health descriptors, attributes and flags (`fDeviceInit` clears after
-//!   a configurable number of reads); SCSI commands to LU0 as a RAM disk
-//!   (TEST UNIT READY, INQUIRY, READ CAPACITY (10)/(16), READ/WRITE
-//!   (10)/(16), SYNCHRONIZE CACHE, REQUEST SENSE), CHECK CONDITION with
-//!   fixed-format sense for anything else;
+//!   a configurable number of reads); SCSI commands to LU0, answered by
+//!   `pure-scsi-model`'s target (one unit of `lu0_blocks` blocks of
+//!   `1 << block_shift` bytes): this model only unwraps the COMMAND UPIU,
+//!   moves data-out and data-in through the PRDT and wraps the status,
+//!   residual and autosense into the RESPONSE UPIU;
 //! * fault injection ([`Fault`]): UIC errors, fatal errors, held (never
 //!   answered) requests, OCS errors, CHECK CONDITION, link startup
 //!   failures, a stuck `fDeviceInit`, a stuck `HCE`, a failing power mode
@@ -42,10 +43,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use hw::{BusAddr, Instant};
-use scsi::{
-    Cdb, Inquiry, PeripheralType, ReadCapacity10, ReadCapacity16, SenseKey, fixed_sense,
-    opcode as scsi_op,
-};
+use scsi::{SenseKey, Status, fixed_sense};
+use scsi_model::ScsiModel;
 use sim::Ctx;
 use sim::regfile::DwordRegs;
 use sim::{Bus, Device, Presence, Width};
@@ -385,19 +384,31 @@ pub struct UfsModel {
     flags: [bool; 32],
     attrs: [u32; 64],
     fdeviceinit_left: u32,
-    lu0: Vec<u8>,
+    /// The SCSI target behind the UFS device: LU0 and its SCSI behaviour.
+    lu: ScsiModel,
     held: Vec<Held>,
     faults: VecDeque<Fault>,
     executed: Vec<Executed>,
     config_desc: Vec<u8>,
-    ua_pending: bool,
 }
 
 impl UfsModel {
     /// A model built from `cfg`, powered on, controller disabled.
     #[must_use]
     pub fn new(cfg: ModelConfig) -> Self {
-        let lu0 = vec![0u8; (cfg.lu0_blocks << cfg.block_shift) as usize];
+        let lu = ScsiModel::new(scsi_model::ModelConfig {
+            luns: 1,
+            blocks: cfg.lu0_blocks,
+            block_len: 1 << cfg.block_shift,
+            // The UFS device raises its unit attention at link startup
+            // (`unit_attention`), not at power-on: no command can reach it
+            // before the link is up.
+            power_on_unit_attention: false,
+            vendor: *b"PURESIM ",
+            product: *b"UFS RAM DISK    ",
+            revision: *b"0001",
+            ..scsi_model::ModelConfig::default()
+        });
         let queues = vec![McqQueue::default(); usize::from(cfg.mcq_queues)];
         let mut m = Self {
             now: Instant::ZERO,
@@ -428,12 +439,11 @@ impl UfsModel {
             flags: [false; 32],
             attrs: [0; 64],
             fdeviceinit_left: 0,
-            lu0,
+            lu,
             held: Vec::new(),
             faults: VecDeque::new(),
             executed: Vec::new(),
             config_desc: vec![0x90, desc_idn::CONFIGURATION],
-            ua_pending: false,
             cfg,
         };
         m.reset_queue_daos();
@@ -491,11 +501,11 @@ impl UfsModel {
     /// LU0's contents.
     #[must_use]
     pub fn lu0(&self) -> &[u8] {
-        &self.lu0
+        self.lu.store(0)
     }
     /// LU0's contents, mutably.
     pub fn lu0_mut(&mut self) -> &mut [u8] {
-        &mut self.lu0
+        self.lu.store_mut(0)
     }
     /// Everything executed so far.
     #[must_use]
@@ -672,7 +682,9 @@ impl UfsModel {
                     self.uec[0] = 0x8000_0010;
                     // The device needs fDeviceInit again.
                     self.flags[usize::from(flag_idn::FDEVICEINIT)] = false;
-                    self.ua_pending = self.cfg.unit_attention;
+                    if self.cfg.unit_attention {
+                        self.lu.reset();
+                    }
                 }
             }
             uic_op::DME_GET | uic_op::DME_PEER_GET => {
@@ -991,18 +1003,40 @@ impl UfsModel {
         }
     }
 
-    fn check_condition(h: &Header, key: SenseKey, asc: u8, ascq: u8) -> Vec<u8> {
+    /// A RESPONSE UPIU with `status` and (for CHECK CONDITION) its
+    /// autosense: the sense data segment is the 2-byte length and the
+    /// sense bytes.
+    fn status_response(h: &Header, status: u8, resid: u32, sense: &[u8]) -> Vec<u8> {
+        let n = sense.len().min(upiu::SENSE_SIZE);
         let rh = Header {
             transaction_code: trans::RESPONSE,
+            flags: if resid != 0 {
+                upiu::flags::UNDERFLOW
+            } else {
+                0
+            },
             lun: h.lun,
             task_tag: h.task_tag,
-            status: 0x02,
-            data_segment_length: 20,
+            status,
+            data_segment_length: if n == 0 { 0 } else { (n + 2) as u16 },
             ..Header::default()
         };
-        upiu::response(&rh, 0, &fixed_sense(key, asc, ascq)).to_vec()
+        upiu::response(&rh, resid, &sense[..n]).to_vec()
     }
 
+    fn check_condition(h: &Header, key: SenseKey, asc: u8, ascq: u8) -> Vec<u8> {
+        Self::status_response(
+            h,
+            Status::CheckCondition.raw(),
+            0,
+            &fixed_sense(key, asc, ascq),
+        )
+    }
+
+    /// A COMMAND UPIU: the UFS framing around [`ScsiModel::execute`]
+    /// (JESD220 10.7.1): data-out gathered from the PRDT, data-in
+    /// scattered into it up to the expected length, the residual and the
+    /// autosense in the response.
     fn scsi(
         &mut self,
         bus: &mut Bus,
@@ -1011,120 +1045,38 @@ impl UfsModel {
         exp: u32,
         prdt: &[(u64, u32)],
     ) -> Vec<u8> {
-        use scsi::sense::asc;
         if let Some(Fault::CheckCondition(k, a, q)) =
             self.take_fault(|f| matches!(f, Fault::CheckCondition(..)))
         {
             return Self::check_condition(h, SenseKey::from_raw(k), a, q);
         }
-        if h.lun != 0 {
-            return Self::check_condition(h, SenseKey::IllegalRequest, asc::LUN_NOT_SUPPORTED, 0);
-        }
-        let op = cdb16[0];
-        if self.ua_pending
-            && !matches!(
-                op,
-                scsi_op::INQUIRY | scsi_op::REQUEST_SENSE | scsi_op::REPORT_LUNS
-            )
-        {
-            self.ua_pending = false;
-            return Self::check_condition(h, SenseKey::UnitAttention, asc::RESET_OCCURRED, 0);
-        }
-        let len = match op >> 5 {
+        let len = match cdb16[0] >> 5 {
             0 => 6,
             1 | 2 => 10,
             5 => 12,
             _ => 16,
         };
-        let cdb = Cdb::from_bytes(&cdb16[..len]);
-        let bs = 1u64 << self.cfg.block_shift;
-        let blocks = self.cfg.lu0_blocks;
-        let data_in: Option<Vec<u8>> = match op {
-            scsi_op::TEST_UNIT_READY
-            | scsi_op::SYNCHRONIZE_CACHE
-            | scsi_op::SYNCHRONIZE_CACHE_16 => Some(Vec::new()),
-            scsi_op::INQUIRY => {
-                let mut v = Inquiry {
-                    peripheral_type: PeripheralType::Disk,
-                    peripheral_qualifier: 0,
-                    removable: false,
-                    version: 6,
-                    response_data_format: 2,
-                    additional_length: 31,
-                    vendor: *b"PURESIM ",
-                    product: *b"UFS RAM DISK    ",
-                    revision: *b"0001",
-                }
-                .to_bytes()
-                .to_vec();
-                v.truncate(cdb.allocation_length().unwrap_or(36) as usize);
-                Some(v)
-            }
-            scsi_op::READ_CAPACITY => Some(
-                ReadCapacity10 {
-                    last_lba: (blocks - 1).min(0xffff_ffff) as u32,
-                    block_len: bs as u32,
-                }
-                .to_bytes()
-                .to_vec(),
-            ),
-            scsi_op::SERVICE_ACTION_IN_16 if cdb16[1] & 0x1f == scsi_op::SAI_READ_CAPACITY_16 => {
-                Some(
-                    ReadCapacity16 {
-                        last_lba: blocks - 1,
-                        block_len: bs as u32,
-                        protection: None,
-                        lbs_per_pbs_exp: 0,
-                        lowest_aligned: 0,
-                        lbpme: false,
-                        lbprz: false,
-                    }
-                    .to_bytes()
-                    .to_vec(),
-                )
-            }
-            scsi_op::REQUEST_SENSE => Some(fixed_sense(SenseKey::NoSense, 0, 0).to_vec()),
-            scsi_op::READ_10 | scsi_op::READ_16 => {
-                let lba = cdb.lba().unwrap_or(0);
-                let n = u64::from(cdb.blocks().unwrap_or(0));
-                if lba + n > blocks {
-                    return Self::check_condition(
-                        h,
-                        SenseKey::IllegalRequest,
-                        asc::LBA_OUT_OF_RANGE,
-                        0,
-                    );
-                }
-                let s = (lba * bs) as usize;
-                Some(self.lu0[s..s + (n * bs) as usize].to_vec())
-            }
-            scsi_op::WRITE_10 | scsi_op::WRITE_16 => {
-                let lba = cdb.lba().unwrap_or(0);
-                let n = u64::from(cdb.blocks().unwrap_or(0));
-                if lba + n > blocks {
-                    return Self::check_condition(
-                        h,
-                        SenseKey::IllegalRequest,
-                        asc::LBA_OUT_OF_RANGE,
-                        0,
-                    );
-                }
-                let want = (n * bs) as usize;
-                let data = gather(bus, prdt, want);
-                let got = data.len();
-                let s = (lba * bs) as usize;
-                self.lu0[s..s + got].copy_from_slice(&data);
-                let resid = exp.saturating_sub(got as u32);
-                return Self::good(h, resid);
-            }
-            _ => None,
+        let cdb = &cdb16[..len];
+        let out_len = self.lu.data_out_len(cdb);
+        let data_out = if out_len > 0 {
+            gather(bus, prdt, out_len)
+        } else {
+            Vec::new()
         };
-        let Some(d) = data_in else {
-            return Self::check_condition(h, SenseKey::IllegalRequest, asc::INVALID_OPCODE, 0);
+        let r = self
+            .lu
+            .execute(u64::from(h.lun), cdb, &data_out)
+            .expect("the SCSI target never vanishes on its own: UfsModel::vanish takes the bus");
+        if r.status != Status::Good {
+            return Self::status_response(h, r.status.raw(), 0, &r.sense);
+        }
+        let moved = if out_len > 0 {
+            data_out.len()
+        } else {
+            let n = r.data.len().min(exp as usize);
+            scatter(bus, prdt, &r.data[..n])
         };
-        let n = d.len().min(exp as usize);
-        let put = scatter(bus, prdt, &d[..n]);
-        Self::good(h, exp.saturating_sub(put as u32))
+        Self::good(h, exp.saturating_sub(moved as u32))
     }
 
     fn good(h: &Header, resid: u32) -> Vec<u8> {

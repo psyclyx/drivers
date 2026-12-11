@@ -188,29 +188,37 @@ impl<M: Mmio> Controller<M> {
         self.regs
             .write(PIT_READBACK, ReadBackCmd::status_of(channel).encode());
         let status: Status = self.regs.read(hw::Reg::<Status>::new(channel.offset()));
+        // All ones is BCD counting in mode 7 with a null count: nothing
+        // Linux (or this driver) programs, and what an empty port reads.
+        if status.0 == u8::MAX {
+            return Err(Error::Gone);
+        }
         Ok(StatusInfo::decode(status))
     }
 
     /// Does the chip count at all? Latch the count, then poll until it
-    /// differs, within [`Timeouts::counting`]. A count that reads `0xffff`
-    /// every time is an empty port ([`Error::Gone`]); one that never
-    /// changes is a PIT whose clock the chipset gated off
-    /// (`Error::Timeout { waiting_for: Wait::Counting, .. }`). Returns the
-    /// first count read.
+    /// differs, within [`Timeouts::counting`]. A count of `0xffff` is not
+    /// progress: a counting chip shows it for one 838 ns tick, an empty
+    /// port forever, so two in a row (polls are microseconds apart) are
+    /// [`Error::Gone`] at once, also when the chip vanished after the
+    /// first latch. One that never changes is a PIT whose clock the
+    /// chipset gated off (`Error::Timeout { waiting_for: Wait::Counting,
+    /// .. }`). Returns the first count read.
     pub async fn verify_counting<H: Sleep + Diag>(&self, hal: &H, channel: Channel) -> Result<u16> {
+        const EMPTY: u16 = 0xffff;
         let first = self.read_count(channel);
+        let mut prev = first;
         wait::until(hal, Wait::Counting, self.cfg.timeouts.counting, || {
-            (self.read_count(channel) != first).then_some(())
+            let now = self.read_count(channel);
+            let seen = core::mem::replace(&mut prev, now);
+            if now == EMPTY {
+                (seen == EMPTY).then_some(Err(Error::Gone))
+            } else {
+                (now != first).then_some(Ok(first))
+            }
         })
         .await
-        .map_err(|e| {
-            if first == 0xffff {
-                Error::Gone
-            } else {
-                e.into()
-            }
-        })?;
-        Ok(first)
+        .map_err(|e| if prev == EMPTY { Error::Gone } else { e.into() })?
     }
 
     /// Channel 2's data register, for a caller implementing

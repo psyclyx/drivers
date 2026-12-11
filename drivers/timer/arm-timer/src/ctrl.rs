@@ -156,6 +156,15 @@ impl Config {
     }
 }
 
+/// A memory-mapped frame that has left the bus: `CTL` (bits 3..32 RES0)
+/// or the 64-bit counter (2^64 ticks is millennia) reading all ones. A
+/// system-register timer never matches. One compare on values the data
+/// path read anyway.
+#[inline(always)]
+const fn gone(ctl: Ctl, count: u64) -> bool {
+    ctl.is_all_ones() || count == u64::MAX
+}
+
 /// Rate below which Linux warns (`validate_timer_rate`: "Arch timer
 /// frequency < 1MHz can cause trouble").
 pub const MIN_SANE_RATE_HZ: u32 = 1_000_000;
@@ -264,7 +273,8 @@ impl<S: SysReg> ArchTimer<S> {
 
     /// `set_next_event`: fire `delta` ticks from now. `CVAL` is written
     /// before `CTL` (enabled, unmasked), as Linux does, so the timer never
-    /// runs against a stale compare value.
+    /// runs against a stale compare value. A frame that reads all ones
+    /// is [`Error::Gone`] and is not written.
     #[inline]
     pub fn set_next_event(&self, delta: u64) -> Result<()> {
         if delta > self.max_delta {
@@ -274,14 +284,14 @@ impl<S: SysReg> ArchTimer<S> {
             }
             .into());
         }
-        let ctl = self
-            .regs
-            .ctl(self.timer)
-            .with(Ctl::ENABLE, 1)
-            .without(Ctl::IMASK);
+        let ctl = self.regs.ctl(self.timer);
         let cnt = self.regs.counter(self.timer);
+        if gone(ctl, cnt) {
+            return Err(Error::Gone);
+        }
         self.regs.set_cval(self.timer, cnt.wrapping_add(delta));
-        self.regs.set_ctl(self.timer, ctl);
+        self.regs
+            .set_ctl(self.timer, ctl.with(Ctl::ENABLE, 1).without(Ctl::IMASK));
         Ok(())
     }
 
@@ -297,6 +307,9 @@ impl<S: SysReg> ArchTimer<S> {
     #[inline]
     pub fn set_deadline(&self, cval: u64) -> Result<()> {
         let now = self.regs.counter(self.timer);
+        if now == u64::MAX {
+            return Err(Error::Gone);
+        }
         let delta = cval.wrapping_sub(now);
         if delta > self.max_delta {
             return Err(Invalid::DeltaTooLarge {
@@ -305,13 +318,13 @@ impl<S: SysReg> ArchTimer<S> {
             }
             .into());
         }
-        let ctl = self
-            .regs
-            .ctl(self.timer)
-            .with(Ctl::ENABLE, 1)
-            .without(Ctl::IMASK);
+        let ctl = self.regs.ctl(self.timer);
+        if gone(ctl, now) {
+            return Err(Error::Gone);
+        }
         self.regs.set_cval(self.timer, cval);
-        self.regs.set_ctl(self.timer, ctl);
+        self.regs
+            .set_ctl(self.timer, ctl.with(Ctl::ENABLE, 1).without(Ctl::IMASK));
         Ok(())
     }
 
@@ -323,10 +336,13 @@ impl<S: SysReg> ArchTimer<S> {
     /// This is the IRQ context's whole interface: it takes `&self` and no
     /// `hal`, touches one register and holds no state, so the timer is its
     /// own IRQ handle (one per CPU, like the registers it banks).
+    ///
+    /// A `CTL` of all ones (a memory-mapped frame that has left the bus;
+    /// bits 3..32 are RES0) is not this timer's interrupt.
     #[inline]
     pub fn take_irq(&self) -> bool {
         let ctl = self.regs.ctl(self.timer);
-        if ctl.is_set(Ctl::ISTATUS) {
+        if ctl.is_set(Ctl::ISTATUS) && !ctl.is_all_ones() {
             self.regs.set_ctl(self.timer, ctl.with(Ctl::IMASK, 1));
             true
         } else {

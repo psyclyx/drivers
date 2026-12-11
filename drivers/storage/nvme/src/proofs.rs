@@ -266,3 +266,26 @@ fn ready_and_shutdown_bounds() {
     let s = lim.shutdown(rtd3e);
     assert!(s >= lim.shutdown_default && s <= lim.shutdown_max);
 }
+
+/// Submission-queue state restore: for every depth the spec allows and
+/// every index triple, `ring_distance` is the modular distance and stays
+/// below the depth, and `sq_indices_valid` accepts exactly the triples
+/// whose rung tail lies on the way from the head to the tail.
+#[kani::proof]
+fn sq_index_restore_is_consistent() {
+    let size: u32 = kani::any();
+    kani::assume((2..=65536).contains(&size));
+    let (h, r, t): (u32, u32, u32) = (kani::any(), kani::any(), kani::any());
+    kani::assume(h < size && r < size && t < size);
+    let d = crate::queue::ring_distance(size, h, t);
+    assert!(d < size);
+    assert_eq!(d, (t + size - h) % size);
+    let ok = crate::queue::sq_indices_valid(size, h, r, t);
+    assert_eq!(ok, (r + size - h) % size <= (t + size - h) % size);
+    // Out-of-range indices are always rejected.
+    let bad: u32 = kani::any();
+    kani::assume(bad >= size);
+    assert!(!crate::queue::sq_indices_valid(size, bad, r, t));
+    assert!(!crate::queue::sq_indices_valid(size, h, bad, t));
+    assert!(!crate::queue::sq_indices_valid(size, h, r, bad));
+}

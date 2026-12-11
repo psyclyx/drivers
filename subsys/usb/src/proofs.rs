@@ -15,6 +15,7 @@ use crate::wire::ch9::{
     DeviceDescriptor, EndpointDescriptor, SetupPacket, Speed, TransferKind, ep0_max_packet,
     ep0_max_packet_valid,
 };
+#[cfg(feature = "hid")]
 use crate::wire::hid::{HidDescriptor, KeyEvents, KeyboardReport, MAX_KEY_EVENTS, MouseReport};
 use crate::wire::hub::HubDescriptor;
 use crate::wire::string::StringDescriptor;
@@ -249,6 +250,7 @@ fn hub_descriptor_total() {
 
 /// The HID descriptor fix-up: a parsed descriptor's report length is
 /// 1..=4096, and `bNumDescriptors` agrees with `bLength`.
+#[cfg(feature = "hid")]
 #[kani::proof]
 fn hid_descriptor_fixup() {
     let raw: [u8; 9] = kani::any();
@@ -323,6 +325,7 @@ fn csw_roundtrip() {
 /// Keyboard report diffs: bounded, and every event is a real transition
 /// (a press is of a usage in the new report and not in the old one, a
 /// release the reverse; modifiers by their bit).
+#[cfg(feature = "hid")]
 #[kani::proof]
 #[kani::unwind(21)]
 fn keyboard_diff_transitions() {
@@ -354,6 +357,7 @@ fn keyboard_diff_transitions() {
 
 /// Mouse reports decode any byte string without panicking and keep only
 /// the five button bits.
+#[cfg(feature = "hid")]
 #[kani::proof]
 fn mouse_report_total() {
     let raw: [u8; 8] = kani::any();

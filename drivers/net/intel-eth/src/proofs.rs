@@ -406,3 +406,18 @@ fn command_encodings() {
         Mdic::OP_READ
     );
 }
+
+/// The MDIC retry policy: a transaction is tried at most `retries + 1`
+/// times, a gone device exactly once, and every other failure is retried
+/// while attempts remain (`e1000e_read_phy_reg_mdic()`'s
+/// `retry_counter <= retry_max`).
+#[kani::proof]
+fn mdic_retry_policy() {
+    use hw::error::Kind;
+    let retries: u32 = kani::any();
+    let attempt: u32 = kani::any();
+    let gone: bool = kani::any();
+    let kind = if gone { Kind::Gone } else { Kind::Device };
+    let r = crate::mdic::should_retry(kind, attempt, retries);
+    assert_eq!(r, !gone && attempt < retries);
+}

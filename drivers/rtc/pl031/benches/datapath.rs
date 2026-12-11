@@ -60,8 +60,12 @@ fn bench(c: &mut Criterion) {
 
     let mut g = c.benchmark_group("datapath");
     g.throughput(Throughput::Elements(1));
-    g.bench_function("read_time_arm", |b| b.iter(|| black_box(rtc.read_time())));
-    g.bench_function("read_time_stv2", |b| b.iter(|| black_box(rtc2.read_time())));
+    g.bench_function("read_time_arm", |b| {
+        b.iter(|| black_box(rtc.read_time().unwrap()));
+    });
+    g.bench_function("read_time_stv2", |b| {
+        b.iter(|| black_box(rtc2.read_time().unwrap()));
+    });
     g.bench_function("set_time_arm", |b| {
         b.iter(|| black_box(rtc.set_time(black_box(&now))));
     });

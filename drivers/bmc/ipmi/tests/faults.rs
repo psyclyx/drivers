@@ -35,10 +35,18 @@ fn kcs_vanish_after_bring_up() {
     sim.with_device(|m, _| m.vanish());
     assert_eq!(sim.run(kcs.identify(&sim)), Err(Error::Gone));
     let mut buf = [0u8; 16];
-    // Mid-command: all ones looks like IBF stuck; the machine recovers,
-    // gives up, and the error says why.
+    // Mid-command: all ones looks like the KCS error state, which the
+    // machine would retry out to the transaction bound (as Linux does);
+    // the status check before each sleep reports it within a tick (fault
+    // sweep finding: it used to take the whole bound).
+    let t0 = sim.now();
     let r = sim.run(kcs.command(&sim, &Request::GET_DEVICE_ID, &mut buf));
     assert_eq!(r, Err(Error::Gone));
+    assert!(
+        sim.now().since(t0) <= fast().timeouts.tick,
+        "{:?}",
+        sim.now().since(t0)
+    );
     assert!(kcs.sm().is_idle());
 }
 

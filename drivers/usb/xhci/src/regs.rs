@@ -597,8 +597,11 @@ hw::regs! {
         ERSTSZ: u32 = 0x28, array(1024, 0x20);
         /// Event Ring Segment Table Base Address.
         ERSTBA: u64 = 0x30, array(1024, 0x20);
-        /// Event Ring Dequeue Pointer.
-        ERDP: Erdp = 0x38, array(1024, 0x20);
+        /// Event Ring Dequeue Pointer. `unordered`: it hands the controller
+        /// back event ring space it wrote, never memory the CPU wrote, so no
+        /// write fence need precede it (the CPU's reads of those events are
+        /// done by then: `Interrupter` updates it after consuming them).
+        ERDP: Erdp = 0x38, array(1024, 0x20), unordered;
     }
 }
 /// Offset of interrupter register set 0 from the runtime base.

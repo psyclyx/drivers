@@ -70,12 +70,13 @@ benches/          criterion data path against ArrayMmio
 | `wire::calibrate` | T3 | Kani: `latch_for_ms` is exactly `PIT_TICK_RATE * ms / 1000` when it fits (`latch_for_ms_exact`); `quick_pit_khz` is `None` exactly for `i == 0` and the 500 ppm tests do not overflow below 2^52 cycles (`calibration_arithmetic_total`); proptest: kHz is the TSC rate within 100 ppm |
 | `wire::gate` | T1 | Unit tests against `tsc.c`'s bit values |
 | `Controller` programming and reads | T2 | Scenario tests against the model: attach writes nothing, each Linux sequence's exact bytes and order (`0x34`/LSB/MSB, `0x38`, `0x30`×2 with zero count, `0xb0`), latch-then-two-reads, read-back status decode, 8253 refusal, channel 2 one-shot end on time |
-| Faults | T2 | Clock gated off (`Timeout { Counting }` within `Timeouts::counting`, reported as an `Event::Waited` with no driver log line, recovery after the clock returns), vanished chip (`Gone`, programming stays harmless), bogus read-back byte, read-back sent to an 8253, channel 2 with gate low, byte-width-only accesses |
+| Faults | T2 | Clock gated off (`Timeout { Counting }` within `Timeouts::counting`, reported as an `Event::Waited` with no driver log line, recovery after the clock returns), vanished chip (`Gone`, programming stays harmless), a chip leaving after the first latch (`Gone` within two polls), an all-ones read-back byte (`Gone`), read-back sent to an 8253, channel 2 with gate low, byte-width-only accesses |
 | Driver vs model | T1 | Proptests: any rate 19 Hz..=`PIT_TICK_RATE` is the reload the chip runs in mode 2; rates below 19 Hz rejected with no write; any delta loaded or rejected per the clockevent bounds; latched count equals the counting element and the elapsed time; channel 2 OUT rises at the programmed window; read-back reports the programmed mode |
+| `probe` audits | T2 | `tests/audit.rs`: `audit::fences` and `audit::sync` clean over bring-up and every clockevent sequence (no DMA; the map is `regs::PIT`); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of bring-up (counting check, read-back, periodic tick): `Gone` or, for the trailing writes only, the intact result |
 | Whole stack | T2+ | `pit_wasm_demo` under `wasmtime` |
 
-Counts: 12 unit tests in the crate, 8 bring-up, 9 fault and 6 property
-scenario tests, 5 model unit tests; 7 Kani harnesses, each under 3 s
+Counts: 12 unit tests in the crate, 8 bring-up, 10 fault, 6 property and
+2 audit scenario tests, 5 model unit tests; 7 Kani harnesses, each under 3 s
 (`scripts/kani.sh -p pure-pit`, all successful).
 
 The model (`pure-pit-model`) computes every count and OUT level from
@@ -143,9 +144,9 @@ such check, so this is the bound a boot-time probe needs, not Linux's.
 * BCD counting (`Unsupported::Bcd`): Linux never uses it.
 * Channel 1 is addressable but nothing programs it (DRAM refresh on an
   original PC).
-* `verify_counting` reports `Gone` when the first latched count is
-  `0xffff` and nothing changes: a counter frozen at exactly `0xffff` is
-  indistinguishable from an empty port.
+* `verify_counting` reports `Gone` after two latched counts of `0xffff` in
+  a row (a counting chip shows it for one 838 ns tick): a counter frozen at
+  exactly `0xffff` is indistinguishable from an empty port.
 * The calibration sampling loops (`pit_expect_msb`, the `pit_calibrate_tsc`
   spin) are the caller's; only their arithmetic and bounds are here.
 * HPET/LAPIC "legacy replacement" interplay (`hpet_enable` disabling the PIT

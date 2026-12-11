@@ -85,3 +85,52 @@ Delete items as they land.
   to a per-run image dir (BOOT_QEMU_IMG_DIR works around it).
 - USB API change list (old → new, Backpressure contract, halt rule):
   docs/cohesion-pass-4-usb-api.md.
+
+## Landed in Phase 4 (hw agent) — adopt in Phase 5 where families didn't
+- `hw::testing::{ZeroMmio, SendHal}` → replace local assert_send stubs.
+- `wait::Paced` (awaited-probe waits; driver keeps the loop) → hda
+  sync_power_state, sdhci ACMD41/CMD1/CMD13, ufs fDeviceInit, e1000e
+  wait_autoneg, r8169 PHY waits, i8042 toggle_aux, ipmi transaction pacing.
+- `wait::backoff` / `Bound::backoff` → delete subsys/pci/src/backoff.rs.
+- `hw::pci::ConfigMmio` → pci `wait_lnksta` as `wait::bit`.
+- `errors!` `#[cfg]` rows → virtio per-class wire modules can be gated.
+- `probe::query::{find_read, count_reads, only_reads, fences}`, sim::trace re-exports.
+
+## From Phase 4 net
+- r8169 `Send` test for up/down: now unblocked by `hw::testing::ZeroMmio`.
+- igb and e1000e could adopt igc's `intel_eth::stats` accumulator.
+- igb gone-sweep stops at link up; extend over down/reset and the data path.
+- r8169: RTL8127 RSS will need a shadow of rx buffer addresses for
+  `reset_descriptors` (Linux rx_buf_dma_addr[]).
+- Review lint `#[allow]`s in e1000e/tests/gone.rs and intel-eth mdic tests.
+
+## From Phase 4 platform
+- hw: `AmbaId::read_from` can't tell a gone cell from a non-PrimeCell (both None).
+- hw/probe: a shared `run_within(future, virtual-time limit)` test helper; each
+  platform crate's tests/audit.rs carries a copy.
+- hpet: `Controller::new` reads HPET_ID before any wait, so an SB700 whose SMM
+  emulation still answers all-ones at attach is Gone (documented).
+- gic `send_sgi_self` has no barrier (documented).
+- x2APIC MSRs and GICv3 system registers can't be gone-swept.
+- hw::testing: a `Sync` zero `PciConfig` beside `ZeroMmio` (r8169 wrote a local
+  `ZeroConfig`; any driver whose control futures borrow config space needs it).
+- ipmi `exec`: per-step sleep lengths + one shared deadline don't fit `Paced`;
+  consider a `Paced` variant with caller-supplied intervals.
+
+## From Phase 4 storage+pci
+- probe/sim: `Sim::run_within` hang guard (each crate copies a `within`);
+  a removal plan that counts reads lost after removal with a shareable
+  counter (pci wraps two register blocks); a `PciConfig` fault/trace adapter.
+- hw: `DescRing` rebuild from saved indices (nvme `restore` replays through
+  existing methods with a no-op barrier).
+- pci: adopt `wait::backoff`/`ConfigMmio` (moving its Kani harness);
+  `Device::enable`, `set_master`, `intx` don't check all-ones.
+- Re-run aarch64 QEMU after final sdhci/ufs/pci edits (only x86 re-ran).
+
+## From Phase 4 usb+bt
+- probe: sync auditor's read rule resets at every doorbell regardless of which
+  buffer it published; a per-buffer rule removes btusb's hand filtering.
+- sim: a time-bounded `run` (now copied in usb_model::sweep, xhci and bt-hci
+  gone.rs) — same request as `run_within` above.
+- Move the three HID Kani harnesses in subsys/usb/src/proofs.rs to spec/hid.
+- uas and ncm still take `&Configuration<I, E>` without the raw-size `R`.

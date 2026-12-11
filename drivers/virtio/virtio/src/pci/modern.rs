@@ -24,12 +24,12 @@ pub mod regs {
         /// `struct virtio_pci_common_cfg` / `struct virtio_pci_modern_common_cfg`
         /// (`VIRTIO_PCI_COMMON_*`): the common configuration structure.
         pub map VIRTIO_PCI_COMMON {
-            /// `device_feature_select` (rw).
-            VIRTIO_PCI_COMMON_DFSELECT: u32 = 0;
+            /// `device_feature_select` (rw; a selector: publishes nothing).
+            VIRTIO_PCI_COMMON_DFSELECT: u32 = 0, unordered;
             /// `device_feature` (ro).
             VIRTIO_PCI_COMMON_DF: u32 = 4;
-            /// `guest_feature_select` (rw).
-            VIRTIO_PCI_COMMON_GFSELECT: u32 = 8;
+            /// `guest_feature_select` (rw; a selector: publishes nothing).
+            VIRTIO_PCI_COMMON_GFSELECT: u32 = 8, unordered;
             /// `guest_feature` (rw).
             VIRTIO_PCI_COMMON_GF: u32 = 12;
             /// `msix_config` (rw).
@@ -40,8 +40,8 @@ pub mod regs {
             VIRTIO_PCI_COMMON_STATUS: DeviceStatus = 20;
             /// `config_generation` (ro).
             VIRTIO_PCI_COMMON_CFGGENERATION: u8 = 21, unordered;
-            /// `queue_select` (rw).
-            VIRTIO_PCI_COMMON_Q_SELECT: u16 = 22;
+            /// `queue_select` (rw; a selector: publishes nothing).
+            VIRTIO_PCI_COMMON_Q_SELECT: u16 = 22, unordered;
             /// `queue_size` (rw, power of 2).
             VIRTIO_PCI_COMMON_Q_SIZE: u16 = 24;
             /// `queue_msix_vector` (rw).

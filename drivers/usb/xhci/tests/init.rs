@@ -98,8 +98,8 @@ fn reset_requires_halted() {
     sim.run(h.ctrl.halt(&sim)).unwrap();
     sim.run(h.ctrl.reset(&sim)).unwrap();
     // Start it, then a reset must be refused.
-    h.ctrl.program(&h.dcbaa, &h.cmd_ring);
-    h.intr.program(false);
+    h.ctrl.program(&h.sim, &h.dcbaa, &h.cmd_ring);
+    h.intr.program(&h.sim, false);
     sim.run(h.ctrl.run(&sim, &h.intr, 40_000)).unwrap();
     assert!(!h.ctrl.usbsts().is_set(Usbsts::HCH));
     assert_eq!(

@@ -123,11 +123,13 @@ never clears `RAR[0]` with an unknown address.
 | `TxQueue`, `RxQueue` | T2 | Scenario tests against the 82574L model: single and multi-segment transmit, FIFO chunking, checksum and TSO contexts, ring full and the `+2` gap, in-order reclaim, wraparound, receive in both formats, overrun, frame errors vs `rx_all`, fragment discarding, `TDT` verify; unit tests over `HostDma` |
 | `Controller` bring-up, link, filters, interrupts | T2 | Scenario tests: attach writes nothing, reset/NVM/MAC, `flush_desc_rings` reading `PCICFG_DESC_RING_STATUS` (nothing flushed when clear, the Tx then Rx flush when set), `flush_desc_rings` reading `PCICFG_DESC_RING_STATUS` (nothing flushed when clear; the Tx then Rx flush when set), watchdog link up/down/flaps, MSI-X and legacy ITR programming, promiscuous/multicast/unicast filters, down/reset/up, PHY and NVM access |
 | Fault handling | T2 | MDIC never ready (96 ms, `Wait::MdicReady`), MDIC error and wrong-register, bad NVM checksum, `EERD` never done, firmware holding the MDIO flag, `AUTO_RD` never set, master disable pending (non-fatal), dropped `TDT` with and without `verify_tail`, device vanishing (before and after bring-up), hung PHY detected over two watchdog runs, shortened `Timeouts`, slow MDIC/EERD |
+| Memory ordering | T2 | `tests/audit.rs`: `probe::audit::fences` and `probe::audit::sync` are empty over bring-up, link, one frame each way, Tx reclaim, Rx re-post, and down/reset/reconfigure, against the `E1000E` map |
+| Surprise removal | T2 | `tests/gone.rs`: the register block behind `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` over attach, reset, NVM checksum, MAC address, rings, `configure`, `up` and the watchdog to link (about 1,400 points): every run ends in an error of kind `Gone`, and no step that ran into the removal returns `Ok` |
 | `chip` table | T3 | Kani: every row sits at its `MacType` index, and the 82571-only and ICH-only columns never mix, `icr_ecc` iff PCH-LPT+, RAR counts fit (`chip_rows_are_indexed_by_mac_type`, `chip_rows_are_consistent`); unit test of rows against Linux `init_*_params` |
 | Timeouts, flags, tables | T1 | Unit tests: every `Timeouts::LINUX` field against its Linux loop bound, `FLAG_*`/`FLAG2_*` bit positions, 113 PCI id rows, `get_variants` refinements, `e1000e_reset()` watermark arithmetic, `e1000e_update_itr` cases |
 | Whole stack | T2+ | `e1000e_wasm_demo` under `wasmtime`; `boot-qemu` on aarch64 against QEMU's e1000e: ARP for the user-net gateway and its reply |
 
-`scripts/kani.sh -p e1000e` runs the 14 harnesses (12 before cohesion pass 4, plus the two over the `chip` table). 90 unit, property and scenario tests in the driver, 2 in the model; a `control_futures_are_send` test checks the main control futures are `Send` over a `Sync` register stub. The `no_std`,
+`scripts/kani.sh -p e1000e` runs the 14 harnesses (12 before cohesion pass 4, plus the two over the `chip` table). 94 unit, property and scenario tests in the driver, 2 in the model; a `control_futures_are_send` test checks the main control futures are `Send` over a `Sync` register stub. The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown` and
 `x86_64-unknown-none` builds in `scripts/check.sh`.
 
@@ -195,8 +197,9 @@ teardown: let (ring, regs) = tx.into_buffers();
 * **Waits** go through `hw::wait::{until, bit}` with a `Wait` label and a
   `Bound` (`Timeouts` lost its 23 `*_poll` twins); every retry count is in
   `Config.retries: Retries` (6 literal loops gone) and the three literal
-  sleeps are `Timeouts` fields. `wait_autoneg` keeps a hand loop because its
-  probe reads the PHY (an `async` step), which `wait::until` cannot run.
+  sleeps are `Timeouts` fields. `wait_autoneg`, whose look is an awaited PHY read,
+  keeps its loop over `hw::wait::Paced` (label `Wait::Autoneg`), so it
+  reports `Event::Waited` like every other wait.
 * **Quirks** hold configuration only. Linux's run-time flag bits
   (`FLAG_RESTART_NOW`, `FLAG2_DISABLE_AIM`, `FLAG_MSI_ENABLED`, ...) are
   gone from `Quirks`; what the driver observes lives in `ctrl::Detected`.
@@ -207,11 +210,53 @@ teardown: let (ring, regs) = tx.into_buffers();
   `Family`: the sequence family, PHY scheme, semaphore protocols, NVM path,
   RAR/MTA sizes, cfg-done style, SMBI policy, flow-control profile, LPLU and
   manageability variants, the 82571 errata bits, the ICR bit 22 meaning,
-  the post-PHY-reset workarounds and the LCD configuration are columns. No
-  `match` on the MAC type remains outside the table builder; 79 scalar
-  comparisons remain, nearly all Linux's generation gates inside PCH
-  workarounds (`mac >= e1000_pch_lpt`), which are a property of the
-  silicon generation and read the same as Linux.
+  the PCH PHY workaround set (`PchPhy::{Hv, Lv}`: Linux's `_hv_`/`_lv_`
+  functions after a PHY reset, on link change and for the OEM bits) and
+  the LCD configuration are columns. Phase 4 turned the remaining one-chip
+  facts into columns too (`gates_phy_config`, `mdic_gap`, `kmrn_lock_loss`,
+  `gig_downshift`, `fifo_corruption`, `clear_status_bit31`,
+  `no_snoop_inverted`, `bank_in_eecd`, `crc_offset_noise`, `tx_pause_hang`,
+  `phy_cfg_counter_50ms`, `emi_rx_config`, `pll_gate_1000`,
+  `k1_off_workaround`, `tx_corruption_errata`, `accept_uninit_checksum`,
+  `msix_ack_dis`, and the ICH `TARC(0)` bits in `tarc0_init`): about 35
+  `== MacType::X` tests are gone. No `match` on the MAC type remains
+  outside the table builder; 42 comparisons remain. 40 are Linux's
+  generation gates inside PCH workarounds (`mac >= e1000_pch_lpt`), a
+  property of the silicon generation that reads the same as Linux; the
+  other two are a step of Linux's fall-through `switch` in
+  `e1000_init_phy_workarounds_pchlan()` and the 82573 guard in
+  `e1000_check_alt_mac_addr_generic()` (dead behind `laa_copy`, kept for
+  cross-reference).
+* **MDIC** is `intel_eth::mdic::Mdic` with e1000e's three additions
+  (`check_offset`, `retry` with Linux's `mdelay(10)`, the 82579 `gap`);
+  e1000e's own transaction loop is gone. A gone device is not retried.
+* **Register-only helpers** (`set_mac_addr`, `get_hw_control`,
+  `release_hw_control`, `configure_tx`, `set_rx_mode`, `set_vlan_filter`,
+  `flush_descriptors`, `update_adaptive`, and `Mac::{rar_set,
+  init_rx_addrs, update_mc_addr_list, clear_mta, clear_vfta, write_vfta,
+  config_collision_dist, update_adaptive}`) take the register block; the
+  private no-op `Hal` they built a `Hw` from is gone.
+* **Audit findings (Phase 4)**, each fixed with the audit as its regression
+  test:
+  * *Ring zeroing not fenced.* `configure_tx`/`configure_rx` programmed
+    `TDBAL..TDT`/`RDBAL..RDT` and only then zeroed the ring
+    (`TxQueue::reset`/`RxQueue::reset`), and `configure` wrote `MTA` after
+    `TxQueue::new`/`RxQueue::new` zeroed the rings, with no
+    `Fence::DmaWrite` in either place. Linux zeroes the ring at
+    allocation or in `e1000_clean_*_ring()`, and the `wmb()` in the
+    `writel()` of `TDBAL`/`RDBAL` orders it. Now the queues are zeroed
+    first, then fenced, then programmed, and `configure` fences once
+    before its first register write. `configure_tx` takes a
+    `hal: &impl Barrier`.
+  * *Ok from a removed device.* With the device gone part-way through,
+    `Controller::new`, `reset`, `read_mac_addr` and `configure` returned
+    `Ok` built from all-ones reads (in about 1,000 of the 1,400 removal
+    points), and the watchdog reported `LinkEvent::Up` from an all-ones
+    `STATUS` (27 points). Linux e1000e has no check; igb and igc have one
+    (`igb_rd32()`/`igc_rd32()`, "PCIe link lost"). Each of these
+    operations now ends with one `STATUS` read and returns `Error::Gone` if
+    it reads all ones, and a watchdog that sees `Gone` marks the
+    controller `Failed`.
 * **Carving** (D8.4): `i82571.rs`/`ich8lan.rs` became `lan.rs` and
   `pch/{flash,phy,power,link,filters}.rs`, with descriptive names
   (`wait_cfg_done`, `identify_phy_pch`, `check_serdes_link`,

@@ -487,6 +487,12 @@ impl<M: Mmio> Interface for Tis<M> {
         self.info.int_mask = intmask;
         self.info.intf_id = self.regs.read(regs::tpm_intf_id(0));
         self.info.rid = self.regs.read(regs::tpm_rid(0));
+        // Nothing above waits after the relinquish, and `TPM_INTF_ID` reads
+        // all ones on a live TIS 1.3 chip: `TPM_DID_VID` once more tells a
+        // departed chip from those (Linux keeps whatever it read).
+        if self.is_gone() {
+            return Err(Error::Gone);
+        }
         log!(
             hal,
             Info,

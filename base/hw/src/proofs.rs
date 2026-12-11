@@ -622,3 +622,54 @@ fn bound_max_probes_covers_the_loop() {
     assert!(probes <= b.max_probes().unwrap());
     assert!(now >= limit);
 }
+
+/// `Backoff::next_interval` never shrinks the interval, doubles it only
+/// while it is below the cap, and so never takes it past twice the cap
+/// unless it started there, for every interval and cap up to 4.29 s (the
+/// proptest in `wait` covers the full range).
+#[kani::proof]
+fn backoff_interval_doubles_up_to_the_cap() {
+    use crate::wait::Bound;
+    use core::time::Duration;
+    let slept = u64::from(kani::any::<u32>());
+    let max = u64::from(kani::any::<u32>());
+    let b = Bound::new(Duration::ZERO, Duration::ZERO).backoff(Duration::from_nanos(max));
+    let slept = Duration::from_nanos(slept);
+    let next = b.next_interval(slept);
+    assert!(next >= slept);
+    if slept < b.max {
+        assert_eq!(next, slept.saturating_mul(2));
+        assert!(next < b.max.saturating_mul(2) || next == Duration::MAX);
+    } else {
+        assert_eq!(next, slept);
+    }
+}
+
+/// The backoff loop (`wait::Paced`'s: look, stop at the deadline,
+/// sleep the interval cut to the deadline, double it) under a clock that
+/// advances exactly by each sleep makes its last look exactly at the
+/// deadline, and never looks more often than a fixed-interval wait under
+/// the same bound would (`max_probes`).
+#[kani::proof]
+#[kani::unwind(36)]
+fn backoff_loop_lands_on_the_deadline() {
+    use crate::wait::{Bound, Pace};
+    use core::time::Duration;
+    let limit: u64 = kani::any();
+    let poll: u64 = kani::any();
+    let max: u64 = kani::any();
+    kani::assume(limit <= 32 && poll >= 1 && poll <= 8 && max <= 32);
+    let b = Bound::new(Duration::from_nanos(limit), Duration::from_nanos(poll))
+        .backoff(Duration::from_nanos(max));
+    let (mut now, mut interval, mut looks) = (0u64, b.bound().poll, 0u64);
+    loop {
+        looks += 1;
+        if now >= limit {
+            break;
+        }
+        now += (interval.as_nanos() as u64).min(limit - now);
+        interval = b.next(interval);
+    }
+    assert_eq!(now, limit);
+    assert!(looks <= b.bound.max_probes().unwrap());
+}

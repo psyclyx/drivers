@@ -123,8 +123,8 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
     block_on(ctrl.bios_handoff(hal, false), || {}).map_err(err)?;
     block_on(ctrl.halt(hal), || {}).map_err(err)?;
     block_on(ctrl.reset(hal), || {}).map_err(err)?;
-    ctrl.program(&dcbaa, &cmd);
-    intr.program(!ctrl.ac64());
+    ctrl.program(hal, &dcbaa, &cmd);
+    intr.program(hal, !ctrl.ac64());
     block_on(ctrl.run(hal, &intr, 40_000), || {}).map_err(err)?;
     let mut host: Host = Host::new(ctrl, cmd, intr, dcbaa, mem, TRBS_PER_SEGMENT).map_err(err)?;
     println!("  xhci running; root hub has {} ports", host.root_ports());
@@ -409,7 +409,18 @@ fn connect<H: Sleep + Barrier + Diag>(
                         pm.on_init(hal.now(), true, false);
                         dev.state = usb::DeviceState::Address;
                         root.set_attached(port, true);
-                        println!("  port {port}: debounced in {polls} looks, attempt {attempt}");
+                        if polls == 0 {
+                            // No connect or enable change left: hub_activate()
+                            // cleared C_CONNECTION and waited HUB_DEBOUNCE_STABLE
+                            // itself, so hub_port_connect() skips the debounce.
+                            println!(
+                                "  port {port}: enumerated on attempt {attempt} (debounced by hub_activate)"
+                            );
+                        } else {
+                            println!(
+                                "  port {port}: debounced over {polls} status reads, enumerated on attempt {attempt}"
+                            );
+                        }
                         return Ok(Some(dev));
                     }
                     Err(e) => {

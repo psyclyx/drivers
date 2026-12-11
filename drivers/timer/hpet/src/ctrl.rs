@@ -154,6 +154,11 @@ impl<M: Mmio> Controller<M> {
             return Err(Error::Gone);
         }
         let period_fs = regs.read(HPET_PERIOD);
+        // A block that left between the two reads: all ones would
+        // otherwise be an out-of-range period (`Unsupported`).
+        if period_fs == u32::MAX {
+            return Err(Error::Gone);
+        }
         let freq_hz = frequency_hz(period_fs)?;
         let caps = Capabilities::decode(id, period_fs);
         if cfg.legacy_routing && quirks::legacy_needs_two_timers(caps.timers, cfg.emulate_rtc) {
@@ -166,6 +171,13 @@ impl<M: Mmio> Controller<M> {
             let tcfg = regs.read(hpet_tn_cfg(n));
             boot_timer_cfg[usize::from(n)] = tcfg.raw();
             timer_caps[usize::from(n)] = TimerCaps::decode(tcfg, regs.read(hpet_tn_route_cap(n)));
+        }
+        // The boot configuration and route capabilities may read all ones
+        // legitimately; `HPET_ID` (bit 14 is reserved) may not. Read it again
+        // so a block that left during the walk is `Gone`, not a set of
+        // garbage capabilities.
+        if regs.read(HPET_ID).is_all_ones() {
+            return Err(Error::Gone);
         }
         Ok(Self {
             regs,
@@ -341,27 +353,36 @@ impl<M: Mmio> Controller<M> {
         let t = self.cfg.timeouts;
         // linux: hpet_cfg_working() — the AMD SB700 SMM emulation answers
         // all ones until it has initialised; one that never does is gone.
+        // The value that answered is the one `hpet_enable()` reads next.
         let regs = &self.regs;
-        wait::until(hal, Wait::CfgWorking, t.cfg_working, || {
-            (!regs.read(HPET_CFG).is_all_ones()).then_some(())
+        let mut cfg = wait::until(hal, Wait::CfgWorking, t.cfg_working, || {
+            let c = regs.read(HPET_CFG);
+            (!c.is_all_ones()).then_some(c)
         })
         .await
         .map_err(|_| Error::Gone)?;
 
         // linux: "Read, store and sanitize the global configuration"
-        let mut cfg = self.regs.read(HPET_CFG);
-        self.boot_cfg = cfg;
+        let boot_cfg = cfg;
         cfg = cfg.without(Cfg::ENABLE).without(Cfg::LEGACY);
         self.regs.write(HPET_CFG, cfg);
         if cfg.raw() != 0 {
             log!(hal, Warn, "Global config: Unknown bits {:#x}", cfg.raw());
         }
 
-        // linux: "Read, store and sanitize the per channel configuration"
+        // linux: "Read, store and sanitize the per channel configuration".
+        // Kept aside until the block proves it counts, so a block that
+        // leaves half-way does not overwrite what attach read.
+        let mut boot_timer_cfg = self.boot_timer_cfg;
+        let mut timer_caps = self.timer_caps;
         for n in 0..self.caps.timers {
             let mut tcfg = self.regs.read(hpet_tn_cfg(n));
-            self.boot_timer_cfg[usize::from(n)] = tcfg.raw();
-            self.timer_caps[usize::from(n)] =
+            // Bits 0, 7 and 16..32 are reserved (HPET 1.0a §2.3.8).
+            if tcfg.is_all_ones() {
+                return Err(Error::Gone);
+            }
+            boot_timer_cfg[usize::from(n)] = tcfg.raw();
+            timer_caps[usize::from(n)] =
                 TimerCaps::decode(tcfg, self.regs.read(hpet_tn_route_cap(n)));
             tcfg = tcfg
                 .without(TnCfg::ENABLE)
@@ -378,12 +399,32 @@ impl<M: Mmio> Controller<M> {
         // This needs to be done after sanitizing the config registers to
         // properly deal with force enabled HPETs."
         self.restart_counter();
+        // A read of all ones is not progress: the low dword shows it for
+        // one tick in 2^32, an absent block on every read, so two in a row
+        // (polls are a tick or more apart) are `Gone` at once.
         let t1 = self.read_counter();
+        let mut prev = t1;
         let regs = &self.regs;
         wait::until(hal, Wait::Counting, t.counting, || {
-            (regs.read(HPET_COUNTER) != t1).then_some(())
+            let now = regs.read(HPET_COUNTER);
+            let seen = core::mem::replace(&mut prev, now);
+            if now == u32::MAX {
+                (seen == u32::MAX).then_some(Err(Error::Gone))
+            } else {
+                (now != t1).then_some(Ok(()))
+            }
         })
-        .await?;
+        .await
+        .map_err(|e| {
+            if prev == u32::MAX {
+                Error::Gone
+            } else {
+                e.into()
+            }
+        })??;
+        self.boot_cfg = boot_cfg;
+        self.boot_timer_cfg = boot_timer_cfg;
+        self.timer_caps = timer_caps;
 
         log!(
             hal,

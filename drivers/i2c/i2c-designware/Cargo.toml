@@ -23,6 +23,7 @@ criterion = { version = "0.5", default-features = false }
 sim.workspace = true
 i2c-model.workspace = true
 i2c-designware-model.workspace = true
+probe.workspace = true
 
 [[bench]]
 name = "datapath"

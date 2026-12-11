@@ -95,6 +95,9 @@ hw::errors! {
         /// An iNVM word was not found in the OTP records
         /// (`igb_read_invm_word_i210()`).
         InvmWordNotFound { address: u8 } => "iNVM word {address:#x} not found in OTP",
+        /// The station address in `RAR[0]` is multicast or zero
+        /// (`igb_probe()`: "Invalid MAC Address", `-EIO`).
+        InvalidMacAddr { addr: [u8; 6] } => "invalid MAC address {addr:02x?}",
     }
 }
 
@@ -133,6 +136,8 @@ impl From<intel_eth::Fault> for Fault {
     fn from(f: intel_eth::Fault) -> Self {
         match f {
             intel_eth::Fault::Mdi { reg } => Self::Mdi { reg },
+            // Only e1000e asks the shared MDIC to check the echoed offset.
+            intel_eth::Fault::MdicOffset { requested, .. } => Self::Mdi { reg: requested },
         }
     }
 }

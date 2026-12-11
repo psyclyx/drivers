@@ -14,7 +14,9 @@
 #   scripts/qemu-run-x86.sh --runner <elf>  # used by `cargo run` inside the crate
 #
 # Environment: BOOT_QEMU_X86_TIMEOUT (seconds, default 90),
-# BOOT_QEMU_X86_IMG_DIR (backing images, default /tmp/boot-qemu-x86),
+# BOOT_QEMU_X86_IMG_DIR or BOOT_QEMU_IMG_DIR (backing images, kept; default:
+# a fresh directory per run, removed on exit, so concurrent runs never share
+# a disk image),
 # BOOT_QEMU_X86_FEATURES (default features), BOOT_QEMU_X86_GDB=1 (add -s -S
 # and wait for gdb on :1234).
 #
@@ -26,7 +28,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$ROOT/harness/boot-qemu-x86"
-IMG_DIR="${BOOT_QEMU_X86_IMG_DIR:-/tmp/boot-qemu-x86}"
+IMG_DIR="${BOOT_QEMU_X86_IMG_DIR:-${BOOT_QEMU_IMG_DIR:-}}"
 TIMEOUT="${BOOT_QEMU_X86_TIMEOUT:-90}"
 FEATURES="${BOOT_QEMU_X86_FEATURES-nvme,ahci,e1000e,hda,virtio,pit,hpet,apic,rtc-cmos,i8042,uart8250,ipmi,tpm,sdhci,i2c-i801,bochs,concurrent}"
 PROFILE=release
@@ -42,7 +44,7 @@ while [ $# -gt 0 ]; do
     --no-build) BUILD=0; shift ;;
     --runner) BUILD=0; ELF="$2"; shift 2 ;;
     --) shift; EXTRA+=("$@"); break ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
   esac
 done
@@ -72,6 +74,16 @@ fi
 BIN="$ELF.bin"
 in_shell objcopy -O binary "$ELF" "$BIN"
 
+# Everything this run creates and removes on exit (the image directory
+# unless the caller named one, the swtpm state).
+CLEANUP=()
+trap 'rm -rf ${CLEANUP[@]+"${CLEANUP[@]}"}' EXIT
+# A per-run image directory unless the caller names one: two runs sharing
+# /tmp/boot-qemu-x86/*.img would write each other's disks.
+if [ -z "$IMG_DIR" ]; then
+  IMG_DIR="$(mktemp -d -t boot-qemu-x86.XXXXXX)"
+  CLEANUP+=("$IMG_DIR")
+fi
 mkdir -p "$IMG_DIR"
 [ -f "$IMG_DIR/nvme.img" ] || truncate -s 64M "$IMG_DIR/nvme.img"
 [ -f "$IMG_DIR/sata.img" ] || truncate -s 64M "$IMG_DIR/sata.img"
@@ -114,7 +126,7 @@ qemu=(
 # TPM 2.0 (tpm-tis at 0xfed40000) backed by swtpm in a temp dir; without
 # swtpm the tpm scenario skips itself.
 if [[ ",$FEATURES," == *,tpm,* ]] && in_shell sh -c 'command -v swtpm' >/dev/null 2>&1; then
-  TPM_DIR="$(mktemp -d)"; trap 'rm -rf "$TPM_DIR"' EXIT
+  TPM_DIR="$(mktemp -d)"; CLEANUP+=("$TPM_DIR")
   in_shell swtpm socket --tpm2 --tpmstate dir="$TPM_DIR" --ctrl type=unixio,path="$TPM_DIR/sock" --terminate >/dev/null 2>&1 &
   for _ in $(seq 100); do [ -S "$TPM_DIR/sock" ] && break; sleep 0.1; done
   qemu+=(-chardev socket,id=chrtpm,path="$TPM_DIR/sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0)

@@ -238,6 +238,45 @@ fn device_vanishes_before_attach() {
     assert!(matches!(r, Err(Error::Gone)));
 }
 
+/// Regression (P4-e sweep): a device whose first reads succeed but which is
+/// gone by `STATUS`'s neighbours used to be refined into a SerDes board and
+/// refused as `Unsupported`; `igb_rd32()` reports it as removed.
+#[test]
+fn device_gone_during_attach_is_gone_not_unsupported() {
+    use probe::fault::{Faulty, GoneAfter};
+    let sim = sim::Sim::new(
+        igb_model::IgbModel::new(ModelConfig::default()),
+        sim::DMA_BASE,
+    );
+    let regs = Faulty::new(sim.mmio(), GoneAfter { accesses: 1 });
+    let r = igb::Controller::new(&regs, config());
+    assert!(matches!(r, Err(Error::Gone)), "{:?}", r.err());
+}
+
+/// Regression (P4-e sweep): `read_mac_addr` returned the all-ones `RAR[0]`
+/// of a removed device as the station address. Linux's `igb_probe()`
+/// refuses any `!is_valid_ether_addr()` address.
+#[test]
+fn read_mac_addr_refuses_invalid_addresses_and_reports_removal() {
+    let (sim, mut ctrl) = world(ModelConfig {
+        mac: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
+        ..ModelConfig::default()
+    });
+    sim.run(ctrl.reset(&sim)).expect("reset");
+    let r = sim.run(ctrl.read_mac_addr(&sim));
+    assert_eq!(
+        r,
+        Err(DevFault::InvalidMacAddr {
+            addr: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06]
+        }
+        .into())
+    );
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    sim.run(ctrl.reset(&sim)).expect("reset");
+    sim.with_device(|m, _| m.vanish());
+    assert_eq!(sim.run(ctrl.read_mac_addr(&sim)), Err(Error::Gone));
+}
+
 #[test]
 fn device_vanishes_after_bring_up() {
     let (sim, mut ctrl, _tx, _rx, _bufs) = live(ModelConfig::default());

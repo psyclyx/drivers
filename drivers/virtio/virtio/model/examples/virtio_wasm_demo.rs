@@ -88,7 +88,7 @@ fn blk_demo() {
     ctrl.features_ok(&sim).expect("features ok");
     println!("  features {f:?}");
     let mut vq = queue(&sim, &ctrl, 0, 64);
-    ctrl.setup_queue(0, 64, &vq.addrs()).expect("setup");
+    ctrl.setup_queue(&sim, 0, 64, &vq.addrs()).expect("setup");
     let dev = BlkDevice::identify(&ctrl, 64).expect("identify");
     let l = dev.limits();
     println!(
@@ -179,8 +179,10 @@ fn net_demo() {
     );
     let mut rx = queue(&sim, &ctrl, NetDevice::rx_queue(0), 64);
     let mut tx = queue(&sim, &ctrl, NetDevice::tx_queue(0), 64);
-    ctrl.setup_queue(rx.index(), 64, &rx.addrs()).expect("rx");
-    ctrl.setup_queue(tx.index(), 64, &tx.addrs()).expect("tx");
+    ctrl.setup_queue(&sim, rx.index(), 64, &rx.addrs())
+        .expect("rx");
+    ctrl.setup_queue(&sim, tx.index(), 64, &tx.addrs())
+        .expect("tx");
     ctrl.enable_queue(rx.index());
     ctrl.enable_queue(tx.index());
     ctrl.driver_ok(&sim).expect("driver ok");

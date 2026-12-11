@@ -27,6 +27,7 @@ sim.workspace = true
 usb-model.workspace = true
 bt-hci-model.workspace = true
 btusb-model.workspace = true
+probe.workspace = true
 
 [[bench]]
 name = "datapath"

@@ -44,7 +44,7 @@ fn main() {
         cfg.quirks,
         cfg.tsc_deadline
     );
-    apic.setup(&sim);
+    apic.setup(&sim).unwrap();
     println!(
         "  setup_local_APIC: SPIV {:#x}, TPR {:#x}",
         apic.spiv().0,
@@ -101,7 +101,7 @@ fn main() {
     apic.eoi();
 
     sim.with_device(|m, _| m.set_current_cpu(1));
-    apic.setup(&sim);
+    apic.setup(&sim).unwrap();
     sim.with_device(|m, _| m.set_current_cpu(0));
     apic.try_send(&sim, Ipi::to(Dest::Physical(1), 0xfd))
         .unwrap();
@@ -120,7 +120,7 @@ fn main() {
     let msr = ModelMsr::new(&sim, 0);
     mode::enable_x2apic(&msr, &features).unwrap();
     let apic = LocalApic::new(X2Apic(msr.clone()), cfg).unwrap();
-    apic.setup(&sim);
+    apic.setup(&sim).unwrap();
     let mut timer = Timer::new(apic.regs(), &msr, &cfg, true);
     timer.set_state_oneshot(&sim);
     timer.set_next_deadline(250_000);

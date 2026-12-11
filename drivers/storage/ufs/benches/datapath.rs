@@ -51,7 +51,7 @@ fn list() -> TransferList<M, Dma> {
         HostDma::new(vec![0u8; cfg.ucd_bytes()], BusAddr(0x20_0000)),
     )
     .unwrap();
-    l.on_operational();
+    l.on_operational(&BenchHal::new());
     l
 }
 
@@ -98,7 +98,7 @@ fn mcq() -> HwQueue<M, Dma> {
         HostDma::new(vec![0u8; cfg.ucd_bytes()], BusAddr(0x50_0000)),
     )
     .unwrap();
-    q.make_operational();
+    q.make_operational(&BenchHal::new());
     q
 }
 

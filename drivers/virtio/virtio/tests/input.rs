@@ -35,8 +35,8 @@ impl InputWorld {
         let dev = InputDevice::identify(&ctrl).expect("probe");
         let evq = split_queue(&sim, &ctrl, EVENT_QUEUE, 64);
         let stq = split_queue(&sim, &ctrl, STATUS_QUEUE, 16);
-        setup(&mut ctrl, &evq).unwrap();
-        setup(&mut ctrl, &stq).unwrap();
+        setup(&sim, &mut ctrl, &evq).unwrap();
+        setup(&sim, &mut ctrl, &stq).unwrap();
         go_live(&sim, &mut ctrl, &[EVENT_QUEUE, STATUS_QUEUE]);
         let evbufs = sim.alloc(nbufs * EVENT_LEN, 64);
         let stbuf = sim.alloc(16 * EVENT_LEN, 64);
@@ -361,4 +361,25 @@ proptest! {
         }
         prop_assert_eq!(got, want);
     }
+}
+
+/// `probe`'s auditors over the keyboard's bring-up, 200 events through
+/// the event queue with reposting, and LED status: `event_at` syncs what
+/// it decodes, `send_status` what it stages.
+#[test]
+fn input_bring_up_events_and_status_pass_the_fence_and_sync_audits() {
+    let mut w = InputWorld::new(ModelConfig::keyboard(), EVENT_BUFS);
+    for i in 0..200u16 {
+        assert!(w.inject(Event::new(ev::KEY, ev::KEY_A + (i % 10), u32::from(i % 2))));
+        if i % 50 == 49 {
+            assert_eq!(w.drain().len(), 50);
+        }
+    }
+    let leds = [Event::new(ev::LED, ev::LED_CAPSL, 1), Event::syn_report()];
+    for (i, e) in leds.iter().enumerate() {
+        send_status(&mut w.stq, &w.sim, &mut w.stbuf, i * EVENT_LEN, e, i as u32).unwrap();
+    }
+    w.stq.kick(&w.sim);
+    while w.stq.poll_used(&w.sim).is_some() {}
+    assert_audits_clean(&w.sim, modern_map(&w.sim));
 }

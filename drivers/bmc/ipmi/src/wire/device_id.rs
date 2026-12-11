@@ -147,11 +147,19 @@ impl DeviceId {
     pub const fn firmware_major(&self) -> u8 {
         self.firmware_revision_1 & 0x7f
     }
-    /// Firmware minor revision, BCD-decoded (`0x12` is 12).
+    /// Firmware minor revision, BCD-decoded (`0x12` is 12); `None` when
+    /// a nibble is not a decimal digit. Linux decodes nothing: sysfs
+    /// `firmware_revision` prints the byte as hex (`"%u.%x"`), which shows
+    /// valid BCD as its digits.
     #[inline]
     #[must_use]
-    pub const fn firmware_minor(&self) -> u8 {
-        bcd(self.firmware_revision_2)
+    pub const fn firmware_minor(&self) -> Option<u8> {
+        let b = self.firmware_revision_2;
+        if rtc::bcd_is_valid(b) {
+            Some(rtc::bcd2bin(b))
+        } else {
+            None
+        }
     }
     /// Is the device ready (bit 7 of firmware revision 1 clear)?
     #[inline]
@@ -171,16 +179,6 @@ impl DeviceId {
     pub const fn revision(&self) -> u8 {
         self.device_revision & 0x0f
     }
-}
-
-/// Decode a BCD byte, treating nibbles above 9 as 9 (saturating, so a
-/// garbage byte never overflows).
-#[inline]
-#[must_use]
-pub const fn bcd(b: u8) -> u8 {
-    let hi = if (b >> 4) > 9 { 9 } else { b >> 4 };
-    let lo = if (b & 0xf) > 9 { 9 } else { b & 0xf };
-    hi * 10 + lo
 }
 
 /// The Get BT Interface Capabilities response (IPMI 2.0 table 22-20;
@@ -249,7 +247,7 @@ mod tests {
         assert_eq!(d.product_id, 0);
         assert_eq!(d.aux_firmware_revision, None);
         assert_eq!((d.ipmi_major(), d.ipmi_minor()), (2, 0));
-        assert_eq!((d.firmware_major(), d.firmware_minor()), (1, 23));
+        assert_eq!((d.firmware_major(), d.firmware_minor()), (1, Some(23)));
         assert!(d.device_available() && d.provides_sdrs());
         assert_eq!(d.revision(), 1);
         assert!(d.additional_device_support.contains(AdditionalSupport::SEL));
@@ -259,9 +257,7 @@ mod tests {
         assert_eq!(d.product_id, 0x5678);
         assert!(!d.device_available());
         assert_eq!((d.ipmi_major(), d.ipmi_minor()), (1, 5));
-        assert_eq!(d.firmware_minor(), 99, "saturating BCD");
-        assert_eq!(bcd(0x99), 99);
-        assert_eq!(bcd(0x05), 5);
+        assert_eq!(d.firmware_minor(), None, "0xff is not BCD");
         let caps = BtCapabilities::decode(&[1, 64, 64, 5, 2]).unwrap();
         assert_eq!(caps.req2rsp_secs, 5);
         assert_eq!(caps.retries, 2);
@@ -289,12 +285,10 @@ mod tests {
         }
 
         #[test]
-        fn bcd_is_bounded(b: u8) {
-            let v = bcd(b);
-            prop_assert!(v <= 99);
-            if (b >> 4) <= 9 && (b & 0xf) <= 9 {
-                prop_assert_eq!(v, (b >> 4) * 10 + (b & 0xf));
-            }
+        fn firmware_minor_is_the_bcd_digits(b: u8) {
+            let d = DeviceId::decode(&[0, 0, 0, b, 0x02, 0]).unwrap();
+            let digits = ((b >> 4) <= 9 && (b & 0xf) <= 9).then(|| (b >> 4) * 10 + (b & 0xf));
+            prop_assert_eq!(d.firmware_minor(), digits);
         }
     }
 }

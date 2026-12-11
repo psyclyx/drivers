@@ -34,9 +34,9 @@
 //! * a **blk backend**: a `Vec<u8>` disk with IN, OUT, FLUSH, GET_ID,
 //!   DISCARD, WRITE_ZEROES (and UNSUPP for the rest), read-only mode,
 //!   resize;
-//! * the other device classes, one module each: [`scsi`] (one `scsi-hd`
-//!   at a target/LUN answering the CDBs Linux `sd` issues, decoded with
-//!   `scsi`; TMF and AN; event injection), [`console`] (multiport
+//! * the other device classes, one module each: [`scsi`] (the virtio-scsi
+//!   framing around `pure-scsi-model`'s target as one `scsi-hd` at a
+//!   target/LUN; TMF and AN; event injection), [`console`] (multiport
 //!   control protocol, port input/output, resize, emergency write),
 //!   [`rng`] (a seeded generator), [`input`] (keyboard and tablet
 //!   configuration space, event injection, status events), [`gpu`] (2D
@@ -51,7 +51,8 @@
 //!
 //! The model decodes with `virtio::ring::wire`, the device classes'
 //! `wire` modules and `scsi` (pure data code shared with the driver);
-//! its behaviour is written here independently so the two check each other.
+//! its behaviour is written here independently so the two check each
+//! other. The SCSI disk is the shared `pure-scsi-model` target.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

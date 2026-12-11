@@ -17,11 +17,11 @@ fn main() {
     let mut kcs = Interface::kcs(sim.mmio(), Config::isa_kcs()).expect("kcs present");
     let id = sim.run(kcs.identify(&sim)).expect("kcs Get Device ID");
     println!(
-        "kcs: device id {:#04x} rev {} fw {}.{} IPMI {}.{} mfg {:#08x} product {:#06x} support {:?} after {:?} virtual, {} register accesses",
+        "kcs: device id {:#04x} rev {} fw {}.{:x} IPMI {}.{} mfg {:#08x} product {:#06x} support {:?} after {:?} virtual, {} register accesses",
         id.device_id,
         id.revision(),
         id.firmware_major(),
-        id.firmware_minor(),
+        id.firmware_revision_2,
         id.ipmi_major(),
         id.ipmi_minor(),
         id.manufacturer_id,

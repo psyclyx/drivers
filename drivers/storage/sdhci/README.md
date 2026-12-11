@@ -87,10 +87,10 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `card::io::rw_shape`, `card::ops` pure parts | T3 | proptest vs a model; Kani `rw_shape_properties` |
 | `quirks` | T1 | table lookups, class and subdevice rows, revision fixups, the vendor-interface abort (unit tests) |
 | `regs` (`hw::regs!` map) | T1 | unit test: names, the `RESPONSE` array, `unordered` interrupt registers |
-| `ctrl`, `io`, `card` | T2 | 45 scenario tests against `pure-sdhci-model` (below); Miri clean on the 37 unit and 15 bring-up tests (the fault and I/O suites exceed a 15-minute Miri budget; no UB seen in the part that ran) |
+| `ctrl`, `io`, `card` | T2 | 56 scenario tests against `pure-sdhci-model` (below), including the `probe` fence and sync audits and a surprise removal at every register access of SD and eMMC bring-up; Miri clean on the 37 unit and 15 bring-up tests (the fault and I/O suites exceed a 15-minute Miri budget; no UB seen in the part that ran) |
 | whole stack | T2+ | `sdhci_wasm_demo` under wasmtime; QEMU `sdhci-pci` + `sd-card` on bare-metal x86_64 (`boot-qemu-x86`, `sdhci_sd_roundtrip`) |
 
-Scenario tests (`tests/`): `bringup` 17 (the JMicron revision-0 ADMA check resolved at attach, control futures `Send` with their sizes, attach writes nothing, RESET_ALL
+Scenario tests (`tests/`): `bringup` 18 (the JMicron revision-0 ADMA check resolved at attach, control futures `Send` with their sizes, attach writes nothing, RESET_ALL
 before interrupt enables, SDHC HS 4-bit with the identification clock at
 <= 400 kHz, v1.x SDSC byte addressed at default speed, QEMU's v2 caps, v4
 mode with 64-bit v4 ADMA, eMMC HS 8-bit with cache/HPI/power-off
@@ -105,7 +105,56 @@ data CRC with CMD+DAT reset and recovery, the owed CMD12 after a data
 timeout, ADMA error status, lost interrupt → software timeout → recovery,
 hung reset, unstable clock, no card, removal mid-request with the card
 event, vanished controller before and after attach, CMD6 switch error,
-eMMC without HS, op-cond never ready); `prop` 13. Unit tests: 38. Model: 2.
+eMMC without HS, op-cond never ready); `audit` 10 (below); `prop` 13. Unit
+tests: 38. Model: 2.
+
+### Audits and surprise removal (cohesion pass 4, phase 4)
+
+`tests/audit.rs` runs `probe::audit::fences` and `probe::audit::sync`
+against the `SDHCI` map over host bring-up, SD attach and ADMA2 and SDMA
+round trips (and a manual-CMD23 ADMA round trip), and wraps the register
+block in `probe::Faulty` with `GoneAfter { accesses: k }` for every `k`
+over `add_host` + card attach + one block read, SD (about 430 accesses)
+and eMMC; each run must end in `Error::Gone`, or `Ok` only when no read
+was answered by the vanished device, within 600 s of virtual time under
+Linux's own bounds. What they found, each fixed with a regression test in
+the same file:
+
+* **Unfenced ADMA table** (fences). The descriptor table (and the
+  caller's payload) was published by a `Fence::DmaWrite` just before
+  `COMMAND`, but `TIMEOUT_CONTROL`, `HOST_CONTROL`, `ADMA_ADDRESS` and the
+  block registers were written after the table with no fence between.
+  Linux's `writel()` carries the barrier on each of those stores. Now
+  `issue` writes the table before any register access and fences once,
+  then programs the registers.
+* **Stale ADMA table with a manual CMD23** (found while fixing the
+  above). With Auto CMD23 unavailable (`ACMD23_BROKEN`, or a v2 host) the
+  main command was sent after CMD23 through a path that set
+  `ADMA_ADDRESS` but never wrote the table, so the controller walked
+  whatever the previous request had left (Linux's `sdhci_send_command()`
+  for the main command runs `sdhci_prepare_data()`, which builds it).
+  Fixed by the same change; `manual_cmd23_with_adma_builds_the_table`.
+* **Voltage switch on a vanished controller** (removal) returned
+  `Device(VoltageSwitchFailed)`: its `HOST_CONTROL2` read-back was all
+  ones. Now `Gone`.
+* **All-ones response decoded as card data** (removal). A controller
+  vanishing between a command's interrupt and the response read completed
+  the command `Ok` with all-ones response words, which SD attach decoded
+  as a CSD (`BadRegister(Csd)`). A response word of all ones now makes the
+  completion check `INT_STATUS`; all ones there is `Gone` (Linux
+  `sdhci_irq()`'s `intmask == 0xffffffff`). No cost on the normal path.
+* **Extra MMIO read per data completion** (removal). `on_irq` read
+  `COMMAND` on every data interrupt; Linux reads it only on a CRC error
+  (`sdhci_data_irq()`'s `&&`). Now lazy.
+* `resend_main` (the command after a manual CMD23) now checks
+  `PRESENT_STATE` for all ones like `send_command` does.
+
+The ACMD41/CMD1, CMD13 and DAT0 polls already returned `Gone` (each
+command's `take_irq` sees `INT_STATUS` all ones). They now run under
+`hw::wait::Paced` (CMD13/DAT0 with `Bound::backoff`, 32 µs doubling to
+32 ms as `__mmc_poll_for_busy`), so each reports one `Event::Waited`
+(`bringup.rs` `op_cond_poll_reports_a_wait_event`); they were hand-written
+loops that reported none.
 
 * Kani: `scripts/kani.sh -p pure-sdhci` → 17 harnesses, 17 verified, 0 failures.
 * T4 (register-trace equivalence with Linux) is not claimed; the scenario
@@ -127,6 +176,8 @@ error, lost interrupt), hung reset, unstable clock, card removal/insertion,
 
 ## Performance
 
+Numbers predate cohesion pass 4 (not re-run; the data path since gained
+nothing but the lazy `COMMAND` read, which removes an MMIO access).
 `cargo bench -p pure-sdhci --bench datapath` (criterion, `NopHal` over an
 `ArrayMmio` with `INT_STATUS` write-1-to-clear, `HostDma`; x86_64, release):
 

@@ -6,7 +6,8 @@ mod common;
 
 use common::*;
 use hw::DmaBuffer;
-use sim::{Access, Width};
+use sim::Width;
+use sim::trace::count;
 use virtio::blk::BlkFeatures;
 use virtio::ctrl::{Config, State};
 use virtio::error::Fault as VirtioFault;
@@ -32,11 +33,7 @@ fn attach_reads_only() {
         ctrl.device_features()
             .contains(Features::VERSION_1 | Features::RING_PACKED)
     );
-    let writes = sim
-        .trace()
-        .iter()
-        .filter(|a| matches!(a, Access::Write { .. }))
-        .count();
+    let writes = count(&sim.trace(), |r| r.io().is_some_and(probe::Io::is_write));
     // Only the two feature-select writes, which are how features are read.
     assert_eq!(writes, 2, "{:?}", sim.trace());
     assert_eq!(
@@ -222,27 +219,27 @@ fn queue_setup_rules() {
             .unwrap();
         let vq = split_queue(&sim, &ctrl, 0, 64);
         assert!(matches!(
-            setup(&mut ctrl, &vq),
+            setup(&sim, &mut ctrl, &vq),
             Err(Error::Invalid(Invalid::Lifecycle { .. }))
         ));
         ctrl.features_ok(&sim).unwrap();
         vq
     };
-    assert_eq!(ctrl.queue_max_size(0), 256);
-    assert_eq!(ctrl.queue_max_size(5), 0);
+    assert_eq!(ctrl.queue_max_size(0), Ok(256));
+    assert_eq!(ctrl.queue_max_size(5), Ok(0));
     assert!(matches!(
-        ctrl.setup_queue(7, 64, &vq.addrs()),
+        ctrl.setup_queue(&sim, 7, 64, &vq.addrs()),
         Err(Error::Invalid(Invalid::QueueIndex(7)))
     ));
     assert!(matches!(
-        ctrl.setup_queue(0, 512, &vq.addrs()),
+        ctrl.setup_queue(&sim, 0, 512, &vq.addrs()),
         Err(Error::Invalid(Invalid::QueueSize(512)))
     ));
     assert!(matches!(
-        ctrl.setup_queue(0, 48, &vq.addrs()),
+        ctrl.setup_queue(&sim, 0, 48, &vq.addrs()),
         Err(Error::Invalid(Invalid::QueueSize(48)))
     ));
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     let q = sim.with_device(|m, _| m.queue(0));
     assert_eq!(q.size, 64);
     assert_eq!(
@@ -254,7 +251,7 @@ fn queue_setup_rules() {
     assert!(sim.with_device(|m, _| m.queue(0)).enabled);
     // Already enabled: unavailable.
     assert_eq!(
-        setup(&mut ctrl, &vq),
+        setup(&sim, &mut ctrl, &vq),
         Err(Error::Invalid(virtio::error::Invalid::QueueUnavailable {
             index: 0
         }))
@@ -335,7 +332,7 @@ fn reset_after_live_and_queue_reset() {
     w.sim.run(w.ctrl.reset_queue(&w.sim, 0)).unwrap();
     assert!(!w.sim.with_device(|m, _| m.queue(0)).enabled);
     w.vq.reset();
-    setup(&mut w.ctrl, &w.vq).unwrap();
+    setup(&w.sim, &mut w.ctrl, &w.vq).unwrap();
     w.ctrl.enable_queue(0);
     w.exec(virtio::blk::Request::Flush, &[]).unwrap();
     // Full reset: status 0, device forgets everything, ACKNOWLEDGE again.
@@ -377,7 +374,7 @@ fn legacy_transport_bringup_and_io() {
     );
     let mut vq = legacy_queue(&sim, &ctrl, 0);
     assert_eq!(vq.size(), 256);
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     let q = sim.with_device(|m, _| m.queue(0));
     assert_eq!(q.desc, vq.addrs().desc.0);
     assert!(q.enabled, "the PFN write enables");
@@ -435,7 +432,7 @@ fn legacy_queue_layout_is_enforced() {
     )
     .unwrap();
     assert_eq!(
-        setup(&mut ctrl, &vq),
+        setup(&sim, &mut ctrl, &vq),
         Err(Error::Invalid(Invalid::LegacyLayout))
     );
     // Smaller than the device's size: refused.
@@ -449,7 +446,7 @@ fn legacy_queue_layout_is_enforced() {
     )
     .unwrap();
     assert_eq!(
-        setup(&mut ctrl, &vq),
+        setup(&sim, &mut ctrl, &vq),
         Err(Error::Invalid(Invalid::QueueSize(128)))
     );
 }

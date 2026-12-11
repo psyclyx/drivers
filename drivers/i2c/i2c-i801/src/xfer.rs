@@ -551,6 +551,17 @@ impl<M: Mmio, C: PciConfig> Controller<M, C> {
         // Unlock the SMBus for BIOS/ACPI, clear what is left.
         self.regs
             .write(SMBHSTSTS, HstSts(STATUS_FLAGS).with(HstSts::INUSE_STS, 1));
+        // Not in Linux: a data register that read 0xff may be a controller
+        // that left the bus after the transaction finished. Only then is
+        // the status read again; all ones there (every flag at once, never
+        // after the clear above) is `Gone`, not a byte from the target.
+        if r.is_ok()
+            && xfer.protocol.reads(xfer.rw)
+            && data.block.contains(&0xff)
+            && self.status().0 == 0xff
+        {
+            return Err(Error::Gone);
+        }
         r
     }
 }

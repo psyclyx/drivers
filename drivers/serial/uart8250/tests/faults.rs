@@ -176,3 +176,104 @@ fn clear_and_reinit_fifos_restores_fcr() {
     });
     assert_eq!(ctrl.read_byte(), None);
 }
+
+/// Fault-sweep findings: `autoconfig` decided on values a departed chip
+/// read as all ones. Each case takes the chip away just before the read
+/// that decides, found from an intact run's trace.
+mod gone_mid_autoconfig {
+    use super::*;
+    use probe::fault::{Faulty, GoneAfter};
+    use sim::Access;
+    use uart8250::PortType;
+    use uart8250::ctrl::Controller;
+    use uart8250::regs::{UART_IER, UART_MSR, UART_SCR};
+    use uart8250_model::Chip;
+
+    /// The access index of the `nth` read of register `reg` in an intact
+    /// `autoconfig` of `chip` under `cfg`.
+    fn nth_read(chip: Chip, cfg: Config, reg: u8, nth: usize) -> u64 {
+        let (sim, mut ctrl) = world_with(
+            ModelConfig {
+                chip,
+                ..ModelConfig::default()
+            },
+            cfg,
+        );
+        sim.run(ctrl.autoconfig(&sim)).unwrap();
+        let t = sim.trace();
+        let accesses = t.iter().filter(|a| !matches!(a, Access::Fence(_)));
+        accesses
+            .enumerate()
+            .filter(
+                |(_, a)| matches!(a, Access::Read { offset, .. } if *offset == usize::from(reg)),
+            )
+            .nth(nth)
+            .unwrap()
+            .0 as u64
+    }
+
+    fn autoconfig_gone_at(chip: Chip, cfg: Config, k: u64) -> Result<PortType, Error> {
+        let (sim, _) = world_with(
+            ModelConfig {
+                chip,
+                ..ModelConfig::default()
+            },
+            cfg,
+        );
+        let m = Faulty::new(sim.mmio(), GoneAfter { accesses: k });
+        let mut ctrl = Controller::new(&m, cfg).unwrap();
+        sim.run(ctrl.autoconfig(&sim)).map(|d| d.port_type)
+    }
+
+    #[test]
+    fn during_the_ier_test_is_gone_not_no_port() {
+        // linux: autoconfig() calls it "no port" either way; the IER read
+        // back as 0xff after writing 0 is no register at all.
+        let cfg = Config::pc_com();
+        let k = nth_read(Chip::U16550A, cfg, UART_IER, 1);
+        assert_eq!(autoconfig_gone_at(Chip::U16550A, cfg, k), Err(Error::Gone));
+    }
+
+    #[test]
+    fn during_the_loopback_test_is_gone_not_no_loopback() {
+        let cfg = Config {
+            flags: PortFlags::BOOT_AUTOCONF,
+            ..Config::pc_com()
+        };
+        let k = nth_read(Chip::U16550A, cfg, UART_MSR, 0);
+        assert_eq!(autoconfig_gone_at(Chip::U16550A, cfg, k), Err(Error::Gone));
+    }
+
+    #[test]
+    fn during_the_scratch_test_is_gone_not_an_8250() {
+        let cfg = Config::pc_com();
+        let k = nth_read(Chip::U16450, cfg, UART_SCR, 1);
+        assert_eq!(autoconfig_gone_at(Chip::U16450, cfg, k), Err(Error::Gone));
+    }
+
+    #[test]
+    fn an_empty_bus_with_the_ier_test_skipped_is_gone_not_a_16550a() {
+        // UPF_BUGGY_UART skips the IER test; IIR 0xff used to decode as
+        // the 16550A FIFO code.
+        let cfg = Config {
+            flags: PortFlags::BOOT_AUTOCONF | PortFlags::SKIP_TEST | PortFlags::BUGGY_UART,
+            ..Config::pc_com()
+        };
+        assert_eq!(autoconfig_gone_at(Chip::U16550A, cfg, 0), Err(Error::Gone));
+    }
+}
+
+#[test]
+fn a_departed_port_receives_nothing() {
+    // Fault-sweep finding: LSR 0xff has DR set, so read_byte returned
+    // (0xff, every error flag) forever and a drain loop never ended.
+    // Linux bounds serial8250_rx_chars() at 256 per interrupt; here the
+    // all-ones LSR is no data at all.
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    bring_up(&sim, &mut ctrl);
+    sim.with_device(|m, _| m.vanish());
+    assert!(!ctrl.rx_ready());
+    assert_eq!(ctrl.read_byte(), None);
+    assert_eq!(drain_rx(&sim, &mut ctrl, 1, ms(1)).len(), 0);
+    assert!(!ctrl.take_irq().event.is_pending());
+}

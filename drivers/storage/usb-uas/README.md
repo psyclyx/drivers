@@ -111,9 +111,28 @@ model bus):
   fixed-order fallback driving I/O); a UAS-only interface at altsetting
   0 (QEMU's layout) with and without `IGNORE_UAS`.
 * `properties` (2 proptests, 24 cases each).
+* `audit` (2; cohesion pass 4, P4-e): `probe::audit::sync` (and
+  `fences`) over enumeration, `uas_probe`, the bring-up command set, a
+  CHECK CONDITION and a write and read back, with and without streams, on
+  the model host (which fences and rings a doorbell per transfer handed
+  over, as an HCD does): clean.
+* `gone` (2): `ModelHost::vanish_after(k)` for every host operation of
+  that path, with and without streams: every run ends `Gone` (a command
+  finished `HostByte::NoConnect` counts), none panics or hangs.
 
-Counts: 29 unit tests, 31 integration tests (60; 56 before cohesion
-pass 4); all pass under
+Finding (Phase 4): a data or command transfer that failed because the
+host controller or the device was gone ended its command with
+`HostByte::Error` (Linux's `DID_ERROR`, which the SCSI midlayer retries
+until `uas_disconnect` zaps the command with `DID_NO_CONNECT`). With no
+midlayer here the caller could not tell a dead host from a transient data
+error; such a command now ends `NoConnect` at once (unit test
+`data_lost_to_a_gone_host_is_no_connect`). The model's UAS disk now
+answers every CDB through `pure-scsi-model`: a LOGICAL UNIT RESET leaves
+a real unit attention, which `usb2.rs` now expects (and retries past) as
+the midlayer does.
+
+Counts: 30 unit tests, 35 integration tests (65; 60 before Phase 4 of
+cohesion pass 4, 56 before the pass); all pass under
 `cargo nextest run -p pure-usb-uas`. `cargo nextest run -p pure-usb-model`
 still passes with the UAS disk added.
 

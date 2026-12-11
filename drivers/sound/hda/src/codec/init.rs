@@ -9,7 +9,7 @@
 //! through its verb execution. The decisions (which amp value, which pin
 //! control, which outputs to mute) are pure functions beside them.
 
-use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep};
+use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep, wait};
 
 use super::parser::{AutoPinConfig, MAX_OUTS, OutType};
 use super::path::{NidPath, OutputPaths, Paths};
@@ -258,9 +258,8 @@ pub async fn sync_power_state<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
     target: PowerState,
 ) -> Result<PowerStateStatus> {
     let t = *ctrl.timeouts();
-    // Each look is a verb round trip, so this cannot be a `hw::wait`
-    // probe; the bound is measured the same way.
-    let deadline = t.power_state.deadline(hal.now());
+    // Each look is a verb round trip: a `Paced` wait, the loop ours.
+    let mut w = wait::Paced::start(hal, Wait::PowerState { cad, nid }, t.power_state);
     loop {
         let st = PowerStateStatus(
             ctrl.codec_read(hal, cad, nid, verb::GET_POWER_STATE, 0)
@@ -268,21 +267,12 @@ pub async fn sync_power_state<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
         );
         if st.is_set(PowerStateStatus::ERROR) {
             hal.sleep(t.power_state_error_delay).await;
-            return Ok(st);
+            return Ok(w.ready(st));
         }
         if st.actual() == target {
-            return Ok(st);
+            return Ok(w.ready(st));
         }
-        if hal.now() >= deadline {
-            return Err(Error::Timeout {
-                waiting_for: Wait::PowerState { cad, nid },
-                timeout: hw::Timeout {
-                    after: t.power_state.limit,
-                    last: Some(u64::from(st.0)),
-                },
-            });
-        }
-        hal.sleep(t.power_state.poll).await;
+        w.not_yet(st.0).await?;
     }
 }
 

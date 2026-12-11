@@ -348,6 +348,9 @@ pub struct InFlight {
     /// `host->data_early`.
     data_early: bool,
     deadline: Option<Instant>,
+    /// A response word read all ones: before reporting success, check the
+    /// controller is still there (a vanished one reads all ones everywhere).
+    resp_ones: bool,
     done: Completion,
 }
 
@@ -417,6 +420,14 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             return Err(Error::Device(Fault::NoCard));
         }
         let data = req.data.map(|d| self.validate_data(&d)).transpose()?;
+        if let Some(d) = &req.data {
+            // The ADMA table goes to memory before any register write, then
+            // one fence orders it and the caller's payload before every
+            // store that follows, a manual CMD23 included (Linux: the
+            // barrier in each writel()).
+            self.write_dma_table(d)?;
+            hal.fence(Fence::DmaWrite);
+        }
         let manual_sbc = req.sbc.is_some() && !self.info.auto_cmd23;
         let auto_cmd12 = req.sbc.is_none() && self.info.auto_cmd12;
         let auto_cmd23 = req.sbc.is_some() && self.info.auto_cmd23;
@@ -434,6 +445,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             data_pending: false,
             data_early: false,
             deadline: None,
+            resp_ones: false,
             done: Completion::default(),
         };
         if manual_sbc {
@@ -543,7 +555,8 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             sw_timeout = self.set_timeout(&cmd, data);
         }
         if let Some(d) = data {
-            self.prepare_data(f, d)?;
+            let addr = self.dma_addr(d.segments[0].addr.0);
+            self.prepare_data(f, d, addr);
         }
         self.regs.write(regs::ARGUMENT, cmd.arg);
         self.set_transfer_mode(f, &cmd, data);
@@ -555,11 +568,6 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             deadline
         };
         f.deadline = Some(hal.now() + deadline);
-        if has_data {
-            // The descriptor table / buffer must be visible before the
-            // controller starts (Linux: writel's barrier).
-            hal.fence(Fence::DmaWrite);
-        }
         self.regs.write(regs::COMMAND, cmd.sdhci_reg(has_data));
         Ok(())
     }
@@ -654,21 +662,37 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
     }
 
-    /// `sdhci_prepare_data` + `sdhci_prepare_dma` + `sdhci_set_block_info`.
-    fn prepare_data(&mut self, f: &mut InFlight, d: &Data<'_>) -> Result<()> {
-        f.data_pending = true;
-        f.data_early = false;
-        self.config_dma();
+    /// `sdhci_prepare_dma`'s memory half: write the ADMA2 descriptor table
+    /// for `d` (no register access). [`issue`](Self::issue) calls it once
+    /// per request, before any register write, so the main command finds
+    /// its table whether it goes first or after a manual CMD23.
+    fn write_dma_table(&mut self, d: &Data<'_>) -> Result<()> {
         if self.info.use_adma {
             let layout = self.info.adma_layout;
             let rules = self.adma_rules();
             let table = self.adma.as_mut().ok_or(Unsupported::NoDma)?;
             adma::build_table(table, layout, d.segments, rules)?;
-            let addr = table.bus_addr().0;
-            self.set_dma_addr(addr, true);
-        } else {
-            self.set_dma_addr(d.segments[0].addr.0, false);
         }
+        Ok(())
+    }
+
+    /// What `ADMA_ADDRESS` (the table) or `DMA_ADDRESS` (the first
+    /// segment, `sdma_start`) gets.
+    fn dma_addr(&self, sdma_start: u64) -> u64 {
+        match &self.adma {
+            Some(t) if self.info.use_adma => t.bus_addr().0,
+            _ => sdma_start,
+        }
+    }
+
+    /// `sdhci_prepare_data` + `sdhci_prepare_dma` + `sdhci_set_block_info`,
+    /// the register half: [`write_dma_table`](Self::write_dma_table) ran
+    /// first and returned `addr`.
+    fn prepare_data(&mut self, f: &mut InFlight, d: &Data<'_>, addr: u64) {
+        f.data_pending = true;
+        f.data_early = false;
+        self.config_dma();
+        self.set_dma_addr(addr, self.info.use_adma);
         // sdhci_set_transfer_irqs
         self.ier = (self.ier & !IntStatus::PIO_IRQS) | IntStatus::DMA_IRQS;
         if f.auto_cmd12 || f.auto_cmd23 {
@@ -693,7 +717,6 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         } else {
             self.regs.write(regs::BLOCK_COUNT, d.blocks);
         }
-        Ok(())
     }
 
     /// `sdhci_set_transfer_mode` + `sdhci_auto_cmd_select`.
@@ -820,6 +843,14 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             f.fail();
         }
         if f.finished() {
+            // linux: sdhci_irq()'s `intmask == 0xffffffff` check, applied
+            // where a removal shows up between interrupts: a response of
+            // all ones is the vanished controller's, not the card's.
+            if f.resp_ones && is_dead(&self.regs) {
+                self.state = State::Gone;
+                self.inflight = None;
+                return Err(Error::Gone);
+            }
             if f.done.removed {
                 f.done.needs_reset = true;
             }
@@ -911,9 +942,14 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                     self.regs.read(regs::RESPONSE.at(2, 4)),
                     self.regs.read(regs::RESPONSE.at(3, 4)),
                 ];
+                f.resp_ones |= raw.contains(&u32::MAX);
                 Response::from_raw_136(raw, self.quirks2().contains(Quirks2::RSP_136_HAS_CRC))
             }
-            _ => Response::short(self.regs.read(regs::RESPONSE)),
+            _ => {
+                let r0 = self.regs.read(regs::RESPONSE);
+                f.resp_ones |= r0 == u32::MAX;
+                Response::short(r0)
+            }
         };
         match f.phase {
             Phase::Sbc => f.done.sbc_resp = Some(resp),
@@ -977,6 +1013,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 0
             };
         let ps: PresentState = self.regs.read(regs::PRESENT_STATE);
+        if ps.is_all_ones() {
+            self.state = State::Gone;
+            return Err(Error::Gone);
+        }
         if ps.0 & mask != 0 {
             return Err(CmdError::Inhibited.into());
         }
@@ -987,12 +1027,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             f.data_pending = true;
             f.data_early = false;
             self.config_dma();
-            if d.adma {
-                let addr = self.adma.as_ref().map_or(0, |t| t.bus_addr().0);
-                self.set_dma_addr(addr, true);
-            } else {
-                self.set_dma_addr(d.sdma_start, false);
-            }
+            self.set_dma_addr(self.dma_addr(d.sdma_start), d.adma);
             self.ier = (self.ier & !IntStatus::PIO_IRQS) | IntStatus::DMA_IRQS;
             self.ier &= !(1 << 24);
             self.write_ier();
@@ -1082,12 +1117,15 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             // progress": spurious, ignored.
             return;
         }
-        let last_op = self.regs.read(regs::COMMAND).opcode();
         if im & (1 << 20) != 0 {
             f.done.data_error = Some(DataError::Timeout);
         } else if im & (1 << 22) != 0 {
             f.done.data_error = Some(DataError::EndBit);
-        } else if im & ((1 << 21) | (1 << 26)) != 0 && last_op != opcode::BUS_TEST_R {
+        } else if im & ((1 << 21) | (1 << 26)) != 0
+            // Read only on a CRC error, as Linux's `&&` does: a successful
+            // transfer costs no extra MMIO read.
+            && self.regs.read(regs::COMMAND).opcode() != opcode::BUS_TEST_R
+        {
             f.done.data_error = Some(DataError::Crc);
             if im & (1 << 26) != 0 {
                 let c2: HostControl2 = self.regs.read(regs::HOST_CONTROL2);

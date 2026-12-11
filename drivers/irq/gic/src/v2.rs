@@ -70,26 +70,33 @@ impl<M: Mmio> Distributor<M> {
 
     /// `gic_get_cpumask`: this CPU's bit in `ITARGETSR`, read from the
     /// banked SGI/PPI target bytes (the first non-zero word, folded).
-    pub fn cpu_mask(&self) -> u8 {
+    ///
+    /// `Error::Gone` on an all-ones word: each banked byte reads as the
+    /// reading CPU's own single bit, so all ones is a departed frame
+    /// (Linux would target every SPI at CPUs 0-7).
+    pub fn cpu_mask(&self) -> Result<u8> {
         let mut mask = 0u32;
         for i in (0..32).step_by(4) {
             mask = self.regs.read32(bank::ITARGETSR + i);
+            if mask == u32::MAX {
+                return Err(Error::Gone);
+            }
             mask |= mask >> 16;
             mask |= mask >> 8;
             if mask != 0 {
                 break;
             }
         }
-        mask as u8
+        Ok(mask as u8)
     }
 
     /// `gic_dist_init`: disable; every SPI targeted at this CPU,
     /// level-triggered, at `GICD_INT_DEF_PRI`, inactive and disabled;
-    /// enable.
-    pub fn init(&self) {
+    /// enable. `Error::Gone` as for [`cpu_mask`](Self::cpu_mask).
+    pub fn init(&self) -> Result<()> {
         let r = &self.regs;
         r.write(gicv2::CTRL, GicdCtlr(0));
-        let mut cpumask = u32::from(self.cpu_mask());
+        let mut cpumask = u32::from(self.cpu_mask()?);
         cpumask |= cpumask << 8;
         cpumask |= cpumask << 16;
         for i in (32..self.gic_irqs).step_by(4) {
@@ -97,6 +104,7 @@ impl<M: Mmio> Distributor<M> {
         }
         banks::dist_config(r, self.gic_irqs, gicv2::INT_DEF_PRI);
         r.write(gicv2::CTRL, GicdCtlr(0).with(GicdCtlr::ENABLE_G1, 1));
+        Ok(())
     }
 
     /// `gic_cpu_config(dist_base, 32, GICD_INT_DEF_PRI)`: this CPU's banked
@@ -143,10 +151,9 @@ impl<M: Mmio> Distributor<M> {
         match Range::of(intid) {
             Some(Range::Sgi) if t == Trigger::Edge => Ok(true),
             Some(Range::Sgi) => Err(Invalid::Trigger { intid }.into()),
-            Some(Range::Ppi) => Ok(banks::configure(&self.regs, Bank::Normal, i, t).is_ok()),
-            _ => banks::configure(&self.regs, Bank::Normal, i, t)
-                .map(|()| true)
-                .map_err(|()| Invalid::TriggerNotAccepted { intid }.into()),
+            Some(Range::Ppi) => banks::configure(&self.regs, Bank::Normal, i, t),
+            _ if banks::configure(&self.regs, Bank::Normal, i, t)? => Ok(true),
+            _ => Err(Invalid::TriggerNotAccepted { intid }.into()),
         }
     }
     /// The trigger `ICFGR` holds.
@@ -304,8 +311,10 @@ impl<M: Mmio> CpuInterface<M> {
     /// configured through `dist`, the priority mask, then `gic_cpu_if_up`
     /// (active priorities cleared on an Arm GICv2, bypass-disable bits
     /// preserved, EOI mode, enable). Returns this CPU's `ITARGETSR` mask.
-    pub fn init<D: Mmio>(&self, dist: &Distributor<D>) -> u8 {
-        let mask = dist.cpu_mask();
+    /// `Error::Gone` when the distributor's mask or `GICC_CTLR` (bits
+    /// 10..31 RES0) reads all ones.
+    pub fn init<D: Mmio>(&self, dist: &Distributor<D>) -> Result<u8> {
+        let mask = dist.cpu_mask()?;
         dist.cpu_config();
         self.regs.write(gicc::PRIMASK, u32::from(self.pmr));
         if self.is_arm_gicv2() {
@@ -313,13 +322,17 @@ impl<M: Mmio> CpuInterface<M> {
                 self.regs.write(gicc::ACTIVEPRIO.at(i, 4), 0);
             }
         }
-        let bypass = self.regs.read(gicc::CTRL).get(GiccCtlr::DIS_BYPASS);
+        let ctlr = self.regs.read(gicc::CTRL);
+        if ctlr.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        let bypass = ctlr.get(GiccCtlr::DIS_BYPASS);
         let ctlr = GiccCtlr(0)
             .with(GiccCtlr::DIS_BYPASS, bypass)
             .with(GiccCtlr::EOIMODE_NS, u32::from(self.split_eoi))
             .with(GiccCtlr::ENABLE_GRP0, 1);
         self.regs.write(gicc::CTRL, ctlr);
-        mask
+        Ok(mask)
     }
 
     /// `gic_handle_irq`, one pass: read `GICC_IAR`; `None` at 1020..1023;

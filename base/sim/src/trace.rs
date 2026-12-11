@@ -6,16 +6,46 @@
 //! scanning the trace. The scans are [`probe::query`]'s, so the same
 //! assertion runs on a simulated trace, on [`Sim::records`](crate::Sim::records)
 //! (which adds DMA accesses, syncs, sleeps and events) and on a ring
-//! captured from real hardware. `find_write` and `count_writes` are
-//! `probe`'s functions; [`writes`] keeps returning `sim`'s [`Width`].
+//! captured from real hardware. Everything here except [`writes`] and
+//! [`reads`] *is* `probe`'s function; those two keep returning `sim`'s
+//! [`Width`]. A test should not need to match [`Access`] by hand:
+//!
+//! ```
+//! use sim::{Access, Fence, Width};
+//! use sim::trace::{count_reads, fences, find_read, find_write, only_reads};
+//!
+//! let t = [
+//!     Access::Read { offset: 0x1c, width: Width::W32, value: 0 },
+//!     Access::Fence(Fence::DmaWrite),
+//!     Access::Write { offset: 0x14, width: Width::W32, value: 1 },
+//!     Access::Read { offset: 0x1c, width: Width::W32, value: 1 },
+//! ];
+//! assert_eq!(find_read(&t, 0x1c, |v| v & 1 == 1), Some(3));
+//! assert_eq!(count_reads(&t, 0x1c), 2);
+//! assert!(fences(&t).all(|(_, f)| f == Fence::DmaWrite));
+//! assert!(fences(&t).next().unwrap().0 < find_write(&t, 0x14, |_| true).unwrap());
+//! assert!(!only_reads(&t) && only_reads(&t[..1]));
+//! ```
 
 use crate::{Access, Width};
-pub use probe::query::{count_writes, find_write};
+pub use probe::query::{
+    count, count_reads, count_writes, fences, find, find_from, find_read, find_write, in_order,
+    only_reads, rfind,
+};
+pub use probe::{AsRecord, Record};
 
 /// Every write to `offset`, in order, as `(width, value)`.
 #[must_use]
 pub fn writes(trace: &[Access], offset: usize) -> Vec<(Width, u64)> {
     probe::query::writes(trace, offset)
+        .map(|(w, v)| (w.into(), v))
+        .collect()
+}
+
+/// Every read of `offset`, in order, as `(width, value)`.
+#[must_use]
+pub fn reads(trace: &[Access], offset: usize) -> Vec<(Width, u64)> {
+    probe::query::reads(trace, offset)
         .map(|(w, v)| (w.into(), v))
         .collect()
 }
@@ -53,6 +83,9 @@ mod tests {
         assert_eq!(count_writes(&t, 0x14), 3);
         assert_eq!(count_writes(&t, 0x1000), 1);
         assert_eq!(count_writes(&t, 0x18), 0);
+        assert_eq!(reads(&t, 0x14), [(Width::W32, 7)]);
+        assert_eq!(count_reads(&t, 0x14), 1);
+        assert_eq!(fences(&t).collect::<Vec<_>>(), [(2, Fence::DmaWrite)]);
         assert_eq!(
             writes(&t, 0x14),
             [

@@ -16,6 +16,8 @@
 //! | [`LocalApic::handle_error`] | `sysvec_error_interrupt` |
 //! | [`LocalApic::irr`], [`isr`](LocalApic::isr), [`tmr`](LocalApic::tmr) | `lapic_vector_set_in_irr`, `apic_check_and_eoi_isr` |
 
+use hw::bits::Register;
+use hw::mmio::Reg;
 use hw::{Diag, log};
 
 use crate::ctrl::{Config, ExtNmi, Timeouts};
@@ -69,6 +71,12 @@ impl<X: Transport> LocalApic<X> {
             return Err(Error::Gone);
         }
         let id = regs.apic_id();
+        // default_apic_id_valid / x2apic_apic_id_valid: 0xff (xAPIC) and
+        // 0xffffffff (x2APIC) are the broadcast destination, never an
+        // APIC's own ID; it is what a departed register page reads.
+        if id == if regs.is_x2apic() { u32::MAX } else { 0xff } {
+            return Err(Error::Gone);
+        }
         let integrated = lvr.get(Lvr::VERSION) & 0xf0 != 0;
         // lapic_get_maxlvt: "82489DXs do not report # of LVT entries".
         let maxlvt = if integrated {
@@ -211,28 +219,33 @@ impl<X: Transport> LocalApic<X> {
     /// Stale ISR/IRR bits and an `ESR` that changed when the error vector
     /// went in are logged as Linux logs them; the return value is
     /// whether every stale in-service vector cleared.
-    pub fn setup<H: Diag>(&self, hal: &H) -> bool {
+    ///
+    /// `Error::Gone` when a register whose reserved bits read zero on a
+    /// live APIC (`SPIV`, `TASKPRI`, `ISR`, `LVT0`, `ESR`) reads all ones:
+    /// the page left mid-sequence, and the 256 EOIs an all-ones `ISR`
+    /// would ask for are not sent.
+    pub fn setup<H: Diag>(&self, hal: &H) -> Result<bool> {
         let r = &self.regs;
         let cfg = &self.cfg;
-        let spiv = r.get(APIC_SPIV);
+        let spiv = self.live(APIC_SPIV)?;
         r.set(APIC_SPIV, spiv.without(Spiv::APIC_ENABLED));
 
-        let tpr = r.read32(APIC_TASKPRI.offset);
+        let tpr = self.live(Reg::<u32>::new(APIC_TASKPRI.offset))?;
         r.write32(
             APIC_TASKPRI.offset,
             (tpr & !APIC_TPRI_MASK) | u32::from(cfg.task_priority),
         );
 
-        let isr_clear = self.clear_isr(hal);
+        let isr_clear = self.clear_isr(hal)?;
 
-        let spiv = r.get(APIC_SPIV);
+        let spiv = self.live(APIC_SPIV)?;
         r.set(
             APIC_SPIV,
             spiv.with(Spiv::VECTOR, u32::from(cfg.spurious_vector))
                 .with(Spiv::APIC_ENABLED, 1),
         );
 
-        let lvt0_masked = r.get(APIC_LVT0).is_set(Lvt::MASKED);
+        let lvt0_masked = self.live(APIC_LVT0)?.is_set(Lvt::MASKED);
         let extint = Lvt(0).with(Lvt::DELIVERY_MODE, DeliveryMode::ExtInt.bits());
         let lvt0 = if cfg.bsp && (cfg.pic_mode || !lvt0_masked || cfg.ioapic_disabled) {
             log!(hal, Debug, "enabled ExtINT on CPU (APIC {})", self.id);
@@ -255,16 +268,16 @@ impl<X: Transport> LocalApic<X> {
         }
         r.set(APIC_LVT1, lvt1);
 
-        self.setup_esr(hal);
-        isr_clear
+        self.setup_esr(hal)?;
+        Ok(isr_clear)
     }
 
     /// `apic_clear_isr` / `apic_check_and_eoi_isr`: one EOI per set ISR
     /// bit ("If a CPU services an interrupt and crashes before issuing EOI
     /// ... these slots would be locked forever"), re-read; warn about what
     /// is left and about pending IRR bits.
-    fn clear_isr<H: Diag>(&self, hal: &H) -> bool {
-        let isr = self.isr_bits();
+    fn clear_isr<H: Diag>(&self, hal: &H) -> Result<bool> {
+        let isr = self.live_isr()?;
         if isr.iter().any(|&w| w != 0) {
             for w in isr {
                 for _ in 0..w.count_ones() {
@@ -272,7 +285,7 @@ impl<X: Transport> LocalApic<X> {
                 }
             }
         }
-        let isr = self.isr_bits();
+        let isr = self.live_isr()?;
         let clean = isr.iter().all(|&w| w == 0);
         if !clean {
             log!(hal, Warn, "stale ISR: {isr:08x?}");
@@ -281,22 +294,22 @@ impl<X: Transport> LocalApic<X> {
         if irr.iter().any(|&w| w != 0) {
             log!(hal, Warn, "stale IRR: {irr:08x?}");
         }
-        clean
+        Ok(clean)
     }
 
     /// `lapic_setup_esr`: clear `ESR`, program `APIC_LVTERR` with the
     /// error vector ("enables sending errors"), clear again ("spec says
     /// clear errors after enabling vector").
-    fn setup_esr<H: Diag>(&self, hal: &H) {
+    fn setup_esr<H: Diag>(&self, hal: &H) -> Result<()> {
         let r = &self.regs;
         if !self.is_integrated() {
             log!(hal, Info, "no ESR for 82489DX");
-            return;
+            return Ok(());
         }
         if self.maxlvt > 3 {
             r.set(APIC_ESR, Esr(0));
         }
-        let old = r.get(APIC_ESR);
+        let old = self.live(APIC_ESR)?;
         r.set(
             APIC_LVTERR,
             Lvt(0).with(Lvt::VECTOR, u32::from(self.cfg.error_vector)),
@@ -304,7 +317,7 @@ impl<X: Transport> LocalApic<X> {
         if self.maxlvt > 3 {
             r.set(APIC_ESR, Esr(0));
         }
-        let new = r.get(APIC_ESR);
+        let new = self.live(APIC_ESR)?;
         if new != old {
             log!(
                 hal,
@@ -313,6 +326,29 @@ impl<X: Transport> LocalApic<X> {
                 old.0,
                 new.0
             );
+        }
+        Ok(())
+    }
+
+    fn live_isr(&self) -> Result<[u32; 8]> {
+        // One priority class is in service at a time, so a live ISR word
+        // has at most two bits set; all ones is a departed page.
+        let isr = self.isr_bits();
+        if isr.contains(&u32::MAX) {
+            return Err(Error::Gone);
+        }
+        Ok(isr)
+    }
+
+    /// Read a register whose reserved bits read zero on a live APIC: all
+    /// ones is `Error::Gone`.
+    #[inline]
+    pub(crate) fn live<T: Register<Raw = u32>>(&self, reg: Reg<T>) -> Result<T> {
+        let v = self.regs.get(reg);
+        if v.is_all_ones() {
+            Err(Error::Gone)
+        } else {
+            Ok(v)
         }
     }
 

@@ -12,8 +12,9 @@
 #   scripts/qemu-run.sh --runner <elf>  # used by `cargo run` inside the crate
 #
 # Environment: BOOT_QEMU_TIMEOUT (seconds, default 60), BOOT_QEMU_IMG_DIR
-# (backing images, default /tmp/boot-qemu), BOOT_QEMU_FEATURES (default
-# features), BOOT_QEMU_GDB=1 (add -s -S and wait for gdb on :1234).
+# (backing images, kept; default: a fresh directory per run, removed on
+# exit, so concurrent runs never share a disk image), BOOT_QEMU_FEATURES
+# (default features), BOOT_QEMU_GDB=1 (add -s -S and wait for gdb on :1234).
 #
 # Exit status: 0 all scenarios passed, 1 a scenario failed or the guest
 # panicked, 2 the guest took a CPU exception, 124 timeout, anything else is
@@ -22,7 +23,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$ROOT/harness/boot-qemu"
-IMG_DIR="${BOOT_QEMU_IMG_DIR:-/tmp/boot-qemu}"
+IMG_DIR="${BOOT_QEMU_IMG_DIR:-}"
 TIMEOUT="${BOOT_QEMU_TIMEOUT:-60}"
 # Both driver crates integrate; run their scenarios by default. Set
 # BOOT_QEMU_FEATURES= (empty) or --features "" for milestone 1 only.
@@ -40,7 +41,7 @@ while [ $# -gt 0 ]; do
     --no-build) BUILD=0; shift ;;
     --runner) BUILD=0; ELF="$2"; shift 2 ;;
     --) shift; EXTRA+=("$@"); break ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
   esac
 done
@@ -64,6 +65,12 @@ fi
 [ -n "$ELF" ] || ELF="$CRATE/target/aarch64-unknown-none/$PROFILE/boot-qemu"
 [ -f "$ELF" ] || { echo "no binary at $ELF" >&2; exit 66; }
 
+# A per-run image directory unless the caller names one: two runs sharing
+# /tmp/boot-qemu/*.img would write each other's disks.
+if [ -z "$IMG_DIR" ]; then
+  IMG_DIR="$(mktemp -d -t boot-qemu.XXXXXX)"
+  trap 'rm -rf "$IMG_DIR"' EXIT
+fi
 mkdir -p "$IMG_DIR"
 [ -f "$IMG_DIR/nvme.img" ] || truncate -s 64M "$IMG_DIR/nvme.img"
 [ -f "$IMG_DIR/usb.img" ] || truncate -s 16M "$IMG_DIR/usb.img"

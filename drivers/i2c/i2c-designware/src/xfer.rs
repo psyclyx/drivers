@@ -620,10 +620,11 @@ impl Transfer {
 }
 
 /// Clear every combined interrupt (`i2c_dw_disable`'s read of
-/// `IC_CLR_INTR`).
+/// `IC_CLR_INTR`). `false` when it read all ones (only bit 0 is
+/// defined): the controller has left the bus.
 #[inline]
-pub(crate) fn clear_all<M: Mmio>(regs: &M) {
-    let _ = regs.read(IC_CLR_INTR);
+pub(crate) fn clear_all<M: Mmio>(regs: &M) -> bool {
+    regs.read(IC_CLR_INTR) != u32::MAX
 }
 
 #[cfg(test)]

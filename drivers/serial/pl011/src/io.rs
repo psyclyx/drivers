@@ -160,7 +160,11 @@ pub struct IrqEvents {
 #[inline]
 pub fn take_irq<M: Mmio>(regs: &M, cts_event_workaround: bool) -> IrqEvents {
     let status = masked_status(regs);
-    if status.is_empty() {
+    // `MIS` bits 31:11 are reserved and read as zero: all ones is a cell
+    // that has gone, not every interrupt at once. Report nothing
+    // (`IRQ_NONE`) so the owner's spurious-interrupt accounting can act,
+    // instead of draining a FIFO that is not there on every pass.
+    if status.is_empty() || status.0 == u32::MAX {
         return IrqEvents::default();
     }
     if cts_event_workaround {

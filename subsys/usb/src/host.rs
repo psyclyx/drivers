@@ -126,6 +126,19 @@ impl TransferError {
     pub const fn halts(&self) -> bool {
         matches!(self, Self::Stall | Self::TransactionError | Self::Babble)
     }
+
+    /// The shared [`hw::Kind`] of this status, as [`TransferError::during`]
+    /// classifies it: `Gone` for a dead controller, `Timeout`, and
+    /// `Device` for everything else (a departed device included).
+    #[inline]
+    #[must_use]
+    pub const fn kind(&self) -> hw::Kind {
+        match self {
+            Self::ControllerGone => hw::Kind::Gone,
+            Self::Timeout(_) => hw::Kind::Timeout,
+            _ => hw::Kind::Device,
+        }
+    }
 }
 
 hw::flags! {
@@ -798,9 +811,14 @@ pub async fn transfer_msg<HC: HostController, H: Sleep + Barrier + Diag>(
     match r {
         Ok(c) => c.status.map(|()| c.transferred),
         Err(w) => {
-            // linux: usb_start_wait_urb() kills the URB on timeout and
-            // reports -ETIMEDOUT whatever the kill returned.
+            // linux: usb_start_wait_urb() kills the URB on timeout and turns
+            // only the kill's -ENOENT into -ETIMEDOUT: a URB given back
+            // because the host died (-ESHUTDOWN) or the device went away
+            // reports that instead.
             let r = host.cancel(hal, dev, ep, timeout).await;
+            if let Err(e @ (TransferError::ControllerGone | TransferError::Disconnected)) = r {
+                return Err(e);
+            }
             hw::ignore(hal, Wait::Cancel, r);
             Err(TransferError::Timeout(match w {
                 hw::wait::Waited::TimedOut { timeout, .. } => timeout,

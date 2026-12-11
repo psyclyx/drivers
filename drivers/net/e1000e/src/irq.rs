@@ -224,7 +224,7 @@ pub fn configure_msix<M: Mmio>(
     rx_itr: u32,
     tx_itr: u32,
 ) -> Icr {
-    if mac == MacType::I82574 {
+    if crate::chip::Chip::of(mac).msix_ack_dis {
         regs.modify(RFCTL, |r| r.with(Rfctl::ACK_DIS, 1));
     }
     let rx_val = eitr_value(rx_itr);

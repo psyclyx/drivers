@@ -88,8 +88,8 @@ fn main() {
         ctrl.quirks(),
     )
     .unwrap();
-    ctrl.program(&dcbaa, &cmd_ring);
-    intr.program(false);
+    ctrl.program(&sim, &dcbaa, &cmd_ring);
+    intr.program(&sim, false);
     sim.run(ctrl.run(&sim, &intr, 40_000)).expect("run");
     println!("controller running at t={} us", sim.now().as_nanos() / 1000);
 

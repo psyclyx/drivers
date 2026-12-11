@@ -83,19 +83,37 @@ impl<M: Mmio> Controller<M> {
         written
     }
 
-    /// Is a byte (or a break) waiting (`LSR.DR | LSR.BI`)?
+    /// [`lsr`](Self::lsr), or `None` for an `LSR` of all ones: no UART
+    /// answers (`serial8250_do_startup()`'s "LSR safety check"), so there
+    /// is nothing to receive and no error bits to keep.
+    #[inline]
+    fn lsr_present(&mut self) -> Option<Lsr> {
+        let raw = self.regs.read(UART_LSR);
+        if raw == u8::MAX {
+            return None;
+        }
+        let lsr = self.lsr_saved | raw;
+        self.lsr_saved = lsr & Lsr::BRK_ERROR_BITS;
+        Some(Lsr(lsr))
+    }
+
+    /// Is a byte (or a break) waiting (`LSR.DR | LSR.BI`)? Never on a port
+    /// whose `LSR` reads all ones.
     #[inline]
     pub fn rx_ready(&mut self) -> bool {
-        self.lsr().0 & (Lsr::DR.mask() | Lsr::BI.mask()) != 0
+        self.lsr_present()
+            .is_some_and(|lsr| lsr.0 & (Lsr::DR.mask() | Lsr::BI.mask()) != 0)
     }
 
     /// `serial8250_read_char()`: the next received byte with its line
     /// status, or `None` when nothing is waiting. A break without `DR`
     /// (the Intel 8257x Serial-over-LAN case) yields a zero byte flagged
-    /// `Break` without touching `RX`.
+    /// `Break` without touching `RX`. `None` when `LSR` reads all ones: a
+    /// departed port would otherwise "receive" `0xff` with every error
+    /// flag forever, and a drain loop over it would never end.
     #[inline]
     pub fn read_byte(&mut self) -> Option<(u8, RxStatus)> {
-        let lsr = self.lsr();
+        let lsr = self.lsr_present()?;
         if lsr.0 & (Lsr::DR.mask() | Lsr::BI.mask()) == 0 {
             return None;
         }

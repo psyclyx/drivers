@@ -376,3 +376,55 @@ fn stride_and_large_page_doorbells() {
         "CQ1 head at stride 16"
     );
 }
+
+/// D5.7: a live queue pair moves to another context as its memory plus a
+/// `Copy` state and keeps working there, across a phase wrap, with no
+/// controller involvement; a state no queue can be in is refused.
+#[test]
+fn queue_pair_moves_between_contexts() {
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    bring_up(&sim, &mut ctrl, 1);
+    let mut pair = make_pair(&sim, &mut ctrl, 1, Some(4));
+    let t = transfer(&sim, 0, 512);
+    // Leave the pair mid-ring with one command pushed but not rung.
+    for cid in 0..5u16 {
+        assert_ok(
+            &run_io(&sim, &mut pair, &read_cmd(1, 0, 1, t.prps).with_cid(cid)),
+            cid,
+        );
+    }
+    pair.push(&read_cmd(1, 0, 1, t.prps).with_cid(5)).unwrap();
+    let state = pair.state();
+    assert_eq!(
+        (state.qid, state.geometry.depth, state.cq_phase),
+        (1, 4, false)
+    );
+    assert_ne!(state.sq_rung, state.sq_tail);
+    let (sq, cq) = pair.into_buffers();
+    let accesses = sim.trace().len();
+
+    // "Another context": a fresh register handle.
+    let mut moved = nvme::io::IoQueuePair::from_parts(sq, cq, sim.mmio(), state).expect("restore");
+    assert_eq!(sim.trace().len(), accesses, "restoring touches no register");
+    assert_eq!(moved.state(), state);
+    moved.ring_doorbell(&sim);
+    assert_ok(&drain(&sim, &mut moved), 5);
+    for cid in 6..12u16 {
+        assert_ok(
+            &run_io(&sim, &mut moved, &read_cmd(1, 0, 1, t.prps).with_cid(cid)),
+            cid,
+        );
+    }
+
+    let bad = nvme::io::PairState {
+        sq_head: 1,
+        sq_rung: 0,
+        sq_tail: 2,
+        ..moved.state()
+    };
+    let (sq, cq) = moved.into_buffers();
+    assert!(matches!(
+        nvme::io::IoQueuePair::from_parts(sq, cq, sim.mmio(), bad),
+        Err(nvme::Error::Invalid(nvme::error::Invalid::QueueState))
+    ));
+}

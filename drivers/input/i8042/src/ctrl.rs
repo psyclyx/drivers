@@ -535,6 +535,20 @@ impl<M: Mmio> Controller<M> {
         self.on_irq(Irq { status, data })
     }
 
+    /// [`poll`](Self::poll) that tells an empty buffer from a controller
+    /// that no longer answers: [`Error::Gone`] when the status reads all
+    /// ones (`i8042_flush`'s and `i8042_interrupt`'s check), so a PS/2
+    /// exchange stops at once instead of waiting out its bound.
+    #[inline]
+    pub fn try_poll(&mut self) -> Result<Option<Byte>> {
+        let status = self.read_status();
+        if status.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        let data = has_data(status).then(|| self.read_data());
+        Ok(self.on_irq(Irq { status, data }))
+    }
+
     // --- waits ---------------------------------------------------------------------
 
     /// `i8042_wait_write`: `IBF` clear.
@@ -796,27 +810,23 @@ impl<M: Mmio> Controller<M> {
         self.command(hal, cmd, &mut param).await?;
         // "some chips need some time to set the I8042_CTR_AUXDIS bit":
         // 100 × (udelay(50), read CTR, compare). Each look is itself an
-        // awaited controller command, which `wait::until`'s sync probe
-        // cannot run, so the loop is written out under the same `Bound`.
-        let t = self.cfg.timeouts.aux_toggle;
-        let start = hal.now();
-        let deadline = t.deadline(start);
+        // awaited controller command, so the loop stays here and
+        // `wait::Paced` owns the pacing, the deadline and the event.
+        let mut w = wait::Paced::start(hal, Wait::AuxToggle, self.cfg.timeouts.aux_toggle);
+        // Linux delays before each look; a timeout reports the last CTR.
+        let mut last = None;
         loop {
-            hal.sleep(t.poll).await;
+            match last {
+                None => w.not_yet_unread().await?,
+                Some(ctr) => w.not_yet(ctr).await?,
+            }
             let mut p = [0u8];
             self.command(hal, Cmd::CTL_RCTR, &mut p).await?;
             if Ctr(p[0]).is_set(Ctr::AUXDIS) != on {
+                w.ready(());
                 return Ok(());
             }
-            if hal.now() >= deadline {
-                return Err(Error::Timeout {
-                    waiting_for: Wait::AuxToggle,
-                    timeout: hw::Timeout {
-                        after: t.limit,
-                        last: Some(u64::from(p[0])),
-                    },
-                });
-            }
+            last = Some(p[0]);
         }
     }
 
@@ -1141,9 +1151,11 @@ impl<M: Mmio, H: Sleep + Diag> Ps2Port<H> for KbdPort<'_, M> {
     fn write(&mut self, hal: &H, byte: u8) -> impl Future<Output = Result<()>> {
         self.ctrl.kbd_write(hal, byte)
     }
-    fn read(&mut self) -> Option<RxByte> {
-        let b = self.ctrl.poll()?;
-        (b.port == Port::Kbd).then(|| b.rx())
+    fn read(&mut self) -> Result<Option<RxByte>> {
+        let Some(b) = self.ctrl.try_poll()? else {
+            return Ok(None);
+        };
+        Ok((b.port == Port::Kbd).then(|| b.rx()))
     }
 }
 
@@ -1159,14 +1171,16 @@ impl<M: Mmio, H: Sleep + Diag> Ps2Port<H> for AuxPort<'_, M> {
     fn write(&mut self, hal: &H, byte: u8) -> impl Future<Output = Result<()>> {
         self.ctrl.aux_write(hal, self.mux, byte)
     }
-    fn read(&mut self) -> Option<RxByte> {
-        let b = self.ctrl.poll()?;
+    fn read(&mut self) -> Result<Option<RxByte>> {
+        let Some(b) = self.ctrl.try_poll()? else {
+            return Ok(None);
+        };
         let mine = match (b.port, self.mux, self.ctrl.mux_present()) {
             (Port::Aux, _, false) | (Port::Mux(_), None, true) => true,
             (Port::Mux(p), Some(m), true) => p == m,
             _ => false,
         };
-        mine.then(|| b.rx())
+        Ok(mine.then(|| b.rx()))
     }
 }
 

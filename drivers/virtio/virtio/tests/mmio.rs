@@ -9,7 +9,7 @@ mod common;
 use common::{bring_up, go_live, pattern};
 use hw::{ArrayMmio, DmaBuffer, Segment};
 use proptest::prelude::*;
-use sim::trace::{count_writes, find_write, writes};
+use sim::trace::{count_reads, count_writes, find_write, only_reads, writes};
 use sim::{Sim, SimDma, SimMmio};
 use virtio::blk::{self, BlkDevice, ReqBuf, Request, Transfer};
 use virtio::ctrl::{Config, Controller};
@@ -78,7 +78,7 @@ impl MmioBlk {
         let (sim, mut ctrl) = mmio_world(ModelConfig::blk().mmio(version));
         bring_up(&sim, &mut ctrl, Backend::Blk);
         let vq = queue(&sim, &ctrl, 0);
-        ctrl.setup_queue(0, vq.size(), &vq.addrs())
+        ctrl.setup_queue(&sim, 0, vq.size(), &vq.addrs())
             .expect("setup queue");
         let dev = BlkDevice::identify(&ctrl, RING).expect("blk probe");
         go_live(&sim, &mut ctrl, &[0]);
@@ -190,12 +190,7 @@ fn bad_blocks_are_rejected() {
     let sim = Sim::new(VirtioModel::new(ModelConfig::blk().mmio(1)), sim::DMA_BASE);
     sim.clear_trace();
     MmioTransport::attach(sim.mmio()).unwrap();
-    assert!(
-        sim.trace()
-            .iter()
-            .all(|a| matches!(a, sim::Access::Read { .. })),
-        "probe only reads"
-    );
+    assert!(only_reads(&sim.trace()), "probe only reads");
     assert!(
         Config::for_mmio(&MmioInfo {
             magic: MAGIC,
@@ -239,7 +234,7 @@ fn version_2_register_order() {
     sim.clear_trace();
     bring_up(&sim, &mut ctrl, Backend::Blk);
     let vq = queue(&sim, &ctrl, 0);
-    ctrl.setup_queue(0, vq.size(), &vq.addrs()).unwrap();
+    ctrl.setup_queue(&sim, 0, vq.size(), &vq.addrs()).unwrap();
     go_live(&sim, &mut ctrl, &[0]);
     let t = sim.trace();
     let status: Vec<u64> = writes(&t, regs::VIRTIO_MMIO_STATUS.offset)
@@ -294,7 +289,7 @@ fn version_1_programs_a_page_frame() {
     bring_up(&sim, &mut ctrl, Backend::Blk);
     let vq = queue(&sim, &ctrl, 0);
     sim.clear_trace();
-    ctrl.setup_queue(0, vq.size(), &vq.addrs()).unwrap();
+    ctrl.setup_queue(&sim, 0, vq.size(), &vq.addrs()).unwrap();
     go_live(&sim, &mut ctrl, &[0]);
     let t = sim.trace();
     let a = vq.addrs();
@@ -338,12 +333,12 @@ fn version_1_programs_a_page_frame() {
     )
     .unwrap();
     assert_eq!(
-        ctrl.setup_queue(0, vq.size(), &vq.addrs()),
+        ctrl.setup_queue(&sim, 0, vq.size(), &vq.addrs()),
         Err(Error::Invalid(Invalid::LegacyLayout))
     );
     // Deactivation writes PFN 0.
     let vq = queue(&sim, &ctrl, 0);
-    ctrl.setup_queue(0, vq.size(), &vq.addrs()).unwrap();
+    ctrl.setup_queue(&sim, 0, vq.size(), &vq.addrs()).unwrap();
     assert!(ctrl.transport().queue_enabled(0));
     sim.clear_trace();
     ctrl.transport().deactivate_queue(0);
@@ -389,11 +384,9 @@ fn config_generation_retries_and_gives_up() {
     sim.clear_trace();
     assert_eq!(ctrl.transport().config_generation(), 0);
     assert!(BlkDevice::identify(&ctrl, RING).is_ok());
-    assert!(
-        sim.trace().iter().all(|a| !matches!(
-            a,
-            sim::Access::Read { offset, .. } if *offset == regs::VIRTIO_MMIO_CONFIG_GENERATION.offset
-        )),
+    assert_eq!(
+        count_reads(&sim.trace(), regs::VIRTIO_MMIO_CONFIG_GENERATION.offset),
+        0,
         "version 1 never reads ConfigGeneration"
     );
     // Byte-wise configuration reads on version 1 still decode the capacity.

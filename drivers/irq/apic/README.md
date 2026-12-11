@@ -137,10 +137,11 @@ vanished.
 | `IoApic` | T2 | level pin: masked until unmasked, IRR+TMR+remote IRR, EOI broadcast clears it; level-as-edge needs the I/O APIC EOI (`eoi_level` says so); version 0x11 EOI by masked-edge rewrite in Linux's word order; edge pins fire on rising edges only, lost while masked; `clear_IO_APIC` unsticks a fired level pin, leaves SMI pins, reports a stuck remote IRR; virtual-wire entry delivers ExtINT; save/mask/restore; ID write-and-verify; argument checks; extended destination IDs |
 | Properties through driver + model | T2 | `delivery_is_ordered_and_exactly_once` (random self-IPI sets under random TPR: each deliverable vector taken once, above the PPR it was taken at, EOI ends the highest; the rest stay requested); `redirection_entries_roundtrip` |
 | Faults | T2 | spurious vector / acked / not pending; illegal vector from the I/O APIC → `RECVILL` through the error vector; vanished before attach and after (`Error::Gone`, no wait); firmware-enabled x2APIC; locked x2APIC refuses to leave |
+| Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean against `LAPIC` and `IOAPIC` over bring-up, routing, IPIs, AP start, calibration and EOI; surprise removal (`probe::Faulty` + `GoneAfter`) at every access of that bring-up: always `Error::Gone` (never a timeout, a delivery fault, a stuck remote IRR or a decoded all-ones register), `Ok` only when nothing but trailing writes was lost, and then equal to the intact result |
 | Whole stack | T2+ | `apic_wasm_demo` under `wasmtime`; `boot-qemu-x86` `apic_ioapic_timer_ipi_delivery` on QEMU 11.1.2 q35 (below) |
 
-`scripts/kani.sh -p pure-apic`: 11 harnesses, 0 failures (7 s). 68 tests
-(24 unit, 40 scenario/fault/property, 4 in the model). Miri runs the unit
+`scripts/kani.sh -p pure-apic`: 11 harnesses, 0 failures (7 s). 76 tests
+(24 unit, 48 scenario/fault/audit/property, 4 in the model). Miri runs the unit
 tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-apic
 --lib`). The `no_std`, no-`unsafe`, no-allocation claim is checked by the
 `wasm32-unknown-unknown` and `x86_64-unknown-none` builds.
@@ -151,12 +152,16 @@ tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-apic
 TCG, `-cpu qemu64` (reported as AMD family 0xf): with `IF` = 0 the
 driver runs `setup_local_APIC`, saves and clears the I/O APIC, routes
 HPET timer 2 (route capability `0xff0104`) level-triggered to pin 16 →
-vector 0x40; the vector reaches IRR 1.00 ms after arming with TMR and
+vector 0x40; the vector reaches IRR 1.00 ms after arming (judged on the
+HPET's own counter: at least 1 ms of HPET ticks, so a descheduled vCPU
+cannot fail it) with TMR and
 remote IRR set; a scenario IDT and one `sti; nop; cli` let the CPU take it
 (IRR → ISR); the HPET status is acknowledged and the driver's EOI
 broadcast clears remote IRR. A self IPI is taken the same way. The LAPIC
 timer calibrates to 999.6 MHz over 20 ms (QEMU's 1 GHz APIC clock) and a
-1 ms one-shot fires after 1.0 ms. The entries are restored and the APIC
+1 ms one-shot fires after 1.0 ms (asserted as `TMCCT` at zero when it
+is pending, not against the wall clock, whose calibration a loaded host
+may have stalled). The entries are restored and the APIC
 handed back in virtual-wire mode. `qemu64` has neither x2APIC nor the
 TSC-deadline timer; with `-- -cpu qemu64,+x2apic` (or `-cpu max`) the
 scenario also switches to x2APIC, takes a `SELF_IPI` and EOIs over MSRs,
@@ -251,3 +256,8 @@ level-triggered I/O APIC source, `if apic.eoi_level(v) { io.eoi(pin, v) }`.
   `Route` can use `set_route`.
 * The I/O APIC `entries` count is a `u8`: a (hypothetical) 256-entry part
   reports 255.
+* All-ones detection relies on reserved bits reading zero (`SPIV`,
+  `TASKPRI`, `ISR`, `LVT0`, `ESR`, `TMCCT` below `TMICT`, the I/O APIC
+  version register and entry low words); registers without reserved bits
+  read on the data path (`IRR`, `TMR`, `IoApic::read`) are not checked.
+  The x2APIC's MSRs cannot leave and are not swept.

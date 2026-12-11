@@ -331,3 +331,18 @@ fn control_futures_are_send_and_their_sizes_are_known() {
     );
     assert!(n_sd < 16 * 1024);
 }
+
+/// The ACMD41 power-up poll runs under `hw::wait::Paced`, so it reports
+/// its outcome as a wait event like every register wait (it used to be a
+/// hand-written loop that emitted none).
+#[test]
+fn op_cond_poll_reports_a_wait_event() {
+    let (sim, _ctrl, _c) = sd_ready(ModelConfig::default());
+    let events = sim.events();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.starts_with("sdhci: wait OpCond ready")),
+        "{events:#?}"
+    );
+}

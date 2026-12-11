@@ -75,7 +75,8 @@
 //! [`configure_rx_ring`](ctrl::Controller::configure_rx_ring), which take
 //! the queue `&mut`.
 //!
-//! Memory ordering is the driver's: every `TDT`/`RDT` store follows a
+//! Memory ordering is the driver's: every `TDT`/`RDT` store, and the queue
+//! enable after `configure_*_ring` zeroes a ring, follows a
 //! [`Fence::DmaWrite`](hw::Fence), every descriptor read after a
 //! completion is seen follows a `Fence::DmaRead`, with
 //! `DmaBuffer::sync_for_*` around the accesses.

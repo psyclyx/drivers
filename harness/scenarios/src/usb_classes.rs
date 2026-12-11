@@ -142,8 +142,8 @@ fn with_bus<const S: usize, const E: usize>(
     block_on(ctrl.bios_handoff(hal, false), || {}).map_err(err)?;
     block_on(ctrl.halt(hal), || {}).map_err(err)?;
     block_on(ctrl.reset(hal), || {}).map_err(err)?;
-    ctrl.program(&dcbaa, &cmd);
-    intr.program(!ctrl.ac64());
+    ctrl.program(hal, &dcbaa, &cmd);
+    intr.program(hal, !ctrl.ac64());
     block_on(ctrl.run(hal, &intr, 40_000), || {}).map_err(err)?;
     let mut host: Host<S, E> =
         Host::new(ctrl, cmd, intr, dcbaa, mem, TRBS_PER_SEGMENT).map_err(err)?;

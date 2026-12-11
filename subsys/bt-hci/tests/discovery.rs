@@ -275,3 +275,68 @@ fn unsolicited_traffic_during_commands_is_kept() {
     }
     assert!(hci.poll(&sim).unwrap().is_none());
 }
+
+/// `create_connection_start` returns a `Connecting` the caller waits on
+/// without lending the transport to a control-path future: while the
+/// BR/EDR page runs, data keeps flowing on an LE connection and its
+/// completions come back; the Connection Complete is picked out of the
+/// same event stream by `Connecting::on_event`.
+#[test]
+fn connecting_is_a_value_the_data_path_runs_beside() {
+    let mut m = ModelConfig::dual_mode();
+    m.acl_echo = true;
+    let (sim, mut hci) = bring_up(m, Config::LINUX);
+    sim.run(hci.set_le_enabled(&sim, true)).unwrap();
+    let le = sim
+        .run(hci.le_create_connection(&sim, 1, le_peer()))
+        .unwrap()
+        .handle;
+    let pending = {
+        let (ctl, mut link) = hci.split();
+        sim.run(ctl.create_connection_start(&sim, &mut link, peer()))
+            .unwrap()
+    };
+    assert_eq!(pending.cancel_opcode(), Opcode::CREATE_CONN_CANCEL);
+    let mut buf = sim.alloc(64, 8);
+    let hdr = AclHeader {
+        handle: le,
+        pb: ACL_START,
+        bc: 0,
+        dlen: 0,
+    };
+    buf.write_bytes(0, &hdr.to_bytes());
+    let (mut sent, mut connected) = (0u32, None);
+    while connected.is_none() {
+        assert!(
+            !pending.expired(sim.now()),
+            "bounded by HCI_ACL_CONN_TIMEOUT"
+        );
+        // The data path, uninterrupted by the wait.
+        if hci
+            .send_data(
+                &sim,
+                PacketType::Acl,
+                le,
+                Segment::new(buf.bus_addr(), 4),
+                sent,
+            )
+            .is_ok()
+        {
+            sent += 1;
+        }
+        while let Some(p) = hci.poll(&sim).unwrap() {
+            if let Inbound::Event(e) = p
+                && let Some(r) = pending.on_event(&e)
+            {
+                connected = Some(r.unwrap());
+            }
+        }
+        sim.advance(ms(1));
+    }
+    let Some(bt_hci::Connected::Acl(c)) = connected else {
+        panic!("{connected:?}")
+    };
+    assert_eq!(c.bdaddr, peer());
+    assert!(hci.flow().conn(c.handle).is_some());
+    assert!(sent > 0, "LE data went out while the page ran");
+}

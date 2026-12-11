@@ -111,6 +111,11 @@ pub struct Timeouts {
     pub depop_epss: Duration,
     /// Delay after `SRST` on a running stream (`bus->dma_stop_delay`, zero on PCI).
     pub dma_stop_delay: Duration,
+    /// On `CTX_WORKAROUND` controllers (Creative X-Fi), how long after a
+    /// response interrupt the RIRB may be read (`azx_interrupt`:
+    /// `udelay(80)` before `snd_hdac_bus_update_rirb`); see
+    /// [`RirbWork::After`].
+    pub ctx_rirb_settle: Duration,
 }
 
 impl Timeouts {
@@ -132,6 +137,7 @@ impl Timeouts {
         depop: ms(100),
         depop_epss: ms(10),
         dma_stop_delay: Duration::ZERO,
+        ctx_rirb_settle: us(80),
     };
 }
 
@@ -472,6 +478,35 @@ impl Irq {
     #[must_use]
     pub const fn stream(self, index: u8) -> bool {
         matches!(self, Irq::Ours { streams, .. } if streams & (1 << index) != 0)
+    }
+}
+
+/// What [`Controller::on_irq`] (or [`Controller::read_rirb`]) did with the
+/// response ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum RirbWork {
+    /// The interrupt did not announce responses.
+    Idle,
+    /// The ring was read; what it held.
+    Read(RirbUpdate),
+    /// Responses are waiting but this controller needs them to settle
+    /// (`CTX_WORKAROUND`): call [`Controller::read_rirb`] once this much
+    /// time has passed since the interrupt.
+    After(Duration),
+    /// `RIRBWP` read all ones: the controller is gone.
+    Gone,
+}
+
+impl RirbWork {
+    /// The update, if the ring was read.
+    #[inline]
+    #[must_use]
+    pub const fn update(self) -> Option<RirbUpdate> {
+        match self {
+            Self::Read(u) => Some(u),
+            _ => None,
+        }
     }
 }
 
@@ -1579,15 +1614,41 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `RIRBSTS` bit announced (`snd_hdac_bus_update_rirb`, fencing for
     /// itself; responses complete outstanding verbs, unsolicited ones go
     /// to [`take_unsol`](Self::take_unsol)). Stream bits are the streams'
-    /// ([`Stream::on_irq`]). Returns what the RIRB held; `None` when
-    /// there was nothing to consume or the controller is gone.
-    /// (`AZX_DCAPS_CTX_WORKAROUND`'s `udelay(80)` before the update has no
-    /// sync equivalent; see the README.)
-    pub fn on_irq<B: Barrier>(&mut self, b: &B, irq: Irq) -> Option<RirbUpdate> {
+    /// ([`Stream::on_irq`]).
+    ///
+    /// On a `CTX_WORKAROUND` controller the RIRB is not read here: Linux
+    /// waits 80 µs after the interrupt first (`azx_interrupt`'s
+    /// `udelay(80)`), which an interrupt handler here does not do for the
+    /// embedder. The result is [`RirbWork::After`] with the settle time
+    /// ([`Timeouts::ctx_rirb_settle`]); the caller runs
+    /// [`read_rirb`](Self::read_rirb) once it has passed (a timer, a
+    /// deferred work item, or a busy-wait if it must). Until then nothing
+    /// is lost: a verb waiting in [`exec_verb`](Self::exec_verb) or
+    /// [`poll_verb`](Self::poll_verb) reads the ring on its own poll.
+    // linux: azx_interrupt()
+    pub fn on_irq<B: Barrier>(&mut self, b: &B, irq: Irq) -> RirbWork {
         match irq {
-            Irq::Ours { rirb: true, .. } => self.cmd.update_rirb(b, &self.regs),
-            _ => None,
+            Irq::Ours { rirb: true, .. } => {
+                if self.cfg.board.caps.contains(DriverCaps::CTX_WORKAROUND) {
+                    RirbWork::After(self.cfg.timeouts.ctx_rirb_settle)
+                } else {
+                    self.read_rirb(b)
+                }
+            }
+            _ => RirbWork::Idle,
         }
+    }
+
+    /// Consume what the RIRB holds now (`snd_hdac_bus_update_rirb`,
+    /// fencing for itself): the deferred half of [`on_irq`](Self::on_irq)
+    /// on `CTX_WORKAROUND` controllers, callable any time. `Read` with
+    /// nothing consumed when the ring held nothing new; `Gone` when
+    /// `RIRBWP` read all ones.
+    #[inline]
+    pub fn read_rirb<B: Barrier>(&mut self, b: &B) -> RirbWork {
+        self.cmd
+            .update_rirb(b, &self.regs)
+            .map_or(RirbWork::Gone, RirbWork::Read)
     }
 
     /// Enable or disable stream `index`'s interrupt in `INTCTL`

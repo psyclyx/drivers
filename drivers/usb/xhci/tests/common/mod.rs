@@ -118,12 +118,23 @@ impl Harness {
     /// initialised. Rings use `trbs_per_segment` TRBs per segment and
     /// `segments` segments (small values exercise links and wraps).
     pub fn new(cfg: ModelConfig, quirks: Quirks, segments: usize, trbs_per_segment: u32) -> Self {
-        let model = XhciModel::new(cfg);
-        let sim = Sim::new(model, sim::DMA_BASE);
         // Keep the tests fast: Linux's 10 s reset / 5 s command timeouts
         // stay, but polling can be coarser than real hardware needs.
+        Self::with_timeouts(cfg, quirks, segments, trbs_per_segment, &fast())
+    }
+
+    /// [`Harness::new`] with the driver's wait bounds given.
+    pub fn with_timeouts(
+        cfg: ModelConfig,
+        quirks: Quirks,
+        segments: usize,
+        trbs_per_segment: u32,
+        timeouts: &Timeouts,
+    ) -> Self {
+        let model = XhciModel::new(cfg);
+        let sim = Sim::new(model, sim::DMA_BASE);
         let config = Config {
-            timeouts: fast(),
+            timeouts: *timeouts,
             ..Config::new(quirks)
         };
         let ctrl = Controller::new(sim.mmio(), config).expect("probe");
@@ -207,9 +218,9 @@ impl Harness {
             self.dcbaa.set_scratchpad(sp.bus_addr());
             self.scratchpad = Some(sp);
         }
-        self.ctrl.program(&self.dcbaa, &self.cmd_ring);
+        self.ctrl.program(&sim, &self.dcbaa, &self.cmd_ring);
         self.intr
-            .program(self.quirks.contains(Quirks::WRITE_64_HI_LO));
+            .program(&sim, self.quirks.contains(Quirks::WRITE_64_HI_LO));
         self.ctrl.run(&sim, &self.intr, 40_000).await
     }
 
@@ -542,6 +553,8 @@ impl Harness {
     ) -> Result<()> {
         let mut out = self.sim.alloc(data.len().max(1) + 4096, 4096);
         out.write_bytes(0, data);
+        // A block layer's dma_map: the payload is the device's now.
+        out.sync_for_device(0, data.len());
         let inb = self.sim.alloc(data.len().max(1) + 4096, 4096);
         let t_out = self.queue_bulk(
             dev.slot,
@@ -574,6 +587,7 @@ impl Harness {
         };
         assert_eq!(d.transferred, data.len() as u32, "in length");
         let mut got = vec![0u8; data.len()];
+        inb.sync_for_cpu(0, data.len());
         inb.read_bytes(0, &mut got);
         assert!(got == data, "loopback data mismatch");
         Ok(())
@@ -612,6 +626,7 @@ impl Harness {
             .await?;
         assert_eq!(done.transferred, 8);
         let mut b = [0u8; 8];
+        dbuf.sync_for_cpu(0, 8);
         dbuf.read_bytes(0, &mut b);
         let dd = DeviceDescriptor::parse(&b).unwrap();
         let ep0_maxp = dd.ep0_max_packet(speed.is_superspeed());
@@ -649,6 +664,7 @@ impl Harness {
             .await?;
         assert_eq!(done.transferred, 9);
         let mut hdr = [0u8; 9];
+        dbuf.sync_for_cpu(0, 9);
         dbuf.read_bytes(0, &mut hdr);
         let cfg = usb::ConfigDescriptor::parse(&hdr).unwrap();
         let done = self
@@ -660,6 +676,7 @@ impl Harness {
             .await?;
         assert_eq!(done.transferred, u32::from(cfg.total_length));
         let mut blob = vec![0u8; cfg.total_length as usize];
+        dbuf.sync_for_cpu(0, blob.len());
         dbuf.read_bytes(0, &mut blob);
         // Endpoints and their companions.
         let mut eps: Vec<(EndpointDescriptor, Option<SsEndpointCompanion>)> = Vec::new();
@@ -760,4 +777,63 @@ pub fn fast() -> Timeouts {
         event_poll: p,
         ..t
     }
+}
+
+/// The four `regs!` maps placed where this controller's capability
+/// registers put them: one map for the whole BAR, as the trace sees it.
+pub fn bar_map(caps: &xhci::regs::Capabilities) -> hw::regmap::RegMap {
+    use hw::regmap::{RegInfo, Shape};
+    use xhci::regs::{XHCI_CAP, XHCI_DB, XHCI_OP, XHCI_RT};
+    let mut rows = Vec::new();
+    // Arrays sized to this controller, so a port array cannot swallow the
+    // extended capabilities that follow the ports in the BAR.
+    for (map, base, count) in [
+        (XHCI_CAP, 0, 0),
+        (XHCI_OP, caps.op_base(), usize::from(caps.max_ports())),
+        (
+            XHCI_RT,
+            caps.rt_base(),
+            usize::from(caps.max_interrupters()),
+        ),
+        (XHCI_DB, caps.db_base(), usize::from(caps.max_slots()) + 1),
+    ] {
+        rows.extend(map.iter().map(|r| RegInfo {
+            offset: r.offset + base,
+            shape: match r.shape {
+                Shape::Array { stride, .. } => Shape::Array { count, stride },
+                s => s,
+            },
+            ..*r
+        }));
+    }
+    Box::leak(rows.into_boxed_slice())
+}
+
+/// `probe`'s fence and sync auditors over everything `sim` recorded,
+/// printing each finding with the decoded records it spans.
+pub fn assert_audit_clean(sim: &Sim<XhciModel>, caps: &xhci::regs::Capabilities) {
+    use probe::{audit, decode};
+    let t = sim.records();
+    let map = bar_map(caps);
+    let unfenced: Vec<_> = audit::fences(&t, map).collect();
+    for f in &unfenced {
+        eprintln!(
+            "{f}\n{}",
+            decode::with(map).span(&t, f.dma.saturating_sub(2), f.write)
+        );
+    }
+    let unsynced: Vec<_> = audit::sync(&t, map).collect();
+    for u in &unsynced {
+        let (from, to) = match *u {
+            audit::Unsynced::Write { write, fence, .. } => (write, fence),
+            audit::Unsynced::Read { read, .. } => (read.saturating_sub(4), read),
+        };
+        eprintln!("{u}\n{}", decode::with(map).span(&t, from, to));
+    }
+    assert_eq!(
+        unfenced,
+        [],
+        "xhci: register writes not ordered after DMA writes"
+    );
+    assert_eq!(unsynced, [], "xhci: DMA accesses without cache maintenance");
 }

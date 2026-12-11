@@ -186,7 +186,10 @@ impl<X: Transport> Controller<X> {
     pub fn identify<H: Diag>(&mut self, hal: &H) -> Result<HwInfo> {
         let id = self.xport.dispi_read(VBE_DISPI_INDEX_ID);
         let vram = u64::from(self.xport.dispi_read(VBE_DISPI_INDEX_VIDEO_MEMORY_64K)) * 64 * 1024;
-        if id == 0xffff {
+        // Either register reading all ones is a device that has left the
+        // bus (no DISPI id is 0xffff, and 0xffff × 64 KiB of VRAM is more
+        // than any BAR); Linux would carry on with the values.
+        if id == 0xffff || vram == 0xffff * 64 * 1024 {
             return Err(Error::Gone);
         }
         if id & VBE_DISPI_ID_MASK != VBE_DISPI_ID0 {
@@ -212,6 +215,9 @@ impl<X: Transport> Controller<X> {
         let mut qext_size = 0;
         if self.xport.has_mmio() && self.cfg.revision >= 2 {
             let size = self.xport.qext_read32(PCI_VGA_QEXT_REG_SIZE).unwrap_or(0);
+            if size == u32::MAX {
+                return Err(Error::Gone);
+            }
             if size >= 4 && u64::from(size) <= self.cfg.mmio_bar {
                 log!(hal, Debug, "found qemu ext regs, size {size}");
                 qext_size = size;
@@ -264,6 +270,7 @@ impl<X: Transport> Controller<X> {
     /// `bochs_hw_setmode()`: disable, program 32 bpp at `width` x
     /// `height` with the virtual height filling VRAM and no panning, and
     /// enable the linear framebuffer. The device clears VRAM on enable.
+    /// `Gone` when `ENABLE` reads back all ones afterwards.
     pub fn set_mode(&mut self, width: u16, height: u16) -> Result<Layout> {
         let hw = self.info_or()?;
         let status = mode::mode_valid(u32::from(width), u32::from(height), hw.fb_size);
@@ -287,6 +294,11 @@ impl<X: Transport> Controller<X> {
         x.dispi_write(VBE_DISPI_INDEX_X_OFFSET, 0);
         x.dispi_write(VBE_DISPI_INDEX_Y_OFFSET, 0);
         x.dispi_write(VBE_DISPI_INDEX_ENABLE, Enable::LFB.0);
+        // Not in Linux: one read back, so a mode is never reported set on
+        // a device that has left the bus (every write above went nowhere).
+        if x.dispi_read(VBE_DISPI_INDEX_ENABLE) == 0xffff {
+            return Err(Error::Gone);
+        }
         self.layout = Some(l);
         self.stride = l.stride;
         Ok(l)

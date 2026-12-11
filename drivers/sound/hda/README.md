@@ -118,7 +118,7 @@ the Skylake `CGCTL` toggle is not done.
 | Escalation ladder | T3 | Kani `escalation_ladder_terminates` (from any flags and policy, climbing `next_escalation` ends in `SingleCmd` or `GiveUp` within three timeouts, a bus reset at most once and only when allowed, `GiveUp` only when probing or `single_cmd=0`); proptest `ladder_matches_linux` against `azx_rirb_get_response`'s branches |
 | Verb primitives, `IrqHandle` | T2 | `verbs_through_the_sync_primitives` (CORB and immediate mode driven by `submit_verb`/`poll_verb` with no future; `escalate` as a value); `manual_recovery_returns_one_step_at_a_time` (`Recovery::Manual`: polling mode, then a bus reset the caller performs with `recover`, then single-command mode, each with the response counter reset); `irq_handle_acks_without_the_controller` |
 | Memory ordering | T2 | `probe::audit::fences` and `probe::audit::sync` over bring-up, codec enumeration and init, and a played buffer find nothing (`bring_up_and_playback_pass_the_fence_and_sync_audits`); the audit found the missing fences in `Stream::reset` and before `RUN`, now issued |
-| Fault handling | T2 | No responses → polling → single-command mode in Linux's time (and the rings stopped); fallback forbidden (`GiveUp`); the one bus reset when allowed; the polling flip logged; slow responses within the bound; `CRST` stuck → `Fault::NotReady` at the 100 ms bound; `CORBRP` reset stuck reported as `Event::Ignored`, skipped on NVIDIA; no codecs; FIFOE/DESE reported and DESE stopping the engine; position stuck; a 200-response unsolicited storm bounded by the 64-entry queue; RIRB overrun; vanished device before and after bring-up; power-state timeout naming the node |
+| Fault handling | T2 | No responses → polling → single-command mode in Linux's time (and the rings stopped); fallback forbidden (`GiveUp`); the one bus reset when allowed; the polling flip logged; slow responses within the bound; `CRST` stuck → `Fault::NotReady` at the 100 ms bound; `CORBRP` reset stuck reported as `Event::Ignored`, skipped on NVIDIA; no codecs; FIFOE/DESE reported and DESE stopping the engine; position stuck; a 200-response unsolicited storm bounded by the 64-entry queue; RIRB overrun; vanished device before and after bring-up; `gone_after_every_access_is_reported_as_gone` (`probe::Faulty` with `GoneAfter { accesses: k }` for every k over attach, chip init, codec detection and enumeration, stream prepare/start, interrupts and stop: always `Error::Gone`, never `Ok`, a timeout or a panic); power-state timeout naming the node; `CTX_WORKAROUND`'s deferred RIRB read (`ctx_workaround_defers_the_rirb_read`) |
 | Tables, register maps | T1 | `azx_ids` row count and spot checks (QEMU ICH6, Skylake, NVIDIA fallback, ATI snoop), denylist, position-fix list, `default_bdl_pos_adj`, `max_codecs`, `Timeouts::LINUX`/`Retries::LINUX` values; `regs::HDA`/`sd::SD` lookups name every stream-block access |
 | Control futures | T0 | `control_futures_are_send`: `hw::testing::assert_send` on every main control future over `NopHal`, a `Sync` register block and `HostDma` (sizes below) |
 | Whole stack | T2+ | `hda_wasm_demo` under `wasmtime`; `boot-qemu` on aarch64 against QEMU 11.1.2's `intel-hda` + `hda-duplex`: bring-up, enumeration, parse, two-period 48 kHz playback with BCIS and position advance, clean stop |
@@ -185,7 +185,7 @@ ctrl.prepare_stream(hal, &mut s, &segments, geometry, fmt, false).await?
 init::setup_stream(hal, &mut ctrl, cad, out.dacs[0], s.tag(), 0, fmt, false).await?
 ctrl.start_streams(hal, &mut [&mut s]).await?
 irq:  i = irq_handle.take_irq()               // irq_handle = ctrl.irq_handle(); no hal: reads and acks only
-      ctrl.on_irq(hal, i); if let Some(st) = s.on_irq(i) { s.position_ok(ctrl.wallclk(), ctrl.posbuf(), count_lpib_delay, ctrl.bdl_pos_adj_active()) ... }
+      ctrl.on_irq(hal, i) /* RirbWork::After(d) on CTX: ctrl.read_rirb(hal) after d */; if let Some(st) = s.on_irq(i) { s.position_ok(ctrl.wallclk(), ctrl.posbuf(), count_lpib_delay, ctrl.bdl_pos_adj_active()) ... }
 stop: ctrl.stop_streams(hal, &mut [&mut s]).await?; init::cleanup_stream(..).await?; ctrl.shutdown(hal).await?
 ```
 
@@ -221,8 +221,12 @@ stop: ctrl.stop_streams(hal, &mut [&mut s]).await?; init::cleanup_stream(..).awa
   belongs to the caller's ring accounting, and `Retry` means "look again
   in a millisecond" (`azx_irq_pending_work`).
 * `CTX_WORKAROUND`'s 80 µs delay before reading the RIRB in the interrupt
-  handler is not issued by `on_irq` (a sync path cannot sleep); a caller
-  on Creative X-Fi should delay before calling it.
+  handler (`azx_interrupt`'s `udelay(80)`): a sync handler cannot wait, so
+  `on_irq` returns `RirbWork::After(Timeouts::ctx_rirb_settle)` on those
+  controllers without touching the ring, and the caller runs the sync
+  `read_rirb` once that time has passed. Every other controller gets
+  `RirbWork::Read` from `on_irq` directly. Responses are never lost while
+  deferred: a verb waiting in `exec_verb`/`poll_verb` reads the ring itself.
 
 ## Known gaps
 

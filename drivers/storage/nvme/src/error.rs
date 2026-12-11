@@ -58,6 +58,9 @@ hw::errors! {
         NotIdentified => "controller not identified yet",
         /// Building a PRP list or SGL for a transfer failed.
         Prp(PrpError) => "data pointer construction failed: {}",
+        /// A [`PairState`](crate::io::PairState) whose indices no queue of
+        /// its depth can be in.
+        QueueState => "queue state indices out of range",
     }
 
     /// Controller properties this driver does not support.

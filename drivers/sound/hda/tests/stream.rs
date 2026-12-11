@@ -146,7 +146,7 @@ fn playback_periods_positions_and_wrap() {
             continue;
         }
         let taken = ctrl.take_irq();
-        ctrl.on_irq(&sim, taken);
+        let _ = ctrl.on_irq(&sim, taken);
         let irq = s.on_irq(taken).expect("only stream 4 interrupts");
         assert!(!irq.is_error());
         if irq.completed {
@@ -358,7 +358,7 @@ fn bring_up_and_playback_pass_the_fence_and_sync_audits() {
     for _ in 0..30 {
         sim.advance(ms(1));
         let irq = ctrl.take_irq();
-        ctrl.on_irq(&sim, irq);
+        let _ = ctrl.on_irq(&sim, irq);
         if s.on_irq(irq).is_some() {
             let _ = s.position(ctrl.posbuf());
         }

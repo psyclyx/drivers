@@ -265,6 +265,9 @@ impl<D: DmaBuffer> TrbRing<D> {
         crate::mem::check_buffer(&buf, seg_bytes)?;
         let segments = (buf.len() / seg_bytes) as u32;
         buf.zero(0, buf.len());
+        // The controller reads every byte (the cycle bits above all): the
+        // zeroes must reach memory before the ring is handed over.
+        buf.sync_for_device(0, buf.len());
         let mut ring = Self {
             buf,
             index: RingIndex::new(segments, trbs_per_segment),
@@ -358,10 +361,14 @@ impl<D: DmaBuffer> TrbRing<D> {
     }
 
     /// Read TRB `i` back from memory.
+    ///
+    /// The ring is the controller's once handed over (the DMA API's
+    /// ownership rule), so the read is bracketed by `sync_for_cpu`.
     #[inline]
     #[must_use]
     pub fn read_trb(&self, i: u32) -> Trb {
         let off = i as usize * Trb::SIZE;
+        self.buf.sync_for_cpu(off, Trb::SIZE);
         Trb::new(
             self.buf.read_u32_le(off),
             self.buf.read_u32_le(off + 4),
@@ -504,6 +511,7 @@ impl<D: DmaBuffer> TrbRing<D> {
     /// re-initialising after a controller reset.
     pub fn reset(&mut self) {
         self.buf.zero(0, self.buf.len());
+        self.buf.sync_for_device(0, self.buf.len());
         self.index.reset();
         self.write_links();
     }
@@ -573,6 +581,9 @@ impl<D: DmaBuffer> EventRing<D> {
         crate::mem::check_buffer(&buf, seg_bytes)?;
         let segments = (buf.len() / seg_bytes) as u32;
         buf.zero(0, buf.len());
+        // Cleaned to memory, so no dirty line can later be written back
+        // over an event the controller wrote.
+        buf.sync_for_device(0, buf.len());
         Ok(Self {
             buf,
             per_segment: trbs_per_segment,
@@ -684,6 +695,7 @@ impl<D: DmaBuffer> EventRing<D> {
     /// Back to the initial state (zeroed, dequeue 0, cycle 1).
     pub fn reset(&mut self) {
         self.buf.zero(0, self.buf.len());
+        self.buf.sync_for_device(0, self.buf.len());
         self.dequeue = 0;
         self.cycle = true;
     }

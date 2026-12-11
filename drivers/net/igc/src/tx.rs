@@ -169,12 +169,14 @@ pub struct TxQueue<M, D> {
 impl<M: Mmio, D: DmaBuffer> TxQueue<M, D> {
     /// A ring of `count` descriptors (64..=4096, a multiple of 8) over
     /// `buf` for hardware queue `index` (0..4). `regs` is a handle to BAR0
-    /// used only for `TDT(index)`. Zeroes the descriptors.
+    /// used only for `TDT(index)`. The descriptors are zeroed when
+    /// [`configure_tx_ring`](crate::ctrl::Controller::configure_tx_ring) hands
+    /// the ring to the device, behind its `DmaWrite` fence (zeroing here
+    /// would be a DMA write no fence orders before the next register write).
     pub fn new(buf: D, regs: M, index: u8, count: u32) -> Result<Self, Error> {
         check_geometry(index, count)?;
-        let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
+        let ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
             .map_err(Invalid::from)?;
-        ring.zero();
         Ok(Self {
             ring,
             regs,

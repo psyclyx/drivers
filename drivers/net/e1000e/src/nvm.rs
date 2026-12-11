@@ -217,7 +217,7 @@ impl Nvm {
     ) -> Result<(), Error> {
         let mut words = [0u16; nvm_word::CHECKSUM_REG as usize + 1];
         self.read(hw, sem, 0, &mut words).await?;
-        if self.mac == MacType::PchTgp
+        if crate::chip::Chip::of(self.mac).accept_uninit_checksum
             && words[nvm_word::CHECKSUM_REG as usize] == nvm_word::CHECKSUM_UNINITIALIZED
         {
             // "Uninitialized NVM Checksum on TGP platform - ignoring"

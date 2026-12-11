@@ -44,7 +44,7 @@ Ask for the narrowest bound: a data path takes `B: Barrier`, a wait
 generic embedders can require `Send`; `hw` ships two: `core::future::Ready`
 (a blocking sleep) and `time::Deadline` (an embedder that polls).
 
-### Waiting: `wait::{until, field, bit}` and `Bound`
+### Waiting: `wait::{until, field, bit, backoff}`, `wait::Paced` and `Bound`
 
 ```rust
 use hw::{Bound, wait, time::{ms, us}};
@@ -64,6 +64,30 @@ elapsed, outcome) to an observing caller, so drivers do not log their own
 timeouts. The pre-label `wait_for`/`wait_field`/`wait_bit` and `WaitError`
 remain as `#[deprecated]` shims until every driver has moved.
 
+Two more shapes, both reporting `Event::Waited` the same way:
+
+```rust
+// A doubling poll interval (pci_dev_wait(), __mmc_poll_for_busy()):
+let ready = Bound::new(s(60), ms(1)).backoff(Duration::MAX);       // a `Backoff`
+wait::backoff(hal, Wait::Ready, ready, || (cfg.read32(PCI_COMMAND) != !0).then_some(())).await?;
+
+// A look that is itself an awaited operation (MDIO, an SD command, a codec verb):
+let mut w = wait::Paced::start(hal, Wait::OpCond, t.op_cond);      // any `Pace`: Bound or Backoff
+loop {
+    let r = host.cmd(hal, APP_OP_COND, ocr).await?;              // early `?` reports Failed
+    if r & OCR_BUSY != 0 { return Ok(w.ready(r)); }               // reports Ready
+    w.not_yet(r).await?;                                          // sleeps, or Timeout { last: r }
+}
+```
+
+`Paced` keeps the driver's loop (and its `&mut self` borrows, so the
+future stays `Send`) and only owns the clock, the interval and the
+report; its rustdoc shows the hda `sync_power_state`, sdhci ACMD41 and
+e1000e `wait_autoneg` loops in this form. A register in configuration
+space is waited on with `wait::field`/`bit` through
+`pci::ConfigMmio::new(&cfg)` (an `Mmio` view of a `PciConfig`), so an
+all-ones read there is `Gone` too.
+
 ### Errors: `errors!` and `Error<V>`
 
 ```rust
@@ -82,8 +106,10 @@ into the error, a marker `Vocab`, and `pub type Error = hw::Error<Vocab>;
 pub type Result<T, E = Error>`. `hw::Error` has five variants —
 `Timeout { waiting_for, timeout }`, `Gone`, `Invalid(_)`, `Unsupported(_)`,
 `Device(_)` — and `kind() -> Kind` classifies any driver's error the same
-way. Omitted blocks become `hw::error::Never`. The macro's rustdoc lists
-the row forms and the expansion.
+way. Omitted blocks become `hw::error::Never`. A row's attributes go on
+its variant and its match arms, so a `#[cfg(feature = "net")]` row is a
+per-feature variant. The macro's rustdoc lists the row forms and the
+expansion.
 
 ### Lifecycle: `staged!` and `lifecycle::enter`
 
@@ -142,7 +168,10 @@ fields from `bitfield!`, shape, whether a write may publish memory).
   Device and Link Control for a function driver.
 * `pci::PciKey { id, subsystem, revision, class }` with `read_from(cfg)`:
   everything an id table matches on; `pci::vendor::{INTEL, AMD, ..}`
-  from `pci_ids.h`.
+  from `pci_ids.h` (plus the two raw ids HD Audio matches, `LISUAN` and
+  `TERADICI`).
+* `pci::ConfigMmio<C>`: configuration space as an `Mmio`, for typed
+  registers and `wait::field`/`bit` (offsets past `u16` read all ones).
 
 ### Running futures without an executor
 
@@ -150,7 +179,10 @@ fields from `bitfield!`, shape, whether a write may publish memory).
 pinned future and its output so one loop can advance several bring-ups.
 With `Sleep::Delay = time::Deadline` (`hal-baremetal::PollingHal`) a
 sleeping driver yields instead of blocking. `testing::assert_send(&fut)`
-checks a control future is `Send`.
+checks a control future is `Send`: build it over `testing::ZeroMmio` (a
+zero-sized `Sync` register block that reads zero), `HostDma` and
+`testing::SendHal<D>` (`NopHal<ZeroMmio, D>`), never polled. `ArrayMmio`
+is `Cell`-based, so a future holding `&ArrayMmio` is not `Send`.
 
 ## Verification
 
@@ -159,14 +191,15 @@ checks a control future is `Send`.
 | `bits`, `flags`, `ring`, `bytes`, `portio`, `pci` (narrow access, MSI-X) | T3 | Kani harnesses (pre-existing) and proptests |
 | `tags::TagSet` | T3 | Kani: reserve takes the lowest free (all u32 states), reserve_tag/release, drain yields exactly done ∩ reserved in order (all u8 states); proptest against a list model |
 | `pci::ExtCapabilities` | T3 | Kani: the walk reads at most 480 headers from an adversarial device (inductive step plus initial budget); doc test over a built list |
-| `wait::Bound` | T3 | Kani: deadline saturation for all u64; `max_probes` covers the wait loop under any clock that advances ≥ `poll` per sleep; proptests of the same |
-| `wait::{until, field, bit}` | T1 | unit tests: immediate, late, timeout with last value, all-ones, events emitted / not built when disabled |
-| `errors!`, `Error<V>` | T1 | unit tests and doctests: every row form, `Display`, `Kind`, `?` from `Waited` |
+| `wait::Bound`, `wait::Backoff` | T3 | Kani: deadline saturation for all u64; `max_probes` covers the wait loop under any clock that advances ≥ `poll` per sleep; `Backoff::next_interval` never shrinks and doubles only below the cap (all u64); the backoff loop lands its last look on the deadline and never looks more often than `max_probes`; proptests of the same |
+| `wait::{until, field, bit, backoff}`, `wait::Paced` | T1 | unit tests: immediate, late, timeout with last value, all-ones, events emitted / not built when disabled; Linux's pci and mmc schedules; `Paced` reports Ready, TimedOut (with `last`) and Failed (an early `?`) exactly once; futures `Send` over `ZeroMmio`; proptest of the backoff schedule; doctests of the hda, sdhci and e1000e shapes |
+| `pci::ConfigMmio` | T1 | unit test against a byte array (every width, window, out of range); doctest of a config-space wait that reports `Gone` |
+| `errors!`, `Error<V>` | T1 | unit tests and doctests: every row form, `Display`, `Kind`, `?` from `Waited`, `cfg` rows (gated off, gated on, a block whose only row is gated off) |
 | `regs!`, `regmap::lookup` | T1 | unit tests and proptest (array rows invert `Reg::at`), doctest |
 | `lifecycle`, `event`, `exec`, `time` | T1 | unit tests and doctests |
 | `pci::pcie` | T1 | field positions against `pci_regs.h`, proptests of the size codes |
 
-Counts: 58 unit tests, 22 doctests, 21 Kani harnesses
+Counts: 67 unit tests, 29 doctests, 23 Kani harnesses
 (`scripts/kani.sh -p hw`).
 
 ## Performance

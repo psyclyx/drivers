@@ -454,28 +454,10 @@ fn irq_handle_acknowledges_and_the_controller_applies() {
     assert_eq!(ctrl.alarm_expires(), None);
 }
 
-/// Registers that are `Sync` (unlike `ArrayMmio`): `read_time` borrows the
-/// controller, so its future is `Send` iff `M: Sync`.
-struct SyncRegs;
-impl hw::Mmio for SyncRegs {
-    fn read32(&self, _: usize) -> u32 {
-        0
-    }
-    fn write32(&self, _: usize, _: u32) {}
-    fn read16(&self, _: usize) -> u16 {
-        0
-    }
-    fn write16(&self, _: usize, _: u16) {}
-    fn read8(&self, _: usize) -> u8 {
-        0
-    }
-    fn write8(&self, _: usize, _: u8) {}
-}
-
 #[test]
 fn control_futures_are_send() {
-    let mut rtc = Controller::new(SyncRegs, Config::pc()).unwrap();
-    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
+    let mut rtc = Controller::new(hw::testing::ZeroMmio, Config::pc()).unwrap();
+    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
     let read = rtc.read_time(&hal);
     hw::testing::assert_send(&read);
     // The README records these (debug build).

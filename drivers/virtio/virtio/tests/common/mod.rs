@@ -168,7 +168,7 @@ pub fn packed_queue_with(
 /// A split queue on the legacy transport: 4 KiB-aligned `vring_init`
 /// layout, size as the device says.
 pub fn legacy_queue(sim: &S, ctrl: &LCtrl, index: u16) -> LSplitQ {
-    let size = ctrl.queue_max_size(index);
+    let size = ctrl.queue_max_size(index).expect("queue size");
     let buf = sim.alloc(SplitLayout::size(size, LEGACY_ALIGN), LEGACY_ALIGN as u64);
     let opts = QueueOptions::from_features(ctrl.features());
     SplitQueue::new(
@@ -183,10 +183,11 @@ pub fn legacy_queue(sim: &S, ctrl: &LCtrl, index: u16) -> LSplitQ {
 
 /// `setup_queue` for `vq`.
 pub fn setup<X: Transport, Q: Virtqueue<u32>>(
+    sim: &S,
     ctrl: &mut Controller<X>,
     vq: &Q,
 ) -> Result<(), Error> {
-    ctrl.setup_queue(vq.index(), vq.size(), &vq.addrs())
+    ctrl.setup_queue(sim, vq.index(), vq.size(), &vq.addrs())
 }
 
 /// Enable `indices` and set `DRIVER_OK`.
@@ -216,7 +217,7 @@ impl BlkWorld {
             let pool = sim.alloc(virtio::ring::split::IndirectPool::<Dma>::size(size, 34), 16);
             vq.set_indirect(pool, 34).expect("indirect pool");
         }
-        setup(&mut ctrl, &vq).expect("setup queue 0");
+        setup(&sim, &mut ctrl, &vq).expect("setup queue 0");
         let dev = BlkDevice::identify(&ctrl, size).expect("blk probe");
         go_live(&sim, &mut ctrl, &[0]);
         let hdrs = sim.alloc(4096, 64);
@@ -254,6 +255,8 @@ impl BlkWorld {
     pub fn write(&mut self, sector: u64, bytes: &[u8]) -> Result<u32, Error> {
         let mut buf = self.sim.alloc(bytes.len(), 512);
         buf.write_bytes(0, bytes);
+        // As a block layer would (`dma_map_sg`).
+        buf.sync_for_device(0, bytes.len());
         let seg = Segment::new(buf.bus_addr(), bytes.len() as u32);
         self.exec(Request::Out { sector }, &[seg])
     }
@@ -263,6 +266,7 @@ impl BlkWorld {
         let buf = self.sim.alloc(len, 512);
         let seg = Segment::new(buf.bus_addr(), len as u32);
         self.exec(Request::In { sector }, &[seg])?;
+        buf.sync_for_cpu(0, len);
         let mut v = vec![0u8; len];
         buf.read_bytes(0, &mut v);
         Ok(v)
@@ -300,8 +304,8 @@ impl NetWorld {
             let pool = sim.alloc(virtio::ring::split::IndirectPool::<Dma>::size(size, 19), 16);
             tx.set_indirect(pool, 19).expect("indirect pool");
         }
-        setup(&mut ctrl, &rx).expect("setup rx");
-        setup(&mut ctrl, &tx).expect("setup tx");
+        setup(&sim, &mut ctrl, &rx).expect("setup rx");
+        setup(&sim, &mut ctrl, &tx).expect("setup tx");
         let mut live = vec![rx.index(), tx.index()];
         let cvq = dev.ctrl_queue().map(|i| {
             let q = split_queue_with(
@@ -311,7 +315,7 @@ impl NetWorld {
                 16,
                 QueueOptions::from_features(ctrl.features()).polled(),
             );
-            setup(&mut ctrl, &q).expect("setup cvq");
+            setup(&sim, &mut ctrl, &q).expect("setup cvq");
             live.push(i);
             q
         });
@@ -361,6 +365,9 @@ impl NetWorld {
         hbuf.write_bytes(0, &hdr[..self.dev.hdr_len() as usize]);
         let mut fbuf = self.sim.alloc(frame.len().max(1), 64);
         fbuf.write_bytes(0, frame);
+        // As a network stack would (`dma_map_single`).
+        hbuf.sync_for_device(0, self.dev.hdr_len() as usize);
+        fbuf.sync_for_device(0, frame.len());
         let token = 0x1000 + self.tx.num_added() as u32;
         net::tx::transmit(
             &mut self.tx,
@@ -391,6 +398,7 @@ impl NetWorld {
         for (i, (token, len)) in p.bufs.iter().enumerate() {
             let buf = &self.rx_bufs[*token as usize];
             let mut b = vec![0u8; *len as usize];
+            buf.sync_for_cpu(0, *len as usize);
             buf.read_bytes(0, &mut b);
             if i == 0 {
                 v.extend_from_slice(&b[h.min(b.len())..]);
@@ -470,4 +478,46 @@ pub fn fast_config(cfg: &ModelConfig) -> Config {
     c.timeouts = fast();
     c.transport_features = c.transport_features.without(Features::RING_PACKED);
     c
+}
+
+/// The modern transport's four register maps at the offsets the model's
+/// capabilities place them in BAR 0, as one map for `probe`'s auditors
+/// and decoder (leaked: a test-lifetime `RegMap`).
+pub fn modern_map(sim: &S) -> hw::RegMap {
+    use virtio::pci::modern::regs as m;
+    let pci = sim.with_device(|m, _| m.pci_config());
+    let l = discover(&pci).expect("capabilities").expect("modern");
+    let mut v = Vec::new();
+    for (cap, map) in [
+        (Some(l.common), m::VIRTIO_PCI_COMMON),
+        (Some(l.isr), m::VIRTIO_PCI_ISR_CFG),
+        (Some(l.notify), m::VIRTIO_PCI_NOTIFY_CFG),
+        (l.device, m::VIRTIO_PCI_DEVICE_CFG),
+    ] {
+        let Some(cap) = cap else { continue };
+        v.extend(map.iter().map(|r| hw::regmap::RegInfo {
+            offset: r.offset + cap.offset as usize,
+            ..*r
+        }));
+    }
+    Box::leak(v.into_boxed_slice())
+}
+
+/// `probe`'s fence and sync auditors over everything `sim` recorded:
+/// every register write that may publish memory is ordered after the
+/// CPU's ring writes, and every DMA byte handed over or read back is
+/// synced. Findings are printed with the trace around them.
+pub fn assert_audits_clean(sim: &S, map: hw::RegMap) {
+    let t = sim.records();
+    let d = probe::decode::with(map);
+    let unfenced: Vec<_> = probe::audit::fences(&t, map).collect();
+    for f in &unfenced {
+        println!("{f}\n{}", d.span(&t, f.dma, f.write));
+    }
+    let unsynced: Vec<_> = probe::audit::sync(&t, map).collect();
+    for u in &unsynced {
+        println!("{u:?}");
+    }
+    assert_eq!(unfenced, [], "unfenced register writes");
+    assert_eq!(unsynced, [], "unsynced DMA");
 }

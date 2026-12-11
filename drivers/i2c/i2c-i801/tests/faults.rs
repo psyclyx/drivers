@@ -245,3 +245,95 @@ fn unsupported_features_are_refused_up_front() {
         .unwrap();
     assert_eq!(n, 4);
 }
+
+/// `i801_probe` and a run of transactions over a register block that
+/// leaves the bus after `gone_after` accesses: attach, `init_pci`, Host
+/// Notify, byte/word reads, a PEC write and read, an I2C block read
+/// (through the block buffer, or byte by byte with `no_buffer`), a hung
+/// transaction that ends in the kill sequence, Host Notify off, and a read
+/// after it (`restore`, which only writes, stays out). The
+/// access count and the first unexpected outcome (the hang's timeout is
+/// expected while the device is present).
+fn bring_up_over_faulty(no_buffer: bool, gone_after: u64) -> (u64, Result<(), ErrorKind>) {
+    use i2c::BusError;
+    use probe::fault::{Faulty, GoneAfter};
+    let sim = Sim::new(q35_model(), DMA_BASE);
+    let regs = Faulty::new(
+        sim.mmio(),
+        GoneAfter {
+            accesses: gone_after,
+        },
+    );
+    let cfg = if no_buffer {
+        config().with_disabled(Features::BLOCK_BUFFER)
+    } else {
+        config()
+    };
+    let kind = |e: SmbusError<Error>| e.bus_kind();
+    let r = (|| -> Result<(), ErrorKind> {
+        let pci = i2c_i801_model::SimPci(sim.clone());
+        let mut smbus = i2c_i801::Controller::new(&regs, pci, cfg).map_err(|e| e.bus_kind())?;
+        smbus.init_pci(&sim).map_err(|e| e.bus_kind())?;
+        smbus.enable_host_notify();
+        // A value that differs from the EEPROM's is garbage from an absent
+        // controller: reported as `Io`, which the sweep rejects.
+        let want = |got: usize, want: usize| {
+            if got == want {
+                Ok(())
+            } else {
+                Err(ErrorKind::Io)
+            }
+        };
+        let b = sim.run(spd0().read_byte_data(&mut smbus, &sim, 3));
+        want(b.map_err(kind)?.into(), 3)?;
+        let w = sim.run(spd0().read_word_data(&mut smbus, &sim, 4));
+        want(w.map_err(kind)?.into(), 0x0504)?;
+        let echo = Client::new(ECHO).with_pec(true);
+        sim.run(echo.write_byte_data(&mut smbus, &sim, 1, 0x55))
+            .map_err(kind)?;
+        sim.run(echo.read_byte_data(&mut smbus, &sim, 7))
+            .map_err(kind)?;
+        let mut out = [0u8; 32];
+        let n = sim.run(spd0().read_i2c_block_data(&mut smbus, &sim, 0x10, &mut out));
+        want(n.map_err(kind)?, 32)?;
+        for (i, b) in out.iter().enumerate() {
+            want((*b).into(), 0x10 + i)?;
+        }
+        sim.with_device(|d, _| d.inject(Fault::Hang));
+        match sim.run(spd0().read_byte_data(&mut smbus, &sim, 0)) {
+            Err(e) if e.bus_kind() == ErrorKind::Timeout => {}
+            Err(e) => return Err(e.bus_kind()),
+            Ok(_) => return Err(ErrorKind::Io),
+        }
+        sim.with_device(|d, _| d.clear_faults());
+        smbus.disable_host_notify();
+        let b = sim.run(spd0().read_byte_data(&mut smbus, &sim, 9));
+        want(b.map_err(kind)?.into(), 9)?;
+        Ok(())
+    })();
+    (regs.accesses(), r)
+}
+
+/// Surprise removal at every register access of probe, transactions,
+/// the kill sequence and the recovery after it: always `Gone` (never a
+/// value read from an absent controller, a timeout or a panic).
+#[test]
+fn gone_after_every_access_is_reported_as_gone() {
+    for no_buffer in [false, true] {
+        let (total, r) = bring_up_over_faulty(no_buffer, u64::MAX);
+        assert_eq!(r, Ok(()));
+        let wrong: Vec<_> = (0..total)
+            .filter_map(|k| {
+                let (_, r) = bring_up_over_faulty(no_buffer, k);
+                // The last access is the SMBus unlock write: losing it loses
+                // nothing the caller sees, and the byte read before it is real.
+                let ok = r == Err(ErrorKind::Gone) || (r == Ok(()) && k + 1 == total);
+                (!ok).then_some((k, r))
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "no_buffer {no_buffer}: {total} accesses, not Gone: {wrong:?}"
+        );
+    }
+}

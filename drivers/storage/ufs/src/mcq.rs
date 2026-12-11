@@ -286,7 +286,7 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
     /// iteration): SQ/CQ base addresses, the four doorbell / interrupt
     /// status address offsets, indices back to 0, `CQIE`, then `CQATTR`
     /// and `SQATTR` with the enable bit.
-    pub fn make_operational(&mut self) {
+    pub fn make_operational<B: Barrier + ?Sized>(&mut self, b: &B) {
         let r = self.cfg.regs;
         let m = &self.mmio;
         let sq = self.sq.bus_addr().0;
@@ -308,6 +308,9 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
         let len = self.cfg.cq_bytes();
         self.cq.zero(0, len);
         self.cq.sync_for_device(0, len);
+        // The zeroed CQ is the device's once the queue is enabled below:
+        // order it before those register writes (Linux's writel() does).
+        b.fence(Fence::DmaWrite);
         if self.cfg.cq_interrupt {
             m.write(Self::reg(r.cqis, mcq_opr::REG_CQIE), 1);
         }
@@ -654,8 +657,17 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
                 timeout: hw::Timeout::new(core::time::Duration::ZERO),
             });
         }
-        self.sq_run_state(hal, timeouts, mcq_opr::SQ_STOP, true)
-            .await?;
+        let stopped = self
+            .sq_run_state(hal, timeouts, mcq_opr::SQ_STOP, true)
+            .await;
+        if stopped.is_err() && tag == self.dev_tag() {
+            // The caller forgets its device-management slot whatever the
+            // outcome; so does the queue, or the next query finds the tag
+            // busy forever.
+            self.dev_ucd = None;
+            self.dev_done = None;
+        }
+        stopped?;
         let sqd = self.cfg.regs.sqd;
         let lun = if tag == self.dev_tag() {
             0

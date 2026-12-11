@@ -63,3 +63,17 @@ fn stuck_transmitter_times_out_the_flush() {
     sim.with_device(|m, _| m.vanish());
     assert_eq!(sim.run(port.flush(&sim)), Err(Error::Gone));
 }
+
+#[test]
+fn a_departed_cell_raises_no_interrupt_and_receives_nothing() {
+    // Fault-sweep finding: MIS reading all ones claimed every interrupt,
+    // so a handler drained and acknowledged a missing cell on every pass
+    // (and returned IRQ_HANDLED for a shared line that was not its own).
+    let (sim, mut port) = world(Variant::Arm { rev: 1 });
+    bring_up(&mut port);
+    sim.with_device(|m, _| m.vanish());
+    assert_eq!(port.take_irq(), pl011::IrqEvents::default());
+    assert_eq!(port.irq_handle().take_irq(), pl011::IrqEvents::default());
+    assert_eq!(port.get(), None);
+    assert!(!port.put(b'x'));
+}

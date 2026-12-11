@@ -299,6 +299,7 @@ dependencies = [
  "proptest",
  "pure-ahci-model",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -319,6 +320,7 @@ dependencies = [
  "proptest",
  "pure-apic-model",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -339,6 +341,7 @@ dependencies = [
  "proptest",
  "pure-arm-timer-model",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -360,6 +363,7 @@ dependencies = [
  "pure-bochs-model",
  "pure-fb",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -403,6 +407,7 @@ dependencies = [
  "pure-bt-hci-model",
  "pure-btusb-model",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
  "pure-usb",
  "pure-usb-model",
@@ -469,6 +474,7 @@ dependencies = [
  "proptest",
  "pure-gic-model",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -519,6 +525,7 @@ dependencies = [
  "proptest",
  "pure-hpet-model",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -558,6 +565,7 @@ dependencies = [
  "pure-i2c",
  "pure-i2c-designware-model",
  "pure-i2c-model",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -610,6 +618,7 @@ dependencies = [
  "pure-i2c",
  "pure-i2c-i801-model",
  "pure-i2c-model",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -641,6 +650,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-i8042-model",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -718,6 +728,8 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-ipmi-model",
+ "pure-probe",
+ "pure-rtc",
  "pure-sim",
 ]
 
@@ -738,6 +750,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-nvme-model",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -758,6 +771,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-pci-model",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -778,6 +792,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-pit-model",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -798,6 +813,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-pl011-model",
+ "pure-probe",
  "pure-sim",
 ]
 
@@ -818,6 +834,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-pl031-model",
+ "pure-probe",
  "pure-rtc",
  "pure-sim",
 ]
@@ -880,6 +897,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-rtc",
  "pure-rtc-cmos-model",
  "pure-sim",
@@ -919,6 +937,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-sdhci-model",
  "pure-sim",
 ]
@@ -969,6 +988,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
  "pure-tpm-model",
 ]
@@ -989,6 +1009,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
  "pure-uart8250-model",
 ]
@@ -1009,6 +1030,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-scsi",
  "pure-sim",
  "pure-ufs-model",
@@ -1020,6 +1042,7 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-scsi",
+ "pure-scsi-model",
  "pure-sim",
  "pure-ufs",
 ]
@@ -1030,7 +1053,9 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "pure-hid",
  "pure-hw",
+ "pure-probe",
  "pure-scsi",
  "pure-sim",
  "pure-usb-model",
@@ -1043,6 +1068,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
  "pure-usb",
  "pure-usb-model",
@@ -1054,6 +1080,7 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-scsi",
+ "pure-scsi-model",
  "pure-sim",
  "pure-usb",
  "pure-usb-audio",
@@ -1068,6 +1095,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
  "pure-usb",
  "pure-usb-model",
@@ -1080,6 +1108,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-scsi",
  "pure-sim",
  "pure-usb",
@@ -1094,6 +1123,7 @@ dependencies = [
  "proptest",
  "pure-fb",
  "pure-hw",
+ "pure-probe",
  "pure-scsi",
  "pure-sim",
  "pure-virtio-model",
@@ -1105,6 +1135,7 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-scsi",
+ "pure-scsi-model",
  "pure-sim",
  "pure-virtio",
 ]
@@ -1116,6 +1147,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-probe",
  "pure-sim",
  "pure-usb",
  "pure-xhci-model",

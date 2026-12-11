@@ -115,9 +115,11 @@ where the table does not bind.
 | `rx` | T0 T1 T2 T3 | unit tests of each check; proptests `rx_matches_linux_on_structured_ntbs` and `rx_matches_linux_on_bytes` against a line-by-line transcription of `cdc_ncm_rx_fixup` (a one-character mutation of the parser is caught); scenarios with every corruption the model can inject; Kani: `rx_verify_nth_total`, `rx_datagrams_in_bounds` |
 | `status` | T0 T1 T2 T3 | unit test; scenarios (connect, speed, split speed change); Kani: `status_decode` |
 | `ncm` (bind, control path) | T0 T2 | 19 scenarios against the model: Linux's request order, NTB32, NTB16-only devices, odd parameters (`dwNtbInMaxSize` below 2048 with SET_NTB_INPUT_SIZE refused, `dwNtbOutMaxSize` 2048, divisor 32 remainder 6, bad alignment, 8 datagrams, `wMaxSegmentSize` 9000), soft failures (format and input size stalls), hard failures (GET_NTB_PARAMETERS stall, refused data altsetting, missing union with and without IAD, bad MAC, no notification endpoint), link notifications, aggregation by count and by size, `NDP_TO_END` at SuperSpeed, `FLAG_SEND_ZLP` with `URB_ZERO_PACKET` (the function sees the NTB and one zero-length packet, the host one completion), oversized frames, malformed rx NTBs, bulk IN/OUT stalls with CLEAR_HALT, transaction errors through `Ncm::recover` (throttle and endpoint reset), unplug, vanished host, packet filter, MTU, unbind, sysfs-style `update_rxtx_max`; proptest `frames_through_the_model` (random frame sequences, NTB16/32, NDP placement, divisor and remainder: tx → model → loopback → rx) |
+| Syncs, surprise removal (cohesion pass 4, P4-e) | T2 | `tests/audit.rs`: `probe::audit::sync` (and `fences`) over binding, aggregated NTBs sent and parsed back in loopback, and link notifications, at high and SuperSpeed, on the model host (which fences and rings a doorbell per transfer handed over, as an HCD does): clean, no finding. `tests/gone.rs`: `ModelHost::vanish_after(k)` for every host operation of enumeration, bind, a sent NTB, a received one and a notification: every run ends `Gone` (a data-path completion reporting the host gone must also classify as `After::Stop`), none panics or hangs |
 
-Counts: 35 unit tests (15 of them proptests), 24 integration tests (19
-scenarios, 4 properties, 1 `Send` check); all pass under `cargo nextest run -p
+Counts: 35 unit tests (15 of them proptests), 27 integration tests (19
+scenarios, 4 properties, 1 `Send` check, 2 audit, 1 removal sweep; 24
+before Phase 4 of cohesion pass 4); all pass under `cargo nextest run -p
 pure-usb-ncm`. The model's independent checks of host NTBs (alignment,
 remainder, datagram limit, sequence) report nothing in any scenario or
 property run, which cross-checks Linux's alignment arithmetic against the

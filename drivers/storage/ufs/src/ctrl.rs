@@ -305,7 +305,7 @@ pub trait Transport: Queue {
     fn total_depth(&self) -> u32;
     /// The lists were started: legacy marks itself running, MCQ programs
     /// every queue.
-    fn on_operational(&mut self);
+    fn on_operational<B: Barrier + ?Sized>(&mut self, b: &B);
     /// The controller was stopped: forget everything outstanding and stop
     /// issuing. Returns what was outstanding.
     fn on_stop(&mut self) -> Tags;
@@ -321,7 +321,7 @@ impl<M: Mmio, D: DmaBuffer> Transport for crate::list::TransferList<M, D> {
     fn total_depth(&self) -> u32 {
         u32::from(self.config().nutrs)
     }
-    fn on_operational(&mut self) {
+    fn on_operational<B: Barrier + ?Sized>(&mut self, _: &B) {
         self.set_running(true);
     }
     fn on_stop(&mut self) -> Tags {
@@ -419,9 +419,9 @@ impl<M: Mmio, D: DmaBuffer> Transport for McqQueues<'_, M, D> {
             .map(|q| u32::from(q.config().depth))
             .sum()
     }
-    fn on_operational(&mut self) {
+    fn on_operational<B: Barrier + ?Sized>(&mut self, b: &B) {
         for q in self.queues.iter_mut() {
-            q.make_operational();
+            q.make_operational(b);
         }
     }
     fn on_stop(&mut self) -> Tags {
@@ -797,6 +797,12 @@ impl<M: Mmio> Controller<M> {
     // Enable / stop
     // ---------------------------------------------------------------------
 
+    /// Does `HCS` read all ones (the controller left the bus)?
+    fn hcs_gone(&self) -> bool {
+        let hcs: Hcs = self.mmio.read(REG_CONTROLLER_STATUS);
+        hcs.is_all_ones()
+    }
+
     /// Is `HCE` set (`ufshcd_is_hba_active()`)?
     #[must_use]
     pub fn is_active(&self) -> bool {
@@ -965,8 +971,15 @@ impl<M: Mmio> Controller<M> {
             Wait::UicCompletion { opcode: cmd.opcode },
         )
         .await?;
-        let result = uic::result_code(self.mmio.read(REG_UIC_COMMAND_ARG_2));
-        let value = self.mmio.read(REG_UIC_COMMAND_ARG_3);
+        let arg2: u32 = self.mmio.read(REG_UIC_COMMAND_ARG_2);
+        let value: u32 = self.mmio.read(REG_UIC_COMMAND_ARG_3);
+        // ARG2 all ones (reserved bits set) is a removal, not result 0xff;
+        // an ARG3 of all ones is a legal attribute value only if `HCS` still
+        // answers.
+        if arg2 == u32::MAX || (value == u32::MAX && self.hcs_gone()) {
+            return Err(Error::Gone);
+        }
+        let result = uic::result_code(arg2);
         if result != uic::result::SUCCESS {
             return Err(Fault::Uic {
                 opcode: cmd.opcode,
@@ -1002,6 +1015,9 @@ impl<M: Mmio> Controller<M> {
             )
             .await?;
             let hcs: Hcs = self.mmio.read(REG_CONTROLLER_STATUS);
+            if hcs.is_all_ones() {
+                return Err(Error::Gone);
+            }
             let status = hcs.get(Hcs::UPMCRS);
             if status != upmcrs::PWR_LOCAL {
                 log!(
@@ -1254,7 +1270,7 @@ impl<M: Mmio> Controller<M> {
     /// `UTMRLBA`, require `UCRDY`/`UTRLRDY`/`UTMRLRDY`, set both run-stop
     /// registers. For MCQ then `ufshcd_config_mcq()` (queue programming,
     /// `MAC`) and `ufshcd_mcq_enable()`.
-    pub fn make_operational<H: Diag + ?Sized, T: Transport, TM: Mmio, TD: DmaBuffer>(
+    pub fn make_operational<H: Barrier + Diag + ?Sized, T: Transport, TM: Mmio, TD: DmaBuffer>(
         &mut self,
         hal: &H,
         t: &mut T,
@@ -1296,7 +1312,7 @@ impl<M: Mmio> Controller<M> {
                 intrs &= !regs::MCQ_CQ_EVENT_STATUS;
             }
             self.enable_intr(intrs);
-            t.on_operational();
+            t.on_operational(hal);
             // ufshcd_mcq_config_mac()
             let mac = t.total_depth().clamp(1, 512);
             let v = self.mmio.read(REG_UFS_MCQ_CFG);
@@ -1308,7 +1324,7 @@ impl<M: Mmio> Controller<M> {
             let v = self.mmio.read(REG_UFS_MEM_CFG);
             self.mmio.write(REG_UFS_MEM_CFG, v | regs::MCQ_MODE_SELECT);
         } else {
-            t.on_operational();
+            t.on_operational(hal);
         }
         Ok(())
     }
@@ -1351,8 +1367,14 @@ impl<M: Mmio> Controller<M> {
             Err(e) => {
                 let timeouts = self.cfg.timeouts;
                 let r = q.clear(hal, &timeouts, tag).await;
-                hw::ignore(hal, Wait::ClearTransfer { tag: tag.0 }, r);
                 dev.forget();
+                // A device that left the bus never completes: the clear's
+                // doorbell (or SQRTS) read of all ones says so, and that is
+                // the error, not the timeout that exposed it.
+                if let Err(Error::Gone) = r {
+                    return Err(Error::Gone);
+                }
+                hw::ignore(hal, Wait::ClearTransfer { tag: tag.0 }, r);
                 Err(e.into())
             }
         }
@@ -1375,7 +1397,8 @@ impl<M: Mmio> Controller<M> {
         for _ in 0..self.cfg.retries.nop_out {
             err = self.nop_out(hal, dev, q).await;
             match err {
-                Ok(()) | Err(Error::Timeout { .. }) => break,
+                // A removal is final: retrying only hides it.
+                Ok(()) | Err(Error::Timeout { .. } | Error::Gone) => break,
                 Err(_) => {}
             }
         }
@@ -1802,7 +1825,10 @@ impl<M: Mmio> Controller<M> {
             log!(hal, Error, "setting fDeviceInit flag failed: {}", e);
             return Err(e);
         }
-        let deadline = bound.deadline(hal.now());
+        // linux: the do { READ_FLAG; if (!flag_res) break; usleep } while
+        // loop, paced by `wait::Paced` so it reports one wait event. A
+        // vanished device ends it at once.
+        let mut w = wait::Paced::start(hal, Wait::DeviceInit, bound);
         let mut last;
         loop {
             last = self
@@ -1815,10 +1841,20 @@ impl<M: Mmio> Controller<M> {
                     0,
                 )
                 .await;
-            if matches!(last, Ok(false)) || hal.now() >= deadline {
+            match last {
+                Ok(false) => {
+                    w.ready(());
+                    break;
+                }
+                Err(Error::Gone) => break,
+                _ => {}
+            }
+            if w.not_yet(u64::from(matches!(last, Ok(true))))
+                .await
+                .is_err()
+            {
                 break;
             }
-            hal.sleep(bound.poll).await;
         }
         match last {
             Ok(false) => Ok(()),
@@ -1866,9 +1902,13 @@ impl<M: Mmio> Controller<M> {
                 0,
             )
             .await
-            .unwrap_or(false);
+            // Linux treats a failed read as "not set"; a device that left the
+            // bus is not a device without write protection.
+            .or_else(|e| if e == Error::Gone { Err(e) } else { Ok(false) })?;
         match self.get_max_pwr_mode(hal).await {
             Ok(m) => self.max_pwr_info = Some(m),
+            // Linux only logs this; a removal still ends the bring-up.
+            Err(Error::Gone) => return Err(Error::Gone),
             Err(e) => log!(hal, Error, "Failed getting max supported power mode: {}", e),
         }
         Ok(DeviceInfo {

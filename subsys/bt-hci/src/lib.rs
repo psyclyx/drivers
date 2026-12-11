@@ -178,7 +178,8 @@ pub mod wire;
 mod proofs;
 
 pub use ctrl::{
-    AdvSummary, Command, Config, Control, Detected, LeDefaults, Reply, State, Stats, Step, Timeouts,
+    AdvSummary, Command, Config, Connected, Connecting, Control, Detected, LeDefaults, Reply,
+    State, Stats, Step, Timeouts,
 };
 pub use data::{Data, DataStats, Inbound, TxError};
 pub use demux::{Demux, Link};

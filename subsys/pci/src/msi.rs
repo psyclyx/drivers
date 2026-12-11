@@ -16,6 +16,26 @@ use crate::regs::{PCI_MSI_ADDRESS_HI, PCI_MSI_ADDRESS_LO, PCI_MSI_FLAGS, PCI_MSI
 use crate::regs::{PCI_MSI_FLAGS_QSIZE, PCI_MSIX_FLAGS_ENABLE, PCI_MSIX_FLAGS_MASKALL};
 use crate::wire::msi::{MsiInfo, multi_mask, multiple_for};
 
+/// `pci_msix_clear_and_set_ctrl()`, except that a control word of all ones
+/// (bits 13:11 are reserved, so no function reads it) is the function
+/// gone: nothing is written and the caller gets [`Error::Gone`].
+fn msix_control<C: PciConfig + ?Sized>(
+    cfg: &C,
+    cap: &MsixCap,
+    clear: u16,
+    set: u16,
+) -> Result<(), Error> {
+    let v = cap.control(cfg);
+    if v == u16::MAX {
+        return Err(Error::Gone);
+    }
+    cfg.write16(
+        u16::from(cap.offset) + hw::pci::PCI_MSIX_FLAGS,
+        (v & !clear) | set,
+    );
+    Ok(())
+}
+
 impl<C: PciConfig> Device<C> {
     fn msi_pos(&self) -> Result<u16, Error> {
         self.caps()
@@ -137,8 +157,8 @@ impl<C: PciConfig> Device<C> {
             return Err(Error::Invalid(Invalid::MsixEntry(msgs.len() as u16)));
         }
         let cfg = self.config();
-        cap.set_control(cfg, PCI_MSIX_FLAGS_ENABLE, 0);
-        cap.set_control(cfg, 0, PCI_MSIX_FLAGS_MASKALL | PCI_MSIX_FLAGS_ENABLE);
+        msix_control(cfg, &cap, PCI_MSIX_FLAGS_ENABLE, 0)?;
+        msix_control(cfg, &cap, 0, PCI_MSIX_FLAGS_MASKALL | PCI_MSIX_FLAGS_ENABLE)?;
         table.mask_all();
         for (i, m) in msgs.iter().enumerate() {
             table.write_message(i as u16, *m);
@@ -147,8 +167,9 @@ impl<C: PciConfig> Device<C> {
         for i in 0..msgs.len() {
             table.set_masked(i as u16, false);
         }
-        cap.set_control(cfg, PCI_MSIX_FLAGS_MASKALL, 0);
-        Ok(())
+        // The last read of the sequence: a function that left while the
+        // table was written is reported here, not as a working MSI-X.
+        msix_control(cfg, &cap, PCI_MSIX_FLAGS_MASKALL, 0)
     }
 
     /// `pci_msix_shutdown()`: mask every entry, MSI-X off, INTx back on.

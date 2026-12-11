@@ -84,7 +84,7 @@ the mass-storage class's SCSI commands (feature `storage`). With
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::ch9`, `bos`, `string`, `hub`, `hid`, `bot` | T0 T1 T3 | proptest round trips and totality for every descriptor and report; Kani: `setup_packet_roundtrip`, `ep0_max_packet_total`, `endpoint_descriptor_roundtrip`, `device_descriptor_prefix`, `hub_descriptor_total`, `hid_descriptor_fixup`, `string_descriptor_length`, `cbw_roundtrip`, `cbw_new_keeps_cdb`, `csw_roundtrip`, `keyboard_diff_transitions`, `mouse_report_total` |
+| `wire::ch9`, `bos`, `string`, `hub`, `hid`, `bot` | T0 T1 T3 | proptest round trips and totality for every descriptor and report (`wire::hid`, feature `hid`, is the class requests' setup packets and `find_in_extra`; its boot reports, key diffing and HID descriptor are `pure-hid`'s, re-exported, and the three Kani harnesses below still prove them through the re-export); Kani: `setup_packet_roundtrip`, `ep0_max_packet_total`, `endpoint_descriptor_roundtrip`, `device_descriptor_prefix`, `hub_descriptor_total`, `hid_descriptor_fixup`, `string_descriptor_length`, `cbw_roundtrip`, `cbw_new_keeps_cdb`, `csw_roundtrip`, `keyboard_diff_transitions`, `mouse_report_total` |
 | `config` | T0 T1 T2 T3 | unit tests for each Linux fix-up; proptest: random blobs never panic and every kept interval/max-packet is legal; Kani: `interval_fixup_in_range`, `fls_matches_definition`, `maxpacket_limits_sane`; every scenario parses real blobs |
 | `quirks` | T0 T1 | table count and order against `quirks.c` (146 rows, its 4 out-of-order rows kept), spot checks, bit numbers |
 | `lpm` | T0 T1 T3 | arithmetic against hand-computed `hub.c` values; proptest monotonicity; Kani: `set_sel_payload_bounds` |
@@ -93,11 +93,47 @@ the mass-storage class's SCSI commands (feature `storage`). With
 | `class::hid` | T0 T1 T2 T3 | 4 scenarios (start requests, LEDs, report → key events, transaction error → resubmit, cancel, disconnect, boot mouse); proptest over random report sequences through the model: events replay to the last report |
 | `class::storage` | T0 T1 T2 | 11 scenarios (max LUN incl. stall and `SINGLE_LUN`, INQUIRY, READ CAPACITY, READ/WRITE(10), CHECK CONDITION + REQUEST SENSE, CSW stall, zero-length CSW, data-stage stall, wrong tag and phase error → reset recovery, bogus residue → `IGNORE_RESIDUE`, unplug, short iobuf); unit tests of the CSW rules; proptest: random block I/O matches a shadow disk |
 | `host` contract, `DescriptorHeaders`, `common_endpoints`, `Configuration::raw` | T0 T1 T2 T3 | model scenarios: a full completion queue is `Backpressure` and nothing is lost, one transfer cancelled while the others complete, a borrowed host, raw configuration bytes walked for the HID descriptor, `Hub::irq` as `HubIrq`; proptests of `DescriptorHeaders` against `DescriptorIter` and against `cdc_parse_cdc_header`'s loop; Kani `descriptor_headers_in_range`; `Send` of the main control futures (`tests/send.rs`) |
+| Fences, syncs, surprise removal (cohesion pass 4, P4-e) | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over hub and device enumeration, a Bulk-Only disk (max LUN, INQUIRY, READ CAPACITY, WRITE then READ back) and a boot keyboard (start, LEDs, a report), on the model host, which fences and rings a doorbell register (value: the transfer's bus address) for every transfer it is handed, as an HCD does. `tests/gone.rs`: `ModelHost::vanish_after(k)` (the model host's `probe::fault::GoneAfter`) for every one of the path's host operations; every run ends Gone, none panics or hangs (bounded in virtual time by `usb_model::sweep`) |
 
-Counts: 47 unit tests, 37 integration tests (13 enumerate, 4 hid, 11
-storage, 2 properties, 6 host, 1 send); all pass under `cargo nextest run
--p pure-usb -p pure-usb-model`. (Before cohesion pass 4: 72, plus the 6 xHCI
-scenarios that now live in `pure-xhci`'s `tests/hcd.rs`.)
+Counts: 44 unit tests, 39 integration tests (13 enumerate, 4 hid, 11
+storage, 2 properties, 6 host, 1 send, 1 audit, 1 removal sweep); all pass
+under `cargo nextest run -p pure-usb -p pure-usb-model`. (84 before Phase 4
+of cohesion pass 4: the boot-report tests went to `pure-hid` with the code,
+`transfer_kind_agrees_with_during` and the audit and sweep came. Before the
+pass: 72, plus the 6 xHCI scenarios that now live in `pure-xhci`'s
+`tests/hcd.rs`.)
+
+### Cohesion pass 4, Phase 4: audit and surprise-removal findings
+
+* **BOT: a written but unsynced byte.** `BulkOnly::command` wrote the
+  32nd CBW byte (`iobuf[31] = 0`) for every command but synced and sent
+  31 unless `US_FL_BULK32`, so the fence before the bulk OUT published a
+  CPU write no `sync_for_device` covered. Linux's
+  `usb_stor_Bulk_transport` writes it only under `US_FL_BULK32`; so does
+  this crate now (found by `tests/audit.rs`).
+* **`transfer_msg` hid a dead host behind a timeout.** After its bound
+  it cancels the transfer and returned `Timeout` whatever the cancel
+  said. Linux's `usb_start_wait_urb` maps only the kill's `-ENOENT` to
+  `-ETIMEDOUT`; a URB given back because the host died (`-ESHUTDOWN`)
+  or the device left reports that. It now returns the cancel's
+  `ControllerGone`/`Disconnected` (found by `pure-xhci`'s removal sweep,
+  which is its regression test: the model host here completes transfers
+  `ControllerGone` itself).
+* `TransferError::kind()` classifies a status the way
+  `TransferError::during` does (`Gone` only for a dead controller).
+* `Configuration`'s raw size is the caller's: `enumerate::configure`,
+  `set_configuration`, `set_interface` and the class `probe`s are generic
+  over `R` (`configure::<_, _, _, I, E, R>`; a binding of type
+  `Configuration<I, E, R>` infers it).
+* The HID boot code is `pure-hid`'s (`wire::hid` keeps the USB setup
+  packets and `find_in_extra`); feature `hid` brings it in.
+* `pure-usb-model`: the Bulk-Only disk (and the UAS disk) answer every
+  CDB through `pure-scsi-model` (no power-on unit attention, as before);
+  `ModelHost::vanish_after`/`ops` and `usb_model::sweep` for removal
+  sweeps; a fence and a doorbell write per transfer handed over; host
+  operations refuse with `ControllerGone` once gone (address, configure,
+  reset, cancel, streams and reset-endpoint did not before);
+  `reset_endpoint` is logged.
 
 Future sizes (debug build, `tests/send.rs`, over `NopHal` and a host that
 answers at once): `enumerate::port_connect` 1416 bytes, `Hub::activate`

@@ -2,7 +2,7 @@
 //! interface 0 with a Bulk-Only altsetting 0 and a UAS altsetting 1
 //! (or, like QEMU's `usb-uas`, UAS alone at altsetting 0), four bulk
 //! endpoints with Pipe Usage descriptors and SuperSpeed companions
-//! carrying `MaxStreams`, and a RAM disk.
+//! carrying `MaxStreams`, and a `pure-scsi-model` target behind them.
 //!
 //! With streams (SuperSpeed) every status and data transfer names its
 //! command's tag; the disk finishes commands when their latency elapses,
@@ -10,14 +10,18 @@
 //! of order. Without streams (high speed) it serialises data phases with
 //! Read Ready / Write Ready IUs on the status pipe.
 //!
-//! IUs are decoded with the driver's `wire` module; everything the disk
-//! sends is built here from the UAS and SBC tables.
+//! IUs are decoded with the driver's `wire` module; every IU the disk sends
+//! is built here from the UAS tables, and every CDB is answered by the
+//! shared SCSI target (`pure-scsi-model`), as in the Bulk-Only disk.
 
 use std::collections::VecDeque;
 
 use usb::wire::ch9::{SetupPacket, Speed};
 use usb_uas::wire::iu::HostIu;
 use usb_uas::wire::{CommandIu, PipeUsage, TaskManagementIu, TmFunction, class};
+
+use scsi::Status;
+use scsi_model::{ModelConfig as ScsiConfig, ScsiModel};
 
 use crate::devices::{ClassFunction, Ctrl, Pkt};
 
@@ -106,7 +110,11 @@ struct UasFaults {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Phase {
     DataIn(Vec<u8>),
-    DataOut { lba: usize, len: usize },
+    /// Data-out expected: `cdb` runs once its `len` bytes arrive.
+    DataOut {
+        cdb: Vec<u8>,
+        len: usize,
+    },
     Status,
 }
 
@@ -116,7 +124,7 @@ struct Task {
 
     phase: Phase,
     status: u8,
-    sense: Option<[u8; 18]>,
+    sense: Option<Vec<u8>>,
     ready_at: u64,
     seq: u64,
     drop_status: bool,
@@ -130,7 +138,7 @@ struct Task {
 enum Bot {
     Command,
     DataIn(Vec<u8>),
-    DataOut { lba: usize, len: usize },
+    DataOut { cdb: Vec<u8>, len: usize },
     Status,
 }
 
@@ -140,8 +148,8 @@ pub struct UasDisk {
     cfg: UasConfig,
     /// Connection speed (streams at SuperSpeed).
     pub speed: Speed,
-    /// The disk contents.
-    pub disk: Vec<u8>,
+    /// The SCSI target (its store is the disk).
+    pub scsi: ScsiModel,
     /// Current altsetting of interface 0.
     pub alt: u8,
     faults: UasFaults,
@@ -161,7 +169,6 @@ pub struct UasDisk {
     responses: VecDeque<(u16, Vec<u8>)>,
     active: Option<u16>,
     arrivals: u64,
-    last_sense: [u8; 18],
     bot: Bot,
     bot_tag: u32,
     bot_residue: u32,
@@ -170,34 +177,34 @@ pub struct UasDisk {
 
 const BLOCK: usize = 512;
 
-fn fixed_sense(key: u8, asc: u8, ascq: u8) -> [u8; 18] {
-    let mut s = [0u8; 18];
-    s[0] = 0x70;
-    s[2] = key;
-    s[7] = 10;
-    s[12] = asc;
-    s[13] = ascq;
-    s
-}
-
 /// What a SCSI command did.
 struct Exec {
     phase: Phase,
     status: u8,
-    sense: Option<[u8; 18]>,
+    sense: Option<Vec<u8>>,
 }
 
 impl UasDisk {
     /// A disk at `speed`.
     #[must_use]
     pub fn new(speed: Speed, cfg: UasConfig) -> Self {
-        let mut disk = vec![0u8; cfg.blocks * BLOCK];
-        for (i, b) in disk.chunks_mut(BLOCK).enumerate() {
+        let mut scsi = ScsiModel::new(ScsiConfig {
+            blocks: cfg.blocks as u64,
+            block_len: BLOCK as u32,
+            // The transport tests do not exercise the power-on unit
+            // attention (`pure-scsi-model`'s own tests do).
+            power_on_unit_attention: false,
+            vendor: *b"PUREUAS ",
+            product: *b"model uas disk  ",
+            revision: *b"1.0 ",
+            ..ScsiConfig::default()
+        });
+        for (i, b) in scsi.store_mut(0).chunks_mut(BLOCK).enumerate() {
             b.fill(i as u8);
         }
         Self {
             speed,
-            disk,
+            scsi,
             alt: 0,
             faults: UasFaults::default(),
             commands: Vec::new(),
@@ -210,7 +217,6 @@ impl UasDisk {
             responses: VecDeque::new(),
             active: None,
             arrivals: 0,
-            last_sense: [0; 18],
             bot: Bot::Command,
             bot_tag: 0,
             bot_residue: 0,
@@ -273,80 +279,51 @@ impl UasDisk {
         }
     }
 
-    fn blocks(&self) -> u64 {
-        (self.disk.len() / BLOCK) as u64
+    /// Take a CDB, for either transport: a command with data-out waits for
+    /// its data ([`UasDisk::run`] then); anything else runs now.
+    fn execute(&mut self, c: &[u8]) -> Exec {
+        let len = self.scsi.data_out_len(c);
+        if len > 0 {
+            return Exec {
+                phase: Phase::DataOut {
+                    cdb: c.to_vec(),
+                    len,
+                },
+                status: 0,
+                sense: None,
+            };
+        }
+        self.run(c, &[])
     }
 
-    /// Execute a CDB (SBC-3 / SPC-4), for either transport.
-    fn execute(&mut self, c: &[u8]) -> Exec {
-        let good = |phase| Exec {
-            phase,
-            status: 0,
-            sense: None,
+    /// Run `cdb` on LUN 0 with `data` as its data-out phase.
+    fn run(&mut self, c: &[u8], data: &[u8]) -> Exec {
+        let Some(r) = self.scsi.execute(0, c, data) else {
+            return Exec {
+                phase: Phase::Status,
+                status: Status::CheckCondition.raw(),
+                sense: None,
+            };
         };
-        let check = |key, asc| Exec {
-            phase: Phase::Status,
-            status: 2,
-            sense: Some(fixed_sense(key, asc, 0)),
-        };
-        let be = |b: &[u8]| b.iter().fold(0u64, |a, &x| (a << 8) | u64::from(x));
-        let r = match c[0] {
-            0x00 => good(Phase::Status),
-            0x03 => {
-                let mut v = self.last_sense.to_vec();
-                if v[0] == 0 {
-                    v = fixed_sense(0, 0, 0).to_vec();
-                }
-                v.truncate(usize::from(c[4]));
-                self.last_sense = [0; 18];
-                good(Phase::DataIn(v))
-            }
-            0x12 => {
-                let mut v = vec![0u8, 0, 0x06, 0x02, 31, 0, 0, 0x02];
-                v.extend_from_slice(b"PUREUAS ");
-                v.extend_from_slice(b"model uas disk  ");
-                v.extend_from_slice(b"1.0 ");
-                v.truncate(be(&c[3..5]) as usize);
-                good(Phase::DataIn(v))
-            }
-            0x25 => {
-                let mut v = ((self.blocks() - 1) as u32).to_be_bytes().to_vec();
-                v.extend_from_slice(&(BLOCK as u32).to_be_bytes());
-                good(Phase::DataIn(v))
-            }
-            0x9e if c[1] & 0x1f == 0x10 => {
-                let mut v = vec![0u8; 32];
-                v[..8].copy_from_slice(&(self.blocks() - 1).to_be_bytes());
-                v[8..12].copy_from_slice(&(BLOCK as u32).to_be_bytes());
-                v.truncate(be(&c[10..14]) as usize);
-                good(Phase::DataIn(v))
-            }
-            op @ (0x28 | 0x2a | 0x88 | 0x8a) => {
-                let (lba, n) = if op < 0x80 {
-                    (be(&c[2..6]), be(&c[7..9]))
-                } else {
-                    (be(&c[2..10]), be(&c[10..14]))
-                };
-                if lba + n > self.blocks() {
-                    check(0x05, 0x21)
-                } else {
-                    let off = lba as usize * BLOCK;
-                    let len = n as usize * BLOCK;
-                    if op == 0x28 || op == 0x88 {
-                        good(Phase::DataIn(self.disk[off..off + len].to_vec()))
-                    } else if len == 0 {
-                        good(Phase::Status)
-                    } else {
-                        good(Phase::DataOut { lba: off, len })
-                    }
-                }
-            }
-            _ => check(0x05, 0x20),
-        };
-        if let Some(s) = r.sense {
-            self.last_sense = s;
+        Exec {
+            phase: if r.is_good() && !r.data.is_empty() {
+                Phase::DataIn(r.data)
+            } else {
+                Phase::Status
+            },
+            status: r.status.raw(),
+            sense: (!r.sense.is_empty()).then_some(r.sense),
         }
-        r
+    }
+
+    /// The data-out of task `i` arrived: run its command.
+    fn data_out(&mut self, i: usize, cdb: &[u8], len: usize, data: &[u8]) {
+        let n = data.len().min(len);
+        let e = self.run(cdb, &data[..n]);
+        let t = &mut self.tasks[i];
+        t.phase = Phase::Status;
+        t.status = e.status;
+        t.sense = e.sense;
     }
 
     fn ready_at(&mut self, now: u64) -> (u64, u64) {
@@ -430,7 +407,7 @@ impl UasDisk {
                     self.active = None;
                     if t.function == TmFunction::LogicalUnitReset {
                         // SPC-4: a unit attention follows a reset.
-                        self.last_sense = fixed_sense(0x06, 0x29, 0);
+                        self.scsi.reset();
                     }
                     0x00
                 }
@@ -458,7 +435,7 @@ impl UasDisk {
             return vec![0x0f, 0, tg[0], tg[1]];
         }
         let tg = t.tag.to_be_bytes();
-        let sense = t.sense.map_or_else(Vec::new, |s| s.to_vec());
+        let sense = t.sense.unwrap_or_default();
         let l = (sense.len() as u16).to_be_bytes();
         let mut v = vec![
             0x03, 0, tg[0], tg[1], 0, 0, t.status, 0, 0, 0, 0, 0, 0, 0, l[0], l[1],
@@ -467,10 +444,10 @@ impl UasDisk {
         v
     }
 
-    fn fail_task(t: &mut Task, key: u8, asc: u8) {
+    fn fail_task(t: &mut Task, key: scsi::SenseKey, asc: u8) {
         t.phase = Phase::Status;
-        t.status = 2;
-        t.sense = Some(fixed_sense(key, asc, 0));
+        t.status = Status::CheckCondition.raw();
+        t.sense = Some(scsi::sense::fixed_sense(key, asc, 0).to_vec());
     }
 
     // Stream mode: every pipe but the command pipe names a tag.
@@ -497,7 +474,7 @@ impl UasDisk {
                 Pkt::Data(self.sense_iu(i))
             }
             (2, Phase::DataIn(_)) if t.stall_in || t.xact_in => {
-                Self::fail_task(t, 0x0b, 0x00);
+                Self::fail_task(t, scsi::SenseKey::AbortedCommand, 0x00);
                 if t.xact_in {
                     Pkt::TransactionError
                 } else {
@@ -510,11 +487,9 @@ impl UasDisk {
                 Pkt::Data(v)
             }
             (2, Phase::Status) if terminate && t.status != 0 => Pkt::Data(Vec::new()),
-            (3, Phase::DataOut { lba, len }) => {
-                let (lba, len) = (*lba, *len);
-                let n = data.len().min(len);
-                self.disk[lba..lba + n].copy_from_slice(&data[..n]);
-                self.tasks[i].phase = Phase::Status;
+            (3, Phase::DataOut { cdb, len }) => {
+                let (cdb, len) = (std::mem::take(cdb), *len);
+                self.data_out(i, &cdb, len, data);
                 Pkt::Data(Vec::new())
             }
             _ => Pkt::Nak,
@@ -561,7 +536,7 @@ impl UasDisk {
                 let t = &mut self.tasks[i];
                 match (pipe, &mut t.phase) {
                     (2, Phase::DataIn(_)) if t.stall_in || t.xact_in => {
-                        Self::fail_task(t, 0x0b, 0x00);
+                        Self::fail_task(t, scsi::SenseKey::AbortedCommand, 0x00);
                         self.active = None;
                         if t.xact_in {
                             Pkt::TransactionError
@@ -575,12 +550,10 @@ impl UasDisk {
                         self.active = None;
                         Pkt::Data(v)
                     }
-                    (3, Phase::DataOut { lba, len }) => {
-                        let (lba, len) = (*lba, *len);
-                        let n = data.len().min(len);
-                        t.phase = Phase::Status;
+                    (3, Phase::DataOut { cdb, len }) => {
+                        let (cdb, len) = (std::mem::take(cdb), *len);
                         self.active = None;
-                        self.disk[lba..lba + n].copy_from_slice(&data[..n]);
+                        self.data_out(i, &cdb, len, data);
                         Pkt::Data(Vec::new())
                     }
                     _ => Pkt::Nak,
@@ -648,14 +621,15 @@ impl UasDisk {
                         self.bot_residue = expected - v.len() as u32;
                         Bot::DataIn(v)
                     }
-                    Phase::DataOut { lba, len } => Bot::DataOut { lba, len },
+                    Phase::DataOut { cdb, len } => Bot::DataOut { cdb, len },
                     _ => Bot::Status,
                 };
                 Pkt::Data(Vec::new())
             }
-            (0x02, Bot::DataOut { lba, len }) => {
+            (0x02, Bot::DataOut { cdb, len }) => {
                 let n = data.len().min(len);
-                self.disk[lba..lba + n].copy_from_slice(&data[..n]);
+                let e = self.run(&cdb, &data[..n]);
+                self.bot_status = u8::from(e.status != 0);
                 self.bot_residue = self.bot_residue.saturating_sub(n as u32);
                 self.bot = Bot::Status;
                 Pkt::Data(Vec::new())

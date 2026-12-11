@@ -51,6 +51,12 @@ pub mod stack;
 pub use ctx::Ctx;
 pub use runner::{Failure, Result, Scenario, Summary, run_all};
 
+// `scsi` comes with the virtio, usb and ufs features for the scenarios that
+// name SCSI types; a build in which none of those files is compiled (q35:
+// the virtio-scsi scenario is virt-only) still links it, so mark it used.
+#[cfg(any(feature = "virtio", feature = "usb", feature = "ufs"))]
+use scsi as _;
+
 pub mod basics;
 
 #[cfg(feature = "ahci")]

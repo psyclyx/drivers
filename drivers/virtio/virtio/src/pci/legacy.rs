@@ -34,8 +34,8 @@ pub mod regs {
             VIRTIO_PCI_QUEUE_PFN: u32 = 8;
             /// 16-bit ro: the selected queue's size.
             VIRTIO_PCI_QUEUE_NUM: u16 = 12;
-            /// 16-bit rw: the queue selector.
-            VIRTIO_PCI_QUEUE_SEL: u16 = 14;
+            /// 16-bit rw: the queue selector (publishes nothing).
+            VIRTIO_PCI_QUEUE_SEL: u16 = 14, unordered;
             /// 16-bit wo: the doorbell (a store publishes the ring).
             VIRTIO_PCI_QUEUE_NOTIFY: u16 = 16;
             /// 8-bit rw: `device_status`.

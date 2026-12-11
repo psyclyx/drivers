@@ -11,9 +11,9 @@ use gic_model::ModelConfig;
 fn bring_up_and_deliver() {
     let w = world_v2(ModelConfig::gicv2(), false);
     assert_eq!(w.dist.gic_irqs(), 288);
-    assert_eq!(w.dist.cpu_mask(), 1);
-    w.dist.init();
-    let mask = w.cpu.init(&w.dist);
+    assert_eq!(w.dist.cpu_mask(), Ok(1));
+    w.dist.init().unwrap();
+    let mask = w.cpu.init(&w.dist).unwrap();
     assert_eq!(mask, 1);
     assert!(w.cpu.is_arm_gicv2());
     let t = w.sim.trace();
@@ -54,8 +54,8 @@ fn targets_and_split_eoi() {
         ..ModelConfig::gicv2()
     };
     let w = world_v2(model, true);
-    w.dist.init();
-    w.cpu.init(&w.dist);
+    w.dist.init().unwrap();
+    w.cpu.init(&w.dist).unwrap();
     assert_eq!(w.dist.cpus(), 2);
     // Send SPI 40 to CPU 1 only; CPU 0 sees nothing.
     w.dist.set_targets(40, 2).unwrap();
@@ -65,7 +65,7 @@ fn targets_and_split_eoi() {
     w.sim.with_device(|m, _| m.set_line(0, 40, true));
     assert_eq!(w.cpu.ack(), None);
     w.sim.with_device(|m, _| m.set_current_cpu(1));
-    w.cpu.init(&w.dist);
+    w.cpu.init(&w.dist).unwrap();
     let a = w.cpu.ack().unwrap();
     assert_eq!(a.intid, 40);
     // EOImodeNS: priority dropped already, DIR deactivates.

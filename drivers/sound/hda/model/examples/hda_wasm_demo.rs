@@ -154,7 +154,7 @@ fn main() {
     for _ in 0..50 {
         sim.advance(Duration::from_millis(1));
         let taken = ctrl.take_irq();
-        ctrl.on_irq(&sim, taken);
+        let _ = ctrl.on_irq(&sim, taken);
         if let Some(irq) = s.on_irq(taken)
             && irq.completed
         {

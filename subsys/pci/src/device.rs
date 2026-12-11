@@ -569,11 +569,24 @@ impl<C: PciConfig> Device<C> {
         let p = self.exp()?;
         let aer = Self::ext(self.caps.aer, Unsupported::Aer)?;
         // pci_aer_clear_status(): write back what is set (RW1C).
+        // All ones is a function that left the bus (reserved bits in
+        // both status registers and in DEVCTL bit 15's read-as-zero
+        // BCR/FLR), not errors to clear: report it, as `aer_report` does.
         let cor = aer.read32(&self.cfg, PCI_ERR_COR_STATUS);
+        if cor == PCI_ERROR_RESPONSE {
+            return Err(Error::Gone);
+        }
         aer.write32(&self.cfg, PCI_ERR_COR_STATUS, cor);
         let unc = aer.read32(&self.cfg, PCI_ERR_UNCOR_STATUS);
+        if unc == PCI_ERROR_RESPONSE {
+            return Err(Error::Gone);
+        }
         aer.write32(&self.cfg, PCI_ERR_UNCOR_STATUS, unc);
-        p.set16(&self.cfg, PCI_EXP_DEVCTL, PCI_EXP_AER_FLAGS);
+        let devctl = p.read16(&self.cfg, PCI_EXP_DEVCTL);
+        if devctl == u16::MAX {
+            return Err(Error::Gone);
+        }
+        p.write16(&self.cfg, PCI_EXP_DEVCTL, devctl | PCI_EXP_AER_FLAGS);
         Ok(())
     }
 

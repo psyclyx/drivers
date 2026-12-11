@@ -202,7 +202,7 @@ fn rss_spreads_over_four_queues() {
             ctrl.rx_options(),
         )
         .unwrap();
-        ctrl.configure_rx_ring(&mut r).unwrap();
+        ctrl.configure_rx_ring(&sim, &mut r).unwrap();
         let b = rx_buffers(&sim, 8);
         r.refill(b.iter().map(DmaBuffer::bus_addr));
         r.ring_doorbell(&sim);

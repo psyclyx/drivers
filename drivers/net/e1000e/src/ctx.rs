@@ -35,6 +35,13 @@ pub struct Hw<'a, H: ?Sized, M> {
     pub retries: &'a Retries,
 }
 
+/// `e1e_flush()` on a bare register block: a `STATUS` read that forces
+/// posted writes out.
+#[inline(always)]
+pub fn flush<M: Mmio>(regs: &M) {
+    let _ = regs.read(STATUS);
+}
+
 impl<H: ?Sized, M> Clone for Hw<'_, H, M> {
     fn clone(&self) -> Self {
         *self
@@ -79,7 +86,7 @@ impl<'a, H: ?Sized, M: Mmio> Hw<'a, H, M> {
     /// `e1e_flush()`: a `STATUS` read that forces posted writes out.
     #[inline(always)]
     pub fn flush(&self) {
-        let _ = self.regs.read(STATUS);
+        flush(self.regs);
     }
     /// Does `STATUS` read all ones (the device has left the bus)?
     #[inline]

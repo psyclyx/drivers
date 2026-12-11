@@ -75,7 +75,7 @@ pub fn world_with(model: ModelConfig, cfg: Config) -> World {
 
 /// `setup_local_APIC` on the BSP and `clear_IO_APIC`.
 pub fn bring_up(w: &mut World) {
-    assert!(w.apic.setup(&w.sim), "no stale ISR");
+    assert!(w.apic.setup(&w.sim).unwrap(), "no stale ISR");
     w.io.clear_all(&w.sim).expect("clear_IO_APIC");
     w.sim.clear_trace();
 }

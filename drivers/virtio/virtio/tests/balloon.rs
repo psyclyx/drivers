@@ -60,13 +60,13 @@ impl BalloonWorld {
         let dev = BalloonDevice::identify(&ctrl, page_shift).expect("probe");
         let infl = split_queue(&sim, &ctrl, INFLATE_QUEUE, 16);
         let defl = split_queue(&sim, &ctrl, DEFLATE_QUEUE, 16);
-        setup(&mut ctrl, &infl).unwrap();
-        setup(&mut ctrl, &defl).unwrap();
+        setup(&sim, &mut ctrl, &infl).unwrap();
+        setup(&sim, &mut ctrl, &defl).unwrap();
         let mut live = vec![INFLATE_QUEUE, DEFLATE_QUEUE];
         let mut stat_buf = sim.alloc(stats::LEN, 64);
         let stq = dev.stats_queue().map(|i| {
             let mut q = split_queue(&sim, &ctrl, i, 4);
-            setup(&mut ctrl, &q).unwrap();
+            setup(&sim, &mut ctrl, &q).unwrap();
             // init_vqs(): prime the stats queue before DRIVER_OK.
             stats::post(&mut q, &sim, &mut stat_buf, 0, &sample_stats(0), 0).unwrap();
             q.kick(&sim);
@@ -418,7 +418,7 @@ fn legacy_transport_balloon() {
     bring_up(&sim, &mut ctrl, Backend::Balloon);
     let mut dev = BalloonDevice::identify(&ctrl, 12).unwrap();
     let mut infl = legacy_queue(&sim, &ctrl, INFLATE_QUEUE);
-    setup(&mut ctrl, &infl).unwrap();
+    setup(&sim, &mut ctrl, &infl).unwrap();
     go_live(&sim, &mut ctrl, &[INFLATE_QUEUE]);
     sim.with_device(|m, _| m.set_balloon_target(3));
     assert_eq!(dev.towards_target(&ctrl), Ok(3));
@@ -457,4 +457,35 @@ proptest! {
             prop_assert_eq!(w.dev.towards_target(&w.ctrl), Ok(0));
         }
     }
+}
+
+/// `probe`'s auditors over the balloon's bring-up (the statistics queue
+/// primed before `DRIVER_OK`), inflate and deflate to a moving target, and
+/// three statistics rounds.
+#[test]
+fn balloon_bring_up_and_conversations_pass_the_fence_and_sync_audits() {
+    let mut w = BalloonWorld::new(ModelConfig::balloon(), None, 12);
+    w.sim.with_device(|m, _| m.set_balloon_target(600));
+    w.converge();
+    w.sim.with_device(|m, _| m.set_balloon_target(100));
+    w.converge();
+    for round in 1..=3u64 {
+        assert!(
+            w.sim
+                .with_device(|m, cx| virtio_model::VirtioModel::request_balloon_stats(m, cx))
+        );
+        let stq = w.stq.as_mut().unwrap();
+        stq.poll_used(&w.sim).expect("stats buffer used");
+        stats::post(
+            stq,
+            &w.sim,
+            &mut w.stat_buf,
+            0,
+            &sample_stats(round),
+            round as u32,
+        )
+        .unwrap();
+        stq.kick(&w.sim);
+    }
+    assert_audits_clean(&w.sim, modern_map(&w.sim));
 }

@@ -147,15 +147,17 @@ impl<X: Transport> LocalApic<X> {
     ) -> Result<()> {
         let t = *self.timeouts();
         let r = self.regs();
+        // An all-ones `ESR` (bits 8..31 reserved) is a departed page, not
+        // a delivery error.
         let esr_clear = || {
             if self.maxlvt() > 3 {
                 r.set(APIC_ESR, Esr(0));
             }
-            r.get(APIC_ESR)
+            self.live(APIC_ESR)
         };
         // send_init_sequence: "Be paranoid about clearing APIC errors."
         if self.is_integrated() {
-            let _ = esr_clear();
+            esr_clear()?;
         }
         self.try_send(hal, Ipi::init_assert(apicid))?;
         self.wait_icr_idle(hal).await?;
@@ -169,12 +171,12 @@ impl<X: Transport> LocalApic<X> {
         let starts = if self.is_integrated() { 2 } else { 0 };
         for n in 1..=starts {
             log!(hal, Debug, "sending STARTUP #{n} to APIC {apicid}");
-            let _ = esr_clear();
+            esr_clear()?;
             self.try_send(hal, Ipi::startup(apicid, start_page))?;
             hal.sleep(t.sipi_send).await;
             self.wait_icr_idle(hal).await?;
             hal.sleep(t.sipi_accept).await;
-            let accept = Esr(esr_clear().0 & 0xef);
+            let accept = Esr(esr_clear()?.0 & 0xef);
             if accept.0 != 0 {
                 return Err(Fault::Delivery(accept).into());
             }

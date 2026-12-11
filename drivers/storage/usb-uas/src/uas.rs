@@ -624,6 +624,19 @@ impl<const N: usize> Uas<N> {
         };
     }
 
+    /// The host byte for a command whose data or command transfer failed
+    /// with `status`. Linux sets `DID_ERROR` and lets the midlayer retry
+    /// until `uas_disconnect` zaps the command with `DID_NO_CONNECT`; with
+    /// no midlayer here, a transfer that failed because the device or its
+    /// host is gone ends the command `NoConnect` at once.
+    #[inline]
+    fn failed_host(status: core::result::Result<(), TransferError>) -> HostByte {
+        match status {
+            Err(TransferError::Disconnected | TransferError::ControllerGone) => HostByte::NoConnect,
+            _ => HostByte::Error,
+        }
+    }
+
     /// Note a failed transfer on `pipe` under the halt rule: a Stall,
     /// transaction error or babble left the endpoint halted on the host.
     #[inline]
@@ -703,7 +716,7 @@ impl<const N: usize> Uas<N> {
                 } else {
                     // "error: no data transfered".
                     e.result.residue = len;
-                    e.result.host = HostByte::Error;
+                    e.result.host = Self::failed_host(c.status);
                     self.stats.data_errors += 1;
                 }
                 self.try_complete(i)
@@ -724,7 +737,7 @@ impl<const N: usize> Uas<N> {
                     // "cmd cmplt err": the device never got the command,
                     // so no IU will come (Linux waits for the SCSI timeout).
                     self.stats.cmd_errors += 1;
-                    self.entries[i].result.host = HostByte::Error;
+                    self.entries[i].result.host = Self::failed_host(c.status);
                     if self.entries[i].cmd.phase == CmdPhase::Issued {
                         self.end(i, CmdPhase::Ended);
                     }
@@ -2075,6 +2088,34 @@ mod tests {
         assert!(u.needs_recovery());
         assert_eq!(u.cmd(1).unwrap().data, DataPhase::Unlink);
         assert_eq!(u.stats.cmd_errors, 1);
+    }
+
+    /// A data transfer that failed because the host controller is gone
+    /// ends its command `NoConnect`, not `Error` (regression: the caller
+    /// could not tell a dead host from a transient data error).
+    #[test]
+    fn data_lost_to_a_gone_host_is_no_connect() {
+        for gone in [TransferError::ControllerGone, TransferError::Disconnected] {
+            let hal = Nop::new();
+            let mut h = Rec::default();
+            let (mut u, mut io) = uas(true);
+            u.submit(&mut h, &hal, &mut io, &read()).unwrap();
+            io.write_bytes(
+                STATUS_OFF,
+                &[3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            );
+            let mut data = done(Kind::DataIn, 0x83, 1, 0);
+            data.status = Err(gone);
+            let mut fin = None;
+            for c in [
+                done(Kind::Command, 0x01, 1, 32),
+                data,
+                done(Kind::Status, 0x82, 0, 16),
+            ] {
+                fin = fin.or(u.on_completion(&mut h, &hal, &mut io, &c));
+            }
+            assert_eq!(fin.map(|f| f.host), Some(HostByte::NoConnect), "{gone:?}");
+        }
     }
 
     /// The control futures are `Send` when the host, buffers and hal are

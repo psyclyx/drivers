@@ -19,9 +19,10 @@
 //! assert!(fence < query::find_write(&t, 0x1000, |_| true).unwrap());
 //! ```
 
+use hw::Fence;
 use hw::regmap::Width;
 
-use crate::record::{AsRecord, Dir, Record, Tag};
+use crate::record::{AsRecord, Dir, Io, Record, Tag};
 
 /// Index of the first record satisfying `pred`.
 #[must_use]
@@ -84,6 +85,43 @@ pub fn reads<T: AsRecord>(trace: &[T], offset: usize) -> impl Iterator<Item = (W
     accesses(trace, Dir::Read, offset)
 }
 
+/// Index of the first register read of `offset` (any width, any tag)
+/// whose value satisfies `pred`.
+#[must_use]
+pub fn find_read<T: AsRecord>(
+    trace: &[T],
+    offset: usize,
+    pred: impl Fn(u64) -> bool,
+) -> Option<usize> {
+    find(trace, |r| {
+        r.is_read_of(offset) && r.io().is_some_and(|io| pred(io.value))
+    })
+}
+
+/// How many register reads (any width) hit `offset`.
+#[must_use]
+pub fn count_reads<T: AsRecord>(trace: &[T], offset: usize) -> usize {
+    count(trace, |r| r.is_read_of(offset))
+}
+
+/// Does the trace hold no register or port write at all ("probing only
+/// reads")?
+#[must_use]
+pub fn only_reads<T: AsRecord>(trace: &[T]) -> bool {
+    find(trace, |r| r.io().is_some_and(Io::is_write)).is_none()
+}
+
+/// Every fence, in order, with its index.
+pub fn fences<T: AsRecord>(trace: &[T]) -> impl Iterator<Item = (usize, Fence)> + '_ {
+    trace
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| match t.as_record() {
+            Record::Fence(f) => Some((i, f)),
+            _ => None,
+        })
+}
+
 fn accesses<T: AsRecord>(
     trace: &[T],
     dir: Dir,
@@ -123,8 +161,6 @@ pub fn in_order<T: AsRecord>(trace: &[T], steps: &[&dyn Fn(&Record) -> bool]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::Io;
-    use hw::Fence;
     use proptest::prelude::*;
     use std::vec::Vec;
 
@@ -163,6 +199,12 @@ mod tests {
             prop_assert_eq!(writes(&t, off).map(|w| w.1).collect::<Vec<_>>(), model.iter().map(|m| m.1).collect::<Vec<_>>());
             let reads_model = t.iter().filter(|r| matches!(r, Record::Mmio(Io { dir: Dir::Read, offset, .. }) if *offset == off)).count();
             prop_assert_eq!(reads(&t, off).count(), reads_model);
+            prop_assert_eq!(count_reads(&t, off), reads_model);
+            let first_read = t.iter().position(|r| matches!(r, Record::Mmio(Io { dir: Dir::Read, offset, value, .. }) if *offset == off && *value == v));
+            prop_assert_eq!(find_read(&t, off, |x| x == v), first_read);
+            prop_assert_eq!(only_reads(&t), !t.iter().any(|r| matches!(r, Record::Mmio(Io { dir: Dir::Write, .. }))));
+            let fence_idx: Vec<usize> = t.iter().enumerate().filter(|(_, r)| matches!(r, Record::Fence(_))).map(|(i, _)| i).collect();
+            prop_assert_eq!(fences(&t).map(|f| f.0).collect::<Vec<_>>(), fence_idx);
             prop_assert_eq!(rfind(&t, |r| r.is_write_to(off)), model.last().map(|m| m.0));
         }
     }

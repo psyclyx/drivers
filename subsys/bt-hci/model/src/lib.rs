@@ -51,6 +51,9 @@ pub struct BtHciModel {
     pub open: bool,
     /// On the bus, or vanished (no register window: presence only).
     pub presence: Presence,
+    /// Transport calls so far (what [`ModelTransport::vanish_after`] counts).
+    pub ops: u64,
+    vanish_after: Option<u64>,
 }
 
 impl BtHciModel {
@@ -61,6 +64,8 @@ impl BtHciModel {
             ctl: HciController::new(cfg),
             open: false,
             presence: Presence::new(0),
+            ops: 0,
+            vanish_after: None,
         }
     }
 
@@ -79,6 +84,17 @@ impl BtHciModel {
     /// [`XportError::Gone`].
     pub fn vanish(&mut self) {
         self.presence.vanish();
+    }
+
+    /// One transport call: counted, and the controller leaves the bus once
+    /// the count set by [`ModelTransport::vanish_after`] is reached. Still
+    /// present?
+    pub fn transport_op(&mut self) -> bool {
+        if self.vanish_after.is_some_and(|n| self.ops >= n) {
+            self.presence.vanish();
+        }
+        self.ops += 1;
+        self.presence.is_present()
     }
 
     /// Still on the bus?
@@ -146,8 +162,23 @@ impl ModelTransport {
         self.sim.with_device(|m, _| m.vanish());
     }
 
+    /// The controller leaves the bus after `ops` more transport calls
+    /// (`open`, `close`, `send_command`, `send_data`, `recv`): the
+    /// transport's `probe::fault::GoneAfter`, for sweeping the host core
+    /// over every point of removal.
+    pub fn vanish_after(&self, ops: u64) {
+        self.sim
+            .with_device(|m, _| m.vanish_after = Some(m.ops + ops));
+    }
+
+    /// Transport calls made so far.
+    #[must_use]
+    pub fn ops(&self) -> u64 {
+        self.sim.with_device(|m, _| m.ops)
+    }
+
     fn gone(&self) -> bool {
-        self.sim.with_device(|m, _| !m.is_present())
+        self.sim.with_device(|m, _| !m.transport_op())
     }
 }
 

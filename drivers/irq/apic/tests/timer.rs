@@ -180,7 +180,7 @@ fn tsc_deadline_mode() {
 #[test]
 fn deadline_timer_over_x2apic() {
     let w = world_x2(ModelConfig::default(), 0);
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     let mut t = Timer::new(w.apic.regs(), &w.msr, &w.cfg, w.apic.is_integrated());
     t.set_state_oneshot(&w.sim);
     t.set_next_deadline(1000);

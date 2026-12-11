@@ -182,9 +182,197 @@ pub fn read_clear<M: Mmio>(regs: &M, offsets: &[usize]) {
     }
 }
 
+/// The accumulated counters, the fields Linux's `*_update_stats()`
+/// maintain (`struct igc_hw_stats`, `struct e1000_hw_stats`). Each family
+/// reads its own list of registers into them ([`Read`], [`reads!`](crate::reads)):
+/// which registers a MAC has, and in what order Linux reads them, is the
+/// family's; the 64-bit totals and the derived interface counters are
+/// shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs)]
+pub struct HwStats {
+    pub crcerrs: u64,
+    pub gprc: u64,
+    pub gorc: u64,
+    pub bprc: u64,
+    pub mprc: u64,
+    pub roc: u64,
+    pub prc64: u64,
+    pub prc127: u64,
+    pub prc255: u64,
+    pub prc511: u64,
+    pub prc1023: u64,
+    pub prc1522: u64,
+    pub tlpic: u64,
+    pub rlpic: u64,
+    pub hgptc: u64,
+    pub mpc: u64,
+    pub scc: u64,
+    pub ecol: u64,
+    pub mcc: u64,
+    pub latecol: u64,
+    pub dc: u64,
+    pub rlec: u64,
+    pub xonrxc: u64,
+    pub xontxc: u64,
+    pub xoffrxc: u64,
+    pub xofftxc: u64,
+    pub fcruc: u64,
+    pub gptc: u64,
+    pub gotc: u64,
+    pub rnbc: u64,
+    pub ruc: u64,
+    pub rfc: u64,
+    pub rjc: u64,
+    pub tor: u64,
+    pub tot: u64,
+    pub tpr: u64,
+    pub ptc64: u64,
+    pub ptc127: u64,
+    pub ptc255: u64,
+    pub ptc511: u64,
+    pub ptc1023: u64,
+    pub ptc1522: u64,
+    pub mptc: u64,
+    pub bptc: u64,
+    pub tpt: u64,
+    pub colc: u64,
+    pub algnerrc: u64,
+    pub tsctc: u64,
+    pub iac: u64,
+    pub mgptc: u64,
+    pub mgprc: u64,
+    pub mgpdc: u64,
+    /// `RQDPC` summed over the queues (`rx_stats.drops`, `rx_fifo_errors`).
+    pub rqdpc: u64,
+    /// Not read by igc (Linux keeps it zero there too, though the derived
+    /// counters name it).
+    pub rxerrc: u64,
+    /// See `rxerrc`.
+    pub cexterr: u64,
+    /// See `rxerrc`.
+    pub tncrs: u64,
+}
+
+/// One register read of an update: add the value to a counter, or read
+/// only to clear (the high half of an octet pair whose low half was
+/// taken).
+#[derive(Clone, Copy)]
+pub struct Read {
+    /// The register.
+    pub offset: usize,
+    /// The counter it adds to, if any.
+    pub into: Option<fn(&mut HwStats) -> &mut u64>,
+}
+
+impl core::fmt::Debug for Read {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Read({:#x}, {})", self.offset, self.into.is_some())
+    }
+}
+
+/// A list of [`Read`]s as a table, `counter <- OFFSET` (or `_ <- OFFSET`
+/// to read and discard), in the order Linux reads them:
+///
+/// ```
+/// use intel_eth::stats::{self, HwStats, Read};
+/// const LIST: &[Read] = intel_eth::reads![gorc <- stats::GORCL, _ <- stats::GORCH];
+/// let mut s = HwStats::default();
+/// s.accumulate(LIST, |o| if o == stats::GORCL { 7 } else { 1 });
+/// assert_eq!(s.gorc, 7);
+/// ```
+#[macro_export]
+macro_rules! reads {
+    ($($f:tt <- $o:expr),* $(,)?) => {
+        &[$($crate::reads!(@one $f $o)),*]
+    };
+    (@one _ $o:expr) => {
+        $crate::stats::Read { offset: $o, into: None }
+    };
+    (@one $f:ident $o:expr) => {
+        $crate::stats::Read { offset: $o, into: Some(|s: &mut $crate::stats::HwStats| &mut s.$f) }
+    };
+}
+
+/// The `rtnl_link_stats64` fields Linux's `*_update_stats()` derive from
+/// the hardware counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs)]
+pub struct NetStats {
+    pub multicast: u64,
+    pub collisions: u64,
+    pub rx_errors: u64,
+    pub rx_length_errors: u64,
+    pub rx_crc_errors: u64,
+    pub rx_frame_errors: u64,
+    pub rx_missed_errors: u64,
+    pub rx_fifo_errors: u64,
+    pub tx_errors: u64,
+    pub tx_aborted_errors: u64,
+    pub tx_window_errors: u64,
+    pub tx_carrier_errors: u64,
+}
+
+impl HwStats {
+    /// The register half of an update: each read in `list`, in order,
+    /// added to its counter. `read(offset)` reads a register, so the
+    /// arithmetic is testable without a device.
+    pub fn accumulate(&mut self, list: &[Read], mut read: impl FnMut(usize) -> u32) {
+        for r in list {
+            let v = u64::from(read(r.offset));
+            if let Some(f) = r.into {
+                let c = f(self);
+                *c = c.wrapping_add(v);
+            }
+        }
+    }
+
+    /// The derived interface counters (linux: `igc_update_stats()`,
+    /// `igb_update_stats()`: "RLEC on some newer hardware can be incorrect
+    /// so build our own version based on RUC and ROC").
+    #[must_use]
+    pub const fn net(&self) -> NetStats {
+        NetStats {
+            multicast: self.mprc,
+            collisions: self.colc,
+            rx_errors: self.rxerrc
+                + self.crcerrs
+                + self.algnerrc
+                + self.ruc
+                + self.roc
+                + self.cexterr,
+            rx_length_errors: self.ruc + self.roc,
+            rx_crc_errors: self.crcerrs,
+            rx_frame_errors: self.algnerrc,
+            rx_missed_errors: self.mpc,
+            rx_fifo_errors: self.rqdpc + self.mpc,
+            tx_errors: self.ecol + self.latecol,
+            tx_aborted_errors: self.ecol,
+            tx_window_errors: self.latecol,
+            tx_carrier_errors: self.tncrs,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accumulate_follows_the_table() {
+        const LIST: &[Read] = crate::reads![gprc <- GPRC, colc <- COLC, _ <- GORCH, colc <- MPC];
+        let mut seen = std::vec::Vec::new();
+        let mut s = HwStats::default();
+        s.accumulate(LIST, |o| {
+            seen.push(o);
+            (o & 0xff) as u32
+        });
+        assert_eq!(seen, [GPRC, COLC, GORCH, MPC]);
+        assert_eq!((s.gprc, s.colc), (0x74, 0x28 + 0x10));
+        s.rqdpc = 1;
+        s.mpc = 2;
+        assert_eq!(s.net().rx_fifo_errors, 3);
+    }
 
     #[test]
     fn lists_stay_in_the_block() {

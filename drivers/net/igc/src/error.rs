@@ -166,6 +166,8 @@ impl From<intel_eth::Fault> for Fault {
     fn from(f: intel_eth::Fault) -> Self {
         match f {
             intel_eth::Fault::Mdi { reg } => Self::Mdi { reg },
+            // Only e1000e asks the shared MDIC to check the echoed offset.
+            intel_eth::Fault::MdicOffset { requested, .. } => Self::Mdi { reg: requested },
         }
     }
 }

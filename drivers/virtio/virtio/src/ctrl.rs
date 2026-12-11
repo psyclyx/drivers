@@ -29,7 +29,7 @@
 
 use hw::lifecycle::enter;
 use hw::time::{ms, s, us};
-use hw::{Bound, Diag, PciId, PciKey, Sleep, wait};
+use hw::{Barrier, Bound, Diag, Fence, PciId, PciKey, Sleep, wait};
 
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::features::{self, Features};
@@ -314,10 +314,26 @@ impl<X: Transport> Controller<X> {
         }
     }
 
-    /// `virtio_add_status()`.
-    fn add_status(&self, bit: hw::Field<u8>) {
+    /// `virtio_add_status()`. A status that reads all ones (bits 4 and 5
+    /// are reserved, so no device reports it) means the device has left
+    /// the bus: nothing is written and the result is `Gone`.
+    fn add_status(&self, bit: hw::Field<u8>) -> Result<()> {
         let s = self.xport.status();
+        if s.0 == u8::MAX {
+            return Err(Error::Gone);
+        }
         self.xport.set_status(s.with(bit, 1));
+        Ok(())
+    }
+
+    /// `e`, unless the device has left the bus, which explains it better
+    /// (a register that read all ones made a value look wrong, or a
+    /// doorbell went nowhere). The control path applies it itself; the
+    /// owner of a queue whose request timed out (`Wait::Request`, the
+    /// data path has no register to read) asks here before recovering.
+    #[must_use]
+    pub fn gone_or(&self, e: Error) -> Error {
+        if self.xport.is_gone() { Error::Gone } else { e }
     }
 
     // ------------------------------------------------------------------
@@ -336,7 +352,10 @@ impl<X: Transport> Controller<X> {
             return Err(e);
         }
         self.features = Features::NONE;
-        self.add_status(DeviceStatus::ACKNOWLEDGE);
+        if let Err(e) = self.add_status(DeviceStatus::ACKNOWLEDGE) {
+            enter(hal, &mut self.state, State::Failed);
+            return Err(e);
+        }
         enter(hal, &mut self.state, State::Reset);
         Ok(())
     }
@@ -370,8 +389,13 @@ impl<X: Transport> Controller<X> {
     pub fn negotiate<H: Diag + ?Sized>(&mut self, hal: &H, wanted: Features) -> Result<Features> {
         self.expect(State::Reset)?;
         // We have a driver!
-        self.add_status(DeviceStatus::DRIVER);
+        self.add_status(DeviceStatus::DRIVER)?;
         self.device_features = self.xport.device_features();
+        // No device offers every low feature bit (several are reserved);
+        // all ones is a register block that has gone away.
+        if self.device_features.low32() == u32::MAX && self.xport.is_gone() {
+            return Err(Error::Gone);
+        }
         let mut f = features::negotiate(self.device_features, wanted, self.cfg.transport_features);
         let kind = self.xport.kind();
         if kind.requires_version_1() && !f.contains(Features::VERSION_1) {
@@ -414,8 +438,11 @@ impl<X: Transport> Controller<X> {
             return Err(e.into());
         }
         if self.features.contains(Features::VERSION_1) {
-            self.add_status(DeviceStatus::FEATURES_OK);
+            self.add_status(DeviceStatus::FEATURES_OK)?;
             let status = self.xport.status();
+            if status.0 == u8::MAX {
+                return Err(Error::Gone);
+            }
             if !status.is_set(DeviceStatus::FEATURES_OK) {
                 self.fail(hal);
                 return Err(Fault::FeaturesRejected { status }.into());
@@ -443,13 +470,19 @@ impl<X: Transport> Controller<X> {
 
     /// `virtio_add_status(FAILED)`: give up on the device.
     pub fn fail<H: Diag + ?Sized>(&mut self, hal: &H) {
-        self.add_status(DeviceStatus::FAILED);
+        // A device that is gone cannot be told.
+        let _ = self.add_status(DeviceStatus::FAILED);
         enter(hal, &mut self.state, State::Failed);
     }
 
-    /// The device's size for queue `index` (0: absent).
-    pub fn queue_max_size(&self, index: u16) -> u16 {
-        self.xport.queue_max_size(index)
+    /// The device's size for queue `index` (0: absent). `Gone` when it
+    /// reads all ones (never a valid size: sizes are at most 32768) and
+    /// the device has left the bus.
+    pub fn queue_max_size(&self, index: u16) -> Result<u16> {
+        match self.xport.queue_max_size(index) {
+            u16::MAX if self.xport.is_gone() => Err(Error::Gone),
+            n => Ok(n),
+        }
     }
 
     /// `setup_vq()`/`vp_active_vq()`: program queue `index` with `size`
@@ -457,8 +490,22 @@ impl<X: Transport> Controller<X> {
     /// and not be enabled; `size` must be a power of two no larger than the
     /// device's (legacy: equal to it). Allowed after `features_ok` and,
     /// for a queue that went through [`reset_queue`](Self::reset_queue),
-    /// while live.
-    pub fn setup_queue(&mut self, index: u16, size: u16, addrs: &QueueAddrs) -> Result<()> {
+    /// while live. A refusal that comes from what the registers read
+    /// (`max`, `enabled`, a legacy read-back) is `Gone` when the device
+    /// has left the bus.
+    ///
+    /// Issues [`Fence::DmaWrite`] before its first register access: the
+    /// queue's zeroed (or reset) ring memory is published by this call
+    /// (on legacy and virtio-mmio 1 the `QueuePFN` write enables the
+    /// queue). Linux gets the barrier from `iowrite*()`.
+    // linux: vp_active_vq(), vp_modern_set_queue_address()
+    pub fn setup_queue<B: Barrier + ?Sized>(
+        &mut self,
+        b: &B,
+        index: u16,
+        size: u16,
+        addrs: &QueueAddrs,
+    ) -> Result<()> {
         if self.state != State::FeaturesOk && self.state != State::Live {
             return Err(Invalid::Lifecycle { state: self.state }.into());
         }
@@ -467,14 +514,16 @@ impl<X: Transport> Controller<X> {
         {
             return Err(Invalid::QueueIndex(index).into());
         }
+        b.fence(Fence::DmaWrite);
         let max = self.xport.queue_max_size(index);
-        if max == 0 || self.xport.queue_enabled(index) {
-            return Err(Invalid::QueueUnavailable { index }.into());
-        }
-        if !valid_queue_size(size) || size > max {
-            return Err(Invalid::QueueSize(size).into());
-        }
-        self.xport.activate_queue(index, size, addrs)
+        let r = if max == 0 || self.xport.queue_enabled(index) {
+            Err(Invalid::QueueUnavailable { index }.into())
+        } else if !valid_queue_size(size) || size > max {
+            Err(Invalid::QueueSize(size).into())
+        } else {
+            self.xport.activate_queue(index, size, addrs)
+        };
+        r.map_err(|e| self.gone_or(e))
     }
 
     /// `vp_modern_queue_vector()`: route queue `index`'s interrupt to
@@ -504,6 +553,7 @@ impl<X: Transport> Controller<X> {
     pub fn notifier(&self, index: u16) -> Result<NotifyReg<X::Mmio>> {
         self.xport
             .notifier(index, self.features.contains(Features::NOTIFICATION_DATA))
+            .map_err(|e| self.gone_or(e))
     }
 
     /// `vp_modern_set_queue_enable(.., true)`: "Select and activate all
@@ -521,7 +571,7 @@ impl<X: Transport> Controller<X> {
     /// `virtio_device_ready()`: `DRIVER_OK`. The data path may run.
     pub fn driver_ok<H: Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.expect(State::FeaturesOk)?;
-        self.add_status(DeviceStatus::DRIVER_OK);
+        self.add_status(DeviceStatus::DRIVER_OK)?;
         enter(hal, &mut self.state, State::Live);
         Ok(())
     }
@@ -564,18 +614,32 @@ impl<X: Transport> Controller<X> {
     /// changes (`virtio_cread()` / `virtio_cread_bytes()`: read the
     /// generation before and after, retry while it moved, at most
     /// [`Config::generation_retries`] times).
+    ///
+    /// Unlike Linux, a device that left the bus while `f` read is `Gone`
+    /// rather than all-ones field values: a generation that reads all ones
+    /// is confirmed with [`Transport::is_gone`]; a transport without a
+    /// generation (legacy, virtio-mmio 1) reads `device_status` after `f`.
     pub fn read_config<R>(&self, mut f: impl FnMut(&X) -> R) -> Result<R> {
         if !self.xport.kind().has_config_generation() {
-            return Ok(f(&self.xport));
+            let r = f(&self.xport);
+            return if self.xport.status().0 == u8::MAX {
+                Err(Error::Gone)
+            } else {
+                Ok(r)
+            };
         }
         for _ in 0..self.cfg.generation_retries.max(1) {
             let g = self.xport.config_generation();
             let r = f(&self.xport);
-            if self.xport.config_generation() == g {
+            let after = self.xport.config_generation();
+            if after == u8::MAX && self.xport.is_gone() {
+                return Err(Error::Gone);
+            }
+            if after == g {
                 return Ok(r);
             }
         }
-        Err(Fault::ConfigUnstable.into())
+        Err(self.gone_or(Fault::ConfigUnstable.into()))
     }
 
     /// `vp_modern_disable_vq_and_reset()`: with `VIRTIO_F_RING_RESET`,

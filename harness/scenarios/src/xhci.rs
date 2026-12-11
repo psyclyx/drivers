@@ -156,9 +156,9 @@ pub fn enumerate_device(ctx: &mut Ctx) -> Result {
     let mut intr = Interrupter::new(ctrl.interrupter_window(regs, 0), event_ring, erst, quirks)
         .map_err(err)?;
 
-    ctrl.program(&dcbaa, &cmd_ring);
-    intr.program(!ctrl.ac64());
     let hal = &ctx.hal;
+    ctrl.program(hal, &dcbaa, &cmd_ring);
+    intr.program(hal, !ctrl.ac64());
     block_on(ctrl.run(hal, &intr, IMOD_NS), || {}).map_err(err)?;
     println!(
         "  running: USBCMD {:#x} USBSTS {:#x}",

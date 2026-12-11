@@ -8,6 +8,8 @@
 
 use hw::Mmio;
 
+use crate::error::{Error, Result};
+
 use crate::regs::{GICD_INT_ACTLOW_LVLTRIG, GICD_INT_EN_CLR_X32, bank as b};
 use crate::wire::intid::{Bank, Trigger, bit_reg, byte_reg, cfg_reg};
 use crate::wire::prio::repeat_byte;
@@ -39,21 +41,26 @@ pub(crate) fn priority<M: Mmio>(m: &M, bank: Bank, index: u32) -> u8 {
     m.read8(byte_reg(bank.offset(b::IPRIORITYR), index))
 }
 
-/// `gic_configure_irq`: read-modify-write the edge bit; `Ok` if the value
-/// was already right or the write stuck, `Err` if the read-back differs
-/// (a secure or fixed-configuration interrupt).
-pub(crate) fn configure<M: Mmio>(m: &M, bank: Bank, index: u32, t: Trigger) -> Result<(), ()> {
+/// `gic_configure_irq`: read-modify-write the edge bit; `Ok(true)` if the
+/// value was already right or the write stuck, `Ok(false)` if the
+/// read-back differs (a secure or fixed-configuration interrupt).
+///
+/// A read-back of all ones where something else was written is
+/// `Error::Gone`, not a refusal: Linux reports it as a misconfigured
+/// interrupt (`-EINVAL`), but a frame that left reads all ones whatever
+/// was written.
+pub(crate) fn configure<M: Mmio>(m: &M, bank: Bank, index: u32, t: Trigger) -> Result<bool> {
     let (off, mask) = cfg_reg(bank.offset(b::ICFGR), index);
     let old = m.read32(off);
     let val = t.apply(old, mask);
     if val == old {
-        return Ok(());
+        return Ok(true);
     }
     m.write32(off, val);
-    if m.read32(off) == val {
-        Ok(())
-    } else {
-        Err(())
+    match m.read32(off) {
+        back if back == val => Ok(true),
+        u32::MAX => Err(Error::Gone),
+        _ => Ok(false),
     }
 }
 
@@ -105,15 +112,15 @@ mod tests {
         set_priority(&m, Bank::Normal, 33, 0xa0);
         assert_eq!(m.word(0x420), 0xa000);
         assert_eq!(priority(&m, Bank::Normal, 33), 0xa0);
-        assert_eq!(configure(&m, Bank::Normal, 33, Trigger::Edge), Ok(()));
+        assert_eq!(configure(&m, Bank::Normal, 33, Trigger::Edge), Ok(true));
         assert_eq!(m.word(0xc08), 1 << 3);
         assert_eq!(trigger(&m, Bank::Normal, 33), Trigger::Edge);
         assert_eq!(
             configure(&m, Bank::Normal, 33, Trigger::Edge),
-            Ok(()),
+            Ok(true),
             "unchanged"
         );
-        assert_eq!(configure(&m, Bank::Normal, 33, Trigger::Level), Ok(()));
+        assert_eq!(configure(&m, Bank::Normal, 33, Trigger::Level), Ok(true));
         assert_eq!(m.word(0xc08), 0);
         dist_config(&m, 64, 0xa0);
         assert_eq!(m.word(0xc08), 0);

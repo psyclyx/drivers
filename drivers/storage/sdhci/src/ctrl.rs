@@ -1377,6 +1377,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             return Ok(());
         }
         let c2: HostControl2 = self.regs.read(regs::HOST_CONTROL2);
+        if c2.is_all_ones() {
+            return self.gone_on(hal, Err(Error::Gone));
+        }
         match v {
             SignalVoltage::V330 => {
                 if !self.info.signaling_330 {
@@ -1390,7 +1393,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                     self.ios.signal_voltage = v;
                     return Ok(());
                 }
-                Err(Error::Device(Fault::VoltageSwitchFailed))
+                self.switch_failed(hal, c2)
             }
             SignalVoltage::V180 => {
                 if !self.info.signaling_180 {
@@ -1403,7 +1406,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                     self.ios.signal_voltage = v;
                     return Ok(());
                 }
-                Err(Error::Device(Fault::VoltageSwitchFailed))
+                self.switch_failed(hal, c2)
             }
             SignalVoltage::V120 => {
                 if !self.info.signaling_120 {
@@ -1412,6 +1415,16 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 self.ios.signal_voltage = v;
                 Ok(())
             }
+        }
+    }
+
+    /// A voltage switch whose `HOST_CONTROL2` read-back is wrong failed,
+    /// unless the read-back is all ones: then the controller is gone.
+    fn switch_failed<H: Diag>(&mut self, hal: &H, c2: HostControl2) -> Result<()> {
+        if c2.is_all_ones() {
+            self.gone_on(hal, Err(Error::Gone))
+        } else {
+            Err(Error::Device(Fault::VoltageSwitchFailed))
         }
     }
 

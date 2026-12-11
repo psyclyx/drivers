@@ -44,7 +44,7 @@ fn bring_up_again(w: &mut BlkWorld) {
     w.ctrl.features_ok(&w.sim).unwrap();
     w.vq.reset();
     assert_eq!(w.vq.fault(), None);
-    setup(&mut w.ctrl, &w.vq).unwrap();
+    setup(&w.sim, &mut w.ctrl, &w.vq).unwrap();
     go_live(&w.sim, &mut w.ctrl, &[0]);
 }
 
@@ -81,7 +81,7 @@ fn dropped_kick_is_recovered_by_the_next_kick() {
     let (sim, mut ctrl) = world_with(cfg, c);
     bring_up(&sim, &mut ctrl, virtio_model::Backend::Blk);
     let mut vq = split_queue(&sim, &ctrl, 0, 16);
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     go_live(&sim, &mut ctrl, &[0]);
     sim.with_device(|m, _| m.inject(Fault::DropKick));
     let mut hdrs = sim.alloc(64, 64);
@@ -119,7 +119,7 @@ fn dropped_kick_is_recovered_by_the_next_kick() {
         .unwrap();
     ctrl.features_ok(&sim).unwrap();
     vq.reset();
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     go_live(&sim, &mut ctrl, &[0]);
     let r = sim.run(virtio::blk::exec(
         &sim,

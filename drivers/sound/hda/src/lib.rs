@@ -122,7 +122,7 @@
 //!
 //! interrupt handler (irq = ctrl.irq_handle() at probe):
 //!   let i = irq.take_irq()                                  // no hal: reads and acks only
-//!   ctrl.on_irq(hal, i); if let Some(st) = s.on_irq(i) { s.position_ok(ctrl.wallclk(), ctrl.posbuf(), ..) .. }
+//!   ctrl.on_irq(hal, i) /* RirbWork::After(d) on CTX: ctrl.read_rirb(hal) after d */; if let Some(st) = s.on_irq(i) { s.position_ok(ctrl.wallclk(), ctrl.posbuf(), ..) .. }
 //!   while let Some(u) = ctrl.take_unsol() { jack detect: init::read_pin_sense(..) ; automute_decision ; apply_automute }
 //!
 //! stop: ctrl.stop_streams(hal, &mut [&mut s]).await?; init::cleanup_stream(..); ctrl.shutdown(hal).await?
@@ -153,8 +153,8 @@ mod proofs;
 pub use cmd::CommandIo;
 pub use codec::{AutoPinConfig, Codec, NidPath, Paths};
 pub use ctrl::{
-    CmdMode, Config, Controller, Escalation, Irq, IrqHandle, Recovery, Retries, SingleCmd, Submit,
-    Timeouts, VerbRecovery,
+    CmdMode, Config, Controller, Escalation, Irq, IrqHandle, Recovery, Retries, RirbWork,
+    SingleCmd, Submit, Timeouts, VerbRecovery,
 };
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use hw::{PciId, Segment};

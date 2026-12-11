@@ -505,17 +505,20 @@ impl<M: Mmio> Controller<M> {
         let flags = self.cfg.flags;
 
         if !flags.contains(PortFlags::BUGGY_UART) {
-            // Existence test: IER must hold 0 and then 0x0f.
+            // Existence test: IER must hold 0 and then 0x0f. A read of all
+            // ones after either write is an empty bus, not a broken chip
+            // (no IER keeps bits 4..8 set after a write cleared them).
             let scratch = self.regs.read(UART_IER);
             self.regs.write(UART_IER, 0);
-            let scratch2 = self.regs.read(UART_IER) & Ier::ALL_INTR;
+            let raw2 = self.regs.read(UART_IER);
             self.regs.write(UART_IER, Ier::ALL_INTR);
-            let scratch3 = self.regs.read(UART_IER) & Ier::ALL_INTR;
+            let raw3 = self.regs.read(UART_IER);
             self.regs.write(UART_IER, scratch);
+            if raw2 == 0xff || raw3 == 0xff {
+                return Err(Error::Gone);
+            }
+            let (scratch2, scratch3) = (raw2 & Ier::ALL_INTR, raw3 & Ier::ALL_INTR);
             if scratch2 != 0 || scratch3 != Ier::ALL_INTR {
-                if scratch == 0xff && scratch3 == Ier::ALL_INTR && scratch2 == Ier::ALL_INTR {
-                    return Err(Error::Gone);
-                }
                 log!(hal, Debug, "no port here (IER test failed)");
                 return Err(Unsupported::NoPort.into());
             }
@@ -526,8 +529,13 @@ impl<M: Mmio> Controller<M> {
 
         if !flags.contains(PortFlags::SKIP_TEST) {
             self.out_mcr(Mcr::LOOP.mask() | Mcr::OUT2.mask() | Mcr::RTS.mask());
-            let status1 = self.regs.read(UART_MSR) & Msr::STATUS_BITS;
+            let raw = self.regs.read(UART_MSR);
             self.out_mcr(save_mcr);
+            // In loopback RI follows OUT1, which is clear: all ones is no MSR.
+            if raw == 0xff {
+                return Err(Error::Gone);
+            }
+            let status1 = raw & Msr::STATUS_BITS;
             if status1 != Msr::DCD.mask() | Msr::CTS.mask() {
                 log!(
                     hal,
@@ -544,14 +552,29 @@ impl<M: Mmio> Controller<M> {
         self.regs.write(UART_LCR, 0);
         self.regs.write(UART_FCR, Fcr::ENABLE_FIFO.mask());
 
+        // All ones is no IIR: "no interrupt pending" (bit 0) with interrupt
+        // id 7, which no chip reports. Linux decodes it as a 16550A here; an
+        // empty bus then fails the LSR safety check in startup.
+        let iir = self.regs.read(UART_IIR);
+        if iir == 0xff {
+            self.regs.write(UART_LCR, save_lcr);
+            return Err(Error::Gone);
+        }
         let mut found = Found::NONE;
-        let t = match FifoCode::decode(Iir(self.regs.read(UART_IIR))) {
+        let t = match FifoCode::decode(Iir(iir)) {
             FifoCode::None => self.autoconfig_8250(),
             FifoCode::Broken => PortType::Port16550,
             FifoCode::Working => self.autoconfig_16550a(hal, &mut found).await,
             FifoCode::Unknown => PortType::Unknown,
         };
         self.regs.write(UART_LCR, save_lcr);
+        // Every test above decides on values read back; a chip that left
+        // during them reads all ones here too. `serial8250_do_startup()`'s
+        // "LSR safety check" (an `LSR` of 0xff is no UART), made here so a
+        // type decoded from all ones is never reported.
+        if self.regs.read(UART_LSR) == 0xff {
+            return Err(Error::Gone);
+        }
 
         // The table row wins over the caps the variant tests saw ("detected
         // caps %08x should be %08x"); the bugs they saw are kept.

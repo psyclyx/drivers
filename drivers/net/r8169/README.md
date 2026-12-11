@@ -108,9 +108,11 @@ another, Rx `DescOwn` after one, and every descriptor read after seeing
 | `TxQueue`, `RxQueue` | T2 | Scenario tests on all three model chips: single and scattered frames, offload bits as the device sees them (v1 and v2), ring wrap 3x in both directions with indices agreeing with the device's, ring full, Rx exhaustion (`RxOverflow`) and recovery, CRC errors with and without `RXALL`, checksum verdicts, VLAN stripping, a lost `TxPoll` recovered by the re-poll; a proptest of arbitrary frame splits |
 | `Controller` | T2 | Scenario tests: attach writes nothing; reset order (`RxConfig` before `CmdReset`), 8168g/8125 hw init; MAC address from ERI / `MAC0_BKP` / `MAC0` and `Cfg9346` locking (the model counts locked writes: zero); `rtl_hw_start` register values, ring address order, PCI fixups; link down/up through `LinkChg`; multicast hash checked by an independent model hash on both MAR byte orders; coalescing; features; tally counters; down/up cycles; PHY firmware applied |
 | Fault handling | T2 | `CmdReset` never clears (bounded at Linux's 10 ms), FIFO never empty and link list never ready at reset, ERI/GPHY OCP/`PHYAR`/EPHY/CSI never answer, PHY reset stuck, counters stuck, FIFO never empty during `down` (`Event::Ignored`, reset anyway, as Linux), vanished device everywhere, 8169 `SYSErr` -> recover; `Failed` state until reset |
+| Ordering and cache maintenance | T2 | `tests/audit.rs`: `probe::audit::fences` and `probe::audit::sync` are clean against the `R8169` map over bring-up, open, link, a transmitted frame reclaimed and a received frame read back and re-posted, on all three model chips. Findings fixed in this pass: `RxQueue::fill`/`reset_descriptors` ended without a `Fence::DmaWrite` after the last `DescOwn` store, so the next register write (`GPHY_OCP` in `init_phy`, `Cfg9346` in `hw_start`) could overtake it (Linux orders it with `rtl_hw_start()`'s `writel()`s); `RxQueue::addr_at` read the shared descriptor without `sync_for_cpu` |
+| Surprise removal | T2 | `tests/audit.rs`: the register block vanishes (`probe::Faulty` + `GoneAfter`) after every access count `k` of attach, reset, MAC address, rings, `up` and a link check, on all three chips; every run is `Kind::Gone`, none panics or hangs. Finding fixed: the address read a byte (or ERI word) at a time returned a valid-looking mix of real and all-ones bytes (`00:e0:4c:68:ff:ff`) as `Ok(Some(..))`; `read_mac_addr` now confirms `TxConfig != ~0` after the read (regression `mac_address_from_a_device_leaving_mid_read_is_gone`) |
 | Whole stack | T2+ | `r8169_wasm_demo` under `wasmtime` for all three chips |
 
-Counts: 40 unit tests (8 proptests), 29 scenario tests (1 proptest) and 2
+Counts: 40 unit tests (8 proptests), 33 scenario tests (1 proptest; 4 of them the probe audits and removal sweeps) and 2
 model tests; 18 Kani harnesses (`scripts/kani.sh -p pure-r8169`). No QEMU
 (no device to emulate against).
 
@@ -146,6 +148,12 @@ skips it.
 
 ## Known gaps
 
+* `RxQueue::reset_descriptors` re-posts the address each descriptor holds.
+  That is right for the default layout (the device preserves `addr`) but
+  not for the RSS layout, whose write-back overwrites it with
+  `rss_info`/`rss_result`; Linux keeps a shadow (`rx_buf_dma_addr[]`,
+  `rtl8169_rx_desc_reset()`). Nothing selects the RSS layout yet; the
+  caller-owned address list belongs with RTL8127 RSS support.
 * **Model-tested only.** QEMU has no r8169; nothing here has run against
   silicon. The model is written from Linux's register usage (Realtek
   publishes no datasheet), so behaviour Linux does not reveal (exact

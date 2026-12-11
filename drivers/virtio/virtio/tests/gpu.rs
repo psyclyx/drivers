@@ -35,8 +35,8 @@ impl GpuWorld {
         bring_up(&sim, &mut ctrl, Backend::Gpu);
         let cq = split_queue(&sim, &ctrl, gpu::CTRL_QUEUE, 64);
         let cursor = split_queue(&sim, &ctrl, gpu::CURSOR_QUEUE, 16);
-        setup(&mut ctrl, &cq).expect("setup ctrl");
-        setup(&mut ctrl, &cursor).expect("setup cursor");
+        setup(&sim, &mut ctrl, &cq).expect("setup ctrl");
+        setup(&sim, &mut ctrl, &cursor).expect("setup cursor");
         let dev = GpuDevice::identify(&ctrl).expect("gpu probe");
         go_live(&sim, &mut ctrl, &[gpu::CTRL_QUEUE, gpu::CURSOR_QUEUE]);
         let cmds = sim.alloc(CmdBuf::LEN, 64);
@@ -87,6 +87,9 @@ impl GpuWorld {
         let mut b = self.sim.alloc(pixels.len() - half, 4096);
         a.write_bytes(0, &pixels[..half]);
         b.write_bytes(0, &pixels[half..]);
+        // As DRM would map the backing pages.
+        a.sync_for_device(0, half);
+        b.sync_for_device(0, pixels.len() - half);
         let segs = [
             Segment::new(a.bus_addr(), half as u32),
             Segment::new(b.bus_addr(), (pixels.len() - half) as u32),
@@ -98,6 +101,7 @@ impl GpuWorld {
         );
         let mut eb = self.sim.alloc(ents.len(), 16);
         eb.write_bytes(0, &ents);
+        eb.sync_for_device(0, ents.len());
         let data = [Segment::new(eb.bus_addr(), ents.len() as u32)];
         self.exec(&Transfer::with_data(
             Command::ResourceAttachBacking {
@@ -407,4 +411,56 @@ proptest! {
             }
         }
     }
+}
+
+/// `probe`'s auditors over the gpu's bring-up, display info and EDID (read
+/// back through `CmdBuf`), a resource with backing through transfer and
+/// flush, fenced commands, and the cursor queue.
+#[test]
+fn gpu_bring_up_and_2d_pipeline_pass_the_fence_and_sync_audits() {
+    let mut w = GpuWorld::new(ModelConfig::gpu());
+    w.cmd(Command::GetDisplayInfo).unwrap();
+    let info = CmdBuf { offset: 0 }.display_info(&w.cmds);
+    assert_eq!(info.enabled().count(), 1);
+    w.cmd(Command::GetEdid { scanout: 0 }).unwrap();
+    let mut edid = [0u8; gw::EDID_MAX];
+    assert_eq!(CmdBuf { offset: 0 }.edid(&w.cmds, &mut edid), 128);
+    let (wd, ht) = (32, 16);
+    let _keep = w.resource_with_backing(1, wd, ht, &pixels(wd, ht, 7));
+    let full = Rect::new(0, 0, wd, ht);
+    w.cmd(Command::SetScanout {
+        r: full,
+        scanout_id: 0,
+        resource_id: 1,
+    })
+    .unwrap();
+    let xfer = Transfer::new(Command::TransferToHost2d {
+        r: full,
+        offset: 0,
+        resource_id: 1,
+    })
+    .fenced(&mut w.fences);
+    let resp = w.exec(&xfer).unwrap();
+    w.fences.process(&resp);
+    w.cmd(Command::ResourceFlush {
+        r: full,
+        resource_id: 1,
+    })
+    .unwrap();
+    let mut buf = w.sim.alloc(gw::UPDATE_CURSOR_LEN, 64);
+    let up = cursor::update(
+        CursorPos {
+            scanout_id: 0,
+            x: 10,
+            y: 20,
+        },
+        1,
+        2,
+        3,
+    );
+    cursor::submit(&mut w.cursor, &w.sim, &mut buf, 0, &up, 100).unwrap();
+    w.cursor.kick(&w.sim);
+    w.sim.tick();
+    assert!(w.cursor.poll_used(&w.sim).is_some());
+    assert_audits_clean(&w.sim, modern_map(&w.sim));
 }

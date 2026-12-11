@@ -43,6 +43,9 @@ pub struct WaitStats {
     pub timeouts: u64,
     /// Of those, how many found the device gone.
     pub gone: u64,
+    /// Of those, how many ended on an awaited probe's own error
+    /// (`hw::wait::until_async`).
+    pub failed: u64,
     /// Total time waited.
     pub total: Duration,
     /// Longest single wait.
@@ -203,6 +206,7 @@ impl<const W: usize> Counters<W> {
             count: 0,
             timeouts: 0,
             gone: 0,
+            failed: 0,
             total: Duration::ZERO,
             max: Duration::ZERO,
             limit: Duration::ZERO,
@@ -211,6 +215,7 @@ impl<const W: usize> Counters<W> {
         match outcome {
             Outcome::TimedOut { .. } => w.timeouts += 1,
             Outcome::Gone => w.gone += 1,
+            Outcome::Failed => w.failed += 1,
             Outcome::Ready => {}
         }
         w.total = w.total.saturating_add(elapsed);
@@ -255,7 +260,7 @@ impl<const W: usize> fmt::Display for Counters<W> {
         for w in self.waits() {
             writeln!(
                 f,
-                "wait {}:{} x{} total {:?} max {:?} ({}% of {:?}), {} timed out, {} gone",
+                "wait {}:{} x{} total {:?} max {:?} ({}% of {:?}), {} timed out, {} gone, {} failed",
                 w.device,
                 w.what,
                 w.count,
@@ -264,7 +269,8 @@ impl<const W: usize> fmt::Display for Counters<W> {
                 w.headroom_used_pct(),
                 w.limit,
                 w.timeouts,
-                w.gone
+                w.gone,
+                w.failed
             )?;
         }
         if self.waits_untracked > 0 {
@@ -292,7 +298,8 @@ mod tests {
             outcome: match out {
                 0 => Outcome::Ready,
                 1 => Outcome::TimedOut { last: None },
-                _ => Outcome::Gone,
+                2 => Outcome::Gone,
+                _ => Outcome::Failed,
             },
         }
     }
@@ -301,7 +308,7 @@ mod tests {
         /// Per-label stats match a direct fold; a full table counts the
         /// rest as untracked.
         #[test]
-        fn waits_match_a_fold(ws in proptest::collection::vec((0usize..3, 0u64..20, 0u8..3), 0..30)) {
+        fn waits_match_a_fold(ws in proptest::collection::vec((0usize..3, 0u64..20, 0u8..4), 0..30)) {
             let t: Vec<Record> = ws.iter().map(|&(l, ms, o)| waited(l, ms, o)).collect();
             let c: Counters<3> = Counters::of(&t);
             for (l, name) in LABELS.iter().enumerate() {
@@ -312,7 +319,8 @@ mod tests {
                     prop_assert_eq!(s.total, Duration::from_millis(mine.iter().map(|w| w.1).sum()));
                     prop_assert_eq!(s.max, Duration::from_millis(mine.iter().map(|w| w.1).max().unwrap()));
                     prop_assert_eq!(s.timeouts, mine.iter().filter(|w| w.2 == 1).count() as u64);
-                    prop_assert_eq!(s.gone, mine.iter().filter(|w| w.2 >= 2).count() as u64);
+                    prop_assert_eq!(s.gone, mine.iter().filter(|w| w.2 == 2).count() as u64);
+                    prop_assert_eq!(s.failed, mine.iter().filter(|w| w.2 == 3).count() as u64);
                 }
             }
             let small: Counters<1> = Counters::of(&t);

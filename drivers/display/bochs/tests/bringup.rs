@@ -347,9 +347,10 @@ fn legacy_io_ports_drive_the_same_device() {
     assert_eq!((info.id, info.qext_size), (0xb0c5, 0));
     sim.clear_trace();
     ctrl.set_mode(1024, 768).unwrap();
-    // Every DISPI write is an index write to 0x1ce then the value to 0x1cf.
+    // Every DISPI write is an index write to 0x1ce then the value to 0x1cf;
+    // the read-back of ENABLE selects the index once more.
     let t = sim.trace();
-    assert_eq!(count_writes(&t, 0x1ce), 10);
+    assert_eq!(count_writes(&t, 0x1ce), 11);
     assert_eq!(count_writes(&t, 0x1cf), 10);
     assert_eq!(writes(&t, 0x1cf).last(), Some(&(sim::Width::W16, 0x41)));
     ctrl.set_format(DRM_FORMAT_XRGB8888).unwrap();

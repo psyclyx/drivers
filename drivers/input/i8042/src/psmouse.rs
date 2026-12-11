@@ -16,7 +16,7 @@
 use hw::{Diag, Sleep, ignore, lifecycle, log};
 
 use crate::ctrl::Config;
-use crate::error::{Fault, Result, Step};
+use crate::error::{Fault, Result, Step, ignore_unless_gone};
 use crate::ps2::{self, Disposition, Ps2Dev, Ps2Port, Ps2Protocol, RxByte, RxFlags};
 use crate::wire::Cmd;
 use crate::wire::cmd::ret;
@@ -355,17 +355,19 @@ impl Mouse {
         cfg: &Config,
         set_properties: bool,
     ) -> Result<()> {
+        // linux: intellimouse_detect() ignores the three SETRATEs' and the
+        // GETID's results; only the id decides.
         for rate in [200u8, 100, 80] {
             let r = self
                 .command(hal, port, cfg, Cmd::PSMOUSE_SETRATE, &mut [rate])
                 .await;
-            ignore(hal, Step::MouseDetect, r);
+            ignore_unless_gone(hal, Step::MouseDetect, r)?;
         }
         let mut param = [0u8; 2];
         let r = self
             .command(hal, port, cfg, Cmd::PSMOUSE_GETID, &mut param)
             .await;
-        ignore(hal, Step::MouseDetect, r);
+        ignore_unless_gone(hal, Step::MouseDetect, r)?;
         if param[0] != 3 {
             return Err(Fault::NoDevice { got: param }.into());
         }
@@ -385,27 +387,31 @@ impl Mouse {
         cfg: &Config,
         set_properties: bool,
     ) -> Result<()> {
+        // linux: im_explorer_detect() ignores intellimouse_detect()'s result,
+        // the three SETRATEs' and the GETID's; only the id decides.
         let r = self.intellimouse_detect(hal, port, cfg, false).await;
-        ignore(hal, Step::MouseDetect, r);
+        ignore_unless_gone(hal, Step::MouseDetect, r)?;
         for rate in [200u8, 200, 80] {
             let r = self
                 .command(hal, port, cfg, Cmd::PSMOUSE_SETRATE, &mut [rate])
                 .await;
-            ignore(hal, Step::MouseDetect, r);
+            ignore_unless_gone(hal, Step::MouseDetect, r)?;
         }
         let mut param = [0u8; 2];
         let r = self
             .command(hal, port, cfg, Cmd::PSMOUSE_GETID, &mut param)
             .await;
-        ignore(hal, Step::MouseDetect, r);
+        ignore_unless_gone(hal, Step::MouseDetect, r)?;
         if param[0] != 4 {
             return Err(Fault::NoDevice { got: param }.into());
         }
+        // linux: im_explorer_detect()'s "Magic to enable horizontal
+        // scrolling" SETRATEs, results ignored.
         for rate in [200u8, 80, 40] {
             let r = self
                 .command(hal, port, cfg, Cmd::PSMOUSE_SETRATE, &mut [rate])
                 .await;
-            ignore(hal, Step::MouseDetect, r);
+            ignore_unless_gone(hal, Step::MouseDetect, r)?;
         }
         if set_properties {
             self.dec.protocol = MouseProtocol::Explorer;
@@ -494,6 +500,10 @@ impl Mouse {
         cfg: &Config,
     ) {
         let (rate, res) = (self.rate, self.resolution);
+        // linux: psmouse_initialize() returns void; psmouse_set_rate(),
+        // psmouse_set_resolution() and psmouse_set_scale() ignore
+        // ps2_command()'s result. A vanished controller surfaces at the
+        // next checked step (activate).
         let r = self.set_rate(hal, port, cfg, rate).await;
         ignore(hal, Step::MouseInitialize, r);
         let r = self.set_resolution(hal, port, cfg, res).await;

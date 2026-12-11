@@ -47,6 +47,7 @@ pub fn clockevent_and_calibration(ctx: &mut Ctx) -> Result {
     // the TSC while OUT2 is low.
     let nmi_sc = NmiSc(io.inb(NMI_SC_PORT));
     io.outb(NMI_SC_PORT, gate_high_speaker_off(nmi_sc).raw());
+    let before = clock::ticks();
     let latch = pit
         .channel2_oneshot_ms(CAL_MS)
         .ok_or_else(|| Failure::new(false, format_args!("no latch for {CAL_MS} ms")))?;
@@ -56,6 +57,7 @@ pub fn clockevent_and_calibration(ctx: &mut Ctx) -> Result {
         s.sample(clock::ticks());
         ensure!(clock::now_ns() < deadline, "OUT2 never went high");
     }
+    let after = clock::ticks();
     io.outb(NMI_SC_PORT, gate_low(NmiSc(io.inb(NMI_SC_PORT))).raw());
     let elapsed_khz = s.t2.wrapping_sub(s.t1) / u64::from(CAL_MS);
     let ref_khz = clock::frequency_hz() / 1000;
@@ -65,10 +67,16 @@ pub fn clockevent_and_calibration(ctx: &mut Ctx) -> Result {
         s.reads, s.tsc_min, s.tsc_max
     );
     // TCG's port reads are slow and jittery, so Linux's SMI heuristics may
-    // reject the run; the elapsed window itself must still agree.
+    // reject the run; the elapsed window itself must still agree. The
+    // window lies between the samples taken while OUT2 was low and the TSC
+    // reads either side of the whole run: a vCPU descheduled by a busy host
+    // widens that bracket rather than failing the check.
+    let window = u64::from(CAL_MS) * ref_khz;
+    let inner = s.t2.wrapping_sub(s.t1);
+    let outer = after.wrapping_sub(before);
     ensure!(
-        elapsed_khz.abs_diff(ref_khz) * 4 < ref_khz,
-        "PIT-measured TSC {elapsed_khz} kHz vs HPET {ref_khz} kHz"
+        inner <= window + window / 4 && outer + outer / 4 >= window,
+        "PIT window {CAL_MS} ms = {window} HPET-calibrated ticks, TSC saw {inner}..={outer}"
     );
 
     // pit_set_periodic(HZ = 1000).

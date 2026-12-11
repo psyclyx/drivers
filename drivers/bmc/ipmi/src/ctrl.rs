@@ -310,6 +310,15 @@ impl<M: Mmio, S: SystemInterface> Interface<M, S> {
         self.sm.step(&self.regs, now)
     }
 
+    /// Does the status read like an interface (`kcs_detect`/`bt_detect`:
+    /// not all ones)? A caller driving [`step`](Self::step) itself checks
+    /// this when a step asks for a delay, as [`exec`](Self::exec) does, so
+    /// a departed interface is not retried out to the transaction bound.
+    #[inline]
+    pub fn present(&self) -> bool {
+        self.sm.detect(&self.regs)
+    }
+
     /// `init_data`: abandon whatever is in flight and go idle.
     pub fn reset(&mut self) {
         self.sm.reset();
@@ -319,11 +328,7 @@ impl<M: Mmio, S: SystemInterface> Interface<M, S> {
     /// A failed transaction on an interface whose status reads all ones is
     /// the interface having left the bus, not a protocol fault.
     fn gone_or(&self, e: Error) -> Error {
-        if self.sm.detect(&self.regs) {
-            e
-        } else {
-            Error::Gone
-        }
+        if self.present() { e } else { Error::Gone }
     }
 
     fn drain_warnings<H: Diag + ?Sized>(&mut self, hal: &H) {
@@ -360,6 +365,9 @@ impl<M: Mmio, S: SystemInterface> Interface<M, S> {
                 Err(StartError::Busy) if hal.now() < deadline => {
                     self.step(hal.now());
                     self.drain_warnings(hal);
+                    if !self.present() {
+                        return Err(Error::Gone);
+                    }
                     hal.sleep(t.tick).await;
                 }
                 Err(e) => return Err(e.into()),
@@ -371,6 +379,13 @@ impl<M: Mmio, S: SystemInterface> Interface<M, S> {
             let r = self.step(hal.now());
             self.drain_warnings(hal);
             match r {
+                // A response read from a departed interface is all ones
+                // (`cc` 0xff, "unspecified error"); one status read tells it
+                // from a BMC that answered so.
+                SmResult::TransactionComplete if !self.present() => {
+                    self.sm.reset();
+                    return Err(Error::Gone);
+                }
                 SmResult::TransactionComplete => return Ok(self.sm.take_result(out)),
                 SmResult::Hosed => {
                     self.hosed = true;
@@ -385,6 +400,15 @@ impl<M: Mmio, S: SystemInterface> Interface<M, S> {
                     continue;
                 }
                 _ => spins = 0,
+            }
+            // Before every sleep: an interface that left the bus reads all
+            // ones, which both machines take for an error state and retry
+            // until the transaction bound. Linux spins that out (only
+            // `kcs_detect`/`smic_detect` check for `0xff`); one status read
+            // per sleep reports it at once.
+            if !self.present() {
+                self.sm.reset();
+                return Err(Error::Gone);
             }
             if hal.now() >= deadline {
                 self.sm.reset();

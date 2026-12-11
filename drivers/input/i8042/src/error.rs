@@ -118,3 +118,20 @@ impl hw::Label for Step {
         }
     }
 }
+
+/// [`hw::ignore`] for a step Linux discards the result of, except that a
+/// vanished controller still ends the sequence: Linux never sees one (its
+/// `i8042_command` times out), and every later decision would be made on
+/// bytes that cannot come (a "no device" from an all-ones id).
+#[inline]
+pub(crate) fn ignore_unless_gone<H: hw::Diag + ?Sized, T>(
+    hal: &H,
+    what: Step,
+    result: Result<T>,
+) -> Result<()> {
+    if let Err(Error::Gone) = result {
+        return Err(Error::Gone);
+    }
+    hw::ignore(hal, what, result);
+    Ok(())
+}

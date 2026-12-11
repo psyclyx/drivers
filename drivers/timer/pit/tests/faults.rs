@@ -72,11 +72,14 @@ fn vanished_chip_is_gone() {
 }
 
 #[test]
-fn bogus_read_back_decodes_without_panicking() {
+fn all_ones_read_back_is_gone() {
+    // 0xff would decode as OUT, NULL COUNT, LSB/MSB, mode 7, BCD: nothing
+    // anyone programs, and what an empty port reads (fault sweep finding).
     let (sim, pit) = world(ModelConfig::default());
     sim.with_device(|m, _| m.inject(Fault::BogusReadBack));
-    let s = pit.read_back(Channel::Ch0).unwrap();
-    // 0xff: OUT, NULL COUNT, LSB/MSB, mode 7 (an alias of 3), BCD.
+    assert_eq!(pit.read_back(Channel::Ch0), Err(Error::Gone));
+    // The decoder itself still takes any byte.
+    let s = pit::wire::StatusInfo::decode(pit::regs::Status(0xff));
     assert!(s.out && s.null_count && s.bcd);
     assert_eq!(s.access, Access::LsbMsb);
     assert_eq!(s.mode, Mode::SquareWave);
@@ -166,4 +169,19 @@ fn every_access_is_a_byte() {
     let st = sim.with_device(|m, _| m.stats());
     assert_eq!(st.bad_width, 0);
     assert_eq!(st.bad_writes, 0);
+}
+
+#[test]
+fn chip_leaving_after_the_first_latch_is_gone_within_two_polls() {
+    // Fault sweep finding: a count that changed to 0xffff used to count as
+    // progress, so a chip that vanished after the first latch passed.
+    let (sim, pit) = world(ModelConfig::default());
+    let m = probe::fault::Faulty::new(sim.mmio(), probe::fault::GoneAfter { accesses: 3 });
+    let pit2 = pit::Controller::new(&m, *pit.config());
+    let t0 = sim.now();
+    assert_eq!(
+        sim.run(pit2.verify_counting(&sim, Channel::Ch0)),
+        Err(Error::Gone)
+    );
+    assert!(sim.now().since(t0) <= Timeouts::LINUX.counting.poll * 2);
 }

@@ -35,7 +35,7 @@ against. Real hardware has not been tried.
 | NVM through the flash interface: geometry and flash detection from `EECD`, shadow-RAM reads in 512-word bursts under `EEP_SM` (plain `EERD` without flash), writes through `EEWR`, `0xBABA` validation under one hold, `igc_update_nvm_checksum_i225()` with the `FLUPD`/`FLUDONE` commit, MAC address from `RAR[0]` | `nvm.rs` |
 | Semaphores: `SWSM.SMBI`/`SWESMBI` with the I225's one-shot "clear a stale `SMBI`" (`SmbiPolicy::ClearOnce`), `SW_FW_SYNC` within 200 x 5 ms, the release that reports rather than hang | `intel_eth::sem` (`ctx::Semaphore`) |
 | EEE: `igc_set_eee_i225()`'s `IPCNFG`/`EEER`, `igc_ethtool_get_eee()`'s status with the half-duplex correction; LTR: `igc_set_ltr_i225()`'s thresholds from `RXPBS`, speed and the EEE wake time, written only on change | `eee.rs` |
-| Statistics: `igc_update_stats()`'s register half in Linux's read order (`GORCL` then `GORCH`, `TORH` alone, `RERC` into `colc`), per-queue `RQDPC` read-and-clear, the derived interface counters | `stats.rs` |
+| Statistics: `igc_update_stats()`'s register half as a read table in Linux's order (`GORCL` then `GORCH`, `TORH` alone, `RERC` into `colc`), accumulated into `intel_eth::stats::HwStats` (whose `net()` derives the interface counters); per-queue `RQDPC` read-and-clear; an update the device leaves during is discarded (`Error::Gone`) | `stats.rs` |
 | Control path: `Controller::new` (reads only), `init_pci` (I226 ASPM L1.2 off, through `hw::pci::find_ext_capability`), `identify` (`igc_probe()`'s hardware half: PHY reset and id, `reset_hw`, NVM checksum, MAC address with a platform override, `RXPBS`/`TXPBS`, `igc_reset()`, `DRV_LOAD`, EEE off), `reset` (`igc_reset()` incl. PHY power-down when not running and `igc_tsn_disable_offload()`'s idle TSN state), `configure` (`igc_configure()`: rx mode, VLAN mode, `TCTL`, RSS, `RCTL`, default filter, rings, `igc_rx_fifo_flush_base()` with its IPv6-options erratum), `up`/`down`, `on_irq`, `update_itr`, `watchdog` (the link half of `igc_watchdog_task()` with the I225 one-second `IGC_FLAG_NEED_LINK_UPDATE` debounce, EEE off at half duplex, the 1000 Mb/s remote-receiver wait as a pending link-up re-checked each run, LTR via `igc_check_for_copper_link()`, statistics; returns `Watchdog { event, next }`, the deadline of its next run); `IrqHandle` (`take_irq`: `ICR` read and acknowledged with no `hal`; `rearm_queue`/`rearm_other`), `power_up_link`/`power_down_link`, EEE, filters, NVM/PHY access, `Timeouts::LINUX` | `ctrl.rs`, `ctx.rs` |
 | `igc_pci_tbl` (16 ids), the I225/I226 families, `IGC_FLAG_*` bit for bit plus the per-id errata as named flags (`DISABLE_ASPM_L1_2` on I226, `NO_PTM_CROSSTSTAMP` on I225-V, `BLANK_NVM`) | `quirks.rs` |
 
@@ -81,7 +81,7 @@ src/mac.rs      Mac: filters, flow control, speed/duplex, reset helpers, counter
 src/phy.rs      Phy: MDIC, MMD window, id, reset, autoneg, forced speed, power
 src/nvm.rs      Nvm: the flash interface
 src/eee.rs      EEE and LTR
-src/stats.rs    HwStats, NetStats
+src/stats.rs    UPDATE: igc_update_stats()'s read table (HwStats/NetStats are intel_eth::stats')
 src/ctrl.rs     Controller, Config, Timeouts::LINUX, State, Watchdog, LinkEvent, RxMode, IrqHandle
 src/ctx.rs      Hw (the borrowed hal/registers/bounds a component takes), Semaphore
 src/quirks.rs   igc_pci_tbl, Family, Quirks
@@ -138,19 +138,27 @@ Wait::MdicReady, .. }` and its `Event::Waited` says `igc: wait MdicReady`.
 | `irq` | T3 | Kani: the eight `IVAR` slots of four queues disjoint (`ivar_entries_are_disjoint`), byte/`IVAR_MISC`/`EIMS` round-trip (`ivar_byte_roundtrip`), ITR rules and ranges incl. the 10/100 fixed rate (`update_itr_rules`, `set_itr_range`, `update_ring_itr_range`), `EITR` encoding (`eitr_encoding`) |
 | `rss`, `rx::bsizepkt`, `tx::data_descriptors_needed`, queue registers | T3 | Kani: `MRQC`/`RXCSUM` (`mrqc_and_rxcsum`), `BSIZEPKT` exact (`bsizepkt_exact`), descriptor count covers every byte (`descriptors_cover_segments`), queue register layout (`queue_register_layout`); proptest: `RETA` round-trip |
 | `eee`, `quirks` | T3 | Kani: `IPCNFG`/`EEER` per mode with foreign bits kept (`eee_regs_rules`), LTR values fit the 10-bit field for every speed, wake time and buffer up to 40 KiB (`ltr_values_fit`; Linux programs 34), every id's flags agree with its family and the errata sit where Linux has them (`board_flags_follow_family`); proptest: LTR against a 64-bit transcription of `igc_set_ltr_i225()` over every buffer size |
-| `stats` | T1 | Unit test of the read order; proptest: accumulation is additive |
+| `stats` | T1 | Unit test of the read order (`UPDATE`); proptest: accumulation is additive; the accumulator and its table form are `intel_eth::stats`'s (unit test and doctest there) |
 | `TxQueue`, `RxQueue` | T1/T2 | Proptests: Tx ring against a FIFO of handles (accounting, the five-descriptor reserve, in-order reclaim, `TDT`), `igc_tx_map()`'s shape (every byte in order in ≤ 32 KiB chunks, `PAYLEN` only first, `EOP|RS` only last), Rx slots in order only once written back; scenario tests: single/scatter-gather/TSO transmit, VLAN insertion, UDP checksum offload verified end to end, timestamp requests, receive with checksum/VLAN strip/RSS hash (the Microsoft vectors), RSS steering over four queues by `RETA`, 5000-byte multi-buffer frames at MTU 9000, inline timestamps, filters (unicast/broadcast/MTA/promiscuous), `RXE` vs `rx_all`, ring full/order/wrap, Rx starvation and `RQDPC`, loopback, counters, moderation |
 | `Controller` | T2 | Scenario tests: attach writes nothing, config space (I226 L1.2 cleared, I225 untouched, I225-V PTM flag), probe order (`GIO_MASTER_DISABLE` < `RCTL=0` < `CTRL.RST` < `RXPBS` < `VET`), `DRV_LOAD`, EEE off at probe, PHY powered down when not running, TSN idle defaults, MAC sources (platform override, blank NVM refused), 2.5G link with full flow control, partner-limited 1000 with Rx-only pause, 100-only advertisement, half duplex without pause, forced 100F/10H, link down/up, the one-second debounce, MSI-X layout and vector 1 on Tx, legacy `IAM` and shared-line "not ours", EEE negotiation and `LTRC`/`LTRMAXV` with the wake time, EEE off at half duplex, ring/`SRRCTL`/thresholds/`RCTL`/`TCTL`/`RLPML`/`MRQC`/`RFCTL` programming, filters and steering, down/reset/restart, NVM write + checksum + flash commit, Rx FIFO flush with manageability, PHY and MMD access, power, I226 `RETX_CTL` |
 | Fault handling | T2 | `MDIC` never ready (96 ms, semaphores released, next probe works), `MDIC` error, bad checksum, `EERD` never done (500 ms), flashless parts (no validation, writes refused), flash update and `EEWR` timeouts, `AUTO_RD` and master disable (1.6 s) logged not fatal, firmware holding `SW_FW_SYNC` (1 s), stuck `SWSM` vs a stale `SMBI` cleared once, `RST_COMP` never set (logged), PHY reset blocked by firmware (no reset, no link setup, no power down), link never up (no LTR), Tx hang and recovery, lost link with queued Tx, `DRSTA`, the device vanishing at attach/reset/watchdog, slow `MDIC`/`EERD`, error display |
+| Ordering and surprise removal | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` over bring-up to a live link, a frame each way (completion reclaimed, buffer re-posted), statistics and `down`, against the `IGC` map: both empty. A `probe::Faulty` `GoneAfter { accesses: k }` sweep over every k of attach → identify → power-up → configure → up → watchdog to link (about 2,600 accesses): every run returns an error of kind `Gone` or, past the last access, a correct bring-up; none panics, hangs or reports a link or MAC from all-ones reads |
 | Whole stack | T2+ | `igc_wasm_demo` under `wasmtime`: probe, 2.5G link, Tx, Rx with RSS hash, the debounce, a Tx hang and recovery, counters |
 
-Counts: 26 unit tests, 49 scenario tests (`bringup` 18, `datapath` 13,
-`faults` 18), 8 property tests, 5 model unit tests; 34 Kani harnesses
+Counts: 26 unit tests, 52 scenario tests (`bringup` 18, `datapath` 13,
+`faults` 18, `audit` 3), 8 property tests, 5 model unit tests; 34 Kani harnesses
 (`scripts/kani.sh -p igc`, all verified). Cohesion pass 4 moved the
 shared encoders to `intel-eth`/`eth`; their unit tests went with them
 (eight here duplicated tests the family crate carries), while the Kani
 harnesses stay here, instantiated with igc's parameters (128 `MTA` words,
 `RetaLayout::LOW2`, igc's fixed-rate speeds, the `timer1`/`idx` alias), so
+the count is unchanged. The audit (pass 4, P4-e) found and fixed: the
+ring zeroing in `configure_tx_ring`/`configure_rx_ring` (and at queue
+construction) reached `TXDCTL`/`SRRCTL` with no `DmaWrite` fence (both
+now take `hal` and fence; the constructors no longer zero); an
+all-ones MAC address after removal reported as an invalid address, not
+`Gone`; a watchdog run that lost the device mid-way reporting a link from
+all-ones `STATUS`/PHY reads and adding all-ones counters to the totals.
 the count is unchanged. The fault tests assert the timed-out wait's label
 and bound (`Error::Timeout { waiting_for, timeout }`) and, where Linux only
 logs, the `Event::Ignored` the driver emits (`sim.events()`).

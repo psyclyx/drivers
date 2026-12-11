@@ -107,14 +107,15 @@ fn queue<X: Transport<Mmio = VolatileMmio>>(
     index: u16,
     align: usize,
 ) -> Res<Split> {
-    let max = ctrl.queue_max_size(index);
+    let max = ctrl.queue_max_size(index).map_err(err)?;
     ensure!(max != 0, "queue {index} does not exist");
     let size = max.min(RING);
     let ring = alloc(ctx, SplitLayout::size(size, align))?;
     let opts = QueueOptions::from_features(ctrl.features()).polled();
     let vq = SplitQueue::new(size, ring, align, ctrl.notifier(index).map_err(err)?, opts)
         .map_err(err)?;
-    ctrl.setup_queue(index, size, &vq.addrs()).map_err(err)?;
+    ctrl.setup_queue(&ctx.hal, index, size, &vq.addrs())
+        .map_err(err)?;
     ctrl.set_queue_vector(index, None).map_err(err)?;
     Ok(vq)
 }

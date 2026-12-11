@@ -42,14 +42,14 @@ impl ScsiWorld {
         let mut dev = ScsiDevice::identify(&ctrl).expect("scsi probe");
         let cvq = split_queue(&sim, &ctrl, scsi::CTRL_QUEUE, 16);
         let evq = split_queue(&sim, &ctrl, scsi::EVENT_QUEUE, 16);
-        setup(&mut ctrl, &cvq).expect("setup ctrl");
-        setup(&mut ctrl, &evq).expect("setup event");
+        setup(&sim, &mut ctrl, &cvq).expect("setup ctrl");
+        setup(&sim, &mut ctrl, &evq).expect("setup event");
         let mut live = vec![scsi::CTRL_QUEUE, scsi::EVENT_QUEUE];
         let mut reqs = Vec::new();
         for i in 0..dev.num_queues() {
             let qi = dev.req_queue(i).expect("request queue");
             let q = split_queue(&sim, &ctrl, qi, 64);
-            setup(&mut ctrl, &q).expect("setup request");
+            setup(&sim, &mut ctrl, &q).expect("setup request");
             live.push(qi);
             reqs.push(q);
         }
@@ -107,6 +107,7 @@ impl ScsiWorld {
             .exec_on(0, lun, cmd.cdb.as_bytes(), &[], segs)
             .expect("transport ok");
         let mut v = vec![0u8; cmd.data_len as usize];
+        buf.sync_for_cpu(0, cmd.data_len as usize);
         buf.read_bytes(0, &mut v);
         (r, v)
     }
@@ -119,6 +120,7 @@ impl ScsiWorld {
     fn write_on(&mut self, q: usize, lun: Lun, cmd: &Command, bytes: &[u8]) -> CmdResp {
         let mut buf = self.sim.alloc(bytes.len(), 512);
         buf.write_bytes(0, bytes);
+        buf.sync_for_device(0, bytes.len());
         let seg = Segment::new(buf.bus_addr(), bytes.len() as u32);
         self.exec_on(q, lun, cmd.cdb.as_bytes(), &[seg], &[])
             .expect("transport ok")
@@ -131,6 +133,7 @@ impl ScsiWorld {
             .exec_on(q, lun, cmd.cdb.as_bytes(), &[], &[seg])
             .expect("transport ok");
         let mut v = vec![0u8; cmd.data_len as usize];
+        buf.sync_for_cpu(0, cmd.data_len as usize);
         buf.read_bytes(0, &mut v);
         (r, v)
     }
@@ -248,7 +251,7 @@ fn write_read_10_and_16_roundtrip_and_flush() {
     assert_eq!(r.status, Status::Good.raw());
     assert_eq!(back, data);
     w.sim
-        .with_device(|m, _| assert_eq!(m.scsi().store[100 * BS..104 * BS], data[..]));
+        .with_device(|m, _| assert_eq!(m.scsi().store()[100 * BS..104 * BS], data[..]));
     let data16 = pattern(12, 2 * BS);
     let r = w.write_on(0, disk(), &Command::write16(30_000, 2, true, 512), &data16);
     assert_eq!(r.status, Status::Good.raw());
@@ -259,7 +262,7 @@ fn write_read_10_and_16_roundtrip_and_flush() {
     assert_eq!(back, data[BS..2 * BS]);
     let r = w.no_data(disk(), &Command::synchronize_cache10(0, 0));
     assert_eq!(r.status, Status::Good.raw());
-    w.sim.with_device(|m, _| assert_eq!(m.scsi().flushes, 1));
+    w.sim.with_device(|m, _| assert_eq!(m.scsi().flushes(), 1));
 }
 
 #[test]
@@ -564,7 +567,75 @@ proptest! {
                 }
             }
         }
-        let store = w.sim.with_device(|m, _| m.scsi().store.clone());
+        let store = w.sim.with_device(|m, _| m.scsi().store().to_vec());
         prop_assert_eq!(store, shadow);
     }
+}
+
+/// `probe`'s auditors over virtio-scsi bring-up and configure, INQUIRY,
+/// WRITE/READ(10) with data compared, a CHECK CONDITION's sense read back,
+/// task management and asynchronous notification on the control queue,
+/// and events on the event queue.
+#[test]
+fn scsi_bring_up_commands_and_events_pass_the_fence_and_sync_audits() {
+    let mut w = ScsiWorld::new(ModelConfig::scsi());
+    let (r, _) = w.data_in(disk(), &Command::inquiry(36));
+    assert_eq!(r.status, Status::Good.raw());
+    for i in 0..10 {
+        let data = pattern(i, 2 * BS);
+        w.write_on(
+            0,
+            disk(),
+            &Command::write10(100 + 2 * i, 2, false, 512),
+            &data,
+        );
+        let (_, back) = w.read_on(0, disk(), &Command::read10(100 + 2 * i, 2, false, 512));
+        assert_eq!(back, data);
+    }
+    let blocks = ((16 << 20) / 512) as u32;
+    let (r, _) = w.read_on(0, disk(), &Command::read10(blocks - 1, 2, false, 512));
+    assert_eq!(w.sense(&r).asc, asc::LBA_OUT_OF_RANGE);
+    let t = *w.ctrl.timeouts();
+    let tmf = control::logical_unit_reset(disk());
+    let r = w.sim.run(control::tmf(
+        &w.sim,
+        &mut w.cvq,
+        &mut w.cbuf,
+        0,
+        &tmf,
+        1u32,
+        &t,
+    ));
+    assert_eq!(r, Ok(Response::FunctionSucceeded));
+    let an = AnReq {
+        subscribe: true,
+        lun: disk(),
+        event_requested: 1 << 4,
+    };
+    w.sim
+        .run(control::async_notify(
+            &w.sim,
+            &mut w.cvq,
+            &mut w.cbuf,
+            0,
+            &an,
+            2u32,
+            &t,
+        ))
+        .unwrap();
+    let evbuf = w.sim.alloc(scsi::EVENT_BUFS * EVENT_LEN, 64);
+    for i in 0..scsi::EVENT_BUFS {
+        let seg = Segment::new(evbuf.bus_addr_at(i * EVENT_LEN), EVENT_LEN as u32);
+        event::post(&mut w.evq, &w.sim, seg, i as u32).unwrap();
+    }
+    w.evq.kick(&w.sim);
+    let ev = Event {
+        event: sw::T_TRANSPORT_RESET,
+        lun: Lun::new(0, 2).unwrap(),
+        reason: sw::EVT_RESET_RESCAN,
+    };
+    assert!(w.sim.with_device(|m, bus| m.scsi_inject_event(bus, ev)));
+    let u = w.evq.poll_used(&w.sim).expect("event");
+    assert_eq!(event::at(&evbuf, u.token as usize * EVENT_LEN), ev);
+    assert_audits_clean(&w.sim, modern_map(&w.sim));
 }

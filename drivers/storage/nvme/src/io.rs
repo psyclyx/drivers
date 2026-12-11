@@ -74,6 +74,35 @@ pub struct Completion {
     pub result: u32,
 }
 
+/// Everything about an [`IoQueuePair`] that is neither memory nor a
+/// register handle: its identity, geometry and ring indices. `Copy`, so a
+/// queue can move between contexts (another CPU, another process with its
+/// own mapping of the BAR) with no driver involvement: take
+/// [`IoQueuePair::state`] and [`IoQueuePair::into_buffers`] on one side,
+/// [`IoQueuePair::from_parts`] on the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairState {
+    /// Queue identifier.
+    pub qid: u16,
+    /// Doorbell stride, entry size and depth.
+    pub geometry: QueueGeometry,
+    /// SQ head as last reported by `SQHD`.
+    pub sq_head: u16,
+    /// SQ tail last written to the doorbell.
+    pub sq_rung: u16,
+    /// SQ tail: the next slot to fill.
+    pub sq_tail: u16,
+    /// CQ head: the slot the next completion appears in.
+    pub cq_head: u16,
+    /// Phase the entry at `cq_head` must carry to be new.
+    pub cq_phase: bool,
+    /// Interrupt vector of the CQ; `None` for a polled queue.
+    pub vector: Option<u16>,
+    /// Has the controller been told about the pair?
+    pub live: bool,
+    /// Has a completion disagreed with the SQ (see [`IoQueuePair::is_desynced`])?
+    pub desync: bool,
+}
 /// An I/O submission/completion queue pair.
 pub struct IoQueuePair<M, D> {
     sq: SubmissionQueue<D>,
@@ -81,6 +110,7 @@ pub struct IoQueuePair<M, D> {
     regs: M,
     sq_db: Reg<u32>,
     cq_db: Reg<u32>,
+    dstrd: u32,
     qid: u16,
     vector: Option<u16>,
     live: bool,
@@ -109,6 +139,7 @@ impl<M: Mmio, D: DmaBuffer> IoQueuePair<M, D> {
             regs,
             sq_db: sq_tail_doorbell(qid, geometry.dstrd),
             cq_db: cq_head_doorbell(qid, geometry.dstrd),
+            dstrd: geometry.dstrd,
             qid,
             vector: None,
             live: false,
@@ -264,6 +295,59 @@ impl<M: Mmio, D: DmaBuffer> IoQueuePair<M, D> {
     /// a live queue is the device's.
     pub fn into_buffers(self) -> (D, D) {
         (self.sq.into_buffer(), self.cq.into_buffer())
+    }
+
+    /// The pair's identity, geometry and ring indices (D5.7). Reads no
+    /// memory and no register.
+    #[must_use]
+    pub fn state(&self) -> PairState {
+        PairState {
+            qid: self.qid,
+            geometry: QueueGeometry {
+                dstrd: self.dstrd,
+                sqe_shift: self.sq.entry_shift(),
+                depth: self.sq.depth(),
+            },
+            sq_head: self.sq.head(),
+            sq_rung: self.sq.rung_tail(),
+            sq_tail: self.sq.tail(),
+            cq_head: self.cq.head(),
+            cq_phase: self.cq.expected_phase(),
+            vector: self.vector,
+            live: self.live,
+            desync: self.desync,
+        }
+    }
+
+    /// Reassemble a pair from its memory, a register handle and a
+    /// [`state`](Self::state) taken elsewhere. Touches neither the memory
+    /// (a live queue's entries are the device's) nor a register. Fails as
+    /// [`new`](Self::new) does, or with [`Invalid::QueueState`] when the
+    /// indices are not ones a queue of that depth can be in.
+    pub fn from_parts(sq_buf: D, cq_buf: D, regs: M, state: PairState) -> Result<Self, Error> {
+        if state.qid == 0 {
+            return Err(Invalid::QueueId(state.qid).into());
+        }
+        let g = &state.geometry;
+        let mut sq = SubmissionQueue::new(sq_buf, g.depth, g.sqe_shift)?;
+        let mut cq = CompletionQueue::attach(cq_buf, g.depth)?;
+        if !sq.restore(state.sq_head, state.sq_rung, state.sq_tail)
+            || !cq.restore(state.cq_head, state.cq_phase)
+        {
+            return Err(Invalid::QueueState.into());
+        }
+        Ok(Self {
+            sq,
+            cq,
+            regs,
+            sq_db: sq_tail_doorbell(state.qid, g.dstrd),
+            cq_db: cq_head_doorbell(state.qid, g.dstrd),
+            dstrd: g.dstrd,
+            qid: state.qid,
+            vector: state.vector,
+            live: state.live,
+            desync: state.desync,
+        })
     }
 }
 

@@ -94,7 +94,7 @@ asks only for a `Barrier`. The register maps are `hw::regs!`:
 `gicd::GICD`, `gicr::GICR`, `gicc::GICC`, `gicv2::GICV2_DIST` (array rows
 for every interrupt bank; every row `unordered` except GICv2's `SOFTINT`,
 which publishes the sender's stores to the target CPU); the model takes
-its single-register offsets from them.
+its single-register offsets and the interrupt-bank ranges (`regs::bank`) from them.
 
 Control future sizes (`tests/send.rs`, `Send` when the register type is
 `Send + Sync`): redistributor `wake` 376 bytes, `init` and `mask` 424.
@@ -121,10 +121,11 @@ fixed PPI configuration and a vanished GIC.
 | Delivery | T2 | a level timer PPI taken once per assertion and again while still high; edge SPIs latched and taken in priority then INTID order; preemption by a higher priority; the priority mask; split EOI (priority drop at ack, deactivation at EOI) and `deactivate_unhandled`; SPI routing to a second PE with the mask/`IROUTER`/unmask order; SGIs to another PE and to both; the 2941627 decision; proptest `delivery_is_ordered_and_exactly_once` (random SPI sets and priorities, both EOI modes) |
 | GICv2 | T2 | `gic_dist_init` order, `ITARGETSR` replication, timer PPI, self-SGI with source CPU, targeted SGI, SPI targeted at CPU 1 only, `EOImodeNS`, `gic_cpu_if_down`, the EMEV2 read-modify-write |
 | Fault handling | T2 | RWP stuck (distributor and redistributor) → `Timeout { waiting_for: DistRwp / RedistRwp }` at the bound; a redistributor that never wakes → `RedistWake`, reported as a `Waited` event; `mask_nowait` returns at once with RWP stuck and only `wait_rwp` times out; MSM8996 never touches `GICR_WAKER`; `SRE` locked → `Unsupported::SreDisabled`; a fixed PPI → `Ok(false)` as Linux warns; a GICv2 where a GICv3 was expected → `NotGicV3`; vanished before and after attach → `Gone`; Cavium never reads `TYPER2`; `nASSGIreq` set where offered |
+| Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean against `GICD`, `GICR` and `GICV2_DIST` over GICv3 bring-up and a GICv2 SGI sent after a DMA write (the `SOFTINT` fence); surprise removal (`probe::Faulty` + `GoneAfter`) at every access of GICv3 bring-up on PE 1 (the redistributor walk steps a frame) and of GICv2 bring-up, plus a proptest over a GIC with 1020 SPIs: always `Error::Gone` (never a timeout, "no redistributor", a refused trigger or an all-ones `GICD_TYPER` taken for 1020 SPIs), `Ok` only when nothing but trailing writes was lost |
 | Whole stack | T2+ | `gic_wasm_demo` under `wasmtime` (two PEs, PPI, routed SPI, SGI, then GICv2); `boot-qemu` `gic_timer_irq` on QEMU 11.1.2 `virt,gic-version=3` and `gic-version=2`: Linux's bring-up, the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged ~1.1 ms after arming, an SGI to self, a software-pended SPI, each EOId, the timer line dropping once masked |
 
-`scripts/kani.sh -p pure-gic`: 6 harnesses, 0 failures. 47 driver tests
-(unit, scenario/fault, property and `Send`) plus 5 in the model. Miri runs the
+`scripts/kani.sh -p pure-gic`: 6 harnesses, 0 failures. 55 driver tests
+(unit, scenario/fault, audit, property and `Send`) plus 5 in the model. Miri runs the
 unit tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-gic
 --lib`; proptest's failure persistence needs `getcwd`). The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
@@ -179,3 +180,12 @@ Linux follows with one. Take the INTIDs from firmware with
   MMIO get one access.
 * Power management save/restore (`gic_dist_save`/`restore` and friends) is
   not provided beyond `stop`/`sleep`/`wake`.
+* All-ones detection relies on reserved or architecturally impossible
+  values (`GICD_TYPER`/`TYPER2`/`IIDR`, `GICR_PIDR2`/`TYPER`, `IROUTER`
+  bits 40..63, `ITARGETSR`'s single banked bit, `GICC_CTLR`, an `ICFGR`
+  read-back that differs from the write); data-path reads of the bit
+  banks and priorities (`is_enabled`, `is_pending`, `priority`) are not
+  checked. The system-register CPU interface cannot leave.
+* `v2::Distributor::send_sgi_self` issues no barrier: the target is the
+  sending CPU, which sees its own stores in program order (Linux has no
+  self-only path; `gic_ipi_send_mask` always `dmb(ishst)`s).

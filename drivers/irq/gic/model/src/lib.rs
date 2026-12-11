@@ -38,7 +38,20 @@
 
 use std::time::Duration;
 
+use gic::regs::bank::{
+    ICACTIVER, ICENABLER, ICFGR, ICPENDR, IGROUPR, IPRIORITYR, ISACTIVER, ISENABLER, ISPENDR,
+    ITARGETSR,
+};
 use gic::regs::{IccCtlr, IccSre, Sgi1r, gicc, gicd, gicr, gicv2};
+
+/// One past `GICD_ICFGR<63>`: two bits for each of 1024 INTIDs.
+const ICFGR_END: usize = ICFGR + 1024 / 4;
+/// One past the SGI/PPI priority bytes (`IPRIORITYR0..7`).
+const PRIVATE_PRIORITY_END: usize = IPRIORITYR + 32;
+/// One past the SGI/PPI configuration words (`ICFGR0..1`).
+const PRIVATE_CFG_END: usize = ICFGR + 32 / 4;
+/// One past `GICD_IROUTER<1023>`: 64 bits per INTID.
+const IROUTER_END: usize = gicd::IROUTER.offset + 1024 * 8;
 use gic::wire::affinity::sgi1r_targets;
 use hw::Instant;
 use sim::regfile::DwordRegs;
@@ -487,6 +500,8 @@ impl GicModel {
     }
 
     // --- one-bit-per-interrupt banks shared by GICD and GICR SGI_base ---
+    // Decoded with the driver's `regs::bank` offsets (the `GICD` / `GICR`
+    // / `GICV2_DIST` map rows); the model's behaviour is its own.
 
     /// Read word `n` of the bank at `base` for interrupts `32n..32n+32`
     /// (privates of `cpu` for n == 0).
@@ -498,10 +513,10 @@ impl GicModel {
                 continue;
             };
             let bit = match base {
-                0x080 => irq.group1,
-                0x100 | 0x180 => irq.enabled,
-                0x200 | 0x280 => irq.pending(),
-                0x300 | 0x380 => irq.active,
+                IGROUPR => irq.group1,
+                ISENABLER | ICENABLER => irq.enabled,
+                ISPENDR | ICPENDR => irq.pending(),
+                ISACTIVER | ICACTIVER => irq.active,
                 _ => false,
             };
             v |= u32::from(bit) << b;
@@ -520,17 +535,17 @@ impl GicModel {
                 continue;
             };
             match base {
-                0x080 => irq.group1 = set,
-                0x100 if set => irq.enabled = true,
-                0x180 if set => irq.enabled = false,
-                0x200 if set => irq.latch = true,
-                0x280 if set => edge_line(irq),
-                0x300 if set => irq.active = true,
-                0x380 if set => irq.active = false,
+                IGROUPR => irq.group1 = set,
+                ISENABLER if set => irq.enabled = true,
+                ICENABLER if set => irq.enabled = false,
+                ISPENDR if set => irq.latch = true,
+                ICPENDR if set => edge_line(irq),
+                ISACTIVER if set => irq.active = true,
+                ICACTIVER if set => irq.active = false,
                 _ => {}
             }
         }
-        if base == 0x180 {
+        if base == ICENABLER {
             self.set_rwp();
         }
     }
@@ -577,14 +592,16 @@ impl GicModel {
     fn banks_read(&self, cpu: usize, off: usize, spis: bool) -> Option<u32> {
         let limit = if spis { self.lines() as usize } else { 32 };
         match off {
-            0x080..=0x3ff => {
+            IGROUPR..IPRIORITYR => {
                 let base = off & !0x7f;
                 let n = (off - base) / 4;
                 (n * 32 < limit && (spis || n == 0)).then(|| self.bank_read(cpu, base, n))
             }
-            0x400..=0x7ff => ((off - 0x400) < limit).then(|| self.prio_read(cpu, off - 0x400)),
-            0xc00..=0xcff => {
-                let n = (off - 0xc00) / 4;
+            IPRIORITYR..ITARGETSR => {
+                ((off - IPRIORITYR) < limit).then(|| self.prio_read(cpu, off - IPRIORITYR))
+            }
+            ICFGR..ICFGR_END => {
+                let n = (off - ICFGR) / 4;
                 (n * 16 < limit).then(|| self.cfg_read(cpu, n))
             }
             _ => None,
@@ -600,7 +617,7 @@ impl GicModel {
     ) -> bool {
         let limit = if spis { self.lines() as usize } else { 32 };
         match off {
-            0x080..=0x3ff => {
+            IGROUPR..IPRIORITYR => {
                 let base = off & !0x7f;
                 let n = (off - base) / 4;
                 if n * 32 < limit && (n > 0 || privates) {
@@ -608,15 +625,15 @@ impl GicModel {
                 }
                 true
             }
-            0x400..=0x7ff => {
-                let i = off - 0x400;
+            IPRIORITYR..ITARGETSR => {
+                let i = off - IPRIORITYR;
                 if i < limit && (i >= 32 || privates) {
                     self.prio_write(cpu, i, value);
                 }
                 true
             }
-            0xc00..=0xcff => {
-                let n = (off - 0xc00) / 4;
+            ICFGR..ICFGR_END => {
+                let n = (off - ICFGR) / 4;
                 if n * 16 < limit && (n >= 2 || privates) {
                     self.cfg_write(cpu, n, value);
                 }
@@ -653,8 +670,8 @@ impl GicModel {
             }
             o if o == gicd::IIDR.offset => self.cfg.iidr,
             o if o == gicd::TYPER2.offset && v3 => u32::from(self.cfg.nassgi_cap) << 8,
-            0x0800..=0x0bff if !v3 => {
-                let i = off - 0x800;
+            ITARGETSR..ICFGR if !v3 => {
+                let i = off - ITARGETSR;
                 if i < 32 {
                     // ITARGETSR0..7: this CPU's bit, read-only.
                     u32::from_ne_bytes([1 << self.current; 4])
@@ -666,7 +683,7 @@ impl GicModel {
                     0
                 }
             }
-            o if v3 && (gicd::IROUTER.offset..gicd::IROUTER.offset + 0x2000).contains(&o) => {
+            o if v3 && (gicd::IROUTER.offset..IROUTER_END).contains(&o) => {
                 let i = (off - gicd::IROUTER.offset) / 8;
                 if i < 32 || i >= self.lines() as usize {
                     return 0;
@@ -689,8 +706,8 @@ impl GicModel {
     /// ICFGR: what GICv3 with `ARE` moves to the redistributor.
     fn is_private_word(off: usize) -> bool {
         match off {
-            0x080..=0x3ff => off.trailing_zeros() >= 7,
-            0x400..=0x41f | 0xc00..=0xc07 => true,
+            IGROUPR..IPRIORITYR => off.trailing_zeros() >= 7,
+            IPRIORITYR..PRIVATE_PRIORITY_END | ICFGR..PRIVATE_CFG_END => true,
             _ => false,
         }
     }
@@ -710,8 +727,8 @@ impl GicModel {
                 self.gicd_ctlr = (value & keep) | ds;
                 self.set_rwp();
             }
-            0x0800..=0x0bff if !v3 => {
-                let i = off - 0x800;
+            ITARGETSR..ICFGR if !v3 => {
+                let i = off - ITARGETSR;
                 for k in 0..4 {
                     if i + k >= 32 && i + k < self.lines() as usize {
                         self.itargets[i + k - 32] = (value >> (8 * k)) as u8;
@@ -738,7 +755,7 @@ impl GicModel {
                     _ => {}
                 }
             }
-            o if v3 && (gicd::IROUTER.offset..gicd::IROUTER.offset + 0x2000).contains(&o) => {
+            o if v3 && (gicd::IROUTER.offset..IROUTER_END).contains(&o) => {
                 let i = (off - gicd::IROUTER.offset) / 8;
                 if i >= 32 && i < self.lines() as usize {
                     let r = &mut self.irouter[i - 32];
@@ -802,7 +819,7 @@ impl GicModel {
             }
             o if o >= gicr::SGI_BASE => {
                 self.banks_write(cpu, o - gicr::SGI_BASE, value, false, true);
-                if o - gicr::SGI_BASE == 0x180 {
+                if o - gicr::SGI_BASE == ICENABLER {
                     self.cpus[cpu].rd_rwp_until = self.now + self.cfg.rwp_delay;
                 }
             }

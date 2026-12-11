@@ -54,11 +54,12 @@ the id: `AmbaId::read_from(&regs).and_then(Config::for_amba)` (the former
 |-----------|------|-----|
 | Calendar and BCD | T3 | In `pure-rtc` (the harnesses that were here moved with the code) |
 | `wire::stv2`, `rtc_valid_range` | T3 | Kani `stv2_roundtrip` (every field of the packed word), `stv2_year_bcd`, `stv2_reset_fix`, `range_check`; Linux encodings |
-| `Controller` | T2 | scenario tests against the model: attach reads only; probe enables once; time round-trips and advances; alarm fires and is acknowledged; no alarm without the interrupt enabled; ST v2's date word and the reset weekday fix; faults (dead alarm times out, not a PL031, vanished cell); proptests `time_roundtrips_on_every_variant`, `alarm_fires_exactly_on_time` |
-| Whole stack | T2+ | `pl031_wasm_demo` under `wasmtime`; `boot-qemu` `pl031_rtc` on QEMU 11.1.2: PrimeCell id `0x00141031`, probe, the host's date, an hour forward and back through `LR`, the alarm armed 2 s out and seen in `RIS` after 2.0 s, acknowledged |
+| `Controller` | T2 | scenario tests against the model: attach reads only; probe enables once; time round-trips and advances; alarm fires and is acknowledged; no alarm without the interrupt enabled; ST v2's date word and the reset weekday fix; faults (dead alarm times out, not a PL031, vanished cell at attach and after it: `Gone` from `enable`, `is_enabled`, `read_time`, `read_alarm`, `alarm_irq_enable`, `IRQ_NONE` from `take_irq`; an all-ones counter on a live cell is still a time); proptests `time_roundtrips_on_every_variant`, `alarm_fires_exactly_on_time` |
+| Surprise removal, ordering | T2 | `tests/audit.rs`, every variant: `probe::audit::{fences, sync}` clean over probe, time and alarm (no DMA); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of PeriphID + attach + enable + time + alarm + IRQ: `Gone` or the intact result, never an all-ones time or alarm |
+| Whole stack | T2+ | `pl031_wasm_demo` under `wasmtime`; `boot-qemu` `pl031_rtc` on QEMU 11.1.2: PrimeCell id `0x00141031`, probe, the host's date, an hour forward and back through `LR`, the alarm armed 2 s out and seen in `RIS` after 2.0 s, acknowledged (the QEMU checks bound host-clock steps generously, 30 s, and assert order: the read-back is never behind what was written, the alarm never fires before `MR`) |
 
-`scripts/kani.sh -p pure-pl031`: 4 harnesses. 19 tests (the calendar and BCD tests moved to `pure-rtc`; 4 unit, 9
-scenario/fault, 3 property, 3 in the model).
+`scripts/kani.sh -p pure-pl031`: 4 harnesses. 23 tests (the calendar and BCD tests moved to `pure-rtc`; 5 unit, 11
+scenario/fault, 2 audit, 2 property, 3 in the model).
 
 ## Performance
 
@@ -83,3 +84,8 @@ busy with other builds):
   driven (Linux does not drive them either).
 * The single-harness proof of `to_secs(from_secs(s)) == s` over the ST v2
   range is established compositionally in `pure-rtc`.
+* `read_time`, `read_alarm`, `enable` and `is_enabled` return `Result`:
+  `DR`/`MR` reading all ones (a valid 2106 time on ARM) costs one `CR`
+  read to tell it from a departed cell. Linux returns the all-ones time.
+* A departed cell before attach reads as "not a PrimeCell"
+  (`hw::AmbaId::read_from` is `None`), not as `Gone`.

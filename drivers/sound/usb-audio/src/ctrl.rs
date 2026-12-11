@@ -198,10 +198,21 @@ pub struct Detected {
 /// it), the device's current altsettings (shared with other class drivers
 /// on the device), and a scratch DMA buffer for data stages (at least
 /// [`Bus::MIN_SCRATCH`] bytes; a UAC2 range reply is truncated to fit).
+/// `R` is the configuration's raw-byte capacity (the class descriptors
+/// are read from it): pick one that holds the device's whole
+/// configuration, which a large UAC2 device can make several KiB.
 ///
 /// `HC` may be `&mut XhciHost<..>`: a borrowed host is a
 /// [`HostController`] too.
-pub struct Bus<'a, HC, H, D, const I: usize, const E: usize> {
+pub struct Bus<
+    'a,
+    HC,
+    H,
+    D,
+    const I: usize,
+    const E: usize,
+    const R: usize = { usb::config::RAW_DEFAULT },
+> {
     /// The host controller.
     pub host: &'a mut HC,
     /// The HAL.
@@ -211,14 +222,14 @@ pub struct Bus<'a, HC, H, D, const I: usize, const E: usize> {
     /// The device.
     pub dev: &'a Device,
     /// Its active configuration.
-    pub config: &'a Configuration<I, E>,
+    pub config: &'a Configuration<I, E, R>,
     /// Current altsetting per interface number.
     pub alts: &'a mut [u8; 32],
     /// Data-stage memory.
     pub scratch: &'a mut D,
 }
 
-impl<HC, H, D, const I: usize, const E: usize> Bus<'_, HC, H, D, I, E> {
+impl<HC, H, D, const I: usize, const E: usize, const R: usize> Bus<'_, HC, H, D, I, E, R> {
     /// The smallest scratch buffer accepted (a 64-byte range reply holds
     /// five sub-ranges).
     pub const MIN_SCRATCH: usize = 64;
@@ -320,9 +331,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         setup: SetupPacket,
         out: &[u8],
         what: Wait,
@@ -380,9 +392,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         interface: u8,
         alt: u8,
     ) -> Result<()> {
@@ -427,9 +440,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         index: usize,
         validate: bool,
     ) -> Result<u8> {
@@ -529,9 +543,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         source: u8,
     ) -> Result<Option<bool>> {
         let r = self
@@ -559,9 +574,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         fmt: &AudioFormat,
         source: u8,
     ) -> Result<bool> {
@@ -590,9 +606,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         clock: u8,
     ) -> Result<u32> {
         let r = self
@@ -618,9 +635,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         clock: u8,
         rate: u32,
     ) -> Result<u32> {
@@ -654,9 +672,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         fmt: &AudioFormat,
         rate: u32,
     ) -> Result<Option<u32>> {
@@ -735,9 +754,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         index: usize,
         rate: u32,
     ) -> Result<Option<u32>> {
@@ -810,9 +830,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         index: usize,
         rate: u32,
     ) -> Result<Option<u32>> {
@@ -839,9 +860,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         index: usize,
     ) -> Result<()> {
         let fmt = self.function.formats()[index];
@@ -867,9 +889,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         index: usize,
     ) -> Result<RateSet> {
         let clock = self.find_clock(bus, index, false).await?;
@@ -924,9 +947,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
     ) -> Result<()> {
         log_skipped(bus.hal, &self.function);
         let mut i = 0;
@@ -987,9 +1011,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         index: usize,
         rate: u32,
         probe: bool,
@@ -1027,9 +1052,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         req: Request,
     ) -> Result<Opened> {
         let index = find_format(self.function.formats(), &req).ok_or(Unsupported::Format(req))?;
@@ -1082,9 +1108,10 @@ impl Controller {
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &self,
-        bus: &mut Bus<'_, HC, H, D, I, E>,
+        bus: &mut Bus<'_, HC, H, D, I, E, R>,
         opened: &Opened,
     ) -> Result<()> {
         let t = self.cfg.timeouts.cancel;

@@ -69,8 +69,9 @@ impl<M: Mmio> IoApic<M> {
     /// `msi_ext_dest_id()`). Reads registers 0-2 and writes only the
     /// index.
     ///
-    /// `Error::Gone` when all three read all ones
-    /// (`bad_ioapic_register`: "registers return all ones, skipping!").
+    /// `Error::Gone` when the version register reads all ones
+    /// (`bad_ioapic_register`: "registers return all ones, skipping!",
+    /// there for all three).
     pub fn new(regs: M, gsi_base: u32, ext_dest_id: bool) -> Result<Self> {
         let mut io = Self {
             regs,
@@ -82,8 +83,13 @@ impl<M: Mmio> IoApic<M> {
         };
         let r0 = io.read(IO_APIC_REG_ID);
         let r1 = io.read(IO_APIC_REG_VERSION);
-        let r2 = io.read(IO_APIC_REG_ARB);
-        if r0 == u32::MAX && r1 == u32::MAX && r2 == u32::MAX {
+        // Read as `bad_ioapic_register` reads it; only the version decides.
+        let _ = io.read(IO_APIC_REG_ARB);
+        // Linux skips the I/O APIC only when all three read all ones; the
+        // version register alone suffices (bits 8..15 and 24..31 are
+        // reserved and read zero), and catches a window that left between
+        // the reads, which would otherwise attach with 256 entries.
+        if r1 == u32::MAX {
             return Err(Error::Gone);
         }
         let r1 = IoApicReg01(r1);
@@ -141,6 +147,18 @@ impl<M: Mmio> IoApic<M> {
         self.regs.write(IO_APIC_INDEX, reg);
         self.regs.read(IO_APIC_DATA)
     }
+    /// [`read`](Self::read) of a register with reserved bits that read zero
+    /// on a live I/O APIC (the low word of an entry: bits 17..31; the ID
+    /// and version registers): all ones is `Error::Gone`.
+    #[inline]
+    fn read_live(&self, reg: u32) -> Result<u32> {
+        let v = self.read(reg);
+        if v == u32::MAX {
+            Err(Error::Gone)
+        } else {
+            Ok(v)
+        }
+    }
     /// `io_apic_write`.
     #[inline]
     pub fn write(&self, reg: u32, value: u32) {
@@ -161,10 +179,13 @@ impl<M: Mmio> IoApic<M> {
         }
     }
 
-    /// `__ioapic_read_entry`: low word, then high word.
+    /// `__ioapic_read_entry`: low word, then high word. A low word of all
+    /// ones (its bits 17..31 are reserved) is `Error::Gone`: decoded, it
+    /// would be a masked level ExtINT entry with remote IRR set, which
+    /// `clear_pin` reports as a stuck IRR.
     pub fn read_entry(&self, pin: u8) -> Result<Rte> {
         self.check(pin)?;
-        let w1 = self.read(io_apic_redtbl(pin));
+        let w1 = self.read_live(io_apic_redtbl(pin))?;
         let w2 = self.read(io_apic_redtbl(pin) + 1);
         Ok(Rte::from_words(w1, w2))
     }
@@ -214,7 +235,7 @@ impl<M: Mmio> IoApic<M> {
     pub fn mask(&self, pin: u8) -> Result<()> {
         self.check(pin)?;
         let reg = io_apic_redtbl(pin);
-        let w1 = self.read(reg);
+        let w1 = self.read_live(reg)?;
         self.write(reg, w1 | Rte::MASKED.mask() as u32);
         let _ = self.regs.read(IO_APIC_DATA);
         Ok(())
@@ -224,7 +245,7 @@ impl<M: Mmio> IoApic<M> {
     pub fn unmask(&self, pin: u8) -> Result<()> {
         self.check(pin)?;
         let reg = io_apic_redtbl(pin);
-        let w1 = self.read(reg);
+        let w1 = self.read_live(reg)?;
         self.write(reg, w1 & !(Rte::MASKED.mask() as u32));
         Ok(())
     }
@@ -251,7 +272,7 @@ impl<M: Mmio> IoApic<M> {
     /// trigger mode").
     pub fn is_active(&self, pin: u8) -> Result<bool> {
         self.check(pin)?;
-        let e = Rte(u64::from(self.read(io_apic_redtbl(pin))));
+        let e = Rte(u64::from(self.read_live(io_apic_redtbl(pin))?));
         Ok(e.is_set(Rte::IRR) && e.is_set(Rte::IS_LEVEL))
     }
 
@@ -368,13 +389,13 @@ impl<M: Mmio> IoApic<M> {
     /// "Sanity check"). The choice of ID among the system's is the
     /// caller's.
     pub fn set_id(&mut self, id: u8) -> Result<()> {
-        let r0 = IoApicReg00(self.read(IO_APIC_REG_ID));
+        let r0 = IoApicReg00(self.read_live(IO_APIC_REG_ID)?);
         if r0.get(IoApicReg00::ID) == u32::from(id) {
             self.id = id;
             return Ok(());
         }
         self.write(IO_APIC_REG_ID, r0.with(IoApicReg00::ID, u32::from(id)).0);
-        let back = IoApicReg00(self.read(IO_APIC_REG_ID));
+        let back = IoApicReg00(self.read_live(IO_APIC_REG_ID)?);
         if back.get(IoApicReg00::ID) != u32::from(id) {
             return Err(Unsupported::IoApicIdFixed.into());
         }

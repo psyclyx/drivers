@@ -475,28 +475,10 @@ fn custom_register_offsets() {
     let _ = KbdDesc::default();
 }
 
-/// Registers that are `Sync` (unlike `ArrayMmio`): the control futures
-/// borrow the controller across awaits, so they are `Send` iff `M: Sync`.
-struct SyncRegs;
-impl hw::Mmio for SyncRegs {
-    fn read32(&self, _: usize) -> u32 {
-        0
-    }
-    fn write32(&self, _: usize, _: u32) {}
-    fn read16(&self, _: usize) -> u16 {
-        0
-    }
-    fn write16(&self, _: usize, _: u16) {}
-    fn read8(&self, _: usize) -> u8 {
-        0
-    }
-    fn write8(&self, _: usize, _: u8) {}
-}
-
 #[test]
 fn control_futures_are_send() {
-    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
-    let mut ctrl = i8042::Controller::new(SyncRegs, i8042::Config::LINUX);
+    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
+    let mut ctrl = i8042::Controller::new(hw::testing::ZeroMmio, i8042::Config::LINUX);
     let fut = ctrl.probe(&hal);
     hw::testing::assert_send(&fut);
     // The README records these (debug build).

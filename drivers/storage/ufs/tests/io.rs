@@ -408,3 +408,65 @@ fn unit_attention_after_link_startup_is_reported_once() {
     let c = run_scsi(&sim, &mut list, &Command::test_unit_ready(), &[]);
     assert!(c.outcome(Quirks::NONE).is_good());
 }
+
+/// A dedicated device-management hardware queue (Linux 6.3–6.12's
+/// `hba->dev_cmd_queue = &hba->uhq[0]`): queue 0 holds only the reserved
+/// tag, so queries never share a ring with I/O; queue 1 carries the I/O.
+/// No driver support is needed: the queue passed as `q` to a query is the
+/// caller's choice, and `McqQueues` issues bring-up's on its first queue.
+#[test]
+fn mcq_dedicated_device_management_queue() {
+    let (sim, mut ctrl) = world_with(ModelConfig::mcq(), mcq_config());
+    let mut qs: Vec<Q> = [(0u8, 0u8, 1u8), (1, 1, 8)]
+        .iter()
+        .map(|&(i, base, depth)| {
+            let c = ctrl.mcq_queue_config(i, base, depth, PRDT).unwrap();
+            let (sq, cq) = (sim.alloc(c.sq_bytes(), 1024), sim.alloc(c.cq_bytes(), 1024));
+            Q::new(c, sim.mmio(), sq, cq, sim.alloc(c.ucd_bytes(), 128)).unwrap()
+        })
+        .collect();
+    let mut dev = make_dev(&sim, &ctrl);
+    let mut tasks = make_tasks(&sim, &ctrl);
+    sim.run(ctrl.bring_up(
+        &sim,
+        &mut McqQueues { queues: &mut qs },
+        &mut dev,
+        &mut tasks,
+    ))
+    .expect("bring up");
+    assert_eq!(
+        qs[0].reserve(),
+        None,
+        "the device-management queue has no I/O tags"
+    );
+    let mut out = alloc(&sim, 4096);
+    fill(&mut out, 1);
+    let t = qs[1].reserve().unwrap();
+    qs[1]
+        .issue(
+            &sim,
+            t,
+            0,
+            &Command::write10(2, 1, false, BS),
+            false,
+            &[seg(&out)],
+        )
+        .unwrap();
+    let (dm, io) = qs.split_at_mut(1);
+    // A query on queue 0 while the write is outstanding on queue 1.
+    sim.run(ctrl.read_unit_desc(&sim, &mut dev, &mut dm[0], 0))
+        .expect("unit descriptor");
+    let c = wait_q(&sim, &mut io[0], 1, ms(1));
+    assert!(c[0].outcome(Quirks::NONE).is_good());
+    sim.with_device(|d, _| {
+        let queues: Vec<_> = d
+            .executed()
+            .iter()
+            .filter_map(|e| match e {
+                Executed::Scsi { queue, .. } => Some(*queue),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queues, [Some(1)], "I/O only on queue 1");
+    });
+}

@@ -261,7 +261,9 @@ impl CrbLayout {
         // linux: crb_map_io() ignores __crb_go_idle()'s result.
         hw::ignore(hal, Wait::CrbGoIdle, crb.go_idle(hal, cfg).await);
         crb.relinquish_locality(hal, cfg, 0).await?;
-        r?;
+        // An address or size of all ones from a departed device is not an
+        // ACPI layout error (no wait above sees it without a head).
+        r.map_err(|e| if crb.is_gone() { Error::Gone } else { e })?;
         Ok(layout)
     }
 }
@@ -432,11 +434,13 @@ impl<M: Mmio> Interface for Crb<M> {
     fn completed(&self, status: u8) -> bool {
         status & crb::DRV_STS_COMPLETE == crb::DRV_STS_COMPLETE
     }
-    /// `crb_req_canceled`: `CTRL_CANCEL.invoke` is set.
+    /// `crb_req_canceled`: `CTRL_CANCEL.invoke` is set. All ones (its
+    /// reserved bits set) is an empty bus, not a cancel: Linux reports
+    /// `-ECANCELED` for a departed device; the next poll here says `Gone`.
     #[inline]
     fn req_canceled(&self, _status: u8) -> bool {
         let c: u32 = self.tail().read(crb::CTRL_CANCEL);
-        c & crb::CANCEL_INVOKE == crb::CANCEL_INVOKE
+        c != u32::MAX && c & crb::CANCEL_INVOKE == crb::CANCEL_INVOKE
     }
     /// `crb_cancel` (the ACPI/FF-A start that follows on those methods is
     /// the caller's).
@@ -603,22 +607,26 @@ impl<M: Mmio> Interface for Crb<M> {
             }
             .into());
         }
-        if self.ctrl_sts() & crb::CTRL_STS_ERROR != 0 {
+        // linux: crb_recv() reads CTRL_STS once and takes all ones for
+        // the error bit; here all ones is the device gone.
+        let sts = self.ctrl_sts();
+        if sts == u32::MAX {
+            return Err(Error::Gone);
+        }
+        if sts & crb::CTRL_STS_ERROR != 0 {
             return Err(Io::CrbError.into());
         }
         self.copy_from_rsp(&mut buf[..8]);
         let expected = u32::from_be_bytes([buf[2], buf[3], buf[4], buf[5]]);
-        if expected as usize > buf.len() || (expected as usize) < HEADER_SIZE {
-            return Err(BadResponse::BadLength {
-                claimed: expected,
-                have: buf.len(),
+        let have = buf.len().min(self.layout.rsp_size as usize);
+        if expected as usize > have || (expected as usize) < HEADER_SIZE {
+            // A header that left the bus part way reads as a huge length.
+            if self.is_gone() {
+                return Err(Error::Gone);
             }
-            .into());
-        }
-        if expected as usize > self.layout.rsp_size as usize {
             return Err(BadResponse::BadLength {
                 claimed: expected,
-                have: self.layout.rsp_size as usize,
+                have,
             }
             .into());
         }
@@ -627,6 +635,11 @@ impl<M: Mmio> Interface for Crb<M> {
             self.layout.rsp + 8,
             &mut buf[8..expected as usize],
         );
+        // A device that left during the copy leaves all ones in the
+        // body; one more status read tells (Linux returns the bytes).
+        if self.is_gone() {
+            return Err(Error::Gone);
+        }
         Ok(expected as usize)
     }
 }
@@ -648,6 +661,45 @@ mod tests {
         assert!(!StartMethod::ArmSmc.has_idle());
         assert!(StartMethod::Pluton.has_idle());
         assert!(StartMethod::CommandBuffer.has_head() && !StartMethod::AcpiStart.has_head());
+    }
+
+    /// Fault sweep findings: `crb_recv` on a departed device took the
+    /// all-ones `CTRL_STS` for the error bit, and an all-ones header for a
+    /// bad length; both are `Gone` now, a real error bit or a bad length
+    /// on a live device stays what it was.
+    #[test]
+    fn recv_on_an_all_ones_bus_is_gone() {
+        let m = ArrayMmio::<0x400>::new();
+        let mut crb = Crb::new(
+            &m,
+            CrbLayout::canonical(0x100),
+            StartMethod::CommandBuffer,
+            false,
+        );
+        let mut buf = [0u8; 64];
+        let hal = hw::NopHal::<(), ()>::new();
+        let mut recv = |crb: &mut Crb<&ArrayMmio<0x400>>| {
+            let f = core::pin::pin!(crb.recv(&hal, &Config::LINUX, &mut buf));
+            match hw::exec::step(f) {
+                core::task::Poll::Ready(r) => r,
+                core::task::Poll::Pending => panic!("recv waits"),
+            }
+        };
+        let sts = crb::TAIL + crb::CTRL_STS.offset;
+        m.set_word(sts, crb::CTRL_STS_ERROR);
+        assert_eq!(recv(&mut crb), Err(Io::CrbError.into()));
+        m.set_word(sts, 0);
+        for i in 0..2 {
+            m.set_word(0x80 + 4 * i, u32::MAX);
+        }
+        assert!(matches!(
+            recv(&mut crb),
+            Err(Error::Device(crate::error::Fault::BadResponse(
+                BadResponse::BadLength { .. }
+            )))
+        ));
+        m.set_word(sts, u32::MAX);
+        assert_eq!(recv(&mut crb), Err(Error::Gone));
     }
 
     #[test]

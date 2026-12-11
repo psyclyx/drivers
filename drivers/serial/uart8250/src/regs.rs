@@ -454,6 +454,48 @@ pub mod map {
             UART_DLM: u8 = 1;
         }
     }
+
+    use hw::regmap::{RegInfo, RegMap, Width};
+
+    /// [`UART8250`] with every register `1 << regshift` bytes apart and
+    /// accessed at `width`: the rows Linux's `map_8250_in_reg` /
+    /// `mem32_serial_in` touch on a `regshift != 0` port. The fields are
+    /// the same (the register is the low byte of a wider access).
+    #[must_use]
+    pub const fn strided(regshift: u8, width: Width) -> [RegInfo; UART8250.len()] {
+        let mut rows = [UART8250[0]; UART8250.len()];
+        let mut i = 0;
+        while i < rows.len() {
+            rows[i] = UART8250[i];
+            rows[i].offset = UART8250[i].offset << regshift;
+            rows[i].width = width;
+            i += 1;
+        }
+        rows
+    }
+
+    const SHIFT2_ROWS: [RegInfo; UART8250.len()] = strided(2, Width::W8);
+    const MEM32_ROWS: [RegInfo; UART8250.len()] = strided(2, Width::W32);
+
+    /// `UPIO_MEM` with `regshift 2`: byte accesses four bytes apart (the
+    /// `reg-shift = <2>; reg-io-width = <1>` device-tree ports).
+    pub const UART8250_SHIFT2: RegMap = &SHIFT2_ROWS;
+    /// `UPIO_MEM32` with `regshift 2`: dword accesses four bytes apart
+    /// (DesignWare `8250_dw`, most SoC UARTs, `reg-io-width = <4>`).
+    pub const UART8250_MEM32: RegMap = &MEM32_ROWS;
+
+    /// The map for a port with this `regshift` and access width, for
+    /// `probe::decode` and `probe::audit`: `None` for the layouts no
+    /// Linux platform uses (`UPIO_MEM16` and other shifts).
+    #[must_use]
+    pub const fn for_port(regshift: u8, width: super::AccessWidth) -> Option<RegMap> {
+        match (regshift, width) {
+            (0, super::AccessWidth::Byte) => Some(UART8250),
+            (2, super::AccessWidth::Byte) => Some(UART8250_SHIFT2),
+            (2, super::AccessWidth::Dword) => Some(UART8250_MEM32),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -514,6 +556,31 @@ mod tests {
             hw::regmap::lookup(map::UART8250, 5).unwrap().reg.name,
             "UART_LSR"
         );
+    }
+
+    #[test]
+    fn strided_maps_name_what_regs_touches() {
+        use hw::regmap::{Width, lookup};
+        for (shift, width, w) in [
+            (0, AccessWidth::Byte, Width::W8),
+            (2, AccessWidth::Byte, Width::W8),
+            (2, AccessWidth::Dword, Width::W32),
+        ] {
+            let m = map::for_port(shift, width).unwrap();
+            let a = ArrayMmio::<8>::new();
+            let r = Regs::new(&a, shift, width);
+            for (idx, name) in [
+                (UART_LSR, "UART_LSR"),
+                (UART_LCR, "UART_LCR"),
+                (UART_SCR, "UART_SCR"),
+            ] {
+                let hit = lookup(m, r.offset(idx)).unwrap();
+                assert_eq!((hit.reg.name, hit.byte, hit.reg.width), (name, 0, w));
+            }
+            assert_eq!(m.len(), map::UART8250.len());
+        }
+        assert!(map::for_port(1, AccessWidth::Word).is_none());
+        assert!(!lookup(map::UART8250_MEM32, 4).unwrap().reg.ordered); // IER
     }
 
     #[test]

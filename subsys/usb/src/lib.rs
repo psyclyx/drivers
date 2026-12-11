@@ -105,7 +105,7 @@
 //!       if a child is there: enumerate::disconnect(..)
 //!       match enumerate::port_connect(hub, &mut host, hal, &cfg, &mut scratch, port, ev.status, ev.change).await? {
 //!         Connect::Device(mut dev) => {
-//!           let config = enumerate::configure::<_, _, _, 8, 16>(&mut host, hal, &cfg, &mut dev, &mut scratch).await?;
+//!           let config = enumerate::configure::<_, _, _, 8, 16, 512>(&mut host, hal, &cfg, &mut dev, &mut scratch).await?;
 //!           if dev.is_hub()  { Hub::configure(.., &dev, hub, ..).await?.activate(..).await? }
 //!           if let Some(k) = BootInterface::probe(&config, 0) { k.start(..).await?; k.submit(..)? }
 //!           if let Some(mut s) = BulkOnly::probe(&config) { s.get_max_lun(..).await?; ... }

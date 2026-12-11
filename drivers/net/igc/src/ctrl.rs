@@ -36,7 +36,9 @@ use core::time::Duration;
 use eth::MacAddr;
 use hw::pci::{PciKey, find_ext_capability};
 use hw::time::{ms, s, us};
-use hw::{Bound, Diag, Instant, Mmio, PciConfig, PciId, Sleep, lifecycle, log, wait};
+use hw::{
+    Barrier, Bound, Diag, Fence, Instant, Mmio, PciConfig, PciId, Sleep, lifecycle, log, wait,
+};
 use intel_eth::sem::SmbiPolicy;
 
 use crate::ctx::{Hw, Semaphore};
@@ -645,7 +647,16 @@ impl<M: Mmio> Controller<M> {
 
     /// Enter `ok` if `r` succeeded, [`State::Failed`] otherwise: the one
     /// place a control step's outcome becomes a lifecycle transition.
+    /// A failure while `STATUS` reads all ones is the device having left
+    /// the bus, whatever the step saw (all-ones MAC address, a PHY id of
+    /// ones, a semaphore that never latched): reported as [`Error::Gone`],
+    /// as Linux's `igc_rd32()` turns an all-ones read with `STATUS` all
+    /// ones into "PCIe link lost" (linux: `igc_rd32()`).
     fn settle<H: Diag + ?Sized, T>(&mut self, hal: &H, r: Result<T>, ok: State) -> Result<T> {
+        let r = match r {
+            Err(e) if e != Error::Gone && self.regs.read(STATUS).0 == u32::MAX => Err(Error::Gone),
+            r => r,
+        };
         let to = if r.is_ok() { ok } else { State::Failed };
         if to != self.state {
             lifecycle::enter(hal, &mut self.state, to);
@@ -1227,7 +1238,11 @@ impl<M: Mmio> Controller<M> {
     /// (`refill` + `ring_doorbell`, which is `igc_configure()`'s
     /// `igc_alloc_rx_buffers()`) and calls [`up`](Self::up). More queues:
     /// the same building blocks per ring.
-    pub async fn configure<H: Sleep + Diag + ?Sized, D: hw::DmaBuffer, D2: hw::DmaBuffer>(
+    pub async fn configure<
+        H: Sleep + Barrier + Diag + ?Sized,
+        D: hw::DmaBuffer,
+        D2: hw::DmaBuffer,
+    >(
         &mut self,
         hal: &H,
         tx: &mut TxQueue<M, D>,
@@ -1241,8 +1256,8 @@ impl<M: Mmio> Controller<M> {
         self.setup_mrqc();
         self.setup_rctl();
         self.set_default_mac_filter();
-        self.configure_tx_ring(tx);
-        self.configure_rx_ring(rx)?;
+        self.configure_tx_ring(hal, tx);
+        self.configure_rx_ring(hal, rx)?;
         self.rx_fifo_flush(hal).await
     }
 
@@ -1306,8 +1321,14 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// `igc_configure_tx_ring()`: queue off and flushed, length, base, head
-    /// and tail, thresholds and `QUEUE_ENABLE`. Resets the queue.
-    pub fn configure_tx_ring<D: hw::DmaBuffer>(&self, tx: &mut TxQueue<M, D>) {
+    /// and tail, thresholds and `QUEUE_ENABLE`. Resets (zeroes) the queue and
+    /// fences the zeroing before the enable (Linux's `wr32()` is a `writel()`,
+    /// whose `wmb()` orders the `igc_clean_tx_ring()` memset before it).
+    pub fn configure_tx_ring<B: Barrier + ?Sized, D: hw::DmaBuffer>(
+        &self,
+        hal: &B,
+        tx: &mut TxQueue<M, D>,
+    ) {
         let r = &self.regs;
         let n = usize::from(tx.index());
         r.write(txdctl(n), Txdctl(0));
@@ -1319,6 +1340,7 @@ impl<M: Mmio> Controller<M> {
         r.write(tdh(n), 0);
         r.write(tdt(n), 0);
         tx.reset();
+        hal.fence(Fence::DmaWrite);
         r.write(
             txdctl(n),
             Txdctl(0)
@@ -1331,9 +1353,13 @@ impl<M: Mmio> Controller<M> {
 
     /// `igc_configure_rx_ring()`: queue off, base, length, head and tail,
     /// `SRRCTL` (one advanced buffer of `rx_buffer_len`, 256-byte header
-    /// size), thresholds, `QUEUE_ENABLE`. Resets the queue and sets its
-    /// options.
-    pub fn configure_rx_ring<D: hw::DmaBuffer>(&self, rx: &mut RxQueue<M, D>) -> Result<()> {
+    /// size), thresholds, `QUEUE_ENABLE`. Resets (zeroes) the queue, fencing
+    /// the zeroing before the next register write, and sets its options.
+    pub fn configure_rx_ring<B: Barrier + ?Sized, D: hw::DmaBuffer>(
+        &self,
+        hal: &B,
+        rx: &mut RxQueue<M, D>,
+    ) -> Result<()> {
         let r = &self.regs;
         let n = usize::from(rx.index());
         let bsize = rx::bsizepkt(self.cfg.rx_buffer_len)
@@ -1347,6 +1373,7 @@ impl<M: Mmio> Controller<M> {
         r.write(rdh(n), 0);
         r.write(rdt(n), 0);
         rx.reset();
+        hal.fence(Fence::DmaWrite);
         r.modify(srrctl(n), |s| {
             s.with(Srrctl::BSIZEHDR, rx::HDR_LEN / 64)
                 .with(Srrctl::BSIZEPKT, bsize)
@@ -1559,7 +1586,9 @@ impl<M: Mmio> Controller<M> {
         }
         self.link_check_since = None;
         self.remote_rx_until = None;
-        self.update_stats();
+        // Gone: there is nothing to record, and down proceeds (linux:
+        // igc_update_stats() returns early on pci_channel_offline()).
+        let _gone = self.update_stats();
         self.link = LinkState::default();
         lifecycle::enter(hal, &mut self.state, State::Down);
     }
@@ -1645,6 +1674,10 @@ impl<M: Mmio> Controller<M> {
                 return Err(Error::Gone);
             }
             Self::check_for_copper_link(&hw, mac, phy, sem, eee_enabled).await?;
+            // What the PHY said is garbage if the device left while we asked.
+            if hw.is_gone() {
+                return Err(Error::Gone);
+            }
             !mac.get_link_status
         };
         if !carrier {
@@ -1688,7 +1721,7 @@ impl<M: Mmio> Controller<M> {
         } else {
             LinkEvent::NoChange
         };
-        self.update_stats();
+        self.update_stats()?;
         let t = &self.cfg.timeouts;
         let after = if self.remote_rx_until.is_some() {
             t.remote_rx_status.poll
@@ -1766,6 +1799,11 @@ impl<M: Mmio> Controller<M> {
                 Err(_) => log!(hal, Error, "read 1000Base-T Status Reg"),
             }
             self.remote_rx_until = None;
+        }
+        // `speed`, `duplex` and the partner status are all ones if the
+        // device left while we read them: report that, not a link.
+        if self.hw(hal).is_gone() {
+            return Err(Error::Gone);
         }
         self.link = LinkState {
             up: true,
@@ -1846,17 +1884,30 @@ impl<M: Mmio> Controller<M> {
     /// The register half of `igc_update_stats()` (only with a link, as
     /// Linux): per-queue `RQDPC` (read, then cleared by writing 0) and the
     /// clear-on-read counters, accumulated into [`stats`](Self::stats).
-    pub fn update_stats(&mut self) {
-        if !self.link.up || self.regs.read(STATUS).0 == u32::MAX {
-            return;
+    ///
+    /// [`Error::Gone`] (and the counters untouched) if `STATUS` reads all
+    /// ones before or after the reads: a counter block read while the
+    /// device left is all ones, and adding it would corrupt every total.
+    pub fn update_stats(&mut self) -> Result<()> {
+        let gone = || self.regs.read(STATUS).0 == u32::MAX;
+        if !self.link.up {
+            return Ok(());
         }
+        if gone() {
+            return Err(Error::Gone);
+        }
+        let mut s = self.stats;
         for i in 0..usize::from(self.cfg.rss_queues) {
             let d = self.regs.read(rqdpc(i));
             self.regs.write(rqdpc(i), 0);
-            self.stats.rqdpc += u64::from(d);
+            s.rqdpc += u64::from(d);
         }
-        let regs = &self.regs;
-        self.stats.accumulate(|o| regs.read32(o));
+        s.accumulate(crate::stats::UPDATE, |o| self.regs.read32(o));
+        if gone() {
+            return Err(Error::Gone);
+        }
+        self.stats = s;
+        Ok(())
     }
 
     /// `STATUS` (a side-effect-free liveness check).

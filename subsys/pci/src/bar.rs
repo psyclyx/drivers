@@ -13,7 +13,7 @@ use crate::bus::Bdf;
 use crate::error::{Error, Fault, Invalid};
 use crate::regs::{
     IO_SPACE_LIMIT, PCI_BASE_ADDRESS_0, PCI_COMMAND, PCI_COMMAND_DECODE_ENABLE, PCI_COMMAND_MEMORY,
-    PCI_ROM_ADDRESS_MASK,
+    PCI_ERROR_RESPONSE, PCI_ROM_ADDRESS_MASK,
 };
 use crate::topology::{Bar, Resource, Rom};
 use crate::wire::bar::{
@@ -152,16 +152,23 @@ pub fn program_bar<C: PciConfig + ?Sized>(
     };
     cfg.write32(reg, new);
     let check = cfg.read32(reg);
+    // No BAR reads all ones (bit 0 is 0 for memory, bit 1 reserved for
+    // I/O): the function left the bus, not a decode mismatch.
+    let mut gone = check == PCI_ERROR_RESPONSE;
     let mut ok = (new ^ check) & kind.addr_mask() == 0;
     if kind.is_64() {
         let hi = encode_bar_high(addr);
         cfg.write32(reg + 4, hi);
-        ok &= cfg.read32(reg + 4) == hi;
+        let check = cfg.read32(reg + 4);
+        ok &= check == hi;
+        gone |= check == PCI_ERROR_RESPONSE && hi != PCI_ERROR_RESPONSE;
     }
     if let Some(c) = cmd {
         cfg.write16(PCI_COMMAND, c);
     }
-    if ok {
+    if gone {
+        Err(Error::Gone)
+    } else if ok {
         Ok(())
     } else {
         Err(Fault::BarMismatch { bdf, bar: index }.into())
@@ -186,7 +193,10 @@ pub fn program_rom<C: PciConfig + ?Sized>(
     let new = encode_rom(addr, enable);
     cfg.write32(reg, new);
     let check = cfg.read32(reg);
-    if (new ^ check) & PCI_ROM_ADDRESS_MASK == 0 {
+    if check == PCI_ERROR_RESPONSE {
+        // Bits 10:1 are reserved: all ones is a function that left.
+        Err(Error::Gone)
+    } else if (new ^ check) & PCI_ROM_ADDRESS_MASK == 0 {
         Ok(())
     } else {
         Err(Fault::BarMismatch { bdf, bar: 6 }.into())
@@ -380,5 +390,71 @@ mod tests {
         let (bars, rom) = read_bases(&Gone, 6, Some(PCI_ROM_ADDRESS), false);
         assert!(bars.iter().all(|b| *b == Bar::Unused));
         assert!(rom.is_none());
+    }
+
+    #[test]
+    fn programming_a_departed_function_is_gone_not_a_mismatch() {
+        // Regression (P4 removal sweep): the read-back of a BAR that
+        // reads all ones was reported as `Fault::BarMismatch`.
+        struct Gone;
+        impl PciConfig for Gone {
+            fn read32(&self, _: u16) -> u32 {
+                u32::MAX
+            }
+            fn write32(&self, _: u16, _: u32) {}
+        }
+        struct HighGone<'a>(&'a Dev);
+        impl PciConfig for HighGone<'_> {
+            fn read32(&self, off: u16) -> u32 {
+                if off == 0x20 {
+                    u32::MAX
+                } else {
+                    self.0.read32(off)
+                }
+            }
+            fn write32(&self, off: u16, v: u32) {
+                self.0.write32(off, v);
+            }
+        }
+        let bdf = Bdf::new(0, 1, 0);
+        for kind in [
+            BarKind::Mem32 { prefetch: false },
+            BarKind::Io,
+            BarKind::Mem64 { prefetch: true },
+        ] {
+            assert_eq!(
+                program_bar(&Gone, bdf, 0, kind, 0xc000_0000, false),
+                Err(Error::Gone)
+            );
+        }
+        assert_eq!(
+            program_rom(&Gone, bdf, PCI_ROM_ADDRESS, 0xfe00_0000, true, false),
+            Err(Error::Gone)
+        );
+        // Gone between the two halves of a 64-bit BAR.
+        let d = dev();
+        assert_eq!(
+            program_bar(
+                &HighGone(&d),
+                bdf,
+                3,
+                BarKind::Mem64 { prefetch: true },
+                0x80_0000_0000,
+                false
+            ),
+            Err(Error::Gone)
+        );
+        // A BAR genuinely placed at 0xffff_ffff_xxxx_xxxx is not gone.
+        assert!(
+            program_bar(
+                &d,
+                bdf,
+                3,
+                BarKind::Mem64 { prefetch: true },
+                0xffff_ffff_0000_0000,
+                false
+            )
+            .is_ok()
+        );
     }
 }

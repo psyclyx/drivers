@@ -100,16 +100,16 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 |-----------|------|----------|
 | `regs` (`RegLayout`, `kcs_state`, bitfields) | T3 | unit tests; proptests `layout_validity_and_access` (validity rule vs a reference, read/write round trip over every size/spacing/shift), `kcs_state_is_top_two_bits`; Kani `reg_layout_roundtrip` (every valid layout, every register, every value), `kcs_state_is_the_field` |
 | `wire::msg` | T3 | proptests against a reference encoder (`request_encode_matches_reference`: every error case and the exact bytes), `request_decode_any_bytes`, `response_answers_rule`, `completion_code_display`, `netfn_lun_is_bit_packing`, round trips; Kani `netfn_lun_roundtrip` (all bytes), `request_encode_decode`, `response_decode_encode`, `start_error_codes_distinct` |
-| `wire::device_id` | T3 | proptests against a byte-by-byte reference of IPMI table 20-2 (`device_id_matches_reference`, every accessor), `bcd_reference`, `bt_capabilities_reference`; Kani `device_id_decode_encode` (every length 0..=15), `bcd_bounded_and_exact` (all bytes), `bt_capabilities_roundtrip` |
+| `wire::device_id` | T3 | proptests against a byte-by-byte reference of IPMI table 20-2 (`device_id_matches_reference`, every accessor), `firmware_minor_is_the_bcd_digits`, `bt_capabilities_reference`; Kani `device_id_decode_encode` (every length 0..=15), `firmware_minor_is_bcd_or_none` (all bytes; the BCD is `pure-rtc`'s), `bt_capabilities_roundtrip` |
 | `kcs` (state machine) | T3 | unit tests; Kani `kcs_start_rules`, `kcs_steps_are_total` (from *every* state of a loaded transaction, three steps over arbitrary register contents and elapsed times: no panic, buffers in bounds, `take_result` within `out` and at least 3 bytes; the harnesses drive `event(regs, elapsed)`, the body under `step(now)`); scenarios below |
 | `bt` (state machine) | T3 | unit tests; Kani `bt_start_rules` (framing, seq, `MAX_BT_REQUEST`), `bt_steps_are_total` (every state incl. `PRINTME`/reset states, two steps over arbitrary registers); scenarios below |
-| `ctrl` (transaction loop, detect, capabilities) | T2 | 12 KCS + 10 BT scenario tests: Linux's register sequence (KCS `WRITE_START` … `WRITE_END`, last byte, `READ` per byte; BT `CLR_WR_PTR`, frame, `H2B_ATN`, `H_BUSY`, `B2H_ATN`, `CLR_RD_PTR`, `H_BUSY`), `reset_flags` at detect, capabilities applied/failed, seq wrap over 300 transactions, wide/shifted layouts with no wrong-width access, attention, B2H interrupt line, truncation, caller-driven loop, reset mid-transaction, 254-byte BT limit; 15 fault tests: vanish at attach and after bring-up (→ `Gone`), IBF stuck (3 timeouts then `Fault::Hosed`, then recovery), bogus ERROR state (→ `NotIpmi` after the abort was tried), one dropped response (abort dialogue + restart, succeeds), every response dropped (`Hosed` after 2 aborts / 3 tries), completion-code retries in `try_get_dev_id`, busy machine refused, BT dropped response retried with the same seq, early-life warm reset (`RESET1..3`) then success, wrong sequence (`bad packet` → `IPMI_TIMEOUT_ERR`), `LONG_BUSY` → `NODE_BUSY` → recovered, busy-from-start → `Timeout { Transaction }` at the computed bound; 2 proptests running random requests up to 270/250 bytes over KCS and BT against the model |
+| `ctrl` (transaction loop, detect, capabilities) | T2 | 12 KCS + 10 BT scenario tests: Linux's register sequence (KCS `WRITE_START` … `WRITE_END`, last byte, `READ` per byte; BT `CLR_WR_PTR`, frame, `H2B_ATN`, `H_BUSY`, `B2H_ATN`, `CLR_RD_PTR`, `H_BUSY`), `reset_flags` at detect, capabilities applied/failed, seq wrap over 300 transactions, wide/shifted layouts with no wrong-width access, attention, B2H interrupt line, truncation, caller-driven loop, reset mid-transaction, 254-byte BT limit; 15 fault tests: vanish at attach and after bring-up (→ `Gone`, mid-command within one tick), IBF stuck (3 timeouts then `Fault::Hosed`, then recovery), bogus ERROR state (→ `NotIpmi` after the abort was tried), one dropped response (abort dialogue + restart, succeeds), every response dropped (`Hosed` after 2 aborts / 3 tries), completion-code retries in `try_get_dev_id`, busy machine refused, BT dropped response retried with the same seq, early-life warm reset (`RESET1..3`) then success, wrong sequence (`bad packet` → `IPMI_TIMEOUT_ERR`), `LONG_BUSY` → `NODE_BUSY` → recovered, busy-from-start → `Timeout { Transaction }` at the computed bound; 2 proptests running random requests up to 270/250 bytes over KCS and BT against the model |
+| surprise removal, ordering | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` clean over KCS and BT bring-up and transactions (no DMA; every row `unordered`); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of attach + `identify` + Get Self Test (KCS) or + Get BT Capabilities (BT): `Gone` within 5 ms of the interface leaving, or the intact result; never `Hosed`, a completion code, or a timeout |
 | whole stack | T2+ | runs under `wasmtime` (`ipmi_wasm_demo`) and against QEMU `ipmi-bmc-sim` over both `isa-ipmi-kcs` and `isa-ipmi-bt` (`boot-qemu-x86`, `ipmi_device_id_kcs_and_bt`: Get Device ID, Get BT Capabilities, Get BMC Global Enables) |
 
-* Tests: 71 (17 unit, 12 KCS scenario, 10 BT scenario, 15 fault, 14 property, 3 model).
+* Tests: 75 (18 unit, 12 KCS scenario, 10 BT scenario, 15 fault, 3 audit, 13 property, 1 `Send`, 3 model).
 * Miri: the unit, KCS, BT and fault tests (54) pass under `miri test` (`MIRIFLAGS=-Zmiri-disable-isolation`, `PROPTEST_CASES=4`).
 * Kani: `scripts/kani.sh -p pure-ipmi` → 14 harnesses (13 + `elapsed_us_is_the_microseconds_between_steps`, the clock-to-countdown conversion under `step(now)`).
-* Tests: 70 in the driver crate (unit, scenario, fault, property, `Send`), 3 in the model.
 * Control future sizes (`tests/send.rs`, `Send` when the register type is
   `Send + Sync`): KCS `identify` 704 bytes, `command` 664, BT `identify` 704.
 * The model computes its latencies against `cx.now()` at every register
@@ -174,8 +174,6 @@ tries again; the state machine has already reset itself.
   but emits no `Event::Waited`.
 * `KcsState`/`BtState` are protocol states that change every step, not
   lifecycle stages, so they do not implement `hw::Staged`.
-* The BCD in Get Device ID's firmware revision stays local until
-  `spec/rtc` is adopted (cohesion pass 4, Phase 4 P4-d).
 * SMIC (`ipmi_smic_sm.c`) and SSIF (`ipmi_ssif.c`, IPMI over SMBus) are not
   implemented; neither are the BMC-side drivers (`kcs_bmc*.c`, `bt-bmc.c`).
 * No message layer: `ipmi_msghandler.c` (users, IPMB/LAN routing, Send/Get
@@ -191,3 +189,8 @@ tries again; the state machine has already reset itself.
   BMC global enables) is the caller's; the crate is exercised polled.
 * `SI_TIMEOUT_HOSED` back-off is exposed, not applied.
 * T4 trace equivalence with Linux is not claimed.
+* `exec` reads the status once more before every sleep and after a
+  completed transaction (`Interface::present`), so a departed interface is
+  `Gone` within a tick instead of being retried to the transaction bound
+  (Linux checks for `0xff` only in `kcs_detect`/`smic_detect`). A caller
+  driving `step` itself checks `present()` the same way.

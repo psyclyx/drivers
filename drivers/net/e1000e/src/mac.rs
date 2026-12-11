@@ -24,7 +24,7 @@
 
 use hw::{Diag, Mmio, Sleep, log};
 
-use crate::ctx::Hw;
+use crate::ctx::{Hw, flush};
 use crate::error::{Error, Fault, Unsupported, Wait};
 use crate::nvm::Nvm;
 use crate::phy::{Phy, adv, mii};
@@ -230,37 +230,25 @@ impl Mac {
 
     /// `e1000e_rar_set_generic()`: program `RAL/RAH[index]`, with the
     /// `STATUS` flushes that keep bridges from combining the two writes.
-    pub fn rar_set<H: Sleep + Diag + ?Sized, M: Mmio>(
-        hw: &Hw<'_, H, M>,
-        addr: &[u8; 6],
-        index: usize,
-    ) {
+    pub fn rar_set<M: Mmio>(regs: &M, addr: &[u8; 6], index: usize) {
         let (lo, hi) = rar_words(addr);
-        hw.write(ral(index), lo);
-        hw.flush();
-        hw.write(rah(index), hi);
-        hw.flush();
+        regs.write(ral(index), lo);
+        flush(regs);
+        regs.write(rah(index), hi);
+        flush(regs);
     }
 
     /// `e1000e_init_rx_addrs()`: `addr` into `RAR[0]`, zero the rest.
-    pub fn init_rx_addrs<H: Sleep + Diag + ?Sized, M: Mmio>(
-        &self,
-        hw: &Hw<'_, H, M>,
-        rar_count: usize,
-    ) {
-        Self::rar_set(hw, &self.addr, 0);
+    pub fn init_rx_addrs<M: Mmio>(&self, regs: &M, rar_count: usize) {
+        Self::rar_set(regs, &self.addr, 0);
         for i in 1..rar_count {
-            Self::rar_set(hw, &[0; 6], i);
+            Self::rar_set(regs, &[0; 6], i);
         }
     }
 
     /// `e1000e_update_mc_addr_list_generic()`: rebuild the whole MTA from
     /// `addrs`, written highest register first with a final flush.
-    pub fn update_mc_addr_list<H: Sleep + Diag + ?Sized, M: Mmio>(
-        &self,
-        hw: &Hw<'_, H, M>,
-        addrs: &[[u8; 6]],
-    ) {
+    pub fn update_mc_addr_list<M: Mmio>(&self, regs: &M, addrs: &[[u8; 6]]) {
         let mut shadow = [0u32; regs::MAX_MTA_REG];
         let n = usize::from(self.mta_reg_count).min(regs::MAX_MTA_REG);
         for a in addrs {
@@ -269,34 +257,30 @@ impl Mac {
             shadow[reg] |= 1 << (hash & 0x1F);
         }
         for i in (0..n).rev() {
-            hw.write(mta(i), shadow[i]);
+            regs.write(mta(i), shadow[i]);
         }
-        hw.flush();
+        flush(regs);
     }
 
     /// Zero the MTA (`init_hw`: "Zeroing the MTA").
-    pub fn clear_mta<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
+    pub fn clear_mta<M: Mmio>(&self, regs: &M) {
         for i in 0..usize::from(self.mta_reg_count) {
-            hw.write(mta(i), 0);
+            regs.write(mta(i), 0);
         }
     }
 
     /// `e1000_clear_vfta_generic()`.
-    pub fn clear_vfta<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) {
+    pub fn clear_vfta<M: Mmio>(regs: &M) {
         for i in 0..regs::VLAN_FILTER_TBL_SIZE {
-            hw.write(vfta(i), 0);
-            hw.flush();
+            regs.write(vfta(i), 0);
+            flush(regs);
         }
     }
 
     /// `e1000_write_vfta_generic()`.
-    pub fn write_vfta<H: Sleep + Diag + ?Sized, M: Mmio>(
-        hw: &Hw<'_, H, M>,
-        offset: usize,
-        value: u32,
-    ) {
-        hw.write(vfta(offset), value);
-        hw.flush();
+    pub fn write_vfta<M: Mmio>(regs: &M, offset: usize, value: u32) {
+        regs.write(vfta(offset), value);
+        flush(regs);
     }
 
     // ------------------------------------------------------------------
@@ -316,9 +300,9 @@ impl Mac {
     }
 
     /// `e1000e_config_collision_dist_generic()`.
-    pub fn config_collision_dist<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) {
-        hw.modify(TCTL, |t| t.with(Tctl::COLD, regs::COLLISION_DISTANCE));
-        hw.flush();
+    pub fn config_collision_dist<M: Mmio>(regs: &M) {
+        regs.modify(TCTL, |t| t.with(Tctl::COLD, regs::COLLISION_DISTANCE));
+        flush(regs);
     }
 
     /// `e1000e_check_for_copper_link()`. Returns whether link is up. Only
@@ -352,7 +336,7 @@ impl Mac {
         if !self.autoneg {
             return Err(Error::Device(Fault::ForcedLink));
         }
-        Self::config_collision_dist(hw);
+        Self::config_collision_dist(hw.regs);
         if let Err(e) = self.config_fc_after_link_up(hw, phy, sem).await {
             log!(hw.hal, Debug, "error configuring flow control: {e}");
             return Err(e);
@@ -509,7 +493,7 @@ impl Mac {
             .await?;
         if link {
             log!(hw.hal, Debug, "valid link established");
-            Self::config_collision_dist(hw);
+            Self::config_collision_dist(hw.regs);
             self.config_fc_after_link_up(hw, phy, sem).await?;
         } else {
             log!(hw.hal, Debug, "unable to establish link");
@@ -594,7 +578,7 @@ impl Mac {
     ) -> u16 {
         self.fc.current_mode = FcMode::None;
         let (ctrl, bmcr) = force_speed_duplex_regs(hw.read(CTRL), bmcr, self.forced_speed_duplex);
-        Self::config_collision_dist(hw);
+        Self::config_collision_dist(hw.regs);
         hw.write(CTRL, ctrl);
         bmcr
     }
@@ -618,7 +602,7 @@ impl Mac {
         hw: &Hw<'_, H, M>,
     ) -> Result<(), Error> {
         let ctrl = hw.read(CTRL).without(Ctrl::LRST);
-        Self::config_collision_dist(hw);
+        Self::config_collision_dist(hw.regs);
         self.commit_fc_settings(hw)?;
         hw.write(CTRL, ctrl);
         hw.flush();
@@ -913,16 +897,16 @@ impl Mac {
         hw.write(AIT, 0);
     }
     /// `e1000e_update_adaptive()`.
-    pub fn update_adaptive<H: Sleep + Diag + ?Sized, M: Mmio>(
+    pub fn update_adaptive<M: Mmio>(
         &mut self,
-        hw: &Hw<'_, H, M>,
+        regs: &M,
         collision_delta: u32,
         tx_packet_delta: u32,
     ) {
         let (ifs, write) = self.ifs.step(collision_delta, tx_packet_delta);
         self.ifs = ifs;
         if let Some(v) = write {
-            hw.write(AIT, u32::from(v));
+            regs.write(AIT, u32::from(v));
         }
     }
 }

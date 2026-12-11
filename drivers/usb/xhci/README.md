@@ -87,6 +87,7 @@ picks the mailbox. Fences are the driver's: the caller only implements
 | `xfer::Interrupter` | T0 T2 | every scenario; event ring full handling |
 | `ctrl` (bring-up, commands, ports) | T0 T2 T4 | BIOS handoff (released / forced / absent), halt/reset/init/run; `init_register_order_matches_linux` asserts the register write sequence of `xhci_gen_setup` -> `xhci_init` -> `xhci_run`; command timeout + abort + restart, abort without stop event, stuck ring; HCE; 32- and 64-byte contexts; every device speed; fault injection through `XhciModel::inject` (stuck ring, dropped events, forced codes, HCE) and `vanish` (every wait reports `Gone` at once, `take_irq` says `Gone`) |
 | `mem` | T0 T1 T2 | unit tests at both context sizes; scenarios |
+| Fences, syncs, surprise removal (cohesion pass 4, P4-e) | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over the whole BAR (the four `regs!` maps placed at CAPLENGTH, RTSOFF, DBOFF, arrays sized to the controller) for bring-up, enumeration and bulk loopback at three ring geometries (one 256-TRB segment; 4-TRB segments wrapping across links; chained links), and a command abort and restart; `tests/hcd.rs` and `tests/recovery.rs` assert the same after every USB-core scenario (streams, isochronous, stall, cancel, disconnect, zero-length packet, backpressure) and recovery scenario. `tests/gone.rs` (feature `usb`): the BAR in `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of a clean probe path (attach, handoff, halt, reset, program, run, root hub, enumeration, configuration, a bulk loopback; high and SuperSpeed): every run ends `Gone`, none panics or hangs (bounded in virtual time); removal after the last doorbell may finish `Ok` with the data checked |
 
 T0 holds for the crate: `#![forbid(unsafe_code)]`, clippy pedantic clean
 (`cargo clippy --workspace --all-targets`), builds for
@@ -130,9 +131,52 @@ the two are independent descriptions of the same layout. It follows the
 model conventions: `ModelConfig` + `config()`, `inject(Fault)`, `vanish()`
 (through `sim::Presence`).
 
-Counts: 112 tests without features (was 111), 124 with `usb` (the 6 HCD
-scenarios that lived in `pure-usb` plus 3 new, 2 HCD unit tests, the send
-test); all pass under `cargo nextest run -p pure-xhci --features usb`.
+Counts: 117 tests without features (112 before Phase 4 of cohesion pass
+4: 4 audit tests and 1 recovery test added), 131 with `usb` (124 before:
+plus the 2 removal sweeps); all pass under `cargo nextest run -p pure-xhci
+--features usb`.
+
+### Cohesion pass 4, Phase 4: audit and surprise-removal findings
+
+Each was found by the tests above and is pinned by them.
+
+* **Zeroed memory never cleaned to the device.** `Dcbaa::new`,
+  `Scratchpad::new`, `DeviceContext::new`/`clear`, `InputContext::new`/
+  `clear_endpoints`, `TrbRing::new`/`reset`, `EventRing::new`/`reset` and
+  `Interrupter::new` (the ERST) wrote controller-read memory with no
+  `sync_for_device`, nor did `Dcbaa::set`/`clear`/`set_scratchpad` and
+  `Scratchpad::set`. On a non-coherent machine the controller could read
+  stale cycle bits and pointers, and a dirty line written back later
+  could overwrite what the controller wrote into a device context or the
+  event ring. Linux gets zeroed coherent memory from
+  `dma_alloc_coherent`; each now syncs what it wrote.
+* **Pointers published before what they point at.** `Controller::program`
+  (CONFIG, CRCR, DCBAAP) and `Interrupter::program` (ERSTSZ, ERSTBA, ERDP)
+  wrote the registers with no `Fence::DmaWrite` after the DCBAA,
+  scratchpad array, command ring and ERST were filled: the controller
+  could fetch them before the writes landed. Linux's `writel()` carries
+  the barrier. Both now take `hal: &impl Barrier` and fence first (an API
+  change: `ctrl.program(hal, &dcbaa, &cmd_ring)`,
+  `intr.program(hal, write_hi_lo)`). `bios_handoff` and `halt` fence
+  before their first register write too (`writel()` again), so rings a
+  caller prepares before bring-up can never be overtaken.
+* **Controller-owned memory read without `sync_for_cpu`.**
+  `TrbRing::read_trb` (completion matching, the link-TRB rewrite,
+  `to_noop`), `InputContext::{control, slot, endpoint}` and `Dcbaa::get`
+  read memory handed to the controller with no `sync_for_cpu`; each now
+  syncs (a no-op on coherent machines).
+* `ERDP` is `unordered` in `XHCI_RT`: it hands event-ring space back to
+  the controller and publishes no CPU write.
+* **A vanished controller looked halted.** `Controller::command` checked
+  `USBSTS.HCH` first, and an all-ones `USBSTS` has it set, so a command
+  to a removed controller returned `Invalid(Halted)`; through `XhciHost`
+  the USB core saw a host error (`Host(0)`) and enumeration failed with
+  `NoConfigurations` or a transfer error instead of `Gone`. Linux's
+  `xhci_handshake` returns `-ENODEV` for all ones and the host is marked
+  dying (`-ESHUTDOWN` from then on). An all-ones `USBSTS` is now `Gone`
+  (`tests/recovery.rs` `command_on_a_vanished_controller_is_gone`). With
+  `pure-usb`'s `transfer_msg` fix, a bulk transfer to a removed
+  controller reports `ControllerGone` instead of `Timeout`.
 
 Future sizes (debug build, `tests/send.rs`, over `NopHal`, `HostDma` and
 `Sync` registers): `Controller::reset` 512 bytes, `bios_handoff` 480,
@@ -184,7 +228,7 @@ for the wiring sketch. The short version:
 3. Allocate `Dcbaa`, `Scratchpad` + `page_size()` pages, `CommandRing`,
    `EventRing` + ERST, wrap the interrupter register window:
    `Interrupter::new(ctrl.interrupter_window(bar, 0), ring, erst, quirks)`.
-4. `ctrl.program(&dcbaa, &cmd_ring)`, `intr.program(write_hi_lo)`,
+4. `ctrl.program(hal, &dcbaa, &cmd_ring)`, `intr.program(hal, write_hi_lo)` (each fences first),
    `ctrl.run(hal, &intr, 40_000).await`.
 5. Interrupt handler: `irq = handle.take_irq()` (`handle =
    ctrl.irq_handle(bar, msi)`, made once), then on the owner

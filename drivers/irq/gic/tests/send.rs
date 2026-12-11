@@ -4,35 +4,15 @@
 use gic::{Config, Distributor, Firmware, Priorities, Redistributor};
 use hw::dma::HostDma;
 use hw::testing::assert_send;
-use hw::{Mmio, NopHal};
-
-/// A register window with no state: `Send + Sync`, unlike `ArrayMmio`
-/// (whose `Cell`s make a future holding `&ArrayMmio` `!Send`).
-#[derive(Clone, Copy)]
-struct Regs;
-impl Mmio for Regs {
-    fn read32(&self, _: usize) -> u32 {
-        0
-    }
-    fn write32(&self, _: usize, _: u32) {}
-    fn read16(&self, _: usize) -> u16 {
-        0
-    }
-    fn write16(&self, _: usize, _: u16) {}
-    fn read8(&self, _: usize) -> u8 {
-        0
-    }
-    fn write8(&self, _: usize, _: u8) {}
-}
 
 #[test]
 fn control_futures_are_send() {
-    let hal = NopHal::<Regs, HostDma<[u8; 0]>>::new();
+    let hal = hw::testing::SendHal::<HostDma<[u8; 0]>>::new();
     let cfg = Config::for_iidr(0x0000_043b, &Firmware::default(), false);
     // Zeroed registers are not a GICv3 distributor; build the values the
     // futures borrow from a redistributor (which attaches on any TYPER).
-    assert!(Distributor::new(Regs, cfg).is_err());
-    let rd = Redistributor::new(Regs, cfg).unwrap();
+    assert!(Distributor::new(hw::testing::ZeroMmio, cfg).is_err());
+    let rd = Redistributor::new(hw::testing::ZeroMmio, cfg).unwrap();
     let prio = Priorities::new(true, true);
     {
         let f = rd.wake(&hal);

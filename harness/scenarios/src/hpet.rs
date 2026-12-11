@@ -69,18 +69,31 @@ pub fn clockevent(ctx: &mut Ctx) -> Result {
     ensure!(hpet.is_enabled(), "not enabled after enable()");
     println!("  enabled; legacy routing {}", hpet.legacy_routing());
 
-    // Clocksource: 1 ms of TSC is 1 ms of HPET, within 10 %.
-    let c0 = hpet.read_counter64();
-    let t0 = hal.now();
-    while hal.now().since(t0) < Duration::from_millis(1) {
+    // Clocksource: 1 ms of TSC is 1 ms of HPET, within 10 %. Each counter
+    // read is bracketed by two TSC reads, so a vCPU descheduled between a
+    // TSC read and the counter read (the host is busy) widens the bracket
+    // instead of failing the check: the HPET interval lies between the
+    // inner and outer TSC intervals.
+    let bracket = || {
+        let a = hal.now();
+        let c = hpet.read_counter64();
+        (a, c, hal.now())
+    };
+    let (a0, c0, b0) = bracket();
+    while hal.now().since(b0) < Duration::from_millis(1) {
         core::hint::spin_loop();
     }
-    let c1 = hpet.read_counter64();
+    let (a1, c1, b1) = bracket();
     let ns = hpet.ticks_to_ns(c1 - c0);
-    println!("  1 ms of TSC = {} ticks = {ns} ns of HPET", c1 - c0);
+    let inner = a1.since(b0).as_nanos() as u64;
+    let outer = b1.since(a0).as_nanos() as u64;
+    println!(
+        "  1 ms of TSC ({inner}..={outer} ns) = {} ticks = {ns} ns of HPET",
+        c1 - c0
+    );
     ensure!(
-        ns.abs_diff(1_000_000) < 100_000,
-        "HPET {ns} ns for 1 ms of TSC"
+        ns >= inner - inner / 10 && ns <= outer + outer / 10,
+        "HPET {ns} ns outside TSC {inner}..={outer} ns ±10 %"
     );
 
     let mut t = hpet.timer_ref(0).map_err(|e| err("timer 0", e))?;
@@ -110,22 +123,31 @@ pub fn clockevent(ctx: &mut Ctx) -> Result {
     }
     t.take_irq();
 
-    // Periodic at 1 kHz: count ten periods.
+    // Periodic at 1 kHz: count ten periods. Each observed status bit is a
+    // distinct period, so ten take at least nine periods of the HPET's own
+    // counter; a busy host only adds (coalesced periods are not counted),
+    // so the upper bound is a liveness bound, not a timing check.
     let period =
         block_on(t.set_state_periodic(hal, 1_000_000), || {}).map_err(|e| err("periodic", e))?;
+    let c0 = hpet.read_counter64();
     let t0 = hal.now();
     for i in 0..10 {
         poll_until(hal, Duration::from_millis(100), || t.irq_status())
             .ok_or_else(|| Failure::new(false, format_args!("period {i} never fired")))?;
         t.take_irq();
     }
+    let ticks = hpet.read_counter64() - c0;
     let ten = hal.now().since(t0);
     println!(
-        "  periodic {period} ticks: 10 periods in {ten:?}, comparator {:#x}",
+        "  periodic {period} ticks: 10 periods in {ticks} ticks ({ten:?}), comparator {:#x}",
         t.comparator()
     );
     ensure!(
-        ten >= Duration::from_millis(8) && ten <= Duration::from_millis(40),
+        ticks >= 9 * u64::from(period),
+        "10 periods of {period} ticks in {ticks} ticks"
+    );
+    ensure!(
+        ten <= Duration::from_secs(1),
         "10 periods of 1 ms took {ten:?}"
     );
 

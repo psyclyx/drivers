@@ -488,29 +488,11 @@ fn detection_is_returned_and_the_configuration_is_untouched() {
     }
 }
 
-/// Registers that are `Sync` (unlike `ArrayMmio`): the waits hold a
-/// borrow of the register view across a sleep, so a control future is
-/// `Send` iff `M: Sync`.
-struct SyncRegs;
-impl hw::Mmio for SyncRegs {
-    fn read32(&self, _: usize) -> u32 {
-        0
-    }
-    fn write32(&self, _: usize, _: u32) {}
-    fn read16(&self, _: usize) -> u16 {
-        0
-    }
-    fn write16(&self, _: usize, _: u16) {}
-    fn read8(&self, _: usize) -> u8 {
-        0
-    }
-    fn write8(&self, _: usize, _: u8) {}
-}
-
 #[test]
 fn control_futures_are_send() {
-    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
-    let mut ctrl = uart8250::Controller::new(SyncRegs, Config::pc_com()).expect("attach");
+    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
+    let mut ctrl =
+        uart8250::Controller::new(hw::testing::ZeroMmio, Config::pc_com()).expect("attach");
     let f = ctrl.autoconfig(&hal);
     hw::testing::assert_send(&f);
     // The README records these sizes (debug build).

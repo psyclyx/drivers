@@ -22,11 +22,11 @@ fn err(what: &str, e: impl core::fmt::Display) -> Failure {
 
 fn show(name: &str, id: &DeviceId) {
     println!(
-        "  {name}: device id {:#04x} rev {} fw {}.{} IPMI {}.{} mfg {:#08x} product {:#06x} support {:#04x}",
+        "  {name}: device id {:#04x} rev {} fw {}.{:x} IPMI {}.{} mfg {:#08x} product {:#06x} support {:#04x}",
         id.device_id,
         id.revision(),
         id.firmware_major(),
-        id.firmware_minor(),
+        id.firmware_revision_2,
         id.ipmi_major(),
         id.ipmi_minor(),
         id.manufacturer_id,

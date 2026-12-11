@@ -1,7 +1,8 @@
 //! On-the-wire data: the chapter 9 SETUP packet and standard descriptors,
 //! the BOS descriptor set, string descriptors, the hub class (chapter 11)
-//! descriptors, status words and requests, the HID class descriptor and
-//! boot-protocol reports, and the mass-storage Bulk-Only wrappers.
+//! descriptors, status words and requests, HID over USB (feature `hid`:
+//! the class requests' setup packets; the codecs are `pure-hid`'s), and
+//! the mass-storage Bulk-Only wrappers.
 //!
 //! Everything here is a pure encode/decode over bytes, usable without the
 //! rest of the crate (a packet-capture reader, a fuzzer or a device model
@@ -14,6 +15,7 @@
 pub mod bos;
 pub mod bot;
 pub mod ch9;
+#[cfg(feature = "hid")]
 pub mod hid;
 pub mod hub;
 pub mod string;
@@ -25,6 +27,7 @@ pub use ch9::{
     EndpointDescriptor, InterfaceAssociation, InterfaceDescriptor, SetupPacket, Speed,
     SsEndpointCompanion, TransferKind, descriptor, feature, request,
 };
+#[cfg(feature = "hid")]
 pub use hid::{HidDescriptor, KeyEvent, KeyEvents, KeyboardReport, MouseReport};
 pub use hub::{HubCharacteristics, HubDescriptor, HubStatus, PortChange, PortStatus, port_feature};
 pub use string::StringDescriptor;

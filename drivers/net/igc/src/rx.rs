@@ -152,14 +152,15 @@ pub struct RxQueue<M, D> {
 
 impl<M: Mmio, D: DmaBuffer> RxQueue<M, D> {
     /// A ring of `count` descriptors (64..=4096, a multiple of 8) over
-    /// `buf` for queue `index` (0..4). Zeroes the descriptors; the ring
-    /// starts empty.
+    /// `buf` for queue `index` (0..4). The ring starts empty; the
+    /// descriptors are zeroed when
+    /// [`configure_rx_ring`](crate::ctrl::Controller::configure_rx_ring) hands
+    /// the ring to the device, behind its `DmaWrite` fence.
     pub fn new(buf: D, regs: M, index: u8, count: u32, opts: RxOptions) -> Result<Self, Error> {
         check_geometry(index, count)?;
         bsizepkt(opts.buffer_len).ok_or(Invalid::RxBufferSize(opts.buffer_len))?;
-        let mut ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
+        let ring = DescRing::new(buf, count, ConstShift::<DESC_SHIFT>, RING_ALIGN)
             .map_err(Invalid::from)?;
-        ring.zero();
         Ok(Self {
             ring,
             regs,

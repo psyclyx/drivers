@@ -4,7 +4,8 @@
 mod common;
 
 use common::*;
-use hpet::{Config, Error, Timeouts, Wait};
+use hpet::regs::HPET_COUNTER;
+use hpet::{Config, Controller, Error, Timeouts, Wait};
 use hpet_model::{Fault, ModelConfig};
 use hw::Bound;
 
@@ -115,4 +116,57 @@ fn errors_display() {
     }
     .into();
     assert_eq!(e, Error::Gone);
+}
+
+// Fault sweep findings (`tests/audit.rs`): a block that leaves part-way.
+
+#[test]
+fn leaving_between_id_and_period_is_gone_not_a_bad_period() {
+    // Was `Unsupported(Period(0xffffffff))`.
+    let (sim, _) = world(ModelConfig::default());
+    let m = probe::fault::Faulty::new(sim.mmio(), probe::fault::GoneAfter { accesses: 1 });
+    assert!(matches!(
+        Controller::new(&m, Config::LINUX),
+        Err(Error::Gone)
+    ));
+}
+
+#[test]
+fn leaving_during_the_timer_walk_is_gone_not_garbage_caps() {
+    // Was Ok with timer capabilities decoded from all ones.
+    let (sim, _) = world(ModelConfig::default());
+    let m = probe::fault::Faulty::new(sim.mmio(), probe::fault::GoneAfter { accesses: 4 });
+    assert!(matches!(
+        Controller::new(&m, Config::LINUX),
+        Err(Error::Gone)
+    ));
+}
+
+#[test]
+fn leaving_after_the_first_counter_read_is_gone_at_once() {
+    // Was Ok: the all-ones polls differed from the first count, so a block
+    // that left after the restart "counted".
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    bring_up(&sim, &mut ctrl);
+    let first_count = sim
+        .trace()
+        .iter()
+        .position(
+            |a| matches!(a, sim::Access::Read { offset, .. } if *offset == HPET_COUNTER.offset),
+        )
+        .unwrap() as u64;
+    // Attach (on `world`'s mmio) made accesses the trace also holds, and
+    // a fresh controller repeats them, so the index carries over.
+    let (sim, _) = world(ModelConfig::default());
+    let m = probe::fault::Faulty::new(
+        sim.mmio(),
+        probe::fault::GoneAfter {
+            accesses: first_count + 1,
+        },
+    );
+    let mut c = Controller::new(&m, Config::LINUX).unwrap();
+    let t0 = sim.now();
+    assert_eq!(sim.run(c.enable(&sim)), Err(Error::Gone));
+    assert!(sim.now().since(t0) <= Timeouts::LINUX.counting.poll * 2);
+    assert_eq!(c.state(), hpet::State::Failed);
 }

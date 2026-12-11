@@ -494,6 +494,7 @@ impl Keyboard {
             return 2;
         }
         if self.id == 0xaca1 {
+            // linux: atkbd_select_set() ignores the NCD keyboard's SSCANSET result.
             param[0] = 3;
             let r = self
                 .command(hal, port, cfg, Cmd::ATKBD_SSCANSET, &mut param)
@@ -549,6 +550,7 @@ impl Keyboard {
                 return 2;
             }
         }
+        // linux: atkbd_select_set() ignores SETALL_MBR's result.
         let r = self
             .command(hal, port, cfg, Cmd::ATKBD_SETALL_MBR, &mut param)
             .await;

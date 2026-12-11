@@ -74,8 +74,8 @@ fn world_n<const E: usize, const Q: usize>() -> (S, HostN<E, Q>, Hub, D) {
         // The model reads the array through the bus; the value can go.
         drop(sp);
     }
-    ctrl.program(&dcbaa, &cmd);
-    intr.program(false);
+    ctrl.program(&sim, &dcbaa, &cmd);
+    intr.program(&sim, false);
     sim.run(ctrl.run(&sim, &intr, 40_000)).unwrap();
     let ctx = 33 * 64;
     let mem = core::array::from_fn(|_| SlotMemory {
@@ -88,6 +88,11 @@ fn world_n<const E: usize, const Q: usize>() -> (S, HostN<E, Q>, Hub, D) {
     let root = Hub::root(&host);
     let scratch = sim.alloc(4096, 64);
     (sim, host, root, scratch)
+}
+
+/// `probe`'s fence and sync auditors over everything the scenario did.
+fn audit<const E: usize, const Q: usize>(sim: &S, host: &HostN<E, Q>) {
+    common::assert_audit_clean(sim, host.controller().capabilities());
 }
 
 fn cfg() -> Config {
@@ -131,9 +136,14 @@ fn bring_up<const E: usize, const Q: usize>(
         {
             Connect::Device(mut dev) => {
                 let c = sim
-                    .run(enumerate::configure::<_, _, _, 4, 8>(
-                        host, sim, &cfg, &mut dev, scratch,
-                    ))
+                    .run(enumerate::configure::<
+                        _,
+                        _,
+                        _,
+                        4,
+                        8,
+                        { usb::config::RAW_DEFAULT },
+                    >(host, sim, &cfg, &mut dev, scratch))
                     .unwrap();
                 out.push((port, dev, c));
             }
@@ -161,6 +171,7 @@ fn loopback<const E: usize, const Q: usize>(
     let mut inb = sim.alloc(len.max(1), 64);
     let data = pattern(len, seed);
     out.write_bytes(0, &data);
+    out.sync_for_device(0, len);
     let t = Duration::from_secs(5);
     let p = Duration::from_micros(100);
     let n = sim.run(transfer_msg(
@@ -192,6 +203,7 @@ fn loopback<const E: usize, const Q: usize>(
     ))?;
     assert_eq!(n as usize, len);
     let mut got = vec![0u8; len];
+    inb.sync_for_cpu(0, len);
     inb.read_bytes(0, &mut got);
     assert_eq!(got, data);
     let _ = &mut inb;
@@ -227,6 +239,7 @@ fn enumerates_every_speed_and_loops_back() {
             loopback(&sim, &mut host, dev, len, i as u8).unwrap();
         }
     }
+    audit(&sim, &host);
 }
 
 #[test]
@@ -267,6 +280,7 @@ fn stall_is_reported_and_cleared() {
     ));
     // usb_get_descriptor retries after the stall and succeeds.
     assert_eq!(r.unwrap(), 18);
+    audit(&sim, &host);
 }
 
 #[test]
@@ -293,6 +307,7 @@ fn timeout_cancels_the_transfer() {
     // The endpoint works again once the device answers.
     sim.with_device(|m, _| m.device_mut(2).unwrap().faults.nak_bulk_in = false);
     loopback(&sim, &mut host, &dev, 1024, 3).unwrap();
+    audit(&sim, &host);
 }
 
 #[test]
@@ -334,6 +349,7 @@ fn disconnect_is_seen_and_slot_released() {
     let devs = bring_up(&sim, &mut host, &mut root, &mut scratch);
     assert_eq!(devs.len(), 1);
     loopback(&sim, &mut host, &devs[0].1, 4096, 4).unwrap();
+    audit(&sim, &host);
 }
 
 /// `usb_alloc_streams` over xHCI: the spare rings become Stream Context
@@ -383,6 +399,7 @@ fn streams_route_per_stream_and_free() {
     for s in [3u16, 1, 4, 2] {
         let mut b = sim.alloc(64, 64);
         b.write_bytes(0, &pattern(16 * usize::from(s), s as u8));
+        b.sync_for_device(0, 16 * usize::from(s));
         let xfer = Transfer {
             endpoint: 0x01,
             data: Segment::new(b.bus_addr(), 16 * u32::from(s)),
@@ -417,6 +434,7 @@ fn streams_route_per_stream_and_free() {
         let s = c.token - 100 + 1;
         assert_eq!(c.transferred, 16 * s);
         let mut got = vec![0u8; c.transferred as usize];
+        ins[(s - 1) as usize].sync_for_cpu(0, got.len());
         ins[(s - 1) as usize].read_bytes(0, &mut got);
         assert_eq!(got, pattern(got.len(), s as u8));
     }
@@ -436,6 +454,7 @@ fn streams_route_per_stream_and_free() {
         sim.run(host.alloc_streams(&sim, dev.handle, &[0x01], 2, t)),
         Err(TransferError::Unsupported)
     );
+    audit(&sim, &host);
 }
 
 /// Isochronous TDs over xHCI: each packet completes on its own, an IN
@@ -452,6 +471,7 @@ fn isoch_packets_complete_one_by_one() {
     assert!(host.frame_number().is_some());
     let mut out = sim.alloc(3 * 1024, 64);
     out.write_bytes(0, &pattern(3 * 1024, 7));
+    out.sync_for_device(0, 3 * 1024);
     // Three OUT packets of 1000, 1024 and 0 bytes, scheduled ASAP and by frame.
     for (k, len) in [1000u32, 1024, 0].into_iter().enumerate() {
         let xfer = Transfer {
@@ -519,11 +539,13 @@ fn isoch_packets_complete_one_by_one() {
         vec![(0, 1000, Ok(())), (1, 1024, Ok(())), (2, 0, Ok(()))]
     );
     let mut b = vec![0u8; 2024];
+    inb.sync_for_cpu(0, 2024);
     inb.read_bytes(0, &mut b[..1024]);
     inb.read_bytes(1024, &mut b[1024..]);
     let want = pattern(3 * 1024, 7);
     assert_eq!(&b[..1000], &want[..1000]);
     assert_eq!(&b[1000..], &want[1024..2048]);
+    audit(&sim, &host);
 }
 
 fn take_all<const E: usize, const Q: usize>(
@@ -545,6 +567,7 @@ fn zero_packet_flag_adds_a_zero_length_td() {
     let (_, dev, _) = bring_up(&sim, &mut host, &mut root, &mut scratch)[0].clone();
     let mut out = sim.alloc(1024, 64);
     out.write_bytes(0, &pattern(1024, 7));
+    out.sync_for_device(0, 1024);
     let t = Duration::from_secs(1);
     let p = Duration::from_micros(100);
     let zlp = |sim: &S| sim.with_device(|m, _| m.device(2).unwrap().zero_length_out);
@@ -571,6 +594,7 @@ fn zero_packet_flag_adds_a_zero_length_td() {
         sim.run(transfer_msg(&mut host, &sim, dev.handle, x, t, p)),
         Ok(1636)
     );
+    audit(&sim, &host);
 }
 
 /// With a full completion queue the host stops reading the event ring and
@@ -608,6 +632,7 @@ fn a_full_completion_queue_is_backpressure_not_loss() {
     tokens.sort_unstable();
     assert_eq!(tokens, [100, 101, 102, 103], "each exactly once");
     assert!(got.iter().all(|c| c.status.is_ok() && c.transferred == 64));
+    audit(&sim, &host);
     // Taking the host apart gives every slot's memory back.
     let parts = host.into_parts();
     assert_eq!(parts.memory.len(), 4);
@@ -644,6 +669,7 @@ fn cancel_one_transfer_keeps_the_others() {
     // Two packets of data for the two transfers left.
     let mut out = sim.alloc(1024, 64);
     out.write_bytes(0, &pattern(1024, 3));
+    out.sync_for_device(0, 1024);
     let x = Transfer::new(0x01, Segment::new(out.bus_addr(), 1024), 50);
     sim.run(transfer_msg(
         &mut host,
@@ -666,4 +692,5 @@ fn cancel_one_transfer_keeps_the_others() {
         }
     }
     assert_eq!(got, [(1, 512), (3, 512)]);
+    audit(&sim, &host);
 }

@@ -134,15 +134,27 @@ pub enum RarWrite {
     PchLpt,
 }
 
-/// The PHY workarounds after a PHY reset (`e1000_post_phy_reset_ich8lan()`).
+/// Which of Linux's two PCH PHY workaround sets applies: the `_hv_`
+/// functions for the 82577/82578 (PCH) and the `_lv_` ones for the 82579
+/// (PCH2): after a PHY reset (`e1000_post_phy_reset_ich8lan()`), the K1
+/// workarounds on link change and the OEM-bit and half-duplex fixups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PostPhyReset {
-    /// None.
+pub enum PchPhy {
+    /// Neither (ICH, and PCH-LPT and later).
     None,
-    /// `e1000_hv_phy_workarounds_ich8lan()` (82577/82578).
+    /// 82577/82578: `e1000_hv_phy_workarounds_ich8lan()`,
+    /// `e1000_k1_gig_workaround_hv()`.
     Hv,
-    /// `e1000_lv_phy_workarounds_ich8lan()` (82579).
+    /// 82579: `e1000_lv_phy_workarounds_ich8lan()`, `e1000_k1_workaround_lv()`.
     Lv,
+}
+
+impl PchPhy {
+    /// Either set (Linux's "PCHx parts").
+    #[must_use]
+    pub const fn any(self) -> bool {
+        !matches!(self, Self::None)
+    }
 }
 
 /// The software LCD configuration mask (`e1000_sw_lcd_config_ich8lan()`).
@@ -179,6 +191,9 @@ pub struct Chip {
     /// MDIC retries after a failed transaction (`phy->retry_count`: 2 on
     /// MTP/PTP, Linux "Perform retry on PHY transaction...").
     pub mdic_retries: u32,
+    /// Pause after every MDIC transaction (82579: "to avoid reading
+    /// duplicate data in the next MDIC transaction", `udelay(100)`).
+    pub mdic_gap: bool,
     /// The semaphore guarding the PHY (`phy.ops.acquire`).
     pub phy_lock: Protocol,
     /// The semaphore guarding the NVM (`nvm.ops.acquire`).
@@ -242,8 +257,55 @@ pub struct Chip {
     pub keep_mng_vlan: bool,
     /// `ICR` bit 22 is `ECCER`, not `TXQ0` (PCH-LPT and later).
     pub icr_ecc: bool,
-    /// PHY workarounds after a PHY reset.
-    pub post_phy_reset: PostPhyReset,
+    /// The PCH PHY workaround set.
+    pub pch_phy: PchPhy,
+    /// Unmanaged 82579: hardware's automatic PHY configuration is gated
+    /// around resets (`EXTCNF_CTRL.GATE_PHY_CFG`,
+    /// `e1000_gate_hw_phy_config_ich8lan()`).
+    pub gates_phy_config: bool,
+    /// The Kumeran lock-loss workaround at gigabit on IGP3
+    /// (`e1000_kmrn_lock_loss_workaround_ich8lan()`, ICH8).
+    pub kmrn_lock_loss: bool,
+    /// The IGP3 gig speed drop workaround on LPLU and power-down
+    /// (`e1000e_gig_downshift_workaround_ich8lan()`, ICH8).
+    pub gig_downshift: bool,
+    /// "Workaround for ICH8 bit corruption issue in FIFO memory": `PBA` 8K,
+    /// `PBS` 16K at reset.
+    pub fifo_corruption: bool,
+    /// Clear `STATUS` bit 31 at init (`e1000_initialize_hw_bits_ich8lan()`,
+    /// ICH8).
+    pub clear_status_bit31: bool,
+    /// The PCIe no-snoop bits have the opposite polarity: snoop is
+    /// `PCIE_NO_SNOOP_ALL` (ICH8).
+    pub no_snoop_inverted: bool,
+    /// The valid NVM bank is `EECD.SEC1VAL`, when it is valid
+    /// (`e1000_valid_nvm_bank_detect_ich8lan()`, ICH8/ICH9).
+    pub bank_in_eecd: bool,
+    /// Write `CRC_OFFSET` at reset so noise is a CRC error, not a bad packet
+    /// (PCH).
+    pub crc_offset_noise: bool,
+    /// Tx flow control hangs the hardware: default to Rx pause only (PCH,
+    /// `e1000_setup_link_ich8lan()`).
+    pub tx_pause_hang: bool,
+    /// Set the PHY config counter to 50 ms in `FEXTNVM3` at reset (PCH2).
+    pub phy_cfg_counter_50ms: bool,
+    /// The EMI register holding the Rx configuration the 10/100 link
+    /// workaround writes (`e1000_k1_gig_workaround`… in
+    /// `e1000_check_for_copper_link_ich8lan()`): `I82579_RX_CONFIG` or
+    /// `I217_RX_CONFIG`.
+    pub emi_rx_config: u16,
+    /// `I217_PLL_CLOCK_GATE` at gigabit (`0x1D5` on MTP/PTP, `0xFA` before).
+    pub pll_gate_1000: u16,
+    /// The `FEXTNVM6` K1-off workaround on link change (SPT only).
+    pub k1_off_workaround: bool,
+    /// The SPT/KBL Tx data corruption errata in `e1000_configure_tx()`
+    /// (`IOSFPC`, `TARC(0)` multi-queue request bits).
+    pub tx_corruption_errata: bool,
+    /// An uninitialised NVM checksum word is accepted ("Uninitialized NVM
+    /// Checksum on TGP platform - ignoring").
+    pub accept_uninit_checksum: bool,
+    /// MSI-X sets `RFCTL.ACK_DIS` (`e1000_configure_msix()`, 82574).
+    pub msix_ack_dis: bool,
     /// Software LCD configuration.
     pub lcd_config: LcdConfig,
 }
@@ -269,6 +331,7 @@ const fn lan(mac: MacType) -> Chip {
         phy_id: PhyIdRead::Generic,
         phy_id_expected: 0,
         mdic_retries: 0,
+        mdic_gap: false,
         phy_lock: Protocol::Swsm,
         nvm_lock: Protocol::Swsm,
         nvm_grant: true,
@@ -297,7 +360,23 @@ const fn lan(mac: MacType) -> Chip {
         laa_copy: false,
         keep_mng_vlan: false,
         icr_ecc: false,
-        post_phy_reset: PostPhyReset::None,
+        pch_phy: PchPhy::None,
+        gates_phy_config: false,
+        kmrn_lock_loss: false,
+        gig_downshift: false,
+        fifo_corruption: false,
+        clear_status_bit31: false,
+        no_snoop_inverted: false,
+        bank_in_eecd: false,
+        crc_offset_noise: false,
+        tx_pause_hang: false,
+        phy_cfg_counter_50ms: false,
+        emi_rx_config: crate::phy::reg::I217_RX_CONFIG,
+        pll_gate_1000: 0xFA,
+        k1_off_workaround: false,
+        tx_corruption_errata: false,
+        accept_uninit_checksum: false,
+        msix_ack_dis: false,
         lcd_config: LcdConfig::None,
     }
 }
@@ -354,6 +433,7 @@ const fn i82574_class(mac: MacType) -> Chip {
         d0_lplu: D0Lplu::Poemb,
         tarc0_init: 1 << 26,
         gcr_errata: true,
+        msix_ack_dis: matches!(mac, MacType::I82574),
         no_ipv6_ext: false,
         ..i82573_class(mac)
     }
@@ -363,6 +443,7 @@ const fn i82574_class(mac: MacType) -> Chip {
 const fn ich(mac: MacType, rar_entries: usize) -> Chip {
     let pch = (mac as u8) >= (MacType::Pchlan as u8);
     let lpt = (mac as u8) >= (MacType::PchLpt as u8);
+    let ich8 = matches!(mac, MacType::Ich8lan);
     Chip {
         family: Family::Ich8lan,
         phy: PhyType::Unknown,
@@ -374,6 +455,7 @@ const fn ich(mac: MacType, rar_entries: usize) -> Chip {
         } else {
             0
         },
+        mdic_gap: matches!(mac, MacType::Pch2lan),
         phy_lock: Protocol::SwFlag,
         nvm_lock: Protocol::None,
         nvm_grant: false,
@@ -401,10 +483,41 @@ const fn ich(mac: MacType, rar_entries: usize) -> Chip {
             _ => FcProfile::Pch2,
         },
         icr_ecc: lpt,
-        post_phy_reset: match mac {
-            MacType::Pchlan => PostPhyReset::Hv,
-            MacType::Pch2lan => PostPhyReset::Lv,
-            _ => PostPhyReset::None,
+        gates_phy_config: matches!(mac, MacType::Pch2lan),
+        kmrn_lock_loss: ich8,
+        gig_downshift: ich8,
+        fifo_corruption: ich8,
+        clear_status_bit31: ich8,
+        no_snoop_inverted: ich8,
+        no_ipv6_ext: ich8,
+        bank_in_eecd: matches!(mac, MacType::Ich8lan | MacType::Ich9lan),
+        crc_offset_noise: matches!(mac, MacType::Pchlan),
+        tx_pause_hang: matches!(mac, MacType::Pchlan),
+        phy_cfg_counter_50ms: matches!(mac, MacType::Pch2lan),
+        emi_rx_config: if matches!(mac, MacType::Pch2lan) {
+            crate::phy::reg::I82579_RX_CONFIG
+        } else {
+            crate::phy::reg::I217_RX_CONFIG
+        },
+        pll_gate_1000: if matches!(mac, MacType::PchMtp | MacType::PchPtp) {
+            0x1D5
+        } else {
+            0xFA
+        },
+        k1_off_workaround: matches!(mac, MacType::PchSpt),
+        tx_corruption_errata: matches!(mac, MacType::PchSpt),
+        accept_uninit_checksum: matches!(mac, MacType::PchTgp),
+        // e1000_initialize_hw_bits_ich8lan(): TARC(0) bits 23, 24, 26, 27,
+        // and 28, 29 on ICH8.
+        tarc0_init: (1 << 23)
+            | (1 << 24)
+            | (1 << 26)
+            | (1 << 27)
+            | if ich8 { (1 << 28) | (1 << 29) } else { 0 },
+        pch_phy: match mac {
+            MacType::Pchlan => PchPhy::Hv,
+            MacType::Pch2lan => PchPhy::Lv,
+            _ => PchPhy::None,
         },
         lcd_config: match mac {
             MacType::Ich8lan => LcdConfig::Ich8,
@@ -479,6 +592,6 @@ mod tests {
             regs::ICH_RAR_ENTRIES - 1
         );
         assert_eq!(Chip::of(MacType::PchMtp).mdic_retries, 2);
-        assert_eq!(Chip::of(MacType::Pch2lan).post_phy_reset, PostPhyReset::Lv);
+        assert_eq!(Chip::of(MacType::Pch2lan).pch_phy, PchPhy::Lv);
     }
 }

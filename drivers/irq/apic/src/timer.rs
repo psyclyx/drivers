@@ -19,7 +19,7 @@ use core::time::Duration;
 use hw::{Barrier, Diag, Fence, Sleep, lifecycle, log};
 
 use crate::ctrl::Config;
-use crate::error::{Invalid, Result, Unsupported};
+use crate::error::{Error, Invalid, Result, Unsupported};
 use crate::msr::Msr;
 use crate::regs::{
     APIC_LVTT, APIC_TDCR, APIC_TMCCT, APIC_TMICT, I82489DX_BASE_DIVIDER, LVT_TIMER_ONESHOT,
@@ -159,7 +159,7 @@ impl<X: Transport, R: Msr> Timer<X, R> {
     /// from `0xffffffff` ("There is no way the lapic can underflow in the
     /// 100ms detection time frame"), read `TMCCT` across
     /// `Timeouts::calibration` measured on [`Clock::now`](hw::Clock::now), derive the input
-    /// clock, shut the timer down. Below 1 MHz is
+    /// clock, shut the timer down. A `TMCCT` reading all ones is `Error::Gone`. Below 1 MHz is
     /// `Unsupported::TimerTooSlow` ("APIC frequency too slow"). Linux
     /// skips calibration with a TSC-deadline timer; this works in either
     /// mode.
@@ -178,6 +178,11 @@ impl<X: Transport, R: Msr> Timer<X, R> {
         let c1 = self.regs.read32(APIC_TMCCT.offset);
         let t1 = hal.now();
         self.shutdown(hal);
+        // TMICT is 0x0fffffff, so a live TMCCT never reads all ones: the
+        // page left, and the difference would be a nonsense frequency.
+        if c0 == u32::MAX || c1 == u32::MAX {
+            return Err(Error::Gone);
+        }
         let elapsed = t1.since(t0).as_nanos() as u64;
         let hz = bus_hz(c0.wrapping_sub(c1), Divide::By16, elapsed);
         log!(

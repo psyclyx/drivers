@@ -54,8 +54,8 @@ impl BootInterface {
     /// exactly one endpoint and it interrupt IN. The `n`th match (0 =
     /// first), so a composite keyboard+mouse device yields both.
     #[must_use]
-    pub fn probe<const I: usize, const E: usize>(
-        config: &Configuration<I, E>,
+    pub fn probe<const I: usize, const E: usize, const R: usize>(
+        config: &Configuration<I, E, R>,
         n: usize,
     ) -> Option<Self> {
         config

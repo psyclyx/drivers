@@ -69,7 +69,7 @@ impl ConsoleWorld {
         let tx = [0, 1].map(|p| split_queue(&sim, &ctrl, dev.tx_queue(p).unwrap(), 16));
         let mut live = Vec::new();
         for q in [&crx, &ctx].into_iter().chain(rx.iter()).chain(tx.iter()) {
-            setup(&mut ctrl, q).expect("setup");
+            setup(&sim, &mut ctrl, q).expect("setup");
             live.push(q.index());
         }
         go_live(&sim, &mut ctrl, &live);
@@ -168,6 +168,7 @@ impl ConsoleWorld {
         while let Some(u) = self.rx[p].poll_used(&self.sim) {
             let n = port::received_len(u.len, RX_BUF_LEN as u32) as usize;
             let mut b = vec![0u8; n];
+            self.rx_bufs[p].sync_for_cpu(u.token as usize * RX_BUF_LEN, n);
             self.rx_bufs[p].read_bytes(u.token as usize * RX_BUF_LEN, &mut b);
             v.extend_from_slice(&b);
             self.post_port(p, u.token);
@@ -239,8 +240,8 @@ fn single_port_device_reads_its_size() {
     // Without multiport, port 0's queues still carry data.
     let mut rx = split_queue(&sim, &ctrl, dev.rx_queue(0).unwrap(), 16);
     let mut tx = split_queue(&sim, &ctrl, dev.tx_queue(0).unwrap(), 16);
-    setup(&mut ctrl, &rx).unwrap();
-    setup(&mut ctrl, &tx).unwrap();
+    setup(&sim, &mut ctrl, &rx).unwrap();
+    setup(&sim, &mut ctrl, &tx).unwrap();
     go_live(&sim, &mut ctrl, &[0, 1]);
     let buf = sim.alloc(RX_BUF_LEN, 64);
     control::post_buf(
@@ -534,4 +535,40 @@ proptest! {
         }
         prop_assert_eq!(got, want);
     }
+}
+
+/// `probe`'s auditors over the multiport bring-up, the whole control
+/// handshake, port receive with reposting, and port transmit (sync and
+/// not): every publish fenced, every buffer synced.
+#[test]
+fn console_bring_up_and_ports_pass_the_fence_and_sync_audits() {
+    let mut w = ConsoleWorld::new(ModelConfig::console(), None);
+    w.handshake();
+    w.sim
+        .with_device(|m, bus| m.console_resize(bus, 0, 200, 60));
+    w.events();
+    for _ in 0..6 {
+        assert!(
+            w.sim
+                .with_device(|m, bus| m.console_inject(bus, 0, b"hello "))
+        );
+        assert_eq!(w.received(0), b"hello ");
+    }
+    let mut out = w.sim.alloc(64, 16);
+    out.write_bytes(0, b"abc");
+    out.sync_for_device(0, 3);
+    port::write(&mut w.tx[1], &w.sim, &[Segment::new(out.bus_addr(), 3)], 10).unwrap();
+    w.tx[1].kick(&w.sim);
+    while w.tx[1].poll_used(&w.sim).is_some() {}
+    let t = *w.ctrl.timeouts();
+    w.sim
+        .run(port::write_sync(
+            &w.sim,
+            &mut w.tx[0],
+            &[Segment::new(out.bus_addr(), 3)],
+            12u32,
+            &t,
+        ))
+        .unwrap();
+    assert_audits_clean(&w.sim, modern_map(&w.sim));
 }

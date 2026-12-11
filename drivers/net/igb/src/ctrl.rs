@@ -33,7 +33,7 @@ use core::time::Duration;
 
 use eth::pause::FcMode;
 use hw::time::{ms, s, us};
-use hw::{Bound, Diag, Instant, Mmio, PciConfig, PciKey, Sleep, lifecycle, log};
+use hw::{Barrier, Bound, Diag, Fence, Instant, Mmio, PciConfig, PciKey, Sleep, lifecycle, log};
 
 use crate::ctx::Hw;
 use crate::error::{Error, Fault, Invalid, Result, Unsupported};
@@ -401,6 +401,13 @@ impl<M: Mmio> Controller<M> {
         }
         let ctrl_ext = regs.read(CTRL_EXT);
         let fwsm = regs.read(FWSM);
+        let eecd = regs.read(EECD);
+        // linux: igb_rd32(): a read of all ones, confirmed by a second
+        // register reading all ones, is the device gone ("PCIe link lost"),
+        // not a board to refine.
+        if [ctrl_ext.0, fwsm.0, eecd.0].contains(&u32::MAX) && regs.read(STATUS).0 == u32::MAX {
+            return Err(Error::Gone);
+        }
         let board = cfg
             .board
             .refine(ctrl_ext, status, fwsm.get(regs::Fwsm::MODE));
@@ -409,7 +416,7 @@ impl<M: Mmio> Controller<M> {
         }
         let mac_type = board.mac;
         let t = &cfg.timeouts;
-        let nvm = Nvm::probe(regs.read(EECD), mac_type, board.func, t);
+        let nvm = Nvm::probe(eecd, mac_type, board.func, t);
         let mut mac = Mac::new(mac_type, board.media);
         mac.autoneg = cfg.autoneg;
         mac.forced_speed_duplex = cfg.forced_speed_duplex;
@@ -655,7 +662,7 @@ impl<M: Mmio> Controller<M> {
         }
         if !self.mac_read {
             // igb_probe(): hw->mac.ops.read_mac_addr after reset_hw.
-            let addr = Nvm::read_mac_addr_rar0(&hw);
+            let addr = Nvm::read_mac_addr_rar0(&hw)?;
             mac.perm_addr = addr;
             mac.addr = addr;
             self.mac_read = true;
@@ -957,7 +964,16 @@ impl<M: Mmio> Controller<M> {
         if let Some(alt) = self.nvm.check_alt_mac_addr(&hw, &mut self.sem).await? {
             self.mac.rar_set(&hw, &alt, 0)?;
         }
-        let addr = Nvm::read_mac_addr_rar0(&hw);
+        let addr = Nvm::read_mac_addr_rar0(&hw)?;
+        // linux: igb_probe() refuses an address !is_valid_ether_addr()
+        // ("Invalid MAC Address"); igb_rd32() has already reported the
+        // all-ones RAR read of a removed device as "PCIe link lost".
+        if !eth::MacAddr(addr).is_valid() {
+            if hw.is_gone() {
+                return Err(Error::Gone);
+            }
+            return Err(Fault::InvalidMacAddr { addr }.into());
+        }
         self.mac.perm_addr = addr;
         self.mac.addr = addr;
         self.mac_read = true;
@@ -1061,13 +1077,18 @@ impl<M: Mmio> Controller<M> {
     /// [`setup_rctl`](Self::setup_rctl), [`disable_tx_queues`](Self::disable_tx_queues),
     /// [`configure_tx_ring`](Self::configure_tx_ring) and
     /// [`configure_rx_ring`](Self::configure_rx_ring) per ring).
-    pub async fn configure<H: Sleep + Diag + ?Sized, D: hw::DmaBuffer>(
+    pub async fn configure<H: Sleep + Barrier + Diag + ?Sized, D: hw::DmaBuffer>(
         &mut self,
         hal: &H,
         tx: &mut TxQueue<M, D>,
         rx: &mut RxQueue<M, D>,
         mode: RxMode<'_>,
     ) -> Result<()> {
+        // The rings' descriptors, zeroed by `TxQueue::new`/`RxQueue::new`,
+        // are visible before the first register write (linux: wr32() is
+        // writel(), whose wmb() orders the coherent memset of
+        // igb_setup_{tx,rx}_resources() before it).
+        hal.fence(Fence::DmaWrite);
         self.get_hw_control();
         self.set_rx_mode(hal, mode)?;
         // igb_setup_tx_mode() (I210 Qav), igb_restore_vlan(): gaps.
@@ -1169,20 +1190,24 @@ impl<M: Mmio> Controller<M> {
     /// `igb_configure_tx_ring()`: base, length, head and tail, the
     /// prefetch/host/write-back thresholds and `QUEUE_ENABLE`. Resets the
     /// queue's software state and sets its limits.
-    pub fn configure_tx_ring<H: Sleep + Diag + ?Sized, D: hw::DmaBuffer>(
+    pub fn configure_tx_ring<H: Sleep + Barrier + Diag + ?Sized, D: hw::DmaBuffer>(
         &self,
         hal: &H,
         tx: &mut TxQueue<M, D>,
     ) {
         let hw = Self::hw(&self.regs, &self.cfg.timeouts, hal);
         let n = usize::from(tx.index());
+        // Zero the descriptors and order them before the ring is handed
+        // over (linux: the memset of igb_setup_tx_resources(), ordered by
+        // the writel() of the first wr32()).
+        tx.reset();
+        hal.fence(Fence::DmaWrite);
         let base = tx.bus_addr().0;
         hw.write(tdlen(n), tx.len_bytes());
         hw.write(tdbal(n), base as u32);
         hw.write(tdbah(n), (base >> 32) as u32);
         hw.write(tdh(n), 0);
         hw.write(tdt(n), 0);
-        tx.reset();
         tx.set_limits(self.tx_limits(tx.index()));
         let msix = self.cfg.int_mode == IntMode::MsiX;
         let mac = self.board.mac;
@@ -1200,7 +1225,7 @@ impl<M: Mmio> Controller<M> {
     /// enable with several queues and no Rx pause), the PF pool's `VMOLR`,
     /// thresholds and `QUEUE_ENABLE`. Resets the queue's software state
     /// and sets its options.
-    pub fn configure_rx_ring<H: Sleep + Diag + ?Sized, D: hw::DmaBuffer>(
+    pub fn configure_rx_ring<H: Sleep + Barrier + Diag + ?Sized, D: hw::DmaBuffer>(
         &self,
         hal: &H,
         rx: &mut RxQueue<M, D>,
@@ -1211,6 +1236,12 @@ impl<M: Mmio> Controller<M> {
         let bsize = rx::bsizepkt(self.cfg.rx_buffer_len)
             .ok_or(Invalid::RxBufferSize(self.cfg.rx_buffer_len))?;
         rx.set_options(self.rx_options())?;
+        // Zero the descriptors (so no stale DD is read back) and order
+        // them before any register write (linux: igb_configure_rx_ring()
+        // clears the first descriptor's write-back length before the
+        // RXDCTL wr32(), whose writel() orders it).
+        rx.reset();
+        hal.fence(Fence::DmaWrite);
         // disable the queue
         hw.write(rxdctl(n), Rxdctl(0));
         let base = rx.bus_addr().0;
@@ -1219,7 +1250,6 @@ impl<M: Mmio> Controller<M> {
         hw.write(rdlen(n), rx.len_bytes());
         hw.write(rdh(n), 0);
         hw.write(rdt(n), 0);
-        rx.reset();
         // igb_setup_srrctl()
         let mut s = Srrctl(0)
             .with(Srrctl::BSIZEHDR, rx::HDR_LEN >> 6)

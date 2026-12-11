@@ -22,7 +22,7 @@
 use core::time::Duration;
 
 use hw::dma::{BusAddr, DmaBuffer};
-use hw::hal::{Barrier, Diag, Sleep};
+use hw::hal::{Barrier, Diag, Fence, Sleep};
 use hw::mmio::{Access, Mmio, Reg, Window};
 use hw::time::{ms, s, us};
 use hw::wait::{self, Bound};
@@ -491,6 +491,11 @@ impl<M: Mmio> Controller<M> {
         hal: &H,
         force: bool,
     ) -> Result<Handoff> {
+        // The first register write of bring-up: order the caller's ring and
+        // context preparation before it, as Linux's `writel()` does, so no
+        // later write can be reordered ahead of memory prepared before
+        // bring-up began.
+        hal.fence(Fence::DmaWrite);
         let mut outcome = Handoff::NoLegacyCap;
         if let Some(off) = self.ports.legacy_offset {
             let mut legsup = Usblegsup(self.mmio.read32(off));
@@ -575,6 +580,9 @@ impl<M: Mmio> Controller<M> {
     /// Clear Run/Stop and the interrupt enables, then wait for HCHalted
     /// (Linux `xhci_quiesce` + `xhci_halt`).
     pub async fn halt<H: Sleep + Barrier + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        // linux: xhci_halt() writes USBCMD with `writel()`, which orders
+        // every earlier memory write (rings prepared before a re-init).
+        hal.fence(Fence::DmaWrite);
         self.quiesce();
         self.handshake(
             hal,
@@ -677,7 +685,18 @@ impl<M: Mmio> Controller<M> {
     /// `xhci_init`): CONFIG.MaxSlotsEn, CRCR (dequeue | RCS), DCBAAP, and
     /// DNCTRL Function Wake. Interrupter 0 is programmed by
     /// [`Interrupter::program`](crate::xfer::Interrupter::program).
-    pub fn program<D: DmaBuffer>(&self, dcbaa: &Dcbaa<D>, commands: &CommandRing<D>) {
+    ///
+    /// This hands the DCBAA (and the scratchpad array it points at) and the
+    /// command ring to the controller, so it issues [`Fence::DmaWrite`]
+    /// first: their zeroed contents and Link TRBs must be visible before
+    /// the pointers are (Linux gets this from `writel()`'s barrier).
+    pub fn program<B: Barrier + ?Sized, D: DmaBuffer>(
+        &self,
+        hal: &B,
+        dcbaa: &Dcbaa<D>,
+        commands: &CommandRing<D>,
+    ) {
+        hal.fence(Fence::DmaWrite);
         let op = self.op();
         let slots = u32::from(self.caps.max_slots());
         op.modify(CONFIG, |v| v.with(ConfigReg::MAX_SLOTS_EN, slots));
@@ -770,7 +789,14 @@ impl<M: Mmio> Controller<M> {
         cx: &mut CommandContext<'_, H, D, F>,
         cmd: Command,
     ) -> Result<CommandCompletionEvent> {
-        if self.usbsts().is_set(Usbsts::HCH) {
+        let sts = self.usbsts();
+        // An all-ones USBSTS has HCH set too: report the controller gone,
+        // not halted (linux: xhci_handshake()'s -ENODEV marks the host
+        // dying, and xhci_queue_command() then refuses with -ESHUTDOWN).
+        if sts.0 == u32::MAX {
+            return Err(Error::Gone);
+        }
+        if sts.is_set(Usbsts::HCH) {
             return Err(Error::Invalid(Invalid::Halted));
         }
         let hal = cx.hal;

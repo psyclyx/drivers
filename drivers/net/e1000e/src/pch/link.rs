@@ -2,6 +2,7 @@
 //! LTR, copper link checks and their workarounds, MAC reset, hardware
 //! init and link setup.
 
+use crate::chip::{Chip, PchPhy};
 use crate::ctx::Hw;
 use crate::error::{Error, Fault, Invalid, Step};
 use crate::mac::{Duplex, FcMode, Mac, Speed};
@@ -110,7 +111,7 @@ pub async fn check_for_copper_link<H: Sleep + Diag + ?Sized, M: Mmio>(
     let outcome: Result<bool, Error> = async {
         let link = phy.has_link(hw, sem, 1, core::time::Duration::ZERO).await?;
         let mt = mac.mac_type;
-        if mt == MacType::Pchlan {
+        if Chip::of(mt).pch_phy == PchPhy::Hv {
             k1_gig_workaround_hv(hw, phy, sem, link, st).await?;
         }
         // When connected at 10Mbps half-duplex, some parts are excessively
@@ -128,21 +129,15 @@ pub async fn check_for_copper_link<H: Sleep + Diag + ?Sized, M: Mmio>(
             hw.modify(TIPG, |t| t.with(Tipg::IPGT, ipgt));
             sem.acquire_phy(hw).await?;
             let r = async {
-                let emi_addr = if mt == MacType::Pch2lan {
-                    pr::I82579_RX_CONFIG
-                } else {
-                    pr::I217_RX_CONFIG
-                };
+                let emi_addr = Chip::of(mt).emi_rx_config;
                 write_emi_reg_locked(hw, phy, emi_addr, emi_val).await?;
                 if mt >= MacType::PchLpt {
                     let mut v = phy.read_locked(hw, pr::I217_PLL_CLOCK_GATE_REG).await?;
                     v &= !pr::I217_PLL_CLOCK_GATE_MASK;
                     v |= if matches!(speed, Speed::M100 | Speed::M10) {
                         0x3E8
-                    } else if matches!(mt, MacType::PchMtp | MacType::PchPtp) {
-                        0x1D5
                     } else {
-                        0xFA
+                        Chip::of(mt).pll_gate_1000
                     };
                     phy.write_locked(hw, pr::I217_PLL_CLOCK_GATE_REG, v).await?;
                     if speed == Speed::M1000 {
@@ -199,7 +194,7 @@ pub async fn check_for_copper_link<H: Sleep + Diag + ?Sized, M: Mmio>(
         st.eee_lp_ability = 0;
         if mt >= MacType::PchLpt {
             let mut fextnvm6 = hw.read(FEXTNVM6);
-            if mt == MacType::PchSpt {
+            if Chip::of(mt).k1_off_workaround {
                 // FEXTNVM6 K1-off workaround - for SPT only
                 if hw.read(PCIEANACFG) & ich::FEXTNVM6_K1_OFF_ENABLE != 0 {
                     fextnvm6 |= ich::FEXTNVM6_K1_OFF_ENABLE;
@@ -212,9 +207,10 @@ pub async fn check_for_copper_link<H: Sleep + Diag + ?Sized, M: Mmio>(
         if !link {
             return Ok(false);
         }
-        match mt {
-            MacType::Pch2lan | MacType::Pchlan => {
-                if mt == MacType::Pch2lan {
+        let pch_phy = Chip::of(mt).pch_phy;
+        match pch_phy {
+            PchPhy::Hv | PchPhy::Lv => {
+                if pch_phy == PchPhy::Lv {
                     k1_workaround_lv(hw, phy, sem).await?;
                 }
                 if phy.kind == PhyType::I82578 {
@@ -234,7 +230,7 @@ pub async fn check_for_copper_link<H: Sleep + Diag + ?Sized, M: Mmio>(
                 })
                 .await?;
             }
-            _ => {}
+            PchPhy::None => {}
         }
         // Check if there was DownShift, must be checked immediately after link-up
         phy.check_downshift(hw, sem).await?;
@@ -245,7 +241,7 @@ pub async fn check_for_copper_link<H: Sleep + Diag + ?Sized, M: Mmio>(
         if !mac.autoneg {
             return Err(Error::Device(Fault::ForcedLink));
         }
-        Mac::config_collision_dist(hw);
+        Mac::config_collision_dist(hw.regs);
         if let Err(e) = mac.config_fc_after_link_up(hw, phy, sem).await {
             log!(hw.hal, Debug, "error configuring flow control: {e}");
             return Err(e);
@@ -311,7 +307,7 @@ pub async fn get_link_up_info<H: Sleep + Diag + ?Sized, M: Mmio>(
     st: &mut IchState,
 ) -> Result<(Speed, Duplex), Error> {
     let (speed, duplex) = mac.get_speed_and_duplex(hw);
-    if mac.mac_type == MacType::Ich8lan && phy.kind == PhyType::Igp3 && speed == Speed::M1000 {
+    if Chip::of(mac.mac_type).kmrn_lock_loss && phy.kind == PhyType::Igp3 && speed == Speed::M1000 {
         kmrn_lock_loss_workaround(hw, mac, phy, nvm, sem, st).await?;
     }
     Ok((speed, duplex))
@@ -347,11 +343,11 @@ pub async fn reset_hw<H: Sleep + Diag + ?Sized, M: Mmio>(
     hw.flush();
     hw.sleep(t.after_tx_rx_disable).await;
     // Workaround for ICH8 bit corruption issue in FIFO memory
-    if mt == MacType::Ich8lan {
+    if Chip::of(mt).fifo_corruption {
         hw.write(PBA, regs::Pba(regs::PBA_8K));
         hw.write(PBS, regs::PBS_16K);
     }
-    if mt == MacType::Pchlan {
+    if Chip::of(mt).pch_phy == PchPhy::Hv {
         // Save the NVM K1 bit setting
         let kum = nvm.read_word(hw, sem, ich::NVM_K1_CONFIG).await?;
         st.nvm_k1_enabled = kum & ich::NVM_K1_ENABLE != 0;
@@ -362,7 +358,7 @@ pub async fn reset_hw<H: Sleep + Diag + ?Sized, M: Mmio>(
         // make sure the interface between MAC and the external PHY is reset.
         ctrl = ctrl.with(Ctrl::PHY_RST, 1);
         // Gate automatic PHY configuration by hardware on non-managed 82579
-        if mt == MacType::Pch2lan && !hw.read(FWSM).is_set(Fwsm::FW_VALID) {
+        if Chip::of(mt).gates_phy_config && !hw.read(FWSM).is_set(Fwsm::FW_VALID) {
             gate_hw_phy_config(hw, mt, true);
         }
     }
@@ -372,7 +368,7 @@ pub async fn reset_hw<H: Sleep + Diag + ?Sized, M: Mmio>(
     // cannot issue a flush here because it hangs the hardware
     hw.sleep(t.after_mac_reset_ich).await;
     // Set Phy Config Counter to 50msec
-    if mt == MacType::Pch2lan {
+    if Chip::of(mt).phy_cfg_counter_50ms {
         hw.modify(FEXTNVM3, |v| {
             (v & !ich::FEXTNVM3_PHY_CFG_COUNTER_MASK) | ich::FEXTNVM3_PHY_CFG_COUNTER_50MSEC
         });
@@ -388,7 +384,7 @@ pub async fn reset_hw<H: Sleep + Diag + ?Sized, M: Mmio>(
     // For PCH, this write will make sure that any noise will be detected as
     // a CRC error and be dropped rather than show up as a bad packet to the
     // DMA engine.
-    if mt == MacType::Pchlan {
+    if Chip::of(mt).crc_offset_noise {
         hw.write(CRC_OFFSET, 0x6565_6565);
     }
     hw.write(IMC, Icr::ALL);
@@ -417,12 +413,7 @@ pub fn initialize_hw_bits<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>, 
     hw.modify(txdctl(0), |r| r.with(regs::Txdctl::COUNT_DESC, 1));
     hw.modify(txdctl(1), |r| r.with(regs::Txdctl::COUNT_DESC, 1));
     // Transmit Arbitration Control 0
-    let mut reg = hw.read(tarc(0));
-    if mac == MacType::Ich8lan {
-        reg |= (1 << 28) | (1 << 29);
-    }
-    reg |= (1 << 23) | (1 << 24) | (1 << 26) | (1 << 27);
-    hw.write(tarc(0), reg);
+    hw.write(tarc(0), hw.read(tarc(0)) | Chip::of(mac).tarc0_init);
     // Transmit Arbitration Control 1
     let mut reg = hw.read(tarc(1));
     if hw.read(TCTL).is_set(Tctl::MULR) {
@@ -433,7 +424,7 @@ pub fn initialize_hw_bits<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>, 
     reg |= (1 << 24) | (1 << 26) | (1 << 30);
     hw.write(tarc(1), reg);
     // Device Status
-    if mac == MacType::Ich8lan {
+    if Chip::of(mac).clear_status_bit31 {
         hw.modify(STATUS, |s| s.without(Status::BIT31));
     }
     // work-around descriptor data corruption issue during nfs v2 udp
@@ -442,7 +433,7 @@ pub fn initialize_hw_bits<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>, 
         let mut r = r.with(Rfctl::NFSW_DIS, 1).with(Rfctl::NFSR_DIS, 1);
         // Disable IPv6 extension header parsing because some malformed IPv6
         // headers can hang the Rx.
-        if mac == MacType::Ich8lan {
+        if Chip::of(mac).no_ipv6_ext {
             r = r
                 .with(Rfctl::IPV6_EX_DIS, 1)
                 .with(Rfctl::NEW_IPV6_EXT_DIS, 1);
@@ -489,7 +480,7 @@ pub async fn init_hw<H: Sleep + Diag + ?Sized, M: Mmio>(
         hw::ignore(hw.hal, Step::RarClear, rar_set(hw, mac, &[0; 6], i).await);
     }
     // Zero out the Multicast HASH table
-    mac.clear_mta(hw);
+    mac.clear_mta(hw.regs);
     // The 82578 Rx buffer will stall if wakeup is enabled in host and the
     // ME. Disable wakeup by clearing the host wakeup bit. Reset the phy
     // after disabling host wakeup to reset the Rx buffer.
@@ -513,7 +504,7 @@ pub async fn init_hw<H: Sleep + Diag + ?Sized, M: Mmio>(
     hw.modify(txdctl(1), policy);
     // ICH8 has opposite polarity of no_snoop bits. By default, we should
     // use snoop behavior.
-    let snoop = if mt == MacType::Ich8lan {
+    let snoop = if Chip::of(mt).no_snoop_inverted {
         regs::PCIE_NO_SNOOP_ALL
     } else {
         !regs::PCIE_NO_SNOOP_ALL
@@ -576,7 +567,7 @@ pub async fn setup_link<H: Sleep + Diag + ?Sized, M: Mmio>(
     // ICH parts do not have a word in the NVM to determine the default flow
     // control setting, so we explicitly set it to full.
     if mac.fc.requested_mode.is_none() {
-        mac.fc.requested_mode = Some(if mac.mac_type == MacType::Pchlan {
+        mac.fc.requested_mode = Some(if Chip::of(mac.mac_type).tx_pause_hang {
             // Workaround h/w hang when Tx flow control enabled
             FcMode::RxPause
         } else {
@@ -674,7 +665,7 @@ async fn phy_hw_reset_for_setup<H: Sleep + Diag + ?Sized, M: Mmio>(
     sem: &mut Semaphore,
     _st: &mut IchState,
 ) -> Result<(), Error> {
-    if mac.mac_type == MacType::Pch2lan && !hw.read(FWSM).is_set(Fwsm::FW_VALID) {
+    if Chip::of(mac.mac_type).gates_phy_config && !hw.read(FWSM).is_set(Fwsm::FW_VALID) {
         gate_hw_phy_config(hw, mac.mac_type, true);
     }
     phy.hw_reset_generic(hw, sem, CfgDone::Ich8lan, mac.port_b)

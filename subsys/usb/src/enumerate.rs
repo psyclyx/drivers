@@ -1114,12 +1114,13 @@ pub async fn set_configuration<
     H: Sleep + Barrier + Diag,
     const I: usize,
     const E: usize,
+    const R: usize,
 >(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
     dev: &mut Device,
-    config: &Configuration<I, E>,
+    config: &Configuration<I, E, R>,
 ) -> Result<()> {
     let value = config.desc.configuration_value;
     let draw = config.desc.max_power_ma(dev.speed);
@@ -1197,19 +1198,25 @@ pub const fn parse_context(dev: &Device) -> crate::config::ParseContext {
 /// returned [`Configuration`] (class descriptors) are valid until the
 /// caller reuses it. `Protocol::NoConfigurations` when none is usable
 /// ("no configuration chosen from N choices").
+///
+/// The caller picks the sizes: `I` interfaces, `E` endpoints and `R` raw
+/// bytes kept ([`Configuration::raw`]; a large UAC2 device needs more
+/// than [`RAW_DEFAULT`](crate::config::RAW_DEFAULT), and
+/// [`Configuration::raw_complete`] says whether `R` sufficed).
 pub async fn configure<
     HC: HostController,
     H: Sleep + Barrier + Diag,
     D: DmaBuffer,
     const I: usize,
     const E: usize,
+    const R: usize,
 >(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
     dev: &mut Device,
     scratch: &mut D,
-) -> Result<Configuration<I, E>> {
+) -> Result<Configuration<I, E, R>> {
     let n = num_configurations(dev)?;
     let ctx = parse_context(dev);
     let mut cands = [ConfigCandidate {
@@ -1248,7 +1255,7 @@ pub async fn configure<
         .position(|c| c.value == value)
         .unwrap_or(0);
     let len = read_configuration(host, hal, cfg, dev, scratch, indices[pick]).await?;
-    let config = Configuration::<I, E>::parse(&DmaBytes(&*scratch), len, ctx)
+    let config = Configuration::<I, E, R>::parse(&DmaBytes(&*scratch), len, ctx)
         .map_err(|_| Error::from(Protocol::InvalidConfiguration))?;
     set_configuration(host, hal, cfg, dev, &config).await?;
     Ok(config)
@@ -1273,12 +1280,13 @@ pub async fn set_interface<
     H: Sleep + Barrier + Diag,
     const I: usize,
     const E: usize,
+    const R: usize,
 >(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
     dev: &Device,
-    config: &Configuration<I, E>,
+    config: &Configuration<I, E, R>,
     current_alts: &mut [u8; 32],
     interface: u8,
     alternate: u8,

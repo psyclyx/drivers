@@ -145,11 +145,12 @@ quirks::*                      const tables + lookup functions
 | `irq` (classification) | T3 | Kani: `irq_classification` (error bits, control-path bits, all-ones) |
 | `mcq::cqe_index` | T3 | Kani: `cqe_task_tag_in_range` |
 | `eh` (UIC flags, record, escalation) | T1, T2, T3 | 3 unit tests, 15 fault scenarios (incl. `Recovery::Manual` stopping before a reset); Kani: `uic_error_flags`, `error_plan` |
-| `list`, `mcq`, `tmf`, `ctrl` | T2 | 43 scenario tests against `pure-ufs-model` (15 bring-up incl. the `Send` check, 13 I/O incl. MCQ, 15 faults) and 2 property tests (random write/read batches through the legacy list and three MCQ queues against a shadow disk) |
+| `list`, `mcq`, `tmf`, `ctrl` | T2 | 44 scenario tests against `pure-ufs-model` (15 bring-up incl. the `Send` check, 14 I/O incl. MCQ and a dedicated device-management queue, 15 faults) and 2 property tests (random write/read batches through the legacy list and three MCQ queues against a shadow disk) |
+| `probe` audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` clean against `regs::UFS` over legacy and MCQ bring-up, a block written and read back, a descriptor read, an LU reset (legacy) and stop; `GoneAfter { accesses: k }` (`probe::Faulty`) for every `k` over attach + bring-up (334 accesses legacy, 374 MCQ) ends in `Error::Gone` (or `Ok` only when no read was lost), with a hang guard, never a panic |
 | QEMU | — | `ufs_legacy_roundtrip` and `ufs_mcq_roundtrip` pass against QEMU 11.1 `-device ufs` (UFSHCI 4.1) with `ufs-lu` |
 
-Totals: 87 tests (42 unit incl. 16 proptests, 43 scenario, 2 property
-scenario), 17 Kani harnesses (`scripts/kani.sh -p ufs`; the slowest,
+Totals: 92 tests (42 unit incl. 16 proptests, 44 scenario, 4 `probe`
+audit and removal sweep, 2 property scenario), 17 Kani harnesses (`scripts/kani.sh -p ufs`; the slowest,
 `ucd_index_of_inverts`, takes about 45 s, everything else under 12 s). Miri: the library unit
 tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
 pure-ufs --lib`; isolation must be off for proptest's failure
@@ -167,6 +168,33 @@ ABORT TASK / `UTRLCLR` and through MCQ SQ cleanup, resets that keep failing
 (`Error` state, saved errors restored), OCS errors, CHECK CONDITION, UNIT
 ATTENTION after link startup.
 
+### Audit findings (cohesion pass 4)
+
+The `probe` audit and the removal sweep found, and the driver now fixes:
+
+* **MCQ CQ zeroing not fenced before the queue is enabled.**
+  `HwQueue::make_operational` zeroed and synced the CQ, then wrote
+  `CQIE`/`CQATTR`/`SQATTR` (enable) with no `Fence::DmaWrite` between:
+  on a weakly ordered host the controller could post into a CQ whose
+  zeroes were not yet visible. Linux gets the order from `writel()`
+  (`ufshcd_mcq_make_queues_operational()`). It now takes a `Barrier` and
+  fences (so does `Transport::on_operational`, and
+  `Controller::make_operational` needs `H: Barrier`).
+* **A removal during a device-management command was a timeout.** The
+  command never completes, `exec_dev_cmd` cleared it and returned
+  `Timeout`; the clear's all-ones `UTRLDBR`/`SQRTS` read already said
+  `Gone`. Now `Gone`. MCQ: a failed SQ stop also left the device
+  management tag marked busy, so a retry got `TagBusy`; the queue now
+  forgets it whatever the outcome, and NOP OUT retries stop at `Gone`.
+* **All-ones UIC results read as device faults.** `ARG2` of all ones
+  became `Fault::Uic { result: 0xff }`, and an all-ones `HCS` after a
+  power mode change `Fault::PowerMode { upmcrs: 7 }`; both are `Gone`
+  now (an all-ones `ARG3` is checked against `HCS`).
+* **Bring-up succeeded with the device gone.** Linux tolerates a failed
+  `fPowerOnWPEn` read and a failed `ufshcd_get_max_pwr_mode()`; the
+  driver did too, so a removal there returned `Ok` with defaults. Those
+  two still tolerate errors, but not `Gone`.
+
 ## Control futures
 
 Every control future is `Send` when the caller's `M`, `D` and `H` are
@@ -183,6 +211,9 @@ embedder that pins them in a static:
 | `Controller::task_management` | 744 |
 
 ## Performance
+
+These numbers predate cohesion pass 4 (not re-run; the data path did not
+change in that pass beyond a fence in queue programming).
 
 `cargo bench -p pure-ufs` (criterion, release, `NopHal` + `ArrayMmio` +
 `HostDma`; the fake controller's writes are inside the measured loop):
@@ -229,17 +260,24 @@ kernel"). Points that matter:
   QEMU's does; the caller's SCSI layer (or a TEST UNIT READY loop, see the
   QEMU scenario) consumes it.
 
+* `complete_dev_init`'s `fDeviceInit` poll (a query per look) runs under
+  `hw::wait::Paced` (cohesion pass 4): it reports one `Event::Waited`
+  (`Wait::DeviceInit`), still maps a timeout to `Fault::DeviceInitPending`,
+  and stops at once on `Gone` (`bringup.rs` `stuck_fdeviceinit_is_reported`).
+
 ## Known gaps
 
 * The device-management completion is observed through the queue that
-  carries it (`UTRLDBR` and the UTRD's OCS in legacy mode, the shared CQ
-  in MCQ mode), so the async queries borrow that queue; a dedicated MCQ
-  hardware queue for device management would let them borrow only the
-  slot. The transfer list's and each queue's UCD pool still has an
-  (unused) entry for the reserved tag.
-* `complete_dev_init` polls `fDeviceInit` with a query per probe, so it
-  is a hand-written loop on the `Timeouts::fdeviceinit` bound and emits no
-  `Event::Waited` (`hw::wait::until` takes a sync probe).
+  carries it (`UTRLDBR` and the UTRD's OCS in legacy mode, a CQ in MCQ
+  mode), so the async queries borrow that queue. A dedicated MCQ queue
+  for device management needs no driver support: create queue 0 with
+  depth 1 (only the reserved tag) and pass it as the query queue (and
+  first in `McqQueues`); `mcq_dedicated_device_management_queue` does
+  this. It is not the default because Linux dropped it: 6.3–6.12 had
+  `hba->dev_cmd_queue = &hba->uhq[0]`, current Linux (7.4) issues device
+  commands on the reserved tag of a shared queue, as this driver does.
+  The transfer list's and each queue's UCD pool still has an (unused)
+  entry for the reserved tag.
 * No interrupt aggregation (PCI hosts do not set `UFSHCD_CAP_INTR_AGGR`),
   no auto-hibernate programming (`AHIT`) and so no auto-hibernate error
   handling, no clock gating/scaling, no runtime or system PM (device power
@@ -257,5 +295,5 @@ kernel"). Points that matter:
 * `ufshcd_eh_timed_out()` (per-command SCSI timeouts) is the caller's:
   `Timeouts::io` is Linux's SCSI default, the caller calls `abort_task` or
   `force_reset` + `err_handler`.
-* The model emulates one LU (LU0) and the well-known LUs only in the
-  device descriptor counts; REPORT LUNS is not implemented.
+* The model emulates one LU (LU0, a `pure-scsi-model` target) and the
+  well-known LUs only in the device descriptor counts.

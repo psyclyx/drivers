@@ -29,7 +29,7 @@ pub async fn rar_set_pch2lan<H: Sleep + Diag + ?Sized, M: Mmio>(
 ) -> Result<(), Error> {
     let (lo, hi) = crate::mac::rar_words(addr);
     if index == 0 {
-        Mac::rar_set(hw, addr, 0);
+        Mac::rar_set(hw.regs, addr, 0);
         return Ok(());
     }
     // RAR[1-6] are owned by manageability. Skip those and program the next
@@ -86,7 +86,7 @@ pub async fn rar_set_pch_lpt<H: Sleep + Diag + ?Sized, M: Mmio>(
 ) -> Result<(), Error> {
     let (lo, hi) = crate::mac::rar_words(addr);
     if index == 0 {
-        Mac::rar_set(hw, addr, 0);
+        Mac::rar_set(hw.regs, addr, 0);
         return Ok(());
     }
     if index < usize::from(mac.rar_entry_count) {
@@ -121,7 +121,7 @@ pub async fn rar_set<H: Sleep + Diag + ?Sized, M: Mmio>(
         RarWrite::Pch2 => rar_set_pch2lan(hw, mac, addr, index).await,
         RarWrite::PchLpt => rar_set_pch_lpt(hw, mac, addr, index).await,
         RarWrite::Generic => {
-            Mac::rar_set(hw, addr, index);
+            Mac::rar_set(hw.regs, addr, index);
             Ok(())
         }
     }

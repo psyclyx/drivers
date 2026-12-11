@@ -193,19 +193,28 @@ impl<D: DmaBuffer> RxQueue<D> {
             self.post(hal, Slot(i as u32), addr);
             n += 1;
         }
+        // The last `DescOwn` store must be visible before whatever register
+        // write follows (in Linux the `writel()`s of `rtl_hw_start()` order
+        // it; a pure driver issues the barrier itself).
+        hal.fence(Fence::DmaWrite);
         n
     }
 
     /// The buffer address posted at `slot` (as the descriptor holds it; in
-    /// the default layout the device preserves it).
+    /// the default layout the device preserves it; the RSS write-back
+    /// overwrites it with the hash, so read it before [`receive`](Self::receive)).
     #[inline]
     #[must_use]
     pub fn addr_at(&self, slot: Slot) -> BusAddr {
-        let base = self.offset(slot);
-        BusAddr(match self.opts.layout {
-            RxLayout::Default => self.buf.read_u64_le(base + ADDR_OFFSET),
-            RxLayout::Rss => self.buf.read_u64_le(base),
-        })
+        let at = self.offset(slot)
+            + match self.opts.layout {
+                RxLayout::Default => ADDR_OFFSET,
+                RxLayout::Rss => 0,
+            };
+        // The descriptor is shared with the device: read it through the
+        // CPU's view (a no-op on coherent memory).
+        self.buf.sync_for_cpu(at, 8);
+        BusAddr(self.buf.read_u64_le(at))
     }
 
     /// Is the descriptor at `cur_rx` released by the device (`DescOwn`
@@ -274,6 +283,9 @@ impl<D: DmaBuffer> RxQueue<D> {
             let addr = self.addr_at(slot);
             self.post(hal, slot, addr);
         }
+        // As in `fill`: order the last `DescOwn` store before the
+        // `rtl_hw_start()` register writes that restart the receiver.
+        hal.fence(Fence::DmaWrite);
         self.cur = 0;
     }
 

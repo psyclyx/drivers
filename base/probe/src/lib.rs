@@ -34,7 +34,7 @@
 //! use hw::{ArrayMmio, Mmio};
 //! use probe::{CellRing, Stamped, Traced, audit, decode};
 //! # let bar0 = ArrayMmio::<64>::new();   // the kernel's mapping of the BAR
-//! # static NVME: hw::RegMap = &[];        // nvme::regs::NVME once it uses `regs!`
+//! # static NVME: hw::RegMap = &[];        // the driver's `hw::regs!` map: `nvme::regs::NVME`
 //!
 //! // One ring per device context, e.g. in the device's private data.
 //! let ring = CellRing::<256>::new();
@@ -50,6 +50,18 @@
 //! #   let _ = finding;
 //! }
 //! ```
+//!
+//! ## Auditing a driver
+//!
+//! Every driver crate has a `tests/audit.rs` that runs its bring-up and a
+//! round of real work on its model under `sim`, then asserts
+//! [`audit::fences`] and [`audit::sync`] find nothing against the crate's
+//! `hw::regs!` map (`nvme::regs::NVME`), and that a [`Faulty`] register
+//! block with `GoneAfter { accesses: k }`, for every `k` an attach and
+//! bring-up make, ends in `Kind::Gone` (or `Ok`) without a panic or a hang.
+//! A finding is fixed in the driver; the test is its regression test. The
+//! README's "Auditing your driver" has the recipe; `tests/nvme_audit.rs`
+//! is the minimal form.
 //!
 //! `no_std`, no allocation, no `unsafe`; `Cell` only (in [`CellRing`] and
 //! the fault adapters), so nothing here is `Sync`: one ring and one

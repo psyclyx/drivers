@@ -454,6 +454,23 @@ async fn scan_bus<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized, const N: us
                 Some(l) => {
                     let fc = cfg.function(bdf);
                     let f = setup_function(&fc, bdf, l, parent_type);
+                    // A function removed while it was being read leaves a
+                    // record made of all-ones reads (no BARs, no
+                    // capabilities, a bogus subsystem id). Linux records it
+                    // and learns later; one more read of the identity
+                    // tells, so the topology never holds a function that
+                    // was not there for the whole of `setup_function`.
+                    if fc.read32(PCI_VENDOR_ID) != l {
+                        log!(hal, Warn, "{bdf}: gone while being enumerated");
+                        if func == 0 {
+                            break;
+                        }
+                        match next_fn(func, multifunction) {
+                            Some(n) => func = n,
+                            None => break,
+                        }
+                        continue;
+                    }
                     if func == 0 {
                         multifunction = f.header.multifunction;
                     }

@@ -7,8 +7,9 @@ mod common;
 
 use common::*;
 use hw::{DmaBuffer, Segment};
+
 use proptest::prelude::*;
-use sim::Access;
+use sim::trace::fences;
 use virtio::blk::wire::OutHdr;
 use virtio::blk::{ReqBuf, Request};
 use virtio::features::Features;
@@ -63,7 +64,7 @@ fn split_world(cfg: ModelConfig, size: u16, indirect: bool) -> Ring<SplitQ> {
         let pool = sim.alloc(virtio::ring::split::IndirectPool::<Dma>::size(size, 4), 16);
         vq.set_indirect(pool, 4).unwrap();
     }
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     go_live(&sim, &mut ctrl, &[0]);
     let hdrs = sim.alloc(128 * ReqBuf::LEN, 64);
     sim.clear_trace();
@@ -86,7 +87,7 @@ fn packed_world(cfg: ModelConfig, size: u16, indirect: bool) -> Ring<PackedQ> {
         let pool = sim.alloc(virtio::ring::packed::IndirectPool::<Dma>::size(size, 4), 16);
         vq.set_indirect(pool, 4).unwrap();
     }
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     go_live(&sim, &mut ctrl, &[0]);
     let hdrs = sim.alloc(128 * ReqBuf::LEN, 64);
     assert!(sim.with_device(|m, _| m.packed()));
@@ -500,18 +501,8 @@ fn notification_data_and_order_platform() {
     r.vq.kick(&r.sim);
     r.sim.tick();
     r.drain();
-    let fences: Vec<hw::Fence> = r
-        .sim
-        .trace()
-        .into_iter()
-        .filter_map(|a| {
-            if let Access::Fence(f) = a {
-                Some(f)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let t = r.sim.trace();
+    let fences: Vec<_> = fences(&t).map(|(_, f)| f).collect();
     assert_ne!(fences.len(), 0);
     assert!(fences.iter().all(|f| *f == hw::Fence::Full), "{fences:?}");
 }
@@ -530,4 +521,54 @@ fn ring_memory_is_zeroed_and_reset_restores() {
     let mut b = vec![0xffu8; total];
     r.vq.buffer().read_bytes(0, &mut b);
     assert!(b.iter().all(|x| *x == 0));
+}
+
+/// Batches with the interrupt-suppression calls a driver makes around
+/// them (`virtqueue_disable_cb`, `virtqueue_enable_cb`,
+/// `virtqueue_enable_cb_delayed`), wrapping the ring several times.
+fn suppression_rounds<Q: Virtqueue<u32>>(r: &mut Ring<Q>, per_chain: u16) {
+    let mut next = 0u32;
+    for round in 0..12 {
+        r.vq.disable_callbacks();
+        while r.vq.free() >= per_chain {
+            r.add(next).unwrap();
+            next += 1;
+        }
+        r.vq.kick(&r.sim);
+        r.sim.tick();
+        let _ = r.vq.has_used();
+        if round % 2 == 0 {
+            while !r.vq.enable_callbacks(&r.sim) {
+                r.drain();
+            }
+        } else {
+            r.vq.enable_callbacks_delayed(&r.sim);
+        }
+        r.drain();
+        let _ = r.vq.on_interrupt();
+    }
+}
+
+/// `probe`'s auditors over the data path of both ring formats, with and
+/// without indirect descriptors and event indices: every avail publish is
+/// fenced before its notify, every used entry is read after a read fence
+/// and synced, every suppression write is ordered where it must be.
+#[test]
+fn ring_data_paths_pass_the_fence_and_sync_audits() {
+    for event_idx in [true, false] {
+        let mut cfg = ModelConfig::blk();
+        if !event_idx {
+            cfg.device_features = cfg.device_features.without(Features::RING_EVENT_IDX);
+        }
+        for indirect in [false, true] {
+            let per = if indirect { 1 } else { 2 };
+            let mut r = split_world(cfg.clone(), 8, indirect);
+            assert_eq!(r.vq.options().event_idx, event_idx);
+            suppression_rounds(&mut r, per);
+            assert_audits_clean(&r.sim, modern_map(&r.sim));
+            let mut r = packed_world(cfg.clone(), 8, indirect);
+            suppression_rounds(&mut r, per);
+            assert_audits_clean(&r.sim, modern_map(&r.sim));
+        }
+    }
 }

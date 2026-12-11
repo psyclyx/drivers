@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use hda::ctrl::{CmdMode, Config, Irq, SingleCmd, State};
+use hda::ctrl::{CmdMode, Config, Irq, RirbWork, SingleCmd, State};
 use hda::quirks::{DriverCaps, DriverType, PositionMethod};
 use hda::regs;
 use hda::wire::verb::param;
@@ -255,7 +255,11 @@ fn irq_summary_and_unsolicited() {
         other => panic!("{other:?}"),
     }
     // take_irq acknowledged RIRBSTS; on_irq consumes the entry.
-    assert!(ctrl.on_irq(&sim, irq).is_some_and(|u| u.unsolicited == 1));
+    assert!(
+        ctrl.on_irq(&sim, irq)
+            .update()
+            .is_some_and(|u| u.unsolicited == 1)
+    );
     let u = ctrl.take_unsol().expect("unsolicited queued");
     assert!(u.is_unsolicited());
     assert_eq!(u.cad(), 0);
@@ -264,6 +268,50 @@ fn irq_summary_and_unsolicited() {
     assert!(ctrl.take_unsol().is_none());
     assert!(!sim.irq_asserted());
     assert_eq!(ctrl.take_irq(), Irq::NotOurs);
+}
+
+/// Creative X-Fi (`CTX_WORKAROUND`): Linux waits 80 µs after a response
+/// interrupt before reading the RIRB (`azx_interrupt`). `on_irq` leaves the
+/// ring alone and says when to read it; `read_rirb` then consumes it.
+#[test]
+fn ctx_workaround_defers_the_rirb_read() {
+    let cfg = Config::for_pci(PciKey::new(hda::PciId::new(0x1102, 0x0009))).expect("X-Fi");
+    assert!(cfg.board.caps.contains(DriverCaps::CTX_WORKAROUND));
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), cfg);
+    bring_up(&sim, &mut ctrl);
+    assert!(find_write(&sim.trace(), regs::RINTCNT.offset, |v| v == 0xc0).is_some());
+    let en = hda::wire::UnsolEnable {
+        enabled: true,
+        tag: 5,
+    };
+    sim.run(ctrl.codec_write(
+        &sim,
+        0,
+        4,
+        hda::wire::verb::verb::SET_UNSOLICITED_ENABLE,
+        u16::from(en.payload()),
+    ))
+    .unwrap();
+    sim.with_device(|m, bus| m.plug_jack(bus, 0, 4, false));
+    sim.tick();
+    let irq = ctrl.take_irq();
+    assert!(matches!(irq, Irq::Ours { rirb: true, .. }), "{irq:?}");
+    sim.clear_trace();
+    assert_eq!(ctrl.on_irq(&sim, irq), RirbWork::After(us(80)));
+    assert!(sim.trace().is_empty(), "on_irq touched nothing");
+    assert!(ctrl.take_unsol().is_none());
+    sim.advance(us(80));
+    assert!(
+        ctrl.read_rirb(&sim)
+            .update()
+            .is_some_and(|u| u.unsolicited == 1)
+    );
+    assert_eq!(ctrl.take_unsol().map(|u| u.unsol().tag()), Some(5));
+    // Nothing new: an empty read.
+    assert_eq!(
+        ctrl.read_rirb(&sim),
+        RirbWork::Read(hda::cmd::RirbUpdate::default())
+    );
 }
 
 #[test]

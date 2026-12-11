@@ -130,7 +130,7 @@
 //!   ctrl.negotiate(hal, net::wanted(ctrl.kind()))?;  net::validate(&mut ctrl)?;  ctrl.features_ok(hal)?
 //!   dev    = NetDevice::identify(&ctrl)?                      // hdr_len, rx mode, pairs, MAC, MTU
 //!   for each queue i: vq = SplitQueue::new(size, ring_mem, align, ctrl.notifier(i)?, QueueOptions::from_features(ctrl.features()))?
-//!                     ctrl.setup_queue(i, size, &vq.addrs())?;  ctrl.set_queue_vector(i, Some(v))?
+//!                     ctrl.setup_queue(hal, i, size, &vq.addrs())?;  ctrl.set_queue_vector(i, Some(v))?
 //!   ctrl.set_config_vector(Some(0))?;  for each i: ctrl.enable_queue(i);  ctrl.driver_ok(hal)?
 //!   irq    = ctrl.irq_handle()                                // for the INTx handler
 //!

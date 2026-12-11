@@ -165,3 +165,25 @@ fn vanishing_later_is_controller_gone_at_once() {
     assert_eq!(sim.run(ctrl.does_rtc_work(&sim)), Err(Error::Gone));
     assert!(!sim.irq_asserted());
 }
+
+/// Fault sweep findings: the sync paths took a departed chip's all-ones
+/// bytes as data. An NVRAM byte of `0xff` is confirmed against register
+/// D; `set_time` and `set_periodic_rate` see register A all ones.
+#[test]
+fn vanished_chip_is_gone_on_the_sync_paths_too() {
+    let (sim, ctrl) = world(ModelConfig::default());
+    bring_up(&sim, &ctrl);
+    ctrl.nvram_write(0, 0xff).unwrap();
+    assert_eq!(
+        ctrl.nvram_read(0),
+        Ok(0xff),
+        "an erased byte on a live chip"
+    );
+    sim.with_device(|m, _| m.vanish());
+    assert_eq!(ctrl.nvram_read(0), Err(Error::Gone));
+    assert_eq!(
+        ctrl.set_time(&rtc_cmos::RtcTime::from_secs(START)),
+        Err(Error::Gone)
+    );
+    assert_eq!(ctrl.set_periodic_rate(Some(1024)), Err(Error::Gone));
+}

@@ -25,6 +25,8 @@ usb-ncm.workspace = true
 usb-uas.workspace = true
 # SCSI opcodes the BOT and UAS devices answer (was `pure_usb::scsi`).
 scsi.workspace = true
+# The SCSI target behind the Bulk-Only and UAS transports.
+scsi-model.workspace = true
 
 [dev-dependencies]
 # The wasm demo drives the bundled class drivers.

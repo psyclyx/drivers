@@ -361,7 +361,7 @@ pub fn playback(ctx: &mut Ctx) -> Result {
     let mut last_report = hal.now();
     while hal.now() - t0 < PLAY_WAIT {
         let taken = ctrl.take_irq();
-        ctrl.on_irq(hal, taken);
+        let _ = ctrl.on_irq(hal, taken);
         if let Some(irq) = s.on_irq(taken) {
             if irq.is_error() {
                 fail!(

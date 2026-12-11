@@ -34,6 +34,7 @@ fn bulk_stall_reset_endpoint_set_dequeue() {
         .with_device(|m, _| m.device_mut(1).unwrap().faults.stall_next_bulk_out = true);
     let mut out = h.sim.alloc(4096, 4096);
     out.write_bytes(0, &pattern(512, 1));
+    out.sync_for_device(0, 512);
     let t1 = h
         .queue_bulk(dev.slot, dev.bulk_out, out.bus_addr(), 512, false, false)
         .unwrap();
@@ -106,6 +107,7 @@ fn bulk_stall_reset_endpoint_set_dequeue() {
     );
     // And the loopback still lines up.
     sim.run(h.loopback(&dev, &pattern(2000, 5), false)).unwrap();
+    common::assert_audit_clean(&h.sim, h.ctrl.capabilities());
 }
 
 #[test]
@@ -204,6 +206,7 @@ fn stop_endpoint_cancels_pending_td() {
     // Ringing the doorbell restarts it.
     h.ctrl.doorbells().ring(&h.sim, dev.slot, dev.bulk_in, 0);
     sim.run(h.loopback(&dev, &pattern(10, 8), false)).unwrap();
+    common::assert_audit_clean(&h.sim, h.ctrl.capabilities());
 }
 
 #[test]
@@ -247,6 +250,7 @@ fn disconnect_mid_transfer() {
     sim.run(h.wait_port_event(1)).unwrap();
     let dev2 = sim.run(h.enumerate_checked(1)).unwrap();
     sim.run(h.loopback(&dev2, &pattern(100, 1), false)).unwrap();
+    common::assert_audit_clean(&h.sim, h.ctrl.capabilities());
 }
 
 #[test]
@@ -358,6 +362,7 @@ fn soft_retry_then_hard_reset_on_transaction_errors() {
     let sim = h.sim.clone();
     let mut out = h.sim.alloc(4096, 4096);
     out.write_bytes(0, &pattern(512, 3));
+    out.sync_for_device(0, 512);
     h.sim
         .with_device(|m, _| m.device_mut(1).unwrap().faults.transaction_error_next_bulk = true);
     let t = h
@@ -378,6 +383,7 @@ fn soft_retry_then_hard_reset_on_transaction_errors() {
         matches!(c, Completion::Done(d) if d.code.is_success()),
         "{c:?}"
     );
+    common::assert_audit_clean(&h.sim, h.ctrl.capabilities());
 }
 
 #[test]
@@ -426,11 +432,12 @@ fn host_controller_error_is_reported() {
     h.cmd_ring.reset();
     h.intr.reset();
     h.mailbox = common::Mailbox::default();
-    h.ctrl.program(&h.dcbaa, &h.cmd_ring);
-    h.intr.program(false);
+    h.ctrl.program(&h.sim, &h.dcbaa, &h.cmd_ring);
+    h.intr.program(&h.sim, false);
     sim.run(h.ctrl.run(&sim, &h.intr, 40_000)).unwrap();
     assert!(!h.ctrl.usbsts().is_set(xhci::regs::Usbsts::HCE));
     assert!(sim.run(h.command(Command::NoOp)).is_ok());
+    common::assert_audit_clean(&h.sim, h.ctrl.capabilities());
 }
 
 #[test]
@@ -481,10 +488,11 @@ fn event_ring_full_is_signalled_and_recovers() {
     h.cmd_ring.reset();
     h.intr.reset();
     h.mailbox = common::Mailbox::default();
-    h.ctrl.program(&h.dcbaa, &h.cmd_ring);
-    h.intr.program(false);
+    h.ctrl.program(&h.sim, &h.dcbaa, &h.cmd_ring);
+    h.intr.program(&h.sim, false);
     sim.run(h.ctrl.run(&sim, &h.intr, 40_000)).unwrap();
     assert!(sim.run(h.command(Command::NoOp)).is_ok());
+    common::assert_audit_clean(&h.sim, h.ctrl.capabilities());
 }
 
 /// A controller that leaves the bus (`XhciModel::vanish`): every wait
@@ -507,4 +515,18 @@ fn vanished_controller_is_gone_at_once() {
         "{:?}",
         sim.events()
     );
+}
+
+/// A controller that leaves the bus while running: a command reports
+/// `Gone`, not `Invalid(Halted)` (an all-ones USBSTS has HCH set too).
+/// Regression: the HCH check ran first, so the USB core saw a host error
+/// instead of a dead controller.
+#[test]
+fn command_on_a_vanished_controller_is_gone() {
+    let (mut h, _dev) = setup();
+    let sim = h.sim.clone();
+    sim.with_device(|m, _| m.vanish());
+    let start = sim.now();
+    assert_eq!(sim.run(h.command(Command::NoOp)), Err(Error::Gone));
+    assert_eq!(sim.now(), start, "no command timeout ran");
 }

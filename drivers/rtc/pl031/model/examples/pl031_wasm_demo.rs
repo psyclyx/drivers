@@ -42,15 +42,15 @@ fn main() {
             .and_then(Config::for_amba)
             .expect("a PL031");
         let rtc = Controller::new(sim.mmio(), cfg).expect("attach");
-        let fixed = rtc.enable();
+        let fixed = rtc.enable().unwrap();
         println!(
             "{:?} PL031 id {:#010x}: probe (weekday fix applied: {fixed}), enabled {}, range {:?}",
             rtc.variant(),
             cfg.id.0,
-            rtc.is_enabled(),
+            rtc.is_enabled().unwrap(),
             rtc.range()
         );
-        println!("  reset time   {}", show(&rtc.read_time()));
+        println!("  reset time   {}", show(&rtc.read_time().unwrap()));
         let now = RtcTime {
             year: 2026,
             month: 11,
@@ -60,10 +60,10 @@ fn main() {
             sec: 7,
         };
         rtc.set_time(&now).expect("set_time");
-        println!("  set to       {}", show(&rtc.read_time()));
+        println!("  set to       {}", show(&rtc.read_time().unwrap()));
         let at = RtcTime::from_secs(now.to_secs() + 3);
         rtc.set_alarm(&at, true).expect("set_alarm");
-        let a = rtc.read_alarm();
+        let a = rtc.read_alarm().unwrap();
         println!(
             "  alarm at     {} enabled {} pending {}",
             show(&a.time),
@@ -80,7 +80,7 @@ fn main() {
         println!(
             "  alarm fired after {:?} virtual at {}; acknowledged",
             sim.now().since(t0),
-            show(&rtc.read_time())
+            show(&rtc.read_time().unwrap())
         );
         rtc.alarm_irq_enable(false).unwrap();
     }

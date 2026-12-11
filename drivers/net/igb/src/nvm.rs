@@ -355,9 +355,16 @@ impl Nvm {
     }
 
     /// `igb_read_mac_addr()`: the address the hardware loaded into `RAR[0]`.
-    #[must_use]
-    pub fn read_mac_addr_rar0<H: Sleep + Diag + ?Sized, M: Mmio>(hw: &Hw<'_, H, M>) -> [u8; 6] {
-        mac_from_rar(hw.read(ral(0)), hw.read(rah(0)).0)
+    /// An all-ones read with `STATUS` reading all ones too is the device
+    /// gone (linux: `igb_rd32()`, "PCIe link lost"), not an address.
+    pub fn read_mac_addr_rar0<H: Sleep + Diag + ?Sized, M: Mmio>(
+        hw: &Hw<'_, H, M>,
+    ) -> Result<[u8; 6]> {
+        let (lo, hi) = (hw.read(ral(0)), hw.read(rah(0)).0);
+        if (lo == u32::MAX || hi == u32::MAX) && hw.is_gone() {
+            return Err(crate::Error::Gone);
+        }
+        Ok(mac_from_rar(lo, hi))
     }
 
     /// `igb_check_alt_mac_addr()`: on 82575/82576, the alternate MAC

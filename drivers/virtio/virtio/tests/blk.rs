@@ -212,7 +212,7 @@ fn request_timeout_and_broken_queue() {
     let (sim, mut ctrl) = world_with(cfg, c);
     bring_up(&sim, &mut ctrl, Backend::Blk);
     let mut vq = split_queue(&sim, &ctrl, 0, 16);
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     go_live(&sim, &mut ctrl, &[0]);
     let mut hdrs = sim.alloc(64, 64);
     let area = ReqBuf { offset: 0 };
@@ -267,7 +267,7 @@ fn multi_queue_blk() {
     assert_eq!(dev.limits().num_queues, 2);
     let mut vqs: Vec<SplitQ> = (0..2).map(|i| split_queue(&sim, &ctrl, i, 32)).collect();
     for q in &vqs {
-        setup(&mut ctrl, q).unwrap();
+        setup(&sim, &mut ctrl, q).unwrap();
     }
     ctrl.set_queue_vector(0, Some(1)).unwrap();
     ctrl.set_queue_vector(1, Some(2)).unwrap();
@@ -313,7 +313,7 @@ fn packed_ring_blk_round_trip() {
     let (sim, mut ctrl) = world_packed(ModelConfig::blk());
     bring_up(&sim, &mut ctrl, Backend::Blk);
     let mut vq = packed_queue(&sim, &ctrl, 0, 64);
-    setup(&mut ctrl, &vq).unwrap();
+    setup(&sim, &mut ctrl, &vq).unwrap();
     let dev = BlkDevice::identify(&ctrl, 64).unwrap();
     go_live(&sim, &mut ctrl, &[0]);
     let mut hdrs = sim.alloc(ReqBuf::LEN * 2, 64);
@@ -349,4 +349,60 @@ fn packed_ring_blk_round_trip() {
     assert_eq!(got, pattern(42, 4096));
     assert_eq!(dev.limits().capacity, (32 << 20) >> 9);
     assert_eq!(vq.free(), 64);
+}
+
+/// `probe`'s auditors over the modern transport's bring-up and blk I/O on
+/// a split queue (indirect descriptors as negotiated): avail publish
+/// before the notify, used index before the used entries and the status
+/// byte, every buffer synced.
+#[test]
+fn split_bring_up_and_io_pass_the_fence_and_sync_audits() {
+    let mut w = BlkWorld::new(ModelConfig::blk(), 8);
+    for i in 0..20 {
+        let data = pattern(i, 1024);
+        w.write(u64::from(i) * 2, &data).unwrap();
+        assert_eq!(w.read(u64::from(i) * 2, 1024).unwrap(), data);
+    }
+    w.exec(Request::Flush, &[]).unwrap();
+    let map = modern_map(&w.sim);
+    assert_audits_clean(&w.sim, map);
+}
+
+/// The same over a packed queue (`VIRTIO_F_RING_PACKED`), wrapping it.
+#[test]
+fn packed_bring_up_and_io_pass_the_fence_and_sync_audits() {
+    let (sim, mut ctrl) = world_packed(ModelConfig::blk());
+    bring_up(&sim, &mut ctrl, Backend::Blk);
+    let mut vq = packed_queue(&sim, &ctrl, 0, 8);
+    setup(&sim, &mut ctrl, &vq).unwrap();
+    BlkDevice::identify(&ctrl, 8).unwrap();
+    go_live(&sim, &mut ctrl, &[0]);
+    let mut hdrs = sim.alloc(ReqBuf::LEN, 64);
+    let mut buf = sim.alloc(512, 512);
+    let seg = [Segment::new(buf.bus_addr(), 512)];
+    let area = ReqBuf { offset: 0 };
+    let t = *ctrl.timeouts();
+    for i in 0..20u32 {
+        buf.write_bytes(0, &pattern(i, 512));
+        buf.sync_for_device(0, 512);
+        let x = Transfer::new(Request::Out { sector: 8 }, &seg);
+        sim.run(blk::exec(&sim, &mut vq, &x, &area, &mut hdrs, 2 * i, &t))
+            .unwrap();
+        let x = Transfer::new(Request::In { sector: 8 }, &seg);
+        sim.run(blk::exec(
+            &sim,
+            &mut vq,
+            &x,
+            &area,
+            &mut hdrs,
+            2 * i + 1,
+            &t,
+        ))
+        .unwrap();
+        buf.sync_for_cpu(0, 512);
+        let mut got = vec![0u8; 512];
+        buf.read_bytes(0, &mut got);
+        assert_eq!(got, pattern(i, 512));
+    }
+    assert_audits_clean(&sim, modern_map(&sim));
 }

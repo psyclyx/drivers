@@ -32,6 +32,7 @@ gpu = ["dep:fb"]
 balloon = []
 
 [dev-dependencies]
+probe.workspace = true
 scsi.workspace = true
 proptest.workspace = true
 criterion = { version = "0.5", default-features = false }

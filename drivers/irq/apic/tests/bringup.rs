@@ -49,7 +49,7 @@ fn attach_reads_and_writes_nothing() {
 fn setup_follows_setup_local_apic() {
     let w = world(ModelConfig::default());
     w.sim.clear_trace();
-    assert!(w.apic.setup(&w.sim));
+    assert!(w.apic.setup(&w.sim).unwrap());
     let t = w.sim.trace();
     let spiv_writes = writes(&t, APIC_SPIV.offset);
     // Soft-disable first, then enable with the spurious vector.
@@ -86,7 +86,7 @@ fn lint_choices_follow_the_board() {
             ..config(&ModelConfig::default())
         },
     );
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     assert_eq!(lvt(&w.sim, APIC_LVT0), 0x700);
     // An AP: LINT0 masked, LINT1 masked.
     let w = world_with(
@@ -96,7 +96,7 @@ fn lint_choices_follow_the_board() {
             ..config(&ModelConfig::default())
         },
     );
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     assert_eq!(lvt(&w.sim, APIC_LVT0), 0x1_0700);
     assert_eq!(lvt(&w.sim, APIC_LVT1), 0x1_0400);
     // apic_extnmi=all on an AP.
@@ -108,14 +108,14 @@ fn lint_choices_follow_the_board() {
             ..config(&ModelConfig::default())
         },
     );
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     assert_eq!(lvt(&w.sim, APIC_LVT1), 0x400);
 }
 
 #[test]
 fn stale_isr_is_eoid_and_irr_warned() {
     let w = world(ModelConfig::default());
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     // Two interrupts in service (a crashed kernel's leftovers) and one pending.
     for v in [0x40, 0x80] {
         w.apic
@@ -132,7 +132,7 @@ fn stale_isr_is_eoid_and_irr_warned() {
         .try_send(&w.sim, Ipi::to(apic::Dest::SelfOnly, 0x50))
         .unwrap();
     let eois = w.sim.with_device(|m, _| m.eois(0));
-    assert!(w.apic.setup(&w.sim));
+    assert!(w.apic.setup(&w.sim).unwrap());
     assert_eq!(
         w.sim.with_device(|m, _| m.eois(0)) - eois,
         2,
@@ -151,7 +151,7 @@ fn stale_isr_is_eoid_and_irr_warned() {
 #[test]
 fn clear_masks_every_lvt_error_first() {
     let w = world(ModelConfig::default());
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     w.sim.clear_trace();
     w.apic.clear();
     let t = w.sim.trace();
@@ -173,7 +173,7 @@ fn virtual_wire_and_disconnect() {
     assert_eq!(w.apic.spiv().0, 0x3ff);
     assert_eq!(lvt(&w.sim, APIC_LVT0), 0x700);
     assert_eq!(lvt(&w.sim, APIC_LVT1), 0x400);
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     w.apic.disconnect(false);
     assert_eq!(w.apic.spiv().0 & 0x1ff, 0x10f);
     assert_eq!(lvt(&w.sim, APIC_LVT0), 0x700);
@@ -194,9 +194,9 @@ fn x2apic_attach_and_setup_over_msrs() {
     assert_eq!(w.apic.id(), 0x11);
     assert_eq!(w.apic.logical_id(), x2apic_logical_id(0x11));
     assert_eq!(w.apic.logical_id(), 0x1_0002);
-    assert!(w.apic.setup(&w.sim));
+    assert!(w.apic.setup(&w.sim).unwrap());
     w.apic.clear();
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     assert!(w.apic.is_enabled());
     assert_eq!(
         w.sim.with_device(|m, _| m.gp_faults(1)),
@@ -279,39 +279,16 @@ fn vanished_apic_is_gone() {
     );
 }
 
-/// Registers that are `Sync` (unlike `ArrayMmio`): the `LocalApic`
-/// futures borrow the APIC, so they are `Send` iff its transport is `Sync`.
-/// Reads answer an integrated xAPIC (version 0x14, six LVTs).
-struct SyncRegs;
-impl hw::Mmio for SyncRegs {
-    fn read32(&self, offset: usize) -> u32 {
-        if offset == apic::regs::APIC_LVR.offset {
-            0x0005_0014
-        } else {
-            0
-        }
-    }
-    fn write32(&self, _: usize, _: u32) {}
-    fn read16(&self, _: usize) -> u16 {
-        0
-    }
-    fn write16(&self, _: usize, _: u16) {}
-    fn read8(&self, _: usize) -> u8 {
-        0
-    }
-    fn write8(&self, _: usize, _: u8) {}
-}
-
 #[test]
 fn control_futures_are_send() {
     use apic::{Dest, Ipi, NoMsr, Timer};
-    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
-    let apic = LocalApic::new(XApic(SyncRegs), Config::LINUX).unwrap();
+    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
+    let apic = LocalApic::new(XApic(hw::testing::ZeroMmio), Config::LINUX).unwrap();
     let send = apic.send(&hal, Ipi::to(Dest::Physical(1), 0x40));
     hw::testing::assert_send(&send);
     let start = apic.start_ap(&hal, 1, 0x08);
     hw::testing::assert_send(&start);
-    let mut timer = Timer::new(XApic(SyncRegs), NoMsr, &Config::LINUX, true);
+    let mut timer = Timer::new(XApic(hw::testing::ZeroMmio), NoMsr, &Config::LINUX, true);
     let cal = timer.calibrate(&hal, Config::LINUX.timeouts.calibration);
     hw::testing::assert_send(&cal);
     // The README records these (debug build).

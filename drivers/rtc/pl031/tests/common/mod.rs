@@ -50,7 +50,7 @@ pub fn world_with(model: ModelConfig, cfg: Config) -> (S, R) {
 
 /// `pl031_probe`'s register side.
 pub fn bring_up(rtc: &R) -> bool {
-    rtc.enable()
+    rtc.enable().unwrap()
 }
 
 pub const NOW: RtcTime = RtcTime::new(2026, 11, 14, 3, 46, 7);

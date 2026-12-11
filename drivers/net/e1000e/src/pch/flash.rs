@@ -302,7 +302,7 @@ pub async fn valid_nvm_bank_detect<H: Sleep + Diag + ?Sized, M: Mmio>(
         }
         return Err(Error::Device(Fault::NoValidNvmBank));
     }
-    if matches!(mac, MacType::Ich8lan | MacType::Ich9lan) {
+    if crate::chip::Chip::of(mac).bank_in_eecd {
         let eecd = hw.read(EECD);
         // E1000_EECD_SEC1VAL_VALID_MASK = AUTO_RD | PRES
         if eecd.is_set(Eecd::AUTO_RD) && eecd.is_set(Eecd::PRES) {

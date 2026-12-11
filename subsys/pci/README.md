@@ -108,15 +108,18 @@ when the caller's configuration space and `hal` are (unit test
 | `assign` | T3 | unit + proptests; Kani: first-fit allocator results inside the window, aligned, disjoint (3 symbolic requests), the 32-bit limit, host window choice by type; random-hierarchy property test (below) |
 | `enumerate`, `bar`, `bridge` | T2 | scenario tests against the model, decode-off ordering asserted on the access trace |
 | `device`, `msi`, `dpc`, `sriov`, `aspm`, `hotplug` | T2 | scenario tests with fault injection: FLR (slow, never-ready, quirked), PM (refused state, wrong-way transition, D3hot→D0 reset), MSI/MSI-X order on the trace, link retrain stuck, secondary bus reset, AER correctable/non-fatal/fatal with root source ids, DPC trigger and recovery, hotplug insert/surprise removal/attention button/command hang/no link, SR-IOV limits, gone functions |
+| removal | T2 | `tests/audit.rs`: the ECAM window and the MSI-X table go all ones after `k` accesses (one shared counter, `probe::Faulty`) for every `k` of a clean bring-up plus an NVMe driver's attach (D0, decode, bus master, MSI-X, AER), and of a hotplug port's attach/notify/power cycle: every step that read all ones returns `Error::Gone`, enumeration never records a function or BAR that is not there, nothing panics or outlives a 600 s virtual-time guard. The core does no DMA, so `probe::audit::{fences, sync}` are asserted trivially clean |
 | whole core | T2 | `random_hierarchies`: random trees of switches and endpoints (random BAR kinds and sizes) are found completely at the routing ids the model gives them; every BAR aligned, below 4 GiB when 32-bit, nested in its bridges' windows, endpoint BARs disjoint (run with 3000 cases while developing) |
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, builds for `wasm32-unknown-unknown` and `x86_64-unknown-none` |
 
-Counts: 81 unit tests (16 of them proptests), 32 scenario tests plus the
+Counts: 82 unit tests (16 of them proptests), 36 scenario tests plus the
 random-hierarchy property test, 25 Kani harnesses (all pass:
 `scripts/kani.sh -p pure-pci`; new in cohesion pass 4: the back-off step
 never overshoots its bound, the ECAM maps resolve every header offset
-within its own function). Miri: the unit tests and the scenario tests were clean before cohesion pass 4 (not re-run)
-(`MIRIFLAGS=-Zmiri-disable-isolation`, for proptest's persistence).
+within its own function). Miri (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-pci --lib`, for
+proptest's persistence): the 82 unit tests are clean, re-run in cohesion
+pass 4 Phase 4 (765 s); the scenario tests were clean before the pass and
+were not re-run (they take hours under Miri).
 
 QEMU (`scripts/qemu-run.sh`, feature `pci`): `pci_port_services` runs on
 the `virt` machine with a `pcie-root-port` and a `pci-testdev` behind it:
@@ -130,7 +133,9 @@ reads zero after, and is reprogrammed).
 ## Performance
 
 `cargo bench -p pure-pci` (`benches/datapath.rs`, `NopHal` + `ArrayMmio` +
-`HostDma`; one run on the authoring machine):
+`HostDma`; one run on the authoring machine, before cohesion pass 4: these
+numbers predate the pass and were not re-measured; enumeration now makes
+one more configuration read per function found):
 
 | Bench | Time |
 |-------|------|
@@ -206,3 +211,35 @@ the last claimed address in each window). For hotplug, call
 * The model does not materialise VFs, emulate MSI delivery, or ARI
   forwarding; QEMU covers enumeration, slot registers, MSI-X tables and
   bus reset but not hotplug insertion (no monitor in the harness).
+
+## Removal findings (cohesion pass 4, Phase 4)
+
+The surprise-removal sweep (`tests/audit.rs`) found three ways a function
+leaving the bus came back as something other than `Gone`; each is fixed
+with a regression test.
+
+* **Phantom functions.** A function removed while `setup_function` read
+  it was recorded from all-ones reads: no BARs, no capabilities,
+  subsystem id `ffff:ffff`. Linux `pci_scan_device()` records it the same
+  way and learns of the removal later. `scan_bus` now re-reads the
+  vendor/device dword after setup and drops the function (logged) when
+  it changed, so the topology only holds functions that answered for the
+  whole of their setup.
+* **`BarMismatch` for a departed function.** `program_bar`/`program_rom`
+  reported a read-back of all ones as `Fault::BarMismatch` (Linux
+  `pci_std_update_resource()`: "error updating"). No BAR or ROM BAR reads
+  all ones (memory BARs have bit 0 clear, I/O BARs bit 1 reserved, the
+  ROM bits 10:1 reserved), so it is now `Error::Gone`; for a 64-bit BAR,
+  a high half reading all ones that was not written as all ones is too.
+* **Silent `Ok` from MSI-X and AER setup.** `msix_enable` and
+  `aer_enable_reporting` read-modify-wrote registers that read all ones
+  and returned `Ok` (Linux `msix_capability_init()` and
+  `pci_aer_clear_status()` do not check). The MSI-X control word (bits
+  13:11 reserved), the AER status registers and `DEVCTL` (bit 15 reads
+  zero) never read all ones on a present function; each now returns
+  `Error::Gone` before writing, and `msix_enable`'s last control
+  read-modify-write reports a function that left while the table was
+  written.
+
+The hotplug slot sweep found nothing: `SlotPort` already checked `SLTCAP`,
+`SLTCTL` and `SLTSTA` for all ones.

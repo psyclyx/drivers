@@ -57,6 +57,12 @@ impl<M: Mmio> Distributor<M> {
             return Err(Unsupported::NotGicV3 { arch: arch >> 4 }.into());
         }
         let mut typer = regs.read(gicd::TYPER);
+        // An all-ones `GICD_TYPER` names 32-bit INTIDs (IDbits 31, outside
+        // the architecture's 16..24) and 1020 SPIs: the frame left after
+        // `PIDR2` was read. Linux checks only `PIDR2`.
+        if typer.is_all_ones() {
+            return Err(Error::Gone);
+        }
         if cfg.quirks.contains(Quirks::HIP06_07_ESPI) && typer.is_set(GicdTyper::ESPI) {
             // gic_enable_quirk_hip06_07: "Zero both ESPI and the RES0 field next to it".
             typer = GicdTyper(typer.0 & !(0b11 << 8));
@@ -66,8 +72,14 @@ impl<M: Mmio> Distributor<M> {
         } else {
             regs.read(gicd::TYPER2)
         };
+        // `GICD_TYPER2` has RES0 bits; an all-ones `GICD_IIDR` would be
+        // JEP106 bank 16 code 0x7f, which no implementer has.
+        let iidr = regs.read(gicd::IIDR);
+        if typer2.is_all_ones() || iidr.is_all_ones() {
+            return Err(Error::Gone);
+        }
         Ok(Self {
-            iidr: regs.read(gicd::IIDR),
+            iidr,
             regs,
             cfg,
             typer,
@@ -282,8 +294,11 @@ impl<M: Mmio> Distributor<M> {
     /// `IRQ_TYPE_EDGE_RISING`); a write that does not stick is an error.
     pub fn set_trigger(&self, intid: u32, t: Trigger) -> Result<()> {
         let (b, i) = self.slot(intid)?;
-        banks::configure(&self.regs, b, i, t)
-            .map_err(|()| Invalid::TriggerNotAccepted { intid }.into())
+        if banks::configure(&self.regs, b, i, t)? {
+            Ok(())
+        } else {
+            Err(Invalid::TriggerNotAccepted { intid }.into())
+        }
     }
     /// The trigger `GICD_ICFGR` holds.
     pub fn trigger(&self, intid: u32) -> Result<Trigger> {
@@ -325,12 +340,17 @@ impl<M: Mmio> Distributor<M> {
         }
         Ok(())
     }
-    /// The affinity `GICD_IROUTER` holds.
+    /// The affinity `GICD_IROUTER` holds. All ones (bits 40..63 are RES0)
+    /// is `Error::Gone`.
     pub fn routing(&self, intid: u32) -> Result<u64> {
         let (b, i) = self.slot(intid)?;
-        Ok(self
+        match self
             .regs
-            .read64(router_reg(b.offset(gicd::IROUTER.offset), i)))
+            .read64(router_reg(b.offset(gicd::IROUTER.offset), i))
+        {
+            u64::MAX => Err(Error::Gone),
+            v => Ok(v),
+        }
     }
 
     /// `gic_irq_set_irqchip_state(IRQCHIP_STATE_PENDING)`.

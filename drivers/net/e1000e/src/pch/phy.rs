@@ -3,7 +3,7 @@
 //! LPLU, the ICH8 IGP3 workarounds, PHY accessibility (MDIO slow mode,
 //! LANPHYPC, SMBus) and PHY identification.
 
-use crate::chip::{Chip, LcdConfig, PostPhyReset};
+use crate::chip::{Chip, LcdConfig, PchPhy};
 use crate::ctx::Hw;
 use crate::error::{Error, Fault, Step, Wait};
 use crate::mac::Mac;
@@ -111,7 +111,7 @@ pub async fn phy_hw_reset<H: Sleep + Diag + ?Sized, M: Mmio>(
     sem: &mut Semaphore,
     st: &mut IchState,
 ) -> Result<(), Error> {
-    if mac.mac_type == MacType::Pch2lan && !hw.read(FWSM).is_set(Fwsm::FW_VALID) {
+    if Chip::of(mac.mac_type).gates_phy_config && !hw.read(FWSM).is_set(Fwsm::FW_VALID) {
         gate_hw_phy_config(hw, mac.mac_type, true);
     }
     phy.hw_reset_generic(hw, sem, CfgDone::Ich8lan, mac.port_b)
@@ -133,10 +133,10 @@ pub async fn post_phy_reset<H: Sleep + Diag + ?Sized, M: Mmio>(
     }
     // Allow time for h/w to get to quiescent state after reset
     hw.sleep(hw.t.post_phy_reset_quiesce).await;
-    match Chip::of(mac.mac_type).post_phy_reset {
-        PostPhyReset::Hv => hv_phy_workarounds(hw, phy, sem, st).await?,
-        PostPhyReset::Lv => lv_phy_workarounds(hw, phy, sem).await?,
-        PostPhyReset::None => {}
+    match Chip::of(mac.mac_type).pch_phy {
+        PchPhy::Hv => hv_phy_workarounds(hw, phy, sem, st).await?,
+        PchPhy::Lv => lv_phy_workarounds(hw, phy, sem).await?,
+        PchPhy::None => {}
     }
     // Clear the host wakeup bit after lcd reset
     if mac.mac_type >= MacType::Pchlan {
@@ -149,7 +149,7 @@ pub async fn post_phy_reset<H: Sleep + Diag + ?Sized, M: Mmio>(
     sw_lcd_config(hw, mac.mac_type, st.device, phy, nvm, sem).await?;
     // Configure the LCD with the OEM bits in NVM
     oem_bits_config(hw, mac.mac_type, phy, sem, true).await?;
-    if mac.mac_type == MacType::Pch2lan {
+    if Chip::of(mac.mac_type).pch_phy == PchPhy::Lv {
         // Ungate automatic PHY configuration on non-managed 82579
         if !hw.read(FWSM).is_set(Fwsm::FW_VALID) {
             hw.sleep(hw.t.gate_phy_cfg).await;
@@ -237,7 +237,7 @@ pub async fn sw_lcd_config<H: Sleep + Diag + ?Sized, M: Mmio>(
             return Ok(());
         }
         let cnf_base_addr = data.get(ExtcnfCtrl::EXT_CNF_POINTER);
-        if (mac == MacType::Pchlan && !data.is_set(ExtcnfCtrl::OEM_WRITE_ENABLE))
+        if (Chip::of(mac).pch_phy == PchPhy::Hv && !data.is_set(ExtcnfCtrl::OEM_WRITE_ENABLE))
             || mac > MacType::Pchlan
         {
             // HW configures the SMBus address and LEDs when the OEM and LCD
@@ -283,7 +283,9 @@ pub async fn oem_bits_config<H: Sleep + Diag + ?Sized, M: Mmio>(
     }
     sem.acquire_phy(hw).await?;
     let r = async {
-        if mac == MacType::Pchlan && hw.read(EXTCNF_CTRL).is_set(ExtcnfCtrl::OEM_WRITE_ENABLE) {
+        if Chip::of(mac).pch_phy == PchPhy::Hv
+            && hw.read(EXTCNF_CTRL).is_set(ExtcnfCtrl::OEM_WRITE_ENABLE)
+        {
             return Ok(());
         }
         if hw.read(FEXTNVM) & ich::FEXTNVM_SW_CONFIG_ICH8M == 0 {
@@ -308,7 +310,7 @@ pub async fn oem_bits_config<H: Sleep + Diag + ?Sized, M: Mmio>(
             }
         }
         // Set Restart auto-neg to activate the bits
-        if (d0_state || mac != MacType::Pchlan) && !phy.check_reset_block(hw).await {
+        if (d0_state || Chip::of(mac).pch_phy != PchPhy::Hv) && !phy.check_reset_block(hw).await {
             oem |= pr::HV_OEM_BITS_RESTART_AN;
         }
         phy.write_locked(hw, pr::HV_OEM_BITS, oem).await
@@ -355,7 +357,7 @@ pub async fn set_d0_lplu_state<H: Sleep + Diag + ?Sized, M: Mmio>(
     }
     if active {
         // Call gig speed drop workaround on LPLU before accessing any PHY registers
-        if phy.mac() == MacType::Ich8lan {
+        if Chip::of(phy.mac()).gig_downshift {
             gig_downshift_workaround(hw, phy, sem).await;
         }
         // When LPLU is enabled, we should disable SmartSpeed
@@ -418,7 +420,7 @@ pub async fn set_d3_lplu_state<H: Sleep + Diag + ?Sized, M: Mmio>(
         if phy.kind != PhyType::Igp3 {
             return Ok(());
         }
-        if phy.mac() == MacType::Ich8lan {
+        if Chip::of(phy.mac()).gig_downshift {
             gig_downshift_workaround(hw, phy, sem).await;
         }
         phy.modify(hw, sem, pr::IGP01E1000_PHY_PORT_CONFIG, |v| {
@@ -441,7 +443,7 @@ pub async fn gig_downshift_workaround<H: Sleep + Diag + ?Sized, M: Mmio>(
     phy: &mut Phy,
     sem: &mut Semaphore,
 ) {
-    if phy.mac() != MacType::Ich8lan || phy.kind == PhyType::Ife {
+    if !Chip::of(phy.mac()).gig_downshift || phy.kind == PhyType::Ife {
         return;
     }
     let Ok(v) = phy.read_kmrn(hw, sem, pr::KMRN_DIAG_OFFSET).await else {
@@ -516,7 +518,7 @@ pub async fn igp3_phy_powerdown_workaround<H: Sleep + Diag + ?Sized, M: Mmio>(
             p.with(PhyCtrl::GBE_DISABLE, 1)
                 .with(PhyCtrl::NOND0A_GBE_DISABLE, 1)
         });
-        if phy.mac() == MacType::Ich8lan {
+        if Chip::of(phy.mac()).gig_downshift {
             gig_downshift_workaround(hw, phy, sem).await;
         }
         let Ok(data) = phy.read(hw, sem, pr::IGP3_VR_CTRL).await else {
@@ -570,7 +572,7 @@ pub async fn hv_phy_workarounds<H: Sleep + Diag + ?Sized, M: Mmio>(
     sem: &mut Semaphore,
     st: &IchState,
 ) -> Result<(), Error> {
-    if phy.mac() != MacType::Pchlan {
+    if Chip::of(phy.mac()).pch_phy != PchPhy::Hv {
         return Ok(());
     }
     // Set MDIO slow mode before any other MDIO access
@@ -620,7 +622,7 @@ pub async fn lv_phy_workarounds<H: Sleep + Diag + ?Sized, M: Mmio>(
     phy: &mut Phy,
     sem: &mut Semaphore,
 ) -> Result<(), Error> {
-    if phy.mac() != MacType::Pch2lan {
+    if Chip::of(phy.mac()).pch_phy != PchPhy::Lv {
         return Ok(());
     }
     set_mdio_slow_mode_hv(hw, phy, sem).await?;
@@ -843,7 +845,7 @@ pub async fn init_phy_workarounds_pchlan<H: Sleep + Diag + ?Sized, M: Mmio>(
         }
     }
     // Ungate automatic PHY configuration on non-managed 82579
-    if mac == MacType::Pch2lan && !fwsm.is_set(Fwsm::FW_VALID) {
+    if Chip::of(mac).gates_phy_config && !fwsm.is_set(Fwsm::FW_VALID) {
         hw.sleep(hw.t.gate_phy_cfg).await;
         gate_hw_phy_config(hw, mac, false);
     }
@@ -864,7 +866,7 @@ pub async fn identify_phy_pch<H: Sleep + Diag + ?Sized, M: Mmio>(
     init_phy_workarounds_pchlan(hw, phy, sem, st).await?;
     if phy.id == 0 {
         let mut ok = false;
-        if phy.mac() == MacType::Pchlan {
+        if Chip::of(phy.mac()).pch_phy == PchPhy::Hv {
             phy.get_id(hw, sem).await?;
             ok = phy.id != 0 && phy.id != phy_id::REVISION_MASK;
         }

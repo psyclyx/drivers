@@ -21,6 +21,9 @@ use crate::{ensure, fail, println, skip};
 /// `VIRT_PL031` (QEMU `hw/arm/virt.c`).
 const BASE: usize = 0x0901_0000;
 
+/// Seconds of host-clock slack for the set-time read-back and the alarm.
+const SLACK_SECS: i64 = 30;
+
 struct Show(RtcTime);
 
 impl core::fmt::Display for Show {
@@ -50,15 +53,21 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
         Ok(r) => r,
         Err(e) => fail!("attach: {e}"),
     };
-    let fixed = rtc.enable();
+    let fixed = match rtc.enable() {
+        Ok(f) => f,
+        Err(e) => fail!("enable: {e}"),
+    };
+    let enabled = matches!(rtc.is_enabled(), Ok(true));
     println!(
-        "  PL031 id {:#010x} {:?}, weekday fix {fixed}, enabled {}",
+        "  PL031 id {:#010x} {:?}, weekday fix {fixed}, enabled {enabled}",
         cfg.id.0,
         rtc.variant(),
-        rtc.is_enabled()
     );
-    ensure!(rtc.is_enabled(), "probe left the counter off");
-    let now = rtc.read_time();
+    ensure!(enabled, "probe left the counter off");
+    let now = match rtc.read_time() {
+        Ok(t) => t,
+        Err(e) => fail!("read_time: {e}"),
+    };
     println!("  time {}", show(&now));
     ensure!(
         now.year >= 2024 && now.year < 2100,
@@ -71,9 +80,15 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
     if let Err(e) = rtc.set_time(&ahead) {
         fail!("set_time: {e}");
     }
-    let back = rtc.read_time().to_secs();
+    let back = match rtc.read_time() {
+        Ok(t) => t.to_secs(),
+        Err(e) => fail!("read_time: {e}"),
+    };
+    // The counter runs on the host's clock: under host load seconds can
+    // pass between the write and the read, so the bound is generous and
+    // the order (never behind what was written) is the real check.
     ensure!(
-        (secs + 3600..=secs + 3602).contains(&back),
+        (secs + 3600..=secs + 3600 + SLACK_SECS).contains(&back),
         "read {back}, wrote {}",
         secs + 3600
     );
@@ -85,7 +100,10 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
     if let Err(e) = rtc.set_alarm(&at, true) {
         fail!("set_alarm: {e}");
     }
-    let a = rtc.read_alarm();
+    let a = match rtc.read_alarm() {
+        Ok(a) => a,
+        Err(e) => fail!("read_alarm: {e}"),
+    };
     ensure!(
         a.enabled && !a.pending && a.time == at,
         "alarm read back {a:?}"
@@ -93,7 +111,13 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
     let t0 = ctx.hal.now();
     // The interrupt context's value: `take_irq` reads and acknowledges MIS.
     let irq = rtc.irq_handle();
-    let bound = Bound::new(Duration::from_secs(4), Duration::from_millis(5));
+    // Two seconds of the RTC's (host) clock; the bound is generous so a
+    // loaded host cannot fail it, and the check below is on the RTC's own
+    // counter, not on how long the guest waited.
+    let bound = Bound::new(
+        Duration::from_secs(SLACK_SECS as u64),
+        Duration::from_millis(5),
+    );
     let fired = block_on(
         wait::until(&ctx.hal, AlarmPending, bound, || {
             irq.irq_status().alarm().then_some(())
@@ -102,15 +126,20 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
     );
     if fired.is_err() {
         fail!(
-            "alarm did not fire within 4 s (counter {}, MR {})",
+            "alarm did not fire within {SLACK_SECS} s (counter {}, MR {})",
             rtc.read_counter(),
             at.to_secs()
         );
     }
+    let fired_at = rtc.read_counter();
     println!(
-        "  alarm fired after {:?} at {}",
+        "  alarm fired after {:?} at counter {fired_at}",
         ctx.hal.now() - t0,
-        show(&rtc.read_time())
+    );
+    ensure!(
+        i64::from(fired_at) >= at.to_secs(),
+        "alarm fired at {fired_at}, before MR {}",
+        at.to_secs()
     );
     ensure!(irq.take_irq().alarm(), "handler did not claim the alarm");
     ensure!(!rtc.irq_status().alarm(), "alarm still pending");

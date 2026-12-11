@@ -42,24 +42,35 @@ pub fn find<M: Mmio>(
 ) -> Result<usize> {
     let want = typer_affinity(affinity);
     let none = Error::from(Unsupported::NoRedistributor { affinity: want });
-    let arch = region.read32(gicr::PIDR2.offset) & PIDR2_ARCH_MASK;
+    // `__gic_populate_rdist` reads `GICR_PIDR2` and stops ("No
+    // redistributor present") on anything but v3/v4; all ones is the
+    // region gone, not a missing redistributor, and so is an all-ones
+    // `GICR_TYPER` in the walk (its Last bit would end it quietly).
+    let pidr2 = region.read32(gicr::PIDR2.offset);
+    if pidr2 == u32::MAX {
+        return Err(Error::Gone);
+    }
+    let arch = pidr2 & PIDR2_ARCH_MASK;
     if arch != PIDR2_ARCH_GICV3 && arch != PIDR2_ARCH_GICV4 {
         return Err(none);
     }
     let mut off = 0usize;
     while off < len {
         let typer = GicrTyper(region.read64(off + gicr::TYPER.offset));
+        if typer.0 == u64::MAX {
+            return Err(Error::Gone);
+        }
         if typer.get(GicrTyper::AFFINITY) == u64::from(want) {
             return Ok(off);
         }
         if single || typer.is_set(GicrTyper::LAST) {
             break;
         }
-        off += match stride {
+        off = off.saturating_add(match stride {
             Some(s) if s > 0 => s,
             _ if typer.is_set(GicrTyper::VLPIS) => gicr::STRIDE_V4,
             _ => gicr::STRIDE_V3,
-        };
+        });
     }
     Err(none)
 }
@@ -258,7 +269,7 @@ impl<M: Mmio> Redistributor<M> {
                 Err(Invalid::Trigger { intid }.into())
             };
         }
-        Ok(banks::configure(&self.sgi(), b, i, t).is_ok())
+        banks::configure(&self.sgi(), b, i, t)
     }
     /// The trigger `GICR_ICFGR<n>` holds.
     pub fn trigger(&self, intid: u32) -> Result<Trigger> {

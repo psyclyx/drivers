@@ -29,8 +29,10 @@ BOOT_QEMU_X86_GDB=1 scripts/qemu-run-x86.sh    # -s -S: wait for gdb on :1234
 ```
 
 The script wraps QEMU in `timeout 90` (override with `BOOT_QEMU_X86_TIMEOUT`)
-and creates the backing images it needs under `/tmp/boot-qemu-x86` (override
-with `BOOT_QEMU_X86_IMG_DIR`). Exit status: `0` every scenario passed or was
+and creates the backing images it needs in a fresh directory per run,
+removed on exit, so concurrent runs never share a disk (set
+`BOOT_QEMU_X86_IMG_DIR` or `BOOT_QEMU_IMG_DIR` to keep them in a directory
+of your choice). Exit status: `0` every scenario passed or was
 skipped, `1` a scenario failed or the guest panicked, `2` the guest took a
 CPU exception, `3` QEMU exited without the guest reaching the debug-exit
 device (a reset or triple fault under `-no-reboot`), `124` timeout.

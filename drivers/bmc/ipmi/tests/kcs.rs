@@ -115,7 +115,7 @@ fn full_device_id_with_aux_and_ids() {
     });
     let got = bring_up(&sim, &mut kcs);
     assert_eq!(got, id);
-    assert_eq!((got.firmware_major(), got.firmware_minor()), (2, 15));
+    assert_eq!((got.firmware_major(), got.firmware_minor()), (2, Some(15)));
     assert_eq!((got.ipmi_major(), got.ipmi_minor()), (1, 5));
     assert!(got.provides_sdrs());
 }

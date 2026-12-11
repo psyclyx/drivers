@@ -1252,6 +1252,11 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
         };
         if !online {
             self.start_engine();
+            // An SStatus of all ones (DET = 0xf is reserved) is not an
+            // offline link but a port that left the bus.
+            if self.sstatus().raw() == u32::MAX {
+                return Err(Error::Gone);
+            }
             log!(
                 hal,
                 Info,
@@ -1516,6 +1521,11 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
                     self.release(slot);
                     // Completed FIS interrupts are ours to acknowledge.
                     let irq = self.irq_status();
+                    if irq.raw() == u32::MAX {
+                        // Gone since the command finished: acking all ones
+                        // would claim errors nobody analysed.
+                        return Err(Error::Gone);
+                    }
                     if irq.raw() != 0 {
                         self.ack_irq(irq);
                     }
@@ -1528,6 +1538,12 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
                         .into());
                     }
                     return Ok(tf);
+                }
+                Ok(Err(irq)) if irq.raw() == u32::MAX => {
+                    // PxIS of all ones: the HBA left the bus (bits 21:8 are
+                    // reserved), not a port error.
+                    self.release(slot);
+                    return Err(Error::Gone);
                 }
                 Ok(Err(irq)) => {
                     let snap = self.error_snapshot();
@@ -2408,12 +2424,19 @@ pub enum Recovery {
     /// device is gone (or arriving). Reset with hotplug timing and
     /// re-probe.
     LinkLost,
+    /// `PxIS` read all ones (bits 21:8 are reserved, so no HBA reports
+    /// it): the controller has left the bus. Stop using it; nothing
+    /// the driver writes reaches it.
+    Gone,
 }
 
 impl Recovery {
     /// Decide. `quirks` supplies `IGN_IRQ_IF_ERR` and `IGN_SERR_INTERNAL`.
     #[must_use]
     pub fn analyze(s: &ErrorSnapshot, quirks: Quirks) -> Self {
+        if s.irq.raw() == u32::MAX {
+            return Self::Gone;
+        }
         let mut irq = s.irq;
         // "some controllers set IRQ_IF_ERR on device errors, ignore it"
         if quirks.contains(Quirks::IGN_IRQ_IF_ERR) {

@@ -69,12 +69,13 @@ benches/        criterion data path against ArrayMmio
 | `regs`, `quirks` | T1 | Unit tests: offsets and masks against `hpet.h`, the PC10 rule |
 | `Controller` (attach, enable, disable, counter) | T2 | 8 bring-up scenarios: attach reads only, `hpet_enable()` write order, legacy routing policy, counter rate, stop/restart, hi-lo-hi across a 32-bit wrap, RW1C status, boot configuration restored |
 | `Timer` | T2 | 9 timer scenarios: one-shot level/edge, `-ETIME`, periodic write-twice with `SETVAL` firing at the period, periodic → one-shot, 32-bit comparator wrap, I/O APIC route mask, FSB route order and MSI vector, `timer_ref` |
-| Fault handling | T2 | 6 fault scenarios: `HPET_CFG` never valid (`Gone`, reported as `Event::Waited` with no log line), SB700 warm-up within the bound, counter not counting (`Timeout { Counting }`, the block `Failed`), block vanishing after attach, shortened `Timeouts`, `Display` |
+| Fault handling | T2 | 9 fault scenarios: `HPET_CFG` never valid (`Gone`, reported as `Event::Waited` with no log line), SB700 warm-up within the bound, counter not counting (`Timeout { Counting }`, the block `Failed`), block vanishing after attach, between `HPET_ID` and `HPET_PERIOD`, during the timer walk, and after the first counter read of `hpet_counting()` (all `Gone`, the last within two polls), shortened `Timeouts`, `Display` |
+| `probe` audits | T2 | `tests/audit.rs`: `audit::fences` and `audit::sync` clean over attach, enable, one-shot, periodic, shutdown and disable (no DMA; the map is `regs::HPET`); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of attach and enable: `Gone`, or the intact result when only the trailing legacy-routing write was lost |
 | Driver vs model | T1 | 3 proptests: counter tracks virtual time at any legal period; a one-shot fires exactly at the comparator, never before; `set_next_event`'s verdict equals Linux's arithmetic |
 | Whole stack | T2+ | `hpet_wasm_demo` under `wasmtime` |
 
-Counts: 39 tests (12 unit/proptest in `src/`, 27 scenario/property in
-`tests/`); `scripts/kani.sh -p pure-hpet` runs 5 harnesses (about 10 s).
+Counts: 44 tests (12 unit/proptest in `src/`, 32 scenario/property/audit
+in `tests/`); `scripts/kani.sh -p pure-hpet` runs 5 harnesses (about 10 s).
 
 The model (`pure-hpet-model`) follows QEMU `hw/timer/hpet.c` (identity
 `0x8086a201`, 3 timers, 100 MHz, 64-bit, legacy routing). It brings its
@@ -141,5 +142,9 @@ stop: t.shutdown(); hpet.disable(hal)
   chipset configuration space, not the HPET.
 * Per-CPU channel allocation (`hpet_select_clockevents()`, hotplug) and the
   irq-domain plumbing are policy, left to the caller.
-* No QEMU bare-metal scenario in this crate; the x86 harness
-  (`harness/boot-qemu-x86`) owns integration.
+* `Controller::new` reads `HPET_ID` before any wait, so an SB700 whose SMM
+  emulation still answers all ones at attach is `Gone`; Linux runs
+  `hpet_cfg_working()` first. `enable` waits for `HPET_CFG` as Linux does.
+* The QEMU scenario (`harness/scenarios/src/hpet.rs`, x86) times the
+  clocksource against the TSC with bracketed reads and the periodic mode
+  in the HPET's own ticks, so a busy host cannot fail it.

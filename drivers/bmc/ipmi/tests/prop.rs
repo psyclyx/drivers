@@ -7,7 +7,6 @@ mod common;
 use common::*;
 use hw::ArrayMmio;
 use ipmi::regs::{KcsStatus, RegLayout, kcs_state};
-use ipmi::wire::device_id::bcd;
 use ipmi::wire::msg::{EncodeError, netfn_lun, split_netfn_lun};
 use ipmi::wire::{
     AdditionalSupport, BtCapabilities, CompletionCode, DeviceId, IPMI_MAX_MSG_LENGTH, Request,
@@ -131,19 +130,13 @@ proptest! {
             prop_assert_eq!(d.ipmi_major(), bytes[4] & 0xf);
             prop_assert_eq!(d.ipmi_minor(), bytes[4] >> 4);
             prop_assert_eq!(d.firmware_major(), bytes[2] & 0x7f);
-            prop_assert_eq!(d.firmware_minor(), bcd(bytes[3]));
+            prop_assert_eq!(d.firmware_minor(), rtc::bcd_is_valid(bytes[3]).then(|| rtc::bcd2bin(bytes[3])));
             prop_assert_eq!(d.device_available(), bytes[2] & 0x80 == 0);
             prop_assert_eq!(d.provides_sdrs(), bytes[1] & 0x80 != 0);
             prop_assert_eq!(d.revision(), bytes[1] & 0xf);
             let (enc, n) = d.encode();
             prop_assert_eq!(DeviceId::decode(&enc[..n]).ok(), Some(d));
         }
-    }
-
-    #[test]
-    fn bcd_reference(b: u8) {
-        let digit = |n: u8| n.min(9);
-        prop_assert_eq!(bcd(b), digit(b >> 4) * 10 + digit(b & 0xf));
     }
 
     #[test]

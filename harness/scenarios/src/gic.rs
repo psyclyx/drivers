@@ -158,9 +158,11 @@ fn isr_irq() -> bool {
     v & (1 << 7) != 0
 }
 
-/// Poll `ack` for up to 100 ms.
+/// Poll `ack` for up to 1 s: generous, so a loaded host that deschedules
+/// the vCPU cannot fail a delivery that is only late. Early delivery is
+/// judged against the guest counter, from before the timer is armed.
 fn wait_ack<T>(ctx: &Ctx, mut ack: impl FnMut() -> Option<T>) -> Option<T> {
-    let bound = Bound::new(Duration::from_millis(100), Duration::from_micros(10));
+    let bound = Bound::new(Duration::from_secs(1), Duration::from_micros(10));
     block_on(wait::until(&ctx.hal, Delivered, bound, &mut ack), || {}).ok()
 }
 
@@ -249,7 +251,7 @@ fn gicv3(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
     }
     let Some(intid) = wait_ack(ctx, || cpu.ack()) else {
         fail!(
-            "no interrupt within 100 ms (timer pending {}, HPPIR {:?})",
+            "no interrupt within 1 s (timer pending {}, HPPIR {:?})",
             timer.is_pending(),
             cpu.pending()
         );
@@ -335,8 +337,13 @@ fn gicv2(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
         unsafe { VolatileMmio::new(GICC as *mut u8, GICC_LEN) },
         &cfg,
     );
-    dist.init();
-    let mask = cpu.init(&dist);
+    if let Err(e) = dist.init() {
+        fail!("distributor init: {e}");
+    }
+    let mask = match cpu.init(&dist) {
+        Ok(m) => m,
+        Err(e) => fail!("CPU interface init: {e}"),
+    };
     println!(
         "  GICv2: {} lines, {} CPU interface(s), this CPU's mask {mask:#x}",
         dist.gic_irqs(),
@@ -356,7 +363,7 @@ fn gicv2(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
         fail!("timer: {e}");
     }
     let Some(a) = wait_ack(ctx, || cpu.ack()) else {
-        fail!("no interrupt within 100 ms");
+        fail!("no interrupt within 1 s");
     };
     ensure!(a.intid == TIMER_PPI, "acknowledged INTID {}", a.intid);
     ensure!(timer.take_irq(), "timer handler: not ours");

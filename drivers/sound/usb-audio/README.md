@@ -88,6 +88,13 @@ control failures are `Error`s and `open` can be retried.
 | `stream` (data path) | T0, T1, T2, T3 | 1 unit test + 1 proptest (FIFO vs `VecDeque`); Kani `fifo_in_order`; scenarios below; property `playback_delivers_committed_frames` (any ring size, depth, chunking: the device receives exactly the committed bytes in order) |
 | `function` + `ctrl` + `error` | T0, T1, T2 | 20 scenario tests against `pure-usb-model::audio` (below), 1 unit test (error mappings), the compile-time `Send` check (`tests/send.rs`) + property `parse_total_on_corruption` (512 cases of corrupted UAC1/UAC2 descriptor sets: no panic, accepted functions self-consistent) |
 | `quirks` | T0 | 1 unit test (table size, string rows, vendor rows, bit numbers) |
+| Syncs, surprise removal (cohesion pass 4, P4-e) | T2 | `tests/audit.rs` (2): `probe::audit::sync` (and `fences`) over UAC1 bind, open, a played stretch and close, and UAC2 bind (clock walk, GET_RANGE) and open at two rates, on the model host (which fences and rings a doorbell per transfer handed over): clean, no finding. `tests/gone.rs` (2): `ModelHost::vanish_after(k)` for every host operation of enumeration, bind, open, a played stretch and close, UAC1 and UAC2: every run ends `Gone`, none panics or hangs |
+
+`Bus` takes the configuration's raw size `R` (default
+`usb::config::RAW_DEFAULT`), so a large UAC2 device's whole
+configuration fits. The model's descriptors are built by named
+builders, one per Audio 1.0/2.0 table (written from the specification,
+not from this crate's `wire`), instead of byte literals.
 
 Scenario tests (`tests/uac1.rs`, 9; `tests/uac2.rs`, 11), against the model
 through `pure-usb`'s real enumeration:
@@ -128,7 +135,7 @@ isochronous support) PASSES on QEMU `usb-audio` (UAC1, full speed): one
 format found (interface 1 alt 1, endpoint 0x01, 48 kHz), rate set, 60
 packets / 2880 frames in 60 ms, 0 errors, close OK.
 
-Totals: 62 tests (`cargo test -p pure-usb-audio -- --list`: 39 library, 23 integration), 16 Kani harnesses.
+Totals: 66 tests (`cargo test -p pure-usb-audio -- --list`: 39 library, 27 integration; 62 before Phase 4 of cohesion pass 4, which added the 2 audit and 2 removal tests), 16 Kani harnesses.
 
 Control-future sizes (`tests/send.rs`, `size_of_val` over `NopHal`,
 `HostDma`, a do-nothing host, x86_64): `bind` 2200 bytes, `open` 2280,

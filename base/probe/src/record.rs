@@ -218,6 +218,12 @@ impl Record {
         self.io()
             .is_some_and(|io| io.is_write() && io.offset == offset)
     }
+    /// Is this a register or port read at exactly `offset`?
+    #[must_use]
+    pub fn is_read_of(&self, offset: usize) -> bool {
+        self.io()
+            .is_some_and(|io| !io.is_write() && io.offset == offset)
+    }
     /// Is this a fence that orders prior memory writes before later
     /// register writes (`DmaWrite` or `Full`)?
     #[must_use]

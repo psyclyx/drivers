@@ -103,12 +103,27 @@ pub enum Fault {
         /// The PHY register.
         reg: u8,
     },
+    /// `MDIC.REGADD` is not the register asked for (`"MDI Read offset
+    /// error"`, e1000e).
+    MdicOffset {
+        /// The register asked for.
+        requested: u8,
+        /// The register `MDIC` reports.
+        returned: u8,
+    },
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Mdi { reg } => write!(f, "MDI error on PHY register {reg:#x}"),
+            Self::MdicOffset {
+                requested,
+                returned,
+            } => write!(
+                f,
+                "MDIC answered for PHY register {returned:#x}, not {requested:#x}"
+            ),
         }
     }
 }

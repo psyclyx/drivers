@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use hda::ctrl::{CmdMode, Config, Escalation, Irq, Recovery, SingleCmd};
+use hda::ctrl::{CmdMode, Config, Escalation, Irq, Recovery, RirbWork, SingleCmd};
 use hda::error::Wait;
 use hda::regs;
 use hda::stream::Direction;
@@ -304,7 +304,11 @@ fn unsolicited_storm_is_bounded() {
     // unsolicited queue by a lot.
     let st = ctrl.take_irq();
     assert!(matches!(st, Irq::Ours { rirb: true, .. }), "{st:?}");
-    assert!(ctrl.on_irq(&sim, st).is_some_and(|u| u.unsolicited == 200));
+    assert!(
+        ctrl.on_irq(&sim, st)
+            .update()
+            .is_some_and(|u| u.unsolicited == 200)
+    );
     let mut n = 0;
     while ctrl.take_unsol().is_some() {
         n += 1;
@@ -519,7 +523,7 @@ fn irq_handle_acks_without_the_controller() {
     let taken = irq.take_irq();
     assert!(taken.stream(s.index()), "{taken:?}");
     // The controller has nothing to consume; the stream acks its own bit.
-    assert_eq!(ctrl.on_irq(&sim, taken), None);
+    assert_eq!(ctrl.on_irq(&sim, taken), RirbWork::Idle);
     assert!(s.on_irq(taken).is_some_and(|st| st.completed));
     assert!(
         s.on_irq(Irq::NotOurs).is_none(),
@@ -534,4 +538,72 @@ fn denylisted_and_unknown_functions_do_not_bind() {
     let denied = PciKey::new(PciId::new(0x1022, 0x1487)).with_subsystem(PciId::new(0x1462, 0xcb60));
     assert!(Config::for_pci(denied).is_none());
     assert!(Config::for_pci(PciKey::new(PciId::new(0x1b36, 0x0010))).is_none());
+}
+
+/// The full bring-up and a played period over a register block that
+/// leaves the bus after `gone_after` accesses: attach, chip init, codec
+/// detection and enumeration, stream prepare/start, interrupts, stop, and
+/// one more verb. The first error, if any, is returned.
+fn bring_up_over_faulty(gone_after: u64) -> (u64, Result<(), Error>) {
+    use hda::codec::Codec;
+    use probe::fault::{Faulty, GoneAfter};
+    let sim = S::new(
+        hda_model::HdaModel::new(ModelConfig::default()),
+        sim::DMA_BASE,
+    );
+    let regs = Faulty::new(
+        sim.mmio(),
+        GoneAfter {
+            accesses: gone_after,
+        },
+    );
+    let run = || -> Result<(), Error> {
+        let rb = sim.alloc(RB, 4096);
+        let posbuf = sim.alloc(POSBUF, 128);
+        let mut ctrl = hda::ctrl::Controller::new(&regs, rb, Some(posbuf), fast_cfg())?;
+        sim.run(ctrl.init_chip(&sim, true))?;
+        let mask = sim.run(ctrl.detect_codecs(&sim))?;
+        let cad = mask.trailing_zeros() as u8;
+        let _codec = sim.run(Codec::<16>::identify(&sim, &mut ctrl, cad))?;
+        let idx = ctrl
+            .stream_index(Direction::Playback, 0)
+            .expect("stream index");
+        let mut s = ctrl.stream(&regs, idx, sim.alloc(4096, 128))?;
+        let (_buf, segs, geom) = buffer(&sim, 2, 4096);
+        sim.run(ctrl.prepare_stream(&sim, &mut s, &segs, geom, FMT_48K_16_2, false))?;
+        sim.run(ctrl.start_streams(&sim, &mut [&mut s]))?;
+        for _ in 0..12 {
+            sim.advance(ms(1));
+            let irq = ctrl.take_irq();
+            if irq == Irq::Gone {
+                return Err(Error::Gone);
+            }
+            let _ = ctrl.on_irq(&sim, irq);
+            if s.on_irq(irq).is_some() {
+                let _ = s.position(ctrl.posbuf());
+            }
+        }
+        sim.run(ctrl.stop_streams(&sim, &mut [&mut s]))?;
+        sim.run(ctrl.read_parm(&sim, cad, 0, param::VENDOR_ID))?;
+        Ok(())
+    };
+    let r = run();
+    (regs.accesses(), r)
+}
+
+/// Surprise removal at every register access of bring-up and a played
+/// period: the driver reports `Gone` (never `Ok`, a timeout or a panic).
+#[test]
+fn gone_after_every_access_is_reported_as_gone() {
+    let (total, r) = bring_up_over_faulty(u64::MAX);
+    assert_eq!(r, Ok(()));
+    assert!(total > 200, "{total} accesses");
+    for k in 0..total {
+        let (_, r) = bring_up_over_faulty(k);
+        assert_eq!(
+            r.map_err(|e| e.kind()),
+            Err(hw::error::Kind::Gone),
+            "device gone after {k} of {total} accesses"
+        );
+    }
 }

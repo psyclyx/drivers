@@ -285,7 +285,7 @@ pub fn delivery(ctx: &mut Ctx) -> Result {
         apic.spiv().0,
         apic.regs().read32(0x350)
     );
-    let clean = apic.setup(hal);
+    let clean = apic.setup(hal).map_err(|e| err("setup", e))?;
     ensure!(apic.is_enabled() && apic.task_priority() == 0x10, "setup");
     println!(
         "  setup_local_APIC: SPIV {:#x} TPR {:#x} PPR {:#x} stale ISR cleared {clean}",
@@ -359,16 +359,24 @@ fn run(
         .map_err(|e| err("hpet route", e))?;
     t.take_irq();
     t.set_state_oneshot();
-    t.set_next_event(hpet.ns_to_ticks(1_000_000) as u32)
-        .map_err(|e| err("hpet arm", e))?;
-    let took = poll_until(hal, Duration::from_millis(200), || apic.irr(V_IOAPIC))
+    // Early or late is judged in the HPET's own ticks, not on the TSC: a
+    // host that descheduled the vCPU between arming and the first poll
+    // would otherwise make an on-time interrupt look early.
+    let ticks = hpet.ns_to_ticks(1_000_000) as u32;
+    let c0 = t.read_counter();
+    t.set_next_event(ticks).map_err(|e| err("hpet arm", e))?;
+    let took = poll_until(hal, Duration::from_secs(2), || apic.irr(V_IOAPIC))
         .ok_or_else(|| Failure::new(false, format_args!("HPET → pin {pin} never reached IRR")))?;
+    let counted = t.read_counter().wrapping_sub(c0);
     let tmr = apic.tmr(V_IOAPIC);
     let remote = io.is_active(pin).map_err(|e| err("is_active", e))?;
     println!(
-        "  HPET timer 2 (route cap {cap:#x}) → I/O APIC pin {pin} → vector {V_IOAPIC:#x}: IRR after {took:?}, TMR {tmr}, remote IRR {remote}"
+        "  HPET timer 2 (route cap {cap:#x}) → I/O APIC pin {pin} → vector {V_IOAPIC:#x}: IRR after {took:?} ({counted} of {ticks} HPET ticks), TMR {tmr}, remote IRR {remote}"
     );
-    ensure!(took >= Duration::from_micros(900), "fired early: {took:?}");
+    ensure!(
+        counted >= ticks,
+        "fired early: {counted} of {ticks} HPET ticks"
+    );
     ensure!(
         tmr && remote,
         "level delivery: TMR {tmr} remote IRR {remote}"
@@ -416,16 +424,27 @@ fn run(
     let hz = block_on(timer.calibrate(hal, Duration::from_millis(20)), || {})
         .map_err(|e| err("calibrate", e))?;
     timer.set_state_oneshot(hal);
+    ensure!(
+        !timer.is_pending(),
+        "LAPIC timer pending before it was armed"
+    );
     let delta = timer.ns_to_delta(1_000_000).unwrap_or(0);
     timer.set_next_event(delta);
     let vt = cfg.timer_vector;
-    let took = poll_until(hal, Duration::from_millis(200), || timer.is_pending())
+    let took = poll_until(hal, Duration::from_secs(2), || timer.is_pending())
         .ok_or_else(|| Failure::new(false, format_args!("LAPIC timer never fired")))?;
     println!(
         "  LAPIC timer: {} MHz input (calibrated over 20 ms), one-shot {delta} counts fired after {took:?}",
         hz / 1_000_000
     );
-    ensure!(took >= Duration::from_micros(800), "timer early: {took:?}");
+    // On time is judged by the timer itself: it fires when TMCCT reaches
+    // zero. A wall-clock bound would depend on a calibration the host
+    // may have stalled in the middle of.
+    let left = timer.current_count();
+    ensure!(
+        left == 0,
+        "timer pending with {left} of {delta} counts left"
+    );
     let (hits, last) = take_interrupts(old_idt);
     ensure!(
         hits == 1 && last == u32::from(vt),
@@ -440,7 +459,7 @@ fn run(
         dl.set_state_oneshot(hal);
         // 1 ms of TSC in TSC_DIVISOR units.
         dl.set_next_deadline(crate::clock::frequency_hz() / 1000 / 8);
-        let took = poll_until(hal, Duration::from_millis(200), || dl.is_pending())
+        let took = poll_until(hal, Duration::from_secs(2), || dl.is_pending())
             .ok_or_else(|| Failure::new(false, format_args!("deadline never fired")))?;
         println!("  TSC-deadline timer fired after {took:?}");
         let (hits, _) = take_interrupts(old_idt);
@@ -459,7 +478,7 @@ fn run(
     mode::enable_x2apic(msr, &features).map_err(|e| err("x2apic on", e))?;
     let x2 = LocalApic::new(X2Apic(msr), *cfg).map_err(|e| err("x2apic attach", e))?;
     let r = (|| {
-        x2.setup(hal);
+        x2.setup(hal).map_err(|e| err("x2 setup", e))?;
         x2.try_send(hal, Ipi::to(Dest::SelfOnly, V_X2))
             .map_err(|e| err("x2 self IPI", e))?;
         ensure!(x2.irr(V_X2), "x2APIC self IPI not in IRR");
@@ -484,6 +503,6 @@ fn run(
         "back to xAPIC: {:?}",
         mode::mode(msr)
     );
-    apic.setup(hal);
+    apic.setup(hal).map_err(|e| err("setup after x2APIC", e))?;
     r
 }

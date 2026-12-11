@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 
-use scsi::opcode::{INQUIRY, READ_10, READ_CAPACITY, REQUEST_SENSE, TEST_UNIT_READY, WRITE_10};
+use scsi_model::{ModelConfig as ScsiConfig, ScsiModel};
 use usb::wire::bot::Cbw;
 use usb::wire::ch9::{SetupPacket, Speed};
 
@@ -177,9 +177,10 @@ enum BotPhase {
     Command,
     /// Data IN pending: bytes to send.
     DataIn(Vec<u8>),
-    /// Data OUT expected: bytes still to accept.
+    /// Data OUT expected for `cdb` on `lun`: bytes still to accept.
     DataOut {
-        lba: u64,
+        lun: u8,
+        cdb: Vec<u8>,
         remaining: usize,
         received: Vec<u8>,
     },
@@ -187,13 +188,12 @@ enum BotPhase {
     Status,
 }
 
-/// Mass-storage device state.
+/// Mass-storage device state: the Bulk-Only transport (BOT 1.0) around a
+/// `pure-scsi-model` target, which answers every CDB.
 #[derive(Debug, Clone)]
 pub struct StorageFunction {
-    /// The disk.
-    pub disk: Vec<u8>,
-    /// Block size.
-    pub block_size: usize,
+    /// The SCSI target behind the transport.
+    pub scsi: ScsiModel,
     /// GET_MAX_LUN answer.
     pub max_lun: u8,
     /// CDBs received, in order.
@@ -205,7 +205,6 @@ pub struct StorageFunction {
     expected: u32,
     residue: u32,
     status: u8,
-    sense: [u8; 3],
 }
 
 /// A virtual device.
@@ -333,8 +332,19 @@ impl VirtualDevice {
     /// `usb-storage` ids), LBA `n` filled with byte `n`.
     #[must_use]
     pub fn storage(speed: Speed, blocks: usize) -> Self {
-        let mut disk = vec![0u8; blocks * 512];
-        for (i, b) in disk.chunks_mut(512).enumerate() {
+        let mut scsi = ScsiModel::new(ScsiConfig {
+            blocks: blocks as u64,
+            block_len: 512,
+            removable: true,
+            // The transport tests do not exercise the power-on unit
+            // attention (`pure-scsi-model` and the UAS model do).
+            power_on_unit_attention: false,
+            vendor: *b"PUREUSB ",
+            product: *b"model disk      ",
+            revision: *b"1.0 ",
+            ..ScsiConfig::default()
+        });
+        for (i, b) in scsi.store_mut(0).chunks_mut(512).enumerate() {
             b.fill(i as u8);
         }
         Self::new(
@@ -342,8 +352,7 @@ impl VirtualDevice {
             0x46f4,
             0x0001,
             Function::Storage(StorageFunction {
-                disk,
-                block_size: 512,
+                scsi,
                 max_lun: 0,
                 commands: Vec::new(),
                 resets: 0,
@@ -352,7 +361,6 @@ impl VirtualDevice {
                 expected: 0,
                 residue: 0,
                 status: 0,
-                sense: [0; 3],
             }),
         )
     }
@@ -871,15 +879,12 @@ impl StorageFunction {
         }
     }
 
-    fn blocks(&self) -> u64 {
-        (self.disk.len() / self.block_size) as u64
-    }
-
-    /// CHECK CONDITION. With a data-IN stage expected the device stalls
-    /// bulk IN rather than send the CSW early (BOT 6.7.2, case Hi > Di).
-    fn fail(&mut self, data_in: bool, key: u8, asc: u8, ascq: u8) {
+    /// Command Failed (CHECK CONDITION or BUSY; the target latched the
+    /// sense for REQUEST SENSE). With a data-IN stage expected the device
+    /// stalls bulk IN rather than send the CSW early (BOT 6.7.2, case
+    /// Hi > Di).
+    fn fail(&mut self, data_in: bool) {
         self.status = 1;
-        self.sense = [key, asc, ascq];
         self.residue = self.expected;
         self.phase = if data_in && self.expected > 0 {
             BotPhase::DataIn(Vec::new())
@@ -904,20 +909,25 @@ impl StorageFunction {
                 Pkt::Data(Vec::new())
             }
             BotPhase::DataOut {
-                lba,
+                lun,
+                cdb,
                 remaining,
                 mut received,
             } => {
                 let take = data.len().min(remaining);
                 received.extend_from_slice(&data[..take]);
                 if remaining - take == 0 {
-                    let off = (lba as usize) * self.block_size;
-                    self.disk[off..off + received.len()].copy_from_slice(&received);
-                    self.residue = self.expected - received.len() as u32;
-                    self.phase = BotPhase::Status;
+                    match self.scsi.execute(u64::from(lun), &cdb, &received) {
+                        Some(r) if r.is_good() => {
+                            self.residue = self.expected - received.len() as u32;
+                            self.phase = BotPhase::Status;
+                        }
+                        _ => self.fail(false),
+                    }
                 } else {
                     self.phase = BotPhase::DataOut {
-                        lba,
+                        lun,
+                        cdb,
                         remaining: remaining - take,
                         received,
                     };
@@ -945,59 +955,20 @@ impl StorageFunction {
                 BotPhase::DataIn(v)
             };
         };
-        match c[0] {
-            TEST_UNIT_READY => self.phase = BotPhase::Status,
-            INQUIRY => {
-                let mut v = vec![0u8, 0x80, 0x05, 0x02, 31, 0, 0, 0];
-                v.extend_from_slice(b"PUREUSB ");
-                v.extend_from_slice(b"model disk      ");
-                v.extend_from_slice(b"1.0 ");
-                let alloc = usize::from(c[4]);
-                v.truncate(alloc);
-                data_in(self, v);
-            }
-            REQUEST_SENSE => {
-                let mut v = vec![0u8; 18];
-                v[0] = 0x70;
-                v[2] = self.sense[0];
-                v[7] = 10;
-                v[12] = self.sense[1];
-                v[13] = self.sense[2];
-                v.truncate(usize::from(c[4]));
-                self.sense = [0; 3];
-                data_in(self, v);
-            }
-            READ_CAPACITY => {
-                let last = (self.blocks() - 1) as u32;
-                let mut v = last.to_be_bytes().to_vec();
-                v.extend_from_slice(&(self.block_size as u32).to_be_bytes());
-                data_in(self, v);
-            }
-            READ_10 | WRITE_10 if c.len() >= 10 => {
-                let lba = u64::from(u32::from_be_bytes([c[2], c[3], c[4], c[5]]));
-                let n = u64::from(u16::from_be_bytes([c[7], c[8]]));
-                if lba + n > self.blocks() {
-                    self.fail(cbw.data_in, 0x05, 0x21, 0x00);
-                    return;
-                }
-                let off = lba as usize * self.block_size;
-                let len = n as usize * self.block_size;
-                if c[0] == READ_10 {
-                    data_in(self, self.disk[off..off + len].to_vec());
-                } else if len == 0 {
-                    self.phase = BotPhase::Status;
-                } else {
-                    self.phase = BotPhase::DataOut {
-                        lba,
-                        remaining: len,
-                        received: Vec::new(),
-                    };
-                }
-            }
-            _ => {
-                // ILLEGAL REQUEST, INVALID COMMAND OPERATION CODE.
-                self.fail(cbw.data_in, 0x05, 0x20, 0x00);
-            }
+        // A data-OUT command collects its data first (BOT 6.7.3), then runs.
+        let out = self.scsi.data_out_len(c).min(self.expected as usize);
+        if !cbw.data_in && out > 0 {
+            self.phase = BotPhase::DataOut {
+                lun: cbw.lun,
+                cdb: c.to_vec(),
+                remaining: out,
+                received: Vec::new(),
+            };
+            return;
+        }
+        match self.scsi.execute(u64::from(cbw.lun), c, &[]) {
+            Some(r) if r.is_good() => data_in(self, r.data),
+            _ => self.fail(cbw.data_in),
         }
     }
 

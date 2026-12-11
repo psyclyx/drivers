@@ -121,12 +121,34 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | whole stack | T2+ | runs under `wasmtime` (`ahci_wasm_demo`) and against QEMU's `ich9-ahci` + `ide-hd` on bare-metal aarch64 (`boot-qemu`, `ahci_ncq_roundtrip`) |
 
 * Kani: `scripts/kani.sh -p pure-ahci` → 15 harnesses, 15 verified, 0 failures.
-* Tests: 98 (54 unit, 17 + 11 + 12 scenario, 1 property scenario, 3 model).
+* Tests: 102 (54 unit, 17 + 12 + 12 scenario, 3 audit, 1 property scenario, 3 model).
+* Audit (`tests/audit.rs`): `probe::audit::{fences, sync}` over HBA
+  handoff and reset, port init, link reset, IDENTIFY, configure, and a DMA
+  and an NCQ write each read back, with the `AHCI` map: no findings in the
+  driver.
+* Surprise removal (`tests/audit.rs`): `probe::Faulty` with `GoneAfter {
+  accesses: k }` at every access of attach through configure (130), with
+  Linux's timeouts: every run ends in `Error::Gone` (or `Ok` when no read
+  was lost), no panic, no hang. Found and fixed in pass 4 (Linux has no
+  all-ones checks here and leaves removal to PCI error recovery):
+  * `hardreset` took an all-ones `PxSSTS` (`DET = 0xf`) for an offline link
+    and returned `DeviceClass::None`, so bring-up failed as
+    `Unsupported(Class(None))`; it is now `Gone`.
+  * `exec_internal` took an all-ones `PxIS` for a port error and returned
+    `Device(PortError { .. })` (after acking all ones and kicking the
+    engine); it is now `Gone`, and so is an all-ones `PxIS` read after a
+    successful command (which used to be acked and reported `Ok`).
+  * `Recovery::analyze` of an all-ones snapshot chose a reset; the new
+    `Recovery::Gone` says the HBA left the bus
+    (`faults.rs` `hba_vanishes_with_command_in_flight`: no completion is
+    invented from all-ones `PxCI`, recovery reports `Gone`).
 * T4 (register-trace equivalence with Linux) is not claimed. The scenario tests
   assert the Linux *ordering* of the sequences above, but no Linux trace was
   captured to diff against.
 
 ## Performance
+
+Numbers predate cohesion pass 4 (not re-run; the data path did not change).
 
 `cargo bench -p pure-ahci --bench datapath`, `NopHal` with `ArrayMmio` and
 `Vec` DMA, release profile, x86_64 (one core, no device):

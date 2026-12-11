@@ -3,7 +3,7 @@
 //!
 //! | Here | Linux |
 //! |------|-------|
-//! | [`Phy::mdic_read`] / [`Phy::mdic_write`] | `e1000e_read_phy_reg_mdic()` / `e1000e_write_phy_reg_mdic()` |
+//! | [`Phy::mdic        self.mdic_io(hw).write(hw.hal, hw.regs, reg, data).awaitread`] / [`Phy::mdic_write`] | `e1000e_read_phy_reg_mdic()` / `e1000e_write_phy_reg_mdic()` |
 //! | [`Phy::read`] / [`Phy::write`] | `phy.ops.read_reg` / `write_reg` (acquire, page, access, release) |
 //! | [`Phy::read_locked`] / [`Phy::write_locked`] | `*_locked` variants (semaphore already held) |
 //! | [`Phy::set_page_igp`] | `e1000_set_page_igp()` |
@@ -25,12 +25,16 @@
 //! registers 0..32 (`PHY_REG()`), with register bits above 5 moved to bit
 //! 21 for the wakeup page (`BM_PHY_REG()`); see [`PhyReg`].
 
+use core::time::Duration;
+
 use hw::{Diag, Mmio, Sleep, log};
 
+use intel_eth::mdic::Mdic as MdicIo;
+
 use crate::ctx::Hw;
-use crate::error::{Error, Fault, Invalid, Step, Unsupported, Wait};
+use crate::error::{Error, Fault, Step, Unsupported, Vocab, Wait};
 use crate::quirks::{MacType, PhyType};
-use crate::regs::{CTRL, Ctrl, FWSM, Fwsm, KMRNCTRLSTA, Kmrn, MANC, MDIC, Manc, Mdic};
+use crate::regs::{CTRL, Ctrl, FWSM, Fwsm, KMRNCTRLSTA, Kmrn, MANC, Manc};
 use crate::sem::Semaphore;
 
 /// Standard MII registers and bits (`include/uapi/linux/mii.h`): the bits
@@ -576,67 +580,27 @@ impl Phy {
     // MDIC
     // ------------------------------------------------------------------
 
-    /// One MDI transaction with the `READY` poll and the three checks Linux
-    /// makes (`READY` set, `ERROR` clear, returned register == requested),
-    /// retried `retry_count` times when retries are enabled.
-    async fn mdic<H: Sleep + Diag + ?Sized, M: Mmio>(
-        &self,
-        hw: &Hw<'_, H, M>,
-        reg: u8,
-        write: Option<u16>,
-    ) -> Result<u16, Error> {
+    /// One MDI transaction through the family's shared [`MdicIo`], with
+    /// the three checks Linux makes (`READY` set, `ERROR` clear, returned
+    /// register == requested), retried `retry_count` times when retries
+    /// are enabled, and the 82579's pause after each transaction.
+    // linux: e1000e_read_phy_reg_mdic(), e1000e_write_phy_reg_mdic()
+    fn mdic_io<H: ?Sized, M>(&self, hw: &Hw<'_, H, M>) -> MdicIo<Vocab> {
         let t = hw.t;
-        let retry_max = if self.retry_enabled {
+        let retries = if self.retry_enabled {
             self.retry_count
         } else {
             0
         };
-        let mut attempt = 0;
-        loop {
-            // The command encoding is the family's; the retry, offset check
-            // and 82579 gap around it are e1000e's.
-            let cmd = match write {
-                Some(v) => intel_eth::mdic::write_command(self.addr, u32::from(reg), v),
-                None => intel_eth::mdic::read_command(self.addr, u32::from(reg)),
-            };
-            hw.write(MDIC, cmd);
-            // Poll the ready bit to see if the MDI transaction completed.
-            let ready = hw::wait::bit(
-                hw.hal,
-                Wait::MdicReady,
-                hw.regs,
-                MDIC,
-                Mdic::READY,
-                true,
-                t.mdic_ready,
-            )
-            .await;
-            // "Allow some time after each MDIC transaction to avoid reading
-            // duplicate data in the next MDIC transaction."
-            if self.mac == MacType::Pch2lan {
-                hw.sleep(t.mdic_pch2lan_gap).await;
-            }
-            let outcome = match ready {
-                Err(e) => Err(Error::from(e)),
-                Ok(m) if m.is_set(Mdic::ERROR) => Err(Error::Device(Fault::Mdi { reg })),
-                Ok(m) if m.get(Mdic::REG) != u32::from(reg) => {
-                    Err(Error::Device(Fault::MdicOffset {
-                        requested: reg,
-                        returned: m.get(Mdic::REG) as u8,
-                    }))
-                }
-                Ok(m) => Ok(m.get(Mdic::DATA) as u16),
-            };
-            match outcome {
-                Ok(v) => return Ok(v),
-                Err(e) if attempt == retry_max => return Err(e),
-                Err(_) => {
-                    // "Perform retry on PHY transaction..."
-                    attempt += 1;
-                    hw.sleep(t.mdic_retry_delay).await;
-                }
-            }
-        }
+        let gap = if crate::chip::Chip::of(self.mac).mdic_gap {
+            t.mdic_pch2lan_gap
+        } else {
+            Duration::ZERO
+        };
+        MdicIo::new(self.addr, t.mdic_ready)
+            .check_offset()
+            .retry(retries, t.mdic_retry_delay)
+            .gap(gap)
     }
 
     /// `e1000e_read_phy_reg_mdic()`: read register `reg` (0..32) at the
@@ -646,10 +610,7 @@ impl Phy {
         hw: &Hw<'_, H, M>,
         reg: u32,
     ) -> Result<u16, Error> {
-        if reg > reg::MAX_PHY_REG_ADDRESS {
-            return Err(Invalid::PhyRegister(reg).into());
-        }
-        self.mdic(hw, reg as u8, None).await
+        self.mdic_io(hw).read(hw.hal, hw.regs, reg).await
     }
 
     /// `e1000e_write_phy_reg_mdic()`.
@@ -659,10 +620,7 @@ impl Phy {
         reg: u32,
         data: u16,
     ) -> Result<(), Error> {
-        if reg > reg::MAX_PHY_REG_ADDRESS {
-            return Err(Invalid::PhyRegister(reg).into());
-        }
-        self.mdic(hw, reg as u8, Some(data)).await.map(|_| ())
+        self.mdic_io(hw).write(hw.hal, hw.regs, reg, data).await
     }
 
     /// `e1000_set_page_igp()`: select `page` (already shifted left by 5)
@@ -1521,18 +1479,19 @@ impl Phy {
         hw: &Hw<'_, H, M>,
         sem: &mut Semaphore,
     ) -> Result<bool, Error> {
-        let t = hw.t;
-        let deadline = t.autoneg_complete.deadline(hw.hal.now());
+        // The look is a PHY read (awaited), so the loop is ours and
+        // `Paced` keeps the clock, bound, interval and `Event::Waited`.
+        let mut w = hw::wait::Paced::start(hw.hal, Wait::Autoneg, hw.t.autoneg_complete);
         loop {
+            // BMSR bits latch: read twice.
             let _ = self.read(hw, sem, mii::BMSR).await?;
             let s = self.read(hw, sem, mii::BMSR).await?;
             if s & mii::BMSR_ANEGCOMPLETE != 0 {
-                return Ok(true);
+                return Ok(w.ready(true));
             }
-            if hw.hal.now() >= deadline {
+            if w.not_yet(s).await.is_err() {
                 return Ok(false);
             }
-            hw.sleep(t.autoneg_complete.poll).await;
         }
     }
 

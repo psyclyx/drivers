@@ -73,6 +73,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-hid"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-hw"
 version = "0.1.0"
 
@@ -152,6 +159,7 @@ dependencies = [
 name = "pure-usb"
 version = "0.1.0"
 dependencies = [
+ "pure-hid",
  "pure-hw",
  "pure-scsi",
 ]

@@ -1,6 +1,7 @@
 //! PCH power features (Linux `ich8lan.c`): the EMI registers and EEE,
 //! Kumeran K1 and its workarounds, and ULP entry and exit.
 
+use crate::chip::{Chip, PchPhy};
 use crate::ctx::Hw;
 use crate::error::{Error, Fault, Step, Wait};
 use crate::phy::{CfgDone, Phy, PhyReg, mii, reg as pr};
@@ -140,7 +141,7 @@ pub async fn k1_gig_workaround_hv<H: Sleep + Diag + ?Sized, M: Mmio>(
     link: bool,
     st: &IchState,
 ) -> Result<(), Error> {
-    if phy.mac() != MacType::Pchlan {
+    if Chip::of(phy.mac()).pch_phy != PchPhy::Hv {
         return Ok(());
     }
     let mut k1_enable = st.nvm_k1_enabled;
@@ -191,7 +192,7 @@ pub async fn k1_workaround_lv<H: Sleep + Diag + ?Sized, M: Mmio>(
     phy: &mut Phy,
     sem: &mut Semaphore,
 ) -> Result<(), Error> {
-    if phy.mac() != MacType::Pch2lan {
+    if Chip::of(phy.mac()).pch_phy != PchPhy::Lv {
         return Ok(());
     }
     let status = phy.read(hw, sem, pr::HV_M_STATUS).await?;

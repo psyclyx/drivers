@@ -89,11 +89,11 @@ ignored writes, vanished device).
 | `regs`, `transport` placement | T3 | Kani `register_windows` (every DISPI index and VGA port maps into its window, nothing else does); unit tests against `bochs-vbe.h` |
 | `quirks` | T3 | Kani `pci_table` (exactly Linux's three rows bind); unit tests |
 | Identify, mode set, format, base, blank, EDID | T2 | 15 bring-up scenarios: attach touches nothing, missing BAR0, PCI table via `ConfigBytes`, identify reads and the single byte-order write, revision 1 has no extensions, `bochs_hw_setmode`'s exact write order, invalid modes write nothing, EDID base + extension and preferred mode, no-EDID and unusable-EDID fall back to 1024x768, a test pattern drawn with `fb` is what the model scans out, `BGRX8888` through the byte-order register, page flip and panning, blanking on `VGA` and a no-op on `bochs-display`, the whole sequence over I/O ports, `disable` |
-| Fault handling | T2 | 6 fault scenarios: vanished device (`Error::Gone`), wrong `ID`, VRAM smaller than BAR0 and the reverse, a wedged device visible in `read_state`, scanouts outside VRAM and unexpressible pans refused without writes |
+| Fault handling | T2 | 7 fault scenarios: vanished device (`Error::Gone`), wrong `ID`, VRAM smaller than BAR0 and the reverse, a wedged device visible in `read_state`, scanouts outside VRAM and unexpressible pans refused without writes; surprise removal at every register access (`probe::Faulty` with `GoneAfter`) over the MMIO BAR, `bochs-display` and the I/O ports through identify and `set_mode` is `Gone` (`gone_after_every_access_is_reported_as_gone`). That sweep found `identify` accepting an all-ones `VIDEO_MEMORY_64K` or QEMU-extension `SIZE` read and `set_mode` reporting a mode set on an absent device; `identify` now checks both and `set_mode` reads `ENABLE` back once (not in Linux) |
 | Driver vs model | T1 | 3 proptests: every valid mode programs what the device then shows (incl. QEMU's own virtual height); every in-VRAM pan lands on the byte computed; random rectangles drawn through `fb` are exactly the scanout |
 | Whole stack | T2+ | `bochs_wasm_demo` under `wasmtime`; QEMU aarch64 `bochs-display` (MMIO, EDID 800x600, draw, read back, flip; screendump checksum match) and x86 `VGA` (I/O ports and MMIO agree; draw, XOR, read back, flip) |
 
-Counts: 6 unit tests, 24 scenario/property tests; `scripts/kani.sh -p
+Counts: 6 unit tests, 25 scenario/property tests; `scripts/kani.sh -p
 pure-bochs` runs 8 harnesses, the slowest 1.5 s. Kani with a symbolic
 divisor (`fb_size / pitch`, `offset / stride`) runs far past the gate's
 budget, so those harnesses fix the width or stride; the exhaustive unit

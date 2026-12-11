@@ -67,11 +67,12 @@ vanished frame).
 | `clock` conversions | T1 | proptests `ticks_to_ns_matches_u128`, `ns_to_ticks_matches_u128`, `round_trip_never_undershoots` against `u128` reference arithmetic at arbitrary rates; known values. Not Kani: the claim is an equivalence of 64-bit division circuits, which CBMC did not settle in over three minutes even for one concrete rate (40+ minutes symbolic) |
 | `evtstream` | T3 | Kani `evtstream_divider_and_encoding` (every rate: the divider is Linux's rounding, the encoding fits the 4-bit field or uses `EVNTIS`); Linux examples |
 | `quirks` | T3 | Kani `broken_cval_is_xgene_potenza` (every MIDR); table lookups |
-| `ArchTimer` | T2 | scenario tests against the model: attach reads only; one-shot fires on time and the handler masks; deadlines and the `max_delta` limit; the physical timer and broken-`CVAL` widths; rate override and erratum flags; user access and the event stream through `CNTEL0ACR`; `hw::wait::until` composed with the timer; faults (stuck counter never fires, zero frequency needs an override, vanished frame); proptest `oneshot_fires_exactly_at_delta` |
+| `ArchTimer` | T2 | scenario tests against the model: attach reads only; one-shot fires on time and the handler masks; deadlines and the `max_delta` limit; the physical timer and broken-`CVAL` widths; rate override and erratum flags; user access and the event stream through `CNTEL0ACR`; `hw::wait::until` composed with the timer; faults (stuck counter never fires, zero frequency needs an override, vanished frame: `set_next_event`/`set_deadline` are `Gone` and `take_irq` does not claim it); proptest `oneshot_fires_exactly_at_delta` |
+| `probe` audits | T2 | `tests/audit.rs`: `audit::fences` and `audit::sync` clean over setup, the event stream, one-shot, deadline and shutdown (map `regs::frame::CNTBASE`); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of attach, setup and the first one-shot: `Gone`, or the intact result when only the one-shot's two writes were lost |
 | Whole stack | T2+ | `arm_timer_wasm_demo` under `wasmtime`; `boot-qemu` `arm_timer_oneshot` on QEMU 11.1.2 (`CNTFRQ` 62.5 MHz, 57-bit counter, a 1 ms one-shot firing after ~1.27 ms of busy polling, masked by the handler, the event stream on and off); `gic_timer_irq` takes the timer's PPI 27 through the GIC |
 
-`scripts/kani.sh -p pure-arm-timer`: 4 harnesses. 26 driver tests (15 unit,
-10 scenario/fault, 1 property) and 2 in the model.
+`scripts/kani.sh -p pure-arm-timer`: 4 harnesses. 29 driver tests (15 unit,
+10 scenario/fault, 1 property, 3 audit) and 2 in the model.
 
 The model's counter is sampled at every register access (`sim::catch_up` at every access,
 added to `pure-sim` for this crate). Before that it only advanced when the

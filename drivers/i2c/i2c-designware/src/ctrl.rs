@@ -492,13 +492,18 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// Stop: `i2c_dw_disable`: disable (aborting a held bus), mask every
-    /// interrupt, clear them.
+    /// interrupt, clear them. `Gone` if the controller left the bus.
     // linux: i2c_dw_disable()
     pub async fn disable<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.disable_inner(hal).await?;
         self.write_intr_mask(0);
-        xfer::clear_all(&self.regs);
-        Ok(())
+        // Not in Linux, which discards the value: all ones is a controller
+        // that left while it was being stopped.
+        if xfer::clear_all(&self.regs) {
+            Ok(())
+        } else {
+            Err(Error::Gone)
+        }
     }
 
     /// `__i2c_dw_write_intr_mask` outside a transfer.

@@ -1528,7 +1528,7 @@ impl Control {
         hal: &H,
         link: &mut Link<'_, X, F, N>,
         bdaddr: BdAddr,
-    ) -> Result<()>
+    ) -> Result<Connecting>
     where
         H: Sleep + Barrier + Diag,
         X: Transport,
@@ -1554,7 +1554,11 @@ impl Control {
             role_switch: u8::from(i.features.has(crate::wire::features::lmp::RSWITCH)),
         };
         self.run(hal, link, Opcode::CREATE_CONN, &cp.to_bytes())
-            .await
+            .await?;
+        Ok(Connecting {
+            target: Target::Acl(bdaddr),
+            deadline: hal.now().saturating_add(self.cfg.timeouts.acl_conn.limit),
+        })
     }
 
     /// `hci_acl_create_conn_sync`: [`create_connection_start`](Self::create_connection_start),
@@ -1573,32 +1577,24 @@ impl Control {
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
-        self.create_connection_start(hal, link, bdaddr).await?;
+        let pending = self.create_connection_start(hal, link, bdaddr).await?;
         let t = self.cfg.timeouts.acl_conn;
         let r = self
-            .await_event(
-                hal,
-                link,
-                Opcode::CREATE_CONN,
-                event::EV_CONN_COMPLETE,
-                t,
-                |e| match e {
-                    Event::ConnComplete(c) if c.bdaddr == bdaddr => Some(*c),
-                    _ => None,
-                },
-            )
+            .await_event(hal, link, pending.opcode(), pending.event(), t, |e| {
+                pending.on_event(e)
+            })
             .await;
         match r {
-            Ok(c) if c.status == 0 => Ok(c),
-            Ok(c) => Err(status(Opcode::CREATE_CONN, c.status)),
+            Ok(Ok(Connected::Acl(c))) => Ok(c),
+            Ok(Ok(Connected::Le(_))) => unreachable!("an ACL wait matches ACL events"),
             Err(e @ Error::Timeout { .. }) => {
                 let c = self
-                    .run(hal, link, Opcode::CREATE_CONN_CANCEL, &bdaddr.0)
+                    .run(hal, link, pending.cancel_opcode(), &bdaddr.0)
                     .await;
                 hw::ignore(hal, Step::CreateConnCancel, c);
                 Err(e)
             }
-            Err(e) => Err(e),
+            Ok(Err(e)) | Err(e) => Err(e),
         }
     }
 
@@ -1613,7 +1609,7 @@ impl Control {
         link: &mut Link<'_, X, F, N>,
         peer_addr_type: u8,
         peer: BdAddr,
-    ) -> Result<()>
+    ) -> Result<Connecting>
     where
         H: Sleep + Barrier + Diag,
         X: Transport,
@@ -1642,7 +1638,16 @@ impl Control {
             max_ce_len: 0,
         };
         self.run(hal, link, Opcode::LE_CREATE_CONN, &cp.to_bytes())
-            .await
+            .await?;
+        let sub = if init::use_enhanced_conn_complete(&self.info, self.quirks()) {
+            event::LE_EV_ENHANCED_CONN_COMPLETE
+        } else {
+            event::LE_EV_CONN_COMPLETE
+        };
+        Ok(Connecting {
+            target: Target::Le { peer, sub },
+            deadline: hal.now().saturating_add(self.cfg.timeouts.le_conn.limit),
+        })
     }
 
     /// `hci_le_create_conn_sync`: [`le_create_connection_start`](Self::le_create_connection_start),
@@ -1661,33 +1666,24 @@ impl Control {
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
-        self.le_create_connection_start(hal, link, peer_addr_type, peer)
+        let pending = self
+            .le_create_connection_start(hal, link, peer_addr_type, peer)
             .await?;
-        let sub = if init::use_enhanced_conn_complete(&self.info, self.quirks()) {
-            event::LE_EV_ENHANCED_CONN_COMPLETE
-        } else {
-            event::LE_EV_CONN_COMPLETE
-        };
         let t = self.cfg.timeouts.le_conn;
         let r = self
-            .await_event(hal, link, Opcode::LE_CREATE_CONN, sub, t, |e| match e {
-                Event::Le(LeEvent::ConnComplete(c)) if c.peer_addr == peer || c.status != 0 => {
-                    Some(*c)
-                }
-                _ => None,
+            .await_event(hal, link, pending.opcode(), pending.event(), t, |e| {
+                pending.on_event(e)
             })
             .await;
         match r {
-            Ok(c) if c.status == 0 => Ok(c),
-            Ok(c) => Err(status(Opcode::LE_CREATE_CONN, c.status)),
+            Ok(Ok(Connected::Le(c))) => Ok(c),
+            Ok(Ok(Connected::Acl(_))) => unreachable!("an LE wait matches LE events"),
             Err(e @ Error::Timeout { .. }) => {
-                let c = self
-                    .run(hal, link, Opcode::LE_CREATE_CONN_CANCEL, &[])
-                    .await;
+                let c = self.run(hal, link, pending.cancel_opcode(), &[]).await;
                 hw::ignore(hal, Step::LeCreateConnCancel, c);
                 Err(e)
             }
-            Err(e) => Err(e),
+            Ok(Err(e)) | Err(e) => Err(e),
         }
     }
 
@@ -1817,5 +1813,100 @@ mod tests {
         c.unsubmit();
         assert!(c.cmd_flow().can_send());
         assert!(c.take_reply().is_none());
+    }
+}
+
+/// A connection being set up, as a value: what
+/// [`create_connection_start`](Control::create_connection_start) and
+/// [`le_create_connection_start`](Control::le_create_connection_start)
+/// return once the controller accepted the command. The caller keeps
+/// running the data path (its own [`Demux::poll`], `Data::send` on other
+/// connections) and hands each event to [`on_event`](Self::on_event)
+/// until the connection completes, or [`expired`](Self::expired) says
+/// the bound (`HCI_ACL_CONN_TIMEOUT` / `HCI_LE_CONN_TIMEOUT`) passed, when
+/// it sends [`cancel_opcode`](Self::cancel_opcode) through
+/// [`Control::run`]. The async [`create_connection`](Control::create_connection)
+/// and [`le_create_connection`](Control::le_create_connection) are this
+/// loop over a borrowed [`Link`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Connecting {
+    target: Target,
+    deadline: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Acl(BdAddr),
+    Le { peer: BdAddr, sub: u8 },
+}
+
+/// A completed connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connected {
+    /// BR/EDR: the Connection Complete event.
+    Acl(ConnComplete),
+    /// LE: the LE (Enhanced) Connection Complete event.
+    Le(LeConnComplete),
+}
+
+impl Connecting {
+    /// The command that started it (what an error names).
+    #[must_use]
+    pub const fn opcode(&self) -> Opcode {
+        match self.target {
+            Target::Acl(_) => Opcode::CREATE_CONN,
+            Target::Le { .. } => Opcode::LE_CREATE_CONN,
+        }
+    }
+    /// The command that abandons it (`hci_acl_create_conn_sync` /
+    /// `hci_le_create_conn_sync` on a timeout).
+    #[must_use]
+    pub const fn cancel_opcode(&self) -> Opcode {
+        match self.target {
+            Target::Acl(_) => Opcode::CREATE_CONN_CANCEL,
+            Target::Le { .. } => Opcode::LE_CREATE_CONN_CANCEL,
+        }
+    }
+    /// The event (or LE subevent) it waits for.
+    #[must_use]
+    pub const fn event(&self) -> u8 {
+        match self.target {
+            Target::Acl(_) => event::EV_CONN_COMPLETE,
+            Target::Le { sub, .. } => sub,
+        }
+    }
+    /// When the bound runs out.
+    #[must_use]
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+    /// Has the bound run out at `now`?
+    #[must_use]
+    pub fn expired(&self, now: Instant) -> bool {
+        now >= self.deadline
+    }
+    /// Is `e` this connection's completion? `Some(Ok(..))` when it
+    /// succeeded, `Some(Err(Fault::Status))` with the event's status when
+    /// it failed, `None` for any other event. Pure: the connection table
+    /// is [`Data`](crate::Data)'s, which sees the same event through
+    /// [`Demux`].
+    #[must_use]
+    pub fn on_event(&self, e: &Event<'_>) -> Option<Result<Connected>> {
+        let (status, c) = match (self.target, e) {
+            (Target::Acl(a), Event::ConnComplete(c)) if c.bdaddr == a => {
+                (c.status, Connected::Acl(*c))
+            }
+            (Target::Le { peer, .. }, Event::Le(LeEvent::ConnComplete(c)))
+                if c.peer_addr == peer || c.status != 0 =>
+            {
+                (c.status, Connected::Le(*c))
+            }
+            _ => return None,
+        };
+        Some(if status == 0 {
+            Ok(c)
+        } else {
+            Err(crate::error::status(self.opcode(), status))
+        })
     }
 }

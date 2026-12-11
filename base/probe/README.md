@@ -21,8 +21,8 @@ probe`), models and tests may.
 | `sink` | `Sink` (`record(&self, at, &Record)`; `&S` and `(A, B)` are sinks), `CellRing<N>` (last `N` records, power of two, one context), `LogSink<H: Diag>` |
 | `audit` | `fences(trace, map)` → `Unfenced`, `sync(trace, map)` → `Unsynced`; `first_gap` |
 | `decode` | `with(map)`: `record`, `trace`, `span(trace, from, to)`, `name(offset)` |
-| `metrics` | `Counters<W = 16>`: register/port/DMA/fence/sync counts, time slept, per wait label count/total/max/limit/timeouts |
-| `query` | `find`, `find_from`, `rfind`, `count`, `find_write`, `count_writes`, `writes`, `reads`, `tagged`, `in_order` |
+| `metrics` | `Counters<W = 16>`: register/port/DMA/fence/sync counts, time slept, per wait label count/total/max/limit/timeouts/gone/failed |
+| `query` | `find`, `find_from`, `rfind`, `count`, `find_write`, `count_writes`, `writes`, `find_read`, `count_reads`, `reads`, `only_reads`, `fences`, `tagged`, `in_order` (`sim::trace` re-exports them) |
 | `fault` | `Faulty<M, P: Plan>` (`Mmio` + `PortIo`) with `GoneAfter`, `Stuck`, `DropWrites`, `Flip` (tuples compose); `FaultyHal<H>` (`jump`, `early_sleeps`) |
 
 ## Debug a driver on real hardware
@@ -81,8 +81,9 @@ uses for that. `Record` keeps no log text (only level and device) and no
 `sim.records()` is a `Vec<Stamped>` with register accesses (tag `"mmio"`),
 fences, DMA buffer reads/writes/syncs (tag `"dma"`), sleeps, events and log
 lines. `sim.trace()` stays the register-and-fence view (`Vec<sim::Access>`,
-which is `AsRecord` too), and `sim::trace::{find_write, count_writes}` *are*
-`probe::query`'s. So:
+which is `AsRecord` too), and `sim::trace`'s scans (`find_write`,
+`find_read`, `count_*`, `fences`, `only_reads`, `find`, `in_order`, ..) *are*
+`probe::query`'s, so a test never matches `sim::Access` by hand. So:
 
 ```rust
 let t = sim.records();
@@ -115,18 +116,61 @@ Linux gets both orderings implicitly from `writel()` (a `wmb()` before
 the store on arm64) and `dma_sync_*`; the pure drivers must issue them,
 which is what these check.
 
-## Findings on existing drivers
+## Auditing your driver
+
+Every driver crate has a `tests/audit.rs` (cohesion pass 4, Phase 4) with
+the same three parts; `drivers/storage/nvme/tests/audit.rs` is the
+reference, `tests/nvme_audit.rs` here the minimal form.
+
+1. **A scenario that returns the records.** Bring the controller up on
+   its model under `sim`, do one round of real work (an I/O queue pair and
+   a block written and read back, a frame sent and received, a stream
+   started), tear it down, and return `sim.records()`. Fill and drain data
+   buffers the way the layer above would: `sync_for_device` after the CPU
+   writes one, `sync_for_cpu` before it reads one, or the sync audit
+   rightly flags the test.
+2. **Both auditors, against the crate's map, asserting empty.**
+
+   ```rust
+   let t = scenario();
+   let unfenced: Vec<_> = probe::audit::fences(&t, nvme::regs::NVME).collect();
+   for u in &unfenced {
+       eprint!("{u}\n{}", probe::decode::with(nvme::regs::NVME).span(&t, u.dma, u.write));
+   }
+   assert_eq!(unfenced, [], "nvme: register writes not ordered after DMA writes");
+   // the same for probe::audit::sync, spanning write..fence or the read
+   ```
+
+   The map is the crate's `hw::regs!` map; a register Linux writes with
+   no ordering requirement (an interrupt mask) is marked `unordered` there,
+   with the `// linux:` reason, rather than excused in the test.
+3. **Surprise removal at every access.** Construct the driver over
+   `probe::Faulty::new(sim.mmio(), GoneAfter { accesses: k })` for every
+   `k` up to the access count of a clean bring-up (a proptest over `k`
+   when the count is large) and assert that each run ends in
+   `Error::Gone` / `Kind::Gone` (or `Ok` when every access lost was a
+   write the driver never read back), within a bounded virtual time, and
+   without a panic.
+
+A finding is a driver bug: fix it in the driver (a `Fence::DmaWrite`
+before the register write, a missing `sync_for_*`), and the audit test is
+its regression test. The `probe::query` scans (also re-exported as
+`sim::trace`) and `metrics::Counters` help a test pin the specific
+ordering it fixed.
+
+## Findings
 
 `tests/nvme_audit.rs` runs both auditors over the pure-nvme bring-up
 (enable, identify, queue count, AEN, I/O queue pair) and a block write and
-read-back. `audit::sync` is clean. `audit::fences` reports two register
-writes not ordered after the admin CQ zeroing (`CompletionQueue::new` and
+read-back. When `probe` landed it found two register writes not ordered
+after the admin CQ zeroing (`CompletionQueue::new` and
 `AdminQueues::reset` in `Controller::enable`, Linux `nvme_init_queue()`'s
 memset): `CC` (EN=0, from `disable_inner`) and `AQA`. Linux's `writel()`
-supplies that barrier; the pure driver issues none, so on a weakly ordered
-machine the controller can be enabled before the zeroed phase bits are
-visible. The test pins the two findings so it fails when the driver is
-fixed (then it becomes `assert_eq!(unfenced, [])`).
+supplies that barrier; the pure driver issued none, so on a weakly
+ordered machine the controller could be enabled before the zeroed phase
+bits were visible. Phase 3 fixed both (nvme now fences before those
+writes, and declares `nvme::regs::NVME` with `hw::regs!`); the test
+asserts no findings from either auditor.
 
 ## Verification
 
@@ -160,5 +204,3 @@ is two `Cell` stores and an increment. The analysers are offline:
   ones in a polling loop: a `sync_for_cpu` anywhere since the last
   doorbell covers every later read of the range.
 * No `PciConfig` adapter yet (configuration-space accesses are not traced).
-* nvme does not yet declare its map with `hw::regs!`; the end-to-end test
-  carries a local one until Phase 3 does.

@@ -299,7 +299,6 @@ pub struct Controller<X: Interface> {
     cfg: Config,
     locality_count: u32,
     tpm2: bool,
-    probed: bool,
     firmware_upgrade: bool,
     banks: Banks,
 }
@@ -319,7 +318,6 @@ impl<X: Interface> Controller<X> {
             cfg,
             locality_count: 0,
             tpm2: false,
-            probed: false,
             firmware_upgrade: false,
             banks: Banks::default(),
         })
@@ -426,7 +424,6 @@ impl<X: Interface> Controller<X> {
         // "We ignore TPM return codes on purpose."
         let len = self.transmit(hal, buf).await?;
         let h = Header::parse(&buf[..len]).ok_or(BadResponse::ShortHeader)?;
-        self.probed = true;
         if !h.is_tpm2() {
             self.tpm2 = false;
             return Err(Unsupported::Tpm1.into());
@@ -791,11 +788,18 @@ impl<X: Interface> Controller<X> {
         let t = cfg.timeouts;
         self.xport.send(hal, &cfg, &buf[..count as usize]).await?;
         // Poll for completion for the ordinal's duration (no IRQ path).
+        // Linux spins to the duration on a departed chip (TIS filters an
+        // all-ones status to 0; CRB's `CTRL_START` reads "running" and its
+        // `CTRL_CANCEL` "canceled"): a status that is not complete is
+        // checked against the bus first.
         let xport = &self.xport;
         let probe = || {
             let status = xport.status();
             if xport.completed(status) {
                 return Some(Ok(()));
+            }
+            if xport.is_gone() {
+                return Some(Err(Error::Gone));
             }
             if xport.req_canceled(status) {
                 return Some(Err(Fault::Canceled.into()));

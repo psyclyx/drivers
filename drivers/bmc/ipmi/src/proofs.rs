@@ -21,7 +21,7 @@ use crate::bt::{BtSm, BtState, BtTiming, MAX_BT_REQUEST};
 use crate::kcs::{KcsSm, KcsState, KcsTiming, MAX_KCS_WRITE_SIZE};
 use crate::regs::{KcsStatus, RegLayout, kcs_state};
 use crate::sm::{SmResult, StartError, SystemInterface};
-use crate::wire::device_id::{BT_CAPABILITIES_LEN, DEVICE_ID_FULL_LEN, DEVICE_ID_MIN_LEN, bcd};
+use crate::wire::device_id::{BT_CAPABILITIES_LEN, DEVICE_ID_FULL_LEN, DEVICE_ID_MIN_LEN};
 use crate::wire::msg::{EncodeError, netfn_lun, split_netfn_lun};
 use crate::wire::{BtCapabilities, CompletionCode, DeviceId, Request, Response};
 
@@ -80,14 +80,18 @@ fn reg_layout_roundtrip() {
     assert_eq!(layout.read(&m, idx), v);
 }
 
-/// `bcd` saturates each nibble at 9 and is exact on valid BCD.
+/// `firmware_minor` is the two decimal digits of a valid BCD byte and
+/// `None` for any other.
 #[kani::proof]
-fn bcd_bounded_and_exact() {
+fn firmware_minor_is_bcd_or_none() {
     let b: u8 = kani::any();
-    let v = bcd(b);
-    assert!(v <= 99);
-    if (b >> 4) <= 9 && (b & 0xf) <= 9 {
-        assert_eq!(v, (b >> 4) * 10 + (b & 0xf));
+    let d = DeviceId::decode(&[0, 0, 0, b, 0x02, 0]).unwrap();
+    match d.firmware_minor() {
+        Some(v) => {
+            assert!((b >> 4) <= 9 && (b & 0xf) <= 9);
+            assert_eq!(v, (b >> 4) * 10 + (b & 0xf));
+        }
+        None => assert!((b >> 4) > 9 || (b & 0xf) > 9),
     }
 }
 
@@ -165,7 +169,11 @@ fn device_id_decode_encode() {
             assert!(len >= DEVICE_ID_MIN_LEN);
             assert_eq!(d.aux_firmware_revision.is_some(), len == DEVICE_ID_FULL_LEN);
             assert!(d.manufacturer_id < 1 << 24);
-            assert!(d.ipmi_major() < 16 && d.ipmi_minor() < 16 && d.firmware_minor() <= 99);
+            assert!(
+                d.ipmi_major() < 16
+                    && d.ipmi_minor() < 16
+                    && d.firmware_minor().is_none_or(|v| v <= 99)
+            );
             let (enc, n) = d.encode();
             assert_eq!(DeviceId::decode(&enc[..n]), Ok(d));
             // The mandatory six bytes always survive; the ids only when

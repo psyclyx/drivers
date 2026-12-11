@@ -117,7 +117,7 @@ fn many_in_flight_are_served_one_data_phase_at_a_time() {
     for i in (2..12).step_by(3) {
         let lba = 100 + i * 2;
         assert!(w.disk(|d| {
-            d.disk[lba * 512..(lba + 2) * 512]
+            d.scsi.store(0)[lba * 512..(lba + 2) * 512]
                 .iter()
                 .all(|&x| x == 0xa0 + i as u8)
         }));
@@ -182,13 +182,16 @@ fn task_management_through_the_pooled_status_reads() {
     );
     // Status reads left posted by the dropped commands take later IUs.
     w.disk(|d| d.set_latency_ns(100_000));
-    let f = w
-        .command(
-            &mut u,
-            &mut io,
-            &req(&Command::read10(6, 1, false, 512), &bufs[0]),
-        )
-        .unwrap();
+    let read6 = req(&Command::read10(6, 1, false, 512), &bufs[0]);
+    // The reset left a unit attention (SPC-4 5.14): the first command
+    // reports it, and the retry the midlayer makes succeeds.
+    let f = w.command(&mut u, &mut io, &read6).unwrap();
+    assert_eq!(f.status, scsi::Status::CheckCondition);
+    assert_eq!(
+        f.sense.map(|s| s.sense_key),
+        Some(scsi::SenseKey::UnitAttention)
+    );
+    let f = w.command(&mut u, &mut io, &read6).unwrap();
     assert!(f.is_good());
     assert!(bytes(&bufs[0], 512).iter().all(|&x| x == 6));
 }

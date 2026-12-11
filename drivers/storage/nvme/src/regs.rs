@@ -237,6 +237,27 @@ impl Csts {
     }
 }
 
+impl Cap {
+    /// A `CAP` read of all ones: the device is gone (bits 63:61 are
+    /// reserved, so no controller reports it). Linux reads `CAP` right
+    /// after its `CSTS == ~0` check in `nvme_pci_enable()`; a removal
+    /// between the two must not be mistaken for an unusable page size.
+    #[inline]
+    #[must_use]
+    pub const fn is_gone(self) -> bool {
+        self.0 == u64::MAX
+    }
+}
+
+impl Vs {
+    /// A `VS` read of all ones: the device is gone (no version 65535.255.255).
+    #[inline]
+    #[must_use]
+    pub const fn is_gone(self) -> bool {
+        self.0 == u32::MAX
+    }
+}
+
 bitfield! {
     /// Admin Queue Attributes (AQA), §3.1.3.8. Both sizes are 0's based.
     pub struct Aqa(u32) {

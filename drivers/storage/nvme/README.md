@@ -111,17 +111,31 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `wire::sqe`, `wire::cqe`, `wire::status` | T3 | proptest round trips; Kani `sqe_cid_roundtrip_preserves_other_bytes`, `cqe_roundtrip`, `status_word_roundtrip` (exhaustive over all 16-bit words / 64 symbolic bytes) |
 | `wire::admin`, `wire::nvm`, `wire::sgl`, `wire::features`, `wire::identify` | T3 | proptest encode∘decode = id; Kani `admin_encoders_roundtrip`, `rw_roundtrip`, `descriptor_roundtrips`, `number_of_queues_roundtrip` |
 | `prp` (PRP list / SGL construction, format heuristic) | T3 | proptest against an independent spec walker (every page visited exactly once, chaining across list pages, random segment shapes and page sizes); Kani `prps_for_two_pages`, `prp_entry_count_bounds` |
-| `queue` (SQ/CQ rings, phase detection) | T1 | proptest FIFO model with arbitrary producer/consumer interleaving over all depths 2..17; Miri clean |
+| `queue` (SQ/CQ rings, phase detection, state restore) | T2 | proptest FIFO model with arbitrary producer/consumer interleaving over all depths 2..17; proptests that a queue restored from its reported indices behaves as the original and that impossible indices are refused; Kani `sq_index_restore_is_consistent` (index validity and ring distance for every depth 2..=65536); Miri clean |
 | `quirks` | T1 | table lookups incl. duplicated ids (first match wins), string matching semantics, depth policy |
 | `ctrl` (bring-up, reset, shutdown, queue create/delete, AER, timeouts, quirk sequencing) | T2 | 21 scenario tests + 9 fault-injection tests against the model: register ordering, fence audit, `Send` control futures, `CAP.TO`/`CRTO` timeouts to the millisecond, 2300 ms quirk delay, medium-priority SQ, identify-keyed quirks, CFS detection and recovery, admin timeouts, stale completions, vanished device, subsystem reset |
-| `io` (data path) | T2 | 9 scenario tests (page-boundary and >1-page PRP lists, SGLs, flush/zeroes/discard, queue full, 500 completions over a 5-deep ring, SQHD reclaim, desync detection, vector tracking, 16 KiB pages with DSTRD=2) + property test of random I/O sequences vs a shadow namespace |
+| `io` (data path) | T2 | 10 scenario tests (a live pair moved between contexts as `state()` + buffers and rebuilt with `from_parts`, page-boundary and >1-page PRP lists, SGLs, flush/zeroes/discard, queue full, 500 completions over a 5-deep ring, SQHD reclaim, desync detection, vector tracking, 16 KiB pages with DSTRD=2) + property test of random I/O sequences vs a shadow namespace |
 | whole stack | T2+ | runs under `wasmtime` (`nvme_wasm_demo`) and against QEMU's controller on bare-metal aarch64 (`harness/boot-qemu`) |
 
-* Kani: `scripts/kani.sh -p pure-nvme` → 12 harnesses, 12 verified, 0 failures
-  (`admin_cids_never_reach_the_aer`, `ready_and_shutdown_bounds` added in
-  cohesion pass 4).
-* Audit: `base/probe/tests/nvme_audit.rs` runs `probe::audit::{fences, sync}`
-  over bring-up and I/O with the crate's `regs::NVME` map: no findings.
+* Kani: `scripts/kani.sh -p pure-nvme` → 13 harnesses, 13 verified, 0 failures
+  (`admin_cids_never_reach_the_aer`, `ready_and_shutdown_bounds`,
+  `sq_index_restore_is_consistent` added in cohesion pass 4).
+* Audit (`tests/audit.rs`, also `base/probe/tests/nvme_audit.rs`):
+  `probe::audit::{fences, sync}` over bring-up, an I/O pair, a block
+  written and read back, pair deletion and shutdown, with the crate's
+  `regs::NVME` map: no findings. Found and fixed in pass 4:
+  `delete_io_queue_pair` zeroed the deleted CQ (`IoQueuePair::reset`) and
+  the next register write (shutdown's `CC`) was not ordered after it; it
+  now issues `Fence::DmaWrite` (Linux's `writel()` implies the barrier).
+* Surprise removal (`tests/audit.rs`): `probe::Faulty` with `GoneAfter {
+  accesses: k }` at every access of attach, enable, identify, queue count,
+  AEN, I/O pair creation and a first submission, with Linux's timeouts:
+  every run ends in `Error::Gone` (or `Ok` when no read was lost) without
+  a panic or a hang. Found and fixed: a removal between the `CSTS` check
+  and the `CAP` read made `CAP` all ones, reported as
+  `Unsupported::PageSize`; `CAP`/`VS` of all ones are now `Gone` in
+  `Controller::new`, `enable` and `enable_inner` (`Cap::is_gone`,
+  `Vs::is_gone`; Linux checks only `CSTS == ~0` in `nvme_pci_enable()`).
 * Control futures are `Send` over `Send + Sync` register and buffer types
   (`tests/bringup.rs` `control_futures_are_send`); sizes in the test
   profile: `enable` 440 B, `admin_command` 576 B, `identify_controller`
@@ -133,6 +147,8 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
   Linux trace was captured to diff against.
 
 ## Performance
+
+Numbers predate cohesion pass 4 (not re-run; the data path did not change).
 
 `cargo bench -p pure-nvme --bench io`, `Hal` with array MMIO and `Vec` DMA,
 release profile, x86_64 (one core, no device):
@@ -175,6 +191,11 @@ Implement `hw::Mmio` over BAR0 (volatile 32/64-bit accesses),
 3. Allocate MSI-X vectors; for each queue pair allocate SQ/CQ memory per
    `ctrl.geometry()`, build `IoQueuePair::new(qid, sq, cq, ctrl.mmio_handle(), &geo)`
    and `create_io_queue_pair(&mut pair, Some(vector))`.
+   To move a live pair to another context (CPU, process with its own BAR
+   mapping), take `pair.state()` (a `Copy` `PairState` of ring indices)
+   and `pair.into_buffers()`, and rebuild it there with
+   `IoQueuePair::from_parts(sq, cq, regs, state)`; neither side touches
+   the device or the memory (D5.7).
 4. Per I/O: map the payload, build `Segment`s, pick a format with
    `prp::choose_format`, fill PRPs/SGL into a per-request list buffer
    (Linux: a DMA pool allocation), encode with `wire::nvm`, assign your

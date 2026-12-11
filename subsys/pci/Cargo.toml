@@ -21,6 +21,7 @@ proptest.workspace = true
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 sim.workspace = true
 pci-model.workspace = true
+probe.workspace = true
 
 [[bench]]
 name = "datapath"

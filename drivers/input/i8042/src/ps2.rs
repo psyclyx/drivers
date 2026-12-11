@@ -60,7 +60,10 @@ pub trait Ps2Port<H: Sleep + Diag> {
     /// Send `byte` to the device (`serio_write`).
     fn write(&mut self, hal: &H, byte: u8) -> impl Future<Output = Result<()>>;
     /// The next byte from the device, if one is waiting. Never waits.
-    fn read(&mut self) -> Option<RxByte>;
+    /// [`Error::Gone`] when the port's controller no longer answers (its
+    /// status reads all ones), so an exchange stops at once instead of
+    /// waiting out its bound for bytes that cannot come.
+    fn read(&mut self) -> Result<Option<RxByte>>;
 }
 
 /// `enum ps2_disposition`: what the protocol layer says about a byte
@@ -331,7 +334,8 @@ impl Ps2Dev {
 
 /// Pump bytes from `port` through `dev` until `done(dev)` or `bound`.
 /// Returns how much of the bound was left (zero on timeout); a timeout is
-/// reported by the caller from what `dev` holds.
+/// reported by the caller from what `dev` holds. [`Error::Gone`] as soon
+/// as the port reports its controller gone.
 async fn pump<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     hal: &H,
     what: Wait,
@@ -340,24 +344,30 @@ async fn pump<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     proto: &mut D,
     bound: Bound,
     done: impl Fn(&Ps2Dev) -> bool,
-) -> Duration {
+) -> Result<Duration> {
     let t0 = hal.now();
     let r = wait::until(hal, what, bound, || {
-        while let Some(b) = port.read() {
+        loop {
+            let b = match port.read() {
+                Ok(Some(b)) => b,
+                Ok(None) => break,
+                Err(e) => return Some(Err(e)),
+            };
             let disp = proto.pre_receive(b.flags);
             if let Some(data) = dev.receive(b, disp) {
                 proto.receive(data);
             }
             if done(dev) {
-                return Some(());
+                return Some(Ok(()));
             }
         }
-        done(dev).then_some(())
+        done(dev).then_some(Ok(()))
     })
     .await;
     match r {
-        Ok(()) => bound.limit.saturating_sub(hal.now().since(t0)),
-        Err(_) => Duration::ZERO,
+        Ok(Ok(())) => Ok(bound.limit.saturating_sub(hal.now().since(t0))),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Ok(Duration::ZERO),
     }
 }
 
@@ -384,10 +394,14 @@ async fn do_sendbyte<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
             return Err(e);
         }
         let what = Wait::Ack { byte };
-        pump(hal, what, port, dev, proto, ack, |d| {
+        if let Err(e) = pump(hal, what, port, dev, proto, ack, |d| {
             !matches!(d.state, Ps2State::Ack { .. })
         })
-        .await;
+        .await
+        {
+            dev.state = Ps2State::collecting(then);
+            return Err(e);
+        }
         attempt += 1;
         if dev.reply != Reply::Nak || attempt >= attempts {
             break;
@@ -446,7 +460,8 @@ pub async fn drain<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     dev.state = Ps2State::Response { first: false };
     dev.cmdcnt = maxbytes.min(8);
     let bound = cfg.timeouts.ps2_command.with_limit(timeout);
-    pump(hal, Wait::Drain, port, dev, proto, bound, |d| {
+    // A controller gone mid-drain ends it; the next command reports it.
+    let _ = pump(hal, Wait::Drain, port, dev, proto, bound, |d| {
         d.state.expect() == Expect::Nothing
     })
     .await;
@@ -575,13 +590,13 @@ async fn exchange<H: Sleep + Diag, P: Ps2Port<H>, D: Ps2Protocol + ?Sized>(
     let remaining = pump(hal, what, port, dev, proto, bound, |d| {
         d.state.expect() != Expect::First
     })
-    .await;
+    .await?;
     if dev.cmdcnt != 0 && dev.state.expect() != Expect::First {
         let rest = bound.with_limit(adjust_timeout(dev, cmd, remaining, cfg));
         pump(hal, what, port, dev, proto, rest, |d| {
             d.state.expect() == Expect::Nothing
         })
-        .await;
+        .await?;
     }
 
     for i in 0..receive {

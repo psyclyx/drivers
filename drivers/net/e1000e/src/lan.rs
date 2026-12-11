@@ -178,11 +178,11 @@ pub async fn reset_hw<H: Sleep + Diag + ?Sized, M: Mmio>(
         // Install any alternate MAC address into RAR0
         alt = nvm.check_alt_mac_addr(hw, sem, mac.port_b).await?;
         if let Some(a) = alt {
-            Mac::rar_set(hw, &a, 0);
+            Mac::rar_set(hw.regs, &a, 0);
         }
         // e1000e_set_laa_state_82571(hw, true): hold a copy of the LAA in
         // RAR[14] so a reset of the other port cannot drop our traffic.
-        Mac::rar_set(hw, &mac.addr, usize::from(mac.rar_entry_count) - 1);
+        Mac::rar_set(hw.regs, &mac.addr, usize::from(mac.rar_entry_count) - 1);
     }
     if mac.media == MediaType::InternalSerdes {
         mac.serdes_link_state = SerdesLinkState::Down;
@@ -285,8 +285,8 @@ pub async fn init_hw<H: Sleep + Diag + ?Sized, M: Mmio>(
     if laa_present && Chip::of(mac.mac_type).laa_copy {
         rar_count -= 1;
     }
-    mac.init_rx_addrs(hw, rar_count);
-    mac.clear_mta(hw);
+    mac.init_rx_addrs(hw.regs, rar_count);
+    mac.clear_mta(hw.regs);
     let link = setup_link(hw, mac, phy, nvm, sem).await;
     // Set the transmit descriptor write-back policy
     let wb = |r: regs::Txdctl| {

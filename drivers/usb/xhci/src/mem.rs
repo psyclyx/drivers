@@ -53,6 +53,7 @@ impl<D: DmaBuffer> Dcbaa<D> {
     pub fn new(mut buf: D, max_slots: u8) -> Result<Self> {
         check_buffer(&buf, 8 * (max_slots as usize + 1))?;
         buf.zero(0, 8 * (max_slots as usize + 1));
+        buf.sync_for_device(0, 8 * (max_slots as usize + 1));
         Ok(Self { buf, max_slots })
     }
     /// Bus address, for DCBAAP.
@@ -72,6 +73,7 @@ impl<D: DmaBuffer> Dcbaa<D> {
     #[inline]
     pub fn set_scratchpad(&mut self, array: BusAddr) {
         self.buf.write_u64_le(0, array.0);
+        self.buf.sync_for_device(0, 8);
     }
     /// Point slot `slot_id` (1..=MaxSlots) at its Device Context (Linux
     /// `xhci_alloc_virt_device`: `dcbaa->dev_context_ptrs[slot_id]`).
@@ -82,6 +84,7 @@ impl<D: DmaBuffer> Dcbaa<D> {
         }
         self.buf
             .write_u64_le(8 * slot_id as usize, device_context.0 & !0x3f);
+        self.buf.sync_for_device(8 * slot_id as usize, 8);
         Ok(())
     }
     /// Clear slot `slot_id`'s entry after Disable Slot (Linux
@@ -92,12 +95,14 @@ impl<D: DmaBuffer> Dcbaa<D> {
             return Err(Invalid::SlotId(slot_id).into());
         }
         self.buf.write_u64_le(8 * slot_id as usize, 0);
+        self.buf.sync_for_device(8 * slot_id as usize, 8);
         Ok(())
     }
     /// Read entry `slot_id` back.
     #[inline]
     #[must_use]
     pub fn get(&self, slot_id: u8) -> BusAddr {
+        self.buf.sync_for_cpu(8 * slot_id as usize, 8);
         BusAddr(self.buf.read_u64_le(8 * slot_id as usize))
     }
 }
@@ -120,6 +125,7 @@ impl<D: DmaBuffer> Scratchpad<D> {
     pub fn new(mut buf: D, count: u32) -> Result<Self> {
         check_buffer(&buf, 8 * count as usize)?;
         buf.zero(0, 8 * count as usize);
+        buf.sync_for_device(0, 8 * count as usize);
         Ok(Self { buf, count })
     }
     /// Bus address, for DCBAA entry 0.
@@ -143,6 +149,7 @@ impl<D: DmaBuffer> Scratchpad<D> {
             return Err(Invalid::ScratchpadIndex(i).into());
         }
         self.buf.write_u64_le(8 * i as usize, page.0);
+        self.buf.sync_for_device(8 * i as usize, 8);
         Ok(())
     }
 }
@@ -165,6 +172,9 @@ impl<D: DmaBuffer> DeviceContext<D> {
     pub fn new(mut buf: D, csz: ContextSize) -> Result<Self> {
         check_buffer(&buf, device_context_len(csz))?;
         buf.zero(0, device_context_len(csz));
+        // Cleaned to memory, so no dirty line can later be written back
+        // over what the controller writes.
+        buf.sync_for_device(0, device_context_len(csz));
         Ok(Self { buf, csz })
     }
     /// Bus address, for the DCBAA entry.
@@ -202,6 +212,7 @@ impl<D: DmaBuffer> DeviceContext<D> {
     /// Zero the whole context (after Disable Slot, before reuse).
     pub fn clear(&mut self) {
         self.buf.zero(0, device_context_len(self.csz));
+        self.buf.sync_for_device(0, device_context_len(self.csz));
     }
 }
 
@@ -224,6 +235,7 @@ impl<D: DmaBuffer> InputContext<D> {
     pub fn new(mut buf: D, csz: ContextSize) -> Result<Self> {
         check_buffer(&buf, input_context_len(csz))?;
         buf.zero(0, input_context_len(csz));
+        buf.sync_for_device(0, input_context_len(csz));
         Ok(Self { buf, csz })
     }
     /// Bus address, for the command TRB's Input Context Pointer.
@@ -248,6 +260,16 @@ impl<D: DmaBuffer> InputContext<D> {
         self.buf.sync_for_device(off, self.csz.bytes());
     }
 
+    /// Read an element back. The context is the controller's while a
+    /// command may read it, so the read is bracketed by `sync_for_cpu`.
+    #[inline]
+    fn read_element(&self, off: usize) -> [u8; 32] {
+        let mut b = [0u8; 32];
+        self.buf.sync_for_cpu(off, 32);
+        self.buf.read_bytes(off, &mut b);
+        b
+    }
+
     /// Write the Input Control Context.
     #[inline]
     pub fn set_control(&mut self, icc: &InputControlContext) {
@@ -257,9 +279,7 @@ impl<D: DmaBuffer> InputContext<D> {
     #[inline]
     #[must_use]
     pub fn control(&self) -> InputControlContext {
-        let mut b = [0u8; 32];
-        self.buf.read_bytes(0, &mut b);
-        InputControlContext::from_bytes(&b)
+        InputControlContext::from_bytes(&self.read_element(0))
     }
     /// Write the slot context.
     #[inline]
@@ -270,10 +290,7 @@ impl<D: DmaBuffer> InputContext<D> {
     #[inline]
     #[must_use]
     pub fn slot(&self) -> SlotContext {
-        let mut b = [0u8; 32];
-        self.buf
-            .read_bytes(input_context_offset(self.csz, 0), &mut b);
-        SlotContext::from_bytes(&b)
+        SlotContext::from_bytes(&self.read_element(input_context_offset(self.csz, 0)))
     }
     /// Write endpoint context `dci` (1..=31).
     #[inline]
@@ -285,10 +302,9 @@ impl<D: DmaBuffer> InputContext<D> {
     #[inline]
     #[must_use]
     pub fn endpoint(&self, dci: u8) -> EndpointContext {
-        let mut b = [0u8; 32];
-        self.buf
-            .read_bytes(input_context_offset(self.csz, dci.clamp(1, 31)), &mut b);
-        EndpointContext::from_bytes(&b)
+        EndpointContext::from_bytes(
+            &self.read_element(input_context_offset(self.csz, dci.clamp(1, 31))),
+        )
     }
     /// Zero every endpoint context and the control context's flags, leaving
     /// the slot context (Linux `xhci_zero_in_ctx`): a Configure Endpoint
@@ -297,6 +313,7 @@ impl<D: DmaBuffer> InputContext<D> {
     pub fn clear_endpoints(&mut self) {
         let start = input_context_offset(self.csz, 1);
         self.buf.zero(start, 31 * self.csz.bytes());
+        self.buf.sync_for_device(start, 31 * self.csz.bytes());
         let icc = InputControlContext {
             drop_flags: 0,
             add_flags: 0,

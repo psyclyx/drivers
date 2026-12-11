@@ -42,15 +42,15 @@ pub mod regs {
             /// ro: 32 bits of the selected feature set.
             VIRTIO_MMIO_DEVICE_FEATURES: u32 = 0x010;
             /// wo.
-            VIRTIO_MMIO_DEVICE_FEATURES_SEL: u32 = 0x014;
+            VIRTIO_MMIO_DEVICE_FEATURES_SEL: u32 = 0x014, unordered;
             /// wo.
             VIRTIO_MMIO_DRIVER_FEATURES: u32 = 0x020;
             /// wo.
-            VIRTIO_MMIO_DRIVER_FEATURES_SEL: u32 = 0x024;
+            VIRTIO_MMIO_DRIVER_FEATURES_SEL: u32 = 0x024, unordered;
             /// wo, version 1 only.
             VIRTIO_MMIO_GUEST_PAGE_SIZE: u32 = 0x028;
             /// wo.
-            VIRTIO_MMIO_QUEUE_SEL: u32 = 0x030;
+            VIRTIO_MMIO_QUEUE_SEL: u32 = 0x030, unordered;
             /// ro: 0 means the queue does not exist.
             VIRTIO_MMIO_QUEUE_NUM_MAX: u32 = 0x034;
             /// wo.
@@ -149,10 +149,12 @@ impl MmioInfo {
             vendor_id: mmio.read(regs::VIRTIO_MMIO_VENDOR_ID),
         }
     }
-    /// Does the region read as absent (all ones)?
+    /// Does the region read as absent? Any identification register
+    /// reading all ones says so (none does on a present device: the magic
+    /// is fixed, versions are 1..=3, device ids are small).
     #[must_use]
     pub const fn is_gone(&self) -> bool {
-        self.magic == u32::MAX
+        self.magic == u32::MAX || self.version == u32::MAX || self.device_id == u32::MAX
     }
     /// `virtio_mmio_probe()`'s checks: the magic, a version in
     /// `1..=3`, a non-zero device id.

@@ -421,7 +421,8 @@ pub fn blk_roundtrip(ctx: &mut Ctx) -> Result {
         vq.set_indirect(pool, 8)
             .map_err(|e| Failure::new(false, format_args!("indirect pool: {e:?}")))?;
     }
-    ctrl.setup_queue(0, RING, &vq.addrs()).map_err(err)?;
+    ctrl.setup_queue(&ctx.hal, 0, RING, &vq.addrs())
+        .map_err(err)?;
     ctrl.set_queue_vector(0, None).map_err(err)?;
     ctrl.set_config_vector(None).map_err(err)?;
     let dev = BlkDevice::identify(&ctrl, RING).map_err(err)?;
@@ -471,7 +472,8 @@ pub fn blk_packed_roundtrip(ctx: &mut Ctx) -> Result {
         vq.set_indirect(pool, 8)
             .map_err(|e| Failure::new(false, format_args!("indirect pool: {e:?}")))?;
     }
-    ctrl.setup_queue(0, RING, &vq.addrs()).map_err(err)?;
+    ctrl.setup_queue(&ctx.hal, 0, RING, &vq.addrs())
+        .map_err(err)?;
     ctrl.set_queue_vector(0, None).map_err(err)?;
     let dev = BlkDevice::identify(&ctrl, RING).map_err(err)?;
     ctrl.enable_queue(0);
@@ -549,8 +551,10 @@ pub fn net_arp_roundtrip(ctx: &mut Ctx) -> Result {
         opts,
     )
     .map_err(err)?;
-    ctrl.setup_queue(rx_i, RING, &rx.addrs()).map_err(err)?;
-    ctrl.setup_queue(tx_i, RING, &tx.addrs()).map_err(err)?;
+    ctrl.setup_queue(&ctx.hal, rx_i, RING, &rx.addrs())
+        .map_err(err)?;
+    ctrl.setup_queue(&ctx.hal, tx_i, RING, &tx.addrs())
+        .map_err(err)?;
     let mut cvq: Option<Split> = match dev.ctrl_queue() {
         Some(i) => {
             let q: Split = SplitQueue::new(
@@ -561,7 +565,8 @@ pub fn net_arp_roundtrip(ctx: &mut Ctx) -> Result {
                 opts,
             )
             .map_err(err)?;
-            ctrl.setup_queue(i, RING, &q.addrs()).map_err(err)?;
+            ctrl.setup_queue(&ctx.hal, i, RING, &q.addrs())
+                .map_err(err)?;
             Some(q)
         }
         None => None,

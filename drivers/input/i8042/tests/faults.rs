@@ -310,3 +310,71 @@ fn selftest_never_answers_is_an_error_not_give_up() {
     let r = sim.run(ctrl.probe(&sim));
     assert!(matches!(r, Err(Error::Timeout { .. })), "{r:?}");
 }
+
+#[test]
+fn controller_gone_while_a_device_command_waits_is_gone_at_once() {
+    // Fault-sweep finding: the PS/2 ACK and response waits polled the
+    // output buffer with `poll`, which reads an all-ones status as "no
+    // byte", so a controller that left after the command byte went out
+    // surfaced as `Timeout { Ack }` after the whole bound. The port's
+    // `read` now reports `Gone` (`i8042_interrupt` / `i8042_flush` treat
+    // a status of 0xff as no controller).
+    use probe::fault::{Faulty, GoneAfter};
+    let (sim, _) = world(ModelConfig::default());
+    let m = Faulty::new(sim.mmio(), ());
+    sim.run(i8042::Controller::new(&m, fast_cfg()).probe(&sim))
+        .unwrap();
+    // Probe again, gone two accesses later: the `IBF` check and the
+    // command byte reach the controller, nothing after them does.
+    let gone_at = m.accesses() + 2;
+    let (sim, _) = world(ModelConfig::default());
+    let m = Faulty::new(sim.mmio(), GoneAfter { accesses: gone_at });
+    let mut ctrl = i8042::Controller::new(&m, fast_cfg());
+    sim.run(ctrl.probe(&sim)).unwrap();
+    let cfg = *ctrl.config();
+    let mut kbd = i8042::atkbd::Keyboard::new(!ctrl.is_direct());
+    let mut port = ctrl.kbd_port();
+    let t0 = sim.now();
+    let r = sim.run(kbd.probe(&sim, &mut port, &cfg, false));
+    assert_eq!(r, Err(Error::Gone));
+    assert!(
+        sim.now().since(t0) < fast().ps2_sendbyte.limit,
+        "{:?}",
+        sim.now().since(t0)
+    );
+    // And the polling data path stays quiet.
+    assert_eq!(ctrl.poll(), None);
+    assert_eq!(ctrl.try_poll(), Err(Error::Gone));
+}
+
+#[test]
+fn controller_gone_during_mouse_detection_is_gone_not_no_device() {
+    // Fault-sweep finding: Linux ignores every SETRATE and GETID result in
+    // intellimouse_detect(), so a controller gone mid-sequence ended as
+    // `NoDevice { got: [0, 0] }` (a "plain PS/2 mouse") rather than Gone.
+    use i8042::psmouse::Mouse;
+    use probe::fault::{Faulty, GoneAfter};
+    async fn ready<M: hw::Mmio>(sim: &S, ctrl: &mut i8042::Controller<M>) -> Mouse {
+        ctrl.probe(sim).await.unwrap();
+        let cfg = *ctrl.config();
+        let mut mouse = Mouse::new();
+        let mut port = ctrl.aux_port(None);
+        mouse.reset(sim, &mut port, &cfg).await.unwrap();
+        mouse.probe(sim, &mut port, &cfg).await.unwrap();
+        mouse
+    }
+    let (sim, _) = world(ModelConfig::default());
+    let m = Faulty::new(sim.mmio(), ());
+    sim.run(ready(&sim, &mut i8042::Controller::new(&m, fast_cfg())));
+    // The first SETRATE's AUX_SEND reaches the controller (IBF check,
+    // command, IBF check, byte); nothing after it does.
+    let gone_at = m.accesses() + 4;
+    let (sim, _) = world(ModelConfig::default());
+    let m = Faulty::new(sim.mmio(), GoneAfter { accesses: gone_at });
+    let mut ctrl = i8042::Controller::new(&m, fast_cfg());
+    let mut mouse = sim.run(ready(&sim, &mut ctrl));
+    let cfg = *ctrl.config();
+    let mut port = ctrl.aux_port(None);
+    let r = sim.run(mouse.intellimouse_detect(&sim, &mut port, &cfg, true));
+    assert_eq!(r, Err(Error::Gone));
+}

@@ -62,8 +62,10 @@ cargo clippy -p qemu-scenarios --target x86_64-unknown-none --features nvme,ahci
 (nvme + ahci + virtio-blk on virt, nvme + ahci + hda on q35), wraps them in
 `hw::exec::Task` and polls them round-robin from one loop that also does
 unrelated work. Every bring-up logs its milestones; the scenario checks all
-three finish, every device's span overlaps another's, at least two are
-split by another device's milestones, and the loop had passes to itself.
+three finish, at least one device's milestones are split by another's (two
+bring-ups interleaved), and the loop had passes to itself while a bring-up
+was still waiting. It does not depend on which device is fast: QEMU's NVMe
+and virtio-blk can finish inside their first poll.
 A typical aarch64 run (`n` nvme, `a` ahci, `v` virtio-blk):
 
 ```

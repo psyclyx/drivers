@@ -58,6 +58,9 @@ hw::errors! {
         CableDisconnected => "FEXT.PHY_CABLE_DISCONNECTED",
         /// `EECD.FLUPD` to clear.
         FlashUpdate => "EECD.FLUPD to clear",
+        /// `BMSR.ANEGCOMPLETE` (`e1000_wait_autoneg()`; running out of time is
+        /// not an error).
+        Autoneg => "BMSR.ANEGCOMPLETE (autonegotiation)",
     }
 
     /// Arguments or configuration the driver rejected.
@@ -283,6 +286,13 @@ impl From<intel_eth::Fault> for Fault {
     fn from(f: intel_eth::Fault) -> Self {
         match f {
             intel_eth::Fault::Mdi { reg } => Self::Mdi { reg },
+            intel_eth::Fault::MdicOffset {
+                requested,
+                returned,
+            } => Self::MdicOffset {
+                requested,
+                returned,
+            },
         }
     }
 }

@@ -722,11 +722,20 @@ impl<M: Mmio> Controller<M> {
             MacSource::Backup => Some(read_mac_from_reg(&self.regs, regs::MAC0_BKP)),
             MacSource::Mac0 => None,
         };
-        if let Some(a) = first.filter(mac::is_valid_ether_addr) {
-            return Ok(Some(a));
+        let a = match first.filter(mac::is_valid_ether_addr) {
+            Some(a) => a,
+            // linux: rtl_read_mac_from_reg(tp, mac_addr, MAC0)
+            None => read_mac_from_reg(&self.regs, regs::MAC0.offset),
+        };
+        // The address is read a byte (or an ERI word) at a time: a device
+        // that leaves the bus part-way returns a mix of real and all-ones
+        // bytes, which can still be a valid unicast address. Linux reads it
+        // once in `rtl_init_one()` and trusts it; confirm the device is
+        // still there after the last read (`rtl_task()`'s `TxConfig == ~0`
+        // test), so a surprise removal is `Gone`, never a wrong address.
+        if self.regs.is_gone() {
+            return Err(Error::Gone);
         }
-        // linux: rtl_read_mac_from_reg(tp, mac_addr, MAC0)
-        let a = read_mac_from_reg(&self.regs, regs::MAC0.offset);
         Ok(mac::is_valid_ether_addr(&a).then_some(a))
     }
 

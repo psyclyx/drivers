@@ -11,7 +11,7 @@
 //! | Module | Contents | Used by |
 //! |--------|----------|---------|
 //! | [`regs`] | the shared registers (`MDIC`, `EERD`/`EEWR`, `EECD`, `SWSM`, `SW_FW_SYNC`, `RAL`/`RAH`, `MTA`, `VFTA`, `RETA`, `RSSRK`, `MRQC`) and the [`INTEL_ETH`](regs::INTEL_ETH) map | all |
-//! | [`mdic`] | [`Mdic`](mdic::Mdic): one clause-22 PHY read or write | all |
+//! | [`mdic`] | [`Mdic`](mdic::Mdic): one clause-22 PHY read or write, with e1000e's offset check, retries and 82579 gap | all |
 //! | [`nvm`] | [`Eerd`](nvm::Eerd): `EERD`/`EEWR` word transactions; checksum arithmetic; shared NVM words | all |
 //! | [`sem`] | [`Semaphore`](sem::Semaphore): `SWSM` `SMBI`/`SWESMBI`, `SW_FW_SYNC`, the `EECD` grant | all |
 //! | [`fc`] | `FlowControl` (`struct e1000_fc_info`), Intel pause advertisement, the NVM pause word, watermarks | all |
@@ -19,7 +19,7 @@
 //! | [`desc`] | advanced Tx context/data and Rx read/write-back descriptors | igb, igc |
 //! | [`itr`] | adaptive interrupt moderation (`*_update_itr`, `*_set_itr`, `*_update_ring_itr`) | igb, igc |
 //! | [`rss`] | RSS key, redirection table and `MRQC` encoders | igb, igc (e1000e's 82574) |
-//! | [`stats`] | the clear-on-read statistics block's offsets and a clear helper | all |
+//! | [`stats`] | the clear-on-read statistics block's offsets, a clear helper, and the accumulated counters (`HwStats`, read through a family's `reads!` table) | all |
 //!
 //! Generic IEEE 802.3 pieces (MAC addresses, the Ethernet CRC, pause
 //! resolution, MII registers, the Toeplitz hash) are `eth`'s.

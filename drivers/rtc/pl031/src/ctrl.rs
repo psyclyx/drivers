@@ -96,9 +96,10 @@ impl<M: Mmio> Controller<M> {
     /// Configure: the rest of `pl031_probe`. Start the counter (`CR.EN`, or `CR.CWEN`
     /// on the ST clockwatch variants) and, on the ST silicon whose reset
     /// value mislabels 2000-01-01's weekday, correct it. Returns whether
-    /// the fix was applied.
-    pub fn enable(&self) -> bool {
-        let cr: Cr = self.regs.read(regs::CR);
+    /// the fix was applied; [`Error::Gone`] when `CR` reads all ones (its
+    /// reserved bits read zero on a live cell).
+    pub fn enable(&self) -> Result<bool> {
+        let cr = self.cr()?;
         let cr = if self.cfg.vendor.clockwatch {
             cr.with(Cr::CWEN, 1)
         } else {
@@ -111,20 +112,42 @@ impl<M: Mmio> Controller<M> {
             if reset_fix::needs_fix(ydr, dr) {
                 self.regs.write(regs::YLR, reset_fix::YEAR);
                 self.regs.write(regs::LR, reset_fix::fixed(dr));
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
+    }
+
+    /// `CR`, or [`Error::Gone`] when it reads all ones.
+    #[inline]
+    fn cr(&self) -> Result<Cr> {
+        let cr: Cr = self.regs.read(regs::CR);
+        if cr.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        Ok(cr)
+    }
+
+    /// A time or alarm word that read all ones is a valid value (2106 on
+    /// ARM, an impossible date on ST v2) and what a departed cell reads:
+    /// confirm against `CR` before trusting it. Costs one read only on
+    /// that value.
+    #[inline]
+    fn checked(&self, v: u32) -> Result<u32> {
+        if v == u32::MAX {
+            self.cr()?;
+        }
+        Ok(v)
     }
 
     /// Is the counter enabled (`CR.EN`, or `CR.CWEN` on clockwatch variants)?
-    pub fn is_enabled(&self) -> bool {
-        let cr: Cr = self.regs.read(regs::CR);
-        if self.cfg.vendor.clockwatch {
+    pub fn is_enabled(&self) -> Result<bool> {
+        let cr = self.cr()?;
+        Ok(if self.cfg.vendor.clockwatch {
             cr.is_set(Cr::CWEN)
         } else {
             cr.is_set(Cr::EN)
-        }
+        })
     }
 
     /// The raw `DR` word: seconds on ARM/ST v1, the packed date on ST v2.
@@ -133,18 +156,22 @@ impl<M: Mmio> Controller<M> {
         self.regs.read(regs::DR)
     }
 
-    /// `pl031_read_time` / `pl031_stv2_read_time`.
-    pub fn read_time(&self) -> RtcTime {
-        match self.variant() {
-            Variant::Arm | Variant::StV1 => RtcTime::from_secs(i64::from(self.regs.read(regs::DR))),
+    /// `pl031_read_time` / `pl031_stv2_read_time`. [`Error::Gone`] when
+    /// `DR` reads all ones and so does `CR` (Linux returns the all-ones
+    /// time: 2106-02-07 on ARM, month 15 on ST v2).
+    #[inline]
+    pub fn read_time(&self) -> Result<RtcTime> {
+        let dr = self.checked(self.regs.read(regs::DR))?;
+        Ok(match self.variant() {
+            Variant::Arm | Variant::StV1 => RtcTime::from_secs(i64::from(dr)),
             Variant::StV2 => {
                 let st = Stv2Time {
-                    time: Stv2(self.regs.read(regs::DR)),
-                    bcd_year: self.regs.read(regs::YDR),
+                    time: Stv2(dr),
+                    bcd_year: self.checked(self.regs.read(regs::YDR))?,
                 };
                 st.decode().0
             }
-        }
+        })
     }
 
     /// `pl031_set_time` / `pl031_stv2_set_time`: write `LR` (and `YLR` on
@@ -163,25 +190,31 @@ impl<M: Mmio> Controller<M> {
         Ok(())
     }
 
-    /// `pl031_read_alarm` / `pl031_stv2_read_alarm`.
-    pub fn read_alarm(&self) -> Alarm {
+    /// `pl031_read_alarm` / `pl031_stv2_read_alarm`. [`Error::Gone`] as
+    /// for [`read_time`](Self::read_time), or when `IMSC` or `RIS` reads
+    /// all ones (their reserved bits read zero).
+    pub fn read_alarm(&self) -> Result<Alarm> {
+        let mr = self.checked(self.regs.read(regs::MR))?;
         let time = match self.variant() {
-            Variant::Arm | Variant::StV1 => RtcTime::from_secs(i64::from(self.regs.read(regs::MR))),
+            Variant::Arm | Variant::StV1 => RtcTime::from_secs(i64::from(mr)),
             Variant::StV2 => {
                 let st = Stv2Time {
-                    time: Stv2(self.regs.read(regs::MR)),
-                    bcd_year: self.regs.read(regs::YMR),
+                    time: Stv2(mr),
+                    bcd_year: self.checked(self.regs.read(regs::YMR))?,
                 };
                 st.decode().0
             }
         };
         let ris: Irq = self.regs.read(regs::RIS);
         let imsc: Irq = self.regs.read(regs::IMSC);
-        Alarm {
+        if ris.is_all_ones() || imsc.is_all_ones() {
+            return Err(Error::Gone);
+        }
+        Ok(Alarm {
             time,
             enabled: imsc.is_set(Irq::AI),
             pending: ris.is_set(Irq::AI),
-        }
+        })
     }
 
     /// `pl031_set_alarm` / `pl031_stv2_set_alarm`: program `MR` (and `YMR`
@@ -208,6 +241,9 @@ impl<M: Mmio> Controller<M> {
         }
         self.regs.write(regs::ICR, Irq(0).with(Irq::AI, 1));
         let imsc: Irq = self.regs.read(regs::IMSC);
+        if imsc.is_all_ones() {
+            return Err(Error::Gone);
+        }
         let imsc = if enabled {
             imsc.with(Irq::AI, 1)
         } else {
@@ -222,9 +258,14 @@ impl<M: Mmio> Controller<M> {
     /// causes found; `Irq::AI` set is `RTC_AF | RTC_IRQF`, empty is
     /// `IRQ_NONE`. Sync, no logging, nothing to apply afterwards: the
     /// alarm state lives in the registers ([`read_alarm`](Self::read_alarm)).
+    /// `MIS` all ones is a departed cell, not every cause at once: that is
+    /// `IRQ_NONE` (empty), and nothing is written.
     #[inline]
     pub fn take_irq(&self) -> Irq {
         let mis: Irq = self.regs.read(regs::MIS);
+        if mis.is_all_ones() {
+            return Irq(0);
+        }
         if mis.is_set(Irq::AI) {
             self.regs.write(regs::ICR, Irq(0).with(Irq::AI, 1));
         }

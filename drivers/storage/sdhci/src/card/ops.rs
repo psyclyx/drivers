@@ -10,7 +10,8 @@
 
 use core::time::Duration;
 
-use hw::{Barrier, Bound, Diag, DmaBuffer, Mmio, Segment, Sleep, Timeout, log};
+use hw::wait::{Backoff, Paced};
+use hw::{Barrier, Bound, Diag, DmaBuffer, Mmio, Segment, Sleep, log};
 
 use crate::card::{Card, CardKind};
 use crate::ctrl::Controller;
@@ -140,7 +141,7 @@ async fn op_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
     ocr: u32,
     bound: Bound,
 ) -> Result<u32> {
-    let start = hal.now();
+    let mut w = Paced::start(hal, Wait::OpCond, bound);
     loop {
         let c = if sd {
             Command::new(opcode::APP_OP_COND, ocr, RespType::R3)
@@ -154,18 +155,9 @@ async fn op_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
         };
         let rocr = r.r0();
         if ocr == 0 || ocr::Ocr(rocr).ready() {
-            return Ok(rocr);
+            return Ok(w.ready(rocr));
         }
-        if hal.now().since(start) >= bound.limit {
-            return Err(Error::Timeout {
-                waiting_for: Wait::OpCond,
-                timeout: Timeout {
-                    after: bound.limit,
-                    last: Some(u64::from(rocr)),
-                },
-            });
-        }
-        hal.sleep(bound.poll).await;
+        w.not_yet(rocr).await?;
     }
 }
 
@@ -294,6 +286,12 @@ pub async fn send_status<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
     Ok(r.card_status())
 }
 
+/// `__mmc_poll_for_busy`'s pace: `busy_poll_start` doubling up to
+/// `busy_poll_max` (`udelay_max`), for at most `bound`.
+fn busy_pace<M: Mmio, D: DmaBuffer>(ctrl: &Controller<M, D>, bound: Duration) -> Backoff {
+    let t = ctrl.timeouts();
+    Bound::new(bound, t.busy_poll_start).backoff(t.busy_poll_max)
+}
 /// `__mmc_poll_for_busy` with `mmc_busy_cb` over CMD13 (`card_busy_detect`
 /// for block I/O): poll until the card is ready for data and out of the
 /// programming state, sleeping 32 µs doubling to 32 ms between polls, up
@@ -305,25 +303,16 @@ pub async fn poll_for_busy<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
     rca: u16,
     bound: Duration,
 ) -> Result<CardStatus> {
-    let t = *ctrl.timeouts();
-    let start = hal.now();
-    let mut delay = t.busy_poll_start;
+    let mut w = Paced::start(hal, Wait::CardReady, busy_pace(ctrl, bound));
     loop {
         let st = send_status(ctrl, hal, rca).await?;
         if st.errors() != 0 {
             return Err(Error::Device(Fault::CardStatus(st)));
         }
         if !card_busy(st) {
-            return Ok(st);
+            return Ok(w.ready(st));
         }
-        if hal.now().since(start) >= bound {
-            return Err(Error::Timeout {
-                waiting_for: Wait::CardReady,
-                timeout: Timeout::new(bound),
-            });
-        }
-        hal.sleep(delay).await;
-        delay = next_busy_delay(delay, t.busy_poll_max);
+        w.not_yet(st.raw()).await?;
     }
 }
 
@@ -335,25 +324,17 @@ pub async fn poll_dat0<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
     hal: &H,
     bound: Duration,
 ) -> Result<()> {
-    let t = *ctrl.timeouts();
-    let start = hal.now();
-    let mut delay = t.busy_poll_start;
+    let mut w = Paced::start(hal, Wait::CardReady, busy_pace(ctrl, bound));
     loop {
         let ps = ctrl.present_state();
         if ctrl.is_dead() || ps.is_all_ones() {
             return Err(Error::Gone);
         }
         if ps.dat0_high() {
+            w.ready(());
             return Ok(());
         }
-        if hal.now().since(start) >= bound {
-            return Err(Error::Timeout {
-                waiting_for: Wait::CardReady,
-                timeout: Timeout::new(bound),
-            });
-        }
-        hal.sleep(delay).await;
-        delay = next_busy_delay(delay, t.busy_poll_max);
+        w.not_yet(ps.raw()).await?;
     }
 }
 

@@ -66,6 +66,10 @@ pub enum Outcome {
     },
     /// A register read all ones: the device has left the bus.
     Gone,
+    /// A [`wait::Paced`](crate::wait::Paced) wait ended without the
+    /// condition or a timeout: an awaited operation's error returned
+    /// early (the caller has the error), or the wait was dropped.
+    Failed,
 }
 
 /// Something a driver did that a caller may want to see.
@@ -140,6 +144,7 @@ impl fmt::Display for Event<'_> {
                     Outcome::Ready => write!(f, "ready after {elapsed:?}")?,
                     Outcome::TimedOut { .. } => write!(f, "timed out after {elapsed:?}")?,
                     Outcome::Gone => write!(f, "found the device gone after {elapsed:?}")?,
+                    Outcome::Failed => write!(f, "failed after {elapsed:?}")?,
                 }
                 write!(f, " (bound {:?}, poll {:?}", bound.limit, bound.poll)?;
                 if let Outcome::TimedOut { last: Some(v) } = outcome {

@@ -102,7 +102,7 @@ fn run(speed: Speed, seed: u64, batches: &[(u8, Vec<Op>)]) -> Result<(), TestCas
         }
         prop_assert!(u.is_idle());
     }
-    let disk = w.disk(|d| d.disk.clone());
+    let disk = w.disk(|d| d.scsi.store(0).to_vec());
     prop_assert!(disk == shadow, "disk differs from shadow");
     Ok(())
 }

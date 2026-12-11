@@ -1,13 +1,10 @@
 //! The virtio-scsi backend: one disk at a target/LUN, the request-queue
-//! protocol, the control queue (TMF and AN), event injection. Decodes with
-//! `virtio::scsi::wire` and `scsi`; behaves like QEMU's
-//! `virtio-scsi` with one `scsi-hd` for the CDBs the driver issues.
+//! protocol, the control queue (TMF and AN), event injection. Decodes the
+//! virtio framing with `virtio::scsi::wire`; the disk behind it is
+//! `pure-scsi-model`'s target (the same SCSI target the USB and UFS models
+//! use), configured as QEMU's `scsi-hd`.
 
-use ::scsi::sense::asc;
-use ::scsi::{
-    Cdb, Inquiry, PeripheralType, ReadCapacity10, ReadCapacity16, Sense, SenseKey, Status,
-    fixed_sense, opcode,
-};
+use scsi_model::ScsiModel;
 use sim::Bus;
 use virtio::scsi::wire::{
     self as sw, AnReq, AnResp, CmdReq, CmdResp, REQ_HDR_LEN, RESP_HDR_LEN, TmfReq, config,
@@ -62,10 +59,11 @@ impl Default for ScsiConfig {
 }
 
 /// The backend's state.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone)]
 pub struct ScsiState {
-    /// The disk.
-    pub store: Vec<u8>,
+    /// The disk: LUN 0 of a one-unit `scsi-model` target, which this
+    /// backend answers for at [`ScsiConfig::target`]:[`ScsiConfig::lun`].
+    pub disk: ScsiModel,
     /// `sense_size` as the driver wrote it.
     pub sense_size: u32,
     /// `cdb_size` as the driver wrote it.
@@ -78,20 +76,52 @@ pub struct ScsiState {
     pub requests: u64,
     /// Requests that did not complete `GOOD`.
     pub errors: u64,
-    /// Flushes.
-    pub flushes: u64,
-    /// Sense for the next `REQUEST SENSE` (and the last `CHECK CONDITION`).
-    pub last_sense: Option<Sense>,
 }
+
+/// The `scsi-model` target for `cfg`: QEMU `scsi-hd`'s identification
+/// (`scsi_disk_emulate_inquiry`), no power-on unit attention (the transport
+/// tests do not exercise it; QEMU's comes from the bus reset at boot).
+fn disk_config(cfg: &ScsiConfig) -> scsi_model::ModelConfig {
+    scsi_model::ModelConfig {
+        luns: 1,
+        blocks: cfg.blocks,
+        block_len: cfg.block_size,
+        read_only: cfg.read_only,
+        power_on_unit_attention: false,
+        vendor: *b"QEMU    ",
+        product: *b"QEMU HARDDISK   ",
+        revision: *b"2.5+",
+        ..scsi_model::ModelConfig::default()
+    }
+}
+
+/// The unit number that does not exist on the one-unit target: what a
+/// request for any other LUN reaches.
+const NO_SUCH_UNIT: u64 = 1;
 
 impl ScsiState {
     pub(crate) fn new(cfg: &ScsiConfig) -> Self {
         Self {
-            store: vec![0u8; (cfg.blocks * u64::from(cfg.block_size)) as usize],
+            disk: ScsiModel::new(disk_config(cfg)),
             sense_size: sw::SENSE_SIZE as u32,
             cdb_size: sw::CDB_SIZE as u32,
-            ..Self::default()
+            tmfs: Vec::new(),
+            ans: Vec::new(),
+            requests: 0,
+            errors: 0,
         }
+    }
+
+    /// The disk's blocks.
+    #[must_use]
+    pub fn store(&self) -> &[u8] {
+        self.disk.store(0)
+    }
+
+    /// `SYNCHRONIZE CACHE` commands the disk completed.
+    #[must_use]
+    pub const fn flushes(&self) -> u64 {
+        self.disk.flushes()
     }
 
     pub(crate) fn reset(&mut self) {
@@ -99,7 +129,6 @@ impl ScsiState {
         self.cdb_size = sw::CDB_SIZE as u32;
         self.tmfs.clear();
         self.ans.clear();
-        self.last_sense = None;
     }
 
     pub(crate) fn config_image(&self, cfg: &ScsiConfig) -> Vec<u8> {
@@ -155,17 +184,25 @@ impl ScsiState {
             if !hdr.lun.is_single_level() || target != cfg.target {
                 resp.response = sw::S_BAD_TARGET;
             } else {
-                let lun_ok = lun == cfg.lun;
-                let (status, s, d) = self.execute(cdb, data_out, data_in_cap, lun_ok, cfg);
-                resp.status = status;
-                sense = s;
-                data_in = d;
-                resp.response = sw::S_OK;
+                let unit = if lun == cfg.lun { 0 } else { NO_SUCH_UNIT };
+                match self.disk.execute(unit, cdb, data_out) {
+                    Some(r) => {
+                        resp.status = r.status.raw();
+                        sense = r.sense;
+                        data_in = r.data;
+                        data_in.truncate(data_in_cap);
+                        resp.response = sw::S_OK;
+                    }
+                    // The target left: a transport failure, as QEMU
+                    // reports a request to an unplugged device.
+                    None => resp.response = sw::S_FAILURE,
+                }
             }
         }
-        if resp.status != Status::Good.raw() || resp.response != sw::S_OK {
+        if resp.status != ::scsi::Status::Good.raw() || resp.response != sw::S_OK {
             self.errors += 1;
         }
+        sense.truncate(self.sense_size as usize);
         resp.sense_len = sense.len() as u32;
         resp.resid = data_in_cap.saturating_sub(data_in.len()) as u32;
         let mut bytes = resp.encode().to_vec();
@@ -173,140 +210,6 @@ impl ScsiState {
         bytes.extend_from_slice(&sense);
         bytes.extend_from_slice(&data_in);
         chain.write_in(bus, &bytes)
-    }
-
-    /// Execute `cdb` against the disk: `(status, sense bytes, data-in)`.
-    /// Decodes with `scsi`'s CDB accessors, answers like QEMU
-    /// `scsi-disk.c` for the commands Linux `sd` issues.
-    fn execute(
-        &mut self,
-        cdb_bytes: &[u8],
-        data_out: &[u8],
-        in_cap: usize,
-        lun_ok: bool,
-        cfg: &ScsiConfig,
-    ) -> (u8, Vec<u8>, Vec<u8>) {
-        let good = |b: &[u8], alloc: u32| {
-            let n = (alloc as usize).min(b.len()).min(in_cap);
-            (Status::Good.raw(), Vec::new(), b[..n].to_vec())
-        };
-        let check = |key: SenseKey, asc: u8| {
-            (
-                Status::CheckCondition.raw(),
-                fixed_sense(key, asc, 0).to_vec(),
-                Vec::new(),
-            )
-        };
-        let c = Cdb::from_bytes(cdb_bytes);
-        let alloc = c.allocation_length().unwrap_or(0);
-        if !lun_ok {
-            // No such LUN: INQUIRY says so (qualifier 3, type 0x1f),
-            // anything else is ILLEGAL REQUEST / LOGICAL UNIT NOT SUPPORTED.
-            let out = if c.opcode() == opcode::INQUIRY && c.bytes[1] & 1 == 0 {
-                let inq = Inquiry {
-                    peripheral_qualifier: 3,
-                    peripheral_type: PeripheralType::NoLun,
-                    ..disk_inquiry()
-                };
-                good(&inq.to_bytes(), alloc)
-            } else {
-                check(SenseKey::IllegalRequest, asc::LUN_NOT_SUPPORTED)
-            };
-            self.note(&out);
-            return out;
-        }
-        let bs = u64::from(cfg.block_size);
-        let rw = || -> Option<(usize, usize)> {
-            let (lba, blocks) = (c.lba()?, u64::from(c.blocks()?));
-            if lba.checked_add(blocks)? > cfg.blocks {
-                return None;
-            }
-            Some(((lba * bs) as usize, (blocks * bs) as usize))
-        };
-        let out = match c.opcode() {
-            opcode::TEST_UNIT_READY => (Status::Good.raw(), Vec::new(), Vec::new()),
-            opcode::REQUEST_SENSE => {
-                let s = self.last_sense.take().unwrap_or_default();
-                good(&fixed_sense(s.sense_key, s.asc, s.ascq), alloc)
-            }
-            opcode::INQUIRY if c.bytes[1] & 1 != 0 => {
-                if c.bytes[2] == 0 {
-                    // Supported VPD pages: just page 0.
-                    good(&[0u8, 0, 0, 1, 0], alloc)
-                } else {
-                    check(SenseKey::IllegalRequest, asc::INVALID_FIELD_IN_CDB)
-                }
-            }
-            opcode::INQUIRY => good(&disk_inquiry().to_bytes(), alloc),
-            opcode::READ_CAPACITY => {
-                let c = ReadCapacity10 {
-                    last_lba: u32::try_from(cfg.blocks - 1).unwrap_or(u32::MAX),
-                    block_len: cfg.block_size,
-                };
-                good(&c.to_bytes(), 8)
-            }
-            opcode::SERVICE_ACTION_IN_16 if c.bytes[1] & 0x1f == opcode::SAI_READ_CAPACITY_16 => {
-                let mut b = [0u8; ReadCapacity16::SIZE];
-                b[..8].copy_from_slice(&(cfg.blocks - 1).to_be_bytes());
-                b[8..12].copy_from_slice(&cfg.block_size.to_be_bytes());
-                good(&b, alloc)
-            }
-            opcode::MODE_SENSE => {
-                // Header only: no block descriptors, WP from the config.
-                let wp = if cfg.read_only { 0x80 } else { 0 };
-                good(&[3, 0, wp, 0], alloc)
-            }
-            opcode::READ_10 | opcode::READ_16 => match rw() {
-                Some((off, len)) if len <= in_cap => (
-                    Status::Good.raw(),
-                    Vec::new(),
-                    self.store[off..off + len].to_vec(),
-                ),
-                Some(_) => check(SenseKey::IllegalRequest, asc::INVALID_FIELD_IN_CDB),
-                None => check(SenseKey::IllegalRequest, asc::LBA_OUT_OF_RANGE),
-            },
-            opcode::WRITE_10 | opcode::WRITE_16 => self.write(rw(), data_out, cfg),
-            opcode::SYNCHRONIZE_CACHE | opcode::SYNCHRONIZE_CACHE_16 => {
-                self.flushes += 1;
-                (Status::Good.raw(), Vec::new(), Vec::new())
-            }
-            _ => check(SenseKey::IllegalRequest, asc::INVALID_OPCODE),
-        };
-        self.note(&out);
-        out
-    }
-
-    /// Keep a `CHECK CONDITION`'s sense for the next `REQUEST SENSE`.
-    fn note(&mut self, out: &(u8, Vec<u8>, Vec<u8>)) {
-        if out.0 == Status::CheckCondition.raw() {
-            self.last_sense = Sense::normalize(&out.1[..]);
-        }
-    }
-
-    fn write(
-        &mut self,
-        range: Option<(usize, usize)>,
-        data_out: &[u8],
-        cfg: &ScsiConfig,
-    ) -> (u8, Vec<u8>, Vec<u8>) {
-        let check = |key: SenseKey, asc: u8| {
-            (
-                Status::CheckCondition.raw(),
-                fixed_sense(key, asc, 0).to_vec(),
-                Vec::new(),
-            )
-        };
-        match range {
-            None => check(SenseKey::IllegalRequest, asc::LBA_OUT_OF_RANGE),
-            Some(_) if cfg.read_only => check(SenseKey::DataProtect, asc::WRITE_PROTECTED),
-            Some((_, len)) if data_out.len() < len => {
-                check(SenseKey::IllegalRequest, asc::INVALID_FIELD_IN_CDB)
-            }
-            Some((off, len)) => {
-                self.store[off..off + len].copy_from_slice(&data_out[..len]);
-                (Status::Good.raw(), Vec::new(), Vec::new())
-            }
-        }
     }
 
     /// Handle one control-queue chain (TMF or AN); returns the bytes
@@ -351,20 +254,5 @@ impl ScsiState {
             }
             _ => chain.write_in(bus, &[sw::S_FAILURE]),
         }
-    }
-}
-
-/// QEMU `scsi-hd`'s standard INQUIRY data (`scsi_disk_emulate_inquiry`).
-fn disk_inquiry() -> Inquiry {
-    Inquiry {
-        peripheral_type: PeripheralType::Disk,
-        peripheral_qualifier: 0,
-        removable: false,
-        version: 5,
-        response_data_format: 2,
-        additional_length: 31,
-        vendor: *b"QEMU    ",
-        product: *b"QEMU HARDDISK   ",
-        revision: *b"2.5+",
     }
 }

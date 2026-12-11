@@ -243,9 +243,9 @@ fn receive_small_and_big_modes() {
     let mut rx = split_queue(&sim, &ctrl, 0, 64);
     let tx = split_queue(&sim, &ctrl, 1, 64);
     let cvq = split_queue(&sim, &ctrl, dev.ctrl_queue().unwrap(), 16);
-    setup(&mut ctrl, &rx).unwrap();
-    setup(&mut ctrl, &tx).unwrap();
-    setup(&mut ctrl, &cvq).unwrap();
+    setup(&sim, &mut ctrl, &rx).unwrap();
+    setup(&sim, &mut ctrl, &tx).unwrap();
+    setup(&sim, &mut ctrl, &cvq).unwrap();
     go_live(&sim, &mut ctrl, &[0, 1, 4]);
     // One chain: header buffer then `pages` page buffers (add_recvbuf_big).
     let hdr = sim.alloc(12, 16);
@@ -338,7 +338,7 @@ fn control_command_timeout() {
     bring_up(&sim, &mut ctrl, Backend::Net);
     let dev = NetDevice::identify(&ctrl).unwrap();
     let mut cvq = split_queue(&sim, &ctrl, dev.ctrl_queue().unwrap(), 16);
-    setup(&mut ctrl, &cvq).unwrap();
+    setup(&sim, &mut ctrl, &cvq).unwrap();
     go_live(&sim, &mut ctrl, &[4]);
     let mut buf = sim.alloc(64, 64);
     let (p, class, cmd) = ctrl::announce_ack();
@@ -379,9 +379,9 @@ fn multiqueue_pairs_are_independent() {
         .collect();
     let cvq = split_queue(&sim, &ctrl, 4, 16);
     for q in rx.iter().chain(tx.iter()) {
-        setup(&mut ctrl, q).unwrap();
+        setup(&sim, &mut ctrl, q).unwrap();
     }
-    setup(&mut ctrl, &cvq).unwrap();
+    setup(&sim, &mut ctrl, &cvq).unwrap();
     for i in 0..5 {
         ctrl.set_queue_vector(i, Some(i)).unwrap();
     }
@@ -494,4 +494,40 @@ fn loopback_round_trip() {
     assert_eq!(w.packet_bytes(&p), f);
     assert_eq!(re.discarding(), 0);
     let _ = RxDrop::Discarded;
+}
+
+/// `probe`'s auditors over virtio-net bring-up (rx, tx and control
+/// queues), transmits, mergeable receives with reposting, and control
+/// commands: every publish fenced before its notify, every used read
+/// fenced after the index, every buffer synced (the frames by the test,
+/// as a network stack would).
+#[test]
+fn net_bring_up_and_traffic_pass_the_fence_and_sync_audits() {
+    let mut cfg = ModelConfig::net();
+    cfg.loopback = true;
+    let mut w = NetWorld::new(cfg, 8, 8);
+    let hdr_len = w.dev.hdr_len() as usize;
+    for i in 0..12 {
+        w.transmit(&test_frame(100 + i * 50));
+        w.sim.tick();
+        while w.tx.poll_used(&w.sim).is_some() {}
+        let mut re = Reassembler::<u32, 8>::new(w.dev.hdr_len(), true);
+        while let Some(u) = w.rx.poll_used(&w.sim) {
+            let bufs = &w.rx_bufs;
+            let step = re.used(u.token, u.len, || {
+                bufs[u.token as usize].sync_for_cpu(0, hdr_len);
+                NetHdr::decode(&DmaBytes(&bufs[u.token as usize]), hdr_len)
+            });
+            if let RxStep::Packet(p) = step {
+                assert_eq!(w.packet_bytes(&p), test_frame(100 + i * 50));
+            }
+            w.repost(u.token);
+        }
+        w.rx.kick(&w.sim);
+    }
+    let (p, class, cmd) = ctrl::rx_mode(wire::CTRL_RX_PROMISC, true);
+    w.command(class, cmd, &p).unwrap();
+    let (p, class, cmd) = ctrl::mac_addr_set([9, 8, 7, 6, 5, 4]);
+    w.command(class, cmd, &p).unwrap();
+    assert_audits_clean(&w.sim, modern_map(&w.sim));
 }

@@ -13,12 +13,13 @@
 //!
 //! Each bring-up records its milestones in a shared `Progress` log. The
 //! scenario passes when all three complete and the log is interleaved, not
-//! the three disjoint runs that three `block_on`s in a row would give:
-//! every device's span overlaps another's, at least two devices'
-//! milestones are split by another device's, and the loop made passes in
-//! which no driver progressed (it did its own work while all three were
-//! waiting on hardware). A device whose waits all complete on the first
-//! poll (QEMU's virtio-blk usually does) may finish inside one turn.
+//! the three disjoint runs that three `block_on`s in a row would give: some
+//! device's milestones are split by another device's (two bring-ups made
+//! progress interleaved), and the loop made passes in which no driver
+//! progressed while one was still waiting on its hardware (it did its own
+//! work meanwhile). Nothing depends on which device is fast: a device whose
+//! waits all complete on the first poll (QEMU's NVMe and virtio-blk often
+//! do) may finish inside one turn.
 
 use core::cell::Cell;
 use core::fmt;
@@ -50,8 +51,9 @@ const NAMES: [&str; 3] = ["nvme", "ahci", "virtio-blk"];
 const NAMES: [&str; 3] = ["nvme", "ahci", "hda"];
 /// Log capacity: milestones across all three.
 const LOG: usize = 32;
-/// The whole run must finish within this.
-const BOUND: Duration = Duration::from_secs(10);
+/// The whole run must finish within this: a hang guard, not a timing
+/// check (a bring-up takes ~300 ms; a loaded host may stretch it).
+const BOUND: Duration = Duration::from_secs(30);
 /// The AHCI port QEMU attaches the disk to.
 const AHCI_PORT: u8 = 0;
 
@@ -212,7 +214,7 @@ async fn third_up(hal: &PollingQemuHal, log: &Progress, dev: VirtioBlk) -> Res<(
         opts,
     )
     .map_err(err)?;
-    ctrl.setup_queue(0, RING, &vq.addrs()).map_err(err)?;
+    ctrl.setup_queue(hal, 0, RING, &vq.addrs()).map_err(err)?;
     ctrl.set_queue_vector(0, None).map_err(err)?;
     ctrl.set_config_vector(None).map_err(err)?;
     ctrl.enable_queue(0);
@@ -395,7 +397,9 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
         log.pass.set(passes);
         let before = log.len.get();
         let done = a.poll() & b.poll() & c.poll();
-        if log.len.get() == before {
+        // A pass to itself: no driver progressed, and at least one is still
+        // mid-bring-up (waiting on its hardware).
+        if log.len.get() == before && !done {
             idle += 1;
         }
         // Unrelated boot work: a slice of a checksum.
@@ -449,10 +453,15 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
     println!("  order: {order}");
 
     // Interleaved, not sequential. Three `block_on`s in a row would log
-    // `nnnnn aaaaa vvvvv`: three disjoint runs. Here every device's span
-    // (first to last milestone) must overlap another device's, at least
-    // two devices' milestones must be split by another's, and the loop must
-    // have had passes to itself while the drivers waited.
+    // `nnnnn aaaaa vvvvv`: three disjoint runs. What the claim needs, and
+    // nothing about which device is fast (QEMU's NVMe and virtio-blk can
+    // finish inside their first poll, so their spans may not overlap
+    // anything):
+    // * every bring-up completed (checked above);
+    // * some device's milestones are split by another device's, so the
+    //   progress of at least two bring-ups interleaved;
+    // * the loop had passes to itself while a bring-up was still waiting
+    //   on its hardware.
     let mut span = [(0usize, 0usize, 0usize); 3]; // first, last, count
     for dev in [NVME, AHCI, THIRD] {
         let mut mine = log
@@ -466,29 +475,31 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
         let (last, count) = mine.fold((first, 1), |(_, n), i| (i, n + 1));
         span[usize::from(dev)] = (first, last, count);
     }
-    for (d, &(first, last, _)) in span.iter().enumerate() {
-        let overlaps = span
-            .iter()
-            .enumerate()
-            .any(|(e, &(f2, l2, _))| e != d && first < l2 && f2 < last);
-        ensure!(
-            overlaps,
-            "{} ran while no other device was mid-bring-up",
-            NAMES[d]
-        );
-    }
+    // Device `d` with another device's milestone inside its span, and that
+    // other device.
+    let interleaved = span
+        .iter()
+        .enumerate()
+        .find_map(|(dev, &(first, last, _))| {
+            log.iter()
+                .enumerate()
+                .find(|&(at, step)| first < at && at < last && usize::from(step.dev) != dev)
+                .map(|(_, step)| (dev, usize::from(step.dev)))
+        });
     let split = span
         .iter()
         .filter(|&&(first, last, count)| last - first + 1 > count)
         .count();
-    println!("  {split} of 3 bring-ups interleaved with another's milestones");
-    ensure!(
-        split >= 2,
-        "only {split} bring-up(s) interleaved: the run was effectively sequential"
+    let Some((outer, inner)) = interleaved else {
+        fail!("no bring-up interleaved with another's: the run was effectively sequential");
+    };
+    println!(
+        "  {split} of 3 bring-ups interleaved with another's milestones ({} around {})",
+        NAMES[outer], NAMES[inner]
     );
     ensure!(
         idle > 0,
-        "the loop never got a pass in while drivers waited"
+        "the loop never got a pass in while a bring-up waited"
     );
     Ok(())
 }

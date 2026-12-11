@@ -80,12 +80,13 @@ writes no register.
 | `IrqStatus::masked`, `alarm_limit` | T3 | Kani `irq_masking` (every flags × control byte), `alarm_reach` (one day exactly; one month 28..=31 days, one year 365..=366, for every date 1970..2200) |
 | `regs` | T1 | Unit test of Linux's constants and bitfield positions |
 | Read/set time, alarm, interrupts, NVRAM | T2 | 16 scenarios in `tests/bringup.rs`: attach reads only `RTC_VALID`, `mc146818_get_time` and `mc146818_set_time` register order, UIP window waited out, first update one second after a set, AMD register A rule, binary and 12-hour chips, with and without a century register, the NMI bit on every index write, `cmos_set_alarm` order and one-shot firing, the Day/Month/Year alarm ranges with FADT registers, periodic and update interrupts with `cmos_irq_enable`'s order, NVRAM with reserved registers and bank 2 |
-| Fault handling | T2 | 9 scenarios in `tests/faults.rs`: UIP stuck (1000 ms bound for time, 10 ms for alarms, `does_rtc_work`), UIP for a few reads, an update racing the seconds revalidation, dead battery (`VRT`), garbage in the time registers (`Invalid::Time` + log), invalid times refused with no access, empty port at attach and vanishing later (`Gone` at once) |
+| Fault handling | T2 | 10 scenarios in `tests/faults.rs`: UIP stuck (1000 ms bound for time, 10 ms for alarms, `does_rtc_work`), UIP for a few reads, an update racing the seconds revalidation, dead battery (`VRT`), garbage in the time registers (`Invalid::Time` + log), invalid times refused with no access, empty port at attach and vanishing later (`Gone` at once, also from `nvram_read`, `set_time` and `set_periodic_rate`) |
+| Surprise removal, ordering | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` clean over bring-up, alarm, `set_time`, the periodic rate, NVRAM and the IRQ path (no DMA: the auditors confirm no unordered write); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of attach + `does_rtc_work` + `read_time` + `read_alarm` + `set_alarm` + NVRAM + rate + `set_time`: `Gone` or the intact result, never a timeout or garbage |
 | Driver vs model | T1 | 3 proptests in `tests/prop.rs`: set/read round trip for any time in any chip encoding (BCD/binary × 12/24 h × century), the clock advances by virtual time, an alarm within the day fires at its second |
 | Whole stack | T2+ | `rtc_cmos_wasm_demo` under `wasmtime` |
 
-Counts: 44 tests (the calendar and BCD tests moved to `pure-rtc`): 10 unit/proptest in `src/`, 4 in the model, 30 scenario and
-property in `tests/`; `scripts/kani.sh -p pure-rtc-cmos` runs 6
+Counts: 47 tests (the calendar and BCD tests moved to `pure-rtc`): 10 unit/proptest in `src/`, 4 in the model, 33 scenario,
+property and audit in `tests/`; `scripts/kani.sh -p pure-rtc-cmos` runs 6
 harnesses.
 
 ## Performance
@@ -157,3 +158,6 @@ the bank-2 pair at 2/3 when `Config::address_space` is 256.
   `RTC_DEC_YEAR`) are out of scope.
 * `set_time` follows Linux in not waiting for the update cycle; the first
   update comes one second after the write (with `RTC_DIV_RESET2`).
+* An NVRAM byte of `0xff` costs one more index/data pair (register D is
+  read to tell an erased byte from a departed chip); Linux reads the byte
+  unchecked.

@@ -91,7 +91,7 @@
 //! if features.x2apic { mode::enable_x2apic(&msr, &features)? }          // or stay in xAPIC
 //! regs = X2Apic(&msr)  /  XApic(mmio_at(mode::base_address(&msr)))
 //! cfg  = Config::for_regs(&regs, &cpu, features, is_bsp)                 // quirks, deadline, delays
-//! apic = LocalApic::new(regs, cfg)?; apic.setup(&hal)                     // setup_local_APIC
+//! apic = LocalApic::new(regs, cfg)?; apic.setup(&hal)?                    // setup_local_APIC
 //! timer = Timer::new(apic.regs(), &msr, &cfg, apic.is_integrated())
 //! timer.calibrate(&hal, cfg.timeouts.calibration).await? (unless cfg.tsc_deadline / timer_hz)
 //! timer.set_state_oneshot(&hal); timer.set_next_event(delta) / set_next_deadline(delta)

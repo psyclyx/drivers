@@ -1,13 +1,27 @@
 //! Bounded polling: the one way a driver waits.
 //!
-//! Every bounded wait in every driver is one of three calls, each with a
-//! label saying what it waits for and a [`Bound`] saying for how long:
+//! Every bounded wait in every driver is one of these, each with a label
+//! saying what it waits for and a [`Bound`] saying for how long:
 //!
 //! | Call | Waits until |
 //! |------|-------------|
 //! | [`until(hal, what, bound, probe)`](until) | the closure returns `Some` |
 //! | [`field(hal, what, mmio, reg, field, want, bound)`](field()) | a register field reads `want` |
 //! | [`bit(hal, what, mmio, reg, bit, want, bound)`](bit()) | a one-bit field is set or clear |
+//! | [`backoff(hal, what, bound.backoff(max), probe)`](backoff()) | the closure returns `Some`, sleeping twice as long each time |
+//! | [`Paced::start(hal, what, pace)`](Paced) | the driver's own loop calls `ready(v)`; each look is an awaited operation (a PHY read, an SD command, a codec verb) |
+//!
+//! The first three look with a register read or a sync closure. The last
+//! two cover the other two shapes Linux has: a doubling poll interval
+//! (`pci_dev_wait()`, `__mmc_poll_for_busy()`), described by a
+//! [`Backoff`], and a condition that is itself an operation with its own
+//! waits and errors, so each look is `async` and the loop stays the
+//! driver's. `Paced` takes any [`Pace`] (a [`Bound`] polls at a fixed
+//! interval, a [`Backoff`] doubles it); both report [`Event::Waited`]
+//! like the others. A register in PCI configuration space is waited on
+//! with [`field`]/[`bit`] through
+//! [`pci::ConfigMmio`](crate::pci::ConfigMmio), so an all-ones read there
+//! is `Gone` too.
 //!
 //! ```
 //! use hw::time::{ms, us};
@@ -139,6 +153,100 @@ impl Bound {
         // The deadline saturates at the end of time, so a limit beyond
         // `u64::MAX` ns waits no longer than `u64::MAX` ns.
         Some(nanos(self.limit).div_ceil(poll).saturating_add(2))
+    }
+
+    /// The same limit, with a poll interval that starts at `poll` and
+    /// doubles after every sleep until it reaches `max` (Linux
+    /// `__mmc_poll_for_busy()`; `Duration::MAX` doubles without a cap, as
+    /// `pci_dev_wait()` does). See [`Backoff`].
+    #[inline(always)]
+    #[must_use]
+    pub const fn backoff(self, max: Duration) -> Backoff {
+        Backoff { bound: self, max }
+    }
+}
+
+/// How a wait paces its looks: the [`Bound`] it runs under, and the
+/// interval after each sleep.
+///
+/// [`Bound`] polls at a fixed interval and [`Backoff`] doubles it; the
+/// polling loop asks for nothing else, so a pace is two `Copy` fields and
+/// a comparison, and the wait reports `bound()` in [`Event::Waited`].
+pub trait Pace: Copy {
+    /// The limit, and the first poll interval.
+    fn bound(self) -> Bound;
+    /// The interval to sleep after a sleep of `slept`.
+    fn next(self, slept: Duration) -> Duration;
+}
+
+impl Pace for Bound {
+    #[inline(always)]
+    fn bound(self) -> Bound {
+        self
+    }
+    #[inline(always)]
+    fn next(self, _: Duration) -> Duration {
+        self.poll
+    }
+}
+
+/// A [`Bound`] whose poll interval doubles after every sleep until it
+/// reaches `max`: look, sleep `poll`, look, sleep `2 * poll`, and so on.
+/// Built with [`Bound::backoff`].
+///
+/// Linux uses this shape where a device may take seconds and a fixed
+/// interval would mean thousands of looks: `pci_dev_wait()` and
+/// `pci_bus_wait_rrs()` (1, 2, 4, .. ms over 60 s: 16 configuration
+/// reads), `pci_wait_for_pending()` (100 ms, then 200, 400) and
+/// `__mmc_poll_for_busy()` (from the command's period, doubling while
+/// below 32.768 ms).
+///
+/// ```
+/// use core::time::Duration;
+/// use hw::wait::{Bound, Pace};
+/// use hw::time::{ms, us};
+///
+/// // SD_APP_OP_COND_PERIOD_US, SD_APP_OP_COND_TIMEOUT_MS, udelay_max.
+/// let acmd41 = Bound::new(ms(2000), ms(10)).backoff(us(32_768));
+/// assert_eq!(acmd41.next(ms(10)), ms(20));
+/// assert_eq!(acmd41.next(ms(20)), ms(40));   // doubles while below the cap
+/// assert_eq!(acmd41.next(ms(40)), ms(40));   // then stays
+/// // pci_dev_wait(): no cap.
+/// let rrs = Bound::new(ms(60_000), ms(1)).backoff(Duration::MAX);
+/// assert_eq!(rrs.next(ms(512)), ms(1024));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Backoff {
+    /// The limit and the first interval.
+    pub bound: Bound,
+    /// The interval stops doubling once it reaches this (Linux's
+    /// `udelay_max`).
+    pub max: Duration,
+}
+
+impl Backoff {
+    /// The interval after a sleep of `slept`: twice it while it is below
+    /// `max` (saturating), else unchanged. A zero first interval stays
+    /// zero.
+    #[inline]
+    #[must_use]
+    pub const fn next_interval(self, slept: Duration) -> Duration {
+        if slept.as_nanos() < self.max.as_nanos() {
+            slept.saturating_mul(2)
+        } else {
+            slept
+        }
+    }
+}
+
+impl Pace for Backoff {
+    #[inline(always)]
+    fn bound(self) -> Bound {
+        self.bound
+    }
+    #[inline(always)]
+    fn next(self, slept: Duration) -> Duration {
+        self.next_interval(slept)
     }
 }
 
@@ -348,6 +456,298 @@ where
         T::Raw::ZERO
     };
     field(hal, what, mmio, reg, bit, want, bound).await
+}
+
+/// A wait whose looks the driver writes itself: for conditions that are
+/// operations with their own waits and errors (a PHY read over MDIO, an SD
+/// command and its response, an HD Audio verb round trip, a UFS flag
+/// query), which cannot be a sync [`until`] closure.
+///
+/// The driver keeps its loop and its `?`s; `Paced` keeps the clock, the
+/// bound, the interval and the report:
+///
+/// ```ignore
+/// let mut w = Paced::start(hal, Wait::X, t.x);   // reads the clock once
+/// loop {
+///     let st = self.read_status(hal).await?;     // any awaited operation
+///     if done(st) {
+///         return Ok(w.ready(st));                 // reports Ready
+///     }
+///     w.not_yet(st).await?;                       // sleeps, or Err(Waited) at the deadline
+/// }
+/// ```
+///
+/// * [`not_yet(last)`](Self::not_yet) sleeps the pace's next interval (cut
+///   short at the deadline, so the final look lands on the bound), or, once
+///   the deadline has passed, reports [`Outcome::TimedOut`] with `last` and
+///   returns [`Waited::TimedOut`], which `?` turns into the crate's
+///   `Error::Timeout { waiting_for, timeout }` with `timeout.last` set.
+/// * [`ready(v)`](Self::ready) reports [`Outcome::Ready`] and hands `v`
+///   back.
+/// * Dropped any other way (an operation's `?` returned early, or the
+///   future was dropped), it reports [`Outcome::Failed`]: every wait ends
+///   in exactly one [`Event::Waited`], with no code at the early return.
+///
+/// It is a borrowed `hal`, the pace, two instants and an interval; it
+/// costs the hand-written loop's clock reads (one at the start, one per
+/// look), and builds an event only when [`Diag::events_enabled`]. Unlike a
+/// closure-based form, the operation may borrow the driver mutably, and
+/// the future stays `Send` whenever the driver's is.
+///
+/// Three shapes it replaces (each was a hand-written loop and timeout
+/// that emitted no event):
+///
+/// ```
+/// use hw::time::{ms, us};
+/// use hw::wait::{Bound, Paced};
+/// use hw::{NopHal, Sleep, Diag, ArrayMmio, dma::HostDma, hal::block_on};
+///
+/// pub const DEVICE: &str = "demo";
+/// hw::errors! {
+///     pub enum Wait {
+///         PowerState { nid: u8 } => "node {nid} to reach its power state",
+///         OpCond => "the card's power-up bit (ACMD41)",
+///         Autoneg => "auto-negotiation to complete",
+///     }
+///     pub enum Fault { NoResponse => "no response" }
+/// }
+/// # /// A stand-in for a codec link, an SD host and an MDIO bus: every
+/// # /// operation sleeps once (a real one waits for the device) and
+/// # /// reports "done" from the third call on.
+/// # struct Dev { calls: u32 }
+/// # impl Dev {
+/// #     async fn op<H: Sleep>(&mut self, hal: &H, done: u32, busy: u32) -> Result<u32> {
+/// #         hal.sleep(us(10)).await;
+/// #         self.calls += 1;
+/// #         Ok(if self.calls >= 3 { done } else { busy })
+/// #     }
+/// #     async fn verb<H: Sleep>(&mut self, h: &H, _nid: u8, _v: u32) -> Result<u32> { self.op(h, 0x33, 0x03).await }
+/// #     async fn app_cmd<H: Sleep>(&mut self, h: &H, _rca: u16) -> Result<()> { self.op(h, 0, 0).await.map(|_| ()) }
+/// #     async fn cmd<H: Sleep>(&mut self, h: &H, _op: u8, ocr: u32) -> Result<u32> { self.op(h, OCR_BUSY | ocr, ocr).await }
+/// #     async fn read<H: Sleep>(&mut self, h: &H, _reg: u32) -> Result<u32> { self.op(h, ANEGCOMPLETE, 0).await }
+/// # }
+/// # type Codec = Dev; type Host = Dev; type Phy = Dev;
+/// # const GET_POWER_STATE: u32 = 0xf05; const ERROR: u32 = 1 << 8;
+/// # const OCR_BUSY: u32 = 1 << 31; const BMSR: u32 = 1; const ANEGCOMPLETE: u32 = 1 << 5;
+///
+/// /// hda `snd_hdac_sync_power_state()`: each look is a verb round trip;
+/// /// a codec error ends the wait (as ready) after a 20 ms pause.
+/// async fn sync_power_state<H: Sleep + Diag>(hal: &H, codec: &mut Codec, nid: u8, target: u32) -> Result<u32> {
+///     let mut w = Paced::start(hal, Wait::PowerState { nid }, Bound::new(ms(500), ms(1)));
+///     loop {
+///         let st = codec.verb(hal, nid, GET_POWER_STATE).await?;
+///         if st & ERROR != 0 {
+///             hal.sleep(ms(20)).await;
+///             return Ok(w.ready(st));
+///         }
+///         if (st >> 4) & 0xf == target {
+///             return Ok(w.ready(st));
+///         }
+///         w.not_yet(st).await?;
+///     }
+/// }
+///
+/// /// sdhci `mmc_send_app_op_cond()`: CMD55 + ACMD41 until the card's
+/// /// power-up bit is set, with `__mmc_poll_for_busy()`'s doubling sleep.
+/// async fn send_app_op_cond<H: Sleep + Diag>(hal: &H, host: &mut Host, ocr: u32) -> Result<u32> {
+///     let pace = Bound::new(ms(2000), ms(10)).backoff(us(32_768));
+///     let mut w = Paced::start(hal, Wait::OpCond, pace);
+///     loop {
+///         host.app_cmd(hal, 0).await?;
+///         let r = host.cmd(hal, 41, ocr).await?;
+///         if r & OCR_BUSY != 0 {
+///             return Ok(w.ready(r));
+///         }
+///         w.not_yet(r).await?;
+///     }
+/// }
+///
+/// /// e1000e `e1000_wait_autoneg()`: BMSR read twice (its bits latch);
+/// /// running out of time is not an error.
+/// async fn wait_autoneg<H: Sleep + Diag>(hal: &H, phy: &mut Phy) -> Result<bool> {
+///     let mut w = Paced::start(hal, Wait::Autoneg, Bound::new(ms(4500), ms(100)));
+///     loop {
+///         phy.read(hal, BMSR).await?;
+///         let s = phy.read(hal, BMSR).await?;
+///         if s & ANEGCOMPLETE != 0 {
+///             return Ok(w.ready(true));
+///         }
+///         if w.not_yet(s).await.is_err() {
+///             return Ok(false);
+///         }
+///     }
+/// }
+///
+/// fn main() {
+///     let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+///     let dev = || Dev { calls: 0 };
+///     assert_eq!(block_on(sync_power_state(&hal, &mut dev(), 1, 3), || {}), Ok(0x33));
+///     assert_eq!(block_on(send_app_op_cond(&hal, &mut dev(), 0xff8000), || {}), Ok(OCR_BUSY | 0xff8000));
+///     assert_eq!(block_on(wait_autoneg(&hal, &mut dev()), || {}), Ok(true));
+/// }
+/// ```
+#[must_use = "a wait reports when it ends: call `ready` or `not_yet`"]
+pub struct Paced<'h, H, W, P = Bound>
+where
+    H: Sleep + Diag + ?Sized,
+    W: Label + Copy,
+    P: Pace,
+{
+    hal: &'h H,
+    what: W,
+    pace: P,
+    start: Instant,
+    deadline: Instant,
+    interval: Duration,
+    ended: bool,
+}
+
+impl<'h, H, W, P> Paced<'h, H, W, P>
+where
+    H: Sleep + Diag + ?Sized,
+    W: Label + Copy,
+    P: Pace,
+{
+    /// Start a wait for `what` under `pace` (a [`Bound`] or a
+    /// [`Backoff`]), now.
+    #[inline]
+    pub fn start(hal: &'h H, what: W, pace: P) -> Self {
+        let start = hal.now();
+        let bound = pace.bound();
+        Self {
+            hal,
+            what,
+            pace,
+            start,
+            deadline: bound.deadline(start),
+            interval: bound.poll,
+            ended: false,
+        }
+    }
+
+    /// How long the wait has run so far (one clock read).
+    #[inline]
+    #[must_use]
+    pub fn waited(&self) -> Duration {
+        self.hal.now().since(self.start)
+    }
+
+    /// The condition holds: report [`Outcome::Ready`] and return `v`.
+    #[inline]
+    pub fn ready<T>(mut self, v: T) -> T {
+        self.end(Outcome::Ready);
+        v
+    }
+
+    /// Not yet, having looked at `last` (a status register, an OCR):
+    /// sleep until the next look, or, if the deadline has passed, report
+    /// the timeout and return it with `last` as `timeout.last`.
+    #[inline]
+    pub async fn not_yet(&mut self, last: impl Into<u64>) -> Result<(), Waited<W>> {
+        self.look_again(Some(last.into())).await
+    }
+
+    /// [`not_yet`](Self::not_yet) with no value worth reporting
+    /// (`timeout.last` is `None`).
+    #[inline]
+    pub async fn not_yet_unread(&mut self) -> Result<(), Waited<W>> {
+        self.look_again(None).await
+    }
+
+    async fn look_again(&mut self, last: Option<u64>) -> Result<(), Waited<W>> {
+        let now = self.hal.now();
+        if now >= self.deadline {
+            self.end(Outcome::TimedOut { last });
+            return Err(Waited::TimedOut {
+                what: self.what,
+                timeout: Timeout {
+                    after: self.pace.bound().limit,
+                    last,
+                },
+            });
+        }
+        let sleep = self.interval.min(self.deadline.since(now));
+        self.interval = self.pace.next(self.interval);
+        self.hal.sleep(sleep).await;
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn end(&mut self, outcome: Outcome) {
+        self.ended = true;
+        report(self.hal, &self.what, self.pace.bound(), self.start, outcome);
+    }
+}
+
+impl<H, W, P> Drop for Paced<'_, H, W, P>
+where
+    H: Sleep + Diag + ?Sized,
+    W: Label + Copy,
+    P: Pace,
+{
+    /// Ended without `ready` or a timeout: an operation's error returned
+    /// early, or the future was dropped.
+    #[inline]
+    fn drop(&mut self) {
+        if !self.ended {
+            report(
+                self.hal,
+                &self.what,
+                self.pace.bound(),
+                self.start,
+                Outcome::Failed,
+            );
+        }
+    }
+}
+
+/// Poll `probe` until it returns `Some`, sleeping `pace.bound.poll` and
+/// then twice as long each time (up to `pace.max`), within
+/// `pace.bound.limit`.
+///
+/// The deadline is on [`Clock::now`], as for every wait; the last sleep is
+/// cut short at the deadline, so the final look lands exactly on the bound
+/// (Linux's `pci_dev_wait()` makes its last look at the timeout too). On
+/// timeout `timeout.last` is `None`, as for [`until`]. A doubling probe
+/// that is itself `async` is a [`Paced`] with a [`Backoff`].
+///
+/// ```
+/// use core::time::Duration;
+/// use hw::time::ms;
+/// use hw::{ArrayMmio, Bound, NopHal, dma::HostDma, hal::block_on, wait};
+///
+/// pub const DEVICE: &str = "demo";
+/// hw::errors! { pub enum Wait { Ready => "the function to answer configuration reads" } }
+///
+/// /// `pci_dev_wait()`: poll `PCI_COMMAND` at 1, 2, 4, .. ms for 60 s
+/// /// until it no longer reads as an error response.
+/// async fn dev_wait(hal: &NopHal<ArrayMmio<1>, HostDma<[u8; 0]>>, cmd: impl Fn() -> u32) -> Result<()> {
+///     let ready = Bound::new(ms(60_000), ms(1)).backoff(Duration::MAX);
+///     Ok(wait::backoff(hal, Wait::Ready, ready, || (cmd() != u32::MAX).then_some(())).await?)
+/// }
+///
+/// fn main() {
+///     let hal = NopHal::new();
+///     assert_eq!(block_on(dev_wait(&hal, || 0x0006), || {}), Ok(()));
+/// }
+/// ```
+pub async fn backoff<H, W, T>(
+    hal: &H,
+    what: W,
+    pace: Backoff,
+    mut probe: impl FnMut() -> Option<T>,
+) -> Result<T, Waited<W>>
+where
+    H: Sleep + Diag + ?Sized,
+    W: Label + Copy,
+{
+    let mut w = Paced::start(hal, what, pace);
+    loop {
+        if let Some(v) = probe() {
+            return Ok(w.ready(v));
+        }
+        w.not_yet_unread().await?;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -653,6 +1053,220 @@ mod tests {
             w.to_string(),
             "timed out after 5ms (last read 0x1) waiting for CSTS.RDY"
         );
+    }
+
+    /// Linux `pci_wait_for_pending()`: looks at 0, 100, 300 and 700 ms.
+    #[test]
+    fn backoff_looks_on_linux_schedule_and_lands_on_the_bound() {
+        let hal = TickHal::default();
+        let looks = RefCell::new(Vec::new());
+        let pace = Bound::new(ms(700), ms(100)).backoff(Duration::MAX);
+        let r = block_on(
+            backoff(&hal, W::Ready, pace, || {
+                looks.borrow_mut().push(hal.now().as_nanos() / 1_000_000);
+                None::<()>
+            }),
+            || {},
+        );
+        assert_eq!(*looks.borrow(), [0, 100, 300, 700]);
+        assert_eq!(
+            r,
+            Err(Waited::TimedOut {
+                what: W::Ready,
+                timeout: Timeout::new(ms(700))
+            })
+        );
+        assert_eq!(
+            hal.events.borrow().last().unwrap(),
+            "test: wait Ready timed out after 700ms (bound 700ms, poll 100ms)"
+        );
+        // Capped: 10, 20, 40, 40, .. ms (`__mmc_poll_for_busy`).
+        let hal = TickHal::default();
+        let looks = RefCell::new(Vec::new());
+        let pace = Bound::new(ms(150), ms(10)).backoff(us(32_768));
+        let r = block_on(
+            backoff(&hal, W::Ready, pace, || {
+                let t = hal.now().as_nanos() / 1_000_000;
+                looks.borrow_mut().push(t);
+                (t >= 100).then_some(t)
+            }),
+            || {},
+        );
+        assert_eq!(*looks.borrow(), [0, 10, 30, 70, 110]);
+        assert_eq!(r, Ok(110));
+    }
+
+    /// A stand-in for an operation with its own waits: one sleep per call,
+    /// a status that becomes ready on call `ready_at`, an error on call
+    /// `fail_at`.
+    struct Op {
+        calls: u32,
+        ready_at: u32,
+        fail_at: u32,
+    }
+    impl Op {
+        async fn status<H: Sleep>(&mut self, hal: &H) -> Result<u32, &'static str> {
+            hal.sleep(us(10)).await;
+            self.calls += 1;
+            if self.calls == self.fail_at {
+                return Err("command failed");
+            }
+            Ok(if self.calls >= self.ready_at { 1 } else { 0x40 })
+        }
+    }
+
+    /// The probe's error type for these tests: a timeout or the op's own.
+    #[derive(Debug, PartialEq)]
+    enum E {
+        Waited(Waited<W>),
+        Op(&'static str),
+    }
+    impl From<Waited<W>> for E {
+        fn from(w: Waited<W>) -> Self {
+            Self::Waited(w)
+        }
+    }
+
+    /// The driver-side loop `Paced` is for, over `Op`.
+    async fn poll_op<H: Sleep + Diag, P: Pace>(hal: &H, op: &mut Op, pace: P) -> Result<u32, E> {
+        let mut w = Paced::start(hal, W::Ready, pace);
+        loop {
+            let s = op.status(hal).await.map_err(E::Op)?;
+            if s == 1 {
+                return Ok(w.ready(s));
+            }
+            w.not_yet(s).await?;
+        }
+    }
+
+    #[test]
+    fn paced_borrows_mutably_and_reports_each_ending() {
+        let b = Bound::new(ms(10), ms(1));
+        let hal = TickHal::default();
+        let mut op = Op {
+            calls: 0,
+            ready_at: 3,
+            fail_at: 0,
+        };
+        assert_eq!(block_on(poll_op(&hal, &mut op, b), || {}), Ok(1));
+        assert_eq!(op.calls, 3);
+        assert_eq!(
+            *hal.events.borrow(),
+            ["test: wait Ready ready after 2.03ms (bound 10ms, poll 1ms)"]
+        );
+
+        // Never ready: the bound elapses on the clock, `last` is the status.
+        let hal = TickHal::default();
+        let mut op = Op {
+            calls: 0,
+            ready_at: u32::MAX,
+            fail_at: 0,
+        };
+        let r = block_on(poll_op(&hal, &mut op, b), || {});
+        assert_eq!(
+            r,
+            Err(E::Waited(Waited::TimedOut {
+                what: W::Ready,
+                timeout: Timeout {
+                    after: ms(10),
+                    last: Some(0x40)
+                }
+            }))
+        );
+        assert!(hal.now() >= Instant::from_nanos(10_000_000));
+        assert_eq!(hal.events.borrow().len(), 1);
+        assert!(hal.events.borrow()[0].contains("timed out"));
+        assert!(hal.events.borrow()[0].ends_with("last 0x40)"));
+
+        // The operation's error returns early through `?`: the drop
+        // reports `Failed`, once.
+        let hal = TickHal::default();
+        let mut op = Op {
+            calls: 0,
+            ready_at: u32::MAX,
+            fail_at: 2,
+        };
+        let r = block_on(poll_op(&hal, &mut op, b.backoff(ms(4))), || {});
+        assert_eq!(r, Err(E::Op("command failed")));
+        assert_eq!(op.calls, 2);
+        assert_eq!(hal.events.borrow().len(), 1);
+        assert!(hal.events.borrow()[0].contains("failed after"));
+
+        // Unobserved: nothing built.
+        let hal = H::new();
+        let mut op = Op {
+            calls: 0,
+            ready_at: 1,
+            fail_at: 0,
+        };
+        assert_eq!(block_on(poll_op(&hal, &mut op, b), || {}), Ok(1));
+        let w = Paced::start(&hal, W::Ready, b);
+        assert_eq!(w.waited(), Duration::ZERO);
+        let mut w = Paced::start(&hal, W::Ready, Bound::new(Duration::ZERO, ms(1)));
+        assert!(block_on(w.not_yet_unread(), || {}).is_err());
+    }
+
+    #[test]
+    fn paced_and_backoff_futures_are_send_over_send_types() {
+        use crate::testing::{SendHal, ZeroMmio, assert_send};
+        let hal = SendHal::<HostDma<Vec<u8>>>::new();
+        let regs = ZeroMmio;
+        let mut op = Op {
+            calls: 0,
+            ready_at: 1,
+            fail_at: 0,
+        };
+        let fut = poll_op(&hal, &mut op, Bound::new(ms(1), us(1)));
+        assert_send(&fut);
+        assert_eq!(block_on(fut, || {}), Ok(1));
+        let fut = backoff(
+            &hal,
+            W::Ready,
+            Bound::new(ms(1), us(1)).backoff(ms(1)),
+            || Some(regs.read32(0)),
+        );
+        assert_send(&fut);
+        assert_eq!(block_on(fut, || {}), Ok(0));
+    }
+
+    proptest! {
+        /// `next_interval` over the whole `Duration` range: never shrinks,
+        /// doubles (saturating) only below the cap.
+        #[test]
+        fn backoff_interval(secs: u64, nanos in 0u32..1_000_000_000, max_secs: u64, max_nanos in 0u32..1_000_000_000) {
+            let slept = Duration::new(secs, nanos);
+            let b = Bound::new(Duration::ZERO, Duration::ZERO).backoff(Duration::new(max_secs, max_nanos));
+            let next = b.next_interval(slept);
+            prop_assert!(next >= slept);
+            prop_assert_eq!(next, if slept < b.max { slept.saturating_mul(2) } else { slept });
+        }
+    }
+
+    proptest! {
+        /// A backoff wait under a clock that advances exactly by each sleep
+        /// looks first at zero, last exactly at the limit, with intervals
+        /// that never shrink, and no more often than a fixed-interval wait.
+        #[test]
+        fn backoff_schedule(limit in 0u64..100_000, poll in 1u64..1_000, max in 0u64..5_000) {
+            let hal = TickHal::default();
+            let looks = RefCell::new(Vec::new());
+            let pace = Bound::new(Duration::from_nanos(limit), Duration::from_nanos(poll))
+                .backoff(Duration::from_nanos(max));
+            let r = block_on(backoff(&hal, W::Ready, pace, || {
+                looks.borrow_mut().push(hal.now().as_nanos());
+                None::<()>
+            }), || {});
+            prop_assert!(r.is_err());
+            let looks = looks.into_inner();
+            prop_assert_eq!(looks[0], 0);
+            prop_assert_eq!(*looks.last().unwrap(), limit);
+            prop_assert!(looks.len() as u64 <= pace.bound.max_probes().unwrap());
+            let gaps: Vec<u64> = looks.windows(2).map(|w| w[1] - w[0]).collect();
+            // Every gap but the last (cut at the deadline) is the schedule.
+            for w in gaps.windows(2) {
+                prop_assert!(w[1] >= w[0] || w[1] == *gaps.last().unwrap());
+            }
+        }
     }
 
     proptest! {

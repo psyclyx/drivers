@@ -19,9 +19,9 @@ proptest! {
         bring_up(&rtc);
         let tm = RtcTime::from_secs(secs_in);
         rtc.set_time(&tm).unwrap();
-        prop_assert_eq!(rtc.read_time(), tm);
+        prop_assert_eq!(rtc.read_time().unwrap(), tm);
         sim.advance(secs(7));
-        prop_assert_eq!(rtc.read_time(), RtcTime::from_secs(secs_in + 7));
+        prop_assert_eq!(rtc.read_time().unwrap(), RtcTime::from_secs(secs_in + 7));
     }
 
     #[test]
@@ -32,7 +32,7 @@ proptest! {
         rtc.set_time(&NOW).unwrap();
         let at = RtcTime::from_secs(NOW.to_secs() + ahead.cast_signed());
         rtc.set_alarm(&at, true).unwrap();
-        prop_assert_eq!(rtc.read_alarm().time, at);
+        prop_assert_eq!(rtc.read_alarm().unwrap().time, at);
         sim.advance(secs(ahead).checked_sub(ms(1)).unwrap());
         prop_assert!(!sim.irq_asserted());
         sim.advance(ms(1));

@@ -224,6 +224,105 @@ impl<C: PciConfig + ?Sized> PciConfig for &C {
     }
 }
 
+/// A function's configuration space seen as a register block, so the
+/// [`Mmio`] tools work on it: typed [`Reg`](crate::Reg)s and
+/// [`bitfield!`](crate::bitfield)s, and above all
+/// [`wait::field`](crate::wait::field()) / [`wait::bit`](crate::wait::bit()),
+/// which report an all-ones read (the function is gone, or answers with
+/// an error response) as `Gone` at once.
+///
+/// Offsets are configuration-space offsets; [`Mmio::window`] at a
+/// capability's offset gives capability-relative ones. An access beyond
+/// `u16` reads all ones and drops the write, as a master abort would.
+/// 64-bit accesses are two dword accesses, low first.
+///
+/// ```
+/// use core::cell::Cell;
+/// use hw::pci::{ConfigMmio, PciConfig, pcie::PCI_EXP_LNKSTA};
+/// use hw::time::{ms, us};
+/// use hw::{Bound, Field, Mmio, Reg, NopHal, ArrayMmio, dma::HostDma, hal::block_on, wait};
+///
+/// pub const DEVICE: &str = "demo";
+/// hw::errors! { pub enum Wait { LinkActive => "the link to report DLLLA" } }
+///
+/// /// `PCI_EXP_LNKSTA_DLLLA`.
+/// const DLLLA: Field<u16> = Field::bit(13);
+///
+/// /// `pcie_wait_for_link_status()`: LNKSTA.DLLLA set within 1 s; a
+/// /// removed port reads all ones and fails at once with `Error::Gone`.
+/// async fn wait_for_link(hal: &NopHal<ArrayMmio<1>, HostDma<[u8; 0]>>, cfg: &impl PciConfig, exp: u8) -> Result<()> {
+///     let regs = ConfigMmio::new(cfg);
+///     let lnksta: Reg<u16> = Reg::new(usize::from(PCI_EXP_LNKSTA));
+///     let link = Bound::new(ms(1000), us(1000));
+///     wait::bit(hal, Wait::LinkActive, &regs.window(usize::from(exp)), lnksta, DLLLA, true, link).await?;
+///     Ok(())
+/// }
+///
+/// /// 256 bytes of configuration space with the PCIe capability at 0x40.
+/// struct Space([Cell<u32>; 64]);
+/// impl PciConfig for Space {
+///     fn read32(&self, o: u16) -> u32 { self.0[usize::from(o / 4)].get() }
+///     fn write32(&self, o: u16, v: u32) { self.0[usize::from(o / 4)].set(v) }
+/// }
+///
+/// fn main() {
+///     let hal = NopHal::new();
+///     let cfg = Space([const { Cell::new(0) }; 64]);
+///     cfg.write16(0x40 + PCI_EXP_LNKSTA, 1 << 13);
+///     assert_eq!(block_on(wait_for_link(&hal, &cfg, 0x40), || {}), Ok(()));
+///     cfg.write16(0x40 + PCI_EXP_LNKSTA, 0xffff); // surprise removal
+///     assert_eq!(block_on(wait_for_link(&hal, &cfg, 0x40), || {}), Err(Error::Gone));
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigMmio<C>(C);
+
+impl<C: PciConfig> ConfigMmio<C> {
+    /// View `cfg` (often `&cfg`) as a register block.
+    #[inline(always)]
+    pub const fn new(cfg: C) -> Self {
+        Self(cfg)
+    }
+    /// The configuration space behind it.
+    #[inline(always)]
+    pub const fn config(&self) -> &C {
+        &self.0
+    }
+}
+
+impl<C: PciConfig> Mmio for ConfigMmio<C> {
+    #[inline]
+    fn read32(&self, offset: usize) -> u32 {
+        u16::try_from(offset).map_or(u32::MAX, |o| self.0.read32(o))
+    }
+    #[inline]
+    fn write32(&self, offset: usize, value: u32) {
+        if let Ok(o) = u16::try_from(offset) {
+            self.0.write32(o, value);
+        }
+    }
+    #[inline]
+    fn read16(&self, offset: usize) -> u16 {
+        u16::try_from(offset).map_or(u16::MAX, |o| self.0.read16(o))
+    }
+    #[inline]
+    fn write16(&self, offset: usize, value: u16) {
+        if let Ok(o) = u16::try_from(offset) {
+            self.0.write16(o, value);
+        }
+    }
+    #[inline]
+    fn read8(&self, offset: usize) -> u8 {
+        u16::try_from(offset).map_or(u8::MAX, |o| self.0.read8(o))
+    }
+    #[inline]
+    fn write8(&self, offset: usize, value: u8) {
+        if let Ok(o) = u16::try_from(offset) {
+            self.0.write8(o, value);
+        }
+    }
+}
+
 /// One entry of a function's capability list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capability {
@@ -884,6 +983,32 @@ mod tests {
             let o = offset as usize & !3;
             b[o..o + 4].copy_from_slice(&value.to_le_bytes());
         }
+    }
+
+    #[test]
+    fn config_mmio_is_the_same_bytes() {
+        let cfg = Bytes::new();
+        let m = ConfigMmio::new(&cfg);
+        assert_eq!(m.read32(0), 0x1041_1af4);
+        assert_eq!(m.read16(2), 0x1041);
+        assert_eq!(m.read8(0x2e), 0x01);
+        m.write16(0x42, 0xbeef);
+        m.write8(0x40, 0x5a);
+        assert_eq!(cfg.read32(0x40), 0xbeef_005a);
+        m.write64(0x48, 0x1122_3344_5566_7788);
+        assert_eq!(
+            (cfg.read32(0x48), cfg.read32(0x4c)),
+            (0x5566_7788, 0x1122_3344)
+        );
+        assert_eq!(m.window(0x40).read16(2), 0xbeef);
+        // Beyond configuration space: all ones, writes dropped.
+        assert_eq!(m.read32(0x1_0000), u32::MAX);
+        assert_eq!(m.read16(0x1_0000), u16::MAX);
+        assert_eq!(m.read8(0x1_0000), u8::MAX);
+        m.write32(0x1_0000, 0);
+        m.write16(0x1_0000, 0);
+        m.write8(0x1_0000, 0);
+        assert_eq!(m.config().read16(0), 0x1af4);
     }
 
     #[test]

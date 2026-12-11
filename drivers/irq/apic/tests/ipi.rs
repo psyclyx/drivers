@@ -22,7 +22,7 @@ fn two() -> ModelConfig {
 /// Bring CPU 1's APIC up too (the model's MMIO reaches it once selected).
 fn enable_cpu1(w: &World) {
     w.sim.with_device(|m, _| m.set_current_cpu(1));
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     w.sim.with_device(|m, _| m.set_current_cpu(0));
 }
 
@@ -258,7 +258,7 @@ fn x2apic_ipis() {
         ..ModelConfig::default()
     };
     let w = world_x2(model, 0);
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     // Bring the other three up in x2APIC mode so they accept interrupts.
     for c in 1..4 {
         let msr = apic_model::ModelMsr::new(&w.sim, c);
@@ -272,7 +272,7 @@ fn x2apic_ipis() {
         )
         .unwrap();
         assert_eq!(other.id(), c as u32 * 0x10);
-        other.setup(&w.sim);
+        other.setup(&w.sim).unwrap();
     }
     // Self: the SELF_IPI register, no fence needed.
     w.apic
@@ -312,13 +312,14 @@ fn x2apic_cluster_collapses_one_cluster() {
         ..ModelConfig::default()
     };
     let w = world_x2(model, 0);
-    w.apic.setup(&w.sim);
+    w.apic.setup(&w.sim).unwrap();
     for c in 1..4 {
         let msr = apic_model::ModelMsr::new(&w.sim, c);
         apic::mode::enable_x2apic(&msr, &features(&model)).unwrap();
         apic::LocalApic::new(apic::X2Apic(msr), w.cfg)
             .unwrap()
-            .setup(&w.sim);
+            .setup(&w.sim)
+            .unwrap();
     }
     w.apic.send_cluster(&w.sim, &[1, 2, 3], 0x50).unwrap();
     w.sim.with_device(|m, _| {

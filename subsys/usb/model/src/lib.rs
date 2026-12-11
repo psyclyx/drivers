@@ -40,6 +40,7 @@
 pub mod audio;
 pub mod devices;
 pub mod ncm;
+pub mod sweep;
 pub mod uas;
 
 use std::collections::VecDeque;
@@ -64,6 +65,10 @@ pub const MAX_STREAMS: u16 = 256;
 pub const FRAME_WRAP: u16 = 2048;
 /// One frame (1 ms).
 const FRAME_NS: u64 = 1_000_000;
+/// The model host's one register: a doorbell, written (and ignored) on
+/// every transfer handed over, for the trace, with the low 32 bits of the
+/// transfer's bus address.
+pub const DOORBELL: usize = 0;
 
 /// How the modelled bus is built.
 #[derive(Debug, Clone)]
@@ -147,6 +152,9 @@ pub struct UsbModel {
     port_changes: u64,
     faults: Vec<Fault>,
     gone: bool,
+    /// Host operations so far (what [`ModelHost::vanish_after`] counts).
+    ops: u64,
+    vanish_after: Option<u64>,
     /// Every host operation, for assertions.
     pub log: Vec<String>,
     /// Zero-length packets sent for `URB_ZERO_PACKET` transfers.
@@ -167,6 +175,8 @@ impl UsbModel {
             port_changes: 0,
             faults: Vec::new(),
             gone: false,
+            ops: 0,
+            vanish_after: None,
             log: Vec::new(),
             zero_packets: 0,
             cfg,
@@ -177,6 +187,20 @@ impl UsbModel {
     #[must_use]
     pub fn config(&self) -> &ModelConfig {
         &self.cfg
+    }
+
+    /// One host operation (anything that would touch the controller's
+    /// registers): counted, and refused once the controller is gone.
+    fn host_op(&mut self) -> Result<(), TransferError> {
+        if self.vanish_after.is_some_and(|n| self.ops >= n) {
+            self.gone = true;
+        }
+        self.ops += 1;
+        if self.gone {
+            Err(TransferError::ControllerGone)
+        } else {
+            Ok(())
+        }
     }
 
     fn is_usb3(&self, port: u8) -> bool {
@@ -311,6 +335,21 @@ impl ModelHost {
         self.with(|m, _| m.gone = true);
     }
 
+    /// The controller leaves the bus after `ops` more host operations
+    /// (every [`HostController`] method that would touch its registers:
+    /// port reads and writes, commands, control transfers, submits, polls):
+    /// the model host's `probe::fault::GoneAfter`, for sweeping a class
+    /// driver over every point of removal.
+    pub fn vanish_after(&self, ops: u64) {
+        self.with(|m, _| m.vanish_after = Some(m.ops + ops));
+    }
+
+    /// Host operations made so far (see [`ModelHost::vanish_after`]).
+    #[must_use]
+    pub fn ops(&self) -> u64 {
+        self.with(|m, _| m.ops)
+    }
+
     fn now_ns(&self) -> u64 {
         let t: Instant = self.sim.now();
         t.as_nanos()
@@ -325,6 +364,18 @@ impl ModelHost {
                 false
             }
         })
+    }
+
+    /// What an HCD does when it hands a transfer to its controller: a
+    /// [`Fence::DmaWrite`](hw::Fence::DmaWrite) through the caller's `hal`
+    /// (xHCI `Doorbells::ring`), then a doorbell register write. Neither
+    /// changes the model; they put the ordering in the `sim` trace (the
+    /// doorbell's value is the low half of the transfer's bus address) so
+    /// `probe::audit::sync` checks that a class driver synced every byte
+    /// it handed over, and reads after a transfer since it.
+    fn doorbell<B: Barrier + ?Sized>(&self, hal: &B, data: BusAddr) {
+        hal.fence(hw::Fence::DmaWrite);
+        hw::Mmio::write32(&self.sim.mmio(), DOORBELL, data.0 as u32);
     }
 
     fn gone(&self) -> bool {
@@ -379,6 +430,7 @@ impl HostController for ModelHost {
     }
 
     fn root_port_status(&self, port: u8) -> Option<(PortStatus, PortChange)> {
+        self.with(|m, _| m.host_op()).ok()?;
         let now = self.now_ns();
         self.with(|m, _| {
             if m.gone {
@@ -390,6 +442,7 @@ impl HostController for ModelHost {
     }
 
     fn root_port_op(&mut self, port: u8, op: PortOp) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         let now = self.now_ns();
         self.with(|m, _| {
             if m.gone {
@@ -439,6 +492,7 @@ impl HostController for ModelHost {
         speed: Speed,
         _timeout: Duration,
     ) -> Result<DeviceHandle, TransferError> {
+        self.with(|m, _| m.host_op())?;
         if self.gone() {
             return Err(TransferError::ControllerGone);
         }
@@ -473,6 +527,7 @@ impl HostController for ModelHost {
         dev: DeviceHandle,
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             m.log.push(format!("address-bsr {}", dev.0));
             m.slot_device(dev)
@@ -487,6 +542,7 @@ impl HostController for ModelHost {
         dev: DeviceHandle,
         _timeout: Duration,
     ) -> Result<u8, TransferError> {
+        self.with(|m, _| m.host_op())?;
         if self.take_fault(&Fault::AddressFails) {
             return Err(TransferError::TransactionError);
         }
@@ -507,6 +563,7 @@ impl HostController for ModelHost {
         max_packet: u16,
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             let s = m.slots[usize::from(dev.0)]
                 .as_mut()
@@ -518,12 +575,14 @@ impl HostController for ModelHost {
 
     async fn control<H: Sleep + Barrier + Diag>(
         &mut self,
-        _hal: &H,
+        hal: &H,
         dev: DeviceHandle,
         setup: SetupPacket,
         data: Option<Segment>,
         _timeout: Duration,
     ) -> Result<u32, TransferError> {
+        self.with(|m, _| m.host_op())?;
+        self.doorbell(hal, data.map_or(BusAddr(0), |s| s.addr));
         let now = self.now_ns();
         self.with(|m, bus| {
             if m.gone {
@@ -563,6 +622,7 @@ impl HostController for ModelHost {
         endpoints: &[EndpointInfo],
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             let s = m
                 .slots
@@ -587,6 +647,7 @@ impl HostController for ModelHost {
         info: HubInfo,
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             let s = m.slots[usize::from(dev.0)]
                 .as_mut()
@@ -602,6 +663,7 @@ impl HostController for ModelHost {
         dev: DeviceHandle,
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             let s = m.slots[usize::from(dev.0)]
                 .as_mut()
@@ -621,6 +683,7 @@ impl HostController for ModelHost {
         dev: DeviceHandle,
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             m.log.push(format!("disable {}", dev.0));
             m.pending.retain(|p| p.dev != dev);
@@ -642,10 +705,13 @@ impl HostController for ModelHost {
         endpoint: u8,
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             let s = m.slots[usize::from(dev.0)]
                 .as_mut()
                 .ok_or(TransferError::Host(0))?;
+            m.log
+                .push(format!("reset_endpoint {} {endpoint:#04x}", dev.0));
             s.host_halted.retain(|&e| e != endpoint);
             Ok(())
         })
@@ -653,14 +719,18 @@ impl HostController for ModelHost {
 
     fn submit<B: Barrier>(
         &mut self,
-        _hal: &B,
+        hal: &B,
         dev: DeviceHandle,
         xfer: Transfer,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
+        self.doorbell(hal, xfer.data.addr);
         self.with(|m, _| m.enqueue(dev, xfer, 0, None))
     }
 
     fn poll<B: Barrier>(&mut self, _hal: &B) -> Polled {
+        // Counted; once gone, every queued transfer completes ControllerGone.
+        let _ = self.with(|m, _| m.host_op());
         let now = self.now_ns();
         self.with(|m, bus| {
             m.settle(now);
@@ -793,6 +863,7 @@ impl HostController for ModelHost {
         endpoint: u8,
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             m.log.push(format!("cancel {} {endpoint:#04x}", dev.0));
             m.pending
@@ -812,6 +883,7 @@ impl HostController for ModelHost {
         token: u32,
         _timeout: Duration,
     ) -> Result<bool, TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             m.log
                 .push(format!("cancel_transfer {} {endpoint:#04x} {token}", dev.0));
@@ -831,6 +903,7 @@ impl HostController for ModelHost {
         streams: u16,
         _timeout: Duration,
     ) -> Result<u16, TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             if m.gone {
                 return Err(TransferError::ControllerGone);
@@ -875,6 +948,7 @@ impl HostController for ModelHost {
         endpoints: &[u8],
         _timeout: Duration,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             let s = m
                 .slots
@@ -889,11 +963,13 @@ impl HostController for ModelHost {
 
     fn submit_stream<B: Barrier>(
         &mut self,
-        _hal: &B,
+        hal: &B,
         dev: DeviceHandle,
         xfer: Transfer,
         stream: u16,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
+        self.doorbell(hal, xfer.data.addr);
         self.with(|m, _| {
             let s = m
                 .slots
@@ -914,11 +990,13 @@ impl HostController for ModelHost {
 
     fn submit_isoch<B: Barrier>(
         &mut self,
-        _hal: &B,
+        hal: &B,
         dev: DeviceHandle,
         xfer: Transfer,
         start: IsochStart,
     ) -> Result<(), TransferError> {
+        self.with(|m, _| m.host_op())?;
+        self.doorbell(hal, xfer.data.addr);
         let now = self.now_ns();
         self.with(|m, _| {
             let Some(s) = m.slots.get(usize::from(dev.0)).and_then(Option::as_ref) else {
@@ -968,6 +1046,7 @@ impl HostController for ModelHost {
     }
 
     fn frame_number(&self) -> Option<u16> {
+        self.with(|m, _| m.host_op()).ok()?;
         let now = self.now_ns();
         Some(((now / FRAME_NS) % u64::from(FRAME_WRAP)) as u16)
     }

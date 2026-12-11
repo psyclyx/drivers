@@ -127,6 +127,14 @@ fn stuck_fdeviceinit_is_reported() {
     sim.with_device(|d, _| d.inject(Fault::DeviceInitStuck));
     let r = sim.run(ctrl.bring_up(&sim, &mut list, &mut dev, &mut tasks));
     assert_eq!(r.unwrap_err(), Error::Device(ufs::Fault::DeviceInitPending));
+    // The fDeviceInit poll runs under `hw::wait::Paced`: one wait event.
+    let events = sim.events();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.starts_with("ufs: wait DeviceInit timed out")),
+        "{events:#?}"
+    );
 }
 
 #[test]

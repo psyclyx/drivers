@@ -28,10 +28,10 @@ use core::time::Duration;
 use hw::lifecycle;
 use hw::pci::PciKey;
 use hw::time::{ms, s, us};
-use hw::{Barrier, Bound, Diag, Instant, Mmio, PciConfig, PciId, Sleep, log};
+use hw::{Barrier, Bound, Diag, Fence, Instant, Mmio, PciConfig, PciId, Sleep, log};
 
 use crate::chip::{Chip, D0Lplu, MngMode, SmbiInit};
-use crate::ctx::Hw;
+use crate::ctx::{Hw, flush};
 use crate::error::{Error, Fault, Step, Unsupported, Wait};
 use crate::irq::{self, IntMode, Irq, IrqHandle, Itr, MsixVectors};
 use crate::lan;
@@ -49,10 +49,6 @@ use crate::regs::{
 use crate::rx::{RxBufferSize, RxFormat, RxOptions, RxQueue};
 use crate::sem::Semaphore;
 use crate::tx::{TxLimits, TxQueue};
-
-/// The environment the register-only methods build their [`Hw`] with: they
-/// never wait, so they need no caller `hal` (a no-op one stands in).
-const NO_HAL: hw::NopHal<(), ()> = hw::NopHal::new();
 
 /// `ETH_DATA_LEN`.
 pub const ETH_DATA_LEN: u32 = 1500;
@@ -612,14 +608,18 @@ impl<M: Mmio> Controller<M> {
         let mut sem = Semaphore::new(mac_type, nvm.word_size, &cfg.timeouts);
         sem.set_nvm(nvm.word_size, nvm.is_spi());
         let mut ich = IchState::new(cfg.pci_id.device, cfg.max_frame_size());
-        ich.kmrn_lock_loss_workaround_enabled =
-            cfg.kumeran_lock_loss && mac_type == MacType::Ich8lan;
+        ich.kmrn_lock_loss_workaround_enabled = cfg.kumeran_lock_loss && chip.kmrn_lock_loss;
         ich.eee_disable = cfg.eee_disable;
         ich.disable_k1 = cfg.disable_k1;
         // e1000e_check_options(): module parameters that become flags.
         let mut quirks = board.quirks;
         if cfg.crc_stripping {
             quirks |= Quirks::CRC_STRIPPING | Quirks::DFLT_CRC_STRIPPING;
+        }
+        // Everything above is computed from reads; a device that left the
+        // bus part-way through gave all ones for some of them.
+        if regs.read(STATUS).0 == u32::MAX {
+            return Err(Error::Gone);
         }
         Ok(Self {
             regs,
@@ -933,7 +933,7 @@ impl<M: Mmio> Controller<M> {
             if self.chip.laa_copy
                 && let Some(alt) = nvm.check_alt_mac_addr(&hw, sem, mac.port_b).await?
             {
-                Mac::rar_set(&hw, &alt, 0);
+                Mac::rar_set(hw.regs, &alt, 0);
             }
             let addr = Nvm::read_mac_addr_rar0(&hw);
             mac.perm_addr = addr;
@@ -942,7 +942,7 @@ impl<M: Mmio> Controller<M> {
         // For parts with AMT enabled, let the firmware know that the
         // network interface is in control
         if quirks.contains(Quirks::HAS_AMT) {
-            Self::get_hw_control_regs(&hw, *quirks);
+            Self::get_hw_control_regs(hw.regs, *quirks);
         }
         hw.write(WUC, 0);
         // mac.ops.init_hw
@@ -1002,6 +1002,11 @@ impl<M: Mmio> Controller<M> {
         self.link = LinkState::default();
         self.detected.restart_now = false;
         mac.get_link_status = true;
+        // The steps above discard some results the way Linux does (hw::ignore)
+        // and read others without a wait that would notice all ones.
+        if hw.is_gone() {
+            return Err(Error::Gone);
+        }
         Ok(())
     }
 
@@ -1082,9 +1087,12 @@ impl<M: Mmio> Controller<M> {
                 .check_alt_mac_addr(&hw, &mut self.sem, self.mac.port_b)
                 .await?
         {
-            Mac::rar_set(&hw, &alt, 0);
+            Mac::rar_set(hw.regs, &alt, 0);
         }
         let addr = Nvm::read_mac_addr_rar0(&hw);
+        if hw.is_gone() {
+            return Err(Error::Gone);
+        }
         self.mac.perm_addr = addr;
         self.mac.addr = addr;
         Ok(addr)
@@ -1103,13 +1111,13 @@ impl<M: Mmio> Controller<M> {
     /// `e1000_set_mac()`: program a locally administered address into
     /// `RAR[0]` (and `RAR[14]` on 82571, `FLAG_RESET_OVERWRITES_LAA`).
     pub fn set_mac_addr(&mut self, addr: [u8; 6]) {
-        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, &NO_HAL);
+        let regs = &self.regs;
         self.mac.addr = addr;
-        Mac::rar_set(&hw, &addr, 0);
+        Mac::rar_set(regs, &addr, 0);
         if self.quirks.contains(Quirks::RESET_OVERWRITES_LAA) {
             // e1000e_set_laa_state_82571(hw, true)
             self.detected.laa_present = true;
-            Mac::rar_set(&hw, &addr, usize::from(self.mac.rar_entry_count) - 1);
+            Mac::rar_set(regs, &addr, usize::from(self.mac.rar_entry_count) - 1);
         }
     }
 
@@ -1165,27 +1173,27 @@ impl<M: Mmio> Controller<M> {
     // Hardware control (firmware handshake)
     // ------------------------------------------------------------------
 
-    fn get_hw_control_regs<H: ?Sized>(hw: &Hw<'_, H, M>, quirks: Quirks) {
+    fn get_hw_control_regs(regs: &M, quirks: Quirks) {
         if quirks.contains(Quirks::HAS_SWSM_ON_LOAD) {
-            hw.modify(SWSM, |s| s.with(Swsm::DRV_LOAD, 1));
+            regs.modify(SWSM, |s| s.with(Swsm::DRV_LOAD, 1));
         } else if quirks.contains(Quirks::HAS_CTRLEXT_ON_LOAD) {
-            hw.modify(CTRL_EXT, |c| c.with(CtrlExt::DRV_LOAD, 1));
+            regs.modify(CTRL_EXT, |c| c.with(CtrlExt::DRV_LOAD, 1));
         }
     }
 
     /// `e1000e_get_hw_control()`: tell firmware the driver has taken over.
     pub fn get_hw_control(&self) {
-        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, &NO_HAL);
-        Self::get_hw_control_regs(&hw, self.quirks);
+        let regs = &self.regs;
+        Self::get_hw_control_regs(regs, self.quirks);
     }
 
     /// `e1000e_release_hw_control()`.
     pub fn release_hw_control(&self) {
-        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, &NO_HAL);
+        let regs = &self.regs;
         if self.quirks.contains(Quirks::HAS_SWSM_ON_LOAD) {
-            hw.modify(SWSM, |s| s.without(Swsm::DRV_LOAD));
+            regs.modify(SWSM, |s| s.without(Swsm::DRV_LOAD));
         } else if self.quirks.contains(Quirks::HAS_CTRLEXT_ON_LOAD) {
-            hw.modify(CTRL_EXT, |c| c.without(CtrlExt::DRV_LOAD));
+            regs.modify(CTRL_EXT, |c| c.without(CtrlExt::DRV_LOAD));
         }
     }
 
@@ -1203,33 +1211,44 @@ impl<M: Mmio> Controller<M> {
         mode: RxMode<'_>,
     ) -> Result<(), Error>
     where
-        H: Sleep + Diag + ?Sized,
+        H: Sleep + Barrier + Diag + ?Sized,
         Q: Mmio,
         D: hw::DmaBuffer,
     {
+        // The rings the caller built (zeroed by `TxQueue::new`/`RxQueue::new`)
+        // are visible before the first register write (linux: writel()).
+        hal.fence(Fence::DmaWrite);
         self.set_rx_mode(mode);
         // e1000_restore_vlan(), e1000_init_manageability_pt(): gaps.
-        self.configure_tx(tx);
+        self.configure_tx(hal, tx);
         self.configure_rx(hal, rx).await
     }
 
-    /// `e1000_configure_tx()`.
-    pub fn configure_tx<Q: Mmio, D: hw::DmaBuffer>(&mut self, tx: &mut TxQueue<Q, D>) {
-        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, &NO_HAL);
+    /// `e1000_configure_tx()`. Zeroes the ring and fences before
+    /// programming its registers.
+    pub fn configure_tx<B: Barrier + ?Sized, Q: Mmio, D: hw::DmaBuffer>(
+        &mut self,
+        hal: &B,
+        tx: &mut TxQueue<Q, D>,
+    ) {
+        let regs = &self.regs;
         let n = usize::from(tx.index());
         let base = tx.bus_addr().0;
-        hw.write(tdbal(n), base as u32);
-        hw.write(tdbah(n), (base >> 32) as u32);
-        hw.write(tdlen(n), tx.len_bytes());
-        hw.write(tdh(n), 0);
-        hw.write(tdt(n), 0);
+        // The zeroed ring is visible before the device learns where it is
+        // (linux: the wmb() in the writel() of TDBAL).
         tx.reset();
+        hal.fence(Fence::DmaWrite);
+        regs.write(tdbal(n), base as u32);
+        regs.write(tdbah(n), (base >> 32) as u32);
+        regs.write(tdlen(n), tx.len_bytes());
+        regs.write(tdh(n), 0);
+        regs.write(tdt(n), 0);
         tx.set_limits(self.tx_limits());
         // Set the Tx Interrupt Delay register; Tx irq moderation
-        hw.write(TIDV, self.cfg.tx_int_delay);
-        hw.write(TADV, self.cfg.tx_abs_int_delay);
+        regs.write(TIDV, self.cfg.tx_int_delay);
+        regs.write(TADV, self.cfg.tx_abs_int_delay);
         if self.quirks.contains(Quirks::DMA_BURST) {
-            hw.modify(txdctl(n), |t| {
+            regs.modify(txdctl(n), |t| {
                 let keep = t
                     .without(regs::Txdctl::PTHRESH)
                     .without(regs::Txdctl::HTHRESH)
@@ -1238,30 +1257,30 @@ impl<M: Mmio> Controller<M> {
             });
         }
         // erratum work around: set txdctl the same for both queues
-        let same = hw.read(txdctl(0));
-        hw.write(txdctl(1), same);
+        let same = regs.read(txdctl(0));
+        regs.write(txdctl(1), same);
         // Program the Transmit Control Register
-        let mut tctl = hw
+        let mut tctl = regs
             .read(TCTL)
             .with(Tctl::CT, regs::COLLISION_THRESHOLD)
             .with(Tctl::PSP, 1)
             .with(Tctl::RTLC, 1);
         if self.quirks.contains(Quirks::TARC_SPEED_MODE_BIT) {
             // set the speed mode bit, we'll clear it if we're not at gigabit link later
-            hw.modify(tarc(0), |t| t | lan::TARC0_SPEED_MODE_BIT);
+            regs.modify(tarc(0), |t| t | lan::TARC0_SPEED_MODE_BIT);
         }
         // errata: program both queues to unweighted RR
         if self.quirks.contains(Quirks::TARC_SET_BIT_ZERO) {
-            hw.modify(tarc(0), |t| t | 1);
-            hw.modify(tarc(1), |t| t | 1);
+            regs.modify(tarc(0), |t| t | 1);
+            regs.modify(tarc(1), |t| t | 1);
         }
         tctl = Tctl(tctl.0);
-        hw.write(TCTL, tctl);
-        Mac::config_collision_dist(&hw);
+        regs.write(TCTL, tctl);
+        Mac::config_collision_dist(regs);
         // SPT and KBL Si errata workaround to avoid data corruption
-        if self.mac.mac_type == MacType::PchSpt {
-            hw.modify(IOSFPC, |v| v | Rctl(0).with(Rctl::RDMTS, 1).0);
-            hw.modify(tarc(0), |t| {
+        if self.chip.tx_corruption_errata {
+            regs.modify(IOSFPC, |v| v | Rctl(0).with(Rctl::RDMTS, 1).0);
+            regs.modify(tarc(0), |t| {
                 (t & !regs::ich::TARC0_CB_MULTIQ_3_REQ) | regs::ich::TARC0_CB_MULTIQ_2_REQ
             });
         }
@@ -1270,7 +1289,7 @@ impl<M: Mmio> Controller<M> {
     /// `e1000_setup_rctl()` + `e1000_configure_rx()`: `RCTL` (without
     /// packet split), `RFCTL.EXTEN`, `RXDCTL` bursting, delay timers, ITR,
     /// auto-mask, the ring registers, `RXCSUM`, then `RCTL.EN`.
-    pub async fn configure_rx<H: Sleep + Diag + ?Sized, Q: Mmio, D: hw::DmaBuffer>(
+    pub async fn configure_rx<H: Sleep + Barrier + Diag + ?Sized, Q: Mmio, D: hw::DmaBuffer>(
         &mut self,
         hal: &H,
         rx: &mut RxQueue<Q, D>,
@@ -1381,12 +1400,15 @@ impl<M: Mmio> Controller<M> {
         hw.flush();
         let n = usize::from(rx.index());
         let base = rx.bus_addr().0;
+        // The zeroed ring is visible before the device learns where it is
+        // (linux: the wmb() in the writel() of RDBAL).
+        rx.reset();
+        hal.fence(Fence::DmaWrite);
         hw.write(rdbal(n), base as u32);
         hw.write(rdbah(n), (base >> 32) as u32);
         hw.write(rdlen(n), rx.len_bytes());
         hw.write(rdh(n), 0);
         hw.write(rdt(n), 0);
-        rx.reset();
         rx.set_options(RxOptions {
             format: cfg.rx_format,
             crc_stripped: quirks.contains(Quirks::CRC_STRIPPING),
@@ -1404,14 +1426,17 @@ impl<M: Mmio> Controller<M> {
         }
         // Enable Receives
         hw.write(RCTL, rctl);
+        if hw.is_gone() {
+            return Err(Error::Gone);
+        }
         Ok(())
     }
 
     /// `e1000e_set_rx_mode()`: promiscuous/multicast bits, the MTA, the
     /// spare RARs, VLAN filter and strip.
     pub fn set_rx_mode(&mut self, mode: RxMode<'_>) {
-        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, &NO_HAL);
-        let mut rctl = hw.read(RCTL).without(Rctl::UPE).without(Rctl::MPE);
+        let regs = &self.regs;
+        let mut rctl = regs.read(RCTL).without(Rctl::UPE).without(Rctl::MPE);
         if mode.promiscuous {
             rctl = rctl.with(Rctl::UPE, 1).with(Rctl::MPE, 1);
             // Do not hardware filter VLANs in promisc mode
@@ -1420,7 +1445,7 @@ impl<M: Mmio> Controller<M> {
             if mode.all_multicast {
                 rctl = rctl.with(Rctl::MPE, 1);
             } else {
-                self.mac.update_mc_addr_list(&hw, mode.multicast);
+                self.mac.update_mc_addr_list(regs, mode.multicast);
             }
             if self.quirks.contains(Quirks::HAS_HW_VLAN_FILTER) && mode.vlan_filter {
                 rctl = rctl.with(Rctl::VFE, 1).with(Rctl::CFIEN, 1);
@@ -1436,29 +1461,29 @@ impl<M: Mmio> Controller<M> {
             } else {
                 let mut idx = spare;
                 for a in mode.unicast {
-                    Mac::rar_set(&hw, a, idx);
+                    Mac::rar_set(regs, a, idx);
                     idx -= 1;
                 }
                 while idx > 0 {
-                    hw.write(rah(idx), regs::Rah(0));
-                    hw.write(ral(idx), 0);
+                    regs.write(rah(idx), regs::Rah(0));
+                    regs.write(ral(idx), 0);
                     idx -= 1;
                 }
-                hw.flush();
+                flush(regs);
             }
         }
-        hw.write(RCTL, rctl);
-        hw.modify(CTRL, |c| c.with(Ctrl::VME, u32::from(mode.vlan_strip)));
+        regs.write(RCTL, rctl);
+        regs.modify(CTRL, |c| c.with(Ctrl::VME, u32::from(mode.vlan_strip)));
     }
 
     /// `e1000_vlan_rx_add_vid()` / `e1000_vlan_rx_kill_vid()`: set or clear
     /// a VLAN id in the filter table.
     pub fn set_vlan_filter(&self, vid: u16, on: bool) {
-        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, &NO_HAL);
+        let regs = &self.regs;
         let index = usize::from((vid >> 5) & 0x7F);
         let bit = 1u32 << (vid & 0x1F);
-        let v = hw.read(vfta(index));
-        Mac::write_vfta(&hw, index, if on { v | bit } else { v & !bit });
+        let v = regs.read(vfta(index));
+        Mac::write_vfta(regs, index, if on { v | bit } else { v & !bit });
     }
 
     // ------------------------------------------------------------------
@@ -1510,11 +1535,11 @@ impl<M: Mmio> Controller<M> {
         if !self.quirks.contains(Quirks::DMA_BURST) {
             return;
         }
-        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, &NO_HAL);
+        let regs = &self.regs;
         for _ in 0..2 {
-            hw.write(TIDV, self.cfg.tx_int_delay | regs::FPD);
-            hw.write(RDTR, self.cfg.rx_int_delay | regs::FPD);
-            hw.flush();
+            regs.write(TIDV, self.cfg.tx_int_delay | regs::FPD);
+            regs.write(RDTR, self.cfg.rx_int_delay | regs::FPD);
+            flush(regs);
         }
     }
 
@@ -1701,7 +1726,13 @@ impl<M: Mmio> Controller<M> {
         hal: &H,
         now: Instant,
     ) -> Result<(LinkEvent, Instant), Error> {
-        let ev = self.watchdog_tick(hal).await?;
+        let ev = match self.watchdog_tick(hal).await {
+            Err(Error::Gone) => {
+                self.mark_failed(hal);
+                return Err(Error::Gone);
+            }
+            r => r?,
+        };
         Ok((ev, now.saturating_add(self.cfg.timeouts.watchdog_interval)))
     }
 
@@ -1811,7 +1842,7 @@ impl<M: Mmio> Controller<M> {
         // With 82571 controllers, LAA may be overwritten due to controller
         // reset from the other port. Set the appropriate LAA in RAR[0]
         if self.detected.laa_present && self.chip.laa_copy {
-            Mac::rar_set(&hw, &self.mac.addr, 0);
+            Mac::rar_set(hw.regs, &self.mac.addr, 0);
         }
         if self.quirks.contains(Quirks::CHECK_PHY_HANG) {
             let Self { phy, sem, .. } = self;
@@ -1826,14 +1857,21 @@ impl<M: Mmio> Controller<M> {
                 return Err(Error::Device(Fault::PhyHung));
             }
         }
+        // Everything above may have read all ones from a device that left
+        // the bus mid-run (speed and duplex from STATUS, discarded PHY
+        // errors): one last look before reporting what it saw.
+        // linux: igb_rd32()/igc_rd32() "PCIe link lost" (e1000e has no check)
+        if hw.is_gone() {
+            return Err(Error::Gone);
+        }
         Ok(event)
     }
 
     /// `e1000e_update_adaptive()` from the watchdog's statistics deltas.
     pub fn update_adaptive(&mut self, collision_delta: u32, tx_packet_delta: u32) {
-        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, &NO_HAL);
+        let regs = &self.regs;
         self.mac
-            .update_adaptive(&hw, collision_delta, tx_packet_delta);
+            .update_adaptive(regs, collision_delta, tx_packet_delta);
     }
 
     /// `e1000_watchdog_task()`'s "cause software interrupt to ensure Rx
@@ -2006,27 +2044,12 @@ mod tests {
     /// an embedder that pins them in statics needs (recorded in the README).
     #[test]
     fn control_futures_are_send() {
+        use hw::NopHal;
         use hw::dma::HostDma;
         use hw::testing::assert_send;
-        use hw::{Mmio, NopHal};
-        /// A register block that is `Sync` (`ArrayMmio` is a `Cell` array):
-        /// reads zero, drops writes. Only the types matter here.
-        #[derive(Clone)]
-        struct Bar0;
-        impl Mmio for Bar0 {
-            fn read32(&self, _: usize) -> u32 {
-                0
-            }
-            fn write32(&self, _: usize, _: u32) {}
-            fn read16(&self, _: usize) -> u16 {
-                0
-            }
-            fn write16(&self, _: usize, _: u16) {}
-            fn read8(&self, _: usize) -> u8 {
-                0
-            }
-            fn write8(&self, _: usize, _: u8) {}
-        }
+        // A `Sync` register block (`ArrayMmio` is a `Cell` array): reads
+        // zero, drops writes. Only the types matter here.
+        use hw::testing::ZeroMmio as Bar0;
         type Mm = Bar0;
         type D = HostDma<std::vec::Vec<u8>>;
         let hal = NopHal::<Mm, D>::new();

@@ -89,8 +89,23 @@ bounds (`HCI_CMD_TIMEOUT` for a command's control transfer,
 | `setup` | T0 T1 T2 T3 | Linux's legit CSR builds and known clones; proptest of the rules; Kani: `csr_rule`, `csr_detected_applies`; scenario: clone detected over USB (quirks changed, Reset at init) and a real CSR keeps `RESET_ON_CLOSE` |
 | `transport` | T0 T2 | 15 scenarios with `pure-btusb-model` on `pure-usb-model`'s bus, enumerated and configured by `pure-usb`: generic dongle bring-up (40 commands as class requests, the same sequence as the direct transport), events split into 1/2/5/16-byte interrupt transfers, ACL echo with whole, coalesced and 3/7-byte bulk transfers and credits back, LE scan with coalesced events, Digianswer vendor requests, CSR clone, Silicon Wave quirks, declined device, Bulk Serialization altsetting detected, SCO altsetting selection and SCO send refused, unplug → `Gone`, hardware error through the interrupt endpoint then recover (transfers cancelled and resubmitted); faults injected through `pure-btusb-model` (`inject`): a stalled command (transport fault, credit restored, next command works), a babbling interrupt endpoint (host halt, reception stops, `recover` clears the halt), a vanished function; `send.rs`: identify/open/send_command and the HCI bring-up over `BtUsb` are `Send` |
 
-Counts: 16 unit tests, 16 integration tests (15 in usb.rs, 1 in send.rs); all pass under `cargo
-nextest run -p pure-btusb -p pure-btusb-model`.
+Fences, syncs, surprise removal (cohesion pass 4, P4-e): `tests/audit.rs`
+runs `probe::audit::sync` (and `fences`) over enumeration, `identify`,
+open, setup, the HCI init, an ACL connection with data echoed back over
+coalesced 7-byte transfers and an LE scan, on the model host (which
+fences and rings a doorbell per transfer handed over, its value the
+transfer's bus address): every command written to the command buffer is
+synced for the device and every received byte synced for the CPU before
+it is read. The auditor's read rule restarts at every doorbell; the test
+keeps a read finding only if a doorbell republished that receive slot
+since its `sync_for_cpu` (the DMA API's rule per buffer, which `probe`
+cannot see: reading slot B after resubmitting slot A is fine). No
+finding. `tests/gone.rs`: `ModelHost::vanish_after(k)` for every host
+operation of that path: every run ends `Gone`, none panics or hangs.
+
+Counts: 16 unit tests, 18 integration tests (15 in usb.rs, 1 in send.rs,
+1 audit, 1 removal sweep; 16 before Phase 4 of cohesion pass 4); all pass
+under `cargo nextest run -p pure-btusb -p pure-btusb-model`.
 
 T0: `#![forbid(unsafe_code)]`, clippy pedantic clean, builds for
 `wasm32-unknown-unknown` and `x86_64-unknown-none`. The USB core, this

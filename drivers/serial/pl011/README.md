@@ -70,10 +70,12 @@ faults (a stuck transmitter, a vanished cell).
 | `wire::baud` | T3 / T1 | Kani `divisor_split_roundtrip` (every quotient: the `IBRD`/`FBRD` split and its overflow exactly); proptest `divisor_roundtrip_and_accuracy` over arbitrary clocks and rates (accepted exactly when Linux's checks pass; error ≤ half a quotient step plus the rounding of the reported rate). The rounding bound is not a Kani harness: with a symbolic clock or rate it is a 64-bit division equivalence CBMC did not finish in 40 minutes |
 | `wire::line`, receive word, IFLS/IRQ sets | T3 | Kani `line_control_roundtrip` (every setting; any word decodes and re-encodes with `BRK` cleared, and `EPS`/`SPS` don't-care when parity is off), `rx_byte_decode`, `irq_sets_and_ifls` |
 | `Port` | T2 | scenario tests against the model: attach reads only and identifies; `pl011_startup` and `pl011_shutdown` register sequences; `set_termios` writes divisors, then `LCRH`, then `CR`; transmit in order at the programmed rate and drain; receive with trigger level, timeout and error flags; the ST split `LCRH` and CTS workaround; SBSA fixed options; faults (stuck transmitter times out the flush, not a PL011 / ZTE, vanished cell); proptests `baud_is_reproduced_by_the_divisors` (the model's bit time from the registers) and `bytes_roundtrip` |
+| Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean over bring-up, loopback I/O, an interrupt, the drain and shutdown for the ARM r1, ARM r3 and ST cells; surprise removal (`probe::fault::GoneAfter`) after every access of attach + `pl011_startup` + 115200 8N1 + two bytes + drain: `Gone` or the intact result; a cell gone during the PeriphID read never yields an id. Finding fixed (regression test in `tests/faults.rs`): `take_irq` on a departed cell read `MIS` as every interrupt pending and claimed it on each pass; all ones (reserved bits 31:11 set) is now no interrupt (`IRQ_NONE`) |
 | Whole stack | T2+ | `pl011_wasm_demo` under `wasmtime`; `boot-qemu` `pl011_loopback` on QEMU 11.1.2's second virt UART: PrimeCell id `0x00141011`, startup, 115200 8N1 from the 24 MHz clock (115246 actual), internal loopback, 64 bytes out and back error-free, drain, shutdown |
 
-`scripts/kani.sh -p pure-pl011`: 4 harnesses. 22 driver tests (8 unit, 11
-scenario/fault, 2 property, 1 `Send`) and 3 in the model.
+`scripts/kani.sh -p pure-pl011`: 4 harnesses. 26 driver tests (8 unit, 12
+scenario/fault, 3 audit, 2 property, 1 `Send`) and 3 in the model (22 → 26
+in cohesion pass 4).
 
 ## Performance
 
@@ -94,5 +96,8 @@ release; host busy with other builds):
 * No DMA (`pl011_dma_*`), no RS-485 (`pl011_rs485_config` and its
   timers), no `sysrq`/console registration, no earlycon.
 * The ZTE register layout (`pl011_zte_offsets`) is recognised and refused.
+* The synchronous control steps (`startup`, `set_line`, `shutdown`) cannot
+  fail: on a departed cell they write into nothing, and the next `flush`
+  (or `Port::new`) reports `Gone`, as Linux's do not check either.
 * The divisor's rounding bound is property-tested, not Kani-proven (see
   Verification).

@@ -311,15 +311,43 @@ fn chip_rows_are_consistent() {
     if c.family == Family::Ich8lan {
         assert_eq!(c.nvm_path, NvmPath::IchFlash);
         assert_eq!(c.smbi_init, SmbiInit::None);
-        assert!(!c.nvm_grant && !c.laa_copy && c.tarc0_init == 0);
+        assert!(!c.nvm_grant && !c.laa_copy);
+        // e1000_initialize_hw_bits_ich8lan(): bits 23, 24, 26, 27 always,
+        // 28 and 29 exactly on the parts with the ICH8 errata.
+        let base = (1 << 23) | (1 << 24) | (1 << 26) | (1 << 27);
+        let ich8 = (1 << 28) | (1 << 29);
+        assert_eq!(c.tarc0_init & !ich8, base);
+        assert_eq!(c.tarc0_init & ich8 != 0, c.fifo_corruption);
         assert_eq!(c.mta_regs, 32);
     } else {
         assert_eq!(c.nvm_path, NvmPath::Eerd);
         assert!(!c.icr_ecc);
+        // The ICH/PCH-only columns are off on the 82571 family.
+        assert!(
+            !c.pch_phy.any()
+                && !c.gates_phy_config
+                && !c.kmrn_lock_loss
+                && !c.gig_downshift
+                && !c.fifo_corruption
+                && !c.no_snoop_inverted
+                && !c.bank_in_eecd
+                && !c.crc_offset_noise
+                && !c.tx_pause_hang
+                && !c.k1_off_workaround
+                && !c.tx_corruption_errata
+                && !c.accept_uninit_checksum
+        );
     }
     assert_eq!(c.icr_ecc, c.mac >= MacType::PchLpt);
     assert!(
         c.rar_entries as usize <= crate::regs::PCH_LPT_RAR_ENTRIES.max(crate::regs::RAR_ENTRIES)
     );
     assert!(c.mdic_retries <= 2);
+    // The 82579 facts go together; the ICH8 errata go together.
+    assert_eq!(c.gates_phy_config, c.pch_phy == crate::chip::PchPhy::Lv);
+    assert_eq!(c.mdic_gap, c.gates_phy_config);
+    assert_eq!(c.kmrn_lock_loss, c.gig_downshift);
+    assert_eq!(c.fifo_corruption, c.no_snoop_inverted);
+    assert!(!c.fifo_corruption || c.bank_in_eecd);
+    assert_eq!(c.msix_ack_dis, c.mac == MacType::I82574);
 }

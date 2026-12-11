@@ -346,4 +346,23 @@ mod tests {
         let p: Error = Protocol::NoConfigurations.into();
         assert_eq!(p.to_string(), "no configurations");
     }
+
+    #[test]
+    fn transfer_kind_agrees_with_during() {
+        let t = Timeout::new(core::time::Duration::from_millis(5));
+        for e in [
+            TransferError::Stall,
+            TransferError::TransactionError,
+            TransferError::Babble,
+            TransferError::Timeout(t),
+            TransferError::Cancelled,
+            TransferError::Disconnected,
+            TransferError::ControllerGone,
+            TransferError::Busy,
+            TransferError::Host(4),
+            TransferError::Unsupported,
+        ] {
+            assert_eq!(e.kind(), e.during(Wait::Transfer).kind(), "{e:?}");
+        }
+    }
 }

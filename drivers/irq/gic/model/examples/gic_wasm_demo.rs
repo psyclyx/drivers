@@ -92,9 +92,9 @@ fn main() {
     let sim = Sim::new(GicModel::new(ModelConfig::gicv2()), sim::DMA_BASE);
     let cfg = Config::for_gicv2(&Firmware::default(), false, CPU_IF_LEN);
     let dist = v2::Distributor::new(sim.mmio(), cfg).expect("GICv2");
-    dist.init();
+    dist.init().unwrap();
     let cpu = v2::CpuInterface::new(Window::new(sim.mmio(), CPU_IF_BASE), &cfg);
-    let mask = cpu.init(&dist);
+    let mask = cpu.init(&dist).unwrap();
     dist.enable(27).expect("enable");
     sim.with_device(|m, _| m.set_line(0, 27, true));
     let a = cpu.ack().expect("timer");

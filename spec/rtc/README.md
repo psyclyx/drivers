@@ -5,7 +5,8 @@ proleptic Gregorian calendar of Linux `drivers/rtc/lib.c` and the
 binary-coded decimal of `include/linux/bcd.h`. `no_std`, no dependencies,
 `#![forbid(unsafe_code)]`, no allocation. A `spec` crate (cohesion pass 4
 D1): one external specification, shared by `pure-rtc-cmos` and
-`pure-pl031`, and the BCD that `pure-ipmi`'s SEL timestamps need (Phase 4).
+`pure-pl031`, and the BCD of `pure-ipmi`'s Get Device ID firmware
+revision (`DeviceId::firmware_minor`).
 
 ## Scope
 
@@ -53,5 +54,3 @@ before the move (as `pure-pl031`'s `DateTime`, criterion, x86_64):
 ## Known gaps
 
 * No time zones, leap seconds or sub-second fields: an RTC has none.
-* `ipmi`'s SEL timestamp BCD variant adopts this crate in cohesion pass 4
-  Phase 4.

@@ -98,7 +98,7 @@
 //!   ctrl.bios_handoff(hal, force).await?            // once, before anything else
 //!   ctrl.halt(hal).await?; ctrl.reset(hal).await?    // xhci_gen_setup
 //!   allocate: Dcbaa, Scratchpad (+ page buffers), CommandRing, EventRing + ERST
-//!   ctrl.program(&dcbaa, &cmd_ring); intr0.program(write_hi_lo)  // xhci_init
+//!   ctrl.program(hal, &dcbaa, &cmd_ring); intr0.program(hal, write_hi_lo)  // xhci_init
 //!   ctrl.run(hal, &intr0, 40_000).await?            // xhci_run
 //!
 //! interrupt handler (owns intr0 and irq = ctrl.irq_handle(bar, msi), made once):

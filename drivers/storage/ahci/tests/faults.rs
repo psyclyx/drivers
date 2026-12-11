@@ -453,3 +453,30 @@ impl MmioRead for S {
         self.mmio().read32(off)
     }
 }
+
+/// Surprise removal of the whole HBA with a command in flight (the
+/// fault sweep in `tests/audit.rs` covers bring-up): no completion is
+/// invented from all-ones `PxCI`, the interrupt status classifies as
+/// `Recovery::Gone` rather than a port error, and recovery reports `Gone`.
+#[test]
+fn hba_vanishes_with_command_in_flight() {
+    let (sim, _ctrl, mut port, _id, _dev) = ready(ModelConfig::default());
+    let buf = alloc(&sim, 512);
+    let seg = [Segment::new(buf.bus_addr(), 512)];
+    sim.with_device(|m, _| m.inject(rule(None, None, Fault::Delay(ms(10)))));
+    let _ = issue(&sim, &mut port, &ata::read_dma(0, 1, true).unwrap(), &seg);
+    sim.with_device(|m, _| m.vanish());
+    assert!(port.completions(&sim).next().is_none());
+    let irq = port.irq_status();
+    let snap = port.on_irq(irq).expect("all ones has error bits");
+    assert_eq!(
+        Recovery::analyze(&snap, port.config().quirks),
+        Recovery::Gone
+    );
+    assert_eq!(
+        sim.run(port.recover_reset(&sim, Debounce::Normal))
+            .unwrap_err()
+            .kind(),
+        hw::Kind::Gone
+    );
+}

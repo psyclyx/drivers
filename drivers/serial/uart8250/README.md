@@ -75,12 +75,13 @@ share it under the caller's lock. No DMA, so no fences.
 | `quirks` | T3 | Kani: `port_table_consistent` (every `uart_config[]` row: FIFO implies `UART_CAP_FIFO` and `tx_loadsz <= fifo_size`, `PORT_*` round trip, the TXEN decision); unit tests: `UPF_*` bit numbers, `PORT_*` numbers round-trip, `uart_config[]` spot checks |
 | Detection, startup, termios, shutdown | T2 | 13 bring-up scenarios: attach touches nothing, `Detected` returned and the configuration untouched (with the lifecycle events), control futures `Send`, bad configs, 8250/16450/16550/16550A told apart (a 16750 reads as a 16550A without the full probe), the 16750 on the full probe, the probe sequence in Linux's order, the loopback test, `do_startup` and `do_set_termios` write order and widths, shutdown, unknown FIFO code, PCI class binding |
 | Data path | T2 | 9 I/O scenarios: loopback through the FIFO, FIFO-less port, `IIR` priorities through `take_irq`/`on_irq`, an `IrqHandle` keeping a break's error bits for the next read, modem lines under loopback, overrun reported once, per-byte line status, `regshift 2` dword port, blocking helpers on the clock |
-| Fault handling | T2 | 7 fault scenarios: dead port, vanished port (`Gone`), loopback failure, stuck transmitter times out in two frame times, THRE bug, TXEN bug (and `UPQ_NO_TXEN_TEST`), `clear_and_reinit_fifos` |
+| Fault handling | T2 | 12 fault scenarios: dead port, vanished port (`Gone`), the chip leaving during each `autoconfig` test (`Gone`), a departed port receiving nothing, loopback failure, stuck transmitter times out in two frame times, THRE bug, TXEN bug (and `UPQ_NO_TXEN_TEST`), `clear_and_reinit_fifos` |
+| Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean over bring-up, loopback I/O, an interrupt and shutdown, and over a `regshift 2` dword port against `map::UART8250_MEM32` (every access lands on a named row); surprise removal (`probe::fault::GoneAfter`) after every access of `autoconfig` + `startup` + termios + two bytes + drain, for seven chip/probe combinations (8250, 16450, 16550, 16550A on the PC flags; 16550A, 16750, 16450 on the full probe with the THRE test): bring-up is `Gone` or the intact result, and `autoconfig` alone never reports a port type decoded from all ones. Findings fixed, each with a regression test in `tests/faults.rs`: the `IER` test, the loopback `MSR` read, an `IIR` of all ones and the scratch test decided "no port" / "8250" / "16550A" on a departed chip (now `Gone`, with `serial8250_do_startup()`'s LSR safety check made at the end of `autoconfig` too), and `read_byte` returned `0xff` with every error flag forever on an all-ones `LSR` (now `None`) |
 | Driver vs model | T1 | 2 proptests: `configure` for any line/baud matches the model's decoded state; loopback preserves byte order |
 | Whole stack | T2+ | `uart8250_wasm_demo` under `wasmtime` |
 
-Counts: 18 unit/proptest tests in `src/`, 31 scenario/property tests in
-`tests/`; `scripts/kani.sh -p pure-uart8250` runs 7 harnesses (about 1 min, `divisor_for_bounds` the longest).
+Counts: 19 unit/proptest tests in `src/`, 41 scenario/property/audit tests in
+`tests/` (49 → 60 in cohesion pass 4); `scripts/kani.sh -p pure-uart8250` runs 7 harnesses (about 1 min, `divisor_for_bounds` the longest).
 
 ## Performance
 
@@ -155,6 +156,9 @@ bytes apart, `len / 8` of them (`serial_pci_guess_board()`).
 * The model emulates 8250, 16450, 16550, 16550A and 16750 only, so the
   `autoconfig_has_efr()` branch (ST16650/V2, 16850, 16C950 through `ICR`) and
   `broken_efr()` are implemented from Linux but not exercised by a scenario.
-* `regs::map::UART8250` describes the `regshift 0` byte layout only; a
-  tracer over a `regshift 2` (`UPIO_MEM32`) port decodes offsets `n << 2`
-  without names.
+* `regs::map::for_port` has maps for `regshift 0` bytes, `regshift 2` bytes
+  and `regshift 2` dwords (`UART8250`, `UART8250_SHIFT2`, `UART8250_MEM32`);
+  `UPIO_MEM16` and other shifts have none.
+* A transmit on a departed port is not an error on the data path:
+  `tx_ready` sees `THRE` in an all-ones `LSR` and `write_fifo` writes into
+  nothing; the next `wait_for_xmitr` reports `Gone`.

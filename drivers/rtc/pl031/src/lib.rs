@@ -51,8 +51,8 @@
 //!
 //! ```text
 //! cfg = AmbaId::read_from(&regs).and_then(Config::for_amba)?   // PeriphID -> pl031_ids row (None: not a PL031)
-//! rtc = Controller::new(regs, cfg)?; rtc.enable()              // CR.EN
-//! now = rtc.read_time()                     // RtcTime, or read_counter() for the raw seconds
+//! rtc = Controller::new(regs, cfg)?; rtc.enable()?             // CR.EN (Gone: CR all ones)
+//! now = rtc.read_time()?                    // RtcTime (Gone: DR and CR all ones), or read_counter()
 //! rtc.set_alarm(&at, true)?                 // MR (+ YMR on ST v2), ICR, IMSC
 //! irq: if irq.take_irq().alarm() { alarm fired }   // MIS.AI -> ICR.AI
 //! ```
