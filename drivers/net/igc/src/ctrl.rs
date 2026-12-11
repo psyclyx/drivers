@@ -32,6 +32,7 @@
 //! | [`IrqHandle::take_irq`] + [`Controller::on_irq`] | the top of `igc_intr()` / `igc_intr_msi()` / `igc_msix_other()` |
 
 use core::time::Duration;
+use hw::Hal;
 
 use eth::MacAddr;
 use hw::pci::{PciKey, find_ext_capability};
@@ -1238,11 +1239,7 @@ impl<M: Mmio> Controller<M> {
     /// (`refill` + `ring_doorbell`, which is `igc_configure()`'s
     /// `igc_alloc_rx_buffers()`) and calls [`up`](Self::up). More queues:
     /// the same building blocks per ring.
-    pub async fn configure<
-        H: Sleep + Barrier + Diag + ?Sized,
-        D: hw::DmaBuffer,
-        D2: hw::DmaBuffer,
-    >(
+    pub async fn configure<H: Hal + ?Sized, D: hw::DmaBuffer, D2: hw::DmaBuffer>(
         &mut self,
         hal: &H,
         tx: &mut TxQueue<M, D>,
@@ -1952,30 +1949,15 @@ mod tests {
 
     #[test]
     fn control_futures_are_send() {
-        use hw::dma::HostDma;
-        use hw::{ArrayMmio, NopHal};
-        // `ArrayMmio` is `Cell`-backed and so `!Sync`; a futures-holding
+        use hw::NopHal;
+        use hw::testing::ZeroMmio;
+        // `ArrayMmio` is `Cell`-backed and so `!Sync`; a future holding
         // `&M` is `Send` only for a `Sync` register block, which every
         // real one (volatile pointers) is. The futures are checked over
-        // this inert one.
-        struct Inert;
-        impl Mmio for Inert {
-            fn read32(&self, _: usize) -> u32 {
-                0
-            }
-            fn write32(&self, _: usize, _: u32) {}
-            fn read16(&self, _: usize) -> u16 {
-                0
-            }
-            fn write16(&self, _: usize, _: u16) {}
-            fn read8(&self, _: usize) -> u8 {
-                0
-            }
-            fn write8(&self, _: usize, _: u8) {}
-        }
-        let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+        // `ZeroMmio`.
+        let hal = NopHal::new();
         let cfg = Config::for_pci(PciKey::new(PciId::new(INTEL, dev_id::I225_LM))).unwrap();
-        let mut c = Controller::new(Inert, cfg).unwrap();
+        let mut c = Controller::new(ZeroMmio, cfg).unwrap();
         let f = c.identify(&hal, None);
         hw::testing::assert_send(&f);
         std::println!("identify future: {} bytes", core::mem::size_of_val(&f));

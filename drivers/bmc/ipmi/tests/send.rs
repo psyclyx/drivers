@@ -1,13 +1,12 @@
 //! D5.4: the control futures are `Send` when the caller's register type is
 //! `Send + Sync`, and their sizes (recorded in the README).
 
-use hw::dma::HostDma;
 use hw::testing::assert_send;
 use ipmi::{Config, Interface, Request};
 
 #[test]
 fn control_futures_are_send() {
-    let hal = hw::testing::SendHal::<HostDma<[u8; 0]>>::new();
+    let hal = hw::NopHal::new();
     let mut kcs = Interface::kcs(hw::testing::ZeroMmio, Config::isa_kcs()).unwrap();
     let mut bt = Interface::bt(hw::testing::ZeroMmio, Config::isa_bt()).unwrap();
     let mut buf = [0u8; 64];

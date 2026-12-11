@@ -5,10 +5,10 @@
 //! ECAM window, or an MSI-X table store); the bring-up test below asserts
 //! that, so a DMA path added later is audited from day one.
 //!
-//! The removal sweep wraps the ECAM window (and the MSI-X table, on one
-//! shared access counter: one device leaving the bus) in `probe::Faulty`
-//! with a plan that goes all ones after `k` accesses, for every `k` up to
-//! the count of a clean run of
+//! The removal sweep wraps the ECAM window and the MSI-X table in
+//! `probe::Faulty` over one `probe::fault::Removal` (a shared access
+//! counter: one device leaving the bus) that goes all ones after `k`
+//! accesses, for every `k` up to the count of a clean run of
 //!
 //! * `Controller::bring_up` (enumerate, assign, program, enable bridges),
 //!   then
@@ -24,18 +24,17 @@
 
 mod common;
 
-use core::cell::Cell;
 use core::time::Duration;
 
 use common::*;
-use hw::regmap::Width;
 use hw::{ArrayMmio, Kind, MsiMsg, MsixTable};
 use pci::bus::{Bdf, ConfigSpace, Ecam};
 use pci::ctrl::Controller;
+use pci::regs::PCI_EXP_DEVCTL;
 use pci::topology::{Bar, Function};
 use pci::wire::pm::PowerState;
 use pci_model::ModelConfig;
-use probe::fault::{Faulty, Plan};
+use probe::fault::{Faulty, Removal, Stuck};
 use probe::{Record, audit};
 use sim::{DMA_BASE, Sim};
 
@@ -46,48 +45,6 @@ fn bring_up_does_no_dma_and_is_trivially_fenced() {
     assert!(t.iter().all(|s| !matches!(s.record, Record::Dma(_))));
     assert_eq!(audit::fences(&t, &[]).count(), 0);
     assert_eq!(audit::sync(&t, &[]).count(), 0);
-}
-
-/// All ones after `at` accesses, counted across every wrapper sharing
-/// this plan; counts the reads the vanished device answered.
-struct Removal {
-    at: u64,
-    n: Cell<u64>,
-    lost_reads: Cell<u64>,
-}
-
-impl Removal {
-    fn new(at: u64) -> Self {
-        Self {
-            at,
-            n: Cell::new(0),
-            lost_reads: Cell::new(0),
-        }
-    }
-    fn tick(&self) -> bool {
-        let n = self.n.get();
-        self.n.set(n + 1);
-        n >= self.at
-    }
-}
-
-impl Plan for Removal {
-    fn read(&self, _: u64, _: usize, width: Width, device: impl FnOnce() -> u64) -> u64 {
-        if self.tick() {
-            self.lost_reads.set(self.lost_reads.get() + 1);
-            match width {
-                Width::W8 => 0xff,
-                Width::W16 => 0xffff,
-                Width::W32 => 0xffff_ffff,
-                Width::W64 => u64::MAX,
-            }
-        } else {
-            device()
-        }
-    }
-    fn write(&self, _: u64, _: usize, _: Width, value: u64) -> Option<u64> {
-        (!self.tick()).then_some(value)
-    }
 }
 
 /// What enumeration learns about a function, without the addresses and
@@ -129,44 +86,46 @@ fn run(k: u64) -> Run {
     let (m, _) = std_model(ModelConfig::default());
     let len = m.ecam_len();
     let sim = Sim::new(m, DMA_BASE);
-    let plan = Removal::new(k);
+    let plan = Removal::after(k);
     let ecam = Ecam::with_len(Faulty::new(sim.mmio(), &plan), len);
     let ctrl = Controller::new(&ecam, config()).expect("attach touches nothing");
     let table_regs = ArrayMmio::<32>::new();
     let table_regs = Faulty::new(&table_regs, &plan);
     let mut topo = Topo::new();
-    let bring_up = within(&sim, HANG, ctrl.bring_up(&sim, &mut topo))
+    let bring_up = sim
+        .run_within(HANG, ctrl.bring_up(&sim, &mut topo))
         .unwrap_or_else(|| panic!("pci: bring-up with the device gone after {k} accesses hung"));
     let bring_up = bring_up.map(|_| topo.iter().map(|f| format!("{:?}", shape(f))).collect());
     let mut attach = None;
-    let before = plan.lost_reads.get();
+    let before = plan.lost_reads();
     if bring_up.is_ok()
         && let Some(f) = topo.find_bdf(Bdf::new(4, 0, 0))
     {
         let d = ctrl.device(f);
-        let r = within(&sim, HANG, async {
-            d.set_power_state(&sim, PowerState::D0).await?;
-            d.enable(true, false);
-            d.set_master(true);
-            let cap = d.msix_cap()?;
-            let table = MsixTable::new(&table_regs, cap.table_size.min(8));
-            d.msix_enable(
-                &table,
-                &[MsiMsg {
-                    address: 0xfee0_0000,
-                    data: 0x40,
-                }],
-            )?;
-            d.aer_enable_reporting()
-        })
-        .unwrap_or_else(|| panic!("pci: attach with the device gone after {k} accesses hung"));
+        let r = sim
+            .run_within(HANG, async {
+                d.set_power_state(&sim, PowerState::D0).await?;
+                d.enable(true, false)?;
+                d.set_master(true)?;
+                let cap = d.msix_cap()?;
+                let table = MsixTable::new(&table_regs, cap.table_size.min(8));
+                d.msix_enable(
+                    &table,
+                    &[MsiMsg {
+                        address: 0xfee0_0000,
+                        data: 0x40,
+                    }],
+                )?;
+                d.aer_enable_reporting()
+            })
+            .unwrap_or_else(|| panic!("pci: attach with the device gone after {k} accesses hung"));
         attach = Some(r);
     }
     Run {
         bring_up,
         attach,
-        attach_lost: plan.lost_reads.get() - before,
-        accesses: plan.n.get(),
+        attach_lost: plan.lost_reads() - before,
+        accesses: plan.accesses(),
     }
 }
 
@@ -206,26 +165,6 @@ fn surprise_removal_during_bring_up_and_attach() {
     }
 }
 
-/// [`Sim::run`] with a deadline: `None` if `fut` is still pending when
-/// virtual time passes `limit`.
-fn within<F: Future>(sim: &S, limit: Duration, fut: F) -> Option<F::Output> {
-    let deadline = sim.sleep(limit);
-    sim.run(async {
-        let mut fut = core::pin::pin!(fut);
-        let mut deadline = core::pin::pin!(deadline);
-        core::future::poll_fn(|cx| {
-            if let core::task::Poll::Ready(v) = fut.as_mut().poll(cx) {
-                return core::task::Poll::Ready(Some(v));
-            }
-            if deadline.as_mut().poll(cx).is_ready() {
-                return core::task::Poll::Ready(None);
-            }
-            core::task::Poll::Pending
-        })
-        .await
-    })
-}
-
 /// A hotplug port that itself leaves (a Thunderbolt switch's downstream
 /// port when the dock is unplugged) at access `k` of: attach the slot,
 /// clear latched events, enable notification, power the slot off and on
@@ -236,25 +175,26 @@ fn slot_run(k: u64) -> (Result<(), pci::Error>, u64, u64) {
     let topo = bring_up(&sim, &ctrl);
     let _ = ids;
     let port = *topo.find_bdf(Bdf::new(0, 2, 0)).expect("slot port");
-    let plan = Removal::new(k);
+    let plan = Removal::after(k);
     let ecam = Ecam::with_len(
         Faulty::new(sim.mmio(), &plan),
         (ctrl.space().buses() as usize) << 20,
     );
-    let r = within(&sim, HANG, async {
-        let mut sp = pci::hotplug::SlotPort::new(
-            ecam.function(port.bdf),
-            port.pcie.expect("pcie"),
-            *ctrl.timeouts(),
-        )?;
-        sp.init();
-        sp.enable_notification(&sim, true).await?;
-        sp.disable_slot(&sim).await?;
-        let mut pfd = false;
-        sp.enable_slot(&sim, &mut pfd).await
-    })
-    .unwrap_or_else(|| panic!("pci: slot with the port gone after {k} accesses hung"));
-    (r, plan.n.get(), plan.lost_reads.get())
+    let r = sim
+        .run_within(HANG, async {
+            let mut sp = pci::hotplug::SlotPort::new(
+                ecam.function(port.bdf),
+                port.pcie.expect("pcie"),
+                *ctrl.timeouts(),
+            )?;
+            sp.init();
+            sp.enable_notification(&sim, true).await?;
+            sp.disable_slot(&sim).await?;
+            let mut pfd = false;
+            sp.enable_slot(&sim, &mut pfd).await
+        })
+        .unwrap_or_else(|| panic!("pci: slot with the port gone after {k} accesses hung"));
+    (r, plan.accesses(), plan.lost_reads())
 }
 
 #[test]
@@ -303,4 +243,71 @@ fn msix_and_aer_on_a_departed_function_are_gone() {
         sim.run(d.set_power_state(&sim, PowerState::D0)),
         Err(pci::Error::Gone)
     );
+}
+
+/// Regression (Phase 5): `enable`, `set_master` and `intx` wrote an
+/// all-ones `PCI_COMMAND` back with their bit changed (every decode,
+/// SERR# and INTx-disable on, should the function answer again) and
+/// returned as if it had worked; MPS/MRRS did the same to `DEVCTL`
+/// (setting `BCR_FLR`). Each is now `Gone` with nothing written.
+#[test]
+fn command_register_rmw_on_an_all_ones_function_is_gone_and_writes_nothing() {
+    let (sim, ctrl, ids, topo) = std_world();
+    let f = topo.find_bdf(Bdf::new(4, 0, 0)).expect("nvme");
+    let len = (ctrl.space().buses() as usize) << 20;
+    let cmd = peek(&sim, ids.nvme, 4, 2);
+    // The command register (and DEVCTL) read all ones; writes still land.
+    let devctl = usize::from(f.pcie.expect("pcie").at(PCI_EXP_DEVCTL));
+    let at = |reg: usize| (4 << 20) | reg;
+    let stuck = (
+        Stuck {
+            offset: at(4),
+            mask: 0xffff,
+            value: 0xffff,
+        },
+        Stuck {
+            offset: at(devctl),
+            mask: 0xffff,
+            value: 0xffff,
+        },
+    );
+    let ecam = Ecam::with_len(Faulty::new(sim.mmio(), stuck), len);
+    let d = pci::Device::new(ecam.function(f.bdf), f, *ctrl.timeouts());
+    let devctl_before = peek(&sim, ids.nvme, devctl as u16, 2);
+    assert_eq!(d.enable(true, true), Err(pci::Error::Gone));
+    assert_eq!(d.set_master(false), Err(pci::Error::Gone));
+    assert_eq!(d.intx(false), Err(pci::Error::Gone));
+    assert_eq!(d.disable(), Err(pci::Error::Gone));
+    assert_eq!(d.set_mps(128), Err(pci::Error::Gone));
+    assert_eq!(d.set_readrq(128), Err(pci::Error::Gone));
+    assert_eq!(peek(&sim, ids.nvme, 4, 2), cmd);
+    assert_eq!(peek(&sim, ids.nvme, devctl as u16, 2), devctl_before);
+}
+
+/// A link wait on a port that left the bus is `Gone` at once, and (since
+/// it became `wait::bit` over `ConfigMmio`) reports the wait as finding
+/// the device gone, where it used to report the all-ones read as `Ready`.
+#[test]
+fn link_wait_on_a_departed_port_is_gone_at_once() {
+    let (sim, ctrl, _ids, topo) = std_world();
+    let f = topo.find_bdf(Bdf::new(3, 0, 0)).expect("downstream port");
+    let ecam = Ecam::with_len(
+        Faulty::new(sim.mmio(), probe::fault::GoneAfter { accesses: 0 }),
+        (ctrl.space().buses() as usize) << 20,
+    );
+    let port = pci::Device::new(ecam.function(f.bdf), f, *ctrl.timeouts());
+    let t0 = sim.now();
+    assert_eq!(
+        sim.run(port.wait_for_link(&sim, true)),
+        Err(pci::Error::Gone)
+    );
+    assert_eq!(sim.run(port.retrain_link(&sim)), Err(pci::Error::Gone));
+    assert_eq!(sim.now(), t0);
+    let ev = sim.events();
+    assert!(
+        ev.iter()
+            .any(|e| e.contains("LinkActive") && e.contains("found the device gone")),
+        "{ev:?}"
+    );
+    assert!(!ev.iter().any(|e| e.contains("ready after")), "{ev:?}");
 }

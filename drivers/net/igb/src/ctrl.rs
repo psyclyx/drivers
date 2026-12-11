@@ -30,10 +30,11 @@
 //! | [`Controller::irq_handle`] → [`IrqHandle::take_irq`], then [`Controller::on_irq`] | the top of `igb_intr()` / `igb_intr_msi()` / `igb_msix_other()` |
 
 use core::time::Duration;
+use hw::Hal;
 
 use eth::pause::FcMode;
 use hw::time::{ms, s, us};
-use hw::{Barrier, Bound, Diag, Fence, Instant, Mmio, PciConfig, PciKey, Sleep, lifecycle, log};
+use hw::{Bound, Diag, Fence, Instant, Mmio, PciConfig, PciKey, Sleep, lifecycle, log};
 
 use crate::ctx::Hw;
 use crate::error::{Error, Fault, Invalid, Result, Unsupported};
@@ -52,6 +53,7 @@ use crate::regs::{
 use crate::rss;
 use crate::rx::{self, RxOptions, RxQueue};
 use crate::sem::{self, Semaphore};
+use crate::stats::HwStats;
 use crate::tx::{MAX_DATA_PER_TXD, TxLimits, TxQueue};
 
 /// Every bounded wait and every fixed delay in the control path, with
@@ -384,6 +386,8 @@ pub struct Controller<M> {
     /// A gigabit link-up waiting for the partner.s receiver
     /// (`REMOTE_RX_STATUS`) since this instant.
     remote_rx_since: Option<Instant>,
+    /// Accumulated hardware counters (`adapter->stats`).
+    stats: HwStats,
 }
 
 impl<M: Mmio> Controller<M> {
@@ -448,6 +452,7 @@ impl<M: Mmio> Controller<M> {
             tx_timeout_factor: 1,
             pba_kb: 0,
             remote_rx_since: None,
+            stats: HwStats::default(),
         })
     }
 
@@ -499,6 +504,11 @@ impl<M: Mmio> Controller<M> {
     #[must_use]
     pub const fn link(&self) -> LinkState {
         self.link
+    }
+    /// Accumulated hardware counters ([`update_stats`](Self::update_stats)).
+    #[must_use]
+    pub const fn stats(&self) -> &HwStats {
+        &self.stats
     }
     /// The register region (BAR0).
     pub fn mmio(&self) -> &M {
@@ -1077,7 +1087,7 @@ impl<M: Mmio> Controller<M> {
     /// [`setup_rctl`](Self::setup_rctl), [`disable_tx_queues`](Self::disable_tx_queues),
     /// [`configure_tx_ring`](Self::configure_tx_ring) and
     /// [`configure_rx_ring`](Self::configure_rx_ring) per ring).
-    pub async fn configure<H: Sleep + Barrier + Diag + ?Sized, D: hw::DmaBuffer>(
+    pub async fn configure<H: Hal + ?Sized, D: hw::DmaBuffer>(
         &mut self,
         hal: &H,
         tx: &mut TxQueue<M, D>,
@@ -1190,7 +1200,7 @@ impl<M: Mmio> Controller<M> {
     /// `igb_configure_tx_ring()`: base, length, head and tail, the
     /// prefetch/host/write-back thresholds and `QUEUE_ENABLE`. Resets the
     /// queue's software state and sets its limits.
-    pub fn configure_tx_ring<H: Sleep + Barrier + Diag + ?Sized, D: hw::DmaBuffer>(
+    pub fn configure_tx_ring<H: Hal + ?Sized, D: hw::DmaBuffer>(
         &self,
         hal: &H,
         tx: &mut TxQueue<M, D>,
@@ -1225,7 +1235,7 @@ impl<M: Mmio> Controller<M> {
     /// enable with several queues and no Rx pause), the PF pool's `VMOLR`,
     /// thresholds and `QUEUE_ENABLE`. Resets the queue's software state
     /// and sets its options.
-    pub fn configure_rx_ring<H: Sleep + Barrier + Diag + ?Sized, D: hw::DmaBuffer>(
+    pub fn configure_rx_ring<H: Hal + ?Sized, D: hw::DmaBuffer>(
         &self,
         hal: &H,
         rx: &mut RxQueue<M, D>,
@@ -1765,6 +1775,59 @@ impl<M: Mmio> Controller<M> {
         // pass-through; firmware with ASF is too.
         let mode = hw.read(FWSM).get(regs::Fwsm::MODE);
         mode == 0x3 || (manc.is_set(regs::Manc::SMBUS_EN) && !manc.is_set(regs::Manc::ASF_EN))
+    }
+
+    /// The register half of `igb_update_stats()` (only with a link, as
+    /// Linux): per-queue `RQDPC` (cleared by writing 0 on I210/I211, where
+    /// it does not clear on read) and the clear-on-read counters,
+    /// accumulated into [`stats`](Self::stats). `RXERRC`/`TNCRS` are read
+    /// only when `CTRL_EXT.LINK_MODE` is the internal PHY (`TNCRS` not on
+    /// I210/I211), the OS2BMC counters only when `MANC.EN_BMC2OS` is set.
+    /// The derived interface counters are [`HwStats::net`].
+    ///
+    /// [`Error::Gone`] (and the counters untouched) if `STATUS` reads all
+    /// ones before or after the reads: a counter block read while the
+    /// device left is all ones, and adding it would corrupt every total
+    /// (Linux's `pci_channel_offline()` check).
+    // linux: igb_update_stats()
+    pub fn update_stats(&mut self) -> Result<()> {
+        use crate::stats::{BMC2OS, COPPER, TAIL, TNCRS, UPDATE};
+        let gone = || self.regs.read(STATUS).0 == u32::MAX;
+        if !self.link.up {
+            return Ok(());
+        }
+        if gone() {
+            return Err(Error::Gone);
+        }
+        let mac = self.board.mac;
+        let read = |o| self.regs.read32(o);
+        let mut s = self.stats;
+        for i in 0..usize::from(self.cfg.rss_queues.max(1)) {
+            let d = self.regs.read(regs::rqdpc(i));
+            if mac.at_least(MacType::I210) {
+                self.regs.write(regs::rqdpc(i), 0);
+            }
+            s.rqdpc += u64::from(d);
+        }
+        s.accumulate(UPDATE, read);
+        // "read internal phy specific stats"
+        let ctrl_ext = self.regs.read(CTRL_EXT);
+        if ctrl_ext.get(CtrlExt::LINK_MODE) == CtrlExt::LINK_MODE_GMII {
+            s.accumulate(COPPER, read);
+            // "this stat has invalid values on i210/i211"
+            if !matches!(mac, MacType::I210 | MacType::I211) {
+                s.accumulate(TNCRS, read);
+            }
+        }
+        s.accumulate(TAIL, read);
+        if self.regs.read(regs::MANC).is_set(regs::Manc::EN_BMC2OS) {
+            s.accumulate(BMC2OS, read);
+        }
+        if gone() {
+            return Err(Error::Gone);
+        }
+        self.stats = s;
+        Ok(())
     }
 
     /// `STATUS`, for callers that want a liveness check (`ICR` cannot be

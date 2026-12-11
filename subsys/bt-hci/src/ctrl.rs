@@ -25,10 +25,11 @@
 //! | [`Control::disconnect`] | `hci_disconnect_sync` |
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::lifecycle;
 use hw::time::{ms, s, us};
-use hw::{Barrier, Bound, Diag, Instant, Label, Sleep, log, wait};
+use hw::{Bound, Instant, Label, log, wait};
 
 use crate::data::Inbound;
 use crate::demux::{Demux, Link};
@@ -605,7 +606,7 @@ impl Control {
         mut seen: impl FnMut(&mut Self, &Inbound<'_>) -> Seen<T>,
     ) -> Result<T>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -653,7 +654,7 @@ impl Control {
         bound: Bound,
     ) -> Result<Reply<'_>>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -703,7 +704,7 @@ impl Control {
         params: &[u8],
     ) -> Result<Reply<'_>>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -720,7 +721,7 @@ impl Control {
         params: &[u8],
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -745,7 +746,7 @@ impl Control {
         pick: impl FnMut(&Event<'_>) -> Option<T>,
     ) -> Result<T>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -764,7 +765,7 @@ impl Control {
         mut pick: impl FnMut(&Event<'_>) -> Option<T>,
     ) -> Result<T>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -783,11 +784,7 @@ impl Control {
     /// `hci_dev_open_sync` up to `hdev->open`: open the transport, one
     /// command credit (`atomic_set(&hdev->cmd_cnt, 1)`). A vendor setup
     /// may now send commands; then call [`init`](Self::init).
-    pub async fn open<H: Sleep + Barrier + Diag, X: Transport>(
-        &mut self,
-        hal: &H,
-        xport: &mut X,
-    ) -> Result<()> {
+    pub async fn open<H: Hal, X: Transport>(&mut self, hal: &H, xport: &mut X) -> Result<()> {
         if self.state != State::Closed {
             return Err(Invalid::State.into());
         }
@@ -808,7 +805,7 @@ impl Control {
         link: &mut Link<'_, X, F, N>,
     ) -> Result<&ControllerInfo>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -870,7 +867,7 @@ impl Control {
         link: &mut Link<'_, X, F, N>,
     ) -> Result<&ControllerInfo>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -880,12 +877,7 @@ impl Control {
 
     /// `hci_init1_sync`: Reset (unless `RESET_ON_CLOSE`), Read Local
     /// Supported Features, Read Local Version Information, Read BD_ADDR.
-    async fn init1<
-        H: Sleep + Barrier + Diag,
-        X: Transport,
-        F: FnMut(Packet<'_>, Inbound<'_>),
-        const N: usize,
-    >(
+    async fn init1<H: Hal, X: Transport, F: FnMut(Packet<'_>, Inbound<'_>), const N: usize>(
         &mut self,
         hal: &H,
         link: &mut Link<'_, X, F, N>,
@@ -901,12 +893,7 @@ impl Control {
 
     /// `hci_init2_sync`: `hci_init2`, then `br_init2` or `le_init2` by
     /// what the controller supports.
-    async fn init2<
-        H: Sleep + Barrier + Diag,
-        X: Transport,
-        F: FnMut(Packet<'_>, Inbound<'_>),
-        const N: usize,
-    >(
+    async fn init2<H: Hal, X: Transport, F: FnMut(Packet<'_>, Inbound<'_>), const N: usize>(
         &mut self,
         hal: &H,
         link: &mut Link<'_, X, F, N>,
@@ -985,12 +972,7 @@ impl Control {
     }
 
     /// `hci_init3_sync`: `hci_init3`, then `le_init3`.
-    async fn init3<
-        H: Sleep + Barrier + Diag,
-        X: Transport,
-        F: FnMut(Packet<'_>, Inbound<'_>),
-        const N: usize,
-    >(
+    async fn init3<H: Hal, X: Transport, F: FnMut(Packet<'_>, Inbound<'_>), const N: usize>(
         &mut self,
         hal: &H,
         link: &mut Link<'_, X, F, N>,
@@ -1114,7 +1096,7 @@ impl Control {
     /// `hci_le_set_host_feature_sync` (v2 when the controller has the LL
     /// extended feature set and lists the command).
     async fn set_host_feature<
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
         const N: usize,
@@ -1146,12 +1128,7 @@ impl Control {
 
     /// `hci_init4_sync`: `hci_init4`, then `le_init4`.
     #[allow(clippy::many_single_char_names)]
-    async fn init4<
-        H: Sleep + Barrier + Diag,
-        X: Transport,
-        F: FnMut(Packet<'_>, Inbound<'_>),
-        const N: usize,
-    >(
+    async fn init4<H: Hal, X: Transport, F: FnMut(Packet<'_>, Inbound<'_>), const N: usize>(
         &mut self,
         hal: &H,
         link: &mut Link<'_, X, F, N>,
@@ -1226,7 +1203,7 @@ impl Control {
         link: &mut Link<'_, X, F, N>,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1264,7 +1241,7 @@ impl Control {
         link: &mut Link<'_, X, F, N>,
     ) -> Result<&ControllerInfo>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1299,7 +1276,7 @@ impl Control {
         num_rsp: u8,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1334,7 +1311,7 @@ impl Control {
         out: &mut [InquiryResponse],
     ) -> Result<usize>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1371,7 +1348,7 @@ impl Control {
         link: &mut Link<'_, X, F, N>,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1391,7 +1368,7 @@ impl Control {
         enable: bool,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1426,7 +1403,7 @@ impl Control {
         active: bool,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1461,7 +1438,7 @@ impl Control {
         link: &mut Link<'_, X, F, N>,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1489,7 +1466,7 @@ impl Control {
         out: &mut [AdvSummary],
     ) -> Result<usize>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1530,7 +1507,7 @@ impl Control {
         bdaddr: BdAddr,
     ) -> Result<Connecting>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1573,7 +1550,7 @@ impl Control {
         bdaddr: BdAddr,
     ) -> Result<ConnComplete>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1611,7 +1588,7 @@ impl Control {
         peer: BdAddr,
     ) -> Result<Connecting>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1662,7 +1639,7 @@ impl Control {
         peer: BdAddr,
     ) -> Result<LeConnComplete>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1699,7 +1676,7 @@ impl Control {
         reason: u8,
     ) -> Result<u8>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {
@@ -1741,7 +1718,7 @@ impl Control {
         handle: u16,
     ) -> Result<u8>
     where
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         X: Transport,
         F: FnMut(Packet<'_>, Inbound<'_>),
     {

@@ -65,8 +65,7 @@ resource tree or port-service framework. Zero dependencies beyond
 | `bar`, `bridge` | BAR sizing/programming and bridge window/bus/reset programming over one `PciConfig` |
 | `enumerate`, `topology` | the scan into a caller-sized `Topology<N>`; `rescan_bridge` |
 | `assign` | pure planning (`size_bridges`, `assign`, `assign_below`, `release`) and `program` |
-| `ctrl` | `Controller` (one host bridge), `Config`, `Timeouts::LINUX` (`hw::Bound`s and fixed delays) |
-| `backoff` (private) | the doubling poll Linux uses for RRS, reset readiness and pending transactions, on the same deadline rule as `hw::wait` and reporting the same `Event::Waited` |
+| `ctrl` | `Controller` (one host bridge), `Config`, `Timeouts::LINUX` (`hw::Bound`s, the three doubling `hw::wait::Backoff`s Linux uses for RRS, reset readiness and pending transactions, and fixed delays) |
 | `device`, `msi`, `dpc`, `sriov`, `aspm`, `hotplug` | per-function, per-link and per-slot services |
 | `quirks` | `Quirks` (`hw::flags!`), the id table `pci_quirks(PciId)`, the class table `CLASS_QUIRKS`, `quirks_for(PciKey)`, and `function_quirks(&impl PciConfig)` (adds the one register-keyed fixup); resolved once per function at enumeration, never changed after |
 | `error` | the `hw::errors!` vocabulary: `Wait` (what a timeout was for, including `Ready(Reset)` for `pci_dev_wait()`), `Invalid`, `Unsupported`, `Fault` (link down, power fault, latch open, refused power state, BAR mismatch, inconsistent SR-IOV capability); `Error = hw::Error<Vocab>` |
@@ -96,30 +95,33 @@ Three contexts: the control context owns the `Controller`, the
 so no logging); a PCI core has no data path. Control futures are `Send`
 when the caller's configuration space and `hal` are (unit test
 `control_futures_are_send_and_small`); sizes in a debug build:
-`Controller::bring_up` 1256 B, `Device::flr` 272 B.
+`Controller::bring_up` 1288 B, `Device::flr` 408 B (272 B before its waits moved from the
+private back-off loop to `hw::wait::backoff` in cohesion pass 4 Phase 5).
 
 ## Verification
 
 | Component | Tier | Evidence |
 |-----------|------|----------|
-| `backoff`, `regs::ECAM` | T3 | unit tests (the schedule is Linux's 0/100/300/700 ms and 16 RRS sleeps); Kani (above) |
+| `Timeouts::LINUX` back-offs, `regs::ECAM` | T3 | Kani: run through `hw::wait::Backoff` as `wait::Paced` runs it, RRS and reset readiness look at most 17 times and pending transactions at most 4 (Linux's 0/100/300/700 ms), exactly that many with the last on the bound when woken on time; the polling loop itself is `hw::wait`'s (proved there); the ECAM maps resolve every header offset within its own function |
 | `wire` codecs | T3 | 16 proptests against models; Kani: BAR and ROM sizing round trips over every kind/size/address, bridge mem/pref/IO windows, bus numbers, MSI multiple/mask, MPS, supported speeds, SR-IOV routing ids and page size, L1.2 threshold, ASPM state rules, DPC reasons, hotplug ISR and "no event overflows `Actions`" |
 | `bus` | T3 | unit tests; Kani: `Bdf` routing id / ECAM offset injective and inverse |
 | `assign` | T3 | unit + proptests; Kani: first-fit allocator results inside the window, aligned, disjoint (3 symbolic requests), the 32-bit limit, host window choice by type; random-hierarchy property test (below) |
 | `enumerate`, `bar`, `bridge` | T2 | scenario tests against the model, decode-off ordering asserted on the access trace |
 | `device`, `msi`, `dpc`, `sriov`, `aspm`, `hotplug` | T2 | scenario tests with fault injection: FLR (slow, never-ready, quirked), PM (refused state, wrong-way transition, D3hot→D0 reset), MSI/MSI-X order on the trace, link retrain stuck, secondary bus reset, AER correctable/non-fatal/fatal with root source ids, DPC trigger and recovery, hotplug insert/surprise removal/attention button/command hang/no link, SR-IOV limits, gone functions |
-| removal | T2 | `tests/audit.rs`: the ECAM window and the MSI-X table go all ones after `k` accesses (one shared counter, `probe::Faulty`) for every `k` of a clean bring-up plus an NVMe driver's attach (D0, decode, bus master, MSI-X, AER), and of a hotplug port's attach/notify/power cycle: every step that read all ones returns `Error::Gone`, enumeration never records a function or BAR that is not there, nothing panics or outlives a 600 s virtual-time guard. The core does no DMA, so `probe::audit::{fences, sync}` are asserted trivially clean |
+| removal | T2 | `tests/audit.rs`: the ECAM window and the MSI-X table go all ones after `k` accesses (one `probe::fault::Removal` shared by both `probe::Faulty` wrappers, under `Sim::run_within`) for every `k` of a clean bring-up plus an NVMe driver's attach (D0, decode, bus master, MSI-X, AER), and of a hotplug port's attach/notify/power cycle: every step that read all ones returns `Error::Gone`, enumeration never records a function or BAR that is not there, nothing panics or outlives a 600 s virtual-time guard. The core does no DMA, so `probe::audit::{fences, sync}` are asserted trivially clean |
 | whole core | T2 | `random_hierarchies`: random trees of switches and endpoints (random BAR kinds and sizes) are found completely at the routing ids the model gives them; every BAR aligned, below 4 GiB when 32-bit, nested in its bridges' windows, endpoint BARs disjoint (run with 3000 cases while developing) |
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, builds for `wasm32-unknown-unknown` and `x86_64-unknown-none` |
 
-Counts: 82 unit tests (16 of them proptests), 36 scenario tests plus the
+Counts: 81 unit tests (16 of them proptests), 38 scenario tests plus the
 random-hierarchy property test, 25 Kani harnesses (all pass:
-`scripts/kani.sh -p pure-pci`; new in cohesion pass 4: the back-off step
-never overshoots its bound, the ECAM maps resolve every header offset
-within its own function). Miri (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-pci --lib`, for
-proptest's persistence): the 82 unit tests are clean, re-run in cohesion
-pass 4 Phase 4 (765 s); the scenario tests were clean before the pass and
-were not re-run (they take hours under Miri).
+`scripts/kani.sh -p pure-pci`; new in cohesion pass 4: Linux's three
+back-offs look as often as Linux under `hw::wait::Backoff`, the ECAM maps
+resolve every header offset within its own function). Miri
+(`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-pci`): the 81 unit
+tests are clean, re-run in cohesion pass 4 Phase 5 (659 s), and so are the
+four non-sweep `tests/audit.rs` tests (345 s); the other scenario tests
+and the removal sweeps were clean before the pass and were not re-run
+(they take hours under Miri).
 
 QEMU (`scripts/qemu-run.sh`, feature `pci`): `pci_port_services` runs on
 the `virt` machine with a `pcie-root-port` and a `pci-testdev` behind it:
@@ -182,6 +184,10 @@ the last claimed address in each window). For hotplug, call
   RW1C bit (Linux sleeps on a wait queue its ISR wakes). A function that
   never leaves Configuration RRS during the scan is skipped (as Linux
   does), where pure-pci used to abort the scan with a timeout.
+* `SlotPort::check_link` and the presence wait treat an all-ones
+  `LNKSTA`/`SLTSTA` as "not yet" (link down, card absent), so a port that
+  left waits out `Timeouts::link`/`presence` and reports
+  `Fault::LinkDown` rather than `Gone`.
 * `wire::hotplug::Slot`'s transitions are pure and take no `hal`, so
   they emit no `Event::Entered`; `SlotState` implements `Staged` for
   callers that report them.
@@ -243,3 +249,30 @@ with a regression test.
 
 The hotplug slot sweep found nothing: `SlotPort` already checked `SLTCAP`,
 `SLTCTL` and `SLTSTA` for all ones.
+
+## All-ones findings (cohesion pass 4, Phase 5)
+
+Every remaining read-modify-write in `device.rs` and `msi.rs` now checks
+the value it read, and the config-space register waits report `Gone`
+through `hw::wait::bit` over `hw::pci::ConfigMmio`. Regression tests in
+`tests/audit.rs`.
+
+* **Command register.** `enable`, `set_master`, `intx` and `disable`
+  wrote an all-ones `PCI_COMMAND` back with their bit changed (every
+  decode, SERR# and INTx-disable on, should the function answer again)
+  and returned as if they had worked (Linux `pci_enable_device()` and
+  `pci_set_master()` do not check). Bits 15:11 are reserved, so all ones
+  is now `Error::Gone` with nothing written; the four methods return
+  `Result` (an API change: `enable` returns `Result<u16, Error>`).
+* **The other read-modify-writes**: `DEVCTL` (MPS, MRRS, `BCR_FLR` in
+  `flr`), `DEVCTL2.ARI`, `LNKCTL.RL`, `RTCTL`, `PCI_PM_CTRL`
+  (`pme_enable`, `pm_reset`), `PCI_ACS_CTRL`, `PCI_PTM_CTRL`, the AER root
+  status and command, and `PCI_MSI_FLAGS` (`msi_enable`, `msi_disable`)
+  each have reserved bits; all ones is `Error::Gone` before any write.
+  Before, `set_mps` on a departed function wrote `BCR_FLR`.
+* **Waits.** `wait_for_link`/`retrain_link` (`LNKSTA`), the slot's
+  command-completed wait (`SLTSTA.CC`) and DPC's `RP_BUSY` wait are
+  `wait::bit` over `ConfigMmio`: a removed port is `Gone` at once and the
+  `Event::Waited` says so. The DPC wait used to time out after its 1 s
+  bound; the other two already returned `Gone` but reported the wait as
+  `Ready`.

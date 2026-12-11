@@ -168,7 +168,7 @@ impl_bits!(u8, u16, u32, u64);
 ///
 /// Lets code that polls or masks registers be generic over the typed
 /// registers a driver declares (`Reg<Csts>`) and the raw ones (`Reg<u32>`)
-/// alike; see [`wait::wait_field`](crate::wait::wait_field).
+/// alike; see [`wait::field`](crate::wait::field).
 pub trait Register: Copy {
     /// The integer the register is stored as.
     type Raw: Bits;

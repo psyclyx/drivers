@@ -11,7 +11,8 @@
 use bt_hci::info::{VER_1_1, VER_1_2, VER_2_0, VER_2_1, VER_4_0};
 use bt_hci::wire::rp::LocalVersion;
 use bt_hci::{Control, Detected, Fault, Inbound, Link, Opcode, Packet, Quirks, Transport};
-use hw::{Barrier, Diag, Sleep, log};
+use hw::Hal;
+use hw::log;
 
 use crate::quirks::Setup;
 
@@ -98,7 +99,7 @@ pub async fn run<H, X, F, const N: usize>(
     bcd_device: u16,
 ) -> bt_hci::Result<SetupOutcome>
 where
-    H: Sleep + Barrier + Diag,
+    H: Hal,
     X: Transport,
     F: FnMut(Packet<'_>, Inbound<'_>),
 {

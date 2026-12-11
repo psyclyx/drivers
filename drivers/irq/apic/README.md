@@ -170,6 +170,8 @@ and returns to xAPIC through the disabled state. TCG does not offer
 
 ## Performance
 
+Measured before cohesion pass 4 and not re-run since.
+
 `cargo bench -p pure-apic` (criterion; registers in plain memory:
 `ArrayMmio` for the xAPIC page and the I/O APIC window, a `Cell` MSR file
 for `Msr`; x86_64, release; measured on a host busy with other builds, so

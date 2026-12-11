@@ -18,7 +18,8 @@
 
 pub mod wire;
 
-use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, flags};
+use hw::Hal;
+use hw::{Barrier, DmaBuffer, Segment, flags};
 
 use crate::ctrl::{Controller, Timeouts};
 use crate::error::{Fault, Invalid, Result, Wait};
@@ -419,12 +420,7 @@ pub fn submit<B: Barrier + ?Sized, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
 /// sense are the caller's to read (`CHECK CONDITION` is a successful
 /// transport). The queue must carry nothing else; data may have up to 30
 /// segments in all.
-pub async fn exec<
-    H: Sleep + Barrier + Diag + ?Sized,
-    D: DmaBuffer,
-    T: Copy + PartialEq,
-    Q: Virtqueue<T>,
->(
+pub async fn exec<H: Hal + ?Sized, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
     hal: &H,
     vq: &mut Q,
     area: &ReqBuf,
@@ -451,7 +447,7 @@ pub async fn exec<
 /// `virtscsi_device_reset()`, `virtscsi_abort()`) and asynchronous
 /// notification.
 pub mod control {
-    use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep};
+    use hw::{DmaBuffer, Hal, Segment};
 
     use crate::ctrl::Timeouts;
     use crate::error::{Fault, Invalid, Result, Wait};
@@ -485,12 +481,7 @@ pub mod control {
 
     /// Send `req` at `offset` of `buf` with a `resp_len`-byte response
     /// after it, and wait for it.
-    async fn roundtrip<
-        H: Sleep + Barrier + Diag + ?Sized,
-        D: DmaBuffer,
-        T: Copy + PartialEq,
-        Q: Virtqueue<T>,
-    >(
+    async fn roundtrip<H: Hal + ?Sized, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
         hal: &H,
         cvq: &mut Q,
         buf: &mut D,
@@ -523,12 +514,7 @@ pub mod control {
     /// is [`Fault::Scsi`]. The spec guarantees every request the TMF
     /// concerns has completed when the response arrives; the caller polls
     /// its request queues once (`virtscsi_poll_requests()`).
-    pub async fn tmf<
-        H: Sleep + Barrier + Diag + ?Sized,
-        D: DmaBuffer,
-        T: Copy + PartialEq,
-        Q: Virtqueue<T>,
-    >(
+    pub async fn tmf<H: Hal + ?Sized, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
         hal: &H,
         cvq: &mut Q,
         buf: &mut D,
@@ -559,7 +545,7 @@ pub mod control {
     /// §5.6.6.3; Linux does not issue these). Returns the events the
     /// device will deliver; a `response` other than `OK` is [`Fault::Scsi`].
     pub async fn async_notify<
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         D: DmaBuffer,
         T: Copy + PartialEq,
         Q: Virtqueue<T>,

@@ -29,7 +29,7 @@ use core::time::Duration;
 use hw::event::Event;
 use hw::hal::{Barrier, Clock, Diag, Sleep};
 use hw::regmap::Width;
-use hw::{Fence, Hal, Instant, Level, Mmio, PortIo};
+use hw::{Fence, Instant, Level, Mmio, PortIo};
 
 use crate::record::width_mask;
 
@@ -110,6 +110,86 @@ impl Plan for GoneAfter {
     #[inline]
     fn write(&self, n: u64, _: usize, _: Width, value: u64) -> Option<u64> {
         (n < self.accesses).then_some(value)
+    }
+}
+
+/// Surprise removal counted across every wrapper that shares it: after
+/// `at` accesses through any of them, reads return all ones and writes go
+/// nowhere. It also counts the reads the vanished device answered, so a
+/// test can tell a run that never needed the device again (and may
+/// succeed) from one that read all ones and must fail `Gone`.
+///
+/// One device often has several register blocks (a PCI function's
+/// configuration space and its MSI-X table, a BAR and its doorbells);
+/// wrap each in `Faulty::new(block, &removal)` and they leave the bus
+/// together.
+///
+/// ```
+/// use hw::{ArrayMmio, Mmio};
+/// use probe::fault::{Faulty, Removal};
+///
+/// let (bar, table) = (ArrayMmio::<4>::new(), ArrayMmio::<4>::new());
+/// let gone = Removal::after(2);
+/// let (bar, table) = (Faulty::new(&bar, &gone), Faulty::new(&table, &gone));
+/// bar.write32(0, 1);
+/// assert_eq!(table.read32(0), 0);                // second access: still there
+/// assert_eq!(bar.read32(0), u32::MAX);           // third: gone, for both
+/// assert_eq!(table.read32(0), u32::MAX);
+/// assert_eq!((gone.accesses(), gone.lost_reads()), (4, 2));
+/// ```
+#[derive(Debug)]
+pub struct Removal {
+    at: u64,
+    n: Cell<u64>,
+    lost_reads: Cell<u64>,
+}
+
+impl Removal {
+    /// Gone after `at` accesses (`u64::MAX`: never).
+    #[must_use]
+    pub const fn after(at: u64) -> Self {
+        Self {
+            at,
+            n: Cell::new(0),
+            lost_reads: Cell::new(0),
+        }
+    }
+    /// Accesses made through every wrapper so far (a clean run's count is
+    /// the sweep's upper bound).
+    pub fn accesses(&self) -> u64 {
+        self.n.get()
+    }
+    /// Reads answered with all ones because the device was gone.
+    pub fn lost_reads(&self) -> u64 {
+        self.lost_reads.get()
+    }
+    /// Is the device gone from the next access on?
+    pub fn is_gone(&self) -> bool {
+        self.n.get() >= self.at
+    }
+    #[inline]
+    fn tick(&self) -> bool {
+        let gone = self.is_gone();
+        self.n.set(self.n.get() + 1);
+        gone
+    }
+}
+
+/// Counts on its own shared counter; the wrapper's per-block `n` is
+/// ignored.
+impl Plan for Removal {
+    #[inline]
+    fn read(&self, _: u64, _: usize, width: Width, device: impl FnOnce() -> u64) -> u64 {
+        if self.tick() {
+            self.lost_reads.set(self.lost_reads.get() + 1);
+            width_mask(width)
+        } else {
+            device()
+        }
+    }
+    #[inline]
+    fn write(&self, _: u64, _: usize, _: Width, value: u64) -> Option<u64> {
+        (!self.tick()).then_some(value)
     }
 }
 
@@ -275,6 +355,73 @@ impl<M: PortIo, P: Plan> PortIo for Faulty<M, P> {
     }
 }
 
+macro_rules! faulty_config {
+    ($($r:ident $w:ident $t:ty, $width:ident;)*) => {$(
+        #[inline]
+        fn $r(&self, offset: u16) -> $t {
+            let f = &self.0;
+            let n = f.tick();
+            f.plan.read(n, usize::from(offset), Width::$width, || f.inner.$r(offset) as u64) as $t
+        }
+        #[inline]
+        fn $w(&self, offset: u16, value: $t) {
+            let f = &self.0;
+            let n = f.tick();
+            if let Some(v) = f.plan.write(n, usize::from(offset), Width::$width, value as u64) {
+                f.inner.$w(offset, v as $t);
+            }
+        }
+    )*};
+}
+
+/// Configuration space under a plan: a removed function reads all ones
+/// (Linux `PCI_POSSIBLE_ERROR`), a stuck status bit, a dropped command
+/// write. Every width is forwarded as itself.
+///
+/// A separate type from [`Faulty`] so a method call on it never has to
+/// choose between `Mmio::read32` and `PciConfig::read32`; it counts and
+/// plans exactly like one (a [`Removal`] shared with the function's BAR
+/// wrappers takes both off the bus together).
+///
+/// ```
+/// use hw::PciConfig;
+/// use hw::testing::ZeroConfig;
+/// use probe::fault::{FaultyConfig, GoneAfter};
+///
+/// let cfg = FaultyConfig::new(ZeroConfig, GoneAfter { accesses: 1 });
+/// assert_eq!(cfg.read16(0x00), 0);
+/// assert_eq!(cfg.read16(0x00), 0xffff);   // the vendor id of a function that left
+/// assert_eq!(cfg.accesses(), 2);
+/// ```
+pub struct FaultyConfig<C, P>(Faulty<C, P>);
+
+impl<C, P> FaultyConfig<C, P> {
+    /// Wrap `inner` with `plan`.
+    pub const fn new(inner: C, plan: P) -> Self {
+        Self(Faulty::new(inner, plan))
+    }
+    /// Accesses made so far.
+    pub fn accesses(&self) -> u64 {
+        self.0.accesses()
+    }
+    /// The wrapped configuration space.
+    pub const fn inner(&self) -> &C {
+        self.0.inner()
+    }
+    /// The plan.
+    pub const fn plan(&self) -> &P {
+        self.0.plan()
+    }
+}
+
+impl<C: hw::PciConfig, P: Plan> hw::PciConfig for FaultyConfig<C, P> {
+    faulty_config! {
+        read8 write8 u8, W8;
+        read16 write16 u16, W16;
+        read32 write32 u32, W32;
+    }
+}
+
 /// An environment whose clock can jump forward and whose sleeps can
 /// return at once: the two ways a real kernel's time misbehaves that a
 /// driver's waits must survive (they measure bounds on `now`, never by
@@ -285,7 +432,7 @@ impl<M: PortIo, P: Plan> PortIo for Faulty<M, P> {
 /// use hw::{Clock, NopHal, ArrayMmio, dma::HostDma};
 /// use probe::fault::FaultyHal;
 ///
-/// let base = NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+/// let base = NopHal::new();
 /// let hal = FaultyHal::new(base).jump(2, Duration::from_secs(1));
 /// assert_eq!(hal.now().as_nanos(), 0);
 /// assert_eq!(hal.now().as_nanos(), 0);
@@ -391,11 +538,6 @@ impl<H: Diag> Diag for FaultyHal<H> {
     }
 }
 
-impl<H: Hal> Hal for FaultyHal<H> {
-    type Mmio = H::Mmio;
-    type Dma = H::Dma;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,8 +621,7 @@ mod tests {
     #[test]
     fn early_sleeps_and_monotonic_jump() {
         use hw::NopHal;
-        use hw::dma::HostDma;
-        let hal = FaultyHal::new(NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new())
+        let hal = FaultyHal::new(NopHal::new())
             .early_sleeps(2)
             .jump(0, Duration::from_millis(5));
         let mut last = Instant::ZERO;

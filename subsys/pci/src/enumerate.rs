@@ -13,9 +13,8 @@
 //! pass. Recursion is an explicit stack of [`DEPTH`] frames, so the walk
 //! is an ordinary `async fn` without allocation.
 
-use hw::{Diag, PciConfig, Sleep, log};
+use hw::{Diag, PciConfig, Sleep, log, wait};
 
-use crate::backoff::backoff;
 use crate::bar::read_bases;
 use crate::bridge;
 use crate::bus::{Bdf, ConfigSpace};
@@ -88,30 +87,28 @@ pub async fn read_vendor_id<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized>(
     if !is_rrs(l) {
         return Some(l);
     }
-    if t.rrs.limit.is_zero() {
+    if t.rrs.bound.limit.is_zero() {
         return None;
     }
-    let r = backoff(hal, Wait::VendorId, t.rrs, |waited| {
+    let mut w = wait::Paced::start(hal, Wait::VendorId, t.rrs);
+    loop {
         let l = cfg.read32(bdf, PCI_VENDOR_ID);
         if !is_rrs(l) {
-            return Some(is_present(l).then_some(l));
+            return w.ready(is_present(l).then_some(l));
         }
+        let waited = w.waited();
         if waited >= t.rrs_note {
             log!(hal, Info, "{bdf}: not ready after {waited:?}; waiting");
         }
-        None
-    })
-    .await;
-    if let Ok(l) = r {
-        l
-    } else {
-        log!(
-            hal,
-            Warn,
-            "{bdf}: not ready after {:?}; giving up",
-            t.rrs.limit
-        );
-        None
+        if w.not_yet_unread().await.is_err() {
+            log!(
+                hal,
+                Warn,
+                "{bdf}: not ready after {:?}; giving up",
+                t.rrs.bound.limit
+            );
+            return None;
+        }
     }
 }
 

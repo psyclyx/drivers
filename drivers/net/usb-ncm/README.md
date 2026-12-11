@@ -153,7 +153,8 @@ model-only: there is no `boot-qemu` scenario.
 
 `cargo bench -p pure-usb-ncm --bench datapath`, release profile, against
 `hw::NopHal` with `HostDma` memory, a 16 KiB NTB16 with Linux's
-default high-speed parameters:
+default high-speed parameters.
+Measured before cohesion pass 4 and not re-run since:
 
 | Bench | Time | What |
 |-------|------|------|
@@ -178,7 +179,7 @@ run to run. The per-transfer cost of the host underneath is
 ```text
 config  = enumerate::configure(&mut host, hal, &usb, &mut dev, &mut scratch).await?
 cfg     = Config::for_usb(vid, pid, &comm_intf)?            // cdc_devs[]
-binding = Binding::detect(&cfg, &config)?                 // from config.raw()
+binding = Binding::detect(&cfg, &config)?                 // from config.raw(); any raw size R
 ncm     = Ncm::bind(&mut host, hal, &cfg, &mut dev, &config, &binding, &mut alts, &mut scratch).await?
 ncm.set_packet_filter(&mut host, hal, &cfg, &dev, Ncm::packet_filter(false, false)).await?
 tx = ncm.tx_aggregator(&cfg)?; rx = ncm.rx_parser(&cfg); link = ncm.link_state();

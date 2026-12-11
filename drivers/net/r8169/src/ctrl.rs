@@ -14,12 +14,11 @@
 //! a register-only value an interrupt handler keeps.
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::time::{ms, us};
 use hw::wait::{self, Bound};
-use hw::{
-    Barrier, BusAddr, Diag, DmaBuffer, Mmio, PciConfig, PciId, PciKey, Sleep, lifecycle, log,
-};
+use hw::{BusAddr, Diag, DmaBuffer, Mmio, PciConfig, PciId, PciKey, Sleep, lifecycle, log};
 
 use crate::access::{
     self, dp_ocp_read, dp_oob_notify, ep_ocp_read, ep_ocp_write, eri_read, eri_write,
@@ -842,7 +841,7 @@ impl<M: Mmio> Controller<M> {
         rx: &mut RxQueue<D>,
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         C: PciConfig + ?Sized,
         D: DmaBuffer,
         TM: Mmio,
@@ -871,7 +870,7 @@ impl<M: Mmio> Controller<M> {
         rx: &mut RxQueue<D>,
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         C: PciConfig + ?Sized,
         D: DmaBuffer,
         TM: Mmio,
@@ -1257,7 +1256,7 @@ impl<M: Mmio> Controller<M> {
     /// disabled": `None` then.
     pub async fn dump_counters<H, D>(&self, hal: &H, buf: &D) -> Result<Option<Counters>, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         D: DmaBuffer,
     {
         check_counters_buffer(buf)?;
@@ -1522,8 +1521,8 @@ fn read_mac_from_reg<R: Mmio>(regs: &R, reg: usize) -> [u8; 6] {
 /// window and waits) within `bound`: Linux's `rtl_loop_wait()` over a
 /// `DECLARE_RTL_COND` that does an OCP read. `hw::wait::until` takes a
 /// synchronous probe, so the DASH handshakes, whose probe is an ERI/OCP
-/// transaction, use this; it reports no `Event::Waited` (the inner
-/// transactions' waits do).
+/// transaction, use this over [`wait::Paced`], which reports `Event::Waited`
+/// (as the inner transactions' waits do).
 async fn until_async<H, M, F, Fut>(
     hw: &Hw<'_, H, M>,
     what: Wait,
@@ -1536,18 +1535,13 @@ where
     F: FnMut() -> Fut,
     Fut: core::future::Future<Output = Result<bool, Error>>,
 {
-    let deadline = bound.deadline(hw.hal.now());
+    let mut w = wait::Paced::start(hw.hal, what, bound);
     loop {
         if probe().await? {
+            w.ready(());
             return Ok(());
         }
-        if hw.hal.now() >= deadline {
-            return Err(Error::Timeout {
-                waiting_for: what,
-                timeout: hw::Timeout::new(bound.limit),
-            });
-        }
-        hw.sleep(bound.poll).await;
+        w.not_yet_unread().await?;
     }
 }
 

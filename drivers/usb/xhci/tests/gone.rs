@@ -11,10 +11,7 @@
 
 mod common;
 
-use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::pin::pin;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use hw::error::Kind;
@@ -48,24 +45,9 @@ enum End {
     Hung(&'static str),
 }
 
-/// Longer than any chain of Linux bounds on this path (handoff 1 s,
-/// reset 10 s, command 5 s + abort): a run still pending is hung.
+/// Longer than any chain of Linux bounds in one step (handoff 1 s,
+/// reset 10 s, command 5 s + abort): a step still pending is hung.
 const HANG: Duration = Duration::from_secs(120);
-
-/// Drive `fut` under `sim`, giving up once virtual time passes `HANG`
-/// from the start of the run.
-fn run<F: Future>(sim: &S, start: hw::Instant, fut: F) -> Option<F::Output> {
-    let mut fut = pin!(fut);
-    sim.run(std::future::poll_fn(|cx: &mut Context<'_>| {
-        if sim.now() - start > HANG {
-            return Poll::Ready(None);
-        }
-        match fut.as_mut().poll(cx) {
-            Poll::Ready(v) => Poll::Ready(Some(v)),
-            Poll::Pending => Poll::Pending,
-        }
-    }))
-}
 
 fn usb_kind(e: &usb::Error) -> Kind {
     e.kind()
@@ -107,8 +89,8 @@ fn probe_path(k: u64, port: u8, speed: DeviceSpeed) -> (End, u64, u64) {
 }
 
 macro_rules! step {
-    ($what:literal, $sim:expr, $start:expr, $fut:expr, $kind:expr) => {
-        match run($sim, $start, $fut) {
+    ($what:literal, $sim:expr, $fut:expr, $kind:expr) => {
+        match $sim.run_within(HANG, $fut) {
             None => return End::Hung($what),
             Some(Err(e)) => return End::Err($what, $kind(&e), format!("{e:?}")),
             Some(Ok(v)) => v,
@@ -124,7 +106,6 @@ fn tkind(e: &TransferError) -> Kind {
 }
 
 fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
-    let start = sim.now();
     let xcfg = XConfig {
         timeouts: common::fast(),
         ..XConfig::new(xhci::Quirks::NONE)
@@ -150,15 +131,9 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
         ctrl.quirks(),
     )
     .unwrap();
-    step!(
-        "bios_handoff",
-        sim,
-        start,
-        ctrl.bios_handoff(sim, false),
-        xkind
-    );
-    step!("halt", sim, start, ctrl.halt(sim), xkind);
-    step!("reset", sim, start, ctrl.reset(sim), xkind);
+    step!("bios_handoff", sim, ctrl.bios_handoff(sim, false), xkind);
+    step!("halt", sim, ctrl.halt(sim), xkind);
+    step!("reset", sim, ctrl.reset(sim), xkind);
     let n = caps.max_scratchpad_buffers().min(64);
     if n > 0 {
         let page = (ctrl.page_size() as usize).clamp(4096, 65536);
@@ -170,7 +145,7 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
     }
     ctrl.program(sim, &dcbaa, &cmd);
     intr.program(sim, false);
-    step!("run", sim, start, ctrl.run(sim, &intr, 40_000), xkind);
+    step!("run", sim, ctrl.run(sim, &intr, 40_000), xkind);
     let ctx = 33 * 64;
     let mem = core::array::from_fn(|_| SlotMemory {
         output: sim.alloc(ctx, 64),
@@ -185,15 +160,10 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
     let mut root = Hub::root(&host);
     let mut scratch = sim.alloc(4096, 64);
     let cfg = usb::ctrl::Config::LINUX;
-    let _ = run(
-        sim,
-        start,
-        hw::Sleep::sleep(sim, Duration::from_millis(200)),
-    );
+    sim.run(hw::Sleep::sleep(sim, Duration::from_millis(200)));
     let changed = step!(
         "activate",
         sim,
-        start,
         root.activate(&mut host, sim, &cfg, &mut scratch),
         usb_kind
     );
@@ -201,9 +171,8 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
     if changed & (1 << port) == 0 {
         // Nothing changed: the port registers read as all ones or the
         // connection was never seen. Ask the port directly.
-        return match run(
-            sim,
-            start,
+        return match sim.run_within(
+            HANG,
             root.port_event(&mut host, sim, &cfg, &mut scratch, port, true),
         ) {
             None => End::Hung("port_event"),
@@ -214,14 +183,12 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
     let ev = step!(
         "port_event",
         sim,
-        start,
         root.port_event(&mut host, sim, &cfg, &mut scratch, port, true),
         usb_kind
     );
     let connect = step!(
         "port_connect",
         sim,
-        start,
         enumerate::port_connect(
             &mut root,
             &mut host,
@@ -240,7 +207,6 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
     step!(
         "configure",
         sim,
-        start,
         enumerate::configure::<_, _, _, 4, 8, { usb::config::RAW_DEFAULT }>(
             &mut host,
             sim,
@@ -259,7 +225,6 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
     step!(
         "bulk out",
         sim,
-        start,
         transfer_msg(&mut host, sim, dev.handle, x, t, p),
         tkind
     );
@@ -268,7 +233,6 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
     let n = step!(
         "bulk in",
         sim,
-        start,
         transfer_msg(&mut host, sim, dev.handle, x, t, p),
         tkind
     );

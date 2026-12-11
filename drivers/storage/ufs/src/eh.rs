@@ -16,6 +16,7 @@
 //!   control task: if ctrl.on_irq(irq) { ctrl.err_handler(hal, &mut transport, &mut dev, &mut tasks, &mut on_complete).await }
 //! ```
 
+use hw::Hal;
 use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep, log};
 
 use crate::ctrl::{Controller, LinkState, Recovery, State, Transport};
@@ -303,7 +304,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         TM: Mmio,
         TD: DmaBuffer,
@@ -369,7 +370,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
     ) -> bool
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         TM: Mmio,
         TD: DmaBuffer,
@@ -405,7 +406,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
         TM: Mmio,
@@ -440,7 +441,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
         TM: Mmio,
@@ -487,7 +488,7 @@ impl<M: Mmio> Controller<M> {
     /// Returns whether error handling must go on.
     async fn dl_nac_check<H, Q, D>(&mut self, hal: &H, dev: &mut DevCmdSlot<D>, q: &mut Q) -> bool
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -536,7 +537,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
         outcome: &mut Recovered,
     ) where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
         TM: Mmio,
@@ -633,7 +634,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
     ) -> Result<Handled, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
         TM: Mmio,

@@ -579,8 +579,7 @@ fn control_futures_are_send() {
         }
         fn write8(&self, _: usize, _: u8) {}
     }
-    type D = HostDma<Vec<u8>>;
-    let hal = NopHal::<Bar0, D>::new();
+    let hal = NopHal::new();
     let regs = Bar0;
     let page = || HostDma::new(vec![0; 4096], sim::BusAddr(0x10_0000));
     let mut ctrl = nvme::Controller::new(regs, page(), page(), config()).unwrap();

@@ -27,16 +27,14 @@ pub fn config(variant: Variant) -> Config {
 }
 
 /// A simulation around a model of `variant`, with the driver attached
-/// through the PeriphID path (`AmbaId::read_from` + `Config::for_amba`).
+/// through the PeriphID path (`Config::for_amba_regs`).
 pub fn world(variant: Variant) -> (S, R) {
     let model = ModelConfig {
         variant,
         ..ModelConfig::default()
     };
     let sim = Sim::new(RtcModel::new(model), DMA_BASE);
-    let cfg = AmbaId::read_from(&sim.mmio())
-        .and_then(Config::for_amba)
-        .expect("a PL031 PeriphID");
+    let cfg = Config::for_amba_regs(&sim.mmio()).expect("a PL031 PeriphID");
     assert_eq!(cfg, config(variant));
     let rtc = Controller::new(sim.mmio(), cfg).expect("rtc attaches");
     (sim, rtc)

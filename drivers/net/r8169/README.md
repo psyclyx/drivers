@@ -68,7 +68,11 @@ not run on silicon.
 The caller owns four values and synchronises them as it likes; each is
 generic over only what it touches (`M: Mmio`, `D: DmaBuffer`), and each
 method asks for only the effects it uses (`Sleep + Diag` to wait and log,
-`Barrier` to fence, nothing to take an interrupt):
+`Barrier` to fence, nothing to take an interrupt).
+Register waits are `hw::wait::{until, bit}`; the waits whose look is itself
+an awaited transaction (`BMCR.RESET` after firmware, the DASH OCP
+handshakes) keep their loop over `hw::wait::Paced`, so every wait reports
+`Event::Waited`:
 
 * `Controller<M>`: registers, chip identity and behaviour row, `Phy` (with
   `ocp_base`), the `CPlusCmd` shadow, the receive filter, link and
@@ -82,9 +86,11 @@ method asks for only the effects it uses (`Sleep + Diag` to wait and log,
   attach; `take_irq(&self) -> Irq` reads, masks and acknowledges. An
   interrupt handler owns it while a control operation holds the controller.
 
-Sizes of the main control futures (debug build, over a 4 KiB `Mmio`,
-`NopHal`, `HostDma`; `tests/bringup.rs::control_futures_are_send`, which
-also checks they are `Send` when the caller's types are): `reset` 768 B,
+Sizes of the main control futures (debug build, over a 4 KiB `Sync`
+`Mmio` (the chip is identified from `TxConfig`, so not `ZeroMmio`),
+`hw::testing::ZeroConfig`, `NopHal`, `HostDma`;
+`tests/bringup.rs::control_futures_are_send`, which also checks they are
+`Send` when the caller's types are): `reset` 768 B,
 `check_link` 600 B, `dump_counters` 296 B, `down` 744 B, `up` 1296 B.
 
 The queues share no state with each other; the controller methods that
@@ -120,7 +126,7 @@ model tests; 18 Kani harnesses (`scripts/kani.sh -p pure-r8169`). No QEMU
 
 `cargo bench -p pure-r8169` (criterion, `NopHal` + `ArrayMmio` + `HostDma`,
 256-entry rings, 1514-byte frames; x86_64, measured with other builds
-running on the machine):
+running on the machine, before cohesion pass 4 and not re-run since):
 
 | Operation | Time |
 |-----------|------|
@@ -164,10 +170,6 @@ skips it.
   `cleanup` where a quiesce timeout is reported through `hw::ignore`
   (`Event::Ignored` under `Wait::Quiesce`) and the reset goes ahead, as in
   Linux.
-* The DASH handshakes wait on a probe that is itself an indirect-window
-  transaction (asynchronous), which `hw::wait::until` cannot take; a local
-  `until_async` with the same `Bound` does it and reports no
-  `Event::Waited` of its own (the inner transactions' waits do).
 * Five single-version checks remain as Linux writes them, each one line:
   the Gigabyte RTL8110SCd board fixup (`VER_05` and a subsystem id), the
   8117 OOB base and the 8168dp OCP status register inside the ERI/OCP

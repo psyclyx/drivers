@@ -279,28 +279,13 @@ fn jmicron_rev0_adma_check_is_resolved_at_attach() {
 #[test]
 fn control_futures_are_send_and_their_sizes_are_known() {
     use hw::dma::HostDma;
+    use hw::testing::ZeroMmio as M;
     use hw::testing::assert_send;
-    use hw::{BusAddr, Mmio, NopHal};
-    /// A register block that reads zero: `Sync`, as a real MMIO mapping is
-    /// (a control future holds `&M` across its sleeps, so it is `Send` iff
-    /// `M: Sync`).
-    struct M;
-    impl Mmio for M {
-        fn read32(&self, _: usize) -> u32 {
-            0
-        }
-        fn write32(&self, _: usize, _: u32) {}
-        fn read16(&self, _: usize) -> u16 {
-            0
-        }
-        fn write16(&self, _: usize, _: u16) {}
-        fn read8(&self, _: usize) -> u8 {
-            0
-        }
-        fn write8(&self, _: usize, _: u8) {}
-    }
+    use hw::{BusAddr, NopHal};
+    // `ZeroMmio` is `Sync`, as a real MMIO mapping is (a control future
+    // holds `&M` across its sleeps, so it is `Send` iff `M: Sync`).
     type D = HostDma<Vec<u8>>;
-    let hal = NopHal::<M, D>::new();
+    let hal = NopHal::new();
     let mut cfg = config();
     cfg.base_clock_hz = Some(50_000_000);
     cfg.timeout_clk_khz = Some(1000);

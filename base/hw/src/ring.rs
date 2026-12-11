@@ -103,6 +103,17 @@ impl Ring {
     pub const fn is_full(&self) -> bool {
         self.next(self.tail) == self.head
     }
+    /// Slots from `from` forward to `to`, wrapping (`to - from` mod
+    /// `size`; both must be in range).
+    #[inline(always)]
+    #[must_use]
+    pub const fn distance(&self, from: u32, to: u32) -> u32 {
+        if to >= from {
+            to - from
+        } else {
+            self.size - from + to
+        }
+    }
     /// The index after `i`, wrapping.
     #[inline(always)]
     #[must_use]
@@ -229,6 +240,20 @@ impl PhaseRing {
     pub fn reset(&mut self, initial_phase: bool) {
         self.head = 0;
         self.phase = initial_phase;
+    }
+    /// Put the consumer back at `head` expecting `phase` (a queue moving
+    /// between contexts, from [`head`](Self::head) and
+    /// [`expected_phase`](Self::expected_phase)). `false` (ring unchanged)
+    /// if `head` is out of range.
+    #[inline]
+    #[must_use]
+    pub fn restore(&mut self, head: u32, phase: bool) -> bool {
+        if head >= self.size {
+            return false;
+        }
+        self.head = head;
+        self.phase = phase;
+        true
     }
 }
 
@@ -512,6 +537,41 @@ impl<D: DmaBuffer, S: EntryShift> DescRing<D, S> {
         self.ring.reset();
         self.rung_tail = 0;
     }
+    /// Put the indices back as [`head`](Self::head),
+    /// [`rung_tail`](Self::rung_tail) and [`tail`](Self::tail) reported
+    /// them, so a queue can move between contexts (or processes) as its
+    /// buffer plus three numbers. Valid when all three are in range and
+    /// the rung tail lies between head and tail (it was published before
+    /// the unrung entries were claimed). `false` (ring unchanged)
+    /// otherwise. Touches no memory and no register.
+    ///
+    /// ```
+    /// use hw::{BusAddr, DescRing, DynShift, dma::HostDma};
+    ///
+    /// let mut q = DescRing::new(HostDma::new([0u8; 64], BusAddr(0)), 4, DynShift(4), 16).unwrap();
+    /// assert!(q.restore(1, 3, 0));          // head 1, doorbell at 3, one unrung entry at 3
+    /// assert_eq!((q.head().0, q.rung_tail().0, q.tail().0, q.len()), (1, 3, 0, 3));
+    /// assert!(q.needs_doorbell());
+    /// assert!(!q.restore(2, 1, 3));         // rung tail behind the head
+    /// assert_eq!(q.head().0, 1);
+    /// ```
+    #[must_use]
+    pub fn restore(&mut self, head: u32, rung: u32, tail: u32) -> bool {
+        let r = &self.ring;
+        let size = r.size();
+        if head >= size || rung >= size || tail >= size {
+            return false;
+        }
+        if r.distance(head, rung) > r.distance(head, tail) {
+            return false;
+        }
+        // In range, so neither store can fail.
+        let _ = self.ring.set_head(head);
+        let _ = self.ring.set_tail(tail);
+        self.rung_tail = rung;
+        true
+    }
+
     /// Zero every entry and publish the zeros, so stale completion flags
     /// cannot be mistaken for new ones.
     pub fn zero(&mut self) {
@@ -577,7 +637,7 @@ mod tests {
 
     #[test]
     fn desc_ring_doorbell_bookkeeping() {
-        let hal = NopHal::<ArrayMmio<2>, HostDma<Vec<u8>>>::new();
+        let hal = NopHal::new();
         let mmio = ArrayMmio::<2>::new();
         let db = Reg::<u32>::new(4);
         let mut r = DescRing::new(
@@ -700,7 +760,7 @@ mod tests {
         /// and `needs_doorbell` is exactly "tail moved since the last store".
         #[test]
         fn desc_ring_matches_fifo_and_memory(size in 2u32..17, shift in 0u8..4, ops in prop::collection::vec(any::<u8>(), 0..100)) {
-            let hal = NopHal::<ArrayMmio<1>, HostDma<Vec<u8>>>::new();
+            let hal = NopHal::new();
             let mmio = ArrayMmio::<1>::new();
             let db = Reg::<u32>::new(0);
             let entry = 1usize << shift;

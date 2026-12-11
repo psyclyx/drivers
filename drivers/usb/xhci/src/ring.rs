@@ -717,13 +717,13 @@ impl<D: DmaBuffer> EventRing<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hw::NopHal;
     use hw::dma::HostDma;
-    use hw::{ArrayMmio, NopHal};
     use proptest::prelude::*;
     use std::vec;
     use std::vec::Vec;
 
-    fn hal() -> NopHal<ArrayMmio<1>, HostDma<Vec<u8>>> {
+    fn hal() -> NopHal {
         NopHal::new()
     }
 

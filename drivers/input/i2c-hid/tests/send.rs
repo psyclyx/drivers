@@ -3,9 +3,8 @@
 
 use core::future::{Future, ready};
 
-use hw::dma::HostDma;
 use hw::testing::assert_send;
-use hw::{ArrayMmio, Diag, NopHal, Sleep};
+use hw::{Diag, NopHal, Sleep};
 use i2c::{Adapter, Addr, Client, ErrorKind, Func, I2c, Msg};
 use i2c_hid::{Config, I2cHid, polled};
 
@@ -29,7 +28,7 @@ impl I2c for Bus {
 
 #[test]
 fn control_futures_are_send() {
-    let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+    let hal = NopHal::new();
     let mut bus = Bus;
     let mut dev = I2cHid::new(Client::new(Addr::new(0x2c)), Config::new(1)).unwrap();
     let f = dev.identify(&mut bus, &hal);

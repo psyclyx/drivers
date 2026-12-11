@@ -7,7 +7,6 @@
 
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use hw::dma::HostDma;
 use hw::hal::block_on;
 use hw::{ArrayMmio, NopHal};
 use i2c::{Addr, Client, Msg};
@@ -22,7 +21,7 @@ use i2c_model::Eeprom;
 use sim::{DMA_BASE, Sim};
 
 type Regs = ArrayMmio<64>;
-type BenchHal = NopHal<Regs, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 
 /// A controller over a register array that says: DesignWare 2.01a, 64-deep
 /// FIFOs, initialised and ready.

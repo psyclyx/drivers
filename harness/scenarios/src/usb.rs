@@ -14,7 +14,7 @@ use core::fmt;
 use core::time::Duration;
 
 use hal_baremetal::{CoherentDma, VolatileMmio};
-use hw::{Barrier, Diag, DmaBuffer, DmaBytes, Mmio, PciId, PciKey, Segment, Sleep, hal::block_on};
+use hw::{DmaBuffer, DmaBytes, Hal, Mmio, PciId, PciKey, Segment, hal::block_on};
 use scsi::{Command, Inquiry, ReadCapacity10};
 use usb::class::storage::BulkOnly;
 use usb::config::Configuration;
@@ -357,7 +357,7 @@ pub fn storage_and_keyboard(ctx: &mut Ctx) -> Result {
 /// attempts, power steps); the 2 s debounce is a deadline it sleeps to,
 /// not a borrow of the host held across it.
 #[allow(clippy::too_many_arguments)]
-fn connect<H: Sleep + Barrier + Diag>(
+fn connect<H: Hal>(
     root: &mut Hub,
     host: &mut Host,
     hal: &H,

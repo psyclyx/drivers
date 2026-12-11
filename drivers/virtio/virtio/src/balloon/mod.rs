@@ -17,7 +17,8 @@
 
 pub mod wire;
 
-use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, flags};
+use hw::Hal;
+use hw::{DmaBuffer, Segment, flags};
 
 use crate::balloon::wire::{PFN_SHIFT, config, encode_pfns, towards_target};
 use crate::ctrl::{Controller, Timeouts};
@@ -173,12 +174,7 @@ impl BalloonDevice {
     }
     /// `fill_balloon()`: tell the device `pfns` on the inflate queue and
     /// count them.
-    pub async fn inflate<
-        H: Sleep + Barrier + Diag + ?Sized,
-        D: DmaBuffer,
-        T: Copy + PartialEq,
-        Q: Virtqueue<T>,
-    >(
+    pub async fn inflate<H: Hal + ?Sized, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
         &mut self,
         hal: &H,
         vq: &mut Q,
@@ -194,12 +190,7 @@ impl BalloonDevice {
     /// `leak_balloon()`: tell the device `pfns` on the deflate queue and
     /// uncount them. With `MUST_TELL_HOST` the pages may be reused only
     /// after this returns.
-    pub async fn deflate<
-        H: Sleep + Barrier + Diag + ?Sized,
-        D: DmaBuffer,
-        T: Copy + PartialEq,
-        Q: Virtqueue<T>,
-    >(
+    pub async fn deflate<H: Hal + ?Sized, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
         &mut self,
         hal: &H,
         vq: &mut Q,
@@ -222,12 +213,7 @@ pub const PFN_BUF_LEN: usize = wire::ARRAY_PFNS_MAX * 4;
 /// `vb->pfns[]`, a buffer of its own), add them as one out-buffer, kick, and
 /// wait for the device to take them (bounded by `Timeouts::request`; Linux
 /// waits unbounded on `vb->acked`). The queue must carry nothing else.
-pub async fn tell_host<
-    H: Sleep + Barrier + Diag + ?Sized,
-    D: DmaBuffer,
-    T: Copy + PartialEq,
-    Q: Virtqueue<T>,
->(
+pub async fn tell_host<H: Hal + ?Sized, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
     hal: &H,
     vq: &mut Q,
     buf: &mut D,

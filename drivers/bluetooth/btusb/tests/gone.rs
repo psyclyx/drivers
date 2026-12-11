@@ -20,11 +20,11 @@ use hw::{DmaBuffer, Segment};
 use usb::enumerate::{self, Connect};
 use usb::hub::Hub;
 use usb_model::ModelHost;
-use usb_model::sweep::{End, run_bounded};
+use usb_model::sweep::{End, HANG};
 
 macro_rules! step {
-    ($what:literal, $sim:expr, $start:expr, $fut:expr) => {
-        match run_bounded($sim, $start, $fut) {
+    ($what:literal, $sim:expr, $fut:expr) => {
+        match $sim.run_within(HANG, $fut) {
             None => return Err(End::Hung($what)),
             Some(Err(e)) => return Err(End::err($what, e.kind(), &e)),
             Some(Ok(v)) => v,
@@ -34,26 +34,22 @@ macro_rules! step {
 
 /// Returns the host operations bring-up took, for the sweep's split.
 fn path(sim: &S, host: &mut ModelHost) -> Result<u64, End> {
-    let start = sim.now();
     let ucfg = usb::Config::LINUX;
     let mut scratch = sim.alloc(4096, 64);
     let mut root = Hub::root(host);
     step!(
         "activate",
         sim,
-        start,
         root.activate(host, sim, &ucfg, &mut scratch)
     );
     let ev = step!(
         "port_event",
         sim,
-        start,
         root.port_event(host, sim, &ucfg, &mut scratch, 1, true)
     );
     let c = step!(
         "port_connect",
         sim,
-        start,
         enumerate::port_connect(
             &mut root,
             host,
@@ -71,14 +67,12 @@ fn path(sim: &S, host: &mut ModelHost) -> Result<u64, End> {
     let config: Cfg = step!(
         "configure",
         sim,
-        start,
         enumerate::configure(host, sim, &ucfg, &mut dev, &mut scratch)
     );
     let cfg = btusb::Config::LINUX;
     let (layout, binding) = step!(
         "identify",
         sim,
-        start,
         btusb::identify(host, sim, &cfg, &dev, &config, &mut scratch)
     );
     let x = BtUsb::new(
@@ -98,13 +92,12 @@ fn path(sim: &S, host: &mut ModelHost) -> Result<u64, End> {
             ..bt_hci::Config::LINUX
         },
     );
-    step!("open", sim, start, hci.open(sim));
+    step!("open", sim, hci.open(sim));
     {
         let (ctl, mut link) = hci.split();
         step!(
             "setup",
             sim,
-            start,
             btusb::setup::run(
                 ctl,
                 &mut link,
@@ -114,10 +107,10 @@ fn path(sim: &S, host: &mut ModelHost) -> Result<u64, End> {
             )
         );
     }
-    step!("init", sim, start, hci.init(sim));
+    step!("init", sim, hci.init(sim));
     let up = host.ops();
     let peer = BdAddr::from_msb([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
-    let h = step!("connect", sim, start, hci.create_connection(sim, peer)).handle;
+    let h = step!("connect", sim, hci.create_connection(sim, peer)).handle;
     let mut buf = sim.alloc(64, 64);
     let hdr = AclHeader {
         handle: h,
@@ -148,7 +141,7 @@ fn path(sim: &S, host: &mut ModelHost) -> Result<u64, End> {
     if !echoed {
         return Err(End::Hung("echo"));
     }
-    step!("close", sim, start, hci.close(sim));
+    step!("close", sim, hci.close(sim));
     Ok(up)
 }
 

@@ -240,7 +240,7 @@ impl<C: PciConfig + ?Sized> PciConfig for &C {
 /// use core::cell::Cell;
 /// use hw::pci::{ConfigMmio, PciConfig, pcie::PCI_EXP_LNKSTA};
 /// use hw::time::{ms, us};
-/// use hw::{Bound, Field, Mmio, Reg, NopHal, ArrayMmio, dma::HostDma, hal::block_on, wait};
+/// use hw::{Bound, Field, Mmio, Reg, NopHal, hal::block_on, wait};
 ///
 /// pub const DEVICE: &str = "demo";
 /// hw::errors! { pub enum Wait { LinkActive => "the link to report DLLLA" } }
@@ -250,7 +250,7 @@ impl<C: PciConfig + ?Sized> PciConfig for &C {
 ///
 /// /// `pcie_wait_for_link_status()`: LNKSTA.DLLLA set within 1 s; a
 /// /// removed port reads all ones and fails at once with `Error::Gone`.
-/// async fn wait_for_link(hal: &NopHal<ArrayMmio<1>, HostDma<[u8; 0]>>, cfg: &impl PciConfig, exp: u8) -> Result<()> {
+/// async fn wait_for_link(hal: &NopHal, cfg: &impl PciConfig, exp: u8) -> Result<()> {
 ///     let regs = ConfigMmio::new(cfg);
 ///     let lnksta: Reg<u16> = Reg::new(usize::from(PCI_EXP_LNKSTA));
 ///     let link = Bound::new(ms(1000), us(1000));

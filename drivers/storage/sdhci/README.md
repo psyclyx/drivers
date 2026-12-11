@@ -113,12 +113,12 @@ tests: 38. Model: 2.
 `tests/audit.rs` runs `probe::audit::fences` and `probe::audit::sync`
 against the `SDHCI` map over host bring-up, SD attach and ADMA2 and SDMA
 round trips (and a manual-CMD23 ADMA round trip), and wraps the register
-block in `probe::Faulty` with `GoneAfter { accesses: k }` for every `k`
-over `add_host` + card attach + one block read, SD (about 430 accesses)
-and eMMC; each run must end in `Error::Gone`, or `Ok` only when no read
-was answered by the vanished device, within 600 s of virtual time under
-Linux's own bounds. What they found, each fixed with a regression test in
-the same file:
+block in `probe::Faulty` with `probe::fault::Removal::after(k)` for
+every `k` over `add_host` + card attach + one block read, SD (about 430
+accesses) and eMMC; each run must end in `Error::Gone`, or `Ok` only when
+no read was answered by the vanished device, within 600 s of virtual time
+(`sim::Sim::run_within`) under Linux's own bounds. What they found, each
+fixed with a regression test in the same file:
 
 * **Unfenced ADMA table** (fences). The descriptor table (and the
   caller's payload) was published by a `Fence::DmaWrite` just before
@@ -229,7 +229,8 @@ complete polled integration.
 
 * `Controller<M: Mmio, D: DmaBuffer>`; every method asks only for what it
   uses: `issue`/`on_irq`/`poll` take `Clock + Barrier`, the waits
-  `Sleep + Diag`, anything that runs a request `Sleep + Barrier + Diag`.
+  `Sleep + Diag`, anything that runs a request `Hal` (`Sleep + Barrier +
+  Diag`).
 * `IrqHandle<M>` (`Controller::irq_handle`, `M: Clone`) with `take_irq`
   for interrupt context; `Controller::on_irq` applies the `Irq`. Card
   detect is `Irq::card_changed`; over-current, re-tune and unexpected bits

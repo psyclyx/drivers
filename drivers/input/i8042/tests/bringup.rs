@@ -477,7 +477,7 @@ fn custom_register_offsets() {
 
 #[test]
 fn control_futures_are_send() {
-    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
+    let hal = hw::NopHal::new();
     let mut ctrl = i8042::Controller::new(hw::testing::ZeroMmio, i8042::Config::LINUX);
     let fut = ctrl.probe(&hal);
     hw::testing::assert_send(&fut);

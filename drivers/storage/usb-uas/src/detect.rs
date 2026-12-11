@@ -113,8 +113,8 @@ pub const fn matches_class(d: &InterfaceDescriptor) -> bool {
 /// Linux `uas_find_uas_alt_setting`: the first altsetting of `interface`
 /// that is UAS.
 #[must_use]
-pub fn find_uas_alt_setting<const I: usize, const E: usize>(
-    config: &Configuration<I, E>,
+pub fn find_uas_alt_setting<const I: usize, const E: usize, const R: usize>(
+    config: &Configuration<I, E, R>,
     interface: u8,
 ) -> Option<&InterfaceInfo> {
     config
@@ -146,8 +146,8 @@ fn pipe_of(e: &EndpointInfo) -> Pipe {
 /// unless all four pipes are named. The class descriptors are read from
 /// the configuration's raw bytes ([`Configuration::raw`]).
 #[must_use]
-pub fn find_endpoints<const I: usize, const E: usize>(
-    config: &Configuration<I, E>,
+pub fn find_endpoints<const I: usize, const E: usize, const R: usize>(
+    config: &Configuration<I, E, R>,
     interface: u8,
     alt: u8,
 ) -> Option<Pipes> {
@@ -169,8 +169,8 @@ pub fn find_endpoints<const I: usize, const E: usize>(
 /// descriptors: command = EP1 OUT, status = EP1 IN, data-in = EP2 IN,
 /// data-out = EP2 OUT, provided the altsetting has those endpoints.
 #[must_use]
-pub fn fixed_order_endpoints<const I: usize, const E: usize>(
-    config: &Configuration<I, E>,
+pub fn fixed_order_endpoints<const I: usize, const E: usize, const R: usize>(
+    config: &Configuration<I, E, R>,
     interface: u8,
     alt: u8,
 ) -> Option<Pipes> {
@@ -208,9 +208,9 @@ pub struct DeviceInfo<'a> {
 impl DeviceInfo<'_> {
     /// From an enumerated device and its configuration, without strings.
     #[must_use]
-    pub fn of<const I: usize, const E: usize>(
+    pub fn of<const I: usize, const E: usize, const R: usize>(
         dev: &usb::Device,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
     ) -> Self {
         Self {
             vendor: dev.descriptor.vendor_id,
@@ -312,8 +312,8 @@ pub enum Detection {
 /// declined and altsetting 0 speaks Bulk-Only, the answer is
 /// [`Detection::BulkOnly`].
 #[must_use]
-pub fn detect<const I: usize, const E: usize>(
-    config: &Configuration<I, E>,
+pub fn detect<const I: usize, const E: usize, const R: usize>(
+    config: &Configuration<I, E, R>,
     dev: &DeviceInfo<'_>,
     flags: UasFlags,
     fixed_order_fallback: bool,
@@ -428,6 +428,23 @@ mod tests {
         assert_eq!(i.pipes.addresses(), [0x01, 0x82, 0x83, 0x04]);
         assert_eq!(i.pipes.status.max_streams, 32);
         assert_eq!(f, UasFlags::NONE);
+    }
+
+    #[test]
+    fn detection_takes_any_raw_size() {
+        let b = blob(true, true);
+        let ctx = ParseContext::new(Speed::Super, 0x0300);
+        let big = Configuration::<8, 16, 1024>::parse(&b[..], b.len(), ctx).unwrap();
+        assert_eq!(
+            detect(&big, &info(Speed::Super), UasFlags::NONE, false, true),
+            detect(
+                &parse(&b, Speed::Super),
+                &info(Speed::Super),
+                UasFlags::NONE,
+                false,
+                true
+            )
+        );
     }
 
     #[test]

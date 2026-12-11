@@ -266,7 +266,7 @@ pub fn uas_streams(ctx: &mut Ctx) -> Result {
         let mut alts = [0u8; 32];
         let bound = block_on(
             // The Pipe Usage descriptors come from `config.raw()`.
-            usb_uas::bind::<_, _, UAS_TAGS, 8, 32>(
+            usb_uas::bind::<_, _, UAS_TAGS, 8, 32, { usb::config::RAW_DEFAULT }>(
                 host,
                 hal,
                 &ucfg,

@@ -24,6 +24,7 @@
 //! | [`Controller::irq_handle`] + [`IrqHandle::take_irq`](crate::irq::IrqHandle::take_irq) + [`Controller::on_irq`] | `e1000_intr()` / `e1000_intr_msi()` / `e1000_msix_other()` |
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::lifecycle;
 use hw::pci::PciKey;
@@ -1023,7 +1024,7 @@ impl<M: Mmio> Controller<M> {
         pci: &C,
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         C: PciConfig + ?Sized,
         Q: Mmio,
         D: hw::DmaBuffer,
@@ -1211,7 +1212,7 @@ impl<M: Mmio> Controller<M> {
         mode: RxMode<'_>,
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Mmio,
         D: hw::DmaBuffer,
     {
@@ -1289,7 +1290,7 @@ impl<M: Mmio> Controller<M> {
     /// `e1000_setup_rctl()` + `e1000_configure_rx()`: `RCTL` (without
     /// packet split), `RFCTL.EXTEN`, `RXDCTL` bursting, delay timers, ITR,
     /// auto-mask, the ring registers, `RXCSUM`, then `RCTL.EN`.
-    pub async fn configure_rx<H: Sleep + Barrier + Diag + ?Sized, Q: Mmio, D: hw::DmaBuffer>(
+    pub async fn configure_rx<H: Hal + ?Sized, Q: Mmio, D: hw::DmaBuffer>(
         &mut self,
         hal: &H,
         rx: &mut RxQueue<Q, D>,
@@ -2050,9 +2051,8 @@ mod tests {
         // A `Sync` register block (`ArrayMmio` is a `Cell` array): reads
         // zero, drops writes. Only the types matter here.
         use hw::testing::ZeroMmio as Bar0;
-        type Mm = Bar0;
         type D = HostDma<std::vec::Vec<u8>>;
-        let hal = NopHal::<Mm, D>::new();
+        let hal = NopHal::new();
         let cfg =
             Config::for_pci(PciId::new(hw::pci::vendor::INTEL, quirks::dev_id::I82574L).into())
                 .unwrap();

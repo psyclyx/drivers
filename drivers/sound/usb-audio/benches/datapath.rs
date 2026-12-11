@@ -21,7 +21,7 @@
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
 use hw::dma::HostDma;
-use hw::{ArrayMmio, BusAddr, Clock as _, DmaBuffer, NopHal};
+use hw::{BusAddr, Clock as _, DmaBuffer, NopHal};
 use usb::config::{Configuration, ParseContext};
 use usb::host::{Completion, DeviceHandle};
 use usb::wire::ch9::Speed;
@@ -34,7 +34,7 @@ use usb_audio::{
 use usb_model::audio::Uac2Interface;
 
 type Dma = HostDma<Vec<u8>>;
-type Hal = NopHal<ArrayMmio<4>, Dma>;
+type Hal = NopHal;
 
 #[path = "../tests/common/null_host.rs"]
 mod null_host;

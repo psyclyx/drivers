@@ -62,7 +62,7 @@ Values the caller owns separately, each `&mut self` on mutation:
 
 ```text
 Controller<M: Mmio, D>        one per device; owns M (BAR0), admin SQ/CQ memory (D), State, Params
-  ├─ enable / disable / shutdown                         async, &mut self; H: Sleep + Barrier + Diag
+  ├─ enable / disable / shutdown                         async, &mut self; H: Hal
   ├─ submit_admin / poll_admin                           sync admin channel, B: Barrier, never logs
   ├─ admin_command                                       async wrapper: submit, poll under Timeouts::admin, match cid
   ├─ identify_controller / identify_namespace / ...       async, &mut self, caller's 4 KiB buffer
@@ -111,7 +111,7 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `wire::sqe`, `wire::cqe`, `wire::status` | T3 | proptest round trips; Kani `sqe_cid_roundtrip_preserves_other_bytes`, `cqe_roundtrip`, `status_word_roundtrip` (exhaustive over all 16-bit words / 64 symbolic bytes) |
 | `wire::admin`, `wire::nvm`, `wire::sgl`, `wire::features`, `wire::identify` | T3 | proptest encode∘decode = id; Kani `admin_encoders_roundtrip`, `rw_roundtrip`, `descriptor_roundtrips`, `number_of_queues_roundtrip` |
 | `prp` (PRP list / SGL construction, format heuristic) | T3 | proptest against an independent spec walker (every page visited exactly once, chaining across list pages, random segment shapes and page sizes); Kani `prps_for_two_pages`, `prp_entry_count_bounds` |
-| `queue` (SQ/CQ rings, phase detection, state restore) | T2 | proptest FIFO model with arbitrary producer/consumer interleaving over all depths 2..17; proptests that a queue restored from its reported indices behaves as the original and that impossible indices are refused; Kani `sq_index_restore_is_consistent` (index validity and ring distance for every depth 2..=65536); Miri clean |
+| `queue` (SQ/CQ rings over `hw::DescRing`/`hw::PhaseRing`, phase detection, state restore via `DescRing::restore`/`PhaseRing::restore`) | T2 | proptest FIFO model with arbitrary producer/consumer interleaving over all depths 2..17; proptests that a queue restored from its reported indices behaves as the original and that impossible indices are refused; Kani `sq_index_restore_is_consistent` (index validity and ring distance for every depth 2..=65536); Miri clean |
 | `quirks` | T1 | table lookups incl. duplicated ids (first match wins), string matching semantics, depth policy |
 | `ctrl` (bring-up, reset, shutdown, queue create/delete, AER, timeouts, quirk sequencing) | T2 | 21 scenario tests + 9 fault-injection tests against the model: register ordering, fence audit, `Send` control futures, `CAP.TO`/`CRTO` timeouts to the millisecond, 2300 ms quirk delay, medium-priority SQ, identify-keyed quirks, CFS detection and recovery, admin timeouts, stale completions, vanished device, subsystem reset |
 | `io` (data path) | T2 | 10 scenario tests (a live pair moved between contexts as `state()` + buffers and rebuilt with `from_parts`, page-boundary and >1-page PRP lists, SGLs, flush/zeroes/discard, queue full, 500 completions over a 5-deep ring, SQHD reclaim, desync detection, vector tracking, 16 KiB pages with DSTRD=2) + property test of random I/O sequences vs a shadow namespace |
@@ -127,11 +127,12 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
   `delete_io_queue_pair` zeroed the deleted CQ (`IoQueuePair::reset`) and
   the next register write (shutdown's `CC`) was not ordered after it; it
   now issues `Fence::DmaWrite` (Linux's `writel()` implies the barrier).
-* Surprise removal (`tests/audit.rs`): `probe::Faulty` with `GoneAfter {
-  accesses: k }` at every access of attach, enable, identify, queue count,
-  AEN, I/O pair creation and a first submission, with Linux's timeouts:
-  every run ends in `Error::Gone` (or `Ok` when no read was lost) without
-  a panic or a hang. Found and fixed: a removal between the `CSTS` check
+* Surprise removal (`tests/audit.rs`): `probe::Faulty` with
+  `probe::fault::Removal::after(k)` at every access of attach, enable,
+  identify, queue count, AEN, I/O pair creation and a first submission,
+  with Linux's timeouts: every run ends in `Error::Gone` (or `Ok` when no
+  read was lost) without a panic or a hang (`sim::Sim::run_within`, 600 s
+  of virtual time). Found and fixed: a removal between the `CSTS` check
   and the `CAP` read made `CAP` all ones, reported as
   `Unsupported::PageSize`; `CAP`/`VS` of all ones are now `Gone` in
   `Controller::new`, `enable` and `enable_inner` (`Cap::is_gone`,

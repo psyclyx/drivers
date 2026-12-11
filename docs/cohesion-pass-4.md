@@ -1406,3 +1406,154 @@ tour; every item below has a rustdoc example.
   (core → core is allowed; the no_std → std rule and cargo's cycle check
   already give the D2 order hw ← probe ← sim). `probe`'s dev-dependencies
   on `nvme`/`nvme-model`/`sim` are dev edges, allowed.
+
+## Outcome (Phase 5)
+
+Measured, not estimated: `docs/measure/measure.sh` (bash + a perl comment/test
+stripper) run over `4ce0405` (the wave-5 tree the plan counted) and over
+the final pass-4 tree. Its definitions reproduce §1.1's baseline exactly
+(B1 7,966/111/1,846/103/569, B2 102/51/19, B3 31/513/144/48, B4 544/2,100,
+B5 35/6,049/31, B9 15/14, B12 14,314/13,137), so the columns compare.
+"Driver code" is the 38 crates that exist in both trees (drivers, subsys,
+`fb`, `scsi`), non-test `src/` lines, comments ignored.
+
+### Boilerplate by category (§1.1)
+
+| # | What was counted | Before | After | Δ |
+|---|------------------|-------:|------:|--:|
+| B1 | `error.rs` non-test lines | 7,966 | 4,605 | −3,361 |
+| | hand-written `Display` impls in `error.rs` (count / lines) | 111 / 1,846 | 18 / 221 | −1,625 lines |
+| | `From` impls in `error.rs` (count / lines) | 103 / 569 | 47 / 371 | −198 lines |
+| | `from_wait` / `timed_out` / `wait_err` helpers (lines) | 253 | 0 | −253 |
+| | shared cost: `hw::error` (non-test) | 19 | 482 | +463 |
+| B2 | pre-label `wait_*` calls (lines) | 750 | 0 | −750 |
+| | local `.wait_bit(` / `.wait(` calls and wrapper fns (lines) | 720 | 0 | −720 |
+| | labelled `wait::*` calls (count / lines) + `Paced` loops | — | 146 / 1,196 + 11 | +1,207 |
+| | `.x_poll` references / `let t = ..timeouts` lines | 203 / 133 | 25 / 83 | −228 |
+| | `WaitError` mapping lines outside `error.rs` + `Err(t) =>` arms | 68 | 0 | −68 |
+| | shared cost: `hw::wait` (non-test) | 114 | 792 | +678 |
+| B3 | `Timeouts` struct lines / fields / `_poll` twins | 1,371 / 513 / 144 | 1,185 / 393 / 15 | −186 / −120 / −129 |
+| | `impl Timeouts` lines | 792 | 662 | −130 |
+| | `impl Default { LINUX }` copies | 48 | 4 | −44 |
+| | `fast()`-style test helpers (count / lines) | 29 / 246 | 38 / 334 | +88 |
+| B4 | `log!` calls / lines | 544 / 2,100 | 423 / 1,443 | −121 / −657 |
+| | messages with a hand-typed `"crate: "` prefix | 544 | 2 | −542 |
+| B5 | `tests/common/mod.rs` lines | 6,049 | 6,365 | +316 |
+| | `world`/`world_with`/`bring_up`/`ms`/`us` helpers (lines) | 777 | 723 | −54 |
+| | `BusAddr(0x1000_0000)` literals | 86 | 8 | −78 |
+| | hand-matched `Access::Read/Write` sites in tests | 99 | 76 | −23 |
+| B6 | boot harness lines (boot-qemu + boot-qemu-x86 + scenarios) | 15,238 | 12,306 | −2,932 |
+| | lines identical between the two boot crates | 3,687 | 140 | −3,547 |
+| B7 | igb / igc / e1000e `src` lines | 10,835 / 9,452 / 15,505 | 8,909 / 7,694 / 16,315 | −1,926 / −1,758 / +810 |
+| | igb–igc functions with identical bodies (lines) | 379 | 181 | −198 |
+| | shared cost: `intel-eth` + `spec/eth` | — | 4,090 + 1,951 | +6,041 |
+| B8 | model `gone`/`vanished` flags / guard files | 32 / 30 | 2 / 2 | −30 / −28 |
+| | `DwordRegs` delegate lines | 601 | 577 | −24 |
+| | hex register consts re-typed in models | 98 | 55 | −43 |
+| | shared cost: `sim` | 1,165 | 1,738 | +573 |
+| B9 | `for_pci_config` fns (lines) / `0x8086` definitions | 81 / 14 | 0 / 3 | −81 / −11 |
+| B10 | driver-local calendar / BCD / tag-mask / CRC / ext-cap walk copies | 13 / 5 / 4 / 6 / 4 | 0 / 0 / 0 / 1 / 0 | −31 (now in `spec/rtc`, `TagSet`, `spec/eth`, `hw::pci`) |
+| B11 | `//!` lines in `lib.rs` / accessor lines | 3,695 / 330 | 4,020 / 337 | +325 / +7 (kept by D9; Lifecycle tables grew) |
+| B12 | `regs.rs` / `quirks.rs` non-test lines | 14,314 / 13,137 | 14,686 / 13,022 | +372 / −115 (now 43 machine-readable `regs!` maps) |
+
+Reading it honestly:
+
+* The per-driver boilerplate the plan targeted went: error plumbing
+  −3,361 lines in `error.rs` (≈ −2,900 net of `hw::error`), hand-typed log
+  prefixes 544 → 2, `from_wait`-style glue and pre-label waits to zero,
+  boot-crate duplication −3,547 identical lines, model vanish guards 30 → 2.
+* Waits (B2) are **net about +400** once `hw::wait` is counted: the
+  labelled forms cost a label and a `Bound` per call, and `hw::wait` gained
+  `Paced`, `backoff`, events and their proofs. What was bought is not
+  lines: every wait now reports `Event::Waited` with its bound and last
+  value, and all-ones is `Gone` everywhere.
+* The Intel family (B7) is **net about +3,200**: `intel-eth` and
+  `spec/eth` are full codecs with proptests and 21 + Kani harnesses, not
+  just the removed copies; e1000e grew (+810) with its info rows and the
+  MDIC/NVM adoption. r8169 grew +796 the same way.
+* Test scaffolding (B5) grew: `tests/` across the 38 crates went
+  45,769 → 56,600 lines, almost all of it the audit and surprise-removal
+  sweeps.
+* Totals: driver code 205,983 → 206,872 non-test lines (+889) with four
+  new shared crates (6,530 non-test lines) on top; models 43,627 → 46,072;
+  harness 15,238 → 12,306; `hw` 4,428 → 9,128, `sim` 1,165 → 1,738,
+  `probe` 0 → 3,178. The plan's "6–8k lines removed" did not happen in net
+  terms; the removed boilerplate was re-spent on shared, verified forms and
+  on audits.
+
+### Verification counts
+
+* **Kani harnesses** (`#[kani::proof]`, whole tree): 473 → 526. Drivers
+  458 → 459, new spec/family crates 0 → 41, `hw` 15 → 24. No crate's count
+  dropped; moved harnesses (pci back-off → `hw::wait::Backoff` plus a pci
+  schedule harness, three HID harnesses usb → `spec/hid`) kept their
+  totals.
+* **Tests**: 2,851 (nextest, workspace, all passing) at the end of Phase 5, plus doctests. No
+  count was recorded for `4ce0405`; as a static proxy, `#[test]`
+  attributes went 2,467 → 2,865 (proptest-generated cases not counted).
+
+### What the audits found (Phases 2C–5)
+
+Every DMA driver has a `probe::audit::{fences, sync}` test against its
+`regs!` map and every register-driven driver a surprise-removal sweep at
+every access of bring-up (and of the data path where cheap). Each finding
+was fixed in the driver with the test as its regression.
+
+* **Missing write fences** (a register write that could overtake the DMA
+  writes it publishes; Linux's `writel()` implies the barrier): nvme ×3
+  (`CC`/`AQA` after zeroing the admin CQ, queue delete), hda ×2, ahci,
+  ufs (MCQ enable), sdhci (ADMA table), e1000e, igb, igc, r8169, virtio
+  (queue setup), xhci (`DCBAAP`/`CRCR`/`ERSTBA`).
+* **Missing cache maintenance** (`sync_for_device`/`sync_for_cpu`): xhci
+  (contexts, rings, DCBAA, scratchpad, ERST), r8169 (descriptor reads), usb
+  Bulk-Only (the extra CBW byte).
+* **Data corruption**: sdhci without Auto CMD23 reused the previous
+  request's ADMA table after a manual CMD23.
+* **Surprise removal** (an all-ones read taken as data or status, a wait
+  spinning out its bound, or a hang): nvme, ahci, ufs, sdhci, pci (phantom
+  functions; Phase 5: `enable`/`set_master`/`intx`/`disable` and the
+  DEVCTL/PMCSR/ACS/PTM/AER read-modify-writes, including an FLR that
+  `set_mps` could start on a removed device; DPC's busy wait), e1000e, igb,
+  igc, r8169, virtio, bochs, i801, designware, xhci (a removed controller
+  looked halted), usb, uas, pit, hpet, arm-timer, apic, gic, rtc-cmos,
+  pl031 and pl011 (Phase 5: a cell gone at attach is `Gone`, not "not a
+  PL0xx"), ipmi, uart8250, i8042, tpm.
+* **Other fixes on the way**: pci SR-IOV disable used the wrong delay;
+  RRS-stuck functions no longer abort enumeration.
+
+### Phase 5: what landed and what was decided
+
+* **Shims removed.** The deprecated `wait_for`/`wait_field`/`wait_bit` and
+  `WaitError` are gone; `Hal` is the blanket alias of
+  `Sleep + Barrier + Diag` with no associated types; `NopHal` lost its type
+  parameters (so `testing::SendHal` went with them); 418
+  `Sleep + Barrier + Diag` bounds became `Hal`. The `Hal` impls in `sim`,
+  `probe`, `hal-baremetal` and the harness were deleted (the blanket
+  covers them).
+* **New shared forms**: `testing::ZeroConfig`; `AmbaId::identify` with
+  `NotAmba::{Gone, NotPrimeCell}`; `DescRing::restore`/`PhaseRing::restore`
+  (Kani-proved; nvme's queue restore stopped replaying claims);
+  `Paced::not_yet_in`/`expired`; `Sim::run_within` (replaced 18 local hang guards); `probe::Removal` (shared-counter removal plan, replaced the
+  local ones), `FaultyConfig`/`TracedConfig` (`PciConfig` adapters);
+  `audit::sync(..).publishing(..)` (per-buffer read rule; btusb's hand
+  filter deleted, the usb model's doorbell now carries the range).
+* **Adopted**: pci `backoff.rs` deleted for `wait::backoff`, config-space
+  waits through `ConfigMmio`; ipmi `exec`, r8169 PHY waits on `Paced`;
+  igb statistics on `intel_eth::stats` and its removal sweep extended over
+  the data path, down and reset; class drivers generic over the raw
+  configuration size; three HID Kani harnesses moved to `spec/hid`; gic
+  model decodes through the driver's maps; virtio class features gate
+  their wire modules, error rows and proofs; hda vendor ids from
+  `hw::pci::vendor`; the QEMU runs print a per-device wait summary
+  (P4-f, without per-operation MMIO counts).
+* **Decided against**: a ufs dedicated device-management hardware queue
+  (works without driver support; Linux uses the reserved tag of a shared
+  queue as this driver does); turning e1000e's ~40 remaining
+  `mac >= pch_*` checks into table columns (one reader each, and it would
+  break line-by-line comparison with Linux). Open items with reasons are in
+  `docs/cohesion-pass-4-inbox.md`.
+
+**Final gate (Phase 5):** `scripts/check.sh` ALL GREEN (fmt, deps,
+clippy, 2,851 tests + doctests, wasm32 and bare-metal builds, docs, Kani
+for every no_std crate); `scripts/qemu-run.sh` 34/34;
+`scripts/qemu-run-x86.sh` 25/25; `scripts/asm-check.sh` OK.

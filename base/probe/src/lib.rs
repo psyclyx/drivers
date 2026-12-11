@@ -89,7 +89,7 @@ mod proofs;
 /// The device name [`LogSink`] logs under.
 pub const DEVICE: &str = "probe";
 
-pub use fault::{Faulty, FaultyHal, Plan};
+pub use fault::{Faulty, FaultyConfig, FaultyHal, Plan, Removal};
 pub use record::{AsRecord, Dir, Dma, DmaOp, Io, Record, Stamped, Tag};
 pub use sink::{CellRing, LogSink, Sink};
-pub use traced::{NoClock, Traced, TracedDma, TracedHal};
+pub use traced::{NoClock, Traced, TracedConfig, TracedDma, TracedHal};

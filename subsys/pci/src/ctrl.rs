@@ -13,6 +13,7 @@
 use core::time::Duration;
 
 use hw::time::{ms, s, us};
+use hw::wait::Backoff;
 use hw::{Bound, Diag, Sleep};
 
 use crate::assign::{self, AssignOutcome, AssignPolicy, HostWindows};
@@ -25,28 +26,29 @@ use crate::topology::{Function, Topology};
 /// Every bound and fixed delay of the core, with Linux's values in
 /// [`LINUX`](Self::LINUX). Tests shorten them; kernels do not.
 ///
-/// A [`Bound`] marked *doubling* is polled the way Linux polls a function
-/// that may take seconds: first after `poll`, then after twice that, and
-/// so on, the last sleep cut short at `limit`.
+/// A [`Backoff`] is polled the way Linux polls a function that may take
+/// seconds: first after `poll`, then after twice that, and so on (Linux
+/// sets no cap: `max` is [`DOUBLING`]), the last sleep cut short at
+/// `limit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// Configuration Request Retry Status on a vendor-id read, doubling
+    /// Configuration Request Retry Status on a vendor-id read
     /// (`pci_scan_device()`: `60*1000` ms; `pci_bus_wait_rrs()` sleeps 1,
     /// 2, 4, ... ms).
-    pub rrs: Bound,
+    pub rrs: Backoff,
     /// After this long in [`rrs`](Self::rrs), each further retry is
     /// logged (`pci_bus_wait_rrs()`: `delay >= 1000`).
     pub rrs_note: Duration,
-    /// A function to answer after a reset, doubling
+    /// A function to answer after a reset
     /// (`PCIE_RESET_READY_POLL_MS`; `pci_dev_wait()` sleeps 1, 2, 4, ... ms).
-    pub reset_ready: Bound,
+    pub reset_ready: Backoff,
     /// After setting `BCR_FLR` before the first access ("a device must
     /// complete an FLR within 100ms", `pcie_flr()`).
     pub flr: Duration,
-    /// `DEVSTA.TRPND` (or `AF_STATUS.TP`) to clear, doubling
+    /// `DEVSTA.TRPND` (or `AF_STATUS.TP`) to clear
     /// (`pci_wait_for_pending()`: four looks, sleeping 100, 200, 400 ms
     /// between).
-    pub pending: Bound,
+    pub pending: Backoff,
     /// D3hot to D0 and D0 to D3hot (`PCI_PM_D3HOT_WAIT`, 10 ms).
     pub d3hot: Duration,
     /// To or from D2 (`PCI_PM_D2_DELAY`, 200 µs).
@@ -79,15 +81,20 @@ pub struct Timeouts {
     pub vf_disable: Duration,
 }
 
+/// The cap of Linux's RRS, reset-readiness and pending-transaction back-offs:
+/// none (`pci_bus_wait_rrs()`, `pci_dev_wait()` and `pci_wait_for_pending()`
+/// double `delay` until the timeout).
+pub const DOUBLING: Duration = Duration::MAX;
+
 impl Timeouts {
     /// Linux's numbers (`drivers/pci/pci.c`, `probe.c`, `pci.h`,
     /// `pciehp_hpc.c`, `dpc.c`, `iov.c`).
     pub const LINUX: Self = Self {
-        rrs: Bound::new(s(60), ms(1)),
+        rrs: Bound::new(s(60), ms(1)).backoff(DOUBLING),
         rrs_note: s(1),
-        reset_ready: Bound::new(s(60), ms(1)),
+        reset_ready: Bound::new(s(60), ms(1)).backoff(DOUBLING),
         flr: ms(100),
-        pending: Bound::new(ms(700), ms(100)),
+        pending: Bound::new(ms(700), ms(100)).backoff(DOUBLING),
         d3hot: ms(10),
         d2: us(200),
         bus_reset: ms(2),
@@ -275,7 +282,7 @@ mod tests {
     #[test]
     fn control_futures_are_send_and_small() {
         use hw::NopHal;
-        use hw::dma::HostDma;
+
         use hw::testing::assert_send;
         // An empty segment: `ArrayMmio` is not `Sync` (it is `Cell`s), so a
         // stateless configuration space stands in for the caller's.
@@ -287,7 +294,7 @@ mod tests {
             }
             fn write32(&self, _: Bdf, _: u16, _: u32) {}
         }
-        let hal = NopHal::<hw::ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+        let hal = NopHal::new();
         let ctrl = Controller::new(Empty, Config::new(0, 0, HostWindows::default())).unwrap();
         let mut topo = Topology::<64>::new();
         let bdf = Bdf::new(0, 0, 0);

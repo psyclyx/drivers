@@ -6,12 +6,13 @@
 //! `mmc_set_timing`).
 //!
 //! Every function takes the [`Controller`] and the caller's `hal` and waits
-//! only through [`Controller::request`] and [`Sleep::sleep`].
+//! only through [`Controller::request`] and [`Sleep::sleep`](hw::Sleep::sleep).
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::wait::{Backoff, Paced};
-use hw::{Barrier, Bound, Diag, DmaBuffer, Mmio, Segment, Sleep, log};
+use hw::{Bound, Diag, DmaBuffer, Mmio, Segment, log};
 
 use crate::card::{Card, CardKind};
 use crate::ctrl::Controller;
@@ -29,7 +30,7 @@ pub const F_INIT: u32 = 400_000;
 /// `mmc_wait_for_cmd(host, cmd, retries)`: send `cmd`, resending it up to
 /// `retries` more times on a command error (`mmc_request_done`'s
 /// `cmd->retries` loop). A vanished card or controller is not retried.
-pub async fn cmd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn cmd<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     cmd: Command,
@@ -48,7 +49,7 @@ pub async fn cmd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 /// `mmc_app_cmd`: CMD55 with the card's RCA (0 before one is assigned);
 /// `Err(Unsupported)`-like failure if the card does not acknowledge
 /// `APP_CMD` ("Check that card supported application commands").
-pub async fn app_cmd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn app_cmd<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     rca: u16,
@@ -68,7 +69,7 @@ pub async fn app_cmd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 
 /// `mmc_wait_for_app_cmd`: CMD55 then the application command, the pair
 /// retried `MMC_CMD_RETRIES` times.
-pub async fn app<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn app<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     rca: u16,
@@ -92,7 +93,7 @@ pub async fn app<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 
 /// `mmc_go_idle`: CMD0 with a millisecond on either side ("Non-SPI hosts
 /// need to prevent chipselect going active during GO_IDLE").
-pub async fn go_idle<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn go_idle<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
 ) -> Result<()> {
@@ -112,7 +113,7 @@ pub async fn go_idle<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 /// `mmc_send_if_cond`: CMD8 with the voltage window and check pattern;
 /// `Err(IfCondMismatch)` if the echo differs, the command's error if the
 /// card is not a v2.00 SD card.
-pub async fn send_if_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn send_if_cond<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
@@ -134,7 +135,7 @@ pub async fn send_if_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 /// with `sd_busy_cb`/`mmc_busy_cb`): an inquiry (`ocr == 0`) is one shot;
 /// otherwise poll every `period` until `OCR_CARD_BUSY` (power-up done) or
 /// `bound` elapses.
-async fn op_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+async fn op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     sd: bool,
@@ -163,7 +164,7 @@ async fn op_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 
 /// `mmc_send_app_op_cond`: ACMD41 until the card reports power-up done
 /// (2 s, every 10 ms). Returns the card's OCR.
-pub async fn send_app_op_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn send_app_op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
@@ -173,7 +174,7 @@ pub async fn send_app_op_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// `mmc_send_op_cond`: CMD1 until power-up is done (1 s, every 4 ms).
-pub async fn send_op_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn send_op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
@@ -183,7 +184,7 @@ pub async fn send_op_cond<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// `mmc_send_cid` / `mmc_all_send_cid`: CMD2, the raw CID words.
-pub async fn all_send_cid<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn all_send_cid<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
 ) -> Result<[u32; 4]> {
@@ -199,7 +200,7 @@ pub async fn all_send_cid<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// `mmc_send_relative_addr`: SD CMD3, the card publishes its RCA (R6).
-pub async fn send_relative_addr<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn send_relative_addr<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
 ) -> Result<u16> {
@@ -215,7 +216,7 @@ pub async fn send_relative_addr<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag
 }
 
 /// `mmc_set_relative_addr`: MMC CMD3, the host assigns `rca`.
-pub async fn set_relative_addr<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn set_relative_addr<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     rca: u16,
@@ -236,7 +237,7 @@ pub async fn set_relative_addr<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>
 }
 
 /// `mmc_send_csd`: CMD9, the raw CSD words.
-pub async fn send_csd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn send_csd<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     rca: u16,
@@ -253,7 +254,7 @@ pub async fn send_csd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// `mmc_select_card` (`_mmc_select_card` with an RCA): CMD7, R1.
-pub async fn select_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn select_card<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     rca: u16,
@@ -270,7 +271,7 @@ pub async fn select_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// `mmc_send_status`: CMD13, the R1 card status.
-pub async fn send_status<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn send_status<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     rca: u16,
@@ -297,7 +298,7 @@ fn busy_pace<M: Mmio, D: DmaBuffer>(ctrl: &Controller<M, D>, bound: Duration) ->
 /// programming state, sleeping 32 µs doubling to 32 ms between polls, up
 /// to `bound`. Error bits in the status end the wait with
 /// `Err(CardStatus)`.
-pub async fn poll_for_busy<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn poll_for_busy<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     rca: u16,
@@ -319,7 +320,7 @@ pub async fn poll_for_busy<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 /// `__mmc_poll_for_busy` with `mmc_busy_cb` over the host's `card_busy`
 /// (`sdhci_card_busy`: DAT0 low), as `__mmc_switch` and erase use it:
 /// the same back-off, up to `bound`.
-pub async fn poll_dat0<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn poll_dat0<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     bound: Duration,
@@ -376,7 +377,7 @@ pub const fn data_timeout(card: &Card, dir: Direction, clock: u32) -> (u32, u32)
 /// `mmc_read_ssr`, `mmc_sd_switch`, `mmc_send_cxd_data`). `app` sends
 /// CMD55 first with `rca`. The bytes are left in `scratch` for the caller
 /// to decode after `sync_for_cpu`.
-pub async fn read_reg<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn read_reg<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
@@ -414,7 +415,7 @@ pub async fn read_reg<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBu
 /// `mmc_power_up(host, ocr)`: VDD at the highest voltage of `ocr`, 1-bit
 /// bus, legacy timing, 3.3 V signalling, wait `power_delay`, start the
 /// clock at [`F_INIT`] (or the host minimum above it), wait again.
-pub async fn power_up<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn power_up<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
@@ -451,7 +452,7 @@ pub async fn power_up<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 
 /// `mmc_power_off`: clock and VDD off, initial bus state, then 1 ms
 /// ("Some configurations ... need to wait a while").
-pub async fn power_off<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn power_off<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
 ) -> Result<()> {
@@ -470,7 +471,7 @@ pub async fn power_off<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// `mmc_set_clock`: clamp to the host's `f_max` and apply.
-pub async fn set_clock<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn set_clock<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     hz: u32,
@@ -481,7 +482,7 @@ pub async fn set_clock<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// `mmc_set_bus_width`.
-pub async fn set_bus_width<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn set_bus_width<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     w: BusWidth,
@@ -492,7 +493,7 @@ pub async fn set_bus_width<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// `mmc_set_timing`.
-pub async fn set_timing<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn set_timing<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     t: Timing,

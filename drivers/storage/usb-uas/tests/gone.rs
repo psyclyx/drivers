@@ -14,13 +14,12 @@ use hw::DmaBuffer;
 use hw::error::Kind;
 use scsi::Command;
 use usb::wire::ch9::Speed;
-use usb_model::sweep::{End, run_bounded, sweep};
+use usb_model::sweep::{End, HANG, sweep};
 use usb_model::uas::UasConfig;
 use usb_model::{ModelConfig, ModelHost};
 use usb_uas::{Bound, Config, HostByte, Uas};
 
 fn path(w: &mut World<ModelHost>) -> End {
-    let start = w.sim.now();
     let sim = w.sim.clone();
     if let Err(e) = w.bring_up() {
         return End::err("bring_up", e.kind(), &e);
@@ -34,11 +33,7 @@ fn path(w: &mut World<ModelHost>) -> End {
     let mut buf = w.alloc(4096);
     let dev = w.device();
     let mut run = |w: &mut World<ModelHost>, what: &'static str, r: &usb_uas::Request| {
-        match run_bounded(
-            &sim,
-            start,
-            u.command(&mut w.host, &sim, &w.usb, &dev, &mut io, r),
-        ) {
+        match sim.run_within(HANG, u.command(&mut w.host, &sim, &w.usb, &dev, &mut io, r)) {
             None => Err(End::Hung(what)),
             Some(Err(e)) => Err(End::err(what, e.kind(), &e)),
             // DID_NO_CONNECT: the command ended because the device or its

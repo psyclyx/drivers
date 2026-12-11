@@ -120,7 +120,7 @@ the Skylake `CGCTL` toggle is not done.
 | Memory ordering | T2 | `probe::audit::fences` and `probe::audit::sync` over bring-up, codec enumeration and init, and a played buffer find nothing (`bring_up_and_playback_pass_the_fence_and_sync_audits`); the audit found the missing fences in `Stream::reset` and before `RUN`, now issued |
 | Fault handling | T2 | No responses → polling → single-command mode in Linux's time (and the rings stopped); fallback forbidden (`GiveUp`); the one bus reset when allowed; the polling flip logged; slow responses within the bound; `CRST` stuck → `Fault::NotReady` at the 100 ms bound; `CORBRP` reset stuck reported as `Event::Ignored`, skipped on NVIDIA; no codecs; FIFOE/DESE reported and DESE stopping the engine; position stuck; a 200-response unsolicited storm bounded by the 64-entry queue; RIRB overrun; vanished device before and after bring-up; `gone_after_every_access_is_reported_as_gone` (`probe::Faulty` with `GoneAfter { accesses: k }` for every k over attach, chip init, codec detection and enumeration, stream prepare/start, interrupts and stop: always `Error::Gone`, never `Ok`, a timeout or a panic); power-state timeout naming the node; `CTX_WORKAROUND`'s deferred RIRB read (`ctx_workaround_defers_the_rirb_read`) |
 | Tables, register maps | T1 | `azx_ids` row count and spot checks (QEMU ICH6, Skylake, NVIDIA fallback, ATI snoop), denylist, position-fix list, `default_bdl_pos_adj`, `max_codecs`, `Timeouts::LINUX`/`Retries::LINUX` values; `regs::HDA`/`sd::SD` lookups name every stream-block access |
-| Control futures | T0 | `control_futures_are_send`: `hw::testing::assert_send` on every main control future over `NopHal`, a `Sync` register block and `HostDma` (sizes below) |
+| Control futures | T0 | `control_futures_are_send`: `hw::testing::assert_send` on every main control future over `NopHal`, `hw::testing::ZeroMmio` and `HostDma` (sizes below) |
 | Whole stack | T2+ | `hda_wasm_demo` under `wasmtime`; `boot-qemu` on aarch64 against QEMU 11.1.2's `intel-hda` + `hda-duplex`: bring-up, enumeration, parse, two-period 48 kHz playback with BCIS and position advance, clean stop |
 
 `scripts/kani.sh -p pure-hda` runs the 9 harnesses. Miri runs
@@ -130,7 +130,7 @@ and `x86_64-unknown-none` builds in `scripts/check.sh`.
 
 ## Performance
 
-`cargo bench -p pure-hda` (criterion, `NopHal<ArrayMmio, HostDma<Vec<u8>>>`,
+`cargo bench -p pure-hda` (criterion, `NopHal`,
 x86_64, release profile, one operation per iteration):
 
 | Benchmark | What it measures | Time |
@@ -260,3 +260,7 @@ stop: ctrl.stop_streams(hal, &mut [&mut s]).await?; init::cleanup_stream(..).awa
   `Stream::set_stripe` exists, the SDO computation does not.
 * The DMI-keyed denylists and the power-save denylist (DMI strings are the
   caller's).
+* `CTX_WORKAROUND`'s 80 µs settle before reading the RIRB (`azx_interrupt`'s
+  `udelay(80)`) has no synchronous form: `Controller::on_irq` returns
+  `RirbWork::After(d)` and the caller schedules `read_rirb` (a verb waiting
+  in `exec_verb` reads the ring on its own poll meanwhile).

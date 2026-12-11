@@ -327,6 +327,13 @@ fn bt_busy_from_start_hits_the_transaction_bound() {
     );
     let waited = sim.now().since(t0);
     assert!(waited >= cfg.transaction_bound(), "{waited:?}");
+    // The transaction wait reports itself (`wait::Paced`).
+    let ev = sim.events();
+    assert!(
+        ev.iter()
+            .any(|e| e.starts_with("ipmi: wait Transaction timed out")),
+        "{ev:?}"
+    );
     assert!(sim.with_device(|m, _| m.bmc.stats.hw_resets) >= 2);
     assert!(bt.sm().is_idle(), "reset after the timeout");
 }

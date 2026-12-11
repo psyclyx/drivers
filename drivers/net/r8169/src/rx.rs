@@ -347,12 +347,12 @@ const fn _layouts_agree() {
 mod tests {
     use super::*;
     use crate::error::Invalid;
+    use hw::NopHal;
     use hw::dma::HostDma;
-    use hw::{ArrayMmio, NopHal};
     use std::vec;
     use std::vec::Vec;
 
-    type TestHal = NopHal<ArrayMmio<1>, HostDma<Vec<u8>>>;
+    type TestHal = NopHal;
 
     fn queue(count: u32, opts: RxOptions) -> RxQueue<HostDma<Vec<u8>>> {
         RxQueue::new(

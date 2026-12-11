@@ -5,25 +5,23 @@
 //!   created, a block is written and read back; `probe::audit::fences` and
 //!   `probe::audit::sync` must find nothing against [`nvme::regs::NVME`].
 //! * Removal: the register block is wrapped in `probe::Faulty` with
-//!   `GoneAfter { accesses: k }` for every `k` up to the access count of a
+//!   `Removal::after(k)` for every `k` up to the access count of a
 //!   clean bring-up. Every run must end in `Error::Gone` (or `Ok` when the
 //!   only accesses lost were writes the driver never needed to read back),
 //!   within a bounded virtual time, without a panic.
 
 mod common;
 
-use core::cell::Cell;
 use core::time::Duration;
 
 use common::*;
 use hw::Kind;
-use hw::regmap::Width;
 use nvme::ctrl::Controller;
 use nvme::io::IoQueuePair;
 use nvme::prp::{PageSize, build_contiguous_prps};
 use nvme::regs::NVME;
 use nvme_model::{ModelConfig, NvmeModel};
-use probe::fault::{Faulty, GoneAfter, Plan};
+use probe::fault::{Faulty, Removal};
 use probe::{Stamped, audit, decode};
 use sim::{DMA_BASE, DmaBuffer, Sim};
 
@@ -93,25 +91,6 @@ fn bring_up_io_and_shutdown_are_synced() {
     assert_eq!(unsynced, [], "nvme: DMA accesses without cache maintenance");
 }
 
-/// `GoneAfter` that also counts the reads the vanished device answered
-/// (with all ones): a run that lost none may legitimately succeed.
-struct Removal {
-    gone: GoneAfter,
-    lost_reads: Cell<u64>,
-}
-
-impl Plan for Removal {
-    fn read(&self, n: u64, offset: usize, width: Width, device: impl FnOnce() -> u64) -> u64 {
-        if n >= self.gone.accesses {
-            self.lost_reads.set(self.lost_reads.get() + 1);
-        }
-        self.gone.read(n, offset, width, device)
-    }
-    fn write(&self, n: u64, offset: usize, width: Width, value: u64) -> Option<u64> {
-        self.gone.write(n, offset, width, value)
-    }
-}
-
 /// Every bound a bring-up can wait on is far below this; a run that
 /// outlives it is a hang.
 const HANG: Duration = Duration::from_secs(600);
@@ -121,17 +100,12 @@ const HANG: Duration = Duration::from_secs(600);
 /// outcome, the accesses made and the reads lost.
 fn removed_after(k: u64) -> (Result<(), nvme::Error>, u64, u64) {
     let sim = Sim::new(NvmeModel::new(ModelConfig::default()), DMA_BASE);
-    let regs = Faulty::new(
-        sim.mmio(),
-        Removal {
-            gone: GoneAfter { accesses: k },
-            lost_reads: Cell::new(0),
-        },
-    );
+    let removal = Removal::after(k);
+    let regs = Faulty::new(sim.mmio(), &removal);
     let cfg = config();
     let depth = cfg.admin_queue_depth as usize;
     let align = 1u64 << cfg.page_shift;
-    let r = within(&sim, HANG, async {
+    let r = sim.run_within(HANG, async {
         let asq = sim.alloc(depth * 64, align);
         let acq = sim.alloc(depth * 16, align);
         let mut ctrl = Controller::new(&regs, asq, acq, cfg)?;
@@ -159,7 +133,7 @@ fn removed_after(k: u64) -> (Result<(), nvme::Error>, u64, u64) {
     });
     let r =
         r.unwrap_or_else(|| panic!("nvme: bring-up with the device gone after {k} accesses hung"));
-    (r, regs.accesses(), regs.plan().lost_reads.get())
+    (r, removal.accesses(), removal.lost_reads())
 }
 
 #[test]
@@ -182,24 +156,4 @@ fn surprise_removal_during_bring_up_is_gone() {
             ),
         }
     }
-}
-
-/// [`Sim::run`] with a deadline: `None` if `fut` is still pending when
-/// virtual time passes `limit` (the driver would have hung).
-fn within<F: Future>(sim: &S, limit: Duration, fut: F) -> Option<F::Output> {
-    let deadline = sim.sleep(limit);
-    sim.run(async {
-        let mut fut = core::pin::pin!(fut);
-        let mut deadline = core::pin::pin!(deadline);
-        core::future::poll_fn(|cx| {
-            if let core::task::Poll::Ready(v) = fut.as_mut().poll(cx) {
-                return core::task::Poll::Ready(Some(v));
-            }
-            if deadline.as_mut().poll(cx).is_ready() {
-                return core::task::Poll::Ready(None);
-            }
-            core::task::Poll::Pending
-        })
-        .await
-    })
 }

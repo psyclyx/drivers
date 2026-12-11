@@ -401,7 +401,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    type H = NopHal<ArrayMmio<0x60>, HostDma<Vec<u8>>>;
+    type H = NopHal;
 
     fn io() -> CommandIo<HostDma<Vec<u8>>> {
         CommandIo::new(HostDma::new(vec![0xffu8; 4096], BusAddr(0x10_0000))).unwrap()

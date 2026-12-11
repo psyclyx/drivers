@@ -75,7 +75,7 @@ Port<M: Mmio, D: DmaBuffer>   one per port; owns the command list, FIS area, com
   ├─ on_irq(PortIrq) -> Option<ErrorSnapshot>               the port's share of an Irq
   ├─ irq_status / ack_irq / error_snapshot / freeze / thaw
   └─ into_buffers() -> (cmd_list, rx_fis, cmd_tables)
-  control path (async, &mut self, H: Sleep + Barrier + Diag or less):
+  control path (async, &mut self, H: Hal or less):
   ├─ init / stop_engine / start_engine / kick_engine / power_up
   ├─ softreset / hardreset / reset_link / postreset
   ├─ exec_internal / identify / configure / flush / read_log / set_write_cache
@@ -126,10 +126,11 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
   handoff and reset, port init, link reset, IDENTIFY, configure, and a DMA
   and an NCQ write each read back, with the `AHCI` map: no findings in the
   driver.
-* Surprise removal (`tests/audit.rs`): `probe::Faulty` with `GoneAfter {
-  accesses: k }` at every access of attach through configure (130), with
-  Linux's timeouts: every run ends in `Error::Gone` (or `Ok` when no read
-  was lost), no panic, no hang. Found and fixed in pass 4 (Linux has no
+* Surprise removal (`tests/audit.rs`): `probe::Faulty` with
+  `probe::fault::Removal::after(k)` at every access of attach through
+  configure (130), with Linux's timeouts: every run ends in `Error::Gone`
+  (or `Ok` when no read was lost), no panic, no hang
+  (`sim::Sim::run_within`). Found and fixed in pass 4 (Linux has no
   all-ones checks here and leaves removal to PCI error recovery):
   * `hardreset` took an all-ones `PxSSTS` (`DET = 0xf`) for an offline link
     and returned `DeviceClass::None`, so bring-up failed as

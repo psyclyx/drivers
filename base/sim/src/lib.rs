@@ -688,6 +688,41 @@ impl<D: Device> Sim<D> {
         }
     }
 
+    /// [`run`](Self::run) with a hang guard: `None` if `fut` is still
+    /// pending once virtual time passes `now + limit` (a wait that never
+    /// sees the device gone, a retry loop with no bound). Also `None`,
+    /// rather than a panic, for a future pending on something other than
+    /// time, since the guard's own sleep is always outstanding.
+    ///
+    /// The shape every surprise-removal sweep uses:
+    ///
+    /// ```ignore
+    /// let r = sim.run_within(HANG, ctrl.enable(&sim)).expect("enable hung with the device gone");
+    /// ```
+    pub fn run_within<F: Future>(&self, limit: Duration, fut: F) -> Option<F::Output> {
+        // The guard's wake-up, not recorded as a driver sleep.
+        let at = self.now() + limit;
+        self.inner.borrow_mut().wakeups.push(at);
+        let deadline = SimSleep {
+            sim: self,
+            deadline: at,
+        };
+        self.run(async {
+            let mut fut = std::pin::pin!(fut);
+            let mut deadline = std::pin::pin!(deadline);
+            std::future::poll_fn(|cx| {
+                if let Poll::Ready(v) = fut.as_mut().poll(cx) {
+                    return Poll::Ready(Some(v));
+                }
+                if deadline.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                Poll::Pending
+            })
+            .await
+        })
+    }
+
     /// Everything the driver has done to the registers so far, with its
     /// fences: the register view of [`records`](Self::records).
     #[must_use]
@@ -843,11 +878,6 @@ impl<D: Device> Diag for Sim<D> {
     }
 }
 
-impl<D: Device> Hal for Sim<D> {
-    type Mmio = SimMmio<D>;
-    type Dma = SimDma<D>;
-}
-
 /// The future [`Sim`]'s `sleep` returns: pending until virtual time
 /// reaches its deadline, which [`Sim::run`] jumps to.
 pub struct SimSleep<'a, D> {
@@ -995,10 +1025,19 @@ impl Device for FlatRegs {
 }
 
 #[cfg(test)]
-#[allow(deprecated)] // also exercises the pre-label `wait_for` shim
 mod tests {
     use super::*;
-    use hw::wait::wait_for;
+    use hw::wait::{Bound, until};
+
+    #[derive(Debug, Clone, Copy)]
+    struct Ready;
+    impl hw::Label for Ready {
+        const DEVICE: &'static str = "sim";
+        fn name(&self) -> &'static str {
+            "Ready"
+        }
+    }
+    const TEN_MS: Bound = Bound::new(Duration::from_millis(10), Duration::from_millis(1));
 
     #[test]
     fn mmio_roundtrip_and_trace() {
@@ -1076,14 +1115,39 @@ mod tests {
     }
 
     #[test]
+    fn run_within_returns_in_time_or_none() {
+        let sim = Sim::new(FlatRegs::new(64), BusAddr(0x1000));
+        let ms = Duration::from_millis;
+        assert_eq!(sim.run_within(ms(5), async { 7 }), Some(7));
+        let s2 = sim.clone();
+        let late = async move { Sleep::sleep(&s2, ms(3)).await };
+        assert_eq!(sim.run_within(ms(5), late), Some(()));
+        assert_eq!(sim.now(), Instant::from_nanos(3_000_000));
+        // Never ready: polls forever, but the guard ends it at the limit.
+        let s3 = sim.clone();
+        let hang = async move {
+            loop {
+                Sleep::sleep(&s3, ms(1)).await;
+            }
+        };
+        assert_eq!(sim.run_within(ms(10), hang), None::<()>);
+        assert_eq!(sim.now(), Instant::from_nanos(13_000_000));
+        // Pending on nothing at all: `None`, not `run`'s panic.
+        assert_eq!(sim.run_within(ms(1), std::future::pending::<()>()), None);
+        // The guard is not a driver sleep.
+        assert_eq!(
+            sim.records()
+                .iter()
+                .filter(|s| matches!(s.record, Record::Sleep(_)))
+                .count(),
+            1 + 11, // `late`, then `hang` at 3, 4, .., 13 ms
+        );
+    }
+
+    #[test]
     fn virtual_time_only_moves_on_sleep() {
         let sim = Sim::new(FlatRegs::new(64), BusAddr(0x1000));
-        let r: Result<(), _> = sim.run(wait_for(
-            &sim,
-            Duration::from_millis(10),
-            Duration::from_millis(1),
-            || None,
-        ));
+        let r: Result<(), _> = sim.run(until(&sim, Ready, TEN_MS, || None));
         assert!(r.is_err());
         // 10ms timeout with 1ms polls: deadline is observed on the clock.
         assert!(sim.now() >= Instant::from_nanos(10_000_000));
@@ -1097,17 +1161,12 @@ mod tests {
         let s2 = sim.clone();
         let fut = async {
             // Simulate the device flipping a bit after 3ms by poking it from the probe.
-            wait_for(
-                &s2,
-                Duration::from_millis(10),
-                Duration::from_millis(1),
-                || {
-                    if s2.now() >= Instant::from_nanos(3_000_000) {
-                        m.write32(0, 1);
-                    }
-                    (m.read32(0) == 1).then_some(())
-                },
-            )
+            until(&s2, Ready, TEN_MS, || {
+                if s2.now() >= Instant::from_nanos(3_000_000) {
+                    m.write32(0, 1);
+                }
+                (m.read32(0) == 1).then_some(())
+            })
             .await
         };
         assert!(sim.run(fut).is_ok());

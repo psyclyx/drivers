@@ -70,14 +70,6 @@ pub const fn sq_indices_valid(size: u32, head: u32, rung: u32, tail: u32) -> boo
         && ring_distance(size, head, rung) <= ring_distance(size, head, tail)
 }
 
-/// A barrier for bookkeeping that publishes nothing.
-struct NoBarrier;
-
-impl Barrier for NoBarrier {
-    #[inline(always)]
-    fn fence(&self, _: Fence) {}
-}
-
 fn check_depth(depth: u32) -> Result<(), Invalid> {
     if (MIN_QUEUE_DEPTH..=MAX_QUEUE_DEPTH).contains(&depth) {
         Ok(())
@@ -213,25 +205,16 @@ impl<D: DmaBuffer> SubmissionQueue<D> {
     /// contexts). `false` (queue reset to empty) unless
     /// [`sq_indices_valid`] holds. Touches no memory and no register.
     pub fn restore(&mut self, head: u16, rung: u16, tail: u16) -> bool {
-        self.ring.reset();
-        let size = self.ring.size();
-        let (head, rung, tail) = (u32::from(head), u32::from(rung), u32::from(tail));
-        if !sq_indices_valid(size, head, rung, tail) {
-            return false;
+        // `DescRing::restore` applies the same rule as `sq_indices_valid`
+        // (the `sq_restore_rejects_impossible_indices` proptest holds them
+        // equal) but leaves the ring unchanged on failure; this API resets.
+        let ok = self
+            .ring
+            .restore(u32::from(head), u32::from(rung), u32::from(tail));
+        if !ok {
+            self.ring.reset();
         }
-        // `DescRing` is rebuilt the way it got there: slots claimed up to
-        // the rung tail with the head at 0 (never full: rung < size), the
-        // doorbell recorded without a store, then the head moved and the
-        // unrung slots claimed (never full: head..tail holds < size).
-        for _ in 0..rung {
-            let _ = self.ring.claim();
-        }
-        self.ring.ring_doorbell_with(&NoBarrier, || {});
-        let _ = self.ring.set_head(head);
-        for _ in 0..ring_distance(size, rung, tail) {
-            let _ = self.ring.claim();
-        }
-        true
+        ok
     }
 
     /// The underlying buffer.
@@ -357,16 +340,7 @@ impl<D: DmaBuffer> CompletionQueue<D> {
     /// [`expected_phase`](Self::expected_phase) reported it. `false` (queue
     /// state unchanged) if `head` is out of range. Touches no memory.
     pub fn restore(&mut self, head: u16, phase: bool) -> bool {
-        if u32::from(head) >= self.ring.size() {
-            return false;
-        }
-        self.ring.reset(phase);
-        // Advancing from slot 0 to `head < size` never wraps, so the phase
-        // stays the one given.
-        for _ in 0..head {
-            self.ring.advance();
-        }
-        true
+        self.ring.restore(u32::from(head), phase)
     }
 
     /// The underlying buffer.

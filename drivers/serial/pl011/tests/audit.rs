@@ -5,31 +5,12 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
-use core::time::Duration;
-
 use common::*;
-use hw::AmbaId;
 use hw::error::Kind;
 use pl011::{Config, LineControl, Port, Result};
 use pl011_model::{ModelConfig, Pl011Model, Variant};
 use probe::fault::{Faulty, GoneAfter, Plan};
 use sim::{DMA_BASE, Sim, SimMmio};
-
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
 
 /// Attach, `pl011_startup`, 115200 8N1, two bytes out, the drain: what a
 /// console does, over any register block. Returns the baud set.
@@ -39,10 +20,10 @@ fn up<M: hw::Mmio>(sim: &S, regs: M, cfg: Config) -> Result<u32> {
     let baud = port.set_line(115_200, LineControl::N8_1, false)?;
     for b in *b"ok" {
         while !port.put(b) {
-            run_within(sim, ms(100), port.flush(sim))?;
+            sim.run_within(ms(100), port.flush(sim)).expect("hung")?;
         }
     }
-    run_within(sim, ms(100), port.flush(sim))?;
+    sim.run_within(ms(100), port.flush(sim)).expect("hung")?;
     Ok(baud)
 }
 
@@ -112,22 +93,23 @@ fn gone_after_every_access_of_bring_up_is_gone() {
 }
 
 /// The id read Linux's AMBA bus does before binding: a cell that leaves
-/// during it never yields an id (`AmbaId::read_from` checks the cell id,
-/// read last), so `Config::for_amba` is never fed garbage.
+/// during it is `Error::Gone` (an id register read all ones), never "not
+/// a PL011" and never a garbage id fed to `Config::for_amba`.
 #[test]
-fn gone_during_the_id_read_yields_no_id() {
+fn gone_during_the_id_read_is_gone() {
     for v in VARIANTS {
         let (sim, _) = model(v);
-        let clean = AmbaId::read_from(&sim.mmio()).unwrap();
+        let clean = Config::for_amba_regs(&sim.mmio(), UARTCLK).unwrap();
         for k in 0..8 {
             let (sim, _) = model(v);
             let m = faulty(&sim, GoneAfter { accesses: k });
-            assert_eq!(AmbaId::read_from(&m), None, "{v:?} k = {k}");
+            let e = Config::for_amba_regs(&m, UARTCLK).unwrap_err();
+            assert_eq!(e.kind(), Kind::Gone, "{v:?} k = {k}: {e:?}");
         }
         let (sim, _) = model(v);
         assert_eq!(
-            AmbaId::read_from(&faulty(&sim, GoneAfter { accesses: 8 })),
-            Some(clean)
+            Config::for_amba_regs(&faulty(&sim, GoneAfter { accesses: 8 }), UARTCLK),
+            Ok(clean)
         );
     }
 }

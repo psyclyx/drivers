@@ -120,8 +120,9 @@ impl PcieCap {
         self.pos as u16 + reg
     }
     /// `pcie_capability_read_word()`: zero for an unimplemented register
-    /// (with the downstream-port `SLTSTA.PDS` exception), and zero where
-    /// the device answered all ones (Linux resets a failed read to 0).
+    /// (with the downstream-port `SLTSTA.PDS` exception), else what the
+    /// function answered, all ones included (the caller tells a departed
+    /// function from a value; Linux zeroes only a failed accessor).
     pub fn read16<C: PciConfig + ?Sized>(&self, cfg: &C, reg: u16) -> u16 {
         if !self.implements(reg) {
             return unimplemented_read(reg, self.info.port_type) as u16;

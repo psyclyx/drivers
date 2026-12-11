@@ -8,14 +8,14 @@
 //! Every request goes through the USB core's `control_msg` (so the core's
 //! `DELAY_CTRL_MSG` applies) with Linux's `USB_CTRL_GET/SET_TIMEOUT`, then
 //! pauses as the `CTL_MSG_DELAY*` quirks say. The only `Pending` is
-//! [`Sleep::sleep`], inside the host's bounded control transfers and the
+//! [`Sleep::sleep`](hw::Sleep::sleep), inside the host's bounded control transfers and the
 //! fixed delays of [`Timeouts`]. Nothing here polls a register, so there
 //! is no [`hw::Bound`]: every bound is a transfer timeout the host enforces
 //! or a fixed pause.
 
 use core::time::Duration;
 
-use hw::{Barrier, ByteSource as _, DmaBuffer, DmaBytes, Segment, Sleep, log};
+use hw::{ByteSource as _, DmaBuffer, DmaBytes, Hal, Segment, log};
 use usb::config::Configuration;
 use usb::enumerate::{self, Device};
 use usb::host::{HostController, TransferError};
@@ -327,7 +327,7 @@ impl Controller {
 
     async fn ctl_msg<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -388,7 +388,7 @@ impl Controller {
     /// error with Linux's back-off, then the `IFACE_DELAY` pause.
     pub async fn set_interface<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -436,7 +436,7 @@ impl Controller {
     /// `index`'s terminal clock, answering its requests on the bus.
     pub async fn find_clock<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -539,7 +539,7 @@ impl Controller {
     /// GET_CUR(CLOCK_VALID): `Ok(None)` when the request failed.
     async fn clock_valid_raw<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -570,7 +570,7 @@ impl Controller {
     /// `uac_clock_source_is_valid` (with the single-rate fallback).
     async fn clock_source_is_valid<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -602,7 +602,7 @@ impl Controller {
     /// `get_sample_rate_v2v3`: GET_CUR(SAM_FREQ) of `clock`, 0 on failure.
     async fn get_rate_v2<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -631,7 +631,7 @@ impl Controller {
     /// writeable, then read it back. `Ok(0)` when the clock is read-only.
     async fn set_rate_v2<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -668,7 +668,7 @@ impl Controller {
     /// known not to answer. Returns the rate read back.
     async fn set_rate_v1<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -750,7 +750,7 @@ impl Controller {
     /// rate the clock reports.
     async fn set_rate_v2v3<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -826,7 +826,7 @@ impl Controller {
     /// reports back, when it does.
     pub async fn set_sample_rate<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -856,7 +856,7 @@ impl Controller {
     /// has one.
     pub async fn init_pitch<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -885,7 +885,7 @@ impl Controller {
     /// Rodecaster that refuses the range gets its fixed 48 kHz.
     pub async fn read_rates<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -943,7 +943,7 @@ impl Controller {
     /// vanished device. Each streaming interface ends on altsetting 0.
     pub async fn bind<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -1007,7 +1007,7 @@ impl Controller {
     /// rate for UAC2.
     async fn prepare<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -1048,7 +1048,7 @@ impl Controller {
     /// and size its packets (`snd_usb_endpoint_set_params`).
     pub async fn open<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
@@ -1104,7 +1104,7 @@ impl Controller {
     /// interface to altsetting 0 unless `IFACE_SKIP_CLOSE`.
     pub async fn close<
         HC: HostController,
-        H: Sleep + Barrier + hw::Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,

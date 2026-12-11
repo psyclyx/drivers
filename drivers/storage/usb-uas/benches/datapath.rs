@@ -26,7 +26,7 @@ use core::time::Duration;
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
 use hw::dma::HostDma;
-use hw::{ArrayMmio, BusAddr, DmaBuffer, NopHal, Segment};
+use hw::{BusAddr, DmaBuffer, NopHal, Segment};
 use scsi::{Command, Lun};
 use usb::host::{
     Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, PortOp, Topology, Transfer,
@@ -39,8 +39,7 @@ use usb_uas::tags::{Kind, token};
 use usb_uas::wire::{CommandIu, SenseIu, StatusIu};
 use usb_uas::{Config, Request, SLOT, Submitted, Uas};
 
-type Dma = HostDma<Vec<u8>>;
-type Nop = NopHal<ArrayMmio<4>, Dma>;
+type Nop = NopHal;
 
 /// A host that accepts every transfer and never completes one.
 struct NopHost;
@@ -58,7 +57,7 @@ impl HostController for NopHost {
     fn root_port_op(&mut self, _: u8, _: PortOp) -> Result<(), TransferError> {
         Ok(())
     }
-    fn enable_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn enable_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: Topology,
@@ -67,7 +66,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<DeviceHandle, TransferError>> {
         ready(Ok(DeviceHandle(1)))
     }
-    fn address_device_bsr<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn address_device_bsr<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -75,7 +74,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn address_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn address_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -83,7 +82,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<u8, TransferError>> {
         ready(Ok(1))
     }
-    fn set_ep0_max_packet<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn set_ep0_max_packet<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -92,7 +91,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn control<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn control<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -102,7 +101,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<u32, TransferError>> {
         ready(Ok(0))
     }
-    fn configure_endpoints<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn configure_endpoints<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -111,7 +110,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn update_hub_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn update_hub_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -120,7 +119,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn reset_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn reset_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -128,7 +127,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn disable_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn disable_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -136,7 +135,7 @@ impl HostController for NopHost {
     ) -> impl Future<Output = Result<(), TransferError>> {
         ready(Ok(()))
     }
-    fn reset_endpoint<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn reset_endpoint<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -175,7 +174,7 @@ impl HostController for NopHost {
     fn take_any_completion(&mut self) -> Option<Completion> {
         None
     }
-    fn cancel<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    fn cancel<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,

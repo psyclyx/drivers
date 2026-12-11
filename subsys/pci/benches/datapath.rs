@@ -17,7 +17,6 @@
 
 use core::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
-use hw::dma::HostDma;
 use hw::{ArrayMmio, MsiMsg, MsixTable, NopHal, PciConfig};
 use pci::assign::{self, AssignPolicy};
 use pci::bus::{Bdf, ConfigSpace, Ecam};
@@ -31,7 +30,7 @@ use sim::{BusAddr, Sim};
 
 /// One ECAM bus: 1 MiB.
 const BUS_WORDS: usize = (1 << 20) / 4;
-type Hal = NopHal<ArrayMmio<64>, HostDma<Vec<u8>>>;
+type Hal = NopHal;
 
 fn ecam_image() -> Box<ArrayMmio<BUS_WORDS>> {
     let m = Box::new(ArrayMmio::<BUS_WORDS>::new());

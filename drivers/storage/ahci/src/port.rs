@@ -889,7 +889,7 @@ mod tests {
 
     type M = ArrayMmio<1088>;
     type D = HostDma<Vec<u8>>;
-    type TestHal = NopHal<M, D>;
+    type TestHal = NopHal;
     type P = Port<M, D>;
 
     fn cfg(slots: u32) -> PortConfig {

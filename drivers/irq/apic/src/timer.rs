@@ -15,8 +15,9 @@
 //! caller's [`Msr`].
 
 use core::time::Duration;
+use hw::Hal;
 
-use hw::{Barrier, Diag, Fence, Sleep, lifecycle, log};
+use hw::{Barrier, Diag, Fence, lifecycle, log};
 
 use crate::ctrl::Config;
 use crate::error::{Error, Invalid, Result, Unsupported};
@@ -163,11 +164,7 @@ impl<X: Transport, R: Msr> Timer<X, R> {
     /// `Unsupported::TimerTooSlow` ("APIC frequency too slow"). Linux
     /// skips calibration with a TSC-deadline timer; this works in either
     /// mode.
-    pub async fn calibrate<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        window: Duration,
-    ) -> Result<u64> {
+    pub async fn calibrate<H: Hal>(&mut self, hal: &H, window: Duration) -> Result<u64> {
         let deadline = self.deadline;
         self.deadline = false;
         self.setup_lvtt(hal, u32::MAX, false, false);

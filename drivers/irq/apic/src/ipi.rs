@@ -15,6 +15,7 @@
 //! is a compiler barrier; the x2APIC's `WRMSR` is not, and the transport
 //! adds `weak_wrmsr_fence()`).
 
+use hw::Hal;
 use hw::{Barrier, Diag, Fence, Sleep, log, wait};
 
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
@@ -79,7 +80,7 @@ impl<X: Transport> LocalApic<X> {
 
     /// Wait (bounded by `Timeouts::icr_idle`) for the previous IPI to
     /// leave, then send `ipi`.
-    pub async fn send<H: Sleep + Barrier + Diag>(&self, hal: &H, ipi: Ipi) -> Result<()> {
+    pub async fn send<H: Hal>(&self, hal: &H, ipi: Ipi) -> Result<()> {
         self.wait_icr_idle(hal).await?;
         self.try_send(hal, ipi)
     }
@@ -103,7 +104,7 @@ impl<X: Transport> LocalApic<X> {
     /// `default_send_IPI_mask_sequence_phys`: `vector` to each APIC ID in
     /// turn, physical destination, skipping this CPU's when `but_self`
     /// (`..._allbutself_phys`).
-    pub async fn send_mask<H: Sleep + Barrier + Diag>(
+    pub async fn send_mask<H: Hal>(
         &self,
         hal: &H,
         apicids: &[u32],
@@ -139,12 +140,7 @@ impl<X: Transport> LocalApic<X> {
     /// send check and the `ESR` read Linux does. An unsent IPI is
     /// `Timeout { IcrIdle }` ("APIC never delivered???"); an `ESR` error
     /// other than bit 4 is `Fault::Delivery` ("APIC delivery error").
-    pub async fn start_ap<H: Sleep + Barrier + Diag>(
-        &self,
-        hal: &H,
-        apicid: u32,
-        start_page: u8,
-    ) -> Result<()> {
+    pub async fn start_ap<H: Hal>(&self, hal: &H, apicid: u32, start_page: u8) -> Result<()> {
         let t = *self.timeouts();
         let r = self.regs();
         // An all-ones `ESR` (bits 8..31 reserved) is a departed page, not
@@ -187,7 +183,7 @@ impl<X: Transport> LocalApic<X> {
     /// `sync_Arb_IDs`: on an APIC that is not "modern"
     /// ([`Quirks::LEGACY_APIC`]), broadcast a level INIT de-assert to
     /// resynchronise the arbitration IDs. Nothing otherwise.
-    pub async fn sync_arb_ids<H: Sleep + Barrier + Diag>(&self, hal: &H) -> Result<()> {
+    pub async fn sync_arb_ids<H: Hal>(&self, hal: &H) -> Result<()> {
         if !self.quirks().contains(Quirks::LEGACY_APIC) {
             return Ok(());
         }

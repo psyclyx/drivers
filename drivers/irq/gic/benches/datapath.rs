@@ -13,7 +13,6 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use gic::regs::{IccCtlr, IccSre, Sgi1r, gicd};
 use gic::wire::affinity::{TargetLists, sgi1r};
 use gic::{Config, CpuIf, CpuInterface, Distributor, Firmware, v2};
-use hw::dma::HostDma;
 use hw::{ArrayMmio, NopHal, Window};
 
 /// `ICC_*` as plain memory: what a bench can measure the driver against.
@@ -64,7 +63,7 @@ impl CpuIf for RegFile {
     }
 }
 
-type Hal = NopHal<ArrayMmio<16>, HostDma<Vec<u8>>>;
+type Hal = NopHal;
 
 #[inline(never)]
 pub fn probe_ack_eoi(cpu: &CpuInterface<&RegFile>) -> Option<u32> {

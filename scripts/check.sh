@@ -54,7 +54,7 @@ step fmt     inshell "cargo fmt $fmt_scope -- --check"
 step deps    inshell 'scripts/crates.sh deps'
 step clippy  inshell "cargo clippy $pkgs --all-targets -- -D warnings"
 # nextest runs test binaries in parallel; doctests still go through cargo test.
-step tests   inshell "cargo nextest run $pkgs --no-fail-fast && cargo test $pkgs --doc"
+step tests   inshell "cargo nextest run $pkgs --no-fail-fast --no-tests=pass && cargo test $pkgs --doc"
 if [[ -n "$nostd_pkgs" ]]; then
   step wasm32  inshell "cargo build $nostd_pkgs --target wasm32-unknown-unknown"
 fi

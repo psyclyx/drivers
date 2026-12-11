@@ -4,10 +4,6 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
-use core::time::Duration;
-
 use common::*;
 use hw::error::Kind;
 use probe::fault::{Faulty, GoneAfter, Plan};
@@ -15,20 +11,6 @@ use rtc_cmos::ctrl::{Alarm, Controller};
 use rtc_cmos::{Result, RtcTime};
 use rtc_cmos_model::{ModelConfig, RtcModel};
 use sim::{DMA_BASE, Sim, SimMmio};
-
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
 
 /// What bring-up returns: the time, the alarm, NVRAM byte 0.
 type Up = (RtcTime, Alarm, u8);
@@ -40,11 +22,12 @@ type Up = (RtcTime, Alarm, u8);
 fn up<M: hw::Mmio>(sim: &S, m: M) -> Result<Up> {
     let mut c = Controller::new(m, fast_cfg())?;
     let limit = ms(500);
-    run_within(sim, limit, c.does_rtc_work(sim))?;
-    let t = run_within(sim, limit, c.read_time(sim))?;
-    let alarm = run_within(sim, limit, c.read_alarm(sim))?;
+    sim.run_within(limit, c.does_rtc_work(sim)).expect("hung")?;
+    let t = sim.run_within(limit, c.read_time(sim)).expect("hung")?;
+    let alarm = sim.run_within(limit, c.read_alarm(sim)).expect("hung")?;
     let at = RtcTime::from_secs(t.to_secs() + 60);
-    run_within(sim, limit, c.set_alarm(sim, &at, true))?;
+    sim.run_within(limit, c.set_alarm(sim, &at, true))
+        .expect("hung")?;
     let b = c.nvram_read(0)?;
     c.set_periodic_rate(Some(1024))?;
     c.set_time(&RtcTime::from_secs(t.to_secs() + 3600))?;

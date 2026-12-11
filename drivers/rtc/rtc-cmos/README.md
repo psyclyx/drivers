@@ -91,6 +91,8 @@ harnesses.
 
 ## Performance
 
+Measured before cohesion pass 4 and not re-run since.
+
 `cargo bench -p pure-rtc-cmos` (criterion, `ArrayMmio`, x86_64, release
 profile):
 

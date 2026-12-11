@@ -51,7 +51,7 @@
 //! `HostController::poll`) is what [`Uas::poll`] follows. Any `&mut HC`
 //! is itself a `HostController`, so the binding borrows the host per call
 //! and never owns it. A data path method takes `B: Barrier`; a control
-//! path one `H: Sleep + Barrier + Diag`.
+//! path one `H: Hal`.
 //!
 //! ## Waiting
 //!
@@ -80,8 +80,8 @@
 //! ```text
 //! after usb::enumerate::configure(..) -> config (its raw() bytes hold the
 //! Pipe Usage descriptors):
-//!   match uas::bind::<_, _, 64, 8, 16>(&mut host, hal, &usb_cfg, &dev, &config, &mut alts,
-//!                                     Config::for_device(&dev), (None, None)).await? {
+//!   match uas::bind::<_, _, 64, 8, 16, 512>(&mut host, hal, &usb_cfg, &dev, &config, &mut alts,
+//!                                          Config::for_device(&dev), (None, None)).await? {
 //!     Bound::Uas(mut u)          => keep u and an iobuf of Uas::<64>::IOBUF_SIZE bytes
 //!     Bound::BulkOnly(bo, _why)  => drive usb::BulkOnly as usual
 //!   }

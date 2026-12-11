@@ -20,7 +20,7 @@ use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, DmaBuffer, Mmio, NopHal};
 
 /// BAR0 registers end below 0x200.
-type BenchHal = NopHal<ArrayMmio<0x80>, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 
 fn command_io() -> CommandIo<HostDma<Vec<u8>>> {
     CommandIo::new(HostDma::new(vec![0u8; 4096], BusAddr(0x10_0000))).unwrap()

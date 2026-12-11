@@ -31,7 +31,7 @@
 
 use core::time::Duration;
 
-use hw::{Barrier, BusAddr, Diag, DmaBuffer, Mmio, Segment, Sleep, Timeout};
+use hw::{Barrier, BusAddr, DmaBuffer, Hal, Mmio, Segment, Timeout};
 use usb::host::{
     Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, IsochStart, Polled, PortOp,
     Topology, Transfer, TransferError,
@@ -580,7 +580,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
 
     /// Issue one command and wait for it (Linux `xhci_queue_*` +
     /// `wait_for_completion`), routing every other event meanwhile.
-    async fn command<H: Sleep + Barrier + Diag>(
+    async fn command<H: Hal>(
         &mut self,
         hal: &H,
         cmd: Command,
@@ -632,7 +632,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// the stream that halted), then ring it if TDs remain (Linux
     /// `xhci_handle_halted_endpoint` / `xhci_endpoint_reset` on a halted
     /// endpoint).
-    async fn recover_halt<H: Sleep + Barrier + Diag>(
+    async fn recover_halt<H: Hal>(
         &mut self,
         hal: &H,
         i: usize,
@@ -733,7 +733,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
 
     /// Stop Endpoint; a Context State Error (already stopped or halted) is
     /// fine (Linux `xhci_handle_cmd_stop_ep`).
-    async fn stop_endpoint<H: Sleep + Barrier + Diag>(
+    async fn stop_endpoint<H: Hal>(
         &mut self,
         hal: &H,
         slot: u8,
@@ -763,7 +763,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// (Linux `xhci_invalidate_cancelled_tds` for one TD): its TRBs become
     /// No Ops, or Set TR Dequeue Pointer moves the controller past it.
     /// `false` if the TD is not on that ring.
-    async fn invalidate<H: Sleep + Barrier + Diag>(
+    async fn invalidate<H: Hal>(
         &mut self,
         hal: &H,
         i: usize,
@@ -810,7 +810,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// `xhci_urb_dequeue` → Stop Endpoint → `xhci_invalidate_cancelled_tds`
     /// → Set TR Dequeue, with the stream's ID and dequeue from its Stream
     /// Context).
-    async fn cancel_all<H: Sleep + Barrier + Diag>(
+    async fn cancel_all<H: Hal>(
         &mut self,
         hal: &H,
         i: usize,
@@ -948,7 +948,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
 
     /// Enable Slot and the slot/EP0 contexts (`xhci_alloc_dev` +
     /// `xhci_setup_addressable_virt_dev`).
-    async fn enable_device<H: Sleep + Barrier + Diag>(
+    async fn enable_device<H: Hal>(
         &mut self,
         hal: &H,
         topology: Topology,
@@ -988,7 +988,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
 
     /// Address Device with BSR (`xhci_setup_device(SETUP_CONTEXT_ONLY)`);
     /// a slot already in the Default state is left alone, as Linux does.
-    async fn address_device_bsr<H: Sleep + Barrier + Diag>(
+    async fn address_device_bsr<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1020,7 +1020,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// with EP0's dequeue taken from the ring's current position
     /// (`xhci_copy_ep0_dequeue_into_input_ctx`) and the SetAddress recovery
     /// interval after it.
-    async fn address_device<H: Sleep + Barrier + Diag>(
+    async fn address_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1047,7 +1047,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     }
 
     /// Evaluate Context for a new EP0 max packet (`xhci_check_ep0_maxpacket`).
-    async fn set_ep0_max_packet<H: Sleep + Barrier + Diag>(
+    async fn set_ep0_max_packet<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1080,7 +1080,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// One control transfer on EP0 (`xhci_queue_ctrl_tx` + the URB's
     /// completion). A stall resets EP0 before returning (Linux recovers a
     /// halted default endpoint itself); a timeout cancels the TD.
-    async fn control<H: Sleep + Barrier + Diag>(
+    async fn control<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1131,7 +1131,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// Configure Endpoint with every current endpoint dropped and
     /// `endpoints` added (`xhci_check_bandwidth` over the core's drop/add
     /// lists, `xhci_endpoint_init` for each context).
-    async fn configure_endpoints<H: Sleep + Barrier + Diag>(
+    async fn configure_endpoints<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1228,7 +1228,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// `xhci_update_hub_device`: Hub, Number of Ports, MTT and TT Think
     /// Time in the slot context, through Configure Endpoint (1.0+ hosts;
     /// Evaluate Context on 0.95).
-    async fn update_hub_device<H: Sleep + Barrier + Diag>(
+    async fn update_hub_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1271,7 +1271,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
 
     /// Reset Device (`xhci_discover_or_reset_device`): the slot returns to
     /// Default with only EP0; every other endpoint's TDs are dropped.
-    async fn reset_device<H: Sleep + Barrier + Diag>(
+    async fn reset_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1303,7 +1303,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     }
 
     /// Disable Slot and release the slot's memory (`xhci_free_dev`).
-    async fn disable_device<H: Sleep + Barrier + Diag>(
+    async fn disable_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1323,7 +1323,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
 
     /// The host half of clearing a halt (`xhci_endpoint_reset`): Reset
     /// Endpoint and Set TR Dequeue Pointer if the endpoint halted.
-    async fn reset_endpoint<H: Sleep + Barrier + Diag>(
+    async fn reset_endpoint<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1387,7 +1387,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         self.inbox.take(|_| true)
     }
 
-    async fn cancel<H: Sleep + Barrier + Diag>(
+    async fn cancel<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1403,7 +1403,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// Stop Endpoint, the TD's TRBs become No Ops (or Set TR Dequeue moves
     /// past it), then the endpoint's other TDs are rung again unless the
     /// endpoint is halted, which stays the owner's to clear.
-    async fn cancel_transfer<H: Sleep + Barrier + Diag>(
+    async fn cancel_transfer<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1461,7 +1461,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// Memory comes from the device's spare [`SlotMemory`] rings (those no
     /// configured endpoint uses): one per endpoint for the array, one per
     /// stream per endpoint. The stream count is limited to what they hold.
-    async fn alloc_streams<H: Sleep + Barrier + Diag>(
+    async fn alloc_streams<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -1588,7 +1588,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// `xhci_free_streams`: Configure Endpoint with each endpoint back on
     /// its own ring (`xhci_setup_no_streams_ep_input_ctx`); the stream
     /// rings and arrays return to the spare pool.
-    async fn free_streams<H: Sleep + Barrier + Diag>(
+    async fn free_streams<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,

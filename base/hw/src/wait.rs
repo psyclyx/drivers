@@ -25,7 +25,7 @@
 //!
 //! ```
 //! use hw::time::{ms, us};
-//! use hw::{ArrayMmio, Bound, Diag, NopHal, Reg, Sleep, dma::HostDma, hal::block_on, wait};
+//! use hw::{ArrayMmio, Bound, Diag, NopHal, Reg, Sleep, hal::block_on, wait};
 //!
 //! pub const DEVICE: &str = "demo";
 //! hw::errors! {
@@ -43,7 +43,7 @@
 //! }
 //!
 //! fn main() {
-//!     let hal = NopHal::<ArrayMmio<8>, HostDma<[u8; 0]>>::new();
+//!     let hal = NopHal::new();
 //!     let regs = ArrayMmio::<8>::new();
 //!     regs.set_word(0x1c, 1);
 //!     assert_eq!(block_on(wait_ready(&hal, &regs), || {}), Ok(Csts(1)));
@@ -74,17 +74,13 @@
 //! still seen. The deadline is measured on [`Clock::now`], never by
 //! counting sleeps, so a sleep that returns early or late changes only the
 //! polling rate, not the bound.
-//!
-//! The pre-label calls ([`wait_for`], [`wait_field`], [`wait_bit`] with
-//! two `Duration`s and [`WaitError`]) remain as deprecated shims until
-//! every driver has moved over.
 
 use core::time::Duration;
 
 use crate::bits::{Bits, Field, Register};
 use crate::error::Timeout;
 use crate::event::{Event, Label, Outcome};
-use crate::hal::{Clock, Diag, Hal, Sleep};
+use crate::hal::{Clock, Diag, Sleep};
 use crate::mmio::{Access, Mmio, Reg};
 use crate::time::Instant;
 
@@ -500,7 +496,7 @@ where
 /// ```
 /// use hw::time::{ms, us};
 /// use hw::wait::{Bound, Paced};
-/// use hw::{NopHal, Sleep, Diag, ArrayMmio, dma::HostDma, hal::block_on};
+/// use hw::{NopHal, Sleep, Diag, ArrayMmio, hal::block_on};
 ///
 /// pub const DEVICE: &str = "demo";
 /// hw::errors! {
@@ -579,7 +575,7 @@ where
 /// }
 ///
 /// fn main() {
-///     let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+///     let hal = NopHal::new();
 ///     let dev = || Dev { calls: 0 };
 ///     assert_eq!(block_on(sync_power_state(&hal, &mut dev(), 1, 3), || {}), Ok(0x33));
 ///     assert_eq!(block_on(send_app_op_cond(&hal, &mut dev(), 0xff8000), || {}), Ok(OCR_BUSY | 0xff8000));
@@ -632,6 +628,16 @@ where
         self.hal.now().since(self.start)
     }
 
+    /// Has the deadline passed (one clock read)? For a loop that makes one
+    /// last look after the bound before giving up (Linux
+    /// `read_poll_timeout()`); [`not_yet`](Self::not_yet) checks the same
+    /// thing itself.
+    #[inline]
+    #[must_use]
+    pub fn expired(&self) -> bool {
+        self.hal.now() >= self.deadline
+    }
+
     /// The condition holds: report [`Outcome::Ready`] and return `v`.
     #[inline]
     pub fn ready<T>(mut self, v: T) -> T {
@@ -654,7 +660,35 @@ where
         self.look_again(None).await
     }
 
+    /// [`not_yet`](Self::not_yet), sleeping `interval` (cut short at the
+    /// deadline) instead of the pace's next interval: for a state machine
+    /// that says how long it wants before its next step (ipmi's tick delay
+    /// vs. its short delay) under one transaction bound. The pace's own
+    /// schedule is left where it was.
+    #[inline]
+    pub async fn not_yet_in(
+        &mut self,
+        interval: Duration,
+        last: impl Into<u64>,
+    ) -> Result<(), Waited<W>> {
+        self.look_again_in(Some(interval), Some(last.into())).await
+    }
+
+    /// [`not_yet_in`](Self::not_yet_in) with no value worth reporting.
+    #[inline]
+    pub async fn not_yet_unread_in(&mut self, interval: Duration) -> Result<(), Waited<W>> {
+        self.look_again_in(Some(interval), None).await
+    }
+
     async fn look_again(&mut self, last: Option<u64>) -> Result<(), Waited<W>> {
+        self.look_again_in(None, last).await
+    }
+
+    async fn look_again_in(
+        &mut self,
+        interval: Option<Duration>,
+        last: Option<u64>,
+    ) -> Result<(), Waited<W>> {
         let now = self.hal.now();
         if now >= self.deadline {
             self.end(Outcome::TimedOut { last });
@@ -666,8 +700,14 @@ where
                 },
             });
         }
-        let sleep = self.interval.min(self.deadline.since(now));
-        self.interval = self.pace.next(self.interval);
+        let sleep = if let Some(d) = interval {
+            d
+        } else {
+            let d = self.interval;
+            self.interval = self.pace.next(d);
+            d
+        }
+        .min(self.deadline.since(now));
         self.hal.sleep(sleep).await;
         Ok(())
     }
@@ -714,14 +754,14 @@ where
 /// ```
 /// use core::time::Duration;
 /// use hw::time::ms;
-/// use hw::{ArrayMmio, Bound, NopHal, dma::HostDma, hal::block_on, wait};
+/// use hw::{ArrayMmio, Bound, NopHal, hal::block_on, wait};
 ///
 /// pub const DEVICE: &str = "demo";
 /// hw::errors! { pub enum Wait { Ready => "the function to answer configuration reads" } }
 ///
 /// /// `pci_dev_wait()`: poll `PCI_COMMAND` at 1, 2, 4, .. ms for 60 s
 /// /// until it no longer reads as an error response.
-/// async fn dev_wait(hal: &NopHal<ArrayMmio<1>, HostDma<[u8; 0]>>, cmd: impl Fn() -> u32) -> Result<()> {
+/// async fn dev_wait(hal: &NopHal, cmd: impl Fn() -> u32) -> Result<()> {
 ///     let ready = Bound::new(ms(60_000), ms(1)).backoff(Duration::MAX);
 ///     Ok(wait::backoff(hal, Wait::Ready, ready, || (cmd() != u32::MAX).then_some(())).await?)
 /// }
@@ -750,108 +790,10 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pre-label shims. Kept, unchanged in behaviour, until every driver uses the
-// labelled forms above; they emit no events.
-// ---------------------------------------------------------------------------
-
-/// Poll `probe` until it returns `Some`, sleeping `interval` between
-/// attempts, for at most `timeout`.
-#[deprecated(note = "use `hw::wait::until(hal, Wait::X, Bound::new(timeout, interval), probe)`")]
-pub async fn wait_for<H: Hal + ?Sized, T>(
-    hal: &H,
-    timeout: Duration,
-    interval: Duration,
-    mut probe: impl FnMut() -> Option<T>,
-) -> Result<T, Timeout> {
-    let deadline = hal.now() + timeout;
-    loop {
-        if let Some(v) = probe() {
-            return Ok(v);
-        }
-        if hal.now() >= deadline {
-            return probe().ok_or(Timeout::new(timeout));
-        }
-        hal.sleep(interval).await;
-    }
-}
-
-/// Why the deprecated [`wait_field`] gave up. The labelled waits return
-/// [`Waited`] instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitError {
-    /// The bound elapsed with the field never reading the wanted value.
-    Timeout(Timeout),
-    /// The register read as all ones: the device is no longer answering on
-    /// the bus. Reported at once, not after the timeout.
-    Gone,
-}
-
-impl core::fmt::Display for WaitError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Timeout(t) => write!(f, "{t}"),
-            Self::Gone => f.write_str("device not responding (register reads all ones)"),
-        }
-    }
-}
-
-impl core::error::Error for WaitError {}
-
-/// Poll `reg` on `mmio` every `interval` until `field` reads `want`, for
-/// at most `timeout`; all ones is [`WaitError::Gone`] at once.
-#[deprecated(note = "use `hw::wait::field(hal, Wait::X, mmio, reg, field, want, bound)`")]
-#[allow(deprecated)]
-pub async fn wait_field<H: Hal + ?Sized, M: Mmio, T: Access + Register>(
-    hal: &H,
-    mmio: &M,
-    reg: Reg<T>,
-    field: Field<T::Raw>,
-    want: T::Raw,
-    timeout: Duration,
-    interval: Duration,
-) -> Result<T, WaitError> {
-    match wait_for(hal, timeout, interval, || {
-        let v: T = mmio.read(reg);
-        if v.is_all_ones() {
-            return Some(Err(WaitError::Gone));
-        }
-        (v.raw().get(field) == want).then_some(Ok(v))
-    })
-    .await
-    {
-        Ok(r) => r,
-        Err(t) => Err(WaitError::Timeout(t)),
-    }
-}
-
-/// [`wait_field`] for a single-bit field.
-#[deprecated(note = "use `hw::wait::bit(hal, Wait::X, mmio, reg, bit, want, bound)`")]
-#[allow(deprecated)]
-#[inline]
-pub async fn wait_bit<H: Hal + ?Sized, M: Mmio, T: Access + Register>(
-    hal: &H,
-    mmio: &M,
-    reg: Reg<T>,
-    bit: Field<T::Raw>,
-    want: bool,
-    timeout: Duration,
-    interval: Duration,
-) -> Result<T, WaitError> {
-    let want = if want {
-        T::Raw::low_mask(1)
-    } else {
-        T::Raw::ZERO
-    };
-    wait_field(hal, mmio, reg, bit, want, timeout, interval).await
-}
-
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::array_mmio::ArrayMmio;
-    use crate::dma::HostDma;
     use crate::event::tests::W;
     use crate::hal::{Barrier, Fence, NopHal, block_on};
     use crate::time::{ms, us};
@@ -868,7 +810,7 @@ mod tests {
     }
     const STS: Reg<Sts> = Reg::new(4);
 
-    type H = NopHal<ArrayMmio<4>, HostDma<Vec<u8>>>;
+    type H = NopHal;
 
     /// A clock that advances by exactly the requested sleep (`NopHal`'s is
     /// stuck at zero, so a non-zero bound would never elapse against it),
@@ -902,10 +844,6 @@ mod tests {
         fn event(&self, e: &Event<'_>) {
             self.events.borrow_mut().push(e.to_string());
         }
-    }
-    impl Hal for TickHal {
-        type Mmio = ArrayMmio<4>;
-        type Dma = HostDma<Vec<u8>>;
     }
 
     #[test]
@@ -1018,19 +956,6 @@ mod tests {
         let m = ArrayMmio::<4>::new();
         let b = Bound::new(Duration::ZERO, Duration::ZERO);
         assert!(block_on(bit(&hal, W::Ready, &m, STS, Sts::RDY, false, b), || {}).is_ok());
-    }
-
-    #[test]
-    fn shims_behave_as_before() {
-        let hal = TickHal::default();
-        let m = ArrayMmio::<4>::new();
-        let r = block_on(wait_bit(&hal, &m, STS, Sts::RDY, true, ms(7), ms(1)), || {});
-        assert_eq!(r, Err(WaitError::Timeout(Timeout::new(ms(7)))));
-        assert!(hal.events.borrow().is_empty(), "shims emit no events");
-        m.set_word(4, u32::MAX);
-        let r = block_on(wait_field(&hal, &m, STS, Sts::SHST, 1, ms(1), us(1)), || {});
-        assert_eq!(r, Err(WaitError::Gone));
-        assert!(std::format!("{}", WaitError::Gone).contains("all ones"));
     }
 
     #[test]
@@ -1207,9 +1132,41 @@ mod tests {
     }
 
     #[test]
+    fn paced_sleeps_a_caller_chosen_interval_within_one_deadline() {
+        let hal = TickHal::default();
+        let b = Bound::new(ms(10), ms(1)).backoff(ms(8));
+        let mut w = Paced::start(&hal, W::Ready, b);
+        assert!(!w.expired());
+        // Steps ask for 3 ms, then the pace's own 1 ms (not advanced by
+        // the caller's interval), then 2 ms, then 3 ms twice; the last is
+        // cut short at the deadline, and the next look times out.
+        block_on(w.not_yet_in(ms(3), 1u8), || {}).unwrap();
+        assert_eq!(hal.now(), Instant::from_nanos(3_000_000));
+        block_on(w.not_yet(2u8), || {}).unwrap();
+        assert_eq!(hal.now(), Instant::from_nanos(4_000_000));
+        block_on(w.not_yet_unread_in(ms(3)), || {}).unwrap();
+        block_on(w.not_yet_in(ms(5), 3u8), || {}).unwrap();
+        assert_eq!(hal.now(), Instant::from_nanos(10_000_000));
+        assert!(w.expired());
+        let r = block_on(w.not_yet_in(ms(3), 4u8), || {});
+        assert_eq!(
+            r,
+            Err(Waited::TimedOut {
+                what: W::Ready,
+                timeout: Timeout {
+                    after: ms(10),
+                    last: Some(4)
+                }
+            })
+        );
+        assert_eq!(hal.sleeps.get(), 4);
+        assert_eq!(hal.events.borrow().len(), 1);
+    }
+
+    #[test]
     fn paced_and_backoff_futures_are_send_over_send_types() {
-        use crate::testing::{SendHal, ZeroMmio, assert_send};
-        let hal = SendHal::<HostDma<Vec<u8>>>::new();
+        use crate::testing::{ZeroMmio, assert_send};
+        let hal = NopHal::new();
         let regs = ZeroMmio;
         let mut op = Op {
             calls: 0,

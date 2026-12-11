@@ -4,6 +4,7 @@
 //! | Here | Linux |
 //! |------|-------|
 //! | [`Config::for_amba`] | `amba_lookup` over `pl031_ids[]` |
+//! | [`Config::for_amba_regs`] | `amba_read_periphid` (`drivers/amba/bus.c`), then the row above |
 //! | [`Controller::new`] | `pl031_probe` up to its first write |
 //! | [`Controller::enable`] | the rest of `pl031_probe`: `CR`, the ST weekday fix |
 //! | [`Controller::read_time`] / [`Controller::set_time`] | `pl031_read_time` / `pl031_set_time`, `pl031_stv2_read_time` / `pl031_stv2_set_time` |
@@ -11,7 +12,7 @@
 //! | [`Controller::alarm_irq_enable`] | `pl031_alarm_irq_enable` |
 //! | [`Controller::take_irq`] | `pl031_interrupt` |
 
-use hw::{AmbaId, Mmio};
+use hw::{AmbaId, Mmio, NotAmba};
 
 use crate::error::{Error, Invalid, Result, Unsupported};
 use crate::quirks::{self, Variant, Vendor};
@@ -42,6 +43,21 @@ impl Config {
             vendor,
             has_irq: true,
         })
+    }
+    /// Read the peripheral id from the cell's register page and look it
+    /// up ([`AmbaId::identify`] + [`for_amba`](Self::for_amba)): the
+    /// PeriphID path a probe without a firmware-supplied id takes.
+    /// [`Error::Gone`] when an id register reads all ones (nothing answers
+    /// there); [`Unsupported::NotPl031`] when the page is not a PrimeCell
+    /// or the id is not in `pl031_ids[]`. Reads eight registers, writes
+    /// nothing.
+    // linux: amba_read_periphid() (drivers/amba/bus.c), amba_lookup()
+    pub fn for_amba_regs<R: Mmio + ?Sized>(regs: &R) -> Result<Self> {
+        match AmbaId::identify(regs) {
+            Ok(id) => Self::for_amba(id).ok_or(Unsupported::NotPl031.into()),
+            Err(NotAmba::Gone) => Err(Error::Gone),
+            Err(NotAmba::NotPrimeCell { .. }) => Err(Unsupported::NotPl031.into()),
+        }
     }
 }
 

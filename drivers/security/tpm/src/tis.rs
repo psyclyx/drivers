@@ -19,8 +19,9 @@
 //! `TPM_GLOBAL_INT_ENABLE` clear).
 
 use core::time::Duration;
+use hw::Hal;
 
-use hw::{Barrier, Bound, Diag, Mmio, Sleep, log, wait};
+use hw::{Bound, Diag, Mmio, Sleep, log, wait};
 
 use crate::ctrl::{Config, Interface, Kind};
 use crate::error::{BadResponse, Error, Fault, Invalid, Io, Result, Wait};
@@ -463,7 +464,7 @@ impl<M: Mmio> Interface for Tis<M> {
     }
 
     /// `tpm_tis_core_init` before `tpm2_probe`.
-    async fn init<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
+    async fn init<H: Hal>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         let did_vid = DidVid(self.regs.read(regs::tpm_did_vid(0)));
         if did_vid.is_gone() {
             return Err(Error::Gone);
@@ -506,11 +507,7 @@ impl<M: Mmio> Interface for Tis<M> {
     /// `probe_itpm`: on an Intel chip, send (without `GO`) a TPM 1.2
     /// `GetTicks`; if the `dataExpect` checks fail, set
     /// `ITPM_WORKAROUND` and try again.
-    async fn after_identify<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-    ) -> Result<()> {
+    async fn after_identify<H: Hal>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         self.tpm2 = true;
         if self.itpm() {
             return Ok(());
@@ -538,12 +535,7 @@ impl<M: Mmio> Interface for Tis<M> {
 
     /// `__tpm_tis_request_locality`: `requestUse`, then poll
     /// `check_locality` every `TPM_TIMEOUT` for timeout A.
-    async fn request_locality<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        l: u8,
-    ) -> Result<()> {
+    async fn request_locality<H: Hal>(&mut self, hal: &H, cfg: &Config, l: u8) -> Result<()> {
         if l > regs::MAX_LOCALITY {
             return Err(Invalid::Locality(l).into());
         }
@@ -568,12 +560,7 @@ impl<M: Mmio> Interface for Tis<M> {
 
     /// `__tpm_tis_relinquish_locality`: write `activeLocality`; settle on
     /// Winbond 0x00FE.
-    async fn relinquish_locality<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        l: u8,
-    ) -> Result<()> {
+    async fn relinquish_locality<H: Hal>(&mut self, hal: &H, cfg: &Config, l: u8) -> Result<()> {
         self.regs
             .write(regs::tpm_access(l), Access(Access::ACTIVE_LOCALITY.mask()));
         if self.flags.contains(TisFlags::SETTLE_AFTER_RELINQUISH) {
@@ -584,12 +571,7 @@ impl<M: Mmio> Interface for Tis<M> {
 
     /// `tpm_tis_send_main` (polling): `send_data` up to `TPM_RETRY` times
     /// on a recoverable error, then `TPM_STS_GO`.
-    async fn send<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        cmd: &[u8],
-    ) -> Result<()> {
+    async fn send<H: Hal>(&mut self, hal: &H, cfg: &Config, cmd: &[u8]) -> Result<()> {
         let mut last = Ok(());
         for _ in 0..cfg.retries.transfer {
             match self.send_data(hal, cfg, cmd).await {
@@ -624,12 +606,7 @@ impl<M: Mmio> Interface for Tis<M> {
     /// `tpm_tis_recv`: `try_recv` up to `TPM_RETRY` times, asking the TPM
     /// to resend (`TPM_STS_RESPONSE_RETRY`) after a data error, then
     /// `commandReady`.
-    async fn recv<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        buf: &mut [u8],
-    ) -> Result<usize> {
+    async fn recv<H: Hal>(&mut self, hal: &H, cfg: &Config, buf: &mut [u8]) -> Result<usize> {
         if buf.len() < HEADER_SIZE {
             return Err(Invalid::BufferTooSmall {
                 need: HEADER_SIZE,

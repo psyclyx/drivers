@@ -15,8 +15,6 @@ use crate::wire::ch9::{
     DeviceDescriptor, EndpointDescriptor, SetupPacket, Speed, TransferKind, ep0_max_packet,
     ep0_max_packet_valid,
 };
-#[cfg(feature = "hid")]
-use crate::wire::hid::{HidDescriptor, KeyEvents, KeyboardReport, MAX_KEY_EVENTS, MouseReport};
 use crate::wire::hub::HubDescriptor;
 use crate::wire::string::StringDescriptor;
 
@@ -248,21 +246,6 @@ fn hub_descriptor_total() {
     }
 }
 
-/// The HID descriptor fix-up: a parsed descriptor's report length is
-/// 1..=4096, and `bNumDescriptors` agrees with `bLength`.
-#[cfg(feature = "hid")]
-#[kani::proof]
-fn hid_descriptor_fixup() {
-    let raw: [u8; 9] = kani::any();
-    if let Some(h) = HidDescriptor::parse(&raw[..]) {
-        assert!(h.report_length >= 1 && h.report_length <= 4096);
-        let blen = usize::from(raw[0]);
-        assert!(blen >= 9 && h.num_descriptors >= 1);
-        // Either the declared count was consistent, or it was recomputed.
-        assert_eq!(usize::from(h.num_descriptors), (blen - 9) / 3 + 1);
-    }
-}
-
 /// String descriptors: the kept length is even, at least 2, at most the
 /// bytes given and at most bLength.
 #[kani::proof]
@@ -320,54 +303,6 @@ fn csw_roundtrip() {
     let c = Csw::parse(&raw[..]).unwrap();
     assert_eq!(c.to_bytes(), raw);
     assert_eq!(matches!(c.status, CswStatus::Invalid(_)), raw[12] > 2);
-}
-
-/// Keyboard report diffs: bounded, and every event is a real transition
-/// (a press is of a usage in the new report and not in the old one, a
-/// release the reverse; modifiers by their bit).
-#[cfg(feature = "hid")]
-#[kani::proof]
-#[kani::unwind(21)]
-fn keyboard_diff_transitions() {
-    let old = KeyboardReport {
-        modifiers: kani::any(),
-        keys: kani::any(),
-    };
-    let new = KeyboardReport {
-        modifiers: kani::any(),
-        keys: kani::any(),
-    };
-    // The boot layout carries keys 0x00..=0xDD in the array; 0xE0..=0xE7
-    // only as modifier bits (HID 1.11 B.1, HUT keyboard page).
-    kani::assume(old.keys.iter().chain(new.keys.iter()).all(|&k| k < 0xe0));
-    let ev = KeyEvents::diff(&old, &new);
-    assert!(ev.len() <= MAX_KEY_EVENTS);
-    for e in ev.as_slice() {
-        if e.usage >= 224 {
-            let bit = 1u8 << (e.usage - 224);
-            assert_eq!(new.modifiers & bit != 0, e.pressed);
-            assert_eq!(old.modifiers & bit != 0, !e.pressed);
-        } else {
-            assert!(e.usage > 3);
-            assert_eq!(new.has(e.usage), e.pressed);
-            assert_eq!(old.has(e.usage), !e.pressed);
-        }
-    }
-}
-
-/// Mouse reports decode any byte string without panicking and keep only
-/// the five button bits.
-#[cfg(feature = "hid")]
-#[kani::proof]
-fn mouse_report_total() {
-    let raw: [u8; 8] = kani::any();
-    let n: usize = kani::any();
-    kani::assume(n <= 8);
-    let m = MouseReport::parse(&raw[..n]);
-    assert!(m.buttons <= 0x1f);
-    if n >= 4 {
-        assert_eq!(m.to_bytes()[1..], raw[1..4]);
-    }
 }
 
 /// `DescriptorHeaders` over any 8-byte blob and any range, in both modes:

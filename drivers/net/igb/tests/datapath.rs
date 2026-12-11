@@ -465,3 +465,29 @@ fn ring_construction_is_validated() {
     opts.buffer_len = 1500;
     assert!(RxQ::new(ok, ctrl.mmio_handle(), 0, 64, opts).is_err());
 }
+
+/// `update_stats` accumulates the clear-on-read counters into 64-bit
+/// totals (Linux `igb_update_stats()`), derives the interface counters,
+/// and refuses an all-ones block.
+#[test]
+fn update_stats_accumulates_and_refuses_a_gone_device() {
+    let (sim, mut ctrl, mut tx, mut rx, _bufs) = live(ModelConfig::default());
+    let f = test_frame(200);
+    let _ = transmit(&sim, &mut tx, &f);
+    sim.with_device(|m, _| m.take_transmitted())
+        .expect("frame on the wire");
+    assert!(matches!(inject(&sim, &mut rx, &f), Some(Rx::Frame(_))));
+    ctrl.update_stats().expect("statistics");
+    let s = *ctrl.stats();
+    assert_eq!((s.gprc, s.gptc, s.tpr), (1, 1, 1));
+    assert_eq!(s.gorc, f.len() as u64 + 4, "GORC counts the FCS");
+    // The counters cleared on read: a second update adds nothing new.
+    ctrl.update_stats().expect("statistics");
+    assert_eq!(*ctrl.stats(), s);
+    assert_eq!(ctrl.stats().net().multicast, s.mprc);
+    // Gone: the all-ones block is not added.
+    assert!(matches!(inject(&sim, &mut rx, &f), Some(Rx::Frame(_))));
+    sim.with_device(|m, _| m.vanish());
+    assert_eq!(ctrl.update_stats(), Err(igb::Error::Gone));
+    assert_eq!(*ctrl.stats(), s);
+}

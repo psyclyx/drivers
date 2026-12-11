@@ -5,8 +5,6 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
 use core::time::Duration;
 
 use common::*;
@@ -19,20 +17,6 @@ use i8042::{Error, Result};
 use i8042_model::{I8042Model, ModelConfig};
 use probe::fault::{Faulty, GoneAfter, Plan};
 use sim::{DMA_BASE, Sim, SimMmio};
-
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
 
 /// What bring-up returns.
 type Up = (Probe, Keyboard, u8, Mouse, MouseProtocol);
@@ -63,7 +47,8 @@ async fn up_async<M: hw::Mmio>(sim: &S, ctrl: &mut Controller<M>) -> Result<Up> 
 }
 
 fn up<M: hw::Mmio>(sim: &S, ctrl: &mut Controller<M>) -> Result<Up> {
-    run_within(sim, Duration::from_secs(60), up_async(sim, ctrl))
+    sim.run_within(Duration::from_secs(60), up_async(sim, ctrl))
+        .expect("hung")
 }
 
 fn model() -> S {

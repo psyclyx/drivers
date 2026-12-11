@@ -545,7 +545,7 @@ fn control_futures_are_send() {
         fn write8(&self, _: usize, _: u8) {}
     }
     type D = HostDma<Vec<u8>>;
-    let hal = NopHal::<Abar, D>::new();
+    let hal = NopHal::new();
     let ctrl = ahci::Controller::new(Abar, config()).unwrap();
     let pc = ctrl.port_config(0).unwrap();
     let l = pc.layout;

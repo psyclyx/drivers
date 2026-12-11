@@ -8,7 +8,7 @@ use common::*;
 use hw::error::Kind;
 use pl031::ctrl::Alarm;
 use pl031::quirks::Variant;
-use pl031::{AmbaId, Config, Controller, Error, Result, RtcTime};
+use pl031::{Config, Controller, Result, RtcTime};
 use pl031_model::{ModelConfig, RtcModel};
 use probe::fault::{Faulty, GoneAfter, Plan};
 use sim::{DMA_BASE, Sim, SimMmio};
@@ -19,13 +19,11 @@ const VARIANTS: [Variant; 3] = [Variant::Arm, Variant::StV1, Variant::StV2];
 type Up = (bool, RtcTime, Alarm);
 
 /// `pl031_probe` and a first use over any register block: the PeriphID
-/// (all ones or a torn read is no PrimeCell, which is how a departed cell
-/// answers before attach), attach, enable, read the time, set it, arm the
+/// (an id register reading all ones is `Error::Gone`, which is how a
+/// departed cell answers before attach), attach, enable, read the time, set it, arm the
 /// alarm and read it back, take the interrupt.
 fn up<M: hw::Mmio>(m: M) -> Result<Up> {
-    let cfg = AmbaId::read_from(&m)
-        .and_then(Config::for_amba)
-        .ok_or(Error::Gone)?;
+    let cfg = Config::for_amba_regs(&m)?;
     let rtc = Controller::new(m, cfg)?;
     let fixed = rtc.enable()?;
     let t = rtc.read_time()?;

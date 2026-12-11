@@ -21,7 +21,8 @@
 use core::time::Duration;
 
 use hw::time::{ms, s, us};
-use hw::{Diag, Instant, Mmio, Sleep, Timeout, log};
+use hw::wait::{Bound, Paced};
+use hw::{Diag, Instant, Mmio, Sleep, log};
 
 use crate::bt::{BtSm, BtTiming};
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
@@ -354,21 +355,29 @@ impl<M: Mmio, S: SystemInterface> Interface<M, S> {
             .into());
         }
         let bound = self.cfg.transaction_bound();
-        let deadline = hal.now().saturating_add(bound);
         let t = self.cfg.timeouts;
+        // One labelled wait for the whole transaction: the state machine
+        // picks each sleep (`not_yet_unread_in`), the bound is shared, and
+        // it ends in one `Event::Waited`. The pace's own interval is never
+        // used.
+        let mut w = Paced::start(hal, Wait::Transaction, Bound::new(bound, t.tick));
         // BT `LONG_BUSY` refuses new work until a step sees `B_BUSY` drop;
         // Linux's SI timer keeps calling `event()` meanwhile, so do the same,
         // a tick apart, under the transaction bound.
         loop {
             match self.sm.start(request) {
                 Ok(()) => break,
-                Err(StartError::Busy) if hal.now() < deadline => {
+                Err(StartError::Busy) if w.waited() < bound => {
                     self.step(hal.now());
                     self.drain_warnings(hal);
                     if !self.present() {
                         return Err(Error::Gone);
                     }
-                    hal.sleep(t.tick).await;
+                    // A tick, cut at the deadline (only past it if the
+                    // clock moved since the check above: still busy).
+                    if w.not_yet_unread_in(t.tick).await.is_err() {
+                        return Err(StartError::Busy.into());
+                    }
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -386,7 +395,7 @@ impl<M: Mmio, S: SystemInterface> Interface<M, S> {
                     self.sm.reset();
                     return Err(Error::Gone);
                 }
-                SmResult::TransactionComplete => return Ok(self.sm.take_result(out)),
+                SmResult::TransactionComplete => return Ok(w.ready(self.sm.take_result(out))),
                 SmResult::Hosed => {
                     self.hosed = true;
                     return Err(self.gone_or(Fault::Hosed.into()));
@@ -410,14 +419,15 @@ impl<M: Mmio, S: SystemInterface> Interface<M, S> {
                 self.sm.reset();
                 return Err(Error::Gone);
             }
-            if hal.now() >= deadline {
+            // The machine's delay (cut at the deadline), or, past the
+            // deadline, `Timeout { waiting_for: Transaction }`.
+            if let Err(e) = w
+                .not_yet_unread_in(t.delay(r).unwrap_or(t.short_delay))
+                .await
+            {
                 self.sm.reset();
-                return Err(self.gone_or(Error::Timeout {
-                    waiting_for: Wait::Transaction,
-                    timeout: Timeout::new(bound),
-                }));
+                return Err(self.gone_or(e.into()));
             }
-            hal.sleep(t.delay(r).unwrap_or(t.short_delay)).await;
         }
     }
 

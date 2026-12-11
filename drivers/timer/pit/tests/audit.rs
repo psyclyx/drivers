@@ -4,10 +4,6 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
-use core::time::Duration;
-
 use common::*;
 use hw::error::Kind;
 use pit::wire::Channel;
@@ -16,27 +12,15 @@ use pit_model::{ModelConfig, PitModel};
 use probe::fault::{Faulty, GoneAfter, Plan};
 use sim::{DMA_BASE, Sim, SimMmio};
 
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
-
 /// What bring-up returns: the first count and channel 0's read-back.
 type Up = (u16, pit::StatusInfo);
 
 /// Bring-up over any register block: the counting check and a read-back,
 /// then the periodic tick Linux programs.
 fn up<M: hw::Mmio>(sim: &S, pit: &Controller<M>) -> Result<Up> {
-    let first = run_within(sim, ms(100), pit.verify_counting(sim, Channel::Ch0))?;
+    let first = sim
+        .run_within(ms(100), pit.verify_counting(sim, Channel::Ch0))
+        .expect("hung")?;
     let status = pit.read_back(Channel::Ch0)?;
     pit.set_periodic(1000)?;
     Ok((first, status))

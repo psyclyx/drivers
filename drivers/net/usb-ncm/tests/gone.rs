@@ -17,7 +17,7 @@ use hw::{DmaBuffer, Segment};
 use usb::host::TransferError;
 use usb::wire::ch9::Speed;
 use usb_model::ncm::{EP_IN, NcmFunction, NcmModelConfig};
-use usb_model::sweep::{End, run_bounded, sweep};
+use usb_model::sweep::{End, HANG, sweep};
 use usb_ncm::{After, Binding, Ncm, Push};
 
 /// A data-path status as a sweep outcome: the host gone must also stop
@@ -41,7 +41,6 @@ fn complete(w: &mut World, dev: &usb::Device, ep: u8, what: &'static str) -> Res
 }
 
 fn path(w: &mut World) -> Result<(), End> {
-    let start = w.sim.now();
     let sim = w.sim.clone();
     w.bring_up()
         .map_err(|e| End::err("bring_up", e.kind(), &e))?;
@@ -53,9 +52,8 @@ fn path(w: &mut World) -> Result<(), End> {
     let cfg = config_for(&dev, &config);
     let b = Binding::detect(&cfg, &config).map_err(|e| End::err("detect", e.kind(), &e))?;
     let mut alts = [0u8; 32];
-    let ncm = match run_bounded(
-        &sim,
-        start,
+    let ncm = match sim.run_within(
+        HANG,
         Ncm::bind(
             &mut w.host,
             &sim,

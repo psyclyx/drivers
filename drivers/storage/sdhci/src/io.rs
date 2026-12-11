@@ -24,6 +24,7 @@
 //! codecs, driven from the caller's own `DATA_AVAIL`/`SPACE_AVAIL`
 //! handling; the request state machine here moves data by DMA only.
 
+use hw::Hal;
 use hw::{Barrier, Clock, Diag, DmaBuffer, Fence, Instant, Mmio, Segment, Sleep};
 
 use crate::clock;
@@ -1184,11 +1185,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// software deadline, then recover as Linux does (`CLOCK_BEFORE_RESET`,
     /// `sdhci_reset_for(REQUEST_ERROR)`, the owed CMD12,
     /// `RESET_AFTER_REQUEST`). Returns the completion or its first error.
-    pub async fn request<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        req: &Request<'_>,
-    ) -> Result<Completion> {
+    pub async fn request<H: Hal>(&mut self, hal: &H, req: &Request<'_>) -> Result<Completion> {
         let mut done = self.run_request(hal, req).await?;
         self.recover(hal, &done).await?;
         if done.stop_pending {
@@ -1212,11 +1209,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     /// Wait for the inhibit bits, issue, poll to completion.
-    async fn run_request<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        req: &Request<'_>,
-    ) -> Result<Completion> {
+    async fn run_request<H: Hal>(&mut self, hal: &H, req: &Request<'_>) -> Result<Completion> {
         let first = if req.sbc.is_some() && !self.info.auto_cmd23 {
             Command::new(opcode::SET_BLOCK_COUNT, req.sbc.unwrap_or(0), RespType::R1)
         } else {

@@ -12,8 +12,9 @@
 //! [`crate::config::Configuration`] after [`read_configuration`].
 
 use core::time::Duration;
+use hw::Hal;
 
-use hw::{Barrier, Diag, DmaBuffer, DmaBytes, Segment, Sleep, log};
+use hw::{DmaBuffer, DmaBytes, Segment, Sleep, log};
 
 use crate::config::{Configuration, EndpointInfo as CfgEndpoint, MAX_CONFIG};
 use crate::ctrl::Config;
@@ -113,7 +114,7 @@ impl Device {
 
 /// `usb_control_msg` with the `DELAY_CTRL_MSG` pause.
 #[allow(clippy::too_many_arguments)]
-pub async fn control_msg<HC: HostController, H: Sleep + Barrier + Diag>(
+pub async fn control_msg<HC: HostController, H: Hal>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -137,7 +138,7 @@ pub async fn control_msg<HC: HostController, H: Sleep + Barrier + Diag>(
 /// error; some devices are flakey", and on a reply whose type byte is
 /// wrong (`-ENODATA`). A timeout is returned at once.
 #[allow(clippy::too_many_arguments)]
-pub async fn get_descriptor<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+pub async fn get_descriptor<HC: HostController, H: Hal, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -190,7 +191,7 @@ pub async fn get_descriptor<HC: HostController, H: Sleep + Barrier + Diag, D: Dm
 /// type byte (`-EPROTO` otherwise). On the first attempt a timeout on a
 /// high-speed-or-faster device returns at once ("they need a second
 /// reset").
-async fn get_max_packet_size0<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+async fn get_max_packet_size0<HC: HostController, H: Hal, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -240,7 +241,7 @@ async fn get_max_packet_size0<HC: HostController, H: Sleep + Barrier + Diag, D: 
 /// (`usb_reset_and_verify_device`), `None` for a new one. Returns the
 /// device in the Address state.
 #[allow(clippy::too_many_arguments)]
-pub async fn port_init<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
     hub: &mut Hub,
     host: &mut HC,
     hal: &H,
@@ -623,7 +624,7 @@ pub async fn port_init<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuff
 /// `usb_get_bos_descriptor`: the 5-byte header, then the whole set.
 /// `Ok(None)` with `NO_BOS`, when the device cannot answer, or when the
 /// set is too short (`-ENOMSG` in Linux, which the caller ignores).
-pub async fn get_bos<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+pub async fn get_bos<HC: HostController, H: Hal, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -718,7 +719,7 @@ pub enum Connect {
 /// machine's deadlines, attempts, power steps). An event loop that must
 /// not hold the host for the 2 s debounce drives the machine itself.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub async fn port_connect<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+pub async fn port_connect<HC: HostController, H: Hal, D: DmaBuffer>(
     hub: &mut Hub,
     host: &mut HC,
     hal: &H,
@@ -874,7 +875,7 @@ pub async fn port_connect<HC: HostController, H: Sleep + Barrier + Diag, D: DmaB
 /// `hub_port_connect`'s check that a bus-powered hub is not plugged into
 /// a port that cannot power it (`bus_mA <= unit_load`: GET_STATUS must say
 /// self-powered).
-async fn bus_powered_hub_check<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+async fn bus_powered_hub_check<HC: HostController, H: Hal, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -929,7 +930,7 @@ async fn sleep_until<H: Sleep + ?Sized>(hal: &H, at: hw::Instant, exact: bool) {
 /// `scratch`, with the `DELAY_INIT` pause between. Returns the bytes in
 /// `scratch` to parse. A stall on the first read is Linux's "chopping to
 /// n configs" (`Protocol::NoConfigurations` when `index == 0`).
-pub async fn read_configuration<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+pub async fn read_configuration<HC: HostController, H: Hal, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1111,7 +1112,7 @@ pub fn choose_configuration(
 /// must be `config` as parsed from the blob of the chosen descriptor.
 pub async fn set_configuration<
     HC: HostController,
-    H: Sleep + Barrier + Diag,
+    H: Hal,
     const I: usize,
     const E: usize,
     const R: usize,
@@ -1205,7 +1206,7 @@ pub const fn parse_context(dev: &Device) -> crate::config::ParseContext {
 /// [`Configuration::raw_complete`] says whether `R` sufficed).
 pub async fn configure<
     HC: HostController,
-    H: Sleep + Barrier + Diag,
+    H: Hal,
     D: DmaBuffer,
     const I: usize,
     const E: usize,
@@ -1277,7 +1278,7 @@ fn to_host_ep(e: &CfgEndpoint) -> EndpointInfo {
 #[allow(clippy::too_many_arguments)]
 pub async fn set_interface<
     HC: HostController,
-    H: Sleep + Barrier + Diag,
+    H: Hal,
     const I: usize,
     const E: usize,
     const R: usize,
@@ -1340,7 +1341,7 @@ pub async fn set_interface<
 
 /// `usb_clear_halt`: CLEAR_FEATURE(ENDPOINT_HALT) on the device, then the
 /// host's endpoint reset (`usb_reset_endpoint`).
-pub async fn clear_halt<HC: HostController, H: Sleep + Barrier + Diag>(
+pub async fn clear_halt<HC: HostController, H: Hal>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1368,7 +1369,7 @@ pub async fn clear_halt<HC: HostController, H: Sleep + Barrier + Diag>(
 /// descriptor 0 for the language id first (`usb_get_langid`), defaulting
 /// to English when the device's table is malformed and giving up on
 /// strings entirely (`string_langid = Some(0)`) when it cannot be read.
-pub async fn get_string<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+pub async fn get_string<HC: HostController, H: Hal, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1410,7 +1411,7 @@ pub async fn get_string<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuf
 /// `usb_string_sub`: try 255 bytes (unless `STRING_FETCH_255`), then the
 /// length byte and exactly that many; trim to `bLength` and an even
 /// count.
-async fn string_sub<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+async fn string_sub<HC: HostController, H: Hal, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1459,7 +1460,7 @@ async fn string_sub<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>
 /// `usb_get_string`: three attempts, retrying on a zero-length reply or a
 /// stall, and on a wrong type byte (`-ENODATA`).
 #[allow(clippy::too_many_arguments)]
-async fn get_string_raw<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+async fn get_string_raw<HC: HostController, H: Hal, D: DmaBuffer>(
     host: &mut HC,
     hal: &H,
     cfg: &Config,
@@ -1508,7 +1509,7 @@ async fn get_string_raw<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuf
 
 /// `usb_disconnect` as the core sees it: release the HCD's device and
 /// forget the port's child. The caller stops using `dev` afterwards.
-pub async fn disconnect<HC: HostController, H: Sleep + Barrier + Diag>(
+pub async fn disconnect<HC: HostController, H: Hal>(
     hub: &mut Hub,
     host: &mut HC,
     hal: &H,

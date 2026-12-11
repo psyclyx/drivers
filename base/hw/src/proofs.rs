@@ -184,7 +184,7 @@ fn desc_ring_offsets_and_doorbell() {
         1,
     )
     .unwrap();
-    let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 16]>>::new();
+    let hal = NopHal::new();
     let mmio = ArrayMmio::<1>::new();
     let db = Reg::<u32>::new(0);
     let n: u32 = kani::any();
@@ -672,4 +672,38 @@ fn backoff_loop_lands_on_the_deadline() {
     }
     assert_eq!(now, limit);
     assert!(looks <= b.bound.max_probes().unwrap());
+}
+
+/// `DescRing::restore` rebuilds exactly the state a ring reports, for
+/// every reachable (head, rung tail, tail) on a small ring, and rejects
+/// (leaving the ring unchanged) every triple whose rung tail is not
+/// between head and tail.
+#[kani::proof]
+#[kani::unwind(6)]
+fn desc_ring_restore_round_trips() {
+    let size: u32 = kani::any();
+    kani::assume(size >= 2 && size <= 4);
+    let mk = || DescRing::new(HostDma::new([0u8; 4], BusAddr(0)), size, DynShift(0), 1).unwrap();
+    let (head, rung, tail): (u32, u32, u32) = (kani::any(), kani::any(), kani::any());
+    kani::assume(head < 8 && rung < 8 && tail < 8);
+    let mut r = mk();
+    let ok = r.restore(head, rung, tail);
+    let fifo = |a: u32, b: u32| (b + size - a) % size;
+    let valid = head < size && rung < size && tail < size && fifo(head, rung) <= fifo(head, tail);
+    assert_eq!(ok, valid);
+    if ok {
+        assert_eq!(
+            (r.head().0, r.rung_tail().0, r.tail().0),
+            (head, rung, tail)
+        );
+        assert_eq!(r.needs_doorbell(), rung != tail);
+        assert_eq!(r.len(), fifo(head, tail));
+        // Reported again, the state restores to itself.
+        let mut s = mk();
+        assert!(s.restore(r.head().0, r.rung_tail().0, r.tail().0));
+        assert_eq!(s.ring(), r.ring());
+        assert_eq!(s.rung_tail(), r.rung_tail());
+    } else {
+        assert!(r.is_empty() && !r.needs_doorbell());
+    }
 }

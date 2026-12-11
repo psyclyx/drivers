@@ -8,7 +8,6 @@
 
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use hw::dma::HostDma;
 use hw::{ArrayMmio, NopHal, hal::block_on};
 use i2c::{Addr, Client, Data, Protocol, ReadWrite, Xfer};
 use i2c_i801::xfer::{classify, plan};
@@ -18,7 +17,7 @@ use i2c_model::Eeprom;
 use sim::pci::ConfigBytes;
 use sim::{DMA_BASE, Sim};
 
-type H = NopHal<ArrayMmio<8>, HostDma<Vec<u8>>>;
+type H = NopHal;
 
 /// What a reader inspects with `cargo asm`: the interrupt handle when
 /// nothing arrived (one status load, a test, a return).

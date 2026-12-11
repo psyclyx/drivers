@@ -486,32 +486,14 @@ fn init_pci_follows_azx_init_pci() {
 fn control_futures_are_send() {
     use hda::codec::Codec;
     use hda::stream::{Direction, PeriodGeometry};
+    use hw::NopHal;
     use hw::dma::HostDma;
-    use hw::testing::assert_send;
-    use hw::{Mmio, NopHal};
+    use hw::testing::{ZeroMmio, assert_send};
 
-    /// A register block that reads zero and is `Sync` (`ArrayMmio` is
-    /// `Cell`-based, so a future holding `&ArrayMmio` is not `Send`).
-    struct Bar0;
-    impl Mmio for Bar0 {
-        fn read32(&self, _: usize) -> u32 {
-            0
-        }
-        fn write32(&self, _: usize, _: u32) {}
-        fn read16(&self, _: usize) -> u16 {
-            0
-        }
-        fn write16(&self, _: usize, _: u16) {}
-        fn read8(&self, _: usize) -> u8 {
-            0
-        }
-        fn write8(&self, _: usize, _: u8) {}
-    }
-    type D = HostDma<Vec<u8>>;
-    let hal = NopHal::<Bar0, D>::new();
+    let hal = NopHal::new();
     let page = || HostDma::new(vec![0; 4096], sim::BusAddr(0x10_0000));
-    let mut ctrl = hda::Controller::new(Bar0, page(), Some(page()), qemu_config()).unwrap();
-    let mut s = ctrl.stream(Bar0, 4, page()).unwrap();
+    let mut ctrl = hda::Controller::new(ZeroMmio, page(), Some(page()), qemu_config()).unwrap();
+    let mut s = ctrl.stream(ZeroMmio, 4, page()).unwrap();
     let segs = [hda::Segment::new(sim::BusAddr(0x20_0000), 8192)];
     let geom = PeriodGeometry {
         buffer_bytes: 8192,

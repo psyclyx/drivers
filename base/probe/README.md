@@ -17,13 +17,13 @@ probe`), models and tests may.
 | Module | What |
 |--------|------|
 | `record` | `Record` (one `Copy` enum: `Mmio`/`Port` accesses, `Fence`, `Dma` read/write/sync ranges, `Sleep`, the `hw` events `Waited`/`Entered`/`Ignored`, `Log`), `Stamped { at, record }`, `AsRecord` (what every analyser reads) |
-| `traced` | `Traced<M, S, C = NoClock>` (`Mmio` and `PortIo`), `TracedDma<D, S, C>` (`DmaBuffer`), `TracedHal<H, S>` (fences, sleeps, events, logs; turns events on) |
+| `traced` | `Traced<M, S, C = NoClock>` (`Mmio` and `PortIo`), `TracedConfig<P, S, C>` (`PciConfig`), `TracedDma<D, S, C>` (`DmaBuffer`), `TracedHal<H, S>` (fences, sleeps, events, logs; turns events on) |
 | `sink` | `Sink` (`record(&self, at, &Record)`; `&S` and `(A, B)` are sinks), `CellRing<N>` (last `N` records, power of two, one context), `LogSink<H: Diag>` |
-| `audit` | `fences(trace, map)` → `Unfenced`, `sync(trace, map)` → `Unsynced`; `first_gap` |
+| `audit` | `fences(trace, map)` → `Unfenced`, `sync(trace, map)` → `Unsynced` (`.publishing(f)`: a doorbell republishes only the bus range `f` says, for per-buffer reads); `first_gap` |
 | `decode` | `with(map)`: `record`, `trace`, `span(trace, from, to)`, `name(offset)` |
 | `metrics` | `Counters<W = 16>`: register/port/DMA/fence/sync counts, time slept, per wait label count/total/max/limit/timeouts/gone/failed |
 | `query` | `find`, `find_from`, `rfind`, `count`, `find_write`, `count_writes`, `writes`, `find_read`, `count_reads`, `reads`, `only_reads`, `fences`, `tagged`, `in_order` (`sim::trace` re-exports them) |
-| `fault` | `Faulty<M, P: Plan>` (`Mmio` + `PortIo`) with `GoneAfter`, `Stuck`, `DropWrites`, `Flip` (tuples compose); `FaultyHal<H>` (`jump`, `early_sleeps`) |
+| `fault` | `Faulty<M, P: Plan>` (`Mmio` + `PortIo`) and `FaultyConfig<C, P>` (`PciConfig`) with `GoneAfter`, `Removal` (gone after `k` accesses counted across every wrapper sharing it, with the reads lost), `Stuck`, `DropWrites`, `Flip` (tuples compose); `FaultyHal<H>` (`jump`, `early_sleeps`) |
 
 ## Debug a driver on real hardware
 
@@ -57,12 +57,6 @@ which prints lines like
    13 wr32 nvme0.NVME_REG_CC <- 0x460001 {EN=1 CSS=0 MPS=0 AMS=0 SHN=0 IOSQES=6 IOCQES=4 CRIME=0}
    14 nvme: wait Ready timed out after 500ms (bound 500ms, poll 100µs, last 0x0)
 ```
-
-(Until Phase 5 removes `Hal::Mmio`/`Hal::Dma`, a driver still written as
-`Controller<H: Hal>` takes `H::Mmio`, so the embedder's `Hal` names the
-traced type there; drivers generic over `M: Mmio` take it directly. The
-`wait … timed out` line appears once the driver uses the labelled
-`hw::wait` functions, Phase 3.)
 
 For a live trace instead of a post-mortem, record into
 `LogSink::new(&kernel_hal, Level::Debug)`, or into both:
@@ -145,12 +139,16 @@ reference, `tests/nvme_audit.rs` here the minimal form.
    no ordering requirement (an interrupt mask) is marked `unordered` there,
    with the `// linux:` reason, rather than excused in the test.
 3. **Surprise removal at every access.** Construct the driver over
-   `probe::Faulty::new(sim.mmio(), GoneAfter { accesses: k })` for every
-   `k` up to the access count of a clean bring-up (a proptest over `k`
-   when the count is large) and assert that each run ends in
-   `Error::Gone` / `Kind::Gone` (or `Ok` when every access lost was a
-   write the driver never read back), within a bounded virtual time, and
-   without a panic.
+   `probe::Faulty::new(sim.mmio(), &removal)` with
+   `let removal = probe::Removal::after(k)` for every `k` up to the access
+   count of a clean bring-up (`removal.accesses()` of a run with
+   `Removal::after(u64::MAX)`; a proptest over `k` when the count is
+   large). Wrap every register block of the device (BARs, configuration
+   space through `FaultyConfig`, an MSI-X table) with the same `&removal`
+   so they leave together. Drive each run with `sim.run_within(HANG, ..)`
+   and assert it ends in `Error::Gone` / `Kind::Gone`, or `Ok` with
+   `removal.lost_reads() == 0` (every access lost was a write the driver
+   never read back); `None` from `run_within` is a hang.
 
 A finding is a driver bug: fix it in the driver (a `Fence::DmaWrite`
 before the register write, a missing `sync_for_*`), and the audit test is
@@ -178,9 +176,9 @@ asserts no findings from either auditor.
 |-----------|------|----------|
 | `sink::{slot, oldest}` (ring index math) | T3 | Kani: for every count and ring size up to 2^12, held slots are in bounds, pairwise distinct, and the newest is the last written; proptest of `CellRing` order, loss and `snapshot` |
 | `fault::place` (sub-register overlay) | T3 | Kani: byte-exact for every access/register offset < 32, width and value; proptest against a byte array |
-| `audit::fences`, `audit::sync`, `first_gap` | T2 | proptests against direct models (index-level fence model, byte-level sync model, bitmap union) |
+| `audit::fences`, `audit::sync`, `first_gap` | T2 | proptests against direct models (index-level fence model, byte-level sync model, bitmap union); doctest of the per-buffer `publishing` rule |
 | `query`, `metrics` | T2 | proptests against direct scans and folds |
-| `Faulty` plans, `FaultyHal` | T2 | proptests (stuck bits through every width, exact access counts for `GoneAfter`, `Flip` from `after`), unit tests |
+| `Faulty` plans, `FaultyHal`, `FaultyConfig` | T2 | proptests (stuck bits through every width, exact access counts for `GoneAfter`, `Flip` from `after`), unit tests, doctests (a `Removal` shared by two blocks; a removed function's configuration space) |
 | `Traced*`, `decode`, `LogSink` | T1 | unit tests and doctests; end-to-end over nvme (`tests/nvme_audit.rs`) and a deliberately broken driver whose missing fence and syncs the auditors find (`tests/broken_driver.rs`) |
 
 Counts: 21 unit tests, 7 integration tests, 10 doctests, 2 Kani

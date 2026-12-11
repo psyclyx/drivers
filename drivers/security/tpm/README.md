@@ -133,6 +133,8 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 
 ## Performance
 
+Measured before cohesion pass 4 and not re-run since.
+
 `cargo bench -p pure-tpm --bench datapath`, `ArrayMmio`, release profile,
 x86_64, one core, no device:
 

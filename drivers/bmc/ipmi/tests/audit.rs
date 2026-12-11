@@ -5,8 +5,6 @@
 mod common;
 
 use core::fmt::Debug;
-use core::future::Future;
-use core::pin::pin;
 use core::time::Duration;
 
 use common::*;
@@ -19,20 +17,6 @@ use probe::Record;
 use probe::fault::{Faulty, GoneAfter};
 use sim::{DMA_BASE, Device, Sim};
 
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<D: Device, F: Future>(sim: &Sim<D>, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
-
 /// How long a departed interface may take to be reported: a few state
 /// machine ticks, never the transaction bound.
 const GONE_WITHIN: Duration = Duration::from_millis(5);
@@ -42,13 +26,14 @@ const GONE_WITHIN: Duration = Duration::from_millis(5);
 fn kcs_up<M: hw::Mmio>(sim: &KSim, m: M) -> Result<(DeviceId, [u8; 2])> {
     let mut k = Interface::kcs(m, fast())?;
     let limit = fast().transaction_bound() * 4;
-    let id = run_within(sim, limit, k.identify(sim))?;
+    let id = sim.run_within(limit, k.identify(sim)).expect("hung")?;
     let mut buf = [0u8; 16];
-    let st = run_within(
-        sim,
-        limit,
-        k.command(sim, &Request::GET_SELF_TEST_RESULTS, &mut buf),
-    )?;
+    let st = sim
+        .run_within(
+            limit,
+            k.command(sim, &Request::GET_SELF_TEST_RESULTS, &mut buf),
+        )
+        .expect("hung")?;
     Ok((id, [st[0], st[1]]))
 }
 
@@ -57,8 +42,10 @@ fn kcs_up<M: hw::Mmio>(sim: &KSim, m: M) -> Result<(DeviceId, [u8; 2])> {
 fn bt_up<M: hw::Mmio>(sim: &BSim, m: M) -> Result<(DeviceId, BtCapabilities)> {
     let mut b = Interface::bt(m, fast())?;
     let limit = fast().transaction_bound() * 4;
-    let id = run_within(sim, limit, b.identify(sim))?;
-    let caps = run_within(sim, limit, b.read_bt_capabilities(sim))?;
+    let id = sim.run_within(limit, b.identify(sim)).expect("hung")?;
+    let caps = sim
+        .run_within(limit, b.read_bt_capabilities(sim))
+        .expect("hung")?;
     Ok((id, caps))
 }
 

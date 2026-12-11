@@ -1531,11 +1531,11 @@ impl<M: Mmio, D: DmaBuffer, H: ?Sized> Drop for Events<'_, M, D, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hw::NopHal;
     use hw::dma::HostDma;
-    use hw::{ArrayMmio, NopHal};
     use std::vec;
 
-    fn hal() -> NopHal<ArrayMmio<1>, HostDma<std::vec::Vec<u8>>> {
+    fn hal() -> NopHal {
         NopHal::new()
     }
 

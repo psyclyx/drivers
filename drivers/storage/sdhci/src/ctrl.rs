@@ -19,10 +19,11 @@
 //! `Hal::sleep`, bounded by [`Timeouts`].
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::pci::PciKey;
 use hw::time::{ms, s, us};
-use hw::{Barrier, Bound, Diag, DmaBuffer, Mmio, PciConfig, Sleep, lifecycle, log, wait};
+use hw::{Bound, Diag, DmaBuffer, Mmio, PciConfig, Sleep, lifecycle, log, wait};
 
 use crate::clock::{self, ClockInfo};
 use crate::error::{CmdError, Error, Fault, Invalid, Result, Unsupported, Wait, flatten};
@@ -1496,7 +1497,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `sdhci_abort_tuning`: reset the tuning bits, reset CMD/DAT, restore
     /// interrupts, and for CMD21 send CMD12 (`mmc_send_abort_tuning`,
     /// whose result Linux ignores).
-    async fn abort_tuning<H: Sleep + Barrier + Diag>(&mut self, hal: &H, op: u8) -> Result<()> {
+    async fn abort_tuning<H: Hal>(&mut self, hal: &H, op: u8) -> Result<()> {
         self.reset_tuning();
         self.reset_for(hal, ResetReason::TuningAbort).await?;
         self.end_tuning();
@@ -1516,11 +1517,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `Retries::tuning_loop` or a clear `TUNED_CLK` is
     /// `Fault::TuningFailed` ("Tuning failed, falling back to fixed
     /// sampling clock").
-    async fn execute_tuning_loop<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        op: u8,
-    ) -> Result<()> {
+    async fn execute_tuning_loop<H: Hal>(&mut self, hal: &H, op: u8) -> Result<()> {
         for _ in 0..self.cfg.retries.tuning_loop {
             if let Err(e) = self.send_tuning(hal, op).await {
                 if matches!(e, Error::Timeout { .. }) {
@@ -1549,11 +1546,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// tuning is done in HS200 mode"). Returns the re-tuning period in
     /// seconds the caller should apply (`mmc->retune_period`, tuning mode
     /// 1 only, disabled for HS400 tuning).
-    pub async fn execute_tuning<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        op: u8,
-    ) -> Result<Option<u32>> {
+    pub async fn execute_tuning<H: Hal>(&mut self, hal: &H, op: u8) -> Result<Option<u32>> {
         let hs400_tuning = core::mem::take(&mut self.hs400_tuning);
         let mut tuning_count = 0;
         if self.info.tuning_mode == regs::TUNING_MODE_1 {

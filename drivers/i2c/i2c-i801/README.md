@@ -127,7 +127,7 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 ## Performance
 
 `cargo bench -p pure-i2c-i801 --bench datapath`, release profile, x86_64,
-one core:
+one core; measured before cohesion pass 4 and not re-run since:
 
 | Benchmark | Time | Meaning |
 |-----------|------|---------|
@@ -142,8 +142,9 @@ Real transactions are bounded by the bus: at 100 kHz a Read Byte Data is
 about 0.4 ms on the wire and Linux polls every 250 µs.
 
 Control futures (`tests/send.rs`, debug build; `Send` when `M` and `C` are
-`Send + Sync`): `smbus_xfer` 560 bytes, `Client::read_byte_data` 672
-bytes. An embedder that pins them in statics sizes the slot from these.
+`Send + Sync`, here `hw::testing::{ZeroMmio, ZeroConfig}`): `smbus_xfer`
+576 bytes, `Client::read_byte_data` 688 bytes. An embedder that pins them
+in statics sizes the slot from these.
 
 ## Integrating
 

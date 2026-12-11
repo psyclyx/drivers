@@ -20,7 +20,7 @@ type F = Faulty<Mm, GoneAfter>;
 
 /// Where a run stopped (printed with `Debug` when the sweep fails).
 #[derive(Debug)]
-#[allow(dead_code)] // the fields are read through `Debug`
+#[allow(dead_code)] // the step names and access counts are read through `Debug`
 enum Outcome {
     /// Every step succeeded and the link came up.
     Up,
@@ -40,14 +40,13 @@ enum Outcome {
 fn bring_up_gone_after(k: u64) -> (Outcome, u64) {
     let sim = Sim::new(E1000eModel::new(ModelConfig::default()), sim::DMA_BASE);
     let regs: F = Faulty::new(sim.mmio(), GoneAfter { accesses: k });
-    let mut cfg = config();
-    cfg.timeouts = fast();
-    let outcome = run(&sim, &regs, cfg);
+    let outcome = run(&sim, &regs);
     (outcome, regs.accesses())
 }
 
-#[allow(clippy::large_types_passed_by_value)] // D7.6: a `Config` by value, as `Controller::new` takes it
-fn run(sim: &S, regs: &F, cfg: e1000e::Config) -> Outcome {
+fn run(sim: &S, regs: &F) -> Outcome {
+    let mut cfg = config();
+    cfg.timeouts = fast();
     let k = regs.plan().accesses;
     // A step that ran into the removal (its accesses crossed `k`) must not
     // succeed: whatever it read after that was all ones.

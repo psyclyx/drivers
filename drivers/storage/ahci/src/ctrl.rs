@@ -28,13 +28,14 @@
 //! | [`Port::set_lpm`] | `ata_eh_set_lpm()` → `ahci_set_lpm()`, `sata_link_scr_lpm()`, `ahci_set_aggressive_devslp()` |
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::time::{ms, s, us};
-use hw::{
-    Barrier, Bound, ByteSource, DmaBuffer, DmaBytes, Fence, Field, Instant, Label, Mmio, PciKey,
-    Sleep, Window, ignore, log, wait,
-};
 use hw::{Bits, Diag};
+use hw::{
+    Bound, ByteSource, DmaBuffer, DmaBytes, Fence, Field, Instant, Label, Mmio, PciKey, Sleep,
+    Window, ignore, log, wait,
+};
 
 use crate::error::{Error, Fault, Invalid, Unsupported, Wait};
 use crate::port::{ErrorSnapshot, Port, PortConfig, PortLayout, Segment, Slot};
@@ -1225,7 +1226,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// (`ahci_check_ready()`), restart the engine, classify from `PxSIG`.
     /// `budget` bounds the whole operation (Linux's `deadline`). Returns
     /// `DeviceClass::None` if the link stays offline.
-    pub async fn hardreset<H: Sleep + Barrier + Diag>(
+    pub async fn hardreset<H: Hal>(
         &mut self,
         hal: &H,
         timing: DebounceTiming,
@@ -1289,7 +1290,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
 
     /// `ahci_exec_polled_cmd()`: a Register H2D FIS in slot 0 with explicit
     /// header flags, issued and (optionally) waited for on `PxCI` bit 0.
-    async fn exec_polled<H: Sleep + Barrier + Diag>(
+    async fn exec_polled<H: Hal>(
         &mut self,
         hal: &H,
         tf: &Taskfile,
@@ -1339,7 +1340,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// be accepted, 1 ms, send one with `SRST` clear, then
     /// `ata_wait_after_reset()` and classify. With `SRST_TOUT_IS_OFFLINE`
     /// a readiness timeout is reported as `DeviceClass::None`.
-    pub async fn softreset<H: Sleep + Barrier + Diag>(
+    pub async fn softreset<H: Hal>(
         &mut self,
         hal: &H,
         budget: Duration,
@@ -1400,7 +1401,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// retrying"). The port is frozen while resetting and thawed on
     /// success; the LPM policy is forgotten (`link->lpm_policy =
     /// ATA_LPM_UNKNOWN`).
-    pub async fn reset_link<H: Sleep + Barrier + Diag>(
+    pub async fn reset_link<H: Hal>(
         &mut self,
         hal: &H,
         debounce: Debounce,
@@ -1474,7 +1475,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// file; a device error (`ERR`/`DF`) is [`Fault::Command`], any other
     /// port error [`Fault::PortError`]; in both cases the engine is kicked
     /// (`ahci_post_internal_cmd()`) and the port left usable.
-    pub async fn exec_internal<H: Sleep + Barrier + Diag>(
+    pub async fn exec_internal<H: Hal>(
         &mut self,
         hal: &H,
         cmd: &Command,
@@ -1600,7 +1601,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// re-identifies when word 2 says the data is incomplete. SEMB
     /// signatures are identified as ATA ("some hard drives report SEMB
     /// sig").
-    pub async fn identify<H: Sleep + Barrier + Diag, D2: DmaBuffer>(
+    pub async fn identify<H: Hal, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         buf: &mut D2,
@@ -1703,7 +1704,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// `NOSETXFER`). `adapter_vendor` is the PCI vendor, for
     /// `ATA_QUIRK_NO_NCQ_ON_ATI`. The write cache is left as found (Linux
     /// leaves it to the block layer); see [`set_write_cache`](Self::set_write_cache).
-    pub async fn configure<H: Sleep + Barrier + Diag>(
+    pub async fn configure<H: Hal>(
         &mut self,
         hal: &H,
         id: &DeviceIdentity,
@@ -1904,11 +1905,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
 
     /// SET FEATURES - enable/disable the volatile write cache
     /// (`SETFEATURES_WC_ON`/`WC_OFF`).
-    pub async fn set_write_cache<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        on: bool,
-    ) -> Result<(), Error> {
+    pub async fn set_write_cache<H: Hal>(&mut self, hal: &H, on: bool) -> Result<(), Error> {
         let cmd = ata::set_features(
             if on {
                 features::WC_ON
@@ -1924,11 +1921,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// FLUSH CACHE (EXT) with the flush timeouts (15 s, 15 s, 30 s), as a
     /// control-path operation (the data path issues `ata::flush_cache` like
     /// any other command).
-    pub async fn flush<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        ext: bool,
-    ) -> Result<(), Error> {
+    pub async fn flush<H: Hal>(&mut self, hal: &H, ext: bool) -> Result<(), Error> {
         let to = self.t().flush;
         self.exec_internal(hal, &ata::flush_cache(ext), &[], &to)
             .await
@@ -1937,7 +1930,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
 
     /// `ata_read_log_page()` for one 512-byte page into `buf`: READ LOG DMA
     /// EXT if `dma`, else READ LOG EXT (PIO).
-    pub async fn read_log<H: Sleep + Barrier + Diag, D2: DmaBuffer>(
+    pub async fn read_log<H: Hal, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         log: u8,
@@ -1973,7 +1966,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// command), then `ata_eh_analyze_ncq_error()` reads log page 10h to
     /// learn which tag the device aborted. `buf` receives the page. Every
     /// other in-flight command is reported for retry.
-    pub async fn recover_ncq<H: Sleep + Barrier + Diag, D2: DmaBuffer>(
+    pub async fn recover_ncq<H: Hal, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         buf: &mut D2,
@@ -2038,7 +2031,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// freeze, stop the engine (dropping in-flight commands), clear pending
     /// interrupts, reset the link with Linux's escalation, thaw. The result
     /// says what is attached now and which slots were lost.
-    pub async fn recover_reset<H: Sleep + Barrier + Diag>(
+    pub async fn recover_reset<H: Hal>(
         &mut self,
         hal: &H,
         debounce: Debounce,
@@ -2130,7 +2123,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// support (`None` for an empty port). The `PRCS` interrupt is masked
     /// while LPM is active ("keeps us from getting woken up due to spurious
     /// phy ready interrupts").
-    pub async fn set_lpm<H: Sleep + Barrier + Diag>(
+    pub async fn set_lpm<H: Hal>(
         &mut self,
         hal: &H,
         policy: LpmPolicy,
@@ -2207,7 +2200,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// `ahci_set_aggressive_devslp()`: program `PxDEVSLP` (`DITO`, `MDAT`,
     /// `DETO`, `ADSE`) with the engine stopped and enable the device's
     /// DevSlp feature, or disable both.
-    async fn set_aggressive_devslp<H: Sleep + Barrier + Diag>(
+    async fn set_aggressive_devslp<H: Hal>(
         &mut self,
         hal: &H,
         sleep: bool,
@@ -2278,7 +2271,7 @@ impl<M: Mmio, D: DmaBuffer> Port<M, D> {
     /// `ata_dev_config_devslp()`: read the SATA Settings page of the
     /// Identify Device Data log and extract the DevSlp timing variables
     /// (`ATA_LOG_DEVSLP_OFFSET`, 8 bytes).
-    pub async fn read_devslp_timing<H: Sleep + Barrier + Diag, D2: DmaBuffer>(
+    pub async fn read_devslp_timing<H: Hal, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         buf: &mut D2,

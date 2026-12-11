@@ -174,7 +174,8 @@ and 2, unbind frees the streams. PASS in about 0.3 s.
 
 `cargo bench -p pure-usb-uas --bench datapath`, release profile (LTO fat,
 codegen-units 1), against `hw::NopHal` with `HostDma` memory and a
-host whose `submit` does nothing, per operation:
+host whose `submit` does nothing, per operation.
+Measured before cohesion pass 4 and not re-run since:
 
 | Bench | Time | What |
 |-------|------|------|
@@ -246,6 +247,7 @@ Control future sizes (`size_of_val`, debug build, over `ModelHost` and
   binding has up to 254 command tags (`qdepth - 2` of 256 streams), more
   than the widest `TagSet` mask (128), and each tag carries its `Cmd`
   and status-slot state anyway.
-* `Configuration<I, E>` keeps the default 512 raw bytes; a UAS
-  configuration longer than that (`raw_complete() == false`) would lose
-  Pipe Usage descriptors past it.
+* Every entry point takes `Configuration<I, E, R>` with the caller's raw
+  size `R` (since Phase 5 of cohesion pass 4); at the default 512 bytes a
+  longer UAS configuration (`raw_complete() == false`) loses the Pipe
+  Usage descriptors past it, so such a caller parses with a larger `R`.

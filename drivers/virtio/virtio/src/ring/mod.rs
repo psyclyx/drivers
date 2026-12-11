@@ -50,7 +50,8 @@ pub mod packed;
 pub mod split;
 pub mod wire;
 
-use hw::{Barrier, Bound, BusAddr, Diag, Fence, Mmio, Segment, Sleep, wait};
+use hw::Hal;
+use hw::{Barrier, Bound, BusAddr, Fence, Mmio, Segment, wait};
 
 use crate::error::{Error, Fault, Invalid, Wait};
 use crate::features::Features;
@@ -147,7 +148,7 @@ pub async fn exec_on<H, T, Q>(
     bound: Bound,
 ) -> Result<Used<T>, Error>
 where
-    H: Sleep + Barrier + Diag + ?Sized,
+    H: Hal + ?Sized,
     T: Copy + PartialEq,
     Q: Virtqueue<T>,
 {

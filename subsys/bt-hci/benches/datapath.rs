@@ -11,10 +11,9 @@ use bt_hci::wire::data::{ACL_START, AclHeader};
 use bt_hci::{Config, Control, Data, Demux, Event, LeEvent, PacketType};
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use hw::dma::HostDma;
-use hw::{ArrayMmio, Instant, NopHal, Segment};
+use hw::{Instant, NopHal, Segment};
 
-type H = NopHal<ArrayMmio<1>, HostDma<Vec<u8>>>;
+type H = NopHal;
 
 /// A transport that always has `pkt` ready and accepts every send.
 struct Fixed {
@@ -23,23 +22,13 @@ struct Fixed {
 }
 
 impl Transport for Fixed {
-    async fn open<Hh: hw::Sleep + hw::Barrier + hw::Diag>(
-        &mut self,
-        _: &Hh,
-    ) -> Result<(), XportError> {
+    async fn open<Hh: hw::Hal>(&mut self, _: &Hh) -> Result<(), XportError> {
         Ok(())
     }
-    async fn close<Hh: hw::Sleep + hw::Barrier + hw::Diag>(
-        &mut self,
-        _: &Hh,
-    ) -> Result<(), XportError> {
+    async fn close<Hh: hw::Hal>(&mut self, _: &Hh) -> Result<(), XportError> {
         Ok(())
     }
-    async fn send_command<Hh: hw::Sleep + hw::Barrier + hw::Diag>(
-        &mut self,
-        _: &Hh,
-        _: &[u8],
-    ) -> Result<(), XportError> {
+    async fn send_command<Hh: hw::Hal>(&mut self, _: &Hh, _: &[u8]) -> Result<(), XportError> {
         Ok(())
     }
     #[inline]

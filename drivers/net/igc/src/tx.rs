@@ -550,7 +550,7 @@ mod tests {
 
     #[test]
     fn plain_frame_fills_like_igc_tx_map() {
-        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
+        let hal = NopHal::new();
         let mut q = queue(64);
         let segs = [
             Segment::new(BusAddr(0x2000), 40000),
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn offloads_and_timestamps() {
-        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
+        let hal = NopHal::new();
         let mut q = queue(64);
         let segs = [Segment::new(BusAddr(0x2000), 1000)];
         let flags = TxFlags {
@@ -633,7 +633,7 @@ mod tests {
 
     #[test]
     fn reserve_short_frames_and_errors() {
-        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
+        let hal = NopHal::new();
         let mut q = queue(64);
         let seg = [Segment::new(BusAddr(0x2000), 60)];
         let mut handles = Vec::new();

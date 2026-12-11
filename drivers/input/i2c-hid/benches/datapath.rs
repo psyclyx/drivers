@@ -9,9 +9,8 @@
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hid::ReportType;
-use hw::dma::HostDma;
+use hw::NopHal;
 use hw::hal::block_on;
-use hw::{ArrayMmio, NopHal};
 use i2c::{Addr, Client};
 use i2c_hid::wire::HidDesc;
 use i2c_hid::wire::cmd::{self, Command, Opcode};
@@ -20,7 +19,7 @@ use i2c_hid::{Config, I2cHid};
 use i2c_hid_model::{I2cHidModel, ModelConfig, regs};
 use i2c_model::{SimI2c, TargetBus};
 
-type Hal = NopHal<ArrayMmio<1>, HostDma<[u8; 8]>>;
+type Hal = NopHal;
 const ADDR: Addr = Addr::new(0x2c);
 
 /// What a reader inspects with `cargo asm`: the sync interrupt entry on a

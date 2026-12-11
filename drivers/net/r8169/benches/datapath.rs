@@ -21,7 +21,7 @@ use r8169::wire::{DESC_SIZE, TxOffload, TxOpts, desc};
 use r8169::{Chip, MacVersion};
 
 /// The register file below `0x100` is all the data path touches.
-type BenchHal = NopHal<ArrayMmio<0x40>, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 
 /// Linux's ring size (`NUM_TX_DESC`/`NUM_RX_DESC`).
 const RING: u32 = 256;

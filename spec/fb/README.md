@@ -93,7 +93,7 @@ strides.
 buffer that stays in the host's last-level cache; against VRAM the bound is
 the bus). Each against the per-pixel loop a driver would otherwise write
 (`pixel`/`put_pixel` per pixel, bounds-checked, format dispatched per
-pixel):
+pixel; measured before cohesion pass 4 and not re-run since):
 
 | Benchmark | Time | Throughput | Naive per-pixel | Speed-up |
 |-----------|------|------------|-----------------|----------|

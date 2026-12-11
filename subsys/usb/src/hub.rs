@@ -16,8 +16,9 @@
 //! kernel.
 
 use core::time::Duration;
+use hw::Hal;
 
-use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, log};
+use hw::{DmaBuffer, Segment, log};
 
 use crate::ctrl::{Config, PortQuirks};
 use crate::enumerate::Device;
@@ -281,7 +282,7 @@ impl Hub {
     // ------------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
-    async fn hub_control<HC: HostController, H: Sleep + Barrier + Diag>(
+    async fn hub_control<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -299,7 +300,7 @@ impl Hub {
     /// `usb_hub_port_status`: the port's status and change words. On an
     /// external hub a timeout or stall is retried `USB_STS_RETRIES` times
     /// (`get_port_status`); a short reply is `-EIO`.
-    pub async fn port_status<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn port_status<HC: HostController, H: Hal, D: DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -354,7 +355,7 @@ impl Hub {
     }
 
     /// `get_hub_status` + `hub_hub_status`.
-    pub async fn hub_status<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn hub_status<HC: HostController, H: Hal, D: DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -402,7 +403,7 @@ impl Hub {
 
     /// `set_port_feature` / `usb_clear_port_feature` /
     /// `hub_set_port_link_state`.
-    pub async fn port_op<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn port_op<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -436,7 +437,7 @@ impl Hub {
     }
 
     /// `clear_hub_feature`.
-    pub async fn clear_hub_feature<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn clear_hub_feature<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -460,7 +461,7 @@ impl Hub {
     }
 
     /// `hub_clear_tt_buffer`: both directions for a control endpoint.
-    pub async fn clear_tt_buffer<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn clear_tt_buffer<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -503,7 +504,7 @@ impl Hub {
     /// `hub_power_on`: SET_FEATURE(PORT_POWER) on every port (Linux sends
     /// them even to non-switchable hubs: "the ports won't work unless we
     /// send these messages"), then the power-good delay if asked.
-    pub async fn power_on<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn power_on<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -521,7 +522,7 @@ impl Hub {
     }
 
     /// `usb_hub_set_port_power` for one port.
-    pub async fn set_port_power<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn set_port_power<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -556,7 +557,7 @@ impl Hub {
     /// hub (`update_hub_device`), and return the hub ready for
     /// [`activate`](Self::activate). `parent` is the hub it hangs off.
     #[allow(clippy::too_many_arguments)]
-    pub async fn configure<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn configure<HC: HostController, H: Hal, D: DmaBuffer>(
         host: &mut HC,
         hal: &H,
         cfg: &Config,
@@ -761,7 +762,7 @@ impl Hub {
     /// loop (`hub->change_bits`: connected, over-current, or a device
     /// whose power session is gone). If any change bits were cleared the
     /// debounce-stable wait is taken once for all ports.
-    pub async fn activate<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn activate<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -858,7 +859,7 @@ impl Hub {
     /// `debounce_stable`, clearing connect changes as they appear; give
     /// up after `debounce` ("connect-debounce failed"). With
     /// `must_be_connected` only a stable *connected* state counts.
-    pub async fn debounce<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn debounce<HC: HostController, H: Hal, D: DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -921,7 +922,7 @@ impl Hub {
     /// `-ENOTCONN` (also when a warm reset is now required), and a
     /// connect-change with the device still connected on a USB 2 hub is
     /// cleared and reported as `Retry` (`-EAGAIN`).
-    async fn wait_reset<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    async fn wait_reset<HC: HostController, H: Hal, D: DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -996,7 +997,7 @@ impl Hub {
     /// handle of an existing device on the port, which is told about the
     /// reset (`hcd->driver->reset_device`).
     #[allow(clippy::too_many_arguments)]
-    pub async fn reset_port<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn reset_port<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1142,7 +1143,7 @@ impl Hub {
     /// `hub_port_disable`: USB 3 ports are put in U3 (after the
     /// `hub_usb3_port_prepare_disable` link-state check), USB 2 ports have
     /// PORT_ENABLE cleared. Nothing is sent when the hub is in error.
-    pub async fn disable_port<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn disable_port<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -1178,7 +1179,7 @@ impl Hub {
     /// and clears every change bit, the over-current cool-down, and the
     /// SS.Inactive/Compliance warm-reset rule. `connect_change_pending`
     /// is the port's bit in `hub->change_bits` from [`activate`](Self::activate).
-    pub async fn port_event<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn port_event<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1328,7 +1329,7 @@ impl Hub {
     /// `hub_event`'s hub-status half: for bit 0 of the status-change
     /// bitmap, read the hub status and handle local-power and
     /// over-current changes (500 ms cool-down, then power on again).
-    pub async fn hub_event<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn hub_event<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,

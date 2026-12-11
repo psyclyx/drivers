@@ -28,14 +28,42 @@ impl AmbaId {
     /// Read `PeriphID0..3` from a PrimeCell's register page and check
     /// `PCellID`; `None` if the cell id is neither AMBA nor CoreSight (the
     /// page is not a PrimeCell, or nothing is there).
+    /// [`identify`](Self::identify) tells those two apart.
     pub fn read_from<M: Mmio + ?Sized>(regs: &M) -> Option<Self> {
+        Self::identify(regs).ok()
+    }
+
+    /// [`read_from`](Self::read_from), saying why there is no id: an
+    /// identification register read all ones (each holds one byte, so a
+    /// live cell never does: the device is gone), or the cell id is wrong
+    /// (not a PrimeCell).
+    ///
+    /// ```
+    /// use hw::{ArrayMmio, amba::{AmbaId, NotAmba}};
+    ///
+    /// let page = ArrayMmio::<1024>::new();
+    /// assert_eq!(AmbaId::identify(&page), Err(NotAmba::NotPrimeCell { cid: 0 }));
+    /// page.set_word(0xff0, u32::MAX);
+    /// assert_eq!(AmbaId::identify(&page), Err(NotAmba::Gone));
+    /// ```
+    pub fn identify<M: Mmio + ?Sized>(regs: &M) -> Result<Self, NotAmba> {
         let mut pid = 0u32;
         let mut cid = 0u32;
+        let mut ones = false;
         for i in 0..4 {
-            pid |= (regs.read32(PERIPH_ID + 4 * i) & 0xff) << (i * 8);
-            cid |= (regs.read32(PCELL_ID + 4 * i) & 0xff) << (i * 8);
+            let p = regs.read32(PERIPH_ID + 4 * i);
+            let c = regs.read32(PCELL_ID + 4 * i);
+            ones |= p == u32::MAX || c == u32::MAX;
+            pid |= (p & 0xff) << (i * 8);
+            cid |= (c & 0xff) << (i * 8);
         }
-        (cid == AMBA_CID || cid == CORESIGHT_CID).then_some(Self(pid))
+        if ones {
+            Err(NotAmba::Gone)
+        } else if cid == AMBA_CID || cid == CORESIGHT_CID {
+            Ok(Self(pid))
+        } else {
+            Err(NotAmba::NotPrimeCell { cid })
+        }
     }
     /// `amba_part`: bits 11:0, the part number (`0x011` for a PL011).
     #[must_use]
@@ -63,6 +91,20 @@ impl AmbaId {
     pub const fn matches(self, id: u32, mask: u32) -> bool {
         self.0 & mask == id
     }
+}
+
+/// Why [`AmbaId::identify`] found no PrimeCell id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotAmba {
+    /// An identification register read all ones: nothing answers there
+    /// (surprise removal, or an unmapped page).
+    Gone,
+    /// The page answers but its `PCellID` is neither [`AMBA_CID`] nor
+    /// [`CORESIGHT_CID`].
+    NotPrimeCell {
+        /// The cell id read.
+        cid: u32,
+    },
 }
 
 /// `AMBA_VENDOR_ARM`.
@@ -111,6 +153,14 @@ mod tests {
             ones.set_word(PERIPH_ID + 4 * i, u32::MAX);
         }
         assert!(AmbaId::read_from(&ones).is_none(), "bus returning all ones");
+        assert_eq!(AmbaId::identify(&ones), Err(NotAmba::Gone));
+        assert_eq!(
+            AmbaId::identify(&junk),
+            Err(NotAmba::NotPrimeCell { cid: 0 })
+        );
+        // One byte register going all ones mid-read is enough.
+        uart.set_word(PCELL_ID + 12, u32::MAX);
+        assert_eq!(AmbaId::identify(&uart), Err(NotAmba::Gone));
         assert_eq!(AmbaId::default(), AmbaId(0));
         assert_eq!(VENDOR_ST, 0x80);
     }

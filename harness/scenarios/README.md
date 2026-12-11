@@ -21,7 +21,8 @@ Run them with `scripts/qemu-run.sh` and `scripts/qemu-run-x86.sh` (inside
 | `src/runner.rs` | `Scenario`, `fail!`/`skip!`/`ensure!`, `run_all` |
 | `src/ctx.rs` | `Ctx` (what a scenario reaches) and the shared device ids |
 | `src/bus.rs` | PCI bring-up through `pure-pci`, `bar`/`bar0`; on x86 `PortCfg` and `PCIEXBAR` |
-| `src/hal.rs` | `QemuHal` (busy-wait) and `PollingQemuHal` (sleep = `hw::time::Deadline`), both logging to the console |
+| `src/hal.rs` | `QemuHal` (busy-wait) and `PollingQemuHal` (sleep = `hw::time::Deadline`), both logging to the console and counting `hw` events for `metrics.rs` |
+| `src/metrics.rs` | the end-of-run summary `run_all` prints: per device, its waits (count, timed out, gone, failed) and its slowest wait against its bound, from `hw`'s events folded into one `probe::metrics::Counters`; lifecycle transitions and ignored failures. Observation only |
 | `src/dma.rs`, `src/clock/`, `src/console.rs`, `src/board.rs`, `src/stack.rs` | DMA bump allocator, the two clocks, the two consoles (`pure-pl011`, `pure-uart8250`), the two memory maps, the stack guard |
 
 A scenario that only one machine has (gic, arm-timer, pl011, pl031, the

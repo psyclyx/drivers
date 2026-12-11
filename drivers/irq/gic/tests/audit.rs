@@ -5,10 +5,6 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
-use core::time::Duration;
-
 use common::*;
 use gic::{Distributor, Priorities, Redistributor, Result, Trigger, rdist, v2};
 use gic_model::{CPU_IF_BASE, GicModel, ModelConfig, ModelCpuIf, REDIST_BASE, REDIST_STRIDE};
@@ -18,20 +14,6 @@ use hw::{DmaBuffer, Mmio, Window};
 use probe::fault::{Faulty, GoneAfter, Plan};
 use proptest::prelude::*;
 use sim::{DMA_BASE, Sim, SimMmio};
-
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
 
 const SPI: u32 = 40;
 const PPI: u32 = 27;
@@ -66,17 +48,19 @@ fn up<M: Mmio>(sim: &S, m: &M) -> Result<Up> {
     cpu.enable_sre()?;
     let dist = Distributor::new(m, cfg)?;
     let prio = Priorities::new(cpu.has_group0(), dist.security_disabled());
-    run_within(sim, ms(10), dist.init(sim, &prio, aff(0)))?;
+    sim.run_within(ms(10), dist.init(sim, &prio, aff(0)))
+        .expect("hung")?;
     let region = Window::new(m, REDIST_BASE);
     let off = rdist::find(&region, model().cpus * REDIST_STRIDE, None, false, aff(1))?;
     let rd = Redistributor::new(Window::new(m, REDIST_BASE + off), cfg)?;
-    run_within(sim, ms(10), rd.wake(sim))?;
-    run_within(sim, ms(10), rd.init(sim, &prio))?;
+    sim.run_within(ms(10), rd.wake(sim)).expect("hung")?;
+    sim.run_within(ms(10), rd.init(sim, &prio)).expect("hung")?;
     cpu.init(prio.group0);
     dist.set_trigger(SPI, Trigger::Edge)?;
     dist.set_priority(SPI, 0x80)?;
     dist.enable(SPI)?;
-    run_within(sim, ms(10), dist.route(sim, SPI, aff(1)))?;
+    sim.run_within(ms(10), dist.route(sim, SPI, aff(1)))
+        .expect("hung")?;
     let stuck = rd.set_trigger(PPI, Trigger::Level)?;
     rd.enable(PPI)?;
     Ok((

@@ -145,6 +145,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-probe"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-rtc"
 version = "0.1.0"
 
@@ -214,6 +221,7 @@ dependencies = [
  "pure-pci",
  "pure-pit",
  "pure-pl011",
+ "pure-probe",
  "pure-rtc-cmos",
  "pure-scsi",
  "pure-sdhci",

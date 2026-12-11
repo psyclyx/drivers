@@ -13,7 +13,8 @@
 //! clamped rx size differs from the device's, and GET/SET_MAX_DATAGRAM_SIZE
 //! when the function has it.
 
-use hw::{Barrier, ByteSource, Diag, DmaBuffer, DmaBytes, Fence, Segment, Sleep, log};
+use hw::Hal;
+use hw::{Barrier, ByteSource, DmaBuffer, DmaBytes, Fence, Segment, log};
 use usb::config::Configuration;
 use usb::enumerate::{self, Device, control_msg};
 use usb::host::{HostController, Transfer, TransferError, TransferFlags};
@@ -60,9 +61,9 @@ impl Binding {
     /// class triple: which interfaces form the function and what its
     /// class descriptors say, read from [`Configuration::raw`]. Touches
     /// nothing.
-    pub fn detect<const I: usize, const E: usize>(
+    pub fn detect<const I: usize, const E: usize, const R: usize>(
         cfg: &Config,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
     ) -> Result<Self> {
         let intf = config
             .interfaces()
@@ -74,9 +75,9 @@ impl Binding {
 
     /// `cdc_ncm_bind` on interface `control` (the interface Linux's table
     /// matched, which for the Apple rows is a number, not a class).
-    pub fn detect_interface<const I: usize, const E: usize>(
+    pub fn detect_interface<const I: usize, const E: usize, const R: usize>(
         cfg: &Config,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         control: u8,
     ) -> Result<Self> {
         let intf = config.interface(control, 0).ok_or(Bind::NotNcm)?;
@@ -129,8 +130,8 @@ impl Binding {
 /// ([`usb::common_endpoints`]) over the endpoints that can transfer data
 /// (non-zero max packet size), keeping what an earlier interface already
 /// supplied (bulk IN, bulk OUT, interrupt IN).
-fn find_endpoints<const I: usize, const E: usize>(
-    config: &Configuration<I, E>,
+fn find_endpoints<const I: usize, const E: usize, const R: usize>(
+    config: &Configuration<I, E, R>,
     intf: u8,
     alt: u8,
     eps: &mut [Option<EndpointDescriptor>; 3],
@@ -262,16 +263,17 @@ impl Ncm {
     #[allow(clippy::too_many_arguments)]
     pub async fn bind<
         HC: HostController,
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         host: &mut HC,
         hal: &H,
         cfg: &Config,
         dev: &mut Device,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         binding: &Binding,
         alts: &mut [u8; 32],
         scratch: &mut D,
@@ -489,7 +491,7 @@ impl Ncm {
     /// `usbnet_write_cmd` of a class request to the communication
     /// interface, with an optional OUT data stage already in place.
     #[allow(clippy::too_many_arguments)]
-    async fn write_cmd<HC: HostController, H: Sleep + Barrier + Diag>(
+    async fn write_cmd<HC: HostController, H: Hal>(
         host: &mut HC,
         hal: &H,
         cfg: &Config,
@@ -519,7 +521,7 @@ impl Ncm {
     /// `usbnet_get_ethernet_addr`: read string `index` as at most 12
     /// characters (`usb_string` into a 13-byte buffer) and require exactly
     /// 12 hex digits.
-    async fn mac_address<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    async fn mac_address<HC: HostController, H: Hal, D: DmaBuffer>(
         host: &mut HC,
         hal: &H,
         cfg: &Config,
@@ -553,7 +555,7 @@ impl Ncm {
     /// failure keeps the old size, as Linux does). Rebuild the
     /// [`TxAggregator`] and [`RxParser`] afterwards.
     #[allow(clippy::too_many_arguments)]
-    pub async fn update_rxtx_max<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn update_rxtx_max<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -611,7 +613,7 @@ impl Ncm {
     /// write ours if it differs (failures are ignored, as in Linux); cap
     /// the MTU at the datagram size less the Ethernet header.
     #[allow(clippy::too_many_arguments)]
-    pub async fn set_dgram_size<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn set_dgram_size<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -677,7 +679,7 @@ impl Ncm {
     /// `cdc_ncm_change_mtu`: set the MTU and renegotiate the datagram size.
     /// An MTU above `max_mtu` is refused (the net core's check).
     #[allow(clippy::too_many_arguments)]
-    pub async fn change_mtu<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn change_mtu<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -714,7 +716,7 @@ impl Ncm {
     /// send SET_ETHERNET_PACKET_FILTER(`filter`) when the table's policy
     /// and the function's capabilities say so. Returns whether it was
     /// sent; the device's answer is ignored, as in Linux.
-    pub async fn set_packet_filter<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn set_packet_filter<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -848,7 +850,7 @@ impl Ncm {
     /// Recover a halted endpoint (usbnet's `EVENT_RX_HALT`/`EVENT_TX_HALT`
     /// → `unlink_urbs` + `usb_clear_halt`): cancel what is queued on it,
     /// then CLEAR_FEATURE(ENDPOINT_HALT) and the host-side reset.
-    pub async fn clear_halt<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn clear_halt<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -868,7 +870,7 @@ impl Ncm {
     /// a transaction error or babble halted it there (`usb`'s halt-on-error
     /// rule; Linux's HCDs do this on their own before usbnet resubmits).
     /// The transfers queued behind the failed one resume.
-    pub async fn reset_endpoint<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn reset_endpoint<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -885,7 +887,7 @@ impl Ncm {
     /// [`clear_halt`](Self::clear_halt) after a stall, the throttle pause
     /// and [`reset_endpoint`](Self::reset_endpoint) after a bus error, the
     /// reset alone after babble, nothing otherwise.
-    pub async fn recover<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn recover<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -907,7 +909,7 @@ impl Ncm {
 
     /// Stop the data path (`usbnet_stop` → `usbnet_terminate_urbs`):
     /// cancel every queued transfer on the three endpoints.
-    pub async fn stop<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn stop<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -934,16 +936,17 @@ impl Ncm {
     /// returns it to altsetting 0 (`usb_driver_release_interface`).
     pub async fn unbind<
         HC: HostController,
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
         host: &mut HC,
         hal: &H,
         cfg: &Config,
         dev: &Device,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         alts: &mut [u8; 32],
     ) -> Result<()> {
         self.stop(host, hal, cfg, dev).await?;

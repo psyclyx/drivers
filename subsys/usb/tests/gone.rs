@@ -23,11 +23,11 @@ use usb::host::{Transfer, transfer_msg};
 use usb::wire::bot::CswStatus;
 use usb::wire::ch9::Speed;
 use usb_model::VirtualDevice;
-use usb_model::sweep::{End, run_bounded, sweep};
+use usb_model::sweep::{End, HANG, sweep};
 
 macro_rules! step {
-    ($what:literal, $sim:expr, $start:expr, $fut:expr) => {
-        match run_bounded($sim, $start, $fut) {
+    ($what:literal, $sim:expr, $fut:expr) => {
+        match $sim.run_within(HANG, $fut) {
             None => return End::Hung($what),
             Some(Err(e)) => return End::err($what, e.kind(), &e),
             Some(Ok(v)) => v,
@@ -51,7 +51,6 @@ fn bus() -> World {
 }
 
 fn path(w: &mut World) -> End {
-    let start = w.now();
     if let Err(e) = w.bring_up() {
         return End::err("bring_up", e.kind(), &e);
     }
@@ -66,13 +65,11 @@ fn path(w: &mut World) -> End {
     step!(
         "get_max_lun",
         &sim,
-        start,
         bo.get_max_lun(&mut w.host, &sim, &w.cfg, &disk, &mut iobuf)
     );
     let s = step!(
         "read10",
         &sim,
-        start,
         bo.execute(
             &mut w.host,
             &sim,
@@ -89,12 +86,7 @@ fn path(w: &mut World) -> End {
     }
     let (kb, kcfg) = w.find(0x0627, 0x0001).unwrap();
     let k = BootInterface::probe(&kcfg, 0).unwrap();
-    step!(
-        "hid start",
-        &sim,
-        start,
-        k.start(&mut w.host, &sim, &w.cfg, &kb)
-    );
+    step!("hid start", &sim, k.start(&mut w.host, &sim, &w.cfg, &kb));
     // The first interrupt report.
     w.host.with(|m, _| {
         let f = m.device_at(&kb.topology).unwrap().as_hid_mut().unwrap();
@@ -110,7 +102,6 @@ fn path(w: &mut World) -> End {
     step!(
         "report",
         &sim,
-        start,
         transfer_msg(&mut w.host, &sim, kb.handle, x, ms(100), ms(1))
     );
     End::Ok

@@ -1,14 +1,15 @@
-//! The [`Hal`]s the drivers run against: `hal-baremetal`'s
+//! The [`Hal`](hw::Hal)s the drivers run against: `hal-baremetal`'s
 //! [`BusyWaitHal`] (every scenario) and [`PollingHal`] (concurrent
 //! bring-up) over the machine's nanosecond clock, with driver diagnostics
-//! routed to the console.
+//! routed to the console and driver events to [`crate::metrics`].
 
 use core::fmt;
 use core::time::Duration;
 
-use hal_baremetal::{BusyWaitHal, CoherentDma, PollingHal, VolatileMmio};
+use hal_baremetal::{BusyWaitHal, PollingHal};
+use hw::event::Event;
 use hw::hal::{Barrier, Clock, Diag, Sleep};
-use hw::{Fence, Hal, Instant, Level};
+use hw::{Fence, Instant, Level};
 
 use crate::clock;
 use crate::println;
@@ -106,9 +107,16 @@ impl<H> Diag for Logged<H> {
     fn log_enabled(&self, level: Level) -> bool {
         level <= LOG_LEVEL
     }
-}
 
-impl<H: Sleep + Barrier> Hal for Logged<H> {
-    type Mmio = VolatileMmio;
-    type Dma = CoherentDma;
+    /// On: every bounded wait, lifecycle transition and ignored failure is
+    /// counted for the end-of-run summary ([`crate::metrics`]).
+    #[inline(always)]
+    fn events_enabled(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn event(&self, event: &Event<'_>) {
+        crate::metrics::METRICS.record(event);
+    }
 }

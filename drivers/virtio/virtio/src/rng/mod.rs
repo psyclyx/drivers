@@ -8,7 +8,8 @@
 //! past sizeof(vi->data)") and requests again when it runs dry. Linux keeps
 //! exactly one request pending ("we always have a pending entropy request").
 
-use hw::{Barrier, Diag, Segment, Sleep};
+use hw::Hal;
+use hw::{Barrier, Segment};
 
 use crate::ctrl::Timeouts;
 use crate::error::{Result, Wait};
@@ -66,7 +67,7 @@ pub async fn read<H, T, Q>(
     timeouts: &Timeouts,
 ) -> Result<u32>
 where
-    H: Sleep + Barrier + Diag + ?Sized,
+    H: Hal + ?Sized,
     T: Copy + PartialEq,
     Q: Virtqueue<T>,
 {

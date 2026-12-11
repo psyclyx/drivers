@@ -64,7 +64,7 @@ impl Mmio for W1cStatus {
     }
 }
 
-type BenchHal = NopHal<W1cStatus, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 type Ctrl = Controller<W1cStatus, HostDma<Vec<u8>>>;
 
 fn controller() -> Ctrl {

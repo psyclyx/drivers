@@ -33,6 +33,15 @@ fn detect_reads_qemu_device_id() {
     });
     assert!(kcs.sm().is_idle());
     assert!(!kcs.is_hosed());
+    // The one transaction is one labelled wait (`wait::Paced`).
+    let ev = sim.events();
+    assert_eq!(
+        ev.iter()
+            .filter(|e| e.starts_with("ipmi: wait Transaction ready after"))
+            .count(),
+        1,
+        "{ev:?}"
+    );
 }
 
 /// §9.15 / `kcs_event`: `WRITE_START` on the command register, every

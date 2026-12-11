@@ -6,7 +6,7 @@
 //!   `probe::audit::fences` and `probe::audit::sync` must find nothing
 //!   against [`sdhci::regs::SDHCI`].
 //! * Removal: the register block is wrapped in `probe::Faulty` with
-//!   `GoneAfter { accesses: k }` for every `k` up to the access count of a
+//!   `Removal::after(k)` for every `k` up to the access count of a
 //!   clean attach (`add_host` + SD attach + one block read). Every run must
 //!   end in `Error::Gone` (or `Ok` when the only accesses lost were writes
 //!   the driver never needed to read back), within a bounded virtual time,
@@ -20,7 +20,7 @@ use core::time::Duration;
 use common::*;
 use hw::Kind;
 use hw::regmap::Width;
-use probe::fault::{Faulty, GoneAfter, Plan};
+use probe::fault::{Faulty, Plan, Removal};
 use probe::{Stamped, audit, decode};
 use sdhci::card;
 use sdhci::regs::SDHCI;
@@ -129,25 +129,6 @@ fn sdma_bring_up_and_io_are_synced() {
     assert_synced(&sdma_scenario());
 }
 
-/// `GoneAfter` that also counts the reads the vanished device answered
-/// (with all ones): a run that lost none may legitimately succeed.
-struct Removal {
-    gone: GoneAfter,
-    lost_reads: Cell<u64>,
-}
-
-impl Plan for Removal {
-    fn read(&self, n: u64, offset: usize, width: Width, device: impl FnOnce() -> u64) -> u64 {
-        if n >= self.gone.accesses {
-            self.lost_reads.set(self.lost_reads.get() + 1);
-        }
-        self.gone.read(n, offset, width, device)
-    }
-    fn write(&self, n: u64, offset: usize, width: Width, value: u64) -> Option<u64> {
-        self.gone.write(n, offset, width, value)
-    }
-}
-
 /// Every bound a bring-up can wait on (Linux's, not the scaled-down test
 /// ones) is far below this; a run that outlives it is a hang.
 const HANG: Duration = Duration::from_secs(600);
@@ -170,18 +151,13 @@ fn removed_after(slot: Slot, k: u64) -> (Result<(), sdhci::Error>, u64, u64) {
         Slot::Emmc => with_card(sdhci_model::CardConfig::mmc(1 << 15)),
     };
     let sim = Sim::new(SdhciModel::new(model), DMA_BASE);
-    let regs = Faulty::new(
-        sim.mmio(),
-        Removal {
-            gone: GoneAfter { accesses: k },
-            lost_reads: Cell::new(0),
-        },
-    );
+    let removal = Removal::after(k);
+    let regs = Faulty::new(sim.mmio(), &removal);
     let mut cfg = sdhci::Config::for_pci(sdhci::quirks::sdhci_key(QEMU_SDHCI)).expect("class row");
     if let Slot::Emmc = slot {
         cfg.board.caps |= sdhci::HostCaps::BIT_DATA_8 | sdhci::HostCaps::NONREMOVABLE;
     }
-    let r = within(&sim, HANG, async {
+    let r = sim.run_within(HANG, async {
         let table = sim.alloc(4096, 4096);
         let mut ctrl = Controller::new(&regs, Some(table), cfg)?;
         ctrl.add_host(&sim).await?;
@@ -197,7 +173,7 @@ fn removed_after(slot: Slot, k: u64) -> (Result<(), sdhci::Error>, u64, u64) {
     });
     let r =
         r.unwrap_or_else(|| panic!("sdhci: bring-up with the device gone after {k} accesses hung"));
-    (r, regs.accesses(), regs.plan().lost_reads.get())
+    (r, removal.accesses(), removal.lost_reads())
 }
 
 fn check(slot: Slot, k: u64, clean: u64) {
@@ -234,26 +210,6 @@ fn surprise_removal_during_sd_bring_up_is_gone() {
 #[test]
 fn surprise_removal_during_emmc_bring_up_is_gone() {
     sweep(Slot::Emmc);
-}
-
-/// [`Sim::run`] with a deadline: `None` if `fut` is still pending when
-/// virtual time passes `limit` (the driver would have hung).
-fn within<F: Future>(sim: &S, limit: Duration, fut: F) -> Option<F::Output> {
-    let deadline = sim.sleep(limit);
-    sim.run(async {
-        let mut fut = core::pin::pin!(fut);
-        let mut deadline = core::pin::pin!(deadline);
-        core::future::poll_fn(|cx| {
-            if let core::task::Poll::Ready(v) = fut.as_mut().poll(cx) {
-                return core::task::Poll::Ready(Some(v));
-            }
-            if deadline.as_mut().poll(cx).is_ready() {
-                return core::task::Poll::Ready(None);
-            }
-            core::task::Poll::Pending
-        })
-        .await
-    })
 }
 
 /// Regression: with a manual CMD23 (Auto CMD23 broken) the main command

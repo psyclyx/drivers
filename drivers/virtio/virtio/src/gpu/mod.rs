@@ -20,7 +20,8 @@ pub mod wire;
 
 use fb::edid::EdidError;
 use fb::{Edid, Format, Geometry};
-use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, flags};
+use hw::Hal;
+use hw::{Barrier, DmaBuffer, Segment, flags};
 
 use crate::ctrl::{Controller, Timeouts};
 use crate::error::{Error, Fault, Invalid, Result, Wait};
@@ -464,12 +465,7 @@ pub fn submit<B: Barrier + ?Sized, D: DmaBuffer, T: Copy, Q: Virtqueue<T>>(
 /// header. A response other than the one the command expects is
 /// [`Fault::Gpu`]. The queue must carry nothing else; `data` may have up to
 /// 15 segments.
-pub async fn exec<
-    H: Sleep + Barrier + Diag + ?Sized,
-    D: DmaBuffer,
-    T: Copy + PartialEq,
-    Q: Virtqueue<T>,
->(
+pub async fn exec<H: Hal + ?Sized, D: DmaBuffer, T: Copy + PartialEq, Q: Virtqueue<T>>(
     hal: &H,
     vq: &mut Q,
     area: &CmdBuf,

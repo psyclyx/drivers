@@ -93,7 +93,8 @@ fixes the height (a power of two) and the proptests cover all heights.
 
 ## Performance
 
-`cargo bench -p pure-simplefb` (criterion, x86_64, release). There is no
+`cargo bench -p pure-simplefb` (criterion, x86_64, release; measured before
+cohesion pass 4 and not re-run since). There is no
 register path; the costs are binding once and the damage copy per frame.
 
 | Benchmark | Time | Throughput |

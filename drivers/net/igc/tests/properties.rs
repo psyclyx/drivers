@@ -21,7 +21,7 @@ fn mc_hash(a: [u8; 6], ty: u32) -> u32 {
     intel_eth::filters::mc_hash(&a, ty, 128)
 }
 
-type H = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
+type H = NopHal;
 
 fn txq(count: u32) -> TxQueue<ArrayMmio<0x4000>, HostDma<Vec<u8>>> {
     TxQueue::new(

@@ -8,8 +8,8 @@ pure codecs of one external specification, no device, no waiting, no
 only on `pure-hw` (`ByteSource`).
 
 A transport driver moves the bytes and frames them; this crate says what
-they mean. `pure-i2c-hid` uses it today; cohesion pass 4 Phase 4 moves
-`pure-usb`'s boot HID (its `hid` feature) onto it.
+they mean. `pure-i2c-hid` and `pure-usb`'s boot HID (its `hid` feature, which
+re-exports these codecs) use it.
 
 ## Scope
 
@@ -23,7 +23,7 @@ they mean. `pure-i2c-hid` uses it today; cohesion pass 4 Phase 4 moves
 
 Seeded from `pure-i2c-hid`'s `wire/rdesc.rs` (moved here) and
 `pure-usb`'s `wire/hid.rs` (the class descriptor, requests and boot
-reports, copied; `pure-usb` switches over in Phase 4). What stays in the
+reports; `pure-usb` re-exports them since Phase 4 of cohesion pass 4). What stays in the
 transports: USB setup packets and the interface's extra-descriptor walk
 (`pure-usb`), the 2-byte length framing, opcodes and registers of HID over
 I2C (`pure-i2c-hid`).
@@ -34,12 +34,14 @@ I2C (`pure-i2c-hid`).
 |-----------|------|----------|
 | `item` | T3 | unit tests (tokenizer edges, signed extents); proptest `items_tile_the_input`; Kani `items_tile_the_input` (6 symbolic bytes) |
 | `report` | T3 | unit tests (a mouse with three reports, scan errors, Push/Pop, buffer sizes); proptests `report_sizes_match_generated_fields` (descriptors generated from random field lists), `scan_never_panics`; Kani `scan_is_total` (4 symbolic bytes: total, id byte counted exactly when numbered, buffer holds every report with framing), `class_codes_roundtrip` (report types) |
-| `class` | T3 | unit tests (QEMU's keyboard descriptor and the fix-ups, request codes); proptest `hid_descriptor_roundtrip`; Kani `class_codes_roundtrip` (requests, protocols) |
+| `class` | T3 | unit tests (QEMU's keyboard descriptor and the fix-ups, request codes); proptest `hid_descriptor_roundtrip`; Kani `class_codes_roundtrip` (requests, protocols), `hid_descriptor_fixup` (a parsed descriptor's report length is 1..=4096 and `bNumDescriptors` agrees with `bLength`) |
 | `usage` | T1 | unit test; proptest `usage_items` (short and extended items) |
-| `boot` | T3 | unit tests (`usb_kbd_irq` diffing, rollover, mouse decode); proptests `diff_replays_to_new_state` (against a pressed-set model), `keyboard_roundtrip`; Kani `boot_reports_roundtrip` |
+| `boot` | T3 | unit tests (`usb_kbd_irq` diffing, rollover, mouse decode); proptests `diff_replays_to_new_state` (against a pressed-set model), `keyboard_roundtrip`; Kani `boot_reports_roundtrip`, `keyboard_diff_transitions` (bounded, every event a real transition; assumes the boot layout: no 0xE0..=0xE7 usages in the key array), `mouse_report_total` (any length, five button bits) |
 
 * Tests: 16 (11 unit, 5 property).
-* Kani: `scripts/kani.sh -p hid` → 4 harnesses.
+* Kani: `scripts/kani.sh -p hid` → 7 harnesses (the last three moved from
+  `pure-usb`'s `proofs.rs` in Phase 5 of cohesion pass 4, beside the code
+  they prove).
 
 ## Performance
 

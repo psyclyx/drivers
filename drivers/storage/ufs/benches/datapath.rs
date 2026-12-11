@@ -32,7 +32,7 @@ use ufs::{ListConfig, Queue, Quirks, Segment, TransferList, Transport};
 /// operation/runtime registers at 0x1000.
 type M = ArrayMmio<2048>;
 type Dma = HostDma<Vec<u8>>;
-type BenchHal = NopHal<M, Dma>;
+type BenchHal = NopHal;
 
 const PRDT: u16 = 8;
 

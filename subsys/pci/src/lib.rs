@@ -83,8 +83,11 @@
 //! and reset readiness, 100 ms after FLR, 10 ms around D3hot, 1 s for a
 //! link or a slot command). Register waits are `hw::wait::until` with a
 //! [`Wait`](error::Wait) label; the three Linux polls with doubling sleeps
-//! (RRS, reset readiness, pending transactions) use the same deadline
-//! rule with a doubling interval. Every wait reports `hw::Event::Waited`
+//! (RRS, reset readiness, pending transactions) are `hw::wait::backoff`
+//! (or a `wait::Paced`) under a [`Backoff`](hw::wait::Backoff) in
+//! [`Timeouts`]; a link-status wait is `hw::wait::bit` over
+//! [`ConfigMmio`](hw::pci::ConfigMmio), so a port that left reports
+//! `Gone` at once. Every wait reports `hw::Event::Waited`
 //! to an observing caller, so nothing here logs its own timeouts.
 //! Nothing waits without a bound.
 //!
@@ -109,7 +112,7 @@
 //! pci.bring_up(&hal, &mut topo).await?;
 //! for f in topo.iter() {
 //!     // bind a driver by f.id() / f.header.class; map f.bar_mem(n);
-//!     // pci.device(f).enable(true, false); pci.device(f).set_master(true);
+//!     // pci.device(f).enable(true, false)?; pci.device(f).set_master(true)?;
 //!     // the driver takes pci.function(f.bdf) as its `impl PciConfig`.
 //! }
 //! ```
@@ -122,8 +125,6 @@ pub const DEVICE: &str = "pci";
 
 #[cfg(test)]
 extern crate std;
-
-mod backoff;
 
 pub mod aspm;
 pub mod assign;

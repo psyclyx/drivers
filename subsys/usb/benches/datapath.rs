@@ -19,7 +19,7 @@
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
 use hw::dma::HostDma;
-use hw::{ArrayMmio, BusAddr, DmaBuffer, DmaBytes, NopHal};
+use hw::{BusAddr, DmaBuffer, DmaBytes, NopHal};
 use scsi::Command;
 use usb::class::hid::Keyboard;
 use usb::class::storage::BulkOnly;
@@ -29,7 +29,7 @@ use usb::wire::ch9::Speed;
 use usb::wire::hub::parse_port_status;
 
 type Dma = HostDma<Vec<u8>>;
-type Hal = NopHal<ArrayMmio<4>, Dma>;
+type Hal = NopHal;
 
 fn storage_blob() -> Vec<u8> {
     let mut v = vec![9, 2, 32, 0, 1, 1, 0, 0x80, 50];

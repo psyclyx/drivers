@@ -632,8 +632,8 @@ mod tests {
 
     #[test]
     fn injected_faults_and_vanish() {
-        use hw::{ArrayMmio, NopHal, dma::HostDma, hal::block_on};
-        let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+        use hw::{NopHal, hal::block_on};
+        let hal = NopHal::new();
         let a = Addr::new(0x50);
         let mut i2c = SimI2c::new(TargetBus::new().with(a, Eeprom::default()));
         let mut b = [0u8; 1];

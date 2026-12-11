@@ -4,10 +4,6 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
-use core::time::Duration;
-
 use common::*;
 use hpet::{Capabilities, Config, Controller, Result, TimerCaps, Trigger};
 use hpet_model::{HpetModel, ModelConfig};
@@ -15,27 +11,13 @@ use hw::error::Kind;
 use probe::fault::{Faulty, GoneAfter, Plan};
 use sim::{DMA_BASE, Sim};
 
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the block gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
-
 /// What attach and enable leave behind: everything the controller read.
 type Up = (Capabilities, u64, u32, Vec<(u32, TimerCaps)>);
 
 /// Attach and enable over any register block.
 fn up<M: hw::Mmio>(sim: &S, regs: M) -> Result<Up> {
     let mut ctrl = Controller::new(regs, Config::LINUX)?;
-    run_within(sim, ms(100), ctrl.enable(sim))?;
+    sim.run_within(ms(100), ctrl.enable(sim)).expect("hung")?;
     let timers = (0..ctrl.caps().timers)
         .map(|n| {
             let cfg = ctrl.boot_timer_cfg(n).unwrap().raw();

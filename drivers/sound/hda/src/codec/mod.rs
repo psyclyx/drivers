@@ -20,7 +20,8 @@ pub mod init;
 pub mod parser;
 pub mod path;
 
-use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep, log};
+use hw::Hal;
+use hw::{DmaBuffer, Mmio, log};
 
 use crate::ctrl::Controller;
 use crate::error::{BadCodec, Fault, Result};
@@ -426,7 +427,7 @@ impl<const N: usize> Codec<N> {
     /// Enumerate codec `cad` through `ctrl` (`snd_hdac_device_init` +
     /// `snd_hdac_refresh_widgets` + per-widget parameter and connection
     /// reads). Every parameter read is a verb round trip.
-    pub async fn identify<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
+    pub async fn identify<H: Hal, M: Mmio, D: DmaBuffer>(
         hal: &H,
         ctrl: &mut Controller<M, D>,
         cad: u8,
@@ -588,7 +589,7 @@ impl<const N: usize> Codec<N> {
 
     /// `snd_hdac_get_connections`: read the list in its short or long
     /// form, expanding ranges, tolerating one null entry.
-    async fn read_connections<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
+    async fn read_connections<H: Hal, M: Mmio, D: DmaBuffer>(
         hal: &H,
         ctrl: &mut Controller<M, D>,
         cad: u8,

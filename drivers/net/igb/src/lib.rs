@@ -23,6 +23,7 @@
 //! | [`phy`] | `MDIC` access (IGP paging, direct 82580+), identification, reset, autoneg, per-PHY link setup |
 //! | [`nvm`] | `EERD` reads, I210 shadow RAM and iNVM, checksums per MAC, MAC address, configuration words |
 //! | [`sem`] | igb's use of `intel_eth::sem` (`SMBI` policy per MAC, the 82575 NVM grant) |
+//! | [`stats`] | `igb_update_stats()`'s read tables over `intel_eth::stats::HwStats` |
 //! | [`ctx`] | the borrowed register/clock context a register sequence runs in |
 //! | [`ctrl`] | the async control path: [`Controller`], [`Config`], [`Timeouts`] |
 //! | [`quirks`] | `igb_pci_tbl`, `enum e1000_mac_type` and `IGB_FLAG_*` as data |
@@ -170,6 +171,7 @@ pub mod regs;
 pub mod rss;
 pub mod rx;
 pub mod sem;
+pub mod stats;
 pub mod tx;
 pub use intel_eth::desc as wire;
 

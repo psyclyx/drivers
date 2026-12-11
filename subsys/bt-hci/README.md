@@ -112,7 +112,8 @@ controller leave the bus at transport call `k`
 (`ModelTransport::vanish_after`) for every call of bring-up and of the
 last 200 (data, disconnection, close) and 500 spread over the
 inquiry and scan polling between (13 705 calls in a clean run): every
-run ends `Gone`, none panics or hangs. No finding. There is no DMA audit
+run ends `Gone`, none panics or hangs (each step bounded by
+`Sim::run_within`). No finding. There is no DMA audit
 here: the core writes no DMA memory (the caller lays out ACL packets;
 `pure-btusb`'s audit covers the USB transport's buffers).
 
@@ -144,7 +145,8 @@ No T4 (Linux trace equivalence) beyond the bring-up sequence comparison.
 ## Performance
 
 `cargo bench -p pure-bt-hci --bench datapath`, release profile, x86_64,
-against `hw::NopHal` and a transport that hands back a fixed packet:
+against `hw::NopHal` and a transport that hands back a fixed packet.
+Measured before cohesion pass 4 and not re-run since:
 
 | Bench | Time | What |
 |-------|------|------|

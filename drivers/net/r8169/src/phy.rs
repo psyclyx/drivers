@@ -445,24 +445,31 @@ impl Phy {
         &mut self,
         hw: &Hw<'_, H, M>,
     ) -> Result<(), Error> {
-        let deadline = hw.t.phy_reset.deadline(hw.hal.now());
+        // The look is a PHY read (awaited), so the loop is ours and `Paced`
+        // keeps the clock, bound, interval and `Event::Waited`.
+        let bound = hw.t.phy_reset;
+        let mut w = hw::wait::Paced::start(hw.hal, Wait::PhyReset, bound);
+        // sleep_before_read = true
+        hw.sleep(bound.poll).await;
         loop {
-            // sleep_before_read = true
-            hw.sleep(hw.t.phy_reset.poll).await;
             let v = self.read(hw, mii::MII_BMCR).await?;
             if v & mii::BMCR_RESET == 0 {
+                w.ready(());
                 return Ok(());
             }
-            if hw.hal.now() >= deadline {
+            let last = if w.expired() {
+                // read_poll_timeout(): one more look once the time is up.
                 let v = self.read(hw, mii::MII_BMCR).await?;
                 if v & mii::BMCR_RESET == 0 {
+                    w.ready(());
                     return Ok(());
                 }
-                return Err(Error::Timeout {
-                    waiting_for: Wait::PhyReset,
-                    timeout: hw::Timeout::new(hw.t.phy_reset.limit),
-                });
-            }
+                v
+            } else {
+                v
+            };
+            // Past the deadline this reports and returns the timeout.
+            w.not_yet(last).await?;
         }
     }
 

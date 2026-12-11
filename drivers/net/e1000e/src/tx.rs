@@ -548,7 +548,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    type TestHal = NopHal<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
+    type TestHal = NopHal;
     type Q = TxQueue<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
 
     fn queue(count: u32) -> Q {

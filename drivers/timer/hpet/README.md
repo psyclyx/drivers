@@ -86,6 +86,8 @@ accesses).
 
 ## Performance
 
+Measured before cohesion pass 4 and not re-run since.
+
 `cargo bench -p pure-hpet` (criterion, `ArrayMmio`, x86_64, release profile):
 
 | Benchmark | What it measures | Time |

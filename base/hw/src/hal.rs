@@ -10,10 +10,10 @@
 //! | control path (reset, bring-up) | `H: Sleep + Diag` (plus `Barrier` if it publishes memory) | it waits and reports |
 //! | IRQ entry (`take_irq`) | nothing | it touches registers only, so it cannot log |
 //!
-//! [`Hal`] is the four together. During cohesion pass 4 it also still
-//! names the caller's register and buffer types (`H::Mmio`, `H::Dma`) so
-//! drivers written against it keep compiling; new code is generic over
-//! `M: Mmio` and `D: DmaBuffer` directly and does not use them.
+//! [`Hal`] is the four together, as a blanket alias: anything that
+//! implements [`Sleep`], [`Barrier`] and [`Diag`] is a `Hal`. The register
+//! and buffer types are not part of it; drivers are generic over
+//! `M: Mmio` and `D: DmaBuffer` directly.
 //!
 //! An embedder implements the four small traits once; every driver then
 //! runs against it. `hw` ships the two common [`Sleep::Delay`] types:
@@ -25,9 +25,7 @@ use core::fmt;
 use core::future::Future;
 use core::time::Duration;
 
-use crate::dma::DmaBuffer;
 use crate::event::Event;
-use crate::mmio::Mmio;
 pub use crate::time::Instant;
 
 /// A memory ordering barrier the driver needs between its own accesses.
@@ -174,17 +172,13 @@ pub trait Diag {
 /// The whole environment: [`Sleep`] (and so [`Clock`]), [`Barrier`] and
 /// [`Diag`].
 ///
-/// The associated types name the caller's register and buffer types for
-/// drivers that still spell them `H::Mmio`/`H::Dma`. They go away at the
-/// end of cohesion pass 4, when `Hal` becomes a blanket alias for the
-/// three supertraits; new code takes `M: Mmio`/`D: DmaBuffer` parameters
-/// and the narrowest of the supertraits it needs.
-pub trait Hal: Sleep + Barrier + Diag {
-    /// The caller's register region type.
-    type Mmio: Mmio;
-    /// The caller's device-shared memory type.
-    type Dma: DmaBuffer;
-}
+/// A blanket alias: implement the three supertraits and the type is a
+/// `Hal`. Write `H: Hal` where a method waits, publishes memory and
+/// reports; ask for less (`B: Barrier`, `H: Sleep + Diag`) where it does
+/// less.
+pub trait Hal: Sleep + Barrier + Diag {}
+
+impl<T: Sleep + Barrier + Diag + ?Sized> Hal for T {}
 
 impl<C: Clock + ?Sized> Clock for &C {
     #[inline(always)]
@@ -230,55 +224,33 @@ impl<D: Diag + ?Sized> Diag for &D {
     }
 }
 
-impl<H: Hal + ?Sized> Hal for &H {
-    type Mmio = H::Mmio;
-    type Dma = H::Dma;
-}
-
 /// A [`Hal`] with nothing behind it: the clock is stuck at zero, sleeping
 /// resolves immediately, fences, logs and events do nothing.
 ///
 /// For benchmarks, unit tests and proof harnesses that want a driver's own
 /// cost and nothing else; pair it with [`ArrayMmio`](crate::ArrayMmio) and
-/// [`HostDma`](crate::dma::HostDma). `M` and `D` are the register and
-/// buffer types the driver will be instantiated with.
-pub struct NopHal<M, D>(core::marker::PhantomData<fn() -> (M, D)>);
+/// [`HostDma`](crate::dma::HostDma). Zero-sized, `Copy`, `Send` and
+/// `Sync`, so it also stands in for a kernel's `Hal` in
+/// [`assert_send`](crate::testing::assert_send) tests.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NopHal;
 
-impl<M, D> NopHal<M, D> {
+impl NopHal {
     /// The no-op environment.
     #[must_use]
     pub const fn new() -> Self {
-        Self(core::marker::PhantomData)
+        Self
     }
 }
 
-impl<M, D> Default for NopHal<M, D> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<M, D> Clone for NopHal<M, D> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-impl<M, D> Copy for NopHal<M, D> {}
-
-impl<M, D> fmt::Debug for NopHal<M, D> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("NopHal")
-    }
-}
-
-impl<M, D> Clock for NopHal<M, D> {
+impl Clock for NopHal {
     #[inline(always)]
     fn now(&self) -> Instant {
         Instant::ZERO
     }
 }
 
-impl<M, D> Sleep for NopHal<M, D> {
+impl Sleep for NopHal {
     type Delay<'a>
         = core::future::Ready<()>
     where
@@ -289,23 +261,18 @@ impl<M, D> Sleep for NopHal<M, D> {
     }
 }
 
-impl<M, D> Barrier for NopHal<M, D> {
+impl Barrier for NopHal {
     #[inline(always)]
     fn fence(&self, _: Fence) {}
 }
 
-impl<M, D> Diag for NopHal<M, D> {
+impl Diag for NopHal {
     #[inline(always)]
     fn log(&self, _: Level, _: &'static str, _: fmt::Arguments<'_>) {}
     #[inline(always)]
     fn log_enabled(&self, _: Level) -> bool {
         false
     }
-}
-
-impl<M: Mmio, D: DmaBuffer> Hal for NopHal<M, D> {
-    type Mmio = M;
-    type Dma = D;
 }
 
 /// Log through a [`Diag`], formatting arguments only if the level is

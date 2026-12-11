@@ -18,7 +18,8 @@
 
 use bt_hci::transport::{Packet, Transport, XportError};
 use bt_hci::wire::{MAX_EVENT_SIZE, MAX_FRAME_SIZE, PacketType};
-use hw::{Barrier, Diag, DmaBuffer, DmaBytes, Segment, Sleep, lifecycle};
+use hw::Hal;
+use hw::{Barrier, DmaBuffer, DmaBytes, Segment, lifecycle};
 use usb::wire::ch9::SetupPacket;
 use usb::{Device, HostController, Polled, Transfer, TransferError};
 
@@ -252,10 +253,7 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
     /// Linux's xHCI driver does by itself for those). Linux's btusb never
     /// clears a halt: its resubmit fails and reception stops until the
     /// device is reset.
-    async fn clear_halts<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-    ) -> core::result::Result<(), XportError> {
+    async fn clear_halts<H: Hal>(&mut self, hal: &H) -> core::result::Result<(), XportError> {
         let t = self.cfg.timeouts.vendor;
         let eps = [self.layout.intr_in.address, self.layout.bulk_in.address];
         for (i, ep) in eps.into_iter().enumerate() {
@@ -384,10 +382,7 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
 impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
     /// `btusb_open`: one interrupt transfer and two bulk transfers in
     /// flight.
-    async fn open<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-    ) -> core::result::Result<(), XportError> {
+    async fn open<H: Hal>(&mut self, hal: &H) -> core::result::Result<(), XportError> {
         if self.state == State::Open {
             return Ok(());
         }
@@ -416,10 +411,7 @@ impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
     }
 
     /// `btusb_close`: cancel every transfer, drop partial packets.
-    async fn close<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-    ) -> core::result::Result<(), XportError> {
+    async fn close<H: Hal>(&mut self, hal: &H) -> core::result::Result<(), XportError> {
         lifecycle::enter(hal, &mut self.state, State::Closed);
         let t = self.cfg.timeouts.cancel;
         let mut gone = false;
@@ -442,7 +434,7 @@ impl<HC: HostController, D: DmaBuffer> Transport for BtUsb<HC, D> {
 
     /// `alloc_ctrl_urb` + `submit_tx_urb` for a command: a control OUT
     /// transfer with Linux's request type and request.
-    async fn send_command<H: Sleep + Barrier + Diag>(
+    async fn send_command<H: Hal>(
         &mut self,
         hal: &H,
         packet: &[u8],

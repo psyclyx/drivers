@@ -230,7 +230,9 @@ pub fn port_services(ctx: &mut Ctx) -> Result {
             fail!("reprogram BAR{i}: {e}");
         }
     }
-    dev.enable(true, false);
+    if let Err(e) = dev.enable(true, false) {
+        fail!("re-enable decoding: {e}");
+    }
     let again = dev.config().read32(0x10) & !0xf;
     ensure!(
         u64::from(again) == bar0.start,

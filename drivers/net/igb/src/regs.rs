@@ -601,8 +601,28 @@ pub const fn tdwbah(n: usize) -> Reg<u32> {
     Reg::new(queue_reg(0x0383C, 0x0E03C, n))
 }
 
-/// Statistics registers, clear on read (`igb_clear_hw_cntrs_82575()`).
-pub use intel_eth::stats;
+/// Statistics registers, clear on read (`igb_clear_hw_cntrs_82575()`,
+/// `igb_update_stats()`). The counters every Intel MAC shares are
+/// `intel-eth`'s; igb names a few of them differently and adds the
+/// OS2BMC block.
+pub mod stats {
+    pub use intel_eth::stats::*;
+
+    /// Interrupt Cause Rx Packet Timer Expire Count (`E1000_ICRXPTC`, the
+    /// offset I225 calls `RPTHC`).
+    pub const ICRXPTC: usize = 0x04104;
+    /// Interrupt Cause Tx Queue Empty Count (`E1000_ICTXQEC`, the offset
+    /// I225 calls `HGPTC`).
+    pub const ICTXQEC: usize = 0x04118;
+    /// BMC2OS packets received by host (`E1000_B2OGPRC`).
+    pub const B2OGPRC: usize = 0x04158;
+    /// OS2BMC packets transmitted by host (`E1000_O2BSPC`).
+    pub const O2BSPC: usize = 0x0415C;
+    /// BMC2OS packets sent by BMC (`E1000_B2OSPC`).
+    pub const B2OSPC: usize = 0x08FE0;
+    /// OS2BMC packets received by BMC (`E1000_O2BGPTC`).
+    pub const O2BGPTC: usize = 0x08FE4;
+}
 
 // ---------------------------------------------------------------------------
 // Bit layouts
@@ -1032,6 +1052,8 @@ bitfield! {
         /// Block PHY reset while firmware uses the PHY
         /// (`BLK_PHY_RST_ON_IDE`).
         BLK_PHY_RST_ON_IDE: [18],
+        /// OS2BMC traffic enabled (`E1000_MANC_EN_BMC2OS`).
+        EN_BMC2OS: [28],
     }
 }
 

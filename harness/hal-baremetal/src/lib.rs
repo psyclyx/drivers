@@ -24,7 +24,7 @@ use core::time::Duration;
 
 use hw::hal::{Barrier, Clock, Diag, Sleep};
 use hw::time::Deadline;
-use hw::{BusAddr, DmaBuffer, Fence, Hal, Instant, Mmio};
+use hw::{BusAddr, DmaBuffer, Fence, Instant, Mmio};
 
 pub mod probes;
 #[cfg(target_arch = "x86_64")]
@@ -228,7 +228,7 @@ fn issue(f: Fence) {
     }
 }
 
-/// A [`Hal`] for an environment with a monotonic counter and nothing else.
+/// A [`Hal`](hw::Hal) for an environment with a monotonic counter and nothing else.
 ///
 /// `now` is a caller-supplied function returning nanoseconds (for example a
 /// scaled TSC or a system timer). `sleep` busy-waits on that counter and
@@ -280,12 +280,7 @@ impl<C: Fn() -> u64> Barrier for BusyWaitHal<C> {
 
 impl<C: Fn() -> u64> Diag for BusyWaitHal<C> {}
 
-impl<C: Fn() -> u64> Hal for BusyWaitHal<C> {
-    type Mmio = VolatileMmio;
-    type Dma = CoherentDma;
-}
-
-/// A [`Hal`] whose `sleep` never blocks: it returns a
+/// A [`Hal`](hw::Hal) whose `sleep` never blocks: it returns a
 /// [`Deadline`] that is `Pending` until the counter passes it.
 ///
 /// For a boot loop that brings several devices up at once with no
@@ -341,8 +336,3 @@ impl<C: Fn() -> u64> Barrier for PollingHal<C> {
 }
 
 impl<C: Fn() -> u64> Diag for PollingHal<C> {}
-
-impl<C: Fn() -> u64> Hal for PollingHal<C> {
-    type Mmio = VolatileMmio;
-    type Dma = CoherentDma;
-}

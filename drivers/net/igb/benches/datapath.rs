@@ -22,7 +22,7 @@ use igb::wire::tx::{L4Type, STAT_DD, STATUS_OFFSET};
 
 /// The queue registers (`RDT(0)` at 0xC018, `TDT(0)` at 0xE018) fit in
 /// 64 KiB.
-type BenchHal = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 
 const RING: u32 = 1024;
 

@@ -6,13 +6,11 @@ mod common;
 
 use hw::dma::HostDma;
 use hw::testing::assert_send;
-use hw::{ArrayMmio, BusAddr, NopHal};
+use hw::{BusAddr, NopHal};
 use usb_audio::{Bus, Controller, Direction, PcmFormats, Request};
 
 use common::null_host::NullHost;
 use common::{fast, uac2_world};
-
-type Dma = HostDma<[u8; 256]>;
 
 #[test]
 fn control_futures_are_send() {
@@ -22,7 +20,7 @@ fn control_futures_are_send() {
     let dev = w.dev();
     let config = w.config.clone().unwrap();
     let mut audio = Controller::attach(&config, &dev, fast(), 0).unwrap();
-    let hal = NopHal::<ArrayMmio<4>, Dma>::new();
+    let hal = NopHal::new();
     let mut host = NullHost;
     let usb = usb::Config::LINUX;
     let mut alts = [0u8; 32];

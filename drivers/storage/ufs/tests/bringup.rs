@@ -410,7 +410,7 @@ fn control_futures_are_send() {
         fn write8(&self, _: usize, _: u8) {}
     }
     type D = HostDma<Vec<u8>>;
-    let hal = NopHal::<Bar, D>::new();
+    let hal = NopHal::new();
     let buf = |n: usize| HostDma::new(vec![0; n], sim::BusAddr(0x10_0000));
     let mut ctrl = ufs::Controller::new(Bar, config()).unwrap();
     let lc = ctrl.list_config(8).unwrap();

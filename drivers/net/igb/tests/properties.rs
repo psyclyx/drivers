@@ -19,7 +19,7 @@ use igb::wire::rx::{RxStatErr, RxWriteback};
 use igb::wire::tx::{STAT_DD, STATUS_OFFSET};
 use proptest::prelude::*;
 
-type H = NopHal<ArrayMmio<0x4000>, HostDma<Vec<u8>>>;
+type H = NopHal;
 type Mm = ArrayMmio<0x4000>;
 type Dma = HostDma<Vec<u8>>;
 

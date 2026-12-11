@@ -19,9 +19,10 @@
 //! `Hal::sleep`, bounded by [`Timeouts`].
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::time::{ms, us};
-use hw::{Barrier, Bound, Diag, Sleep, log, wait};
+use hw::{Bound, log, wait};
 
 use crate::error::{BadResponse, Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::wire::alg::{Alg, Digest};
@@ -225,55 +226,37 @@ pub trait Interface {
 
     /// The interface's probe-time handshake before any command
     /// (`tpm_tis_core_init` up to `tpm2_probe`; `crb_map_io`'s wake-up).
-    async fn init<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()>;
+    async fn init<H: Hal>(&mut self, hal: &H, cfg: &Config) -> Result<()>;
     /// What the interface does after the chip answered `tpm2_probe`
     /// (`probe_itpm` on TIS). Default: nothing.
-    async fn after_identify<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-    ) -> Result<()> {
+    async fn after_identify<H: Hal>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         let _ = (hal, cfg);
         Ok(())
     }
     /// `request_locality`.
-    async fn request_locality<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        locality: u8,
-    ) -> Result<()>;
+    async fn request_locality<H: Hal>(&mut self, hal: &H, cfg: &Config, locality: u8)
+    -> Result<()>;
     /// `relinquish_locality`.
-    async fn relinquish_locality<H: Sleep + Barrier + Diag>(
+    async fn relinquish_locality<H: Hal>(
         &mut self,
         hal: &H,
         cfg: &Config,
         locality: u8,
     ) -> Result<()>;
     /// `cmd_ready` (CRB only; TIS has none). Default: nothing.
-    async fn cmd_ready<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
+    async fn cmd_ready<H: Hal>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         let _ = (hal, cfg);
         Ok(())
     }
     /// `go_idle` (CRB only). Default: nothing.
-    async fn go_idle<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
+    async fn go_idle<H: Hal>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         let _ = (hal, cfg);
         Ok(())
     }
     /// `send`: deliver `cmd` and start execution.
-    async fn send<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        cmd: &[u8],
-    ) -> Result<()>;
+    async fn send<H: Hal>(&mut self, hal: &H, cfg: &Config, cmd: &[u8]) -> Result<()>;
     /// `recv`: read the response into `buf`, returning its length.
-    async fn recv<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        buf: &mut [u8],
-    ) -> Result<usize>;
+    async fn recv<H: Hal>(&mut self, hal: &H, cfg: &Config, buf: &mut [u8]) -> Result<usize>;
 }
 
 /// What `tpm2_auto_startup` found.
@@ -373,13 +356,13 @@ impl<X: Interface> Controller<X> {
     }
 
     /// The interface's probe-time handshake ([`Interface::init`]).
-    pub async fn init<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub async fn init<H: Hal>(&mut self, hal: &H) -> Result<()> {
         self.xport.init(hal, &self.cfg).await
     }
 
     /// `tpm_chip_start` / `tpm_tis_request_locality`: take the locality
     /// (only the first of nested starts touches the device).
-    pub async fn start<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub async fn start<H: Hal>(&mut self, hal: &H) -> Result<()> {
         if self.locality_count == 0 {
             self.xport
                 .request_locality(hal, &self.cfg, self.cfg.locality)
@@ -391,7 +374,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm_chip_stop` / `tpm_tis_relinquish_locality`: release the
     /// locality when the last nested start ends.
-    pub async fn stop<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub async fn stop<H: Hal>(&mut self, hal: &H) -> Result<()> {
         if self.locality_count == 0 {
             return Err(Invalid::NotStarted.into());
         }
@@ -414,11 +397,7 @@ impl<X: Interface> Controller<X> {
     /// `tpm2_probe`: send `GetCapability(TPM_PT_TOTAL_COMMANDS)` and judge
     /// the chip by the response tag. `Err(Unsupported::Tpm1)` for a 1.2
     /// chip. Then [`Interface::after_identify`] (`probe_itpm`).
-    pub async fn identify<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        buf: &mut [u8],
-    ) -> Result<()> {
+    pub async fn identify<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<()> {
         self.check_started()?;
         cmd::get_tpm_pt(buf, pt::TOTAL_COMMANDS)?;
         // "We ignore TPM return codes on purpose."
@@ -436,11 +415,7 @@ impl<X: Interface> Controller<X> {
     /// `TPM2_Startup(CLEAR)` if the TPM reports `TPM2_RC_INITIALIZE`, the
     /// self test again, and `TPM_PT_TOTAL_COMMANDS` (whose absence means
     /// field-upgrade mode, not failure).
-    pub async fn auto_startup<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        buf: &mut [u8],
-    ) -> Result<Startup> {
+    pub async fn auto_startup<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<Startup> {
         self.check_started()?;
         let mut out = Startup::default();
         // tpm2_get_timeouts
@@ -476,11 +451,7 @@ impl<X: Interface> Controller<X> {
     /// `tpm2_do_selftest`: a partial then a full `TPM2_SelfTest`;
     /// `TESTING` counts as success, `INITIALIZE` is returned for the
     /// caller to act on.
-    async fn do_selftest<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        buf: &mut [u8],
-    ) -> Result<Rc> {
+    async fn do_selftest<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<Rc> {
         let mut rc = Rc::SUCCESS;
         for full in [false, true] {
             rc = self.self_test(hal, buf, full).await?;
@@ -496,12 +467,7 @@ impl<X: Interface> Controller<X> {
 
     /// `TPM2_SelfTest(full)`: the response code (`TESTING` and
     /// `INITIALIZE` are answers here, not errors).
-    pub async fn self_test<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        buf: &mut [u8],
-        full: bool,
-    ) -> Result<Rc> {
+    pub async fn self_test<H: Hal>(&mut self, hal: &H, buf: &mut [u8], full: bool) -> Result<Rc> {
         cmd::self_test(buf, full)?;
         let len = self.transmit(hal, buf).await?;
         Ok(Rc(Header::parse(&buf[..len])
@@ -510,7 +476,7 @@ impl<X: Interface> Controller<X> {
     }
 
     /// `tpm2_startup`: `TPM2_Startup(su)`.
-    pub async fn startup<H: Sleep + Barrier + Diag>(
+    pub async fn startup<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -522,7 +488,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_shutdown`: `TPM2_Shutdown(su)` (Linux ignores its result;
     /// this returns it).
-    pub async fn shutdown<H: Sleep + Barrier + Diag>(
+    pub async fn shutdown<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -534,7 +500,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_get_tpm_pt`: one `TPM_PT_*` property; `Ok(None)` when the TPM
     /// answered an empty list (`-ENODATA`, field upgrade mode).
-    pub async fn get_tpm_pt<H: Sleep + Barrier + Diag>(
+    pub async fn get_tpm_pt<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -548,11 +514,7 @@ impl<X: Interface> Controller<X> {
     /// `tpm2_get_pcr_allocation` + `tpm2_init_bank_info`: the allocated
     /// banks, reading PCR 0 of any bank whose algorithm Linux does not know
     /// to learn its digest size. Stored in [`banks`](Self::banks).
-    pub async fn get_pcr_allocation<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        buf: &mut [u8],
-    ) -> Result<Banks> {
+    pub async fn get_pcr_allocation<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<Banks> {
         cmd::get_pcr_allocation(buf)?;
         let len = self.transmit_cmd(hal, buf, 9).await?;
         let mut banks = resp::pcr_allocation(&buf[..len]).map_err(BadResponse::Allocation)?;
@@ -570,7 +532,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_pcr_read` with a known bank: PCR `pcr` of `digest.alg` into
     /// `digest`; the bank must be allocated and the size must match it.
-    pub async fn pcr_read<H: Sleep + Barrier + Diag>(
+    pub async fn pcr_read<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -590,7 +552,7 @@ impl<X: Interface> Controller<X> {
 
     /// `tpm2_pcr_read` with `digest_size_ptr`: read PCR `pcr` in bank
     /// `alg`, returning whatever digest size the TPM reports.
-    async fn pcr_read_raw<H: Sleep + Barrier + Diag>(
+    async fn pcr_read_raw<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -615,7 +577,7 @@ impl<X: Interface> Controller<X> {
     /// `tpm2_pcr_extend` (`disable_pcr_integrity`): extend PCR `pcr` in
     /// every allocated bank; `digests` must be one per bank in allocation
     /// order with matching algorithms (`tpm_pcr_extend`'s check).
-    pub async fn pcr_extend<H: Sleep + Barrier + Diag>(
+    pub async fn pcr_extend<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -642,7 +604,7 @@ impl<X: Interface> Controller<X> {
     /// `tpm2_get_random`: fill `dest` (1..=`TPM_MAX_RNG_DATA` bytes) from
     /// the TPM's RNG, asking again up to `Retries::random` times when it
     /// returns fewer bytes than requested. Returns the bytes obtained.
-    pub async fn get_random<H: Sleep + Barrier + Diag>(
+    pub async fn get_random<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -680,7 +642,7 @@ impl<X: Interface> Controller<X> {
     /// response length, or the TPM's response code as `Error::Rc`;
     /// `Err(BadResponse::Truncated)` if the body is shorter than
     /// `min_body` (`-EFAULT`).
-    pub async fn transmit_cmd<H: Sleep + Barrier + Diag>(
+    pub async fn transmit_cmd<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],
@@ -712,11 +674,7 @@ impl<X: Interface> Controller<X> {
     /// returns its length. A response that still says `RETRY` after the
     /// back-off is returned as is (Linux logs "in retry loop" and lets
     /// `tpm_transmit_cmd` report the code).
-    pub async fn transmit<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        buf: &mut [u8],
-    ) -> Result<usize> {
+    pub async fn transmit<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<usize> {
         self.check_started()?;
         let save_size = SAVE_SIZE.min(buf.len());
         let mut save = [0u8; SAVE_SIZE];
@@ -746,11 +704,7 @@ impl<X: Interface> Controller<X> {
     }
 
     /// `tpm_try_transmit`: one attempt.
-    async fn try_transmit<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        buf: &mut [u8],
-    ) -> Result<usize> {
+    async fn try_transmit<H: Hal>(&mut self, hal: &H, buf: &mut [u8]) -> Result<usize> {
         if buf.len() < HEADER_SIZE {
             return Err(Invalid::BufferTooSmall {
                 need: HEADER_SIZE,
@@ -776,7 +730,7 @@ impl<X: Interface> Controller<X> {
         r
     }
 
-    async fn send_and_receive<H: Sleep + Barrier + Diag>(
+    async fn send_and_receive<H: Hal>(
         &mut self,
         hal: &H,
         buf: &mut [u8],

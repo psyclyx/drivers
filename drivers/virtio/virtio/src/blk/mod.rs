@@ -11,7 +11,8 @@
 
 pub mod wire;
 
-use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, flags};
+use hw::Hal;
+use hw::{Barrier, DmaBuffer, Segment, flags};
 
 use crate::blk::wire::{
     DISCARD_SEGMENT_LEN, DiscardSegment, ID_BYTES, OUT_HDR_LEN, OutHdr, SECTOR_SIZE, STATUS_LEN,
@@ -646,7 +647,7 @@ pub async fn exec<H, D, T, Q>(
     timeouts: &Timeouts,
 ) -> Result<u32>
 where
-    H: Sleep + Barrier + Diag + ?Sized,
+    H: Hal + ?Sized,
     D: DmaBuffer,
     T: Copy + PartialEq,
     Q: Virtqueue<T>,

@@ -8,7 +8,8 @@
 //! [`busy_detect`]. [`read`](fn@read) and [`write`](fn@write) are the control-path wrappers
 //! that do all of it.
 
-use hw::{Barrier, Diag, DmaBuffer, Mmio, Segment, Sleep};
+use hw::Hal;
+use hw::{DmaBuffer, Mmio, Segment};
 
 use crate::card::{Card, ops};
 use crate::ctrl::Controller;
@@ -121,7 +122,7 @@ pub fn rw_request<'a, M: Mmio, D: DmaBuffer>(
 
 /// `card_busy_detect(card, MMC_BLK_TIMEOUT_MS, ..)`: after a write, poll
 /// CMD13 until the card leaves programming.
-pub async fn busy_detect<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn busy_detect<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
@@ -132,7 +133,7 @@ pub async fn busy_detect<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 }
 
 /// Read `blocks` sectors at `lba` into `segments`.
-pub async fn read<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn read<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
@@ -146,7 +147,7 @@ pub async fn read<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 
 /// Write `blocks` sectors at `lba` from `segments`, then wait for the
 /// card to finish programming.
-pub async fn write<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn write<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,

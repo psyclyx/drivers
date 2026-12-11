@@ -23,8 +23,9 @@
 //! [`send_command`](Transport::send_command).
 
 use core::future::Future;
+use hw::Hal;
 
-use hw::{Barrier, Diag, Segment, Sleep};
+use hw::{Barrier, Segment};
 
 use crate::wire::PacketType;
 
@@ -77,28 +78,22 @@ impl core::fmt::Display for XportError {
 /// The bus under an HCI controller.
 ///
 /// Control-path methods are `async` and bounded by the transport itself;
-/// their only `Pending` comes from [`Sleep::sleep`]. The data path
+/// their only `Pending` comes from [`Sleep::sleep`](hw::Sleep::sleep). The data path
 /// ([`send_data`](Self::send_data), [`recv`](Self::recv),
 /// [`take_sent`](Self::take_sent)) never waits.
 pub trait Transport {
     /// Start the receive path (`btusb_open`: submit the interrupt and bulk
     /// URBs).
-    fn open<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-    ) -> impl Future<Output = Result<(), XportError>>;
+    fn open<H: Hal>(&mut self, hal: &H) -> impl Future<Output = Result<(), XportError>>;
 
     /// Stop all traffic and drop any partial packet (`btusb_close` /
     /// `btusb_flush`).
-    fn close<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-    ) -> impl Future<Output = Result<(), XportError>>;
+    fn close<H: Hal>(&mut self, hal: &H) -> impl Future<Output = Result<(), XportError>>;
 
     /// Hand one command packet to the controller (`hdev->send` for
     /// `HCI_COMMAND_PKT`; a USB control transfer for btusb). Resolves when
     /// the transport has accepted it, not when the controller answers.
-    fn send_command<H: Sleep + Barrier + Diag>(
+    fn send_command<H: Hal>(
         &mut self,
         hal: &H,
         packet: &[u8],
@@ -128,19 +123,13 @@ pub trait Transport {
 }
 
 impl<T: Transport + ?Sized> Transport for &mut T {
-    fn open<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-    ) -> impl Future<Output = Result<(), XportError>> {
+    fn open<H: Hal>(&mut self, hal: &H) -> impl Future<Output = Result<(), XportError>> {
         (**self).open(hal)
     }
-    fn close<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-    ) -> impl Future<Output = Result<(), XportError>> {
+    fn close<H: Hal>(&mut self, hal: &H) -> impl Future<Output = Result<(), XportError>> {
         (**self).close(hal)
     }
-    fn send_command<H: Sleep + Barrier + Diag>(
+    fn send_command<H: Hal>(
         &mut self,
         hal: &H,
         packet: &[u8],

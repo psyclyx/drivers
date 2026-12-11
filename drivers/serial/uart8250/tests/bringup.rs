@@ -490,7 +490,7 @@ fn detection_is_returned_and_the_configuration_is_untouched() {
 
 #[test]
 fn control_futures_are_send() {
-    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
+    let hal = hw::NopHal::new();
     let mut ctrl =
         uart8250::Controller::new(hw::testing::ZeroMmio, Config::pc_com()).expect("attach");
     let f = ctrl.autoconfig(&hal);

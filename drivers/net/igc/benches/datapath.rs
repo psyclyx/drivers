@@ -23,7 +23,7 @@ use igc::wire::tx::{L4Type, STAT_DD, STATUS_OFFSET};
 /// `RDT(0)` at 0xC018 and `TDT(0)` at 0xE018 fit in 64 KiB.
 type BenchMmio = ArrayMmio<0x4000>;
 type BenchDma = HostDma<Vec<u8>>;
-type BenchHal = NopHal<BenchMmio, BenchDma>;
+type BenchHal = NopHal;
 
 const RING: u32 = 1024;
 

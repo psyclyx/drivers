@@ -17,7 +17,7 @@ use bt_hci_model::ModelConfig;
 use btusb_model::UsbOptions;
 use common::*;
 use hw::{DmaBuffer, Segment};
-use probe::{Dir, DmaOp, Record, Stamped, audit, decode};
+use probe::{audit, decode};
 
 #[test]
 fn bring_up_acl_and_scan_are_synced() {
@@ -71,8 +71,11 @@ fn bring_up_acl_and_scan_are_synced() {
         "{c}"
     );
     assert_eq!(audit::fences(&t, &[]).count(), 0);
+    // Each model-host doorbell names the transfer it published, so a read
+    // of receive slot B synced at its completion is not reported when slot
+    // A is resubmitted before B is read (the DMA API rule is per buffer).
     let unsynced: Vec<_> = audit::sync(&t, &[])
-        .filter(|u| !republished_elsewhere(&t, u))
+        .publishing(usb_model::published)
         .collect();
     for x in &unsynced {
         let (from, to) = match *x {
@@ -86,40 +89,4 @@ fn bring_up_acl_and_scan_are_synced() {
         [],
         "btusb: DMA accesses without cache maintenance"
     );
-}
-
-/// `audit::sync`'s read rule restarts at every doorbell, whatever buffer
-/// it published: a read of receive slot B synced at its completion is
-/// reported once slot A is resubmitted. The model host's doorbell carries
-/// the published transfer's start address, so a read finding is kept only
-/// if a doorbell between the read and its covering `sync_for_cpu`
-/// republished the slot the read is in (the slot's start being the
-/// greatest doorbell address at or below the read). That is the DMA API's
-/// rule per buffer, which `probe` cannot see.
-fn republished_elsewhere(t: &[Stamped], u: &audit::Unsynced) -> bool {
-    let audit::Unsynced::Read { read, addr } = *u else {
-        return false;
-    };
-    let doorbell = |r: &Record| match *r {
-        Record::Mmio(io) if io.dir == Dir::Write => Some(io.value),
-        _ => None,
-    };
-    let Some(slot) = t
-        .iter()
-        .filter_map(|s| doorbell(&s.record))
-        .filter(|&v| v <= addr & 0xffff_ffff)
-        .max()
-    else {
-        return false;
-    };
-    let Some(synced) = t[..read].iter().rposition(|s| {
-        s.record
-            .dma()
-            .is_some_and(|d| d.op == DmaOp::SyncForCpu && d.addr() <= addr && addr < d.end())
-    }) else {
-        return false;
-    };
-    !t[synced..read]
-        .iter()
-        .any(|s| doorbell(&s.record) == Some(slot))
 }

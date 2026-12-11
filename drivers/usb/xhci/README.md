@@ -191,7 +191,8 @@ maintained here).
 
 `cargo bench -p pure-xhci --bench datapath`, release profile (LTO fat,
 codegen-units 1), x86_64, against `hw::NopHal` with `ArrayMmio` (a
-`Cell<u32>` array) and `HostDma` (a `Vec<u8>`):
+`Cell<u32>` array) and `HostDma` (a `Vec<u8>`).
+Measured before cohesion pass 4 and not re-run since:
 
 | Benchmark | ns/op | What it covers |
 |-----------|------:|----------------|

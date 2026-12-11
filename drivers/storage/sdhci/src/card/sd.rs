@@ -8,7 +8,8 @@
 //! without `S18A` and stays at 3.3 V, exactly as Linux treats a host
 //! without UHS capabilities.
 
-use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep, log};
+use hw::Hal;
+use hw::{DmaBuffer, Mmio, log};
 
 use crate::card::ops;
 use crate::card::{Card, CardKind};
@@ -34,7 +35,7 @@ pub const SD_BUS_WIDTH_4: u32 = 2;
 /// inquiry, voltage selection, then [`init_card`]. `Err(Command(Timeout))`
 /// from the inquiry means no SD card answers (try
 /// [`mmc::attach`](crate::card::mmc::attach)).
-pub async fn attach<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn attach<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     scratch: &mut S,
@@ -57,7 +58,7 @@ pub async fn attach<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuff
 /// `mmc_sd_get_cid`: CMD0, CMD8 (CCS if answered), ACMD41 with the
 /// negotiated window until power-up, CMD2. Returns the raw CID and the
 /// card's OCR.
-pub async fn get_cid<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn get_cid<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
@@ -83,7 +84,7 @@ pub async fn get_cid<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 /// `mmc_sd_init_card(host, ocr, NULL)`: identify, address, read the CSD,
 /// select, set up (SCR, SD Status, switch caps, read-only), then high
 /// speed, the clock, and a 4-bit bus.
-pub async fn init_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn init_card<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
@@ -138,7 +139,7 @@ pub async fn init_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaB
 
 /// `mmc_sd_setup_card`: SCR, SD Status, the erase geometry, the switch
 /// capabilities, and the write-protect switch.
-pub async fn setup_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn setup_card<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &mut Card,
@@ -191,7 +192,7 @@ pub async fn setup_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: Dma
 /// `mmc_read_switch`: CMD6 mode 0 for the function groups; fills
 /// `sw_caps`. Cards before SCR v1.10 or without the switch class are
 /// skipped; a failed read is a warning (`-EINVAL`-class), not an error.
-pub async fn read_switch<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn read_switch<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &mut Card,
@@ -240,7 +241,7 @@ pub async fn read_switch<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: Dm
 /// can. `Ok(true)` if the card switched; `Ok(false)` if not attempted or
 /// the card stayed at default speed ("Problem switching card into
 /// high-speed mode!").
-pub async fn switch_hs<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn switch_hs<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &mut Card,

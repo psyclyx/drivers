@@ -39,7 +39,7 @@ const STATUS: Reg<u32> = Reg::new(0);
 
 /// The shape of a driver's control path: owns its registers and a DMA
 /// buffer, waits on a register with a bound, sleeps, touches DMA after.
-async fn bring_up<H: Hal>(hal: &H, regs: H::Mmio, mut ring: H::Dma) -> u32 {
+async fn bring_up<H: Hal, M: Mmio, D: DmaBuffer>(hal: &H, regs: M, mut ring: D) -> u32 {
     let ready = wait::bit(
         hal,
         Ready,

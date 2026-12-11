@@ -102,7 +102,7 @@ test and the model proptests cover the rest.
 ## Performance
 
 `cargo bench -p pure-bochs` (criterion, `ArrayMmio` BAR + `NopHal`, x86_64,
-release). Drawing the frame is `pure-fb`'s bench.
+release; measured before cohesion pass 4 and not re-run since). Drawing the frame is `pure-fb`'s bench.
 
 | Benchmark | What it measures | Time |
 |-----------|------------------|------|

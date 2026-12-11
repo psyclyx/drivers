@@ -14,7 +14,9 @@
 //!   publishes without a `sync_for_device` covering it, and a CPU read of
 //!   DMA memory the device may have written (anything the CPU did not
 //!   itself write since the last register write) without a
-//!   `sync_for_cpu` covering it since that register write.
+//!   `sync_for_cpu` covering it since that register write. A transport
+//!   that knows which buffer each doorbell publishes narrows the read
+//!   rule to that buffer with [`Syncs::publishing`].
 //!
 //! On a cache-coherent machine with strongly ordered MMIO neither kind of
 //! finding breaks anything; on arm64 or a non-coherent bus each one is a
@@ -25,7 +27,7 @@ use core::fmt;
 use hw::RegMap;
 use hw::regmap::lookup;
 
-use crate::record::{AsRecord, Dir, DmaOp, Record};
+use crate::record::{AsRecord, Dir, DmaOp, Io, Record};
 
 /// Is `r` a register or port write that may publish memory (per `map`)?
 fn is_doorbell(r: &Record, map: RegMap) -> bool {
@@ -169,16 +171,60 @@ pub fn sync<T: AsRecord>(trace: &[T], map: RegMap) -> Syncs<'_, T> {
         map,
         at: 0,
         doorbell: None,
+        publishes: publishes_everything,
     }
 }
 
+/// The default publication rule: a doorbell may hand any memory to the
+/// device.
+fn publishes_everything(_: &Io) -> Option<(u64, u64)> {
+    None
+}
+
 /// The iterator [`sync`] returns.
-pub struct Syncs<'a, T> {
+pub struct Syncs<'a, T, F = fn(&Io) -> Option<(u64, u64)>> {
     trace: &'a [T],
     map: RegMap,
     at: usize,
-    /// Index of the last register write that may publish memory.
+    /// Index of the last register write that may publish any memory.
     doorbell: Option<usize>,
+    publishes: F,
+}
+
+impl<'a, T: AsRecord, F> Syncs<'a, T, F> {
+    /// Say which memory a doorbell hands to the device: `publishes(io)`
+    /// is the bus range `[start, end)` that register write publishes, or
+    /// `None` for "any memory" (the default for every doorbell). A read is
+    /// then checked against the last doorbell that published *its* bytes,
+    /// not the last doorbell of all: the DMA API's rule is per buffer, and
+    /// a transport that rings one doorbell per transfer (a USB host, a
+    /// virtqueue notify carrying a descriptor address) can say which.
+    ///
+    /// ```
+    /// use hw::{BusAddr, regmap::Width};
+    /// use probe::{audit, Dir, Dma, DmaOp, Io, Record};
+    ///
+    /// let dma = |op, offset| Record::Dma(Dma { tag: "rx", op, base: BusAddr(0x1000), offset, len: 4, value: None });
+    /// // The doorbell's value is the bus address of the transfer it starts.
+    /// let ring = |addr| Record::Mmio(Io { tag: "host", dir: Dir::Write, offset: 0, width: Width::W32, value: addr });
+    /// let t = [
+    ///     dma(DmaOp::SyncForCpu, 0x40),   // slot B completed and synced
+    ///     ring(0x1000),                   // slot A resubmitted
+    ///     dma(DmaOp::Read, 0x40),         // slot B read: still synced
+    /// ];
+    /// assert_eq!(audit::sync(&t, &[]).count(), 1);       // per doorbell: reported
+    /// let slot = |io: &Io| Some((io.value, io.value + 0x40));
+    /// assert_eq!(audit::sync(&t, &[]).publishing(slot).count(), 0);
+    /// ```
+    pub fn publishing<G: Fn(&Io) -> Option<(u64, u64)>>(self, publishes: G) -> Syncs<'a, T, G> {
+        Syncs {
+            trace: self.trace,
+            map: self.map,
+            at: self.at,
+            doorbell: self.doorbell,
+            publishes,
+        }
+    }
 }
 
 /// The `(start, end)` bus ranges of DMA records in `trace` with an op in
@@ -194,7 +240,7 @@ fn ranges<'a, T: AsRecord>(
     })
 }
 
-impl<T: AsRecord> Iterator for Syncs<'_, T> {
+impl<T: AsRecord, F: Fn(&Io) -> Option<(u64, u64)>> Iterator for Syncs<'_, T, F> {
     type Item = Unsynced;
     fn next(&mut self) -> Option<Unsynced> {
         while let Some(t) = self.trace.get(self.at) {
@@ -202,7 +248,9 @@ impl<T: AsRecord> Iterator for Syncs<'_, T> {
             self.at += 1;
             let r = t.as_record();
             if is_doorbell(&r, self.map) {
-                self.doorbell = Some(i);
+                if r.io().and_then(|io| (self.publishes)(io)).is_none() {
+                    self.doorbell = Some(i);
+                }
                 continue;
             }
             let Some(d) = r.dma().copied() else { continue };
@@ -228,9 +276,21 @@ impl<T: AsRecord> Iterator for Syncs<'_, T> {
                     }
                 }
                 DmaOp::Read => {
-                    let since = self.doorbell.map_or(0, |b| b + 1);
+                    // The last doorbell that may have handed these bytes
+                    // to the device: one that published everything, or a
+                    // later one whose range overlaps the read.
+                    let all = self.doorbell.map_or(0, |b| b + 1);
+                    let (lo, hi) = (d.addr(), d.end());
+                    let ranged = self.trace[all..i].iter().rposition(|t| {
+                        let r = t.as_record();
+                        is_doorbell(&r, self.map)
+                            && r.io()
+                                .and_then(|io| (self.publishes)(io))
+                                .is_some_and(|(s, e)| s < hi && lo < e)
+                    });
+                    let since = ranged.map_or(all, |p| all + p + 1);
                     let seen = ranges(&self.trace[since..i], &[DmaOp::SyncForCpu, DmaOp::Write]);
-                    if let Some(addr) = first_gap(d.addr(), d.end(), &seen) {
+                    if let Some(addr) = first_gap(lo, hi, &seen) {
                         return Some(Unsynced::Read { read: i, addr });
                     }
                 }

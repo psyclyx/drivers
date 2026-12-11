@@ -425,7 +425,7 @@ mod tests {
 
     use crate::quirks::MacVersion;
 
-    type TestHal = NopHal<ArrayMmio<0x40>, HostDma<Vec<u8>>>;
+    type TestHal = NopHal;
     type Q = TxQueue<HostDma<Vec<u8>>, ArrayMmio<0x40>>;
 
     fn queue(count: u32, ver: MacVersion) -> Q {

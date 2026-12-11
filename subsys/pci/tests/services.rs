@@ -20,8 +20,8 @@ fn flr_resets_the_function_and_waits_for_it() {
     let (sim, ctrl, ids, topo) = std_world();
     let d = dev(&ctrl, &topo, Bdf::new(4, 0, 0));
     assert!(d.has_flr());
-    d.enable(true, false);
-    d.set_master(true);
+    d.enable(true, false).unwrap();
+    d.set_master(true).unwrap();
     assert_eq!(peek(&sim, ids.nvme, 4, 2) & 0x6, 0x6);
     let bar = peek(&sim, ids.nvme, 0x10, 4);
     assert_ne!(bar & !0xf, 0);
@@ -262,7 +262,7 @@ fn secondary_bus_reset_resets_the_hierarchy_below() {
     let (sim, ctrl, ids, topo) = std_world();
     let ds = dev(&ctrl, &topo, Bdf::new(3, 0, 0));
     let ep = dev(&ctrl, &topo, Bdf::new(4, 0, 0));
-    ep.enable(true, false);
+    ep.enable(true, false).unwrap();
     assert_ne!(peek(&sim, ids.nvme, 0x10, 4) & !0xf, 0);
     sim.run(ds.secondary_bus_reset(&sim));
     sim.run(ds.wait_for_secondary_bus(&sim, &ep, Reset::BusReset))

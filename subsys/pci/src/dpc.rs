@@ -6,7 +6,8 @@
 //! inactive, wait for the root port to finish (`RP_BUSY`), clear the
 //! trigger, wait for the secondary bus.
 
-use hw::{Diag, PciConfig, Sleep, wait};
+use hw::pci::ConfigMmio;
+use hw::{Diag, Field, PciConfig, Reg, Sleep, wait};
 
 use crate::device::Device;
 use crate::error::{Error, Reset, Unsupported, Wait};
@@ -101,10 +102,18 @@ impl<C: PciConfig> Device<C> {
             self.wait_for_link(hal, false).await,
         );
         if d.read16(cfg, PCI_EXP_DPC_CAP) & PCI_EXP_DPC_CAP_RP_EXT != 0 {
-            // dpc_wait_rp_inactive()
-            wait::until(hal, Wait::RootPortIdle, self.timeouts().dpc_rp_busy, || {
-                (d.read16(cfg, PCI_EXP_DPC_STATUS) & PCI_EXP_DPC_RP_BUSY == 0).then_some(())
-            })
+            // dpc_wait_rp_inactive(); DPC_STATUS 15:13 are reserved, so
+            // all ones is a port that left: Gone, not a busy timeout.
+            let status: Reg<u16> = Reg::new(usize::from(d.at(PCI_EXP_DPC_STATUS)));
+            wait::bit(
+                hal,
+                Wait::RootPortIdle,
+                &ConfigMmio::new(cfg),
+                status,
+                Field::bit(PCI_EXP_DPC_RP_BUSY.trailing_zeros()),
+                false,
+                self.timeouts().dpc_rp_busy,
+            )
             .await?;
         }
         d.write16(cfg, PCI_EXP_DPC_STATUS, PCI_EXP_DPC_STATUS_TRIGGER);

@@ -25,7 +25,7 @@ use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, NopHal};
 
 /// The whole ABAR: 0x100 of host registers plus 32 port blocks.
-type BenchHal = NopHal<ArrayMmio<1088>, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 type BenchPort = Port<ArrayMmio<1088>, HostDma<Vec<u8>>>;
 
 fn port() -> BenchPort {

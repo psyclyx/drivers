@@ -43,10 +43,11 @@ pub mod ncm;
 pub mod sweep;
 pub mod uas;
 
+use hw::Hal;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use hw::{Barrier, BusAddr, Diag, Instant, Segment, Sleep};
+use hw::{Barrier, BusAddr, Instant, Segment};
 use sim::Ctx;
 use sim::{Bus, Device, Sim, Width};
 use usb::host::{
@@ -66,9 +67,31 @@ pub const FRAME_WRAP: u16 = 2048;
 /// One frame (1 ms).
 const FRAME_NS: u64 = 1_000_000;
 /// The model host's one register: a doorbell, written (and ignored) on
-/// every transfer handed over, for the trace, with the low 32 bits of the
-/// transfer's bus address.
+/// every transfer handed over, for the trace. One 64-bit write: the low
+/// 32 bits are the transfer's bus address, the high 32 bits its length
+/// (see [`published`]).
 pub const DOORBELL: usize = 0;
+
+/// The bus range `[start, end)` a model-host doorbell in a trace handed
+/// to the device: the rule to give `probe::audit::sync(..).publishing(..)`
+/// so a read is checked against the last transfer that published *its*
+/// bytes, not the last transfer on any buffer. `None` (publishes
+/// anything) for a register write that is not a doorbell.
+///
+/// ```
+/// use hw::regmap::Width;
+/// use probe::{Dir, Io};
+///
+/// let io = Io { tag: "mmio", dir: Dir::Write, offset: usb_model::DOORBELL, width: Width::W64, value: (64 << 32) | 0x1000_0040 };
+/// assert_eq!(usb_model::published(&io), Some((0x1000_0040, 0x1000_0080)));
+/// ```
+#[must_use]
+pub fn published(io: &probe::Io) -> Option<(u64, u64)> {
+    (io.offset == DOORBELL && io.width == hw::regmap::Width::W64).then(|| {
+        let start = io.value & 0xffff_ffff;
+        (start, start + (io.value >> 32))
+    })
+}
 
 /// How the modelled bus is built.
 #[derive(Debug, Clone)]
@@ -370,12 +393,14 @@ impl ModelHost {
     /// [`Fence::DmaWrite`](hw::Fence::DmaWrite) through the caller's `hal`
     /// (xHCI `Doorbells::ring`), then a doorbell register write. Neither
     /// changes the model; they put the ordering in the `sim` trace (the
-    /// doorbell's value is the low half of the transfer's bus address) so
+    /// doorbell's value is the transfer's range, see [`published`]) so
     /// `probe::audit::sync` checks that a class driver synced every byte
     /// it handed over, and reads after a transfer since it.
-    fn doorbell<B: Barrier + ?Sized>(&self, hal: &B, data: BusAddr) {
+    fn doorbell<B: Barrier + ?Sized>(&self, hal: &B, data: Segment) {
         hal.fence(hw::Fence::DmaWrite);
-        hw::Mmio::write32(&self.sim.mmio(), DOORBELL, data.0 as u32);
+        let addr = u32::try_from(data.addr.0).expect("model DMA below 4 GiB");
+        let value = (u64::from(data.len) << 32) | u64::from(addr);
+        hw::Mmio::write64(&self.sim.mmio(), DOORBELL, value);
     }
 
     fn gone(&self) -> bool {
@@ -485,7 +510,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn enable_device<H: Sleep + Barrier + Diag>(
+    async fn enable_device<H: Hal>(
         &mut self,
         _hal: &H,
         topology: Topology,
@@ -521,7 +546,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn address_device_bsr<H: Sleep + Barrier + Diag>(
+    async fn address_device_bsr<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -536,7 +561,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn address_device<H: Sleep + Barrier + Diag>(
+    async fn address_device<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -556,7 +581,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn set_ep0_max_packet<H: Sleep + Barrier + Diag>(
+    async fn set_ep0_max_packet<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -568,12 +593,13 @@ impl HostController for ModelHost {
             let s = m.slots[usize::from(dev.0)]
                 .as_mut()
                 .ok_or(TransferError::Host(0))?;
+            m.log.push(format!("ep0-max-packet {} {max_packet}", dev.0));
             s.ep0_max_packet = Some(max_packet);
             Ok(())
         })
     }
 
-    async fn control<H: Sleep + Barrier + Diag>(
+    async fn control<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -582,7 +608,7 @@ impl HostController for ModelHost {
         _timeout: Duration,
     ) -> Result<u32, TransferError> {
         self.with(|m, _| m.host_op())?;
-        self.doorbell(hal, data.map_or(BusAddr(0), |s| s.addr));
+        self.doorbell(hal, data.unwrap_or(Segment::new(BusAddr(0), 0)));
         let now = self.now_ns();
         self.with(|m, bus| {
             if m.gone {
@@ -615,7 +641,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn configure_endpoints<H: Sleep + Barrier + Diag>(
+    async fn configure_endpoints<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -640,7 +666,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn update_hub_device<H: Sleep + Barrier + Diag>(
+    async fn update_hub_device<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -652,12 +678,13 @@ impl HostController for ModelHost {
             let s = m.slots[usize::from(dev.0)]
                 .as_mut()
                 .ok_or(TransferError::Host(0))?;
+            m.log.push(format!("update-hub {}", dev.0));
             s.hub = Some(info);
             Ok(())
         })
     }
 
-    async fn reset_device<H: Sleep + Barrier + Diag>(
+    async fn reset_device<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -668,6 +695,7 @@ impl HostController for ModelHost {
             let s = m.slots[usize::from(dev.0)]
                 .as_mut()
                 .ok_or(TransferError::Host(0))?;
+            m.log.push(format!("reset-device {}", dev.0));
             s.endpoints.clear();
             s.infos.clear();
             s.streams.clear();
@@ -677,7 +705,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn disable_device<H: Sleep + Barrier + Diag>(
+    async fn disable_device<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -698,7 +726,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn reset_endpoint<H: Sleep + Barrier + Diag>(
+    async fn reset_endpoint<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -711,7 +739,7 @@ impl HostController for ModelHost {
                 .as_mut()
                 .ok_or(TransferError::Host(0))?;
             m.log
-                .push(format!("reset_endpoint {} {endpoint:#04x}", dev.0));
+                .push(format!("reset-endpoint {} {endpoint:#04x}", dev.0));
             s.host_halted.retain(|&e| e != endpoint);
             Ok(())
         })
@@ -724,7 +752,7 @@ impl HostController for ModelHost {
         xfer: Transfer,
     ) -> Result<(), TransferError> {
         self.with(|m, _| m.host_op())?;
-        self.doorbell(hal, xfer.data.addr);
+        self.doorbell(hal, xfer.data);
         self.with(|m, _| m.enqueue(dev, xfer, 0, None))
     }
 
@@ -856,7 +884,7 @@ impl HostController for ModelHost {
         self.with(|m, _| m.completions.pop_front())
     }
 
-    async fn cancel<H: Sleep + Barrier + Diag>(
+    async fn cancel<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -875,7 +903,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn cancel_transfer<H: Sleep + Barrier + Diag>(
+    async fn cancel_transfer<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -886,7 +914,7 @@ impl HostController for ModelHost {
         self.with(|m, _| m.host_op())?;
         self.with(|m, _| {
             m.log
-                .push(format!("cancel_transfer {} {endpoint:#04x} {token}", dev.0));
+                .push(format!("cancel-transfer {} {endpoint:#04x} {token}", dev.0));
             let before = m.pending.len();
             m.pending.retain(|p| {
                 !(p.dev == dev && p.xfer.endpoint == endpoint && p.xfer.token == token)
@@ -895,7 +923,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn alloc_streams<H: Sleep + Barrier + Diag>(
+    async fn alloc_streams<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -941,7 +969,7 @@ impl HostController for ModelHost {
         })
     }
 
-    async fn free_streams<H: Sleep + Barrier + Diag>(
+    async fn free_streams<H: Hal>(
         &mut self,
         _hal: &H,
         dev: DeviceHandle,
@@ -969,7 +997,7 @@ impl HostController for ModelHost {
         stream: u16,
     ) -> Result<(), TransferError> {
         self.with(|m, _| m.host_op())?;
-        self.doorbell(hal, xfer.data.addr);
+        self.doorbell(hal, xfer.data);
         self.with(|m, _| {
             let s = m
                 .slots
@@ -996,7 +1024,7 @@ impl HostController for ModelHost {
         start: IsochStart,
     ) -> Result<(), TransferError> {
         self.with(|m, _| m.host_op())?;
-        self.doorbell(hal, xfer.data.addr);
+        self.doorbell(hal, xfer.data);
         let now = self.now_ns();
         self.with(|m, _| {
             let Some(s) = m.slots.get(usize::from(dev.0)).and_then(Option::as_ref) else {

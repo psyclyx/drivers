@@ -12,14 +12,12 @@ use sim::{DMA_BASE, FlatRegs, Sim};
 #[test]
 fn vanished_cell_is_gone() {
     let sim = Sim::new(Pl011Model::new(ModelConfig::default()), DMA_BASE);
-    let cfg = hw::AmbaId::read_from(&sim.mmio())
-        .and_then(|id| Config::for_amba(id, UARTCLK))
-        .unwrap();
+    let cfg = Config::for_amba_regs(&sim.mmio(), UARTCLK).unwrap();
     sim.with_device(|m, _| m.vanish());
-    assert!(
-        hw::AmbaId::read_from(&sim.mmio())
-            .and_then(|id| Config::for_amba(id, UARTCLK))
-            .is_none()
+    // All ones in the id registers is a departed cell, not "not a PL011".
+    assert_eq!(
+        Config::for_amba_regs(&sim.mmio(), UARTCLK),
+        Err(Error::Gone)
     );
     assert!(matches!(Port::new(sim.mmio(), cfg), Err(Error::Gone)));
 }
@@ -27,10 +25,10 @@ fn vanished_cell_is_gone() {
 #[test]
 fn not_a_pl011_and_zte() {
     let sim = Sim::new(FlatRegs::new(0x1000), DMA_BASE);
-    assert!(
-        hw::AmbaId::read_from(&sim.mmio())
-            .and_then(|id| Config::for_amba(id, UARTCLK))
-            .is_none()
+    // Zero PCellID: answers, but no PrimeCell.
+    assert_eq!(
+        Config::for_amba_regs(&sim.mmio(), UARTCLK).err(),
+        Some(Error::Unsupported(Unsupported::NotPl011))
     );
     assert_eq!(
         Config::for_amba_checked(AmbaId(0x0004_1031), UARTCLK).err(),

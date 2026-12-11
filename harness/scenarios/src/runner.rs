@@ -165,5 +165,6 @@ pub fn run_all(ctx: &mut Ctx, scenarios: &[Scenario]) -> Summary {
             g.size() / 1024
         );
     }
+    crate::metrics::summary();
     summary
 }

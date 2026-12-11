@@ -11,7 +11,7 @@
 //!
 //! ```
 //! use hw::lifecycle::{self, Stage, Staged};
-//! use hw::{Label, NopHal, ArrayMmio, dma::HostDma};
+//! use hw::{Label, NopHal};
 //!
 //! /// The crate's device name (one line in every driver's `lib.rs`).
 //! pub const DEVICE: &str = "nvme";
@@ -33,7 +33,7 @@
 //!     assert_eq!(State::Ready.stage(), Stage::Running);
 //!     assert_eq!(State::Ready.name(), "Ready");
 //!
-//!     let hal = NopHal::<ArrayMmio<4>, HostDma<[u8; 0]>>::new();
+//!     let hal = NopHal::new();
 //!     let mut state = State::Disabled;
 //!     lifecycle::enter(&hal, &mut state, State::Ready); // Event::Entered { nvme, Disabled -> Ready }
 //!     assert_eq!(state, State::Ready);

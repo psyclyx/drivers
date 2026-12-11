@@ -67,7 +67,8 @@ The adapter is the caller's value and is passed to every client call as
 
 ## Performance
 
-`cargo bench -p pure-i2c --bench codec`, release, x86_64:
+`cargo bench -p pure-i2c --bench codec`, release, x86_64. Measured before
+cohesion pass 4; not re-run since:
 
 | Benchmark | Time |
 |-----------|------|

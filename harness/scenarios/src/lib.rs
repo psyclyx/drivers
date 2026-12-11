@@ -31,10 +31,6 @@
 //!    the same `cfg`.
 
 #![no_std]
-// Cohesion pass 4: the scenarios still call the pre-label `hw::wait_*`
-// shims. Phase 3 moves them to `hw::wait::{until, field, bit}` and drops
-// this allow.
-#![allow(deprecated)]
 
 pub mod board;
 pub mod bus;
@@ -45,6 +41,7 @@ pub mod console;
 pub mod ctx;
 pub mod dma;
 pub mod hal;
+pub mod metrics;
 pub mod runner;
 pub mod stack;
 

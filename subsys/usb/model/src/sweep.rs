@@ -17,17 +17,14 @@
 //! [`ModelHost::vanish_after`]: crate::ModelHost::vanish_after
 
 use std::fmt;
-use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::pin::pin;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use hw::error::Kind;
-use sim::{Device, Sim};
 
-/// Longer than any chain of Linux bounds a class driver's path waits on:
-/// a run still pending after this much virtual time is hung.
+/// Longer than any chain of Linux bounds a class driver's step waits on:
+/// a step still pending after this much virtual time is hung. Bound each
+/// step with `sim.run_within(HANG, fut)`.
 pub const HANG: Duration = Duration::from_secs(600);
 
 /// How one run of a path ended.
@@ -46,25 +43,6 @@ impl End {
     pub fn err(step: &'static str, kind: Kind, e: &impl fmt::Debug) -> Self {
         Self::Err(step, kind, format!("{e:?}"))
     }
-}
-
-/// Drive `fut` under `sim`; `None` once virtual time passes [`HANG`]
-/// after `start`.
-pub fn run_bounded<D: Device, F: Future>(
-    sim: &Sim<D>,
-    start: hw::Instant,
-    fut: F,
-) -> Option<F::Output> {
-    let mut fut = pin!(fut);
-    sim.run(std::future::poll_fn(|cx: &mut Context<'_>| {
-        if sim.now() - start > HANG {
-            return Poll::Ready(None);
-        }
-        match fut.as_mut().poll(cx) {
-            Poll::Ready(v) => Poll::Ready(Some(v)),
-            Poll::Pending => Poll::Pending,
-        }
-    }))
 }
 
 /// Run `path(None)` (no removal; it must end [`End::Ok`] and return the

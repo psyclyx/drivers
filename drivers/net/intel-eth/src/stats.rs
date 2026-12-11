@@ -252,6 +252,26 @@ pub struct HwStats {
     pub cexterr: u64,
     /// See `rxerrc`.
     pub tncrs: u64,
+    // The counters igb reads that igc does not (`struct e1000_hw_stats`).
+    pub symerrs: u64,
+    pub sec: u64,
+    pub tsctfc: u64,
+    pub icrxoc: u64,
+    pub icrxptc: u64,
+    pub icrxatc: u64,
+    pub ictxptc: u64,
+    pub ictxatc: u64,
+    pub ictxqec: u64,
+    pub ictxqmtc: u64,
+    pub icrxdmtc: u64,
+    /// OS-to-BMC packets received by the BMC.
+    pub o2bgptc: u64,
+    /// OS-to-BMC packets sent by the host.
+    pub o2bspc: u64,
+    /// BMC-to-OS packets sent by the BMC.
+    pub b2ospc: u64,
+    /// BMC-to-OS packets received by the host.
+    pub b2ogprc: u64,
 }
 
 /// One register read of an update: add the value to a counter, or read

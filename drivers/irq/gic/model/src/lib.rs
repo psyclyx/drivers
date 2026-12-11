@@ -43,15 +43,48 @@ use gic::regs::bank::{
     ITARGETSR,
 };
 use gic::regs::{IccCtlr, IccSre, Sgi1r, gicc, gicd, gicr, gicv2};
+use hw::regmap::{RegMap, lookup};
 
-/// One past `GICD_ICFGR<63>`: two bits for each of 1024 INTIDs.
-const ICFGR_END: usize = ICFGR + 1024 / 4;
-/// One past the SGI/PPI priority bytes (`IPRIORITYR0..7`).
-const PRIVATE_PRIORITY_END: usize = IPRIORITYR + 32;
-/// One past the SGI/PPI configuration words (`ICFGR0..1`).
-const PRIVATE_CFG_END: usize = ICFGR + 32 / 4;
-/// One past `GICD_IROUTER<1023>`: 64 bits per INTID.
-const IROUTER_END: usize = gicd::IROUTER.offset + 1024 * 8;
+/// Where an access lands in one of the driver's maps: the row's offset (a
+/// `regs::bank` constant for the interrupt banks, a `Reg` offset
+/// otherwise), the array element and the byte within it. The model
+/// decodes every banked range this way, so the bank sizes and strides are
+/// the driver's `array(count, stride)` rows, not its own arithmetic.
+#[derive(Debug, Clone, Copy)]
+struct At {
+    row: usize,
+    index: usize,
+    byte: usize,
+}
+
+fn at(map: RegMap, off: usize) -> Option<At> {
+    lookup(map, off).map(|h| At {
+        row: h.reg.offset,
+        index: h.index,
+        byte: h.byte,
+    })
+}
+
+/// An offset in the interrupt banks the distributor and the
+/// redistributor's `SGI_base` frame share, decoded with the `GICD` map
+/// (`GICV2_DIST` has the same bank rows).
+fn bank_at(off: usize) -> Option<At> {
+    at(gicd::GICD, off)
+}
+
+/// `GIC_DIST_TARGET` on GICv2: the INTID of the first byte at `off`.
+fn itargets_at(off: usize) -> Option<usize> {
+    at(gicv2::GICV2_DIST, off)
+        .filter(|a| a.row == ITARGETSR)
+        .map(|a| a.index * 4 + a.byte)
+}
+
+/// `GICD_IROUTER<n>`: the INTID and whether `off` is the upper word.
+fn irouter_at(off: usize) -> Option<(usize, bool)> {
+    at(gicd::GICD, off)
+        .filter(|a| a.row == gicd::IROUTER.offset)
+        .map(|a| (a.index, a.byte >= 4))
+}
 use gic::wire::affinity::sgi1r_targets;
 use hw::Instant;
 use sim::regfile::DwordRegs;
@@ -591,19 +624,17 @@ impl GicModel {
     /// frame), for `cpu`'s private interrupts and, when `spis`, the SPIs.
     fn banks_read(&self, cpu: usize, off: usize, spis: bool) -> Option<u32> {
         let limit = if spis { self.lines() as usize } else { 32 };
-        match off {
-            IGROUPR..IPRIORITYR => {
-                let base = off & !0x7f;
-                let n = (off - base) / 4;
-                (n * 32 < limit && (spis || n == 0)).then(|| self.bank_read(cpu, base, n))
+        let At { row, index, byte } = bank_at(off)?;
+        match row {
+            IGROUPR | ISENABLER | ICENABLER | ISPENDR | ICPENDR | ISACTIVER | ICACTIVER => {
+                (index * 32 < limit && (spis || index == 0))
+                    .then(|| self.bank_read(cpu, row, index))
             }
-            IPRIORITYR..ITARGETSR => {
-                ((off - IPRIORITYR) < limit).then(|| self.prio_read(cpu, off - IPRIORITYR))
+            IPRIORITYR => {
+                let first = index * 4 + byte;
+                (first < limit).then(|| self.prio_read(cpu, first))
             }
-            ICFGR..ICFGR_END => {
-                let n = (off - ICFGR) / 4;
-                (n * 16 < limit).then(|| self.cfg_read(cpu, n))
-            }
+            ICFGR => (index * 16 < limit).then(|| self.cfg_read(cpu, index)),
             _ => None,
         }
     }
@@ -616,26 +647,26 @@ impl GicModel {
         privates: bool,
     ) -> bool {
         let limit = if spis { self.lines() as usize } else { 32 };
-        match off {
-            IGROUPR..IPRIORITYR => {
-                let base = off & !0x7f;
-                let n = (off - base) / 4;
-                if n * 32 < limit && (n > 0 || privates) {
-                    self.bank_write(cpu, base, n, value);
+        let Some(At { row, index, byte }) = bank_at(off) else {
+            return false;
+        };
+        match row {
+            IGROUPR | ISENABLER | ICENABLER | ISPENDR | ICPENDR | ISACTIVER | ICACTIVER => {
+                if index * 32 < limit && (index > 0 || privates) {
+                    self.bank_write(cpu, row, index, value);
                 }
                 true
             }
-            IPRIORITYR..ITARGETSR => {
-                let i = off - IPRIORITYR;
+            IPRIORITYR => {
+                let i = index * 4 + byte;
                 if i < limit && (i >= 32 || privates) {
                     self.prio_write(cpu, i, value);
                 }
                 true
             }
-            ICFGR..ICFGR_END => {
-                let n = (off - ICFGR) / 4;
-                if n * 16 < limit && (n >= 2 || privates) {
-                    self.cfg_write(cpu, n, value);
+            ICFGR => {
+                if index * 16 < limit && (index >= 2 || privates) {
+                    self.cfg_write(cpu, index, value);
                 }
                 true
             }
@@ -670,8 +701,8 @@ impl GicModel {
             }
             o if o == gicd::IIDR.offset => self.cfg.iidr,
             o if o == gicd::TYPER2.offset && v3 => u32::from(self.cfg.nassgi_cap) << 8,
-            ITARGETSR..ICFGR if !v3 => {
-                let i = off - ITARGETSR;
+            _ if !v3 && itargets_at(off).is_some() => {
+                let i = itargets_at(off).unwrap_or(0);
                 if i < 32 {
                     // ITARGETSR0..7: this CPU's bit, read-only.
                     u32::from_ne_bytes([1 << self.current; 4])
@@ -683,17 +714,13 @@ impl GicModel {
                     0
                 }
             }
-            o if v3 && (gicd::IROUTER.offset..IROUTER_END).contains(&o) => {
-                let i = (off - gicd::IROUTER.offset) / 8;
+            _ if v3 && irouter_at(off).is_some() => {
+                let (i, high) = irouter_at(off).unwrap_or((0, false));
                 if i < 32 || i >= self.lines() as usize {
                     return 0;
                 }
                 let r = self.irouter[i - 32];
-                if off & 4 == 0 {
-                    r as u32
-                } else {
-                    (r >> 32) as u32
-                }
+                if high { (r >> 32) as u32 } else { r as u32 }
             }
             o if o == gicd::PIDR2.offset && v3 => 0x3b,
             o if o == gicv2::PIDR2.offset && !v3 => 0x2b,
@@ -705,10 +732,16 @@ impl GicModel {
     /// Word 0 of the one-bit banks, words 0..7 of IPRIORITYR, words 0..1 of
     /// ICFGR: what GICv3 with `ARE` moves to the redistributor.
     fn is_private_word(off: usize) -> bool {
-        match off {
-            IGROUPR..IPRIORITYR => off.trailing_zeros() >= 7,
-            IPRIORITYR..PRIVATE_PRIORITY_END | ICFGR..PRIVATE_CFG_END => true,
-            _ => false,
+        match bank_at(off) {
+            Some(At { row, index, .. }) => match row {
+                IGROUPR | ISENABLER | ICENABLER | ISPENDR | ICPENDR | ISACTIVER | ICACTIVER => {
+                    index == 0
+                }
+                IPRIORITYR => index < 32 / 4,
+                ICFGR => index < 32 / 16,
+                _ => false,
+            },
+            None => false,
         }
     }
     fn gicd_write(&mut self, off: usize, value: u32) {
@@ -727,8 +760,8 @@ impl GicModel {
                 self.gicd_ctlr = (value & keep) | ds;
                 self.set_rwp();
             }
-            ITARGETSR..ICFGR if !v3 => {
-                let i = off - ITARGETSR;
+            _ if !v3 && itargets_at(off).is_some() => {
+                let i = itargets_at(off).unwrap_or(0);
                 for k in 0..4 {
                     if i + k >= 32 && i + k < self.lines() as usize {
                         self.itargets[i + k - 32] = (value >> (8 * k)) as u8;
@@ -755,14 +788,14 @@ impl GicModel {
                     _ => {}
                 }
             }
-            o if v3 && (gicd::IROUTER.offset..IROUTER_END).contains(&o) => {
-                let i = (off - gicd::IROUTER.offset) / 8;
+            _ if v3 && irouter_at(off).is_some() => {
+                let (i, high) = irouter_at(off).unwrap_or((0, false));
                 if i >= 32 && i < self.lines() as usize {
                     let r = &mut self.irouter[i - 32];
-                    *r = if off & 4 == 0 {
-                        (*r & !0xffff_ffff) | u64::from(value & 0x80ff_ffff)
-                    } else {
+                    *r = if high {
                         (*r & 0xffff_ffff) | (u64::from(value & 0xff) << 32)
+                    } else {
+                        (*r & !0xffff_ffff) | u64::from(value & 0x80ff_ffff)
                     };
                 }
             }

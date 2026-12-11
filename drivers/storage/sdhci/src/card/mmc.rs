@@ -9,8 +9,9 @@
 //! comparison. DDR52, HS200 and HS400 are not selected from here.
 
 use core::time::Duration;
+use hw::Hal;
 
-use hw::{Barrier, ByteSource, Diag, DmaBuffer, DmaBytes, Mmio, Sleep, log};
+use hw::{ByteSource, DmaBuffer, DmaBytes, Mmio, log};
 
 use crate::card::ops;
 use crate::card::{Card, CardKind};
@@ -81,7 +82,7 @@ pub const fn host_mmc_caps(hc: HostCaps) -> HostMmcCaps {
 
 /// The `mmc_rescan_try_freq` prologue and `mmc_attach_mmc`: power up,
 /// CMD0, the CMD1 inquiry, voltage selection, [`init_card`].
-pub async fn attach<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn attach<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     scratch: &mut S,
@@ -99,7 +100,7 @@ pub async fn attach<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuff
 
 /// `mmc_init_card(host, ocr, NULL)`.
 #[allow(clippy::too_many_lines)]
-pub async fn init_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn init_card<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     ocr: u32,
@@ -282,7 +283,7 @@ pub async fn init_card<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaB
 }
 
 /// `mmc_get_ext_csd`: CMD8 (ADTC), 512 bytes into `scratch`.
-pub async fn read_ext_csd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn read_ext_csd<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
@@ -304,7 +305,7 @@ pub async fn read_ext_csd<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: D
 /// `BUS_WIDTH` switch confirmed by re-reading EXT_CSD and comparing the
 /// read-only fields (`mmc_compare_ext_csds`). Returns the width in force;
 /// 1 bit if the host has neither.
-pub async fn select_bus_width<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, S: DmaBuffer>(
+pub async fn select_bus_width<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
@@ -349,7 +350,7 @@ pub async fn select_bus_width<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag, 
 /// period, else R1 and a DAT0 poll), the host timing change if any, then
 /// CMD13 with `R1_SWITCH_ERROR` checked (`Err(CardStatus)`, Linux's
 /// `-EBADMSG`), restoring the old timing on failure.
-pub async fn switch<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn switch<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,
@@ -394,7 +395,7 @@ pub async fn switch<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
 
 /// `_mmc_flush_cache`: write back the device cache (`FLUSH_CACHE`, 30 s).
 /// A no-op unless the cache was turned on.
-pub async fn flush_cache<M: Mmio, D: DmaBuffer, H: Sleep + Barrier + Diag>(
+pub async fn flush_cache<M: Mmio, D: DmaBuffer, H: Hal>(
     ctrl: &mut Controller<M, D>,
     hal: &H,
     card: &Card,

@@ -112,7 +112,8 @@ pub mod transport;
 #[cfg(kani)]
 mod proofs;
 
-use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep, log};
+use hw::Hal;
+use hw::{DmaBuffer, Segment, log};
 use usb::wire::ch9::SetupPacket;
 use usb::{Configuration, Device, HostController};
 
@@ -136,7 +137,7 @@ pub const QCA_VERSION_SIZE: usize = 20;
 /// logged; the legacy protocol is used.
 pub async fn identify<
     HC: HostController,
-    H: Sleep + Barrier + Diag,
+    H: Hal,
     D: DmaBuffer,
     const I: usize,
     const E: usize,
@@ -211,11 +212,11 @@ impl<HC: HostController, D: DmaBuffer> BtUsb<HC, D> {
     /// `usb::enumerate::set_interface`). `current_alts` is the
     /// caller's per-interface altsetting record. Choose `alt` with
     /// [`isoc_alt`].
-    pub async fn select_isoc_alt<H: Sleep + Barrier + Diag, const I: usize, const E: usize>(
+    pub async fn select_isoc_alt<H: Hal, const I: usize, const E: usize, const R: usize>(
         &mut self,
         hal: &H,
         usb_cfg: &usb::Config,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         current_alts: &mut [u8; 32],
         alt: u8,
     ) -> Result<()> {

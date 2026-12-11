@@ -40,8 +40,8 @@
 //!
 //! The eight device classes are cargo features (`net`, `blk`, `scsi`,
 //! `console`, `rng`, `input`, `gpu`, `balloon`; all on by default). Without
-//! one, its module holds only its `wire` codecs; the transports, rings and
-//! control path are always built. `gpu` pulls in `pure-fb`.
+//! one, its module (driver and `wire` codecs) and its error rows are absent;
+//! the transports, rings and control path are always built. `gpu` pulls in `pure-fb`.
 //!
 //! ## Who owns what
 //!
@@ -169,60 +169,24 @@ pub mod pci;
 pub mod quirks;
 pub mod ring;
 
-// Each device class is a cargo feature; its `wire` codecs are built
-// without it (a trace reader or fuzzer wants them alone, and the error
-// vocabulary names their status types).
+// Each device class (its driver and its `wire` codecs) is a cargo
+// feature; the error vocabulary gates its rows on the same features.
 #[cfg(feature = "balloon")]
 pub mod balloon;
-/// virtio-balloon's wire formats (the `balloon` feature adds the driver).
-#[cfg(not(feature = "balloon"))]
-pub mod balloon {
-    pub mod wire;
-}
 #[cfg(feature = "blk")]
 pub mod blk;
-/// virtio-blk's wire formats (the `blk` feature adds the driver).
-#[cfg(not(feature = "blk"))]
-pub mod blk {
-    pub mod wire;
-}
 #[cfg(feature = "console")]
 pub mod console;
-/// virtio-console's wire formats (the `console` feature adds the driver).
-#[cfg(not(feature = "console"))]
-pub mod console {
-    pub mod wire;
-}
 #[cfg(feature = "gpu")]
 pub mod gpu;
-/// virtio-gpu's wire formats (the `gpu` feature adds the driver).
-#[cfg(not(feature = "gpu"))]
-pub mod gpu {
-    pub mod wire;
-}
 #[cfg(feature = "input")]
 pub mod input;
-/// virtio-input's wire formats (the `input` feature adds the driver).
-#[cfg(not(feature = "input"))]
-pub mod input {
-    pub mod wire;
-}
 #[cfg(feature = "net")]
 pub mod net;
-/// virtio-net's wire formats (the `net` feature adds the driver).
-#[cfg(not(feature = "net"))]
-pub mod net {
-    pub mod wire;
-}
 #[cfg(feature = "rng")]
 pub mod rng;
 #[cfg(feature = "scsi")]
 pub mod scsi;
-/// virtio-scsi's wire formats (the `scsi` feature adds the driver).
-#[cfg(not(feature = "scsi"))]
-pub mod scsi {
-    pub mod wire;
-}
 
 #[cfg(kani)]
 mod proofs;

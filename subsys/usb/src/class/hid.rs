@@ -14,7 +14,8 @@
 //! for it, as firmware does. A stall on either request is ignored
 //! (`hid_set_idle`'s result is ignored in Linux too).
 
-use hw::{Barrier, ByteSource, Diag, Segment, Sleep, log};
+use hw::Hal;
+use hw::{ByteSource, Segment, log};
 
 use crate::config::Configuration;
 use crate::ctrl::Config;
@@ -93,7 +94,7 @@ impl BootInterface {
 
     /// Ask for the boot protocol and an idle rate of 0 (report only on
     /// change). Stalls are ignored; a vanished device is an error.
-    pub async fn start<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn start<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -133,7 +134,7 @@ impl BootInterface {
     /// Queue the report transfer into `buf` (at least `report_len`
     /// bytes): `usb_submit_urb(kbd->irq)`. Sync; never waits.
     #[inline]
-    pub fn submit<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub fn submit<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -154,7 +155,7 @@ impl BootInterface {
 
     /// Set the keyboard LEDs (`usb_kbd_event` → SET_REPORT(output));
     /// `leds` is a [`hidwire::led`] mask written to `iobuf[0]`.
-    pub async fn set_leds<HC: HostController, H: Sleep + Barrier + Diag, D: hw::DmaBuffer>(
+    pub async fn set_leds<HC: HostController, H: Hal, D: hw::DmaBuffer>(
         &self,
         host: &mut HC,
         hal: &H,

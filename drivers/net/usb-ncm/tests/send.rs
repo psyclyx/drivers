@@ -11,7 +11,7 @@ use core::time::Duration;
 use common::*;
 use hw::dma::HostDma;
 use hw::testing::assert_send;
-use hw::{ArrayMmio, NopHal, Segment};
+use hw::{NopHal, Segment};
 use usb::host::{
     Completion, DeviceHandle, EndpointInfo, HostController, HubInfo, PortOp, Topology, Transfer,
     TransferError,
@@ -37,7 +37,7 @@ impl HostController for NullHost {
     fn root_port_op(&mut self, _: u8, _: PortOp) -> Result<(), TransferError> {
         Ok(())
     }
-    async fn enable_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn enable_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: Topology,
@@ -46,7 +46,7 @@ impl HostController for NullHost {
     ) -> Result<DeviceHandle, TransferError> {
         Ok(DeviceHandle(1))
     }
-    async fn address_device_bsr<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn address_device_bsr<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -54,7 +54,7 @@ impl HostController for NullHost {
     ) -> Result<(), TransferError> {
         Ok(())
     }
-    async fn address_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn address_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -62,7 +62,7 @@ impl HostController for NullHost {
     ) -> Result<u8, TransferError> {
         Ok(1)
     }
-    async fn set_ep0_max_packet<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn set_ep0_max_packet<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -71,7 +71,7 @@ impl HostController for NullHost {
     ) -> Result<(), TransferError> {
         Ok(())
     }
-    async fn control<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn control<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -81,7 +81,7 @@ impl HostController for NullHost {
     ) -> Result<u32, TransferError> {
         Ok(0)
     }
-    async fn configure_endpoints<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn configure_endpoints<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -90,7 +90,7 @@ impl HostController for NullHost {
     ) -> Result<(), TransferError> {
         Ok(())
     }
-    async fn update_hub_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn update_hub_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -99,7 +99,7 @@ impl HostController for NullHost {
     ) -> Result<(), TransferError> {
         Ok(())
     }
-    async fn reset_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn reset_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -107,7 +107,7 @@ impl HostController for NullHost {
     ) -> Result<(), TransferError> {
         Ok(())
     }
-    async fn disable_device<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn disable_device<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -115,7 +115,7 @@ impl HostController for NullHost {
     ) -> Result<(), TransferError> {
         Ok(())
     }
-    async fn reset_endpoint<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn reset_endpoint<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -141,7 +141,7 @@ impl HostController for NullHost {
     fn take_any_completion(&mut self) -> Option<Completion> {
         None
     }
-    async fn cancel<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn cancel<H: hw::Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -158,7 +158,7 @@ impl HostController for NullHost {
 #[test]
 fn control_futures_are_send() {
     let mut n = net_with(NcmModelConfig::default(), Speed::High, |_| {});
-    let hal = NopHal::<ArrayMmio<1>, HostDma<Vec<u8>>>::new();
+    let hal = NopHal::new();
     let mut host = NullHost;
     let mut scratch = HostDma::new(vec![0u8; 256], hw::BusAddr(0));
     let binding = Binding::detect(&n.cfg, &n.config).unwrap();

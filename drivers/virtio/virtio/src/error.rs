@@ -30,6 +30,7 @@ hw::errors! {
         Request => "request completion",
         /// The response to a virtio-gpu control command
         /// (`virtio_gpu_init()`'s `wait_event_timeout`).
+        #[cfg(feature = "gpu")]
         GpuResponse => "virtio-gpu control response",
     }
 
@@ -83,13 +84,16 @@ hw::errors! {
         /// with nothing behind it (`virtio_mmio_probe()`).
         MmioPlaceholder => "virtio-mmio placeholder (device id 0)",
         /// A scanout index at or beyond `num_scanouts` (virtio-gpu).
+        #[cfg(feature = "gpu")]
         Scanout(u32) => "no scanout {}",
         /// A port id at or beyond `max_nr_ports` (virtio-console
         /// `handle_control_message()`: "out-of-bound id").
+        #[cfg(feature = "console")]
         Port(u32) => "no port {}",
         /// A LUN that does not fit the single-level `0x40 | (lun >> 8)`
         /// addressing virtio-scsi uses (`virtio_scsi_init_hdr()`): `lun >=
         /// 0x4000`.
+        #[cfg(feature = "scsi")]
         Lun(u16) => "LUN {} beyond single-level addressing",
     }
 
@@ -135,18 +139,22 @@ hw::errors! {
         /// read for `Config::generation_retries` attempts.
         ConfigUnstable => "configuration generation kept changing",
         /// A virtio-net control command returned `VIRTIO_NET_ERR`.
+        #[cfg(feature = "net")]
         CtrlRejected { class: u8, cmd: u8 } => "control command class {class} cmd {cmd} rejected",
         /// A virtio-blk request completed with a status other than
         /// `VIRTIO_BLK_S_OK`.
+        #[cfg(feature = "blk")]
         Blk(crate::blk::wire::Status) => "block request failed: {:?}",
         /// A virtio-gpu control command was answered with an error response
         /// (`VIRTIO_GPU_RESP_ERR_*`) or a response of the wrong type
         /// (`virtio_gpu_dequeue_ctrl_func()`: "response 0x%x (command 0x%x)").
+        #[cfg(feature = "gpu")]
         Gpu { command: u32, response: crate::gpu::wire::Response } => "gpu command {command:#x} answered {response:?}",
         /// A virtio-scsi request completed with a `response` other than
         /// `VIRTIO_SCSI_S_OK` (`virtscsi_complete_cmd()`'s host byte), or a
         /// task management function other than `OK`/`FUNCTION_SUCCEEDED`
         /// (`virtscsi_tmf()`).
+        #[cfg(feature = "scsi")]
         Scsi(crate::scsi::wire::Response) => "scsi request failed: {:?}",
     }
 }

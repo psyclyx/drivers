@@ -13,9 +13,9 @@
 //! positions enumeration found, its quirks and the [`Timeouts`]. It holds
 //! no state of its own, so a caller may make one whenever it needs one.
 
-use hw::{Diag, PciConfig, Sleep, log, wait};
+use hw::pci::ConfigMmio;
+use hw::{Diag, Field, PciConfig, Reg, Sleep, log, wait};
 
-use crate::backoff::backoff;
 use crate::bus::Bdf;
 use crate::caps::{ExtCapability, PcieCap};
 use crate::ctrl::Timeouts;
@@ -113,49 +113,91 @@ impl<C: PciConfig> Device<C> {
 
     // -- command register -------------------------------------------------
 
+    /// Read-modify-write of `PCI_COMMAND`, writing only if `f` changes it.
+    /// Bits 15:11 are reserved, so all ones is a function that left the
+    /// bus (`PCI_POSSIBLE_ERROR()`): nothing is written and the caller
+    /// gets [`Error::Gone`] (writing all ones back would turn on every
+    /// decode and SERR# on a function that answers again).
+    fn update_command(&self, f: impl FnOnce(u16) -> u16) -> Result<u16, Error> {
+        let cmd = self.cfg.read16(PCI_COMMAND);
+        if cmd == u16::MAX {
+            return Err(Error::Gone);
+        }
+        let new = f(cmd);
+        if new != cmd {
+            self.cfg.write16(PCI_COMMAND, new);
+        }
+        Ok(new)
+    }
+
     /// `pci_enable_device_flags()` → `pcibios_enable_device()`: turn on
     /// memory and/or I/O decoding. Returns the command word written.
-    pub fn enable(&self, mem: bool, io: bool) -> u16 {
-        let cmd = self.cfg.read16(PCI_COMMAND);
-        let mut new = cmd;
-        if mem {
-            new |= PCI_COMMAND_MEMORY;
-        }
-        if io {
-            new |= PCI_COMMAND_IO;
-        }
-        if new != cmd {
-            self.cfg.write16(PCI_COMMAND, new);
-        }
-        new
+    pub fn enable(&self, mem: bool, io: bool) -> Result<u16, Error> {
+        self.update_command(|cmd| {
+            let mut new = cmd;
+            if mem {
+                new |= PCI_COMMAND_MEMORY;
+            }
+            if io {
+                new |= PCI_COMMAND_IO;
+            }
+            new
+        })
     }
     /// `pci_set_master()` / `pci_clear_master()`.
-    pub fn set_master(&self, on: bool) {
-        let cmd = self.cfg.read16(PCI_COMMAND);
-        let new = if on {
-            cmd | PCI_COMMAND_MASTER
-        } else {
-            cmd & !PCI_COMMAND_MASTER
-        };
-        if new != cmd {
-            self.cfg.write16(PCI_COMMAND, new);
-        }
+    pub fn set_master(&self, on: bool) -> Result<(), Error> {
+        self.update_command(|cmd| {
+            if on {
+                cmd | PCI_COMMAND_MASTER
+            } else {
+                cmd & !PCI_COMMAND_MASTER
+            }
+        })?;
+        Ok(())
     }
     /// `pci_intx()`: allow (`true`) or forbid INTx assertion.
-    pub fn intx(&self, enable: bool) {
-        let cmd = self.cfg.read16(PCI_COMMAND);
-        let new = if enable {
-            cmd & !PCI_COMMAND_INTX_DISABLE
-        } else {
-            cmd | PCI_COMMAND_INTX_DISABLE
-        };
-        if new != cmd {
-            self.cfg.write16(PCI_COMMAND, new);
-        }
+    pub fn intx(&self, enable: bool) -> Result<(), Error> {
+        self.update_command(|cmd| {
+            if enable {
+                cmd & !PCI_COMMAND_INTX_DISABLE
+            } else {
+                cmd | PCI_COMMAND_INTX_DISABLE
+            }
+        })?;
+        Ok(())
     }
     /// `do_pci_disable_device()`: stop bus mastering.
-    pub fn disable(&self) {
-        self.set_master(false);
+    pub fn disable(&self) -> Result<(), Error> {
+        self.set_master(false)
+    }
+
+    /// `pcie_capability_clear_and_set_word()` on a register whose all-ones
+    /// value is reserved (`DEVCTL`'s MPS/MRRS code 7, `DEVCTL2`'s
+    /// completion-timeout code 15, `LNKCTL` bit 2, `RTCTL` 15:5): a read
+    /// of all ones is [`Error::Gone`] and nothing is written. An
+    /// unimplemented register is left alone, as in Linux.
+    fn exp_update16(&self, p: PcieCap, reg: u16, clear: u16, set: u16) -> Result<(), Error> {
+        if !p.implements(reg) {
+            return Ok(());
+        }
+        let v = p.read16(&self.cfg, reg);
+        if v == u16::MAX {
+            return Err(Error::Gone);
+        }
+        p.write16(&self.cfg, reg, (v & !clear) | set);
+        Ok(())
+    }
+
+    /// A dword of an extended capability whose all-ones value is reserved
+    /// (`PCI_PTM_CTRL` 7:2, `PCI_ERR_ROOT_STATUS` 26:7,
+    /// `PCI_ERR_ROOT_COMMAND` 31:3), read for a
+    /// read-modify-write: all ones is [`Error::Gone`].
+    fn ext_read32(&self, cap: ExtCapability, reg: u16) -> Result<u32, Error> {
+        let v = cap.read32(&self.cfg, reg);
+        if v == PCI_ERROR_RESPONSE {
+            return Err(Error::Gone);
+        }
+        Ok(v)
     }
 
     // -- reset ------------------------------------------------------------
@@ -180,7 +222,7 @@ impl<C: PciConfig> Device<C> {
         pos: u16,
         mask: u16,
     ) -> bool {
-        backoff(hal, what, self.timeouts.pending, |_| {
+        wait::backoff(hal, what, self.timeouts.pending, || {
             (self.cfg.read16(pos) & mask == 0).then_some(())
         })
         .await
@@ -213,7 +255,7 @@ impl<C: PciConfig> Device<C> {
         hal: &H,
         after: Reset,
     ) -> Result<(), Error> {
-        backoff(hal, Wait::Ready(after), self.timeouts.reset_ready, |_| {
+        wait::backoff(hal, Wait::Ready(after), self.timeouts.reset_ready, || {
             let id = self.cfg.read32(crate::regs::PCI_VENDOR_ID);
             let cmd = self.cfg.read32(PCI_COMMAND);
             (!crate::header::is_rrs(id) && cmd != PCI_ERROR_RESPONSE).then_some(())
@@ -243,7 +285,7 @@ impl<C: PciConfig> Device<C> {
                 self.bdf
             );
         }
-        p.set16(&self.cfg, PCI_EXP_DEVCTL, PCI_EXP_DEVCTL_BCR_FLR);
+        self.exp_update16(p, PCI_EXP_DEVCTL, 0, PCI_EXP_DEVCTL_BCR_FLR)?;
         hal.sleep(self.timeouts.flr).await;
         self.wait_ready(hal, Reset::Flr).await
     }
@@ -389,6 +431,9 @@ impl<C: PciConfig> Device<C> {
     pub async fn pm_reset<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<(), Error> {
         let (pos, _) = self.pm()?;
         let pmcsr = self.cfg.read16(pos + PCI_PM_CTRL);
+        if pmcsr == u16::MAX {
+            return Err(Error::Gone);
+        }
         if pmcsr & PCI_PM_CTRL_NO_SOFT_RESET != 0 || self.quirks.contains(Quirks::NO_PM_RESET) {
             return Err(Error::Unsupported(Unsupported::PmReset));
         }
@@ -412,6 +457,9 @@ impl<C: PciConfig> Device<C> {
     pub fn pme_enable(&self, enable: bool) -> Result<(), Error> {
         let (pos, _) = self.pm()?;
         let pmcsr = self.cfg.read16(pos + PCI_PM_CTRL);
+        if pmcsr == u16::MAX {
+            return Err(Error::Gone);
+        }
         let mut v = pmcsr | PCI_PM_CTRL_PME_STATUS;
         if enable {
             v |= PCI_PM_CTRL_PME_ENABLE;
@@ -434,23 +482,26 @@ impl<C: PciConfig> Device<C> {
         Ok(LinkStatus::decode(v))
     }
 
+    /// `pcie_wait_for_link_status()`'s loop: `LNKSTA` bit `bit` reads
+    /// `active` within [`Timeouts::link`]. A port that left the bus reads
+    /// all ones and is [`Error::Gone`] at once, not after the bound.
     async fn wait_lnksta<H: Sleep + Diag + ?Sized>(
         &self,
         hal: &H,
-        mask: u16,
+        bit: u16,
         active: bool,
         what: Wait,
     ) -> Result<(), Error> {
         let p = self.exp()?;
-        let want = if active { mask } else { 0 };
-        let v = wait::until(hal, what, self.timeouts.link, || {
-            let v = p.read16(&self.cfg, PCI_EXP_LNKSTA);
-            (v == u16::MAX || v & mask == want).then_some(v)
-        })
-        .await?;
-        if v == u16::MAX {
-            return Err(Error::Gone);
+        if !p.implements(PCI_EXP_LNKSTA) {
+            // pcie_capability_read_word() reads it as zero: decided already.
+            wait::until(hal, what, self.timeouts.link, || (!active).then_some(())).await?;
+            return Ok(());
         }
+        let lnksta: Reg<u16> = Reg::new(usize::from(p.at(PCI_EXP_LNKSTA)));
+        let bit = Field::bit(bit.trailing_zeros());
+        let regs = ConfigMmio::new(&self.cfg);
+        wait::bit(hal, what, &regs, lnksta, bit, active, self.timeouts.link).await?;
         Ok(())
     }
 
@@ -480,7 +531,7 @@ impl<C: PciConfig> Device<C> {
         }
         self.wait_lnksta(hal, PCI_EXP_LNKSTA_LT, false, Wait::LinkTraining)
             .await?;
-        p.set16(&self.cfg, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL);
+        self.exp_update16(p, PCI_EXP_LNKCTL, 0, PCI_EXP_LNKCTL_RL)?;
         self.wait_lnksta(hal, PCI_EXP_LNKSTA_LT, false, Wait::LinkTraining)
             .await?;
         // pcie_reset_lbms(): LBMS is RW1C.
@@ -533,13 +584,12 @@ impl<C: PciConfig> Device<C> {
         if code > mpss {
             return Err(Error::Invalid(Invalid::Mps(bytes)));
         }
-        p.clear_and_set16(
-            &self.cfg,
+        self.exp_update16(
+            p,
             PCI_EXP_DEVCTL,
             PCI_EXP_DEVCTL_PAYLOAD,
             u16::from(code) << 5,
-        );
-        Ok(())
+        )
     }
     /// `pcie_get_readrq()`.
     pub fn readrq(&self) -> Result<u32, Error> {
@@ -552,13 +602,12 @@ impl<C: PciConfig> Device<C> {
     pub fn set_readrq(&self, bytes: u32) -> Result<(), Error> {
         let p = self.exp()?;
         let code = mps_code(bytes).ok_or(Error::Invalid(Invalid::Mps(bytes)))?;
-        p.clear_and_set16(
-            &self.cfg,
+        self.exp_update16(
+            p,
             PCI_EXP_DEVCTL,
             PCI_EXP_DEVCTL_READRQ,
             u16::from(code) << 12,
-        );
-        Ok(())
+        )
     }
 
     // -- AER --------------------------------------------------------------
@@ -666,19 +715,20 @@ impl<C: PciConfig> Device<C> {
     /// the port itself, then the root error interrupts.
     pub fn aer_root_enable(&self) -> Result<(), Error> {
         let (p, aer) = self.root_aer()?;
-        p.clear16(
-            &self.cfg,
+        self.exp_update16(
+            p,
             PCI_EXP_RTCTL,
             PCI_EXP_RTCTL_SECEE | PCI_EXP_RTCTL_SENFEE | PCI_EXP_RTCTL_SEFEE,
-        );
-        let st = aer.read32(&self.cfg, PCI_ERR_ROOT_STATUS);
+            0,
+        )?;
+        let st = self.ext_read32(aer, PCI_ERR_ROOT_STATUS)?;
         aer.write32(&self.cfg, PCI_ERR_ROOT_STATUS, st);
         self.aer_enable_reporting()?;
-        aer.clear_and_set32(
+        let cmd = self.ext_read32(aer, PCI_ERR_ROOT_COMMAND)?;
+        aer.write32(
             &self.cfg,
             PCI_ERR_ROOT_COMMAND,
-            0,
-            ROOT_PORT_INTR_ON_MESG_MASK,
+            cmd | ROOT_PORT_INTR_ON_MESG_MASK,
         );
         Ok(())
     }
@@ -709,6 +759,9 @@ impl<C: PciConfig> Device<C> {
         let acs = Self::ext(self.caps.acs, Unsupported::NotBridge)?;
         let cap = acs.read16(&self.cfg, PCI_ACS_CAP);
         let ctrl = acs.read16(&self.cfg, PCI_ACS_CTRL);
+        if ctrl == u16::MAX {
+            return Err(Error::Gone);
+        }
         let new = std_acs_ctrl(cap, ctrl, translation_blocking);
         acs.write16(&self.cfg, PCI_ACS_CTRL, new);
         Ok(new)
@@ -722,11 +775,12 @@ impl<C: PciConfig> Device<C> {
         if p.read32(&self.cfg, PCI_EXP_DEVCAP2) & PCI_EXP_DEVCAP2_ARI == 0 {
             return Ok(false);
         }
-        if enable {
-            p.set16(&self.cfg, PCI_EXP_DEVCTL2, PCI_EXP_DEVCTL2_ARI);
+        let (clear, set) = if enable {
+            (0, PCI_EXP_DEVCTL2_ARI)
         } else {
-            p.clear16(&self.cfg, PCI_EXP_DEVCTL2, PCI_EXP_DEVCTL2_ARI);
-        }
+            (PCI_EXP_DEVCTL2_ARI, 0)
+        };
+        self.exp_update16(p, PCI_EXP_DEVCTL2, clear, set)?;
         Ok(enable)
     }
 
@@ -747,7 +801,7 @@ impl<C: PciConfig> Device<C> {
         if !ptm_role_allowed(p.port_type(), cap, is_root && cap.root) {
             return Err(Error::Unsupported(Unsupported::Ptm));
         }
-        let ctrl = ptm.read32(&self.cfg, PCI_PTM_CTRL);
+        let ctrl = self.ext_read32(ptm, PCI_PTM_CTRL)?;
         ptm.write32(
             &self.cfg,
             PCI_PTM_CTRL,
@@ -759,7 +813,7 @@ impl<C: PciConfig> Device<C> {
     /// `pci_disable_ptm()`.
     pub fn disable_ptm(&self) -> Result<(), Error> {
         let ptm = Self::ext(self.caps.ptm, Unsupported::Ptm)?;
-        let ctrl = ptm.read32(&self.cfg, PCI_PTM_CTRL);
+        let ctrl = self.ext_read32(ptm, PCI_PTM_CTRL)?;
         ptm.write32(
             &self.cfg,
             PCI_PTM_CTRL,

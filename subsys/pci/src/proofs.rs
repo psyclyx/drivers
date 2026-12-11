@@ -453,20 +453,46 @@ fn hotplug_actions_fit() {
     assert!(a.len() < MAX_ACTIONS);
 }
 
-/// The doubling back-off: a sleep never overshoots the bound nor exceeds
-/// the current interval, and the interval never shrinks (so the number of
-/// looks is logarithmic in `limit / poll`), for every interval and
-/// remainder up to 2^32 ns.
+/// Linux's three back-offs in `Timeouts::LINUX`, run through
+/// `hw::wait::Backoff`'s schedule the way `wait::Paced` runs it (look;
+/// stop at the deadline; sleep the interval cut to the deadline; double):
+/// under a clock that advances by each sleep plus any late wake-up, the
+/// RRS and reset-readiness waits look at most 17 times (Linux's 16
+/// configuration-read retries over 60 s: sleeps of 1, 2, .. 16 384 ms and
+/// the last cut to the bound) and the pending-transaction wait at most 4
+/// (`pci_wait_for_pending()`: 0, 100, 300, 700 ms); woken on time, each
+/// makes exactly that many looks and its last lands on the bound.
 #[kani::proof]
-fn backoff_step_stays_within_the_bound() {
-    use core::time::Duration;
-    let delay = Duration::from_nanos(u64::from(kani::any::<u32>()));
-    let remaining = Duration::from_nanos(u64::from(kani::any::<u32>()));
-    let (sleep, next) = crate::backoff::step(delay, remaining);
-    assert!(sleep <= remaining && sleep <= delay);
-    assert!(sleep == delay || sleep == remaining);
-    assert!(next >= delay);
-    assert!(next == delay * 2);
+#[kani::unwind(18)]
+fn linux_backoffs_look_as_often_as_linux() {
+    use hw::wait::Pace;
+    let t = crate::ctrl::Timeouts::LINUX;
+    let (b, most) = match kani::any::<u8>() % 3 {
+        0 => (t.rrs, 17),
+        1 => (t.reset_ready, 17),
+        _ => (t.pending, 4),
+    };
+    let limit = b.bound.limit.as_nanos() as u64;
+    let on_time: bool = kani::any();
+    let (mut now, mut interval, mut looks) = (0u64, b.bound().poll, 0u32);
+    loop {
+        looks += 1;
+        if now >= limit {
+            break;
+        }
+        let sleep = (interval.as_nanos() as u64).min(limit - now);
+        let late = if on_time {
+            0
+        } else {
+            u64::from(kani::any::<u32>())
+        };
+        now += sleep + late;
+        interval = b.next(interval);
+    }
+    assert!(looks <= most);
+    if on_time {
+        assert_eq!((now, looks), (limit, most));
+    }
 }
 
 /// The ECAM maps decode any function's header offset to the row Linux

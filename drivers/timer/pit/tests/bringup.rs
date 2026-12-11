@@ -220,7 +220,7 @@ fn channel2_oneshot_programs_0xb0() {
 #[test]
 fn control_future_is_send() {
     let pit = pit::Controller::new(hw::testing::ZeroMmio, Config::pc());
-    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
+    let hal = hw::NopHal::new();
     let fut = pit.verify_counting(&hal, Channel::Ch0);
     hw::testing::assert_send(&fut);
     // The README records this (256 bytes in a debug build).

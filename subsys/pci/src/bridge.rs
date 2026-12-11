@@ -346,10 +346,9 @@ mod tests {
 
     #[test]
     fn secondary_bus_reset_pulses() {
-        use hw::dma::HostDma;
         use hw::hal::{NopHal, block_on};
         let b = br(true, false, false);
-        let hal = NopHal::<ArrayMmio<1>, HostDma<[u8; 4]>>::new();
+        let hal = NopHal::new();
         PciConfig::write16(&b, PCI_BRIDGE_CONTROL, 0x0003);
         block_on(
             reset_secondary_bus(&hal, &b, Duration::from_millis(2)),

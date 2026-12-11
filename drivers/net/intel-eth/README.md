@@ -21,7 +21,7 @@ pause resolution, MII registers, the Toeplitz hash) are `eth`'s.
 | `desc` | the advanced Tx context/data and Rx read/write-back descriptors as one superset codec for igb and igc (launch time, Qbv "first", timestamp register and timer); checksum verdict with the 82576 SCTP erratum; RSS and packet types | `union e1000_adv_tx_desc`, `union igc_adv_tx_desc`, `union *_adv_rx_desc`, `igb_rx_checksum()` |
 | `itr` | adaptive interrupt moderation: latency ranges, `set_itr`, `update_ring_itr` (with a `moderated` flag where igb says "gigabit" and igc "not 10/100"), the `EITR` interval and initial value | `igb_update_itr()` = `igc_update_itr()`, `*_set_itr()`, `*_update_ring_itr()`, `*_write_itr()` |
 | `rss` | key words, the default table, `RETA` packing per layout (82575 bits 7:6, 3-bit, 2-bit), the inverse for models, `MRQC` hash fields and mode | `*_write_rss_key()`, `*_write_rss_indir_tbl()`, `*_setup_mrqc()` |
-| `stats` | the clear-on-read statistics block (`CRCERRS`..`LENERRS`, `SCVPC`), the base and 82575 clear lists, `HwStats`/`NetStats` accumulated through a family's `reads!` table (igc) | `e1000_clear_hw_cntrs_base()`, `igb_clear_hw_cntrs_82575()`, `igc_update_stats()` |
+| `stats` | the clear-on-read statistics block (`CRCERRS`..`LENERRS`, `SCVPC`), the base and 82575 clear lists, `HwStats`/`NetStats` accumulated through a family's `reads!` tables (igb, igc; e1000e not yet, see its README) | `e1000_clear_hw_cntrs_base()`, `igb_clear_hw_cntrs_82575()`, `igb_update_stats()`, `igc_update_stats()` |
 
 ### Errors: the driver's own
 

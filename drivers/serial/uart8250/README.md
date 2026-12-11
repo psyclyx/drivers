@@ -16,7 +16,7 @@ same code drives the model under `wasmtime`
 
 | Implemented | Where |
 |-------------|-------|
-| The eight registers with `serial_reg.h` names (`RX/TX IER IIR/FCR LCR MCR LSR MSR SCR`, `DLL/DLM`, `EFR`, the 16C950 `ICR` indexed access) as `bitfield!` types; `regshift` and access width (`UPIO_PORT`/`MEM`/`MEM16`/`MEM32`) as `Regs`; the `hw::regs!` map `regs::map::UART8250` (the `regshift 0` file) for tracers | `regs.rs` |
+| The eight registers with `serial_reg.h` names (`RX/TX IER IIR/FCR LCR MCR LSR MSR SCR`, `DLL/DLM`, `EFR`, the 16C950 `ICR` indexed access) as `bitfield!` types; `regshift` and access width (`UPIO_PORT`/`MEM`/`MEM16`/`MEM32`) as `Regs`; the `hw::regs!` map `regs::map::UART8250` (the `regshift 0` file) and its strided forms `UART8250_SHIFT2` / `UART8250_MEM32` (`regs::map::for_port` picks one per port) for tracers | `regs.rs` |
 | Divisor math (`serial8250_get_divisor()`, round-closest, `UPF_MAGIC_MULTIPLIER`, `UART_BUG_QUOT`), `LCR` from line settings, `IIR` decode with priorities, `LSR`/`MSR` decode, receive-status classification | `wire/` |
 | `uart_config[]` (every `PORT_*` row: FIFO size, `tx_loadsz`, `FCR`, rx trigger levels, `UART_CAP_*`), `UART_BUG_*`, the `UPF_*` flags it reads | `quirks.rs` |
 | `autoconfig()`: scratch/`IER` existence tests, the loopback test (`UPF_SKIP_TEST`), `autoconfig_8250()`, `autoconfig_16550a()` (16750 `FCR7_64BYTE`, NS16550A, XScale, U6), `autoconfig_has_efr()` (ST16650/V2, 16850, 16C950 via `ICR`), `size_fifo()` on the full probe; `serial8250_do_startup()` with the THRE and TXEN tests; `serial8250_do_set_termios()`; `serial8250_do_shutdown()`; `set_mctrl`/`get_mctrl`/`break_ctl`; `serial8250_clear_fifos()`/`clear_and_reinit_fifos()`; `wait_for_xmitr()` with its bounds | `ctrl.rs` |
@@ -84,6 +84,8 @@ Counts: 19 unit/proptest tests in `src/`, 41 scenario/property/audit tests in
 `tests/` (49 → 60 in cohesion pass 4); `scripts/kani.sh -p pure-uart8250` runs 7 harnesses (about 1 min, `divisor_for_bounds` the longest).
 
 ## Performance
+
+Measured before cohesion pass 4 and not re-run since.
 
 `cargo bench -p pure-uart8250` (criterion, `ArrayMmio`, x86_64, release
 profile, a fixed 16550A):

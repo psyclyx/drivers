@@ -96,8 +96,7 @@ benches/        criterion data-path benchmark against hw::NopHal + ArrayMmio
 
 Values the caller owns separately, each `&mut self` on mutation, each
 generic over only what it touches (`M: Mmio`, `D: DmaBuffer`; methods ask
-for `B: Barrier` on the data path and `H: Sleep + Barrier + Diag` on the
-control path):
+for `B: Barrier` on the data path and `H: Hal` on the control path):
 
 ```text
 Controller<M: Mmio>            one per controller: BAR handle, CAP/MCQCAP/VER, State, LinkState,
@@ -146,7 +145,7 @@ quirks::*                      const tables + lookup functions
 | `mcq::cqe_index` | T3 | Kani: `cqe_task_tag_in_range` |
 | `eh` (UIC flags, record, escalation) | T1, T2, T3 | 3 unit tests, 15 fault scenarios (incl. `Recovery::Manual` stopping before a reset); Kani: `uic_error_flags`, `error_plan` |
 | `list`, `mcq`, `tmf`, `ctrl` | T2 | 44 scenario tests against `pure-ufs-model` (15 bring-up incl. the `Send` check, 14 I/O incl. MCQ and a dedicated device-management queue, 15 faults) and 2 property tests (random write/read batches through the legacy list and three MCQ queues against a shadow disk) |
-| `probe` audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` clean against `regs::UFS` over legacy and MCQ bring-up, a block written and read back, a descriptor read, an LU reset (legacy) and stop; `GoneAfter { accesses: k }` (`probe::Faulty`) for every `k` over attach + bring-up (334 accesses legacy, 374 MCQ) ends in `Error::Gone` (or `Ok` only when no read was lost), with a hang guard, never a panic |
+| `probe` audits | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` clean against `regs::UFS` over legacy and MCQ bring-up, a block written and read back, a descriptor read, an LU reset (legacy) and stop; `probe::fault::Removal::after(k)` (`probe::Faulty`) for every `k` over attach + bring-up (334 accesses legacy, 374 MCQ) ends in `Error::Gone` (or `Ok` only when no read was lost), with a hang guard (`sim::Sim::run_within`), never a panic |
 | QEMU | — | `ufs_legacy_roundtrip` and `ufs_mcq_roundtrip` pass against QEMU 11.1 `-device ufs` (UFSHCI 4.1) with `ufs-lu` |
 
 Totals: 92 tests (42 unit incl. 16 proptests, 44 scenario, 4 `probe`

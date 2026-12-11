@@ -33,6 +33,7 @@
 //! a future across messages.
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::time::{ms, s, us};
 use hw::{Barrier, Bound, DmaBuffer, Fence, Field, Mmio, Sleep, lifecycle, log, wait};
@@ -580,7 +581,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// enabled: it is disabled first ("If the device has been passed off to
     /// us in an enabled state, just clear the enabled bit",
     /// `nvme_pci_configure_admin_queue()`).
-    pub async fn enable<H: Sleep + Barrier + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
+    pub async fn enable<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
         // linux: nvme_pci_enable(): if (readl(CSTS) == -1) -> -ENODEV
         let csts = self.csts();
         if csts.is_gone() {
@@ -817,11 +818,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// On a timeout, `CFS` or a vanished device the controller is
     /// [`State::Failed`] (linux: `nvme_timeout()` on the admin queue resets
     /// the controller).
-    pub async fn admin_command<H: Sleep + Barrier + Diag + ?Sized>(
-        &mut self,
-        hal: &H,
-        sqe: Sqe,
-    ) -> Result<Cqe> {
+    pub async fn admin_command<H: Hal + ?Sized>(&mut self, hal: &H, sqe: Sqe) -> Result<Cqe> {
         let opcode = sqe.opcode();
         let cid = match self.submit_admin(hal, sqe) {
             Ok(cid) => cid,
@@ -875,11 +872,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
     }
 
-    async fn admin_checked<H: Sleep + Barrier + Diag + ?Sized>(
-        &mut self,
-        hal: &H,
-        sqe: Sqe,
-    ) -> Result<Cqe> {
+    async fn admin_checked<H: Hal + ?Sized>(&mut self, hal: &H, sqe: Sqe) -> Result<Cqe> {
         let opcode = sqe.opcode();
         let cqe = self.admin_command(hal, sqe).await?;
         Self::checked(opcode, cqe)
@@ -944,7 +937,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         buf: &mut B,
     ) -> Result<ControllerIdentity>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         B: DmaBuffer,
     {
         let prps = self.identify_prps(buf)?;
@@ -984,7 +977,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         buf: &mut B,
     ) -> Result<NamespaceIdentity>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         B: DmaBuffer,
     {
         let prps = self.identify_prps(buf)?;
@@ -1006,7 +999,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         buf: &mut B,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         B: DmaBuffer,
     {
         if !self.params.ns_list {
@@ -1033,7 +1026,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     // ----------------------------------------------------------------------
 
     /// Set Features `fid` to `dword11`; returns the completion's DW0.
-    pub async fn set_features<H: Sleep + Barrier + Diag + ?Sized>(
+    pub async fn set_features<H: Hal + ?Sized>(
         &mut self,
         hal: &H,
         fid: u8,
@@ -1044,7 +1037,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     /// Get Features `fid` (current value); returns the completion's DW0.
-    pub async fn get_features<H: Sleep + Barrier + Diag + ?Sized>(
+    pub async fn get_features<H: Hal + ?Sized>(
         &mut self,
         hal: &H,
         fid: u8,
@@ -1059,7 +1052,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// error from the controller yields `Ok(0)`: "Degraded controllers might
     /// return an error when setting the queue count. We still want to be
     /// able to bring them online and offer access to the admin queue."
-    pub async fn set_io_queue_count<H: Sleep + Barrier + Diag + ?Sized>(
+    pub async fn set_io_queue_count<H: Hal + ?Sized>(
         &mut self,
         hal: &H,
         wanted: u16,
@@ -1083,7 +1076,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// Enable the asynchronous events Linux enables (`nvme_enable_aen()`)
     /// and post the first AER. Requires identification. A Set Features
     /// failure is logged, not fatal, as in Linux.
-    pub async fn configure_async_events<H: Sleep + Barrier + Diag + ?Sized>(
+    pub async fn configure_async_events<H: Hal + ?Sized>(
         &mut self,
         hal: &H,
     ) -> Result<AsyncEventConfig> {
@@ -1117,7 +1110,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         list: Option<&mut L>,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         B: DmaBuffer,
         L: DmaBuffer,
     {
@@ -1140,12 +1133,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// controller says it aborted it (Linux `nvme_timeout()` issues this
     /// once before falling back to a controller reset). The abort limit is
     /// Identify `ACL + 1` concurrent aborts.
-    pub async fn abort<H: Sleep + Barrier + Diag + ?Sized>(
-        &mut self,
-        hal: &H,
-        sqid: u16,
-        cid: u16,
-    ) -> Result<bool> {
+    pub async fn abort<H: Hal + ?Sized>(&mut self, hal: &H, sqid: u16, cid: u16) -> Result<bool> {
         let cqe = self
             .admin_checked(hal, Abort { sqid, cid }.encode())
             .await?;
@@ -1167,7 +1155,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         vector: Option<u16>,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         PM: Mmio,
         PD: DmaBuffer,
     {
@@ -1228,7 +1216,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         pair: &mut IoQueuePair<PM, PD>,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         PM: Mmio,
         PD: DmaBuffer,
     {

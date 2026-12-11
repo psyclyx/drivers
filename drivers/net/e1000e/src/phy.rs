@@ -3,7 +3,7 @@
 //!
 //! | Here | Linux |
 //! |------|-------|
-//! | [`Phy::mdic        self.mdic_io(hw).write(hw.hal, hw.regs, reg, data).awaitread`] / [`Phy::mdic_write`] | `e1000e_read_phy_reg_mdic()` / `e1000e_write_phy_reg_mdic()` |
+//! | [`Phy::mdic_read`] / [`Phy::mdic_write`] | `e1000e_read_phy_reg_mdic()` / `e1000e_write_phy_reg_mdic()` |
 //! | [`Phy::read`] / [`Phy::write`] | `phy.ops.read_reg` / `write_reg` (acquire, page, access, release) |
 //! | [`Phy::read_locked`] / [`Phy::write_locked`] | `*_locked` variants (semaphore already held) |
 //! | [`Phy::set_page_igp`] | `e1000_set_page_igp()` |

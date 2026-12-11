@@ -15,7 +15,8 @@
 //! returned and the caller issues REQUEST SENSE), and the "device
 //! skipped the data phase" check, which needs to read the data buffer.
 
-use hw::{Barrier, BusAddr, Diag, DmaBuffer, DmaBytes, Segment, Sleep, flags, log};
+use hw::Hal;
+use hw::{BusAddr, DmaBuffer, DmaBytes, Segment, flags, log};
 use scsi::opcode::{INQUIRY, READ_CAPACITY};
 use scsi::{Command, Direction};
 
@@ -169,7 +170,7 @@ impl BulkOnly {
 
     /// `usb_stor_Bulk_max_lun`: GET_MAX_LUN; any failure, an empty reply
     /// or a value above 15 means one LUN. Sets and returns `max_lun`.
-    pub async fn get_max_lun<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn get_max_lun<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -224,7 +225,7 @@ impl BulkOnly {
     /// `cmd.data_len` bytes at `data` (ignored when the command has no data
     /// stage). What `usb_stor_transparent_scsi_command` hands the transport.
     #[allow(clippy::too_many_arguments)]
-    pub async fn execute<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn execute<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -249,7 +250,7 @@ impl BulkOnly {
     /// stage is bounded by `storage_command`; a stage that times out is
     /// cancelled and handled as a transport error.
     #[allow(clippy::too_many_arguments)]
-    pub async fn command<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn command<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -284,7 +285,7 @@ impl BulkOnly {
     /// `usb_stor_bulk_transfer_buf` + `interpret_urb_result`: one bulk
     /// transfer; a stall clears the halt (`usb_stor_clear_halt`).
     #[allow(clippy::too_many_arguments)]
-    async fn bulk<HC: HostController, H: Sleep + Barrier + Diag>(
+    async fn bulk<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
         hal: &H,
@@ -321,7 +322,7 @@ impl BulkOnly {
 
     /// The transport proper; `Ok(None)` is `USB_STOR_TRANSPORT_ERROR`.
     #[allow(clippy::too_many_arguments)]
-    async fn transport<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    async fn transport<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -469,7 +470,7 @@ impl BulkOnly {
     /// request, `storage_reset_settle`, then clear the halt on bulk IN and
     /// bulk OUT. The first failure is returned.
     #[allow(clippy::too_many_arguments)]
-    pub async fn reset_recovery<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn reset_recovery<HC: HostController, H: Hal>(
         &mut self,
         host: &mut HC,
         hal: &H,

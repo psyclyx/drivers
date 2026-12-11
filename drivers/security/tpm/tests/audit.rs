@@ -5,8 +5,6 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
 use core::time::Duration;
 
 use common::*;
@@ -22,20 +20,6 @@ use tpm::wire::resp::Banks;
 use tpm::{Result, regs};
 use tpm_model::{InterfaceKind, ModelConfig, TpmModel};
 
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
-
 /// Every bound in `fast()` is well under this.
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -45,12 +29,19 @@ type Up = (Startup, Banks, Option<u32>);
 /// `tpm_chip_bootstrap` and a first command over an attached controller.
 fn bootstrap<X: Interface>(sim: &S, ctrl: &mut Controller<X>) -> Result<Up> {
     let mut b = buf();
-    run_within(sim, LIMIT, ctrl.init(sim))?;
-    run_within(sim, LIMIT, ctrl.start(sim))?;
-    run_within(sim, LIMIT, ctrl.identify(sim, &mut b))?;
-    let st = run_within(sim, LIMIT, ctrl.auto_startup(sim, &mut b))?;
-    let banks = run_within(sim, LIMIT, ctrl.get_pcr_allocation(sim, &mut b))?;
-    let v = run_within(sim, LIMIT, ctrl.get_tpm_pt(sim, &mut b, pt::MANUFACTURER))?;
+    sim.run_within(LIMIT, ctrl.init(sim)).expect("hung")?;
+    sim.run_within(LIMIT, ctrl.start(sim)).expect("hung")?;
+    sim.run_within(LIMIT, ctrl.identify(sim, &mut b))
+        .expect("hung")?;
+    let st = sim
+        .run_within(LIMIT, ctrl.auto_startup(sim, &mut b))
+        .expect("hung")?;
+    let banks = sim
+        .run_within(LIMIT, ctrl.get_pcr_allocation(sim, &mut b))
+        .expect("hung")?;
+    let v = sim
+        .run_within(LIMIT, ctrl.get_tpm_pt(sim, &mut b, pt::MANUFACTURER))
+        .expect("hung")?;
     Ok((st, banks, v))
 }
 
@@ -64,11 +55,12 @@ fn up_tis<R: Mmio>(sim: &S, regs: R) -> Result<Up> {
 fn up_crb<R: Mmio>(sim: &S, regs: R) -> Result<Up> {
     let (pa, len) = sim.with_device(|m, _| (m.crb().config().region_pa, m.region_len()));
     let start = StartMethod::CommandBuffer;
-    let layout = run_within(
-        sim,
-        LIMIT,
-        CrbLayout::identify(sim, &fast(), &regs, CrbRegion::canonical(pa, len), start),
-    )?;
+    let layout = sim
+        .run_within(
+            LIMIT,
+            CrbLayout::identify(sim, &fast(), &regs, CrbRegion::canonical(pa, len), start),
+        )
+        .expect("hung")?;
     let mut ctrl = Controller::new(Crb::new(regs, layout, start, false), fast())?;
     bootstrap(sim, &mut ctrl)
 }
@@ -195,13 +187,18 @@ fn gone_during_probe_never_reports_all_ones() {
     let sim = sim_for(ModelConfig::tis());
     let m = Faulty::new(sim.mmio(), ());
     let mut tis = Tis::new(&m);
-    run_within(&sim, LIMIT, tis.init(&sim, &fast())).unwrap();
+    sim.run_within(LIMIT, tis.init(&sim, &fast()))
+        .expect("hung")
+        .unwrap();
     let (info, n) = (*tis.info(), m.accesses());
     for k in 0..=n {
         let sim = sim_for(ModelConfig::tis());
         let m = Faulty::new(sim.mmio(), GoneAfter { accesses: k });
         let mut tis = Tis::new(&m);
-        match run_within(&sim, LIMIT, tis.init(&sim, &fast())) {
+        match sim
+            .run_within(LIMIT, tis.init(&sim, &fast()))
+            .expect("hung")
+        {
             Ok(()) => assert_eq!(*tis.info(), info, "k = {k}"),
             Err(e) => assert_eq!(e.kind(), Kind::Gone, "k = {k}: {e:?}"),
         }
@@ -209,11 +206,11 @@ fn gone_during_probe_never_reports_all_ones() {
 
     let identify = |sim: &S, regs: &Faulty<M, GoneAfter>, start: StartMethod| {
         let (pa, len) = sim.with_device(|m, _| (m.crb().config().region_pa, m.region_len()));
-        run_within(
-            sim,
+        sim.run_within(
             LIMIT,
             CrbLayout::identify(sim, &fast(), regs, CrbRegion::canonical(pa, len), start),
         )
+        .expect("hung")
     };
     // With a head the locality waits see the bus go; without one (ACPI
     // start) only the buffer addresses do.

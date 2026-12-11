@@ -15,8 +15,9 @@
 //! parameter.
 
 use core::time::Duration;
+use hw::Hal;
 
-use hw::{Barrier, Diag, DmaBuffer, Fence, Mmio, Segment, Sleep, Window, wait};
+use hw::{DmaBuffer, Fence, Mmio, Segment, Window, wait};
 
 use crate::ctrl::{Irq, Timeouts, gone_or_ignore};
 use crate::error::{Invalid, Result, Wait};
@@ -622,7 +623,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
     /// dropped); here they are `Event::Ignored`, and only an all-ones
     /// register fails. Fences on entry and after zeroing the position
     /// entry, as Linux's `writel()` does before the next register write.
-    pub async fn reset<H: Sleep + Barrier + Diag, P: DmaBuffer>(
+    pub async fn reset<H: Hal, P: DmaBuffer>(
         &mut self,
         hal: &H,
         posbuf: Option<&mut P>,
@@ -702,7 +703,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
     /// ("Once SDxFMT is set, the controller programs SDxFIFOS") and record
     /// it; a FIFO size timeout is logged, not fatal. The position buffer
     /// enable (`DPLBASE`) is the controller's (`Controller::setup_stream`).
-    pub async fn setup<H: Sleep + Barrier + Diag>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
+    pub async fn setup<H: Hal>(&mut self, hal: &H, t: &Timeouts) -> Result<()> {
         if self.frags == 0 {
             return Err(Invalid::PeriodGeometry {
                 buffer: self.bufsize,

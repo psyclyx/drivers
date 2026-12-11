@@ -16,6 +16,8 @@ model-of = "pure-usb"
 
 [dependencies]
 hw.workspace = true
+# `published`: which bus range a doorbell in the trace handed over.
+probe.workspace = true
 sim.workspace = true
 # For the HostController trait and decoding SETUPs/CBWs; the device
 # behaviour and every descriptor it returns are written here independently.

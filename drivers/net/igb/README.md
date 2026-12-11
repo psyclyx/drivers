@@ -72,6 +72,7 @@ src/mac.rs      Mac: filters, flow control, speed/duplex, reset helpers, LEDs, c
 src/phy.rs      Phy: MDIC, paging, identification, reset, autoneg, per-PHY link setup
 src/nvm.rs      Nvm: EERD, I210 shadow RAM and iNVM, checksums, MAC address
 src/sem.rs      the shared Semaphore with igb's policy and NVM grant
+src/stats.rs    igb_update_stats()'s read tables (HwStats/NetStats are intel_eth::stats')
 src/ctrl.rs     Controller, Config, Timeouts::LINUX, State (hw::staged!), LinkEvent, RxMode
 src/ctx.rs      Hw: the borrowed (hal, BAR0, bounds) a register sequence runs in
 src/quirks.rs   Quirks (hw::flags!), MacType, BoardInfo, PCI_ID_TABLE
@@ -123,11 +124,11 @@ unknown address.
 | `TxQueue`, `RxQueue` | T1/T2 | Proptest state machines against reference FIFOs (free/in-flight accounting, the gap, in-order reclaim, tail registers; slot order on receive); scenario tests against the 82576 model: single/multi-segment transmit, chunking, VLAN insertion, UDP checksum offload verified end to end, TSO context, ring full and reclaim order, receive, verified Rx checksum, wraparound, starvation, multi-buffer frames, frame errors vs `rx_all`, VLAN strip and filter, unicast/broadcast/promiscuous filtering, MAC loopback |
 | `Controller` bring-up, link, filters, interrupts | T2 | Scenario tests: attach writes nothing, SerDes/SGMII refused, reset order (`GIO_MASTER_DISABLE` < `RCTL=0` < `CTRL.RST` < `SLU` < `FCRTH` < `VET`), second reset does not re-identify, watchdog link up/down/flaps with flow-control resolution, the watchdog's returned deadline (2 s, and 100 ms steps while the partner's receiver settles, never sleeping), control futures `Send` over a `Sync` BAR, ring/`SRRCTL`/thresholds/`VMOLR`/`RLPML`/`MRQC` programming, legacy vector 0 and MSI-X layout (`GPIE`, `IVAR_MISC`, vector 1 asserted on Tx), receive filters, VLAN table, down/reset/configure/up, PHY and NVM access, PHY power, `set_mac_addr`, `init_pci`, forced speed |
 | Fault handling | T2 | MDIC never ready (96 ms, `Wait::MdicReady`, semaphore released), MDIC error, unknown PHY, bad NVM checksum, `EERD` never done (500 ms), `AUTO_RD` never set and master disable stuck (logged, not fatal, as Linux), cfg-done never set, firmware holding `SW_FW_SYNC` (1 s, `Timeout(SwFwSync)`), stuck `SWSM` (`Timeout(SwsmSmbi)`), link never up, Tx hang and recovery, `DRSTA`, shared-line "not ours", device vanishing before and after bring-up, an invalid (multicast or zero) station address refused as `Fault::InvalidMacAddr`, shortened `Timeouts`, slow MDIC/EERD, error display |
-| Ordering and removal (`tests/audit.rs`) | T2 | `probe::audit::fences` and `probe::audit::sync` clean over bring-up to link, a transmitted frame reclaimed and a received frame read back and reposted; a `probe::Faulty` `GoneAfter { accesses: k }` sweep over every `k` of attach, reset, NVM checksum, MAC read, `configure` and the watchdog up to link (2,206 accesses): every run ends in `Kind::Gone` or, when removal comes after the last value it decides on, in the clean outcome |
+| Ordering and removal (`tests/audit.rs`) | T2 | `probe::audit::fences` and `probe::audit::sync` clean over bring-up to link, a transmitted frame reclaimed and a received frame read back and reposted; a `probe::Faulty` `GoneAfter { accesses: k }` sweep over every `k` of attach, reset, NVM checksum, MAC read, `configure` and the watchdog up to link (2,206 accesses), and a second sweep over everything after link up: a frame out and reclaimed, a frame in and reposted, `take_irq`, `update_stats`, the watchdog, `down`, `reset`, `configure`, `up` and the watchdog to link again (2,108 more): every run ends in `Kind::Gone` or, when removal comes after the last value it decides on, in the clean outcome |
 | Whole stack | T2+ | `igb_wasm_demo` under `wasmtime` (probe, link, Tx, Rx, hang, recovery); `boot-qemu` on aarch64 against QEMU 11's `-device igb`: ARP for the user-net gateway and its reply |
 
-Counts: 25 unit tests, 64 scenario tests (`bringup` 22, `datapath` 18,
-`faults` 21, `audit` 3), 14 property tests, 21 Kani harnesses here (`scripts/kani.sh -p
+Counts: 27 unit tests, 66 scenario tests (`bringup` 22, `datapath` 19,
+`faults` 21, `audit` 4), 14 property tests, 21 Kani harnesses here (`scripts/kani.sh -p
 igb`) plus the 20 in `intel-eth` that moved with the shared code (35 before
 the split), 11 model unit tests. The `no_std`, no-`unsafe`, no-allocation claim is checked
 by the `wasm32-unknown-unknown` and `x86_64-unknown-none` builds in
@@ -135,9 +136,10 @@ by the `wasm32-unknown-unknown` and `x86_64-unknown-none` builds in
 
 ## Performance
 
-`cargo bench -p pure-igb` (criterion, `NopHal<ArrayMmio, HostDma<Vec<u8>>>`,
+`cargo bench -p pure-igb` (criterion, `NopHal`,
 x86_64, one frame per iteration, release profile; measured on a loaded
-32-thread host, so read as upper bounds):
+32-thread host before cohesion pass 4, so read as upper bounds; not re-run
+since):
 
 | Benchmark | What it measures | Time |
 |-----------|------------------|------|
@@ -199,9 +201,9 @@ irq:      let ev = irq.take_irq(); (owner) ctrl.on_irq(ev); ... irq.rearm_queue(
 * The I210 `IGB_FLAG_NEED_LINK_UPDATE` one-second link debounce.
 * NVM writes (`EEWR`, `igb_update_nvm_checksum`, I210 flash update); Wake-on-LAN,
   suspend/resume, runtime PM.
-* `igb_update_stats()` is left to the caller: offsets are in `regs::stats`
-  (`intel_eth::stats`),
-  the counters are read-to-clear.
+* `igb_update_stats()`'s software half (per-ring byte and packet totals,
+  `tx_dropped`) is the caller's: `Controller::update_stats` does the
+  register half only.
 * Header split (`SRRCTL.DESCTYPE_HDR_SPLIT_ALWAYS`); Rx uses one buffer per
   descriptor and multi-descriptor frames.
 
@@ -238,7 +240,13 @@ What changed, for a reader of an older tree:
   harnesses moved with it.
 * **Lifecycle.** `State` is `hw::staged!` and every transition goes through
   `lifecycle::enter`.
+* **Statistics** (phase 5). `Controller::update_stats` reads
+  `igb_update_stats()`'s registers in Linux's order (`stats::{UPDATE, COPPER,
+  TNCRS, TAIL, BMC2OS}`, the conditional lists chosen from `CTRL_EXT` and
+  `MANC` as Linux does) into igc's `intel_eth::stats::HwStats`, which grew
+  igb's fifteen extra counters; `HwStats::net` derives the interface
+  counters. An update the device leaves during is discarded (`Error::Gone`).
 
-Control-future sizes (`size_of_val`, x86_64, debug, over a zero-sized BAR
+Control-future sizes (`size_of_val`, x86_64, debug, over `hw::testing::ZeroMmio`
 and `NopHal`): `reset` 1304 B, `watchdog` 1536 B, `read_mac_addr` 904 B
 (`tests/bringup.rs::control_futures_are_send`).

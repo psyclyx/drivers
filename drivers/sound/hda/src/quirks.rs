@@ -252,26 +252,12 @@ impl Board {
     }
 }
 
-/// PCI vendor ids the table uses (`PCI_VENDOR_ID_*`): `hw::pci::vendor`'s,
-/// plus the ones only HD Audio tables name.
+/// PCI vendor ids the table uses (`PCI_VENDOR_ID_*`), from `hw::pci::vendor`.
 pub mod vendor {
     pub use hw::pci::vendor::{
-        AMD, ATI, CREATIVE, HYGON, INTEL, LOONGSON, NVIDIA, VIA, VMWARE, ZHAOXIN,
+        AL, AMD, ATI, CMEDIA, CREATIVE, GLENFLY, HYGON, INTEL, LISUAN, LOONGSON, NVIDIA, RDC, SI,
+        TERADICI, VIA, VMWARE, ZHAOXIN,
     };
-    /// SiS.
-    pub const SI: u16 = 0x1039;
-    /// ULi (ALi).
-    pub const AL: u16 = 0x10b9;
-    /// C-Media.
-    pub const CMEDIA: u16 = 0x13f6;
-    /// RDC.
-    pub const RDC: u16 = 0x17f3;
-    /// Glenfly.
-    pub const GLENFLY: u16 = 0x6766;
-    /// Teradici.
-    pub const TERADICI: u16 = 0x6549;
-    /// Lisuan.
-    pub const LISUAN: u16 = 0x4c54;
 }
 
 const fn intel(device: u16, driver: DriverType, caps: DriverCaps) -> (PciId, Board) {

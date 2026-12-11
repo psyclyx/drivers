@@ -86,6 +86,8 @@ instant explicitly.
 
 ## Performance
 
+Measured before cohesion pass 4 and not re-run since.
+
 `cargo bench -p pure-pit` (criterion, `ArrayMmio<1>`, x86_64, release
 profile). The PIT data path never waits, so no `Hal` is involved.
 

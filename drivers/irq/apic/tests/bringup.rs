@@ -282,7 +282,7 @@ fn vanished_apic_is_gone() {
 #[test]
 fn control_futures_are_send() {
     use apic::{Dest, Ipi, NoMsr, Timer};
-    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
+    let hal = hw::NopHal::new();
     let apic = LocalApic::new(XApic(hw::testing::ZeroMmio), Config::LINUX).unwrap();
     let send = apic.send(&hal, Ipi::to(Dest::Physical(1), 0x40));
     hw::testing::assert_send(&send);

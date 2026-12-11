@@ -170,7 +170,8 @@ behind the controller.
 
 `cargo bench -p pure-i2c-designware`, release profile, x86_64, this
 machine (shared with other agents' Kani runs during measurement, so
-expect a few percent of noise), criterion point estimates:
+expect a few percent of noise), criterion point estimates, measured before
+cohesion pass 4 and not re-run since:
 
 | `datapath` | time |
 |---|---|

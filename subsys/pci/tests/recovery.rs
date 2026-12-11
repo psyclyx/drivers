@@ -69,7 +69,7 @@ fn fatal_error_triggers_dpc_and_recovery_brings_the_link_back() {
     let ep = dev(&ctrl, &topo, Bdf::new(1, 0, 0));
     rp.dpc_enable().unwrap();
     assert_eq!(rp.take_dpc_irq(), Ok(None));
-    ep.enable(true, false);
+    ep.enable(true, false).unwrap();
     sim.with_device(|m, _| {
         m.inject(Fault::Aer {
             func: ids.slot_nvme,

@@ -8,7 +8,7 @@ use hw::{Bound, PciId};
 use pci::Device;
 use pci::assign::HostWindows;
 use pci::bus::{Bdf, Ecam};
-use pci::ctrl::{Config, Controller, Timeouts};
+use pci::ctrl::{Config, Controller, DOUBLING, Timeouts};
 use pci::topology::{Function, Topology};
 use pci::wire::Range;
 use pci::wire::bar::BarKind;
@@ -25,8 +25,8 @@ pub type Topo = Topology<64>;
 /// fails in virtual milliseconds.
 pub fn fast() -> Timeouts {
     Timeouts {
-        rrs: Bound::new(ms(500), ms(1)),
-        reset_ready: Bound::new(ms(500), ms(1)),
+        rrs: Bound::new(ms(500), ms(1)).backoff(DOUBLING),
+        reset_ready: Bound::new(ms(500), ms(1)).backoff(DOUBLING),
         slot_power_off: ms(10),
         vf_disable: ms(10),
         presence: Bound::new(ms(50), ms(10)),

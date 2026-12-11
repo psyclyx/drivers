@@ -66,7 +66,7 @@ impl<D: DmaBuffer> Toy<D> {
     }
 }
 
-type Hal = NopHal<ArrayMmio<4>, HostDma<[u8; 64]>>;
+type Hal = NopHal;
 
 /// Run two submissions and one completion with `bugs`; return the trace.
 fn run(bugs: Bugs, out: &mut [Stamped; 64]) -> &[Stamped] {

@@ -183,10 +183,7 @@ impl ModelTransport {
 }
 
 impl Transport for ModelTransport {
-    async fn open<H: hw::Sleep + hw::Barrier + hw::Diag>(
-        &mut self,
-        _hal: &H,
-    ) -> Result<(), XportError> {
+    async fn open<H: hw::Hal>(&mut self, _hal: &H) -> Result<(), XportError> {
         if self.gone() {
             return Err(XportError::Gone);
         }
@@ -194,10 +191,7 @@ impl Transport for ModelTransport {
         Ok(())
     }
 
-    async fn close<H: hw::Sleep + hw::Barrier + hw::Diag>(
-        &mut self,
-        _hal: &H,
-    ) -> Result<(), XportError> {
+    async fn close<H: hw::Hal>(&mut self, _hal: &H) -> Result<(), XportError> {
         self.rx_kind = None;
         self.sim.with_device(|m, _| m.open = false);
         if self.gone() {
@@ -206,7 +200,7 @@ impl Transport for ModelTransport {
         Ok(())
     }
 
-    async fn send_command<H: hw::Sleep + hw::Barrier + hw::Diag>(
+    async fn send_command<H: hw::Hal>(
         &mut self,
         _hal: &H,
         packet: &[u8],

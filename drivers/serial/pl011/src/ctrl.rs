@@ -5,6 +5,7 @@
 //! | Here | Linux |
 //! |------|-------|
 //! | [`Config::for_amba`] | `amba_lookup` over `pl011_ids[]`, `pl011_probe`'s `fifosize` |
+//! | [`Config::for_amba_regs`] | `amba_read_periphid` (`drivers/amba/bus.c`), then the row above |
 //! | [`Port::new`] | `pl011_setup_port` (reads nothing it keeps but the flag register) |
 //! | [`Port::hwinit`] | `pl011_hwinit` |
 //! | [`Port::startup`] | `pl011_startup` (`pl011_hwinit`, `pl011_allocate_irq`'s `IMSC` write, `IFLS`, `CR`, `pl011_enable_interrupts`) |
@@ -16,7 +17,7 @@
 //! | [`Port::flush`] | `pl011_console_write`'s wait for `fr_busy` to clear |
 
 use hw::time::{s, us};
-use hw::{AmbaId, Bound, Diag, Mmio, Sleep, wait};
+use hw::{AmbaId, Bound, Diag, Mmio, NotAmba, Sleep, wait};
 
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};
 use crate::io::{self, IrqEvents, RxByte};
@@ -84,6 +85,21 @@ impl Config {
             return Err(Unsupported::ZteLayout.into());
         }
         Self::for_amba(id, uartclk).ok_or(Unsupported::NotPl011.into())
+    }
+    /// Read the peripheral id from the cell's register page and look it
+    /// up ([`AmbaId::identify`] + [`for_amba_checked`](Self::for_amba_checked)):
+    /// the PeriphID path a probe without a firmware-supplied id takes.
+    /// [`Error::Gone`] when an id register reads all ones (nothing answers
+    /// there); [`Unsupported::NotPl011`] when the page is not a PrimeCell
+    /// or the id is not in `pl011_ids[]`. Reads eight registers, writes
+    /// nothing.
+    // linux: amba_read_periphid() (drivers/amba/bus.c), amba_lookup()
+    pub fn for_amba_regs<R: Mmio + ?Sized>(regs: &R, uartclk: u32) -> Result<Self> {
+        match AmbaId::identify(regs) {
+            Ok(id) => Self::for_amba_checked(id, uartclk),
+            Err(NotAmba::Gone) => Err(Error::Gone),
+            Err(NotAmba::NotPrimeCell { .. }) => Err(Unsupported::NotPl011.into()),
+        }
     }
     /// `sbsa_uart_probe`: the SBSA generic UART at `baud` (`None` for
     /// Linux's default 115200), `fifosize` from the firmware description

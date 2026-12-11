@@ -81,6 +81,8 @@ simulator ticked it, so a read between ticks returned a stale counter and
 
 ## Performance
 
+Measured before cohesion pass 4 and not re-run since.
+
 `cargo bench -p pure-arm-timer` (criterion, registers in `ArrayMmio` through
 `MemFrame`, x86_64, release; host busy with other builds):
 

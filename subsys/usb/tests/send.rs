@@ -8,12 +8,13 @@
     clippy::unused_async_trait_impl
 )]
 
+use hw::Hal;
 use std::mem::size_of_val;
 use std::time::Duration;
 
 use hw::dma::HostDma;
 use hw::testing::assert_send;
-use hw::{Barrier, BusAddr, Diag, DmaBuffer, NopHal, Segment, Sleep};
+use hw::{Barrier, BusAddr, DmaBuffer, NopHal, Segment};
 use usb::ctrl::Config;
 use usb::enumerate;
 use usb::host::{
@@ -42,7 +43,7 @@ impl HostController for NopHost {
     fn root_port_op(&mut self, _: u8, _: PortOp) -> R<()> {
         Ok(())
     }
-    async fn enable_device<H: Sleep + Barrier + Diag>(
+    async fn enable_device<H: Hal>(
         &mut self,
         _: &H,
         _: Topology,
@@ -51,23 +52,13 @@ impl HostController for NopHost {
     ) -> R<DeviceHandle> {
         Ok(DeviceHandle(1))
     }
-    async fn address_device_bsr<H: Sleep + Barrier + Diag>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Duration,
-    ) -> R<()> {
+    async fn address_device_bsr<H: Hal>(&mut self, _: &H, _: DeviceHandle, _: Duration) -> R<()> {
         Ok(())
     }
-    async fn address_device<H: Sleep + Barrier + Diag>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Duration,
-    ) -> R<u8> {
+    async fn address_device<H: Hal>(&mut self, _: &H, _: DeviceHandle, _: Duration) -> R<u8> {
         Ok(1)
     }
-    async fn set_ep0_max_packet<H: Sleep + Barrier + Diag>(
+    async fn set_ep0_max_packet<H: Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -76,7 +67,7 @@ impl HostController for NopHost {
     ) -> R<()> {
         Ok(())
     }
-    async fn control<H: Sleep + Barrier + Diag>(
+    async fn control<H: Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -86,7 +77,7 @@ impl HostController for NopHost {
     ) -> R<u32> {
         Ok(0)
     }
-    async fn configure_endpoints<H: Sleep + Barrier + Diag>(
+    async fn configure_endpoints<H: Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -95,7 +86,7 @@ impl HostController for NopHost {
     ) -> R<()> {
         Ok(())
     }
-    async fn update_hub_device<H: Sleep + Barrier + Diag>(
+    async fn update_hub_device<H: Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -104,23 +95,13 @@ impl HostController for NopHost {
     ) -> R<()> {
         Ok(())
     }
-    async fn reset_device<H: Sleep + Barrier + Diag>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Duration,
-    ) -> R<()> {
+    async fn reset_device<H: Hal>(&mut self, _: &H, _: DeviceHandle, _: Duration) -> R<()> {
         Ok(())
     }
-    async fn disable_device<H: Sleep + Barrier + Diag>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: Duration,
-    ) -> R<()> {
+    async fn disable_device<H: Hal>(&mut self, _: &H, _: DeviceHandle, _: Duration) -> R<()> {
         Ok(())
     }
-    async fn reset_endpoint<H: Sleep + Barrier + Diag>(
+    async fn reset_endpoint<H: Hal>(
         &mut self,
         _: &H,
         _: DeviceHandle,
@@ -141,13 +122,7 @@ impl HostController for NopHost {
     fn take_any_completion(&mut self) -> Option<Completion> {
         None
     }
-    async fn cancel<H: Sleep + Barrier + Diag>(
-        &mut self,
-        _: &H,
-        _: DeviceHandle,
-        _: u8,
-        _: Duration,
-    ) -> R<()> {
+    async fn cancel<H: Hal>(&mut self, _: &H, _: DeviceHandle, _: u8, _: Duration) -> R<()> {
         Ok(())
     }
     fn take_port_changes(&mut self) -> u64 {
@@ -160,7 +135,7 @@ type Dma = HostDma<Vec<u8>>;
 #[test]
 fn control_futures_are_send() {
     let mut host = NopHost;
-    let hal = NopHal::<hw::ArrayMmio<1>, Dma>::new();
+    let hal = NopHal::new();
     let cfg = Config::LINUX;
     let mut scratch: Dma = HostDma::new(vec![0; 4096], BusAddr(0x1000_0000));
     let mut root = Hub::root(&host);

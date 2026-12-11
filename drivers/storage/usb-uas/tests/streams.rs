@@ -198,7 +198,7 @@ fn check_condition_carries_sense_and_unlinks_data() {
     assert!(
         w.host_log()
             .iter()
-            .any(|l| l.starts_with("cancel_transfer") && l.ends_with(&format!("0x83 {t}")))
+            .any(|l| l.starts_with("cancel-transfer") && l.ends_with(&format!("0x83 {t}")))
     );
     assert!(u.is_idle());
     // An unknown opcode.
@@ -732,7 +732,14 @@ fn control_future_sizes() {
     let dev = w.device();
     let config = w.config.clone().unwrap();
     let mut alts = [0u8; 32];
-    let bind = size_of_val(&usb_uas::bind::<_, _, 32, 8, 16>(
+    let bind = size_of_val(&usb_uas::bind::<
+        _,
+        _,
+        32,
+        8,
+        16,
+        { usb::config::RAW_DEFAULT },
+    >(
         &mut w.host,
         &sim,
         &w.usb,

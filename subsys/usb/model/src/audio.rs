@@ -30,31 +30,44 @@ fn le16(v: u16) -> [u8; 2] {
 fn le32(v: u32) -> [u8; 4] {
     v.to_le_bytes()
 }
-
 /// Descriptor builders, one per table of the Audio 1.0 and 2.0
 /// specifications (and USB 2.0 9.6 for the standard ones), so the
 /// functions below read as the device's topology rather than as bytes.
-/// Written from the specifications, independently of the driver's `wire`
-/// module (which decodes what these encode).
+/// The standard descriptors are `pure-usb`'s `ch9` types; the
+/// class-specific ones are laid out here from the specifications, naming
+/// their type and subtype codes with the driver's `wire` constants (the
+/// driver's parsers, which decode what these encode, are not used).
 mod desc {
-    /// `CS_INTERFACE` (UAC1 A.4, UAC2 A.10).
-    const CS_INTERFACE: u8 = 0x24;
-    /// `CS_ENDPOINT`.
-    const CS_ENDPOINT: u8 = 0x25;
-    /// Audio interface class and subclasses (UAC1 A.1, A.2).
-    pub(super) const AUDIO: u8 = 1;
-    pub(super) const AUDIOCONTROL: u8 = 1;
-    pub(super) const AUDIOSTREAMING: u8 = 2;
-    /// `bInterfaceProtocol` of a UAC2 function (`IP_VERSION_02_00`).
-    pub(super) const IP_VERSION_02_00: u8 = 0x20;
-    /// Terminal types (Termt 1.0 2.1-2.3).
-    pub(super) const USB_STREAMING: u16 = 0x0101;
-    pub(super) const MICROPHONE: u16 = 0x0201;
-    pub(super) const SPEAKER: u16 = 0x0301;
-    /// `wFormatTag` PCM (Frmts 1.0 A.1.1) and its UAC2 `bmFormats` bit.
-    pub(super) const PCM: u16 = 0x0001;
-    /// `FORMAT_TYPE_I`.
-    const FORMAT_TYPE_I: u8 = 1;
+    use usb::wire::ch9::{EndpointDescriptor, InterfaceAssociation, InterfaceDescriptor};
+    use usb_audio::wire::stream::{AS_GENERAL, EP_GENERAL, FORMAT_TYPE, FORMAT_TYPE_I};
+    use usb_audio::wire::{CLASS_AUDIO, DT_CS_ENDPOINT, DT_CS_INTERFACE};
+
+    use usb_audio::wire::ac::{
+        CLOCK_SELECTOR, CLOCK_SOURCE, FEATURE_UNIT, HEADER, INPUT_TERMINAL, OUTPUT_TERMINAL,
+    };
+
+    pub(super) use usb_audio::wire::ac::{
+        INPUT_TERMINAL_MICROPHONE as MICROPHONE, OUTPUT_TERMINAL_SPEAKER as SPEAKER,
+        TERMINAL_STREAMING as USB_STREAMING,
+    };
+    pub(super) use usb_audio::wire::stream::tag::PCM;
+    pub(super) use usb_audio::wire::{
+        SUBCLASS_AUDIOCONTROL as AUDIOCONTROL, SUBCLASS_AUDIOSTREAMING as AUDIOSTREAMING,
+        UAC_VERSION_2 as IP_VERSION_02_00,
+    };
+
+    /// Isochronous endpoint `bmAttributes` (USB 2.0 Table 9-13): transfer
+    /// type, synchronisation type (bits 3:2), usage (bits 5:4).
+    pub(super) mod attr {
+        /// Isochronous.
+        pub(in super::super) const ISOC: u8 = 0x01;
+        /// Asynchronous.
+        pub(in super::super) const ASYNC: u8 = 0x04;
+        /// Synchronous.
+        pub(in super::super) const SYNC: u8 = 0x0c;
+        /// Feedback endpoint.
+        pub(in super::super) const FEEDBACK: u8 = 0x10;
+    }
 
     fn le16(v: u16) -> [u8; 2] {
         v.to_le_bytes()
@@ -63,18 +76,55 @@ mod desc {
         v.to_le_bytes()
     }
 
+    /// A class-specific descriptor of `kind`: `bLength`, `bDescriptorType`,
+    /// `bDescriptorSubtype`, then `fields` in order.
+    fn cs(kind: u8, subtype: u8, fields: &[&[u8]]) -> Vec<u8> {
+        let mut v = vec![0, kind, subtype];
+        for f in fields {
+            v.extend_from_slice(f);
+        }
+        v[0] = v.len() as u8;
+        v
+    }
+    /// A `CS_INTERFACE` descriptor.
+    fn cs_interface(subtype: u8, fields: &[&[u8]]) -> Vec<u8> {
+        cs(DT_CS_INTERFACE, subtype, fields)
+    }
+
     /// Standard interface descriptor (USB 2.0 9.6.5), class Audio.
     pub(super) fn interface(num: u8, alt: u8, endpoints: u8, sub: u8, protocol: u8) -> [u8; 9] {
-        [9, 4, num, alt, endpoints, AUDIO, sub, protocol, 0]
+        InterfaceDescriptor {
+            interface_number: num,
+            alternate_setting: alt,
+            num_endpoints: endpoints,
+            class: CLASS_AUDIO,
+            sub_class: sub,
+            protocol,
+            interface: 0,
+        }
+        .to_bytes()
     }
     /// Interface association (USB IAD ECN), an audio function.
     pub(super) fn iad(first: u8, count: u8, protocol: u8) -> [u8; 8] {
-        [8, 0x0b, first, count, AUDIO, 0, protocol, 0]
+        InterfaceAssociation {
+            first_interface: first,
+            interface_count: count,
+            function_class: CLASS_AUDIO,
+            function_sub_class: 0,
+            function_protocol: protocol,
+            function: 0,
+        }
+        .to_bytes()
     }
     /// Standard isochronous endpoint (USB 2.0 9.6.6).
     pub(super) fn endpoint(addr: u8, attributes: u8, max_packet: u16, interval: u8) -> [u8; 7] {
-        let m = le16(max_packet);
-        [7, 5, addr, attributes, m[0], m[1], interval]
+        EndpointDescriptor {
+            address: addr,
+            attributes,
+            max_packet_size: max_packet,
+            interval,
+        }
+        .to_bytes()
     }
     /// UAC1 standard AS isochronous endpoint (UAC1 4.6.1.1): the 9-byte
     /// form with `bRefresh` and `bSynchAddress`.
@@ -86,99 +136,65 @@ mod desc {
     /// UAC1 class-specific AC header (4.3.2): bcdADC 1.00, the streaming
     /// interfaces in the collection.
     pub(super) fn ac_header_v1(total: u16, streaming: &[u8]) -> Vec<u8> {
-        let t = le16(total);
-        let mut v = vec![
-            8 + streaming.len() as u8,
-            CS_INTERFACE,
-            1,
-            0x00,
-            0x01,
-            t[0],
-            t[1],
-        ];
-        v.push(streaming.len() as u8);
-        v.extend_from_slice(streaming);
-        v
+        let count = [streaming.len() as u8];
+        cs_interface(HEADER, &[&le16(0x0100), &le16(total), &count, streaming])
     }
-    /// UAC1 input terminal (4.3.2.1).
-    pub(super) fn input_terminal_v1(id: u8, kind: u16, channels: u8, config: u16) -> [u8; 12] {
-        let (k, c) = (le16(kind), le16(config));
-        [
-            12,
-            CS_INTERFACE,
-            2,
-            id,
-            k[0],
-            k[1],
-            0,
-            channels,
-            c[0],
-            c[1],
-            0,
-            0,
-        ]
+    /// UAC1 input terminal (4.3.2.1): no associated terminal, no names.
+    pub(super) fn input_terminal_v1(id: u8, kind: u16, channels: u8, config: u16) -> Vec<u8> {
+        cs_interface(
+            INPUT_TERMINAL,
+            &[&[id], &le16(kind), &[0, channels], &le16(config), &[0, 0]],
+        )
     }
     /// UAC1 output terminal (4.3.2.2).
-    pub(super) fn output_terminal_v1(id: u8, kind: u16, source: u8) -> [u8; 9] {
-        let k = le16(kind);
-        [9, CS_INTERFACE, 3, id, k[0], k[1], 0, source, 0]
+    pub(super) fn output_terminal_v1(id: u8, kind: u16, source: u8) -> Vec<u8> {
+        cs_interface(OUTPUT_TERMINAL, &[&[id], &le16(kind), &[0, source, 0]])
     }
     /// UAC1 feature unit (4.3.2.5) with 1-byte controls: `master`, then
     /// none per channel.
     pub(super) fn feature_unit_v1(id: u8, source: u8, master: u8, channels: u8) -> Vec<u8> {
-        let mut v = vec![7 + channels + 1, CS_INTERFACE, 6, id, source, 1, master];
-        v.extend(core::iter::repeat_n(0, usize::from(channels)));
-        v.push(0);
-        v
+        let per_channel = vec![0; usize::from(channels)];
+        cs_interface(
+            FEATURE_UNIT,
+            &[&[id, source, 1, master], &per_channel, &[0]],
+        )
     }
     /// UAC1 AS general (4.5.2).
-    pub(super) fn as_general_v1(link: u8, delay: u8, format: u16) -> [u8; 7] {
-        let f = le16(format);
-        [7, CS_INTERFACE, 1, link, delay, f[0], f[1]]
+    pub(super) fn as_general_v1(link: u8, delay: u8, format: u16) -> Vec<u8> {
+        cs_interface(AS_GENERAL, &[&[link, delay], &le16(format)])
     }
-    /// Type I format (Frmts 1.0 2.2.5) with discrete rates.
+    /// Type I format (Frmts 1.0 2.2.5) with discrete rates (3 bytes each).
     pub(super) fn format_type_i_v1(channels: u8, subframe: u8, bits: u8, rates: &[u32]) -> Vec<u8> {
-        let mut v = vec![
-            8 + 3 * rates.len() as u8,
-            CS_INTERFACE,
-            2,
-            FORMAT_TYPE_I,
-            channels,
-            subframe,
-            bits,
-            rates.len() as u8,
-        ];
+        let mut v = cs_interface(
+            FORMAT_TYPE,
+            &[&[FORMAT_TYPE_I, channels, subframe, bits, rates.len() as u8]],
+        );
         for r in rates {
             v.extend_from_slice(&le32(*r)[..3]);
         }
+        v[0] = v.len() as u8;
         v
     }
-    /// UAC1 class-specific isochronous endpoint (4.6.1.2).
-    pub(super) fn cs_endpoint_v1(attributes: u8) -> [u8; 7] {
-        [7, CS_ENDPOINT, 1, attributes, 0, 0, 0]
+    /// UAC1 class-specific isochronous endpoint (4.6.1.2): `attributes`
+    /// (`UAC_EP_CS_ATTR_*`), no lock delay.
+    pub(super) fn cs_endpoint_v1(attributes: u8) -> Vec<u8> {
+        cs(DT_CS_ENDPOINT, EP_GENERAL, &[&[attributes, 0], &le16(0)])
     }
 
-    /// UAC2 class-specific AC header (4.7.2): bcdADC 2.00.
-    pub(super) fn ac_header_v2(category: u8, total: u16) -> [u8; 9] {
-        let t = le16(total);
-        [9, CS_INTERFACE, 1, 0x00, 0x02, category, t[0], t[1], 0]
+    /// UAC2 class-specific AC header (4.7.2): bcdADC 2.00, no controls.
+    pub(super) fn ac_header_v2(category: u8, total: u16) -> Vec<u8> {
+        cs_interface(HEADER, &[&le16(0x0200), &[category], &le16(total), &[0]])
     }
-    /// UAC2 clock source (4.7.2.1).
-    pub(super) fn clock_source(id: u8, attributes: u8, controls: u8) -> [u8; 8] {
-        [8, CS_INTERFACE, 0x0a, id, attributes, controls, 0, 0]
+    /// UAC2 clock source (4.7.2.1): no associated terminal, no name.
+    pub(super) fn clock_source(id: u8, attributes: u8, controls: u8) -> Vec<u8> {
+        cs_interface(CLOCK_SOURCE, &[&[id, attributes, controls, 0, 0]])
     }
     /// UAC2 clock selector (4.7.2.2).
     pub(super) fn clock_selector(id: u8, pins: &[u8], controls: u8) -> Vec<u8> {
-        let mut v = vec![
-            7 + pins.len() as u8,
-            CS_INTERFACE,
-            0x0b,
-            id,
-            pins.len() as u8,
-        ];
-        v.extend_from_slice(pins);
-        v.extend_from_slice(&[controls, 0]);
-        v
+        cs_interface(
+            CLOCK_SELECTOR,
+            &[&[id, pins.len() as u8], pins, &[controls, 0]],
+        )
     }
     /// UAC2 input terminal (4.7.2.4).
     pub(super) fn input_terminal_v2(
@@ -187,84 +203,55 @@ mod desc {
         clock: u8,
         channels: u8,
         config: u32,
-    ) -> [u8; 17] {
-        let (k, c) = (le16(kind), le32(config));
-        [
-            17,
-            CS_INTERFACE,
-            2,
-            id,
-            k[0],
-            k[1],
-            0,
-            clock,
-            channels,
-            c[0],
-            c[1],
-            c[2],
-            c[3],
-            0,
-            0,
-            0,
-            0,
-        ]
+    ) -> Vec<u8> {
+        cs_interface(
+            INPUT_TERMINAL,
+            &[
+                &[id],
+                &le16(kind),
+                &[0, clock, channels],
+                &le32(config),
+                &[0, 0, 0, 0],
+            ],
+        )
     }
     /// UAC2 output terminal (4.7.2.5).
-    pub(super) fn output_terminal_v2(id: u8, kind: u16, source: u8, clock: u8) -> [u8; 12] {
-        let k = le16(kind);
-        [
-            12,
-            CS_INTERFACE,
-            3,
-            id,
-            k[0],
-            k[1],
-            0,
-            source,
-            clock,
-            0,
-            0,
-            0,
-        ]
+    pub(super) fn output_terminal_v2(id: u8, kind: u16, source: u8, clock: u8) -> Vec<u8> {
+        cs_interface(
+            OUTPUT_TERMINAL,
+            &[&[id], &le16(kind), &[0, source, clock], &le16(0), &[0]],
+        )
     }
     /// UAC2 feature unit (4.7.2.8) with 4-byte controls: `master`, then
     /// none per channel.
     pub(super) fn feature_unit_v2(id: u8, source: u8, master: u32, channels: u8) -> Vec<u8> {
-        let mut v = vec![6 + 4 * (channels + 1), CS_INTERFACE, 6, id, source];
-        v.extend_from_slice(&le32(master));
-        v.extend(core::iter::repeat_n(0, 4 * usize::from(channels)));
-        v.push(0);
-        v
+        let per_channel = vec![0; 4 * usize::from(channels)];
+        cs_interface(
+            FEATURE_UNIT,
+            &[&[id, source], &le32(master), &per_channel, &[0]],
+        )
     }
     /// UAC2 AS general (4.9.2): type I, `formats` bits.
-    pub(super) fn as_general_v2(link: u8, formats: u32, channels: u8, config: u32) -> [u8; 16] {
-        let (f, c) = (le32(formats), le32(config));
-        [
-            16,
-            CS_INTERFACE,
-            1,
-            link,
-            0,
-            FORMAT_TYPE_I,
-            f[0],
-            f[1],
-            f[2],
-            f[3],
-            channels,
-            c[0],
-            c[1],
-            c[2],
-            c[3],
-            0,
-        ]
+    pub(super) fn as_general_v2(link: u8, formats: u32, channels: u8, config: u32) -> Vec<u8> {
+        cs_interface(
+            AS_GENERAL,
+            &[
+                &[link, 0, FORMAT_TYPE_I],
+                &le32(formats),
+                &[channels],
+                &le32(config),
+                &[0],
+            ],
+        )
     }
     /// Type I format v2 (Frmts 2.0 4.1.1).
-    pub(super) fn format_type_i_v2(subslot: u8, bits: u8) -> [u8; 6] {
-        [6, CS_INTERFACE, 2, FORMAT_TYPE_I, subslot, bits]
+    pub(super) fn format_type_i_v2(subslot: u8, bits: u8) -> Vec<u8> {
+        cs_interface(FORMAT_TYPE, &[&[FORMAT_TYPE_I, subslot, bits]])
     }
-    /// UAC2 class-specific isochronous endpoint (4.10.1.2).
-    pub(super) fn cs_endpoint_v2() -> [u8; 8] {
-        [8, CS_ENDPOINT, 1, 0, 0, 0, 0, 0]
+    /// UAC2 class-specific isochronous endpoint (4.10.1.2): no controls,
+    /// no lock delay.
+    pub(super) fn cs_endpoint_v2() -> Vec<u8> {
+        cs(DT_CS_ENDPOINT, EP_GENERAL, &[&[0, 0, 0], &le16(0)])
     }
 }
 
@@ -368,9 +355,10 @@ impl ClassFunction for Uac1Speaker {
     fn descriptors(&self, _speed: Speed) -> (Vec<u8>, u8) {
         use desc::{
             AUDIOCONTROL, AUDIOSTREAMING, PCM, SPEAKER, USB_STREAMING, ac_header_v1, as_general_v1,
-            cs_endpoint_v1, endpoint_v1, feature_unit_v1, format_type_i_v1, input_terminal_v1,
-            interface, output_terminal_v1,
+            attr, cs_endpoint_v1, endpoint_v1, feature_unit_v1, format_type_i_v1,
+            input_terminal_v1, interface, output_terminal_v1,
         };
+        use usb_audio::wire::stream::ep_attr::SAMPLE_RATE;
         let mut v = Vec::new();
         // Interface 0: AudioControl.
         v.extend_from_slice(&interface(0, 0, 0, AUDIOCONTROL, 0));
@@ -394,9 +382,14 @@ impl ClassFunction for Uac1Speaker {
         // Format type I: 2 channels, 2-byte subframes, 16 bits, one rate.
         v.extend(format_type_i_v1(2, 2, 16, &[48000]));
         // Endpoint 0x01 OUT, isochronous synchronous, every frame.
-        v.extend_from_slice(&endpoint_v1(0x01, 0x0d, Self::MAX_PACKET, 1));
+        v.extend_from_slice(&endpoint_v1(
+            0x01,
+            attr::ISOC | attr::SYNC,
+            Self::MAX_PACKET,
+            1,
+        ));
         // Class-specific endpoint: sampling frequency control, no lock delay.
-        v.extend_from_slice(&cs_endpoint_v1(0x01));
+        v.extend_from_slice(&cs_endpoint_v1(SAMPLE_RATE));
         (v, 2)
     }
 
@@ -660,7 +653,7 @@ impl Uac2Interface {
         feedback: bool,
     ) {
         use desc::{
-            AUDIOSTREAMING, IP_VERSION_02_00, PCM, as_general_v2, cs_endpoint_v2, endpoint,
+            AUDIOSTREAMING, IP_VERSION_02_00, PCM, as_general_v2, attr, cs_endpoint_v2, endpoint,
             format_type_i_v2, interface,
         };
         v.extend_from_slice(&interface(ifnum, 0, 0, AUDIOSTREAMING, IP_VERSION_02_00));
@@ -678,12 +671,12 @@ impl Uac2Interface {
             // Format type I v2: subslot, bit resolution.
             v.extend_from_slice(&format_type_i_v2(subslot, bits));
             // Data endpoint: isochronous asynchronous, every microframe.
-            v.extend_from_slice(&endpoint(ep, 0x05, Self::MAX_PACKET, 1));
+            v.extend_from_slice(&endpoint(ep, attr::ISOC | attr::ASYNC, Self::MAX_PACKET, 1));
             v.extend_from_slice(&cs_endpoint_v2());
             if feedback {
                 // Explicit feedback endpoint: isochronous, usage feedback,
                 // 4 bytes, every 8 microframes.
-                v.extend_from_slice(&endpoint(0x81, 0x11, 4, 4));
+                v.extend_from_slice(&endpoint(0x81, attr::ISOC | attr::FEEDBACK, 4, 4));
             }
         }
     }
@@ -700,6 +693,7 @@ impl ClassFunction for Uac2Interface {
             clock_selector, clock_source, feature_unit_v2, iad, input_terminal_v2, interface,
             output_terminal_v2,
         };
+        use usb_audio::wire::ac::{CLOCK_SOURCE_TYPE_EXT, CLOCK_SOURCE_TYPE_INT_PROG};
         let mut v = Vec::new();
         // IAD: interfaces 0..=2, audio function, UAC2.
         v.extend_from_slice(&iad(0, 3, IP_VERSION_02_00));
@@ -707,9 +701,13 @@ impl ClassFunction for Uac2Interface {
         v.extend_from_slice(&interface(0, 0, 0, AUDIOCONTROL, IP_VERSION_02_00));
         let mut ac = Vec::new();
         // Clock source 10: internal programmable, freq r/w, valid r.
-        ac.extend_from_slice(&clock_source(Self::INTERNAL, 0x03, 0x07));
+        ac.extend_from_slice(&clock_source(
+            Self::INTERNAL,
+            CLOCK_SOURCE_TYPE_INT_PROG,
+            0x07,
+        ));
         // Clock source 11: external, freq r, valid r.
-        ac.extend_from_slice(&clock_source(Self::EXTERNAL, 0x00, 0x05));
+        ac.extend_from_slice(&clock_source(Self::EXTERNAL, CLOCK_SOURCE_TYPE_EXT, 0x05));
         // Clock selector 9: pins 10, 11; selector r/w.
         ac.extend(clock_selector(
             Self::SELECTOR,

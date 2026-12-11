@@ -33,10 +33,12 @@ Each device class is a cargo feature; all eight are on by default, so
 | `gpu` | `gpu::{GpuDevice, Fences, CmdBuf, exec, cursor, FORMATS, damage}` | `pure-fb` |
 | `balloon` | `balloon::{BalloonDevice, tell_host, stats}` | |
 
-Without its feature a class module holds only its `wire` codecs (the
-error vocabulary names their status types, and a trace reader wants them
-alone). The transports, virtqueues, `ring::exec_on`, the control path and
-the features/quirks are always built. `--no-default-features` and every
+Without its feature a class module is absent, `wire` codecs included, and
+so are the error rows naming it (`Fault::Blk`, `Fault::Gpu`, `Fault::Scsi`,
+`Fault::CtrlRejected`, `Wait::GpuResponse`, `Invalid::{Scanout, Port, Lun}`;
+`hw::errors!` carries a row's `#[cfg]` onto its match arms). The
+transports, virtqueues, `ring::exec_on`, the control path and the
+features/quirks are always built. `--no-default-features` and every
 single feature build for `x86_64-unknown-none` warning-free.
 
 The crate builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the
@@ -227,7 +229,7 @@ once, at discovery, through the caller's `hw::PciConfig`.
 | `gpu::{virtio_format, fb_format}` | T3 | Kani: `virtio_gpu_translate_format()`'s table round-trips both ways for every `u32` and every `fb::Format` (`gpu_format_table_roundtrips`); unit tests of `damage` (merged, clipped, transfer offset, flush) and `CmdBuf::edid_block` (checksum through `fb::Edid`) |
 | `ring::exec_on`, `IrqHandle`, lifecycle events | T2 | every synchronous helper runs through `exec_on` in the scenario tests (timeouts as `Event::Waited`, broken queue, foreign tokens); `take_irq` read-to-clear on PCI and status/ack on virtio-mmio; `on_irq` fails the controller on `NEEDS_RESET`; a stuck reset is asserted through `sim.events()` |
 | `SplitQueue::state`/`from_parts`, `PackedQueue::state`/`from_parts` | T1 | unit tests: a queue taken apart with chains in flight (`into_buffers` + `state`) and rebuilt completes them; a short buffer is refused |
-| Control futures `Send` | T0 | `tests/futures.rs`: `hw::testing::assert_send` on ten control futures over `NopHal`, `HostDma` and a `Sync` register window |
+| Control futures `Send` | T0 | `tests/futures.rs`: `hw::testing::assert_send` on ten control futures over `NopHal`, `HostDma` and `hw::testing::ZeroMmio` |
 | virtio-mmio transport | T2 | Scenario tests (8): probe reads only, `Config::for_mmio`, bad magic/version/device id/all-ones rejected; version 1 (`GuestPageSize`, `QueueNum`/`QueueAlign`/`QueuePFN`, wrong layout refused, PFN 0 on deactivate) and version 2 (64-bit addresses, `QueueReady`) register order by trace; blk round trips on both, 32-bit accesses only (`mmio_bad_width` 0); vanish; config generation storm; proptest of random I/O over either version |
 | virtio-scsi | T2 | Scenario tests (10, the disk is `pure-scsi-model`'s target): probe defaults and zero fallbacks, `configure` order, INQUIRY, READ CAPACITY (10)/(16), WRITE/READ (10)/(16) round trips, SYNCHRONIZE CACHE, `CHECK CONDITION` with sense for LBA out of range, bad opcode, `DATA PROTECT`, REQUEST SENSE, wrong LUN, bad target, transport failure, oversized CDB, TMF and AN, events held until a buffer is posted, two request queues; proptest of random READ/WRITE against a shadow disk |
 | virtio-console | T2 | Scenario tests (13): multiport and single-port probe, the full control handshake, host open/close and `RESIZE`, control messages queued without buffers, port input, `write`/`write_sync`, emergency write (and its refusal), dropped-kick timeouts, broken queue, vanish, lying lengths clamped; proptest of in-order port input |
@@ -246,9 +248,9 @@ and `x86_64-unknown-none` builds in `scripts/check.sh`.
 
 ## Performance
 
-`cargo bench -p pure-virtio` (criterion, `NopHal<ArrayMmio, HostDma<Vec<u8>>>`,
+`cargo bench -p pure-virtio` (criterion, `NopHal`,
 x86_64, 256-entry rings with `EVENT_IDX`, one operation per iteration,
-release profile):
+release profile; measured before cohesion pass 4 and not re-run since):
 
 | Benchmark | What it measures | Time |
 |-----------|------------------|------|

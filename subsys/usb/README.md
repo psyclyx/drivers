@@ -14,7 +14,7 @@ HID class), both default; class crates use `default-features = false`.
 | Area | Implemented |
 |------|-------------|
 | Wire (`wire/`) | SETUP packet and every standard request; device, configuration, interface, IAD, endpoint, SuperSpeed companion descriptors; BOS (USB 2.0 extension, SuperSpeed, SSP, Container ID, PTM); strings with `usb_string_sub` fix-ups and UTF-16 → UTF-8; the hub class (USB 2 and SS hub descriptors, port/hub status and change words, every feature selector and class request); the HID descriptor with `usbhid_parse`'s count fix-up, boot keyboard/mouse reports, HID class requests, Linux's `usb_kbd_keycode[]`; the Bulk-Only CBW/CSW. |
-| Configuration parsing (`config.rs`) | `usb_parse_configuration`/`_interface`/`_endpoint`/`_ss_endpoint_companion` as an allocation-free iterator of items and `Notice`s (each of Linux's `dev_notice`/`dev_warn` fix-ups is a variant): pre-scan with interface counting and IADs, duplicate altsettings and endpoints, reserved address bits, endpoint 0, `bInterval` and max-packet clamping per speed and type, eUSB2, the endpoint-ignore quirk, synthesised companions; `Configuration<I, E>` collects it at fixed capacity. |
+| Configuration parsing (`config.rs`) | `usb_parse_configuration`/`_interface`/`_endpoint`/`_ss_endpoint_companion` as an allocation-free iterator of items and `Notice`s (each of Linux's `dev_notice`/`dev_warn` fix-ups is a variant): pre-scan with interface counting and IADs, duplicate altsettings and endpoints, reserved address bits, endpoint 0, `bInterval` and max-packet clamping per speed and type, eUSB2, the endpoint-ignore quirk, synthesised companions; `Configuration<I, E, R>` collects it at fixed capacity (R: raw bytes kept). |
 | Quirks (`quirks.rs`) | `usb_quirk_list[]` (all 146 rows, Linux order), the interface list, the AMD resume list, `usb_endpoint_ignore[]`, `hub_id_table[]` hub quirks, `usb_detect_quirks` with the dynamic list XOR, persist policy. `Quirks` bits equal `USB_QUIRK_*`. |
 | Hub driver (`hub.rs`) | Root and external hubs through one `Hub`: port status, SET/CLEAR_FEATURE, power on with the power-good delay, debounce, hot and warm reset with Linux's waits and retries, disable, TT clear, `hub_configure` (descriptor, port count checks, TT and multi-TT, power budget, hub delay, `update_hub_device`), `hub_activate(HUB_INIT)`, and the decisions of `port_event`/`hub_event` (change bits, EMI re-enable, over-current cool-down, SS.Inactive warm reset) and `hub_irq`. |
 | Enumeration (`enumerate.rs`) | `hub_port_connect` (debounce, `PORT_INIT_TRIES` with the power cycle halfway, bus-powered hub check) and `hub_port_init` (both schemes with `use_both_schemes`, `get_bMaxPacketSize0`, ep0 fix-up, speed-change checks, SET_ISOCH_DELAY, BOS, LPM parameters and SET_SEL), descriptor reads with Linux's retries, `usb_choose_configuration`, `usb_new_device` → `configure`, SET_CONFIGURATION, SET_INTERFACE (with `NO_SET_INTF`), CLEAR_HALT, strings with the language table, disconnect. |
@@ -84,7 +84,7 @@ the mass-storage class's SCSI commands (feature `storage`). With
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::ch9`, `bos`, `string`, `hub`, `hid`, `bot` | T0 T1 T3 | proptest round trips and totality for every descriptor and report (`wire::hid`, feature `hid`, is the class requests' setup packets and `find_in_extra`; its boot reports, key diffing and HID descriptor are `pure-hid`'s, re-exported, and the three Kani harnesses below still prove them through the re-export); Kani: `setup_packet_roundtrip`, `ep0_max_packet_total`, `endpoint_descriptor_roundtrip`, `device_descriptor_prefix`, `hub_descriptor_total`, `hid_descriptor_fixup`, `string_descriptor_length`, `cbw_roundtrip`, `cbw_new_keeps_cdb`, `csw_roundtrip`, `keyboard_diff_transitions`, `mouse_report_total` |
+| `wire::ch9`, `bos`, `string`, `hub`, `hid`, `bot` | T0 T1 T3 | proptest round trips and totality for every descriptor and report (`wire::hid`, feature `hid`, is the class requests' setup packets and `find_in_extra`; its boot reports, key diffing and HID descriptor are `pure-hid`'s, re-exported, and proved there: `hid_descriptor_fixup`, `keyboard_diff_transitions`, `mouse_report_total` moved to `spec/hid/src/proofs.rs` in Phase 5 of cohesion pass 4); Kani: `setup_packet_roundtrip`, `ep0_max_packet_total`, `endpoint_descriptor_roundtrip`, `device_descriptor_prefix`, `hub_descriptor_total`, `string_descriptor_length`, `cbw_roundtrip`, `cbw_new_keeps_cdb`, `csw_roundtrip` |
 | `config` | T0 T1 T2 T3 | unit tests for each Linux fix-up; proptest: random blobs never panic and every kept interval/max-packet is legal; Kani: `interval_fixup_in_range`, `fls_matches_definition`, `maxpacket_limits_sane`; every scenario parses real blobs |
 | `quirks` | T0 T1 | table count and order against `quirks.c` (146 rows, its 4 out-of-order rows kept), spot checks, bit numbers |
 | `lpm` | T0 T1 T3 | arithmetic against hand-computed `hub.c` values; proptest monotonicity; Kani: `set_sel_payload_bounds` |
@@ -93,7 +93,7 @@ the mass-storage class's SCSI commands (feature `storage`). With
 | `class::hid` | T0 T1 T2 T3 | 4 scenarios (start requests, LEDs, report → key events, transaction error → resubmit, cancel, disconnect, boot mouse); proptest over random report sequences through the model: events replay to the last report |
 | `class::storage` | T0 T1 T2 | 11 scenarios (max LUN incl. stall and `SINGLE_LUN`, INQUIRY, READ CAPACITY, READ/WRITE(10), CHECK CONDITION + REQUEST SENSE, CSW stall, zero-length CSW, data-stage stall, wrong tag and phase error → reset recovery, bogus residue → `IGNORE_RESIDUE`, unplug, short iobuf); unit tests of the CSW rules; proptest: random block I/O matches a shadow disk |
 | `host` contract, `DescriptorHeaders`, `common_endpoints`, `Configuration::raw` | T0 T1 T2 T3 | model scenarios: a full completion queue is `Backpressure` and nothing is lost, one transfer cancelled while the others complete, a borrowed host, raw configuration bytes walked for the HID descriptor, `Hub::irq` as `HubIrq`; proptests of `DescriptorHeaders` against `DescriptorIter` and against `cdc_parse_cdc_header`'s loop; Kani `descriptor_headers_in_range`; `Send` of the main control futures (`tests/send.rs`) |
-| Fences, syncs, surprise removal (cohesion pass 4, P4-e) | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over hub and device enumeration, a Bulk-Only disk (max LUN, INQUIRY, READ CAPACITY, WRITE then READ back) and a boot keyboard (start, LEDs, a report), on the model host, which fences and rings a doorbell register (value: the transfer's bus address) for every transfer it is handed, as an HCD does. `tests/gone.rs`: `ModelHost::vanish_after(k)` (the model host's `probe::fault::GoneAfter`) for every one of the path's host operations; every run ends Gone, none panics or hangs (bounded in virtual time by `usb_model::sweep`) |
+| Fences, syncs, surprise removal (cohesion pass 4, P4-e) | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over hub and device enumeration, a Bulk-Only disk (max LUN, INQUIRY, READ CAPACITY, WRITE then READ back) and a boot keyboard (start, LEDs, a report), on the model host, which fences and rings a doorbell register for every transfer it is handed, as an HCD does (one 64-bit write: the transfer's bus address and length, which `usb_model::published` turns into the range `audit::sync(..).publishing(..)` checks reads against). `tests/gone.rs`: `ModelHost::vanish_after(k)` (the model host's `probe::fault::GoneAfter`) for every one of the path's host operations; every run ends Gone, none panics or hangs (each step bounded by `Sim::run_within(usb_model::sweep::HANG, ..)`) |
 
 Counts: 44 unit tests, 39 integration tests (13 enumerate, 4 hid, 11
 storage, 2 properties, 6 host, 1 send, 1 audit, 1 removal sweep); all pass
@@ -135,6 +135,21 @@ pass: 72, plus the 6 xHCI scenarios that now live in `pure-xhci`'s
   reset, cancel, streams and reset-endpoint did not before);
   `reset_endpoint` is logged.
 
+### Cohesion pass 4, Phase 5
+
+* `usb_model::sweep::run_bounded` is gone: sweeps bound each step with
+  `sim::Sim::run_within(HANG, ..)`.
+* The model host's doorbell carries the transfer's range (address in the
+  low 32 bits, length in the high 32 bits of one 64-bit write) and
+  `usb_model::published` decodes it, so a class driver's audit can apply
+  the DMA API's per-buffer read rule (`pure-btusb` does).
+* Every control-plane host operation of the model is in `UsbModel::log`
+  (`ep0-max-packet`, `update-hub`, `reset-device` were missing; names are
+  hyphenated: `reset-endpoint`, `cancel-transfer`).
+* The UAC descriptors of `usb_model::audio` are built with the `ch9`
+  types and the driver's descriptor codes instead of byte literals (same
+  bytes).
+
 Future sizes (debug build, `tests/send.rs`, over `NopHal` and a host that
 answers at once): `enumerate::port_connect` 1416 bytes, `Hub::activate`
 368, `host::transfer_msg` 384. All are `Send` when the host and buffers are.
@@ -148,9 +163,10 @@ and a disk behind it, INQUIRY, READ(10), one key).
 Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
 pure-usb --lib` is clean (42 tests).
 
-Kani (`scripts/kani.sh -p pure-usb`): 21 harnesses (18 before pass 4) in `src/proofs.rs`, all
-verified (the longest about 48 s); they are listed in the table above.
-`keyboard_diff_transitions` assumes the boot layout (no 0xE0..=0xE7 usages in the key array).
+Kani (`scripts/kani.sh -p pure-usb`): 18 harnesses in `src/proofs.rs`, all
+verified; they are listed in the table above. (21 earlier in cohesion pass 4;
+its Phase 5 moved the three that prove `pure-hid` code to
+`pure-hid`, so the total across the two crates is unchanged.)
 
 The model (`pure-usb-model`) is an HCD-level model: it implements
 `HostController` itself (root ports with power, reset timing, enable,
@@ -190,7 +206,7 @@ has one slot of 20 rings because an `XhciHost` is held by value (about
 
 `cargo bench -p pure-usb --bench datapath`, release profile (LTO fat,
 codegen-units 1), against `hw::NopHal` with `HostDma` memory, per
-operation:
+operation. Measured before cohesion pass 4 and not re-run since:
 
 | Bench | Time | What |
 |-------|------|------|

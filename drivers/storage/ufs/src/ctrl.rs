@@ -27,6 +27,7 @@
 //! | [`Controller::task_management`] | `ufshcd_issue_tm_cmd()` |
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::time::{ms, s, us};
 use hw::{Barrier, BusAddr, Diag, DmaBuffer, Mmio, PciKey, Sleep, lifecycle, log, wait};
@@ -1352,7 +1353,7 @@ impl<M: Mmio> Controller<M> {
         bound: hw::Bound,
     ) -> Result<Completion, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1389,7 +1390,7 @@ impl<M: Mmio> Controller<M> {
         q: &mut Q,
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1416,7 +1417,7 @@ impl<M: Mmio> Controller<M> {
         q: &mut Q,
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1449,7 +1450,7 @@ impl<M: Mmio> Controller<M> {
         data_in: Option<&mut [u8]>,
     ) -> Result<Query, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1524,7 +1525,7 @@ impl<M: Mmio> Controller<M> {
         index: u8,
     ) -> Result<bool, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1551,7 +1552,7 @@ impl<M: Mmio> Controller<M> {
         index: u8,
     ) -> Result<bool, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1590,7 +1591,7 @@ impl<M: Mmio> Controller<M> {
         value: u32,
     ) -> Result<u32, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1622,7 +1623,7 @@ impl<M: Mmio> Controller<M> {
         value: u32,
     ) -> Result<u32, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1654,7 +1655,7 @@ impl<M: Mmio> Controller<M> {
         buf: &mut [u8],
     ) -> Result<usize, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1693,7 +1694,7 @@ impl<M: Mmio> Controller<M> {
         data: &[u8],
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1726,7 +1727,7 @@ impl<M: Mmio> Controller<M> {
         q: &mut Q,
     ) -> Result<DeviceDesc, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1744,7 +1745,7 @@ impl<M: Mmio> Controller<M> {
         q: &mut Q,
     ) -> Result<GeometryDesc, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1763,7 +1764,7 @@ impl<M: Mmio> Controller<M> {
         lun: u8,
     ) -> Result<UnitDesc, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1785,7 +1786,7 @@ impl<M: Mmio> Controller<M> {
         dst: &mut [u8],
     ) -> Result<usize, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1806,7 +1807,7 @@ impl<M: Mmio> Controller<M> {
         q: &mut Q,
     ) -> Result<(), Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -1880,7 +1881,7 @@ impl<M: Mmio> Controller<M> {
         q: &mut Q,
     ) -> Result<DeviceInfo, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -2022,7 +2023,7 @@ impl<M: Mmio> Controller<M> {
         read_info: bool,
     ) -> Result<Option<DeviceInfo>, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         Q: Queue,
         D: DmaBuffer,
     {
@@ -2055,7 +2056,7 @@ impl<M: Mmio> Controller<M> {
         tasks: &mut TaskList<TM, TD>,
     ) -> Result<DeviceInfo, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
         TM: Mmio,
@@ -2092,7 +2093,7 @@ impl<M: Mmio> Controller<M> {
         function: u8,
     ) -> Result<u8, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         TM: Mmio,
         TD: DmaBuffer,
     {
@@ -2131,7 +2132,7 @@ impl<M: Mmio> Controller<M> {
         lun: u8,
     ) -> Result<u8, Error>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         TM: Mmio,
         TD: DmaBuffer,
     {

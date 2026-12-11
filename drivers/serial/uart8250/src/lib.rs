@@ -12,7 +12,7 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`regs`] | the eight registers with `serial_reg.h` names (and the `hw::regs!` map [`regs::map::UART8250`] for tracers), `bitfield!` types for `IER IIR FCR LCR MCR LSR MSR EFR`, the `regshift`/access-width view [`regs::Regs`] |
+//! | [`regs`] | the eight registers with `serial_reg.h` names (and the `hw::regs!` maps [`regs::map::UART8250`], `UART8250_SHIFT2` and `UART8250_MEM32` for tracers, picked by [`regs::map::for_port`]), `bitfield!` types for `IER IIR FCR LCR MCR LSR MSR EFR`, the `regshift`/access-width view [`regs::Regs`] |
 //! | [`wire`] | pure codecs: divisor math, `LCR` from line settings, `IIR` decode, `LSR`/`MSR` decode; usable alone |
 //! | [`quirks`] | `uart_config[]` as [`quirks::PortType`] + [`quirks::PortConfig`], the `UART_CAP_*`/`UART_BUG_*`/`UPF_*` flag sets |
 //! | [`ctrl`] | [`Config`]/[`Timeouts`] (what the caller configures), [`Detected`] (what probing found), [`Controller`]: `autoconfig`, `startup`, `configure`, `shutdown`, modem control, the bounded transmitter wait |

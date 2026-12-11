@@ -11,7 +11,7 @@ use core::time::Duration;
 use hw::event::Event;
 use hw::hal::{Barrier, Clock, Diag, Sleep};
 use hw::regmap::Width;
-use hw::{BusAddr, DmaBuffer, Fence, Hal, Instant, Level, Mmio, PortIo};
+use hw::{BusAddr, DmaBuffer, Fence, Instant, Level, Mmio, PortIo};
 
 use crate::record::{Dir, Dma, DmaOp, Io, Record, Tag};
 use crate::sink::Sink;
@@ -156,6 +156,68 @@ impl<P: PortIo, S: Sink, C: Clock> PortIo for Traced<P, S, C> {
     }
 }
 
+macro_rules! traced_config {
+    ($($r:ident $w:ident $t:ty, $width:ident;)*) => {$(
+        #[inline]
+        fn $r(&self, offset: u16) -> $t {
+            let v = self.0.inner.$r(offset);
+            self.0.emit(false, Dir::Read, usize::from(offset), Width::$width, v as u64);
+            v
+        }
+        #[inline]
+        fn $w(&self, offset: u16, value: $t) {
+            self.0.emit(false, Dir::Write, usize::from(offset), Width::$width, value as u64);
+            self.0.inner.$w(offset, value);
+        }
+    )*};
+}
+
+/// Configuration space, traced: each access is a [`Record::Mmio`] at its
+/// configuration-space offset under the wrapper's tag (`"cfg"`, say), so
+/// `query`, `decode` and the fault adapters treat it like any register
+/// block. Every width is forwarded as itself, so a narrow access stays
+/// narrow in the trace. (A separate type from [`Traced`] so a call on it
+/// never has to choose between `Mmio` and `PciConfig` methods.)
+///
+/// ```
+/// use hw::PciConfig;
+/// use hw::testing::ZeroConfig;
+/// use probe::{CellRing, TracedConfig, query};
+///
+/// let ring = CellRing::<4>::new();
+/// let cfg = TracedConfig::new(ZeroConfig, "cfg", &ring);
+/// cfg.write16(0x04, 0x6);                 // PCI_COMMAND: memory + master
+/// let mut buf = [probe::Stamped::EMPTY; 4];
+/// assert_eq!(query::find_write(ring.snapshot(&mut buf), 0x04, |v| v == 6), Some(0));
+/// ```
+pub struct TracedConfig<P, S, C = NoClock>(Traced<P, S, C>);
+
+impl<P, S> TracedConfig<P, S> {
+    /// Wrap `inner`, recording into `sink` under `tag`, without timestamps.
+    pub const fn new(inner: P, tag: Tag, sink: S) -> Self {
+        Self(Traced::new(inner, tag, sink))
+    }
+}
+
+impl<P, S, C> TracedConfig<P, S, C> {
+    /// Stamp records with `clock`.
+    pub fn with_clock<C2: Clock>(self, clock: C2) -> TracedConfig<P, S, C2> {
+        TracedConfig(self.0.with_clock(clock))
+    }
+    /// The wrapped configuration space.
+    pub const fn inner(&self) -> &P {
+        self.0.inner()
+    }
+}
+
+impl<P: hw::PciConfig, S: Sink, C: Clock> hw::PciConfig for TracedConfig<P, S, C> {
+    traced_config! {
+        read8 write8 u8, W8;
+        read16 write16 u16, W16;
+        read32 write32 u32, W32;
+    }
+}
+
 /// A DMA buffer that records every CPU read, write and sync of it into
 /// `S` under `tag`, with the range's bus address (what the sync and fence
 /// auditors match on).
@@ -271,7 +333,7 @@ impl<D: DmaBuffer, S: Sink, C: Clock> DmaBuffer for TracedDma<D, S, C> {
     }
 }
 
-/// A [`Hal`] that records fences, sleeps, events and log lines into `S`,
+/// A [`Hal`](hw::Hal) that records fences, sleeps, events and log lines into `S`,
 /// stamped with the wrapped clock, and forwards everything.
 ///
 /// It turns events on (`events_enabled` is `true`) so every wait and
@@ -358,11 +420,6 @@ impl<H: Clock + Diag, S: Sink> Diag for TracedHal<H, S> {
     }
 }
 
-impl<H: Hal, S: Sink> Hal for TracedHal<H, S> {
-    type Mmio = H::Mmio;
-    type Dma = H::Dma;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,7 +485,7 @@ mod tests {
             }
         }
         let ring = CellRing::<16>::new();
-        let base = NopHal::<ArrayMmio<1>, HostDma<[u8; 0]>>::new();
+        let base = NopHal::new();
         let hal = TracedHal::new(base, &ring);
         hal.fence(Fence::DmaWrite);
         hw::hal::block_on(hal.sleep(Duration::from_millis(1)), || {});

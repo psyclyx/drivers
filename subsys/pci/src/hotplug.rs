@@ -14,7 +14,8 @@
 //! port's secondary bus ([`crate::enumerate::rescan_bridge`]) and assigns
 //! the new functions ([`crate::assign::assign_below`]).
 
-use hw::{Diag, PciConfig, Sleep, wait};
+use hw::pci::ConfigMmio;
+use hw::{Diag, Field, PciConfig, Reg, Sleep, wait};
 
 use crate::caps::PcieCap;
 use crate::ctrl::Timeouts;
@@ -143,20 +144,22 @@ impl<C: PciConfig> SlotPort<C> {
             self.cmd_busy = false;
             return Ok(());
         }
-        let r = wait::until(
+        // SlotPort::new checked the slot registers are implemented, so the
+        // raw read is pcie_capability_read_word()'s; all ones is Gone.
+        let sltsta: Reg<u16> = Reg::new(usize::from(self.exp.at(PCI_EXP_SLTSTA)));
+        let cc = Field::bit(PCI_EXP_SLTSTA_CC.trailing_zeros());
+        let r = wait::bit(
             hal,
             Wait::CommandCompleted,
+            &ConfigMmio::new(&self.cfg),
+            sltsta,
+            cc,
+            true,
             self.timeouts.slot_command,
-            || {
-                let s = self.sltsta();
-                (s == u16::MAX || s & PCI_EXP_SLTSTA_CC != 0).then_some(s)
-            },
         )
         .await;
         self.cmd_busy = false;
-        if r? == u16::MAX {
-            return Err(Error::Gone);
-        }
+        r?;
         self.exp
             .write16(&self.cfg, PCI_EXP_SLTSTA, PCI_EXP_SLTSTA_CC);
         Ok(())

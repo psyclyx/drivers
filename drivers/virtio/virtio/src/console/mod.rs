@@ -230,7 +230,7 @@ pub const fn queue_port(index: u16) -> Option<(u32, bool)> {
 
 /// The control queues (`__send_control_msg()`, `handle_control_message()`).
 pub mod control {
-    use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep};
+    use hw::{Barrier, DmaBuffer, Hal, Segment};
 
     use crate::console::wire::{
         BAD_ID, CONTROL_LEN, Control, ControlEvent, DEVICE_READY, PORT_OPEN, PORT_READY,
@@ -286,7 +286,7 @@ pub mod control {
         timeouts: &Timeouts,
     ) -> Result<()>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         D: DmaBuffer,
         T: Copy + PartialEq,
         Q: Virtqueue<T>,
@@ -327,7 +327,7 @@ pub mod control {
 /// A port's receive and transmit queues (`add_inbuf()`, `__send_to_port()`,
 /// `put_chars()`).
 pub mod port {
-    use hw::{Barrier, Diag, Segment, Sleep};
+    use hw::{Barrier, Hal, Segment};
 
     use crate::ctrl::Timeouts;
     use crate::error::{Result, Wait};
@@ -357,7 +357,7 @@ pub mod port {
         timeouts: &Timeouts,
     ) -> Result<u32>
     where
-        H: Sleep + Barrier + Diag + ?Sized,
+        H: Hal + ?Sized,
         T: Copy + PartialEq,
         Q: Virtqueue<T>,
     {

@@ -24,7 +24,7 @@ fn dma(len: usize) -> Dma {
 #[test]
 fn control_futures_are_send() {
     let ctrl = Controller::new(ZeroMmio, Config::new(Quirks::NONE)).unwrap();
-    let hal = NopHal::<ZeroMmio, Dma>::new();
+    let hal = NopHal::new();
     let reset = ctrl.reset(&hal);
     assert_send(&reset);
     println!("reset future: {} bytes", size_of_val(&reset));
@@ -53,7 +53,7 @@ fn host_futures_are_send() {
     use xhci::ring::EventRing;
     use xhci::xfer::Interrupter;
     let ctrl = Controller::new(ZeroMmio, Config::new(Quirks::NONE)).unwrap();
-    let hal = NopHal::<ZeroMmio, Dma>::new();
+    let hal = NopHal::new();
     let commands = CommandRing::new(dma(64 * 16), 64, Quirks::NONE).unwrap();
     let ev = EventRing::new(dma(16 * 16), 16).unwrap();
     let intr = Interrupter::new(

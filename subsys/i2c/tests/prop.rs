@@ -2,8 +2,7 @@
 //! rules, and the SMBus emulation end to end over the ideal adapter
 //! against a reference EEPROM and a PEC echo target.
 
-use hw::dma::HostDma;
-use hw::{ArrayMmio, NopHal, hal::block_on};
+use hw::{NopHal, hal::block_on};
 use i2c::smbus::pec;
 use i2c::{
     Addr, BusError, Client, Data, Emulated, ErrorKind, I2C_SMBUS_BLOCK_MAX, Msg, MsgFlags,
@@ -12,7 +11,7 @@ use i2c::{
 use i2c_model::{CrcEcho, Eeprom, Fault, SimI2c, TargetBus, crc8};
 use proptest::prelude::*;
 
-type H = NopHal<ArrayMmio<1>, HostDma<Vec<u8>>>;
+type H = NopHal;
 const A: Addr = Addr::new(0x50);
 const E: Addr = Addr::new(0x2c);
 

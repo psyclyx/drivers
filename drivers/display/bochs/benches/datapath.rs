@@ -9,11 +9,10 @@
 use bochs::{Config, Controller, MmioTransport, PciId};
 use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use hw::dma::HostDma;
 use hw::{ArrayMmio, NopHal, PciKey};
 
 type Bar = ArrayMmio<1024>;
-type Hal = NopHal<Bar, HostDma<[u8; 0]>>;
+type Hal = NopHal;
 
 fn device(bar: &Bar) -> Controller<MmioTransport<&Bar>> {
     // ID 0xB0C5, 16 MiB of VRAM, 8 bytes of QEMU extensions.

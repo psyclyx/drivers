@@ -93,6 +93,8 @@ Kani harnesses (`scripts/kani.sh -p pure-i8042`: 8 of 8 verified). The
 
 ## Performance
 
+Measured before cohesion pass 4 and not re-run since.
+
 `cargo bench -p pure-i8042` (criterion, `ArrayMmio<2>` registers, x86_64,
 release profile; the data path takes no `Hal`). Measured on a shared machine
 with other builds running, so treat the numbers as upper bounds:

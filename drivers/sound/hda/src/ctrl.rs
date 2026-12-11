@@ -41,6 +41,7 @@
 //! returns after one step ([`Recovery::Manual`]).
 
 use core::time::Duration;
+use hw::Hal;
 
 use hw::pci::PciKey;
 use hw::time::{ms, us};
@@ -1037,7 +1038,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// off (`use_pio_for_commands`). The zeroed ring page is published
     /// with the [`Fence::DmaWrite`](hw::Fence) Linux's `writel()` implies
     /// before the first base write.
-    pub async fn init_cmd_io<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub async fn init_cmd_io<H: Hal>(&mut self, hal: &H) -> Result<()> {
         self.cmd.reset();
         hal.fence(hw::Fence::DmaWrite);
         let corb = self.cmd.corb_bus_addr().0;
@@ -1114,11 +1115,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// to 0xc0. No-op if already initialised. A controller that detects
     /// no codecs still initialises (Linux: "keep running the rest for the
     /// runtime PM"); read [`codec_mask`](Self::codec_mask) afterwards.
-    pub async fn init_chip<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        full_reset: bool,
-    ) -> Result<()> {
+    pub async fn init_chip<H: Hal>(&mut self, hal: &H, full_reset: bool) -> Result<()> {
         if self.is_chip_init() {
             return Ok(());
         }
@@ -1182,7 +1179,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `snd_hda_bus_reset`: stop and re-initialise the chip with a full
     /// link reset. The codecs' state is lost; the caller re-initialises
     /// them (`snd_hda_bus_reset_codecs`).
-    pub async fn bus_reset<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub async fn bus_reset<H: Hal>(&mut self, hal: &H) -> Result<()> {
         self.in_reset = true;
         let r = async {
             self.stop_chip(hal).await?;
@@ -1204,7 +1201,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// chip is reset ("accessing to a non-existing codec often screws up
     /// the controller chip"). Returns the surviving mask; `NoCodecs` if
     /// none.
-    pub async fn detect_codecs<H: Sleep + Barrier + Diag>(&mut self, hal: &H) -> Result<u16> {
+    pub async fn detect_codecs<H: Hal>(&mut self, hal: &H) -> Result<u16> {
         let max_slots = quirks::max_codecs(self.cfg.board.driver);
         let probe_mask = self.cfg.codec_probe_mask();
         if let Some(m) = probe_mask
@@ -1383,11 +1380,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// Perform the I/O an [`Escalation`] needs: a bus reset for
     /// `BusReset` (`codec_exec_verb`), stopping the command DMA engines
     /// for `SingleCmd` (`snd_hdac_bus_stop_cmd_io`), nothing otherwise.
-    pub async fn recover<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        step: Escalation,
-    ) -> Result<()> {
+    pub async fn recover<H: Hal>(&mut self, hal: &H, step: Escalation) -> Result<()> {
         match step {
             Escalation::BusReset => self.bus_reset(hal).await,
             Escalation::SingleCmd => self.stop_cmd_io(hal).await,
@@ -1411,11 +1404,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// mode); with [`Recovery::Manual`] it returns after the first step.
     /// Either way a failure is [`Fault::NoResponse`] carrying the step, and
     /// the codec's outstanding count is reset.
-    pub async fn exec_verb<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        verb: Verb,
-    ) -> Result<u32> {
+    pub async fn exec_verb<H: Hal>(&mut self, hal: &H, verb: Verb) -> Result<u32> {
         let cad = verb.cad();
         loop {
             let r = match self.mode {
@@ -1444,7 +1433,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// One verb through the CORB: submit (draining the RIRB while it is
     /// full), then the response.
-    async fn corb_cmd<H: Sleep + Barrier + Diag>(&mut self, hal: &H, verb: Verb) -> Result<u32> {
+    async fn corb_cmd<H: Hal>(&mut self, hal: &H, verb: Verb) -> Result<u32> {
         let cad = verb.cad();
         while self.submit_verb(hal, verb)? == Submit::Busy {
             // "process pending verbs"
@@ -1454,7 +1443,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     /// `azx_rirb_get_response`: the RIRB wait, then the ladder on a timeout.
-    async fn get_response<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cad: u8) -> Result<u32> {
+    async fn get_response<H: Hal>(&mut self, hal: &H, cad: u8) -> Result<u32> {
         loop {
             match self.wait_response(hal, cad).await {
                 Err(Error::Timeout { .. }) => {}
@@ -1482,7 +1471,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// mode, then at the slow interval for the rest of
     /// [`Timeouts::response`] ("too slow response"); only slow when not
     /// polling or on NVIDIA.
-    async fn wait_response<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cad: u8) -> Result<u32> {
+    async fn wait_response<H: Hal>(&mut self, hal: &H, cad: u8) -> Result<u32> {
         let t = self.cfg.timeouts;
         let mut slow = t.response;
         if self.polling && !self.cfg.needs_damn_long_delay() {
@@ -1505,7 +1494,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// immediate command interface, [`Timeouts::immediate`] to become free
     /// and again to answer. A timeout is `NoResponse` with no fallback
     /// (Linux logs "send_cmd timeout" / "get_response timeout", `-EIO`).
-    async fn single_cmd<H: Sleep + Barrier + Diag>(&mut self, hal: &H, verb: Verb) -> Result<u32> {
+    async fn single_cmd<H: Hal>(&mut self, hal: &H, verb: Verb) -> Result<u32> {
         let t = self.cfg.timeouts.immediate;
         let cad = verb.cad();
         let no_response = Fault::NoResponse {
@@ -1548,19 +1537,13 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// Read parameter `param` of node `nid` on codec `cad`
     /// (`snd_hdac_read_parm`).
-    pub async fn read_parm<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cad: u8,
-        nid: u8,
-        param: u8,
-    ) -> Result<u32> {
+    pub async fn read_parm<H: Hal>(&mut self, hal: &H, cad: u8, nid: u8, param: u8) -> Result<u32> {
         self.exec_verb(hal, Verb::get_parameter(cad, nid, param)?)
             .await
     }
     /// Send `verb` with `payload` to `nid` and return the response
     /// (`snd_hdac_codec_read`).
-    pub async fn codec_read<H: Sleep + Barrier + Diag>(
+    pub async fn codec_read<H: Hal>(
         &mut self,
         hal: &H,
         cad: u8,
@@ -1573,7 +1556,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
     /// Send `verb` with `payload` to `nid`, discarding the response
     /// (`snd_hdac_codec_write`; with `sync_write` Linux waits too).
-    pub async fn codec_write<H: Sleep + Barrier + Diag>(
+    pub async fn codec_write<H: Hal>(
         &mut self,
         hal: &H,
         cad: u8,
@@ -1731,7 +1714,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     /// `snd_hdac_stream_reset` for `s`, zeroing its position buffer entry.
-    pub async fn reset_stream<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
+    pub async fn reset_stream<H: Hal, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         s: &mut Stream<M2, D2>,
@@ -1742,7 +1725,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `snd_hdac_stream_setup` for `s`, then enable the position buffer
     /// (`DPLBASE.ENABLE`) if this controller uses it and it is not yet on.
-    pub async fn setup_stream<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
+    pub async fn setup_stream<H: Hal, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         s: &mut Stream<M2, D2>,
@@ -1767,7 +1750,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// BDL for `segments`/`geometry`/`format` with this chip's BDL options,
     /// and set the descriptor up. The codec side
     /// ([`crate::codec::init::setup_stream`]) follows.
-    pub async fn prepare_stream<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
+    pub async fn prepare_stream<H: Hal, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         s: &mut Stream<M2, D2>,
@@ -1789,7 +1772,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// (`snd_hdac_stream_sync`, whose timeout Linux ignores), clear the
     /// `SSYNC` bits. A single stream is a group of one. The payload is
     /// published with a [`Fence::DmaWrite`](hw::Fence) before `RUN`.
-    pub async fn start_streams<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
+    pub async fn start_streams<H: Hal, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         streams: &mut [&mut Stream<M2, D2>],
@@ -1825,7 +1808,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// bits, wait for every `RUN` bit to read clear (resetting any stream
     /// that does not stop in time, as `snd_hdac_stream_sync` does on its
     /// last iteration), clear `SSYNC`.
-    pub async fn stop_streams<H: Sleep + Barrier + Diag, M2: Mmio, D2: DmaBuffer>(
+    pub async fn stop_streams<H: Hal, M2: Mmio, D2: DmaBuffer>(
         &mut self,
         hal: &H,
         streams: &mut [&mut Stream<M2, D2>],

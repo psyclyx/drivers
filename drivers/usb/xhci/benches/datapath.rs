@@ -38,7 +38,7 @@ use xhci::xfer::{BulkRequest, Completion, Doorbells, Interrupter, TransferRing};
 /// doorbells at 0x2000, as the device model lays them out.
 type Mmio = ArrayMmio<0xc00>;
 type Dma = HostDma<Vec<u8>>;
-type Hal = NopHal<Mmio, Dma>;
+type Hal = NopHal;
 
 /// The doorbell write in isolation, for `cargo asm`.
 #[inline(never)]

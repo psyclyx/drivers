@@ -38,22 +38,10 @@ fn bench(c: &mut Criterion) {
         sec: 7,
     };
     let arm = regs(0x0004_1031);
-    let rtc = Controller::new(
-        &arm,
-        pl031::AmbaId::read_from(&arm)
-            .and_then(Config::for_amba)
-            .unwrap(),
-    )
-    .unwrap();
+    let rtc = Controller::new(&arm, Config::for_amba_regs(&arm).unwrap()).unwrap();
     arm.set_word(0x00, now.to_secs().cast_unsigned() as u32);
     let st = regs(0x0028_0031);
-    let rtc2 = Controller::new(
-        &st,
-        pl031::AmbaId::read_from(&st)
-            .and_then(Config::for_amba)
-            .unwrap(),
-    )
-    .unwrap();
+    let rtc2 = Controller::new(&st, Config::for_amba_regs(&st).unwrap()).unwrap();
     let e = Stv2Time::encode(&now, None).unwrap();
     st.set_word(0x00, e.time.0);
     st.set_word(0x30, e.bcd_year);

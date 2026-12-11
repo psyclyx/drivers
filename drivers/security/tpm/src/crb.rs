@@ -15,7 +15,8 @@
 //! passed in as [`StartMethod`] and [`CrbLayout`]; the start methods that
 //! need firmware to run the command are reported as `Unsupported`.
 
-use hw::{Barrier, Diag, Fence, Mmio, Sleep, log, wait};
+use hw::Hal;
+use hw::{Diag, Fence, Mmio, Sleep, log, wait};
 
 use crate::ctrl::{Config, Interface, Kind};
 use crate::error::{BadResponse, Error, Invalid, Io, Result, Unsupported, Wait};
@@ -164,7 +165,7 @@ impl CrbLayout {
     /// map). Touches the device the way Linux does: locality 0 is
     /// requested, `cmdReady` asserted to wake the registers, then `goIdle`
     /// and relinquish.
-    pub async fn identify<H: Sleep + Barrier + Diag, M: Mmio>(
+    pub async fn identify<H: Hal, M: Mmio>(
         hal: &H,
         cfg: &Config,
         regs: &M,
@@ -451,7 +452,7 @@ impl<M: Mmio> Interface for Crb<M> {
 
     /// Nothing: `crb_map_io`'s handshake is [`CrbLayout::identify`], which
     /// the caller runs to learn the layout before constructing `Crb`.
-    async fn init<H: Sleep + Barrier + Diag>(&mut self, _hal: &H, _cfg: &Config) -> Result<()> {
+    async fn init<H: Hal>(&mut self, _hal: &H, _cfg: &Config) -> Result<()> {
         // The trait is `async` for TIS's sake; CRB has nothing to wait for here.
         core::future::ready(()).await;
         if self.start == StartMethod::MemoryMapped {
@@ -466,12 +467,7 @@ impl<M: Mmio> Interface for Crb<M> {
 
     /// `__crb_request_locality`: `requestAccess`, then `locAssigned |
     /// tpmRegValidSts` within `TPM2_TIMEOUT_C`. Nothing without a head.
-    async fn request_locality<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        _l: u8,
-    ) -> Result<()> {
+    async fn request_locality<H: Hal>(&mut self, hal: &H, cfg: &Config, _l: u8) -> Result<()> {
         let Some(head) = self.head() else {
             return Ok(());
         };
@@ -491,12 +487,7 @@ impl<M: Mmio> Interface for Crb<M> {
     }
 
     /// `__crb_relinquish_locality`.
-    async fn relinquish_locality<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        cfg: &Config,
-        _l: u8,
-    ) -> Result<()> {
+    async fn relinquish_locality<H: Hal>(&mut self, hal: &H, cfg: &Config, _l: u8) -> Result<()> {
         let Some(head) = self.head() else {
             return Ok(());
         };
@@ -517,7 +508,7 @@ impl<M: Mmio> Interface for Crb<M> {
 
     /// `__crb_cmd_ready`: `CTRL_REQ.cmdReady`, cleared by the device within
     /// `TPM2_TIMEOUT_C`.
-    async fn cmd_ready<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
+    async fn cmd_ready<H: Hal>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         if !self.start.has_idle() {
             return Ok(());
         }
@@ -538,7 +529,7 @@ impl<M: Mmio> Interface for Crb<M> {
 
     /// `__crb_go_idle`: `CTRL_REQ.goIdle`, cleared by the device within
     /// `TPM2_TIMEOUT_C`.
-    async fn go_idle<H: Sleep + Barrier + Diag>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
+    async fn go_idle<H: Hal>(&mut self, hal: &H, cfg: &Config) -> Result<()> {
         if !self.start.has_idle() {
             return Ok(());
         }
@@ -558,12 +549,7 @@ impl<M: Mmio> Interface for Crb<M> {
     }
 
     /// `crb_send`.
-    async fn send<H: Sleep + Barrier + Diag>(
-        &mut self,
-        hal: &H,
-        _cfg: &Config,
-        cmd: &[u8],
-    ) -> Result<()> {
+    async fn send<H: Hal>(&mut self, hal: &H, _cfg: &Config, cmd: &[u8]) -> Result<()> {
         core::future::ready(()).await;
         // "Zero the cancel register so that the next command will not get
         // canceled."
@@ -593,12 +579,7 @@ impl<M: Mmio> Interface for Crb<M> {
     }
 
     /// `crb_recv`: the error bit, eight bytes for the length, the rest.
-    async fn recv<H: Sleep + Barrier + Diag>(
-        &mut self,
-        _hal: &H,
-        _cfg: &Config,
-        buf: &mut [u8],
-    ) -> Result<usize> {
+    async fn recv<H: Hal>(&mut self, _hal: &H, _cfg: &Config, buf: &mut [u8]) -> Result<usize> {
         core::future::ready(()).await;
         if buf.len() < HEADER_SIZE {
             return Err(Invalid::BufferTooSmall {
@@ -677,7 +658,7 @@ mod tests {
             false,
         );
         let mut buf = [0u8; 64];
-        let hal = hw::NopHal::<(), ()>::new();
+        let hal = hw::NopHal::new();
         let mut recv = |crb: &mut Crb<&ArrayMmio<0x400>>| {
             let f = core::pin::pin!(crb.recv(&hal, &Config::LINUX, &mut buf));
             match hw::exec::step(f) {

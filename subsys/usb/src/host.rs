@@ -11,8 +11,9 @@
 //! results through the caller's [`DmaBuffer`](hw::DmaBuffer).
 
 use core::time::Duration;
+use hw::Hal;
 
-use hw::{Barrier, Diag, Segment, Sleep, Timeout};
+use hw::{Barrier, Segment, Timeout};
 
 use crate::error::Wait;
 use crate::wire::ch9::{EndpointDescriptor, SetupPacket, Speed, SsEndpointCompanion};
@@ -292,8 +293,8 @@ pub struct HubInfo {
 ///
 /// Control-path methods are `async` and bounded by the `timeout` they are
 /// given; the only `Pending` they produce comes from
-/// [`Sleep::sleep`], and they take
-/// `H: Sleep + Barrier + Diag` (they wait, publish memory to the
+/// [`Sleep::sleep`](hw::Sleep::sleep), and they take
+/// `H: Hal` (they wait, publish memory to the
 /// controller and report). The data path ([`submit`](Self::submit),
 /// [`poll`](Self::poll), [`take_completion`](Self::take_completion)) is
 /// synchronous, never waits and takes only a [`Barrier`].
@@ -345,7 +346,7 @@ pub trait HostController {
     /// Allocate the HCD's representation of a device at `topology` running
     /// at `speed`: xHCI Enable Slot and the slot/EP0 contexts for it (Linux
     /// `usb_alloc_dev` -> `xhci_alloc_dev`). The device is not addressed.
-    fn enable_device<H: Sleep + Barrier + Diag>(
+    fn enable_device<H: Hal>(
         &mut self,
         hal: &H,
         topology: Topology,
@@ -356,7 +357,7 @@ pub trait HostController {
     /// Put the device in the Default state without assigning an address:
     /// xHCI Address Device with BSR (`hub_enable_device` -> `xhci_enable_device`,
     /// the "new scheme"). A no-op on HCDs without the concept.
-    fn address_device_bsr<H: Sleep + Barrier + Diag>(
+    fn address_device_bsr<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -365,7 +366,7 @@ pub trait HostController {
 
     /// Give the device its address (xHCI Address Device without BSR; other
     /// HCDs send SET_ADDRESS). Returns the address assigned.
-    fn address_device<H: Sleep + Barrier + Diag>(
+    fn address_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -373,7 +374,7 @@ pub trait HostController {
     ) -> impl Future<Output = Result<u8, TransferError>>;
 
     /// Endpoint 0's max packet size changed (`xhci_check_ep0_maxpacket`).
-    fn set_ep0_max_packet<H: Sleep + Barrier + Diag>(
+    fn set_ep0_max_packet<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -384,7 +385,7 @@ pub trait HostController {
     /// A control transfer on endpoint 0; `data` is the data stage buffer
     /// when `setup.length != 0`. Returns the bytes moved in the data
     /// stage (`usb_control_msg`). EP0 is never left halted.
-    fn control<H: Sleep + Barrier + Diag>(
+    fn control<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -396,7 +397,7 @@ pub trait HostController {
     /// Configure the device's non-control endpoints to exactly `endpoints`
     /// (xHCI Configure Endpoint; `usb_hcd_alloc_bandwidth` with the add
     /// and drop lists). An empty list deconfigures.
-    fn configure_endpoints<H: Sleep + Barrier + Diag>(
+    fn configure_endpoints<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -405,7 +406,7 @@ pub trait HostController {
     ) -> impl Future<Output = Result<(), TransferError>>;
 
     /// Tell the HCD this device is a hub (`update_hub_device`).
-    fn update_hub_device<H: Sleep + Barrier + Diag>(
+    fn update_hub_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -415,7 +416,7 @@ pub trait HostController {
 
     /// The device was reset on its port; return the HCD's state for it to
     /// Default (xHCI Reset Device, `xhci_discover_or_reset_device`).
-    fn reset_device<H: Sleep + Barrier + Diag>(
+    fn reset_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -423,7 +424,7 @@ pub trait HostController {
     ) -> impl Future<Output = Result<(), TransferError>>;
 
     /// Release the device (xHCI Disable Slot, `xhci_free_dev`).
-    fn disable_device<H: Sleep + Barrier + Diag>(
+    fn disable_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -436,7 +437,7 @@ pub trait HostController {
     /// After a stall the caller sends CLEAR_FEATURE(ENDPOINT_HALT) first
     /// (`enumerate::clear_halt` does both). Does nothing on an endpoint
     /// that is not halted.
-    fn reset_endpoint<H: Sleep + Barrier + Diag>(
+    fn reset_endpoint<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -468,7 +469,7 @@ pub trait HostController {
 
     /// Cancel every transfer queued on `endpoint` (`usb_kill_urb` on each);
     /// their completions are dropped, not reported.
-    fn cancel<H: Sleep + Barrier + Diag>(
+    fn cancel<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -483,7 +484,7 @@ pub trait HostController {
     /// (already completed: its completion is queued or taken, as when
     /// Linux's unlink loses the race). The default says
     /// [`TransferError::Unsupported`].
-    fn cancel_transfer<H: Sleep + Barrier + Diag>(
+    fn cancel_transfer<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -506,7 +507,7 @@ pub trait HostController {
     /// host's). Every endpoint gets the same count, the smallest that the
     /// request, the companions and the host allow. The default says
     /// [`TransferError::Unsupported`].
-    fn alloc_streams<H: Sleep + Barrier + Diag>(
+    fn alloc_streams<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -521,7 +522,7 @@ pub trait HostController {
     /// Return `endpoints` to plain (stream-less) operation
     /// (`usb_free_streams` -> `xhci_free_streams`). Transfers queued on
     /// them must have been cancelled first.
-    fn free_streams<H: Sleep + Barrier + Diag>(
+    fn free_streams<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -592,7 +593,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).root_port_op(port, op)
     }
     #[inline]
-    fn enable_device<H: Sleep + Barrier + Diag>(
+    fn enable_device<H: Hal>(
         &mut self,
         hal: &H,
         topology: Topology,
@@ -602,7 +603,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).enable_device(hal, topology, speed, timeout)
     }
     #[inline]
-    fn address_device_bsr<H: Sleep + Barrier + Diag>(
+    fn address_device_bsr<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -611,7 +612,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).address_device_bsr(hal, dev, timeout)
     }
     #[inline]
-    fn address_device<H: Sleep + Barrier + Diag>(
+    fn address_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -620,7 +621,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).address_device(hal, dev, timeout)
     }
     #[inline]
-    fn set_ep0_max_packet<H: Sleep + Barrier + Diag>(
+    fn set_ep0_max_packet<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -630,7 +631,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).set_ep0_max_packet(hal, dev, max_packet, timeout)
     }
     #[inline]
-    fn control<H: Sleep + Barrier + Diag>(
+    fn control<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -641,7 +642,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).control(hal, dev, setup, data, timeout)
     }
     #[inline]
-    fn configure_endpoints<H: Sleep + Barrier + Diag>(
+    fn configure_endpoints<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -651,7 +652,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).configure_endpoints(hal, dev, endpoints, timeout)
     }
     #[inline]
-    fn update_hub_device<H: Sleep + Barrier + Diag>(
+    fn update_hub_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -661,7 +662,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).update_hub_device(hal, dev, info, timeout)
     }
     #[inline]
-    fn reset_device<H: Sleep + Barrier + Diag>(
+    fn reset_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -670,7 +671,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).reset_device(hal, dev, timeout)
     }
     #[inline]
-    fn disable_device<H: Sleep + Barrier + Diag>(
+    fn disable_device<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -679,7 +680,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).disable_device(hal, dev, timeout)
     }
     #[inline]
-    fn reset_endpoint<H: Sleep + Barrier + Diag>(
+    fn reset_endpoint<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -710,7 +711,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).take_any_completion()
     }
     #[inline]
-    fn cancel<H: Sleep + Barrier + Diag>(
+    fn cancel<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -720,7 +721,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).cancel(hal, dev, endpoint, timeout)
     }
     #[inline]
-    fn cancel_transfer<H: Sleep + Barrier + Diag>(
+    fn cancel_transfer<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -735,7 +736,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).take_port_changes()
     }
     #[inline]
-    fn alloc_streams<H: Sleep + Barrier + Diag>(
+    fn alloc_streams<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -746,7 +747,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
         (**self).alloc_streams(hal, dev, endpoints, streams, timeout)
     }
     #[inline]
-    fn free_streams<H: Sleep + Barrier + Diag>(
+    fn free_streams<H: Hal>(
         &mut self,
         hal: &H,
         dev: DeviceHandle,
@@ -786,7 +787,7 @@ impl<HC: HostController + ?Sized> HostController for &mut HC {
 /// `timeout`. On timeout the transfer is cancelled before returning.
 /// Completions of other transfers on the endpoint taken meanwhile are
 /// discarded (Linux's caller owns the endpoint for the call).
-pub async fn transfer_msg<HC: HostController, H: Sleep + Barrier + Diag>(
+pub async fn transfer_msg<HC: HostController, H: Hal>(
     host: &mut HC,
     hal: &H,
     dev: DeviceHandle,

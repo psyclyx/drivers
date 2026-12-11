@@ -5,10 +5,6 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
-use core::time::Duration;
-
 use common::*;
 use hw::error::Kind;
 use hw::regmap::RegMap;
@@ -20,20 +16,6 @@ use uart8250::wire::{Divisor, LineSettings};
 use uart8250::{AccessWidth, PortFlags, PortType, Result};
 use uart8250_model::{Chip, ModelConfig, Uart8250Model};
 
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
-
 /// What bring-up returns: autoconfig's and startup's findings, the
 /// divisor, and the `LSR` the drain wait ended on.
 type Up = (Detected, Detected, Divisor, Lsr);
@@ -41,13 +23,18 @@ type Up = (Detected, Detected, Divisor, Lsr);
 /// `autoconfig`, `startup`, 115200 8N1, two bytes out and the drain:
 /// every step a console takes, over any register block.
 fn up<M: hw::Mmio>(sim: &S, ctrl: &mut Controller<M>) -> Result<Up> {
-    let found = run_within(sim, ms(500), ctrl.autoconfig(sim))?;
-    let started = run_within(sim, ms(500), ctrl.startup(sim))?;
+    let found = sim
+        .run_within(ms(500), ctrl.autoconfig(sim))
+        .expect("hung")?;
+    let started = sim.run_within(ms(500), ctrl.startup(sim)).expect("hung")?;
     let div = ctrl.configure(LineSettings::EIGHT_N1, BAUD, false)?;
     for b in *b"ok" {
-        run_within(sim, ms(500), ctrl.write_byte_blocking(sim, b))?;
+        sim.run_within(ms(500), ctrl.write_byte_blocking(sim, b))
+            .expect("hung")?;
     }
-    let lsr = run_within(sim, ms(500), ctrl.wait_for_xmitr(sim, true))?;
+    let lsr = sim
+        .run_within(ms(500), ctrl.wait_for_xmitr(sim, true))
+        .expect("hung")?;
     Ok((found, started, div, lsr))
 }
 
@@ -171,13 +158,19 @@ fn gone_during_autoconfig_never_yields_a_port_type() {
         let sim = model(chip, 0);
         let m = faulty(&sim, ());
         let mut ctrl = Controller::new(&m, cfg).unwrap();
-        let clean = run_within(&sim, ms(500), ctrl.autoconfig(&sim)).unwrap();
+        let clean = sim
+            .run_within(ms(500), ctrl.autoconfig(&sim))
+            .expect("hung")
+            .unwrap();
         let n = m.accesses();
         for k in 0..=n {
             let sim = model(chip, 0);
             let m = faulty(&sim, GoneAfter { accesses: k });
             let mut ctrl = Controller::new(&m, cfg).unwrap();
-            match run_within(&sim, ms(500), ctrl.autoconfig(&sim)) {
+            match sim
+                .run_within(ms(500), ctrl.autoconfig(&sim))
+                .expect("hung")
+            {
                 Ok(v) => assert_eq!(v, clean, "{chip:?} k = {k}: Ok with a different result"),
                 Err(e) => assert_eq!(e.kind(), Kind::Gone, "{chip:?} k = {k}: {e:?}"),
             }

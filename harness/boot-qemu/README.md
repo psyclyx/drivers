@@ -162,7 +162,7 @@ boot-qemu-x86); the rows below are the ones this machine runs.
 | `pl011_loopback`         | `pl011` | PASS   | `pure-pl011` on the second UART `pl011@9040000`: id, `pl011_startup`, 115200 8N1 from 24 MHz, `CR.LBE` loopback, 64 bytes out and back error-free, drain, shutdown (SKIP without a second `-serial`) |
 | `gic_timer_irq`          | `gic` (+`arm-timer`) | PASS | `pure-gic` with real interrupts, `PSTATE.I` still masked: Linux's GICv3 bring-up (or GICv2 by `PIDR2`), the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged from `ICC_IAR1_EL1` ~1.1 ms after arming, then an SGI to self and a software-pended SPI, each EOId |
 | `pci_port_services`      | `pci`   | PASS   | `pure-pci` over the ECAM with a `pcie-root-port` (slot 1) and a `pci-testdev` behind it: enumerate keeping the harness's buses and BARs and match every function and BAR it found; the root port's link, slot capabilities, slot commands through the command-completed handshake, AER root enable, ACS, MSI-X programmed through its own table; a secondary bus reset that clears the test device's BAR0, the wait for it, and reprogramming |
-| `concurrent_bring_up`    | `concurrent` | PASS | nvme + ahci + virtio-blk brought up at once on `PollingQemuHal` (sleep = `hw::time::Deadline`), three pinned futures in `hw::exec::Task`s polled round-robin by a loop that also checksums; asserts all three finish, every device's milestone span overlaps another's, at least two are split by another device's milestones, and the loop had passes to itself (see `harness/scenarios/src/concurrent.rs`) |
+| `concurrent_bring_up`    | `concurrent` | PASS | nvme + ahci + virtio-blk brought up at once on `PollingQemuHal` (sleep = `hw::time::Deadline`), three pinned futures in `hw::exec::Task`s polled round-robin by a loop that also checksums; asserts all three finish, some device's milestones are split by another device's (independent of which device is fast: QEMU's NVMe and virtio-blk can finish inside their first poll), and the loop had passes to itself while a bring-up waited (see `harness/scenarios/src/concurrent.rs`) |
 
 Milestone 1 output (QEMU 11.1.2, `cortex-a57`):
 
@@ -267,7 +267,7 @@ Collected while integrating; the drivers were not modified.
   to name a buffer type even when no list is passed. A no-list variant (as
   `prps_for_small_transfer` already is for one page) or a default `D` would
   remove the turbofish.
-* `Controller::new` and `IoQueuePair::new` each take an `H::Mmio` by value.
+* `Controller::new` and `IoQueuePair::new` each take an `M: Mmio` by value.
   With `VolatileMmio: Copy` that is free; a kernel whose mapping handle is
   not `Copy` has to produce a second handle to the same BAR. Documenting
   that the pair's handle only ever touches the doorbell range would let such

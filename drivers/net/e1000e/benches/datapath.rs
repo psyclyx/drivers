@@ -20,7 +20,7 @@ use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, NopHal};
 
 /// BAR0 is 128 KiB; the queue registers end below 0x4000.
-type BenchHal = NopHal<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 type Tx = TxQueue<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
 type Rxq = RxQueue<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
 

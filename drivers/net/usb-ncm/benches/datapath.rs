@@ -21,12 +21,12 @@
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
 use hw::dma::HostDma;
-use hw::{ArrayMmio, BusAddr, NopHal};
+use hw::{BusAddr, NopHal};
 use usb_ncm::wire::cdc::Notification;
 use usb_ncm::{Limits, LinkState, NtbFormat, Push, RxParser, TxAggregator, TxParams};
 
 type Dma = HostDma<Vec<u8>>;
-type Hal = NopHal<ArrayMmio<4>, Dma>;
+type Hal = NopHal;
 
 /// What `Ncm::bind` negotiates with a typical high-speed device
 /// (dwNtbOutMaxSize 32 KiB, divisor 4, remainder 0, alignment 4).

@@ -15,7 +15,6 @@ use apic::{
     XApic,
 };
 use criterion::{Criterion, criterion_group, criterion_main};
-use hw::dma::HostDma;
 use hw::{ArrayMmio, NopHal};
 
 /// MSRs as plain memory: what a bench can measure the driver against.
@@ -45,7 +44,7 @@ impl Msr for MsrFile {
 }
 
 type Page = ArrayMmio<1024>;
-type Hal = NopHal<&'static Page, HostDma<Vec<u8>>>;
+type Hal = NopHal;
 
 #[inline(never)]
 pub fn probe_eoi(apic: &LocalApic<XApic<&Page>>) {

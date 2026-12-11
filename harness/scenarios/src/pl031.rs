@@ -46,8 +46,9 @@ pub fn rtc(ctx: &mut Ctx) -> Result {
     // SAFETY: the PL031's 4 KiB register page on every `-M virt`, device
     // memory, touched only through this value for the scenario's duration.
     let regs = unsafe { VolatileMmio::new(BASE as *mut u8, 0x1000) };
-    let Some(cfg) = pl031::AmbaId::read_from(&regs).and_then(Config::for_amba) else {
-        skip!("no PL031 at {BASE:#x}");
+    let cfg = match Config::for_amba_regs(&regs) {
+        Ok(c) => c,
+        Err(e) => skip!("no PL031 at {BASE:#x}: {e}"),
     };
     let rtc = match Controller::new(regs, cfg) {
         Ok(r) => r,

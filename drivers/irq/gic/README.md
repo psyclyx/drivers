@@ -107,7 +107,10 @@ and running priority, keeps level interrupts pending while their line is
 high, models EOI mode 0 and 1, the non-secure priority views, RWP and
 WAKER settling in virtual time (the model catches up with `sim::catch_up` at every access), and
 injects stuck RWP, a redistributor that never wakes, a locked `SRE`, a
-fixed PPI configuration and a vanished GIC.
+fixed PPI configuration and a vanished GIC. It decodes the interrupt banks
+(`IGROUPR` … `ICFGR`, GICv2 `ITARGETSR`, `IROUTER`) with `hw::regmap::lookup`
+over the driver's `GICD` / `GICV2_DIST` maps, so bank sizes and strides are
+the maps' `array(count, stride)` rows; its behaviour is written independently.
 
 ## Verification
 
@@ -132,6 +135,8 @@ no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown`
 and `x86_64-unknown-none` builds.
 
 ## Performance
+
+Measured before cohesion pass 4 and not re-run since.
 
 `cargo bench -p pure-gic` (criterion; registers in plain memory: a `Cell`
 system-register file for `CpuIf`, `ArrayMmio` for MMIO; x86_64, release;

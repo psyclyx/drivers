@@ -165,7 +165,7 @@ logs, the `Event::Ignored` the driver emits (`sim.events()`).
 
 Control futures are `Send` whenever the register block is `Sync`
 (`ctrl::tests::control_futures_are_send`; `ArrayMmio` is `Cell`-backed, so
-the test uses an inert `Sync` block). Their sizes (x86_64, debug):
+the test uses `hw::testing::ZeroMmio`). Their sizes (x86_64, debug):
 `identify` 1376 B, `reset` 1272 B, `watchdog` 1144 B, `power_up_link`
 1160 B. Miri: the unit
 tests pass under `MIRIFLAGS=-Zmiri-disable-isolation` (proptest's failure
@@ -175,9 +175,10 @@ no-allocation claim.
 
 ## Performance
 
-`cargo bench -p pure-igc` (criterion, `NopHal<ArrayMmio, HostDma<Vec<u8>>>`,
+`cargo bench -p pure-igc` (criterion, `NopHal`,
 x86_64, one 1514-byte frame per iteration, release profile; a loaded
-32-thread host, so upper bounds). igb's numbers from its README for the same
+32-thread host, so upper bounds; measured before cohesion pass 4 and not
+re-run since). igb's numbers from its README for the same
 benchmark:
 
 | Benchmark | What it measures | igc | igb |

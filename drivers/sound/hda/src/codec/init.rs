@@ -9,7 +9,8 @@
 //! through its verb execution. The decisions (which amp value, which pin
 //! control, which outputs to mute) are pure functions beside them.
 
-use hw::{Barrier, Diag, DmaBuffer, Mmio, Sleep, wait};
+use hw::Hal;
+use hw::{DmaBuffer, Mmio, wait};
 
 use super::parser::{AutoPinConfig, MAX_OUTS, OutType};
 use super::path::{NidPath, OutputPaths, Paths};
@@ -24,7 +25,7 @@ use crate::wire::{
 
 /// `set_pin_target` + `update_pin_ctl`: correct `val` against the pin's
 /// capabilities and write `SET_PIN_WIDGET_CONTROL`. Returns what was written.
-pub async fn set_pin_ctl<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, const N: usize>(
+pub async fn set_pin_ctl<H: Hal, M: Mmio, D: DmaBuffer, const N: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -45,7 +46,7 @@ pub async fn set_pin_ctl<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, const
 
 /// `set_pin_eapd`: turn the external amplifier on or off if the pin has
 /// EAPD (`AC_PINCAP_EAPD`); `inv_eapd` inverts the sense (some codecs).
-pub async fn set_pin_eapd<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, const N: usize>(
+pub async fn set_pin_eapd<H: Hal, M: Mmio, D: DmaBuffer, const N: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -75,7 +76,7 @@ pub async fn set_pin_eapd<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, cons
 
 /// `update_amp` for one amp: `SET_AMP_GAIN_MUTE` on both channels of
 /// `dir` (index `idx` for inputs) to `value` (gain in bits 6..0, mute bit 7).
-pub async fn set_amp<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, const N: usize>(
+pub async fn set_amp<H: Hal, M: Mmio, D: DmaBuffer, const N: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -122,13 +123,7 @@ fn has_amp_out<const N: usize>(codec: &Codec<N>, path: &NidPath, i: usize) -> bo
 /// amp set the activation value (`activate_amp_out`). Amps on widgets
 /// still used by another active path are left alone when deactivating
 /// (`check_and_activate_amp`).
-pub async fn activate_path<
-    H: Sleep + Barrier + Diag,
-    M: Mmio,
-    D: DmaBuffer,
-    const N: usize,
-    const P: usize,
->(
+pub async fn activate_path<H: Hal, M: Mmio, D: DmaBuffer, const N: usize, const P: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -209,13 +204,7 @@ pub async fn activate_path<
 /// path with power control (not the AFG) goes to D0 if the path is active
 /// (or power-down is not allowed), else D3, writing only where
 /// `GET_POWER_STATE` disagrees. Returns the last node changed.
-pub async fn path_power_update<
-    H: Sleep + Barrier + Diag,
-    M: Mmio,
-    D: DmaBuffer,
-    const N: usize,
-    const P: usize,
->(
+pub async fn path_power_update<H: Hal, M: Mmio, D: DmaBuffer, const N: usize, const P: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -250,7 +239,7 @@ pub async fn path_power_update<
 /// `snd_hdac_sync_power_state`: poll `GET_POWER_STATE` on `nid` until the
 /// actual state is `target` or the codec reports an error (then wait
 /// 20 ms), for at most 500 ms. Returns the last status read.
-pub async fn sync_power_state<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
+pub async fn sync_power_state<H: Hal, M: Mmio, D: DmaBuffer>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     cad: u8,
@@ -281,7 +270,7 @@ pub async fn sync_power_state<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
 /// times: `SET_POWER_STATE` on the function group, on every widget with
 /// power control (`snd_hda_codec_set_power_to_all`), and sync, stopping
 /// when the codec does not report an error. Returns the final status.
-pub async fn set_power_state<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, const N: usize>(
+pub async fn set_power_state<H: Hal, M: Mmio, D: DmaBuffer, const N: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -329,7 +318,7 @@ pub async fn set_power_state<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, c
 /// in the default order: `SET_CHANNEL_STREAMID` then `SET_STREAM_FORMAT`
 /// (`pcm_format_first` reverses them for some codecs).
 #[allow(clippy::too_many_arguments)]
-pub async fn setup_stream<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
+pub async fn setup_stream<H: Hal, M: Mmio, D: DmaBuffer>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     cad: u8,
@@ -366,7 +355,7 @@ pub async fn setup_stream<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
 }
 
 /// `really_cleanup_stream`: detach the converter (stream 0, format 0).
-pub async fn cleanup_stream<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
+pub async fn cleanup_stream<H: Hal, M: Mmio, D: DmaBuffer>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     cad: u8,
@@ -383,7 +372,7 @@ pub async fn cleanup_stream<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer>(
 
 /// `snd_hda_jack_pin_sense`: trigger the measurement if the pin needs it
 /// (`AC_PINCAP_TRIG_REQ`), then read `GET_PIN_SENSE`.
-pub async fn read_pin_sense<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, const N: usize>(
+pub async fn read_pin_sense<H: Hal, M: Mmio, D: DmaBuffer, const N: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -401,7 +390,7 @@ pub async fn read_pin_sense<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, co
 
 /// `snd_hda_jack_detect_state` for a pin without a cached jack table: a
 /// non-detectable pin counts as present (`detect_pin_state`).
-pub async fn jack_present<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, const N: usize>(
+pub async fn jack_present<H: Hal, M: Mmio, D: DmaBuffer, const N: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -456,13 +445,7 @@ pub const fn output_pin_ctl(
 
 /// `set_output_and_unmute`: write the pin control, activate the path,
 /// turn EAPD on.
-pub async fn init_output_path<
-    H: Sleep + Barrier + Diag,
-    M: Mmio,
-    D: DmaBuffer,
-    const N: usize,
-    const P: usize,
->(
+pub async fn init_output_path<H: Hal, M: Mmio, D: DmaBuffer, const N: usize, const P: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -486,13 +469,7 @@ pub async fn init_output_path<
 /// `init_multi_out` + `init_extra_out`: every output path of `out` with
 /// its group's pin control, then D0 for the path widgets (`set_path_power`
 /// with the paths active).
-pub async fn init_outputs<
-    H: Sleep + Barrier + Diag,
-    M: Mmio,
-    D: DmaBuffer,
-    const N: usize,
-    const P: usize,
->(
+pub async fn init_outputs<H: Hal, M: Mmio, D: DmaBuffer, const N: usize, const P: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -528,13 +505,7 @@ pub async fn init_outputs<
 /// `create_input_ctls`' pin half + `init_input_src` for one input path:
 /// `PIN_IN` (with the default VREF for microphones) on the pin, activate
 /// the path, D0 for its widgets.
-pub async fn init_input_path<
-    H: Sleep + Barrier + Diag,
-    M: Mmio,
-    D: DmaBuffer,
-    const N: usize,
-    const P: usize,
->(
+pub async fn init_input_path<H: Hal, M: Mmio, D: DmaBuffer, const N: usize, const P: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -661,12 +632,7 @@ pub const fn automute_decision(
 /// `do_automute` for one pin: write pin control 0 to mute, the group's
 /// target to unmute (never touching pins retasked as inputs), and EAPD
 /// to match.
-pub async fn apply_automute_pin<
-    H: Sleep + Barrier + Diag,
-    M: Mmio,
-    D: DmaBuffer,
-    const N: usize,
->(
+pub async fn apply_automute_pin<H: Hal, M: Mmio, D: DmaBuffer, const N: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,
@@ -693,7 +659,7 @@ pub async fn apply_automute_pin<
 
 /// `snd_hda_gen_update_outputs`: apply an [`OutputMutes`] decision to the
 /// configuration's pins.
-pub async fn apply_automute<H: Sleep + Barrier + Diag, M: Mmio, D: DmaBuffer, const N: usize>(
+pub async fn apply_automute<H: Hal, M: Mmio, D: DmaBuffer, const N: usize>(
     hal: &H,
     ctrl: &mut Controller<M, D>,
     codec: &Codec<N>,

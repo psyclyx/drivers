@@ -9,8 +9,9 @@
 //! 112-byte status buffer) plus one for task management. Payload never
 //! passes through here, only its [`Segment`].
 
+use hw::Hal;
 use hw::lifecycle;
-use hw::{Barrier, Diag, DmaBuffer, Fence, Segment, Sleep, Timeout, log, wait};
+use hw::{Barrier, Diag, DmaBuffer, Fence, Segment, Timeout, log, wait};
 use scsi::{Cdb, Lun, Sense, Status, opcode};
 use usb::config::Configuration;
 use usb::enumerate::{clear_halt, set_interface};
@@ -968,16 +969,17 @@ impl<const N: usize> Uas<N> {
     /// ([`Unsupported::QueueDepth`]).
     pub async fn configure_endpoints<
         HC: HostController,
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
         host: &mut HC,
         hal: &H,
         usb: &usb::Config,
         dev: &Device,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         current_alts: &mut [u8; 32],
     ) -> Result<()> {
         set_interface(
@@ -1050,7 +1052,7 @@ impl<const N: usize> Uas<N> {
     /// halted pipe), and return its result. On timeout the command is
     /// aborted ([`abort_task`](Self::abort_task), Linux's error handler)
     /// and [`Error::Timeout`] returned. Needs an otherwise idle tag table.
-    pub async fn command<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn command<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1125,7 +1127,7 @@ impl<const N: usize> Uas<N> {
     /// Unlink the data transfers of commands that ended with an error or
     /// were aborted, one transfer each (`usb_unlink_urb`), reap what
     /// completed meanwhile, and pass commands that finish to `f`.
-    async fn unlink_marked<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    async fn unlink_marked<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1183,7 +1185,7 @@ impl<const N: usize> Uas<N> {
     /// after a transaction error or babble the host reset alone; Linux
     /// escalates to a device reset instead), and retry the work list.
     /// Commands that finish go to `f`.
-    pub async fn recover<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn recover<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1222,7 +1224,7 @@ impl<const N: usize> Uas<N> {
     /// [`tmf_tag`](Self::tmf_tag)); [`BUSY`] if one
     /// is pending.
     #[allow(clippy::too_many_arguments)]
-    pub async fn task_management<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn task_management<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1294,7 +1296,7 @@ impl<const N: usize> Uas<N> {
     /// posted, as Linux's does. Returns the device's answer (or the TMF's
     /// error).
     #[allow(clippy::too_many_arguments)]
-    pub async fn abort_task<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn abort_task<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1328,7 +1330,7 @@ impl<const N: usize> Uas<N> {
     /// table, and report them with `report` (Linux reports an aborted
     /// command through the error handler, not the transport).
     #[allow(clippy::too_many_arguments)]
-    async fn local_abort<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    async fn local_abort<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1380,7 +1382,7 @@ impl<const N: usize> Uas<N> {
     /// command for that LUN is dropped by the device: they are finished
     /// here with [`HostByte::Reset`] and passed to `f`.
     #[allow(clippy::too_many_arguments)]
-    pub async fn logical_unit_reset<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn logical_unit_reset<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1444,11 +1446,7 @@ impl<const N: usize> Uas<N> {
 
     /// Cancel all four pipes (`usb_kill_anchored_urbs` ×3), ignoring a
     /// host that is already gone.
-    async fn kill_all<HC: HostController, H: Sleep + Barrier + Diag>(
-        &mut self,
-        host: &mut HC,
-        hal: &H,
-    ) -> Result<()> {
+    async fn kill_all<HC: HostController, H: Hal>(&mut self, host: &mut HC, hal: &H) -> Result<()> {
         for a in self.intf.pipes.addresses() {
             match host.cancel(hal, self.dev, a, self.cfg.timeouts.ctrl).await {
                 Ok(()) | Err(TransferError::Disconnected | TransferError::ControllerGone) => {}
@@ -1459,7 +1457,7 @@ impl<const N: usize> Uas<N> {
     }
 
     /// Release the streams (`uas_free_streams`), ignoring a gone device.
-    async fn free_streams<HC: HostController, H: Sleep + Barrier + Diag>(
+    async fn free_streams<HC: HostController, H: Hal>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1488,7 +1486,7 @@ impl<const N: usize> Uas<N> {
     /// streams. The caller then resets the device (`usb_reset_device`:
     /// `usb::enumerate::port_init` with `existing`) and calls
     /// [`post_reset`](Self::post_reset).
-    pub async fn prepare_reset<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn prepare_reset<HC: HostController, H: Hal>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1507,16 +1505,17 @@ impl<const N: usize> Uas<N> {
     /// [`State::Failed`].
     pub async fn post_reset<
         HC: HostController,
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
         host: &mut HC,
         hal: &H,
         usb: &usb::Config,
         dev: &Device,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         current_alts: &mut [u8; 32],
     ) -> Result<()> {
         self.dev = dev.handle;
@@ -1533,7 +1532,7 @@ impl<const N: usize> Uas<N> {
     /// Linux `uas_wait_for_pending_cmnds`: keep servicing the table until
     /// it is empty, for at most `Timeouts::drain`; finished commands go
     /// to `f`.
-    pub async fn drain<HC: HostController, H: Sleep + Barrier + Diag, D: DmaBuffer>(
+    pub async fn drain<HC: HostController, H: Hal, D: DmaBuffer>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1568,7 +1567,7 @@ impl<const N: usize> Uas<N> {
     /// finish everything pending with [`HostByte::NoConnect`] (to `f`) and
     /// free the streams. Errors from a host that already lost the device
     /// are ignored.
-    pub async fn disconnect<HC: HostController, H: Sleep + Barrier + Diag>(
+    pub async fn disconnect<HC: HostController, H: Hal>(
         &mut self,
         host: &mut HC,
         hal: &H,
@@ -1589,10 +1588,11 @@ impl<const N: usize> Uas<N> {
     #[allow(clippy::too_many_arguments)]
     pub async fn unbind<
         HC: HostController,
-        H: Sleep + Barrier + Diag,
+        H: Hal,
         D: DmaBuffer,
         const I: usize,
         const E: usize,
+        const R: usize,
     >(
         &mut self,
         host: &mut HC,
@@ -1600,7 +1600,7 @@ impl<const N: usize> Uas<N> {
         usb: &usb::Config,
         dev: &Device,
         iobuf: &mut D,
-        config: &Configuration<I, E>,
+        config: &Configuration<I, E, R>,
         current_alts: &mut [u8; 32],
     ) -> Result<()> {
         if !self.is_idle() {
@@ -1638,16 +1638,17 @@ impl<const N: usize> Uas<N> {
 #[allow(clippy::too_many_arguments)]
 pub async fn bind<
     HC: HostController,
-    H: Sleep + Barrier + Diag,
+    H: Hal,
     const N: usize,
     const I: usize,
     const E: usize,
+    const R: usize,
 >(
     host: &mut HC,
     hal: &H,
     usb: &usb::Config,
     dev: &Device,
-    config: &Configuration<I, E>,
+    config: &Configuration<I, E, R>,
     current_alts: &mut [u8; 32],
     cfg: Config,
     strings: (Option<&str>, Option<&str>),
@@ -1702,7 +1703,7 @@ mod tests {
     use core::future::{Future, ready};
     use core::time::Duration;
     use hw::dma::HostDma;
-    use hw::{ArrayMmio, BusAddr, NopHal};
+    use hw::{BusAddr, NopHal};
     use std::vec::Vec;
     use usb::host::{EndpointInfo, HubInfo, PortOp, Topology};
     use usb::wire::ch9::{SetupPacket, Speed};
@@ -1712,7 +1713,7 @@ mod tests {
     use crate::wire::SenseIu;
 
     type Dma = HostDma<Vec<u8>>;
-    type Nop = NopHal<ArrayMmio<4>, Dma>;
+    type Nop = NopHal;
 
     /// Records every submit as (endpoint, token, stream); fails the
     /// submits whose index is in `fail` with `error`.
@@ -1738,7 +1739,7 @@ mod tests {
 
     macro_rules! ok {
         ($($name:ident($($a:ty),*) -> $t:ty = $v:expr;)*) => {$(
-            fn $name<H: hw::Sleep + hw::Barrier + hw::Diag>(&mut self, _: &H, $(_: $a),*) -> impl Future<Output = core::result::Result<$t, TransferError>> {
+            fn $name<H: hw::Hal>(&mut self, _: &H, $(_: $a),*) -> impl Future<Output = core::result::Result<$t, TransferError>> {
                 ready(Ok($v))
             }
         )*};
@@ -2135,7 +2136,7 @@ mod tests {
         alts: &mut [u8; 32],
         io: &mut Dma,
     ) {
-        hw::testing::assert_send(&bind::<_, _, 4, 8, 16>(
+        hw::testing::assert_send(&bind::<_, _, 4, 8, 16, { usb::config::RAW_DEFAULT }>(
             &mut *host,
             hal,
             usb,

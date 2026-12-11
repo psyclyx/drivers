@@ -174,7 +174,7 @@ impl fmt::Display for Event<'_> {
 /// driver chose not to act on. Keep the `// linux:` citation beside it.
 ///
 /// ```
-/// use hw::{Label, NopHal, ArrayMmio, dma::HostDma};
+/// use hw::{Label, NopHal};
 ///
 /// # const DEVICE: &str = "e1000e";
 /// #[derive(Debug, Clone, Copy)]
@@ -184,7 +184,7 @@ impl fmt::Display for Event<'_> {
 ///     fn name(&self) -> &'static str { "PhyReset" }
 /// }
 ///
-/// let hal = NopHal::<ArrayMmio<4>, HostDma<[u8; 0]>>::new();
+/// let hal = NopHal::new();
 /// let r: Result<(), &str> = Err("semaphore busy");
 /// // linux: e1000_phy_hw_reset() result ignored in e1000e_reset()
 /// hw::ignore(&hal, Step::PhyReset, r);

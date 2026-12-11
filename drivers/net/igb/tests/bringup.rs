@@ -494,28 +494,11 @@ fn gigabit_link_up_waits_for_the_partner_without_sleeping() {
 
 #[test]
 fn control_futures_are_send() {
-    use hw::dma::HostDma;
-    use hw::testing::assert_send;
-    // A stateless register block (ArrayMmio's cells are not `Sync`): every
-    // read is zero, which `new` accepts.
-    #[derive(Clone, Copy)]
-    struct Bar0;
-    impl hw::Mmio for Bar0 {
-        fn read32(&self, _: usize) -> u32 {
-            0
-        }
-        fn write32(&self, _: usize, _: u32) {}
-        fn read16(&self, _: usize) -> u16 {
-            0
-        }
-        fn write16(&self, _: usize, _: u16) {}
-        fn read8(&self, _: usize) -> u8 {
-            0
-        }
-        fn write8(&self, _: usize, _: u8) {}
-    }
-    let hal = hw::NopHal::<Bar0, HostDma<Vec<u8>>>::new();
-    let mut ctrl = igb::Controller::new(Bar0, config()).unwrap();
+    use hw::testing::{ZeroMmio, assert_send};
+    // `ArrayMmio`'s cells are not `Sync`; every read of `ZeroMmio` is zero,
+    // which `new` accepts.
+    let hal = hw::NopHal::new();
+    let mut ctrl = igb::Controller::new(ZeroMmio, config()).unwrap();
     assert_send(&ctrl.reset(&hal));
     assert_send(&ctrl.watchdog(&hal));
     assert_send(&ctrl.validate_nvm_checksum(&hal));

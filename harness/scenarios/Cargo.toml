@@ -20,6 +20,7 @@ role = "harness"
 [dependencies]
 hw.workspace = true
 hal-baremetal.workspace = true
+probe.workspace = true                              # metrics.rs: the end-of-run wait summary
 pci.workspace = true
 # One optional dependency per driver scenario; the feature of the same name
 # (below) turns the scenario on.

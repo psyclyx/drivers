@@ -22,7 +22,7 @@ use virtio::ring::split::SplitQueue;
 use virtio::ring::wire::{PackedDesc, UsedElem, packed_used_flags};
 use virtio::ring::{NotifyReg, QueueOptions, Virtqueue};
 
-type BenchHal = NopHal<ArrayMmio<0x1000>, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 type Split = SplitQueue<HostDma<Vec<u8>>, ArrayMmio<0x1000>, u32, 256>;
 type Packed = PackedQueue<HostDma<Vec<u8>>, ArrayMmio<0x1000>, u32, 256>;
 

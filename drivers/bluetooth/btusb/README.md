@@ -94,14 +94,16 @@ runs `probe::audit::sync` (and `fences`) over enumeration, `identify`,
 open, setup, the HCI init, an ACL connection with data echoed back over
 coalesced 7-byte transfers and an LE scan, on the model host (which
 fences and rings a doorbell per transfer handed over, its value the
-transfer's bus address): every command written to the command buffer is
+transfer's bus range): every command written to the command buffer is
 synced for the device and every received byte synced for the CPU before
-it is read. The auditor's read rule restarts at every doorbell; the test
-keeps a read finding only if a doorbell republished that receive slot
-since its `sync_for_cpu` (the DMA API's rule per buffer, which `probe`
-cannot see: reading slot B after resubmitting slot A is fine). No
-finding. `tests/gone.rs`: `ModelHost::vanish_after(k)` for every host
-operation of that path: every run ends `Gone`, none panics or hangs.
+it is read. The read rule is the DMA API's, per buffer:
+`audit::sync(..).publishing(usb_model::published)` checks a read against
+the last doorbell that published *its* bytes, so reading slot B after
+resubmitting slot A is fine (Phase 5 of cohesion pass 4; Phase 4 filtered
+the findings by hand in the test). No finding. `tests/gone.rs`:
+`ModelHost::vanish_after(k)` for every host operation of that path, each
+step bounded by `Sim::run_within`: every run ends `Gone`, none panics or
+hangs.
 
 Counts: 16 unit tests, 18 integration tests (15 in usb.rs, 1 in send.rs,
 1 audit, 1 removal sweep; 16 before Phase 4 of cohesion pass 4); all pass
@@ -121,7 +123,8 @@ Longer streams and every split point are the proptests' job.
 ## Performance
 
 `cargo bench -p pure-btusb --bench datapath`, release profile, x86_64,
-from `HostDma` memory:
+from `HostDma` memory. Measured before cohesion pass 4 and not re-run
+since:
 
 | Bench | Time | What |
 |-------|------|------|

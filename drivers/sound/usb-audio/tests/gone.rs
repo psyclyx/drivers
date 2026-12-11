@@ -17,10 +17,9 @@ use usb::host::HostController;
 use usb_audio::{Direction, FrameRing, PcmFormats, Playback, Request};
 use usb_model::VirtualDevice;
 use usb_model::audio::{Uac1Speaker, Uac2Interface};
-use usb_model::sweep::{End, run_bounded, sweep};
+use usb_model::sweep::{End, HANG, sweep};
 
 fn path(w: &mut World) -> Result<(), End> {
-    let start = w.sim.now();
     let sim = w.sim.clone();
     w.bring_up()
         .map_err(|e| End::err("bring_up", e.kind(), &e))?;
@@ -30,7 +29,7 @@ fn path(w: &mut World) -> Result<(), End> {
     let mut audio = w
         .controller()
         .map_err(|e| End::err("attach", e.kind(), &e))?;
-    match run_bounded(&sim, start, audio.bind(&mut w.bus())) {
+    match sim.run_within(HANG, audio.bind(&mut w.bus())) {
         None => return Err(End::Hung("bind")),
         Some(r) => r.map_err(|e| End::err("bind", e.kind(), &e))?,
     }
@@ -40,7 +39,7 @@ fn path(w: &mut World) -> Result<(), End> {
         rate: 48000,
         channels: 2,
     };
-    let o = match run_bounded(&sim, start, audio.open(&mut w.bus(), r)) {
+    let o = match sim.run_within(HANG, audio.open(&mut w.bus(), r)) {
         None => return Err(End::Hung("open")),
         Some(r) => r.map_err(|e| End::err("open", e.kind(), &e))?,
     };
@@ -79,7 +78,7 @@ fn path(w: &mut World) -> Result<(), End> {
     if done == 0 {
         return Err(End::err("nothing played", Kind::Device, &()));
     }
-    match run_bounded(&sim, start, audio.close(&mut w.bus(), &o)) {
+    match sim.run_within(HANG, audio.close(&mut w.bus(), &o)) {
         None => Err(End::Hung("close")),
         Some(r) => r.map_err(|e| End::err("close", e.kind(), &e)),
     }

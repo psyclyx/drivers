@@ -457,7 +457,7 @@ fn irq_handle_acknowledges_and_the_controller_applies() {
 #[test]
 fn control_futures_are_send() {
     let mut rtc = Controller::new(hw::testing::ZeroMmio, Config::pc()).unwrap();
-    let hal = hw::testing::SendHal::<hw::dma::HostDma<[u8; 0]>>::new();
+    let hal = hw::NopHal::new();
     let read = rtc.read_time(&hal);
     hw::testing::assert_send(&read);
     // The README records these (debug build).

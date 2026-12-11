@@ -5,34 +5,27 @@ mod common;
 
 use common::*;
 use pl031::quirks::Variant;
-use pl031::{Config, Controller, Error, RtcTime};
+use pl031::{Config, Controller, Error, RtcTime, Unsupported};
 use pl031_model::{Fault, ModelConfig, RtcModel};
 use sim::{DMA_BASE, FlatRegs, Sim};
 
 #[test]
 fn vanished_cell_is_gone() {
     let sim = Sim::new(RtcModel::new(ModelConfig::default()), DMA_BASE);
-    let cfg = pl031::AmbaId::read_from(&sim.mmio())
-        .and_then(Config::for_amba)
-        .unwrap();
+    let cfg = Config::for_amba_regs(&sim.mmio()).unwrap();
     sim.with_device(|m, _| m.vanish());
-    assert!(
-        pl031::AmbaId::read_from(&sim.mmio())
-            .and_then(Config::for_amba)
-            .is_none(),
-        "all ones is no PrimeCell"
-    );
+    // All ones in the id registers is a departed cell, not "not a PL031".
+    assert_eq!(Config::for_amba_regs(&sim.mmio()), Err(Error::Gone));
     assert!(matches!(Controller::new(sim.mmio(), cfg), Err(Error::Gone)));
 }
 
 #[test]
 fn not_a_pl031() {
     let sim = Sim::new(FlatRegs::new(0x1000), DMA_BASE);
-    assert!(
-        pl031::AmbaId::read_from(&sim.mmio())
-            .and_then(Config::for_amba)
-            .is_none(),
-        "zero PCellID"
+    // Zero PCellID: answers, but no PrimeCell.
+    assert_eq!(
+        Config::for_amba_regs(&sim.mmio()),
+        Err(Error::Unsupported(Unsupported::NotPl031))
     );
 }
 

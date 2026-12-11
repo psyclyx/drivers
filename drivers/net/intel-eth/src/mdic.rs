@@ -376,7 +376,7 @@ mod tests {
     }
 
     fn read(m: Mdic<Vocab>, phy: &Phy, reg: u32) -> Result<u16, Error> {
-        let hal = NopHal::<(), ()>::new();
+        let hal = NopHal::new();
         let f = pin!(m.read(&hal, phy, reg));
         match exec::step(f) {
             Poll::Ready(r) => r,

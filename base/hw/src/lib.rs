@@ -103,7 +103,7 @@ mod proofs;
 #[cfg(test)]
 const DEVICE: &str = "test";
 
-pub use amba::AmbaId;
+pub use amba::{AmbaId, NotAmba};
 pub use array_mmio::ArrayMmio;
 pub use bits::{Bits, Field, Register};
 pub use bytes::{ByteSource, DmaBytes};
@@ -120,5 +120,3 @@ pub use ring::{ConstShift, DescRing, DynShift, EntryShift, PhaseRing, Ring, Ring
 pub use tags::TagSet;
 pub use time::Instant;
 pub use wait::{Bound, Waited};
-#[allow(deprecated)]
-pub use wait::{WaitError, wait_bit, wait_field, wait_for};

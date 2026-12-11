@@ -37,7 +37,7 @@ a changed signature.
 | `Sleep: Clock` | `sleep(d) -> Self::Delay<'_>` (may return early) | control paths that wait |
 | `Barrier` | `fence(Fence)` | data paths that publish or consume memory |
 | `Diag` | `log`, `log_enabled`, `events_enabled`, `event` (all defaulted) | control paths that report |
-| `Hal: Sleep + Barrier + Diag` | still names `type Mmio`/`type Dma` during pass 4 | existing drivers |
+| `Hal` | blanket alias of `Sleep + Barrier + Diag` (no associated types) | methods that wait *and* publish memory |
 
 Ask for the narrowest bound: a data path takes `B: Barrier`, a wait
 `H: Sleep + Diag`, an IRQ entry nothing. `Sleep::Delay` is a named type so
@@ -61,8 +61,7 @@ Each returns `Result<T, Waited<W>>`; `?` turns it into the crate's
 register read). `timeout.last` carries the last register value a `field`/
 `bit` wait read. Every wait reports `Event::Waited` (label, bound,
 elapsed, outcome) to an observing caller, so drivers do not log their own
-timeouts. The pre-label `wait_for`/`wait_field`/`wait_bit` and `WaitError`
-remain as `#[deprecated]` shims until every driver has moved.
+timeouts.
 
 Two more shapes, both reporting `Event::Waited` the same way:
 
@@ -83,7 +82,9 @@ loop {
 `Paced` keeps the driver's loop (and its `&mut self` borrows, so the
 future stays `Send`) and only owns the clock, the interval and the
 report; its rustdoc shows the hda `sync_power_state`, sdhci ACMD41 and
-e1000e `wait_autoneg` loops in this form. A register in configuration
+e1000e `wait_autoneg` loops in this form. A state machine that says how
+long it wants before its next step (ipmi) sleeps that instead with
+`w.not_yet_in(interval, last)`, under the same deadline. A register in configuration
 space is waited on with `wait::field`/`bit` through
 `pci::ConfigMmio::new(&cfg)` (an `Mmio` view of a `PciConfig`), so an
 all-ones read there is `Gone` too.
@@ -153,13 +154,16 @@ fields from `bitfield!`, shape, whether a write may publish memory).
 ### Memory and tags
 
 * `ring::{Ring, PhaseRing, DescRing}`: verified index math and the
-  host-produced descriptor ring with its doorbell.
+  host-produced descriptor ring with its doorbell. `DescRing::restore(head,
+  rung, tail)` and `PhaseRing::restore(head, phase)` rebuild a queue from
+  the three numbers it reported, so a queue moves between contexts as its
+  buffer plus a `Copy` state.
 * `tags::TagSet<T>`: command slots as a bit set — `reserve` (lowest
   free), `reserve_in(mask)`, `reserve_tag(n)`, `release`, `take_all`, and
   `drain(done)` (release and iterate the finished tags, lowest first).
 * `dma::Segment`, `bytes::ByteSource` as before.
 
-### PCI function view
+### Bus views
 
 * `PciConfig`, `Capabilities`, `MsixCap`/`MsixTable` as before.
 * `pci::{ExtCapabilities, find_ext_capability}`: the extended list at
@@ -172,6 +176,9 @@ fields from `bitfield!`, shape, whether a write may publish memory).
   `TERADICI`).
 * `pci::ConfigMmio<C>`: configuration space as an `Mmio`, for typed
   registers and `wait::field`/`bit` (offsets past `u16` read all ones).
+* `amba::AmbaId::identify(regs) -> Result<AmbaId, NotAmba>`: a PrimeCell's
+  peripheral id, telling a cell that is gone (an id register read all ones)
+  from a page that is not a PrimeCell; `read_from` is its `.ok()`.
 
 ### Running futures without an executor
 
@@ -180,9 +187,10 @@ pinned future and its output so one loop can advance several bring-ups.
 With `Sleep::Delay = time::Deadline` (`hal-baremetal::PollingHal`) a
 sleeping driver yields instead of blocking. `testing::assert_send(&fut)`
 checks a control future is `Send`: build it over `testing::ZeroMmio` (a
-zero-sized `Sync` register block that reads zero), `HostDma` and
-`testing::SendHal<D>` (`NopHal<ZeroMmio, D>`), never polled. `ArrayMmio`
-is `Cell`-based, so a future holding `&ArrayMmio` is not `Send`.
+zero-sized `Sync` register block that reads zero), `testing::ZeroConfig`
+(the same for configuration space), `HostDma` and `NopHal`, never polled.
+`ArrayMmio` is `Cell`-based, so a future holding `&ArrayMmio` is not
+`Send`.
 
 ## Verification
 
@@ -192,14 +200,16 @@ is `Cell`-based, so a future holding `&ArrayMmio` is not `Send`.
 | `tags::TagSet` | T3 | Kani: reserve takes the lowest free (all u32 states), reserve_tag/release, drain yields exactly done ∩ reserved in order (all u8 states); proptest against a list model |
 | `pci::ExtCapabilities` | T3 | Kani: the walk reads at most 480 headers from an adversarial device (inductive step plus initial budget); doc test over a built list |
 | `wait::Bound`, `wait::Backoff` | T3 | Kani: deadline saturation for all u64; `max_probes` covers the wait loop under any clock that advances ≥ `poll` per sleep; `Backoff::next_interval` never shrinks and doubles only below the cap (all u64); the backoff loop lands its last look on the deadline and never looks more often than `max_probes`; proptests of the same |
-| `wait::{until, field, bit, backoff}`, `wait::Paced` | T1 | unit tests: immediate, late, timeout with last value, all-ones, events emitted / not built when disabled; Linux's pci and mmc schedules; `Paced` reports Ready, TimedOut (with `last`) and Failed (an early `?`) exactly once; futures `Send` over `ZeroMmio`; proptest of the backoff schedule; doctests of the hda, sdhci and e1000e shapes |
+| `wait::{until, field, bit, backoff}`, `wait::Paced` | T1 | unit tests: immediate, late, timeout with last value, all-ones, events emitted / not built when disabled; Linux's pci and mmc schedules; `Paced` reports Ready, TimedOut (with `last`) and Failed (an early `?`) exactly once, and sleeps caller-chosen intervals (`not_yet_in`) under one deadline; futures `Send` over `ZeroMmio`; proptest of the backoff schedule; doctests of the hda, sdhci and e1000e shapes |
 | `pci::ConfigMmio` | T1 | unit test against a byte array (every width, window, out of range); doctest of a config-space wait that reports `Gone` |
 | `errors!`, `Error<V>` | T1 | unit tests and doctests: every row form, `Display`, `Kind`, `?` from `Waited`, `cfg` rows (gated off, gated on, a block whose only row is gated off) |
 | `regs!`, `regmap::lookup` | T1 | unit tests and proptest (array rows invert `Reg::at`), doctest |
 | `lifecycle`, `event`, `exec`, `time` | T1 | unit tests and doctests |
 | `pci::pcie` | T1 | field positions against `pci_regs.h`, proptests of the size codes |
+| `DescRing::restore`, `PhaseRing::restore` | T3 | Kani: for every (head, rung, tail) on rings of 2..4 slots, `restore` accepts exactly the triples with the rung tail between head and tail, rebuilds that state (length, owed doorbell) and restores to itself; a rejected triple leaves the ring empty; doctest |
+| `amba::AmbaId`, `testing` | T1 | unit tests: QEMU's PL011/PL031 ids, CoreSight, not-a-PrimeCell, all ones and one id byte register gone mid-read; `ZeroMmio`/`ZeroConfig`/`NopHal` are `Sync` and their futures `Send` |
 
-Counts: 67 unit tests, 29 doctests, 23 Kani harnesses
+Counts: 67 unit tests, 32 doctests, 24 Kani harnesses
 (`scripts/kani.sh -p hw`).
 
 ## Performance
@@ -214,9 +224,5 @@ descriptor write each compile to one memory instruction.
 
 ## Known gaps
 
-* Transitional until the end of cohesion pass 4: `Hal` still carries
-  `type Mmio`/`type Dma`, `NopHal` still has its `<M, D>` parameters, and
-  the deprecated `wait_*` shims remain (crates still using them carry a
-  marked `#![allow(deprecated)]`).
 * `errors!` tuple rows take at most four fields, each used by the
   message.

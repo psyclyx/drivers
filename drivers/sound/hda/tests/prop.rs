@@ -157,7 +157,7 @@ proptest! {
     /// writes with wrapping pointers.
     #[test]
     fn command_io_matches_fifo_model(ops in prop::collection::vec((0u8..3, 0u8..4), 1..300)) {
-        let hal = NopHal::<ArrayMmio<0x60>, HostDma<Vec<u8>>>::new();
+        let hal = NopHal::new();
         let mmio = ArrayMmio::<0x60>::new();
         let mut io = CommandIo::new(HostDma::new(vec![0u8; RB_BYTES], BusAddr(0x10_0000))).unwrap();
         let mut pending: Vec<std::collections::VecDeque<u32>> = vec![std::collections::VecDeque::default(); 4];

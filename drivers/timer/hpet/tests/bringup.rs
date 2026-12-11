@@ -318,7 +318,7 @@ fn control_futures_are_send() {
         ..Config::LINUX
     };
     let mut ctrl = hpet::Controller::new(SyncRegs, cfg).unwrap();
-    let hal = hw::NopHal::<SyncRegs, hw::dma::HostDma<[u8; 0]>>::new();
+    let hal = hw::NopHal::new();
     let mut t = ctrl.timer(0, SyncRegs).unwrap();
     let periodic = t.set_state_periodic(&hal, 1_000_000);
     hw::testing::assert_send(&periodic);

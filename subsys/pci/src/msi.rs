@@ -36,6 +36,16 @@ fn msix_control<C: PciConfig + ?Sized>(
     Ok(())
 }
 
+/// `PCI_MSI_FLAGS`, whose bits 15:11 are reserved: all ones is the function
+/// gone ([`Error::Gone`]), and nothing should be written back.
+fn msi_flags<C: PciConfig + ?Sized>(cfg: &C, pos: u16) -> Result<u16, Error> {
+    let v = cfg.read16(pos + PCI_MSI_FLAGS);
+    if v == u16::MAX {
+        return Err(Error::Gone);
+    }
+    Ok(v)
+}
+
 impl<C: PciConfig> Device<C> {
     fn msi_pos(&self) -> Result<u16, Error> {
         self.caps()
@@ -61,7 +71,7 @@ impl<C: PciConfig> Device<C> {
     pub fn msi_enable(&self, msg: MsiMsg, nvec: u16) -> Result<u16, Error> {
         let pos = self.msi_pos()?;
         let cfg = self.config();
-        let info = MsiInfo::decode(cfg.read16(pos + PCI_MSI_FLAGS));
+        let info = MsiInfo::decode(msi_flags(cfg, pos)?);
         if nvec == 0 || nvec > 32 || nvec > info.vec_count() {
             return Err(Error::Invalid(Invalid::MsiVectors(nvec)));
         }
@@ -86,7 +96,7 @@ impl<C: PciConfig> Device<C> {
         }
         cfg.write16(pos + info.data_pos(), msg.data as u16);
         let _ = cfg.read16(pos + PCI_MSI_FLAGS);
-        self.intx(false);
+        self.intx(false)?;
         cfg.write16(pos + PCI_MSI_FLAGS, ctl | PCI_MSI_FLAGS_ENABLE);
         if info.can_mask {
             // Unmask the vectors in use; the rest stay masked.
@@ -102,9 +112,9 @@ impl<C: PciConfig> Device<C> {
     pub fn msi_disable(&self) -> Result<(), Error> {
         let pos = self.msi_pos()?;
         let cfg = self.config();
-        let ctl = cfg.read16(pos + PCI_MSI_FLAGS);
+        let ctl = msi_flags(cfg, pos)?;
         cfg.write16(pos + PCI_MSI_FLAGS, ctl & !PCI_MSI_FLAGS_ENABLE);
-        self.intx(true);
+        self.intx(true)?;
         Ok(())
     }
 
@@ -163,7 +173,7 @@ impl<C: PciConfig> Device<C> {
         for (i, m) in msgs.iter().enumerate() {
             table.write_message(i as u16, *m);
         }
-        self.intx(false);
+        self.intx(false)?;
         for i in 0..msgs.len() {
             table.set_masked(i as u16, false);
         }
@@ -181,7 +191,7 @@ impl<C: PciConfig> Device<C> {
             PCI_MSIX_FLAGS_ENABLE | PCI_MSIX_FLAGS_MASKALL,
             0,
         );
-        self.intx(true);
+        self.intx(true)?;
         Ok(())
     }
 }

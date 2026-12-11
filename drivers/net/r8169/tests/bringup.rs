@@ -479,10 +479,10 @@ fn phy_firmware_is_applied_where_linux_applies_it() {
 fn control_futures_are_send() {
     use hw::NopHal;
     use hw::dma::HostDma;
-    use hw::testing::assert_send;
+    use hw::testing::{ZeroConfig, ZeroMmio, assert_send};
     type M = SyncMmio;
     type D = HostDma<Vec<u8>>;
-    let hal = NopHal::<M, D>::new();
+    let hal = NopHal::new();
     let m = M::new();
     m.write32(regs::TX_CONFIG.offset, 0x541 << 20); // RTL8168h
     let cfg = Config::for_pci(PciKey::new(PciId::new(0x10ec, 0x8168))).unwrap();
@@ -490,7 +490,7 @@ fn control_futures_are_send() {
     let buf = D::new(vec![0u8; 4096], hw::BusAddr(0x10_0000));
     let mut tx = r8169::TxQueue::new(
         D::new(vec![0u8; 4096], hw::BusAddr(0x20_0000)),
-        M::new(),
+        ZeroMmio,
         64,
         ctrl.chip(),
     )
@@ -531,19 +531,10 @@ fn control_futures_are_send() {
     }
 }
 
-/// A configuration space that is `Sync`: reads zero, drops writes. Only
-/// the types matter to `assert_send`.
-struct ZeroConfig;
-
-impl hw::PciConfig for ZeroConfig {
-    fn read32(&self, _: u16) -> u32 {
-        0
-    }
-    fn write32(&self, _: u16, _: u32) {}
-}
-
 /// A register file that is `Sync` (`ArrayMmio` keeps `Cell`s, so a future
-/// borrowing it is not `Send`): what a kernel's MMIO handle is.
+/// borrowing it is not `Send`): what a kernel's MMIO handle is. Not
+/// `hw::testing::ZeroMmio`: `Controller::new` identifies the chip from
+/// `TxConfig`, so the block must hold a value.
 struct SyncMmio(Vec<core::sync::atomic::AtomicU32>);
 
 impl SyncMmio {

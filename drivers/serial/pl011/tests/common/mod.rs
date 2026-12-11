@@ -23,7 +23,7 @@ pub fn fast() -> Timeouts {
 }
 
 /// A simulation around a model of `variant`, with the driver attached
-/// through `AmbaId::read_from` + `Config::for_amba` (the PeriphID path).
+/// through `Config::for_amba_regs` (the PeriphID path).
 pub fn world(variant: Variant) -> (S, P) {
     let model = ModelConfig {
         variant,
@@ -33,14 +33,12 @@ pub fn world(variant: Variant) -> (S, P) {
 }
 
 /// The driver's configuration for `model`, read from its `PeriphID`
-/// registers (`AmbaId::read_from` + `Config::for_amba`), with [`fast`] bounds.
+/// registers (`Config::for_amba_regs`), with [`fast`] bounds.
 pub fn config_for(model: ModelConfig) -> Config {
     let sim = Sim::new(Pl011Model::new(model), DMA_BASE);
     Config {
         timeouts: fast(),
-        ..hw::AmbaId::read_from(&sim.mmio())
-            .and_then(|id| Config::for_amba(id, model.uartclk))
-            .expect("a PL011 PeriphID")
+        ..Config::for_amba_regs(&sim.mmio(), model.uartclk).expect("a PL011 PeriphID")
     }
 }
 

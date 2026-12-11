@@ -4,8 +4,8 @@
 //! needs (the README records them: `cargo test --test futures -- --nocapture`).
 
 use hw::dma::HostDma;
-use hw::testing::assert_send;
-use hw::{BusAddr, Mmio, NopHal, Segment};
+use hw::testing::{ZeroMmio, assert_send};
+use hw::{BusAddr, NopHal, Segment};
 use virtio::ctrl::{Config, Controller, Timeouts};
 use virtio::error::Wait;
 use virtio::pci::modern::Modern;
@@ -14,28 +14,8 @@ use virtio::ring::split::SplitQueue;
 use virtio::ring::{QueueOptions, exec_on};
 use virtio::{PciId, PciKey, balloon, blk, console, gpu, net, rng, scsi};
 
-/// A `Sync` register window that reads zero (as `hal-baremetal`'s
-/// `VolatileMmio` is `Sync`; `ArrayMmio` is not, and a future holding `&M`
-/// across a sleep is `Send` only if `M: Sync`).
-#[derive(Clone, Copy)]
-struct Bar;
-impl Mmio for Bar {
-    fn read32(&self, _: usize) -> u32 {
-        0
-    }
-    fn write32(&self, _: usize, _: u32) {}
-    fn read16(&self, _: usize) -> u16 {
-        0
-    }
-    fn write16(&self, _: usize, _: u16) {}
-    fn read8(&self, _: usize) -> u8 {
-        0
-    }
-    fn write8(&self, _: usize, _: u8) {}
-}
-
 type D = HostDma<Vec<u8>>;
-type Q = SplitQueue<D, Bar, u32, 16>;
+type Q = SplitQueue<D, ZeroMmio, u32, 16>;
 
 fn buf(n: usize) -> D {
     HostDma::new(vec![0; n], BusAddr(0x10_0000))
@@ -43,8 +23,17 @@ fn buf(n: usize) -> D {
 
 #[test]
 fn control_futures_are_send() {
-    let hal = NopHal::<Bar, D>::new();
-    let xport = Modern::new(Bar, 64, Bar, 0x1000, 4, Bar, Some((Bar, 0x100))).unwrap();
+    let hal = NopHal::new();
+    let xport = Modern::new(
+        ZeroMmio,
+        64,
+        ZeroMmio,
+        0x1000,
+        4,
+        ZeroMmio,
+        Some((ZeroMmio, 0x100)),
+    )
+    .unwrap();
     let cfg = Config::for_pci(PciKey::new(PciId::new(0x1af4, 0x1042))).unwrap();
     let mut ctrl = Controller::new(xport, cfg).unwrap();
     let opts = QueueOptions::from_features(ctrl.features());

@@ -262,7 +262,7 @@ teardown: let (ring, regs) = tx.into_buffers();
   (`wait_cfg_done`, `identify_phy_pch`, `check_serdes_link`,
   `set_d0_lplu_poemb`, `check_phy_hang`, ...). `lan.rs` stays one file: at
   640 lines it is one concern (the 82571-family sequences).
-* **Future sizes** (`size_of_val`, x86_64, `NopHal` + a stub `Mmio`):
+* **Future sizes** (`size_of_val`, x86_64, `NopHal` + `hw::testing::ZeroMmio`):
   `reset` 1544 bytes, `watchdog` 1440 bytes, `configure` 1088 bytes. Most
   of it is the `Config` copy the `Hw` environment borrows from (1.3 KiB,
   dominated by `Timeouts`).
@@ -288,4 +288,10 @@ teardown: let (ring, regs) = tx.into_buffers();
 * The LTR capability values for `platform_pm_pch_lpt` come from PCI config space;
   the caller provides them through `IchState::ltr_max`.
 * Statistics (`e1000e_update_stats`) are left to the caller: the offsets are in
-  `regs::stats` and the counters are read-to-clear.
+  `regs::stats` and the counters are read-to-clear. igb and igc accumulate
+  into `intel_eth::stats::HwStats`; e1000e does not yet, because its update
+  is not a register table: on 82577+ the half-duplex collision counters are
+  PHY registers read under the PHY semaphore (`e1000e_update_phy_stats()`,
+  BM wakeup-page access), `COLC` sets `collision_delta` rather than adding,
+  and the read list differs per family (`PBECCSTS` on LPT+). A port is an
+  async `Controller` step with its own tables.

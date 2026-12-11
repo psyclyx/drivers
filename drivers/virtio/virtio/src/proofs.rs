@@ -5,12 +5,14 @@
 //! *all* inputs of the given width, so where the proptests sample, these
 //! exhaust.
 
+#[cfg(feature = "blk")]
 use crate::blk::wire::{DiscardSegment, OutHdr, Status};
 #[cfg(feature = "blk")]
 use crate::blk::{Request, chain_segments};
 use crate::features::{Features, negotiate};
 #[cfg(feature = "net")]
 use crate::net::rx::{mergeable_buf_len, mergeable_min_buf_len};
+#[cfg(feature = "net")]
 use crate::net::wire::{CtrlHdr, GOOD_PACKET_LEN, HDR_LEN_V1, NetHdr, PAGE_SIZE};
 use crate::pci::legacy::queue_pfn;
 use crate::quirks::{DeviceType, identify};
@@ -171,6 +173,7 @@ fn negotiate_is_masked_intersection() {
 
 /// virtio-net header and control header round-trip; `is_gso` ignores
 /// the ECN bit.
+#[cfg(feature = "net")]
 #[kani::proof]
 fn net_header_roundtrip() {
     let h = NetHdr {
@@ -313,6 +316,7 @@ fn pci_id_arithmetic() {
 /// accepted exactly for `lun <= 0x3fff` and decodes back to its target and
 /// LUN; the response header and code round-trip; the sense length is
 /// clamped to `VIRTIO_SCSI_SENSE_SIZE`.
+#[cfg(feature = "scsi")]
 #[kani::proof]
 fn scsi_lun_and_response_roundtrip() {
     use crate::scsi::wire::{CmdResp, Lun, MAX_LUN, Response, SENSE_SIZE};
@@ -343,6 +347,7 @@ fn scsi_lun_and_response_roundtrip() {
 /// virtio-gpu: the control header and the response type round-trip, every
 /// type is at most one of "ok" and "error", and `Rect::fits` never
 /// overflows and implies the rectangle's far corner lies in the surface.
+#[cfg(feature = "gpu")]
 #[kani::proof]
 fn gpu_header_and_rect() {
     use crate::gpu::wire::{CtrlHdr, Rect, Response};
@@ -391,6 +396,7 @@ fn console_queue_numbering() {
 /// virtio-balloon: `towards_target()` lands `actual` on the host's target
 /// rounded up to a whole guest page, and `set_page_pfns()` writes
 /// `pages_per_page` consecutive PFNs starting at `page_to_balloon_pfn()`.
+#[cfg(feature = "balloon")]
 #[kani::proof]
 #[kani::unwind(17)]
 fn balloon_target_and_pfns() {
@@ -418,7 +424,7 @@ fn balloon_target_and_pfns() {
 /// virtio-rng `copy_data()` and virtio-input: the delivered length is
 /// clamped to both the buffer and the used length; the event codec
 /// round-trips; setting a bitmap bit sets exactly that bit.
-#[cfg(feature = "rng")]
+#[cfg(all(feature = "rng", feature = "input"))]
 #[kani::proof]
 fn rng_clamp_and_input_codecs() {
     use crate::input::wire::{Event, bit_set, set_bit};

@@ -4,10 +4,6 @@
 
 mod common;
 
-use core::future::Future;
-use core::pin::pin;
-use core::time::Duration;
-
 use apic::{Config, Dest, IoApic, Ipi, LocalApic, NoMsr, Polarity, Result, Timer, Trigger, XApic};
 use apic_model::{ApicModel, IOAPIC_BASE, ModelConfig};
 use common::*;
@@ -16,20 +12,6 @@ use hw::time::ms;
 use hw::{Mmio, Window};
 use probe::fault::{Faulty, GoneAfter, Plan};
 use sim::{DMA_BASE, Sim, SimMmio};
-
-/// Run `fut` under `sim`, failing if it is still pending after `limit` of
-/// virtual time: a wait that never sees the device gone would spin here.
-fn run_within<F: Future>(sim: &S, limit: Duration, fut: F) -> F::Output {
-    let t0 = sim.now();
-    let mut fut = pin!(fut);
-    sim.run(core::future::poll_fn(|cx| {
-        assert!(
-            sim.now().since(t0) <= limit,
-            "still pending after {limit:?}"
-        );
-        fut.as_mut().poll(cx)
-    }))
-}
 
 /// Two CPUs, no TSC-deadline timer (so calibration programs `TMICT`), an
 /// I/O APIC with 8 pins to keep the sweep short.
@@ -65,14 +47,14 @@ fn up<M: Mmio>(sim: &S, m: &M) -> Result<Up> {
     io.clear_all(sim)?;
     let pin = io.route_gsi(5, 0x41, apic.id(), Trigger::Level, Polarity::Low)?;
     io.unmask(pin)?;
-    run_within(
-        sim,
-        ms(100),
-        apic.send(sim, Ipi::to(Dest::Physical(1), 0x40)),
-    )?;
-    run_within(sim, ms(100), apic.start_ap(sim, 1, 0x08))?;
+    sim.run_within(ms(100), apic.send(sim, Ipi::to(Dest::Physical(1), 0x40)))
+        .expect("hung")?;
+    sim.run_within(ms(100), apic.start_ap(sim, 1, 0x08))
+        .expect("hung")?;
     let mut t = Timer::new(apic.regs(), NoMsr, &cfg, apic.is_integrated());
-    let hz = run_within(sim, ms(100), t.calibrate(sim, ms(10)))?;
+    let hz = sim
+        .run_within(ms(100), t.calibrate(sim, ms(10)))
+        .expect("hung")?;
     t.set_state_periodic(sim, 1_000_000)?;
     Ok((
         apic.id(),

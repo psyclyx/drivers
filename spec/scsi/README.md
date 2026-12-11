@@ -112,7 +112,8 @@ allocation length and every CHECK CONDITION's sense normalises).
 ## Performance
 
 `cargo bench -p pure-scsi` (criterion, x86_64, release, one operation per
-iteration; measured on a loaded machine, so upper bounds):
+iteration; measured on a loaded machine before cohesion pass 4 and not
+re-run since, so upper bounds):
 
 | Benchmark | What it measures | Time |
 |-----------|------------------|------|

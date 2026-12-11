@@ -639,7 +639,7 @@ mod tests {
     use std::vec::Vec;
 
     type Q = SplitQueue<HostDma<Vec<u8>>, ArrayMmio<4>, u32, 16>;
-    type H = NopHal<ArrayMmio<4>, HostDma<Vec<u8>>>;
+    type H = NopHal;
 
     fn queue(num: u16, opts: QueueOptions) -> Q {
         let buf = HostDma::new(

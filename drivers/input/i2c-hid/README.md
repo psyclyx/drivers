@@ -161,7 +161,8 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 ## Performance
 
 `cargo bench -p pure-i2c-hid --bench datapath`, release profile, x86_64,
-`hw::NopHal`, on a machine shared with other builds:
+`hw::NopHal`, on a machine shared with other builds; measured before
+cohesion pass 4 and not re-run since:
 
 | Benchmark | Time | Meaning |
 |-----------|------|---------|
@@ -174,7 +175,7 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `get_report_simi2c` | 116 ns | a whole `GET_REPORT` with an escaped id, same stack |
 
 Control futures (`tests/send.rs`, debug build; `Send` over an adapter that
-is): `identify` 328 bytes, `parse` 680 bytes, `read_input` 280 bytes.
+is): `identify` 344 bytes, `parse` 680 bytes, `read_input` 280 bytes.
 
 A real input read is bounded by the bus: 6 bytes plus address at 400 kHz
 is about 170 µs.
@@ -213,5 +214,5 @@ from ACPI (`PNP0C50` `_DSM`) or devicetree (`hid-descr-addr`, or
 * Model-only: no QEMU device exists; the model is written from the spec,
   not captured from hardware.
 * The HID class pieces (report types, class requests, the report
-  descriptor tokenizer and sizes, boot reports) are `pure-hid`'s; Phase 4
-  of cohesion pass 4 moves `pure-usb`'s boot HID onto the same crate.
+  descriptor tokenizer and sizes, boot reports) are `pure-hid`'s, shared
+  with `pure-usb`'s boot HID driver.

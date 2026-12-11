@@ -8,7 +8,8 @@
 //! it out) and the control queue; [`exec`] runs one command to completion,
 //! polling the queue the way Linux spins.
 
-use hw::{Barrier, Diag, DmaBuffer, Segment, Sleep};
+use hw::Hal;
+use hw::{DmaBuffer, Segment};
 
 use crate::ctrl::Timeouts;
 use crate::error::{Fault, Invalid, Result, Wait};
@@ -168,7 +169,7 @@ pub async fn exec<H, D, T, Q>(
     timeouts: &Timeouts,
 ) -> Result<()>
 where
-    H: Sleep + Barrier + Diag + ?Sized,
+    H: Hal + ?Sized,
     D: DmaBuffer,
     T: Copy + PartialEq,
     Q: Virtqueue<T>,

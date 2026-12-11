@@ -150,23 +150,13 @@ fn transitions_are_events() {
 struct Nop;
 
 impl Transport for Nop {
-    async fn open<H: hw::Sleep + hw::Barrier + hw::Diag>(
-        &mut self,
-        _: &H,
-    ) -> Result<(), XportError> {
+    async fn open<H: hw::Hal>(&mut self, _: &H) -> Result<(), XportError> {
         Ok(())
     }
-    async fn close<H: hw::Sleep + hw::Barrier + hw::Diag>(
-        &mut self,
-        _: &H,
-    ) -> Result<(), XportError> {
+    async fn close<H: hw::Hal>(&mut self, _: &H) -> Result<(), XportError> {
         Ok(())
     }
-    async fn send_command<H: hw::Sleep + hw::Barrier + hw::Diag>(
-        &mut self,
-        _: &H,
-        _: &[u8],
-    ) -> Result<(), XportError> {
+    async fn send_command<H: hw::Hal>(&mut self, _: &H, _: &[u8]) -> Result<(), XportError> {
         Ok(())
     }
     fn send_data<H: hw::Barrier>(
@@ -190,7 +180,7 @@ impl Transport for Nop {
 /// (recorded in the README).
 #[test]
 fn control_futures_are_send() {
-    type H = hw::NopHal<hw::ArrayMmio<1>, hw::dma::HostDma<[u8; 0]>>;
+    type H = hw::NopHal;
     let hal = H::new();
     let mut x = Nop;
     let mut data: Data<8> = Data::new();

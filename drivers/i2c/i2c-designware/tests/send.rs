@@ -1,14 +1,15 @@
 //! D5.4: the control futures are `Send` when the caller's register type is
 //! `Send + Sync`, and their sizes (recorded in the README).
 
-use hw::dma::HostDma;
 use hw::testing::{assert_send, assert_sync};
 use hw::{Mmio, NopHal, PciId, PciKey};
 use i2c::{Addr, I2c, Msg};
 use i2c_designware::{Config, Controller};
 
 /// A register window with no state that reads as a DesignWare controller
-/// (`IC_COMP_TYPE` only): `Send + Sync`, unlike `ArrayMmio`.
+/// (`IC_COMP_TYPE` only, which `Controller::new` checks): `Send + Sync`,
+/// unlike `ArrayMmio`. Not `hw::testing::ZeroMmio`, which would fail that
+/// check.
 #[derive(Clone, Copy)]
 struct Regs;
 impl Mmio for Regs {
@@ -32,7 +33,7 @@ impl Mmio for Regs {
 
 #[test]
 fn control_futures_are_send() {
-    let hal = NopHal::<Regs, HostDma<[u8; 0]>>::new();
+    let hal = NopHal::new();
     let cfg = Config::for_pci(PciKey::new(PciId::new(0x8086, 0x51e8))).unwrap();
     let mut dw = Controller::new(Regs, cfg).unwrap();
     let f = dw.init(&hal);

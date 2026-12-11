@@ -5,14 +5,14 @@
 //! each future over `Sync` stand-ins and calling [`assert_send`] on it
 //! (never polling it). [`ArrayMmio`](crate::ArrayMmio) will not do for
 //! this: it is `Cell`-based, so a future holding `&ArrayMmio` across a
-//! sleep is not `Send`. [`ZeroMmio`] is the `Sync` register block for it;
-//! [`HostDma`](crate::dma::HostDma) over a `Vec` or an array is already
-//! `Sync`, and [`SendHal`] names the matching [`NopHal`].
+//! sleep is not `Send`. [`ZeroMmio`] is the `Sync` register block for it
+//! and [`ZeroConfig`] the `Sync` configuration space;
+//! [`HostDma`](crate::dma::HostDma) over a `Vec` or an array and
+//! [`NopHal`](crate::NopHal) are already `Sync`.
 //!
 //! ```
-//! use hw::dma::HostDma;
-//! use hw::testing::{SendHal, ZeroMmio, assert_send};
-//! use hw::{Mmio, Sleep, Diag};
+//! use hw::testing::{ZeroMmio, assert_send};
+//! use hw::{Diag, Mmio, NopHal, Sleep};
 //!
 //! /// A driver's control path, generic over the caller's types.
 //! async fn reset<M: Mmio, H: Sleep + Diag>(regs: &M, hal: &H) {
@@ -21,20 +21,20 @@
 //!     let _ = regs.read32(0x1c);
 //! }
 //!
-//! let hal = SendHal::<HostDma<[u8; 64]>>::new();
+//! let hal = NopHal::new();
 //! let regs = ZeroMmio;
 //! let fut = reset(&regs, &hal);
 //! assert_send(&fut);                       // compiles: every borrow is `Sync`
 //! # let _ = size_of_val(&fut);              // README: record the size too
 //! ```
 
-use crate::hal::NopHal;
 use crate::mmio::Mmio;
+use crate::pci::PciConfig;
 
 /// Fails to compile unless `T` is `Send`.
 ///
 /// A driver's tests call it on its main control futures, instantiated over
-/// [`SendHal`], [`ZeroMmio`] and [`HostDma`](crate::dma::HostDma), so
+/// [`NopHal`](crate::NopHal), [`ZeroMmio`] and [`HostDma`](crate::dma::HostDma), so
 /// "driver types are `Send` iff the caller's are" is checked rather than
 /// claimed:
 ///
@@ -100,19 +100,37 @@ impl Mmio for ZeroMmio {
     fn write64(&self, _: usize, _: u64) {}
 }
 
-/// The [`NopHal`] an [`assert_send`] test uses: registers are
-/// [`ZeroMmio`], buffers are `D` (typically
-/// [`HostDma<Vec<u8>>`](crate::dma::HostDma)). `NopHal` holds no data, so
-/// it is `Send` and `Sync` for any `M` and `D`; this alias only saves
-/// naming `ZeroMmio` twice while `Hal` still has associated types.
-pub type SendHal<D> = NopHal<ZeroMmio, D>;
+/// Configuration space that reads zero and ignores writes: zero-sized,
+/// `Copy`, `Send` and `Sync`.
+///
+/// The [`ZeroMmio`] of [`PciConfig`]: for [`assert_send`] tests of control
+/// futures that borrow a function's configuration space (`init_pci`, a
+/// PCIe link wait), which a `Cell`-backed test space would make `!Send`.
+///
+/// ```
+/// use hw::PciConfig;
+/// use hw::testing::{ZeroConfig, assert_sync};
+///
+/// ZeroConfig.write32(0x04, 0x6);
+/// assert_eq!(ZeroConfig.read16(0x04), 0);
+/// assert_sync(&ZeroConfig);
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ZeroConfig;
+
+impl PciConfig for ZeroConfig {
+    #[inline(always)]
+    fn read32(&self, _: u16) -> u32 {
+        0
+    }
+    #[inline(always)]
+    fn write32(&self, _: u16, _: u32) {}
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dma::HostDma;
-    use crate::hal::{Diag, Sleep};
-    use std::vec::Vec;
+    use crate::hal::{Diag, NopHal, Sleep};
 
     async fn touch<M: Mmio, H: Sleep + Diag>(m: &M, hal: &H) -> u32 {
         m.write32(0, 1);
@@ -122,7 +140,8 @@ mod tests {
 
     #[test]
     fn zero_mmio_futures_are_send() {
-        let hal = SendHal::<HostDma<Vec<u8>>>::new();
+        let hal = NopHal::new();
+        assert_sync(&ZeroConfig);
         let fut = touch(&ZeroMmio, &hal);
         assert_send(&fut);
         assert_sync(&hal);

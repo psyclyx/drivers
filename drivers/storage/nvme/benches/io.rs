@@ -20,7 +20,7 @@ use nvme::wire::nvm::ReadWrite;
 use nvme::wire::{Cqe, Status};
 
 /// 0x1000 bytes of control registers + 8 KiB of doorbells.
-type BenchHal = NopHal<ArrayMmio<3072>, HostDma<Vec<u8>>>;
+type BenchHal = NopHal;
 type Pair = IoQueuePair<ArrayMmio<3072>, HostDma<Vec<u8>>>;
 
 const DEPTH: u32 = 1024;

@@ -10,10 +10,7 @@
 
 mod common;
 
-use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::pin::pin;
-use std::task::{Context, Poll};
 
 use bt_hci::wire::data::{ACL_START, AclHeader};
 use bt_hci::wire::event::InquiryResponse;
@@ -30,20 +27,13 @@ enum End {
     Hung(&'static str),
 }
 
-/// Drive `fut`; `None` once 600 s of virtual time have passed since `start`.
-fn bounded<F: Future>(sim: &BSim, start: hw::Instant, fut: F) -> Option<F::Output> {
-    let mut fut = pin!(fut);
-    sim.run(std::future::poll_fn(|cx: &mut Context<'_>| {
-        if sim.now().since(start) > core::time::Duration::from_secs(600) {
-            return Poll::Ready(None);
-        }
-        fut.as_mut().poll(cx).map(Some)
-    }))
-}
+/// A step (or the credit pump) still pending after this much virtual time
+/// is hung.
+const HANG: core::time::Duration = core::time::Duration::from_secs(600);
 
 macro_rules! step {
-    ($what:literal, $sim:expr, $start:expr, $fut:expr) => {
-        match bounded($sim, $start, $fut) {
+    ($what:literal, $sim:expr, $fut:expr) => {
+        match $sim.run_within(HANG, $fut) {
             None => return End::Hung($what),
             Some(Err::<_, Error>(e)) => return End::Err($what, e.kind(), format!("{e:?}")),
             Some(Ok(v)) => v,
@@ -52,20 +42,14 @@ macro_rules! step {
 }
 
 fn path(sim: &BSim, hci: &mut Hci) -> End {
-    let start = sim.now();
-    step!("up", sim, start, hci.up(sim));
+    step!("up", sim, hci.up(sim));
     let mut found = [InquiryResponse::default(); 4];
-    step!("inquiry", sim, start, hci.inquiry(sim, 1, 0, &mut found));
-    step!("le enable", sim, start, hci.set_le_enabled(sim, true));
+    step!("inquiry", sim, hci.inquiry(sim, 1, 0, &mut found));
+    step!("le enable", sim, hci.set_le_enabled(sim, true));
     let mut adv = [AdvSummary::default(); 4];
-    step!(
-        "le scan",
-        sim,
-        start,
-        hci.le_scan(sim, true, ms(100), &mut adv)
-    );
+    step!("le scan", sim, hci.le_scan(sim, true, ms(100), &mut adv));
     let peer = BdAddr::from_msb([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
-    let c = step!("connect", sim, start, hci.create_connection(sim, peer));
+    let c = step!("connect", sim, hci.create_connection(sim, peer));
     let mut buf = sim.alloc(64, 8);
     let hdr = AclHeader {
         handle: c.handle,
@@ -91,8 +75,9 @@ fn path(sim: &BSim, hci: &mut Hci) -> End {
     }
     // Pump until the credit comes back.
     let before = hci.flow().acl.cnt;
+    let start = sim.now();
     while hci.flow().acl.cnt == before {
-        if sim.now().since(start) > core::time::Duration::from_secs(600) {
+        if sim.now().since(start) > HANG {
             return End::Hung("nocp");
         }
         match hci.poll(sim) {
@@ -101,8 +86,8 @@ fn path(sim: &BSim, hci: &mut Hci) -> End {
             Ok(None) => sim.advance(ms(1)),
         }
     }
-    step!("disconnect", sim, start, hci.disconnect_user(sim, c.handle));
-    step!("close", sim, start, hci.close(sim));
+    step!("disconnect", sim, hci.disconnect_user(sim, c.handle));
+    step!("close", sim, hci.close(sim));
     End::Ok
 }
 

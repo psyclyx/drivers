@@ -2,12 +2,11 @@
 //! `Send + Sync`, and their sizes (recorded in the README).
 
 use gic::{Config, Distributor, Firmware, Priorities, Redistributor};
-use hw::dma::HostDma;
 use hw::testing::assert_send;
 
 #[test]
 fn control_futures_are_send() {
-    let hal = hw::testing::SendHal::<HostDma<[u8; 0]>>::new();
+    let hal = hw::NopHal::new();
     let cfg = Config::for_iidr(0x0000_043b, &Firmware::default(), false);
     // Zeroed registers are not a GICv3 distributor; build the values the
     // futures borrow from a redistributor (which attaches on any TYPER).

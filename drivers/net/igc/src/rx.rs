@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn refill_receive_cycle() {
-        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
+        let hal = NopHal::new();
         let mut q = queue(RxOptions::default());
         assert!(!q.has_pending());
         let bufs: Vec<BusAddr> = (0..70).map(|i| BusAddr(0x20_0000 + i * 2048)).collect();
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn length_not_dd_decides_and_errors() {
-        let hal = NopHal::<ArrayMmio<0x4000>, HostDma<Vec<u8>>>::new();
+        let hal = NopHal::new();
         let mut q = queue(RxOptions {
             rx_hash: false,
             vlan_strip: false,
