@@ -17,7 +17,7 @@
 use core::fmt;
 use core::time::Duration;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::{BusAddr, DmaBuffer, DmaBytes, Mmio, Segment, hal::block_on};
 use hw::{PciId, PciKey};
 use scsi::{Command, Inquiry, ReadCapacity10, Status};
@@ -38,6 +38,7 @@ use xhci::{
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::{Ctx, DEVICE_QEMU_XHCI, VENDOR_REDHAT_QEMU};
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -47,7 +48,7 @@ const RING_BYTES: usize = TRBS_PER_SEGMENT as usize * 16;
 /// two commands in flight after Linux's `qdepth - 2`). One slot: an
 /// `XhciHost` is held by value, and the bare-metal stack is 256 KiB.
 const UAS_EPS: usize = 20;
-type Host<const S: usize, const E: usize> = XhciHost<VolatileMmio, CoherentDma, S, E>;
+type Host<const S: usize, const E: usize> = XhciHost<Mapped, CoherentDma, S, E>;
 type Cfg = Configuration<8, 32>;
 
 fn err(e: impl fmt::Display) -> Failure {

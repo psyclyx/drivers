@@ -191,7 +191,13 @@ fn sys_err_on_8169_is_a_pci_error_and_recovers() {
     let _ = r8169::pcie::status_get_and_clear_errors(&l.pci);
     let resets = l.sim.with_device(|m, _| m.resets);
     l.sim
-        .run(l.ctrl.recover(&l.sim, &l.pci, None, &mut l.tx, &mut l.rx))
+        .run(l.ctrl.recover(
+            &l.sim,
+            &l.pci,
+            None,
+            &mut l.tx,
+            core::slice::from_mut(&mut l.rx),
+        ))
         .expect("recover");
     assert_eq!(l.sim.with_device(|m, _| m.resets), resets + 1);
     // Traffic flows again from descriptor 0.

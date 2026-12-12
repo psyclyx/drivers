@@ -17,6 +17,7 @@ role = "driver"
 hw.workspace = true
 eth.workspace = true
 intel-eth.workspace = true
+sff.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

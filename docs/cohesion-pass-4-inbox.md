@@ -1,39 +1,32 @@
-# Cohesion pass 4: inbox
+# Inbox
 
-Follow-ups left open at the end of pass 4 (Phase 5 landed or decided
-everything else; docs/cohesion-pass-4.md "Outcome" lists what landed and
-what was decided against). One line of reason each. Delete items as they
-land. Wave 6 (lane G) landed the audit/removal-sweep gaps, `hw::AmbaVocab`
-(`From<NotAmba>`), the hotplug link check's `Gone`, and igb's QEMU
-`phy_cfg_done` bound.
+Cross-crate follow-ups (per-crate gaps live in each crate's README under
+"Known gaps"). One line of reason each; delete items as they land.
+
+Every pass-4 item has landed (wave 6 lane G and the inbox-close round:
+`subsys/iommu`, smmu-v3 `GERRORN` ownership, per-device register counts in
+the QEMU summary, igb's QEMU bounds, e1000e statistics on
+`intel_eth::stats`, r8169 RSS, `spec/sff`, megaraid-sas `from_parts`, the
+designware/intel-lpss split).
+
+## Shared layers to lift
+- `spec/ieee80211`: iwlwifi, ath11k, mt76 and rtw89 each list in their
+  README ("Toward shared wireless crates") what they kept local on
+  purpose (rx status fields, AC → queue mapping, tx completion status,
+  firmware chunking through a staging ring, crash-dump collection).
+  Lift once, from all four READMEs side by side.
+- HD Audio core: sof copies the stream descriptor, capability walk, link
+  reset and BDL codec that `pure-hda` also has. A `drivers/sound/hda-core`
+  family crate (or `spec/hda` for the pure parts) would serve both; see
+  sof's README "Toward a shared HD Audio layer".
+- RSS key / indirection-table packing: r8169's now overlaps
+  `intel_eth::rss`; it fits `spec/eth`.
+
+## Tests
+- e1000e PCH statistics (PHY page 778 under the semaphore) are covered
+  only through their pure parts; the model is an 82574L.
 
 ## Harness
-- Per-operation MMIO counts in the QEMU metrics summary (P4-f's last
-  part): needs every scenario's register block wrapped in `probe::Traced`.
-  The one central place (`bus::bar`) returns `VolatileMmio`, named 81
-  times across the scenario files; changing its type breaks every family's
-  scenario, including the ones other wave-6 lanes were writing. Do it in
-  a pass with no concurrent scenario authors, one edit per scenario file.
-
-## Drivers
-- e1000e statistics on `intel_eth::stats`: its update is not a register
-  table (PHY-read collision counters under the semaphore on 82577+, `COLC`
-  as a delta, per-family lists); needs a per-family read plan first.
-- r8169 RTL8127 RSS: a shadow of rx buffer addresses for
-  `reset_descriptors` (Linux `rx_buf_dma_addr[]`) belongs with RSS
-  support, which the driver does not have yet.
-- igb: `AutoReadDone` also times out once per QEMU run (10 ms, logged
-  only); a QEMU bound like `phy_cfg_done`'s would drop it.
-- i2c-designware keeps its own `lpss.rs` and LPSS id rows; retire them in
-  favour of `intel-lpss` (a cross-check test keeps the 190 rows equal).
-- megaraid-sas `IoQueue` has `state()` but no `from_parts`.
-
-## Wave 6 follow-ups
-- `subsys/iommu`: smmu-v3 and intel-iommu READMEs each map their shape
-  (Controller / invalidation queue / `Domain` + `Flush` / attach) onto
-  the other's; lift the trait once both are reviewed side by side.
-- smmu-v3: `GERRORN` is acknowledged from both `IrqHandle` and `CmdQueue`;
-  concurrent acks on two CPUs can lose one (the error re-raises once).
-  Give one context sole ownership of the acknowledge.
-- SFF-8472 codec lives in ixgbe's `wire::sfp`; move to a spec crate when
-  a second family needs it.
+- The QEMU register summary names registers from each driver's map; xhci
+  (several maps on one BAR) and virtio-device print offsets, and
+  configuration space is not counted.

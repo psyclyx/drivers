@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use ixgbe::nvm::checksum_of_image;
 use ixgbe::rx::Rx;
-use ixgbe::wire::sfp::{SffId, SfpPolicy, classify};
+use ixgbe::wire::sfp::{SfpPolicy, classify, id_as_read};
 use ixgbe::{Error, Unsupported};
 use ixgbe_model::ModelConfig;
 use proptest::prelude::*;
@@ -50,7 +50,7 @@ proptest! {
         }
         let cfg = ModelConfig { sfp: Some(e), lan_id: lan, ..ModelConfig::default() };
         let (sim, mut ctrl) = world(cfg);
-        let want = classify(&SffId::from_eeprom(&e), lan, SfpPolicy::default());
+        let want = classify(&id_as_read(&e), lan, SfpPolicy::default());
         let got = sim.run(ctrl.reset(&sim));
         match want {
             Ok(m) => {

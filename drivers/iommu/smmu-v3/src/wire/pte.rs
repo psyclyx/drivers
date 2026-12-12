@@ -7,6 +7,8 @@
 
 use core::fmt;
 
+use iommu::Prot;
+
 /// `ARM_LPAE_MAX_LEVELS`.
 pub const ARM_LPAE_MAX_LEVELS: u8 = 4;
 /// The granule: 4 KiB.
@@ -57,25 +59,6 @@ pub const ARM_LPAE_PTE_AP_RDONLY: u64 = 1 << 7;
 pub const ARM_LPAE_PTE_ATTRINDX_SHIFT: u32 = 2;
 /// `ARM_LPAE_PTE_nG`.
 pub const ARM_LPAE_PTE_NG: u64 = 1 << 11;
-
-hw::flags! {
-    /// What a mapping allows (`IOMMU_READ`, `IOMMU_WRITE`, ... of
-    /// `include/linux/iommu.h`).
-    pub struct Perms(u32) {
-        /// The device may read.
-        READ = 0, "IOMMU_READ";
-        /// The device may write.
-        WRITE = 1, "IOMMU_WRITE";
-        /// Cache-coherent memory (normal write-back, inner shareable).
-        CACHE = 2, "IOMMU_CACHE";
-        /// No instruction fetches.
-        NOEXEC = 3, "IOMMU_NOEXEC";
-        /// Device memory (`Device-nGnRE`).
-        MMIO = 4, "IOMMU_MMIO";
-        /// Privileged accesses only.
-        PRIV = 5, "IOMMU_PRIV";
-    }
-}
 
 /// `ARM_LPAE_LVL_SHIFT(l)`: the input address bit a level's index starts at.
 #[inline(always)]
@@ -275,25 +258,25 @@ impl fmt::Debug for Pte {
 /// `NOEXEC`; the access flag always set.
 #[inline]
 #[must_use]
-pub const fn prot_to_pte(p: Perms) -> u64 {
+pub const fn prot_to_pte(p: Prot) -> u64 {
     let mut pte = ARM_LPAE_PTE_NG;
-    if !p.contains(Perms::WRITE) && p.contains(Perms::READ) {
+    if !p.contains(Prot::WRITE) && p.contains(Prot::READ) {
         pte |= ARM_LPAE_PTE_AP_RDONLY;
     }
-    if !p.contains(Perms::PRIV) {
+    if !p.contains(Prot::PRIV) {
         pte |= ARM_LPAE_PTE_AP_UNPRIV;
     }
-    if p.contains(Perms::MMIO) {
+    if p.contains(Prot::MMIO) {
         pte |= (super::cd::ARM_LPAE_MAIR_ATTR_IDX_DEV as u64) << ARM_LPAE_PTE_ATTRINDX_SHIFT;
-    } else if p.contains(Perms::CACHE) {
+    } else if p.contains(Prot::CACHE) {
         pte |= (super::cd::ARM_LPAE_MAIR_ATTR_IDX_CACHE as u64) << ARM_LPAE_PTE_ATTRINDX_SHIFT;
     }
-    if p.contains(Perms::CACHE) {
+    if p.contains(Prot::CACHE) {
         pte |= ARM_LPAE_PTE_SH_IS;
     } else {
         pte |= ARM_LPAE_PTE_SH_OS;
     }
-    if p.contains(Perms::NOEXEC) {
+    if p.contains(Prot::NOEXEC) {
         pte |= ARM_LPAE_PTE_XN;
     }
     pte | ARM_LPAE_PTE_AF
@@ -346,7 +329,7 @@ mod tests {
 
     #[test]
     fn linux_prot_bits() {
-        let rw = prot_to_pte(Perms::READ | Perms::WRITE | Perms::CACHE);
+        let rw = prot_to_pte(Prot::READ | Prot::WRITE | Prot::CACHE);
         assert_eq!(
             rw,
             ARM_LPAE_PTE_NG
@@ -355,10 +338,10 @@ mod tests {
                 | ARM_LPAE_PTE_SH_IS
                 | ARM_LPAE_PTE_AF
         );
-        let ro = prot_to_pte(Perms::READ);
+        let ro = prot_to_pte(Prot::READ);
         assert_ne!(ro & ARM_LPAE_PTE_AP_RDONLY, 0);
         assert_eq!(ro & (3 << 8), ARM_LPAE_PTE_SH_OS);
-        let x = prot_to_pte(Perms::WRITE | Perms::NOEXEC | Perms::MMIO | Perms::PRIV);
+        let x = prot_to_pte(Prot::WRITE | Prot::NOEXEC | Prot::MMIO | Prot::PRIV);
         assert_eq!(x & ARM_LPAE_PTE_AP_UNPRIV, 0);
         assert_eq!(x & ARM_LPAE_PTE_XN, ARM_LPAE_PTE_XN);
         assert_eq!((x >> 2) & 7, 2);
@@ -367,13 +350,13 @@ mod tests {
     proptest! {
         #[test]
         fn entries_round_trip(pa in any::<u64>(), perms in 0u32..64, level in 0u8..4) {
-            let prot = prot_to_pte(Perms(perms));
+            let prot = prot_to_pte(Prot(perms));
             let leaf = Pte::leaf(pa, prot, level);
             prop_assert!(leaf.is_leaf(level));
             prop_assert!(!leaf.is_table(level));
             prop_assert_eq!(leaf.addr(), pa & ARM_LPAE_PTE_ADDR_MASK);
             prop_assert_eq!(leaf.attrs() | ARM_LPAE_PTE_VALID, prot | ARM_LPAE_PTE_VALID);
-            prop_assert_eq!(leaf.writable(), Perms(perms).contains(Perms::WRITE) || !Perms(perms).contains(Perms::READ));
+            prop_assert_eq!(leaf.writable(), Prot(perms).contains(Prot::WRITE) || !Prot(perms).contains(Prot::READ));
             if level < 3 {
                 let t = Pte::table(pa);
                 prop_assert!(t.is_table(level));

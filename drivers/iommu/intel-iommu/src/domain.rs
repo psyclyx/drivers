@@ -153,6 +153,11 @@ impl<D: DmaBuffer> Domain<D> {
     pub fn context_entry(&self) -> ContextEntry {
         ContextEntry::translated(self.did, self.agaw, self.root())
     }
+    /// The unit this domain was built for (what attach checks against).
+    #[must_use]
+    pub const fn unit(&self) -> &Unit {
+        &self.unit
+    }
     /// Table pages in use and in the pool.
     #[must_use]
     pub const fn table_pages(&self) -> (u32, u32) {

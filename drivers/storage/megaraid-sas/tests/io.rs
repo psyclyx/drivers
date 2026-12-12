@@ -8,7 +8,7 @@ use common::*;
 use hw::{DmaBuffer, Segment};
 use megaraid_sas::ctrl::Config;
 use megaraid_sas::error::{Error, Invalid};
-use megaraid_sas::io::{Request, Target};
+use megaraid_sas::io::{IoQueue, QueueState, Request, Target};
 use megaraid_sas::wire::frame::cmd;
 use megaraid_sas::wire::{MfiStatus, Outcome, SgeFormat};
 use megaraid_sas_model::{Inject, ModelConfig};
@@ -303,4 +303,103 @@ fn reply_interrupt_is_raised_and_acknowledged() {
     assert!(!sim.irq_asserted());
     assert_eq!(up.q.completions(&sim).count(), 1);
     assert_eq!(ctrl.on_irq(i), megaraid_sas::Health::Ok);
+}
+
+/// `state()` + `into_buffers()` on one side, `from_parts` on the other:
+/// commands submitted before the move complete after it, on the rebuilt
+/// queue, and the reply queue picks up where it was.
+#[test]
+fn a_queue_moves_contexts_mid_io() {
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    let mut up = bring_up(&sim, &mut ctrl, 8);
+    // Advance the consumer first, so the move carries a non-zero index.
+    let scratch = sim.alloc(BLOCK, 4096);
+    run(
+        &sim,
+        &mut up.q,
+        Target::Logical(0),
+        Command::read10(0, 1, false, 512),
+        &[Segment::new(scratch.bus_addr(), BLOCK as u32)],
+    );
+    let data = pattern(3 * 4 * BLOCK, 9);
+    let src = filled(&sim, &data);
+    let mut tags = Vec::new();
+    for i in 0..3u32 {
+        let off = (i as usize) * 4 * BLOCK;
+        let seg = segments(&src, 12)[i as usize * 4..i as usize * 4 + 4].to_vec();
+        assert_eq!(seg[0].addr, src.bus_addr().offset(off as u64));
+        let tag =
+            up.q.submit(
+                &sim,
+                &Request {
+                    target: Target::Logical(0),
+                    lun: 0,
+                    command: Command::write10(100 + 4 * i, 4, false, 512),
+                    data: &seg,
+                },
+            )
+            .unwrap();
+        tags.push(tag);
+    }
+    let state = up.q.state();
+    assert_eq!(state.consumer, 1);
+    assert_eq!(state.outstanding.count_ones(), 3);
+    let geo = ctrl.geometry();
+    let (frames, reply) = up.q.into_buffers();
+
+    // The other context.
+    let mut q = IoQueue::from_parts(ctrl.mmio_handle(), frames, reply, &geo, 8, state).unwrap();
+    assert_eq!(q.state(), state);
+    let mut done: Vec<u8> = reap(&sim, &mut q)
+        .iter()
+        .inspect(|c| assert!(c.outcome.is_good(), "{c:?}"))
+        .map(|c| c.tag)
+        .collect();
+    done.sort_unstable();
+    assert_eq!(done, tags);
+    assert_eq!(q.outstanding(), 0);
+    assert_eq!(q.state().consumer, 4);
+    assert!(
+        sim.with_device(|m, _| m.ld(0).store(0)[100 * BLOCK..112 * BLOCK] == data[..]),
+        "disk contents differ"
+    );
+    // And keeps working there.
+    let dst = sim.alloc(12 * BLOCK, 4096);
+    let c = run(
+        &sim,
+        &mut q,
+        Target::Logical(0),
+        Command::read10(100, 12, false, 512),
+        &segments(&dst, 3),
+    );
+    assert!(c.outcome.is_good());
+    assert!(contents(&dst, 12 * BLOCK) == data);
+}
+
+#[test]
+fn from_parts_rejects_a_state_that_does_not_fit() {
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    let up = bring_up(&sim, &mut ctrl, 4);
+    let geo = ctrl.geometry();
+    let entries = geo.reply_entries();
+    let bad = [
+        QueueState {
+            consumer: entries,
+            outstanding: 0,
+            desynced: false,
+        },
+        QueueState {
+            consumer: 0,
+            outstanding: 1 << 4,
+            desynced: false,
+        },
+    ];
+    let (mut frames, mut reply) = up.q.into_buffers();
+    for s in bad {
+        assert!(!s.fits(entries, 4));
+        let q = IoQueue::from_parts(ctrl.mmio_handle(), frames, reply, &geo, 4, s);
+        assert!(matches!(q, Err(Error::Invalid(Invalid::QueueState))));
+        frames = sim.alloc(megaraid_sas::io::frame_pool_bytes(4), 256);
+        reply = sim.alloc(geo.reply_queue_bytes(), 64);
+    }
 }

@@ -49,3 +49,13 @@ pub struct Ctx {
     #[cfg(target_arch = "x86_64")]
     pub ports: hal_baremetal::X86PortIo,
 }
+
+#[cfg(target_arch = "x86_64")]
+impl Ctx {
+    /// The port space for one device, its accesses counted under `tag`
+    /// (the driver's `DEVICE` name) for the end-of-run summary
+    /// ([`crate::mmio`]).
+    pub const fn ports_for(&self, tag: &'static str) -> crate::mmio::Ports {
+        probe::Traced::new(self.ports, tag, &crate::mmio::REGS)
+    }
+}

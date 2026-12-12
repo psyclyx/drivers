@@ -28,7 +28,10 @@ fn err(what: &str, e: impl core::fmt::Display) -> Failure {
 /// Probe the controller, bring up keyboard and mouse, tear both down.
 pub fn keyboard_and_mouse(ctx: &mut Ctx) -> Result {
     let hal = &ctx.hal;
-    let mut ctrl = Controller::new(PortWindow::new(ctx.ports, I8042_PORT), Config::LINUX);
+    let mut ctrl = Controller::new(
+        PortWindow::new(ctx.ports_for("i8042"), I8042_PORT),
+        Config::LINUX,
+    );
     let p = block_on(ctrl.probe(hal), || {}).map_err(|e| err("probe", e))?;
     println!(
         "  probe: selftest {:?}, CTR {:?} (firmware {:?}), kbd {}, aux {:?}, direct {}",

@@ -22,6 +22,17 @@
 //! the caller serialises submitters however it likes, and the lock-free
 //! protocol is not needed.
 //!
+//! ## `GERRORN` has one writer
+//!
+//! `GERRORN` is one register of toggle bits, acknowledged by a
+//! read-modify-write; two contexts writing it can each undo the other's
+//! acknowledgement. The queue is its only writer: a command error must be
+//! skipped before it is acknowledged, and only the queue's owner can skip
+//! it. [`IrqHandle::take_irq`](crate::IrqHandle::take_irq) only reads, and
+//! the owner hands what it found to [`CmdQueue::acknowledge`], which is
+//! Linux `arm_smmu_gerror_handler()`'s tail (`arm_smmu_cmdq_skip_err()`,
+//! then one `GERRORN` write).
+//!
 //! ## Memory ordering
 //!
 //! * `submit` writes the entries, `sync_for_device`s them and issues
@@ -36,7 +47,7 @@
 
 use core::task::Poll;
 
-use hw::{Barrier, Bound, Diag, DmaBuffer, Fence, Mmio, Sleep, wait};
+use hw::{Barrier, Bound, Diag, DmaBuffer, Fence, Hal, Mmio, Sleep, wait};
 
 use crate::caps::{Caps, Features};
 use crate::error::{Error, Fault, Invalid, Result, Wait};
@@ -44,11 +55,11 @@ use crate::quirks::Options;
 use crate::regs::{
     ARM_SMMU_CMDQ_CONS, ARM_SMMU_CMDQ_PROD, ARM_SMMU_GERROR, ARM_SMMU_GERRORN, CMDQ_CONS_ERR_MASK,
     CMDQ_CONS_ERR_SHIFT, CMDQ_ERR_CERROR_ABT_IDX, CMDQ_ERR_CERROR_ATC_INV_IDX,
-    CMDQ_ERR_CERROR_NONE_IDX, Gerror, Q_BASE_ADDR_MASK, Q_BASE_LOG2SIZE, Q_BASE_RWA, evtq_cons,
-    evtq_prod,
+    CMDQ_ERR_CERROR_NONE_IDX, GERROR_ERR_MASK, Gerror, Q_BASE_ADDR_MASK, Q_BASE_LOG2SIZE,
+    Q_BASE_RWA, evtq_cons, evtq_prod,
 };
 use crate::wire::Cmd;
-use crate::wire::cmd::{CMDQ_ENT_SZ_SHIFT, SyncCs};
+use crate::wire::cmd::{CMDQ_ENT_SZ_SHIFT, CMDQ_OP_TLBI_NH_ASID, SyncCs};
 use crate::wire::event::{EVTQ_ENT_DWORDS, EVTQ_ENT_SZ_SHIFT, Event};
 use crate::wire::queue::Queue;
 use crate::wire::tlbi::{Request, Tlbi};
@@ -283,8 +294,9 @@ impl<M: Mmio, D: DmaBuffer> CmdQueue<M, D> {
 
     /// Has the SMMU consumed the ticket's `CMD_SYNC`? One `CMDQ_CONS`
     /// read; when not yet, one `GERROR`/`GERRORN` read to notice a command
-    /// error, which is then skipped ([`skip_err`](Self::skip_err)). Ready
-    /// with [`Fault::Command`] when a command before the sync failed.
+    /// error, which is then skipped and acknowledged
+    /// ([`acknowledge`](Self::acknowledge)). Ready with [`Fault::Command`]
+    /// when a command before the sync failed.
     pub fn poll<B: Barrier + ?Sized>(&mut self, b: &B, t: Ticket) -> Poll<Result<()>> {
         if let Err(e) = self.read_cons() {
             return Poll::Ready(Err(e));
@@ -300,21 +312,57 @@ impl<M: Mmio, D: DmaBuffer> CmdQueue<M, D> {
         if gerror.raw() == u32::MAX {
             return Poll::Ready(Err(Error::Gone));
         }
-        if (gerror.raw() ^ gerrorn.raw()) & Gerror(0).with(Gerror::CMDQ_ERR, 1).raw() != 0 {
-            match self.skip_err(b) {
-                Ok(Some(e)) => self.error = Some(e),
-                Ok(None) => {}
-                Err(e) => return Poll::Ready(Err(e)),
-            }
+        let cmdq_err = Gerror(0).with(Gerror::CMDQ_ERR, 1);
+        if (gerror.raw() ^ gerrorn.raw()) & cmdq_err.raw() != 0
+            && let Err(e) = self.acknowledge(b, cmdq_err)
+        {
+            return Poll::Ready(Err(e));
         }
         Poll::Pending
     }
 
-    /// `__arm_smmu_cmdq_skip_err()` then acknowledge `GERROR.CMDQ_ERR`:
-    /// an illegal command (or an unknown `CERROR`) is rewritten in place as
-    /// a `CMD_SYNC` and returned; a fetch abort is retried, an ATC
-    /// invalidation timeout re-runs its sync, "no error" does nothing.
-    pub fn skip_err<B: Barrier + ?Sized>(&mut self, b: &B) -> Result<Option<CmdError>> {
+    /// Linux `arm_smmu_gerror_handler()` after its reports: acknowledge
+    /// the global errors in `active` that are still active (a
+    /// [`take_irq`](crate::IrqHandle::take_irq) result may be stale:
+    /// [`poll`](Self::poll) may have acknowledged a command error since),
+    /// skipping the failed command first if `CMDQ_ERR` is among them. One
+    /// `GERRORN` write, the only one anywhere in the driver. Returns the
+    /// command it skipped, which the pending [`poll`](Self::poll) also
+    /// reports.
+    pub fn acknowledge<B: Barrier + ?Sized>(
+        &mut self,
+        b: &B,
+        active: Gerror,
+    ) -> Result<Option<CmdError>> {
+        let gerror = self.regs.read(ARM_SMMU_GERROR);
+        let gerrorn = self.regs.read(ARM_SMMU_GERRORN);
+        if gerror.raw() == u32::MAX {
+            return Err(Error::Gone);
+        }
+        let ack = (gerror.raw() ^ gerrorn.raw()) & active.raw() & GERROR_ERR_MASK;
+        if ack == 0 {
+            return Ok(None);
+        }
+        let failed = if Gerror(ack).is_set(Gerror::CMDQ_ERR) {
+            self.skip_err(b)?
+        } else {
+            None
+        };
+        if failed.is_some() {
+            self.error = failed;
+        }
+        // Toggle exactly the bits acknowledged: an error raised since the
+        // read toggled GERROR, not GERRORN, and stays active.
+        self.regs
+            .write(ARM_SMMU_GERRORN, Gerror(gerrorn.raw() ^ ack));
+        Ok(failed)
+    }
+
+    /// `__arm_smmu_cmdq_skip_err()`: an illegal command (or an unknown
+    /// `CERROR`) is rewritten in place as a `CMD_SYNC` and returned; a fetch
+    /// abort is retried, an ATC invalidation timeout re-runs its sync, "no
+    /// error" does nothing. The acknowledgement is the caller's.
+    fn skip_err<B: Barrier + ?Sized>(&mut self, b: &B) -> Result<Option<CmdError>> {
         let cons = self.read_cons()?;
         let idx = (cons >> CMDQ_CONS_ERR_SHIFT) & CMDQ_CONS_ERR_MASK;
         let failed = match idx {
@@ -336,12 +384,6 @@ impl<M: Mmio, D: DmaBuffer> CmdQueue<M, D> {
                 })
             }
         };
-        // Acknowledge only our bit: GERRORN is a toggle per error.
-        let n = self.regs.read(ARM_SMMU_GERRORN);
-        self.regs.write(
-            ARM_SMMU_GERRORN,
-            Gerror(n.raw() ^ Gerror(0).with(Gerror::CMDQ_ERR, 1).raw()),
-        );
         Ok(failed)
     }
 
@@ -432,6 +474,70 @@ impl<M: Mmio, D: DmaBuffer> CmdQueue<M, D> {
     /// Give the memory back.
     pub fn into_buffer(self) -> D {
         self.buf
+    }
+}
+
+impl<M: Mmio, D: DmaBuffer> CmdQueue<M, D> {
+    /// The commands for `req` that fit one submission with its sync: the
+    /// [`invalidate`](Self::invalidate) plan, or the whole ASID when that
+    /// plan is longer than the queue (an over-invalidation, never an
+    /// under-one; Linux falls back the same way past its own limits).
+    fn plan_one_batch(&self, req: &Request) -> Tlbi {
+        let plan = Tlbi::plan(req, self.range_inv);
+        // One sync of our own; with the repeat erratum the list twice and a
+        // sync between.
+        let entries = self.q.entries() as usize;
+        let room = if self.repeat {
+            (entries - 2) / 2
+        } else {
+            entries - 1
+        };
+        if plan.len() <= room {
+            plan
+        } else {
+            Tlbi::All(Cmd::tlbi(CMDQ_OP_TLBI_NH_ASID, req.asid, 0))
+        }
+    }
+}
+
+/// An unmap's [`Flush`](crate::Flush) through the command queue.
+impl<M: Mmio, D: DmaBuffer> iommu::Invalidate<crate::Flush> for CmdQueue<M, D> {
+    type Error = Error;
+
+    /// [`CmdQueue::invalidate`] of the flush's request.
+    async fn invalidate<H: Hal + ?Sized>(&mut self, hal: &H, flush: &crate::Flush) -> Result<()> {
+        CmdQueue::invalidate(self, hal, &flush.request).await
+    }
+}
+
+impl<M: Mmio, D: DmaBuffer> iommu::InvalidationQueue<crate::Flush> for CmdQueue<M, D> {
+    type Ticket = Ticket;
+
+    /// The flush's TLBI commands and a `CMD_SYNC` in one submission (the
+    /// whole ASID if the plan does not fit the queue; on the Tegra264
+    /// erratum the list twice, each with its sync).
+    fn submit<B: Barrier + ?Sized>(&mut self, b: &B, flush: &crate::Flush) -> Result<Ticket> {
+        let plan = self.plan_one_batch(&flush.request);
+        let n = plan.len();
+        let ticket = if self.repeat {
+            // [cmds, CMD_SYNC, cmds] + the submission's own CMD_SYNC.
+            let sync = Cmd::sync(SyncCs::Sev, 0);
+            let total = 2 * n + 1;
+            let cmds = (0..total).map(|i| match i.cmp(&n) {
+                core::cmp::Ordering::Less => plan.get(i),
+                core::cmp::Ordering::Equal => sync,
+                core::cmp::Ordering::Greater => plan.get(i - n - 1),
+            });
+            CmdQueue::submit(self, b, cmds, true)?
+        } else {
+            CmdQueue::submit(self, b, plan.cmds(), true)?
+        };
+        Ok(ticket.expect("a synced submission has a ticket"))
+    }
+
+    #[inline]
+    fn poll<B: Barrier + ?Sized>(&mut self, b: &B, ticket: Ticket) -> Poll<Result<()>> {
+        CmdQueue::poll(self, b, ticket)
     }
 }
 

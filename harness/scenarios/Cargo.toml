@@ -52,6 +52,7 @@ i2c = { workspace = true, optional = true }
 i2c-i801 = { workspace = true, optional = true }
 intel-iommu = { workspace = true, optional = true }
 smmu-v3 = { workspace = true, optional = true }
+iommu = { workspace = true, optional = true }
 # The spec crates scenarios name directly.
 scsi = { workspace = true, optional = true }
 fb = { workspace = true, optional = true }
@@ -88,7 +89,7 @@ concurrent = ["nvme", "ahci", "virtio", "hda"]
 # aarch64 `virt` only.
 arm-timer = ["dep:arm-timer"]
 gic = ["dep:gic", "arm-timer"]
-smmu-v3 = ["dep:smmu-v3", "nvme"]                # translates the NVMe controller
+smmu-v3 = ["dep:smmu-v3", "dep:iommu", "nvme"]   # translates the NVMe controller
 pl011 = []
 pl031 = ["dep:pl031"]
 # x86 q35 only: PC platform devices at fixed ports/addresses.

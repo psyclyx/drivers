@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 
 use common::*;
 use hw::DmaBuffer;
+use iommu::Prot;
 use proptest::prelude::*;
-use smmu_v3::{Cmd, Domain, DomainConfig, Invalid, Perms};
+use smmu_v3::{Cmd, Domain, DomainConfig, Invalid};
 use smmu_v3_model::{Abort, ModelConfig};
 
 /// The window the operations touch: 16 MiB inside the second GiB.
@@ -60,7 +61,7 @@ proptest! {
                     let n = n.min(PAGES - page);
                     let pa = pa0 + (pa_page.min(1023 - n.min(1023))) * 4096;
                     let busy = (page..page + n).any(|p| reference.contains_key(&p));
-                    let r = dom.map(&w.sim, BASE + page * 4096, pa, n * 4096, Perms::READ | Perms::WRITE);
+                    let r = dom.map(&w.sim, BASE + page * 4096, pa, n * 4096, Prot::READ | Prot::WRITE);
                     if busy {
                         let first = (page..page + n).find(|p| reference.contains_key(p)).unwrap();
                         prop_assert_eq!(r, Err(Invalid::Mapped { iova: BASE + first * 4096 }.into()));

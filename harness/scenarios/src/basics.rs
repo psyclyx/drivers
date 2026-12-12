@@ -2,8 +2,6 @@
 
 use core::time::Duration;
 
-#[cfg(target_arch = "x86_64")]
-use hal_baremetal::VolatileMmio;
 use hw::{DmaBuffer, Mmio, PciId, hal::block_on};
 #[cfg(target_arch = "x86_64")]
 use hw::{PortIo, Reg};
@@ -20,6 +18,8 @@ use crate::ctx::{
     DEVICE_82574L, DEVICE_ICH9_AHCI, DEVICE_INTEL_HDA_ICH6, DEVICE_VIRTIO_BLK, DEVICE_VIRTIO_NET,
     VENDOR_INTEL, VENDOR_VIRTIO,
 };
+#[cfg(target_arch = "x86_64")]
+use crate::mmio::map;
 use crate::runner::Result;
 use crate::{ensure, fail, println};
 
@@ -226,7 +226,7 @@ mod nvme_regs {
     pub const CSTS: Reg<u32> = Reg::new(0x1c);
 }
 
-/// Read CAP and VS through `VolatileMmio` and sanity-check them.
+/// Read CAP and VS through the mapped BAR and sanity-check them.
 ///
 /// On q35 `CC.EN` is not asserted clear: SeaBIOS has an NVMe driver and
 /// leaves the controller enabled after POST.
@@ -301,7 +301,7 @@ mod xhci_regs {
     pub const USBSTS: Reg<u32> = Reg::new(0x04);
 }
 
-/// Read CAPLENGTH/HCIVERSION through `VolatileMmio` and sanity-check them.
+/// Read CAPLENGTH/HCIVERSION through the mapped BAR and sanity-check them.
 #[cfg(target_arch = "aarch64")]
 pub fn xhci_registers(ctx: &mut Ctx) -> Result {
     let Some(d) = ctx
@@ -378,11 +378,11 @@ const IOWIN: Reg<u32> = Reg::new(0x10);
 /// IOAPIC, RTC, i8042, PIT. Read-only except for the index registers.
 #[cfg(target_arch = "x86_64")]
 pub fn platform_registers(ctx: &mut Ctx) -> Result {
-    let io = &ctx.ports;
+    let io = &ctx.ports_for("platform");
 
     // HPET (IA-PC HPET spec §2.3.4): capabilities and period.
     // SAFETY: fixed q35 address, mapped uncached, read-only here.
-    let hpet = unsafe { VolatileMmio::new(crate::board::q35::HPET_BASE as *mut u8, 0x400) };
+    let hpet = unsafe { map("hpet", crate::board::q35::HPET_BASE as *mut u8, 0x400) };
     let cap = hpet.read(Reg::<u64>::new(0));
     let period_fs = (cap >> 32) as u32;
     let timers = ((cap >> 8) & 0x1f) + 1;
@@ -408,7 +408,7 @@ pub fn platform_registers(ctx: &mut Ctx) -> Result {
 
     // Local APIC (SDM vol. 3A §11.4): ID and version.
     // SAFETY: fixed address, mapped uncached, read-only here.
-    let lapic = unsafe { VolatileMmio::new(crate::board::q35::LAPIC_BASE as *mut u8, 0x1000) };
+    let lapic = unsafe { map("apic", crate::board::q35::LAPIC_BASE as *mut u8, 0x1000) };
     let id = lapic.read(Reg::<u32>::new(0x20));
     let ver = lapic.read(Reg::<u32>::new(0x30));
     println!(
@@ -426,7 +426,7 @@ pub fn platform_registers(ctx: &mut Ctx) -> Result {
 
     // IOAPIC (82093AA §3.1): indirect index/data registers.
     // SAFETY: fixed address, mapped uncached; only the index register is written.
-    let ioapic = unsafe { VolatileMmio::new(crate::board::q35::IOAPIC_BASE as *mut u8, 0x20) };
+    let ioapic = unsafe { map("ioapic", crate::board::q35::IOAPIC_BASE as *mut u8, 0x20) };
     ioapic.write(IOREGSEL, 0);
     let ioapic_id = ioapic.read(IOWIN);
     ioapic.write(IOREGSEL, 1);

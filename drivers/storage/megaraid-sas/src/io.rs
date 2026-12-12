@@ -37,8 +37,8 @@ use crate::error::{Error, Fault, Invalid, Result};
 use crate::quirks::{ChipInfo, Fire};
 use crate::regs::{INBOUND_HIGH_QUEUE_PORT, INBOUND_LOW_QUEUE_PORT, INBOUND_QUEUE_PORT};
 use crate::wire::frame::{
-    FRAME_ALIGN, FrameKind, HEADER_BYTES, MFI_FRAME_BYTES, SENSE_BYTES, cmd, is_read_write,
-    sges_that_fit,
+    FRAME_ALIGN, FrameKind, HEADER_BYTES, MFI_FRAME_BYTES, SENSE_BYTES, cmd, frame_count,
+    is_read_write, sges_that_fit,
 };
 use crate::wire::{Header, Outcome, QueueInfo, ScsiFrame, SgeFormat};
 
@@ -200,13 +200,34 @@ pub struct Completion {
     pub sense_len: u8,
 }
 
-/// Indices that say where a queue is, for moving it between contexts.
+/// Where a queue is, for moving it between contexts: [`IoQueue::state`]
+/// takes it, [`IoQueue::from_parts`] puts it back. Indices only; each
+/// outstanding command's frame count is read back from its frame header
+/// when it is reissued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueState {
     /// The next reply queue entry to read.
     pub consumer: u32,
     /// Outstanding tags.
     pub outstanding: u64,
+    /// The firmware posted a producer index outside the queue.
+    pub desynced: bool,
+}
+
+impl QueueState {
+    /// Can a queue of `slots` commands over `entries` reply entries be in
+    /// this state: the consumer inside the queue, every outstanding tag a
+    /// slot?
+    #[inline]
+    #[must_use]
+    pub const fn fits(&self, entries: u32, slots: u32) -> bool {
+        let usable = if slots >= MAX_SLOTS {
+            u64::MAX
+        } else {
+            (1u64 << slots) - 1
+        };
+        self.consumer < entries && self.outstanding & !usable == 0
+    }
 }
 
 /// The command frames and the reply queue. See the [module docs](self).
@@ -221,7 +242,6 @@ pub struct IoQueue<M, D> {
     entries: u32,
     consumer: u32,
     tags: TagSet<u64>,
-    frame_counts: [u8; MAX_SLOTS as usize],
     desynced: bool,
 }
 
@@ -294,7 +314,6 @@ impl<M: Mmio, D: DmaBuffer> IoQueue<M, D> {
             entries: geo.reply_entries(),
             consumer: 0,
             tags: TagSet::with_count(slots),
-            frame_counts: [0; MAX_SLOTS as usize],
             desynced: false,
         })
     }
@@ -369,7 +388,6 @@ impl<M: Mmio, D: DmaBuffer> IoQueue<M, D> {
         let at = Self::frame_offset(tag);
         self.frames.write_bytes(at, &buf[..n]);
         self.frames.sync_for_device(at, n);
-        self.frame_counts[usize::from(tag)] = count;
         b.fence(Fence::DmaWrite);
         let addr = self.frames.bus_addr().0 + at as u64;
         fire(&self.regs, &self.chip, addr, count - 1);
@@ -377,7 +395,9 @@ impl<M: Mmio, D: DmaBuffer> IoQueue<M, D> {
     }
 
     /// Post every outstanding frame again (`megasas_issue_pending_cmds_again()`
-    /// after an adapter reset). Returns the tags posted.
+    /// after an adapter reset). Returns the tags posted. Each frame's count
+    /// is recomputed from its header (`cmd`, `sge_count`: host-written
+    /// fields the firmware leaves alone), as `submit` computed it.
     pub fn reissue<B: Barrier + ?Sized>(&mut self, b: &B) -> u64 {
         let out = self.tags.reserved();
         if out != 0 {
@@ -387,13 +407,14 @@ impl<M: Mmio, D: DmaBuffer> IoQueue<M, D> {
         while m != 0 {
             let tag = m.trailing_zeros() as u8;
             m &= m - 1;
-            let addr = self.frames.bus_addr().0 + Self::frame_offset(tag) as u64;
-            fire(
-                &self.regs,
-                &self.chip,
-                addr,
-                self.frame_counts[usize::from(tag)].saturating_sub(1),
-            );
+            let fo = Self::frame_offset(tag);
+            self.frames.sync_for_cpu(fo, HEADER_BYTES);
+            let mut h = [0u8; HEADER_BYTES];
+            self.frames.read_bytes(fo, &mut h);
+            let hdr = Header::parse(&h[..]);
+            let count = frame_count(self.sge, hdr.sge_count, FrameKind::of_cmd(hdr.cmd));
+            let addr = self.frames.bus_addr().0 + fo as u64;
+            fire(&self.regs, &self.chip, addr, count - 1);
         }
         out
     }
@@ -485,13 +506,41 @@ impl<M: Mmio, D: DmaBuffer> IoQueue<M, D> {
         self.desynced
     }
 
-    /// Where the queue is.
+    /// Where the queue is: what [`from_parts`](Self::from_parts) needs,
+    /// with [`into_buffers`](Self::into_buffers), to rebuild it in
+    /// another context. Reads no memory and no register.
     #[must_use]
     pub fn state(&self) -> QueueState {
         QueueState {
             consumer: self.consumer,
             outstanding: self.tags.reserved(),
+            desynced: self.desynced,
         }
+    }
+
+    /// Reassemble a queue from its memory (as [`into_buffers`](Self::into_buffers)
+    /// gave it back), a register handle, the geometry and slot count it was
+    /// built with, and a [`state`](Self::state) taken elsewhere. Touches
+    /// neither the memory (outstanding frames and the reply queue are the
+    /// firmware's) nor a register. Fails as [`new`](Self::new) does, or with
+    /// [`Invalid::QueueState`] when the state is not one a queue of that
+    /// shape can be in ([`QueueState::fits`]).
+    pub fn from_parts(
+        regs: M,
+        frames: D,
+        reply: D,
+        geo: &Geometry,
+        slots: u32,
+        state: QueueState,
+    ) -> Result<Self> {
+        let mut q = Self::new(regs, frames, reply, geo, slots)?;
+        if !state.fits(q.entries, slots) {
+            return Err(Invalid::QueueState.into());
+        }
+        q.consumer = state.consumer;
+        q.desynced = state.desynced;
+        q.tags = restore_tags(slots, state.outstanding);
+        Ok(q)
     }
 
     /// The desync check as an error, for a caller that wants `?`.
@@ -515,6 +564,21 @@ impl<M: Mmio, D: DmaBuffer> IoQueue<M, D> {
     pub fn into_buffers(self) -> (D, D) {
         (self.frames, self.reply)
     }
+}
+
+/// The tag set of a queue of `slots` with `outstanding` reserved (those
+/// of them that are slots).
+#[inline]
+#[must_use]
+pub fn restore_tags(slots: u32, outstanding: u64) -> TagSet<u64> {
+    let mut tags: TagSet<u64> = TagSet::with_count(slots);
+    let mut m: u64 = outstanding & tags.usable();
+    while m != 0 {
+        let tag = m.trailing_zeros() as u8;
+        m &= m - 1;
+        tags.reserve_tag(tag);
+    }
+    tags
 }
 
 /// The next consumer index (`consumer++; if (consumer == entries) consumer = 0`).

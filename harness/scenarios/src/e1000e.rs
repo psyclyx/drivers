@@ -14,7 +14,6 @@ use e1000e::irq::IntMode;
 use e1000e::rx::{Rx, RxQueue};
 use e1000e::tx::{Segment, TxFlags, TxQueue};
 use hal_baremetal::CoherentDma;
-use hal_baremetal::VolatileMmio;
 use hw::pci::{PciKey, vendor};
 use hw::{BusAddr, DmaBuffer, PciId, hal::block_on};
 
@@ -23,6 +22,7 @@ use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::Ctx;
 use crate::hal::QemuHal;
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -107,7 +107,7 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     );
 
     // Rings and receive buffers.
-    let ring_bytes = Controller::<VolatileMmio>::ring_bytes(RING);
+    let ring_bytes = Controller::<Mapped>::ring_bytes(RING);
     let tx_buf = alloc(ctx, ring_bytes)?;
     let rx_buf = alloc(ctx, ring_bytes)?;
     let pool = alloc(ctx, RX_BUFS * RX_BUF)?;
@@ -292,7 +292,7 @@ fn poll_for<T>(hal: &QemuHal, limit: Duration, mut probe: impl FnMut() -> Option
     }
 }
 
-fn regs_read(ctrl: &Controller<VolatileMmio>, offset: usize) -> u32 {
+fn regs_read(ctrl: &Controller<Mapped>, offset: usize) -> u32 {
     use hw::Mmio;
     ctrl.mmio().read(hw::Reg::<u32>::new(offset))
 }

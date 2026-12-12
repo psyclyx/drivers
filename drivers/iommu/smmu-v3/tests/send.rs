@@ -79,4 +79,27 @@ fn control_futures_are_send() {
         assert_send(&f);
         println!("write_cd: {} bytes", size_of_val(&f));
     }
+    // The shared contracts (`pure-iommu`).
+    let mut dom = smmu_v3::Domain::<_, 4>::new(
+        mem(4096, 0x6_0000),
+        smmu_v3::DomainConfig::s1(&caps, 1).unwrap(),
+    )
+    .unwrap();
+    for i in 0..3 {
+        assert!(dom.give(mem(4096, 0x10_0000 + i * 0x1000)).is_ok());
+    }
+    let ctx = smmu_v3::S1Context::new(dom, mem(64, 0x7_0000), &caps).unwrap();
+    {
+        let f = iommu::Attach::attach_device(&mut st, &hal, &mut cmdq, 1, &ctx);
+        assert_send(&f);
+        println!("Attach::attach_device: {} bytes", size_of_val(&f));
+    }
+    {
+        let mut ctx = ctx;
+        iommu::Domain::map(&mut ctx, &hal, 0, 0x8_0000, 4096, iommu::Prot::READ).unwrap();
+        let flush = iommu::Domain::unmap(&mut ctx, 0, 4096).unwrap();
+        let f = iommu::Invalidate::invalidate(&mut cmdq, &hal, &flush);
+        assert_send(&f);
+        println!("Invalidate::invalidate: {} bytes", size_of_val(&f));
+    }
 }

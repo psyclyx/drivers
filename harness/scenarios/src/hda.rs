@@ -12,7 +12,7 @@
 use core::fmt;
 use core::time::Duration;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hda::codec::init;
 use hda::codec::path;
 use hda::codec::{AutoPinConfig, Codec, ParseFlags, Paths};
@@ -26,6 +26,7 @@ use hw::{DmaBuffer, PciConfig, PciKey, hal::block_on};
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::Ctx;
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -152,7 +153,7 @@ pub fn playback(ctx: &mut Ctx) -> Result {
 
     // Raw parameter dump in the host tests' fixture format.
     println!("  --- fixture begin ---");
-    let dump = |ctrl: &mut Controller<VolatileMmio, CoherentDma>,
+    let dump = |ctrl: &mut Controller<Mapped, CoherentDma>,
                 nid: u8,
                 params: &[u8]|
      -> core::result::Result<(), Failure> {

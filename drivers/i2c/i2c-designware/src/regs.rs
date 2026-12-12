@@ -373,23 +373,6 @@ pub const TX_ABRT_NOACK: u32 = (1 << ABRT_7B_ADDR_NOACK)
 /// flushed by the abort (bits 31:23).
 pub const TX_FLUSH_CNT_SHIFT: u32 = 23;
 
-// ---------------------------------------------------------------------
-// Intel LPSS private registers (`drivers/mfd/intel-lpss.c`).
-// ---------------------------------------------------------------------
-
-/// `LPSS_PRIV_OFFSET`: the LPSS private block inside BAR 0.
-pub const LPSS_PRIV_OFFSET: usize = 0x200;
-/// `LPSS_PRIV_RESETS` (relative to [`LPSS_PRIV_OFFSET`]).
-pub const LPSS_PRIV_RESETS: usize = 0x04;
-/// `LPSS_PRIV_RESETS_FUNC`: function out of reset.
-pub const LPSS_PRIV_RESETS_FUNC: u32 = 0x3;
-/// `LPSS_PRIV_RESETS_IDMA`: integrated DMA out of reset.
-pub const LPSS_PRIV_RESETS_IDMA: u32 = 1 << 2;
-/// `LPSS_PRIV_REMAP_ADDR` (relative to [`LPSS_PRIV_OFFSET`]).
-pub const LPSS_PRIV_REMAP_ADDR: usize = 0x40;
-/// `LPSS_PRIV_CAPS` (relative to [`LPSS_PRIV_OFFSET`]).
-pub const LPSS_PRIV_CAPS: usize = 0xfc;
-
 #[cfg(test)]
 mod tests {
     use super::*;

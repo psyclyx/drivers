@@ -27,6 +27,7 @@
 //! | [`domain`] | [`Domain<D>`](domain::Domain): one second-level table in a page pool; map / unmap / translate |
 //! | [`qi`] | [`InvQueue<M, D>`](qi::InvQueue): queued invalidation, sync `submit`/`poll` plus `async invalidate` |
 //! | [`quirks`] | Linux's platform fixups as a `flags!` set keyed on `PciKey` |
+//! | [`subsys`] | the shared [`iommu`] contracts over these values; [`Queued`] (a controller with its queue as one invalidator) |
 //! | [`error`] | the error vocabulary |
 //!
 //! ## Who owns what
@@ -153,6 +154,7 @@ pub mod error;
 pub mod qi;
 pub mod quirks;
 pub mod regs;
+pub mod subsys;
 pub mod table;
 pub mod wire;
 
@@ -164,5 +166,6 @@ pub use domain::{Domain, Translation};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use qi::{InvQueue, Ticket};
 pub use quirks::Quirks;
+pub use subsys::Queued;
 pub use table::RootTable;
 pub use wire::{Agaw, Caps, ContextEntry, FaultRecord, Flush, Perms, SourceId};

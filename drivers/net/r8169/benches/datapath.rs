@@ -32,7 +32,10 @@ fn tx_queue() -> TxQueue<HostDma<Vec<u8>>, ArrayMmio<0x40>> {
 }
 
 fn rx_queue() -> RxQueue<HostDma<Vec<u8>>> {
-    let buf = HostDma::new(vec![0u8; RING as usize * DESC_SIZE], BusAddr(0x20_0000));
+    let buf = HostDma::new(
+        vec![0u8; RxQueue::<HostDma<Vec<u8>>>::bytes(RING)],
+        BusAddr(0x20_0000),
+    );
     RxQueue::new(buf, RING, RxOptions::default()).unwrap()
 }
 

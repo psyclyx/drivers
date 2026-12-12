@@ -26,13 +26,13 @@ use apic::{
     Config, Dest, IoApic, Ipi, LocalApic, Msr, Polarity, Timer, Transport, Trigger, X2Apic, XApic,
     mode,
 };
-use hal_baremetal::VolatileMmio;
 use hpet::{Route as HpetRoute, Trigger as HpetTrigger};
 use hw::{Hal, hal::block_on};
 
 use crate::board::q35::{IOAPIC_BASE, LAPIC_BASE};
 use crate::clock::HPET_BASE;
 use crate::ctx::Ctx;
+use crate::mmio::{Mapped, map};
 use crate::runner::{Failure, Result};
 use crate::{ensure, println, skip};
 
@@ -272,7 +272,7 @@ pub fn delivery(ctx: &mut Ctx) -> Result {
 
     // SAFETY: the xAPIC page of the boot CPU, mapped uncached by the boot
     // page tables, touched only by this scenario.
-    let page = unsafe { VolatileMmio::new(LAPIC_BASE as *mut u8, 0x1000) };
+    let page = unsafe { map("apic", LAPIC_BASE as *mut u8, 0x1000) };
     let regs = XApic(page);
     let cfg = Config::for_regs(&regs, &cpu, features, true);
     let apic = LocalApic::new(regs, cfg).map_err(|e| err("attach", e))?;
@@ -296,7 +296,7 @@ pub fn delivery(ctx: &mut Ctx) -> Result {
 
     // SAFETY: the I/O APIC window of every q35, mapped uncached; the PICs
     // and every entry are masked, nothing else programs it.
-    let window = unsafe { VolatileMmio::new(IOAPIC_BASE as *mut u8, 0x100) };
+    let window = unsafe { map("ioapic", IOAPIC_BASE as *mut u8, 0x100) };
     let io = IoApic::new(window, 0, false).map_err(|e| err("I/O APIC", e))?;
     let mut saved = [Rte(0); 64];
     io.save(&mut saved).map_err(|e| err("save", e))?;
@@ -325,8 +325,8 @@ pub fn delivery(ctx: &mut Ctx) -> Result {
 
 fn run(
     ctx: &Ctx,
-    apic: &LocalApic<XApic<VolatileMmio>>,
-    io: &IoApic<VolatileMmio>,
+    apic: &LocalApic<XApic<Mapped>>,
+    io: &IoApic<Mapped>,
     msr: &CpuMsr,
     cfg: &Config,
     features: Features,
@@ -336,7 +336,7 @@ fn run(
 
     // --- HPET timer 2 → I/O APIC pin → local APIC ---------------------------------
     // SAFETY: the HPET block, uncached; the hpet scenario is done with it.
-    let hmmio = unsafe { VolatileMmio::new(HPET_BASE as *mut u8, 0x400) };
+    let hmmio = unsafe { map("hpet", HPET_BASE as *mut u8, 0x400) };
     let mut hpet =
         hpet::Controller::new(hmmio, hpet::Config::LINUX).map_err(|e| err("hpet attach", e))?;
     block_on(hpet.enable(hal), || {}).map_err(|e| err("hpet enable", e))?;
@@ -357,14 +357,22 @@ fn run(
     t.set_trigger(HpetTrigger::Level);
     t.set_route(HpetRoute::IoApic(pin))
         .map_err(|e| err("hpet route", e))?;
-    t.take_irq();
-    t.set_state_oneshot();
     // Early or late is judged in the HPET's own ticks, not on the TSC: a
     // host that descheduled the vCPU between arming and the first poll
     // would otherwise make an on-time interrupt look early.
+    // The comparator is written before the timer is enabled (and any
+    // status from the old comparator cleared in between): enabled first,
+    // a stale comparator the counter has passed fires at once, which a
+    // loaded host turns into an "early" interrupt.
     let ticks = hpet.ns_to_ticks(1_000_000) as u32;
     let c0 = t.read_counter();
     t.set_next_event(ticks).map_err(|e| err("hpet arm", e))?;
+    t.take_irq();
+    ensure!(
+        !apic.irr(V_IOAPIC),
+        "vector {V_IOAPIC:#x} pending before the timer was enabled"
+    );
+    t.set_state_oneshot();
     let took = poll_until(hal, Duration::from_secs(2), || apic.irr(V_IOAPIC))
         .ok_or_else(|| Failure::new(false, format_args!("HPET → pin {pin} never reached IRR")))?;
     let counted = t.read_counter().wrapping_sub(c0);

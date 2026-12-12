@@ -81,6 +81,10 @@ hw::errors! {
         QueueState => "queue state indices out of range",
         /// The operation needs another lifecycle state.
         State { state: crate::ctrl::State } => "operation not allowed while {state:?}",
+        /// A flush owing a write-buffer flush was given to the queue alone:
+        /// `GCMD.WBF` has no descriptor (apply it with
+        /// `Controller::invalidate_queued` or `subsys::Queued`).
+        WriteBufferFlush => "a write-buffer flush is a register operation, not a queued one",
         /// The ACPI DMAR table did not parse.
         Dmar(DmarError) => "DMAR table: {}",
     }

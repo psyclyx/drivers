@@ -51,8 +51,15 @@ Nothing else in the workspace depends on it, and it does not change
 * **TLB invalidation**: Linux's range invalidation (`IDR3.RIL`, at most two
   commands with `TTL` hints) or per-leaf commands, falling back to the
   whole ASID past 512 commands.
-* **Global errors**: `take_irq` reads `GERROR`/`GERRORN` and acknowledges;
-  Service Failure Mode escalates to a disable.
+* **Global errors**: `take_irq` reads `GERROR`/`GERRORN` and writes
+  nothing; `CmdQueue::acknowledge` skips a failed command and writes
+  `GERRORN` once (the tail of `arm_smmu_gerror_handler()`), so `GERRORN`
+  has a single writer. Service Failure Mode escalates to a disable.
+* **The shared IOMMU contracts** (`pure-iommu`): `Domain` for `Domain`
+  and `S1Context` (a stage-1 domain with its own one-descriptor CD
+  table), `Invalidate`/`InvalidationQueue` for `CmdQueue`, `Attach` for
+  `StreamTable`, `From<Event> for iommu::Fault`. Mapping permissions are
+  `iommu::Prot`.
 
 ### Linux files covered
 
@@ -68,40 +75,42 @@ Nothing else in the workspace depends on it, and it does not change
 | Value | Owns | Context | Methods |
 |-------|------|---------|---------|
 | `Controller<M>` | registers, `Caps`, `State` | control | `new`, `attach_with`, `enable`, `disable`, `set_gbpa`, `on_irq` |
-| `CmdQueue<M, D>` | command ring memory, indices | whoever invalidates | `submit`, `poll`, `skip_err` (sync); `issue`, `invalidate` (async) |
+| `CmdQueue<M, D>` | command ring memory, indices, the only `GERRORN` writes | whoever invalidates | `submit`, `poll`, `acknowledge` (sync); `issue`, `invalidate` (async) |
 | `EventQueue<M, D>` | event ring memory, indices | the event interrupt | `pop`, `pop_raw`, `take_overflow` (sync) |
 | `StreamTable<D, L2>` | linear/L1 table, up to `L2` level-2 tables | control | `add_l2`, `preset`, `plan_ste`/`store_step` (sync); `write_ste` (async) |
 | `CdTable<D>` | one master's CDs | control | `plan_cd`/`store_step`; `write_cd`, `clear_cd` (async) |
 | `Domain<D, N>` | root + up to `N - 1` table pages | the domain's owner | `map`, `unmap` → `Flush`, `flushed`, `iova_to_phys`, `cd` (all sync) |
-| `IrqHandle<M>` | a register handle | irq | `take_irq` (no `hal`) |
+| `S1Context<D, N>` | a `Domain` + its one-descriptor CD table | the domain's owner | `domain_mut`, `ste`; `iommu::Domain`, attached through `iommu::Attach` |
+| `IrqHandle<M>` | a register handle | irq | `take_irq` (no `hal`, reads only) |
 
 Modules: `regs` (the `SMMU` map), `wire/` (`queue`, `cmd`, `event`, `ste`,
 `cd`, `pte`, `entry`, `tlbi`: pure codecs), `caps`, `quirks`, `queue`,
-`strtab`, `cdtab`, `domain`, `ctrl`, `error`, `proofs`.
+`strtab`, `cdtab`, `context`, `domain`, `ctrl`, `error`, `proofs`.
 
 Every buffer comes back with `into_buffer(s)`/`into_parts`; the command
 queue's indices are `state()`/`restore()`.
 
-### Toward a shared IOMMU trait
+### The shared IOMMU contracts
 
-The shape both wave-6 IOMMUs (this and `intel-iommu`) converge on, for a
-later `subsys/iommu`:
+`subsys/iommu` (`pure-iommu`) states what this driver and `intel-iommu`
+share; this crate implements it:
 
-| Role | Here | Sync primitive | `async` wrapper |
-|------|------|----------------|-----------------|
-| controller: bring-up, global config, faults | `Controller` + `IrqHandle` (`take_irq`/`on_irq`, `Escalation`) | `take_irq` | `enable`, `disable` |
-| invalidation queue | `CmdQueue` (`CMDQ` + `CMD_SYNC`) | `submit` → `Ticket`, `poll(ticket)` | `issue(cmds)`, `invalidate(&Request)` |
-| fault records | `EventQueue` | `pop` → `Event` | — |
-| translation table | `Domain<D, N>`: caller pages in a fixed pool (`give`), `map(b, iova, pa, len, Perms)`, `unmap(iova, len) -> Flush`, `flushed(Flush)` | all | — |
-| attach a device | `StreamTable::write_ste(sid, &Ste)` (+ `CdTable::write_cd` for stage 1) | `plan_*` + `store_step` + `CFGI` via `submit` | `write_ste`, `write_cd` |
+| Contract | Here |
+|----------|------|
+| `iommu::Domain` (`Flush = domain::Flush`) | `Domain<D, N>`, `S1Context<D, N>`: `map` owes nothing (`None`: the SMMU never caches an invalid entry), `unmap` owes its TLBI request, `flushed` returns the unlinked table pages; page sizes 4 KiB, 2 MiB and (with a level-1 table) 1 GiB |
+| `iommu::Invalidate<Flush>` | `CmdQueue`: `invalidate(&flush.request)` |
+| `iommu::InvalidationQueue<Flush>` | `CmdQueue`: the TLBI plan and a `CMD_SYNC` in one submission, or `TLBI_NH_ASID` when the plan exceeds the queue; `poll` as above |
+| `iommu::Attach<S1Context, CmdQueue>` (`Device = u32`, the StreamID) | `StreamTable`: `write_ste(sid, ctx.ste())`; detach writes an abort STE |
+| `iommu::Fault` | `From<Event>` |
 
-A shared trait would carry: `map`/`unmap` returning an invalidation
-request whose pages stay stale until the caller reports it done; a queue
-with `submit`/`poll` and `invalidate(request)`; `attach(device, domain)`
-/ `detach(device)` as one control-path method; fault records as plain
-data. What differs and stays per driver: the device id (StreamID vs
-bus/devfn), the configuration indirection (STE → CD vs root → context
-entry) and the PTE format.
+`S1Context` is the one structural addition: Linux writes a domain's CD into
+every attached master's own CD table; without SubstreamIDs that table has
+one descriptor, so here the domain carries it and every attached STE points
+at it (`S1ContextPtr` may be shared). The CD never changes after
+construction, so attaching is one STE write and no `CFGI_CD` is owed. A
+master with substreams uses `CdTable` + `write_ste` directly. Bypass STEs,
+page supply (`give`) and bring-up stay this driver's (see the subsys
+README for why).
 
 ## Verification
 
@@ -117,7 +126,7 @@ entry) and the PTE format.
 | `CmdQueue`, `EventQueue` | T2 | bring-up's exact command sequence; wrap-around over 3× the queue; full queue (every slot usable) and `CmdqFull`; illegal command skipped, reported, queue recovered; fetch abort retried; event overflow detected and acknowledged; property test: arbitrary batches with and without syncs execute in order |
 | `StreamTable`, `CdTable` | T2 | linear and two-level tables, missing level-2 table (`C_BAD_STREAMID`), bypass ↔ S1 ↔ bypass, CD retargeting with ASID invalidation, Cavium page-0 registers |
 | `Domain` | T2 | device DMA through the model's independent table walker: reads/writes, read-only and privileged mappings (`F_PERMISSION`), unmapped access (`F_TRANSLATION` decoded), unmap without/with invalidation (the model's TLB proves the TLBI is needed and sufficient), unlinking a table (non-leaf TLBI, walk cache, page recycled), 2 MiB blocks, partial-block refusal, all-or-nothing on overlap and on running out of pages; property test over random map/unmap sequences against a page map **and** the model's walker, no leaked table page |
-| `Controller` | T2 | Linux's register values (`CR1`, `CR2`, strtab, queues), HYP's `TLBI_EL2_ALL`, handoff behind `GBPA.ABORT`, disable → bypass, GBPA abort, stuck `CR0ACK` / stalled queue / stuck `GBPA` → `Timeout` with the right label, vanished → `Gone`, SFM → `Escalation::Disable` |
+| `Controller` | T2 | Linux's register values (`CR1`, `CR2`, strtab, queues), HYP's `TLBI_EL2_ALL`, handoff behind `GBPA.ABORT`, disable → bypass, GBPA abort, stuck `CR0ACK` / stalled queue / stuck `GBPA` → `Timeout` with the right label, vanished → `Gone`, SFM → `Escalation::Disable`; `GERRORN` written only by `CmdQueue::acknowledge` (`take_irq` writes nothing; a stale `Irq` acknowledges only what is still active, never re-raising a command error `poll` already acknowledged; the interrupt's owner skipping a command error before any waiter polls) |
 | Audits (`tests/audit.rs`) | T2 | `audit::fences` and `audit::sync` clean against `SMMU` over bring-up, attach, translated DMA, a fault, unmap + TLBI, detach, disable; surprise removal at every one of the 86 register accesses of attach + enable + CD/STE writes + invalidation: always `Gone` or a clean `Ok` |
 | Whole stack | T2+ | `smmu_v3_wasm_demo` (wasm32-wasip1); `boot-qemu` `smmu_v3_translate_nvme` on QEMU 11.1.2 `-M virt,iommu=smmuv3` (below) |
 
@@ -131,9 +140,10 @@ again and decodes QEMU's `F_TRANSLATION` records (StreamID and IOVA
 checked), then restores bypass and disables the SMMU. Every other aarch64
 scenario passes with the SMMU present.
 
-`scripts/kani.sh -p pure-smmu-v3`: 12 harnesses. 62 tests (31 unit and
-property in the crate, 29 scenario/fault/property/audit/`Send`, 1 in the
-model; proptest cases count once).
+`scripts/kani.sh -p pure-smmu-v3`: 12 harnesses. 65 tests (31 unit and
+property in the crate, 33 scenario/fault/property/audit/`Send`, 1 in the
+model; proptest cases count once); the `pure-iommu` cross-driver
+tests run this driver through the shared traits.
 
 ## Control-future sizes
 
@@ -148,6 +158,8 @@ model; proptest cases count once).
 | `CmdQueue::invalidate` | 536 |
 | `StreamTable::write_ste` | 736 |
 | `CdTable::write_cd` | 752 |
+| `iommu::Attach::attach_device` (`StreamTable`) | 840 |
+| `iommu::Invalidate::invalidate` (`CmdQueue`) | 568 |
 
 ## Performance
 
@@ -171,8 +183,10 @@ smmu.enable(&hal, &mut cmdq, &mut evtq, &st).await?
 dom   = Domain::<_, N>::new(page, DomainConfig::s1(&caps, asid)?)?; dom.give(page)…
 cdt   = CdTable::new(mem(64), 0)?; cdt.write_cd(&hal, &mut cmdq, &[sid], 0, &dom.cd()).await?
 st.write_ste(&hal, &mut cmdq, sid, &Ste::cdtable(cdt.ptr(), S1Dss::Ssid0, false, &caps.stream_opts())).await?
-dom.map(&hal, iova, pa, len, Perms::READ | Perms::WRITE)?                   // no invalidation
+dom.map(&hal, iova, pa, len, Prot::READ | Prot::WRITE)?                    // iommu::Prot; no invalidation
 f = dom.unmap(iova, len)?; cmdq.invalidate(&hal, &f.request).await?; dom.flushed(f)
+irq:  i = irqh.take_irq(); smmu.on_irq(i); cmdq.acknowledge(&hal, i.gerror)?   // GERRORN: the cmdq owner only
+or, through pure-iommu: ctx = S1Context::new(dom, mem(64), &caps)?; st.attach_device(&hal, &mut cmdq, sid, &ctx).await?
 ```
 
 The caller's `DmaBuffer::write_u64_le` must be a single 64-bit store (the
@@ -198,10 +212,10 @@ routing id (`bus << 8 | devfn`).
   encoded only).
 * Where Linux replaces a table with a block on `map`, this driver maps the
   chunk in smaller pages inside the existing table.
-* `GERRORN` is acknowledged by two values (`IrqHandle` for most errors,
-  `CmdQueue` for `CMDQ_ERR`) with a read-modify-write each; a caller
-  running both at once on different CPUs may see one acknowledgement
-  lost, which re-raises the error once.
+* Global errors are acknowledged in the command queue's context
+  (`CmdQueue::acknowledge`), not in the interrupt: an embedder with a
+  level-triggered GERROR line (SMMUv3 lines are edge or MSI in practice)
+  masks it until then.
 * No Tegra241 CMDQV, no HiSilicon/Cavium hardware tested; the errata
   tables are Linux's, exercised against the model only.
 * The model has no stage 2, substreams, PRI, MSIs or stalls.

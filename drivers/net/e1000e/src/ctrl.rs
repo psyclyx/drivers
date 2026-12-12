@@ -42,13 +42,14 @@ use crate::pch::{self, IchState};
 use crate::phy::{self, Phy, SmartSpeed, reg as pr};
 use crate::quirks::{self, BoardInfo, Family, MacType, MediaType, PhyType, Probe, Quirks};
 use crate::regs::{
-    self, CTRL, CTRL_EXT, Ctrl, CtrlExt, EECD, Eecd, FWSM, Fwsm, IAM, ICR, IOSFPC, Icr, PBA, Pba,
-    RADV, RCTL, RDTR, RFCTL, RXCSUM, Rctl, Rfctl, Rxcsum, STATUS, SWSM, Status, Swsm, TADV, TCTL,
-    TIDV, Tctl, VET, WUC, rah, ral, rdbah, rdbal, rdh, rdlen, rdt, rxdctl, tarc, tdbah, tdbal, tdh,
-    tdlen, tdt, txdctl, vfta,
+    self, CTRL, CTRL_EXT, Ctrl, CtrlExt, EECD, Eecd, FWSM, Fwsm, IAM, ICR, IOSFPC, Icr, PBA,
+    PBECCSTS, Pba, RADV, RCTL, RDTR, RFCTL, RXCSUM, Rctl, Rfctl, Rxcsum, STATUS, SWSM, Status,
+    Swsm, TADV, TCTL, TIDV, Tctl, VET, WUC, rah, ral, rdbah, rdbal, rdh, rdlen, rdt, rxdctl, tarc,
+    tdbah, tdbal, tdh, tdlen, tdt, txdctl, vfta,
 };
 use crate::rx::{RxBufferSize, RxFormat, RxOptions, RxQueue};
 use crate::sem::Semaphore;
+use crate::stats::{self, Collisions, Deltas, EccErrors, HwStats};
 use crate::tx::{TxLimits, TxQueue};
 
 /// `ETH_DATA_LEN`.
@@ -562,6 +563,8 @@ pub struct Controller<M> {
     detected: Detected,
     tx_timeout_factor: u8,
     smbi_cleared: bool,
+    stats: HwStats,
+    ecc: EccErrors,
 }
 
 impl<M: Mmio> Controller<M> {
@@ -645,6 +648,8 @@ impl<M: Mmio> Controller<M> {
             detected: Detected::default(),
             tx_timeout_factor: 1,
             smbi_cleared: false,
+            stats: HwStats::default(),
+            ecc: EccErrors::default(),
         })
     }
 
@@ -1868,6 +1873,77 @@ impl<M: Mmio> Controller<M> {
         Ok(event)
     }
 
+    /// Accumulated hardware counters ([`update_stats`](Self::update_stats));
+    /// the derived interface counters are [`HwStats::net`].
+    #[must_use]
+    pub const fn stats(&self) -> &HwStats {
+        &self.stats
+    }
+
+    /// Accumulated packet buffer ECC errors (PCH-LPT and later).
+    #[must_use]
+    pub const fn ecc_errors(&self) -> EccErrors {
+        self.ecc
+    }
+
+    /// The register half of `e1000e_update_stats()`, by the family's
+    /// [`Plan`](stats::Plan): [`HEAD`](stats::HEAD), the half-duplex
+    /// collision counters (from the MAC, or from the PHY statistics page
+    /// under the PHY semaphore on PCH), [`TAIL`](stats::TAIL) and
+    /// `PBECCSTS` on PCH-LPT and later, accumulated into
+    /// [`stats`](Self::stats). Only with a link, as Linux. Returns what the
+    /// update added ([`Deltas`]), which the watchdog feeds to
+    /// [`update_adaptive`](Self::update_adaptive) and
+    /// [`update_simple_itr`](Self::update_simple_itr).
+    ///
+    /// A failed PHY read adds nothing (Linux skips the counter; for `COLC`
+    /// it re-adds the previous update's delta, which this driver does not).
+    ///
+    /// [`Error::Gone`] (and the counters untouched) if `STATUS` reads all
+    /// ones before or after the reads: a block read while the device left
+    /// is all ones and would corrupt every total (Linux's
+    /// `pci_channel_offline()` check).
+    // linux: e1000e_update_stats(), e1000e_update_phy_stats()
+    pub async fn update_stats<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+    ) -> Result<Deltas, Error> {
+        if !self.link.up {
+            return Ok(Deltas::default());
+        }
+        let hw = Self::hw(&self.regs, self.flash.as_ref(), &self.cfg, hal);
+        if hw.is_gone() {
+            return Err(Error::Gone);
+        }
+        let plan = self.chip.stats.plan();
+        let read = |o| self.regs.read32(o);
+        let mut s = self.stats;
+        s.accumulate(stats::HEAD, read);
+        if self.link.duplex == Some(Duplex::Half) {
+            match plan.collisions {
+                Collisions::Mac(list) => s.accumulate(list, read),
+                Collisions::Phy(list) => {
+                    let mut values = [None; stats::PHY_MAX];
+                    read_phy_stats(&hw, &mut self.phy, &mut self.sem, list, &mut values).await;
+                    stats::add_phy(&mut s, list, &values);
+                }
+            }
+        }
+        s.accumulate(stats::TAIL, read);
+        let ecc = if plan.ecc {
+            self.ecc.add(hw.read(PBECCSTS))
+        } else {
+            self.ecc
+        };
+        if hw.is_gone() {
+            return Err(Error::Gone);
+        }
+        let d = Deltas::between(&self.stats, &s);
+        self.stats = s;
+        self.ecc = ecc;
+        Ok(d)
+    }
+
     /// `e1000e_update_adaptive()` from the watchdog's statistics deltas.
     pub fn update_adaptive(&mut self, collision_delta: u32, tx_packet_delta: u32) {
         let regs = &self.regs;
@@ -2010,6 +2086,44 @@ impl<M: Mmio> Controller<M> {
     pub const POLL_INTERVAL: Duration = Duration::from_micros(50);
 }
 
+/// `e1000e_update_phy_stats()`: read `list` from the PHY statistics page
+/// under the PHY semaphore into `out` (`None` where a read failed or the
+/// semaphore or page could not be had: Linux adds nothing then). "A page
+/// set is expensive so check if already on desired page."
+async fn read_phy_stats<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    phy: &mut Phy,
+    sem: &mut Semaphore,
+    list: &[stats::Read],
+    out: &mut [Option<u16>],
+) {
+    if let Err(e) = sem.acquire_phy(hw).await {
+        hw::ignore(hw.hal, Step::HvStats, Err::<(), _>(e));
+        return;
+    }
+    let page = stats::HV_STATS_PAGE << 5;
+    phy.addr = 1;
+    let on_page = match phy.mdic_read(hw, pr::IGP01E1000_PHY_PAGE_SELECT).await {
+        Ok(p) if p == page => Ok(()),
+        Ok(_) => phy.set_page_igp(hw, page).await,
+        Err(e) => Err(e),
+    };
+    match on_page {
+        Ok(()) => {
+            for (r, o) in list.iter().zip(out) {
+                #[allow(clippy::cast_possible_truncation)] // a register of the page
+                let reg = phy::PhyReg::new(stats::HV_STATS_PAGE, r.offset as u32);
+                match phy.read_page_hv(hw, reg).await {
+                    Ok(v) => *o = Some(v),
+                    Err(e) => hw::ignore(hw.hal, Step::HvStats, Err::<(), _>(e)),
+                }
+            }
+        }
+        Err(e) => hw::ignore(hw.hal, Step::HvStats, Err::<(), _>(e)),
+    }
+    sem.release_phy(hw);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2065,6 +2179,10 @@ mod tests {
         assert_send(&wd);
         std::println!("watchdog future: {} bytes", core::mem::size_of_val(&wd));
         drop(wd);
+        let st = ctrl.update_stats(&hal);
+        assert_send(&st);
+        std::println!("update_stats future: {} bytes", core::mem::size_of_val(&st));
+        drop(st);
         let mut tx =
             TxQueue::new(D::new(std::vec![0; 4096], hw::BusAddr(0x1000)), Bar0, 0, 64).unwrap();
         let mut rx = RxQueue::new(

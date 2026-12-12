@@ -1066,11 +1066,29 @@ impl<M: Mmio> Controller<M> {
                 &hw,
                 &self.sem,
                 self.phy.mdio.semaphore_mask,
-                crate::wire::sfp::EEPROM_DEV_ADDR,
+                sff::addr::A0,
                 offset,
                 false,
             )
             .await
+    }
+
+    /// `ixgbe_get_module_info()`: whether the module's EEPROM is the
+    /// SFF-8079 page alone or SFF-8472's two pages (bytes 94 and 92 of
+    /// `0xA0`, diagnostics required), so a caller knows how much of it
+    /// [`read_sfp_byte`](Self::read_sfp_byte) may dump.
+    pub async fn module_info<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<sff::Module> {
+        let rev = self.read_sfp_byte(hal, sff::byte::SFF_8472_COMP).await?;
+        let mode = self.read_sfp_byte(hal, sff::byte::DIAG_MON_TYPE).await?;
+        if mode & sff::diag::ADDRESS_CHANGE != 0 {
+            // linux: e_err "Address change required to access page 0xA2"
+            log!(
+                hal,
+                Warn,
+                "SFP needs an address change to reach page 0xA2; not supported"
+            );
+        }
+        Ok(sff::module_info(rev, mode, sff::DdmPolicy::Required))
     }
 
     // ------------------------------------------------------------------

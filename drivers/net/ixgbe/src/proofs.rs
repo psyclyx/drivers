@@ -23,7 +23,7 @@ use crate::tx::{MAX_DATA_PER_TXD, data_descriptors_needed};
 use crate::wire::hostif::{MAX_READ_WORDS, decode_read_shadow_ram, read_shadow_ram};
 use crate::wire::rx::{RxChecksum, RxStatErr, rx_checksum_verdict};
 use crate::wire::sfp::{
-    SFP_TYPE_UNKNOWN, SffId, SfpKind, SfpPolicy, classify, wants_cable_spec, wants_sm_length,
+    SFP_TYPE_UNKNOWN, SfpKind, SfpPolicy, classify, wants_cable_spec, wants_sm_length,
 };
 use hw::{BusAddr, Segment};
 
@@ -243,7 +243,7 @@ fn hostif_read_roundtrip() {
 /// taken.
 #[kani::proof]
 fn sfp_classification_invariants() {
-    let s = SffId {
+    let s = sff::Id {
         identifier: kani::any(),
         comp_10g: kani::any(),
         comp_1g: kani::any(),

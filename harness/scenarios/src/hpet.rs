@@ -13,13 +13,13 @@
 
 use core::time::Duration;
 
-use hal_baremetal::VolatileMmio;
 use hpet::regs::TnCfg;
 use hpet::{Config, Controller, Elapsed, Trigger};
 use hw::{Hal, hal::block_on};
 
 use crate::clock::HPET_BASE;
 use crate::ctx::Ctx;
+use crate::mmio::map;
 use crate::runner::{Failure, Result};
 use crate::{ensure, println};
 
@@ -51,7 +51,7 @@ pub fn clockevent(ctx: &mut Ctx) -> Result {
     // SAFETY: the HPET block of every q35, mapped uncached by the boot page
     // tables; the boot-time calibration is done with it and nothing else
     // touches it while this scenario runs.
-    let mmio = unsafe { VolatileMmio::new(HPET_BASE as *mut u8, HPET_LEN) };
+    let mmio = unsafe { map("hpet", HPET_BASE as *mut u8, HPET_LEN) };
     let mut hpet = Controller::new(mmio, Config::LINUX).map_err(|e| err("attach", e))?;
     let caps = *hpet.caps();
     println!(
@@ -101,20 +101,29 @@ pub fn clockevent(ctx: &mut Ctx) -> Result {
     t.set_trigger(Trigger::Level);
     t.take_irq();
 
-    // One-shot 1 ms out.
-    t.set_state_oneshot();
+    // One-shot 1 ms out. The comparator is written before the timer is
+    // enabled (stale status cleared in between): enabled first, a stale
+    // comparator the counter has passed fires at once. Early is judged in
+    // HPET ticks, not on the TSC, which a descheduled vCPU skews.
     let delta = hpet.ns_to_ticks(1_000_000) as u32;
+    let c0 = t.read_counter();
     t.set_next_event(delta)
         .map_err(|e| err("set_next_event", e))?;
+    t.take_irq();
+    t.set_state_oneshot();
     let took = poll_until(hal, Duration::from_millis(100), || t.irq_status())
         .ok_or_else(|| Failure::new(false, format_args!("one-shot never fired")))?;
+    let counted = t.read_counter().wrapping_sub(c0);
     t.take_irq();
     println!(
         "  one-shot {delta} ticks fired after {took:?}; acked, pending {}",
         t.irq_status()
     );
     ensure!(!t.irq_status(), "status did not clear on ack");
-    ensure!(took >= Duration::from_micros(900), "fired early: {took:?}");
+    ensure!(
+        counted >= delta,
+        "fired early: {counted} of {delta} HPET ticks ({took:?})"
+    );
 
     // A comparator already in the past: clockevents' -ETIME.
     match t.set_next_event(0) {

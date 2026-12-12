@@ -63,13 +63,35 @@ pub enum NvmPath {
     IchFlash,
 }
 
-/// Which family-specific statistics registers exist (`clear_hw_cntrs`).
+/// Which statistics read plan a family has (`clear_hw_cntrs`,
+/// `e1000e_update_stats()`): a key into [`stats::Plan`](crate::stats::Plan)'s rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stats {
-    /// `e1000_clear_hw_cntrs_82571()`.
+    /// 82571/82572/82573/80003ES2LAN (`e1000_clear_hw_cntrs_82571()`).
     I82571,
-    /// `e1000_clear_hw_cntrs_ich8lan()`.
+    /// 82574/82583: as [`I82571`](Self::I82571) without `TNCRS` in the update.
+    I82574,
+    /// ICH8/9/10 (`e1000_clear_hw_cntrs_ich8lan()`).
     Ich8lan,
+    /// PCH/PCH2: collision counters from the PHY (`FLAG2_HAS_PHY_STATS`).
+    Pch,
+    /// PCH-LPT and later: plus the packet buffer ECC counts.
+    PchLpt,
+}
+
+impl Stats {
+    /// The family's read plan.
+    #[must_use]
+    pub const fn plan(self) -> crate::stats::Plan {
+        use crate::stats::Plan;
+        match self {
+            Self::I82571 => Plan::I82571,
+            Self::I82574 => Plan::I82574,
+            Self::Ich8lan => Plan::ICH,
+            Self::Pch => Plan::PCH,
+            Self::PchLpt => Plan::PCH_LPT,
+        }
+    }
 }
 
 /// The reserved ID LED words and the default that replaces them
@@ -434,6 +456,7 @@ const fn i82574_class(mac: MacType) -> Chip {
         tarc0_init: 1 << 26,
         gcr_errata: true,
         msix_ack_dis: matches!(mac, MacType::I82574),
+        stats: Stats::I82574,
         no_ipv6_ext: false,
         ..i82573_class(mac)
     }
@@ -468,7 +491,13 @@ const fn ich(mac: MacType, rar_entries: usize) -> Chip {
             _ if lpt => RarWrite::PchLpt,
             _ => RarWrite::Generic,
         },
-        stats: Stats::Ich8lan,
+        stats: if lpt {
+            Stats::PchLpt
+        } else if pch {
+            Stats::Pch
+        } else {
+            Stats::Ich8lan
+        },
         led_default: LedDefault::Ich8lan,
         mng_mode: MngMode::Ich,
         d0_lplu: if pch {

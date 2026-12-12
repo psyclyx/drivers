@@ -309,6 +309,38 @@ pub const fn encode(e: &Event) -> [u64; EVTQ_ENT_DWORDS] {
     ]
 }
 
+/// An event as the shared plain data (what Linux's event handler passes
+/// to `iommu_report_device_fault()`: the StreamID's device, the address,
+/// read or write).
+impl From<Event> for iommu::Fault {
+    fn from(e: Event) -> Self {
+        use iommu::Reason;
+        let reason = match e.id {
+            EventId::Translation | EventId::AddrSize => Reason::Unmapped,
+            EventId::Permission => Reason::Permission,
+            EventId::BadStreamId
+            | EventId::BadSte
+            | EventId::StreamDisabled
+            | EventId::BadSubstreamId
+            | EventId::BadCd => Reason::Config,
+            EventId::SteFetch | EventId::CdFetch | EventId::VmsFetch => Reason::Fetch,
+            EventId::Access | EventId::Other(_) => Reason::Other,
+        };
+        Self {
+            device: e.sid,
+            iova: e.iova,
+            access: if e.read {
+                iommu::Access::Read
+            } else {
+                iommu::Access::Write
+            },
+            reason,
+            pasid: e.ssid,
+            code: e.id.code(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

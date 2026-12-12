@@ -19,6 +19,7 @@ members = [
   "spec/rtc",
   "spec/spi-nor",
   "spec/spi-nor/model",
+  "spec/sff",
   # subsys
   "subsys/pci",
   "subsys/pci/model",
@@ -28,6 +29,9 @@ members = [
   "subsys/i2c/model",
   "subsys/bt-hci",
   "subsys/bt-hci/model",
+  "subsys/mhi",
+  "subsys/mhi/model",
+  "subsys/iommu",
   # drivers
   "drivers/storage/nvme",
   "drivers/storage/nvme/model",
@@ -57,6 +61,8 @@ members = [
   "drivers/sound/hda",
   "drivers/sound/hda/model",
   "drivers/sound/usb-audio",
+  "drivers/sound/sof",
+  "drivers/sound/sof/model",
   "drivers/display/bochs",
   "drivers/display/bochs/model",
   "drivers/display/simplefb",
@@ -105,6 +111,14 @@ members = [
   "drivers/iommu/smmu-v3/model",
   "drivers/misc/mei",
   "drivers/misc/mei/model",
+  "drivers/wireless/mt76",
+  "drivers/wireless/mt76/model",
+  "drivers/wireless/rtw89",
+  "drivers/wireless/rtw89/model",
+  "drivers/wireless/ath11k",
+  "drivers/wireless/ath11k/model",
+  "drivers/wireless/iwlwifi",
+  "drivers/wireless/iwlwifi/model",
   # harness
   "harness/hal-baremetal",
   "harness/scenarios",
@@ -159,6 +173,7 @@ eth = { package = "pure-eth", path = "spec/eth" }
 rtc = { package = "pure-rtc", path = "spec/rtc" }
 spi-nor = { package = "pure-spi-nor", path = "spec/spi-nor" }
 spi-nor-model = { package = "pure-spi-nor-model", path = "spec/spi-nor/model" }
+sff = { package = "pure-sff", path = "spec/sff" }
 pci = { package = "pure-pci", path = "subsys/pci" }
 pci-model = { package = "pure-pci-model", path = "subsys/pci/model" }
 usb = { package = "pure-usb", path = "subsys/usb" }
@@ -167,6 +182,9 @@ i2c = { package = "pure-i2c", path = "subsys/i2c" }
 i2c-model = { package = "pure-i2c-model", path = "subsys/i2c/model" }
 bt-hci = { package = "pure-bt-hci", path = "subsys/bt-hci" }
 bt-hci-model = { package = "pure-bt-hci-model", path = "subsys/bt-hci/model" }
+mhi = { package = "pure-mhi", path = "subsys/mhi" }
+mhi-model = { package = "pure-mhi-model", path = "subsys/mhi/model" }
+iommu = { package = "pure-iommu", path = "subsys/iommu" }
 nvme = { package = "pure-nvme", path = "drivers/storage/nvme" }
 nvme-model = { package = "pure-nvme-model", path = "drivers/storage/nvme/model" }
 ahci = { package = "pure-ahci", path = "drivers/storage/ahci" }
@@ -195,6 +213,8 @@ xhci-model = { package = "pure-xhci-model", path = "drivers/usb/xhci/model" }
 hda = { package = "pure-hda", path = "drivers/sound/hda" }
 hda-model = { package = "pure-hda-model", path = "drivers/sound/hda/model" }
 usb-audio = { package = "pure-usb-audio", path = "drivers/sound/usb-audio" }
+sof = { package = "pure-sof", path = "drivers/sound/sof" }
+sof-model = { package = "pure-sof-model", path = "drivers/sound/sof/model" }
 bochs = { package = "pure-bochs", path = "drivers/display/bochs" }
 bochs-model = { package = "pure-bochs-model", path = "drivers/display/bochs/model" }
 simplefb = { package = "pure-simplefb", path = "drivers/display/simplefb" }
@@ -243,6 +263,14 @@ smmu-v3 = { package = "pure-smmu-v3", path = "drivers/iommu/smmu-v3" }
 smmu-v3-model = { package = "pure-smmu-v3-model", path = "drivers/iommu/smmu-v3/model" }
 mei = { package = "pure-mei", path = "drivers/misc/mei" }
 mei-model = { package = "pure-mei-model", path = "drivers/misc/mei/model" }
+mt76 = { package = "pure-mt76", path = "drivers/wireless/mt76" }
+mt76-model = { package = "pure-mt76-model", path = "drivers/wireless/mt76/model" }
+rtw89 = { package = "pure-rtw89", path = "drivers/wireless/rtw89" }
+rtw89-model = { package = "pure-rtw89-model", path = "drivers/wireless/rtw89/model" }
+ath11k = { package = "pure-ath11k", path = "drivers/wireless/ath11k" }
+ath11k-model = { package = "pure-ath11k-model", path = "drivers/wireless/ath11k/model" }
+iwlwifi = { package = "pure-iwlwifi", path = "drivers/wireless/iwlwifi" }
+iwlwifi-model = { package = "pure-iwlwifi-model", path = "drivers/wireless/iwlwifi/model" }
 # Harness.
 hal-baremetal = { path = "harness/hal-baremetal" }
 

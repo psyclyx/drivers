@@ -25,7 +25,7 @@ const CAL_MS: u32 = 10;
 const CAL_PIT_LOOPS: u32 = 1000;
 
 fn status(
-    pit: &Controller<PortWindow<hal_baremetal::X86PortIo>>,
+    pit: &Controller<PortWindow<crate::mmio::Ports>>,
     ch: Channel,
 ) -> core::result::Result<StatusInfo, Failure> {
     pit.read_back(ch)
@@ -35,7 +35,7 @@ fn status(
 /// Channel 0 counts, the read-back agrees with what was programmed, and the
 /// channel-2 one-shot measures the TSC within 25 % of the HPET calibration.
 pub fn clockevent_and_calibration(ctx: &mut Ctx) -> Result {
-    let io = ctx.ports;
+    let io = ctx.ports_for("pit");
     let pit = Controller::new(PortWindow::new(io, PIT_PORT_BASE), Config::pc());
 
     let first = block_on(pit.verify_counting(&ctx.hal, Channel::Ch0), || {})

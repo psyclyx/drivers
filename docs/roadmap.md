@@ -59,11 +59,11 @@ caller's) · ✗ out of scope (see end).
 
 | Device | Linux source | Status | Test |
 |---|---|---|---|
-| Intel iwlwifi PCIe transport (TFD/RB queues, fw load, host cmds) F | net/wireless/intel/iwlwifi/pcie | | M |
-| Qualcomm ath11k/ath12k CE/HAL F | net/wireless/ath | | M |
-| MediaTek mt76 DMA/MCU F | net/wireless/mediatek/mt76 | | M |
-| Realtek rtw88/rtw89 PCIe F | net/wireless/realtek | | M |
-| Sound Open Firmware (Intel DSP IPC) F | sound/soc/sof | | M |
+| Intel iwlwifi PCIe transport (TFD/RB queues, fw load, host cmds) F | net/wireless/intel/iwlwifi/pcie | ✓ 22000/AX210/Bz: TLV parse, context-info boot, alive, command channel, RX ring, gen2 TX queues, MSI-X/ICT, error dump → escalation (9000 section load, 7000/8000 RX not started) | M |
+| Qualcomm ath11k/ath12k CE/HAL F | net/wireless/ath | ✓ ath11k (QCA6390, WCN6855, QCN9074) + ath12k QCN9274 to WMI ready over `subsys/mhi`; WCN7850 to FW_READY | M |
+| MediaTek mt76 DMA/MCU F | net/wireless/mediatek/mt76 | ✓ mt76 (MT7921/7922/7920/7902 bring-up: WFDMA rings, remap, ownership, resets, MCU channel, ROM patch + RAM download, irq, core dump + recovery; MT7915/7916 rows) | M |
+| Realtek rtw88/rtw89 PCIe F | net/wireless/realtek | ✓ rtw89 (8852AE/BE, 8851BE bring-up; 8852CE, 8922AE ring/irq rows; fw download, H2C/C2H, SER); rtw88 gap | M |
+| Sound Open Firmware (Intel DSP IPC) F | sound/soc/sof | ✓ cAVS 1.5+/ACE 1–3: boot over the code loader, IPC3/IPC4, D0i3, crash decode (SKL CLDMA, IPC4 libraries, topology not started) | M |
 
 ## ✗ Out of scope, with reasons
 

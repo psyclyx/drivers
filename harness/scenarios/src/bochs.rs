@@ -28,10 +28,10 @@ mod display {
     //! back, and print a checksum of the visible frame that
     //! `scripts/qemu-screendump.sh` compares with a QEMU `screendump`.
 
+    use crate::mmio::map;
     use bochs::{Config, Controller, MmioTransport};
     use fb::fourcc::DRM_FORMAT_XRGB8888;
     use fb::{Edid, MonoImage, Rect, Rgb, Rop, Surface};
-    use hal_baremetal::VolatileMmio;
     use hw::PciKey;
 
     use crate::bus::FunctionConfig;
@@ -119,7 +119,7 @@ mod display {
         // SAFETY: the enumerator assigned BAR2 to `mmio_addr..+mmio_len` in the
         // PCIe MMIO window (device memory with the MMU off) and enabled memory
         // decoding; it is wrapped once, here.
-        let bar2 = unsafe { VolatileMmio::new(mmio_addr as *mut u8, mmio_len as usize) };
+        let bar2 = unsafe { map("bochs", mmio_addr as *mut u8, mmio_len as usize) };
         let mut dev =
             Controller::new(MmioTransport::new(bar2), cfg).map_err(|e| err("attach", e))?;
         let info = dev.identify(&ctx.hal).map_err(|e| err("identify", e))?;
@@ -315,10 +315,10 @@ mod vga {
     //! blank/unblank, a test pattern drawn into VRAM and read back, a page
     //! flip.
 
+    use crate::mmio::map;
     use bochs::{Config, Controller, MmioTransport, PortTransport};
     use fb::fourcc::DRM_FORMAT_XRGB8888;
     use fb::{Edid, Rect, Rgb, Rop, Surface};
-    use hal_baremetal::VolatileMmio;
     use hw::{PciConfig, PciKey, PortWindow};
 
     use crate::bus::FunctionConfig;
@@ -373,7 +373,7 @@ mod vga {
             // SAFETY: the enumerator assigned BAR2 to `mmio_addr..+mmio_len`
             // in the uncached MMIO window and enabled memory decoding; this
             // wrapper lives for this block only.
-            let bar2 = unsafe { VolatileMmio::new(mmio_addr as *mut u8, mmio_len as usize) };
+            let bar2 = unsafe { map("bochs", mmio_addr as *mut u8, mmio_len as usize) };
             let mut over_mmio =
                 Controller::new(MmioTransport::new(bar2), cfg.with_bars(vram_len, mmio_len))
                     .map_err(|e| err("attach (mmio)", e))?;
@@ -394,7 +394,7 @@ mod vga {
             );
         }
 
-        let ports = PortTransport::new(PortWindow::new(ctx.ports, 0));
+        let ports = PortTransport::new(PortWindow::new(ctx.ports_for("bochs"), 0));
         let mut dev = Controller::new(ports, cfg).map_err(|e| err("attach (ports)", e))?;
         let info = dev
             .identify(&ctx.hal)

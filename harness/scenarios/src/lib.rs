@@ -42,6 +42,7 @@ pub mod ctx;
 pub mod dma;
 pub mod hal;
 pub mod metrics;
+pub mod mmio;
 pub mod runner;
 pub mod stack;
 

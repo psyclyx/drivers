@@ -22,7 +22,8 @@ hw::regs! {
     /// (`enum rtl_registers`, `rtl8168_8101_registers`, `rtl8168_registers`,
     /// `rtl8125_registers`). Aliases at one offset (`EarlyTxThres`/`MaxTxPacketSize`,
     /// `FuncEvent`/`MISC`, ...) each have a row; a tracer names the first.
-    /// Interrupt masks never publish memory (`unordered`).
+    /// Interrupt masks and the per-vector acknowledge never publish memory
+    /// (`unordered`).
     pub map R8169 {
         /// `MAC0`: Ethernet hardware address, bytes 0..4 (32-bit write).
         MAC0: u32 = 0x00;
@@ -186,15 +187,17 @@ hw::regs! {
         /// `RDSAR_Q1_LOW`: Rx descriptor start address of queue 1 (8127 RSS).
         RDSAR_Q1_LOW: u32 = 0x4000;
         /// `RSS_CTRL_8125`.
-        RSS_CTRL_8125: u32 = 0x4500;
+        RSS_CTRL_8125: RssCtrl = 0x4500;
         /// `Q_NUM_CTRL_8125`.
         Q_NUM_CTRL_8125: u16 = 0x4800;
         /// `EEE_TXIDLE_TIMER_8125`.
         EEE_TXIDLE_TIMER_8125: u16 = 0x6048;
         /// `IMR_CLEAR_VEC_MAP_REG`.
         IMR_CLEAR_VEC_MAP_REG: u32 = 0x0d00, unordered;
-        /// `ISR_VEC_MAP_REG`.
-        ISR_VEC_MAP_REG: u32 = 0x0d04;
+        /// `ISR_VEC_MAP_REG`: write-1-to-clear one vector's cause
+        /// (`rtl8169_clear_hw_isr()`); it publishes no memory (the Rx rings
+        /// have no doorbell), so it is as unordered as the masks.
+        ISR_VEC_MAP_REG: u32 = 0x0d04, unordered;
         /// `IMR_SET_VEC_MAP_REG`.
         IMR_SET_VEC_MAP_REG: u32 = 0x0d0c, unordered;
         /// `RTL_DESC_TYPE_CTRL`.
@@ -813,6 +816,38 @@ impl Pmch {
     /// `D3_NO_PLL_DOWN`.
     pub const D3_NO_PLL_DOWN: u8 = (1 << 7) | (1 << 6);
 }
+
+bitfield! {
+    /// `RSS_CTRL_8125` (`rtl8169_set_rss_hash_opt()`): the packet types
+    /// hashed, the indirection table size and the queue count.
+    pub struct RssCtrl(u32) {
+        /// `RSS_CTRL_TCP_IPV4_SUPP`.
+        TCP_IPV4_SUPP: [0],
+        /// `RSS_CTRL_IPV4_SUPP`.
+        IPV4_SUPP: [1],
+        /// `RSS_CTRL_TCP_IPV6_SUPP`.
+        TCP_IPV6_SUPP: [2],
+        /// `RSS_CTRL_IPV6_SUPP`.
+        IPV6_SUPP: [3],
+        /// `RSS_CTRL_IPV6_EXT_SUPP`.
+        IPV6_EXT_SUPP: [4],
+        /// `RSS_CTRL_TCP_IPV6_EXT_SUPP`.
+        TCP_IPV6_EXT_SUPP: [5],
+        /// `RSS_HASH_MASK` (`GENMASK(10, 8)`): `ilog2` of the indirection
+        /// table entries.
+        HASH: [8..11],
+        /// `RSS_CTRL_UDP_IPV4_SUPP`.
+        UDP_IPV4_SUPP: [11],
+        /// `RSS_CTRL_UDP_IPV6_SUPP`.
+        UDP_IPV6_SUPP: [12],
+        /// `RSS_CPU_NUM_MASK` (`GENMASK(18, 16)`): `ilog2` of the Rx rings.
+        CPU_NUM: [16..19],
+    }
+}
+
+/// `RTL_RX_Q_NUM_MASK` in `Q_NUM_CTRL_8125` (`GENMASK(4, 2)`): `ilog2` of
+/// the Rx rings (`rtl8125_set_rx_q_num()`).
+pub const RTL_RX_Q_NUM_MASK: u16 = 0x001c;
 
 bitfield! {
     /// `INT_CFG0_8125` bits.

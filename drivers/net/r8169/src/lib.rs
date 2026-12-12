@@ -19,7 +19,8 @@
 //! |--------|----------|
 //! | [`regs`] | register map: one `hw::regs!` map (`R8169`) and `bitfield!` types, Linux names |
 //! | [`wire`] | Tx/Rx descriptors and the tally counter block, usable alone |
-//! | [`tx`] / [`rx`] | the data path: Tx is a `hw::DescRing` kicked through `TxPoll`; Rx is Linux's `cur_rx` ring |
+//! | [`tx`] / [`rx`] | the data path: Tx is a `hw::DescRing` kicked through `TxPoll`; Rx is Linux's `cur_rx` ring with the buffer address shadow (`rx_buf_dma_addr[]`) |
+//! | [`rss`] | RTL8127A receive side scaling: ring count, key, indirection table, `RSS_CTRL_8125`, hash decode, the MSI-X vector layout |
 //! | [`irq`] | interrupt registers, event decoding, coalescing as pure functions |
 //! | [`mac`] | multicast hash, receive filter, address words, link decoding |
 //! | [`access`] | the indirect register windows as protocols over [`ctx::Hw`] |
@@ -60,9 +61,14 @@
 //! * one [`IrqHandle<M>`](ctrl::IrqHandle) per interrupt context: a register
 //!   handle and the masks fixed at attach. `take_irq` reads, masks and
 //!   acknowledges with no `hal` and no driver state, so it runs while a
-//!   control operation holds the controller.
-//! * one [`RxQueue<D>`](rx::RxQueue): the descriptor memory and `cur_rx`.
-//!   It touches no register at all (the r8169 Rx ring has no tail).
+//!   control operation holds the controller. With mapped MSI-X vectors
+//!   (RTL8127A, `irq_nvecs >= 30`) its
+//!   [`take_vector`](ctrl::IrqHandle::take_vector) is each vector's handler.
+//! * one [`RxQueue<D>`](rx::RxQueue) per Rx ring ([`Controller::rx_rings`](ctrl::Controller::rx_rings):
+//!   one, or up to eight with RSS on RTL8127A): the descriptor memory, the
+//!   address shadow and `cur_rx`. It touches no register at all (the
+//!   r8169 Rx ring has no tail); the rings share nothing, so each can live
+//!   with the CPU its vector interrupts.
 //! * every frame buffer: the caller maps it and hands in a `BusAddr`
 //!   ([`Segment`], [`RxQueue::post`]), and
 //!   keeps the [`TxHandle`] of each transmit until
@@ -125,9 +131,10 @@
 //!
 //! open:
 //!   tx = TxQueue::new(tx_mem, ctrl.mmio_handle(), 256, ctrl.chip())?  // any size >= 2
-//!   rx = RxQueue::new(rx_mem, 256, ctrl.rx_options())?
-//!   rx.fill(hal, buffers.map(|b| b.bus_addr))            // one buffer per slot
-//!   ctrl.up(hal, &pci, fw.as_ref(), &mut tx, &mut rx).await?
+//!   for each of ctrl.rx_rings() rings:                    // 1, or 2..=8 with RSS
+//!     rx[i] = RxQueue::new(rx_mem[i], 256, ctrl.rx_options())?  // RxQueue::bytes(256) each
+//!     rx[i].fill(hal, buffers[i].map(|b| b.bus_addr))     // one buffer per slot
+//!   ctrl.up(hal, &pci, fw.as_ref(), &mut tx, &mut rx[..]).await?
 //!   ctrl.reset_counters(hal, &counter_mem).await?         // rtl8169_init_counter_offsets
 //!
 //! interrupt (no hal, no driver state, cannot log):
@@ -139,10 +146,15 @@
 //!   if ev.pci_error { pcie::status_get_and_clear_errors(&pci); ctrl.recover(..).await? }
 //!   if ev.link_change { ctrl.check_link(hal).await? }     // LinkEvent::Up/Down, never sleeps
 //!   after polling rx/tx: irq.enable()
+//! mapped MSI-X vector v (RTL8127A with RSS; Config::irq_nvecs >= 30):
+//!   match irq.take_vector(v)                              // masks + acks that vector
+//!     Rx(i) => poll rx[i], then irq.enable_vector(v)
+//!     Tx    => reclaim, then irq.enable_vector(v)
+//!     Link  => ctrl.check_link(hal) in the control context
 //!
 //! transmit:   h = tx.transmit(hal, segs, ctrl.tx_opts(offload, vlan)?)?; keep h
 //! reclaim:    while tx.reclaim(hal, &oldest) { free it }; tx.repoll_if_pending(hal)
-//! receive:    while let Some(r) = rx.receive(hal) { deliver buffer[r.slot]; rx.post(hal, r.slot, new) }
+//! receive:    while let Some(r) = rx[i].receive(hal) { deliver buffer[r.slot] (r.rss_hash); rx[i].post(hal, r.slot, new) }
 //! close:      ctrl.dump_counters(..); ctrl.down(hal, &pci, &mut tx).await?
 //! ```
 
@@ -170,6 +182,7 @@ pub mod phy;
 pub mod phy_config;
 pub mod quirks;
 pub mod regs;
+pub mod rss;
 pub mod rx;
 pub mod tx;
 pub mod wire;
@@ -184,6 +197,7 @@ pub use error::{Error, FwError, Invalid, Result, Unsupported, Wait};
 pub use irq::{Coalesce, Irq};
 pub use mac::{LinkStatus, RxMode};
 pub use quirks::{DashType, MacVersion, Quirks};
-pub use rx::{Rx, RxOptions, RxQueue};
+pub use rss::{HashType, RxHash, VectorRole};
+pub use rx::{Rx, RxLayout, RxOptions, RxQueue};
 pub use tx::{Segment, TxError, TxHandle, TxQueue};
 pub use wire::{RxVerdict, TxOffload, TxOpts};

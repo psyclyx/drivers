@@ -103,6 +103,16 @@ impl<D: DmaBuffer> CdTable<D> {
         Ok(())
     }
 
+    /// Store `cd` for `ssid` with no sequencing and no invalidation: only
+    /// for a table no STE points at yet (afterwards use
+    /// [`write_cd`](Self::write_cd)).
+    pub fn preset(&mut self, ssid: u32, cd: &Cd) -> Result<()> {
+        let off = self.offset(ssid)?;
+        let cur = self.cd(ssid)?;
+        store_qwords(&mut self.buf, off, &cur.0, &cd.0);
+        Ok(())
+    }
+
     /// `arm_smmu_write_cd_entry()`: move descriptor `ssid` to `target`,
     /// invalidating the copies the SMMU caches for each of `sids` after
     /// each step (`arm_smmu_sync_cd()`).

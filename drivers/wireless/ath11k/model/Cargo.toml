@@ -1,0 +1,25 @@
+[package]
+name = "pure-ath11k-model"
+description = "Software Qualcomm ath11k/ath12k PCIe device (BAR window, MHI boot, Copy Engines over SRNGs, a minimal WLFW QMI + HTC/WMI firmware), implementing pure_sim::Device, for testing pure-ath11k"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ath11k_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-ath11k"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+ath11k.workspace = true
+mhi.workspace = true
+mhi-model.workspace = true
+
+[lints]
+workspace = true

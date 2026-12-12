@@ -11,7 +11,7 @@
 
 use core::fmt;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::time::{s, us};
 use hw::{Bound, DmaBuffer, PciId, PciKey, Segment, hal::block_on, wait};
 use megaraid_sas::ctrl::{Config, Controller, IrqHandle};
@@ -23,6 +23,7 @@ use scsi::{Command, Inquiry, ReadCapacity10};
 use crate::bus::{FunctionConfig, bar};
 use crate::ctx::Ctx;
 use crate::hal::QemuHal;
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -51,7 +52,7 @@ impl fmt::Display for ScsiCompletion {
     }
 }
 
-type Q = IoQueue<VolatileMmio, CoherentDma>;
+type Q = IoQueue<Mapped, CoherentDma>;
 
 fn err(e: impl fmt::Display) -> Failure {
     Failure::new(false, format_args!("{e}"))
@@ -71,7 +72,7 @@ fn alloc(ctx: &mut Ctx, len: usize, align: usize) -> core::result::Result<Cohere
 fn scsi(
     hal: &QemuHal,
     q: &mut Q,
-    irq: &IrqHandle<VolatileMmio>,
+    irq: &IrqHandle<Mapped>,
     ld: u8,
     cmd: Command,
     data: &[Segment],

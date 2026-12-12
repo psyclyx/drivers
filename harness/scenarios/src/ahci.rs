@@ -13,12 +13,13 @@ use ahci::port::{Completion, Port, Segment, Slot};
 use ahci::quirks::{self, PciId, PciKey, Quirks};
 use ahci::wire::DeviceClass;
 use ahci::wire::ata;
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::{Bound, DmaBuffer, hal::block_on, wait};
 
 use crate::bus::{FunctionConfig, bar};
 use crate::ctx::Ctx;
 use crate::hal::QemuHal;
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -37,7 +38,7 @@ const IO_WAIT: Duration = Duration::from_secs(5);
 const IO_POLL: Duration = Duration::from_micros(50);
 
 /// The port as the scenario owns it.
-type AhciPort = Port<VolatileMmio, CoherentDma>;
+type AhciPort = Port<Mapped, CoherentDma>;
 
 /// What the scenario waits for (the driver's data path never waits).
 #[derive(Clone, Copy)]
@@ -130,7 +131,7 @@ pub fn ncq_roundtrip(ctx: &mut Ctx) -> Result {
         board.name, board.quirks, func.header.revision
     );
     let cfg = Config::for_pci(key).expect("board_for bound it");
-    let ctrl = Controller::<VolatileMmio>::new(regs, cfg).map_err(err)?;
+    let ctrl = Controller::<Mapped>::new(regs, cfg).map_err(err)?;
     println!(
         "  cap {:#010x} cap2 {:#x} version {}.{:x} ports {:#x} ({} implemented) slots {} 64-bit {}",
         ctrl.cap().raw(),

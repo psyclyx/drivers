@@ -97,3 +97,27 @@ proptest! {
         prop_assert_eq!(up.q.outstanding(), 0);
     }
 }
+
+proptest! {
+    /// `QueueState::fits` and `restore_tags` against a bit-by-bit model:
+    /// a state fits when its consumer is inside the reply queue and every
+    /// outstanding tag is a slot, and then the rebuilt tag set is exactly
+    /// the outstanding tags.
+    #[test]
+    fn queue_state_restores_as_modelled(
+        slots in 1u32..=megaraid_sas::io::MAX_SLOTS,
+        entries in 1u32..=1024,
+        consumer in 0u32..=1100,
+        outstanding in any::<u64>(),
+    ) {
+        use megaraid_sas::io::{QueueState, restore_tags};
+        let s = QueueState { consumer, outstanding, desynced: false };
+        let in_slots = (0..64).all(|t| outstanding & (1 << t) == 0 || t < slots);
+        prop_assert_eq!(s.fits(entries, slots), consumer < entries && in_slots);
+        let tags = restore_tags(slots, outstanding);
+        for t in 0..64u8 {
+            let want = u32::from(t) < slots && outstanding & (1 << t) != 0;
+            prop_assert_eq!(tags.is_reserved(t), want);
+        }
+    }
+}

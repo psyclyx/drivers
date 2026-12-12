@@ -47,12 +47,22 @@ on it directly and every SMBus client through `i2c::Emulated`.
   recovery.
 * **Tables**: `i2c_designware_pci_ids[]` with each row's `dw_scl_sda_cfg`,
   clock and `setup` effects (Medfield 0x0817 standard mode, Navi polling +
-  standard mode), the 190 Intel LPSS I2C rows of `intel-lpss-pci.c` with
-  their clocks and `i2c-*-ns` properties (SDA hold converted as
-  `dw_i2c_plat_probe` does), `dev->flags` as `hw::flags!` with Linux's
-  bit numbers, `Config::with_acpi` for `SSCN`/`FMCN`/`FPCN`/`HSCN`,
-  `timing::adjust_bus_speed` for the firmware bus speed, and `lpss::init`
-  (the LPSS private reset and remap a function needs before attach).
+  standard mode), `dev->flags` as `hw::flags!` with Linux's bit numbers,
+  `Config::with_acpi` for `SSCN`/`FMCN`/`FPCN`/`HSCN`,
+  `timing::adjust_bus_speed` for the firmware bus speed.
+* **Platform controllers** (`dw_i2c_plat_probe`): `Config::for_platform(clk_khz,
+  &FwTimings)` takes the input clock and the `i2c_parse_fw_timings`
+  properties (`clock-frequency`, `i2c-sda-hold-time-ns` converted with the
+  clock, the SDA/SCL fall times) as plain data, and `with_flags` the match
+  data's `dev->flags`.
+* **Intel LPSS functions** are not this crate's, as in Linux:
+  `intel-lpss-pci` binds the PCI function, releases it from reset, remaps
+  it and creates the `i2c_designware` cell with a clock and a software
+  node; `i2c-designware-platdrv` binds the cell. Here that is
+  `pure-intel-lpss` (id table, reset/remap, `clock_rate()`,
+  `Props::I2c`) composed by the caller into `Config::for_platform`;
+  `Config::for_pci` returns `None` for an LPSS id. `pure-intel-lpss`'s
+  `tests/compose.rs` checks the composition for all 190 LPSS I2C rows.
 
 ### Linux files covered
 
@@ -62,22 +72,21 @@ on it directly and every SMBus client through `i2c::Emulated`.
 | `drivers/i2c/busses/i2c-designware-common.c` | `ctrl` (`new`, `init`, `disable`, bus-idle wait), `timing` (counts, SDA hold, FIFO, speeds), `abort` |
 | `drivers/i2c/busses/i2c-designware-master.c` | `timing::set_timings_master`, `xfer` (the ISR path), `ctrl` (`begin`/`end`/`transfer`, recovery) |
 | `drivers/i2c/busses/i2c-designware-pcidrv.c` | `quirks` pcidrv rows, `Config::for_board` |
-| `drivers/i2c/busses/i2c-designware-platdrv.c` | SDA hold ns conversion, `Config::new`, `ACCESS_POLLING` |
-| `drivers/mfd/intel-lpss-pci.c`, `intel-lpss.c` | `quirks::LPSS_I2C_IDS`, `Board::lpss`, `lpss::init` |
+| `drivers/i2c/busses/i2c-designware-platdrv.c` | `Config::for_platform` (clock, SDA hold ns conversion), `FwTimings`, `Config::with_flags`, `Config::new`, `ACCESS_POLLING` |
+| `drivers/i2c/i2c-core-base.c` (`i2c_parse_fw_timings`) | `FwTimings` (the fields this driver uses) |
 | `drivers/i2c/i2c-core-base.c` (`__i2c_transfer` retries, `adapter.timeout`) | `I2c::transfer`, `Timeouts::transfer` |
 
 ## Layout and ownership
 
 | Module | Contents |
 |--------|----------|
-| `regs` | `DW_IC_*` offsets and `bitfield!` types, abort bits, LPSS private registers |
+| `regs` | `DW_IC_*` offsets and `bitfield!` types, abort bits |
 | `timing` | pure: `scl_hcnt`/`scl_lcnt`, `set_timings_master`, `master_cfg`, speeds, `sda_hold`, `fifo_depths`, `queue_budget`, `rx_threshold`, `recv_len` |
 | `abort` | pure: `AbortSource`, `Cause` with Linux's strings and the `ErrorKind` class (no errno) |
-| `quirks` | `Flags`, `Board`, `Chip`, `Lpss`, the two id tables, `board_for` |
+| `quirks` | `Flags`, `Board`, `Chip`, the pcidrv id table, `board_for` |
 | `xfer` | `Transfer` (the per-transfer state) and the sync service/ISR step |
-| `ctrl` | `Config` (`for_pci(PciKey)`), `Timeouts` (`Bound`s), `Controller`, `IrqHandle`, `impl Adapter + I2c` |
+| `ctrl` | `Config` (`for_pci(PciKey)`, `for_platform(clk_khz, &FwTimings)`), `FwTimings`, `Timeouts` (`Bound`s), `Controller`, `IrqHandle`, `impl Adapter + I2c` |
 | `access` | `Swab`, `Word16` register access wrappers |
-| `lpss` | LPSS reset/remap before attach |
 | `error` | the `hw::errors!` table: `Wait`, `Invalid`, `Unsupported`, `Fault` (`Abort(AbortSource)`, `SpuriousStop`, `Incomplete`, `BlockOverflow`, `BusStuck`); `impl i2c::FaultKind` |
 
 The caller owns the `Controller` (register handle, `Config`, the attach
@@ -98,18 +107,20 @@ whole crate.
 | `timing` speeds, `master_cfg`, `sda_hold`, `fifo_depths` | T3 | proptests; Kani `master_cfg_bits`, `bus_speed_rounding`, `sda_hold_rules`, `fifo_depths_bounded` |
 | `timing::queue_budget`, `rx_threshold`, `recv_len` (the FIFO arithmetic of the ISR) | T3 | proptest of `queue_budget` against a literal transcription of Linux's inner loop; Kani `queue_budget_never_overflows`, `rx_threshold_fits`, `recv_len_total` |
 | `abort` | T3 | proptest of the classification order; Kani `abort_classification`, `abort_cause_bits_roundtrip` |
-| `quirks` | T1 | table lookups, no duplicate ids, LPSS row count (190) |
+| `quirks` | T1 | table lookups, no duplicate ids, pcidrv row count (38), LPSS ids unbound; `for_platform` from clock and properties (the 190 LPSS I2C rows composed through `pure-intel-lpss` in its `tests/compose.rs`) |
 | `xfer`, `ctrl` | T2 | 35 scenario tests and 2 audit tests (fences, syncs, a `Removal` sweep) against the model, 2 property tests (below) |
 | whole stack | T2 | `designware_wasm_demo` builds for `wasm32-wasip1` and runs under wasmtime |
 
-Tests: 19 unit tests (`src/`), and in `tests/`:
-`bringup` 10 (attach writes nothing; `init`'s register order and values
-against Linux's formulas for a Broxton-class LPSS function; Baytrail's
+Tests: 18 unit tests (`src/`), and in `tests/`:
+`bringup` 11 (attach writes nothing; `init`'s register order and values
+against Linux's formulas for a Broxton-class LPSS function's platform
+configuration; Baytrail's
 table counts in standard mode; register read-back without a clock; ACPI
 `FMCN` override; high-speed fallback and HS counts; bad speed and the
 three access-mode refusals; vanish before and after attach; the firmware
 handoff of a held bus through `IC_ENABLE.ABORT`; board rows from
-configuration space and Navi's refusal; `ACCESS_POLLING` keeping
+configuration space (an LPSS id does not bind) and Navi's refusal;
+`for_platform` from a clock and firmware timings, the speed and flags; `ACCESS_POLLING` keeping
 `IC_INTR_MASK` at 0), `xfer` 13 (EEPROM write/read and the exact command
 stream; 255-byte transfers through 8-deep FIFOs; 2-deep FIFOs; SMBus
 byte/word/I2C-block/receive-byte through `Emulated`; SMBus block read with
@@ -198,13 +209,29 @@ driver's share of a transfer is negligible either way.
 ## Integrating
 
 ```text
-cfg = Config::for_pci(PciKey::read_from(&pci))?     // pcidrv or LPSS row; None = Linux would not bind
+cfg = Config::for_pci(PciKey::read_from(&pci))?     // pcidrv row; None = Linux would not bind
+   // or, for a platform controller (device tree, ACPI, an LPSS cell):
+cfg = Config::for_platform(clk_khz, &FwTimings { bus_freq_hz, sda_hold_ns, sda_fall_ns, scl_fall_ns })
 cfg = cfg.with_acpi(&params)                       // if the firmware has SSCN/FMCN/FPCN/HSCN
-if cfg.board.is_lpss() { lpss::init(&bar0, bar0_bus_address) }
 let mut dw = Controller::new(bar0, cfg)?;          // or Controller::new(access::Swab(bar0), cfg)
 dw.init(hal).await?;
 Client::new(Addr::new(0x50)).write_read(&mut dw, hal, &[reg], &mut buf).await?;
 let mut smbus = i2c::Emulated(&mut dw);       // SMBus clients
+```
+
+An Intel LPSS I2C function is two drivers, as in Linux: `pure-intel-lpss`
+binds the PCI id, brings the function out of reset and remaps it
+(`init`), and gives its input clock and `i2c-*-ns` properties; this crate
+takes them as a platform controller. Neither crate depends on the other:
+
+```text
+lpss = intel_lpss::Controller::new(Window::new(&bar0, LPSS_PRIV_OFFSET),
+         intel_lpss::Config::for_pci(key, bar0_bus_addr)?)?
+lpss.init(hal)?
+let Props::I2c { sda_hold_ns, sda_fall_ns, scl_fall_ns } = lpss.config().info.props
+cfg = Config::for_platform(Some(lpss.clock_rate()? / 1000),
+        &FwTimings { bus_freq_hz: acpi_speed, sda_hold_ns, sda_fall_ns, scl_fall_ns })
+dw  = Controller::new(Window::new(&bar0, lpss.cells().dev.start), cfg)?
 ```
 
 `I2c::transfer` polls the service step every `Timeouts::transfer.poll`

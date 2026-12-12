@@ -10,7 +10,7 @@
 
 use core::fmt;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::time::{s, us};
 use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
 use scsi::{Command, Inquiry, ReadCapacity10, Sense, SenseKey};
@@ -26,6 +26,7 @@ use crate::bus::bar0;
 use crate::bus::{Function, FunctionConfig};
 use crate::ctx::Ctx;
 use crate::hal::QemuHal;
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -56,9 +57,9 @@ impl fmt::Display for ScsiCompletion {
     }
 }
 
-type List = TransferList<VolatileMmio, CoherentDma>;
-type Hwq = HwQueue<VolatileMmio, CoherentDma>;
-type Tasks = TaskList<VolatileMmio, CoherentDma>;
+type List = TransferList<Mapped, CoherentDma>;
+type Hwq = HwQueue<Mapped, CoherentDma>;
+type Tasks = TaskList<Mapped, CoherentDma>;
 type Dev = DevCmdSlot<CoherentDma>;
 
 fn err(e: impl fmt::Display) -> Failure {
@@ -317,7 +318,7 @@ fn io_roundtrip<Q: Io>(
 }
 
 struct Hw {
-    regs: VolatileMmio,
+    regs: Mapped,
     cfg: Config,
 }
 
@@ -330,12 +331,12 @@ fn attach(ctx: &Ctx, func: &Function) -> core::result::Result<Hw, Failure> {
     Ok(Hw { regs, cfg })
 }
 
-fn dev_slot(ctx: &mut Ctx, ctrl: &Controller<VolatileMmio>) -> core::result::Result<Dev, Failure> {
+fn dev_slot(ctx: &mut Ctx, ctrl: &Controller<Mapped>) -> core::result::Result<Dev, Failure> {
     let buf = alloc(ctx, Dev::BYTES, 128)?;
     ctrl.dev_cmd_slot(buf).map_err(err)
 }
 
-fn print_ctrl(ctrl: &Controller<VolatileMmio>, label: &str) {
+fn print_ctrl(ctrl: &Controller<Mapped>, label: &str) {
     println!(
         "  [{label}] board {} version {:#x} cap {:#010x} (nutrs {}, nutmrs {}, 64-bit {}, mcq {}) mcqcap {:#x}",
         ctrl.config().board.name,
@@ -349,7 +350,7 @@ fn print_ctrl(ctrl: &Controller<VolatileMmio>, label: &str) {
     );
 }
 
-fn print_info(ctrl: &Controller<VolatileMmio>, info: &ufs::DeviceInfo, label: &str) {
+fn print_info(ctrl: &Controller<Mapped>, info: &ufs::DeviceInfo, label: &str) {
     println!(
         "  [{label}] device \"{}\" manufacturer {:#06x} spec {:#06x} LUs {} queue depth {} raw capacity {} sectors",
         info.model(),

@@ -14,7 +14,7 @@ use i2c_designware::regs::{
 };
 use i2c_designware::timing::{scl_hcnt, scl_lcnt};
 use i2c_designware::{
-    AcpiCounts, AcpiParams, Chip, Config, Controller, Error, Flags, Invalid, Lpss, Unsupported,
+    AcpiCounts, AcpiParams, Chip, Config, Controller, Error, Flags, FwTimings, Invalid, Unsupported,
 };
 use i2c_designware_model::{DesignWareModel, Fault, ModelConfig};
 use sim::pci::ConfigBytes;
@@ -38,7 +38,7 @@ fn attach_reads_and_writes_nothing() {
     assert!(f.contains(Func::I2C | Func::TEN_BIT_ADDR | Func::SMBUS_READ_BLOCK_DATA));
     assert!(f.contains(Func::PROTOCOL_MANGLING));
     assert!(!f.contains(Func::SMBUS_QUICK) && !f.contains(Func::SMBUS_PEC));
-    assert_eq!(dw.config().board.chip, Chip::Lpss(Lpss::Bxt));
+    assert_eq!(dw.config().board.chip, Chip::Platform);
 }
 
 #[test]
@@ -236,11 +236,13 @@ fn firmware_left_the_bus_held_handoff_aborts() {
 
 #[test]
 fn board_rows_from_config_space() {
+    let c = ConfigBytes::new().with_id(PciId::new(0x8086, 0x9c61));
+    let hsw = Config::for_pci(PciKey::read_from(&c)).unwrap();
+    assert_eq!(hsw.board.chip, Chip::Haswell);
+    assert_eq!((hsw.counts.ss_hcnt, hsw.sda_hold_time), (0x01b0, 0x9));
+    // A Sunrise Point LPSS function is intel-lpss-pci's, not pcidrv's.
     let c = ConfigBytes::new().with_id(PciId::new(0x8086, 0x9d61));
-    let cfg = Config::for_pci(PciKey::read_from(&c)).unwrap();
-    assert_eq!(cfg.board.chip, Chip::Lpss(Lpss::Spt));
-    assert_eq!(cfg.clk_khz, Some(120_000));
-    assert_eq!(cfg.sda_hold_time, 28);
+    assert!(Config::for_pci(PciKey::read_from(&c)).is_none());
     let navi = Config::for_pci(PciKey::new(PciId::new(0x1002, 0x7314))).unwrap();
     assert!(navi.flags().contains(Flags::POLLING));
     assert_eq!(navi.bus_freq_hz, 100_000);
@@ -279,4 +281,37 @@ fn polling_flag_keeps_the_hardware_mask_zero() {
     let t = sim.trace();
     assert!(writes(&t, IC_INTR_MASK.offset).iter().all(|(_, v)| *v == 0));
     let _ = Fault::Hang;
+}
+
+/// `dw_i2c_plat_probe`: the clock and `i2c_parse_fw_timings` properties a
+/// parent (here `spt_i2c_info`'s) or the firmware gives, the speed they
+/// name, and the match data's flags.
+#[test]
+fn platform_config_from_clock_and_properties() {
+    let spt = FwTimings {
+        sda_hold_ns: 230,
+        ..FwTimings::default()
+    };
+    let cfg = Config::for_platform(Some(120_000), &spt);
+    assert_eq!(cfg.board.chip, Chip::Platform);
+    assert_eq!(cfg.clk_khz, Some(120_000));
+    // DIV_S64_ROUND_CLOSEST(120000 * 230, MICRO) = 27.6 → 28.
+    assert_eq!(cfg.sda_hold_time, 28);
+    assert_eq!((cfg.sda_fall_ns, cfg.scl_fall_ns), (0, 0));
+    assert_eq!(cfg.bus_freq_hz, 400_000);
+    assert_eq!(cfg.flags(), Flags::NONE);
+    // No clock: the hold in ns cannot be converted and the firmware's stays.
+    let none = Config::for_platform(None, &spt);
+    assert_eq!((none.clk_khz, none.sda_hold_time), (None, 0));
+    let fmp = Config::for_platform(
+        Some(100_000),
+        &FwTimings {
+            bus_freq_hz: Some(1_000_000),
+            ..spt
+        },
+    )
+    .with_flags(Flags::NO_IRQ_SUSPEND);
+    assert_eq!(fmp.bus_freq_hz, 1_000_000);
+    assert!(fmp.flags().contains(Flags::NO_IRQ_SUSPEND));
+    assert_eq!(fmp.validate(), Ok(i2c_designware::Speed::FastPlus));
 }

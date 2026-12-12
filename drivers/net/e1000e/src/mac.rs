@@ -801,19 +801,13 @@ impl Mac {
         }
     }
 
-    /// `e1000e_clear_hw_cntrs_base()` plus the family extras: read every
+    /// `e1000e_clear_hw_cntrs_base()` plus the family extras
+    /// ([`Plan::clear_extra`](crate::stats::Plan::clear_extra)): read every
     /// clear-on-read statistics register once.
     pub fn clear_hw_cntrs<H: Sleep + Diag + ?Sized, M: Mmio>(&self, hw: &Hw<'_, H, M>) {
-        for off in regs::stats::BASE {
-            let _ = hw.regs.read32(*off);
-        }
-        let extra = match crate::chip::Chip::of(self.mac_type).stats {
-            crate::chip::Stats::Ich8lan => regs::stats::EXTRA_ICH8LAN,
-            crate::chip::Stats::I82571 => regs::stats::EXTRA_82571,
-        };
-        for off in extra {
-            let _ = hw.regs.read32(*off);
-        }
+        intel_eth::stats::read_clear(hw.regs, regs::stats::BASE);
+        let plan = crate::chip::Chip::of(self.mac_type).stats.plan();
+        intel_eth::stats::read_clear(hw.regs, plan.clear_extra);
     }
 
     // ------------------------------------------------------------------

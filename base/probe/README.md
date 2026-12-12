@@ -18,7 +18,7 @@ probe`), models and tests may.
 |--------|------|
 | `record` | `Record` (one `Copy` enum: `Mmio`/`Port` accesses, `Fence`, `Dma` read/write/sync ranges, `Sleep`, the `hw` events `Waited`/`Entered`/`Ignored`, `Log`), `Stamped { at, record }`, `AsRecord` (what every analyser reads) |
 | `traced` | `Traced<M, S, C = NoClock>` (`Mmio` and `PortIo`), `TracedConfig<P, S, C>` (`PciConfig`), `TracedDma<D, S, C>` (`DmaBuffer`), `TracedHal<H, S>` (fences, sleeps, events, logs; turns events on) |
-| `sink` | `Sink` (`record(&self, at, &Record)`; `&S` and `(A, B)` are sinks), `CellRing<N>` (last `N` records, power of two, one context), `LogSink<H: Diag>` |
+| `sink` | `Sink` (`record(&self, at, &Record)`; `&S` and `(A, B)` are sinks), `CellRing<N>` (last `N` records, power of two, one context), `Tally<N>` (per-register read/write counts without a trace, `RegCount` per `(tag, port, offset)`), `LogSink<H: Diag>` |
 | `audit` | `fences(trace, map)` → `Unfenced`, `sync(trace, map)` → `Unsynced` (`.publishing(f)`: a doorbell republishes only the bus range `f` says, for per-buffer reads); `first_gap` |
 | `decode` | `with(map)`: `record`, `trace`, `span(trace, from, to)`, `name(offset)` |
 | `metrics` | `Counters<W = 16>`: register/port/DMA/fence/sync counts, time slept, per wait label count/total/max/limit/timeouts/gone/failed |
@@ -175,13 +175,14 @@ asserts no findings from either auditor.
 | Component | Tier | Evidence |
 |-----------|------|----------|
 | `sink::{slot, oldest}` (ring index math) | T3 | Kani: for every count and ring size up to 2^12, held slots are in bounds, pairwise distinct, and the newest is the last written; proptest of `CellRing` order, loss and `snapshot` |
+| `Tally` (open-addressed register table) | T3 | Kani: from any hash, the probe sequence visits each slot of a table up to 2^12 exactly once (a lookup that finds no free slot has seen the whole table); proptest against a map (counts while keys fit, every access counted once, the rest as `untracked`) |
 | `fault::place` (sub-register overlay) | T3 | Kani: byte-exact for every access/register offset < 32, width and value; proptest against a byte array |
 | `audit::fences`, `audit::sync`, `first_gap` | T2 | proptests against direct models (index-level fence model, byte-level sync model, bitmap union); doctest of the per-buffer `publishing` rule |
 | `query`, `metrics` | T2 | proptests against direct scans and folds |
 | `Faulty` plans, `FaultyHal`, `FaultyConfig` | T2 | proptests (stuck bits through every width, exact access counts for `GoneAfter`, `Flip` from `after`), unit tests, doctests (a `Removal` shared by two blocks; a removed function's configuration space) |
 | `Traced*`, `decode`, `LogSink` | T1 | unit tests and doctests; end-to-end over nvme (`tests/nvme_audit.rs`) and a deliberately broken driver whose missing fence and syncs the auditors find (`tests/broken_driver.rs`) |
 
-Counts: 21 unit tests, 7 integration tests, 10 doctests, 2 Kani
+Counts: 23 unit tests, 7 integration tests, 15 doctests, 3 Kani
 harnesses (`scripts/kani.sh -p probe`).
 
 ## Performance

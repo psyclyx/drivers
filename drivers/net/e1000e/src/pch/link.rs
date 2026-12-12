@@ -529,6 +529,7 @@ pub async fn clear_hw_cntrs<H: Sleep + Diag + ?Sized, M: Mmio>(
     phy: &mut Phy,
     sem: &mut Semaphore,
 ) {
+    use crate::stats::{HV_STATS_PAGE, PHY};
     mac.clear_hw_cntrs(hw);
     if matches!(
         phy.kind,
@@ -537,12 +538,13 @@ pub async fn clear_hw_cntrs<H: Sleep + Diag + ?Sized, M: Mmio>(
         if sem.acquire_phy(hw).await.is_err() {
             return;
         }
-        if phy.set_page_igp(hw, 778 << 5).await.is_ok() {
-            for reg in [16u32, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30] {
+        if phy.set_page_igp(hw, HV_STATS_PAGE << 5).await.is_ok() {
+            for r in PHY {
                 hw::ignore(
                     hw.hal,
                     Step::HvStatsClear,
-                    phy.read_page_hv(hw, PhyReg::new(778, reg)).await,
+                    phy.read_page_hv(hw, PhyReg::new(HV_STATS_PAGE, r.offset as u32))
+                        .await,
                 );
             }
         }

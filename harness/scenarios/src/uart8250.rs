@@ -35,8 +35,11 @@ fn err(what: &str, e: impl core::fmt::Display) -> Failure {
 /// round trip returns every byte and every modem line.
 pub fn loopback_roundtrip(ctx: &mut Ctx) -> Result {
     let hal = &ctx.hal;
-    let mut uart = Controller::new(PortWindow::new(ctx.ports, COM2), Config::pc_com())
-        .map_err(|e| err("attach", e))?;
+    let mut uart = Controller::new(
+        PortWindow::new(ctx.ports_for("uart8250"), COM2),
+        Config::pc_com(),
+    )
+    .map_err(|e| err("attach", e))?;
     let found = block_on(uart.autoconfig(hal), || {}).map_err(|e| err("autoconfig", e))?;
     let kind = found.port_type;
     println!(

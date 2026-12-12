@@ -33,7 +33,9 @@
 //! * one [`IoQueue<M, D>`](io::IoQueue): the command frames and sense
 //!   buffers of its tags, the reply queue and its indices, a register
 //!   handle for the queue port. MFI has one reply queue per controller,
-//!   so there is one queue.
+//!   so there is one queue. It moves between contexts as
+//!   [`state`](io::IoQueue::state) + [`into_buffers`](io::IoQueue::into_buffers)
+//!   and [`from_parts`](io::IoQueue::from_parts) (indices only).
 //! * an [`IrqHandle<M>`](ctrl::IrqHandle) for the interrupt context.
 //! * payload memory, as `hw::Segment`s per command; DCMD buffers per call.
 //!
@@ -139,6 +141,6 @@ pub use ctrl::{
     Config, Controller, Escalation, Health, Irq, IrqHandle, Recovery, Retries, State, Timeouts,
 };
 pub use error::Error;
-pub use io::{Completion, Geometry, IoQueue, Request, Target};
+pub use io::{Completion, Geometry, IoQueue, QueueState, Request, Target};
 pub use quirks::{Board, Chip, Quirks};
 pub use wire::{MfiStatus, Outcome};

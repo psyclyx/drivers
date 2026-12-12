@@ -1,9 +1,15 @@
-//! SFP+ module identification: the SFF-8472 bytes ixgbe reads from the
-//! module EEPROM at I2C address `0xA0`, and Linux's classification of
-//! them (`ixgbe_phy.h` `IXGBE_SFF_*`; `ixgbe_phy.c`
+//! SFP+ module classification: Linux's reading of the SFF-8472
+//! identification bytes ([`sff::Id`]) on 82599 and later (`ixgbe_phy.c`
 //! `ixgbe_identify_sfp_module_generic()`,
 //! `ixgbe_get_sfp_init_sequence_offsets()`; `ixgbe_82599.c`
 //! `ixgbe_get_link_capabilities_82599()`).
+//!
+//! The SFF-8472 vocabulary (page addresses, field offsets, identifier
+//! and compliance codes, the module-info decision) is the `sff` spec
+//! crate's, shared with igb. What stays here is ixgbe's: the
+//! `ixgbe_sfp_type` numbering the NVM's init lists are keyed on, the
+//! vendor qualification list, the `ALLOW_ANY_SFP` policy, and the order
+//! in which Linux reads the optional bytes.
 //!
 //! The classification is pure: [`classify`] takes the bytes (and the
 //! port, which picks the `_core0`/`_core1` variant) and returns the
@@ -11,64 +17,8 @@
 //! driver reads the bytes over I2C ([`crate::i2c`]); [`wants_cable_spec`]
 //! and [`wants_sm_length`] say which optional bytes Linux reads for a
 //! given set of mandatory ones, so the read sequence matches.
-//!
-//! SFF-8472 is its own specification; this codec stays here until a
-//! second family (igb's SFP ports, i40e) needs it, then it is a `spec`
-//! crate's.
 
-/// Byte offsets in the module EEPROM (`IXGBE_SFF_*`).
-pub mod byte {
-    /// Physical device identifier (`IXGBE_SFF_IDENTIFIER`).
-    pub const IDENTIFIER: u8 = 0x00;
-    /// 10G Ethernet compliance codes (`IXGBE_SFF_10GBE_COMP_CODES`).
-    pub const COMP_CODES_10G: u8 = 0x03;
-    /// 1G Ethernet compliance codes (`IXGBE_SFF_1GBE_COMP_CODES`).
-    pub const COMP_CODES_1G: u8 = 0x06;
-    /// SFP+ cable technology (`IXGBE_SFF_CABLE_TECHNOLOGY`).
-    pub const CABLE_TECHNOLOGY: u8 = 0x08;
-    /// Nominal bit rate in 100 MBd (`IXGBE_SFF_BITRATE_NOMINAL`).
-    pub const BITRATE_NOMINAL: u8 = 0x0C;
-    /// Single-mode length in km (`IXGBE_SFF_SM_LENGTH_KM`).
-    pub const SM_LENGTH_KM: u8 = 0x0E;
-    /// Single-mode length in 100 m (`IXGBE_SFF_SM_LENGTH_100M`).
-    pub const SM_LENGTH_100M: u8 = 0x0F;
-    /// Vendor OUI, first byte (`IXGBE_SFF_VENDOR_OUI_BYTE0`).
-    pub const VENDOR_OUI_BYTE0: u8 = 0x25;
-    /// Second byte.
-    pub const VENDOR_OUI_BYTE1: u8 = 0x26;
-    /// Third byte.
-    pub const VENDOR_OUI_BYTE2: u8 = 0x27;
-    /// Cable specification compliance (`IXGBE_SFF_CABLE_SPEC_COMP`).
-    pub const CABLE_SPEC_COMP: u8 = 0x3C;
-}
-
-/// `IXGBE_I2C_EEPROM_DEV_ADDR`: the module's ID EEPROM.
-pub const EEPROM_DEV_ADDR: u8 = 0xA0;
-/// `IXGBE_I2C_EEPROM_DEV_ADDR2`: the SFF-8472 diagnostics page.
-pub const EEPROM_DEV_ADDR2: u8 = 0xA2;
-/// `IXGBE_SFF_IDENTIFIER_SFP`.
-pub const IDENTIFIER_SFP: u8 = 0x03;
-/// `IXGBE_SFF_IDENTIFIER_QSFP_PLUS`.
-pub const IDENTIFIER_QSFP_PLUS: u8 = 0x0D;
-
-/// `IXGBE_SFF_DA_PASSIVE_CABLE`.
-pub const DA_PASSIVE_CABLE: u8 = 0x04;
-/// `IXGBE_SFF_DA_ACTIVE_CABLE`.
-pub const DA_ACTIVE_CABLE: u8 = 0x08;
-/// `IXGBE_SFF_DA_SPEC_ACTIVE_LIMITING`.
-pub const DA_SPEC_ACTIVE_LIMITING: u8 = 0x04;
-/// `IXGBE_SFF_1GBASESX_CAPABLE`.
-pub const BASESX_1G: u8 = 0x01;
-/// `IXGBE_SFF_1GBASELX_CAPABLE`.
-pub const BASELX_1G: u8 = 0x02;
-/// `IXGBE_SFF_1GBASET_CAPABLE`.
-pub const BASET_1G: u8 = 0x08;
-/// `IXGBE_SFF_BASEBX10_CAPABLE`.
-pub const BASEBX10: u8 = 0x40;
-/// `IXGBE_SFF_10GBASESR_CAPABLE`.
-pub const BASESR_10G: u8 = 0x10;
-/// `IXGBE_SFF_10GBASELR_CAPABLE`.
-pub const BASELR_10G: u8 = 0x20;
+use sff::{Id, cable_spec, comp_10g, eth, identifier};
 
 /// `IXGBE_SFF_VENDOR_OUI_TYCO`.
 pub const OUI_TYCO: u32 = 0x0040_7600;
@@ -79,73 +29,35 @@ pub const OUI_AVAGO: u32 = 0x0017_6A00;
 /// `IXGBE_SFF_VENDOR_OUI_INTEL`.
 pub const OUI_INTEL: u32 = 0x001B_2100;
 
-/// The identification bytes, as read from the module.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SffId {
-    /// Byte 0.
-    pub identifier: u8,
-    /// Byte 3.
-    pub comp_10g: u8,
-    /// Byte 6.
-    pub comp_1g: u8,
-    /// Byte 8.
-    pub cable_tech: u8,
-    /// Byte 12.
-    pub bitrate_nominal: u8,
-    /// Byte 60, read only when [`wants_cable_spec`] (0 otherwise).
-    pub cable_spec: u8,
-    /// Byte 14, read only when [`wants_sm_length`] (0 otherwise).
-    pub sm_length_km: u8,
-    /// Byte 15, read only when [`wants_sm_length`] (0 otherwise).
-    pub sm_length_100m: u8,
-    /// Bytes 37..40.
-    pub oui: [u8; 3],
-}
-
-impl SffId {
-    /// The identification bytes of a module EEPROM image (models, tests).
-    #[must_use]
-    pub fn from_eeprom(e: &[u8; 256]) -> Self {
-        let mut s = Self {
-            identifier: e[0],
-            comp_10g: e[3],
-            comp_1g: e[6],
-            cable_tech: e[8],
-            bitrate_nominal: e[12],
-            oui: [e[0x25], e[0x26], e[0x27]],
-            ..Self::default()
-        };
-        if wants_cable_spec(&s) {
-            s.cable_spec = e[0x3C];
-        }
-        if wants_sm_length(&s) {
-            s.sm_length_km = e[0x0E];
-            s.sm_length_100m = e[0x0F];
-        }
-        s
+/// The identification bytes of a module page image as ixgbe reads them:
+/// the optional bytes only where [`wants_cable_spec`] /
+/// [`wants_sm_length`] (zero otherwise), so it equals what the driver
+/// records (models, tests).
+#[must_use]
+pub fn id_as_read(e: &[u8; 256]) -> Id {
+    let all = Id::from_page(e);
+    let mut s = Id {
+        cable_spec: 0,
+        sm_length_km: 0,
+        sm_length_100m: 0,
+        ..all
+    };
+    if wants_cable_spec(&s) {
+        s.cable_spec = all.cable_spec;
     }
-
-    /// The vendor OUI as Linux packs it (`vendor_oui`, byte 0 in 31:24).
-    #[inline]
-    #[must_use]
-    pub const fn vendor_oui(&self) -> u32 {
-        ((self.oui[0] as u32) << 24) | ((self.oui[1] as u32) << 16) | ((self.oui[2] as u32) << 8)
+    if wants_sm_length(&s) {
+        s.sm_length_km = all.sm_length_km;
+        s.sm_length_100m = all.sm_length_100m;
     }
-
-    const fn passive(&self) -> bool {
-        self.cable_tech & DA_PASSIVE_CABLE != 0
-    }
-    const fn active(&self) -> bool {
-        self.cable_tech & DA_ACTIVE_CABLE != 0
-    }
+    s
 }
 
 /// Does Linux read byte 60 (cable specification) for these bytes? Only
 /// for an active (and not passive) direct-attach cable.
 #[inline]
 #[must_use]
-pub const fn wants_cable_spec(s: &SffId) -> bool {
-    !s.passive() && s.active()
+pub const fn wants_cable_spec(s: &Id) -> bool {
+    !s.is_passive_da() && s.is_active_da()
 }
 
 /// Does Linux read bytes 14-15 (single-mode length)? Only for the 10G BX
@@ -153,12 +65,12 @@ pub const fn wants_cable_spec(s: &SffId) -> bool {
 /// earlier branches matched.
 #[inline]
 #[must_use]
-pub const fn wants_sm_length(s: &SffId) -> bool {
-    !s.passive()
-        && !s.active()
-        && s.comp_10g & (BASESR_10G | BASELR_10G) == 0
-        && s.comp_1g & (BASET_1G | BASESX_1G | BASELX_1G) == 0
-        && !(s.comp_1g & BASEBX10 != 0 && s.bitrate_nominal == 0x0D)
+pub const fn wants_sm_length(s: &Id) -> bool {
+    !s.is_passive_da()
+        && !s.is_active_da()
+        && s.comp_10g & (comp_10g::BASE_SR | comp_10g::BASE_LR) == 0
+        && s.comp_1g & (eth::BASE_T_1000 | eth::BASE_SX_1000 | eth::BASE_LX_1000) == 0
+        && !(s.comp_1g & eth::BASE_BX10 != 0 && s.bitrate_nominal == 0x0D)
         && s.comp_10g == 0
         && s.bitrate_nominal == 0x67
 }
@@ -269,7 +181,7 @@ pub struct SfpModule {
     /// 1G LX with 10G LR.
     pub multispeed: bool,
     /// The bytes it was classified from.
-    pub id: SffId,
+    pub id: Id,
 }
 
 impl SfpModule {
@@ -316,27 +228,27 @@ pub struct SfpPolicy {
 /// `ixgbe_identify_sfp_module_generic()` for 82599 and later, from the
 /// bytes read: the module, or why it is refused. `lan` is the port
 /// (`hw->bus.lan_id`).
-pub const fn classify(s: &SffId, lan: u8, policy: SfpPolicy) -> Result<SfpModule, SfpReject> {
-    if s.identifier != IDENTIFIER_SFP {
+pub const fn classify(s: &Id, lan: u8, policy: SfpPolicy) -> Result<SfpModule, SfpReject> {
+    if s.identifier != identifier::SFP {
         return Err(SfpReject::NotSfp);
     }
-    let kind = if s.passive() {
+    let kind = if s.is_passive_da() {
         Some(SfpKind::DaCu)
-    } else if s.active() {
-        if s.cable_spec & DA_SPEC_ACTIVE_LIMITING != 0 {
+    } else if s.is_active_da() {
+        if s.cable_spec & cable_spec::ACTIVE_LIMITING != 0 {
             Some(SfpKind::DaActLmt)
         } else {
             None
         }
-    } else if s.comp_10g & (BASESR_10G | BASELR_10G) != 0 {
+    } else if s.comp_10g & (comp_10g::BASE_SR | comp_10g::BASE_LR) != 0 {
         Some(SfpKind::SrLr)
-    } else if s.comp_1g & BASET_1G != 0 {
+    } else if s.comp_1g & eth::BASE_T_1000 != 0 {
         Some(SfpKind::Cu1g)
-    } else if s.comp_1g & BASESX_1G != 0 {
+    } else if s.comp_1g & eth::BASE_SX_1000 != 0 {
         Some(SfpKind::Sx1g)
-    } else if s.comp_1g & BASELX_1G != 0 {
+    } else if s.comp_1g & eth::BASE_LX_1000 != 0 {
         Some(SfpKind::Lx1g)
-    } else if s.comp_1g & BASEBX10 != 0 && s.bitrate_nominal == 0x0D {
+    } else if s.comp_1g & eth::BASE_BX10 != 0 && s.bitrate_nominal == 0x0D {
         // "by convention 1.25 Gb/s should be rounded up to 0Dh"
         Some(SfpKind::Bx1g)
     } else if s.comp_10g == 0 && s.bitrate_nominal == 0x67 {
@@ -349,16 +261,16 @@ pub const fn classify(s: &SffId, lan: u8, policy: SfpPolicy) -> Result<SfpModule
     } else {
         None
     };
-    let multispeed = (s.comp_1g & BASESX_1G != 0 && s.comp_10g & BASESR_10G != 0)
-        || (s.comp_1g & BASELX_1G != 0 && s.comp_10g & BASELR_10G != 0);
+    let multispeed = (s.comp_1g & eth::BASE_SX_1000 != 0 && s.comp_10g & comp_10g::BASE_SR != 0)
+        || (s.comp_1g & eth::BASE_LX_1000 != 0 && s.comp_10g & comp_10g::BASE_LR != 0);
     let vendor = match s.vendor_oui() {
-        OUI_TYCO if s.passive() => SfpVendor::PassiveTyco,
-        OUI_FTL if s.active() => SfpVendor::FtlActive,
+        OUI_TYCO if s.is_passive_da() => SfpVendor::PassiveTyco,
+        OUI_FTL if s.is_active_da() => SfpVendor::FtlActive,
         OUI_FTL => SfpVendor::Ftl,
         OUI_AVAGO => SfpVendor::Avago,
         OUI_INTEL => SfpVendor::Intel,
-        _ if s.passive() => SfpVendor::PassiveUnknown,
-        _ if s.active() => SfpVendor::ActiveUnknown,
+        _ if s.is_passive_da() => SfpVendor::PassiveUnknown,
+        _ if s.is_active_da() => SfpVendor::ActiveUnknown,
         // Linux leaves a Tyco OUI on a non-passive module at its previous
         // phy type; the next identification starts from "unknown".
         _ => SfpVendor::Unknown,
@@ -371,7 +283,7 @@ pub const fn classify(s: &SffId, lan: u8, policy: SfpPolicy) -> Result<SfpModule
         id: *s,
     };
     // "Allow any DA cable vendor"
-    if s.cable_tech & (DA_PASSIVE_CABLE | DA_ACTIVE_CABLE) != 0 {
+    if s.cable_tech & (sff::cable::PASSIVE | sff::cable::ACTIVE) != 0 {
         return Ok(m);
     }
     let allowed = match kind {
@@ -397,14 +309,14 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn sr(oui: u32) -> SffId {
-        SffId {
-            identifier: IDENTIFIER_SFP,
-            comp_10g: BASESR_10G,
-            comp_1g: BASESX_1G,
+    fn sr(oui: u32) -> Id {
+        Id {
+            identifier: identifier::SFP,
+            comp_10g: comp_10g::BASE_SR,
+            comp_1g: eth::BASE_SX_1000,
             bitrate_nominal: 0x67,
             oui: [(oui >> 24) as u8, (oui >> 16) as u8, (oui >> 8) as u8],
-            ..SffId::default()
+            ..Id::default()
         }
     }
 
@@ -443,48 +355,48 @@ mod tests {
             .is_ok()
         );
         // Any DA cable is fine.
-        let da = SffId {
+        let da = Id {
             identifier: 3,
-            cable_tech: DA_PASSIVE_CABLE,
+            cable_tech: sff::cable::PASSIVE,
             oui: [0, 0x40, 0x76],
-            ..SffId::default()
+            ..Id::default()
         };
         let m = classify(&da, 1, p).unwrap();
         assert_eq!((m.sfp_type(), m.vendor), (4, SfpVendor::PassiveTyco));
-        let act = SffId {
+        let act = Id {
             identifier: 3,
-            cable_tech: DA_ACTIVE_CABLE,
-            ..SffId::default()
+            cable_tech: sff::cable::ACTIVE,
+            ..Id::default()
         };
         assert!(wants_cable_spec(&act));
         assert_eq!(classify(&act, 0, p).unwrap().sfp_type(), SFP_TYPE_UNKNOWN);
-        let lmt = SffId {
-            cable_spec: DA_SPEC_ACTIVE_LIMITING,
+        let lmt = Id {
+            cable_spec: cable_spec::ACTIVE_LIMITING,
             ..act
         };
         assert_eq!(classify(&lmt, 0, p).unwrap().sfp_type(), 7);
         // 1G modules are always allowed.
-        let sx = SffId {
+        let sx = Id {
             identifier: 3,
-            comp_1g: BASESX_1G,
-            ..SffId::default()
+            comp_1g: eth::BASE_SX_1000,
+            ..Id::default()
         };
         assert_eq!(classify(&sx, 0, p).unwrap().kind, Some(SfpKind::Sx1g));
-        let bx = SffId {
+        let bx = Id {
             identifier: 3,
-            comp_1g: BASEBX10,
+            comp_1g: eth::BASE_BX10,
             bitrate_nominal: 0x0D,
-            ..SffId::default()
+            ..Id::default()
         };
         assert_eq!(classify(&bx, 1, p).unwrap().sfp_type(), 16);
-        let bx10 = SffId {
+        let bx10 = Id {
             identifier: 3,
             bitrate_nominal: 0x67,
-            ..SffId::default()
+            ..Id::default()
         };
         assert!(wants_sm_length(&bx10));
         assert_eq!(classify(&bx10, 0, p), Err(SfpReject::No10gCodes));
-        let bx10 = SffId {
+        let bx10 = Id {
             sm_length_km: 10,
             ..bx10
         };
@@ -492,9 +404,9 @@ mod tests {
         // Nothing at all: refused; a QSFP: not an SFP.
         assert_eq!(
             classify(
-                &SffId {
+                &Id {
                     identifier: 3,
-                    ..SffId::default()
+                    ..Id::default()
                 },
                 0,
                 p
@@ -503,9 +415,9 @@ mod tests {
         );
         assert_eq!(
             classify(
-                &SffId {
+                &Id {
                     identifier: 0xD,
-                    ..SffId::default()
+                    ..Id::default()
                 },
                 0,
                 p
@@ -529,10 +441,10 @@ mod tests {
         /// Anything accepted is an SFP, and a DA cable is always accepted.
         #[test]
         fn accepted_modules_are_sfps(b in proptest::array::uniform16(any::<u8>()), lan in 0u8..2, any_: bool, unsup: bool) {
-            let s = SffId { identifier: b[0], comp_10g: b[1], comp_1g: b[2], cable_tech: b[3], bitrate_nominal: b[4], cable_spec: b[5], sm_length_km: b[6], sm_length_100m: b[7], oui: [b[8], b[9], b[10]] };
+            let s = Id { identifier: b[0], comp_10g: b[1], comp_1g: b[2], cable_tech: b[3], bitrate_nominal: b[4], cable_spec: b[5], sm_length_km: b[6], sm_length_100m: b[7], oui: [b[8], b[9], b[10]] };
             let r = classify(&s, lan, SfpPolicy { allow_any: any_, allow_unsupported: unsup });
-            if r.is_ok() { prop_assert_eq!(s.identifier, IDENTIFIER_SFP); }
-            if s.identifier == IDENTIFIER_SFP && s.cable_tech & (DA_PASSIVE_CABLE | DA_ACTIVE_CABLE) != 0 {
+            if r.is_ok() { prop_assert_eq!(s.identifier, identifier::SFP); }
+            if s.identifier == identifier::SFP && s.cable_tech & (sff::cable::PASSIVE | sff::cable::ACTIVE) != 0 {
                 prop_assert!(r.is_ok());
             }
         }

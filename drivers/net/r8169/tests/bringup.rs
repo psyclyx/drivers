@@ -525,7 +525,13 @@ fn control_futures_are_send() {
         std::println!("down: {} bytes", core::mem::size_of_val(&f));
     }
     {
-        let f = ctrl.up(&hal, &cfg_space, None, &mut tx, &mut rx);
+        let f = ctrl.up(
+            &hal,
+            &cfg_space,
+            None,
+            &mut tx,
+            core::slice::from_mut(&mut rx),
+        );
         assert_send(&f);
         std::println!("up: {} bytes", core::mem::size_of_val(&f));
     }

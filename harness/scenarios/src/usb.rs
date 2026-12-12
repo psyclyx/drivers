@@ -13,7 +13,7 @@
 use core::fmt;
 use core::time::Duration;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::{DmaBuffer, DmaBytes, Hal, Mmio, PciId, PciKey, Segment, hal::block_on};
 use scsi::{Command, Inquiry, ReadCapacity10};
 use usb::class::storage::BulkOnly;
@@ -34,13 +34,14 @@ use xhci::{
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::{Ctx, DEVICE_QEMU_XHCI, VENDOR_REDHAT_QEMU};
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
 const RING_BYTES: usize = TRBS_PER_SEGMENT as usize * 16;
 const SLOTS: usize = 4;
 const EPS: usize = 4;
-type Host = XhciHost<VolatileMmio, CoherentDma, SLOTS, EPS>;
+type Host = XhciHost<Mapped, CoherentDma, SLOTS, EPS>;
 type Cfg = Configuration<8, 16>;
 
 fn err(e: impl fmt::Display) -> Failure {

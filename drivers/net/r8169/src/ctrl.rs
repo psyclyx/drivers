@@ -40,6 +40,7 @@ use crate::regs::{
     TX_CONFIG, TX_CONFIG_V2, TX_DESC_START_ADDR_HIGH, TX_DESC_START_ADDR_LOW, cfg9346, config3,
     config4, cpcmd, eri_mask, oob_cmd, rxcfg, txcfg,
 };
+use crate::rss::{self, VectorRole};
 use crate::rx::{RxLayout, RxOptions, RxQueue};
 use crate::tx::TxQueue;
 use crate::wire::counters::{COUNTERS_ALIGN, COUNTERS_SIZE, Counters};
@@ -187,15 +188,20 @@ pub struct Features {
     pub rx_all: bool,
     /// `NETIF_F_RXFCS`: keep the FCS in delivered frames.
     pub rx_fcs: bool,
+    /// `NETIF_F_RXHASH`: report the RSS hash (only frames received in the
+    /// RSS layout carry one).
+    pub rx_hash: bool,
 }
 
 impl Features {
-    /// What `rtl_init_one()` turns on: receive checksum and VLAN stripping.
+    /// What `rtl_init_one()` turns on: receive checksum, VLAN stripping and
+    /// (where RSS is supported) the receive hash.
     pub const LINUX: Self = Self {
         rx_csum: true,
         rx_vlan: true,
         rx_all: false,
         rx_fcs: false,
+        rx_hash: true,
     };
 }
 
@@ -215,9 +221,20 @@ pub struct Config {
     /// The interface MTU (`ETH_DATA_LEN` unless the caller raises it, up
     /// to [`Chip::jumbo_max`]).
     pub mtu: u32,
-    /// Interrupt vectors the caller allocated (`tp->irq_nvecs`). Only
-    /// RTL8127A uses more than one.
+    /// Interrupt vectors the caller allocated (`tp->irq_nvecs`): one, or
+    /// on RTL8127A `30..=32` MSI-X vectors (`rtl_alloc_irq()`), which maps
+    /// them (vector `i` is Rx ring `i`, [`rss::TX_VECTOR`] the Tx ring,
+    /// [`rss::LINK_VECTOR`] link changes) and enables RSS.
     pub irq_nvecs: u32,
+    /// The Rx queues the caller wants with RSS
+    /// (`netif_get_num_default_rss_queues()`, its share of the CPUs). The
+    /// controller uses `rounddown_pow_of_two(min(rss_queues, 8))` rings when
+    /// the chip has RSS and `irq_nvecs` reached its minimum, one otherwise
+    /// ([`Controller::rx_rings`], `rtl8169_set_rx_ring_num()`).
+    pub rss_queues: u32,
+    /// The RSS hash key (Linux: `netdev_rss_key_fill()`, random per boot;
+    /// [`rss::DEFAULT_KEY`] by default here).
+    pub rss_key: [u8; rss::KEY_SIZE],
     /// Extended configuration space reaches offset `0x70f` through the
     /// caller's [`PciConfig`] (`pdev->cfg_size > 0x70f`); otherwise the
     /// chip's CSI window is used.
@@ -244,6 +261,8 @@ impl Config {
             func: 0,
             mtu: quirks::ETH_DATA_LEN,
             irq_nvecs: 1,
+            rss_queues: 1,
+            rss_key: rss::DEFAULT_KEY,
             ext_cfg_space: true,
             aspm_manageable: true,
             features: Features::LINUX,
@@ -316,9 +335,35 @@ pub struct IrqHandle<M> {
     kind: IrqRegs,
     mask: IntrStatus,
     is_8169: bool,
+    rx_rings: u32,
 }
 
 impl<M: Mmio> IrqHandle<M> {
+    /// `rtl8169_interrupt_msix()` / `rtl8169_interrupt_other()` for mapped
+    /// MSI-X vector `vector` (more than one vector allocated): mask the
+    /// vector (not the link vector, which Linux leaves enabled) and
+    /// acknowledge it, and say what it serves: poll that Rx ring or the
+    /// Tx ring and then [`enable_vector`](Self::enable_vector), or check
+    /// the link from the control context. Reads nothing (Linux's handlers
+    /// do not), so it cannot see a vanished device; `None` for a vector
+    /// Linux requests no handler on (nothing written).
+    #[inline]
+    pub fn take_vector(&self, vector: u32) -> Option<VectorRole> {
+        let role = rss::vector_role(vector, self.rx_rings)?;
+        if role != VectorRole::Link {
+            irq::disable_vector(&self.regs, vector);
+        }
+        irq::clear_vector(&self.regs, vector);
+        Some(role)
+    }
+
+    /// `rtl8169_enable_hw_interrupt_msix()`: unmask `vector` when its poll
+    /// is done (`napi_complete_done()`).
+    #[inline]
+    pub fn enable_vector(&self, vector: u32) {
+        irq::enable_vector(&self.regs, vector);
+    }
+
     /// `rtl8169_interrupt()`: read the status; report an all-ones read as
     /// [`Irq::gone`]; report `ours = false` for a shared-line interrupt
     /// that is not ours (nothing acknowledged); otherwise mask interrupts
@@ -380,6 +425,8 @@ pub struct Controller<M> {
     cp_cmd: u16,
     irq_regs: IrqRegs,
     irq_mask: IntrStatus,
+    /// `tp->num_rx_rings`.
+    rx_rings: u32,
     dash: DashType,
     dash_enabled: bool,
     filter: RxFilter,
@@ -419,9 +466,17 @@ impl<M: Mmio> Controller<M> {
         if cfg.mtu > chip.jumbo_max(cfg.gmii()).max(quirks::ETH_DATA_LEN) || cfg.mtu < 68 {
             return Err(Invalid::Mtu(cfg.mtu).into());
         }
-        if cfg.irq_nvecs == 0 || cfg.irq_nvecs > chip.irq_vectors {
+        if cfg.irq_nvecs == 0
+            || cfg.irq_nvecs > chip.irq_vectors
+            || (cfg.irq_nvecs > 1 && cfg.irq_nvecs < chip.min_irq_vectors)
+        {
             return Err(Invalid::IrqVectors(cfg.irq_nvecs).into());
         }
+        if cfg.rss_queues == 0 {
+            return Err(Invalid::RssQueues(0).into());
+        }
+        // linux: rtl8169_set_rx_ring_num()
+        let rx_rings = rss::rx_rings(chip, cfg.irq_nvecs, cfg.rss_queues);
         let mut cp_cmd = regs.read(CPLUS_CMD) & cpcmd::CPCMD_MASK;
         cp_cmd = features_cp_cmd(cp_cmd, chip, cfg.features);
         let irq_regs = IrqRegs::for_chip(chip, cfg.irq_nvecs);
@@ -435,7 +490,8 @@ impl<M: Mmio> Controller<M> {
             phy: Phy::new(chip.ver),
             cp_cmd,
             irq_regs,
-            irq_mask: irq::irq_mask(chip, cfg.irq_nvecs, 1),
+            irq_mask: irq::irq_mask(chip, cfg.irq_nvecs, rx_rings),
+            rx_rings,
             dash: chip.dash_type(cfg.key.revision),
             dash_enabled: false,
             filter: mac::rx_filter(RxMode::default(), chip),
@@ -494,6 +550,11 @@ impl<M: Mmio> Controller<M> {
     pub const fn irq_mask(&self) -> IntrStatus {
         self.irq_mask
     }
+    /// `tp->num_rx_rings`: the Rx rings `up`/`recover`/`hw_start` take, in
+    /// ring order (more than one only with RSS on RTL8127A).
+    pub const fn rx_rings(&self) -> u32 {
+        self.rx_rings
+    }
     /// Which interrupt registers the chip has.
     pub const fn irq_regs(&self) -> IrqRegs {
         self.irq_regs
@@ -531,24 +592,48 @@ impl<M: Mmio> Controller<M> {
             kind: self.irq_regs,
             mask: self.irq_mask,
             is_8169: self.chip.is_8169(),
+            rx_rings: self.rx_rings,
         }
     }
-    /// The [`RxOptions`] the receive ring must use for the configured
-    /// features.
+    /// The [`RxOptions`] every receive ring must use for the configured
+    /// features: the RSS layout with two or more rings
+    /// (`rtl8169_set_rx_ring_num()`: `init_rx_desc_type`).
     pub const fn rx_options(&self) -> RxOptions {
         RxOptions {
-            layout: RxLayout::Default,
+            layout: if self.rx_rings > 1 {
+                RxLayout::Rss
+            } else {
+                RxLayout::Default
+            },
             rx_all: self.cfg.features.rx_all,
             rx_fcs: self.cfg.features.rx_fcs,
+            rx_hash: self.cfg.features.rx_hash,
         }
     }
     /// [`TxOpts::new`] in the encoding this chip wants (csum v1 or v2).
     pub fn tx_opts(&self, offload: TxOffload, vlan: Option<u16>) -> Result<TxOpts, Invalid> {
         TxOpts::new(offload, vlan, self.chip.csum_v2)
     }
-    /// Bytes of descriptor memory a Tx or Rx ring of `count` needs.
+    /// Bytes of descriptor memory a Tx ring of `count` needs.
     pub const fn ring_bytes(count: u32) -> usize {
         count as usize * crate::wire::DESC_SIZE
+    }
+    /// Bytes of memory an Rx ring of `count` needs (descriptors and the
+    /// address shadow, [`RxQueue::bytes`]).
+    pub const fn rx_ring_bytes(count: u32) -> usize {
+        RxQueue::<hw::dma::HostDma<[u8; 0]>>::bytes(count)
+    }
+
+    /// The rings handed in must be exactly [`rx_rings`](Self::rx_rings).
+    fn check_rings(&self, have: usize) -> Result<(), Error> {
+        if have != self.rx_rings as usize {
+            return Err(Invalid::RxRings {
+                have: have as u32,
+                need: self.rx_rings,
+            }
+            .into());
+        }
+        Ok(())
     }
     /// Linux's ring sizes (`NUM_TX_DESC`, `NUM_RX_DESC`).
     pub const LINUX_RING: (u32, u32) = (NUM_TX_DESC, NUM_RX_DESC);
@@ -831,14 +916,15 @@ impl<M: Mmio> Controller<M> {
     /// `driver_start`, bus mastering on, [`init_phy`](Self::init_phy), then
     /// [`recover`](Self::recover) (cleanup, re-mark every Rx descriptor,
     /// [`hw_start`](Self::hw_start)). The caller has posted a buffer to
-    /// every Rx slot.
+    /// every slot of every Rx ring; `rx` holds [`rx_rings`](Self::rx_rings)
+    /// rings in ring order.
     pub async fn up<H, C, D, TM>(
         &mut self,
         hal: &H,
         pci: &C,
         fw: Option<&Firmware<'_>>,
         tx: &mut TxQueue<D, TM>,
-        rx: &mut RxQueue<D>,
+        rx: &mut [RxQueue<D>],
     ) -> Result<(), Error>
     where
         H: Hal + ?Sized,
@@ -846,6 +932,7 @@ impl<M: Mmio> Controller<M> {
         D: DmaBuffer,
         TM: Mmio,
     {
+        self.check_rings(rx.len())?;
         if self.dash != DashType::None {
             let r = self.driver_start(hal).await;
             self.fail(hal, r)?;
@@ -867,7 +954,7 @@ impl<M: Mmio> Controller<M> {
         pci: &C,
         fw: Option<&Firmware<'_>>,
         tx: &mut TxQueue<D, TM>,
-        rx: &mut RxQueue<D>,
+        rx: &mut [RxQueue<D>],
     ) -> Result<(), Error>
     where
         H: Hal + ?Sized,
@@ -875,9 +962,12 @@ impl<M: Mmio> Controller<M> {
         D: DmaBuffer,
         TM: Mmio,
     {
+        self.check_rings(rx.len())?;
         let r = self.cleanup(hal, tx).await;
         self.fail(hal, r)?;
-        rx.reset_descriptors(hal);
+        for ring in rx.iter_mut() {
+            ring.reset_descriptors(hal);
+        }
         self.hw_start(hal, pci, fw, tx, rx).await
     }
 
@@ -891,12 +981,17 @@ impl<M: Mmio> Controller<M> {
     /// only the reset's own wait, or a vanished device, is an error.
     pub async fn cleanup<H, D, TM>(&mut self, hal: &H, tx: &mut TxQueue<D, TM>) -> Result<(), Error>
     where
-        H: Sleep + Diag + ?Sized,
+        H: Hal + ?Sized,
         D: DmaBuffer,
         TM: Mmio,
     {
         let chip = self.chip;
         let hw = self.hw(hal);
+        // Descriptors the data path cleared since the last doorbell
+        // (`rtl8169_unmap_tx_skb()`'s memset, an Rx re-post) must not be
+        // overtaken by the register writes below; in Linux the `writel()`s
+        // of `rtl8169_irq_mask_and_ack()` order them.
+        hal.fence(hw::Fence::DmaWrite);
         // linux: rtl8169_irq_mask_and_ack()
         irq::irq_disable(&self.regs, self.irq_regs);
         irq::ack_events(&self.regs, self.irq_regs, IntrStatus(u32::MAX));
@@ -919,16 +1014,21 @@ impl<M: Mmio> Controller<M> {
     /// `CPlusCmd`; the EEE Tx idle timer; the family start
     /// (`rtl_hw_start_8169()`/`_8168()`/`_8125()`, running the version's
     /// [`Chip::program`]); exit-L1 events; ASPM/CLKREQ back on;
-    /// `RxMaxSize`; the ring addresses; lock; the jumbo configuration;
-    /// `ChipCmd = TE | RE`; `RxConfig`; `TxConfig`; the feature bits; the
-    /// receive filter; interrupts on.
+    /// `RxMaxSize`; the ring addresses (every Rx ring: `RxDescAddr`, then
+    /// `RDSAR_Q1..`); on 8125-family chips the RSS configuration
+    /// (`rtl_set_rss_config()`: `RSS_CTRL_8125`, the table, the key) with
+    /// two or more rings, `RSS_CTRL_8125 = 0` otherwise; lock; the jumbo
+    /// configuration; `ChipCmd = TE | RE`; `RxConfig`; `TxConfig`; the
+    /// feature bits; the receive filter; interrupts on. `rx` holds
+    /// [`rx_rings`](Self::rx_rings) rings in ring order
+    /// ([`Invalid::RxRings`] before anything is written otherwise).
     pub async fn hw_start<H, C, D, TM>(
         &mut self,
         hal: &H,
         pci: &C,
         fw: Option<&Firmware<'_>>,
         tx: &TxQueue<D, TM>,
-        rx: &RxQueue<D>,
+        rx: &[RxQueue<D>],
     ) -> Result<(), Error>
     where
         H: Sleep + Diag + ?Sized,
@@ -936,22 +1036,21 @@ impl<M: Mmio> Controller<M> {
         D: DmaBuffer,
         TM: Mmio,
     {
-        let r = self
-            .hw_start_inner(hal, pci, fw, tx.bus_addr(), rx.bus_addr())
-            .await;
+        self.check_rings(rx.len())?;
+        let r = self.hw_start_inner(hal, pci, fw, tx.bus_addr(), rx).await;
         if r.is_ok() {
             lifecycle::enter(hal, &mut self.state, State::Up);
         }
         self.fail(hal, r)
     }
 
-    async fn hw_start_inner<H: Sleep + Diag + ?Sized, C: PciConfig + ?Sized>(
+    async fn hw_start_inner<H: Sleep + Diag + ?Sized, C: PciConfig + ?Sized, D: DmaBuffer>(
         &mut self,
         hal: &H,
         pci: &C,
         fw: Option<&Firmware<'_>>,
         tx_addr: BusAddr,
-        rx_addr: BusAddr,
+        rx: &[RxQueue<D>],
     ) -> Result<(), Error> {
         let chip = self.chip;
         let hw = Hw::new(hal, &self.regs, &self.cfg.timeouts);
@@ -969,7 +1068,7 @@ impl<M: Mmio> Controller<M> {
             pci,
             func: self.cfg.func,
             irq_nvecs: self.cfg.irq_nvecs,
-            num_rx_rings: 1,
+            num_rx_rings: self.rx_rings,
             ext_cfg_space: self.cfg.ext_cfg_space,
             fw,
         };
@@ -1026,10 +1125,25 @@ impl<M: Mmio> Controller<M> {
         // TxDescAddrLow to work".
         hw.write(TX_DESC_START_ADDR_HIGH, (tx_addr.0 >> 32) as u32);
         hw.write(TX_DESC_START_ADDR_LOW, tx_addr.0 as u32);
-        hw.write(RX_DESC_ADDR_HIGH, (rx_addr.0 >> 32) as u32);
-        hw.write(RX_DESC_ADDR_LOW, rx_addr.0 as u32);
+        for (i, ring) in rx.iter().enumerate() {
+            let a = ring.bus_addr().0;
+            let (high, low) = if i == 0 {
+                (RX_DESC_ADDR_HIGH.offset, RX_DESC_ADDR_LOW.offset)
+            } else {
+                let low = rss::rdsar(i as u32);
+                (low + 4, low)
+            };
+            hw.write(hw::Reg::<u32>::new(high), (a >> 32) as u32);
+            hw.write(hw::Reg::<u32>::new(low), a as u32);
+        }
         if chip.is_8125() {
-            hw.write(regs::RSS_CTRL_8125, 0);
+            if self.rx_rings > 1 {
+                // linux: rtl_set_rss_config(), with rtl8169_init_rss()'s table
+                let table = rss::default_indir_table(self.rx_rings);
+                rss::write_config(&hw, self.rx_rings, &self.cfg.rss_key, &table);
+            } else {
+                hw.write(regs::RSS_CTRL_8125, regs::RssCtrl(0));
+            }
         }
         hw.write(CFG9346, cfg9346::LOCK);
         self.jumbo_config(&hw, pci);
@@ -1083,7 +1197,7 @@ impl<M: Mmio> Controller<M> {
         tx: &mut TxQueue<D, TM>,
     ) -> Result<(), Error>
     where
-        H: Sleep + Diag + ?Sized,
+        H: Hal + ?Sized,
         C: PciConfig + ?Sized,
         D: DmaBuffer,
         TM: Mmio,

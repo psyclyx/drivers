@@ -39,14 +39,14 @@
 //! ([`CmdQueue::invalidate`](crate::CmdQueue::invalidate)).
 
 use hw::{Barrier, DmaBuffer, Fence};
+use iommu::Prot;
 
 use crate::caps::{Caps, Features};
 use crate::error::{Invalid, Result, Unsupported};
 use crate::wire::Cd;
 use crate::wire::cd::{MAIR, Tcr};
 use crate::wire::pte::{
-    ARM_LPAE_MAX_LEVELS, GRANULE, Geometry, MAX_ADDR_BITS, Perms, Pte, block_size, pgsize,
-    prot_to_pte,
+    ARM_LPAE_MAX_LEVELS, GRANULE, Geometry, MAX_ADDR_BITS, Pte, block_size, pgsize, prot_to_pte,
 };
 use crate::wire::tlbi::Request;
 
@@ -247,7 +247,7 @@ impl<D: DmaBuffer, const N: usize> Domain<D, N> {
         iova: u64,
         pa: u64,
         len: u64,
-        perms: Perms,
+        perms: Prot,
     ) -> Result<()> {
         self.check_range(iova, len)?;
         if pa & (GRANULE - 1) != 0 {
@@ -259,7 +259,7 @@ impl<D: DmaBuffer, const N: usize> Domain<D, N> {
         {
             return Err(Invalid::OutOfRange { addr: pa }.into());
         }
-        if !perms.intersects(Perms::READ | Perms::WRITE) {
+        if !perms.intersects(Prot::READ | Prot::WRITE) {
             return Err(Invalid::NoAccess.into());
         }
         let prot = prot_to_pte(perms);
@@ -531,4 +531,53 @@ fn check_page<D: DmaBuffer>(p: &D) -> Result<()> {
         return Err(Invalid::BufferMisaligned { align: GRANULE }.into());
     }
     Ok(())
+}
+
+/// The shared domain contract: `map` owes nothing (the SMMU never caches
+/// an invalid entry), `unmap` owes its [`Flush`], whose table pages come
+/// back with `flushed`.
+impl<D: DmaBuffer, const N: usize> iommu::Domain for Domain<D, N> {
+    type Error = crate::Error;
+    type Flush = Flush;
+
+    /// 4 KiB, 2 MiB, and 1 GiB where the walk has a level-1 table
+    /// (`arm_lpae_restrict_pgsizes()` for a 4 KiB granule).
+    fn page_sizes(&self) -> iommu::PageSizes {
+        let s = iommu::PageSizes::SZ_4K.with(iommu::PageSizes::SZ_2M);
+        if self.geo.start_level() <= 1 {
+            s.with(iommu::PageSizes::SZ_1G)
+        } else {
+            s
+        }
+    }
+
+    fn iova_bits(&self) -> u8 {
+        self.cfg.ias
+    }
+
+    #[inline]
+    fn map<B: Barrier + ?Sized>(
+        &mut self,
+        b: &B,
+        iova: u64,
+        pa: u64,
+        len: u64,
+        prot: Prot,
+    ) -> Result<Option<Flush>> {
+        Domain::map(self, b, iova, pa, len, prot).map(|()| None)
+    }
+
+    #[inline]
+    fn unmap(&mut self, iova: u64, len: u64) -> Result<Flush> {
+        Domain::unmap(self, iova, len)
+    }
+
+    #[inline]
+    fn flushed(&mut self, flush: Flush) {
+        Domain::flushed(self, flush);
+    }
+
+    fn iova_to_phys(&self, iova: u64) -> Option<u64> {
+        Domain::iova_to_phys(self, iova).map(|(pa, _)| pa)
+    }
 }

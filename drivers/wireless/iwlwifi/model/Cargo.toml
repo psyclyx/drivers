@@ -1,0 +1,23 @@
+[package]
+name = "pure-iwlwifi-model"
+description = "Software Intel Wi-Fi NIC (iwlwifi PCIe transport and a minimal firmware), implementing pure_sim::Device, for testing pure-iwlwifi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "iwlwifi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-iwlwifi"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+iwlwifi.workspace = true
+
+[lints]
+workspace = true

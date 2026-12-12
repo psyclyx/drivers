@@ -1,0 +1,23 @@
+[package]
+name = "pure-sff"
+description = "Pure, verified, no_std SFP/SFP+ module management vocabulary: the SFF-8472 / SFF-8079 serial ID page at 0xA0 (identifier, compliance codes, cable technology, vendor OUI), the diagnostics page at 0xA2, and the ethtool module-info decision Linux's Intel NIC drivers make from it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sff"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+# none: pure codecs over bytes
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

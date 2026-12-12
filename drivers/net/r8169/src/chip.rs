@@ -219,6 +219,12 @@ pub struct Chip {
     pub dash_revision: Option<u8>,
     /// `get_max_irq_nvecs()`.
     pub irq_vectors: u32,
+    /// `get_min_irq_nvecs()`: the vectors below which Linux falls back to
+    /// one (`R8127_MIN_NUM_IRQVEC` on RTL8127A).
+    pub min_irq_vectors: u32,
+    /// `tp->hw_supp_num_rx_queues` (`rtl_setup_rx_params()`):
+    /// `R8169_MAX_RX_QUEUES` on RTL8127A, `R8169_DEFAULT_RX_QUEUES` else.
+    pub rx_queues: u32,
     /// `rtl_hw_support_rss()`.
     pub rss: bool,
     /// `rtl_init_rxcfg()`'s `RxConfig`.
@@ -297,6 +303,8 @@ const R8169: Chip = Chip {
     dash: DashType::None,
     dash_revision: None,
     irq_vectors: 1,
+    min_irq_vectors: 1,
+    rx_queues: 1,
     rss: false,
     rxcfg: RFIFO,
     quiesce: Quiesce::StopReq,
@@ -744,6 +752,8 @@ pub const CHIPS: [Chip; 47] = [
         dash: DashType::Bp25,
         dash_revision: Some(0x04),
         irq_vectors: 32,
+        min_irq_vectors: 30,
+        rx_queues: 8,
         rss: true,
         d3_pll: D3Pll::Pmch8127,
         clkreq: ClkReq::IntCfg0,

@@ -74,6 +74,11 @@ model/          pure-megaraid-sas-model (gen2 MFI firmware + scsi-model drives)
   and one 128-byte sense buffer per tag, up to 64 tags), the reply queue
   with its producer and consumer indices (the consumer on its own cache
   line), a `TagSet<u64>` and a register handle for the queue port.
+  `state()` (consumer index, outstanding tags, desync flag) with
+  `into_buffers()` moves it to another context, where `from_parts` rebuilds
+  it without touching memory or registers; a reissued frame's count is
+  read back from its header (`cmd`, `sge_count`), so the state is indices
+  only.
 * `IrqHandle<M>` (irq context): register handle and chip row.
 
 Decisions recorded here because Linux does it differently:
@@ -106,12 +111,12 @@ Decisions recorded here because Linux does it differently:
 | `wire::frame` (frame count, CDB parsing, SGEs, frame encode, status decision) | T3 | Kani: `frame_count_bounds`, `ld_io_10`, `ld_io_6`, `outcome_rules`; proptests: SGE round trip in all three formats, frame count against a direct model for every count, LD I/O inverts `pure-scsi`'s builders, a pass-through frame decodes back to its inputs |
 | `wire::dcmd` (`CtrlInfo`, LD/PD lists, `TargetSet`) | T3 | Kani: `target_set`; unit tests of every offset and Linux's size; proptest of `TargetSet` against a `BTreeSet` |
 | `regs`, `quirks` (status word, chip table, post words, interrupt decoding) | T3 | Kani: `fw_state_roundtrip`, `fire_words`; unit tests of offsets against the Linux struct, table rows, encodings |
-| `io` (reply queue index math, submit, completions) | T3 | Kani: `next_index_in_range`; scenario tests over the model in each SGL format; proptest of random READ/WRITE (10/16) over random segment splits against a shadow disk; reply queue wrap with no overflow |
+| `io` (reply queue index math, submit, completions) | T3 | Kani: `next_index_in_range`, `queue_state_round_trips`; proptest of `QueueState::fits`/`restore_tags` against a bit model; `from_parts` mid-I/O round trip (submitted before the move, reaped after) and a moved queue reissued after an adapter reset with the same frame counts; scenario tests over the model in each SGL format; proptest of random READ/WRITE (10/16) over random segment splits against a shadow disk; reply queue wrap with no overflow |
 | `ctrl` (handoff, INIT, DCMDs, interrupts, reset ladder) | T2/T3 | Kani: `escalation_ladder`; model scenarios: each doorbell of the handoff, fault and timeout at handoff, the reset-and-retry, DCMD fallbacks and failures (kill), polled timeout (kill), fault during a polled command, drain/OCR/reissue, OCR disabled (kill), manual recovery, fault interrupt, device gone; probe fence and sync audits clean over bring-up + I/O + sense + flush + shutdown (also in QEMU mode, and over an adapter reset); the surprise-removal sweep at every register access of bring-up ends `Gone` or `Ok` with no lost reads |
 | whole crate | T0/T1 | `forbid(unsafe_code)`, clippy pedantic clean, builds for wasm32 and the bare targets; the model demo runs under wasmtime; Miri clean over the lib tests (`MIRIFLAGS=-Zmiri-disable-isolation`, proptest cases reduced) |
 
-Counts: 21 unit tests (lib) + 1 (model), 41 integration tests (audit 5,
-bringup 16, faults 7, io 12, prop_io 1), 9 Kani harnesses
+Counts: 21 unit tests (lib) + 1 (model), 44 integration tests (audit 5,
+bringup 16, faults 8, io 14, prop_io 2), 10 Kani harnesses
 (`scripts/kani.sh -p megaraid-sas`). QEMU: `megaraid_sas_roundtrip`
 passes on q35 (firmware READY, INIT, controller info "LSI MegaRAID SAS
 9260-8i", 1 LD, INQUIRY "QEMU HARDDISK", READ CAPACITY, 8 KiB written over
@@ -169,6 +174,4 @@ reports IEEE support (QEMU with MSI-X present) gets IEEE SGLs.
 * Task abort and target reset are not supported for MFI in Linux either
   (`megasas_task_abort()`: "TASK ABORT not supported"); the abort frame
   codec exists for AEN aborts.
-* `IoQueue` has `state()` but no `from_parts`: its per-tag frame counts
-  live with the frames.
 * The model emulates the gen2 register set only.

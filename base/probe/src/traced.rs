@@ -45,6 +45,7 @@ impl Clock for NoClock {
 /// let t = ring.snapshot(&mut buf);
 /// assert_eq!(query::find_write(t, 0x14, |v| v == 1), Some(0));
 /// ```
+#[derive(Clone, Copy)]
 pub struct Traced<M, S, C = NoClock> {
     inner: M,
     tag: Tag,

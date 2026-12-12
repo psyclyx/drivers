@@ -10,7 +10,7 @@
 
 use core::fmt;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::{DmaBuffer, Mmio, hal::block_on};
 use hw::{PciId, PciKey};
 use xhci::wire::usb::{SetupPacket, descriptor};
@@ -24,6 +24,7 @@ use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::{Ctx, DEVICE_QEMU_XHCI, VENDOR_REDHAT_QEMU};
 use crate::hal::QemuHal;
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -51,7 +52,7 @@ fn alloc(ctx: &mut Ctx, len: usize) -> core::result::Result<CoherentDma, Failure
 /// anything the caller is not waiting for (port change events here).
 struct Events<'a> {
     hal: &'a QemuHal,
-    intr: &'a mut Interrupter<VolatileMmio, CoherentDma>,
+    intr: &'a mut Interrupter<Mapped, CoherentDma>,
     port_changes: u32,
 }
 

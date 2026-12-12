@@ -185,7 +185,7 @@ pub fn port_services(ctx: &mut Ctx) -> Result {
         // SAFETY: the root port's BAR0 as the harness and pure-pci both
         // placed it, inside the PCIe MMIO window (device memory, MMU off),
         // touched only here for this scenario; the table is `table_bytes`.
-        let regs = unsafe { hal_baremetal::VolatileMmio::new(base as *mut u8, cap.table_bytes()) };
+        let regs = unsafe { crate::mmio::map("msix", base as *mut u8, cap.table_bytes()) };
         let table = hw::MsixTable::new(regs, cap.table_size);
         let msg = hw::MsiMsg {
             address: 0x0800_0040,

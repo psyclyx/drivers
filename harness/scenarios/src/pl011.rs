@@ -9,11 +9,11 @@
 
 use core::time::Duration;
 
-use hal_baremetal::VolatileMmio;
 use hw::hal::block_on;
 use pl011::{AmbaId, Config, LineControl, Mctrl, Port};
 
 use crate::ctx::Ctx;
+use crate::mmio::map;
 use crate::runner::Result;
 use crate::{ensure, fail, println, skip};
 
@@ -28,7 +28,7 @@ pub fn loopback(ctx: &mut Ctx) -> Result {
     // `-serial` nothing is mapped there and reads return zero, which the
     // PrimeCell id check below rejects. Nothing else in the harness
     // touches it.
-    let regs = unsafe { VolatileMmio::new(BASE as *mut u8, 0x1000) };
+    let regs = unsafe { map("pl011", BASE as *mut u8, 0x1000) };
     let id = AmbaId::identify(&regs).map_err(pl011::Error::from);
     let cfg = match id.and_then(|id| Config::for_amba_checked(id, UARTCLK)) {
         Ok(c) => c,

@@ -63,8 +63,12 @@ pub fn spd_eeprom(ctx: &mut Ctx) -> Result {
 
     let hal = &ctx.hal;
     // Polled: no interrupt line is routed in this harness.
-    let mut smbus = Controller::new(PortWindow::new(ctx.ports, port), fcfg, cfg.with_irq(false))
-        .map_err(|e| err("attach", e))?;
+    let mut smbus = Controller::new(
+        PortWindow::new(ctx.ports_for("i2c-i801"), port),
+        fcfg,
+        cfg.with_irq(false),
+    )
+    .map_err(|e| err("attach", e))?;
     let saved = smbus.init_pci(hal).map_err(|e| err("init_pci", e))?;
     println!(
         "  hstcfg {:#04x} -> {:#04x}, features in force {:?}",

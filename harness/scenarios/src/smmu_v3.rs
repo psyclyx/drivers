@@ -25,21 +25,23 @@
 
 use core::fmt;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::hal::block_on;
 use hw::time::{s, us};
 use hw::{Bound, BusAddr, DmaBuffer, Mmio, PciId, PciKey, wait};
+use iommu::Prot;
 use nvme::prp::build_contiguous_prps;
 use nvme::wire::nvm::ReadWrite;
 use nvme::{Completion, IoQueuePair};
 use smmu_v3::wire::ste::S1Dss;
 use smmu_v3::{
     CdTable, CmdQueue, Config, Controller, Domain, DomainConfig, EventId, EventQueue, Firmware,
-    Perms, Ste, StreamTable,
+    Ste, StreamTable,
 };
 
 use crate::bus::{FunctionConfig, bar0};
 use crate::ctx::{Ctx, DEVICE_QEMU_NVME, VENDOR_REDHAT_QEMU};
+use crate::mmio::{Mapped, map};
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -60,7 +62,7 @@ const MAX_BUSES: usize = 8;
 /// Table pages per domain (root included).
 const DOMAIN_PAGES: usize = 8;
 
-type Smmu = Controller<VolatileMmio>;
+type Smmu = Controller<Mapped>;
 type Table = StreamTable<CoherentDma, MAX_BUSES>;
 
 fn err(e: impl fmt::Display) -> Failure {
@@ -144,7 +146,7 @@ impl IovaSpace {
             iova,
             inner.bus_addr().0,
             len as u64,
-            Perms::READ | Perms::WRITE | Perms::CACHE,
+            Prot::READ | Prot::WRITE | Prot::CACHE,
         )
         .map_err(err)?;
         Ok(Iova { inner, iova })
@@ -165,7 +167,7 @@ impl fmt::Display for IoCompletion {
     }
 }
 
-type Pair = IoQueuePair<VolatileMmio, Iova<CoherentDma>>;
+type Pair = IoQueuePair<Mapped, Iova<CoherentDma>>;
 
 fn io(
     ctx: &Ctx,
@@ -195,7 +197,7 @@ fn io(
 pub fn translate_nvme(ctx: &mut Ctx) -> Result {
     // SAFETY: VIRT_SMMU is device memory (the MMU is off), this is its
     // only mapping, and the scenarios run one at a time.
-    let regs = unsafe { VolatileMmio::new(SMMU_BASE as *mut u8, SMMU_LEN) };
+    let regs = unsafe { map("smmu-v3", SMMU_BASE as *mut u8, SMMU_LEN) };
     let idr0 = regs.read32(0);
     if idr0 == 0 || idr0 == u32::MAX {
         skip!("no SMMUv3 at {SMMU_BASE:#x} (IDR0 {idr0:#x}): run with -M virt,iommu=smmuv3");
@@ -278,8 +280,8 @@ pub fn translate_nvme(ctx: &mut Ctx) -> Result {
 #[allow(clippy::too_many_arguments)]
 fn translate(
     ctx: &mut Ctx,
-    cmdq: &mut CmdQueue<VolatileMmio, CoherentDma>,
-    evtq: &mut EventQueue<VolatileMmio, CoherentDma>,
+    cmdq: &mut CmdQueue<Mapped, CoherentDma>,
+    evtq: &mut EventQueue<Mapped, CoherentDma>,
     st: &mut Table,
     caps: &smmu_v3::Caps,
     sid: u32,

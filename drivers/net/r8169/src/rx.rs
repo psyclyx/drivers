@@ -14,7 +14,19 @@
 //!
 //! The caller owns the buffers: it [`post`](RxQueue::post)s their bus
 //! addresses and [`receive`](RxQueue::receive) tells it which slot a frame
-//! landed in. The driver never touches payload.
+//! landed in. The driver never touches payload. With RSS (RTL8127A) there
+//! is one `RxQueue` per Rx ring, each its own value; they share nothing.
+//!
+//! ## The address shadow
+//!
+//! The ring keeps the bus address posted at each slot (Linux
+//! `ring->rx_buf_dma_addr[]`) in the caller's ring memory, after the
+//! descriptors ([`RxQueue::bytes`] per ring). The device never reads or
+//! writes it. [`addr_at`](RxQueue::addr_at) and
+//! [`reset_descriptors`](RxQueue::reset_descriptors) read it, because the
+//! `RX_DESC_TYPE_RSS` write-back overwrites the descriptor's address with
+//! `rss_info`/`rss_result` (which is why `rtl8169_rx_desc_reset()` and
+//! `rtl_rx()`'s `release_descriptor` re-write `rss_addr` from the shadow).
 //!
 //! ## Memory ordering
 //!
@@ -27,13 +39,17 @@
 
 use hw::{Barrier, BusAddr, DmaBuffer, Fence, Slot};
 
-use crate::error::Error;
+use crate::error::{Error, Invalid};
+use crate::rss::{self, RxHash};
 use crate::tx::check_ring_buffer;
 use crate::wire::rx::{
-    RSS_OPTS1_OFFSET, RSS_OPTS2_OFFSET, RxChecksum, RxDesc, RxStatus, RxVerdict, rss,
+    RSS_INFO_OFFSET, RSS_OPTS1_OFFSET, RSS_OPTS2_OFFSET, RSS_RESULT_OFFSET, RxVerdict, rss as bits,
     rx_checksum_rss, rx_read_desc, rx_read_desc_rss, rx_to_asic_opts1, rx_verdict, rx_vlan,
 };
-use crate::wire::{ADDR_OFFSET, DESC_SIZE, OPTS1_OFFSET, OPTS2_OFFSET, desc};
+use crate::wire::{DESC_SIZE, OPTS1_OFFSET, OPTS2_OFFSET, desc, le32};
+
+/// Bytes of address shadow per slot.
+const SHADOW_SIZE: usize = 8;
 
 /// Which descriptor layout the ring uses (`enum rx_desc_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -41,7 +57,7 @@ pub enum RxLayout {
     /// `RX_DESC_TYPE_DEFAULT`: `opts1, opts2, addr`.
     #[default]
     Default,
-    /// `RX_DESC_TYPE_RSS` (RTL8127 with several queues): `rss_addr /
+    /// `RX_DESC_TYPE_RSS` (RTL8127A with two or more Rx rings): `rss_addr /
     /// (rss_info, rss_result), rss_opts2, rss_opts1`.
     Rss,
 }
@@ -55,6 +71,9 @@ pub struct RxOptions {
     pub rx_all: bool,
     /// Keep the FCS in the delivered length (`NETIF_F_RXFCS`).
     pub rx_fcs: bool,
+    /// Report the RSS hash (`NETIF_F_RXHASH`; only the RSS layout carries
+    /// one).
+    pub rx_hash: bool,
 }
 
 /// One consumed descriptor.
@@ -65,16 +84,18 @@ pub struct Rx {
     pub slot: Slot,
     /// `rtl_rx()`'s decision.
     pub verdict: RxVerdict,
-    /// The raw first dword.
+    /// The raw status dword (`opts1`, or `rss_opts1` in the RSS layout).
     pub status: u32,
     /// 802.1Q tag if `RxVlanTag`.
     pub vlan: Option<u16>,
-    /// RSS hash (`rss_result`) when the layout is RSS and the hash covers
-    /// L3 (`RXS_RSS_L3_TYPE_MASK`); `None` otherwise.
-    pub rss_hash: Option<u32>,
+    /// `rtl8169_rx_hash()`: the RSS hash when the layout is RSS,
+    /// [`RxOptions::rx_hash`] is on and the device hashed the frame
+    /// (`RXS_RSS_L3_TYPE_MASK`); `None` otherwise.
+    pub rss_hash: Option<RxHash>,
 }
 
-/// A receive descriptor ring: `cur_rx`, the size, the memory.
+/// A receive descriptor ring: `cur_rx`, the size, the memory (descriptors,
+/// then the address shadow).
 pub struct RxQueue<D: DmaBuffer> {
     buf: D,
     size: u32,
@@ -84,10 +105,20 @@ pub struct RxQueue<D: DmaBuffer> {
 
 impl<D: DmaBuffer> RxQueue<D> {
     /// A ring of `count` descriptors (at least 2) over `buf` (256-byte
-    /// aligned). Zeroes the descriptors and marks the last one `RingEnd`
-    /// (`rtl8169_rx_desc_init()` + `rtl8169_mark_as_last_descriptor()`);
-    /// nothing is posted until [`post`](Self::post)/[`fill`](Self::fill).
+    /// aligned, at least [`bytes`](Self::bytes)`(count)` long). Zeroes the
+    /// descriptors and the address shadow and marks the last descriptor
+    /// `RingEnd` (`rtl8169_rx_desc_init()` +
+    /// `rtl8169_mark_as_last_descriptor()`); nothing is posted until
+    /// [`post`](Self::post)/[`fill`](Self::fill).
     pub fn new(buf: D, count: u32, opts: RxOptions) -> Result<Self, Error> {
+        let need = (count as usize).saturating_mul(DESC_SIZE + SHADOW_SIZE);
+        if buf.len() < need {
+            return Err(Invalid::BufferTooSmall {
+                need,
+                have: buf.len(),
+            }
+            .into());
+        }
         check_ring_buffer(&buf, count)?;
         let mut q = Self {
             buf,
@@ -95,11 +126,19 @@ impl<D: DmaBuffer> RxQueue<D> {
             cur: 0,
             opts,
         };
-        q.buf.zero(0, count as usize * DESC_SIZE);
+        q.buf.zero(0, need);
         let last = q.offset(Slot(count - 1)) + q.opts1_offset();
         q.buf.write_u32_le(last, desc::EOR);
-        q.buf.sync_for_device(0, count as usize * DESC_SIZE);
+        q.buf.sync_for_device(0, need);
         Ok(q)
+    }
+
+    /// Bytes of ring memory `count` descriptors need: the descriptors, then
+    /// the address shadow (8 bytes a slot).
+    #[inline(always)]
+    #[must_use]
+    pub const fn bytes(count: u32) -> usize {
+        count as usize * (DESC_SIZE + SHADOW_SIZE)
     }
 
     /// Descriptors in the ring.
@@ -108,7 +147,8 @@ impl<D: DmaBuffer> RxQueue<D> {
     pub const fn count(&self) -> u32 {
         self.size
     }
-    /// Bus address of descriptor 0 (`RxDescAddrLow/High`).
+    /// Bus address of descriptor 0 (`RxDescAddrLow/High`, or the ring's
+    /// `RDSAR` pair).
     #[inline]
     #[must_use]
     pub fn bus_addr(&self) -> BusAddr {
@@ -136,6 +176,11 @@ impl<D: DmaBuffer> RxQueue<D> {
     pub const fn offset(&self, slot: Slot) -> usize {
         slot.0 as usize * DESC_SIZE
     }
+    /// Byte offset of `slot`'s address shadow.
+    #[inline(always)]
+    const fn shadow_offset(&self, slot: Slot) -> usize {
+        shadow_offset(self.size, slot.0)
+    }
     #[inline(always)]
     const fn opts1_offset(&self) -> usize {
         match self.opts.layout {
@@ -144,13 +189,20 @@ impl<D: DmaBuffer> RxQueue<D> {
         }
     }
 
-    /// `rtl8169_alloc_rx_data()` + `rtl8169_mark_to_asic()`: write `addr`
-    /// and `opts2 = 0`, fence, then hand `slot` to the device with
-    /// `DescOwn | RingEnd? | R8169_RX_BUF_SIZE`.
+    /// `rtl8169_alloc_rx_data()` + `rtl8169_mark_to_asic()`: keep `addr` in
+    /// the shadow (`rx_buf_dma_addr[index] = mapping`), write it and
+    /// `opts2 = 0` to the descriptor, fence, then hand `slot` to the device
+    /// with `DescOwn | RingEnd? | R8169_RX_BUF_SIZE`.
     #[inline]
     pub fn post<B: Barrier + ?Sized>(&mut self, hal: &B, slot: Slot, addr: BusAddr) {
         let base = self.offset(slot);
         let ring_end = slot.0 == self.size - 1;
+        let shadow = self.shadow_offset(slot);
+        self.buf.write_u64_le(shadow, addr.0);
+        // The device never reads the shadow, but it is in memory the
+        // caller mapped for it: keep the CPU and device views one (a no-op
+        // on coherent memory).
+        self.buf.sync_for_device(shadow, SHADOW_SIZE);
         match self.opts.layout {
             RxLayout::Default => {
                 // Everything but opts1 first (the read form has OWN in it;
@@ -200,20 +252,17 @@ impl<D: DmaBuffer> RxQueue<D> {
         n
     }
 
-    /// The buffer address posted at `slot` (as the descriptor holds it; in
-    /// the default layout the device preserves it; the RSS write-back
-    /// overwrites it with the hash, so read it before [`receive`](Self::receive)).
+    /// The buffer address last posted at `slot`, from the shadow
+    /// (`ring->rx_buf_dma_addr[entry]`): right in both layouts, also after
+    /// the RSS write-back overwrote the descriptor's copy.
     #[inline]
     #[must_use]
     pub fn addr_at(&self, slot: Slot) -> BusAddr {
-        let at = self.offset(slot)
-            + match self.opts.layout {
-                RxLayout::Default => ADDR_OFFSET,
-                RxLayout::Rss => 0,
-            };
-        // The descriptor is shared with the device: read it through the
-        // CPU's view (a no-op on coherent memory).
-        self.buf.sync_for_cpu(at, 8);
+        let at = self.shadow_offset(slot);
+        // The device never writes the shadow, but it lives in memory mapped
+        // for the device: read it through the CPU's view (a no-op on
+        // coherent memory).
+        self.buf.sync_for_cpu(at, SHADOW_SIZE);
         BusAddr(self.buf.read_u64_le(at))
     }
 
@@ -247,23 +296,31 @@ impl<D: DmaBuffer> RxQueue<D> {
         } else {
             self.cur + 1
         };
-        let (status, opts2, rss_hash) = match self.opts.layout {
+        let o = self.opts;
+        let (verdict, status, opts2, rss_hash) = match o.layout {
             RxLayout::Default => {
-                let rd = RxDesc::decode(&d);
-                (rd.opts1, rd.opts2, None)
+                let status = le32(&d, OPTS1_OFFSET);
+                (
+                    rx_verdict(status, o.rx_all, o.rx_fcs),
+                    status,
+                    le32(&d, OPTS2_OFFSET),
+                    None,
+                )
             }
             RxLayout::Rss => {
-                let status = u32::from_le_bytes([d[12], d[13], d[14], d[15]]);
-                let opts2 = u32::from_le_bytes([d[8], d[9], d[10], d[11]]);
-                let info = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
-                let result = u32::from_le_bytes([d[4], d[5], d[6], d[7]]);
-                let hash = (info & rss::INFO_L3_MASK != 0).then_some(result);
-                (status, opts2, hash)
+                let status = le32(&d, RSS_OPTS1_OFFSET);
+                let hash = if o.rx_hash {
+                    rss::rx_hash(le32(&d, RSS_INFO_OFFSET), le32(&d, RSS_RESULT_OFFSET))
+                } else {
+                    None
+                };
+                (
+                    rx_verdict_rss(status, o.rx_all, o.rx_fcs),
+                    status,
+                    le32(&d, RSS_OPTS2_OFFSET),
+                    hash,
+                )
             }
-        };
-        let verdict = match self.opts.layout {
-            RxLayout::Default => rx_verdict(status, self.opts.rx_all, self.opts.rx_fcs),
-            RxLayout::Rss => rx_verdict_rss(status, self.opts.rx_all, self.opts.rx_fcs),
         };
         Some(Rx {
             slot,
@@ -276,7 +333,8 @@ impl<D: DmaBuffer> RxQueue<D> {
 
     /// `rtl8169_rx_desc_reset()` + `rtl8169_init_ring_indexes()`: after a
     /// chip reset the device starts at descriptor 0 again, so re-mark every
-    /// slot to the device (keeping its address) and set `cur_rx = 0`.
+    /// slot to the device with the address in the shadow (the RSS
+    /// write-back overwrote the descriptor's) and set `cur_rx = 0`.
     pub fn reset_descriptors<B: Barrier + ?Sized>(&mut self, hal: &B) {
         for i in 0..self.size {
             let slot = Slot(i);
@@ -303,14 +361,22 @@ impl<D: DmaBuffer> RxQueue<D> {
     }
 }
 
+/// Where slot `slot`'s address shadow sits in a ring of `count`: after the
+/// `count` descriptors, 8 bytes a slot.
+#[inline(always)]
+#[must_use]
+pub(crate) const fn shadow_offset(count: u32, slot: u32) -> usize {
+    count as usize * DESC_SIZE + slot as usize * SHADOW_SIZE
+}
+
 /// `rtl_rx()`'s decision for the RSS layout (`rtl8169_check_rx_desc_error()`'s
 /// RSS branch, `rtl8169_rx_csum()`'s RSS branch; "The RTL8127 RSS descriptor
 /// layout does not have an RxRWT bit").
 #[must_use]
 pub const fn rx_verdict_rss(status: u32, rx_all: bool, rx_fcs: bool) -> RxVerdict {
-    if status & rss::RES != 0 {
-        let length_error = status & rss::RUNT != 0;
-        let crc_error = status & rss::CRC != 0;
+    if status & bits::RES != 0 {
+        let length_error = status & bits::RUNT != 0;
+        let crc_error = status & bits::CRC != 0;
         if !rx_all || !(length_error || crc_error) {
             return RxVerdict::Error {
                 length_error,
@@ -334,19 +400,12 @@ pub const fn rx_verdict_rss(status: u32, rx_all: bool, rx_fcs: bool) -> RxVerdic
     }
 }
 
-#[allow(dead_code)]
-const fn _layouts_agree() {
-    // RSS and default layouts put opts2 at different offsets; both are used.
-    let _ = RSS_OPTS2_OFFSET;
-    let _ = RxStatus(0);
-    let _ = RxChecksum::None;
-}
-
 #[cfg(test)]
 #[allow(clippy::decimal_bitwise_operands, clippy::needless_range_loop)]
 mod tests {
     use super::*;
-    use crate::error::Invalid;
+    use crate::rss::HashType;
+    use crate::wire::rx::{RxChecksum, RxDesc, RxStatus};
     use hw::NopHal;
     use hw::dma::HostDma;
     use std::vec;
@@ -356,7 +415,10 @@ mod tests {
 
     fn queue(count: u32, opts: RxOptions) -> RxQueue<HostDma<Vec<u8>>> {
         RxQueue::new(
-            HostDma::new(vec![0xffu8; count as usize * 16], BusAddr(0x10_0000)),
+            HostDma::new(
+                vec![0xffu8; RxQueue::<HostDma<Vec<u8>>>::bytes(count)],
+                BusAddr(0x10_0000),
+            ),
             count,
             opts,
         )
@@ -456,6 +518,7 @@ mod tests {
             2,
             RxOptions {
                 layout: RxLayout::Rss,
+                rx_hash: true,
                 ..RxOptions::default()
             },
         );
@@ -472,12 +535,40 @@ mod tests {
         assert_eq!(q.addr_at(Slot(1)), BusAddr(0x2000));
         // Device writes rss_info/rss_result over the address, opts1 at 12.
         let bm = q.buffer_mut().bytes_mut();
-        bm[0..4].copy_from_slice(&(rss::INFO_IPV4 | rss::INFO_TCP).to_le_bytes());
+        bm[0..4].copy_from_slice(&(bits::INFO_IPV4 | bits::INFO_TCP).to_le_bytes());
         bm[4..8].copy_from_slice(&0xdead_beefu32.to_le_bytes());
         bm[8..12].copy_from_slice(&0u32.to_le_bytes());
-        bm[12..16].copy_from_slice(&(desc::FS | desc::LS | rss::TCPT | 80).to_le_bytes());
+        bm[12..16].copy_from_slice(&(desc::FS | desc::LS | bits::TCPT | 80).to_le_bytes());
         let r = q.receive(&hal).unwrap();
-        assert_eq!(r.rss_hash, Some(0xdead_beef));
+        assert_eq!(
+            r.rss_hash,
+            Some(RxHash {
+                value: 0xdead_beef,
+                kind: HashType::L4
+            })
+        );
+        // The write-back overwrote slot 0's address; the shadow still has
+        // it, and a reset re-posts it (Linux `rx_buf_dma_addr[]`,
+        // `rtl8169_rx_desc_reset()`). Regression: `reset_descriptors` used
+        // to re-post the descriptor's own (overwritten) address.
+        assert_eq!(q.addr_at(Slot(0)), BusAddr(0x1000));
+        q.reset_descriptors(&hal);
+        let b = q.buffer().bytes();
+        assert_eq!(u64::from_le_bytes(b[0..8].try_into().unwrap()), 0x1000);
+        assert_eq!(u64::from_le_bytes(b[16..24].try_into().unwrap()), 0x2000);
+        assert_eq!(
+            u32::from_le_bytes(b[12..16].try_into().unwrap()),
+            rx_to_asic_opts1(false)
+        );
+        // Without NETIF_F_RXHASH there is no hash.
+        q.set_options(RxOptions {
+            rx_hash: false,
+            ..q.options()
+        });
+        let bm = q.buffer_mut().bytes_mut();
+        bm[0..4].copy_from_slice(&bits::INFO_IPV4.to_le_bytes());
+        bm[12..16].copy_from_slice(&(desc::FS | desc::LS | 80).to_le_bytes());
+        assert_eq!(q.receive(&hal).unwrap().rss_hash, None);
         assert_eq!(
             r.verdict,
             RxVerdict::Deliver {
@@ -486,14 +577,18 @@ mod tests {
             }
         );
         assert_eq!(
-            rx_verdict_rss(desc::FS | desc::LS | rss::RES | rss::CRC | 80, true, false),
+            rx_verdict_rss(
+                desc::FS | desc::LS | bits::RES | bits::CRC | 80,
+                true,
+                false
+            ),
             RxVerdict::Deliver {
                 len: 76,
                 checksum: RxChecksum::None
             }
         );
         assert!(matches!(
-            rx_verdict_rss(desc::FS | desc::LS | rss::RES | 80, true, false),
+            rx_verdict_rss(desc::FS | desc::LS | bits::RES | 80, true, false),
             RxVerdict::Error { .. }
         ));
         assert_eq!(
@@ -509,15 +604,15 @@ mod tests {
     #[test]
     fn rejects_bad_rings() {
         let r = RxQueue::new(
-            HostDma::new(vec![0u8; 16], BusAddr(0x1000)),
+            HostDma::new(vec![0u8; 32], BusAddr(0x1000)),
             2,
             RxOptions::default(),
         );
         assert!(matches!(
             r.err(),
             Some(Error::Invalid(Invalid::BufferTooSmall {
-                need: 32,
-                have: 16
+                need: 48,
+                have: 32
             }))
         ));
         let r = RxQueue::new(

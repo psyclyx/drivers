@@ -15,9 +15,8 @@ use tpm::wire::cmd::pt;
 use tpm::wire::{Digest, StartupType};
 use tpm::{Config, Controller, Tis};
 
-use hal_baremetal::VolatileMmio;
-
 use crate::ctx::Ctx;
+use crate::mmio::map;
 use crate::runner::{Failure, Result};
 use crate::{ensure, println, skip};
 
@@ -35,7 +34,7 @@ pub fn startup_random_extend(ctx: &mut Ctx) -> Result {
     // SAFETY: the TIS register window of the LPC bus on x86, identity-mapped
     // uncached by the boot page tables (everything from 2 GiB up); nothing
     // else in the harness touches it.
-    let mmio = unsafe { VolatileMmio::new(TIS_MEM_X86_LPC_BASE as *mut u8, TIS_MEM_LEN) };
+    let mmio = unsafe { map("tpm", TIS_MEM_X86_LPC_BASE as *mut u8, TIS_MEM_LEN) };
     // Without a `tpm-tis` device the window is unassigned and reads as zero
     // on q35 (all ones on real LPC); either way nothing is there.
     let did_vid: u32 = mmio.read(tpm::regs::tpm_did_vid(0));

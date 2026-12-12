@@ -99,8 +99,16 @@ hw::errors! {
         Coalesce => "coalescing parameters out of range",
         /// An MTU outside `68..=jumbo_max` for this chip (`rtl_jumbo_max()`).
         Mtu(u32) => "MTU {} not supported by this chip",
-        /// More interrupt vectors than the chip has (`get_max_irq_nvecs()`).
+        /// More interrupt vectors than the chip has (`get_max_irq_nvecs()`), or
+        /// fewer than its minimum but more than one (`pci_alloc_irq_vectors()`
+        /// gives `get_min_irq_nvecs()..=get_max_irq_nvecs()` or Linux falls
+        /// back to one).
         IrqVectors(u32) => "{} interrupt vectors",
+        /// No RSS queues wanted (`Config::rss_queues` is 0).
+        RssQueues(u32) => "{} RSS queues",
+        /// The Rx rings handed to `up`/`recover`/`hw_start` are not the
+        /// controller's `rx_rings()`.
+        RxRings { have: u32, need: u32 } => "{have} Rx rings handed in, {need} configured",
         /// Wake-on-LAN options outside `WAKE_ANY`.
         WolOptions(u32) => "Wake-on-LAN options {:#x}",
         /// A firmware blob failed `rtl_fw_format_ok()`/`rtl_fw_data_ok()`.

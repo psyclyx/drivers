@@ -18,8 +18,9 @@ use crate::quirks::MacType;
 use crate::regs::CORECTL;
 use crate::sem::{Semaphore, gssr};
 use crate::wire::sfp::{
-    self, SffId, SfpModule, SfpPolicy, SfpReject, byte, classify, wants_cable_spec, wants_sm_length,
+    SfpModule, SfpPolicy, SfpReject, classify, wants_cable_spec, wants_sm_length,
 };
+use sff::{addr, byte, identifier};
 
 /// Clause-45 registers and bits the copper path touches (`mdio.h`,
 /// `ixgbe_type.h`).
@@ -295,14 +296,7 @@ impl Phy {
         probing: bool,
     ) -> Result<u8> {
         self.i2c
-            .read_byte(
-                hw,
-                sem,
-                self.mdio.semaphore_mask,
-                sfp::EEPROM_DEV_ADDR,
-                offset,
-                probing,
-            )
+            .read_byte(hw, sem, self.mdio.semaphore_mask, addr::A0, offset, probing)
             .await
     }
 
@@ -342,7 +336,7 @@ impl Phy {
             }
             Err(why) => {
                 self.sfp = None;
-                if why == SfpReject::NotSfp && s.identifier == sfp::IDENTIFIER_QSFP_PLUS {
+                if why == SfpReject::NotSfp && s.identifier == identifier::QSFP_PLUS {
                     return Err(Unsupported::Qsfp.into());
                 }
                 Err(Unsupported::SfpModule {
@@ -360,15 +354,15 @@ impl Phy {
         hw: &Hw<'_, H, M>,
         sem: &Semaphore,
         probing: bool,
-    ) -> Result<SffId> {
-        let mut s = SffId {
+    ) -> Result<sff::Id> {
+        let mut s = sff::Id {
             identifier: self.sff_byte(hw, sem, byte::IDENTIFIER, probing).await?,
-            ..SffId::default()
+            ..sff::Id::default()
         };
-        if s.identifier != sfp::IDENTIFIER_SFP {
+        if s.identifier != identifier::SFP {
             return Ok(s);
         }
-        s.comp_1g = self.sff_byte(hw, sem, byte::COMP_CODES_1G, false).await?;
+        s.comp_1g = self.sff_byte(hw, sem, byte::COMP_CODES_ETH, false).await?;
         s.comp_10g = self.sff_byte(hw, sem, byte::COMP_CODES_10G, false).await?;
         s.cable_tech = self
             .sff_byte(hw, sem, byte::CABLE_TECHNOLOGY, false)
@@ -387,12 +381,9 @@ impl Phy {
             s.sm_length_100m = self.sff_byte(hw, sem, byte::SM_LENGTH_100M, false).await?;
         }
         s.oui = [
-            self.sff_byte(hw, sem, byte::VENDOR_OUI_BYTE0, false)
-                .await?,
-            self.sff_byte(hw, sem, byte::VENDOR_OUI_BYTE1, false)
-                .await?,
-            self.sff_byte(hw, sem, byte::VENDOR_OUI_BYTE2, false)
-                .await?,
+            self.sff_byte(hw, sem, byte::VENDOR_OUI, false).await?,
+            self.sff_byte(hw, sem, byte::VENDOR_OUI + 1, false).await?,
+            self.sff_byte(hw, sem, byte::VENDOR_OUI + 2, false).await?,
         ];
         Ok(s)
     }

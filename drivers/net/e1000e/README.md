@@ -125,11 +125,12 @@ never clears `RAR[0]` with an unknown address.
 | Fault handling | T2 | MDIC never ready (96 ms, `Wait::MdicReady`), MDIC error and wrong-register, bad NVM checksum, `EERD` never done, firmware holding the MDIO flag, `AUTO_RD` never set, master disable pending (non-fatal), dropped `TDT` with and without `verify_tail`, device vanishing (before and after bring-up), hung PHY detected over two watchdog runs, shortened `Timeouts`, slow MDIC/EERD |
 | Memory ordering | T2 | `tests/audit.rs`: `probe::audit::fences` and `probe::audit::sync` are empty over bring-up, link, one frame each way, Tx reclaim, Rx re-post, and down/reset/reconfigure, against the `E1000E` map |
 | Surprise removal | T2 | `tests/gone.rs`: the register block behind `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` over attach, reset, NVM checksum, MAC address, rings, `configure`, `up` and the watchdog to link (about 1,400 points): every run ends in an error of kind `Gone`, and no step that ran into the removal returns `Ok` |
+| `stats` plan (`e1000e_update_stats`) | T3 | Per-family read plan over `intel_eth::stats` (`HEAD`, half-duplex MAC list with or without `TNCRS`, or the PHY statistics page under the PHY semaphore on PCH, `TAIL`, `PBECCSTS` on LPT+). Kani: plan rows follow the family (`stats_plans_follow_the_family`), `PBECCSTS` split (`ecc_counts_split_pbeccsts`), deltas recover what an update added (`deltas_recover_what_an_update_added`); proptests of `add_phy`, `Deltas`, `EccErrors` against models; `tests/stats.rs` against the model: full and half duplex (82574: no `TNCRS`), clear-on-read, deltas, no link, `Gone` mid-update; the update is in the audit scenario and the removal sweep |
 | `chip` table | T3 | Kani: every row sits at its `MacType` index, and the 82571-only and ICH-only columns never mix, `icr_ecc` iff PCH-LPT+, RAR counts fit (`chip_rows_are_indexed_by_mac_type`, `chip_rows_are_consistent`); unit test of rows against Linux `init_*_params` |
 | Timeouts, flags, tables | T1 | Unit tests: every `Timeouts::LINUX` field against its Linux loop bound, `FLAG_*`/`FLAG2_*` bit positions, 113 PCI id rows, `get_variants` refinements, `e1000e_reset()` watermark arithmetic, `e1000e_update_itr` cases |
 | Whole stack | T2+ | `e1000e_wasm_demo` under `wasmtime`; `boot-qemu` on aarch64 against QEMU's e1000e: ARP for the user-net gateway and its reply |
 
-`scripts/kani.sh -p e1000e` runs the 14 harnesses (12 before cohesion pass 4, plus the two over the `chip` table). 94 unit, property and scenario tests in the driver, 2 in the model; a `control_futures_are_send` test checks the main control futures are `Send` over a `Sync` register stub. The `no_std`,
+`scripts/kani.sh -p e1000e` runs the 17 harnesses (12 before cohesion pass 4, plus the two over the `chip` table and the three over `stats`). 108 unit, property and scenario tests in the driver, 2 in the model; a `control_futures_are_send` test checks the main control futures are `Send` over a `Sync` register stub. The `no_std`,
 no-`unsafe`, no-allocation claim is checked by the `wasm32-unknown-unknown` and
 `x86_64-unknown-none` builds in `scripts/check.sh`.
 
@@ -263,7 +264,9 @@ teardown: let (ring, regs) = tx.into_buffers();
   `set_d0_lplu_poemb`, `check_phy_hang`, ...). `lan.rs` stays one file: at
   640 lines it is one concern (the 82571-family sequences).
 * **Future sizes** (`size_of_val`, x86_64, `NopHal` + `hw::testing::ZeroMmio`):
-  `reset` 1544 bytes, `watchdog` 1440 bytes, `configure` 1088 bytes. Most
+  `reset` 1720 bytes, `watchdog` 1624 bytes, `update_stats` 1856 bytes
+  (it holds the `HwStats` total it commits only after the `Gone` check
+  across the PHY-page await), `configure` 1264 bytes. Most
   of it is the `Config` copy the `Hw` environment borrows from (1.3 KiB,
   dominated by `Timeouts`).
 
@@ -287,11 +290,8 @@ teardown: let (ring, regs) = tx.into_buffers();
   Linux calls it from `e1000e_reset` on SPT+ only, so the caller decides when.
 * The LTR capability values for `platform_pm_pch_lpt` come from PCI config space;
   the caller provides them through `IchState::ltr_max`.
-* Statistics (`e1000e_update_stats`) are left to the caller: the offsets are in
-  `regs::stats` and the counters are read-to-clear. igb and igc accumulate
-  into `intel_eth::stats::HwStats`; e1000e does not yet, because its update
-  is not a register table: on 82577+ the half-duplex collision counters are
-  PHY registers read under the PHY semaphore (`e1000e_update_phy_stats()`,
-  BM wakeup-page access), `COLC` sets `collision_delta` rather than adding,
-  and the read list differs per family (`PBECCSTS` on LPT+). A port is an
-  async `Controller` step with its own tables.
+* Statistics: the PHY-page path (`e1000e_update_phy_stats()`, PCH) is tested
+  through its pure parts only (`stats::add_phy`, the plan tables, Kani over
+  the plan rows); the model is an 82574L and has no HV PHY statistics page.
+  On a failed `HV_COLC_LOWER` read Linux re-adds the previous collision
+  delta; this driver adds nothing.

@@ -1,0 +1,23 @@
+[package]
+name = "pure-sof-model"
+description = "Software Intel audio DSP (cAVS and ACE) behind the HD Audio and DSP BARs, with a ROM that takes the code-loader stream and a minimal SOF firmware speaking IPC3 and IPC4, implementing pure_sim::Device, for testing pure-sof"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sof_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-sof"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+sof.workspace = true
+
+[lints]
+workspace = true

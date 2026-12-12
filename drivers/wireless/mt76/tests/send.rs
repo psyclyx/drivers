@@ -1,0 +1,109 @@
+//! The control futures are `Send` when the caller's types are: built over
+//! `ZeroMmio`, `HostDma` and `NopHal` (never polled). Also prints their
+//! sizes for the README.
+
+mod common;
+
+use common::GEOMETRY;
+use hw::dma::HostDma;
+use hw::testing::{ZeroMmio, assert_send};
+use hw::{BusAddr, NopHal, PciId, PciKey};
+use mt76::chip::MT7921;
+use mt76::ctrl::{Config, Controller, Firmware, McuBuffers};
+use mt76::queue::{RxRing, TxRing};
+use mt76::wire::mcu::Cmd;
+
+type D = HostDma<Vec<u8>>;
+
+fn buf(len: usize) -> D {
+    HostDma::new(vec![0u8; len], BusAddr(0x1000_0000))
+}
+
+#[test]
+fn control_futures_are_send() {
+    let mut cfg = Config::with_chip(PciKey::new(PciId::new(0x14c3, 0x7961)), &MT7921);
+    cfg.geometry = GEOMETRY;
+    let sz = cfg.geometry.sizes();
+    let bufs: McuBuffers<D> = McuBuffers {
+        wm_ring: buf(sz[0]),
+        wm_msgs: buf(sz[1]),
+        fwdl_ring: buf(sz[2]),
+        fwdl_msgs: buf(sz[3]),
+        event_ring: buf(sz[4]),
+        event_bufs: buf(sz[5]),
+        wa_events: Some((buf(sz[6]), buf(sz[7]))),
+    };
+    let hal = NopHal::new();
+    let mut ctrl = Controller::new(ZeroMmio, bufs, cfg).unwrap();
+    let l = MT7921.layout;
+    let mut tx = TxRing::new(buf(64 * 16), ZeroMmio, l.tx_data.regs(), 64).unwrap();
+    let mut rx = RxRing::new(buf(32 * 16), ZeroMmio, l.rx_data.regs(), 32).unwrap();
+    let fw = Firmware {
+        patch: &[],
+        ram: &[],
+    };
+    let mut deliver = |_: mt76::Inbound<'_>| {};
+    let sizes = [
+        ("power_on", {
+            let f = ctrl.power_on(&hal);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("dma_init", {
+            let f = ctrl.dma_init(&hal, &mut tx, &mut rx);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("mcu_init", {
+            let f = ctrl.mcu_init(&hal, &fw);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("start", {
+            let f = ctrl.start(&hal, &mut tx, &mut rx, &fw);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("mcu", {
+            let f = ctrl.mcu(&hal, Cmd::REG_READ, &[0; 8], &mut deliver);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("load_patch", {
+            let f = ctrl.load_patch(&hal, &[]);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("load_ram", {
+            let f = ctrl.load_ram(&hal, &[]);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("reset", {
+            let f = ctrl.reset(&hal, &mut tx, &mut rx, &fw);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("recover", {
+            let f = ctrl.recover(&hal, &mut tx, &mut rx, &fw);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("reinit_if_needed", {
+            let f = ctrl.reinit_if_needed(&hal, &mut tx, &mut rx);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("stop", {
+            let f = ctrl.stop(&hal, &mut tx, &mut rx);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+    ];
+    for (name, size) in sizes {
+        eprintln!("{name}: {size} bytes");
+        assert!(size < 8192, "{name} future is {size} bytes");
+    }
+    eprintln!("Controller: {} bytes", size_of_val(&ctrl));
+    assert_send(&ctrl.irq_handle());
+}

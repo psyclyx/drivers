@@ -1,14 +1,15 @@
 //! Shared scaffolding for the scenario tests: a simulated DesignWare
 //! controller with an EEPROM behind it, the Linux configuration of an
-//! Intel LPSS (Broxton-class) function, and shortened bounds for the
+//! Intel LPSS (Broxton-class) function as `intel-lpss` describes it to
+//! `i2c-designware-platdrv`, and shortened bounds for the
 //! fault tests.
 #![allow(dead_code, unreachable_pub)]
 
 use core::time::Duration;
 
-use hw::{Bound, PciId, PciKey};
+use hw::Bound;
 use i2c::Addr;
-use i2c_designware::{Config, Controller, Timeouts};
+use i2c_designware::{Config, Controller, FwTimings, Timeouts};
 use i2c_designware_model::{DesignWareModel, ModelConfig};
 use i2c_model::Eeprom;
 use sim::{DMA_BASE, Sim, SimMmio};
@@ -19,8 +20,15 @@ pub type Dw = Controller<SimMmio<DesignWareModel>>;
 /// Where the EEPROM sits.
 pub const EEPROM: Addr = Addr::new(0x50);
 
-/// An Alder Lake-P LPSS I2C function (`bxt_i2c_info`: 133 MHz).
-pub const ADL_I2C: PciId = PciId::new(0x8086, 0x51e8);
+/// An Alder Lake-P LPSS I2C function's clock (`bxt_i2c_info`: 133 MHz).
+pub const BXT_CLK_KHZ: u32 = 133_000;
+/// Its software-node timings (`bxt_i2c_info`).
+pub const BXT: FwTimings = FwTimings {
+    bus_freq_hz: None,
+    sda_hold_ns: 42,
+    sda_fall_ns: 171,
+    scl_fall_ns: 208,
+};
 
 pub fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -38,9 +46,9 @@ pub fn fast() -> Timeouts {
     }
 }
 
-/// `Config::for_pci(ADL_I2C)`: Linux's row.
+/// What `dw_i2c_plat_probe` configures for that function.
 pub fn cfg() -> Config {
-    Config::for_pci(PciKey::new(ADL_I2C)).expect("LPSS row")
+    Config::for_platform(Some(BXT_CLK_KHZ), &BXT)
 }
 
 /// The same with the fast bounds.

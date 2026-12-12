@@ -15,14 +15,13 @@ use core::time::Duration;
 
 use common::*;
 use hw::{DmaBuffer, Kind};
+use iommu::Prot;
 use probe::fault::{Faulty, Removal};
 use probe::{Stamped, audit, decode};
 use sim::{DMA_BASE, Sim};
 use smmu_v3::regs::SMMU;
 use smmu_v3::wire::ste::S1Dss;
-use smmu_v3::{
-    CdTable, CmdQueue, Controller, Domain, DomainConfig, EventQueue, Perms, Ste, StreamTable,
-};
+use smmu_v3::{CdTable, CmdQueue, Controller, Domain, DomainConfig, EventQueue, Ste, StreamTable};
 use smmu_v3_model::{ModelConfig, SmmuModel};
 
 fn show(t: &[Stamped], what: &dyn core::fmt::Display, from: usize, to: usize) {
@@ -42,7 +41,7 @@ fn scenario() -> Vec<Stamped> {
         0x8000_0000,
         buf.bus_addr().0,
         2 * 4096,
-        Perms::READ | Perms::WRITE,
+        Prot::READ | Prot::WRITE,
     )
     .unwrap();
     assert_eq!(dev_read(&w.sim, SID, 0x8000_0000, 64).unwrap(), [0x5a; 64]);

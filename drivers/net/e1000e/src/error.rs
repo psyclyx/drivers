@@ -214,6 +214,8 @@ pub enum Step {
     RarClear,
     /// Clearing the HV PHY statistics (`e1000_clear_hw_cntrs_ich8lan()`).
     HvStatsClear,
+    /// Reading the PHY statistics page (`e1000e_update_phy_stats()`).
+    HvStats,
     /// Copying the receive addresses to the PHY wakeup page (`e1000_copy_rx_addrs_to_phy_ich8lan()`).
     WakeupCopy,
     /// Disabling smart power down at reset (`e1000e_reset()`).
@@ -240,6 +242,7 @@ impl hw::Label for Step {
             Self::PhyReset => "PhyReset",
             Self::RarClear => "RarClear",
             Self::HvStatsClear => "HvStatsClear",
+            Self::HvStats => "HvStats",
             Self::WakeupCopy => "WakeupCopy",
             Self::SmartPowerDown => "SmartPowerDown",
             Self::FlushTx => "FlushTx",

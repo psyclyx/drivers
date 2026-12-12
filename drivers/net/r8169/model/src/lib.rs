@@ -1,7 +1,8 @@
 //! # pure-r8169-model
 //!
 //! A software Realtek RTL8168h (`10ec:8168`, `RTL_GIGA_MAC_VER_46`),
-//! RTL8125B (`10ec:8125`, `VER_63`) or RTL8169SC (`10ec:8169`, `VER_05`)
+//! RTL8125B (`10ec:8125`, `VER_63`), RTL8169SC (`10ec:8169`, `VER_05`) or
+//! RTL8127A (`10ec:8127`, `VER_80`)
 //! implementing [`sim::Device`], for exercising `pure-r8169` against
 //! something that behaves like the silicon. QEMU emulates no r8169, so this
 //! model is the only device the driver runs against in this repository.
@@ -35,6 +36,15 @@
 //!   station address, multi-descriptor frames when a buffer is short,
 //!   protocol id bits, VLAN stripping into `opts2`, `RxDescUnavail`
 //!   (`RxOverflow`) when the next descriptor is not owned;
+//! * on RTL8127A, receive side scaling: the Toeplitz hash
+//!   (`eth::rss::toeplitz`) of IPv4 and TCP/UDP-over-IPv4 frames under the
+//!   key in `RSS_KEY_REG` and the types `RSS_CTRL_8125` enables, the ring
+//!   from the indirection table, up to eight rings (`Q_NUM_CTRL_8125`,
+//!   `RxDescAddr` and `RDSAR_Q1..7`), the `RX_DESC_TYPE_RSS` write-back
+//!   (`rss_info`/`rss_result` over the buffer address) when
+//!   `RTL_DESC_TYPE_CTRL` selects it, and vector-mapped interrupts
+//!   (`INT_CFG0_8125.ENABLE`: `IMR_SET/CLEAR_VEC_MAP_REG`, `ISR_VEC_MAP_REG`,
+//!   Rx ring `q` on vector `q`, Tx on 8, link on 29; `asserted_vectors`);
 //! * link control ([`set_link`](R8169Model::set_link)) with `LinkChg`;
 //! * fault injection ([`Fault`]) and [`vanish`](R8169Model::vanish).
 //!
@@ -52,7 +62,10 @@ use std::time::Duration;
 use hw::{BusAddr, Instant};
 use r8169::regs::{self, ChipCmd, IntrStatus, PhyStatus, cfg9346, cpcmd, rxcfg};
 use r8169::wire::counters::Counters;
-use r8169::wire::rx::{RX_VLAN_TAG, RxStatus};
+use r8169::wire::rx::{
+    RSS_INFO_OFFSET, RSS_OPTS1_OFFSET, RSS_OPTS2_OFFSET, RSS_RESULT_OFFSET, RX_VLAN_TAG, RxStatus,
+    rss as rss_bits,
+};
 use r8169::wire::tx::{LEN_MASK, TxDesc};
 use r8169::wire::{DESC_SIZE, desc};
 use sim::Ctx;
@@ -60,6 +73,8 @@ use sim::{Bus, Device, Presence, Width};
 
 /// Bytes of register space modelled (the 8125 registers reach `0x6048`).
 pub const REGS_SIZE: usize = 0x8000;
+/// Rx rings the RSS engine can fill (`R8169_MAX_RX_QUEUES`).
+pub const RX_RINGS: usize = 8;
 
 /// Which chip the model is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +87,11 @@ pub enum Chip {
     Rtl8125b,
     /// RTL8169SC/8110SC (`xid 0x180`, `VER_05`): the PCI part, `PHYAR` PHY.
     Rtl8169sc,
+    /// RTL8127A (`xid 0x6c9`, `VER_80`): the 8125 layout plus RSS (key,
+    /// indirection table, up to eight Rx rings at `RxDescAddr` and
+    /// `RDSAR_Q1..7`, the `RX_DESC_TYPE_RSS` write-back) and the
+    /// vector-mapped interrupt registers.
+    Rtl8127a,
 }
 
 impl Chip {
@@ -82,6 +102,7 @@ impl Chip {
             Chip::Rtl8168h => 0x541,
             Chip::Rtl8125b => 0x641,
             Chip::Rtl8169sc => 0x180,
+            Chip::Rtl8127a => 0x6c9,
         }
     }
     /// Its PCI device id.
@@ -91,10 +112,11 @@ impl Chip {
             Chip::Rtl8168h => 0x8168,
             Chip::Rtl8125b => 0x8125,
             Chip::Rtl8169sc => 0x8169,
+            Chip::Rtl8127a => 0x8127,
         }
     }
     const fn is_8125(self) -> bool {
-        matches!(self, Chip::Rtl8125b)
+        matches!(self, Chip::Rtl8125b | Chip::Rtl8127a)
     }
     const fn is_8169(self) -> bool {
         matches!(self, Chip::Rtl8169sc)
@@ -354,7 +376,8 @@ pub struct R8169Model {
     isr: u32,
     imr: u32,
     tx_idx: u32,
-    rx_idx: u32,
+    /// `cur` of each Rx ring the device fills (ring 0 alone without RSS).
+    rx_idx: [u32; RX_RINGS],
     link_was_up: bool,
     faults: Vec<Fault>,
     presence: Presence,
@@ -364,6 +387,8 @@ pub struct R8169Model {
     pub rx_dropped: u64,
     /// Frames written to the Rx ring.
     pub rx_delivered: u64,
+    /// Frames written to each Rx ring.
+    pub rx_per_ring: [u64; RX_RINGS],
     /// `TxPoll` kicks seen.
     pub tx_polls: u64,
     /// Writes to `MAC0..5`/`Config0..5` while `Cfg9346` was locked
@@ -390,7 +415,7 @@ impl R8169Model {
             isr: 0,
             imr: 0,
             tx_idx: 0,
-            rx_idx: 0,
+            rx_idx: [0; RX_RINGS],
             link_was_up: false,
             faults: Vec::new(),
             presence: Presence::new(REGS_SIZE),
@@ -398,6 +423,7 @@ impl R8169Model {
             transmitted: VecDeque::new(),
             rx_dropped: 0,
             rx_delivered: 0,
+            rx_per_ring: [0; RX_RINGS],
             tx_polls: 0,
             locked_writes: 0,
             resets: 0,
@@ -493,10 +519,15 @@ impl R8169Model {
     pub fn imr(&self) -> u32 {
         self.imr
     }
-    /// The Rx engine's next descriptor.
+    /// The Rx engine's next descriptor (ring 0).
     #[must_use]
     pub fn rx_index(&self) -> u32 {
-        self.rx_idx
+        self.rx_idx[0]
+    }
+    /// The Rx engine's next descriptor in ring `ring`.
+    #[must_use]
+    pub fn rx_index_of(&self, ring: usize) -> u32 {
+        self.rx_idx[ring]
     }
     /// The Tx engine's next descriptor.
     #[must_use]
@@ -582,7 +613,7 @@ impl R8169Model {
         let up = self.phy.link_up();
         if up != self.link_was_up {
             self.link_was_up = up;
-            let bit = if self.cfg.chip.is_8125() && self.imr & (1 << 29) != 0 {
+            let bit = if self.vec_map() || (self.cfg.chip.is_8125() && self.imr & (1 << 29) != 0) {
                 IntrStatus::LINK_CHG_8125
             } else {
                 IntrStatus::LINK_CHG
@@ -625,7 +656,7 @@ impl R8169Model {
     fn chip_reset(&mut self) {
         self.resets += 1;
         self.tx_idx = 0;
-        self.rx_idx = 0;
+        self.rx_idx = [0; RX_RINGS];
         self.isr = 0;
         self.imr = 0;
         let reset = ChipCmd(0).with(ChipCmd::RESET, 1).0;
@@ -833,7 +864,12 @@ impl R8169Model {
             self.tx_idx = if d.ring_end() { 0 } else { self.tx_idx + 1 };
         }
         if sent_any {
-            self.raise(IntrStatus(0).with(IntrStatus::TX_OK, 1).0);
+            let bit = if self.vec_map() {
+                IntrStatus::TOK_Q0
+            } else {
+                IntrStatus::TX_OK
+            };
+            self.raise(IntrStatus(0).with(bit, 1).0);
         }
     }
 
@@ -878,8 +914,83 @@ impl R8169Model {
         }
     }
 
-    /// Receive `frame` from the wire: filter it, write it into the
-    /// descriptor(s) at the Rx index, raise `RxOK`. `false` if dropped.
+    /// Is vector mapping on (`INT_CFG0_8125.ENABLE`, 8125 family)? Then the
+    /// interrupt bits are per vector: Rx ring `q` is bit `q`, Tx bit 8,
+    /// link bit 29, masked through `IMR_SET/CLEAR_VEC_MAP_REG`.
+    fn vec_map(&self) -> bool {
+        self.cfg.chip.is_8125()
+            && regs::IntCfg0(self.get8(regs::INT_CFG0_8125.offset)).is_set(regs::IntCfg0::ENABLE)
+    }
+
+    /// Rx rings the device fills: `2^Q_NUM_CTRL_8125[4:2]` on RTL8127A.
+    fn rx_rings(&self) -> usize {
+        if self.cfg.chip != Chip::Rtl8127a {
+            return 1;
+        }
+        let q = self.get(regs::Q_NUM_CTRL_8125.offset, 2) as u16;
+        (1usize << ((q & regs::RTL_RX_Q_NUM_MASK) >> 2)).min(RX_RINGS)
+    }
+
+    /// The `RX_DESC_TYPE_RSS` write-back is on (`RTL_DESC_TYPE_CTRL`).
+    fn rss_layout(&self) -> bool {
+        self.cfg.chip == Chip::Rtl8127a
+            && self.get8(regs::RTL_DESC_TYPE_CTRL.offset) & regs::RTL_DESC_TYPE_RSS != 0
+    }
+
+    /// The descriptor base of Rx ring `q`.
+    fn rx_ring_base(&self, q: usize) -> u64 {
+        let (high, low) = if q == 0 {
+            (
+                regs::RX_DESC_ADDR_HIGH.offset,
+                regs::RX_DESC_ADDR_LOW.offset,
+            )
+        } else {
+            let low = regs::RDSAR_Q1_LOW.offset + (q - 1) * 8;
+            (low + 4, low)
+        };
+        (u64::from(self.get32(high)) << 32) | u64::from(self.get32(low))
+    }
+
+    /// The RSS engine on an untagged frame: `(rss_info, hash, ring)`.
+    /// Hashes IPv4 (and TCP/UDP over it when `RSS_CTRL_8125` enables the
+    /// type) with the Toeplitz function over the key in `RSS_KEY_REG`, and
+    /// picks the ring from the indirection table at
+    /// `RSS_INDIRECTION_TBL_REG` (entry `hash mod 2^RSS_HASH`). Anything
+    /// else is unhashed and goes to ring 0.
+    fn rss_classify(&self, data: &[u8]) -> (u32, u32, usize) {
+        let ctrl = regs::RssCtrl(self.get32(regs::RSS_CTRL_8125.offset));
+        let rings = self.rx_rings();
+        if self.cfg.chip != Chip::Rtl8127a
+            || !ctrl.is_set(regs::RssCtrl::IPV4_SUPP)
+            || data.len() < 34
+            || data[12..14] != [0x08, 0x00]
+        {
+            return (0, 0, 0);
+        }
+        let ihl = usize::from(data[14] & 0x0f) * 4;
+        let mut input = data[26..34].to_vec();
+        let mut info = rss_bits::INFO_IPV4;
+        let l4 = 14 + ihl;
+        let l4_type = match data[23] {
+            6 if ctrl.is_set(regs::RssCtrl::TCP_IPV4_SUPP) => rss_bits::INFO_TCP,
+            17 if ctrl.is_set(regs::RssCtrl::UDP_IPV4_SUPP) => rss_bits::INFO_UDP,
+            _ => 0,
+        };
+        if l4_type != 0 && ihl >= 20 && data.len() >= l4 + 4 {
+            input.extend_from_slice(&data[l4..l4 + 4]);
+            info |= l4_type;
+        }
+        let key = &self.regs[regs::RSS_KEY_REG..regs::RSS_KEY_REG + 40];
+        let hash = eth::rss::toeplitz(key, &input);
+        let entries = 1usize << ctrl.get(regs::RssCtrl::HASH);
+        let entry = self.regs[regs::RSS_INDIRECTION_TBL_REG + (hash as usize & (entries - 1))];
+        (info, hash, usize::from(entry) & (rings - 1))
+    }
+
+    /// Receive `frame` from the wire: filter it, pick the Rx ring (RSS),
+    /// write it into the descriptor(s) at that ring's index in the layout
+    /// `RTL_DESC_TYPE_CTRL` selects, raise `RxOK` (or the ring's vector
+    /// bit). `false` if dropped.
     pub fn inject_frame(&mut self, bus: &mut Bus, frame: &[u8]) -> bool {
         if !self.presence.is_present()
             || !self.chip_cmd().is_set(ChipCmd::RX_ENB)
@@ -895,6 +1006,8 @@ impl R8169Model {
             data.drain(12..16);
             opts2 = RX_VLAN_TAG | u32::from(tci.swap_bytes());
         }
+        let rss = self.rss_layout();
+        let (info, hash, ring) = self.rss_classify(&data);
         // Protocol id from the (untagged) frame.
         let mut proto = 0u32;
         if data.len() >= 34 && data[12..14] == [0x08, 0x00] {
@@ -907,30 +1020,62 @@ impl R8169Model {
         if self.cfg.deliver_fcs {
             data.extend_from_slice(&eth::crc::fcs(&data).to_le_bytes());
         }
-        let mut status = proto;
-        if proto != RxStatus::PROTO_IP && proto != 0 && self.take(Fault::RxChecksumFail) {
-            status |= if proto == RxStatus::PROTO_TCP {
-                1 << 14
-            } else {
-                1 << 15
+        let csum_fail =
+            proto != RxStatus::PROTO_IP && proto != 0 && self.take(Fault::RxChecksumFail);
+        let crc_error = self.take(Fault::RxCrcError);
+        // The status bits in the ring's layout (`enum rtl_rx_desc_bit`, or
+        // the `*_RSS` bits of the RSS write-back).
+        let status = if rss {
+            let mut s = match proto {
+                p if p == RxStatus::PROTO_TCP => rss_bits::TCPT,
+                p if p == RxStatus::PROTO_UDP => rss_bits::UDPT,
+                _ => 0,
             };
-        }
-        if self.take(Fault::RxCrcError) {
-            status |= (1 << 21) | (1 << 19);
-        }
-        let base = (u64::from(self.get32(regs::RX_DESC_ADDR_HIGH.offset)) << 32)
-            | u64::from(self.get32(regs::RX_DESC_ADDR_LOW.offset));
+            if csum_fail {
+                s |= if proto == RxStatus::PROTO_TCP {
+                    rss_bits::TCPF
+                } else {
+                    rss_bits::UDPF
+                };
+            }
+            if crc_error {
+                s |= rss_bits::RES | rss_bits::CRC;
+            }
+            s
+        } else {
+            let mut s = proto;
+            if csum_fail {
+                s |= if proto == RxStatus::PROTO_TCP {
+                    1 << 14
+                } else {
+                    1 << 15
+                };
+            }
+            if crc_error {
+                s |= (1 << 21) | (1 << 19);
+            }
+            s
+        };
+        let (opts1_at, opts2_at, addr_at): (usize, usize, usize) = if rss {
+            (RSS_OPTS1_OFFSET, RSS_OPTS2_OFFSET, 0)
+        } else {
+            (0, 4, 8)
+        };
+        let base = self.rx_ring_base(ring);
+        let vec_map = self.vec_map();
         // Check the descriptors the frame needs are ours before writing any.
-        let mut idx = self.rx_idx;
+        let mut idx = self.rx_idx[ring];
         let mut plan = Vec::new();
         let mut left = data.len();
         while left > 0 || plan.is_empty() {
             let at = BusAddr(base + u64::from(idx) * DESC_SIZE as u64);
-            let opts1 = bus.read_u32_le(at);
+            let opts1 = bus.read_u32_le(at.offset(opts1_at as u64));
             if opts1 & desc::OWN == 0 || plan.len() >= 1024 {
                 self.rx_dropped += 1;
                 self.counters.rx_missed = self.counters.rx_missed.wrapping_add(1);
-                self.raise(IntrStatus(0).with(IntrStatus::RX_OVERFLOW, 1).0);
+                if !vec_map {
+                    self.raise(IntrStatus(0).with(IntrStatus::RX_OVERFLOW, 1).0);
+                }
                 return false;
             }
             let size = (opts1 & 0x3fff) as usize;
@@ -945,7 +1090,7 @@ impl R8169Model {
         let last = plan.len() - 1;
         let mut off = 0;
         for (i, (at, opts1, n)) in plan.into_iter().enumerate() {
-            let addr = bus.read_u64_le(at.offset(8));
+            let addr = bus.read_u64_le(at.offset(addr_at as u64));
             bus.write(BusAddr(addr), &data[off..off + n]);
             off += n;
             let mut s = status | (opts1 & desc::EOR) | n as u32;
@@ -955,14 +1100,22 @@ impl R8169Model {
             if i == last {
                 s |= desc::LS;
             }
-            bus.write_u32_le(at.offset(4), opts2);
-            bus.write_u32_le(at, s);
+            if rss {
+                // The write-back overwrites `rss_addr` with the hash.
+                bus.write_u32_le(at.offset(RSS_INFO_OFFSET as u64), info);
+                bus.write_u32_le(at.offset(RSS_RESULT_OFFSET as u64), hash);
+            }
+            bus.write_u32_le(at.offset(opts2_at as u64), opts2);
+            bus.write_u32_le(at.offset(opts1_at as u64), s);
         }
-        self.rx_idx = idx;
+        self.rx_idx[ring] = idx;
         self.rx_delivered += 1;
+        self.rx_per_ring[ring] += 1;
         self.counters.rx_packets += 1;
         self.counters.rx_octets += frame.len() as u64;
-        let bits = if status & (1 << 21) != 0 {
+        let bits = if vec_map {
+            1 << ring
+        } else if crc_error {
             IntrStatus(0).with(IntrStatus::RX_ERR, 1).0
         } else {
             IntrStatus(0).with(IntrStatus::RX_OK, 1).0
@@ -1013,6 +1166,7 @@ impl R8169Model {
             }
             (o, Width::W32) if is_8125 && o == regs::INTR_STATUS_8125.offset => u64::from(self.isr),
             (o, Width::W32) if is_8125 && o == regs::INTR_MASK_8125.offset => u64::from(self.imr),
+            (o, Width::W32) if is_8125 && o == regs::ISR_VEC_MAP_REG.offset => u64::from(self.isr),
             (o, Width::W16) if is_8125 && o == regs::INTR_MITIGATE.offset => {
                 // rtl_rxtx_empty_cond_2: the 8125's FIFO-empty bits.
                 let mut v = self.get(o, 2);
@@ -1058,6 +1212,11 @@ impl R8169Model {
             (o, Width::W16) if !is_8125 && o == regs::INTR_MASK.offset => self.imr = v32 & 0xffff,
             (o, Width::W32) if is_8125 && o == regs::INTR_STATUS_8125.offset => self.isr &= !v32,
             (o, Width::W32) if is_8125 && o == regs::INTR_MASK_8125.offset => self.imr = v32,
+            (o, Width::W32) if is_8125 && o == regs::ISR_VEC_MAP_REG.offset => self.isr &= !v32,
+            (o, Width::W32) if is_8125 && o == regs::IMR_SET_VEC_MAP_REG.offset => self.imr |= v32,
+            (o, Width::W32) if is_8125 && o == regs::IMR_CLEAR_VEC_MAP_REG.offset => {
+                self.imr &= !v32;
+            }
             (o, Width::W32) if o == regs::ERIAR.offset => self.eriar_write(v32),
             (o, Width::W32) if o == regs::OCPDR.offset => self.ocpdr_write(v32),
             (o, Width::W32) if o == regs::GPHY_OCP.offset => self.gphy_ocp_write(v32),
@@ -1096,6 +1255,19 @@ impl Device for R8169Model {
 
     fn irq_asserted(&self) -> bool {
         self.presence.is_present() && self.isr & self.imr != 0
+    }
+
+    /// With vector mapping on, each pending unmasked bit is its vector
+    /// (Rx ring `q` = vector `q`, Tx 8, link 29); otherwise the one line.
+    fn asserted_vectors(&self) -> Vec<u16> {
+        if !self.presence.is_present() {
+            return Vec::new();
+        }
+        let pending = self.isr & self.imr;
+        if !self.vec_map() {
+            return if pending != 0 { vec![0] } else { Vec::new() };
+        }
+        (0..32u16).filter(|v| pending & (1 << v) != 0).collect()
     }
 }
 

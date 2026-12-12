@@ -26,6 +26,7 @@
 
 use core::time::Duration;
 
+use crate::mmio::{Mapped, counted};
 use ::scsi::{Inquiry, PeripheralType, ReadCapacity10, Sense, Status};
 use hal_baremetal::{CoherentDma, VolatileMmio};
 use hw::time::us;
@@ -54,8 +55,8 @@ use crate::virtio::{Ctrl, RING, VENDOR_VIRTIO, alloc, attach, blk_roundtrip_on, 
 use crate::{ensure, fail, println, skip};
 
 type Res<T> = core::result::Result<T, Failure>;
-type Split = SplitQueue<CoherentDma, VolatileMmio, u32, { RING as usize }>;
-type MmioCtrl = Controller<MmioTransport<VolatileMmio>>;
+type Split = SplitQueue<CoherentDma, Mapped, u32, { RING as usize }>;
+type MmioCtrl = Controller<MmioTransport<Mapped>>;
 
 /// How long the polled waits outside the driver's own bounds may take.
 const WAIT: Duration = Duration::from_secs(5);
@@ -101,7 +102,7 @@ fn attach_pci(ctx: &Ctx, ty: DeviceType) -> Res<Option<Ctrl>> {
 
 /// A polled split queue for `index`: `min(QueueNumMax, RING)` descriptors,
 /// set up on the device (not yet enabled).
-fn queue<X: Transport<Mmio = VolatileMmio>>(
+fn queue<X: Transport<Mmio = Mapped>>(
     ctx: &mut Ctx,
     ctrl: &mut Controller<X>,
     index: u16,
@@ -199,13 +200,15 @@ fn entropy<X: Transport, Q: Virtqueue<u32>>(
 // ---------------------------------------------------------------------------
 
 /// The register window of virtio-mmio slot `n` of the `virt` machine.
-fn mmio_slot(n: usize) -> VolatileMmio {
+fn mmio_slot(n: usize) -> Mapped {
     let base = vmmio::QEMU_VIRT_BASE as usize + n * vmmio::QEMU_VIRT_SLOT_LEN;
     // SAFETY: the `virt` machine always instantiates
     // `NUM_VIRTIO_TRANSPORTS` = 32 virtio-mmio transports of 0x200 bytes
     // from 0x0a00_0000 (device memory, MMU off); a slot is only accessed by
     // one scenario at a time.
-    unsafe { VolatileMmio::new(base as *mut u8, vmmio::QEMU_VIRT_SLOT_LEN) }
+    let regs = unsafe { VolatileMmio::new(base as *mut u8, vmmio::QEMU_VIRT_SLOT_LEN) };
+    // Every slot has the same layout: counted together.
+    counted("virtio-mmio", regs)
 }
 
 /// Scan the slots (`virtio_mmio_probe()` on each DT node) for a device of

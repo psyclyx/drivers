@@ -90,6 +90,7 @@ dependencies = [
  "pure-eth",
  "pure-hw",
  "pure-intel-eth",
+ "pure-sff",
 ]
 
 [[package]]
@@ -97,6 +98,13 @@ name = "pure-intel-eth"
 version = "0.1.0"
 dependencies = [
  "pure-eth",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-iommu"
+version = "0.1.0"
+dependencies = [
  "pure-hw",
 ]
 
@@ -148,10 +156,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-sff"
+version = "0.1.0"
+
+[[package]]
 name = "pure-smmu-v3"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-iommu",
 ]
 
 [[package]]
@@ -226,6 +239,7 @@ dependencies = [
  "pure-hda",
  "pure-hw",
  "pure-igb",
+ "pure-iommu",
  "pure-nvme",
  "pure-pci",
  "pure-pl011",

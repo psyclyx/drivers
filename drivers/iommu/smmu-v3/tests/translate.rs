@@ -6,11 +6,12 @@ mod common;
 
 use common::*;
 use hw::DmaBuffer;
+use iommu::Prot;
 use smmu_v3::wire::cmd::{
     CMDQ_OP_CFGI_CD, CMDQ_OP_CFGI_STE, CMDQ_OP_PREFETCH_CFG, CMDQ_OP_TLBI_NH_ASID,
     CMDQ_OP_TLBI_NH_VA,
 };
-use smmu_v3::{EventId, Invalid, Perms, Ste};
+use smmu_v3::{EventId, Invalid, Ste};
 use smmu_v3_model::{Abort, ModelConfig};
 
 const IOVA: u64 = 0x4000_0000;
@@ -39,7 +40,7 @@ fn a_device_reads_and_writes_through_a_domain() {
         IOVA,
         buf.bus_addr().0,
         3 * 4096,
-        Perms::READ | Perms::WRITE | Perms::CACHE,
+        Prot::READ | Prot::WRITE | Prot::CACHE,
     )
     .expect("map");
     assert_eq!(
@@ -99,14 +100,14 @@ fn read_only_and_privileged_mappings_enforce_permissions() {
     bring_up(&mut w);
     let (_cdt, mut dom) = attach_s1(&mut w, SID, 1, 8);
     let buf = w.sim.alloc(2 * 4096, 4096);
-    dom.map(&w.sim, IOVA, buf.bus_addr().0, 4096, Perms::READ)
+    dom.map(&w.sim, IOVA, buf.bus_addr().0, 4096, Prot::READ)
         .unwrap();
     dom.map(
         &w.sim,
         IOVA + 4096,
         buf.bus_addr().0 + 4096,
         4096,
-        Perms::READ | Perms::WRITE | Perms::PRIV,
+        Prot::READ | Prot::WRITE | Prot::PRIV,
     )
     .unwrap();
     dev_read(&w.sim, SID, IOVA, 4).expect("readable");
@@ -119,7 +120,7 @@ fn read_only_and_privileged_mappings_enforce_permissions() {
     let e = w.evtq.pop(&w.sim).unwrap().unwrap();
     assert_eq!((e.id, e.read), (EventId::Permission, false));
     assert_eq!(
-        dom.map(&w.sim, IOVA, 0, 4096, Perms::NOEXEC).unwrap_err(),
+        dom.map(&w.sim, IOVA, 0, 4096, Prot::NOEXEC).unwrap_err(),
         Invalid::NoAccess.into()
     );
 }
@@ -135,7 +136,7 @@ fn unmap_needs_its_invalidation() {
         IOVA,
         buf.bus_addr().0,
         4 * 4096,
-        Perms::READ | Perms::WRITE,
+        Prot::READ | Prot::WRITE,
     )
     .unwrap();
     dev_read(&w.sim, SID, IOVA, 4 * 4096).expect("mapped");
@@ -184,7 +185,7 @@ fn unlinking_a_table_flushes_walks_and_recycles_its_page() {
         IOVA,
         buf.bus_addr().0,
         2 * 4096,
-        Perms::READ | Perms::WRITE,
+        Prot::READ | Prot::WRITE,
     )
     .unwrap();
     assert_eq!(dom.spare_pages(), spare0 - 3);
@@ -201,7 +202,7 @@ fn unlinking_a_table_flushes_walks_and_recycles_its_page() {
     assert_eq!(dev_read(&w.sim, SID, IOVA, 4), Err(Abort::Event(0x10)));
     // The block can now be mapped as one 2 MiB leaf.
     let big = w.sim.alloc(1 << 21, 1 << 21);
-    dom.map(&w.sim, IOVA, big.bus_addr().0, 1 << 21, Perms::READ)
+    dom.map(&w.sim, IOVA, big.bus_addr().0, 1 << 21, Prot::READ)
         .unwrap();
     let (_, pte) = dom.iova_to_phys(IOVA + 0x1_2345).unwrap();
     assert!(pte.is_leaf(2));
@@ -221,17 +222,17 @@ fn map_refuses_overlaps_and_runs_out_of_pages_cleanly() {
     let buf = w.sim.alloc(4096, 4096);
     // Three tables needed below the root, two spares: refused, untouched.
     assert_eq!(
-        dom.map(&w.sim, IOVA, buf.bus_addr().0, 4096, Perms::READ)
+        dom.map(&w.sim, IOVA, buf.bus_addr().0, 4096, Prot::READ)
             .unwrap_err(),
         Invalid::NoTablePages { need: 1 }.into()
     );
     assert_eq!(dom.spare_pages(), 2);
     assert!(dom.iova_to_phys(IOVA).is_none());
     assert!(dom.give(w.sim.alloc(4096, 4096)).is_ok());
-    dom.map(&w.sim, IOVA, buf.bus_addr().0, 4096, Perms::READ)
+    dom.map(&w.sim, IOVA, buf.bus_addr().0, 4096, Prot::READ)
         .unwrap();
     assert_eq!(
-        dom.map(&w.sim, IOVA, buf.bus_addr().0, 4096, Perms::READ)
+        dom.map(&w.sim, IOVA, buf.bus_addr().0, 4096, Prot::READ)
             .unwrap_err(),
         Invalid::Mapped { iova: IOVA }.into()
     );
@@ -248,14 +249,8 @@ fn detaching_back_to_bypass_and_retargeting_a_domain() {
     let (mut cdt, mut dom) = attach_s1(&mut w, SID, 1, 8);
     let a = w.sim.alloc(4096, 4096);
     let b = w.sim.alloc(4096, 4096);
-    dom.map(
-        &w.sim,
-        IOVA,
-        a.bus_addr().0,
-        4096,
-        Perms::READ | Perms::WRITE,
-    )
-    .unwrap();
+    dom.map(&w.sim, IOVA, a.bus_addr().0, 4096, Prot::READ | Prot::WRITE)
+        .unwrap();
     dev_write(&w.sim, SID, IOVA, &[0xaa]).unwrap();
     assert_eq!(a.read_u8(0), 0xaa);
 
@@ -269,14 +264,8 @@ fn detaching_back_to_bypass_and_retargeting_a_domain() {
     for _ in 0..4 {
         assert!(dom2.give(w.sim.alloc(4096, 4096)).is_ok());
     }
-    dom2.map(
-        &w.sim,
-        IOVA,
-        b.bus_addr().0,
-        4096,
-        Perms::READ | Perms::WRITE,
-    )
-    .unwrap();
+    dom2.map(&w.sim, IOVA, b.bus_addr().0, 4096, Prot::READ | Prot::WRITE)
+        .unwrap();
     let plan = cdt.plan_cd(0, &dom2.cd()).unwrap();
     // ASID and TTB0 both change: Linux breaks the entry (V = 0) first.
     assert!(plan.is_disruptive());

@@ -7,7 +7,7 @@ use common::*;
 use hw::{DmaBuffer, Kind, Segment};
 use megaraid_sas::ctrl::{Config, Escalation, Health, Recovery, State};
 use megaraid_sas::error::{Error, Fault};
-use megaraid_sas::io::{Request, Target};
+use megaraid_sas::io::{IoQueue, Request, Target};
 use megaraid_sas::regs::FwState;
 use megaraid_sas::wire::frame::cmd;
 use megaraid_sas_model::{Inject, ModelConfig};
@@ -166,4 +166,58 @@ fn a_reset_that_does_not_take_kills_the_adapter() {
     assert_eq!(e.kind(), Kind::Timeout, "{e:?}");
     assert_eq!(ctrl.state(), State::Failed);
     assert_eq!(up.q.outstanding(), 0);
+}
+
+/// A queue rebuilt with `from_parts` while a command hangs reposts it
+/// after the adapter reset with the frame count `submit` used: it reads
+/// the count back from the frame header (a multi-frame SGL here).
+#[test]
+fn a_moved_queue_reissues_after_an_adapter_reset() {
+    let (sim, mut ctrl) = world_with(ModelConfig::default(), fast());
+    let up = bring_up(&sim, &mut ctrl, 8);
+    let data = pattern(8 * BLOCK, 6);
+    let src = filled(&sim, &data);
+    // Eight segments: more than the main frame holds.
+    let seg: Vec<Segment> = (0..8)
+        .map(|i| Segment::new(src.bus_addr().offset((i * BLOCK) as u64), BLOCK as u32))
+        .collect();
+    sim.with_device(|m, cx| m.inject(cx, Inject::Hang));
+    let mut q = up.q;
+    let tag = q
+        .submit(
+            &sim,
+            &Request {
+                target: Target::Logical(0),
+                lun: 0,
+                command: Command::write10(40, 8, false, 512),
+                data: &seg,
+            },
+        )
+        .unwrap();
+    let state = q.state();
+    let geo = ctrl.geometry();
+    let (frames, reply) = q.into_buffers();
+    let mut q = IoQueue::from_parts(ctrl.mmio_handle(), frames, reply, &geo, 8, state).unwrap();
+    let mut done = Vec::new();
+    let step = sim
+        .run(ctrl.recover(&sim, &mut q, |c| done.push(c)))
+        .unwrap();
+    assert_eq!(step, Escalation::Done);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].tag, tag);
+    assert!(done[0].outcome.is_good());
+    sim.with_device(|m, _| {
+        let writes: Vec<_> = m
+            .executed()
+            .iter()
+            .filter(|e| e.cmd == cmd::LD_WRITE)
+            .collect();
+        assert_eq!(writes.len(), 2, "posted, then reposted after the reset");
+        assert!(writes[0].frames > 1, "{writes:?}");
+        assert_eq!(
+            writes[0].frames, writes[1].frames,
+            "same frame count reposted"
+        );
+        assert!(m.ld(0).store(0)[40 * BLOCK..48 * BLOCK] == data[..]);
+    });
 }

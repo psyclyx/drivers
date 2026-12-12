@@ -16,6 +16,7 @@
 use core::fmt;
 use core::time::Duration;
 
+use crate::mmio::{Mapped, counted};
 use hal_baremetal::{CoherentDma, VolatileMmio};
 use hw::{Bound, wait};
 use hw::{DmaBuffer, PciConfig, Segment, hal::block_on};
@@ -59,10 +60,10 @@ const RX_BUFS: usize = 16;
 const WAIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_micros(100);
 
-type Xport = Modern<VolatileMmio>;
+type Xport = Modern<Mapped>;
 pub(super) type Ctrl = Controller<Xport>;
-pub(super) type Split = SplitQueue<CoherentDma, VolatileMmio, u32, { RING as usize }>;
-type Packed = PackedQueue<CoherentDma, VolatileMmio, u32, { RING as usize }>;
+pub(super) type Split = SplitQueue<CoherentDma, Mapped, u32, { RING as usize }>;
+type Packed = PackedQueue<CoherentDma, Mapped, u32, { RING as usize }>;
 
 pub(super) fn err(e: impl fmt::Display) -> Failure {
     Failure::new(false, format_args!("{e}"))
@@ -78,7 +79,7 @@ pub(super) fn alloc(ctx: &mut Ctx, len: usize) -> core::result::Result<CoherentD
 }
 
 /// Map one capability's structure out of the function's BAR.
-fn map_cap(func: &Function, c: &VirtioCap) -> core::result::Result<VolatileMmio, Failure> {
+fn map_cap(func: &Function, c: &VirtioCap) -> core::result::Result<Mapped, Failure> {
     let Some((addr, size)) = func
         .bar_mem(usize::from(c.bar))
         .map(|r| (r.start, r.size()))
@@ -101,7 +102,17 @@ fn map_cap(func: &Function, c: &VirtioCap) -> core::result::Result<VolatileMmio,
     // decoding; the capability's range is inside it (checked above); each
     // structure is mapped once per scenario and the scenarios run
     // sequentially.
-    Ok(unsafe { VolatileMmio::new((addr + u64::from(c.offset)) as *mut u8, c.length as usize) })
+    let regs =
+        unsafe { VolatileMmio::new((addr + u64::from(c.offset)) as *mut u8, c.length as usize) };
+    // One tag per structure: their offsets each start at 0.
+    let tag = match c.cfg_type {
+        cap::CAP_COMMON_CFG => "virtio-common",
+        cap::CAP_NOTIFY_CFG => "virtio-notify",
+        cap::CAP_ISR_CFG => "virtio-isr",
+        cap::CAP_DEVICE_CFG => "virtio-device",
+        _ => "virtio",
+    };
+    Ok(counted(tag, regs))
 }
 
 /// Discover the modern transport of `func` and attach a controller.

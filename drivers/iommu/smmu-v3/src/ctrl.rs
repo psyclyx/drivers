@@ -121,9 +121,10 @@ pub enum Escalation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Irq {
     /// The global errors that were active (`GERROR ^ GERRORN`, masked by
-    /// `GERROR_ERR_MASK`). All but `CMDQ_ERR` are acknowledged by
-    /// `take_irq`; `CMDQ_ERR` is the command queue's to acknowledge
-    /// ([`CmdQueue::skip_err`]), after it has rewritten the failed command.
+    /// `GERROR_ERR_MASK`). `take_irq` acknowledges none of them: the
+    /// command queue's owner does, with
+    /// [`CmdQueue::acknowledge`](crate::CmdQueue::acknowledge) (which
+    /// skips a failed command first), so `GERRORN` has one writer.
     pub gerror: Gerror,
     /// The event queue holds records (`EVTQ_PROD != EVTQ_CONS`).
     pub events: bool,
@@ -134,7 +135,8 @@ pub struct Irq {
 }
 
 impl Irq {
-    /// Is a command error waiting for [`CmdQueue::skip_err`]?
+    /// Is a command error waiting for
+    /// [`CmdQueue::acknowledge`](crate::CmdQueue::acknowledge)?
     #[must_use]
     pub const fn cmdq_error(&self) -> bool {
         self.gerror.is_set(Gerror::CMDQ_ERR)
@@ -142,7 +144,7 @@ impl Irq {
 }
 
 /// The interrupt side: a register handle and nothing else. `take_irq`
-/// reads and acknowledges, and returns plain data the owner applies.
+/// reads and returns plain data the owner applies; it writes nothing.
 #[derive(Debug, Clone)]
 pub struct IrqHandle<M> {
     regs: M,
@@ -150,11 +152,17 @@ pub struct IrqHandle<M> {
 }
 
 impl<M: Mmio> IrqHandle<M> {
-    /// The SMMU's combined/GERROR/EVTQ interrupt: read `GERROR`/`GERRORN`,
-    /// acknowledge every active error but `CMDQ_ERR` (Linux writes
-    /// `GERRORN = GERROR` once the command is skipped; here the queue
-    /// owner does that part), and look at the event queue indices. Takes
-    /// no `hal`: it cannot log or wait.
+    /// The SMMU's combined/GERROR/EVTQ interrupt: read `GERROR`/`GERRORN`
+    /// and the event queue indices (`arm_smmu_gerror_handler()`'s reads).
+    /// Acknowledging is not done here: Linux writes `GERRORN = GERROR`
+    /// only after `arm_smmu_cmdq_skip_err()`, which needs the command
+    /// queue, so the queue's owner acknowledges
+    /// ([`CmdQueue::acknowledge`](crate::CmdQueue::acknowledge)) and
+    /// `GERRORN` is written from one context only. SMMUv3 interrupts are
+    /// MSIs or edge-triggered lines (as firmware describes them), so an
+    /// error left active until then does not re-interrupt; an embedder
+    /// with a level-triggered line masks it until the acknowledgement.
+    /// Takes no `hal`: it cannot log or wait.
     #[must_use]
     pub fn take_irq(&self) -> Irq {
         let gerror = self.regs.read(ARM_SMMU_GERROR);
@@ -166,11 +174,6 @@ impl<M: Mmio> IrqHandle<M> {
         }
         let gerrorn = self.regs.read(ARM_SMMU_GERRORN);
         let active = (gerror.raw() ^ gerrorn.raw()) & GERROR_ERR_MASK;
-        let ack = active & !Gerror(0).with(Gerror::CMDQ_ERR, 1).raw();
-        if ack != 0 {
-            self.regs
-                .write(ARM_SMMU_GERRORN, Gerror(gerrorn.raw() ^ ack));
-        }
         let prod = self.regs.read(evtq_prod(self.page1));
         let cons = self.regs.read(evtq_cons(self.page1));
         Irq {

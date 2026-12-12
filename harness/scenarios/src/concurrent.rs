@@ -29,7 +29,7 @@ use core::time::Duration;
 use ahci::ctrl::Debounce;
 use ahci::port::Port;
 use ahci::wire::DeviceClass;
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::exec::Task;
 use hw::testing::assert_send;
 use hw::{Instant, PciId};
@@ -37,6 +37,7 @@ use hw::{Instant, PciId};
 use crate::bus::{FunctionConfig, bar, bar0};
 use crate::ctx::{Ctx, DEVICE_ICH9_AHCI, DEVICE_QEMU_NVME, VENDOR_INTEL, VENDOR_REDHAT_QEMU};
 use crate::hal::PollingQemuHal;
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -124,7 +125,7 @@ impl Progress {
 async fn nvme_up(
     hal: &PollingQemuHal,
     log: &Progress,
-    mut ctrl: nvme::Controller<VolatileMmio, CoherentDma>,
+    mut ctrl: nvme::Controller<Mapped, CoherentDma>,
     mut idbuf: CoherentDma,
 ) -> Res<()> {
     log.mark(NVME, "start");
@@ -157,8 +158,8 @@ async fn nvme_up(
 async fn ahci_up(
     hal: &PollingQemuHal,
     log: &Progress,
-    ctrl: ahci::ctrl::Controller<VolatileMmio>,
-    mut port: Port<VolatileMmio, CoherentDma>,
+    ctrl: ahci::ctrl::Controller<Mapped>,
+    mut port: Port<Mapped, CoherentDma>,
     mut idbuf: CoherentDma,
 ) -> Res<()> {
     log.mark(AHCI, "start");
@@ -274,7 +275,7 @@ fn third(ctx: &mut Ctx) -> Res<VirtioBlk> {
 async fn third_up(
     hal: &PollingQemuHal,
     log: &Progress,
-    mut ctrl: hda::Controller<VolatileMmio, CoherentDma>,
+    mut ctrl: hda::Controller<Mapped, CoherentDma>,
 ) -> Res<()> {
     use hda::wire::verb::param;
     log.mark(THIRD, "start");
@@ -296,7 +297,7 @@ async fn third_up(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn third(ctx: &mut Ctx) -> Res<hda::Controller<VolatileMmio, CoherentDma>> {
+fn third(ctx: &mut Ctx) -> Res<hda::Controller<Mapped, CoherentDma>> {
     use crate::ctx::DEVICE_INTEL_HDA_ICH6;
     let Some(func) = ctx
         .pci
@@ -352,7 +353,7 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
         fail!("ahci_pci_tbl does not bind {}", ah.bdf);
     };
     let ah_regs = bar(&ah, 5)?;
-    let ahci = ahci::ctrl::Controller::<VolatileMmio>::new(ah_regs, ah_cfg).map_err(err)?;
+    let ahci = ahci::ctrl::Controller::<Mapped>::new(ah_regs, ah_cfg).map_err(err)?;
     ensure!(
         ahci.has_port(AHCI_PORT),
         "ahci: port {AHCI_PORT} not implemented"
@@ -362,7 +363,7 @@ pub fn bring_up(ctx: &mut Ctx) -> Result {
     let rx_fis = alloc(ctx, pc.layout.rx_fis_bytes(), 256)?;
     let tables = alloc(ctx, pc.layout.cmd_tables_bytes(), 128)?;
     let ah_id = alloc(ctx, 512, 512)?;
-    let port: Port<VolatileMmio, CoherentDma> =
+    let port: Port<Mapped, CoherentDma> =
         Port::new(pc, ah_regs, cmd_list, rx_fis, tables).map_err(err_dbg)?;
     println!("  ahci at {}", ah.bdf);
 

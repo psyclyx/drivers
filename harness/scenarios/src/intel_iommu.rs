@@ -24,7 +24,7 @@
 
 use core::fmt;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::time::{s, us};
 use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
 use intel_iommu::wire::dmar::Dmar;
@@ -36,6 +36,7 @@ use nvme::{Completion, IoQueuePair};
 
 use crate::bus::{FunctionConfig, bar0};
 use crate::ctx::{Ctx, DEVICE_QEMU_NVME, VENDOR_REDHAT_QEMU};
+use crate::mmio::{Mapped, map};
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -52,7 +53,7 @@ const NSID: u32 = 1;
 const DID: u16 = 2;
 const IO_WAIT: Bound = Bound::new(s(5), us(50));
 
-type Pair = IoQueuePair<VolatileMmio, CoherentDma>;
+type Pair = IoQueuePair<Mapped, CoherentDma>;
 
 #[derive(Debug, Clone, Copy)]
 struct IoCompletion;
@@ -134,8 +135,8 @@ fn find_dmar() -> Option<&'static [u8]> {
 /// The unit's flushes go through the queue when there is one.
 fn apply(
     ctx: &Ctx,
-    ctrl: &mut Controller<VolatileMmio>,
-    q: &mut Option<InvQueue<VolatileMmio, CoherentDma>>,
+    ctrl: &mut Controller<Mapped>,
+    q: &mut Option<InvQueue<Mapped, CoherentDma>>,
     f: Flush,
 ) -> core::result::Result<(), Failure> {
     match q.as_mut() {
@@ -194,7 +195,7 @@ pub fn translate_nvme(ctx: &mut Ctx) -> Result {
 
     // SAFETY: the DRHD's register page, in the boot page tables' uncached
     // identity map (everything from 2 GiB up); only this scenario touches it.
-    let regs = unsafe { VolatileMmio::new(drhd.address as usize as *mut u8, REG_LEN) };
+    let regs = unsafe { map("intel-iommu", drhd.address as usize as *mut u8, REG_LEN) };
     let keys = ctx
         .pci
         .iter()
@@ -345,7 +346,7 @@ fn nvme_through_domain(
     func: &crate::bus::Function,
     wbuf: &mut CoherentDma,
     rbuf: &CoherentDma,
-    iommu: &Controller<VolatileMmio>,
+    iommu: &Controller<Mapped>,
     sid: SourceId,
 ) -> Result {
     let regs = bar0(func)?;

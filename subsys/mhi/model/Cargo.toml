@@ -1,0 +1,23 @@
+[package]
+name = "pure-mhi-model"
+description = "Software MHI device (MHI/BHI/BHIe registers, PBL/SBL/AMSS boot, command, transfer and event rings, RDDM) implementing pure_sim::Device, for testing pure-mhi and embedding in controller models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "mhi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-mhi"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+mhi.workspace = true
+
+[lints]
+workspace = true

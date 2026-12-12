@@ -355,6 +355,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ath11k"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-ath11k-model",
+ "pure-hw",
+ "pure-mhi",
+ "pure-mhi-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ath11k-model"
+version = "0.1.0"
+dependencies = [
+ "pure-ath11k",
+ "pure-hw",
+ "pure-mhi",
+ "pure-mhi-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-bochs"
 version = "0.1.0"
 dependencies = [
@@ -675,6 +700,7 @@ dependencies = [
  "pure-igb-model",
  "pure-intel-eth",
  "pure-probe",
+ "pure-sff",
  "pure-sim",
 ]
 
@@ -729,6 +755,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-intel-iommu-model",
+ "pure-iommu",
  "pure-probe",
  "pure-sim",
 ]
@@ -797,6 +824,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-iommu"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+ "pure-intel-iommu",
+ "pure-intel-iommu-model",
+ "pure-sim",
+ "pure-smmu-v3",
+ "pure-smmu-v3-model",
+]
+
+[[package]]
 name = "pure-ipmi"
 version = "0.1.0"
 dependencies = [
@@ -819,6 +859,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-iwlwifi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-iwlwifi-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-iwlwifi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-iwlwifi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-ixgbe"
 version = "0.1.0"
 dependencies = [
@@ -829,6 +890,7 @@ dependencies = [
  "pure-intel-eth",
  "pure-ixgbe-model",
  "pure-probe",
+ "pure-sff",
  "pure-sim",
 ]
 
@@ -886,6 +948,48 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-mei",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mhi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-mhi-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mhi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-mhi",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mt76"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-mt76-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mt76-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-mt76",
  "pure-sim",
 ]
 
@@ -1061,6 +1165,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-rtw89"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-rtw89-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-rtw89-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-rtw89",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-scsi"
 version = "0.1.0"
 dependencies = [
@@ -1096,6 +1221,13 @@ dependencies = [
  "pure-hw",
  "pure-sdhci",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-sff"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -1135,6 +1267,7 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-iommu",
  "pure-probe",
  "pure-sim",
  "pure-smmu-v3-model",
@@ -1145,8 +1278,30 @@ name = "pure-smmu-v3-model"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-iommu",
  "pure-sim",
  "pure-smmu-v3",
+]
+
+[[package]]
+name = "pure-sof"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-sof-model",
+]
+
+[[package]]
+name = "pure-sof-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-sof",
 ]
 
 [[package]]
@@ -1368,6 +1523,7 @@ dependencies = [
  "pure-i8042",
  "pure-igb",
  "pure-intel-iommu",
+ "pure-iommu",
  "pure-ipmi",
  "pure-megaraid-sas",
  "pure-nvme",

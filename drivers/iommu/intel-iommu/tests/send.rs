@@ -70,6 +70,21 @@ fn control_futures_are_send() {
         assert_send(&f);
         sizes.push(("disable_queue", size_of_val(&f)));
     }
+    // The shared contracts (`pure-iommu`).
+    let mut root = root;
+    let dom = intel_iommu::Domain::new(page(), 2, &ctrl.unit()).unwrap();
+    let sid = intel_iommu::SourceId::new(0, 3, 0);
+    {
+        let f = iommu::Attach::attach_device(&mut root, &hal, &mut q, sid, &dom);
+        assert_send(&f);
+        sizes.push(("Attach::attach_device", size_of_val(&f)));
+    }
+    {
+        let mut both = ctrl.queued(&mut q);
+        let f = iommu::Invalidate::invalidate(&mut both, &hal, &Flush::NONE);
+        assert_send(&f);
+        sizes.push(("Queued::invalidate", size_of_val(&f)));
+    }
     for (name, size) in sizes {
         eprintln!("{name}: {size} bytes");
         assert!(size < 1024, "{name} future is {size} bytes");

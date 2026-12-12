@@ -1,0 +1,23 @@
+[package]
+name = "pure-rtw89-model"
+description = "Software Realtek rtw89 PCIe Wi-Fi function (DMA rings, WCPU firmware download, H2C/C2H, SER) implementing pure_sim::Device, for testing pure-rtw89"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rtw89_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-rtw89"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+rtw89.workspace = true
+
+[lints]
+workspace = true

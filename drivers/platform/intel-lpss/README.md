@@ -85,8 +85,12 @@ cfg  = intel_lpss::Config::for_pci(key, bar0_bus_addr)?
 lpss = intel_lpss::Controller::new(Window::new(&bar0, LPSS_PRIV_OFFSET), cfg)?
 lpss.init_pci(&pci); lpss.init(hal)?;
 match lpss.cells().function {
-    Function::I2c  => i2c_designware::Controller::new(Window::new(&bar0, 0),
-                          i2c_designware::Config::for_pci(key)?)?  // its own LPSS row
+    Function::I2c  => {                                    // i2c-designware-platdrv's inputs
+        let Props::I2c { sda_hold_ns, sda_fall_ns, scl_fall_ns } = cfg.info.props;
+        let dwc = i2c_designware::Config::for_platform(Some(lpss.clock_rate()? / 1000),
+                      &FwTimings { bus_freq_hz: acpi_speed, sda_hold_ns, sda_fall_ns, scl_fall_ns });
+        i2c_designware::Controller::new(Window::new(&bar0, 0), dwc)?
+    }
     Function::Uart => { lpss.set_clock_rate(16 * baud)?; lpss.enable_clock()?; /* 8250 at Window::new(&bar0, 0) */ }
     Function::Spi  => { lpss.set_clock_rate(hz)?; lpss.enable_clock()?;        /* PXA2xx SSP */ }
 }
@@ -96,14 +100,18 @@ match lpss.cells().function {
 model behind `pure-intel-lpss-model` (both dev-dependencies only): the
 DesignWare attach fails while the block holds the function in reset
 (`COMP_TYPE` reads 0), succeeds after `init`, reads an EEPROM, and works
-again after a suspend/resume and `i2c_dw_init`. A second test checks that
-the two crates' copies of Linux's LPSS I2C rows agree for all 190 ids
-(clock, SDA hold, SDA and SCL fall times).
+again after a suspend/resume and `i2c_dw_init`. A second test composes
+every one of the 190 LPSS I2C rows: the clock and `Props::I2c` this
+crate gives become the DesignWare platform configuration Linux computes
+(clock in kHz, fall times, SDA hold converted with
+`DIV_S64_ROUND_CLOSEST`), and no LPSS id is also an
+`i2c-designware-pcidrv` id.
 
-`pure-i2c-designware` still carries its own `lpss::init` (the reset and
-remap a DesignWare-only caller needs) and its LPSS id rows; with this
-crate in place a follow-up can retire that module in favour of this one
-(noted for the cohesion inbox).
+The split follows Linux's: this crate is `intel-lpss-pci` + `intel-lpss`
+(the id table, reset, remap, clock, LTR); `pure-i2c-designware` is
+`i2c-designware-platdrv` for the function and knows nothing about LPSS.
+It takes the clock and properties as plain `Config` (`for_platform`),
+so the id table and the reset/remap live only here.
 
 ## Verification
 
@@ -116,7 +124,7 @@ T0 (forbid unsafe, pedantic clippy clean, `wasm32-unknown-unknown` and
 | `wire::clock::set_rate`, `Divider` | T3 | Kani `divider_fields` (M and N round-trip, gate bits kept); proptest `divider_limits` (fields, never faster than the input, pass-through at or above it, within 0.1 % of the rate times the prescale); unit tests (115200 baud from 120 MHz exactly, the 1 kHz prescale) |
 | `wire::ltr` | T3 | Kani `ltr_encoding` (every register value and tolerance: only REQ/SCALE/VALUE touched, the reported tolerance never above the asked one and within a unit of it); proptest `ltr_round_trip` |
 | `wire::Function` | T3 | Kani `function_types` |
-| `quirks` | T1 | table lookups, 393 PCI rows with no duplicate, quirk rows by subsystem, ACPI rows; cross-check against `pure-i2c-designware`'s 190 LPSS I2C rows |
+| `quirks` | T1 | table lookups, 393 PCI rows with no duplicate, quirk rows by subsystem, ACPI rows; the 190 I2C rows composed into `pure-i2c-designware`'s platform `Config` (`tests/compose.rs`) |
 | `ctrl` | T2 | scenario and audit tests against the model (below) |
 | whole stack | T2 | `intel_lpss_wasm_demo` (LPSS + DesignWare + EEPROM) builds for `wasm32-wasip1` and runs under wasmtime |
 

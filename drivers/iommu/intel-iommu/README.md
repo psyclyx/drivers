@@ -30,6 +30,7 @@ QEMU's `-device intel-iommu` on q35
 | `Domain<D>`: one second-level table in a page pool; all-or-nothing `map` (largest pages `CAP.SLLPS` allows), `unmap` (never splits a large page), `translate` | `domain.rs` |
 | `InvQueue<M, D>`: queued invalidation as a `DescRing`, sync `submit`/`poll` with one status dword and sequence numbers, IQE drain and ITE/ICE handling (`qi_check_fault()`, `qi_drain_remaining_descs()`), `async invalidate`, `state`/`from_parts` | `qi.rs` |
 | Platform quirks keyed on other functions' `PciKey`: `rwbf_quirk`, `disable_igfx_iommu`, `iommu_skip_te_disable` | `quirks.rs` |
+| The shared IOMMU contracts (`pure-iommu`): `Domain` for `Domain`, `Invalidate` for `Controller` (registers), `Queued` (controller + queue) and `InvQueue`, `InvalidationQueue` for `InvQueue`, `Attach` for `RootTable`, `From<FaultRecord> for iommu::Fault`; `perms_for(Prot)` (`vtdss_pt_iommu_set_prot()`) | `subsys.rs` |
 
 ### Linux files covered
 
@@ -67,6 +68,7 @@ src/table.rs      RootTable<D>
 src/domain.rs     Domain<D>
 src/qi.rs         InvQueue<M, D>
 src/quirks.rs     Quirks (flags!), quirks_for, platform_quirks
+src/subsys.rs     the pure-iommu impls, Queued
 src/error.rs      hw::errors! vocabulary
 src/proofs.rs     Kani harnesses
 tests/            bringup.rs prop.rs audit.rs send.rs against pure-intel-iommu-model via pure-sim
@@ -113,23 +115,24 @@ Decisions recorded here (not Linux's structure):
 * **Leaves never sit in the top-level table** (a 3-level domain maps at
   most 2 MiB pages).
 
-## Toward a shared IOMMU trait
+## The shared IOMMU contracts
 
-The shape both wave-6 IOMMU drivers converge on (lane A: SMMUv3), to lift
-into `subsys/iommu` later without rewriting either:
+`subsys/iommu` (`pure-iommu`) states what this driver and `smmu-v3`
+share; this crate implements it in `subsys.rs`:
 
-| Role | Here | Expected SMMUv3 analogue |
-|------|------|-------------------------|
-| Unit bring-up, global enables, fault/event reporting as plain data | `Controller<M>` (`handoff`, `set_root_table`, `enable_translation`), `IrqHandle::take_irq() -> Irq` | `Controller` (`CR0`/`CR0ACK`, event queue), `take_irq` |
-| Command / invalidation queue: sync submit + poll, async wrapper | `InvQueue::{submit, poll, invalidate}` with wait descriptor | `CMDQ` + `CMD_SYNC` |
-| Translation domain in caller pages, `map(iova, pa, len, perms) / unmap` returning what to invalidate | `Domain<D>::{map, unmap, translate}` → `Flush` | stage-1/2 table in a page pool → `TLBI` commands |
-| Stream / device attach as its own method | `RootTable::{attach, detach}(sid, ContextEntry)` → `Flush` | STE write → `CFGI_STE` |
-| What a change owes, as a value the caller applies | `wire::Flush` (+ `merge`) | a list of invalidation commands |
+| Contract | Here |
+|----------|------|
+| `iommu::Domain` (`Flush = wire::Flush`) | `Domain<D>`: `map` owes `Flush::mapped` (`Some` only under caching mode or `RWBF`), `unmap` owes `Flush::unmapped`; `flushed` releases nothing (tables stay until `into_buffer`); page sizes 4 KiB plus the `CAP.SLLPS` large pages below the top level; `Prot` → `Perms` by `perms_for` (read and write only, as `vtdss_pt_iommu_set_prot()`) |
+| `iommu::Invalidate<Flush>` | `Controller` (register-based, `invalidate`), `Queued` (`ctrl.queued(&mut q)`: `invalidate_queued`, the write-buffer flush by `GCMD` and the rest through the queue), `InvQueue` (refuses a flush owing a write-buffer flush: `Invalid::WriteBufferFlush`) |
+| `iommu::InvalidationQueue<Flush>` | `InvQueue`: `submit` → `Ticket`, `poll` → `Poll` (same refusal) |
+| `iommu::Attach<Domain, Q>` (`Device = SourceId`), any `Q: Invalidate<Flush>` | `RootTable`: `attach(dom.unit(), sid, dom.context_entry())` then the flush; detach clears the entry (the unit blocks the device) then the flush |
+| `iommu::Fault` | `From<FaultRecord>` (VT-d has no present bit: an unmapped page reports `Reason::Permission`) |
 
-The candidate trait surface: `Domain::map/unmap -> Invalidation`,
-`Unit::attach(device, domain) -> Invalidation`,
-`Queue::submit(&Invalidation) -> Ticket`, `Queue::poll(Ticket)`; the
-invalidation value stays driver-specific (an associated type).
+The write-buffer flush is why `InvQueue` alone is not a complete
+invalidator: `GCMD.WBF` has no descriptor, and `GCMD` belongs to the
+`Controller` (its persistent bits), so the pairing `Queued` borrows both
+rather than giving the queue a second `GCMD` writer. Pass-through entries,
+the page pool and the DMAR table stay this driver's.
 
 ## Verification
 
@@ -149,7 +152,9 @@ invalidation value stays driver-specific (an associated type).
 | Whole stack | T2+ | `intel_iommu_wasm_demo` under `wasmtime`; QEMU q35 `intel_iommu_translate_nvme` |
 
 Counts: 13 unit tests, 19 scenario, 7 property, 5 audit and 1 `Send`
-test, 1 doctest; 14 Kani harnesses (`scripts/kani.sh -p intel-iommu`, all successful, the slowest 16 s).
+test, 1 doctest (the `pure-iommu` cross-driver tests also run this driver
+through the shared traits, with register, `Queued` and sync queued
+invalidation); 14 Kani harnesses (`scripts/kani.sh -p intel-iommu`, all successful, the slowest 16 s).
 
 ### The model
 
@@ -169,7 +174,8 @@ type with `IQE`, delay the queue, or vanish.
 `size_of_val` in a debug build over `NopHal`/`PresetMmio`/`HostDma`
 (`tests/send.rs`): `handoff` 736 B, `set_root_table` 512 B, `enable_queue`
 528 B, `enable_translation` 472 B, `invalidate` 576 B, `invalidate_queued`
-552 B, `InvQueue::invalidate` 384 B, `disable_queue` 472 B.
+552 B, `InvQueue::invalidate` 384 B, `disable_queue` 472 B; through `pure-iommu`:
+`Attach::attach_device` 480 B, `Queued`'s `invalidate` 584 B.
 
 ## Performance
 

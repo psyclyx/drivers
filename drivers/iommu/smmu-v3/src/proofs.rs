@@ -5,6 +5,8 @@
 //! every input of the given width (queue geometries are bounded to small
 //! shifts, which the index arithmetic does not depend on).
 
+use iommu::Prot;
+
 use crate::caps::{Caps, Features, IdRegs};
 use crate::queue::fit_shift;
 use crate::quirks::{Firmware, Options, Revs};
@@ -14,8 +16,7 @@ use crate::wire::entry::plan;
 use crate::wire::event::{Event, EventId, encode};
 use crate::wire::pte::{
     ARM_LPAE_MAX_LEVELS, ARM_LPAE_PTE_ADDR_MASK, ARM_LPAE_PTE_AP_RDONLY, ARM_LPAE_PTE_AP_UNPRIV,
-    ARM_LPAE_PTE_VALID, Geometry, MAX_ADDR_BITS, MIN_IAS, Perms, Pte, lvl_shift, pgsize,
-    prot_to_pte,
+    ARM_LPAE_PTE_VALID, Geometry, MAX_ADDR_BITS, MIN_IAS, Pte, lvl_shift, pgsize, prot_to_pte,
 };
 use crate::wire::queue::{Q_OVERFLOW_FLAG, Queue};
 use crate::wire::ste::{
@@ -156,14 +157,14 @@ fn page_table_indices() {
 }
 
 /// Leaf and table descriptors decode to what was encoded at every level,
-/// and the permission bits follow the requested `Perms`.
+/// and the permission bits follow the requested `Prot`.
 #[kani::proof]
 fn page_table_entries() {
     let pa: u64 = kani::any();
     let perms: u32 = kani::any();
     let level: u8 = kani::any();
     kani::assume(level < ARM_LPAE_MAX_LEVELS);
-    let p = Perms(perms & 0x3f);
+    let p = Prot(perms & 0x3f);
     let prot = prot_to_pte(p);
     let leaf = Pte::leaf(pa, prot, level);
     assert!(leaf.is_leaf(level) && !leaf.is_table(level));
@@ -171,11 +172,11 @@ fn page_table_entries() {
     assert_eq!(leaf.0 & ARM_LPAE_PTE_VALID, ARM_LPAE_PTE_VALID);
     assert_eq!(
         leaf.0 & ARM_LPAE_PTE_AP_RDONLY != 0,
-        p.contains(Perms::READ) && !p.contains(Perms::WRITE)
+        p.contains(Prot::READ) && !p.contains(Prot::WRITE)
     );
     assert_eq!(
         leaf.0 & ARM_LPAE_PTE_AP_UNPRIV != 0,
-        !p.contains(Perms::PRIV)
+        !p.contains(Prot::PRIV)
     );
     if level < ARM_LPAE_MAX_LEVELS - 1 {
         let t = Pte::table(pa);

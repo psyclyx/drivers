@@ -3,9 +3,9 @@
 //! A pure, verified, `no_std` driver for the Synopsys DesignWare
 //! `DW_apb_i2c` controller as an I2C master: the hardware knowledge of
 //! Linux `drivers/i2c/busses/i2c-designware-{common,master}.c`, the
-//! per-board parameters of `i2c-designware-pcidrv.c`, and the Intel LPSS
-//! I2C rows of `drivers/mfd/intel-lpss-pci.c` as `i2c-designware-platdrv.c`
-//! consumes them, without the kernel: no regmap, no completion, no
+//! per-board parameters of `i2c-designware-pcidrv.c`, and the clock and
+//! firmware timings `i2c-designware-platdrv.c` takes from its parent or
+//! the firmware, without the kernel: no regmap, no completion, no
 //! runtime PM, no slave mode, no interrupt plumbing. The controller
 //! implements [`i2c::I2c`], so every `pure-i2c` client (and, through
 //! [`i2c::Emulated`], every SMBus client) runs on it.
@@ -14,14 +14,13 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`regs`] | the `DW_IC_*` registers and bits with Linux's names, `bitfield!` types, the LPSS private registers |
+//! | [`regs`] | the `DW_IC_*` registers and bits with Linux's names, `bitfield!` types |
 //! | [`timing`] | pure: SCL HCNT/LCNT (`i2c_dw_scl_hcnt`/`_lcnt`, `i2c_dw_set_timings_master`), speed selection, SDA hold, FIFO depths, the per-step FIFO budgets |
 //! | [`abort`] | pure: `IC_TX_ABRT_SOURCE` decoded (`abort_sources[]`, `i2c_dw_handle_tx_abort`'s classification) |
-//! | [`quirks`] | `dev->flags` as `flags!`, the pcidrv and LPSS board tables, `board_for` |
+//! | [`quirks`] | `dev->flags` as `flags!`, the pcidrv board table, `board_for` |
 //! | [`xfer`] | the data path: [`Transfer`] and its sync service step (`i2c_dw_isr_master` and what it calls) |
 //! | [`ctrl`] | [`Config`]/[`Timeouts`], [`Controller`]: attach, `init`, `disable`, the polled transfer, recovery; `impl I2c` |
 //! | [`access`] | the byte-swapped and 16-bit register access modes as `Mmio` wrappers |
-//! | [`lpss`] | the Intel LPSS reset/remap a function needs before attach |
 //! | [`error`] | the error type |
 //!
 //! ## Who owns what
@@ -67,7 +66,7 @@
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`Controller::new`] (reads `IC_COMP_TYPE`, `IC_COMP_VERSION`, `IC_SDA_HOLD`, `IC_COMP_PARAM_1`, `IC_CON`; writes nothing); [`Config::for_pci`]; [`lpss::init`] first on an LPSS function | `i2c_dw_pci_probe` / `dw_i2c_plat_probe` → `i2c_dw_probe` up to `i2c_dw_init` |
+//! | attach | [`Controller::new`] (reads `IC_COMP_TYPE`, `IC_COMP_VERSION`, `IC_SDA_HOLD`, `IC_COMP_PARAM_1`, `IC_CON`; writes nothing); [`Config::for_pci`] or [`Config::for_platform`] | `i2c_dw_pci_probe` / `dw_i2c_plat_probe` → `i2c_dw_probe` up to `i2c_dw_init` |
 //! | handoff | [`Controller::init`]'s disable: a controller the firmware left enabled or holding the bus is aborted (`IC_ENABLE.ABORT`) and disabled | `__i2c_dw_disable` |
 //! | reset | [`Controller::init`] | `i2c_dw_init` |
 //! | configure | [`Controller::init`] (SCL counts, SDA hold, FIFO thresholds, `IC_CON`) | `i2c_dw_write_timings`, `i2c_dw_configure_mode` |
@@ -79,11 +78,21 @@
 //!
 //! ```text
 //! probe (PCI):
-//!   cfg  = Config::for_pci(PciKey::read_from(&pci))?        // pcidrv or LPSS row; None = not ours
+//!   cfg  = Config::for_pci(PciKey::read_from(&pci))?        // pcidrv row; None = not ours
 //!   cfg  = cfg.with_acpi(&acpi_params)                       // SSCN/FMCN/FPCN/HSCN, if the platform has them
-//!   if cfg.board.is_lpss() { lpss::init(&bar0, bar0_bus_addr) }
 //!   dw   = Controller::new(bar0, cfg)?                       // all ones → Error::Gone
 //!   dw.init(hal).await?
+//!
+//! probe (Intel LPSS function: intel-lpss-pci + platdrv; the caller composes):
+//!   lpss = intel_lpss::Controller::new(Window::new(&bar0, LPSS_PRIV_OFFSET),
+//!            intel_lpss::Config::for_pci(key, bar0_bus_addr)?)?
+//!   lpss.init(hal)?                                          // out of reset, remapped
+//!   let Props::I2c { sda_hold_ns, sda_fall_ns, scl_fall_ns } = lpss.config().info.props
+//!   cfg  = Config::for_platform(Some(lpss.clock_rate()? / 1000),
+//!            &FwTimings { bus_freq_hz: acpi_speed, sda_hold_ns, sda_fall_ns, scl_fall_ns })
+//!   dw   = Controller::new(Window::new(&bar0, lpss.cells().dev.start), cfg)?
+//!
+//! probe (device tree / ACPI): Config::for_platform(clk_khz, &fw_timings).with_flags(match_data)
 //!
 //! client (any pure-i2c client):
 //!   Client::new(Addr::new(0x50)).write_read(&mut dw, hal, &[0], &mut buf).await?;
@@ -111,7 +120,6 @@ pub mod abort;
 pub mod access;
 pub mod ctrl;
 pub mod error;
-pub mod lpss;
 pub mod quirks;
 pub mod regs;
 pub mod timing;
@@ -121,8 +129,10 @@ pub mod xfer;
 mod proofs;
 
 pub use abort::{AbortSource, Cause};
-pub use ctrl::{AcpiCounts, AcpiParams, Config, Controller, HwInfo, IrqHandle, Timeouts};
+pub use ctrl::{
+    AcpiCounts, AcpiParams, Config, Controller, FwTimings, HwInfo, IrqHandle, Timeouts,
+};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
-pub use quirks::{Board, Chip, Flags, Lpss, board_for};
+pub use quirks::{Board, Chip, Flags, board_for};
 pub use timing::{SclCounts, Speed};
 pub use xfer::{Geometry, Irq, Progress, Transfer, take_irq};

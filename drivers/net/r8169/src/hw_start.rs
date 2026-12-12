@@ -1134,8 +1134,7 @@ pub fn hw_aspm_clkreq_enable<R: Mmio>(
 
 /// `rtl8125_set_rx_q_num()`.
 pub fn rtl8125_set_rx_q_num<R: Mmio>(hw: &R, num_rx_rings: u32) {
-    let rx_q_num = num_rx_rings.max(1).ilog2() as u16;
-    hw.modify(Q_NUM_CTRL_8125, |q| (q & !0x001c) | (rx_q_num << 2));
+    hw.modify(Q_NUM_CTRL_8125, |q| crate::rss::q_num_ctrl(q, num_rx_rings));
 }
 
 /// `sw_cnt_1ms_ini` from `rg_saw_cnt`: `(16000000 / rg_saw_cnt) & 0x0fff`.

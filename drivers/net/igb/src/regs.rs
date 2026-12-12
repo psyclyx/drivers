@@ -85,7 +85,7 @@ hw::regs! {
         /// EEPROM arbitration, I210 (`E1000_EEARBC_I210`).
         EEARBC_I210: u32 = 0x12024;
         /// I2C command (`E1000_I2CCMD`).
-        I2CCMD: u32 = 0x01028;
+        I2CCMD: I2ccmd = 0x01028;
         /// EEPROM Write (`E1000_EEWR`).
         EEWR: Eerd = 0x0102C;
         /// Extended Interrupt Cause Set (`E1000_EICS`).
@@ -800,6 +800,26 @@ impl CtrlExt {
     pub const LINK_MODE_SGMII: u32 = 2;
     /// `E1000_CTRL_EXT_LINK_MODE_PCIE_SERDES`.
     pub const LINK_MODE_PCIE_SERDES: u32 = 3;
+}
+
+bitfield! {
+    /// I2C Command (`E1000_I2CCMD_*`): one byte or word over the SFP cage's
+    /// I2C bus (`igb_read_sfp_data_byte()`, `igb_read_phy_reg_i2c()`).
+    pub struct I2ccmd(u32) {
+        /// Data: one byte of an SFP read, or a byte-swapped PHY word.
+        DATA: [0..16],
+        /// Register (byte) address (`E1000_I2CCMD_REG_ADDR_SHIFT`).
+        REG_ADDR: [16..24],
+        /// PHY address (`E1000_I2CCMD_PHY_ADDR_SHIFT`); for an SFP read its
+        /// low bit selects the diagnostics page (`E1000_I2CCMD_SFP_DIAG_ADDR`).
+        PHY_ADDR: [24..27],
+        /// Read, not write (`E1000_I2CCMD_OPCODE_READ`).
+        OPCODE_READ: [27],
+        /// Done (`E1000_I2CCMD_READY`).
+        READY: [29],
+        /// The transaction failed (`E1000_I2CCMD_ERROR`).
+        ERROR: [31],
+    }
 }
 
 bitfield! {

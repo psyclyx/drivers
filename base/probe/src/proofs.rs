@@ -52,3 +52,21 @@ fn place_is_bytewise() {
     };
     assert_eq!(got, want);
 }
+
+/// A `Tally` probe sequence from any hash visits every slot of a table of
+/// 2^0..2^12 slots exactly once in its first `size` steps (so a lookup
+/// that finds no free slot has seen the whole table).
+#[kani::proof]
+fn tally_probe_visits_each_slot_once() {
+    let shift: u32 = kani::any();
+    kani::assume(shift <= 12);
+    let size = 1usize << shift;
+    let h: u64 = kani::any();
+    let i: u64 = kani::any();
+    let j: u64 = kani::any();
+    kani::assume(i < size as u64 && j < size as u64 && i != j);
+    let a = slot(h.wrapping_add(i), size);
+    let b = slot(h.wrapping_add(j), size);
+    assert!(a < size && b < size);
+    assert!(a != b);
+}

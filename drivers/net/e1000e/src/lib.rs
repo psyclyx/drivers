@@ -22,6 +22,7 @@
 //! | [`phy`] | the PHY: MDIC access, paging schemes, wakeup page, autoneg, cable/polarity |
 //! | [`nvm`] | the NVM: `EERD` reads, checksum, MAC address, configuration words |
 //! | [`sem`] | hardware semaphores (`SWSM`, `EXTCNF_CTRL`, `EECD`) as pure protocols |
+//! | [`stats`] | the per-family statistics read plan over `intel_eth::stats` |
 //! | [`chip`] | one row per MAC type: every behaviour Linux selects with a `switch (mac.type)`, as data |
 //! | [`lan`] | the 82571/82572/82573/82574/82583 reset, init and link sequences |
 //! | [`pch`] | ICH/PCH by concern: [`flash`](pch::flash), [`phy`](pch::phy), [`power`](pch::power) (EEE, K1, ULP), [`link`](pch::link), [`filters`](pch::filters) |
@@ -185,6 +186,7 @@ pub mod quirks;
 pub mod regs;
 pub mod rx;
 pub mod sem;
+pub mod stats;
 pub mod tx;
 pub mod wire;
 

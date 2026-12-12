@@ -46,8 +46,11 @@ pub fn device_id_kcs_and_bt(ctx: &mut Ctx) -> Result {
     let hal = &ctx.hal;
     let mut buf = [0u8; 32];
 
-    let mut kcs = Interface::kcs(PortWindow::new(ctx.ports, ISA_KCS_PORT), Config::isa_kcs())
-        .map_err(|e| err("kcs attach", e))?;
+    let mut kcs = Interface::kcs(
+        PortWindow::new(ctx.ports_for("ipmi-kcs"), ISA_KCS_PORT),
+        Config::isa_kcs(),
+    )
+    .map_err(|e| err("kcs attach", e))?;
     let kid = block_on(kcs.identify(hal), || {}).map_err(|e| err("kcs detect", e))?;
     show("kcs", &kid);
     ensure!(sane(&kid), "kcs: implausible Get Device ID {:?}", kid);
@@ -59,8 +62,11 @@ pub fn device_id_kcs_and_bt(ctx: &mut Ctx) -> Result {
     println!("  kcs: global enables {ge:02x?}");
     ensure!(ge.len() == 1, "kcs: global enables {:02x?}", ge);
 
-    let mut bt = Interface::bt(PortWindow::new(ctx.ports, ISA_BT_PORT), Config::isa_bt())
-        .map_err(|e| err("bt attach", e))?;
+    let mut bt = Interface::bt(
+        PortWindow::new(ctx.ports_for("ipmi-bt"), ISA_BT_PORT),
+        Config::isa_bt(),
+    )
+    .map_err(|e| err("bt attach", e))?;
     bt.reset_flags();
     // bt_detect: a failure here keeps Linux's defaults and carries on.
     match block_on(bt.read_bt_capabilities(hal), || {}) {

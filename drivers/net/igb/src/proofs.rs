@@ -17,10 +17,11 @@ use crate::phy::{
     MsType, autoneg_regs, ctrl1000_with_ms_type, force_speed_duplex_regs, m88_cable_length,
     ms_type_from_ctrl1000,
 };
-use crate::quirks::{IvarScheme, MacType};
+use crate::quirks::{IvarScheme, MacType, MediaType};
 use crate::regs::{Ctrl, Eecd, IVAR_VALID, Rah, Status, queue_reg, rdt, tdt};
 use crate::rss::{mrqc_value, rxcsum_value};
 use crate::rx::bsizepkt;
+use crate::sfp::{Reply, SfpMedia, eeprom_words, reply, sfp_media, sfp_read};
 use crate::tx::{MAX_DATA_PER_TXD, data_descriptors_needed};
 use hw::{BusAddr, Segment};
 
@@ -371,4 +372,69 @@ fn queue_register_layout() {
     assert_ne!(tdt(a).offset, tdt(b).offset);
     assert_ne!(rdt(a).offset, tdt(b).offset);
     assert_eq!(queue_reg(0x2800, 0xC000, a) % 0x40, 0);
+}
+
+// ---------------------------------------------------------------------------
+// SFP over I2CCMD
+// ---------------------------------------------------------------------------
+
+/// `igb_read_sfp_data_byte()`'s command is Linux's macro arithmetic for
+/// every byte address, reads, and is refused past `0x1FF`.
+#[kani::proof]
+fn sfp_read_is_linux() {
+    let o: u16 = kani::any();
+    match sfp_read(o) {
+        Some(c) => {
+            assert!(o <= 0x1FF);
+            assert_eq!(c.0, (u32::from(o) << 16) | 0x0800_0000);
+            assert_eq!(reply(c), Reply::Busy);
+        }
+        None => assert!(o > 0x1FF),
+    }
+}
+
+/// A poll is done only with `READY`, and carries data only without
+/// `ERROR`.
+#[kani::proof]
+fn i2ccmd_reply_decodes() {
+    let r: u32 = kani::any();
+    match reply(crate::regs::I2ccmd(r)) {
+        Reply::Busy => assert!(r & (1 << 29) == 0),
+        Reply::Failed => assert!(r & (1 << 29) != 0 && r & (1 << 31) != 0),
+        Reply::Done(d) => {
+            assert!(r & (1 << 29) != 0 && r & (1 << 31) == 0);
+            assert_eq!(u32::from(d), r & 0xFFFF);
+        }
+    }
+}
+
+/// `igb_get_module_eeprom()`'s words cover exactly the bytes asked for
+/// and stay inside the 512-byte dump.
+#[kani::proof]
+fn eeprom_words_cover() {
+    let offset: u16 = kani::any();
+    let len: u16 = kani::any();
+    kani::assume(offset <= 1024 && len <= 1024);
+    match eeprom_words(offset, len) {
+        Some((f, l)) => {
+            assert!(f <= l && 2 * l + 1 < 512);
+            assert!(2 * f <= offset && offset - 2 * f <= 1);
+            assert!(2 * l <= offset + len - 1 && offset + len - 1 <= 2 * l + 1);
+        }
+        None => assert!(len == 0 || u32::from(offset) + u32::from(len) > 512),
+    }
+}
+
+/// `igb_set_sfp_media_type_82575()`: plugged exactly for an SFP or SFF,
+/// SGMII only with a known medium, 1G optics never SGMII.
+#[kani::proof]
+fn sfp_media_is_consistent() {
+    let id: u8 = kani::any();
+    let flags: u8 = kani::any();
+    let m: SfpMedia = sfp_media(id, flags);
+    assert_eq!(m.module_plugged, id == 2 || id == 3);
+    assert!(!m.sgmii_active || m.media != MediaType::Unknown);
+    if m.module_plugged && flags & 0x03 != 0 {
+        assert!(m.media == MediaType::InternalSerdes && !m.sgmii_active);
+    }
 }

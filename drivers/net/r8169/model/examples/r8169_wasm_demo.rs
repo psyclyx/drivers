@@ -26,7 +26,12 @@ fn mac_str(m: &[u8]) -> String {
 }
 
 fn main() {
-    for chip in [Chip::Rtl8168h, Chip::Rtl8125b, Chip::Rtl8169sc] {
+    for chip in [
+        Chip::Rtl8168h,
+        Chip::Rtl8125b,
+        Chip::Rtl8169sc,
+        Chip::Rtl8127a,
+    ] {
         run(chip);
     }
 }
@@ -67,10 +72,11 @@ fn run(chip: Chip) {
     let bytes = Controller::<sim::SimMmio<R8169Model>>::ring_bytes(RING);
     let mut tx = TxQueue::new(sim.alloc(bytes, 256), ctrl.mmio_handle(), RING, ctrl.chip())
         .expect("tx ring");
-    let mut rx = RxQueue::new(sim.alloc(bytes, 256), RING, ctrl.rx_options()).expect("rx ring");
+    let rx_bytes = Controller::<sim::SimMmio<R8169Model>>::rx_ring_bytes(RING);
+    let mut rx = RxQueue::new(sim.alloc(rx_bytes, 256), RING, ctrl.rx_options()).expect("rx ring");
     let bufs: Vec<_> = (0..RING).map(|_| sim.alloc(16 << 10, 64)).collect();
     rx.fill(&sim, bufs.iter().map(DmaBuffer::bus_addr));
-    sim.run(ctrl.up(&sim, &pci, None, &mut tx, &mut rx))
+    sim.run(ctrl.up(&sim, &pci, None, &mut tx, core::slice::from_mut(&mut rx)))
         .expect("up");
 
     let mut link = LinkEvent::NoChange;

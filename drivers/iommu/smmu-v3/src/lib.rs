@@ -19,6 +19,7 @@
 //! | [`strtab`] | the [`StreamTable`] (linear or two-level) and STE updates |
 //! | [`cdtab`] | a linear [`CdTable`] and CD updates |
 //! | [`domain`] | a stage-1 [`Domain`]: page tables in caller pages, map/unmap |
+//! | [`context`] | [`S1Context`]: a domain with its own context descriptor, attachable through [`iommu::Attach`] |
 //! | [`ctrl`] | [`Controller`] (attach, enable, disable, GBPA), [`IrqHandle`], [`Config`], [`Timeouts`] |
 //! | [`error`] | the error type |
 //!
@@ -78,13 +79,15 @@
 //! ## Interrupts
 //!
 //! The SMMU raises GERROR, EVTQ (and PRIQ) interrupts, wired or MSI.
-//! [`IrqHandle::take_irq`] reads `GERROR`/`GERRORN`, acknowledges every
-//! active error except `CMDQ_ERR`, and reports whether the event queue has
-//! records; the owner applies it with [`Controller::on_irq`] (Service
-//! Failure Mode → [`Escalation::Disable`]), drains [`EventQueue::pop`],
-//! and the command queue's owner skips a failed command
-//! ([`CmdQueue::skip_err`]; [`CmdQueue::poll`] does it by itself for a
-//! polled system).
+//! [`IrqHandle::take_irq`] reads `GERROR`/`GERRORN` and the event queue
+//! indices and writes nothing; the owner applies what it found with
+//! [`Controller::on_irq`] (Service Failure Mode → [`Escalation::Disable`]),
+//! drains [`EventQueue::pop`], and hands the active errors to the command
+//! queue's owner, who acknowledges them ([`CmdQueue::acknowledge`]: skip a
+//! failed command, then one `GERRORN` write; [`CmdQueue::poll`] does the
+//! command-error part by itself for a polled system). The queue is
+//! `GERRORN`'s only writer, so two CPUs never undo each other's
+//! acknowledgement.
 //!
 //! ## Lifecycle
 //!
@@ -115,9 +118,10 @@
 //!   cdt = CdTable::new(cd_mem, 0)?
 //!   cdt.write_cd(&hal, &mut cmdq, &[sid], 0, &dom.cd()).await?
 //!   st.write_ste(&hal, &mut cmdq, sid, &Ste::cdtable(cdt.ptr(), S1Dss::Ssid0, false, &caps.stream_opts())).await?
-//! dma: dom.map(&hal, iova, pa, len, Perms::READ | Perms::WRITE)?; give the device `iova`
+//! dma: dom.map(&hal, iova, pa, len, Prot::READ | Prot::WRITE)?; give the device `iova`   // iommu::Prot
 //! unmap: f = dom.unmap(iova, len)?; cmdq.invalidate(&hal, &f.request).await?; dom.flushed(f)
 //! irq:  i = irqh.take_irq(); if smmu.on_irq(i) == Escalation::Disable { smmu.disable(&hal).await? }
+//!       cmdq.acknowledge(&hal, i.gerror)?                                 // the cmdq owner's context
 //!       while let Some(e) = evtq.pop(&hal)? { report(e) }; evtq.take_overflow()
 //! stop: st.write_ste(.., sid, &Ste::bypass(..)) then smmu.disable(&hal).await?
 //! ```
@@ -135,6 +139,7 @@ extern crate std;
 
 pub mod caps;
 pub mod cdtab;
+pub mod context;
 pub mod ctrl;
 pub mod domain;
 pub mod error;
@@ -149,6 +154,7 @@ mod proofs;
 
 pub use caps::{Caps, Features, IdRegs};
 pub use cdtab::CdTable;
+pub use context::S1Context;
 pub use ctrl::{Config, Controller, Escalation, Irq, IrqHandle, State, Timeouts};
 pub use domain::{Domain, DomainConfig, Flush};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
@@ -157,4 +163,4 @@ pub use quirks::{Firmware, Options};
 pub use strtab::StreamTable;
 pub use wire::ste::{CdTablePtr, S1Dss, StreamOpts};
 pub use wire::tlbi::Request;
-pub use wire::{Cd, Cmd, Event, EventId, Perms, Pte, Ste};
+pub use wire::{Cd, Cmd, Event, EventId, Pte, Ste};

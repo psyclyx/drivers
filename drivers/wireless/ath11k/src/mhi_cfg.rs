@@ -1,0 +1,158 @@
+//! The MHI controller tables (`ath11k/mhi.c`, `ath12k/wifi7/mhi.c`) as
+//! `mhi::ControllerConfig` consts, and the controller parameters
+//! `ath11k_mhi_register()` sets (`fbc_download`, `sbl_size`, `seg_len`,
+//! `rddm_size`, the DMA window, `MHI_TIMEOUT_DEFAULT_MS`).
+
+use mhi::{ChannelConfig, ControllerConfig, DbMode, Dir, ErType, EventConfig, FwLoad};
+
+use crate::quirks::{Chip, MhiTable};
+
+/// The QRTR uplink channel number.
+pub const IPCR_UL: u32 = 20;
+/// The QRTR downlink channel number.
+pub const IPCR_DL: u32 = 21;
+/// `SZ_512K`: `sbl_size` and `seg_len`.
+pub const SZ_512K: u32 = 512 * 1024;
+/// `RDDM_DUMP_SIZE`.
+pub const RDDM_DUMP_SIZE: usize = 0x42_0000;
+/// `ATH11K_PCI_DMA_MASK` (36 bits): the device's DMA window.
+pub const DMA_MASK: u64 = (1 << 36) - 1;
+
+const fn ipcr(num: u32, dir: Dir, elements: u32, ee_mask: u32) -> ChannelConfig {
+    ChannelConfig {
+        num,
+        name: "IPCR",
+        num_elements: elements,
+        event_ring: 1,
+        dir,
+        ee_mask,
+        pollcfg: 0,
+        doorbell: DbMode::Disable,
+        ..ChannelConfig::DEFAULT
+    }
+}
+
+/// The two event rings every table has: control (irq 1) and data (irq 2).
+const EVENTS: [EventConfig; 2] = [
+    EventConfig {
+        num_elements: 32,
+        irq_moderation_ms: 0,
+        irq: 1,
+        mode: DbMode::Disable,
+        data_type: ErType::Ctrl,
+        ..EventConfig::DEFAULT
+    },
+    EventConfig {
+        num_elements: 256,
+        irq_moderation_ms: 1,
+        irq: 2,
+        mode: DbMode::Disable,
+        data_type: ErType::Data,
+        ..EventConfig::DEFAULT
+    },
+];
+
+const CH_QCA6390: [ChannelConfig; 2] = [
+    ipcr(IPCR_UL, Dir::ToDevice, 64, 0x4),
+    ipcr(IPCR_DL, Dir::FromDevice, 64, 0x4),
+];
+const CH_QCN9074: [ChannelConfig; 2] = [
+    ipcr(IPCR_UL, Dir::ToDevice, 32, 0x14),
+    ipcr(IPCR_DL, Dir::FromDevice, 32, 0x14),
+];
+const CH_QCN9274: [ChannelConfig; 2] = [
+    ipcr(IPCR_UL, Dir::ToDevice, 32, 0x4),
+    ipcr(IPCR_DL, Dir::FromDevice, 32, 0x4),
+];
+
+/// `ath11k_mhi_config_qca6390`.
+pub static QCA6390: ControllerConfig = ControllerConfig {
+    max_channels: 128,
+    timeout_ms: 2000,
+    ready_timeout_ms: None,
+    buf_len: 8192,
+    channels: &CH_QCA6390,
+    events: &EVENTS,
+};
+
+/// `ath11k_mhi_config_qcn9074`.
+pub static QCN9074: ControllerConfig = ControllerConfig {
+    max_channels: 30,
+    timeout_ms: 10000,
+    ready_timeout_ms: None,
+    buf_len: 0,
+    channels: &CH_QCN9074,
+    events: &EVENTS,
+};
+
+/// `ath12k_wifi7_mhi_config_wcn7850`.
+pub static WCN7850: ControllerConfig = ControllerConfig {
+    max_channels: 128,
+    timeout_ms: 2000,
+    ready_timeout_ms: None,
+    buf_len: 8192,
+    channels: &CH_QCA6390,
+    events: &EVENTS,
+};
+
+/// `ath12k_wifi7_mhi_config_qcn9274`.
+pub static QCN9274: ControllerConfig = ControllerConfig {
+    max_channels: 30,
+    timeout_ms: 10000,
+    ready_timeout_ms: None,
+    buf_len: 0,
+    channels: &CH_QCN9274,
+    events: &EVENTS,
+};
+
+/// The table for a chip.
+#[must_use]
+pub const fn table(t: MhiTable) -> &'static ControllerConfig {
+    match t {
+        MhiTable::Qca6390 => &QCA6390,
+        MhiTable::Qcn9074 => &QCN9074,
+        MhiTable::Wcn7850 => &WCN7850,
+        MhiTable::Qcn9274 => &QCN9274,
+    }
+}
+
+/// `ath11k_mhi_register()` + `ath11k_mhi_start()`: the MHI parameters for
+/// `chip`'s table on a BAR of `reg_len` bytes: FBC download (BHI SBL of up
+/// to 512 KiB, then BHIe in 512 KiB segments), RDDM collection, a 36-bit
+/// DMA window, and `MHI_TIMEOUT_DEFAULT_MS` for every wait.
+#[must_use]
+pub const fn mhi_config(table: MhiTable, timeout_ms: u32, reg_len: usize) -> mhi::Config {
+    let t = self::table(table);
+    let mut c = mhi::Config::new(t, reg_len);
+    c.fw_load = FwLoad::Fbc;
+    c.sbl_size = SZ_512K;
+    c.seg_len = SZ_512K;
+    c.iova_start = 0;
+    c.iova_stop = DMA_MASK;
+    c.rddm = true;
+    c.timeouts = mhi::host::Timeouts::from_ms(timeout_ms, None);
+    c
+}
+
+/// The parameters for a chip row.
+#[must_use]
+pub const fn for_chip(chip: &Chip, reg_len: usize) -> mhi::Config {
+    mhi_config(chip.mhi, chip.mhi_timeout_ms, reg_len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_validate() {
+        for t in [
+            MhiTable::Qca6390,
+            MhiTable::Qcn9074,
+            MhiTable::Wcn7850,
+            MhiTable::Qcn9274,
+        ] {
+            table(t).validate().unwrap();
+        }
+    }
+}

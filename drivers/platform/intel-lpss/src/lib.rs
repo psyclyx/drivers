@@ -14,7 +14,10 @@
 //! controller: an LPSS I2C function is a `pure-i2c-designware`
 //! controller, a UART a DesignWare 8250 (`pure-uart8250`), the SPI a
 //! PXA2xx SSP. The caller composes them (driver → driver edges are not
-//! allowed); see "Wiring it into a kernel".
+//! allowed), handing each its input clock ([`Controller::clock_rate`]) and
+//! the row's software-node properties ([`Props`]) as plain configuration,
+//! as Linux's `intel-lpss` hands them to the child driver; see "Wiring it
+//! into a kernel".
 //!
 //! ## Layers
 //!
@@ -77,10 +80,11 @@
 //!   lpss.init(hal)?;                                       // out of reset, remapped
 //!   let cells = lpss.cells();
 //!   match cells.function {
-//!     Function::I2c => {                                   // pure-i2c-designware
+//!     Function::I2c => {                                   // pure-i2c-designware (platdrv)
 //!       let Props::I2c { sda_hold_ns, sda_fall_ns, scl_fall_ns } = cfg.info.props;
-//!       let dw = i2c_designware::Controller::new(Window::new(&bar0, cells.dev.start),
-//!                  i2c_designware::Config::for_pci(key)?)?;   // its LPSS row
+//!       let fw  = FwTimings { bus_freq_hz: acpi_speed, sda_hold_ns, sda_fall_ns, scl_fall_ns };
+//!       let dwc = i2c_designware::Config::for_platform(Some(lpss.clock_rate()? / 1000), &fw);
+//!       let dw  = i2c_designware::Controller::new(Window::new(&bar0, cells.dev.start), dwc)?;
 //!       dw.init(hal).await?;
 //!     }
 //!     Function::Uart => { lpss.set_clock_rate(baud * 16)?; lpss.enable_clock()?; /* 8250 at cells.dev */ }

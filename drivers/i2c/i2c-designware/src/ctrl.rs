@@ -3,7 +3,8 @@
 //!
 //! | Here | Linux |
 //! |------|-------|
-//! | [`Config::for_pci`] | `i2c_dw_pci_probe` / `intel_lpss_pci_probe` + `dw_i2c_plat_probe` table and property handling |
+//! | [`Config::for_pci`] | `i2c_dw_pci_probe` table handling |
+//! | [`Config::for_platform`] | `dw_i2c_plat_probe` clock and property handling |
 //! | [`Controller::new`] | `i2c_dw_init_regmap`, `i2c_dw_set_sda_hold`, `i2c_dw_set_fifo_size`, `i2c_dw_probe_master` (reads only) |
 //! | [`Controller::init`] | `i2c_dw_init` (+ `i2c_dw_probe`'s interrupt mask) |
 //! | [`Controller::disable`] | `i2c_dw_disable` (`__i2c_dw_disable`'s abort and disable loops) |
@@ -82,6 +83,22 @@ pub struct AcpiCounts {
     pub lcnt: u16,
     /// SDA hold (`IC_SDA_HOLD` value).
     pub sda_hold: u32,
+}
+
+/// The `struct i2c_timings` fields `i2c_parse_fw_timings` fills from the
+/// device's properties and this driver uses (0 / `None`: absent).
+/// Reading the properties is the caller's; for an Intel LPSS function they
+/// are `pure-intel-lpss`'s `Props::I2c`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FwTimings {
+    /// `clock-frequency`.
+    pub bus_freq_hz: Option<u32>,
+    /// `i2c-sda-hold-time-ns`.
+    pub sda_hold_ns: u32,
+    /// `i2c-sda-falling-time-ns` (0 = 300 ns).
+    pub sda_fall_ns: u32,
+    /// `i2c-scl-falling-time-ns` (0 = 300 ns).
+    pub scl_fall_ns: u32,
 }
 
 /// What `i2c_dw_acpi_configure` reads from the device's ACPI methods
@@ -167,11 +184,10 @@ impl Config {
         }
     }
 
-    /// Linux's configuration for a board row: the row's forced speed or
-    /// fast mode (`i2c_dw_adjust_bus_speed` with no firmware speed), its
-    /// clock, its legacy counts and SDA hold (`i2c_dw_pci_probe`), or its
-    /// software-node timings with the SDA hold converted from ns
-    /// (`dw_i2c_plat_probe`).
+    /// Linux's configuration for a `pcidrv` board row: the row's forced
+    /// speed or fast mode (`i2c_dw_adjust_bus_speed` with no firmware
+    /// speed), its clock, its legacy counts and SDA hold
+    /// (`i2c_dw_pci_probe`).
     #[must_use]
     pub const fn for_board(board: Board) -> Self {
         let mut c = Self::new(
@@ -182,18 +198,12 @@ impl Config {
             },
         );
         c.board = board;
-        c.sda_fall_ns = board.sda_fall_ns;
-        c.scl_fall_ns = board.scl_fall_ns;
         if let Some(t) = board.scl_sda {
             c.counts.ss_hcnt = t.ss_hcnt;
             c.counts.fs_hcnt = t.fs_hcnt;
             c.counts.ss_lcnt = t.ss_lcnt;
             c.counts.fs_lcnt = t.fs_lcnt;
             c.sda_hold_time = t.sda_hold_time;
-        } else if let Some(k) = board.clk_khz
-            && board.sda_hold_ns != 0
-        {
-            c.sda_hold_time = sda_hold_from_ns(k, board.sda_hold_ns);
         }
         if board.flags.contains(Flags::MODEL_WANGXUN_SP) {
             c.fifo_depth = Some((TXGBE_TX_FIFO_DEPTH, TXGBE_RX_FIFO_DEPTH));
@@ -201,12 +211,51 @@ impl Config {
         c
     }
 
-    /// Linux's configuration for the PCI function `id`
-    /// (`i2c_designware_pci_ids[]`, then the LPSS I2C rows); `None` if
-    /// neither driver binds it.
+    /// Linux's configuration for the PCI function `key`
+    /// (`i2c_designware_pci_ids[]`); `None` if `i2c-designware-pcidrv`
+    /// does not bind it. An Intel LPSS I2C function is not a `pcidrv`
+    /// function: `pure-intel-lpss` binds it, and its clock and timings
+    /// come here through [`for_platform`](Self::for_platform).
     #[must_use]
     pub fn for_pci(key: PciKey) -> Option<Self> {
         quirks::board_for(key).map(Self::for_board)
+    }
+
+    /// `dw_i2c_plat_probe`: a controller its parent or the firmware
+    /// describes, with input clock `clk_khz` (`clk_get_rate` on the
+    /// device's clock; `None` when it has none, which keeps the counts
+    /// the firmware left) and the `i2c_parse_fw_timings` properties. The
+    /// bus speed is the properties' or fast mode; the SDA hold is
+    /// converted from ns with the clock (`DIV_S64_ROUND_CLOSEST(clk_khz *
+    /// sda_hold_ns, MICRO)`). An Intel LPSS I2C function is this, with
+    /// `pure-intel-lpss`'s clock and `Props::I2c` timings.
+    // linux: dw_i2c_plat_probe(), i2c_dw_fw_parse_and_configure()
+    #[must_use]
+    pub const fn for_platform(clk_khz: Option<u32>, fw: &FwTimings) -> Self {
+        let mut c = Self::new(
+            clk_khz,
+            match fw.bus_freq_hz {
+                Some(hz) => hz,
+                None => timing::I2C_MAX_FAST_MODE_FREQ,
+            },
+        );
+        c.sda_fall_ns = fw.sda_fall_ns;
+        c.scl_fall_ns = fw.scl_fall_ns;
+        if let Some(k) = clk_khz
+            && fw.sda_hold_ns != 0
+        {
+            c.sda_hold_time = sda_hold_from_ns(k, fw.sda_hold_ns);
+        }
+        c
+    }
+
+    /// With `flags` added to the row's (`dev->flags |= match data`: what a
+    /// platform match table, such as the ACPI ids with
+    /// `ACCESS_NO_IRQ_SUSPEND`, gives a firmware-described controller).
+    #[must_use]
+    pub const fn with_flags(mut self, flags: Flags) -> Self {
+        self.board.flags = Flags(self.board.flags.0 | flags.0);
+        self
     }
 
     /// With another bus speed (an `I2cSerialBus` or `clock-frequency`

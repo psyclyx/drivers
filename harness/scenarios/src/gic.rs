@@ -25,13 +25,13 @@ use gic::{
     Config, CpuIf, CpuInterface, Distributor, Firmware, Priorities, Redistributor, Trigger, rdist,
     v2,
 };
-use hal_baremetal::VolatileMmio;
 use hw::Mmio;
 use hw::hal::block_on;
 use hw::wait::{self, Bound};
 
 use crate::arm_timer;
 use crate::ctx::Ctx;
+use crate::mmio::{Mapped, map};
 use crate::runner::Result;
 use crate::{ensure, fail, println, skip};
 
@@ -170,7 +170,7 @@ fn wait_ack<T>(ctx: &Ctx, mut ack: impl FnMut() -> Option<T>) -> Option<T> {
 pub fn timer_irq(ctx: &mut Ctx) -> Result {
     // SAFETY: the distributor on `-M virt` (64 KiB on GICv3, 4 KiB on
     // GICv2), device memory, used only by this scenario.
-    let gicd = unsafe { VolatileMmio::new(GICD as *mut u8, 0x1_0000) };
+    let gicd = unsafe { map("gic-dist", GICD as *mut u8, 0x1_0000) };
     // GICv2's ICPIDR2 first: its distributor is one 4 KiB page, so GICv3's
     // GICD_PIDR2 at 0xffe8 would abort there, while 0xfe8 is a reserved
     // RAZ word on GICv3.
@@ -184,7 +184,7 @@ pub fn timer_irq(ctx: &mut Ctx) -> Result {
     skip!("no GIC at {GICD:#x}")
 }
 
-fn gicv3(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
+fn gicv3(ctx: &mut Ctx, gicd: Mapped) -> Result {
     let hal = &ctx.hal;
     // EL1 without EL2: Linux runs EOI mode 0 (`!is_hyp_mode_available()`).
     let cfg = Config::for_regs(&gicd, &Firmware::default(), false);
@@ -210,13 +210,13 @@ fn gicv3(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
         fail!("gic_dist_init: {e}");
     }
     // SAFETY: the redistributor region on `-M virt,highmem=off`.
-    let region = unsafe { VolatileMmio::new(GICR as *mut u8, GICR_LEN) };
+    let region = unsafe { map("gic-redist", GICR as *mut u8, GICR_LEN) };
     let off = match rdist::find(&region, GICR_LEN, None, false, aff) {
         Ok(o) => o,
         Err(e) => fail!("gic_populate_rdist: {e}"),
     };
     // SAFETY: this PE's RD_base + SGI_base frames inside that region.
-    let rd_regs = unsafe { VolatileMmio::new((GICR + off) as *mut u8, 0x2_0000) };
+    let rd_regs = unsafe { map("gic-redist", (GICR + off) as *mut u8, 0x2_0000) };
     let rd = match Redistributor::new(rd_regs, cfg) {
         Ok(r) => r,
         Err(e) => fail!("redistributor: {e}"),
@@ -325,7 +325,7 @@ fn gicv3(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
     Ok(())
 }
 
-fn gicv2(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
+fn gicv2(ctx: &mut Ctx, gicd: Mapped) -> Result {
     let hal = &ctx.hal;
     let cfg = Config::for_gicv2(&Firmware::default(), false, GICC_LEN);
     let dist = match v2::Distributor::new(gicd, cfg) {
@@ -333,10 +333,7 @@ fn gicv2(ctx: &mut Ctx, gicd: VolatileMmio) -> Result {
         Err(e) => fail!("distributor: {e}"),
     };
     // SAFETY: the GICv2 CPU interface on `-M virt`, banked per CPU.
-    let cpu = v2::CpuInterface::new(
-        unsafe { VolatileMmio::new(GICC as *mut u8, GICC_LEN) },
-        &cfg,
-    );
+    let cpu = v2::CpuInterface::new(unsafe { map("gic-cpu", GICC as *mut u8, GICC_LEN) }, &cfg);
     if let Err(e) = dist.init() {
         fail!("distributor init: {e}");
     }

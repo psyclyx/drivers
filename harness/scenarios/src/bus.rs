@@ -12,12 +12,12 @@
 //!
 //! The [`Topology`] it returns is the scenarios' device table
 //! ([`Ctx::pci`](crate::Ctx::pci)); a scenario looks its device up by
-//! [`PciId`](hw::PciId) and hands the driver
+//! [`PciId`] and hands the driver
 //! `FunctionConfig::new(&ctx.cfg, func.bdf)` as its `impl PciConfig`.
 
 use hal_baremetal::VolatileMmio;
-use hw::PciConfig;
 use hw::hal::block_on;
+use hw::{PciConfig, PciId};
 use pci::assign::AssignOutcome;
 use pci::regs::{PCI_COMMAND, PCI_COMMAND_IO, PCI_COMMAND_MASTER, PCI_COMMAND_MEMORY};
 use pci::topology::Topology;
@@ -28,6 +28,7 @@ pub use pci::wire::Range;
 pub use pci::{Bdf, Function, FunctionConfig};
 
 use crate::hal::QemuHal;
+use crate::mmio::{Mapped, counted};
 use crate::runner::Failure;
 
 /// Upper bound on functions recorded; `virt` with our devices has 23.
@@ -72,8 +73,9 @@ pub fn bring_up(
     Ok((topo, out))
 }
 
-/// Map memory BAR `n` of `f` as a [`VolatileMmio`].
-pub fn bar(f: &Function, n: usize) -> Result<VolatileMmio, Failure> {
+/// Map memory BAR `n` of `f`, its accesses counted under the device's
+/// name ([`device_tag`]).
+pub fn bar(f: &Function, n: usize) -> Result<Mapped, Failure> {
     let Some(r) = f.bar_mem(n) else {
         crate::fail!("{} has no memory BAR{n}", f.bdf);
     };
@@ -81,12 +83,35 @@ pub fn bar(f: &Function, n: usize) -> Result<VolatileMmio, Failure> {
     // MMIO window, which is device memory (MMU off on virt, mapped uncached
     // by the q35 boot page tables), and enabled memory decoding. A BAR is
     // wrapped once per scenario and the scenarios run sequentially.
-    Ok(unsafe { VolatileMmio::new(r.start as *mut u8, r.size() as usize) })
+    let regs = unsafe { VolatileMmio::new(r.start as *mut u8, r.size() as usize) };
+    Ok(counted(device_tag(f.id()), regs))
 }
 
 /// Map memory BAR 0 of `f`.
-pub fn bar0(f: &Function) -> Result<VolatileMmio, Failure> {
+pub fn bar0(f: &Function) -> Result<Mapped, Failure> {
     bar(f, 0)
+}
+
+/// The name a function's register accesses are counted under: its
+/// driver's `DEVICE`, so the summary lines up with that driver's waits;
+/// `"pci"` for a function no scenario has a driver for.
+pub fn device_tag(id: PciId) -> &'static str {
+    const QEMU: u16 = crate::ctx::VENDOR_REDHAT_QEMU;
+    const INTEL: u16 = crate::ctx::VENDOR_INTEL;
+    match (id.vendor, id.device) {
+        (QEMU, 0x0010) => "nvme",
+        (QEMU, 0x000d) => "xhci",
+        (QEMU, 0x0007) => "sdhci",
+        (QEMU, 0x0013) => "ufs",
+        (INTEL, 0x2922) => "ahci",
+        (INTEL, 0x10d3) => "e1000e",
+        (INTEL, 0x10c9) => "igb",
+        (INTEL, 0x2668) => "hda",
+        (0x1000, _) => "megaraid-sas",
+        (0x1234, 0x1111) => "bochs",
+        (crate::ctx::VENDOR_VIRTIO, _) => "virtio",
+        _ => "pci",
+    }
 }
 
 #[cfg(target_arch = "x86_64")]

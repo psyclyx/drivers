@@ -60,6 +60,9 @@ hw::errors! {
         QueueFull => "no free command slot",
         /// A tag that is not outstanding.
         Tag(u8) => "tag {} is not outstanding",
+        /// A [`crate::io::QueueState`] no queue of the given shape can be in:
+        /// the consumer outside the reply queue, or a tag beyond the slots.
+        QueueState => "queue state does not fit the queue",
     }
 
     /// Controller properties this driver does not support.

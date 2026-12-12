@@ -25,7 +25,7 @@ pub use cd::{Cd, Tcr};
 pub use cmd::Cmd;
 pub use entry::Plan;
 pub use event::{Event, EventId};
-pub use pte::{Perms, Pte};
+pub use pte::Pte;
 pub use queue::Queue;
 pub use ste::Ste;
 

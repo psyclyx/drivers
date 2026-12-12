@@ -26,6 +26,7 @@ on bare-metal aarch64 (`harness/boot-qemu`, scenario `igb_arp_roundtrip`).
 | Tx ring: `igb_xmit_frame_ring()`/`igb_tx_map()` as a pure descriptor fill over `(BusAddr, len)` segments, the context descriptor for checksum/TSO/VLAN (`igb_tx_csum()`, `igb_tso()`), the 82575 per-ring context index, `EOP|RS` on the last descriptor, the three-slot gap of `igb_maybe_stop_tx()`, handle-based in-order reclaim, `TX_WAKE_THRESHOLD` | `tx.rs` |
 | Rx ring: refill from caller `BusAddr`s, `RDT` doorbell, the `igb_clean_rx_irq()` loop body (multi-buffer frames via `EOP`, frame errors vs `NETIF_F_RXALL`, VLAN, checksum, RSS hash, timestamp flag), `SRRCTL.BSIZEPKT` encoding | `rx.rs` |
 | Interrupts: `ICR` decode (`igb_intr()`, `igb_msix_other()`), the three vector schemes (82575 `MSIXBM`, 82576 column-major `IVAR`, 82580+ row-major `IVAR`), `EIMS` masks, the `EITR` encodings, [`IrqHandle`] (`take_irq`, `rearm_*`); the ITR algorithm is `intel_eth::itr` | `irq.rs` |
+| SFP modules behind `I2CCMD`, pure only: the `igb_read_sfp_data_byte()` and `igb_read_phy_reg_i2c()` commands and replies, the medium `igb_set_sfp_media_type_82575()` picks from the SFF-8472 identifier and Ethernet compliance bytes (`sff`), the word span of `igb_get_module_eeprom()`; the module-info decision is `sff::module_info` (`DdmPolicy::Ignored`, as `igb_get_module_info()`) | `sfp.rs`, `regs::I2ccmd` |
 | RSS: key words, the default redirection table, `RETA` encoding (82575's 7:6 field), `MRQC` (RSS, VMDq, VMDq+RSS), `RXCSUM.PCSD/CRCOFL` | `rss.rs` |
 | MAC: RAR with pool bits (`igb_rar_set_index()`), MTA (`igb_hash_mc_addr()`), UTA, VFTA (with the I350 ten-write erratum), speed/duplex (I354 2.5G), collision distance, `igb_force_mac_fc()`, watermarks and the PBA arithmetic of `igb_reset()`, the IEEE pause resolution of `igb_config_fc_after_link_up()`, PCIe master disable, auto-read-done, completion timeout, LEDs (`igb_id_led_init()`), clear-on-read counters | `mac.rs` |
 | PHY: `MDIC` with `READY`/`ERROR`, IGP paging (82575/82576) and direct access (82580+), the per-access `SW_FW_SYNC` PHY semaphore, `igb_get_phy_id()` and classification, reset block, `igb_phy_hw_reset()`, cfg-done (`EEMNGCTL`/`EEMNGCTL_I210`), IGP3 init script, soft reset, `igb_phy_has_link()`, autoneg advertisement with flow control, `igb_copper_link_setup_m88()`/`_m88_gen2()`/`_igp()`/`_82580()`, forced speed/duplex with the M88 DSP reset, D0 LPLU, downshift, master/slave, cable length, power up/down | `phy.rs` |
@@ -120,6 +121,7 @@ unknown address.
 | `nvm` pure functions | T3 | Kani: word size a power of two in 64..=32768 (`nvm_word_size`), per-port regions disjoint (`nvm_port_offsets_disjoint`), iNVM records round-trip (`invm_record_roundtrip`); proptest: `checksum_word` completes any image to `0xBABA` |
 | `phy` pure functions | T3 | Kani: advertisement keeps foreign bits, never 1000/half, pause per mode (`autoneg_regs_rules`); forced speed/duplex consistent in `CTRL` and `BMCR` (`force_speed_duplex_consistent`); master/slave round-trip (`ms_type_roundtrip`); cable-length table ordered (`m88_cable_length_ordered`) |
 | `irq` pure functions | T3 | Kani: IVAR entries in range and pairwise disjoint for both schemes (`ivar_entries_are_disjoint`), IVAR byte round-trip (`ivar_byte_roundtrip`), MSIXBM/EIMS bit layout (`msixbm_and_eims`), `EITR` encoding (`eitr_encoding`); the ITR state machine in `intel-eth`; proptests against transcriptions of `igb_update_ring_itr()`/`igb_set_itr()` |
+| `sfp` | T3 | Kani: `I2CCMD` SFP command is Linux's macro arithmetic for every address and refused past `0x1FF` (`sfp_read_is_linux`), reply decode (`i2ccmd_reply_decodes`), module-EEPROM word span (`eeprom_words_cover`), media decision consistent (`sfp_media_is_consistent`); unit tests of every branch of `igb_set_sfp_media_type_82575()`; proptests of the same. Not exercised against a device: nothing calls it until SerDes/SGMII attach exists |
 | `rss`, `rx::bsizepkt`, `tx::data_descriptors_needed`, queue registers | T3 | Kani: `MRQC` modes (`mrqc_modes`), `BSIZEPKT` exact (`bsizepkt_exact`), descriptor count covers every byte with at most one spare per segment (`descriptors_cover_segments`), queue register layout (`queue_register_layout`); proptest: `RETA` round-trip per MAC |
 | `TxQueue`, `RxQueue` | T1/T2 | Proptest state machines against reference FIFOs (free/in-flight accounting, the gap, in-order reclaim, tail registers; slot order on receive); scenario tests against the 82576 model: single/multi-segment transmit, chunking, VLAN insertion, UDP checksum offload verified end to end, TSO context, ring full and reclaim order, receive, verified Rx checksum, wraparound, starvation, multi-buffer frames, frame errors vs `rx_all`, VLAN strip and filter, unicast/broadcast/promiscuous filtering, MAC loopback |
 | `Controller` bring-up, link, filters, interrupts | T2 | Scenario tests: attach writes nothing, SerDes/SGMII refused, reset order (`GIO_MASTER_DISABLE` < `RCTL=0` < `CTRL.RST` < `SLU` < `FCRTH` < `VET`), second reset does not re-identify, watchdog link up/down/flaps with flow-control resolution, the watchdog's returned deadline (2 s, and 100 ms steps while the partner's receiver settles, never sleeping), control futures `Send` over a `Sync` BAR, ring/`SRRCTL`/thresholds/`VMOLR`/`RLPML`/`MRQC` programming, legacy vector 0 and MSI-X layout (`GPIE`, `IVAR_MISC`, vector 1 asserted on Tx), receive filters, VLAN table, down/reset/configure/up, PHY and NVM access, PHY power, `set_mac_addr`, `init_pci`, forced speed |
@@ -127,8 +129,8 @@ unknown address.
 | Ordering and removal (`tests/audit.rs`) | T2 | `probe::audit::fences` and `probe::audit::sync` clean over bring-up to link, a transmitted frame reclaimed and a received frame read back and reposted; a `probe::Faulty` over `probe::fault::Removal::after(k)`, each control step under `Sim::run_within`, sweep over every `k` of attach, reset, NVM checksum, MAC read, `configure` and the watchdog up to link (2,206 accesses), and a second sweep over everything after link up: a frame out and reclaimed, a frame in and reposted, `take_irq`, `update_stats`, the watchdog, `down`, `reset`, `configure`, `up` and the watchdog to link again (2,108 more): every run ends in `Kind::Gone` or, when removal comes after the last value it decides on, in the clean outcome |
 | Whole stack | T2+ | `igb_wasm_demo` under `wasmtime` (probe, link, Tx, Rx, hang, recovery); `boot-qemu` on aarch64 against QEMU 11's `-device igb`: ARP for the user-net gateway and its reply |
 
-Counts: 27 unit tests, 66 scenario tests (`bringup` 22, `datapath` 19,
-`faults` 21, `audit` 4), 14 property tests, 21 Kani harnesses here (`scripts/kani.sh -p
+Counts: 29 unit tests, 66 scenario tests (`bringup` 22, `datapath` 19,
+`faults` 21, `audit` 4), 17 property tests, 25 Kani harnesses here (`scripts/kani.sh -p
 igb`) plus the 20 in `intel-eth` that moved with the shared code (35 before
 the split), 11 model unit tests. The `no_std`, no-`unsafe`, no-allocation claim is checked
 by the `wasm32-unknown-unknown` and `x86_64-unknown-none` builds in
@@ -190,6 +192,21 @@ irq:      let ev = irq.take_irq(); (owner) ctrl.on_irq(ev); ... irq.rearm_queue(
   PCS registers, `igb_set_sfp_media_type_82575()` over I2C, media auto-sense):
   `Controller::new` returns `Unsupported::SerdesLink`. Copper through the internal
   PHY (the common case and QEMU's) is complete.
+* SFP module access is pure only (`sfp.rs` over the `sff` crate). Linux reads
+  the module solely on non-copper media: `igb_set_sfp_media_type_82575()`
+  runs at attach for the SGMII and PCIe-SerDes link modes, and
+  `igb_get_module_info()`/`_eeprom()` return `-EOPNOTSUPP` on copper. Those
+  ports are refused at attach, so a register sequence here (power the cage
+  via `CTRL_EXT.SDP3_DATA`/`I2C_ENA`, poll `I2CCMD.READY` 200 × 50 µs, the
+  3 × 100 ms identifier retry, restore `CTRL_EXT`) would have no caller and
+  no QEMU coverage (QEMU's igb is copper-only); it lands with SerDes/SGMII
+  attach, over these functions. Note for that author: Linux's
+  `igb_get_module_info()` reads bytes 94 and 92 through
+  `igb_read_phy_reg_i2c()` (a byte-swapped word) and keeps `& 0xFF`, while
+  `igb_get_module_eeprom()` undoes the same swap with `be16_to_cpus()`; the
+  two cannot both take the addressed byte, so the first probably reads
+  bytes 95 and 93. Read the addressed bytes with `sfp_read` and decide with
+  `sff::module_info`.
 * The I210 flashless PLL workaround (`igb_pll_workaround_i210()`, which needs
   configuration-space writes around a PHY reset) is logged and skipped; the
   82575 no-EEPROM init script (`igb_reset_init_script_82575()`) likewise.

@@ -6,18 +6,22 @@
 //! slowest wait against that wait's bound. Observation only: nothing here
 //! changes a scenario's outcome.
 //!
-//! Register traffic per operation would need every scenario's register
-//! block wrapped in `probe::Traced`; the per-driver `tests/audit.rs` runs
-//! do that under `sim`.
+//! Then the register traffic: per device, its register (and on x86 port)
+//! reads and writes over the run and its busiest registers, from the
+//! [`probe::Tally`] every scenario's counted blocks record into
+//! ([`crate::mmio`]).
 
 use core::cell::RefCell;
 use core::time::Duration;
 
+use core::fmt::Write;
 use hw::event::Event;
-use probe::Record;
+
 use probe::metrics::Counters;
+use probe::{Record, RegCount};
 
 use crate::println;
+use crate::runner::ArrayString;
 
 /// Distinct `(device, wait label)` pairs kept; more are counted in
 /// `waits_untracked` and reported.
@@ -60,9 +64,15 @@ struct Device {
     limit: Duration,
 }
 
+/// Print the waits, then the register traffic.
+pub fn summary() {
+    waits();
+    registers();
+}
+
 /// Print one line per device that waited, in order of first wait, then
 /// the run's lifecycle transitions and ignored failures.
-pub fn summary() {
+fn waits() {
     let Ok(c) = METRICS.0.try_borrow() else {
         return;
     };
@@ -117,5 +127,146 @@ pub fn summary() {
             "  not shown: {} waits past the label table, {extra} labels past the device table",
             c.waits_untracked
         );
+    }
+}
+
+/// Busiest registers shown per device.
+const TOP: usize = 4;
+
+/// Per device, folded from the register table at print time.
+#[derive(Clone, Copy)]
+struct Traffic {
+    tag: &'static str,
+    reads: u64,
+    writes: u64,
+    regs: u32,
+    top: [Option<RegCount>; TOP],
+}
+
+impl Traffic {
+    fn total(&self) -> u64 {
+        self.reads + self.writes
+    }
+
+    /// Fold one register in, keeping the `TOP` busiest in order.
+    fn add(&mut self, c: RegCount) {
+        self.reads += c.reads;
+        self.writes += c.writes;
+        self.regs += 1;
+        let mut c = Some(c);
+        for t in &mut self.top {
+            if c.map_or(0, |c| c.total()) > t.map_or(0, |t| t.total()) {
+                core::mem::swap(t, &mut c);
+            }
+        }
+    }
+}
+
+/// Print one line per device whose registers were counted, busiest
+/// first: reads, writes, distinct registers, and its busiest registers
+/// (offset in the block, or `port` and the absolute port number).
+fn registers() {
+    let tally = crate::mmio::REGS.tally();
+    let mut devs: [Option<Traffic>; 48] = [None; 48];
+    let mut extra = 0u64;
+    for c in tally.iter() {
+        let Some(slot) = devs.iter_mut().find(|d| d.is_none_or(|d| d.tag == c.tag)) else {
+            extra += c.total();
+            continue;
+        };
+        slot.get_or_insert(Traffic {
+            tag: c.tag,
+            reads: 0,
+            writes: 0,
+            regs: 0,
+            top: [None; TOP],
+        })
+        .add(c);
+    }
+    if devs[0].is_none() {
+        println!("registers: none counted");
+        return;
+    }
+    devs.sort_unstable_by_key(|d| core::cmp::Reverse(d.map_or(0, |d| d.total())));
+    println!("registers (accesses over the whole run; busiest registers as reads/writes):");
+    for d in devs.iter().flatten() {
+        let names = map_for(d.tag).map(probe::decode::with);
+        let mut line = ArrayString::<256>::new();
+        for (i, c) in d.top.iter().flatten().enumerate() {
+            let sep = if i == 0 { " " } else { ", " };
+            let name = names.filter(|_| !c.port).and_then(|n| n.name(c.offset));
+            let _ = match name {
+                Some(name) => write!(line, "{sep}{name} {}/{}", c.reads, c.writes),
+                None if c.port => {
+                    write!(line, "{sep}port {:#x} {}/{}", c.offset, c.reads, c.writes)
+                }
+                None => write!(line, "{sep}{:#x} {}/{}", c.offset, c.reads, c.writes),
+            };
+        }
+        println!(
+            "  {:<14} {:>7} reads {:>7} writes in {:>3} regs;{line}",
+            d.tag, d.reads, d.writes, d.regs
+        );
+    }
+    if tally.untracked() > 0 || extra > 0 {
+        println!(
+            "  not shown: {} accesses past the {}-register table, {extra} past the device table",
+            tally.untracked(),
+            crate::mmio::REG_SLOTS
+        );
+    }
+}
+
+/// The driver's register map for a counted tag, to name its busiest
+/// registers (MMIO only: port tags count absolute port numbers).
+fn map_for(tag: &str) -> Option<hw::regmap::RegMap> {
+    match tag {
+        #[cfg(feature = "nvme")]
+        "nvme" => Some(nvme::regs::NVME),
+        #[cfg(feature = "ahci")]
+        "ahci" => Some(ahci::regs::AHCI),
+        #[cfg(feature = "e1000e")]
+        "e1000e" => Some(e1000e::regs::E1000E),
+        #[cfg(feature = "igb")]
+        "igb" => Some(igb::regs::IGB),
+        #[cfg(feature = "hda")]
+        "hda" => Some(hda::regs::HDA),
+        #[cfg(feature = "ufs")]
+        "ufs" => Some(ufs::regs::UFS),
+        #[cfg(feature = "sdhci")]
+        "sdhci" => Some(sdhci::regs::SDHCI),
+        #[cfg(feature = "megaraid-sas")]
+        "megaraid-sas" => Some(megaraid_sas::regs::MEGASAS),
+        #[cfg(feature = "virtio")]
+        "virtio-common" => Some(virtio::pci::modern::regs::VIRTIO_PCI_COMMON),
+        #[cfg(feature = "virtio")]
+        "virtio-isr" => Some(virtio::pci::modern::regs::VIRTIO_PCI_ISR_CFG),
+        #[cfg(feature = "virtio")]
+        "virtio-notify" => Some(virtio::pci::modern::regs::VIRTIO_PCI_NOTIFY_CFG),
+        #[cfg(feature = "virtio")]
+        "virtio-mmio" => Some(virtio::mmio::regs::VIRTIO_MMIO),
+        #[cfg(feature = "bochs")]
+        "bochs" => Some(bochs::regs::BOCHS_MMIO),
+        #[cfg(target_arch = "aarch64")]
+        "pl011" => Some(pl011::regs::PL011),
+        #[cfg(feature = "pl031")]
+        "pl031" => Some(pl031::regs::PL031),
+        #[cfg(feature = "smmu-v3")]
+        "smmu-v3" => Some(smmu_v3::regs::SMMU),
+        #[cfg(feature = "intel-iommu")]
+        "intel-iommu" => Some(intel_iommu::regs::DMAR),
+        #[cfg(feature = "hpet")]
+        "hpet" => Some(hpet::regs::HPET),
+        #[cfg(feature = "apic")]
+        "apic" => Some(apic::regs::LAPIC),
+        #[cfg(feature = "apic")]
+        "ioapic" => Some(apic::regs::IOAPIC),
+        #[cfg(feature = "gic")]
+        "gic-dist" => Some(gic::regs::gicd::GICD),
+        #[cfg(feature = "gic")]
+        "gic-redist" => Some(gic::regs::gicr::GICR),
+        #[cfg(feature = "tpm")]
+        "tpm" => Some(tpm::regs::TIS),
+        _ => None,
     }
 }

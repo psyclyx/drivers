@@ -17,7 +17,9 @@ use crate::phy::Phy;
 use crate::phy_config::rlen_word;
 use crate::quirks::{CHIP_INFOS, ChipLookup, MacVersion, chip_version};
 use crate::regs::{Ocpdr, cpcmd, rxcfg, txcfg};
-use crate::rx::rx_verdict_rss;
+use crate::rss::{self, HashType, VectorRole};
+use crate::rx::{RxQueue, rx_verdict_rss, shadow_offset};
+use crate::wire::rx::rss as rss_bits;
 use crate::wire::rx::{MIN_PKT_SIZE, RxDesc, RxStatus, rx_read_desc, rx_to_asic_opts1, rx_verdict};
 use crate::wire::tx::{L3, L4, LEN_MASK, TD_MSS_MAX, TxDesc, TxOffload, TxOpts, tx_opts1, v2};
 use crate::wire::{RX_BUF_SIZE, RxVerdict, desc};
@@ -315,6 +317,7 @@ fn feature_bits_are_local() {
         rx_vlan: kani::any(),
         rx_all: kani::any(),
         rx_fcs: kani::any(),
+        rx_hash: kani::any(),
     };
     let cp: u16 = kani::any();
     let own = cpcmd::RX_CHK_SUM | cpcmd::RX_VLAN;
@@ -386,5 +389,124 @@ fn chip_columns_agree() {
     assert_eq!(IrqRegs::for_chip(c, 1) == IrqRegs::Legacy16, !c.is_8125());
     assert!(c.jumbo_readrq == 512 || c.jumbo_readrq == 4096);
     assert!(c.irq_vectors == 1 || c.rss);
+    // RSS columns: only RSS chips have queues and a vector minimum.
+    assert_eq!(c.rss, c.rx_queues > 1);
+    assert!(c.rx_queues.is_power_of_two() && c.rx_queues <= rss::MAX_RX_QUEUES);
+    assert!(c.min_irq_vectors >= 1 && c.min_irq_vectors <= c.irq_vectors);
+    assert_eq!(c.rss, c.min_irq_vectors > 1);
     assert_eq!(c.coalesce_8125.is_some(), c.is_8125());
+}
+
+// ---------------------------------------------------------------------------
+// RSS (RTL8127A)
+// ---------------------------------------------------------------------------
+
+/// `rtl8169_set_rx_ring_num()`: for every chip, vector count and wanted
+/// queue count the ring count is a power of two, at most the chip's
+/// queues and the wanted count, the largest such when the vectors reach
+/// the chip's minimum, and one otherwise.
+#[kani::proof]
+fn rss_ring_count_ladder() {
+    let c = any_chip();
+    let nvecs: u32 = kani::any();
+    let wanted: u32 = kani::any();
+    let r = rss::rx_rings(c, nvecs, wanted);
+    assert!(r.is_power_of_two() && r <= c.rx_queues && r <= wanted.max(1));
+    if nvecs < c.min_irq_vectors {
+        assert!(r == 1);
+    } else {
+        assert!(r * 2 > wanted.max(1).min(c.rx_queues));
+    }
+}
+
+/// `RSS_CTRL_8125` and `Q_NUM_CTRL_8125` for every ring count Linux uses:
+/// the counts land in their fields as `ilog2`, the table size is 128, no
+/// bit outside the defined fields is set, and `Q_NUM_CTRL` keeps every
+/// other bit of its old value.
+#[kani::proof]
+fn rss_control_words() {
+    let shift: u32 = kani::any();
+    kani::assume(shift <= 3);
+    let rings = 1u32 << shift;
+    let v = rss::rss_ctrl(rings);
+    assert!(v.get(crate::regs::RssCtrl::CPU_NUM) == shift);
+    assert!(v.get(crate::regs::RssCtrl::HASH) == 7);
+    assert!(v.0 & !0x0007_1f3f == 0);
+    let old: u16 = kani::any();
+    let q = rss::q_num_ctrl(old, rings);
+    assert!(q & !crate::regs::RTL_RX_Q_NUM_MASK == old & !crate::regs::RTL_RX_Q_NUM_MASK);
+    assert!(u32::from((q & crate::regs::RTL_RX_Q_NUM_MASK) >> 2) == shift);
+}
+
+/// `rtl8169_store_reta()`: the entry a hash selects from the programmed
+/// dwords is the table's entry at `hash mod 128`, for every hash and every
+/// value of that entry.
+#[kani::proof]
+#[kani::unwind(33)]
+fn rss_table_packing() {
+    let mut table = [0u8; rss::INDIR_ENTRIES];
+    let hash: u32 = kani::any();
+    let idx = (hash % 128) as usize;
+    table[idx] = kani::any();
+    let w = rss::reta_words(&table);
+    assert!(rss::reta_entry(&w, hash) == table[idx]);
+}
+
+/// `rtl8169_store_rss_key()`: key byte `i` is byte `i % 4` of dword
+/// `i / 4`, for every byte value.
+#[kani::proof]
+#[kani::unwind(11)]
+fn rss_key_packing() {
+    let mut key = [0u8; rss::KEY_SIZE];
+    let i: usize = kani::any();
+    kani::assume(i < rss::KEY_SIZE);
+    key[i] = kani::any();
+    let w = rss::key_words(&key);
+    assert!((w[i / 4] >> (8 * (i % 4))) as u8 == key[i]);
+}
+
+/// The RSS write-back's hash (`rtl8169_rx_hash()`) and the vector layout
+/// (`rtl8169_request_irq()`) for all inputs; `RDSAR` of rings 1..8 stays
+/// in its block below `RSS_CTRL_8125`, dword aligned, one pair per ring.
+#[kani::proof]
+fn rss_decode_and_layout() {
+    let info: u32 = kani::any();
+    let result: u32 = kani::any();
+    match rss::rx_hash(info, result) {
+        None => assert!(info & rss_bits::INFO_L3_MASK == 0),
+        Some(h) => {
+            assert!(info & rss_bits::INFO_L3_MASK != 0 && h.value == result);
+            assert!((h.kind == HashType::L4) == (info & rss_bits::INFO_L4_MASK != 0));
+        }
+    }
+    let v: u32 = kani::any();
+    let rings: u32 = kani::any();
+    kani::assume(rings >= 1 && rings <= rss::MAX_RX_QUEUES);
+    match rss::vector_role(v, rings) {
+        Some(VectorRole::Rx(q)) => assert!(q == v && q < rings),
+        Some(VectorRole::Tx) => assert!(v == rss::TX_VECTOR),
+        Some(VectorRole::Link) => assert!(v == rss::LINK_VECTOR),
+        None => assert!(v >= rings && v != rss::TX_VECTOR && v != rss::LINK_VECTOR),
+    }
+    let q: u32 = kani::any();
+    kani::assume(q >= 1 && q < rss::MAX_RX_QUEUES);
+    let low = rss::rdsar(q);
+    assert!(low % 8 == 0 && low >= 0x4000 && low + 8 <= 0x4040);
+    assert!(low + 8 <= crate::regs::RSS_CTRL_8125.offset);
+}
+
+/// The Rx address shadow: for every ring size Linux allows and every
+/// slot, the slot's 8 bytes lie after every descriptor and inside
+/// `RxQueue::bytes(count)`, and two slots never share a byte.
+#[kani::proof]
+fn rx_shadow_layout() {
+    let count: u32 = kani::any();
+    kani::assume(count >= 2 && count <= 1024);
+    let a: u32 = kani::any();
+    let b: u32 = kani::any();
+    kani::assume(a < count && b < count && a != b);
+    let (sa, sb) = (shadow_offset(count, a), shadow_offset(count, b));
+    let bytes = RxQueue::<hw::dma::HostDma<[u8; 0]>>::bytes(count);
+    assert!(sa >= count as usize * crate::wire::DESC_SIZE && sa + 8 <= bytes);
+    assert!(sa + 8 <= sb || sb + 8 <= sa);
 }

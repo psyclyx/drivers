@@ -48,8 +48,11 @@ fn show(t: &RtcTime) -> impl core::fmt::Display {
 /// flag, round-trip an NVRAM byte.
 pub fn clock_alarm_nvram(ctx: &mut Ctx) -> Result {
     let hal = &ctx.hal;
-    let mut rtc = Controller::new(PortWindow::new(ctx.ports, RTC_PORT), Config::pc())
-        .map_err(|e| err("attach", e))?;
+    let mut rtc = Controller::new(
+        PortWindow::new(ctx.ports_for("rtc-cmos"), RTC_PORT),
+        Config::pc(),
+    )
+    .map_err(|e| err("attach", e))?;
     println!(
         "  valid {} encoding {:?}, alarm range {:?}, nvram {} B",
         rtc.is_valid(),

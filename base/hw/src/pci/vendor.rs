@@ -13,6 +13,8 @@
 pub const PCI_SIG: u16 = 0x0001;
 /// `PCI_VENDOR_ID_LOONGSON`.
 pub const LOONGSON: u16 = 0x0014;
+/// `PCI_VENDOR_ID_ITTIM`.
+pub const ITTIM: u16 = 0x0b48;
 /// `PCI_VENDOR_ID_ATI`.
 pub const ATI: u16 = 0x1002;
 /// `PCI_VENDOR_ID_DEC`.
@@ -63,6 +65,8 @@ pub const CMEDIA: u16 = 0x13f6;
 pub const SAMSUNG: u16 = 0x144d;
 /// `PCI_VENDOR_ID_GIGABYTE`.
 pub const GIGABYTE: u16 = 0x1458;
+/// `PCI_VENDOR_ID_MEDIATEK`.
+pub const MEDIATEK: u16 = 0x14c3;
 /// `PCI_VENDOR_ID_BROADCOM`.
 pub const BROADCOM: u16 = 0x14e4;
 /// `PCI_VENDOR_ID_VMWARE`.

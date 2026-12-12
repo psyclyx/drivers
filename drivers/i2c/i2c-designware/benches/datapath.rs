@@ -15,7 +15,7 @@ use i2c_designware::regs::{
     IC_RAW_INTR_STAT, IC_RXFLR, INTR_RX_FULL, INTR_TX_EMPTY,
 };
 use i2c_designware::timing::{self, SclCounts, TimingInputs};
-use i2c_designware::{AbortSource, Config, Controller, Progress};
+use i2c_designware::{AbortSource, Config, Controller, FwTimings, Progress};
 use i2c_designware_model::{DesignWareModel, ModelConfig};
 use i2c_model::Eeprom;
 use sim::{DMA_BASE, Sim};
@@ -25,6 +25,14 @@ type BenchHal = NopHal;
 
 /// A controller over a register array that says: DesignWare 2.01a, 64-deep
 /// FIFOs, initialised and ready.
+/// An LPSS I2C function as `intel-lpss` describes it (`bxt_i2c_info`).
+const BXT: FwTimings = FwTimings {
+    bus_freq_hz: None,
+    sda_hold_ns: 42,
+    sda_fall_ns: 171,
+    scl_fall_ns: 208,
+};
+
 fn controller(regs: &Regs) -> Controller<&Regs> {
     regs.set_word(IC_COMP_TYPE.offset, COMP_TYPE_VALUE);
     regs.set_word(IC_COMP_VERSION.offset, 0x3230_312a);
@@ -32,7 +40,7 @@ fn controller(regs: &Regs) -> Controller<&Regs> {
         IC_COMP_PARAM_1.offset,
         (63 << 16) | (63 << 8) | (3 << 2) | 0x82,
     );
-    let cfg = Config::for_pci(hw::PciKey::new(hw::PciId::new(0x8086, 0x51e8))).unwrap();
+    let cfg = Config::for_platform(Some(133_000), &BXT);
     let mut dw = Controller::new(regs, cfg).unwrap();
     block_on(dw.init(&BenchHal::new()), || {}).unwrap();
     dw
@@ -151,7 +159,7 @@ fn bench(c: &mut Criterion) {
         let sim = Sim::new(model, DMA_BASE);
         sim.set_tracing(false);
         sim.with_device(|d, _| d.bus_mut().set_recording(false));
-        let cfg = Config::for_pci(hw::PciKey::new(hw::PciId::new(0x8086, 0x51e8))).unwrap();
+        let cfg = Config::for_platform(Some(133_000), &BXT);
         let mut dw = Controller::new(sim.mmio(), cfg).unwrap();
         sim.run(dw.init(&sim)).unwrap();
         let c = Client::new(a);

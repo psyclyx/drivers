@@ -113,6 +113,14 @@ name = "pure-intel-iommu"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-iommu",
+]
+
+[[package]]
+name = "pure-iommu"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
 ]
 
 [[package]]

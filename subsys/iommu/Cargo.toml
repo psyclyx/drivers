@@ -1,0 +1,28 @@
+[package]
+name = "pure-iommu"
+description = "Pure, verified, no_std IOMMU core: the domain, invalidation, attach and fault contracts every IOMMU driver in this workspace implements (Linux include/linux/iommu.h's iommu_domain_ops and iommu_ops, without the IOMMU core)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "iommu"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+smmu-v3.workspace = true
+smmu-v3-model.workspace = true
+intel-iommu.workspace = true
+intel-iommu-model.workspace = true
+
+[lints]
+workspace = true

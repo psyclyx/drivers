@@ -370,6 +370,17 @@ pub enum FrameKind {
 }
 
 impl FrameKind {
+    /// The layout a frame of `cmd` uses: `MFI_CMD_LD_READ`/`LD_WRITE` are I/O
+    /// frames, every other SCSI command a pass-through frame.
+    #[inline]
+    #[must_use]
+    pub const fn of_cmd(c: u8) -> Self {
+        match c {
+            cmd::LD_READ | cmd::LD_WRITE => Self::Io,
+            _ => Self::Pthru,
+        }
+    }
+
     /// Offset of the SGL.
     #[inline]
     #[must_use]
@@ -688,10 +699,7 @@ impl ScsiFrame {
     #[inline]
     #[must_use]
     pub const fn kind(&self) -> FrameKind {
-        match self.cmd {
-            cmd::LD_READ | cmd::LD_WRITE => FrameKind::Io,
-            _ => FrameKind::Pthru,
-        }
+        FrameKind::of_cmd(self.cmd)
     }
 
     /// `megasas_build_ldio()` / `megasas_build_dcdb()`: write the frame

@@ -1,0 +1,322 @@
+//! The WLFW QMI client over QRTR (`qmi.c`, `net/qrtr/af_qrtr.c`), as a
+//! pure value: it builds the packets the host sends on the MHI `IPCR` up
+//! channel and digests the packets the firmware sends down. Transport
+//! (which MHI buffers carry the bytes) is the caller's.
+//!
+//! The QRTR side is what the host needs to talk to one remote node: answer
+//! the firmware node's `HELLO`, learn the WLFW server from its
+//! `NEW_SERVER` announcement, acknowledge `confirm_rx` with `RESUME_TX`.
+//! The QMI side tracks one outstanding request (Linux's `qmi_txn`) and
+//! classifies indications.
+//!
+//! ```text
+//! client.on_packet(down, &mut reply)? -> QmiRx::Reply(n)        // HELLO / RESUME_TX: send reply[..n] up
+//!                                    -> QmiRx::ServerUp(addr)    // WLFW found
+//! n = client.request(&mut up, msg::WLAN_MODE, |b, txn| wire::qmi::wlan_mode(b, txn, mode::NORMAL))?
+//! client.on_packet(down, ..)? -> QmiRx::Response { msg, result } // matches the txn
+//!                            -> QmiRx::Indication(Indication::FwReady)
+//! ```
+
+use crate::error::{Fault, Invalid, Result};
+use crate::wire::qmi::{self, Indication, Message, QMI_INDICATION, QMI_RESPONSE};
+use crate::wire::qrtr::{self, Addr, Header, Server, ty};
+
+/// Host-side QRTR node id (`qrtr_local_nid`'s default).
+pub const HOST_NODE: u32 = 1;
+/// The host client's port.
+pub const HOST_PORT: u32 = 0x4000;
+
+/// What a packet from the firmware meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QmiRx {
+    /// Send `reply[..n]` up (a `HELLO` answer or a `RESUME_TX`).
+    Reply(usize),
+    /// The WLFW server announced itself.
+    ServerUp(Addr),
+    /// The WLFW server left (`DEL_SERVER` / `BYE`).
+    ServerDown,
+    /// The response to the outstanding request.
+    Response {
+        /// Message id.
+        msg: u16,
+        /// `Ok`, or the `(result, error)` pair.
+        result: core::result::Result<(), (u16, u16)>,
+    },
+    /// An indication.
+    Indication(Indication),
+    /// Nothing for the caller.
+    Nothing,
+}
+
+/// One WLFW client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QmiClient {
+    local: Addr,
+    instance: u32,
+    server: Option<Addr>,
+    remote_node: Option<u32>,
+    txn: u16,
+    pending: Option<(u16, u16)>,
+}
+
+impl QmiClient {
+    /// A client for the WLFW instance `service_ins_id` (the chip row's
+    /// `qmi_service_ins_id`).
+    #[must_use]
+    pub const fn new(service_ins_id: u8) -> Self {
+        Self {
+            local: Addr {
+                node: HOST_NODE,
+                port: HOST_PORT,
+            },
+            instance: qrtr::wlfw_instance(service_ins_id),
+            server: None,
+            remote_node: None,
+            txn: 0,
+            pending: None,
+        }
+    }
+
+    /// The WLFW server, once announced.
+    pub const fn server(&self) -> Option<Addr> {
+        self.server
+    }
+
+    /// Is a request outstanding?
+    pub const fn pending(&self) -> Option<u16> {
+        match self.pending {
+            Some((_, m)) => Some(m),
+            None => None,
+        }
+    }
+
+    /// Forget the outstanding request (it timed out).
+    pub const fn abandon(&mut self) {
+        self.pending = None;
+    }
+
+    /// Forget the server and the remote node (the firmware restarted).
+    pub const fn reset(&mut self) {
+        self.server = None;
+        self.remote_node = None;
+        self.pending = None;
+    }
+
+    /// Build a QMI request for message `msg` with `encode` (which lays the
+    /// QMI message for the transaction id it is given) inside a QRTR data
+    /// packet to the WLFW server, into `out`. One request at a time.
+    pub fn request(
+        &mut self,
+        out: &mut [u8],
+        msg: u16,
+        encode: impl FnOnce(&mut [u8], u16) -> core::result::Result<usize, qmi::QmiError>,
+    ) -> Result<usize> {
+        let Some(server) = self.server else {
+            return Err(Invalid::State.into());
+        };
+        if self.pending.is_some() || out.len() < qrtr::HDR_LEN {
+            return Err(Invalid::State.into());
+        }
+        self.txn = self.txn.wrapping_add(1).max(1);
+        let (hdr, body) = out.split_at_mut(qrtr::HDR_LEN);
+        let n = encode(body, self.txn)?;
+        let h = Header {
+            ty: ty::DATA,
+            src: self.local,
+            confirm_rx: false,
+            size: n as u32,
+            dst: server,
+        };
+        hdr.copy_from_slice(&h.encode());
+        let padded = n.next_multiple_of(4);
+        if qrtr::HDR_LEN + padded > out.len() {
+            return Err(Invalid::NoRoom {
+                need: qrtr::HDR_LEN + padded,
+                have: out.len(),
+            }
+            .into());
+        }
+        out[qrtr::HDR_LEN + n..qrtr::HDR_LEN + padded].fill(0);
+        self.pending = Some((self.txn, msg));
+        Ok(qrtr::HDR_LEN + padded)
+    }
+
+    fn ctrl(&self, out: &mut [u8], cmd: u32, to: Addr, body: &[u8]) -> Result<usize> {
+        let h = Header {
+            ty: cmd,
+            src: Addr {
+                node: self.local.node,
+                port: qrtr::PORT_CTRL,
+            },
+            confirm_rx: false,
+            size: 0,
+            dst: to,
+        };
+        Ok(qrtr::build(out, &h, body)?)
+    }
+
+    /// Digest one packet from the firmware; a reply the host must send
+    /// goes into `reply`.
+    pub fn on_packet(&mut self, pkt: &[u8], reply: &mut [u8]) -> Result<QmiRx> {
+        let (h, payload) = Header::parse(pkt)?;
+        match h.ty {
+            ty::HELLO => {
+                self.remote_node = Some(h.src.node);
+                // `qrtr_node_rx_work()`: answer HELLO with HELLO.
+                let mut b = [0u8; qrtr::CTRL_LEN];
+                b[..4].copy_from_slice(&ty::HELLO.to_le_bytes());
+                let n = self.ctrl(
+                    reply,
+                    ty::HELLO,
+                    Addr {
+                        node: h.src.node,
+                        port: qrtr::PORT_CTRL,
+                    },
+                    &b,
+                )?;
+                Ok(QmiRx::Reply(n))
+            }
+            ty::NEW_SERVER => match Server::decode(payload) {
+                Some(s) if s.service == qmi::QMI_SERVICE_ID_WLFW && s.instance == self.instance => {
+                    let a = Addr {
+                        node: s.node,
+                        port: s.port,
+                    };
+                    self.server = Some(a);
+                    Ok(QmiRx::ServerUp(a))
+                }
+                _ => Ok(QmiRx::Nothing),
+            },
+            ty::DEL_SERVER | ty::BYE => {
+                let gone = match (h.ty, Server::decode(payload), self.server) {
+                    (ty::BYE, _, Some(s)) => h.src.node == s.node,
+                    (_, Some(d), Some(s)) => d.node == s.node && d.port == s.port,
+                    _ => false,
+                };
+                if gone {
+                    self.reset();
+                    Ok(QmiRx::ServerDown)
+                } else {
+                    Ok(QmiRx::Nothing)
+                }
+            }
+            ty::DATA => {
+                if h.confirm_rx {
+                    // The sender wants flow-control credit back; the
+                    // caller sends this before handling the message.
+                    let mut b = [0u8; qrtr::CTRL_LEN];
+                    b[..4].copy_from_slice(&ty::RESUME_TX.to_le_bytes());
+                    b[4..8].copy_from_slice(&self.local.node.to_le_bytes());
+                    b[8..12].copy_from_slice(&self.local.port.to_le_bytes());
+                    let _ = self.ctrl(reply, ty::RESUME_TX, h.src, &b)?;
+                }
+                let m = Message::parse(payload)?;
+                match m.hdr.ty {
+                    QMI_RESPONSE => match self.pending {
+                        Some((txn, msg)) if txn == m.hdr.txn && msg == m.hdr.msg => {
+                            self.pending = None;
+                            Ok(QmiRx::Response {
+                                msg,
+                                result: m.result()?,
+                            })
+                        }
+                        // A late answer to an abandoned request.
+                        _ => Ok(QmiRx::Nothing),
+                    },
+                    QMI_INDICATION => Ok(QmiRx::Indication(Indication::of(m.hdr.msg))),
+                    _ => Ok(QmiRx::Nothing),
+                }
+            }
+            _ => Ok(QmiRx::Nothing),
+        }
+    }
+
+    /// A response's result as this crate's error.
+    pub fn check(msg: u16, result: core::result::Result<(), (u16, u16)>) -> Result<()> {
+        result.map_err(|(result, error)| Fault::QmiResult { msg, result, error }.into())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::many_single_char_names, clippy::single_match_else)]
+mod tests {
+    use super::*;
+    #[allow(unused_imports)]
+    use std::{vec, vec::Vec};
+
+    fn pkt(t: u32, src: Addr, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; 128];
+        let n = qrtr::build(
+            &mut out,
+            &Header {
+                ty: t,
+                src,
+                confirm_rx: false,
+                size: 0,
+                dst: Addr {
+                    node: 1,
+                    port: HOST_PORT,
+                },
+            },
+            payload,
+        )
+        .unwrap();
+        out.truncate(n);
+        out
+    }
+
+    #[test]
+    fn hello_server_request_response() {
+        let mut c = QmiClient::new(1);
+        let fw = Addr {
+            node: 3,
+            port: qrtr::PORT_CTRL,
+        };
+        let mut reply = [0u8; 64];
+        assert!(matches!(
+            c.on_packet(&pkt(ty::HELLO, fw, &[2, 0, 0, 0]), &mut reply)
+                .unwrap(),
+            QmiRx::Reply(52)
+        ));
+        let s = Server {
+            cmd: ty::NEW_SERVER,
+            service: 0x45,
+            instance: qrtr::wlfw_instance(1),
+            node: 3,
+            port: 9,
+        };
+        assert_eq!(
+            c.on_packet(&pkt(ty::NEW_SERVER, fw, &s.encode()), &mut reply)
+                .unwrap(),
+            QmiRx::ServerUp(Addr { node: 3, port: 9 })
+        );
+        let mut up = [0u8; 128];
+        let n = c
+            .request(&mut up, qmi::msg::WLAN_MODE, |b, t| {
+                qmi::wlan_mode(b, t, qmi::mode::NORMAL)
+            })
+            .unwrap();
+        let (h, body) = Header::parse(&up[..n]).unwrap();
+        assert_eq!(h.dst, Addr { node: 3, port: 9 });
+        let txn = Message::parse(body).unwrap().hdr.txn;
+        // The response.
+        let mut b = [0u8; 32];
+        let mut w = qmi::Writer::new(&mut b, QMI_RESPONSE, txn, qmi::msg::WLAN_MODE);
+        w.tlv(qmi::RESULT_TLV, &[&[0, 0, 0, 0]]);
+        let m = w.finish().unwrap();
+        let rx = c
+            .on_packet(
+                &pkt(ty::DATA, Addr { node: 3, port: 9 }, &b[..m]),
+                &mut reply,
+            )
+            .unwrap();
+        assert_eq!(
+            rx,
+            QmiRx::Response {
+                msg: qmi::msg::WLAN_MODE,
+                result: Ok(())
+            }
+        );
+        assert_eq!(c.pending(), None);
+    }
+}

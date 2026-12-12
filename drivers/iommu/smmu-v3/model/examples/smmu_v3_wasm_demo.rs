@@ -9,10 +9,11 @@
 //! ```
 
 use hw::DmaBuffer;
+use iommu::Prot;
 use sim::Sim;
 use smmu_v3::wire::ste::S1Dss;
 use smmu_v3::{
-    CdTable, CmdQueue, Config, Controller, Domain, DomainConfig, EventQueue, Firmware, Perms, Ste,
+    CdTable, CmdQueue, Config, Controller, Domain, DomainConfig, EventQueue, Firmware, Ste,
     StreamTable,
 };
 use smmu_v3_model::{ModelConfig, SmmuModel};
@@ -64,14 +65,8 @@ fn main() {
     let mut buf = sim.alloc(4096, 4096);
     buf.write_bytes(0, b"hello from physical memory");
     buf.sync_for_device(0, 26);
-    dom.map(
-        &sim,
-        IOVA,
-        buf.bus_addr().0,
-        4096,
-        Perms::READ | Perms::WRITE,
-    )
-    .unwrap();
+    dom.map(&sim, IOVA, buf.bus_addr().0, 4096, Prot::READ | Prot::WRITE)
+        .unwrap();
     let mut got = vec![0u8; 26];
     sim.with_device(|m, cx| m.dma(cx, SID, IOVA, &mut got, false))
         .expect("translated read");

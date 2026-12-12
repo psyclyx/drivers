@@ -32,11 +32,28 @@ fn main() {
         lpss.has_idma(),
         cfg.info.clk_rate / 1_000_000
     );
-    if let Props::I2c { sda_hold_ns, .. } = cfg.info.props {
-        println!("  software node: i2c-sda-hold-time-ns = {sda_hold_ns}");
-    }
-    let before =
-        i2c_designware::Controller::new(sim.mmio(), i2c_designware::Config::for_pci(key).unwrap());
+    // The kernel glue: the cell's clock and software node become the
+    // DesignWare platform configuration (`dw_i2c_plat_probe`).
+    let Props::I2c {
+        sda_hold_ns,
+        sda_fall_ns,
+        scl_fall_ns,
+    } = cfg.info.props
+    else {
+        unreachable!("an I2C row")
+    };
+    println!("  software node: i2c-sda-hold-time-ns = {sda_hold_ns}");
+    let clk_khz = u32::try_from(lpss.clock_rate().expect("clock") / 1000).ok();
+    let dw_cfg = i2c_designware::Config::for_platform(
+        clk_khz,
+        &i2c_designware::FwTimings {
+            bus_freq_hz: None,
+            sda_hold_ns,
+            sda_fall_ns,
+            scl_fall_ns,
+        },
+    );
+    let before = i2c_designware::Controller::new(sim.mmio(), dw_cfg);
     println!("DesignWare attach while in reset: {:?}", before.err());
     lpss.init(&sim).expect("init");
     let cells = lpss.cells();
@@ -45,11 +62,8 @@ fn main() {
         cells.dev, cells.idma
     );
     assert_eq!(cells.function, Function::I2c);
-    let mut dw = i2c_designware::Controller::new(
-        Window::new(sim.mmio(), cells.dev.start),
-        i2c_designware::Config::for_pci(key).unwrap(),
-    )
-    .expect("DesignWare attach");
+    let mut dw = i2c_designware::Controller::new(Window::new(sim.mmio(), cells.dev.start), dw_cfg)
+        .expect("DesignWare attach");
     sim.run(dw.init(&sim)).expect("init");
     let mut buf = [0u8; 8];
     sim.run(Client::new(Addr::new(0x50)).write_read(&mut dw, &sim, &[0x10], &mut buf))

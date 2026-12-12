@@ -1,0 +1,33 @@
+[package]
+name = "pure-ath11k"
+description = "Pure, verified, no_std Qualcomm ath11k/ath12k PCIe host transport: per-chip parameters, BAR window remapping, the PCIe bring-up sequence over MHI, Copy Engine rings over HAL SRNGs, HTC and WMI/QMI framing of Linux drivers/net/wireless/ath/ath1{1,2}k without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ath11k"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+mhi.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+probe.workspace = true
+mhi-model.workspace = true
+ath11k-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

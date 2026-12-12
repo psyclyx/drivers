@@ -24,7 +24,7 @@ X550EM, by PCI id.
 | Reset | `ixgbe_reset()` → `init_hw`: stop the adapter (Rx off, interrupts masked, all 128 Tx/Rx queues flushed), PCIe primary disable with the double reset it asks for, Tx-pending flush, PHY/module initialisation, `CTRL.RST`/`LNK_RST` (link state decides; X540+ under the PHY semaphore), self-clear wait, settle (50/100 ms), X540 `RXPBSIZE`, 82599 `AUTOC`/`AUTOC2` store/restore, permanent address, receive addresses; `start_hw`: copper PHY identification, VFTA, counters, `NS_DIS`, gen2 rate limiters; default MAC filter |
 | Semaphores | 82599 `SWSM.SMBI`/`SWESMBI` + `GSSR` (firmware bits `<< 5`, release-and-look-once on `SMBI` timeout, blocking bits cleared after the bound); X540+ `SWSM.SMBI` + `SW_FW_SYNC.REGSMP` (`FLASH_SM` hardware bit, `SW_MNG_SM`, I2C bits, forced acquisition when firmware never releases, software bits cleared when another driver never does, 5 ms settles); X550EM_a register offsets |
 | NVM | `EERD` (82599; `intel_eth::nvm::Eerd` over ixgbe's offset), `EERD` under `EEP_SM` (X540), firmware shadow-RAM reads through `FLEX_MNG`/`HICR` (X550+, `ixgbe_hic_unlocked()`); the generic, X540 and X550 checksums as one pure walk (`nvm::Walk`); device capabilities; the 82599 LESM check; the SFP+ PHY init list |
-| SFP+ | the SFF-8472 identification bytes read over bit-banged I2C (`ixgbe_read_i2c_byte_generic_int()` and every helper, timings, clock stretching, ACK, bus clear, retries, the X550 output-enable dance), classification into Linux's module types and vendors with its support policy (`ALLOW_ANY_SFP`, `allow_unsupported_sfp`), multispeed detection, the 82599 init sequence into `CORECTL` under `MAC_CSR_SM` and "restart DSP and set SFI mode"; hot plug through the service task (`ixgbe_sfp_detection_subtask()`, `ixgbe_sfp_link_config_subtask()`) and the module-present SDP interrupt |
+| SFP+ | the SFF-8472 identification bytes read over bit-banged I2C (`ixgbe_read_i2c_byte_generic_int()` and every helper, timings, clock stretching, ACK, bus clear, retries, the X550 output-enable dance), classification into Linux's module types and vendors with its support policy (`ALLOW_ANY_SFP`, `allow_unsupported_sfp`), multispeed detection, the 82599 init sequence into `CORECTL` under `MAC_CSR_SM` and "restart DSP and set SFI mode"; hot plug through the service task (`ixgbe_sfp_detection_subtask()`, `ixgbe_sfp_link_config_subtask()`) and the module-present SDP interrupt; `ixgbe_get_module_info()` (`ixgbe_ethtool.c`: SFF-8079 or SFF-8472, through `sff::module_info`) |
 | Link | `LINKS` decode (10G/1G/100M; 2.5G/5G on X550; 10M on the X550EM_a 1G-T ids); 82599 `AUTOC` capabilities and `ixgbe_setup_mac_link_82599()` (KX4/KX/KR support bits, 1G/10G SFI switch), `prot_autoc_write` with LESM, `ixgbe_reset_pipeline_82599()`, the KX autonegotiation wait; X540/X550 clause-45 PHY: identification (address scan, ids, extended ability), speed ability, the 10G/5G/2.5G/1G/100M advertisement, autonegotiation restart, firmware veto (`MMNGC.MNG_VETO`); the watchdog's link update with `IXGBE_TRY_LINK_TIMEOUT` and `LSC` masking |
 | Data path | advanced Tx data/context descriptors (`intel_eth::desc`): checksum and TSO contexts, VLAN insertion, 16 KiB chunks, `PAYLEN`/`POPTS` on the first descriptor only, `EOP|RS` on the last, the three-descriptor gap; Rx with ixgbe's status/error bits, frame-error drop, checksum verdict (IP error, `L4CS`, the 82599 UDP erratum, VXLAN outer header), RSS hash and L4 type, VLAN tag, multi-buffer frames; queue state for moving queues between contexts (`QueueState`, `from_parts`) |
 | Configure | packet buffers (`ixgbe_set_rxpba_generic()`), receive mode (`FCTRL`, the PF pool's `VMOLR`, secondary unicast RARs, MTA, VLAN filtering), VLAN 0, `MTQC` under the arbiter, `DMATXCTL.TE`, Tx rings with `TXDCTL` thresholds and the enable wait, `PSRTYPE`, `RDRXCTL`, `RFCTL`, RSS (key, 128- or 512-entry table through `ERETA`, `MRQC`, `RXCSUM.PCSD`), `MHADD`/`JUMBOEN`, Rx rings (`SRRCTL`, drop enable, per-queue VLAN strip), the 82599 security-path quiesce around `RXEN` |
@@ -49,7 +49,7 @@ X550EM, by PCI id.
 src/
   lib.rs     Layers, Who owns what, Concurrency, Waiting, Lifecycle, Wiring
   regs.rs    hw::regs! map IXGBE (one row per IXGBE_BY_MAC offset), bitfields, per-queue helpers, stats offsets
-  wire/      tx (intel_eth's codec + CC), rx (ixgbe status/error, checksum verdict), sfp (SFF-8472 + classification), hostif (shadow-RAM read)
+  wire/      tx (intel_eth's codec + CC), rx (ixgbe status/error, checksum verdict), sfp (classification over `sff`), hostif (shadow-RAM read)
   tx.rs rx.rs   the data path; QueueState/from_parts
   irq.rs     EICR decode, IVAR placement, EIMS masks, IrqHandle
   rss.rs     key, 128/512-entry table, MRQC
@@ -103,15 +103,17 @@ Not shared, and why: `intel_eth::sem::Semaphore` hard-codes the `e1000`
 offsets and protocol; ixgbe's differs in substance (firmware bits `<< 5`,
 release-and-look-once on `SMBI`, the X540 `REGSMP` register semaphore,
 forced acquisition), so `sem.rs` is ixgbe's. `intel_eth::itr` is igb's
-moderation algorithm, not ixgbe's (see gaps). The SFF-8472 codec
-(`wire::sfp`) is a separate specification; it moves to a `spec` crate when
-a second family (igb's SFP ports, i40e) needs it.
+moderation algorithm, not ixgbe's (see gaps). The SFF-8472 vocabulary
+(page addresses, field offsets, identifier and compliance codes,
+`module_info`) is the `sff` spec crate's, shared with igb; `wire::sfp`
+keeps ixgbe's own classification (`ixgbe_sfp_type` numbering, vendor
+qualification, `ALLOW_ANY_SFP`, the optional-byte read order).
 
 ## Verification
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::sfp` | T3 | Kani `sfp_classification_invariants`: anything accepted is an SFP, any DA cable on an SFP is accepted, type numbers are Linux's, the optional bytes (cable spec, single-mode length) are read exactly when their branch is taken; proptests (type numbering, acceptance), unit tests of every branch |
+| `wire::sfp` (+ `sff`) | T3 | Kani `sfp_classification_invariants`: anything accepted is an SFP, any DA cable on an SFP is accepted, type numbers are Linux's, the optional bytes (cable spec, single-mode length) are read exactly when their branch is taken; proptests (type numbering, acceptance), unit tests of every branch; the SFF-8472 field codec and `module_info` are proved in `sff` (3 harnesses) |
 | `wire::hostif`, `wire::rx` | T3 | Kani `hostif_read_roundtrip` (every offset, 1..=512 words), `rx_checksum_verdict_sound`; proptests |
 | `irq` | T3 | Kani `ivar_placement_is_injective` (256 causes into 64×4 bytes), `ivar_write_replaces_one_byte`, `eitr_value_stays_in_its_fields`, `eicr_decode_is_faithful` |
 | `link` | T3 | Kani `links_decode_follows_check_mac_link` (every `LINKS` value × MAC), `autoc_for_speed_touches_only_lms_and_support`, `link_speeds_single`; unit tests of the capability table |
@@ -124,10 +126,10 @@ a second family (igb's SFP ports, i40e) needs it.
 | `Controller` | T2 | scenario tests: 82599 SFP+ bring-up to 10G with the init sequence in `CORECTL`; X540 PHY identified and advertised; X550 NVM through firmware and no NBASE-T by default; 82599 KX4 backplane through `AUTOC`; empty cage then a DA cable plugged (module interrupt, detection, its own init sequence, link); third-party optics refused unless allowed (`allow_unsupported_sfp` or the NVM's `ALLOW_ANY_SFP`); checksum and VLAN offload end to end, the 82599 UDP erratum, VLAN strip and filter, multicast and promiscuous, 5000-byte frames in pieces, RSS over four queues (queue = hash mod 4), MSI-X routing (queue vector 0, other causes on vector 1, `LSC` → watchdog `Down`), counters (clear on read), Tx hang, Rx frame errors, queues moved between contexts |
 | Faults | T2 | `EERD`, `MSCA`, `HICR` stuck (each a labelled timeout); firmware holding `SW_FW_SYNC` (82599 times out, X540 takes it as Linux does); `CTRL.RST` never clearing (the full reset runs, then `Timeout { ResetDone }`); stuck primary disable → exactly two resets; a silent module is an empty cage; a link never up re-arms `LSC` after `IXGBE_TRY_LINK_TIMEOUT` and comes up when the partner arrives; bad checksum; stuck `SWSM`; disabled host interface; the device vanishing at attach and mid-operation |
 | Ordering and surprise removal | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` over bring-up, a frame each way, statistics and `down`, for the 82599 SFP+, X540 and X550, against the `IXGBE` map: both empty. A `probe::Faulty` + `Removal::after(k)` sweep under `Sim::run_within` over every `k` of attach → reset → checksum → address → configure → up → watchdog to link: X540 2,215 accesses, X550 2,319, 82599 SFP+ 7,488 (the I2C bit-banging); every run ends `Gone` or `Ok` with no lost read; none panics or hangs |
-| `Send` | — | `tests/send.rs`: `reset`, `validate_nvm_checksum`, `configure`, `up`, `watchdog`, `down`, `read_sfp_byte`, `read_phy` futures are `Send` over `NopHal`/`ZeroMmio`/`HostDma` |
+| `Send` | — | `tests/send.rs`: `reset`, `validate_nvm_checksum`, `configure`, `up`, `watchdog`, `down`, `read_sfp_byte`, `module_info`, `read_phy` futures are `Send` over `NopHal`/`ZeroMmio`/`HostDma` |
 | Whole stack | T2+ | `ixgbe_wasm_demo` (`wasm32-wasip1`, wasmtime): probe with the module identified, link, a frame each way, the module swapped for a DA cable |
 
-Counts: 32 unit tests, 36 integration tests (`audit` 6, `bringup` 8,
+Counts: 32 unit tests, 37 integration tests (`audit` 6, `bringup` 9,
 `datapath` 10, `faults` 7, `properties` 3, `send` 2), 2 model unit tests;
 15 Kani harnesses (`scripts/kani.sh -p ixgbe`, all verified).
 

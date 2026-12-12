@@ -2,9 +2,9 @@
 //! `Send + Sync`, and their sizes (recorded in the README).
 
 use hw::testing::{assert_send, assert_sync};
-use hw::{Mmio, NopHal, PciId, PciKey};
+use hw::{Mmio, NopHal};
 use i2c::{Addr, I2c, Msg};
-use i2c_designware::{Config, Controller};
+use i2c_designware::{Config, Controller, FwTimings};
 
 /// A register window with no state that reads as a DesignWare controller
 /// (`IC_COMP_TYPE` only, which `Controller::new` checks): `Send + Sync`,
@@ -34,7 +34,7 @@ impl Mmio for Regs {
 #[test]
 fn control_futures_are_send() {
     let hal = NopHal::new();
-    let cfg = Config::for_pci(PciKey::new(PciId::new(0x8086, 0x51e8))).unwrap();
+    let cfg = Config::for_platform(Some(133_000), &FwTimings::default());
     let mut dw = Controller::new(Regs, cfg).unwrap();
     let f = dw.init(&hal);
     assert_send(&f);

@@ -35,7 +35,8 @@ enum Outcome {
 }
 
 /// Attach, reset, NVM checks, MAC address, rings, configure, up and the
-/// watchdog until link, with the device gone after `k` accesses.
+/// watchdog until link, then one statistics update, with the device gone
+/// after `k` accesses.
 /// Returns the outcome and how many accesses the run made.
 fn bring_up_gone_after(k: u64) -> (Outcome, u64) {
     let sim = Sim::new(E1000eModel::new(ModelConfig::default()), sim::DMA_BASE);
@@ -92,6 +93,8 @@ fn run(sim: &S, regs: &F) -> Outcome {
     for _ in 0..60 {
         let (ev, _) = step!("watchdog", sim.run(ctrl.watchdog(sim, sim.now())));
         if matches!(ev, LinkEvent::Up { .. }) {
+            // The watchdog's statistics update (linux: e1000_watchdog_task()).
+            step!("stats", sim.run(ctrl.update_stats(sim)));
             return Outcome::Up;
         }
         sim.advance(ms(100));

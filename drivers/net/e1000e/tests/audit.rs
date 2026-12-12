@@ -23,6 +23,7 @@ fn scenario() -> Vec<Stamped> {
     configure(&sim, &mut ctrl, &mut tx, &mut rx, &bufs);
     let ev = wait_link(&sim, &mut ctrl).expect("watchdog");
     assert!(matches!(ev, e1000e::ctrl::LinkEvent::Up { .. }), "{ev:?}");
+    sim.run(ctrl.update_stats(&sim)).expect("statistics");
 
     let f = test_frame(300);
     let (_buf, h) = transmit(&sim, &mut tx, &f);

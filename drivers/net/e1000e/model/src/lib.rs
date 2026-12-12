@@ -86,6 +86,10 @@ pub struct ModelConfig {
     /// Append an FCS to received frames when `RCTL.SECRC` is clear (real
     /// hardware delivers the CRC; the length includes it).
     pub deliver_fcs: bool,
+    /// The link partner only does 100 Mb/s half duplex: `STATUS` reports
+    /// 100 half once the link is up (the case `e1000e_update_stats()`
+    /// reads the collision counters in).
+    pub half_duplex: bool,
 }
 
 impl Default for ModelConfig {
@@ -100,6 +104,7 @@ impl Default for ModelConfig {
             eerd_latency: Duration::ZERO,
             fw_valid: false,
             deliver_fcs: true,
+            half_duplex: false,
         }
     }
 }
@@ -418,6 +423,11 @@ impl E1000eModel {
             _ => self.get(off),
         }
     }
+    /// Count `by` events in the clear-on-read statistics register `off`
+    /// (collisions and other events the model does not produce itself).
+    pub fn count(&mut self, off: usize, by: u32) {
+        self.stat_inc(off, by);
+    }
     /// Set a register directly (to build a scenario).
     pub fn set_reg(&mut self, off: usize, v: u32) {
         self.set(off, v);
@@ -729,9 +739,16 @@ impl E1000eModel {
         let ctrl = Ctrl(self.get(regs::CTRL.offset));
         let master_enabled = !ctrl.is_set(Ctrl::GIO_MASTER_DISABLE) || self.master_disable_pending;
         Status(0)
-            .with(Status::FD, u32::from(up))
+            .with(Status::FD, u32::from(up && !self.cfg.half_duplex))
             .with(Status::LU, u32::from(up))
-            .with(Status::SPEED, if up { regs::STATUS_SPEED_1000 } else { 0 })
+            .with(
+                Status::SPEED,
+                match (up, self.cfg.half_duplex) {
+                    (false, _) => 0,
+                    (true, false) => regs::STATUS_SPEED_1000,
+                    (true, true) => regs::STATUS_SPEED_100,
+                },
+            )
             .with(Status::GIO_MASTER_ENABLE, u32::from(master_enabled))
     }
 
@@ -785,9 +802,11 @@ impl E1000eModel {
                 bus.read(BusAddr(addr), &mut buf);
                 frame.extend_from_slice(&buf);
                 if cmd.is_set(TxCmd::EOP) {
+                    let octets = frame.len() as u32; // GOTC: good octets, FCS excluded here
                     self.transmitted.push_back(std::mem::take(&mut frame));
                     self.stat_inc(regs::stats::GPTC, 1);
                     self.stat_inc(regs::stats::TPT, 1);
+                    self.stat_inc(regs::stats::GOTCL, octets);
                 }
             }
             if cmd.is_set(TxCmd::RS) {

@@ -4,10 +4,13 @@
 mod common;
 
 use common::*;
+use core::task::Poll;
 use hw::DmaBuffer;
-use smmu_v3::regs::Gerror;
+use iommu::Prot;
+
+use smmu_v3::regs::{ARM_SMMU_GERRORN, Gerror};
 use smmu_v3::wire::cmd::CMDQ_OP_CMD_SYNC;
-use smmu_v3::{Cmd, Error, Escalation, Fault, Perms, State};
+use smmu_v3::{Cmd, CmdError, Error, Escalation, Fault, State, Ticket};
 use smmu_v3_model::{Abort, Fault as ModelFault, ModelConfig};
 
 #[test]
@@ -68,9 +71,113 @@ fn service_failure_escalates_to_disable() {
     assert_eq!(w.ctrl.on_irq(irq), Escalation::Disable);
     assert_eq!(w.ctrl.state(), State::Failed);
     w.sim.run(w.ctrl.disable(&w.sim)).unwrap();
-    // take_irq acknowledged it.
+    // take_irq acknowledged nothing; the queue's owner does.
+    assert!(h.take_irq().gerror.is_set(Gerror::SFM_ERR));
+    assert_eq!(w.cmdq.acknowledge(&w.sim, irq.gerror), Ok(None));
     assert_eq!(h.take_irq().gerror, Gerror(0));
     assert!(!w.sim.with_device(|m, _| sim::Device::irq_asserted(m)));
+}
+
+/// Regression: `GERRORN` was written by both `IrqHandle::take_irq` and the
+/// command queue, each a read-modify-write, so an interrupt on one CPU and
+/// a command-error recovery on another could undo each other's
+/// acknowledgement. Now the interrupt side only reads.
+#[test]
+fn take_irq_never_writes_gerrorn() {
+    let mut w = world(ModelConfig::default());
+    bring_up(&mut w);
+    w.sim
+        .with_device(|m, _| m.inject(ModelFault::ServiceFailure));
+    let h = w.ctrl.irq_handle();
+    w.sim.clear_trace();
+    let irq = h.take_irq();
+    assert!(irq.gerror.is_set(Gerror::SFM_ERR));
+    assert!(sim::trace::only_reads(&w.sim.trace()), "take_irq wrote");
+    assert_eq!(
+        sim::trace::count_writes(&w.sim.trace(), ARM_SMMU_GERRORN.offset),
+        0
+    );
+}
+
+fn wait_ticket(w: &mut World, t: Ticket) -> Result<(), Error> {
+    loop {
+        if let Poll::Ready(r) = w.cmdq.poll(&w.sim, t) {
+            return r;
+        }
+        w.sim.tick();
+    }
+}
+
+/// Regression: the interrupt reported a command error and a service
+/// failure; by the time its owner acknowledges, the queue's poll has
+/// already skipped and acknowledged the command error. The late
+/// acknowledgement must clear the service failure only and leave the
+/// command error acknowledged (toggling it again would re-raise it and
+/// stall the queue).
+#[test]
+fn a_stale_irq_acknowledges_only_what_is_still_active() {
+    let mut w = world(ModelConfig::default());
+    bring_up(&mut w);
+    w.sim
+        .with_device(|m, _| m.inject(ModelFault::ServiceFailure));
+    let t = w
+        .cmdq
+        .submit(&w.sim, [Cmd::op(0x7f)].into_iter(), true)
+        .unwrap()
+        .expect("ticket");
+    w.sim.tick();
+    let irq = w.ctrl.irq_handle().take_irq();
+    assert!(irq.cmdq_error() && irq.gerror.is_set(Gerror::SFM_ERR));
+    // The waiter gets there first: skip, acknowledge CMDQ_ERR, report.
+    assert_eq!(
+        wait_ticket(&mut w, t),
+        Err(Error::Device(Fault::Command {
+            opcode: 0x7f,
+            cerror: 1
+        }))
+    );
+    let after_poll = w.ctrl.irq_handle().take_irq();
+    assert!(!after_poll.cmdq_error() && after_poll.gerror.is_set(Gerror::SFM_ERR));
+    // Then the interrupt's owner, with the stale value.
+    assert_eq!(w.cmdq.acknowledge(&w.sim, irq.gerror), Ok(None));
+    assert_eq!(w.ctrl.irq_handle().take_irq().gerror, Gerror(0));
+    w.sim
+        .run(w.cmdq.issue(&w.sim, [Cmd::cfgi_all()]))
+        .expect("queue still runs");
+}
+
+/// The interrupt's owner acknowledges a command error before any waiter
+/// polls: the failed command is skipped first, then acknowledged, and the
+/// waiter still learns which command failed.
+#[test]
+fn the_irq_owner_skips_and_acknowledges_a_command_error() {
+    let mut w = world(ModelConfig::default());
+    bring_up(&mut w);
+    let t = w
+        .cmdq
+        .submit(
+            &w.sim,
+            [Cmd::op(0x7f), Cmd::cfgi_ste(1, true)].into_iter(),
+            true,
+        )
+        .unwrap()
+        .expect("ticket");
+    w.sim.tick();
+    let irq = w.ctrl.irq_handle().take_irq();
+    assert!(irq.cmdq_error());
+    let failed = CmdError {
+        opcode: 0x7f,
+        cerror: 1,
+    };
+    assert_eq!(w.cmdq.acknowledge(&w.sim, irq.gerror), Ok(Some(failed)));
+    assert_eq!(w.ctrl.irq_handle().take_irq().gerror, Gerror(0));
+    assert_eq!(
+        wait_ticket(&mut w, t),
+        Err(Error::Device(Fault::Command {
+            opcode: 0x7f,
+            cerror: 1
+        }))
+    );
 }
 
 #[test]
@@ -143,7 +250,7 @@ fn a_long_invalidation_goes_out_in_batches() {
     bring_up(&mut w);
     let (_cdt, mut dom) = attach_s1(&mut w, SID, 3, 8);
     let buf = w.sim.alloc(200 * 4096, 4096);
-    dom.map(&w.sim, 0x10_0000, buf.bus_addr().0, 200 * 4096, Perms::READ)
+    dom.map(&w.sim, 0x10_0000, buf.bus_addr().0, 200 * 4096, Prot::READ)
         .unwrap();
     for p in 0..200 {
         dev_read(&w.sim, SID, 0x10_0000 + p * 4096, 1).unwrap();

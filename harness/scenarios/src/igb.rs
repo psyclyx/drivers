@@ -10,7 +10,7 @@
 use core::fmt;
 use core::time::Duration;
 
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::wait::{self, Bound};
 use hw::{BusAddr, DmaBuffer, Label, Mmio, PciId, PciKey, hal::block_on};
 use igb::ctrl::{Config, Controller, LinkEvent, RxMode};
@@ -22,6 +22,7 @@ use crate::arp::{GATEWAY_IP, GATEWAY_MAC, MacFmt, OUR_IP, arp_reply, arp_request
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::Ctx;
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -97,6 +98,10 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     // it and goes on, as the driver does): one look instead of 100 ms,
     // twice per run.
     cfg.timeouts.phy_cfg_done = Bound::new(Duration::ZERO, Duration::from_millis(1));
+    // Nor does it set EECD.AUTO_RD after a reset (EECD reads 0x1110), so
+    // `igb_get_auto_rd_done()`'s 10 ms always runs out (logged, ignored
+    // by the caller as in Linux): one look here too.
+    cfg.timeouts.auto_rd_done = Bound::new(Duration::ZERO, Duration::from_millis(1));
     println!(
         "  config: {:?} {:?} mtu {} rx buffers {} quirks {:?}",
         cfg.board.mac, cfg.key.id, cfg.mtu, cfg.rx_buffer_len, cfg.board.quirks
@@ -137,7 +142,7 @@ pub fn arp_roundtrip(ctx: &mut Ctx) -> Result {
     );
 
     // Rings and receive buffers.
-    let ring_bytes = Controller::<VolatileMmio>::ring_bytes(RING);
+    let ring_bytes = Controller::<Mapped>::ring_bytes(RING);
     let tx_buf = alloc(ctx, ring_bytes)?;
     let rx_buf = alloc(ctx, ring_bytes)?;
     let pool = alloc(ctx, RX_BUFS * RX_BUF)?;

@@ -10,8 +10,8 @@
 //! * [`rx`]: the advanced Rx read and write-back formats share
 //!   `intel_eth`'s byte layout; ixgbe's status/error bits and its checksum
 //!   verdict are its own ([`rx::RxStatErr`], [`rx::rx_checksum_verdict`]).
-//! * [`sfp`]: SFF-8472 identification bytes and Linux's module
-//!   classification (`ixgbe_identify_sfp_module_generic()`).
+//! * [`sfp`]: Linux's classification of an SFF-8472 module (the bytes and
+//!   their vocabulary are the `sff` crate's; `ixgbe_identify_sfp_module_generic()`).
 //! * [`hostif`]: the shadow-RAM read command firmware answers on X550+.
 
 pub mod hostif;

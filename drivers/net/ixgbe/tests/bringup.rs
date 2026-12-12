@@ -178,3 +178,22 @@ fn vanished_device_is_gone() {
     let _ = sim;
     assert!(matches!(ctrl, Err(Error::Gone)));
 }
+
+/// `ixgbe_get_module_info()` over the model's module page: SFF-8079 for
+/// a module without diagnostics, SFF-8472 with them, and the page bytes
+/// readable through `read_sfp_byte`.
+#[test]
+fn module_info_reads_the_sff_8472_bytes() {
+    let (sim, mut ctrl) = world(ModelConfig::default());
+    bring_up(&sim, &mut ctrl);
+    let m = sim.run(ctrl.module_info(&sim)).unwrap();
+    assert_eq!((m, m.eeprom_len()), (sff::Module::Sff8079, 256));
+    let mut e = ixgbe_model::sfp_intel_sr();
+    e[usize::from(sff::byte::SFF_8472_COMP)] = 0x01;
+    e[usize::from(sff::byte::DIAG_MON_TYPE)] = sff::diag::DDM_IMPLEMENTED;
+    sim.with_device(|m, _| m.set_sfp(Some(e)));
+    let m = sim.run(ctrl.module_info(&sim)).unwrap();
+    assert_eq!((m, m.eeprom_len()), (sff::Module::Sff8472, 512));
+    let oui = [0x25u8, 0x26, 0x27].map(|o| sim.run(ctrl.read_sfp_byte(&sim, o)).unwrap());
+    assert_eq!(oui, [0x00, 0x1B, 0x21]);
+}

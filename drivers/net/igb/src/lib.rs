@@ -171,6 +171,7 @@ pub mod regs;
 pub mod rss;
 pub mod rx;
 pub mod sem;
+pub mod sfp;
 pub mod stats;
 pub mod tx;
 pub use intel_eth::desc as wire;

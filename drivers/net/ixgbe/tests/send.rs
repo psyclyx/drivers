@@ -39,6 +39,7 @@ fn control_futures_are_send() {
     assert_send(&ctrl.watchdog(&hal));
     assert_send(&ctrl.down(&hal));
     assert_send(&ctrl.read_sfp_byte(&hal, 0));
+    assert_send(&ctrl.module_info(&hal));
     assert_send(&ctrl.read_phy(&hal, 1, 2));
 }
 

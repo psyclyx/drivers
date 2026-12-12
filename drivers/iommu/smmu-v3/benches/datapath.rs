@@ -15,12 +15,13 @@ use core::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, Mmio, NopHal};
+use iommu::Prot;
 use smmu_v3::regs::ARM_SMMU_CMDQ_CONS;
 use smmu_v3::wire::cd::{MAIR, Tcr};
 use smmu_v3::wire::ste::{CdTablePtr, S1Dss, StreamOpts};
 use smmu_v3::wire::tlbi::{Request, Tlbi};
 use smmu_v3::{
-    Caps, Cd, Cmd, CmdQueue, Domain, DomainConfig, Firmware, IdRegs, Options, Perms, Ste, Timeouts,
+    Caps, Cd, Cmd, CmdQueue, Domain, DomainConfig, Firmware, IdRegs, Options, Ste, Timeouts,
 };
 
 type Mem = HostDma<Vec<u8>>;
@@ -83,7 +84,7 @@ fn bench(c: &mut Criterion) {
         );
     }
     // Leave the tables in place: map a neighbour that stays.
-    dom.map(&hal, 0x4000_0000, 0x8000_0000, 4096, Perms::READ)
+    dom.map(&hal, 0x4000_0000, 0x8000_0000, 4096, Prot::READ)
         .unwrap();
     c.bench_function("map_unmap_4k", |b| {
         b.iter(|| {
@@ -92,7 +93,7 @@ fn bench(c: &mut Criterion) {
                 black_box(0x4000_1000),
                 0x8000_1000,
                 4096,
-                Perms::READ | Perms::WRITE,
+                Prot::READ | Prot::WRITE,
             )
             .unwrap();
             let f = dom.unmap(black_box(0x4000_1000), 4096).unwrap();

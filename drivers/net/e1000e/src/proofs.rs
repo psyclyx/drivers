@@ -351,3 +351,66 @@ fn chip_rows_are_consistent() {
     assert!(!c.fifo_corruption || c.bank_in_eecd);
     assert_eq!(c.msix_ack_dis, c.mac == MacType::I82574);
 }
+
+/// Every family's statistics plan is Linux's: collision counters from the
+/// PHY exactly on PCH (`FLAG2_HAS_PHY_STATS`), `PBECCSTS` exactly from
+/// PCH-LPT on, the ICH clear list on every ICH/PCH part.
+#[kani::proof]
+fn stats_plans_follow_the_family() {
+    use crate::chip::CHIPS;
+    use crate::quirks::{Family, MacType};
+    use crate::stats::Collisions;
+    let i: usize = kani::any();
+    kani::assume(i < CHIPS.len());
+    let c = CHIPS[i];
+    let p = c.stats.plan();
+    assert_eq!(
+        matches!(p.collisions, Collisions::Phy(_)),
+        c.mac >= MacType::Pchlan
+    );
+    assert_eq!(p.ecc, c.mac >= MacType::PchLpt);
+    assert_eq!(
+        p.clear_extra.len() == crate::regs::stats::EXTRA_ICH8LAN.len(),
+        c.family == Family::Ich8lan
+    );
+}
+
+/// One `PBECCSTS` reading adds its low byte to the correctable count and
+/// its second byte to the uncorrectable one, for every register value.
+#[kani::proof]
+fn ecc_counts_split_pbeccsts() {
+    use crate::stats::EccErrors;
+    let (c, u, v): (u64, u64, u32) = (kani::any(), kani::any(), kani::any());
+    kani::assume(c < 1 << 62 && u < 1 << 62);
+    let e = EccErrors {
+        corrected: c,
+        uncorrected: u,
+    }
+    .add(v);
+    assert_eq!(e.corrected - c, u64::from(v & 0xFF));
+    assert_eq!(e.uncorrected - u, u64::from((v >> 8) & 0xFF));
+}
+
+/// The watchdog's deltas recover what an update added to the totals, for
+/// every total (including across the 64-bit wrap) and every 32-bit count.
+#[kani::proof]
+fn deltas_recover_what_an_update_added() {
+    use crate::stats::{Deltas, HwStats};
+    let old = HwStats {
+        colc: kani::any(),
+        tpt: kani::any(),
+        gorc: kani::any(),
+        gotc: kani::any(),
+        ..HwStats::default()
+    };
+    let add: [u32; 4] = kani::any();
+    let new = HwStats {
+        colc: old.colc.wrapping_add(u64::from(add[0])),
+        tpt: old.tpt.wrapping_add(u64::from(add[1])),
+        gorc: old.gorc.wrapping_add(u64::from(add[2])),
+        gotc: old.gotc.wrapping_add(u64::from(add[3])),
+        ..old
+    };
+    let d = Deltas::between(&old, &new);
+    assert_eq!([d.collisions, d.tx_packets, d.gorc, d.gotc], add);
+}

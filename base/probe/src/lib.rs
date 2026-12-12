@@ -10,8 +10,9 @@
 //!   the embedder constructs the driver; nothing changes anywhere else, and
 //!   without wrapping there is no code at all.
 //! * **Sinks**: [`CellRing`] (the last `N` records, one context, no
-//!   locking), [`LogSink`] (each record through the caller's logger), a
-//!   tuple of two sinks, or the caller's own.
+//!   locking), [`Tally`] (per-register read/write counts for a whole run,
+//!   no trace kept), [`LogSink`] (each record through the caller's logger),
+//!   a tuple of two sinks, or the caller's own.
 //! * **Analysers** are pure functions over `&[T: AsRecord]`, run in a test,
 //!   a kernel debug shell, or offline over a captured ring:
 //!   [`audit::fences`] and [`audit::sync`] (memory ordering and cache
@@ -63,9 +64,9 @@
 //! README's "Auditing your driver" has the recipe; `tests/nvme_audit.rs`
 //! is the minimal form.
 //!
-//! `no_std`, no allocation, no `unsafe`; `Cell` only (in [`CellRing`] and
-//! the fault adapters), so nothing here is `Sync`: one ring and one
-//! wrapper per context.
+//! `no_std`, no allocation, no `unsafe`; `Cell` only (in [`CellRing`],
+//! [`Tally`] and the fault adapters), so nothing here is `Sync`: one ring
+//! and one wrapper per context.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -91,5 +92,5 @@ pub const DEVICE: &str = "probe";
 
 pub use fault::{Faulty, FaultyConfig, FaultyHal, Plan, Removal};
 pub use record::{AsRecord, Dir, Dma, DmaOp, Io, Record, Stamped, Tag};
-pub use sink::{CellRing, LogSink, Sink};
+pub use sink::{CellRing, LogSink, RegCount, Sink, Tally};
 pub use traced::{NoClock, Traced, TracedConfig, TracedDma, TracedHal};

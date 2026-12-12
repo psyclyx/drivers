@@ -3,7 +3,7 @@
 //! the escalation ladder.
 
 use crate::ctrl::{Escalation, RecoveryState, next_escalation};
-use crate::io::next_index;
+use crate::io::{MAX_SLOTS, QueueState, next_index, restore_tags};
 use crate::quirks::{Chip, ChipInfo};
 use crate::regs::{FwState, FwStatus};
 use crate::wire::dcmd::TargetSet;
@@ -165,4 +165,30 @@ fn target_set() {
     assert!(s.contains(a));
     assert_eq!(s.contains(b), a == b);
     assert_eq!(s.len(), 1);
+}
+
+/// A state `IoQueue::from_parts` accepts rebuilds exactly that queue: the
+/// consumer inside the reply queue, the outstanding tags reserved and
+/// every reserved tag a slot (`reserved ⊆ usable`, so `submit` never
+/// hands out a tag past the frame pool).
+#[kani::proof]
+#[kani::unwind(66)]
+fn queue_state_round_trips() {
+    let slots: u32 = kani::any();
+    kani::assume(slots >= 1 && slots <= MAX_SLOTS);
+    let entries: u32 = kani::any();
+    kani::assume(entries >= 1 && entries <= 65536);
+    let s = QueueState {
+        consumer: kani::any(),
+        outstanding: kani::any(),
+        desynced: kani::any(),
+    };
+    let tags = restore_tags(slots, s.outstanding);
+    assert_eq!(tags.reserved() & !tags.usable(), 0);
+    assert_eq!(tags.usable().count_ones(), slots);
+    if s.fits(entries, slots) {
+        assert!(s.consumer < entries);
+        assert_eq!(tags.reserved(), s.outstanding);
+        assert!(next_index(s.consumer, entries) < entries);
+    }
 }

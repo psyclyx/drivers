@@ -7,7 +7,7 @@
 //! controller down cleanly.
 
 use core::fmt;
-use hal_baremetal::{CoherentDma, VolatileMmio};
+use hal_baremetal::CoherentDma;
 use hw::time::{s, us};
 use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
 use nvme::prp::build_contiguous_prps;
@@ -17,6 +17,7 @@ use nvme::{Completion, Config, Controller, IoQueuePair};
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
 use crate::ctx::{Ctx, DEVICE_QEMU_NVME, VENDOR_REDHAT_QEMU};
+use crate::mmio::Mapped;
 use crate::runner::{Failure, Result};
 use crate::{ensure, fail, println, skip};
 
@@ -46,7 +47,7 @@ impl fmt::Display for IoCompletion {
     }
 }
 
-type Pair = IoQueuePair<VolatileMmio, CoherentDma>;
+type Pair = IoQueuePair<Mapped, CoherentDma>;
 
 fn err(e: impl fmt::Display) -> Failure {
     Failure::new(false, format_args!("{e}"))

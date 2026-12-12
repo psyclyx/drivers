@@ -6,16 +6,19 @@
 use eth::MacAddr;
 use eth::frame::{ETH_P_IP, write};
 use hw::PciId;
+use hw::Slot;
 use hw::pci::{PCI_CAP_ID_EXP, PciKey};
 use hw::time::{ms, us};
 use hw::wait::Bound;
 use r8169::Error;
 use r8169::ctrl::{Config, Controller, IrqHandle, LinkEvent, Timeouts};
 use r8169::fw::Firmware;
+use r8169::rss;
 use r8169::rx::{Rx, RxQueue};
 use r8169::tx::{Segment, TxHandle, TxQueue};
 use r8169::wire::TxOpts;
 use r8169_model::{Chip, ModelConfig, R8169Model};
+use sim::Width;
 use sim::pci::ConfigBytes;
 use sim::{DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
 
@@ -106,7 +109,12 @@ pub fn rings(sim: &S, ctrl: &Ctrl, count: u32) -> (Tx, RxQ) {
         ctrl.chip(),
     )
     .expect("tx ring");
-    let rx = RxQueue::new(sim.alloc(bytes, 256), count, ctrl.rx_options()).expect("rx ring");
+    let rx = RxQueue::new(
+        sim.alloc(Ctrl::rx_ring_bytes(count), 256),
+        count,
+        ctrl.rx_options(),
+    )
+    .expect("rx ring");
     (tx, rx)
 }
 
@@ -127,7 +135,7 @@ pub fn open(
 ) -> Result<(), Error> {
     let posted = rx.fill(sim, bufs.iter().map(DmaBuffer::bus_addr));
     assert_eq!(posted as usize, bufs.len().min(rx.count() as usize));
-    sim.run(ctrl.up(sim, pci, fw, tx, rx))
+    sim.run(ctrl.up(sim, pci, fw, tx, core::slice::from_mut(rx)))
 }
 
 /// The interrupt handler's handle.
@@ -271,4 +279,119 @@ pub fn fw_blob(version: &str, actions: &[u32]) -> Vec<u8> {
     let sum = v.iter().fold(0u8, |a, b| a.wrapping_add(*b));
     v[44] = v[44].wrapping_sub(sum);
     v
+}
+
+// ---------------------------------------------------------------------------
+// RTL8127A with RSS (tests/rss.rs, tests/audit.rs)
+// ---------------------------------------------------------------------------
+
+pub const PEER_IP: [u8; 4] = [10, 0, 2, 2];
+pub const OUR_IP: [u8; 4] = [10, 0, 2, 15];
+
+/// RTL8127A with `nvecs` MSI-X vectors and `queues` wanted RSS queues.
+pub fn config(nvecs: u32, queues: u32) -> (ConfigBytes, Config) {
+    let pci = pci_for(Chip::Rtl8127a);
+    let mut c = Config::for_pci(PciKey::read_from(&pci)).expect("10ec:8127 binds");
+    c.irq_nvecs = nvecs;
+    c.rss_queues = queues;
+    (pci, c)
+}
+
+/// A live RTL8127A with `rings` Rx rings.
+pub struct Rss {
+    pub sim: S,
+    pub ctrl: Ctrl,
+    pub pci: ConfigBytes,
+    pub tx: Tx,
+    pub rx: Vec<RxQ>,
+    pub bufs: Vec<Vec<Dma>>,
+}
+
+pub fn live_rss(nvecs: u32, queues: u32) -> Rss {
+    let (pci, c) = config(nvecs, queues);
+    let (sim, mut ctrl) = world_with(model(Chip::Rtl8127a), c);
+    bring_up(&sim, &mut ctrl);
+    let tx = TxQueue::new(
+        sim.alloc(Ctrl::ring_bytes(RING), 256),
+        ctrl.mmio_handle(),
+        RING,
+        ctrl.chip(),
+    )
+    .expect("tx ring");
+    let mut rx = Vec::new();
+    let mut bufs = Vec::new();
+    for _ in 0..ctrl.rx_rings() {
+        let mut q = RxQueue::new(
+            sim.alloc(Ctrl::rx_ring_bytes(RING), 256),
+            RING,
+            ctrl.rx_options(),
+        )
+        .expect("rx ring");
+        let b = rx_buffers(&sim, RING as usize);
+        q.fill(&sim, b.iter().map(DmaBuffer::bus_addr));
+        rx.push(q);
+        bufs.push(b);
+    }
+    let mut l = Rss {
+        sim,
+        ctrl,
+        pci,
+        tx,
+        rx,
+        bufs,
+    };
+    l.sim
+        .run(l.ctrl.up(&l.sim, &l.pci, None, &mut l.tx, &mut l.rx[..]))
+        .expect("up");
+    l
+}
+
+pub fn reg32(sim: &S, off: usize) -> u32 {
+    sim.with_device(|m, _| m.reg(off, Width::W32)) as u32
+}
+
+/// An IPv4 frame to us: `proto` (6 TCP, 17 UDP) from `sport` to `dport`.
+pub fn ip_frame(proto: u8, sport: u16, dport: u16, tag: u8) -> Vec<u8> {
+    let mut p = vec![0u8; 20 + 8 + 32];
+    p[0] = 0x45;
+    let total = p.len() as u16;
+    p[2..4].copy_from_slice(&total.to_be_bytes());
+    p[8] = 64;
+    p[9] = proto;
+    p[12..16].copy_from_slice(&PEER_IP);
+    p[16..20].copy_from_slice(&OUR_IP);
+    p[20..22].copy_from_slice(&sport.to_be_bytes());
+    p[22..24].copy_from_slice(&dport.to_be_bytes());
+    p[28..].fill(tag);
+    frame(MAC, PEER, ETH_P_IP, &p)
+}
+
+/// The hash and ring an independent Toeplitz over the 4-tuple and
+/// `ethtool_rxfh_indir_default()` give.
+pub fn expected(sport: u16, dport: u16, rings: u32) -> (u32, usize) {
+    let mut input = Vec::new();
+    input.extend_from_slice(&PEER_IP);
+    input.extend_from_slice(&OUR_IP);
+    input.extend_from_slice(&sport.to_be_bytes());
+    input.extend_from_slice(&dport.to_be_bytes());
+    let h = eth::rss::toeplitz(&rss::DEFAULT_KEY, &input);
+    (h, ((h & 127) % rings) as usize)
+}
+
+impl Rss {
+    pub fn inject(&self, f: &[u8]) {
+        assert!(self.sim.with_device(|m, bus| m.inject_frame(bus, f)));
+        self.sim.tick();
+    }
+
+    pub fn payload_of(&self, ring: usize, slot: Slot, len: usize) -> Vec<u8> {
+        let addr = self.rx[ring].addr_at(slot);
+        let b = self.bufs[ring]
+            .iter()
+            .find(|b| b.bus_addr() == addr)
+            .expect("the shadow names one of the ring's buffers");
+        let mut v = vec![0u8; len];
+        b.read_bytes(0, &mut v);
+        v
+    }
 }
