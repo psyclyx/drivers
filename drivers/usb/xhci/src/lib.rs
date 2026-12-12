@@ -84,7 +84,7 @@
 //! |-------|------|-------|
 //! | attach | [`Controller::new`] (reads the capability registers; writes nothing) | `xhci_gen_setup()`, `xhci_setup_port_arrays()` |
 //! | handoff | [`bios_handoff`](ctrl::Controller::bios_handoff) | `quirk_usb_handoff_xhci()` |
-//! | reset | [`halt`](ctrl::Controller::halt) + [`reset`](ctrl::Controller::reset) | `xhci_halt()`, `xhci_reset()` |
+//! | reset | [`halt`](ctrl::Controller::halt) + [`reset`](ctrl::Controller::reset), then [`init_pci`](ctrl::Controller::init_pci) (Intel port routing, ASMedia flow control) | `xhci_halt()`, `xhci_reset()`, `usb_enable_intel_xhci_ports()`, `usb_asmedia_modifyflowcontrol()` |
 //! | configure | [`program`](ctrl::Controller::program), [`Interrupter::program`](xfer::Interrupter::program) | `xhci_init()`, `xhci_add_interrupter()` |
 //! | start | [`run`](ctrl::Controller::run) | `xhci_run()` |
 //! | stop | [`stop`](ctrl::Controller::stop) | `xhci_stop()` / `xhci_shutdown()` |
@@ -97,6 +97,7 @@
 //!   ctrl = Controller::new(bar, Config::for_pci(PciKey::read_from(&pci_config), hciversion)?)?
 //!   ctrl.bios_handoff(hal, force).await?            // once, before anything else
 //!   ctrl.halt(hal).await?; ctrl.reset(hal).await?    // xhci_gen_setup
+//!   ctrl.init_pci(hal, &pci_config).await?           // after every reset: Intel port routing, ASMedia
 //!   allocate: Dcbaa, Scratchpad (+ page buffers), CommandRing, EventRing + ERST
 //!   ctrl.program(hal, &dcbaa, &cmd_ring); intr0.program(hal, write_hi_lo)  // xhci_init
 //!   ctrl.run(hal, &intr0, 40_000).await?            // xhci_run
@@ -161,7 +162,7 @@ mod proofs;
 
 pub use ctrl::{
     CommandContext, CommandRing, CommandToken, Config, Controller, Detected, Handoff, Irq,
-    IrqHandle, Port, PortStatus, Retries, Timeouts,
+    IrqHandle, PciSetup, Port, PortRouting, PortStatus, Retries, Timeouts, switch_intel_ports,
 };
 pub use error::{Error, Fault, Invalid, Result, Wait};
 pub use mem::{Dcbaa, DeviceContext, InputContext, Scratchpad};

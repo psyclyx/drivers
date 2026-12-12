@@ -104,6 +104,11 @@ fn fire_words() {
     let skinny = ChipInfo::of(Chip::Skinny).unwrap();
     let (hi, lo) = skinny.fire_words(addr, extra);
     assert_eq!((u64::from(hi) << 32) | u64::from(lo & !0xf), addr);
+    // Fusion's MFA descriptor: the address, MFA << 1 in the low byte.
+    let fusion = ChipInfo::of(Chip::Fusion).unwrap();
+    let (hi, lo) = fusion.fire_words(addr, extra);
+    assert_eq!(lo & 0xff, 2);
+    assert_eq!((u64::from(hi) << 32) | u64::from(lo & !0xff), addr);
 }
 
 /// Every status nibble decodes and encodes back.
@@ -140,6 +145,7 @@ fn escalation_ladder() {
         outstanding: kani::any(),
         fw: FwState::from_nibble(kani::any()),
         ocr_disabled: kani::any(),
+        resettable: kani::any(),
         attempts: kani::any(),
         max_attempts: kani::any(),
     };
@@ -147,9 +153,14 @@ fn escalation_ladder() {
         Escalation::Done => assert!(!s.outstanding && s.fw != FwState::Fault),
         Escalation::AdapterReset => {
             assert!(!s.ocr_disabled && s.attempts < s.max_attempts);
+            assert!(s.fw != FwState::Fault || s.resettable);
         }
         Escalation::KillAdapter => {
-            assert!(s.ocr_disabled || s.attempts >= s.max_attempts);
+            assert!(
+                s.ocr_disabled
+                    || s.attempts >= s.max_attempts
+                    || (s.fw == FwState::Fault && !s.resettable)
+            );
             assert!(s.outstanding || s.fw == FwState::Fault);
         }
     }
@@ -190,5 +201,131 @@ fn queue_state_round_trips() {
         assert!(s.consumer < entries);
         assert_eq!(tags.reserved(), s.outstanding);
         assert!(next_index(s.consumer, entries) < entries);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fusion
+// ---------------------------------------------------------------------------
+
+use crate::fusion::{FusionQueueState, first_smid};
+use crate::wire::mpt::{
+    CHAIN_FRAME_BYTES, MAX_NUM_SGE, MAX_SGE_IN_MAIN, ReplyDescriptor, RequestDescriptor, SGE_BYTES,
+    host_index_write, next_reply_index, reply_q_depth, sgl_split,
+};
+
+/// `reply_q_depth` is a multiple of 32 holding twice the commands plus
+/// one, and the reply index stays inside it.
+#[kani::proof]
+fn reply_ring_index_in_range() {
+    let cmds: u16 = kani::any();
+    let depth = reply_q_depth(cmds);
+    assert!(depth % 32 == 0);
+    assert!(depth >= 2 * (u32::from(cmds) + 1));
+    assert!(depth <= 2 * (u32::from(cmds) + 16));
+    let i: u32 = kani::any();
+    kani::assume(i < depth);
+    let n = next_reply_index(i, depth);
+    assert!(n < depth);
+    assert!(n == i + 1 || (n == 0 && i + 1 == depth));
+}
+
+/// The reply post host index write names the queue and keeps the index:
+/// combined mode picks register `msix / 8` and carries `msix % 8`.
+#[kani::proof]
+fn host_index_encoding() {
+    let msix: u8 = kani::any();
+    let index: u32 = kani::any();
+    kani::assume(index < 1 << 24);
+    let (reg, v) = host_index_write(msix, index, true);
+    let r = reg.unwrap();
+    assert!(r < 32);
+    assert_eq!(r * 8 + (v >> 24) as usize, usize::from(msix));
+    assert_eq!(v & 0xff_ffff, index);
+    let (reg, v) = host_index_write(msix, index, false);
+    assert!(reg.is_none());
+    assert_eq!(v >> 24, u32::from(msix));
+    assert_eq!(v & 0xff_ffff, index);
+}
+
+/// Request descriptors round-trip; reply descriptors the firmware wrote
+/// decode, the host's all-ones never does.
+#[kani::proof]
+fn descriptors_roundtrip() {
+    let kind: u8 = kani::any();
+    kani::assume(kind < 8);
+    let d = RequestDescriptor::new(kind, kani::any(), kani::any(), kani::any());
+    assert_eq!(RequestDescriptor::from_word(d.word()), d);
+    assert_eq!(d.kind(), kind);
+    assert_eq!(d.low(), d.word() as u32);
+    assert!(ReplyDescriptor::decode(u64::MAX).is_none());
+    let msix: u8 = kani::any();
+    let smid: u16 = kani::any();
+    let r = ReplyDescriptor::decode(ReplyDescriptor::success(msix, smid)).unwrap();
+    assert_eq!((r.msix, r.smid), (msix, smid));
+}
+
+/// A queue's frames sit at its first SMID's slot, after the control
+/// SMIDs, and its last SMID is one the firmware takes.
+#[kani::proof]
+fn smid_placement() {
+    let base: u64 = kani::any();
+    let frames: u64 = kani::any();
+    let slots: u32 = kani::any();
+    kani::assume(slots <= 64);
+    let max: u16 = kani::any();
+    if let Some(s) = first_smid(base, frames, slots, max) {
+        assert!(s >= 2);
+        assert!(slots >= 1);
+        assert!(u32::from(s) + slots - 1 <= u32::from(max));
+        assert_eq!(base + u64::from(s) * 256, frames);
+    }
+}
+
+/// The SGL split keeps every entry, never overfills the main frame, and
+/// fits the chain frame for any command `submit` takes.
+#[kani::proof]
+fn sgl_split_fits() {
+    let n: usize = kani::any();
+    kani::assume(n <= MAX_NUM_SGE);
+    let (main, chain) = sgl_split(n);
+    assert_eq!(main + chain, n);
+    assert!(main <= MAX_SGE_IN_MAIN);
+    assert!(chain * SGE_BYTES <= CHAIN_FRAME_BYTES);
+    assert!(chain == 0 || main == MAX_SGE_IN_MAIN - 1);
+}
+
+/// A Fusion queue state that fits keeps its index inside the ring.
+#[kani::proof]
+#[kani::unwind(66)]
+fn fusion_queue_state_fits() {
+    let slots: u32 = kani::any();
+    kani::assume(slots >= 1 && slots <= MAX_SLOTS);
+    let cmds: u16 = kani::any();
+    let depth = reply_q_depth(cmds);
+    let s = FusionQueueState {
+        index: kani::any(),
+        outstanding: kani::any(),
+        atomic: kani::any(),
+    };
+    if s.fits(depth, slots) {
+        assert!(s.index < depth);
+        assert!(next_reply_index(s.index, depth) < depth);
+        let tags = restore_tags(slots, s.outstanding);
+        assert_eq!(tags.reserved(), s.outstanding);
+    }
+}
+
+/// Fusion's `map_cmd_status()` is MFI's decision plus the configuration
+/// sequence mismatch retry.
+#[kani::proof]
+fn fusion_outcome_rules() {
+    let st: u8 = kani::any();
+    let ex: u8 = kani::any();
+    let o = Outcome::decide_fusion(MfiStatus(st), ex);
+    if st == 0x67 {
+        assert_eq!(o, Outcome::Retry);
+    } else {
+        assert_eq!(o, Outcome::decide(MfiStatus(st), ex));
     }
 }

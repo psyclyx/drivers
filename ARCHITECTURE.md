@@ -59,7 +59,7 @@ A driver crate in this workspace:
 | Layer (role) | Charter: one sentence a change is tested against | May depend on | Members |
 |--------------|--------------------------------------------------|---------------|---------|
 | `base/` (`core`) | The vocabulary every driver is written in: effect traits, verified primitives over them, the bus *views* a function driver needs, and the observation hooks. | `hw` → nothing; `probe` → `hw`; `sim` (std) → `hw`, `probe` | `hw`, `probe`, `sim` |
-| `spec/` (`spec`) | Pure codecs and arithmetic of **one** external specification; no device registers, no waiting. | `hw` | `scsi` (+ `scsi-model`), `hid`, `fb`, `eth`, `rtc`, `spi-nor`, `sff` |
+| `spec/` (`spec`) | Pure codecs and arithmetic of **one** external specification; no device registers, no waiting. | `hw` | `scsi` (+ `scsi-model`), `hid`, `fb`, `eth`, `rtc`, `spi-nor`, `sff`, `nvme-spec` |
 | `subsys/` (`subsys`) | A core that owns a bus or protocol state machine and defines the trait drivers plug into. | `hw`, `spec` | `pci`, `usb`, `i2c`, `bt-hci`, `iommu`, `mhi` |
 | `drivers/<class>/` family (`family`) | Register-level logic shared by one vendor's device family. | `hw`, `spec` | `intel-eth` |
 | `drivers/<class>/<dev>/` (`driver`) | One device or device family's driver. | `hw`, `spec`, its family, the subsys(es) it plugs into | everything else under `drivers/` |

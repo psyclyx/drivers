@@ -11,9 +11,9 @@ use nvme::ctrl::{Config, Controller, Timeouts};
 use nvme::io::{Completion, IoQueuePair};
 use nvme::prp::{PageSize, Prps, build_contiguous_prps};
 use nvme::quirks::PciId;
-use nvme::wire::nvm::ReadWrite;
-use nvme::wire::{ControllerIdentity, Status};
 use nvme_model::{ModelConfig, NvmeModel};
+use nvme_spec::nvm::ReadWrite;
+use nvme_spec::{ControllerIdentity, Status};
 use sim::{DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
 
 pub type S = Sim<NvmeModel>;
@@ -94,7 +94,7 @@ pub fn transfer(sim: &S, offset: usize, len: usize) -> Transfer {
 }
 
 /// Submit, let the model run, and collect every completion.
-pub fn run_io(sim: &S, pair: &mut Pair, cmd: &nvme::Sqe) -> Vec<Completion> {
+pub fn run_io(sim: &S, pair: &mut Pair, cmd: &nvme_spec::Sqe) -> Vec<Completion> {
     pair.submit(sim, cmd).expect("queue not full");
     sim.tick();
     pair.completions(sim).collect()
@@ -105,11 +105,11 @@ pub fn drain(sim: &S, pair: &mut Pair) -> Vec<Completion> {
     pair.completions(sim).collect()
 }
 
-pub fn read_cmd(nsid: u32, slba: u64, nlb: u32, prps: Prps) -> nvme::Sqe {
+pub fn read_cmd(nsid: u32, slba: u64, nlb: u32, prps: Prps) -> nvme_spec::Sqe {
     prps.apply(ReadWrite::new(nsid, slba, nlb).read().unwrap())
 }
 
-pub fn write_cmd(nsid: u32, slba: u64, nlb: u32, prps: Prps) -> nvme::Sqe {
+pub fn write_cmd(nsid: u32, slba: u64, nlb: u32, prps: Prps) -> nvme_spec::Sqe {
     prps.apply(ReadWrite::new(nsid, slba, nlb).write().unwrap())
 }
 

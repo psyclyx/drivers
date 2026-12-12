@@ -20,6 +20,7 @@ members = [
   "spec/spi-nor",
   "spec/spi-nor/model",
   "spec/sff",
+  "spec/nvme",
   # subsys
   "subsys/pci",
   "subsys/pci/model",
@@ -44,6 +45,12 @@ members = [
   "drivers/storage/usb-uas",
   "drivers/storage/megaraid-sas",
   "drivers/storage/megaraid-sas/model",
+  "drivers/storage/mpt3sas",
+  "drivers/storage/mpt3sas/model",
+  "drivers/storage/smartpqi",
+  "drivers/storage/smartpqi/model",
+  "drivers/storage/nvme-tcp",
+  "drivers/storage/nvme-tcp/model",
   "drivers/net/intel-eth",
   "drivers/net/e1000e",
   "drivers/net/e1000e/model",
@@ -53,14 +60,30 @@ members = [
   "drivers/net/igc/model",
   "drivers/net/ixgbe",
   "drivers/net/ixgbe/model",
+  "drivers/net/i40e",
+  "drivers/net/i40e/model",
+  "drivers/net/ice",
+  "drivers/net/ice/model",
+  "drivers/net/mlx5",
+  "drivers/net/mlx5/model",
+  "drivers/net/bnxt",
+  "drivers/net/bnxt/model",
   "drivers/net/r8169",
   "drivers/net/r8169/model",
+  "drivers/net/tg3",
+  "drivers/net/tg3/model",
   "drivers/net/usb-ncm",
   "drivers/usb/xhci",
   "drivers/usb/xhci/model",
+  "drivers/usb/thunderbolt",
+  "drivers/usb/thunderbolt/model",
+  "drivers/usb/dwc3",
+  "drivers/usb/dwc3/model",
   "drivers/sound/hda",
   "drivers/sound/hda/model",
   "drivers/sound/usb-audio",
+  "drivers/media/uvc",
+  "drivers/media/uvc/model",
   "drivers/sound/sof",
   "drivers/sound/sof/model",
   "drivers/display/bochs",
@@ -105,6 +128,8 @@ members = [
   "drivers/bmc/ipmi/model",
   "drivers/virtio/virtio",
   "drivers/virtio/virtio/model",
+  "drivers/iommu/amd-iommu",
+  "drivers/iommu/amd-iommu/model",
   "drivers/iommu/intel-iommu",
   "drivers/iommu/intel-iommu/model",
   "drivers/iommu/smmu-v3",
@@ -174,6 +199,7 @@ rtc = { package = "pure-rtc", path = "spec/rtc" }
 spi-nor = { package = "pure-spi-nor", path = "spec/spi-nor" }
 spi-nor-model = { package = "pure-spi-nor-model", path = "spec/spi-nor/model" }
 sff = { package = "pure-sff", path = "spec/sff" }
+nvme-spec = { package = "pure-nvme-spec", path = "spec/nvme" }
 pci = { package = "pure-pci", path = "subsys/pci" }
 pci-model = { package = "pure-pci-model", path = "subsys/pci/model" }
 usb = { package = "pure-usb", path = "subsys/usb" }
@@ -196,6 +222,12 @@ sdhci-model = { package = "pure-sdhci-model", path = "drivers/storage/sdhci/mode
 usb-uas = { package = "pure-usb-uas", path = "drivers/storage/usb-uas" }
 megaraid-sas = { package = "pure-megaraid-sas", path = "drivers/storage/megaraid-sas" }
 megaraid-sas-model = { package = "pure-megaraid-sas-model", path = "drivers/storage/megaraid-sas/model" }
+mpt3sas = { package = "pure-mpt3sas", path = "drivers/storage/mpt3sas" }
+mpt3sas-model = { package = "pure-mpt3sas-model", path = "drivers/storage/mpt3sas/model" }
+smartpqi = { package = "pure-smartpqi", path = "drivers/storage/smartpqi" }
+smartpqi-model = { package = "pure-smartpqi-model", path = "drivers/storage/smartpqi/model" }
+nvme-tcp = { package = "pure-nvme-tcp", path = "drivers/storage/nvme-tcp" }
+nvme-tcp-model = { package = "pure-nvme-tcp-model", path = "drivers/storage/nvme-tcp/model" }
 intel-eth = { package = "pure-intel-eth", path = "drivers/net/intel-eth" }
 e1000e = { package = "pure-e1000e", path = "drivers/net/e1000e" }
 e1000e-model = { package = "pure-e1000e-model", path = "drivers/net/e1000e/model" }
@@ -205,14 +237,30 @@ igc = { package = "pure-igc", path = "drivers/net/igc" }
 igc-model = { package = "pure-igc-model", path = "drivers/net/igc/model" }
 ixgbe = { package = "pure-ixgbe", path = "drivers/net/ixgbe" }
 ixgbe-model = { package = "pure-ixgbe-model", path = "drivers/net/ixgbe/model" }
+i40e = { package = "pure-i40e", path = "drivers/net/i40e" }
+i40e-model = { package = "pure-i40e-model", path = "drivers/net/i40e/model" }
+ice = { package = "pure-ice", path = "drivers/net/ice" }
+ice-model = { package = "pure-ice-model", path = "drivers/net/ice/model" }
+mlx5 = { package = "pure-mlx5", path = "drivers/net/mlx5" }
+mlx5-model = { package = "pure-mlx5-model", path = "drivers/net/mlx5/model" }
+bnxt = { package = "pure-bnxt", path = "drivers/net/bnxt" }
+bnxt-model = { package = "pure-bnxt-model", path = "drivers/net/bnxt/model" }
 r8169 = { package = "pure-r8169", path = "drivers/net/r8169" }
 r8169-model = { package = "pure-r8169-model", path = "drivers/net/r8169/model" }
+tg3 = { package = "pure-tg3", path = "drivers/net/tg3" }
+tg3-model = { package = "pure-tg3-model", path = "drivers/net/tg3/model" }
 usb-ncm = { package = "pure-usb-ncm", path = "drivers/net/usb-ncm" }
 xhci = { package = "pure-xhci", path = "drivers/usb/xhci" }
 xhci-model = { package = "pure-xhci-model", path = "drivers/usb/xhci/model" }
+thunderbolt = { package = "pure-thunderbolt", path = "drivers/usb/thunderbolt" }
+thunderbolt-model = { package = "pure-thunderbolt-model", path = "drivers/usb/thunderbolt/model" }
+dwc3 = { package = "pure-dwc3", path = "drivers/usb/dwc3" }
+dwc3-model = { package = "pure-dwc3-model", path = "drivers/usb/dwc3/model" }
 hda = { package = "pure-hda", path = "drivers/sound/hda" }
 hda-model = { package = "pure-hda-model", path = "drivers/sound/hda/model" }
 usb-audio = { package = "pure-usb-audio", path = "drivers/sound/usb-audio" }
+uvc = { package = "pure-uvc", path = "drivers/media/uvc" }
+uvc-model = { package = "pure-uvc-model", path = "drivers/media/uvc/model" }
 sof = { package = "pure-sof", path = "drivers/sound/sof" }
 sof-model = { package = "pure-sof-model", path = "drivers/sound/sof/model" }
 bochs = { package = "pure-bochs", path = "drivers/display/bochs" }
@@ -257,6 +305,8 @@ ipmi = { package = "pure-ipmi", path = "drivers/bmc/ipmi" }
 ipmi-model = { package = "pure-ipmi-model", path = "drivers/bmc/ipmi/model" }
 virtio = { package = "pure-virtio", path = "drivers/virtio/virtio" }
 virtio-model = { package = "pure-virtio-model", path = "drivers/virtio/virtio/model" }
+amd-iommu = { package = "pure-amd-iommu", path = "drivers/iommu/amd-iommu" }
+amd-iommu-model = { package = "pure-amd-iommu-model", path = "drivers/iommu/amd-iommu/model" }
 intel-iommu = { package = "pure-intel-iommu", path = "drivers/iommu/intel-iommu" }
 intel-iommu-model = { package = "pure-intel-iommu-model", path = "drivers/iommu/intel-iommu/model" }
 smmu-v3 = { package = "pure-smmu-v3", path = "drivers/iommu/smmu-v3" }

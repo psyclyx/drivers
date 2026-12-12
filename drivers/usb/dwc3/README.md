@@ -1,0 +1,221 @@
+# pure-dwc3
+
+A pure, verified, `no_std` reimplementation of the Linux driver for the
+Synopsys DesignWare USB3 dual-role controller (`drivers/usb/dwc3`: DWC_usb3,
+DWC_usb31, DWC_usb32/DWC_usb4) over [`pure-hw`](../../../base/hw): core
+bring-up, the event buffer and its `GEVNTCOUNT` handshake, the dual-role
+switch, device ("gadget") mode with every endpoint command, TRB rings as
+data-path values and the control endpoint's SETUP/DATA/STATUS machine, and
+the PCI glue tables (`dwc3-pci.c`, `dwc3-haps.c`). No allocation, no locks,
+no atomics, no `unsafe`.
+
+In host role the controller *is* an xHCI: dwc3 selects the role, powers
+the root ports off and hands the xHCI register window
+(`Controller::xhci_window`, `0x0..0x8000` of the block) and the properties
+`xhci-plat` would get (`XhciHandoff`) to the caller, whose xHCI driver
+drives it. `tests/role.rs` brings `pure-xhci` up over that window (a dev
+dependency only: there is no driver-to-driver edge).
+
+Builds for `wasm32-unknown-unknown` and `x86_64-unknown-none`; the same
+code drives the model under `wasmtime`
+(`model/examples/dwc3_wasm_demo.rs`: enumeration, a bulk loopback, a role
+switch). QEMU has no DWC3 device model: the crate is model-only (roadmap
+"M").
+
+## Scope
+
+| Implemented | Where |
+|-------------|-------|
+| The global, device and OTG registers of `core.h` (`hw::regs!` map `DWC3`, `bitfield!` types with Linux's names; only `DEPCMD`, `DGCMD` and the event buffer address may publish memory) and the xHCI registers dwc3 itself touches | `regs.rs` |
+| `struct dwc3_trb` (`Trb`, control/size words, `TrbType`, `TrbStatus`, the Link TRB) and the ring arithmetic (`dwc3_ep_inc_trb`, `dwc3_ep_prev_trb`, `dwc3_calc_trbs_left`) | `wire/trb.rs` |
+| `union dwc3_event` (`Event::{Endpoint, Device, Other}`, `DepEvt`, `DevEvt`, every `DWC3_DEPEVT_*`/`DWC3_DEVICE_EVENT_*`, status bits, `enum dwc3_link_state`), decode and encode | `wire/event.rs` |
+| Endpoint commands as values (`EpCmd` → `DEPCMDPAR0..2` + `DEPCMD`, the No Response Update Transfer, `CmdStatus`, `CmdDone` with the resource index), `dwc3_gadget_set_ep_config()`'s parameters (`EpConfig`), generic commands, the SET_SEL payload and periodic parameter | `wire/cmd.rs` |
+| `dwc3_core_is_valid()` (`Version` with `DWC3_VER_IS`/`_PRIOR`/`_WITHIN`/`VER_TYPE_IS_WITHIN` and every revision constant), `GHWPARAMS0..9` decode, `dwc3_gadget_setup_nump()`, `dwc3_ref_clk_period()`'s fixed-point arithmetic, `dwc3_check_params()`, `__dwc3_gadget_set_speed()`'s `DCFG.SPEED`, Connect Done speeds, `dwc3_has_imod()` | `wire/hwparams.rs` |
+| `dwc3_config_threshold()`'s three register layouts | `wire/threshold.rs` |
+| The `snps,*` properties of `dwc3_get_properties()` as a `Quirks` set (35 booleans) and `Properties` values with Linux's defaults; `dwc3_pci_id_table` (40 Intel ids + AMD NL and Mendocino, with their software nodes, the BXT `_DSM` and Baytrail ULPI-refclock notes) and `dwc3_haps_id_table` (with the class match) → `Board` | `quirks.rs` |
+| `Controller`: attach (`dwc3_core_is_valid`, `dwc3_cache_hwparams`, `dwc3_get_num_ports` for host-only cores, `dwc3_get_dr_mode`, `dwc3_check_params`, no writes), `init` (`dwc3_core_init`: SS/HS PHY interface setup with every PHY quirk, ULPI transceiver delay, core soft reset with the version's bound and the DWC_usb31 PHY delay, GUID, `dwc3_core_setup_global_control` with its STARs, power-down scale, frame length and reference clock, SoC bus request info, the event buffer, `GUCTL1/2/3` and `LLUCTL` workarounds, thresholds), `start` (`dwc3_core_init_mode`), `set_role` (`__dwc3_set_mode` with `GCTL.CORESOFTRESET`, event buffer cleanup/setup, `dwc3_host_init`: root ports powered off, `xhci-plat` properties, `GUCTL3.SPLITDISABLE`; `dwc3_host_exit`), `host_started` (`dwc3_xhci_plat_start`), `exit` (`dwc3_core_exit_mode`), the error-recovery ladder (`dwc3_err_recovery_work`, `DWC3_ERR_RECOVERY_MAX`) | `ctrl.rs` |
+| `EventBuffer` (`dwc3_event_buffers_setup`/`_cleanup`, a `Batch` of events read in place, acknowledged and unmasked on drop, IMOD re-armed) and `IrqHandle::take_irq` (`dwc3_check_event_buf`: count, mask, the count-overflow recovery) | `event.rs` |
+| `Gadget`: `DEPCMD` as submit/poll + `async command` with the `GUSB2PHYCFG` `SUSPHY`/`ENBLSLPM` bracket (`PhyGuard`), generic commands, `connect` (`dwc3_gadget_soft_connect`: soft reset, event buffer, `__dwc3_gadget_start`: IMOD, NUMP, `IGNSTRMPP`, MST, `DEPSTARTCFG`, ep0/ep1, first SETUP, `DEVTEN`, PHY suspend; `dwc3_gadget_run_stop` with the speed), `disconnect` (`dwc3_gadget_soft_disconnect`: delayed status, the SETUP-phase wait, Run/Stop with the events acknowledged meanwhile), the device events (reset with its STARs and stall clearing, Connect Done with USB 2 LPM/HIRD/NYET, disconnect with the link state request, link state change, suspend, wakeup), the ep0 machine (`dwc3_ep0_*`: SETUP inspection, GET_STATUS, SET/CLEAR_FEATURE for device/interface/endpoint incl. U1/U2 and test mode, SET_ADDRESS, SET_CONFIGURATION with `DEPSTARTCFG` 2 and U1/U2 accept, SET_SEL with `SET_PERIODIC_PAR`, SET_ISOCH_DELAY, delegation, data stages with the bounce buffer for unaligned OUT and ZLPs, status stages, delayed status, wrong-direction and setup-pending stalls, stall and restart), endpoint `enable`/`disable`/`flush`/`kick`/`poll_start`/`dequeue`/`set_halt`/`set_wedge`/`clear_halt`/`finish_clear_halt` | `gadget.rs` |
+| `Endpoint<D, N>`: the ring with its Link TRB, `queue` (linear and scatter-gather, `CSP`, `ISP_IMI`, `IOC`/`no_interrupt`, `CHN`, the extra bounce TRB: `RequestShape`), `on_event` (reclaim exactly as `dwc3_gadget_ep_reclaim_completed_trb`, HWO cleared by software on short chains, bounce TRBs skipped, cancelled requests skipped after End Transfer, the pending clear stall) | `ep.rs` |
+
+### Linux files covered
+
+`drivers/usb/dwc3/core.h` (registers, events, revisions, `dwc3_mdwidth`),
+`core.c` (`dwc3_get_dr_mode`, `dwc3_enable_susphy`, `dwc3_set_prtcap`,
+`__dwc3_set_mode`, `dwc3_core_soft_reset`, `dwc3_frame_length_adjustment`,
+`dwc3_ref_clk_period`, `dwc3_event_buffers_setup`/`_cleanup`,
+`dwc3_cache_hwparams`, `dwc3_config_soc_bus`, `dwc3_ss_phy_setup`,
+`dwc3_hs_phy_setup`, `dwc3_ulpi_setup`, `dwc3_core_is_valid`,
+`dwc3_core_setup_global_control`, `dwc3_set_power_down_clk_scale`,
+`dwc3_config_threshold`, `dwc3_core_init`, `dwc3_core_init_mode`,
+`dwc3_core_exit_mode`, `dwc3_get_properties`, `dwc3_has_imod`,
+`dwc3_check_params`, `dwc3_get_num_ports`), `gadget.c` (everything above
+except isochronous, streams, TX FIFO resizing, remote wakeup and PM),
+`gadget.h`, `ep0.c` (all of it), `drd.c` (`dwc3_usb_role_switch_set`,
+`dwc3_setup_role_switch`, `dwc3_drd_notifier` as `set_role`; not the OTG
+block), `host.c` (`dwc3_power_off_all_roothub_ports`, `dwc3_host_init`'s
+properties, `dwc3_xhci_plat_start`, `dwc3_host_exit`), `dwc3-pci.c` and
+`dwc3-haps.c` (tables and software nodes).
+
+### Decisions and deviations
+
+* **The gadget-side abstraction stays here.** `subsys/usb` is the host USB
+  core (`drivers/usb/core`); a UDC interface (Linux's `usb_gadget_ops` /
+  `usb_ep_ops` and the composite layer) is a different subsystem, and with
+  one UDC there is nothing to abstract over yet. The shapes are the
+  candidates for a lift: `Gadget::{enable, disable, kick, dequeue,
+  set_halt, clear_halt, reply}`, `Endpoint::{queue, on_event}`,
+  `Handled`/`Setup`/`Reply`/`Completion`. Lift when a second UDC (cdns3,
+  chipidea, dwc2) or a gadget function crate arrives. dwc3 depends on
+  `pure-usb` (no default features) for chapter 9 only (`SetupPacket`,
+  `EndpointDescriptor`, `Speed`, request and feature numbers).
+* **Every SETUP the driver does not answer itself is delegated and
+  answered with `Gadget::reply`.** Linux calls the gadget driver's
+  `setup()` synchronously, which usually queues the data stage before
+  returning; here the reply may come later, so every delegated request
+  runs Linux's "delayed status" path (the status stage waits for the
+  reply). SET/CLEAR_FEATURE(ENDPOINT_HALT) on a non-control endpoint is
+  delegated (`Delegated::Halt`) because the endpoint's requests belong to
+  its owner; the owner calls `set_halt`/`clear_halt(protocol = true)` and
+  replies.
+* **Endpoint commands go through `&mut Gadget`.** At USB 2 speeds Linux
+  clears `GUSB2PHYCFG.SUSPHY`/`ENBLSLPM` around each command (a global
+  read-modify-write under `dwc->lock`); the endpoints' rings and requests
+  are separate values, the commands are not. `DEPCMD.CMDACT`, which Linux
+  spins on (5000 reads), is a sleeping poll in `command()`; `kick`
+  never waits (a No Response Update Transfer, or a Start Transfer
+  collected by the next `kick`/`poll_start`).
+* **Events are read in place.** Linux copies them in its hard IRQ to a
+  cache because the thread runs under another lock; here `take_irq` only
+  masks and the event owner reads them, acknowledging what it consumed
+  when the `Batch` drops.
+* **A request's TRBs all go on the ring at once**; when they do not fit,
+  `queue` returns `RingFull` (Linux keeps the request on `pending_list`).
+  Given-back requests' TRBs are skipped on `flush`/`disable` so the ring
+  stays usable without a re-enable (Linux leaves them to the next
+  `__dwc3_gadget_ep_enable`).
+* `dwc3_core_init` tests the `maximum-speed` *property* for
+  `GUCTL1.DEV_FORCE_20_CLK_FOR_30_CLK` and `LLUCTL.FORCE_GEN1` (before
+  `dwc3_check_params` resolves an unknown one); kept. Linux's link-state
+  handler compares the `DSTS` speed code with `USB_SPEED_SUPER` (5), which
+  only SuperSpeedPlus matches, before reporting U1 as a suspend; kept.
+* `Controller::new` refuses a `dr_mode` the core was not synthesised for
+  (`Unsupported(Role)`) where Linux's kernel config would; OTG without a
+  role switch or cable notifier needs the OTG block, which is not
+  implemented (`Unsupported(OtgBlock)`).
+* `GUID` gets `"pure"` instead of `LINUX_VERSION_CODE`.
+
+## Layout and ownership
+
+```text
+src/lib.rs        crate docs: layers, ownership, concurrency, waiting, Lifecycle, kernel wiring
+src/regs.rs       hw::regs! map DWC3 and bitfields; the xHCI registers host.c touches
+src/wire/         trb, event, cmd, hwparams, threshold (pure)
+src/quirks.rs     Quirks (flags!), Properties, Board, the PCI tables, board_for
+src/ctrl.rs       Config/Timeouts/Retries, State (staged!), Detected, Controller, Role/RoleChange,
+                  XhciHandoff/XhciProps, soft_reset, enable_susphy, count_ports, Escalation
+src/event.rs      EventBuffer, Batch, IrqHandle, Irq
+src/gadget.rs     Gadget, GadgetInfo, GadgetState (staged!), UsbState, PhyGuard, Handled, Setup,
+                  Delegated, Reply, Ep0Done, Kick, ClearHalt, Submitted
+src/ep.rs         Endpoint<D, N>, Request, RequestShape, Completion, Status, EpUpdate
+src/proofs.rs     Kani harnesses
+model/            pure-dwc3-model: Dwc3Model (sim::Device), ModelConfig, Fault, HostResult, pci_config
+```
+
+| Context | Value | Calls |
+|---------|-------|-------|
+| control | `Controller<M>` (392 bytes) | `init`, `start`, `set_role` (`async`, `H: Sleep + Diag`); `exit`, `host_started`, `escalation` (sync) |
+| event | `EventBuffer<M, D>`; `Gadget<M, D>` (ep0 memory inline when `D` is) | `batch` (sync); `handle`, `reply`, `connect`, `disconnect`, endpoint `enable`/`disable`/`flush`/`dequeue`/halts (`async`, `H: Hal`); `kick`, `submit`/`poll`, `poll_start` (sync, `B: Barrier`) |
+| data | `Endpoint<D, N>` (one per endpoint; 4408 bytes for `N = 16` with an inline 4 KiB ring) | `queue` (`B: Barrier`), `on_event` (no `hal`) |
+| irq | `IrqHandle<M>` (`Clone`) | `take_irq(&self) -> Irq` |
+
+Memory the caller provides: the event buffer (4096 bytes, `EVENT_BUFFERS_SIZE`),
+ep0's memory (2048 bytes: two TRBs, a 512-byte reply buffer, the 1 KiB
+bounce buffer every endpoint's alignment TRBs use) and one 4096-byte
+ring per endpoint, all given back by `into_buffer`.
+
+## Verification
+
+| Component | Tier | Evidence |
+|-----------|------|----------|
+| `wire::trb` | T3 | proptests: round trip, `trbs_left` equals walking the ring for every pair of slots; Kani `next_prev_inverse`, `trbs_left_steps`, `trb_roundtrip` |
+| `wire::event` | T3 | proptests: decode total, re-encode keeps exactly the defined bits; known words; Kani `event_decode_total` |
+| `wire::cmd` | T3 | proptests of every `DEPCFG` field and command encoding; Linux's ep0 and bulk parameters pinned; Kani `ep_config_fields`, `command_encoding`, `sel_and_connect_speed` |
+| `wire::hwparams` | T3 | unit tests (identification of every IP, NUMP, 19.2 MHz reference clock, `dwc3_check_params`); proptests; Kani `nump_bounded`, `ref_clk_fields_fit`, `version_comparisons` |
+| `wire::threshold`, `ctrl::power_down_scale` | T3 | proptest; Kani `threshold_keeps_other_bits`, `power_down_scale_field_only` |
+| `ep::RequestShape`, `gadget::PhyGuard` | T3 | proptest of the bracket; Kani `request_shape` (every packet size), `phy_guard_balanced` |
+| `quirks` | T1 | 40 Intel ids, unique; AMD, Mendocino, HAPS (class match) rows |
+| `Controller`, `EventBuffer`, `Gadget`, `Endpoint` against the model | T2 | `tests/gadget.rs` (12: bring-up registers, high-speed and SuperSpeed enumeration, driver-answered GET_STATUS, U1 enable, SET_SEL, unsupported requests stalling and ep0 recovering, an unaligned OUT data stage through the bounce buffer, bulk OUT short/aligned/unaligned, bulk IN with and without ZLP, 300 transfers round the ring, halt and clear through ep0, dequeue through End Transfer, bus reset and disconnect, soft disconnect and reconnect, a failing command), `tests/role.rs` (7: role switch device → host → device with `pure-xhci` halting and resetting over the handed-off window, host `dr_mode`, host-only port counting, gadget-only refusal, no role switch on Intel ids, OTG without a role source, AMD Mendocino), `tests/faults.rs` (12: not a DWC3, gone at attach, stuck soft reset, DWC_usb31 1.70a/1.90a reset bounds and workarounds, Run/Stop never running or halting, a stuck endpoint command with the PHY bracket restored, the IRQ mask handshake, event-count overflow and the recovery ladder, AMD PHY quirks, version workarounds, clock/bus properties), `tests/prop.rs` (random sequences of OUT/IN transfers, lengths around packet boundaries, 1-3 segment requests, ZLPs) |
+| audits | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` clean over bring-up, enumeration, an OUT data stage, endpoint enable, bulk OUT and IN, a dequeue, flush and soft disconnect; surprise removal at every one of the 243 register accesses of bring-up + connect + bus reset + GET_DESCRIPTOR + SET_ADDRESS ends `Gone`, or `Ok` only past the last read |
+| futures | T1 | `tests/send.rs`: every control future `Send` over `PresetMmio`/`ZeroMmio` + `HostDma` + `NopHal` |
+| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the unit, gadget, fault and role tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-dwc3 --lib --test gadget --test faults --test role`) |
+
+Counts: 30 unit tests (13 proptests), 35 integration tests (12 gadget,
+7 role, 12 faults, 1 property, 2 audit, 1 send), 1 model unit test, 14 Kani
+harnesses (`scripts/kani.sh -p dwc3`).
+
+### What the audits found (fixed, each with its test as the regression)
+
+* A TRB's first twelve bytes were published by the `HWO` ordering fence
+  before their `sync_for_device` (non-coherent DMA could fetch a stale
+  body): the body is now synced, fenced, then the control word written
+  and synced (`Endpoint::write_trb`, ep0 alike).
+* Event entries were synced once per batch; handling one may make the
+  controller write the next before it is read. Each entry is now synced
+  as it is read.
+* The PHY bracket's restore read `GUSB2PHYCFG` as all ones after a
+  removal, ORed the saved bits in and wrote it back, and the command
+  reported success: the bracket now reports `Gone`.
+
+### Control-future sizes
+
+`tests/send.rs` (debug, `NopHal`, `ZeroMmio`/`PresetMmio`, `HostDma`):
+`Controller::init` 592 bytes, `start` 504, `set_role` 472;
+`Gadget::connect` 768, `disconnect` 992, `handle` 672, `reply` 488,
+`enable` 344, `disable` 424, `clear_halt` 400, `dequeue` 384.
+
+### Benchmarks
+
+`benches/datapath.rs` (`NopHal`, `ArrayMmio`, `HostDma`): queue + reap of
+one request, the No Response Update Transfer kick with the PHY bracket, a
+16-event batch, event decode, TRB encode. Compiled in every gate; no
+numbers recorded yet.
+
+## Integrating
+
+```text
+probe:     cfg = Config::for_pci(PciKey::read_from(&pci))?  (or Config::new(Properties { .. }) from DT/ACPI)
+           ctrl = Controller::new(bar, cfg)?; ev = EventBuffer::new(bar, dma(4096), ctrl.detected().imod_interval)?
+           ctrl.init(hal, &mut ev).await?
+           match ctrl.start(hal, &mut ev).await? {
+             Host(h)  => xhci over ctrl.xhci_window() with h.props; then ctrl.host_started()
+             Device   => g = ctrl.gadget(bar, dma(2048))?; g.connect(hal, &mut ev).await? }
+irq:       if irq.take_irq() == Irq::Events { wake the event task }        // Overflow => ctrl.escalation(..)
+events:    for e in ev.batch(hal)? { match g.handle(hal, e).await? {
+             Setup(s)       => g.reply(hal, Reply::In{..} | Out{..} | Status | Stall).await?
+             Endpoint(e)    => owner(e.ep).on_event(&e, &mut complete)  (clear_stall_due => g.finish_clear_halt)
+             Reset | Disconnected => g.flush(hal, &mut ep, &mut complete).await? for each ep
+             .. } }
+configure: ep = Endpoint::new(dma(4096), desc, max_burst)?; g.enable(hal, &mut ep).await?
+data:      ep.queue(hal, &Request::new(&segments, cookie))?; g.kick(hal, &mut ep)?
+roles:     flush/disable endpoints; g.disconnect(hal, &mut ev, &mut deliver).await?
+           ctrl.set_role(hal, Role::Host | Role::Device, &mut ev).await?
+```
+
+## Known gaps
+
+* Isochronous endpoints (and the START TRANSFER frame workaround,
+  `DWC3_EP_DELAY_START` for isoc), bulk streams, TX FIFO resizing
+  (`tx-fifo-resize`), multi-port and multi-interrupter event buffers.
+* The OTG block (`dwc3_otg_*`, ID-pin events); roles come from the
+  caller (a role switch or cable notifier, as `usb-role-switch`/extcon).
+* `DWC3_EP_DELAY_STOP` (End Transfer while a SETUP is yet to be DMA'd
+  out is issued anyway; a command that does not complete is a timeout).
+* Hibernation, runtime PM and suspend/resume, remote wakeup and function
+  wakeup signalling, `wakeup_pending_funcs`, test-mode packet generation
+  beyond programming `DCTL.TSTCTRL`, `GDBGFIFOSPACE`, the INCRx burst
+  property, the ULPI bus, the PHY framework, clocks and resets (the
+  caller's).
+* Per-SoC glue drivers other than PCI (`dwc3-qcom`, `dwc3-imx8mp`, ...):
+  their effect is properties, which the caller supplies.
+* No QEMU scenario (QEMU has no DWC3); no T4.

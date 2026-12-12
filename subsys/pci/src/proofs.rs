@@ -509,3 +509,50 @@ fn ecam_map_lookup_stays_in_the_function() {
         assert_eq!(hit.reg.offset + hit.byte, off);
     }
 }
+
+/// `quirk_jmicron_ata()`'s register rewrite: for every JMB36x and any
+/// firmware value, the bits outside the cleared masks are kept, the
+/// result never sets a bit Linux does not, and conf5 changes only in bit
+/// 24; other ids are not touched.
+#[kani::proof]
+fn jmicron_conf_keeps_firmware_bits() {
+    let device: u16 = kani::any();
+    let conf1: u32 = kani::any();
+    let conf5: u32 = kani::any();
+    match crate::quirks::jmicron_conf(device, conf1, conf5) {
+        Some((c1, c5)) => {
+            assert!((0x2360..=0x2369).contains(&device) && device != 0x2367);
+            assert_eq!(
+                c1 & !0x00CF_F302 & !0x00C2_A1B3,
+                conf1 & !0x00CF_F302 & !0x00C2_A1B3
+            );
+            assert_eq!(c1 & 0x00CF_F302 & !0x00C2_A1B3, 0);
+            assert_eq!(c5 & !(1 << 24), conf5 & !(1 << 24));
+        }
+        None => assert!(!matches!(device, 0x2360..=0x2366 | 0x2368 | 0x2369)),
+    }
+}
+
+/// A DMA alias quirk always names another function of the same slot.
+#[kani::proof]
+fn dma_alias_is_another_function_of_the_slot() {
+    use crate::quirks::Quirks;
+    let bus: u8 = kani::any();
+    let dev: u8 = kani::any();
+    let func: u8 = kani::any();
+    kani::assume(dev < 32 && func < 8);
+    let fn0: bool = kani::any();
+    let fn1: bool = kani::any();
+    let mut q = Quirks::NONE;
+    if fn0 {
+        q = q.with(Quirks::DMA_ALIAS_FN0);
+    }
+    if fn1 {
+        q = q.with(Quirks::DMA_ALIAS_FN1);
+    }
+    if let Some(a) = crate::quirks::dma_alias(Bdf::new(bus, dev, func), q) {
+        assert_eq!((a.bus, a.dev), (bus, dev));
+        assert_ne!(a.func, func);
+        assert!(a.func <= 1);
+    }
+}

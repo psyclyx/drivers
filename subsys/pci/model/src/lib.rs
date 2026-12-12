@@ -731,6 +731,16 @@ impl PciModel {
                 let s = &self.funcs[f.0].spec;
                 (s.wmask[idx], s.w1c[idx])
             };
+            // A class code behind a vendor unlock bit (AMD SATA IDE mode).
+            let unlocked = self.funcs[f.0]
+                .spec
+                .class_unlock
+                .is_some_and(|(r, b)| self.byte(f, r) & (1 << b) != 0);
+            let wm = if unlocked && (9..=0x0b).contains(&o) {
+                0xff
+            } else {
+                wm
+            };
             let b = (v >> (8 * i)) as u8;
             let new = ((cur & !wm) | (b & wm)) & !(b & wc);
             self.set_byte(f, o, new);

@@ -7,9 +7,9 @@ use nvme::ctrl::{Config, Controller};
 use nvme::io::IoQueuePair;
 use nvme::prp::{PageSize, build_contiguous_prps};
 use nvme::quirks::PciId;
-use nvme::wire::Status;
-use nvme::wire::nvm::ReadWrite;
 use nvme_model::{ModelConfig, NvmeModel};
+use nvme_spec::Status;
+use nvme_spec::nvm::ReadWrite;
 use probe::{Record, Stamped, audit, decode, metrics::Counters, query};
 use sim::{DMA_BASE, DmaBuffer, Sim};
 

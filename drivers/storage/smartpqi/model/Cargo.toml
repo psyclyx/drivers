@@ -1,0 +1,25 @@
+[package]
+name = "pure-smartpqi-model"
+description = "Software SmartPQI controller (SIS handshake, PQI admin and operational queues, RAID and AIO paths, BMIC discovery, events, heartbeat) with SCSI volumes and drives, implementing pure_sim::Device, for testing pure-smartpqi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "smartpqi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-smartpqi"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+scsi.workspace = true
+scsi-model.workspace = true
+smartpqi.workspace = true
+
+[lints]
+workspace = true

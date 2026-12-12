@@ -54,11 +54,13 @@ hw::regs! {
         OUTBOUND_DOORBELL_CLEAR: u32 = 0xa0, unordered;
         /// `outbound_scratch_pad_0`: the firmware status on ppc, gen2 and skinny.
         OUTBOUND_SCRATCH_PAD_0: FwStatus = 0xb0;
-        /// `outbound_scratch_pad_1`.
-        OUTBOUND_SCRATCH_PAD_1: u32 = 0xb4;
-        /// `outbound_scratch_pad_2`.
+        /// `outbound_scratch_pad_1`: Fusion's queue capabilities
+        /// ([`ScratchPad1`]).
+        OUTBOUND_SCRATCH_PAD_1: ScratchPad1 = 0xb4;
+        /// `outbound_scratch_pad_2`: Invader's current queue depth, Ventura's
+        /// RAID map size.
         OUTBOUND_SCRATCH_PAD_2: u32 = 0xb8;
-        /// `outbound_scratch_pad_3`.
+        /// `outbound_scratch_pad_3`: Ventura's NVMe page size.
         OUTBOUND_SCRATCH_PAD_3: u32 = 0xbc;
         /// `inbound_low_queue_port`: skinny's frame port (low half, posts).
         INBOUND_LOW_QUEUE_PORT: u32 = 0xc0;
@@ -71,6 +73,10 @@ hw::regs! {
         HOST_DIAG: HostDiag = 0xf8, unordered;
         /// `seq_offset` (`WRITE_SEQUENCE_OFFSET`): gen2's write sequence.
         SEQ_OFFSET: u32 = 0xfc, unordered;
+        /// `MPI2_SUP_REPLY_POST_HOST_INDEX_OFFSET` + `n * 0x10`: the reply
+        /// post host index of reply queues `8n..8n + 8` in combined mode
+        /// (`reply_post_host_index_addr[]`).
+        SUP_REPLY_POST_HOST_INDEX: u32 = 0x30c, array(16, 0x10);
     }
 }
 
@@ -257,6 +263,91 @@ pub const DIAG_WRITE_SEQUENCE: [u32; 6] = [0x0, 0x4, 0xb, 0x2, 0x7, 0xd];
 /// `MEGASAS_ADPRESET_INPROG_SIGN`: written to the consumer index during
 /// an adapter reset of 1064R / PERC5 / VERDE_ZCR.
 pub const MEGASAS_ADPRESET_INPROG_SIGN: u32 = 0xDEAD_DEAD;
+
+// ---------------------------------------------------------------------------
+// Fusion (megaraid_sas_fusion.h, megaraid_sas.h's Fusion block)
+// ---------------------------------------------------------------------------
+
+bitfield! {
+    /// `outbound_scratch_pad_1` on Fusion controllers, read while READY
+    /// (`megasas_init_fw()`, `megasas_init_adapter_fusion()`,
+    /// `megasas_ioc_init_fusion()`).
+    pub struct ScratchPad1(u32) {
+        /// `MR_MAX_REPLY_QUEUES_OFFSET`: reply queues - 1 (Thunderbolt).
+        MAX_REPLY_QUEUES: [0..5],
+        /// `MEGASAS_MAX_CHAIN_SIZE_MASK >> MEGASAS_MAX_CHAIN_SHIFT`: the
+        /// chain frame size in units of [`MEGASAS_256K_IO`] or
+        /// [`MEGASAS_1MB_IO`] bytes.
+        MAX_CHAIN_SIZE: [5..10],
+        /// `MR_MAX_REPLY_QUEUES_EXT_OFFSET >> 14`: reply queues - 1
+        /// (Invader and later).
+        MAX_REPLY_QUEUES_EXT: [14..22],
+        /// `MEGASAS_MAX_CHAIN_SIZE_UNITS_MASK`: the chain size is in 1 MiB
+        /// I/O units.
+        CHAIN_SIZE_UNITS_1MB: [22],
+        /// `MR_RDPQ_MODE_OFFSET`: the firmware takes an RDPQ array (one
+        /// address per reply queue).
+        RDPQ_MODE: [23],
+        /// `MR_CAN_HANDLE_SYNC_CACHE_OFFSET` before IOC INIT;
+        /// `MR_ATOMIC_DESCRIPTOR_SUPPORT_OFFSET` after it (Aero).
+        SYNC_CACHE_OR_ATOMIC: [24],
+        /// `MR_CAN_HANDLE_64_BIT_DMA_OFFSET`.
+        DMA_64BIT: [25],
+        /// `MR_INTR_COALESCING_SUPPORT_OFFSET`.
+        INTR_COALESCING: [26],
+    }
+}
+
+/// `MFI_RESET_ADAPTER`: in a FAULT status word, the firmware may be reset
+/// (`megasas_init_fw()`, `megasas_reset_fusion()`).
+pub const MFI_RESET_ADAPTER: u32 = 0x0000_0002;
+/// `MFI_FUSION_ENABLE_INTERRUPT_MASK`: the reply (bit 0) and doorbell
+/// (bit 3) interrupts.
+pub const MFI_FUSION_ENABLE_INTERRUPT_MASK: u32 = 0x0000_0009;
+/// `MEGASAS_256K_IO`: chain size unit of legacy firmware.
+pub const MEGASAS_256K_IO: u32 = 128;
+/// `MEGASAS_1MB_IO`: chain size unit of 1 MiB I/O firmware.
+pub const MEGASAS_1MB_IO: u32 = MEGASAS_256K_IO * 4;
+/// `MR_MAX_RAID_MAP_SIZE_OFFSET_SHIFT` (scratch pad 2, Ventura).
+pub const MR_MAX_RAID_MAP_SIZE_OFFSET_SHIFT: u32 = 16;
+/// `MR_MAX_RAID_MAP_SIZE_MASK`.
+pub const MR_MAX_RAID_MAP_SIZE_MASK: u32 = 0x1FF;
+/// `MR_NVME_PAGE_SIZE_MASK` (scratch pad 3, Ventura).
+pub const MR_NVME_PAGE_SIZE_MASK: u32 = 0xFF;
+/// The doorbell bit the firmware holds while it digests a doorbell write
+/// (`megasas_transition_to_ready()`, `megasas_ioc_init_fusion()`:
+/// `readl(&reg_set->doorbell) & 1`).
+pub const FUSION_DOORBELL_BUSY: u32 = 0x1;
+
+/// `MPI2_WRSEQ_*_KEY_VALUE`: the diagnostic unlock sequence of
+/// `megasas_adp_reset_fusion()` (flush key, then six keys).
+pub const MPI2_WRITE_SEQUENCE: [u32; 7] = [0x0, 0xF, 0x4, 0xB, 0x2, 0x7, 0xD];
+
+impl FwStatus {
+    /// `MFI_RESET_ADAPTER`: a FAULT the host may reset out of.
+    #[inline]
+    #[must_use]
+    pub const fn reset_adapter(self) -> bool {
+        self.0 & MFI_RESET_ADAPTER != 0
+    }
+}
+
+impl ScratchPad1 {
+    /// `instance->max_chain_frame_sz` (`megasas_init_adapter_fusion()`):
+    /// the chain frame the firmware reads, at least
+    /// `MEGASAS_CHAIN_FRAME_SZ_MIN` (1024).
+    #[inline]
+    #[must_use]
+    pub const fn max_chain_frame(self) -> u32 {
+        let units = self.get(Self::MAX_CHAIN_SIZE);
+        let sz = if self.is_set(Self::CHAIN_SIZE_UNITS_1MB) {
+            units * MEGASAS_1MB_IO
+        } else {
+            units * MEGASAS_256K_IO
+        };
+        if sz < 1024 { 1024 } else { sz }
+    }
+}
 
 #[cfg(test)]
 mod tests {

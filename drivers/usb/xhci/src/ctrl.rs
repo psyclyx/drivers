@@ -25,6 +25,7 @@ use hw::Hal;
 use hw::dma::{BusAddr, DmaBuffer};
 use hw::hal::{Barrier, Diag, Fence, Sleep};
 use hw::mmio::{Access, Mmio, Reg, Window};
+use hw::pci::{ConfigMmio, PciConfig};
 use hw::time::{ms, s, us};
 use hw::wait::{self, Bound};
 use hw::{Field, PciKey, Register, log};
@@ -94,6 +95,9 @@ pub struct Timeouts {
     /// Fixed delay after a real Address Device (USB 2.0 9.2.6.3 SetAddress
     /// recovery `TDSETADDR`, 2 ms; Linux lets the USB core wait).
     pub set_address_recovery: Duration,
+    /// The ASMedia indirect-write bit in configuration space to clear
+    /// (`usb_asmedia_wait_write()`: 1000 looks 50 µs apart).
+    pub asmedia_write: Bound,
 }
 
 impl Timeouts {
@@ -114,6 +118,7 @@ impl Timeouts {
         event_poll: us(100),
         intel_reset_delay: ms(1),
         set_address_recovery: ms(2),
+        asmedia_write: Bound::new(ms(50), us(50)),
     };
 }
 
@@ -141,6 +146,13 @@ pub struct Config {
     pub timeouts: Timeouts,
     /// Retry counts.
     pub retries: Retries,
+    /// An Intel EHCI controller (class `0x0c0320`, vendor Intel) is on the
+    /// bus, so an Intel xHC shares ports with it and
+    /// [`Controller::init_pci`] routes them to xHCI
+    /// (`usb_enable_intel_xhci_ports()` looks for one with
+    /// `for_each_pci_dev()`). A bus-level fact: the caller sets it from
+    /// its PCI scan; `false` by default.
+    pub intel_ehci_companion: bool,
 }
 
 impl Config {
@@ -151,6 +163,7 @@ impl Config {
             quirks,
             timeouts: Timeouts::LINUX,
             retries: Retries::LINUX,
+            intel_ehci_companion: false,
         }
     }
     /// Linux's defaults for a PCI host: `xhci_pci_quirks()` keyed on the
@@ -174,6 +187,114 @@ pub enum Handoff {
     /// was taken by force ("Assume a buggy BIOS and take HC ownership
     /// anyway").
     Forced,
+}
+
+/// Where an Intel chipset's shared ports ended up, as read back after
+/// [`switch_intel_ports`] wrote them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortRouting {
+    /// `USB3_PSSEN`: SuperSpeed terminations enabled under xHCI.
+    pub superspeed: u32,
+    /// `XUSB2PR`: USB 2.0 ports routed to xHCI.
+    pub usb2: u32,
+}
+
+/// What [`Controller::init_pci`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciSetup {
+    /// The Intel port routing, when the ports were switched.
+    pub routing: Option<PortRouting>,
+}
+
+/// `PCI_VENDOR_ID_SONY`.
+const SONY: u16 = 0x104d;
+
+/// `usb_enable_intel_xhci_ports()` for the function behind `pci` (whose
+/// identity is `key`; the caller has established an Intel EHCI companion):
+/// enable the SuperSpeed terminations the OS may enable (`USB3PRM` into
+/// `USB3_PSSEN`) before routing the USB 2.0 wires (`USB2PRM` into
+/// `XUSB2PR`), "so that USB 3.0 devices connect at SuperSpeed". Returns
+/// the read-back routing, or `None` for the Sony VAIO T-series (subsystem
+/// `104d:90a8`), which "is not capable of switching ports". No routing
+/// register has bits for 32 ports, so one reading all ones is a function
+/// that left the bus: [`Error::Gone`], with nothing more written (Linux
+/// does not check).
+pub fn switch_intel_ports<C: PciConfig + ?Sized>(
+    pci: &C,
+    key: PciKey,
+) -> Result<Option<PortRouting>> {
+    use crate::regs::intel_ports::{
+        USB_INTEL_USB2PRM, USB_INTEL_USB3_PSSEN, USB_INTEL_USB3PRM, USB_INTEL_XUSB2PR,
+    };
+    // linux: usb_enable_intel_xhci_ports(): the Sony VAIO exception.
+    if key.subsystem == hw::PciId::new(SONY, 0x90a8) {
+        return Ok(None);
+    }
+    let read = |off| match pci.read32(off) {
+        u32::MAX => Err(Error::Gone),
+        v => Ok(v),
+    };
+    let ss = read(USB_INTEL_USB3PRM)?;
+    pci.write32(USB_INTEL_USB3_PSSEN, ss);
+    let superspeed = read(USB_INTEL_USB3_PSSEN)?;
+    let hs = read(USB_INTEL_USB2PRM)?;
+    pci.write32(USB_INTEL_XUSB2PR, hs);
+    let usb2 = read(USB_INTEL_XUSB2PR)?;
+    Ok(Some(PortRouting { superspeed, usb2 }))
+}
+
+/// `usb_asmedia_modifyflowcontrol()`: two indirect writes through
+/// configuration space (command `ASMT_WRITEREG_CMD` at `ASMT_FLOWCTL_ADDR`,
+/// then `ASMT_FLOWCTL_DATA`), each started by the control register's
+/// write bit after waiting for the previous one to finish
+/// (`usb_asmedia_wait_write()`). A wait that runs out abandons the
+/// sequence and is ignored, as in Linux; a control register reading all
+/// ones is [`Error::Gone`].
+async fn asmedia_modify_flowcontrol<H: Sleep + Diag + ?Sized, C: PciConfig + ?Sized>(
+    hal: &H,
+    pci: &C,
+    bound: Bound,
+) -> Result<()> {
+    use crate::regs::asmedia::{
+        ASMT_CONTROL_REG, ASMT_CONTROL_WRITE_BIT, ASMT_DATA_WRITE0_REG, ASMT_DATA_WRITE1_REG,
+        ASMT_FLOWCTL_ADDR, ASMT_FLOWCTL_DATA, ASMT_PSEUDO_DATA, ASMT_WRITEREG_CMD,
+    };
+    let regs = ConfigMmio::new(pci);
+    let control: Reg<u8> = Reg::new(usize::from(ASMT_CONTROL_REG));
+    let write_bit = Field::<u8>::bit(ASMT_CONTROL_WRITE_BIT.trailing_zeros());
+    for (w0, w1) in [
+        (ASMT_WRITEREG_CMD, ASMT_FLOWCTL_ADDR),
+        (ASMT_FLOWCTL_DATA, ASMT_PSEUDO_DATA),
+    ] {
+        match wait::bit(
+            hal,
+            Wait::AsmediaWrite,
+            &regs,
+            control,
+            write_bit,
+            false,
+            bound,
+        )
+        .await
+        {
+            Ok(_) => {}
+            Err(e) => {
+                let e = Error::from(e);
+                if matches!(e, Error::Gone) {
+                    return Err(e);
+                }
+                // linux: usb_asmedia_modifyflowcontrol() returns quietly
+                // after usb_asmedia_wait_write()'s "check_write_ready
+                // timeout" warning.
+                hw::ignore(hal, Wait::AsmediaWrite, Err::<(), _>(e));
+                return Ok(());
+            }
+        }
+        pci.write32(ASMT_DATA_WRITE0_REG, w0);
+        pci.write32(ASMT_DATA_WRITE1_REG, w1);
+        pci.write8(ASMT_CONTROL_REG, ASMT_CONTROL_WRITE_BIT);
+    }
+    Ok(())
 }
 
 /// What an interrupt was (Linux `xhci_irq`'s classification of USBSTS).
@@ -631,6 +752,41 @@ impl<M: Mmio> Controller<M> {
         self.handshake(hal, Wait::ControllerReady, USBSTS, Usbsts::CNR, false, t)
             .await
             .map(drop)
+    }
+
+    /// The chipset work Linux does in the xHC's PCI configuration space,
+    /// applied to `pci` (this controller's function). Call it after every
+    /// [`reset`](Self::reset), before [`run`](Self::run): at probe and again
+    /// after a reset for recovery or resume.
+    ///
+    /// * Intel hosts with an Intel EHCI companion
+    ///   ([`Config::intel_ehci_companion`]) have their shared ports routed
+    ///   to xHCI ([`switch_intel_ports`]; Linux does it in
+    ///   `quirk_usb_handoff_xhci()` and again in `xhci_pci_resume()`).
+    /// * `ASMEDIA_MODIFY_FLOWCONTROL` hosts get the flow-control register
+    ///   write (`usb_asmedia_modifyflowcontrol()`, which Linux runs from
+    ///   `xhci_reset()` and `xhci_resume()`). A write bit that never clears
+    ///   is ignored, as Linux does; a configuration space reading all ones
+    ///   is [`Error::Gone`].
+    pub async fn init_pci<H: Sleep + Diag + ?Sized, C: PciConfig + ?Sized>(
+        &self,
+        hal: &H,
+        pci: &C,
+    ) -> Result<PciSetup> {
+        let key = PciKey::read_from(pci);
+        if key.id.vendor == u16::MAX {
+            return Err(Error::Gone);
+        }
+        let routing =
+            if key.id.vendor == crate::quirks::vendor::INTEL && self.cfg.intel_ehci_companion {
+                switch_intel_ports(pci, key)?
+            } else {
+                None
+            };
+        if self.cfg.quirks.contains(Quirks::ASMEDIA_MODIFY_FLOWCONTROL) {
+            asmedia_modify_flowcontrol(hal, pci, self.cfg.timeouts.asmedia_write).await?;
+        }
+        Ok(PciSetup { routing })
     }
 
     /// The `ZERO_64B_REGS` workaround (Linux `xhci_zero_64b_regs`): with the

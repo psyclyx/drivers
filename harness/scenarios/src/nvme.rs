@@ -11,8 +11,8 @@ use hal_baremetal::CoherentDma;
 use hw::time::{s, us};
 use hw::{Bound, DmaBuffer, PciId, PciKey, hal::block_on, wait};
 use nvme::prp::build_contiguous_prps;
-use nvme::wire::nvm::ReadWrite;
 use nvme::{Completion, Config, Controller, IoQueuePair};
+use nvme_spec::nvm::ReadWrite;
 
 use crate::bus::FunctionConfig;
 use crate::bus::bar0;
@@ -71,7 +71,7 @@ fn ascii(bytes: &[u8]) -> &str {
 fn io(
     ctx: &Ctx,
     pair: &mut Pair,
-    sqe: nvme::Sqe,
+    sqe: nvme_spec::Sqe,
     cid: u16,
 ) -> core::result::Result<Completion, Failure> {
     let hal = &ctx.hal;
@@ -247,7 +247,7 @@ pub fn io_roundtrip(ctx: &mut Ctx) -> Result {
 
     // Flush, then a second read of a different LBA range must not match the
     // pattern (the image was created zeroed), proving the compare is real.
-    let flush = nvme::wire::nvm::flush(NSID);
+    let flush = nvme_spec::nvm::flush(NSID);
     io(ctx, &mut pair, flush, 9)?;
     let prps = build_contiguous_prps(page, rbuf.bus_addr(), XFER_BYTES, None::<&mut CoherentDma>)
         .map_err(err)?;

@@ -1,0 +1,25 @@
+[package]
+name = "pure-dwc3-model"
+description = "Software Synopsys DWC_usb3 controller (soft resets, GHWPARAMS, event buffer with the GEVNTCOUNT handshake, device endpoint commands, TRB processing, a virtual USB host on the cable driving SETUP/data/status and bulk traffic, and the xHCI register window in host role) implementing pure_sim::Device, for testing pure-dwc3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dwc3_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-dwc3"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+dwc3.workspace = true
+usb = { workspace = true, default-features = false }
+xhci-model.workspace = true
+
+[lints]
+workspace = true

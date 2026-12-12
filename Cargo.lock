@@ -313,6 +313,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-amd-iommu"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-amd-iommu-model",
+ "pure-hw",
+ "pure-iommu",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-amd-iommu-model"
+version = "0.1.0"
+dependencies = [
+ "pure-amd-iommu",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-apic"
 version = "0.1.0"
 dependencies = [
@@ -376,6 +398,29 @@ dependencies = [
  "pure-hw",
  "pure-mhi",
  "pure-mhi-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-bnxt"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-bnxt-model",
+ "pure-eth",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-bnxt-model"
+version = "0.1.0"
+dependencies = [
+ "pure-bnxt",
+ "pure-eth",
+ "pure-hw",
  "pure-sim",
 ]
 
@@ -449,6 +494,31 @@ dependencies = [
  "pure-sim",
  "pure-usb",
  "pure-usb-model",
+]
+
+[[package]]
+name = "pure-dwc3"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dwc3-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-usb",
+ "pure-xhci",
+]
+
+[[package]]
+name = "pure-dwc3-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dwc3",
+ "pure-hw",
+ "pure-sim",
+ "pure-usb",
+ "pure-xhci-model",
 ]
 
 [[package]]
@@ -669,6 +739,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-i40e"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-eth",
+ "pure-hw",
+ "pure-i40e-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-i40e-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i40e",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-i8042"
 version = "0.1.0"
 dependencies = [
@@ -686,6 +778,28 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-i8042",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ice"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-eth",
+ "pure-hw",
+ "pure-ice-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ice-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ice",
  "pure-sim",
 ]
 
@@ -828,6 +942,8 @@ name = "pure-iommu"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "pure-amd-iommu",
+ "pure-amd-iommu-model",
  "pure-hw",
  "pure-intel-iommu",
  "pure-intel-iommu-model",
@@ -973,6 +1089,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-mlx5"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-eth",
+ "pure-hw",
+ "pure-mlx5-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mlx5-model"
+version = "0.1.0"
+dependencies = [
+ "pure-eth",
+ "pure-hw",
+ "pure-mlx5",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mpt3sas"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-mpt3sas-model",
+ "pure-probe",
+ "pure-scsi",
+ "pure-scsi-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mpt3sas-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-mpt3sas",
+ "pure-scsi",
+ "pure-scsi-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-mt76"
 version = "0.1.0"
 dependencies = [
@@ -1001,6 +1165,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-nvme-model",
+ "pure-nvme-spec",
  "pure-probe",
  "pure-sim",
 ]
@@ -1011,6 +1176,38 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-nvme",
+ "pure-nvme-spec",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-nvme-spec"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-nvme-tcp"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-nvme-spec",
+ "pure-nvme-tcp-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-nvme-tcp-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-nvme-spec",
+ "pure-nvme-tcp",
  "pure-sim",
 ]
 
@@ -1108,6 +1305,7 @@ dependencies = [
  "pure-hw",
  "pure-nvme",
  "pure-nvme-model",
+ "pure-nvme-spec",
  "pure-sim",
 ]
 
@@ -1261,6 +1459,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-smartpqi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-scsi",
+ "pure-scsi-model",
+ "pure-sim",
+ "pure-smartpqi-model",
+]
+
+[[package]]
+name = "pure-smartpqi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-scsi",
+ "pure-scsi-model",
+ "pure-sim",
+ "pure-smartpqi",
+]
+
+[[package]]
 name = "pure-smmu-v3"
 version = "0.1.0"
 dependencies = [
@@ -1318,6 +1541,50 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-spi-nor",
+]
+
+[[package]]
+name = "pure-tg3"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-eth",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-tg3-model",
+]
+
+[[package]]
+name = "pure-tg3-model"
+version = "0.1.0"
+dependencies = [
+ "pure-eth",
+ "pure-hw",
+ "pure-sim",
+ "pure-tg3",
+]
+
+[[package]]
+name = "pure-thunderbolt"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-thunderbolt-model",
+]
+
+[[package]]
+name = "pure-thunderbolt-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-thunderbolt",
 ]
 
 [[package]]
@@ -1456,6 +1723,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-uvc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-usb",
+ "pure-usb-model",
+ "pure-uvc-model",
+]
+
+[[package]]
+name = "pure-uvc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-sim",
+ "pure-usb",
+ "pure-usb-model",
+ "pure-uvc",
+]
+
+[[package]]
 name = "pure-virtio"
 version = "0.1.0"
 dependencies = [
@@ -1508,6 +1800,7 @@ version = "0.1.0"
 dependencies = [
  "hal-baremetal",
  "pure-ahci",
+ "pure-amd-iommu",
  "pure-apic",
  "pure-arm-timer",
  "pure-bochs",
@@ -1527,6 +1820,7 @@ dependencies = [
  "pure-ipmi",
  "pure-megaraid-sas",
  "pure-nvme",
+ "pure-nvme-spec",
  "pure-pci",
  "pure-pit",
  "pure-pl011",

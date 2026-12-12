@@ -172,6 +172,8 @@ impl MfiStatus {
     pub const SCSI_RESERVATION_CONFLICT: Self = Self(0x2f);
     /// `MFI_STAT_LD_OFFLINE`.
     pub const LD_OFFLINE: Self = Self(0x33);
+    /// `MFI_STAT_CONFIG_SEQ_MISMATCH`.
+    pub const CONFIG_SEQ_MISMATCH: Self = Self(0x67);
     /// `MFI_STAT_INVALID_STATUS`: the value a polled frame carries until
     /// the firmware writes its status (`MFI_CMD_STATUS_POLL_MODE`).
     pub const INVALID_STATUS: Self = Self(0xff);
@@ -201,6 +203,7 @@ impl MfiStatus {
             0x2e => "MFI_STAT_SCSI_IO_FAILED",
             0x2f => "MFI_STAT_SCSI_RESERVATION_CONFLICT",
             0x33 => "MFI_STAT_LD_OFFLINE",
+            0x67 => "MFI_STAT_CONFIG_SEQ_MISMATCH",
             0xff => "MFI_STAT_INVALID_STATUS",
             _ => return None,
         })
@@ -550,9 +553,17 @@ impl Dcmd {
     }
 
     /// Encode as a polled frame (`cmd_status = 0xFF`, `DONT_POST`):
-    /// the 64-byte main frame.
+    /// the 64-byte main frame, its data as one 32-bit entry.
     #[must_use]
     pub fn encode(&self, context: u32) -> [u8; MEGAMFI_FRAME_SIZE] {
+        self.encode_with(context, SgeFormat::Sge32)
+    }
+
+    /// [`encode`](Self::encode) with the data entry in `fmt`
+    /// (`megasas_set_dma_settings()`: `Sge64` under a 64-bit consistent
+    /// mask, `Sge32` otherwise).
+    #[must_use]
+    pub fn encode_with(&self, context: u32, fmt: SgeFormat) -> [u8; MEGAMFI_FRAME_SIZE] {
         let mut b = [0u8; MEGAMFI_FRAME_SIZE];
         b[off::CMD] = cmd::DCMD;
         b[off::CMD_STATUS] = MfiStatus::INVALID_STATUS.0;
@@ -561,8 +572,8 @@ impl Dcmd {
         if let Some(seg) = self.data {
             b[off::SGE_COUNT] = 1;
             put32(&mut b, off::DATA_XFER_LEN, seg.len);
-            SgeFormat::Sge32.encode(seg, &mut b[off::IO_SGL..]);
-            f |= SgeFormat::Sge32.flags();
+            fmt.encode(seg, &mut b[off::IO_SGL..]);
+            f |= fmt.flags();
         }
         put16(&mut b, off::FLAGS, f);
         put32(&mut b, off::W18, self.opcode);
@@ -780,6 +791,13 @@ pub enum Outcome {
         /// The MFI status.
         mfi: MfiStatus,
     },
+    /// `DID_IMM_RETRY`: the firmware's configuration changed under the
+    /// command (`MFI_STAT_CONFIG_SEQ_MISMATCH`, Fusion's `map_cmd_status()`).
+    Retry,
+    /// `DID_REQUEUE`: the command was returned unfinished by an online
+    /// controller reset (Fusion's `megasas_reset_fusion()` →
+    /// `megasas_check_mpio_paths()`); submit it again.
+    Requeue,
 }
 
 impl Outcome {
@@ -811,6 +829,17 @@ impl Outcome {
                 mfi: cmd_status,
                 status: scsi::Status::Good,
             },
+        }
+    }
+
+    /// Fusion's `map_cmd_status()`: [`decide`](Self::decide), plus
+    /// `MFI_STAT_CONFIG_SEQ_MISMATCH` → [`Retry`](Self::Retry).
+    #[must_use]
+    pub const fn decide_fusion(status: MfiStatus, ex_status: u8) -> Self {
+        if status.0 == MfiStatus::CONFIG_SEQ_MISMATCH.0 {
+            Self::Retry
+        } else {
+            Self::decide(status, ex_status)
         }
     }
 

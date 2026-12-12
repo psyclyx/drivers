@@ -25,6 +25,7 @@ pci.workspace = true
 # One optional dependency per driver scenario; the feature of the same name
 # (below) turns the scenario on.
 nvme = { workspace = true, optional = true }
+nvme-spec = { workspace = true, optional = true }
 ahci = { workspace = true, optional = true }
 ufs = { workspace = true, optional = true }
 sdhci = { workspace = true, optional = true }
@@ -51,6 +52,7 @@ tpm = { workspace = true, optional = true }
 i2c = { workspace = true, optional = true }
 i2c-i801 = { workspace = true, optional = true }
 intel-iommu = { workspace = true, optional = true }
+amd-iommu = { workspace = true, optional = true }
 smmu-v3 = { workspace = true, optional = true }
 iommu = { workspace = true, optional = true }
 # The spec crates scenarios name directly.
@@ -68,7 +70,7 @@ uart8250.workspace = true
 [features]
 default = []
 # Scenarios that run on either machine.
-nvme = ["dep:nvme"]
+nvme = ["dep:nvme", "dep:nvme-spec"]
 ahci = ["dep:ahci"]
 e1000e = ["dep:e1000e", "dep:eth"]
 hda = ["dep:hda"]
@@ -103,6 +105,7 @@ ipmi = ["dep:ipmi"]
 tpm = ["dep:tpm"]
 i2c-i801 = ["dep:i2c-i801", "dep:i2c"]
 intel-iommu = ["dep:intel-iommu", "nvme"]           # translates the NVMe controller through VT-d
+amd-iommu = ["dep:amd-iommu", "nvme"]               # translates the NVMe controller through AMD-Vi (its own QEMU run)
 # Deliberately take a CPU exception to check the vector table and the
 # exit-code plumbing; the run must end with status 2.
 selftest-exception = []

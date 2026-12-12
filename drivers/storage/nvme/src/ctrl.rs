@@ -45,17 +45,18 @@ use crate::prp::{PageSize, build_contiguous_prps, page_size_from_shift, prps_for
 use crate::queue::{ADMIN_QUEUE_DEPTH, CompletionQueue, SQE_SHIFT, SubmissionQueue};
 use crate::quirks::{self, PciId, Quirks};
 use crate::regs::{
-    ACQ, AQA, ASQ, Aqa, CAP, CAP_CSS_CSI, CC, CC_AMS_RR, CC_CSS_CSI, CC_CSS_NVM, CC_SHN_NONE,
-    CC_SHN_NORMAL, CRTO, CSTS, CSTS_SHST_COMPLETE, Cap, Cc, Crto, Csts, NSSR, NSSR_MAGIC,
-    NVM_IOCQES, NVM_IOSQES, VS, Vs, cq_head_doorbell, sq_tail_doorbell, version,
+    ACQ, AQA, ASQ, Aqa, CAP, CC, CRTO, CSTS, NSSR, VS, cq_head_doorbell, sq_tail_doorbell,
 };
-use crate::wire::admin::{
-    Abort, AsyncEvent, CreateCq, CreateSq, DeleteQueue, Features, GetLogPage, Identify,
-    QueuePriority, async_event_request,
+use crate::wire::admin::{CreateCq, CreateSq, DeleteQueue, QueuePriority};
+use hw::bytes::DmaBytes;
+use nvme_spec::admin::{Abort, AsyncEvent, Features, GetLogPage, Identify, async_event_request};
+use nvme_spec::features::{AsyncEventConfig, NumberOfQueues, fid};
+use nvme_spec::identify::{IDENTIFY_SIZE, IDENTIFY_SIZE as NS_LIST_SIZE};
+use nvme_spec::property::{
+    CAP_CSS_CSI, CC_AMS_RR, CC_CSS_CSI, CC_CSS_NVM, CC_SHN_NONE, CC_SHN_NORMAL, CSTS_SHST_COMPLETE,
+    Cap, Cc, Crto, Csts, NSSR_MAGIC, NVM_IOCQES, NVM_IOSQES, Vs, version,
 };
-use crate::wire::features::{AsyncEventConfig, NumberOfQueues, fid};
-use crate::wire::identify::{IDENTIFY_SIZE, IDENTIFY_SIZE as NS_LIST_SIZE};
-use crate::wire::{ControllerIdentity, Cqe, DmaBytes, IdCtrl, IdNs, NamespaceIdentity, Sqe};
+use nvme_spec::{ControllerIdentity, Cqe, IdCtrl, IdNs, NamespaceIdentity, Sqe};
 
 /// Every bounded wait and fixed delay of the control path that does not
 /// come from a device register, with Linux's values. The two that do
@@ -944,7 +945,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         let sqe = prps.apply(Identify::controller().encode());
         self.admin_checked(hal, sqe).await?;
         buf.sync_for_cpu(0, IDENTIFY_SIZE);
-        let id = IdCtrl::new(DmaBytes(&*buf))?.summarize();
+        let id = IdCtrl::new(DmaBytes(&*buf))
+            .map_err(Invalid::from)?
+            .summarize();
 
         // linux: for each core_quirks entry, if quirk_matches(id, q)
         // ctrl->quirks |= q->quirks. Resolved from the configured set each
@@ -984,11 +987,13 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         let sqe = prps.apply(Identify::namespace(nsid).encode());
         self.admin_checked(hal, sqe).await?;
         buf.sync_for_cpu(0, IDENTIFY_SIZE);
-        Ok(IdNs::new(DmaBytes(&*buf))?.summarize())
+        Ok(IdNs::new(DmaBytes(&*buf))
+            .map_err(Invalid::from)?
+            .summarize())
     }
 
     /// Active Namespace ID list (CNS 02h) with NSIDs greater than `after`
-    /// into `buf`; read it with [`crate::wire::NsList`]. Controllers with
+    /// into `buf`; read it with [`nvme_spec::NsList`]. Controllers with
     /// `IDENTIFY_CNS` mishandle this; Linux then scans `1..=NN` with
     /// Identify Namespace instead (`nvme_scan_ns_sequential()`), and so
     /// should the caller.
@@ -1003,9 +1008,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         B: DmaBuffer,
     {
         if !self.params.ns_list {
-            return Err(
-                Unsupported::IdentifyCns(crate::wire::identify::cns::NS_ACTIVE_LIST).into(),
-            );
+            return Err(Unsupported::IdentifyCns(nvme_spec::identify::cns::NS_ACTIVE_LIST).into());
         }
         if buf.len() < NS_LIST_SIZE {
             return Err(Invalid::BufferTooSmall {
@@ -1123,7 +1126,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             .into());
         }
         let prps = build_contiguous_prps(self.page, buf.bus_addr(), len, list)?;
-        let sqe = prps.apply(req.encode()?);
+        let sqe = prps.apply(req.encode().map_err(Invalid::from)?);
         self.admin_checked(hal, sqe).await?;
         buf.sync_for_cpu(0, len);
         Ok(())

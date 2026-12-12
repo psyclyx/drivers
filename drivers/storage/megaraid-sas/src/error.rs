@@ -34,6 +34,13 @@ hw::errors! {
         OcrSettle => "the firmware to settle after an adapter reset",
         /// The pause before `MFI_STOP_ADP` (`megaraid_sas_kill_hba()`).
         KillSettle => "commands in build to post before the adapter is stopped",
+        /// Fusion's doorbell busy bit to clear (`megasas_transition_to_ready()`
+        /// after `MFI_RESET_FLAGS`, `megasas_ioc_init_fusion()` before
+        /// posting; Linux goes on after 10 s either way).
+        Doorbell => "the firmware to take the doorbell",
+        /// The firmware to pass `FW_INIT` after a Fusion diagnostic reset
+        /// (`megasas_adp_reset_fusion()`).
+        FwInit => "firmware to pass FW_INIT after a reset",
     }
 
     /// Arguments the driver rejected.
@@ -63,13 +70,22 @@ hw::errors! {
         /// A [`crate::io::QueueState`] no queue of the given shape can be in:
         /// the consumer outside the reply queue, or a tag beyond the slots.
         QueueState => "queue state does not fit the queue",
+        /// The board speaks the other interface: an MFI constructor for a
+        /// Fusion board or the reverse.
+        Interface { fusion: bool } => "wrong constructor for this board (Fusion interface: {fusion})",
+        /// A Fusion queue's request frames are not where the firmware will
+        /// look for its SMIDs (`base + smid * 256`), or its SMIDs are
+        /// outside `2..=max_fw_cmds`.
+        Placement => "request frames not at an SMID position of the request pool",
+        /// The Fusion reply queues given to IOC INIT are not MSI-X indices
+        /// `0..n` of the right depth, are more than the firmware takes, do
+        /// not share one 4 GiB region where Linux requires it, or their
+        /// sense buffers do not share their upper address bits.
+        ReplyQueues => "reply queues do not form a valid IOC INIT layout",
     }
 
     /// Controller properties this driver does not support.
     pub enum Unsupported {
-        /// A Fusion (Thunderbolt and later) controller: MPI2 request
-        /// descriptors, not MFI frames (`megaraid_sas_fusion.c`).
-        Fusion { device: u16 } => "Fusion controller {device:#06x} (MPI2 interface) not implemented",
         /// An adapter reset this chip does it through configuration space
         /// (`megasas_adp_reset_xscale()`), which this driver does not do.
         AdapterReset => "adapter reset not implemented for this chip",
@@ -91,6 +107,9 @@ hw::errors! {
         /// The adapter was stopped (`megaraid_sas_kill_hba()`, `MFI_STOP_ADP`)
         /// and takes no more commands.
         Killed => "adapter stopped (killed)",
+        /// RDPQ mode at probe but not after a reset (`megasas_ioc_init_fusion()`:
+        /// "Firmware downgrade *NOT SUPPORTED*").
+        RdpqDowngrade => "firmware left RDPQ mode",
         /// A reply queue producer index outside the queue: the queue memory
         /// is not what the firmware was given.
         ReplyQueue { producer: u32 } => "reply queue producer {producer} out of range",

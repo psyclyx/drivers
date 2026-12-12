@@ -1,0 +1,23 @@
+[package]
+name = "pure-ice-model"
+description = "Software Intel E810/E822/E830 port with a minimal firmware (AdminQ commands, DDP download, Tx scheduler, VSIs, LAN queues) implementing pure_sim::Device, for testing pure-ice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ice_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-ice"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+ice.workspace = true
+
+[lints]
+workspace = true

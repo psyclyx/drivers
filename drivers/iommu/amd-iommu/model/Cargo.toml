@@ -1,0 +1,23 @@
+[package]
+name = "pure-amd-iommu-model"
+description = "Software AMD IOMMU (MMIO registers, device table and v1 page-table walks with large pages, a DTE cache and IOTLB that need invalidating, the command buffer with COMPLETION_WAIT stores, the event log, faults) implementing pure_sim::Device, for testing pure-amd-iommu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "amd_iommu_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-amd-iommu"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+amd-iommu.workspace = true
+
+[lints]
+workspace = true

@@ -9,7 +9,7 @@ use core::time::Duration;
 use common::*;
 use hw::{Kind, PciId, PciKey};
 use megaraid_sas::ctrl::{Config, Controller, State};
-use megaraid_sas::error::{Error, Fault, Unsupported, Wait};
+use megaraid_sas::error::{Error, Fault, Wait};
 use megaraid_sas::quirks::{Chip, LSI_LOGIC, id};
 use megaraid_sas::regs::{
     FwState, INBOUND_DOORBELL, INBOUND_QUEUE_PORT, MFI_INIT_CLEAR_HANDSHAKE, MFI_INIT_HOTPLUG,
@@ -313,9 +313,7 @@ fn fusion_and_unknown_ids() {
         .unwrap();
     assert_eq!(
         e,
-        Error::from(Unsupported::Fusion {
-            device: id::INVADER
-        })
+        Error::from(megaraid_sas::error::Invalid::Interface { fusion: true })
     );
     assert!(Config::for_pci(PciKey::new(PciId::new(0x8086, 0x0079))).is_none());
 }

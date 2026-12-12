@@ -22,19 +22,46 @@ with an `ide-hd` on bare-metal aarch64 (`harness/boot-qemu`, scenario
 | Command header (32 B), command table layout (CFIS 64 B, ACMD 16 B, PRDT at 0x80), PRDT entries with the 4 MiB-1 / even-byte / word-aligned rules; Register H2D FIS (`ata_tf_to_fis`), D2H, PIO Setup and Set Device Bits FIS decoders; received-FIS area offsets; the ATA task file with LBA28/LBA48/NCQ encoding and status/error decoding; signature classification; ATA command builders (IDENTIFY (PACKET) DEVICE, READ/WRITE DMA (EXT), WRITE DMA FUA EXT, READ/WRITE FPDMA QUEUED with tag/FUA/priority, FLUSH CACHE (EXT), SET FEATURES incl. transfer mode and SATA features, READ LOG (DMA) EXT, DATA SET MANAGEMENT/TRIM with the range encoder, SMART READ DATA / RETURN STATUS, power commands); NCQ Command Error log (10h) codec; IDENTIFY DEVICE accessors over `ByteSource` (model/serial/firmware with the ATA byte swap, LBA48 capacity, logical/physical sector size, NCQ depth, every feature bit Linux reads, SATA generation) and a builder for models | `wire/` |
 | `Port`: command list, received-FIS area and command tables as caller-owned `DmaBuffer`s; the slot set as an `hw::tags::TagSet` (`reserve`/`release`), `issue` (FIS + PRDT + header, fence, `PxSACT` then `PxCI`), one-register completion scan (`PxSACT` with NCQ in flight, else `PxCI`) with status from the SDB / D2H / PIO Setup FIS as the protocol dictates, NCQ/non-NCQ exclusivity (`ata_std_qc_defer`), `PRDBC`, `PxIS` read/ack, `on_irq` (the port's share of an `Irq`), `ErrorSnapshot`, freeze/thaw, interrupt mask, `into_buffers` | `port.rs` |
 | `Controller::new` with `ahci_save_initial_config` (the CAP/CAP2 quirk overrides as the `CAP_MASKS` table, port map masking/forcing, fabrication below AHCI 1.3, saved port caps), `enable_ahci`, BIOS/OS handoff (`BOHC`, AHCI §10.6.3), HBA reset with the 1 s bound and `ahci_restore_initial_config`, `GHC.IE`; `IrqHandle::take_irq` (`ahci_single_level_irq_intr`: `IS` and every interrupting `PxIS` read and acknowledged, `IS` last, into a plain `Irq`); `Port::init` (`ahci_port_init` + `ahci_port_resume`), `stop_engine`/`start_engine` (500 ms `CR` wait, drops in-flight slots), `stop_fis_rx`/`start_fis_rx`, `power_up`/`power_down`, `kick_engine` with CLO, `softreset` (`ahci_do_softreset`), `hardreset` (`ahci_do_hardreset` → `sata_link_hardreset` → `sata_link_resume` → `sata_link_debounce` with the three `sata_deb_timing_*` tables, `ata_wait_ready`/`ahci_check_ready`, `0xff` handling, vt8251 follow-up softreset), `reset_link` (`ata_eh_reset`: 10/10/35/5 s budgets, 5 s cool-down, misclassification retry), `postreset`, `exec_internal` (`ata_exec_internal` with the per-command timeout tables and retry escalation), `identify` (`ata_dev_read_id`: ATA/ATAPI fallback, PUIS spin-up, invalid-type check), `configure` (`ata_dev_configure`: device quirks, LBA48, FLUSH EXT, NCQ depth, FPDMA AA, FUA, max sectors incl. bridge/SB600/MAX_SEC limits, TRIM, LPM allowance, SET FEATURES xfer mode), `set_write_cache`, `flush`, `read_log`, `recover_ncq` (`ata_eh_analyze_ncq_error` / `ata_eh_read_log_10h`), `recover_reset`, `Recovery::analyze` (`ahci_error_intr` + `ata_eh_analyze_serror` + `ata_eh_analyze_tf`), `set_lpm` (`ata_eh_set_lpm` → `ahci_set_lpm`, `sata_link_scr_lpm`, DIPM, `ahci_set_aggressive_devslp`), `read_devslp_timing` | `ctrl.rs` |
-| `ahci_pci_tbl` (306 exact-id rows plus the 5 class/subsystem rows, keyed on `hw::PciKey`) → `ahci_port_info` boards → `AHCI_HFLAG_*` as `flags!` `Quirks`; `ahci_init_one` revision fixups; `ata_dev_quirks` (140 rows) with a pure `glob_match`; `ATA_QUIRK_*` as `flags!` `DevQuirks`; the Intel PCS fixup as a pure function; `CAP_MASKS` (`ahci_save_initial_config`'s ten capability fixups as rows) and `mask_caps` | `quirks.rs` |
+| `ahci_pci_tbl` (306 exact-id rows plus the 5 class/subsystem rows, keyed on `hw::PciKey`) → `ahci_port_info` boards → `AHCI_HFLAG_*` as `flags!` `Quirks`; `ahci_init_one` revision fixups; `ata_dev_quirks` (140 rows) with a pure `glob_match`; `ATA_QUIRK_*` as `flags!` `DevQuirks`; the chipset fixups of `ahci_init_one()` as data (see "Chipset quirks" below); `CAP_MASKS` (`ahci_save_initial_config`'s ten capability fixups as rows) and `mask_caps` | `quirks.rs` |
 
 ### Linux files covered
 
 * `drivers/ata/ahci.h`: every register, bit and `AHCI_HFLAG_*`; `RX_FIS_*`; `struct ahci_cmd_hdr`, `struct ahci_sg`; `ahci_nr_ports`, `__ahci_port_base`.
-* `drivers/ata/ahci.c`: `board_ids`, `ahci_port_info`, `ahci_pci_tbl`, `ahci_pci_save_initial_config` (JMB361 port map), `ahci_pci_reset_controller`/`ahci_intel_pcs_quirk` (as a pure fixup for the caller), `ahci_init_one` (revision fixups, `n_ports`), `ahci_vt8251_hardreset` (follow-up softreset).
+* `drivers/ata/ahci.c`: `board_ids`, `ahci_port_info`, `ahci_pci_tbl`, `ahci_pci_save_initial_config` (JMB361 port map, Marvell PATA mask), `ahci_pci_reset_controller`/`ahci_intel_pcs_quirk` (`Controller::init_pci`), `ahci_pci_init_controller` (Marvell PATA port), `ahci_init_one` (revision fixups, `n_ports`, non-standard BARs, ICH6 combined mode, `ahci_mcp89_apple_enable`, `ahci_remap_check`), `ahci_vt8251_hardreset` (follow-up softreset).
 * `drivers/ata/libahci.c`: `ahci_enable_ahci`, `ahci_save_initial_config`, `ahci_restore_initial_config`, `ahci_reset_controller`, `ahci_init_controller`, `ahci_port_init`/`ahci_deinit_port`, `ahci_port_clear_pending_irq`, `ahci_start_engine`, `ahci_stop_engine`, `ahci_start_fis_rx`, `ahci_stop_fis_rx`, `ahci_power_up`, `ahci_power_down`, `ahci_start_port`, `ahci_pmp_detach`, `ahci_set_lpm`, `ahci_set_aggressive_devslp`, `ahci_kick_engine`, `ahci_exec_polled_cmd`, `ahci_do_softreset`, `ahci_do_hardreset`, `ahci_postreset`, `ahci_check_ready`, `ahci_fill_sg`, `ahci_fill_cmd_slot`, `ahci_qc_prep`, `ahci_qc_issue`, `ahci_qc_fill_rtf`, `ahci_qc_ncq_fill_rtf`, `ahci_qc_complete`, `ahci_dev_classify`, `ahci_dev_config`, `ahci_freeze`, `ahci_thaw`, `ahci_error_intr`, `ahci_handle_port_interrupt`, `ahci_single_level_irq_intr` (the `IS` latch rule), `ahci_port_start` (memory layout).
 * `drivers/ata/libata-sata.c`: `sata_deb_timing_*`, `sata_link_debounce`, `sata_link_resume`, `sata_link_hardreset`, `ata_tf_to_fis`, `ata_tf_from_fis`, `sata_link_scr_lpm`, `ata_eh_read_log_10h`, `ata_eh_analyze_ncq_error`.
 * `drivers/ata/libata-core.c`: `__ata_dev_quirks`, `ata_dev_quirks`, `ata_dev_classify`, `ata_dev_read_id`, `ata_dev_configure` (ATA branch), `ata_dev_config_lba`, `ata_dev_config_ncq`, `ata_dev_config_fua`, `ata_dev_config_devslp`, `ata_dev_knobble`, `ata_dev_set_xfermode`, `ata_dev_set_feature`, `ata_dev_set_mode` (device-error tolerance), `ata_build_rw_tf`, `ata_wait_ready`, `ata_wait_after_reset`, `ata_read_log_page`, `ata_id_n_sectors`.
 * `drivers/ata/libata-eh.c`: `ata_eh_reset_timeouts`, the `ata_eh_cmd_timeout_table` entries (identify, read log, flush, other), `ATA_EH_RESET_COOL_DOWN`, `ata_eh_reset` (prefer hardreset, cool-down, follow-up softreset, misclassification retry, freeze/thaw, LPM reset), `ata_eh_analyze_tf`, `ata_eh_analyze_serror`, `ata_eh_set_lpm` ordering.
 * `drivers/ata/libata-scsi.c`: `ata_scsi_flush_xlat`, `ata_scsi_write_same_xlat` (non-NCQ TRIM form), `ata_format_dsm_trim_descr`.
+* `include/linux/ahci-remap.h`: `AHCI_VSCAP`, `AHCI_REMAP_CAP`, `ahci_remap_dcc()`, `AHCI_MAX_REMAP`.
 * `include/linux/ata.h`: `ATA_CMD_*`, `ATA_ID_*`, every `ata_id_*()` helper used, `SETFEATURES_*`, `SATA_*`, `XFER_*`, `ATA_LOG_*`, `ATA_MAX_TRIM_RNUM`, status/error bits, `lba_28_ok`/`lba_48_ok`.
 * `include/linux/libata.h`: `enum ata_lpm_policy`, `ATA_LPM_*` hints, `enum ata_quirks`, `ATA_DEV_*`, `ATA_TMOUT_*`/`ATA_WAIT_AFTER_RESET`, `ATA_LINK_RESUME_TRIES`, `ata_check_ready`, `ata_sstatus_online`.
+
+### Chipset quirks (`ahci.c`)
+
+What `ahci_init_one()` and its helpers do per chipset, and where it lives
+here (wave 9 audit; tests in `tests/chipset.rs`). Everything is decided
+once at attach; nothing changes `Config::quirks` afterwards.
+
+| Linux | Here |
+|-------|------|
+| `ahci_pci_tbl[]` → `ahci_port_info[]` (`AHCI_HFLAG_*`, link flags, port ops) | `quirks::PCI_ID_TABLE`, `board_for`, `board::*` → `Config::for_pci` |
+| revision fixups (MCP65 A1/A2 `NO_MSI`, SB800 drops `IGN_SERR_INTERNAL`, Huawei 0xa235 `NO_SXS`) | `quirks::revision_fixups` |
+| non-standard BARs (`AHCI_PCI_BAR_*`: STA2X11, Enmotus, Cavium, Cavium gen5, Loongson) | `quirks::abar_index(PciId)` (`ABAR_ROWS`) |
+| `marvell_enable` (default on) | always on: the Marvell rows bind |
+| `is_mcp89_apple()` + `ahci_mcp89_apple_enable()` | `quirks::mcp89_apple::{matches, enable}`, run by the caller before the ABAR is used |
+| ICH6/ICH6M combined mode (`ICH_MAP & 3`): yield to `ata_piix` | `Config::for_pci_function` returns `None` (`quirks::ich6`) |
+| `ahci_pci_save_initial_config()`: JMB361 one port, `MV_PATA` `mask_port_map` | `quirks::port_map_fixup` → `Config::for_pci` (`force_port_map`, `mask_port_map`) |
+| `ahci_pci_init_controller()`: Marvell PATA port `PxIE`/`PxIS` | `Config::mv_pata_port`, applied in `Controller::reset` |
+| `ahci_pci_reset_controller()` → `ahci_intel_pcs_quirk()` | `Controller::init_pci(&impl PciConfig)` over `quirks::intel_pcs::fixup` |
+| `ahci_remap_check()` (Intel RST remapped NVMe → `NO_MSI`) | `Controller::detect(id, bar, bar_len) -> Detected` (`no_msi()` for the caller) |
+| `ahci_configure_dma_masks()` (`32BIT_ONLY`, `43BIT_ONLY`) | flags reported; the DMA mask is the caller's |
+| `ahci_mv_irq_handler` / ThunderX handler (`HOST_IRQ_STAT` ordering) | not implemented (Known gaps) |
+| `ahci_avn_hardreset()` (Avoton PCS bounce) | `HardresetVariant::Avoton` reported, not performed (Known gaps) |
+| `ahci_vt8251_hardreset()`, `ahci_p5wdh_hardreset()` | vt8251 implemented; p5wdh is DMI-keyed: not applicable |
+| DMI-keyed: `ahci_sb600_enable_64bit`, `ahci_broken_system_poweroff`, `ahci_broken_suspend`, `ahci_broken_lpm`, `ahci_broken_online`, `ahci_gtf_filter_workaround`, `ahci_p5wdh_workaround`, `acer_sa5_271_workaround` | not applicable: no DMI here; a caller that has DMI adjusts `Config` before `Controller::new` |
+| `mask_port_map`/`mask_port_ext`/`mobile_lpm_policy` module parameters | `Config::mask_port_map`; LPM policy is the caller's `set_lpm` argument |
+| Promise PDC42819 notice, `remapped_nvme` sysfs | messages and sysfs only |
 
 ## Layout and ownership
 
@@ -114,14 +141,15 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `wire::cmd` (header, PRDT rules) | T3 | proptest; Kani `cmd_header_roundtrip`, `prdt_entry_rules` (accept exactly even 2..=4 MiB on even addresses, DBC = len-1) |
 | `wire::ata` (builders, TRIM ranges, NCQ error log) | T3 | proptest (range cover, builder decode); Kani `rw_dma_builder` (LBA28 chosen iff `lba_28_ok`), `trim_range_roundtrip`, `ncq_error_log_roundtrip` (512-byte checksum) |
 | `wire::identify` | T1 | proptest string/capacity round trips through the builder; unit tests per `ata_id_*` rule |
+| `quirks` chipset fixups (`abar_index`, `port_map_fixup`, `ich6`, `mcp89_apple`, `remap`), `Controller::init_pci`/`detect` | T2 | `tests/chipset.rs` (7) against the model and its configuration space `ahci_model::HbaConfig` (PCS, ICH `MAP`, the MCP89 mode lock, a Marvell PATA port, Intel RST remap registers); Kani `abar_index_is_a_linux_bar`, `port_map_fixup_masks_out_the_pata_port`, `ich6_combined_mode_is_ich6_only` |
 | `quirks` (tables, `glob_match`) | T3 | table lookups incl. revision fixups and class rows, 154-case glob semantics, proptest against a reference matcher; `CAP_MASKS` proptest and Kani `cap_masks_match_linux_chain` against Linux's if-chain for every `CAP`/`CAP2`/quirk set; Kani `glob_literal_and_star` |
 | `port` (slots, issue, completion scan) | T1 | unit tests over `ArrayMmio`/`HostDma`: header/FIS/PRDT bytes, SACT-before-CI, out-of-order NCQ release, PIO Setup vs D2H status, protocol mix, freeze/thaw, `into_buffers`; the slot set is `hw::tags::TagSet` (Kani-proved in `hw`); Miri-compatible (no `unsafe`) |
 | `ctrl` (bring-up, reset, identify, configure, recovery, LPM, IRQ handle) | T2 | 17 bring-up + 11 fault + 12 I/O scenario tests against the model: Linux register ordering (AE → HR → CAP/PI restore; FRE off → SERR → IS; CLBU/CLB/FBU/FB → FRE → ST; ST off → DET=1 → DET=0 → ST on), BIOS handoff variants, HBA reset timeout, vanished HBA, empty port, never-ready device through all four reset budgets, slow spin-up covered by the third budget, staggered spin-up, PUIS re-identify, device and HBA quirks reaching `DeviceConfig`, NCQ error → log 10h with the right tag and retry mask, interface/host-bus error → hard reset, disconnect → `LinkLost`, hotplug → re-probe, dropped completion → 5/10/30-style timeout escalation (one `Event::Waited` per attempt), device error on an internal command, softreset, LPM register programming and DIPM, DevSlp timing, the control futures `Send` over a `Sync` ABAR, an error interrupt through `IrqHandle::take_irq` → `Port::on_irq` → `Recovery::LinkLost` |
 | `io` (data path) | T2 | DMA LBA28/LBA48/FUA round trips, PIO IDENTIFY via the data path, all 32 NCQ tags with reverse-order completion in one SDB FIS, FLUSH, TRIM zeroing, multi-segment PRDT + `PRDBC`, interrupt latching (`PxIS` → `IS`, `take_irq` acknowledging both, frozen ports), 4 KiB-sector and LBA28-only disks, SMART; plus `prop_io`: random NCQ/DMA write/read/TRIM/FLUSH sequences vs a shadow disk |
 | whole stack | T2+ | runs under `wasmtime` (`ahci_wasm_demo`) and against QEMU's `ich9-ahci` + `ide-hd` on bare-metal aarch64 (`boot-qemu`, `ahci_ncq_roundtrip`) |
 
-* Kani: `scripts/kani.sh -p pure-ahci` → 15 harnesses, 15 verified, 0 failures.
-* Tests: 102 (54 unit, 17 + 12 + 12 scenario, 3 audit, 1 property scenario, 3 model).
+* Kani: `scripts/kani.sh -p pure-ahci` → 18 harnesses, 18 verified, 0 failures.
+* Tests: 109 (54 unit, 17 + 12 + 12 scenario, 7 chipset, 3 audit, 1 property scenario, 3 model).
 * Audit (`tests/audit.rs`): `probe::audit::{fences, sync}` over HBA
   handoff and reset, port init, link reset, IDENTIFY, configure, and a DMA
   and an NCQ write each read back, with the `AHCI` map: no findings in the
@@ -190,16 +218,20 @@ Implement `hw::Mmio` over ABAR (BAR5 on PCI; 32-bit volatile accesses),
 `hw::{Sleep, Barrier, Diag}` (monotonic clock, sleep, barriers, optional
 logging and events). Then:
 
-1. Look up the board: `Config::for_pci(PciKey::read_from(&pci_config))`
-   (`quirks::board_for` is the table underneath, matching on id, class,
-   subsystem and revision; `None` if Linux's `ahci` would not bind).
+1. On an Apple MCP89 (`quirks::mcp89_apple::matches(key)`) run
+   `quirks::mcp89_apple::enable(&pci_config)` first. Look up the board:
+   `Config::for_pci_function(&pci_config)` (`quirks::board_for` is the
+   table underneath, matching on id, class, subsystem and revision, plus
+   the ICH6 `MAP` check and the port map fixups; `None` if Linux's `ahci`
+   would not bind). Map BAR `quirks::abar_index(key.id)` as the ABAR.
    Shorten `cfg.timeouts` (`Timeouts::LINUX`) only in tests; the retry
    counts are `cfg.retries` (`Retries::LINUX`). Honour the quirks
    the driver only reports: `NO_MSI`/`MULTI_MSI` (interrupt setup),
-   `BIT32_ONLY`/`BIT43_ONLY` (DMA mask), `INTEL_PCS_QUIRK` (write
-   `quirks::intel_pcs::fixup(pcs, ctrl.port_map())` to config offset 0x92
-   after `reset`), `NO_SUSPEND`/`SUSPEND_PHYS` (power management).
-2. `Controller::new`, `bios_handoff`, `reset`. For each implemented port
+   `BIT32_ONLY`/`BIT43_ONLY` (DMA mask), `NO_SUSPEND`/`SUSPEND_PHYS`
+   (power management); and `Controller::detect(id, bar, bar_len).no_msi()`
+   (Intel RST remapped NVMe: use INTx).
+2. `Controller::new`, `bios_handoff`, `reset`, `init_pci(&pci_config)`
+   (the Intel `PCS` port enables; again after every `reset`). For each implemented port
    allocate a 1 KiB-aligned 1 KiB command list, a 256-byte-aligned 256-byte
    FIS area and `PortLayout::cmd_tables_bytes()` of 128-byte-aligned tables
    (below 4 GiB unless `CAP.S64A`), `Port::new`, `init`. Then
@@ -222,8 +254,9 @@ logging and events). Then:
    `LpmDevice` (DIPM/DevSlp support and `read_devslp_timing`).
 
 The caller owns: the tag → request table, all payload/identify/log memory,
-interrupt vectors, PCI configuration space (the PCS quirk, the DMA mask, the
-Avoton port bounce), and the I/O timeout timer.
+interrupt vectors, PCI configuration space (handed to `init_pci` and the
+MCP89 enable; the DMA mask and the Avoton port bounce are its own), and the
+I/O timeout timer.
 
 ## Known gaps
 
@@ -239,12 +272,14 @@ Avoton port bounce), and the I/O timeout timer.
   (`ata_eh_speed_down`) are not implemented; `PxSCTL.SPD` is left as found.
 * `ahci_avn_hardreset` (Avoton PCS bounce through PCI config 0x92) is
   reported as `HardresetVariant::Avoton`, not performed.
+* The Marvell "Thor" (`ahci_mv_irq_handler`) and ThunderX interrupt
+  handlers (`HOST_IRQ_STAT` cleared first / re-checked) are not
+  implemented: `IrqHandle::take_irq` is `ahci_single_level_irq_intr()`.
 * Enclosure management (`EM_LOC`/`EM_CTL`, LED messages), command completion
   coalescing (`CCC_CTL`), `SNotification`/asynchronous notification and the
   MSI/MSI-X vector mapping are registers only.
-* Linux platform (`ahci_platform`, device tree) quirks, DMI-keyed system
-  quirks (`ahci_broken_*`, `ahci_sb600_enable_64bit`), the MCP89 Apple enable
-  sequence and the Marvell PATA port masking are not included.
+* Linux platform (`ahci_platform`, device tree) quirks and the DMI-keyed
+  system quirks are not included (see "Chipset quirks").
 * `configure` tolerates a device error on SET FEATURES - transfer mode
   without re-reading IDENTIFY to confirm the mode (Linux's `ata_dev_set_mode`
   checks word 88); NCQ priority / NCQ NON-DATA / NCQ SEND-RECEIVE logs are

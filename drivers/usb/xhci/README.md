@@ -20,15 +20,15 @@ pass 4: a driver may depend on a subsystem, not the reverse).
 | Registers | Capability (CAPLENGTH/HCIVERSION as one dword, HCSPARAMS1-3, HCCPARAMS1/2, DBOFF, RTSOFF), operational (USBCMD, USBSTS, PAGESIZE, DNCTRL, CRCR, DCBAAP, CONFIG), port register sets (PORTSC with RO/RWS/RW1S/RW1C discipline via `Portsc::neutral`, PORTPMSC, PORTLI, PORTHLPMC), runtime (MFINDEX, interrupter sets), doorbells, extended capability walk (Supported Protocol with PSI speed decode, USB Legacy Support). |
 | Wire | Every TRB type (transfer, command, event) with completion codes; Slot, Endpoint, Input Control contexts at 32 and 64 bytes; Stream Contexts and the `xhci_alloc_streams` sizing rule (`stream_sizing`); ERST entries; TD Size per spec 4.11.2.4 (1.0+, 0.96, MediaTek rules); 64 KiB chunking; USB chapter 9 descriptors and standard requests. |
 | Rings | Segmented command/transfer rings with Link TRBs, Toggle Cycle, chain-across-link, first-TRB cycle handoff; event ring consumer with ERDP/EHB. |
-| Control path | BIOS handoff (`USBLEGSUP`, SMI disable), halt, reset (HCRST, CNR), register programming in Linux's order, run/stop, command ring with every command (Enable/Disable Slot, Address Device with BSR, Configure Endpoint, Evaluate Context, Reset/Stop Endpoint, Set TR Dequeue Pointer, Reset Device, No Op), command timeout with CRCR.CA abort and restart, ports (reset, warm reset, power, link state, change bits, speed decode), control transfers. |
+| Control path | BIOS handoff (`USBLEGSUP`, SMI disable), chipset configuration-space work after every reset (`Controller::init_pci`: Intel EHCI→xHCI port routing, ASMedia ASM1042A flow control), halt, reset (HCRST, CNR), register programming in Linux's order, run/stop, command ring with every command (Enable/Disable Slot, Address Device with BSR, Configure Endpoint, Evaluate Context, Reset/Stop Endpoint, Set TR Dequeue Pointer, Reset Device, No Op), command timeout with CRCR.CA abort and restart, ports (reset, warm reset, power, link state, change bits, speed decode), control transfers. |
 | Data path | Bulk/interrupt TDs across TRB/segment/link boundaries with the TD-fragment alignment rule, Event Data TRBs, isochronous TDs (`queue_isoch`: Isoch TRB with TBC/TLBPC per `xhci_get_burst_count`/`xhci_get_last_burst_packet_count`, SIA or Frame ID; errors never halt an isoch ring; a TD skipped by a Missed Service is reported as `Completion::Skipped`; late events ignored), control TDs (Setup/Data/Status with TRT and direction rules), Transfer Event classification (short packet, stall, babble, transaction error with soft retry, stopped variants, spurious success), cancellation after Stop Endpoint, interrupter service loop. |
-| Quirks | Linux `xhci_pci_quirks()` as a `const` table of rows (`PCI_QUIRKS`, one row per `if` of Linux, read by `quirks_for(PciKey, hci)`; a proptest checks it against the old if-chain transcription) (bit-compatible with `xhci->quirks`), with the flags that change register/TRB behaviour implemented: `LINK_TRB_QUIRK`, `NEC_HOST`, `SPURIOUS_SUCCESS`, `INTEL_HOST`, `MTK_HOST`, `NO_64BIT_SUPPORT`, `BROKEN_PORT_PED`, `LIMIT_ENDPOINT_INTERVAL_7/9`, `ZERO_64B_REGS`, `WRITE_64_HI_LO`, `ETRON_HOST`, `NO_SOFT_RETRY`, `RESET_TO_DEFAULT`, `ZHAOXIN_HOST`, `TRB_OVERFETCH` (advisory), `EP_LIMIT_QUIRK` (advisory). The rest are kept and documented as not applicable here. |
+| Quirks | Linux `xhci_pci_quirks()` as a `const` table of rows (`PCI_QUIRKS`, one row per `if` of Linux, read by `quirks_for(PciKey, hci)`; a proptest checks it against the old if-chain transcription) (bit-compatible with `xhci->quirks`), with the flags that change register/TRB behaviour implemented: `LINK_TRB_QUIRK`, `NEC_HOST`, `SPURIOUS_SUCCESS`, `INTEL_HOST`, `MTK_HOST`, `NO_64BIT_SUPPORT`, `BROKEN_PORT_PED`, `LIMIT_ENDPOINT_INTERVAL_7/9`, `ZERO_64B_REGS`, `WRITE_64_HI_LO`, `ETRON_HOST`, `NO_SOFT_RETRY`, `RESET_TO_DEFAULT`, `ZHAOXIN_HOST`, `TRB_OVERFETCH` (advisory), `EP_LIMIT_QUIRK` (advisory). `ASMEDIA_MODIFY_FLOWCONTROL` (in `init_pci`). The rest are kept and documented as not applicable here. |
 | Interrupts | `Controller::irq_handle(bar, msi) -> IrqHandle` (Clone, plain data), `IrqHandle::take_irq() -> Irq` (USBSTS classify, EINT and IMAN.IP acknowledged, no hal, no log), `XhciHost::on_irq(hal, irq)`; `irq_status()` is the non-acknowledging peek. |
 | HCD (`hcd.rs`, feature `usb`) | `XhciHost<M, D, SLOTS, EPS, Q = 64>`: `xhci_get_port_status`/`xhci_hub_control` for the root hub; `xhci_alloc_dev`, `xhci_setup_device` (BSR and real address), `xhci_check_ep0_maxpacket`, `xhci_check_bandwidth`, `xhci_update_hub_device`, `xhci_discover_or_reset_device`, `xhci_free_dev`, `xhci_endpoint_reset`; streams (`xhci_alloc_streams`/`xhci_free_streams` over the slot's spare rings, per-stream routing and Set TR Dequeue); isochronous TDs; per-transfer cancel (`xhci_urb_dequeue` for one TD); `URB_ZERO_PACKET` as a zero-length second TD; a `Q`-entry completion queue and 8-entry command mailbox that never drop (a full one leaves events on the event ring: `Polled::Backpressure`); `into_parts` returns every slot's memory. |
 
 Linux files covered: `drivers/usb/host/xhci.c`, `xhci.h`, `xhci-caps.h`,
 `xhci-port.h`, `xhci-ext-caps.h`, `xhci-ring.c`, `xhci-mem.c`,
-`xhci-hub.c`, `xhci-pci.c`, `pci-quirks.c` (xHCI handoff only),
+`xhci-hub.c`, `xhci-pci.c`, `pci-quirks.c` (xHCI handoff, `usb_enable_intel_xhci_ports()`, `usb_asmedia_modifyflowcontrol()`),
 `include/uapi/linux/usb/ch9.h`. Every nontrivial decision cites the Linux
 function or the xHCI 1.2 section it came from.
 
@@ -85,7 +85,7 @@ picks the mailbox. Fences are the driver's: the caller only implements
 | `hcd` (feature `usb`) | T0 T2 | 2 unit tests (PORTSC -> ch11, completion codes), 9 scenarios against `pure-xhci-model` through `pure-usb`: full/high/super enumeration and configuration, bulk loopback 0..70000 bytes, stall + CLEAR_HALT, NAK timeout + cancel, disconnect and slot reuse, streams, isochronous, `ZERO_PACKET`, a 2-entry completion queue under 4 completions (`Backpressure`, each exactly once, also through `IrqHandle` + `on_irq`), cancel one of three queued transfers; `Send` of the main futures (`tests/send.rs`) |
 | `xfer::TransferRing` | T0 T1 T2 | unit tests for every completion class; isoch TD layout (Isoch + chained Normal, SIA vs Frame ID) and isoch completion rules (no halt, Missed Service skip, late events ignored); loopback across links/wraps, random sizes and offsets (proptest), stall/stop/disconnect/soft-retry scenarios |
 | `xfer::Interrupter` | T0 T2 | every scenario; event ring full handling |
-| `ctrl` (bring-up, commands, ports) | T0 T2 T4 | BIOS handoff (released / forced / absent), halt/reset/init/run; `init_register_order_matches_linux` asserts the register write sequence of `xhci_gen_setup` -> `xhci_init` -> `xhci_run`; command timeout + abort + restart, abort without stop event, stuck ring; HCE; 32- and 64-byte contexts; every device speed; fault injection through `XhciModel::inject` (stuck ring, dropped events, forced codes, HCE) and `vanish` (every wait reports `Gone` at once, `take_irq` says `Gone`) |
+| `ctrl` (bring-up, commands, ports) | T0 T2 T4 | BIOS handoff (released / forced / absent), `init_pci` against the model's configuration space (`xhci_model::pci::XhciPciConfig`; `tests/pci.rs`: Intel routing applied within the masks, skipped without a companion, on the Sony VAIO and on other vendors; the ASMedia two-transfer sequence, a stuck write bit ignored with an `Ignored` event, all ones `Gone` at once, a removal sweep over every configuration access), halt/reset/init/run; `init_register_order_matches_linux` asserts the register write sequence of `xhci_gen_setup` -> `xhci_init` -> `xhci_run`; command timeout + abort + restart, abort without stop event, stuck ring; HCE; 32- and 64-byte contexts; every device speed; fault injection through `XhciModel::inject` (stuck ring, dropped events, forced codes, HCE) and `vanish` (every wait reports `Gone` at once, `take_irq` says `Gone`) |
 | `mem` | T0 T1 T2 | unit tests at both context sizes; scenarios |
 | Fences, syncs, surprise removal (cohesion pass 4, P4-e) | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over the whole BAR (the four `regs!` maps placed at CAPLENGTH, RTSOFF, DBOFF, arrays sized to the controller) for bring-up, enumeration and bulk loopback at three ring geometries (one 256-TRB segment; 4-TRB segments wrapping across links; chained links), and a command abort and restart; `tests/hcd.rs` and `tests/recovery.rs` assert the same after every USB-core scenario (streams, isochronous, stall, cancel, disconnect, zero-length packet, backpressure) and recovery scenario. `tests/gone.rs` (feature `usb`): the BAR in `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of a clean probe path (attach, handoff, halt, reset, program, run, root hub, enumeration, configuration, a bulk loopback; high and SuperSpeed): every run ends `Gone`, none panics or hangs (bounded in virtual time); removal after the last doorbell may finish `Ok` with the data checked |
 
@@ -180,7 +180,7 @@ Each was found by the tests above and is pinned by them.
 
 Future sizes (debug build, `tests/send.rs`, over `NopHal`, `HostDma` and
 `Sync` registers): `Controller::reset` 512 bytes, `bios_handoff` 480,
-`command` 664; `XhciHost::control` 1120, `configure_endpoints` 1008,
+`init_pci` 544, `command` 664; `XhciHost::control` 1120, `configure_endpoints` 1008,
 `cancel_transfer` 944. All are `Send` when the caller's types are.
 
 Real hardware: the `boot-qemu` crate in this workspace runs this driver on
@@ -225,7 +225,9 @@ for the wiring sketch. The short version:
    version-derived `SPURIOUS_SUCCESS`); use it for every ring. Shorten
    `cfg.timeouts` (`Timeouts::LINUX`) only in tests.
 2. `ctrl.bios_handoff(hal, force).await`, `ctrl.halt(hal).await`,
-   `ctrl.reset(hal).await`.
+   `ctrl.reset(hal).await`, `ctrl.init_pci(hal, &pci_config).await` (after
+   every reset; set `cfg.intel_ehci_companion` when the scan found an Intel
+   EHCI controller).
 3. Allocate `Dcbaa`, `Scratchpad` + `page_size()` pages, `CommandRing`,
    `EventRing` + ERST, wrap the interrupter register window:
    `Interrupter::new(ctrl.interrupter_window(bar, 0), ring, erst, quirks)`.
@@ -295,3 +297,21 @@ below 4 GiB; `dma_mask_bits` gives Linux's answer.
 * FS isochronous `Interval` above 15 is clamped (Linux writes 16..18 into
   an 8-bit field whose valid range is 0..15).
 
+
+## Chipset quirks (`pci-quirks.c`)
+
+What `drivers/usb/host/pci-quirks.c` does for an xHC, and where it is here:
+
+| Linux | Here |
+|-------|------|
+| `quirk_usb_handoff_xhci()`: USBLEGSUP handoff (1 s, forced on timeout), SMI disable, TI TUSB73x0 / Renesas forced handoff, CNR wait, halt | `Controller::bios_handoff(hal, force)` |
+| `usb_enable_intel_xhci_ports()` (from the handoff and `xhci_pci_resume()`) | `Controller::init_pci` → `switch_intel_ports`, with `Config::intel_ehci_companion` standing for Linux's `for_each_pci_dev()` search; the Sony VAIO `104d:90a8` exception kept |
+| `usb_disable_xhci_ports()` (only when Linux is built without xHCI) | not applicable: this driver is the xHCI driver |
+| `usb_asmedia_modifyflowcontrol()` (from `xhci_reset()`/`xhci_resume()` under `XHCI_ASMEDIA_MODIFY_FLOWCONTROL`) | `Controller::init_pci`, the 1000 × 50 µs poll as `Timeouts::asmedia_write` |
+| AMD PLL (`usb_amd_quirk_pll*`, `XHCI_AMD_PLL_FIX`) | not implemented: isochronous-only, and needs the chipset SMBus/PM registers of another function (`usb_amd_find_chipset_info()`); the flag stays advisory |
+| AMD prefetch (`sb800_prefetch()`, `usb_amd_prefetch_quirk()`) | not applicable: EHCI/OHCI only |
+| `usb_amd_hang_symptom_quirk()`, `usb_hcd_amd_remote_wakeup_quirk()` | not applicable: OHCI/EHCI |
+| `usb_amd_pt_check_port()` (`XHCI_U2_DISABLE_WAKE`) | not implemented: remote wake on suspend is not implemented here |
+| SSIC port unused (`xhci_ssic_port_unused_quirk()`, xhci-pci.c) | not implemented: suspend only |
+| `quirk_usb_early_handoff()` skips (Netlogic `0x184e`, Raspberry Pi 4 VL805 under `brcm,bcm2711-pcie`) | the caller's: it decides whether to call `bios_handoff` (the RPi skip needs the device tree) |
+| UHCI/OHCI/EHCI handoffs | not applicable: no such driver in this workspace |

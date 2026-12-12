@@ -15,11 +15,13 @@ use hw::PciConfig;
 
 use crate::device::Device;
 use crate::error::{Error, Unsupported};
+use crate::quirks::Quirks;
 use crate::regs::{
-    PCI_EXP_LNKCAP, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_ASPMC, PCI_L1SS_CAP, PCI_L1SS_CTL1,
-    PCI_L1SS_CTL1_CM_RESTORE_TIME, PCI_L1SS_CTL1_L1_2_MASK, PCI_L1SS_CTL1_L1SS_MASK,
-    PCI_L1SS_CTL1_LTR_L12_TH_SCALE, PCI_L1SS_CTL1_LTR_L12_TH_VALUE, PCI_L1SS_CTL2,
-    PCI_L1SS_CTL2_T_PWR_ON_SCALE, PCI_L1SS_CTL2_T_PWR_ON_VALUE,
+    PCI_EXP_LNKCAP, PCI_EXP_LNKCAP_ASPM_L0S, PCI_EXP_LNKCAP_ASPM_L1, PCI_EXP_LNKCTL,
+    PCI_EXP_LNKCTL_ASPMC, PCI_L1SS_CAP, PCI_L1SS_CTL1, PCI_L1SS_CTL1_CM_RESTORE_TIME,
+    PCI_L1SS_CTL1_L1_2_MASK, PCI_L1SS_CTL1_L1SS_MASK, PCI_L1SS_CTL1_LTR_L12_TH_SCALE,
+    PCI_L1SS_CTL1_LTR_L12_TH_VALUE, PCI_L1SS_CTL2, PCI_L1SS_CTL2_T_PWR_ON_SCALE,
+    PCI_L1SS_CTL2_T_PWR_ON_VALUE,
 };
 use crate::wire::aspm::{
     LinkState, calc_l12_info, effective_state, enabled, l1ss_ctl1_bits, lnkctl_bits, supported,
@@ -32,6 +34,20 @@ pub struct LinkAspm {
     pub capable: LinkState,
     /// `aspm_enabled` now.
     pub enabled: LinkState,
+}
+
+/// `PCI_EXP_LNKCAP` as `pcie_aspm_cap_init()` sees it: the ASPM support bits
+/// a quirk removed (`pcie_aspm_remove_cap()`: [`Quirks::ASPM_NO_L0S`],
+/// [`Quirks::ASPM_NO_L1`]) cleared.
+fn lnkcap<C: PciConfig>(d: &Device<C>, e: crate::caps::PcieCap) -> u32 {
+    let mut cap = e.read32(d.config(), PCI_EXP_LNKCAP);
+    if d.quirks().contains(Quirks::ASPM_NO_L0S) {
+        cap &= !PCI_EXP_LNKCAP_ASPM_L0S;
+    }
+    if d.quirks().contains(Quirks::ASPM_NO_L1) {
+        cap &= !PCI_EXP_LNKCAP_ASPM_L1;
+    }
+    cap
 }
 
 fn l1ss_cap<C: PciConfig>(d: &Device<C>) -> Option<u32> {
@@ -54,8 +70,8 @@ pub fn read<U: PciConfig, D: PciConfig>(
     let pe = up.exp_cap()?;
     let ce = down.exp_cap()?;
     let capable = supported(
-        pe.read32(up.config(), PCI_EXP_LNKCAP),
-        ce.read32(down.config(), PCI_EXP_LNKCAP),
+        lnkcap(up, pe),
+        lnkcap(down, ce),
         l1ss_cap(up),
         l1ss_cap(down),
         ltr_path,

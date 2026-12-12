@@ -191,8 +191,12 @@ impl Request<'_> {
 /// A completed command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Completion {
-    /// The tag [`IoQueue::submit`] returned.
+    /// The tag [`IoQueue::submit`] (or
+    /// [`FusionQueue::submit`](crate::fusion::FusionQueue::submit)) returned.
     pub tag: u8,
+    /// The queue it completed on: 0 for MFI's one queue, the MSI-X index
+    /// of a Fusion queue.
+    pub queue: u8,
     /// What it means.
     pub outcome: Outcome,
     /// Sense bytes the firmware wrote (read them with [`IoQueue::sense`]
@@ -276,6 +280,12 @@ pub(crate) fn fire<M: Mmio>(regs: &M, chip: &ChipInfo, addr: u64, extra: u8) {
             regs.write(INBOUND_LOW_QUEUE_PORT, lo);
         }
         Fire::Shifted | Fire::Tagged => regs.write(INBOUND_QUEUE_PORT, lo),
+        Fire::Descriptor => {
+            regs.write64(
+                INBOUND_LOW_QUEUE_PORT.offset,
+                u64::from(hi) << 32 | u64::from(lo),
+            );
+        }
     }
 }
 
@@ -566,6 +576,43 @@ impl<M: Mmio, D: DmaBuffer> IoQueue<M, D> {
     }
 }
 
+impl<M: Mmio, D: DmaBuffer> crate::transport::Queues for IoQueue<M, D> {
+    type Init = ReplyQueue;
+
+    fn in_flight(&self) -> u32 {
+        self.tags.reserved().count_ones()
+    }
+    fn reap<B: Barrier + ?Sized>(&mut self, b: &B, done: &mut impl FnMut(Completion)) {
+        for c in self.completions(b) {
+            done(c);
+        }
+    }
+    fn reset(&mut self) -> ReplyQueue {
+        IoQueue::reset(self)
+    }
+    fn reissue<B: Barrier + ?Sized>(&mut self, b: &B) -> u64 {
+        IoQueue::reissue(self, b)
+    }
+    fn requeue(&mut self, done: &mut impl FnMut(Completion)) -> u32 {
+        let mut m = self.tags.take_all();
+        let n = m.count_ones();
+        while m != 0 {
+            let tag = m.trailing_zeros() as u8;
+            m &= m - 1;
+            done(Completion {
+                tag,
+                queue: 0,
+                outcome: Outcome::Requeue,
+                sense_len: 0,
+            });
+        }
+        n
+    }
+    fn abandon(&mut self) {
+        self.tags.take_all();
+    }
+}
+
 /// The tag set of a queue of `slots` with `outstanding` reserved (those
 /// of them that are slots).
 #[inline]
@@ -622,6 +669,7 @@ impl<M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> Iterator for Completions<'_, M,
             q.tags.release(tag);
             return Some(Completion {
                 tag,
+                queue: 0,
                 outcome: Outcome::decide(hdr.cmd_status, hdr.scsi_status),
                 sense_len: hdr.sense_len,
             });

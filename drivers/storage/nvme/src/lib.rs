@@ -12,7 +12,7 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`] | register map, `Reg` consts and `bitfield!` types |
-//! | [`wire`] | SQE/CQE/identify/feature encode and decode, usable alone |
+//! | [`wire`] | the PCIe-only admin commands (I/O queue creation); every other codec is `nvme_spec` |
 //! | [`prp`] | PRP list and SGL construction from `hw::Segment`s |
 //! | [`queue`] | SQ (a `hw::DescRing`) and CQ (a `PhaseRing`) over `DmaBuffer` |
 //! | [`ctrl`] | the async control path and controller state machine |
@@ -168,4 +168,3 @@ pub use error::Error;
 pub use io::{Completion, IoQueuePair, QueueGeometry};
 pub use prp::{PageSize, Prps, Segment};
 pub use quirks::{PciId, Quirks};
-pub use wire::{Cqe, Sqe, Status};

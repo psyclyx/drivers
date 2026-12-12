@@ -1,0 +1,300 @@
+//! Kani harnesses for the pure functions: completion validity across
+//! wraps, every doorbell format, BD encodings, the HWRM response
+//! classification and channel geometry, ring memory layout, firmware
+//! register locations and status classes.
+
+use crate::ctrl::{Timeouts, command_bound, dsecs};
+use crate::hwrm::{Geometry, RESP_OFF, WINDOW};
+use crate::regs::{RegLoc, fw_status};
+use crate::ring::{PAGE, PTE_LAST, PTE_NEXT_TO_LAST, PTE_VALID, mem_bytes, pages, pte};
+use crate::wire::bd::{TxBdWord, first_flags, lhint, split_tx_opaque, tx, tx_bd, tx_opaque};
+use crate::wire::cmpl::AsyncCmpl;
+use crate::wire::cmpl::{is_valid, v_for};
+use crate::wire::db::{
+    DB_IDX_VALID, DB_IRQ_DIS, DB_KEY_CP, DB_KEY_RX, DBR_PATH_L2, DBR_VALID, DbFormat, DbOp, DbRing,
+    DbValue, IDX_MASK, WideDb, encode,
+};
+use crate::wire::event::{AsyncEvent, reset_reason};
+use crate::wire::hwrm::{HwrmErr, Progress, RespHeader, progress};
+
+fn any_ring() -> DbRing {
+    match kani::any::<u8>() % 4 {
+        0 => DbRing::Tx,
+        1 => DbRing::Rx,
+        2 => DbRing::Cq,
+        _ => DbRing::Nq,
+    }
+}
+
+fn any_op() -> DbOp {
+    match kani::any::<u8>() % 3 {
+        0 => DbOp::Produce,
+        1 => DbOp::Update,
+        _ => DbOp::Arm {
+            toggle: kani::any(),
+        },
+    }
+}
+
+/// The device's `n`th write is new to a consumer at raw `n`; what the slot
+/// held one pass earlier, or the zeroed ring before any pass, is not.
+#[kani::proof]
+fn completion_validity_across_wraps() {
+    let log: u32 = kani::any();
+    kani::assume(log >= 1 && log <= 24);
+    let size = 1u32 << log;
+    let n: u32 = kani::any();
+    assert!(is_valid(v_for(n, size), n, size));
+    if n >= size {
+        assert!(!is_valid(v_for(n - size, size), n, size));
+    } else {
+        assert!(!is_valid(false, n, size));
+    }
+    // Consecutive passes alternate.
+    assert!(v_for(n, size) != v_for(n.wrapping_add(size), size));
+}
+
+/// Before P5: a 32-bit value whose low 24 bits are the masked index, whose
+/// key is the ring's, and whose CP flags say update or arm.
+#[kani::proof]
+fn legacy_doorbells() {
+    let log: u8 = kani::any();
+    kani::assume(log >= 1 && log <= 16);
+    let raw: u32 = kani::any();
+    let ring = any_ring();
+    let op = any_op();
+    let double: bool = kani::any();
+    let DbValue::Narrow(v) = encode(DbFormat::Legacy { double }, ring, kani::any(), log, raw, op)
+    else {
+        panic!("legacy doorbells are 32-bit")
+    };
+    assert_eq!(v & IDX_MASK, raw & ((1 << log) - 1));
+    assert_eq!(v & (0x3 << 24), 0, "no epoch before P7");
+    match ring {
+        DbRing::Tx => assert_eq!(v >> 24, 0),
+        DbRing::Rx => assert_eq!(v & 0xff00_0000, DB_KEY_RX),
+        DbRing::Cq | DbRing::Nq => {
+            assert_eq!(v & 0xf000_0000, DB_KEY_CP);
+            assert!(v & DB_IDX_VALID != 0);
+            assert_eq!(v & DB_IRQ_DIS == 0, matches!(op, DbOp::Arm { .. }));
+        }
+    }
+}
+
+/// P5 and P7: one 64-bit value with the xid, `DBR_PATH_L2`, the masked
+/// index, `DBR_VALID` and the epoch (bit `log` of the raw index) on P7
+/// only, the toggle only in a P7 CQ arm, and the type the ring and
+/// operation call for.
+#[kani::proof]
+fn wide_doorbells() {
+    let p7: bool = kani::any();
+    let format = if p7 { DbFormat::P7 } else { DbFormat::P5 };
+    let log: u8 = kani::any();
+    kani::assume(log >= 1 && log <= 16);
+    let raw: u32 = kani::any();
+    let xid: u16 = kani::any();
+    let ring = any_ring();
+    let op = any_op();
+    let DbValue::Wide(v) = encode(format, ring, xid, log, raw, op) else {
+        panic!("P5+ doorbells are 64-bit")
+    };
+    let d = WideDb::decode(v);
+    assert_eq!(d.xid, xid);
+    assert_eq!(d.idx, raw & ((1 << log) - 1));
+    assert!(v & DBR_PATH_L2 != 0);
+    assert_eq!(v & DBR_VALID != 0, p7);
+    assert_eq!(d.epoch, p7 && (raw >> log) & 1 == 1);
+    let toggled = matches!((ring, op), (DbRing::Cq, DbOp::Arm { .. })) && p7;
+    if !toggled {
+        assert_eq!(d.toggle, 0);
+    }
+    if let (true, DbOp::Arm { toggle }) = (toggled, op) {
+        assert_eq!(d.toggle, toggle & 3);
+    }
+    let ty = d.ty;
+    match (ring, op) {
+        (DbRing::Tx, _) => assert_eq!(ty, 0x0),
+        (DbRing::Rx, _) => assert_eq!(ty, 0x2),
+        (DbRing::Cq, DbOp::Arm { .. }) => assert_eq!(ty, 0x6),
+        (DbRing::Cq, _) => assert_eq!(ty, 0x4),
+        (DbRing::Nq, DbOp::Arm { .. }) => assert_eq!(ty, 0xb),
+        (DbRing::Nq, _) => assert_eq!(ty, if p7 { 0xe } else { 0xa }),
+    }
+    // Bits no field owns stay clear.
+    assert_eq!(v & (0x7u64 << 27), 0);
+    assert_eq!(v & (0xfu64 << 52), 0);
+    assert_eq!(v & (1u64 << 57), 0);
+    assert_eq!(v & (1u64 << 59), 0);
+}
+
+/// The opaque round-trips; the first BD's word decodes to what was asked.
+#[kani::proof]
+fn tx_bd_fields() {
+    let idx: u16 = kani::any();
+    let bds: u8 = kani::any();
+    assert_eq!(split_tx_opaque(tx_opaque(idx, bds)), (idx, bds));
+    let long: bool = kani::any();
+    let only: bool = kani::any();
+    let n: u8 = kani::any();
+    kani::assume(n >= 1 && n <= 31);
+    let len: u32 = kani::any();
+    kani::assume(len < 0x1_0000);
+    match first_flags(long, n, len, only) {
+        None => assert!(len >= 9728),
+        Some(f) => {
+            assert!(len < 9728);
+            let b = tx_bd(f, len as u16, 0, 0);
+            let w = TxBdWord::decode(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            assert_eq!(w.long, long);
+            assert_eq!(w.end, only);
+            assert!(!w.no_cmpl);
+            assert_eq!(w.bds, n);
+            assert_eq!(u32::from(w.len), len);
+        }
+    }
+}
+
+/// `bnxt_lhint_arr[]`: four hints, non-decreasing in the length.
+#[kani::proof]
+fn length_hints() {
+    let a: u32 = kani::any();
+    let b: u32 = kani::any();
+    kani::assume(a <= b && b < 9728);
+    let (ha, hb) = (lhint(a).unwrap(), lhint(b).unwrap());
+    assert!(ha <= hb);
+    assert_eq!(hb & !(3 << tx::LHINT_SHIFT), 0);
+}
+
+/// A response is done only when it is ours, plausibly long and valid;
+/// "ours" never depends on the valid byte.
+#[kani::proof]
+fn response_progress() {
+    let hdr = RespHeader {
+        error_code: HwrmErr(kani::any()),
+        req_type: kani::any(),
+        seq_id: kani::any(),
+        resp_len: kani::any(),
+    };
+    let want: u16 = kani::any();
+    let valid: u8 = kani::any();
+    let area: usize = kani::any();
+    kani::assume(area >= 8 && area <= 4096);
+    let p = progress(&hdr, want, valid, area);
+    let len = hdr.resp_len as usize;
+    assert_eq!(
+        p == Progress::Done,
+        len != 0 && hdr.seq_id == want && len >= 8 && len <= area && valid != 0
+    );
+    if matches!(p, Progress::OutOfSeq { .. }) {
+        assert!(hdr.seq_id != want && len != 0);
+    }
+    if p == Progress::Empty {
+        assert_eq!(len, 0);
+    }
+}
+
+/// Whatever VER_GET says, the window stays within what the driver writes
+/// and a by-reference request within the request area.
+#[kani::proof]
+fn channel_geometry() {
+    let g = Geometry::from_ver(kani::any(), kani::any(), kani::any(), kani::any());
+    assert!(g.max_req_len >= 16 && g.max_req_len <= WINDOW);
+    assert!(g.max_ext_req_len >= 128 && g.max_ext_req_len <= RESP_OFF);
+    let len: usize = kani::any();
+    kani::assume(len <= 128);
+    // Every request this driver builds (at most 128 bytes) is accepted
+    // one way or the other.
+    assert!(len <= g.max_req_len || len <= g.max_ext_req_len);
+}
+
+/// The HWRM bound never exceeds the firmware's (or Linux's) maximum.
+#[kani::proof]
+fn command_bounds() {
+    let t = Timeouts::LINUX;
+    let def: u16 = kani::any();
+    let max: u16 = kani::any();
+    let b = command_bound(&t, def, max);
+    let cap = if max == 0 {
+        t.hwrm_max
+    } else {
+        core::time::Duration::from_secs(u64::from(max))
+    };
+    assert!(b.limit <= cap);
+    assert!(b.limit > core::time::Duration::ZERO);
+    let d: u32 = kani::any();
+    kani::assume(d <= 1_000_000);
+    assert!(!dsecs(d, t.health_poll).is_zero());
+}
+
+/// A ring and its page table fit the buffer `mem_bytes` asks for; the
+/// table marks exactly the last two pages on P5.
+#[kani::proof]
+fn ring_layout() {
+    let bytes: usize = kani::any();
+    kani::assume(bytes >= 16 && bytes <= 16 << 15);
+    let n = pages(bytes);
+    assert!(n * PAGE >= bytes && (n - 1) * PAGE < bytes);
+    let need = mem_bytes(bytes);
+    if n > 1 {
+        assert!(need >= n * PAGE + 8 * n);
+    } else {
+        assert_eq!(need, bytes);
+    }
+    let i: usize = kani::any();
+    kani::assume(i < n);
+    let addr: u64 = kani::any::<u64>() & !0xfff;
+    let e = pte(addr, i, n, true);
+    assert_eq!(e & !0xfff, addr);
+    assert!(e & PTE_VALID != 0);
+    assert_eq!(
+        e & PTE_LAST != 0,
+        n >= 1 && i + 1 == n && !(n >= 2 && i == n - 2)
+    );
+    assert_eq!(e & PTE_NEXT_TO_LAST != 0, n >= 2 && i == n - 2);
+    assert_eq!(pte(addr, i, n, false), addr);
+}
+
+/// Health locations through window 3 stay inside it; the status classes
+/// partition every word.
+#[kani::proof]
+fn health_registers() {
+    let l = RegLoc(kani::any());
+    let off = l.health_win_off();
+    assert!(off >= 0x3000 && off <= 0x3ffc && off % 4 == 0);
+    assert_eq!(l.offset() & 3, 0);
+    let s: u32 = kani::any();
+    let classes = [
+        fw_status::is_booting(s),
+        fw_status::is_healthy(s),
+        fw_status::is_err(s),
+    ];
+    assert_eq!(classes.iter().filter(|c| **c).count(), 1);
+    assert_eq!(
+        fw_status::must_abort(s),
+        s != 0 && !fw_status::is_healthy(s)
+    );
+}
+
+/// RESET_NOTIFY is fatal exactly for reason 2 and never waits zero.
+#[kani::proof]
+fn reset_notify_decode() {
+    let c = AsyncCmpl {
+        event_id: crate::wire::event::id::RESET_NOTIFY,
+        data1: kani::any(),
+        data2: kani::any(),
+        timestamp_lo: kani::any(),
+        timestamp_hi: kani::any(),
+    };
+    let AsyncEvent::ResetNotify {
+        reason,
+        fatal,
+        min_dsecs,
+        max_dsecs,
+        ..
+    } = AsyncEvent::decode(&c)
+    else {
+        panic!("RESET_NOTIFY decodes as one")
+    };
+    assert_eq!(fatal, reason == reset_reason::FW_EXCEPTION_FATAL);
+    assert!(min_dsecs > 0 && max_dsecs > 0);
+}

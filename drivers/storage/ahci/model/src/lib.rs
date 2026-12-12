@@ -36,6 +36,7 @@
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
 mod disk;
+pub mod pci;
 
 use std::time::Duration;
 
@@ -84,6 +85,7 @@ mod off {
 }
 
 pub use disk::{Disk, DiskConfig, Outcome, Xfer};
+pub use pci::HbaConfig;
 
 /// Static HBA properties and timing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +140,14 @@ pub struct ModelConfig {
     pub ncq_reverse: bool,
     /// The disk on each port (index = port), `None` for an empty port.
     pub disks: Vec<Option<DiskConfig>>,
+    /// A Marvell 6121/6145 PATA port at this index: in `PI`, but not an
+    /// AHCI port. It holds an interrupt pending with every enable set,
+    /// and `GHC.HR` leaves it so.
+    pub pata_port: Option<u8>,
+    /// Intel RST remapping: `Some(classes)` sets `VSCAP` bit 0 and, for
+    /// each nonzero class code, the device's `REMAP_CAP` bit and its
+    /// device class register (`0x880 + 0x80 * i`).
+    pub remap: Option<[u32; 3]>,
 }
 
 impl Default for ModelConfig {
@@ -168,6 +178,8 @@ impl Default for ModelConfig {
             cmd_latency: Duration::from_micros(10),
             ncq_reverse: false,
             disks: vec![Some(DiskConfig::default()), None, None, None, None, None],
+            pata_port: None,
+            remap: None,
         }
     }
 }
@@ -404,7 +416,44 @@ impl AhciModel {
         for i in 0..n {
             m.start_link(i, now);
         }
+        m.assert_pata();
         m
+    }
+
+    /// The Marvell PATA port (if any): one interrupt pending, every enable
+    /// set, whatever `GHC.HR` did to the AHCI ports.
+    fn assert_pata(&mut self) {
+        if let Some(p) = self
+            .cfg
+            .pata_port
+            .and_then(|n| self.ports.get_mut(usize::from(n)))
+        {
+            p.r.is = PortIrq(0).with(PortIrq::DHRS, 1).raw();
+            p.r.ie = u32::MAX;
+        }
+    }
+
+    /// The Intel RST remap registers, if `offset` is one and remapping is
+    /// configured.
+    fn read_remap(&self, offset: usize) -> Option<u32> {
+        use ahci::quirks::remap;
+        let classes = self.cfg.remap?;
+        match offset {
+            remap::AHCI_VSCAP => Some(1),
+            remap::AHCI_REMAP_CAP => Some(
+                classes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| **c != 0)
+                    .fold(0, |m, (i, _)| m | 1 << i),
+            ),
+            o if (remap::dcc(0)..remap::dcc(remap::AHCI_MAX_REMAP)).contains(&o)
+                && (o - remap::dcc(0)).is_multiple_of(0x80) =>
+            {
+                Some(classes[(o - remap::dcc(0)) / 0x80])
+            }
+            _ => None,
+        }
     }
 
     fn build_cap(&self) -> u32 {
@@ -624,6 +673,7 @@ impl AhciModel {
         for i in 0..self.ports.len() {
             self.start_link(i, now);
         }
+        self.assert_pata();
     }
 
     fn latch_is(&mut self, n: usize) {
@@ -1204,7 +1254,9 @@ impl Device for AhciModel {
             self.stats.bad_width += 1;
             return 0;
         }
-        let v = if offset < regs::PORT_BASE {
+        let v = if let Some(v) = self.read_remap(offset) {
+            v
+        } else if offset < regs::PORT_BASE {
             self.read_host(offset)
         } else {
             let n = (offset - regs::PORT_BASE) / regs::PORT_STRIDE;

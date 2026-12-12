@@ -19,7 +19,7 @@ use core::time::Duration;
 use hw::flags;
 pub use hw::pci::PciId;
 
-use crate::regs::Cap;
+use nvme_spec::property::Cap;
 
 flags! {
     /// A set of quirk flags, bit-compatible with Linux `enum nvme_quirks`

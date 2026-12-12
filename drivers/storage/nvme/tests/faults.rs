@@ -7,10 +7,10 @@ use common::*;
 use core::time::Duration;
 use nvme::ctrl::{Health, State, Timeouts};
 use nvme::error::{Error, Wait};
-use nvme::wire::Status;
-use nvme::wire::admin::{aer_notice, aer_type, opcode as admin_op};
-use nvme::wire::nvm::opcode as nvm_op;
 use nvme_model::{Fault, FaultRule, ModelConfig, event};
+use nvme_spec::Status;
+use nvme_spec::admin::{aer_notice, aer_type, opcode as admin_op};
+use nvme_spec::nvm::opcode as nvm_op;
 use sim::DmaBuffer;
 
 fn rule(qid: u16, opcode: u8, fault: Fault) -> FaultRule {
@@ -259,7 +259,7 @@ fn async_events_flow_through_the_admin_queue() {
         m.raise_event(event(aer_type::ERROR, 0x03, 0x01));
     });
     let v = sim.run(ctrl.get_features(&sim, 0x07, 0)).unwrap();
-    assert_eq!(nvme::wire::features::NumberOfQueues::from_dword(v).nsq, 1);
+    assert_eq!(nvme_spec::features::NumberOfQueues::from_dword(v).nsq, 1);
     let got = ctrl.take_event().expect("stashed event");
     assert!(got.requires_reset());
     assert!(!got.should_resubmit());

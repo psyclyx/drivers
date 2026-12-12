@@ -15,6 +15,7 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+nvme-spec.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

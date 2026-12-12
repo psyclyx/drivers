@@ -7,9 +7,9 @@ mod common;
 use common::*;
 use nvme::prp::{PageSize, Segment, build_prps, build_sgl};
 use nvme::queue::QueueFull;
-use nvme::wire::nvm::{self, DsmRange, dsm_attr};
-use nvme::wire::{Cqe, Status};
 use nvme_model::ModelConfig;
+use nvme_spec::nvm::{self, DsmRange, dsm_attr};
+use nvme_spec::{Cqe, Status};
 use sim::{DmaBuffer, Width};
 
 fn pattern(len: usize, seed: u8) -> Vec<u8> {

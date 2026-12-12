@@ -23,6 +23,8 @@ smmu-v3.workspace = true
 smmu-v3-model.workspace = true
 intel-iommu.workspace = true
 intel-iommu-model.workspace = true
+amd-iommu.workspace = true
+amd-iommu-model.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "pure-mlx5-model"
+description = "Software ConnectX (mlx5) model with a minimal firmware, implementing pure_sim::Device, for testing pure-mlx5"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "mlx5_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-mlx5"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+mlx5.workspace = true
+eth.workspace = true
+
+[lints]
+workspace = true

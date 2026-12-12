@@ -16,8 +16,8 @@ use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, NopHal};
 use nvme::io::{IoQueuePair, QueueGeometry};
 use nvme::prp::{PageSize, prps_for_small_transfer};
-use nvme::wire::nvm::ReadWrite;
-use nvme::wire::{Cqe, Status};
+use nvme_spec::nvm::ReadWrite;
+use nvme_spec::{Cqe, Status};
 
 /// 0x1000 bytes of control registers + 8 KiB of doorbells.
 type BenchHal = NopHal;
@@ -38,7 +38,7 @@ fn pair() -> Pair {
 
 /// The probe `scripts`/a reader inspects with `--emit asm`: one submit.
 #[inline(never)]
-pub fn probe_submit(pair: &mut Pair, hal: &BenchHal, cmd: &nvme::Sqe) -> bool {
+pub fn probe_submit(pair: &mut Pair, hal: &BenchHal, cmd: &nvme_spec::Sqe) -> bool {
     pair.submit(hal, cmd).is_ok()
 }
 

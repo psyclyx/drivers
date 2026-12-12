@@ -21,7 +21,10 @@ resource tree or port-service framework. Zero dependencies beyond
   `pci_size()`), capability and extended-capability walks,
   `pci_cfg_space_size()`, PCIe port-type correction, bridge window
   probing, and quirks (`quirks.c`: `PCI_DEV_FLAGS_*` at Linux's bit
-  numbers, `mmio_always_on`, `io_window_1k`).
+  numbers and the `pci_dev`/bus fields acted on, applied once at
+  enumeration; the AMD/JMicron SATA and NVIDIA HDA configuration fixups
+  before a header is read; MSI ruled out below a bridge or chipset-wide;
+  see "Chipset quirks").
 * **Resource assignment** (`setup-bus.c`, `setup-res.c`): bridge window
   sizing (`pbus_size_mem()`/`pbus_size_io()`, `calculate_head_align()`,
   hotplug reserves), window selection (`pbus_select_window_for_type()`
@@ -50,7 +53,8 @@ resource tree or port-service framework. Zero dependencies beyond
 ### Linux files covered
 
 `drivers/pci/probe.c`, `setup-bus.c`, `setup-res.c`, `pci.c`, `pci.h`,
-`access.c`, `iov.c`, `quirks.c` (the flag rows), `msi/msi.c`,
+`access.c`, `iov.c`, `quirks.c` (the rows audited under "Chipset
+quirks"), `msi/msi.c`,
 `pcie/aer.c`, `pcie/aspm.c`, `pcie/dpc.c`, `pcie/ptm.c`,
 `hotplug/pciehp_hpc.c`, `hotplug/pciehp_ctrl.c`;
 `include/uapi/linux/pci_regs.h` (every register name in `regs`).
@@ -67,7 +71,7 @@ resource tree or port-service framework. Zero dependencies beyond
 | `assign` | pure planning (`size_bridges`, `assign`, `assign_below`, `release`) and `program` |
 | `ctrl` | `Controller` (one host bridge), `Config`, `Timeouts::LINUX` (`hw::Bound`s, the three doubling `hw::wait::Backoff`s Linux uses for RRS, reset readiness and pending transactions, and fixed delays) |
 | `device`, `msi`, `dpc`, `sriov`, `aspm`, `hotplug` | per-function, per-link and per-slot services |
-| `quirks` | `Quirks` (`hw::flags!`), the id table `pci_quirks(PciId)`, the class table `CLASS_QUIRKS`, `quirks_for(PciKey)`, and `function_quirks(&impl PciConfig)` (adds the one register-keyed fixup); resolved once per function at enumeration, never changed after |
+| `quirks` | `Quirks` (`hw::flags!`, `u64`: Linux's `PCI_DEV_FLAGS_*` bits, then the `pci_dev`/bus fields), the id table `PCI_QUIRKS`/`pci_quirks(PciId)`, the class table `CLASS_QUIRKS` (vendor, device, class), `quirks_for(PciKey)`, `function_quirks(&impl PciConfig)` (adds the register-, revision- and port-type-keyed fixups), `header_fixups` (configuration rewrites before the header is read), `class_override`, `topology_quirks` (MSI below a bridge / everywhere, the SB700 erratum), `dma_alias`; resolved once at enumeration, never changed after |
 | `error` | the `hw::errors!` vocabulary: `Wait` (what a timeout was for, including `Ready(Reset)` for `pci_dev_wait()`), `Invalid`, `Unsupported`, `Fault` (link down, power fault, latch open, refused power state, BAR mismatch, inconsistent SR-IOV capability); `Error = hw::Error<Vocab>` |
 
 The caller owns the `Controller` (immutable), the `Topology<N>` (the
@@ -84,7 +88,8 @@ not a PCI function keyed in a table; the per-function quirk lookup is
 `quirks::quirks_for(PciKey)`). Every bound and fixed delay is in
 `Timeouts` (`LINUX`: 60 s RRS and reset readiness polled 1, 2, 4 ... ms,
 700 ms for pending transactions polled 100, 200, 400 ms, 100 ms after
-FLR, 10 ms/200 µs around D3hot/D2, 2 ms `Trst`, 100 ms link settle, 1 s
+FLR (250 ms more for `FLR_DELAY_250MS`), 10 ms/200 µs around D3hot/D2
+(20 ms for `D3HOT_DELAY_20MS`), 2 ms `Trst`, 100 ms link settle, 1 s
 link and slot command, 1.25 s presence, 1 s DPC `RP_BUSY`, 100 ms after
 VF enable, 1 s after VF disable).
 
@@ -112,9 +117,12 @@ private back-off loop to `hw::wait::backoff` in cohesion pass 4 Phase 5).
 | whole core | T2 | `random_hierarchies`: random trees of switches and endpoints (random BAR kinds and sizes) are found completely at the routing ids the model gives them; every BAR aligned, below 4 GiB when 32-bit, nested in its bridges' windows, endpoint BARs disjoint (run with 3000 cases while developing) |
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, builds for `wasm32-unknown-unknown` and `x86_64-unknown-none` |
 
-Counts: 81 unit tests (16 of them proptests), 39 scenario tests plus the
-random-hierarchy property test, 25 Kani harnesses (all pass:
-`scripts/kani.sh -p pure-pci`; new in cohesion pass 4: Linux's three
+Counts: 84 unit tests (16 of them proptests), 58 scenario tests plus the
+random-hierarchy property test (19 of them the chipset quirks in
+`tests/quirks.rs`, wave 9), 27 Kani harnesses (all pass:
+`scripts/kani.sh -p pure-pci`; new in wave 9: `quirk_jmicron_ata()`'s
+rewrite keeps firmware's other bits, a DMA alias is always another
+function of the same slot; new in cohesion pass 4: Linux's three
 back-offs look as often as Linux under `hw::wait::Backoff`, the ECAM maps
 resolve every header offset within its own function). Miri
 (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-pci`): the 81 unit
@@ -131,6 +139,87 @@ the slot, runs slot commands through QEMU's command-completed handshake,
 enables AER root reporting and ACS, programs MSI-X through the root
 port's own table, and resets the secondary bus (the test device's BAR0
 reads zero after, and is reprogrammed).
+
+## Chipset quirks
+
+The wave 9 audit of Linux's chipset-level quirks against this workspace:
+each Linux fixup that matters to enumeration or to a device driven here,
+where it lives, or why it does not apply. Everything is decided once at
+enumeration (`pure-pci`) or attach (the drivers); nothing changes a
+quirk set afterwards. Tests: `subsys/pci/tests/quirks.rs`,
+`drivers/usb/xhci/tests/pci.rs`, `drivers/storage/ahci/tests/chipset.rs`.
+
+### `drivers/pci/quirks.c` (here, `pure-pci`)
+
+| Linux | Here |
+|-------|------|
+| `quirk_mmio_always_on()` (host bridges), `quirk_p64h2_1k_io()` | `Quirks::MMIO_ALWAYS_ON` (BAR sizing keeps decode on), `IO_WINDOW_1K` (bridge I/O granularity) |
+| `quirk_no_flr()`, `quirk_no_flr_snet()` (revision 1), `quirk_no_bus_reset()`, `quirk_nvidia_no_bus_reset()` (`0x2340` mask), `quirk_no_pm_reset()` (+ ATI VGA class) | `NO_FLR_RESET`, `NO_BUS_RESET`, `NO_PM_RESET`: `Device::has_flr`/`flr`/`af_flr`/`pm_reset` refuse |
+| `quirk_no_msi()`, `quirk_pcie_mch()` (+ HiSilicon class row), `quirk_pcie_pxh()`, `quirk_al_msi_disable()`, `pci_quirk_nvidia_tegra_disable_rp_msi()`, `quirk_fsl_no_msi()` (root ports), `quirk_thunderbolt_hotplug_msi()` (pciehp ports, Cactus Ridge ≤ rev 1), `pci_fixup_no_msi_no_pme()` (MSI half) | `NO_MSI`: `msi_enable`/`msix_enable` return `Unsupported::MsiQuirk`; `Device::msi_allowed()` |
+| `quirk_disable_msi()` (AMD-8131, VIA, ATI, RDC bridges: `PCI_BUS_FLAGS_NO_MSI`), `quirk_amd_780_apc_msi()` (APC bridge at 1.0 beside an AMD 780 host bridge) | `NO_MSI_BELOW` on the bridge; `topology_quirks` gives every function on its buses `NO_MSI` (`pci_msi_supported()`'s bus walk) |
+| `quirk_disable_all_msi()` (ServerWorks GCNB-LE, RS400/RS480, VIA VT3336/3351/3364/8380, SiS 761, Samsung `a5e3`) | `NO_MSI_ALL`; `topology_quirks` gives every function `NO_MSI` (`pci_no_msi()`) |
+| `quirk_msi_intx_disable_bug()` (tg3 5714/5715/5780 and S parts, ATI `4373`-`4375`, Attansic), `_ati_bug()` (SB700 SATA/USB when the SMBus revision is 0x30..0x3a), `_qca_bug()` (revision < 0x18) | `MSI_INTX_DISABLE_BUG`: MSI/MSI-X enable/disable leave `PCI_COMMAND_INTX_DISABLE` alone (`pci_intx_for_msi()`); the SB700 rule in `topology_quirks` |
+| `quirk_broken_intx_masking()` (Chelsio, RT2800, Ceton, 20K2, RTL8169, i40e XL710/X710 family) | `BROKEN_INTX_MASKING`: `Device::intx_mask_supported()` is false |
+| `quirk_no_ata_d3()` (ServerWorks, ATI, ALi, VIA IDE class), `quirk_plx_pex_no_d3()` (PEX 8532/8533/8548 downstream ports) | `NO_D3`: `set_power_state(D3hot)` refuses |
+| `quirk_remove_d3hot_delay()` (C600, Lynxpoint-H, Cherrytrail), `quirk_ryzen_xhci_d3hot()` (AMD `15e0`/`15e1`/`1639` xHCI) | `NO_D3HOT_DELAY`, `D3HOT_DELAY_20MS`: `Device::d3hot_delay()` (`Timeouts::d3hot_quirk`, 20 ms) in `set_power_state` and `pm_reset` |
+| `quirk_disable_aspm_l0s()` (82575/82598 family, RTS525A), `quirk_disable_aspm_l0s_l1()` (ASM1083/1085, Freescale, PA Semi, HiSilicon) | `ASPM_NO_L0S`, `ASPM_NO_L1`: `aspm::read`/`configure` mask that end's `LNKCAP` (`pcie_aspm_remove_cap()`) |
+| `quirk_enable_clear_retrain_link()` (Pericom PI7C9X110/111SL/130) | `CLEAR_RETRAIN_LINK`: `retrain_link` clears `LNKCTL.RL` again |
+| `quirk_dma_func0_alias()` (Ricoh, Glenfly), `quirk_dma_func1_alias()` (Marvell 88SE91xx/92xx SATA, HighPoint, JMB388, Plextor M6E) | `DMA_ALIAS_FN0`/`FN1`: `quirks::dma_alias` / `Function::dma_alias()` for the IOMMU's mapping |
+| `pci_dev_reset_methods[]`: `delay_250ms_after_flr()` (Intel 750/`0a54`, Solidigm `f1ac`), `nvme_disable_and_flr()` (Samsung SM961) | `FLR_DELAY_250MS`: `Device::flr` waits `Timeouts::flr_quirk` more; `NVME_DISABLE_BEFORE_FLR`: flagged, the caller disables the controller with `pure-nvme` before `flr` (pure-pci does not map BARs) |
+| `rom_bar_overlap_defect()` (I210/I211) | `ROM_BAR_OVERLAP`: `program` writes the disabled ROM BAR anyway |
+| `quirk_brcm_5719_limit_mrrs()` (BCM5719 A0, `0xf4` = `0x05719000`) | `MRRS_2048`: `Device::enable` cuts MRRS above 2048 |
+| `quirk_amd_ide_mode()` (SB600/SB700/SB800/Hudson-2/`7900` SATA in IDE mode) | `header_fixups`: class switched to AHCI through the 0x40 unlock bit before the header is read (class-early fixups still see the IDE class, as in Linux) |
+| `quirk_jmicron_ata()` (JMB360-369 function 0) | `header_fixups` + `jmicron_conf` (Kani-proved): AHCI on fn 0, IDE on fn 1 where there is PATA |
+| `quirk_nvidia_hda()` (GeForce 320M and later) | `header_fixups`: 0x488 bit 25, so the HDA function is found |
+| `quirk_amd_dwc_class()` (AMD NL/VanGogh USB) | `class_override`: recorded as `0x0c03fe` so a DWC3 driver, not xHCI, binds it |
+| `quirk_usb_early_handoff()` (class-final, every USB controller) | the xHCI part is `pure-xhci`'s `bios_handoff`, below; no UHCI/OHCI/EHCI driver here |
+| `quirk_fixed_dma_alias()` (Adaptec 3405/3805), `quirk_use_pcie_bridge_dma_alias()`, `quirk_pex_vca_alias()`, `quirk_mic_x200_dma_alias()`, NTB aliases, `quirk_aspeed_pci_bridge_no_alias()` | not landed: no device in this workspace, and the requester-id alias walk through bridges is the IOMMU caller's |
+| ACS: `pci_dev_acs_enabled[]` (`pci_quirk_*_acs`), `pci_dev_specific_enable_acs()`, `pci_fixup_pericom_acs_store_forward()`, IDT ACS SV erratum | not applicable: IOMMU groups are not computed here; `Device::enable_acs` programs the standard capability |
+| `quirk_amd_harvest_no_ats()`, `quirk_intel_e2000_no_ats()`, `quirk_no_ats()` | not applicable: ATS/PRI/PASID are not implemented |
+| `quirk_relaxedordering_disable()` | not applicable: pure-pci never configures Relaxed Ordering (`DEVCTL.RELAX_EN` keeps its value), and Linux's rows are class-keyed on `PCI_CLASS_NOT_DEFINED` |
+| `quirk_no_ext_tags()` | not applicable: pure-pci does not enable Extended Tags |
+| `aspm_l1_acceptable_latency()` | not applicable: `aspm` does not apply the acceptable-latency check the override relaxes |
+| `dpc_log_size()` | not applicable: `dpc` does not read the RP PIO log (`wire::dpc::rp_pio_log_size` is the caller's, and reports size 0 as `None`) |
+| `fixup_mpss_256()` (Solarflare), `quirk_intel_qat_vf_cap()`, `quirk_cavium_sriov_rnm_link()`, `quirk_nfp6000()`, `quirk_huawei_pcie_sva()`, `quirk_chelsio_*`, `quirk_intel_ntb()`, Switchtec, `quirk_tw686x_class()`, `fixup_ti816x_class()`, `apex_pci_fixup_class()`, `quirk_synopsys_haps()`, `of_pci_make_dev_node()` | not applicable: devices not driven here |
+| `quirk_no_imm_ready()` | not applicable: Immediate Readiness is never trusted (every reset waits) |
+| PME/runtime PM: `quirk_intel_pcie_pm()`, `pci_fixup_no_d0_pme()` (ASM2142), `pci_fixup_no_msi_no_pme()` (PME half), `quirk_nvidia_hda_pm()`, `pci_fixup_d3cold_delay_1sec()`, `quirk_radeon_pm()`, `quirk_gpu_hda()`/`quirk_gpu_usb*()` device links | not applicable: PME and runtime PM policy are the caller's (`pme_enable` is explicit) |
+| AER: `quirk_no_aer_anfe()`, `pci_mask_replay_timer_timeout()`, `vtd_mask_spec_errors()`, `quirk_nvidia_ck804_pcie_aer_ext_cap()`, `quirk_intel_mc_errata()` | not landed: server/legacy root complexes not in this workspace's targets; AER masks are the caller's |
+| HyperTransport MSI: `quirk_msi_ht_cap()`, `quirk_nvidia_ck804_msi_ht_cap()`, `nv_msi_ht_cap_quirk_*()`, `ht_enable_msi_mapping()`; DMI: `nvenet_msi_disable()` | not landed: the HyperTransport capability is not walked; no DMI |
+| Interrupt routing: `quirk_reroute_to_boot_interrupts_intel()`, `quirk_disable_*_boot_interrupt()`, IOAPIC quirks, `nvbridge_check_legacy_irq_routing()`, `quirk_via_vt8237_bypass_apic_deassert()`, `quirk_e100_interrupt()`, `disable_igfx_irq()` | not applicable: interrupt routing is the platform's |
+| `pci_dev_reset_methods[]`: `reset_intel_82599_sfp_virtfn()`, `reset_ivb_igd()`, `reset_chelsio_generic_dev()`, `reset_hinic_vf_dev()`, `reset_qualcomm_wlan()`/`_modem()` | not landed: device-register resets belong to those drivers (VFs are not enumerated here) |
+| Ricoh `ricoh_mmc_fixup_*()` (hide the proprietary MMC function so SDHCI takes cards) | not landed (gap): only with `CONFIG_MMC_RICOH_MMC`; `pure-sdhci` binds the SDHCI function either way |
+| Legacy PCI/ISA and LPC: `quirk_natoma()`, `quirk_triton()`, `quirk_passive_release()`, `quirk_isa_dma_hangs()`, `quirk_vialatency()`, `quirk_via_*`, `quirk_amd_ordering()`, `quirk_amd_8131_mmrbc()`, `quirk_mediagx_master()`, `quirk_alimagik()`, `quirk_nopcipci()`, `quirk_nopciamd()`, `quirk_disable_pxb()`, `quirk_cardbus_legacy()`, `quirk_s3_64M()`, `quirk_citrine()`, `quirk_dunord()`, `quirk_cs5536_vsa()`, `quirk_tigerpoint_bm_sts()`, `quirk_ati_exploding_mce()`, `quirk_svwks_csb5ide()`, `quirk_ide_samemode()`, `quirk_tc86c001_ide()`, `fixup_rev1_53c810()`, `quirk_eisa_bridge()`, `quirk_transparent_bridge()`, `quirk_hotplug_bridge()`, `quirk_extend_bar_to_page()`, `quirk_unhide_mch_dev6()`, `quirk_sis_*`, `asus_hides_*`, `quirk_*_acpi()`/`quirk_*_lpc()` (ICH/PIIX ACPI and GPIO I/O claims), `quirk_jmicron_async_suspend()` | not applicable: pre-PCIe chipsets, ISA-era I/O, async suspend; the ICH LPC ACPI/GPIO ranges matter only with `reassign = true`, where the caller's host I/O aperture must exclude them (q35's PMBASE sits below the 0x1000 the scenarios use) |
+
+### `drivers/usb/host/pci-quirks.c` and `xhci-pci.c` (`pure-xhci`)
+
+| Linux | Here |
+|-------|------|
+| `quirk_usb_handoff_xhci()`: USBLEGSUP handoff (1 s, forced on timeout), SMI disable and RW1C clear, TI TUSB73x0 / Renesas `0014` forced handoff, CNR wait, halt | `Controller::bios_handoff(hal, force)` |
+| `usb_enable_intel_xhci_ports()` (EHCI→xHCI port switching, from the handoff and `xhci_pci_resume()`) | `Controller::init_pci` → `switch_intel_ports` (USB3PRM→PSSEN, USB2PRM→XUSB2PR, read back); `Config::intel_ehci_companion` stands for the Intel EHCI search; Sony VAIO `104d:90a8` skipped |
+| `usb_asmedia_modifyflowcontrol()` (ASM1042A, after `xhci_reset()` and on resume) | `Controller::init_pci`, the poll as `Timeouts::asmedia_write` over `ConfigMmio` (0xff is `Gone`, a timeout is ignored as in Linux) |
+| `XHCI_INTEL_HOST` 1 ms after HCRST | `Controller::reset`, `Timeouts::intel_reset_delay` |
+| `xhci_pci_quirks()` id/revision rows | `quirks::PCI_QUIRKS` (`quirks_for(PciKey, hci_version)`) |
+| AMD PLL (`usb_amd_quirk_pll*`, `XHCI_AMD_PLL_FIX`) | not implemented: isochronous only, and needs another function's SMBus/PM registers; the flag stays advisory |
+| AMD prefetch (`sb800_prefetch()`), `usb_amd_hang_symptom_quirk()`, `usb_hcd_amd_remote_wakeup_quirk()` | not applicable: EHCI/OHCI only |
+| `usb_amd_pt_check_port()` (`XHCI_U2_DISABLE_WAKE`), SSIC port unused | not implemented: suspend and remote wake are not implemented |
+| `usb_disable_xhci_ports()` | not applicable: only when Linux is built without xHCI |
+| `quirk_usb_early_handoff()` skips (Netlogic, Raspberry Pi 4 VL805) | the caller's (the RPi case needs the device tree) |
+
+### `drivers/ata/ahci.c` and `libata-core.c` (`pure-ahci`)
+
+| Linux | Here |
+|-------|------|
+| `ahci_pci_tbl[]` → `ahci_port_info[]`, the revision fixups (MCP65 A1/A2, SB800, Huawei) | `quirks::PCI_ID_TABLE`, `board_for`, `revision_fixups` → `Config::for_pci` |
+| non-standard BARs (`AHCI_PCI_BAR_*`) | `quirks::abar_index` |
+| ICH6/ICH6M combined mode (yield to `ata_piix`) | `Config::for_pci_function` returns `None` |
+| `ahci_mcp89_apple_enable()` | `quirks::mcp89_apple::enable`, before the ABAR is used |
+| `ahci_pci_save_initial_config()`: JMB361 one port, Marvell PATA mask | `quirks::port_map_fixup` in `Config::for_pci` |
+| `ahci_pci_init_controller()`: Marvell PATA port interrupts | `Config::mv_pata_port`, in `Controller::reset` |
+| `ahci_intel_pcs_quirk()` (after reset) | `Controller::init_pci` |
+| `ahci_remap_check()` (Intel RST remapped NVMe → no MSI) | `Controller::detect` → `Detected::no_msi()` |
+| `__ata_dev_quirks[]` with `ATA_QUIRK_NO_NCQ_ON_ATI` / `NO_LPM_ON_ATI_AND_AMD` (`ata_dev_check_adapter()`) | `quirks::dev_quirks`, applied in `ata_dev_configure` against the adapter's vendor |
+| DMI-keyed (`ahci_sb600_enable_64bit`, `ahci_broken_*`, `ahci_gtf_filter_workaround`, `ahci_p5wdh_*`, `acer_sa5_271_workaround`) | not applicable: no DMI; a caller with DMI adjusts `Config` |
+| `ahci_mv_irq_handler`, ThunderX handler, `ahci_avn_hardreset()` | not implemented (`pure-ahci` Known gaps) |
 
 ## Performance
 
@@ -175,8 +264,25 @@ the last claimed address in each window). For hotplug, call
 `Controller::program`; on removal, `Topology::remove_buses` and
 `disable_slot`.
 
+Quirks arrive with the topology: `f.quirks` is final after `bring_up` (or
+`rescan_bridge`). A caller programming interrupts checks
+`dev.msi_allowed()` before MSI/MSI-X and `dev.intx_mask_supported()`
+before sharing a masked INTx line; an IOMMU caller maps `f.dma_alias()`
+beside `f.bdf`; an NVMe caller disables the controller before `flr` when
+`Quirks::NVME_DISABLE_BEFORE_FLR` is set. The USB and SATA chipset work
+is in the drivers (`xhci::Controller::bios_handoff`/`init_pci`,
+`ahci::Config::for_pci_function`, `ahci::quirks::mcp89_apple::enable`,
+`ahci::Controller::init_pci`).
+
 ## Known gaps
 
+* **Chipset quirks not landed** (see "Chipset quirks"): the Ricoh MMC
+  hide, the bridge/fixed DMA aliases, ACS isolation quirks, the
+  HyperTransport MSI mapping and the device-specific reset methods other
+  than the FLR delay; `NVME_DISABLE_BEFORE_FLR` is a flag the caller acts
+  on. `topology_quirks` runs over the whole topology after a scan or
+  rescan, so a rescan below one bridge re-derives the MSI rules for all
+  of it (they only ever add flags).
 * **Deliberate deviations from Linux in cohesion pass 4**: the slot's
   command-completed interrupt (`CCIE`) is never enabled and the
   interrupt context never acknowledges `SLTSTA.CC`: `wait_command` polls

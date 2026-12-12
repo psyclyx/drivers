@@ -22,7 +22,7 @@ use crate::caps::{PcieCap, cfg_space_size, find_ext_capability};
 use crate::ctrl::{Config, Timeouts};
 use crate::error::{Error, Invalid, Unsupported, Wait};
 use crate::header::{Header, HeaderType, is_present, is_rrs};
-use crate::quirks::{Quirks, function_quirks};
+use crate::quirks::{Quirks, class_override, function_quirks, header_fixups, topology_quirks};
 use crate::regs::{
     PCI_CAP_ID_AF, PCI_CAP_ID_MSI, PCI_CAP_ID_MSIX, PCI_CAP_ID_PM, PCI_EXP_DEVCAP, PCI_EXP_LNKCAP,
     PCI_EXP_LNKCAP_DLLLARC, PCI_EXP_SLTCAP, PCI_EXP_SLTCAP_HPC, PCI_EXT_CAP_ID_ACS,
@@ -122,8 +122,18 @@ pub fn setup_function<C: PciConfig + ?Sized>(
     vendor_dword: u32,
     parent_type: Option<PortType>,
 ) -> Function {
-    let quirks = function_quirks(cfg);
+    // The class-keyed fixups Linux runs before its header fixups see the
+    // class firmware left (`DECLARE_PCI_FIXUP_CLASS_EARLY`), the rest the
+    // class after them: the union of both lookups.
+    let early = function_quirks(cfg);
+    let quirks = if header_fixups(cfg, bdf.func) {
+        early.with(function_quirks(cfg))
+    } else {
+        early
+    };
     let mut header = Header::read_present(cfg, vendor_dword);
+    // linux: quirk_amd_dwc_class() (a DECLARE_PCI_FIXUP_HEADER on dev->class).
+    header.class = class_override(header.id, header.class);
     if !header.class_matches_header() {
         header.class = u32::from(crate::regs::PCI_CLASS_NOT_DEFINED) << 8;
     }
@@ -252,6 +262,7 @@ pub async fn scan<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized, const N: us
 ) -> Result<u8, Error> {
     topo.root_bus = root_bus;
     let max = scan_tree(hal, cfg, root_bus, None, max_bus, config, topo).await?;
+    topology_quirks(topo);
     topo.max_bus = max;
     Ok(max)
 }
@@ -280,6 +291,7 @@ pub async fn rescan_bridge<H: Sleep + Diag + ?Sized, C: ConfigSpace + ?Sized, co
     topo.remove_buses(sec, sub);
     let before = topo.len();
     scan_tree(hal, cfg, sec, parent_type, sub, config, topo).await?;
+    topology_quirks(topo);
     Ok(topo.len() - before)
 }
 

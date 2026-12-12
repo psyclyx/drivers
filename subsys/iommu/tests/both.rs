@@ -1,6 +1,6 @@
 //! The abstraction, proved by use: one generic DMA-layer routine, written
-//! against `iommu`'s traits only, drives both drivers over their models
-//! (an Arm SMMUv3 and an Intel VT-d unit) with every invalidation path
+//! against `iommu`'s traits only, drives every driver over its model
+//! (an Arm SMMUv3, an Intel VT-d unit, an AMD IOMMU) with every invalidation path
 //! each offers.
 //!
 //! The routine is what an embedder's DMA API does: attach a device to a
@@ -400,5 +400,131 @@ mod vtd {
             InvalidationQueue::submit(q, &w.sim, &f).map(|_| ()),
             Err(intel_iommu::Invalid::WriteBufferFlush.into())
         );
+    }
+}
+
+mod amd {
+    use super::*;
+    use amd_iommu::wire::devid;
+    use amd_iommu::{CmdBuffer, Config, Controller, DeviceTable, EventLog, Popped};
+    use amd_iommu_model::{AmdIommuModel, CAP_OFFSET, ModelConfig};
+    use hw::DmaBuffer;
+    use sim::{DMA_BASE, Sim, SimDma, SimMmio};
+
+    type S = Sim<AmdIommuModel>;
+    type D = SimDma<AmdIommuModel>;
+    type M = SimMmio<AmdIommuModel>;
+
+    const NVME: u16 = devid(0, 4, 0);
+
+    struct World {
+        sim: S,
+        table: DeviceTable<D>,
+        cmd: CmdBuffer<M, D>,
+        log: EventLog<M, D>,
+        dom: amd_iommu::Domain<D>,
+        buf: D,
+    }
+
+    /// An IOMMU enabled with Linux's default device table (every device
+    /// blocked until attached).
+    fn world(m: ModelConfig) -> World {
+        let cs = AmdIommuModel::config_space(&m);
+        let sim = Sim::new(AmdIommuModel::new(m), DMA_BASE);
+        let cfg = Config {
+            last_devid: 0xff,
+            ..Config::LINUX
+        };
+        let mut ctrl = Controller::new(sim.mmio(), cfg).expect("IOMMU");
+        // The capability says whether maps owe flushes (NpCache).
+        ctrl.init_pci(&sim, &cs, u16::from(CAP_OFFSET))
+            .expect("capability");
+        sim.run(ctrl.handoff(&sim)).expect("handoff");
+        let mut table = DeviceTable::new(sim.alloc(8192, 4096), 0xff, false).expect("table");
+        table.block_all(&sim);
+        let mut cmd = CmdBuffer::new(
+            sim.mmio(),
+            sim.alloc(8192, 4096),
+            sim.alloc(8, 8),
+            cfg.timeouts,
+        )
+        .expect("command buffer");
+        let mut log = EventLog::new(sim.mmio(), sim.alloc(8192, 4096)).expect("event log");
+        sim.run(ctrl.enable(&sim, &table, &mut cmd, &mut log))
+            .expect("enable");
+        let dom =
+            amd_iommu::Domain::new(sim.alloc(8 * 4096, 4096), 2, 3, &ctrl.unit()).expect("domain");
+        let buf = sim.alloc(2 * 4096, 4096);
+        World {
+            sim,
+            table,
+            cmd,
+            log,
+            dom,
+            buf,
+        }
+    }
+
+    fn dma<'a>(
+        sim: &'a S,
+        log: &'a mut EventLog<M, D>,
+    ) -> impl FnMut(u64, Access) -> Result<(), Option<Fault>> + 'a {
+        move |iova, access| {
+            let r = sim.with_device(|m, cx| {
+                let mut b = [0u8; 8];
+                match access {
+                    Access::Read => m.dma_read(cx, NVME, iova, &mut b),
+                    Access::Write => m.dma_write(cx, NVME, iova, &b),
+                }
+            });
+            match r {
+                Ok(()) => Ok(()),
+                // The record the IOMMU logged, as the event interrupt drains it.
+                Err(_) => Err(match log.pop(sim).expect("event log") {
+                    Popped::Event(e) => e.fault(),
+                    _ => None,
+                }),
+            }
+        }
+    }
+
+    #[test]
+    fn the_dma_layer_runs_over_the_command_buffer() {
+        for m in [ModelConfig::default(), ModelConfig::qemu()] {
+            let mut w = world(m);
+            let pa = w.buf.bus_addr().0;
+            let World {
+                sim,
+                table,
+                cmd,
+                log,
+                dom,
+                ..
+            } = &mut w;
+            let sim = &*sim;
+            let mut dma = dma(sim, log);
+            sim.run(dma_layer(sim, table, cmd, dom, NVME, pa, &mut dma))
+                .expect("round trip");
+        }
+    }
+
+    #[test]
+    fn the_sync_queue_contract_holds_for_amd_vi() {
+        let mut w = world(ModelConfig::default());
+        let pa = w.buf.bus_addr().0;
+        let World {
+            sim,
+            table,
+            cmd,
+            log,
+            dom,
+            ..
+        } = &mut w;
+        let sim = &*sim;
+        sim.run(table.attach_device(sim, cmd, NVME, dom))
+            .expect("attach");
+        let mut dma = dma(sim, log);
+        sim.run(unmap_without_waiting(sim, cmd, dom, pa, &mut dma))
+            .expect("submit/poll");
     }
 }

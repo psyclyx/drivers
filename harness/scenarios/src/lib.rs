@@ -59,6 +59,8 @@ pub mod basics;
 
 #[cfg(feature = "ahci")]
 mod ahci;
+#[cfg(all(feature = "amd-iommu", target_arch = "x86_64"))]
+mod amd_iommu;
 #[cfg(all(feature = "apic", target_arch = "x86_64"))]
 mod apic;
 #[cfg(all(feature = "arm-timer", target_arch = "aarch64"))]
@@ -172,6 +174,8 @@ pub const ALL: &[Scenario] = &[
     scenario!("selftest_exception", basics::selftest_exception),
     #[cfg(feature = "nvme")]
     scenario!("nvme_io_roundtrip", nvme::io_roundtrip),
+    #[cfg(all(feature = "amd-iommu", target_arch = "x86_64"))]
+    scenario!("amd_iommu_translate_nvme", amd_iommu::translate_nvme),
     #[cfg(all(feature = "intel-iommu", target_arch = "x86_64"))]
     scenario!("intel_iommu_translate_nvme", intel_iommu::translate_nvme),
     #[cfg(feature = "xhci")]

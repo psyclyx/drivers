@@ -31,13 +31,13 @@ caller's) · ✗ out of scope (see end).
 | i2c-designware, i2c-i801 (SMBus), I2C-HID | drivers/i2c/busses, hid/i2c-hid | ✓ | Q (i801) / M |
 | Intel LPSS (SPI/I2C/UART glue), intel-spi flash | drivers/mfd, spi | ✓ | M |
 | UFS host controller (phones, some laptops) | drivers/ufs | ✓ | Q |
-| dwc3 (USB3 DRD on ARM SoCs, Intel) | drivers/usb/dwc3 | | M |
+| dwc3 (USB3 DRD on ARM SoCs, Intel) | drivers/usb/dwc3 | ✓ core init, event buffer, role switch + xHCI hand-off, gadget (ep cmds, TRB rings, ep0) | M |
 | virtio gpu/input/console/scsi/rng/balloon | drivers/virtio, gpu/drm/virtio | ✓ | Q |
 | EFI/simple framebuffer, bochs | drivers/video/fbdev, gpu/drm/tiny | ✓ | Q |
 | Intel MEI (ME interface) | drivers/misc/mei | ✓ | M |
-| Thunderbolt / USB4 connection manager | drivers/thunderbolt | | M |
+| Thunderbolt / USB4 connection manager | drivers/thunderbolt | ✓ NHI rings, control channel, router enumeration and USB4 router ops, PCIe/USB3 tunnels, hot plug (no ICM, DP, XDomain) | M |
 | Bluetooth: btusb transport + HCI core | drivers/bluetooth, net/bluetooth/hci_* | ✓ | M (QEMU 5.0+ has no usb-bt-dongle) |
-| UVC webcam | drivers/media/usb/uvc | | M |
+| UVC webcam | drivers/media/usb/uvc | ✓ uvc (VC/VS descriptor parsing + chain scan, uvc_ids/uvc_ctrls tables, probe/commit with Linux fix-ups, altsetting selection, isoch + bulk reassembly, controls, status endpoint) | M |
 | USB audio class | sound/usb | ✓ | Q |
 
 ## Tier 2: servers and workstations
@@ -45,15 +45,15 @@ caller's) · ✗ out of scope (see end).
 | Device | Linux source | Status | Test |
 |---|---|---|---|
 | Intel ixgbe (10G) | intel/ixgbe | ✓ | M |
-| Intel i40e / ice (25–100G, AdminQ) F | intel/i40e, intel/ice | | M |
-| Broadcom tg3, bnxt_en F | broadcom/tg3, bnxt | | M |
-| Mellanox mlx5 core/eth (command interface, EQ/CQ/WQ) F | mellanox/mlx5/core | | M |
-| LSI mpt3sas, megaraid_sas F | drivers/scsi | ✓ megaraid_sas (MFI; Fusion and mpt3sas not started) | Q (megasas) |
-| smartpqi F | drivers/scsi/smartpqi | | M |
+| Intel i40e / ice (25–100G, AdminQ) F | intel/i40e, intel/ice | ✓ i40e (reset, AdminQ + ARQ events, caps, NVM, HMC contexts, switch/main VSI, LAN rings, MSI-X/legacy, link via AQ; no RSS/filters/DCB/VFs), ✓ ice (control queues + mailbox, DDP download, Tx scheduler VSI branch, VSI + MAC rules, queue contexts, LAN rings, MSI-X, link events) | M |
+| Broadcom tg3, bnxt_en F | broadcom/tg3, bnxt | tg3 ✓ (per-ASIC info table and revision exceptions, bootcode handshake, chip reset, NVRAM, APE, copper PHY + EEE, tagged status block, send/standard/return rings, TSO/csum BDs, statistics; model only; no SerDes, jumbo ring, RSS, pre-5705/5906/5780/phylib parts); bnxt ✓ (HWRM channel incl. short requests, bring-up queries, ring reservation/allocation for P3/P4/P5/P7 with NQs or ring groups, all doorbell formats, TX short/long BDs, RX + aggregation, VNIC/L2 filter, link events, health watchdog → recovery; model only; no P5 backing store, TPA, RSS) | M |
+| Mellanox mlx5 core/eth (command interface, EQ/CQ/WQ) F | mellanox/mlx5/core | ✓ init segment, command queue + mailboxes, ISSI/HCA caps/INIT_HCA, firmware pages (boot/init/run-time/reclaim), EQs, CQs, one SQ/RQ pair with TIS/TIR, health → escalation + fw reset recovery, teardown, receive steering (L2 table → traffic-type classifier → TIRs, root), RSS (RQT + Toeplitz TIRs), ACCESS_REG (HOST_ENDIANNESS, DTOR, PAOS, PMTU), LSO | M |
+| LSI mpt3sas, megaraid_sas F | drivers/scsi | ✓ megaraid_sas (MFI and Fusion: Thunderbolt..Aero, model only; mpt3sas: ✓ SAS2008..SAS3916, model only) | Q (megasas, MFI), M (Fusion, mpt3sas) |
+| smartpqi F | drivers/scsi/smartpqi | ✓ SIS → PQI, admin + operational queues, RAID/AIO paths, BMIC discovery, events, heartbeat, LUN reset (RAID bypass, OFA, resume not done; model only) | M |
 | IPMI (KCS/BT interface) | drivers/char/ipmi | ✓ | Q |
-| NVMe over TCP (host) | drivers/nvme/host/tcp.c | | M |
-| Intel IOMMU (VT-d) / AMD IOMMU / SMMUv3 | drivers/iommu | ✓ intel-iommu, ✓ smmu-v3 | Q (smmuv3, intel-iommu) |
-| AMD/Intel SATA/USB chipset quirks | spread | | — |
+| NVMe over TCP (host) | drivers/nvme/host/tcp.c | ✓ (pure-nvme-tcp: PDUs + CRC32C digests, ICReq/ICResp, Connect, property bring-up, in-capsule/R2T writes, C2H reads, keep-alive, reconnect policy; NVMe codecs lifted to spec/nvme) | M |
+| Intel IOMMU (VT-d) / AMD IOMMU / SMMUv3 | drivers/iommu | ✓ intel-iommu, ✓ smmu-v3, ✓ amd-iommu (IVRS, EFR/PCI cap + errata, DTEs, command buffer + COMPLETION_WAIT, event log, v1 tables all page sizes, enable/disable; no IRQ remapping/v2/PPR) | Q (smmuv3, intel-iommu, amd-iommu in its own x86 run) |
+| AMD/Intel SATA/USB chipset quirks | spread | ✓ (audit table in subsys/pci/README.md "Chipset quirks"; pure-pci: MSI/INTx, D3/D3hot delay, ASPM, retrain, FLR, DMA-alias, ROM-overlap, MRRS rows + AMD/JMicron SATA mode, NVIDIA HDA, AMD DWC3 class fixups; xhci: Intel EHCI→xHCI port switching, ASMedia flow control; ahci: BAR index, port maps, ICH6 combined mode, MCP89 Apple, PCS, RST remap) | Q (existing scenarios) + M |
 
 ## Tier 3: wireless and firmware-heavy (host side only)
 

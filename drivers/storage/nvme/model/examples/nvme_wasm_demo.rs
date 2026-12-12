@@ -10,8 +10,8 @@ use nvme::ctrl::{Config, Controller};
 use nvme::io::IoQueuePair;
 use nvme::prp::{PageSize, build_contiguous_prps};
 use nvme::quirks::PciId;
-use nvme::wire::nvm::{self, ReadWrite};
 use nvme_model::{ModelConfig, NvmeModel};
+use nvme_spec::nvm::{self, ReadWrite};
 use sim::{DMA_BASE, DmaBuffer, Sim};
 
 fn main() {
@@ -35,8 +35,8 @@ fn main() {
     println!(
         "identify: vid={:#06x} mn={:?} fr={:?} nn={} sgls={:#x}",
         id.vid,
-        String::from_utf8_lossy(nvme::wire::bytes::trim_ascii(&id.mn)),
-        String::from_utf8_lossy(nvme::wire::bytes::trim_ascii(&id.fr)),
+        String::from_utf8_lossy(nvme_spec::identify::trim_ascii(&id.mn)),
+        String::from_utf8_lossy(nvme_spec::identify::trim_ascii(&id.fr)),
         id.nn,
         id.sgls
     );

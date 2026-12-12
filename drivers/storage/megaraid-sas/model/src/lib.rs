@@ -32,6 +32,17 @@
 //!   firmware (QEMU `hw/scsi/megasas.c`);
 //! * faults ([`Inject`]): firmware FAULT, commands that never complete,
 //!   a DCMD status, a producer index out of range; [`vanish`](MegasasModel::vanish).
+//! * a Fusion mode ([`ModelConfig::fusion`], [`FusionModel`]): the
+//!   Thunderbolt/Invader/Ventura/Aero register set (scratch pads 1-3, the
+//!   doorbell busy bit, the 7-key diagnostic reset, request descriptors at
+//!   `inbound_low_queue_port` (64-bit or two dwords) and atomic ones at
+//!   `inbound_single_queue_port`, the reply post host index registers),
+//!   IOC INIT through an MFA-posted MFI INIT frame (contiguous reply
+//!   queues or an RDPQ array), MPT request frames at
+//!   `base + smid * 256` (LD I/O, the system-PD fast path, MFI pass-through
+//!   for DCMDs) with IEEE SGLs and chain frames, the RAID context status
+//!   written back, and reply descriptors on the queue the request named,
+//!   each queue its own MSI-X vector.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -58,6 +69,10 @@ use scsi_model::ScsiModel;
 use sim::regfile::DwordRegs;
 use sim::{Bus, Ctx, Device, Presence, Width};
 
+mod fusion;
+pub use fusion::FusionModel;
+use fusion::FusionState;
+
 /// One step of the firmware's boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootStep {
@@ -76,7 +91,8 @@ pub struct ModelConfig {
     pub fw_cmds: u16,
     /// SGEs per command (status bits 16..24).
     pub max_sge: u8,
-    /// IEEE SGLs supported (status bit 26).
+    /// IEEE SGLs supported (status bit 26); on Fusion the same bit says
+    /// MSI-X.
     pub ieee: bool,
     /// The states before READY, in order (empty: READY at power-on).
     pub boot: Vec<BootStep>,
@@ -105,6 +121,11 @@ pub struct ModelConfig {
     pub product: &'static str,
     /// Behave as QEMU's `megasas-gen2` does where it differs.
     pub qemu: bool,
+    /// A FAULT status word carries `MFI_RESET_ADAPTER` (the host may
+    /// reset out of it).
+    pub fault_resettable: bool,
+    /// Emulate a Fusion controller instead of gen2 MFI.
+    pub fusion: Option<FusionModel>,
 }
 
 impl Default for ModelConfig {
@@ -136,6 +157,20 @@ impl Default for ModelConfig {
             memory_size: 512,
             product: "PURE MegaRAID SAS model",
             qemu: false,
+            fault_resettable: true,
+            fusion: None,
+        }
+    }
+}
+
+impl ModelConfig {
+    /// A Fusion controller of `model`'s generation, otherwise the defaults
+    /// (MSI-X advertised in status bit 26).
+    #[must_use]
+    pub fn fusion(model: FusionModel) -> Self {
+        Self {
+            fusion: Some(model),
+            ..Self::default()
         }
     }
 }
@@ -157,21 +192,35 @@ pub enum Inject {
         /// Its status.
         status: MfiStatus,
     },
-    /// The producer index in host memory is overwritten with this.
+    /// The producer index in host memory is overwritten with this (MFI).
     Producer(u32),
+    /// A reply descriptor for `smid` is posted on Fusion reply queue
+    /// `msix` now (a stale or duplicate completion).
+    Reply {
+        /// The reply queue.
+        msix: u8,
+        /// The SMID.
+        smid: u16,
+    },
 }
 
 /// What the firmware executed, for tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Executed {
-    /// The frame's `cmd`.
+    /// The MFI frame's `cmd` (Fusion: also for DCMD pass-through and the
+    /// INIT frame); for a Fusion SCSI request, its MPT `Function`.
     pub cmd: u8,
+    /// Fusion: the request descriptor's type (`RequestFlags >> 1`), its
+    /// reply queue and SMID; `None` on MFI.
+    pub desc: Option<(u8, u8, u16)>,
     /// The DCMD opcode, for DCMDs.
     pub opcode: Option<u32>,
     /// The context.
     pub context: u32,
     /// The frame count the post carried.
     pub frames: u8,
+    /// The SCSI target and CDB opcode for a SCSI command.
+    pub scsi: Option<(bool, u8, u8)>,
     /// The status it completed with.
     pub status: MfiStatus,
 }
@@ -185,6 +234,9 @@ struct Pending {
     status: MfiStatus,
     scsi_status: u8,
     sense_len: u8,
+    /// Fusion: where the reply goes, and the MPT frame whose RAID context
+    /// takes the status (`None`: an MFI frame at `frame` does).
+    fusion: Option<fusion::Done>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -222,6 +274,7 @@ pub struct MegasasModel {
     shutdowns: u32,
     overflows: u32,
     now: Instant,
+    fstate: FusionState,
 }
 
 impl MegasasModel {
@@ -254,6 +307,7 @@ impl MegasasModel {
             shutdowns: 0,
             overflows: 0,
             now: Instant::ZERO,
+            fstate: FusionState::default(),
             cfg,
         };
         let boot = m.cfg.boot.clone();
@@ -280,6 +334,11 @@ impl MegasasModel {
     #[must_use]
     pub fn ld(&self, t: u8) -> &ScsiModel {
         &self.lds[usize::from(t)]
+    }
+    /// System PD `t`'s target.
+    #[must_use]
+    pub fn pd(&self, t: u8) -> &ScsiModel {
+        &self.pds[usize::from(t)]
     }
     /// Logical drive `t`'s target, mutably.
     pub fn ld_mut(&mut self, t: u8) -> &mut ScsiModel {
@@ -314,6 +373,10 @@ impl MegasasModel {
     /// Interrupts unmasked?
     #[must_use]
     pub fn interrupts_enabled(&self) -> bool {
+        if self.cfg.fusion.is_some() {
+            return self.intr_mask & regs::MFI_FUSION_ENABLE_INTERRUPT_MASK
+                != regs::MFI_FUSION_ENABLE_INTERRUPT_MASK;
+        }
         self.intr_mask & MFI_GEN2_ENABLE_INTERRUPT_MASK != MFI_GEN2_ENABLE_INTERRUPT_MASK
     }
 
@@ -324,7 +387,9 @@ impl MegasasModel {
                 self.state = FwState::Fault;
                 self.fault_code = code;
                 self.state_until = None;
-                self.intr_status |= MFI_G2_OUTBOUND_DOORBELL_CHANGE_INTERRUPT;
+                if self.cfg.fusion.is_none() {
+                    self.intr_status |= MFI_G2_OUTBOUND_DOORBELL_CHANGE_INTERRUPT;
+                }
             }
             Inject::Hang => self.hang = true,
             Inject::DcmdStatus { opcode, status } => self.dcmd_status = Some((opcode, status)),
@@ -333,6 +398,7 @@ impl MegasasModel {
                     cx.write_u32_le(BusAddr(r.producer), p);
                 }
             }
+            Inject::Reply { msix, smid } => self.post_reply(cx, msix, smid),
         }
     }
 
@@ -375,7 +441,12 @@ impl MegasasModel {
     fn status_word(&self) -> u32 {
         let nib = u32::from(self.state.nibble()) << 28;
         if self.state == FwState::Fault {
-            return nib | (u32::from(self.fault_code) & 0xfff) << 16;
+            let reset = if self.cfg.fault_resettable {
+                regs::MFI_RESET_ADAPTER
+            } else {
+                0
+            };
+            return nib | (u32::from(self.fault_code) & 0xfff) << 16 | reset;
         }
         nib | if self.cfg.ieee { 1 << 26 } else { 0 }
             | u32::from(self.cfg.max_sge) << 16
@@ -386,6 +457,7 @@ impl MegasasModel {
     /// `MFI_INIT_READY`).
     fn soft_reset(&mut self) {
         self.reply = None;
+        self.fstate.forget();
         self.pending.clear();
         self.hang = false;
         self.intr_status = 0;
@@ -435,14 +507,19 @@ impl MegasasModel {
     }
 
     fn diag_seq(&mut self, v: u32) {
-        if DIAG_WRITE_SEQUENCE.get(self.seq) == Some(&v) {
+        let keys: &[u32] = if self.cfg.fusion.is_some() {
+            &regs::MPI2_WRITE_SEQUENCE
+        } else {
+            &DIAG_WRITE_SEQUENCE
+        };
+        if keys.get(self.seq) == Some(&v) {
             self.seq += 1;
-            if self.seq == DIAG_WRITE_SEQUENCE.len() {
+            if self.seq == keys.len() {
                 self.diag = self.diag.with(HostDiag::WRITE_ENABLE, 1);
                 self.seq = 0;
             }
         } else {
-            self.seq = usize::from(v == DIAG_WRITE_SEQUENCE[0]);
+            self.seq = usize::from(v == keys[0]);
         }
     }
 
@@ -450,6 +527,7 @@ impl MegasasModel {
         if self.diag.is_set(HostDiag::WRITE_ENABLE) && HostDiag(v).is_set(HostDiag::RESET_ADAPTER) {
             self.diag = HostDiag(0).with(HostDiag::RESET_ADAPTER, 1);
             self.reply = None;
+            self.fstate.forget();
             self.pending.clear();
             self.hang = false;
             self.killed = false;
@@ -505,6 +583,10 @@ impl MegasasModel {
     }
 
     fn complete(&mut self, bus: &mut Bus, p: Pending) {
+        if let Some(d) = p.fusion {
+            self.complete_fusion(bus, &p, d);
+            return;
+        }
         bus.write(
             BusAddr(p.frame + off::CMD_STATUS as u64),
             &[p.status.0, p.scsi_status],
@@ -576,9 +658,11 @@ impl MegasasModel {
         };
         self.executed.push(Executed {
             cmd: h.cmd,
+            desc: None,
             opcode,
             context: h.context,
             frames,
+            scsi: None,
             status,
         });
         let dont_post = h.flags & flags::DONT_POST_IN_REPLY_QUEUE != 0;
@@ -590,6 +674,7 @@ impl MegasasModel {
             status,
             scsi_status: scsi.0,
             sense_len: scsi.1,
+            fusion: None,
         });
     }
 
@@ -798,6 +883,9 @@ impl MegasasModel {
     }
 
     fn read_reg(&mut self, off: usize) -> u32 {
+        if self.cfg.fusion.is_some() {
+            return self.read_fusion(off);
+        }
         match off {
             o if o == regs::OUTBOUND_SCRATCH_PAD_0.offset || o == regs::OUTBOUND_MSG_0.offset => {
                 self.status_word()
@@ -810,6 +898,10 @@ impl MegasasModel {
     }
 
     fn write_reg(&mut self, bus: &mut Bus, off: usize, v: u32) {
+        if self.cfg.fusion.is_some() {
+            self.write_fusion(bus, off, v);
+            return;
+        }
         match off {
             o if o == regs::INBOUND_DOORBELL.offset => self.doorbell(v),
             o if o == regs::OUTBOUND_INTR_MASK.offset => self.intr_mask_write(v),
@@ -892,8 +984,27 @@ impl Device for MegasasModel {
     }
 
     fn irq_asserted(&self) -> bool {
-        self.presence.is_present()
-            && self.intr_status & !self.intr_mask & MFI_GEN2_ENABLE_INTERRUPT_MASK != 0
+        if !self.presence.is_present() {
+            return false;
+        }
+        if self.cfg.fusion.is_some() {
+            return self.interrupts_enabled() && self.fstate.any_pending();
+        }
+        self.intr_status & !self.intr_mask & MFI_GEN2_ENABLE_INTERRUPT_MASK != 0
+    }
+
+    fn asserted_vectors(&self) -> Vec<u16> {
+        if self.cfg.fusion.is_none() {
+            return if self.irq_asserted() {
+                vec![0]
+            } else {
+                Vec::new()
+            };
+        }
+        if !self.presence.is_present() || !self.interrupts_enabled() {
+            return Vec::new();
+        }
+        self.fstate.pending_vectors()
     }
 }
 

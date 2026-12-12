@@ -113,6 +113,14 @@ name = "pure-nvme"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-nvme-spec",
+]
+
+[[package]]
+name = "pure-nvme-spec"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
 ]
 
 [[package]]
@@ -241,6 +249,7 @@ dependencies = [
  "pure-igb",
  "pure-iommu",
  "pure-nvme",
+ "pure-nvme-spec",
  "pure-pci",
  "pure-pl011",
  "pure-pl031",

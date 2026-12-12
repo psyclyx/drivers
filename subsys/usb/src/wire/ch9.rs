@@ -949,6 +949,28 @@ impl SsEndpointCompanion {
     }
 }
 
+/// Linux `usb_endpoint_max_periodic_payload`: the bytes a periodic
+/// (isochronous or interrupt) endpoint moves per service interval: the
+/// companion's wBytesPerInterval at SuperSpeed, `maxp * mult` at high
+/// speed, `maxp` otherwise. What class drivers size isochronous packets
+/// and choose altsettings by (UVC, USB audio).
+#[inline]
+#[must_use]
+pub const fn max_periodic_payload(
+    speed: Speed,
+    desc: &EndpointDescriptor,
+    companion: Option<SsEndpointCompanion>,
+) -> u32 {
+    match speed {
+        Speed::Super | Speed::SuperPlus => match companion {
+            Some(c) => c.bytes_per_interval as u32,
+            None => desc.maxp() as u32,
+        },
+        Speed::High => desc.maxp() as u32 * desc.maxp_mult() as u32,
+        _ => desc.maxp() as u32,
+    }
+}
+
 /// Walk a descriptor blob in memory, yielding `(bDescriptorType, descriptor
 /// bytes)`. Stops at a descriptor with a zero or truncated length.
 #[derive(Debug, Clone)]
@@ -1173,6 +1195,18 @@ mod tests {
             prop_assert_eq!(e.maxp(), mps & 0x7ff);
             prop_assert!(e.maxp_mult() >= 1 && e.maxp_mult() <= 4);
             prop_assert_eq!(e.number(), address & 0xf);
+        }
+
+        /// `usb_endpoint_max_periodic_payload` per speed.
+        #[test]
+        fn max_periodic_payload_per_speed(mps: u16, bpi: u16) {
+            let e = EndpointDescriptor { address: 0x81, attributes: 5, max_packet_size: mps, interval: 1 };
+            let c = SsEndpointCompanion { max_burst: 0, attributes: 0, bytes_per_interval: bpi };
+            let maxp = u32::from(mps & 0x7ff);
+            prop_assert_eq!(max_periodic_payload(Speed::Full, &e, Some(c)), maxp);
+            prop_assert_eq!(max_periodic_payload(Speed::High, &e, None), maxp * (u32::from(mps >> 11 & 3) + 1));
+            prop_assert_eq!(max_periodic_payload(Speed::Super, &e, Some(c)), u32::from(bpi));
+            prop_assert_eq!(max_periodic_payload(Speed::SuperPlus, &e, None), maxp);
         }
 
         #[test]

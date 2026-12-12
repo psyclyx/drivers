@@ -23,7 +23,8 @@
 //!   queue and opcode, `CSTS.CFS` assertion, mid-flight controller crash,
 //!   device disappearance, asynchronous events.
 //!
-//! The model decodes commands with `nvme::wire`, which is pure data
+//! The model decodes commands with `nvme_spec` (and the PCIe queue
+//! commands with `nvme::wire`), which is pure data
 //! code shared with the driver; everything about *behaviour* (what a
 //! controller does with a command) is written here independently from the
 //! driver, so the two check each other.
@@ -36,16 +37,15 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use hw::{BusAddr, Instant};
-use nvme::regs::{self, Aqa, Cap, Cc, Csts};
-use nvme::wire::admin::{
-    Abort, AsyncEvent, CreateCq, CreateSq, DeleteQueue, Features, GetLogPage, Identify,
-    opcode as admin_op,
-};
-use nvme::wire::features::{NumberOfQueues, fid};
-use nvme::wire::identify::{IDENTIFY_SIZE, Lbaf, cns, ctrl_offset, ns_offset, oncs, vwc};
-use nvme::wire::nvm::{DatasetManagement, DsmRange, ReadWrite, dsm_attr, opcode as nvm_op};
-use nvme::wire::sgl::{SglDescriptor, SglType};
-use nvme::wire::{Cqe, Sqe, Status, StatusCodeType};
+use nvme::regs::{self, Aqa};
+use nvme::wire::admin::{CreateCq, CreateSq, DeleteQueue};
+use nvme_spec::admin::{Abort, AsyncEvent, Features, GetLogPage, Identify, opcode as admin_op};
+use nvme_spec::features::{NumberOfQueues, fid};
+use nvme_spec::identify::{IDENTIFY_SIZE, Lbaf, cns, ctrl_offset, ns_offset, oncs, vwc};
+use nvme_spec::nvm::{DatasetManagement, DsmRange, ReadWrite, dsm_attr, opcode as nvm_op};
+use nvme_spec::property::{self as prop, Cap, Cc, Csts};
+use nvme_spec::sgl::{SglDescriptor, SglType};
+use nvme_spec::{Cqe, Sqe, Status, StatusCodeType};
 use sim::Ctx;
 use sim::regfile::DwordRegs;
 use sim::{Bus, Device, Presence, Width};
@@ -154,7 +154,7 @@ impl Default for ModelConfig {
             nssrs: true,
             css: 0x01,
             cqr: true,
-            version: regs::version(1, 4, 0),
+            version: prop::version(1, 4, 0),
             crwmt: None,
             rdy_latency: Duration::from_millis(1),
             shutdown_latency: Duration::from_millis(2),
@@ -371,9 +371,9 @@ impl NvmeModel {
             Phase::Ready | Phase::Disabling { .. } | Phase::ShuttingDown { .. } | Phase::ShutDown
         );
         let shst = match self.phase {
-            Phase::ShuttingDown { .. } => regs::CSTS_SHST_OCCURRING,
-            Phase::ShutDown => regs::CSTS_SHST_COMPLETE,
-            _ => regs::CSTS_SHST_NORMAL,
+            Phase::ShuttingDown { .. } => prop::CSTS_SHST_OCCURRING,
+            Phase::ShutDown => prop::CSTS_SHST_COMPLETE,
+            _ => prop::CSTS_SHST_NORMAL,
         };
         Csts(0)
             .with(Csts::RDY, u32::from(rdy))
@@ -517,7 +517,7 @@ impl NvmeModel {
                 }
             }
             off::NSSR => {
-                if v == regs::NSSR_MAGIC && self.cfg.nssrs {
+                if v == prop::NSSR_MAGIC && self.cfg.nssrs {
                     self.subsystem_reset();
                 }
             }

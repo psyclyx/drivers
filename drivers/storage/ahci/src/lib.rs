@@ -100,9 +100,9 @@
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`Controller::new`](ctrl::Controller::new) (reads `CAP`, `CAP2`, `VS`, `PI`, `PxCMD`; writes nothing) | `ahci_save_initial_config()` |
+//! | attach | [`Config::for_pci_function`](ctrl::Config::for_pci_function) (bind decision: id, class, ICH6 `MAP`; port map fixups), [`quirks::abar_index`] (which BAR), [`quirks::mcp89_apple::enable`] (Apple MCP89 only, before the ABAR is used), [`Controller::new`](ctrl::Controller::new) (reads `CAP`, `CAP2`, `VS`, `PI`, `PxCMD`; writes nothing), [`Controller::detect`](ctrl::Controller::detect) (Intel RST remapped NVMe) | `ahci_init_one()`, `ahci_pci_save_initial_config()`, `ahci_remap_check()` |
 //! | handoff | [`bios_handoff`](ctrl::Controller::bios_handoff) | AHCI 1.3.1 §10.6.3 (Linux has none) |
-//! | reset | [`reset`](ctrl::Controller::reset) (HBA), [`Port::reset_link`](port::Port::reset_link) (COMRESET) | `ahci_reset_controller()`, `ata_eh_reset()` |
+//! | reset | [`reset`](ctrl::Controller::reset) (HBA; quiets a Marvell PATA port) + [`init_pci`](ctrl::Controller::init_pci) (Intel `PCS`), [`Port::reset_link`](port::Port::reset_link) (COMRESET) | `ahci_pci_reset_controller()`, `ahci_pci_init_controller()`, `ata_eh_reset()` |
 //! | configure | [`Port::new`](port::Port::new) + [`init`](port::Port::init), [`identify`](port::Port::identify), [`configure`](port::Port::configure) | `ahci_port_init()`/`ahci_port_resume()`, `ata_dev_read_id()`, `ata_dev_configure()` |
 //! | start | [`Port::start_engine`](port::Port::start_engine), [`thaw`](port::Port::thaw), [`Controller::enable_interrupts`](ctrl::Controller::enable_interrupts) | `ahci_start_engine()`, `ahci_thaw()`, `GHC.IE` |
 //! | stop | [`Port::stop_engine`](port::Port::stop_engine), [`power_down`](port::Port::power_down), [`Controller::disable_interrupts`](ctrl::Controller::disable_interrupts) | `ahci_stop_engine()`, `ahci_power_down()` |
@@ -115,11 +115,15 @@
 //!
 //! ```text
 //! probe:
-//!   cfg   = Config::for_pci(PciKey::read_from(&pci_config))?               // quirks::board_for: id, class, subsystem, revision
+//!   key   = PciKey::read_from(&pci_config)
+//!   if quirks::mcp89_apple::matches(key) { quirks::mcp89_apple::enable(&pci_config) }  // Apple MCP89: AHCI mode
+//!   cfg   = Config::for_pci_function(&pci_config)?                     // quirks::board_for + ICH6 MAP + port map fixups
+//!   abar  = map BAR quirks::abar_index(key.id)                           // BAR5 but for a few
 //!   ctrl  = Controller::new(abar, cfg)?                                  // reads CAP/CAP2/VS/PI, applies the quirks
+//!   if ctrl.detect(key.id, bar, bar_len).no_msi() { use INTx }         // Intel RST remapped NVMe
 //!   ctrl.bios_handoff(hal).await?                                       // if CAP2.BOH (AHCI §10.6.3)
 //!   ctrl.reset(hal).await?                                              // GHC.AE, GHC.HR, restore CAP/PI
-//!   (INTEL_PCS_QUIRK: write quirks::intel_pcs::fixup(pcs, ctrl.port_map()) to PCI config 0x92)
+//!   ctrl.init_pci(&pci_config)?                                         // INTEL_PCS_QUIRK: enable the mapped ports in PCS
 //!   for n in ctrl.ports():
 //!     cfg  = ctrl.port_config(n)?                                       // slots, PRDT size, caps, timeouts
 //!     port = Port::new(cfg, abar, cmd_list, rx_fis, cmd_tables)?        // caller-allocated, 1 KiB / 256 B / 128 B aligned
@@ -178,8 +182,8 @@ pub mod wire;
 mod proofs;
 
 pub use ctrl::{
-    Config, Controller, Debounce, DebounceTiming, DeviceConfig, Irq, IrqHandle, LpmPolicy,
-    Recovery, Retries, Timeouts,
+    Config, Controller, Debounce, DebounceTiming, Detected, DeviceConfig, Irq, IrqHandle,
+    LpmPolicy, Recovery, Retries, Timeouts,
 };
 pub use error::{Error, Fault, Invalid, IssueError, Result, Unsupported, Wait};
 pub use port::{Completion, Port, PortConfig, PortLayout, Segment, Slot};

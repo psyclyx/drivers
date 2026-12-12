@@ -33,22 +33,22 @@ use hw::Hal;
 use hw::time::{ms, s, us};
 use hw::{Bits, Diag};
 use hw::{
-    Bound, ByteSource, DmaBuffer, DmaBytes, Fence, Field, Instant, Label, Mmio, PciKey, Sleep,
-    Window, ignore, log, wait,
+    Bound, ByteSource, DmaBuffer, DmaBytes, Fence, Field, Instant, Label, Mmio, PciConfig, PciKey,
+    Sleep, Window, ignore, log, wait,
 };
 
 use crate::error::{Error, Fault, Invalid, Unsupported, Wait};
 use crate::port::{ErrorSnapshot, Port, PortConfig, PortLayout, Segment, Slot};
 use crate::quirks::{
-    Board, DevQuirks, HardresetVariant, MAX_SEC_LIMIT, Quirks, board_for, dev_quirks, mask_caps,
-    vendor,
+    Board, DevQuirks, HardresetVariant, MAX_SEC_LIMIT, PciId, Quirks, board_for, dev_quirks, ich6,
+    intel_pcs, mask_caps, port_map_fixup, remap, vendor,
 };
 use crate::regs::{
     Bohc, Cap, Cap2, Ghc, HOST_BOHC, HOST_CAP, HOST_CAP2, HOST_CTL, HOST_IRQ_STAT, HOST_PORTS_IMPL,
     HOST_VERSION, MAX_PORTS, PORT_CMD, PORT_CMD_ISSUE, PORT_DEVSLP, PORT_FIS_ADDR,
-    PORT_FIS_ADDR_HI, PORT_IRQ_STAT, PORT_LST_ADDR, PORT_LST_ADDR_HI, PORT_SCR_CTL, PORT_SCR_ERR,
-    PORT_SCR_STAT, PORT_SIG, PortCmd, PortDevslp, PortIrq, SControl, SError, SStatus, VERSION_1_2,
-    VERSION_1_3, port_offset,
+    PORT_FIS_ADDR_HI, PORT_IRQ_MASK, PORT_IRQ_STAT, PORT_LST_ADDR, PORT_LST_ADDR_HI, PORT_SCR_CTL,
+    PORT_SCR_ERR, PORT_SCR_STAT, PORT_SIG, PortCmd, PortDevslp, PortIrq, SControl, SError, SStatus,
+    VERSION_1_2, VERSION_1_3, port_offset,
 };
 use crate::wire::ata::{
     self, Command, NcqErrorLog, SECTOR_SIZE, features, log as ata_log, sata, xfer,
@@ -332,6 +332,11 @@ pub struct Config {
     pub no_dipm: bool,
     /// Which hardreset the board needs.
     pub hardreset: HardresetVariant,
+    /// `MV_PATA`: the Marvell PATA port whose `PxIE`/`PxIS`
+    /// [`Controller::reset`] masks and clears
+    /// (`ahci_pci_init_controller()`), from
+    /// [`port_map_fixup`].
+    pub mv_pata_port: Option<u8>,
 }
 
 impl Config {
@@ -347,6 +352,7 @@ impl Config {
             no_debounce_delay: false,
             no_dipm: false,
             hardreset: HardresetVariant::Standard,
+            mv_pata_port: None,
         }
     }
     /// Linux's defaults for a board from the PCI table.
@@ -364,9 +370,54 @@ impl Config {
     /// binds it to ([`board_for`]: id, class, subsystem and revision), or
     /// `None` if Linux's `ahci` would not bind. Read the key with
     /// [`PciKey::read_from`].
+    ///
+    /// The port map adjustments of `ahci_pci_save_initial_config()` are
+    /// applied here ([`port_map_fixup`]): the JMB361's single port, the
+    /// Marvell PATA port masked out.
     #[must_use]
     pub fn for_pci(key: PciKey) -> Option<Self> {
-        board_for(key).map(|b| Self::for_board(&b))
+        board_for(key).map(|b| {
+            // linux: ahci_pci_save_initial_config(): JMB361 "has only one
+            // port"; MV_PATA "Disabling your PATA port".
+            let f = port_map_fixup(key.id, b.quirks);
+            Self {
+                force_port_map: f.force,
+                mask_port_map: f.mask,
+                mv_pata_port: f.mv_pata_port,
+                ..Self::for_board(&b)
+            }
+        })
+    }
+
+    /// [`for_pci`](Self::for_pci) for the function behind `pci`, with the
+    /// binding decisions that need more than the key: an ICH6 whose `MAP`
+    /// register says combined mode is left to `ata_piix` (`None`).
+    // linux: ahci_init_one(): "controller is in combined mode, can't
+    // enable AHCI mode"
+    pub fn for_pci_function<C: PciConfig + ?Sized>(pci: &C) -> Option<Self> {
+        let key = PciKey::read_from(pci);
+        if ich6::combined_mode(key.id, pci.read8(ich6::ICH_MAP)) {
+            return None;
+        }
+        Self::for_pci(key)
+    }
+}
+
+/// What the HBA reveals about the platform beyond [`Config`]
+/// ([`Controller::detect`]); the configuration stays as given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Detected {
+    /// NVMe devices Intel RST remaps behind the ABAR
+    /// (`hpriv->remapped_nvme`).
+    pub remapped_nvme: u8,
+}
+
+impl Detected {
+    /// Linux's `AHCI_HFLAG_NO_MSI` consequence: with remapped devices
+    /// the legacy interrupt is shared, so do not use MSI.
+    #[must_use]
+    pub const fn no_msi(&self) -> bool {
+        self.remapped_nvme != 0
     }
 }
 
@@ -655,7 +706,11 @@ impl<M: Mmio> Controller<M> {
     /// `ahci_reset_controller()`: enable AHCI mode, set `GHC.HR`, wait up to
     /// 1 s for it to clear, re-enable AHCI mode, write the saved `CAP`,
     /// `CAP2`, `PI` and per-port capability bits back
-    /// (`ahci_restore_initial_config()`, skipped with `NO_WRITE_TO_RO`).
+    /// (`ahci_restore_initial_config()`, skipped with `NO_WRITE_TO_RO`),
+    /// then quiet a Marvell PATA port (`MV_PATA`,
+    /// `ahci_pci_init_controller()`). Follow with
+    /// [`init_pci`](Self::init_pci) for the configuration-space half of
+    /// `ahci_pci_reset_controller()`.
     pub async fn reset<H: Sleep + Diag>(&self, hal: &H) -> Result<(), Error> {
         self.enable_ahci(hal).await?;
         let ghc: Ghc = self.mmio.read(HOST_CTL);
@@ -678,6 +733,7 @@ impl<M: Mmio> Controller<M> {
         if !self.cfg.quirks.contains(Quirks::NO_WRITE_TO_RO) {
             self.restore_initial_config();
         }
+        self.quiet_mv_pata_port();
         log!(
             hal,
             Info,
@@ -711,6 +767,82 @@ impl<M: Mmio> Controller<M> {
                 );
             }
         }
+    }
+
+    /// `MV_PATA`: the Marvell PATA port is outside the port map but still
+    /// raises interrupts; mask them and clear what is pending
+    /// ([`Config::mv_pata_port`]).
+    // linux: ahci_pci_init_controller()
+    fn quiet_mv_pata_port(&self) {
+        let Some(n) = self.cfg.mv_pata_port else {
+            return;
+        };
+        let regs = Window::new(&self.mmio, port_offset(usize::from(n)));
+        regs.write(PORT_IRQ_MASK, PortIrq(0));
+        let st: PortIrq = regs.read(PORT_IRQ_STAT);
+        // All ones is an HBA that left the bus: nothing to acknowledge.
+        if st.raw() != 0 && st.raw() != u32::MAX {
+            regs.write(PORT_IRQ_STAT, st);
+        }
+    }
+
+    /// `ahci_pci_reset_controller()`'s configuration-space half, after
+    /// [`reset`](Self::reset): with `INTEL_PCS_QUIRK`, make sure the PCS
+    /// register (`PCS_6`) enables every port in the port map
+    /// ([`intel_pcs::fixup`]). Returns whether it wrote; a register
+    /// reading all ones is a function that left the bus (`Gone`, nothing
+    /// written).
+    // linux: ahci_intel_pcs_quirk(): "If platform firmware failed to
+    // enable ports, try to enable them here."
+    pub fn init_pci<C: PciConfig + ?Sized>(&self, pci: &C) -> Result<bool, Error> {
+        if !self.cfg.quirks.contains(Quirks::INTEL_PCS_QUIRK) {
+            return Ok(false);
+        }
+        let pcs = pci.read16(intel_pcs::PCS_6);
+        if pcs == u16::MAX {
+            return Err(Error::Gone);
+        }
+        match intel_pcs::fixup(pcs, self.port_map) {
+            Some(v) => {
+                pci.write16(intel_pcs::PCS_6, v);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// `ahci_remap_check()`: how many NVMe devices Intel RST mode hides
+    /// behind this ABAR, for an HBA `id` whose ABAR is BAR `bar` of
+    /// `bar_len` bytes. Linux then sets `NO_MSI` ("share the legacy
+    /// interrupt across ahci and remapped devices"): a nonzero result
+    /// tells the caller to use INTx ([`Detected::no_msi`]); the
+    /// configuration is not changed.
+    // linux: ahci_remap_check()
+    #[must_use]
+    pub fn detect(&self, id: PciId, bar: u8, bar_len: usize) -> Detected {
+        let none = Detected { remapped_nvme: 0 };
+        if id.vendor != vendor::INTEL
+            || bar_len < remap::MIN_BAR_LEN
+            || bar != crate::quirks::bar::STANDARD
+        {
+            return none;
+        }
+        let vscap = self.mmio.read32(remap::AHCI_VSCAP);
+        if vscap == u32::MAX || vscap & 1 == 0 {
+            return none;
+        }
+        // Linux reads REMAP_CAP as a quadword; only bits 0..3 matter.
+        let cap = self.mmio.read32(remap::AHCI_REMAP_CAP);
+        if cap == u32::MAX {
+            return none;
+        }
+        let remapped_nvme = (0..remap::AHCI_MAX_REMAP)
+            .filter(|&i| {
+                cap & (1 << i) != 0
+                    && self.mmio.read32(remap::dcc(i)) == remap::CLASS_STORAGE_EXPRESS
+            })
+            .count() as u8;
+        Detected { remapped_nvme }
     }
 
     /// `GHC.IE = 1` (`ahci_init_controller()` tail).

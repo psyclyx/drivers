@@ -10,6 +10,12 @@
 //!   24-byte header, the tag released, the consumer index written back.
 //! * `poll_idle`: the completion check with a command in flight and
 //!   nothing posted.
+//! * `fusion_encode_ld_read`: an Invader LD I/O request frame (RAID
+//!   context, one IEEE SGE) into a stack buffer.
+//! * `fusion_submit_complete_4k_read`: reserve a tag, build and copy the
+//!   256-byte frame, fence, one 64-bit descriptor store; a fake firmware
+//!   writes a reply descriptor; one descriptor load, a fence, the frame's
+//!   status, the descriptor written back, a fence and the host index store.
 
 #![allow(missing_docs)]
 
@@ -17,9 +23,13 @@ use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, DmaBuffer, NopHal, Segment};
+use megaraid_sas::fusion::{FusionGeometry, FusionQueue, QueueShape};
 use megaraid_sas::io::{REPLY_ENTRIES, REPLY_PRODUCER, frame_pool_bytes};
+use megaraid_sas::quirks::{AdapterType, FusionInfo};
 use megaraid_sas::quirks::{Chip, ChipInfo};
+use megaraid_sas::regs::{FwStatus, ScratchPad1};
 use megaraid_sas::wire::frame::{MFI_FRAME_BYTES, cmd};
+use megaraid_sas::wire::mpt::{self, IoRequest, ReplyDescriptor};
 use megaraid_sas::wire::{ScsiFrame, SgeFormat};
 use megaraid_sas::{Geometry, IoQueue, Request, Target};
 use scsi::Command;
@@ -50,6 +60,7 @@ fn queue(regs: &M) -> IoQueue<&M, Dma> {
     q
 }
 
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)] // one bench body, criterion's names
 fn bench(c: &mut Criterion) {
     let hal = NopHal::new();
     let seg = [Segment::new(BusAddr(0x40_0000), 4096)];
@@ -105,6 +116,73 @@ fn bench(c: &mut Criterion) {
     q.submit(&hal, &req).unwrap();
     g.bench_function("poll_idle", |b| {
         b.iter(|| black_box(q.completions(&hal).next()));
+    });
+    let fgeo = FusionGeometry::compute(
+        FusionInfo::of(AdapterType::Invader).unwrap(),
+        FwStatus(0xB000_0000 | 1 << 26 | 0x3f0),
+        ScratchPad1(0),
+        0,
+        BusAddr(0x10_0000),
+    );
+    g.bench_function("fusion_encode_ld_read", |b| {
+        let r = IoRequest {
+            logical: true,
+            device: 0,
+            lun: 0,
+            cdb: cmd.cdb,
+            dir: cmd.direction,
+            data_len: cmd.data_len,
+            sense: 0x9000,
+            chain: 0xa000,
+            timeout_s: 90,
+        };
+        let mut f = [0u8; mpt::IO_FRAME_SIZE];
+        let mut c = [0u8; mpt::CHAIN_FRAME_BYTES];
+        b.iter(|| {
+            black_box(mpt::encode_io(
+                &fgeo.info,
+                &r,
+                black_box(&seg),
+                &mut f,
+                &mut c,
+            ))
+        });
+    });
+
+    let regs = M::new();
+    let mut fq = FusionQueue::new(
+        &regs,
+        HostDma::new(
+            vec![0u8; FusionGeometry::frames_bytes(32)],
+            fgeo.frames_at(2),
+        ),
+        HostDma::new(vec![0u8; FusionGeometry::sgl_bytes(32)], BusAddr(0x80_0000)),
+        HostDma::new(vec![0u8; fgeo.reply_queue_bytes()], BusAddr(0x90_0000)),
+        &fgeo,
+        QueueShape {
+            msix: 0,
+            slots: 32,
+            timeout_s: 90,
+        },
+    )
+    .unwrap();
+    fq.reset();
+    let mut idx = 0u32;
+    g.bench_function("fusion_submit_complete_4k_read", |b| {
+        b.iter(|| {
+            let req = Request {
+                target: Target::Logical(0),
+                lun: 0,
+                command: cmd,
+                data: &seg,
+            };
+            let tag = fq.submit(&hal, black_box(&req)).unwrap();
+            let smid = fq.first_smid() + u16::from(tag);
+            fq.reply_mut()
+                .write_u64_le(idx as usize * 8, ReplyDescriptor::success(0, smid));
+            idx = mpt::next_reply_index(idx, fgeo.reply_depth);
+            black_box(fq.completions(&hal).next())
+        });
     });
     g.finish();
 }

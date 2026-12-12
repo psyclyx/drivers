@@ -67,6 +67,9 @@ pub struct Spec {
     last_ext: Option<u16>,
     /// SR-IOV: (first VF offset, VF stride).
     pub(crate) vf_routing: (u16, u16),
+    /// A vendor register and bit that, while set, make the class code
+    /// (bytes 0x09..=0x0b) writable.
+    pub(crate) class_unlock: Option<(u16, u8)>,
 }
 
 impl Spec {
@@ -83,6 +86,7 @@ impl Spec {
             next_ext: 0x100,
             last_ext: None,
             vf_routing: (0, 0),
+            class_unlock: None,
         };
         s.set16(0, id.vendor);
         s.set16(2, id.device);
@@ -158,6 +162,33 @@ impl Spec {
     #[must_use]
     pub fn interrupt_pin(mut self, pin: u8) -> Self {
         self.image[usize::from(PCI_INTERRUPT_PIN)] = pin;
+        self
+    }
+
+    /// `PCI_REVISION_ID`.
+    #[must_use]
+    pub fn revision(mut self, rev: u8) -> Self {
+        self.image[8] = rev;
+        self
+    }
+
+    /// A device-specific dword at `off` (in the space below the
+    /// capabilities, so build no capability over it) reading `value`,
+    /// with `wmask` writable.
+    #[must_use]
+    pub fn vendor_reg(mut self, off: u16, value: u32, wmask: u32) -> Self {
+        self.set32(off, value);
+        self.mask32(off, wmask);
+        self
+    }
+
+    /// The class code becomes writable while bit `bit` of the byte at
+    /// `off` is set (AMD SB600/SB700 SATA: 0x40 bit 0). Makes that bit
+    /// writable.
+    #[must_use]
+    pub fn class_unlock(mut self, off: u16, bit: u8) -> Self {
+        self.wmask[usize::from(off)] |= 1 << bit;
+        self.class_unlock = Some((off, bit));
         self
     }
 

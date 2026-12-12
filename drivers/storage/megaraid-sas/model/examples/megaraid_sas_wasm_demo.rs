@@ -1,5 +1,6 @@
 //! The whole stack with no operating system underneath: `pure-megaraid-sas`
-//! driving the MFI controller model through `pure-sim`, built for
+//! driving the controller model through `pure-sim` (gen2 MFI, then an
+//! Aero Fusion controller with two reply queues), built for
 //! `wasm32-wasip1` and run under wasmtime (or natively).
 //!
 //!     cargo build -p pure-megaraid-sas-model --example megaraid_sas_wasm_demo --target wasm32-wasip1
@@ -114,4 +115,73 @@ fn main() {
     r.read_bytes(0, &mut back);
     assert_eq!(back, pattern);
     println!("wrote and read back 8 blocks at LBA 100: ok");
+    fusion();
+}
+
+/// The same over the Fusion interface: IOC INIT, two reply queues, one
+/// command on each.
+fn fusion() {
+    use megaraid_sas::fusion::{FusionGeometry, FusionQueue, FusionQueues, QueueShape};
+    use megaraid_sas::quirks::AdapterType;
+    use megaraid_sas::transport::{FIRST_QUEUE_SMID, FUSION_CONTROL_BYTES, SMID_HEAD_BYTES};
+    use megaraid_sas_model::FusionModel;
+
+    let sim = Sim::new(
+        MegasasModel::new(ModelConfig::fusion(FusionModel::new(AdapterType::Aero))),
+        DMA_BASE,
+    );
+    sim.set_tracing(false);
+    let cfg = Config::for_pci(PciKey::new(PciId::new(LSI_LOGIC, 0x10e2))).expect("binds");
+    let control = sim.alloc(FUSION_CONTROL_BYTES, 4096);
+    let head = sim.alloc(SMID_HEAD_BYTES, 256);
+    let mut ctrl = Controller::fusion(sim.mmio(), head, control, cfg).expect("attach");
+    sim.run(ctrl.make_ready(&sim)).expect("ready");
+    let geo = ctrl.geometry().expect("geometry");
+    let frames: Vec<_> = (0..2)
+        .map(|_| sim.alloc(FusionGeometry::frames_bytes(8), 256))
+        .collect();
+    assert_eq!(frames[0].bus_addr(), geo.frames_at(FIRST_QUEUE_SMID));
+    let mut qs: Vec<_> = frames
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let shape = QueueShape {
+                msix: i as u8,
+                slots: 8,
+                timeout_s: 90,
+            };
+            let sgl = sim.alloc(FusionGeometry::sgl_bytes(8), 64);
+            let reply = sim.alloc(geo.reply_queue_bytes(), 16);
+            FusionQueue::new(ctrl.mmio_handle(), f, sgl, reply, &geo, shape).expect("queue")
+        })
+        .collect();
+    let mut all = FusionQueues::new(&mut qs, true);
+    sim.run(ctrl.init_firmware(&sim, all.reset()))
+        .expect("IOC INIT");
+    all.set_atomic(ctrl.atomic_descriptors());
+    ctrl.start(&sim).expect("start");
+    println!(
+        "Fusion (Aero): {} commands, reply depth {}, {} queues, RDPQ {}, atomic descriptors {}",
+        geo.max_fw_cmds,
+        geo.reply_depth,
+        geo.reply_queues,
+        geo.rdpq,
+        ctrl.atomic_descriptors()
+    );
+    let d = sim.alloc(4096, 4096);
+    for q in &mut qs {
+        let seg = [Segment::new(d.bus_addr(), 4096)];
+        let req = Request {
+            target: Target::Logical(0),
+            lun: 0,
+            command: Command::read10(0, 8, false, 512),
+            data: &seg,
+        };
+        let tag = q.submit(&sim, &req).expect("submit");
+        sim.advance(Duration::from_millis(1));
+        let c = q.completions(&sim).next().expect("completion");
+        assert_eq!((c.tag, c.queue), (tag, q.msix()));
+        assert!(c.outcome.is_good(), "{c:?}");
+    }
+    println!("one read on each reply queue: ok");
 }

@@ -15,7 +15,7 @@ use hw::RingError;
 
 use crate::ctrl::State;
 use crate::prp::PrpError;
-use crate::wire::status::Status;
+use nvme_spec::Status;
 
 hw::errors! {
     /// What a timed-out wait was for.
@@ -61,6 +61,8 @@ hw::errors! {
         /// A [`PairState`](crate::io::PairState) whose indices no queue of
         /// its depth can be in.
         QueueState => "queue state indices out of range",
+        /// Any other argument an `nvme_spec` codec rejected.
+        Spec(nvme_spec::Invalid) => "{}",
     }
 
     /// Controller properties this driver does not support.
@@ -112,6 +114,20 @@ impl From<RingError> for Invalid {
         match e {
             RingError::TooSmall { need, have } => Invalid::BufferTooSmall { need, have },
             RingError::Misaligned { align } => Invalid::BufferMisaligned { align },
+        }
+    }
+}
+
+impl From<nvme_spec::Invalid> for Invalid {
+    fn from(e: nvme_spec::Invalid) -> Self {
+        match e {
+            nvme_spec::Invalid::BufferTooSmall { need, have } => {
+                Invalid::BufferTooSmall { need, have }
+            }
+            nvme_spec::Invalid::EmptyTransfer => Invalid::EmptyTransfer,
+            nvme_spec::Invalid::BlockCount(n) => Invalid::BlockCount(n),
+            nvme_spec::Invalid::RangeCount(n) => Invalid::RangeCount(n),
+            other @ nvme_spec::Invalid::NqnLength(_) => Invalid::Spec(other),
         }
     }
 }

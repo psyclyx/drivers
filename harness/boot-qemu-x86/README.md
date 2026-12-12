@@ -26,6 +26,7 @@ scripts/qemu-run-x86.sh --features selftest-exception   # must exit with status 
 scripts/qemu-run-x86.sh --no-build             # reuse the last binary
 scripts/qemu-run-x86.sh -- -d int,guest_errors # pass extra arguments to QEMU
 BOOT_QEMU_X86_GDB=1 scripts/qemu-run-x86.sh    # -s -S: wait for gdb on :1234
+scripts/qemu-run-x86-amd-iommu.sh              # the AMD IOMMU machine (-device amd-iommu); qemu-run-x86.sh runs it after passing
 ```
 
 The script wraps QEMU in `timeout 90` (override with `BOOT_QEMU_X86_TIMEOUT`)

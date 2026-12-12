@@ -27,7 +27,7 @@
 //! | [`device`], [`msi`], [`dpc`], [`sriov`] | per-function services: command register, FLR, PM, link, MPS, AER, ACS/ARI/PTM, MSI/MSI-X, DPC, SR-IOV |
 //! | [`aspm`] | one link's ASPM / L1SS configuration |
 //! | [`hotplug`] | a slot's registers ([`SlotPort`](hotplug::SlotPort)); the decisions are [`wire::hotplug::Slot`] |
-//! | [`quirks`] | `PCI_DEV_FLAGS_*` and friends as a `hw::flags!` set: id and class tables keyed on [`PciKey`](hw::PciKey), resolved once per function |
+//! | [`quirks`] | `quirks.c` as data: `PCI_DEV_FLAGS_*` and the `pci_dev`/bus fields this crate acts on as a `hw::flags!` set, id and class tables keyed on [`PciKey`](hw::PciKey), the configuration-space fixups run before a header is read (AMD/JMicron SATA into AHCI mode, NVIDIA HDA enable) and the topology-wide MSI rules; resolved once at enumeration (the audit is the README's "Chipset quirks") |
 //! | [`error`] | the `hw::errors!` vocabulary: [`Wait`](error::Wait), [`Invalid`](error::Invalid), [`Unsupported`](error::Unsupported), [`Fault`](error::Fault) |
 //!
 //! ## Who owns what

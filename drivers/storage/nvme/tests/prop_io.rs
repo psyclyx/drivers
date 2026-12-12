@@ -6,8 +6,8 @@ mod common;
 
 use common::*;
 use nvme::prp::PageSize;
-use nvme::wire::nvm::{self, DsmRange, dsm_attr};
 use nvme_model::ModelConfig;
+use nvme_spec::nvm::{self, DsmRange, dsm_attr};
 use proptest::prelude::*;
 use sim::DmaBuffer;
 

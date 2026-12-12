@@ -8,12 +8,14 @@ use core::time::Duration;
 use nvme::ctrl::{Config, Health, State};
 use nvme::error::{Error, Fault, Invalid, Unsupported, Wait};
 use nvme::quirks::{PciId, Quirks};
-use nvme::regs::{self, Cc, Csts};
-use nvme::wire::admin::{CreateSq, QueuePriority, opcode as admin_op};
-use nvme::wire::features::fid;
-use nvme::wire::identify::oncs;
-use nvme::wire::{NsList, Status};
+use nvme::regs;
+use nvme::wire::admin::{CreateSq, QueuePriority};
 use nvme_model::ModelConfig;
+use nvme_spec::admin::opcode as admin_op;
+use nvme_spec::features::fid;
+use nvme_spec::identify::oncs;
+use nvme_spec::property::{Cc, Csts};
+use nvme_spec::{NsList, Status};
 use sim::{Access, DmaBuffer, Instant, Width};
 
 #[test]
@@ -445,7 +447,10 @@ fn delete_pairs_then_shutdown() {
     sim.run(ctrl.shutdown(&sim)).unwrap();
     assert_eq!(ctrl.state(), State::ShutDown);
     let csts = sim.with_device(|m, _| m.csts());
-    assert_eq!(csts.get(Csts::SHST), regs::CSTS_SHST_COMPLETE);
+    assert_eq!(
+        csts.get(Csts::SHST),
+        nvme_spec::property::CSTS_SHST_COMPLETE
+    );
     assert!(
         csts.is_set(Csts::RDY),
         "shutdown leaves EN/RDY set, as Linux does"
@@ -596,7 +601,7 @@ fn control_futures_are_send() {
         sizes.push(("identify_controller", size_of_val(&f)));
     }
     {
-        let f = ctrl.admin_command(&hal, nvme::Sqe::new(0));
+        let f = ctrl.admin_command(&hal, nvme_spec::Sqe::new(0));
         assert_send(&f);
         sizes.push(("admin_command", size_of_val(&f)));
     }

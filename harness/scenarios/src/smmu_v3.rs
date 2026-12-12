@@ -31,8 +31,8 @@ use hw::time::{s, us};
 use hw::{Bound, BusAddr, DmaBuffer, Mmio, PciId, PciKey, wait};
 use iommu::Prot;
 use nvme::prp::build_contiguous_prps;
-use nvme::wire::nvm::ReadWrite;
 use nvme::{Completion, IoQueuePair};
+use nvme_spec::nvm::ReadWrite;
 use smmu_v3::wire::ste::S1Dss;
 use smmu_v3::{
     CdTable, CmdQueue, Config, Controller, Domain, DomainConfig, EventId, EventQueue, Firmware,
@@ -172,7 +172,7 @@ type Pair = IoQueuePair<Mapped, Iova<CoherentDma>>;
 fn io(
     ctx: &Ctx,
     pair: &mut Pair,
-    sqe: nvme::Sqe,
+    sqe: nvme_spec::Sqe,
     cid: u16,
 ) -> core::result::Result<Completion, Failure> {
     let hal = &ctx.hal;

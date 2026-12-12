@@ -1,0 +1,25 @@
+[package]
+name = "pure-mpt3sas-model"
+description = "Software MPT Fusion SAS 2.0/3.0 IOC (MPI 2.x message unit, doorbell handshake, diagnostic reset, reply queues, config pages, SAS topology events) with pure-scsi-model end devices, implementing pure_sim::Device, for testing pure-mpt3sas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "mpt3sas_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-mpt3sas"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+scsi.workspace = true
+scsi-model.workspace = true
+mpt3sas.workspace = true
+
+[lints]
+workspace = true

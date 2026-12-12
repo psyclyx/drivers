@@ -401,3 +401,48 @@ fn cap_masks_match_linux_chain() {
         assert_eq!(c2, lc2);
     }
 }
+
+/// `abar_index()` names one of Linux's `AHCI_PCI_BAR_*` for every id, and
+/// BAR5 for every id outside its rows.
+#[kani::proof]
+#[kani::unwind(7)]
+fn abar_index_is_a_linux_bar() {
+    let id = crate::quirks::PciId::new(kani::any(), kani::any());
+    let b = crate::quirks::abar_index(id);
+    assert!(matches!(b, 0 | 2 | 4 | 5));
+    if !crate::quirks::ABAR_ROWS.iter().any(|(k, _)| *k == id) {
+        assert_eq!(b, crate::quirks::bar::STANDARD);
+    }
+}
+
+/// `port_map_fixup()`: the Marvell PATA port is never in the mask the
+/// driver uses, and only `MV_PATA` masks; only the JMB361 is forced.
+#[kani::proof]
+fn port_map_fixup_masks_out_the_pata_port() {
+    let id = crate::quirks::PciId::new(kani::any(), kani::any());
+    let q = Quirks(kani::any());
+    let f = crate::quirks::port_map_fixup(id, q);
+    match f.mv_pata_port {
+        Some(n) => {
+            assert!(q.contains(Quirks::MV_PATA));
+            assert!(f.mask != 0 && f.mask & (1 << n) == 0);
+        }
+        None => assert_eq!(f.mask, 0),
+    }
+    assert_eq!(
+        f.force != 0,
+        id == crate::quirks::PciId::new(0x197b, 0x2361)
+    );
+}
+
+/// `ich6::combined_mode()` only ever declines ICH6/ICH6M.
+#[kani::proof]
+fn ich6_combined_mode_is_ich6_only() {
+    let id = crate::quirks::PciId::new(kani::any(), kani::any());
+    let map: u8 = kani::any();
+    if crate::quirks::ich6::combined_mode(id, map) {
+        assert_eq!(id.vendor, 0x8086);
+        assert!(id.device == 0x2652 || id.device == 0x2653);
+        assert_ne!(map & 3, 0);
+    }
+}

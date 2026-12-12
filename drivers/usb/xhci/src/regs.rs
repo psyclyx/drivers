@@ -797,6 +797,42 @@ pub const USBLEGCTLSTS_DISABLE_SMI: u32 = (0x7 << 1) + (0xff << 5) + (0x7 << 17)
 /// The RW1C SMI event bits 31:29 (Linux `XHCI_LEGACY_SMI_EVENTS`).
 pub const USBLEGCTLSTS_SMI_EVENTS: u32 = 0x7 << 29;
 
+/// Intel chipset port routing in the xHC's PCI configuration space
+/// (Linux `pci-quirks.c`, `usb_enable_intel_xhci_ports()`): Panther Point
+/// and later share ports between EHCI and xHCI.
+pub mod intel_ports {
+    /// `USB_INTEL_XUSB2PR`: xHC USB 2.0 Port Routing (1 = port on xHCI).
+    pub const USB_INTEL_XUSB2PR: u16 = 0xD0;
+    /// `USB_INTEL_USB2PRM`: which USB 2.0 ports the OS may route.
+    pub const USB_INTEL_USB2PRM: u16 = 0xD4;
+    /// `USB_INTEL_USB3_PSSEN`: USB 3.0 SuperSpeed termination enables.
+    pub const USB_INTEL_USB3_PSSEN: u16 = 0xD8;
+    /// `USB_INTEL_USB3PRM`: which SuperSpeed terminations the OS may enable.
+    pub const USB_INTEL_USB3PRM: u16 = 0xDC;
+}
+
+/// The ASMedia ASM1042A indirect register write through PCI configuration
+/// space (Linux `pci-quirks.c`, `usb_asmedia_modifyflowcontrol()`).
+pub mod asmedia {
+    /// `ASMT_DATA_WRITE0_REG`: command (or data) dword.
+    pub const ASMT_DATA_WRITE0_REG: u16 = 0xF8;
+    /// `ASMT_DATA_WRITE1_REG`: address (or pseudo data) dword.
+    pub const ASMT_DATA_WRITE1_REG: u16 = 0xFC;
+    /// `ASMT_CONTROL_REG`: the byte whose write bit starts a transfer and
+    /// stays set while it is in progress.
+    pub const ASMT_CONTROL_REG: u16 = 0xE0;
+    /// `ASMT_CONTROL_WRITE_BIT`.
+    pub const ASMT_CONTROL_WRITE_BIT: u8 = 0x02;
+    /// `ASMT_WRITEREG_CMD`: "write register" command.
+    pub const ASMT_WRITEREG_CMD: u32 = 0x10423;
+    /// `ASMT_FLOWCTL_ADDR`: the internal flow-control register.
+    pub const ASMT_FLOWCTL_ADDR: u32 = 0xFA30;
+    /// `ASMT_FLOWCTL_DATA`: the value Linux writes there.
+    pub const ASMT_FLOWCTL_DATA: u32 = 0xBA;
+    /// `ASMT_PSEUDO_DATA`.
+    pub const ASMT_PSEUDO_DATA: u32 = 0;
+}
+
 bitfield! {
     /// Supported Protocol Capability, dword 0 (7.2).
     pub struct ProtocolCap0(u32) {

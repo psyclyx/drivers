@@ -92,6 +92,35 @@ impl<C: PciConfig> Device<C> {
     pub const fn timeouts(&self) -> &Timeouts {
         &self.timeouts
     }
+    /// `dev->d3hot_delay`: [`Timeouts::d3hot`], none for
+    /// [`Quirks::NO_D3HOT_DELAY`] (`quirk_remove_d3hot_delay()`),
+    /// [`Timeouts::d3hot_quirk`] for [`Quirks::D3HOT_DELAY_20MS`]
+    /// (`quirk_ryzen_xhci_d3hot()`; `quirk_d3hot_delay()` only lengthens).
+    #[must_use]
+    pub fn d3hot_delay(&self) -> core::time::Duration {
+        if self.quirks.contains(Quirks::D3HOT_DELAY_20MS) {
+            self.timeouts.d3hot.max(self.timeouts.d3hot_quirk)
+        } else if self.quirks.contains(Quirks::NO_D3HOT_DELAY) {
+            core::time::Duration::ZERO
+        } else {
+            self.timeouts.d3hot
+        }
+    }
+    /// `pci_intx_mask_supported()` without its probe: `false` for a
+    /// function whose `PCI_COMMAND_INTX_DISABLE` does not mask
+    /// ([`Quirks::BROKEN_INTX_MASKING`]), so a caller sharing the line
+    /// must not rely on masking it.
+    #[must_use]
+    pub const fn intx_mask_supported(&self) -> bool {
+        !self.quirks.contains(Quirks::BROKEN_INTX_MASKING)
+    }
+    /// `pci_msi_supported()`'s quirk half: `false` when a quirk on the
+    /// function, a bridge above it or the chipset rules MSI out
+    /// ([`Quirks::NO_MSI`]).
+    #[must_use]
+    pub const fn msi_allowed(&self) -> bool {
+        !self.quirks.contains(Quirks::NO_MSI)
+    }
 
     fn exp(&self) -> Result<PcieCap, Error> {
         self.pcie.ok_or(Error::Unsupported(Unsupported::NotPcie))
@@ -131,8 +160,17 @@ impl<C: PciConfig> Device<C> {
     }
 
     /// `pci_enable_device_flags()` → `pcibios_enable_device()`: turn on
-    /// memory and/or I/O decoding. Returns the command word written.
+    /// memory and/or I/O decoding, then the `DECLARE_PCI_FIXUP_ENABLE`
+    /// fixups ([`Quirks::MRRS_2048`]). Returns the command word written.
     pub fn enable(&self, mem: bool, io: bool) -> Result<u16, Error> {
+        let cmd = self.enable_decode(mem, io)?;
+        // linux: quirk_brcm_5719_limit_mrrs()
+        if self.quirks.contains(Quirks::MRRS_2048) && self.readrq()? > 2048 {
+            self.set_readrq(2048)?;
+        }
+        Ok(cmd)
+    }
+    fn enable_decode(&self, mem: bool, io: bool) -> Result<u16, Error> {
         self.update_command(|cmd| {
             let mut new = cmd;
             if mem {
@@ -266,6 +304,10 @@ impl<C: PciConfig> Device<C> {
 
     /// `pcie_flr()`: wait for pending transactions (and go on anyway),
     /// set `BCR_FLR`, wait [`Timeouts::flr`], then [`wait_ready`](Self::wait_ready).
+    /// A function with [`Quirks::FLR_DELAY_250MS`] then gets
+    /// [`Timeouts::flr_quirk`] more (`delay_250ms_after_flr()`); one with
+    /// [`Quirks::NVME_DISABLE_BEFORE_FLR`] must have been disabled by its
+    /// NVMe driver first (`nvme_disable_and_flr()`).
     /// The caller saves and restores state around it (Linux's
     /// `pci_save_state()`/`pci_restore_state()`): FLR returns every
     /// register to its default.
@@ -287,7 +329,12 @@ impl<C: PciConfig> Device<C> {
         }
         self.exp_update16(p, PCI_EXP_DEVCTL, 0, PCI_EXP_DEVCTL_BCR_FLR)?;
         hal.sleep(self.timeouts.flr).await;
-        self.wait_ready(hal, Reset::Flr).await
+        self.wait_ready(hal, Reset::Flr).await?;
+        // linux: delay_250ms_after_flr()
+        if self.quirks.contains(Quirks::FLR_DELAY_250MS) {
+            hal.sleep(self.timeouts.flr_quirk).await;
+        }
+        Ok(())
     }
 
     /// `pci_af_flr()`: FLR through the Advanced Features capability of a
@@ -375,7 +422,7 @@ impl<C: PciConfig> Device<C> {
         }
         let delay = |from: PowerState, to: PowerState| {
             if from == PowerState::D3hot || to == PowerState::D3hot {
-                Some(self.timeouts.d3hot)
+                Some(self.d3hot_delay())
             } else if from == PowerState::D2 || to == PowerState::D2 {
                 Some(self.timeouts.d2)
             } else {
@@ -446,9 +493,9 @@ impl<C: PciConfig> Device<C> {
         let base = pmcsr & !(PCI_PM_CTRL_STATE_MASK | PCI_PM_CTRL_PME_STATUS);
         self.cfg
             .write16(pos + PCI_PM_CTRL, base | PowerState::D3hot.code());
-        hal.sleep(self.timeouts.d3hot).await;
+        hal.sleep(self.d3hot_delay()).await;
         self.cfg.write16(pos + PCI_PM_CTRL, base);
-        hal.sleep(self.timeouts.d3hot).await;
+        hal.sleep(self.d3hot_delay()).await;
         self.wait_ready(hal, Reset::PmD3hotToD0).await
     }
 
@@ -532,6 +579,11 @@ impl<C: PciConfig> Device<C> {
         self.wait_lnksta(hal, PCI_EXP_LNKSTA_LT, false, Wait::LinkTraining)
             .await?;
         self.exp_update16(p, PCI_EXP_LNKCTL, 0, PCI_EXP_LNKCTL_RL)?;
+        // linux: pcie_retrain_link(): "clear_retrain_link" bridges need RL
+        // cleared again for the retrain to finish.
+        if self.quirks.contains(Quirks::CLEAR_RETRAIN_LINK) {
+            self.exp_update16(p, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL, 0)?;
+        }
         self.wait_lnksta(hal, PCI_EXP_LNKSTA_LT, false, Wait::LinkTraining)
             .await?;
         // pcie_reset_lbms(): LBMS is RW1C.

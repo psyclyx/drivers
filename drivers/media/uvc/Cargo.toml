@@ -1,0 +1,36 @@
+[package]
+name = "pure-uvc"
+description = "Pure, verified, no_std USB Video Class host driver: VideoControl/VideoStreaming descriptor parsing, the uvc_ids quirk table, probe/commit negotiation with Linux's fix-ups, altsetting selection, isochronous and bulk payload reassembly, camera and processing-unit controls and the status endpoint, over pure-usb's HostController (drivers/media/usb/uvc without the kernel)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "uvc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+# The USB core this class driver binds through (Device, Configuration,
+# control_msg, set_interface, clear_halt and the HostController it
+# submits isochronous, bulk and interrupt transfers to).
+usb = { workspace = true, default-features = false }
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+sim.workspace = true
+usb-model.workspace = true
+uvc-model.workspace = true
+probe.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

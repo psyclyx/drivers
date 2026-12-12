@@ -19,6 +19,8 @@ designware/intel-lpss split).
   reset and BDL codec that `pure-hda` also has. A `drivers/sound/hda-core`
   family crate (or `spec/hda` for the pure parts) would serve both; see
   sof's README "Toward a shared HD Audio layer".
+- `spec/mpi2`: megaraid-sas (`wire/mpt.rs`, Fusion) and mpt3sas both encode MPI2
+  request/reply descriptors and IOC INIT; one codec crate for both.
 - RSS key / indirection-table packing: r8169's now overlaps
   `intel_eth::rss`; it fits `spec/eth`.
 

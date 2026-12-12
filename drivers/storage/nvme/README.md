@@ -16,7 +16,8 @@ on bare-metal aarch64 (`harness/boot-qemu`).
 | Implemented | Where |
 |-------------|-------|
 | Controller registers: `CAP VS INTMS INTMC CC CSTS NSSR AQA ASQ ACQ CMBLOC CMBSZ BPINFO BPRSEL BPMBL CMBMSC CRTO PMR*`, doorbells with `CAP.DSTRD` stride | `regs.rs` |
-| SQE (64 B) and CQE (16 B) encode/decode, status codes with Linux names, Identify Controller / Namespace / active NS list accessors (no 4 KiB copy), LBA formats, Set/Get Features payloads, admin commands (Identify, Create/Delete I/O CQ/SQ, Set/Get Features, Abort, AER, Get Log Page), NVM commands (Read, Write, Flush, Write Zeroes, Dataset Management), SGL descriptors | `wire/` |
+| SQE (64 B) and CQE (16 B), status codes, Identify structures, Set/Get Features payloads, admin commands (Identify, Set/Get Features, Abort, AER, Get Log Page), NVM commands, SGL descriptors, the `CAP`/`VS`/`CC`/`CSTS`/`CRTO` layouts: shared with the fabrics host | `pure-nvme-spec` (`spec/nvme`) |
+| The PCIe-only admin commands: Create/Delete I/O CQ/SQ, queue priority | `wire/admin.rs` |
 | PRP1/PRP2/PRP-list construction with page-chaining, SGL construction (data block + last segment), Linux's PRP-vs-SGL heuristic | `prp.rs` |
 | SQ/CQ ring state over `DmaBuffer`, phase-bit completion detection, `SQHD` reclaim, fenced doorbells | `queue.rs` |
 | Enable (disable-first), ready waits from `CAP.TO`/`CRTO`, `DELAY_BEFORE_CHK_RDY`, `CC` programming (`MPS`, `CSS`, `AMS`, `IOSQES/IOCQES`), admin queue setup, Identify, Number-of-Queues negotiation, I/O queue pair create/delete with vector mapping, AEN configuration and AER handling, shutdown (`SHN` + `SHST` wait with `RTD3E`-derived timeout), NVM subsystem reset, `CFS`/`NSSRO` health, abort | `ctrl.rs` |
@@ -47,7 +48,7 @@ on bare-metal aarch64 (`harness/boot-qemu`).
 ```text
 src/lib.rs      crate docs: layers, ownership, the concurrency contract, kernel wiring
 src/regs.rs     register map (`Reg` consts, `bitfield!` types), doorbell arithmetic
-src/wire/       sqe.rs cqe.rs status.rs identify.rs features.rs admin.rs nvm.rs sgl.rs (pure codec)
+src/wire/       admin.rs: Create/Delete I/O queue codecs (the rest is nvme_spec)
 src/prp.rs      PRP list / SGL construction from hw::Segments, PRP-vs-SGL heuristic
 src/queue.rs    SubmissionQueue (a hw::DescRing), CompletionQueue (hw::PhaseRing) over DmaBuffer
 src/ctrl.rs     Controller, Config, Timeouts, State, Health (async)
@@ -79,7 +80,7 @@ IoQueuePair<M, D>             one per CPU (or per caller-defined domain); owns i
   ├─ completions(&b)           iterator of Completion { cid, status, result }; rings CQ doorbell on drop
   └─ into_buffers()            the SQ/CQ memory back
 
-wire::*                       pure encode/decode usable without the driver
+nvme_spec::*, wire::*           pure encode/decode usable without the driver
 prp::*                        PRP/SGL builders over a caller-provided list DmaBuffer
 quirks::*                     const tables + lookup functions
 ```
@@ -108,8 +109,8 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | Component | Tier | Evidence |
 |-----------|------|----------|
 | `regs` (layouts, doorbell arithmetic) | T3 | unit tests against Linux values; Kani `doorbell_offsets` |
-| `wire::sqe`, `wire::cqe`, `wire::status` | T3 | proptest round trips; Kani `sqe_cid_roundtrip_preserves_other_bytes`, `cqe_roundtrip`, `status_word_roundtrip` (exhaustive over all 16-bit words / 64 symbolic bytes) |
-| `wire::admin`, `wire::nvm`, `wire::sgl`, `wire::features`, `wire::identify` | T3 | proptest encode∘decode = id; Kani `admin_encoders_roundtrip`, `rw_roundtrip`, `descriptor_roundtrips`, `number_of_queues_roundtrip` |
+| SQE, CQE, status, identify, features, admin and NVM commands, SGLs, properties | T3 | in `pure-nvme-spec` since wave 8, with their proptests and Kani harnesses (`sqe_cid_roundtrip_preserves_other_bytes`, `cqe_roundtrip`, `status_word_roundtrip`, `admin_encoders_roundtrip`, `rw_roundtrip`, `descriptor_roundtrips`, `number_of_queues_roundtrip`); see its README |
+| `wire::admin` (Create/Delete I/O queues) | T3 | proptest encode∘decode = id; Kani `queue_admin_roundtrip` |
 | `prp` (PRP list / SGL construction, format heuristic) | T3 | proptest against an independent spec walker (every page visited exactly once, chaining across list pages, random segment shapes and page sizes); Kani `prps_for_two_pages`, `prp_entry_count_bounds` |
 | `queue` (SQ/CQ rings over `hw::DescRing`/`hw::PhaseRing`, phase detection, state restore via `DescRing::restore`/`PhaseRing::restore`) | T2 | proptest FIFO model with arbitrary producer/consumer interleaving over all depths 2..17; proptests that a queue restored from its reported indices behaves as the original and that impossible indices are refused; Kani `sq_index_restore_is_consistent` (index validity and ring distance for every depth 2..=65536); Miri clean |
 | `quirks` | T1 | table lookups incl. duplicated ids (first match wins), string matching semantics, depth policy |
@@ -117,9 +118,12 @@ wasm32 and `*-unknown-none` builds) holds for the whole crate.
 | `io` (data path) | T2 | 10 scenario tests (a live pair moved between contexts as `state()` + buffers and rebuilt with `from_parts`, page-boundary and >1-page PRP lists, SGLs, flush/zeroes/discard, queue full, 500 completions over a 5-deep ring, SQHD reclaim, desync detection, vector tracking, 16 KiB pages with DSTRD=2) + property test of random I/O sequences vs a shadow namespace |
 | whole stack | T2+ | runs under `wasmtime` (`nvme_wasm_demo`) and against QEMU's controller on bare-metal aarch64 (`harness/boot-qemu`) |
 
-* Kani: `scripts/kani.sh -p pure-nvme` → 13 harnesses, 13 verified, 0 failures
+* Kani: `scripts/kani.sh -p pure-nvme` → 7 harnesses, 7 verified, 0 failures
   (`admin_cids_never_reach_the_aer`, `ready_and_shutdown_bounds`,
-  `sq_index_restore_is_consistent` added in cohesion pass 4).
+  `sq_index_restore_is_consistent` added in cohesion pass 4). Wave 8 moved
+  the seven codec harnesses to `pure-nvme-spec` (9 there, with the new
+  fabrics ones) and split the Create/Delete queue part of
+  `admin_encoders_roundtrip` into `queue_admin_roundtrip`: 13 became 7 + 9.
 * Audit (`tests/audit.rs`, also `base/probe/tests/nvme_audit.rs`):
   `probe::audit::{fences, sync}` over bring-up, an I/O pair, a block
   written and read back, pair deletion and shutdown, with the crate's
@@ -199,7 +203,7 @@ Implement `hw::Mmio` over BAR0 (volatile 32/64-bit accesses),
    the device or the memory (D5.7).
 4. Per I/O: map the payload, build `Segment`s, pick a format with
    `prp::choose_format`, fill PRPs/SGL into a per-request list buffer
-   (Linux: a DMA pool allocation), encode with `wire::nvm`, assign your
+   (Linux: a DMA pool allocation), encode with `nvme_spec::nvm`, assign your
    cid, `pair.submit`. Completions come back through `pair.completions`
    from the vector's IRQ handler; map `cid` back to your request.
 5. Enforce `Timeouts::io` yourself (the data path never waits); on

@@ -26,7 +26,7 @@
 use hw::{Barrier, BusAddr, DescRing, DmaBuffer, DynShift, Fence, Mmio, PhaseRing, Reg, Slot};
 
 use crate::error::Invalid;
-use crate::wire::{Cqe, Sqe};
+use nvme_spec::{Cqe, Sqe};
 
 /// Smallest legal queue depth (`NVME_PCI_MIN_QUEUE_SIZE`): one entry in
 /// flight plus the empty slot that distinguishes full from empty (§4.1.3).
@@ -298,8 +298,8 @@ impl<D: DmaBuffer> CompletionQueue<D> {
     pub fn has_pending(&self) -> bool {
         let off = self.ring.head().offset(Cqe::SIZE);
         self.buf
-            .sync_for_cpu(off + crate::wire::cqe::offset::STATUS, 2);
-        let w = self.buf.read_u16_le(off + crate::wire::cqe::offset::STATUS);
+            .sync_for_cpu(off + nvme_spec::cqe::offset::STATUS, 2);
+        let w = self.buf.read_u16_le(off + nvme_spec::cqe::offset::STATUS);
         self.ring.is_new(Cqe::phase_of(w))
     }
 
@@ -361,10 +361,10 @@ impl<D: DmaBuffer> CompletionQueue<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::Status;
     use core::cell::Cell;
     use hw::ArrayMmio;
     use hw::dma::HostDma;
+    use nvme_spec::Status;
     use proptest::prelude::*;
     use std::vec;
 
@@ -561,7 +561,7 @@ mod tests {
             let mut phase = true;
             for i in 0..n {
                 let slot = (i % depth) as usize * 16;
-                let st = crate::wire::cqe::offset::STATUS;
+                let st = nvme_spec::cqe::offset::STATUS;
                 cq.buffer_mut().write_u16_le(slot + st, u16::from(phase));
                 prop_assert!(cq.pop(&hal).is_some());
                 if (i + 1) % depth == 0 { phase = !phase; }

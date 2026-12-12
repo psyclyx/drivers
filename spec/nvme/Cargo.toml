@@ -1,0 +1,23 @@
+[package]
+name = "pure-nvme-spec"
+description = "Pure, verified, no_std NVMe codecs shared by every NVMe host: submission and completion entries, status, identify, features, admin and NVM commands, SGLs, controller properties and fabrics commands (Linux include/linux/nvme.h)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "nvme_spec"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

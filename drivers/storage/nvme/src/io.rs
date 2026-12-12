@@ -26,7 +26,7 @@ use hw::{Barrier, BusAddr, DmaBuffer, Mmio, Reg};
 use crate::error::{Error, Invalid};
 use crate::queue::{CompletionQueue, QueueFull, SubmissionQueue};
 use crate::regs::{INTMC, INTMS, cq_head_doorbell, sq_tail_doorbell};
-use crate::wire::{Sqe, Status};
+use nvme_spec::{Sqe, Status};
 
 /// What an I/O queue pair must know about the controller to be created:
 /// obtained from [`Controller::geometry`](crate::ctrl::Controller::geometry)

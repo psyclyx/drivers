@@ -16,10 +16,18 @@
 //! `SRST_TOUT_IS_OFFLINE` (`ahci_do_softreset()`), `NO_WRITE_TO_RO`
 //! (`ahci_reset_controller()`), `WAKE_BEFORE_STOP` (`ahci_stop_engine()`),
 //! `DELAY_ENGINE` (`ahci_start_port()`), `NO_FPDMA_AA` (`ahci_init_one()`),
-//! `SECT255` (`ahci_dev_config()`). `INTEL_PCS_QUIRK` needs PCI config
-//! space and is reported to the caller (see [`intel_pcs`]). `NO_MSI`,
-//! `MULTI_MSI`, `43BIT_ONLY`, `NO_SUSPEND`, `SUSPEND_PHYS`, `MV_PATA` are
-//! for the caller's interrupt, DMA-mask and power code.
+//! `SECT255` (`ahci_dev_config()`), `INTEL_PCS_QUIRK`
+//! ([`Controller::init_pci`](crate::ctrl::Controller::init_pci), through
+//! the caller's configuration space), `MV_PATA` (the port map and PATA
+//! port interrupts, [`port_map_fixup`]). `NO_MSI`, `MULTI_MSI`,
+//! `43BIT_ONLY`, `NO_SUSPEND`, `SUSPEND_PHYS` are for the caller's
+//! interrupt, DMA-mask and power code.
+//!
+//! The chipset fixups of `ahci_init_one()` that are not flags are data
+//! and small functions here: the ABAR index ([`abar_index`]), the port
+//! map adjustments ([`port_map_fixup`]), ICH6 combined mode
+//! ([`ich6::combined_mode`]), the Apple MCP89 mode switch
+//! ([`mcp89_apple`]) and the Intel RST remap registers ([`remap`]).
 
 use hw::{Bits, Field, flags};
 
@@ -705,9 +713,9 @@ pub fn revision_fixups(mut board: Board, pci: PciKey) -> Board {
 /// model tests use.
 pub const QEMU_ICH9: PciId = PciId::new(vendor::INTEL, 0x2922);
 
-/// The Intel PCS register quirk (`ahci_intel_pcs_quirk()`), for the
-/// caller: it needs PCI configuration space, which the driver never
-/// touches.
+/// The Intel PCS register quirk (`ahci_intel_pcs_quirk()`): the pure
+/// core of [`Controller::init_pci`](crate::ctrl::Controller::init_pci),
+/// which applies it through the caller's configuration space.
 pub mod intel_pcs {
     /// `PCS_6`: PCI config offset of the 16-bit Port Clock Select / port
     /// enable register on 6-port parts.
@@ -723,6 +731,182 @@ pub mod intel_pcs {
     pub const fn fixup(pcs: u16, port_map: u32) -> Option<u16> {
         let pm = port_map as u16;
         if pcs & pm == pm { None } else { Some(pcs | pm) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chipset fixups of ahci_init_one() and friends
+// ---------------------------------------------------------------------------
+
+/// `AHCI_PCI_BAR_*` (`ahci.c`): which BAR is the ABAR.
+pub mod bar {
+    /// `AHCI_PCI_BAR_STANDARD`: BAR5 on every other HBA.
+    pub const STANDARD: u8 = 5;
+    /// `AHCI_PCI_BAR_STA2X11`.
+    pub const STA2X11: u8 = 0;
+    /// `AHCI_PCI_BAR_CAVIUM`.
+    pub const CAVIUM: u8 = 0;
+    /// `AHCI_PCI_BAR_LOONGSON`.
+    pub const LOONGSON: u8 = 0;
+    /// `AHCI_PCI_BAR_ENMOTUS`.
+    pub const ENMOTUS: u8 = 2;
+    /// `AHCI_PCI_BAR_CAVIUM_GEN5`.
+    pub const CAVIUM_GEN5: u8 = 4;
+}
+
+/// The HBAs whose ABAR is not BAR5, in `ahci_init_one()`'s order.
+pub const ABAR_ROWS: &[(PciId, u8)] = &[
+    (PciId::new(vendor::STMICRO, 0xcc06), bar::STA2X11),
+    (PciId::new(vendor::ENMOTUS, 0x8000), bar::ENMOTUS),
+    (PciId::new(vendor::CAVIUM, 0xa01c), bar::CAVIUM),
+    (PciId::new(vendor::CAVIUM, 0xa084), bar::CAVIUM_GEN5),
+    (PciId::new(vendor::LOONGSON, 0x7a08), bar::LOONGSON),
+];
+
+/// The BAR the caller maps as the ABAR for `id`.
+// linux: ahci_init_one(): "Some devices use non-standard BARs"
+#[must_use]
+pub const fn abar_index(id: PciId) -> u8 {
+    let mut i = 0;
+    while i < ABAR_ROWS.len() {
+        let (k, b) = ABAR_ROWS[i];
+        if k.vendor == id.vendor && k.device == id.device {
+            return b;
+        }
+        i += 1;
+    }
+    bar::STANDARD
+}
+
+/// How `ahci_pci_save_initial_config()` adjusts the port map for a
+/// function, given the quirks its board carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PortMapFixup {
+    /// `hpriv->saved_port_map` forced (0: none). JMB361: "has only one
+    /// port".
+    pub force: u32,
+    /// `hpriv->mask_port_map` (0: none). `MV_PATA`: the PATA port is
+    /// asserted through `PI` and masked out.
+    pub mask: u32,
+    /// `MV_PATA`: the PATA port whose interrupts
+    /// `ahci_pci_init_controller()` masks and clears.
+    pub mv_pata_port: Option<u8>,
+}
+
+/// [`PortMapFixup`] for `id` with board quirks `quirks`.
+// linux: ahci_pci_save_initial_config(), ahci_pci_init_controller()
+#[must_use]
+pub const fn port_map_fixup(id: PciId, quirks: Quirks) -> PortMapFixup {
+    let mut f = PortMapFixup {
+        force: 0,
+        mask: 0,
+        mv_pata_port: None,
+    };
+    if id.vendor == vendor::JMICRON && id.device == 0x2361 {
+        f.force = 1;
+    }
+    if quirks.contains(Quirks::MV_PATA) {
+        let marvell_6121 = id.device == 0x6121;
+        f.mask = if marvell_6121 { 0x3 } else { 0xf };
+        f.mv_pata_port = Some(if marvell_6121 { 2 } else { 4 });
+    }
+    f
+}
+
+/// ICH6/ICH6M share their id between `ata_piix` and AHCI mode; with the
+/// `MAP` register saying combined mode Linux's `ahci` does not bind.
+pub mod ich6 {
+    use super::{PciId, vendor};
+
+    /// `ICH_MAP`: PCI config offset of the ICH address map register.
+    pub const ICH_MAP: u16 = 0x90;
+
+    /// Does `id` with `ICH_MAP` reading `map` mean "combined mode, can't
+    /// enable AHCI mode"?
+    // linux: ahci_init_one(): "ICH6s share the same PCI ID for both piix
+    // and ahci modes. Enabling ahci mode while MAP indicates combined mode
+    // is a bad idea. Yield to ata_piix."
+    #[must_use]
+    pub const fn combined_mode(id: PciId, map: u8) -> bool {
+        id.vendor == vendor::INTEL && (id.device == 0x2652 || id.device == 0x2653) && map & 0x3 != 0
+    }
+}
+
+/// The Apple MCP89 BIOS leaves the SATA function out of AHCI mode
+/// (`ahci_mcp89_apple_enable()`); the caller runs [`enable`](mcp89_apple::enable)
+/// through configuration space before mapping the ABAR.
+pub mod mcp89_apple {
+    use hw::PciConfig;
+
+    use super::{PciId, PciKey, vendor};
+
+    /// `PCI_DEVICE_ID_NVIDIA_NFORCE_MCP89_SATA`.
+    pub const MCP89_SATA: PciId = PciId::new(vendor::NVIDIA, 0x0d85);
+    /// Apple's subsystem id on it.
+    pub const APPLE_SUBSYSTEM: PciId = PciId::new(vendor::APPLE, 0xcb89);
+    /// Vendor register with the configuration-write unlock (bit 27).
+    pub const REG_F8: u16 = 0xf8;
+    /// Vendor register gating the mode change (bit 12).
+    pub const REG_54C: u16 = 0x54c;
+    /// Vendor register taking the AHCI mode value.
+    pub const REG_4A4: u16 = 0x4a4;
+
+    /// `is_mcp89_apple()`.
+    #[must_use]
+    pub const fn matches(key: PciKey) -> bool {
+        key.id.vendor == MCP89_SATA.vendor
+            && key.id.device == MCP89_SATA.device
+            && key.subsystem.vendor == APPLE_SUBSYSTEM.vendor
+            && key.subsystem.device == APPLE_SUBSYSTEM.device
+    }
+
+    /// `ahci_mcp89_apple_enable()`'s five read-modify-writes, in Linux's
+    /// order. Registers 0x4a4 and 0x54c are in extended configuration
+    /// space. A read of all ones (the function left the bus) stops the
+    /// sequence before its write and returns `false`.
+    // linux: ahci_mcp89_apple_enable()
+    pub fn enable<C: PciConfig + ?Sized>(pci: &C) -> bool {
+        let steps: [(u16, u32, u32); 5] = [
+            (REG_F8, !0, 1 << 0x1b),
+            (REG_54C, !0, 1 << 0xc),
+            (REG_4A4, 0xff, 0x0106_0100),
+            (REG_54C, !(1 << 0xc), 0),
+            (REG_F8, !(1 << 0x1b), 0),
+        ];
+        for (reg, keep, set) in steps {
+            let v = pci.read32(reg);
+            if v == u32::MAX {
+                return false;
+            }
+            pci.write32(reg, (v & keep) | set);
+        }
+        true
+    }
+}
+
+/// Intel RST "remapping": NVMe devices hidden behind the AHCI BAR
+/// (`ahci_remap_check()`, `include/linux/ahci-remap.h`). The offsets are
+/// not in [`AHCI`](crate::regs::AHCI): `REMAP_CAP` and the device class
+/// registers overlap the port array of a 32-port HBA, and only exist on
+/// Intel parts with a BAR of 512 KiB or more.
+pub mod remap {
+    /// `AHCI_VSCAP`: vendor-specific capabilities; bit 0 = remapping.
+    pub const AHCI_VSCAP: usize = 0xa4;
+    /// `AHCI_REMAP_CAP`: one bit per remappable device.
+    pub const AHCI_REMAP_CAP: usize = 0x800;
+    /// `AHCI_REMAP_N_DCC`: device 0's class code register.
+    pub const AHCI_REMAP_N_DCC: usize = 0x880;
+    /// `AHCI_MAX_REMAP`.
+    pub const AHCI_MAX_REMAP: usize = 3;
+    /// The BAR size below which Linux does not look (`SZ_512K`).
+    pub const MIN_BAR_LEN: usize = 512 * 1024;
+    /// `PCI_CLASS_STORAGE_EXPRESS` (24-bit class, prog-if 2).
+    pub const CLASS_STORAGE_EXPRESS: u32 = 0x01_0802;
+
+    /// `ahci_remap_dcc(i)`.
+    #[must_use]
+    pub const fn dcc(i: usize) -> usize {
+        AHCI_REMAP_N_DCC + i * 0x80
     }
 }
 

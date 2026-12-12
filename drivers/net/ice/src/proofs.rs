@@ -1,0 +1,458 @@
+//! Kani bounded proofs for the pure functions of this crate.
+//!
+//! Compiled only under `cargo kani` (`cfg(kani)`); run with
+//! `scripts/kani.sh -p ice`. Each harness states a property over every
+//! input of the given width (widths bounded with `kani::assume` before any
+//! arithmetic); the proptests beside the code sample the same properties.
+
+use crate::cq::Geometry;
+use crate::irq::{Irq, classify};
+use crate::regs::Oicr;
+use crate::rx::{MAX_BUFFER_LEN, dbuf};
+use crate::wire::aq::{self, ApiCheck, AqFlags, AqRc, Desc, ResGrant, api_check, res, res_grant};
+use crate::wire::caps::{logical_pf_id, num_per_func};
+use crate::wire::ctx::{
+    self, RLAN_FIELDS, RxqCtx, TLAN_FIELDS, TxqCtx, field_max, get, put, table_is_disjoint,
+};
+use crate::wire::ddp::{self, buf_valid, section};
+use crate::wire::desc::{MAX_DATA_PER_TXD, TxCmd, TxData, TxOffsets, chunks, first_chunk};
+use crate::wire::link::Speed;
+use crate::wire::nvm;
+use crate::wire::sched::{
+    DefaultTopology, Elem, MAX_LAYERS, Node, elem_type, qgrp_layer, vsi_child_nodes, vsi_layer,
+};
+use crate::wire::vsi::order_base_2;
+
+// ---------------------------------------------------------------------------
+// Packed contexts
+// ---------------------------------------------------------------------------
+
+/// `get` inverts `put`, and `put` leaves every other bit of the buffer
+/// alone: for every field position and width in an 8-byte buffer.
+#[kani::proof]
+#[kani::unwind(10)]
+fn put_get_roundtrip_and_isolation() {
+    let mut b: [u8; 8] = kani::any();
+    let before = b;
+    let lsb: u32 = kani::any();
+    let width: u32 = kani::any();
+    kani::assume(width >= 1 && width <= 32 && lsb < 64 && lsb + width <= 64);
+    let v: u64 = kani::any();
+    put(&mut b, lsb, width, v);
+    assert!(get(&b, lsb, width) == v & field_max(width));
+    let n: u32 = kani::any();
+    kani::assume(n < 64 && (n < lsb || n >= lsb + width));
+    let byte = (n / 8) as usize;
+    let bit = n % 8;
+    assert!((b[byte] >> bit) & 1 == (before[byte] >> bit) & 1);
+}
+
+/// Linux's two context tables are disjoint and fit their buffers.
+#[kani::proof]
+#[kani::unwind(30)]
+fn context_tables_are_disjoint() {
+    assert!(table_is_disjoint(&RLAN_FIELDS, ctx::RXQ_CTX_SIZE));
+    assert!(table_is_disjoint(&TLAN_FIELDS, ctx::TXQ_CTX_SIZE));
+}
+
+/// The Rx queue context round-trips through its 32 bytes for every value
+/// of the fields the driver sets.
+#[kani::proof]
+#[kani::unwind(30)]
+fn rxq_ctx_roundtrips() {
+    let base: u64 = kani::any();
+    let qlen: u16 = kani::any();
+    let dbuf: u8 = kani::any();
+    let rxmax: u16 = kani::any();
+    let thresh: u8 = kani::any();
+    let bit: u8 = kani::any();
+    kani::assume(
+        base < (1 << 57)
+            && qlen < (1 << 13)
+            && dbuf < 128
+            && rxmax < (1 << 14)
+            && thresh < 8
+            && bit < 2,
+    );
+    let c = RxqCtx {
+        base,
+        qlen,
+        dbuf,
+        dsize: bit,
+        crcstrip: 1 - bit,
+        l2tsel: bit,
+        rxmax,
+        lrxqthresh: thresh,
+        prefena: 1,
+        ..RxqCtx::default()
+    };
+    assert!(c.fits());
+    assert!(RxqCtx::unpack(&c.pack()) == c);
+}
+
+/// The Tx queue context round-trips through its 22 bytes.
+#[kani::proof]
+#[kani::unwind(30)]
+fn txq_ctx_roundtrips() {
+    let base: u64 = kani::any();
+    let qlen: u16 = kani::any();
+    let vsi: u16 = kani::any();
+    let qnum: u16 = kani::any();
+    let port: u8 = kani::any();
+    let pf: u8 = kani::any();
+    kani::assume(
+        base < (1 << 57) && qlen < (1 << 13) && vsi < 1024 && qnum < 2048 && port < 8 && pf < 8,
+    );
+    let c = TxqCtx {
+        base,
+        port_num: port,
+        pf_num: pf,
+        vmvf_type: ctx::VMVF_TYPE_PF,
+        src_vsi: vsi,
+        tsyn_ena: 1,
+        qlen,
+        tso_ena: 1,
+        tso_qnum: qnum,
+        legacy_int: 1,
+        ..TxqCtx::default()
+    };
+    assert!(TxqCtx::unpack(&c.pack()) == c);
+}
+
+// ---------------------------------------------------------------------------
+// The admin queue descriptor
+// ---------------------------------------------------------------------------
+
+/// Every descriptor round-trips through its 32 bytes.
+#[kani::proof]
+fn desc_roundtrips() {
+    let d = Desc {
+        flags: AqFlags(kani::any()),
+        opcode: kani::any(),
+        datalen: kani::any(),
+        retval: kani::any(),
+        cookie_high: kani::any(),
+        cookie_low: kani::any(),
+        params: kani::any(),
+    };
+    assert!(Desc::decode(&d.encode()) == d);
+}
+
+/// A buffer address and length set with `with_buffer` read back, with
+/// `LB` exactly above 512 bytes.
+#[kani::proof]
+fn buffer_descriptors_carry_address_and_size() {
+    let addr: u64 = kani::any();
+    let len: u16 = kani::any();
+    let d = Desc::direct(aq::opc::ADD_VSI).with_buffer(addr, len);
+    assert!(d.addr() == addr && d.datalen == len);
+    assert!(d.flags.is_set(AqFlags::BUF));
+    assert!(d.flags.is_set(AqFlags::LB) == (len as usize > aq::LG_BUF));
+    assert!(d.flags.is_set(AqFlags::SI));
+}
+
+/// Return codes: the firmware's high byte is ignored, and every code
+/// round-trips.
+#[kani::proof]
+fn return_codes_roundtrip() {
+    let r: u16 = kani::any();
+    let rc = AqRc::from_retval(r);
+    assert!(rc.code() == r as u8);
+    assert!((rc == AqRc::Ok) == (r & 0xff == 0));
+}
+
+/// `ice_aq_ver_check()`: only a newer major refuses; within two minors of
+/// the expectation is expected.
+#[kani::proof]
+fn api_check_refuses_only_newer_majors() {
+    let (maj, min, emaj, emin): (u8, u8, u8, u8) =
+        (kani::any(), kani::any(), kani::any(), kani::any());
+    let v = api_check(maj, min, emaj, emin);
+    assert!((v == ApiCheck::NewerMajor) == (maj > emaj));
+    if maj == emaj && (min as i32 - emin as i32).abs() <= 2 {
+        assert!(v == ApiCheck::Expected);
+    }
+}
+
+/// The global configuration lock answers in its status field; other
+/// resources in the return code.
+#[kani::proof]
+fn resource_grants_follow_ice_aq_req_res() {
+    let d = Desc {
+        retval: kani::any(),
+        params: kani::any(),
+        ..Desc::direct(aq::opc::REQ_RES)
+    };
+    let id: u16 = kani::any();
+    let g = res_grant(id, &d);
+    if id == res::GLBL_LOCK {
+        assert!(matches!(g, ResGrant::Granted { .. }) == (d.p16(12) == res::GLBL_SUCCESS));
+        assert!(matches!(g, ResGrant::AlreadyDone) == (d.p16(12) == res::GLBL_DONE));
+        assert!(!matches!(g, ResGrant::Refused(_)));
+    } else {
+        assert!(matches!(g, ResGrant::Granted { .. }) == (d.rc() == AqRc::Ok));
+        assert!(matches!(g, ResGrant::Busy { .. }) == (d.rc() == AqRc::Ebusy));
+    }
+}
+
+/// A valid control queue geometry fits the registers and its byte counts
+/// do not overflow.
+#[kani::proof]
+fn valid_geometries_fit() {
+    let g = Geometry {
+        sq_len: kani::any(),
+        rq_len: kani::any(),
+        sq_buf: kani::any(),
+        rq_buf: kani::any(),
+    };
+    if g.is_valid() {
+        assert!(g.sq_len <= 1023 && g.rq_len <= 1023);
+        assert!(g.sq_bytes() <= 1023 * 32 + 4096);
+        assert!(g.rq_bytes() <= 1023 * (32 + 4096));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The package
+// ---------------------------------------------------------------------------
+
+/// A section `section()` accepts lies inside its buffer, past the header.
+#[kani::proof]
+#[kani::unwind(4)]
+fn sections_stay_in_their_buffer() {
+    let b: [u8; 48] = kani::any();
+    let i: u16 = kani::any();
+    if let Some((_, off, size)) = section(&b, i) {
+        assert!(off >= 12 && size >= 1);
+        assert!(off + size <= b.len());
+        assert!(buf_valid(&b));
+    }
+}
+
+/// Parsing any short blob never panics; whatever parses names segments
+/// inside it.
+#[kani::proof]
+#[kani::unwind(4)]
+fn package_parse_is_total() {
+    let mut b: [u8; 64] = kani::any();
+    b[0..4].copy_from_slice(&[1, 0, 0, 0]);
+    let n: u32 = kani::any();
+    kani::assume(n <= 2);
+    b[4..8].copy_from_slice(&n.to_le_bytes());
+    if let Ok(p) = ddp::Package::parse(&b) {
+        assert!(p.segment_count() >= 1);
+        let s = p.segment(0).unwrap();
+        assert!(s.bytes.len() >= ddp::SEG_HDR_SIZE && s.bytes.len() <= b.len());
+    }
+}
+
+/// `ice_chk_pkg_version()` accepts exactly the supported major.minor.
+#[kani::proof]
+fn package_versions() {
+    let v = ddp::PkgVer::new(kani::any(), kani::any(), kani::any(), kani::any());
+    let ok = ddp::check_version(v).is_ok();
+    assert!(ok == (v.major == ddp::SUPPORTED.major && v.minor == ddp::SUPPORTED.minor));
+}
+
+// ---------------------------------------------------------------------------
+// The scheduler
+// ---------------------------------------------------------------------------
+
+/// The VSI layer lies between the entry point and the queue-group layer
+/// for the trees Linux builds on (5 and 9 layers).
+#[kani::proof]
+fn layers_are_ordered() {
+    let layers: u16 = kani::any();
+    let entry: u8 = kani::any();
+    kani::assume((layers == 9 || layers == 5) && entry >= 1 && entry <= 3);
+    let q = qgrp_layer(layers).unwrap();
+    let v = vsi_layer(layers, entry);
+    assert!(q as u16 == layers - 2);
+    assert!(v <= q && v >= entry);
+}
+
+/// Every layer between the VSI and queue-group layers gets at least one
+/// node and enough to hold the layer below.
+#[kani::proof]
+#[kani::unwind(10)]
+fn child_nodes_hold_their_queues() {
+    let qs: u16 = kani::any();
+    let m6: u16 = kani::any();
+    let m7: u16 = kani::any();
+    kani::assume(qs >= 1 && qs <= 2048 && m6 >= 1 && m6 <= 64 && m7 >= 1 && m7 <= 64);
+    let mut max = [8u16; MAX_LAYERS];
+    max[6] = m6;
+    max[7] = m7;
+    let n = vsi_child_nodes(qs, &max, 7, 5);
+    assert!(n[7] >= 1 && n[6] >= 1 && n[5] == 0);
+    assert!(n[7] as u32 * m7 as u32 >= qs as u32);
+    assert!(n[6] as u32 * m6 as u32 >= n[7] as u32);
+}
+
+/// The default-node removal never deletes the root or a TC, deletes the
+/// leaf first if there is one, and deletes at most one node per layer.
+#[kani::proof]
+#[kani::unwind(11)]
+fn removals_spare_root_and_tc() {
+    let len: usize = kani::any();
+    kani::assume(len >= 1 && len <= MAX_LAYERS);
+    let mut t = DefaultTopology {
+        branches: 1,
+        len,
+        sw_entry_layer: kani::any(),
+        ..DefaultTopology::default()
+    };
+    for j in 0..MAX_LAYERS {
+        let ty: u8 = kani::any();
+        kani::assume(ty <= elem_type::SE_PADDED);
+        t.nodes[j] = Node {
+            parent_teid: j as u32,
+            node_teid: j as u32 + 1,
+            data: Elem {
+                elem_type: ty,
+                ..Elem::default()
+            },
+        };
+    }
+    let (r, k) = t.removals();
+    assert!(k <= len);
+    for (_, teid) in r.iter().take(k) {
+        let n = t.nodes[*teid as usize - 1];
+        assert!(n.data.elem_type != elem_type::ROOT_PORT && n.data.elem_type != elem_type::TC);
+    }
+    if len > 1 && t.nodes[len - 1].data.elem_type == elem_type::LEAF {
+        assert!(k >= 1 && r[0].1 == len as u32);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LAN descriptors, queues, capabilities
+// ---------------------------------------------------------------------------
+
+/// A data descriptor round-trips through its 16 bytes.
+#[kani::proof]
+fn tx_data_roundtrips() {
+    let off = TxOffsets {
+        maclen: kani::any(),
+        iplen: kani::any(),
+        l4len: kani::any(),
+    };
+    kani::assume(off.maclen < 128 && off.iplen < 128 && off.l4len < 16);
+    let size: u16 = kani::any();
+    let cmd: u16 = kani::any();
+    kani::assume(size < (1 << 14) && cmd < (1 << 12));
+    let d = TxData {
+        addr: kani::any(),
+        cmd: TxCmd(cmd),
+        offsets: off,
+        size,
+        l2tag1: kani::any(),
+    };
+    assert!(TxData::decode(&d.encode()) == d);
+    assert!(d.qw1() & 0xF == 0);
+}
+
+/// `ice_tx_map()`'s first chunk never exceeds the descriptor limit, and a
+/// segment that fits takes one descriptor.
+/// (Lengths bounded to 64 KiB so `chunks()`'s loop runs at most six
+/// times; `wire::desc`'s proptest covers segments to 200 KB.)
+#[kani::proof]
+#[kani::unwind(8)]
+fn tx_chunks_respect_the_limit() {
+    let addr: u64 = kani::any();
+    let len: u32 = kani::any();
+    let first: bool = kani::any();
+    kani::assume(len >= 1 && len <= 64 * 1024);
+    let c = first_chunk(addr, len, first);
+    assert!(c >= 1 && c <= MAX_DATA_PER_TXD && c <= len.max(1));
+    if len <= MAX_DATA_PER_TXD {
+        assert!(chunks(addr, len) == 1);
+    }
+}
+
+/// The header offsets encode exactly the lengths their units express.
+#[kani::proof]
+fn tx_offsets_encode_lengths() {
+    let (l2, l3, l4): (u16, u16, u16) = (kani::any(), kani::any(), kani::any());
+    if let Some(o) = TxOffsets::from_bytes(l2, l3, l4) {
+        assert!(o.maclen as u16 * 2 == l2 && o.iplen as u16 * 4 == l3 && o.l4len as u16 * 4 == l4);
+        assert!(TxOffsets::from_bits(o.bits()) == o);
+    }
+}
+
+/// `dbuf` is the buffer length in 128-byte units, 1..=127.
+#[kani::proof]
+fn rx_dbuf_is_exact() {
+    let len: u32 = kani::any();
+    match dbuf(len) {
+        Some(d) => assert!(d >= 1 && d <= 127 && (d as u32) << 7 == len && len <= MAX_BUFFER_LEN),
+        None => assert!(len == 0 || len % 128 != 0 || len > MAX_BUFFER_LEN),
+    }
+}
+
+/// Speeds round-trip through their bit; only the lowest of several bits counts.
+#[kani::proof]
+fn speeds_roundtrip() {
+    let bits: u16 = kani::any();
+    if let Some(s) = Speed::from_bits(bits) {
+        assert!(bits & s.bit() != 0);
+        assert!(bits & (s.bit() - 1) == 0);
+        assert!(Speed::from_bits(s.bit()) == Some(s));
+    } else {
+        assert!(bits & 0x0FFF == 0);
+    }
+}
+
+/// `order_base_2` is the ceiling logarithm for every `u16`.
+#[kani::proof]
+fn order_base_2_is_ceil_log2() {
+    let x: u16 = kani::any();
+    let n = order_base_2(x);
+    if x > 1 {
+        assert!(1u32 << n >= x as u32 && 1u32 << (n - 1) < x as u32);
+    } else {
+        assert!(n == 0);
+    }
+}
+
+/// The PF index among valid functions never exceeds the functions below
+/// it; the VSI share is the pool divided among them.
+#[kani::proof]
+fn function_arithmetic() {
+    let bm: u32 = kani::any();
+    let pf: u8 = kani::any();
+    kani::assume(pf < 8);
+    assert!(logical_pf_id(bm, pf) <= pf);
+    let share = num_per_func(bm, 768);
+    let f = (bm & 0xff).count_ones();
+    assert!(if f == 0 { share == 0 } else { share * f <= 768 });
+}
+
+/// Shadow RAM reads never cross a 4 KiB sector and carry their offset.
+#[kani::proof]
+fn nvm_reads_stay_in_a_sector() {
+    let off: u32 = kani::any();
+    let left: u32 = kani::any();
+    kani::assume(off <= nvm::MAX_OFFSET && left >= 1);
+    let c = nvm::chunk(off, left);
+    assert!(c >= 1 && c <= left && off / 4096 == (off + c - 1) / 4096);
+    let d = nvm::read(off, c as u16, true).unwrap();
+    assert!(nvm::read_args(&d).0 == off);
+}
+
+/// `ice_misc_intr()`: a PF reset is requested only for a PCI exception or
+/// ECC error that nothing else handled.
+#[kani::proof]
+fn misc_classification() {
+    let irq = Irq {
+        oicr: Oicr(kani::any()),
+        enabled: Oicr(kani::any()),
+        reset: None,
+        gone: false,
+    };
+    let e = classify(&irq);
+    assert!(e.control_queues);
+    let crit = Oicr::PCI_EXCEPTION.mask() | Oicr::ECC_ERR.mask();
+    assert!(e.pf_reset_needed == (irq.oicr.0 & irq.enabled.0 & crit != 0));
+    assert!(e.mdd == irq.oicr.is_set(Oicr::MAL_DETECT));
+}

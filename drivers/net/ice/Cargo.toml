@@ -1,0 +1,32 @@
+[package]
+name = "pure-ice"
+description = "Pure, verified, no_std Intel E800-series (E810/E822/E823/E830) Ethernet driver: control queues, DDP package download, Tx scheduler, VSI and LAN queues from Linux drivers/net/ethernet/intel/ice without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ice"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+probe.workspace = true
+eth.workspace = true
+ice-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

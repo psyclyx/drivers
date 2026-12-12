@@ -1,0 +1,28 @@
+[package]
+name = "pure-uvc-model"
+description = "A USB Video Class camera for pure-usb-model's bus: VideoControl topology (camera terminal, processing and extension units, status endpoint), VideoStreaming formats (YUY2, NV12, MJPEG, H.264 frame-based, still image), probe/commit, isochronous or bulk payloads with FID/EOF/PTS/SCR, controls, with fault injection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "uvc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-uvc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+usb = { workspace = true, default-features = false }
+usb-model.workspace = true
+# Class request, probe-control and payload-header codecs (decode the
+# host's requests, encode what the device sends); the camera's behaviour
+# and every descriptor it returns are written here independently.
+uvc.workspace = true
+
+[lints]
+workspace = true

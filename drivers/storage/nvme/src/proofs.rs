@@ -3,68 +3,14 @@
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
 //! `scripts/kani.sh -p pure-nvme`. Each harness states a property over
 //! *all* inputs of the given width, so where the proptests sample, these
-//! exhaust.
+//! exhaust. The codec harnesses (SQE, CQE, status, features, admin and NVM
+//! commands, descriptors) moved to `pure-nvme-spec` with the codecs.
 
 use hw::BusAddr;
 
 use crate::prp::{NoList, PageSize, PrpBuilder, Segment};
 use crate::regs::{cq_head_doorbell, sq_tail_doorbell};
-use crate::wire::admin::{Abort, CreateCq, CreateSq, Identify};
-use crate::wire::features::NumberOfQueues;
-use crate::wire::identify::Lbaf;
-use crate::wire::nvm::{DsmRange, ReadWrite};
-use crate::wire::sgl::{SglDescriptor, SglType};
-use crate::wire::{Cqe, Sqe, Status};
-
-/// Setting the command id touches exactly bytes 2..4 and reads back.
-#[kani::proof]
-#[kani::unwind(65)]
-fn sqe_cid_roundtrip_preserves_other_bytes() {
-    let raw: [u8; 64] = kani::any();
-    let cid: u16 = kani::any();
-    let s = Sqe(raw).with_cid(cid);
-    assert_eq!(s.cid(), cid);
-    let mut i = 0;
-    while i < 64 {
-        if i != 2 && i != 3 {
-            assert_eq!(s.0[i], raw[i]);
-        }
-        i += 1;
-    }
-}
-
-/// Every CQE field decodes to what was encoded, for all values.
-#[kani::proof]
-fn cqe_roundtrip() {
-    let cid: u16 = kani::any();
-    let sq_id: u16 = kani::any();
-    let sq_head: u16 = kani::any();
-    let st: u16 = kani::any();
-    kani::assume(st < 0x8000);
-    let phase: bool = kani::any();
-    let result: u64 = kani::any();
-    let c = Cqe::new(cid, sq_id, sq_head, Status(st), phase, result);
-    assert_eq!(c.cid(), cid);
-    assert_eq!(c.sq_id(), sq_id);
-    assert_eq!(c.sq_head(), sq_head);
-    assert_eq!(c.status(), Status(st));
-    assert_eq!(c.phase(), phase);
-    assert_eq!(c.result_u64(), result);
-}
-
-/// The status word round-trips through the phase-tagged encoding and the
-/// SCT/SC/CRD accessors partition the bits.
-#[kani::proof]
-fn status_word_roundtrip() {
-    let word: u16 = kani::any();
-    let s = Status::from_cqe_word(word);
-    assert_eq!(s.to_cqe_word(Cqe::phase_of(word)), word);
-    assert_eq!(s.sct_raw(), ((word >> 9) & 7) as u8);
-    assert_eq!(s.sc(), ((word >> 1) & 0xff) as u8);
-    assert!(s.crd() <= 3);
-    assert_eq!(s.with_crd(s.crd()), s);
-    assert!(!s.is_success() || s.sc() == 0);
-}
+use crate::wire::admin::{CreateCq, CreateSq, DeleteQueue, QueuePriority};
 
 /// Doorbell offsets: SQ and CQ doorbells of the same queue are one stride
 /// apart, consecutive queues two strides apart, and all start at DBS.
@@ -126,20 +72,9 @@ fn prps_for_two_pages() {
     }
 }
 
-/// Number of Queues round-trips for every pair of counts.
+/// The PCIe-only queue management encoders are inverted by their decoders.
 #[kani::proof]
-fn number_of_queues_roundtrip() {
-    let nsq: u16 = kani::any();
-    let ncq: u16 = kani::any();
-    kani::assume(nsq >= 1 && ncq >= 1);
-    let q = NumberOfQueues { nsq, ncq };
-    assert_eq!(NumberOfQueues::from_dword(q.to_dword()), q);
-    assert!(q.usable_pairs() <= nsq && q.usable_pairs() <= ncq);
-}
-
-/// Admin command encoders are inverted by their decoders.
-#[kani::proof]
-fn admin_encoders_roundtrip() {
+fn queue_admin_roundtrip() {
     let qid: u16 = kani::any();
     let size: u16 = kani::any();
     kani::assume(size >= 1);
@@ -160,81 +95,13 @@ fn admin_encoders_roundtrip() {
         size,
         addr,
         cqid: vector,
-        priority: crate::wire::admin::QueuePriority::from_bits(prio),
+        priority: QueuePriority::from_bits(prio),
     };
     assert_eq!(CreateSq::decode(&s.encode()), Some(s));
-    let a = Abort {
-        sqid: qid,
-        cid: vector,
-    };
-    assert_eq!(Abort::decode(&a.encode()), Some(a));
-    let cns: u8 = kani::any();
-    let nsid: u32 = kani::any();
-    let csi: u8 = kani::any();
-    let i = Identify {
-        cns,
-        nsid,
-        cntid: qid,
-        csi,
-    };
-    assert_eq!(Identify::decode(&i.encode()), Some(i));
-}
-
-/// Read/Write encoding is inverted by decoding for every field value.
-#[kani::proof]
-fn rw_roundtrip() {
-    let nsid: u32 = kani::any();
-    let slba: u64 = kani::any();
-    let nlb: u32 = kani::any();
-    kani::assume(nlb >= 1 && nlb <= 65536);
-    let control: u16 = kani::any();
-    let dsm: u8 = kani::any();
-    let dspec: u16 = kani::any();
-    let reftag: u32 = kani::any();
-    let lbat: u16 = kani::any();
-    let lbatm: u16 = kani::any();
-    let rw = ReadWrite {
-        nsid,
-        slba,
-        nlb,
-        control,
-        dsm,
-        dspec,
-        reftag,
-        lbat,
-        lbatm,
-    };
-    let s = rw.read().unwrap();
-    assert_eq!(ReadWrite::decode(&s), Some(rw));
-    assert_eq!(s.cdw12() & 0xffff, nlb - 1);
-}
-
-/// Fixed-size descriptor encodings are bijective.
-#[kani::proof]
-fn descriptor_roundtrips() {
-    let addr: u64 = kani::any();
-    let length: u32 = kani::any();
-    let t: u8 = kani::any();
-    kani::assume(t <= 5);
-    let d = SglDescriptor {
-        addr,
-        length,
-        kind: SglType::from_nibble(t),
-    };
-    assert_eq!(SglDescriptor::from_bytes(d.to_bytes()), d);
-    let cattr: u32 = kani::any();
-    let r = DsmRange {
-        cattr,
-        nlb: length,
-        slba: addr,
-    };
-    assert_eq!(DsmRange::from_bytes(r.to_bytes()), r);
-    let ms: u16 = kani::any();
-    let ds: u8 = kani::any();
-    let rp: u8 = kani::any();
-    kani::assume(rp <= 3);
-    let l = Lbaf { ms, ds, rp };
-    assert_eq!(Lbaf::from_bytes(l.to_bytes()), l);
+    assert_eq!(
+        DeleteQueue::decode(&DeleteQueue::sq(qid)),
+        Some(DeleteQueue { qid })
+    );
 }
 
 /// Admin command ids: for every admin queue depth the spec allows (AQA is

@@ -1,0 +1,33 @@
+[package]
+name = "pure-smartpqi"
+description = "Pure, verified, no_std Microchip/Adaptec SmartPQI (SmartRAID/SmartHBA) driver: the hardware knowledge of Linux drivers/scsi/smartpqi without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "smartpqi"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+scsi.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+sim.workspace = true
+smartpqi-model.workspace = true
+probe.workspace = true
+scsi-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

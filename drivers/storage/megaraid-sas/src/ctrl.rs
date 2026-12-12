@@ -1,30 +1,32 @@
 //! The control path: firmware handoff, INIT, the polled DCMDs, interrupt
-//! control, the adapter reset and Linux's recovery ladder.
+//! control, the adapter reset and Linux's recovery ladder, once for both
+//! command interfaces ([`Transport`]).
 //!
 //! | Here | Linux |
 //! |------|-------|
-//! | [`Controller::new`] | `megasas_probe_one()` up to the first register write |
-//! | [`Controller::make_ready`] | `megasas_init_fw()`: `megasas_transition_to_ready()`, and on failure `adp_reset` + `ssleep(30)` + once more |
+//! | [`Controller::new`], [`Controller::fusion`] | `megasas_probe_one()` up to the first register write |
+//! | [`Controller::make_ready`] | `megasas_init_fw()`: `megasas_transition_to_ready()`, and on failure MFI's `adp_reset` + `ssleep(30)` + once more, Fusion's `megasas_adp_reset_wait_for_ready()` when the status allows it |
 //! | [`Controller::transition_to_ready`] | `megasas_transition_to_ready()` |
-//! | [`Controller::geometry`] | `megasas_init_adapter_mfi()`'s reads of the status register |
-//! | [`Controller::init_firmware`] | `megasas_issue_init_mfi()` |
+//! | [`Controller::geometry`] | `megasas_init_adapter_mfi()`'s reads of the status register; Fusion: `megasas_fusion_update_can_queue()`, `megasas_configure_queue_sizes()`, the MSI-X/RDPQ reads of `megasas_init_fw()` |
+//! | [`Controller::init_firmware`] | `megasas_issue_init_mfi()`; `megasas_ioc_init_fusion()` (with `megasas_init_adapter_fusion()`'s reset-and-retry) |
 //! | [`Controller::ctrl_info`] | `megasas_get_ctrl_info()` |
 //! | [`Controller::start`] | `instance->instancet->enable_intr()` at the end of `megasas_init_fw()` |
 //! | [`Controller::pd_list`], [`Controller::ld_list`] | `megasas_get_pd_list()`, `megasas_ld_list_query()` → `megasas_get_ld_list()` |
 //! | [`Controller::flush_cache`], [`Controller::shutdown`] | `megasas_flush_cache()`, `megasas_shutdown_controller()` |
 //! | [`Controller::kill`] | `megaraid_sas_kill_hba()` |
-//! | [`Controller::adp_reset`] | `megasas_adp_reset_gen2()` |
-//! | [`Controller::adapter_reset`] | `process_fw_state_change_wq()` + `megasas_issue_pending_cmds_again()` |
-//! | [`Controller::recover`], [`next_escalation`] | `megasas_wait_for_outstanding()` |
+//! | [`Controller::adp_reset`] | `megasas_adp_reset_gen2()`, `megasas_adp_reset_fusion()` |
+//! | [`Controller::adapter_reset`] | `process_fw_state_change_wq()` + `megasas_issue_pending_cmds_again()`; Fusion: the body of `megasas_reset_fusion()`'s reset loop |
+//! | [`Controller::recover`], [`next_escalation`] | `megasas_wait_for_outstanding()`; `megasas_reset_fusion()` with `megasas_wait_for_outstanding_fusion()` |
+//! | [`Controller::health`] | `megasas_fault_detect_work()` (Fusion's fault watchdog) |
 //! | [`IrqHandle::take_irq`], [`Controller::on_irq`] | `clear_intr`, `megasas_deplete_reply_queue()` |
 //!
 //! ## The polled command channel
 //!
-//! MFI controllers run every internal command polled
-//! (`megasas_issue_polled()`: `cmd_status = 0xFF`,
-//! `MFI_FRAME_DONT_POST_IN_REPLY_QUEUE`, then `wait_and_poll()` on the
-//! frame). The controller owns one frame of its own for them, so the
-//! control path never shares the data path's frames or reply queue:
+//! Every internal command runs polled (`megasas_issue_polled()`:
+//! `cmd_status = 0xFF`, `MFI_FRAME_DONT_POST_IN_REPLY_QUEUE`, then
+//! `wait_and_poll()` on the frame). The transport owns one MFI frame for
+//! them (Fusion wraps it in a pass-through request at its own SMID), so
+//! the control path never shares the data path's frames:
 //! [`submit_dcmd`](Controller::submit_dcmd) and
 //! [`poll_dcmd`](Controller::poll_dcmd) are the sync pair,
 //! [`dcmd`](Controller::dcmd) the `async` wrapper.
@@ -34,32 +36,29 @@ use core::time::Duration;
 use hw::bytes::DmaBytes;
 use hw::time::{ms, s};
 use hw::{
-    Barrier, Bound, Diag, DmaBuffer, Fence, Hal, Mmio, PciKey, Segment, Sleep, lifecycle, log, wait,
+    Barrier, Bound, Diag, DmaBuffer, Hal, Mmio, PciKey, Segment, Sleep, lifecycle, log, wait,
 };
 
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
-use crate::io::{Completion, Geometry, IoQueue, ReplyQueue, below_4g, fire, need_len};
+use crate::fusion::FusionGeometry;
+use crate::io::{Completion, Geometry, need_len};
 use crate::quirks::{self, AdpReset, Board, Chip, ChipInfo, Quirks};
 use crate::regs::{
     FwState, FwStatus, HostDiag, MFI_INIT_CLEAR_HANDSHAKE, MFI_INIT_HOTPLUG,
     MFI_INTR_FLAG_FIRMWARE_STATE_CHANGE, MFI_INTR_FLAG_REPLY_MESSAGE, MFI_RESET_FLAGS,
     MFI_STOP_ADP, OUTBOUND_DOORBELL_CLEAR, OUTBOUND_INTR_MASK, OUTBOUND_INTR_STATUS,
 };
+use crate::transport::{CONTROL_CONTEXT, Fusion, Mfi, Queues, Transport, dcmd_sge};
 use crate::wire::dcmd::{
-    self, CTRL_INFO_SIZE, LD_LIST_SIZE, LD_TARGETID_LIST_SIZE, MAX_LOGICAL_DRIVES,
-    MR_DCMD_CTRL_CACHE_FLUSH, MR_DCMD_CTRL_GET_INFO, MR_DCMD_LD_GET_LIST, MR_DCMD_LD_LIST_QUERY,
-    MR_DCMD_PD_LIST_QUERY, MR_FLUSH_CTRL_CACHE, MR_FLUSH_DISK_CACHE,
-    MR_LD_QUERY_TYPE_EXPOSED_TO_HOST, MR_PD_QUERY_TYPE_EXPOSED_TO_HOST, PD_LIST_SIZE,
+    self, CTRL_INFO_SIZE, LD_LIST_SIZE, LD_TARGETID_LIST_SIZE, MR_DCMD_CTRL_CACHE_FLUSH,
+    MR_DCMD_CTRL_GET_INFO, MR_DCMD_LD_GET_LIST, MR_DCMD_LD_LIST_QUERY, MR_DCMD_PD_LIST_QUERY,
+    MR_FLUSH_CTRL_CACHE, MR_FLUSH_DISK_CACHE, MR_LD_QUERY_TYPE_EXPOSED_TO_HOST,
+    MR_PD_QUERY_TYPE_EXPOSED_TO_HOST, PD_LIST_SIZE,
 };
-use crate::wire::frame::{FRAME_ALIGN, MEGAMFI_FRAME_SIZE, cmd, init_frame, off};
+use crate::wire::frame::cmd;
 use crate::wire::{CtrlInfo, Dcmd, MfiStatus, SgeFormat, TargetSet};
 
-/// Bytes of the controller's own frame: an INIT frame and its queue info.
-pub const CONTROL_FRAME_BYTES: usize = 2 * MEGAMFI_FRAME_SIZE;
-
-/// The context the control frame carries: no data-path tag
-/// ([`crate::io::MAX_SLOTS`] and above) ever equals it.
-pub const CONTROL_CONTEXT: u32 = 0xffff;
+pub use crate::transport::MFI_CONTROL_BYTES as CONTROL_FRAME_BYTES;
 
 /// Every bounded wait and fixed delay of the control path, with Linux's
 /// values.
@@ -80,18 +79,27 @@ pub struct Timeouts {
     /// path never waits.
     pub io: Duration,
     /// Outstanding commands to drain before a reset
-    /// (`megasas_wait_for_outstanding()`: `resetwaittime` = 180 s, one look
-    /// a second).
+    /// (`megasas_wait_for_outstanding()`, `_fusion()`: `resetwaittime` =
+    /// 180 s, one look a second).
     pub reset_wait: Bound,
-    /// After the diagnostic write sequence (`msleep(1000)`).
+    /// After the gen2 diagnostic write sequence (`msleep(1000)`).
     pub diag_settle: Duration,
     /// `DIAG_WRITE_ENABLE` (100 looks, `msleep(100)`).
     pub diag_write_enable: Bound,
-    /// After setting `DIAG_RESET_ADAPTER` (`ssleep(10)`).
+    /// After setting `DIAG_RESET_ADAPTER` on gen2 and skinny (`ssleep(10)`).
     pub diag_reset_settle: Duration,
+    /// After setting `HOST_DIAG_RESET_ADAPTER` on Fusion
+    /// (`megasas_adp_reset_fusion()`: `msleep(3000)`).
+    pub fusion_reset_settle: Duration,
     /// `DIAG_RESET_ADAPTER` to clear (1000 looks, `msleep(100)`).
     pub diag_reset: Bound,
-    /// After an adapter reset, before the firmware is asked for READY
+    /// The firmware to pass `FW_INIT` after a Fusion reset (1000 looks,
+    /// `msleep(100)`).
+    pub fw_init: Bound,
+    /// Fusion's doorbell busy bit (`for (i = 0; i < 10 * 1000; i += 20)
+    /// msleep(20)`); Linux goes on when it expires.
+    pub doorbell: Bound,
+    /// After an MFI adapter reset, before the firmware is asked for READY
     /// (`process_fw_state_change_wq()`: 30 × `msleep(1000)`;
     /// `megasas_init_fw()`: `ssleep(30)`).
     pub ocr_settle: Duration,
@@ -100,6 +108,10 @@ pub struct Timeouts {
     pub ocr_quiesce: Duration,
     /// Before `MFI_STOP_ADP` (`megaraid_sas_kill_hba()`: `msleep(1000)`).
     pub kill_settle: Duration,
+    /// How often the caller should look at [`Controller::health`] on
+    /// Fusion, which reports no state change by interrupt
+    /// (`MEGASAS_WATCHDOG_THREAD_INTERVAL`).
+    pub fault_watchdog: Duration,
 }
 
 impl Timeouts {
@@ -113,10 +125,14 @@ impl Timeouts {
         diag_settle: s(1),
         diag_write_enable: Bound::new(s(10), ms(100)),
         diag_reset_settle: s(10),
+        fusion_reset_settle: s(3),
         diag_reset: Bound::new(s(100), ms(100)),
+        fw_init: Bound::new(s(100), ms(100)),
+        doorbell: Bound::new(s(10), ms(20)),
         ocr_settle: s(30),
         ocr_quiesce: s(5),
         kill_settle: s(1),
+        fault_watchdog: s(1),
     };
 }
 
@@ -124,10 +140,11 @@ impl Timeouts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retries {
     /// Online controller resets before the adapter is killed
-    /// (`megasas_wait_for_outstanding()`: "if (i == 3) goto kill_hba").
+    /// (`megasas_wait_for_outstanding()`: "if (i == 3) goto kill_hba";
+    /// `MEGASAS_FUSION_MAX_RESET_TRIES` = 3).
     pub ocr: u8,
     /// Times one command is reissued across resets before the adapter is
-    /// killed (`megasas_issue_pending_cmds_again()`:
+    /// killed (MFI `megasas_issue_pending_cmds_again()`:
     /// `retry_for_fw_reset == 3`).
     pub reissue: u8,
     /// Firmware state changes `transition_to_ready` follows before giving
@@ -156,7 +173,7 @@ pub enum Recovery {
     Manual,
 }
 
-/// A rung of `megasas_wait_for_outstanding()`'s ladder.
+/// A rung of the reset ladder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Escalation {
     /// Nothing outstanding and the firmware not faulted: done.
@@ -164,7 +181,8 @@ pub enum Escalation {
     /// An online controller reset ([`Controller::adapter_reset`]).
     AdapterReset,
     /// Stop the adapter ([`Controller::kill`]): OCR is disabled by the
-    /// firmware or has been tried [`Retries::ocr`] times.
+    /// firmware, the fault is not resettable, or OCR has been tried
+    /// [`Retries::ocr`] times.
     KillAdapter,
 }
 
@@ -178,7 +196,7 @@ impl core::fmt::Display for Escalation {
     }
 }
 
-/// What `megasas_wait_for_outstanding()` decides from after its drain.
+/// What the ladder decides from after its drain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryState {
     /// Commands still outstanding.
@@ -187,21 +205,26 @@ pub struct RecoveryState {
     pub fw: FwState,
     /// `ctrl_info.properties.OnOffProperties.disableOnlineCtrlReset`.
     pub ocr_disabled: bool,
+    /// A FAULT the host may reset: always on MFI; on Fusion only with
+    /// `MFI_RESET_ADAPTER` in the status word (`megasas_reset_fusion()`:
+    /// "Reset not supported, kill adapter").
+    pub resettable: bool,
     /// Online controller resets already done in this recovery.
     pub attempts: u8,
     /// [`Retries::ocr`].
     pub max_attempts: u8,
 }
 
-/// `megasas_wait_for_outstanding()` after its drain: done if nothing is
-/// outstanding and the firmware has not faulted; else kill if OCR is
-/// disabled or spent; else reset.
+/// `megasas_wait_for_outstanding()` / `megasas_reset_fusion()` after the
+/// drain: done if nothing is outstanding and the firmware has not
+/// faulted; else kill if OCR is disabled, the fault is not resettable or
+/// the attempts are spent; else reset.
 #[must_use]
 pub const fn next_escalation(s: RecoveryState) -> Escalation {
     let faulted = matches!(s.fw, FwState::Fault);
     if !s.outstanding && !faulted {
         Escalation::Done
-    } else if s.ocr_disabled || s.attempts >= s.max_attempts {
+    } else if s.ocr_disabled || (faulted && !s.resettable) || s.attempts >= s.max_attempts {
         Escalation::KillAdapter
     } else {
         Escalation::AdapterReset
@@ -215,8 +238,9 @@ pub struct Config {
     pub pci: PciKey,
     /// The `megasas_pci_table[]` row.
     pub board: Board,
-    /// The SGL format when the firmware does not take IEEE SGLs:
-    /// `Sge64` on a 64-bit kernel (`IS_DMA64`), `Sge32` otherwise.
+    /// MFI: the SGL format when the firmware does not take IEEE SGLs:
+    /// `Sge64` on a 64-bit kernel (`IS_DMA64`), `Sge32` otherwise. (Fusion
+    /// request frames always carry IEEE SGLs.)
     pub sge: SgeFormat,
     /// Who climbs the reset ladder.
     pub recovery: Recovery,
@@ -255,7 +279,7 @@ pub enum State {
     New,
     /// The firmware is READY: it takes an INIT frame.
     Ready,
-    /// INIT accepted: the firmware is OPERATIONAL, the reply queue is
+    /// INIT accepted: the firmware is OPERATIONAL, the reply queues are
     /// set, interrupts are masked.
     Initialized,
     /// Interrupts enabled: the data path completes.
@@ -293,7 +317,8 @@ pub struct Detected {
     pub max_sectors: u32,
 }
 
-/// What a firmware state change interrupt means.
+/// What a firmware state change interrupt (MFI) or the fault watchdog
+/// (Fusion) means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     /// Nothing wrong.
@@ -320,7 +345,7 @@ pub struct Irq {
 }
 
 impl Irq {
-    /// Completions were posted: reap the reply queue.
+    /// Completions were posted: reap the reply queue(s).
     #[inline]
     #[must_use]
     pub const fn reply(&self) -> bool {
@@ -355,7 +380,9 @@ pub struct IrqHandle<M> {
 
 impl<M: Mmio> IrqHandle<M> {
     /// Read and acknowledge (`clear_intr`). A device that has left the bus
-    /// reads all ones: [`Irq::gone`], nothing written.
+    /// reads all ones: [`Irq::gone`], nothing written. With MSI-X, Fusion
+    /// has nothing to acknowledge (`megasas_isr_fusion()` calls
+    /// `clear_intr` only without vectors): the vector names the queue.
     #[inline]
     pub fn take_irq(&self) -> Irq {
         let status: u32 = self.regs.read(OUTBOUND_INTR_STATUS);
@@ -370,43 +397,103 @@ impl<M: Mmio> IrqHandle<M> {
     }
 }
 
-/// The MFI controller: registers, its own polled frame, state.
-pub struct Controller<M, D> {
-    regs: M,
-    frame: D,
+/// The controller over one command interface: the transport (registers,
+/// its own polled frame), state, what the firmware reported.
+pub struct Controller<X> {
+    x: X,
     cfg: Config,
-    chip: ChipInfo,
     state: State,
     detected: Detected,
     polled: Option<u8>,
     interrupts: bool,
 }
 
-impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
-    /// Attach. Reads the firmware status; writes nothing. `frame` is the
-    /// controller's own frame ([`CONTROL_FRAME_BYTES`], 256-byte aligned,
-    /// below 4 GiB).
+impl<M: Mmio, D: DmaBuffer> Controller<Mfi<M, D>> {
+    /// Attach an MFI controller. Reads the firmware status; writes
+    /// nothing. `frame` is the controller's own frame
+    /// ([`CONTROL_FRAME_BYTES`], 256-byte aligned, below 4 GiB). A Fusion
+    /// board is [`Invalid::Interface`]: attach it with
+    /// [`Controller::fusion`].
     pub fn new(regs: M, frame: D, cfg: Config) -> Result<Self> {
-        let Some(chip) = ChipInfo::of(cfg.board.chip) else {
-            return Err(Unsupported::Fusion {
-                device: cfg.pci.id.device,
-            }
-            .into());
-        };
-        need_len(&frame, CONTROL_FRAME_BYTES)?;
-        if !frame.bus_addr().is_aligned(FRAME_ALIGN) {
-            return Err(Invalid::BufferMisaligned { align: FRAME_ALIGN }.into());
+        Self::with_transport(Mfi::new(regs, frame, &cfg.board)?, cfg)
+    }
+
+    /// Give back the control frame.
+    pub fn into_buffer(self) -> D {
+        self.x.into_buffer()
+    }
+
+    /// What an [`IoQueue`](crate::io::IoQueue) needs: from the status word
+    /// read at READY (`megasas_init_adapter_mfi()`), the SGL format
+    /// (`fw_support_ieee`, else [`Config::sge`]) and the chip.
+    #[must_use]
+    pub fn geometry(&self) -> Geometry {
+        let s = self.detected.status;
+        Geometry {
+            fw_cmds: s.get(FwStatus::MAX_CMDS) as u16,
+            max_sge: s.get(FwStatus::MAX_SGE) as u8,
+            sge: if s.is_set(FwStatus::IEEE) {
+                SgeFormat::Skinny
+            } else {
+                self.cfg.sge
+            },
+            chip: *self.x.chip(),
         }
-        below_4g(&frame)?;
-        let status: FwStatus = regs.read(chip.status);
+    }
+}
+
+impl<M: Mmio, D: DmaBuffer> Controller<Fusion<M, D>> {
+    /// Attach a Fusion controller (Thunderbolt, Invader, Ventura, Aero).
+    /// Reads the firmware status; writes nothing. `head` is the request
+    /// pool's first two frames ([`SMID_HEAD_BYTES`](crate::transport::SMID_HEAD_BYTES):
+    /// its address is `SystemRequestFrameBaseAddress`, every queue's frames
+    /// are placed after it), `control` the controller's MFI frame, IOC INIT
+    /// request and RDPQ array
+    /// ([`FUSION_CONTROL_BYTES`](crate::transport::FUSION_CONTROL_BYTES),
+    /// 256-byte aligned); before Ventura both below 4 GiB. An MFI board is
+    /// [`Invalid::Interface`].
+    pub fn fusion(regs: M, head: D, control: D, cfg: Config) -> Result<Self> {
+        Self::with_transport(Fusion::new(regs, head, control, &cfg.board)?, cfg)
+    }
+
+    /// What [`FusionQueue`](crate::fusion::FusionQueue)s need, from the
+    /// status word and scratch pads read at READY; `None` before
+    /// [`make_ready`](Self::make_ready).
+    #[must_use]
+    pub fn geometry(&self) -> Option<FusionGeometry> {
+        self.x.geometry()
+    }
+
+    /// `atomic_desc_support` after INIT: hand to
+    /// [`FusionQueues::set_atomic`](crate::fusion::FusionQueues::set_atomic).
+    #[must_use]
+    pub fn atomic_descriptors(&self) -> bool {
+        self.x.atomic_descriptors()
+    }
+
+    /// `fw_sync_cache_support` after INIT (for
+    /// [`completed_by_driver`](crate::fusion::completed_by_driver)).
+    #[must_use]
+    pub fn sync_cache(&self) -> bool {
+        self.x.sync_cache()
+    }
+
+    /// Give back the request pool head and the control buffer.
+    pub fn into_buffers(self) -> (D, D) {
+        self.x.into_buffers()
+    }
+}
+
+impl<X: Transport> Controller<X> {
+    /// Attach over a transport. Reads the firmware status; writes nothing.
+    pub fn with_transport(x: X, cfg: Config) -> Result<Self> {
+        let status: FwStatus = x.regs().read(x.chip().status);
         if status.is_all_ones() {
             return Err(Error::Gone);
         }
         Ok(Self {
-            regs,
-            frame,
+            x,
             cfg,
-            chip,
             state: State::New,
             detected: Detected {
                 status,
@@ -418,11 +505,6 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             polled: None,
             interrupts: false,
         })
-    }
-
-    /// Give back the control frame.
-    pub fn into_buffer(self) -> D {
-        self.frame
     }
 
     /// The lifecycle state.
@@ -437,8 +519,13 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
     /// The chip template.
     #[must_use]
-    pub const fn chip(&self) -> &ChipInfo {
-        &self.chip
+    pub fn chip(&self) -> &ChipInfo {
+        self.x.chip()
+    }
+    /// The transport.
+    #[must_use]
+    pub const fn transport(&self) -> &X {
+        &self.x
     }
     /// What the firmware told us.
     #[must_use]
@@ -447,53 +534,39 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
     /// The register handle.
     #[must_use]
-    pub const fn mmio(&self) -> &M {
-        &self.regs
+    pub fn mmio(&self) -> &X::Regs {
+        self.x.regs()
     }
-    /// A clone of the register handle, for an [`IoQueue`].
+    /// A clone of the register handle, for a queue.
     #[must_use]
-    pub fn mmio_handle(&self) -> M
+    pub fn mmio_handle(&self) -> X::Regs
     where
-        M: Clone,
+        X::Regs: Clone,
     {
-        self.regs.clone()
+        self.x.regs().clone()
     }
 
     /// The firmware status word (`read_fw_status_reg`).
     #[inline]
     #[must_use]
     pub fn fw_status(&self) -> FwStatus {
-        self.regs.read(self.chip.status)
-    }
-
-    /// What an [`IoQueue`] needs: from the status word read at READY
-    /// (`megasas_init_adapter_mfi()`), the SGL format
-    /// (`fw_support_ieee`, else [`Config::sge`]) and the chip.
-    #[must_use]
-    pub fn geometry(&self) -> Geometry {
-        let s = self.detected.status;
-        Geometry {
-            fw_cmds: s.get(FwStatus::MAX_CMDS) as u16,
-            max_sge: s.get(FwStatus::MAX_SGE) as u8,
-            sge: if s.is_set(FwStatus::IEEE) {
-                SgeFormat::Skinny
-            } else {
-                self.cfg.sge
-            },
-            chip: self.chip,
-        }
+        self.x.regs().read(self.x.chip().status)
     }
 
     /// The interrupt context's handle.
     #[must_use]
-    pub fn irq_handle(&self) -> IrqHandle<M>
+    pub fn irq_handle(&self) -> IrqHandle<X::Regs>
     where
-        M: Clone,
+        X::Regs: Clone,
     {
         IrqHandle {
-            regs: self.regs.clone(),
-            chip: self.chip,
+            regs: self.x.regs().clone(),
+            chip: *self.x.chip(),
         }
+    }
+
+    fn is_fusion(&self) -> bool {
+        self.x.chip().chip == Chip::Fusion
     }
 
     fn fail<H: Diag + ?Sized>(&mut self, hal: &H, e: Error) -> Error {
@@ -513,24 +586,32 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     // Interrupt control
     // ----------------------------------------------------------------------
 
-    /// `disable_intr`. On QEMU a full mask also soft-resets the emulated
-    /// firmware, which is why Linux masks only before INIT.
+    /// `disable_intr`. On QEMU's MFI a full mask also soft-resets the
+    /// emulated firmware, which is why Linux masks only before INIT.
     pub fn disable_interrupts(&mut self) {
-        self.regs.write(OUTBOUND_INTR_MASK, self.chip.disable_mask);
-        let _flush: u32 = self.regs.read(OUTBOUND_INTR_MASK);
+        let regs = self.x.regs();
+        regs.write(OUTBOUND_INTR_MASK, self.x.chip().disable_mask);
+        let _flush: u32 = regs.read(OUTBOUND_INTR_MASK);
         self.interrupts = false;
     }
 
     /// `enable_intr`.
     pub fn enable_interrupts(&mut self) {
-        if self.chip.enable_clears_doorbell {
-            self.regs.write(OUTBOUND_DOORBELL_CLEAR, 0xffff_ffff);
+        let chip = *self.x.chip();
+        let regs = self.x.regs();
+        if chip.enable_clears_status {
+            // linux: megasas_enable_intr_fusion(): "also clear intr on enable".
+            regs.write(OUTBOUND_INTR_STATUS, 0xffff_ffff);
+            let _flush: u32 = regs.read(OUTBOUND_INTR_STATUS);
         }
-        if self.chip.enable_masks_first {
-            self.regs.write(OUTBOUND_INTR_MASK, 0xffff_ffff);
+        if chip.enable_clears_doorbell {
+            regs.write(OUTBOUND_DOORBELL_CLEAR, 0xffff_ffff);
         }
-        self.regs.write(OUTBOUND_INTR_MASK, self.chip.enable_mask);
-        let _flush: u32 = self.regs.read(OUTBOUND_INTR_MASK);
+        if chip.enable_masks_first {
+            regs.write(OUTBOUND_INTR_MASK, 0xffff_ffff);
+        }
+        regs.write(OUTBOUND_INTR_MASK, chip.enable_mask);
+        let _flush: u32 = regs.read(OUTBOUND_INTR_MASK);
         self.interrupts = true;
     }
 
@@ -540,27 +621,54 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.interrupts
     }
 
+    /// Fusion's doorbell busy bit to clear, at most [`Timeouts::doorbell`];
+    /// Linux goes on regardless, so an expiry is only an event.
+    async fn doorbell_settle<H: Sleep + Diag + ?Sized>(&self, hal: &H) {
+        if !self.is_fusion() {
+            return;
+        }
+        let r = wait::until(hal, Wait::Doorbell, self.cfg.timeouts.doorbell, || {
+            (!self.x.doorbell_busy()).then_some(())
+        })
+        .await;
+        // linux: megasas_transition_to_ready(), megasas_ioc_init_fusion():
+        // the loop ends after 10 s whatever the doorbell says.
+        hw::ignore(hal, Wait::Doorbell, r);
+    }
+
     // ----------------------------------------------------------------------
     // Handoff
     // ----------------------------------------------------------------------
 
-    /// `megasas_init_fw()`'s handoff: bring the firmware to READY; if it
-    /// will not come, reset the adapter (where the chip can), wait
-    /// [`Timeouts::ocr_settle`] and try once more. Records the READY
-    /// status word ([`geometry`](Self::geometry)).
+    /// `megasas_init_fw()`'s handoff: bring the firmware to READY. If it
+    /// will not come, MFI resets the adapter (where the chip can), waits
+    /// [`Timeouts::ocr_settle`] and tries once more; Fusion resets and
+    /// tries once more only when the status word says `MFI_RESET_ADAPTER`.
+    /// Records the READY status word ([`geometry`](Controller::geometry)).
     pub async fn make_ready<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         match self.transition_to_ready(hal, false).await {
             Ok(()) => {}
             Err(Error::Gone) => return Err(self.fail(hal, Error::Gone)),
             Err(e) => {
-                if matches!(self.chip.reset, AdpReset::ConfigSpace) {
+                if self.fw_status().is_all_ones() {
+                    return Err(self.fail(hal, Error::Gone));
+                }
+                let resettable = if self.is_fusion() {
+                    // linux: megasas_init_fw(): status_reg & MFI_RESET_ADAPTER.
+                    self.fw_status().reset_adapter()
+                } else {
+                    !matches!(self.x.chip().reset, AdpReset::ConfigSpace)
+                };
+                if !resettable {
                     return Err(self.fail(hal, e));
                 }
                 log!(hal, Warn, "firmware not ready ({e}), resetting the adapter");
                 if let Err(e) = self.adp_reset(hal).await {
                     return Err(self.fail(hal, e));
                 }
-                hal.sleep(self.cfg.timeouts.ocr_settle).await;
+                if !self.is_fusion() {
+                    hal.sleep(self.cfg.timeouts.ocr_settle).await;
+                }
                 if let Err(e) = self.transition_to_ready(hal, false).await {
                     return Err(self.fail(hal, e));
                 }
@@ -571,6 +679,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if self.detected.status.is_all_ones() {
             return Err(self.fail(hal, Error::Gone));
         }
+        self.x.on_ready(self.detected.status);
         lifecycle::enter(hal, &mut self.state, State::Ready);
         Ok(())
     }
@@ -592,6 +701,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if abs.state() != FwState::Ready {
             log!(hal, Info, "waiting for firmware to come to ready state");
         }
+        let doorbell = self.x.chip().init_doorbell;
         let mut changes = 0u8;
         while abs.state() != FwState::Ready {
             let state = abs.state();
@@ -606,17 +716,17 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                     }
                 }
                 FwState::WaitHandshake => {
-                    self.regs.write(
-                        self.chip.init_doorbell,
-                        MFI_INIT_CLEAR_HANDSHAKE | MFI_INIT_HOTPLUG,
-                    );
+                    self.x
+                        .regs()
+                        .write(doorbell, MFI_INIT_CLEAR_HANDSHAKE | MFI_INIT_HOTPLUG);
                 }
                 FwState::BootMessagePending => {
-                    self.regs.write(self.chip.init_doorbell, MFI_INIT_HOTPLUG);
+                    self.x.regs().write(doorbell, MFI_INIT_HOTPLUG);
                 }
                 FwState::Operational => {
                     self.disable_interrupts();
-                    self.regs.write(self.chip.init_doorbell, MFI_RESET_FLAGS);
+                    self.x.regs().write(doorbell, MFI_RESET_FLAGS);
+                    self.doorbell_settle(hal).await;
                 }
                 FwState::Undefined
                 | FwState::BbInit
@@ -635,15 +745,14 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 });
             }
             changes += 1;
-            let regs = &self.regs;
-            let reg = self.chip.status;
+            let x = &self.x;
             let before = abs;
             abs = wait::until(
                 hal,
                 Wait::FwState { state },
                 self.cfg.timeouts.fw_state,
                 || {
-                    let now: FwStatus = regs.read(reg);
+                    let now: FwStatus = x.regs().read(x.chip().status);
                     (now != before).then_some(now)
                 },
             )
@@ -660,16 +769,6 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     // The polled command channel
     // ----------------------------------------------------------------------
 
-    /// Write `bytes` as the control frame and post it (`issue_dcmd`:
-    /// `fire_cmd(frame, 0)`), fenced.
-    fn post_polled<B: Barrier + ?Sized>(&mut self, b: &B, bytes: &[u8]) {
-        self.frame.write_bytes(0, bytes);
-        self.frame.sync_for_device(0, bytes.len());
-        b.fence(Fence::DmaWrite);
-        self.polled = Some(bytes[off::CMD]);
-        fire(&self.regs, &self.chip, self.frame.bus_addr().0, 0);
-    }
-
     /// Post a polled DCMD. Never waits; the status comes back through
     /// [`poll_dcmd`](Self::poll_dcmd). One at a time.
     pub fn submit_dcmd<B: Barrier + ?Sized>(&mut self, b: &B, d: &Dcmd) -> Result<()> {
@@ -677,12 +776,14 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             matches!(self.state, State::Initialized | State::Running) && self.polled.is_none(),
         )?;
         if let Some(seg) = d.data
+            && !self.x.control_64bit()
             && seg.end() > 1 << 32
         {
             return Err(Invalid::AboveFourGiB.into());
         }
-        let bytes = d.encode(CONTROL_CONTEXT);
-        self.post_polled(b, &bytes);
+        let bytes = d.encode_with(CONTROL_CONTEXT, dcmd_sge(&self.x));
+        self.x.issue_polled(b, &bytes);
+        self.polled = Some(cmd::DCMD);
         Ok(())
     }
 
@@ -691,12 +792,11 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// be read).
     pub fn poll_dcmd<B: Barrier + ?Sized>(&mut self, b: &B) -> Option<MfiStatus> {
         self.polled?;
-        self.frame.sync_for_cpu(off::CMD_STATUS, 1);
-        let st = MfiStatus(self.frame.read_u8(off::CMD_STATUS));
+        let st = self.x.polled_status();
         if st == MfiStatus::INVALID_STATUS {
             return None;
         }
-        b.fence(Fence::DmaRead);
+        b.fence(hw::Fence::DmaRead);
         self.polled = None;
         Some(st)
     }
@@ -748,8 +848,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     /// Issue one polled DCMD and wait for its status (not checked). A
-    /// timeout kills the adapter, as Linux does for MFI
-    /// (`dcmd_timeout_ocr_possible()` → `KILL_ADAPTER`).
+    /// timeout kills the adapter, as Linux does
+    /// (`dcmd_timeout_ocr_possible()` → `KILL_ADAPTER` for MFI; Fusion
+    /// probe-time DCMDs too).
     pub async fn dcmd<H: Hal + ?Sized>(&mut self, hal: &H, d: &Dcmd) -> Result<MfiStatus> {
         self.submit_dcmd(hal, d)?;
         match self.wait_polled(hal).await {
@@ -762,25 +863,63 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
     }
 
-    /// `megasas_issue_init_mfi()`: mask interrupts, then post the INIT
-    /// frame with the reply queue (from [`IoQueue::reset`]) polled.
-    pub async fn init_firmware<H: Hal + ?Sized>(
-        &mut self,
-        hal: &H,
-        reply: ReplyQueue,
-    ) -> Result<()> {
-        self.require(self.state == State::Ready && self.polled.is_none())?;
-        let bytes = init_frame(
-            CONTROL_CONTEXT,
-            self.frame.bus_addr().0,
-            &reply.queue_info(),
-        );
+    /// Post INIT and poll it; the MFI status.
+    async fn init_once<H: Hal + ?Sized>(&mut self, hal: &H, init: &X::Init) -> Result<MfiStatus> {
         self.disable_interrupts();
-        self.post_polled(hal, &bytes);
-        let st = match self.wait_polled(hal).await {
-            Ok(st) => st,
-            Err(e) => return Err(self.fail(hal, e)),
+        self.doorbell_settle(hal).await;
+        let now_ms =
+            u64::try_from(hal.now().since(hw::Instant::ZERO).as_millis()).unwrap_or(u64::MAX);
+        self.x.post_init(hal, init, now_ms)?;
+        self.polled = Some(cmd::INIT);
+        self.wait_polled(hal).await
+    }
+
+    /// INIT: mask interrupts, then post the transport's INIT
+    /// (`megasas_issue_init_mfi()` with the reply queue from
+    /// [`IoQueue::reset`](crate::io::IoQueue::reset);
+    /// `megasas_ioc_init_fusion()` with the reply queues from
+    /// [`FusionQueues`](crate::fusion::FusionQueues)), polled. A Fusion
+    /// INIT that fails with the firmware in a resettable FAULT is retried
+    /// once after a reset (`megasas_init_adapter_fusion()`).
+    pub async fn init_firmware<H: Hal + ?Sized>(&mut self, hal: &H, init: X::Init) -> Result<()> {
+        self.require(self.state == State::Ready && self.polled.is_none())?;
+        let first = self.init_once(hal, &init).await;
+        let retry = match &first {
+            Ok(st) => !st.is_ok(),
+            Err(Error::Timeout { .. } | Error::Device(_)) => true,
+            Err(_) => false,
         };
+        let st = if retry && self.is_fusion() && self.resettable_fault() {
+            // linux: megasas_init_adapter_fusion(): "Do a chip reset and
+            // then retry IOC INIT once".
+            log!(
+                hal,
+                Warn,
+                "IOC INIT failed with the firmware faulted, resetting"
+            );
+            if let Err(e) = self.adp_reset(hal).await {
+                return Err(self.fail(hal, e));
+            }
+            if let Err(e) = self.transition_to_ready(hal, false).await {
+                return Err(self.fail(hal, e));
+            }
+            self.init_once(hal, &init).await
+        } else {
+            first
+        };
+        match st {
+            Ok(st) => self.finish_init(hal, st),
+            Err(e) => Err(self.fail(hal, e)),
+        }
+    }
+
+    /// A FAULT with `MFI_RESET_ADAPTER` (and not a vanished device).
+    fn resettable_fault(&self) -> bool {
+        let s = self.fw_status();
+        !s.is_all_ones() && s.state() == FwState::Fault && s.reset_adapter()
+    }
+
+    fn finish_init<H: Diag + ?Sized>(&mut self, hal: &H, st: MfiStatus) -> Result<()> {
         if !st.is_ok() {
             log!(hal, Error, "failed to init firmware ({st})");
             return Err(self.fail(
@@ -792,8 +931,19 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 .into(),
             ));
         }
+        self.x.on_initialized();
         lifecycle::enter(hal, &mut self.state, State::Initialized);
         Ok(())
+    }
+
+    /// A control buffer must sit below 4 GiB where the coherent mask is
+    /// 32-bit.
+    fn check_control<B: DmaBuffer>(&self, buf: &B) -> Result<()> {
+        if self.x.control_64bit() {
+            Ok(())
+        } else {
+            crate::io::below_4g(buf)
+        }
     }
 
     /// Zero `len` bytes of `buf` for the firmware (Linux's `memset(ci, 0, ..)`).
@@ -812,7 +962,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         len: usize,
     ) -> Result<Option<()>> {
         need_len(buf, len)?;
-        below_4g(buf)?;
+        self.check_control(buf)?;
         Self::clear(buf, len);
         let d = d.reading(Segment::new(buf.bus_addr(), len as u32));
         let st = self.dcmd(hal, &d).await?;
@@ -826,8 +976,8 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     /// `megasas_get_ctrl_info()`: `MR_DCMD_CTRL_GET_INFO` into `buf`
-    /// ([`CTRL_INFO_SIZE`] bytes, below 4 GiB). A failure kills the
-    /// adapter, as Linux does.
+    /// ([`CTRL_INFO_SIZE`] bytes; below 4 GiB before Ventura). A failure
+    /// kills the adapter, as Linux does.
     pub async fn ctrl_info<H: Hal + ?Sized, B: DmaBuffer>(
         &mut self,
         hal: &H,
@@ -835,10 +985,11 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     ) -> Result<CtrlInfo> {
         let d = Dcmd::new(MR_DCMD_CTRL_GET_INFO).with_mbox(0, 1);
         if self.read_dcmd(hal, d, buf, CTRL_INFO_SIZE).await?.is_none() {
+            let status = self.last_status();
             self.kill(hal).await;
             return Err(Fault::Dcmd {
                 opcode: MR_DCMD_CTRL_GET_INFO,
-                status: self.last_status(),
+                status,
             }
             .into());
         }
@@ -865,12 +1016,12 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     fn last_status(&self) -> MfiStatus {
-        MfiStatus(self.frame.read_u8(off::CMD_STATUS))
+        self.x.polled_status()
     }
 
     /// Enable interrupts: the firmware posts completions to the reply
-    /// queue from now on (QEMU advances the producer only then). The end
-    /// of `megasas_init_fw()`'s adapter bring-up.
+    /// queue from now on (QEMU's MFI advances the producer only then). The
+    /// end of `megasas_init_fw()`'s adapter bring-up.
     pub fn start<H: Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.require(self.state == State::Initialized)?;
         self.enable_interrupts();
@@ -914,20 +1065,19 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         buf: &mut B,
     ) -> Result<TargetSet> {
         need_len(buf, LD_LIST_SIZE)?;
+        let max = self.x.max_lds();
         let d = Dcmd::new(MR_DCMD_LD_LIST_QUERY).with_mbox(0, MR_LD_QUERY_TYPE_EXPOSED_TO_HOST);
         if self
             .read_dcmd(hal, d, buf, LD_TARGETID_LIST_SIZE)
             .await?
             .is_some()
         {
-            return Ok(
-                dcmd::ld_targetid_list(&DmaBytes(&*buf), MAX_LOGICAL_DRIVES).unwrap_or_default()
-            );
+            return Ok(dcmd::ld_targetid_list(&DmaBytes(&*buf), max).unwrap_or_default());
         }
         log!(hal, Info, "DCMD not supported by firmware - LD list query");
         let d = Dcmd::new(MR_DCMD_LD_GET_LIST);
         if self.read_dcmd(hal, d, buf, LD_LIST_SIZE).await?.is_some() {
-            return Ok(dcmd::ld_list(&DmaBytes(&*buf), MAX_LOGICAL_DRIVES).unwrap_or_default());
+            return Ok(dcmd::ld_list(&DmaBytes(&*buf), max).unwrap_or_default());
         }
         let status = self.last_status();
         self.kill(hal).await;
@@ -966,12 +1116,11 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     // ----------------------------------------------------------------------
-    // Interrupts
+    // Interrupts and health
     // ----------------------------------------------------------------------
 
     /// Apply an [`Irq`] (`megasas_deplete_reply_queue()`): on a firmware
-    /// state change, read the state. Completions are the data path's
-    /// ([`IoQueue::completions`]).
+    /// state change, read the state. Completions are the data path's.
     pub fn on_irq(&mut self, irq: Irq) -> Health {
         if irq.gone() {
             return Health::Gone;
@@ -979,6 +1128,13 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if !irq.fw_state_change() {
             return Health::Ok;
         }
+        self.health()
+    }
+
+    /// Read the firmware state (`megasas_fault_detect_work()`, which Linux
+    /// runs every [`Timeouts::fault_watchdog`] on Fusion: its firmware
+    /// raises no state-change interrupt).
+    pub fn health(&self) -> Health {
         let s = self.fw_status();
         if s.is_all_ones() {
             Health::Gone
@@ -998,66 +1154,101 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `megaraid_sas_kill_hba()`: wait [`Timeouts::kill_settle`], then
     /// `MFI_STOP_ADP`. The controller is [`State::Failed`]; the caller
-    /// fails everything outstanding ([`IoQueue::abandon`]).
+    /// fails everything outstanding.
     pub async fn kill<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) {
         lifecycle::enter(hal, &mut self.state, State::Failed);
         self.polled = None;
         hal.sleep(self.cfg.timeouts.kill_settle).await;
-        self.regs.write(self.chip.init_doorbell, MFI_STOP_ADP);
-        if self.chip.chip == Chip::Skinny {
-            let _flush: u32 = self.regs.read(self.chip.init_doorbell);
+        let chip = *self.x.chip();
+        self.x.regs().write(chip.init_doorbell, MFI_STOP_ADP);
+        if matches!(chip.chip, Chip::Skinny | Chip::Fusion) {
+            let _flush: u32 = self.x.regs().read(chip.init_doorbell);
         }
     }
 
-    /// `adp_reset`: `megasas_adp_reset_gen2()`'s diagnostic reset (gen2,
-    /// skinny). xscale and ppc reset through configuration space, which
-    /// is [`Unsupported::AdapterReset`].
+    /// `adp_reset`: the diagnostic reset of gen2 and skinny
+    /// (`megasas_adp_reset_gen2()`) or Fusion (`megasas_adp_reset_fusion()`,
+    /// which also waits for the firmware to pass `FW_INIT`). xscale and ppc
+    /// reset through configuration space, which is
+    /// [`Unsupported::AdapterReset`].
     pub async fn adp_reset<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
-        let AdpReset::Diag { seq, diag } = self.chip.reset else {
+        let AdpReset::Diag {
+            seq,
+            diag,
+            keys,
+            fusion,
+        } = self.x.chip().reset
+        else {
             return Err(Unsupported::AdapterReset.into());
         };
         let t = self.cfg.timeouts;
-        for w in crate::regs::DIAG_WRITE_SEQUENCE {
-            self.regs.write(seq, w);
+        let regs = self.x.regs();
+        for &k in keys {
+            regs.write(seq, k);
         }
-        hal.sleep(t.diag_settle).await;
+        if !fusion {
+            hal.sleep(t.diag_settle).await;
+        }
         let d = wait::bit(
             hal,
             Wait::DiagWriteEnable,
-            &self.regs,
+            regs,
             diag,
             HostDiag::WRITE_ENABLE,
             true,
             t.diag_write_enable,
         )
         .await?;
+        if d.is_all_ones() {
+            return Err(Error::Gone);
+        }
         log!(hal, Info, "adapter reset: host diag {:#x}", d.raw());
-        self.regs.write(diag, d.with(HostDiag::RESET_ADAPTER, 1));
-        hal.sleep(t.diag_reset_settle).await;
+        regs.write(diag, d.with(HostDiag::RESET_ADAPTER, 1));
+        hal.sleep(if fusion {
+            t.fusion_reset_settle
+        } else {
+            t.diag_reset_settle
+        })
+        .await;
         wait::bit(
             hal,
             Wait::DiagReset,
-            &self.regs,
+            regs,
             diag,
             HostDiag::RESET_ADAPTER,
             false,
             t.diag_reset,
         )
         .await?;
+        if fusion {
+            // linux: while (abs_state <= MFI_STATE_FW_INIT) msleep(100).
+            let reg = self.x.chip().status;
+            let s = wait::until(hal, Wait::FwInit, t.fw_init, || {
+                let s: FwStatus = regs.read(reg);
+                (s.0 & crate::regs::MFI_STATE_MASK > 0x4000_0000).then_some(s)
+            })
+            .await?;
+            if s.is_all_ones() {
+                return Err(Error::Gone);
+            }
+        }
         Ok(())
     }
 
-    /// An online controller reset (`process_fw_state_change_wq()`): mask
-    /// interrupts, [`adp_reset`](Self::adp_reset), wait
+    /// An online controller reset. MFI (`process_fw_state_change_wq()`):
+    /// mask interrupts, [`adp_reset`](Self::adp_reset), wait
     /// [`Timeouts::ocr_settle`], wait for READY (a FAULT is waited out),
     /// INIT again with the queue's indices zeroed, unmask, and post every
     /// outstanding command again (`megasas_issue_pending_cmds_again()`).
-    /// Returns the tags reposted. Any failure leaves the controller
-    /// [`State::Failed`].
-    pub async fn adapter_reset<H: Hal + ?Sized, QM: Mmio, QD: DmaBuffer>(
+    /// Fusion (one pass of `megasas_reset_fusion()`'s loop, after the
+    /// outstanding commands went back for requeueing): reset, READY, the
+    /// reply queues cleared (`megasas_reset_reply_desc()`), IOC INIT,
+    /// unmask. Returns the tags reposted. Any failure leaves the
+    /// controller [`State::Failed`].
+    pub async fn adapter_reset<H: Hal + ?Sized, Q: Queues<Init = X::Init>>(
         &mut self,
         hal: &H,
-        q: &mut IoQueue<QM, QD>,
+        q: &mut Q,
     ) -> Result<u64> {
         let r = self.adapter_reset_inner(hal, q).await;
         match r {
@@ -1066,25 +1257,33 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
     }
 
-    async fn adapter_reset_inner<H: Hal + ?Sized, QM: Mmio, QD: DmaBuffer>(
+    async fn adapter_reset_inner<H: Hal + ?Sized, Q: Queues<Init = X::Init>>(
         &mut self,
         hal: &H,
-        q: &mut IoQueue<QM, QD>,
+        q: &mut Q,
     ) -> Result<u64> {
         log!(hal, Warn, "adapter reset: restarting firmware");
         let interrupts = self.interrupts || self.state == State::Running;
         self.disable_interrupts();
         self.polled = None;
         self.adp_reset(hal).await?;
-        hal.sleep(self.cfg.timeouts.ocr_settle).await;
+        if !self.is_fusion() {
+            hal.sleep(self.cfg.timeouts.ocr_settle).await;
+        }
         self.transition_to_ready(hal, true).await?;
+        self.detected.status = self.fw_status();
         lifecycle::enter(hal, &mut self.state, State::Ready);
-        let rq = q.reset();
-        self.init_firmware(hal, rq).await?;
+        let init = q.reset();
+        let st = self.init_once(hal, &init).await?;
+        self.finish_init(hal, st)?;
         if interrupts {
             self.start(hal)?;
         }
         let tags = q.reissue(hal);
+        if self.is_fusion() && self.fw_status().state() != FwState::Operational {
+            // linux: megasas_reset_fusion(): logged, not failed.
+            log!(hal, Warn, "adapter is not OPERATIONAL after the reset");
+        }
         log!(
             hal,
             Info,
@@ -1097,61 +1296,86 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// The state [`next_escalation`] decides from.
     #[must_use]
     pub fn recovery_state(&self, outstanding: bool, attempts: u8) -> RecoveryState {
+        let s = self.fw_status();
         RecoveryState {
             outstanding,
-            fw: self.fw_status().state(),
+            fw: s.state(),
             ocr_disabled: self.detected.ocr_disabled,
+            resettable: !self.is_fusion() || s.reset_adapter(),
             attempts,
             max_attempts: self.cfg.retries.ocr,
         }
     }
 
     /// Reap `q` until nothing is outstanding or `bound` passes, handing
-    /// each completion to `done`. Returns whether it drained.
-    pub async fn drain<H: Hal + ?Sized, QM: Mmio, QD: DmaBuffer>(
+    /// each completion to `done`; Fusion stops early on a firmware FAULT
+    /// (`megasas_wait_for_outstanding_fusion()`). Returns whether it
+    /// drained.
+    pub async fn drain<H: Hal + ?Sized, Q: Queues>(
         &mut self,
         hal: &H,
-        q: &mut IoQueue<QM, QD>,
+        q: &mut Q,
         bound: Bound,
         done: &mut impl FnMut(Completion),
     ) -> bool {
+        let fusion = self.is_fusion();
+        let x = &self.x;
         wait::until(hal, Wait::Outstanding, bound, || {
-            for c in q.completions(hal) {
-                done(c);
+            q.reap(hal, done);
+            if q.in_flight() == 0 {
+                return Some(true);
             }
-            (q.outstanding() == 0).then_some(())
+            let s: FwStatus = x.regs().read(x.chip().status);
+            (fusion && (s.state() == FwState::Fault || s.is_all_ones())).then_some(false)
         })
         .await
-        .is_ok()
+        .unwrap_or(false)
     }
 
-    /// `megasas_wait_for_outstanding()`: drain for
-    /// [`Timeouts::reset_wait`], then climb [`next_escalation`]'s ladder.
-    /// With [`Recovery::Linux`] it performs each step (resets, then a
-    /// final drain of [`Timeouts::ocr_quiesce`]; a kill fails every
-    /// outstanding tag) and returns the last step taken
-    /// ([`Escalation::Done`] on success); with [`Recovery::Manual`] it
-    /// returns the next step without taking it. Completions found on the
-    /// way go to `done`.
-    pub async fn recover<H: Hal + ?Sized, QM: Mmio, QD: DmaBuffer>(
+    /// The reset ladder: drain for [`Timeouts::reset_wait`], then climb
+    /// [`next_escalation`]. MFI (`megasas_wait_for_outstanding()`) keeps
+    /// outstanding commands across a reset and reposts them; Fusion
+    /// (`megasas_reset_fusion()`) masks interrupts first and returns every
+    /// outstanding command to `done` as
+    /// [`Outcome::Requeue`](crate::Outcome::Requeue) before resetting, and
+    /// tries a failed reset again. With [`Recovery::Linux`] it performs
+    /// each step (resets, then a final drain of [`Timeouts::ocr_quiesce`];
+    /// a kill releases every outstanding tag) and returns the last step
+    /// taken ([`Escalation::Done`] on success); with [`Recovery::Manual`]
+    /// it returns the next step without taking it. Completions found on
+    /// the way go to `done`.
+    pub async fn recover<H: Hal + ?Sized, Q: Queues<Init = X::Init>>(
         &mut self,
         hal: &H,
-        q: &mut IoQueue<QM, QD>,
+        q: &mut Q,
         mut done: impl FnMut(Completion),
     ) -> Result<Escalation> {
         if self.state == State::Failed {
             return Err(Fault::Killed.into());
         }
         let t = self.cfg.timeouts;
+        let running = self.state == State::Running;
+        if self.is_fusion() {
+            self.disable_interrupts();
+        }
         self.drain(hal, q, t.reset_wait, &mut done).await;
         let mut attempts = 0u8;
         loop {
             if self.fw_status().is_all_ones() {
                 return Err(self.fail(hal, Error::Gone));
             }
-            let step = next_escalation(self.recovery_state(q.outstanding() != 0, attempts));
-            if self.cfg.recovery == Recovery::Manual || step == Escalation::Done {
+            let step = next_escalation(self.recovery_state(q.in_flight() != 0, attempts));
+            if step == Escalation::Done {
+                if self.is_fusion() && running && !self.interrupts {
+                    self.enable_interrupts();
+                }
                 return Ok(step);
+            }
+            if self.cfg.recovery == Recovery::Manual {
+                return Ok(step);
+            }
+            if !X::REISSUES {
+                q.requeue(&mut done);
             }
             match step {
                 Escalation::Done => unreachable!(),
@@ -1160,26 +1384,30 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                         hal,
                         Error,
                         "killing adapter, {} commands outstanding",
-                        q.outstanding().count_ones()
+                        q.in_flight()
                     );
                     self.kill(hal).await;
                     q.abandon();
                     return Err(Fault::Killed.into());
                 }
-                Escalation::AdapterReset => {
+                Escalation::AdapterReset => loop {
                     attempts += 1;
-                    if let Err(e) = self.adapter_reset(hal, q).await {
-                        if matches!(e, Error::Gone) {
+                    match self.adapter_reset(hal, q).await {
+                        Ok(_) => break,
+                        Err(Error::Gone) => return Err(Error::Gone),
+                        Err(e) if X::RETRIES_FAILED_RESET && attempts < self.cfg.retries.ocr => {
+                            log!(hal, Warn, "reset attempt {attempts} failed ({e})");
+                        }
+                        Err(e) => {
+                            self.kill(hal).await;
+                            q.abandon();
                             return Err(e);
                         }
-                        self.kill(hal).await;
-                        q.abandon();
-                        return Err(e);
                     }
-                    let quiesce = Bound::new(t.ocr_quiesce, t.reset_wait.poll.min(t.ocr_quiesce));
-                    self.drain(hal, q, quiesce, &mut done).await;
-                }
+                },
             }
+            let quiesce = Bound::new(t.ocr_quiesce, t.reset_wait.poll.min(t.ocr_quiesce));
+            self.drain(hal, q, quiesce, &mut done).await;
         }
     }
 }
@@ -1206,6 +1434,7 @@ mod tests {
             outstanding,
             fw,
             ocr_disabled,
+            resettable: true,
             attempts,
             max_attempts: 3,
         };
@@ -1233,5 +1462,10 @@ mod tests {
             next_escalation(s(true, FwState::Fault, false, 3)),
             Escalation::KillAdapter
         );
+        let unresettable = RecoveryState {
+            resettable: false,
+            ..s(false, FwState::Fault, false, 0)
+        };
+        assert_eq!(next_escalation(unresettable), Escalation::KillAdapter);
     }
 }

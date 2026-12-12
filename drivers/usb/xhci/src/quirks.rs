@@ -99,8 +99,9 @@ flags! {
     /// Bit 27: disable U2 wake on AMD Promontory. Suspend path; not
     /// applicable here.
     U2_DISABLE_WAKE = 27, "XHCI_U2_DISABLE_WAKE";
-    /// Bit 28: ASMedia 1042A flow control fix via PCI config space. The
-    /// caller's PCI glue; not applicable here.
+    /// Bit 28: ASMedia 1042A flow control fix via PCI config space. Here:
+    /// [`Controller::init_pci`](crate::ctrl::Controller::init_pci) writes it
+    /// (`usb_asmedia_modifyflowcontrol()`).
     ASMEDIA_MODIFY_FLOWCONTROL = 28, "XHCI_ASMEDIA_MODIFY_FLOWCONTROL";
     /// Bit 29: hardware LPM disabled. Not applicable here.
     HW_LPM_DISABLE = 29, "XHCI_HW_LPM_DISABLE";

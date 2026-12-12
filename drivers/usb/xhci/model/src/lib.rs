@@ -48,6 +48,7 @@
 
 mod engine;
 pub mod layout;
+pub mod pci;
 pub mod usbdev;
 
 use std::time::Duration;

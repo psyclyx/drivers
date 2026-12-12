@@ -1,0 +1,23 @@
+[package]
+name = "pure-thunderbolt-model"
+description = "Software USB4 host interface (NHI rings, control channel) and router topology implementing pure_sim::Device, for testing pure-thunderbolt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "thunderbolt_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-thunderbolt"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+thunderbolt.workspace = true
+
+[lints]
+workspace = true

@@ -41,6 +41,9 @@ hw::errors! {
         LinkTraining => "USB 3 link training",
         /// The Transfer Event of a control transfer on EP0.
         ControlTransfer => "a control transfer to complete",
+        /// The ASMedia indirect-write bit in PCI configuration space to clear
+        /// (`usb_asmedia_wait_write()`).
+        AsmediaWrite => "the ASMedia config write bit to clear",
     }
     /// Arguments (or call orders) the driver rejected.
     pub enum Invalid {

@@ -26,6 +26,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-amd-iommu"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-iommu",
+]
+
+[[package]]
 name = "pure-apic"
 version = "0.1.0"
 dependencies = [
@@ -144,6 +152,14 @@ name = "pure-nvme"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-nvme-spec",
+]
+
+[[package]]
+name = "pure-nvme-spec"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
 ]
 
 [[package]]
@@ -228,6 +244,7 @@ version = "0.1.0"
 dependencies = [
  "hal-baremetal",
  "pure-ahci",
+ "pure-amd-iommu",
  "pure-apic",
  "pure-bochs",
  "pure-e1000e",
@@ -243,6 +260,7 @@ dependencies = [
  "pure-ipmi",
  "pure-megaraid-sas",
  "pure-nvme",
+ "pure-nvme-spec",
  "pure-pci",
  "pure-pit",
  "pure-pl011",

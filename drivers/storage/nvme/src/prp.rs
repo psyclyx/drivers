@@ -34,8 +34,8 @@
 use hw::{BusAddr, DmaBuffer};
 
 use crate::error::Invalid;
-use crate::wire::sgl::SglDescriptor;
-use crate::wire::sqe::Sqe;
+use nvme_spec::sgl::SglDescriptor;
+use nvme_spec::sqe::Sqe;
 
 /// Size of one PRP entry.
 pub const PRP_ENTRY_SIZE: usize = 8;

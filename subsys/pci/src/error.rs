@@ -76,6 +76,10 @@ hw::errors! {
         Msi => "MSI",
         /// No MSI-X capability.
         Msix => "MSI-X",
+        /// MSI and MSI-X are ruled out by a quirk on the function, a
+        /// bridge above it or the chipset (`Quirks::NO_MSI`,
+        /// `pci_msi_supported()`).
+        MsiQuirk => "MSI disabled by a chipset quirk",
         /// No AER capability.
         Aer => "AER",
         /// Not a root port / event collector (no root error registers).

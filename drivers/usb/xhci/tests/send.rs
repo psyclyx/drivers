@@ -9,7 +9,7 @@
 use std::mem::size_of_val;
 
 use hw::dma::HostDma;
-use hw::testing::{ZeroMmio, assert_send};
+use hw::testing::{ZeroConfig, ZeroMmio, assert_send};
 use hw::{BusAddr, NopHal};
 use xhci::ctrl::{CommandContext, CommandRing, Config, Controller};
 use xhci::quirks::Quirks;
@@ -31,6 +31,10 @@ fn control_futures_are_send() {
     let handoff = ctrl.bios_handoff(&hal, false);
     assert_send(&handoff);
     println!("bios_handoff future: {} bytes", size_of_val(&handoff));
+    let pci = ZeroConfig;
+    let init_pci = ctrl.init_pci(&hal, &pci);
+    assert_send(&init_pci);
+    println!("init_pci future: {} bytes", size_of_val(&init_pci));
     let mut ring = CommandRing::new(dma(64 * 16), 64, Quirks::NONE).unwrap();
     let mut events = || None;
     let mut cx = CommandContext {

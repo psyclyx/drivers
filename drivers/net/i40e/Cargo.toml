@@ -1,0 +1,32 @@
+[package]
+name = "pure-i40e"
+description = "Pure, verified, no_std Intel i40e (X710/XL710/XXV710/X722) 40 GbE driver: the Admin Queue, Host Memory Cache and LAN queues of Linux drivers/net/ethernet/intel/i40e without the kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "i40e"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+sim.workspace = true
+probe.workspace = true
+eth.workspace = true
+i40e-model.workspace = true
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

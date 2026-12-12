@@ -45,12 +45,20 @@ pub struct Timeouts {
     /// After setting `BCR_FLR` before the first access ("a device must
     /// complete an FLR within 100ms", `pcie_flr()`).
     pub flr: Duration,
+    /// After FLR, for a function with
+    /// [`FLR_DELAY_250MS`](crate::Quirks::FLR_DELAY_250MS)
+    /// (`delay_250ms_after_flr()`: `msleep(250)`).
+    pub flr_quirk: Duration,
     /// `DEVSTA.TRPND` (or `AF_STATUS.TP`) to clear
     /// (`pci_wait_for_pending()`: four looks, sleeping 100, 200, 400 ms
     /// between).
     pub pending: Backoff,
     /// D3hot to D0 and D0 to D3hot (`PCI_PM_D3HOT_WAIT`, 10 ms).
     pub d3hot: Duration,
+    /// Around D3hot for a function with
+    /// [`D3HOT_DELAY_20MS`](crate::Quirks::D3HOT_DELAY_20MS)
+    /// (`quirk_ryzen_xhci_d3hot()`: `quirk_d3hot_delay(dev, 20)`).
+    pub d3hot_quirk: Duration,
     /// To or from D2 (`PCI_PM_D2_DELAY`, 200 µs).
     pub d2: Duration,
     /// `PCI_BRIDGE_CTL_BUS_RESET` hold time (`pci_reset_secondary_bus()`:
@@ -94,8 +102,10 @@ impl Timeouts {
         rrs_note: s(1),
         reset_ready: Bound::new(s(60), ms(1)).backoff(DOUBLING),
         flr: ms(100),
+        flr_quirk: ms(250),
         pending: Bound::new(ms(700), ms(100)).backoff(DOUBLING),
         d3hot: ms(10),
+        d3hot_quirk: ms(20),
         d2: us(200),
         bus_reset: ms(2),
         link_settle: ms(100),

@@ -143,6 +143,10 @@ set +e
 in_shell timeout --foreground "$TIMEOUT" "${qemu[@]}"
 status=$?
 set -e
+# QEMU allows one IOMMU per machine and this one has intel-iommu: the AMD IOMMU
+# scenario is a second, small run (scripts/qemu-run-x86-amd-iommu.sh) after a
+# passing build-and-run with the IOMMU scenarios on; BOOT_QEMU_X86_AMD=0 skips it.
+if [ "$status" = 33 ] && [ "$BUILD" = 1 ] && [ "${BOOT_QEMU_X86_AMD:-1}" = 1 ] && [[ ",$FEATURES," == *,intel-iommu,* ]]; then "$ROOT/scripts/qemu-run-x86-amd-iommu.sh" $([ "$PROFILE" = debug ] && echo --debug) || status=35; fi
 # isa-debug-exit exits with (value << 1) | 1: the guest writes 0x10 / 0x11 /
 # 0x12 (PASS / FAIL / EXCEPTION), so QEMU exits 33 / 35 / 37; QEMU's own
 # failure to start is 1.

@@ -31,8 +31,8 @@ use intel_iommu::wire::dmar::Dmar;
 use intel_iommu::wire::{ContextEntry, Flush, SourceId};
 use intel_iommu::{Config, Controller, Domain, InvQueue, Perms, RootTable};
 use nvme::prp::build_contiguous_prps;
-use nvme::wire::nvm::ReadWrite;
 use nvme::{Completion, IoQueuePair};
+use nvme_spec::nvm::ReadWrite;
 
 use crate::bus::{FunctionConfig, bar0};
 use crate::ctx::{Ctx, DEVICE_QEMU_NVME, VENDOR_REDHAT_QEMU};
@@ -149,7 +149,7 @@ fn apply(
 fn io(
     ctx: &Ctx,
     pair: &mut Pair,
-    sqe: nvme::Sqe,
+    sqe: nvme_spec::Sqe,
     cid: u16,
 ) -> core::result::Result<Completion, Failure> {
     let hal = &ctx.hal;

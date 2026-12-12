@@ -12,6 +12,7 @@ use hw::{Mmio, MsiMsg, MsixCap, MsixTable, PciConfig};
 
 use crate::device::Device;
 use crate::error::{Error, Invalid, Unsupported};
+use crate::quirks::Quirks;
 use crate::regs::{PCI_MSI_ADDRESS_HI, PCI_MSI_ADDRESS_LO, PCI_MSI_FLAGS, PCI_MSI_FLAGS_ENABLE};
 use crate::regs::{PCI_MSI_FLAGS_QSIZE, PCI_MSIX_FLAGS_ENABLE, PCI_MSIX_FLAGS_MASKALL};
 use crate::wire::msi::{MsiInfo, multi_mask, multiple_for};
@@ -69,6 +70,9 @@ impl<C: PciConfig> Device<C> {
     /// Returns the number of vectors the function may now use (a power of
     /// two ≥ `nvec`).
     pub fn msi_enable(&self, msg: MsiMsg, nvec: u16) -> Result<u16, Error> {
+        if !self.msi_allowed() {
+            return Err(Error::Unsupported(Unsupported::MsiQuirk));
+        }
         let pos = self.msi_pos()?;
         let cfg = self.config();
         let info = MsiInfo::decode(msi_flags(cfg, pos)?);
@@ -96,7 +100,7 @@ impl<C: PciConfig> Device<C> {
         }
         cfg.write16(pos + info.data_pos(), msg.data as u16);
         let _ = cfg.read16(pos + PCI_MSI_FLAGS);
-        self.intx(false)?;
+        self.intx_for_msi(false)?;
         cfg.write16(pos + PCI_MSI_FLAGS, ctl | PCI_MSI_FLAGS_ENABLE);
         if info.can_mask {
             // Unmask the vectors in use; the rest stay masked.
@@ -114,7 +118,7 @@ impl<C: PciConfig> Device<C> {
         let cfg = self.config();
         let ctl = msi_flags(cfg, pos)?;
         cfg.write16(pos + PCI_MSI_FLAGS, ctl & !PCI_MSI_FLAGS_ENABLE);
-        self.intx(true)?;
+        self.intx_for_msi(true)?;
         Ok(())
     }
 
@@ -162,6 +166,9 @@ impl<C: PciConfig> Device<C> {
     /// and finally clear `MASKALL`. `table` is the mapped table
     /// ([`MsixCap::table_bir`]/[`table_offset`](MsixCap)).
     pub fn msix_enable<M: Mmio>(&self, table: &MsixTable<M>, msgs: &[MsiMsg]) -> Result<(), Error> {
+        if !self.msi_allowed() {
+            return Err(Error::Unsupported(Unsupported::MsiQuirk));
+        }
         let cap = self.msix_cap()?;
         if msgs.is_empty() || msgs.len() > usize::from(cap.table_size.min(table.len())) {
             return Err(Error::Invalid(Invalid::MsixEntry(msgs.len() as u16)));
@@ -173,7 +180,7 @@ impl<C: PciConfig> Device<C> {
         for (i, m) in msgs.iter().enumerate() {
             table.write_message(i as u16, *m);
         }
-        self.intx(false)?;
+        self.intx_for_msi(false)?;
         for i in 0..msgs.len() {
             table.set_masked(i as u16, false);
         }
@@ -191,8 +198,20 @@ impl<C: PciConfig> Device<C> {
             PCI_MSIX_FLAGS_ENABLE | PCI_MSIX_FLAGS_MASKALL,
             0,
         );
-        self.intx(true)?;
+        self.intx_for_msi(true)?;
         Ok(())
+    }
+}
+
+impl<C: PciConfig> Device<C> {
+    /// `pci_intx_for_msi()`: INTx off while MSI/MSI-X is on and back on
+    /// after, except on a function whose INTx disable also stops its
+    /// MSIs ([`Quirks::MSI_INTX_DISABLE_BUG`]).
+    fn intx_for_msi(&self, enable: bool) -> Result<(), Error> {
+        if self.quirks().contains(Quirks::MSI_INTX_DISABLE_BUG) {
+            return Ok(());
+        }
+        self.intx(enable)
     }
 }
 

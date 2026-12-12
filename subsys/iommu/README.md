@@ -32,6 +32,14 @@ allocation, `iommu_ops` dispatch) is not here: it is the embedder's.
 | `Attach` | `StreamTable` with `S1Context` + `CmdQueue`: one hitless STE write; detach writes an abort STE. `Device = u32` (StreamID) | `RootTable` with `Domain` + any `Invalidate<Flush>`: context entry, then its flush; detach clears it. `Device = SourceId` |
 | `Fault` | `From<Event>` | `From<FaultRecord>` |
 
+`pure-amd-iommu` (added in wave 8) implements the same contracts:
+`Domain<D>` (`map` owes a `PDE` flush only when the IOMMU caches
+not-present entries, `unmap` an `INVALIDATE_IOMMU_PAGES`; `flushed`
+releases nothing), `CmdBuffer` as `Invalidate` and `InvalidationQueue`
+(the flush's commands and a `COMPLETION_WAIT` store), `DeviceTable` as
+`Attach` (`Device = u16`, the requester id; detach writes Linux's blocking
+entry), and `Event::fault()` for `Fault`.
+
 ### What stays per driver, and why
 
 * **Page-table page supply.** SMMUv3 domains take up to 64 separate
@@ -66,11 +74,11 @@ to whoever owns the channel, and goes back to the domain once completed.
 |-----------|------|----------|
 | `PageSizes` | T3 | Kani `page_size_choice_is_the_largest_fitting` (every set, address pair and length: the pick is a member, fits, is aligned and no larger member does), `granule_is_the_smallest`; proptests against a brute-force model; Linux's cases |
 | `Prot` | T1 | Linux's bit values |
-| The contracts | T2 | `tests/both.rs`: one generic DMA-layer routine written only against these traits (attach, map, device DMA, unmap + flush, the device faults exactly on the unmapped page with the right `Fault`, detach blocks it) runs over the SMMUv3 model and over the VT-d model with register invalidation, with `Queued` in caching mode, and the sync `submit`/`poll` path over both queues; the VT-d queue alone refuses a write-buffer flush |
+| The contracts | T2 | `tests/both.rs`: one generic DMA-layer routine written only against these traits (attach, map, device DMA, unmap + flush, the device faults exactly on the unmapped page with the right `Fault`, detach blocks it) runs over the SMMUv3 model and over the VT-d model with register invalidation, with `Queued` in caching mode, over the AMD IOMMU model through its command buffer (with and without `NpCache`), and the sync `submit`/`poll` path over all three queues; the VT-d queue alone refuses a write-buffer flush |
 | `Send` | T1 | the trait futures are in each driver's `tests/send.rs` |
 
-`scripts/kani.sh -p pure-iommu`: 2 harnesses. 10 tests (4 unit and
-property, 6 cross-driver).
+`scripts/kani.sh -p pure-iommu`: 2 harnesses. 12 tests (4 unit and
+property, 8 cross-driver).
 
 ## Known gaps
 

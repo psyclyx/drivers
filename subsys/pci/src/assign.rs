@@ -889,7 +889,10 @@ pub fn program<C: ConfigSpace + ?Sized, const N: usize>(
         if let Some(rom) = f.rom
             && let Some(addr) = rom.res.addr
         {
-            bar::program_rom(&fc, f.bdf, rom.reg, addr, rom.enabled, false)?;
+            // linux: pci_std_update_resource(): a disabled ROM BAR that
+            // overlaps another BAR is programmed anyway (rom_bar_overlap).
+            let overlap = f.quirks.contains(crate::quirks::Quirks::ROM_BAR_OVERLAP);
+            bar::program_rom(&fc, f.bdf, rom.reg, addr, rom.enabled, overlap)?;
         }
         if let Some(b) = f.bridge {
             if let Some(gran) = b.io_window {
