@@ -5,13 +5,13 @@
 use hw::{ByteSource, DmaBuffer, Hal, Mmio, log};
 
 use super::Controller;
-use crate::cq::Data;
 use crate::error::{Error, Fault, Invalid, Result, Wait};
 use crate::wire::ddp::{BUF_SIZE, BufTable, PkgError};
 use crate::wire::vlan::{
     self, DVM_DFLT_RECIPES, GET_RECIPE_LEN, RECIPE_ELEM_SIZE, RecipeUpdate, VLAN_MODE_SIZE,
     VlanModeParams,
 };
+use libie::cq::Data;
 
 /// What the driver learned about the VLAN mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

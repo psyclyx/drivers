@@ -7,7 +7,7 @@
 //! (`find_format`).
 
 use hw::flags;
-use usb::wire::ch9::{EndpointDescriptor, Speed, SsEndpointCompanion};
+use usb::wire::ch9::{EndpointDescriptor, Speed};
 
 use crate::wire::Uac;
 use crate::wire::stream::{
@@ -376,25 +376,6 @@ pub const fn datainterval(speed: Speed, b_interval: u8) -> u8 {
     }
 }
 
-/// `usb_endpoint_max_periodic_payload`: bytes per service interval of a
-/// periodic endpoint: the companion's wBytesPerInterval at SuperSpeed,
-/// `maxp * (mult + 1)` at high speed, `maxp` otherwise.
-#[must_use]
-pub const fn max_periodic_payload(
-    speed: Speed,
-    desc: &EndpointDescriptor,
-    companion: Option<SsEndpointCompanion>,
-) -> u32 {
-    match speed {
-        Speed::Super | Speed::SuperPlus => match companion {
-            Some(c) => c.bytes_per_interval as u32,
-            None => desc.maxp() as u32,
-        },
-        Speed::High => desc.maxp() as u32 * desc.maxp_mult() as u32,
-        _ => desc.maxp() as u32,
-    }
-}
-
 /// `endpoint_set_syncinterval`: bRefresh when the 9-byte descriptor has
 /// one in 1..=9; 1 at full speed; `bInterval - 1` when that is 1..=16; 3
 /// otherwise.
@@ -661,14 +642,6 @@ pub(crate) mod tests {
         assert_eq!(syncinterval(Speed::Full, 7, 5, 1), 1);
         assert_eq!(syncinterval(Speed::High, 7, 0, 4), 3);
         assert_eq!(syncinterval(Speed::High, 7, 0, 0), 3);
-        let ep = EndpointDescriptor {
-            address: 1,
-            attributes: 5,
-            max_packet_size: 0x1000 | 0xc8,
-            interval: 1,
-        };
-        assert_eq!(max_periodic_payload(Speed::High, &ep, None), 600);
-        assert_eq!(max_periodic_payload(Speed::Full, &ep, None), 200);
     }
 
     #[test]

@@ -16,6 +16,7 @@ model-of = "pure-ice"
 
 [dependencies]
 hw.workspace = true
+libie.workspace = true
 sim.workspace = true
 ice.workspace = true
 

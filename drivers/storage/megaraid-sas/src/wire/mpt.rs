@@ -1,15 +1,24 @@
 //! The Fusion (MPT) interface's wire formats (`megaraid_sas_fusion.h`):
-//! request and reply descriptors, the 256-byte RAID SCSI I/O request
-//! (`struct MPI2_RAID_SCSI_IO_REQUEST`) with its RAID context (v1
+//! MegaRAID's request descriptor types, the 256-byte RAID SCSI I/O
+//! request (`struct MPI2_RAID_SCSI_IO_REQUEST`) with its RAID context (v1
 //! `RAID_CONTEXT`, v2 `RAID_CONTEXT_G35`) and IEEE scatter/gather list,
-//! the MFI pass-through request, `struct MPI2_IOC_INIT_REQUEST` and the
-//! RDPQ array, and the queue-size arithmetic of
-//! `megasas_configure_queue_sizes()`.
+//! the MFI pass-through request, the IOC INIT request as
+//! `megasas_ioc_init_fusion()` fills it, the RDPQ array, and the
+//! queue-size arithmetic of `megasas_configure_queue_sizes()`.
+//!
+//! What is MPI 2's rather than MegaRAID's (the descriptor words, the
+//! reply descriptor rules, `MPI2_IOC_INIT_REQUEST`, IEEE elements, the
+//! SCSI IO header offsets) is `pure-mpi2`.
 //!
 //! Every builder writes little-endian bytes into a caller slice; every
 //! decoder reads through [`ByteSource`].
 
 use hw::{ByteSource, Segment};
+use mpi2::desc::RequestWord;
+use mpi2::hdr;
+use mpi2::ioc_init::{IOC_INIT_REQUEST_BYTES, IocInit, MPI2_VERSION};
+use mpi2::scsi_io::{self, control};
+use mpi2::sge::{IEEE_SGE_BYTES, IeeeSge, ieee, ieee_element, mpi};
 use scsi::cdb::{Cdb, Direction};
 
 use crate::quirks::{FusionInfo, RaidContext};
@@ -21,18 +30,16 @@ pub const IO_FRAME_SIZE: usize = 256;
 /// `MEGASAS_CHAIN_FRAME_SZ_MIN`: the chain frame this driver gives every
 /// command (the smallest any firmware takes).
 pub const CHAIN_FRAME_BYTES: usize = 1024;
-/// Bytes of one IEEE scatter/gather entry (`union MPI2_SGE_IO_UNION`).
-pub const SGE_BYTES: usize = 16;
 /// `fusion->max_sge_in_main_msg`: entries that fit after the SGL offset.
-pub const MAX_SGE_IN_MAIN: usize = (IO_FRAME_SIZE - off::SGL) / SGE_BYTES;
+pub const MAX_SGE_IN_MAIN: usize = (IO_FRAME_SIZE - off::SGL) / IEEE_SGE_BYTES;
 /// `fusion->max_sge_in_chain` for [`CHAIN_FRAME_BYTES`].
-pub const MAX_SGE_IN_CHAIN: usize = CHAIN_FRAME_BYTES / SGE_BYTES;
+pub const MAX_SGE_IN_CHAIN: usize = CHAIN_FRAME_BYTES / IEEE_SGE_BYTES;
 /// `instance->max_num_sge` for [`CHAIN_FRAME_BYTES`]:
 /// `rounddown_pow_of_two(main + chain - 2)`.
 pub const MAX_NUM_SGE: usize = rounddown_pow2(MAX_SGE_IN_MAIN + MAX_SGE_IN_CHAIN - 2);
 /// `fusion->chain_offset_io_request`: the chain element is the last
 /// entry of the main frame (in 16-byte units).
-pub const CHAIN_OFFSET_IO_REQUEST: u8 = ((IO_FRAME_SIZE - SGE_BYTES) / 16) as u8;
+pub const CHAIN_OFFSET_IO_REQUEST: u8 = ((IO_FRAME_SIZE - IEEE_SGE_BYTES) / 16) as u8;
 /// `fusion->chain_offset_mfi_pthru`: the SGL offset in 16-byte units.
 pub const CHAIN_OFFSET_MFI_PTHRU: u8 = (off::SGL / 16) as u8;
 /// `SCSI_SENSE_BUFFERSIZE`.
@@ -56,58 +63,37 @@ const fn rounddown_pow2(n: usize) -> usize {
     }
 }
 
-/// Request functions (`io_request->Function`).
+/// MegaRAID's own request functions (`io_request->Function`); the MPI
+/// ones are `mpi2::function`.
 pub mod function {
-    /// `MPI2_FUNCTION_SCSI_IO_REQUEST`: the fast path to a device handle.
-    pub const SCSI_IO_REQUEST: u8 = 0x00;
-    /// `MPI2_FUNCTION_SCSI_TASK_MGMT`.
-    pub const SCSI_TASK_MGMT: u8 = 0x01;
-    /// `MPI2_FUNCTION_IOC_INIT`.
-    pub const IOC_INIT: u8 = 0x02;
     /// `MEGASAS_MPI2_FUNCTION_PASSTHRU_IO_REQUEST`: an MFI frame by chain.
     pub const PASSTHRU_IO_REQUEST: u8 = 0xF0;
     /// `MEGASAS_MPI2_FUNCTION_LD_IO_REQUEST`: the firmware path.
     pub const LD_IO_REQUEST: u8 = 0xF1;
 }
 
+// MegaRAID's request descriptor types (`*_DESCRIPT_FLAGS_*`), unshifted:
+// `RequestFlags` is the type shifted left by
+// `MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_SHIFT` (see `request`).
 /// `MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO`.
 pub const MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO: u8 = 0x00;
 /// `MEGASAS_REQ_DESCRIPT_FLAGS_MFA`: an MFI frame address.
 pub const MEGASAS_REQ_DESCRIPT_FLAGS_MFA: u8 = 0x1;
 /// `MEGASAS_REQ_DESCRIPT_FLAGS_NO_LOCK`.
 pub const MEGASAS_REQ_DESCRIPT_FLAGS_NO_LOCK: u8 = 0x2;
-/// `MPI2_REQ_DESCRIPT_FLAGS_FP_IO`.
+/// `MPI2_REQ_DESCRIPT_FLAGS_FP_IO` (`megaraid_sas_fusion.h`'s unshifted
+/// value of `MPI25_REQ_DESCRIPT_FLAGS_FAST_PATH_SCSI_IO`).
 pub const MPI2_REQ_DESCRIPT_FLAGS_FP_IO: u8 = 0x06;
 /// `MEGASAS_REQ_DESCRIPT_FLAGS_LD_IO`.
 pub const MEGASAS_REQ_DESCRIPT_FLAGS_LD_IO: u8 = 0x7;
 /// `MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_SHIFT`.
 pub const MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_SHIFT: u8 = 1;
+/// `MPI2_REQ_DESCRIPT_FLAGS_TYPE_MASK` as `megaraid_sas_fusion.h`
+/// defines it (unshifted, three bits).
+pub const MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_MASK: u8 = 0x7;
 
-/// `MPI2_RPY_DESCRIPT_FLAGS_TYPE_MASK`.
-pub const MPI2_RPY_DESCRIPT_FLAGS_TYPE_MASK: u8 = 0x0F;
-/// `MPI2_RPY_DESCRIPT_FLAGS_UNUSED`: a slot the firmware has not written.
-pub const MPI2_RPY_DESCRIPT_FLAGS_UNUSED: u8 = 0x0F;
-/// `MPI2_RPY_DESCRIPT_FLAGS_SCSI_IO_SUCCESS`.
-pub const MPI2_RPY_DESCRIPT_FLAGS_SCSI_IO_SUCCESS: u8 = 0x00;
-/// Bytes per reply descriptor (`union MPI2_REPLY_DESCRIPTORS_UNION`).
-pub const REPLY_DESC_BYTES: usize = 8;
-/// What the host writes over a consumed reply descriptor (`ULLONG_MAX`).
-pub const REPLY_UNUSED: u64 = u64::MAX;
-
-/// `IEEE_SGE_FLAGS_CHAIN_ELEMENT`.
-pub const IEEE_SGE_FLAGS_CHAIN_ELEMENT: u8 = 0x80;
-/// `IEEE_SGE_FLAGS_END_OF_LIST`.
-pub const IEEE_SGE_FLAGS_END_OF_LIST: u8 = 0x40;
-/// `MPI2_IEEE_SGE_FLAGS_IOCPLBNTA_ADDR`.
-pub const MPI2_IEEE_SGE_FLAGS_IOCPLBNTA_ADDR: u8 = 0x03;
 /// `MPI25_SAS_DEVICE0_FLAGS_ENABLED_FAST_PATH` (`IoFlags`).
 pub const MPI25_SAS_DEVICE0_FLAGS_ENABLED_FAST_PATH: u16 = 0x4000;
-/// `MPI2_SGE_FLAGS_64_BIT_ADDRESSING` (`SGLFlags`).
-pub const MPI2_SGE_FLAGS_64_BIT_ADDRESSING: u16 = 0x02;
-/// `MPI2_SCSIIO_CONTROL_WRITE`.
-pub const MPI2_SCSIIO_CONTROL_WRITE: u32 = 0x0100_0000;
-/// `MPI2_SCSIIO_CONTROL_READ`.
-pub const MPI2_SCSIIO_CONTROL_READ: u32 = 0x0200_0000;
 
 /// `MPI2_TYPE_CUDA`.
 pub const MPI2_TYPE_CUDA: u8 = 0x2;
@@ -130,50 +116,18 @@ pub const RAID_CONTEXT_TYPE_SHIFT: u16 = 0;
 /// `MR_RAID_CTX_ROUTINGFLAGS_SQN_SHIFT`.
 pub const MR_RAID_CTX_ROUTINGFLAGS_SQN_SHIFT: u16 = 4;
 
-/// `MPI2_WHOINIT_HOST_DRIVER`.
-pub const MPI2_WHOINIT_HOST_DRIVER: u8 = 0x04;
-/// `MPI2_VERSION` (2.0).
-pub const MPI2_VERSION: u16 = 0x0200;
-/// `MPI2_HEADER_VERSION`.
+/// `MPI2_HEADER_VERSION` as `megaraid_sas_fusion.h` defines it.
 pub const MPI2_HEADER_VERSION: u16 = 0x1000;
-/// `MPI2_IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE`.
-pub const MPI2_IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE: u8 = 0x01;
 /// `MR_DEFAULT_NVME_PAGE_SHIFT`: `HostPageSize`.
 pub const MR_DEFAULT_NVME_PAGE_SHIFT: u8 = 12;
-/// `sizeof(struct MPI2_IOC_INIT_REQUEST)`.
-pub const IOC_INIT_REQUEST_SIZE: usize = 0x48;
-/// `sizeof(struct MPI2_IOC_INIT_RDPQ_ARRAY_ENTRY)`.
-pub const RDPQ_ENTRY_BYTES: usize = 16;
 /// `RDPQ_MAX_INDEX_IN_ONE_CHUNK`: reply queues that must share their
 /// upper 32 address bits.
 pub const RDPQ_MAX_INDEX_IN_ONE_CHUNK: usize = 16;
 
-/// Byte offsets in `struct MPI2_RAID_SCSI_IO_REQUEST`.
+/// Byte offsets in `struct MPI2_RAID_SCSI_IO_REQUEST` past the MPI SCSI
+/// IO header (whose fields are `mpi2::scsi_io::off` and `mpi2::hdr`):
+/// the RAID context sits where an MPI SGL would start.
 pub mod off {
-    /// `DevHandle`.
-    pub const DEV_HANDLE: usize = 0x00;
-    /// `ChainOffset`.
-    pub const CHAIN_OFFSET: usize = 0x02;
-    /// `Function`.
-    pub const FUNCTION: usize = 0x03;
-    /// `SenseBufferLowAddress`.
-    pub const SENSE_LOW: usize = 0x0C;
-    /// `SGLFlags`.
-    pub const SGL_FLAGS: usize = 0x10;
-    /// `SenseBufferLength`.
-    pub const SENSE_LENGTH: usize = 0x12;
-    /// `SGLOffset0`.
-    pub const SGL_OFFSET0: usize = 0x14;
-    /// `DataLength`: the firmware writes the bytes moved.
-    pub const DATA_LENGTH: usize = 0x1C;
-    /// `IoFlags`: the CDB length, plus `FAST_PATH`.
-    pub const IO_FLAGS: usize = 0x24;
-    /// `LUN[8]`.
-    pub const LUN: usize = 0x34;
-    /// `Control`.
-    pub const CONTROL: usize = 0x3C;
-    /// `CDB.CDB32`.
-    pub const CDB: usize = 0x40;
     /// `RaidContext`.
     pub const RAID_CONTEXT: usize = 0x60;
     /// `SGL`.
@@ -211,104 +165,26 @@ pub mod ctx {
     pub const NUM_SGE_EXT_V1: usize = 0x1E;
 }
 
-/// A request descriptor (`union MEGASAS_REQUEST_DESCRIPTOR_UNION`, the
-/// `SCSIIO` view), as the 64-bit value posted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RequestDescriptor {
-    /// `RequestFlags`: a `*_DESCRIPT_FLAGS_*` type shifted left by one.
-    pub flags: u8,
-    /// `MSIxIndex`: the reply queue the completion goes to.
-    pub msix: u8,
-    /// `SMID`: the request frame (1-based).
-    pub smid: u16,
-    /// `DevHandle`.
-    pub dev_handle: u16,
-}
-
-impl RequestDescriptor {
-    /// A SCSI I/O descriptor of `kind` (`*_DESCRIPT_FLAGS_*`, unshifted).
-    #[inline]
-    #[must_use]
-    pub const fn new(kind: u8, msix: u8, smid: u16, dev_handle: u16) -> Self {
-        Self {
-            flags: kind << MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_SHIFT,
-            msix,
-            smid,
-            dev_handle,
-        }
-    }
-    /// The 64-bit word `megasas_write_64bit_req_desc()` writes.
-    #[inline]
-    #[must_use]
-    pub const fn word(self) -> u64 {
-        self.flags as u64
-            | (self.msix as u64) << 8
-            | (self.smid as u64) << 16
-            | (self.dev_handle as u64) << 48
-    }
-    /// The low half: what an atomic descriptor carries
-    /// (`megasas_fire_cmd_fusion()` with `atomic_desc_support`).
-    #[inline]
-    #[must_use]
-    pub const fn low(self) -> u32 {
-        self.word() as u32
-    }
-    /// Decode a posted word.
-    #[inline]
-    #[must_use]
-    pub const fn from_word(w: u64) -> Self {
-        Self {
-            flags: w as u8,
-            msix: (w >> 8) as u8,
-            smid: (w >> 16) as u16,
-            dev_handle: (w >> 48) as u16,
-        }
-    }
-    /// The type (`RequestFlags >> 1`).
-    #[inline]
-    #[must_use]
-    pub const fn kind(self) -> u8 {
-        (self.flags >> MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_SHIFT) & 0x7
+/// A request descriptor of MegaRAID type `kind` (`*_DESCRIPT_FLAGS_*`,
+/// unshifted) as the 64-bit word posted
+/// (`union MEGASAS_REQUEST_DESCRIPTOR_UNION`, the `SCSIIO` view).
+#[inline]
+#[must_use]
+pub const fn request(kind: u8, msix: u8, smid: u16, dev_handle: u16) -> RequestWord {
+    RequestWord {
+        flags: kind << MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_SHIFT,
+        msix,
+        smid,
+        dev_handle,
     }
 }
 
-/// A reply descriptor (`MPI2_SCSI_IO_SUCCESS_REPLY_DESCRIPTOR` view).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReplyDescriptor {
-    /// `ReplyFlags`.
-    pub flags: u8,
-    /// `MSIxIndex`.
-    pub msix: u8,
-    /// `SMID`.
-    pub smid: u16,
-}
-
-impl ReplyDescriptor {
-    /// Decode one descriptor word; `None` for a slot the firmware has not
-    /// written (`complete_cmd_fusion()`: type `UNUSED`, or either half
-    /// all ones).
-    #[inline]
-    #[must_use]
-    pub const fn decode(w: u64) -> Option<Self> {
-        let flags = w as u8;
-        if flags & MPI2_RPY_DESCRIPT_FLAGS_TYPE_MASK == MPI2_RPY_DESCRIPT_FLAGS_UNUSED
-            || w as u32 == u32::MAX
-            || (w >> 32) as u32 == u32::MAX
-        {
-            return None;
-        }
-        Some(Self {
-            flags,
-            msix: (w >> 8) as u8,
-            smid: (w >> 16) as u16,
-        })
-    }
-    /// Encode (for models): a SCSI I/O success descriptor.
-    #[inline]
-    #[must_use]
-    pub const fn success(msix: u8, smid: u16) -> u64 {
-        MPI2_RPY_DESCRIPT_FLAGS_SCSI_IO_SUCCESS as u64 | (msix as u64) << 8 | (smid as u64) << 16
-    }
+/// The MegaRAID type of a posted descriptor (`RequestFlags >> 1`, three
+/// bits).
+#[inline]
+#[must_use]
+pub const fn request_kind(d: RequestWord) -> u8 {
+    (d.flags >> MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_SHIFT) & MEGASAS_REQ_DESCRIPT_FLAGS_TYPE_MASK
 }
 
 /// `fusion->reply_q_depth` (`megasas_configure_queue_sizes()`):
@@ -418,30 +294,24 @@ fn put16(b: &mut [u8], at: usize, v: u16) {
 fn put32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
-fn put64(b: &mut [u8], at: usize, v: u64) {
-    b[at..at + 8].copy_from_slice(&v.to_le_bytes());
-}
 fn or16(b: &mut [u8], at: usize, v: u16) {
     let cur = u16::from_le_bytes([b[at], b[at + 1]]);
     put16(b, at, cur | v);
 }
 
-/// One IEEE 64-bit entry (`struct MPI25_IEEE_SGE_CHAIN64`) at `at`.
+/// One IEEE 64-bit entry (`struct MPI25_IEEE_SGE_CHAIN64`, no
+/// `NextChainOffset`) at `at`.
 #[inline]
-pub fn put_ieee_sge(b: &mut [u8], at: usize, addr: u64, len: u32, flags: u8) {
-    put64(b, at, addr);
-    put32(b, at + 8, len);
-    b[at + 12] = 0;
-    b[at + 13] = 0;
-    b[at + 14] = 0; // NextChainOffset
-    b[at + 15] = flags;
+fn put_ieee_sge(b: &mut [u8], at: usize, addr: u64, len: u32, flags: u8) {
+    b[at..at + IEEE_SGE_BYTES].copy_from_slice(&ieee_element(flags, 0, len, addr));
 }
 
-/// Read entry `i` at `at` (for models and tests): address, length, flags.
+/// Read entry `i` of the list at `at` (for models and tests): address,
+/// length, flags.
 #[must_use]
 pub fn ieee_sge<B: ByteSource + ?Sized>(b: &B, at: usize, i: usize) -> (u64, u32, u8) {
-    let p = at + i * SGE_BYTES;
-    (b.u64_at(p), b.u32_at(p + 8), b.u8_at(p + 15))
+    let e = IeeeSge::parse(b, at + i * IEEE_SGE_BYTES);
+    (e.addr, e.len, e.flags)
 }
 
 /// What [`encode_io`] produced.
@@ -475,9 +345,9 @@ pub fn encode_io(
     frame.fill(0);
     let rc = off::RAID_CONTEXT;
     // linux: megasas_build_io_fusion(): the CDB; IoFlags = cmd_len.
-    frame[off::CDB..off::CDB + 16].copy_from_slice(&req.cdb.bytes);
-    put16(frame, off::IO_FLAGS, u16::from(req.cdb.len));
-    put32(frame, off::DATA_LENGTH, req.data_len);
+    frame[scsi_io::off::CDB..scsi_io::off::CDB + 16].copy_from_slice(&req.cdb.bytes);
+    put16(frame, scsi_io::off::IO_FLAGS, u16::from(req.cdb.len));
+    put32(frame, scsi_io::off::DATA_LENGTH, req.data_len);
     let v2 = matches!(generation.raid_context, RaidContext::V2);
     let (kind, dev_handle) = match req.path() {
         Path::LdIo => {
@@ -505,28 +375,28 @@ pub fn encode_io(
                     MR_RL_FLAGS_GRANT_DESTINATION_CPU0 | MR_RL_FLAGS_SEQ_NUM_ENABLE;
             }
             // linux: timeout_value = raidMap.fpPdIoTimeoutSec: no map, 0.
-            frame[off::FUNCTION] = function::LD_IO_REQUEST;
-            put16(frame, off::DEV_HANDLE, req.device);
+            frame[hdr::FUNCTION] = function::LD_IO_REQUEST;
+            put16(frame, scsi_io::off::DEV_HANDLE, req.device);
             (kind, 0)
         }
         Path::LdNonRw => {
             // linux: megasas_build_ld_nonrw_fusion() with !fp_possible.
             put16(frame, rc + ctx::VD_TGT_ID, req.device);
-            frame[off::FUNCTION] = function::LD_IO_REQUEST;
-            put16(frame, off::DEV_HANDLE, req.device);
-            frame[off::LUN + 1] = req.lun;
+            frame[hdr::FUNCTION] = function::LD_IO_REQUEST;
+            put16(frame, scsi_io::off::DEV_HANDLE, req.device);
+            frame[scsi_io::off::LUN + 1] = req.lun;
             put16(frame, rc + ctx::TIMEOUT, req.timeout_s);
             (MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO, 0)
         }
         Path::PdFastPath => {
             // linux: megasas_build_syspd_fusion(.., true) without the JBOD
             // sequence map and without fast_path_io: DevHandle 0xFFFF.
-            frame[off::LUN + 1] = req.lun;
+            frame[scsi_io::off::LUN + 1] = req.lun;
             frame[rc + ctx::RAID_FLAGS] =
                 MR_RAID_FLAGS_IO_SUB_TYPE_SYSTEM_PD << MR_RAID_CTX_RAID_FLAGS_IO_SUB_TYPE_SHIFT;
             put16(frame, rc + ctx::VD_TGT_ID, req.device);
-            put16(frame, off::DEV_HANDLE, MR_DEVHANDLE_INVALID);
-            frame[off::FUNCTION] = function::SCSI_IO_REQUEST;
+            put16(frame, scsi_io::off::DEV_HANDLE, MR_DEVHANDLE_INVALID);
+            frame[hdr::FUNCTION] = mpi2::function::SCSI_IO_REQUEST;
             let os = if req.timeout_s == 0 {
                 0
             } else {
@@ -537,7 +407,7 @@ pub fn encode_io(
             if generation.invader {
                 or16(
                     frame,
-                    off::IO_FLAGS,
+                    scsi_io::off::IO_FLAGS,
                     MPI25_SAS_DEVICE0_FLAGS_ENABLED_FAST_PATH,
                 );
             }
@@ -545,8 +415,10 @@ pub fn encode_io(
         }
     };
     // linux: megasas_make_sgl_fusion().
-    let fast_path = u16::from_le_bytes([frame[off::IO_FLAGS], frame[off::IO_FLAGS + 1]])
-        & MPI25_SAS_DEVICE0_FLAGS_ENABLED_FAST_PATH
+    let fast_path = u16::from_le_bytes([
+        frame[scsi_io::off::IO_FLAGS],
+        frame[scsi_io::off::IO_FLAGS + 1],
+    ]) & MPI25_SAS_DEVICE0_FLAGS_ENABLED_FAST_PATH
         != 0;
     let chain_bytes = put_sgl(*generation, frame, chain, req.chain, segs, fast_path)?;
     let n = segs.len() as u16;
@@ -558,16 +430,16 @@ pub fn encode_io(
         frame[rc + ctx::NUM_SGE_V1] = n as u8;
         frame[rc + ctx::NUM_SGE_EXT_V1] = (n >> 8) as u8;
     }
-    put16(frame, off::SGL_FLAGS, MPI2_SGE_FLAGS_64_BIT_ADDRESSING);
+    put16(frame, scsi_io::off::SGL_FLAGS, u16::from(mpi::ADDRESS_64));
     let control = match req.dir {
-        Direction::Out => MPI2_SCSIIO_CONTROL_WRITE,
-        Direction::In => MPI2_SCSIIO_CONTROL_READ,
+        Direction::Out => control::WRITE,
+        Direction::In => control::READ,
         Direction::None => 0,
     };
-    put32(frame, off::CONTROL, control);
-    frame[off::SGL_OFFSET0] = (off::SGL / 4) as u8;
-    put32(frame, off::SENSE_LOW, req.sense as u32);
-    frame[off::SENSE_LENGTH] = SENSE_BUFFER_SIZE;
+    put32(frame, scsi_io::off::CONTROL, control);
+    frame[scsi_io::off::SGL_OFFSET0] = (off::SGL / 4) as u8;
+    put32(frame, scsi_io::off::SENSE_LOW, req.sense as u32);
+    frame[scsi_io::off::SENSE_LENGTH] = SENSE_BUFFER_SIZE;
     Some(Encoded {
         kind,
         dev_handle,
@@ -602,44 +474,50 @@ fn put_sgl(
     let n = segs.len();
     let (in_main, rest) = sgl_split(n);
     let chained = rest > 0;
-    if rest * SGE_BYTES > chain.len() {
+    if rest * IEEE_SGE_BYTES > chain.len() {
         return None;
     }
     let eol = |i: usize| {
         if generation.invader && i + 1 == n {
-            IEEE_SGE_FLAGS_END_OF_LIST
+            ieee::END_OF_LIST
         } else {
             0
         }
     };
     for (i, s) in segs[..in_main].iter().enumerate() {
-        put_ieee_sge(frame, off::SGL + i * SGE_BYTES, s.addr.0, s.len, eol(i));
+        put_ieee_sge(
+            frame,
+            off::SGL + i * IEEE_SGE_BYTES,
+            s.addr.0,
+            s.len,
+            eol(i),
+        );
     }
     if !chained {
         return Some(0);
     }
-    frame[off::CHAIN_OFFSET] = if generation.invader && fast_path {
+    frame[hdr::CHAIN_OFFSET] = if generation.invader && fast_path {
         0
     } else {
         CHAIN_OFFSET_IO_REQUEST
     };
     let flags = if generation.invader {
-        IEEE_SGE_FLAGS_CHAIN_ELEMENT
+        ieee::CHAIN_ELEMENT
     } else {
-        IEEE_SGE_FLAGS_CHAIN_ELEMENT | MPI2_IEEE_SGE_FLAGS_IOCPLBNTA_ADDR
+        ieee::CHAIN_ELEMENT | ieee::IOCPLBNTA_ADDR
     };
     put_ieee_sge(
         frame,
-        off::SGL + in_main * SGE_BYTES,
+        off::SGL + in_main * IEEE_SGE_BYTES,
         chain_addr,
-        (rest * SGE_BYTES) as u32,
+        (rest * IEEE_SGE_BYTES) as u32,
         flags,
     );
-    chain[..rest * SGE_BYTES].fill(0);
+    chain[..rest * IEEE_SGE_BYTES].fill(0);
     for (j, s) in segs[in_main..].iter().enumerate() {
-        put_ieee_sge(chain, j * SGE_BYTES, s.addr.0, s.len, eol(in_main + j));
+        put_ieee_sge(chain, j * IEEE_SGE_BYTES, s.addr.0, s.len, eol(in_main + j));
     }
-    Some(rest * SGE_BYTES)
+    Some(rest * IEEE_SGE_BYTES)
 }
 
 /// `build_mpt_mfi_pass_thru()`: a request frame that hands the firmware
@@ -647,15 +525,15 @@ fn put_sgl(
 #[must_use]
 pub fn mfi_passthru(mfi: u64) -> [u8; IO_FRAME_SIZE] {
     let mut b = [0u8; IO_FRAME_SIZE];
-    b[off::FUNCTION] = function::PASSTHRU_IO_REQUEST;
-    b[off::SGL_OFFSET0] = (off::SGL / 4) as u8;
-    b[off::CHAIN_OFFSET] = CHAIN_OFFSET_MFI_PTHRU;
+    b[hdr::FUNCTION] = function::PASSTHRU_IO_REQUEST;
+    b[scsi_io::off::SGL_OFFSET0] = (off::SGL / 4) as u8;
+    b[hdr::CHAIN_OFFSET] = CHAIN_OFFSET_MFI_PTHRU;
     put_ieee_sge(
         &mut b,
         off::SGL,
         mfi,
         MFI_FRAME_SIZE,
-        IEEE_SGE_FLAGS_CHAIN_ELEMENT | MPI2_IEEE_SGE_FLAGS_IOCPLBNTA_ADDR,
+        ieee::CHAIN_ELEMENT | ieee::IOCPLBNTA_ADDR,
     );
     b
 }
@@ -679,15 +557,17 @@ impl IoStatus {
         Self {
             status: b.u8_at(off::RAID_CONTEXT + ctx::STATUS),
             ex_status: b.u8_at(off::RAID_CONTEXT + ctx::EX_STATUS),
-            data_length: b.u32_at(off::DATA_LENGTH),
+            data_length: b.u32_at(scsi_io::off::DATA_LENGTH),
         }
     }
 }
 
-/// `struct MPI2_IOC_INIT_REQUEST`, as `megasas_ioc_init_fusion()` fills it.
+/// The `MPI2_IOC_INIT_REQUEST` values `megasas_ioc_init_fusion()` chooses;
+/// the rest are MegaRAID constants ([`MPI2_HEADER_VERSION`],
+/// [`MR_DEFAULT_NVME_PAGE_SHIFT`], [`IO_FRAME_SIZE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IocInit {
-    /// `MsgFlags`: [`MPI2_IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE`] or 0.
+pub struct FusionIocInit {
+    /// `MsgFlags`: `IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE` or 0.
     pub msg_flags: u8,
     /// `HostMSIxVectors`.
     pub msix_vectors: u8,
@@ -704,45 +584,48 @@ pub struct IocInit {
     pub timestamp: u64,
 }
 
-impl IocInit {
+impl FusionIocInit {
+    /// The full request.
+    #[must_use]
+    pub fn request(&self) -> IocInit {
+        IocInit {
+            msg_flags: self.msg_flags,
+            msg_version: MPI2_VERSION,
+            header_version: MPI2_HEADER_VERSION,
+            host_page_size: MR_DEFAULT_NVME_PAGE_SHIFT,
+            host_msix_vectors: self.msix_vectors,
+            system_request_frame_size: (IO_FRAME_SIZE / 4) as u16,
+            reply_descriptor_post_queue_depth: self.reply_depth,
+            sense_buffer_address_high: self.sense_high,
+            system_request_frame_base_address: self.request_base,
+            reply_descriptor_post_queue_address: self.reply_base,
+            time_stamp: self.timestamp,
+            ..IocInit::default()
+        }
+    }
+
     /// Encode.
     #[must_use]
-    pub fn to_bytes(&self) -> [u8; IOC_INIT_REQUEST_SIZE] {
-        let mut b = [0u8; IOC_INIT_REQUEST_SIZE];
-        b[0x00] = MPI2_WHOINIT_HOST_DRIVER;
-        b[0x03] = function::IOC_INIT;
-        b[0x07] = self.msg_flags;
-        put16(&mut b, 0x0C, MPI2_VERSION);
-        put16(&mut b, 0x0E, MPI2_HEADER_VERSION);
-        b[0x16] = MR_DEFAULT_NVME_PAGE_SHIFT;
-        b[0x17] = self.msix_vectors;
-        put16(&mut b, 0x1A, (IO_FRAME_SIZE / 4) as u16);
-        put16(&mut b, 0x1C, self.reply_depth);
-        put32(&mut b, 0x20, self.sense_high);
-        put64(&mut b, 0x28, self.request_base);
-        put64(&mut b, 0x30, self.reply_base);
-        put64(&mut b, 0x40, self.timestamp);
-        b
+    pub fn to_bytes(&self) -> [u8; IOC_INIT_REQUEST_BYTES] {
+        self.request().to_bytes()
     }
 
     /// Decode (for models); `None` unless it is an IOC INIT from a host
     /// driver with 256-byte frames.
     #[must_use]
     pub fn parse<B: ByteSource + ?Sized>(b: &B) -> Option<Self> {
-        if b.u8_at(0x00) != MPI2_WHOINIT_HOST_DRIVER
-            || b.u8_at(0x03) != function::IOC_INIT
-            || usize::from(b.u16_at(0x1A)) * 4 != IO_FRAME_SIZE
-        {
+        let r = IocInit::parse_host(b)?;
+        if usize::from(r.system_request_frame_size) * 4 != IO_FRAME_SIZE {
             return None;
         }
         Some(Self {
-            msg_flags: b.u8_at(0x07),
-            msix_vectors: b.u8_at(0x17),
-            reply_depth: b.u16_at(0x1C),
-            sense_high: b.u32_at(0x20),
-            request_base: b.u64_at(0x28),
-            reply_base: b.u64_at(0x30),
-            timestamp: b.u64_at(0x40),
+            msg_flags: r.msg_flags,
+            msix_vectors: r.host_msix_vectors,
+            reply_depth: r.reply_descriptor_post_queue_depth,
+            sense_high: r.sense_buffer_address_high,
+            request_base: r.system_request_frame_base_address,
+            reply_base: r.reply_descriptor_post_queue_address,
+            timestamp: r.time_stamp,
         })
     }
 }
@@ -816,7 +699,7 @@ pub fn ioc_init_frame(capabilities: u32, ioc_init: u64) -> [u8; 64] {
     put32(&mut b, 0x04, capabilities);
     put16(&mut b, mfi::FLAGS, flags::DONT_POST_IN_REPLY_QUEUE);
     // linux: replyqueue_mask stays 0 in latency performance mode.
-    put32(&mut b, mfi::DATA_XFER_LEN, IOC_INIT_REQUEST_SIZE as u32);
+    put32(&mut b, mfi::DATA_XFER_LEN, IOC_INIT_REQUEST_BYTES as u32);
     put32(&mut b, mfi::W18, ioc_init as u32);
     put32(&mut b, mfi::W1C, (ioc_init >> 32) as u32);
     b
@@ -860,26 +743,17 @@ mod tests {
         assert_eq!(reply_q_depth(1007), 2016);
         assert_eq!(reply_q_depth(1008), 2048);
         assert_eq!(reply_q_depth(15), 32);
-        assert_eq!(IocInit::parse(&[0u8; 0x48][..]), None);
+        assert_eq!(FusionIocInit::parse(&[0u8; 0x48][..]), None);
     }
 
     #[test]
     fn descriptors() {
-        let d = RequestDescriptor::new(MEGASAS_REQ_DESCRIPT_FLAGS_LD_IO, 3, 0x123, 7);
+        let d = request(MEGASAS_REQ_DESCRIPT_FLAGS_LD_IO, 3, 0x123, 7);
         assert_eq!(d.flags, 0xe);
-        assert_eq!(d.word(), 0x0007_0000_0123_030e);
-        assert_eq!(RequestDescriptor::from_word(d.word()), d);
-        assert_eq!(d.kind(), 7);
+        assert_eq!(d.encode(), 0x0007_0000_0123_030e);
+        assert_eq!(RequestWord::decode(d.encode()), d);
+        assert_eq!(request_kind(d), 7);
         assert_eq!(d.low(), 0x0123_030e);
-        assert_eq!(ReplyDescriptor::decode(u64::MAX), None);
-        assert_eq!(
-            ReplyDescriptor::decode(ReplyDescriptor::success(2, 9)),
-            Some(ReplyDescriptor {
-                flags: 0,
-                msix: 2,
-                smid: 9
-            })
-        );
         assert_eq!(host_index_write(10, 5, true), (Some(1), 0x0200_0005));
         assert_eq!(host_index_write(10, 5, false), (None, 0x0a00_0005));
     }
@@ -892,13 +766,13 @@ mod tests {
         let mut c = [0u8; CHAIN_FRAME_BYTES];
         let e = encode_io(&generation(AdapterType::Invader), &r, &segs, &mut f, &mut c).unwrap();
         assert_eq!(e.kind, MEGASAS_REQ_DESCRIPT_FLAGS_NO_LOCK);
-        assert_eq!(f[off::FUNCTION], function::LD_IO_REQUEST);
+        assert_eq!(f[hdr::FUNCTION], function::LD_IO_REQUEST);
         assert_eq!(f[off::RAID_CONTEXT], 0x12);
         assert_eq!(f[off::RAID_CONTEXT + ctx::REG_LOCK_FLAGS], 0x08);
         assert_eq!(f[off::RAID_CONTEXT + ctx::NUM_SGE_V1], 1);
         assert_eq!(ieee_sge(&f[..], off::SGL, 0), (0x4000, 2048, 0x40));
-        assert_eq!(f[..].u32_at(off::SENSE_LOW), 0x2345_6780);
-        assert_eq!(f[..].u32_at(off::CONTROL), MPI2_SCSIIO_CONTROL_READ);
+        assert_eq!(f[..].u32_at(scsi_io::off::SENSE_LOW), 0x2345_6780);
+        assert_eq!(f[..].u32_at(scsi_io::off::CONTROL), control::READ);
         let e = encode_io(&generation(AdapterType::Aero), &r, &segs, &mut f, &mut c).unwrap();
         assert_eq!(e.kind, MEGASAS_REQ_DESCRIPT_FLAGS_LD_IO);
         assert_eq!(f[..].u16_at(off::RAID_CONTEXT), 0x12);
@@ -927,24 +801,24 @@ mod tests {
             (e.kind, e.dev_handle),
             (MPI2_REQ_DESCRIPT_FLAGS_FP_IO, 0xFFFF)
         );
-        assert_eq!(f[off::FUNCTION], function::SCSI_IO_REQUEST);
+        assert_eq!(f[hdr::FUNCTION], mpi2::function::SCSI_IO_REQUEST);
         assert_eq!(f[off::RAID_CONTEXT + ctx::RAID_FLAGS], 0x10);
-        assert_eq!(f[..].u16_at(off::IO_FLAGS), 0x4000 | 0xa);
+        assert_eq!(f[..].u16_at(scsi_io::off::IO_FLAGS), 0x4000 | 0xa);
         assert_eq!(f[..].u16_at(off::RAID_CONTEXT + ctx::TIMEOUT), 91);
         let r = req(Command::inquiry(36), true);
         let e = encode_io(&generation(AdapterType::Invader), &r, &[], &mut f, &mut c).unwrap();
         assert_eq!(e.kind, MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO);
-        assert_eq!(f[off::FUNCTION], function::LD_IO_REQUEST);
-        assert_eq!(f[..].u16_at(off::DEV_HANDLE), 3);
+        assert_eq!(f[hdr::FUNCTION], function::LD_IO_REQUEST);
+        assert_eq!(f[..].u16_at(scsi_io::off::DEV_HANDLE), 3);
     }
 
     #[test]
     fn passthru_and_init() {
         let p = mfi_passthru(0x8000_0100);
-        assert_eq!(p[off::FUNCTION], 0xF0);
-        assert_eq!(p[off::CHAIN_OFFSET], 8);
+        assert_eq!(p[hdr::FUNCTION], 0xF0);
+        assert_eq!(p[hdr::CHAIN_OFFSET], 8);
         assert_eq!(ieee_sge(&p[..], off::SGL, 0), (0x8000_0100, 256, 0x83));
-        let i = IocInit {
+        let i = FusionIocInit {
             msg_flags: 1,
             msix_vectors: 4,
             reply_depth: 2032,
@@ -953,7 +827,15 @@ mod tests {
             reply_base: 0x20_0000,
             timestamp: 77,
         };
-        assert_eq!(IocInit::parse(&i.to_bytes()[..]), Some(i));
+        assert_eq!(FusionIocInit::parse(&i.to_bytes()[..]), Some(i));
+        // megasas_ioc_init_fusion()'s constants.
+        let bytes = i.to_bytes();
+        assert_eq!(&bytes[0x0c..0x10], &[0x00, 0x02, 0x00, 0x10]);
+        assert_eq!(bytes[0x16], 12);
+        assert_eq!(bytes[..].u16_at(0x1a), 64);
+        let mut other_frames = bytes;
+        other_frames[mpi2::ioc_init::off::SYSTEM_REQUEST_FRAME_SIZE] = 32;
+        assert_eq!(FusionIocInit::parse(&other_frames[..]), None);
         let f = ioc_init_frame(0x1234, 0x5_0000_0040);
         assert_eq!(f[..].u32_at(0x18), 0x40);
         assert_eq!(f[..].u32_at(0x1c), 5);
@@ -1003,8 +885,8 @@ mod tests {
             if chained {
                 let (a, l, fl) = ieee_sge(&f[..], off::SGL, MAX_SGE_IN_MAIN - 1);
                 prop_assert_eq!(a, 0x9000);
-                prop_assert_eq!(l as usize, (n - main) * SGE_BYTES);
-                prop_assert_ne!(fl & IEEE_SGE_FLAGS_CHAIN_ELEMENT, 0);
+                prop_assert_eq!(l as usize, (n - main) * IEEE_SGE_BYTES);
+                prop_assert_ne!(fl & ieee::CHAIN_ELEMENT, 0);
                 for j in 0..n - main {
                     got.push(ieee_sge(&c[..], 0, j));
                 }
@@ -1014,7 +896,7 @@ mod tests {
                 prop_assert_eq!(*a, segs[i].addr.0);
                 prop_assert_eq!(*l, segs[i].len);
                 let last = i + 1 == n;
-                prop_assert_eq!(*fl == IEEE_SGE_FLAGS_END_OF_LIST, last && g.invader);
+                prop_assert_eq!(*fl == ieee::END_OF_LIST, last && g.invader);
             }
             let count = if matches!(g.raid_context, RaidContext::V2) {
                 usize::from(f[..].u16_at(off::RAID_CONTEXT + ctx::NUM_SGE_V2) & 0xfff)
@@ -1027,9 +909,9 @@ mod tests {
         /// Request descriptors round-trip through the posted word.
         #[test]
         fn request_descriptor_roundtrip(kind in 0u8..8, msix in any::<u8>(), smid in any::<u16>(), dh in any::<u16>()) {
-            let d = RequestDescriptor::new(kind, msix, smid, dh);
-            prop_assert_eq!(RequestDescriptor::from_word(d.word()), d);
-            prop_assert_eq!(d.kind(), kind);
+            let d = request(kind, msix, smid, dh);
+            prop_assert_eq!(RequestWord::decode(d.encode()), d);
+            prop_assert_eq!(request_kind(d), kind);
         }
     }
 }

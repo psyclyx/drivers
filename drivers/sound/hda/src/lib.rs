@@ -14,8 +14,8 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`regs`] | the controller register map with Linux's `AZX_REG_*`/`SD_*` names, the stream descriptor block as a window, the Skylake capability structures |
-//! | [`wire`] | CORB verbs, RIRB responses, BDL entries, the stream format word, codec parameter decoders, pin default configurations, control payloads; pure, usable alone |
+//! | [`regs`] | the controller register map with Linux's `AZX_REG_*`/`SD_*` names, the stream descriptor block as a window, the Skylake capability structures (the layouts shared with `pure-sof` come from `hda-core`) |
+//! | [`wire`] | CORB verbs, RIRB responses, BDL entries and the stream format word (`hda-spec`'s), codec parameter decoders, pin default configurations, control payloads; pure, usable alone |
 //! | [`cmd`] | the CORB producer, the RIRB consumer with per-codec response matching, the unsolicited queue, the immediate command interface (sync) |
 //! | [`ctrl`] | `Config`/`Timeouts`/`VerbRecovery`, the async control path: link reset, chip init, codec detection, verbs as sync submit/poll/escalate primitives under an `async` `exec_verb`, `IrqHandle`/`Irq`, stream start/stop with `SSYNC` |
 //! | [`stream`] | one stream descriptor: BDL construction from `Segment`s, reset/setup, position by `LPIB`/position buffer/VIA/AMD methods, the IRQ timing check |

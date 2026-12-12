@@ -8,12 +8,15 @@ use megaraid_sas::quirks::AdapterType;
 use megaraid_sas::regs::{self, FUSION_DOORBELL_BUSY, ScratchPad1};
 use megaraid_sas::wire::frame::{cmd, off as mfi};
 use megaraid_sas::wire::mpt::{
-    self, IEEE_SGE_FLAGS_CHAIN_ELEMENT, IEEE_SGE_FLAGS_END_OF_LIST, IO_FRAME_SIZE, IocInit,
-    MEGASAS_REQ_DESCRIPT_FLAGS_MFA, MPI2_IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE,
-    MPI2_SCSIIO_CONTROL_WRITE, MR_RAID_FLAGS_IO_SUB_TYPE_SYSTEM_PD, RDPQ_ENTRY_BYTES,
-    ReplyDescriptor, RequestDescriptor, ctx, function, off,
+    self, FusionIocInit, IO_FRAME_SIZE, MEGASAS_REQ_DESCRIPT_FLAGS_MFA,
+    MR_RAID_FLAGS_IO_SUB_TYPE_SYSTEM_PD, ctx, function, off, request_kind,
 };
 use megaraid_sas::wire::{Dcmd, Header, MfiStatus};
+use mpi2::desc::{ReplyDescriptor, RequestWord};
+use mpi2::hdr;
+use mpi2::ioc_init::{IOC_INIT_REQUEST_BYTES, IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE, RDPQ_ENTRY_BYTES};
+use mpi2::scsi_io::{self, control};
+use mpi2::sge::{IEEE_SGE_BYTES, ieee};
 use scsi::Status;
 use sim::Bus;
 
@@ -250,8 +253,8 @@ impl MegasasModel {
         {
             return;
         }
-        let d = RequestDescriptor::from_word(w);
-        if d.kind() == MEGASAS_REQ_DESCRIPT_FLAGS_MFA {
+        let d = RequestWord::decode(w);
+        if request_kind(d) == MEGASAS_REQ_DESCRIPT_FLAGS_MFA {
             let frame = (w & 0xffff_ff00) | (w >> 32) << 32;
             let mut hb = [0u8; 64];
             bus.read(BusAddr(frame), &mut hb);
@@ -284,7 +287,7 @@ impl MegasasModel {
         let mut fb = [0u8; IO_FRAME_SIZE];
         bus.read(BusAddr(fa), &mut fb);
         let operational = self.state == megaraid_sas::regs::FwState::Operational;
-        match fb[off::FUNCTION] {
+        match fb[hdr::FUNCTION] {
             function::PASSTHRU_IO_REQUEST => {
                 let (mfa, _, _) = mpt::ieee_sge(&fb[..], off::SGL, 0);
                 let mut hb = [0u8; 64];
@@ -317,7 +320,7 @@ impl MegasasModel {
                     }),
                 });
             }
-            function::LD_IO_REQUEST | function::SCSI_IO_REQUEST => {
+            function::LD_IO_REQUEST | mpi2::function::SCSI_IO_REQUEST => {
                 let r = if operational {
                     self.exec_mpt_scsi(bus, &fb)
                 } else {
@@ -328,7 +331,7 @@ impl MegasasModel {
                         target: (false, 0, 0),
                     }
                 };
-                self.record(fb[off::FUNCTION], d, None, Some(r.target), r.status);
+                self.record(fb[hdr::FUNCTION], d, None, Some(r.target), r.status);
                 self.pending.push_back(Pending {
                     at: self.now + self.cfg.completion_latency,
                     frame: fa,
@@ -354,14 +357,14 @@ impl MegasasModel {
     fn record(
         &mut self,
         c: u8,
-        d: RequestDescriptor,
+        d: RequestWord,
         opcode: Option<u32>,
         scsi: Option<(bool, u8, u8)>,
         status: MfiStatus,
     ) {
         self.executed.push(Executed {
             cmd: c,
-            desc: Some((d.kind(), d.msix, d.smid)),
+            desc: Some((request_kind(d), d.msix, d.smid)),
             opcode,
             context: u32::from(d.smid),
             frames: 1,
@@ -376,9 +379,9 @@ impl MegasasModel {
             return MfiStatus(0x32);
         }
         let at = u64::from(hb.u32_at(mfi::W18)) | u64::from(hb.u32_at(mfi::W1C)) << 32;
-        let mut rb = [0u8; mpt::IOC_INIT_REQUEST_SIZE];
+        let mut rb = [0u8; IOC_INIT_REQUEST_BYTES];
         bus.read(BusAddr(at), &mut rb);
-        let Some(req) = IocInit::parse(&rb[..]) else {
+        let Some(req) = FusionIocInit::parse(&rb[..]) else {
             return MfiStatus::INVALID_PARAMETER;
         };
         let count = u32::from(req.msix_vectors.max(1));
@@ -390,7 +393,7 @@ impl MegasasModel {
         {
             return MfiStatus::INVALID_PARAMETER;
         }
-        let rdpq = req.msg_flags & MPI2_IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE != 0;
+        let rdpq = req.msg_flags & IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE != 0;
         if rdpq && !(f.rdpq && f.invader()) {
             return MfiStatus::INVALID_PARAMETER;
         }
@@ -426,10 +429,10 @@ impl MegasasModel {
                 return None;
             }
             let (a, l, fl) = mpt::ieee_sge(fb, off::SGL, i);
-            if fl & IEEE_SGE_FLAGS_CHAIN_ELEMENT != 0 {
+            if fl & ieee::CHAIN_ELEMENT != 0 {
                 let mut c = vec![0u8; l as usize];
                 bus.read(BusAddr(a), &mut c);
-                for j in 0..(l as usize / mpt::SGE_BYTES) {
+                for j in 0..(l as usize / IEEE_SGE_BYTES) {
                     if out.len() == n {
                         break;
                     }
@@ -447,7 +450,7 @@ impl MegasasModel {
             return None;
         }
         // Invader and later end the list explicitly.
-        if n > 0 && self.fmodel().invader() && last_flags & IEEE_SGE_FLAGS_END_OF_LIST == 0 {
+        if n > 0 && self.fmodel().invader() && last_flags & ieee::END_OF_LIST == 0 {
             return None;
         }
         Some(out)
@@ -461,17 +464,17 @@ impl MegasasModel {
         } else {
             usize::from(fb[rc + ctx::NUM_SGE_V1]) | usize::from(fb[rc + ctx::NUM_SGE_EXT_V1]) << 8
         };
-        let cdb_len = usize::from(fb.u16_at(off::IO_FLAGS) & 0x3f).min(16);
-        let cdb = fb[off::CDB..off::CDB + cdb_len].to_vec();
-        let lun = fb[off::LUN + 1];
+        let cdb_len = usize::from(fb.u16_at(scsi_io::off::IO_FLAGS) & 0x3f).min(16);
+        let cdb = fb[scsi_io::off::CDB..scsi_io::off::CDB + cdb_len].to_vec();
+        let lun = fb[scsi_io::off::LUN + 1];
         let bad = |target| ScsiDone {
             status: MfiStatus::DEVICE_NOT_FOUND,
             ex_status: 0,
             data_length: 0,
             target,
         };
-        let (logical, target) = if fb[off::FUNCTION] == function::LD_IO_REQUEST {
-            let dh = fb.u16_at(off::DEV_HANDLE);
+        let (logical, target) = if fb[hdr::FUNCTION] == function::LD_IO_REQUEST {
+            let dh = fb.u16_at(scsi_io::off::DEV_HANDLE);
             if dh != fb.u16_at(rc + ctx::VD_TGT_ID) || dh > 255 {
                 return bad((true, dh as u8, cdb.first().copied().unwrap_or(0)));
             }
@@ -505,7 +508,7 @@ impl MegasasModel {
         let Some(disk) = disks.get_mut(usize::from(target)) else {
             return bad(info);
         };
-        let write = fb.u32_at(off::CONTROL) & MPI2_SCSIIO_CONTROL_WRITE != 0;
+        let write = fb.u32_at(scsi_io::off::CONTROL) & control::WRITE != 0;
         let out = if write {
             let want = disk.data_out_len(&cdb);
             let mut d = vec![0u8; want];
@@ -535,8 +538,11 @@ impl MegasasModel {
             st => {
                 if !rsp.sense.is_empty() {
                     let hi = self.fstate.init.as_ref().map_or(0, |i| i.sense_high);
-                    let lo = fb.u32_at(off::SENSE_LOW);
-                    let n = rsp.sense.len().min(usize::from(fb[off::SENSE_LENGTH]));
+                    let lo = fb.u32_at(scsi_io::off::SENSE_LOW);
+                    let n = rsp
+                        .sense
+                        .len()
+                        .min(usize::from(fb[scsi_io::off::SENSE_LENGTH]));
                     bus.write(
                         BusAddr(u64::from(lo) | u64::from(hi) << 32),
                         &rsp.sense[..n],
@@ -560,7 +566,10 @@ impl MegasasModel {
                     BusAddr(rc + ctx::EX_STATUS as u64),
                     &[p.scsi_status, p.status.0],
                 );
-                bus.write_u32_le(BusAddr(fa + off::DATA_LENGTH as u64), d.data_length);
+                bus.write_u32_le(
+                    BusAddr(fa + scsi_io::off::DATA_LENGTH as u64),
+                    d.data_length,
+                );
             }
             None => bus.write(BusAddr(p.frame + mfi::CMD_STATUS as u64), &[p.status.0]),
         }
@@ -580,7 +589,7 @@ impl MegasasModel {
         };
         bus.write_u64_le(
             BusAddr(r.base + u64::from(r.head) * 8),
-            ReplyDescriptor::success(msix, smid),
+            ReplyDescriptor::Success { msix, smid }.encode(),
         );
         r.head = (r.head + 1) % depth;
         if r.head == r.host {

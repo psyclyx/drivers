@@ -39,11 +39,7 @@ impl RetaLayout {
 #[inline]
 #[must_use]
 pub fn key_words(key: &[u8; KEY_BYTES]) -> [u32; 10] {
-    let mut w = [0u32; 10];
-    for (i, word) in w.iter_mut().enumerate() {
-        *word = u32::from_le_bytes([key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]);
-    }
-    w
+    eth::rss::le_dwords(key)
 }
 
 /// `*_setup_mrqc()`'s default table: entry `j` maps to queue
@@ -63,16 +59,7 @@ pub fn default_indir_table(queues: u8) -> [u8; RETA_SIZE] {
 #[inline]
 #[must_use]
 pub fn reta_words(table: &[u8; RETA_SIZE], layout: RetaLayout) -> [u32; RETA_SIZE / 4] {
-    let mut w = [0u32; RETA_SIZE / 4];
-    for (i, word) in w.iter_mut().enumerate() {
-        let mut v = 0u32;
-        for j in (0..4).rev() {
-            v <<= 8;
-            v |= u32::from(table[4 * i + j]);
-        }
-        *word = v << layout.shift;
-    }
-    w
+    eth::rss::le_dwords::<{ RETA_SIZE / 4 }>(table).map(|w| w << layout.shift)
 }
 
 /// The queue the table sends `hash` to: its low seven bits index the
@@ -80,8 +67,7 @@ pub fn reta_words(table: &[u8; RETA_SIZE], layout: RetaLayout) -> [u32; RETA_SIZ
 #[inline]
 #[must_use]
 pub fn reta_queue(words: &[u32; RETA_SIZE / 4], layout: RetaLayout, hash: u32) -> u8 {
-    let idx = (hash & 0x7F) as usize;
-    (((words[idx / 4] >> (8 * (idx % 4))) as u8) >> layout.shift) & layout.mask
+    (eth::rss::dword_byte(words, (hash & 0x7F) as usize) >> layout.shift) & layout.mask
 }
 
 /// `*_setup_mrqc()`'s `MRQC` hash fields: IPv4, IPv4/TCP, IPv6,

@@ -16,6 +16,7 @@ model-of = "pure-megaraid-sas"
 
 [dependencies]
 hw.workspace = true
+mpi2.workspace = true
 sim.workspace = true
 scsi.workspace = true
 scsi-model.workspace = true

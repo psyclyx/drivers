@@ -67,9 +67,8 @@ use std::time::Duration;
 
 use hw::{BusAddr, ByteSource, Instant, PciId};
 use ice::quirks::{MacInfo, MacType, dev_id, mac_type};
-use ice::regs::{self, ADMINQ, CqRegs, MAILBOXQ};
-use ice::wire::aq::{self, AqFlags, AqRc, DESC_SIZE, Desc, Version, opc};
-use ice::wire::caps::{self, Elem};
+use ice::regs::{self, ADMINQ, MAILBOXQ};
+use ice::wire::aq::{Version, opc};
 use ice::wire::ctx::RxqCtx;
 use ice::wire::ddp::{self, Meta, PkgInfo, PkgVer};
 use ice::wire::desc::{self, RxStatus0, RxWriteback, Tso, TxCmd, TxCtx, TxData};
@@ -80,6 +79,10 @@ use ice::wire::sched::{self, Node, elem_type};
 use ice::wire::txq::AddedTxq;
 use ice::wire::vlan::{self, VlanModeParams};
 use ice::wire::vsi::{self, Rule, SwCfgElem, VsiProps};
+use libie::caps::{self, Elem};
+use libie::cq::{CqLen, CqRegs, HEAD_MASK};
+use libie::desc::{AqFlags, AqRc, DESC_SIZE, Desc};
+use libie::res;
 use sim::regfile::DwordRegs;
 use sim::{Ctx, Device, Presence, Width};
 
@@ -485,7 +488,7 @@ impl IceModel {
             Fault::BlankNvm => self.set(regs::GLNVM_FLA.offset, 0),
             Fault::AqCritical => {
                 let v = self.get(regs::PF_FW_ATQLEN.offset);
-                self.set(regs::PF_FW_ATQLEN.offset, v | regs::CqLen::CRIT.mask());
+                self.set(regs::PF_FW_ATQLEN.offset, v | CqLen::CRIT.mask());
             }
             _ => {}
         }
@@ -867,10 +870,10 @@ impl IceModel {
         u64::from(self.get(bal.offset)) | (u64::from(self.get(bah.offset)) << 32)
     }
 
-    fn ring_len(&self, len: hw::Reg<regs::CqLen>) -> Option<u32> {
-        let v = regs::CqLen(self.get(len.offset));
-        (v.is_set(regs::CqLen::ENABLE) && !v.is_set(regs::CqLen::CRIT))
-            .then(|| v.get(regs::CqLen::LEN))
+    fn ring_len(&self, len: hw::Reg<CqLen>) -> Option<u32> {
+        let v = CqLen(self.get(len.offset));
+        (v.is_set(CqLen::ENABLE) && !v.is_set(CqLen::CRIT))
+            .then(|| v.get(CqLen::LEN))
             .filter(|l| *l >= 2)
     }
 
@@ -883,7 +886,7 @@ impl IceModel {
         let tail = self.get(q.arqt.offset);
         if head == tail || head >= len {
             let v = self.get(q.arqlen.offset);
-            self.set(q.arqlen.offset, v | regs::CqLen::OVFL.mask());
+            self.set(q.arqlen.offset, v | CqLen::OVFL.mask());
             return false;
         }
         let base = self.ring_base(q.arqbal, q.arqbah) + u64::from(head) * DESC_SIZE as u64;
@@ -986,8 +989,8 @@ impl IceModel {
         }
         let buf = Self::read_buf(cx, &d);
         match d.opcode {
-            opc::GET_VER => Answer::ok(self.cfg.version().to_desc(d)),
-            opc::Q_SHUTDOWN | opc::CLEAR_PXE_MODE | opc::SET_MAC_CFG => {
+            libie::opc::GET_VER => Answer::ok(self.cfg.version().to_desc(d)),
+            libie::opc::Q_SHUTDOWN | opc::CLEAR_PXE_MODE | opc::SET_MAC_CFG => {
                 if d.opcode == opc::SET_MAC_CFG {
                     self.max_frame = d.p16(0);
                 }
@@ -999,11 +1002,11 @@ impl IceModel {
                 self.txqs.clear();
                 Answer::ok(d)
             }
-            opc::REQ_RES => self.req_res(d),
-            opc::RELEASE_RES => {
+            libie::opc::REQ_RES => self.req_res(d),
+            libie::opc::RELEASE_RES => {
                 match d.p16(0) {
-                    aq::res::NVM => self.nvm_owned = false,
-                    aq::res::GLBL_LOCK if self.glbl == Lock::Ours => {
+                    res::NVM => self.nvm_owned = false,
+                    res::GLBL_LOCK if self.glbl == Lock::Ours => {
                         self.glbl = if self.pkg_complete {
                             Lock::Done
                         } else {
@@ -1014,8 +1017,8 @@ impl IceModel {
                 }
                 Answer::ok(d)
             }
-            opc::LIST_DEV_CAPS | opc::LIST_FUNC_CAPS => {
-                let elems = self.caps(d.opcode == opc::LIST_DEV_CAPS);
+            libie::opc::LIST_DEV_CAPS | libie::opc::LIST_FUNC_CAPS => {
+                let elems = self.caps(d.opcode == libie::opc::LIST_DEV_CAPS);
                 let n = elems.len();
                 let bytes: Vec<u8> = elems.iter().flat_map(Elem::encode).collect();
                 if bytes.len() > usize::from(d.datalen) {
@@ -1150,31 +1153,31 @@ impl IceModel {
     fn req_res(&mut self, d: Desc) -> Answer {
         let id = d.p16(0);
         match id {
-            aq::res::NVM => {
+            res::NVM => {
                 if self.nvm_owned {
                     return Answer::err(d.with_p32(4, 1000), AqRc::Ebusy);
                 }
                 self.nvm_owned = true;
                 Answer::ok(d.with_p32(4, d.p32(4).min(180_000)))
             }
-            aq::res::GLBL_LOCK => match self.glbl {
-                Lock::Done => Answer::ok(d.with_p16(12, aq::res::GLBL_DONE)),
+            res::GLBL_LOCK => match self.glbl {
+                Lock::Done => Answer::ok(d.with_p16(12, res::GLBL_DONE)),
                 _ if self.glbl_busy > 0 => {
                     self.glbl_busy -= 1;
                     Answer::err(
-                        d.with_p16(12, aq::res::GLBL_IN_PROG).with_p32(4, 3000),
+                        d.with_p16(12, res::GLBL_IN_PROG).with_p32(4, 3000),
                         AqRc::Eio,
                     )
                 }
                 Lock::Ours => Answer::err(
-                    d.with_p16(12, aq::res::GLBL_IN_PROG).with_p32(4, 3000),
+                    d.with_p16(12, res::GLBL_IN_PROG).with_p32(4, 3000),
                     AqRc::Eio,
                 ),
                 Lock::Free => {
                     self.glbl = Lock::Ours;
                     self.pkg_complete = false;
                     self.downloaded.clear();
-                    Answer::ok(d.with_p16(12, aq::res::GLBL_SUCCESS).with_p32(4, 5000))
+                    Answer::ok(d.with_p16(12, res::GLBL_SUCCESS).with_p32(4, 5000))
                 }
             },
             _ => Answer::err(d, AqRc::Einval),
@@ -2045,7 +2048,7 @@ impl IceModel {
             };
         }
         if off == ADMINQ.atqlen.offset && self.has(|f| matches!(f, Fault::AqCritical)) {
-            return self.get(off) | regs::CqLen::CRIT.mask();
+            return self.get(off) | CqLen::CRIT.mask();
         }
         if off == regs::PFINT_OICR.offset {
             let v = self.get(off);
@@ -2092,10 +2095,10 @@ impl IceModel {
                 || o == MAILBOXQ.arqlen.offset =>
             {
                 // critical stays once firmware set it (AqCritical)
-                let crit = self.get(o) & regs::CqLen::CRIT.mask();
+                let crit = self.get(o) & CqLen::CRIT.mask();
                 self.set(
                     o,
-                    v | if v & regs::CqLen::ENABLE.mask() != 0 {
+                    v | if v & CqLen::ENABLE.mask() != 0 {
                         crit
                     } else {
                         0
@@ -2107,7 +2110,7 @@ impl IceModel {
                 || o == MAILBOXQ.atqh.offset
                 || o == MAILBOXQ.arqh.offset =>
             {
-                self.set(o, v & regs::CQ_HEAD_MASK);
+                self.set(o, v & HEAD_MASK);
             }
             o if (regs::QTX_COMM_DBELL.offset
                 ..regs::QTX_COMM_DBELL.offset + 4 * regs::MAX_TX_QUEUES)

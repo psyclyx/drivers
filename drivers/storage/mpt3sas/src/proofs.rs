@@ -1,15 +1,16 @@
 //! Kani harnesses for the pure functions: queue depth arithmetic, ring
-//! indices, descriptors, SGL capacities, host index encodings, event
+//! indices, SGL capacities, host index encodings, event
 //! masks, the 4 GiB window check and the escalation ladder.
 
 use crate::ctrl::{Escalation, RecoveryState, next_escalation};
 use crate::queue::{Choice, Geometry, depths, next, same_4gb};
 use crate::quirks::{Board, MpiVersion, Quirks};
 use crate::regs::IocState;
-use crate::wire::desc::{ReplyDescriptor, RequestDescriptor};
 use crate::wire::event::{TopoReason, unmask, unmasked};
 use crate::wire::ioc::IocFacts;
-use crate::wire::sgl::{IEEE_SGE_BYTES, MPI_SGE_BYTES, SGL_OFFSET, SgeFormat, SglShape};
+use crate::wire::sgl::{SgeFormat, SglShape};
+use mpi2::scsi_io::off::SGL as SGL_OFFSET;
+use mpi2::sge::{IEEE_SGE_BYTES, MPI_SGE_BYTES};
 
 /// `_base_allocate_memory_pools()`'s depths: the post queue is a multiple
 /// of 16 within the IOC's maximum, the free queue is the requests plus 64,
@@ -39,45 +40,6 @@ fn next_in_ring() {
     let n = next(i, depth);
     assert!(n < depth);
     assert!(n == i + 1 || (n == 0 && u32::from(i) + 1 == u32::from(depth)));
-}
-
-/// Every request descriptor decodes to itself.
-#[kani::proof]
-fn request_descriptor_round_trip() {
-    let msix: u8 = kani::any();
-    let smid: u16 = kani::any();
-    let h: u16 = kani::any();
-    let d = match kani::any::<u8>() % 4 {
-        0 => RequestDescriptor::ScsiIo {
-            msix,
-            smid,
-            dev_handle: h,
-        },
-        1 => RequestDescriptor::FastPath {
-            msix,
-            smid,
-            dev_handle: h,
-        },
-        2 => RequestDescriptor::HighPriority { msix, smid },
-        _ => RequestDescriptor::Default { msix, smid },
-    };
-    assert!(RequestDescriptor::decode(d.encode()) == Some(d));
-}
-
-/// A reply descriptor with either dword all ones is unused; an address
-/// reply round trips otherwise.
-#[kani::proof]
-fn reply_descriptor_rules() {
-    let w: u64 = kani::any();
-    if (w as u32) == u32::MAX || (w >> 32) as u32 == u32::MAX {
-        assert!(ReplyDescriptor::decode(w) == ReplyDescriptor::Unused);
-    }
-    let msix: u8 = kani::any();
-    let smid: u16 = kani::any();
-    let frame: u32 = kani::any();
-    kani::assume(frame != u32::MAX);
-    let d = ReplyDescriptor::Address { msix, smid, frame };
-    assert!(ReplyDescriptor::decode(d.encode()) == d);
 }
 
 /// A valid SGL shape's elements fit: the frame's simple elements and its

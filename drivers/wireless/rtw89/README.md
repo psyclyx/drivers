@@ -30,8 +30,9 @@ The bus transport only (wave 7, "host side only"):
   and e-fuse, `IfReg` rows on a register), run by one interpreter.
 * **PCIe TX/RX buffer-descriptor rings** ([`ring`](src/ring.rs),
   [`tx`](src/tx.rs), [`fwcmd`](src/fwcmd.rs), [`rx`](src/rx.rs)): the
-  `wp`/`rp` arithmetic of `rtw89_pci_dma_recalc()` and friends as a `Copy`
-  value (Kani), a TX data channel with its WD page pool (descriptor +
+  `wp`/`rp` arithmetic of `rtw89_pci_dma_recalc()` and friends is the
+  Realtek family crate's `realtek::ring::BdIndex` (shared with rtw88;
+  Kani there), a TX data channel with its WD page pool (descriptor +
   WD body + WP info + address info, released when both the hardware index
   and the RPQ release report say so), the FWCMD channel with Linux's
   multi-tag hold-back, RXQ/RPQ rings with tag checking, `FS`-less
@@ -121,7 +122,8 @@ a hardware index by `Fence::DmaRead`, every descriptor/page/buffer access by
 | Component | Tier | Evidence |
 |-----------|------|----------|
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; wasm demo under wasmtime |
-| `ring` (`BdIndex`, `Holdback`) | T3 | Kani: TX avail/advance and recalc equal Linux's expressions and stay in range, RX recalc/next/advance (both `eq_is_full` conventions, Linux's unwrapped `wp + 1`), reset, the multi-tag window never lets the host reach a held slot, index fields; proptests against Linux's literal expressions |
+| `ring` (`Holdback`) | T3 | Kani: the multi-tag window never lets the host reach a held slot; proptest over random reclaim/fill sequences |
+| ring index arithmetic | T3 | in the family crate `realtek::ring` (`BdIndex`): its Kani harnesses and proptests check TX avail/advance and recalc against `rtw89_pci_get_avail_txbd_num()` and `rtw89_pci_dma_recalc()`, RX recalc/next/advance (both `eq_is_full` conventions, Linux's unwrapped `wp + 1`), reset, index fields |
 | `wire::bd` | T3 | Kani: TX/RX BD round trip (40-bit), RX info round trip and tag sequence, v1 address-info split (coverage, `LS`, addresses), release reports v0/v1; proptests |
 | `wire::h2c` | T3 | Kani: H2C header and both acks round trip, mailbox length; proptests incl. totality |
 | `wire::rxdesc`, `wire::txwd` | T1 | proptests: AX/BE descriptor round trips, payload offsets, decode never reads past its source; WD body v0/v1 round trip, FWCMD descriptors against Linux's bit layout |
@@ -133,7 +135,7 @@ a hardware index by `Fence::DmaRead`, every descriptor/page/buffer access by
 | bring-up, data path, H2C/C2H, SER | T2 | 45 scenario tests against the model: RTL8852B/8852A/8851B/8852C/8922A bring-up (function and table power forms; 8852C over HAXI, 8922A through the BE MAC, PCIe and download), frames through each after bring-up, stop and restart of each, MAC-left-on retry (AX) and power-state reset without retry (BE), the model refusing another chip's power sequence (8852B's on 8852C, 8852C's on 8922A), 8922A without its secure-boot allocation failing security, BE checksum/hang/no-path faults, container firmware, stop/restart, frames out/back/released, wrap-around, back-pressure, reset drops, H2C done-acks/echo/failure/200 commands through the multi-tag window, register mailbox, firmware events, an RX ring moved as buffers + `state()` (`from_parts`), SER level 1 (with and without pre-M0), level-2 escalation, watchdog, crash dump; RTL8852C (HAXI) and RTL8922A (BE: `eq_is_full`, tags, no `FS`) ring round trips and tag faults; faults: checksum after 5 attempts, hang, no H2C path, no power, stuck DLE, no acks, bad file, vanish, out-of-order calls |
 | audit | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over bring-up, a frame round trip with its release, and an H2C, on RTL8852B (`AX` map), RTL8852C (`AX_V1`) and RTL8922A (`BE`): no findings; surprise removal at every one of the 337 / 350 / 394 register accesses ends `Gone` or `Ok` with no lost read |
 
-Counts: 43 unit tests (incl. 17 proptests), 48 integration tests, 18
+Counts: 40 unit tests (incl. 15 proptests), 48 integration tests, 13
 Kani harnesses (`scripts/kani.sh -p rtw89`, all verified). Miri:
 `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-rtw89
 --lib --test bringup --test datapath --test ser --test faults --test rings`.
@@ -181,15 +183,21 @@ What would lift into a `spec/ieee80211` once the wireless lanes agree:
   GI/LTF, CRC/ICV errors, A1 match, A-MPDU, PPDU type, free-run counter) is
   an rtw89 encoding of a radiotap-like record every Wi-Fi transport
   produces; a shared `RxStatus` would let the MAC consume any of them;
-* access categories → queues: `qsel_to_txch()` maps BE/BK/VI/VO and the
-  management/high queues per band; the AC/TID numbering itself is 802.11's;
+* access categories → queues: Linux's `qsel_to_txch()` maps BE/BK/VI/VO
+  and the management/high queues per band (not implemented here: the
+  caller picks the `TxCh`); the AC/TID numbering itself is 802.11's;
 * TX completion status (`TxStatus`: acked, retry limit, lifetime, dropped)
   is the transport-neutral half of `ieee80211_tx_status`;
 * frame-control and header-length helpers (`hdr_llc_len` in the WD body is
   computed from the 802.11 header the MAC builds).
 
 None of these are 802.11 MAC logic; they are the vocabulary between a
-transport and a MAC.
+transport and a MAC. Cohesion pass 5 lifted none of them: no second
+driver shares any in code (the RX rate, bandwidth and GI/LTF fields are
+rtw89's codes, `TxStatus` is the release report's, and no driver here
+parses an 802.11 header), so `spec/ieee80211` waits for a MAC consumer.
+What rtw88 and rtw89 did share, the ring index arithmetic, is now the
+Realtek family crate (`drivers/wireless/realtek`).
 
 ## Known gaps
 
@@ -209,8 +217,8 @@ transport and a MAC.
   i.e. 0, as Linux does; `wcpu_on()`'s debug prints of `R_BE_UDM1` and
   `R_BE_HISR0` are reads with no log.
 * **rtw88** (RTL8822BE/CE, RTL8723DE, RTL8821CE): the index-register
-  format is the same (host 11:0, hardware 27:16, so `ring::BdIndex` would
-  serve it), but the transport is not rows of this one: TX descriptors are
+  format is the same (host 11:0, hardware 27:16; both use
+  `realtek::ring::BdIndex`), but the transport is not rows of this one: TX descriptors are
   in front of the frame rather than in WD pages, there is no release-report
   queue, firmware download goes through the reserved page and DDMA
   (`rtw_download_firmware()`), and H2C goes through the HMEBOX registers

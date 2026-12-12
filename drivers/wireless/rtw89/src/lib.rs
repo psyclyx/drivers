@@ -18,7 +18,7 @@
 //! |--------|----------|
 //! | [`regs`] | three `hw::regs!` maps (`AX`, `AX_V1`, `BE`) and the bit names, Linux spelling |
 //! | [`wire`] | buffer descriptors and release reports, TX/FWCMD descriptors, RX descriptors, the firmware file, H2C/C2H headers; usable alone |
-//! | [`ring`] | the `wp`/`rp` index arithmetic of a BD ring and the FWCMD multi-tag window (Kani) |
+//! | [`ring`] | the FWCMD multi-tag window over the family crate's `realtek::ring::BdIndex` (the `wp`/`rp` arithmetic shared with rtw88) (Kani) |
 //! | [`tx`] / [`fwcmd`] / [`rx`] | the data path: a TX data channel with its WD pages, the FWCMD channel, an RX channel (RXQ or RPQ) |
 //! | [`irq`] | the three interrupt layouts and masks, the IRQ context's [`IrqHandle`] |
 //! | [`prog`] / [`power`] / [`pcie`] | register programs as `const` tables of [`prog::Op`] and their interpreter: power on/off, PCIe pre-init tuning |

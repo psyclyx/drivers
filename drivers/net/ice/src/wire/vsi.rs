@@ -11,7 +11,8 @@
 
 use hw::ByteSource;
 
-use crate::wire::aq::{Desc, opc};
+use crate::wire::aq::opc;
+use libie::Desc;
 
 /// Bytes of the VSI context (`sizeof(struct ice_aqc_vsi_props)`).
 pub const PROPS_SIZE: usize = 128;

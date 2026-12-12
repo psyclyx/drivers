@@ -4,9 +4,8 @@
 //! * [`HDA`]: BAR 0, the HD Audio controller as SOF drives it (global
 //!   control, the capability list, interrupt control, the stream
 //!   descriptor the code loader runs on, the vendor-specific D0i3 and
-//!   power registers). Copied from the HD Audio spec rather than shared
-//!   with `pure-hda` (no driver-to-driver edge); see the README for what a
-//!   shared layer would hold.
+//!   power registers), typed with the layouts `pure-hda` shares through
+//!   `hda-core` (re-exported here).
 //! * [`DSP`]: BAR 4, the DSP itself: core control (`ADSPCS` on cAVS,
 //!   `HFDSSCS`/`DSP2CXCTL` on ACE), interrupt status, the three IPC
 //!   doorbell layouts, the ROM status register, and the SRAM windows the
@@ -14,7 +13,8 @@
 //!
 //! The capability structures BAR 0's linked list points at (processing
 //! pipe, software position in buffer) sit at offsets learnt at run time;
-//! [`pp`] and [`spib`] give their registers relative to the capability.
+//! [`pp`] and [`spb`] (from `hda-core`) give their registers relative to
+//! the capability.
 
 use hw::bitfield;
 
@@ -22,137 +22,26 @@ use hw::bitfield;
 // BAR 0: HD Audio
 // ---------------------------------------------------------------------------
 
-bitfield! {
-    /// `SOF_HDA_GCAP`.
-    pub struct Gcap(u16) {
-        /// 64-bit addressing.
-        OK64: [0],
-        /// Serial data out signals.
-        NSDO: [1..3],
-        /// Bidirectional streams.
-        BSS: [3..8],
-        /// Input (capture) streams (`(gcap >> 8) & 0x0f`).
-        ISS: [8..12],
-        /// Output (playback) streams (`(gcap >> 12) & 0x0f`).
-        OSS: [12..16],
-    }
-}
+// The HD Audio controller layouts (global capability, control and
+// interrupt words, the stream descriptor block, the capability header and
+// the processing pipe and SPIB structures, the Intel vendor-specific
+// registers) are the ones `pure-hda` programs too; they live in `hda-core`
+// (`include/sound/hda_register.h`, whose `SOF_HDA_*` copies `hda.h`
+// keeps) and are re-exported here. The map below keeps SOF's names.
+pub use hda_core::regs::{
+    D0i3c, Em2, Gcap, Gctl, INT_CTRL_EN, INT_GLOBAL_EN, Intctl, Ppctl, SD_BASE, SD_INT_COMPLETE,
+    SD_INT_MASK, SD_STRIDE, SdCtl, SdSts, pp, sd, sd_base, spb, vs,
+};
 
-bitfield! {
-    /// `SOF_HDA_GCTL`.
-    pub struct Gctl(u32) {
-        /// `SOF_HDA_GCTL_RESET`: 0 holds the link in reset.
-        CRST: [0],
-        /// Flush control.
-        FCNTRL: [1],
-        /// `SOF_HDA_GCTL_UNSOL`: accept unsolicited responses.
-        UNSOL: [8],
-    }
-}
-
-bitfield! {
-    /// `SOF_HDA_INTCTL` / `SOF_HDA_INTSTS`.
-    pub struct Intctl(u32) {
-        /// Per-stream enables/status (`SOF_HDA_INT_ALL_STREAM` covers 8).
-        STREAMS: [0..30],
-        /// `SOF_HDA_INT_CTRL_EN`.
-        CIE: [30],
-        /// `SOF_HDA_INT_GLOBAL_EN` / `SOF_HDA_INTSTS_GIS`.
-        GIE: [31],
-    }
-}
-
-/// `SOF_HDA_INT_ALL_STREAM`.
+/// `SOF_HDA_INT_ALL_STREAM`: the stream bits SOF clears and disables
+/// (eight, where `pure-hda`'s `AZX_INT_ALL_STREAM` has thirty).
 pub const INT_ALL_STREAM: u32 = 0xff;
-/// `SOF_HDA_INT_CTRL_EN`.
-pub const INT_CTRL_EN: u32 = 1 << 30;
-/// `SOF_HDA_INT_GLOBAL_EN`.
-pub const INT_GLOBAL_EN: u32 = 1 << 31;
 /// `SOF_HDA_WAKESTS_INT_MASK`.
 pub const WAKESTS_INT_MASK: u16 = (1 << 8) - 1;
 
-bitfield! {
-    /// A stream descriptor's control dword (`SOF_HDA_ADSP_REG_SD_CTL`).
-    pub struct SdCtl(u32) {
-        /// `SOF_STREAM_SD_OFFSET_CRST`: stream reset.
-        SRST: [0],
-        /// `SOF_HDA_SD_CTL_DMA_START`.
-        RUN: [1],
-        /// Interrupt on completion enable.
-        IOCE: [2],
-        /// FIFO error interrupt enable.
-        FEIE: [3],
-        /// Descriptor error interrupt enable.
-        DEIE: [4],
-        /// Stream tag (`SOF_HDA_CL_SD_CTL_STREAM_TAG_MASK`, bits 23:20).
-        STRM: [20..24],
-    }
-}
-
-/// `SOF_HDA_CL_DMA_SD_INT_MASK`: the three interrupt bits, in both
-/// `SD_CTL` (enables) and `SD_STS` (status, write one to clear).
-pub const SD_INT_MASK: u8 = 0x1c;
-/// `SOF_HDA_CL_DMA_SD_INT_COMPLETE`.
-pub const SD_INT_COMPLETE: u8 = 0x04;
-
-bitfield! {
-    /// `SOF_HDA_VS_D0I3C` / `MTL_HDA_VS_D0I3C` (a byte).
-    pub struct D0i3c(u8) {
-        /// `SOF_HDA_VS_D0I3C_CIP`: command in progress.
-        CIP: [0],
-        /// `SOF_HDA_VS_D0I3C_I3`: D0i3 requested.
-        I3: [2],
-    }
-}
-
-bitfield! {
-    /// `HDA_VS_INTEL_EM2`.
-    pub struct Em2(u32) {
-        /// `HDA_VS_INTEL_EM2_L1SEN`: DMI link L1 entry allowed.
-        L1SEN: [13],
-    }
-}
-
-/// Offset of stream descriptor 0 (`SOF_HDA_ADSP_LOADER_BASE`).
-pub const SD_BASE: usize = 0x80;
-/// `SOF_HDA_ADSP_SD_ENTRY_SIZE`.
-pub const SD_STRIDE: usize = 0x20;
 /// Stream descriptors addressable (`SOF_HDA_PLAYBACK_STREAMS` +
 /// `SOF_HDA_CAPTURE_STREAMS`).
 pub const MAX_STREAMS: usize = 32;
-
-/// `SOF_STREAM_SD_OFFSET()`: stream `index`'s descriptor.
-#[inline(always)]
-#[must_use]
-pub const fn sd_base(index: u8) -> usize {
-    SD_BASE + SD_STRIDE * index as usize
-}
-
-/// Offsets within a stream descriptor (`SOF_HDA_ADSP_REG_SD_*`).
-pub mod sd {
-    use hw::Reg;
-
-    use super::SdCtl;
-
-    /// `SD_CTL`.
-    pub const CTL: Reg<SdCtl> = Reg::new(0x00);
-    /// `SD_STS`.
-    pub const STS: Reg<u8> = Reg::new(0x03);
-    /// `SD_LPIB`.
-    pub const LPIB: Reg<u32> = Reg::new(0x04);
-    /// `SD_CBL`.
-    pub const CBL: Reg<u32> = Reg::new(0x08);
-    /// `SD_LVI`.
-    pub const LVI: Reg<u16> = Reg::new(0x0c);
-    /// `SD_FIFOSIZE` (`SOF_HDA_SD_FIFOSIZE_FIFOS_MASK` is all 16 bits).
-    pub const FIFOSIZE: Reg<u16> = Reg::new(0x10);
-    /// `SD_FORMAT`.
-    pub const FORMAT: Reg<u16> = Reg::new(0x12);
-    /// `SD_BDLPL`.
-    pub const BDLPL: Reg<u32> = Reg::new(0x18);
-    /// `SD_BDLPU`.
-    pub const BDLPU: Reg<u32> = Reg::new(0x1c);
-}
 
 hw::regs! {
     /// BAR 0 as SOF uses it (`hda.h`; `sound/hda_register.h`).
@@ -195,75 +84,14 @@ hw::regs! {
         /// BDL pointer, high.
         SD_BDLPU: u32 = SD_BASE + 0x1c, array(MAX_STREAMS, SD_STRIDE);
         /// `HDA_VS_INTEL_EM2`.
-        HDA_VS_INTEL_EM2: Em2 = 0x1030;
+        HDA_VS_INTEL_EM2: Em2 = vs::EM2;
         /// `HDA_VS_INTEL_LTRP`: the LTR guard band (`HDA_VS_INTEL_LTRP_GB_MASK`).
-        HDA_VS_INTEL_LTRP: u8 = 0x1048;
+        HDA_VS_INTEL_LTRP: u8 = vs::LTRP;
         /// `SOF_HDA_VS_D0I3C` (cAVS).
-        SOF_HDA_VS_D0I3C: D0i3c = 0x104a, unordered;
+        SOF_HDA_VS_D0I3C: D0i3c = vs::D0I3C, unordered;
         /// `MTL_HDA_VS_D0I3C` (ACE).
         MTL_HDA_VS_D0I3C: D0i3c = 0x1d4a, unordered;
     }
-}
-
-/// The capability header every linked-list entry starts with
-/// (`SOF_HDA_CAP_ID_MASK`, `SOF_HDA_CAP_NEXT_MASK`).
-pub mod cap {
-    /// `SOF_HDA_CAP_ID_OFF`.
-    pub const ID_SHIFT: u32 = 16;
-    /// `SOF_HDA_CAP_ID_MASK`: bits 27:16.
-    pub const ID_MASK: u32 = 0x0fff_0000;
-    /// `SOF_HDA_CAP_NEXT_MASK`.
-    pub const NEXT_MASK: u32 = 0xffff;
-    /// `SOF_HDA_MAX_CAPS`: the walk reads at most this many plus two.
-    pub const MAX_CAPS: usize = 10;
-    /// `SOF_HDA_GTS_CAP_ID`.
-    pub const GTS: u32 = 0x1;
-    /// `SOF_HDA_ML_CAP_ID`.
-    pub const ML: u32 = 0x2;
-    /// `SOF_HDA_PP_CAP_ID`: the processing pipe (the DSP).
-    pub const PP: u32 = 0x3;
-    /// `SOF_HDA_SPIB_CAP_ID`.
-    pub const SPIB: u32 = 0x4;
-    /// `SOF_HDA_DRSM_CAP_ID`.
-    pub const DRSM: u32 = 0x5;
-}
-
-bitfield! {
-    /// `SOF_HDA_REG_PP_PPCTL`.
-    pub struct Ppctl(u32) {
-        /// Per-stream DMA decoupling (`PROCEN`), bit `n` for stream `n`.
-        PROCEN: [0..30],
-        /// `SOF_HDA_PPCTL_GPROCEN`: global processing enable (the DSP).
-        GPROCEN: [30],
-        /// `SOF_HDA_PPCTL_PIE`: processing pipe interrupt enable.
-        PIE: [31],
-    }
-}
-
-/// The processing pipe capability's registers, relative to it.
-pub mod pp {
-    use hw::Reg;
-
-    use super::Ppctl;
-
-    /// `SOF_HDA_REG_PP_PPCTL`.
-    pub const PPCTL: Reg<Ppctl> = Reg::new(0x04);
-    /// `SOF_HDA_REG_PP_PPSTS`.
-    pub const PPSTS: Reg<u32> = Reg::new(0x08);
-}
-
-/// The software-position-in-buffer capability's registers, relative to it.
-pub mod spib {
-    use hw::Reg;
-
-    /// `SOF_HDA_ADSP_REG_CL_SPBFIFO_SPBFCCTL`: one enable bit per stream.
-    pub const SPBFCCTL: Reg<u32> = Reg::new(0x04);
-    /// `SOF_HDA_SPIB_BASE + SOF_HDA_SPIB_SPIB`: stream 0's position.
-    pub const SPIB: Reg<u32> = Reg::new(0x08);
-    /// `SOF_HDA_SPIB_INTERVAL`.
-    pub const STRIDE: usize = 0x08;
-    /// `SOF_HDA_SPIB_BASE + SOF_HDA_SPIB_MAXFIFO`: stream 0's max FIFO.
-    pub const MAXFIFO: Reg<u32> = Reg::new(0x0c);
 }
 
 /// Configuration-space registers SOF touches (`hda.h`, `shim.h`).
@@ -581,17 +409,12 @@ mod tests {
         assert_eq!(m(Hfdsscs::CPA), 1 << 24);
         assert_eq!(m(Dsp2cxctl::CPA), 1 << 8);
         assert_eq!(m(Dsp2cxctl::OSEL), 3 << 24);
-        assert_eq!(m(SdCtl::STRM), 0xf << 20);
-        assert_eq!(m(Ppctl::GPROCEN), 1 << 30);
-        assert_eq!(m(Ppctl::PIE), 1 << 31);
-        assert_eq!(m(Em2::L1SEN), 1 << 13);
         assert_eq!(SOF_HDA_VS_D0I3C.offset, 0x104a);
         assert_eq!(MTL_HDA_VS_D0I3C.offset, 0x1d4a);
         assert_eq!(MTL_DSP_MBOX_UPLINK_OFFSET, 0x0018_1000);
         assert_eq!(sram_window(1), 0xa0000);
         assert_eq!(mtl_sram_window(2), 0x0019_0000);
         assert_eq!(panic_offset(0xff00_1234), 0x81234);
-        assert_eq!(sd_base(4), 0x100);
     }
 
     #[test]

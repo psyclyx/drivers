@@ -1,12 +1,11 @@
-//! Property tests of the pure functions against shadow models: the stream
-//! format word against Linux's `rate_bits[]` arithmetic, BDL construction
-//! against a byte-level model of `setup_bdle`, the CORB/RIRB bookkeeping
-//! against a FIFO model.
+//! Property tests of the pure functions against shadow models: BDL
+//! construction against a byte-level model of `setup_bdle`, the CORB/RIRB
+//! bookkeeping against a FIFO model. (The stream format word against
+//! Linux's `rate_bits[]` arithmetic is `hda-spec`'s, in `spec/hda`.)
 
 use hda::cmd::{CommandIo, RB_BYTES};
 use hda::stream::{BdlOptions, PeriodGeometry, build_bdl};
-use hda::wire::format::RATE_TABLE;
-use hda::wire::{BdlEntry, Response, StreamFormat, Verb};
+use hda::wire::{BdlEntry, Response, Verb};
 use hda::{Invalid, Segment};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, DmaBuffer, NopHal};
@@ -78,30 +77,6 @@ fn read_bdl(buf: &HostDma<Vec<u8>>, n: u16) -> Vec<BdlEntry> {
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
-
-    /// `StreamFormat::pcm` agrees with `snd_hdac_stream_format` for every
-    /// input, and the decoders invert it.
-    #[test]
-    fn format_matches_linux(ch in 0u8..20, bits in 0u8..40, idx in 0usize..14, non_audio: bool) {
-        let rate = RATE_TABLE.get(idx).map_or(12_345 + idx as u32, |e| e.hz);
-        let f = StreamFormat::pcm(ch, bits, rate);
-        let linux: Option<u16> = (|| {
-            let e = RATE_TABLE.iter().find(|e| e.hz == rate)?;
-            if ch == 0 || ch > 16 { return None; }
-            let b = match bits { 8 => 0, 16 => 1, 20 => 2, 24 => 3, 32 => 4, _ => return None } << 4;
-            Some(e.fmt | u16::from(ch - 1) | b)
-        })();
-        prop_assert_eq!(f.map(|f| f.0), linux);
-        if let Some(f) = f {
-            prop_assert_eq!(f.channels(), ch);
-            prop_assert_eq!(f.bits(), Some(bits));
-            prop_assert_eq!(f.rate(), rate);
-            let s = StreamFormat::spdif(ch, bits, rate, non_audio).unwrap();
-            prop_assert_eq!(s.is_non_pcm(), non_audio);
-            prop_assert_eq!(s.0 & 0x7fff, f.0);
-            prop_assert_eq!(f.bytes_per_second(), f.frame_bytes().map(|fb| fb * rate));
-        }
-    }
 
     /// `build_bdl` writes exactly what the `setup_bdle` model writes, for
     /// random segment splits, period counts, position adjustments and the

@@ -1,5 +1,5 @@
-//! Kani bounded proofs for the pure functions: the ring index arithmetic
-//! (TX and RX, against Linux's literal expressions), the buffer-descriptor
+//! Kani bounded proofs for the pure functions (the ring index arithmetic
+//! is the family crate's, `realtek::ring`): the buffer-descriptor
 //! codecs and `psb_len`, the RX tag sequence, the e-fuse header decode and
 //! log replay, the TX FIFO layout, the H2C queue free count, the TX
 //! descriptor codec and checksum, the RX descriptor checks, the H2C packet
@@ -17,101 +17,12 @@ use crate::chip::Wcpu;
 use crate::fifo;
 use crate::pcie::dbi_write_addr;
 use crate::power::{contiguous, cut_mask, field_of};
-use crate::ring::{BdIndex, avail_desc, distance, hw_idx};
 use crate::wire::bd::{RX_TAG_MAX, RxBd, TxBd, next_rx_tag, psb_len};
 use crate::wire::efuse::{header, invalid_header, logical_map};
 use crate::wire::fw::{DLFW_PART_SIZE, FwImage, chunk};
 use crate::wire::h2c::{HwCap, decode_packet, packet};
 use crate::wire::rxdesc::RxDesc;
 use crate::wire::txdesc::{TxDesc, checksum, fill_checksum};
-
-/// Rings up to this many descriptors are explored exhaustively; the
-/// arithmetic does not depend on the length beyond `len < 2^12`.
-const LEN_MAX: u16 = 64;
-
-fn any_ring() -> BdIndex {
-    let (len, wp, rp): (u16, u16, u16) = (kani::any(), kani::any(), kani::any());
-    kani::assume((2..=LEN_MAX).contains(&len) && wp < len && rp < len);
-    BdIndex::restore(len, wp, rp).unwrap()
-}
-
-/// `avail_desc()` is Linux's expression, always leaves one descriptor
-/// empty, and `tx_advance` takes exactly what it allows.
-#[kani::proof]
-fn tx_avail_is_linux_and_holds_one_back() {
-    let mut r = any_ring();
-    let avail = r.tx_avail();
-    let (len, wp, rp) = (u32::from(r.len()), u32::from(r.wp()), u32::from(r.rp()));
-    let linux = if rp > wp {
-        rp - wp - 1
-    } else {
-        len - wp + rp - 1
-    };
-    assert!(u32::from(avail) == linux);
-    assert!(avail + r.tx_in_flight() == r.len() - 1);
-    let n: u16 = kani::any();
-    let before = r;
-    let ok = r.tx_advance(n);
-    assert!(ok == (n <= avail));
-    if ok {
-        assert!(r.wp() == ((u32::from(before.wp()) + u32::from(n)) % len) as u16);
-        assert!(r.tx_avail() == avail - n);
-    } else {
-        assert!(r == before);
-    }
-}
-
-/// `rtw_pci_tx_isr()`'s count for every device index the host published,
-/// and refusal of every other.
-#[kani::proof]
-fn tx_recalc_counts_like_linux() {
-    let mut r = any_ring();
-    let reg: u32 = kani::any();
-    let cur = hw_idx(reg);
-    let before = r;
-    match r.tx_recalc(reg) {
-        Some(cnt) => {
-            let (len, rp, c) = (before.len(), before.rp(), cur);
-            let linux = if c >= rp { c - rp } else { len - (rp - c) };
-            assert!(cnt == linux);
-            assert!(cnt <= before.tx_in_flight());
-            assert!(r.rp() == cur && r.wp() == before.wp());
-        }
-        None => {
-            assert!(
-                cur >= before.len()
-                    || distance(before.len(), before.rp(), cur) > before.tx_in_flight()
-            );
-            assert!(r == before);
-        }
-    }
-}
-
-/// `rtw_pci_get_hw_rx_ring_nr()` and the host's catch-up: after consuming
-/// what the device reported, the host index is the device's.
-#[kani::proof]
-fn rx_filled_then_advance_meets_the_device() {
-    let mut r = any_ring();
-    let reg: u32 = kani::any();
-    let cur = hw_idx(reg);
-    match r.rx_filled(reg) {
-        Some(n) => {
-            assert!(n < r.len());
-            assert!(r.rx_slot(n) == cur);
-            r.rx_advance(n);
-            assert!(r.wp() == cur && r.rp() == cur);
-        }
-        None => assert!(cur >= r.len()),
-    }
-}
-
-/// `avail_desc()` never exceeds the ring.
-#[kani::proof]
-fn avail_desc_is_bounded() {
-    let (len, wp, rp): (u16, u16, u16) = (kani::any(), kani::any(), kani::any());
-    kani::assume(len >= 2 && len <= 0xfff && wp < len && rp < len);
-    assert!(avail_desc(wp, rp, len) < len);
-}
 
 /// TX and RX descriptors round trip for every field value.
 #[kani::proof]

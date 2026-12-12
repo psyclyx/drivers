@@ -5,10 +5,10 @@
 use hw::dma::HostDma;
 use hw::testing::{ZeroMmio, assert_send};
 use hw::{BusAddr, NopHal, PciKey};
-use i40e::adminq::Indirect;
 use i40e::ctrl::{AqMemory, Config, Controller};
 use i40e::quirks::{dev_id, pci_id};
 use i40e::wire::cmd;
+use libie::cq::Data;
 
 type D = HostDma<Vec<u8>>;
 
@@ -16,11 +16,10 @@ fn ctrl() -> Controller<ZeroMmio, D> {
     let mut cfg = Config::for_pci(PciKey::new(pci_id(dev_id::SFP_XL710))).unwrap();
     cfg.aq_len = 8;
     let page = |at: u64, len: usize| HostDma::new(vec![0u8; len], BusAddr(at));
+    let g = cfg.aq_geometry();
     let mem = AqMemory {
-        asq: page(0x10_0000, 8 * 32),
-        asq_buf: page(0x20_0000, 4096),
-        arq: page(0x30_0000, 8 * 32),
-        arq_bufs: page(0x40_0000, 8 * 4096),
+        sq: page(0x10_0000, g.sq_bytes()),
+        rq: page(0x20_0000, g.rq_bytes()),
     };
     Controller::new(ZeroMmio, mem, cfg).unwrap()
 }
@@ -43,7 +42,7 @@ fn control_futures_are_send() {
     assert_send(&c.read_nvm_word(&hal, 0));
     let mut words = [0u16; 4];
     assert_send(&c.read_nvm(&hal, 0, &mut words));
-    assert_send(&c.admin(&hal, cmd::get_version(), Indirect::None));
+    assert_send(&c.admin(&hal, cmd::get_version(), Data::None));
     let mut filters = i40e::default_filters(i40e::MacAddr([2, 0, 0, 0, 0, 1]));
     assert_send(&c.sync_filters(&hal, &mut filters, i40e::RxMode::default()));
     assert_send(&c.set_promiscuous(&hal, true));
@@ -65,7 +64,7 @@ fn control_future_sizes() {
     let down = core::mem::size_of_val(&c.down(&hal));
     let svc = core::mem::size_of_val(&c.service(&hal));
     let nvm = core::mem::size_of_val(&c.validate_nvm_checksum(&hal));
-    let admin = core::mem::size_of_val(&c.admin(&hal, cmd::get_version(), Indirect::None));
+    let admin = core::mem::size_of_val(&c.admin(&hal, cmd::get_version(), Data::None));
     let mut filters = i40e::default_filters(i40e::MacAddr([2, 0, 0, 0, 0, 1]));
     let sync = core::mem::size_of_val(&c.sync_filters(&hal, &mut filters, i40e::RxMode::default()));
     let rss = core::mem::size_of_val(&c.configure_rss(&hal));

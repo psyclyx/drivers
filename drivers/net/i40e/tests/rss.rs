@@ -6,14 +6,15 @@
 mod common;
 
 use common::*;
-use i40e::adminq::Indirect;
 use i40e::ctrl::{DEFAULT_RSS_KEY, Lut};
 use i40e::rx::{Rx, RxQueue};
-use i40e::wire::aq::{AqRc, opc};
+use i40e::wire::aq::opc;
 use i40e::wire::cmd::FwVersion;
 use i40e::wire::rss::{self, DEFAULT_RSS_HASHCFG, DEFAULT_RSS_HASHCFG_EXPANDED};
 use i40e::{Error, Invalid};
 use i40e_model::{Fault as MFault, ModelConfig, RSS_TABLE_SIZE};
+use libie::AqRc;
+use libie::cq::Data;
 use sim::DmaBuffer;
 
 fn commands(sim: &S, opcode: u16) -> u32 {
@@ -142,12 +143,12 @@ fn firmware_busy_with_rx_ctl_is_retried_then_bypassed() {
 fn xl710_firmware_refuses_the_x722_commands() {
     let (sim, mut ctrl) = brought_up(ModelConfig::default());
     let c = sim
-        .run(ctrl.admin(&sim, rss::set_rss_key(3), Indirect::Send(&DEFAULT_RSS_KEY)))
+        .run(ctrl.admin(&sim, rss::set_rss_key(3), Data::Write(&DEFAULT_RSS_KEY)))
         .expect("answered");
     assert_eq!(c.rc(), AqRc::Esrch);
     let (sim, mut ctrl) = brought_up(ModelConfig::x722());
     let c = sim
-        .run(ctrl.admin(&sim, rss::rx_ctl_reg_read(0x0024_5900), Indirect::None))
+        .run(ctrl.admin(&sim, rss::rx_ctl_reg_read(0x0024_5900), Data::None))
         .expect("answered");
     assert_eq!(c.rc(), AqRc::Esrch);
 }

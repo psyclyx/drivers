@@ -9,9 +9,13 @@
 //! the eight `QRX_CONTEXT(i, q)` dwords; the Tx context (22 bytes) travels
 //! in the Add Tx LAN Queues command.
 //!
-//! [`put`] and [`get`] are the whole codec; the field tables below are
-//! Linux's, row for row. Kani proves `get` inverts `put`, that `put`
-//! leaves every other bit alone and that the tables do not overlap.
+//! [`libie::ctx`] is the whole codec (Kani proves there that `get_bits`
+//! inverts `set_bits` and that `set_bits` leaves every other bit alone);
+//! the field tables below are Linux's, row for row, and do not overlap.
+
+#[cfg(any(test, kani))]
+use libie::ctx::table_is_disjoint;
+use libie::ctx::{Field, field_mask, get_bits, set_bits};
 
 /// Bytes of a packed Rx queue context (`ICE_RXQ_CTX_SZ`).
 pub const RXQ_CTX_SIZE: usize = 32;
@@ -24,70 +28,8 @@ pub const DBUF_SHIFT: u32 = 7;
 /// `ICE_RLAN_CTX_HBUF_S`: the header buffer size is in 64-byte units.
 pub const HBUF_SHIFT: u32 = 6;
 
-/// Store the low `width` bits of `value` at bit `lsb` of `buf`
-/// (little-endian bit order), leaving every other bit unchanged.
-/// `width` is 1..=64 and the field must fit in `buf`.
-#[inline]
-pub fn put(buf: &mut [u8], lsb: u32, width: u32, value: u64) {
-    debug_assert!((1..=64).contains(&width));
-    debug_assert!((lsb + width) as usize <= buf.len() * 8);
-    let mut done = 0u32;
-    while done < width {
-        let bit = lsb + done;
-        let byte = (bit / 8) as usize;
-        let off = bit % 8;
-        let n = (8 - off).min(width - done);
-        let mask = (((1u16 << n) - 1) as u8) << off;
-        let chunk = (((value >> done) & ((1u64 << n) - 1)) as u8) << off;
-        buf[byte] = (buf[byte] & !mask) | chunk;
-        done += n;
-    }
-}
-
-/// Read `width` bits at bit `lsb` of `buf` (the inverse of [`put`]).
-#[inline]
-#[must_use]
-pub fn get(buf: &[u8], lsb: u32, width: u32) -> u64 {
-    debug_assert!((1..=64).contains(&width));
-    debug_assert!((lsb + width) as usize <= buf.len() * 8);
-    let mut v = 0u64;
-    let mut done = 0u32;
-    while done < width {
-        let bit = lsb + done;
-        let byte = (bit / 8) as usize;
-        let off = bit % 8;
-        let n = (8 - off).min(width - done);
-        let chunk = (u64::from(buf[byte]) >> off) & ((1u64 << n) - 1);
-        v |= chunk << done;
-        done += n;
-    }
-    v
-}
-
-/// The largest value a `width`-bit field holds.
-#[inline]
-#[must_use]
-pub const fn field_max(width: u32) -> u64 {
-    if width >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << width) - 1
-    }
-}
-
-/// One row of a context table: `ICE_CTX_STORE(struct, field, width, lsb)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Field {
-    /// Linux's field name.
-    pub name: &'static str,
-    /// Width in bits.
-    pub width: u32,
-    /// Least significant bit.
-    pub lsb: u32,
-}
-
 const fn f(name: &'static str, width: u32, lsb: u32) -> Field {
-    Field { name, width, lsb }
+    Field::new(name, width, lsb)
 }
 
 /// `ice_rlan_ctx_fields[]`.
@@ -222,7 +164,7 @@ impl RxqCtx {
         self.values()
             .iter()
             .zip(RLAN_FIELDS.iter())
-            .all(|(v, f)| *v <= field_max(f.width))
+            .all(|(v, f)| *v <= field_mask(f.width))
     }
 
     /// `ice_pack_rxq_ctx()`: the 32 bytes for `QRX_CONTEXT(0..8, q)`.
@@ -232,7 +174,7 @@ impl RxqCtx {
     pub fn pack(&self) -> [u8; RXQ_CTX_SIZE] {
         let mut b = [0u8; RXQ_CTX_SIZE];
         for (v, f) in self.values().iter().zip(RLAN_FIELDS.iter()) {
-            put(&mut b, f.lsb, f.width, *v & field_max(f.width));
+            set_bits(&mut b, f.lsb, f.width, *v & field_mask(f.width));
         }
         b
     }
@@ -240,7 +182,7 @@ impl RxqCtx {
     /// `ice_unpack_rxq_ctx()`.
     #[must_use]
     pub fn unpack(b: &[u8; RXQ_CTX_SIZE]) -> Self {
-        let g = |i: usize| get(b, RLAN_FIELDS[i].lsb, RLAN_FIELDS[i].width);
+        let g = |i: usize| get_bits(b, RLAN_FIELDS[i].lsb, RLAN_FIELDS[i].width);
         Self {
             head: g(0) as u16,
             cpuid: g(1) as u8,
@@ -389,7 +331,7 @@ impl TxqCtx {
         self.values()
             .iter()
             .zip(TLAN_FIELDS.iter())
-            .all(|(v, f)| *v <= field_max(f.width))
+            .all(|(v, f)| *v <= field_mask(f.width))
     }
 
     /// `ice_pack_txq_ctx()`.
@@ -397,7 +339,7 @@ impl TxqCtx {
     pub fn pack(&self) -> [u8; TXQ_CTX_SIZE] {
         let mut b = [0u8; TXQ_CTX_SIZE];
         for (v, f) in self.values().iter().zip(TLAN_FIELDS.iter()) {
-            put(&mut b, f.lsb, f.width, *v & field_max(f.width));
+            set_bits(&mut b, f.lsb, f.width, *v & field_mask(f.width));
         }
         b
     }
@@ -405,7 +347,7 @@ impl TxqCtx {
     /// The inverse of [`pack`](Self::pack) (models).
     #[must_use]
     pub fn unpack(b: &[u8; TXQ_CTX_SIZE]) -> Self {
-        let g = |i: usize| get(b, TLAN_FIELDS[i].lsb, TLAN_FIELDS[i].width);
+        let g = |i: usize| get_bits(b, TLAN_FIELDS[i].lsb, TLAN_FIELDS[i].width);
         Self {
             base: g(0),
             port_num: g(1) as u8,
@@ -438,27 +380,10 @@ impl TxqCtx {
     }
 }
 
-/// Do the rows of `table` occupy disjoint bit ranges within `bytes`?
-#[must_use]
-pub fn table_is_disjoint(table: &[Field], bytes: usize) -> bool {
-    for (i, a) in table.iter().enumerate() {
-        if a.width == 0 || a.width > 64 || (a.lsb + a.width) as usize > bytes * 8 {
-            return false;
-        }
-        for b in &table[i + 1..] {
-            if a.lsb < b.lsb + b.width && b.lsb < a.lsb + a.width {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::vec::Vec;
 
     #[test]
     fn tables_are_disjoint_and_fit() {
@@ -489,30 +414,7 @@ mod tests {
         assert_eq!(RxqCtx::from_dwords(&d), c);
     }
 
-    /// A field-by-field model: each bit set by `put` is at `lsb + i`.
-    fn bits(buf: &[u8]) -> Vec<bool> {
-        (0..buf.len() * 8)
-            .map(|n| buf[n / 8] >> (n % 8) & 1 == 1)
-            .collect()
-    }
-
     proptest! {
-        #[test]
-        fn put_then_get(init in proptest::collection::vec(any::<u8>(), 32), lsb in 0u32..192, width in 1u32..=64, v: u64) {
-            prop_assume!(lsb + width <= 256);
-            let mut b = init.clone();
-            put(&mut b, lsb, width, v);
-            prop_assert_eq!(get(&b, lsb, width), v & field_max(width));
-            let (before, after) = (bits(&init), bits(&b));
-            for n in 0..256u32 {
-                if n < lsb || n >= lsb + width {
-                    prop_assert_eq!(before[n as usize], after[n as usize]);
-                } else {
-                    prop_assert_eq!(after[n as usize], (v >> (n - lsb)) & 1 == 1);
-                }
-            }
-        }
-
         #[test]
         fn rxq_ctx_roundtrips(head in 0u16..8192, cpuid: u8, base in 0u64..(1 << 57), qlen in 0u16..8192,
                               dbuf in 0u8..128, hbuf in 0u8..32, dtype in 0u8..4, rxmax in 0u16..16384,

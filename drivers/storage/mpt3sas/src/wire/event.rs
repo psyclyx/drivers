@@ -4,7 +4,9 @@
 
 use hw::ByteSource;
 
-use super::{IocStatus, function, get8, get16, get32, put16, put32};
+use mpi2::function;
+
+use super::{IocStatus, get8, get16, get32, put16, put32};
 
 /// `MPI2_EVENT_NOTIFY_EVENTMASK_WORDS`.
 pub const EVENTMASK_WORDS: usize = 4;

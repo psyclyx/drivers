@@ -5,15 +5,12 @@
 //! input of the given width (widths bounded with `kani::assume` before any
 //! arithmetic); the proptests beside the code sample the same properties.
 
-use crate::cq::Geometry;
 use crate::irq::{Irq, classify};
 use crate::regs::Oicr;
 use crate::rx::{MAX_BUFFER_LEN, dbuf};
-use crate::wire::aq::{self, ApiCheck, AqFlags, AqRc, Desc, ResGrant, api_check, res, res_grant};
+use crate::wire::aq::{ApiCheck, api_check};
 use crate::wire::caps::{logical_pf_id, num_per_func};
-use crate::wire::ctx::{
-    self, RLAN_FIELDS, RxqCtx, TLAN_FIELDS, TxqCtx, field_max, get, put, table_is_disjoint,
-};
+use crate::wire::ctx::{self, RLAN_FIELDS, RxqCtx, TLAN_FIELDS, TxqCtx};
 use crate::wire::ddp::{self, buf_valid, section};
 use crate::wire::desc::{
     MAX_DATA_PER_TXD, Tso, TxCmd, TxCtx, TxData, TxOffsets, chunks, first_chunk,
@@ -25,30 +22,11 @@ use crate::wire::sched::{
 };
 use crate::wire::vsi::{VsiProps, order_base_2};
 use crate::wire::{phy, rss, vlan};
+use libie::ctx::table_is_disjoint;
 
 // ---------------------------------------------------------------------------
 // Packed contexts
 // ---------------------------------------------------------------------------
-
-/// `get` inverts `put`, and `put` leaves every other bit of the buffer
-/// alone: for every field position and width in an 8-byte buffer.
-#[kani::proof]
-#[kani::unwind(10)]
-fn put_get_roundtrip_and_isolation() {
-    let mut b: [u8; 8] = kani::any();
-    let before = b;
-    let lsb: u32 = kani::any();
-    let width: u32 = kani::any();
-    kani::assume(width >= 1 && width <= 32 && lsb < 64 && lsb + width <= 64);
-    let v: u64 = kani::any();
-    put(&mut b, lsb, width, v);
-    assert!(get(&b, lsb, width) == v & field_max(width));
-    let n: u32 = kani::any();
-    kani::assume(n < 64 && (n < lsb || n >= lsb + width));
-    let byte = (n / 8) as usize;
-    let bit = n % 8;
-    assert!((b[byte] >> bit) & 1 == (before[byte] >> bit) & 1);
-}
 
 /// Linux's two context tables are disjoint and fit their buffers.
 #[kani::proof]
@@ -123,46 +101,9 @@ fn txq_ctx_roundtrips() {
 }
 
 // ---------------------------------------------------------------------------
-// The admin queue descriptor
+// The admin queue (the descriptor, return codes, resources and queue
+// geometry are libie's, with their proofs)
 // ---------------------------------------------------------------------------
-
-/// Every descriptor round-trips through its 32 bytes.
-#[kani::proof]
-fn desc_roundtrips() {
-    let d = Desc {
-        flags: AqFlags(kani::any()),
-        opcode: kani::any(),
-        datalen: kani::any(),
-        retval: kani::any(),
-        cookie_high: kani::any(),
-        cookie_low: kani::any(),
-        params: kani::any(),
-    };
-    assert!(Desc::decode(&d.encode()) == d);
-}
-
-/// A buffer address and length set with `with_buffer` read back, with
-/// `LB` exactly above 512 bytes.
-#[kani::proof]
-fn buffer_descriptors_carry_address_and_size() {
-    let addr: u64 = kani::any();
-    let len: u16 = kani::any();
-    let d = Desc::direct(aq::opc::ADD_VSI).with_buffer(addr, len);
-    assert!(d.addr() == addr && d.datalen == len);
-    assert!(d.flags.is_set(AqFlags::BUF));
-    assert!(d.flags.is_set(AqFlags::LB) == (len as usize > aq::LG_BUF));
-    assert!(d.flags.is_set(AqFlags::SI));
-}
-
-/// Return codes: the firmware's high byte is ignored, and every code
-/// round-trips.
-#[kani::proof]
-fn return_codes_roundtrip() {
-    let r: u16 = kani::any();
-    let rc = AqRc::from_retval(r);
-    assert!(rc.code() == r as u8);
-    assert!((rc == AqRc::Ok) == (r & 0xff == 0));
-}
 
 /// `ice_aq_ver_check()`: only a newer major refuses; within two minors of
 /// the expectation is expected.
@@ -174,44 +115,6 @@ fn api_check_refuses_only_newer_majors() {
     assert!((v == ApiCheck::NewerMajor) == (maj > emaj));
     if maj == emaj && (min as i32 - emin as i32).abs() <= 2 {
         assert!(v == ApiCheck::Expected);
-    }
-}
-
-/// The global configuration lock answers in its status field; other
-/// resources in the return code.
-#[kani::proof]
-fn resource_grants_follow_ice_aq_req_res() {
-    let d = Desc {
-        retval: kani::any(),
-        params: kani::any(),
-        ..Desc::direct(aq::opc::REQ_RES)
-    };
-    let id: u16 = kani::any();
-    let g = res_grant(id, &d);
-    if id == res::GLBL_LOCK {
-        assert!(matches!(g, ResGrant::Granted { .. }) == (d.p16(12) == res::GLBL_SUCCESS));
-        assert!(matches!(g, ResGrant::AlreadyDone) == (d.p16(12) == res::GLBL_DONE));
-        assert!(!matches!(g, ResGrant::Refused(_)));
-    } else {
-        assert!(matches!(g, ResGrant::Granted { .. }) == (d.rc() == AqRc::Ok));
-        assert!(matches!(g, ResGrant::Busy { .. }) == (d.rc() == AqRc::Ebusy));
-    }
-}
-
-/// A valid control queue geometry fits the registers and its byte counts
-/// do not overflow.
-#[kani::proof]
-fn valid_geometries_fit() {
-    let g = Geometry {
-        sq_len: kani::any(),
-        rq_len: kani::any(),
-        sq_buf: kani::any(),
-        rq_buf: kani::any(),
-    };
-    if g.is_valid() {
-        assert!(g.sq_len <= 1023 && g.rq_len <= 1023);
-        assert!(g.sq_bytes() <= 1023 * 32 + 4096);
-        assert!(g.rq_bytes() <= 1023 * (32 + 4096));
     }
 }
 

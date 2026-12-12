@@ -588,10 +588,21 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "pure-hda-core",
  "pure-hda-model",
+ "pure-hda-spec",
  "pure-hw",
  "pure-probe",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-hda-core"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hda-spec",
+ "pure-hw",
 ]
 
 [[package]]
@@ -601,6 +612,14 @@ dependencies = [
  "pure-hda",
  "pure-hw",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-hda-spec"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
 ]
 
 [[package]]
@@ -747,6 +766,7 @@ dependencies = [
  "pure-eth",
  "pure-hw",
  "pure-i40e-model",
+ "pure-libie",
  "pure-probe",
  "pure-sim",
 ]
@@ -758,6 +778,7 @@ dependencies = [
  "pure-eth",
  "pure-hw",
  "pure-i40e",
+ "pure-libie",
  "pure-sim",
 ]
 
@@ -791,6 +812,7 @@ dependencies = [
  "pure-eth",
  "pure-hw",
  "pure-ice-model",
+ "pure-libie",
  "pure-probe",
  "pure-sim",
 ]
@@ -801,6 +823,7 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-ice",
+ "pure-libie",
  "pure-sim",
 ]
 
@@ -1023,6 +1046,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-libie"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-megaraid-sas"
 version = "0.1.0"
 dependencies = [
@@ -1030,6 +1061,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-megaraid-sas-model",
+ "pure-mpi2",
  "pure-probe",
  "pure-scsi",
  "pure-scsi-model",
@@ -1042,6 +1074,7 @@ version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-megaraid-sas",
+ "pure-mpi2",
  "pure-scsi",
  "pure-scsi-model",
  "pure-sim",
@@ -1113,12 +1146,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-mpi2"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-mpt3sas"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
  "pure-hw",
+ "pure-mpi2",
  "pure-mpt3sas-model",
  "pure-probe",
  "pure-scsi",
@@ -1131,6 +1173,7 @@ name = "pure-mpt3sas-model"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-mpi2",
  "pure-mpt3sas",
  "pure-scsi",
  "pure-scsi-model",
@@ -1334,6 +1377,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-realtek"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "pure-rtc"
 version = "0.1.0"
 dependencies = [
@@ -1371,6 +1421,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-probe",
+ "pure-realtek",
  "pure-rtw88-model",
  "pure-sim",
 ]
@@ -1380,6 +1431,7 @@ name = "pure-rtw88-model"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-realtek",
  "pure-rtw88",
  "pure-sim",
 ]
@@ -1392,6 +1444,7 @@ dependencies = [
  "proptest",
  "pure-hw",
  "pure-probe",
+ "pure-realtek",
  "pure-rtw89-model",
  "pure-sim",
 ]
@@ -1401,6 +1454,7 @@ name = "pure-rtw89-model"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-realtek",
  "pure-rtw89",
  "pure-sim",
 ]
@@ -1534,6 +1588,8 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "pure-hda-core",
+ "pure-hda-spec",
  "pure-hw",
  "pure-probe",
  "pure-sim",
@@ -1544,6 +1600,8 @@ dependencies = [
 name = "pure-sof-model"
 version = "0.1.0"
 dependencies = [
+ "pure-hda-core",
+ "pure-hda-spec",
  "pure-hw",
  "pure-sim",
  "pure-sof",

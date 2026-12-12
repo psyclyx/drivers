@@ -20,8 +20,9 @@
 
 use hw::ByteSource;
 
-use crate::wire::aq::{Desc, opc};
+use crate::wire::aq::opc;
 use crate::wire::ddp::{BUF_SIZE, BufTable, sections};
+use libie::Desc;
 
 /// Bytes of `struct ice_aqc_set_vlan_mode` (and of the Get response).
 pub const VLAN_MODE_SIZE: usize = 100;

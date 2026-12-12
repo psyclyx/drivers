@@ -16,8 +16,8 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`] | BAR0 registers with Linux's names, one `hw::regs!` map, the control queue register sets |
-//! | [`wire`] | the AQ descriptor and every command buffer, capabilities, the DDP package, scheduler elements, packed queue contexts, VSI context and switch rules, link status, LAN descriptors; usable alone |
-//! | [`cq`] | [`ControlQueue`]: the admin queue or mailbox over caller memory, sync submit/poll/receive |
+//! | [`wire`] | every command buffer (the AQ descriptor and control queue are [`libie`]'s), capabilities, the DDP package, scheduler elements, packed queue contexts, VSI context and switch rules, link status, LAN descriptors; usable alone |
+//! | [`cq`] | [`ControlQueue`]: [`libie::cq::ControlQueue`] in this crate's errors, the admin queue and mailbox geometries |
 //! | [`ctrl`] | [`Controller`]: reset, discovery, package, VSI, queues, interrupts, link events |
 //! | [`tx`] / [`rx`] | the data path |
 //! | [`irq`] | [`IrqHandle`] (`PFINT_OICR`), interrupt routing values |
@@ -90,7 +90,7 @@
 //! ```text
 //! probe:
 //!   cfg  = Config::for_pci(PciKey::read_from(&pci_config))?
-//!   aq   = ControlQueue::new(ADMINQ, sq_mem, rq_mem, Geometry::ADMIN)?
+//!   aq   = ControlQueue::new(ADMINQ, sq_mem, rq_mem, cq::ADMIN)?
 //!   ctrl = Controller::new(bar0, aq, cfg)?                  // reads PF_FUNC_RID only
 //!   ctrl.reset(hal).await?                                  // PF reset, admin queue up
 //!   ctrl.discover(hal).await?                               // caps, switch, scheduler, MAC
@@ -135,7 +135,7 @@ mod proofs;
 #[cfg(test)]
 mod testbar;
 
-pub use cq::{ControlQueue, Geometry};
+pub use cq::ControlQueue;
 pub use ctrl::{Config, Controller, Detected, LinkEvent, Retries, State, Timeouts};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 pub use hw::{PciId, PciKey};

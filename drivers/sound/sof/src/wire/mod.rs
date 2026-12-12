@@ -8,7 +8,7 @@
 //! | [`image`] | firmware files: the IPC3 `XMan` manifest, the Reef container, the IPC4 `$AE1`/`$AM1` manifest and module entries |
 //! | [`fsr`] | the ROM status register and ROM error codes, with Linux's names |
 //! | [`oops`] | the Xtensa register dump and panic info of a crashed IPC3 firmware |
-//! | [`bdl`] | the code loader's buffer descriptor list |
+//! | [`bdl`] | the code loader's buffer descriptor list (the entry codec is `hda-spec`'s `BdlEntry`) |
 
 pub mod bdl;
 pub mod fsr;

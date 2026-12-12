@@ -385,5 +385,29 @@ mod tests {
             prop_assert_eq!(f.rate(), base * mult / div);
             prop_assert_eq!(f.channels(), (raw & 0xf) as u8 + 1);
         }
+
+        /// `StreamFormat::pcm` agrees with `snd_hdac_stream_format` for every
+        /// input, and the decoders invert it.
+        #[test]
+        fn format_matches_linux(ch in 0u8..20, bits in 0u8..40, idx in 0usize..14, non_audio: bool) {
+            let rate = RATE_TABLE.get(idx).map_or(12_345 + idx as u32, |e| e.hz);
+            let f = StreamFormat::pcm(ch, bits, rate);
+            let linux: Option<u16> = (|| {
+                let e = RATE_TABLE.iter().find(|e| e.hz == rate)?;
+                if ch == 0 || ch > 16 { return None; }
+                let b = match bits { 8 => 0, 16 => 1, 20 => 2, 24 => 3, 32 => 4, _ => return None } << 4;
+                Some(e.fmt | u16::from(ch - 1) | b)
+            })();
+            prop_assert_eq!(f.map(|f| f.0), linux);
+            if let Some(f) = f {
+                prop_assert_eq!(f.channels(), ch);
+                prop_assert_eq!(f.bits(), Some(bits));
+                prop_assert_eq!(f.rate(), rate);
+                let s = StreamFormat::spdif(ch, bits, rate, non_audio).unwrap();
+                prop_assert_eq!(s.is_non_pcm(), non_audio);
+                prop_assert_eq!(s.0 & 0x7fff, f.0);
+                prop_assert_eq!(f.bytes_per_second(), f.frame_bytes().map(|fb| fb * rate));
+            }
+        }
     }
 }

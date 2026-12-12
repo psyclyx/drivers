@@ -1,0 +1,23 @@
+[package]
+name = "pure-libie"
+description = "Pure, verified, no_std Intel Ethernet admin queue protocol shared by i40e and ice (Linux libie): the 32-byte descriptor, return codes, the send/receive control queue over caller memory, capability records, resource requests and packed queue-context bit strings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "libie"
+
+[package.metadata.drivers]
+role = "family"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

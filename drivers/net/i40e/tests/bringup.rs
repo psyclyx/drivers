@@ -50,8 +50,8 @@ fn xl710_probe_learns_what_linux_learns() {
     sim.with_device(|m, _| {
         assert_eq!(m.switch_flags, Some(cmd::SET_SWITCH_CFG_PROMISC));
         assert!(m.lse(), "link status events on after the switch setup");
-        assert_eq!(m.commands.get(&opc::LIST_FUNC_CAPABILITIES), Some(&1));
-        assert!(m.commands.get(&opc::REQUEST_RESOURCE).copied().unwrap_or(0) >= 4);
+        assert_eq!(m.commands.get(&libie::opc::LIST_FUNC_CAPS), Some(&1));
+        assert!(m.commands.get(&libie::opc::REQ_RES).copied().unwrap_or(0) >= 4);
     });
     // The HMC: one direct segment descriptor, the FPM bases.
     let h = ctrl.hmc().unwrap();
@@ -161,7 +161,7 @@ fn shutdown_and_rebuild_recover_the_port() {
     sim.run(ctrl.down(&sim));
     sim.run(ctrl.shutdown(&sim));
     assert_eq!(ctrl.state(), State::Shutdown);
-    sim.with_device(|m, _| assert_eq!(m.commands.get(&opc::QUEUE_SHUTDOWN), Some(&1)));
+    sim.with_device(|m, _| assert_eq!(m.commands.get(&libie::opc::Q_SHUTDOWN), Some(&1)));
     assert_eq!(reg(&sim, regs::PF_ATQLEN.offset), 0);
     let old = ctrl.take_hmc().expect("backing pages");
     drop(old);
@@ -257,7 +257,10 @@ fn a_newer_major_api_is_refused() {
         e,
         Error::Unsupported(Unsupported::ApiVersion { major: 2, .. })
     ));
-    assert!(!ctrl.admin_queue().is_live(), "rings shut down on failure");
+    assert!(
+        !ctrl.admin_queue().is_started(),
+        "rings shut down on failure"
+    );
 }
 
 #[test]

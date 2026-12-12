@@ -1,16 +1,24 @@
-//! The Buffer Descriptor List entry (HDA 1.0a §3.6.3; Linux `setup_bdle()`).
+//! The Buffer Descriptor List entry (HDA 1.0a §3.6.3; Linux `setup_bdle()`
+//! in `sound/hda/core/stream.c`, `hda_setup_bdle()` and `struct
+//! sof_intel_dsp_bdl` in `sound/soc/sof/intel/hda-stream.c`).
 //!
 //! Sixteen bytes: a 64-bit buffer address (128-byte aligned), a 32-bit
 //! length in bytes, and a flags dword whose bit 0 is Interrupt On
 //! Completion. The list itself must be 128-byte aligned (`SD_BDLPL` low
 //! bits are reserved) and holds at most 256 entries (`LVI` is 8 bits).
+//!
+//! How a driver splits its buffer into entries is the driver's: periods
+//! and segments for a PCM stream (`pure-hda`'s `build_bdl`), two halves
+//! for a code-loader stream (`pure-sof`'s `cl_plan`).
 
-/// Bytes per entry.
+/// Bytes per entry (`sizeof(struct sof_intel_dsp_bdl)`).
 pub const BDL_ENTRY_SIZE: usize = 16;
-/// Required alignment of the list and of every buffer address.
+/// Required alignment of the list and of every buffer address (§3.6.2).
 pub const BDL_ALIGN: u64 = 128;
 /// Flags bit 0: interrupt on completion.
 pub const BDL_IOC: u32 = 0x01;
+/// Entries one list can hold: `SD_LVI` is eight bits.
+pub const BDL_MAX_ENTRIES: usize = 256;
 
 /// One buffer descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -44,7 +52,8 @@ impl BdlEntry {
             fl[0], fl[1], fl[2], fl[3],
         ]
     }
-    /// Decode an entry. Flag bits other than IOC are ignored.
+    /// Decode an entry (the device side). Flag bits other than IOC are
+    /// ignored.
     #[inline]
     #[must_use]
     pub const fn from_le_bytes(b: [u8; BDL_ENTRY_SIZE]) -> Self {
@@ -56,12 +65,34 @@ impl BdlEntry {
             ioc: u32::from_le_bytes([b[12], b[13], b[14], b[15]]) & BDL_IOC != 0,
         }
     }
+    /// Does the buffer start on [`BDL_ALIGN`]?
+    #[inline]
+    #[must_use]
+    pub const fn aligned(self) -> bool {
+        self.addr.is_multiple_of(BDL_ALIGN)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn known_entry() {
+        let e = BdlEntry::new(0x1_2345_6780, 9, true);
+        assert_eq!(BdlEntry::from_le_bytes(e.to_le_bytes()), e);
+        assert_eq!(
+            e.to_le_bytes(),
+            [0x80, 0x67, 0x45, 0x23, 1, 0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0]
+        );
+        assert!(e.aligned());
+        assert!(!BdlEntry::new(0x1002, 1, false).aligned());
+        // Flag bits other than IOC are reserved and ignored.
+        let mut b = e.to_le_bytes();
+        b[12] = 0xfe;
+        assert!(!BdlEntry::from_le_bytes(b).ioc);
+    }
 
     proptest! {
         #[test]

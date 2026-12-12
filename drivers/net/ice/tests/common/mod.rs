@@ -11,12 +11,13 @@ use core::time::Duration;
 
 use hw::time::{ms, us};
 use hw::{Bound, PciKey};
-use ice::cq::{ControlQueue, Geometry};
+use ice::cq::ControlQueue;
 use ice::ctrl::{Config, Controller, LinkEvent, Timeouts};
 use ice::regs::ADMINQ;
 use ice::rx::{Rx, RxFrame, RxOptions, RxQueue};
 use ice::tx::{Segment, TxFlags, TxHandle, TxQueue};
 use ice_model::{IceModel, ModelConfig, pkg};
+use libie::cq::Geometry;
 use sim::{BusAddr, DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
 
 pub type S = Sim<IceModel>;
@@ -33,6 +34,7 @@ pub const GEO: Geometry = Geometry {
     rq_len: 16,
     sq_buf: 4096,
     rq_buf: 512,
+    ..ice::cq::ADMIN
 };
 /// Descriptors per data ring (`ICE_MIN_NUM_DESC`).
 pub const RING: u32 = 64;

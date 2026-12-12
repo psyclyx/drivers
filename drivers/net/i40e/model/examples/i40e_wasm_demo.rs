@@ -11,7 +11,6 @@
 use core::time::Duration;
 
 use hw::{PciKey, Segment};
-use i40e::AdminQueue;
 use i40e::ctrl::{AqMemory, Config, Controller, LinkChange, MacAddr, RxMode, default_filters};
 use i40e::irq::IntMode;
 use i40e::rx::{Rx, RxQueue};
@@ -55,12 +54,10 @@ fn main() {
     let mut cfg = Config::for_pci(PciKey::new(pci_id(mcfg.device))).expect("XL710");
     cfg.int_mode = IntMode::Legacy;
     cfg.aq_len = AQ_LEN;
-    let ring = AdminQueue::<Dma>::ring_bytes(AQ_LEN);
+    let geo = cfg.aq_geometry();
     let mem = AqMemory {
-        asq: sim.alloc(ring, 4096),
-        asq_buf: sim.alloc(4096, 4096),
-        arq: sim.alloc(ring, 4096),
-        arq_bufs: sim.alloc(usize::from(AQ_LEN) * 4096, 4096),
+        sq: sim.alloc(geo.sq_bytes(), 4096),
+        rq: sim.alloc(geo.rq_bytes(), 4096),
     };
     let mut ctrl = Controller::new(sim.mmio(), mem, cfg).expect("attach");
     sim.run(ctrl.reset(&sim)).expect("reset");

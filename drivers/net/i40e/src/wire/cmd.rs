@@ -8,7 +8,10 @@
 
 use hw::ByteSource;
 
-use super::aq::{Desc, opc};
+use libie::Desc;
+use libie::caps::{ELEM_SIZE, Elem, elems_in, id};
+
+use super::aq::opc;
 
 // ---------------------------------------------------------------------------
 // get_version (0x0001), struct i40e_aqc_get_version
@@ -18,7 +21,7 @@ use super::aq::{Desc, opc};
 #[inline]
 #[must_use]
 pub const fn get_version() -> Desc {
-    Desc::direct(opc::GET_VERSION)
+    Desc::direct(libie::opc::GET_VER)
 }
 
 /// Firmware and API versions (`hw->aq.fw_*`, `api_*`).
@@ -56,12 +59,12 @@ impl FwVersion {
     #[inline]
     #[must_use]
     pub const fn encode(&self, d: Desc) -> Desc {
-        d.with32(0, self.rom_ver)
-            .with32(4, self.fw_build)
-            .with16(8, self.fw_major)
-            .with16(10, self.fw_minor)
-            .with16(12, self.api_major)
-            .with16(14, self.api_minor)
+        d.with_p32(0, self.rom_ver)
+            .with_p32(4, self.fw_build)
+            .with_p16(8, self.fw_major)
+            .with_p16(10, self.fw_minor)
+            .with_p16(12, self.api_major)
+            .with_p16(14, self.api_minor)
     }
     /// `i40e_is_aq_api_ver_ge()`.
     #[inline]
@@ -94,14 +97,14 @@ pub const DRIVER_UNLOADING: u32 = 0x1;
 #[inline]
 #[must_use]
 pub const fn queue_shutdown(unloading: bool) -> Desc {
-    Desc::direct(opc::QUEUE_SHUTDOWN).with32(0, if unloading { DRIVER_UNLOADING } else { 0 })
+    Desc::direct(libie::opc::Q_SHUTDOWN).with_p32(0, if unloading { DRIVER_UNLOADING } else { 0 })
 }
 
 /// `i40e_aq_clear_pxe_mode()`: `rx_cnt = 0x2`.
 #[inline]
 #[must_use]
 pub const fn clear_pxe_mode() -> Desc {
-    Desc::direct(opc::CLEAR_PXE_MODE).with8(0, 0x2)
+    Desc::direct(opc::CLEAR_PXE_MODE).with_p8(0, 0x2)
 }
 
 /// `I40E_AQ_EVENT_LINK_UPDOWN`.
@@ -115,7 +118,7 @@ pub const EVENT_MODULE_QUAL_FAIL: u16 = 0x0100;
 #[inline]
 #[must_use]
 pub const fn set_phy_int_mask(mask: u16) -> Desc {
-    Desc::direct(opc::SET_PHY_INT_MASK).with16(8, mask)
+    Desc::direct(opc::SET_PHY_INT_MASK).with_p16(8, mask)
 }
 
 /// The mask `i40e_probe()` sets: only link up/down, media not available
@@ -124,156 +127,11 @@ pub const fn set_phy_int_mask(mask: u16) -> Desc {
 pub const PROBE_PHY_INT_MASK: u16 = !(EVENT_LINK_UPDOWN | EVENT_MEDIA_NA | EVENT_MODULE_QUAL_FAIL);
 
 // ---------------------------------------------------------------------------
-// request/release resource (0x0008/0x0009), struct libie_aqc_req_res
+// list capabilities (0x000A/0x000B): the records are libie::caps
 // ---------------------------------------------------------------------------
 
-/// `I40E_NVM_RESOURCE_ID`.
-pub const NVM_RESOURCE_ID: u16 = 1;
-/// `I40E_RESOURCE_READ`.
-pub const RESOURCE_READ: u16 = 1;
-/// `I40E_RESOURCE_WRITE`.
-pub const RESOURCE_WRITE: u16 = 2;
-
-/// `i40e_aq_request_resource()`.
-#[inline]
-#[must_use]
-pub const fn request_resource(res: u16, access: u16, number: u32) -> Desc {
-    Desc::direct(opc::REQUEST_RESOURCE)
-        .with16(0, res)
-        .with16(2, access)
-        .with32(8, number)
-}
-
-/// The `timeout` a `request_resource` completion carries (ms the holder
-/// may keep it; on `EBUSY`, how long the current owner still has).
-#[inline]
-#[must_use]
-pub const fn resource_timeout(d: &Desc) -> u32 {
-    d.p32(4)
-}
-
-/// `i40e_aq_release_resource()`.
-#[inline]
-#[must_use]
-pub const fn release_resource(res: u16, number: u32) -> Desc {
-    Desc::direct(opc::RELEASE_RESOURCE)
-        .with16(0, res)
-        .with32(8, number)
-}
-
-// ---------------------------------------------------------------------------
-// list capabilities (0x000A/0x000B), libie_aqc_list_caps(_elem)
-// ---------------------------------------------------------------------------
-
-/// Bytes per capability record (`struct libie_aqc_list_caps_elem`).
-pub const CAP_ELEM_SIZE: usize = 32;
 /// `i40e_get_capabilities()`'s first buffer: 40 records.
-pub const CAPS_BUF_LEN: u16 = 40 * CAP_ELEM_SIZE as u16;
-
-/// `i40e_aq_discover_capabilities()` for `opcode` (`list_func_` or
-/// `list_dev_capabilities`) into a buffer of `len` bytes.
-#[inline]
-#[must_use]
-pub const fn list_caps(opcode: u16, len: u16) -> Desc {
-    Desc::indirect(opcode, len, false)
-}
-
-/// Records in a `list_*_capabilities` response (`cmd->count`).
-#[inline]
-#[must_use]
-pub const fn caps_count(d: &Desc) -> u32 {
-    d.p32(4)
-}
-
-/// One capability record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CapElem {
-    /// `cap` (`LIBIE_AQC_CAPS_*`).
-    pub cap: u16,
-    /// `major_ver`.
-    pub major: u8,
-    /// `minor_ver`.
-    pub minor: u8,
-    /// `number`.
-    pub number: u32,
-    /// `logical_id`.
-    pub logical_id: u32,
-    /// `phys_id`.
-    pub phys_id: u32,
-}
-
-impl CapElem {
-    /// Decode the record at byte `off` of `src`.
-    #[inline]
-    #[must_use]
-    pub fn read<S: ByteSource + ?Sized>(src: &S, off: usize) -> Self {
-        Self {
-            cap: src.u16_at(off),
-            major: src.u8_at(off + 2),
-            minor: src.u8_at(off + 3),
-            number: src.u32_at(off + 4),
-            logical_id: src.u32_at(off + 8),
-            phys_id: src.u32_at(off + 12),
-        }
-    }
-    /// Encode (models).
-    #[inline]
-    #[must_use]
-    pub fn encode(&self) -> [u8; CAP_ELEM_SIZE] {
-        let mut b = [0u8; CAP_ELEM_SIZE];
-        b[0..2].copy_from_slice(&self.cap.to_le_bytes());
-        b[2] = self.major;
-        b[3] = self.minor;
-        b[4..8].copy_from_slice(&self.number.to_le_bytes());
-        b[8..12].copy_from_slice(&self.logical_id.to_le_bytes());
-        b[12..16].copy_from_slice(&self.phys_id.to_le_bytes());
-        b
-    }
-}
-
-/// `LIBIE_AQC_CAPS_*` ids this driver reads.
-pub mod caps {
-    /// `SWITCH_MODE`.
-    pub const SWITCH_MODE: u16 = 0x0001;
-    /// `MNG_MODE`.
-    pub const MNG_MODE: u16 = 0x0002;
-    /// `NPAR_ACTIVE`.
-    pub const NPAR_ACTIVE: u16 = 0x0003;
-    /// `VALID_FUNCTIONS`.
-    pub const VALID_FUNCTIONS: u16 = 0x0005;
-    /// `SRIOV`.
-    pub const SRIOV: u16 = 0x0012;
-    /// `VF`.
-    pub const VF: u16 = 0x0013;
-    /// `VMDQ`.
-    pub const VMDQ: u16 = 0x0014;
-    /// `VSI`.
-    pub const VSI: u16 = 0x0017;
-    /// `DCB`.
-    pub const DCB: u16 = 0x0018;
-    /// `FCOE`.
-    pub const FCOE: u16 = 0x0021;
-    /// `ISCSI`.
-    pub const ISCSI: u16 = 0x0022;
-    /// `RSS`.
-    pub const RSS: u16 = 0x0040;
-    /// `RXQS`.
-    pub const RXQS: u16 = 0x0041;
-    /// `TXQS`.
-    pub const TXQS: u16 = 0x0042;
-    /// `MSIX`.
-    pub const MSIX: u16 = 0x0043;
-    /// `VF_MSIX`.
-    pub const VF_MSIX: u16 = 0x0044;
-    /// `FD`.
-    pub const FD: u16 = 0x0045;
-    /// `1588`.
-    pub const IEEE_1588: u16 = 0x0046;
-    /// `RDMA`.
-    pub const RDMA: u16 = 0x0051;
-    /// `FLEX10`.
-    pub const FLEX10: u16 = 0x00F1;
-}
+pub const CAPS_BUF_LEN: u16 = 40 * ELEM_SIZE as u16;
 
 /// `I40E_MAX_CHAINED_RX_BUFFERS`: `rx_buf_chain_len`.
 pub const MAX_CHAINED_RX_BUFFERS: u32 = 5;
@@ -345,51 +203,51 @@ pub struct FuncCaps {
 
 impl FuncCaps {
     /// One record (`i40e_parse_discover_capabilities()`'s switch).
-    pub fn apply(&mut self, c: CapElem) {
+    pub fn apply(&mut self, c: Elem) {
         let (n, l, p) = (c.number, c.logical_id, c.phys_id);
         match c.cap {
-            caps::SWITCH_MODE => self.switch_mode = n,
-            caps::MNG_MODE => self.management_mode = n,
-            caps::NPAR_ACTIVE => self.npar_enable = n != 0,
-            caps::VALID_FUNCTIONS => self.valid_functions = n,
-            caps::SRIOV => self.sr_iov |= n == 1,
-            caps::VF => {
+            id::SWITCH_MODE => self.switch_mode = n,
+            id::MNG_MODE => self.management_mode = n,
+            id::NPAR_ACTIVE => self.npar_enable = n != 0,
+            id::VALID_FUNCTIONS => self.valid_functions = n,
+            id::SRIOV => self.sr_iov |= n == 1,
+            id::VF => {
                 self.num_vfs = n;
                 self.vf_base_id = l;
             }
-            caps::VMDQ => self.vmdq |= n == 1,
-            caps::VSI => self.num_vsis = n,
-            caps::DCB if n == 1 => {
+            id::VMDQ => self.vmdq |= n == 1,
+            id::VSI => self.num_vsis = n,
+            id::DCB if n == 1 => {
                 self.dcb = true;
                 self.enabled_tcmap = l;
                 self.maxtc = p;
             }
-            caps::FCOE => self.fcoe |= n == 1,
-            caps::ISCSI => self.iscsi |= n == 1,
-            caps::RSS => {
+            id::FCOE => self.fcoe |= n == 1,
+            id::ISCSI => self.iscsi |= n == 1,
+            id::RSS => {
                 self.rss = true;
                 self.rss_table_size = n;
                 self.rss_table_entry_width = l;
             }
-            caps::RXQS => {
+            id::RXQS => {
                 self.num_rx_qp = n;
                 self.base_queue = p;
             }
-            caps::TXQS => {
+            id::TXQS => {
                 self.num_tx_qp = n;
                 self.base_queue = p;
             }
-            caps::MSIX => self.num_msix_vectors = n,
-            caps::VF_MSIX => self.num_msix_vectors_vf = n,
-            caps::FD => {
+            id::MSIX => self.num_msix_vectors = n,
+            id::VF_MSIX => self.num_msix_vectors_vf = n,
+            id::FD => {
                 self.fd = true;
                 self.fd_filters_guaranteed = n;
                 self.fd_filters_best_effort = l;
             }
-            caps::IEEE_1588 => self.ieee_1588 |= n == 1,
-            caps::RDMA => self.iwarp |= n == 1,
-            caps::FLEX10 => {
-                self.flex10_enable |= if c.major == 1 { n == 1 } else { n & 1 != 0 };
+            id::PTP => self.ieee_1588 |= n == 1,
+            id::RDMA => self.iwarp |= n == 1,
+            id::FLEX10 => {
+                self.flex10_enable |= if c.major_ver == 1 { n == 1 } else { n & 1 != 0 };
             }
             _ => {}
         }
@@ -400,9 +258,8 @@ impl FuncCaps {
     #[must_use]
     pub fn parse<S: ByteSource + ?Sized>(src: &S, count: u32) -> Self {
         let mut p = Self::default();
-        let fit = (src.len() / CAP_ELEM_SIZE) as u32;
-        for i in 0..count.min(fit) {
-            p.apply(CapElem::read(src, i as usize * CAP_ELEM_SIZE));
+        for i in 0..elems_in(src, count) {
+            p.apply(Elem::read(src, i));
         }
         if p.npar_enable || p.flex10_enable {
             p.fcoe = false;
@@ -465,7 +322,7 @@ pub const SWITCH_ELEM_SIZE: usize = 16;
 #[inline]
 #[must_use]
 pub const fn get_switch_config(start_seid: u16, len: u16) -> Desc {
-    Desc::indirect(opc::GET_SWITCH_CONFIG, len, false).with16(0, start_seid)
+    Desc::indirect(opc::GET_SWITCH_CONFIG, len, false).with_p16(0, start_seid)
 }
 
 /// The SEID to continue from (0: done), from the written-back descriptor.
@@ -633,11 +490,11 @@ pub const fn set_switch_config(
     tags: Option<SwitchTags>,
 ) -> Desc {
     let d = Desc::direct(opc::SET_SWITCH_CONFIG)
-        .with16(0, flags)
-        .with16(2, valid_flags)
-        .with8(10, mode);
+        .with_p16(0, flags)
+        .with_p16(2, valid_flags)
+        .with_p8(10, mode);
     match tags {
-        Some((s, f, x)) => d.with16(4, s).with16(6, f).with16(8, x),
+        Some((s, f, x)) => d.with_p16(4, s).with_p16(6, f).with_p16(8, x),
         None => d,
     }
 }
@@ -680,14 +537,14 @@ pub const VSI_QS_HANDLE_INVALID: u16 = 0xFFFF;
 #[inline]
 #[must_use]
 pub const fn get_vsi_params(seid: u16) -> Desc {
-    Desc::indirect(opc::GET_VSI_PARAMETERS, VSI_PROPS_LEN, false).with16(0, seid)
+    Desc::indirect(opc::GET_VSI_PARAMETERS, VSI_PROPS_LEN, false).with_p16(0, seid)
 }
 
 /// `i40e_aq_update_vsi_params()` for `seid` (`BUF | RD`).
 #[inline]
 #[must_use]
 pub const fn update_vsi_params(seid: u16) -> Desc {
-    Desc::indirect(opc::UPDATE_VSI_PARAMETERS, VSI_PROPS_LEN, true).with16(0, seid)
+    Desc::indirect(opc::UPDATE_VSI_PARAMETERS, VSI_PROPS_LEN, true).with_p16(0, seid)
 }
 
 /// `struct i40e_aqc_add_get_update_vsi_completion`.
@@ -719,10 +576,10 @@ impl VsiCompletion {
     #[inline]
     #[must_use]
     pub const fn encode(&self, d: Desc) -> Desc {
-        d.with16(0, self.seid)
-            .with16(2, self.vsi_number)
-            .with16(4, self.vsi_used)
-            .with16(6, self.vsi_free)
+        d.with_p16(0, self.seid)
+            .with_p16(2, self.vsi_number)
+            .with_p16(4, self.vsi_used)
+            .with_p16(6, self.vsi_free)
     }
 }
 
@@ -918,7 +775,8 @@ pub const PHY_TYPE_NOT_SUPPORTED_HIGH_TEMP: u8 = 0xFD;
 #[inline]
 #[must_use]
 pub const fn get_link_status(enable_lse: bool) -> Desc {
-    Desc::direct(opc::GET_LINK_STATUS).with16(0, if enable_lse { LSE_ENABLE } else { LSE_DISABLE })
+    Desc::direct(opc::GET_LINK_STATUS)
+        .with_p16(0, if enable_lse { LSE_ENABLE } else { LSE_DISABLE })
 }
 
 /// `enum i40e_aq_link_speed`: one bit per speed.
@@ -1052,15 +910,15 @@ impl LinkStatus {
     #[inline]
     #[must_use]
     pub const fn encode(&self, d: Desc) -> Desc {
-        d.with16(0, if self.lse_enable { LSE_IS_ENABLED } else { 0 })
-            .with8(2, self.phy_type)
-            .with8(3, self.link_speed)
-            .with8(4, self.link_info)
-            .with8(5, self.an_info)
-            .with8(6, self.ext_info)
-            .with8(7, self.loopback)
-            .with16(8, self.max_frame_size)
-            .with8(10, self.config)
+        d.with_p16(0, if self.lse_enable { LSE_IS_ENABLED } else { 0 })
+            .with_p8(2, self.phy_type)
+            .with_p8(3, self.link_speed)
+            .with_p8(4, self.link_info)
+            .with_p8(5, self.an_info)
+            .with_p8(6, self.ext_info)
+            .with_p8(7, self.loopback)
+            .with_p16(8, self.max_frame_size)
+            .with_p8(10, self.config)
     }
     /// Is the link up (`I40E_AQ_LINK_UP` in `link_info`)?
     #[inline]
@@ -1120,10 +978,10 @@ pub const fn nvm_read(module: u8, offset: u32, length: u16, last: bool) -> Optio
     }
     Some(
         Desc::indirect(opc::NVM_READ, length, false)
-            .with8(0, if last { NVM_LAST_CMD } else { 0 })
-            .with8(1, module)
-            .with16(2, length)
-            .with32(4, offset),
+            .with_p8(0, if last { NVM_LAST_CMD } else { 0 })
+            .with_p8(1, module)
+            .with_p16(2, length)
+            .with_p32(4, offset),
     )
 }
 
@@ -1170,43 +1028,43 @@ mod tests {
     #[test]
     fn capabilities_parse_like_linux() {
         let recs = [
-            CapElem {
-                cap: caps::VSI,
+            Elem {
+                cap: id::VSI,
                 number: 384,
-                ..CapElem::default()
+                ..Elem::default()
             },
-            CapElem {
-                cap: caps::RXQS,
+            Elem {
+                cap: id::RXQS,
                 number: 64,
                 phys_id: 128,
-                ..CapElem::default()
+                ..Elem::default()
             },
-            CapElem {
-                cap: caps::TXQS,
+            Elem {
+                cap: id::TXQS,
                 number: 64,
                 phys_id: 128,
-                ..CapElem::default()
+                ..Elem::default()
             },
-            CapElem {
-                cap: caps::MSIX,
+            Elem {
+                cap: id::MSIX,
                 number: 129,
-                ..CapElem::default()
+                ..Elem::default()
             },
-            CapElem {
-                cap: caps::FCOE,
+            Elem {
+                cap: id::FCOE,
                 number: 1,
-                ..CapElem::default()
+                ..Elem::default()
             },
-            CapElem {
-                cap: caps::NPAR_ACTIVE,
+            Elem {
+                cap: id::NPAR_ACTIVE,
                 number: 1,
-                ..CapElem::default()
+                ..Elem::default()
             },
-            CapElem {
-                cap: caps::RSS,
+            Elem {
+                cap: id::RSS,
                 number: 512,
                 logical_id: 7,
-                ..CapElem::default()
+                ..Elem::default()
             },
         ];
         let mut buf = std::vec::Vec::new();

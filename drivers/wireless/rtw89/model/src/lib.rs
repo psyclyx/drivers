@@ -59,9 +59,9 @@ use std::time::Duration;
 
 use hw::pci::PciId;
 use hw::{BusAddr, Instant};
+use realtek::ring::hw_idx;
 use rtw89::chip::{ChipInfo, TxCh};
 use rtw89::regs::{self, bits::*};
-use rtw89::ring::hw_idx;
 use rtw89::wire::bd::{
     RXBD_INFO_SIZE, Rpp, RxBdInfo, TxBd, TxStatus, decode_addr_info, decode_addr_info_v1,
     wp_info_seq,

@@ -966,8 +966,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `RIRBSTS`, `INTSTS`.
     fn int_clear(&self) {
         for i in 0..self.layout.num_streams() {
-            let w = hw::Window::new(&self.regs, regs::sd_base(i));
-            w.write(sd::STS, SdSts(regs::SD_INT_MASK));
+            hda_core::stream::clear_status(&hw::Window::new(&self.regs, regs::sd_base(i)));
         }
         self.regs.write(regs::STATESTS, regs::STATESTS_INT_MASK);
         self.regs.write(regs::RIRBSTS, Rirbsts(regs::RIRB_INT_MASK));

@@ -13,10 +13,9 @@ use crate::ctrl::{Escalation, Recovery, SingleCmd, VerbRecovery, next_escalation
 use crate::quirks::{DriverCaps, PositionFix, PositionMethod, PositionPolicy};
 use crate::regs::sd_base;
 use crate::stream::{BdlOptions, PeriodGeometry, StreamLayout, bdl_pos_adj_bytes, build_bdl};
-use crate::wire::format::RATE_TABLE;
 use crate::wire::{
     AmpGet, AmpSet, BdlEntry, ConnListForm, ConnListLen, ConvStream, NodeCount, PinCaps, PinConfig,
-    PinCtl, Response, StreamFormat, UnsolEnable, Verb, VerbForm,
+    PinCtl, Response, UnsolEnable, Verb, VerbForm,
 };
 
 /// `Verb::new` accepts exactly the in-range fields Linux accepts (minus
@@ -63,9 +62,11 @@ fn verb_roundtrip() {
     }
 }
 
-/// RIRB entries and BDL entries round-trip through their byte layouts.
+/// RIRB entries round-trip through their byte layout and decode their
+/// codec address, unsolicited flag and tag. (The BDL entry's round trip is
+/// `hda-spec`'s `bdl_entry_roundtrip`.)
 #[kani::proof]
-fn response_and_bdl_entry_roundtrip() {
+fn response_roundtrip() {
     let resp: u32 = kani::any();
     let resp_ex: u32 = kani::any();
     let r = Response { resp, resp_ex };
@@ -73,41 +74,6 @@ fn response_and_bdl_entry_roundtrip() {
     assert_eq!(u32::from(r.cad()), resp_ex & 0xf);
     assert_eq!(r.is_unsolicited(), resp_ex & 0x10 != 0);
     assert_eq!(u32::from(r.unsol().tag()), resp >> 26);
-    let addr: u64 = kani::any();
-    let len: u32 = kani::any();
-    let ioc: bool = kani::any();
-    let e = BdlEntry::new(addr, len, ioc);
-    assert_eq!(BdlEntry::from_le_bytes(e.to_le_bytes()), e);
-}
-
-/// `StreamFormat::pcm` accepts exactly what `snd_hdac_stream_format`
-/// accepts and decodes back to its inputs; `rate()` is the base/mult/div
-/// formula for every word.
-#[kani::proof]
-#[kani::unwind(14)]
-fn stream_format_roundtrip() {
-    let ch: u8 = kani::any();
-    let bits: u8 = kani::any();
-    let idx: usize = kani::any();
-    kani::assume(idx < RATE_TABLE.len());
-    let rate = RATE_TABLE[idx].hz;
-    let f = StreamFormat::pcm(ch, bits, rate);
-    let valid = (1..=16).contains(&ch) && matches!(bits, 8 | 16 | 20 | 24 | 32);
-    assert_eq!(f.is_some(), valid);
-    if let Some(f) = f {
-        assert_eq!(f.channels(), ch);
-        assert_eq!(f.bits(), Some(bits));
-        assert_eq!(f.rate(), rate);
-        assert!(!f.is_non_pcm());
-        assert_eq!(f.rate_entry().map(|e| e.hz), Some(rate));
-    }
-    let raw: u16 = kani::any();
-    let g = StreamFormat(raw);
-    let base = if raw & (1 << 14) != 0 { 44100 } else { 48000 };
-    let mult = u32::from((raw >> 11) & 7) + 1;
-    let div = u32::from((raw >> 8) & 7) + 1;
-    assert_eq!(g.rate(), base * mult / div);
-    assert_eq!(g.channels(), (raw & 0xf) as u8 + 1);
 }
 
 /// Control payloads round-trip; pin control correction never grants a

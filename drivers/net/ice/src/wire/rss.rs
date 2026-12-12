@@ -10,7 +10,8 @@
 //! table, a VF's a 64-entry VSI table, and 512-entry global tables can be
 //! shared.
 
-use crate::wire::aq::{Desc, opc};
+use crate::wire::aq::opc;
+use libie::Desc;
 
 /// `ICE_AQC_GET_SET_RSS_KEY_DATA_RSS_KEY_SIZE`.
 pub const STANDARD_KEY_SIZE: usize = 0x28;
@@ -131,12 +132,12 @@ pub const fn rss_size(requested: u16, num_rxq: u16, entry_width: u32) -> u16 {
     if n == 0 { 1 } else { n }
 }
 
-/// Entry `i` of the default table (`ice_fill_rss_lut()`): round-robin.
+/// Entry `i` of the default table (`ice_fill_rss_lut()`): round-robin
+/// (`ethtool_rxfh_indir_default()`), 0 with no queues.
 #[inline]
 #[must_use]
 pub const fn default_lut_entry(i: usize, rss_size: u16) -> u8 {
-    let n = if rss_size == 0 { 1 } else { rss_size as usize };
-    (i % n) as u8
+    eth::rss::indir_default(i as u32, rss_size as u32) as u8
 }
 
 #[cfg(test)]

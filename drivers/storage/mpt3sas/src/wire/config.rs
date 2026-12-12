@@ -9,8 +9,10 @@
 
 use hw::{ByteSource, Segment};
 
-use super::sgl::{MPI_SGE_BYTES, mpi, mpi_simple};
-use super::{IocStatus, function, get8, get16, get32, get64, put16, put32, put64};
+use mpi2::function;
+use mpi2::sge::{MPI_SGE_BYTES, mpi, mpi_simple};
+
+use super::{IocStatus, get8, get16, get32, get64, put16, put32, put64};
 
 /// Bytes of `MPI2_CONFIG_REQUEST`.
 pub const CONFIG_REQUEST_BYTES: usize = 0x1c + MPI_SGE_BYTES;

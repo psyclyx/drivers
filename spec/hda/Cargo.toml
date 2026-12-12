@@ -1,0 +1,23 @@
+[package]
+name = "pure-hda-spec"
+description = "Pure, verified, no_std Intel High Definition Audio codecs shared by every HD Audio host: the buffer descriptor list entry and the stream format word (HDA 1.0a; Linux include/sound/hda_verbs.h, sound/hda/core/stream.c)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "hda_spec"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

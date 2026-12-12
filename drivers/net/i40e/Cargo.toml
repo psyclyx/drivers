@@ -15,6 +15,7 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+libie.workspace = true
 eth.workspace = true
 
 [dev-dependencies]

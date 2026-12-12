@@ -16,10 +16,10 @@
 
 use hw::dma::Segment;
 use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio};
+use realtek::ring::{BdIndex, hw_idx};
 
 use crate::error::{Error, Fault, Invalid};
 use crate::queue::TxQueue;
-use crate::ring::{BdIndex, hw_idx};
 use crate::wire::bd::{TX_BD_SIZE, TxBd, psb_len};
 use crate::wire::txdesc::TxDesc;
 

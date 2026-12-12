@@ -7,11 +7,12 @@ mod common;
 use common::*;
 use hw::ByteSource;
 use i40e::Error;
-use i40e::adminq::Indirect;
 use i40e::ctrl::{Filter, FilterState, MacAddr, RxMode};
-use i40e::wire::aq::{AqRc, opc};
+use i40e::wire::aq::opc;
 use i40e::wire::filter::{self, ELEM_SIZE, MacVlan, RemoveElem, promisc};
 use i40e_model::{Fault as MFault, ModelConfig};
+use libie::AqRc;
+use libie::cq::Data;
 
 const OTHER: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x09];
 
@@ -120,7 +121,7 @@ fn removal_is_counted_and_an_absent_entry_is_enoent() {
         .run(ctrl.admin(
             &sim,
             filter::remove_macvlan(seid, 1),
-            Indirect::Staged(ELEM_SIZE as u16),
+            Data::Staged(ELEM_SIZE as u16),
         ))
         .expect("remove");
     assert_eq!(c.rc(), AqRc::Ok);
@@ -143,7 +144,7 @@ fn removal_is_counted_and_an_absent_entry_is_enoent() {
         .run(ctrl.admin(
             &sim,
             filter::remove_macvlan(seid, 1),
-            Indirect::Staged(ELEM_SIZE as u16),
+            Data::Staged(ELEM_SIZE as u16),
         ))
         .expect("remove");
     assert_eq!(c.rc(), AqRc::Enoent);
@@ -313,10 +314,10 @@ fn the_default_vsi_takes_what_no_filter_does() {
     let seid = ctrl.vsi().expect("vsi").seid;
     let foreign = frame(OTHER, PEER, 0x88B5, &[0; 50]);
     assert!(!offer(&sim, &foreign));
-    sim.run(ctrl.command(&sim, filter::set_default_vsi(seid, true), Indirect::None))
+    sim.run(ctrl.command(&sim, filter::set_default_vsi(seid, true), Data::None))
         .expect("default vsi");
     assert!(offer(&sim, &foreign));
-    sim.run(ctrl.command(&sim, filter::set_default_vsi(seid, false), Indirect::None))
+    sim.run(ctrl.command(&sim, filter::set_default_vsi(seid, false), Data::None))
         .expect("clear");
     assert!(!offer(&sim, &foreign));
 }

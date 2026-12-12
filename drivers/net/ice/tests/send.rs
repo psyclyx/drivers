@@ -4,18 +4,19 @@
 use hw::dma::HostDma;
 use hw::testing::{ZeroMmio, assert_send};
 use hw::{BusAddr, NopHal, PciId, PciKey};
-use ice::cq::{ControlQueue, Data, Geometry};
+use ice::cq::ControlQueue;
 use ice::ctrl::{Config, Controller};
 use ice::quirks::dev_id;
 use ice::regs::ADMINQ;
 use ice::rx::{RxOptions, RxQueue};
 use ice::tx::TxQueue;
-use ice::wire::aq::{Desc, opc};
+use libie::Desc;
+use libie::cq::Data;
 
 type Ctl = Controller<ZeroMmio, HostDma<Vec<u8>>>;
 
 fn ctrl() -> Ctl {
-    let geo = Geometry::ADMIN;
+    let geo = ice::cq::ADMIN;
     let aq = ControlQueue::new(
         ADMINQ,
         HostDma::new(vec![0u8; geo.sq_bytes()], BusAddr(0x10_0000)),
@@ -63,7 +64,7 @@ fn control_futures_are_send() {
     assert_send(&c.read_rss_lut(&hal, &mut lut));
     assert_send(&c.read_rss_key(&hal));
     assert_send(&c.shutdown(&hal));
-    assert_send(&c.command(&hal, Desc::direct(opc::GET_VER), Data::None));
+    assert_send(&c.command(&hal, Desc::direct(libie::opc::GET_VER), Data::None));
     let mut w = [0u16; 2];
     assert_send(&c.read_sr(&hal, 0x18, &mut w));
     let _ = RxQueue::new(
@@ -89,7 +90,8 @@ fn control_future_sizes() {
     let vsi = core::mem::size_of_val(&c.add_vsi(&hal, 0, 1));
     let mut t = tx();
     let txq = core::mem::size_of_val(&c.start_tx_queue(&hal, &mut t));
-    let cmd = core::mem::size_of_val(&c.command(&hal, Desc::direct(opc::GET_VER), Data::None));
+    let cmd =
+        core::mem::size_of_val(&c.command(&hal, Desc::direct(libie::opc::GET_VER), Data::None));
     let link = core::mem::size_of_val(&c.configure_link(&hal, true));
     let rss = core::mem::size_of_val(&c.configure_rss(&hal));
     eprintln!(

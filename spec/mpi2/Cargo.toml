@@ -1,0 +1,23 @@
+[package]
+name = "pure-mpi2"
+description = "Pure, verified, no_std codecs of the LSI/Broadcom Message Passing Interface 2.x shared by every MPI host: request and reply descriptors, the IOC Init request, MPI and IEEE scatter/gather elements and the SCSI IO request header (Linux drivers/scsi/mpt3sas/mpi/mpi2*.h)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "mpi2"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

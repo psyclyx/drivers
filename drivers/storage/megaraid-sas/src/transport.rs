@@ -31,11 +31,10 @@ use crate::quirks::{Board, Chip, ChipInfo, FusionInfo};
 use crate::regs::{DOORBELL, FUSION_DOORBELL_BUSY, FwStatus, OUTBOUND_SCRATCH_PAD_1, ScratchPad1};
 use crate::wire::frame::{FRAME_ALIGN, off};
 use crate::wire::mpt::{
-    self, IO_FRAME_SIZE, IOC_INIT_REQUEST_SIZE, MPI2_IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE,
-    MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO, RDPQ_ENTRY_BYTES, RDPQ_MAX_INDEX_IN_ONE_CHUNK,
-    RequestDescriptor,
+    self, IO_FRAME_SIZE, MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO, RDPQ_MAX_INDEX_IN_ONE_CHUNK,
 };
 use crate::wire::{MfiStatus, SgeFormat};
+use mpi2::ioc_init::{IOC_INIT_REQUEST_BYTES, IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE, RDPQ_ENTRY_BYTES};
 
 /// The context the MFI control frame carries: no data-path tag
 /// ([`crate::io::MAX_SLOTS`] and above) ever equals it.
@@ -316,7 +315,7 @@ impl<M: Mmio, D: DmaBuffer> Fusion<M, D> {
         {
             return bad();
         }
-        let bytes = u64::from(geo.reply_depth) * mpt::REPLY_DESC_BYTES as u64;
+        let bytes = u64::from(geo.reply_depth) * mpi2::desc::DESCRIPTOR_BYTES as u64;
         let first = init.reply[0];
         let hi = first >> 32;
         // linux: megasas_check_same_4gb_region(): one pool (non-RDPQ), or
@@ -394,7 +393,7 @@ impl<M: Mmio, D: DmaBuffer> Transport for Fusion<M, D> {
         self.head.write_bytes(at, &pt);
         self.head.sync_for_device(at, IO_FRAME_SIZE);
         b.fence(Fence::DmaWrite);
-        let d = RequestDescriptor::new(MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO, 0, CONTROL_SMID, 0);
+        let d = mpt::request(MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO, 0, CONTROL_SMID, 0);
         crate::fusion::post_descriptor(&self.regs, self.atomic, d);
     }
     fn polled_status(&self) -> MfiStatus {
@@ -419,9 +418,9 @@ impl<M: Mmio, D: DmaBuffer> Transport for Fusion<M, D> {
         self.sync_cache = sp1.is_set(ScratchPad1::SYNC_CACHE_OR_ATOMIC);
         self.atomic = false;
         let reply_base = self.reply_base(&geo, init)?;
-        let req = mpt::IocInit {
+        let req = mpt::FusionIocInit {
             msg_flags: if geo.rdpq {
-                MPI2_IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE
+                IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE
             } else {
                 0
             },
@@ -434,7 +433,7 @@ impl<M: Mmio, D: DmaBuffer> Transport for Fusion<M, D> {
         };
         self.control.write_bytes(IOC_INIT_AT, &req.to_bytes());
         self.control
-            .sync_for_device(IOC_INIT_AT, IOC_INIT_REQUEST_SIZE);
+            .sync_for_device(IOC_INIT_AT, IOC_INIT_REQUEST_BYTES);
         let caps = mpt::driver_capabilities(&self.generation, geo.max_chain_frame);
         let frame = mpt::ioc_init_frame(caps, self.control.bus_addr().0 + IOC_INIT_AT as u64);
         self.control.write_bytes(MFI_FRAME_AT, &frame);
@@ -463,5 +462,5 @@ pub fn dcmd_sge<X: Transport>(x: &X) -> SgeFormat {
 }
 
 const _: () = assert!(MAX_REPLY_QUEUES <= RDPQ_MAX_INDEX_IN_ONE_CHUNK);
-const _: () = assert!(IOC_INIT_AT + IOC_INIT_REQUEST_SIZE <= RDPQ_AT);
+const _: () = assert!(IOC_INIT_AT + IOC_INIT_REQUEST_BYTES <= RDPQ_AT);
 const _: () = assert!(MFI_FRAME_AT + mpt::MFI_FRAME_SIZE as usize <= IOC_INIT_AT);

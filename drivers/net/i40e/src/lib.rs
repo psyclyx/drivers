@@ -15,8 +15,8 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`] | the register map: `Reg` consts, `bitfield!` types, Linux names, one `hw::regs!` map |
-//! | [`wire`] | the Admin Queue descriptor and commands, MAC/VLAN filter and RSS commands, the packed HMC queue contexts, the LAN Tx/Rx descriptors; usable alone |
-//! | [`adminq`] | [`AdminQueue`]: the send/receive rings, sync `submit`/`poll`, `next_event` |
+//! | [`wire`] | the Admin Queue commands (the descriptor is [`libie`]'s), MAC/VLAN filter and RSS commands, the packed HMC queue contexts, the LAN Tx/Rx descriptors; usable alone |
+//! | [`adminq`] | [`AdminQueue`]: [`libie::cq::ControlQueue`] over the `PF_ATQ*`/`PF_ARQ*` registers with i40e's geometry; sync `submit`/`poll`, `next_event` |
 //! | [`hmc`] | [`LanHmc`](hmc::LanHmc): the FPM layout, segment descriptors, context writes |
 //! | [`nvm`] | shadow RAM reads (`GLNVM_SRCTL` or AQ), the NVM resource, the checksum |
 //! | [`tx`] / [`rx`] | the data path: `hw::DescRing`s, head write-back, sync, `#[inline]` |
@@ -32,8 +32,8 @@
 //! driver state is a value the caller owns:
 //!
 //! * one [`Controller<M, D>`](ctrl::Controller): the register handle, the
-//!   [`AdminQueue<D>`] (its two rings, the send queue's indirect buffer,
-//!   the receive buffers), the [`LanHmc<D>`](hmc::LanHmc) (the backing
+//!   [`AdminQueue<D>`] (two caller buffers: send ring + command buffer,
+//!   receive ring + event buffers), the [`LanHmc<D>`](hmc::LanHmc) (the backing
 //!   pages), the main VSI, the link and the run-time findings. Driven by
 //!   one task (`async fn`s take `&mut self`); its Admin Queue primitives
 //!   are sync for an embedder that drives commands itself.
@@ -142,7 +142,7 @@ mod proofs;
 #[cfg(test)]
 mod testutil;
 
-pub use adminq::{AdminQueue, ArqEvent, Completion, Indirect};
+pub use adminq::AdminQueue;
 pub use ctrl::{
     AqMemory, Config, Controller, DEFAULT_RSS_KEY, Detected, Filter, FilterMode, FilterState,
     FilterSync, LinkChange, Lut, MacAddr, Pending, RssInfo, RxMode, ServiceReport, State, Timeouts,

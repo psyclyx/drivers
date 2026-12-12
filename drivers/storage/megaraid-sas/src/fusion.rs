@@ -30,6 +30,7 @@
 
 use hw::tags::TagSet;
 use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio};
+use mpi2::desc::{DESCRIPTOR_BYTES, ReplyDescriptor, RequestWord, UNUSED};
 
 use crate::error::{Invalid, Result};
 use crate::io::{Completion, MAX_SLOTS, Request, Target, need_len, restore_tags};
@@ -43,8 +44,7 @@ use crate::wire::Outcome;
 use crate::wire::frame::MfiStatus;
 use crate::wire::mpt::{
     self, CHAIN_FRAME_BYTES, FUSION_INTERNAL_CMDS, FUSION_IOCTL_CMDS, IO_FRAME_SIZE, IoRequest,
-    IoStatus, MAX_NUM_SGE, REPLY_DESC_BYTES, REPLY_UNUSED, ReplyDescriptor, RequestDescriptor,
-    SENSE_BUFFER_SIZE,
+    IoStatus, MAX_NUM_SGE, SENSE_BUFFER_SIZE,
 };
 
 /// The most reply queues this driver sets up (Linux: up to 128, one per
@@ -63,11 +63,11 @@ pub const SGL_SLOT: usize = CHAIN_FRAME_BYTES + SENSE_SLOT;
 /// `inbound_single_queue_port` (`megasas_fire_cmd_fusion()`). The caller
 /// has fenced.
 #[inline]
-pub(crate) fn post_descriptor<M: Mmio>(regs: &M, atomic: bool, d: RequestDescriptor) {
+pub(crate) fn post_descriptor<M: Mmio>(regs: &M, atomic: bool, d: RequestWord) {
     if atomic {
         regs.write(INBOUND_SINGLE_QUEUE_PORT, d.low());
     } else {
-        regs.write64(INBOUND_LOW_QUEUE_PORT.offset, d.word());
+        regs.write64(INBOUND_LOW_QUEUE_PORT.offset, d.encode());
     }
 }
 
@@ -151,7 +151,7 @@ impl FusionGeometry {
     #[inline]
     #[must_use]
     pub const fn reply_queue_bytes(&self) -> usize {
-        self.reply_depth as usize * REPLY_DESC_BYTES
+        self.reply_depth as usize * DESCRIPTOR_BYTES
     }
     /// Bytes of request frames for `slots` commands.
     #[inline]
@@ -369,7 +369,7 @@ impl<M: Mmio, D: DmaBuffer> FusionQueue<M, D> {
     /// keeping outstanding tags. Descriptors go back to 64-bit writes
     /// until [`set_atomic`](Self::set_atomic).
     pub fn reset(&mut self) {
-        let bytes = self.depth as usize * REPLY_DESC_BYTES;
+        let bytes = self.depth as usize * DESCRIPTOR_BYTES;
         let mut at = 0;
         while at < bytes {
             let n = (bytes - at).min(ALL_ONES.len());
@@ -484,7 +484,7 @@ impl<M: Mmio, D: DmaBuffer> FusionQueue<M, D> {
         }
         b.fence(Fence::DmaWrite);
         let smid = self.first_smid + u16::from(tag);
-        let d = RequestDescriptor::new(e.kind, self.msix, smid, e.dev_handle);
+        let d = mpt::request(e.kind, self.msix, smid, e.dev_handle);
         post_descriptor(&self.regs, self.atomic, d);
         Ok(tag)
     }
@@ -492,9 +492,9 @@ impl<M: Mmio, D: DmaBuffer> FusionQueue<M, D> {
     /// Has the firmware written the next reply descriptor?
     #[inline]
     pub fn has_completions<B: Barrier + ?Sized>(&self, _b: &B) -> bool {
-        let at = self.index as usize * REPLY_DESC_BYTES;
-        self.reply.sync_for_cpu(at, REPLY_DESC_BYTES);
-        ReplyDescriptor::decode(self.reply.read_u64_le(at)).is_some()
+        let at = self.index as usize * DESCRIPTOR_BYTES;
+        self.reply.sync_for_cpu(at, DESCRIPTOR_BYTES);
+        ReplyDescriptor::decode(self.reply.read_u64_le(at)) != ReplyDescriptor::Unused
     }
 
     /// Reap the reply queue (`complete_cmd_fusion()`): yields each
@@ -535,7 +535,7 @@ impl<M: Mmio, D: DmaBuffer> FusionQueue<M, D> {
         if u32::from(tag) >= self.slots {
             return 0;
         }
-        let at = usize::from(tag) * IO_FRAME_SIZE + mpt::off::DATA_LENGTH;
+        let at = usize::from(tag) * IO_FRAME_SIZE + mpi2::scsi_io::off::DATA_LENGTH;
         self.frames.sync_for_cpu(at, 4);
         self.frames.read_u32_le(at)
     }
@@ -614,16 +614,16 @@ impl<M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> Iterator for FusionCompletions<
     fn next(&mut self) -> Option<Completion> {
         let q = &mut *self.q;
         loop {
-            let at = q.index as usize * REPLY_DESC_BYTES;
-            q.reply.sync_for_cpu(at, REPLY_DESC_BYTES);
-            let d = ReplyDescriptor::decode(q.reply.read_u64_le(at))?;
+            let at = q.index as usize * DESCRIPTOR_BYTES;
+            q.reply.sync_for_cpu(at, DESCRIPTOR_BYTES);
+            let (_, smid) = ReplyDescriptor::decode(q.reply.read_u64_le(at)).posted()?;
             self.b.fence(Fence::DmaRead);
             // linux: desc->Words = ULLONG_MAX; last_reply_idx++ (wrapping).
-            q.reply.write_u64_le(at, REPLY_UNUSED);
-            q.reply.sync_for_device(at, REPLY_DESC_BYTES);
+            q.reply.write_u64_le(at, UNUSED);
+            q.reply.sync_for_device(at, DESCRIPTOR_BYTES);
             q.index = mpt::next_reply_index(q.index, q.depth);
             self.moved = true;
-            let Some(off) = d.smid.checked_sub(q.first_smid) else {
+            let Some(off) = smid.checked_sub(q.first_smid) else {
                 continue;
             };
             let Ok(tag) = u8::try_from(off) else { continue };

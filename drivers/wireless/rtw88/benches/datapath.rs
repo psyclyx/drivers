@@ -10,10 +10,10 @@ use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, NopHal, Segment};
+use realtek::ring::BdIndex;
 use rtw88::chip::Wcpu;
 use rtw88::irq::{IrqHandle, Masks};
 use rtw88::queue::TxQueue;
-use rtw88::ring::BdIndex;
 use rtw88::wire::efuse::logical_map;
 use rtw88::wire::fw::FwImage;
 use rtw88::wire::h2c;
@@ -115,7 +115,7 @@ fn bench(c: &mut Criterion) {
             let slot = rx.index().wp();
             regs.set_word(
                 rtw88::regs::RXBD_IDX_MPDUQ.offset,
-                u32::from(rx.index().rx_slot(1)) << 16,
+                u32::from(rx.index().rx_slot(1, false)) << 16,
             );
             let _ = slot;
             rx.poll(&hal, 64).unwrap();

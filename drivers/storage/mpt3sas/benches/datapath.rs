@@ -17,13 +17,14 @@ use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, DmaBuffer, NopHal, Segment};
+use mpi2::desc::ReplyDescriptor;
+use mpi2::function;
 use mpt3sas::io::{MessageUnit, Request};
 use mpt3sas::queue::{Choice, Geometry};
 use mpt3sas::quirks::{Board, MpiVersion, Quirks};
-use mpt3sas::wire::desc::ReplyDescriptor;
 use mpt3sas::wire::ioc::IocFacts;
 use mpt3sas::wire::scsi_io::ScsiIo;
-use mpt3sas::wire::{function, sgl};
+use mpt3sas::wire::sgl;
 use scsi::Command;
 
 type M = ArrayMmio<0x400>;

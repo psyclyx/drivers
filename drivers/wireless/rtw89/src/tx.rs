@@ -18,10 +18,10 @@
 use hw::dma::Segment;
 use hw::mmio::Reg;
 use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio};
+use realtek::ring::{BdIndex, hw_idx};
 
 use crate::chip::{ChAddr, RingRules, TxCh};
 use crate::error::{Error, Fault, Invalid};
-use crate::ring::BdIndex;
 use crate::wire::bd::{
     ADDR_INFO_SIZE, ADDR_INFO_V1_MAX, ADDR_INFO_V1_SIZE, Rpp, TX_BD_SIZE, TxBd, TxStatus,
     WP_INFO_SIZE, addr_info, addr_info_v1, addr_info_v1_count, wp_info,
@@ -286,7 +286,7 @@ impl<D: DmaBuffer, M: Mmio, const P: usize> TxRing<D, M, P> {
         }
         let cnt = self.idx.tx_recalc(reg).ok_or(Fault::BadIndex {
             ring: self.ch as u8,
-            idx: crate::ring::hw_idx(reg),
+            idx: hw_idx(reg),
         })?;
         for _ in 0..cnt {
             let Some(page) = Self::fifo_pop(&self.busy, &mut self.busy_head, &mut self.busy_len)
@@ -353,7 +353,7 @@ impl<D: DmaBuffer, M: Mmio, const P: usize> TxRing<D, M, P> {
         self.free_len = P as u16;
         self.busy_head = 0;
         self.busy_len = 0;
-        self.idx.reset_tx();
+        self.idx.reset();
         self.rung = 0;
         let n = usize::from(self.idx.len()) * TX_BD_SIZE;
         self.bd.zero(0, n);

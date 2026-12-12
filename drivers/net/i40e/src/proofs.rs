@@ -12,38 +12,17 @@ use crate::irq::{decide, rqctl, tqctl};
 use crate::nvm::{SR_SW_CHECKSUM_WORD, checksum_skips};
 use crate::regs::{Icr0, QUEUE_END_OF_LIST, Qint, SdDataLow};
 use crate::tx::{MAX_DATA_PER_TXD, split_segment};
-use crate::wire::aq::{AqRc, DESC_SIZE, Desc};
 use crate::wire::cmd::{
     LinkSpeed, SR_SECTOR_WORDS, nvm_chunk, nvm_read_ok, queue_count_order, tc_qmap, tc_qmap_decode,
 };
-use crate::wire::hmc::{
-    RXQ_CTX_LEN, RXQ_FIELDS, RxqContext, TXQ_CTX_LEN, TXQ_FIELDS, field_mask, get_bits, set_bits,
-    table_is_disjoint,
-};
+use crate::wire::hmc::{RXQ_CTX_LEN, RXQ_FIELDS, RxqContext, TXQ_CTX_LEN, TXQ_FIELDS};
 use crate::wire::rx::{RxError, RxStatus, RxWriteback};
 use crate::wire::tx::{TxContext, TxData};
+use libie::ctx::{field_mask, table_is_disjoint};
 
 // ---------------------------------------------------------------------------
-// HMC context bit strings
+// HMC context tables (the bit-string codec and its proofs are libie's)
 // ---------------------------------------------------------------------------
-
-/// `set_bits` writes exactly the field: reading it back gives the value
-/// cut to its width, and every bit outside the field is unchanged.
-#[kani::proof]
-#[kani::unwind(10)]
-fn set_bits_writes_exactly_the_field() {
-    let mut buf: [u8; 16] = kani::any();
-    let before = buf;
-    let lsb: u32 = kani::any();
-    let width: u32 = kani::any();
-    let v: u64 = kani::any();
-    kani::assume(lsb < 64 && width >= 1 && width <= 64);
-    set_bits(&mut buf, lsb, width, v);
-    assert!(get_bits(&buf, lsb, width) == v & field_mask(width));
-    let other: u32 = kani::any();
-    kani::assume(other < 128 && (other < lsb || other >= lsb + width));
-    assert!(get_bits(&buf, other, 1) == get_bits(&before, other, 1));
-}
 
 /// Linux's context tables never overlap and fit their objects.
 #[kani::proof]
@@ -120,39 +99,6 @@ fn sd_entries_carry_their_fields() {
     let idx: u32 = kani::any();
     kani::assume(idx < 4096);
     assert!(sd_cmd(idx).0 == idx | 1 << 31);
-}
-
-// ---------------------------------------------------------------------------
-// Admin Queue
-// ---------------------------------------------------------------------------
-
-/// Every 32-byte descriptor decodes and re-encodes to itself.
-#[kani::proof]
-fn aq_descriptors_round_trip() {
-    let raw: [u8; DESC_SIZE] = kani::any();
-    assert!(Desc::decode(&raw).encode() == raw);
-}
-
-/// Return codes round-trip on their low byte, and the firmware-internal
-/// high byte never changes the verdict.
-#[kani::proof]
-fn aq_return_codes_strip_the_high_byte() {
-    let r: u16 = kani::any();
-    let rc = AqRc::from_retval(r);
-    assert!(rc.code() == r as u8);
-    assert!(AqRc::from_retval(r & 0xFF) == rc);
-}
-
-/// An indirect buffer address lands in `params[8..16]` and reads back.
-#[kani::proof]
-fn aq_buffer_addresses_round_trip() {
-    let a: u64 = kani::any();
-    let op: u16 = kani::any();
-    let len: u16 = kani::any();
-    let d = Desc::indirect(op, len, kani::any()).with_addr(a);
-    assert!(d.addr() == a && d.opcode == op && d.datalen == len);
-    assert!(d.flags.0 & (1 << 12) != 0);
-    assert!((d.flags.0 & (1 << 9) != 0) == (len > 512));
 }
 
 // ---------------------------------------------------------------------------

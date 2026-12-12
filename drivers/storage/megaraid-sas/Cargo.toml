@@ -15,6 +15,7 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+mpi2.workspace = true
 scsi.workspace = true
 
 [dev-dependencies]

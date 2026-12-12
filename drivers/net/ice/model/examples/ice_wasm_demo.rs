@@ -11,12 +11,13 @@
 use core::time::Duration;
 
 use hw::{PciKey, Segment};
-use ice::cq::{ControlQueue, Geometry};
+use ice::cq::ControlQueue;
 use ice::ctrl::{Config, Controller, LinkEvent};
 use ice::regs::ADMINQ;
 use ice::rx::{Rx, RxOptions, RxQueue};
 use ice::tx::{TxFlags, TxQueue};
 use ice_model::{IceModel, ModelConfig, pci_id, pkg};
+use libie::cq::Geometry;
 use sim::{DmaBuffer, Instant, Sim};
 
 const RING: u32 = 64;
@@ -37,6 +38,7 @@ fn main() {
         rq_len: 32,
         sq_buf: 4096,
         rq_buf: 1024,
+        ..ice::cq::ADMIN
     };
     let aq = ControlQueue::new(
         ADMINQ,

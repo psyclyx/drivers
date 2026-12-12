@@ -206,7 +206,7 @@ impl Geometry {
         }
         let hba = c.slots + INTERNAL_SMIDS;
         let (free, post, fitted) = depths(hba, facts.max_reply_descriptor_post_queue_depth);
-        if fitted < hba || post < crate::wire::ioc::RDPQ_DEPTH_MIN {
+        if fitted < hba || post < mpi2::ioc_init::RDPQ_DEPTH_MIN {
             return Err(GeometryError::Frames);
         }
         let queues = c.msix_vectors.max(1);

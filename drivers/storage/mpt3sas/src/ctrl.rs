@@ -41,6 +41,8 @@ use hw::time::{ms, s, us};
 use hw::{
     Bound, Diag, DmaBuffer, Hal, Instant, Mmio, PciKey, Segment, Sleep, lifecycle, log, wait,
 };
+use mpi2::function;
+use mpi2::ioc_init::{IOC_INIT_REPLY_BYTES, IOCINIT_CFGFLAGS_COREDUMP_ENABLE, IocInit};
 
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::io::{Completion, MessageUnit, Reply, ScsiDone, Slot};
@@ -57,12 +59,9 @@ use crate::wire::config::{
     SasDevicePage0, action, page_matches,
 };
 use crate::wire::event::{EVENTMASK_WORDS, event_notification_request, port_enable_request};
-use crate::wire::ioc::{
-    self, IOC_FACTS_REPLY_BYTES, IOC_INIT_REPLY_BYTES, IocFacts, IocInit, PORT_FACTS_REPLY_BYTES,
-    PortFacts,
-};
+use crate::wire::ioc::{self, IOC_FACTS_REPLY_BYTES, IocFacts, PORT_FACTS_REPLY_BYTES, PortFacts};
 use crate::wire::scsi_io::{MSGFLAGS_LINK_RESET, Outcome, TaskMgmt, TaskMgmtReply, TaskType};
-use crate::wire::{IocStatus, ReplyHeader, function};
+use crate::wire::{IocStatus, ReplyHeader};
 
 /// Every bounded wait and fixed delay of the control path, with Linux's
 /// values.
@@ -1075,7 +1074,7 @@ impl<M: Mmio> Controller<M> {
             msg_flags: 0,
             msg_version: g.version.msg_version(),
             header_version: ioc::MPI2_HEADER_VERSION,
-            configuration_flags: ioc::IOCINIT_CFGFLAGS_COREDUMP_ENABLE,
+            configuration_flags: IOCINIT_CFGFLAGS_COREDUMP_ENABLE,
             host_page_size: ioc::HOST_PAGE_SIZE_4K,
             host_msix_vectors: g.msix_vectors,
             system_request_frame_size: (g.request_bytes / 4) as u16,

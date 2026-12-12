@@ -67,13 +67,7 @@ pub const fn rx_rings(chip: &Chip, irq_nvecs: u32, wanted: u32) -> u32 {
 #[inline]
 #[must_use]
 pub const fn default_indir_table(rings: u32) -> [u8; INDIR_ENTRIES] {
-    let mut t = [0u8; INDIR_ENTRIES];
-    let mut i = 0;
-    while i < INDIR_ENTRIES {
-        t[i] = eth::rss::indir_default(i as u32, rings) as u8;
-        i += 1;
-    }
-    t
+    eth::rss::indir_table(rings)
 }
 
 /// `rtl8169_set_rss_hash_opt()`: the queue count and table size as
@@ -111,13 +105,7 @@ pub const fn q_num_ctrl(current: u16, rings: u32) -> u16 {
 #[inline]
 #[must_use]
 pub const fn key_words(key: &[u8; KEY_SIZE]) -> [u32; KEY_SIZE / 4] {
-    let mut w = [0u32; KEY_SIZE / 4];
-    let mut i = 0;
-    while i < KEY_SIZE / 4 {
-        w[i] = u32::from_le_bytes([key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]);
-        i += 1;
-    }
-    w
+    eth::rss::le_dwords(key)
 }
 
 /// `rtl8169_store_reta()`: dword `i` holds entries `4i..4i+4`, entry
@@ -125,18 +113,7 @@ pub const fn key_words(key: &[u8; KEY_SIZE]) -> [u32; KEY_SIZE / 4] {
 #[inline]
 #[must_use]
 pub const fn reta_words(table: &[u8; INDIR_ENTRIES]) -> [u32; INDIR_ENTRIES / 4] {
-    let mut w = [0u32; INDIR_ENTRIES / 4];
-    let mut i = 0;
-    while i < INDIR_ENTRIES / 4 {
-        w[i] = u32::from_le_bytes([
-            table[4 * i],
-            table[4 * i + 1],
-            table[4 * i + 2],
-            table[4 * i + 3],
-        ]);
-        i += 1;
-    }
-    w
+    eth::rss::le_dwords(table)
 }
 
 /// The table entry `hash` selects from the programmed dwords: its low
@@ -145,8 +122,7 @@ pub const fn reta_words(table: &[u8; INDIR_ENTRIES]) -> [u32; INDIR_ENTRIES / 4]
 #[inline]
 #[must_use]
 pub const fn reta_entry(words: &[u32; INDIR_ENTRIES / 4], hash: u32) -> u8 {
-    let idx = (hash as usize) & (INDIR_ENTRIES - 1);
-    (words[idx / 4] >> (8 * (idx % 4))) as u8
+    eth::rss::dword_byte(words, (hash as usize) & (INDIR_ENTRIES - 1))
 }
 
 /// `rtl_set_rx_tx_desc_registers()`: the `RDSAR` low register of Rx ring

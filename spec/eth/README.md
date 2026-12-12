@@ -19,7 +19,7 @@ integers, no registers, no waiting, no `Hal`, no dependencies at all.
 | `frame` | Ethernet II header, EtherTypes, 802.1Q TCI, tag insertion and lookup, frame writer | `include/uapi/linux/if_ether.h`, `include/linux/if_vlan.h` |
 | `arp` | ARP for IPv4 over Ethernet; request frames and reply matching | RFC 826, `include/uapi/linux/if_arp.h` |
 | `ip` | RFC 1071 sum and checksum, IPv4 header codec, UDP/TCP headers, pseudo-header L4 checksum, `ipv4_frame`/`udp_frame`/`tcp_frame` writers | RFC 791, 768, 793, 1071 |
-| `rss` | Toeplitz hash, Microsoft's verification key `MS_KEY`, `indir_default` | Microsoft RSS spec; `ethtool_rxfh_indir_default()` |
+| `rss` | Toeplitz hash, Microsoft's verification key `MS_KEY`, `indir_default` and the whole default table `indir_table`, `repeat_key` (52-byte X710/E810 keys), the little-endian dword packing every key and table register file takes (`le_dword`, `le_dwords`) and its inverse for models (`dword_byte`) | Microsoft RSS spec; `ethtool_rxfh_indir_default()`; `(u32 *)key` in `igb_write_rss_key()`, `rtl8169_store_rss_key()`, `i40e_config_rss_reg()` |
 
 Users: `intel-eth`, e1000e, igb, igc, r8169, their models (which must
 compute the CRCs, checksums and hashes the hardware computes), their tests
@@ -35,10 +35,10 @@ compute the CRCs, checksums and hashes the hardware computes), their tests
 | `frame` | T3 | Kani: TCI round trip; proptests: header round trip, tag insert then read |
 | `ip` | T3 | Kani: a stored checksum verifies for every 8-byte buffer; RFC 1071 worked example; a known IPv4 header; proptests: UDP/TCP frames verify end to end, `ipv4_frame` = `udp_frame`, sum commutativity |
 | `arp` | T1 | proptest round trip; request/reply unit test |
-| `rss` | T1 | the five IPv4 rows of Microsoft's verification table (with and without ports); proptest of GF(2) linearity |
+| `rss` | T3 | Kani: `rss_dwords_round_trip` (packing and read-back of 16 symbolic bytes), `rss_indir_table_in_range`; the five IPv4 rows of Microsoft's verification table (with and without ports); proptests of GF(2) linearity, table round robin, pack/unpack, key repetition |
 | `mii`, `mmd`, `link` | T0/T1 | generated from the Linux headers; spot-checked values |
 
-Counts: 27 unit and property tests, 6 Kani harnesses (`scripts/kani.sh -p eth`).
+Counts: 31 unit and property tests, 8 Kani harnesses (`scripts/kani.sh -p eth`).
 
 ## Performance
 

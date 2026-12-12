@@ -6,16 +6,17 @@
 mod common;
 
 use common::*;
-use ice::cq::Data;
 use ice::error::{Error, Fault};
 use ice::regs;
 use ice::tx::TxFlags;
-use ice::wire::aq::{AqRc, opc};
+use ice::wire::aq::opc;
 use ice::wire::ctx::RxqCtx;
 use ice::wire::desc::TxCmd;
 use ice::wire::vlan::{self, VlanModeParams};
 use ice::wire::vsi;
 use ice_model::{Fault as MFault, ModelConfig, pkg};
+use libie::AqRc;
+use libie::cq::Data;
 
 fn rx_l2tsel(sim: &S, q: usize) -> u8 {
     let mut d = [0u32; 8];
@@ -167,7 +168,7 @@ fn a_failed_svm_fallback_fails_the_package() {
     );
     // the lock was released all the same
     let cmds = sim.with_device(|m, _| m.commands().to_vec());
-    assert_eq!(cmds.last(), Some(&opc::RELEASE_RES));
+    assert_eq!(cmds.last(), Some(&libie::opc::RELEASE_RES));
 }
 
 #[test]

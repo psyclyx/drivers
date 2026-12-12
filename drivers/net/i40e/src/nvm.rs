@@ -14,15 +14,14 @@
 use hw::wait::Paced;
 use hw::{ByteSource, DmaBuffer, Hal, Mmio, wait};
 
-use crate::adminq::{Completion, Indirect};
 use crate::ctrl::{Controller, LimitedBytes};
 use crate::error::{Error, Fault, Invalid, Result, Step, Wait};
 use crate::quirks::HwCaps;
 use crate::regs::{GLNVM_SRCTL, GLNVM_SRDATA, Srctl, Srdata};
-use crate::wire::aq::AqRc;
-use crate::wire::cmd::{
-    self, NVM_RESOURCE_ID, RESOURCE_READ, SR_SECTOR_WORDS, nvm_chunk, nvm_read_ok,
-};
+use crate::wire::cmd::{self, SR_SECTOR_WORDS, nvm_chunk, nvm_read_ok};
+use libie::AqRc;
+use libie::cq::{Completion, Data};
+use libie::res;
 
 /// `I40E_SR_NVM_DEV_STARTER_VERSION`.
 pub const SR_NVM_DEV_STARTER_VERSION: u16 = 0x18;
@@ -90,23 +89,23 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// resource; while another owner holds it (`EBUSY` with a time left),
     /// ask again every 10 ms within `nvm_resource`.
     pub async fn acquire_nvm<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
-        let req = cmd::request_resource(NVM_RESOURCE_ID, RESOURCE_READ, 0);
-        let c = self.admin(hal, req, Indirect::None).await?;
+        let req = res::request(res::NVM, res::READ, 0, 0);
+        let c = self.admin(hal, req, Data::None).await?;
         match c.rc() {
             AqRc::Ok => return Ok(()),
-            AqRc::Ebusy if cmd::resource_timeout(&c.desc) != 0 => {}
+            AqRc::Ebusy if res::timeout(&c.desc) != 0 => {}
             _ => return c.ok().map(|_| ()),
         }
         let mut w = Paced::start(hal, Wait::NvmResource, self.config().timeouts.nvm_resource);
         loop {
             w.not_yet_unread().await?;
-            let c = self.admin(hal, req, Indirect::None).await?;
+            let c = self.admin(hal, req, Data::None).await?;
             match c.rc() {
                 AqRc::Ok => {
                     w.ready(());
                     return Ok(());
                 }
-                AqRc::Ebusy if cmd::resource_timeout(&c.desc) != 0 => {}
+                AqRc::Ebusy if res::timeout(&c.desc) != 0 => {}
                 _ => return c.ok().map(|_| ()),
             }
         }
@@ -117,10 +116,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// results in an admin Q timeout"). Linux ignores the outcome; so does
     /// this, reporting it, except a departed device.
     pub async fn release_nvm<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
-        let rel = cmd::release_resource(NVM_RESOURCE_ID, 0);
+        let rel = res::release(res::NVM, 0);
         let mut w = Paced::start(hal, Wait::NvmRelease, self.config().timeouts.nvm_release);
         loop {
-            match self.admin(hal, rel, Indirect::None).await {
+            match self.admin(hal, rel, Data::None).await {
                 Err(Error::Gone) => return Err(Error::Gone),
                 // Only a timeout (-EIO) is retried; a firmware answer ends it.
                 Err(Error::Timeout { .. } | Error::Device(Fault::AdminCritical)) => {
@@ -158,7 +157,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 words: 1,
                 size: sr,
             })?;
-            self.command(hal, d, Indirect::Recv(2)).await?;
+            self.command(hal, d, Data::Read(2)).await?;
             return Ok(self.aq_mut().response().u16_at(0));
         }
         // i40e_read_nvm_word_srctl()
@@ -256,7 +255,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if self.detected().caps.contains(HwCaps::AQ_SRCTL_ACCESS) {
             // i40e_read_nvm_buffer_aq(): one sector at most, never across
             // one, and no more than the indirect buffer holds.
-            let max = (u32::from(self.aq_mut().buf_len()) / 2).min(SR_SECTOR_WORDS);
+            let max = (u32::from(self.aq_mut().geometry().sq_buf) / 2).min(SR_SECTOR_WORDS);
             let (mut at, mut done) = (offset, 0u32);
             while done < words {
                 let n = nvm_chunk(at, words - done).min(max);
@@ -275,7 +274,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                         words: n,
                         size: sr,
                     })?;
-                self.command(hal, d, Indirect::Recv((2 * n) as u16)).await?;
+                self.command(hal, d, Data::Read((2 * n) as u16)).await?;
                 let resp = LimitedBytes(self.aq_mut().response(), (2 * n) as usize);
                 for k in 0..n {
                     f(done + k, resp.u16_at(2 * k as usize));

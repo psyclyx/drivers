@@ -1,13 +1,13 @@
-//! MPI 2.x messages as pure codecs over bytes (`mpi/mpi2*.h`): request
-//! and reply descriptors, the doorbell-handshake messages (IOC Facts, Port
-//! Facts, IOC Init), the SCSI IO and task management messages, scatter
-//! gather lists, configuration pages and events. Nothing here touches a
+//! MPI 2.x messages as pure codecs over bytes (`mpi/mpi2*.h`): the
+//! doorbell-handshake messages (IOC Facts, Port Facts), the SCSI IO and
+//! task management messages, scatter gather list layout, configuration
+//! pages and events. What MegaRAID Fusion shares (descriptors, IOC Init,
+//! element formats, the SCSI IO header) is `pure-mpi2`. Nothing here touches a
 //! register or waits; a reader of a capture or a fuzzer uses it alone.
 //!
 //! Every multi-byte field is little-endian, as the IOC sees it.
 
 pub mod config;
-pub mod desc;
 pub mod event;
 pub mod ioc;
 pub mod scsi_io;
@@ -16,61 +16,10 @@ pub mod sgl;
 use core::fmt;
 
 use hw::ByteSource;
+use mpi2::hdr;
 
-pub use desc::{ReplyDescriptor, RequestDescriptor};
 pub use scsi_io::Outcome;
 pub use sgl::SgeFormat;
-
-/// `MPI2_FUNCTION_*` (`mpi2.h`).
-pub mod function {
-    /// `MPI2_FUNCTION_SCSI_IO_REQUEST`.
-    pub const SCSI_IO_REQUEST: u8 = 0x00;
-    /// `MPI2_FUNCTION_SCSI_TASK_MGMT`.
-    pub const SCSI_TASK_MGMT: u8 = 0x01;
-    /// `MPI2_FUNCTION_IOC_INIT`.
-    pub const IOC_INIT: u8 = 0x02;
-    /// `MPI2_FUNCTION_IOC_FACTS`.
-    pub const IOC_FACTS: u8 = 0x03;
-    /// `MPI2_FUNCTION_CONFIG`.
-    pub const CONFIG: u8 = 0x04;
-    /// `MPI2_FUNCTION_PORT_FACTS`.
-    pub const PORT_FACTS: u8 = 0x05;
-    /// `MPI2_FUNCTION_PORT_ENABLE`.
-    pub const PORT_ENABLE: u8 = 0x06;
-    /// `MPI2_FUNCTION_EVENT_NOTIFICATION`.
-    pub const EVENT_NOTIFICATION: u8 = 0x07;
-    /// `MPI2_FUNCTION_EVENT_ACK`.
-    pub const EVENT_ACK: u8 = 0x08;
-    /// `MPI2_FUNCTION_RAID_SCSI_IO_PASSTHROUGH`.
-    pub const RAID_SCSI_IO_PASSTHROUGH: u8 = 0x16;
-    /// `MPI2_FUNCTION_SAS_IO_UNIT_CONTROL`.
-    pub const SAS_IO_UNIT_CONTROL: u8 = 0x1b;
-    /// `MPI2_FUNCTION_IOC_MESSAGE_UNIT_RESET` (a doorbell function).
-    pub const IOC_MESSAGE_UNIT_RESET: u8 = 0x40;
-    /// `MPI2_FUNCTION_HANDSHAKE` (a doorbell function).
-    pub const HANDSHAKE: u8 = 0x42;
-}
-
-/// Offsets every request and reply shares (`MPI2_REQUEST_HEADER`,
-/// `MPI2_DEFAULT_REPLY`).
-pub mod hdr {
-    /// `ChainOffset` (requests) / `MsgLength` (replies), in dwords.
-    pub const CHAIN_OFFSET: usize = 0x02;
-    /// `MsgLength` of a reply: its length in dwords.
-    pub const MSG_LENGTH: usize = 0x02;
-    /// `Function`.
-    pub const FUNCTION: usize = 0x03;
-    /// `MsgFlags`.
-    pub const MSG_FLAGS: usize = 0x07;
-    /// `VP_ID`.
-    pub const VP_ID: usize = 0x08;
-    /// `VF_ID`.
-    pub const VF_ID: usize = 0x09;
-    /// `IOCStatus` of a reply.
-    pub const IOC_STATUS: usize = 0x0e;
-    /// `IOCLogInfo` of a reply.
-    pub const IOC_LOG_INFO: usize = 0x10;
-}
 
 /// An `IOCStatus` (`MPI2_IOCSTATUS_*`), with the log-info flag.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -261,6 +210,7 @@ pub(crate) fn put64(b: &mut [u8], at: usize, v: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mpi2::function;
 
     #[test]
     fn ioc_status_bits() {

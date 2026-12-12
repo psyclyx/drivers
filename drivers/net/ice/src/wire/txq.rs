@@ -9,9 +9,10 @@
 
 use hw::ByteSource;
 
-use crate::wire::aq::{Desc, opc};
+use crate::wire::aq::opc;
 use crate::wire::ctx::{TXQ_CTX_SIZE, TxqCtx};
 use crate::wire::sched::{ELEM_SIZE, Elem, elem_type};
+use libie::Desc;
 
 /// Bytes of one group header.
 pub const GRP_HDR: usize = 8;

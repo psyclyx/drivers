@@ -2,6 +2,12 @@
 //! `MPI2_REPLY_DESCRIPTORS_UNION`): the 64-bit words that post a message
 //! frame (`RequestDescriptorPost`) and that the IOC writes to a reply
 //! descriptor post queue.
+//!
+//! [`RequestWord`] is the layout every request descriptor shares
+//! (`RequestFlags`, `MSIxIndex`, `SMID`, `LMID`, `DescriptorTypeDependent`);
+//! [`RequestDescriptor`] is the typed view of the MPI-defined types. A host
+//! with its own types in `RequestFlags` (MegaRAID Fusion) posts
+//! [`RequestWord`]s directly.
 
 /// `MPI2_REQ_DESCRIPT_FLAGS_SCSI_IO`.
 pub const REQ_FLAGS_SCSI_IO: u8 = 0x00;
@@ -13,6 +19,8 @@ pub const REQ_FLAGS_DEFAULT_TYPE: u8 = 0x08;
 pub const REQ_FLAGS_FAST_PATH_SCSI_IO: u8 = 0x0c;
 /// `MPI2_REQ_DESCRIPT_FLAGS_TYPE_MASK`.
 pub const REQ_FLAGS_TYPE_MASK: u8 = 0x1e;
+/// `MPI2_REQ_DESCRIPT_FLAGS_TYPE_RSHIFT`.
+pub const REQ_FLAGS_TYPE_RSHIFT: u8 = 1;
 
 /// `MPI2_RPY_DESCRIPT_FLAGS_TYPE_MASK`.
 pub const RPY_FLAGS_TYPE_MASK: u8 = 0x0f;
@@ -32,7 +40,53 @@ pub const UNUSED: u64 = u64::MAX;
 /// Bytes of a descriptor.
 pub const DESCRIPTOR_BYTES: usize = 8;
 
-/// A request descriptor (`_base_put_smid_*()`).
+/// The 64-bit word every request descriptor is
+/// (`MPI2_DEFAULT_REQUEST_DESCRIPTOR`): `RequestFlags` at byte 0,
+/// `MSIxIndex` at 1, `SMID` at 2, `LMID` (zero) at 4 and
+/// `DescriptorTypeDependent` (the `DevHandle` of the SCSI IO types) at 6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RequestWord {
+    /// `RequestFlags`: the type, already shifted (`REQ_FLAGS_*`).
+    pub flags: u8,
+    /// `MSIxIndex`: the reply queue the completion goes to.
+    pub msix: u8,
+    /// `SMID`: the request frame.
+    pub smid: u16,
+    /// `DescriptorTypeDependent`: `DevHandle` for SCSI IO, else zero.
+    pub dev_handle: u16,
+}
+
+impl RequestWord {
+    /// The word `RequestDescriptorPost` takes.
+    #[inline]
+    #[must_use]
+    pub const fn encode(self) -> u64 {
+        self.flags as u64
+            | (self.msix as u64) << 8
+            | (self.smid as u64) << 16
+            | (self.dev_handle as u64) << 48
+    }
+    /// The fields of a posted word (`LMID` ignored).
+    #[inline]
+    #[must_use]
+    pub const fn decode(w: u64) -> Self {
+        Self {
+            flags: w as u8,
+            msix: (w >> 8) as u8,
+            smid: (w >> 16) as u16,
+            dev_handle: (w >> 48) as u16,
+        }
+    }
+    /// The low dword: what an atomic request descriptor carries
+    /// (`MPI26_ATOMIC_REQUEST_DESCRIPTOR`).
+    #[inline]
+    #[must_use]
+    pub const fn low(self) -> u32 {
+        self.encode() as u32
+    }
+}
+
+/// A request descriptor of an MPI-defined type (`_base_put_smid_*()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RequestDescriptor {
     /// `MPI2_SCSI_IO_REQUEST_DESCRIPTOR` (`_base_put_smid_scsi_io()`).
@@ -72,11 +126,11 @@ pub enum RequestDescriptor {
 }
 
 impl RequestDescriptor {
-    /// The 64-bit word `RequestDescriptorPost` takes (`LMID` zero).
+    /// The raw word of this descriptor.
     #[inline]
     #[must_use]
-    pub const fn encode(self) -> u64 {
-        let (flags, msix, smid, dep) = match self {
+    pub const fn word(self) -> RequestWord {
+        let (flags, msix, smid, dev_handle) = match self {
             Self::ScsiIo {
                 msix,
                 smid,
@@ -90,17 +144,32 @@ impl RequestDescriptor {
             Self::HighPriority { msix, smid } => (REQ_FLAGS_HIGH_PRIORITY, msix, smid, 0),
             Self::Default { msix, smid } => (REQ_FLAGS_DEFAULT_TYPE, msix, smid, 0),
         };
-        flags as u64 | (msix as u64) << 8 | (smid as u64) << 16 | (dep as u64) << 48
+        RequestWord {
+            flags,
+            msix,
+            smid,
+            dev_handle,
+        }
+    }
+
+    /// The 64-bit word `RequestDescriptorPost` takes (`LMID` zero).
+    #[inline]
+    #[must_use]
+    pub const fn encode(self) -> u64 {
+        self.word().encode()
     }
 
     /// The descriptor a word encodes, if its type is one of these.
     #[inline]
     #[must_use]
     pub const fn decode(w: u64) -> Option<Self> {
-        let flags = w as u8 & REQ_FLAGS_TYPE_MASK;
-        let msix = (w >> 8) as u8;
-        let smid = (w >> 16) as u16;
-        let dep = (w >> 48) as u16;
+        let RequestWord {
+            flags,
+            msix,
+            smid,
+            dev_handle: dep,
+        } = RequestWord::decode(w);
+        let flags = flags & REQ_FLAGS_TYPE_MASK;
         Some(match flags {
             REQ_FLAGS_SCSI_IO => Self::ScsiIo {
                 msix,
@@ -203,6 +272,19 @@ impl ReplyDescriptor {
         }
     }
 
+    /// The queue and request of a posted descriptor of any type
+    /// (`MSIxIndex`, `SMID`); `None` for [`Self::Unused`].
+    #[inline]
+    #[must_use]
+    pub const fn posted(self) -> Option<(u8, u16)> {
+        match self {
+            Self::Unused => None,
+            Self::Success { msix, smid }
+            | Self::Address { msix, smid, .. }
+            | Self::Other { msix, smid, .. } => Some((msix, smid)),
+        }
+    }
+
     /// The word an IOC writes for this descriptor (for models and tests).
     #[inline]
     #[must_use]
@@ -288,6 +370,15 @@ mod tests {
     }
 
     proptest! {
+        /// Every raw word round-trips but its `LMID`.
+        #[test]
+        fn request_word_round_trips(w in any::<u64>()) {
+            let r = RequestWord::decode(w);
+            prop_assert_eq!(r.encode(), w & !0x0000_ffff_0000_0000);
+            prop_assert_eq!(RequestWord::decode(r.encode()), r);
+            prop_assert_eq!(r.low(), w as u32);
+        }
+
         #[test]
         fn request_round_trips(d in any_request()) {
             prop_assert_eq!(RequestDescriptor::decode(d.encode()), Some(d));
@@ -311,6 +402,12 @@ mod tests {
         fn decode_is_total(w in any::<u64>()) {
             let d = ReplyDescriptor::decode(w);
             if (w as u32) == u32::MAX || (w >> 32) as u32 == u32::MAX {
+                prop_assert_eq!(d, ReplyDescriptor::Unused);
+            }
+            // Every posted type names the queue and request at the same place.
+            if let Some((msix, smid)) = d.posted() {
+                prop_assert_eq!((msix, smid), ((w >> 8) as u8, (w >> 16) as u16));
+            } else {
                 prop_assert_eq!(d, ReplyDescriptor::Unused);
             }
         }

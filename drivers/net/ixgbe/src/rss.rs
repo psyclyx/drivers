@@ -66,11 +66,7 @@ pub const fn mrqc_value(ipv4_udp: bool, ipv6_udp: bool) -> u32 {
 /// `ixgbe_setup_reta()`: entry `i` sends to queue `i % queues`.
 #[must_use]
 pub fn default_table(queues: u16) -> [u8; MAX_RETA_ENTRIES] {
-    let mut t = [0u8; MAX_RETA_ENTRIES];
-    for (i, e) in t.iter_mut().enumerate() {
-        *e = eth::rss::indir_default(i as u32, u32::from(queues.max(1))) as u8;
-    }
-    t
+    eth::rss::indir_table(u32::from(queues.max(1)))
 }
 
 /// The register words of the first `entries` table entries
@@ -108,9 +104,10 @@ pub const fn table_reg(w: usize) -> hw::Reg<u32> {
 #[inline]
 #[must_use]
 pub fn queue_for_hash(words: &[u32], entries: usize, hash: u32) -> u8 {
-    let idx = (hash as usize) & (entries.max(1).next_power_of_two() - 1);
-    let w = words.get(idx / 4).copied().unwrap_or(0);
-    (w >> (8 * (idx % 4))) as u8
+    eth::rss::dword_byte(
+        words,
+        (hash as usize) & (entries.max(1).next_power_of_two() - 1),
+    )
 }
 
 /// `ixgbe_setup_mrqc()` without DCB or SR-IOV: `RXCSUM.PCSD` ("Disable

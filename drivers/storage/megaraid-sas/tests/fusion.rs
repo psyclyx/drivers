@@ -225,7 +225,7 @@ fn system_pds_take_the_fast_path() {
         let pd: Vec<_> = m
             .executed()
             .iter()
-            .filter(|e| e.cmd == function::SCSI_IO_REQUEST && e.scsi.is_some())
+            .filter(|e| e.cmd == mpi2::function::SCSI_IO_REQUEST && e.scsi.is_some())
             .map(|e| (e.desc.unwrap().0, e.scsi.unwrap().0))
             .collect();
         // Both PD commands as fast path (MPI2 SCSI I/O), not LD.

@@ -18,6 +18,8 @@ model-of = "pure-sof"
 hw.workspace = true
 sim.workspace = true
 sof.workspace = true
+hda-spec.workspace = true
+hda-core.workspace = true
 
 [lints]
 workspace = true

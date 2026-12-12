@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc df7732c3686659e98a9f4cf48805b9738f73aae44e874d25e8f493297dbad36c # shrinks to ticks = 22376498, period = 73170163
+cc 399debb0ab42eb51be9351ad47360c6e5b7890146052189fce93a2bd7b879d2d # shrinks to ticks = 395893349, period = 132367

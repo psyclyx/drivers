@@ -60,13 +60,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
+use hda_core::regs::{CapHdr, caps};
+use hda_spec::{BDL_ENTRY_SIZE, BdlEntry};
 use hw::pci::{PciId, PciKey, vendor};
 use hw::{BusAddr, Instant};
 use sim::pci::ConfigBytes;
 use sim::{Ctx, Device, Presence, Width};
 use sof::quirks::{Boot, ChipInfo, IPC_BUSY, IpcLayout, IpcType};
 use sof::regs;
-use sof::wire::bdl;
 use sof::wire::ipc3::{self, CmdHdr, FwReady, FwVersion, Region, WindowElem};
 use sof::wire::ipc4::{self, Header};
 use sof::wire::oops::{PanicInfo, XtensaOops};
@@ -83,6 +84,14 @@ pub const PP_CAP: usize = 0x800;
 pub const SPIB_CAP: usize = 0x700;
 /// Where the multi-link capability sits.
 pub const ML_CAP: usize = 0xc00;
+
+/// A capability header naming `id` with `next` as the following entry.
+fn cap_hdr(id: u32, next: usize) -> u32 {
+    CapHdr(0)
+        .with(CapHdr::ID, id)
+        .with(CapHdr::NXT_PTR, next as u32)
+        .0
+}
 /// The interrupt IP pointer an ACE model reports (`HFINTIPPTR`).
 pub const ACE_INT_PTR: usize = 0x1800;
 /// The image magic the model's ROM checks by default (as a signed CSS
@@ -1155,9 +1164,9 @@ impl SofModel {
         let mut ioc = false;
         let mut at = 0u32;
         for e in 0..=sd.lvi as usize {
-            let mut b = [0u8; bdl::ENTRY_SIZE];
-            cx.read(BusAddr(base + (e * bdl::ENTRY_SIZE) as u64), &mut b);
-            let entry = bdl::Entry::from_bytes(b);
+            let mut b = [0u8; BDL_ENTRY_SIZE];
+            cx.read(BusAddr(base + (e * BDL_ENTRY_SIZE) as u64), &mut b);
+            let entry = BdlEntry::from_le_bytes(b);
             let end = at.saturating_add(entry.len);
             let (lo, hi) = (at.max(from), end.min(to));
             if lo < hi {
@@ -1217,9 +1226,9 @@ impl SofModel {
         let base = u64::from(sd.bdlpl) | (u64::from(sd.bdlpu) << 32);
         let mut image = Vec::new();
         for e in 0..=sd.lvi as usize {
-            let mut b = [0u8; bdl::ENTRY_SIZE];
-            cx.read(BusAddr(base + (e * bdl::ENTRY_SIZE) as u64), &mut b);
-            let entry = bdl::Entry::from_bytes(b);
+            let mut b = [0u8; BDL_ENTRY_SIZE];
+            cx.read(BusAddr(base + (e * BDL_ENTRY_SIZE) as u64), &mut b);
+            let entry = BdlEntry::from_le_bytes(b);
             let mut data = vec![0u8; entry.len as usize];
             cx.read(BusAddr(entry.addr), &mut data);
             image.extend_from_slice(&data);
@@ -1367,9 +1376,9 @@ impl SofModel {
                     _ => 0,
                 }
             }
-            o if o == PP_CAP => (regs::cap::PP << regs::cap::ID_SHIFT) | SPIB_CAP as u32,
+            o if o == PP_CAP => cap_hdr(caps::PP, SPIB_CAP),
             o if o == PP_CAP + 4 => self.ppctl,
-            o if o == SPIB_CAP => (regs::cap::SPIB << regs::cap::ID_SHIFT) | ML_CAP as u32,
+            o if o == SPIB_CAP => cap_hdr(caps::SPB, ML_CAP),
             o if o == SPIB_CAP + 4 => self.spbfcctl,
             o if o >= SPIB_CAP + 8
                 && o < SPIB_CAP + 8 + 8 * self.spib.len()
@@ -1377,7 +1386,7 @@ impl SofModel {
             {
                 self.spib[(o - SPIB_CAP - 8) / 8]
             }
-            o if o == ML_CAP => regs::cap::ML << regs::cap::ID_SHIFT,
+            o if o == ML_CAP => cap_hdr(caps::ML, 0),
             0x1030 => self.em2,
             0x1048 => {
                 let d0 = if self.chip.d0i3.is_some_and(|r| r.offset == 0x104a) {

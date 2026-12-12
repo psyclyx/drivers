@@ -36,8 +36,11 @@ use hw::time::{ms, s, us};
 use hw::{
     Barrier, Bound, ByteSource, Diag, DmaBuffer, Fence, Hal, Mmio, PciKey, lifecycle, log, wait,
 };
+use libie::cq::{Completion, Data, QueueErrors, Ticket, Window};
+use libie::res::{self, Grant};
+use libie::{AqRc, Desc};
 
-use crate::cq::{Completion, ControlQueue, Data, QueueErrors};
+use crate::cq::ControlQueue;
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::irq::{
     self, ITR_20K, Irq, IrqEvents, IrqHandle, RX_ITR, TX_ITR, dyn_ena, dyn_misc_init, itr_reg,
@@ -53,7 +56,7 @@ use crate::regs::{
 };
 use crate::rx::{RxQueue, dbuf};
 use crate::tx::{TxNode, TxQueue};
-use crate::wire::aq::{self, ApiCheck, Desc, ResGrant, Version, api_check, opc, res};
+use crate::wire::aq::{ApiCheck, Version, api_check, opc};
 use crate::wire::caps::{self, DevCaps, FuncCaps};
 use crate::wire::ctx::{BASE_SHIFT, RxqCtx, TxqCtx, VMVF_TYPE_PF};
 use crate::wire::ddp::{Package, PkgInfo, PkgList, PkgState, PkgVer, fw_compatible, pkg_state};
@@ -205,12 +208,7 @@ impl Config {
 /// A fixed RSS key (the Microsoft verification key, its first 12 bytes
 /// again as the extended hash key) for [`Config::for_pci`]; a kernel
 /// replaces it with random bytes as `netdev_rss_key_fill()` does.
-pub const DEFAULT_RSS_KEY: RssKey = [
-    0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2, 0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
-    0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4, 0x77, 0xcb, 0x2d, 0xa3, 0x80, 0x30, 0xf2, 0x0c,
-    0x6a, 0x42, 0xb7, 0x3b, 0xbe, 0xac, 0x01, 0xfa, 0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2,
-    0x41, 0x67, 0x25, 0x3d,
-];
+pub const DEFAULT_RSS_KEY: RssKey = eth::rss::repeat_key(&eth::rss::MS_KEY);
 
 /// Where the controller is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,7 +487,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         b: &B,
         desc: Desc,
         data: Data<'_>,
-    ) -> Result<crate::cq::Ticket> {
+    ) -> Result<Ticket> {
         self.aq.submit(b, &self.regs, desc, data)
     }
 
@@ -500,7 +498,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// The last completion's response buffer.
     #[must_use]
-    pub fn response(&self) -> crate::cq::Window<'_, D> {
+    pub fn response(&self) -> Window<'_, D> {
         self.aq.response()
     }
 
@@ -508,41 +506,16 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// submit, poll under `Timeouts::command`, and on a timeout tell a
     /// firmware critical error from a slow command. Returns the completion
     /// whatever its return code.
-    pub async fn command_raw<H: Hal + ?Sized>(
-        &mut self,
-        hal: &H,
+    pub fn command_raw<'a, H: Hal + ?Sized>(
+        &'a mut self,
+        hal: &'a H,
         desc: Desc,
-        data: Data<'_>,
-    ) -> Result<Completion> {
-        let opcode = desc.opcode;
-        self.aq.submit(hal, &self.regs, desc, data)?;
+        data: Data<'a>,
+    ) -> impl Future<Output = Result<Completion>> + 'a {
+        // The queue's future itself, not one wrapping it: no second copy of
+        // the arguments in the state.
         let t = self.cfg.timeouts.command;
-        let (aq, regs) = (&mut self.aq, &self.regs);
-        let r = wait::until(hal, Wait::Command { opcode }, t, || {
-            match aq.poll(hal, regs) {
-                Ok(None) => None,
-                Ok(Some(c)) => Some(Ok(c)),
-                Err(e) => Some(Err(e)),
-            }
-        })
-        .await;
-        match r {
-            Ok(Ok(c)) => Ok(c),
-            Ok(Err(e)) => {
-                // gone, or a response that overran its buffer: the command is over
-                self.aq.abandon();
-                Err(e)
-            }
-            Err(w) => {
-                self.aq.abandon();
-                // linux: "Critical FW error" vs "Writeback timeout", both -EIO
-                Err(match self.aq.critical(&self.regs) {
-                    None => Error::Gone,
-                    Some(true) => Fault::QueueCritical.into(),
-                    Some(false) => w.into(),
-                })
-            }
-        }
+        self.aq.command(hal, &self.regs, desc, data, t)
     }
 
     /// [`command_raw`](Self::command_raw), with a non-zero return code an
@@ -555,7 +528,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     ) -> Result<Desc> {
         let c = self.command_raw(hal, desc, data).await?;
         let rc = c.desc.rc();
-        if rc == aq::AqRc::Ok {
+        if rc == AqRc::Ok {
             Ok(c.desc)
         } else {
             Err(Fault::Command {
@@ -650,7 +623,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `ice_init_check_adminq()`: Get Version and `ice_aq_ver_check()`.
     async fn check_adminq<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let d = self
-            .command(hal, Desc::direct(opc::GET_VER), Data::None)
+            .command(hal, Desc::direct(libie::opc::GET_VER), Data::None)
             .await?;
         let v = Version::from_desc(&d);
         self.detected.fw = v;
@@ -692,7 +665,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// register teardown.
     async fn shutdown_adminq<H: Hal + ?Sized>(&mut self, hal: &H, unloading: bool) {
         if self.aq.is_started() && self.aq.is_alive(&self.regs) {
-            let d = Desc::direct(opc::Q_SHUTDOWN).with_p8(0, u8::from(unloading));
+            let d = Desc::direct(libie::opc::Q_SHUTDOWN).with_p8(0, u8::from(unloading));
             // linux: ice_shutdown_ctrlq() ignores ice_aq_q_shutdown()'s status
             let r = self.command(hal, d, Data::None).await;
             hw::ignore(hal, Wait::QueueShutdown, r);
@@ -811,19 +784,19 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         hold: u32,
         limit: Duration,
     ) -> Result<bool> {
-        let d = aq::req_res(id, access, hold);
+        let d = res::request(id, access, hold, 0);
         let c = self.command_raw(hal, d, Data::None).await?;
-        let first = match aq::res_grant(id, &c.desc) {
-            ResGrant::Granted { .. } => return Ok(true),
-            ResGrant::AlreadyDone => return Ok(false),
-            ResGrant::Refused(rc) => {
+        let first = match res::grant(id, &c.desc) {
+            Grant::Granted { .. } => return Ok(true),
+            Grant::AlreadyDone => return Ok(false),
+            Grant::Refused(rc) => {
                 return Err(Fault::Command {
-                    opcode: opc::REQ_RES,
+                    opcode: libie::opc::REQ_RES,
                     rc,
                 }
                 .into());
             }
-            ResGrant::Busy { timeout_ms } => timeout_ms,
+            Grant::Busy { timeout_ms } => timeout_ms,
         };
         let bound = Bound::new(
             ms(u64::from(first)).min(limit),
@@ -833,17 +806,17 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         loop {
             w.not_yet(u64::from(first)).await?;
             let c = self.command_raw(hal, d, Data::None).await?;
-            match aq::res_grant(id, &c.desc) {
-                ResGrant::Granted { .. } => return Ok(w.ready(true)),
-                ResGrant::AlreadyDone => return Ok(w.ready(false)),
-                ResGrant::Refused(rc) => {
+            match res::grant(id, &c.desc) {
+                Grant::Granted { .. } => return Ok(w.ready(true)),
+                Grant::AlreadyDone => return Ok(w.ready(false)),
+                Grant::Refused(rc) => {
                     return Err(Fault::Command {
-                        opcode: opc::REQ_RES,
+                        opcode: libie::opc::REQ_RES,
                         rc,
                     }
                     .into());
                 }
-                ResGrant::Busy { .. } => {}
+                Grant::Busy { .. } => {}
             }
         }
     }
@@ -854,7 +827,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     async fn release<H: Hal + ?Sized>(&mut self, hal: &H, id: u16) {
         let mut w = wait::Paced::start(hal, Wait::ReleaseResource, self.cfg.timeouts.release);
         let r: Result<()> = loop {
-            match self.command(hal, aq::release_res(id), Data::None).await {
+            match self.command(hal, res::release(id, 0), Data::None).await {
                 Err(Error::Timeout { .. }) => {
                     if let Err(e) = w.not_yet_unread().await {
                         break Err(e.into());
@@ -957,16 +930,24 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         };
 
         // ice_get_caps(): device first, then function.
-        let full = aq::MAX_BUF_LEN as u16;
+        let full = libie::desc::MAX_BUF_LEN;
         let d = self
-            .command(hal, Desc::direct(opc::LIST_DEV_CAPS), Data::Read(full))
+            .command(
+                hal,
+                Desc::direct(libie::opc::LIST_DEV_CAPS),
+                Data::Read(full),
+            )
             .await?;
         let dev = DevCaps::parse(&self.aq.response(), d.p32(4));
         self.detected.dev_caps = dev;
         self.detected.logical_pf_id =
             caps::logical_pf_id(dev.common.valid_functions, self.detected.pf_id);
         let d = self
-            .command(hal, Desc::direct(opc::LIST_FUNC_CAPS), Data::Read(full))
+            .command(
+                hal,
+                Desc::direct(libie::opc::LIST_FUNC_CAPS),
+                Data::Read(full),
+            )
             .await?;
         self.detected.func_caps = FuncCaps::parse(&self.aq.response(), d.p32(4), &dev);
 
@@ -1050,7 +1031,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         };
         let d = sched::get_dflt_topo(self.detected.port.lport);
         let d = self
-            .command(hal, d, Data::Read(aq::MAX_BUF_LEN as u16))
+            .command(hal, d, Data::Read(libie::desc::MAX_BUF_LEN))
             .await?;
         let topo = DefaultTopology::read(&self.aq.response(), d.p8(1))
             .map_err(|why| Fault::Topology { why })?;
@@ -1210,10 +1191,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 attempt += 1;
                 let c = self.command_raw(hal, d, Data::Write(hunk.buf)).await?;
                 let rc = c.desc.rc();
-                if rc == aq::AqRc::Ok {
+                if rc == AqRc::Ok {
                     break;
                 }
-                let retry = matches!(rc, aq::AqRc::Enosec | aq::AqRc::Ebadsig);
+                let retry = matches!(rc, AqRc::Enosec | AqRc::Ebadsig);
                 if !retry || attempt >= self.cfg.retries.pkg_download {
                     let resp = self.aq.response();
                     return Err(Fault::PackageDownload {

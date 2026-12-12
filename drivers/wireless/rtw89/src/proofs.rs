@@ -1,6 +1,5 @@
-//! Kani bounded proofs for the pure functions: the ring index arithmetic
-//! (TX and RX, `rx_ring_eq_is_full` included, against Linux's literal
-//! expressions), the FWCMD multi-tag window, the buffer-descriptor and
+//! Kani bounded proofs for the pure functions (the ring index arithmetic
+//! is the family crate's, `realtek::ring`): the FWCMD multi-tag window, the buffer-descriptor and
 //! release-report codecs, the v1 address-info split, the RX tag sequence,
 //! the H2C/C2H headers and acks, the register-mailbox length, the DLE
 //! layout encoders (AX and BE), the BE download status map, the program
@@ -15,10 +14,11 @@
 #![allow(dead_code)]
 
 use hw::BusAddr;
+use realtek::ring::{BdIndex, distance};
 
 use crate::mac::{DleMem, DleSize, fwdl_status_be, fwdl_sts, quota, wde_quota_rows};
 use crate::prog::{contiguous, field_of};
-use crate::ring::{BdIndex, Holdback, MULTITAG, distance, hw_idx};
+use crate::ring::{Holdback, MULTITAG};
 use crate::ser::{self, Escalation, Ser, SerEvent, SerState};
 use crate::wire::bd::{
     ADDR_INFO_V1_MAX, ADDR_INFO_V1_SIZE, Rpp, RppFormat, RxBd, RxBdInfo, TxBd, TxStatus,
@@ -36,95 +36,6 @@ fn any_ring() -> BdIndex {
     BdIndex::restore(len, wp, rp).unwrap()
 }
 
-/// `rtw89_pci_get_avail_txbd_num()` is Linux's expression, always leaves one
-/// descriptor empty, and `tx_advance` takes exactly what it allows.
-#[kani::proof]
-fn tx_avail_and_advance() {
-    let mut r = any_ring();
-    let (len, wp, rp) = (u32::from(r.len()), u32::from(r.wp()), u32::from(r.rp()));
-    let linux = if rp > wp {
-        rp - wp - 1
-    } else {
-        len - (wp - rp) - 1
-    };
-    let avail = r.tx_avail();
-    assert_eq!(u32::from(avail), linux);
-    assert!(avail < r.len());
-    assert_eq!(u32::from(avail) + u32::from(r.tx_in_flight()) + 1, len);
-    let n: u16 = kani::any();
-    kani::assume(n <= LEN_MAX);
-    let ok = r.tx_advance(n);
-    assert_eq!(ok, n <= avail);
-    if ok {
-        assert_eq!(r.tx_avail(), avail - n);
-        assert!(r.wp() < r.len());
-    }
-}
-
-/// `rtw89_pci_dma_recalc(tx = true)`: the count is Linux's, never more than
-/// was published, and a device index outside the ring (or beyond the
-/// host's) changes nothing.
-#[kani::proof]
-fn tx_recalc_is_linuxs_and_bounded() {
-    let mut r = any_ring();
-    let before = r;
-    let cur: u16 = kani::any();
-    kani::assume(cur < 0x1000);
-    let reg = (u32::from(cur) << 16) | u32::from(kani::any::<u16>() & 0xfff);
-    match r.tx_recalc(reg) {
-        Some(cnt) => {
-            let (len, rp) = (u32::from(before.len()), u32::from(before.rp()));
-            let c = u32::from(cur);
-            let linux = if c >= rp { c - rp } else { len - (rp - c) };
-            assert_eq!(u32::from(cnt), linux);
-            assert!(cnt <= before.tx_in_flight());
-            assert_eq!(r.rp(), cur);
-            assert_eq!(r.wp(), before.wp());
-        }
-        None => {
-            assert_eq!(r, before);
-            assert!(
-                cur >= before.len()
-                    || distance(before.len(), before.rp(), cur) > before.tx_in_flight()
-            );
-        }
-    }
-}
-
-/// `rtw89_pci_dma_recalc(tx = false)` and `rtw89_pci_get_rx_skb_idx()`, with
-/// and without `rx_ring_eq_is_full`: the count is Linux's (including its
-/// unwrapped `wp + 1 == len` case), less than the ring, and consuming it
-/// lands the next buffer on the device's index.
-#[kani::proof]
-fn rx_recalc_next_and_advance() {
-    let mut r = any_ring();
-    let eq: bool = kani::any();
-    let cur: u16 = kani::any();
-    kani::assume(cur < r.len());
-    let (len, wp) = (u32::from(r.len()), u32::from(r.wp()));
-    let next = r.rx_next(eq);
-    assert!(next < r.len());
-    let cnt = r.rx_recalc(u32::from(cur) << 16, eq).unwrap();
-    let w = if eq { wp + 1 } else { wp };
-    let c = u32::from(cur);
-    let linux = if c >= w { c - w } else { len - (w - c) };
-    assert_eq!(u32::from(cnt), linux % len);
-    assert!(cnt < r.len());
-    r.rx_advance(cnt);
-    assert_eq!(r.rx_next(eq), cur);
-    assert!(r.wp() < r.len());
-}
-
-/// After a reset, an `eq_is_full` ring's first buffer is slot 0.
-#[kani::proof]
-fn rx_reset_starts_at_slot_zero() {
-    let mut r = any_ring();
-    let eq: bool = kani::any();
-    r.reset_rx(eq);
-    assert_eq!(r.rx_next(eq), 0);
-    assert_eq!(r.rp(), 0);
-}
-
 /// The FWCMD window: the host never gets a slot the device may still read
 /// (`avail` never exceeds the descriptors free), and after a reclaim at
 /// most `MULTITAG` consumed slots are held.
@@ -140,14 +51,6 @@ fn holdback_window() {
     h.reclaim(&r);
     assert!(distance(r.len(), h.released(), r.rp()) <= MULTITAG);
     assert!(h.avail(&r) <= r.tx_avail());
-}
-
-/// The index register fields.
-#[kani::proof]
-fn index_fields() {
-    let reg: u32 = kani::any();
-    assert!(hw_idx(reg) < 0x1000);
-    assert_eq!(hw_idx(reg), ((reg >> 16) & 0xfff) as u16);
 }
 
 /// TX and RX buffer descriptors round-trip for every 40-bit address.

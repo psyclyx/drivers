@@ -16,7 +16,8 @@
 
 use hw::ByteSource;
 
-use crate::wire::aq::{Desc, opc};
+use crate::wire::aq::opc;
+use libie::Desc;
 
 /// Bytes of `struct ice_aqc_get_phy_caps_data` (with the 16 qualified
 /// module entries).

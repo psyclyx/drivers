@@ -16,10 +16,10 @@
 
 use hw::mmio::Reg;
 use hw::{Barrier, ByteSource, DmaBuffer, Fence, Mmio};
+use realtek::ring::{BdIndex, hw_idx};
 
 use crate::chip::{ChAddr, RingRules, RxCh};
 use crate::error::{Error, Fault, Invalid};
-use crate::ring::{BdIndex, hw_idx};
 use crate::tx::{BD_ALIGN, Channel, RingPlan, check};
 use crate::wire::bd::{RX_BD_SIZE, RXBD_INFO_SIZE, Rpp, RxBd, RxBdInfo, next_rx_tag};
 use crate::wire::rxdesc::{RxDesc, RxdFormat};

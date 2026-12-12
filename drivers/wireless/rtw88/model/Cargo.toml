@@ -16,6 +16,7 @@ model-of = "pure-rtw88"
 
 [dependencies]
 hw.workspace = true
+realtek.workspace = true
 sim.workspace = true
 rtw88.workspace = true
 

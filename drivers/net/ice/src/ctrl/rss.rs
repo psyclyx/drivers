@@ -6,9 +6,9 @@
 use hw::{ByteSource, DmaBuffer, Hal, Mmio};
 
 use super::Controller;
-use crate::cq::Data;
 use crate::error::{Invalid, Result};
 use crate::wire::rss::{self, KEY_SIZE, LutType, RssKey};
+use libie::cq::Data;
 
 /// The VSI's RSS as configured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

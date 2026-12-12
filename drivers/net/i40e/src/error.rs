@@ -9,7 +9,7 @@
 
 use hw::RingError;
 
-use crate::wire::aq::AqRc;
+use libie::AqRc;
 
 hw::errors! {
     /// What a timed-out wait was for.
@@ -59,8 +59,10 @@ hw::errors! {
         /// and the MAC's maximum (`I40E_MIN_NUM_DESCRIPTORS`,
         /// `I40E_MAX_NUM_DESCRIPTORS(_XL710)`, `I40E_REQ_DESCRIPTOR_MULTIPLE`).
         RingSize(u32) => "ring of {} descriptors (64.., multiple of 32)",
-        /// An Admin Queue of a length the registers cannot hold (1..=1023).
-        AqLength(u32) => "admin queue of {} descriptors (2..=1023)",
+        /// An Admin Queue geometry the registers cannot hold (rings of
+        /// 2..=1023 descriptors, buffers of 1..=4096 bytes).
+        AqGeometry { len: u16, buf: u16 } =>
+            "admin queue of {len} descriptors with {buf}-byte buffers (2..=1023, 1..=4096)",
         /// An Admin Queue buffer size firmware rejects (1..=4096).
         AqBufferSize(u32) => "admin queue buffer of {} bytes (1..=4096)",
         /// A buffer is too small.
@@ -119,7 +121,8 @@ hw::errors! {
         /// Firmware completed a command with an error
         /// (`hw->aq.asq_last_status`).
         Admin { opcode: u16, rc: AqRc } => "admin command {opcode:#06x} failed: {rc}",
-        /// The send queue reported a critical error (`ATQLEN.ATQCRIT`).
+        /// Firmware flagged a queue critical (`ATQLEN.ATQCRIT`, `ARQLEN.ARQCRIT`)
+        /// while a command timed out.
         AdminCritical => "admin send queue critical error",
         /// `ATQH` read beyond the ring (`i40e_asq_send_command()`: "head
         /// overrun").
@@ -131,6 +134,10 @@ hw::errors! {
         AdminConfig => "admin queue base address did not read back",
         /// A receive-queue event carried `ERR` (`i40e_clean_arq_element()`).
         AdminEvent { opcode: u16, rc: AqRc } => "admin event {opcode:#06x} with error {rc}",
+        /// A response longer than the buffer sent (never with i40e's rule,
+        /// which hands back the buffer sent; libie's other rule).
+        AdminResponseTooLong { len: u16, max: u16 } =>
+            "admin response of {len} bytes for a {max}-byte buffer",
         /// The NVM checksum does not match (`i40e_validate_nvm_checksum()`).
         NvmChecksum { calculated: u16, stored: u16 } =>
             "NVM checksum invalid (calculated {calculated:#06x}, stored {stored:#06x})",
@@ -173,6 +180,45 @@ impl From<RingError> for Invalid {
         match e {
             RingError::TooSmall { need, have } => Invalid::BufferTooSmall { need, have },
             RingError::Misaligned { align } => Invalid::BufferMisaligned { align },
+        }
+    }
+}
+
+// The Admin Queue (`libie::cq`) reports in this vocabulary.
+impl From<libie::Wait> for Wait {
+    fn from(w: libie::Wait) -> Self {
+        match w {
+            libie::Wait::Command { opcode } => Self::AdminCommand { opcode },
+        }
+    }
+}
+
+impl From<libie::Invalid> for Invalid {
+    fn from(i: libie::Invalid) -> Self {
+        match i {
+            libie::Invalid::QueueGeometry { len, buf } => Self::AqGeometry { len, buf },
+            libie::Invalid::BufferTooSmall { need, have } => Self::BufferTooSmall { need, have },
+            libie::Invalid::BufferMisaligned { align } => Self::BufferMisaligned { align },
+            libie::Invalid::CommandBuffer { len, max } => Self::AdminBufferTooLong {
+                len,
+                max: max as u16,
+            },
+            libie::Invalid::CommandInFlight => Self::AdminBusy,
+            libie::Invalid::QueueDown => Self::NotReady(Step::AdminQueue),
+        }
+    }
+}
+
+impl From<libie::Fault> for Fault {
+    fn from(f: libie::Fault) -> Self {
+        match f {
+            libie::Fault::Command { opcode, rc } => Self::Admin { opcode, rc },
+            libie::Fault::Critical => Self::AdminCritical,
+            libie::Fault::HeadOverrun { head } => Self::AdminHeadOverrun { head },
+            libie::Fault::QueueFull => Self::AdminQueueFull,
+            libie::Fault::QueueConfig => Self::AdminConfig,
+            libie::Fault::ResponseTooLong { len, max } => Self::AdminResponseTooLong { len, max },
+            libie::Fault::Event { opcode, rc } => Self::AdminEvent { opcode, rc },
         }
     }
 }

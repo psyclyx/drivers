@@ -56,10 +56,10 @@ use std::time::Duration;
 use hw::{BusAddr, Instant, PciId};
 use i40e::quirks::{self, MacType, dev_id};
 use i40e::regs::{self, Qena, Qint, Srctl};
-use i40e::wire::aq::{AqRc, DESC_SIZE, Desc, Flags, opc};
+use i40e::wire::aq::opc;
 use i40e::wire::cmd::{
-    self, CapElem, ElementType, FwVersion, LinkSpeed, LinkStatus, SwitchElement, VsiCompletion,
-    VsiProperties, caps,
+    self, ElementType, FwVersion, LinkSpeed, LinkStatus, SwitchElement, VsiCompletion,
+    VsiProperties,
 };
 use i40e::wire::filter::{
     self as wfilter, AddElem, ELEM_SIZE, MM_ERR_NO_RES, MacVlan, MacvlanCompletion, PromiscModes,
@@ -69,6 +69,8 @@ use i40e::wire::hmc::{RxqContext, TxqContext};
 use i40e::wire::rss::{self as wrss, HKEY_ARRAY_SIZE, pctype};
 use i40e::wire::rx::{FLTSTAT_RSS_HASH, RxStatus, RxWriteback};
 use i40e::wire::tx::{DTYPE_CONTEXT, DTYPE_DATA, TxContext, TxData, cmd as txcmd, dtype};
+use libie::caps::{Elem as CapElem, id as caps};
+use libie::desc::{AqFlags, AqRc, DESC_SIZE, Desc};
 use sim::regfile::DwordRegs;
 use sim::{Ctx, Device, Presence, Width};
 
@@ -1043,7 +1045,7 @@ impl I40eModel {
         if take > 0 {
             cx.write(BusAddr(posted.addr()), &data[..take]);
         }
-        d.flags = Flags(0).with(Flags::DD, 1).with(Flags::CMP, 1);
+        d.flags = AqFlags(0).with(AqFlags::DD, 1).with(AqFlags::CMP, 1);
         d.datalen = take as u16;
         cx.write(da, &d.encode());
         self.arq_head = (self.arq_head + 1) % n;
@@ -1095,7 +1097,7 @@ impl I40eModel {
             cx.read(da, &mut raw);
             let d = Desc::decode(&raw);
             let mut buf = vec![0u8; usize::from(d.datalen)];
-            let has_buf = d.flags.is_set(Flags::BUF) && d.datalen != 0;
+            let has_buf = d.flags.is_set(AqFlags::BUF) && d.datalen != 0;
             if has_buf {
                 cx.read(BusAddr(d.addr()), &mut buf);
             }
@@ -1107,14 +1109,14 @@ impl I40eModel {
                 && let Fault::AdminError { rc, .. } = self.faults[i]
             {
                 w.retval = u16::from(rc.code());
-                w.flags = w.flags.with(Flags::ERR, 1);
+                w.flags = w.flags.with(AqFlags::ERR, 1);
             } else {
                 w.retval = u16::from(rc.code());
                 if rc != AqRc::Ok {
-                    w.flags = w.flags.with(Flags::ERR, 1);
+                    w.flags = w.flags.with(AqFlags::ERR, 1);
                 }
             }
-            w.flags = w.flags.with(Flags::DD, 1).with(Flags::CMP, 1);
+            w.flags = w.flags.with(AqFlags::DD, 1).with(AqFlags::CMP, 1);
             if has_buf {
                 let take = buf.len().min(usize::from(d.datalen));
                 cx.write(BusAddr(d.addr()), &buf[..take]);
@@ -1132,9 +1134,9 @@ impl I40eModel {
     fn execute(&mut self, d: Desc, buf: &mut [u8]) -> (Desc, AqRc) {
         let mut w = d;
         match d.opcode {
-            opc::GET_VERSION => (self.cfg.fw.encode(w), AqRc::Ok),
-            opc::QUEUE_SHUTDOWN | opc::CLEAR_PXE_MODE => (w, AqRc::Ok),
-            opc::REQUEST_RESOURCE => {
+            libie::opc::GET_VER => (self.cfg.fw.encode(w), AqRc::Ok),
+            libie::opc::Q_SHUTDOWN | opc::CLEAR_PXE_MODE => (w, AqRc::Ok),
+            libie::opc::REQ_RES => {
                 if let Some(i) = self
                     .faults
                     .iter()
@@ -1143,31 +1145,31 @@ impl I40eModel {
                     if let Fault::NvmBusy { n } = self.faults[i] {
                         self.faults[i] = Fault::NvmBusy { n: n - 1 };
                     }
-                    return (w.with32(4, 100), AqRc::Ebusy);
+                    return (w.with_p32(4, 100), AqRc::Ebusy);
                 }
                 self.nvm_owned = true;
-                (w.with32(4, 3000), AqRc::Ok)
+                (w.with_p32(4, 3000), AqRc::Ok)
             }
-            opc::RELEASE_RESOURCE => {
+            libie::opc::RELEASE_RES => {
                 self.nvm_owned = false;
                 (w, AqRc::Ok)
             }
-            opc::LIST_FUNC_CAPABILITIES => {
+            libie::opc::LIST_FUNC_CAPS => {
                 let recs = self.capabilities();
-                let need = recs.len() * cmd::CAP_ELEM_SIZE;
+                let need = recs.len() * libie::caps::ELEM_SIZE;
                 let short =
                     self.has(Fault::CapsEnomem) && buf.len() <= usize::from(cmd::CAPS_BUF_LEN);
                 if buf.len() < need || short {
                     self.faults.retain(|f| *f != Fault::CapsEnomem);
-                    w.datalen = (need.max(buf.len() + cmd::CAP_ELEM_SIZE)) as u16;
+                    w.datalen = (need.max(buf.len() + libie::caps::ELEM_SIZE)) as u16;
                     return (w, AqRc::Enomem);
                 }
                 for (i, r) in recs.iter().enumerate() {
-                    buf[i * cmd::CAP_ELEM_SIZE..(i + 1) * cmd::CAP_ELEM_SIZE]
+                    buf[i * libie::caps::ELEM_SIZE..(i + 1) * libie::caps::ELEM_SIZE]
                         .copy_from_slice(&r.encode());
                 }
                 w.datalen = need as u16;
-                (w.with32(4, recs.len() as u32), AqRc::Ok)
+                (w.with_p32(4, recs.len() as u32), AqRc::Ok)
             }
             opc::MAC_ADDRESS_READ => {
                 if buf.len() < 24 {
@@ -1176,7 +1178,7 @@ impl I40eModel {
                 buf[0..6].copy_from_slice(&self.cfg.mac);
                 buf[12..18].copy_from_slice(&PORT_MAC);
                 (
-                    w.with16(0, cmd::LAN_ADDR_VALID | cmd::PORT_ADDR_VALID),
+                    w.with_p16(0, cmd::LAN_ADDR_VALID | cmd::PORT_ADDR_VALID),
                     AqRc::Ok,
                 )
             }
@@ -1198,7 +1200,7 @@ impl I40eModel {
                     buf[0..2].copy_from_slice(&n.to_le_bytes());
                     buf[2..4].copy_from_slice(&n.to_le_bytes());
                 }
-                (w.with16(0, 0), AqRc::Ok)
+                (w.with_p16(0, 0), AqRc::Ok)
             }
             opc::SET_SWITCH_CONFIG => {
                 self.switch_flags = Some(d.p16(0));
@@ -1341,7 +1343,7 @@ impl I40eModel {
                     self.set(a, wrss::rx_ctl_value(&d));
                     (w, AqRc::Ok)
                 } else {
-                    (w.with32(12, self.get(a)), AqRc::Ok)
+                    (w.with_p32(12, self.get(a)), AqRc::Ok)
                 }
             }
             _ => (w, AqRc::Esrch),
@@ -1499,8 +1501,8 @@ impl I40eModel {
         let c = &self.cfg;
         let e = |cap, number, logical_id, phys_id| CapElem {
             cap,
-            major: 1,
-            minor: 0,
+            major_ver: 1,
+            minor_ver: 0,
             number,
             logical_id,
             phys_id,

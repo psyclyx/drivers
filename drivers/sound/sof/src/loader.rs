@@ -19,9 +19,11 @@ use crate::dsp::{delay, update32};
 use crate::error::{Error, Invalid, Result, Wait};
 use crate::quirks::Quirks;
 use crate::regs::{
-    self, HDA_VS_INTEL_LTRP, SD_INT_MASK, SOF_HDA_INTCTL, SdCtl, pp, sd, sd_base, spib,
+    self, HDA_VS_INTEL_LTRP, SD_INT_MASK, SOF_HDA_INTCTL, SdCtl, pp, sd, sd_base, spb,
 };
 use crate::wire::bdl::{self, ClPlan};
+use hda_core::stream as sd_ops;
+use hda_spec::{BDL_ALIGN, BDL_ENTRY_SIZE, BdlEntry, StreamFormat};
 
 /// `HDA_CL_STREAM_FORMAT`.
 pub const CL_STREAM_FORMAT: u16 = 0x40;
@@ -110,7 +112,7 @@ impl<D: DmaBuffer> CodeLoader<D> {
     /// Take the BDL and image buffers. The BDL needs room for three
     /// entries; the image buffer for the largest payload to load.
     pub fn new(bdl: D, data: D) -> Result<Self> {
-        let need = 3 * bdl::ENTRY_SIZE;
+        let need = 3 * BDL_ENTRY_SIZE;
         if bdl.len() < need {
             return Err(Invalid::BufferTooSmall {
                 need,
@@ -129,7 +131,7 @@ impl<D: DmaBuffer> CodeLoader<D> {
     /// Add the ICCMAX capture stream's BDL and buffer (ICL, TGL:
     /// [`ChipInfo::iccmax`](crate::ChipInfo::iccmax)).
     pub fn with_iccmax(mut self, bdl: D, buf: D) -> Result<Self> {
-        let need = 3 * bdl::ENTRY_SIZE;
+        let need = 3 * BDL_ENTRY_SIZE;
         if bdl.len() < need || buf.len() < ICCMAX_BYTES {
             return Err(Invalid::BufferTooSmall {
                 need: ICCMAX_BYTES,
@@ -189,22 +191,18 @@ impl<D: DmaBuffer> CodeLoader<D> {
     /// (`HDA_CL_SD_BDLPLBA` drops the low seven bits).
     pub fn write_skl_bdl(&mut self) -> Result<u32> {
         let size = bdl::skl_buffer(self.data.len()).ok_or(Invalid::BufferTooSmall {
-            need: bdl::ENTRY_ALIGN as usize,
+            need: BDL_ALIGN as usize,
             have: self.data.len(),
         })?;
         let base = self.data.bus_addr().0;
         for addr in [base, self.bdl.bus_addr().0] {
-            if addr % bdl::ENTRY_ALIGN != 0 {
+            if addr % BDL_ALIGN != 0 {
                 return Err(Invalid::Unaligned { addr }.into());
             }
         }
-        let e = bdl::Entry {
-            addr: base,
-            len: size,
-            ioc: true,
-        };
-        self.bdl.write_bytes(0, &e.to_bytes());
-        self.bdl.sync_for_device(0, bdl::ENTRY_SIZE);
+        let e = BdlEntry::new(base, size, true);
+        self.bdl.write_bytes(0, &e.to_le_bytes());
+        self.bdl.sync_for_device(0, BDL_ENTRY_SIZE);
         Ok(size)
     }
 
@@ -247,13 +245,13 @@ impl<D: DmaBuffer> CodeLoader<D> {
 
 fn write_plan<D: DmaBuffer>(bdl: &mut D, base: u64, len: usize) -> Result<ClPlan> {
     let plan = bdl::cl_plan(base, len as u32).ok_or(Error::Invalid(Invalid::EmptyPayload))?;
-    if let Some(e) = plan.used().iter().find(|e| e.addr % bdl::ENTRY_ALIGN != 0) {
+    if let Some(e) = plan.used().iter().find(|e| e.addr % BDL_ALIGN != 0) {
         return Err(Invalid::Unaligned { addr: e.addr }.into());
     }
     for (i, e) in plan.used().iter().enumerate() {
-        bdl.write_bytes(i * bdl::ENTRY_SIZE, &e.to_bytes());
+        bdl.write_bytes(i * BDL_ENTRY_SIZE, &e.to_le_bytes());
     }
-    bdl.sync_for_device(0, plan.len * bdl::ENTRY_SIZE);
+    bdl.sync_for_device(0, plan.len * BDL_ENTRY_SIZE);
     Ok(plan)
 }
 
@@ -355,13 +353,12 @@ where
     // "clear stream status"
     update_ctl(hda, s, INT_RUN, 0)?;
     wait_run(hal, hda, s, false, t.stream_run).await?;
-    w.write(sd::STS, SD_INT_MASK);
+    sd_ops::clear_status(&w);
     reset(hal, hda, s, t).await?;
-    w.write(sd::BDLPL, 0);
-    w.write(sd::BDLPU, 0);
+    sd_ops::clear_bdl(&w);
     update_ctl(hda, s, INT_RUN, 0)?;
     wait_run(hal, hda, s, false, t.stream_run).await?;
-    w.write(sd::STS, SD_INT_MASK);
+    sd_ops::clear_status(&w);
     // "program stream tag to set up stream descriptor for DMA"
     update_ctl(hda, s, SdCtl::STRM.mask(), (s.tag as u32) << 20)?;
     w.write(sd::CBL, size);
@@ -369,13 +366,12 @@ where
     if procen_fmt {
         update_pp(hda, caps, s.bit(), 0)?;
     }
-    w.write(sd::FORMAT, CL_STREAM_FORMAT);
+    w.write(sd::FORMAT, StreamFormat(CL_STREAM_FORMAT));
     if procen_fmt {
         update_pp(hda, caps, s.bit(), s.bit())?;
     }
     w.write(sd::LVI, plan.lvi());
-    w.write(sd::BDLPL, bdl_addr as u32);
-    w.write(sd::BDLPU, (bdl_addr >> 32) as u32);
+    sd_ops::set_bdl(&w, bdl_addr);
     // "set interrupt enable bits"
     update_ctl(hda, s, SD_INT_MASK as u32, SD_INT_MASK as u32)?;
     let fifo_size = if s.playback {
@@ -401,13 +397,13 @@ pub fn spib_config<M: Mmio>(
         return Ok(());
     };
     let w = Window::new(hda, base as usize);
-    let pos = Reg::<u32>::new(spib::SPIB.offset + spib::STRIDE * s.index as usize);
+    let pos = spb::spib(s.index);
     if size.is_none() {
         w.write(pos, 0);
     }
     update32(
         &w,
-        spib::SPBFCCTL,
+        spb::SPBFCCTL,
         s.bit(),
         if size.is_some() { s.bit() } else { 0 },
     )?;
@@ -433,7 +429,7 @@ where
 {
     update_ctl(hda, s, INT_RUN, 0)?;
     wait_run(hal, hda, s, false, t.stream_run).await?;
-    Window::new(hda, s.sd()).write(sd::STS, SD_INT_MASK);
+    sd_ops::clear_status(&Window::new(hda, s.sd()));
     update32(hda, Reg::new(SOF_HDA_INTCTL.offset), s.bit(), 0)?;
     Ok(())
 }
@@ -447,10 +443,7 @@ pub fn cleanup<M: Mmio>(hda: &M, caps: StreamCaps, s: HostStream, iccmax: bool) 
     if !s.playback {
         update_ctl(hda, s, SdCtl::RUN.mask(), 0)?;
     }
-    let w = Window::new(hda, s.sd());
-    w.write(sd::BDLPL, 0);
-    w.write(sd::BDLPU, 0);
-    w.write(sd::CTL, SdCtl(0));
+    sd_ops::cleanup(&Window::new(hda, s.sd()));
     Ok(())
 }
 
@@ -469,10 +462,8 @@ pub fn iccmax_start<M: Mmio>(
         return Err(Error::Gone);
     }
     let w = Window::new(hda, s.sd());
-    w.write(sd::BDLPL, 0);
-    w.write(sd::BDLPU, 0);
-    w.write(sd::BDLPL, bdl_addr as u32);
-    w.write(sd::BDLPU, (bdl_addr >> 32) as u32);
+    sd_ops::clear_bdl(&w);
+    sd_ops::set_bdl(&w, bdl_addr);
     w.write(sd::CBL, ICCMAX_BYTES as u32);
     w.write(sd::LVI, plan.lvi());
     update_pp(hda, caps, s.bit(), s.bit())?;
@@ -520,10 +511,10 @@ mod tests {
         let (bdl, data, ic) = cl.into_buffers();
         assert!(ic.is_none());
         assert_eq!(data.bytes()[0xfff], 0xa5);
-        let e1 = bdl::Entry::from_bytes(bdl.bytes()[16..32].try_into().unwrap());
+        let e1 = BdlEntry::from_le_bytes(bdl.bytes()[16..32].try_into().unwrap());
         assert_eq!(
             e1,
-            bdl::Entry {
+            BdlEntry {
                 addr: 0x20_0800,
                 len: 0x800,
                 ioc: true
@@ -556,10 +547,10 @@ mod tests {
         cl.fill(&[7; 0x100]).unwrap();
         assert_eq!(cl.loaded(), 0x100);
         let (bdl, data, _) = cl.into_buffers();
-        let e = bdl::Entry::from_bytes(bdl.bytes()[..16].try_into().unwrap());
+        let e = BdlEntry::from_le_bytes(bdl.bytes()[..16].try_into().unwrap());
         assert_eq!(
             e,
-            bdl::Entry {
+            BdlEntry {
                 addr: 0x20_0000,
                 len: 0x2_0000,
                 ioc: true

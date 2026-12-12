@@ -32,7 +32,7 @@ use hw::{
     Barrier, Bound, Diag, DmaBuffer, Fence, Hal, Instant, Mmio, PciKey, Sleep, lifecycle, log, wait,
 };
 
-use crate::adminq::{AdminQueue, Completion, Indirect, LINUX_BUF_LEN, LINUX_LEN};
+use crate::adminq::{self, AdminQueue, LINUX_BUF_LEN, LINUX_LEN};
 use crate::error::{Error, Fault, Invalid, Result, Step, Unsupported, Wait};
 use crate::hmc::{HmcLayout, HmcSizes, LanHmc, layout};
 use crate::irq::{
@@ -41,18 +41,17 @@ use crate::irq::{
 };
 use crate::quirks::{self, BoardInfo, FW_API_VERSION_MAJOR, HwCaps, MacType, hw_caps};
 use crate::regs::{
-    AqLen, Capsup, Cnf2, DynCtl, Fla, Fwsts, GL_FWSTS, GLGEN_RSTAT, GLGEN_RSTCTL, GLGEN_STAT,
+    ADMINQ, Capsup, Cnf2, DynCtl, Fla, Fwsts, GL_FWSTS, GLGEN_RSTAT, GLGEN_RSTCTL, GLGEN_STAT,
     GLLAN_RCTL_0, GLNVM_FLA, GLNVM_GENS, GLNVM_ULD, GLPCI_CAPSUP, GLPCI_CNF2, Gens, Icr0,
-    MSS_64BYTE, PF_ARQLEN, PF_ATQLEN, PF_FUNC_RID, PF_VT_PFALLOC, PFGEN_CTRL, PFGEN_PORTNUM,
-    PFINT_DYN_CTL0, PFINT_ICR0, PFINT_ICR0_ENA, PFINT_LNKLST0, PFINT_STAT_CTL0, PFLAN_QALLOC,
-    Pfalloc, PfgenCtrl, Portnum, QTX_CTL_PF_QUEUE, Qalloc, Qena, QtxCtl, REG_MSS, REG_MSS_MIN_MASK,
-    RctlZero, Rstat, Rstctl, TxpreQdis, Uld, gllan_txpre_qdis, pfint_dyn_ctln, pfint_itr0,
-    pfint_itrn, pfint_lnklstn, pfint_raten, qint_rqctl, qint_tqctl, qrx_ena, qrx_tail, qtx_ctl,
-    qtx_ena, qtx_head,
+    MSS_64BYTE, PF_FUNC_RID, PF_VT_PFALLOC, PFGEN_CTRL, PFGEN_PORTNUM, PFINT_DYN_CTL0, PFINT_ICR0,
+    PFINT_ICR0_ENA, PFINT_LNKLST0, PFINT_STAT_CTL0, PFLAN_QALLOC, Pfalloc, PfgenCtrl, Portnum,
+    QTX_CTL_PF_QUEUE, Qalloc, Qena, QtxCtl, REG_MSS, REG_MSS_MIN_MASK, RctlZero, Rstat, Rstctl,
+    TxpreQdis, Uld, gllan_txpre_qdis, pfint_dyn_ctln, pfint_itr0, pfint_itrn, pfint_lnklstn,
+    pfint_raten, qint_rqctl, qint_tqctl, qrx_ena, qrx_tail, qtx_ctl, qtx_ena, qtx_head,
 };
 use crate::rx::{RxOptions, RxQueue, dbuff};
 use crate::tx::TxQueue;
-use crate::wire::aq::{AqRc, opc};
+use crate::wire::aq::opc;
 use crate::wire::cmd::{
     self, CAPS_BUF_LEN, FuncCaps, FwVersion, LinkSpeed, LinkStatus, MacAddrs, PROBE_PHY_INT_MASK,
     PROBE_SWITCH_TAGS, SET_SWITCH_CFG_PROMISC, SWITCH_CONFIG_BUF_LEN, SWITCH_ELEM_SIZE,
@@ -61,6 +60,8 @@ use crate::wire::cmd::{
 };
 use crate::wire::hmc::{RXQ_CTX_DBUFF_SHIFT, RxqContext, TxqContext};
 use crate::wire::tx::DESC_SIZE as TX_DESC_SIZE;
+use libie::AqRc;
+use libie::cq::{Completion, Data, Geometry};
 
 mod filter;
 mod rss;
@@ -228,6 +229,13 @@ impl Config {
         if f < MAX_RXBUFFER { f } else { MAX_RXBUFFER }
     }
 
+    /// The Admin Queue's geometry ([`adminq::geometry`] of `aq_len`,
+    /// `aq_buf_len`).
+    #[must_use]
+    pub const fn aq_geometry(&self) -> Geometry {
+        adminq::geometry(self.aq_len, self.aq_buf_len)
+    }
+
     /// The options the Rx rings must be built with.
     #[must_use]
     pub const fn rx_options(&self) -> RxOptions {
@@ -239,16 +247,15 @@ impl Config {
     }
 }
 
-/// The caller memory the Admin Queue lives in (see [`AdminQueue::new`]).
+/// The caller memory the Admin Queue lives in, both buffers page aligned
+/// (`I40E_ADMINQ_DESC_ALIGNMENT`); sizes from [`Config::aq_geometry`].
 pub struct AqMemory<D> {
-    /// The send ring: `aq_len * 32` bytes.
-    pub asq: D,
-    /// The send queue's indirect buffer: `aq_buf_len` bytes.
-    pub asq_buf: D,
-    /// The receive ring: `aq_len * 32` bytes.
-    pub arq: D,
-    /// The receive buffers: `aq_len * aq_buf_len` bytes.
-    pub arq_bufs: D,
+    /// The send ring and the command buffer: `aq_len * 32 + aq_buf_len`
+    /// bytes ([`Geometry::sq_bytes`]).
+    pub sq: D,
+    /// The receive ring and its buffers: `aq_len * (32 + aq_buf_len)`
+    /// bytes ([`Geometry::rq_bytes`]).
+    pub rq: D,
 }
 
 /// Where the controller is in its life.
@@ -360,7 +367,7 @@ pub struct ServiceReport {
     /// An event with `ERR` (the run stops there, as Linux's does).
     pub event_error: Option<(u16, AqRc)>,
     /// `ARQLEN`/`ATQLEN` error latches found (and cleared):
-    /// `(arq, atq)` as `AqLen` raw values of the `VFE|OVFL|CRIT` bits.
+    /// `(arq, atq)` as `CqLen` raw values of the `VFE|OVFL|CRIT` bits.
     pub queue_errors: (u32, u32),
     /// LAN queue overflow events (`i40e_handle_lan_overflow_event()`).
     pub lan_overflows: u16,
@@ -409,14 +416,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             return Err(Invalid::QueueIndex(cfg.queue_pairs).into());
         }
         dbuff(cfg.rx_buffer_len).ok_or(Invalid::RxBufferSize(cfg.rx_buffer_len))?;
-        let aq = AdminQueue::new(
-            mem.asq,
-            mem.asq_buf,
-            mem.arq,
-            mem.arq_bufs,
-            cfg.aq_len,
-            cfg.aq_buf_len,
-        )?;
+        let aq = AdminQueue::new(ADMINQ, mem.sq, mem.rq, cfg.aq_geometry())?;
         Ok(Self {
             regs,
             cfg,
@@ -782,48 +782,26 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// [`AdminQueue::poll`] under `asq_cmd`. Returns the write-back
     /// whatever firmware's return code ([`Completion::ok`] checks it). On
     /// a timeout the command is abandoned and the error is
-    /// [`Fault::AdminCritical`] if `ATQLEN.ATQCRIT` is set
-    /// (`i40e_asq_send_command()`).
-    pub async fn admin<H: Hal + ?Sized>(
-        &mut self,
-        hal: &H,
-        desc: crate::wire::aq::Desc,
-        buf: Indirect<'_>,
-    ) -> Result<Completion> {
-        let opcode = desc.opcode;
-        self.aq.submit(hal, &self.regs, desc, buf)?;
+    /// [`Fault::AdminCritical`] if firmware flagged a queue critical
+    /// (`i40e_asq_send_command()`; [`libie::cq::ControlQueue::command`]).
+    pub fn admin<'a, H: Hal + ?Sized>(
+        &'a mut self,
+        hal: &'a H,
+        desc: libie::Desc,
+        buf: Data<'a>,
+    ) -> impl Future<Output = Result<Completion>> + 'a {
+        // The queue's future itself, not one wrapping it: no second copy of
+        // the arguments in the state.
         let bound = self.cfg.timeouts.asq_cmd;
-        let (aq, regs) = (&mut self.aq, &self.regs);
-        let r = wait::until(hal, Wait::AdminCommand { opcode }, bound, || {
-            aq.poll(hal, regs)
-        })
-        .await;
-        match r {
-            Ok(Ok(c)) => Ok(c),
-            Ok(Err(e)) => {
-                self.aq.abandon();
-                Err(e)
-            }
-            Err(w) => {
-                self.aq.abandon();
-                let l: AqLen = self.regs.read(PF_ATQLEN);
-                if l.0 == u32::MAX {
-                    Err(Error::Gone)
-                } else if l.is_set(AqLen::CRIT) {
-                    Err(Fault::AdminCritical.into())
-                } else {
-                    Err(w.into())
-                }
-            }
-        }
+        self.aq.command(hal, &self.regs, desc, buf, bound)
     }
 
     /// [`admin`](Self::admin) and require firmware's `OK`.
     pub async fn command<H: Hal + ?Sized>(
         &mut self,
         hal: &H,
-        desc: crate::wire::aq::Desc,
-        buf: Indirect<'_>,
+        desc: libie::Desc,
+        buf: Data<'_>,
     ) -> Result<Completion> {
         self.admin(hal, desc, buf).await?.ok()
     }
@@ -837,7 +815,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             Ok(v) => Ok(v),
             Err(e) => {
                 // init_adminq_free_arq / _asq
-                self.aq.shutdown(&self.regs);
+                self.aq.stop(&self.regs);
                 Err(e)
             }
         }
@@ -847,10 +825,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if self.state == State::New {
             return Err(Invalid::NotReady(Step::AdminQueue).into());
         }
-        self.aq.configure(hal, &self.regs)?;
+        self.aq.start(hal, &self.regs)?;
         let mut w = Paced::start(hal, Wait::AdminReady, self.cfg.timeouts.aq_ready);
         let fw = loop {
-            match self.command(hal, cmd::get_version(), Indirect::None).await {
+            match self.command(hal, cmd::get_version(), Data::None).await {
                 Ok(c) => break w.ready(FwVersion::decode(&c.desc)),
                 // "if (ret_code != -EIO) break": a write-back timeout, a
                 // critical error or a firmware error other than EBUSY.
@@ -864,7 +842,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                     ) =>
                 {
                     w.not_yet_unread().await?;
-                    self.aq.configure(hal, &self.regs)?;
+                    self.aq.start(hal, &self.regs)?;
                 }
                 Err(e) => return Err(e),
             }
@@ -933,11 +911,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
         // "pre-emptive resource lock release"
         let r = self
-            .admin(
-                hal,
-                cmd::release_resource(cmd::NVM_RESOURCE_ID, 0),
-                Indirect::None,
-            )
+            .admin(hal, libie::res::release(libie::res::NVM, 0), Data::None)
             .await;
         match r {
             Err(Error::Gone) => return Err(Error::Gone),
@@ -956,29 +930,29 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// more with firmware's size on `ENOMEM`), then the clear-PXE command
     /// Linux sends after it (`i40e_clear_pxe_mode()` with the queue alive).
     pub async fn discover<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<FuncCaps> {
-        if !self.aq.is_live() {
+        if !self.aq.is_started() {
             return Err(Invalid::NotReady(Step::AdminQueue).into());
         }
-        let mut len = CAPS_BUF_LEN.min(self.aq.buf_len());
+        let mut len = CAPS_BUF_LEN.min(self.aq.geometry().sq_buf);
         let mut resized = false;
         let caps = loop {
             let c = self
                 .admin(
                     hal,
-                    cmd::list_caps(opc::LIST_FUNC_CAPABILITIES, len),
-                    Indirect::Recv(len),
+                    libie::caps::list(libie::opc::LIST_FUNC_CAPS, len),
+                    Data::Read(len),
                 )
                 .await?;
             match c.rc() {
                 AqRc::Ok => {
-                    let count = cmd::caps_count(&c.desc);
+                    let count = libie::caps::count(&c.desc);
                     break FuncCaps::parse(
                         &LimitedBytes(self.aq.response(), usize::from(len)),
                         count,
                     );
                 }
                 // "retry with a larger buffer"
-                AqRc::Enomem if !resized && c.desc.datalen <= self.aq.buf_len() => {
+                AqRc::Enomem if !resized && c.desc.datalen <= self.aq.geometry().sq_buf => {
                     len = c.desc.datalen;
                     resized = true;
                 }
@@ -987,7 +961,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         };
         self.detected.func_caps = caps;
         // i40e_probe(): i40e_clear_pxe_mode() after capabilities.
-        let r = self.admin(hal, cmd::clear_pxe_mode(), Indirect::None).await;
+        let r = self.admin(hal, cmd::clear_pxe_mode(), Data::None).await;
         if matches!(r, Err(Error::Gone)) {
             return Err(Error::Gone);
         }
@@ -1011,7 +985,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             .command(
                 hal,
                 cmd::mac_address_read(),
-                Indirect::Recv(cmd::MAC_ADDRESS_READ_LEN),
+                Data::Read(cmd::MAC_ADDRESS_READ_LEN),
             )
             .await?;
         let a = MacAddrs::read(&c.desc, &self.aq.response());
@@ -1090,11 +1064,11 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         // i40e_fetch_switch_configuration()
         let mut seids = SwitchSeids::default();
         let mut next = 0u16;
-        let len = SWITCH_CONFIG_BUF_LEN.min(self.aq.buf_len());
+        let len = SWITCH_CONFIG_BUF_LEN.min(self.aq.geometry().sq_buf);
         let mut rounds = 0u32;
         loop {
             let c = self
-                .command(hal, cmd::get_switch_config(next, len), Indirect::Recv(len))
+                .command(hal, cmd::get_switch_config(next, len), Data::Read(len))
                 .await?;
             let resp = LimitedBytes(self.aq.response(), usize::from(len));
             let (reported, _total) = switch_config_header(&resp);
@@ -1122,7 +1096,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 .contains(HwCaps::DOT1AD)
                 .then_some(PROBE_SWITCH_TAGS);
             let d = cmd::set_switch_config(SET_SWITCH_CFG_PROMISC, SET_SWITCH_CFG_PROMISC, 0, tags);
-            let r = self.admin(hal, d, Indirect::None).await?;
+            let r = self.admin(hal, d, Data::None).await?;
             if !matches!(r.rc(), AqRc::Ok | AqRc::Esrch) {
                 // "not a fatal problem, just keep going"
                 // linux: i40e_setup_pf_switch(): "not a fatal problem, just keep going".
@@ -1131,17 +1105,13 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                     Wait::AdminCommand {
                         opcode: opc::SET_SWITCH_CONFIG,
                     },
-                    r.ok(),
+                    r.ok::<crate::error::Vocab>(),
                 );
             }
         }
         // i40e_add_vsi(): the main VSI already exists; read its context.
         let c = self
-            .command(
-                hal,
-                cmd::get_vsi_params(main),
-                Indirect::Recv(VSI_PROPS_LEN),
-            )
+            .command(hal, cmd::get_vsi_params(main), Data::Read(VSI_PROPS_LEN))
             .await?;
         let comp = VsiCompletion::decode(&c.desc);
         let info = VsiProperties::read(&LimitedBytes(
@@ -1161,7 +1131,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.command(
             hal,
             cmd::update_vsi_params(vsi.seid),
-            Indirect::Send(&q.encode()),
+            Data::Write(&q.encode()),
         )
         .await?;
         vsi.info.mapping_flags = q.mapping_flags;
@@ -1182,7 +1152,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.command(
             hal,
             cmd::update_vsi_params(vsi.seid),
-            Indirect::Send(&v.encode()),
+            Data::Write(&v.encode()),
         )
         .await?;
         vsi.info.port_vlan_flags = v.port_vlan_flags;
@@ -1200,11 +1170,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         // i40e_probe(): "The driver only wants link up/down and module
         // qualification reports from firmware."
         let r = self
-            .admin(
-                hal,
-                cmd::set_phy_int_mask(PROBE_PHY_INT_MASK),
-                Indirect::None,
-            )
+            .admin(hal, cmd::set_phy_int_mask(PROBE_PHY_INT_MASK), Data::None)
             .await?;
         // linux: i40e_probe() only logs a set_phy_int_mask failure.
         hw::ignore(
@@ -1212,7 +1178,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             Wait::AdminCommand {
                 opcode: opc::SET_PHY_INT_MASK,
             },
-            r.ok(),
+            r.ok::<crate::error::Vocab>(),
         );
         self.update_link(hal).await?;
         Ok(vsi)
@@ -1225,7 +1191,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         hal: &H,
     ) -> Result<(LinkStatus, LinkStatus)> {
         let c = self
-            .command(hal, cmd::get_link_status(true), Indirect::None)
+            .command(hal, cmd::get_link_status(true), Data::None)
             .await?;
         let old = self.link;
         self.link = LinkStatus::decode(&c.desc);
@@ -1646,24 +1612,11 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// again (`service_timer_period`).
     pub async fn service<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<(ServiceReport, Instant)> {
         let mut rep = ServiceReport::default();
-        if !self.aq.is_live() {
+        if !self.aq.is_started() {
             return Ok((rep, hal.now() + self.cfg.timeouts.service));
         }
-        let errs = AqLen::VFE.mask() | AqLen::OVFL.mask() | AqLen::CRIT.mask();
-        for (i, reg) in [PF_ARQLEN, PF_ATQLEN].into_iter().enumerate() {
-            let v: AqLen = self.regs.read(reg);
-            if v.0 == u32::MAX {
-                return Err(Error::Gone);
-            }
-            if v.0 & errs != 0 {
-                if i == 0 {
-                    rep.queue_errors.0 = v.0 & errs;
-                } else {
-                    rep.queue_errors.1 = v.0 & errs;
-                }
-                self.regs.write(reg, AqLen(v.0 & !errs));
-            }
-        }
+        let errs = self.aq.take_errors(&self.regs)?;
+        rep.queue_errors = (errs.rq.0, errs.sq.0);
         let mut link_event = false;
         let mut taken = 0u16;
         while taken < AQ_WORK_LIMIT {
@@ -1671,7 +1624,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 break;
             };
             taken += 1;
-            if ev.desc.flags.is_set(crate::wire::aq::Flags::ERR) {
+            if ev.is_error() {
                 rep.event_error = Some((ev.desc.opcode, ev.desc.rc()));
                 break;
             }
@@ -1728,19 +1681,17 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// state a reset or detach starts from. The rings must be down.
     pub async fn shutdown<H: Hal + ?Sized>(&mut self, hal: &H) {
         if self.aq.is_alive(&self.regs) {
-            let r = self
-                .admin(hal, cmd::queue_shutdown(true), Indirect::None)
-                .await;
+            let r = self.admin(hal, cmd::queue_shutdown(true), Data::None).await;
             // linux: i40e_shutdown_adminq() ignores i40e_aq_queue_shutdown().
             hw::ignore(
                 hal,
                 Wait::AdminCommand {
-                    opcode: opc::QUEUE_SHUTDOWN,
+                    opcode: libie::opc::Q_SHUTDOWN,
                 },
                 r.and_then(Completion::ok),
             );
         }
-        self.aq.shutdown(&self.regs);
+        self.aq.stop(&self.regs);
         if let Some(h) = self.hmc.as_mut() {
             h.shutdown(&self.regs);
         }
@@ -1758,16 +1709,8 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// Hand back the Admin Queue memory and the HMC backing pages.
     pub fn into_buffers(self) -> (AqMemory<D>, Option<D>) {
-        let (asq, asq_buf, arq, arq_bufs) = self.aq.into_buffers();
-        (
-            AqMemory {
-                asq,
-                asq_buf,
-                arq,
-                arq_bufs,
-            },
-            self.hmc.map(LanHmc::into_buffer),
-        )
+        let (sq, rq) = self.aq.into_buffers();
+        (AqMemory { sq, rq }, self.hmc.map(LanHmc::into_buffer))
     }
 
     /// The MAC type.

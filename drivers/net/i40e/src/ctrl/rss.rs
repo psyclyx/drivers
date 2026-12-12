@@ -13,30 +13,22 @@ use hw::wait::Paced;
 use hw::{DmaBuffer, Hal, Mmio, Reg};
 
 use super::Controller;
-use crate::adminq::Indirect;
 use crate::error::{Error, Invalid, Result, Step, Wait};
 use crate::quirks::{HwCaps, MacType};
 use crate::regs::{PFQF_CTL_0, pfqf_hena, pfqf_hkey, pfqf_hlut};
-use crate::wire::aq::AqRc;
 use crate::wire::rss::{
     self, HKEY_ARRAY_SIZE, HKEY_DWORDS, HLUT_ARRAY_SIZE, HLUT_DWORDS, ctl0_lut_size,
-    default_hashcfg, fill_rss_lut, le_dword,
+    default_hashcfg, fill_rss_lut,
 };
+use eth::rss::le_dword;
+use libie::AqRc;
+use libie::cq::{Completion, Data};
 
 /// The default RSS key when the caller has no random one: Linux fills
 /// the key with `netdev_rss_key_fill()` (random bytes, once per boot);
 /// this is the Microsoft verification key with its first 12 bytes again
 /// as the extended part, so a model or test can reproduce the hash.
-pub const DEFAULT_RSS_KEY: [u8; HKEY_ARRAY_SIZE] = {
-    let ms_key = eth::rss::MS_KEY;
-    let mut k = [0u8; HKEY_ARRAY_SIZE];
-    let mut i = 0;
-    while i < HKEY_ARRAY_SIZE {
-        k[i] = ms_key[i % ms_key.len()];
-        i += 1;
-    }
-    k
-};
+pub const DEFAULT_RSS_KEY: [u8; HKEY_ARRAY_SIZE] = eth::rss::repeat_key(&eth::rss::MS_KEY);
 
 /// A lookup table to program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +95,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             let mut w = Paced::start(hal, Wait::RxCtl, self.cfg.timeouts.rx_ctl_eagain);
             loop {
                 match self
-                    .admin(hal, rss::rx_ctl_reg_read(addr), Indirect::None)
+                    .admin(hal, rss::rx_ctl_reg_read(addr), Data::None)
                     .await
                 {
                     Ok(c) if c.rc() == AqRc::Ok => {
@@ -117,7 +109,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                     Err(Error::Gone) => return Err(Error::Gone),
                     // linux: i40e_read_rx_ctl() falls back to rd32() on any failure.
                     r => {
-                        hw::ignore(hal, Wait::RxCtl, r.and_then(crate::adminq::Completion::ok));
+                        hw::ignore(hal, Wait::RxCtl, r.and_then(Completion::ok));
                         break;
                     }
                 }
@@ -142,7 +134,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             let mut w = Paced::start(hal, Wait::RxCtl, self.cfg.timeouts.rx_ctl_eagain);
             loop {
                 match self
-                    .admin(hal, rss::rx_ctl_reg_write(addr, value), Indirect::None)
+                    .admin(hal, rss::rx_ctl_reg_write(addr, value), Data::None)
                     .await
                 {
                     Ok(c) if c.rc() == AqRc::Ok => {
@@ -157,7 +149,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                     Err(Error::Gone) => return Err(Error::Gone),
                     // linux: i40e_write_rx_ctl() falls back to wr32() on any failure.
                     r => {
-                        hw::ignore(hal, Wait::RxCtl, r.and_then(crate::adminq::Completion::ok));
+                        hw::ignore(hal, Wait::RxCtl, r.and_then(Completion::ok));
                         break;
                     }
                 }
@@ -238,14 +230,14 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
         if self.rss_by_aq() {
             if let Some(k) = key {
-                self.command(hal, rss::set_rss_key(vsi.id), Indirect::Send(k))
+                self.command(hal, rss::set_rss_key(vsi.id), Data::Write(k))
                     .await?;
             }
             if let Some(l) = lut {
-                if table_size > usize::from(self.aq.buf_len()) {
+                if table_size > usize::from(self.aq.geometry().sq_buf) {
                     return Err(Invalid::AdminBufferTooLong {
                         len: table_size,
-                        max: self.aq.buf_len(),
+                        max: self.aq.geometry().sq_buf,
                     }
                     .into());
                 }
@@ -263,7 +255,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 self.command(
                     hal,
                     rss::set_rss_lut(vsi.id, true, table_size as u16),
-                    Indirect::Staged(table_size as u16),
+                    Data::Staged(table_size as u16),
                 )
                 .await?;
             }

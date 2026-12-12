@@ -396,8 +396,8 @@ impl DefaultTopology {
 
 /// The Get Default Topology (`0x0400`) command for logical port `lport`.
 #[must_use]
-pub const fn get_dflt_topo(lport: u8) -> crate::wire::aq::Desc {
-    crate::wire::aq::Desc::direct(crate::wire::aq::opc::GET_DFLT_TOPO).with_p8(0, lport)
+pub const fn get_dflt_topo(lport: u8) -> libie::Desc {
+    libie::Desc::direct(crate::wire::aq::opc::GET_DFLT_TOPO).with_p8(0, lport)
 }
 
 #[cfg(test)]

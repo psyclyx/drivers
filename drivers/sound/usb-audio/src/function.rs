@@ -12,14 +12,15 @@ use core::ops::Range;
 
 use hw::{ByteSource, log};
 use usb::config::{Configuration, InterfaceInfo};
-use usb::wire::ch9::{DescriptorHeaders, EndpointDescriptor, Speed, TransferKind, descriptor};
+use usb::wire::ch9::{
+    DescriptorHeaders, EndpointDescriptor, Speed, TransferKind, descriptor, max_periodic_payload,
+};
 
 use crate::clock::{ClockEntity, ClockGraph};
 use crate::error::{Invalid, Protocol, Result, Unsupported};
 use crate::format::{
     AudioFormat, Direction, PcmFormats, RawEndpoint, TYPE_III_FORMATS, UsbId, datainterval,
-    extigy_rejects, fixup_rates_v1, max_periodic_payload, select_sync, type_i_formats,
-    type_ii_formats,
+    extigy_rejects, fixup_rates_v1, select_sync, type_i_formats, type_ii_formats,
 };
 use crate::quirks::AudioQuirks;
 use crate::wire::ac::{

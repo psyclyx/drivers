@@ -5,9 +5,10 @@ mod common;
 use common::*;
 use hw::error::Kind;
 use i40e::ctrl::State;
-use i40e::wire::aq::{AqRc, opc};
+use i40e::wire::aq::opc;
 use i40e::{Error, Fault, Wait};
 use i40e_model::{Fault as MFault, ModelConfig};
+use libie::AqRc;
 
 fn reset_aq(sim: &S, ctrl: &mut Ix) {
     sim.run(ctrl.reset(sim)).expect("reset");
@@ -35,7 +36,7 @@ fn firmware_that_never_answers_times_out_after_the_retries() {
         .filter(|e| e.contains("AdminCommand"))
         .count();
     assert!(tries >= 3, "get_version retried: {tries}");
-    assert!(!ctrl.admin_queue().is_live());
+    assert!(!ctrl.admin_queue().is_started());
 }
 
 #[test]
@@ -81,7 +82,7 @@ fn a_short_capability_buffer_is_retried_with_firmwares_size() {
     sim.with_device(|m, _| m.inject(MFault::CapsEnomem));
     let caps = sim.run(ctrl.discover(&sim)).expect("second try");
     assert_eq!(caps.num_rx_qp, 64);
-    sim.with_device(|m, _| assert_eq!(m.commands.get(&opc::LIST_FUNC_CAPABILITIES), Some(&2)));
+    sim.with_device(|m, _| assert_eq!(m.commands.get(&libie::opc::LIST_FUNC_CAPS), Some(&2)));
 }
 
 #[test]

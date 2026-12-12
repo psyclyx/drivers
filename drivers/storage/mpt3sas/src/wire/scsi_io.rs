@@ -5,56 +5,17 @@
 use hw::ByteSource;
 use scsi::{Cdb, Direction, Lun, Status};
 
-use super::{IocStatus, function, get8, get16, get32, put16, put32};
+use mpi2::scsi_io::{IOFLAGS_CDBLENGTH_MASK, control, off};
+use mpi2::{function, hdr};
+
+use super::{IocStatus, get8, get16, get32, put16, put32};
 
 /// Bytes of the SCSI IO request header (up to the SGL).
-pub const SCSI_IO_HEADER_BYTES: usize = super::sgl::SGL_OFFSET;
+pub const SCSI_IO_HEADER_BYTES: usize = off::SGL;
 /// Bytes of `MPI2_SCSI_IO_REPLY`.
 pub const SCSI_IO_REPLY_BYTES: usize = 0x28;
 /// `SCSI_SENSE_BUFFERSIZE`: the sense buffer per request.
 pub const SENSE_BYTES: usize = 96;
-
-/// Request offsets (`MPI25_SCSI_IO_REQUEST`; MPI 2.0's differs only at
-/// 0x10, `SGLFlags` for `DMAFlags`, both zero here).
-pub mod off {
-    /// `DevHandle`.
-    pub const DEV_HANDLE: usize = 0x00;
-    /// `SenseBufferLowAddress`.
-    pub const SENSE_LOW: usize = 0x0c;
-    /// `SenseBufferLength`.
-    pub const SENSE_LENGTH: usize = 0x12;
-    /// `SGLOffset0`.
-    pub const SGL_OFFSET0: usize = 0x14;
-    /// `DataLength`.
-    pub const DATA_LENGTH: usize = 0x1c;
-    /// `IoFlags`.
-    pub const IO_FLAGS: usize = 0x24;
-    /// `LUN`.
-    pub const LUN: usize = 0x34;
-    /// `Control`.
-    pub const CONTROL: usize = 0x3c;
-    /// `CDB`.
-    pub const CDB: usize = 0x40;
-}
-
-/// `MPI2_SCSIIO_CONTROL_*`.
-pub mod control {
-    /// `MPI2_SCSIIO_CONTROL_NODATATRANSFER`.
-    pub const NODATATRANSFER: u32 = 0x0000_0000;
-    /// `MPI2_SCSIIO_CONTROL_WRITE`.
-    pub const WRITE: u32 = 0x0100_0000;
-    /// `MPI2_SCSIIO_CONTROL_READ`.
-    pub const READ: u32 = 0x0200_0000;
-    /// `MPI2_SCSIIO_CONTROL_DATADIRECTION_MASK`.
-    pub const DATADIRECTION_MASK: u32 = 0x0300_0000;
-    /// `MPI2_SCSIIO_CONTROL_SIMPLEQ`.
-    pub const SIMPLEQ: u32 = 0x0000_0000;
-    /// `MPI2_SCSIIO_CONTROL_TLR_ON`.
-    pub const TLR_ON: u32 = 0x0000_0040;
-}
-
-/// `MPI2_SCSIIO_IOFLAGS_CDBLENGTH_MASK`.
-pub const IOFLAGS_CDBLENGTH_MASK: u16 = 0x01ff;
 
 /// One SCSI IO request's header fields (`scsih_qcmd()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,11 +58,11 @@ impl ScsiIo {
     pub fn encode(&self, frame: &mut [u8]) {
         frame[..SCSI_IO_HEADER_BYTES].fill(0);
         put16(frame, off::DEV_HANDLE, self.dev_handle);
-        frame[super::hdr::FUNCTION] = self.function;
+        frame[hdr::FUNCTION] = self.function;
         // linux: MPI2_SCSIIO_MSGFLAGS_SYSTEM_SENSE_ADDR (0)
         put32(frame, off::SENSE_LOW, self.sense_low);
         frame[off::SENSE_LENGTH] = SENSE_BYTES as u8;
-        frame[off::SGL_OFFSET0] = (super::sgl::SGL_OFFSET / 4) as u8;
+        frame[off::SGL_OFFSET0] = (off::SGL / 4) as u8;
         put32(frame, off::DATA_LENGTH, self.data_len);
         put16(
             frame,
@@ -124,7 +85,7 @@ impl ScsiIo {
         }
         let ctl = get32(b, off::CONTROL);
         Self {
-            function: get8(b, super::hdr::FUNCTION),
+            function: get8(b, hdr::FUNCTION),
             dev_handle: get16(b, off::DEV_HANDLE),
             lun: Lun(b.array_at::<8>(off::LUN)).to_u64(),
             cdb: Cdb { bytes, len },

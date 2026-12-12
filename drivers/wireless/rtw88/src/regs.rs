@@ -452,8 +452,6 @@ pub mod bits {
     pub const POWER_MODE_LCLK: u8 = 1 << 0;
     // RX buffer descriptor index register (pci.h)
     pub const TRX_BD_IDX_MASK: u32 = 0xfff;
-    pub const TRX_BD_HW_IDX_MASK: u32 = 0xfff << 16;
-    pub const TRX_BD_HW_IDX_SHIFT: u32 = 16;
 }
 
 /// On-chip (OCP) addresses the DDMA engine copies between (`mac.h`).

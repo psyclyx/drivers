@@ -17,6 +17,7 @@
 use core::time::Duration;
 use hw::Hal;
 
+use hda_core::stream as sd_ops;
 use hw::{DmaBuffer, Fence, Mmio, Segment, Window, wait};
 
 use crate::ctrl::{Irq, Timeouts, gone_or_ignore};
@@ -564,7 +565,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
     #[inline]
     pub fn stop_sd(&mut self) {
         self.update_ctl(SdCtl::RUN.mask() as u8 | SD_INT_MASK, 0);
-        self.regs.write(sd::STS, SdSts(SD_INT_MASK));
+        sd_ops::clear_status(&self.regs);
         self.running = false;
     }
 
@@ -593,7 +594,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
     #[inline]
     pub fn ack_irq(&self) -> StreamIrq {
         let sts = self.status();
-        self.regs.write(sd::STS, SdSts(SD_INT_MASK));
+        sd_ops::clear_status(&self.regs);
         StreamIrq {
             completed: sts.is_set(SdSts::BCIS),
             fifo_error: sts.is_set(SdSts::FIFOE),
@@ -686,8 +687,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
             return Err(Invalid::Format.into());
         }
         // "reset BDL address"
-        self.regs.write(sd::BDLPL, 0);
-        self.regs.write(sd::BDLPU, 0);
+        sd_ops::clear_bdl(&self.regs);
         let frags = build_bdl(&mut self.bdl, segments, geometry, opts)?;
         self.bufsize = geometry.buffer_bytes;
         self.period_bytes = geometry.period_bytes;
@@ -726,9 +726,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
         self.regs.write(sd::CBL, self.bufsize);
         self.regs.write(sd::FORMAT, self.format);
         self.regs.write(sd::LVI, self.frags - 1);
-        let bdl = self.bdl.bus_addr().0;
-        self.regs.write(sd::BDLPL, bdl as u32);
-        self.regs.write(sd::BDLPU, (bdl >> 32) as u32);
+        sd_ops::set_bdl(&self.regs, self.bdl.bus_addr().0);
         self.update_ctl(0, SD_INT_MASK);
         // "non-zero" is not one field value, so the probe form (Linux
         // logs "polling SD_FIFOSIZE 0x%04x failed" at debug level and
@@ -759,9 +757,7 @@ impl<M: Mmio, D: DmaBuffer> Stream<M, D> {
     /// `snd_hdac_stream_cleanup`: zero the BDL pointer and control, forget
     /// the geometry.
     pub fn cleanup(&mut self) {
-        self.regs.write(sd::BDLPL, 0);
-        self.regs.write(sd::BDLPU, 0);
-        self.regs.write(sd::CTL, SdCtl(0));
+        sd_ops::cleanup(&self.regs);
         self.bufsize = 0;
         self.period_bytes = 0;
         self.format = StreamFormat(0);

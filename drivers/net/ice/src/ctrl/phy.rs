@@ -8,14 +8,14 @@
 use hw::{DmaBuffer, Hal, Mmio};
 
 use super::Controller;
-use crate::cq::Data;
 use crate::error::{Error, Fault, Result, Unsupported, Wait};
-use crate::wire::aq::AqRc;
 use crate::wire::link::{LinkStatus, MEDIA_AVAILABLE};
 use crate::wire::phy::{
     self, API_LINK_OVERRIDE, API_REPORT_DFLT_CFG, CAPS_SIZE, FcMode, FecMode, LinkRequest,
     MOD_ENFORCE_STRICT, PhyCaps, PhyCfg, ReportMode, SPEED_ALL, TOPO_UNSUPP_MEDIA, api_at_least,
 };
+use libie::AqRc;
+use libie::cq::Data;
 
 /// The caller's link policy: what `ice_init_phy_user_cfg()` takes from
 /// the capabilities unless set, and the speeds (`curr_user_speed_req`).

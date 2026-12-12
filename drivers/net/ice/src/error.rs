@@ -9,9 +9,9 @@
 use hw::RingError;
 
 use crate::ctrl::State;
-use crate::wire::aq::AqRc;
 use crate::wire::ddp::PkgError;
 use crate::wire::sched::TopoError;
+use libie::AqRc;
 
 hw::errors! {
     /// What a timed-out wait was for.
@@ -149,6 +149,42 @@ impl From<RingError> for Invalid {
         match e {
             RingError::TooSmall { need, have } => Invalid::BufferTooSmall { need, have },
             RingError::Misaligned { align } => Invalid::BufferMisaligned { align },
+        }
+    }
+}
+
+// The control queue (`libie::cq`) reports in this vocabulary.
+impl From<libie::Wait> for Wait {
+    fn from(w: libie::Wait) -> Self {
+        match w {
+            libie::Wait::Command { opcode } => Self::Command { opcode },
+        }
+    }
+}
+
+impl From<libie::Invalid> for Invalid {
+    fn from(i: libie::Invalid) -> Self {
+        match i {
+            libie::Invalid::QueueGeometry { len, buf } => Self::QueueGeometry { len, buf },
+            libie::Invalid::BufferTooSmall { need, have } => Self::BufferTooSmall { need, have },
+            libie::Invalid::BufferMisaligned { align } => Self::BufferMisaligned { align },
+            libie::Invalid::CommandBuffer { len, max } => Self::CommandBuffer { len, max },
+            libie::Invalid::CommandInFlight => Self::CommandInFlight,
+            libie::Invalid::QueueDown => Self::QueueDown,
+        }
+    }
+}
+
+impl From<libie::Fault> for Fault {
+    fn from(f: libie::Fault) -> Self {
+        match f {
+            libie::Fault::Command { opcode, rc } => Self::Command { opcode, rc },
+            libie::Fault::Critical => Self::QueueCritical,
+            libie::Fault::HeadOverrun { head } => Self::HeadOverrun { head },
+            libie::Fault::QueueFull => Self::QueueFull,
+            libie::Fault::QueueConfig => Self::QueueConfig,
+            libie::Fault::ResponseTooLong { len, max } => Self::ResponseTooLong { len, max },
+            libie::Fault::Event { opcode, rc } => Self::EventError { opcode, rc },
         }
     }
 }

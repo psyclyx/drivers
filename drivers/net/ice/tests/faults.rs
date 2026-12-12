@@ -6,12 +6,14 @@ mod common;
 use common::*;
 use hw::error::Kind;
 use hw::time::ms;
-use ice::cq::{ControlQueue, Data, Geometry};
+use ice::cq::ControlQueue;
 use ice::ctrl::State;
 use ice::regs::MAILBOXQ;
-use ice::wire::aq::{AqRc, Desc, opc};
+use ice::wire::aq::opc;
 use ice::{Error, Fault, Invalid, Unsupported, Wait};
 use ice_model::{Fault as MFault, ModelConfig};
+use libie::cq::{Data, Geometry};
+use libie::{AqRc, Desc};
 
 #[test]
 fn a_hung_firmware_times_out_after_the_retry_ladder() {
@@ -24,7 +26,7 @@ fn a_hung_firmware_times_out_after_the_retry_ladder() {
             e,
             Error::Timeout {
                 waiting_for: Wait::Command {
-                    opcode: opc::GET_VER
+                    opcode: libie::opc::GET_VER
                 },
                 ..
             }
@@ -159,11 +161,11 @@ fn the_sync_primitives_take_one_command_at_a_time() {
     sim.run(ctrl.reset(&sim)).unwrap();
     sim.with_device(|m, _| m.inject(MFault::AqHang));
     let t = ctrl
-        .submit_command(&sim, Desc::direct(opc::GET_VER), Data::None)
+        .submit_command(&sim, Desc::direct(libie::opc::GET_VER), Data::None)
         .unwrap();
-    assert_eq!(t.opcode, opc::GET_VER);
+    assert_eq!(t.opcode, libie::opc::GET_VER);
     assert_eq!(
-        ctrl.submit_command(&sim, Desc::direct(opc::GET_VER), Data::None)
+        ctrl.submit_command(&sim, Desc::direct(libie::opc::GET_VER), Data::None)
             .unwrap_err(),
         Error::Invalid(Invalid::CommandInFlight)
     );
@@ -182,7 +184,7 @@ fn the_sync_primitives_take_one_command_at_a_time() {
         );
     });
     let c = ctrl.poll_command(&sim).unwrap().expect("completed");
-    assert_eq!(c.desc.opcode, opc::GET_VER);
+    assert_eq!(c.desc.opcode, libie::opc::GET_VER);
     assert_eq!(c.desc.rc(), AqRc::Ok);
 }
 
@@ -216,6 +218,7 @@ fn the_mailbox_is_a_second_control_queue() {
         rq_len: 8,
         sq_buf: 512,
         rq_buf: 512,
+        ..ice::cq::ADMIN
     };
     let mut mbx = ControlQueue::new(
         MAILBOXQ,
@@ -256,7 +259,7 @@ fn a_vanished_device_is_gone_everywhere() {
         Kind::Invalid
     );
     let e = sim
-        .run(ctrl.command(&sim, Desc::direct(opc::GET_VER), Data::None))
+        .run(ctrl.command(&sim, Desc::direct(libie::opc::GET_VER), Data::None))
         .unwrap_err();
     assert_eq!(e, Error::Gone);
     assert_eq!(ctrl.service(&sim).unwrap_err(), Error::Gone);

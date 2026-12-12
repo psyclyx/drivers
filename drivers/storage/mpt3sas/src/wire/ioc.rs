@@ -3,7 +3,9 @@
 
 use hw::ByteSource;
 
-use super::{IocStatus, ReplyHeader, function, get8, get16, get32, put16, put64};
+use mpi2::function;
+
+use super::{IocStatus, ReplyHeader, get8, get16, get32, put16};
 
 /// Bytes of an IOC Facts or Port Facts request.
 pub const FACTS_REQUEST_BYTES: usize = 0x0c;
@@ -11,23 +13,10 @@ pub const FACTS_REQUEST_BYTES: usize = 0x0c;
 pub const IOC_FACTS_REPLY_BYTES: usize = 0x44;
 /// Bytes of `MPI2_PORT_FACTS_REPLY`.
 pub const PORT_FACTS_REPLY_BYTES: usize = 0x1c;
-/// Bytes of `MPI2_IOC_INIT_REQUEST`.
-pub const IOC_INIT_REQUEST_BYTES: usize = 0x48;
-/// Bytes of `MPI2_IOC_INIT_REPLY`.
-pub const IOC_INIT_REPLY_BYTES: usize = 0x14;
-
-/// `MPI2_WHOINIT_HOST_DRIVER`.
-pub const WHOINIT_HOST_DRIVER: u8 = 0x04;
-/// `MPI2_IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE`.
-pub const IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE: u8 = 0x01;
-/// `MPI26_IOCINIT_CFGFLAGS_COREDUMP_ENABLE`.
-pub const IOCINIT_CFGFLAGS_COREDUMP_ENABLE: u16 = 0x0002;
 /// `MPI2_HEADER_VERSION` this driver was written against (unit 0x3E).
 pub const MPI2_HEADER_VERSION: u16 = 0x3e00;
 /// `MPT3SAS_HOST_PAGE_SIZE_4K` (log2 of 4 KiB).
 pub const HOST_PAGE_SIZE_4K: u8 = 12;
-/// `MPI2_RDPQ_DEPTH_MIN`.
-pub const RDPQ_DEPTH_MIN: u16 = 16;
 
 /// `MPI2_IOCFACTS_CAPABILITY_*` this driver reads.
 pub mod capability {
@@ -291,89 +280,6 @@ impl PortFacts {
     }
 }
 
-/// `MPI2_IOC_INIT_REQUEST` (`_base_send_ioc_init()`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct IocInit {
-    /// `MsgFlags` ([`IOCINIT_MSGFLAG_RDPQ_ARRAY_MODE`]).
-    pub msg_flags: u8,
-    /// `MsgVersion` (`hba_mpi_version_belonged`).
-    pub msg_version: u16,
-    /// `HeaderVersion`.
-    pub header_version: u16,
-    /// `ConfigurationFlags`.
-    pub configuration_flags: u16,
-    /// `HostPageSize` (log2).
-    pub host_page_size: u8,
-    /// `HostMSIxVectors` (zero without MSI-X).
-    pub host_msix_vectors: u8,
-    /// `SystemRequestFrameSize`, in dwords.
-    pub system_request_frame_size: u16,
-    /// `ReplyDescriptorPostQueueDepth`.
-    pub reply_descriptor_post_queue_depth: u16,
-    /// `ReplyFreeQueueDepth`.
-    pub reply_free_queue_depth: u16,
-    /// `SenseBufferAddressHigh`.
-    pub sense_buffer_address_high: u32,
-    /// `SystemReplyAddressHigh`.
-    pub system_reply_address_high: u32,
-    /// `SystemRequestFrameBaseAddress`.
-    pub system_request_frame_base_address: u64,
-    /// `ReplyDescriptorPostQueueAddress` (or the RDPQ array).
-    pub reply_descriptor_post_queue_address: u64,
-    /// `ReplyFreeQueueAddress`.
-    pub reply_free_queue_address: u64,
-    /// `TimeStamp`: milliseconds since the epoch.
-    pub time_stamp: u64,
-}
-
-impl IocInit {
-    /// Encode the request.
-    #[must_use]
-    pub fn to_bytes(&self) -> [u8; IOC_INIT_REQUEST_BYTES] {
-        let mut b = [0u8; IOC_INIT_REQUEST_BYTES];
-        b[0x00] = WHOINIT_HOST_DRIVER;
-        b[0x03] = function::IOC_INIT;
-        b[0x07] = self.msg_flags;
-        put16(&mut b, 0x0c, self.msg_version);
-        put16(&mut b, 0x0e, self.header_version);
-        put16(&mut b, 0x14, self.configuration_flags);
-        b[0x16] = self.host_page_size;
-        b[0x17] = self.host_msix_vectors;
-        put16(&mut b, 0x1a, self.system_request_frame_size);
-        put16(&mut b, 0x1c, self.reply_descriptor_post_queue_depth);
-        put16(&mut b, 0x1e, self.reply_free_queue_depth);
-        b[0x20..0x24].copy_from_slice(&self.sense_buffer_address_high.to_le_bytes());
-        b[0x24..0x28].copy_from_slice(&self.system_reply_address_high.to_le_bytes());
-        put64(&mut b, 0x28, self.system_request_frame_base_address);
-        put64(&mut b, 0x30, self.reply_descriptor_post_queue_address);
-        put64(&mut b, 0x38, self.reply_free_queue_address);
-        put64(&mut b, 0x40, self.time_stamp);
-        b
-    }
-
-    /// Decode a request (for models).
-    #[must_use]
-    pub fn parse<B: ByteSource + ?Sized>(b: &B) -> Self {
-        Self {
-            msg_flags: get8(b, 0x07),
-            msg_version: get16(b, 0x0c),
-            header_version: get16(b, 0x0e),
-            configuration_flags: get16(b, 0x14),
-            host_page_size: get8(b, 0x16),
-            host_msix_vectors: get8(b, 0x17),
-            system_request_frame_size: get16(b, 0x1a),
-            reply_descriptor_post_queue_depth: get16(b, 0x1c),
-            reply_free_queue_depth: get16(b, 0x1e),
-            sense_buffer_address_high: get32(b, 0x20),
-            system_reply_address_high: get32(b, 0x24),
-            system_request_frame_base_address: super::get64(b, 0x28),
-            reply_descriptor_post_queue_address: super::get64(b, 0x30),
-            reply_free_queue_address: super::get64(b, 0x38),
-            time_stamp: super::get64(b, 0x40),
-        }
-    }
-}
-
 /// A default reply for `function` (IOC Init, event ack, port enable): what
 /// a model sends back.
 #[must_use]
@@ -396,31 +302,6 @@ mod tests {
         assert_eq!(ioc_facts_request(), [0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(port_facts_request(2)[6], 2);
         assert_eq!(port_facts_request(2)[3], function::PORT_FACTS);
-    }
-
-    #[test]
-    fn ioc_init_offsets() {
-        let i = IocInit {
-            msg_version: 0x0205,
-            header_version: MPI2_HEADER_VERSION,
-            host_page_size: HOST_PAGE_SIZE_4K,
-            system_request_frame_size: 32,
-            reply_descriptor_post_queue_depth: 0x100,
-            reply_free_queue_depth: 0x80,
-            system_request_frame_base_address: 0x1122_3344_5566_7788,
-            reply_descriptor_post_queue_address: 0xaa00,
-            reply_free_queue_address: 0xbb00,
-            time_stamp: 7,
-            ..IocInit::default()
-        };
-        let b = i.to_bytes();
-        assert_eq!(b[0], WHOINIT_HOST_DRIVER);
-        assert_eq!(b[3], function::IOC_INIT);
-        assert_eq!(&b[0x0c..0x10], &[0x05, 0x02, 0x00, 0x3e]);
-        assert_eq!(b[0x16], 12);
-        assert_eq!(&b[0x1a..0x20], &[32, 0, 0, 1, 0x80, 0]);
-        assert_eq!(&b[0x28..0x30], &0x1122_3344_5566_7788u64.to_le_bytes());
-        assert_eq!(IocInit::parse(&b[..]), i);
     }
 
     #[test]

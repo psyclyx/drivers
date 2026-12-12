@@ -12,15 +12,11 @@
 use hw::Segment;
 use scsi::Direction;
 
-use super::{get32, get64, put32, put64};
+use mpi2::scsi_io::off::SGL as SGL_OFFSET;
+use mpi2::sge::{
+    IEEE_SGE_BYTES, IeeeSge, MPI_SGE_BYTES, MpiSge, ieee, ieee_element, mpi, mpi_chain, mpi_simple,
+};
 
-/// `offsetof(Mpi2SCSIIORequest_t, SGL)`: where a SCSI IO request's SGL
-/// starts.
-pub const SGL_OFFSET: usize = 0x60;
-/// `sizeof(Mpi2SGESimple64_t)`.
-pub const MPI_SGE_BYTES: usize = 12;
-/// `sizeof(Mpi2IeeeSgeSimple64_t)`.
-pub const IEEE_SGE_BYTES: usize = 16;
 /// `MAX_CHAIN_ELEMT_SZ`: the unit of `IOCMaxChainSegmentSize`.
 pub const MAX_CHAIN_ELEMT_SZ: usize = 16;
 /// `DEFAULT_NUM_FWCHAIN_ELEMTS`: chain elements per segment when the IOC
@@ -30,38 +26,6 @@ pub const DEFAULT_NUM_FWCHAIN_ELEMTS: usize = 8;
 pub const MAX_WALK_CHAIN_BYTES: usize = 1024;
 /// The most elements [`walk`] reads before it calls the list malformed.
 pub const MAX_WALK_ELEMENTS: usize = 4096;
-
-/// MPI SGE flags (`MPI2_SGE_FLAGS_*`, the top byte of `FlagsLength`).
-pub mod mpi {
-    /// `MPI2_SGE_FLAGS_LAST_ELEMENT`.
-    pub const LAST_ELEMENT: u8 = 0x80;
-    /// `MPI2_SGE_FLAGS_END_OF_BUFFER`.
-    pub const END_OF_BUFFER: u8 = 0x40;
-    /// `MPI2_SGE_FLAGS_ELEMENT_TYPE_MASK`.
-    pub const ELEMENT_MASK: u8 = 0x30;
-    /// `MPI2_SGE_FLAGS_SIMPLE_ELEMENT`.
-    pub const SIMPLE_ELEMENT: u8 = 0x10;
-    /// `MPI2_SGE_FLAGS_CHAIN_ELEMENT`.
-    pub const CHAIN_ELEMENT: u8 = 0x30;
-    /// `MPI2_SGE_FLAGS_HOST_TO_IOC`.
-    pub const HOST_TO_IOC: u8 = 0x04;
-    /// `MPI2_SGE_FLAGS_64_BIT_ADDRESSING`.
-    pub const ADDRESS_64: u8 = 0x02;
-    /// `MPI2_SGE_FLAGS_END_OF_LIST`.
-    pub const END_OF_LIST: u8 = 0x01;
-    /// `MPI2_SGE_LENGTH_MASK`.
-    pub const LENGTH_MASK: u32 = 0x00ff_ffff;
-}
-
-/// IEEE SGE flags (`MPI2_IEEE_SGE_FLAGS_*`, `MPI25_IEEE_SGE_FLAGS_*`).
-pub mod ieee {
-    /// `MPI2_IEEE_SGE_FLAGS_SIMPLE_ELEMENT | MPI2_IEEE_SGE_FLAGS_SYSTEM_ADDR`.
-    pub const SIMPLE: u8 = 0x00;
-    /// `MPI2_IEEE_SGE_FLAGS_CHAIN_ELEMENT`.
-    pub const CHAIN_ELEMENT: u8 = 0x80;
-    /// `MPI25_IEEE_SGE_FLAGS_END_OF_LIST`.
-    pub const END_OF_LIST: u8 = 0x40;
-}
 
 /// Which element format a request's SGL uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -207,42 +171,6 @@ pub enum At {
 }
 
 type Loc = At;
-
-/// An MPI simple element with 64-bit addressing (`_base_add_sg_single_64()`).
-#[inline]
-#[must_use]
-pub fn mpi_simple(flags: u8, len: u32, addr: u64) -> [u8; MPI_SGE_BYTES] {
-    let mut e = [0u8; MPI_SGE_BYTES];
-    let fl = u32::from(flags | mpi::ADDRESS_64) << 24 | (len & mpi::LENGTH_MASK);
-    put32(&mut e, 0, fl);
-    put64(&mut e, 4, addr);
-    e
-}
-
-/// An MPI chain element (`chain_flags | chain_offset | chain_length`).
-#[inline]
-#[must_use]
-pub fn mpi_chain(next: u8, len: u16, addr: u64) -> [u8; MPI_SGE_BYTES] {
-    let mut e = [0u8; MPI_SGE_BYTES];
-    let fl = u32::from(mpi::CHAIN_ELEMENT | mpi::ADDRESS_64) << 24
-        | u32::from(next) << 16
-        | u32::from(len);
-    put32(&mut e, 0, fl);
-    put64(&mut e, 4, addr);
-    e
-}
-
-/// An IEEE element (`_base_add_sg_single_ieee()`).
-#[inline]
-#[must_use]
-pub fn ieee_element(flags: u8, next: u8, len: u32, addr: u64) -> [u8; IEEE_SGE_BYTES] {
-    let mut e = [0u8; IEEE_SGE_BYTES];
-    put64(&mut e, 0, addr);
-    put32(&mut e, 8, len);
-    e[14] = next;
-    e[15] = flags;
-    e
-}
 
 /// The zero-length element a request with no data carries
 /// (`_base_build_zero_len_sge()`, `_base_build_zero_len_sge_ieee()`).
@@ -505,26 +433,20 @@ pub fn walk(
         let e = &buf[off..off + s];
         let (chain, len, addr, end) = match format {
             SgeFormat::Mpi => {
-                let fl = get32(e, 0);
-                let flags = (fl >> 24) as u8;
-                if flags & mpi::ELEMENT_MASK == mpi::CHAIN_ELEMENT {
-                    (true, fl & 0xffff, get64(e, 4), false)
+                let m = MpiSge::parse(e, 0);
+                if m.is_chain() {
+                    (true, u32::from(m.chain_length()), m.addr, false)
                 } else {
-                    (
-                        false,
-                        fl & mpi::LENGTH_MASK,
-                        get64(e, 4),
-                        flags & mpi::END_OF_LIST != 0,
-                    )
+                    (false, m.length, m.addr, m.flags & mpi::END_OF_LIST != 0)
                 }
             }
             SgeFormat::Ieee => {
-                let flags = e[15];
+                let i = IeeeSge::parse(e, 0);
                 (
-                    flags & ieee::CHAIN_ELEMENT != 0,
-                    get32(e, 8),
-                    get64(e, 0),
-                    flags & ieee::END_OF_LIST != 0,
+                    i.is_chain(),
+                    i.len,
+                    i.addr,
+                    i.flags & ieee::END_OF_LIST != 0,
                 )
             }
         };
@@ -553,6 +475,7 @@ pub fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::{get32, get64};
     use hw::BusAddr;
     use proptest::prelude::*;
     use std::vec;

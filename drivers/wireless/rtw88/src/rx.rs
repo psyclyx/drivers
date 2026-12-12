@@ -11,10 +11,10 @@
 //! descriptor; frames and C2H events share the ring.
 
 use hw::{Barrier, ByteSource, DmaBuffer, Fence, Mmio};
+use realtek::ring::{BdIndex, hw_idx};
 
 use crate::error::{Error, Fault, Invalid};
 use crate::regs;
-use crate::ring::{BdIndex, hw_idx};
 use crate::tx::{BD_ALIGN, RingId, RingPlan, check};
 use crate::wire::bd::{RX_BD_SIZE, RxBd, next_rx_tag};
 use crate::wire::h2c::C2h;
@@ -26,6 +26,9 @@ pub const RX_BUF_SIZE: u16 = crate::wire::rxdesc::RX_BUF_SIZE;
 pub const RX_LINUX_LEN: u16 = 512;
 /// The smallest buffer this ring takes: a descriptor, PHY status and a little payload.
 pub const RX_BUF_MIN: u16 = 128;
+/// rtw89's `rx_ring_eq_is_full` convention: no rtw88 chip has it (the next
+/// buffer is the host index itself).
+const EQ_IS_FULL: bool = false;
 
 /// One RX buffer the device filled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +174,7 @@ impl<D: DmaBuffer, M: Mmio> RxRing<D, M> {
         if reg == u32::MAX {
             return Err(Error::Gone);
         }
-        let cnt = self.idx.rx_filled(reg).ok_or(Fault::BadIndex {
+        let cnt = self.idx.rx_recalc(reg, EQ_IS_FULL).ok_or(Fault::BadIndex {
             ring: 8,
             idx: hw_idx(reg),
         })?;
@@ -190,7 +193,7 @@ impl<D: DmaBuffer, M: Mmio> RxRing<D, M> {
         if self.taken >= self.pending {
             return RxNext::Empty;
         }
-        let slot = self.idx.rx_slot(self.taken);
+        let slot = self.idx.rx_slot(self.taken, EQ_IS_FULL);
         self.taken += 1;
         // linux: rtw_pci_dma_check()
         let at = usize::from(slot) * RX_BD_SIZE;
@@ -262,9 +265,10 @@ impl<D: DmaBuffer, M: Mmio> RxRing<D, M> {
         self.released += 1;
     }
 
-    /// The end of `rtw_pci_rx_napi()`: `rp = wp = cur_rp` past the buffers
-    /// released, then [`Fence::DmaWrite`] and the host index into
-    /// `RXBD_IDX_MPDUQ`. Returns how many buffers went back.
+    /// The end of `rtw_pci_rx_napi()`: the host index (`wp = cur_rp`) past
+    /// the buffers released (`rp` keeps the device index last read), then
+    /// [`Fence::DmaWrite`] and the host index into `RXBD_IDX_MPDUQ`.
+    /// Returns how many buffers went back.
     pub fn publish<B: Barrier + ?Sized>(&mut self, b: &B) -> u16 {
         let n = self.released;
         self.idx.rx_advance(n);
@@ -273,14 +277,14 @@ impl<D: DmaBuffer, M: Mmio> RxRing<D, M> {
         self.released = 0;
         b.fence(Fence::DmaWrite);
         self.regs
-            .write16(regs::RXBD_IDX_MPDUQ.offset, self.idx.rp());
+            .write16(regs::RXBD_IDX_MPDUQ.offset, self.idx.wp());
         n
     }
 
     /// `rtw_pci_reset_buf_desc()` for the RX ring and `rtw_pci_dma_reset()`'s
     /// `rx_tag = 0`. The device must be stopped.
     pub fn reset(&mut self) {
-        self.idx.reset();
+        self.idx.reset_rx(EQ_IS_FULL);
         self.pending = 0;
         self.taken = 0;
         self.released = 0;

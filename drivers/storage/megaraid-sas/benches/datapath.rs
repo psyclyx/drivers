@@ -29,9 +29,10 @@ use megaraid_sas::quirks::{AdapterType, FusionInfo};
 use megaraid_sas::quirks::{Chip, ChipInfo};
 use megaraid_sas::regs::{FwStatus, ScratchPad1};
 use megaraid_sas::wire::frame::{MFI_FRAME_BYTES, cmd};
-use megaraid_sas::wire::mpt::{self, IoRequest, ReplyDescriptor};
+use megaraid_sas::wire::mpt::{self, IoRequest};
 use megaraid_sas::wire::{ScsiFrame, SgeFormat};
 use megaraid_sas::{Geometry, IoQueue, Request, Target};
+use mpi2::desc::ReplyDescriptor;
 use scsi::Command;
 
 type M = ArrayMmio<0x100>;
@@ -178,8 +179,10 @@ fn bench(c: &mut Criterion) {
             };
             let tag = fq.submit(&hal, black_box(&req)).unwrap();
             let smid = fq.first_smid() + u16::from(tag);
-            fq.reply_mut()
-                .write_u64_le(idx as usize * 8, ReplyDescriptor::success(0, smid));
+            fq.reply_mut().write_u64_le(
+                idx as usize * 8,
+                ReplyDescriptor::Success { msix: 0, smid }.encode(),
+            );
             idx = mpt::next_reply_index(idx, fgeo.reply_depth);
             black_box(fq.completions(&hal).next())
         });

@@ -14,25 +14,10 @@
 //! `PFHMC_SD*` (the device starts using the backing page).
 
 use hw::{Reg, bitfield};
+use libie::cq::{CqLen, CqRegs};
 
 /// `I40E_MAX_CSR_SPACE`: how much of BAR0 Linux maps.
 pub const BAR0_SIZE: usize = 4 * 1024 * 1024 - 64 * 1024;
-
-bitfield! {
-    /// `PF_ATQLEN` / `PF_ARQLEN`: ring length, error latches and enable.
-    pub struct AqLen(u32) {
-        /// Descriptors in the ring (`ATQLEN`/`ARQLEN`, 10 bits).
-        LEN: [0..10],
-        /// A VF error (`ATQVFE`/`ARQVFE`).
-        VFE: [28],
-        /// The ring overflowed (`ATQOVFL`/`ARQOVFL`).
-        OVFL: [29],
-        /// A critical error (`ATQCRIT`/`ARQCRIT`; also `GL_ATQLEN_ATQCRIT`).
-        CRIT: [30],
-        /// The ring is enabled (`ATQENABLE`/`ARQENABLE`).
-        ENABLE: [31],
-    }
-}
 
 bitfield! {
     /// `GLGEN_RSTAT`: the device's reset state.
@@ -348,9 +333,9 @@ hw::regs! {
         /// `I40E_PF_ARQBAH`.
         PF_ARQBAH: u32 = 0x0008_0180;
         /// `I40E_PF_ATQLEN`.
-        PF_ATQLEN: AqLen = 0x0008_0200;
+        PF_ATQLEN: CqLen = 0x0008_0200;
         /// `I40E_PF_ARQLEN`.
-        PF_ARQLEN: AqLen = 0x0008_0280;
+        PF_ARQLEN: CqLen = 0x0008_0280;
         /// `I40E_PF_ATQH`.
         PF_ATQH: u32 = 0x0008_0300;
         /// `I40E_PF_ARQH`.
@@ -640,6 +625,21 @@ pub const fn glhmc(reg: Reg<u32>, hmc_fn: usize) -> Reg<u32> {
     reg.at(hmc_fn, 4)
 }
 
+/// The Admin Queue's ten registers (`i40e_adminq_init_regs()`), for
+/// [`libie::cq::ControlQueue`].
+pub const ADMINQ: CqRegs = CqRegs {
+    atqbal: PF_ATQBAL,
+    atqbah: PF_ATQBAH,
+    atqlen: PF_ATQLEN,
+    atqh: PF_ATQH,
+    atqt: PF_ATQT,
+    arqbal: PF_ARQBAL,
+    arqbah: PF_ARQBAH,
+    arqlen: PF_ARQLEN,
+    arqh: PF_ARQH,
+    arqt: PF_ARQT,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn fields_sit_where_linux_puts_them() {
-        assert_eq!(AqLen(0).with(AqLen::ENABLE, 1).0, 0x8000_0000);
+        assert_eq!(CqLen(0).with(CqLen::ENABLE, 1).0, 0x8000_0000);
         assert_eq!(Srctl(0).with(Srctl::DONE, 1).0, 1 << 31);
         assert_eq!(Qint(0).with(Qint::NEXTQ_INDX, 0x7FF).0, 0x7FF << 16);
         assert_eq!(Qena(0).with(Qena::QENA_STAT, 1).0, 4);

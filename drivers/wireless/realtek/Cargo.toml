@@ -1,0 +1,22 @@
+[package]
+name = "pure-realtek"
+description = "Pure, verified, no_std register-level logic shared by Realtek's rtw88 and rtw89 PCIe Wi-Fi transports: the buffer-descriptor ring index register and its wp/rp arithmetic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "realtek"
+
+[package.metadata.drivers]
+role = "family"
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

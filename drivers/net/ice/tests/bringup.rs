@@ -33,7 +33,10 @@ fn reset_brings_the_admin_queue_up() {
     assert_eq!(reg(&sim, ADMINQ.atqlen.offset), 0x8000_0000 | 16);
     assert_eq!(reg(&sim, ADMINQ.arqt.offset), 15);
     let cmds = sim.with_device(|m, _| m.commands().to_vec());
-    assert_eq!(cmds, [opc::GET_VER, opc::CLEAR_PF_CFG, opc::CLEAR_PXE_MODE]);
+    assert_eq!(
+        cmds,
+        [libie::opc::GET_VER, opc::CLEAR_PF_CFG, opc::CLEAR_PXE_MODE]
+    );
 }
 
 #[test]
@@ -81,7 +84,7 @@ fn the_package_downloads_in_order_under_the_lock() {
     assert_eq!(active.unwrap().ver, pkg::DEFAULT_VERSION);
     let cmds = sim.with_device(|m, _| m.commands().to_vec());
     let i = cmds.iter().position(|c| *c == opc::DOWNLOAD_PKG).unwrap() - 1;
-    assert_eq!(cmds[i], opc::REQ_RES);
+    assert_eq!(cmds[i], libie::opc::REQ_RES);
     assert_eq!(cmds[i + 1..i + 7], [opc::DOWNLOAD_PKG; 6]);
     // ice_set_vlan_mode() under the lock, the mode cached after it
     assert_eq!(
@@ -99,7 +102,7 @@ fn the_package_downloads_in_order_under_the_lock() {
             opc::SET_PORT_PARAMS,
             opc::UPDATE_PKG,
             opc::UPDATE_PKG,
-            opc::RELEASE_RES,
+            libie::opc::RELEASE_RES,
             opc::GET_VLAN_MODE,
         ]
     );
@@ -142,7 +145,7 @@ fn signature_refusals_are_retried_then_fatal() {
         matches!(
             e,
             Error::Device(Fault::PackageDownload {
-                rc: ice::wire::aq::AqRc::Ebadsig,
+                rc: libie::AqRc::Ebadsig,
                 ..
             })
         ),
@@ -150,7 +153,7 @@ fn signature_refusals_are_retried_then_fatal() {
     );
     // The lock was released: firmware accepts a new owner.
     let cmds = sim.with_device(|m, _| m.commands().to_vec());
-    assert_eq!(cmds.last(), Some(&opc::RELEASE_RES));
+    assert_eq!(cmds.last(), Some(&libie::opc::RELEASE_RES));
 }
 
 #[test]
@@ -333,7 +336,7 @@ fn shutdown_and_global_reset() {
     sim.run(ctrl.shutdown(&sim));
     assert_eq!(ctrl.state(), State::Stopped);
     assert_eq!(reg(&sim, ADMINQ.atqlen.offset), 0);
-    assert!(sim.with_device(|m, _| m.commands().contains(&opc::Q_SHUTDOWN)));
+    assert!(sim.with_device(|m, _| m.commands().contains(&libie::opc::Q_SHUTDOWN)));
     assert_eq!(count_writes(&sim.trace(), regs::GLGEN_RTRIG.offset), 1);
 }
 

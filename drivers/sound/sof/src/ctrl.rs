@@ -35,7 +35,7 @@ use crate::loader::{self, CodeLoader, HostStream, StreamCaps};
 use crate::quirks::{self, Board, Boot, ChipInfo, IPC_BUSY, IpcType};
 use crate::regs::{
     self, D0i3c, Gcap, Gctl, Intctl, Ppctl, SD_INT_MASK, SOF_HDA_GCAP, SOF_HDA_GCTL,
-    SOF_HDA_INTCTL, SOF_HDA_INTSTS, SOF_HDA_LLCH, SOF_HDA_WAKESTS, cap, cfg as pcicfg, pp,
+    SOF_HDA_INTCTL, SOF_HDA_INTSTS, SOF_HDA_LLCH, SOF_HDA_WAKESTS, cfg as pcicfg, pp,
 };
 use crate::wire::bdl;
 use crate::wire::fsr::{self, Fsr, RomError, RomState};
@@ -224,20 +224,9 @@ hw::staged! {
     }
 }
 
-/// The capability structures the linked list of BAR 0 holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Caps {
-    /// `SOF_HDA_PP_CAP_ID`: the processing pipe (the DSP).
-    pub pp: Option<u16>,
-    /// `SOF_HDA_SPIB_CAP_ID`.
-    pub spib: Option<u16>,
-    /// `SOF_HDA_DRSM_CAP_ID`.
-    pub drsm: Option<u16>,
-    /// `SOF_HDA_GTS_CAP_ID`.
-    pub gts: Option<u16>,
-    /// `SOF_HDA_ML_CAP_ID`.
-    pub ml: Option<u16>,
-}
+/// The capability structures the linked list of BAR 0 holds (`hda-core`'s
+/// walk, `hda_dsp_ctrl_get_caps()`).
+pub use hda_core::Caps;
 
 /// What the booted firmware said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -551,15 +540,15 @@ impl<M: Mmio> Controller<M> {
         update32(
             &self.hda,
             Reg::new(SOF_HDA_GCTL.offset),
-            Gctl::CRST.mask(),
-            if want { Gctl::CRST.mask() } else { 0 },
+            Gctl::RESET.mask(),
+            if want { Gctl::RESET.mask() } else { 0 },
         )?;
         wait::bit(
             hal,
             what,
             &self.hda,
             SOF_HDA_GCTL,
-            Gctl::CRST,
+            Gctl::RESET,
             want,
             self.cfg.timeouts.link_reset,
         )
@@ -577,28 +566,7 @@ impl<M: Mmio> Controller<M> {
         if llch == u32::MAX {
             return Err(Error::Gone);
         }
-        let mut offset = llch & cap::NEXT_MASK;
-        let mut caps = Caps::default();
-        let mut count = 0;
-        while offset != 0 && count <= cap::MAX_CAPS + 1 {
-            let c = self.hda.read32(offset as usize);
-            if c == u32::MAX {
-                // "Invalid capability reg read"
-                break;
-            }
-            let at = Some(offset as u16);
-            match (c & cap::ID_MASK) >> cap::ID_SHIFT {
-                cap::PP => caps.pp = at,
-                cap::SPIB => caps.spib = at,
-                cap::DRSM => caps.drsm = at,
-                cap::GTS => caps.gts = at,
-                cap::ML => caps.ml = at,
-                _ => {}
-            }
-            offset = c & cap::NEXT_MASK;
-            count += 1;
-        }
-        self.detected.caps = caps;
+        self.detected.caps = Caps::walk(&self.hda, llch);
         Ok(())
     }
 
@@ -682,7 +650,7 @@ impl<M: Mmio> Controller<M> {
             return Err(Error::Gone);
         }
         // "clear WAKE_STS if not in reset"
-        if gctl.is_set(Gctl::CRST) {
+        if gctl.is_set(Gctl::RESET) {
             self.hda.write(SOF_HDA_WAKESTS, regs::WAKESTS_INT_MASK);
         }
         self.link_reset(hal, true).await?;
@@ -698,8 +666,7 @@ impl<M: Mmio> Controller<M> {
         )?;
         // "clear stream status"
         for i in 0..self.streams() {
-            self.hda
-                .write8(regs::sd_base(i) + regs::sd::STS.offset, SD_INT_MASK);
+            hda_core::stream::clear_status(&Window::new(&self.hda, regs::sd_base(i)));
         }
         // "clear interrupt status register"
         self.hda.write(
@@ -2012,8 +1979,7 @@ impl<M: Mmio> Controller<M> {
             0,
         )?;
         for i in 0..self.streams() {
-            self.hda
-                .write8(regs::sd_base(i) + regs::sd::STS.offset, SD_INT_MASK);
+            hda_core::stream::clear_status(&Window::new(&self.hda, regs::sd_base(i)));
         }
         self.hda.write(SOF_HDA_WAKESTS, regs::WAKESTS_INT_MASK);
         self.hda.write(

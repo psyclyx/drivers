@@ -69,6 +69,23 @@ dependencies = [
 name = "pure-hda"
 version = "0.1.0"
 dependencies = [
+ "pure-hda-core",
+ "pure-hda-spec",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-hda-core"
+version = "0.1.0"
+dependencies = [
+ "pure-hda-spec",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-hda-spec"
+version = "0.1.0"
+dependencies = [
  "pure-hw",
 ]
 

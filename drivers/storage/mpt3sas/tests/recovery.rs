@@ -101,7 +101,7 @@ fn failing_task_management_climbs_to_a_host_reset() {
     let tms: Vec<u8> = sim.with_device(|m, _| {
         m.executed()
             .iter()
-            .filter(|e| e.function == mpt3sas::wire::function::SCSI_TASK_MGMT)
+            .filter(|e| e.function == mpi2::function::SCSI_TASK_MGMT)
             .map(|e| e.smid as u8)
             .collect()
     });

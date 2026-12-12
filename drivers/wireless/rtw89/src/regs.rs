@@ -651,11 +651,6 @@ pub mod bits {
     // R_AX_PCIE_DMA_BUSY2
     pub const B_AX_CH11_BUSY: u32 = 1 << 1;
     pub const B_AX_CH10_BUSY: u32 = 1 << 0;
-    /// `TXBD_HW_IDX_MASK`: the device's read pointer in an `*_TXBD_IDX`/`*_RXBD_IDX` register.
-    pub const TXBD_HW_IDX_SHIFT: u32 = 16;
-    pub const TXBD_HW_IDX_MASK: u32 = 0xfff << 16;
-    /// `TXBD_HOST_IDX_MASK`: the host's write pointer.
-    pub const TXBD_HOST_IDX_MASK: u32 = 0xfff;
     /// `BDRAM_SIDX_MASK` / `BDRAM_MAX_MASK` / `BDRAM_MIN_MASK` shifts.
     pub const BDRAM_SIDX_SHIFT: u32 = 0;
     pub const BDRAM_MAX_SHIFT: u32 = 8;

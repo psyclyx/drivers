@@ -25,10 +25,11 @@ tails. `pure-i40e-model` emulates a minimal firmware behind those rings.
   starts meanwhile followed), retried for 10 s; firmware recovery mode and
   repeated EMP resets refused; PXE single-descriptor mode cleared; port
   and PF number (`ARI`), shadow RAM size, blank NVM refused.
-* **Admin Queue** (`i40e_adminq.c`): both rings and their buffers in
+* **Admin Queue** (`i40e_adminq.c`, through `libie::cq::ControlQueue`
+  over the `PF_ATQ*`/`PF_ARQ*` registers): both rings and their buffers in
   caller memory; a sync `submit`/`poll` pair (one command outstanding, as
   `asq_mutex` makes it in Linux; completion by `ATQH` reaching the tail),
-  the `async` `admin`/`command` wrappers with the `ATQCRIT` check on a
+  the `async` `admin`/`command` wrappers with the critical check on a
   timeout; indirect buffers sent or received (`BUF`/`LB`/`RD`); the ARQ:
   elements taken, messages copied, buffers re-posted, `ARQT` moved.
   `init_adminq` retries `get_version` with `i40e_resume_aq()`, derives
@@ -123,24 +124,25 @@ tails. `pure-i40e-model` emulates a minimal firmware behind those rings.
 | Module | Owns / is |
 |--------|-----------|
 | `regs` | the `hw::regs!` map `I40E` (Linux names without `I40E_`; interrupt plumbing `unordered`) |
-| `wire::aq`, `wire::cmd` | the Admin Queue descriptor and the command builders/decoders (pure) |
-| `wire::hmc` | `set_bits`/`get_bits` and the Tx/Rx queue context codecs (pure) |
+| `wire::aq`, `wire::cmd` | the i40e opcodes and the command builders/decoders (pure; the descriptor, return codes, capability records and resource commands are `libie`'s) |
+| `wire::hmc` | the Tx/Rx queue context tables and codecs over `libie::ctx` (pure) |
 | `wire::filter`, `wire::rss` | MAC/VLAN elements, promiscuous-mode commands; RSS key/table commands, Rx-control commands, hash enables, `i40e_fill_rss_lut()`, RSS sizing (pure) |
 | `wire::tx`, `wire::rx` | LAN descriptors (pure) |
-| `adminq::AdminQueue<D>` | the ATQ ring, its indirect buffer, the ARQ ring and buffers; sync primitives |
+| `adminq::AdminQueue<D>` | `libie::cq::ControlQueue<D, Vocab>`: the ATQ ring and command buffer, the ARQ ring and buffers; sync primitives; `adminq::geometry` (page aligned, whole-buffer responses) |
 | `hmc::LanHmc<D>` | the backing pages; layout, segment descriptors, context writes |
 | `ctrl::Controller<M, D>` | BAR0, the `AdminQueue`, the `LanHmc`, the main VSI, the link, `Detected`, `Pending`, the VSI's `FilterMode` (overflow latch, threshold, Rx mode); `ctrl::filter` and `ctrl::rss` are its filter and RSS methods |
 | caller | the filter list (`[Filter]`): Linux's `mac_filter_hash`, states written back by `sync_filters` |
 | `tx::TxQueue<M, D>`, `rx::RxQueue<M, D>` | one ring each (plus the head write-back word) and a tail register |
 | `irq::IrqHandle<M>` | a register handle and the wiring; `take_irq(&self)` |
 
-`Controller::new` takes the Admin Queue memory (`AqMemory`: two rings,
-the send buffer, the receive buffers) and touches nothing; `init_hmc`
+`Controller::new` takes the Admin Queue memory (`AqMemory`: the send
+ring with its command buffer, the receive ring with its buffers; sizes
+from `Config::aq_geometry()`) and touches nothing; `init_hmc`
 takes the backing pages once `hmc_layout()` says how many bytes. Both
 come back from `into_buffers` (`take_hmc` after `shutdown`). Queues give
 back their memory with `into_buffers` and move between contexts as their
 buffer plus `QueueState`; the Admin Queue reports its indices as
-`AqState`.
+`libie::cq::QueueState`.
 
 `Config::for_pci(PciKey)` gives Linux's defaults (`I40E_AQ_LEN` 256 ×
 `I40E_MAX_AQ_BUF_SIZE` 4096, MSI-X, one queue pair, 2 KiB Rx buffers,
@@ -148,39 +150,32 @@ buffer plus `QueueState`; the Admin Queue reports its indices as
 was written for); `hw->caps` is a run-time finding (`Detected::caps`)
 computed once from the firmware's API version, never mutated.
 
-### Sharing with ice (and what would lift)
+### Sharing with ice
 
-Nothing is shared with `intel-eth` today: its descriptors are the
-e1000-lineage advanced format, its protocols (`MDIC`, `EERD`, `SWSM`)
-are absent on i40e. The wave-8 rule keeps each AdminQ in its crate; what
-a cohesion pass would lift into a new Intel family crate (Linux already
-did, as `libie`):
-
-* `wire::aq` whole: `Desc`, `Flags`, `AqRc`, `opc` for the shared opcodes
-  — byte-identical to `struct libie_aq_desc`, used by i40e, ice and iavf;
-* `adminq::AdminQueue` minus the register offsets: ice's control queues
-  have the same head/tail/len/base registers at other offsets with the
-  same field layout, so the type would take a register-set value (ice
-  also has mailbox and sideband queues of the same shape);
-* `wire::cmd`'s `CapElem`/`FuncCaps` record format (`libie_aqc_list_caps_elem`),
-  `request_resource`/`release_resource`, `get_version` layout differs
-  (i40e's `__le16` fields vs libie's bytes) and stays per driver;
-* `wire::hmc::{set_bits, get_bits, CtxField}`: ice packs its queue
-  contexts the same way (`ice_set_ctx()` with `struct ice_ctx_ele`);
-* `wire::tx`: the 16-byte base Tx descriptor is the same on ice and iavf.
+Nothing is shared with `intel-eth`: its descriptors are the e1000-lineage
+advanced format, its protocols (`MDIC`, `EERD`, `SWSM`) are absent on
+i40e. What i40e and ice share is the family crate `libie` (Linux's
+`libie/adminq.h` and the control queue both drivers carry): the
+descriptor, flags and return codes, the generic opcodes, the control
+queue over a register-set value (`regs::ADMINQ`), capability records,
+Request/Release Resource and the context bit-string codec. i40e keeps its
+opcodes and command layouts (Get Version has `__le16` fields here), its
+capability struct, its HMC context tables, its NVM acquire loop and its
+error names (`libie`'s map onto them). Still per driver, though the same
+on ice and iavf: the 16-byte base Tx descriptor (`wire::tx`), a data-path
+concern a later pass could lift.
 
 ## Verification
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::hmc` | T3 | Kani `set_bits_writes_exactly_the_field` (every lsb < 64, width 1..=64, value: the field reads back cut to width, every other bit unchanged), `context_tables_are_disjoint`, `rx_context_ring_fields_round_trip`; proptests: `set_bits` equals Linux's typed load/mask/store per field, Tx/Rx contexts round-trip, a Linux-shaped Tx context lands at the bit positions `i40e_configure_tx_ring()` implies |
+| `wire::hmc` | T3 | Kani `context_tables_are_disjoint`, `rx_context_ring_fields_round_trip` (the bit-string codec's harnesses and its typed-store proptest moved to `libie`); proptests: Tx/Rx contexts round-trip, a Linux-shaped Tx context lands at the bit positions `i40e_configure_tx_ring()` implies |
 | `hmc` layout | T3 | Kani `hmc_objects_fit_and_never_overlap` (every Tx/Rx count up to `LANQMAX`; 512-byte alignment), `sd_entries_carry_their_fields`; proptest of the same; unit tests against `i40e_init_lan_hmc()`'s numbers |
-| `wire::aq` | T3 | Kani `aq_descriptors_round_trip` (every 32 bytes), `aq_return_codes_strip_the_high_byte`, `aq_buffer_addresses_round_trip`; proptests |
 | `wire::cmd` | T3 | Kani `queue_map_order_is_the_ceiling_log`, `nvm_chunks_stay_in_one_sector`, `link_speeds_round_trip`; proptests (VSI properties round trip, chunking, speeds); unit tests (capability parsing with NPAR, switch elements, link status, `nvm_read` bounds) |
 | `wire::tx`, `wire::rx`, `tx::split_segment` | T3 | Kani `tx_data_descriptors_round_trip`, `tx_context_descriptors_round_trip`, `rx_writebacks_round_trip` (and read-format never `DD`), `tx_split_covers_the_segment` (every address, lengths to 64 KiB); proptests |
 | `irq` | T3 | Kani `icr0_decision_only_masks`, `queue_causes_encode_their_list`; proptest; unit tests against Linux's values |
 | `nvm` | T3 | Kani `checksum_skips_its_word`; proptest of image checksums; scenario tests through SRCTL (XL710) and the AQ (X722) |
-| `AdminQueue` | T1/T2 | unit tests (geometry, register programming, completion on head, reclaim and zeroing, abandoned commands filling the ring, all-ones head is `Gone`, events re-posted); scenario tests below |
+| `AdminQueue` | T1/T2 | `libie::cq` (its unit tests: register programming, completion on head, reclaim and zeroing, abandoned commands, all-ones is `Gone`, events re-posted; the descriptor's Kani harnesses); `adminq::geometry` unit test; scenario tests below |
 | `TxQueue`, `RxQueue` | T1/T2 | unit tests; property test: frames of 60..6000 bytes round-trip through the model byte for byte |
 | `Controller` | T2 | `tests/bringup.rs` (12): XL710 probe (firmware version, caps, NVM words, capabilities, SEIDs, VSI queue map and VLAN mode as firmware holds them, switch flags, status events, HMC registers), X722 NVM through the AQ, checksum through SRCTL, contexts as the model read them at enable, link loss and return through ARQ events, down/up, shutdown and rebuild, four queue pairs on MSI-X vectors, a global reset waited out, recovery mode, blank NVM, newer API, steps out of order; `tests/datapath.rs` (7): a frame each way, a 5000-byte frame in pieces, address filter, TSO/checksum/VLAN fields, ring full and drain, the legacy `QUEUE_0` cause, the round-trip property |
 | `wire::filter` | T3 | Kani `macvlan_add_elements_round_trip` (every address and VLAN: the element names its filter, starts unanswered, survives the wire; every 16 bytes re-encode but the reserved ones), `macvlan_remove_elements_round_trip`, `macvlan_descriptors_carry_count_and_seid` (every batch a 4 KiB buffer allows), `promisc_commands_change_only_their_valid_bits`; proptests of the same; unit tests against Linux's flag values and layouts |
@@ -192,9 +187,11 @@ did, as `libie`):
 | `Send` | — | `tests/send.rs`: every control future `Send` over `NopHal`/`ZeroMmio`/`HostDma` |
 | Whole stack | T2+ | `i40e_wasm_demo` (`wasm32-wasip1`, wasmtime): probe, HMC, switch, link through an AQ event, a frame each way, the partner pulled |
 
-Counts: 70 unit tests, 56 integration tests (`audit` 4, `bringup` 12,
+Counts: 59 unit tests (the descriptor, queue and bit-string tests moved to
+`libie`), 56 integration tests (`audit` 4, `bringup` 12,
 `datapath` 7, `faults` 10, `filters` 11, `rss` 10, `send` 2), 2 model unit
-tests; 25 Kani harnesses (`scripts/kani.sh -p i40e`, all verified). Miri:
+tests; 21 Kani harnesses (`scripts/kani.sh -p i40e`, all verified; 4 moved
+to `libie`). Miri:
 `MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-i40e --lib` was clean
 before wave 10 (55 unit tests, about 23 minutes; isolation off only for
 proptest's `getcwd`); not re-run for the filter and RSS codecs.
@@ -207,10 +204,12 @@ checked for all ones. No fence or sync finding.
 ## Control-future sizes
 
 From `tests/send.rs` (`size_of_val`, x86-64, `NopHal` + `ZeroMmio` +
-`HostDma`): `reset` 1008 B, `init_adminq` 816 B, `discover` 456 B,
-`setup_switch` 1248 B, `up` 952 B, `down` 872 B, `service` 496 B,
-`validate_nvm_checksum` 728 B, `admin` 328 B, `sync_filters` 648 B,
-`configure_rss` 808 B, `set_rss` 696 B.
+`HostDma`): `reset` 1008 B, `init_adminq` 864 B, `discover` 504 B,
+`setup_switch` 1296 B, `up` 952 B, `down` 872 B, `service` 544 B,
+`validate_nvm_checksum` 776 B, `admin` 376 B, `sync_filters` 696 B,
+`configure_rss` 856 B, `set_rss` 744 B. (48 B more than before `libie`:
+its `command` future keeps the register handle and the `Bound` it was
+given.)
 
 ## Performance
 

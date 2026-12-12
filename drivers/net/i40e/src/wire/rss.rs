@@ -17,7 +17,8 @@
 //!   params 4 address u32  12 value u32
 //! ```
 
-use super::aq::{Desc, opc};
+use super::aq::opc;
+use libie::Desc;
 
 /// `I40E_PFQF_HKEY_MAX_INDEX`: the key is 13 dwords.
 pub const HKEY_DWORDS: usize = 13;
@@ -47,7 +48,7 @@ pub const LUT_TABLE_TYPE_VSI: u16 = 0;
 #[must_use]
 pub const fn set_rss_key(vsi_id: u16) -> Desc {
     Desc::indirect(opc::SET_RSS_KEY, HKEY_ARRAY_SIZE as u16, true)
-        .with16(0, (vsi_id & RSS_VSI_ID_MASK) | RSS_VSI_VALID)
+        .with_p16(0, (vsi_id & RSS_VSI_ID_MASK) | RSS_VSI_VALID)
 }
 
 /// `i40e_aq_set_rss_lut()` for VSI number `vsi_id`, the PF table
@@ -57,8 +58,8 @@ pub const fn set_rss_key(vsi_id: u16) -> Desc {
 #[must_use]
 pub const fn set_rss_lut(vsi_id: u16, pf_lut: bool, len: u16) -> Desc {
     let mut d = Desc::direct(opc::SET_RSS_LUT)
-        .with16(0, (vsi_id & RSS_VSI_ID_MASK) | RSS_VSI_VALID)
-        .with16(
+        .with_p16(0, (vsi_id & RSS_VSI_ID_MASK) | RSS_VSI_VALID)
+        .with_p16(
             2,
             if pf_lut {
                 LUT_TABLE_TYPE_PF
@@ -95,7 +96,7 @@ pub const fn lut_is_pf(d: &Desc) -> bool {
 #[inline]
 #[must_use]
 pub const fn rx_ctl_reg_read(addr: u32) -> Desc {
-    Desc::direct(opc::RX_CTL_REG_READ).with32(4, addr)
+    Desc::direct(opc::RX_CTL_REG_READ).with_p32(4, addr)
 }
 
 /// `i40e_aq_rx_ctl_write_register()`.
@@ -103,8 +104,8 @@ pub const fn rx_ctl_reg_read(addr: u32) -> Desc {
 #[must_use]
 pub const fn rx_ctl_reg_write(addr: u32, value: u32) -> Desc {
     Desc::direct(opc::RX_CTL_REG_WRITE)
-        .with32(4, addr)
-        .with32(12, value)
+        .with_p32(4, addr)
+        .with_p32(12, value)
 }
 
 /// An Rx-control command's register address.
@@ -213,12 +214,12 @@ pub const fn default_hashcfg(multi_tcp_udp_pctype: bool) -> u64 {
 }
 
 /// `i40e_fill_rss_lut()`'s entry `i` for `rss_size` queues: `i %
-/// rss_size`, stored as a byte. `rss_size` must not be 0 (Linux refuses it
-/// before filling).
+/// rss_size` (`ethtool_rxfh_indir_default()`), stored as a byte. Linux
+/// refuses an `rss_size` of 0 before filling; this gives 0 for it.
 #[inline]
 #[must_use]
 pub const fn fill_rss_lut(i: u16, rss_size: u16) -> u8 {
-    (i % rss_size) as u8
+    eth::rss::indir_default(i as u32, rss_size as u32) as u8
 }
 
 /// The RSS queue count of the main VSI: `i40e_sw_init()`'s `rss_size_max`
@@ -249,15 +250,6 @@ pub const fn rss_size(entry_width: u32, num_tx_qp: u32, queue_pairs: u16) -> u16
     n as u16
 }
 
-/// The little-endian dword `i` of a byte string (`(u32 *)seed` /
-/// `(u32 *)lut` in `i40e_config_rss_reg()`); bytes past the end read 0.
-#[inline]
-#[must_use]
-pub fn le_dword(bytes: &[u8], i: usize) -> u32 {
-    let b = |k: usize| bytes.get(4 * i + k).copied().unwrap_or(0);
-    u32::from_le_bytes([b(0), b(1), b(2), b(3)])
-}
-
 /// `PFQF_CTL_0` after `i40e_pf_config_rss()`'s table-size choice: the
 /// `HASHLUTSIZE` bit set for a 512-entry table, cleared otherwise.
 #[inline]
@@ -273,20 +265,20 @@ pub const fn ctl0_lut_size(ctl0: u32, table_size: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::aq::Flags;
+    use libie::AqFlags;
     use proptest::prelude::*;
 
     #[test]
     fn descriptors_match_linux() {
         let d = set_rss_key(3);
         assert_eq!((d.opcode, d.datalen, d.p16(0)), (0x0B02, 52, 0x8003));
-        assert!(d.flags.is_set(Flags::BUF) && d.flags.is_set(Flags::RD));
+        assert!(d.flags.is_set(AqFlags::BUF) && d.flags.is_set(AqFlags::RD));
         let d = set_rss_lut(3, true, 512);
         assert_eq!(
             (d.opcode, d.datalen, d.p16(0), d.p16(2)),
             (0x0B03, 512, 0x8003, 1)
         );
-        assert!(!d.flags.is_set(Flags::LB) && d.flags.is_set(Flags::SI));
+        assert!(!d.flags.is_set(AqFlags::LB) && d.flags.is_set(AqFlags::SI));
         assert!(lut_is_pf(&d) && rss_vsi(&d) == Some(3));
         let d = rx_ctl_reg_write(0x0024_5900, 0xDEAD_BEEF);
         assert_eq!(
@@ -330,14 +322,6 @@ mod tests {
             prop_assert!(u32::from(n) <= tx);
             if w < 16 { prop_assert!(u32::from(n) <= 1 << w); }
             prop_assert!(n == qp || u32::from(n) == tx || (w < 16 && u32::from(n) == 1 << w));
-        }
-
-        #[test]
-        fn dwords_are_little_endian(bytes in prop::collection::vec(any::<u8>(), 0..64), i in 0usize..20) {
-            let d = le_dword(&bytes, i);
-            for k in 0..4 {
-                prop_assert_eq!((d >> (8 * k)) as u8, bytes.get(4 * i + k).copied().unwrap_or(0));
-            }
         }
 
         #[test]

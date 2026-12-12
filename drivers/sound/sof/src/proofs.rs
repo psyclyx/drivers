@@ -7,7 +7,7 @@
 use crate::dsp::{cores_enabled, cores_field};
 use crate::ipc::rom_purge;
 use crate::quirks::{IPC_BUSY, TGL};
-use crate::wire::bdl::{Entry, SKL_CLDMA_MAX_BUFFER, cl_plan, skl_buffer, skl_chunk};
+use crate::wire::bdl::{SKL_CLDMA_MAX_BUFFER, cl_plan, skl_buffer, skl_chunk};
 use crate::wire::fsr::Fsr;
 use crate::wire::image::{ExtManifest, Reef};
 use crate::wire::ipc3::{self, Boxes, CmdHdr, PanicCode, Region, WindowElem, panic_of};
@@ -145,17 +145,6 @@ fn cl_plan_covers_buffer() {
             assert!(p.lvi() as usize == p.len - 1);
         }
     }
-}
-
-/// A BDL entry round-trips through its 16 bytes.
-#[kani::proof]
-fn bdl_entry_roundtrip() {
-    let e = Entry {
-        addr: kani::any(),
-        len: kani::any(),
-        ioc: kani::any(),
-    };
-    assert!(Entry::from_bytes(e.to_bytes()) == e);
 }
 
 /// The ROM status register's fields partition the word.

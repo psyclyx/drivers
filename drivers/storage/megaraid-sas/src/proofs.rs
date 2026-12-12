@@ -210,9 +210,11 @@ fn queue_state_round_trips() {
 
 use crate::fusion::{FusionQueueState, first_smid};
 use crate::wire::mpt::{
-    CHAIN_FRAME_BYTES, MAX_NUM_SGE, MAX_SGE_IN_MAIN, ReplyDescriptor, RequestDescriptor, SGE_BYTES,
-    host_index_write, next_reply_index, reply_q_depth, sgl_split,
+    CHAIN_FRAME_BYTES, MAX_NUM_SGE, MAX_SGE_IN_MAIN, host_index_write, next_reply_index,
+    reply_q_depth, request, request_kind, sgl_split,
 };
+use mpi2::desc::{ReplyDescriptor, RequestWord};
+use mpi2::sge::IEEE_SGE_BYTES;
 
 /// `reply_q_depth` is a multiple of 32 holding twice the commands plus
 /// one, and the reply index stays inside it.
@@ -254,15 +256,15 @@ fn host_index_encoding() {
 fn descriptors_roundtrip() {
     let kind: u8 = kani::any();
     kani::assume(kind < 8);
-    let d = RequestDescriptor::new(kind, kani::any(), kani::any(), kani::any());
-    assert_eq!(RequestDescriptor::from_word(d.word()), d);
-    assert_eq!(d.kind(), kind);
-    assert_eq!(d.low(), d.word() as u32);
-    assert!(ReplyDescriptor::decode(u64::MAX).is_none());
+    let d = request(kind, kani::any(), kani::any(), kani::any());
+    assert_eq!(RequestWord::decode(d.encode()), d);
+    assert_eq!(request_kind(d), kind);
+    assert_eq!(d.low(), d.encode() as u32);
+    assert!(ReplyDescriptor::decode(u64::MAX).posted().is_none());
     let msix: u8 = kani::any();
     let smid: u16 = kani::any();
-    let r = ReplyDescriptor::decode(ReplyDescriptor::success(msix, smid)).unwrap();
-    assert_eq!((r.msix, r.smid), (msix, smid));
+    let r = ReplyDescriptor::decode(ReplyDescriptor::Success { msix, smid }.encode());
+    assert_eq!(r.posted(), Some((msix, smid)));
 }
 
 /// A queue's frames sit at its first SMID's slot, after the control
@@ -291,7 +293,7 @@ fn sgl_split_fits() {
     let (main, chain) = sgl_split(n);
     assert_eq!(main + chain, n);
     assert!(main <= MAX_SGE_IN_MAIN);
-    assert!(chain * SGE_BYTES <= CHAIN_FRAME_BYTES);
+    assert!(chain * IEEE_SGE_BYTES <= CHAIN_FRAME_BYTES);
     assert!(chain == 0 || main == MAX_SGE_IN_MAIN - 1);
 }
 

@@ -7,7 +7,8 @@
 
 use hw::ByteSource;
 
-use crate::wire::aq::{Desc, opc};
+use crate::wire::aq::opc;
+use libie::Desc;
 
 /// `ICE_AQC_LS_DATA_SIZE_V1`: link status data before the E830.
 pub const LS_DATA_V1: usize = 32;

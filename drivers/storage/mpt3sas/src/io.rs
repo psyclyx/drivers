@@ -23,19 +23,20 @@
 
 use hw::tags::TagSet;
 use hw::{Barrier, BusAddr, DmaBuffer, Fence, Mmio, Segment};
+use mpi2::desc::{DESCRIPTOR_BYTES, ReplyDescriptor, RequestDescriptor, UNUSED};
+use mpi2::{function, hdr, scsi_io};
 use scsi::Command;
 
 use crate::error::{Invalid, Result};
 use crate::queue::{ACK_SLOTS, Geometry, MAX_REPLY_QUEUES, MAX_SLOTS, next, same_4gb};
 use crate::regs::{REPLY_FREE_HOST_INDEX, REQUEST_DESCRIPTOR_POST_LOW};
-use crate::wire::desc::{DESCRIPTOR_BYTES, ReplyDescriptor, RequestDescriptor, UNUSED};
 use crate::wire::event::{
     DISC_RC_COMPLETED, Discovery, EVENT_DATA, EventReply, TopologyChangeList, code,
     event_ack_request,
 };
-use crate::wire::scsi_io::{self, Outcome, SENSE_BYTES, ScsiIo, ScsiIoReply, state};
+use crate::wire::scsi_io::{Outcome, SENSE_BYTES, ScsiIo, ScsiIoReply, state};
 use crate::wire::sgl::{self, At, SglError};
-use crate::wire::{IocStatus, ReplyHeader, function};
+use crate::wire::{IocStatus, ReplyHeader};
 
 /// The largest request frame a message unit takes (`IOCRequestFrameSize`
 /// of every MPI 2.x IOC is 128 bytes).
@@ -534,7 +535,7 @@ impl<M: Mmio, D: DmaBuffer> MessageUnit<M, D> {
                 });
             }
         };
-        f[crate::wire::hdr::CHAIN_OFFSET] = built.chain_offset;
+        f[hdr::CHAIN_OFFSET] = built.chain_offset;
         let at = g.frame_offset(smid);
         self.requests.write_bytes(at, &f[..rb]);
         self.requests.sync_for_device(at, rb);
@@ -815,14 +816,12 @@ impl<M: Mmio, D: DmaBuffer, B: Barrier + ?Sized> Iterator for Completions<'_, M,
                         mu.replies.sync_for_cpu(off, g.reply_bytes);
                         let n = g.reply_bytes.min(REPLY_COPY_BYTES);
                         mu.replies.read_bytes(off, &mut bytes[..n]);
-                        len = (usize::from(bytes[crate::wire::hdr::MSG_LENGTH]) * 4).min(n);
+                        len = (usize::from(bytes[hdr::MSG_LENGTH]) * 4).min(n);
                         mu.free_reply(self.b, frame);
                     }
                     let reply = &bytes[..len];
                     if smid == 0 {
-                        if len == 0
-                            || bytes[crate::wire::hdr::FUNCTION] != function::EVENT_NOTIFICATION
-                        {
+                        if len == 0 || bytes[hdr::FUNCTION] != function::EVENT_NOTIFICATION {
                             continue;
                         }
                         let header = EventReply::parse(reply);

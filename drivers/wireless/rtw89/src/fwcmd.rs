@@ -12,10 +12,11 @@
 
 use hw::mmio::Reg;
 use hw::{Barrier, DmaBuffer, Fence, Mmio};
+use realtek::ring::{BdIndex, hw_idx};
 
 use crate::chip::ChAddr;
 use crate::error::{Error, Fault, Invalid};
-use crate::ring::{BdIndex, Holdback};
+use crate::ring::Holdback;
 use crate::tx::{BD_ALIGN, Channel, RingPlan, check};
 use crate::wire::bd::{TX_BD_SIZE, TxBd};
 use crate::wire::h2c::{H2C_HEADER_LEN, H2cHdr};
@@ -187,7 +188,7 @@ impl<D: DmaBuffer, M: Mmio> FwCmdRing<D, M> {
         }
         let cnt = self.idx.tx_recalc(reg).ok_or(Fault::BadIndex {
             ring: 12,
-            idx: crate::ring::hw_idx(reg),
+            idx: hw_idx(reg),
         })?;
         self.hold.reclaim(&self.idx);
         Ok(cnt)
@@ -196,7 +197,7 @@ impl<D: DmaBuffer, M: Mmio> FwCmdRing<D, M> {
     /// `rtw89_pci_release_fwcmd(.., release_all)` + the ring reset: every
     /// slot free, indexes 0, descriptors zeroed. The device must be stopped.
     pub fn reset(&mut self) {
-        self.idx.reset_tx();
+        self.idx.reset();
         self.hold.reset();
         self.rung = 0;
         let n = usize::from(self.idx.len()) * TX_BD_SIZE;

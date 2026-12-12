@@ -29,7 +29,7 @@ audio DSP: the crate is model-only (roadmap "M").
 
 | Implemented | Where |
 |-------------|-------|
-| BAR 0 as SOF uses it (`GCAP`, `GCTL`, `LLCH`, `INTCTL`/`INTSTS`, the stream descriptors, `EM2`, `LTRP`, both `D0I3C` offsets) and BAR 4 (cAVS `ADSPCS`/`ADSPIC`/`ADSPIS`, the cAVS 1.5 `HIPCT/TE/I/IE/CCTL` and cAVS 1.8+ `HIPCTDR/TDA/TDD/IDR/IDA/IDD/CCTL` doorbells, ACE `HFDSSCS`, `HFPWRCTL`/`STS` (and PTL's `*2`), `HFINTIPPTR`, `HfHIPCIE`, `DSP2CXCTL`, `HFIPCX*`, the ROM status registers, the SRAM windows (Skylake's at `0x8000`), Skylake's code-loader DMA stream descriptor and `SPBFIFO` at `SOF_HDA_ADSP_LOADER_BASE`) with `hda.h`/`mtl.h`/`lnl.h`/`hda-loader-skl.c` names; the PP and SPIB capability registers; the configuration-space `TCSEL`/`PGCTL`/`CGCTL` bits | `regs.rs` |
+| BAR 0 as SOF uses it (`GCAP`, `GCTL`, `LLCH`, `INTCTL`/`INTSTS`, the stream descriptors, `EM2`, `LTRP`, both `D0I3C` offsets) and BAR 4 (cAVS `ADSPCS`/`ADSPIC`/`ADSPIS`, the cAVS 1.5 `HIPCT/TE/I/IE/CCTL` and cAVS 1.8+ `HIPCTDR/TDA/TDD/IDR/IDA/IDD/CCTL` doorbells, ACE `HFDSSCS`, `HFPWRCTL`/`STS` (and PTL's `*2`), `HFINTIPPTR`, `HfHIPCIE`, `DSP2CXCTL`, `HFIPCX*`, the ROM status registers, the SRAM windows (Skylake's at `0x8000`), Skylake's code-loader DMA stream descriptor and `SPBFIFO` at `SOF_HDA_ADSP_LOADER_BASE`) with `hda.h`/`mtl.h`/`lnl.h`/`hda-loader-skl.c` names; the PP and SPIB capability registers and the BAR 0 layouts come from `hda-core` (below); the configuration-space `TCSEL`/`PGCTL`/`CGCTL` bits | `regs.rs` |
 | The `sof_intel_dsp_desc` rows of `skl.c`, `apl.c`, `cnl.c` (CNL, JSL), `icl.c`, `tgl.c` (TGL, TGL-H, EHL, ADL-S), `mtl.c` (MTL, ARL-S), `lnl.c`, `ptl.c` (PTL, WCL) as `ChipInfo` (cores, host-managed and init masks, the IPC layout, the SRAM window layout, ROM status register and init timeout, SSPs, D0i3 offset, `PROCEN_FMT`, the boot flow, ICCMAX, the HPRO core, the IPC4 manifest offset); the `pci-*.c` tables (35 ids) → `Board` with the IPC versions and default; the class check of `hda_dsp_probe_early()` | `quirks.rs` |
 | IPC3 (`header.h`, `info.h`, `pm.h`, `trace.h`, `abi.h`): `sof_ipc_cmd_hdr` and the `GLB`/`CMD` codes, `sof_ipc_reply` with `sof_ipc3_get_reply()`'s checks, `sof_ipc_fw_ready` and `sof_ipc_fw_version`, the extended window list → mailbox layout (`ipc3_get_windows()`), `PM_GATE`/`CORE_ENABLE`/`CTX_*` messages, the cAVS 1.8+ compact `PM_GATE`, the `HDA_PM_*` flags, the panic magic and codes, ABI compatibility | `wire/ipc3.rs` |
 | IPC4 (`ipc4/header.h`, `ipc4.c`): the 64-bit header with its fields and builders (global, module, `LARGE_CONFIG_GET/SET`, `FW_CONFIG`, `SET_DX`, `SET_D0IX`, `LOAD_LIBRARY[_PREPARE]`, `FW_READY`), reply matching, the `ipc4_status[]` table and `sof_ipc4_check_reply_status()`'s classes, notification types and their payload sizes, `sof_ipc4_dx_state_info`, the `FW_CONFIG` tuple walk | `wire/ipc4.rs` |
@@ -99,7 +99,7 @@ Deviations from Linux, each deliberate:
 
 ```text
 src/lib.rs        crate docs: layers, ownership, concurrency, waiting, Lifecycle, kernel wiring
-src/regs.rs       hw::regs! maps HDA (BAR 0) and DSP (BAR 4), bitfields, PP/SPIB/cfg offsets
+src/regs.rs       hw::regs! maps HDA (BAR 0) and DSP (BAR 4), BAR 4 bitfields, cfg offsets; BAR 0 layouts from hda-core
 src/wire/         ipc3, ipc4, image (XMan, Reef, $AE1/$AM1), fsr, oops, bdl
 src/quirks.rs     ChipInfo rows, IpcLayout, Boot, PCI_TABLE, Board, board_for
 src/dsp.rs        core power/reset/stall, ACE subsystem/primary core, interrupt enables
@@ -135,7 +135,7 @@ hands it over; a library load fences its payload and BDL as the boot does.
 | `wire::ipc4` | T3 | proptests (reply matching, module header fields, tuple walk bounds); Linux encodings pinned (`FW_CONFIG`, `LOAD_LIBRARY`, `SET_D0IX`); Kani `ipc4_reply_answers_request`, `ipc4_notification_types_roundtrip`, `tuples_stay_in_bounds` |
 | `wire::ipc3` | T3 | proptests (panic codes, command headers, window elements, the window fold); `FW_READY` round trip, reply checks, compact `PM_GATE`; Kani `ipc3_panic_doorbell`, `ipc3_cmd_fields_partition`, `windows_fold_safely` |
 | `wire::image` | T3 | unit tests (each format round trip, inconsistent elements, bad sizes, block types, the wrong platform offset); proptests: every parser total on arbitrary bytes, mutated images never panic; Kani `ext_manifest_bounds`, `reef_bounds` |
-| `wire::{fsr, oops, bdl}` | T3 | Linux's lines pinned; proptests (fields partition, decode total, plan covers the buffer, Skylake fills partition the payload); Kani `fsr_fields_partition`, `cl_plan_covers_buffer`, `bdl_entry_roundtrip`, `skl_chunk_in_bounds`, `skl_fills_partition_the_payload` |
+| `wire::{fsr, oops, bdl}` | T3 | Linux's lines pinned; proptests (fields partition, decode total, plan covers the buffer, Skylake fills partition the payload); Kani `fsr_fields_partition`, `cl_plan_covers_buffer`, `skl_chunk_in_bounds`, `skl_fills_partition_the_payload` |
 | `dsp` | T3 | proptest and Kani `cores_enabled_is_per_core`; sequences exercised by every boot |
 | `ipc::rom_purge` | T3 | unit test; Kani `rom_purge_fields` |
 | `cldma`, `CodeLoader::write_skl_bdl`/`fill` | T2 | register offsets against `hda.h`/`hda-loader-skl.c`; the one-entry BDL and alignment refusals; exercised by every Skylake boot and its faults |
@@ -145,8 +145,10 @@ hands it over; a library load fences its payload and BDL as the boot does.
 | futures | T1 | `tests/send.rs`: every control future `Send` over `ZeroMmio` + `ZeroConfig` + `HostDma` + `NopHal` |
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown`, `x86_64-unknown-none`; the model and demo under `wasm32-wasip1`/wasmtime; Miri: see below |
 
-Counts: 50 unit tests (16 of them proptests), 58 scenario, property,
-audit and `Send` tests, 15 Kani harnesses (`scripts/kani.sh -p sof`).
+Counts: 49 unit tests (15 of them proptests), 58 scenario, property,
+audit and `Send` tests, 14 Kani harnesses (`scripts/kani.sh -p sof`); the
+BDL entry's round trip moved with its codec to `hda-spec`, the
+capability walk's bound to `hda-core`.
 
 Miri clean on the unit, bring-up, IPC, fault, Skylake and library tests (`PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-sof --lib --test bringup --test ipc --test faults --test skl --test library`).
 
@@ -193,19 +195,30 @@ On Skylake the image buffer is the code-loader DMA buffer: up to
 128 KiB of it is used, filled once per 128 KiB of payload, so it need not
 hold the whole payload; it and the BDL must be 128-byte aligned.
 
-## Toward a shared HD Audio layer
+## The shared HD Audio layer
 
-The stream descriptor, capability list and controller reset code here and
-in `pure-hda` describe the same HD Audio controller: the `SD_*` registers
-and their reset/run/BDL-pointer sequences, `GCAP`/`GCTL`/`INTCTL`/`INTSTS`,
-the BDL entry codec, the `LLCH` capability walk (PP, SPIB, ML, GTS, DRSM)
-and the link reset. They are copied, not shared (no driver → driver edge).
-A `family` crate (`drivers/sound/hda-core`: the register map, `bitfield!`s,
-the BDL codec and the stream reset/start/stop/hw-params sequences over
-`M: Mmio`, with their proofs) would let both depend on one copy; the
-HD Audio *spec* part (stream format codec, BDL) could instead be a
-`spec/hda` crate. A cohesion pass should decide; nothing in this crate's
-API would change but its imports.
+The HD Audio controller in BAR 0 is the one `pure-hda` drives, and the
+two crates share what is the same register traffic or the same bytes
+(cohesion pass 5), the way Linux shares `include/sound/hda_register.h`
+and `sound/hda/core/ext`:
+
+* `hda-spec` (`spec/hda`): the BDL entry codec (`BdlEntry`, used by
+  `wire::bdl`'s code-loader plan, `CodeLoader` and the model) and the
+  stream format word (`SD_FORMAT` is typed `StreamFormat`).
+* `hda-core` (`drivers/sound/hda-core`, a family crate): the `GCAP`,
+  `GCTL`, `INTCTL` layouts, the stream descriptor block (`sd`, `sd_base`,
+  `SdCtl`, `SdSts`), the capability header and the PP/SPB registers,
+  `EM2`/`D0I3C`, re-exported from `regs`; the `LLCH` walk (`Caps`,
+  `hda_dsp_ctrl_get_caps()`); and the stream steps both drivers take
+  identically (BDL pointer set/clear, status acknowledge, cleanup).
+
+The stream reset/run/stop sequences, the link reset and `hw_params`
+stay here: SOF's `hda_dsp_stream_*` and `hda_dsp_ctrl_link_reset()`
+differ from `snd_hdac_stream_*` and `snd_hdac_bus_*_link_reset()` in
+access width (dword updates that skip an unchanged write, against
+`pure-hda`'s byte updates), wait conditions, settle delays and what a
+timeout means. The BAR 0 map keeps SOF's `SOF_HDA_*` names, so traces
+read as `hda.h` does; `INT_ALL_STREAM` stays SOF's eight bits.
 
 ## Known gaps
 

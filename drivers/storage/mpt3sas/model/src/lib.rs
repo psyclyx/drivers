@@ -40,26 +40,28 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use hw::{BusAddr, Instant, Segment};
+use mpi2::desc::{ReplyDescriptor, RequestDescriptor, UNUSED};
+use mpi2::function;
+use mpi2::ioc_init::{IocInit, RDPQ_DEPTH_MIN};
 use mpt3sas::quirks::MpiVersion;
 use mpt3sas::regs::{
     self, HostDiagnostic, HostInterruptMask, HostInterruptStatus, IocState, MPI2_DOORBELL_USED,
     WRITE_SEQUENCE_KEYS,
 };
+use mpt3sas::wire::IocStatus;
 use mpt3sas::wire::config::{
     self as cfgw, ConfigReply, ConfigRequest, IocPage8, Page, PageHeader, SasDevicePage0,
     SasIoUnit0Phy, action, device_info,
 };
-use mpt3sas::wire::desc::{ReplyDescriptor, RequestDescriptor, UNUSED};
 use mpt3sas::wire::event::{
     self as ev, DISC_RC_COMPLETED, DISC_RC_STARTED, Discovery, EVENT_DATA, EventReply, ExpStatus,
     MAX_TOPO_ENTRIES, TopoPhy, TopologyChangeList, code,
 };
-use mpt3sas::wire::ioc::{self, IocFacts, IocInit, PortFacts, default_reply};
+use mpt3sas::wire::ioc::{self, IocFacts, PortFacts, default_reply};
 use mpt3sas::wire::scsi_io::{
     RSP_TM_COMPLETE, ScsiIo, ScsiIoReply, TaskMgmt, TaskMgmtReply, TaskType, state,
 };
 use mpt3sas::wire::sgl::{self, SgeFormat};
-use mpt3sas::wire::{IocStatus, function};
 use scsi::{Direction, Status};
 use scsi_model::ScsiModel;
 use sim::regfile::DwordRegs;
@@ -773,7 +775,7 @@ impl Mpt3sasModel {
     fn ioc_init(&mut self, i: &IocInit) -> IocStatus {
         if i.msg_version >> 8 != 2
             || i.reply_free_queue_depth == 0
-            || i.reply_descriptor_post_queue_depth < ioc::RDPQ_DEPTH_MIN
+            || i.reply_descriptor_post_queue_depth < RDPQ_DEPTH_MIN
             || !i.reply_descriptor_post_queue_depth.is_multiple_of(16)
             || i.system_request_frame_size == 0
             || i.host_msix_vectors > self.cfg.facts.max_msix_vectors

@@ -58,10 +58,10 @@ completion gap):
   whose C2H answer (by id and optional sequence) is awaited while every
   other packet is delivered to the caller (`rtw_coex_info_request()`'s
   shape).
-* **PCIe buffer-descriptor rings** ([`ring`](src/ring.rs), [`tx`](src/tx.rs),
-  [`rx`](src/rx.rs), [`rsvd`](src/rsvd.rs)): the `wp`/`rp` arithmetic of
-  `avail_desc()`, `rtw_pci_tx_isr()` and `rtw_pci_get_hw_rx_ring_nr()`
-  as a `Copy` value (Kani); a TX queue's ring (two-entry descriptors, the
+* **PCIe buffer-descriptor rings** ([`tx`](src/tx.rs), [`rx`](src/rx.rs),
+  [`rsvd`](src/rsvd.rs)) over the family crate's `realtek::ring::BdIndex`
+  (the `wp`/`rp` arithmetic of `avail_desc()`, `rtw_pci_tx_isr()` and
+  `rtw_pci_get_hw_rx_ring_nr()`, shared with rtw89; Kani there); a TX queue's ring (two-entry descriptors, the
   packet descriptor in ring memory, the frame as the caller's `Segment`,
   inline payloads for H2C packets, forced queue selects); the RX ring
   (tag check, Linux's descriptor checks and drops, C2H events, NAPI
@@ -133,7 +133,7 @@ never raises the mask); a buffer the descriptors cannot reach is
 | Component | Tier | Evidence |
 |-----------|------|----------|
 | everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; wasm demo under wasmtime |
-| `ring` (`BdIndex`, `avail_desc`) | T3 | Kani: TX avail is Linux's expression and holds one back, `tx_advance` takes exactly it; `tx_recalc` is `rtw_pci_tx_isr()`'s count and refuses unpublished indexes; RX filled + advance meets the device; proptests against Linux's literal expressions |
+| ring index arithmetic | T3 | in the family crate `realtek::ring` (`BdIndex`, `avail_desc`): its Kani harnesses and proptests check TX avail against `avail_desc()` (one held back), `tx_recalc` against `rtw_pci_tx_isr()`'s count (unpublished indexes refused), RX recalc + advance meeting the device |
 | `wire::bd` | T3 | Kani: TX/RX descriptor round trips, `psb_len` is Linux's and covers the packet, RX tag sequence; proptests |
 | `wire::efuse` | T3 | Kani: every header decodes into range; replay of any 10-byte map never writes out of bounds; proptest against a direct model of the log; unit: one- and two-byte headers, Linux's defaults |
 | `fifo` | T3 | Kani: the layout is stacked below the top with the driver's pages at the boundary (both CPU families, any size, CSI pages), H2C queue inside the FIFO and its free count; unit: every chip row's numbers |
@@ -146,11 +146,11 @@ never raises the mask); a buffer the descriptors cannot reach is
 | bring-up, data path, H2C/C2H, recovery | T2 | 32 scenario tests against the model: every chip row brought up (3081 reserved page + DDMA with memories compared byte for byte; 8051 window), probe (e-fuse, MAC address, feature report, powered off after), PCIe PHY rows per chip and DMI-disabled ASPM, MAC left on, stop/restart, FIFO and queue-map registers; frames out and back, forced queue selects, wrap-around and back-pressure, NAPI budget, C2H on the RX ring, rings moved as buffers + state, interrupt masking, flushes, refused rings and memory; mailboxes in turn and busy, H2C packet sequences, H2C query with other C2Hs delivered and its timeout, reserved pages after bring-up, firmware crash → restart, LPS deep PG/LCLK, TX-idle gating, ASPM L1 users; faults: no power (with the `PFM_WOWL` retry), beacon/DDMA stuck, checksum, firmware hang, bad key, 8051 report and ready, LLT stuck (both families), H2C queue mismatch, e-fuse stuck, bad file, vanish |
 | audit | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over bring-up, a frame round trip with its reclaim, a mailbox command and an H2C packet on RTL8822BE and RTL8723DE: no findings; surprise removal at every one of the 323 (RTL8822BE), 2405 (RTL8723DE, the 8051 window) and 2382 (the RTL8821CE probe, e-fuse dump included) register accesses ends `Gone` or `Ok` with no lost read |
 
-Counts: 39 unit tests (incl. 17 proptests), 37 integration tests, 1 model
-test, 21 Kani harnesses (`scripts/kani.sh -p rtw88`, all verified). Miri:
+Counts: 36 unit tests (incl. 15 proptests), 37 integration tests, 1 model
+test, 17 Kani harnesses (`scripts/kani.sh -p rtw88`, all verified). Miri:
 `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-rtw88
 --lib --test bringup --test datapath --test control --test faults`: the
-unit tests pass (39); the scenario tests are slow under Miri and were
+unit tests pass (36); the scenario tests are slow under Miri and were
 not run to completion (the first three bring-up tests passed).
 
 The power sequences and PCIe PHY parameter tables (`src/seq.rs`) are
@@ -196,15 +196,24 @@ What would lift into a `spec/ieee80211` once the wireless lanes agree
 
 * `RxDesc`'s rate, bandwidth, CRC/ICV errors and TSF are an rtw88
   encoding of the radiotap-like receive status every transport produces;
-* `TxQueue::for_ac()` is `ac_to_hwq[]`: the AC numbering is 802.11's, the
-  queue is the transport's;
+* `TxQueue::for_ac()` is `ac_to_hwq[]`: it takes mac80211's AC numbering
+  (`IEEE80211_AC_VO` = 0 .. `_BK` = 3, not 802.11's ACI), the queue is
+  the transport's;
 * the TX descriptor's rate/aggregation/security fields are decided by the
   MAC from the 802.11 header and station state; a shared TX-control
-  record would let one MAC fill rtw88's and rtw89's;
-* rtw88 and rtw89 share the 12-bit host/device index register format and
-  the reserved-1 TX ring rule; their `BdIndex` types are copies, which a
-  Realtek `family` crate (`drivers/wireless/realtek-common`?) could hold
-  with the H2C/C2H mailbox shape, if a third Realtek driver arrives.
+  record would let one MAC fill rtw88's and rtw89's.
+
+Cohesion pass 5 lifted none of these: no two drivers share any of them
+in code (the rate and bandwidth fields are vendor codes, `for_ac()` has
+no counterpart in rtw89), so a `spec/ieee80211` would have no second
+consumer until a MAC layer exists.
+
+What it did lift: the 12-bit host/device index register format, the
+reserved-1 TX ring rule and the `wp`/`rp` arithmetic, which rtw88 and
+rtw89 had as copies, are `BdIndex` in the Realtek family crate
+(`drivers/wireless/realtek`). The H2C/C2H formats and mailboxes, the
+power-sequence forms, the e-fuse (only rtw88 parses one) and the
+buffer-descriptor layouts differ between the generations and stay here.
 
 ## Known gaps
 

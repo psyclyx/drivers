@@ -19,7 +19,7 @@ E823 or E830 PF with a minimal firmware behind its admin queue.
 |------|-------------|
 | Identity | `ice_pci_tbl` (49 ids): `ice_set_mac_type()` → E810, generic (E822/E823), generic 3K (E825), E830/E835; `MacInfo` rows (expected API 1.5 / 1.7, ring limit 8160 / 8096, package segment and signature type, link status length, sideband); `Features` from `ice_init_feature_support()`'s id/MAC part (DSCP, PHY_RCLK, MBX_LIMIT, GCS, TXTIME); the E822 "SI default" id is refused (`ICE_MAC_UNKNOWN`) |
 | Reset | `ice_pf_reset()` (global reset in progress → `ice_check_reset()` instead; `PFGEN_CTRL.PFSWR` and its self-clear), `ice_check_reset()` (`GLGEN_RSTAT.DEVSTATE` under the `GLGEN_RSTCTL.GRSTDEL` bound, `GLNVM_ULD` loads), `ice_reset(CORER/GLOBR)` via `GLGEN_RTRIG`; reset warnings from `PFINT_OICR.GRST` fail the controller until rebuilt |
-| Control queues | `ControlQueue` for the admin queue and the PF mailbox (`ADMINQ`/`MAILBOXQ` register sets): ring init (`ice_cfg_cq_regs()` with the base read-back), receive buffers posted and re-posted, `ARQT = len - 1`, shutdown, `ice_check_sq_alive()`; sync `submit`/`poll` (head-based completion as `ice_sq_done()`, response length checked) and `receive` (events with their message, `ERR` reported); error indication clearing (`VFE`/`OVFL`/`CRIT`); the async `command` wrapper with Linux's 1 s bound and critical-vs-timeout distinction; the admin init retry ladder on firmware errors (`ICE_CTL_Q_ADMIN_INIT_TIMEOUT`) with Queue Shutdown between tries |
+| Control queues | `libie::cq::ControlQueue` (as `cq::ControlQueue`, in this crate's errors) for the admin queue and the PF mailbox (`ADMINQ`/`MAILBOXQ` register sets): ring init (`ice_cfg_cq_regs()` with the base read-back), receive buffers posted and re-posted, `ARQT = len - 1`, shutdown, `ice_check_sq_alive()`; sync `submit`/`poll` (head-based completion as `ice_sq_done()`, response length checked) and `receive` (events with their message, `ERR` reported); error indication clearing (`VFE`/`OVFL`/`CRIT`); the async `command` wrapper with Linux's 1 s bound and critical-vs-timeout distinction; the admin init retry ladder on firmware errors (`ICE_CTL_Q_ADMIN_INIT_TIMEOUT`) with Queue Shutdown between tries |
 | Commands | Get Version + `ice_aq_ver_check()`, Queue Shutdown, Request/Release Resource (NVM, global config lock with its in-progress/done states, the owner's-timeout poll of `ice_acquire_res()`, the retrying release), List Device/Function Capabilities (`ice_parse_common_caps()` and the device/function parts, port-limited recalculation), Clear PF Configuration, Clear PXE Mode, Manage MAC Read, Get Switch Configuration (paged), NVM Read of Shadow RAM (sector-chunked, under the NVM lock), Query Scheduler Resources, Get Default Topology, Add/Delete Scheduler Elements, Get Link Status (LSE on/off, V1/V2 lengths), Set Event Mask, Set MAC Configuration, Add/Free VSI, Add Switch Rules, Add/Disable Tx LAN Queues, Download Package, Get Package Info List, Upload Section, Update Package, Get/Set VLAN Mode, Set Port Parameters, Get/Add Recipe, Get/Set RSS LUT and key, Get PHY Capabilities, Set PHY Configuration, Restart Autonegotiation |
 | DDP package | `wire::ddp`: `ice_verify_pkg()` plus bounds checks on every table Linux trusts (device, NVM and buffer tables, signing segments), `ice_find_seg_in_pkg()`, section enumeration with `ice_pkg_enum_section()`'s validation, the metadata section, `ice_chk_pkg_version()`, the NVM compatibility check, the download order of `ice_download_pkg_with_sig_seg()` / `ice_dwnld_cfg_bufs()` including the held-back "hunk" that carries the last flag and the metadata-buffer stop, Get Package Info List and `ice_get_ddp_pkg_state()`; `Controller::load_package` takes the global config lock (or finds the work done), retries signature refusals five times 20 ms apart, maps firmware errors with their offset and info, releases the lock |
 | Tx scheduler | Query Scheduler Resources (`max_children` per layer), the default topology, `ice_sched_rm_dflt_nodes()` (leaf first, then the first branch bottom-up), `ice_sched_get_vsi_layer()` / `_qgrp_layer()`, the PF VSI's branch on TC 0 (one generic node per layer from the software entry point to the queue-group layer, default bandwidth), LAN queues as leaves of that group; `vsi_child_nodes()` (`ice_sched_calc_vsi_child_nodes()`) as a pure function |
@@ -58,7 +58,7 @@ TCAM hints, the package buffer builder, Upload Section, Update Package),
 |--------|----------|
 | `regs` | BAR0 registers with `ice_hw_autogen.h` names and bitfields, one `hw::regs!` map (`ICE`; interrupt routing and ITR rows `unordered`), `CqRegs` for the admin queue and mailbox |
 | `wire` | `aq` (descriptor, flags, opcodes, return codes, Get Version, resources), `caps`, `ctx` (packed contexts), `ddp`, `sched`, `vsi` (VSI context, switch configuration, MAC rules), `txq`, `link`, `nvm`, `desc` (LAN descriptors), `vlan` (VLAN mode, port parameters, recipes, metadata init, labels, boost TCAM updates), `rss` (LUT types, key, default table), `phy` (capabilities, configuration, FEC/flow control, PHY type speeds, restart): pure encode/decode, also what the model uses |
-| `cq` | `ControlQueue<D>`: sync primitives over two caller buffers |
+| `cq` | `ControlQueue<D>` = `libie::cq::ControlQueue<D, Vocab>`: sync primitives over two caller buffers; the `ADMIN` and `MAILBOX` geometries |
 | `ctrl` | `Controller<M, D>`, `Config`, `Timeouts`, `Retries`, `State`, `Detected`, `Vsi`, `Service`; `ctrl::vlan` (the post-download VLAN mode), `ctrl::rss`, `ctrl::phy` (`LinkPolicy`, `LinkSetup`): more `impl Controller` blocks over the same admin queue |
 | `tx` / `rx` | `TxQueue<M, D>`, `RxQueue<M, D>` over `hw::DescRing` |
 | `irq` | `IrqHandle<M>`, `Irq`, `IrqEvents`, `classify`, routing values |
@@ -92,33 +92,36 @@ Values and contexts:
 
 | Component | Tier | Evidence |
 |-----------|------|----------|
-| `wire::ctx` (packed contexts) | T3 | Kani: `put`/`get` round-trip and leave every other bit alone (every position and width in 8 bytes); both Linux tables disjoint and in bounds; the Rx and Tx contexts round-trip for every value of the fields the driver sets. Proptests: bit-level model of `put`, context round-trips; a unit test pins Linux's setup against the dword layout |
-| `wire::aq` | T3 | Kani: descriptors round-trip; `with_buffer` carries address, length, `BUF`, `LB` exactly above 512; return codes round-trip and ignore the firmware byte; `ice_aq_ver_check()` refuses only newer majors; resource grants follow `ice_aq_req_res()` (status field for the global lock). Proptests |
+| `wire::ctx` (packed contexts) | T3 | Kani: both Linux tables disjoint and in bounds; the Rx and Tx contexts round-trip for every value of the fields the driver sets (the bit-string codec `libie::ctx` and its harnesses moved to `libie`). Proptests: context round-trips; a unit test pins Linux's setup against the dword layout |
+| `wire::aq` | T3 | Kani: `ice_aq_ver_check()` refuses only newer majors (the descriptor, return code and resource-grant harnesses moved to `libie`). Proptests |
 | `wire::ddp` | T3 | Kani: an accepted section lies inside its buffer past the header; `Package::parse` is total on short blobs and names segments inside them; version check is exactly 1.3. Proptests: arbitrary blobs never panic and plan only whole buffers; unsigned packages send every plain buffer with one last flag; unit tests of the signed hunk order, refusals, `ice_get_ddp_pkg_state()` |
 | `wire::sched` | T3 | Kani: VSI layer between entry point and queue-group layer (5 and 9 layers); child nodes hold their queues; default-node removal spares root and TCs and deletes the leaf first. Proptests |
 | `wire::vlan` | T3 | Kani: `ice_gen_key_word()` refuses overlapping masks and encodes every bit as Linux's four two-bit codes; the boost update buffer is valid with exactly the Rx and Tx sections, 4-aligned, each holding the entry with only the first key byte pair rewritten; `ice_update_recipe_lkup_idx()` changes one lookup (and its mask) and nothing else; VLAN mode parameters round-trip and Linux's DVM/SVM sets are valid. Proptests; unit tests pin the metadata-init request, the key word example of Linux's comment, the default recipe updates |
 | `wire::rss` | T3 | Kani: `rss_size` is in 1..=min(queues, entry width, 256) and every default entry names one of them; LUT flags round-trip for every type and global index. Proptests |
 | `wire::phy` | T3 | Kani: a single known PHY type has exactly one speed, two words or several bits none; a configuration copied from capabilities compares equal; `ice_cfg_phy_fc()` touches only the pause bits and reads back its mode; `ice_phy_cfg()`'s configuration advertises only baseline PHY types (all when none match), FEC options within the baseline's, the requested flow control, automatic link update and exactly the requested link enable. Proptests (round-trips, the same properties over random inputs); unit tests pin Linux's speed table |
-| `wire::desc`, `rx::dbuf`, `wire::link`, `wire::vsi`, `wire::caps`, `wire::nvm`, `irq::classify`, `cq::Geometry` | T3 | Kani: Tx data descriptors round-trip with `DTYPE` 0; context descriptors round-trip (TSO and the outer tag independently); the VSI context round-trips in SVM and DVM; chunks never exceed 16 KiB − 1; offsets encode exactly their lengths; `dbuf` exact; speeds round-trip; `order_base_2` is the ceiling log for every `u16`; PF/VSI arithmetic; Shadow RAM reads stay in a sector; `ice_misc_intr()` requests a PF reset only for unhandled PCI/ECC; valid geometries fit. Proptests |
-| `cq::ControlQueue` | T2 | unit tests (geometry, start, one-at-a-time, completion on head, event re-post); scenario tests against the model's firmware: timeouts, critical errors, the retry ladder, overflow, the mailbox |
+| `wire::desc`, `rx::dbuf`, `wire::link`, `wire::vsi`, `wire::caps`, `wire::nvm`, `irq::classify` | T3 | Kani: Tx data descriptors round-trip with `DTYPE` 0; context descriptors round-trip (TSO and the outer tag independently); the VSI context round-trips in SVM and DVM; chunks never exceed 16 KiB − 1; offsets encode exactly their lengths; `dbuf` exact; speeds round-trip; `order_base_2` is the ceiling log for every `u16`; PF/VSI arithmetic; Shadow RAM reads stay in a sector; `ice_misc_intr()` requests a PF reset only for unhandled PCI/ECC. Proptests |
+| `cq::ControlQueue` | T2 | `libie::cq`'s unit tests and Kani `valid_geometries_fit`; `cq` geometry unit test; scenario tests against the model's firmware: timeouts, critical errors, the retry ladder, overflow, the mailbox |
 | `ctrl::Controller` | T2 | 64 scenario tests against the model (E810, E823 with a 5-layer scheduler, E830): bring-up, discovery, package (unsigned, signed, signature retries, busy lock, preloaded, malformed, wrong segment), the VLAN mode (DVM with its recipes, port and boost entries; a package or firmware without DVM; the SVM fallback and its failure; the mode refused outside the post-download window; another function's package read, not configured; forgotten on a global reset), RSS (default table and key, the queue bound, caller tables, refused sizes and VSIs, safe mode, an ignored refusal), the PHY (link down until configured, unchanged on a repeat, set_link, restart without configuration refused, speeds the partner lacks, FEC and flow control requests and the FEC fallback, no media, the default-configuration report mode and lenient mode on API 1.7.3, `EMODE`), VSI branch and filters, queues in firmware and hardware, link events through the misc vector, global reset and rebuild, shutdown; faults (hung and critical firmware, command refusals, stuck PF reset, global reset at probe, blank NVM, stuck Rx queue, PHY firmware loading, vanish, reset warning) |
 | `tx`, `rx` | T2 | unit tests over `ArrayMmio`; scenario tests: frames each way, VLAN insertion (`L2TAG1` in SVM, the context descriptor's `L2TAG2` in DVM), TSO context, jumbo frames over buffers, filtering, the tail's 8-alignment, loopback and queue interrupts, moving queues between contexts |
 | fences and syncs | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` against `ICE` over bring-up, a frame each way, an event, teardown (E810 and E830): no findings |
 | surprise removal | T2 | `tests/audit.rs`: `Removal` at every one of the 274 (E810) / 250 (E823) register accesses of a bring-up to link (now with the VLAN mode, RSS and the PHY configuration): every run ends `Gone` or `Ok` with no read lost. The sweep found one bug: a command whose poll saw the device gone stayed in flight, so the next command (after an ignored release) reported `CommandInFlight` instead of `Gone`; the command is now abandoned on any poll error |
 
-Counts: 77 unit tests (30 of them proptests), 64 integration tests, 2
-model tests, 36 Kani harnesses (`scripts/kani.sh -p ice`). wasm32 and
+Counts: 68 unit tests (the descriptor, queue and bit-string tests moved to
+`libie`), 64 integration tests, 2
+model tests, 30 Kani harnesses (`scripts/kani.sh -p ice`; 6 moved to `libie`). wasm32 and
 `*-unknown-none` builds in the gate; `ice_wasm_demo` runs under wasmtime.
 
 ## Control-future sizes
 
 `size_of_val` over `NopHal`/`ZeroMmio`/`HostDma` (`tests/send.rs`):
-`reset` 1088 B, `discover` 1160 B, `load_package` 1712 B (with the VLAN
-mode), `add_vsi` 816 B (with RSS), `start_tx_queue` 640 B, `command`
-440 B, `configure_link` 696 B, `configure_rss` 544 B. Command buffers
+`reset` 1088 B, `discover` 1208 B, `load_package` 1760 B (with the VLAN
+mode), `add_vsi` 864 B (with RSS), `start_tx_queue` 688 B, `command`
+488 B, `configure_link` 744 B, `configure_rss` 592 B (48 B more than
+before `libie`: its `command` future keeps the register handle and the
+`Bound` it was given). Command buffers
 never live in a future: responses are parsed straight out of the DMA
-buffer through `cq::Window` (a `ByteSource`), and requests are small
-arrays, the caller's package bytes, or `cq::Data::Gen` (a 4 KiB section
+buffer through `libie::cq::Window` (a `ByteSource`), and requests are small
+arrays, the caller's package bytes, or `libie::cq::Data::Gen` (a 4 KiB section
 request, a 2 KiB RSS table) generated into the command buffer.
 
 ## Performance
@@ -134,7 +137,7 @@ numbers not measured this wave.
 
 ```text
 cfg  = Config::for_pci(PciKey::read_from(&pci_config))?
-aq   = ControlQueue::new(ADMINQ, sq_mem, rq_mem, Geometry::ADMIN)?   // 192 + 4 KiB, 192 × (32 + 4 KiB)
+aq   = ControlQueue::new(ADMINQ, sq_mem, rq_mem, cq::ADMIN)?        // 192 + 4 KiB, 192 × (32 + 4 KiB)
 ctrl = Controller::new(bar0, aq, cfg)?
 ctrl.reset(hal).await?; ctrl.discover(hal).await?
 ctrl.load_package(hal, ice_pkg).await?          // the caller's /lib/firmware/intel/ice/ddp/ice.pkg; sets the VLAN mode
@@ -151,24 +154,20 @@ Without a package Linux runs in "safe mode" (one queue, no RSS); this
 driver simply proceeds without `load_package` (the VSI and queues work,
 the parser is firmware's default).
 
-## What would lift into a shared Intel family crate
+## Shared with i40e: `libie`
 
-Wave 8 kept each AdminQ in its driver (lane D's i40e has its own). What
-is the same and should move once, with its proofs, into `intel-eth` (or a
-new Intel admin-queue family crate) in a cohesion pass:
-
-* `wire::aq`: `struct libie_aq_desc`, the flags, `enum libie_aq_err`, Get
-  Version, Request/Release Resource and the response helpers — Linux
-  already shares these as `libie/adminq.h`;
-* `cq::ControlQueue` and `Geometry`: the ring pair, indirect buffers,
-  head-based completion, event receive and re-post, error clearing —
-  i40e's `i40e_adminq.c` and ice's `ice_controlq.c` are the same protocol
-  over different register offsets (`CqRegs`); the `ICE_CQ_INIT_REGS`
-  macro and i40e's `i40e_adminq_init_regs()` differ only in names;
-* the `command` wrapper's critical-vs-timeout rule and the resource
-  acquire/release loops;
-* `irq::dyn_ena` and the `GLINT_DYN_CTL`/`PFINT_DYN_CTL` shapes, which
-  are near-identical.
+The admin queue protocol is the family crate `libie` (Linux's
+`libie/adminq.h` and the control queue `ice_controlq.c` and
+`i40e_adminq.c` both carry): the descriptor, flags and return codes, the
+generic opcodes, `ControlQueue` over a `CqRegs` value (`regs::ADMINQ`,
+`regs::MAILBOXQ`) with the `command` wrapper's critical-vs-timeout rule,
+capability records, Request/Release Resource and the grant, and the
+context bit-string codec. ice keeps its opcodes and command layouts, Get
+Version and `ice_aq_ver_check()`, its capability structs, its context
+tables, the resource acquire/release loops (i40e's differ) and its error
+names (`libie`'s map onto them). Not lifted: `irq::dyn_ena` and the
+`GLINT_DYN_CTL`/`PFINT_DYN_CTL` shapes (interrupt plumbing, not the admin
+queue; i40e's register has other fields) and the 16-byte Tx descriptor.
 
 Nothing from `intel-eth` was reused: its descriptors, `EERD`/`MDIC`/
 `SWSM` protocols and filter encodings are the igb/ixgbe generation's; the

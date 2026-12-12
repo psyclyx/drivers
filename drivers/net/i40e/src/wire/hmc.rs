@@ -6,10 +6,12 @@
 //!
 //! A context is a little-endian bit string; each field has a least
 //! significant bit and a width. Linux writes each field with a store of
-//! the C type that holds it, masked and shifted; [`set_bits`] writes the
-//! same bits byte by byte, so the result does not depend on the field's
-//! C type or the machine's endianness. The tables are Linux's, row for
-//! row.
+//! the C type that holds it, masked and shifted; [`libie::ctx::set_bits`]
+//! writes the same bits byte by byte, so the result does not depend on the
+//! field's C type or the machine's endianness. The tables are Linux's,
+//! row for row.
+
+use libie::ctx::Field;
 
 /// Bytes of a Tx queue context Linux clears and writes
 /// (`I40E_HMC_OBJ_SIZE_TXQ`).
@@ -17,23 +19,12 @@ pub const TXQ_CTX_LEN: usize = 128;
 /// Bytes of an Rx queue context (`I40E_HMC_OBJ_SIZE_RXQ`).
 pub const RXQ_CTX_LEN: usize = 32;
 
-/// One context field (`struct i40e_context_ele` without the C offsets).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CtxField {
-    /// The field's name in `struct i40e_hmc_obj_*`.
-    pub name: &'static str,
-    /// Width in bits.
-    pub width: u8,
-    /// Least significant bit in the context.
-    pub lsb: u16,
-}
-
-const fn f(name: &'static str, width: u8, lsb: u16) -> CtxField {
-    CtxField { name, width, lsb }
+const fn f(name: &'static str, width: u32, lsb: u32) -> Field {
+    Field::new(name, width, lsb)
 }
 
 /// `i40e_hmc_txq_ce_info[]`.
-pub const TXQ_FIELDS: [CtxField; 18] = [
+pub const TXQ_FIELDS: [Field; 18] = [
     f("head", 13, 0),
     f("new_context", 1, 30),
     f("base", 57, 32),
@@ -57,7 +48,7 @@ pub const TXQ_FIELDS: [CtxField; 18] = [
 ];
 
 /// `i40e_hmc_rxq_ce_info[]`.
-pub const RXQ_FIELDS: [CtxField; 21] = [
+pub const RXQ_FIELDS: [Field; 21] = [
     f("head", 13, 0),
     f("cpuid", 8, 13),
     f("base", 57, 32),
@@ -80,70 +71,6 @@ pub const RXQ_FIELDS: [CtxField; 21] = [
     f("lrxqthresh", 3, 198),
     f("prefena", 1, 201),
 ];
-
-/// The mask of a `width`-bit field.
-#[inline]
-#[must_use]
-pub const fn field_mask(width: u32) -> u64 {
-    if width >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << width) - 1
-    }
-}
-
-/// Write the low `width` bits of `value` at bit `lsb` of the
-/// little-endian bit string `buf`, leaving every other bit as it was
-/// (`i40e_write_byte()` .. `i40e_write_qword()`). Bits past the end of
-/// `buf` are dropped.
-#[inline]
-pub fn set_bits(buf: &mut [u8], lsb: u32, width: u32, value: u64) {
-    let width = if width > 64 { 64 } else { width };
-    let v = value & field_mask(width);
-    let mut done = 0u32;
-    while done < width {
-        let bit = lsb + done;
-        let byte = (bit / 8) as usize;
-        let shift = bit % 8;
-        let room = 8 - shift;
-        let take = if width - done < room {
-            width - done
-        } else {
-            room
-        };
-        let mask = (((1u16 << take) - 1) << shift) as u8;
-        let chunk = ((((v >> done) & 0xFF) as u16) << shift) as u8 & mask;
-        if let Some(b) = buf.get_mut(byte) {
-            *b = (*b & !mask) | chunk;
-        }
-        done += take;
-    }
-}
-
-/// Read `width` bits at bit `lsb` (the inverse of [`set_bits`]; bits past
-/// the end of `buf` read zero).
-#[inline]
-#[must_use]
-pub fn get_bits(buf: &[u8], lsb: u32, width: u32) -> u64 {
-    let width = if width > 64 { 64 } else { width };
-    let mut v = 0u64;
-    let mut done = 0u32;
-    while done < width {
-        let bit = lsb + done;
-        let byte = (bit / 8) as usize;
-        let shift = bit % 8;
-        let room = 8 - shift;
-        let take = if width - done < room {
-            width - done
-        } else {
-            room
-        };
-        let b = u64::from(buf.get(byte).copied().unwrap_or(0) >> shift) & field_mask(take);
-        v |= b << done;
-        done += take;
-    }
-    v
-}
 
 /// A LAN Tx queue context (`struct i40e_hmc_obj_txq`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,7 +143,7 @@ impl TxqContext {
     pub fn encode(&self) -> [u8; TXQ_CTX_LEN] {
         let mut b = [0u8; TXQ_CTX_LEN];
         for (fd, v) in TXQ_FIELDS.iter().zip(self.values()) {
-            set_bits(&mut b, u32::from(fd.lsb), u32::from(fd.width), v);
+            fd.set(&mut b, v);
         }
         b
     }
@@ -226,7 +153,7 @@ impl TxqContext {
     pub fn decode(b: &[u8]) -> Self {
         let g = |i: usize| {
             let fd = TXQ_FIELDS[i];
-            get_bits(b, u32::from(fd.lsb), u32::from(fd.width))
+            fd.get(b)
         };
         Self {
             head: g(0) as u16,
@@ -338,7 +265,7 @@ impl RxqContext {
     pub fn encode(&self) -> [u8; RXQ_CTX_LEN] {
         let mut b = [0u8; RXQ_CTX_LEN];
         for (fd, v) in RXQ_FIELDS.iter().zip(self.values()) {
-            set_bits(&mut b, u32::from(fd.lsb), u32::from(fd.width), v);
+            fd.set(&mut b, v);
         }
         b
     }
@@ -348,7 +275,7 @@ impl RxqContext {
     pub fn decode(b: &[u8]) -> Self {
         let g = |i: usize| {
             let fd = RXQ_FIELDS[i];
-            get_bits(b, u32::from(fd.lsb), u32::from(fd.width))
+            fd.get(b)
         };
         Self {
             head: g(0) as u16,
@@ -385,53 +312,11 @@ impl RxqContext {
 /// `I40E_RXQ_CTX_DBUFF_SHIFT`.
 pub const RXQ_CTX_DBUFF_SHIFT: u32 = 7;
 
-/// Do the fields of `table` overlap, or reach past `len` bytes? (Tests and
-/// proofs check Linux's tables are neither.)
-#[must_use]
-pub const fn table_is_disjoint(table: &[CtxField], len: usize) -> bool {
-    let mut i = 0;
-    while i < table.len() {
-        let a = table[i];
-        if a.width == 0 || a.width > 64 || a.lsb as usize + a.width as usize > len * 8 {
-            return false;
-        }
-        let mut j = i + 1;
-        while j < table.len() {
-            let b = table[j];
-            let (a0, a1) = (a.lsb as u32, a.lsb as u32 + a.width as u32);
-            let (b0, b1) = (b.lsb as u32, b.lsb as u32 + b.width as u32);
-            if a0 < b1 && b0 < a1 {
-                return false;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libie::ctx::{field_mask, get_bits, table_is_disjoint};
     use proptest::prelude::*;
-
-    /// Linux's write for one field: a load/mask/store of the C type that
-    /// holds `lsb / 8 .. + size`, little-endian (the reference model).
-    fn linux_write(buf: &mut [u8], lsb: u32, width: u32, size_of: usize, src: u64) {
-        let shift = lsb % 8;
-        let mask = field_mask(width);
-        let dest = (lsb / 8) as usize;
-        let mut cur = [0u8; 16];
-        let n = size_of.min(buf.len() - dest);
-        cur[..n].copy_from_slice(&buf[dest..dest + n]);
-        let wide = u128::from_le_bytes(cur);
-        let m = u128::from(mask) << shift;
-        let v = (u128::from(src & mask)) << shift;
-        let out = ((wide & !m) | v).to_le_bytes();
-        // Linux's store is of `size_of` bytes; a field whose shifted
-        // bits spill past it loses them, which no table row does.
-        buf[dest..dest + n].copy_from_slice(&out[..n]);
-    }
 
     #[test]
     fn linux_tables_are_disjoint_and_fit() {
@@ -475,26 +360,6 @@ mod tests {
     }
 
     proptest! {
-        #[test]
-        fn set_bits_matches_linuxs_typed_stores(
-            mut buf in prop::collection::vec(any::<u8>(), 40),
-            lsb in 0u32..200, width in 1u32..=64, v in any::<u64>()
-        ) {
-            let size_of = match width + lsb % 8 {
-                0..=8 => 1,
-                9..=16 => 2,
-                17..=32 => 4,
-                33..=64 => 8,
-                _ => 16,
-            };
-            prop_assume!((lsb / 8) as usize + size_of <= buf.len());
-            let mut want = buf.clone();
-            linux_write(&mut want, lsb, width, size_of, v);
-            set_bits(&mut buf, lsb, width, v);
-            prop_assert_eq!(&buf, &want);
-            prop_assert_eq!(get_bits(&buf, lsb, width), v & field_mask(width));
-        }
-
         #[test]
         fn rx_contexts_round_trip(
             head in any::<u16>(), base in any::<u64>(), qlen in any::<u16>(),

@@ -17,10 +17,11 @@
 use hw::{ByteSource, DmaBuffer, Hal, Mmio};
 
 use super::Controller;
-use crate::adminq::{Completion, Indirect};
 use crate::error::{Error, Invalid, Result, Step, Wait};
-use crate::wire::aq::{AqRc, opc};
+use crate::wire::aq::opc;
 use crate::wire::filter::{self, AddElem, ELEM_SIZE, MacVlan, RemoveElem};
+use libie::AqRc;
+use libie::cq::{Completion, Data};
 
 pub use eth::MacAddr;
 
@@ -158,7 +159,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 .admin(
                     hal,
                     filter::remove_macvlan(seid, 1),
-                    Indirect::Staged(ELEM_SIZE as u16),
+                    Data::Staged(ELEM_SIZE as u16),
                 )
                 .await;
             if matches!(r, Err(Error::Gone)) {
@@ -196,9 +197,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         let seid = self.vsi.ok_or(Invalid::NotReady(Step::Switch))?.seid;
         let mut rep = FilterSync::default();
         let old_overflow = self.filters.overflow;
-        let batch = usize::from(filter::batch_len(self.aq.buf_len()));
+        let batch = usize::from(filter::batch_len(self.aq.geometry().sq_buf));
         if batch == 0 {
-            return Err(Invalid::AqBufferSize(u32::from(self.aq.buf_len())).into());
+            return Err(Invalid::AqBufferSize(u32::from(self.aq.geometry().sq_buf)).into());
         }
 
         // Deletes first.
@@ -298,7 +299,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 .admin(
                     hal,
                     filter::set_vsi_multicast_promiscuous(seid, mode.allmulti),
-                    Indirect::None,
+                    Data::None,
                 )
                 .await?;
             rep.commands += 1;
@@ -338,7 +339,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             .admin(
                 hal,
                 filter::remove_macvlan(seid, count as u16),
-                Indirect::Staged(len),
+                Data::Staged(len),
             )
             .await?;
         rep.commands += 1;
@@ -376,7 +377,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             .admin(
                 hal,
                 filter::add_macvlan(seid, count as u16),
-                Indirect::Staged(len),
+                Data::Staged(len),
             )
             .await?
             .rc();
@@ -423,7 +424,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             None => filter::set_vsi_broadcast(seid, enable),
             Some(v) => filter::set_vsi_bc_promisc_on_vlan(seid, enable, v),
         };
-        let c = self.admin(hal, d, Indirect::None).await?;
+        let c = self.admin(hal, d, Data::None).await?;
         let failed = c.rc() != AqRc::Ok;
         if failed {
             self.filters.overflow = true;
@@ -447,7 +448,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         let mfp = caps.npar_enable || caps.flex10_enable;
         let rc = if self.detected.seids.veb.is_some() && !mfp {
             let c = self
-                .admin(hal, filter::set_default_vsi(seid, promisc), Indirect::None)
+                .admin(hal, filter::set_default_vsi(seid, promisc), Data::None)
                 .await?;
             (1, c.rc())
         } else {
@@ -456,7 +457,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 .admin(
                     hal,
                     filter::set_vsi_unicast_promiscuous(seid, promisc, true, api_1_5),
-                    Indirect::None,
+                    Data::None,
                 )
                 .await?;
             // linux: i40e_set_promiscuous() only logs the unicast failure;
@@ -466,13 +467,13 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 Wait::AdminCommand {
                     opcode: opc::SET_VSI_PROMISCUOUS_MODES,
                 },
-                c.ok(),
+                c.ok::<crate::error::Vocab>(),
             );
             let c = self
                 .admin(
                     hal,
                     filter::set_vsi_multicast_promiscuous(seid, promisc),
-                    Indirect::None,
+                    Data::None,
                 )
                 .await?;
             (2, c.rc())

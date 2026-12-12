@@ -7,10 +7,11 @@ mod common;
 use common::*;
 use ice::ctrl::{LinkEvent, LinkPolicy, LinkSetup};
 use ice::error::{Error, Fault};
-use ice::wire::aq::{AqRc, Version, opc};
+use ice::wire::aq::{Version, opc};
 use ice::wire::link::Speed;
 use ice::wire::phy::{self, FcMode, FecMode, ena, fec};
 use ice_model::{Fault as MFault, IceModel, ModelConfig};
+use libie::AqRc;
 
 /// Bring-up with a queue pair, the misc vector and link events: the link
 /// is not configured yet.

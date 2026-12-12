@@ -5,7 +5,8 @@
 //! The Shadow RAM is read through NVM Read (`0x0701`) under the NVM
 //! resource, at most one 4 KiB sector per command.
 
-use crate::wire::aq::{Desc, opc};
+use crate::wire::aq::opc;
+use libie::Desc;
 
 /// `ICE_AQC_NVM_MAX_OFFSET`.
 pub const MAX_OFFSET: u32 = 0x00FF_FFFF;

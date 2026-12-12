@@ -15,6 +15,7 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+realtek.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

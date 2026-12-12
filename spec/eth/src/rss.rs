@@ -43,6 +43,87 @@ pub const fn indir_default(index: u32, rings: u32) -> u32 {
     if rings == 0 { 0 } else { index % rings }
 }
 
+/// A whole default redirection table of `N` entries for `rings` queues:
+/// entry `i` is [`indir_default`]`(i, rings)`, truncated to a byte (what
+/// `rtl8169_init_rss()`, `ixgbe_setup_reta()`, `i40e_fill_rss_lut()` and
+/// `ice_fill_rss_lut()` build).
+#[inline]
+#[must_use]
+pub const fn indir_table<const N: usize>(rings: u32) -> [u8; N] {
+    let mut t = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        t[i] = indir_default(i as u32, rings) as u8;
+        i += 1;
+    }
+    t
+}
+
+/// A key of `N` bytes made of `key` repeated: how a NIC with a key longer
+/// than the 40-byte Toeplitz key (X710's and E810's 52 bytes: 40 plus a
+/// 12-byte extended key) is filled from [`MS_KEY`] so a model or test can
+/// reproduce the hash. All zero for an empty `key`.
+#[inline]
+#[must_use]
+pub const fn repeat_key<const N: usize>(key: &[u8]) -> [u8; N] {
+    let mut k = [0u8; N];
+    if key.is_empty() {
+        return k;
+    }
+    let mut i = 0;
+    while i < N {
+        k[i] = key[i % key.len()];
+        i += 1;
+    }
+    k
+}
+
+/// Little-endian dword `i` of a key or a byte-per-entry table: bytes
+/// `4i..4i+4`, byte `4i` in bits 7:0. This is how NICs take both in
+/// register files (Intel `RSSRK`/`RETA`/`PFQF_HKEY`/`PFQF_HLUT`, Realtek
+/// `RSS_KEY`/the indirection table; Linux reads them as `(u32 *)key`).
+/// Bytes past the end read as zero.
+#[inline]
+#[must_use]
+pub const fn le_dword(bytes: &[u8], i: usize) -> u32 {
+    let mut d = 0u32;
+    let mut k = 4;
+    while k > 0 {
+        k -= 1;
+        let at = 4 * i + k;
+        let b = if at < bytes.len() { bytes[at] } else { 0 };
+        d = (d << 8) | b as u32;
+    }
+    d
+}
+
+/// The first `W` [`le_dword`]s of `bytes`.
+#[inline]
+#[must_use]
+pub const fn le_dwords<const W: usize>(bytes: &[u8]) -> [u32; W] {
+    let mut w = [0u32; W];
+    let mut i = 0;
+    while i < W {
+        w[i] = le_dword(bytes, i);
+        i += 1;
+    }
+    w
+}
+
+/// Byte `index` of dwords packed by [`le_dwords`]: the table entry a
+/// hash selects, read back from the programmed registers (for models).
+/// Dwords past the end read as zero.
+#[inline]
+#[must_use]
+pub const fn dword_byte(words: &[u32], index: usize) -> u8 {
+    let w = if index / 4 < words.len() {
+        words[index / 4]
+    } else {
+        0
+    };
+    (w >> (8 * (index % 4))) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +201,47 @@ mod tests {
         fn indir_in_range(i: u32, n in 1u32..64) {
             prop_assert!(indir_default(i, n) < n);
         }
+
+        /// The table is round robin, entry by entry.
+        #[test]
+        fn indir_table_round_robin(n in 0u32..=256) {
+            let t = indir_table::<512>(n);
+            for (i, e) in t.iter().enumerate() {
+                prop_assert_eq!(*e, indir_default(i as u32, n) as u8);
+            }
+        }
+
+        /// Packing is `u32::from_le_bytes` of each 4-byte chunk, reading
+        /// back gives every byte, and bytes past the end are zero.
+        #[test]
+        fn le_dwords_pack_and_unpack(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
+            let w = le_dwords::<16>(&bytes);
+            for (i, d) in w.iter().enumerate() {
+                let b = |k: usize| bytes.get(4 * i + k).copied().unwrap_or(0);
+                prop_assert_eq!(*d, u32::from_le_bytes([b(0), b(1), b(2), b(3)]));
+            }
+            for i in 0..64 {
+                prop_assert_eq!(dword_byte(&w, i), bytes.get(i).copied().unwrap_or(0));
+            }
+            prop_assert_eq!(dword_byte(&w, 64), 0);
+        }
+
+        #[test]
+        fn repeat_key_cycles(key in proptest::collection::vec(any::<u8>(), 1..60)) {
+            let k = repeat_key::<52>(&key);
+            for (i, b) in k.iter().enumerate() {
+                prop_assert_eq!(*b, key[i % key.len()]);
+            }
+        }
+    }
+
+    #[test]
+    fn extended_keys() {
+        // X710/E810's 52-byte key: the Microsoft key, then its first 12 bytes.
+        let k = repeat_key::<52>(&MS_KEY);
+        assert_eq!(&k[..40], &MS_KEY);
+        assert_eq!(&k[40..], &MS_KEY[..12]);
+        assert_eq!(repeat_key::<4>(&[]), [0; 4]);
+        assert_eq!(le_dwords::<2>(&MS_KEY)[0], 0xda56_5a6d);
     }
 }

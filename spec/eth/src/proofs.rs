@@ -90,3 +90,39 @@ fn fcs_residue() {
     let all = [d[0], d[1], f[0], f[1], f[2], f[3]];
     assert_eq!(crc::ether_crc_le(&all), 0xdebb_20e3);
 }
+
+/// Key and table packing: every byte of 16 symbolic bytes reads back
+/// from its dword, and each dword is the little-endian chunk.
+#[kani::proof]
+#[kani::unwind(17)]
+fn rss_dwords_round_trip() {
+    let b: [u8; 16] = kani::any();
+    let w = crate::rss::le_dwords::<4>(&b);
+    let i: usize = kani::any();
+    kani::assume(i < 16);
+    assert_eq!(crate::rss::dword_byte(&w, i), b[i]);
+    let j: usize = kani::any();
+    kani::assume(j < 4);
+    assert_eq!(
+        w[j],
+        u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]])
+    );
+    assert_eq!(crate::rss::le_dword(&b, 4), 0);
+}
+
+/// The default table names a queue below `rings` (or 0) in every entry,
+/// round robin.
+#[kani::proof]
+#[kani::unwind(17)]
+fn rss_indir_table_in_range() {
+    let rings: u32 = kani::any();
+    kani::assume(rings <= 256);
+    let t = crate::rss::indir_table::<16>(rings);
+    let i: usize = kani::any();
+    kani::assume(i < 16);
+    assert!(rings == 0 || u32::from(t[i]) < rings);
+    assert_eq!(
+        u32::from(t[i]),
+        crate::rss::indir_default(i as u32, rings) & 0xff
+    );
+}

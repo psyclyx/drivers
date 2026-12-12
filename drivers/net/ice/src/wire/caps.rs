@@ -9,108 +9,12 @@
 //! decoded straight out of the DMA buffer it arrived in.
 
 use hw::ByteSource;
-
-/// Bytes per element (`sizeof(struct libie_aqc_list_caps_elem)`).
-pub const ELEM_SIZE: usize = 32;
-
-/// Capability ids (`LIBIE_AQC_CAPS_*`).
-pub mod id {
-    /// Switching mode.
-    pub const SWITCH_MODE: u16 = 0x0001;
-    /// Manageability mode.
-    pub const MNG_MODE: u16 = 0x0002;
-    /// Bitmap of valid PFs.
-    pub const VALID_FUNCTIONS: u16 = 0x0005;
-    /// SR-IOV.
-    pub const SRIOV: u16 = 0x0012;
-    /// VFs.
-    pub const VF: u16 = 0x0013;
-    /// VSIs.
-    pub const VSI: u16 = 0x0017;
-    /// DCB.
-    pub const DCB: u16 = 0x0018;
-    /// RSS table.
-    pub const RSS: u16 = 0x0040;
-    /// Rx queues.
-    pub const RXQS: u16 = 0x0041;
-    /// Tx queues.
-    pub const TXQS: u16 = 0x0042;
-    /// MSI-X vectors.
-    pub const MSIX: u16 = 0x0043;
-    /// Flow director.
-    pub const FD: u16 = 0x0045;
-    /// IEEE 1588.
-    pub const PTP: u16 = 0x0046;
-    /// Largest MTU.
-    pub const MAX_MTU: u16 = 0x0047;
-    /// An NVM update is pending.
-    pub const PENDING_NVM_VER: u16 = 0x0049;
-    /// An option ROM update is pending.
-    pub const PENDING_OROM_VER: u16 = 0x004B;
-    /// A netlist update is pending.
-    pub const PENDING_NET_VER: u16 = 0x004D;
-    /// RDMA.
-    pub const RDMA: u16 = 0x0051;
-    /// PCIe reset avoidance.
-    pub const PCIE_RESET_AVOIDANCE: u16 = 0x0076;
-    /// Post-update reset restriction.
-    pub const POST_UPDATE_RESET_RESTRICT: u16 = 0x0077;
-    /// NVM management.
-    pub const NVM_MGMT: u16 = 0x0080;
-    /// Tx scheduler topology compatibility mode.
-    pub const TX_SCHED_TOPO_COMP_MODE: u16 = 0x0085;
-}
+use libie::caps::{Elem, elems_in, id};
 
 /// `ICE_MAX_VSI`: what `ice_parse_vsi_func_caps()` divides among PFs.
 pub const MAX_VSI: u32 = 768;
 /// `ICE_NVM_MGMT_UNIFIED_UPD_SUPPORT`.
 pub const NVM_MGMT_UNIFIED_UPD_SUPPORT: u32 = 1 << 3;
-
-/// One element (`struct libie_aqc_list_caps_elem`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Elem {
-    /// Capability id.
-    pub cap: u16,
-    /// Major version.
-    pub major_ver: u8,
-    /// Minor version.
-    pub minor_ver: u8,
-    /// How many of the resource.
-    pub number: u32,
-    /// Logical id.
-    pub logical_id: u32,
-    /// Physical id.
-    pub phys_id: u32,
-}
-
-impl Elem {
-    /// Element `i` of a response.
-    #[must_use]
-    pub fn read<S: ByteSource + ?Sized>(src: &S, i: usize) -> Self {
-        let o = i * ELEM_SIZE;
-        Self {
-            cap: src.u16_at(o),
-            major_ver: src.u8_at(o + 2),
-            minor_ver: src.u8_at(o + 3),
-            number: src.u32_at(o + 4),
-            logical_id: src.u32_at(o + 8),
-            phys_id: src.u32_at(o + 12),
-        }
-    }
-
-    /// The 32 wire bytes (models).
-    #[must_use]
-    pub fn encode(&self) -> [u8; ELEM_SIZE] {
-        let mut b = [0u8; ELEM_SIZE];
-        b[0..2].copy_from_slice(&self.cap.to_le_bytes());
-        b[2] = self.major_ver;
-        b[3] = self.minor_ver;
-        b[4..8].copy_from_slice(&self.number.to_le_bytes());
-        b[8..12].copy_from_slice(&self.logical_id.to_le_bytes());
-        b[12..16].copy_from_slice(&self.phys_id.to_le_bytes());
-        b
-    }
-}
 
 /// `struct ice_hw_common_caps`: what both lists report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -308,12 +212,6 @@ pub const fn logical_pf_id(valid_functions: u32, pf_id: u8) -> u8 {
     (valid_functions & ((1u32 << pf_id) - 1)).count_ones() as u8
 }
 
-/// How many elements of a `count`-element response `src` can hold.
-#[must_use]
-pub fn elems_in<S: ByteSource + ?Sized>(src: &S, count: u32) -> usize {
-    (count as usize).min(src.len() / ELEM_SIZE)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,18 +318,12 @@ mod tests {
     }
 
     proptest! {
-        #[test]
-        fn elems_roundtrip(cap: u16, maj: u8, min: u8, n: u32, l: u32, p: u32) {
-            let e = Elem { cap, major_ver: maj, minor_ver: min, number: n, logical_id: l, phys_id: p };
-            prop_assert_eq!(Elem::read(&e.encode()[..], 0), e);
-        }
-
         /// A count beyond the buffer never reads past it.
         #[test]
         fn count_is_clamped(bytes in proptest::collection::vec(any::<u8>(), 0..300), count: u32) {
             let d = DevCaps::parse(&bytes[..], count);
             let _ = FuncCaps::parse(&bytes[..], count, &d);
-            prop_assert!(elems_in(&bytes[..], count) * ELEM_SIZE <= bytes.len());
+            prop_assert!(elems_in(&bytes[..], count) * libie::caps::ELEM_SIZE <= bytes.len());
         }
 
         #[test]

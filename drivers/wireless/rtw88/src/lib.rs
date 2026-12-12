@@ -20,7 +20,7 @@
 //! |--------|----------|
 //! | [`regs`] | the `hw::regs!` map ([`regs::RTW88`]) and the bit names, Linux spelling |
 //! | [`wire`] | buffer descriptors, TX/RX packet descriptors, the firmware file, H2C/C2H, the e-fuse map; usable alone |
-//! | [`ring`] | the `wp`/`rp` index arithmetic of a BD ring (Kani) |
+//! | `realtek::ring` | the `wp`/`rp` index arithmetic of a BD ring, shared with rtw89 (the family crate, Kani) |
 //! | [`fifo`] | the TX FIFO reserved-page layout, page counts, queue mapping (Kani) |
 //! | [`queue`] | the TX queues, their registers and interrupt bits |
 //! | [`tx`] / [`rx`] / [`rsvd`] | the data path: a TX queue's ring, the RX ring, the beacon queue as reserved-page writer |
@@ -147,7 +147,6 @@ pub mod power;
 pub mod queue;
 pub mod quirks;
 pub mod regs;
-pub mod ring;
 pub mod rsvd;
 pub mod rx;
 pub mod seq;

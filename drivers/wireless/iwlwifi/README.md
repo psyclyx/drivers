@@ -231,6 +231,12 @@ in mt76, rtw89 and ath11k; a shared "firmware DRAM map" helper would be a
 `hw`-level candidate only once two of them use the same layout, which
 they do not today.
 
+Cohesion pass 5 looked for the 802.11 items across iwlwifi, ath11k,
+mt76, rtw88 and rtw89 and lifted none: no driver parses an 802.11
+header, and the RX status, TX status and queue fields each carries are
+vendor codes, so a `spec/ieee80211` would have no two consumers until a
+MAC layer exists.
+
 ## Known gaps
 
 * Before 22000: aggregation queues (`iwl_trans_pcie_txq_enable()` with a

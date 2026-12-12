@@ -178,12 +178,17 @@ mod tests {
 
     proptest! {
         #[test]
-        fn ticks_ns_roundtrip_within_one_tick(ticks in 0u64..(1u64 << 40), period in HPET_MIN_PERIOD..=HPET_MAX_PERIOD) {
+        fn ticks_ns_roundtrip_within_the_rounding_bound(ticks in 0u64..(1u64 << 40), period in HPET_MIN_PERIOD..=HPET_MAX_PERIOD) {
             let freq = frequency_hz(period).unwrap();
             let ns = ticks_to_ns(ticks, period);
             let back = ns_to_ticks(ns, freq);
-            // The frequency is rounded down, so the error grows with ticks * period / 10^15.
-            let slack = (u128::from(ticks) * u128::from(period) / 1_000_000_000_000_000) as u64 + 2;
+            // Two losses: the frequency is rounded down (error grows with
+            // ticks * period / 10^15), and ticks_to_ns truncates to whole
+            // nanoseconds, which is up to freq / 10^9 ticks (10 at the
+            // shortest legal period).
+            let slack = (u128::from(ticks) * u128::from(period) / 1_000_000_000_000_000) as u64
+                + freq / 1_000_000_000
+                + 2;
             prop_assert!(back <= ticks && ticks - back <= slack, "{ticks} -> {ns} -> {back}");
         }
 

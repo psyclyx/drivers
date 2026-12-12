@@ -5,12 +5,13 @@
 mod common;
 
 use common::*;
-use ice::cq::Data;
 use ice::ctrl::{DEFAULT_RSS_KEY, RssInfo};
 use ice::error::{Error, Fault, Invalid};
-use ice::wire::aq::{AqRc, opc};
+use ice::wire::aq::opc;
 use ice::wire::rss::{self, KEY_SIZE, LutType};
 use ice_model::{Fault as MFault, ModelConfig};
+use libie::AqRc;
+use libie::cq::Data;
 
 #[test]
 fn the_pf_vsi_gets_the_default_table_and_key() {

@@ -1209,7 +1209,7 @@ impl Device for Rtw88Model {
 /// The device index in a ring index register value.
 #[must_use]
 pub fn device_index(reg: u32) -> u16 {
-    rtw88::ring::hw_idx(reg)
+    realtek::ring::hw_idx(reg)
 }
 
 #[cfg(test)]

@@ -67,12 +67,10 @@ pub fn config(m: &ModelConfig) -> Config {
 
 /// Admin Queue memory for `c`.
 pub fn aq_memory(sim: &S, c: &Config) -> AqMemory<Dma> {
-    let ring = AdminQueue::<Dma>::ring_bytes(c.aq_len);
+    let g = c.aq_geometry();
     AqMemory {
-        asq: sim.alloc(ring, 4096),
-        asq_buf: sim.alloc(usize::from(c.aq_buf_len), 4096),
-        arq: sim.alloc(ring, 4096),
-        arq_bufs: sim.alloc(usize::from(c.aq_len) * usize::from(c.aq_buf_len), 4096),
+        sq: sim.alloc(g.sq_bytes(), 4096),
+        rq: sim.alloc(g.rq_bytes(), 4096),
     }
 }
 

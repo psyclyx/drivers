@@ -21,6 +21,8 @@ members = [
   "spec/spi-nor/model",
   "spec/sff",
   "spec/nvme",
+  "spec/mpi2",
+  "spec/hda",
   # subsys
   "subsys/pci",
   "subsys/pci/model",
@@ -52,6 +54,7 @@ members = [
   "drivers/storage/nvme-tcp",
   "drivers/storage/nvme-tcp/model",
   "drivers/net/intel-eth",
+  "drivers/net/libie",
   "drivers/net/e1000e",
   "drivers/net/e1000e/model",
   "drivers/net/igb",
@@ -79,6 +82,7 @@ members = [
   "drivers/usb/thunderbolt/model",
   "drivers/usb/dwc3",
   "drivers/usb/dwc3/model",
+  "drivers/sound/hda-core",
   "drivers/sound/hda",
   "drivers/sound/hda/model",
   "drivers/sound/usb-audio",
@@ -138,6 +142,7 @@ members = [
   "drivers/misc/mei/model",
   "drivers/wireless/mt76",
   "drivers/wireless/mt76/model",
+  "drivers/wireless/realtek",
   "drivers/wireless/rtw89",
   "drivers/wireless/rtw89/model",
   "drivers/wireless/rtw88",
@@ -202,6 +207,8 @@ spi-nor = { package = "pure-spi-nor", path = "spec/spi-nor" }
 spi-nor-model = { package = "pure-spi-nor-model", path = "spec/spi-nor/model" }
 sff = { package = "pure-sff", path = "spec/sff" }
 nvme-spec = { package = "pure-nvme-spec", path = "spec/nvme" }
+mpi2 = { package = "pure-mpi2", path = "spec/mpi2" }
+hda-spec = { package = "pure-hda-spec", path = "spec/hda" }
 pci = { package = "pure-pci", path = "subsys/pci" }
 pci-model = { package = "pure-pci-model", path = "subsys/pci/model" }
 usb = { package = "pure-usb", path = "subsys/usb" }
@@ -231,6 +238,7 @@ smartpqi-model = { package = "pure-smartpqi-model", path = "drivers/storage/smar
 nvme-tcp = { package = "pure-nvme-tcp", path = "drivers/storage/nvme-tcp" }
 nvme-tcp-model = { package = "pure-nvme-tcp-model", path = "drivers/storage/nvme-tcp/model" }
 intel-eth = { package = "pure-intel-eth", path = "drivers/net/intel-eth" }
+libie = { package = "pure-libie", path = "drivers/net/libie" }
 e1000e = { package = "pure-e1000e", path = "drivers/net/e1000e" }
 e1000e-model = { package = "pure-e1000e-model", path = "drivers/net/e1000e/model" }
 igb = { package = "pure-igb", path = "drivers/net/igb" }
@@ -258,6 +266,7 @@ thunderbolt = { package = "pure-thunderbolt", path = "drivers/usb/thunderbolt" }
 thunderbolt-model = { package = "pure-thunderbolt-model", path = "drivers/usb/thunderbolt/model" }
 dwc3 = { package = "pure-dwc3", path = "drivers/usb/dwc3" }
 dwc3-model = { package = "pure-dwc3-model", path = "drivers/usb/dwc3/model" }
+hda-core = { package = "pure-hda-core", path = "drivers/sound/hda-core" }
 hda = { package = "pure-hda", path = "drivers/sound/hda" }
 hda-model = { package = "pure-hda-model", path = "drivers/sound/hda/model" }
 usb-audio = { package = "pure-usb-audio", path = "drivers/sound/usb-audio" }
@@ -317,6 +326,7 @@ mei = { package = "pure-mei", path = "drivers/misc/mei" }
 mei-model = { package = "pure-mei-model", path = "drivers/misc/mei/model" }
 mt76 = { package = "pure-mt76", path = "drivers/wireless/mt76" }
 mt76-model = { package = "pure-mt76-model", path = "drivers/wireless/mt76/model" }
+realtek = { package = "pure-realtek", path = "drivers/wireless/realtek" }
 rtw89 = { package = "pure-rtw89", path = "drivers/wireless/rtw89" }
 rtw89-model = { package = "pure-rtw89-model", path = "drivers/wireless/rtw89/model" }
 rtw88 = { package = "pure-rtw88", path = "drivers/wireless/rtw88" }

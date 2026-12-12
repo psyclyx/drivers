@@ -13,23 +13,7 @@
 //! and relies on nothing.
 
 use hw::Reg;
-
-hw::bitfield! {
-    /// `PF_FW_ATQLEN`/`ARQLEN` (and the mailbox twins): ring length,
-    /// error indications and the enable bit.
-    pub struct CqLen(u32) {
-        /// Ring length in descriptors (`*_ATQLEN_ATQLEN_M`, 10 bits).
-        LEN: [0..10],
-        /// A VF error (`*_ATQVFE_M`), written 1 to clear.
-        VFE: [28],
-        /// Overflow (`*_ATQOVFL_M`): an event was dropped.
-        OVFL: [29],
-        /// Critical error (`*_ATQCRIT_M`): firmware gave up on the queue.
-        CRIT: [30],
-        /// Queue enable (`*_ATQENABLE_M`).
-        ENABLE: [31],
-    }
-}
+use libie::cq::{CqLen, CqRegs};
 
 hw::bitfield! {
     /// `GLGEN_RSTAT`: global reset state.
@@ -429,32 +413,6 @@ pub const fn glint_itr(i: usize, v: usize) -> Reg<u32> {
     Reg::new(GLINT_ITR0.offset + i * GLINT_ITR_BANK + v * 4)
 }
 
-/// One control queue's ten registers (`ICE_CQ_INIT_REGS`): the admin
-/// queue's and the mailbox's have the same layout at different offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CqRegs {
-    /// Send queue base, low.
-    pub atqbal: Reg<u32>,
-    /// Send queue base, high.
-    pub atqbah: Reg<u32>,
-    /// Send queue length and enable.
-    pub atqlen: Reg<CqLen>,
-    /// Send queue head.
-    pub atqh: Reg<u32>,
-    /// Send queue tail.
-    pub atqt: Reg<u32>,
-    /// Receive queue base, low.
-    pub arqbal: Reg<u32>,
-    /// Receive queue base, high.
-    pub arqbah: Reg<u32>,
-    /// Receive queue length and enable.
-    pub arqlen: Reg<CqLen>,
-    /// Receive queue head.
-    pub arqh: Reg<u32>,
-    /// Receive queue tail.
-    pub arqt: Reg<u32>,
-}
-
 /// `PF_FW_*`: the admin queue (`ice_adminq_init_regs()`).
 pub const ADMINQ: CqRegs = CqRegs {
     atqbal: PF_FW_ATQBAL,
@@ -482,9 +440,6 @@ pub const MAILBOXQ: CqRegs = CqRegs {
     arqh: PF_MBX_ARQH,
     arqt: PF_MBX_ARQT,
 };
-
-/// `PF_FW_ATQH_ATQH_M` (and the other heads): 10 bits.
-pub const CQ_HEAD_MASK: u32 = 0x3FF;
 
 #[cfg(test)]
 mod tests {

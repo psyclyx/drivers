@@ -23,7 +23,8 @@
 
 use eth::MacAddr;
 
-use super::aq::{Desc, opc};
+use super::aq::opc;
+use libie::Desc;
 
 /// Bytes in an add or remove element (both structures are 16 bytes).
 pub const ELEM_SIZE: usize = 16;
@@ -247,8 +248,8 @@ impl RemoveElem {
 #[must_use]
 pub const fn macvlan(opcode: u16, seid: u16, count: u16) -> Desc {
     Desc::indirect(opcode, count * ELEM_SIZE as u16, true)
-        .with16(0, count)
-        .with16(2, MACVLAN_CMD_SEID_VALID | seid)
+        .with_p16(0, count)
+        .with_p16(2, MACVLAN_CMD_SEID_VALID | seid)
 }
 
 /// `i40e_aq_add_macvlan()`'s descriptor.
@@ -311,10 +312,10 @@ impl MacvlanCompletion {
     #[inline]
     #[must_use]
     pub const fn encode(&self, d: Desc) -> Desc {
-        d.with16(0, self.perfect_mac_used)
-            .with16(2, self.perfect_mac_free)
-            .with16(4, self.unicast_hash_free)
-            .with16(6, self.multicast_hash_free)
+        d.with_p16(0, self.perfect_mac_used)
+            .with_p16(2, self.perfect_mac_free)
+            .with_p16(4, self.unicast_hash_free)
+            .with_p16(6, self.multicast_hash_free)
     }
 }
 
@@ -364,10 +365,10 @@ impl PromiscModes {
             None => 0,
         };
         Desc::direct(opc::SET_VSI_PROMISCUOUS_MODES)
-            .with16(0, self.flags)
-            .with16(2, self.valid)
-            .with16(4, self.seid)
-            .with16(6, tag)
+            .with_p16(0, self.flags)
+            .with_p16(2, self.valid)
+            .with_p16(4, self.seid)
+            .with_p16(6, tag)
     }
 
     /// Decode a descriptor.
@@ -490,7 +491,7 @@ pub const fn batch_len(buf_len: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::aq::Flags;
+    use libie::AqFlags;
     use proptest::prelude::*;
 
     #[test]
@@ -516,10 +517,10 @@ mod tests {
         let d = add_macvlan(390, 40);
         assert_eq!(d.opcode, 0x0250);
         assert_eq!(d.datalen, 640);
-        assert!(d.flags.is_set(Flags::BUF) && d.flags.is_set(Flags::RD));
-        assert!(d.flags.is_set(Flags::LB));
+        assert!(d.flags.is_set(AqFlags::BUF) && d.flags.is_set(AqFlags::RD));
+        assert!(d.flags.is_set(AqFlags::LB));
         assert_eq!(macvlan_target(&d), (40, Some(390)));
-        assert!(!remove_macvlan(390, 1).flags.is_set(Flags::LB));
+        assert!(!remove_macvlan(390, 1).flags.is_set(AqFlags::LB));
         assert_eq!(batch_len(4096), 256);
     }
 
