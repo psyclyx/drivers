@@ -27,7 +27,9 @@ use hw::wait::{self, Bound};
 use hw::{Diag, DmaBuffer, Fence, Hal, Instant, Mmio, PciConfig, Reg, Sleep, lifecycle, log};
 
 use crate::ape::{self, Ape, Lock, ResetKind};
-use crate::chip::{self, Asic, Chip, ChipRevId, Class, DMA_HIGH_WATER, DMA_LOW_WATER};
+use crate::bus;
+use crate::chip::{self, Asic, Chip, ChipRevId, Class, DMA_HIGH_WATER, DMA_LOW_WATER, Tso};
+use crate::cpu;
 use crate::ctx::Hw;
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::fw::{self, Firmware};
@@ -35,42 +37,51 @@ use crate::irq::IrqHandle;
 use crate::mac::{self, Bus, Coalesce, Modes};
 use crate::nvram::{self, Nvram};
 use crate::phy::{self, Link, LinkConfig, Phy, PhyFlags};
+use crate::phylib::ExtPhy;
 use crate::quirks::{self, Quirks};
 use crate::regs::{
-    BUFMGR_DMA_HIGH_WATER, BUFMGR_DMA_LOW_WATER, BUFMGR_MB_HIGH_WATER, BUFMGR_MB_MACRX_LOW_WATER,
-    BUFMGR_MB_RDMA_LOW_WATER, BUFMGR_MODE, FTQ_RESET, GRC_FASTBOOT_PC, GRC_LOCAL_CTRL,
-    GRC_MISC_CFG, GRC_MODE, HOSTCC_FLOW_ATTN, HOSTCC_MODE, HOSTCC_RXCOAL_MAXF_INT,
-    HOSTCC_RXCOAL_MAXF_INT_VEC1, HOSTCC_RXCOL_TICKS, HOSTCC_RXCOL_TICKS_VEC1, HOSTCC_RXMAX_FRAMES,
-    HOSTCC_RXMAX_FRAMES_VEC1, HOSTCC_STATUS_BLK_HOST_ADDR_HIGH, HOSTCC_STATUS_BLK_HOST_ADDR_LOW,
-    HOSTCC_TXCOAL_MAXF_INT, HOSTCC_TXCOAL_MAXF_INT_VEC1, HOSTCC_TXCOL_TICKS,
-    HOSTCC_TXCOL_TICKS_VEC1, HOSTCC_TXMAX_FRAMES, HOSTCC_TXMAX_FRAMES_VEC1, JMB_REPLENISH_LWM,
-    MAC_ADDR_HIGH, MAC_ADDR_LOW, MAC_EVENT, MAC_HASH_REG, MAC_LED_CTRL, MAC_LOW_WMARK_MAX_RX_FRAME,
-    MAC_MI_MODE, MAC_MI_STAT, MAC_MODE, MAC_RCV_RULE, MAC_RCV_RULE_CFG, MAC_RCV_VALUE, MAC_RX_MODE,
-    MAC_RX_MTU_SIZE, MAC_STATUS, MAC_TX_BACKOFF_SEED, MAC_TX_LENGTHS, MAC_TX_MODE,
-    MAILBOX_INTERRUPT_0, MAILBOX_INTERRUPT_VEC, MAILBOX_RCVRET_CON_IDX_0,
-    MAILBOX_RCVRET_CON_IDX_VEC, MAILBOX_SNDHOST_PROD_IDX_0, MEMARB_MODE, MSGINT_MODE,
-    MSGINT_STATUS, OTP_ADDRESS, OTP_CTRL, OTP_MODE, OTP_READ_DATA, OTP_STATUS,
-    PCIE_PWR_MGMT_THRESH, RCVBDI_JUMBO_THRESH, RCVBDI_MODE, RCVBDI_STD_THRESH, RCVCC_MODE,
-    RCVDBDI_JUMBO_BD, RCVDBDI_MODE, RCVDBDI_STD_BD, RCVDCC_MODE, RCVLPC_CONFIG, RCVLPC_MODE,
-    RCVLPC_STATS_ENABLE, RCVLPC_STATSCTRL, RDMAC_MODE, RDMAC_STATUS, RX_CPU_MODE, SG_DIG_STATUS,
-    SNDBDC_MODE, SNDBDI_MODE, SNDBDS_MODE, SNDDATAC_MODE, SNDDATAI_MODE, SNDDATAI_STATSCTRL,
-    SNDDATAI_STATSENAB, STD_REPLENISH_LWM, TG3_APE_GPIO_MSG, TG3_APE_HOST_HEARTBEAT_INT_MS,
-    TG3_CPMU_CLCK_ORIDE, TG3_CPMU_CLCK_ORIDE_ENABLE, TG3_CPMU_CTRL, TG3_CPMU_DRV_STATUS,
-    TG3_CPMU_EEE_CTRL, TG3_CPMU_EEE_DBTMR1, TG3_CPMU_EEE_MODE, TG3_CPMU_HST_ACC,
-    TG3_CPMU_LNK_AWARE_PWRMD, TG3_CPMU_LSPD_10MB_CLK, TG3_CPMU_PADRNG_CTL, TG3_CPMU_PHY_STRAP,
-    TG3_CPMU_STATUS, TG3_LSO_RD_DMA_CRPTEN_CTRL, TG3_LSO_RD_DMA_CRPTEN_CTRL2, TG3_PCIE_PHY_TSTCTL,
-    TG3_PCIE_TLDLPL_PORT, TG3_RDMA_LENGTH, TG3_RDMA_RSRVCTRL_REG, TG3_RDMA_RSRVCTRL_REG2,
-    TG3_RX_JMB_PROD_IDX_REG, TG3PCI_CLOCK_CTRL, TG3PCI_DEV_STATUS_CTRL, TG3PCI_DMA_RW_CTRL,
-    TG3PCI_MEM_WIN_BASE_ADDR, TG3PCI_MISC_HOST_CTRL, TG3PCI_PCISTATE, TG3PCI_REG_BASE_ADDR,
-    WDMAC_MODE, WDMAC_STATUS, bdinfo, clock_ctrl, cpmu, grc_lcl, grc_misc_cfg, grc_mode, hostcc,
-    led_ctrl, mac_event, mac_mode, mac_status, mi, misc_host_ctrl, mode, msgint, pcie, pcistate,
-    rdma_rsrv, rx_mode, sram, tx_mode,
+    BUFMGR_DMA_DESC_POOL_ADDR, BUFMGR_DMA_DESC_POOL_SIZE, BUFMGR_DMA_HIGH_WATER,
+    BUFMGR_DMA_LOW_WATER, BUFMGR_MB_HIGH_WATER, BUFMGR_MB_MACRX_LOW_WATER, BUFMGR_MB_POOL_ADDR,
+    BUFMGR_MB_POOL_SIZE, BUFMGR_MB_RDMA_LOW_WATER, BUFMGR_MODE, DMAC_MODE, FTQ_RESET,
+    GRC_FASTBOOT_PC, GRC_LOCAL_CTRL, GRC_MISC_CFG, GRC_MODE, GRC_VCPU_EXT_CTRL, HOSTCC_FLOW_ATTN,
+    HOSTCC_MODE, HOSTCC_RXCOAL_MAXF_INT, HOSTCC_RXCOAL_MAXF_INT_VEC1, HOSTCC_RXCOAL_TICK_INT,
+    HOSTCC_RXCOL_TICKS, HOSTCC_RXCOL_TICKS_VEC1, HOSTCC_RXMAX_FRAMES, HOSTCC_RXMAX_FRAMES_VEC1,
+    HOSTCC_STAT_COAL_TICKS, HOSTCC_STATS_BLK_HOST_ADDR_HIGH, HOSTCC_STATS_BLK_HOST_ADDR_LOW,
+    HOSTCC_STATS_BLK_NIC_ADDR, HOSTCC_STATUS_BLK_HOST_ADDR_HIGH, HOSTCC_STATUS_BLK_HOST_ADDR_LOW,
+    HOSTCC_STATUS_BLK_NIC_ADDR, HOSTCC_TXCOAL_MAXF_INT, HOSTCC_TXCOAL_MAXF_INT_VEC1,
+    HOSTCC_TXCOAL_TICK_INT, HOSTCC_TXCOL_TICKS, HOSTCC_TXCOL_TICKS_VEC1, HOSTCC_TXMAX_FRAMES,
+    HOSTCC_TXMAX_FRAMES_VEC1, ISO_PKT_TX, JMB_REPLENISH_LWM, MAC_ADDR_HIGH, MAC_ADDR_LOW,
+    MAC_EVENT, MAC_EXTADDR_HIGH, MAC_EXTADDR_LOW, MAC_HASH_REG, MAC_LED_CTRL,
+    MAC_LOW_WMARK_MAX_RX_FRAME, MAC_MI_MODE, MAC_MI_STAT, MAC_MODE, MAC_RCV_RULE, MAC_RCV_RULE_CFG,
+    MAC_RCV_VALUE, MAC_RX_MODE, MAC_RX_MTU_SIZE, MAC_SERDES_CFG, MAC_STATUS, MAC_TX_BACKOFF_SEED,
+    MAC_TX_LENGTHS, MAC_TX_MODE, MAILBOX_INTERRUPT_VEC, MAILBOX_RCVRET_CON_IDX_0,
+    MAILBOX_RCVRET_CON_IDX_VEC, MAILBOX_SNDHOST_PROD_IDX_0, MAILBOX_SNDNIC_PROD_IDX, MBFREE_MODE,
+    MEMARB_MODE, MSGINT_MODE, MSGINT_STATUS, OTP_ADDRESS, OTP_CTRL, OTP_MODE, OTP_READ_DATA,
+    OTP_STATUS, PCIE_PWR_MGMT_THRESH, RCVBDI_JUMBO_THRESH, RCVBDI_MODE, RCVBDI_STD_THRESH,
+    RCVCC_MODE, RCVDBDI_JUMBO_BD, RCVDBDI_MINI_BD, RCVDBDI_MODE, RCVDBDI_STD_BD, RCVDCC_MODE,
+    RCVLPC_CONFIG, RCVLPC_MODE, RCVLPC_STATS_ENABLE, RCVLPC_STATSCTRL, RCVLSC_MODE, RDMAC_MODE,
+    RDMAC_STATUS, RX_CPU_MODE, SG_DIG_CTRL, SG_DIG_STATUS, SNDBDC_MODE, SNDBDI_MODE, SNDBDS_MODE,
+    SNDDATAC_MODE, SNDDATAI_MODE, SNDDATAI_STATSCTRL, SNDDATAI_STATSENAB, STD_REPLENISH_LWM,
+    TG3_APE_GPIO_MSG, TG3_APE_HOST_HEARTBEAT_INT_MS, TG3_CORR_ERR_STAT, TG3_CPMU_CLCK_ORIDE,
+    TG3_CPMU_CLCK_ORIDE_ENABLE, TG3_CPMU_CTRL, TG3_CPMU_DRV_STATUS, TG3_CPMU_EEE_CTRL,
+    TG3_CPMU_EEE_DBTMR1, TG3_CPMU_EEE_MODE, TG3_CPMU_HST_ACC, TG3_CPMU_LNK_AWARE_PWRMD,
+    TG3_CPMU_LSPD_10MB_CLK, TG3_CPMU_PADRNG_CTL, TG3_CPMU_PHY_STRAP, TG3_CPMU_STATUS,
+    TG3_LSO_RD_DMA_CRPTEN_CTRL, TG3_LSO_RD_DMA_CRPTEN_CTRL2, TG3_PCIE_EIDLE_DELAY, TG3_PCIE_LNKCTL,
+    TG3_PCIE_PHY_TSTCTL, TG3_PCIE_TLDLPL_PORT, TG3_RDMA_LENGTH, TG3_RDMA_RSRVCTRL_REG,
+    TG3_RDMA_RSRVCTRL_REG2, TG3PCI_CLOCK_CTRL, TG3PCI_DEV_STATUS_CTRL, TG3PCI_DMA_RW_CTRL,
+    TG3PCI_MEM_WIN_BASE_ADDR, TG3PCI_MISC_HOST_CTRL, TG3PCI_MSI_DATA, TG3PCI_PCISTATE,
+    TG3PCI_REG_BASE_ADDR, VCPU_STATUS, WDMAC_MODE, WDMAC_STATUS, bdinfo, clock_ctrl, cpmu, grc_lcl,
+    grc_misc_cfg, grc_mode, hostcc, led_ctrl, mac_event, mac_mode, mac_status, mi, misc_host_ctrl,
+    mode, msgint, pcie, pcistate, pcix, rcvlpc, rdma_rsrv, rx_mode, sg_dig, sram, tx_mode, vcpu,
 };
 use crate::rx::RxQueue;
+use crate::serdes::{self, Fiber, Serdes};
 use crate::status::StatusBlock;
 use crate::tx::TxQueue;
+use crate::wire::fw::{self as wfw, Image, Need};
 use crate::wire::nvram as wn;
-use crate::wire::rx::{DEF_RX_PENDING, RX_STD_DMA_SZ};
+use crate::wire::phylib::{self as wp, PhyStatus, Rgmii};
+use crate::wire::rx::{DEF_RX_JUMBO_PENDING, DEF_RX_PENDING, RX_JMB_DMA_SZ, RX_STD_DMA_SZ};
 use crate::wire::stats::{self, Stats};
 use crate::wire::tx::{DEF_TX_PENDING, TX_RING_SIZE, TxCaps, TxOffload, TxOpts};
 
@@ -147,6 +158,42 @@ pub struct Timeouts {
     pub timer: Duration,
     /// `TG3_APE_HB_INTERVAL` (5 s; `tg3_poll()` sends at twice it).
     pub ape_heartbeat: Duration,
+    /// `tg3_setup_fiber_phy()`: clearing the sync/config changes, 100 × 5 µs.
+    pub serdes_status: Bound,
+    /// `tg3_setup_fiber_by_hand()`: clearing them after autonegotiation,
+    /// 30 looks 60 µs apart.
+    pub serdes_settle: Bound,
+    /// `udelay(20)` before each of those looks.
+    pub serdes_settle_pre: Duration,
+    /// `fiber_autoneg()`: 195000 ticks of 1 µs.
+    pub fiber_aneg: Bound,
+    /// `udelay(1)` of the `MAC_MODE_SEND_CONFIGS` pulse when the PCS lost sync.
+    pub send_configs_pulse: Duration,
+    /// `tg3_init_bcm8002()`: 500 × 10 µs after the reset.
+    pub bcm8002_reset: Duration,
+    /// `tg3_init_bcm8002()`: 15000 × 10 µs for the signal to stabilise.
+    pub bcm8002_signal: Duration,
+    /// `udelay(5)` across the `SG_DIG_SOFT_RESET` pulse.
+    pub sg_dig_reset: Duration,
+    /// `tg3_poll_fw()` on a 5906: 200 × 100 µs.
+    pub vcpu: Bound,
+    /// `tg3_wait_macro_done()`: 100 looks (Linux does not sleep between them).
+    pub dsp_macro: Bound,
+    /// `tg3_setup_copper_phy()` on a BCM5401: 1000 × 10 µs for the link.
+    pub bcm5401_link: Bound,
+    /// `udelay(40)` after each statistics-block word cleared in NIC SRAM
+    /// (parts before the 5705).
+    pub stats_clear: Duration,
+    /// `tg3_pause_cpu()`: 10000 looks at `CPU_MODE_HALT` (Linux does not
+    /// sleep between them).
+    pub cpu_pause: Bound,
+    /// `udelay(10)` after the RX CPU is written halted again (`tg3_rxcpu_pause()`).
+    pub cpu_pause_settle: Duration,
+    /// `tg3_pause_cpu_and_set_pc()`: 5 looks at `CPU_PC`, 1 ms apart.
+    pub cpu_set_pc: Bound,
+    /// `brcm_fet_config_init()`: `usleep_range(1000, 2000)` after the
+    /// BCMAC131's `BMCR_RESET`.
+    pub fet_reset: Duration,
 }
 
 impl Timeouts {
@@ -185,6 +232,22 @@ impl Timeouts {
         otp: Bound::new(us(100 * 10), us(10)),
         timer: ms(1000),
         ape_heartbeat: ms(5000),
+        serdes_status: Bound::new(us(100 * 5), us(5)),
+        serdes_settle: Bound::new(us(30 * 60), us(60)),
+        serdes_settle_pre: us(20),
+        fiber_aneg: Bound::new(us(195_000), us(1)),
+        send_configs_pulse: us(1),
+        bcm8002_reset: us(500 * 10),
+        bcm8002_signal: us(15_000 * 10),
+        sg_dig_reset: us(5),
+        vcpu: Bound::new(us(200 * 100), us(100)),
+        dsp_macro: Bound::new(us(100), us(1)),
+        bcm5401_link: Bound::new(us(1000 * 10), us(10)),
+        stats_clear: us(40),
+        cpu_pause: Bound::new(us(10_000), us(1)),
+        cpu_pause_settle: us(10),
+        cpu_set_pc: Bound::new(ms(5), ms(1)),
+        fet_reset: ms(1),
     };
 }
 
@@ -207,11 +270,16 @@ pub struct Config {
     pub quirks: Quirks,
     /// `PCI_FUNC(devfn) & 3` (`tp->pci_fn`); the 5717 class reads its own.
     pub func: u8,
-    /// The interface MTU (`ETH_DATA_LEN`; the jumbo ring is not driven,
-    /// so at most 1500).
+    /// The interface MTU (`TG3_MIN_MTU` ..= [`Chip::max_mtu`]: above
+    /// 1500 the 57765-and-later and pre-5705 parts receive on the jumbo
+    /// ring ([`Controller::rx_queue_jumbo`]), the 5780 class on standard
+    /// buffers of `TG3_RX_JMB_DMA_SZ`).
     pub mtu: u32,
     /// `tp->rx_pending`: standard ring buffers the caller posts.
     pub rx_pending: u32,
+    /// `tp->rx_jumbo_pending`: jumbo ring buffers the caller posts when
+    /// the jumbo ring is in use.
+    pub rx_jumbo_pending: u32,
     /// `tp->tx_pending`: send BDs that may be in flight.
     pub tx_pending: u32,
     /// The link wanted.
@@ -238,6 +306,7 @@ impl Config {
             func: 0,
             mtu: 1500,
             rx_pending: DEF_RX_PENDING,
+            rx_jumbo_pending: DEF_RX_JUMBO_PENDING,
             tx_pending: DEF_TX_PENDING,
             link: LinkConfig::LINUX,
             coalesce: None,
@@ -294,6 +363,28 @@ pub struct Detected {
     pub eeprom_serdes: bool,
     /// The PHY flags the bootcode's configuration sets.
     pub phy_flags: PhyFlags,
+    /// `TG3_FLAG_PCIX_MODE`: the function runs in PCI-X mode.
+    pub pcix_mode: bool,
+    /// Where the PCI-X capability is (`tp->pcix_cap`).
+    pub pcix_cap: Option<u8>,
+    /// Where the MSI capability is (`tp->msi_cap`; the 5780 class's chip
+    /// reset clears its enable, which is restored).
+    pub msi_cap: Option<u8>,
+    /// Register writes are read back (the 5701, and a 5750 A0 on PCI
+    /// Express: `tg3_write_flush_reg32()`).
+    pub flush_writes: bool,
+    /// The register access [`bus::needs`] asks of the caller's handle
+    /// (`TG3_FLAG_PCIX_TARGET_HWBUG`, `TG3_FLAG_SRAM_USE_CONFIG`).
+    pub indirect: Option<bus::Mode>,
+    /// `TG3_FLAG_USE_LINKCHG_REG` (5700, and Dell 5701 copper boards): the
+    /// status block's link bit cannot be trusted; the timer polls
+    /// `MAC_STATUS` ([`Controller::poll_link`]).
+    pub use_linkchg_reg: bool,
+    /// The 5785's RGMII in-band status straps (`NIC_SRAM_DATA_CFG_4`).
+    pub rgmii: Rgmii,
+    /// `FW_TSO` with ASF at probe: Linux clears `TSO_CAPABLE` (the
+    /// firmware would share the RX CPU with ASF), so no TSO firmware runs.
+    pub fw_tso_off: bool,
 }
 
 /// Where the controller is in its lifecycle.
@@ -354,14 +445,22 @@ pub struct RxFilter {
     pub mc_hash: [u32; 4],
 }
 
-/// The driver half of one Tigon3 function.
-pub struct Controller<M> {
+/// The driver half of one Tigon3 function. `F` holds the caller's
+/// firmware image ([`Controller::with_firmware`]) for the chips that load
+/// one at every reset ([`Chip::firmware`]).
+pub struct Controller<M, F = &'static [u8]> {
     regs: M,
     ape_regs: Option<M>,
     cfg: Config,
     chip: Chip,
     det: Detected,
     phy: Option<Phy>,
+    /// The 5785/57780's external PHY (`TG3_FLAG_USE_PHYLIB`).
+    ext: Option<ExtPhy>,
+    /// What `tg3_adjust_link()` last applied (`None`: the PHY was started
+    /// since).
+    ext_applied: Option<PhyStatus>,
+    fw: Option<F>,
     modes: Modes,
     coalesce: Coalesce,
     link: Link,
@@ -369,6 +468,9 @@ pub struct Controller<M> {
     filter: RxFilter,
     state: State,
     heartbeat_at: Option<Instant>,
+    serdes: Serdes,
+    /// `TG3_FLAG_INIT_COMPLETE`: `up` has finished once.
+    init_complete: bool,
 }
 
 /// The control-path context over a controller's disjoint fields (so the
@@ -384,8 +486,59 @@ macro_rules! hw {
                 None
             },
             &$s.cfg.timeouts,
+            $s.det.flush_writes,
         )
     };
+}
+
+/// `TG3_FLAG_JUMBO_RING_ENABLE`: "if (tp->dev->mtu > ETH_DATA_LEN &&
+/// !tg3_flag(tp, 5780_CLASS))" (the MTU is already within
+/// [`Chip::max_mtu`], so the chip is jumbo-capable).
+#[must_use]
+pub const fn jumbo_ring(chip: &Chip, mtu: u32) -> bool {
+    mtu > 1500 && !chip.class.contains(Class::CLASS_5780)
+}
+
+/// `tg3_setup_flow_control()`'s register half: PAUSE reception and
+/// transmission in the MAC modes, written when they change.
+fn apply_flowctrl<H: Sleep + Diag + ?Sized, M: Mmio>(
+    hw: &Hw<'_, H, M>,
+    modes: &mut Modes,
+    fc: FcMode,
+) {
+    let rx = if fc.rx_pause() {
+        modes.rx_mode | rx_mode::FLOW_CTRL_ENABLE
+    } else {
+        modes.rx_mode & !rx_mode::FLOW_CTRL_ENABLE
+    };
+    if rx != modes.rx_mode {
+        modes.rx_mode = rx;
+        hw.wf(MAC_RX_MODE, rx);
+    }
+    let tx = if fc.tx_pause() {
+        modes.tx_mode | tx_mode::FLOW_CTRL_ENABLE
+    } else {
+        modes.tx_mode & !tx_mode::FLOW_CTRL_ENABLE
+    };
+    if tx != modes.tx_mode {
+        modes.tx_mode = tx;
+        hw.wf(MAC_TX_MODE, tx);
+    }
+}
+
+/// `tg3_5700_link_polarity()`: does a 5700 at `speed` need
+/// `MAC_MODE_LINK_POLARITY`?
+#[must_use]
+pub const fn link_polarity_5700(led: u32, phy_id: u32, speed: Option<Speed>) -> bool {
+    if led == led_ctrl::MODE_PHY_2 {
+        return true;
+    }
+    let ten = matches!(speed, Some(Speed::M10));
+    if phy_id & phy::id::MASK == phy::id::BCM5411 {
+        !ten
+    } else {
+        ten
+    }
 }
 
 /// The register handle a probe reads first.
@@ -408,11 +561,16 @@ impl<M: Mmio> Controller<M> {
     /// needed when the bootcode enables the APE.
     pub fn new(regs: M, ape: Option<M>, cfg: Config) -> Result<Self> {
         let (chip, _alt) = chip_of(&regs, cfg.key.id.device)?;
-        if cfg.mtu < 60 || cfg.mtu > 1500 {
+        if cfg.mtu < 60 || cfg.mtu > chip.max_mtu() {
             return Err(Invalid::Mtu(cfg.mtu).into());
         }
         if cfg.rx_pending == 0 || cfg.rx_pending >= chip.rings.std {
             return Err(Invalid::Pending(cfg.rx_pending).into());
+        }
+        if jumbo_ring(&chip, cfg.mtu)
+            && (cfg.rx_jumbo_pending == 0 || cfg.rx_jumbo_pending >= chip.rings.jumbo)
+        {
+            return Err(Invalid::Pending(cfg.rx_jumbo_pending).into());
         }
         if cfg.tx_pending <= crate::wire::tx::STOP_THRESHOLD || cfg.tx_pending >= TX_RING_SIZE {
             return Err(Invalid::Pending(cfg.tx_pending).into());
@@ -431,6 +589,9 @@ impl<M: Mmio> Controller<M> {
                 ..Detected::default()
             },
             phy: None,
+            ext: None,
+            ext_applied: None,
+            fw: None,
             modes: Modes {
                 misc_host_ctrl: mac::MISC_HOST_CTRL_INIT,
                 grc_mode: mac::GRC_MODE_INIT,
@@ -443,7 +604,95 @@ impl<M: Mmio> Controller<M> {
             filter: RxFilter::default(),
             state: State::New,
             heartbeat_at: None,
+            serdes: Serdes::default(),
+            init_complete: false,
         })
+    }
+}
+
+impl<M: Mmio, F: AsRef<[u8]>> Controller<M, F> {
+    /// Hand the controller the firmware image [`firmware_needed`]
+    /// names (the caller's `request_firmware()`; the bytes stay the
+    /// caller's and come back from [`into_parts`]). It is checked as
+    /// `tg3_request_firmware()` checks it ([`fw_error`]) and loaded at
+    /// every [`up`] and [`recover`]: the 5701 A0 cannot be opened without
+    /// it; a 5703/5704/5705 with it does TSO ([`tso`]).
+    ///
+    /// [`firmware_needed`]: Self::firmware_needed
+    /// [`into_parts`]: Self::into_parts
+    /// [`fw_error`]: Self::fw_error
+    /// [`up`]: Self::up
+    /// [`recover`]: Self::recover
+    /// [`tso`]: Self::tso
+    pub fn with_firmware<G: AsRef<[u8]>>(self, fw: G) -> Controller<M, G> {
+        Controller {
+            regs: self.regs,
+            ape_regs: self.ape_regs,
+            cfg: self.cfg,
+            chip: self.chip,
+            det: self.det,
+            phy: self.phy,
+            ext: self.ext,
+            ext_applied: self.ext_applied,
+            fw: Some(fw),
+            modes: self.modes,
+            coalesce: self.coalesce,
+            link: self.link,
+            mac: self.mac,
+            filter: self.filter,
+            state: self.state,
+            heartbeat_at: self.heartbeat_at,
+            serdes: self.serdes,
+            init_complete: self.init_complete,
+        }
+    }
+
+    /// The image Linux would request for this chip (`tp->fw_needed`).
+    #[must_use]
+    pub const fn firmware_needed(&self) -> Option<Need> {
+        self.chip.firmware()
+    }
+
+    /// The caller's image, validated for this chip.
+    fn fw_image(&self) -> Option<Result<Image<'_>, wfw::FwError>> {
+        let need = self.chip.firmware()?;
+        Some(Image::parse(self.fw.as_ref()?.as_ref(), need))
+    }
+
+    /// Why the caller's image was refused, if it was.
+    #[must_use]
+    pub fn fw_error(&self) -> Option<wfw::FwError> {
+        self.fw_image()?.err()
+    }
+
+    /// The TSO in effect (`TSO_CAPABLE` and its flavour): the chip's, but
+    /// firmware TSO only with a valid image and without ASF (Linux: "TSO
+    /// capability disabled" when the request fails, cleared at probe with
+    /// ASF).
+    #[must_use]
+    pub fn tso(&self) -> Tso {
+        match self.chip.tso {
+            Tso::Firmware { .. }
+                if self.det.fw_tso_off || !matches!(self.fw_image(), Some(Ok(_))) =>
+            {
+                Tso::None
+            }
+            t => t,
+        }
+    }
+
+    /// The chip with the run-time TSO decision applied (what the mode
+    /// words and transmit rules are computed from).
+    fn chip_now(&self) -> Chip {
+        Chip {
+            tso: self.tso(),
+            ..self.chip
+        }
+    }
+
+    /// The external PHY of a 5785/57780, once probed.
+    pub const fn ext_phy(&self) -> Option<&ExtPhy> {
+        self.ext.as_ref()
     }
 
     // ------------------------------------------------------------------
@@ -491,8 +740,8 @@ impl<M: Mmio> Controller<M> {
         &self.regs
     }
     /// The transmit rules of this chip at the configured MTU.
-    pub const fn tx_caps(&self) -> TxCaps {
-        self.chip.tx_caps(self.cfg.mtu)
+    pub fn tx_caps(&self) -> TxCaps {
+        self.chip_now().tx_caps(self.cfg.mtu)
     }
     /// [`TxOpts::new`] for this chip.
     pub fn tx_opts(
@@ -517,30 +766,80 @@ impl<M: Mmio> Controller<M> {
     {
         IrqHandle::new(
             self.regs.clone(),
+            self.chip.mailboxes().interrupt,
             self.modes.misc_host_ctrl,
             self.det.tagged,
             matches!(self.cfg.irq, IrqMode::Msi) && self.chip.one_shot_msi(),
         )
     }
-    /// A send ring over `buf` for this controller.
+    /// A send ring over `buf` for this controller (its mailbox where the
+    /// chip has it, written twice on a 5700 BX).
     pub fn tx_queue<D: DmaBuffer>(&self, buf: D) -> Result<TxQueue<D, M>>
     where
         M: Clone,
     {
-        TxQueue::new(buf, self.regs.clone(), self.tx_caps(), self.cfg.tx_pending)
+        Ok(
+            TxQueue::new(buf, self.regs.clone(), self.tx_caps(), self.cfg.tx_pending)?
+                .with_mailbox(self.chip.mailboxes().snd_prod, self.chip.txd_mbox_hwbug),
+        )
     }
-    /// A receive queue over `std` and `ret` for this controller.
+    /// Does the configured MTU need the jumbo ring
+    /// ([`rx_queue_jumbo`](Self::rx_queue_jumbo))?
+    #[must_use]
+    pub const fn jumbo_ring(&self) -> bool {
+        jumbo_ring(&self.chip, self.cfg.mtu)
+    }
+    /// The bytes each standard receive buffer must map: `TG3_RX_STD_MAP_SZ`,
+    /// or on the 5780 class at a jumbo MTU `TG3_RX_JMB_MAP_SZ`.
+    #[must_use]
+    pub const fn rx_std_map_size(&self) -> u32 {
+        self.std_dma_size() as u32 + crate::wire::rx::DMA_BYTE_ENAB
+    }
+    const fn std_dma_size(&self) -> u16 {
+        if self.chip.class.contains(Class::CLASS_5780) && self.cfg.mtu > 1500 {
+            RX_JMB_DMA_SZ as u16
+        } else {
+            RX_STD_DMA_SZ as u16
+        }
+    }
+    /// A receive queue over `std` and `ret` for this controller (no jumbo
+    /// ring: an MTU of 1500, or the 5780 class).
     pub fn rx_queue<D: DmaBuffer>(&self, std: D, ret: D) -> Result<RxQueue<D, M>>
     where
         M: Clone,
     {
+        if self.jumbo_ring() {
+            return Err(Invalid::JumboRing.into());
+        }
+        Ok(RxQueue::new(
+            std,
+            ret,
+            self.regs.clone(),
+            self.chip.rings,
+            self.chip.rx_std_max_post(),
+        )?
+        .with_mailboxes(self.chip.mailboxes())
+        .with_std_dma_size(self.std_dma_size()))
+    }
+    /// A receive queue with the jumbo ring over `jumbo`
+    /// ([`RxQueue::jumbo_bytes`] of [`Rings::jumbo`](crate::chip::Rings)),
+    /// for an MTU above 1500 on a part with a jumbo ring.
+    pub fn rx_queue_jumbo<D: DmaBuffer>(&self, std: D, jumbo: D, ret: D) -> Result<RxQueue<D, M>>
+    where
+        M: Clone,
+    {
+        if !self.jumbo_ring() {
+            return Err(Invalid::JumboRing.into());
+        }
         RxQueue::new(
             std,
             ret,
             self.regs.clone(),
             self.chip.rings,
             self.chip.rx_std_max_post(),
-        )
+        )?
+        .with_mailboxes(self.chip.mailboxes())
+        .with_jumbo(jumbo, self.chip.rings.jumbo)
     }
 
     fn fail<H: Diag + ?Sized, R>(&mut self, hal: &H, r: Result<R>) -> Result<R> {
@@ -586,10 +885,73 @@ impl<M: Mmio> Controller<M> {
             } else if self.chip.rev == ChipRevId::CHIPREV_ID_5717_A0 {
                 self.det.l1pllpd = true;
             }
+        } else if self.chip.is(Asic::A5785) {
+            // linux: "BCM5785 devices are effectively PCIe devices, and
+            // should follow PCIe codepaths, but do not have a PCIe
+            // capabilities section."
+            self.det.bus.pcie = true;
         }
-        let st = pci.read32(0x70);
+        let mut st = pci.read32(0x70);
+        if st == u32::MAX {
+            return Err(Error::Gone);
+        }
+        let chip = self.chip;
+        self.det.pcix_mode = false;
+        self.det.pcix_cap = None;
+        if !self.det.bus.pcie && chip.info.pcix {
+            // linux: "Cannot find PCI-X capability, aborting"
+            let Some(cap) = pci.find_capability(pcix::CAP_ID) else {
+                // A list that ends early may be a function that left.
+                if pci.read16(PCI_COMMAND) == u16::MAX {
+                    return Err(Error::Gone);
+                }
+                return Err(Unsupported::NoPcix.into());
+            };
+            self.det.pcix_cap = Some(cap.offset);
+            self.det.pcix_mode = st & pcistate::CONV_PCI_MODE == 0;
+        }
+        self.det.msi_cap = if chip.has(Class::CLASS_5780) {
+            pci.find_capability(hw::pci::PCI_CAP_ID_MSI)
+                .map(|c| c.offset)
+        } else {
+            None
+        };
+        let mut latency = pci.read8(0x0d);
+        if chip.is(Asic::A5703) && latency < 64 {
+            latency = 64;
+            pci.write8(0x0d, latency);
+        }
+        if chip.txd_mbox_hwbug && self.det.pcix_mode {
+            // linux: "The chip can have its power management PCI config
+            // space registers clobbered due to this bug. So explicitly
+            // force the chip into D0 here." and "force SERR#/PERR# in PCI
+            // command".
+            if let Some(pm) = pci.find_capability(pcix::CAP_ID_PM) {
+                let v = pci.read32(pm.at(pcix::PM_CTRL));
+                pci.write32(
+                    pm.at(pcix::PM_CTRL),
+                    (v & !pcix::PM_CTRL_STATE_MASK) | pcix::PM_CTRL_PME_ENABLE,
+                );
+            }
+            let cmd = pci.read16(PCI_COMMAND);
+            pci.write16(PCI_COMMAND, cmd | pcix::COMMAND_PARITY | pcix::COMMAND_SERR);
+        }
         self.det.bus.high_speed = st & pcistate::BUS_SPEED_HIGH != 0;
-        self.det.cacheline_latency = (pci.read8(0x0c), pci.read8(0x0d));
+        // linux: "Chip-specific fixup from Broadcom driver"
+        if chip.a0_5704 && st & pcistate::RETRY_SAME_DMA == 0 {
+            st |= pcistate::RETRY_SAME_DMA;
+            pci.write32(0x70, st);
+        }
+        self.det.flush_writes =
+            chip.flush_writes || (self.det.bus.pcie && chip.rev == ChipRevId::CHIPREV_ID_5750_A0);
+        self.det.indirect = bus::needs(pci);
+        if (chip.is(Asic::A5704) || chip.has(Class::CLASS_5780))
+            && self.det.pcix_mode
+            && let Some(cap) = self.det.pcix_cap
+        {
+            self.det.pci_fn = (pci.read32(u16::from(cap) + pcix::STATUS) & 0x7) as u8;
+        }
+        self.det.cacheline_latency = (pci.read8(0x0c), latency);
         Ok(())
     }
 
@@ -644,6 +1006,9 @@ impl<M: Mmio> Controller<M> {
             }
         }
         self.eeprom_hw_cfg(hal)?;
+        // linux: "For firmware TSO, assume ASF is disabled. We'll disable
+        // TSO later if we discover ASF is enabled in tg3_get_eeprom_hw_cfg()."
+        self.det.fw_tso_off = matches!(chip.tso, Tso::Firmware { .. }) && self.det.fw.asf;
         if self.det.ape.is_some() {
             if self.ape_regs.is_none() {
                 return Err(Invalid::NoApeWindow.into());
@@ -676,14 +1041,26 @@ impl<M: Mmio> Controller<M> {
         }
 
         let mut flags = self.det.phy_flags;
-        if (chip.is(Asic::A5705)
-            && chip.rev != ChipRevId::CHIPREV_ID_5705_A0
-            && chip.rev != ChipRevId::CHIPREV_ID_5705_A1)
-            || flags.intersects(PhyFlags::ANY_SERDES)
+        if chip.is(Asic::A5906) {
+            flags = flags.with(PhyFlags::IS_FET);
+        }
+        // "A few boards don't want Ethernet@WireSpeed phy feature"
+        if chip.is(Asic::A5700)
+            || (chip.is(Asic::A5705)
+                && chip.rev != ChipRevId::CHIPREV_ID_5705_A0
+                && chip.rev != ChipRevId::CHIPREV_ID_5705_A1)
+            || flags.intersects(PhyFlags::ANY_SERDES.with(PhyFlags::IS_FET))
         {
             flags = flags.with(PhyFlags::NO_ETH_WIRE_SPEED);
         }
+        if chip.adc_bug {
+            flags = flags.with(PhyFlags::ADC_BUG);
+        }
+        if chip.a0_5704 {
+            flags = flags.with(PhyFlags::A0_BUG_5704);
+        }
         if chip.has(Class::PLUS_5705)
+            && !flags.contains(PhyFlags::IS_FET)
             && !chip.is(Asic::A5785)
             && !chip.is(Asic::A57780)
             && !chip.has(Class::PLUS_57765)
@@ -729,6 +1106,37 @@ impl<M: Mmio> Controller<M> {
                 phy_addr += 7;
             }
         }
+        // linux: tg3_mdio_start(): MDIO auto-polling off.
+        {
+            let hw = hw!(self, hal);
+            self.modes.mi_mode &= !mi::MODE_AUTO_POLL;
+            hw.wf(MAC_MI_MODE, self.modes.mi_mode);
+            hw.delay(hw.t.mi_autopoll).await;
+        }
+        let lock = Lock::phy(self.det.pci_fn);
+        self.ext = None;
+        if chip.info.phylib {
+            // linux: tg3_mdio_init()'s bus registration: the PHY and the
+            // driver phylib binds to it, and what tg3 takes from that.
+            let hw = hw!(self, hal);
+            let mdio = Phy {
+                addr: phy_addr,
+                id: phy::id::INVALID,
+                flags,
+                mi_mode: self.modes.mi_mode,
+                lock,
+                otp: 0,
+                setlpicnt: 0,
+            };
+            let ext = ExtPhy::attach(&hw, &mdio).await?;
+            if ext.attach.is_fet {
+                flags = flags.with(PhyFlags::IS_FET);
+            }
+            if chip.is(Asic::A5785) {
+                ext.config_5785(&hw, self.det.rgmii);
+            }
+            self.ext = Some(ext);
+        }
         {
             // linux: "Initialize data/descriptor byte/word swapping."
             let hw = hw!(self, hal);
@@ -739,6 +1147,7 @@ impl<M: Mmio> Controller<M> {
             );
         }
         self.switch_clocks(hal).await;
+        let board_5703;
         {
             let hw = hw!(self, hal);
             hw.w(TG3PCI_MEM_WIN_BASE_ADDR, 0);
@@ -748,6 +1157,7 @@ impl<M: Mmio> Controller<M> {
             let board = hw.r(GRC_MISC_CFG) & grc_misc_cfg::BOARD_ID_MASK;
             self.det.bus.is_5788 = chip.is(Asic::A5705)
                 && (board == grc_misc_cfg::BOARD_ID_5788 || board == grc_misc_cfg::BOARD_ID_5788M);
+            board_5703 = chip.is(Asic::A5703) && quirks::board_5703_10_100(board);
         }
         self.det.tagged = !self.det.bus.is_5788 && !chip.is(Asic::A5700);
         self.modes.coalesce_mode = mac::coalesce_mode(&chip, self.det.tagged);
@@ -768,10 +1178,10 @@ impl<M: Mmio> Controller<M> {
             self.cfg.quirks,
             chip.is(Asic::A5705),
             flags.contains(PhyFlags::IS_FET),
+            board_5703,
         ) {
             flags = flags.with(PhyFlags::TEN_100_ONLY);
         }
-        let lock = Lock::phy(self.det.pci_fn);
         self.phy = Some(Phy {
             addr: phy_addr,
             id: phy::id::INVALID,
@@ -782,6 +1192,19 @@ impl<M: Mmio> Controller<M> {
             setlpicnt: 0,
         });
         self.phy_probe(hal).await?;
+        if let Some(p) = self.phy.as_mut() {
+            // linux: "5700 {AX,BX} chips have a broken status block link
+            // change bit implementation, so we must use the status register
+            // in those cases", and Dell's 5701 copper boards poll too.
+            let tbi = p.flags.contains(PhyFlags::PHY_SERDES);
+            let dell_5701 = self.cfg.key.subsystem.vendor == hw::pci::vendor::DELL
+                && chip.is(Asic::A5701)
+                && !tbi;
+            self.det.use_linkchg_reg = chip.is(Asic::A5700) || dell_5701;
+            if !tbi && (chip.is(Asic::A5700) || dell_5701) {
+                p.flags = p.flags.with(PhyFlags::USE_MI_INTERRUPT);
+            }
+        }
         if let Some(thresh) = self.det.aspm_workaround.as_mut() {
             *thresh = self.regs.read(PCIE_PWR_MGMT_THRESH) & pcie::PWR_MGMT_L1_THRESH_MSK;
         }
@@ -807,7 +1230,7 @@ impl<M: Mmio> Controller<M> {
             "{} rev {:#x}, PHY {:#010x} at {}, {}{}NVRAM {} KiB",
             chip.info.name,
             chip.rev.0,
-            self.phy.map_or(0, |p| p.id),
+            self.ext.map_or(self.phy.map_or(0, |p| p.id), |e| e.id),
             phy_addr,
             if self.det.ape.is_some() { "APE, " } else { "" },
             if self.det.fw.asf { "ASF, " } else { "" },
@@ -836,6 +1259,16 @@ impl<M: Mmio> Controller<M> {
         } else {
             0
         };
+        let cfg4 = if chip.is(Asic::A5785) {
+            hw.read_mem_checked(sram::DATA_CFG_4)?
+        } else {
+            0
+        };
+        self.det.rgmii = Rgmii {
+            inband_disable: cfg4 & sram::cfg::CFG_4_RGMII_INBAND_DISABLE != 0,
+            ext_ibnd_rx: cfg4 & sram::cfg::CFG_4_RGMII_EXT_IBND_RX_EN != 0,
+            ext_ibnd_tx: cfg4 & sram::cfg::CFG_4_RGMII_EXT_IBND_TX_EN != 0,
+        };
         let cfg5 = if chip.is(Asic::A5717) || chip.is(Asic::A5719) || chip.is(Asic::A5720) {
             hw.read_mem_checked(sram::DATA_CFG_5)?
         } else {
@@ -846,7 +1279,12 @@ impl<M: Mmio> Controller<M> {
         self.det.eeprom_phy_id = phy::id_from_sram(id);
         let mut flags = PhyFlags::NONE;
         if self.det.eeprom_serdes {
-            flags = flags.with(PhyFlags::MII_SERDES);
+            // linux: TBI before the 5705, an MII SerDes PHY after.
+            flags = flags.with(if chip.has(Class::PLUS_5705) {
+                PhyFlags::MII_SERDES
+            } else {
+                PhyFlags::PHY_SERDES
+            });
         }
         let led = if chip.has(Class::PLUS_5750) {
             cfg2 & (sram::cfg::LED_MODE_MASK | sram::cfg::SHASTA_EXT_LED_MODE_MASK)
@@ -1068,6 +1506,15 @@ impl<M: Mmio> Controller<M> {
                 .without(PhyFlags::KEEP_LINK_ON_PWRDN);
         }
         let hw = hw!(self, hal);
+        if let Some(mut ext) = self.ext {
+            // linux: "if (tg3_flag(tp, USE_PHYLIB)) return tg3_phy_init(tp);"
+            phy.id = self.det.eeprom_phy_id;
+            self.phy = Some(phy);
+            ext.init(&hw, &phy, phy.flags.contains(PhyFlags::TEN_100_ONLY))
+                .await?;
+            self.ext = Some(ext);
+            return Ok(());
+        }
         // "Reading the PHY ID register can conflict with ASF firmware
         // access to the PHY hardware."
         let hw_id = if asf || a.is_some() {
@@ -1084,9 +1531,11 @@ impl<M: Mmio> Controller<M> {
         match hw_id {
             Some(id) if phy::known(id & phy::id::MASK) => {
                 phy.id = id;
-                if id & phy::id::MASK == phy::id::BCM8002 {
-                    phy.flags = phy.flags.with(PhyFlags::PHY_SERDES);
-                }
+                phy.flags = if id & phy::id::MASK == phy::id::BCM8002 {
+                    phy.flags.with(PhyFlags::PHY_SERDES)
+                } else {
+                    phy.flags.without(PhyFlags::PHY_SERDES)
+                };
             }
             _ => {
                 if self.det.eeprom_phy_id == phy::id::INVALID {
@@ -1102,15 +1551,16 @@ impl<M: Mmio> Controller<M> {
                 }
             }
         }
-        if phy.flags.intersects(PhyFlags::ANY_SERDES) {
-            return Err(Unsupported::Serdes.into());
-        }
-        if chip.eee {
+        if chip.eee && !phy.flags.intersects(PhyFlags::ANY_SERDES) {
             phy.flags = phy.flags.with(PhyFlags::EEE_CAP);
         }
         self.phy = Some(phy);
         let link = self.cfg.link;
-        if !phy.flags.contains(PhyFlags::KEEP_LINK_ON_PWRDN) && a.is_none() && !asf {
+        if !phy.flags.contains(PhyFlags::KEEP_LINK_ON_PWRDN)
+            && !phy.flags.intersects(PhyFlags::ANY_SERDES)
+            && a.is_none()
+            && !asf
+        {
             phy.read(&hw, None, MII_BMSR).await?;
             let bmsr = phy.read(&hw, None, MII_BMSR).await?;
             if bmsr & BMSR_LSTATUS == 0 {
@@ -1190,14 +1640,28 @@ impl<M: Mmio> Controller<M> {
         self.write_mac();
     }
 
+    /// `tw32()` outside a [`Hw`] context (read back on a 5701).
+    fn w(&self, reg: Reg<u32>, v: u32) {
+        self.regs.write(reg, v);
+        if self.det.flush_writes {
+            let _ = self.regs.read(reg);
+        }
+    }
+
     fn write_mac(&self) {
         let (h, l) = wn::mac_words(&self.mac);
         for i in 0..4 {
-            self.regs.write(MAC_ADDR_HIGH.at(i, 8), h);
-            self.regs.write(MAC_ADDR_LOW.at(i, 8), l);
+            self.w(MAC_ADDR_HIGH.at(i, 8), h);
+            self.w(MAC_ADDR_LOW.at(i, 8), l);
         }
-        self.regs
-            .write(MAC_TX_BACKOFF_SEED, wn::backoff_seed(&self.mac));
+        // linux: the 5703 and 5704 have twelve more address slots.
+        if self.chip.is(Asic::A5703) || self.chip.is(Asic::A5704) {
+            for i in 0..12 {
+                self.w(MAC_EXTADDR_HIGH.at(i, 8), h);
+                self.w(MAC_EXTADDR_LOW.at(i, 8), l);
+            }
+        }
+        self.w(MAC_TX_BACKOFF_SEED, wn::backoff_seed(&self.mac));
     }
 
     // ------------------------------------------------------------------
@@ -1253,8 +1717,9 @@ impl<M: Mmio> Controller<M> {
             TG3PCI_MISC_HOST_CTRL,
             self.modes.misc_host_ctrl | misc_host_ctrl::MASK_PCI_INT,
         );
-        self.regs.write(MAILBOX_INTERRUPT_0, 1);
-        let _ = self.regs.read(MAILBOX_INTERRUPT_0);
+        let mbox = self.chip.mailboxes().interrupt;
+        self.regs.write(mbox, 1);
+        let _ = self.regs.read(mbox);
     }
 
     /// `tg3_stop_block()`: clear `bit` in `reg` and wait for it to read
@@ -1310,20 +1775,25 @@ impl<M: Mmio> Controller<M> {
         };
         // RCVLSC, DMAC, MBFREE, BUFMGR and MEMARB cannot be stopped on
         // the 5705 and later ("just say success").
-        for reg in [
-            RCVBDI_MODE,
-            RCVLPC_MODE,
-            RCVDBDI_MODE,
-            RCVDCC_MODE,
-            RCVCC_MODE,
-            SNDBDS_MODE,
-            SNDBDI_MODE,
-            SNDDATAI_MODE,
-            RDMAC_MODE,
-            SNDDATAC_MODE,
-            SNDBDC_MODE,
+        let old = !self.chip.has(Class::PLUS_5705);
+        for (reg, all) in [
+            (RCVBDI_MODE, true),
+            (RCVLPC_MODE, true),
+            (RCVLSC_MODE, old),
+            (RCVDBDI_MODE, true),
+            (RCVDCC_MODE, true),
+            (RCVCC_MODE, true),
+            (SNDBDS_MODE, true),
+            (SNDBDI_MODE, true),
+            (SNDDATAI_MODE, true),
+            (RDMAC_MODE, true),
+            (SNDDATAC_MODE, true),
+            (DMAC_MODE, old),
+            (SNDBDC_MODE, true),
         ] {
-            note(self.stop_block(&hw, reg, mode::ENABLE).await)?;
+            if all {
+                note(self.stop_block(&hw, reg, mode::ENABLE).await)?;
+            }
         }
         self.modes.mac_mode &= !mac_mode::TDE_ENABLE;
         hw.wf(MAC_MODE, self.modes.mac_mode);
@@ -1345,8 +1815,15 @@ impl<M: Mmio> Controller<M> {
         note(r)?;
         note(self.stop_block(&hw, HOSTCC_MODE, hostcc::ENABLE).await)?;
         note(self.stop_block(&hw, WDMAC_MODE, mode::ENABLE).await)?;
+        if old {
+            note(self.stop_block(&hw, MBFREE_MODE, mode::ENABLE).await)?;
+        }
         hw.w(FTQ_RESET, 0xffff_ffff);
         hw.w(FTQ_RESET, 0);
+        if old {
+            note(self.stop_block(&hw, BUFMGR_MODE, mode::ENABLE).await)?;
+            note(self.stop_block(&hw, MEMARB_MODE, mode::ENABLE).await)?;
+        }
         first
     }
 
@@ -1383,6 +1860,10 @@ impl<M: Mmio> Controller<M> {
         if chip.is(Asic::A5752) || chip.has(Class::PLUS_5755) {
             hw.w(GRC_FASTBOOT_PC, 0);
         }
+        if chip.is(Asic::A57780) {
+            let v = hw.r(TG3_PCIE_LNKCTL) & !pcie::LNKCTL_L1_PLL_PD_EN;
+            hw.w(TG3_PCIE_LNKCTL, v | pcie::LNKCTL_L1_PLL_PD_DIS);
+        }
         let mut val = grc_misc_cfg::CORECLK_RESET;
         if self.det.bus.pcie {
             // "Force PCIe 1.0a mode"
@@ -1393,9 +1874,15 @@ impl<M: Mmio> Controller<M> {
                 hw.w(TG3_PCIE_PHY_TSTCTL, pcie::PHY_TSTCTL_PSCRAM);
             }
             if chip.rev != ChipRevId::CHIPREV_ID_5750_A0 {
-                hw.w(GRC_MISC_CFG, grc_misc_cfg::PCIE_RESET_BIT29);
+                hw.w_raw(GRC_MISC_CFG, grc_misc_cfg::PCIE_RESET_BIT29);
                 val |= grc_misc_cfg::PCIE_RESET_BIT29;
             }
+        }
+        if chip.info.vcpu {
+            let v = hw.r(VCPU_STATUS);
+            hw.w_raw(VCPU_STATUS, v | vcpu::STATUS_DRV_RESET);
+            let v = hw.r(GRC_VCPU_EXT_CTRL);
+            hw.w_raw(GRC_VCPU_EXT_CTRL, v & !vcpu::EXT_CTRL_HALT_CPU);
         }
         // linux: tg3_override_clk()
         if chip.is(Asic::A5717) {
@@ -1407,7 +1894,9 @@ impl<M: Mmio> Controller<M> {
         if chip.has(Class::PLUS_5705) && !chip.has(Class::CPMU_PRESENT) {
             val |= grc_misc_cfg::KEEP_GPHY_POWER;
         }
-        hw.w(GRC_MISC_CFG, val);
+        // "We must avoid the readl() that normally takes place. It locks
+        // machines, causes machine checks, and other fun things."
+        hw.w_raw(GRC_MISC_CFG, val);
         hw.delay(hw.t.core_reset).await;
         // "Flush PCI posted writes. The normal MMIO registers are
         // inaccessible at this time so this is the only way to make this
@@ -1441,6 +1930,9 @@ impl<M: Mmio> Controller<M> {
         // linux: tg3_restore_pci_state()
         pci.write32(0x68, self.modes.misc_host_ctrl);
         let mut st = pcistate::ROM_ENABLE | pcistate::ROM_RETRY_ENABLE;
+        if chip.a0_5704 && self.det.pcix_mode {
+            st |= pcistate::RETRY_SAME_DMA;
+        }
         if a.is_some() {
             st |= pcistate::ALLOW_APE;
         }
@@ -1450,12 +1942,33 @@ impl<M: Mmio> Controller<M> {
             pci.write8(0x0c, self.det.cacheline_latency.0);
             pci.write8(0x0d, self.det.cacheline_latency.1);
         }
-        hw.w(MEMARB_MODE, mode::ENABLE);
+        // "Make sure PCI-X relaxed ordering bit is clear."
+        if self.det.pcix_mode
+            && let Some(cap) = self.det.pcix_cap
+        {
+            let at = u16::from(cap) + pcix::CMD;
+            pci.write16(at, pci.read16(at) & !pcix::CMD_ERO);
+        }
+        // "Chip reset on 5780 will reset MSI enable bit, so need to restore it."
+        if matches!(self.cfg.irq, IrqMode::Msi)
+            && let Some(cap) = self.det.msi_cap
+        {
+            let at = u16::from(cap) + pcix::MSI_FLAGS;
+            pci.write16(at, pci.read16(at) | pcix::MSI_FLAGS_ENABLE);
+            let m = hw.r(MSGINT_MODE);
+            hw.w(MSGINT_MODE, m | msgint::ENABLE);
+        }
+        let memarb = if chip.has(Class::CLASS_5780) {
+            hw.r(MEMARB_MODE)
+        } else {
+            0
+        };
+        hw.w(MEMARB_MODE, memarb | mode::ENABLE);
         if chip.rev == ChipRevId::CHIPREV_ID_5750_A3 {
             fw::stop(&hw, &mut self.det.fw, a.is_some()).await?;
             hw.w(RX_CPU_MODE, 0x400);
         }
-        fw::poll(&hw, &mut self.det.fw, chip.poll_fw_extra).await?;
+        fw::poll(&hw, &mut self.det.fw, chip.poll_fw_extra, chip.info.vcpu).await?;
         hw.w(GRC_MODE, self.modes.grc_mode);
         if chip.rev == ChipRevId::CHIPREV_ID_5705_A0 {
             let r = Reg::<u32>::new(0xc4);
@@ -1468,14 +1981,30 @@ impl<M: Mmio> Controller<M> {
             }
             hw.w(TG3PCI_CLOCK_CTRL, self.det.pci_clock_ctrl);
         }
-        // Copper: MAC_MODE 0.
-        hw.wf(MAC_MODE, 0);
+        // linux: the port mode of a SerDes (which becomes `tp->mac_mode`),
+        // 0 for copper.
+        let flags = self.phy.map_or(PhyFlags::NONE, |p| p.flags);
+        let val = if flags.contains(PhyFlags::PHY_SERDES) {
+            self.modes.mac_mode = mac_mode::PORT_MODE_TBI;
+            mac_mode::PORT_MODE_TBI
+        } else if flags.contains(PhyFlags::MII_SERDES) {
+            self.modes.mac_mode = mac_mode::PORT_MODE_GMII;
+            mac_mode::PORT_MODE_GMII
+        } else {
+            0
+        };
+        hw.wf(MAC_MODE, val);
         hw.delay(hw.t.mac_mode_settle).await;
         ape::unlock(&hw, a.as_ref(), Lock::Grc);
         // linux: tg3_mdio_start()
         self.modes.mi_mode &= !mi::MODE_AUTO_POLL;
         hw.wf(MAC_MI_MODE, self.modes.mi_mode);
         hw.delay(hw.t.mi_autopoll).await;
+        if chip.is(Asic::A5785)
+            && let Some(ext) = self.ext.as_ref()
+        {
+            ext.config_5785(&hw, self.det.rgmii);
+        }
         if self.det.bus.pcie
             && chip.rev != ChipRevId::CHIPREV_ID_5750_A0
             && !chip.is(Asic::A5785)
@@ -1541,8 +2070,27 @@ impl<M: Mmio> Controller<M> {
         rx: &mut RxQueue<D, M>,
     ) -> Result<()> {
         self.need_probe()?;
+        // linux: tg3_open()'s tg3_request_firmware(): the 5701 A0 is not
+        // opened without its fix; a TSO image that cannot be used leaves
+        // the chip without TSO ("TSO capability disabled").
+        match (self.chip.firmware(), self.fw_image()) {
+            (Some(Need::Fix5701A0), None) => {
+                return Err(Invalid::NoFirmware(Need::Fix5701A0).into());
+            }
+            (Some(Need::Fix5701A0), Some(Err(e))) => return Err(Invalid::Firmware(e).into()),
+            (Some(need), None) if !self.det.fw_tso_off => hw::ignore(
+                hal,
+                Wait::FirmwareStep,
+                Err::<(), _>(Invalid::NoFirmware(need)),
+            ),
+            (Some(_), Some(Err(e))) => {
+                hw::ignore(hal, Wait::FirmwareStep, Err::<(), _>(Invalid::Firmware(e)));
+            }
+            _ => {}
+        }
         let r = self.up_inner(hal, pci, status, tx, rx).await;
         if r.is_ok() {
+            self.init_complete = true;
             lifecycle::enter(hal, &mut self.state, State::Up);
         }
         self.fail(hal, r)
@@ -1577,9 +2125,79 @@ impl<M: Mmio> Controller<M> {
             }
         }
         self.init_hw(hal, pci, status, tx, rx, true).await?;
+        self.phy_start(hal).await?;
         self.enable_ints(hal);
         hw!(self, hal).present()?;
         Ok(())
+    }
+
+    /// `tg3_phy_start()` on a phylib part: `phy_start_aneg()`, and the
+    /// next look at the PHY reports to `tg3_adjust_link()` whatever it finds.
+    async fn phy_start<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
+        let (Some(ext), Some(phy)) = (self.ext, self.phy) else {
+            return Ok(());
+        };
+        self.ext_applied = None;
+        let hw = hw!(self, hal);
+        ext.config_aneg(&hw, &phy, &self.cfg.link).await
+    }
+
+    /// The phylib state machine's look (`genphy_read_status()`) and, when
+    /// what it reports changed, `tg3_adjust_link()`: port mode, duplex,
+    /// flow control, the 5785's `MAC_MI_STAT`, the slot time.
+    async fn setup_phylib<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<()> {
+        let (Some(mut ext), Some(phy)) = (self.ext, self.phy) else {
+            return Ok(());
+        };
+        let chip = self.chip;
+        let cfg = self.cfg.link;
+        let hw = hw!(self, hal);
+        let st = ext.read_status(&hw, &phy, &cfg).await?;
+        self.ext = Some(ext);
+        if self.ext_applied == Some(st) {
+            return Ok(());
+        }
+        self.ext_applied = Some(st);
+        let mut flowctrl = FcMode::None;
+        let mut rmt = 0;
+        if st.link {
+            let lcl = if st.duplex == Some(Duplex::Half) {
+                0
+            } else {
+                rmt = st.rmt_pause;
+                pause::advertise(cfg.flowctrl)
+            };
+            // linux: tg3_setup_flow_control() with phydev->autoneg.
+            flowctrl = if cfg.autoneg && cfg.pause_autoneg {
+                pause::resolve_ieee(lcl, rmt)
+            } else {
+                cfg.flowctrl
+            };
+            apply_flowctrl(&hw, &mut self.modes, flowctrl);
+        }
+        let mac = wp::adjust_mac_mode(self.modes.mac_mode, &st, chip.is(Asic::A5785));
+        if mac != self.modes.mac_mode {
+            self.modes.mac_mode = mac;
+            hw.wf(MAC_MODE, mac);
+            hw.delay(hw.t.mac_mode_settle).await;
+        }
+        if chip.is(Asic::A5785) {
+            hw.w(MAC_MI_STAT, wp::mi_stat_5785(st.speed));
+        }
+        let gig_half = st.speed == Some(Speed::M1000) && st.duplex == Some(Duplex::Half);
+        hw.w(MAC_TX_LENGTHS, mac::tx_lengths(&chip, 0, gig_half));
+        if st.link != self.link.up {
+            log!(hal, Info, "Link is {}", if st.link { "up" } else { "down" });
+        }
+        self.link = Link {
+            up: st.link,
+            speed: if st.link { st.speed } else { None },
+            duplex: if st.link { st.duplex } else { None },
+            flowctrl,
+            mdix: false,
+            lpa: rmt,
+        };
+        hw.present()
     }
 
     /// `tg3_enable_ints()`.
@@ -1588,9 +2206,10 @@ impl<M: Mmio> Controller<M> {
         self.modes.misc_host_ctrl &= !misc_host_ctrl::MASK_PCI_INT;
         hw.w(TG3PCI_MISC_HOST_CTRL, self.modes.misc_host_ctrl);
         let coal_now = self.modes.coalesce_mode | hostcc::ENABLE | hostcc::NOW;
-        hw.wf(MAILBOX_INTERRUPT_0, 0);
+        let mbox = self.chip.mailboxes().interrupt;
+        hw.wf(mbox, 0);
         if matches!(self.cfg.irq, IrqMode::Msi) && self.chip.one_shot_msi() {
-            hw.wf(MAILBOX_INTERRUPT_0, 0);
+            hw.wf(mbox, 0);
         }
         // "Force an initial interrupt": with tagged status, a coalescing
         // pass now (without, the status block was just cleared).
@@ -1615,7 +2234,13 @@ impl<M: Mmio> Controller<M> {
         pci.write32(0x68, self.modes.misc_host_ctrl);
         {
             let hw = hw!(self, hal);
-            fw::poll(&hw, &mut self.det.fw, self.chip.poll_fw_extra).await?;
+            fw::poll(
+                &hw,
+                &mut self.det.fw,
+                self.chip.poll_fw_extra,
+                self.chip.info.vcpu,
+            )
+            .await?;
         }
         self.switch_clocks(hal).await;
         self.regs.write(TG3PCI_MEM_WIN_BASE_ADDR, 0);
@@ -1632,7 +2257,12 @@ impl<M: Mmio> Controller<M> {
         rx: &mut RxQueue<D, M>,
         reset_phy: bool,
     ) -> Result<()> {
-        let chip = self.chip;
+        // The chip with TSO as it runs now (firmware TSO with its image).
+        let chip = self.chip_now();
+        let fw_len = match self.fw_image() {
+            Some(Ok(img)) => img.hdr.len,
+            _ => 0,
+        };
         let phy = self.need_probe()?;
         let a = self.det.ape;
         self.disable_ints();
@@ -1683,6 +2313,19 @@ impl<M: Mmio> Controller<M> {
                 cpmu::HST_ACC_MACCLK_6_25,
             );
         }
+        if chip.is(Asic::A57780) {
+            let v = hw.r(PCIE_PWR_MGMT_THRESH) & !pcie::PWR_MGMT_L1_THRESH_MSK;
+            hw.w(
+                PCIE_PWR_MGMT_THRESH,
+                v | pcie::PWR_MGMT_EXT_ASPM_TMR_EN | pcie::PWR_MGMT_L1_THRESH_4MS,
+            );
+            let v = hw.r(TG3_PCIE_EIDLE_DELAY) & !pcie::EIDLE_DELAY_MASK;
+            hw.w(TG3_PCIE_EIDLE_DELAY, v | pcie::EIDLE_DELAY_13_CLKS);
+            // TG3_CORR_ERR_STAT_CLEAR
+            hw.w(TG3_CORR_ERR_STAT, 0xffff_ffff);
+            let v = hw.r(TG3_PCIE_LNKCTL) & !pcie::LNKCTL_L1_PLL_PD_EN;
+            hw.w(TG3_PCIE_LNKCTL, v | pcie::LNKCTL_L1_PLL_PD_DIS);
+        }
         if self.det.l1pllpd {
             // "Access the lower 1K of PL PCIE block registers."
             let grc = hw.r(GRC_MODE);
@@ -1729,8 +2372,15 @@ impl<M: Mmio> Controller<M> {
             }
             hw.wf(TG3PCI_CLOCK_CTRL, self.det.pci_clock_ctrl);
         }
+        if chip.a0_5704 && self.det.pcix_mode {
+            hw.rmw(TG3PCI_PCISTATE, 0, pcistate::RETRY_SAME_DMA);
+        }
         if a.is_some() {
             hw.rmw(TG3PCI_PCISTATE, 0, pcistate::ALLOW_APE);
+        }
+        if chip.msi_data_fix_5704_bx {
+            // "Enable some hw fixes."
+            hw.rmw(TG3PCI_MSI_DATA, 0, (1 << 26) | (1 << 28) | (1 << 29));
         }
 
         // linux: tg3_init_rings(): the status block and send ring cleared,
@@ -1760,10 +2410,27 @@ impl<M: Mmio> Controller<M> {
         }
         // "Setup the timer prescalar register. Clock is always 66Mhz."
         hw.rmw(GRC_MISC_CFG, 0xff, 65 << grc_misc_cfg::PRESCALAR_SHIFT);
+        // "Initialize MBUF/DESC pool." (before the 5705; on a 5705 running
+        // its TSO firmware, after the firmware).
+        if let Some(size) = chip.info.mbuf_pool {
+            hw.w(BUFMGR_MB_POOL_ADDR, sram::MBUF_POOL_BASE);
+            hw.w(BUFMGR_MB_POOL_SIZE, size);
+            hw.w(BUFMGR_DMA_DESC_POOL_ADDR, sram::DMA_DESC_POOL_BASE);
+            hw.w(BUFMGR_DMA_DESC_POOL_SIZE, sram::DMA_DESC_POOL_SIZE);
+        } else if chip.is(Asic::A5705) && chip.tso.capable() {
+            let (addr, size) = wfw::mbuf_pool_5705(fw_len);
+            hw.w(BUFMGR_MB_POOL_ADDR, addr);
+            hw.w(BUFMGR_MB_POOL_SIZE, size);
+        }
         let b = chip.info.bufmgr;
-        hw.w(BUFMGR_MB_RDMA_LOW_WATER, b.rdma_low);
-        hw.w(BUFMGR_MB_MACRX_LOW_WATER, b.macrx_low);
-        hw.w(BUFMGR_MB_HIGH_WATER, b.high);
+        let (rdma_low, macrx_low, high) = if self.cfg.mtu <= 1500 {
+            (b.rdma_low, b.macrx_low, b.high)
+        } else {
+            (b.rdma_low_jumbo, b.macrx_low_jumbo, b.high_jumbo)
+        };
+        hw.w(BUFMGR_MB_RDMA_LOW_WATER, rdma_low);
+        hw.w(BUFMGR_MB_MACRX_LOW_WATER, macrx_low);
+        hw.w(BUFMGR_MB_HIGH_WATER, high);
         hw.w(BUFMGR_DMA_LOW_WATER, DMA_LOW_WATER);
         hw.w(BUFMGR_DMA_HIGH_WATER, DMA_HIGH_WATER);
         let mut bm = mode::ENABLE | mode::ATTN_ENABLE;
@@ -1784,6 +2451,9 @@ impl<M: Mmio> Controller<M> {
             hw.t.hostcc_bufmgr,
         )
         .await?;
+        if chip.iso_pkt_tx_5906_a1 {
+            hw.rmw(ISO_PKT_TX, 0x3, 0x2);
+        }
 
         // linux: tg3_setup_rxbd_thresholds()
         let (std_thresh, std_lwm) = mac::rxbd_thresholds(&chip, rx.posted());
@@ -1791,10 +2461,10 @@ impl<M: Mmio> Controller<M> {
         if let Some(lwm) = std_lwm {
             hw.w(STD_REPLENISH_LWM, lwm);
         }
-        if chip.jumbo_capable && !chip.has(Class::CLASS_5780) {
-            hw.w(RCVBDI_JUMBO_THRESH, 1);
-            if chip.has(Class::PLUS_57765) {
-                hw.w(JMB_REPLENISH_LWM, 16 * 4);
+        if let Some((thresh, lwm)) = mac::rxbd_jumbo_thresholds(&chip, self.cfg.rx_jumbo_pending) {
+            hw.w(RCVBDI_JUMBO_THRESH, thresh);
+            if let Some(lwm) = lwm {
+                hw.w(JMB_REPLENISH_LWM, lwm);
             }
         }
         let std_addr = rx.std_bus_addr().0;
@@ -1803,11 +2473,28 @@ impl<M: Mmio> Controller<M> {
         if !chip.has(Class::PLUS_5717) {
             hw.w(RCVDBDI_STD_BD.at(3, 4), sram::RX_BUFFER_DESC);
         }
+        // "Disable the mini ring"
+        if !chip.has(Class::PLUS_5705) {
+            hw.w(RCVDBDI_MINI_BD.at(2, 4), bdinfo::FLAGS_DISABLED);
+        }
+        // "Program the jumbo buffer descriptor ring control blocks on those
+        // devices that have them."
         let std_maxlen = if chip.rev == ChipRevId::CHIPREV_ID_5719_A0
             || (chip.jumbo_capable && !chip.has(Class::CLASS_5780))
         {
-            // The jumbo ring is not driven.
-            hw.w(RCVDBDI_JUMBO_BD.at(2, 4), bdinfo::FLAGS_DISABLED);
+            if let Some(jaddr) = rx.jumbo_bus_addr() {
+                hw.w(RCVDBDI_JUMBO_BD.at(0, 4), (jaddr.0 >> 32) as u32);
+                hw.w(RCVDBDI_JUMBO_BD.at(1, 4), jaddr.0 as u32);
+                hw.w(
+                    RCVDBDI_JUMBO_BD.at(2, 4),
+                    (chip.rings.jumbo << bdinfo::FLAGS_MAXLEN_SHIFT) | bdinfo::FLAGS_USE_EXT_RECV,
+                );
+                if !chip.jumbo_bdflag || chip.has(Class::CLASS_57765) || chip.is(Asic::A5762) {
+                    hw.w(RCVDBDI_JUMBO_BD.at(3, 4), sram::RX_JUMBO_BUFFER_DESC);
+                }
+            } else {
+                hw.w(RCVDBDI_JUMBO_BD.at(2, 4), bdinfo::FLAGS_DISABLED);
+            }
             if chip.has(Class::PLUS_57765) {
                 (chip.rings.std << bdinfo::FLAGS_MAXLEN_SHIFT) | (RX_STD_DMA_SZ << 2)
             } else {
@@ -1818,7 +2505,9 @@ impl<M: Mmio> Controller<M> {
         };
         hw.w(RCVDBDI_STD_BD.at(2, 4), std_maxlen);
         rx.publish(hal);
-        hw.w(TG3_RX_JMB_PROD_IDX_REG, 0);
+        if rx.jumbo_bus_addr().is_none() {
+            hw.w(chip.mailboxes().jmb_prod, 0);
+        }
 
         self.rings_reset(&hw, status, tx, rx);
         self.write_mac();
@@ -1866,7 +2555,9 @@ impl<M: Mmio> Controller<M> {
         }
         // Receive/send statistics.
         if chip.has(Class::PLUS_5750) {
-            hw.rmw(RCVLPC_STATS_ENABLE, 0x0004_0000, 0);
+            hw.rmw(RCVLPC_STATS_ENABLE, rcvlpc::STATSENAB_DACK_FIX, 0);
+        } else if rdmac_mode & crate::regs::rdmac::FIFO_SIZE_128 != 0 && chip.tso.capable() {
+            hw.rmw(RCVLPC_STATS_ENABLE, rcvlpc::STATSENAB_LNGBRST_RFIX, 0);
         } else {
             hw.w(RCVLPC_STATS_ENABLE, 0x00ff_ffff);
         }
@@ -1890,10 +2581,42 @@ impl<M: Mmio> Controller<M> {
             r => hw::ignore(hal, Wait::HostccStop, r),
         }
         self.set_coalesce(&hw);
+        if !chip.has(Class::PLUS_5705) {
+            // "Status/statistics block address."
+            let Some(sa) = status.stats_bus_addr() else {
+                return Err(Invalid::NoStatsBlock.into());
+            };
+            hw.w(HOSTCC_STATS_BLK_HOST_ADDR_HIGH, (sa.0 >> 32) as u32);
+            hw.w(HOSTCC_STATS_BLK_HOST_ADDR_LOW, sa.0 as u32);
+            hw.w(HOSTCC_STATS_BLK_NIC_ADDR, sram::STATS_BLK);
+            hw.w(HOSTCC_STATUS_BLK_NIC_ADDR, sram::STATUS_BLK);
+            // "Clear statistics and status block memory areas"
+            let mut at = sram::STATS_BLK;
+            while at < sram::STATUS_BLK + crate::wire::status::HW_STATUS_SIZE as u32 {
+                hw.write_mem(at, 0);
+                hw.delay(hw.t.stats_clear).await;
+                at += 4;
+            }
+        }
         hw.w(HOSTCC_MODE, hostcc::ENABLE | self.modes.coalesce_mode);
         hw.w(RCVCC_MODE, mode::ENABLE | mode::ATTN_ENABLE);
         hw.w(RCVLPC_MODE, mode::ENABLE);
+        if !chip.has(Class::PLUS_5705) {
+            hw.w(RCVLSC_MODE, mode::ENABLE | mode::ATTN_ENABLE);
+        }
+        if phy.flags.contains(PhyFlags::MII_SERDES) {
+            self.serdes.parallel_detect = false;
+            // "reset to prevent losing 1st rx packet intermittently"
+            hw.wf(MAC_RX_MODE, rx_mode::RESET);
+            hw.delay(hw.t.rx_mode_settle).await;
+        }
         self.modes.mac_mode |= mac::mac_mode_enables(a.is_some());
+        if !chip.has(Class::PLUS_5705)
+            && !phy.flags.contains(PhyFlags::PHY_SERDES)
+            && !chip.is(Asic::A5700)
+        {
+            self.modes.mac_mode |= mac_mode::LINK_POLARITY;
+        }
         hw.wf(
             MAC_MODE,
             self.modes.mac_mode | mac_mode::RXSTAT_CLEAR | mac_mode::TXSTAT_CLEAR,
@@ -1920,8 +2643,24 @@ impl<M: Mmio> Controller<M> {
         }
         hw.wf(GRC_LOCAL_CTRL, self.modes.grc_local_ctrl);
         hw.delay(hw.t.tx_mode_settle).await;
+        if !chip.has(Class::PLUS_5705) {
+            hw.wf(DMAC_MODE, mode::ENABLE);
+            hw.delay(hw.t.mac_mode_settle).await;
+        }
         hw.wf(WDMAC_MODE, mac::wdmac_mode(&chip, &self.det.bus));
         hw.delay(hw.t.mac_mode_settle).await;
+        if self.det.pcix_mode
+            && let Some(cap) = self.det.pcix_cap
+        {
+            let at = u16::from(cap) + pcix::CMD;
+            let mut cmd = pci.read16(at);
+            if chip.is(Asic::A5703) {
+                cmd = (cmd & !pcix::CMD_MAX_READ) | pcix::CMD_READ_2K;
+            } else if chip.is(Asic::A5704) {
+                cmd = (cmd & !(pcix::CMD_MAX_SPLIT | pcix::CMD_MAX_READ)) | pcix::CMD_READ_2K;
+            }
+            pci.write16(at, cmd);
+        }
         hw.wf(RDMAC_MODE, rdmac_mode);
         hw.delay(hw.t.mac_mode_settle).await;
         if chip.is(Asic::A5719) || chip.is(Asic::A5720) {
@@ -1937,6 +2676,9 @@ impl<M: Mmio> Controller<M> {
             }
         }
         hw.w(RCVDCC_MODE, mode::ENABLE | mode::ATTN_ENABLE);
+        if !chip.has(Class::PLUS_5705) {
+            hw.w(MBFREE_MODE, mode::ENABLE);
+        }
         hw.w(
             SNDDATAC_MODE,
             mode::ENABLE
@@ -1964,6 +2706,13 @@ impl<M: Mmio> Controller<M> {
         }
         hw.w(SNDBDI_MODE, mode::ENABLE | mode::ATTN_ENABLE);
         hw.w(SNDBDS_MODE, mode::ENABLE | mode::ATTN_ENABLE);
+        // linux: tg3_load_5701_a0_firmware_fix() / tg3_load_tso_firmware()
+        // (`up` refused a 5701 A0 without its image).
+        if let Some(need) = chip.firmware()
+            && let Some(Ok(img)) = self.fw_image()
+        {
+            cpu::load_and_start(&hw, pci, &self.det.nvram, &img, need).await?;
+        }
         let cur_tx = hw.r(MAC_TX_MODE);
         self.modes.tx_mode = mac::tx_mode(&chip, cur_tx);
         hw.wf(MAC_TX_MODE, self.modes.tx_mode);
@@ -1973,20 +2722,51 @@ impl<M: Mmio> Controller<M> {
         hw.delay(hw.t.rx_mode_settle).await;
         hw.w(MAC_LED_CTRL, self.modes.led_ctrl);
         hw.w(MAC_MI_STAT, mi::STAT_LNKSTAT_ATTN_ENAB);
+        let tbi = phy.flags.contains(PhyFlags::PHY_SERDES);
+        if tbi {
+            hw.wf(MAC_RX_MODE, rx_mode::RESET);
+            hw.delay(hw.t.rx_mode_settle).await;
+        }
         hw.wf(MAC_RX_MODE, self.modes.rx_mode);
         hw.delay(hw.t.rx_mode_settle).await;
+        if tbi {
+            if chip.is(Asic::A5704) && !phy.flags.contains(PhyFlags::SERDES_PREEMPHASIS) {
+                // "Set drive transmission level to 1.2V only if the signal
+                // pre-emphasis bit is not set"
+                hw.rmw(MAC_SERDES_CFG, 0x0000_0fff, 0x880);
+            }
+            if chip.serdes_cfg_5703_a1 {
+                hw.w(MAC_SERDES_CFG, 0x0061_6000);
+            }
+        }
         // "Prevent chip from dropping frames when flow control is enabled."
         hw.wf(
             MAC_LOW_WMARK_MAX_RX_FRAME,
             if chip.has(Class::CLASS_57765) { 1 } else { 2 },
         );
+        // "Use hardware link auto-negotiation"
+        self.serdes.hw_autoneg = chip.is(Asic::A5704) && tbi;
+        if phy.flags.contains(PhyFlags::MII_SERDES) && chip.is(Asic::A5714) {
+            hw.rmw(SG_DIG_CTRL, 0, sg_dig::SERDES_RX_SIG_DETECT);
+            self.modes.grc_local_ctrl = (self.modes.grc_local_ctrl & !grc_lcl::USE_EXT_SIG_DETECT)
+                | grc_lcl::USE_SIG_DETECT;
+            hw.w(GRC_LOCAL_CTRL, self.modes.grc_local_ctrl);
+        }
 
-        self.setup_phy(hal, pci, false).await?;
+        // With phylib the link is the PHY state machine's (`tg3_phy_start()`
+        // after this).
+        let phylib = self.ext.is_some();
+        if !phylib {
+            self.setup_phy(hal, pci, false).await?;
+        }
         let hw = hw!(self, hal);
         // "Clear CRC stats."
-        if let Ok(t) = phy
-            .read(&hw, a.as_ref(), crate::phy::reg::MII_TG3_TEST1)
-            .await
+        if !phylib
+            && !tbi
+            && !phy.flags.contains(PhyFlags::IS_FET)
+            && let Ok(t) = phy
+                .read(&hw, a.as_ref(), crate::phy::reg::MII_TG3_TEST1)
+                .await
         {
             phy.write(
                 &hw,
@@ -2046,7 +2826,9 @@ impl<M: Mmio> Controller<M> {
                 bdinfo::FLAGS_DISABLED,
             );
         }
-        hw.wf(MAILBOX_INTERRUPT_0, 1);
+        let mbox = chip.mailboxes();
+        hw.regs.write(mbox.interrupt, 1);
+        let _ = hw.regs.read(mbox.interrupt);
         if chip.msix {
             // linux: the other vectors' consumer and interrupt mailboxes
             // (vector 1 shares ring 0's consumer; the fifth vector's
@@ -2062,8 +2844,17 @@ impl<M: Mmio> Controller<M> {
             }
             hw.w(MAILBOX_SNDHOST_PROD_IDX_0, 0);
         } else {
-            hw.w(MAILBOX_SNDHOST_PROD_IDX_0, 0);
-            hw.w(MAILBOX_RCVRET_CON_IDX_0, 0);
+            hw.regs.write(mbox.snd_prod, 0);
+            hw.regs.write(mbox.ret_con, 0);
+        }
+        // "Make sure the NIC-based send BD rings are disabled."
+        if !chip.has(Class::PLUS_5705) {
+            for i in 0..16 {
+                hw.regs.write(MAILBOX_SNDNIC_PROD_IDX.at(i, 8), 0);
+                if chip.txd_mbox_hwbug {
+                    hw.regs.write(MAILBOX_SNDNIC_PROD_IDX.at(i, 8), 0);
+                }
+            }
         }
         let sb = status.bus_addr().0;
         hw.w(HOSTCC_STATUS_BLK_HOST_ADDR_HIGH, (sb >> 32) as u32);
@@ -2113,6 +2904,14 @@ impl<M: Mmio> Controller<M> {
             hw.w(HOSTCC_RXCOL_TICKS_VEC1.at(i, 0x18), 0);
             hw.w(HOSTCC_RXMAX_FRAMES_VEC1.at(i, 0x18), 0);
             hw.w(HOSTCC_RXCOAL_MAXF_INT_VEC1.at(i, 0x18), 0);
+        }
+        if !self.chip.has(Class::PLUS_5705) {
+            hw.w(HOSTCC_RXCOAL_TICK_INT, c.rx_usecs_irq);
+            hw.w(HOSTCC_TXCOAL_TICK_INT, c.tx_usecs_irq);
+            hw.w(
+                HOSTCC_STAT_COAL_TICKS,
+                if self.link.up { c.stats_usecs } else { 0 },
+            );
         }
     }
 
@@ -2197,7 +2996,14 @@ impl<M: Mmio> Controller<M> {
         pci: &C,
         force_reset: bool,
     ) -> Result<()> {
-        self.setup_copper(hal, pci, force_reset).await?;
+        if self.ext.is_some() {
+            return self.setup_phylib(hal).await;
+        }
+        if self.need_probe()?.flags.intersects(PhyFlags::ANY_SERDES) {
+            self.setup_fiber(hal, force_reset).await?;
+        } else {
+            self.setup_copper(hal, pci, force_reset).await?;
+        }
         let chip = self.chip;
         let hw = hw!(self, hal);
         if chip.cpmu_5784_ax {
@@ -2221,6 +3027,16 @@ impl<M: Mmio> Controller<M> {
         let gig_half =
             self.link.speed == Some(Speed::M1000) && self.link.duplex == Some(Duplex::Half);
         hw.w(MAC_TX_LENGTHS, mac::tx_lengths(&chip, cur, gig_half));
+        if !chip.has(Class::PLUS_5705) {
+            hw.w(
+                HOSTCC_STAT_COAL_TICKS,
+                if self.link.up {
+                    self.coalesce.stats_usecs
+                } else {
+                    0
+                },
+            );
+        }
         if let Some(thresh) = self.det.aspm_workaround {
             let v = hw.r(PCIE_PWR_MGMT_THRESH);
             let v = if self.link.up {
@@ -2232,6 +3048,144 @@ impl<M: Mmio> Controller<M> {
         }
         hw.present()?;
         Ok(())
+    }
+
+    /// `tg3_setup_fiber_phy()` / `tg3_setup_fiber_mii_phy()` ([`serdes`]),
+    /// then flow control and the link record.
+    async fn setup_fiber<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        force_reset: bool,
+    ) -> Result<()> {
+        let phy = self.need_probe()?;
+        let a = self.det.ape;
+        let cfg = self.cfg.link;
+        let chip = self.chip;
+        let before = self.link;
+        let hw = hw!(self, hal);
+        let mut f = Fiber {
+            hw: &hw,
+            ape: a.as_ref(),
+            phy: &phy,
+            chip: &chip,
+            cfg: &cfg,
+            mac_mode: &mut self.modes.mac_mode,
+            led_ctrl: self.modes.led_ctrl,
+            serdes: &mut self.serdes,
+            link_up: before.up,
+            active_duplex: before.duplex,
+            init_complete: self.init_complete,
+        };
+        let out = if phy.flags.contains(PhyFlags::PHY_SERDES) {
+            f.setup_tbi().await?
+        } else {
+            f.setup_mii(force_reset).await?
+        };
+        let Some(out) = out else {
+            hw.present()?;
+            return Ok(());
+        };
+        let mut flowctrl = FcMode::None;
+        let mut rmt = 0;
+        if let Some((lcl, r)) = out.flow {
+            // linux: tg3_setup_flow_control() with the 1000BASE-X resolution.
+            flowctrl = if cfg.autoneg && cfg.pause_autoneg {
+                crate::wire::serdes::resolve_flowctrl_1000x(lcl, r)
+            } else {
+                cfg.flowctrl
+            };
+            rmt = r;
+            apply_flowctrl(&hw, &mut self.modes, flowctrl);
+        }
+        if out.up != before.up {
+            log!(hal, Info, "Link is {}", if out.up { "up" } else { "down" });
+        }
+        self.link = Link {
+            up: out.up,
+            speed: out.speed,
+            duplex: out.duplex,
+            flowctrl,
+            mdix: false,
+            lpa: rmt,
+        };
+        Ok(())
+    }
+
+    /// `tg3_timer()`'s link half, for chips whose link changes the status
+    /// block does not report: on a 5700 (`TG3_FLAG_USE_LINKCHG_REG`) a
+    /// `MAC_STATUS` link or MI attention, on a TBI SerDes
+    /// (`TG3_FLAG_POLL_SERDES`) a lost or found PCS sync, and on a 5780-class
+    /// MII SerDes `tg3_serdes_parallel_detect()`. Call it once a second
+    /// with [`tick`](Self::tick); elsewhere it does nothing.
+    pub async fn poll_link<H: Sleep + Diag + ?Sized, C: PciConfig + ?Sized>(
+        &mut self,
+        hal: &H,
+        pci: &C,
+    ) -> Result<LinkEvent> {
+        let phy = self.need_probe()?;
+        let before = self.link.up;
+        if self.ext.is_some() {
+            // The phylib state machine's once-a-second look.
+            self.setup_phylib(hal).await?;
+        } else if self.det.use_linkchg_reg {
+            let st = self.regs.read(MAC_STATUS);
+            if st == u32::MAX {
+                return Err(Error::Gone);
+            }
+            let event = if phy.flags.contains(PhyFlags::USE_MI_INTERRUPT) {
+                st & mac_status::MI_INTERRUPT != 0
+            } else {
+                st & mac_status::LNKSTATE_CHANGED != 0
+            };
+            if event {
+                self.setup_phy(hal, pci, false).await?;
+            }
+        } else if phy.flags.contains(PhyFlags::PHY_SERDES) {
+            let st = self.regs.read(MAC_STATUS);
+            if st == u32::MAX {
+                return Err(Error::Gone);
+            }
+            if serdes::poll_needs_setup(self.link.up, st) {
+                if self.serdes.counter == 0 {
+                    let hw = hw!(self, hal);
+                    hw.wf(MAC_MODE, self.modes.mac_mode & !mac_mode::PORT_MODE_MASK);
+                    hw.delay(hw.t.mac_mode_settle).await;
+                    hw.wf(MAC_MODE, self.modes.mac_mode);
+                    hw.delay(hw.t.mac_mode_settle).await;
+                }
+                self.setup_phy(hal, pci, false).await?;
+            }
+        } else if phy.flags.contains(PhyFlags::MII_SERDES) && self.chip.has(Class::CLASS_5780) {
+            let a = self.det.ape;
+            let cfg = self.cfg.link;
+            let chip = self.chip;
+            let hw = hw!(self, hal);
+            let mut f = Fiber {
+                hw: &hw,
+                ape: a.as_ref(),
+                phy: &phy,
+                chip: &chip,
+                cfg: &cfg,
+                mac_mode: &mut self.modes.mac_mode,
+                led_ctrl: self.modes.led_ctrl,
+                serdes: &mut self.serdes,
+                link_up: self.link.up,
+                active_duplex: self.link.duplex,
+                init_complete: self.init_complete,
+            };
+            f.parallel_detect().await?;
+        }
+        hw!(self, hal).present()?;
+        let l = self.link;
+        Ok(match (before, l.up) {
+            (false, true) => LinkEvent::Up {
+                speed: l.speed,
+                duplex: l.duplex,
+                flowctrl: l.flowctrl,
+            },
+            (true, false) => LinkEvent::Down,
+            _ => LinkEvent::NoChange,
+        })
     }
 
     /// `tg3_setup_copper_phy()`.
@@ -2265,7 +3219,7 @@ impl<M: Mmio> Controller<M> {
         phy.auxctl_write(&hw, a, MII_TG3_AUXCTL_SHDWSEL_PWRCTL, 0)
             .await?;
         // "Some third-party PHYs need to be reset on link going down."
-        if chip.is(Asic::A5705) && self.link.up {
+        if (chip.is(Asic::A5703) || chip.is(Asic::A5704) || chip.is(Asic::A5705)) && self.link.up {
             phy.read(&hw, a, MII_BMSR).await?;
             if phy.read(&hw, a, MII_BMSR).await? & BMSR_LSTATUS == 0 {
                 force_reset = true;
@@ -2274,11 +3228,62 @@ impl<M: Mmio> Controller<M> {
         if force_reset {
             phy.reset(&hw, a, &chip).await?;
         }
+        if phy.id & phy::id::MASK == phy::id::BCM5401 {
+            phy.read(&hw, a, MII_BMSR).await?;
+            let mut bmsr = phy.read(&hw, a, MII_BMSR).await?;
+            if !self.init_complete {
+                bmsr = 0;
+            }
+            if bmsr & BMSR_LSTATUS == 0 {
+                phy.init_5401_dsp(&hw, a).await?;
+                phy.read(&hw, a, MII_BMSR).await?;
+                let mut w = wait::Paced::start(hw.hal, Wait::Bcm5401Link, hw.t.bcm5401_link);
+                loop {
+                    if w.not_yet(bmsr).await.is_err() {
+                        break;
+                    }
+                    bmsr = phy.read(&hw, a, MII_BMSR).await?;
+                    if bmsr & BMSR_LSTATUS != 0 {
+                        w.ready(());
+                        hw.delay(hw.t.bmcr_reset_settle).await;
+                        break;
+                    }
+                }
+                if phy.id & phy::id::REV_MASK == phy::id::REV_BCM5401_B0
+                    && bmsr & BMSR_LSTATUS == 0
+                    && self.link.speed == Some(Speed::M1000)
+                {
+                    phy.reset(&hw, a, &chip).await?;
+                    phy.init_5401_dsp(&hw, a).await?;
+                }
+            }
+        } else if chip.rev == ChipRevId::CHIPREV_ID_5701_A0
+            || chip.rev == ChipRevId::CHIPREV_ID_5701_B0
+        {
+            // "5701 {A0,B0} CRC bug workaround"
+            use crate::phy::reg::MII_TG3_MISC_SHDW;
+            phy.write(&hw, a, 0x15, 0x0a75).await?;
+            phy.write(&hw, a, MII_TG3_MISC_SHDW, 0x8c68).await?;
+            phy.write(&hw, a, MII_TG3_MISC_SHDW, 0x8d68).await?;
+            phy.write(&hw, a, MII_TG3_MISC_SHDW, 0x8c68).await?;
+        }
         // "Clear pending interrupts..."
         phy.read(&hw, a, MII_TG3_ISTAT).await?;
         phy.read(&hw, a, MII_TG3_ISTAT).await?;
-        if !phy.flags.contains(PhyFlags::IS_FET) {
+        if phy.flags.contains(PhyFlags::USE_MI_INTERRUPT) {
+            phy.write(&hw, a, MII_TG3_IMASK, !crate::phy::reg::MII_TG3_INT_LINKCHG)
+                .await?;
+        } else if !phy.flags.contains(PhyFlags::IS_FET) {
             phy.write(&hw, a, MII_TG3_IMASK, !0).await?;
+        }
+        if chip.is(Asic::A5700) || chip.is(Asic::A5701) {
+            let v = if self.modes.led_ctrl == led_ctrl::MODE_PHY_1 {
+                crate::phy::reg::MII_TG3_EXT_CTRL_LNK3_LED_MODE
+            } else {
+                0
+            };
+            phy.write(&hw, a, crate::phy::reg::MII_TG3_EXT_CTRL, v)
+                .await?;
         }
         let mut up = false;
         let mut speed = None;
@@ -2392,24 +3397,7 @@ impl<M: Mmio> Controller<M> {
                     } else {
                         cfg.flowctrl
                     };
-                    let rx = if flowctrl.rx_pause() {
-                        self.modes.rx_mode | rx_mode::FLOW_CTRL_ENABLE
-                    } else {
-                        self.modes.rx_mode & !rx_mode::FLOW_CTRL_ENABLE
-                    };
-                    if rx != self.modes.rx_mode {
-                        self.modes.rx_mode = rx;
-                        hw.wf(MAC_RX_MODE, rx);
-                    }
-                    let tx = if flowctrl.tx_pause() {
-                        self.modes.tx_mode | tx_mode::FLOW_CTRL_ENABLE
-                    } else {
-                        self.modes.tx_mode & !tx_mode::FLOW_CTRL_ENABLE
-                    };
-                    if tx != self.modes.tx_mode {
-                        self.modes.tx_mode = tx;
-                        hw.wf(MAC_TX_MODE, tx);
-                    }
+                    apply_flowctrl(&hw, &mut self.modes, flowctrl);
                 }
             }
         }
@@ -2440,11 +3428,40 @@ impl<M: Mmio> Controller<M> {
         if duplex == Some(Duplex::Half) {
             self.modes.mac_mode |= mac_mode::HALF_DUPLEX;
         }
+        if chip.is(Asic::A5700) {
+            let polarity = up && link_polarity_5700(self.modes.led_ctrl, phy.id, speed);
+            if polarity {
+                self.modes.mac_mode |= mac_mode::LINK_POLARITY;
+            } else {
+                self.modes.mac_mode &= !mac_mode::LINK_POLARITY;
+            }
+        }
         hw.wf(MAC_MODE, self.modes.mac_mode);
         hw.delay(hw.t.mac_mode_settle).await;
         self.eee_adjust(&hw, &mut phy, a, up, speed, duplex).await?;
-        hw.wf(MAC_EVENT, mac_event::LNKSTATE_CHANGED);
+        // "Polled via timer." when the status block's link bit cannot be trusted.
+        hw.wf(
+            MAC_EVENT,
+            if self.det.use_linkchg_reg {
+                0
+            } else {
+                mac_event::LNKSTATE_CHANGED
+            },
+        );
         hw.delay(hw.t.mac_mode_settle).await;
+        if chip.is(Asic::A5700)
+            && up
+            && speed == Some(Speed::M1000)
+            && (self.det.pcix_mode || self.det.bus.high_speed)
+        {
+            hw.delay(hw.t.core_reset).await;
+            hw.wf(
+                MAC_STATUS,
+                mac_status::SYNC_CHANGED | mac_status::CFG_CHANGED,
+            );
+            hw.delay(hw.t.mac_mode_settle).await;
+            hw.write_mem(sram::FIRMWARE_MBOX, sram::FIRMWARE_MBOX_MAGIC2);
+        }
         // "Prevent send BD corruption."
         if self.det.clkreq_bug
             && let Some(exp) = ExpCap::find(pci)
@@ -2622,6 +3639,7 @@ impl<M: Mmio> Controller<M> {
             self.state = State::Halted;
             self.link = Link::default();
             self.init_hw(hal, pci, status, tx, rx, true).await?;
+            self.phy_start(hal).await?;
             self.enable_ints(hal);
             hw!(self, hal).present()?;
             Ok(())
@@ -2738,5 +3756,10 @@ impl<M: Mmio> Controller<M> {
     /// Give the register handles back.
     pub fn into_regs(self) -> (M, Option<M>) {
         (self.regs, self.ape_regs)
+    }
+
+    /// Give the register handles and the firmware image back.
+    pub fn into_parts(self) -> (M, Option<M>, Option<F>) {
+        (self.regs, self.ape_regs, self.fw)
     }
 }

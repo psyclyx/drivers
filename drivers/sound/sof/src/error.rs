@@ -41,6 +41,12 @@ hw::errors! {
         FwEntered => "the firmware to be entered",
         /// `snd_sof_run_firmware()`'s boot wait: the `FW_READY` message.
         FwReady => "the FW_READY message",
+        /// `cl_skl_cldma_wait_interruptible()`: the code-loader DMA's
+        /// completion (`ADSPIS.CL_DMA`) for a full buffer (Skylake).
+        ClDma => "the code-loader DMA to take a buffer",
+        /// `hda_dsp_ipc4_load_library()`: `SD_FIFOSIZE.FIFOS` non-zero after
+        /// `LOAD_LIBRARY_PREPARE` (the firmware set the stream up).
+        LibraryFifo => "the library stream FIFO to be set up",
         /// `hda_dsp_stream_trigger()` / `hw_params`: `SD_CTL.RUN`.
         StreamRun => "the code-loader stream RUN bit",
         /// `hda_dsp_stream_reset()`: `SD_CTL.SRST`.
@@ -85,14 +91,17 @@ hw::errors! {
         NoStream => "no free host DMA stream",
         /// The DSP is in D0i3: leave it first.
         InD0i3 => "the DSP is in D0i3",
+        /// A library id outside `1..max` (`MAX_LIBS_COUNT`, at most 15: the
+        /// id lives in bits 15:12 of a module id).
+        LibraryId { id: u32, max: u32 } => "library id {id} outside 1..{max}",
     }
     /// What this driver or the device does not offer.
     pub enum Unsupported {
         /// The board does not speak the configured IPC version.
         Ipc => "the board does not support this IPC version",
-        /// Skylake's code-loader DMA (`hda_dsp_cl_boot_firmware_skl()`) is
-        /// not implemented.
-        ClDma => "the cAVS 1.5 code-loader DMA",
+        /// IPC4 library loading: the platform sets no `load_library`
+        /// (Skylake, Kabylake).
+        Library => "IPC4 library loading on this platform",
         /// No processing pipe capability: no DSP on this function.
         NoDsp => "no audio DSP (no processing pipe capability)",
         /// More streams than SOF handles ("too many playback streams").
@@ -133,6 +142,9 @@ hw::errors! {
         Ipc4Reply(Status) => "FW reported error: {}",
         /// An IPC3 notification with an invalid size.
         BadMessage { size: u32 } => "firmware message of invalid size {size}",
+        /// `cl_skl_cldma_wait_interruptible()`: the DMA interrupted without
+        /// `HDA_CL_DMA_SD_INT_COMPLETE` ("cldma copy failed").
+        ClDma { sts: u8 } => "code-loader DMA failed (SD_STS {sts:#04x})",
         /// `hda_dsp_update_d0i3c_register()`'s paranoia check: "failed to
         /// update D0I3C".
         D0i3Mismatch { d0i3c: u8 } => "failed to update D0I3C ({d0i3c:#04x})",
@@ -169,7 +181,7 @@ mod tests {
                 .contains("Specified resource not found")
         );
         assert_eq!(
-            Error::from(Unsupported::ClDma).kind(),
+            Error::from(Unsupported::Library).kind(),
             hw::Kind::Unsupported
         );
         assert_eq!(Error::from(ImageError::NoPayload).kind(), hw::Kind::Invalid);

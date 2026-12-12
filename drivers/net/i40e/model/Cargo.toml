@@ -16,6 +16,7 @@ model-of = "pure-i40e"
 
 [dependencies]
 hw.workspace = true
+eth.workspace = true
 sim.workspace = true
 i40e.workspace = true
 

@@ -11,16 +11,27 @@
 //! | [`Domain::handle`] | `tb_handle_hotplug()` for a [`Hotplug`]; notifications are logged |
 //! | [`Domain::process`] | the hotplug work queue: everything the channel has queued, then a rescan if events were lost |
 //! | [`Domain::authorize`] / [`deauthorize`](Domain::deauthorize) | `tb_tunnel_pci()` / `tb_disconnect_pci()` (`approve_switch`/`disapprove_switch`) |
+//! | [`Domain::tunnel_dp`] | `tb_tunnel_dp()` |
+//! | [`Domain::suspend`] | `tb_suspend_noirq()` |
 //! | [`Domain::stop`] | `tb_stop()` |
 //!
 //! Scanning (`tb_scan_port()`) enumerates a router below a lane adapter
 //! whose link is up: unlock the parent's adapter, find the router's
 //! upstream adapter, read its header and capabilities, write its
 //! configuration (`tb_switch_configure()`, `usb4_switch_setup()`), read
-//! its buffer allocation and every adapter (`tb_switch_add()`), link both
-//! ends, set the link configured, set the configuration valid, create the
-//! USB3 tunnel, and scan below it. Linux recurses; here a work list of
+//! its buffer allocation, every adapter and the TMU (`tb_switch_add()`),
+//! link both ends and bond the lanes (`tb_configure_link()`), set the link
+//! configured (USB4 port or link controller), enable the TMU
+//! (`tb_enable_tmu()`), set the configuration valid, create the USB3
+//! tunnel, add its DP IN resources, and scan below it; a DP OUT with a
+//! monitor becomes a DP resource. Linux recurses; here a work list of
 //! routers is drained in order.
+//!
+//! The link and TMU operations are in `link`, DisplayPort resources,
+//! tunnels and bandwidth in `display`.
+
+mod display;
+mod link;
 
 use hw::{Diag, DmaBuffer, Hal, Mmio, lifecycle, log};
 
@@ -28,6 +39,7 @@ use crate::ctl::{Ctl, Event, Hotplug};
 use crate::ctrl::{Config, Timeouts};
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait, is_no_config_space};
 use crate::path::{deactivate_hop, tolerate};
+use crate::tmu;
 use crate::topology::{Port, PortRef, Router, RouterId, TB_PATH_MIN_HOPID, Topology};
 use crate::tunnel::{self, Kind, Tunnel};
 use crate::wire::config::{
@@ -55,6 +67,8 @@ pub enum State {
     Running,
     /// [`Domain::stop`] ran.
     Stopped,
+    /// [`Domain::suspend`] put the routers to sleep.
+    Suspended,
     /// The NHI vanished.
     Failed,
 }
@@ -64,6 +78,7 @@ hw::staged! {
         New => Attached,
         Running => Running,
         Stopped => Stopped,
+        Suspended => Stopped,
         Failed => Failed,
     }
 }
@@ -81,6 +96,10 @@ pub struct Changes {
     pub tunnels_down: u8,
     /// Events were lost and the whole domain was rescanned.
     pub rescanned: bool,
+    /// DisplayPort tunnels still waiting for the graphics driver to read
+    /// the DPRX capabilities: call [`Domain::process`] again after
+    /// [`Timeouts::dprx_poll`](crate::Timeouts::dprx_poll).
+    pub dp_pending: u8,
 }
 
 impl Changes {
@@ -90,6 +109,7 @@ impl Changes {
         self.tunnels_up = self.tunnels_up.saturating_add(o.tunnels_up);
         self.tunnels_down = self.tunnels_down.saturating_add(o.tunnels_down);
         self.rescanned |= o.rescanned;
+        self.dp_pending = self.dp_pending.max(o.dp_pending);
     }
 }
 
@@ -100,8 +120,12 @@ pub struct Domain<const R: usize, const P: usize, const T: usize> {
     tunnels: [Option<Tunnel>; T],
     timeouts: Timeouts,
     allowed: Allowed,
+    cm_id: u8,
     root: Option<RouterId>,
     hotplug_active: bool,
+    /// A DP OUT with a monitor was found while scanning: look for DP
+    /// tunnels once the event in hand is handled (Linux queues a hot plug).
+    dp_scan_found: bool,
     state: State,
 }
 
@@ -120,8 +144,10 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             tunnels: [None; T],
             timeouts: cfg.timeouts,
             allowed: cfg.allowed,
+            cm_id: cfg.domain_index,
             root: None,
             hotplug_active: false,
+            dp_scan_found: false,
             state: State::New,
         }
     }
@@ -206,6 +232,11 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         self.root = Some(root);
         self.configure_router(hal, ctl, root).await?;
         self.add_router(hal, ctl, root).await?;
+        // "To support highest CLx state, we set host router's TMU to
+        // Normal mode", and enable it if it is off.
+        tmu::configure(&mut self.topo, root, tmu::Mode::LowRes)?;
+        let r = tmu::enable(hal, ctl, &mut self.topo, root).await;
+        tolerate(hal, Wait::Tmu { route: Route::ROOT }, r)?;
         let usb4 = self.router(root)?.header.usb4_version();
         let mut changes = Changes::default();
         // "Boot firmware might have created tunnels of its own. Since we
@@ -219,13 +250,39 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             changes.add(self.scan_below(hal, ctl, root).await?);
         }
         changes.add(self.create_usb3_tunnels(hal, ctl, root).await?);
+        self.add_dp_resources(hal, ctl, root).await?;
         self.hotplug_active = true;
         lifecycle::enter(hal, &mut self.state, State::Running);
+        changes.add(self.after_events(hal, ctl).await?);
         Ok(changes)
     }
 
-    /// `tb_stop()`: PCIe and USB3 tunnels stay up (devices keep working
-    /// across a driver unload); after a host reset, Thunderbolt 3 devices
+    /// What a queued hot plug of a DP OUT found while scanning would do
+    /// once handled (`tb_queue_hotplug()` from `tb_scan_port()`): look for
+    /// DP tunnels. Then how many DP tunnels wait for their DPRX read.
+    async fn after_events<H, M, D>(&mut self, hal: &H, ctl: &mut Ctl<M, D>) -> Result<Changes>
+    where
+        H: Hal + ?Sized,
+        M: Mmio,
+        D: DmaBuffer,
+    {
+        let mut changes = Changes::default();
+        if self.dp_scan_found && self.hotplug_active {
+            self.dp_scan_found = false;
+            changes.add(self.tunnel_dp(hal, ctl).await?);
+        }
+        changes.dp_pending = self.dp_waiting();
+        Ok(changes)
+    }
+
+    /// DP tunnels waiting for their DPRX read.
+    fn dp_waiting(&self) -> u8 {
+        self.tunnels().filter(|t| t.dp.dprx_until.is_some()).count() as u8
+    }
+
+    /// `tb_stop()`: PCIe, USB3 and active DP tunnels stay up (devices keep
+    /// working across a driver unload; a DP tunnel still waiting for its
+    /// DPRX read is torn down); after a host reset, Thunderbolt 3 devices
     /// directly below the host get a downstream port reset so they see the
     /// disconnect. Then the topology is forgotten.
     pub async fn stop<H, M, D>(
@@ -240,6 +297,17 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         D: DmaBuffer,
     {
         self.hotplug_active = false;
+        for i in 0..T {
+            let Some(mut t) = self.tunnels[i] else {
+                continue;
+            };
+            if t.kind == Kind::Dp && !t.active {
+                let r = tunnel::deactivate(hal, ctl, &self.timeouts, &mut self.topo, &mut t).await;
+                t.free(&mut self.topo);
+                self.tunnels[i] = None;
+                r?;
+            }
+        }
         if host_reset && let Some(root) = self.root {
             let n = self.router(root)?.header.max_port_number;
             for p in 1..=n {
@@ -267,8 +335,9 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
     // ---------------------------------------------------------------
 
     /// Handle one event the channel queued (`tb_handle_hotplug()` for a
-    /// plug or unplug; notifications are logged, as the software CM does
-    /// for every code it does not use).
+    /// plug or unplug; `tb_handle_dp_bandwidth_request()` for a DP
+    /// bandwidth notification; other notifications are logged, as the
+    /// software CM does for every code it does not use).
     pub async fn handle<H, M, D>(
         &mut self,
         hal: &H,
@@ -282,6 +351,9 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
     {
         let r = match ev {
             Event::Hotplug(h) => self.hotplug(hal, ctl, h).await,
+            Event::Notification(n) if n.error == crate::wire::ctl::CfgError::DpBw => {
+                self.dp_bandwidth_request(hal, ctl, n.route, n.port).await
+            }
             Event::Notification(n) => {
                 log!(
                     hal,
@@ -294,12 +366,21 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
                 Ok(Changes::default())
             }
         };
+        let r = match r {
+            Ok(mut c) => self.after_events(hal, ctl).await.map(|a| {
+                c.add(a);
+                c
+            }),
+            Err(e) => Err(e),
+        };
         r.map_err(|e| self.fail(hal, e))
     }
 
     /// Drain the channel: every frame received, every queued event
     /// handled in order; if events were lost (the queue overflowed),
-    /// rescan the whole domain afterwards.
+    /// rescan the whole domain afterwards. Then every DP tunnel waiting
+    /// for its DPRX read is looked at once ([`Changes::dp_pending`] says
+    /// how many still wait).
     pub async fn process<H, M, D>(&mut self, hal: &H, ctl: &mut Ctl<M, D>) -> Result<Changes>
     where
         H: Hal + ?Sized,
@@ -316,6 +397,14 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             changes.add(self.rescan(hal, ctl).await.map_err(|e| self.fail(hal, e))?);
             changes.rescanned = true;
         }
+        if self.hotplug_active {
+            changes.add(
+                self.poll_dprx(hal, ctl)
+                    .await
+                    .map_err(|e| self.fail(hal, e))?,
+            );
+        }
+        changes.dp_pending = self.dp_waiting();
         Ok(changes)
     }
 
@@ -375,6 +464,14 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             if let Some(remote) = port.remote {
                 return self.unplug(hal, ctl, at, remote.router).await;
             }
+            if port.is_dp() {
+                return self.dp_resource_unavailable(hal, ctl, at).await;
+            }
+            if ev.port == 0 {
+                // "xHCI disconnect request"
+                self.xhci_connect(hal, ctl, id, false).await?;
+                return Ok(Changes::default());
+            }
             log!(
                 hal,
                 Debug,
@@ -394,15 +491,30 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             );
             return Ok(Changes::default());
         }
+        if ev.port == 0 {
+            if self.router(id)?.authorized {
+                // "xHCI connect request"
+                let r = self.xhci_connect(hal, ctl, id, true).await;
+                tolerate(hal, Wait::Xhci { route: ev.route }, r)?;
+            }
+            return Ok(Changes::default());
+        }
         if port.is_lane() {
             return self.scan_port_and_below(hal, ctl, at).await;
+        }
+        if port.is_dp() {
+            return self.dp_resource_available(hal, ctl, at).await;
         }
         Ok(Changes::default())
     }
 
     /// A router (and everything below it) went away (`tb_handle_hotplug()`
-    /// unplug: `tb_sw_set_unplugged()`, `tb_free_invalid_tunnels()`,
-    /// `tb_switch_remove()`).
+    /// unplug: `tb_sw_set_unplugged()`, `tb_free_invalid_tunnels()`, the
+    /// DP resources below gone, `tb_switch_unconfigure_link()` on the
+    /// parent's end, `tb_switch_remove()`; then another DP pairing may be
+    /// possible). The router's TMU and lane bonding need no undoing: its
+    /// end is unreachable and Linux's attempts fail before touching the
+    /// parent.
     async fn unplug<H, M, D>(
         &mut self,
         hal: &H,
@@ -424,11 +536,15 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             }
         }
         changes.tunnels_down = self.free_invalid_tunnels(hal, ctl).await?;
+        let route = self.router(gone)?.route;
+        self.unconfigure_link(hal, ctl, at, route).await?;
         for id in &sub[..n] {
             self.topo.remove(*id);
             changes.removed += 1;
         }
         self.unlink(at);
+        self.recalc_estimated(hal, ctl).await?;
+        changes.add(self.tunnel_dp(hal, ctl).await?);
         Ok(changes)
     }
 
@@ -454,17 +570,14 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
     {
         let mut n = 0;
         for i in 0..T {
-            let Some(mut t) = self.tunnels[i] else {
+            let Some(t) = self.tunnels[i] else {
                 continue;
             };
             if !t.is_invalid(&self.topo) {
                 continue;
             }
-            let r = tunnel::deactivate(hal, ctl, &self.timeouts, &self.topo, &mut t).await;
-            t.free(&mut self.topo);
-            self.tunnels[i] = None;
+            self.deactivate_and_free(hal, ctl, i).await?;
             n += 1;
-            r?;
         }
         Ok(n)
     }
@@ -594,7 +707,42 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         let Some(port) = r.port(at.port).copied() else {
             return Ok(none);
         };
-        // DP OUT with HPD set (tb_queue_hotplug) is DP tunnelling: not here.
+        // "DP adapter HPD set, queuing hotplug": the DP OUT becomes a
+        // resource and DP tunnels are looked for once this event is done.
+        if port.kind == AdapterType::DpOut && !port.disabled && port.cap_adap != 0 {
+            let parent_route = r.route;
+            let found = async {
+                let p = crate::dp::DpPort::at(&self.topo, at)?;
+                Ok::<_, Error>(p.hpd_is_active(hal, ctl).await? && !p.is_enabled(hal, ctl).await?)
+            }
+            .await;
+            match found {
+                Ok(true) => {
+                    log!(
+                        hal,
+                        Debug,
+                        "{}:{} DP adapter HPD set, queuing hotplug",
+                        parent_route,
+                        at.port
+                    );
+                    if let Some(p) = self.topo.port_mut(at) {
+                        p.dp_resource = true;
+                    }
+                    self.dp_scan_found = true;
+                }
+                Ok(false) => {}
+                Err(e) if is_gone(&e) => return Err(e),
+                Err(e) => hw::ignore(
+                    hal,
+                    Wait::DpTunnel {
+                        route: parent_route,
+                        port: at.port,
+                    },
+                    Err::<(), _>(e),
+                ),
+            }
+            return Ok(none);
+        }
         if !port.is_lane() || port.disabled {
             return Ok(none);
         }
@@ -669,10 +817,27 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
                 p.remote = Some(PortRef::new(at.router, dd));
             }
         }
-        // Lane bonding, CLx and the TMU are not configured (see the
-        // README); the link is set configured.
+        // "Enable lane bonding if the link is currently two single lane
+        // links"; a link that cannot be bonded stays as it is.
+        if self.router(id)?.link_width < 2 {
+            match self.lane_bonding_enable(hal, ctl, id).await {
+                Ok(()) | Err(Error::Unsupported(Unsupported::LaneBonding { .. })) => {}
+                Err(e) => tolerate(
+                    hal,
+                    Wait::LinkWidth {
+                        route,
+                        port: up_ref.port,
+                    },
+                    Err(e),
+                )?,
+            }
+        }
         let r = self.configure_link(hal, ctl, id, at).await;
         tolerate(hal, Wait::ConfigureLink { route }, r)?;
+        // CLx is not enabled (see the README); "failed to enable TMU" is
+        // only a warning.
+        let r = self.enable_tmu(hal, ctl, id).await;
+        tolerate(hal, Wait::Tmu { route }, r)?;
         self.configuration_valid(hal, ctl, id).await?;
         if self.hotplug_active {
             match self.tunnel_usb3(hal, ctl, id).await {
@@ -682,6 +847,7 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
                 Err(e) => hw::ignore(hal, Wait::Tunnel { route }, Err::<(), _>(e)),
             }
         }
+        self.add_dp_resources(hal, ctl, id).await?;
         log!(
             hal,
             Info,
@@ -907,15 +1073,7 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         if header.is_usb4() {
             self.usb4_setup(hal, ctl, id).await
         } else {
-            // tb_plug_events_active(sw, true): clear bits 2..6 of
-            // VSC_CS_1, then set USB_DISABLE except on the routers Linux
-            // exempts (none of which is a pre-USB4 device behind a USB4 host).
-            let mut v = [0u32];
-            ctl.read(hal, route, Space::Switch, 0, plug_events + 1, &mut v)
-                .await?;
-            let data = (v[0] & 0xffff_ff83) | crate::wire::config::TB_PLUG_EVENTS_USB_DISABLE;
-            ctl.write(hal, route, Space::Switch, 0, plug_events + 1, &[data])
-                .await
+            self.plug_events_active(hal, ctl, id, true).await
         }
     }
 
@@ -1240,6 +1398,7 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         if !route.is_root() {
             self.link_init(hal, ctl, id).await?;
         }
+        tmu::init(hal, ctl, &mut self.topo, id).await?;
         // tb_switch_port_hotplug_enable(): usb4_port_hotplug_enable()
         for n in 1..=max {
             if self.router(id)?.port(n).is_some_and(|p| p.cap_usb4 != 0) {
@@ -1305,6 +1464,11 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             if port.ctl_credits == 0 {
                 port.ctl_credits = 2;
             }
+            // tb_switch_tmu_init(): TB_PORT_CAP_TIME1 (looked up on lane
+            // adapters only, the only ones the TMU code touches).
+            port.cap_tmu = self
+                .find_port_cap(hal, ctl, route, n, first, port_cap_id::TIME1)
+                .await?;
         } else {
             port.cap_adap = self
                 .find_port_cap(hal, ctl, route, n, first, port_cap_id::ADAP)
@@ -1401,8 +1565,10 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         Ok(())
     }
 
-    /// `tb_switch_configure_link()`: `PORT_CS_19.PC` on the router's
-    /// upstream adapter, then on the parent's downstream adapter.
+    /// `tb_switch_configure_link()`: the router's upstream adapter, then
+    /// the parent's downstream adapter, set configured: `PORT_CS_19.PC` on
+    /// a USB4 router, `TB_LC_SX_CTRL` through the link controller on a
+    /// Thunderbolt 2/3 one.
     async fn configure_link<H, M, D>(
         &mut self,
         hal: &H,
@@ -1417,38 +1583,13 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
     {
         let up = PortRef::new(id, self.router(id)?.upstream());
         for p in [up, down] {
-            let r = self.router(p.router)?;
-            if !r.is_usb4() {
-                // tb_lc_configure_port(): Thunderbolt 3 link controllers are not handled.
-                continue;
-            }
-            let route = r.route;
-            let cap = r.port(p.port).map_or(0, |x| x.cap_usb4);
-            if cap == 0 {
-                return Err(Invalid::AdapterType {
-                    route,
-                    port: p.port,
-                }
-                .into());
-            }
-            let mut v = [0u32];
-            ctl.read(hal, route, Space::Port, p.port, cap + PORT_CS_19, &mut v)
-                .await?;
-            let w = PortCs19(v[0]).with(PortCs19::PC, 1);
-            ctl.write(
-                hal,
-                route,
-                Space::Port,
-                p.port,
-                cap + PORT_CS_19,
-                &[w.raw()],
-            )
-            .await?;
+            self.set_port_configured(hal, ctl, p, true).await?;
         }
         Ok(())
     }
 
-    /// `usb4_port_reset()`: `PORT_CS_19.DPR` set, 10 ms, cleared.
+    /// `tb_port_reset()`: `usb4_port_reset()` (`PORT_CS_19.DPR` set, 10 ms,
+    /// cleared), or the link controller's `tb_lc_reset_port()`.
     async fn port_reset<H, M, D>(&mut self, hal: &H, ctl: &mut Ctl<M, D>, at: PortRef) -> Result<()>
     where
         H: Hal + ?Sized,
@@ -1456,6 +1597,13 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         D: DmaBuffer,
     {
         let r = self.router(at.router)?;
+        if !r.is_usb4() {
+            // tb_port_reset() -> tb_lc_reset_port()
+            let lc = crate::lc::Lc::of(r);
+            return lc
+                .reset_port(hal, ctl, at.port, self.timeouts.port_reset)
+                .await;
+        }
         let route = r.route;
         let cap = r.port(at.port).map_or(0, |p| p.cap_usb4);
         if cap == 0 {
@@ -1610,7 +1758,10 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
     /// adapter mapped to the router's USB4 port to the router's USB3
     /// upstream adapter, if allowed, the link is USB4, the parent's own
     /// USB3 upstream adapter is enabled, and none exists. From the host,
-    /// the isochronous allocation is 90 % of the adapters' link rate.
+    /// the isochronous allocation is what the links have available, at
+    /// most 90 % of the adapters' link rate; deeper, the first-hop
+    /// tunnel's unused bandwidth is released around the setup and taken
+    /// back after.
     /// Returns whether a tunnel went up.
     async fn tunnel_usb3<H, M, D>(
         &mut self,
@@ -1659,22 +1810,51 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
                 return Ok(false);
             }
         }
-        let bandwidth = if parent_root {
-            let rate = tunnel::usb3_max_rate(hal, ctl, &self.topo, up, down).await?;
-            Some((rate, rate))
-        } else {
-            None
-        };
-        let mut t = Tunnel::alloc_usb3(&mut self.topo, up, down, bandwidth)?;
-        if let Err(e) = tunnel::activate(hal, ctl, &self.timeouts, &self.topo, &mut t).await {
-            t.free(&mut self.topo);
-            return Err(e);
+        if !parent_root {
+            // "Make all unused bandwidth available for the new tunnel"
+            self.release_unused_usb3(hal, ctl, down, up).await?;
         }
-        if let Err(e) = self.store(&t) {
-            t.free(&mut self.topo);
-            return Err(e);
+        let r = async {
+            let (au, ad) = self.available_bandwidth(hal, ctl, down, up).await?;
+            if au < 1500 || ad < 1500 {
+                log!(
+                    hal,
+                    Info,
+                    "less than 1.5 Gb/s available for USB3 at {}",
+                    self.router(id)?.route
+                );
+            }
+            let bandwidth = if parent_root {
+                let rate = if au > 0 || ad > 0 {
+                    tunnel::usb3_max_rate(hal, ctl, &self.topo, up, down).await?
+                } else {
+                    0
+                };
+                Some((rate.min(au), rate.min(ad)))
+            } else {
+                None
+            };
+            let mut t = Tunnel::alloc_usb3(&mut self.topo, up, down, bandwidth)?;
+            if let Err(e) = tunnel::activate(hal, ctl, &self.timeouts, &mut self.topo, &mut t).await
+            {
+                log!(hal, Info, "USB3 tunnel activation failed, aborting");
+                t.free(&mut self.topo);
+                return Err(e);
+            }
+            if let Err(e) = self.store(&t) {
+                t.free(&mut self.topo);
+                return Err(e);
+            }
+            Ok(())
         }
-        Ok(true)
+        .await;
+        if !parent_root {
+            let c = self.reclaim_usb3(hal, ctl, down, up).await;
+            if matches!(c, Err(Error::Gone)) {
+                return Err(Error::Gone);
+            }
+        }
+        r.map(|()| true)
     }
 
     async fn usb3_enabled<H, M, D>(
@@ -1711,7 +1891,9 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
     /// `approve_switch`): a PCIe tunnel from the parent's PCIe downstream
     /// adapter (the one mapped to the router's USB4 port if unused, else
     /// the first unused) to the router's PCIe upstream adapter. A router
-    /// with no PCIe upstream adapter is approved with no tunnel.
+    /// with no PCIe upstream adapter is approved with no tunnel. After the
+    /// tunnel a Titan Ridge directly below the host enables PCIe L1, and a
+    /// Thunderbolt 3 router connects its internal xHCI.
     pub async fn authorize<H, M, D>(
         &mut self,
         hal: &H,
@@ -1754,7 +1936,7 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             return Ok(changes);
         };
         let mut t = Tunnel::alloc_pci(&mut self.topo, self.allowed, up, down)?;
-        if let Err(e) = tunnel::activate(hal, ctl, &self.timeouts, &self.topo, &mut t).await {
+        if let Err(e) = tunnel::activate(hal, ctl, &self.timeouts, &mut self.topo, &mut t).await {
             log!(hal, Info, "PCIe tunnel activation failed, aborting");
             t.free(&mut self.topo);
             return Err(e);
@@ -1763,14 +1945,22 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
             t.free(&mut self.topo);
             return Err(e);
         }
+        // "PCIe L1 is needed to enable CL0s for Titan Ridge"; then the
+        // internal xHCI. Both only warnings.
+        let route = self.router(id)?.route;
+        let r = self.pcie_l1_enable(hal, ctl, id).await;
+        tolerate(hal, Wait::Xhci { route }, r)?;
+        let r = self.xhci_connect(hal, ctl, id, true).await;
+        tolerate(hal, Wait::Xhci { route }, r)?;
         self.router_mut(id)?.authorized = true;
         changes.tunnels_up = 1;
         Ok(changes)
     }
 
     /// `tb_find_pcie_down()`: on a USB4 router the PCIe downstream adapter
-    /// mapped to the USB4 port (`usb4_switch_map_pcie_down()`) if it is
-    /// not already enabled; otherwise the first unused one
+    /// mapped to the USB4 port (`usb4_switch_map_pcie_down()`), on a
+    /// Thunderbolt 1-3 host router the one Linux hard-codes per controller
+    /// family, if it is not already enabled; otherwise the first unused one
     /// (`tb_find_unused_port()`).
     async fn find_pcie_down<H, M, D>(
         &mut self,
@@ -1784,13 +1974,32 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         D: DmaBuffer,
     {
         let parent = self.router(at.router)?;
-        if parent.is_usb4() {
+        let mapped = if parent.is_usb4() {
             let idx = parent.usb4_port_index(at.port);
-            if let Some(d) = parent.nth_port(AdapterType::PcieDown, idx) {
-                let d = PortRef::new(at.router, d);
-                if !tunnel::pci_port_is_enabled(hal, ctl, &self.topo, d).await? {
-                    return Ok(Some(d));
-                }
+            parent.nth_port(AdapterType::PcieDown, idx)
+        } else if parent.route.is_root() {
+            // "Hard-coded Thunderbolt port to PCIe down port mapping per
+            // controller"
+            use crate::wire::lc::{Family, family, phy_port};
+            let first = phy_port(at.port) == 0;
+            let index = match family(parent.header.vendor_id, parent.header.device_id) {
+                Family::CactusRidge | Family::AlpineRidge => Some(if first { 6 } else { 7 }),
+                Family::FalconRidge => Some(if first { 6 } else { 8 }),
+                Family::TitanRidge => Some(if first { 8 } else { 9 }),
+                Family::Other => None,
+            };
+            index.filter(|i| {
+                parent
+                    .port(*i)
+                    .is_some_and(|p| p.kind == AdapterType::PcieDown)
+            })
+        } else {
+            None
+        };
+        if let Some(d) = mapped {
+            let d = PortRef::new(at.router, d);
+            if !tunnel::pci_port_is_enabled(hal, ctl, &self.topo, d).await? {
+                return Ok(Some(d));
             }
         }
         let n = self.router(at.router)?.header.max_port_number;
@@ -1808,8 +2017,9 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         Ok(None)
     }
 
-    /// Withdraw approval of router `id` (`tb_disconnect_pci()`): its PCIe
-    /// tunnel down and freed.
+    /// Withdraw approval of router `id` (`tb_disconnect_pci()`): a
+    /// Thunderbolt 3 router's internal xHCI disconnected, its PCIe tunnel
+    /// down and freed.
     pub async fn deauthorize<H, M, D>(
         &mut self,
         hal: &H,
@@ -1835,7 +2045,10 @@ impl<const R: usize, const P: usize, const T: usize> Domain<R, P, T> {
         let Some(mut t) = self.tunnels[i] else {
             return Ok(changes);
         };
-        let r = tunnel::deactivate(hal, ctl, &self.timeouts, &self.topo, &mut t).await;
+        self.xhci_connect(hal, ctl, id, false)
+            .await
+            .map_err(|e| self.fail(hal, e))?;
+        let r = tunnel::deactivate(hal, ctl, &self.timeouts, &mut self.topo, &mut t).await;
         t.free(&mut self.topo);
         self.tunnels[i] = None;
         self.router_mut(id)?.authorized = false;

@@ -251,7 +251,7 @@ fn stop_then_start_again() {
     let mut w = world(ModelConfig::default());
     bring_up(&mut w);
     w.sim
-        .run(w.ctrl.stop(&w.sim, &mut w.tx, &mut w.rx))
+        .run(w.ctrl.stop(&w.sim, &mut w.tx, &mut w.rx, None))
         .unwrap();
     assert_eq!(w.ctrl.state(), State::Stopped);
     let glo = w

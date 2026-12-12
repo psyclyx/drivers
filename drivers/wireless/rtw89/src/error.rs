@@ -37,9 +37,9 @@ hw::errors! {
         WdeReady => "WDE_MGN_INI_RDY",
         /// `chk_dle_rdy_ax(false)`: `PLE_MGN_INI_RDY`.
         PleReady => "PLE_MGN_INI_RDY",
-        /// `rtw89_fwdl_check_path_ready_ax(true)`: `H2C_PATH_RDY`.
+        /// `rtw89_fwdl_check_path_ready_ax/_be(true)`: `H2C_PATH_RDY`.
         H2cPathReady => "H2C_PATH_RDY",
-        /// `rtw89_fwdl_check_path_ready_ax(false)`: `FWDL_PATH_RDY`.
+        /// `rtw89_fwdl_check_path_ready_ax/_be(false)`: `FWDL_PATH_RDY` (`DLFW_PATH_RDY`).
         FwdlPathReady => "FWDL_PATH_RDY",
         /// `rtw89_fw_check_rdy()`: `WCPU_FWDL_STS == WCPU_FW_INIT_RDY`.
         FwReady => "WCPU_FW_INIT_RDY",
@@ -57,6 +57,16 @@ hw::errors! {
         HaltC2h => "HALT_C2H_CTRL to set",
         /// `__pci_flush_txch()`: the hardware index to reach the host index.
         TxFlush(u8) => "TX channel {} to drain",
+        /// `rtw89_pci_rst_bdram_be()`: `SET_BDRAM_BOUND` to clear.
+        BdramBound => "SET_BDRAM_BOUND to clear",
+        /// `rtw89_pci_ser_setting_be()`: `R_BE_REG_PL1_ISR` to clear (Linux
+        /// only warns).
+        PcieSerClear => "the PCIe SER status to clear",
+        /// `rtw89_fw_download_main()` on BE: `rtw89_fw_check_rdy(RTW89_FWDL_CHECK_WCPU_FWDL_DONE)`.
+        FwdlDone => "WLANCPU_FWDL_EN to clear",
+        /// `rtw89_pci_ops_deinit()`: `info->ltr_set(rtwdev, false)`, whose
+        /// result Linux ignores.
+        LtrOff => "LTR off at deinit",
     }
 
     /// Arguments the driver rejected.

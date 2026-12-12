@@ -32,6 +32,11 @@ pub fn fast() -> Timeouts {
         hop_drain: Bound::new(ms(5), us(20)),
         usb3_ack: Bound::new(ms(5), us(50)),
         ltssm: Bound::new(ms(5), us(50)),
+        link_width: Bound::new(ms(5), us(100)),
+        dp_handshake: Bound::new(ms(5), us(50)),
+        dp_cm_ack: Bound::new(ms(5), us(50)),
+        pcie_bridge: Bound::new(ms(5), us(50)),
+        dprx: ms(200),
         ..Timeouts::LINUX
     }
 }
@@ -102,7 +107,14 @@ pub fn bring_up(w: &mut World, pci: &sim::pci::ConfigBytes) -> Changes {
         .run(dom.start(&*sim, ctl, config.host_reset))
         .expect("cm start");
     c.added += settle(w).added;
+    assert_clean(w);
     c
+}
+
+/// The model saw nothing a correct connection manager does not do.
+pub fn assert_clean(w: &World) {
+    let v = w.sim.with_device(|m, _| m.violations().to_vec());
+    assert!(v.is_empty(), "model violations: {v:#?}");
 }
 
 /// Let links train and handle every event (`process`).

@@ -67,6 +67,36 @@ hw::errors! {
         Credits { route: Route } => "the buffer allocation of router {route}",
         /// Configuring a USB4 link (`tb_switch_configure_link()`).
         ConfigureLink { route: Route } => "configuring the link of router {route}",
+        /// A lane adapter's link to reach a width (`tb_port_wait_for_link_width()`),
+        /// or lane bonding as a whole, which Linux only warns about.
+        LinkWidth { route: Route, port: u8 } => "the link at {route}:{port} to change width",
+        /// The TMU of a router (`tb_enable_tmu()`: "failed to enable TMU").
+        Tmu { route: Route } => "the time management unit of router {route}",
+        /// The post-time handshake of a new router's TMU (`tb_switch_tmu_post_time()`).
+        PostTime { route: Route } => "router {route} to take the grandmaster time",
+        /// The DP OUT connection-manager handshake (`tb_dp_cm_handshake()`).
+        DpHandshake { route: Route, port: u8 } => "DP adapter {route}:{port} to finish the CM handshake",
+        /// `ADP_DP_CS_8.DR` to clear after an allocation (`usb4_dp_port_wait_and_clear_cm_ack()`).
+        DpCmAck { route: Route, port: u8 } => "DP IN {route}:{port} to clear its bandwidth request",
+        /// The graphics driver to finish reading the DPRX capabilities
+        /// (`DP_COMMON_CAP.DPRX_DONE`, `tb_dp_dprx_work()`).
+        Dprx { route: Route, port: u8 } => "DP IN {route}:{port} to complete the DPRX capability read",
+        /// A DisplayPort tunnel Linux sets up or adjusts as a side effect and
+        /// only warns about (`tb_tunnel_dp()`, `tb_handle_dp_bandwidth_request()`).
+        DpTunnel { route: Route, port: u8 } => "a DisplayPort tunnel from {route}:{port}",
+        /// Releasing or reclaiming USB3 bandwidth (`tb_reclaim_usb3_bandwidth()`).
+        Usb3Bandwidth { route: Route } => "USB3 bandwidth of the tunnel to {route}",
+        /// `ROUTER_CS_6.SLPR` after `ROUTER_CS_5.SLP` (`usb4_switch_set_sleep()`).
+        SleepReady { route: Route } => "router {route} to set ROUTER_CS_6.SLPR",
+        /// Putting a router to sleep (`tb_switch_suspend()`, whose result is ignored).
+        Sleep { route: Route } => "putting router {route} to sleep",
+        /// A write to a Titan Ridge PCIe bridge (`tb_switch_pcie_bridge_write()`).
+        PcieBridge { route: Route } => "router {route} to finish a PCIe bridge write",
+        /// Enabling PCIe L1 or the internal xHCI after a PCIe tunnel
+        /// (`tb_switch_pcie_l1_enable()`, `tb_switch_xhci_connect()`).
+        Xhci { route: Route } => "the PCIe L1 or xHCI connect of router {route}",
+        /// Unconfiguring the link of a router that left (`tb_switch_unconfigure_link()`).
+        UnconfigureLink { route: Route } => "unconfiguring the link to router {route}",
     }
 
     /// Arguments the driver rejected.
@@ -105,6 +135,10 @@ hw::errors! {
         NoPath => "the adapters are not connected by a path",
         /// No free HopID on an adapter (`ida_alloc_range()` failing).
         NoHopId { route: Route, port: u8 } => "no free HopID on {route}:{port}",
+        /// Every DP bandwidth group is in use (`tb_attach_bandwidth_group()`).
+        NoBandwidthGroup => "no free DisplayPort bandwidth group",
+        /// No DP IN/DP OUT pair to tunnel between.
+        NoDpPair => "no free DP IN and DP OUT adapter pair",
     }
 
     /// Hardware this driver does not handle.
@@ -119,6 +153,12 @@ hw::errors! {
         Depth(u8) => "router depth {} exceeds the maximum",
         /// The NHI is in firmware connection-manager mode.
         FirmwareCm => "the NHI is run by its firmware connection manager",
+        /// Lane bonding is not possible on this link (`-EOPNOTSUPP`).
+        LaneBonding { route: Route } => "the link to router {route} cannot be bonded",
+        /// The router has no link controller for the operation (`-EINVAL`).
+        LinkController { route: Route } => "router {route} has no usable link controller",
+        /// Bandwidth allocation mode needs a USB4 DP IN adapter (`-EOPNOTSUPP`).
+        NotUsb4DpIn { route: Route, port: u8 } => "{route}:{port} is not a USB4 DP IN adapter",
     }
 
     /// What the hardware reported.
@@ -133,6 +173,12 @@ hw::errors! {
         Mailbox { cmd: u8 } => "firmware mailbox command {cmd:#x} failed",
         /// Not enough credits for a PCIe path (`-ENOSPC`).
         NoCredits { route: Route, port: u8 } => "not enough buffer credits on {route}:{port}",
+        /// The DP IN resource is taken (`-EBUSY`).
+        DpResourceBusy { route: Route, port: u8 } => "the DP resource of {route}:{port} is in use",
+        /// Not enough link bandwidth for a DisplayPort stream (`-ENOSR`, `-ENOBUFS`).
+        NoBandwidth { route: Route, port: u8 } => "not enough bandwidth for DP IN {route}:{port}",
+        /// A PCIe bridge write timed out inside the router (`TB_PLUG_EVENTS_PCIE_CMD_TIMEOUT`).
+        PcieBridge { route: Route } => "router {route} PCIe bridge write timed out",
         /// A received frame was dropped.
         Frame(FrameError) => "control frame dropped: {:?}",
         /// A frame of a type the control channel does not handle.

@@ -2,10 +2,14 @@
 //! BD and its offload encodings ([`tx`]), the receive BD in its producer
 //! and return forms ([`rx`]), the host status block ([`status`]), the
 //! statistics registers and their 64-bit totals ([`stats`]), and the
-//! NVRAM part decoders and image layout ([`nvram`]).
+//! NVRAM part decoders and image layout ([`nvram`]), 1000BASE-X autonegotiation ([`serdes`]),
+//! the CPU firmware image ([`fw`]) and the external PHYs' phylib decisions ([`phylib`]).
 
+pub mod fw;
 pub mod nvram;
+pub mod phylib;
 pub mod rx;
+pub mod serdes;
 pub mod stats;
 pub mod status;
 pub mod tx;

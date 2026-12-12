@@ -45,6 +45,12 @@ pub struct Timeouts {
     pub pwr_cmd_poll: Bound,
     /// A power function's `read_poll_timeout(.., 1000, 20000)`.
     pub pwr_func_poll: Bound,
+    /// `rtw8922a_pwr_on_func()`/`_off_func()`: `read_poll_timeout(.., 1000, 3000000)`.
+    pub pwr_func_poll_be: Bound,
+    /// `rtw89_mac_reset_pwr_state_be()`: `read_poll_timeout(.., 1000, 2000000)`.
+    pub pwr_state_be: Bound,
+    /// `rtw89_pci_ser_setting_be()`: `read_poll_timeout_atomic(.., 1, 1000)`.
+    pub pcie_ser_clear: Bound,
     /// `rtw89_mac_write_xtal_si_ax()`: `read_poll_timeout(.., 50, 50000)`.
     pub xtal_si: Bound,
     /// `rtw89_pci_check_mdio()`: `read_poll_timeout(.., 10, 2000)`.
@@ -53,12 +59,18 @@ pub struct Timeouts {
     pub bdram_reset: Bound,
     /// `rtw89_pci_poll_{tx,rx}dma_ch_idle_ax()`: `read_poll_timeout(.., 10, 100)`.
     pub dma_idle: Bound,
+    /// `rtw89_pci_poll_{tx,rx}dma_ch_idle_be()`: `read_poll_timeout(.., 10, 1000)`.
+    pub dma_idle_be: Bound,
+    /// `rtw89_pci_rst_bdram_be()`: `read_poll_timeout(.., 50, 500000)`.
+    pub bdram_bound: Bound,
     /// `rtw89_pci_poll_io_idle_ax()`: `read_poll_timeout_atomic(.., 10, 1000)`.
     pub io_idle: Bound,
     /// `chk_dle_rdy_ax()`: `read_poll_timeout(.., 1, 2000)`.
     pub dle_ready: Bound,
     /// `rtw89_fwdl_check_path_ready_ax()`: `(1, FWDL_WAIT_CNT)`.
     pub path_ready: Bound,
+    /// `rtw89_fwdl_check_path_ready_be()`: `(1, 1000000)`.
+    pub path_ready_be: Bound,
     /// `rtw89_fw_check_rdy()`: `(1, FWDL_WAIT_CNT)`.
     pub fw_ready: Bound,
     /// `mdelay(5)` before the final ready check (`__rtw89_fw_download()`).
@@ -87,13 +99,19 @@ impl Timeouts {
     pub const LINUX: Self = Self {
         pwr_cmd_poll: Bound::new(ms(2000), ms(1)),
         pwr_func_poll: Bound::new(ms(20), ms(1)),
+        pwr_func_poll_be: Bound::new(s(3), ms(1)),
+        pwr_state_be: Bound::new(s(2), ms(1)),
+        pcie_ser_clear: Bound::new(ms(1), us(1)),
         xtal_si: Bound::new(ms(50), us(50)),
         mdio: Bound::new(us(2000), us(10)),
         bdram_reset: Bound::new(us(100), us(1)),
         dma_idle: Bound::new(us(100), us(10)),
+        dma_idle_be: Bound::new(ms(1), us(10)),
+        bdram_bound: Bound::new(ms(500), us(50)),
         io_idle: Bound::new(us(1000), us(10)),
         dle_ready: Bound::new(us(2000), us(1)),
         path_ready: Bound::new(ms(400), us(1)),
+        path_ready_be: Bound::new(s(1), us(1)),
         fw_ready: Bound::new(ms(400), us(1)),
         fwdl_settle: ms(5),
         fwcmd_room: Bound::new(ms(100), us(10)),
@@ -368,9 +386,12 @@ impl<M: Mmio> Controller<M> {
     // Power
     // ------------------------------------------------------------------
 
-    /// `rtw89_mac_pwr_on()`: the chip's power-on sequence. A MAC already on
-    /// (`R_AX_IC_PWR_STATE`, `rtw89_mac_reset_pwr_state_ax()`) or a failed
-    /// attempt is followed by a power-off and another attempt, as in Linux.
+    /// `rtw89_mac_pwr_on()`: `mac->reset_pwr_state()` and the chip's
+    /// power-on sequence. On AX a MAC already on (`R_AX_IC_PWR_STATE`,
+    /// `rtw89_mac_reset_pwr_state_ax()`) is an error; on BE the reset
+    /// table brings it down itself (`rtw89_mac_reset_pwr_state_be()`). A
+    /// failed attempt is followed by a power-off and another attempt, as
+    /// in Linux.
     pub async fn power_on<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         let chip = self.cfg.chip;
         let (Some(on), Some(off)) = (chip.power_on, chip.power_off) else {
@@ -383,15 +404,22 @@ impl<M: Mmio> Controller<M> {
         let mut last = Err(Error::Gone);
         for attempt in 0..self.cfg.retries.power_on.max(1) {
             let env = self.env(hal);
-            let st = self.regs.read(regs::IC_PWR_STATE);
-            if st == u32::MAX {
-                return self.fail(hal, Err(Error::Gone));
-            }
-            last = if (st & B_AX_WLMAC_PWR_STE_MASK) >> 8 == MAC_AX_MAC_ON {
-                log!(hal, Warn, "MAC has already powered on");
-                Err(Invalid::State.into())
+            last = if let Some(reset) = chip.reset_pwr {
+                match env.run(reset).await {
+                    Ok(()) => env.run(on).await,
+                    Err(e) => Err(e),
+                }
             } else {
-                env.run(on).await
+                let st = self.regs.read(regs::IC_PWR_STATE);
+                if st == u32::MAX {
+                    return self.fail(hal, Err(Error::Gone));
+                }
+                if (st & B_AX_WLMAC_PWR_STE_MASK) >> 8 == MAC_AX_MAC_ON {
+                    log!(hal, Warn, "MAC has already powered on");
+                    Err(Invalid::State.into())
+                } else {
+                    env.run(on).await
+                }
             };
             match last {
                 Ok(()) | Err(Error::Gone) => break,
@@ -426,23 +454,17 @@ impl<M: Mmio> Controller<M> {
     // Bring-up
     // ------------------------------------------------------------------
 
-    /// `rtw89_mac_partial_init()` up to the firmware download: HCI DMA on,
-    /// `rtw89_mac_dmac_pre_init()` (download-mode DLE, HFC H2C path), and
-    /// the PCIe pre-init with the rings in `rings` programmed and only the
-    /// FWCMD channel open.
+    /// `rtw89_mac_partial_init(rtwdev, false, false)` up to the firmware
+    /// download: HCI DMA on, `rtw89_mac_dmac_pre_init()` (download-mode
+    /// DLE, HFC H2C path), the PCIe pre-init (`rtw89_pci_ops_mac_pre_init_ax()`
+    /// or `_be()`) with the rings in `rings` programmed and only the FWCMD
+    /// channel open, and `rtw89_mac_fwdl_preconfig()`.
     pub async fn prepare<H: Hal + ?Sized>(
         &mut self,
         hal: &H,
         rings: &[RingPlan],
     ) -> Result<(), Error> {
         self.require(&[State::PoweredOn])?;
-        if self.cfg.chip.generation == Generation::Be {
-            return Err(Unsupported::Sequence {
-                chip: self.cfg.chip.name,
-                what: "the BE PCIe pre-init",
-            }
-            .into());
-        }
         self.remember(rings);
         // The rings' descriptors (zeroed, or RX buffers described) are
         // published by the ring registers below: Linux's writel() orders them.
@@ -451,7 +473,8 @@ impl<M: Mmio> Controller<M> {
         env.hci_dma_trx(true);
         let r = async {
             env.dmac_pre_init().await?;
-            env.pcie_pre_init(rings).await
+            env.pcie_pre_init(rings).await?;
+            env.run(env.chip.fwdl_preconfig).await
         }
         .await;
         if r.is_ok() {
@@ -524,6 +547,13 @@ impl<M: Mmio> Controller<M> {
         let env = self.env(hal);
         env.disable_cpu().await?;
         env.enable_cpu_for_download(self.cfg.boot_reason)?;
+        // linux: rtw89_fw_download_suit(): RTL8922A's secure-boot allocation
+        if env.chip.secure_boot_malloc != 0 {
+            self.regs.write(
+                regs::BE_SECURE_BOOT_MALLOC_INFO,
+                env.chip.secure_boot_malloc,
+            );
+        }
         env.path_ready(true).await?;
         // linux: __rtw89_fw_download_hdr(): the tweaked header as an H2C
         // (rtw89_h2c_pkt_set_hdr_fwdl(): no sequence increment, no acks).
@@ -552,6 +582,10 @@ impl<M: Mmio> Controller<M> {
                 fwcmd.kick(hal);
             }
         }
+        // linux: rtw89_fw_download_main() on BE: the WCPU took every section
+        if env.chip.generation == Generation::Be {
+            env.fwdl_done().await?;
+        }
         hal.sleep(t.fwdl_settle).await;
         let r = env.fw_ready().await;
         // linux: fw_info->h2c_seq = 0, h2c_counter = 0, c2h_counter = 0
@@ -562,46 +596,30 @@ impl<M: Mmio> Controller<M> {
     }
 
     /// The rest of `rtw89_mac_init()` the transport owns and
-    /// `rtw89_pci_ops_start()`: baseband/RF enable (`rtw89_mac_enable_bb_rf()`),
-    /// the PCIe post-init (LTR from `pci`, every TX channel's DMA on, IO
-    /// released), interrupts on. The MAC's own `sys_init`/`trx_init` are
+    /// `rtw89_pci_ops_start()`: baseband/RF enable (the chip's
+    /// `enable_bb_rf`: `rtw89_mac_enable_bb_rf()`,
+    /// `rtw8852c_mac_enable_bb_rf()` with its XTAL SI writes,
+    /// `rtw8922a_mac_enable_bb_rf()`), the PCIe post-init (LTR, every TX
+    /// channel's DMA on, IO released; BE also the RX interrupt
+    /// mitigation), interrupts on. The MAC's own `sys_init`/`trx_init` are
     /// the caller's (the 802.11 MAC above).
-    pub fn start<H: Diag + ?Sized, C: PciConfig + ?Sized>(
+    pub async fn start<H: Sleep + Diag + ?Sized, C: PciConfig + ?Sized>(
         &mut self,
         hal: &H,
         pci: &C,
     ) -> Result<(), Error> {
         self.require(&[State::FwReady])?;
-        let r = self.enable_bb_rf_and_post_init(pci);
+        let env = self.env(hal);
+        let r = async {
+            env.run(env.chip.bb_rf).await?;
+            env.pcie_post_init(pci)
+        }
+        .await;
         if r.is_ok() {
             self.irq_handle_ref().enable();
             lifecycle::enter(hal, &mut self.state, State::Running);
         }
         self.fail(hal, r)
-    }
-
-    fn enable_bb_rf_and_post_init<C: PciConfig + ?Sized>(&self, pci: &C) -> Result<(), Error> {
-        self.regs.write(
-            regs::SYS_FUNC_EN,
-            self.regs.read(regs::SYS_FUNC_EN) | B_AX_FEN_BBRSTB | B_AX_FEN_BB_GLB_RSTN,
-        );
-        let wl = self.regs.read(regs::WLRF_CTRL);
-        self.regs.write(
-            regs::WLRF_CTRL,
-            wl | B_AX_WLRF1_CTRL_7 | B_AX_WLRF1_CTRL_1 | B_AX_WLRF_CTRL_7 | B_AX_WLRF_CTRL_1,
-        );
-        self.regs.write(
-            regs::PHYREG_SET,
-            self.regs.read(regs::PHYREG_SET) | PHYREG_SET_ALL_CYCLE,
-        );
-        let env = Env {
-            hal: &NOP,
-            regs: &self.regs,
-            t: &self.cfg.timeouts,
-            facts: self.facts,
-            chip: self.cfg.chip,
-        };
-        env.pcie_post_init(pci)
     }
 
     fn irq_handle_ref(&self) -> IrqHandle<&M> {
@@ -627,7 +645,7 @@ impl<M: Mmio> Controller<M> {
         self.power_on(hal).await?;
         self.prepare(hal, rings).await?;
         let v = self.download_firmware(hal, fwcmd, file).await?;
-        self.start(hal, pci)?;
+        self.start(hal, pci).await?;
         Ok(v)
     }
 
@@ -636,7 +654,11 @@ impl<M: Mmio> Controller<M> {
     /// caller resets its rings afterwards (`rtw89_hci_reset()`).
     pub async fn stop<H: Sleep + Diag + ?Sized>(&mut self, hal: &H) -> Result<(), Error> {
         self.irq_handle_ref().disable();
-        self.env(hal).pcie_deinit();
+        let mut rx = [None; 2];
+        for (i, p) in self.rings[13..].iter().enumerate() {
+            rx[i] = p.map(|p| p.len);
+        }
+        self.env(hal).pcie_deinit(rx);
         self.power_off(hal).await
     }
 

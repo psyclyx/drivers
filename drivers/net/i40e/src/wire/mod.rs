@@ -10,6 +10,8 @@
 
 pub mod aq;
 pub mod cmd;
+pub mod filter;
 pub mod hmc;
+pub mod rss;
 pub mod rx;
 pub mod tx;

@@ -140,6 +140,8 @@ members = [
   "drivers/wireless/mt76/model",
   "drivers/wireless/rtw89",
   "drivers/wireless/rtw89/model",
+  "drivers/wireless/rtw88",
+  "drivers/wireless/rtw88/model",
   "drivers/wireless/ath11k",
   "drivers/wireless/ath11k/model",
   "drivers/wireless/iwlwifi",
@@ -317,6 +319,8 @@ mt76 = { package = "pure-mt76", path = "drivers/wireless/mt76" }
 mt76-model = { package = "pure-mt76-model", path = "drivers/wireless/mt76/model" }
 rtw89 = { package = "pure-rtw89", path = "drivers/wireless/rtw89" }
 rtw89-model = { package = "pure-rtw89-model", path = "drivers/wireless/rtw89/model" }
+rtw88 = { package = "pure-rtw88", path = "drivers/wireless/rtw88" }
+rtw88-model = { package = "pure-rtw88-model", path = "drivers/wireless/rtw88/model" }
 ath11k = { package = "pure-ath11k", path = "drivers/wireless/ath11k" }
 ath11k-model = { package = "pure-ath11k-model", path = "drivers/wireless/ath11k/model" }
 iwlwifi = { package = "pure-iwlwifi", path = "drivers/wireless/iwlwifi" }

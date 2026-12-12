@@ -137,15 +137,20 @@ fn link_loss_and_return_are_events() {
 }
 
 #[test]
-fn unsupported_asics_are_refused_at_attach() {
+fn foreign_revisions_are_identified_at_attach() {
     // A 5704 (ASIC 0x2) through the 5751 model's MISC_HOST_CTRL.
     let sim = Sim::new(Tg3Model::new(model(Chip::Bcm5751)), DMA_BASE);
     ConfigSpace(&sim).write32(0x68, 0x2003_0000);
     let r = Controller::new(bar0(&sim), None, config_for(&sim));
     // MISC_HOST_CTRL's revision bits are read-only in the model: still a 5750.
     assert!(r.is_ok());
-    let e = tg3::Chip::resolve(tg3::ChipRevId(0x2003)).unwrap_err();
-    assert!(matches!(e, Unsupported::Asic { .. }));
+    // Every family Linux knows resolves now (the phylib parts and the 5701
+    // A0 included); an unknown ASIC does not.
+    for rev in [0x0578_5000, 0x5778_0001, 0x0000] {
+        assert!(tg3::Chip::resolve(tg3::ChipRevId(rev)).is_ok(), "{rev:#x}");
+    }
+    let e = tg3::Chip::resolve(tg3::ChipRevId(0x5000)).unwrap_err();
+    assert!(matches!(e, Unsupported::Chip(_)));
 }
 
 #[test]

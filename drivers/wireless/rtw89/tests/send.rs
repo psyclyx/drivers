@@ -16,7 +16,8 @@ use rtw89_model::ModelConfig;
 
 #[test]
 fn control_futures_are_send() {
-    let config = config_for(&ModelConfig::rtl8852b());
+    // The futures' types (and sizes) do not depend on the chip row.
+    let config = config_for(&ModelConfig::rtl8922a());
     let chip = config.chip;
     let p = chip.pci;
     let hal = NopHal::new();
@@ -71,6 +72,11 @@ fn control_futures_are_send() {
         }),
         ("download_firmware", {
             let f = ctrl.download_firmware(&hal, &mut fwcmd, &fw);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("start", {
+            let f = ctrl.start(&hal, &pci);
             assert_send(&f);
             size_of_val(&f)
         }),

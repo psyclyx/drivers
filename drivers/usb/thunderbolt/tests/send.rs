@@ -77,6 +77,16 @@ fn control_futures_are_send() {
             assert_send(&f);
             size_of_val(&f)
         }),
+        ("Domain::tunnel_dp", {
+            let f = dom.tunnel_dp(&hal, &mut ctl);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Domain::suspend", {
+            let f = dom.suspend(&hal, &mut ctl);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
         ("Domain::stop", {
             let f = dom.stop(&hal, &mut ctl, true);
             assert_send(&f);

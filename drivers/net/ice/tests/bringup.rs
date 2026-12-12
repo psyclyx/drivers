@@ -83,7 +83,26 @@ fn the_package_downloads_in_order_under_the_lock() {
     let i = cmds.iter().position(|c| *c == opc::DOWNLOAD_PKG).unwrap() - 1;
     assert_eq!(cmds[i], opc::REQ_RES);
     assert_eq!(cmds[i + 1..i + 7], [opc::DOWNLOAD_PKG; 6]);
-    assert_eq!(cmds[i + 7], opc::RELEASE_RES);
+    // ice_set_vlan_mode() under the lock, the mode cached after it
+    assert_eq!(
+        cmds[i + 7..i + 21],
+        [
+            opc::UPLOAD_SECTION,
+            opc::GET_VLAN_MODE,
+            opc::SET_VLAN_MODE,
+            opc::GET_RECIPE,
+            opc::ADD_RECIPE,
+            opc::GET_RECIPE,
+            opc::ADD_RECIPE,
+            opc::GET_RECIPE,
+            opc::ADD_RECIPE,
+            opc::SET_PORT_PARAMS,
+            opc::UPDATE_PKG,
+            opc::UPDATE_PKG,
+            opc::RELEASE_RES,
+            opc::GET_VLAN_MODE,
+        ]
+    );
     // A second load finds the work done (the lock answers "done").
     let again = sim.run(ctrl.load_package(&sim, &p)).expect("reload");
     assert_eq!(again.state, PkgState::SameVersionAlreadyLoaded);

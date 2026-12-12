@@ -1,12 +1,15 @@
 //! What crosses the bus or the register file as data: TRBs and the ring
 //! index arithmetic, event buffer entries, endpoint command encodings,
 //! the IP/revision and GHWPARAMS decode with the arithmetic Linux derives
-//! from them, and the threshold register layouts. Pure, usable without the
+//! from them, the threshold register layouts, isochronous frame numbers
+//! and TX FIFO sizing. Pure, usable without the
 //! driver (a trace decoder, a fuzzer, the model).
 
 pub mod cmd;
 pub mod event;
+pub mod fifo;
 pub mod hwparams;
+pub mod isoc;
 pub mod threshold;
 pub mod trb;
 

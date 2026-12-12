@@ -20,6 +20,7 @@ use hw::pci::{PciKey, vendor};
 
 use crate::regs::soc;
 use crate::window::WindowMap;
+use crate::wire::board::Search;
 use crate::wire::ce::{CE_ATTR_DIS_INTR, CePipeConfig, PipeDir, ServiceToPipe};
 use crate::wire::htc::svc;
 
@@ -199,6 +200,121 @@ pub enum MhiTable {
     Qcn9274,
 }
 
+/// What the firmware is given before it runs: Linux's calibration-data
+/// rule for a chip (`ath11k_qmi_load_bdf_qmi()`, ath12k's `download_calib`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalData {
+    /// ath11k: after a `BIN` board file (not ELF), the EEPROM request or
+    /// the `caldata` file; a failure fails the boot.
+    WhenBin,
+    /// ath12k `download_calib`: tried after the board data, a failure only
+    /// warned about.
+    Optional,
+    /// ath12k without `download_calib`.
+    Never,
+}
+
+/// The QMI firmware-boot columns of a row (`hw_params` and `pci.c`
+/// probe choices that shape `HOST_CAP`, the memory answer and the
+/// downloads).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FwBoot {
+    /// `fw_mem_mode` (ath11k) / `target_mem_mode` (ath12k): `HOST_CAP`'s
+    /// `mem_cfg_mode`.
+    pub fw_mem_mode: u8,
+    /// `global_reset` (ath11k): `PLATFORM_CAP_PCIE_GLOBAL_RESET` in `nm_modem`.
+    pub global_reset: bool,
+    /// `supports_regdb` (ath11k; failure ignored). ath12k always sends the
+    /// regulatory database and fails without it.
+    pub supports_regdb: bool,
+    /// `fw.board_size`: the most board or calibration data sent.
+    pub board_size: u32,
+    /// `fw_wmi_diag_event` (ath11k): `WLAN_INI` before `WLAN_CFG`; ath12k
+    /// always sends it.
+    pub wlan_ini: bool,
+    /// `cbcal_restart_fw`: `FW_READY` is ignored, `FW_INIT_DONE` starts
+    /// the firmware.
+    pub cbcal_restart_fw: bool,
+    /// The calibration-data rule.
+    pub caldata: CalData,
+    /// `ab->id.bdf_search`.
+    pub bdf_search: Search,
+    /// `qmi_cnss_feature_bitmap` (ath12k `HOST_CAP` `feature_list`).
+    pub feature_list: u64,
+    /// `qmi_max_chunk_size` (ath12k): a failed allocation of a bigger
+    /// segment is answered "delayed".
+    pub qmi_max_chunk_size: u32,
+    /// `def_num_link` (ath12k): radios when `PHY_CAP` says nothing.
+    pub def_num_link: u8,
+    /// `max_mlo_peer` (ath12k).
+    pub max_mlo_peer: u16,
+}
+
+/// An ath11k PCIe row: QCA6390 and the WCN6855 family set `global_reset`
+/// and `fw_wmi_diag_event`; QCN9074 neither, and restarts after cold-boot
+/// calibration.
+const fn ath11k_boot(fw_mem_mode: u8, qca6390_like: bool, regdb: bool, search: Search) -> FwBoot {
+    FwBoot {
+        fw_mem_mode,
+        global_reset: qca6390_like,
+        supports_regdb: regdb,
+        board_size: 256 * 1024,
+        wlan_ini: qca6390_like,
+        cbcal_restart_fw: !qca6390_like,
+        caldata: CalData::WhenBin,
+        bdf_search: search,
+        feature_list: 0,
+        qmi_max_chunk_size: 0,
+        def_num_link: 0,
+        max_mlo_peer: 0,
+    }
+}
+
+/// `CNSS_QDSS_CFG_MISS_V01`.
+const CNSS_QDSS_CFG_MISS: u64 = 1 << 3;
+/// `CNSS_PCIE_PERST_NO_PULL_V01`.
+const CNSS_PCIE_PERST_NO_PULL: u64 = 1 << 4;
+
+/// QCA6390 hw2.0.
+pub const BOOT_QCA6390: FwBoot = ath11k_boot(0, true, false, Search::Default);
+/// QCN9074 hw1.0 (`fw_mem_mode = 2`, `cbcal_restart_fw`).
+pub const BOOT_QCN9074: FwBoot = ath11k_boot(2, false, false, Search::Default);
+/// WCN6855 hw2.0/2.1, QCA2066, QCA6698AQ (`ATH11K_BDF_SEARCH_BUS_AND_BOARD`).
+pub const BOOT_WCN6855: FwBoot = ath11k_boot(0, true, true, Search::BusAndBoard);
+/// IPQ8074 (AHB; not driven).
+pub const BOOT_IPQ8074: FwBoot = FwBoot {
+    global_reset: false,
+    wlan_ini: false,
+    cbcal_restart_fw: true,
+    ..BOOT_QCA6390
+};
+/// ath12k WCN7850 hw2.0.
+pub const BOOT_WCN7850: FwBoot = FwBoot {
+    fw_mem_mode: 0,
+    global_reset: true,
+    supports_regdb: true,
+    board_size: 256 * 1024,
+    wlan_ini: true,
+    cbcal_restart_fw: false,
+    caldata: CalData::Never,
+    bdf_search: Search::BusAndBoard,
+    feature_list: CNSS_QDSS_CFG_MISS | CNSS_PCIE_PERST_NO_PULL,
+    qmi_max_chunk_size: 512 * 1024,
+    def_num_link: 2,
+    max_mlo_peer: 32,
+};
+/// ath12k QCN9274 hw1.0/2.0.
+pub const BOOT_QCN9274: FwBoot = FwBoot {
+    global_reset: false,
+    caldata: CalData::Optional,
+    bdf_search: Search::Default,
+    feature_list: CNSS_QDSS_CFG_MISS,
+    qmi_max_chunk_size: 2 * 1024 * 1024,
+    def_num_link: 0,
+    max_mlo_peer: 256,
+    ..BOOT_WCN7850
+};
+
 /// One row of the per-chip table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chip {
@@ -255,6 +371,8 @@ pub struct Chip {
     pub wake_for_access: bool,
     /// `MHI_TIMEOUT_DEFAULT_MS` (20 s ath11k, 90 s ath12k).
     pub mhi_timeout_ms: u32,
+    /// The QMI firmware-boot columns.
+    pub boot: FwBoot,
 }
 
 impl Chip {
@@ -707,6 +825,7 @@ pub static CHIPS: [Chip; 10] = [
         msi: &MSI_32,
         wake_for_access: true,
         mhi_timeout_ms: 20_000,
+        boot: BOOT_QCA6390,
     },
     Chip {
         name: "qcn9074 hw1.0",
@@ -734,6 +853,7 @@ pub static CHIPS: [Chip; 10] = [
         msi: &MSI_QCN9074,
         wake_for_access: false,
         mhi_timeout_ms: 20_000,
+        boot: BOOT_QCN9074,
     },
     wcn6855("wcn6855 hw2.0", HwRev::Wcn6855Hw20, "WCN6855/hw2.0"),
     wcn6855("wcn6855 hw2.1", HwRev::Wcn6855Hw21, "WCN6855/hw2.1"),
@@ -765,6 +885,7 @@ pub static CHIPS: [Chip; 10] = [
         msi: &MSI_32,
         wake_for_access: true,
         mhi_timeout_ms: 90_000,
+        boot: BOOT_WCN7850,
     },
     qcn9274("qcn9274 hw1.0", HwRev::Qcn9274Hw10, "QCN9274/hw1.0", 1),
     qcn9274("qcn9274 hw2.0", HwRev::Qcn9274Hw20, "QCN9274/hw2.0", 2),
@@ -794,6 +915,7 @@ pub static CHIPS: [Chip; 10] = [
         msi: &MSI_32,
         wake_for_access: false,
         mhi_timeout_ms: 20_000,
+        boot: BOOT_IPQ8074,
     },
 ];
 
@@ -824,6 +946,7 @@ const fn wcn6855(name: &'static str, rev: HwRev, fw_dir: &'static str) -> Chip {
         msi: &MSI_32,
         wake_for_access: true,
         mhi_timeout_ms: 20_000,
+        boot: BOOT_WCN6855,
     }
 }
 
@@ -854,6 +977,7 @@ const fn qcn9274(name: &'static str, rev: HwRev, fw_dir: &'static str, max_radio
         msi: &MSI_32,
         wake_for_access: false,
         mhi_timeout_ms: 90_000,
+        boot: BOOT_QCN9274,
     }
 }
 

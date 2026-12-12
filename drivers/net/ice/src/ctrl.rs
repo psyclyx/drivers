@@ -18,8 +18,10 @@
 //! | [`Controller::new`] | `ice_probe()` to `ice_set_mac_type()` (reads `PF_FUNC_RID`) |
 //! | [`Controller::reset`] | `ice_init_hw()` up to `ice_clear_pxe_mode()`: PF reset, admin queue, version check, clear PF configuration |
 //! | [`Controller::discover`] | the rest of `ice_init_hw()`: NVM, capabilities, switch, scheduler, link, MAC, PHY firmware |
-//! | [`Controller::load_package`] | `ice_copy_and_init_pkg()` |
-//! | [`Controller::add_vsi`] | `ice_vsi_init()` + `ice_sched_cfg_vsi()` + `ice_fltr_add_mac_and_broadcast()` |
+//! | [`Controller::load_package`] | `ice_copy_and_init_pkg()`, then `ice_set_vlan_mode()` under the lock and `ice_post_pkg_dwnld_vlan_mode_cfg()` (`ctrl::vlan`) |
+//! | [`Controller::add_vsi`] | `ice_vsi_init()` + `ice_sched_cfg_vsi()` + `ice_fltr_add_mac_and_broadcast()` + `ice_vsi_cfg_rss_lut_key()` |
+//! | [`Controller::configure_rss`], [`Controller::set_rss_lut`], [`Controller::set_rss_key`], [`Controller::read_rss_lut`], [`Controller::read_rss_key`] | `ice_vsi_cfg_rss_lut_key()`, `ice_set_rss_lut()`, `ice_set_rss_key()`, `ice_get_rss_lut()`, `ice_get_rss_key()` (`ctrl::rss`) |
+//! | [`Controller::configure_link`], [`Controller::init_phy_user_cfg`], [`Controller::phy_cfg`], [`Controller::set_link`] | `ice_init_link()` / `ice_open_internal()`, `ice_init_phy_user_cfg()`, `ice_phy_cfg()`, `ice_set_link()` (`ctrl::phy`) |
 //! | [`Controller::start_tx_queue`] / [`Controller::stop_tx_queue`] | `ice_vsi_cfg_txq()` / `ice_vsi_stop_tx_ring()` |
 //! | [`Controller::configure_rx_queue`], [`Controller::enable_rx_queue`] | `ice_vsi_cfg_rxq()`, `ice_vsi_ctrl_one_rx_ring()` |
 //! | [`Controller::enable_misc_irq`], [`Controller::map_queue_irq`] | `ice_req_irq_msix_misc()`, `ice_vsi_map_rings_to_vectors()` |
@@ -58,9 +60,18 @@ use crate::wire::ddp::{Package, PkgInfo, PkgList, PkgState, PkgVer, fw_compatibl
 use crate::wire::desc::RXDID_FLEX_NIC;
 use crate::wire::link::{self, LinkStatus, Speed};
 use crate::wire::nvm::{self, NvmVersion};
+use crate::wire::rss::RssKey;
 use crate::wire::sched::{self, DefaultTopology, MAX_LAYERS, Resources};
 use crate::wire::txq;
 use crate::wire::vsi::{self, PortInfo, SwCfgElem, VsiAdded, VsiProps};
+
+mod phy;
+mod rss;
+mod vlan;
+
+pub use phy::{LinkPolicy, LinkSetup, PhyInfo};
+pub use rss::RssInfo;
+pub use vlan::VlanInfo;
 
 /// Every bounded wait and fixed delay of the control path, with Linux's
 /// values. Tests shorten them; kernels use [`Timeouts::LINUX`].
@@ -159,6 +170,14 @@ pub struct Config {
     pub max_frame: u16,
     /// Frame size given to Set MAC Configuration (`ICE_AQ_SET_MAC_FRAME_SIZE_MAX`).
     pub mac_max_frame: u16,
+    /// The RSS hash key (`vsi->rss_hkey_user`; Linux fills it from
+    /// `netdev_rss_key_fill()`, random per boot: kernels should do the same).
+    pub rss_key: RssKey,
+    /// Queues RSS spreads over (0: every Rx queue of the VSI, as
+    /// `netif_get_num_default_rss_queues()` allows).
+    pub rss_queues: u16,
+    /// Link speeds, FEC and flow control to request.
+    pub link: LinkPolicy,
 }
 
 impl Config {
@@ -176,9 +195,22 @@ impl Config {
             retries: Retries::LINUX,
             max_frame: 1500 + 14 + 4 + 4,
             mac_max_frame: link::MAX_FRAME_SIZE,
+            rss_key: DEFAULT_RSS_KEY,
+            rss_queues: 0,
+            link: LinkPolicy::LINUX,
         })
     }
 }
+
+/// A fixed RSS key (the Microsoft verification key, its first 12 bytes
+/// again as the extended hash key) for [`Config::for_pci`]; a kernel
+/// replaces it with random bytes as `netdev_rss_key_fill()` does.
+pub const DEFAULT_RSS_KEY: RssKey = [
+    0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2, 0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
+    0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4, 0x77, 0xcb, 0x2d, 0xa3, 0x80, 0x30, 0xf2, 0x0c,
+    0x6a, 0x42, 0xb7, 0x3b, 0xbe, 0xac, 0x01, 0xfa, 0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2,
+    0x41, 0x67, 0x25, 0x3d,
+];
 
 /// Where the controller is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +307,12 @@ pub struct Detected {
     pub admin_init_attempts: u32,
     /// A reset warning arrived (`hw->reset_ongoing`).
     pub reset_warning: Option<irq::ResetType>,
+    /// The VLAN mode (single or double) and how it was chosen.
+    pub vlan: VlanInfo,
+    /// The PHY: NVM types, user configuration, lenient mode.
+    pub phy: PhyInfo,
+    /// RSS on the PF VSI, once configured.
+    pub rss: Option<RssInfo>,
 }
 
 /// The PF VSI: its number, queues and scheduler branch.
@@ -678,6 +716,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     async fn reset_inner<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
         self.vsi = None;
+        self.detected.rss = None;
         self.detected.reset_warning = None;
         if self.aq.is_started() {
             self.aq.stop(&self.regs);
@@ -1113,13 +1152,21 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 .acquire(hal, res::GLBL_LOCK, res::WRITE, hold, t.global_cfg_lock)
                 .await?
             {
-                let r = self.download(hal, plan, &mut buffers).await;
+                let mut r = self.download(hal, plan, &mut buffers).await;
+                if r.is_ok() {
+                    // ice_post_dwnld_pkg_actions(), still under the lock
+                    let bufs = seg.ice_buffers().map_err(Invalid::from)?;
+                    r = self.set_vlan_mode(hal, bufs).await;
+                }
                 self.release(hal, res::GLBL_LOCK).await;
                 r?;
             } else {
                 already = true;
             }
         }
+
+        // ice_download_pkg() → ice_post_pkg_dwnld_vlan_mode_cfg()
+        self.cache_vlan_mode(hal).await?;
 
         let list = self.pkg_list(hal).await?;
         let active = *list.active().ok_or(Fault::PackageNotSupported)?;
@@ -1216,6 +1263,14 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             Ok(v) => {
                 self.vsi = Some(v);
                 lifecycle::enter(hal, &mut self.state, State::Ready);
+                if self.rss_enabled() {
+                    // linux: ice_vsi_cfg_def() ignores ice_vsi_cfg_rss_lut_key()
+                    let r = self.configure_rss(hal).await;
+                    if let Err(Error::Gone) = r {
+                        return Err(self.fail(hal, Error::Gone));
+                    }
+                    hw::ignore(hal, Wait::RssConfig, r);
+                }
                 Ok(v)
             }
             Err(e) => Err(self.fail(hal, e)),
@@ -1229,7 +1284,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         queues: u16,
     ) -> Result<Vsi> {
         let sw_id = self.detected.port.sw_id as u8;
-        let props = VsiProps::pf(sw_id, first, queues).encode();
+        let props = VsiProps::pf(sw_id, first, queues, self.detected.vlan.dvm).encode();
         let d = self
             .command(hal, vsi::add_vsi(), Data::Write(&props))
             .await?;
@@ -1307,6 +1362,8 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             legacy_int: 1,
             ..TxqCtx::default()
         };
+        // ice_vsi_alloc_rings(): the ring's VLAN tag location
+        q.set_vlan_l2tag2(self.detected.vlan.dvm);
         let buf = txq::add_txq(v.qgrp, q.index(), &ctx);
         self.command(hal, txq::add_txqs(), Data::Write(&buf))
             .await?;
@@ -1365,7 +1422,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             dbuf,
             dsize: 1,
             crcstrip: 1,
-            l2tsel: 1,
+            // linux: L2TSEL 0 in double VLAN mode (the outer tag in
+            // L2TAG2_2ND), 1 otherwise
+            l2tsel: u8::from(!self.detected.vlan.dvm),
             // linux: min(max_frame, ICE_MAX_CHAINED_RX_BUFS * rx_buf_len)
             rxmax: u32::from(self.cfg.max_frame).min(5 * opts.buffer_len) as u16,
             lrxqthresh: 1,

@@ -183,6 +183,48 @@ impl<D: DmaBuffer> CodeLoader<D> {
         write_plan(&mut self.bdl, self.data.bus_addr().0, self.loaded)
     }
 
+    /// Skylake (`cl_skl_cldma_setup_bdle()`): one entry with IOC over the
+    /// code-loader buffer, the first [`bdl::skl_buffer`] bytes of the image
+    /// buffer; returns that size. Both buffers must be 128-byte aligned
+    /// (`HDA_CL_SD_BDLPLBA` drops the low seven bits).
+    pub fn write_skl_bdl(&mut self) -> Result<u32> {
+        let size = bdl::skl_buffer(self.data.len()).ok_or(Invalid::BufferTooSmall {
+            need: bdl::ENTRY_ALIGN as usize,
+            have: self.data.len(),
+        })?;
+        let base = self.data.bus_addr().0;
+        for addr in [base, self.bdl.bus_addr().0] {
+            if addr % bdl::ENTRY_ALIGN != 0 {
+                return Err(Invalid::Unaligned { addr }.into());
+            }
+        }
+        let e = bdl::Entry {
+            addr: base,
+            len: size,
+            ioc: true,
+        };
+        self.bdl.write_bytes(0, &e.to_bytes());
+        self.bdl.sync_for_device(0, bdl::ENTRY_SIZE);
+        Ok(size)
+    }
+
+    /// Skylake (`cl_skl_cldma_fill_buffer()`'s `memcpy`): copy one chunk to
+    /// the start of the buffer and hand it to the device. The caller
+    /// fences before handing it to the DMA.
+    pub fn fill(&mut self, chunk: &[u8]) -> Result<()> {
+        if chunk.len() > self.data.len() {
+            return Err(Invalid::BufferTooSmall {
+                need: chunk.len(),
+                have: self.data.len(),
+            }
+            .into());
+        }
+        self.data.write_bytes(0, chunk);
+        self.data.sync_for_device(0, chunk.len());
+        self.loaded = chunk.len();
+        Ok(())
+    }
+
     /// The same for the ICCMAX buffer (`None` without one).
     pub fn write_iccmax_bdl(&mut self) -> Option<Result<ClPlan>> {
         self.iccmax
@@ -503,6 +545,36 @@ mod tests {
             Err(Error::Invalid(Invalid::Unaligned { .. }))
         ));
         assert!(cl.with_iccmax(mk(64), mk(100)).is_err());
+    }
+
+    #[test]
+    fn skl_bdl_is_one_entry_over_the_buffer() {
+        let bdl = HostDma::new(vec![0u8; 4096], BusAddr(0x10_0000));
+        let data = HostDma::new(vec![0u8; 0x3_0000], BusAddr(0x20_0000));
+        let mut cl = CodeLoader::new(bdl, data).unwrap();
+        assert_eq!(cl.write_skl_bdl().unwrap(), bdl::SKL_CLDMA_MAX_BUFFER);
+        cl.fill(&[7; 0x100]).unwrap();
+        assert_eq!(cl.loaded(), 0x100);
+        let (bdl, data, _) = cl.into_buffers();
+        let e = bdl::Entry::from_bytes(bdl.bytes()[..16].try_into().unwrap());
+        assert_eq!(
+            e,
+            bdl::Entry {
+                addr: 0x20_0000,
+                len: 0x2_0000,
+                ioc: true
+            }
+        );
+        assert_eq!(data.bytes()[0xff], 7);
+        let mk = |n, at| HostDma::new(vec![0u8; n], BusAddr(at));
+        let mut cl = CodeLoader::new(mk(64, 0x1000), mk(100, 0x2000)).unwrap();
+        assert!(cl.write_skl_bdl().is_err(), "below one aligned unit");
+        let mut cl = CodeLoader::new(mk(64, 0x1000), mk(0x1000, 0x2040)).unwrap();
+        assert!(matches!(
+            cl.write_skl_bdl(),
+            Err(Error::Invalid(Invalid::Unaligned { addr: 0x2040 }))
+        ));
+        assert!(cl.fill(&[0; 0x1001]).is_err());
     }
 
     #[test]

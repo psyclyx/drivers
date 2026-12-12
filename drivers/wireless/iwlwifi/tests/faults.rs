@@ -63,6 +63,7 @@ fn firmware_assert_is_decoded_and_escalates() {
             ctrl,
             fw,
             dram,
+            ..
         } = &mut w;
         let file = parsed(fw);
         sim.run(ctrl.start_fw(&*sim, &file, UcodeType::Regular, dram, nothing_else))
@@ -167,6 +168,7 @@ fn a_bad_alive_status_fails_the_boot() {
         ctrl,
         fw,
         dram,
+        ..
     } = &mut w;
     let sim = &*sim;
     sim.run(ctrl.start_hw(sim)).unwrap();
@@ -188,6 +190,7 @@ fn no_alive_times_out() {
         ctrl,
         fw,
         dram,
+        ..
     } = &mut w;
     let sim = &*sim;
     sim.run(ctrl.start_hw(sim)).unwrap();

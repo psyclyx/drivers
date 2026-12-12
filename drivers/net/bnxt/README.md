@@ -24,12 +24,36 @@ NetXtreme with a minimal HWRM firmware.
   (named `HWRM_ERR_CODE_*`, with Linux's errno classes as `ErrClass`).
 * **Bring-up** (`Controller::enable`): VER_GET (retried once after an
   FLR's 100 ms), the hcomm status structure / P5 status register,
-  FUNC_RESET (four command timeouts), FUNC_QCAPS, QUEUE_QPORTCFG,
+  FUNC_RESET (four command timeouts), FUNC_QCAPS, QUEUE_QPORTCFG, the
+  backing store (below, P5+),
   FUNC_RESOURCE_QCAPS (new resource manager), ERROR_RECOVERY_QCFG (failure
   only clears the capability), FUNC_DRV_RGTR with Linux's async event
   set, FUNC_QCFG (doorbell offset). The interface and firmware versions,
   chip generation, timeouts, window geometry and capabilities land in
   `Detected`.
+* **Backing store** (`ctx`, `wire::bs`; P5 and later): the context memory
+  Thor firmware keeps in host pages, sent after QUEUE_QPORTCFG and before
+  any ring as Linux's `bnxt_alloc_ctx_mem()` does. Legacy
+  FUNC_BACKING_STORE_QCAPS (sent silently; a failure means no host
+  contexts) or, when FUNC_QCAPS says `BS_V2_SUPPORTED` (Thor 2),
+  QCAPS_V2 walked type by type through `next_valid_type`. Every type sized
+  as Linux does: L2 QPs + QP1s, L2 SRQs and CQs, every VNIC and ring
+  table, every statistics context, the slow-path TQM ring (VNICs + QPs +
+  its minimum) and one fast-path TQM ring per CoS queue (or per instance
+  bit), rounded to the entry multiple and clamped; with RoCE firmware
+  (unless `Config::roce_contexts` is off, Linux's kdump case) the extra
+  QPs/SRQs/CQs, MR/AV (with the AV split) and timers, the
+  `SW_MAX_RESOURCE_LIMITS` variant included. Page tables at Linux's
+  levels (`bnxt_alloc_ctx_pg_tbls()`: one level up to 512 pages or when
+  asked, two above that or for TQM/MRAV/RoCE QPs), valid PTEs, the
+  firmware's initial value written into every entry
+  (`bnxt_init_ctx_mem()`), all carved from one caller arena
+  (`Controller::set_context_memory`, given back by `into_parts`); then
+  FUNC_BACKING_STORE_CFG (the full 0x150-byte request, or Linux's 256-byte
+  legacy length when `max_ext_req_len` is shorter) or one CFG_V2 per type
+  and instance ending with `BS_CFG_ALL_DONE`. An arena too small fails
+  `enable` with `BufferTooSmall { need, .. }` and leaves the plan in
+  `Detected::backing_store`; none at all is `Invalid::NoContextMemory`.
 * **Rings**: ring reservation (FUNC_CFG), statistics contexts, NQs (P5+)
   or completion rings used as event rings (before P5), the async event
   ring, TX rings with their completion ring, RX rings with their
@@ -67,8 +91,9 @@ NetXtreme with a minimal HWRM firmware.
 | Linux | Here |
 |-------|------|
 | `bnxt_hwrm.c` (`__hwrm_req_init()`, `__hwrm_send()`, `__hwrm_to_stderr()`, `hwrm_wait_must_abort()`), `bnxt_hwrm.h` | `hwrm.rs`, `wire/hwrm.rs`, `ctrl.rs` (`exec`) |
-| `include/linux/bnxt/hsi.h` (`struct input`/`output`, `hwrm_short_input`, the 22 request/response layouts used, `hwrm_async_event_cmpl`, `hcomm_status`, `HWRM_ERR_CODE_*`) | `wire/hwrm.rs`, `wire/cmd.rs`, `wire/cmpl.rs`, `wire/event.rs`, `regs.rs` |
+| `include/linux/bnxt/hsi.h` (`struct input`/`output`, `hwrm_short_input`, the 26 request/response layouts used, `hwrm_async_event_cmpl`, `hcomm_status`, `HWRM_ERR_CODE_*`) | `wire/hwrm.rs`, `wire/cmd.rs`, `wire/cmpl.rs`, `wire/event.rs`, `regs.rs` |
 | `bnxt.h` (`tx_bd`, `tx_bd_ext`, `rx_bd`, `tx_cmp`, `rx_cmp`, `rx_cmp_ext`, `rx_agg_cmp`, `nqe_cn`, `DB_*`, `DBR_*`, `TX_CMP_VALID()`, `BNXT_GRCPF_REG_*`, `BNXT_FW_HEALTH_*`, `BNXT_FW_STATUS_*`, `CHIP_NUM_*`, `BNXT_CHIP_P*()`) | `wire/bd.rs`, `wire/cmpl.rs`, `wire/db.rs`, `regs.rs`, `quirks.rs` |
+| `bnxt.c` backing store: `bnxt_alloc_ctx_mem()`, `bnxt_hwrm_func_backing_store_qcaps()`, `_qcaps_v2()`, `bnxt_init_ctx_initializer()`, `bnxt_setup_ctxm_pg_tbls()`, `bnxt_alloc_ctx_pg_tbls()`, `bnxt_alloc_ctx_mem_blk()`, `bnxt_init_ctx_mem()`, `bnxt_hwrm_set_pg_attr()`, `bnxt_hwrm_func_backing_store_cfg()`, `bnxt_backing_store_cfg_v2()`, `bnxt_hwrm_func_backing_store_cfg_v2()`; `bnxt.h` `MAX_CTX_PAGES`, `BNXT_CTX_*`, `BNXT_SET_CTX_PAGE_ATTR()`; `hsi.h` the four backing-store layouts | `ctx.rs`, `wire/bs.rs`, `ctrl.rs` |
 | `bnxt.c` bring-up: `bnxt_fw_init_one_p1()`/`_p2()`, `bnxt_hwrm_ver_get()`, `bnxt_try_map_fw_health_reg()`, `bnxt_hwrm_func_reset()`, `__bnxt_hwrm_func_qcaps()`, `bnxt_hwrm_queue_qportcfg()`, `bnxt_hwrm_func_resc_qcaps()`, `bnxt_hwrm_error_recovery_qcfg()`, `bnxt_map_fw_health_regs()`, `bnxt_hwrm_func_drv_rgtr()`, `bnxt_hwrm_func_qcfg()` | `ctrl.rs`, `health.rs` |
 | `bnxt.c` rings: `__bnxt_hwrm_reserve_pf_rings()`, `bnxt_hwrm_stat_ctx_alloc()`, `hwrm_ring_alloc_send_msg()`, `bnxt_set_rx_ring_params_p5()`, `bnxt_hwrm_ring_alloc()`, `bnxt_hwrm_set_async_event_cr()`, `bnxt_hwrm_ring_grp_alloc()`, `bnxt_hwrm_ring_free()`, `bnxt_set_db()`, `bnxt_set_db_mask()`, `bnxt_db_write()`, `bnxt_db_nq()`, `bnxt_db_nq_arm()`, `bnxt_db_cq()`, `bnxt_alloc_ring()` | `ctrl.rs`, `ring.rs`, `queue.rs`, `wire/db.rs` |
 | `bnxt.c` data path: `bnxt_start_xmit()` (long BD path), `bnxt_txr_db_kick()`, `bnxt_lhint_arr[]`, `__bnxt_poll_work()`, `__bnxt_tx_int()`, `bnxt_rx_pkt()`, `bnxt_agg_bufs_valid()`, `bnxt_poll_p5()`, `bnxt_init_one_rx_ring_rxbd()`; `bnxt_xdp.c` `bnxt_xmit_bd()` (short BD path) | `tx.rs`, `rx.rs`, `queue.rs` |
@@ -82,8 +107,9 @@ NetXtreme with a minimal HWRM firmware.
 src/
   lib.rs      public API; Layers, Who owns what, Concurrency, Lifecycle tables
   regs.rs     BAR0 (`BNXT`: HWRM windows and triggers, GRC windows) and BAR1 (`BNXT_DB`)
-  wire/       hwrm (envelope, statuses), cmd (22 commands), bd, cmpl, event, db
+  wire/       hwrm (envelope, statuses), cmd (22 commands), bs (backing store), bd, cmpl, event, db
   hwrm.rs     the channel: submit / progress / finish
+  ctx.rs      context memory (backing store): sizing, page-table levels, arena layout
   ring.rs     ring memory (page tables), the device-written ring consumer
   queue.rs    BD producer ring (DescRing + raw index), doorbell store, Nq
   tx.rs rx.rs data path
@@ -94,7 +120,7 @@ src/
   proofs.rs   Kani harnesses
 ```
 
-* `Controller<M, D>`: BAR0, the HWRM page, the configuration, `Detected`
+* `Controller<M, D>`: BAR0, the HWRM page, the context memory (P5+), the configuration, `Detected`
   and the lifecycle; one task.
 * `Nq<M, D>`: one per MSI-X vector on P5+ (CQ notifications and events),
   and the event ring on every chip; owned by the vector's handler.
@@ -128,6 +154,21 @@ src/
 * **A firmware status is not a device failure.** A command the firmware
   fails or a timeout leaves the state alone (Linux keeps going); only an
   all-ones read moves to `Failed`.
+* **Context memory is one caller arena.** Linux `dma_alloc_coherent()`s
+  every context page and table page; here the caller gives one 4 KiB
+  aligned buffer and the driver lays the tables out in it in a fixed
+  order (type, instance, top table, second-level tables, data), so the
+  layout is a pure function of the plan (`CtxPlan::first_page`) and
+  nothing is allocated. The firmware sees only bus addresses
+  (`bus_addr_at` per page), so the arena may be IOVA-scattered. Its size
+  is known only after QCAPS: a short arena fails `enable` with the size
+  needed and the plan in `Detected`. Every `enable` re-sends the
+  configuration (Linux skips it while `BNXT_CTX_FLAG_INITED`; the reset
+  inside `enable` and a recovery make re-sending the uniform rule).
+* **Firmware trace buffers are not configured.** QCAPS_V2 may name
+  debug-trace types (SRT, CRT, ...) that Linux backs when it can and
+  skips when it cannot; this driver always skips them (they are
+  instrumentation, read only by Linux's coredump).
 * **Health registers through BAR0 only.** Locations in configuration
   space or BAR1 are `Unsupported::RegSpace` (the capability is cleared,
   as Linux clears it on its own mapping errors).
@@ -141,16 +182,19 @@ src/
 | `wire/bd` | T3 | Kani: opaque round-trip, first-BD word fields (type, count, end, length) and the oversize limit (`tx_bd_fields`), length hints monotone (`length_hints`); unit tests against `bnxt_lhint_arr[]` |
 | `wire/hwrm`, `hwrm` geometry | T3 | Kani: `Done` exactly when ours, plausibly long and valid (`response_progress`); the window and by-reference lengths stay in the driver's buffers whatever VER_GET says (`channel_geometry`); unit tests of the header, short request and status classes |
 | `wire/cmd`, `wire/event` | T3/T1 | Kani: RESET_NOTIFY fatal exactly for reason 2, waits never zero (`reset_notify_decode`); unit tests placing RING_ALLOC fields at `hsi.h` offsets, VER_GET's 8/16-bit version rule, the event bitmap; offsets generated from `hsi.h` with a layout script; the model decodes every request independently at the same offsets |
+| `ctx`, `wire/bs` | T3 | Kani: `bnxt_alloc_ctx_pg_tbls()`'s levels (a shape exactly when 1..=512² pages, data pages cover the bytes with less than a page spare, two levels exactly past 512 pages or when asked, every table ≤ 512 entries, second-level tables cover the data; `ctx_levels`), the entry count stays in `[min, max]` and is the next multiple away from the bounds (`ctx_entries`), context PTEs valid without ring `LAST` bits and the attribute byte (`ctx_entries_and_attrs`), every type and instance placed right after the previous so no page is shared and all fit (`ctx_arena_is_disjoint`); proptests: shapes against a literal transcription of Linux's code, rounding/clamping, plans whose pages and enables add up; unit tests of the plan with and without RoCE, the tables and initial values written, QCAPS/QCAPS_V2 decodes and CFG/CFG_V2 at `hsi.h` offsets |
 | `ring`, `regs`, `health`, `ctrl` bounds | T3 | Kani: ring and page table fit `mem_bytes`, P5 PTEs mark exactly the last two pages (`ring_layout`); health locations stay inside window 3, status classes partition every word (`health_registers`); the HWRM bound never exceeds the maximum (`command_bounds`); unit tests |
 | `hwrm` channel | T2 | Unit tests: window padding and trigger, short requests by reference, empty / out-of-sequence / partial / done, failure status, valid byte cleared |
-| `Controller` | T2 | Scenario tests: Linux's 8-command bring-up and what it learns; all four generations bring up, move a frame, tear down and unregister; P3 double doorbells; short-command firmware and a narrow window; a failed mandatory command (its status, state unchanged); optional queries failing soft; VER_GET retried after an FLR; out-of-sequence responses; a response without its valid byte (`ValidBit` timeout, channel reusable); an unhealthy firmware ending a wait; link from PORT_PHY_QCFG and a link event |
+| `Controller` | T2 | Scenario tests: Linux's 10-command bring-up and what it learns; all four generations bring up, move a frame, tear down and unregister; P3 double doorbells; short-command firmware and a narrow window; a failed mandatory command (its status, state unchanged); optional queries failing soft; VER_GET retried after an FLR; out-of-sequence responses; a response without its valid byte (`ValidBit` timeout, channel reusable); an unhealthy firmware ending a wait; link from PORT_PHY_QCFG and a link event |
 | `TxQueue`, `RxQueue`, `Nq` | T2 | Scenario tests: 300 frames through every ring on every generation (valid bits across wraps, P7 epochs checked by the model), long BDs with offloads and three buffers, 9000-byte frames through aggregation rings (P4 and P5), filtering and broadcast, CRC errors, P5/P7 notifications routed by handle with toggles, pre-P5 per-ring vectors, a full ring, moving a queue by `from_parts`; proptest: any frame (60..9000 bytes, 1..4 buffers, checksum or not) on any generation comes back intact |
+| Backing store | T2 | `tests/backing.rs`: Thor sizes and configures it before any ring, the model checks every table (entry size, count range, 4 KiB pages, valid PTEs, levels, no page used twice, initial values) and traffic flows; Thor 2 walks QCAPS_V2 (skipping a trace type) and sends 14 CFG_V2 ending `ALL_DONE`, again after close/enable; RoCE firmware gets two-level QP/SRQ/CQ tables, MR/AV and timers on both, and none with `roce_contexts` off; firmware older than 1.9.2 sends nothing and the model refuses RING_ALLOC and STAT_CTX_ALLOC; a failed legacy QCAPS is skipped as Linux does; P3/P4 send nothing; no arena and a short arena fail `enable` (`NoContextMemory`, `BufferTooSmall` with the plan's size) and a bigger one succeeds, the arena comes back from `into_parts`; a short `max_ext_req_len` sends the 256-byte legacy CFG; a failed CFG and a silent CFG_V2 fail `enable` and the next succeeds; a firmware reset forgets it and recovery restores it |
 | Health and recovery | T2 | A stopped heartbeat → `Recover` → the primary's host reset (the model's chip resets) → re-enable → traffic; a moved reset counter (non-primary recovery); RESET_NOTIFY with the firmware's waits; a firmware that never returns (`FwReady` timeout, `Failed`); a command during a firmware reset; a vanished device (`Gone`, health `Gone`, rings quiet) |
-| Ordering and surprise removal | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` over bring-up, a queue pair with jumbo frames and NQ notifications, link, teardown and unregister, on P3, P4, P5 and P7, against `BNXT` + `BNXT_DB`: all empty. A `probe::Removal` at every one of the 739 register accesses of attach → enable → reserve → event ring → NQ → stat ctx → TX → RX → VNIC → filter → mask → arm → link → first send: every run ends `Gone` or `Ok` with no read lost; none panics or hangs |
+| Ordering and surprise removal | T2 | `tests/audit.rs`: `probe::audit::fences` and `audit::sync` over bring-up, a queue pair with jumbo frames and NQ notifications, link, teardown and unregister, on P3, P4, P5 and P7, against `BNXT` + `BNXT_DB`: all empty. A `probe::Removal` at every one of the 805 register accesses of attach → context memory → enable (with the backing store) → reserve → event ring → NQ → stat ctx → TX → RX → VNIC → filter → mask → arm → link → first send: every run ends `Gone` or `Ok` with no read lost; none panics or hangs |
 | Whole stack | T2+ | `bnxt_wasm_demo` under `wasmtime`: bring-up, three frames (one jumbo, two buffers, aggregation on receive) over loopback with NQ routing, the watchdog armed by an event, a stopped heartbeat and recovery with the host reset, traffic again, teardown |
 
-Counts: 41 unit tests, 33 integration tests (audit 4, bring-up 12, data
-path 9, faults 6, properties 2), 4 model tests, 11 Kani harnesses
+Counts: 51 unit tests, 47 integration tests (audit 4, backing store 14,
+bring-up 12, data path 9, faults 6, properties 2), 4 model tests, 15 Kani
+harnesses
 (`scripts/kani.sh -p bnxt`, all verified). Miri:
 `MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-bnxt --lib`, clean.
 Builds for `wasm32-unknown-unknown`, `wasm32-wasip1` and the bare targets
@@ -164,7 +208,7 @@ Builds for `wasm32-unknown-unknown`, `wasm32-wasip1` and the bare targets
 | Future | Bytes |
 |--------|-------|
 | `exec` | 344 |
-| `enable` | 648 |
+| `enable` | 1040 |
 | `reserve` | 408 |
 | `alloc_nq` | 448 |
 | `alloc_tx` | 656 |
@@ -192,15 +236,23 @@ are separate `Mmio`s; the HWRM buffer is one 4 KiB page (16-byte aligned);
 every ring buffer is 4 KiB aligned and sized by `ring_bytes`/`cq_bytes`/
 `Nq::bytes` (a ring over more than one page gets a page table appended). Before P5
 give each completion ring a distinct `logical_id` (its doorbell index and
-vector); on P5+ pass the NQ's ring id and a handle per queue. After an
+vector); on P5+ pass the NQ's ring id and a handle per queue. On P5 and later
+give the controller its context memory (`set_context_memory`, 4 KiB
+aligned) before `enable`: Linux-sized for production firmware this is
+megabytes (RoCE firmware far more, unless `roce_contexts` is off); the
+plan in `Detected::backing_store` after a `BufferTooSmall` says exactly
+how much. The device owns it until `close` or a recovery. After an
 `Escalation::Recover`, drop or forget the queues, `recover`, `enable` and
 allocate again.
 
 ## Known gaps
 
-* **P5/P7 backing store**: FUNC_BACKING_STORE_QCAPS/CFG (context memory
-  for QPs, SRQs, CQs, VNICs, statistics) is not sent; real Thor silicon
-  needs it before RING_ALLOC succeeds. The model does not require it.
+* Backing store: firmware debug-trace types (SRT/CRT/RIGP/... trace
+  buffers, `bnxt_bs_trace_init()`) are never backed; context memory kept
+  across a firmware reset (`BNXT_CTX_MEM_PERSIST`, `next_bs_offset`), the
+  crash-dump host buffer (`bnxt_hwrm_crash_dump_mem_cfg()`) and the V2
+  split entries' `exact_cnt_bit_map` are not handled; 8 KiB/64 KiB
+  context pages (`BNXT_PAGE_SIZE` other than 4 KiB) are not offered.
 * KONG channel and co-processor resets (`CO_CPU`), HWRM completions on a
   ring (always polled), the OP-TEE reload path (`ERR_RECOVER_RELOAD`).
 * VFs: bound by the table, but FUNC_VF_CFG (reservations, async event

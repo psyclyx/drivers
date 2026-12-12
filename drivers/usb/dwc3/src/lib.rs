@@ -18,12 +18,12 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`] | The global, device and OTG registers (`core.h`) as a `hw::regs!` map with Linux's names. |
-//! | [`wire`] | TRBs and ring index arithmetic, event buffer entries, endpoint/generic command encodings (`DEPCFG`), the IP/revision and GHWPARAMS decode with Linux's derived arithmetic (NUMP, reference clock, maximum speed), threshold layouts. Pure. |
+//! | [`wire`] | TRBs and ring index arithmetic, event buffer entries, endpoint/generic command encodings (`DEPCFG`), the IP/revision and GHWPARAMS decode with Linux's derived arithmetic (NUMP, reference clock, maximum speed), threshold layouts, isochronous (micro)frame arithmetic ([`wire::isoc`]), TX FIFO sizing ([`wire::fifo`]). Pure. |
 //! | [`quirks`] | The `snps,*` device properties as a [`Quirks`] set and [`Properties`] values with Linux's defaults; `dwc3_pci_id_table` and `dwc3_haps_id_table` ([`quirks::board_for`]). |
 //! | [`ctrl`] | [`Config`]/[`Timeouts`]/[`Retries`], [`Controller`]: attach, `dwc3_core_init()`, the role switch, host hand-off, exit; [`ctrl::soft_reset`]. |
 //! | [`event`] | [`EventBuffer`] (the GEVNTCOUNT handshake, a [`Batch`](event::Batch) of events read in place) and [`IrqHandle`]. |
-//! | [`gadget`] | [`Gadget`]: every `DEPCMD` (submit/poll + async), connect/disconnect (Run/Stop), device events, the ep0 SETUP/DATA/STATUS machine, endpoint enable/disable/kick/dequeue/halt. |
-//! | [`ep`] | [`Endpoint`]: one bulk or interrupt endpoint's TRB ring and requests (the data path). |
+//! | [`gadget`] | [`Gadget`]: every `DEPCMD` (submit/poll + async), connect/disconnect (Run/Stop), device events, the ep0 SETUP/DATA/STATUS machine, endpoint enable/disable/kick/dequeue/halt, the isochronous start ([`Gadget::start_isoc`]), the stream restart ([`Gadget::restart_stream`]), TX FIFO resizing. |
+//! | [`ep`] | [`Endpoint`]: one bulk, interrupt or isochronous endpoint's TRB ring and requests (the data path), with bulk streams. |
 //!
 //! ## Who owns what
 //!
@@ -103,19 +103,24 @@
 //! interrupt:   if irq.take_irq() == Irq::Events { wake the event task }
 //! event task:  for e in ev.batch(hal)? { match g.handle(hal, e).await? {
 //!                Handled::Setup(s)    => gadget driver decides; g.reply(hal, Reply::In { .. } | Status | Stall).await?
-//!                Handled::Endpoint(e) => owner_of(e.ep).on_event(&e, &mut complete)
+//!                Handled::Endpoint(e) => { u = owner_of(e.ep).on_event(&e, &mut complete);
+//!                  if u.start_isoc   { g.start_isoc(hal, &mut ep, &mut complete).await? }   // XferNotReady: the frame
+//!                  if u.end_transfer { g.end_transfer(hal, &mut ep).await? }             // isochronous ring ran dry
+//!                  if u.restart      { g.kick(hal, &mut ep)? }                          // next stream / delayed start
+//!                  if u.nostream     { after Timeouts::nostream_restart: g.restart_stream(hal, &mut ep).await? } }
 //!                Handled::Reset | Handled::Disconnected => g.flush(hal, &mut ep, &mut complete).await? for each ep
-//!                Delegated::SetConfiguration => ep = Endpoint::new(dma(4096), desc, burst)?; g.enable(hal, &mut ep).await?
+//!                Delegated::SetConfiguration => ep = Endpoint::new(dma(4096), desc, burst)?;   // .with_streams()? for a stream bulk endpoint
+//!                                               g.enable(hal, &mut ep).await?   // after g.check_config(in_eps)? with tx-fifo-resize
 //!                _ => {} } }                                   // dropping the batch acks and unmasks
-//! data path:   ep.queue(hal, &Request::new(&segs, cookie))?; g.kick(hal, &mut ep)?
+//! data path:   ep.queue(hal, &Request::new(&segs, cookie))?; g.kick(hal, &mut ep)?   // streams: Request::on_stream(id, is_last)
+//!              isochronous: queued before XferNotReady, kick says IsocWait; IsocStart => g.start_isoc(..)
 //! role switch: g.disconnect(hal, &mut ev, &mut deliver).await?; ctrl.set_role(hal, Role::Host, &mut ev).await?
 //! ```
 //!
 //! ## Not implemented
 //!
-//! Isochronous endpoints and their START TRANSFER frame workaround, bulk
-//! streams, TX FIFO resizing, the OTG block's ID-pin state machine
-//! (`dwc3_otg_*`; a role switch or the caller drives roles), hibernation
+//! Multi-port and multi-interrupter event buffers, the OTG block's ID-pin
+//! state machine (`dwc3_otg_*`; a role switch or the caller drives roles), hibernation
 //! and runtime PM, remote wakeup signalling, the ULPI PHY bus, the PHY
 //! framework and clocks (the caller's), `DWC3_EP_DELAY_STOP`, and the
 //! per-SoC glue drivers other than the PCI ones. See the README.
@@ -147,12 +152,12 @@ pub use ctrl::{
     Config, Controller, Detected, Escalation, Retries, Role, RoleChange, State, Timeouts,
     XhciHandoff, XhciProps,
 };
-pub use ep::{Completion, Endpoint, EpUpdate, Request, RequestShape, Status};
+pub use ep::{Completion, Endpoint, EpUpdate, Request, RequestShape, Status, TrbFlags};
 pub use error::{Error, Fault, Invalid, Result, Unsupported, Vocab, Wait};
 pub use event::{EventBuffer, Irq, IrqHandle};
 pub use gadget::{
-    ClearHalt, Delegated, Ep0Done, Ep0Phase, Gadget, GadgetInfo, GadgetState, Handled, Kick, Reply,
-    Setup, UsbState,
+    ClearHalt, Delegated, Ep0Done, Ep0Phase, Gadget, GadgetInfo, GadgetState, Handled, IsocStart,
+    Kick, Reply, Setup, UsbState,
 };
 pub use quirks::{Board, DrMode, Properties, Quirks};
 pub use wire::{CmdStatus, DepEvt, DevEvent, EpCmd, EpEvent, Event, LinkState, Trb, Version};

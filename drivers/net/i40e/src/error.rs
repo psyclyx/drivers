@@ -44,6 +44,13 @@ hw::errors! {
         RxQueueEnable => "QRX_ENA.QENA_STAT to follow the request",
         /// A link event to arrive on the receive queue.
         LinkEvent => "a link event on the admin receive queue",
+        /// Firmware to stop answering `EAGAIN` to an Rx-control register
+        /// command (`i40e_read_rx_ctl()`, `i40e_write_rx_ctl()`: five retries
+        /// a millisecond apart, then the register itself).
+        RxCtl => "Rx control register access through firmware",
+        /// The RSS key, table and hash enables (`i40e_pf_config_rss()`, whose
+        /// result `i40e_setup_pf_switch()` ignores).
+        RssConfig => "RSS configuration",
     }
 
     /// Arguments the driver rejected.
@@ -83,6 +90,12 @@ hw::errors! {
         /// A command while another is outstanding on the send queue (the
         /// queue runs one command at a time, as Linux's `asq_mutex` does).
         AdminBusy => "an admin command is already outstanding",
+        /// An RSS lookup table of the wrong length (`i40e_config_rss_reg()`:
+        /// `-EINVAL` unless it is the PF table's size).
+        RssLut { len: usize, want: usize } => "RSS lookup table of {len} entries (the table holds {want})",
+        /// RSS over no queues, or more than the VSI has (`i40e_pf_config_rss()`:
+        /// `-EINVAL` for 0).
+        RssQueues(u16) => "RSS over {} queues",
         /// The step needs an earlier one (admin queue, HMC, switch).
         NotReady(Step) => "{} not done yet",
     }

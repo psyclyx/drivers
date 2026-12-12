@@ -108,6 +108,53 @@ pub const RCVLPC_IN_DISCARDS_CNT: usize = 0x2250;
 /// `RCVLPC_IN_ERRORS_CNT`.
 pub const RCVLPC_IN_ERRORS_CNT: usize = 0x2254;
 
+/// `sizeof(struct tg3_hw_stats)`: the statistics block parts before the
+/// 5705 DMA to the host (`HOSTCC_STATS_BLK_HOST_ADDR`), the image of NIC
+/// SRAM from `NIC_SRAM_STATS_BLK` to `NIC_SRAM_STATUS_BLK`.
+pub const HW_STATS_SIZE: usize = 0x800;
+
+/// Where each total sits in `struct tg3_hw_stats` (a `tg3_stat64_t`,
+/// `{ high, low }`), for the parts that DMA it.
+pub const BLOCK: &[(usize, Field)] = &[
+    (0x308, |s| &mut s.tx_octets),
+    (0x318, |s| &mut s.tx_collisions),
+    (0x320, |s| &mut s.tx_xon_sent),
+    (0x328, |s| &mut s.tx_xoff_sent),
+    (0x338, |s| &mut s.tx_mac_errors),
+    (0x340, |s| &mut s.tx_single_collisions),
+    (0x348, |s| &mut s.tx_mult_collisions),
+    (0x350, |s| &mut s.tx_deferred),
+    (0x360, |s| &mut s.tx_excessive_collisions),
+    (0x368, |s| &mut s.tx_late_collisions),
+    (0x3e0, |s| &mut s.tx_ucast_packets),
+    (0x3e8, |s| &mut s.tx_mcast_packets),
+    (0x3f0, |s| &mut s.tx_bcast_packets),
+    (0x100, |s| &mut s.rx_octets),
+    (0x110, |s| &mut s.rx_fragments),
+    (0x118, |s| &mut s.rx_ucast_packets),
+    (0x120, |s| &mut s.rx_mcast_packets),
+    (0x128, |s| &mut s.rx_bcast_packets),
+    (0x130, |s| &mut s.rx_fcs_errors),
+    (0x138, |s| &mut s.rx_align_errors),
+    (0x140, |s| &mut s.rx_xon_pause_rcvd),
+    (0x148, |s| &mut s.rx_xoff_pause_rcvd),
+    (0x150, |s| &mut s.rx_mac_ctrl_rcvd),
+    (0x158, |s| &mut s.rx_xoff_entered),
+    (0x160, |s| &mut s.rx_frame_too_long_errors),
+    (0x168, |s| &mut s.rx_jabbers),
+    (0x170, |s| &mut s.rx_undersize_packets),
+    (0x5a0, |s| &mut s.rxbds_empty),
+    (0x5a8, |s| &mut s.rx_discards),
+    (0x5b0, |s| &mut s.rx_errors),
+];
+
+/// `get_stat64()`: a `tg3_stat64_t` from its two dwords.
+#[inline]
+#[must_use]
+pub const fn stat64(high: u32, low: u32) -> u64 {
+    ((high as u64) << 32) | low as u64
+}
+
 impl Stats {
     /// Frames sent (`tx_ucast + tx_mcast + tx_bcast`).
     #[must_use]
@@ -128,6 +175,9 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads one total.
+    type Get = fn(&Stats) -> u64;
     use proptest::prelude::*;
 
     #[test]
@@ -144,6 +194,98 @@ mod tests {
         for (_, f) in FETCH {
             assert!(seen.insert(*f(&mut s)));
         }
+    }
+
+    /// The block offsets, recomputed by walking `struct tg3_hw_stats` in
+    /// `tg3.h` field by field (8 bytes each).
+    #[test]
+    fn block_matches_the_struct() {
+        // rx: 0x100 rx_octets, then __reserved1, rx_fragments ...
+        let rx = 0x100;
+        let rx_fields = [
+            "rx_octets",
+            "res",
+            "rx_fragments",
+            "rx_ucast",
+            "rx_mcast",
+            "rx_bcast",
+            "rx_fcs",
+            "rx_align",
+            "rx_xon",
+            "rx_xoff",
+            "rx_mac_ctrl",
+            "rx_xoff_entered",
+            "rx_too_long",
+            "rx_jabbers",
+            "rx_undersize",
+            "in_len",
+            "out_len",
+        ];
+        let at = |name: &str, fields: &[&str], base: usize| {
+            base + 8 * fields.iter().position(|f| *f == name).expect("field")
+        };
+        // 17 fields, 11 histogram buckets, 37 unused words.
+        let tx = rx + 8 * (17 + 11 + 37);
+        let tx_fields = [
+            "tx_octets",
+            "res2",
+            "tx_collisions",
+            "tx_xon",
+            "tx_xoff",
+            "tx_flow",
+            "tx_mac_errors",
+            "tx_single",
+            "tx_mult",
+            "tx_deferred",
+            "res3",
+            "tx_excessive",
+            "tx_late",
+            "c2",
+            "c3",
+            "c4",
+            "c5",
+            "c6",
+            "c7",
+            "c8",
+            "c9",
+            "c10",
+            "c11",
+            "c12",
+            "c13",
+            "c14",
+            "c15",
+            "tx_ucast",
+            "tx_mcast",
+            "tx_bcast",
+            "carrier",
+            "discards",
+            "errors",
+        ];
+        // 33 fields, 31 unused words, then COS_rx_packets[16] and four more.
+        let rlp = tx + 8 * (33 + 31) + 8 * (16 + 3);
+        let rlp_fields = ["rxbds_empty", "rx_discards", "rx_errors"];
+        let want: [(usize, Get); 8] = [
+            (at("tx_octets", &tx_fields, tx), |s| s.tx_octets),
+            (at("tx_late", &tx_fields, tx), |s| s.tx_late_collisions),
+            (at("tx_ucast", &tx_fields, tx), |s| s.tx_ucast_packets),
+            (at("tx_bcast", &tx_fields, tx), |s| s.tx_bcast_packets),
+            (at("rx_octets", &rx_fields, rx), |s| s.rx_octets),
+            (at("rx_undersize", &rx_fields, rx), |s| {
+                s.rx_undersize_packets
+            }),
+            (at("rxbds_empty", &rlp_fields, rlp), |s| s.rxbds_empty),
+            (at("rx_errors", &rlp_fields, rlp), |s| s.rx_errors),
+        ];
+        for (off, get) in want {
+            let row = BLOCK
+                .iter()
+                .find(|(o, _)| *o == off)
+                .expect("offset in BLOCK");
+            let mut s = Stats::default();
+            *row.1(&mut s) = 0x1234_5678_9abc;
+            assert_eq!(get(&s), 0x1234_5678_9abc, "offset {off:#x}");
+        }
+        assert!(BLOCK.iter().all(|(o, _)| o + 8 <= HW_STATS_SIZE));
     }
 
     proptest! {

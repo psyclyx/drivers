@@ -8,7 +8,7 @@
 //! the shadows Linux keeps of the registers it rewrites (`tp->mac_mode`,
 //! `rx_mode`, `tx_mode`, ...).
 
-use crate::chip::{Asic, Chip, ChipRevId, Class, Tso};
+use crate::chip::{Asic, Chip, ChipRevId, Class};
 use crate::regs::{
     dma_rwctrl, grc_lcl, grc_mode, hostcc, mac_mode, rdmac, rx_mode, tx_lengths, tx_mode, wdmac,
 };
@@ -169,9 +169,9 @@ pub const fn rdmac_mode(chip: &Chip, bus: &Bus, mtu: u32, current_h2bnc: u32) ->
         m |= rdmac::BD_SBD_CRPT_ENAB | rdmac::MBUF_RBD_CRPT_ENAB | rdmac::MBUF_SBD_CRPT_ENAB;
     }
     if matches!(asic, Asic::A5705) && chip.rev.0 != ChipRevId::CHIPREV_ID_5705_A0.0 {
-        // TSO_CAPABLE: no 5705 TSO without its firmware, so this is the
-        // non-TSO branch.
-        if matches!(chip.tso, Tso::Hw1 { .. } | Tso::Hw2 | Tso::Hw3) {
+        // TSO_CAPABLE: on a 5705 only with its TSO firmware loaded (the
+        // controller passes the chip with the run-time TSO decision).
+        if chip.tso.capable() {
             m |= rdmac::FIFO_SIZE_128;
         } else if !bus.high_speed && !bus.is_5788 {
             m |= rdmac::FIFO_LONG_BURST;
@@ -207,7 +207,7 @@ pub const fn wdmac_mode(chip: &Chip, bus: &Bus) -> u32 {
     if matches!(asic, Asic::A5705) && chip.rev.0 != ChipRevId::CHIPREV_ID_5705_A0.0 {
         let a1a2 = chip.rev.0 == ChipRevId::CHIPREV_ID_5705_A1.0
             || chip.rev.0 == ChipRevId::CHIPREV_ID_5705_A2.0;
-        if chip.tso.is_hw() && a1a2 {
+        if chip.tso.capable() && a1a2 {
             // nothing
         } else if !bus.high_speed && !bus.is_5788 {
             v |= wdmac::RX_ACCEL;
@@ -280,6 +280,28 @@ pub const fn rxbd_thresholds(chip: &Chip, rx_pending: u32) -> (u32, Option<u32>)
     (min(nic, host), lwm)
 }
 
+/// `tg3_setup_rxbd_thresholds()`'s jumbo half: `(RCVBDI_JUMBO_THRESH,
+/// JMB_REPLENISH_LWM)` for `rx_jumbo_pending` (`None` on a part with no
+/// jumbo ring: not jumbo-capable, or the 5780 class).
+#[must_use]
+pub const fn rxbd_jumbo_thresholds(
+    chip: &Chip,
+    rx_jumbo_pending: u32,
+) -> Option<(u32, Option<u32>)> {
+    if !chip.jumbo_capable || chip.has(Class::CLASS_5780) {
+        return None;
+    }
+    // TG3_SRAM_RX_JMB_BDCACHE_SIZE_5700
+    let bdcache = 64;
+    let host = max(rx_jumbo_pending / 8, 1);
+    let lwm = if chip.has(Class::PLUS_57765) {
+        Some(bdcache)
+    } else {
+        None
+    };
+    Some((min(bdcache / 2, host), lwm))
+}
+
 const fn min(a: u32, b: u32) -> u32 {
     if a < b { a } else { b }
 }
@@ -317,11 +339,19 @@ pub struct Coalesce {
     pub rx_frames_irq: u32,
     /// `tx_max_coalesced_frames_irq` (`HOSTCC_TXCOAL_MAXF_INT`).
     pub tx_frames_irq: u32,
+    /// `rx_coalesce_usecs_irq` (`HOSTCC_RXCOAL_TICK_INT`, parts before the 5705).
+    pub rx_usecs_irq: u32,
+    /// `tx_coalesce_usecs_irq` (`HOSTCC_TXCOAL_TICK_INT`, parts before the 5705).
+    pub tx_usecs_irq: u32,
+    /// `stats_block_coalesce_usecs` (`HOSTCC_STAT_COAL_TICKS`, parts before
+    /// the 5705: how often the statistics block is DMAed while the link is up).
+    pub stats_usecs: u32,
 }
 
 impl Coalesce {
-    /// `tg3_init_coal()` for a 5705+ part: `LOW_*` ticks and frames, the
-    /// `_CLRTCKS` ticks when the clear-ticks modes are on (tagged status).
+    /// `tg3_init_coal()`: `LOW_*` ticks and frames, the `_CLRTCKS` ticks
+    /// when the clear-ticks modes are on (tagged status); the interrupt
+    /// ticks and statistics period only parts before the 5705 use.
     #[must_use]
     pub const fn linux(clrticks: bool) -> Self {
         Self {
@@ -331,6 +361,9 @@ impl Coalesce {
             tx_frames: 0x35,
             rx_frames_irq: 0x05,
             tx_frames_irq: 0x05,
+            rx_usecs_irq: if clrticks { 0x14 } else { 0x19 },
+            tx_usecs_irq: if clrticks { 0x14 } else { 0x19 },
+            stats_usecs: 0x000f_4240,
         }
     }
     /// `tg3_set_coalesce()`'s ranges (`MAX_RXCOL_TICKS` .. `MAX_TXCOAL_MAXF_INT`).
@@ -342,6 +375,10 @@ impl Coalesce {
             && self.tx_frames <= 0xff
             && self.rx_frames_irq <= 0xff
             && self.tx_frames_irq <= 0xff
+            && self.rx_usecs_irq <= 0x3ff
+            && self.tx_usecs_irq <= 0x3ff
+            && (self.stats_usecs == 0
+                || (self.stats_usecs >= 0x64 && self.stats_usecs <= 0xd693_d400))
             && !(self.rx_usecs == 0 && self.rx_frames == 0)
             && !(self.tx_usecs == 0 && self.tx_frames == 0)
     }
@@ -446,6 +483,23 @@ mod tests {
         assert_eq!(rxbd_thresholds(&c5751, 200), (8, None));
         assert_eq!(dma_rwctrl(&c5751, &Bus::default()), 0x763f_0000);
         assert_eq!(dma_rwctrl(&c5751, &bus), 0x7618_0000);
+    }
+
+    /// The 5705's DMA modes follow `TSO_CAPABLE` (its TSO firmware).
+    #[test]
+    fn the_5705_modes_follow_firmware_tso() {
+        let bus = Bus::default();
+        let a1 = Chip::of(ChipRevId::CHIPREV_ID_5705_A1, info(Asic::A5705));
+        assert_eq!(a1.tso, crate::chip::Tso::Firmware { a5705: true });
+        let off = Chip {
+            tso: crate::chip::Tso::None,
+            ..a1
+        };
+        assert_ne!(rdmac_mode(&a1, &bus, 1500, 0) & rdmac::FIFO_SIZE_128, 0);
+        assert_eq!(rdmac_mode(&a1, &bus, 1500, 0) & rdmac::IPV4_LSO_EN, 0);
+        assert_ne!(rdmac_mode(&off, &bus, 1500, 0) & rdmac::FIFO_LONG_BURST, 0);
+        assert_eq!(wdmac_mode(&a1, &bus) & wdmac::RX_ACCEL, 0);
+        assert_ne!(wdmac_mode(&off, &bus) & wdmac::RX_ACCEL, 0);
     }
 
     #[test]

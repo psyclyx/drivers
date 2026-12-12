@@ -16,6 +16,7 @@
 //! | [`RxRing`] | a data receive ring | the caller's [`Segment`]s, one per descriptor | data |
 //! | [`McuRing`] | an MCU command or firmware download ring | a staging buffer the ring owns, one slot per descriptor | control |
 //! | [`EventRing`] | an MCU event ring | event buffers the ring owns, one per descriptor | control |
+//! | [`Band1`] | band 1's transmit and receive rings (MT7915 family, DBDC) | the caller's | band 1's data |
 //!
 //! All synchronous, `#[inline]`, never waiting or formatting. Every method
 //! that hands memory to the engine issues [`Fence::DmaWrite`] before the
@@ -707,6 +708,37 @@ impl<D: DmaBuffer> EventRing<D> {
         self.core.program(b, m)?;
         self.fill(b, m);
         Ok(())
+    }
+
+    /// Point the ring at another register block (band 1's WA ring moves
+    /// to the second PCIe function's copy of its engine once one is
+    /// paired). Only before [`reset`](Self::reset) programs it.
+    pub(crate) const fn retarget(&mut self, rr: RingRegs) {
+        self.core.rr = rr;
+    }
+}
+
+// ---------------------------------------------------------------------
+// Band 1
+// ---------------------------------------------------------------------
+
+/// Band 1's data rings on a DBDC chip of the MT7915 family (`phy2`'s
+/// `MT_TXQ_BAND1` and `MT_RXQ_BAND1`), owned by band 1's data context
+/// and lent to bring-up, reset, SER and stop as band 0's are. Build them
+/// at [`Controller::band1_layout`](crate::Controller::band1_layout)'s
+/// register blocks.
+#[derive(Debug)]
+pub struct Band1<M, D> {
+    /// Band 1's transmit ring.
+    pub tx: TxRing<M, D>,
+    /// Band 1's receive ring.
+    pub rx: RxRing<M, D>,
+}
+
+impl<M: Mmio, D: DmaBuffer> Band1<M, D> {
+    /// Give both descriptor buffers back: `(tx, rx)`.
+    pub fn into_buffers(self) -> (D, D) {
+        (self.tx.into_buffer(), self.rx.into_buffer())
     }
 }
 

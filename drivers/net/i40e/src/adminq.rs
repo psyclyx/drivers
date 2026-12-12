@@ -57,6 +57,10 @@ pub enum Indirect<'a> {
     Send(&'a [u8]),
     /// A zeroed buffer of this many bytes for firmware to fill.
     Recv(u16),
+    /// The first this-many bytes of the send buffer, already written with
+    /// [`AdminQueue::stage`] (a list built in place, element by element,
+    /// as `i40e_sync_vsi_filters()` fills its `kzalloc`ed array).
+    Staged(u16),
 }
 
 impl Indirect<'_> {
@@ -67,7 +71,7 @@ impl Indirect<'_> {
         match self {
             Indirect::None => 0,
             Indirect::Send(b) => b.len(),
-            Indirect::Recv(n) => usize::from(*n),
+            Indirect::Recv(n) | Indirect::Staged(n) => usize::from(*n),
         }
     }
     /// No buffer?
@@ -378,7 +382,8 @@ impl<D: DmaBuffer> AdminQueue<D> {
         };
         let mut d = desc;
         match buf {
-            Indirect::None => {}
+            // Nothing to copy: no buffer, or stage() wrote and synced it.
+            Indirect::None | Indirect::Staged(_) => {}
             Indirect::Send(bytes) => {
                 self.asq_buf.write_bytes(0, bytes);
                 self.asq_buf.sync_for_device(0, bytes.len());
@@ -443,6 +448,27 @@ impl<D: DmaBuffer> AdminQueue<D> {
             desc: Desc::decode(&raw),
             buf_len: o.buf_len,
         }))
+    }
+
+    /// Write `bytes` at `offset` of the send buffer and sync them for the
+    /// device, for a following [`submit`](Self::submit) with
+    /// [`Indirect::Staged`]. Refused while a command is outstanding (its
+    /// response lives there) or past the buffer.
+    pub fn stage(&mut self, offset: usize, bytes: &[u8]) -> Result<()> {
+        if self.outstanding.is_some() {
+            return Err(Invalid::AdminBusy.into());
+        }
+        let end = offset.saturating_add(bytes.len());
+        if end > usize::from(self.buf_len) {
+            return Err(Invalid::AdminBufferTooLong {
+                len: end,
+                max: self.buf_len,
+            }
+            .into());
+        }
+        self.asq_buf.write_bytes(offset, bytes);
+        self.asq_buf.sync_for_device(offset, bytes.len());
+        Ok(())
     }
 
     /// Give up on the outstanding command (its write-back timed out):

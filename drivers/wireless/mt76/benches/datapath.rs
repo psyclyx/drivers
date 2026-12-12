@@ -98,7 +98,11 @@ fn bench(c: &mut Criterion) {
     });
     let ev = [7u8; 64];
     g.bench_function("mcu_event_classify", |b| {
-        b.iter(|| black_box(mcu::Rxd::decode(black_box(&ev)).map(|r| mcu::classify(&r))));
+        b.iter(|| {
+            black_box(
+                mcu::Rxd::decode(black_box(&ev)).map(|r| mcu::classify(mcu::Parse::Mt7921, &r)),
+            )
+        });
     });
     g.finish();
 }

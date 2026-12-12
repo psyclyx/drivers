@@ -33,7 +33,7 @@ fn show(t: &[Stamped], what: &dyn core::fmt::Display, from: usize, to: usize) {
 }
 
 fn scenario(m: ModelConfig, int_mode: IntMode) -> Vec<Stamped> {
-    let fw = firmware(m.alive_v8);
+    let fw = firmware_of(&m);
     let m = model(m, &fw);
     let cfg = Config {
         int_mode,
@@ -56,28 +56,34 @@ fn scenario(m: ModelConfig, int_mode: IntMode) -> Vec<Stamped> {
             nothing_else,
         ))
         .expect("echo");
-    let mut q = txq(&w, 64);
-    let cmd_ver = if w.ctrl.info().rx == iwlwifi::family::RxFormat::Mq {
-        0
+    let (mut q, first) = if w.ctrl.info().boot.host_loads() {
+        let (q, ssn) = txq_gen1(&mut w, 4, 1, 0);
+        (q, u32::from(ssn))
     } else {
-        3
+        let mut q = txq(&w, 64);
+        let cmd_ver = if w.ctrl.info().rx == iwlwifi::family::RxFormat::Mq {
+            0
+        } else {
+            3
+        };
+        w.sim
+            .run(
+                w.ctrl
+                    .alloc_txq(&w.sim, &mut q, 1, 0, cmd_ver, nothing_else),
+            )
+            .expect("queue");
+        (q, 0)
     };
-    w.sim
-        .run(
-            w.ctrl
-                .alloc_txq(&w.sim, &mut q, 1, 0, cmd_ver, nothing_else),
-        )
-        .expect("queue");
     let mut frame = w.sim.alloc(256, 64);
     frame.write_bytes(0, &[0x77; 256]);
     frame.sync_for_device(0, 256);
-    q.transmit(
-        &w.sim,
-        &[0x42; 40],
-        256,
-        &[Segment::new(frame.bus_addr(), 256)],
-    )
-    .expect("transmit");
+    // A TX command whose `len` says 256, station 1, no cipher.
+    let mut tx_cmd = [0x42u8; 60];
+    tx_cmd[..2].copy_from_slice(&256u16.to_le_bytes());
+    tx_cmd[16] = 1;
+    tx_cmd[17] = 0;
+    q.transmit(&w.sim, &tx_cmd, 256, &[Segment::new(frame.bus_addr(), 256)])
+        .expect("transmit");
     let mut ssn = 0;
     w.ctrl
         .poll(&w.sim, |ib| {
@@ -87,7 +93,7 @@ fn scenario(m: ModelConfig, int_mode: IntMode) -> Vec<Stamped> {
             }
         })
         .unwrap();
-    assert_eq!(q.reclaim(ssn), Some((0, 1)));
+    assert_eq!(q.reclaim(&w.sim, ssn), Some((first, 1)));
     w.sim.run(w.ctrl.stop_device(&w.sim)).expect("stop");
     w.sim.records()
 }
@@ -126,6 +132,10 @@ fn bring_up_commands_and_data_path_are_fenced_and_synced() {
     audit_clean(&ModelConfig::ax210(), IntMode::MsiX);
     audit_clean(&ModelConfig::bz(), IntMode::MsiX);
     audit_clean(&ModelConfig::ax210(), IntMode::Msi);
+    audit_clean(&ModelConfig::ac7260(), IntMode::Msi);
+    audit_clean(&ModelConfig::ac8260(), IntMode::Msi);
+    audit_clean(&ModelConfig::ac9260(), IntMode::MsiX);
+    audit_clean(&ModelConfig::ac9260(), IntMode::Msi);
 }
 
 /// Every bound a bring-up can wait on is far below this; a run that
@@ -133,18 +143,22 @@ fn bring_up_commands_and_data_path_are_fenced_and_synced() {
 const HANG: Duration = Duration::from_secs(600);
 
 fn removed_after(m: &ModelConfig, k: u64) -> (Result<(), iwlwifi::Error>, u64, u64) {
-    let fw = firmware(m.alive_v8);
+    let fw = firmware_of(m);
     let m = model(m.clone(), &fw);
     let cfg = config_for(&m);
     let pci = pci_config(&m);
     let sim = Sim::new(IwlModel::new(m), DMA_BASE);
     let removal = Removal::after(k);
     let regs = Faulty::new(sim.mmio(), &removal);
-    let mut dram = sim.alloc(64 * 1024, 4096);
+    let mut dram = sim.alloc(256 * 1024, 4096);
+    let bc = sim.alloc(32 * 640, 1024);
     let r = sim.run_within(HANG, async {
         let (cmdq, rxq, boot) = parts(&sim, &cfg);
         let mut ctrl = Controller::new(&regs, cmdq, rxq, boot, cfg)?;
         ctrl.init_pci(&pci);
+        if ctrl.info().boot.host_loads() {
+            ctrl.set_byte_count_tables(bc.bus_addr())?;
+        }
         ctrl.start_hw(&sim).await?;
         let file = ctrl.parse_firmware(&fw.file)?;
         ctrl.start_fw(&sim, &file, UcodeType::Regular, &mut dram, |_| {})
@@ -202,4 +216,19 @@ fn surprise_removal_during_bring_up_is_gone_ax200() {
 #[test]
 fn surprise_removal_during_bring_up_is_gone_bz() {
     sweep(&ModelConfig::bz());
+}
+
+#[test]
+fn surprise_removal_during_bring_up_is_gone_ac7260() {
+    sweep(&ModelConfig::ac7260());
+}
+
+#[test]
+fn surprise_removal_during_bring_up_is_gone_ac8260() {
+    sweep(&ModelConfig::ac8260());
+}
+
+#[test]
+fn surprise_removal_during_bring_up_is_gone_ac9260() {
+    sweep(&ModelConfig::ac9260());
 }

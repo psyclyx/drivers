@@ -216,6 +216,104 @@ impl RxFormat {
     }
 }
 
+impl RxFormat {
+    /// Does the device return RBs through a used (completion) ring? The
+    /// single-queue RX of 7000/8000 has none: the RB at a closed slot is
+    /// the one the host posted there (`iwl_pcie_get_rxb()`: `rxq->queue[i]`).
+    #[must_use]
+    pub const fn has_used_ring(self) -> bool {
+        !matches!(self, RxFormat::Legacy)
+    }
+}
+
+/// The RB a single-queue free descriptor names: `desc` is `addr >> 8`
+/// (`iwl_pcie_dma_addr2rbd_ptr()`); the RB is the `vid`th (1-based) of
+/// `rbs` buffers of `rb_size` bytes from `pool`. `None` when the
+/// descriptor names no RB of the pool.
+#[must_use]
+pub const fn legacy_desc_vid(desc: u32, pool: u64, rb_size: usize, rbs: u16) -> Option<u16> {
+    let addr = (desc as u64) << 8;
+    if addr < pool {
+        return None;
+    }
+    let off = addr - pool;
+    if !off.is_multiple_of(rb_size as u64) {
+        return None;
+    }
+    let i = off / rb_size as u64;
+    if i >= rbs as u64 {
+        return None;
+    }
+    Some(i as u16 + 1)
+}
+
+/// `FH_MEM_RCSR_CHNL0_CONFIG_REG` as `iwl_pcie_rx_hw_init()` writes it:
+/// DMA on, `IGNORE_RXF_EMPTY`, interrupt the host, the RB size, an RB
+/// timeout of `RX_RB_TIMEOUT`, 256 RBDs. `None` for 2K RBs, which the
+/// single-queue RX cannot do (Linux warns and uses 4K).
+#[must_use]
+pub const fn legacy_rx_config(rb: RbSize) -> Option<u32> {
+    use crate::regs::{
+        FH_RCSR_CHNL0_RX_CONFIG_IRQ_DEST_INT_HOST_VAL, FH_RCSR_CHNL0_RX_IGNORE_RXF_EMPTY,
+        FH_RCSR_RX_CONFIG_CHNL_EN_ENABLE_VAL, FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS,
+        FH_RCSR_RX_CONFIG_REG_IRQ_RBTH_POS, RX_QUEUE_SIZE_LOG, RX_RB_TIMEOUT,
+    };
+    let size = match rb {
+        RbSize::K2 => return None,
+        // FH_RCSR_RX_CONFIG_REG_VAL_RB_SIZE_4K / _8K / _12K
+        RbSize::K4 => 0,
+        RbSize::K8 => 0x0001_0000,
+        RbSize::K12 => 0x0002_0000,
+    };
+    Some(
+        FH_RCSR_RX_CONFIG_CHNL_EN_ENABLE_VAL
+            | FH_RCSR_CHNL0_RX_IGNORE_RXF_EMPTY
+            | FH_RCSR_CHNL0_RX_CONFIG_IRQ_DEST_INT_HOST_VAL
+            | size
+            | (RX_RB_TIMEOUT << FH_RCSR_RX_CONFIG_REG_IRQ_RBTH_POS)
+            | (RX_QUEUE_SIZE_LOG << FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS),
+    )
+}
+
+/// `RFH_RXF_DMA_CFG` as `iwl_pcie_rx_mq_hw_init()` writes it (9000): DMA
+/// on, the RB size, minimum RB 4/8, drop frames too large, and the free
+/// ring's size code (`log2(entries)`: Linux always has 512 and writes
+/// `RFH_RXF_DMA_RBDCB_SIZE_512`).
+#[must_use]
+pub const fn rfh_dma_config(rb: RbSize, entries: u32) -> u32 {
+    use crate::regs::prph::{
+        RFH_DMA_EN_ENABLE_VAL, RFH_RXF_DMA_DROP_TOO_LARGE_MASK, RFH_RXF_DMA_MIN_RB_4_8,
+        RFH_RXF_DMA_RB_SIZE_POS, RFH_RXF_DMA_RBDCB_SIZE_POS,
+    };
+    // RFH_RXF_DMA_RB_SIZE_2K / _4K / _8K / _12K
+    let size: u32 = match rb {
+        RbSize::K2 => 0x2,
+        RbSize::K4 => 0x4,
+        RbSize::K8 => 0x8,
+        RbSize::K12 => 0x9,
+    };
+    RFH_DMA_EN_ENABLE_VAL
+        | (size << RFH_RXF_DMA_RB_SIZE_POS)
+        | RFH_RXF_DMA_MIN_RB_4_8
+        | RFH_RXF_DMA_DROP_TOO_LARGE_MASK
+        | (entries.ilog2() << RFH_RXF_DMA_RBDCB_SIZE_POS)
+}
+
+/// `RFH_GEN_CFG` as `iwl_pcie_rx_mq_hw_init()` writes it: DMA snooping,
+/// default queue 0, 64-byte RB chunks on integrated parts and 128 on PCIe.
+#[must_use]
+pub const fn rfh_gen_config(integrated: bool) -> u32 {
+    use crate::regs::prph::{
+        RFH_GEN_CFG_RB_CHUNK_SIZE, RFH_GEN_CFG_RFH_DMA_SNOOP, RFH_GEN_CFG_SERVICE_DMA_SNOOP,
+    };
+    let chunk = if integrated {
+        0
+    } else {
+        RFH_GEN_CFG_RB_CHUNK_SIZE
+    };
+    RFH_GEN_CFG_RFH_DMA_SNOOP | RFH_GEN_CFG_SERVICE_DMA_SNOOP | chunk
+}
+
 /// `iwl_rxq_space()`-style ring arithmetic: the RB slots from `read` up to
 /// (excluding) `closed` on a ring of `size` (a power of two), as
 /// `iwl_pcie_rx_handle()` walks them (`r &= queue_size - 1`).
@@ -235,6 +333,23 @@ pub const fn write_actual(write: u32) -> u32 {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn configuration_words() {
+        // ENABLE | IGNORE_RXF_EMPTY | INT_HOST | 4K | 0x11 << 4 | 8 << 20
+        assert_eq!(legacy_rx_config(RbSize::K4), Some(0x8080_1114));
+        assert_eq!(legacy_rx_config(RbSize::K8), Some(0x8081_1114));
+        assert_eq!(legacy_rx_config(RbSize::K2), None);
+        // RFH_DMA_EN | 4K | MIN_RB_4_8 | DROP_TOO_LARGE | RBDCB_SIZE_512
+        assert_eq!(rfh_dma_config(RbSize::K4, 512), 0x8794_0000);
+        assert_eq!(rfh_gen_config(false), 0x13);
+        assert_eq!(rfh_gen_config(true), 0x3);
+        assert_eq!(legacy_desc_vid(0x8000, 0x80_0000, 4096, 4), Some(1));
+        assert_eq!(legacy_desc_vid(0x8030, 0x80_0000, 4096, 4), Some(4));
+        assert_eq!(legacy_desc_vid(0x8040, 0x80_0000, 4096, 4), None);
+        assert_eq!(legacy_desc_vid(0x8001, 0x80_0000, 4096, 4), None);
+        assert_eq!(legacy_desc_vid(0x7fff, 0x80_0000, 4096, 4), None);
+    }
 
     #[test]
     fn sizes_are_linuxs() {

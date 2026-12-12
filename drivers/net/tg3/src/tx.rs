@@ -20,7 +20,7 @@
 //! [`Fence::DmaWrite`](hw::Fence) (Linux: "Sync BD data before updating
 //! mailbox", `wmb()`) and then the one mailbox store.
 
-use hw::{Barrier, BusAddr, ConstShift, DescRing, DmaBuffer, Mmio, Slot};
+use hw::{Barrier, BusAddr, ConstShift, DescRing, DmaBuffer, Mmio, Reg, Slot};
 
 pub use hw::Segment;
 
@@ -81,6 +81,8 @@ impl From<TxError> for Error {
 pub struct TxQueue<D, M> {
     ring: DescRing<D, ConstShift<TXD_SHIFT>>,
     regs: M,
+    mbox: Reg<u32>,
+    mbox_twice: bool,
     caps: TxCaps,
     pending: u32,
 }
@@ -104,6 +106,8 @@ impl<D: DmaBuffer, M: Mmio> TxQueue<D, M> {
         Ok(Self {
             ring,
             regs,
+            mbox: MAILBOX_SNDHOST_PROD_IDX_0,
+            mbox_twice: false,
             caps,
             pending,
         })
@@ -226,12 +230,26 @@ impl<D: DmaBuffer, M: Mmio> TxQueue<D, M> {
         Ok(TxHandle { first, count: need })
     }
 
+    /// Use `mbox` for the producer mailbox (the 5906's sits behind
+    /// `GRCMBOX_BASE`), and write it twice when `twice` (5700 BX:
+    /// `TG3_FLAG_TXD_MBOX_HWBUG`, `tg3_write32_tx_mbox()`).
+    #[must_use]
+    pub const fn with_mailbox(mut self, mbox: Reg<u32>, twice: bool) -> Self {
+        self.mbox = mbox;
+        self.mbox_twice = twice;
+        self
+    }
+
     /// The send producer mailbox (`tw32_tx_mbox(tnapi->prodmbox, entry)`):
-    /// [`Fence::DmaWrite`](hw::Fence), then one store.
+    /// [`Fence::DmaWrite`](hw::Fence), then one store (two on a 5700 BX:
+    /// "5700 BX chips need to have their TX producer index mailboxes
+    /// written twice to workaround a bug").
     #[inline]
     pub fn ring_doorbell<B: Barrier + ?Sized>(&mut self, hal: &B) {
-        self.ring
-            .ring_doorbell(hal, &self.regs, MAILBOX_SNDHOST_PROD_IDX_0);
+        let tail = self.ring.ring_doorbell(hal, &self.regs, self.mbox);
+        if self.mbox_twice {
+            self.regs.write(self.mbox, tail);
+        }
     }
 
     /// [`enqueue`](Self::enqueue) then [`ring_doorbell`](Self::ring_doorbell).
@@ -309,6 +327,8 @@ impl<D: DmaBuffer, M: Mmio> TxQueue<D, M> {
             ring: DescRing::new(buf, TX_RING_SIZE, ConstShift::<TXD_SHIFT>, RING_ALIGN)
                 .map_err(Invalid::from)?,
             regs,
+            mbox: MAILBOX_SNDHOST_PROD_IDX_0,
+            mbox_twice: false,
             caps,
             pending,
         };

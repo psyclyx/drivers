@@ -42,6 +42,14 @@ pub const SW_FLAG_LAN_ENA: u8 = 1 << 4;
 pub const SEC_FLAG_ALLOW_DEST_OVRD: u8 = 1 << 0;
 /// `ICE_AQ_VSI_INNER_VLAN_TX_MODE_ALL`.
 pub const INNER_VLAN_TX_MODE_ALL: u8 = 0x3;
+/// `ICE_AQ_VSI_INNER_VLAN_EMODE_NOTHING` in place (`<< ICE_AQ_VSI_INNER_VLAN_EMODE_S`).
+pub const INNER_VLAN_EMODE_NOTHING: u8 = 0x3 << 3;
+/// `ICE_AQ_VSI_OUTER_VLAN_EMODE_NOTHING` in place.
+pub const OUTER_VLAN_EMODE_NOTHING: u8 = 0x3;
+/// `ICE_AQ_VSI_OUTER_TAG_VLAN_8100` in place (`<< ICE_AQ_VSI_OUTER_TAG_TYPE_S`).
+pub const OUTER_TAG_VLAN_8100: u8 = 0x2 << 2;
+/// `ICE_AQ_VSI_OUTER_VLAN_TX_MODE_ALL` in place (`<< ICE_AQ_VSI_OUTER_VLAN_TX_MODE_S`).
+pub const OUTER_VLAN_TX_MODE_ALL: u8 = 0x3 << 5;
 /// `ICE_AQ_VSI_Q_MAP_CONTIG`.
 pub const Q_MAP_CONTIG: u16 = 0;
 /// `ICE_AQ_VSI_TC_Q_NUM_S`.
@@ -79,6 +87,8 @@ pub struct VsiProps {
     pub sec_flags: u8,
     /// `inner_vlan_flags`.
     pub inner_vlan_flags: u8,
+    /// `outer_vlan_flags` (double VLAN mode).
+    pub outer_vlan_flags: u8,
     /// User priority to TC, ingress.
     pub ingress_table: u32,
     /// User priority to TC, egress.
@@ -102,16 +112,24 @@ impl VsiProps {
     /// VEB loopback, the RSS options, the contiguous queue map
     /// (`ice_vsi_setup_q_map()` for one TC) and the security section.
     /// Like Linux on first add (`ICE_VSI_FLAG_INIT`), only the security
-    /// section is marked valid; the rest are defaults firmware takes.
+    /// section is marked valid; the rest are defaults firmware takes. In
+    /// double VLAN mode the inner tag is left in the packet and the outer
+    /// (0x8100) tag accepted on transmit and left in place too.
     #[must_use]
-    pub fn pf(sw_id: u8, q_first: u16, q_count: u16) -> Self {
+    pub fn pf(sw_id: u8, q_first: u16, q_count: u16, dvm: bool) -> Self {
         Self {
             valid_sections: valid::SECURITY,
             sw_id,
             sw_flags: SW_FLAG_SRC_PRUNE | SW_FLAG_ALLOW_LB,
             sw_flags2: SW_FLAG_LAN_ENA,
             sec_flags: SEC_FLAG_ALLOW_DEST_OVRD,
-            inner_vlan_flags: INNER_VLAN_TX_MODE_ALL,
+            inner_vlan_flags: INNER_VLAN_TX_MODE_ALL
+                | if dvm { INNER_VLAN_EMODE_NOTHING } else { 0 },
+            outer_vlan_flags: if dvm {
+                OUTER_VLAN_TX_MODE_ALL | OUTER_TAG_VLAN_8100 | OUTER_VLAN_EMODE_NOTHING
+            } else {
+                0
+            },
             ingress_table: UP_TABLE_1TO1,
             egress_table: UP_TABLE_1TO1,
             outer_up_table: UP_TABLE_1TO1,
@@ -133,6 +151,7 @@ impl VsiProps {
         b[4] = self.sw_flags2;
         b[6] = self.sec_flags;
         b[12] = self.inner_vlan_flags;
+        b[26] = self.outer_vlan_flags;
         b[16..20].copy_from_slice(&self.ingress_table.to_le_bytes());
         b[20..24].copy_from_slice(&self.egress_table.to_le_bytes());
         b[28..30].copy_from_slice(&self.mapping_flags.to_le_bytes());
@@ -154,6 +173,7 @@ impl VsiProps {
             sw_flags2: s.u8_at(4),
             sec_flags: s.u8_at(6),
             inner_vlan_flags: s.u8_at(12),
+            outer_vlan_flags: s.u8_at(26),
             ingress_table: s.u32_at(16),
             egress_table: s.u32_at(20),
             outer_up_table: s.u32_at(84),
@@ -406,7 +426,7 @@ mod tests {
 
     #[test]
     fn pf_context_matches_ice_vsi_init() {
-        let p = VsiProps::pf(3, 64, 4);
+        let p = VsiProps::pf(3, 64, 4, false);
         let b = p.encode();
         assert_eq!(VsiProps::read(&b[..]), p);
         assert_eq!(p.tc0_mapping, 2 << 11);
@@ -414,6 +434,12 @@ mod tests {
         assert_eq!(UP_TABLE_1TO1, 0o76_543_210);
         assert_eq!(order_base_2(5), 3);
         assert_eq!(order_base_2(1), 0);
+        assert_eq!(p.outer_vlan_flags, 0);
+        let d = VsiProps::pf(3, 64, 4, true);
+        let b = d.encode();
+        assert_eq!(VsiProps::read(&b[..]), d);
+        // linux: TX_MODE_ALL << 5 | VLAN_8100 << 2 | EMODE_NOTHING
+        assert_eq!((b[12], b[26]), (0x1B, 0x6B));
     }
 
     #[test]

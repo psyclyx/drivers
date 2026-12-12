@@ -317,12 +317,12 @@ pub fn quirks_for(key: PciKey) -> Option<Quirks> {
     row_for(key).map(|r| r.quirks)
 }
 
-/// `tg3_10_100_only_device()` given the table flags, the ASIC and whether
-/// the PHY is a FET (the 5703 board-id test is for parts this driver does
-/// not bring up).
+/// `tg3_10_100_only_device()` given the table flags, the ASIC, whether
+/// the PHY is a FET, and whether a 5703's `GRC_MISC_CFG` board id is one
+/// of the two 10/100 boards (`0x8000`, `0x4000`; [`board_5703_10_100`]).
 #[must_use]
-pub const fn ten_100_only(quirks: Quirks, is_5705: bool, fet: bool) -> bool {
-    if fet {
+pub const fn ten_100_only(quirks: Quirks, is_5705: bool, fet: bool, board_5703: bool) -> bool {
+    if fet || board_5703 {
         return true;
     }
     if quirks.contains(Quirks::TEN_100_ONLY) {
@@ -332,6 +332,13 @@ pub const fn ten_100_only(quirks: Quirks, is_5705: bool, fet: bool) -> bool {
         return true;
     }
     false
+}
+
+/// The 5703 boards `tg3_10_100_only_device()` knows to be 10/100 by their
+/// `GRC_MISC_CFG_BOARD_ID_MASK` value.
+#[must_use]
+pub const fn board_5703_10_100(board_id: u32) -> bool {
+    board_id == 0x8000 || board_id == 0x4000
 }
 
 /// `subsys_id_to_phy_id`: the PHY of boards with no PHY id in NIC SRAM,
@@ -401,11 +408,18 @@ mod tests {
 
     #[test]
     fn ten_100_rules() {
-        assert!(ten_100_only(Quirks::NONE, false, true));
-        assert!(ten_100_only(TEN_100, false, false));
-        assert!(!ten_100_only(TEN_100, true, false));
-        assert!(ten_100_only(TEN_100_5705, true, false));
-        assert!(!ten_100_only(Quirks::NONE, true, false));
+        assert!(ten_100_only(Quirks::NONE, false, true, false));
+        assert!(ten_100_only(TEN_100, false, false, false));
+        assert!(!ten_100_only(TEN_100, true, false, false));
+        assert!(ten_100_only(TEN_100_5705, true, false, false));
+        assert!(!ten_100_only(Quirks::NONE, true, false, false));
+        assert!(ten_100_only(
+            Quirks::NONE,
+            false,
+            false,
+            board_5703_10_100(0x8000)
+        ));
+        assert!(!board_5703_10_100(0x2000));
     }
 
     #[test]

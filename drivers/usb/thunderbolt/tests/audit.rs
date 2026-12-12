@@ -2,8 +2,10 @@
 //! at every register access of it.
 //!
 //! * Fences and syncs: the NHI is reset, the control channel started,
-//!   the host router configured and reset, a dock enumerated from its
-//!   plug event with its USB3 tunnel, the PCIe tunnel approved, then the
+//!   the host router configured and reset, a USB4 dock and a Thunderbolt
+//!   3 device (bonded, TMU, link controller) enumerated from their plug
+//!   events with the dock's USB3 tunnel, both PCIe tunnels approved, a
+//!   DisplayPort tunnel to a monitor on the Thunderbolt 3 device, then the
 //!   dock unplugged and its tunnels torn down; `probe::audit::fences`
 //!   and `probe::audit::sync` must find nothing against
 //!   [`thunderbolt::regs::NHI`].
@@ -27,7 +29,14 @@ use thunderbolt::ctl::{Ctl, DESC_BYTES, FRAMES_BYTES};
 use thunderbolt::ctrl::Controller;
 use thunderbolt::regs::NHI;
 use thunderbolt::wire::Route;
-use thunderbolt_model::{ModelConfig, ThunderboltModel, pci_config};
+use thunderbolt_model::{DeviceSpec, ModelConfig, Monitor, ThunderboltModel, pci_config};
+
+fn config() -> ModelConfig {
+    ModelConfig {
+        devices: vec![(1, DeviceSpec::dock()), (3, DeviceSpec::tbt3())],
+        ..ModelConfig::default()
+    }
+}
 
 fn show(t: &[Stamped], what: &dyn core::fmt::Display, from: usize, to: usize) {
     eprintln!("{what}");
@@ -35,20 +44,28 @@ fn show(t: &[Stamped], what: &dyn core::fmt::Display, from: usize, to: usize) {
 }
 
 fn scenario() -> Vec<Stamped> {
-    let cfg = ModelConfig::default();
+    let cfg = config();
     let pci = pci_config(&cfg);
     let mut w = world(cfg);
     bring_up(&mut w, &pci);
-    let dock = w
-        .dom
-        .find(Route::ROOT.downstream(1).unwrap())
-        .expect("dock");
+    for port in [1, 3] {
+        let id = w
+            .dom
+            .find(Route::ROOT.downstream(port).unwrap())
+            .expect("device");
+        w.sim
+            .run(w.dom.authorize(&w.sim, &mut w.ctl, id))
+            .expect("authorize");
+    }
+    let tr = Route::ROOT.downstream(3).unwrap();
     w.sim
-        .run(w.dom.authorize(&w.sim, &mut w.ctl, dock))
-        .expect("authorize");
+        .with_device(|m, _| m.connect_monitor(tr, 7, Monitor::HBR2_X4));
+    let c = settle(&mut w);
+    assert_eq!(c.tunnels_up, 1, "{c:?}");
     w.sim.with_device(|m, _| m.unplug(Route::ROOT, 1));
     let c = settle(&mut w);
     assert_eq!((c.removed, c.tunnels_down), (1, 2), "{c:?}");
+    assert_clean(&w);
     w.ctl.stop(&mut w.nhi).expect("stop");
     w.nhi.shutdown(&w.sim);
     w.sim.records()
@@ -90,13 +107,17 @@ fn bring_up_tunnels_and_unplug_are_synced() {
 /// outlives it is a hang.
 const HANG: Duration = Duration::from_secs(600);
 
-/// Attach, reset, start the channel and the connection manager, and
-/// enumerate the dock, with the NHI gone after `k` register accesses.
+/// Attach, reset, start the channel and the connection manager,
+/// enumerate the dock and the Thunderbolt 3 device (whose monitor gets a
+/// DP tunnel), and approve both, with the NHI gone after `k` register
+/// accesses.
 fn removed_after(k: u64) -> (Result<(), thunderbolt::error::Error>, u64, u64) {
-    let cfg = ModelConfig::default();
+    let cfg = config();
     let pci = pci_config(&cfg);
     let config = fast_config(&cfg);
     let sim = Sim::new(ThunderboltModel::new(cfg), DMA_BASE);
+    let tr = Route::ROOT.downstream(3).unwrap();
+    sim.with_device(|m, _| m.connect_monitor(tr, 7, Monitor::HBR2_X4));
     let removal = Removal::after(k);
     let regs = Faulty::new(sim.mmio(), &removal);
     let r = sim.run_within(HANG, async {
@@ -115,10 +136,23 @@ fn removed_after(k: u64) -> (Result<(), thunderbolt::error::Error>, u64, u64) {
         dom.start(&sim, &mut ctl, config.host_reset).await?;
         sim.sleep(ms(10)).await;
         dom.process(&sim, &mut ctl).await?;
-        let dock = dom
-            .find(Route::ROOT.downstream(1).unwrap())
-            .ok_or(thunderbolt::error::Invalid::Router(0))?;
-        dom.authorize(&sim, &mut ctl, dock).await?;
+        for port in [1, 3] {
+            let id = dom
+                .find(Route::ROOT.downstream(port).unwrap())
+                .ok_or(thunderbolt::error::Invalid::Router(0))?;
+            dom.authorize(&sim, &mut ctl, id).await?;
+        }
+        if k == u64::MAX {
+            let dp = dom
+                .tunnels()
+                .filter(|t| t.kind == thunderbolt::tunnel::Kind::Dp && t.active)
+                .count();
+            assert_eq!(
+                (dp, dom.tunnels().count()),
+                (1, 4),
+                "the clean run tunnels DP"
+            );
+        }
         Ok(())
     });
     let r = r.unwrap_or_else(|| {

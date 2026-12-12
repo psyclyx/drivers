@@ -8,14 +8,15 @@
 //! | [`Controller::init_pci`] | `iwl_pcie_apm_config()`'s configuration-space reads |
 //! | [`Controller::prepare_card_hw`] | `iwl_pcie_prepare_card_hw()`, `iwl_pcie_set_hw_ready()` |
 //! | [`Controller::start_hw`] | `_iwl_trans_pcie_start_hw()` (`iwl_trans_pcie_clear_persistence_bit()`, `iwl_trans_pcie_sw_reset()`, `iwl_pcie_gen2_force_power_gating()`, `iwl_pcie_apm_init()`, `iwl_pcie_init_msix()`) |
-//! | [`Controller::start_fw`] | `iwl_trans_pcie_gen2_start_fw()` (`iwl_pcie_gen2_nic_init()`, `iwl_pcie_ctxt_info_init()` / `_v2_alloc()` + `_kick()`, `iwl_pcie_set_ltr()`, `iwl_pcie_spin_for_iml()`), the op mode's alive wait (`iwl_alive_fn()`), `iwl_trans_pcie_gen2_fw_alive()` |
-//! | [`Controller::submit_cmd`] / [`poll`](Controller::poll) / [`send_cmd`](Controller::send_cmd) | `iwl_pcie_gen2_enqueue_hcmd()`, `iwl_pcie_rx_handle()`, `iwl_pcie_hcmd_complete()`, `iwl_trans_pcie_send_hcmd_sync()` |
+//! | [`Controller::start_fw`] (before 22000: `ctrl/gen1.rs`) | `iwl_trans_pcie_start_fw()` (`iwl_pcie_nic_init()`, `iwl_pcie_load_given_ucode()` / `_8000()`), `iwl_trans_pcie_fw_alive()` (`iwl_pcie_tx_start()`), `iwl_init_paging()`; from 22000 `iwl_trans_pcie_gen2_start_fw()` (`iwl_pcie_gen2_nic_init()`, `iwl_pcie_ctxt_info_init()` / `_v2_alloc()` + `_kick()`, `iwl_pcie_set_ltr()`, `iwl_pcie_spin_for_iml()`), the op mode's alive wait (`iwl_alive_fn()`), `iwl_trans_pcie_gen2_fw_alive()` |
+//! | [`Controller::submit_cmd`] / [`poll`](Controller::poll) / [`send_cmd`](Controller::send_cmd) | `iwl_pcie_gen2_enqueue_hcmd()` / `iwl_pcie_enqueue_hcmd()` (`iwl_pcie_set_cmd_in_flight()`), `iwl_pcie_rx_handle()`, `iwl_pcie_hcmd_complete()`, `iwl_trans_pcie_send_hcmd_sync()` |
 //! | [`Controller::alloc_txq`] | `iwl_txq_dyn_alloc()` |
+//! | [`Controller::enable_txq`], [`Controller::set_byte_count_tables`] | `iwl_trans_pcie_txq_enable()` + `iwl_mvm_enable_txq()`, `iwl_pcie_tx_alloc()`'s `scd_bc_tbls` |
 //! | [`Controller::on_irq`] | the bottom halves of `iwl_pcie_irq_handler()` / `iwl_pcie_irq_msix_handler()` |
 //! | [`Controller::read_error_dump`] | `iwl_fwrt_dump_error_logs()` (LMAC, UMAC, IML) |
 //! | [`Controller::sync_nmi`] | `iwl_trans_pcie_sync_nmi()`, `iwl_trans_force_nmi()` |
 //! | [`Controller::escalation`] | `iwl_trans_determine_restart_mode()` |
-//! | [`Controller::stop_device`] | `_iwl_trans_pcie_gen2_stop_device()` (`_iwl_trans_pcie_fw_reset_handshake()`, `iwl_pcie_rx_stop()`, `iwl_pcie_gen2_apm_stop()`) |
+//! | [`Controller::stop_device`] | `_iwl_trans_pcie_gen2_stop_device()` (`_iwl_trans_pcie_fw_reset_handshake()`, `iwl_pcie_rx_stop()`, `iwl_pcie_gen2_apm_stop()`); before 22000 `_iwl_trans_pcie_stop_device()` (`iwl_pcie_tx_stop()`, `iwl_pcie_rx_stop()`, `iwl_pcie_apm_stop()`) |
 //!
 //! ## The command channel
 //!
@@ -70,8 +71,12 @@ use crate::wire::fw_error::{
 };
 use crate::wire::rx::RbSize;
 use crate::wire::tfd::crosses_4g_boundary;
+use crate::wire::tfd::{TfdFormat, fits_36_bits};
 use crate::wire::tlv::{FwFile, UcodeType, align_up};
 use crate::wire::txq::{QueueAdd, QueueCfgRsp, encode_add};
+
+mod gen1;
+pub use gen1::{IWL_KW_SIZE, IWL_UCODE_SECTION_MAX};
 
 /// Every bounded wait and fixed delay of the control path, with Linux's
 /// values. A [`Bound`] polls every 10 µs where Linux uses `iwl_poll_bit()`
@@ -127,6 +132,15 @@ pub struct Timeouts {
     /// A forced NMI to show up (`IWL_TRANS_NMI_TIMEOUT`, `HZ / 4`, polled
     /// every 1 ms).
     pub nmi: Bound,
+    /// Before 9000, the NMI write waits with access held
+    /// (`iwl_trans_write_prph_delay(.., 1)`: `mdelay(1)`).
+    pub nmi_delay: Duration,
+    /// One firmware chunk through the FH service channel (`5 * HZ`).
+    pub fw_chunk: Bound,
+    /// The TX DMA channels to go idle at stop (5 ms).
+    pub tx_dma_idle: Bound,
+    /// After `APMG_CLK_DIS_REG` at stop: `udelay(5)`.
+    pub apmg_clk_dis: Duration,
 }
 
 impl Timeouts {
@@ -153,6 +167,10 @@ impl Timeouts {
         rx_dma_idle: Bound::new(ms(1), us(10)),
         reset_handshake: Bound::new(ms(200), us(100)),
         nmi: Bound::new(ms(250), ms(1)),
+        nmi_delay: ms(1),
+        fw_chunk: Bound::new(s(5), us(100)),
+        tx_dma_idle: Bound::new(ms(5), us(10)),
+        apmg_clk_dis: us(5),
     };
 }
 
@@ -188,10 +206,17 @@ pub struct Config {
     pub default_vector: u8,
     /// The RB size (`iwl_amsdu_size_to_rxb_size()`: 4K by default).
     pub rb_size: RbSize,
-    /// RX queue entries (`iwl_trans_get_num_rbds()`).
+    /// RX queue entries (`iwl_trans_get_num_rbds()`; the single queue of
+    /// 7000/8000 always has `RX_QUEUE_SIZE`, 256).
     pub rx_queue_size: u32,
     /// The command queue number (`IWL_MVM_DQA_CMD_QUEUE`, 0).
     pub cmd_queue: u8,
+    /// The TX FIFO the command queue feeds before 22000
+    /// (`IWL_MVM_TX_FIFO_CMD`).
+    pub cmd_fifo: u8,
+    /// Gate the scheduler around the command queue's configuration
+    /// (`trans->conf.scd_set_active`, set by `iwlmvm`).
+    pub scd_set_active: bool,
     /// Start the firmware even with the RF-kill switch on (`run_in_rfkill`).
     pub run_in_rfkill: bool,
     /// The bounds.
@@ -218,19 +243,26 @@ pub const fn default_num_rbds(family: Family) -> u32 {
 
 impl Config {
     /// Linux's configuration for a PCI function: its `iwl_hw_card_ids[]`
-    /// row, MSI-X, 4K RBs, the family's RB count, [`Timeouts::LINUX`];
-    /// `None` when Linux's table does not bind it.
+    /// row, MSI-X (MSI before 9000: `iwl_pcie_set_interrupt_capa()` only
+    /// asks for MSI-X with multi-queue RX), 4K RBs, the family's RB count,
+    /// [`Timeouts::LINUX`]; `None` when Linux's table does not bind it.
     #[must_use]
     pub fn for_pci(key: PciKey) -> Option<Self> {
         let mac = quirks::board_for(key)?;
         Some(Self {
             mac,
             key,
-            int_mode: IntMode::MsiX,
+            int_mode: if mac.has(CfgFlags::MQ_RX) {
+                IntMode::MsiX
+            } else {
+                IntMode::Msi
+            },
             default_vector: 0,
             rb_size: RbSize::K4,
             rx_queue_size: default_num_rbds(mac.family),
             cmd_queue: 0,
+            cmd_fifo: crate::wire::txq::IWL_MVM_TX_FIFO_CMD,
+            scd_set_active: true,
             run_in_rfkill: false,
             timeouts: Timeouts::LINUX,
             retries: Retries::LINUX,
@@ -293,6 +325,9 @@ pub struct Detected {
     pub fw_error: Option<FwError>,
     /// The ICT table's bus address while it is in use.
     pub ict: Option<u64>,
+    /// `SCD_SRAM_BASE_ADDR`: the scheduler's context in device memory, as
+    /// the firmware reported it at alive (before 22000).
+    pub scd_base: Option<u32>,
 }
 
 /// One packet the command channel hands to the caller.
@@ -364,6 +399,10 @@ pub struct Controller<M, D> {
     fh_init_mask: u32,
     hw_init_mask: u32,
     restart: RestartHistory,
+    /// Before 22000: the scheduler's byte-count tables (`scd_bc_tbls`).
+    scd_bc: Option<u64>,
+    /// `cmd_hold_nic_awake` (`apmg_wake_up_wa`).
+    cmd_hold_awake: bool,
 }
 
 impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
@@ -395,6 +434,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if rxq.format() != info.rx || rxq.id() != 0 || rxq.rb_size() != cfg.rb_size {
             return Err(Invalid::State.into());
         }
+        if cmdq.format() != info.tfd {
+            return Err(Invalid::State.into());
+        }
         if boot.len() < BOOT_BYTES {
             return Err(Invalid::BufferTooSmall {
                 need: BOOT_BYTES,
@@ -404,6 +446,24 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
         if !boot.bus_addr().is_aligned(4096) {
             return Err(Invalid::BufferMisaligned { align: 4096 }.into());
+        }
+        // linux: the gen1 DMA mask is 36 bits (`addr_size`).
+        if info.tfd == TfdFormat::Gen1 {
+            for (a, n) in [
+                (boot.bus_addr().0, boot.len()),
+                (
+                    rxq.free_addr(),
+                    RxQueue::<D>::rings_bytes(rxq.format(), rxq.size()),
+                ),
+                (
+                    rxq.pool_addr(),
+                    RxQueue::<D>::pool_bytes(rxq.rbs(), rxq.rb_size()),
+                ),
+            ] {
+                if !fits_36_bits(a, n as u64) {
+                    return Err(Invalid::AddressBits { addr: a, bits: 36 }.into());
+                }
+            }
         }
         Ok(Self {
             regs,
@@ -424,10 +484,13 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 reset_handshake: false,
                 fw_error: None,
                 ict: None,
+                scd_base: None,
             },
             fh_init_mask: 0,
             hw_init_mask: 0,
             restart: RestartHistory::default(),
+            scd_bc: None,
+            cmd_hold_awake: false,
         })
     }
 
@@ -544,6 +607,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `_iwl_trans_pcie_grab_nic_access()`: request MAC access and wait for
     /// the NIC to say it is awake. On a timeout Linux forces an NMI.
     async fn grab_nic_access<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        // linux: "if (trans_pcie->cmd_hold_nic_awake) goto out;"
+        if self.cmd_hold_awake {
+            return Ok(());
+        }
         let t = self.cfg.timeouts;
         let (req, mask, want) = match self.info.nic_access {
             NicAccess::Classic => (
@@ -582,6 +649,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     fn release_nic_access(&self) {
+        if self.cmd_hold_awake {
+            return;
+        }
         let bit = match self.info.nic_access {
             NicAccess::Classic => 1 << GpCntrl::MAC_ACCESS_REQ.shift,
             NicAccess::Bz => 1 << GpCntrl::BZ_MAC_ACCESS_REQ.shift,
@@ -1036,8 +1106,15 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// Bytes of DMA memory [`start_fw`](Self::start_fw) needs for `image`
     /// of `fw` (each section page-aligned, plus the image loader on AX210
     /// and later).
+    ///
+    /// Before 22000 it is the paging blocks (when the file has a paging
+    /// image, kept until the device stops) followed by one bounce buffer
+    /// the sections pass through on their way to the FH service channel.
     #[must_use]
     pub fn fw_dram_bytes(&self, fw: &FwFile<'_>, ty: UcodeType) -> Option<usize> {
+        if self.info.boot.host_loads() {
+            return gen1::dram_layout(fw, ty).map(|l| l.total);
+        }
         let mut n = fw.image(ty).dram_bytes(FW_CHUNK_ALIGN)?;
         if self.info.boot == Boot::ContextInfoV2 {
             n = n.checked_add(align_up(fw.iml().map_or(0, <[u8]>::len), FW_CHUNK_ALIGN)?)?;
@@ -1102,12 +1179,23 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         Ok(off)
     }
 
-    /// `iwl_trans_pcie_gen2_start_fw()` and the alive wait: claim the NIC,
+    /// Start the firmware and wait for it to report alive.
+    ///
+    /// From 22000 on (`iwl_trans_pcie_gen2_start_fw()`): claim the NIC,
     /// initialise the queues, copy image `ty` of `fw` into `dram` (at least
     /// [`fw_dram_bytes`](Self::fw_dram_bytes), page aligned), hand the
     /// context info to the ROM, release the CPUs, restock RX at the ALIVE
     /// cause and wait for the alive notification, then enable interrupts
     /// (`iwl_trans_pcie_gen2_fw_alive()`).
+    ///
+    /// Before (`iwl_trans_pcie_start_fw()`): claim the NIC, configure and
+    /// stock the RX DMA, set up the command queue and the scheduler, push
+    /// each section of CPU1 and CPU2 through the FH service channel via a
+    /// bounce buffer in `dram` (with the secure-boot handshake on 8000 and
+    /// 9000), wait for the alive notification, start the scheduler
+    /// (`iwl_pcie_tx_start()`), and hand a paging image to the firmware
+    /// (`iwl_init_paging()`). Needs
+    /// [`set_byte_count_tables`](Self::set_byte_count_tables) first.
     ///
     /// Packets other than the alive notification go to `deliver`. The wait
     /// reads the cause registers itself, so the caller's interrupt handler
@@ -1129,13 +1217,19 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if !matches!(self.state, State::HwReady | State::Stopped | State::Failed) {
             return Err(Invalid::State.into());
         }
-        let r = self.start_fw_inner(hal, fw, ty, dram, &mut deliver).await;
+        let r = if self.info.boot.host_loads() {
+            self.start_fw_gen1(hal, fw, ty, dram, &mut deliver).await
+        } else {
+            self.start_fw_inner(hal, fw, ty, dram, &mut deliver).await
+        };
         let to = if r.is_ok() {
             State::Running
         } else {
             State::Failed
         };
-        lifecycle::enter(hal, &mut self.state, to);
+        if self.state != to {
+            lifecycle::enter(hal, &mut self.state, to);
+        }
         r
     }
 
@@ -1152,9 +1246,6 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         D2: DmaBuffer,
         F: FnMut(Inbound<'_, D>),
     {
-        if self.info.boot == Boot::SectionLoad {
-            return Err(Unsupported::Family(self.info.family).into());
-        }
         // linux: "This may fail if AMT took ownership of the device"
         self.prepare_card_hw(hal).await?;
         self.enable_rfkill_int();
@@ -1254,7 +1345,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 self.regs.write(CSR_IML_SIZE_ADDR, iml.len() as u32);
                 self.set_bits(CSR_HW_IF_CONFIG_REG, regs::CSR_AUTO_FUNC_BOOT_ENA);
             }
-            Boot::SectionLoad => unreachable!(),
+            Boot::SectionLoad | Boot::SecureSectionLoad => {
+                return Err(Unsupported::Family(self.info.family).into());
+            }
         }
         lifecycle::enter(hal, &mut self.state, State::Booting);
 
@@ -1312,13 +1405,26 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
 
         let alive = self.wait_alive(hal, fw, deliver).await?;
+        self.take_alive(fw, alive)?;
+
+        // iwl_trans_pcie_gen2_fw_alive(): the ICT table is the caller's to
+        // reset and enable now (Controller::enable_ict), as
+        // iwl_pcie_reset_ict() does.
+        self.enable_interrupts();
+        self.check_rfkill()?;
+        Ok(alive)
+    }
+
+    /// The op mode's checks of the alive notification (`iwl_alive_fn()`):
+    /// a bad status fails the start; the error tables are recorded (the
+    /// file's debug-address TLVs win, `iwl_fw_lmac1_set_alive_err_table()`).
+    fn take_alive(&mut self, fw: &FwFile<'_>, alive: Alive) -> Result<()> {
         if !alive.is_ok() {
             return Err(Fault::AliveStatus {
                 status: alive.status,
             }
             .into());
         }
-        // iwl_fw_lmac1_set_alive_err_table() / _umac_: the TLV's addresses win.
         let mut tables = alive.error_tables();
         if let Some(l) = fw.info.lmac_error_table {
             tables.lmac[0] = Some(l);
@@ -1328,13 +1434,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
         self.detected.error_tables = tables;
         self.detected.alive = Some(alive);
-
-        // iwl_trans_pcie_gen2_fw_alive(): the ICT table is the caller's to
-        // reset and enable now (Controller::enable_ict), as
-        // iwl_pcie_reset_ict() does.
-        self.enable_interrupts();
-        self.check_rfkill()?;
-        Ok(alive)
+        Ok(())
     }
 
     /// Read (and acknowledge) the ALIVE and error causes during boot: the
@@ -1375,10 +1475,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     }
 
     fn rx_doorbell(&self) -> RxDoorbell {
-        if self.info.rx == RxFormat::TdBz {
-            RxDoorbell::Hbus
-        } else {
-            RxDoorbell::Rfh
+        match self.info.rx {
+            RxFormat::TdBz => RxDoorbell::Hbus,
+            RxFormat::Legacy => RxDoorbell::Fh,
+            RxFormat::Mq | RxFormat::Td => RxDoorbell::Rfh,
         }
     }
 
@@ -1390,7 +1490,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         let version = fw.notif_ver(group::LEGACY, op::UCODE_ALIVE_NTFY, 0);
         let door = self.rx_doorbell();
         let cmd_queue = self.cfg.cmd_queue;
-        let mut restocked = false;
+        // Before 22000 the host posted the RBs when it configured the RX
+        // DMA (`iwl_pcie_rx_init()`).
+        let mut restocked = self.info.boot.host_loads();
         let t = self.cfg.timeouts;
         let r = wait::until(hal, Wait::Alive, t.alive, || {
             let (alive_cause, err) = match self.boot_causes() {
@@ -1452,7 +1554,43 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if self.state != State::Running {
             return Err(Invalid::State.into());
         }
-        self.cmdq.submit(b, &self.regs, id, payload, extra)
+        // iwl_pcie_set_cmd_in_flight(): on 7260/3160/7265 keep the NIC
+        // awake while commands are in flight (the request is raised, not
+        // waited on: the firmware runs, so the MAC clock is up).
+        let wake = self.cfg.mac.has(CfgFlags::APMG_WAKE_UP_WA) && !self.cmd_hold_awake;
+        if wake {
+            let v: GpCntrl = self.regs.read(CSR_GP_CNTRL);
+            if v.is_all_ones() {
+                return Err(Error::Gone);
+            }
+            self.regs.write(
+                CSR_GP_CNTRL,
+                GpCntrl(v.0 | (1 << GpCntrl::MAC_ACCESS_REQ.shift)),
+            );
+            self.cmd_hold_awake = true;
+        }
+        let r = self.cmdq.submit(b, &self.regs, id, payload, extra);
+        if r.is_err() && wake {
+            self.cmd_drained()?;
+        }
+        r
+    }
+
+    /// `iwl_pcie_clear_cmd_in_flight()` once no command is in flight.
+    /// A register of all ones is a vanished device.
+    fn cmd_drained(&mut self) -> Result<()> {
+        if self.cmd_hold_awake && self.cmdq.in_flight() == 0 {
+            self.cmd_hold_awake = false;
+            let v: GpCntrl = self.regs.read(CSR_GP_CNTRL);
+            if v.is_all_ones() {
+                return Err(Error::Gone);
+            }
+            self.regs.write(
+                CSR_GP_CNTRL,
+                GpCntrl(v.0 & !(1 << GpCntrl::MAC_ACCESS_REQ.shift)),
+            );
+        }
+        Ok(())
     }
 
     /// `iwl_pcie_rx_handle()` on the default queue: lend every packet the
@@ -1468,8 +1606,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         let cmd_queue = self.cfg.cmd_queue;
         let Self {
             rxq, regs, cmdq, ..
-        } = self;
-        rxq.poll(b, &*regs, door, |p| route(cmdq, cmd_queue, p, &mut deliver))
+        } = &mut *self;
+        let r = rxq.poll(b, &*regs, door, |p| route(cmdq, cmd_queue, p, &mut deliver))?;
+        self.cmd_drained()?;
+        Ok(r)
     }
 
     /// Send one command and wait for its response
@@ -1650,7 +1790,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             self.state = State::Failed;
             return a;
         }
-        if irq.alive() && self.state == State::Booting {
+        if irq.alive() && self.state == State::Booting && !self.info.boot.host_loads() {
             let door = self.rx_doorbell();
             self.rxq.restock(b, &self.regs, door);
         }
@@ -1779,8 +1919,12 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     pub async fn force_nmi<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
         match self.info.doorbell {
             Doorbell::DeviceNmi => {
-                self.write_prph(hal, prph::DEVICE_SET_NMI_REG, prph::DEVICE_SET_NMI_VAL_DRV)
-                    .await
+                // iwl_trans_write_prph_delay(.., 1): access held, mdelay(1), write.
+                self.grab_nic_access(hal).await?;
+                hal.sleep(self.cfg.timeouts.nmi_delay).await;
+                self.prph_write(prph::DEVICE_SET_NMI_REG, prph::DEVICE_SET_NMI_VAL_DRV);
+                self.release_nic_access();
+                Ok(())
             }
             Doorbell::UregNmiDriver => {
                 self.write_prph(
@@ -1929,6 +2073,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `iwl_pcie_rx_stop()`.
     async fn rx_stop<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        if self.info.rx == RxFormat::Legacy {
+            return self.rx_stop_legacy(hal).await;
+        }
         let (cfg, status) = match self.info.rx {
             RxFormat::Td | RxFormat::TdBz => (
                 self.umac(prph::RFH_RXF_DMA_CFG_AX210),
@@ -2006,7 +2153,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     async fn stop_inner<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
         let was = self.state;
-        if was == State::Running && self.detected.reset_handshake {
+        let gen1 = self.info.boot.host_loads();
+        // The reset handshake is the gen2 stop's (`_iwl_trans_pcie_gen2_stop_device()`).
+        if !gen1 && was == State::Running && self.detected.reset_handshake {
             let r = self.reset_handshake(hal).await;
             if matches!(r, Err(Error::Gone)) {
                 return r;
@@ -2017,14 +2166,41 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.disable_interrupts();
         self.detected.ict = None;
         if matches!(was, State::Running | State::Booting | State::Failed) {
+            if gen1 {
+                // iwl_pcie_tx_stop()
+                let r = self.tx_stop(hal).await;
+                if matches!(r, Err(Error::Gone)) {
+                    return r;
+                }
+                // linux: "Failing on timeout while stopping DMA channel" is logged.
+                hw::ignore(hal, Wait::TxDmaIdle, r);
+            }
             let r = self.rx_stop(hal).await;
             if matches!(r, Err(Error::Gone)) {
                 return r;
             }
-            // linux: _iwl_trans_pcie_gen2_stop_device() ignores iwl_pcie_rx_stop()'s result.
+            // linux: _iwl_trans_pcie_gen2_stop_device() / _iwl_trans_pcie_stop_device()
+            // ignore iwl_pcie_rx_stop()'s result.
             hw::ignore(hal, Wait::RxDmaIdle, r);
+            if gen1 && !self.cfg.mac.has(CfgFlags::APMG_NOT_SUPPORTED) {
+                // "Power-down device's busmaster DMA clocks"
+                let r = self
+                    .write_prph(hal, prph::APMG_CLK_DIS_REG, prph::APMG_CLK_VAL_DMA_CLK_RQT)
+                    .await;
+                if matches!(r, Err(Error::Gone)) {
+                    return r;
+                }
+                // linux: iwl_trans_write_prph() reports nothing.
+                hw::ignore(hal, Wait::NicAccess, r);
+                hal.sleep(self.cfg.timeouts.apmg_clk_dis).await;
+            }
         }
-        // iwl_pcie_gen2_apm_stop(trans, false)
+        if gen1 {
+            // "Make sure (redundant) we've released our request to stay awake"
+            self.cmd_hold_awake = false;
+            self.clear_bits(CSR_GP_CNTRL, 1 << GpCntrl::MAC_ACCESS_REQ.shift);
+        }
+        // iwl_pcie_gen2_apm_stop(trans, false) / iwl_pcie_apm_stop(trans, false)
         let r = self.apm_stop_master(hal).await;
         if matches!(r, Err(Error::Gone)) {
             return r;

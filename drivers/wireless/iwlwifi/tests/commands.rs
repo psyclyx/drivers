@@ -185,7 +185,7 @@ fn tx_round_trip(m: ModelConfig, cmd_ver: u8) {
         .unwrap();
     assert_eq!(echoed, 3);
     let ssn = ssn.expect("TX responses");
-    assert_eq!(q.reclaim(ssn), Some((0, 3)));
+    assert_eq!(q.reclaim(&w.sim, ssn), Some((0, 3)));
     assert_eq!(q.in_flight(), 0);
     let _ = BusAddr(0);
 }

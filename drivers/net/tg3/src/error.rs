@@ -11,7 +11,7 @@
 
 use hw::RingError;
 
-use crate::chip::Gap;
+use crate::wire::fw::{FwError, Need};
 
 hw::errors! {
     /// What a timed-out wait was for, by the Linux loop it bounds.
@@ -56,6 +56,27 @@ hw::errors! {
         ApeStateChange => "the APE driver-state event",
         /// A PHY step whose failure Linux ignores (`tg3_phy_*` helpers).
         PhyStep => "a PHY register step",
+        /// `tg3_setup_fiber_phy()`: the latched `MAC_STATUS` sync/config changes
+        /// to clear (its wait is not an error).
+        SerdesStatus => "MAC_STATUS sync and config changes to clear",
+        /// `fiber_autoneg()`: the software 1000BASE-X autonegotiation (its
+        /// end is not an error).
+        FiberAneg => "1000BASE-X autonegotiation (software)",
+        /// `tg3_poll_fw()` on a 5906: `VCPU_STATUS_INIT_DONE`.
+        Vcpu => "the 5906 VCPU to finish its boot (VCPU_STATUS_INIT_DONE)",
+        /// `tg3_wait_macro_done()`: the PHY DSP macro (`MII_TG3_DSP_CONTROL` bit 12).
+        DspMacro => "the PHY DSP macro to finish",
+        /// `tg3_setup_copper_phy()` on a BCM5401: the link after the DSP init.
+        Bcm5401Link => "the BCM5401 link after its DSP init",
+        /// `tg3_pause_cpu()`: `CPU_MODE_HALT` to read back (the CPU at this base).
+        CpuHalt(u32) => "the CPU at {:#x} to halt",
+        /// `tg3_pause_cpu_and_set_pc()`: `CPU_PC` to read back the start address.
+        CpuPc(u32) => "the CPU at {:#x} to take its start address",
+        /// A firmware load step whose failure Linux ignores (`tg3_nvram_lock()` around the halt).
+        FirmwareStep => "a firmware load step",
+        /// An external PHY step whose failure Linux ignores (`tg3_mdio_init()`'s reset, phylib's
+        /// interrupt acknowledge).
+        ExtPhyStep => "an external PHY step",
     }
 
     /// Arguments the driver rejected.
@@ -81,7 +102,8 @@ hw::errors! {
         /// into one fresh buffer (`tigon3_dma_hwbug_workaround()`), and so
         /// must the caller.
         DmaHwBug => "segment hits a DMA hardware bug; linearize the frame",
-        /// TSO asked of a chip without it (or with firmware TSO, not loaded).
+        /// TSO asked of a chip without it (or without its TSO firmware), or IPv6
+        /// TSO of firmware that segments IPv4 only.
         NoTso => "TSO not available on this chip",
         /// TSO headers longer than `TG3_FLAG_TSO_BUG` parts segment
         /// (`ETH_HLEN + hdr_len > 80`); Linux falls back to GSO.
@@ -96,19 +118,27 @@ hw::errors! {
         NotProbed => "probe the controller first",
         /// Coalescing parameters outside the chip's ranges (`tg3_set_coalesce()`).
         Coalesce => "coalescing parameters out of range",
+        /// A receive queue without the jumbo ring at a jumbo MTU, or with
+        /// it where the MTU (or the chip) uses none.
+        JumboRing => "the jumbo ring does not match the MTU",
+        /// A part before the 5705 DMAs its statistics: `up` needs a
+        /// [`StatusBlock::with_stats`](crate::StatusBlock::with_stats).
+        NoStatsBlock => "this chip needs a statistics block (StatusBlock::with_stats)",
+        /// The caller's firmware image was refused (`tg3_request_firmware()`).
+        Firmware(FwError) => "firmware image refused: {:?}",
+        /// The chip cannot be opened without this image (the 5701 A0 fix).
+        NoFirmware(Need) => "firmware image {:?} needed",
     }
 
     /// What this driver or chip does not do.
     pub enum Unsupported {
         /// A chip revision whose ASIC Linux does not know.
         Chip(u32) => "unknown chip revision {:#x}",
-        /// An ASIC this driver identifies but does not bring up.
-        Asic { rev: u32, gap: Gap } => "chip revision {rev:#x}: {gap:?} parts are not brought up",
         /// The PCI id is not in `tg3_pci_tbl`.
         Device(hw::PciId) => "PCI device {} not in tg3_pci_tbl",
-        /// A fiber (TBI) or MII SerDes PHY: `tg3_setup_fiber_phy()` /
-        /// `tg3_setup_fiber_mii_phy()` are not implemented.
-        Serdes => "SerDes PHYs are not supported",
+        /// A PCI-X or conventional-PCI part without a PCI-X capability
+        /// (`tg3_get_invariants()`: "Cannot find PCI-X capability, aborting").
+        NoPcix => "no PCI-X capability",
         /// No PHY id from the PHY, NIC SRAM or the subsystem table
         /// (`tg3_phy_probe()`: `-ENODEV`).
         NoPhy => "no PHY found",

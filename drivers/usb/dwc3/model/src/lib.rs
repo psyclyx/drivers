@@ -26,6 +26,23 @@
 //!   Done at the configured speed, control transfers through SETUP / DATA /
 //!   STATUS with XferNotReady events and STALL handshakes, bulk OUT and IN
 //!   transfers; results in [`Dwc3Model::results`];
+//! * isochronous endpoints serviced by (micro)frame number: XferNotReady
+//!   with the frame (once per transfer, again after End Transfer), Start
+//!   Transfer refused with Bus Expiry unless its frame is in the next two
+//!   seconds, one `ISOCHRONOUS_FIRST` chain per service interval with the
+//!   frame written back into `SID_SOFN`, missed intervals
+//!   ([`Fault::MissIsoc`]), and the DWC_usb31 1.70a frame-number erratum
+//!   ([`ModelConfig::isoc_frame_bits`]);
+//! * bulk streams: stream-capable Start Transfer with the stream id, the
+//!   host taking it (StreamEvt Found) or rejecting it (NoStream), the host
+//!   priming later ([`ModelConfig::host_primes_streams`]) or not, `DGCMD`
+//!   Set Endpoint Prime, `LST` ending a stream's transfer with
+//!   XferComplete, the NoStream an End Transfer causes;
+//! * sequences the databook forbids are refused and recorded in
+//!   [`Dwc3Model::violations`] (an isochronous Start Transfer with no
+//!   XferNotReady, a service interval not starting with
+//!   `ISOCHRONOUS_FIRST`, a stream id not matching the TRBs, a TX FIFO
+//!   outside the RAM);
 //! * the xHCI register window (`0x0..0x8000`) is a [`xhci_model::XhciModel`]
 //!   for host role;
 //! * faults ([`Fault`]) and surprise removal ([`Dwc3Model::vanish`]).
@@ -49,9 +66,12 @@ use dwc3::wire::cmd::{
     DEPCMD_SETEPCONFIG, DEPCMD_SETSTALL, DEPCMD_SETTRANSFRESOURCE, DEPCMD_STARTTRANSFER,
     DEPCMD_UPDATETRANSFER,
 };
+use dwc3::wire::cmd::{depcfg, dgcmd};
 use dwc3::wire::event::{
-    DEPEVT_STATUS_CONTROL_DATA, DEPEVT_STATUS_CONTROL_STATUS, DEPEVT_STATUS_IOC,
-    DEPEVT_STATUS_SHORT, DepEvt, DevEvent, DevEvt, EpEvent, Event, LinkState,
+    DEPEVT_STATUS_CONTROL_DATA, DEPEVT_STATUS_CONTROL_STATUS, DEPEVT_STATUS_IOC, DEPEVT_STATUS_LST,
+    DEPEVT_STATUS_MISSED_ISOC, DEPEVT_STATUS_SHORT, DEPEVT_STREAM_NOSTREAM, DEPEVT_STREAM_PRIME,
+    DEPEVT_STREAMEVT_FOUND, DEPEVT_STREAMEVT_NOTFOUND, DepEvt, DevEvent, DevEvt, EpEvent, Event,
+    LinkState,
 };
 use dwc3::wire::trb::{TRB_SIZE, Trb, TrbCtrl, TrbType};
 use hw::pci::{PciId, vendor};
@@ -97,6 +117,14 @@ pub struct ModelConfig {
     pub cmd_latency: Duration,
     /// Run/Stop to the host's bus reset (when attached).
     pub connect_latency: Duration,
+    /// STAR 9001202023 (DWC_usb31 1.70a and earlier): bits 15:14 of the
+    /// frame number in a high/full-speed isochronous IN XferNotReady are
+    /// off by this many (`None`: reported right).
+    pub isoc_frame_bits: Option<u8>,
+    /// A host that primes a stream endpoint when it gets a buffer for a
+    /// stream it rejected (the USB 3 rule); `false` is the host that
+    /// leaves the endpoint idle, which the driver works around.
+    pub host_primes_streams: bool,
     /// The xHCI window's model.
     pub xhci: xhci_model::ModelConfig,
 }
@@ -118,6 +146,8 @@ impl Default for ModelConfig {
             run_stop_latency: Duration::from_micros(500),
             cmd_latency: Duration::ZERO,
             connect_latency: Duration::from_micros(100),
+            isoc_frame_bits: None,
+            host_primes_streams: true,
             xhci,
         }
     }
@@ -138,6 +168,9 @@ pub enum Fault {
     CommandStatus(u8, u8),
     /// `GEVNTCOUNT` reads beyond the buffer.
     CountOverflow,
+    /// The next isochronous service interval on this physical endpoint is
+    /// missed: its TRB is written back `MISSED_ISOC`.
+    MissIsoc(u8),
 }
 
 /// The host's view of a finished transfer.
@@ -159,6 +192,16 @@ pub enum HostResult {
         ep: u8,
         /// The bytes read.
         data: Vec<u8>,
+    },
+    /// An isochronous transfer: one entry per service interval, the
+    /// (micro)frame it was serviced in and the payload (IN: what the
+    /// device sent; OUT: what the device took), `None` when the device had
+    /// no TRB ready or the interval was missed.
+    Isoc {
+        /// Physical endpoint.
+        ep: u8,
+        /// `(frame, payload)` per interval.
+        intervals: Vec<(u16, Option<Vec<u8>>)>,
     },
 }
 
@@ -183,10 +226,18 @@ enum HostOp {
         data: Vec<u8>,
         sent: usize,
         zlp: bool,
+        stream: Option<u16>,
     },
     BulkIn {
         ep: u8,
         got: Vec<u8>,
+        stream: Option<u16>,
+    },
+    Isoc {
+        ep: u8,
+        left: u32,
+        out: VecDeque<Vec<u8>>,
+        got: Vec<(u16, Option<Vec<u8>>)>,
     },
 }
 
@@ -196,6 +247,18 @@ struct Ep {
     kind: u8,
     mps: u16,
     nrdy_en: bool,
+    /// Service interval in (micro)frames (isochronous).
+    interval: u32,
+    /// `DEPCFG` stream capable.
+    stream_capable: bool,
+    /// The stream id the transfer was started with.
+    stream: u16,
+    /// The host took the stream (Found or primed).
+    stream_active: bool,
+    /// Isochronous: XferNotReady reported since the last End Transfer.
+    nrdy_sent: bool,
+    /// Isochronous: the absolute (micro)frame of the next service.
+    next_service: u64,
     started: bool,
     armed: bool,
     trb: u64,
@@ -255,6 +318,9 @@ pub struct Dwc3Model {
     results: VecDeque<HostResult>,
     next_resource: u8,
     bus: Presence,
+    violations: Vec<String>,
+    wake: Option<Instant>,
+    now: Instant,
 }
 
 const BASE: usize = 0xc000;
@@ -297,12 +363,21 @@ impl Dwc3Model {
             results: VecDeque::new(),
             next_resource: 1,
             bus: Presence::new(r::REGS_SIZE),
+            violations: Vec::new(),
+            wake: None,
+            now: Instant::from_nanos(0),
             cfg,
         };
         m.set(GCTL.offset, 0x0000_3000);
         m.set(r::GUSB2PHYCFG.offset, 0x0000_2540);
         m.set(r::GUSB3PIPECTL.offset, 0x0102_0002);
         m.set(r::GRXTHRCFG.offset, 0);
+        // TX FIFOs as synthesised: ep0 IN 0x42 words at 0, then 0x84 each.
+        m.set(r::GTXFIFOSIZ.offset, 0x42);
+        for n in 1..8usize {
+            let start = 0x42 + (n as u32 - 1) * 0x84;
+            m.set(r::GTXFIFOSIZ.offset + n * 4, (start << 16) | 0x84);
+        }
         m.device_reset();
         m
     }
@@ -383,6 +458,15 @@ impl Dwc3Model {
     pub fn results(&self) -> &VecDeque<HostResult> {
         &self.results
     }
+    /// Sequences the model refused (empty when the driver kept to the
+    /// databook).
+    #[must_use]
+    pub fn violations(&self) -> &[String] {
+        &self.violations
+    }
+    fn violation(&mut self, what: String) {
+        self.violations.push(what);
+    }
 
     fn has(&self, f: Fault) -> bool {
         self.faults.contains(&f)
@@ -462,6 +546,51 @@ impl Dwc3Model {
             data: data.to_vec(),
             sent: 0,
             zlp,
+            stream: None,
+        });
+    }
+
+    /// The host sends `data` to stream `stream` of OUT physical endpoint
+    /// `ep` once the device starts that stream.
+    pub fn bulk_out_stream(&mut self, ep: u8, stream: u16, data: &[u8]) {
+        self.ops.push_back(HostOp::BulkOut {
+            ep,
+            data: data.to_vec(),
+            sent: 0,
+            zlp: false,
+            stream: Some(stream),
+        });
+    }
+
+    /// The host reads stream `stream` of IN physical endpoint `ep` once
+    /// the device starts it (the transfer ends with the `LST` TRB).
+    pub fn bulk_in_stream(&mut self, ep: u8, stream: u16) {
+        self.ops.push_back(HostOp::BulkIn {
+            ep,
+            got: Vec::new(),
+            stream: Some(stream),
+        });
+    }
+
+    /// The host polls isochronous IN physical endpoint `ep` for
+    /// `intervals` service intervals.
+    pub fn isoc_in(&mut self, ep: u8, intervals: u32) {
+        self.ops.push_back(HostOp::Isoc {
+            ep,
+            left: intervals,
+            out: VecDeque::new(),
+            got: Vec::new(),
+        });
+    }
+
+    /// The host sends one packet per service interval to isochronous OUT
+    /// physical endpoint `ep`.
+    pub fn isoc_out(&mut self, ep: u8, packets: &[Vec<u8>]) {
+        self.ops.push_back(HostOp::Isoc {
+            ep,
+            left: packets.len() as u32,
+            out: packets.iter().cloned().collect(),
+            got: Vec::new(),
         });
     }
 
@@ -470,6 +599,7 @@ impl Dwc3Model {
         self.ops.push_back(HostOp::BulkIn {
             ep,
             got: Vec::new(),
+            stream: None,
         });
     }
 
@@ -633,13 +763,36 @@ impl Dwc3Model {
                 e.configured = true;
                 e.kind = ((params[0] >> 1) & 3) as u8;
                 e.mps = ((params[0] >> 3) & 0x7ff) as u16;
-                e.nrdy_en = params[1] & (1 << 10) != 0;
+                e.nrdy_en = params[1] & depcfg::XFER_NOT_READY_EN != 0;
+                e.stream_capable = params[1] & depcfg::STREAM_CAPABLE != 0;
+                e.interval = 1 << ((params[1] >> depcfg::BINTERVAL_M1_SHIFT) & 0xff).min(15);
             }
             DEPCMD_SETTRANSFRESOURCE | DEPCMD_GETEPSTATE => {}
             DEPCMD_STARTTRANSFER => {
+                let p = cmd.get(Depcmd::PARAM);
+                let isoc = ep > 1 && self.eps[i].kind == 1;
+                let mut expired = false;
                 if self.eps[i].started {
                     status = 1; // No Resource: a transfer is active.
-                } else {
+                } else if isoc {
+                    if !self.eps[i].nrdy_sent {
+                        self.violation(format!(
+                            "ep{ep}: isochronous Start Transfer with no XferNotReady since the last End Transfer"
+                        ));
+                    }
+                    // The frame must be ahead, within the 16-bit
+                    // counter's next half (two seconds of microframes).
+                    let now = self.frame_at(cx.now());
+                    let delta = u64::from(p.wrapping_sub(now as u32) & 0xffff);
+                    if delta == 0 || delta >= 0x8000 {
+                        status = 2; // Bus Expiry
+                        expired = true;
+                        param_out = 0;
+                    } else {
+                        self.eps[i].next_service = now + delta;
+                    }
+                }
+                if status == 0 && !expired {
                     let e = &mut self.eps[i];
                     e.started = true;
                     e.armed = true;
@@ -648,6 +801,9 @@ impl Dwc3Model {
                     e.resource = self.next_resource & 0x7f;
                     self.next_resource = self.next_resource.wrapping_add(1).max(1);
                     param_out = u32::from(self.eps[i].resource);
+                    if ep > 1 && self.eps[i].stream_capable {
+                        self.start_stream(cx, ep, p as u16);
+                    }
                 }
             }
             DEPCMD_UPDATETRANSFER => {
@@ -660,6 +816,8 @@ impl Dwc3Model {
                 e.started = false;
                 e.armed = false;
                 e.partial = 0;
+                e.nrdy_sent = false;
+                e.stream_active = false;
                 if cmd.is_set(Depcmd::CMDIOC) {
                     self.ep_event(
                         cx,
@@ -668,6 +826,17 @@ impl Dwc3Model {
                         0,
                         (DEPCMD_ENDTRANSFER << 8) as u16,
                     );
+                    // "The END_TRANSFER command will cause the controller
+                    // to generate a NoStream Event".
+                    if ep > 1 && self.eps[i].stream_capable {
+                        self.ep_event(
+                            cx,
+                            ep,
+                            EpEvent::Stream,
+                            DEPEVT_STREAMEVT_NOTFOUND,
+                            DEPEVT_STREAM_NOSTREAM,
+                        );
+                    }
                 }
             }
             DEPCMD_SETSTALL => {
@@ -777,8 +946,26 @@ impl Dwc3Model {
                 data,
                 sent,
                 zlp,
-            } => self.step_out(cx, ep, data, sent, zlp),
-            HostOp::BulkIn { ep, got } => self.step_in(cx, ep, got),
+                stream,
+            } => {
+                if !self.stream_ready(cx, ep, stream) {
+                    return Some(HostOp::BulkOut {
+                        ep,
+                        data,
+                        sent,
+                        zlp,
+                        stream,
+                    });
+                }
+                self.step_out(cx, ep, data, sent, zlp, stream)
+            }
+            HostOp::BulkIn { ep, got, stream } => {
+                if !self.stream_ready(cx, ep, stream) {
+                    return Some(HostOp::BulkIn { ep, got, stream });
+                }
+                self.step_in(cx, ep, got, stream)
+            }
+            HostOp::Isoc { ep, left, out, got } => self.step_isoc(cx, ep, left, out, got),
         }
     }
 
@@ -903,19 +1090,116 @@ impl Dwc3Model {
     }
 
     /// The rest of a chain after a short packet: skipped, `HWO` left set.
-    /// Returns whether a TRB in it asked for an interrupt.
-    fn skip_chain(&mut self, bus: &Bus, ep: u8, mut chained: bool) -> bool {
+    /// Returns whether a TRB in it asked for an interrupt, and whether one
+    /// was the last of a stream's transfer (`LST`).
+    fn skip_chain(&mut self, bus: &Bus, ep: u8, mut chained: bool) -> (bool, bool) {
         let mut ioc = false;
+        let mut lst = false;
         let i = usize::from(ep);
         while chained {
             let Some((a, t)) = self.fetch(bus, ep) else {
                 break;
             };
             ioc |= t.ctrl.is_set(TrbCtrl::IOC);
+            lst |= t.ctrl.is_set(TrbCtrl::LST);
             chained = t.ctrl.is_set(TrbCtrl::CHN);
             self.eps[i].trb = a + TRB_SIZE as u64;
         }
-        ioc
+        (ioc, lst)
+    }
+
+    /// Is the host's transfer free to move on `ep`? Always for a plain
+    /// transfer; for a stream, once the device has started that stream
+    /// and the host has taken it (or primes it now, if it is a host that
+    /// primes).
+    fn stream_ready(&mut self, cx: &mut Ctx, ep: u8, stream: Option<u16>) -> bool {
+        let Some(s) = stream else { return true };
+        let i = usize::from(ep);
+        let e = self.eps[i];
+        if !e.started || e.stream != s || !e.stream_capable {
+            return false;
+        }
+        if e.stream_active {
+            return true;
+        }
+        if self.cfg.host_primes_streams {
+            // The host has a buffer for the stream it rejected: it primes
+            // the endpoint and the controller ERDYs the started stream.
+            self.eps[i].stream_active = true;
+            self.ep_event(cx, ep, EpEvent::Stream, 0, DEPEVT_STREAM_PRIME);
+            return true;
+        }
+        false
+    }
+
+    /// Does the host have a transfer waiting for stream `s` of `ep`?
+    fn host_wants_stream(&self, ep: u8, s: u16) -> bool {
+        self.ops.iter().any(|op| {
+            matches!(op, HostOp::BulkIn { ep: e, stream: Some(x), .. }
+                | HostOp::BulkOut { ep: e, stream: Some(x), .. } if *e == ep && *x == s)
+        })
+    }
+
+    /// Start Transfer on a stream-capable endpoint: the stream id must be
+    /// what the first TRB carries; the host takes the stream (StreamEvt
+    /// Found) if it has a transfer for it, else rejects it (NoStream).
+    /// Stream 0 is the no-op transfer Linux starts and ends at enable.
+    fn start_stream(&mut self, cx: &mut Ctx, ep: u8, s: u16) {
+        let i = usize::from(ep);
+        self.eps[i].stream = s;
+        self.eps[i].stream_active = false;
+        if s == 0 {
+            return;
+        }
+        if s >= 0xfffe {
+            self.violation(format!(
+                "ep{ep}: Start Transfer with reserved stream id {s:#x}"
+            ));
+        }
+        let at = self.eps[i].trb;
+        if let Some((_, t)) = self.fetch(cx, ep) {
+            let sid = t.ctrl.get(TrbCtrl::SID_SOFN) as u16;
+            if sid != s {
+                self.violation(format!(
+                    "ep{ep}: Start Transfer for stream {s} at a TRB of stream {sid}"
+                ));
+            }
+        }
+        self.eps[i].trb = at;
+        if self.host_wants_stream(ep, s) {
+            self.eps[i].stream_active = true;
+            self.ep_event(cx, ep, EpEvent::Stream, DEPEVT_STREAMEVT_FOUND, s);
+        } else {
+            self.ep_event(
+                cx,
+                ep,
+                EpEvent::Stream,
+                DEPEVT_STREAMEVT_NOTFOUND,
+                DEPEVT_STREAM_NOSTREAM,
+            );
+        }
+    }
+
+    /// A TRB of stream `s` must carry its id.
+    fn check_sid(&mut self, ep: u8, stream: Option<u16>, t: &Trb) {
+        if let Some(s) = stream {
+            let sid = t.ctrl.get(TrbCtrl::SID_SOFN) as u16;
+            if sid != s {
+                self.violation(format!(
+                    "ep{ep}: stream {s} transfer met a TRB of stream {sid}"
+                ));
+            }
+        }
+    }
+
+    /// The stream's transfer ended with its `LST` TRB: XferComplete, the
+    /// transfer is over.
+    fn stream_complete(&mut self, cx: &mut Ctx, ep: u8, status: u8) {
+        let i = usize::from(ep);
+        self.eps[i].started = false;
+        self.eps[i].armed = false;
+        self.eps[i].stream_active = false;
+        self.ep_event(cx, ep, EpEvent::XferComplete, status | DEPEVT_STATUS_LST, 0);
     }
 
     /// The host's OUT transfer: packets of `mps` bytes poured into the TRB
@@ -928,6 +1212,7 @@ impl Dwc3Model {
         data: Vec<u8>,
         mut sent: usize,
         zlp: bool,
+        stream: Option<u16>,
     ) -> Option<HostOp> {
         let i = usize::from(ep);
         let mps = usize::from(self.eps[i].mps.max(1));
@@ -949,6 +1234,7 @@ impl Dwc3Model {
                     data,
                     sent,
                     zlp,
+                    stream,
                 });
             }
             let Some((a, t)) = self.fetch(cx, ep) else {
@@ -958,8 +1244,10 @@ impl Dwc3Model {
                     data,
                     sent,
                     zlp,
+                    stream,
                 });
             };
+            self.check_sid(ep, stream, &t);
             let cap = t.length() as usize;
             let done = self.eps[i].partial as usize;
             if left == 0 {
@@ -991,6 +1279,16 @@ impl Dwc3Model {
             }
             Self::retire(cx, a, &t, 0, 0);
             self.eps[i].trb = a + TRB_SIZE as u64;
+            if t.ctrl.is_set(TrbCtrl::LST) && !t.ctrl.is_set(TrbCtrl::CHN) {
+                let ioc = if t.ctrl.is_set(TrbCtrl::IOC) {
+                    DEPEVT_STATUS_IOC
+                } else {
+                    0
+                };
+                self.stream_complete(cx, ep, ioc);
+                self.results.push_back(HostResult::BulkOut { ep, sent });
+                return None;
+            }
             if t.ctrl.is_set(TrbCtrl::IOC) {
                 self.ep_event(cx, ep, EpEvent::XferInProgress, DEPEVT_STATUS_IOC, 0);
             }
@@ -999,14 +1297,20 @@ impl Dwc3Model {
 
     /// A short packet completed the TRB at `a` with `remaining` bytes
     /// unused: retire it, skip the rest of its chain, and raise the event
-    /// if anything in it asked for one.
+    /// if anything in it asked for one (XferComplete if the chain was the
+    /// last of a stream's transfer).
     fn end_short(&mut self, cx: &mut Ctx, ep: u8, a: u64, t: &Trb, remaining: usize) {
         let i = usize::from(ep);
         Self::retire(cx, a, t, remaining as u32, 0);
         self.eps[i].partial = 0;
         self.eps[i].trb = a + TRB_SIZE as u64;
         let mut ioc = t.ctrl.is_set(TrbCtrl::IOC) || t.ctrl.is_set(TrbCtrl::ISP_IMI);
-        ioc |= self.skip_chain(cx, ep, t.ctrl.is_set(TrbCtrl::CHN));
+        let (chain_ioc, chain_lst) = self.skip_chain(cx, ep, t.ctrl.is_set(TrbCtrl::CHN));
+        ioc |= chain_ioc;
+        if t.ctrl.is_set(TrbCtrl::LST) || chain_lst {
+            self.stream_complete(cx, ep, DEPEVT_STATUS_SHORT | DEPEVT_STATUS_IOC);
+            return;
+        }
         if ioc {
             self.ep_event(
                 cx,
@@ -1018,7 +1322,13 @@ impl Dwc3Model {
         }
     }
 
-    fn step_in(&mut self, cx: &mut Ctx, ep: u8, mut got: Vec<u8>) -> Option<HostOp> {
+    fn step_in(
+        &mut self,
+        cx: &mut Ctx,
+        ep: u8,
+        mut got: Vec<u8>,
+        stream: Option<u16>,
+    ) -> Option<HostOp> {
         let i = usize::from(ep);
         loop {
             if self.eps[i].stalled {
@@ -1026,29 +1336,243 @@ impl Dwc3Model {
                 return None;
             }
             if !self.ready(ep) {
-                return Some(HostOp::BulkIn { ep, got });
+                return Some(HostOp::BulkIn { ep, got, stream });
             }
             let Some((a, t)) = self.fetch(cx, ep) else {
                 self.eps[i].armed = false;
-                return Some(HostOp::BulkIn { ep, got });
+                return Some(HostOp::BulkIn { ep, got, stream });
             };
+            self.check_sid(ep, stream, &t);
             let len = t.length() as usize;
             let mut b = vec![0u8; len];
             cx.read(BusAddr(t.addr()), &mut b);
             got.extend_from_slice(&b);
             Self::retire(cx, a, &t, 0, 0);
             self.eps[i].trb = a + TRB_SIZE as u64;
+            let last = !t.ctrl.is_set(TrbCtrl::CHN);
+            if last && t.ctrl.is_set(TrbCtrl::LST) {
+                let ioc = if t.ctrl.is_set(TrbCtrl::IOC) {
+                    DEPEVT_STATUS_IOC
+                } else {
+                    0
+                };
+                self.stream_complete(cx, ep, ioc);
+                self.results.push_back(HostResult::BulkIn { ep, data: got });
+                return None;
+            }
             if t.ctrl.is_set(TrbCtrl::IOC) {
                 self.ep_event(cx, ep, EpEvent::XferInProgress, DEPEVT_STATUS_IOC, 0);
             }
-            if !t.ctrl.is_set(TrbCtrl::CHN) {
+            if last {
                 self.results.push_back(HostResult::BulkIn { ep, data: got });
                 return None;
             }
         }
     }
 
+    // ---- isochronous -----------------------------------------------------
+
+    /// Nanoseconds per (micro)frame at the connection speed.
+    const fn frame_period(&self) -> u64 {
+        if self.speed_code == r::SPEED_FULL {
+            1_000_000
+        } else {
+            125_000
+        }
+    }
+    /// The free-running (micro)frame counter.
+    const fn frame_at(&self, now: Instant) -> u64 {
+        now.as_nanos() / self.frame_period()
+    }
+    fn want_wake(&mut self, t: Instant) {
+        self.wake = Some(self.wake.map_or(t, |w| w.min(t)));
+    }
+
+    /// The host's isochronous transfer: it asks every service interval.
+    /// Before the endpoint is started the controller reports XferNotReady
+    /// with the frame number (once until End Transfer); once started, each
+    /// interval from the Start Transfer's frame on takes one
+    /// `ISOCHRONOUS_FIRST` chain (if the driver has put one there and
+    /// kicked), writes the frame into each TRB's `SID_SOFN` and raises
+    /// XferInProgress for `IOC` (or a missed interval with `ISP_IMI`).
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+    fn step_isoc(
+        &mut self,
+        cx: &mut Ctx,
+        ep: u8,
+        mut left: u32,
+        mut out: VecDeque<Vec<u8>>,
+        mut got: Vec<(u16, Option<Vec<u8>>)>,
+    ) -> Option<HostOp> {
+        let i = usize::from(ep);
+        let is_in = ep & 1 == 1;
+        loop {
+            if left == 0 {
+                self.results
+                    .push_back(HostResult::Isoc { ep, intervals: got });
+                return None;
+            }
+            let e = self.eps[i];
+            let enabled = self.get(r::DALEPENA.offset) & (1 << ep) != 0;
+            if !e.configured || e.kind != 1 || !enabled || e.stuck || e.busy_until.is_some() {
+                return Some(HostOp::Isoc { ep, left, out, got });
+            }
+            let now = self.frame_at(cx.now());
+            if !e.started {
+                if !e.nrdy_sent && e.nrdy_en {
+                    let mut p = (now & 0xffff) as u32;
+                    let usb2 = matches!(self.speed_code, r::SPEED_HIGH | r::SPEED_FULL);
+                    if let Some(k) = self.cfg.isoc_frame_bits
+                        && usb2
+                        && is_in
+                    {
+                        p = (p + (u32::from(k) << 14)) & 0xffff;
+                    }
+                    self.eps[i].nrdy_sent = true;
+                    self.ep_event(cx, ep, EpEvent::XferNotReady, 0, p as u16);
+                }
+                return Some(HostOp::Isoc { ep, left, out, got });
+            }
+            if now < e.next_service {
+                let at = Instant::from_nanos(e.next_service * self.frame_period());
+                self.want_wake(at);
+                return Some(HostOp::Isoc { ep, left, out, got });
+            }
+            let frame = e.next_service;
+            self.eps[i].next_service = frame + u64::from(e.interval.max(1));
+            let f16 = (frame & 0xffff) as u16;
+            left -= 1;
+            let packet = if is_in { None } else { out.pop_front() };
+            let missed = self
+                .faults
+                .iter()
+                .position(|f| *f == Fault::MissIsoc(ep))
+                .map(|p| self.faults.remove(p))
+                .is_some();
+            let first = if e.armed { self.fetch(cx, ep) } else { None };
+            let Some(mut cur) = first else {
+                // Nothing ready for this interval: the host gets nothing.
+                self.eps[i].armed = false;
+                got.push((f16, None));
+                continue;
+            };
+            if cur.1.kind() != Some(TrbType::IsochronousFirst) {
+                self.violation(format!(
+                    "ep{ep}: frame {f16:#x}: service interval starts with {:?}, not ISOCHRONOUS_FIRST",
+                    cur.1.kind()
+                ));
+            }
+            let mut data = Vec::new();
+            let mut off = 0usize;
+            let mut ioc = false;
+            let mut imi = false;
+            let mut node = 0;
+            loop {
+                let (a, t) = cur;
+                if node > 0 && t.kind() != Some(TrbType::Isochronous) {
+                    self.violation(format!(
+                        "ep{ep}: frame {f16:#x}: chained TRB {:?}, not ISOCHRONOUS",
+                        t.kind()
+                    ));
+                }
+                let len = t.length() as usize;
+                let moved = if missed {
+                    0
+                } else if is_in {
+                    let mut b = vec![0u8; len];
+                    cx.read(BusAddr(t.addr()), &mut b);
+                    data.extend_from_slice(&b);
+                    len
+                } else {
+                    let p = packet.as_deref().unwrap_or(&[]);
+                    let n = len.min(p.len().saturating_sub(off));
+                    cx.write(BusAddr(t.addr()), &p[off..off + n]);
+                    off += n;
+                    n
+                };
+                let size = ((len - moved) as u32 & 0x00ff_ffff)
+                    | ((t.size.0 >> 24) & 3) << 24
+                    | (u32::from(missed) << 28);
+                cx.write_u32_le(BusAddr(a + 8), size);
+                let ctrl = t
+                    .ctrl
+                    .without(TrbCtrl::HWO)
+                    .with(TrbCtrl::SID_SOFN, u32::from(f16));
+                cx.write_u32_le(BusAddr(a + 12), ctrl.0);
+                self.eps[i].trb = a + TRB_SIZE as u64;
+                ioc |= t.ctrl.is_set(TrbCtrl::IOC);
+                imi |= t.ctrl.is_set(TrbCtrl::ISP_IMI);
+                if !t.ctrl.is_set(TrbCtrl::CHN) {
+                    break;
+                }
+                node += 1;
+                let Some(next) = self.fetch(cx, ep) else {
+                    self.violation(format!("ep{ep}: frame {f16:#x}: chain ends without a TRB"));
+                    break;
+                };
+                cur = next;
+            }
+            let payload = if missed {
+                None
+            } else if is_in {
+                Some(data)
+            } else {
+                Some(packet.unwrap_or_default()[..off].to_vec())
+            };
+            got.push((f16, payload));
+            if ioc || (missed && imi) {
+                let mut status = 0;
+                if ioc {
+                    status |= DEPEVT_STATUS_IOC;
+                }
+                if missed {
+                    status |= DEPEVT_STATUS_MISSED_ISOC;
+                }
+                self.ep_event(cx, ep, EpEvent::XferInProgress, status, f16);
+            }
+        }
+    }
+
     // ---- registers -------------------------------------------------------
+
+    /// `DGCMD` Set Endpoint Prime: the controller ERDYs the stream the
+    /// endpoint was started with; a host with a buffer for it takes it.
+    fn prime(&mut self, cx: &mut Ctx, ep: u8) {
+        let i = usize::from(ep);
+        let e = self.eps[i];
+        if ep > 1
+            && e.started
+            && e.stream_capable
+            && !e.stream_active
+            && self.host_wants_stream(ep, e.stream)
+        {
+            self.eps[i].stream_active = true;
+            self.ep_event(cx, ep, EpEvent::Stream, DEPEVT_STREAMEVT_FOUND, e.stream);
+        }
+    }
+
+    /// A TX FIFO must lie inside the TX RAM and, for an endpoint other than
+    /// ep0, after ep0's FIFO.
+    fn check_txfifo(&mut self, n: usize, v: u32) {
+        if v == 0 || (n > 0 && v == 1 << 15) {
+            return;
+        }
+        let dwc3 = self.cfg.snpsid >> 16 == 0x5533;
+        let depth = v & if dwc3 { 0xffff } else { 0x7fff };
+        let start = v >> 16;
+        let hw = &self.cfg.hwparams;
+        let ram = if hw[1] & (1 << 23) != 0 {
+            hw[6] >> 16
+        } else {
+            hw[7] & 0xffff
+        };
+        let fifo0 = self.get(r::GTXFIFOSIZ.offset) & 0xffff;
+        if start + depth > ram || (n > 0 && start < fifo0) {
+            self.violation(format!(
+                "TX FIFO {n}: {depth} words at {start} outside the {ram}-word RAM or over ep0's"
+            ));
+        }
+    }
 
     fn read32(&mut self, offset: usize) -> u32 {
         if let Some((ep, sub)) = depcmd_ep(offset) {
@@ -1083,7 +1607,9 @@ impl Dwc3Model {
                 self.ev_count | (u32::from(self.ev_ehb) << 31)
             }
             o if o == DSTS.offset => {
+                let soffn = (self.frame_at(self.now) & 0x3fff) as u32;
                 (self.speed_code & 7)
+                    | (soffn << 3)
                     | (u32::from(self.link.raw()) << 18)
                     | (u32::from(self.halted) << 22)
             }
@@ -1154,11 +1680,19 @@ impl Dwc3Model {
             o if o == DGCMD.offset => {
                 if v & (1 << 10) != 0 {
                     self.stats.generic_commands += 1;
-                    self.generic.push((v & 0xff, self.get(r::DGCMDPAR.offset)));
+                    let param = self.get(r::DGCMDPAR.offset);
+                    self.generic.push((v & 0xff, param));
+                    if v & 0xff == dgcmd::SET_ENDPOINT_PRIME {
+                        self.prime(cx, (param & 0x1f) as u8);
+                    }
                 }
                 self.set(o, v & !(1 << 10));
             }
             o if o == GCTL.offset => self.set(o, v),
+            o if (r::GTXFIFOSIZ.offset..r::GTXFIFOSIZ.offset + 32 * 4).contains(&o) => {
+                self.check_txfifo((o - r::GTXFIFOSIZ.offset) / 4, v);
+                self.set(o, v);
+            }
             o => self.set(o, v),
         }
     }
@@ -1169,6 +1703,7 @@ impl Device for Dwc3Model {
         if let Some(v) = self.bus.guard(offset, width) {
             return v;
         }
+        self.now = cx.now();
         if offset <= r::XHCI_REGS_END {
             return self.xhci.mmio_read(cx, offset, width);
         }
@@ -1187,6 +1722,7 @@ impl Device for Dwc3Model {
         if !self.bus.accepts(offset, width) {
             return;
         }
+        self.now = cx.now();
         if offset <= r::XHCI_REGS_END {
             self.xhci.mmio_write(cx, offset, width, value);
             return;
@@ -1209,8 +1745,14 @@ impl Device for Dwc3Model {
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
-        let a = self.timers(cx);
+        self.now = cx.now();
+        let timers = self.timers(cx);
+        self.wake = None;
         self.progress(cx);
+        let a = match (timers, self.wake.take()) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
+        };
         let b = self.xhci.tick(cx);
         match (a, b) {
             (Some(x), Some(y)) => Some(x.min(y)),

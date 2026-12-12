@@ -10,11 +10,11 @@
 //! classifies indications.
 //!
 //! ```text
-//! client.on_packet(down, &mut reply)? -> QmiRx::Reply(n)        // HELLO / RESUME_TX: send reply[..n] up
-//!                                    -> QmiRx::ServerUp(addr)    // WLFW found
+//! d = client.on_packet(down, &mut reply)?    // d.reply > 0: send reply[..d.reply] up (HELLO, RESUME_TX)
+//! d.rx == QmiRx::ServerUp(addr)              // WLFW found
 //! n = client.request(&mut up, msg::WLAN_MODE, |b, txn| wire::qmi::wlan_mode(b, txn, mode::NORMAL))?
-//! client.on_packet(down, ..)? -> QmiRx::Response { msg, result } // matches the txn
-//!                            -> QmiRx::Indication(Indication::FwReady)
+//! d.rx == QmiRx::Response { msg, result, msg_at }  // matches the txn; down[msg_at.0..msg_at.1] is the message
+//! d.rx == QmiRx::Indication { ind: Indication::FwReady, .. }
 //! ```
 
 use crate::error::{Fault, Invalid, Result};
@@ -29,8 +29,6 @@ pub const HOST_PORT: u32 = 0x4000;
 /// What a packet from the firmware meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QmiRx {
-    /// Send `reply[..n]` up (a `HELLO` answer or a `RESUME_TX`).
-    Reply(usize),
     /// The WLFW server announced itself.
     ServerUp(Addr),
     /// The WLFW server left (`DEL_SERVER` / `BYE`).
@@ -41,11 +39,34 @@ pub enum QmiRx {
         msg: u16,
         /// `Ok`, or the `(result, error)` pair.
         result: core::result::Result<(), (u16, u16)>,
+        /// Where the QMI message (header and TLVs) is in the packet.
+        msg_at: (usize, usize),
     },
     /// An indication.
-    Indication(Indication),
+    Indication {
+        /// Which.
+        ind: Indication,
+        /// Where the QMI message is in the packet.
+        msg_at: (usize, usize),
+    },
     /// Nothing for the caller.
     Nothing,
+}
+
+/// One digested packet: what it meant, and the length of the reply the
+/// host must send up first (zero: none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Digest {
+    /// The meaning.
+    pub rx: QmiRx,
+    /// `reply[..reply]` goes up before anything else (`HELLO`, `RESUME_TX`).
+    pub reply: usize,
+}
+
+impl Digest {
+    const fn rx(rx: QmiRx) -> Self {
+        Self { rx, reply: 0 }
+    }
 }
 
 /// One WLFW client.
@@ -141,12 +162,19 @@ impl QmiClient {
         Ok(qrtr::HDR_LEN + padded)
     }
 
-    fn ctrl(&self, out: &mut [u8], cmd: u32, to: Addr, body: &[u8]) -> Result<usize> {
+    fn ctrl(
+        &self,
+        out: &mut [u8],
+        cmd: u32,
+        from_port: u32,
+        to: Addr,
+        body: &[u8],
+    ) -> Result<usize> {
         let h = Header {
             ty: cmd,
             src: Addr {
                 node: self.local.node,
-                port: qrtr::PORT_CTRL,
+                port: from_port,
             },
             confirm_rx: false,
             size: 0,
@@ -156,8 +184,8 @@ impl QmiClient {
     }
 
     /// Digest one packet from the firmware; a reply the host must send
-    /// goes into `reply`.
-    pub fn on_packet(&mut self, pkt: &[u8], reply: &mut [u8]) -> Result<QmiRx> {
+    /// (before acting on the packet) goes into `reply`.
+    pub fn on_packet(&mut self, pkt: &[u8], reply: &mut [u8]) -> Result<Digest> {
         let (h, payload) = Header::parse(pkt)?;
         match h.ty {
             ty::HELLO => {
@@ -168,13 +196,17 @@ impl QmiClient {
                 let n = self.ctrl(
                     reply,
                     ty::HELLO,
+                    qrtr::PORT_CTRL,
                     Addr {
                         node: h.src.node,
                         port: qrtr::PORT_CTRL,
                     },
                     &b,
                 )?;
-                Ok(QmiRx::Reply(n))
+                Ok(Digest {
+                    rx: QmiRx::Nothing,
+                    reply: n,
+                })
             }
             ty::NEW_SERVER => match Server::decode(payload) {
                 Some(s) if s.service == qmi::QMI_SERVICE_ID_WLFW && s.instance == self.instance => {
@@ -183,9 +215,9 @@ impl QmiClient {
                         port: s.port,
                     };
                     self.server = Some(a);
-                    Ok(QmiRx::ServerUp(a))
+                    Ok(Digest::rx(QmiRx::ServerUp(a)))
                 }
-                _ => Ok(QmiRx::Nothing),
+                _ => Ok(Digest::rx(QmiRx::Nothing)),
             },
             ty::DEL_SERVER | ty::BYE => {
                 let gone = match (h.ty, Server::decode(payload), self.server) {
@@ -195,39 +227,47 @@ impl QmiClient {
                 };
                 if gone {
                     self.reset();
-                    Ok(QmiRx::ServerDown)
+                    Ok(Digest::rx(QmiRx::ServerDown))
                 } else {
-                    Ok(QmiRx::Nothing)
+                    Ok(Digest::rx(QmiRx::Nothing))
                 }
             }
             ty::DATA => {
-                if h.confirm_rx {
-                    // The sender wants flow-control credit back; the
-                    // caller sends this before handling the message.
+                let reply = if h.confirm_rx {
+                    // `qrtr_node_rx_work()`: the sender wants flow-control
+                    // credit back, from the address it wrote to.
                     let mut b = [0u8; qrtr::CTRL_LEN];
                     b[..4].copy_from_slice(&ty::RESUME_TX.to_le_bytes());
-                    b[4..8].copy_from_slice(&self.local.node.to_le_bytes());
-                    b[8..12].copy_from_slice(&self.local.port.to_le_bytes());
-                    let _ = self.ctrl(reply, ty::RESUME_TX, h.src, &b)?;
-                }
+                    b[4..8].copy_from_slice(&h.dst.node.to_le_bytes());
+                    b[8..12].copy_from_slice(&h.dst.port.to_le_bytes());
+                    self.ctrl(reply, ty::RESUME_TX, h.dst.port, h.src, &b)?
+                } else {
+                    0
+                };
                 let m = Message::parse(payload)?;
-                match m.hdr.ty {
+                let msg_at = (qrtr::HDR_LEN, qrtr::HDR_LEN + qmi::HDR_LEN + m.body.len());
+                let rx = match m.hdr.ty {
                     QMI_RESPONSE => match self.pending {
                         Some((txn, msg)) if txn == m.hdr.txn && msg == m.hdr.msg => {
                             self.pending = None;
-                            Ok(QmiRx::Response {
+                            QmiRx::Response {
                                 msg,
                                 result: m.result()?,
-                            })
+                                msg_at,
+                            }
                         }
                         // A late answer to an abandoned request.
-                        _ => Ok(QmiRx::Nothing),
+                        _ => QmiRx::Nothing,
                     },
-                    QMI_INDICATION => Ok(QmiRx::Indication(Indication::of(m.hdr.msg))),
-                    _ => Ok(QmiRx::Nothing),
-                }
+                    QMI_INDICATION => QmiRx::Indication {
+                        ind: Indication::of(m.hdr.msg),
+                        msg_at,
+                    },
+                    _ => QmiRx::Nothing,
+                };
+                Ok(Digest { rx, reply })
             }
-            _ => Ok(QmiRx::Nothing),
+            _ => Ok(Digest::rx(QmiRx::Nothing)),
         }
     }
 
@@ -273,11 +313,14 @@ mod tests {
             port: qrtr::PORT_CTRL,
         };
         let mut reply = [0u8; 64];
-        assert!(matches!(
+        assert_eq!(
             c.on_packet(&pkt(ty::HELLO, fw, &[2, 0, 0, 0]), &mut reply)
                 .unwrap(),
-            QmiRx::Reply(52)
-        ));
+            Digest {
+                rx: QmiRx::Nothing,
+                reply: 52
+            }
+        );
         let s = Server {
             cmd: ty::NEW_SERVER,
             service: 0x45,
@@ -287,7 +330,8 @@ mod tests {
         };
         assert_eq!(
             c.on_packet(&pkt(ty::NEW_SERVER, fw, &s.encode()), &mut reply)
-                .unwrap(),
+                .unwrap()
+                .rx,
             QmiRx::ServerUp(Addr { node: 3, port: 9 })
         );
         let mut up = [0u8; 128];
@@ -304,19 +348,30 @@ mod tests {
         let mut w = qmi::Writer::new(&mut b, QMI_RESPONSE, txn, qmi::msg::WLAN_MODE);
         w.tlv(qmi::RESULT_TLV, &[&[0, 0, 0, 0]]);
         let m = w.finish().unwrap();
-        let rx = c
-            .on_packet(
-                &pkt(ty::DATA, Addr { node: 3, port: 9 }, &b[..m]),
-                &mut reply,
-            )
-            .unwrap();
+        let mut p = pkt(ty::DATA, Addr { node: 3, port: 9 }, &b[..m]);
+        // The firmware asks for flow-control credit.
+        p[16] = 1;
+        let d = c.on_packet(&p, &mut reply).unwrap();
         assert_eq!(
-            rx,
+            d.rx,
             QmiRx::Response {
                 msg: qmi::msg::WLAN_MODE,
-                result: Ok(())
+                result: Ok(()),
+                msg_at: (qrtr::HDR_LEN, qrtr::HDR_LEN + m),
             }
         );
+        // RESUME_TX back to the sender, from the port it wrote to.
+        let (rh, rp) = Header::parse(&reply[..d.reply]).unwrap();
+        assert_eq!(rh.ty, ty::RESUME_TX);
+        assert_eq!(
+            rh.src,
+            Addr {
+                node: 1,
+                port: HOST_PORT
+            }
+        );
+        assert_eq!(rh.dst, Addr { node: 3, port: 9 });
+        assert_eq!(&rp[4..12], &[1, 0, 0, 0, 0, 0x40, 0, 0]);
         assert_eq!(c.pending(), None);
     }
 }

@@ -7,9 +7,12 @@
 use hw::time::{ms, us};
 use hw::wait::Bound;
 use hw::{DmaBuffer, PciKey, Segment};
+use mt76::chip::Chip;
 use mt76::ctrl::{Config, Controller, Firmware, Geometry, McuBuffers, Timeouts};
 use mt76::queue::{RxRing, TxRing};
-use mt76_model::{ModelConfig, Mt76Model, firmware_files, pci_config};
+use mt76_model::{
+    ModelConfig, Mt76Model, cb_firmware, firmware_files, pci_config, phy_firmware, wa_firmware,
+};
 use sim::{DMA_BASE, Sim, SimDma, SimMmio};
 
 pub type S = Sim<Mt76Model>;
@@ -35,6 +38,16 @@ pub fn fast() -> Timeouts {
         mcu: b(ms(5)),
         mcu_ring: b(ms(2)),
         presence: ms(1),
+        rom_reset: b(ms(5)),
+        wfsys_settle: ms(1),
+        subsys_rst_hold: ms(1),
+        fw_state: b(ms(20)),
+        hif_idle: b(ms(1)),
+        ser_step: b(ms(20)),
+        cbinfra_rst_hold: us(100),
+        cbinfra_rst_settle: us(100),
+        rom_idle: b(ms(5)),
+        remap_settle: us(10),
     }
 }
 
@@ -46,6 +59,9 @@ pub const GEOMETRY: Geometry = Geometry {
     fwdl_slot: 4096,
     events: 8,
     wa_events: 16,
+    wa: 16,
+    main_wa_events: 16,
+    band1_wa_events: 16,
     event_buf: 2048,
 };
 /// Data ring sizes.
@@ -63,9 +79,11 @@ pub fn config_for(cfg: &ModelConfig) -> Config {
     c
 }
 
-/// The MCU channel's buffers for `g`.
-pub fn mcu_buffers(sim: &S, geometry: &Geometry, wa: bool) -> McuBuffers<D> {
+/// The MCU channel's buffers for `geometry`, with the optional rings
+/// `chip` has.
+pub fn mcu_buffers(sim: &S, geometry: &Geometry, chip: &Chip) -> McuBuffers<D> {
     let sz = geometry.sizes();
+    let l = chip.layout;
     McuBuffers {
         wm_ring: sim.alloc(sz[0], 16),
         wm_msgs: sim.alloc(sz[1], 16),
@@ -73,7 +91,18 @@ pub fn mcu_buffers(sim: &S, geometry: &Geometry, wa: bool) -> McuBuffers<D> {
         fwdl_msgs: sim.alloc(sz[3], 16),
         event_ring: sim.alloc(sz[4], 16),
         event_bufs: sim.alloc(sz[5], 16),
-        wa_events: wa.then(|| (sim.alloc(sz[6], 16), sim.alloc(sz[7], 16))),
+        wa_events: l
+            .rx_mcu_wa
+            .map(|_| (sim.alloc(sz[6], 16), sim.alloc(sz[7], 16))),
+        wa_cmds: l
+            .mcu_wa
+            .map(|_| (sim.alloc(sz[8], 16), sim.alloc(sz[9], 16))),
+        main_wa_events: l
+            .rx_main_wa
+            .map(|_| (sim.alloc(sz[10], 16), sim.alloc(sz[11], 16))),
+        band1_wa_events: l
+            .band1
+            .map(|_| (sim.alloc(sz[12], 16), sim.alloc(sz[13], 16))),
     }
 }
 
@@ -87,6 +116,11 @@ pub struct World {
     pub rx_bufs: D,
     /// `(patch, ram)`.
     pub fw: (Vec<u8>, Vec<u8>),
+    /// The WA image (MT7915 family).
+    pub wa: Vec<u8>,
+    /// The CBMCU patch and PHY RAM (MT7928).
+    pub cb: Vec<u8>,
+    pub phy: Vec<u8>,
 }
 
 impl World {
@@ -95,6 +129,9 @@ impl World {
         Firmware {
             patch: &self.fw.0,
             ram: &self.fw.1,
+            wa: &self.wa,
+            cb_patch: &self.cb,
+            phy_ram: &self.phy,
         }
     }
 
@@ -149,8 +186,7 @@ pub fn world_with(cfg: ModelConfig, config: &Config) -> World {
     let config = *config;
     let pci = pci_config(&cfg);
     let sim = Sim::new(Mt76Model::new(cfg), DMA_BASE);
-    let wa = config.chip.layout.rx_mcu_wa.is_some();
-    let bufs = mcu_buffers(&sim, &config.geometry, wa);
+    let bufs = mcu_buffers(&sim, &config.geometry, config.chip);
     let ctrl = Controller::new(sim.mmio(), bufs, config).expect("attach");
     ctrl.init_pci(&pci);
     let l = config.chip.layout;
@@ -176,6 +212,9 @@ pub fn world_with(cfg: ModelConfig, config: &Config) -> World {
         rx,
         rx_bufs,
         fw: firmware_files(),
+        wa: wa_firmware(),
+        cb: cb_firmware(),
+        phy: phy_firmware(),
     }
 }
 
@@ -184,9 +223,12 @@ pub fn bring_up(w: &mut World) {
     let fw = Firmware {
         patch: &w.fw.0,
         ram: &w.fw.1,
+        wa: &w.wa,
+        cb_patch: &w.cb,
+        phy_ram: &w.phy,
     };
     w.sim
-        .run(w.ctrl.start(&w.sim, &mut w.tx, &mut w.rx, &fw))
+        .run(w.ctrl.start(&w.sim, &mut w.tx, &mut w.rx, None, &fw))
         .expect("mt76 start");
     w.post_rx();
 }

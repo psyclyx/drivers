@@ -22,6 +22,18 @@
 //!   `get_link_status` (link status events on/off), `set_phy_int_mask`,
 //!   `nvm_read` and `queue_shutdown`, writes back the descriptor and the
 //!   indirect buffer and moves `PF_ATQH`; anything else is `ESRCH`;
+//! * filters: the main VSI's MAC/VLAN table (the NVM's any-VLAN filter
+//!   for the station address after a reset; [`ModelConfig::filter_capacity`]
+//!   entries), `add_macvlan` per-element `MM_ERR_NO_RES` when full (or for
+//!   multicast without `USE_SHARED_MAC`, or broadcast), `remove_macvlan`
+//!   per-element error codes and `ENOENT` for an absent entry,
+//!   `set_vsi_promiscuous_modes` (per VLAN too, `RX_ONLY` from API 1.5);
+//!   received frames pass the filters or the promiscuous bits;
+//! * RSS: `PFQF_HENA`, `PFQF_CTL_0`, and on XL710 `PFQF_HKEY`/`PFQF_HLUT`
+//!   (through the registers, or `rx_ctl_reg_read`/`write` on API 1.5+);
+//!   on X722 `set_rss_key`/`set_rss_lut` (refused on XL710, whose
+//!   registers X722's hash ignores); IPv4 frames of an enabled type are
+//!   steered by the Toeplitz hash through the table and carry the hash;
 //! * the receive queue: link events posted into the driver's buffers when
 //!   the link changes, status events are on and not masked (status events
 //!   then turn off, as firmware's do), `ICR0.ADMINQ`;
@@ -29,7 +41,7 @@
 //!   a queue enable reads its context from host memory through them;
 //! * LAN queues: Tx walks data and context descriptors on `QTX_TAIL`,
 //!   records frames and writes the head back; Rx is fed by
-//!   [`I40eModel::inject_frame`] (address filter, a stand-in hash over the
+//!   [`I40eModel::inject_frame`] (filters, RSS or a stand-in spread over the
 //!   main VSI's queues, multi-buffer frames); queue causes go to
 //!   `ICR0.QUEUE_0` or their MSI-X vector;
 //! * fault injection ([`Fault`]) and [`I40eModel::vanish`].
@@ -49,8 +61,13 @@ use i40e::wire::cmd::{
     self, CapElem, ElementType, FwVersion, LinkSpeed, LinkStatus, SwitchElement, VsiCompletion,
     VsiProperties, caps,
 };
+use i40e::wire::filter::{
+    self as wfilter, AddElem, ELEM_SIZE, MM_ERR_NO_RES, MacVlan, MacvlanCompletion, PromiscModes,
+    RemoveElem, promisc,
+};
 use i40e::wire::hmc::{RxqContext, TxqContext};
-use i40e::wire::rx::{RxStatus, RxWriteback};
+use i40e::wire::rss::{self as wrss, HKEY_ARRAY_SIZE, pctype};
+use i40e::wire::rx::{FLTSTAT_RSS_HASH, RxStatus, RxWriteback};
 use i40e::wire::tx::{DTYPE_CONTEXT, DTYPE_DATA, TxContext, TxData, cmd as txcmd, dtype};
 use sim::regfile::DwordRegs;
 use sim::{Ctx, Device, Presence, Width};
@@ -65,6 +82,8 @@ pub const PORT_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x40, 0x0e, 0x00];
 pub const MAIN_VSI_SEID: u16 = 390;
 /// The MAC's SEID (the main VSI's uplink).
 pub const MAC_SEID: u16 = 160;
+/// The PF RSS table firmware reports (`rss_table_size`).
+pub const RSS_TABLE_SIZE: usize = 512;
 /// The main VSI's number.
 pub const MAIN_VSI_NUMBER: u16 = 3;
 /// The TC0 queue set handle firmware gives the main VSI.
@@ -151,6 +170,8 @@ pub struct ModelConfig {
     pub fws1b: u32,
     /// Blank NVM programming mode (`GLNVM_FLA.LOCKED` clear).
     pub blank_nvm: bool,
+    /// Perfect MAC/VLAN filters firmware has room for on the main VSI.
+    pub filter_capacity: usize,
 }
 
 impl Default for ModelConfig {
@@ -181,6 +202,7 @@ impl Default for ModelConfig {
             sr_size_exp: 2,
             fws1b: 0,
             blank_nvm: false,
+            filter_capacity: 64,
         }
     }
 }
@@ -290,6 +312,13 @@ pub struct I40eModel {
     pub bad_descriptors: u64,
     /// `set_switch_config` flags last written.
     pub switch_flags: Option<u16>,
+    filters: Vec<MacVlan>,
+    promisc: u16,
+    vlan_promisc: BTreeMap<u16, u16>,
+    rss_key_aq: Option<[u8; HKEY_ARRAY_SIZE]>,
+    rss_lut_aq: Option<Vec<u8>>,
+    /// Frames RSS steered to a queue the main VSI does not have.
+    pub rss_misrouted: u64,
 }
 
 impl I40eModel {
@@ -330,6 +359,12 @@ impl I40eModel {
             rx_delivered: 0,
             bad_descriptors: 0,
             switch_flags: None,
+            filters: Vec::new(),
+            promisc: 0,
+            vlan_promisc: BTreeMap::new(),
+            rss_key_aq: None,
+            rss_lut_aq: None,
+            rss_misrouted: 0,
             cfg,
         };
         m.power_on();
@@ -424,6 +459,12 @@ impl I40eModel {
             ..VsiProperties::default()
         };
         self.vsi.queue_mapping[0] = self.cfg.base_queue;
+        // The NVM's default filter for the station address, on any VLAN
+        // (Linux's i40e_rm_default_mac_filter() removes it); no promiscuous
+        // mode, not even broadcast.
+        self.filters = vec![MacVlan::any_vlan(eth::MacAddr(self.cfg.mac))];
+        self.promisc = 0;
+        self.vlan_promisc.clear();
     }
 
     /// Inject a fault (it stays until [`clear_faults`](Self::clear_faults)).
@@ -498,6 +539,59 @@ impl I40eModel {
     #[must_use]
     pub fn lse(&self) -> bool {
         self.lse
+    }
+    /// The main VSI's MAC/VLAN filter table as firmware holds it.
+    #[must_use]
+    pub fn filters(&self) -> &[MacVlan] {
+        &self.filters
+    }
+    /// The main VSI's promiscuous flags (`I40E_AQC_SET_VSI_*`).
+    #[must_use]
+    pub fn promisc(&self) -> u16 {
+        self.promisc
+    }
+    /// The main VSI's promiscuous flags for frames tagged `vid`.
+    #[must_use]
+    pub fn vlan_promisc(&self, vid: u16) -> u16 {
+        self.vlan_promisc.get(&vid).copied().unwrap_or(0)
+    }
+    /// The hash enables (`PFQF_HENA`).
+    #[must_use]
+    pub fn hena(&self) -> u64 {
+        u64::from(self.get(regs::pfqf_hena(0).offset))
+            | (u64::from(self.get(regs::pfqf_hena(1).offset)) << 32)
+    }
+    /// The RSS key the hash uses: the `PFQF_HKEY` registers on XL710, the
+    /// `set_rss_key` buffer on X722 (whose registers the model ignores).
+    #[must_use]
+    pub fn rss_key(&self) -> Option<Vec<u8>> {
+        if self.cfg.mac_type() == MacType::X722 {
+            return self.rss_key_aq.map(|k| k.to_vec());
+        }
+        let k: Vec<u8> = (0..wrss::HKEY_DWORDS)
+            .flat_map(|i| self.get(regs::pfqf_hkey(i).offset).to_le_bytes())
+            .collect();
+        k.iter().any(|b| *b != 0).then_some(k)
+    }
+    /// The RSS lookup table the hash uses: `PFQF_HLUT` (128 or, with
+    /// `PFQF_CTL_0.HASHLUTSIZE`, 512 entries) on XL710, the `set_rss_lut`
+    /// buffer on X722.
+    #[must_use]
+    pub fn rss_lut(&self) -> Option<Vec<u8>> {
+        if self.cfg.mac_type() == MacType::X722 {
+            return self.rss_lut_aq.clone();
+        }
+        let big = self.get(regs::PFQF_CTL_0.offset) & (1 << 16) != 0;
+        let n = if big {
+            wrss::HLUT_DWORDS
+        } else {
+            wrss::HLUT_DWORDS / 4
+        };
+        Some(
+            (0..n)
+                .flat_map(|i| self.get(regs::pfqf_hlut(i).offset).to_le_bytes())
+                .collect(),
+        )
     }
 
     // -------------------------------------------------------------
@@ -800,16 +894,34 @@ impl I40eModel {
             self.rx_dropped += 1;
             return false;
         }
-        let dst = &frame[0..6];
-        if dst != self.cfg.mac && dst[0] & 1 == 0 {
+        let mut dst = [0u8; 6];
+        dst.copy_from_slice(&frame[0..6]);
+        let tagged = u16::from_be_bytes([frame[12], frame[13]]) == 0x8100 && frame.len() >= 18;
+        let (vid, l2) = if tagged {
+            (u16::from_be_bytes([frame[14], frame[15]]) & 0x0FFF, 18)
+        } else {
+            (0, 14)
+        };
+        if !self.accepts(eth::MacAddr(dst), vid, tagged) {
             self.rx_dropped += 1;
             return false;
         }
         let (off, n) = cmd::tc_qmap_decode(self.vsi.tc_mapping[0]);
-        let hash = frame
-            .iter()
-            .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(*b)));
-        let q = usize::from(off) + (hash % u32::from(n)) as usize;
+        let rss = self.rss(frame, l2);
+        let q = if let Some((_, entry)) = rss {
+            if u16::from(entry) >= n {
+                self.rss_misrouted += 1;
+                self.rx_dropped += 1;
+                return false;
+            }
+            usize::from(off) + usize::from(entry)
+        } else {
+            // A stand-in spread for frames RSS does not hash.
+            let h = frame
+                .iter()
+                .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(*b)));
+            usize::from(off) + (h % u32::from(n)) as usize
+        };
         let Some(r) = self.rx.get(q).copied() else {
             self.rx_dropped += 1;
             return false;
@@ -834,12 +946,16 @@ impl I40eModel {
             cx.write(BusAddr(pkt), chunk);
             let last = k as u32 + 1 == pieces;
             let mut st = RxStatus(0).with(RxStatus::DD, 1);
+            if rss.is_some() {
+                st = st.with(RxStatus::FLTSTAT, FLTSTAT_RSS_HASH);
+            }
             if last {
                 st = st.with(RxStatus::EOF, 1);
             }
             let w = RxWriteback {
                 status: st,
                 length: chunk.len() as u16,
+                rss: rss.map_or(0, |(h, _)| h),
                 ..RxWriteback::default()
             };
             cx.write(da, &w.encode());
@@ -1162,8 +1278,221 @@ impl I40eModel {
                 }
                 (w, AqRc::Ok)
             }
+            opc::ADD_MACVLAN => self.add_macvlan(d, buf),
+            opc::REMOVE_MACVLAN => self.remove_macvlan(d, buf),
+            opc::SET_VSI_PROMISCUOUS_MODES => {
+                let p = PromiscModes::decode(&d);
+                if p.seid != MAIN_VSI_SEID || !self.vsi_present {
+                    return (w, AqRc::Einval);
+                }
+                // RX_ONLY exists from API 1.5.
+                if p.valid & promisc::RX_ONLY != 0 && !self.cfg.fw.api_ge(1, 5) {
+                    return (w, AqRc::Einval);
+                }
+                match p.vlan {
+                    Some(v) => {
+                        let cur = self.vlan_promisc(v);
+                        self.vlan_promisc.insert(v, p.apply(cur));
+                    }
+                    None => self.promisc = p.apply(self.promisc),
+                }
+                (w, AqRc::Ok)
+            }
+            // X722 firmware owns the RSS key and table; XL710 firmware has
+            // no such commands (its PF has the registers).
+            opc::SET_RSS_KEY | opc::SET_RSS_LUT if self.cfg.mac_type() != MacType::X722 => {
+                (w, AqRc::Esrch)
+            }
+            opc::SET_RSS_KEY => {
+                if wrss::rss_vsi(&d) != Some(MAIN_VSI_NUMBER) || buf.len() != HKEY_ARRAY_SIZE {
+                    return (w, AqRc::Einval);
+                }
+                let mut k = [0u8; HKEY_ARRAY_SIZE];
+                k.copy_from_slice(buf);
+                self.rss_key_aq = Some(k);
+                (w, AqRc::Ok)
+            }
+            opc::SET_RSS_LUT => {
+                if wrss::rss_vsi(&d) != Some(MAIN_VSI_NUMBER)
+                    || !wrss::lut_is_pf(&d)
+                    || buf.len() != RSS_TABLE_SIZE
+                {
+                    return (w, AqRc::Einval);
+                }
+                self.rss_lut_aq = Some(buf.to_vec());
+                (w, AqRc::Ok)
+            }
+            // Firmware's Rx-control register access: API 1.5+, not X722
+            // (Linux never sends it there).
+            opc::RX_CTL_REG_READ | opc::RX_CTL_REG_WRITE
+                if self.cfg.mac_type() == MacType::X722 || !self.cfg.fw.api_ge(1, 5) =>
+            {
+                (w, AqRc::Esrch)
+            }
+            opc::RX_CTL_REG_READ | opc::RX_CTL_REG_WRITE => {
+                let a = wrss::rx_ctl_addr(&d) as usize;
+                let rx_ctl = a == regs::PFQF_CTL_0.offset
+                    || a == regs::pfqf_hena(0).offset
+                    || a == regs::pfqf_hena(1).offset;
+                if !rx_ctl {
+                    return (w, AqRc::Einval);
+                }
+                if d.opcode == opc::RX_CTL_REG_WRITE {
+                    self.set(a, wrss::rx_ctl_value(&d));
+                    (w, AqRc::Ok)
+                } else {
+                    (w.with32(12, self.get(a)), AqRc::Ok)
+                }
+            }
             _ => (w, AqRc::Esrch),
         }
+    }
+
+    /// `add_macvlan`: each element taken into the main VSI's table (a
+    /// filter already there is taken again) or refused with
+    /// `MM_ERR_NO_RES` when the table is full; multicast without
+    /// `USE_SHARED_MAC`, and broadcast (firmware's broadcast is a
+    /// promiscuous bit), are refused too.
+    fn add_macvlan(&mut self, d: Desc, buf: &mut [u8]) -> (Desc, AqRc) {
+        let (n, seid) = wfilter::macvlan_target(&d);
+        let n = usize::from(n);
+        if seid != Some(MAIN_VSI_SEID) || !self.vsi_present || n == 0 || buf.len() < n * ELEM_SIZE {
+            return (d, AqRc::Einval);
+        }
+        let mut refused = false;
+        for k in 0..n {
+            let raw: &mut [u8; ELEM_SIZE] = (&mut buf[k * ELEM_SIZE..(k + 1) * ELEM_SIZE])
+                .try_into()
+                .expect("element");
+            let mut e = AddElem::decode(raw);
+            let f = e.filter();
+            let shared_ok =
+                !f.addr.is_multicast() || e.flags & wfilter::MACVLAN_ADD_USE_SHARED_MAC != 0;
+            let perfect = e.flags & wfilter::MACVLAN_ADD_PERFECT_MATCH != 0;
+            e.match_method = if !perfect || !shared_ok || f.addr.is_broadcast() {
+                MM_ERR_NO_RES
+            } else if self.filters.contains(&f) {
+                1
+            } else if self.filters.len() >= self.cfg.filter_capacity {
+                MM_ERR_NO_RES
+            } else {
+                self.filters.push(f);
+                1
+            };
+            refused |= e.match_method == MM_ERR_NO_RES;
+            *raw = e.encode();
+        }
+        (
+            self.macvlan_completion(d),
+            if refused { AqRc::Enospc } else { AqRc::Ok },
+        )
+    }
+
+    /// `remove_macvlan`: each element's filter taken out of the table; one
+    /// that is not there gets a non-zero `error_code` and the command
+    /// `ENOENT`.
+    fn remove_macvlan(&mut self, d: Desc, buf: &mut [u8]) -> (Desc, AqRc) {
+        let (n, seid) = wfilter::macvlan_target(&d);
+        let n = usize::from(n);
+        if seid != Some(MAIN_VSI_SEID) || !self.vsi_present || n == 0 || buf.len() < n * ELEM_SIZE {
+            return (d, AqRc::Einval);
+        }
+        let mut missing = false;
+        for k in 0..n {
+            let raw: &mut [u8; ELEM_SIZE] = (&mut buf[k * ELEM_SIZE..(k + 1) * ELEM_SIZE])
+                .try_into()
+                .expect("element");
+            let mut e = RemoveElem::decode(raw);
+            let f = e.filter();
+            let at = (e.flags & wfilter::MACVLAN_DEL_PERFECT_MATCH != 0)
+                .then(|| self.filters.iter().position(|x| *x == f))
+                .flatten();
+            e.error_code = if let Some(i) = at {
+                self.filters.remove(i);
+                0
+            } else {
+                missing = true;
+                AqRc::Enoent.code()
+            };
+            *raw = e.encode();
+        }
+        (
+            self.macvlan_completion(d),
+            if missing { AqRc::Enoent } else { AqRc::Ok },
+        )
+    }
+
+    fn macvlan_completion(&self, d: Desc) -> Desc {
+        let used = self.filters.len();
+        MacvlanCompletion {
+            perfect_mac_used: used as u16,
+            perfect_mac_free: self.cfg.filter_capacity.saturating_sub(used) as u16,
+            unicast_hash_free: 0,
+            multicast_hash_free: 0,
+        }
+        .encode(d)
+    }
+
+    /// Does the main VSI take a frame for `dst` on VLAN `vid` (0
+    /// untagged)? Its filters (an any-VLAN filter, or one on `vid`; any
+    /// VLAN under VLAN promiscuous), then its promiscuous bits (the
+    /// per-VLAN ones for a tagged frame): broadcast only by its bit,
+    /// unmatched unicast by unicast promiscuous, unmatched multicast by
+    /// multicast promiscuous; the default VSI takes everything.
+    fn accepts(&self, dst: eth::MacAddr, vid: u16, tagged: bool) -> bool {
+        let p = self.promisc | if tagged { self.vlan_promisc(vid) } else { 0 };
+        if p & promisc::DEFAULT != 0 {
+            return true;
+        }
+        if dst.is_broadcast() {
+            return p & promisc::BROADCAST != 0;
+        }
+        let vlan_any = p & promisc::VLAN != 0;
+        let matched = self
+            .filters
+            .iter()
+            .any(|f| f.addr == dst && (f.vlan.is_none() || f.vlan == Some(vid) || vlan_any));
+        if matched {
+            return true;
+        }
+        if dst.is_multicast() {
+            p & promisc::MULTICAST != 0
+        } else {
+            p & promisc::UNICAST != 0
+        }
+    }
+
+    /// The RSS hash of an IPv4 frame whose packet type is enabled in
+    /// `PFQF_HENA` (TCP and UDP over addresses and ports, anything else
+    /// over the addresses: the Toeplitz hash under the programmed key) and
+    /// its lookup-table entry. `None` without RSS or for other frames.
+    fn rss(&self, frame: &[u8], l2: usize) -> Option<(u32, u8)> {
+        if frame.len() < l2 + 20 || u16::from_be_bytes([frame[l2 - 2], frame[l2 - 1]]) != 0x0800 {
+            return None;
+        }
+        let ip = &frame[l2..];
+        let ihl = usize::from(ip[0] & 0xF) * 4;
+        let proto = ip[9];
+        let ports = (proto == 6 || proto == 17) && ip.len() >= ihl + 4;
+        let pt = match proto {
+            6 => pctype::NONF_IPV4_TCP,
+            17 => pctype::NONF_IPV4_UDP,
+            _ => pctype::NONF_IPV4_OTHER,
+        };
+        if self.hena() & (1 << pt) == 0 {
+            return None;
+        }
+        let key = self.rss_key()?;
+        let lut = self.rss_lut()?;
+        if lut.is_empty() {
+            return None;
+        }
+        let mut input = ip[12..20].to_vec();
+        if ports {
+            input.extend_from_slice(&ip[ihl..ihl + 4]);
+        }
+        let h = eth::rss::toeplitz(&key, &input);
+        Some((h, lut[h as usize % lut.len()]))
     }
 
     fn capabilities(&self) -> Vec<CapElem> {
@@ -1181,7 +1510,7 @@ impl I40eModel {
             e(caps::MNG_MODE, 0, 0, 0),
             e(caps::VALID_FUNCTIONS, 1, 0, 0),
             e(caps::VSI, 384, 0, 0),
-            e(caps::RSS, 512, 7, 0),
+            e(caps::RSS, RSS_TABLE_SIZE as u32, 7, 0),
             e(caps::RXQS, u32::from(c.queues), 0, u32::from(c.base_queue)),
             e(caps::TXQS, u32::from(c.queues), 0, u32::from(c.base_queue)),
             e(caps::MSIX, u32::from(c.msix), 0, 0),

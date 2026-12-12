@@ -10,7 +10,7 @@ use rtw89::chip::{RxCh, TxCh};
 use rtw89::ctrl::{Config, Controller, Timeouts};
 use rtw89::wire::fw::FwVersion;
 use rtw89::{FwCmdRing, RingPlan, RxRing, TxRing};
-use rtw89_model::{ModelConfig, Rtw89Model, pci_config, test_firmware};
+use rtw89_model::{ModelConfig, Rtw89Model, pci_config, test_firmware_for};
 use sim::pci::ConfigBytes;
 use sim::{DMA_BASE, Sim, SimDma, SimMmio};
 
@@ -29,13 +29,19 @@ pub fn fast() -> Timeouts {
     Timeouts {
         pwr_cmd_poll: b(ms(5), us(50)),
         pwr_func_poll: b(ms(5), us(50)),
+        pwr_func_poll_be: b(ms(5), us(50)),
+        pwr_state_be: b(ms(5), us(50)),
+        pcie_ser_clear: b(us(100), us(10)),
         xtal_si: b(ms(1), us(10)),
         mdio: b(ms(1), us(10)),
         bdram_reset: b(us(100), us(10)),
         dma_idle: b(us(100), us(10)),
+        dma_idle_be: b(us(100), us(10)),
+        bdram_bound: b(us(500), us(50)),
         io_idle: b(ms(1), us(50)),
         dle_ready: b(ms(1), us(50)),
         path_ready: b(ms(5), us(100)),
+        path_ready_be: b(ms(5), us(100)),
         fw_ready: b(ms(5), us(100)),
         fwdl_settle: us(100),
         fwcmd_room: b(ms(1), us(50)),
@@ -150,10 +156,10 @@ pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl, ConfigBytes, Ri
     (sim, ctrl, pci, rings)
 }
 
-/// Power on, prepare, download [`test_firmware`], start.
+/// Power on, prepare, download the chip's [`test_firmware_for`], start.
 pub fn bring_up(sim: &S, ctrl: &mut Ctrl, pci: &ConfigBytes, rings: &mut Rings) -> FwVersion {
     let plans = rings.plans();
-    let fw = test_firmware();
+    let fw = test_firmware_for(ctrl.chip());
     sim.run(ctrl.bring_up(sim, pci, &plans, &mut rings.fwcmd, &fw))
         .expect("bring-up")
 }

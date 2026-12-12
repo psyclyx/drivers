@@ -15,13 +15,16 @@ use crate::wire::ctx::{
     self, RLAN_FIELDS, RxqCtx, TLAN_FIELDS, TxqCtx, field_max, get, put, table_is_disjoint,
 };
 use crate::wire::ddp::{self, buf_valid, section};
-use crate::wire::desc::{MAX_DATA_PER_TXD, TxCmd, TxData, TxOffsets, chunks, first_chunk};
+use crate::wire::desc::{
+    MAX_DATA_PER_TXD, Tso, TxCmd, TxCtx, TxData, TxOffsets, chunks, first_chunk,
+};
 use crate::wire::link::Speed;
 use crate::wire::nvm;
 use crate::wire::sched::{
     DefaultTopology, Elem, MAX_LAYERS, Node, elem_type, qgrp_layer, vsi_child_nodes, vsi_layer,
 };
-use crate::wire::vsi::order_base_2;
+use crate::wire::vsi::{VsiProps, order_base_2};
+use crate::wire::{phy, rss, vlan};
 
 // ---------------------------------------------------------------------------
 // Packed contexts
@@ -455,4 +458,262 @@ fn misc_classification() {
     let crit = Oicr::PCI_EXCEPTION.mask() | Oicr::ECC_ERR.mask();
     assert!(e.pf_reset_needed == (irq.oicr.0 & irq.enabled.0 & crit != 0));
     assert!(e.mdd == irq.oicr.is_set(Oicr::MAL_DETECT));
+}
+
+// ---------------------------------------------------------------------------
+// Double VLAN mode, RSS, PHY configuration
+// ---------------------------------------------------------------------------
+
+/// `ice_gen_key_word()`: overlapping don't-care and never-match masks are
+/// refused; otherwise every bit gets its two-bit TCAM encoding.
+#[kani::proof]
+#[kani::unwind(9)]
+fn key_words_encode_each_bit() {
+    let val: u8 = kani::any();
+    let dc: u8 = kani::any();
+    let nm: u8 = kani::any();
+    let r = vlan::gen_key_word(val, dc, nm);
+    if dc & nm != 0 {
+        assert!(r.is_none());
+        return;
+    }
+    let (k, inv) = r.unwrap();
+    let i: u32 = kani::any();
+    kani::assume(i < 8);
+    let (kb, ib) = ((k >> i) & 1, (inv >> i) & 1);
+    if (dc >> i) & 1 == 1 {
+        assert!(kb == 1 && ib == 1);
+    } else if (nm >> i) & 1 == 1 {
+        assert!(kb == 0 && ib == 0);
+    } else {
+        // a 1 matches with (0, 1), a 0 with (1, 0)
+        assert!(kb != (val >> i) & 1 && ib == (val >> i) & 1);
+    }
+}
+
+/// `ice_upd_dvm_boost_entry()`'s buffer: a valid buffer with exactly the
+/// Rx and Tx boost sections, each holding the entry with only its key's
+/// first byte pair rewritten.
+#[kani::proof]
+#[kani::unwind(10)]
+fn boost_updates_are_two_valid_sections() {
+    let entry: [u8; vlan::BOOST_ENTRY_SIZE] = kani::any();
+    let enable: bool = kani::any();
+    let b = vlan::boost_update(&entry, enable).unwrap();
+    assert!(buf_valid(&b));
+    let (t0, o0, s0) = section(&b, 0).unwrap();
+    let (t1, o1, s1) = section(&b, 1).unwrap();
+    assert!(t0 == vlan::SID_RXPARSER_BOOST_TCAM && t1 == vlan::SID_TXPARSER_BOOST_TCAM);
+    assert!(s0 == vlan::BOOST_SECTION_SIZE && s1 == s0 && o0 % 4 == 0 && o1 % 4 == 0);
+    let j: usize = kani::any();
+    kani::assume(j < vlan::BOOST_ENTRY_SIZE);
+    let k = vlan::BOOST_KEY_OFFSET;
+    let got = b[o1 + 4 + j];
+    assert!(got == b[o0 + 4 + j]);
+    if j != k && j != k + vlan::BOOST_KEY_SIZE / 2 {
+        assert!(got == entry[j]);
+    }
+}
+
+/// `ice_update_recipe_lkup_idx()` changes one lookup (and its mask when
+/// asked) and nothing else.
+#[kani::proof]
+fn recipe_updates_touch_one_lookup() {
+    let elem: [u8; vlan::RECIPE_ELEM_SIZE] = kani::any();
+    let u = vlan::RecipeUpdate {
+        rid: kani::any(),
+        fv_idx: kani::any(),
+        ignore_valid: kani::any(),
+        mask: kani::any(),
+        mask_valid: kani::any(),
+        lkup_idx: kani::any(),
+    };
+    let r = vlan::update_recipe(&elem, &u);
+    if u.lkup_idx >= 5 {
+        assert!(r.is_none());
+        return;
+    }
+    let e = r.unwrap();
+    let (l, m) = vlan::recipe_lookup(&e, usize::from(u.lkup_idx));
+    assert!(
+        l & 0x7F == u.fv_idx & 0x7F
+            && (l & vlan::RECIPE_LKUP_IGNORE != 0) == (u.ignore_valid || u.fv_idx & 0x80 != 0)
+    );
+    assert!(!u.mask_valid || m == u.mask);
+    let i: usize = kani::any();
+    kani::assume(i < vlan::RECIPE_ELEM_SIZE);
+    let li = vlan::RECIPE_CONTENT + 1 + usize::from(u.lkup_idx);
+    let mi = vlan::RECIPE_CONTENT + 6 + 2 * usize::from(u.lkup_idx);
+    if i != li && !(u.mask_valid && (i == mi || i == mi + 1)) {
+        assert!(e[i] == elem[i]);
+    }
+}
+
+/// Set VLAN Mode parameters round-trip; Linux's DVM and SVM sets pass
+/// `ice_aq_set_vlan_mode()`'s checks.
+#[kani::proof]
+fn vlan_mode_params_roundtrip() {
+    let p = vlan::VlanModeParams {
+        prio_tagging: kani::any(),
+        rdma_packet: kani::any(),
+        mng_vlan_prot_id: kani::any(),
+    };
+    assert!(vlan::VlanModeParams::read(&p.encode()[..]) == p);
+    assert!(vlan::VlanModeParams::DVM.is_valid() && vlan::VlanModeParams::SVM.is_valid());
+}
+
+/// The PF VSI context round-trips in single and double VLAN mode, and
+/// only DVM sets the outer tag flags.
+#[kani::proof]
+fn vsi_context_roundtrips() {
+    let p = VsiProps::pf(kani::any(), kani::any(), kani::any(), kani::any());
+    assert!(VsiProps::read(&p.encode()[..]) == p);
+    let s = VsiProps::pf(kani::any(), kani::any(), kani::any(), false);
+    assert!(s.outer_vlan_flags == 0);
+}
+
+/// A context descriptor round-trips: TSO and the outer tag independently.
+#[kani::proof]
+fn tx_ctx_roundtrips() {
+    let len: u32 = kani::any();
+    let mss: u16 = kani::any();
+    kani::assume(len < (1 << 18) && mss < (1 << 14));
+    let tso: bool = kani::any();
+    let tag: bool = kani::any();
+    let c = TxCtx {
+        tso: if tso { Some(Tso { len, mss }) } else { None },
+        l2tag2: if tag { Some(kani::any()) } else { None },
+    };
+    let b = c.encode();
+    assert!(b[8] & 0xF == 1);
+    assert!(TxCtx::decode(&b) == c);
+}
+
+/// `ice_vsi_cfg_rss_lut_key()`'s queue count is at least one, at most the
+/// VSI's queues, what an entry can name and a byte; every default entry
+/// names one of them.
+#[kani::proof]
+fn rss_entries_name_rss_queues() {
+    let req: u16 = kani::any();
+    let rxq: u16 = kani::any();
+    let w: u32 = kani::any();
+    kani::assume(rxq >= 1 && w < 32);
+    let n = rss::rss_size(req, rxq, w);
+    assert!(n >= 1 && n <= rxq && n <= 256);
+    assert!(w >= 16 || u32::from(n) <= 1 << w);
+    assert!(req == 0 || n <= req);
+    let i: usize = kani::any();
+    kani::assume(i < 4096);
+    assert!(u16::from(rss::default_lut_entry(i, n)) < n);
+}
+
+/// LUT flags round-trip for every type (and global table index).
+#[kani::proof]
+fn lut_flags_roundtrip() {
+    let g: u8 = kani::any();
+    kani::assume(g < 16);
+    for ty in [rss::LutType::Vsi, rss::LutType::Pf, rss::LutType::Global(g)] {
+        assert!(rss::LutType::from_flags(ty.flags()) == Some(ty));
+        let d = rss::set_lut(kani::any::<u16>() & 0x3FF, ty);
+        assert!(rss::vsi_of(&d).is_some());
+    }
+}
+
+/// `ice_get_link_speed_based_on_phy_type()`: one known PHY type has one
+/// speed, two words at once have none.
+#[kani::proof]
+fn phy_types_have_one_speed() {
+    let i: u32 = kani::any();
+    kani::assume(i < 64);
+    let s = phy::speed_of_phy_type(1 << i, 0);
+    assert!(s.count_ones() == 1 && s & phy::SPEED_ALL != 0);
+    let j: u32 = kani::any();
+    kani::assume(j <= phy::PHY_TYPE_HIGH_MAX_INDEX);
+    let h = phy::speed_of_phy_type(0, 1 << j);
+    assert!(h == 1 << 10 || h == 1 << 11);
+    assert!(phy::speed_of_phy_type(1 << i, 1 << j) == phy::SPEED_UNKNOWN);
+    let lo: u64 = kani::any();
+    kani::assume(lo.count_ones() > 1);
+    assert!(phy::speed_of_phy_type(lo, 0) == phy::SPEED_UNKNOWN);
+}
+
+fn any_caps() -> phy::PhyCaps {
+    phy::PhyCaps {
+        phy_type_low: kani::any(),
+        phy_type_high: kani::any(),
+        caps: kani::any(),
+        low_power_ctrl_an: kani::any(),
+        eee_cap: kani::any(),
+        eeer_value: kani::any(),
+        link_fec_options: kani::any(),
+        module_compliance_enforcement: kani::any(),
+        extended_compliance_code: kani::any(),
+        module_type: kani::any(),
+    }
+}
+
+/// `ice_copy_phy_caps_to_cfg()` gives a configuration
+/// `ice_phy_caps_equals_cfg()` calls equal; `ice_cfg_phy_fc()` touches
+/// only the pause bits and `ice_caps_to_fc_mode()` reads its mode back.
+#[kani::proof]
+fn phy_copy_and_flow_control() {
+    let c = any_caps();
+    let cfg = c.to_cfg();
+    assert!(c.equals_cfg(&cfg));
+    let m: u8 = kani::any();
+    kani::assume(m < 4);
+    let mode = [
+        phy::FcMode::None,
+        phy::FcMode::RxPause,
+        phy::FcMode::TxPause,
+        phy::FcMode::Full,
+    ][usize::from(m)];
+    let f = cfg.with_fc(mode);
+    assert!(f.caps & !3 == cfg.caps & !3);
+    let back = phy::PhyCaps { caps: f.caps, ..c };
+    assert!(back.fc_mode() == mode);
+}
+
+/// `ice_phy_cfg()`: the configuration advertises only PHY types the
+/// baseline has (none requested: all of them), FEC options within the
+/// baseline's, the requested flow control, automatic link update and
+/// exactly the requested link enable.
+#[kani::proof]
+#[kani::unwind(66)]
+fn phy_cfg_stays_within_caps() {
+    let base = any_caps();
+    let req = phy::LinkRequest {
+        speeds: kani::any(),
+        fec: [
+            phy::FecMode::None,
+            phy::FecMode::Rs,
+            phy::FecMode::BaseR,
+            phy::FecMode::Auto,
+        ][usize::from(kani::any::<u8>() & 3)],
+        fc: [
+            phy::FcMode::None,
+            phy::FcMode::RxPause,
+            phy::FcMode::TxPause,
+            phy::FcMode::Full,
+        ][usize::from(kani::any::<u8>() & 3)],
+    };
+    let link_en: bool = kani::any();
+    let cfg = phy::build_cfg(&base, &base, &req, link_en);
+    assert!(cfg.phy_type_low & !base.phy_type_low == 0);
+    assert!(cfg.phy_type_high & !base.phy_type_high == 0);
+    assert!(
+        (cfg.phy_type_low | cfg.phy_type_high != 0)
+            || (base.phy_type_low | base.phy_type_high == 0)
+    );
+    assert!(cfg.link_fec_opt & !base.link_fec_options == 0);
+    assert!(cfg.link_enabled() == link_en);
+    assert!(cfg.caps & phy::ena::AUTO_LINK_UPDT != 0);
+    assert!(
+        phy::PhyCaps {
+            caps: cfg.caps,
+            ..base
+        }
+        .fc_mode()
+            == req.fc
+    );
 }

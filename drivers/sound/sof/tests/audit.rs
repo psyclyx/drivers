@@ -28,19 +28,21 @@ use sof::regs::HDA;
 use sof::wire::ipc3::{self, CmdHdr};
 use sof::wire::ipc4::{self, Header};
 use sof::{CodeLoader, Controller, IpcType, Request};
-use sof_model::{DSP_BAR, ModelConfig, SofModel, pci_config};
+use sof_model::{DSP_BAR, ModelConfig, SofModel, library_file, pci_config};
 
 /// What the scenario returns: the reply bytes of the exchange.
 type Up = Vec<u8>;
 
-/// Probe, boot, one exchange with a payload reply, a D0i3 round trip, and
-/// power down.
+/// Probe, boot, one exchange with a payload reply, a D0i3 round trip
+/// (where the chip has D0i3), an IPC4 library load (where the chip loads
+/// libraries), and power down.
 async fn scenario<M: Mmio>(
     sim: &S,
     ctrl: &mut Controller<M>,
     pci: &ConfigBytes,
     loader: &mut CodeLoader<Dma>,
     file: &[u8],
+    lib: &[u8],
 ) -> sof::Result<Up> {
     let kind = match ctrl.config().ipc {
         IpcType::Ipc3 => sof::ImageKind::Ipc3,
@@ -70,8 +72,16 @@ async fn scenario<M: Mmio>(
             .await?
         }
     };
-    ctrl.set_d0i3(sim, true).await?;
-    ctrl.set_d0i3(sim, false).await?;
+    if ctrl.chip().d0i3.is_some() {
+        ctrl.set_d0i3(sim, true).await?;
+        ctrl.set_d0i3(sim, false).await?;
+    }
+    if matches!(ctrl.config().ipc, IpcType::Ipc4)
+        && !matches!(ctrl.chip().boot, sof::Boot::SklClDma)
+    {
+        let lib = sof::Ipc4Image::parse(lib, ctrl.chip().man4_fw_hdr_offset, 1)?;
+        ctrl.load_library(sim, loader, &lib).await?;
+    }
     let dx = ipc4::DxState::core(0, true).to_bytes();
     if matches!(ctrl.config().ipc, IpcType::Ipc4) {
         ctrl.ipc(
@@ -90,11 +100,16 @@ async fn scenario<M: Mmio>(
     Ok(reply)
 }
 
-fn parts(cfg: &ModelConfig) -> (S, ConfigBytes, CodeLoader<Dma>, Vec<u8>) {
+fn parts(cfg: &ModelConfig) -> (S, ConfigBytes, CodeLoader<Dma>, Vec<u8>, Vec<u8>) {
     let pci = pci_config(cfg);
     let sim = Sim::new(SofModel::new(cfg.clone()), DMA_BASE);
-    let l = loader(&sim, cfg.chip());
-    (sim, pci, l, file(cfg, 0x2000))
+    let l = if matches!(cfg.chip().boot, sof::Boot::SklClDma) {
+        // A 4 KiB code-loader buffer: several fills, each awaited.
+        CodeLoader::new(sim.alloc(4096, 128), sim.alloc(0x1000, 4096)).unwrap()
+    } else {
+        loader(&sim, cfg.chip())
+    };
+    (sim, pci, l, file(cfg, 0x2000), library_file(cfg, 0x1000))
 }
 
 fn show(t: &[Stamped], what: &dyn core::fmt::Display, from: usize, to: usize) {
@@ -103,14 +118,14 @@ fn show(t: &[Stamped], what: &dyn core::fmt::Display, from: usize, to: usize) {
 }
 
 fn audit_clean(cfg: &ModelConfig) {
-    let (sim, pci, mut l, f) = parts(cfg);
+    let (sim, pci, mut l, f, lib) = parts(cfg);
     let mut ctrl = Controller::new(
         Window::new(sim.mmio(), 0),
         Window::new(sim.mmio(), DSP_BAR),
         config_for(cfg),
     );
     let reply = sim
-        .run(scenario(&sim, &mut ctrl, &pci, &mut l, &f))
+        .run(scenario(&sim, &mut ctrl, &pci, &mut l, &f, &lib))
         .unwrap();
     assert_ne!(reply.len(), 0);
     let t = sim.records();
@@ -144,6 +159,11 @@ fn ace_ipc4_bring_up_and_exchange_pass_the_audits() {
     audit_clean(&ModelConfig::mtl());
 }
 
+#[test]
+fn skl_code_loader_dma_bring_up_passes_the_audits() {
+    audit_clean(&ModelConfig::skl());
+}
+
 /// Records the offset of every read made after the removal.
 struct LostReads<'a> {
     removal: &'a Removal,
@@ -167,7 +187,7 @@ impl Plan for LostReads<'_> {
 const HANG: Duration = Duration::from_secs(60);
 
 fn removed_after(cfg: &ModelConfig, k: u64) -> (sof::Result<Up>, u64, Vec<usize>, u64) {
-    let (sim, pci, mut l, f) = parts(cfg);
+    let (sim, pci, mut l, f, lib) = parts(cfg);
     let removal = Removal::after(k);
     let lost = LostReads {
         removal: &removal,
@@ -178,7 +198,7 @@ fn removed_after(cfg: &ModelConfig, k: u64) -> (sof::Result<Up>, u64, Vec<usize>
     let dsp = Faulty::new(Window::new(sim.mmio(), DSP_BAR), (&lost, &removal));
     let mut ctrl = Controller::new(hda, dsp, config_for(cfg));
     let r = sim
-        .run_within(HANG, scenario(&sim, &mut ctrl, &pci, &mut l, &f))
+        .run_within(HANG, scenario(&sim, &mut ctrl, &pci, &mut l, &f, &lib))
         .unwrap_or_else(|| panic!("sof: gone after {k} accesses hung"));
     let at = lost.at.take();
     (r, removal.accesses(), at, lost.last_read.get())
@@ -222,4 +242,9 @@ fn surprise_removal_at_every_access_is_gone_cavs() {
 #[test]
 fn surprise_removal_at_every_access_is_gone_ace() {
     sweep(&ModelConfig::mtl());
+}
+
+#[test]
+fn surprise_removal_at_every_access_is_gone_skl() {
+    sweep(&ModelConfig::skl());
 }

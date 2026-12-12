@@ -119,6 +119,12 @@ pub enum FwError {
         /// The region.
         index: u32,
     },
+    /// A CBMCU patch with fewer than two sections ("Invalid section
+    /// numbers").
+    CbSections {
+        /// Its `sec_num`.
+        count: u32,
+    },
 }
 
 impl fmt::Display for FwError {
@@ -130,6 +136,7 @@ impl fmt::Display for FwError {
             }
             Self::SectionBounds { index } => write!(f, "patch section {index} outside the file"),
             Self::RegionBounds { index } => write!(f, "RAM region {index} outside the file"),
+            Self::CbSections { count } => write!(f, "CBMCU patch with {count} sections"),
         }
     }
 }
@@ -628,6 +635,18 @@ impl<'a> Ram<'a> {
             option |= start::WORKING_PDA_CR4;
         }
         (option, over)
+    }
+
+    /// `mt76_connac_mcu_send_phy_ram_firmware()`'s `FW_START_REQ`: as
+    /// [`start`](Self::start) but for the DSP (`FW_START_WORKING_PDA_DSP`
+    /// instead of `_CR4`; the regions were downloaded with the WA mode).
+    #[must_use]
+    pub fn start_dsp(&self) -> (u32, u32) {
+        let (option, addr) = self.start();
+        (
+            (option & !start::WORKING_PDA_CR4) | start::WORKING_PDA_DSP,
+            addr,
+        )
     }
 
     /// The file.

@@ -298,3 +298,146 @@ fn reset_notify_decode() {
     assert_eq!(fatal, reason == reset_reason::FW_EXCEPTION_FATAL);
     assert!(min_dsecs > 0 && max_dsecs > 0);
 }
+
+/// `bnxt_alloc_ctx_pg_tbls()`'s levels: a shape exactly when there is
+/// something to back and a two-level table reaches it; the data pages
+/// cover the bytes with less than a page to spare; two levels exactly
+/// when more than one table's worth of pages or depth 2 was asked for;
+/// every table (top or second level) has at most 512 entries and the
+/// second-level tables cover the data pages.
+#[kani::proof]
+fn ctx_levels() {
+    use crate::ctx::{MAX_CTX_PAGES, MAX_CTX_TOTAL_PAGES, Shape};
+    let mem: u64 = kani::any();
+    let depth: u8 = kani::any();
+    kani::assume(mem <= (MAX_CTX_TOTAL_PAGES as u64 + 2) * PAGE as u64);
+    kani::assume(depth <= 3);
+    let n = mem.div_ceil(PAGE as u64);
+    match Shape::of(mem, depth) {
+        None => assert!(mem == 0 || n > MAX_CTX_TOTAL_PAGES as u64),
+        Some(s) => {
+            assert!(mem > 0 && n <= MAX_CTX_TOTAL_PAGES as u64);
+            let d = s.data_pages as u64;
+            assert!(d * PAGE as u64 >= mem && (d - 1) * (PAGE as u64) < mem);
+            assert_eq!(s.depth == 2, d > MAX_CTX_PAGES as u64 || depth > 1);
+            assert_eq!(s.depth == 0, d == 1 && depth == 0);
+            assert!(s.top_entries() <= MAX_CTX_PAGES);
+            if s.depth == 2 {
+                let t = s.tables as u64;
+                assert!(t * MAX_CTX_PAGES as u64 >= d && (t - 1) * (MAX_CTX_PAGES as u64) < d);
+            } else {
+                assert_eq!(s.tables, 0);
+            }
+            let top = u32::from(s.depth >= 1);
+            assert_eq!(s.pages(), top + s.tables + s.data_pages);
+        }
+    }
+}
+
+/// `bnxt_setup_ctxm_pg_tbls()`'s count stays in `[min, max]` (the maximum
+/// winning, as `clamp_t()`), and away from the bounds it is the smallest
+/// multiple at or above the request.
+#[kani::proof]
+fn ctx_entries() {
+    use crate::ctx::entries_for;
+    use crate::wire::bs::CtxCaps;
+    let want: u32 = kani::any();
+    let mult: u8 = kani::any();
+    let min: u32 = kani::any();
+    let max: u32 = kani::any();
+    kani::assume(mult <= 16);
+    let c = CtxCaps {
+        entry_multiple: mult,
+        min_entries: min,
+        max_entries: max,
+        ..CtxCaps::default()
+    };
+    let e = entries_for(&c, want);
+    assert!(e <= max);
+    if min <= max {
+        assert!(e >= min);
+    }
+    if e != min && e != max {
+        assert!(e >= want);
+        if mult > 0 {
+            assert_eq!(e % u32::from(mult), 0);
+            assert!(e - want < u32::from(mult));
+        } else {
+            assert_eq!(e, want);
+        }
+    }
+}
+
+/// Context page-table entries are valid, keep the page address and never
+/// carry a ring's `LAST` bits; the attribute byte is 4 KiB pages and the
+/// depth.
+#[kani::proof]
+fn ctx_entries_and_attrs() {
+    use crate::ctx::ctx_pte;
+    use crate::wire::bs::pg_attr;
+    let addr: u64 = kani::any::<u64>() & !0xfff;
+    let e = ctx_pte(addr);
+    assert_eq!(e & !0xfff, addr);
+    assert!(e & PTE_VALID != 0);
+    assert_eq!(e & (PTE_LAST | PTE_NEXT_TO_LAST), 0);
+    let d: u8 = kani::any();
+    let a = pg_attr(d);
+    assert_eq!(a & 0xf0, 0);
+    assert_eq!(a, d.min(2));
+}
+
+/// The arena layout: every instance of every planned type starts where the
+/// previous one ends, so no two tables share a page and all of them fit
+/// in the plan's page count.
+#[kani::proof]
+#[kani::unwind(10)]
+fn ctx_arena_is_disjoint() {
+    use crate::ctx::{CtxKind, CtxPlan, KINDS, Planned, Shape};
+    use crate::wire::bs::CtxCaps;
+    let kidx = kani::any::<usize>() % KINDS;
+    let mut p = CtxPlan::default();
+    let mut total = 0u64;
+    for i in 0..KINDS {
+        let used: bool = kani::any();
+        let depth: u8 = kani::any();
+        let data: u32 = kani::any();
+        let tables: u32 = kani::any();
+        // One instance everywhere but the kind under test, which has up
+        // to eight (the fast-path TQM rings).
+        let bmap: u32 = if i == kidx {
+            u32::from(kani::any::<u8>())
+        } else {
+            0
+        };
+        kani::assume(depth <= 2 && data >= 1 && data <= 1 << 18 && tables <= 512);
+        let caps = CtxCaps {
+            instance_bmap: bmap,
+            ..CtxCaps::default()
+        };
+        p.kinds[i] = Planned {
+            used,
+            caps,
+            entries: 1,
+            shape: Shape {
+                depth,
+                data_pages: data,
+                tables,
+            },
+        };
+        total += p.kinds[i].pages();
+    }
+    p.pages = total;
+    let k = CtxKind::ALL[kidx];
+    let pl = *p.get(k);
+    kani::assume(pl.used);
+    let inst: u32 = kani::any();
+    kani::assume(inst < pl.caps.instances());
+    let start = p.first_page(k, inst);
+    let end = start + u64::from(pl.shape.pages());
+    assert!(end <= p.pages);
+    if inst + 1 < pl.caps.instances() {
+        assert_eq!(p.first_page(k, inst + 1), end);
+    } else if (k as usize) + 1 < KINDS {
+        assert_eq!(p.first_page(CtxKind::ALL[k as usize + 1], 0), end);
+    }
+}

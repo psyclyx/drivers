@@ -77,6 +77,12 @@ fn open(sim: &S, ctrl: &mut Ctrl) -> Pair {
         d.generation,
         d.caps.mac
     );
+    if let Some(p) = d.backing_store {
+        println!(
+            "backing store: {} context pages, CFG enables {:#x}",
+            p.pages, p.enables
+        );
+    }
     sim.run(ctrl.reserve(
         sim,
         Resources {
@@ -220,6 +226,8 @@ fn main() {
     let cfg = Config::for_pci(PciKey::new(PciId::new(BROADCOM, 0x1750))).unwrap();
     println!("{}", cfg.board.name);
     let mut ctrl = Controller::new(sim.mmio(), sim.alloc(DMA_BYTES, 4096), cfg).unwrap();
+    // Thor keeps its contexts in host memory: 64 pages is plenty here.
+    ctrl.set_context_memory(sim.alloc(64 * 4096, 4096)).unwrap();
     let mut p = open(&sim, &mut ctrl);
     let mac = ctrl.detected().mac().octets();
 

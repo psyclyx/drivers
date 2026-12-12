@@ -23,20 +23,24 @@
 //! | [`Gadget::dequeue`] | `dwc3_gadget_ep_dequeue()` |
 //! | [`Gadget::flush`] | `dwc3_remove_requests()` |
 //! | [`Gadget::set_halt`] / [`clear_halt`](Gadget::clear_halt) | `__dwc3_gadget_ep_set_halt()` |
+//! | [`Gadget::start_isoc`] | `__dwc3_gadget_start_isoc()`, `dwc3_gadget_start_isoc_quirk()` |
+//! | [`Gadget::end_transfer`] | `dwc3_stop_active_transfer(dep, false, true)` |
+//! | [`Gadget::restart_stream`] | `dwc3_nostream_work()` |
+//! | [`Gadget::check_config`] | `dwc3_gadget_check_config()`; the resize inside [`enable`](Gadget::enable) is `dwc3_gadget_resize_tx_fifos()` |
 
 use hw::wait::{self, Paced};
 use hw::{Barrier, Diag, DmaBuffer, Fence, Hal, Mmio, Segment, Sleep, lifecycle, log};
 use usb::wire::ch9::{self, SetupPacket, Speed, feature, request};
 
-use crate::ctrl::{Timeouts, enable_susphy, soft_reset};
+use crate::ctrl::{Retries, Timeouts, enable_susphy, soft_reset};
 use crate::ep::{Completion, Endpoint, Status};
-use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
+use crate::error::{Error, Fault, Invalid, Result, Wait};
 use crate::event::EventBuffer;
 use crate::quirks::{Properties, Quirks};
 use crate::regs::{
     DALEPENA, DCFG, DCFG1, DCFG1_DIS_MST_ENH, DCTL, DEPCMD, DEPCMDPAR0, DEPCMDPAR1, DEPCMDPAR2,
     DEV_IMOD, DEVTEN, DGCMD, DGCMDPAR, DSTS, Dcfg, Dctl, Depcmd, Devten, Dgcmd, Dsts, GEVNTCOUNT,
-    GRXTHRCFG, GRXTHRCFG31_PKTCNTSEL, GUSB2PHYCFG, Gevntcount, Grxthrcfg, Gusb2phycfg,
+    GRXTHRCFG, GRXTHRCFG31_PKTCNTSEL, GTXFIFOSIZ, GUSB2PHYCFG, Gevntcount, Grxthrcfg, Gusb2phycfg,
 };
 use crate::wire::cmd::{
     CmdDone, CmdStatus, ConfigAction, DEPCMD_ENDTRANSFER, DEPCMD_STARTTRANSFER, EpCmd, EpConfig,
@@ -48,6 +52,7 @@ use crate::wire::event::{
 };
 use crate::wire::hwparams::{self, HwParams, Ip, PowerOpt, SspRate, Version, rev};
 use crate::wire::trb::{TRB_SIZE, Trb, TrbCtrl, TrbStatus, TrbType};
+use crate::wire::{fifo, isoc};
 
 /// Bytes of the control endpoint's memory: two TRBs (the SETUP packet is
 /// written over the first, as Linux points the SETUP TRB at itself), a
@@ -83,6 +88,8 @@ pub struct GadgetInfo {
     pub imod_interval: u16,
     /// The wait bounds.
     pub timeouts: Timeouts,
+    /// The retry counts.
+    pub retries: Retries,
     /// USB 2 ports.
     pub usb2_ports: u8,
     /// USB 3 ports.
@@ -249,6 +256,32 @@ pub enum Kick {
     Starting,
     /// Nothing on the ring to start.
     Idle,
+    /// Isochronous, not started, a request waiting since an XferNotReady
+    /// found none: call [`Gadget::start_isoc`] now.
+    IsocStart,
+    /// Isochronous, not started: the controller's XferNotReady (an
+    /// [`EpUpdate::start_isoc`](crate::ep::EpUpdate)) will tell the frame
+    /// to start at.
+    IsocWait,
+}
+
+/// What [`Gadget::start_isoc`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IsocStart {
+    /// The transfer starts at this (micro)frame.
+    Started {
+        /// The Start Transfer parameter.
+        frame: u16,
+    },
+    /// Nothing queued (`DWC3_EP_PENDING_REQUEST`): the next
+    /// [`Gadget::kick`] answers [`Kick::IsocStart`].
+    NoRequests,
+    /// Not started this time (Bus Expiry on every attempt and End Transfer
+    /// issued, or the STAR 9001202023 probe ended a test transfer): the
+    /// next XferNotReady tries again.
+    Retry,
+    /// Disconnected, disabled, or a transfer already started or ending.
+    Ignored,
 }
 
 /// What [`Gadget::clear_halt`] did.
@@ -422,6 +455,14 @@ pub struct Gadget<M, D> {
     self_powered: bool,
     isoch_delay: u16,
     sel: Option<SelTiming>,
+    /// `dwc->last_fifo_depth`: TX RAM words given out.
+    last_fifo_depth: u32,
+    /// `dwc->num_ep_resized`.
+    num_ep_resized: u32,
+    /// `dwc->max_cfg_eps`: most IN endpoints of any configuration.
+    max_cfg_eps: u32,
+    /// `DWC3_EP_TXFIFO_RESIZED`, a bit per physical endpoint.
+    fifo_resized: u32,
 }
 
 const fn bit(ep: u8) -> u32 {
@@ -472,6 +513,10 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             self_powered: false,
             isoch_delay: 0,
             sel: None,
+            last_fifo_depth: 0,
+            num_ep_resized: 0,
+            max_cfg_eps: 0,
+            fifo_resized: 0,
         })
     }
 
@@ -721,6 +766,22 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         ep: u8,
         cmd: EpCmd,
     ) -> Result<CmdDone> {
+        let done = self.command_done(hal, ep, cmd).await?;
+        match done.status {
+            CmdStatus::Ok => Ok(done),
+            status => Err(Fault::Command { ep, status }.into()),
+        }
+    }
+
+    /// [`command`](Self::command) returning whatever status the command
+    /// finished with (Linux reads the transfer index after a failed Start
+    /// Transfer too, and treats Bus Expiry as "try later").
+    async fn command_done<H: Hal + ?Sized>(
+        &mut self,
+        hal: &H,
+        ep: u8,
+        cmd: EpCmd,
+    ) -> Result<CmdDone> {
         let silent_end = cmd.encode().is_silent_end();
         if self.submit(hal, ep, cmd)? == Submitted::Done {
             return Ok(CmdDone {
@@ -742,10 +803,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         if silent_end {
             hal.sleep(self.t().end_transfer_settle).await;
         }
-        match done.status {
-            CmdStatus::Ok => Ok(done),
-            status => Err(Fault::Command { ep, status }.into()),
-        }
+        Ok(done)
     }
 
     /// `dwc3_send_gadget_generic_command()`, waited out under
@@ -1070,6 +1128,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         let r = r.and(self.guard_exit());
         // __dwc3_gadget_stop()
         self.regs.write(DEVTEN, Devten(0));
+        self.max_cfg_eps = 0;
         self.ep0_disable();
         self.usb = UsbState::NotAttached;
         let to = if r.is_ok() {
@@ -1671,6 +1730,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
                         return Err(Error::Gone);
                     }
                     hw::ignore(hal, Wait::EpCommand(0), r);
+                    self.clear_tx_fifos()?;
                     Std::Delegate(Delegated::SetConfiguration(s.value as u8))
                 }
                 UsbState::Configured => Std::Delegate(Delegated::SetConfiguration(s.value as u8)),
@@ -2096,10 +2156,20 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         Ok(n)
     }
 
-    /// `__dwc3_gadget_ep_enable()` with `DWC3_DEPCFG_ACTION_INIT`: Set
-    /// Endpoint Configuration, Set Transfer Resource, `DALEPENA`, the ring
-    /// with its Link TRB, and Start Transfer on a no-op TRB "so we can
-    /// always rely on No Response Update Transfer".
+    fn superspeed(&self) -> bool {
+        matches!(self.speed, Some(Speed::Super | Speed::SuperPlus))
+    }
+
+    /// `__dwc3_gadget_ep_enable()` with `DWC3_DEPCFG_ACTION_INIT`: the TX
+    /// FIFO resize (`tx-fifo-resize`), Set Endpoint Configuration (stream
+    /// capable when the endpoint has streams), Set Transfer Resource,
+    /// `DALEPENA`, the ring with its Link TRB, and for bulk and interrupt
+    /// Start Transfer on a no-op TRB "so we can always rely on No Response
+    /// Update Transfer". A stream endpoint's no-op transfer is ended at
+    /// once (so the first real Start Transfer makes the controller send
+    /// ERDY); its End Transfer completes through [`Endpoint::on_event`].
+    /// An isochronous endpoint is not started: "Isochronous endpoints
+    /// should NEVER be prestarted".
     pub async fn enable<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
         &mut self,
         hal: &H,
@@ -2109,16 +2179,16 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         if self.enabled & bit(n) != 0 {
             return Err(Invalid::Endpoint(n).into());
         }
-        let ss = matches!(self.speed, Some(Speed::Super | Speed::SuperPlus));
+        self.resize_tx_fifo(ep)?;
         let cfg = EpConfig {
             number: n,
             kind: ep.kind(),
             max_packet: ep.max_packet(),
             max_burst: ep.max_burst(),
             interval: ep.descriptor().interval,
-            superspeed: ss,
+            superspeed: self.superspeed(),
             full_speed: self.speed == Some(Speed::Full),
-            streams: false,
+            streams: ep.has_streams(),
             action: ConfigAction::Init,
         };
         self.command(hal, n, EpCmd::SetEpConfig(cfg)).await?;
@@ -2132,12 +2202,30 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         self.regs.modify(DALEPENA, |v| v | bit(n));
         let bounce = self.mem.bus_addr().0 + BOUNCE as u64;
         ep.reset_ring(hal, bounce);
+        ep.interval = cfg.service_interval();
+        ep.high_speed = self.speed == Some(Speed::High);
+        ep.stream_capable = cfg.streams && ep.kind() == EpType::Bulk;
+        ep.mst = self.info.hwparams.mst_capable();
+        if ep.kind() == EpType::Isochronous {
+            return Ok(());
+        }
         let trb = ep.trb_addr(0);
         let d = self
             .command(hal, n, EpCmd::StartTransfer { trb, param: 0 })
             .await?;
         ep.started = true;
         ep.resource = d.resource;
+        if ep.stream_capable {
+            // "issue a no-op TRB as normal, but end it immediately. As a
+            // result, when the function driver queues the request, the
+            // next START_TRANSFER command will cause the controller to
+            // generate an ERDY to initiate the stream."
+            self.stop_transfer(hal, ep).await?;
+            // "All stream eps will reinitiate stream on NoStream
+            // rejection", except IN endpoints of a core with
+            // TXF_FLUSH_BYPASS, which restart by themselves.
+            ep.force_restart_stream = !ep.is_in() || !self.info.hwparams.txf_flush_bypass();
+        }
         Ok(())
     }
 
@@ -2157,10 +2245,7 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     {
         let n = self.check_ep(ep)?;
         if self.halted & bit(n) != 0 {
-            let cpi = self.clear_pending_in(
-                n,
-                matches!(self.speed, Some(Speed::Super | Speed::SuperPlus)),
-            );
+            let cpi = self.clear_pending_in(n, self.superspeed());
             let r = self
                 .command(
                     hal,
@@ -2183,6 +2268,30 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         Ok(())
     }
 
+    /// Collect a Start or Update Transfer [`kick`](Self::kick) left
+    /// outstanding, waiting under [`Timeouts::ep_cmd`]. A command that
+    /// finished with an error status is not an error here (the caller
+    /// is about to end the transfer anyway).
+    async fn settle_kick<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+    ) -> Result<()> {
+        if !ep.start_submitted && !ep.update_submitted {
+            return Ok(());
+        }
+        let n = ep.number();
+        let r = wait::until(hal, Wait::EpCommand(n), self.t().ep_cmd, || {
+            self.poll_start(ep).transpose()
+        })
+        .await;
+        match r {
+            Ok(Ok(()) | Err(Error::Device(_))) => Ok(()),
+            Ok(Err(e)) => Err(e),
+            Err(w) => Err(w.into()),
+        }
+    }
+
     /// `dwc3_remove_requests()`: end the transfer (no interrupt, 1 ms
     /// settle) and give every request back [`Status::Shutdown`]. For a bus
     /// reset or disconnect ([`Handled::Reset`], [`Handled::Disconnected`])
@@ -2199,6 +2308,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         F: FnMut(Completion),
     {
         let n = self.check_ep(ep)?;
+        if ep.update_submitted {
+            self.settle_kick(hal, ep).await?;
+        }
         if ep.started && !ep.end_pending {
             let cmd = EpCmd::EndTransfer {
                 resource: ep.resource,
@@ -2214,15 +2326,24 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             ep.resource = 0;
         }
         ep.start_submitted = false;
+        ep.start_superseded = false;
+        ep.update_submitted = false;
         ep.end_pending = false;
+        ep.pending_request = false;
+        ep.wait_transfer_complete = false;
         ep.giveback_all(Status::Shutdown, complete);
         Ok(())
     }
 
     /// `__dwc3_gadget_kick_transfer()` after [`Endpoint::queue`]: a No
-    /// Response Update Transfer when the transfer is started; Start
-    /// Transfer at the first request's TRB when it is not (collected by the
-    /// next kick or [`poll_start`](Self::poll_start)). Sync, no waiting.
+    /// Response Update Transfer when the transfer is started (an Update
+    /// Transfer that responds on an isochronous endpoint); Start Transfer
+    /// at the first request's TRB when it is not, with the first
+    /// request's stream id on a stream endpoint. Either is collected by
+    /// the next kick or [`poll_start`](Self::poll_start). An isochronous
+    /// endpoint is never started here: [`Kick::IsocStart`] asks for
+    /// [`start_isoc`](Self::start_isoc), [`Kick::IsocWait`] waits for the
+    /// controller's XferNotReady. Sync, no waiting.
     pub fn kick<B: Barrier + ?Sized, D2: DmaBuffer, const N: usize>(
         &mut self,
         hal: &B,
@@ -2233,65 +2354,93 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
             return Err(Invalid::NotEnabled.into());
         }
         if ep.end_pending {
-            // Linux sets DWC3_EP_DELAY_START; the owner kicks after the
-            // End Transfer completion.
+            // Linux sets DWC3_EP_DELAY_START; the End Transfer completion
+            // asks for the kick (EpUpdate::restart).
             return Ok(Kick::Idle);
         }
-        if ep.start_submitted {
+        if ep.start_submitted || ep.update_submitted {
             match self.poll_start(ep)? {
                 Some(()) => {}
                 None => return Err(Invalid::CommandBusy(n).into()),
             }
         }
+        let isoc = ep.kind() == EpType::Isochronous;
         if ep.started {
-            self.submit(
+            if ep.wait_transfer_complete {
+                // DWC3_EP_WAIT_TRANSFER_COMPLETE: the stream's transfer
+                // ends with its LST TRB; nothing is added to it.
+                return Ok(Kick::Idle);
+            }
+            let s = self.submit(
                 hal,
                 n,
                 EpCmd::UpdateTransfer {
                     resource: ep.resource,
-                    isochronous: false,
+                    isochronous: isoc,
                 },
             )?;
+            ep.update_submitted = s == Submitted::Pending;
+            ep.mark_stream_wait();
             return Ok(Kick::Updated);
+        }
+        if isoc {
+            // "Isochronous endpoints should NEVER be prestarted."
+            return Ok(if ep.pending_request && ep.in_flight() > 0 {
+                Kick::IsocStart
+            } else {
+                Kick::IsocWait
+            });
         }
         if ep.in_flight() == 0 {
             return Ok(Kick::Idle);
         }
         let trb = ep.start_trb();
-        self.submit(hal, n, EpCmd::StartTransfer { trb, param: 0 })?;
+        let param = if ep.stream_capable {
+            ep.head_stream()
+        } else {
+            0
+        };
+        self.submit(hal, n, EpCmd::StartTransfer { trb, param })?;
         ep.start_submitted = true;
+        ep.mark_stream_wait();
         Ok(Kick::Starting)
     }
 
-    /// Collect a Start Transfer [`kick`](Self::kick) issued: `Some(())`
-    /// once done (the endpoint is started, its resource index read),
-    /// `None` while still active.
+    /// Collect a Start (or responding Update) Transfer [`kick`](Self::kick)
+    /// issued: `Some(())` once done (a started endpoint has its resource
+    /// index), `None` while still active.
     pub fn poll_start<D2: DmaBuffer, const N: usize>(
         &mut self,
         ep: &mut Endpoint<D2, N>,
     ) -> Result<Option<()>> {
-        if !ep.start_submitted {
+        if !ep.start_submitted && !ep.update_submitted {
             return Ok(Some(()));
         }
         match self.poll(ep.number()) {
             None => Ok(None),
             Some(Err(e)) => {
                 ep.start_submitted = false;
+                ep.start_superseded = false;
+                ep.update_submitted = false;
                 Err(e)
             }
             Some(Ok(d)) => {
+                let starting = ep.start_submitted && !ep.start_superseded;
                 ep.start_submitted = false;
-                ep.resource = d.resource;
-                if d.kind == DEPCMD_STARTTRANSFER && d.status == CmdStatus::Ok {
-                    ep.started = true;
-                    Ok(Some(()))
-                } else {
-                    Err(Fault::Command {
+                ep.start_superseded = false;
+                ep.update_submitted = false;
+                if d.status != CmdStatus::Ok {
+                    return Err(Fault::Command {
                         ep: d.ep,
                         status: d.status,
                     }
-                    .into())
+                    .into());
                 }
+                if starting && d.kind == DEPCMD_STARTTRANSFER {
+                    ep.resource = d.resource;
+                    ep.started = true;
+                }
+                Ok(Some(()))
             }
         }
     }
@@ -2314,27 +2463,42 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         Ok(())
     }
 
+    /// `dwc3_stop_active_transfer(dep, false, true)`: End Transfer with an
+    /// interrupt when a transfer is started and none is ending; its
+    /// completion comes through [`Endpoint::on_event`]. For an isochronous
+    /// endpoint whose ring ran dry ([`EpUpdate::end_transfer`](crate::ep::EpUpdate)).
+    pub async fn end_transfer<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+    ) -> Result<()> {
+        self.stop_transfer(hal, ep).await
+    }
+
     /// `dwc3_stop_active_transfer(dep, false, true)`.
     async fn stop_transfer<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
         &mut self,
         hal: &H,
         ep: &mut Endpoint<D2, N>,
     ) -> Result<()> {
-        let n = self.check_ep(ep)?;
-        if ep.start_submitted {
-            let r = wait::until(hal, Wait::EpCommand(n), self.t().ep_cmd, || {
-                self.poll_start(ep).transpose()
-            })
-            .await;
-            match r {
-                Ok(Ok(()) | Err(Error::Device(_))) => {}
-                Ok(Err(e)) => return Err(e),
-                Err(w) => return Err(w.into()),
-            }
-        }
+        self.check_ep(ep)?;
+        self.settle_kick(hal, ep).await?;
         if !ep.started || ep.end_pending {
             return Ok(());
         }
+        self.end_with_interrupt(hal, ep).await
+    }
+
+    /// `__dwc3_stop_active_transfer(dep, false, true)`: End Transfer with
+    /// `CMDIOC` on the endpoint's resource index, whether or not a
+    /// transfer is started (the isochronous Bus Expiry path ends what the
+    /// failed Start Transfers left).
+    async fn end_with_interrupt<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+    ) -> Result<()> {
+        let n = ep.number();
         let cmd = EpCmd::EndTransfer {
             resource: ep.resource,
             force: false,
@@ -2346,9 +2510,354 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         Ok(())
     }
 
+    // ---- isochronous -----------------------------------------------------
+
+    /// `__dwc3_gadget_start_isoc()`, after an XferNotReady
+    /// ([`EpUpdate::start_isoc`](crate::ep::EpUpdate)) or a
+    /// [`Kick::IsocStart`]: bring the event's frame number up to date with
+    /// `DSTS.SOFFN` (high speed and up, `bInterval` ≤ 14), then Start
+    /// Transfer up to [`Retries::isoc_start`] intervals further into the
+    /// future while the controller answers Bus Expiry; after the last, End
+    /// Transfer and wait for the next XferNotReady. On DWC_usb31 1.70a and
+    /// earlier at USB 2 speeds an IN endpoint first finds the frame
+    /// number's bits 15:14 by experiment (STAR 9001202023,
+    /// `dwc3_gadget_start_isoc_quirk()`, unless
+    /// [`Quirks::DIS_START_TRANSFER`]). A Start Transfer failing otherwise
+    /// gives the requests back [`Status::ConnReset`] through `complete`
+    /// and reports the failure.
+    pub async fn start_isoc<H, D2, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+        complete: &mut F,
+    ) -> Result<IsocStart>
+    where
+        H: Hal + ?Sized,
+        D2: DmaBuffer,
+        F: FnMut(Completion),
+    {
+        self.check_ep(ep)?;
+        if ep.kind() != EpType::Isochronous {
+            return Err(Invalid::EndpointType.into());
+        }
+        // "During a device-initiated disconnect, a late xferNotReady event
+        // can be generated ... Ignore it". A started (or ending) transfer
+        // is not started again.
+        if !self.connected || !ep.enabled || ep.started || ep.end_pending {
+            return Ok(IsocStart::Ignored);
+        }
+        if ep.in_flight() == 0 {
+            ep.pending_request = true;
+            return Ok(IsocStart::NoRequests);
+        }
+        let v = self.info.version;
+        if !self.has(Quirks::DIS_START_TRANSFER)
+            && (v.is_prior(Ip::Dwc31, rev::DWC31_170A)
+                || v.type_is_within(
+                    Ip::Dwc31,
+                    rev::DWC31_170A,
+                    rev::VERSIONTYPE_EA01,
+                    rev::VERSIONTYPE_EA06,
+                ))
+            && self.usb2_speed()
+            && ep.is_in()
+        {
+            return self.start_isoc_quirk(hal, ep, complete).await;
+        }
+        let b_interval = ep.descriptor().interval;
+        if b_interval <= 14
+            && matches!(
+                self.speed,
+                Some(Speed::High | Speed::Super | Speed::SuperPlus)
+            )
+        {
+            let s: Dsts = self.regs.read(DSTS);
+            if s.is_all_ones() {
+                return Err(Error::Gone);
+            }
+            ep.frame_number = isoc::refresh_frame(ep.frame_number, s.get(Dsts::SOFFN));
+        }
+        for i in 0..self.info.retries.isoc_start {
+            let ahead = isoc::future_interval(i, b_interval);
+            ep.frame_number = isoc::align_frame(ep.frame_number, ep.interval, ahead);
+            if self.start_isoc_transfer(hal, ep, complete).await? {
+                return Ok(IsocStart::Started {
+                    frame: ep.frame_number as u16,
+                });
+            }
+        }
+        // "After a number of unsuccessful start attempts due to bus-expiry
+        // status, issue END_TRANSFER command and retry on the next
+        // XferNotReady event."
+        self.end_with_interrupt(hal, ep).await?;
+        Ok(IsocStart::Retry)
+    }
+
+    /// `__dwc3_gadget_kick_transfer()` starting an isochronous transfer at
+    /// `ep.frame_number`: `Ok(true)` started, `Ok(false)` Bus Expiry.
+    async fn start_isoc_transfer<H, D2, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+        complete: &mut F,
+    ) -> Result<bool>
+    where
+        H: Hal + ?Sized,
+        D2: DmaBuffer,
+        F: FnMut(Completion),
+    {
+        let n = ep.number();
+        let cmd = EpCmd::StartTransfer {
+            trb: ep.start_trb(),
+            param: ep.frame_number as u16,
+        };
+        let d = self.command_done(hal, n, cmd).await?;
+        ep.resource = d.resource;
+        match d.status {
+            CmdStatus::Ok => {
+                ep.started = true;
+                ep.pending_request = false;
+                Ok(true)
+            }
+            CmdStatus::BusExpiry => Ok(false),
+            status => {
+                // "dwc3_stop_active_transfer(); move every started request
+                // to the cancelled list; give them back" (nothing started,
+                // so no End Transfer is pending).
+                ep.cancel_all(Status::ConnReset);
+                ep.giveback_cancelled(complete);
+                Err(Fault::Command { ep: n, status }.into())
+            }
+        }
+    }
+
+    /// `dwc3_gadget_start_isoc_quirk()` (STAR 9001202023): Start Transfer
+    /// on the bounce buffer with bits 15:14 = `'b00`, then `'b01`; a test
+    /// that passes is ended and the next XferNotReady continues; once both
+    /// are known, the right bits start the real transfer.
+    async fn start_isoc_quirk<H, D2, F, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+        complete: &mut F,
+    ) -> Result<IsocStart>
+    where
+        H: Hal + ?Sized,
+        D2: DmaBuffer,
+        F: FnMut(Completion),
+    {
+        let n = ep.number();
+        let bounce = self.mem.bus_addr().0 + BOUNCE as u64;
+        let mut last_ok = true;
+        while ep.combo < 2 {
+            let f = isoc::quirk_frame(ep.frame_number, ep.combo, ep.interval);
+            let cmd = EpCmd::StartTransfer {
+                trb: bounce,
+                param: f as u16,
+            };
+            let d = self.command_done(hal, n, cmd).await?;
+            ep.resource = d.resource;
+            let ok = d.status == CmdStatus::Ok;
+            // "Redo if some other failure beside bus-expiry is received".
+            if !ok && d.status != CmdStatus::BusExpiry {
+                ep.test0_ok = false;
+                ep.combo = 0;
+                return Ok(IsocStart::Retry);
+            }
+            if ep.combo == 0 {
+                ep.test0_ok = ok;
+            }
+            ep.combo += 1;
+            last_ok = ok;
+            if ok {
+                // "End the transfer if the START_TRANSFER command is
+                // successful to wait for the next XferNotReady to test the
+                // command again".
+                ep.started = true;
+                self.stop_transfer(hal, ep).await?;
+                return Ok(IsocStart::Retry);
+            }
+        }
+        let combo = isoc::quirk_combo(ep.test0_ok, last_ok);
+        ep.frame_number = isoc::quirk_frame(ep.frame_number, combo, ep.interval);
+        ep.test0_ok = false;
+        ep.combo = 0;
+        if self.start_isoc_transfer(hal, ep, complete).await? {
+            Ok(IsocStart::Started {
+                frame: ep.frame_number as u16,
+            })
+        } else {
+            Ok(IsocStart::Retry)
+        }
+    }
+
+    // ---- streams ---------------------------------------------------------
+
+    /// `dwc3_nostream_work()`, [`Timeouts::nostream_restart`] after an
+    /// [`EpUpdate::nostream`](crate::ep::EpUpdate): unless the host primed
+    /// the stream meanwhile (or the NoStream was the one End Transfer
+    /// causes, or no stream transfer is waiting to complete on a core
+    /// without multi-stream transfers), force the stream to restart:
+    /// `DGCMD` Set Endpoint Prime on DWC_usb32 1.00a and later, otherwise
+    /// End Transfer, whose completion asks for the restarting
+    /// [`kick`](Self::kick) ([`EpUpdate::restart`](crate::ep::EpUpdate)).
+    pub async fn restart_stream<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
+        &mut self,
+        hal: &H,
+        ep: &mut Endpoint<D2, N>,
+    ) -> Result<()> {
+        let n = self.check_ep(ep)?;
+        if !ep.stream_capable
+            || ep.stream_primed
+            || ep.ignore_next_nostream
+            || (!ep.mst && !ep.wait_transfer_complete)
+        {
+            ep.ignore_next_nostream = false;
+            return Ok(());
+        }
+        // "force to reinitiate the stream until the host is ready instead
+        // of waiting for the host to prime the endpoint."
+        if self.v().is_within(Ip::Dwc32, rev::DWC32_100A, rev::ANY) {
+            let r = self
+                .generic_command(hal, dgcmd::SET_ENDPOINT_PRIME, u32::from(n))
+                .await;
+            if r == Err(Error::Gone) {
+                return Err(Error::Gone);
+            }
+            hw::ignore(hal, Wait::GenericCommand, r);
+            ep.ignore_next_nostream = false;
+            return Ok(());
+        }
+        self.stop_transfer(hal, ep).await
+    }
+
+    // ---- TX FIFOs ----------------------------------------------------------
+
+    fn txfifosiz0(&self) -> Result<u32> {
+        let r: u32 = self.regs.read(GTXFIFOSIZ.at(0, 4));
+        if r == u32::MAX {
+            return Err(Error::Gone);
+        }
+        Ok(r)
+    }
+
+    fn fifo_sizing(&self) -> (u32, bool) {
+        let v = self.v();
+        (
+            self.info.hwparams.mdwidth(v.ip),
+            v.is_prior(Ip::Dwc3, rev::DWC3_290A),
+        )
+    }
+
+    /// `dwc3_gadget_check_config()`: with `tx-fifo-resize`, can a
+    /// configuration with `in_eps` IN endpoints give each a packet's TX
+    /// FIFO? Remembers the largest count (`dwc->max_cfg_eps`), which the
+    /// resizing reserves room for. The caller (the composite layer) asks
+    /// before it binds a configuration.
+    pub fn check_config(&mut self, in_eps: u32) -> Result<()> {
+        if !self.has(Quirks::TX_FIFO_RESIZE) || in_eps <= self.max_cfg_eps {
+            return Ok(());
+        }
+        self.max_cfg_eps = in_eps;
+        let (mdwidth, prior) = self.fifo_sizing();
+        let have = fifo::ram_depth(&self.info.hwparams, self.txfifosiz0()?);
+        if fifo::fits(have, mdwidth, prior, in_eps) {
+            Ok(())
+        } else {
+            let need = fifo::tx_fifo_size(mdwidth, in_eps, prior).saturating_add(in_eps);
+            Err(Invalid::TxFifo { need, have }.into())
+        }
+    }
+
+    /// `dwc3_gadget_clear_tx_fifos()` (SET_CONFIGURATION in the Address
+    /// state): ep0 IN's FIFO stays, every other IN endpoint's is zeroed
+    /// (keeping `TXFRAMNUM` on DWC_usb31+).
+    fn clear_tx_fifos(&mut self) -> Result<()> {
+        if !self.has(Quirks::TX_FIFO_RESIZE) {
+            return Ok(());
+        }
+        let dwc3 = self.v().is_ip(Ip::Dwc3);
+        let size = self.txfifosiz0()?;
+        self.last_fifo_depth = size
+            & if dwc3 {
+                fifo::TXFDEP_DWC3
+            } else {
+                fifo::TXFDEP_DWC31
+            };
+        let top = self.num_eps().min(32) as usize;
+        for num in (3..top).step_by(2) {
+            let r = GTXFIFOSIZ.at(num >> 1, 4);
+            // "Don't change TXFRAMNUM on usb31 version"
+            let v = if dwc3 {
+                0
+            } else {
+                let cur: u32 = self.regs.read(r);
+                if cur == u32::MAX {
+                    return Err(Error::Gone);
+                }
+                cur & fifo::TXFRAMNUM
+            };
+            self.regs.write(r, v);
+        }
+        self.fifo_resized = 0;
+        self.num_ep_resized = 0;
+        Ok(())
+    }
+
+    /// `dwc3_gadget_resize_tx_fifos()`: an IN endpoint other than ep0, not
+    /// yet resized, gets room for its burst (SuperSpeed), its `mult`
+    /// (high-speed isochronous) or two packets (bulk at USB 2 speeds), at
+    /// most [`Properties::tx_fifo_max_num`], after one packet is reserved
+    /// for every IN endpoint still to come.
+    fn resize_tx_fifo<D2: DmaBuffer, const N: usize>(
+        &mut self,
+        ep: &Endpoint<D2, N>,
+    ) -> Result<()> {
+        let n = ep.number();
+        if !self.has(Quirks::TX_FIFO_RESIZE)
+            || !ep.is_in()
+            || n <= 1
+            || self.fifo_resized & bit(n) != 0
+        {
+            return Ok(());
+        }
+        let r0 = self.txfifosiz0()?;
+        let ram = fifo::ram_depth(&self.info.hwparams, r0);
+        let (mdwidth, prior) = self.fifo_sizing();
+        let want = fifo::num_fifos(
+            self.speed,
+            ep.kind(),
+            ep.max_burst(),
+            ep.mult(),
+            self.info.props.tx_fifo_max_num,
+        );
+        let one = fifo::tx_fifo_size(mdwidth, 1, prior);
+        let budget = fifo::FifoBudget {
+            ram_depth: ram,
+            fifo: one,
+            unsized_eps: self.max_cfg_eps.saturating_sub(self.num_ep_resized),
+            last_depth: self.last_fifo_depth,
+            fifo0_start: r0 & fifo::TXFSTADDR,
+            dwc3: self.v().is_ip(Ip::Dwc3),
+        };
+        let Some((reg, last)) = budget.resize(want) else {
+            return Err(Invalid::TxFifo {
+                need: self.last_fifo_depth.saturating_add(one + 1),
+                have: ram,
+            }
+            .into());
+        };
+        self.regs.write(GTXFIFOSIZ.at(usize::from(n >> 1), 4), reg);
+        self.last_fifo_depth = last;
+        self.fifo_resized |= bit(n);
+        self.num_ep_resized += 1;
+        Ok(())
+    }
+
     /// `__dwc3_gadget_ep_set_halt(dep, 1, protocol)`: stall the endpoint.
     /// Without `protocol` (the function driver asking), refused while a
-    /// transfer is in flight (`-EAGAIN`).
+    /// transfer is in flight (`-EAGAIN`); never on an isochronous endpoint
+    /// (`-EINVAL`).
     pub async fn set_halt<H: Hal + ?Sized, D2: DmaBuffer, const N: usize>(
         &mut self,
         hal: &H,
@@ -2356,6 +2865,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         protocol: bool,
     ) -> Result<()> {
         let n = self.check_ep(ep)?;
+        if ep.kind() == EpType::Isochronous {
+            return Err(Invalid::EndpointType.into());
+        }
         if !protocol && ep.in_flight() > 0 {
             return Err(Invalid::TransferInFlight.into());
         }
@@ -2388,6 +2900,9 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
         protocol: bool,
     ) -> Result<ClearHalt> {
         let n = self.check_ep(ep)?;
+        if ep.kind() == EpType::Isochronous {
+            return Err(Invalid::EndpointType.into());
+        }
         if protocol && self.wedged & bit(n) != 0 {
             return Ok(ClearHalt::Wedged);
         }
@@ -2433,15 +2948,6 @@ impl<M: Mmio, D: DmaBuffer> Gadget<M, D> {
     /// The register handle.
     pub const fn regs(&self) -> &M {
         &self.regs
-    }
-
-    /// A command type is not supported here (isochronous endpoints and
-    /// streams are not implemented): for callers mapping descriptors.
-    pub const fn supports(kind: EpType) -> Result<()> {
-        match kind {
-            EpType::Isochronous => Err(Error::Unsupported(Unsupported::Isochronous)),
-            _ => Ok(()),
-        }
     }
 }
 

@@ -38,6 +38,19 @@ hw::errors! {
         /// Room on an MCU transmit ring (the device has not consumed what
         /// was queued).
         McuRing => "room on the MCU transmit ring",
+        /// `mt7915_wfsys_reset()`: `MT_MCU_DUMMY_DEFAULT` back in
+        /// `MT_MCU_WFDMA0_DUMMY_CR` (1 s; Linux logs and goes on).
+        RomReset => "the ROM to restart after the subsystem reset",
+        /// `mt7915_dma_enable()`: `MT_WFDMA_EXT_CSR_HIF_MISC_BUSY` clear (1 ms;
+        /// Linux ignores it).
+        HifIdle => "the host interface to go idle",
+        /// `mt7915_wait_reset_state()`: the firmware's next system error
+        /// recovery state in `MT_MCU_CMD` (30 s; Linux warns and goes on).
+        SerStep => "the firmware's next system error recovery step",
+        /// `mt7927_wfsys_reset()`: `MT7927_ROMCODE_INDEX` reads
+        /// `MT7927_MCU_IDLE_VALUE` after the combo chip's subsystem reset
+        /// (200 ms).
+        RomIdle => "the MT7927 ROM to idle after the subsystem reset",
     }
     /// Arguments or states the driver rejected.
     pub enum Invalid {
@@ -66,9 +79,8 @@ hw::errors! {
     }
     /// What this driver does not do.
     pub enum Unsupported {
-        /// The chip's bring-up sequence is not implemented (the MT7915
-        /// family's two-WFDMA layout).
-        BringUp { chip: &'static str } => "{chip} bring-up is not implemented",
+        /// An operation of another chip family (`ser` on an MT7921).
+        Family { op: &'static str } => "{op} on a chip of another family",
     }
     /// What the device or its firmware reported.
     pub enum Fault {

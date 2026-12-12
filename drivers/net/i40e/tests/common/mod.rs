@@ -11,7 +11,10 @@ use core::time::Duration;
 
 use hw::time::{ms, us};
 use hw::{Bound, PciKey};
-use i40e::ctrl::{AqMemory, Config, Controller, LinkChange, Timeouts};
+use i40e::ctrl::{
+    AqMemory, Config, Controller, Filter, FilterState, LinkChange, MacAddr, RxMode, Timeouts,
+    default_filters,
+};
 use i40e::irq::IntMode;
 use i40e::rx::{Rx, RxFrame, RxQueue};
 use i40e::tx::{Segment, TxFlags, TxHandle, TxQueue, ring_bytes};
@@ -97,6 +100,13 @@ pub fn bring_up(sim: &S, ctrl: &mut Ix) -> [u8; 6] {
     ctrl.init_hmc(sim, sim.alloc(l.fpm_size as usize, 4096))
         .expect("hmc");
     sim.run(ctrl.setup_switch(sim)).expect("switch");
+    // i40e_config_netdev()'s address and broadcast filters, pushed as the
+    // service task's i40e_sync_filters_subtask() would.
+    let mut f = default_filters(MacAddr(mac));
+    let r = sim
+        .run(ctrl.sync_filters(sim, &mut f, RxMode::default()))
+        .expect("filters");
+    assert_eq!((r.added, r.failed), (2, 0));
     mac
 }
 

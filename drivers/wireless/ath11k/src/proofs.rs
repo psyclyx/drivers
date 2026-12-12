@@ -176,3 +176,100 @@ fn htc_frame_parse_is_bounded() {
         assert!(f.trailer.0 <= f.trailer.1 && f.trailer.1 <= len);
     }
 }
+
+/// Firmware memory placement: for any request of up to three segments
+/// (sizes up to 64 KiB, any type) over two buffers, every placed segment
+/// lies inside one buffer, on the family's alignment, disjoint from the
+/// others; segments the family does not provide get address zero.
+#[kani::proof]
+#[kani::unwind(4)]
+fn fwmem_placement_is_disjoint_aligned_inside() {
+    use crate::fwmem::{ATH11K_ALIGN, ATH12K_ALIGN, Placement, Rules, place};
+    use crate::quirks::Family;
+    use crate::wire::qmi::{MemGrant, MemSeg};
+    let ath12k: bool = kani::any();
+    let rules = Rules {
+        family: if ath12k {
+            Family::Ath12k
+        } else {
+            Family::Ath11k
+        },
+        align: if ath12k { ATH12K_ALIGN } else { ATH11K_ALIGN },
+        max_chunk: 0x8000,
+    };
+    let n: usize = kani::any();
+    kani::assume(n <= 3);
+    let mut segs = [MemSeg::default(); 3];
+    for s in &mut segs {
+        let size: u32 = kani::any();
+        kani::assume(size <= 0x1_0000);
+        *s = MemSeg {
+            size,
+            ty: kani::any(),
+        };
+    }
+    // Two disjoint buffers below 4 GiB.
+    let (b0, l0, gap, l1): (u32, u32, u32, u32) = kani::any();
+    kani::assume(l0 <= 0x4_0000 && l1 <= 0x4_0000 && gap <= 0x4_0000 && b0 <= 0x1000_0000);
+    let b0 = u64::from(b0);
+    let b1 = b0 + u64::from(l0) + u64::from(gap);
+    let bufs = [(b0, u64::from(l0)), (b1, u64::from(l1))];
+    let mut used = [0u64; 2];
+    let mut out = [MemGrant::default(); 3];
+    if let Ok(Placement::Placed) = place(&segs[..n], &bufs, &rules, &mut used, &mut out) {
+        for i in 0..n {
+            let g = out[i];
+            assert_eq!((g.size, g.ty), (segs[i].size, segs[i].ty));
+            if !rules.provides(g.ty) {
+                assert_eq!(g.addr, 0);
+                continue;
+            }
+            assert_eq!(g.addr % rules.align, 0);
+            let end = g.addr + u64::from(g.size);
+            assert!(bufs.iter().any(|&(b, l)| g.addr >= b && end <= b + l));
+            for j in 0..i {
+                let h = out[j];
+                if rules.provides(h.ty) {
+                    assert!(end <= h.addr || g.addr >= h.addr + u64::from(h.size));
+                }
+            }
+        }
+    }
+}
+
+/// A `REQUEST_MEM_IND` of up to 24 adversarial body bytes never panics
+/// the decoder, and what it returns has no more segments than fit.
+#[kani::proof]
+#[kani::unwind(10)]
+fn mem_request_decode_is_bounded() {
+    use crate::wire::qmi::{MemRequest, Message};
+    let mut b = [0u8; 31];
+    let body: [u8; 24] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 24);
+    b[0] = 4;
+    b[3] = 0x35;
+    b[5] = len as u8;
+    b[7..7 + 24].copy_from_slice(&body);
+    if let Ok(m) = Message::parse(&b[..7 + len]) {
+        if let Ok(r) = MemRequest::decode(&m) {
+            assert!(r.segs().len() * 9 + 4 <= len);
+        }
+    }
+}
+
+/// The `board-2.bin` IE walk (`ath11k_core_fetch_board_data_api_n()`'s
+/// loop) over any body of up to 20 adversarial bytes never panics, and
+/// every IE it yields lies inside the body.
+#[kani::proof]
+#[kani::unwind(4)]
+fn board_ie_walk_is_bounded() {
+    let b: [u8; 20] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 20);
+    for ie in crate::wire::board::ies(&b[..len]) {
+        if let Ok((at, _, data)) = ie {
+            assert!(at + 8 + data.len() <= len);
+        }
+    }
+}

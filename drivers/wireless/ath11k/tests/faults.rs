@@ -61,9 +61,9 @@ fn refused_qmi_request_escalates_to_restart() {
     ctrl.identify(&sim).unwrap();
     sim.run(ctrl.power_up(&sim, &mut fw.image())).unwrap();
     let mut q = qmi_link(&sim, &ctrl);
-    let mut scratch = vec![0u8; 4096];
+    let mut scratch = vec![0u8; ath11k::qmi_link::SCRATCH];
     let e = sim
-        .run(ctrl.qmi_bring_up(&sim, &mut q, &mut scratch))
+        .run(ctrl.qmi_bring_up(&sim, &mut q, &mut fw.files.fw(), &mut scratch))
         .unwrap_err();
     assert_eq!(
         e,

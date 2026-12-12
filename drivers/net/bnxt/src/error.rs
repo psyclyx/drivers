@@ -54,6 +54,9 @@ hw::errors! {
         Segments { count: usize } => "{count} buffers in one send",
         /// Aggregation buffers of the last packet were not taken.
         AggPending { left: u8 } => "{left} aggregation buffers not taken",
+        /// P5 and later firmware keeps contexts in host memory and no
+        /// arena was given ([`Controller::set_context_memory`](crate::Controller::set_context_memory)).
+        NoContextMemory => "the firmware needs context memory and none was given",
     }
 
     /// What this driver does not do.
@@ -88,6 +91,11 @@ hw::errors! {
         RxOpaque { got: u32, want: u16 } => "RX completion for slot {got}, expected {want}",
         /// A completion of a type the ring cannot carry.
         CompletionType { kind: u8 } => "unexpected completion type {kind:#x}",
+        /// The firmware's backing-store capabilities for a context type
+        /// leave nothing Linux can configure (`bnxt_setup_ctxm_pg_tbls()`
+        /// `-EINVAL`: no entry size, no entries, or more than a two-level
+        /// table reaches).
+        ContextCaps { ctx_type: u16 } => "unusable backing-store capabilities for context type {ctx_type:#x}",
     }
 }
 

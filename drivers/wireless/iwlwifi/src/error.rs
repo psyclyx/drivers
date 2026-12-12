@@ -35,6 +35,11 @@ hw::errors! {
         /// The ROM to accept ownership again after a reset
         /// (`iwl_pcie_prepare_card_hw()`'s loop).
         PrepareCard => "the NIC to be released by the ME",
+        /// A firmware chunk to be pushed through the FH service channel
+        /// (`iwl_pcie_load_firmware_chunk()`, 5 s).
+        FwChunk { section: u8 } => "the FH to load firmware section {section}",
+        /// The TX DMA channels to go idle (`iwl_pcie_tx_stop_fh()`, 5 ms).
+        TxDmaIdle => "TX DMA to go idle",
     }
 
     /// Arguments the driver rejected.
@@ -63,6 +68,17 @@ hw::errors! {
         QueueState => "queue state indices out of range",
         /// An RB id outside the pool.
         RbId(u16) => "receive buffer id {} outside the pool",
+        /// Memory the gen1 DMA (36 address bits, `IWL_TX_DMA_MASK`) cannot reach.
+        AddressBits { addr: u64, bits: u8 } => "DMA address {addr:#x} beyond {bits} bits",
+        /// A frame length the gen1 byte-count table cannot hold.
+        ByteCount { len: u16 } => "frame of {len} bytes overflows the byte-count entry",
+        /// The gen1 scheduler's byte-count tables were not given
+        /// ([`Controller::set_byte_count_tables`](crate::ctrl::Controller::set_byte_count_tables)).
+        NoByteCountTables => "no scheduler byte-count tables",
+        /// The paging image does not match its `PAGING` TLV (`iwl_fill_paging_mem()`).
+        Paging { size: u32 } => "paging image does not fill {size} bytes",
+        /// A hardware TX queue number not available for data.
+        TxQueue(u16) => "TX queue {} not available",
     }
 
     /// What this transport does not drive.

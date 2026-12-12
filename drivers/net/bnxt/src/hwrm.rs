@@ -41,6 +41,9 @@ pub const RESP_AREA: usize = DMA_BYTES - RESP_OFF;
 pub const DMA_ALIGN: u64 = 16;
 /// Bytes of the request window this driver will write.
 pub const WINDOW: usize = 256;
+/// The longest request this driver stages (FUNC_BACKING_STORE_CFG is
+/// 0x150 bytes); longer ones are refused.
+pub const STAGE: usize = 0x200;
 
 /// A command handed to the firmware and not yet seen back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,9 +204,9 @@ impl<D: DmaBuffer> Hwrm<D> {
         if self.inflight.is_some() {
             return Err(Invalid::Busy);
         }
-        let len = C::LEN;
+        let len = cmd.req_len();
         let g = self.geom;
-        if len > g.max_req_len && len > g.max_ext_req_len {
+        if len > STAGE || (len > g.max_req_len && len > g.max_ext_req_len) {
             return Err(Invalid::RequestTooLong {
                 len,
                 max: g.max_ext_req_len,
@@ -211,7 +214,7 @@ impl<D: DmaBuffer> Hwrm<D> {
         }
         let seq = self.seq;
         self.seq = self.seq.wrapping_add(1);
-        let mut req = [0u8; MAX_REQ_LEN];
+        let mut req = [0u8; STAGE];
         put_header(&mut req, C::REQ_TYPE, seq, self.resp_addr().0);
         cmd.encode(&mut Req(&mut req[..len]));
 

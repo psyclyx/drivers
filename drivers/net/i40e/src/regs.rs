@@ -326,6 +326,15 @@ bitfield! {
     }
 }
 
+bitfield! {
+    /// `PFQF_CTL_0`: the PF's queue-filter control (only the field this
+    /// driver changes is named).
+    pub struct QfCtl0(u32) {
+        /// A 512-entry hash lookup table instead of 128 (`HASHLUTSIZE`).
+        HASHLUTSIZE: [16],
+    }
+}
+
 hw::regs! {
     /// The i40e PF register map.
     pub map I40E {
@@ -481,6 +490,16 @@ hw::regs! {
         QRX_ENA: Qena = 0x0012_0000, array(1536, 4);
         /// `I40E_QRX_TAIL`.
         QRX_TAIL: u32 = 0x0012_8000, array(1536, 4);
+        // RSS (i40e_main.c i40e_pf_config_rss(), i40e_config_rss_reg()):
+        // filter control, read by the Rx parser, never memory.
+        /// `I40E_PFQF_CTL_0`.
+        PFQF_CTL_0: QfCtl0 = 0x001C_0AC0, unordered;
+        /// `I40E_PFQF_HLUT`.
+        PFQF_HLUT: u32 = 0x0024_0000, array(128, 128), unordered;
+        /// `I40E_PFQF_HKEY`.
+        PFQF_HKEY: u32 = 0x0024_4800, array(13, 128), unordered;
+        /// `I40E_PFQF_HENA`.
+        PFQF_HENA: u32 = 0x0024_5900, array(2, 128), unordered;
         /// `I40E_GLGEN_STAT_CLEAR`.
         GLGEN_STAT_CLEAR: u32 = 0x0039_0004, unordered;
     }
@@ -595,6 +614,24 @@ pub const fn qtx_head(q: usize) -> Reg<u32> {
 pub const fn gllan_txpre_qdis(block: usize) -> Reg<TxpreQdis> {
     GLLAN_TXPRE_QDIS.at(block, 4)
 }
+/// `I40E_PFQF_HLUT(i)`.
+#[inline]
+#[must_use]
+pub const fn pfqf_hlut(i: usize) -> Reg<u32> {
+    PFQF_HLUT.at(i, 128)
+}
+/// `I40E_PFQF_HKEY(i)`.
+#[inline]
+#[must_use]
+pub const fn pfqf_hkey(i: usize) -> Reg<u32> {
+    PFQF_HKEY.at(i, 128)
+}
+/// `I40E_PFQF_HENA(i)`.
+#[inline]
+#[must_use]
+pub const fn pfqf_hena(i: usize) -> Reg<u32> {
+    PFQF_HENA.at(i, 128)
+}
 /// `I40E_GLHMC_LANTXBASE(fn)` and friends are indexed by the HMC
 /// function id (the PF number).
 #[inline]
@@ -618,6 +655,10 @@ mod tests {
         assert_eq!(qrx_tail(5).offset, 0x0012_8014);
         assert_eq!(gllan_txpre_qdis(1).offset, 0xe6504);
         assert_eq!(glhmc(GLHMC_LANRXCNT, 3).offset, 0xC650C);
+        assert_eq!(pfqf_hkey(12).offset, 0x0024_4800 + 12 * 128);
+        assert_eq!(pfqf_hlut(127).offset, 0x0024_0000 + 127 * 128);
+        assert_eq!(pfqf_hena(1).offset, 0x0024_5980);
+        assert_eq!(QfCtl0(0).with(QfCtl0::HASHLUTSIZE, 1).0, 0x0001_0000);
         let h = lookup(I40E, pfint_itrn(1, 3).offset).unwrap();
         assert_eq!((h.reg.name, h.index), ("PFINT_ITRN", 515));
         assert_eq!(

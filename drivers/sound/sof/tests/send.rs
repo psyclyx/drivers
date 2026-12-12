@@ -8,8 +8,8 @@ use hw::NopHal;
 use hw::dma::HostDma;
 use hw::testing::{ZeroConfig, ZeroMmio, assert_send};
 use sof::wire::ipc4::Header;
-use sof::{CodeLoader, Config, Controller, Image, ImageKind, Request};
-use sof_model::{ModelConfig, firmware_file, payload};
+use sof::{CodeLoader, Config, Controller, Image, ImageKind, Ipc4Image, Request};
+use sof_model::{ModelConfig, firmware_file, library_file, payload};
 
 #[test]
 fn control_futures_are_send() {
@@ -17,6 +17,8 @@ fn control_futures_are_send() {
     let config: Config = common::config_for(&cfg);
     let file = firmware_file(&cfg, &payload(0x1000));
     let img = Image::parse(&file, ImageKind::Ipc4, config.board.chip.man4_fw_hdr_offset).unwrap();
+    let lib_file = library_file(&cfg, 0x1000);
+    let lib = Ipc4Image::parse(&lib_file, config.board.chip.man4_fw_hdr_offset, 1).unwrap();
     let hal = NopHal::new();
     let pci = ZeroConfig;
     let mk = |n| HostDma::new(vec![0u8; n], hw::BusAddr(0x1000));
@@ -62,10 +64,31 @@ fn control_futures_are_send() {
             assert_send(&f);
             size_of_val(&f)
         }),
+        ("load_library", {
+            let f = ctrl.load_library(&hal, &mut loader, &lib);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
     ];
     for (name, size) in sizes {
         eprintln!("{name}: {size} bytes");
         assert!(size < 4096, "{name} future is {size} bytes");
     }
     eprintln!("Controller<ZeroMmio>: {} bytes", size_of_val(&ctrl));
+}
+
+#[test]
+fn skylake_boot_is_send() {
+    let cfg = ModelConfig::skl();
+    let config: Config = common::config_for(&cfg);
+    let file = firmware_file(&cfg, &payload(0x1000));
+    let img = Image::parse(&file, ImageKind::Ipc4, config.board.chip.man4_fw_hdr_offset).unwrap();
+    let hal = NopHal::new();
+    let pci = ZeroConfig;
+    let mk = |n| HostDma::new(vec![0u8; n], hw::BusAddr(0x1000));
+    let mut loader = CodeLoader::new(mk(4096), mk(0x2000)).unwrap();
+    let mut ctrl: Controller<ZeroMmio> = Controller::new(ZeroMmio, ZeroMmio, config);
+    let f = ctrl.boot(&hal, &pci, &mut loader, &img);
+    assert_send(&f);
+    eprintln!("boot (skl): {} bytes", size_of_val(&f));
 }

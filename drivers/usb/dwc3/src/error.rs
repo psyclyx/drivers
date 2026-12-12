@@ -61,6 +61,16 @@ hw::errors! {
         TransferInFlight => "transfer in flight; halt refused",
         /// The endpoint type cannot do this (halt on isochronous).
         EndpointType => "endpoint type does not allow this",
+        /// A stream endpoint holds a request marked `is_last`: nothing more
+        /// is put on the ring until its transfer completes
+        /// (`DWC3_EP_WAIT_TRANSFER_COMPLETE`; Linux leaves the request
+        /// pending).
+        StreamTransfer => "stream transfer still active; queue after it completes",
+        /// The IN endpoints of a configuration do not each fit a packet's TX
+        /// FIFO, or an endpoint's FIFO does not fit what is left
+        /// (`dwc3_gadget_check_config()`, `dwc3_gadget_resize_tx_fifos()`:
+        /// `-ENOMEM`).
+        TxFifo { need: u32, have: u32 } => "TX FIFOs need {need} words, the RAM has {have}",
     }
     /// What the controller or this driver does not offer.
     pub enum Unsupported {
@@ -70,10 +80,6 @@ hw::errors! {
         /// The controller was synthesised without this role
         /// (`GHWPARAMS0.MODE`).
         Role => "role not synthesised in this controller",
-        /// Isochronous endpoints (not implemented).
-        Isochronous => "isochronous endpoints",
-        /// Bulk streams (not implemented).
-        Streams => "bulk streams",
         /// The OTG block's ID-pin state machine (not implemented).
         OtgBlock => "the OTG block state machine",
     }

@@ -164,6 +164,13 @@ pub enum PkgError {
     },
     /// Nothing to send.
     Empty,
+    /// A DVM/SVM label names a boost TCAM entry the package lacks
+    /// (`ice_find_boost_entry()` finds nothing; Linux would dereference
+    /// the `NULL`).
+    BoostEntry {
+        /// The boost TCAM address.
+        addr: u16,
+    },
 }
 
 impl core::fmt::Display for PkgError {
@@ -183,6 +190,7 @@ impl core::fmt::Display for PkgError {
                 write!(f, "signing segment {index} names missing buffers")
             }
             Self::Empty => f.write_str("no buffers to download"),
+            Self::BoostEntry { addr } => write!(f, "no boost TCAM entry at {addr:#x}"),
         }
     }
 }
@@ -378,6 +386,58 @@ pub fn find_section<'a>(bufs: &BufTable<'a>, ty: u32) -> Option<&'a [u8]> {
         }
     }
     None
+}
+
+/// Every section of type `ty` in a buffer table, in order
+/// (`ice_pkg_enum_section()` called until it returns `NULL`): the walk
+/// ends at an invalid buffer or at a matching entry that fails validation.
+#[must_use]
+pub const fn sections(bufs: BufTable<'_>, ty: u32) -> Sections<'_> {
+    Sections {
+        bufs,
+        ty,
+        buf: 0,
+        sect: 0,
+        done: false,
+    }
+}
+
+/// The iterator of [`sections`].
+#[derive(Debug, Clone)]
+pub struct Sections<'a> {
+    bufs: BufTable<'a>,
+    ty: u32,
+    buf: u32,
+    sect: u16,
+    done: bool,
+}
+
+impl<'a> Iterator for Sections<'a> {
+    type Item = &'a [u8];
+    fn next(&mut self) -> Option<&'a [u8]> {
+        while !self.done && self.buf < self.bufs.len() {
+            let Some(buf) = self.bufs.get(self.buf).filter(|b| buf_valid(b)) else {
+                self.done = true;
+                return None;
+            };
+            let n = u16::from_le_bytes([buf[0], buf[1]]);
+            while self.sect < n {
+                let i = self.sect;
+                self.sect += 1;
+                if le32(buf, 4 + usize::from(i) * 8) != Some(self.ty) {
+                    continue;
+                }
+                let Some((_, off, size)) = section(buf, i) else {
+                    self.done = true;
+                    return None;
+                };
+                return buf.get(off..off + size);
+            }
+            self.buf += 1;
+            self.sect = 0;
+        }
+        None
+    }
 }
 
 /// `struct ice_meta_sect`: the package's version and name.

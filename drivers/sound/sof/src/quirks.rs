@@ -217,8 +217,11 @@ pub enum Boot {
         /// Its status register.
         pwrsts: Reg<Hfpwrsts>,
     },
-    /// `hda_dsp_cl_boot_firmware_skl()`: the cAVS 1.5 code-loader DMA in
-    /// the DSP BAR. Not implemented ([`Unsupported::ClDma`](crate::Unsupported::ClDma)).
+    /// `hda_dsp_cl_boot_firmware_skl()` (Skylake, Kabylake): no ROM purge
+    /// request; core 0 is enabled and the ROM fed through the code-loader
+    /// DMA in the DSP BAR ([`crate::cldma`]), 128 KiB at a time. Pre- and
+    /// post-boot and power down as [`Boot::Cavs`]; the SRAM windows at
+    /// `0x8000`, `0x2000` apart; no IMR boot, no library loading.
     SklClDma,
 }
 
@@ -272,14 +275,14 @@ impl ChipInfo {
     pub const fn rom_error_reg(&self) -> Reg<u32> {
         Reg::new(self.rom_status_reg.offset + 4)
     }
-    /// `get_window_offset(id)` (`hda_dsp_ipc_get_window_offset()` /
-    /// `mtl_dsp_ipc_get_window_offset()`).
+    /// `get_window_offset(id)` (`hda_dsp_ipc_get_window_offset()`,
+    /// `skl_dsp_ipc_get_window_offset()`, `mtl_dsp_ipc_get_window_offset()`).
     #[must_use]
     pub const fn window(&self, id: u32) -> u32 {
-        if self.ip.is_ace() {
-            regs::mtl_sram_window(id)
-        } else {
-            regs::sram_window(id)
+        match self.boot {
+            Boot::Ace { .. } => regs::mtl_sram_window(id),
+            Boot::SklClDma => regs::skl_sram_window(id),
+            Boot::Cavs => regs::sram_window(id),
         }
     }
     /// The window an untrusted `FW_READY` names: `None` past the SRAM
@@ -293,14 +296,12 @@ impl ChipInfo {
             None
         }
     }
-    /// `get_mailbox_offset()`: where the firmware's first message lands.
+    /// `get_mailbox_offset()`: where the firmware's first message lands
+    /// (`HDA_DSP_MBOX_UPLINK_OFFSET`, `skl_dsp_ipc_get_mailbox_offset()`,
+    /// `MTL_DSP_MBOX_UPLINK_OFFSET`: window 0 plus 4 KiB on every chip).
     #[must_use]
     pub const fn mailbox_uplink(&self) -> u32 {
-        if self.ip.is_ace() {
-            regs::MTL_DSP_MBOX_UPLINK_OFFSET
-        } else {
-            regs::HDA_DSP_MBOX_UPLINK_OFFSET
-        }
+        self.window(0).wrapping_add(regs::MBOX_UPLINK_IN_WINDOW)
     }
     /// `SSP_SSC1` of port `i`.
     #[must_use]
@@ -650,6 +651,15 @@ mod tests {
         assert_eq!(CNL.cores_mask(), 0xf);
         assert_eq!(CNL.ssp_ssc1(2).offset, 0x12004);
         assert_eq!(SKL.man4_fw_hdr_offset, 0x284);
+        // get_mailbox_offset() / get_window_offset(): skl.c's
+        // SRAM_MEMORY_WINDOW_BASE + 0x2000 * id, the cAVS and ACE windows.
+        assert_eq!(
+            (SKL.mailbox_uplink(), SKL.window(1), SKL.window(3)),
+            (0x9000, 0xa000, 0xe000)
+        );
+        assert_eq!(TGL.mailbox_uplink(), regs::HDA_DSP_MBOX_UPLINK_OFFSET);
+        assert_eq!(MTL.mailbox_uplink(), regs::MTL_DSP_MBOX_UPLINK_OFFSET);
+        assert_eq!(APL.window(1), 0xa_0000);
         assert_eq!(TGL.window_of(3), Some(0xe0000));
         assert_eq!(TGL.window_of(4), None);
         assert_eq!(MTL.window_of(u32::MAX), None);

@@ -26,8 +26,23 @@
 //!   Configuration, Add/Free VSI, Add Switch Rules, Add/Disable Tx LAN
 //!   Queues, Download Package (validating every buffer header, the lock
 //!   and the "last" flag) and Get Package Info List;
+//! * after a download, under the global configuration lock: Upload Section
+//!   (the metadata init table's VLAN mode bit), Get/Set VLAN Mode (only
+//!   then; DVM only for a package that supports it), Get/Add Recipe, Set
+//!   Port Parameters (double VLAN only in DVM) and Update Package (boost
+//!   TCAM entries the package has), all forgotten on a global reset;
+//! * RSS: Set/Get RSS LUT and key per VSI (an existing VSI, the table type
+//!   its context selects, exactly that table's size, entries naming its
+//!   queues);
+//! * the PHY: Get PHY Capabilities in four report modes (the default
+//!   configuration only for API 1.7.3+), Set PHY Configuration (types,
+//!   FEC and abilities within the port's) and Restart Autonegotiation;
+//!   the link stays down until a configuration enables it (or
+//!   [`ModelConfig::link_enabled_at_boot`]), advertises the partner's
+//!   speed and has media;
 //! * LAN queues: Tx rings fetched from the context Add Tx LAN Queues
-//!   delivered (`DTYPE_DESC_DONE` written back on `RS`, VLAN insertion,
+//!   delivered (`DTYPE_DESC_DONE` written back on `RS`, VLAN insertion
+//!   from `L2TAG1` or a context descriptor's `L2TAG2`,
 //!   TSO context recorded), Rx rings from `QRX_CONTEXT` once
 //!   `QRX_CTRL.QENA_REQ` is acknowledged, frames steered by the switch
 //!   rules into the VSI's first queue and written back in the flexible
@@ -57,10 +72,13 @@ use ice::wire::aq::{self, AqFlags, AqRc, DESC_SIZE, Desc, Version, opc};
 use ice::wire::caps::{self, Elem};
 use ice::wire::ctx::RxqCtx;
 use ice::wire::ddp::{self, Meta, PkgInfo, PkgVer};
-use ice::wire::desc::{self, RxStatus0, RxWriteback, TxCmd, TxCtx, TxData};
+use ice::wire::desc::{self, RxStatus0, RxWriteback, Tso, TxCmd, TxCtx, TxData};
 use ice::wire::link::{self, LinkStatus, Speed};
+use ice::wire::phy::{self, PhyCaps, PhyCfg, ReportMode};
+use ice::wire::rss::{self, LutType};
 use ice::wire::sched::{self, Node, elem_type};
 use ice::wire::txq::AddedTxq;
+use ice::wire::vlan::{self, VlanModeParams};
 use ice::wire::vsi::{self, Rule, SwCfgElem, VsiProps};
 use sim::regfile::DwordRegs;
 use sim::{Ctx, Device, Presence, Width};
@@ -114,6 +132,18 @@ pub struct ModelConfig {
     pub loopback: bool,
     /// Shadow RAM `SR_SIZE` (`1 << n` KiB).
     pub sr_size: u32,
+    /// Firmware knows VLAN modes (Get/Set VLAN Mode); older firmware
+    /// answers `ESRCH`.
+    pub fw_dvm: bool,
+    /// Media (a module or cable) is present.
+    pub media: bool,
+    /// The link is enabled at power-on, before any PHY configuration (an
+    /// NVM default); otherwise it stays down until the driver enables it.
+    pub link_enabled_at_boot: bool,
+    /// The port's PHY types (`None`: those of 1G, 10G and [`speed`](Self::speed)).
+    pub phy_types: Option<(u64, u64)>,
+    /// FEC options the port reports.
+    pub fec_options: u8,
 }
 
 impl Default for ModelConfig {
@@ -137,6 +167,11 @@ impl Default for ModelConfig {
             nvm_pkg: pkg::DEFAULT_VERSION,
             loopback: false,
             sr_size: 5,
+            fw_dvm: true,
+            media: true,
+            link_enabled_at_boot: false,
+            phy_types: None,
+            fec_options: phy::fec::MASK,
         }
     }
 }
@@ -160,6 +195,26 @@ impl ModelConfig {
             sched_layers: 5,
             ..Self::default()
         }
+    }
+    /// The port's PHY types: the override, or a few optical and copper
+    /// types of 1G, 10G and the link speed.
+    #[must_use]
+    pub fn port_phy_types(&self) -> (u64, u64) {
+        const LOW: u64 = (1 << 3)
+            | (1 << 13)
+            | (1 << 14)
+            | (1 << 20)
+            | (1 << 23)
+            | (1 << 36)
+            | (1 << 51)
+            | (1 << 52);
+        const HIGH: u64 = 1 << 5;
+        if let Some(t) = self.phy_types {
+            return t;
+        }
+        let want = Speed::G1.bit() | Speed::G10.bit() | self.speed.bit();
+        let (lo, hi) = phy::phy_types_for_speeds(want);
+        (lo & LOW, hi & HIGH)
     }
     /// The MAC row.
     #[must_use]
@@ -250,7 +305,9 @@ pub struct TxFrame {
     /// Bytes (with any inserted VLAN tag).
     pub bytes: Vec<u8>,
     /// The TSO context, if any.
-    pub tso: Option<TxCtx>,
+    pub tso: Option<Tso>,
+    /// The outer tag inserted from a context descriptor's `L2TAG2`.
+    pub outer_vlan: Option<u16>,
     /// The command bits of its first data descriptor.
     pub cmd: TxCmd,
 }
@@ -296,6 +353,17 @@ pub struct IceModel {
     mbx_sent: Vec<Desc>,
     rx_missed: u64,
     max_frame: u16,
+    /// The package download finished (the "last" buffer) while we hold the lock.
+    pkg_complete: bool,
+    vlan_dvm: bool,
+    port_dvm: Option<bool>,
+    recipes: BTreeMap<u8, Vec<u8>>,
+    boost: BTreeMap<u16, [u8; 2]>,
+    rss_luts: BTreeMap<u16, Vec<u8>>,
+    rss_keys: BTreeMap<u16, Vec<u8>>,
+    phy_cfg: Option<PhyCfg>,
+    link_enabled: bool,
+    phy_cfgs: u32,
 }
 
 /// Opcode-specific completion: the descriptor to write back and response bytes.
@@ -366,9 +434,21 @@ impl IceModel {
             mbx_sent: Vec::new(),
             rx_missed: 0,
             max_frame: 0,
+            pkg_complete: false,
+            vlan_dvm: false,
+            port_dvm: None,
+            recipes: BTreeMap::new(),
+            boost: BTreeMap::new(),
+            rss_luts: BTreeMap::new(),
+            rss_keys: BTreeMap::new(),
+            phy_cfg: None,
+            link_enabled: false,
+            phy_cfgs: 0,
         };
         m.power_on(Instant::ZERO);
         m.link_at = Instant::ZERO + m.cfg.link_latency;
+        m.link_enabled = m.cfg.link_enabled_at_boot;
+        m.default_recipes();
         m
     }
 
@@ -452,6 +532,11 @@ impl IceModel {
     pub fn vsis(&self) -> Vec<u16> {
         self.vsis.keys().copied().collect()
     }
+    /// VSI `num`'s context as added.
+    #[must_use]
+    pub fn vsi_props(&self, num: u16) -> Option<VsiProps> {
+        self.vsis.get(&num).map(|v| v.props)
+    }
     /// The switch rules.
     #[must_use]
     pub fn rules(&self) -> &[Rule] {
@@ -484,6 +569,60 @@ impl IceModel {
     pub fn mailbox_sent(&self) -> &[Desc] {
         &self.mbx_sent
     }
+    /// Firmware runs in double VLAN mode.
+    #[must_use]
+    pub const fn vlan_dvm(&self) -> bool {
+        self.vlan_dvm
+    }
+    /// The port's double VLAN flag (Set Port Parameters), if set.
+    #[must_use]
+    pub const fn port_dvm(&self) -> Option<bool> {
+        self.port_dvm
+    }
+    /// Recipe `rid`'s 64-byte element.
+    #[must_use]
+    pub fn recipe(&self, rid: u8) -> Option<&[u8]> {
+        self.recipes.get(&rid).map(Vec::as_slice)
+    }
+    /// Boost TCAM entries updated: address → the first key and key-invert bytes.
+    #[must_use]
+    pub fn boost_updates(&self) -> &BTreeMap<u16, [u8; 2]> {
+        &self.boost
+    }
+    /// VSI `vsi`'s RSS lookup table.
+    #[must_use]
+    pub fn rss_lut(&self, vsi: u16) -> Option<&[u8]> {
+        self.rss_luts.get(&vsi).map(Vec::as_slice)
+    }
+    /// VSI `vsi`'s RSS key.
+    #[must_use]
+    pub fn rss_key(&self, vsi: u16) -> Option<&[u8]> {
+        self.rss_keys.get(&vsi).map(Vec::as_slice)
+    }
+    /// The PHY configuration in force (Set PHY Configuration), if any.
+    #[must_use]
+    pub const fn phy_cfg(&self) -> Option<PhyCfg> {
+        self.phy_cfg
+    }
+    /// Set PHY Configurations accepted.
+    #[must_use]
+    pub const fn phy_cfgs(&self) -> u32 {
+        self.phy_cfgs
+    }
+    /// The link is enabled (by a configuration or restart).
+    #[must_use]
+    pub const fn link_enabled(&self) -> bool {
+        self.link_enabled
+    }
+    /// Plug or pull the module (media).
+    pub fn set_media(&mut self, cx: &mut Ctx, on: bool) {
+        self.cfg.media = on;
+        if on {
+            self.link_at = cx.now() + self.cfg.link_latency;
+        }
+        self.advance(cx);
+    }
+
     /// Is the link up right now?
     #[must_use]
     pub const fn link_up(&self) -> bool {
@@ -516,8 +655,14 @@ impl IceModel {
         self.event_mask = 0;
         self.nvm_owned = false;
         if self.glbl == Lock::Ours {
-            self.glbl = Lock::Free;
+            self.glbl = if self.pkg_complete {
+                Lock::Done
+            } else {
+                Lock::Free
+            };
         }
+        self.rss_luts.clear();
+        self.rss_keys.clear();
         self.default_topology();
     }
 
@@ -552,7 +697,33 @@ impl IceModel {
     }
 
     fn link_should_be_up(&self, now: Instant) -> bool {
-        self.cfg.partner && now >= self.link_at && self.devstate_until.is_none_or(|d| now >= d)
+        self.cfg.partner
+            && self.cfg.media
+            && self.link_enabled
+            && self.speed_advertised()
+            && now >= self.link_at
+            && self.devstate_until.is_none_or(|d| now >= d)
+    }
+
+    /// The configuration in force advertises a PHY type of the partner's
+    /// speed (no configuration: the NVM default advertises every type).
+    fn speed_advertised(&self) -> bool {
+        let Some(c) = self.phy_cfg else {
+            return true;
+        };
+        let (lo, hi) = phy::phy_types_for_speeds(self.cfg.speed.bit());
+        c.phy_type_low & lo != 0 || c.phy_type_high & hi != 0
+    }
+
+    fn default_recipes(&mut self) {
+        self.recipes.clear();
+        for rid in 0..10u8 {
+            let mut e = vec![0u8; vlan::RECIPE_ELEM_SIZE];
+            e[0] = rid;
+            // content.rid: the recipe is its own root
+            e[vlan::RECIPE_CONTENT] = rid | 0x80;
+            self.recipes.insert(rid, e);
+        }
     }
 
     /// Bring time-driven state up to `now`: resets finishing, the link
@@ -568,6 +739,13 @@ impl IceModel {
             self.link_at = at + self.cfg.global_reset_latency + self.cfg.link_latency;
             self.active_pkg = None;
             self.glbl = Lock::Free;
+            self.pkg_complete = false;
+            self.vlan_dvm = false;
+            self.port_dvm = None;
+            self.boost.clear();
+            self.default_recipes();
+            self.phy_cfg = None;
+            self.link_enabled = self.cfg.link_enabled_at_boot;
             self.set(regs::GLGEN_RSTAT.offset, kind << 2);
         }
         if let Some(d) = self.devstate_until
@@ -594,7 +772,7 @@ impl IceModel {
     fn next_wake(&self) -> Option<Instant> {
         let mut w: Option<Instant> = None;
         let mut add = |t: Instant| w = Some(w.map_or(t, |x| x.min(t)));
-        if !self.link_up && self.cfg.partner {
+        if !self.link_up && self.cfg.partner && self.link_enabled && self.cfg.media {
             add(self.link_at);
         }
         if let Some(d) = self.devstate_until {
@@ -620,10 +798,29 @@ impl IceModel {
         LinkStatus {
             link_info: if self.link_up {
                 link::LINK_UP | link::MEDIA_AVAILABLE
-            } else {
+            } else if self.cfg.media {
                 link::MEDIA_AVAILABLE
+            } else {
+                0
             },
-            an_info: if self.link_up { link::AN_COMPLETED } else { 0 },
+            an_info: if self.link_up {
+                let pause = self
+                    .phy_cfg
+                    .map_or(0, |c| c.caps & (phy::ena::TX_PAUSE | phy::ena::RX_PAUSE));
+                link::AN_COMPLETED
+                    | if pause & phy::ena::TX_PAUSE != 0 {
+                        link::PAUSE_TX
+                    } else {
+                        0
+                    }
+                    | if pause & phy::ena::RX_PAUSE != 0 {
+                        link::PAUSE_RX
+                    } else {
+                        0
+                    }
+            } else {
+                0
+            },
             max_frame_size: if self.max_frame == 0 {
                 link::MAX_FRAME_SIZE
             } else {
@@ -790,7 +987,7 @@ impl IceModel {
         let buf = Self::read_buf(cx, &d);
         match d.opcode {
             opc::GET_VER => Answer::ok(self.cfg.version().to_desc(d)),
-            opc::Q_SHUTDOWN | opc::CLEAR_PXE_MODE | opc::SET_MAC_CFG | opc::RESTART_AN => {
+            opc::Q_SHUTDOWN | opc::CLEAR_PXE_MODE | opc::SET_MAC_CFG => {
                 if d.opcode == opc::SET_MAC_CFG {
                     self.max_frame = d.p16(0);
                 }
@@ -806,7 +1003,13 @@ impl IceModel {
             opc::RELEASE_RES => {
                 match d.p16(0) {
                     aq::res::NVM => self.nvm_owned = false,
-                    aq::res::GLBL_LOCK if self.glbl == Lock::Ours => self.glbl = Lock::Free,
+                    aq::res::GLBL_LOCK if self.glbl == Lock::Ours => {
+                        self.glbl = if self.pkg_complete {
+                            Lock::Done
+                        } else {
+                            Lock::Free
+                        };
+                    }
                     _ => {}
                 }
                 Answer::ok(d)
@@ -929,6 +1132,17 @@ impl IceModel {
             }
             opc::DOWNLOAD_PKG => self.download(d, buf),
             opc::GET_PKG_INFO_LIST => Answer::data(d, self.pkg_list()),
+            opc::UPLOAD_SECTION => self.upload_section(d, buf),
+            opc::UPDATE_PKG => self.update_pkg(d, &buf),
+            opc::GET_VLAN_MODE | opc::SET_VLAN_MODE | opc::SET_PORT_PARAMS => {
+                self.vlan_cmd(d, &buf)
+            }
+            opc::GET_RECIPE | opc::ADD_RECIPE => self.recipe_cmd(d, &buf),
+            opc::SET_RSS_LUT | opc::GET_RSS_LUT | opc::SET_RSS_KEY | opc::GET_RSS_KEY => {
+                self.rss_cmd(d, buf)
+            }
+            opc::GET_PHY_CAPS => self.phy_caps(d),
+            opc::SET_PHY_CFG | opc::RESTART_AN => self.phy_cmd(cx, d, &buf),
             _ => Answer::err(d, AqRc::Esrch),
         }
     }
@@ -958,6 +1172,7 @@ impl IceModel {
                 ),
                 Lock::Free => {
                     self.glbl = Lock::Ours;
+                    self.pkg_complete = false;
                     self.downloaded.clear();
                     Answer::ok(d.with_p16(12, aq::res::GLBL_SUCCESS).with_p32(4, 5000))
                 }
@@ -1004,7 +1219,7 @@ impl IceModel {
             },
             Elem {
                 cap: caps::id::RSS,
-                number: 512,
+                number: 2048,
                 logical_id: 6,
                 ..Elem::default()
             },
@@ -1253,7 +1468,8 @@ impl IceModel {
                     })
                 })
                 .or(self.active_pkg);
-            self.glbl = Lock::Done;
+            // active now; the lock reads "done" once released
+            self.pkg_complete = true;
         }
         let mut resp = vec![0u8; ddp::BUF_SIZE];
         resp[0..8].copy_from_slice(&[0; 8]);
@@ -1291,6 +1507,371 @@ impl IceModel {
     }
 
     // ------------------------------------------------------------------
+    // Package sections, VLAN mode, recipes
+    // ------------------------------------------------------------------
+
+    /// The first section of type `ty` among the buffers downloaded.
+    fn pkg_section(&self, ty: u32) -> Option<Vec<u8>> {
+        self.downloaded.iter().find_map(|b| {
+            (0..b.u16_at(0)).find_map(|s| {
+                let (t, off, size) = ddp::section(b, s)?;
+                (t == ty).then(|| b[off..off + size].to_vec())
+            })
+        })
+    }
+
+    /// Does the downloaded package's metadata init table set the VLAN mode bit?
+    fn pkg_dvm(&self) -> bool {
+        self.pkg_section(vlan::SID_RXPARSER_METADATA_INIT)
+            .is_some_and(|s| {
+                let i = 4 + vlan::META_VLAN_MODE_BIT / 8;
+                s.get(i)
+                    .is_some_and(|b| b & (1 << (vlan::META_VLAN_MODE_BIT % 8)) != 0)
+            })
+    }
+
+    /// The package's boost TCAM addresses.
+    fn pkg_boost_addrs(&self) -> Vec<u16> {
+        self.pkg_section(vlan::SID_RXPARSER_BOOST_TCAM)
+            .map(|s| {
+                let n = usize::from(s.u16_at(0));
+                (0..n)
+                    .filter_map(|i| {
+                        let o = 4 + i * vlan::BOOST_ENTRY_SIZE;
+                        (o + 2 <= s.len()).then(|| s.u16_at(o))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The lock is ours and the package is in: what the post-download
+    /// configuration (VLAN mode, recipes, package updates) needs.
+    fn configuring(&self) -> bool {
+        self.glbl == Lock::Ours && self.pkg_complete
+    }
+
+    /// Upload Section: fill each requested section from the active
+    /// package's (meta init entries from the requested offset).
+    fn upload_section(&mut self, d: Desc, mut buf: Vec<u8>) -> Answer {
+        if !self.pkg_complete && self.active_pkg.is_none() {
+            return Answer::err(d, AqRc::Enoent);
+        }
+        if buf.len() != ddp::BUF_SIZE || !ddp::buf_valid(&buf) {
+            return Answer::err(d, AqRc::Einval);
+        }
+        for s in 0..buf.u16_at(0) {
+            let Some((ty, off, size)) = ddp::section(&buf, s) else {
+                return Answer::err(d, AqRc::Einval);
+            };
+            let Some(src) = self.pkg_section(ty) else {
+                return Answer::err(d, AqRc::Enoent);
+            };
+            if ty != vlan::SID_RXPARSER_METADATA_INIT || size < 4 {
+                return Answer::err(d, AqRc::Einval);
+            }
+            let count = usize::from(buf.u16_at(off));
+            let first = usize::from(buf.u16_at(off + 2));
+            let entry = vlan::META_INIT_SECTION_SIZE - 4;
+            for k in 0..count {
+                let from = 4 + (first + k) * entry;
+                let to = off + 4 + k * entry;
+                if from + entry > src.len() || to + entry > off + size {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                buf[to..to + entry].copy_from_slice(&src[from..from + entry]);
+            }
+        }
+        Answer::data(d, buf)
+    }
+
+    /// Update Package: boost TCAM entries the package has, under the lock.
+    fn update_pkg(&mut self, d: Desc, buf: &[u8]) -> Answer {
+        if !self.configuring() {
+            return Answer::err(d, AqRc::Eperm);
+        }
+        let mut full = buf.to_vec();
+        full.resize(ddp::BUF_SIZE, 0);
+        if !ddp::buf_valid(&full) {
+            return Answer::err(d, AqRc::Einval);
+        }
+        let known = self.pkg_boost_addrs();
+        for s in 0..full.u16_at(0) {
+            let Some((ty, off, _)) = ddp::section(&full, s) else {
+                return Answer::err(d, AqRc::Einval);
+            };
+            if ty != vlan::SID_RXPARSER_BOOST_TCAM && ty != vlan::SID_TXPARSER_BOOST_TCAM {
+                return Answer::err(d, AqRc::Einval);
+            }
+            for i in 0..usize::from(full.u16_at(off)) {
+                let e = off + 4 + i * vlan::BOOST_ENTRY_SIZE;
+                let addr = full.u16_at(e);
+                if !known.contains(&addr) {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                if ty == vlan::SID_RXPARSER_BOOST_TCAM {
+                    let k = e + vlan::BOOST_KEY_OFFSET;
+                    self.boost
+                        .insert(addr, [full[k], full[k + vlan::BOOST_KEY_SIZE / 2]]);
+                }
+            }
+        }
+        Answer::ok(d)
+    }
+
+    /// Get/Set VLAN Mode and Set Port Parameters.
+    fn vlan_cmd(&mut self, d: Desc, buf: &[u8]) -> Answer {
+        match d.opcode {
+            opc::GET_VLAN_MODE | opc::SET_VLAN_MODE if !self.cfg.fw_dvm => {
+                Answer::err(d, AqRc::Esrch)
+            }
+            opc::GET_VLAN_MODE => {
+                let mut r = vec![0u8; vlan::VLAN_MODE_SIZE];
+                if self.vlan_dvm {
+                    r[0] = vlan::VLAN_MODE_DVM_ENA;
+                    r[1] = vlan::prio_tag::OUTER_CTAG;
+                } else {
+                    r[1] = vlan::prio_tag::INNER_CTAG;
+                }
+                Answer::data(d, r)
+            }
+            opc::SET_VLAN_MODE => {
+                // the VLAN mode is chosen once, right after the package download
+                if !self.configuring() {
+                    return Answer::err(d, AqRc::Eperm);
+                }
+                if buf.len() < vlan::VLAN_MODE_SIZE {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                let p = VlanModeParams::read(buf);
+                if !p.is_valid() {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                let dvm = p == VlanModeParams::DVM;
+                if dvm && !self.pkg_dvm() {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                self.vlan_dvm = dvm;
+                Answer::ok(d)
+            }
+            _ => {
+                if d.p8(6) & vlan::P_PARAMS_LOCAL_FWD_MODE_VALID == 0 {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                let dvm = d.p16(0) & vlan::P_PARAMS_DOUBLE_VLAN_ENA != 0;
+                if dvm && !self.vlan_dvm {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                self.port_dvm = Some(dvm);
+                Answer::ok(d)
+            }
+        }
+    }
+
+    /// Get Recipe (every recipe's buffer, the root's element back) and Add
+    /// Recipe (under the configuration lock).
+    fn recipe_cmd(&mut self, d: Desc, buf: &[u8]) -> Answer {
+        if d.opcode == opc::GET_RECIPE {
+            if buf.len() != vlan::GET_RECIPE_LEN {
+                return Answer::err(d, AqRc::Einval);
+            }
+            let Ok(rid) = u8::try_from(d.p16(2)) else {
+                return Answer::err(d, AqRc::Einval);
+            };
+            let Some(e) = self.recipes.get(&rid) else {
+                return Answer::err(d, AqRc::Enoent);
+            };
+            let mut r = vec![0u8; vlan::GET_RECIPE_LEN];
+            r[..vlan::RECIPE_ELEM_SIZE].copy_from_slice(e);
+            return Answer::data(d.with_p16(0, 1), r);
+        }
+        if !self.configuring() {
+            return Answer::err(d, AqRc::Eperm);
+        }
+        let n = usize::from(d.p16(0));
+        if n == 0 || buf.len() != n * vlan::RECIPE_ELEM_SIZE {
+            return Answer::err(d, AqRc::Einval);
+        }
+        for e in buf.chunks(vlan::RECIPE_ELEM_SIZE) {
+            self.recipes.insert(e[0], e.to_vec());
+        }
+        Answer::ok(d)
+    }
+
+    // ------------------------------------------------------------------
+    // RSS
+    // ------------------------------------------------------------------
+
+    fn rss_cmd(&mut self, d: Desc, buf: Vec<u8>) -> Answer {
+        let Some(vsi) = rss::vsi_of(&d) else {
+            return Answer::err(d, AqRc::Einval);
+        };
+        let Some(v) = self.vsis.get(&vsi).copied() else {
+            return Answer::err(d, AqRc::Enoent);
+        };
+        match d.opcode {
+            opc::SET_RSS_LUT | opc::GET_RSS_LUT => {
+                let Some(ty) = LutType::from_flags(d.p16(2)) else {
+                    return Answer::err(d, AqRc::Einval);
+                };
+                // a PF table for a VSI whose context selects the PF table
+                let want = match ty {
+                    LutType::Vsi => 0,
+                    LutType::Pf => vsi::RSS_LUT_PF,
+                    LutType::Global(_) => 3,
+                };
+                let size = usize::from(ty.size());
+                if v.props.q_opt_rss & 3 != want || usize::from(d.datalen) != size {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                if d.opcode == opc::GET_RSS_LUT {
+                    let lut = self.rss_luts.get(&vsi).cloned().unwrap_or(vec![0; size]);
+                    return Answer::data(d, lut);
+                }
+                if buf.iter().any(|q| u16::from(*q) >= v.props.q_count) {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                self.rss_luts.insert(vsi, buf);
+                Answer::ok(d)
+            }
+            opc::SET_RSS_KEY => {
+                if buf.len() != rss::KEY_SIZE {
+                    return Answer::err(d, AqRc::Einval);
+                }
+                self.rss_keys.insert(vsi, buf);
+                Answer::ok(d)
+            }
+            _ => {
+                let key = self
+                    .rss_keys
+                    .get(&vsi)
+                    .cloned()
+                    .unwrap_or(vec![0; rss::KEY_SIZE]);
+                Answer::data(d, key)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // The PHY
+    // ------------------------------------------------------------------
+
+    /// The port's capabilities (topology): its PHY types, pause, auto FEC.
+    fn topo_caps(&self, media: bool) -> PhyCaps {
+        let (lo, hi) = if media {
+            self.cfg.port_phy_types()
+        } else {
+            (0, 0)
+        };
+        PhyCaps {
+            phy_type_low: lo,
+            phy_type_high: hi,
+            caps: phy::caps::TX_PAUSE
+                | phy::caps::RX_PAUSE
+                | phy::caps::AUTO_FEC
+                | phy::caps::AN_MODE,
+            link_fec_options: self.cfg.fec_options,
+            ..PhyCaps::default()
+        }
+    }
+
+    fn phy_caps(&self, d: Desc) -> Answer {
+        if d.p8(0) != self.cfg.pf_id {
+            return Answer::err(d, AqRc::Einval);
+        }
+        let v = self.cfg.version();
+        let dflt_ok = phy::api_at_least(
+            (v.api_major, v.api_minor, v.api_patch),
+            phy::API_REPORT_DFLT_CFG,
+        );
+        let caps = match ReportMode::from_bits(d.p16(2)) {
+            None => return Answer::err(d, AqRc::Einval),
+            Some(ReportMode::DefaultCfg) if !dflt_ok => return Answer::err(d, AqRc::Einval),
+            Some(ReportMode::TopoNoMedia) => self.topo_caps(true),
+            Some(ReportMode::TopoMedia) => self.topo_caps(self.cfg.media),
+            Some(ReportMode::DefaultCfg) => {
+                let mut c = self.topo_caps(true);
+                c.caps |= phy::caps::EN_LINK;
+                c
+            }
+            Some(ReportMode::ActiveCfg) => {
+                let mut c = match self.phy_cfg {
+                    Some(cfg) => PhyCaps {
+                        phy_type_low: cfg.phy_type_low,
+                        phy_type_high: cfg.phy_type_high,
+                        caps: cfg.caps & !phy::ena::AUTO_LINK_UPDT,
+                        low_power_ctrl_an: cfg.low_power_ctrl_an,
+                        eee_cap: cfg.eee_cap,
+                        eeer_value: cfg.eeer_value,
+                        link_fec_options: cfg.link_fec_opt,
+                        module_compliance_enforcement: cfg.module_compliance_enforcement,
+                        ..PhyCaps::default()
+                    },
+                    None => self.topo_caps(true),
+                };
+                c.caps = (c.caps & !phy::caps::EN_LINK)
+                    | if self.link_enabled {
+                        phy::caps::EN_LINK
+                    } else {
+                        0
+                    };
+                c
+            }
+        };
+        let mut r = caps.encode().to_vec();
+        r.resize(phy::CAPS_SIZE, 0);
+        Answer::data(d, r)
+    }
+
+    /// Enable or disable the link; enabling restarts it (down, then up
+    /// after the link latency if the partner is there).
+    fn apply_link(&mut self, cx: &mut Ctx, on: bool) {
+        self.link_enabled = on;
+        if on {
+            self.link_at = cx.now() + self.cfg.link_latency;
+        }
+        self.advance(cx);
+    }
+
+    fn phy_cmd(&mut self, cx: &mut Ctx, d: Desc, buf: &[u8]) -> Answer {
+        if d.p8(0) != self.cfg.pf_id {
+            return Answer::err(d, AqRc::Einval);
+        }
+        if d.opcode == opc::RESTART_AN {
+            let f = d.p8(2);
+            if f & phy::RESTART_AN_LINK_RESTART == 0 {
+                return Answer::err(d, AqRc::Einval);
+            }
+            let ena = f & phy::RESTART_AN_LINK_ENABLE != 0;
+            // nothing to bring up without a configuration (or an NVM default)
+            if ena && self.phy_cfg.is_none() && !self.cfg.link_enabled_at_boot {
+                return Answer::err(d, AqRc::Einval);
+            }
+            self.apply_link(cx, ena);
+            return Answer::ok(d);
+        }
+        if buf.len() < phy::CFG_SIZE {
+            return Answer::err(d, AqRc::Einval);
+        }
+        let c = PhyCfg::read(buf);
+        let (lo, hi) = self.cfg.port_phy_types();
+        if c.caps & !phy::ena::VALID_MASK != 0
+            || (c.phy_type_low == 0 && c.phy_type_high == 0)
+            || c.phy_type_low & !lo != 0
+            || c.phy_type_high & !hi != 0
+            || c.link_fec_opt & !self.cfg.fec_options != 0
+        {
+            return Answer::err(d, AqRc::Einval);
+        }
+        self.phy_cfg = Some(c);
+        self.phy_cfgs += 1;
+        if c.caps & phy::ena::AUTO_LINK_UPDT != 0 {
+            self.apply_link(cx, c.link_enabled());
+        }
+        Answer::ok(d)
+    }
+
+    // ------------------------------------------------------------------
     // LAN queues
     // ------------------------------------------------------------------
 
@@ -1301,7 +1882,7 @@ impl IceModel {
         let len = u32::from(t.ctx.qlen);
         let base = t.ctx.base << ice::wire::ctx::BASE_SHIFT;
         let mut frame: Vec<u8> = Vec::new();
-        let mut tso = None;
+        let mut ctx: Option<TxCtx> = None;
         let mut first_cmd = None;
         while t.head != tail && tail < len {
             let at = BusAddr(base + u64::from(t.head) * 16);
@@ -1310,7 +1891,7 @@ impl IceModel {
             let next = (t.head + 1) % len;
             match desc::tx_dtype(&raw) {
                 desc::DTYPE_CTX => {
-                    tso = Some(TxCtx::decode(&raw));
+                    ctx = Some(TxCtx::decode(&raw));
                     t.head = next;
                     continue;
                 }
@@ -1327,10 +1908,19 @@ impl IceModel {
                     let tag = dd.l2tag1.to_be_bytes();
                     frame.splice(12..12, [0x81, 0x00, tag[0], tag[1]]);
                 }
+                let c = ctx.take().unwrap_or_default();
+                if let Some(v) = c.l2tag2
+                    && frame.len() >= 12
+                {
+                    // the VSI's outer tag type (0x8100), outside any inner tag
+                    let tag = v.to_be_bytes();
+                    frame.splice(12..12, [0x81, 0x00, tag[0], tag[1]]);
+                }
                 let f = TxFrame {
                     queue: q,
                     bytes: std::mem::take(&mut frame),
-                    tso: tso.take(),
+                    tso: c.tso,
+                    outer_vlan: c.l2tag2,
                     cmd,
                 };
                 if self.cfg.loopback {

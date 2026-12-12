@@ -1,12 +1,13 @@
-//! The multi-queue RX ring (`rx.c`: `iwl_pcie_rxmq_restock()`,
+//! The RX ring (`rx.c`: `iwl_pcie_rxmq_restock()`, `iwl_pcie_rxsq_restock()`,
 //! `iwl_pcie_rxq_inc_wr_ptr()`, `iwl_pcie_rx_handle()`,
 //! `iwl_pcie_get_rxb()`, `iwl_pcie_rx_handle_rb()`).
 //!
 //! Two buffers, both the caller's:
 //!
 //! * `rings`: the free ring (`size` free descriptors), the used ring
-//!   (`size` completion descriptors, 4 KiB aligned within the buffer) and
-//!   the status word, laid out by [`RxQueue::rings_bytes`];
+//!   (`size` completion descriptors, 4 KiB aligned within the buffer; none
+//!   on the single-queue RX of 7000/8000) and the status word, laid out by
+//!   [`RxQueue::rings_bytes`];
 //! * `pool`: `rbs` receive buffers of the configured [`RbSize`]; RB *v*
 //!   (1-based, the "vid" the device echoes) is at `(v − 1) × rb_size`.
 //!
@@ -15,6 +16,11 @@
 //! at once, in the order it was consumed, which is the order Linux's
 //! restock writes when no page is stolen. The packets in an RB are lent to
 //! a closure for the duration of the poll; the caller copies what it keeps.
+//!
+//! The single-queue RX has no used ring: the RB at a closed slot is the
+//! one the host posted there (Linux keeps `rxq->queue[i]`). The free
+//! descriptor the host wrote at that slot is that record: it is read back
+//! and must name an RB of the pool the device holds.
 //!
 //! ## Memory ordering
 //!
@@ -29,11 +35,14 @@ use hw::{Barrier, ByteSource, DmaBuffer, Fence, Mmio};
 
 use crate::error::{Error, Fault, Invalid};
 use crate::family::RxFormat;
-use crate::regs::{HBUS_TARG_WRPTR, RFH_Q0_FRBDCB_WIDX_TRG, hbus_targ_wrptr_rx_q};
+use crate::regs::{
+    FH_RSCSR_CHNL0_WPTR, HBUS_TARG_WRPTR, RFH_Q0_FRBDCB_WIDX_TRG, RX_QUEUE_SIZE,
+    hbus_targ_wrptr_rx_q,
+};
 use crate::wire::cmd::{
     FH_RSCSR_FRAME_INVALID, PacketHeader, RX_PACKET_HEADER_LEN, next_packet_offset,
 };
-use crate::wire::rx::{RbSize, closed_count, write_actual};
+use crate::wire::rx::{RbSize, closed_count, legacy_desc_vid, write_actual};
 
 /// The most RBs a queue tracks (the 12-bit vid space).
 pub const MAX_RBS: usize = 4095;
@@ -47,6 +56,8 @@ pub enum RxDoorbell {
     Rfh,
     /// `HBUS_TARG_WRPTR` with `HBUS_TARG_WRPTR_RX_Q(q)` (Bz and later).
     Hbus,
+    /// `FH_RSCSR_CHNL0_WPTR` (the single queue of 7000/8000).
+    Fh,
 }
 
 /// One packet of a filled RB, lent to the poll closure.
@@ -124,8 +135,12 @@ impl<D: DmaBuffer> RxQueue<D> {
     /// Offset of the status word in the `rings` buffer.
     #[must_use]
     pub const fn status_offset(format: RxFormat, size: u32) -> usize {
-        (Self::used_offset(format, size) + size as usize * format.used_desc_size())
-            .next_multiple_of(64)
+        let used = if format.has_used_ring() {
+            size as usize * format.used_desc_size()
+        } else {
+            0
+        };
+        (Self::used_offset(format, size) + used).next_multiple_of(64)
     }
     /// Bytes of `rings` buffer a queue of `size` entries needs.
     #[must_use]
@@ -138,9 +153,11 @@ impl<D: DmaBuffer> RxQueue<D> {
         rbs as usize * rb_size.bytes()
     }
 
-    /// An RX queue `id` of `size` entries (a power of two, 8..=4096) in
-    /// `format`, with `rbs` receive buffers (8..`size`) of `rb_size` in
-    /// `pool`. Touches no memory: [`reset`](Self::reset) prepares it.
+    /// An RX queue `id` of `size` entries (a power of two, 8..=4096;
+    /// `RX_QUEUE_SIZE`, 256, for the single queue of 7000/8000, which also
+    /// cannot take 2K RBs) in `format`, with `rbs` receive buffers
+    /// (8..`size`) of `rb_size` in `pool`. Touches no memory:
+    /// [`reset`](Self::reset) prepares it.
     pub fn new(
         rings: D,
         pool: D,
@@ -151,7 +168,17 @@ impl<D: DmaBuffer> RxQueue<D> {
         rb_size: RbSize,
     ) -> Result<Self, Error> {
         if matches!(format, RxFormat::Legacy) {
-            return Err(Invalid::State.into());
+            if size != RX_QUEUE_SIZE {
+                return Err(Invalid::QueueSize {
+                    size,
+                    min: RX_QUEUE_SIZE,
+                    max: RX_QUEUE_SIZE,
+                }
+                .into());
+            }
+            if rb_size == RbSize::K2 {
+                return Err(Invalid::State.into());
+            }
         }
         if !size.is_power_of_two() || !(8..=4096).contains(&size) {
             return Err(Invalid::QueueSize {
@@ -233,6 +260,11 @@ impl<D: DmaBuffer> RxQueue<D> {
     #[must_use]
     pub const fn format(&self) -> RxFormat {
         self.format
+    }
+    /// The RB pool's bus address.
+    #[must_use]
+    pub fn pool_addr(&self) -> u64 {
+        self.pool.bus_addr().0
     }
     /// `bd_dma`: the free ring.
     #[must_use]
@@ -330,12 +362,14 @@ impl<D: DmaBuffer> RxQueue<D> {
                 HBUS_TARG_WRPTR,
                 actual | hbus_targ_wrptr_rx_q(u32::from(self.id)),
             ),
+            RxDoorbell::Fh => regs.write(FH_RSCSR_CHNL0_WPTR, actual),
         }
     }
 
-    /// `iwl_pcie_rxmq_restock()`: post every RB the driver holds, then tell
-    /// the device (Linux does this at the ALIVE interrupt on gen2, "since
-    /// firmware configured the RFH").
+    /// `iwl_pcie_rxmq_restock()` / `iwl_pcie_rxsq_restock()`: post every RB
+    /// the driver holds, then tell the device (Linux does this at the ALIVE
+    /// interrupt on gen2, "since firmware configured the RFH", and right
+    /// after configuring the RX DMA before).
     pub fn restock<B: Barrier + ?Sized, M: Mmio>(&mut self, b: &B, regs: &M, door: RxDoorbell) {
         for vid in 1..=self.rbs {
             if !self.is_owned(vid) {
@@ -395,11 +429,23 @@ impl<D: DmaBuffer> RxQueue<D> {
         let usz = self.format.used_desc_size();
         let mut r = Ok(());
         while self.read != closed {
-            let off = used + self.read as usize * usz;
-            self.rings.sync_for_cpu(off, usz);
-            let mut d = [0u8; 32];
-            self.rings.read_bytes(off, &mut d[..usz]);
-            let (vid, join) = self.format.used_desc(&d[..usz]);
+            let (vid, join) = if self.format.has_used_ring() {
+                let off = used + self.read as usize * usz;
+                self.rings.sync_for_cpu(off, usz);
+                let mut d = [0u8; 32];
+                self.rings.read_bytes(off, &mut d[..usz]);
+                self.format.used_desc(&d[..usz])
+            } else {
+                // The single queue: the RB the host posted at this slot.
+                let off = self.read as usize * self.format.free_desc_size();
+                self.rings.sync_for_cpu(off, 4);
+                let desc = self.rings.read_u32_le(off);
+                let pool = self.pool.bus_addr().0;
+                (
+                    legacy_desc_vid(desc, pool, self.rb_size.bytes(), self.rbs).unwrap_or(0),
+                    false,
+                )
+            };
             if vid == 0 || vid > self.rbs || !self.is_owned(vid) {
                 r = Err(Fault::BadRb(vid).into());
                 break;
@@ -585,6 +631,78 @@ mod tests {
                 Err(Error::Device(Fault::BadRb(0)))
             );
         }
+    }
+
+    /// The single queue: 256 entries, `addr >> 8` descriptors, no used
+    /// ring; the RB at a closed slot is the one posted there.
+    #[test]
+    fn single_queue_receive() {
+        let hal = NopHal::new();
+        let mmio = ArrayMmio::<0x2000>::new();
+        let f = RxFormat::Legacy;
+        let mut q = RxQueue::new(
+            HostDma::new(vec![0; Q::rings_bytes(f, 256)], BusAddr(0x10_0000)),
+            HostDma::new(vec![0; Q::pool_bytes(15, RbSize::K4)], BusAddr(0x80_0000)),
+            f,
+            0,
+            256,
+            15,
+            RbSize::K4,
+        )
+        .unwrap();
+        q.reset();
+        // Status right after the 1 KiB free ring's 4 KiB page.
+        assert_eq!(Q::status_offset(f, 256), 4096);
+        q.restock(&hal, &mmio, RxDoorbell::Fh);
+        assert_eq!(mmio.word(0x1bc8), 8);
+        assert_eq!(q.rings_mut().read_u32_le(4), (0x80_0000 + 4096) >> 8);
+        // The device fills slots 0 and 1 and closes them.
+        for slot in 0..2u32 {
+            let desc = q.rings_mut().read_u32_le(slot as usize * 4);
+            let base = ((u64::from(desc) << 8) - 0x80_0000) as usize;
+            let h = PacketHeader {
+                len_n_flags: 8,
+                opcode: 0x40 + slot as u8,
+                group: 0,
+                seq: Seq(0x8000),
+            };
+            q.pool_mut().write_bytes(base, &h.encode());
+            q.pool_mut().write_bytes(base + 8, &[slot as u8; 4]);
+            q.pool_mut()
+                .write_bytes(base + 64, &FH_RSCSR_FRAME_INVALID.to_le_bytes());
+        }
+        q.rings_mut().write_bytes(4096, &2u16.to_le_bytes());
+        let mut got = Vec::new();
+        let p = q
+            .poll(&hal, &mmio, RxDoorbell::Fh, |pk| got.push(pk.hdr.opcode))
+            .unwrap();
+        assert_eq!((p.rbs, p.packets), (2, 2));
+        assert_eq!(got, [0x40, 0x41]);
+        // Re-posted at slots 15 and 16: the index reaches 16.
+        assert_eq!(q.indices(), (2, 17, 16));
+        assert_eq!(mmio.word(0x1bc8), 16);
+        assert_eq!(q.rings_mut().read_u32_le(15 * 4), 0x8000);
+        // A slot whose descriptor names no pool RB.
+        q.rings_mut().write_u32_le(2 * 4, 0x1234);
+        q.rings_mut().write_bytes(4096, &3u16.to_le_bytes());
+        assert_eq!(
+            q.poll(&hal, &mmio, RxDoorbell::Fh, |_| {}),
+            Err(Error::Device(Fault::BadRb(0)))
+        );
+        let mk = |size, rb| {
+            Q::new(
+                HostDma::new(vec![0; Q::rings_bytes(f, 256)], BusAddr(0x10_0000)),
+                HostDma::new(vec![0; 16 * 4096], BusAddr(0x80_0000)),
+                f,
+                0,
+                size,
+                15,
+                rb,
+            )
+        };
+        assert!(mk(64, RbSize::K4).is_err());
+        assert!(mk(256, RbSize::K2).is_err());
+        assert!(mk(256, RbSize::K4).is_ok());
     }
 
     #[test]

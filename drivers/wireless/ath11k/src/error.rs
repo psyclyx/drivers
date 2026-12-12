@@ -3,6 +3,7 @@
 //! as [`Fault::Mhi`] with the bus's own classification kept.
 
 use crate::quirks::UnknownSoc;
+use crate::wire::board::BoardError;
 use crate::wire::htc::HtcError;
 use crate::wire::qmi::QmiError;
 use crate::wire::qrtr::QrtrError;
@@ -19,8 +20,19 @@ hw::errors! {
         QmiServer => "the WLFW QMI server to appear",
         /// A QMI response (`ATH11K_QMI_WLANFW_TIMEOUT_MS`).
         QmiResponse => "a QMI response",
-        /// `QMI_WLFW_FW_READY_IND_V01` (`ATH11K_QMI_EVENT_FW_READY`).
+        /// `QMI_WLFW_REQUEST_MEM_IND_V01` after `HOST_CAP`.
+        MemRequest => "the firmware memory request",
+        /// `QMI_WLFW_FW_MEM_READY_IND_V01` after `RESPOND_MEM`.
+        MemReady => "the firmware memory ready indication",
+        /// `QMI_WLFW_FW_READY_IND_V01` (`ATH11K_QMI_EVENT_FW_READY`), or
+        /// `FW_INIT_DONE` on chips that restart after calibration.
         FwReady => "the firmware ready indication",
+        /// ath12k `PHY_CAP` (`ath12k_qmi_phy_cap_send()`; its failure is ignored).
+        PhyCap => "the PHY capability response",
+        /// The regulatory database download (ath11k ignores its failure).
+        Regdb => "the regulatory database download",
+        /// The calibration data download (ath12k ignores its failure).
+        Caldata => "the calibration data download",
         /// `ath11k_htc_wait_target()`: the HTC ready message.
         HtcReady => "the HTC ready message",
         /// `ath11k_htc_connect_service()`: the connect response.
@@ -57,6 +69,13 @@ hw::errors! {
         NoService(u16) => "HTC service {:#06x} has no pipes",
         /// An output buffer is too small for a message.
         NoRoom { need: usize, have: usize } => "message needs {need} bytes, buffer has {have}",
+        /// The board data (or regulatory database) the chip needs is not in
+        /// the files given (`ath11k_core_fetch_bdf()`).
+        Board(BoardError) => "{}",
+        /// The chip loads `m3.bin` from the host and none was given.
+        NoM3 => "the chip needs m3.bin and none was given",
+        /// The chip needs calibration data (`caldata.bin`) and none was given.
+        NoCaldata => "the chip needs calibration data and none was given",
     }
     /// What this driver or the chip does not offer.
     pub enum Unsupported {
@@ -66,8 +85,9 @@ hw::errors! {
         Soc(UnknownSoc) => "unsupported SoC {:?}",
         /// The row's bus is not PCIe.
         Bus => "not a PCIe chip",
-        /// The chip uses shadow registers whose non-CE layout is not
-        /// tabled (ath12k WCN7850).
+        /// No shadow plan for the chip (an ath12k row other than WCN7850,
+        /// or more rings than shadow registers), or a ring register only a
+        /// dynamic window reaches.
         ShadowLayout => "shadow register layout not tabled for this chip",
         /// The image is shorter than the SBL the chip boots first.
         Image(usize) => "firmware image of {} bytes too short",
@@ -90,6 +110,9 @@ hw::errors! {
         Qmi(QmiError) => "{}",
         /// A QRTR packet did not parse.
         Qrtr(QrtrError) => "{}",
+        /// The firmware kept asking for memory (`REQUEST_MEM_IND`) after
+        /// this many answers.
+        MemRequests(u32) => "the firmware asked for memory {} times",
         /// A QMI request failed (`resp.result`, `resp.error`).
         QmiResult { msg: u16, result: u16, error: u16 } => "qmi message {msg:#06x} failed: result {result} error {error}",
         /// The firmware stopped (MHI SYS_ERR / RDDM).

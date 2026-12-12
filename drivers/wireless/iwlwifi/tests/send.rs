@@ -27,8 +27,10 @@ fn control_futures_are_send() {
         ..Config::for_pci(PciKey::new(PciId::new(vendor::INTEL, 0x2725))).unwrap()
     };
     let w = cfg.mac.cmd_queue_size();
+    let fmt = cfg.mac.info().tfd;
     let cmdq = CmdQueue::new(
-        dma(CmdQueue::<D>::tfd_bytes(w)),
+        fmt,
+        dma(CmdQueue::<D>::tfd_bytes(fmt, w, 65536)),
         dma(CmdQueue::<D>::cmd_bytes(w)),
         w,
         65536,
@@ -114,4 +116,84 @@ fn control_futures_are_send() {
         "Controller<ZeroMmio, HostDma>: {} bytes",
         size_of_val(&ctrl)
     );
+}
+
+/// The gen1 transport's control futures (a 9260): the section-loading
+/// `start_fw`, `enable_txq`, `stop_device`.
+#[test]
+fn gen1_control_futures_are_send() {
+    let key = PciKey::new(PciId::new(vendor::INTEL, 0x2526))
+        .with_subsystem(PciId::new(vendor::INTEL, 0x0014));
+    let cfg = Config::for_pci(key).unwrap();
+    let w = cfg.mac.cmd_queue_size();
+    let fmt = cfg.mac.info().tfd;
+    let cmdq = CmdQueue::new(
+        fmt,
+        dma(CmdQueue::<D>::tfd_bytes(fmt, w, 256)),
+        dma(CmdQueue::<D>::cmd_bytes(w)),
+        w,
+        256,
+        0,
+    )
+    .unwrap();
+    let rx = cfg.mac.info().rx;
+    let rxq = RxQueue::new(
+        dma(RxQueue::<D>::rings_bytes(rx, 512)),
+        dma(RxQueue::<D>::pool_bytes(63, cfg.rb_size)),
+        rx,
+        0,
+        512,
+        63,
+        cfg.rb_size,
+    )
+    .unwrap();
+    let mut ctrl: Controller<ZeroMmio, D> =
+        Controller::new(ZeroMmio, cmdq, rxq, dma(iwlwifi::ctrl::BOOT_BYTES), cfg).unwrap();
+    ctrl.set_byte_count_tables(BusAddr(0x10_0000)).unwrap();
+    let mut q: TxQueue<ZeroMmio, D> = TxQueue::new(
+        ZeroMmio,
+        dma(TxQueue::<ZeroMmio, D>::tfd_bytes(cfg.mac, 256)),
+        dma(256 * 256),
+        dma(TxQueue::<ZeroMmio, D>::bc_bytes(cfg.mac)),
+        256,
+        cfg.mac,
+    )
+    .unwrap();
+    let mut file = vec![0u8; 256];
+    let n = write_file(&mut file, 1, 1, &[]).unwrap();
+    let fw = FwFile::parse(&file[..n], false).unwrap();
+    let mut fw_dram = dma(4096);
+    let hal = NopHal::new();
+    let deliver = |_: Inbound<'_, D>| {};
+    let scd = iwlwifi::wire::txq::ScdTxqCfg {
+        sta_id: 0,
+        tid: 0,
+        scd_queue: 4,
+        action: 1,
+        aggregate: false,
+        tx_fifo: 1,
+        window: 64,
+        ssn: 0,
+    };
+    let sizes = [
+        ("start_fw (section load)", {
+            let f = ctrl.start_fw(&hal, &fw, UcodeType::Regular, &mut fw_dram, deliver);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("enable_txq", {
+            let f = ctrl.enable_txq(&hal, &mut q, scd, deliver);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("stop_device (gen1)", {
+            let f = ctrl.stop_device(&hal);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+    ];
+    for (name, size) in sizes {
+        eprintln!("{name}: {size} bytes");
+        assert!(size < 4096, "{name} future is {size} bytes");
+    }
 }

@@ -165,6 +165,8 @@ pub fn live(cfg: ModelConfig) -> (S, Ice, Tx, RxQ, Vec<Dma>) {
     let (tx, rx, bufs) = queue_pair(&sim, &mut ctrl, 0);
     ctrl.enable_misc_irq(0).expect("misc irq");
     sim.run(ctrl.enable_link_events(&sim)).expect("link events");
+    sim.run(ctrl.configure_link(&sim, true))
+        .expect("link configuration");
     let ev = wait_link(&sim, &mut ctrl);
     assert!(
         matches!(ev, LinkEvent::Up { .. }),

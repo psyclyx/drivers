@@ -38,6 +38,22 @@ pub enum PhyGen {
     Gen2,
 }
 
+/// Which bound an [`Op::PollEq`] waits under (Linux's `read_poll_timeout()`
+/// arguments differ by function).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollBound {
+    /// [`Timeouts::pwr_func_poll`]: an AX power function's `(1000, 20000)`.
+    Func,
+    /// [`Timeouts::pwr_func_poll_be`]: `rtw8922a_pwr_on_func()`'s `(1000, 3000000)`.
+    FuncBe,
+    /// [`Timeouts::pwr_state_be`]: `rtw89_mac_reset_pwr_state_be()`'s `(1000, 2000000)`.
+    StateBe,
+    /// [`Timeouts::pcie_ser_clear`]: `rtw89_pci_ser_setting_be()`'s
+    /// `read_poll_timeout_atomic(.., 1, 1000)`, whose timeout Linux only
+    /// warns about ([`hw::ignore`] with [`Wait::PcieSerClear`]).
+    SerClear,
+}
+
 /// What a program's `if`s test. Evaluated against [`Facts`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cond {
@@ -45,6 +61,8 @@ pub enum Cond {
     Cv(u8),
     /// `hal.cv != cv`.
     NotCv(u8),
+    /// The cut is not in this mask (a `switch (hal->cv)`'s `default:` arm).
+    CvNotIn(u8),
     /// `efuse.valid && !efuse.power_k_valid` (the voltage trim the
     /// e-fuse did not supply, `rtw8852b_pwr_on_func()`).
     PowerK,
@@ -96,6 +114,7 @@ impl Cond {
         match self {
             Self::Cv(mask) => f.cv < 8 && (1u8 << f.cv) & mask != 0,
             Self::NotCv(cv) => f.cv != cv,
+            Self::CvNotIn(mask) => f.cv >= 8 || (1u8 << f.cv) & mask == 0,
             Self::PowerK => power_k,
             Self::PowerKCv(cv) => power_k && f.cv == cv,
             Self::Rfe(n) => f.efuse.rfe_type == n,
@@ -198,9 +217,45 @@ pub enum Op {
         /// Bits cleared.
         clr: u32,
     },
+    /// `rtw89_write32(addr, (rtw89_read32(addr) & ~clr) | set)`: one
+    /// read-modify-write of bits that are not one field.
+    Rmw32 {
+        /// Register.
+        addr: u32,
+        /// Bits cleared.
+        clr: u32,
+        /// Bits set (after the clear).
+        set: u32,
+    },
+    /// `read_poll_timeout(rtw89_read32, v, (v & mask) == val, ..)` under
+    /// the bound `bound` names.
+    PollEq {
+        /// Register.
+        addr: u32,
+        /// The (contiguous) bits compared.
+        mask: u32,
+        /// Their wanted value, in place (`val & !mask == 0`).
+        val: u32,
+        /// Which [`Timeouts`] bound, and whether a timeout is ignored.
+        bound: PollBound,
+    },
     /// The rows run only when the condition holds. Rows inside are not
     /// themselves `If`s (one level, as Linux's functions nest).
     If(Cond, &'static [Op]),
+    /// The rows run only when `(read32(addr) & mask) == val`: Linux's
+    /// `if`s on a register (`rtw8852c_pwr_on_func()`'s pad select, the
+    /// `switch` on `R_BE_IC_PWR_STATE` in `rtw89_mac_reset_pwr_state_be()`).
+    /// The register is read when the row is reached.
+    IfReg {
+        /// Register.
+        addr: u32,
+        /// Bits compared.
+        mask: u32,
+        /// Their value, in place.
+        val: u32,
+        /// The rows.
+        then: &'static [Op],
+    },
 }
 
 /// The contiguous field covering `mask`.
@@ -247,6 +302,22 @@ impl<H: Sleep + Diag + ?Sized, M: Mmio> Env<'_, H, M> {
             if let Op::If(c, inner) = *op {
                 if c.holds(&self.facts) {
                     for op in inner {
+                        self.step(*op).await?;
+                    }
+                }
+            } else if let Op::IfReg {
+                addr,
+                mask,
+                val,
+                then,
+            } = *op
+            {
+                let v = self.regs.read32(addr as usize);
+                if v == u32::MAX {
+                    return Err(Error::Gone);
+                }
+                if v & mask == val {
+                    for op in then {
                         self.step(*op).await?;
                     }
                 }
@@ -334,7 +405,39 @@ impl<H: Sleep + Diag + ?Sized, M: Mmio> Env<'_, H, M> {
                 r.write(FILTER_MODEL_ADDR, addr);
                 r.write(INDIR_ACCESS_ENTRY, (v | set) & !clr);
             }
-            Op::If(..) => debug_assert!(false, "nested Op::If"),
+            Op::Rmw32 { addr, clr, set } => {
+                let a = addr as usize;
+                r.write32(a, (r.read32(a) & !clr) | set);
+            }
+            Op::PollEq {
+                addr,
+                mask,
+                val,
+                bound,
+            } => {
+                let f = field_of(mask);
+                let want = (val & mask) >> f.shift;
+                let b = match bound {
+                    PollBound::Func => self.t.pwr_func_poll,
+                    PollBound::FuncBe => self.t.pwr_func_poll_be,
+                    PollBound::StateBe => self.t.pwr_state_be,
+                    PollBound::SerClear => self.t.pcie_ser_clear,
+                };
+                let reg = Reg::<u32>::new(addr as usize);
+                if bound == PollBound::SerClear {
+                    // linux: rtw89_pci_ser_setting_be() warns and goes on
+                    let r = wait::field(self.hal, Wait::PcieSerClear, r, reg, f, want, b)
+                        .await
+                        .map_err(Error::from);
+                    if let Err(Error::Gone) = r {
+                        return Err(Error::Gone);
+                    }
+                    hw::ignore(self.hal, Wait::PcieSerClear, r);
+                } else {
+                    wait::field(self.hal, Wait::PowerPoll(addr as u16), r, reg, f, want, b).await?;
+                }
+            }
+            Op::If(..) | Op::IfReg { .. } => debug_assert!(false, "nested Op::If"),
         }
         Ok(())
     }

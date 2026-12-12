@@ -110,6 +110,57 @@ pub const fn std_bd(addr: u64, size: u16, index: u16) -> [u8; RXD_SIZE] {
     b
 }
 
+/// `sizeof(struct tg3_ext_rx_buffer_desc)`: the jumbo ring's extended BD
+/// (three unused extra address pairs, two length words, then the
+/// standard BD).
+pub const EXT_RXD_SIZE: usize = 64;
+/// `log2(EXT_RXD_SIZE)`.
+pub const EXT_RXD_SHIFT: u8 = 6;
+/// Where the standard BD sits inside an extended one (`rx_jmb[i].std`).
+pub const EXT_RXD_STD: usize = 32;
+/// `TG3_RX_JMB_DMA_SZ`: the buffer size the jumbo ring advertises (and
+/// the 5780 class's standard ring at a jumbo MTU).
+pub const RX_JMB_DMA_SZ: u32 = 9046;
+/// `TG3_RX_JMB_MAP_SZ`: bytes of each jumbo buffer the caller maps.
+pub const RX_JMB_MAP_SZ: u32 = RX_JMB_DMA_SZ + DMA_BYTE_ENAB;
+/// `TG3_DEF_RX_JUMBO_RING_PENDING`: jumbo buffers Linux posts.
+pub const DEF_RX_JUMBO_PENDING: u32 = 100;
+
+/// An extended BD in the form the host posts on the jumbo ring
+/// (`tg3_rx_prodring_alloc()`: `rx_jmb[i].std.idx_len =
+/// TG3_RX_JMB_DMA_SZ`, `type_flags = RXD_FLAG_END | RXD_FLAG_JUMBO`,
+/// `opaque = RXD_OPAQUE_RING_JUMBO | i`; the extra address list zero).
+#[inline]
+#[must_use]
+pub const fn jumbo_bd(addr: u64, index: u16) -> [u8; EXT_RXD_SIZE] {
+    let mut s = [0u8; RXD_SIZE];
+    put(&mut s, off::ADDR_HI, (addr >> 32) as u32);
+    put(&mut s, off::ADDR_LO, addr as u32);
+    put(&mut s, off::IDX_LEN, RX_JMB_DMA_SZ);
+    put(&mut s, off::TYPE_FLAGS, flag::END | flag::JUMBO);
+    put(&mut s, off::OPAQUE, opaque::RING_JUMBO | index as u32);
+    let mut b = [0u8; EXT_RXD_SIZE];
+    let mut i = 0;
+    while i < RXD_SIZE {
+        b[EXT_RXD_STD + i] = s[i];
+        i += 1;
+    }
+    b
+}
+
+/// The standard BD inside an extended one.
+#[inline]
+#[must_use]
+pub const fn ext_std(b: &[u8; EXT_RXD_SIZE]) -> [u8; RXD_SIZE] {
+    let mut s = [0u8; RXD_SIZE];
+    let mut i = 0;
+    while i < RXD_SIZE {
+        s[i] = b[EXT_RXD_STD + i];
+        i += 1;
+    }
+    s
+}
+
 const fn put(b: &mut [u8; RXD_SIZE], at: usize, v: u32) {
     let v = v.to_le_bytes();
     b[at] = v[0];
@@ -274,7 +325,27 @@ mod tests {
         assert_eq!(ring_of(opaque::RING_JUMBO | 9), Ring::Jumbo(9));
     }
 
+    #[test]
+    fn jumbo_bd_matches_linux() {
+        let b = jumbo_bd(0x2_0000_4000, 255);
+        // The extra address list and lengths are zero.
+        assert!(b[..EXT_RXD_STD].iter().all(|&x| x == 0));
+        let r = RetBd::decode(&ext_std(&b));
+        assert_eq!(r.addr, 0x2_0000_4000);
+        assert_eq!(r.idx_len, 9046);
+        assert_eq!(r.type_flags, flag::END | flag::JUMBO);
+        assert_eq!(ring_of(r.opaque), Ring::Jumbo(255));
+    }
+
     proptest! {
+        /// The jumbo BD carries its address and names its slot.
+        #[test]
+        fn jumbo_bd_round_trips(addr: u64, index: u16) {
+            let r = RetBd::decode(&ext_std(&jumbo_bd(addr, index)));
+            prop_assert_eq!(r.addr, addr);
+            prop_assert_eq!(ring_of(r.opaque), Ring::Jumbo(index));
+        }
+
         #[test]
         fn ret_bd_round_trips(addr: u64, idx_len: u32, type_flags: u32, ip_tcp_csum: u32, err_vlan: u32, opaque: u32) {
             let bd = RetBd { addr, idx_len, type_flags, ip_tcp_csum, err_vlan, opaque };

@@ -5,10 +5,12 @@
 //! Host Interface (NHI) and its DMA rings (`nhi.c`, `nhi_regs.h`, `pci.c`),
 //! the control channel to routers (`ctl.c`, `tb_msgs.h`), router and
 //! adapter configuration space and the USB4 router operations (`switch.c`,
-//! `usb4.c`, `cap.c`, `tb_regs.h`), paths and PCIe/USB3 tunnels
-//! (`path.c`, `tunnel.c`), and the software connection manager that
-//! enumerates routers and reacts to hot plug (`tb.c`). No workqueues, no
-//! device model, no `dma_pool`, no locks.
+//! `usb4.c`, `cap.c`, `tb_regs.h`), Thunderbolt 1-3 link controllers and
+//! the time management unit (`lc.c`, `tmu.c`), paths and PCIe, USB3 and
+//! DisplayPort tunnels (`path.c`, `tunnel.c`), and the software connection
+//! manager that enumerates routers, bonds their links, pairs DisplayPort
+//! resources, accounts link bandwidth and reacts to hot plug (`tb.c`). No
+//! workqueues, no device model, no `dma_pool`, no locks.
 //!
 //! ## Layers
 //!
@@ -20,9 +22,12 @@
 //! | [`ctrl`] | [`Config`]/[`Timeouts`]/[`Retries`], [`Controller`]: the NHI lifecycle, ring programming, interrupts, the firmware mailbox; [`IrqHandle`] |
 //! | [`ctl`] | [`Ctl`]: the control channel: sync submit/poll, `async` reads and writes with Linux's retries, the event queue |
 //! | [`topology`] | routers and adapters as data, the path walk, HopID allocation |
-//! | [`path`] | paths: allocation, activation, deactivation |
-//! | [`tunnel`] | PCIe and USB3 tunnels |
-//! | [`cm`] | [`Domain`]: the software connection manager |
+//! | [`path`] | paths: allocation (with the lane of a dual link), activation with NFC credits, deactivation |
+//! | [`lc`] | Thunderbolt 2/3 link controllers: port configured, reset, sleep and wake, bonding attribute, DP sinks, the internal xHCI |
+//! | [`tmu`] | the time management unit: modes, init, enable, disable, the post-time handshake |
+//! | [`dp`] | DisplayPort adapters: enables, HopIDs, HPD, capabilities, the CM handshake, bandwidth allocation mode registers |
+//! | [`tunnel`] | PCIe, USB3 and DisplayPort tunnels |
+//! | [`cm`] | [`Domain`]: the software connection manager (links, TMU, DP resources and bandwidth in submodules) |
 //! | [`quirks`] | `nhi_ids[]` and the host-interface quirks |
 //! | [`error`] | the error type |
 //!
@@ -81,8 +86,8 @@
 //! | handoff | [`Controller::init_pci`] (ICL: force power, firmware ready, LTR); [`Controller::require_software_cm`] | `icl_nhi_resume()`, `nhi_select_cm()` |
 //! | reset | [`Controller::reset`] (host router reset on v2, interrupts off); in [`Domain::start`] the host router's adapters are reset on USB4 v1 | `nhi_reset()`, `nhi_disable_interrupts()`, `tb_switch_reset()` |
 //! | configure | [`Ctl::start`]; [`Domain::start`] (host router configured and added) | `tb_ctl_start()`, `tb_start()` |
-//! | start | [`Domain::process`] on every event: routers enumerated, USB3 tunnels; [`Domain::authorize`]: PCIe tunnels | `tb_handle_hotplug()`, `tb_scan_port()`, `tb_tunnel_usb3()`, `tb_tunnel_pci()` |
-//! | stop | [`Domain::stop`], [`Ctl::stop`], [`Controller::shutdown`], [`Controller::fini_pci`] | `tb_stop()`, `tb_ctl_stop()`, `nhi_shutdown()` |
+//! | start | [`Domain::process`] on every event: routers enumerated (links bonded and configured, TMU on), USB3 tunnels, DP tunnels when a monitor appears, DPRX reads and DPTX bandwidth requests; [`Domain::authorize`]: PCIe tunnels; [`Domain::tunnel_dp`]: DP tunnels on request | `tb_handle_hotplug()`, `tb_scan_port()`, `tb_configure_link()`, `tb_enable_tmu()`, `tb_tunnel_usb3()`, `tb_tunnel_dp()`, `tb_handle_dp_bandwidth_request()`, `tb_tunnel_pci()` |
+//! | stop | [`Domain::suspend`] (routers to sleep); [`Domain::stop`], [`Ctl::stop`], [`Controller::shutdown`], [`Controller::fini_pci`] | `tb_suspend_noirq()`, `tb_stop()`, `tb_ctl_stop()`, `nhi_shutdown()` |
 //! | recover | an unplug tears down every tunnel through the router that left; lost events rescan the domain; a vanished NHI is `Gone` and the caller starts over | `tb_free_invalid_tunnels()`, `tb_switch_remove()` |
 //!
 //! ## Wiring it into a kernel
@@ -101,8 +106,12 @@
 //!
 //! interrupt (MSI): irq = handle.take_irq(); if irq.has(0, Dir::Rx) { wake the CM }
 //! CM loop (on a wakeup, or a timer):
-//!   changes = dom.process(hal, &mut ctl).await?               // plug/unplug, rescans
+//!   changes = dom.process(hal, &mut ctl).await?               // plug/unplug, DP, rescans
+//!   if changes.dp_pending > 0 { call process again after cfg.timeouts.dprx_poll }
 //!   for each new router the user approves: dom.authorize(hal, &mut ctl, id).await?
+//!   dom.tunnel_dp(hal, &mut ctl).await?                       // optional: pair DP resources now
+//! system sleep:
+//!   dom.suspend(hal, &mut ctl).await?                         // DP down, routers asleep
 //! remove:
 //!   dom.stop(hal, &mut ctl, cfg.host_reset).await?; ctl.stop(&mut nhi)?; nhi.shutdown(hal); nhi.fini_pci(&pci)
 //!   (tx_desc, rx_desc, frames) = ctl.into_buffers()
@@ -110,10 +119,9 @@
 //!
 //! ## Not implemented
 //!
-//! The firmware connection manager (`icm.c`), DisplayPort and DMA
-//! tunnels, XDomain (host-to-host), lane bonding, CLx and the TMU,
-//! retimers, NVM upgrade and DROM parsing, Thunderbolt 1-3 link
-//! controllers (`lc.c`), runtime PM and wake. See the README.
+//! The firmware connection manager (`icm.c`), DMA tunnels, XDomain
+//! (host-to-host), asymmetric links and CLx, retimers, NVM upgrade and
+//! DROM parsing, resume from sleep, runtime PM. See the README.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -129,11 +137,14 @@ extern crate std;
 pub mod cm;
 pub mod ctl;
 pub mod ctrl;
+pub mod dp;
 pub mod error;
+pub mod lc;
 pub mod path;
 pub mod quirks;
 pub mod regs;
 pub mod ring;
+pub mod tmu;
 pub mod topology;
 pub mod tunnel;
 pub mod wire;

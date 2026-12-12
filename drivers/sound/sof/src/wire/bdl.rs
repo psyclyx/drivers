@@ -122,6 +122,55 @@ pub const fn cl_plan(base: u64, size: u32) -> Option<ClPlan> {
     Some(p)
 }
 
+/// `HDA_SKL_CLDMA_MAX_BUFFER_SIZE` (`32 * PAGE_SIZE`): Skylake's code-loader
+/// DMA buffer.
+pub const SKL_CLDMA_MAX_BUFFER: u32 = 32 * 4096;
+
+/// The Skylake code-loader DMA buffer for an image buffer of `len` bytes:
+/// [`SKL_CLDMA_MAX_BUFFER`] (Linux's size) or less when the caller's
+/// buffer is smaller, a multiple of [`ENTRY_ALIGN`] so every chunk keeps
+/// the next one aligned. `None` below one aligned unit.
+#[must_use]
+pub const fn skl_buffer(len: usize) -> Option<u32> {
+    let n = if len > SKL_CLDMA_MAX_BUFFER as usize {
+        SKL_CLDMA_MAX_BUFFER
+    } else {
+        len as u32
+    };
+    let n = n & !(ENTRY_ALIGN as u32 - 1);
+    if n == 0 { None } else { Some(n) }
+}
+
+/// One fill of the Skylake code-loader buffer (`cl_skl_cldma_copy_to_buf()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chunk {
+    /// Offset in the payload.
+    pub offset: u32,
+    /// Bytes copied into the buffer and handed over with `SPIB`.
+    pub len: u32,
+    /// The last fill: no completion interrupt is enabled or awaited for it
+    /// (`bytes_left <= bufsize`, even when it fills the buffer).
+    pub last: bool,
+}
+
+/// The fill after `done` bytes of a `total`-byte payload through a
+/// `bufsize`-byte buffer: a full buffer while more than one buffer is
+/// left, then the rest. `None` when nothing is left (or the buffer is
+/// empty).
+#[must_use]
+pub const fn skl_chunk(total: u32, done: u32, bufsize: u32) -> Option<Chunk> {
+    if bufsize == 0 || done >= total {
+        return None;
+    }
+    let left = total - done;
+    let last = left <= bufsize;
+    Some(Chunk {
+        offset: done,
+        len: if last { left } else { bufsize },
+        last,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +206,30 @@ mod tests {
         );
         assert!(!p.aligned());
         assert_eq!(cl_plan(0, 1), None);
+        // cl_skl_cldma_copy_to_buf(): 128 KiB fills, the rest last; a
+        // payload of exactly one buffer is one last fill.
+        let b = skl_buffer(1 << 20).unwrap();
+        assert_eq!(b, 0x2_0000);
+        assert_eq!(
+            skl_chunk(0x3_0000, 0, b),
+            Some(Chunk {
+                offset: 0,
+                len: b,
+                last: false
+            })
+        );
+        assert_eq!(
+            skl_chunk(0x3_0000, b, b),
+            Some(Chunk {
+                offset: b,
+                len: 0x1_0000,
+                last: true
+            })
+        );
+        assert_eq!(skl_chunk(b, 0, b).map(|c| c.last), Some(true));
+        assert_eq!(skl_chunk(5, 5, b), None);
+        assert_eq!(skl_buffer(127), None);
+        assert_eq!(skl_buffer(0x1234), Some(0x1200));
         assert_eq!(
             Entry::from_bytes(
                 Entry {
@@ -187,6 +260,26 @@ mod tests {
             }
             prop_assert_eq!(at, base + size as u64);
             prop_assert_eq!(p.len == 3, size % 2 == 1);
+        }
+
+        #[test]
+        fn skl_chunks_partition_the_payload(total in 1u32..(1 << 22), buf in 1usize..(1 << 18)) {
+            let Some(b) = skl_buffer(buf) else {
+                prop_assert!(buf < ENTRY_ALIGN as usize);
+                return Ok(());
+            };
+            prop_assert!(b <= SKL_CLDMA_MAX_BUFFER && b as usize <= buf && b % 128 == 0);
+            let (mut done, mut n) = (0u32, 0u32);
+            while let Some(c) = skl_chunk(total, done, b) {
+                prop_assert_eq!(c.offset, done);
+                prop_assert!(c.len > 0 && c.len <= b);
+                prop_assert_eq!(c.last, done + c.len == total);
+                prop_assert!(c.last || c.len == b);
+                done += c.len;
+                n += 1;
+            }
+            prop_assert_eq!(done, total);
+            prop_assert_eq!(n, total.div_ceil(b));
         }
 
         #[test]

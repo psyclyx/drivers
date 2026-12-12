@@ -22,10 +22,16 @@ pub trait Command {
     /// The command's bound is the HWRM timeout times this (Linux
     /// `HWRM_RESET_TIMEOUT` for FUNC_RESET is four).
     const TIMEOUT_SCALE: u32 = 1;
+    /// Bytes this request sends: [`LEN`](Self::LEN) unless the request
+    /// shortens itself for older firmware (FUNC_BACKING_STORE_CFG's
+    /// legacy length). At most [`STAGE`](crate::hwrm::STAGE).
+    fn req_len(&self) -> usize {
+        Self::LEN
+    }
     /// What the response says.
     type Output;
     /// Fill the request after its 16-byte header. `req` is [`LEN`](Self::LEN)
-    /// bytes and zeroed.
+    /// bytes ([`req_len`](Self::req_len)) and zeroed.
     fn encode(&self, req: &mut Req<'_>);
     /// Read the response (header included).
     fn decode(resp: &impl ByteSource) -> Self::Output;
@@ -211,6 +217,14 @@ pub mod qcaps_flags {
     pub const EXT_TX_COAL_CMPL_CAP: u32 = 0x200_0000;
     /// `FLAGS_EXT_HOT_RESET_IF_SUPPORT`.
     pub const EXT_HOT_RESET_IF_SUPPORT: u32 = 0x8;
+    /// `ROCE_V1_SUPPORTED`.
+    pub const ROCE_V1_SUPPORTED: u32 = 0x8;
+    /// `ROCE_V2_SUPPORTED`.
+    pub const ROCE_V2_SUPPORTED: u32 = 0x10;
+    /// `FLAGS_EXT_BS_V2_SUPPORTED`: backing store through QCAPS_V2/CFG_V2.
+    pub const EXT_BS_V2_SUPPORTED: u32 = 0x400_0000;
+    /// `FLAGS_EXT2_SW_MAX_RESOURCE_LIMITS_SUPPORTED`.
+    pub const EXT2_SW_MAX_RESOURCE_LIMITS: u32 = 0x80_0000;
 }
 
 /// HWRM_FUNC_QCAPS for this function (`__bnxt_hwrm_func_qcaps()`).
@@ -228,6 +242,8 @@ pub struct FuncCaps {
     pub flags: u32,
     /// `flags_ext`.
     pub flags_ext: u32,
+    /// `flags_ext2`.
+    pub flags_ext2: u32,
     /// `mac_address`.
     pub mac: [u8; 6],
     /// `max_rsscos_ctx`.
@@ -278,6 +294,7 @@ impl Command for FuncQcaps {
                 grps
             },
             flags_ext: s.u32_at(0x50),
+            flags_ext2: s.u32_at(0x58),
             max_tso_segs: s.u16_at(0x6a),
         }
     }

@@ -21,7 +21,7 @@ use ath11k::ctrl::Controller;
 use ath11k::hal::CeRing;
 use ath11k::htc::Htc;
 use ath11k::link::Link;
-use ath11k::qmi_link::{QmiLink, SLOT};
+use ath11k::qmi_link::{QmiLink, SCRATCH, SLOT};
 use ath11k::quirks::HwRev;
 use ath11k::regs::ATH11K;
 use ath11k::{Error, Rx};
@@ -59,8 +59,9 @@ async fn scenario<M: Mmio + Clone>(
         SLOT,
         chip.qmi_service_ins_id,
     )?;
-    let mut scratch = vec![0u8; 2 * SLOT];
-    ctrl.qmi_bring_up(sim, &mut q, &mut scratch).await?;
+    let mut scratch = vec![0u8; SCRATCH];
+    ctrl.qmi_bring_up(sim, &mut q, &mut fw.files.fw(), &mut scratch)
+        .await?;
     let mut l = Link::new(Htc::new(chip, 1)?);
     for (ce, a) in chip.host_ce.iter().enumerate() {
         let ce = ce as u8;
@@ -164,6 +165,11 @@ fn qca6390_bring_up_passes_the_fence_and_sync_audits() {
 #[test]
 fn qcn9074_bring_up_passes_the_fence_and_sync_audits() {
     audited(HwRev::Qcn9074Hw10);
+}
+
+#[test]
+fn wcn7850_bring_up_passes_the_fence_and_sync_audits() {
+    audited(HwRev::Wcn7850Hw20);
 }
 
 /// Records the offset of every read made after the removal.

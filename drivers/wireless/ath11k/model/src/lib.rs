@@ -36,11 +36,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
+use ath11k::quirks::Family;
 use ath11k::quirks::{Chip, HwRev, chip};
 use ath11k::regs::{self, WINDOW_RANGE_MASK, WINDOW_START, soc};
+use ath11k::wire::board::{self, BoardId, Ie, NameKind};
 use ath11k::wire::ce::{DstDesc, SrcDesc, StatusDesc};
 use ath11k::wire::htc::{self, ConnectResponse, ConnectService, Frame, Header, Ready, svc};
-use ath11k::wire::qmi::{self as q, Message};
+use ath11k::wire::qmi::{
+    self as q, HostCap, MemGrant, MemSeg, Message, PhyCap, QmiStr, TargetCap, mem_type,
+};
 use ath11k::wire::qrtr::{self, Addr, Server, ty};
 use ath11k::wire::wmi::{self, ReadyEvent};
 use hw::pci::{PciId, vendor};
@@ -71,6 +75,10 @@ pub struct ModelConfig {
     pub credit_size: u16,
     /// The MAC address in the WMI ready event.
     pub mac: [u8; 6],
+    /// `PCI_SUBSYSTEM_VENDOR_ID` / `PCI_SUBSYSTEM_ID`.
+    pub subsystem: (u16, u16),
+    /// What the WLFW firmware expects and answers.
+    pub expect: Expect,
 }
 
 impl ModelConfig {
@@ -112,6 +120,8 @@ impl ModelConfig {
             credits: 4,
             credit_size: 2048,
             mac: [0x00, 0x03, 0x7f, 0x11, 0x22, 0x33],
+            subsystem: (0x17aa, 0x9309),
+            expect: Expect::for_chip(chip(rev)),
         }
     }
 
@@ -119,6 +129,52 @@ impl ModelConfig {
     #[must_use]
     pub fn chip(&self) -> &'static Chip {
         chip(self.rev)
+    }
+
+    /// The board id the firmware's `CAP` reports, and the names Linux
+    /// builds from it: a `board-2.bin` holding this model's board data
+    /// under the full name (with `variant`), its regulatory database under
+    /// the bus-type name, and decoys under other boards' names.
+    #[must_use]
+    pub fn board2(&self, variant: &str) -> Vec<u8> {
+        let c = self.chip();
+        let id = BoardId {
+            search: c.boot.bdf_search,
+            pci: [
+                vendor::QCOM,
+                self.device_id,
+                self.subsystem.0,
+                self.subsystem.1,
+            ],
+            chip_id: self.expect.cap.chip_id,
+            board_id: self.expect.cap.board_id,
+            variant,
+        };
+        let full = board::board_name(c.family, &id, NameKind::Full);
+        let other = BoardId {
+            board_id: id.board_id + 1,
+            ..id
+        };
+        let decoy = board::board_name(c.family, &other, NameKind::Full);
+        let bus = board::board_name(c.family, &id, NameKind::BusType);
+        let regdb = self.expect.regdb.clone().unwrap_or_default();
+        let mut entries: Vec<(Ie, &[u8], &[u8])> = vec![
+            (Ie::Board, decoy.as_bytes(), b"not this board"),
+            (Ie::Board, full.as_bytes(), &self.expect.board.1),
+        ];
+        if !regdb.is_empty() {
+            entries.push((Ie::Regdb, bus.as_bytes(), &regdb));
+        }
+        let mut out = vec![
+            0u8;
+            64 + entries
+                .iter()
+                .map(|e| 32 + e.1.len() + e.2.len())
+                .sum::<usize>()
+        ];
+        let n = board::build(&mut out, c.family, &entries).expect("room");
+        out.truncate(n);
+        out
     }
 }
 
@@ -134,6 +190,7 @@ impl Default for ModelConfig {
 pub fn pci_config(cfg: &ModelConfig) -> ConfigBytes {
     let mut c = ConfigBytes::new()
         .with_id(PciId::new(vendor::QCOM, cfg.device_id))
+        .with_subsystem(PciId::new(cfg.subsystem.0, cfg.subsystem.1))
         .with_class(0x02_8000);
     // PCI_CAP_ID_EXP v2 with ASPM L0s|L1 enabled in LNKCTL.
     let mut exp = [0u8; 0x3a];
@@ -156,27 +213,235 @@ pub const IPCR_DL: u32 = 21;
 pub const FW_NODE: u32 = 3;
 /// The WLFW server's port.
 pub const WLFW_PORT: u32 = 0x10;
+/// What the firmware writes at the start of every memory segment it is
+/// granted (so a test can see the memory reached the device).
+pub const FW_MEM_STAMP: &[u8; 8] = b"WLFWMEM!";
 
-/// The WLAN firmware's QMI service, as far as bring-up needs it.
+/// `QMI_ERR_*` codes the model answers refusals with.
+pub mod qmi_err {
+    /// `QMI_ERR_MALFORMED_MSG_V01`.
+    pub const MALFORMED: u16 = 0x01;
+    /// `QMI_ERR_NO_MEMORY_V01`: the "delayed" memory answer's refusal is
+    /// error 0, so anything else here.
+    pub const INVALID_ARG: u16 = 0x30;
+    /// `QMI_ERR_INVALID_MESSAGE_ID_V01`-like: a step out of order.
+    pub const OUT_OF_ORDER: u16 = 0x4f;
+}
+
+/// One file the firmware is receiving over `BDF_DOWNLOAD`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Download {
+    /// The bytes so far.
+    pub data: Vec<u8>,
+    /// The next `seg_id` expected.
+    pub next_seg: u32,
+    /// The `file_id` it carried.
+    pub file_id: u32,
+    /// `total_size` of the first segment.
+    pub total: u32,
+    /// `end` came.
+    pub done: bool,
+    /// An EEPROM request (no data).
+    pub eeprom: bool,
+}
+
+/// The WLAN firmware's QMI service: it requires the boot exchange Linux
+/// does and refuses to come up without it. `FW_READY` is sent only once
+/// the host gave its capabilities, memory the firmware could reach,
+/// the board data (and regulatory database and calibration data where
+/// the configuration expects them) byte for byte, and an M3 image whose
+/// bytes match; `WLAN_CFG` and `WLAN_MODE` are refused before it, and the
+/// HTC target stays silent until `WLAN_MODE`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Wlfw {
     /// `qmi_service_ins_id` it announces.
     pub instance: u8,
+    /// The family (ath12k reads `shadow_reg_v3`, wants 64 KiB alignment).
+    pub ath12k: bool,
+    /// What the firmware expects and answers.
+    pub expect: Expect,
     started: [bool; 2],
     announced: bool,
     /// Every request seen, by message id.
     pub requests: Vec<u16>,
+    /// `IND_REGISTER` asked for the memory indications.
+    pub mem_indications: bool,
+    /// The `HOST_CAP` received.
+    pub host_cap: Option<HostCap>,
+    /// Memory requests sent.
+    pub mem_requests: u32,
+    /// The segments of the outstanding request.
+    asked: Vec<MemSeg>,
+    /// The memory granted (and accepted).
+    pub mem: Vec<MemGrant>,
+    /// The granted memory is waiting for the device to touch it.
+    pub mem_check: bool,
+    mem_ready_sent: bool,
+    cap_sent: bool,
+    /// Files by `bdf_type`.
+    pub files: BTreeMap<u8, Download>,
+    /// `M3_INFO` `(addr, size)`.
+    pub m3: Option<(u64, u32)>,
+    /// The M3 image read back matched.
+    pub m3_ok: Option<bool>,
+    ready_at: Option<Instant>,
+    ready_after: Duration,
+    /// `FW_READY` was sent.
+    pub ready: bool,
+    /// `WLAN_INI` came.
+    pub wlan_ini: bool,
     /// The shadow registers `WLAN_CFG` assigned.
     pub shadow: Vec<u32>,
     /// The target CE pipes `WLAN_CFG` carried.
     pub pipes: usize,
-    /// `WLAN_MODE` asked for normal mode at this time (`FW_READY` follows).
-    mode_at: Option<Instant>,
-    ready_after: Duration,
-    /// `FW_READY` was sent.
-    pub ready: bool,
+    /// `WLAN_MODE` normal came after `WLAN_CFG`: the HTC target runs.
+    pub mode_on: bool,
     /// Refuse requests with this message id (result 1, error 0x4f).
     pub refuse: Option<u16>,
+    /// Why the firmware refused something, in order.
+    pub refusals: Vec<String>,
+    data_sent: u32,
+    awaiting_resume: bool,
+    held: VecDeque<Vec<u8>>,
+    /// `RESUME_TX` packets received.
+    pub resumes: u32,
+}
+
+/// What the firmware expects from the host and what it says about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expect {
+    /// `CAP`'s answer.
+    pub cap: TargetCap,
+    /// `PHY_CAP`'s answer (ath12k); `None`: refused.
+    pub phy_cap: Option<PhyCap>,
+    /// The first memory request.
+    pub mem_request: Vec<MemSeg>,
+    /// The request after a "delayed" answer (empty: the firmware has none
+    /// and gives up).
+    pub mem_fallback: Vec<MemSeg>,
+    /// The board data it must receive, and its `bdf_type`.
+    pub board: (u8, Vec<u8>),
+    /// The regulatory database it must receive (`None`: not required).
+    pub regdb: Option<Vec<u8>>,
+    /// The calibration data it must receive (`None`: not required; an
+    /// empty vector with `cap.eeprom_caldata` set: an EEPROM request).
+    pub caldata: Option<Vec<u8>>,
+    /// The M3 image it must find at the `M3_INFO` address.
+    pub m3: Vec<u8>,
+    /// Ask for `RESUME_TX` on every `n`th data packet (0: never) and hold
+    /// further packets until it comes.
+    pub confirm_rx_every: u32,
+}
+
+impl Default for Expect {
+    fn default() -> Self {
+        Self {
+            cap: TargetCap::default(),
+            phy_cap: None,
+            mem_request: Vec::new(),
+            mem_fallback: Vec::new(),
+            board: (q::bdf_type::BIN, Vec::new()),
+            regdb: None,
+            caldata: None,
+            m3: Vec::new(),
+            confirm_rx_every: 0,
+        }
+    }
+}
+
+fn pattern(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+impl Expect {
+    /// What a chip's firmware asks for and expects by default: a small
+    /// memory request (big blocks first; chunks after a "delayed"
+    /// answer), an ELF board file on the chips whose firmware takes one
+    /// (QCA6390, WCN6855, WCN7850) and a `BIN` one plus calibration data
+    /// elsewhere, a regulatory database where Linux sends one, an M3
+    /// image, and `RESUME_TX` asked for on every fifth packet.
+    #[must_use]
+    pub fn for_chip(c: &Chip) -> Self {
+        let ath12k = c.family == Family::Ath12k;
+        let elf = matches!(
+            c.rev,
+            HwRev::Qca6390Hw20
+                | HwRev::Wcn6855Hw20
+                | HwRev::Wcn6855Hw21
+                | HwRev::Qca2066Hw21
+                | HwRev::Qca6698aqHw21
+                | HwRev::Wcn7850Hw20
+        );
+        let mut board = pattern(13_000, 7);
+        if elf {
+            board[..4].copy_from_slice(board::ELFMAG);
+        }
+        let kib = |n: u32| n * 1024;
+        let s = |size, ty| MemSeg { size, ty };
+        let (mem_request, mem_fallback) = if ath12k {
+            let tail = [
+                s(kib(64), mem_type::M3_DUMP),
+                s(kib(64), mem_type::BDF),
+                s(kib(64), mem_type::PAGEABLE),
+                s(kib(64), mem_type::MLO_GLOBAL),
+            ];
+            let mut first = vec![s(kib(1024), mem_type::HOST_DDR)];
+            first.extend(tail);
+            let mut then = vec![s(kib(256), mem_type::HOST_DDR); 4];
+            then.extend(tail);
+            (first, then)
+        } else {
+            (
+                vec![
+                    s(kib(256), mem_type::HOST_DDR),
+                    s(kib(64), mem_type::M3_DUMP),
+                    s(kib(64), mem_type::CALDB),
+                ],
+                [
+                    vec![s(kib(64), mem_type::HOST_DDR); 4],
+                    vec![s(kib(64), mem_type::M3_DUMP), s(kib(64), mem_type::CALDB)],
+                ]
+                .concat(),
+            )
+        };
+        Self {
+            cap: TargetCap {
+                chip_id: 0x2,
+                chip_family: 0x4001,
+                board_id: 0x106,
+                soc_id: 0x400c_0210,
+                fw_version: 0x110c_ffff,
+                fw_build_timestamp: QmiStr::new(b"2026-12-01 10:00"),
+                fw_build_id: QmiStr::new(b"QC_IMAGE_VERSION_STRING=WLAN.MODEL.1.0"),
+                eeprom_caldata: 0,
+            },
+            phy_cap: match c.rev {
+                HwRev::Wcn7850Hw20 => Some(PhyCap {
+                    num_phy: Some(2),
+                    board_id: Some(0x106),
+                    single_chip_mlo_support: Some(1),
+                    dynamic_ddr_support: Some(0),
+                }),
+                HwRev::Qcn9274Hw10 | HwRev::Qcn9274Hw20 => Some(PhyCap {
+                    num_phy: Some(1),
+                    board_id: Some(0x106),
+                    single_chip_mlo_support: Some(0),
+                    dynamic_ddr_support: None,
+                }),
+                _ => None,
+            },
+            mem_request,
+            mem_fallback,
+            board: (board::bdf_type_of(&board), board),
+            regdb: (ath12k || c.boot.supports_regdb).then(|| pattern(300, 3)),
+            caldata: (!elf && !matches!(c.boot.caldata, ath11k::quirks::CalData::Never))
+                .then(|| pattern(7000, 11)),
+            m3: pattern(5000, 5),
+            confirm_rx_every: 5,
+        }
+    }
 }
 
 impl Wlfw {
@@ -194,25 +459,67 @@ impl Wlfw {
         }
     }
 
-    fn send_qmi(dl: &mut Downlink, ty_: u8, txn: u16, msg: u16, ok: bool) {
-        let mut b = [0u8; 32];
-        let mut w = q::Writer::new(&mut b, ty_, txn, msg);
-        if ty_ == q::QMI_RESPONSE {
-            let r: &[u8] = if ok { &[0, 0, 0, 0] } else { &[1, 0, 0x4f, 0] };
-            w.tlv(q::RESULT_TLV, &[r]);
+    /// Send a QMI message, with QRTR flow control: every
+    /// `confirm_rx_every`th packet asks for `RESUME_TX`, and nothing more
+    /// goes out until it comes (`qrtr_tx_wait()`, made strict).
+    fn send_data(&mut self, dl: &mut Downlink, qmi: &[u8]) {
+        if self.awaiting_resume {
+            self.held.push_back(qmi.to_vec());
+            return;
         }
-        let n = w.finish().expect("room");
+        self.data_sent += 1;
+        let every = self.expect.confirm_rx_every;
+        let confirm_rx = every != 0 && self.data_sent.is_multiple_of(every);
+        self.awaiting_resume = confirm_rx;
         let h = qrtr::Header {
             ty: ty::DATA,
             src: Addr {
                 node: FW_NODE,
                 port: WLFW_PORT,
             },
-            confirm_rx: false,
+            confirm_rx,
             size: 0,
             dst: Self::host(),
         };
-        Self::dl(dl, h, &b[..n]);
+        Self::dl(dl, h, qmi);
+    }
+
+    fn respond(&mut self, dl: &mut Downlink, txn: u16, msg: u16, err: Option<u16>) {
+        let mut b = [0u8; 32];
+        let mut w = q::Writer::new(&mut b, q::QMI_RESPONSE, txn, msg);
+        let r = match err {
+            None => [0, 0, 0, 0],
+            Some(e) => {
+                let e = e.to_le_bytes();
+                [1, 0, e[0], e[1]]
+            }
+        };
+        w.tlv(q::RESULT_TLV, &[&r]);
+        let n = w.finish().expect("room");
+        self.send_data(dl, &b[..n]);
+    }
+
+    fn indicate(&mut self, dl: &mut Downlink, msg: u16) {
+        let mut b = [0u8; 16];
+        let n = q::Writer::new(&mut b, q::QMI_INDICATION, 0, msg)
+            .finish()
+            .expect("room");
+        self.send_data(dl, &b[..n]);
+    }
+
+    fn request_mem(&mut self, dl: &mut Downlink, segs: Vec<MemSeg>) {
+        let r = q::MemRequest::new(&segs).expect("at most 52");
+        let mut b = vec![0u8; 1024];
+        let n = r.encode(&mut b).expect("room");
+        self.mem_requests += 1;
+        self.asked = segs;
+        self.send_data(dl, &b[..n]);
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // reads as the answer it is
+    fn refuse_because(&mut self, why: impl Into<String>) -> Option<u16> {
+        self.refusals.push(why.into());
+        Some(qmi_err::INVALID_ARG)
     }
 
     fn announce(&mut self, dl: &mut Downlink) {
@@ -226,20 +533,18 @@ impl Wlfw {
         };
         let mut hello = [0u8; qrtr::CTRL_LEN];
         hello[..4].copy_from_slice(&ty::HELLO.to_le_bytes());
-        Self::dl(
-            dl,
-            qrtr::Header {
-                ty: ty::HELLO,
-                src: ctrl,
-                confirm_rx: false,
-                size: 0,
-                dst: Addr {
-                    node: qrtr::NODE_BCAST,
-                    port: qrtr::PORT_CTRL,
-                },
-            },
-            &hello,
-        );
+        let bcast = Addr {
+            node: qrtr::NODE_BCAST,
+            port: qrtr::PORT_CTRL,
+        };
+        let hdr = |t| qrtr::Header {
+            ty: t,
+            src: ctrl,
+            confirm_rx: false,
+            size: 0,
+            dst: bcast,
+        };
+        Self::dl(dl, hdr(ty::HELLO), &hello);
         let s = Server {
             cmd: ty::NEW_SERVER,
             service: q::QMI_SERVICE_ID_WLFW,
@@ -247,32 +552,128 @@ impl Wlfw {
             node: FW_NODE,
             port: WLFW_PORT,
         };
-        Self::dl(
-            dl,
-            qrtr::Header {
-                ty: ty::NEW_SERVER,
-                src: ctrl,
-                confirm_rx: false,
-                size: 0,
-                dst: Addr {
-                    node: qrtr::NODE_BCAST,
-                    port: qrtr::PORT_CTRL,
-                },
-            },
-            &s.encode(),
-        );
+        Self::dl(dl, hdr(ty::NEW_SERVER), &s.encode());
+    }
+
+    /// Is everything the firmware needs in place?
+    fn boot_complete(&self) -> bool {
+        let file =
+            |t: u8, want: &[u8]| self.files.get(&t).is_some_and(|d| d.done && d.data == want);
+        let e = &self.expect;
+        self.host_cap.is_some()
+            && self.mem_ready_sent
+            && self.cap_sent
+            && file(e.board.0, &e.board.1)
+            && e.regdb.as_ref().is_none_or(|r| file(q::bdf_type::REGDB, r))
+            && e.caldata.as_ref().is_none_or(|c| {
+                if e.cap.eeprom_caldata != 0 {
+                    self.files
+                        .get(&q::bdf_type::EEPROM)
+                        .is_some_and(|d| d.done && d.eeprom)
+                } else {
+                    file(q::bdf_type::CALDATA, c)
+                }
+            })
+            && self.m3_ok == Some(true)
+    }
+
+    fn on_mem(&mut self, m: &Message<'_>) -> Option<u16> {
+        let mut g = [MemGrant::default(); q::MAX_NUM_MEM_SEG];
+        let Ok(n) = q::decode_respond_mem(m, &mut g) else {
+            return Some(qmi_err::MALFORMED);
+        };
+        if n == 0 {
+            // The host could not allocate the big blocks: refuse with error
+            // 0 and ask again in chunks.
+            return Some(0);
+        }
+        let g = &g[..n];
+        if n != self.asked.len() {
+            return self.refuse_because(format!("{n} segments for {} asked", self.asked.len()));
+        }
+        let align = if self.ath12k { 64 * 1024 } else { 4096 };
+        for (i, (s, a)) in g.iter().zip(&self.asked).enumerate() {
+            if (s.size, s.ty) != (a.size, a.ty) {
+                return self.refuse_because(format!("segment {i} is {s:?}, asked {a:?}"));
+            }
+            let provided = !self.ath12k || matches!(a.ty, 1 | 3 | 4 | 8 | 9 | 0xb);
+            if provided && (s.addr == 0 || s.addr % align != 0) {
+                return self.refuse_because(format!("segment {i} at {:#x}", s.addr));
+            }
+            for t in &g[..i] {
+                let (a0, a1) = (s.addr, s.addr + u64::from(s.size));
+                if s.addr != 0 && t.addr != 0 && a0 < t.addr + u64::from(t.size) && t.addr < a1 {
+                    return self.refuse_because(format!("segment {i} overlaps"));
+                }
+            }
+        }
+        self.mem = g.to_vec();
+        self.mem_check = true;
+        None
+    }
+
+    fn on_bdf(&mut self, m: &Message<'_>) -> Option<u16> {
+        let Ok(s) = q::BdfSegment::decode(m) else {
+            return Some(qmi_err::MALFORMED);
+        };
+        if !self.cap_sent {
+            return self.refuse_because("BDF_DOWNLOAD before CAP");
+        }
+        if s.file_id != self.expect.cap.board_id {
+            return self.refuse_because(format!("file_id {:#x}", s.file_id));
+        }
+        let f = self.files.entry(s.bdf_type).or_default();
+        let why = if s.seg_id != f.next_seg || f.done {
+            Some(format!(
+                "type {} segment {} out of order",
+                s.bdf_type, s.seg_id
+            ))
+        } else if let Some(d) = s.data {
+            // `total_size` is what remains, this segment included.
+            if f.next_seg == 0 {
+                f.total = s.total_size;
+            }
+            if s.total_size as usize + f.data.len() == f.total as usize {
+                f.data.extend_from_slice(d);
+                None
+            } else {
+                Some(format!(
+                    "total_size {} after {} bytes",
+                    s.total_size,
+                    f.data.len()
+                ))
+            }
+        } else {
+            f.eeprom = s.bdf_type == q::bdf_type::EEPROM;
+            None
+        };
+        if let Some(why) = why {
+            return self.refuse_because(why);
+        }
+        let f = self.files.entry(s.bdf_type).or_default();
+        f.next_seg += 1;
+        f.file_id = s.file_id;
+        f.done = s.end;
+        None
     }
 }
 
 impl Firmware for Wlfw {
     fn on_start(&mut self, chan: u32, dl: &mut Downlink) {
         if chan == IPCR_UL {
-            // A (re)started uplink is a new host session: a new name
-            // service exchange and a new boot to FW_READY.
+            // A (re)started uplink is a new host session: the whole boot
+            // exchange again.
+            let keep = Self {
+                instance: self.instance,
+                ath12k: self.ath12k,
+                expect: self.expect.clone(),
+                ready_after: self.ready_after,
+                refuse: self.refuse,
+                requests: core::mem::take(&mut self.requests),
+                ..Self::default()
+            };
+            *self = keep;
             self.started = [true, false];
-            self.announced = false;
-            self.ready = false;
-            self.mode_at = None;
         }
         if chan == IPCR_DL {
             self.started[1] = true;
@@ -280,6 +681,7 @@ impl Firmware for Wlfw {
         self.announce(dl);
     }
 
+    #[allow(clippy::many_single_char_names)]
     fn on_ul(&mut self, chan: u32, bytes: &[u8], dl: &mut Downlink) {
         if chan != IPCR_UL {
             return;
@@ -287,6 +689,16 @@ impl Firmware for Wlfw {
         let Ok((h, payload)) = qrtr::Header::parse(bytes) else {
             return;
         };
+        if h.ty == ty::RESUME_TX && h.dst.port == WLFW_PORT {
+            self.resumes += 1;
+            self.awaiting_resume = false;
+            while !self.awaiting_resume
+                && let Some(p) = self.held.pop_front()
+            {
+                self.send_data(dl, &p);
+            }
+            return;
+        }
         if h.ty != ty::DATA || h.dst.port != WLFW_PORT {
             return;
         }
@@ -296,14 +708,80 @@ impl Firmware for Wlfw {
         if m.hdr.ty != q::QMI_REQUEST {
             return;
         }
-        self.requests.push(m.hdr.msg);
-        let ok = self.refuse != Some(m.hdr.msg);
-        match m.hdr.msg {
-            q::msg::WLAN_CFG => {
+        let (txn, id) = (m.hdr.txn, m.hdr.msg);
+        self.requests.push(id);
+        if self.refuse == Some(id) {
+            self.respond(dl, txn, id, Some(qmi_err::OUT_OF_ORDER));
+            return;
+        }
+        let err = match id {
+            q::msg::IND_REGISTER => {
+                self.mem_indications =
+                    m.u8(0x16).ok().flatten() == Some(1) && m.u8(0x17).ok().flatten() == Some(1);
+                None
+            }
+            q::msg::PHY_CAP => match self.expect.phy_cap {
+                Some(p) => {
+                    let mut b = [0u8; 64];
+                    let n = p.encode(&mut b, txn).expect("room");
+                    self.send_data(dl, &b[..n]);
+                    return;
+                }
+                None => Some(qmi_err::OUT_OF_ORDER),
+            },
+            q::msg::HOST_CAP => match HostCap::decode(&m) {
+                Ok(c) if c.bdf_support == Some(1) && c.m3_support == Some(1) => {
+                    self.host_cap = Some(c);
+                    self.respond(dl, txn, id, None);
+                    if self.mem_indications {
+                        let segs = self.expect.mem_request.clone();
+                        self.request_mem(dl, segs);
+                    } else {
+                        self.refusals
+                            .push("no memory indications registered".into());
+                    }
+                    return;
+                }
+                Ok(c) => self.refuse_because(format!("host cap {c:?}")),
+                Err(_) => Some(qmi_err::MALFORMED),
+            },
+            q::msg::RESPOND_MEM => {
+                let e = self.on_mem(&m);
+                self.respond(dl, txn, id, e);
+                if e == Some(0) {
+                    let segs = self.expect.mem_fallback.clone();
+                    if !segs.is_empty() {
+                        self.request_mem(dl, segs);
+                    }
+                }
+                return;
+            }
+            q::msg::CAP if self.mem_ready_sent => {
+                let mut b = vec![0u8; 512];
+                let n = self.expect.cap.encode(&mut b, txn).expect("room");
+                self.cap_sent = true;
+                self.send_data(dl, &b[..n]);
+                return;
+            }
+            q::msg::BDF_DOWNLOAD => self.on_bdf(&m),
+            q::msg::M3_INFO => match q::decode_m3_info(&m) {
+                Ok(v) => {
+                    self.m3 = Some(v);
+                    self.m3_ok = None;
+                    None
+                }
+                Err(_) => Some(qmi_err::MALFORMED),
+            },
+            q::msg::WLAN_INI => {
+                self.wlan_ini = true;
+                None
+            }
+            q::msg::WLAN_CFG if self.ready => {
                 if let Ok(Some(v)) = m.tlv(0x11) {
                     self.pipes = v.first().copied().unwrap_or(0) as usize;
                 }
-                if let Ok(Some(v)) = m.tlv(0x14) {
+                let shadow = if self.ath12k { 0x17 } else { 0x14 };
+                if let Ok(Some(v)) = m.tlv(shadow) {
                     self.shadow = v[1..]
                         .as_chunks::<4>()
                         .0
@@ -311,35 +789,38 @@ impl Firmware for Wlfw {
                         .map(|c| u32::from_le_bytes(*c))
                         .collect();
                 }
+                None
             }
-            q::msg::WLAN_MODE => {
-                if let Ok(Some(v)) = m.tlv(0x01)
-                    && v == q::mode::NORMAL.to_le_bytes()
-                    && ok
-                {
-                    self.mode_at = Some(Instant::ZERO);
+            q::msg::WLAN_MODE if self.ready && self.pipes != 0 => {
+                if m.u32(0x01).ok().flatten() == Some(q::mode::NORMAL) {
+                    self.mode_on = true;
                 }
+                None
             }
-            _ => {}
-        }
-        Self::send_qmi(dl, q::QMI_RESPONSE, m.hdr.txn, m.hdr.msg, ok);
+            q::msg::CAP | q::msg::WLAN_CFG | q::msg::WLAN_MODE => {
+                self.refuse_because(format!("message {id:#x} out of order"))
+            }
+            _ => None,
+        };
+        self.respond(dl, txn, id, err);
     }
 
     fn poll(&mut self, now: Instant, dl: &mut Downlink) -> Option<Instant> {
-        match self.mode_at {
-            Some(t) if t == Instant::ZERO => {
-                // Stamp the request with the first tick after it.
-                self.mode_at = Some(now);
-                Some(now + self.ready_after)
-            }
-            Some(t) if !self.ready && now >= t + self.ready_after => {
-                self.ready = true;
-                Self::send_qmi(dl, q::QMI_INDICATION, 0, q::msg::FW_READY_IND, true);
-                None
-            }
-            Some(t) if !self.ready => Some(t + self.ready_after),
-            _ => None,
+        if !self.mem.is_empty() && !self.mem_check && !self.mem_ready_sent {
+            self.mem_ready_sent = true;
+            self.indicate(dl, q::msg::FW_MEM_READY_IND);
         }
+        if self.ready || !self.boot_complete() {
+            return None;
+        }
+        let at = *self.ready_at.get_or_insert(now + self.ready_after);
+        if now < at {
+            return Some(at);
+        }
+        self.ready = true;
+        self.indicate(dl, q::msg::FW_READY_IND);
+        self.indicate(dl, q::msg::FW_INIT_DONE_IND);
+        None
     }
 }
 
@@ -425,6 +906,8 @@ pub enum Fault {
     RefuseService(u16),
     /// Refuse QMI requests with this id.
     RefuseQmi(u16),
+    /// Leave the bus once the first board-data segment arrived.
+    VanishInBoardDownload,
 }
 
 /// The device.
@@ -436,7 +919,7 @@ pub struct Ath11kModel {
     window: u32,
     bar: BTreeMap<usize, u32>,
     soc: BTreeMap<u32, u32>,
-    shadow: [u32; 36],
+    shadow: [u32; 40],
     mhi: MhiEngine<Wlfw>,
     ces: Vec<CePipe>,
     /// Messages waiting for a receive buffer: `(pipe, bytes, meta)`.
@@ -445,6 +928,7 @@ pub struct Ath11kModel {
     crashed: bool,
     zero_len: bool,
     bad_ptr: bool,
+    vanish_in_bdf: bool,
     /// Global resets seen.
     pub global_resets: u32,
 }
@@ -456,6 +940,8 @@ impl Ath11kModel {
         let chip = cfg.chip();
         let fw = Wlfw {
             instance: chip.qmi_service_ins_id,
+            ath12k: chip.family == Family::Ath12k,
+            expect: cfg.expect.clone(),
             ready_after: cfg.fw_ready_latency,
             ..Wlfw::default()
         };
@@ -466,13 +952,14 @@ impl Ath11kModel {
             window: 0,
             bar: BTreeMap::new(),
             soc: BTreeMap::new(),
-            shadow: [0; 36],
+            shadow: [0; 40],
             ces: vec![CePipe::default(); chip.ce_count()],
             pending: VecDeque::new(),
             target: Target::default(),
             crashed: false,
             zero_len: false,
             bad_ptr: false,
+            vanish_in_bdf: false,
             global_resets: 0,
             cfg,
         }
@@ -515,6 +1002,7 @@ impl Ath11kModel {
             Fault::NoHtcReady => self.target.mute = true,
             Fault::RefuseService(s) => self.target.refuse = Some(s),
             Fault::RefuseQmi(m) => self.mhi.firmware_mut().refuse = Some(m),
+            Fault::VanishInBoardDownload => self.vanish_in_bdf = true,
         }
     }
 
@@ -522,6 +1010,33 @@ impl Ath11kModel {
     pub fn vanish(&mut self) {
         self.presence.vanish();
         self.mhi.vanish();
+    }
+
+    /// The firmware's own use of host memory: it stamps every segment it
+    /// was granted ([`FW_MEM_STAMP`]) and reads the M3 image back.
+    fn firmware_dma(&mut self, cx: &mut Ctx) {
+        let expect_m3 = self.cfg.expect.m3.clone();
+        let fw = self.mhi.firmware_mut();
+        if fw.mem_check {
+            fw.mem_check = false;
+            for g in fw.mem.clone() {
+                if g.addr != 0 && g.size as usize >= FW_MEM_STAMP.len() {
+                    cx.write(BusAddr(g.addr), FW_MEM_STAMP);
+                }
+            }
+        }
+        if let (Some((addr, size)), None) = (fw.m3, fw.m3_ok) {
+            let mut got = vec![0u8; size as usize];
+            if addr != 0 {
+                cx.read(BusAddr(addr), &mut got);
+            }
+            let ok = addr != 0 && got == expect_m3;
+            if !ok {
+                fw.refusals
+                    .push(format!("M3 at {addr:#x} ({size} bytes) is not the image"));
+            }
+            fw.m3_ok = Some(ok);
+        }
     }
 
     /// Queue a message from the target on pipe `pipe`.
@@ -748,7 +1263,10 @@ impl Ath11kModel {
     }
 
     fn maybe_ready(&mut self, cx: &mut Ctx) {
-        if self.target.ready_sent || self.target.mute || self.crashed || !self.mhi.firmware().ready
+        if self.target.ready_sent
+            || self.target.mute
+            || self.crashed
+            || !self.mhi.firmware().mode_on
         {
             return;
         }
@@ -864,7 +1382,7 @@ impl Ath11kModel {
             return self.mhi.mmio_read(cx, offset, Width::W32) as u32;
         }
         let shadow = self.chip.regs.shadow_base as usize;
-        if shadow != 0 && (shadow..shadow + 36 * 4).contains(&offset) {
+        if shadow != 0 && (shadow..shadow + 40 * 4).contains(&offset) {
             return self.shadow[(offset - shadow) / 4];
         }
         match offset {
@@ -884,7 +1402,7 @@ impl Ath11kModel {
             return;
         }
         let shadow = self.chip.regs.shadow_base as usize;
-        if shadow != 0 && (shadow..shadow + 36 * 4).contains(&offset) {
+        if shadow != 0 && (shadow..shadow + 40 * 4).contains(&offset) {
             let i = (offset - shadow) / 4;
             self.shadow[i] = v;
             if let Some(&target) = self.mhi.firmware().shadow.get(i)
@@ -958,6 +1476,12 @@ impl Device for Ath11kModel {
 
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
         if !self.presence.is_present() {
+            return None;
+        }
+        self.firmware_dma(cx);
+        let t = self.cfg.expect.board.0;
+        if self.vanish_in_bdf && self.mhi.firmware().files.contains_key(&t) {
+            self.vanish();
             return None;
         }
         let next = self.mhi.tick(cx);

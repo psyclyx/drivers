@@ -351,6 +351,20 @@ pub mod opc {
     pub const UPDATE_VSI_PARAMETERS: u16 = 0x0211;
     /// `get_vsi_parameters` (indirect).
     pub const GET_VSI_PARAMETERS: u16 = 0x0212;
+    /// `rx_ctl_reg_read` (direct).
+    pub const RX_CTL_REG_READ: u16 = 0x0206;
+    /// `rx_ctl_reg_write` (direct).
+    pub const RX_CTL_REG_WRITE: u16 = 0x0207;
+    /// `add_macvlan` (indirect).
+    pub const ADD_MACVLAN: u16 = 0x0250;
+    /// `remove_macvlan` (indirect).
+    pub const REMOVE_MACVLAN: u16 = 0x0251;
+    /// `set_vsi_promiscuous_modes` (direct).
+    pub const SET_VSI_PROMISCUOUS_MODES: u16 = 0x0254;
+    /// `set_rss_key` (indirect).
+    pub const SET_RSS_KEY: u16 = 0x0B02;
+    /// `set_rss_lut` (indirect).
+    pub const SET_RSS_LUT: u16 = 0x0B03;
     /// `get_link_status` (direct; also the link event on the ARQ).
     pub const GET_LINK_STATUS: u16 = 0x0607;
     /// `set_phy_int_mask` (direct).

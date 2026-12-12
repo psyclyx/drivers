@@ -17,7 +17,7 @@ use hw::{Diag, Mmio, Sleep, log, wait};
 use crate::ape::ResetKind;
 use crate::ctx::Hw;
 use crate::error::{Error, Result, Wait};
-use crate::regs::{GRC_RX_CPU_EVENT, rx_cpu_event, sram};
+use crate::regs::{self, GRC_RX_CPU_EVENT, VCPU_STATUS, rx_cpu_event, sram};
 
 /// What the driver knows about the firmware, learned at run time
 /// (`TG3_FLAG_ENABLE_ASF`, `ASF_NEW_HANDSHAKE`, `NO_FWARE_REPORTED`,
@@ -143,13 +143,29 @@ pub async fn stop<H: Sleep + Diag + ?Sized, M: Mmio>(
 /// "Chip might not be fitted with firmware. Some Sun onboard parts are
 /// configured like that. So don't signal the timeout of the above loop as
 /// an error, but do report the lack of running firmware once."
-/// `extra` is the 57765 A0's additional settle time.
+/// `extra` is the 57765 A0's additional settle time. A 5906 (`vcpu`)
+/// reports through `VCPU_STATUS_INIT_DONE` instead, and not finishing is
+/// an error there ("Wait up to 20ms for init done"; `-ENODEV`).
 pub async fn poll<H: Sleep + Diag + ?Sized, M: Mmio>(
     hw: &Hw<'_, H, M>,
     fw: &mut Firmware,
     extra: bool,
+    vcpu: bool,
 ) -> Result<()> {
     if fw.absent {
+        return Ok(());
+    }
+    if vcpu {
+        wait::field(
+            hw.hal,
+            Wait::Vcpu,
+            hw.regs,
+            VCPU_STATUS,
+            hw::bits::Field::bit(regs::vcpu::STATUS_INIT_DONE.trailing_zeros()),
+            1,
+            hw.t.vcpu,
+        )
+        .await?;
         return Ok(());
     }
     let r = wait::until(hw.hal, Wait::Bootcode, hw.t.bootcode, || {

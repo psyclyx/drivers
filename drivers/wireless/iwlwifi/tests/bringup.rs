@@ -10,7 +10,7 @@ use iwlwifi::regs::{
     CSR_AUTO_FUNC_BOOT_ENA, CSR_CTXT_INFO_ADDR, CSR_CTXT_INFO_BA, CSR_HW_IF_CONFIG_REG,
     CSR_IML_SIZE_ADDR, HBUS_TARG_PRPH_WDAT, RFH_Q0_FRBDCB_WIDX_TRG,
 };
-use iwlwifi::{Error, Family, Fault, UcodeType, Unsupported};
+use iwlwifi::{Error, Family, Fault, UcodeType};
 use iwlwifi_model::{FwState, ModelConfig};
 use sim::trace;
 
@@ -88,6 +88,7 @@ fn stop_then_start_again_is_a_software_reset() {
         ctrl,
         fw,
         dram,
+        ..
     } = &mut w;
     let file = parsed(fw);
     let a = sim
@@ -96,32 +97,6 @@ fn stop_then_start_again_is_a_software_reset() {
     assert!(a.is_ok());
     assert_eq!(ctrl.state(), State::Running);
     sim.with_device(|d, _| assert_eq!(d.stats().boots, 2));
-}
-
-#[test]
-fn the_9000_family_attaches_but_does_not_self_load() {
-    // 9260 (0x2526) is a 9000-family id: multi-queue RX, section-loaded firmware.
-    let m = ModelConfig {
-        device_id: 0x2526,
-        subsystem: 0x0014,
-        ..ModelConfig::ax200()
-    };
-    let mut w = world(m);
-    assert_eq!(w.ctrl.info().family, Family::F9000);
-    let World {
-        sim,
-        ctrl,
-        fw,
-        dram,
-    } = &mut w;
-    let sim = &*sim;
-    sim.run(ctrl.start_hw(sim)).expect("start_hw works on 9000");
-    let file = parsed(fw);
-    let r = sim.run(ctrl.start_fw(sim, &file, UcodeType::Regular, dram, nothing_else));
-    assert_eq!(
-        r.unwrap_err(),
-        Error::Unsupported(Unsupported::Family(Family::F9000))
-    );
 }
 
 #[test]
@@ -135,6 +110,7 @@ fn rf_kill_refuses_to_start() {
         ctrl,
         fw,
         dram,
+        ..
     } = &mut w;
     let sim = &*sim;
     sim.run(ctrl.start_hw(sim)).expect("start_hw");

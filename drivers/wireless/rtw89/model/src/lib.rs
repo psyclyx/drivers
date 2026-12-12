@@ -26,6 +26,15 @@
 //!   answered with M3/M5 unless [`Fault::SerSilent`];
 //! * interrupts by the driver's [`rtw89::irq::IntrLayout`]: write-one-to-clear
 //!   status words, masks, `irq_asserted`;
+//! * per-chip power and boot checks, so another chip's sequence fails as
+//!   it would on silicon: RTL8852C reports `RDY_SYSPWR` only with its
+//!   over-current level set and boots its WCPU only with the AXI DMA on;
+//!   RTL8922A runs its WLAN power FSM only once set, turns the MAC on only
+//!   with both CMAC LPS-restore paths armed, mirrors the HAXI/WLAN IO
+//!   enables in their status bits, boots only released from
+//!   `HOLD_AFTER_RESET` with `WLANCPU_FWDL_EN` and the right ROM cut, uses
+//!   the BE download bits and status codes, and fails security without the
+//!   secure-boot allocation; the DLE managers report ready only clocked;
 //! * surprise removal ([`Rtw89Model::vanish`]).
 //!
 //! The model decodes with `rtw89::wire`/`rtw89::regs` and the chip row's
@@ -158,7 +167,18 @@ impl ModelConfig {
         }
     }
 
-    /// An RTL8922AE (`10ec:8922`): rings and interrupts only (no bring-up).
+    /// An RTL8852CE (`10ec:c852`), cut B: the HAXI DMA layout.
+    #[must_use]
+    pub fn rtl8852c() -> Self {
+        Self {
+            chip: &rtw89::chip::RTL8852C,
+            device_id: 0xc852,
+            subsystem: PciId::new(0x10ec, 0xc852),
+            ..Self::rtl8852b()
+        }
+    }
+
+    /// An RTL8922AE (`10ec:8922`), cut B: the BE generation.
     #[must_use]
     pub fn rtl8922a() -> Self {
         Self {
@@ -498,7 +518,12 @@ impl Rtw89Model {
                 let left = left.saturating_sub(body.len() as u64);
                 self.wcpu = Wcpu::Downloading(left);
                 if left == 0 {
-                    let st = if self.has(Fault::FwdlChecksum) {
+                    // RTL8922A's ROM wants its secure-boot allocation
+                    // before the normal firmware (rtw89_fw_download_suit()).
+                    let malloc = self.get(regs::BE_SECURE_BOOT_MALLOC_INFO.offset);
+                    let st = if self.be() && malloc != BE_SECURE_BOOT_MALLOC_8922A {
+                        3
+                    } else if self.has(Fault::FwdlChecksum) {
                         2
                     } else if self.has(Fault::FwdlHang) {
                         1
@@ -759,18 +784,48 @@ impl Rtw89Model {
             }
             Later::H2cPathReady => {
                 if self.wcpu == Wcpu::WaitHeader {
-                    let v = self.get(fw) | B_AX_H2C_PATH_RDY;
+                    let bit = if self.be() {
+                        B_BE_H2C_PATH_RDY
+                    } else {
+                        B_AX_H2C_PATH_RDY
+                    };
+                    let v = self.get(fw) | bit;
                     self.set(fw, v);
                 }
             }
             Later::FwdlPathReady => {
-                let v = self.get(fw) | B_AX_FWDL_PATH_RDY;
+                let bit = if self.be() {
+                    B_BE_DLFW_PATH_RDY
+                } else {
+                    B_AX_FWDL_PATH_RDY
+                };
+                let v = self.get(fw) | bit;
                 self.set(fw, v);
             }
             Later::FwStatus(s) => {
-                let v = (self.get(fw) & !B_AX_WCPU_FWDL_STS_MASK) | (u32::from(s) << 5);
+                // The model's status is the AX code; BE reports its own
+                // field values (fwdl_status_map[] read backwards).
+                let ok = s == 7;
+                let v = if self.be() {
+                    let raw = match s {
+                        7 => 3,
+                        2 => 4,
+                        3 => 5,
+                        4 => 7,
+                        n => u32::from(n),
+                    };
+                    let mut v = (self.get(fw) & !B_BE_WCPU_FWDL_STATUS_MASK)
+                        | (raw << B_BE_WCPU_FWDL_STATUS_SHIFT);
+                    if ok {
+                        // the WCPU took the image: its download enable drops
+                        v &= !B_BE_WLANCPU_FWDL_EN;
+                    }
+                    v
+                } else {
+                    (self.get(fw) & !B_AX_WCPU_FWDL_STS_MASK) | (u32::from(s) << 5)
+                };
                 self.set(fw, v);
-                if s == 7 {
+                if ok {
                     self.wcpu = Wcpu::Running;
                 }
             }
@@ -869,7 +924,15 @@ impl Rtw89Model {
                     v
                 };
                 self.set(o, v);
-                if v & B_AX_APFN_ONMAC != 0 && old & B_AX_APFN_ONMAC == 0 {
+                // RTL8922A's power state machine only turns the MAC on with
+                // both CMAC LPS restore paths armed (rtw8922a_pwr_on_func()
+                // sets them between EN_WLON and APFN_ONMAC); otherwise
+                // APFN_ONMAC never self-clears.
+                let armed = !self.be()
+                    || self.get(regs::BE_WLRESUME_CTRL.offset)
+                        & (B_BE_LPSROP_CMAC0 | B_BE_LPSROP_CMAC1)
+                        == (B_BE_LPSROP_CMAC0 | B_BE_LPSROP_CMAC1);
+                if v & B_AX_APFN_ONMAC != 0 && old & B_AX_APFN_ONMAC == 0 && armed {
                     self.after(now, self.cfg.power_latency, Later::PowerDone { on: true });
                 }
                 if v & B_AX_APFM_OFFMAC != 0 && old & B_AX_APFM_OFFMAC == 0 {
@@ -904,6 +967,25 @@ impl Rtw89Model {
                     self.set(regs::MDIO_WDATA.offset, w);
                 }
                 self.set(o, v & !u32::from(B_AX_MDIO_WFLAG | B_AX_MDIO_RFLAG));
+            }
+            o if self.be() && o == p.init_cfg_reg as usize => {
+                // SET_BDRAM_BOUND self-clears and restarts the device's indexes.
+                self.set(o, v & !B_BE_SET_BDRAM_BOUND);
+                if v & B_BE_SET_BDRAM_BOUND != 0 {
+                    self.tx = [DevRing::default(); 13];
+                    for r in &mut self.rx {
+                        r.hw = 0;
+                    }
+                }
+                self.flush_backlog(cx);
+            }
+            o if self.be() && o == regs::BE_TXBD_RWPTR_CLR1.offset => {
+                for ch in 0..13 {
+                    if v & (1 << ch) != 0 {
+                        self.tx[ch] = DevRing::default();
+                    }
+                }
+                self.set(o, 0);
             }
             o if o == regs::PCIE_INIT_CFG1.offset && p.init_cfg_reg as usize == o => {
                 self.set(o, v & !B_AX_RST_BDRAM);
@@ -947,7 +1029,7 @@ impl Rtw89Model {
             }
             o if o == regs::PLATFORM_ENABLE.offset => {
                 if v & B_AX_WCPU_EN != 0 && old & B_AX_WCPU_EN == 0 {
-                    if self.get(regs::WCPU_FW_CTRL.offset) & B_AX_WCPU_FWDL_EN != 0 {
+                    if self.wcpu_boots(v) {
                         self.wcpu = Wcpu::WaitHeader;
                         if !self.has(Fault::NoH2cPath) {
                             self.after(now, self.cfg.fw_latency, Later::H2cPathReady);
@@ -1010,9 +1092,67 @@ impl Rtw89Model {
         }
     }
 
+    fn be(&self) -> bool {
+        self.cfg.chip.generation == rtw89::chip::Generation::Be
+    }
+
+    /// Does raising `WCPU_EN` (with `PLATFORM_ENABLE` now `pe`) start the
+    /// ROM in download mode? AX: `WCPU_FWDL_EN` (bit 0) set, and on
+    /// RTL8852C the AXI DMA its `dmac_func_pre_en` turns on. BE: not held
+    /// in reset (`HOLD_AFTER_RESET`), `WLANCPU_FWDL_EN` (bit 9) set, and the
+    /// ROM cut the host wrote is the part's (`cv + 1`).
+    fn wcpu_boots(&self, pe: u32) -> bool {
+        let fw = self.get(regs::WCPU_FW_CTRL.offset);
+        if self.be() {
+            let cut = (fw & B_BE_WCPU_ROM_CUT_VAL_MASK) >> 4;
+            pe & B_BE_HOLD_AFTER_RESET == 0
+                && fw & B_BE_WLANCPU_FWDL_EN != 0
+                && cut == u32::from(self.cfg.cv) + 1
+        } else if self.cfg.chip.id == rtw89::chip::ChipId::Rtl8852C {
+            fw & B_AX_WCPU_FWDL_EN != 0 && pe & B_AX_AXIDMA_EN != 0
+        } else {
+            fw & B_AX_WCPU_FWDL_EN != 0
+        }
+    }
+
     fn read_side_effects(&self, off: usize) -> u32 {
         let v = self.get(off);
         match off {
+            o if o == regs::SYS_PW_CTRL.offset => {
+                // RTL8852C reports the system power ready only with the
+                // over-current level its power function programs (OCP_L1 = 7)
+                // right before the poll.
+                let ocp = self.cfg.chip.id != rtw89::chip::ChipId::Rtl8852C
+                    || self.get(regs::SPS_DIG_ON_CTRL0.offset) & B_AX_OCP_L1_MASK
+                        == B_AX_OCP_L1_MASK;
+                if ocp && !self.has(Fault::NoPower) {
+                    v | B_AX_RDY_SYSPWR
+                } else {
+                    v & !B_AX_RDY_SYSPWR
+                }
+            }
+            o if self.be() && o == regs::HCI_OPT_CTRL.offset => {
+                // The HAXI and WLAN IO paths follow their enables while the
+                // MAC is powered; no backup/restore is ever in progress.
+                let mut v = v & !(B_BE_HAXIDMA_IO_ST
+                    | B_BE_HAXIDMA_BACKUP_RESTORE_ST
+                    | B_BE_HCI_WLAN_IO_ST);
+                if self.powered && v & B_BE_HAXIDMA_IO_EN != 0 {
+                    v |= B_BE_HAXIDMA_IO_ST;
+                }
+                if self.powered && v & B_BE_HCI_WLAN_IO_EN != 0 {
+                    v |= B_BE_HCI_WLAN_IO_ST;
+                }
+                v
+            }
+            o if self.be() && o == regs::BE_SYSON_FSM_MON.offset => {
+                // The WLAN FSM sits busy (state 1) until the host sets it.
+                if v & WLAN_FSM_SET != 0 {
+                    v & !WLAN_FSM_STATE_MASK
+                } else {
+                    (v & !WLAN_FSM_STATE_MASK) | 1
+                }
+            }
             o if o == regs::IC_PWR_STATE.offset => {
                 (v & !B_AX_WLMAC_PWR_STE_MASK) | if self.powered { MAC_AX_MAC_ON << 8 } else { 0 }
             }
@@ -1022,7 +1162,16 @@ impl Rtw89Model {
                 } else {
                     B_AX_DLE_PLE_EN
                 };
-                if self.get(regs::DMAC_FUNC_EN.offset) & bit != 0 && !self.has(Fault::DleStuck) {
+                // A manager comes up enabled and clocked (dle_clk_en_ax/_be()).
+                let clk = if o == regs::WDE_INI_STATUS.offset {
+                    B_AX_DLE_WDE_CLK_EN
+                } else {
+                    B_AX_DLE_PLE_CLK_EN
+                };
+                if self.get(regs::DMAC_FUNC_EN.offset) & bit != 0
+                    && self.get(regs::DMAC_CLK_EN.offset) & clk != 0
+                    && !self.has(Fault::DleStuck)
+                {
                     MGN_INI_RDY
                 } else {
                     0
@@ -1151,6 +1300,61 @@ pub fn firmware_v0(version: (u8, u8, u8, u8), sections: &[(u8, u32, Vec<u8>, boo
         out.extend_from_slice(bytes);
     }
     out
+}
+
+/// A firmware suit in the v1 header format (`struct rtw89_fw_hdr_v1`, as
+/// the BE parts ship): 48 bytes, `PART_SIZE` in w7 (15:0), then the same
+/// 16-byte section headers as v0.
+#[must_use]
+pub fn firmware_v1(
+    version: (u8, u8, u8, u8),
+    part_size: u16,
+    sections: &[(u8, u32, Vec<u8>, bool)],
+) -> Vec<u8> {
+    let n = sections.len();
+    let mut out = vec![0u8; 48 + 16 * n];
+    let w1 = u32::from_le_bytes([version.0, version.1, version.2, version.3]);
+    out[4..8].copy_from_slice(&w1.to_le_bytes());
+    out[8..12].copy_from_slice(&0x0bad_cafeu32.to_le_bytes());
+    out[12..16].copy_from_slice(&(1u32 << 24).to_le_bytes());
+    out[16..20].copy_from_slice(&(0x0c_u32 | 12 << 8).to_le_bytes());
+    out[20..24].copy_from_slice(&2026u32.to_le_bytes());
+    out[24..28].copy_from_slice(&((n as u32) << 8).to_le_bytes());
+    out[28..32].copy_from_slice(&u32::from(part_size).to_le_bytes());
+    for (i, (ty, addr, bytes, csum)) in sections.iter().enumerate() {
+        let at = 48 + 16 * i;
+        let size = bytes.len() as u32 - if *csum { 8 } else { 0 };
+        out[at..at + 4].copy_from_slice(&addr.to_le_bytes());
+        let w1 = size | u32::from(*ty) << 24 | if *csum { 1 << 28 } else { 0 };
+        out[at + 4..at + 8].copy_from_slice(&w1.to_le_bytes());
+    }
+    for (_, _, bytes, _) in sections {
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+/// The test firmware in the form `chip` downloads: [`test_firmware`] for
+/// AX; for BE the same sections in a v1 header with a 2000-byte
+/// `PART_SIZE`.
+#[must_use]
+pub fn test_firmware_for(chip: &ChipInfo) -> Vec<u8> {
+    if chip.generation == rtw89::chip::Generation::Be {
+        let a: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+        let b: Vec<u8> = (0..1024u32).map(|i| (i ^ 0x5a) as u8).collect();
+        let c: Vec<u8> = (0..300u32).map(|i| i as u8).collect();
+        firmware_v1(
+            (0, 35, 54, 0),
+            2000,
+            &[
+                (5, 0x2000_0000, a, false),
+                (6, 0x0010_0000, b, true),
+                (7, 0x0020_0000, c, false),
+            ],
+        )
+    } else {
+        test_firmware()
+    }
 }
 
 /// A multi-firmware container (`struct rtw89_mfw_hdr`) holding `suits`

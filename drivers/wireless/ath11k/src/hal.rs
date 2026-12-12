@@ -6,12 +6,23 @@
 //! and the ring's parameters, so the model and the tests read the same
 //! numbers the driver writes.
 
-use crate::quirks::{Chip, Family};
+use crate::quirks::{Chip, Family, HwRev};
 use crate::regs::soc;
 use crate::regs::srng::{self, misc};
 
-/// `HAL_SHADOW_NUM_REGS`.
+/// `HAL_SHADOW_NUM_REGS` (ath11k).
 pub const SHADOW_NUM_REGS: usize = 36;
+/// `HAL_SHADOW_NUM_REGS_MAX` (ath12k).
+pub const SHADOW_NUM_REGS_MAX: usize = 40;
+
+/// The shadow registers a family has.
+#[must_use]
+pub const fn shadow_num_regs(family: Family) -> usize {
+    match family {
+        Family::Ath11k => SHADOW_NUM_REGS,
+        Family::Ath12k => SHADOW_NUM_REGS_MAX,
+    }
+}
 
 /// The three SRNG types a CE pipe uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,10 +66,28 @@ impl CeRing {
     }
 }
 
-/// The ring id of CE `ce`'s ring of type `kind`.
+/// The ring id of CE `ce`'s ring of type `kind` in ath11k's numbering
+/// (what errors name a ring by).
 #[must_use]
 pub const fn ring_id(kind: CeRing, ce: u8) -> u8 {
     kind.start_ring_id() + ce
+}
+
+/// The ring id `family` programs into the ring's `RING_ID` register:
+/// ath12k numbers its CE rings from `HAL_SRNG_RING_ID_CE0_SRC` = 64,
+/// `_DST` = 81, `_DST_STATUS` = 100.
+#[must_use]
+pub const fn ring_id_for(family: Family, kind: CeRing, ce: u8) -> u8 {
+    match family {
+        Family::Ath11k => ring_id(kind, ce),
+        Family::Ath12k => {
+            (match kind {
+                CeRing::Src => 64,
+                CeRing::Dst => 81,
+                CeRing::Status => 100,
+            }) + ce
+        }
+    }
 }
 
 /// The two register groups of a CE ring, as SoC addresses:
@@ -91,22 +120,27 @@ pub const fn ce_pointer_reg(chip: &Chip, kind: CeRing, ce: u8) -> u32 {
     }
 }
 
-/// The shadow-register assignment of `ath11k_ce_get_shadow_config()`:
-/// every non-CE UMAC ring first (`ath11k_hal_srng_shadow_config()`), then
-/// each pipe's CE source ring, destination ring and status ring in pipe
-/// order. `addrs[i]` is the target register shadow `i` stands for; this
+/// The shadow-register assignment of `ath11k_ce_get_shadow_config()` (and
+/// ath12k's): every non-CE UMAC ring first (`ath11k_hal_srng_shadow_config()`),
+/// then each pipe's CE source ring, destination ring and status ring in
+/// pipe order. `addrs[i]` is the target register shadow `i` stands for; this
 /// list is what `QMI_WLANFW_WLAN_CFG_REQ` sends as `shadow_reg_v2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShadowPlan {
-    addrs: [u32; SHADOW_NUM_REGS],
+    addrs: [u32; SHADOW_NUM_REGS_MAX],
     len: usize,
     /// Index of the first CE entry.
     ce_start: usize,
+    /// The family's shadow register count.
+    max: usize,
 }
+
+/// One non-CE ring type: `(R2 target of ring 0, stride, rings, destination?)`.
+type NonCe = (u32, u32, u32, bool);
 
 /// The non-CE rings of `hw_srng_config_template` in order, as `(R2
 /// target of ring 0, stride, rings, destination?)`.
-const fn non_ce(chip: &Chip) -> [(u32, u32, u32, bool); 11] {
+const fn non_ce(chip: &Chip) -> [NonCe; 11] {
     let r = chip.regs;
     let reo = soc::HAL_SEQ_WCSS_UMAC_REO_REG;
     let tcl = soc::HAL_SEQ_WCSS_UMAC_TCL_REG;
@@ -131,20 +165,51 @@ const fn non_ce(chip: &Chip) -> [(u32, u32, u32, bool); 11] {
     ]
 }
 
+/// ath12k WCN7850's UMAC non-CE rings in `enum hal_ring_type` order, as
+/// `ath12k_hal_srng_create_config_wcn7850()` leaves the template
+/// (`HAL_REO_REINJECT` and `HAL_SW2WBM_RELEASE` cut to one ring,
+/// `HAL_TCL_DATA` to five; DMAC/PMAC rings are not shadowed), with the R2
+/// offsets of `wifi7/hal.h`.
+const WCN7850_NON_CE: [NonCe; 11] = {
+    const REO: u32 = 0x00a3_8000; // HAL_SEQ_WCSS_UMAC_REO_REG
+    const TCL: u32 = 0x00a4_4000; // HAL_SEQ_WCSS_UMAC_TCL_REG
+    const WBM: u32 = 0x00a3_4000; // HAL_SEQ_WCSS_UMAC_WBM_REG
+    [
+        (REO + 0x3048, 0x8, 8, true),  // REO_DST: HAL_REO1_RING_HP, 8 rings
+        (REO + 0x3088, 0, 1, true),    // REO_EXCEPTION: HAL_REO_SW0_RING_HP
+        (REO + 0x3028, 0, 1, false),   // REO_REINJECT: HAL_SW2REO_RING_HP
+        (REO + 0x3020, 0, 1, false),   // REO_CMD: HAL_REO_CMD_HP
+        (REO + 0x30a8, 0, 1, true),    // REO_STATUS: HAL_REO_STATUS_HP
+        (TCL + 0x2000, 0x8, 5, false), // TCL_DATA: HAL_TCL1_RING_HP
+        (TCL + 0x2028, 0, 1, false),   // TCL_CMD: HAL_TCL_RING_HP
+        (TCL + 0x2048, 0, 1, true),    // TCL_STATUS: HAL_TCL_STATUS_RING_HP
+        (WBM + 0x30b8, 0, 1, false),   // WBM_IDLE_LINK: HAL_WBM_IDLE_LINK_RING_HP
+        (WBM + 0x3010, 0, 1, false),   // SW2WBM_RELEASE: HAL_WBM_SW_RELEASE_RING_HP
+        (WBM + 0x30c8, 0x8, 8, true),  // WBM2SW_RELEASE: HAL_WBM0_RELEASE_RING_HP
+    ]
+};
+
 impl ShadowPlan {
     /// The plan for `chip`; `None` when the chip has no shadow registers,
-    /// or (ath12k) its non-CE ring layout is not tabled.
+    /// or (an ath12k chip other than WCN7850) its non-CE layout is not
+    /// tabled, or the rings outnumber the shadow registers.
     #[must_use]
     pub fn for_chip(chip: &Chip) -> Option<Self> {
-        if !chip.supports_shadow_regs || chip.family != Family::Ath11k {
+        if !chip.supports_shadow_regs {
             return None;
         }
+        let non_ce = match (chip.family, chip.rev) {
+            (Family::Ath11k, _) => non_ce(chip),
+            (Family::Ath12k, HwRev::Wcn7850Hw20) => WCN7850_NON_CE,
+            (Family::Ath12k, _) => return None,
+        };
         let mut p = Self {
-            addrs: [0; SHADOW_NUM_REGS],
+            addrs: [0; SHADOW_NUM_REGS_MAX],
             len: 0,
             ce_start: 0,
+            max: shadow_num_regs(chip.family),
         };
-        for (base, stride, rings, dst) in non_ce(chip) {
+        for (base, stride, rings, dst) in non_ce {
             for n in 0..rings {
                 p.push(base + stride * n + if dst { srng::HP_TO_TP } else { 0 })?;
             }
@@ -164,6 +229,9 @@ impl ShadowPlan {
     }
 
     fn push(&mut self, a: u32) -> Option<()> {
+        if self.len >= self.max {
+            return None;
+        }
         *self.addrs.get_mut(self.len)? = a;
         self.len += 1;
         Some(())
@@ -319,7 +387,10 @@ pub fn hw_init(chip: &Chip, p: &RingParams) -> ([Step; MAX_STEPS], usize) {
             misc::MSI_LOOPCNT_DISABLE | misc::SRNG_ENABLE,
         );
     } else {
-        w(r0 + srng::dst::ID, (ring_id(p.kind, p.ce) as u32) << 8 | e);
+        w(
+            r0 + srng::dst::ID,
+            (ring_id_for(chip.family, p.kind, p.ce) as u32) << 8 | e,
+        );
         w(
             r0 + srng::dst::PRODUCER_INT_SETUP,
             ((p.timer_us >> 3) & 0xffff) << 16 | batch,
@@ -367,6 +438,27 @@ mod tests {
         );
         assert!(ShadowPlan::for_chip(chip(HwRev::Qcn9074Hw10)).is_none());
         assert_eq!(ShadowPlan::bar_offset(c, 20), 0x8fc + 80);
+    }
+
+    #[test]
+    fn wcn7850_shadow_plan() {
+        let c = chip(HwRev::Wcn7850Hw20);
+        let p = ShadowPlan::for_chip(c).unwrap();
+        // 29 UMAC non-CE rings (REO_DST ×8, REO_EXCEPTION, REO_REINJECT,
+        // REO_CMD, REO_STATUS, TCL_DATA ×5, TCL_CMD, TCL_STATUS,
+        // WBM_IDLE_LINK, SW2WBM_RELEASE, WBM2SW_RELEASE ×8), then 7 CE.
+        assert_eq!(p.addrs().len(), 29 + 7);
+        assert_eq!(p.addrs()[0], 0x00a3_8000 + 0x3048 + 4);
+        assert_eq!(p.addrs()[8], 0x00a3_8000 + 0x3088 + 4);
+        assert_eq!(p.addrs()[12], 0x00a4_4000 + 0x2000);
+        assert_eq!(p.addrs()[13], 0x00a4_4000 + 0x2008);
+        assert_eq!(p.addrs()[28], 0x00a3_4000 + 0x30c8 + 7 * 8 + 4);
+        assert_eq!(p.index_of(ce_pointer_reg(c, CeRing::Src, 0)), Some(29));
+        assert_eq!(p.index_of(ce_pointer_reg(c, CeRing::Status, 2)), Some(33));
+        // QCN9274 has none; ath12k numbers its CE rings from 64/81/100.
+        assert!(ShadowPlan::for_chip(chip(HwRev::Qcn9274Hw20)).is_none());
+        assert_eq!(ring_id_for(Family::Ath12k, CeRing::Status, 1), 101);
+        assert_eq!(ring_id_for(Family::Ath11k, CeRing::Status, 1), 81);
     }
 
     #[test]

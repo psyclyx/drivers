@@ -4,7 +4,7 @@
 //! | Here | Linux |
 //! |------|-------|
 //! | [`Controller::new`] | `bnxt_init_board()` (maps the BARs, touches nothing) |
-//! | [`Controller::enable`] | `bnxt_fw_init_one_p1()`/`_p2()`: VER_GET, `bnxt_try_map_fw_health_reg()`, FUNC_RESET, FUNC_QCAPS, QUEUE_QPORTCFG, FUNC_RESOURCE_QCAPS, ERROR_RECOVERY_QCFG, FUNC_DRV_RGTR, FUNC_QCFG |
+//! | [`Controller::enable`] | `bnxt_fw_init_one_p1()`/`_p2()`: VER_GET, `bnxt_try_map_fw_health_reg()`, FUNC_RESET, FUNC_QCAPS, QUEUE_QPORTCFG, `bnxt_alloc_ctx_mem()` (FUNC_BACKING_STORE_QCAPS(_V2), CFG(_V2)), FUNC_RESOURCE_QCAPS, ERROR_RECOVERY_QCFG, FUNC_DRV_RGTR, FUNC_QCFG |
 //! | [`Controller::reserve`] | `__bnxt_hwrm_reserve_pf_rings()` |
 //! | [`alloc_stat_ctx`](Controller::alloc_stat_ctx), [`alloc_nq`](Controller::alloc_nq), [`alloc_tx`](Controller::alloc_tx), [`alloc_rx`](Controller::alloc_rx) | `bnxt_hwrm_stat_ctx_alloc()`, `bnxt_hwrm_ring_alloc()`, `bnxt_hwrm_ring_grp_alloc()` |
 //! | [`set_async_event_ring`](Controller::set_async_event_ring) | `bnxt_hwrm_set_async_event_cr()` |
@@ -184,6 +184,10 @@ pub struct Config {
     pub driver_version: (u16, u16, u16),
     /// STAT_CTX_ALLOC `update_period_ms` (`BNXT_DEF_STATS_COAL_TICKS`).
     pub stats_period_ms: u32,
+    /// Size RoCE contexts (extra QPs and SRQs, MR/AV, timers) into the
+    /// backing store when the firmware offers RoCE. Linux does, except in
+    /// a kdump kernel (`is_kdump_kernel()`); they are most of the memory.
+    pub roce_contexts: bool,
     /// Recovery policy.
     pub recovery: Recovery,
     /// Bounds.
@@ -206,6 +210,7 @@ impl Config {
             os_type: OS_TYPE_LINUX,
             driver_version: (1, 10, 3),
             stats_period_ms: 1000,
+            roce_contexts: true,
             recovery: Recovery::Linux,
             timeouts: Timeouts::LINUX,
             retries: Retries::LINUX,
@@ -267,6 +272,12 @@ flags! {
         TX_COAL_CMPL = 6, "BNXT_FLAG_TX_COAL_CMPL";
         /// The firmware status register is readable.
         STATUS_RELIABLE = 7, "status_reliable";
+        /// Backing store through QCAPS_V2 / CFG_V2 (P7 firmware).
+        BACKING_STORE_V2 = 8, "BNXT_FW_CAP_BACKING_STORE_V2";
+        /// Give RoCE every context the firmware has.
+        SW_MAX_RESOURCE_LIMITS = 9, "BNXT_FW_CAP_SW_MAX_RESOURCE_LIMITS";
+        /// The function can do RoCE (`BNXT_FLAG_ROCE_CAP`).
+        ROCE = 10, "BNXT_FLAG_ROCE_CAP";
     }
 }
 
@@ -293,6 +304,8 @@ pub struct Detected {
     pub health: HealthRegs,
     /// The P5+ doorbell offset in BAR1 (`bp->db_offset`).
     pub db_offset: usize,
+    /// The context memory configured (P5 and later), as planned.
+    pub backing_store: Option<crate::ctx::CtxPlan>,
     /// The HWRM bound in effect.
     pub cmd_bound: Bound,
     /// Responses for other sequence numbers seen.
@@ -323,6 +336,7 @@ impl Detected {
                 port_id: 0,
                 flags: 0,
                 flags_ext: 0,
+                flags_ext2: 0,
                 mac: [0; 6],
                 max_rsscos_ctx: 0,
                 max_cmpl_rings: 0,
@@ -362,6 +376,7 @@ impl Detected {
                 reset_cnt: None,
                 grc_base: None,
             },
+            backing_store: None,
             db_offset: 0,
             cmd_bound: t.hwrm,
             out_of_seq: 0,
@@ -466,6 +481,7 @@ pub struct Controller<M, D> {
     state: State,
     detected: Detected,
     link: Link,
+    ctx_mem: Option<D>,
     rings: u16,
     vnics: u16,
 }
@@ -484,12 +500,35 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             link: Link::default(),
             rings: 0,
             vnics: 0,
+            ctx_mem: None,
         })
     }
 
-    /// Give back BAR0 and the HWRM buffer.
-    pub fn into_parts(self) -> (M, D) {
-        (self.regs, self.hwrm.into_buffer())
+    /// Give back BAR0, the HWRM buffer and the context memory.
+    pub fn into_parts(self) -> (M, D, Option<D>) {
+        (self.regs, self.hwrm.into_buffer(), self.ctx_mem)
+    }
+
+    /// Give the function the memory its firmware keeps contexts in (the
+    /// backing store, P5 and later): one buffer, 4 KiB aligned, which
+    /// [`enable`](Self::enable) carves into context pages and page tables
+    /// ([`crate::ctx`]). How much the firmware wants is known only after
+    /// FUNC_BACKING_STORE_QCAPS: an arena too small fails `enable` with
+    /// `BufferTooSmall { need, .. }` and [`Detected::backing_store`]
+    /// holds the plan. The device may use it until the function is
+    /// closed or recovered. Returns the arena it replaces. Touches nothing
+    /// on the device; only from [`State::New`] or [`State::Closed`].
+    pub fn set_context_memory(&mut self, arena: D) -> Result<Option<D>> {
+        if !matches!(self.state, State::New | State::Closed) {
+            return Err(Invalid::NotReady { state: self.state }.into());
+        }
+        if !arena.bus_addr().is_aligned(crate::ring::PAGE as u64) {
+            return Err(Invalid::BufferMisaligned {
+                align: crate::ring::PAGE as u64,
+            }
+            .into());
+        }
+        Ok(self.ctx_mem.replace(arena))
     }
 
     /// Lifecycle state.
@@ -714,6 +753,15 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if caps.flags_ext & qcaps_flags::EXT_TX_COAL_CMPL_CAP != 0 {
             cap |= FwCap::TX_COAL_CMPL;
         }
+        if caps.flags & (qcaps_flags::ROCE_V1_SUPPORTED | qcaps_flags::ROCE_V2_SUPPORTED) != 0 {
+            cap |= FwCap::ROCE;
+        }
+        if caps.flags_ext & qcaps_flags::EXT_BS_V2_SUPPORTED != 0 {
+            cap |= FwCap::BACKING_STORE_V2;
+        }
+        if caps.flags_ext2 & qcaps_flags::EXT2_SW_MAX_RESOURCE_LIMITS != 0 {
+            cap |= FwCap::SW_MAX_RESOURCE_LIMITS;
+        }
         self.detected.fw_cap = cap;
         let q = self.exec(hal, &QueueQportcfg).await?;
         if q.max_queues == 0 {
@@ -721,6 +769,8 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         }
         self.detected.queues = q;
         if self.detected.ver.spec_code() >= 0x10803 {
+            // bnxt_hwrm_func_qcaps(): context memory, then the resources.
+            self.alloc_ctx_mem(hal).await?;
             match self.exec(hal, &FuncResourceQcaps).await {
                 Ok(r) => {
                     self.detected.resources = Some(r);
@@ -894,6 +944,216 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.detected.fw_cap |= FwCap::STATUS_RELIABLE;
         self.detected.recovery = Some(r);
         Ok(())
+    }
+
+    /// `bnxt_alloc_ctx_mem()`: ask the firmware what context memory it
+    /// wants (`bnxt_hwrm_func_backing_store_qcaps()`, or per type with
+    /// QCAPS_V2), size every type ([`ctx::plan`](crate::ctx::plan)), lay
+    /// the tables out in the context memory ([`ctx::write`](fn@crate::ctx::write))
+    /// and hand them over (FUNC_BACKING_STORE_CFG, or CFG_V2 per type and
+    /// instance). Nothing for a VF or an interface older than 1.9.2; a
+    /// legacy QCAPS the firmware fails means it keeps no contexts in host
+    /// memory (Linux sends it silently and goes on). Before P5 a firmware
+    /// that answers is sent a CFG with nothing enabled, as Linux does.
+    async fn alloc_ctx_mem<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+        use crate::wire::bs::FuncBackingStoreQcaps;
+        if self.detected.ver.spec_code() < 0x10902 || self.cfg.quirks.contains(Quirks::IS_VF) {
+            return Ok(());
+        }
+        let v2 = self.detected.fw_cap.contains(FwCap::BACKING_STORE_V2);
+        let cfg = {
+            let table = if v2 {
+                self.backing_store_qcaps_v2(hal).await?
+            } else {
+                match self.exec(hal, &FuncBackingStoreQcaps).await {
+                    Ok(c) => {
+                        crate::wire::bs::CtxCaps::from_legacy(&c, self.detected.queues.max_queues)
+                    }
+                    Err(e) if e.kind() == Kind::Device => {
+                        hw::ignore(
+                            hal,
+                            Wait::Optional {
+                                req_type: req_type::FUNC_BACKING_STORE_QCAPS,
+                            },
+                            Err::<(), _>(e),
+                        );
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            self.prepare_ctx_mem(&table, v2)?
+        };
+        match cfg {
+            Some(c) => self.exec(hal, &c).await,
+            None if v2 => self.backing_store_cfg_v2(hal).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The sync half of [`alloc_ctx_mem`](Self::alloc_ctx_mem): plan, lay
+    /// out, and build the legacy CFG (`None` for V2, which goes per type).
+    fn prepare_ctx_mem(
+        &mut self,
+        table: &crate::ctx::CapsTable,
+        v2: bool,
+    ) -> Result<Option<crate::wire::bs::FuncBackingStoreCfg>> {
+        use crate::ctx::{self, CtxKind, PlanInput};
+        use crate::wire::bs::{CFG_FLAGS_MRAV_RESERVATION_SPLIT, FuncBackingStoreCfg, cfg_enables};
+        let legacy_len = FuncBackingStoreCfg::LEN > self.hwrm.geometry().max_ext_req_len;
+        if !self.detected.generation.is_p5_plus() {
+            // skip_legacy: nothing sized; V2 has nothing valid to send.
+            return Ok((!v2).then_some(FuncBackingStoreCfg {
+                legacy_len,
+                ..FuncBackingStoreCfg::default()
+            }));
+        }
+        let cap = self.detected.fw_cap;
+        let plan = ctx::plan(
+            table,
+            PlanInput {
+                rdma: cap.contains(FwCap::ROCE) && self.cfg.roce_contexts,
+                sw_res_lmt: cap.contains(FwCap::SW_MAX_RESOURCE_LIMITS),
+            },
+        )
+        .map_err(|t| Fault::ContextCaps { ctx_type: t })?;
+        self.detected.backing_store = Some(plan);
+        let mem = self.ctx_mem.as_mut().ok_or(Invalid::NoContextMemory)?;
+        ctx::write(mem, &plan)?;
+        if v2 {
+            return Ok(None);
+        }
+        // bnxt_hwrm_func_backing_store_cfg()
+        let dir = |k, i| ctx::pg_dir(&*mem, &plan, k, i);
+        let caps = |k: CtxKind| plan.get(k).caps;
+        let (qp, vnic) = (caps(CtxKind::Qp), caps(CtxKind::Vnic));
+        let mut c = FuncBackingStoreCfg {
+            legacy_len,
+            enables: plan.enables,
+            qp: dir(CtxKind::Qp, 0),
+            qp_qp1: qp.split[1] as u16,
+            qp_l2: qp.split[0] as u16,
+            qp_fast_qpmd: qp.split[2] as u16,
+            qp_entry_size: qp.entry_size,
+            srq: dir(CtxKind::Srq, 0),
+            srq_l2: caps(CtxKind::Srq).split[0] as u16,
+            srq_entry_size: caps(CtxKind::Srq).entry_size,
+            cq: dir(CtxKind::Cq, 0),
+            cq_l2: caps(CtxKind::Cq).split[0] as u16,
+            cq_entry_size: caps(CtxKind::Cq).entry_size,
+            vnic: dir(CtxKind::Vnic, 0),
+            vnic_vnics: vnic.split[0] as u16,
+            vnic_ring_tables: vnic.max_entries.saturating_sub(vnic.split[0]) as u16,
+            vnic_entry_size: vnic.entry_size,
+            stat: dir(CtxKind::Stat, 0),
+            stat_entry_size: caps(CtxKind::Stat).entry_size,
+            tqm_entry_size: caps(CtxKind::Stqm).entry_size,
+            mrav: dir(CtxKind::Mrav, 0),
+            mrav_entry_size: caps(CtxKind::Mrav).entry_size,
+            tim: dir(CtxKind::Tim, 0),
+            tim_entry_size: caps(CtxKind::Tim).entry_size,
+            ..FuncBackingStoreCfg::default()
+        };
+        // "req->stat_num_entries = cpu_to_le32(ctxm->max_entries)"
+        c.stat.entries = caps(CtxKind::Stat).max_entries;
+        c.tqm[0] = dir(CtxKind::Stqm, 0);
+        let fp = caps(CtxKind::Ftqm).instances() as usize;
+        for (i, t) in c.tqm.iter_mut().skip(1).take(fp).enumerate() {
+            *t = dir(CtxKind::Ftqm, i as u32);
+        }
+        if c.enables & cfg_enables::MRAV != 0 {
+            let m = caps(CtxKind::Mrav);
+            let units = m.split[1];
+            let num_ah = m.split[0];
+            let num_mr = c.mrav.entries.saturating_sub(num_ah);
+            if let (Some(mr), Some(ah)) = (num_mr.checked_div(units), num_ah.checked_div(units)) {
+                c.mrav.entries = (mr << 16) | ah;
+                c.flags |= CFG_FLAGS_MRAV_RESERVATION_SPLIT;
+            }
+        }
+        Ok(Some(c))
+    }
+
+    /// `bnxt_hwrm_func_backing_store_qcaps_v2()`: walk the types the
+    /// firmware names (`next_valid_type`) up to `BNXT_CTX_V2_MAX`, keeping
+    /// the ones this driver configures. A next type that does not move
+    /// forward ends the walk (Linux would loop).
+    async fn backing_store_qcaps_v2<H: Hal + ?Sized>(
+        &mut self,
+        hal: &H,
+    ) -> Result<crate::ctx::CapsTable> {
+        use crate::ctx::{CtxKind, KINDS};
+        use crate::wire::bs::{CtxCaps, FuncBackingStoreQcapsV2, ctx_type};
+        let mut table = [CtxCaps::default(); KINDS];
+        let mut ty = 0u16;
+        while ty < ctx_type::V2_MAX {
+            let r = self
+                .exec(hal, &FuncBackingStoreQcapsV2 { ctx_type: ty })
+                .await?;
+            if r.caps.valid
+                && let Some(k) = CtxKind::of_type(ty)
+            {
+                table[k as usize] = r.caps;
+            }
+            if r.next_valid_type <= ty {
+                break;
+            }
+            ty = r.next_valid_type;
+        }
+        Ok(table)
+    }
+
+    /// `bnxt_backing_store_cfg_v2()` without the firmware trace types: one
+    /// CFG_V2 per configured type and instance, in type order, the last
+    /// carrying `BS_CFG_ALL_DONE`.
+    async fn backing_store_cfg_v2<H: Hal + ?Sized>(&mut self, hal: &H) -> Result<()> {
+        for k in crate::ctx::CtxKind::ALL {
+            for bit in 0..32u16 {
+                if let Some(req) = self.cfg_v2_req(k, bit)? {
+                    self.exec(hal, &req).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The CFG_V2 for instance bit `bit` of `k`, if it is configured
+    /// (`bnxt_hwrm_func_backing_store_cfg_v2()`).
+    fn cfg_v2_req(
+        &self,
+        k: crate::ctx::CtxKind,
+        bit: u16,
+    ) -> Result<Option<crate::wire::bs::FuncBackingStoreCfgV2>> {
+        use crate::ctx::{self, CtxKind};
+        use crate::wire::bs::{CFG_V2_FLAGS_ALL_DONE, FuncBackingStoreCfgV2};
+        let Some(plan) = self.detected.backing_store.as_ref() else {
+            return Ok(None);
+        };
+        let pl = plan.get(k);
+        let bmap = match pl.caps.instance_bmap {
+            0 => 1,
+            b => b,
+        };
+        if !pl.used || !pl.caps.valid || bmap & (1 << bit) == 0 {
+            return Ok(None);
+        }
+        let j = (bmap & ((1u32 << bit) - 1)).count_ones();
+        let last = CtxKind::ALL.iter().rev().find(|k| plan.get(**k).used);
+        let mem = self.ctx_mem.as_ref().ok_or(Invalid::NoContextMemory)?;
+        let flags = if last == Some(&k) && j + 1 == pl.caps.instances() {
+            CFG_V2_FLAGS_ALL_DONE
+        } else {
+            0
+        };
+        Ok(Some(FuncBackingStoreCfgV2 {
+            ctx_type: k.hsi_type(),
+            instance: bit,
+            flags,
+            pg: ctx::pg_dir(mem, plan, k, j),
+            entry_size: pl.caps.entry_size,
+            split_cnt: pl.caps.split_cnt,
+            split: pl.caps.split,
+        }))
     }
 
     /// `bp->db_offset` (`bnxt_hwrm_func_qcfg()`): P5's fixed PF/VF

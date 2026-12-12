@@ -1,17 +1,63 @@
 //! Kani harnesses for the pure parts: the doorbell and header codecs, the
-//! panic decode, the code loader's BDL plan, the ROM status fields, the
-//! core-mask arithmetic, and the bounds of the parsers that read
-//! firmware-supplied bytes (tuples, manifests, the Reef container, the
+//! panic decode, the code loader's BDL plan and Skylake fills, the ROM
+//! status fields, the core-mask arithmetic, and the bounds of the parsers
+//! that read firmware-supplied bytes (tuples, manifests, the Reef container, the
 //! window list). Symbolic widths are bounded before any arithmetic.
 
 use crate::dsp::{cores_enabled, cores_field};
 use crate::ipc::rom_purge;
 use crate::quirks::{IPC_BUSY, TGL};
-use crate::wire::bdl::{Entry, cl_plan};
+use crate::wire::bdl::{Entry, SKL_CLDMA_MAX_BUFFER, cl_plan, skl_buffer, skl_chunk};
 use crate::wire::fsr::Fsr;
 use crate::wire::image::{ExtManifest, Reef};
 use crate::wire::ipc3::{self, Boxes, CmdHdr, PanicCode, Region, WindowElem, panic_of};
 use crate::wire::ipc4::{self, Header, Notification, Tuples};
+
+/// One Skylake fill at any point of any payload stays inside the payload
+/// and the buffer, and only the fill that reaches the end is the last.
+#[kani::proof]
+fn skl_chunk_in_bounds() {
+    let (total, done, buf): (u32, u32, u32) = (kani::any(), kani::any(), kani::any());
+    match skl_chunk(total, done, buf) {
+        None => assert!(buf == 0 || done >= total),
+        Some(c) => {
+            assert!(c.offset == done);
+            assert!(c.len > 0 && c.len <= buf);
+            assert!(c.len <= total - done);
+            assert!(c.last == (c.len == total - done));
+            assert!(c.last || c.len == buf);
+        }
+    }
+}
+
+/// The Skylake buffer is aligned, within Linux's 128 KiB and the caller's
+/// buffer, and its fills partition a payload of up to four buffers: full
+/// buffers, then the last.
+#[kani::proof]
+#[kani::unwind(6)]
+fn skl_fills_partition_the_payload() {
+    let len: usize = kani::any();
+    kani::assume(len <= 1 << 20);
+    let Some(b) = skl_buffer(len) else {
+        assert!(len < 128);
+        return;
+    };
+    assert!(b >= 128 && b <= SKL_CLDMA_MAX_BUFFER && b % 128 == 0 && b as usize <= len);
+    let total: u32 = kani::any();
+    kani::assume(total > 0 && total <= 4 * b);
+    let (mut done, mut n) = (0u32, 0u32);
+    while let Some(c) = skl_chunk(total, done, b) {
+        assert!(c.offset == done && c.len <= b);
+        assert!(c.last || c.len == b);
+        done += c.len;
+        n += 1;
+        if c.last {
+            break;
+        }
+    }
+    assert!(done == total);
+    assert!(n <= 4);
+}
 
 /// A reply built for any request answers it and carries its status; a
 /// request never answers itself.

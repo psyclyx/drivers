@@ -34,6 +34,10 @@ pub const AGG_BUF: usize = 4096;
 pub const RX_HANDLE: u64 = 0x0000_0000;
 pub const TX_HANDLE: u64 = 0x0100_0000;
 
+/// Context memory the tests give every controller: enough for the
+/// model's backing store with RoCE (66 pages).
+pub const CTX_BYTES: usize = 96 * 4096;
+
 /// Chip numbers of each generation.
 pub const P3: u16 = 0x16c8;
 pub const P4: u16 = 0x16d7;
@@ -74,7 +78,9 @@ pub fn world(cfg: ModelConfig) -> (S, Ctrl) {
 
 pub fn world_with(cfg: ModelConfig, config: Config) -> (S, Ctrl) {
     let sim = Sim::new(BnxtModel::new(cfg), DMA_BASE);
-    let ctrl = Controller::new(sim.mmio(), sim.alloc(DMA_BYTES, 4096), config).expect("attach");
+    let mut ctrl = Controller::new(sim.mmio(), sim.alloc(DMA_BYTES, 4096), config).expect("attach");
+    ctrl.set_context_memory(sim.alloc(CTX_BYTES, 4096))
+        .expect("context memory");
     (sim, ctrl)
 }
 

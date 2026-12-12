@@ -254,6 +254,7 @@ fn control_futures_are_send() {
     check!("reset", ctrl.reset(&hal, &pci, ResetKind::Shutdown));
     check!("check_link", ctrl.check_link(&hal, &pci));
     check!("tick", ctrl.tick(&hal, &mut stats));
+    check!("poll_link", ctrl.poll_link(&hal, &pci));
     check!("down", ctrl.down(&hal, &pci));
     check!("up", ctrl.up(&hal, &pci, &mut sb, &mut tx, &mut rx));
     check!(

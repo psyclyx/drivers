@@ -190,9 +190,15 @@ impl MacCfg {
 /// How firmware is handed to the NIC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Boot {
-    /// Pre-22000: the driver pushes each section through the FH service DMA
-    /// channel (`iwl_pcie_load_given_ucode*()`). Not implemented.
+    /// 7000: the driver pushes each section through the FH service DMA
+    /// channel into device memory, then releases the CPU through
+    /// `CSR_RESET` (`iwl_pcie_load_given_ucode()`).
     SectionLoad,
+    /// 8000 and 9000: as [`SectionLoad`](Self::SectionLoad) with the
+    /// secure-boot handshake: `RELEASE_CPU_RESET` first, one
+    /// `FH_UCODE_LOAD_STATUS` bit per section, `0xFFFF` / `0xFFFFFFFF` when
+    /// CPU1 / CPU2 are loaded (`iwl_pcie_load_given_ucode_8000()`).
+    SecureSectionLoad,
     /// 22000: one `struct iwl_context_info` whose address goes in
     /// `CSR_CTXT_INFO_BA`; the ROM self-loads (`iwl_pcie_ctxt_info_init()`).
     ContextInfo,
@@ -201,12 +207,22 @@ pub enum Boot {
     ContextInfoV2,
 }
 
+impl Boot {
+    /// Does the host load the sections and configure the RX/TX DMA and the
+    /// scheduler itself (`!trans->mac_cfg->gen2`)?
+    #[must_use]
+    pub const fn host_loads(self) -> bool {
+        matches!(self, Boot::SectionLoad | Boot::SecureSectionLoad)
+    }
+}
+
 /// The RX ring formats (`iwl_pcie_free_bd_size()`, `iwl_pcie_used_bd_size()`,
 /// `iwl_pcie_rb_stts_size()`, `iwl_pcie_restock_bd()`, `iwl_pcie_get_rxb()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RxFormat {
     /// Single-queue RX of 7000/8000: 32-bit `addr >> 8` free descriptors,
-    /// no used ring. Not implemented.
+    /// no used ring (the host remembers which RB each slot holds), the
+    /// FH RX DMA channel configured by the host (`iwl_pcie_rx_hw_init()`).
     Legacy,
     /// 9000/22000 multi-queue: 64-bit `addr | vid` free descriptors,
     /// 32-bit used descriptors (12-bit vid), `struct iwl_rb_status`.
@@ -295,6 +311,11 @@ pub struct FamilyInfo {
     pub boot: Boot,
     /// RX ring layout.
     pub rx: RxFormat,
+    /// TFD layout, ring indexing and write-pointer encoding.
+    pub tfd: TfdFormat,
+    /// `iwl_pcie_tx_start()` re-enables L1-Active (`APMG_PCIDEV_STT_REG`,
+    /// before 8000).
+    pub tx_start_l1_active: bool,
     /// NIC wake / access bits.
     pub nic_access: NicAccess,
     /// Reset and stop-master register.
@@ -332,6 +353,7 @@ pub struct FamilyInfo {
 }
 
 use crate::regs::prph;
+use crate::wire::tfd::TfdFormat;
 
 const fn row(family: Family) -> FamilyInfo {
     let gen2 = matches!(
@@ -346,9 +368,17 @@ const fn row(family: Family) -> FamilyInfo {
             Boot::ContextInfoV2
         } else if gen2 {
             Boot::ContextInfo
-        } else {
+        } else if matches!(family, Family::F7000) {
             Boot::SectionLoad
+        } else {
+            Boot::SecureSectionLoad
         },
+        tfd: if gen2 {
+            TfdFormat::Tfh
+        } else {
+            TfdFormat::Gen1
+        },
+        tx_start_l1_active: matches!(family, Family::F7000),
         rx: if bz_plus {
             RxFormat::TdBz
         } else if ax210_plus {
@@ -713,7 +743,12 @@ mod tests {
         use Family::*;
         assert_eq!(F22000.info().boot, Boot::ContextInfo);
         assert_eq!(Ax210.info().boot, Boot::ContextInfoV2);
-        assert_eq!(F9000.info().boot, Boot::SectionLoad);
+        assert_eq!(F9000.info().boot, Boot::SecureSectionLoad);
+        assert_eq!(F8000.info().boot, Boot::SecureSectionLoad);
+        assert_eq!(F7000.info().boot, Boot::SectionLoad);
+        assert_eq!(F9000.info().tfd, TfdFormat::Gen1);
+        assert_eq!(F22000.info().tfd, TfdFormat::Tfh);
+        assert!(F7000.info().tx_start_l1_active && !F8000.info().tx_start_l1_active);
         assert_eq!(F9000.info().rx, RxFormat::Mq);
         assert_eq!(F22000.info().rx, RxFormat::Mq);
         assert_eq!(Ax210.info().rx, RxFormat::Td);

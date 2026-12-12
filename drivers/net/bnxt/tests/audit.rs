@@ -131,6 +131,7 @@ fn removed_after(k: u64) -> (Result<(), bnxt::Error>, u64, u64) {
     let r = sim.run_within(HANG, async {
         let b1 = || Window::new(&regs, BAR1);
         let mut ctrl = Controller::new(&regs, sim.alloc(DMA_BYTES, 4096), config())?;
+        ctrl.set_context_memory(sim.alloc(CTX_BYTES, 4096))?;
         ctrl.enable(&sim).await?;
         ctrl.reserve(
             &sim,

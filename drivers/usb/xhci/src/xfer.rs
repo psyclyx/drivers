@@ -957,6 +957,18 @@ impl<D: DmaBuffer, const N: usize> TransferRing<D, N> {
         };
         self.last_code = code;
 
+        // An isochronous ring ran empty (Ring Underrun on OUT, Overrun on
+        // IN) and this TD was queued at the enqueue pointer afterwards: the
+        // event completes nothing, the TD is still the controller's.
+        // linux: handle_tx_event "Get out if a TD was queued at enqueue
+        // after the xrun occurred".
+        if matches!(
+            code,
+            CompletionCode::RingOverrun | CompletionCode::RingUnderrun
+        ) {
+            return Completion::Ignored;
+        }
+
         let ep_trb = self.ring.read_trb(trb_idx);
         if ep_trb.is_noop() {
             // A cancelled TRB completing; only a halt matters.
@@ -2028,6 +2040,25 @@ mod tests {
         let n = Normal::decode(&r.ring().read_trb(1));
         assert_eq!((n.buffer, n.length), (0x10000, 0x100));
         assert!(n.flags.ioc && !n.flags.chain);
+    }
+
+    #[test]
+    fn an_isoch_xrun_naming_a_queued_td_completes_nothing() {
+        // The ring ran empty, then TD 1 was queued at the enqueue pointer:
+        // the Ring Underrun event names it but must not complete it.
+        let mut r = ring(1, 16);
+        let hal = hal();
+        r.queue_isoch(&hal, &isoch(1, 192, None)).unwrap();
+        for code in [CompletionCode::RingUnderrun, CompletionCode::RingOverrun] {
+            assert_eq!(r.complete(&event(&r, 0, code, 0)), Completion::Ignored);
+        }
+        let Completion::Done(d) = r.complete(&event(&r, 0, CompletionCode::Success, 0)) else {
+            panic!()
+        };
+        assert_eq!(
+            (d.token, d.transferred, d.code),
+            (1, 192, CompletionCode::Success)
+        );
     }
 
     #[test]

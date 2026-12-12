@@ -4,6 +4,7 @@
 //! encode/decode; no registers, no waiting.
 
 pub mod bd;
+pub mod bs;
 pub mod cmd;
 pub mod cmpl;
 pub mod db;

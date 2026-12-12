@@ -51,6 +51,24 @@ fn scenario(cfg: ModelConfig) -> Vec<Stamped> {
     assert!(rx.post(posted[fr.slot.0 as usize]));
     rx.ring_doorbell(&sim);
     sim.run(ctrl.validate_nvm_checksum(&sim)).expect("checksum");
+    // A filter change and a promiscuous-mode change through the staged
+    // send buffer and direct commands.
+    let mut f = [i40e::Filter::new(
+        i40e::MacAddr([0x02, 0, 0, 0, 0, 7]),
+        Some(5),
+    )];
+    sim.run(ctrl.sync_filters(
+        &sim,
+        &mut f,
+        i40e::RxMode {
+            promisc: true,
+            allmulti: true,
+        },
+    ))
+    .expect("filters");
+    f[0].remove();
+    sim.run(ctrl.sync_filters(&sim, &mut f, i40e::RxMode::default()))
+        .expect("filters");
     sim.run(ctrl.service(&sim)).expect("service");
     sim.run(ctrl.down(&sim));
     sim.run(ctrl.shutdown(&sim));
@@ -128,6 +146,9 @@ fn removed_after(cfg: &ModelConfig, k: u64) -> (Result<(), i40e::Error>, u64, u6
         let l = ctrl.hmc_layout()?;
         ctrl.init_hmc(&sim, sim.alloc(l.fpm_size as usize, 4096))?;
         ctrl.setup_switch(&sim).await?;
+        let mut f = i40e::default_filters(i40e::MacAddr(mac));
+        ctrl.sync_filters(&sim, &mut f, i40e::RxMode::default())
+            .await?;
         let tx =
             TxQueue::new(sim.alloc(ring_bytes(RING), 4096), &regs, 0, RING, 4096).expect("tx ring");
         let mut rx = RxQueue::new(

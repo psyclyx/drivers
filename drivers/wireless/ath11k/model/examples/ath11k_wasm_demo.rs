@@ -1,7 +1,8 @@
 //! The whole stack with no operating system underneath: `pure-ath11k`
 //! booting the QCA6390 model in `pure-sim` (PCIe reset, MHI firmware
-//! download to mission mode, QMI to `FW_READY`, the Copy Engines, HTC and
-//! WMI) and sending one WMI command the model echoes, built for
+//! download to mission mode, the QMI firmware boot: host caps, firmware
+//! memory, board data, M3, `FW_READY`, the CE layout; the Copy Engines, HTC
+//! and WMI) and sending one WMI command the model echoes, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively).
 //!
 //!     cargo build -p pure-ath11k-model --example ath11k_wasm_demo --target wasm32-wasip1
@@ -14,8 +15,8 @@ use ath11k::ctrl::{Config, Controller};
 use ath11k::hal::CeRing;
 use ath11k::htc::Htc;
 use ath11k::link::Link;
-use ath11k::qmi_link::{QmiLink, SLOT};
-use ath11k::{Rx, mhi_cfg};
+use ath11k::qmi_link::{QmiLink, SCRATCH, SLOT};
+use ath11k::{FwFiles, FwMem, Rx, mhi_cfg};
 use ath11k_model::{Ath11kModel, ModelConfig, image, pci_config, with_image};
 use hw::{DmaBuffer, PciKey, Segment};
 use mhi::host::{CMD_ELEMENTS, CtxLayout};
@@ -28,6 +29,9 @@ fn main() {
     let fw = image(FW_LEN);
     let cfg = with_image(ModelConfig::qca6390(), &fw, mhi_cfg::SZ_512K as usize);
     let pci = pci_config(&cfg);
+    // What the host loads from /lib/firmware: board-2.bin, m3.bin.
+    let board2 = cfg.board2("");
+    let m3_bytes = cfg.expect.m3.clone();
     let config = Config::for_pci(PciKey::read_from(&pci)).expect("an ath11k id");
     let sim = Sim::new(Ath11kModel::new(cfg), DMA_BASE);
     let c = config.mhi.controller;
@@ -87,10 +91,31 @@ fn main() {
         chip.qmi_service_ins_id,
     )
     .expect("qmi link");
-    let mut scratch = vec![0u8; 2 * SLOT];
-    sim.run(ctrl.qmi_bring_up(&sim, &mut q, &mut scratch))
+    let mut m3 = sim.alloc(m3_bytes.len(), 4096);
+    m3.write_bytes(0, &m3_bytes);
+    m3.sync_for_device(0, m3_bytes.len());
+    let mut mem = FwMem::new([sim.alloc(1 << 20, 4096)]);
+    let mut files = FwFiles {
+        board2: Some(&board2),
+        board: None,
+        regdb: None,
+        caldata: None,
+        variant: "",
+        m3: Some((&m3, m3_bytes.len())),
+        mem: &mut mem,
+    };
+    let mut scratch = vec![0u8; SCRATCH];
+    sim.run(ctrl.qmi_bring_up(&sim, &mut q, &mut files, &mut scratch))
         .expect("qmi");
-    println!("FW_READY from the WLFW server at {:?}", q.server());
+    let d = ctrl.detected();
+    println!(
+        "firmware running (WLFW server {:?}): chip {:#x} board {:#x}, {} memory segments, board data from {:?}",
+        q.server(),
+        d.target.chip_id,
+        d.target.board_id,
+        mem.grants().len(),
+        d.board
+    );
 
     let mut link = Link::new(Htc::new(chip, 1).expect("htc"));
     for (ce, a) in chip.host_ce.iter().enumerate() {

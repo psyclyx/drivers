@@ -18,12 +18,15 @@ use crate::ctrl::{Escalation, escalation};
 use crate::error::{Error, Fault, Wait};
 use crate::queue::Reclaimed;
 use crate::regs::BAR_SIZE;
-use crate::remap::{MT7921_FIXED_MAP, MT7921_REMAP, Route, l1_split, route, translate};
+use crate::remap::{
+    MT7915_REMAP, MT7916_REMAP, MT7921_FIXED_MAP, MT7921_REMAP, MT7925_REMAP, MT7928_REMAP, Remap,
+    Route, l1_split, route, translate, translate_in, window_target,
+};
 use crate::wire::desc::{self, Ctrl, Desc, MAX_ADDR, MAX_LEN};
 use crate::wire::fw::{
     self, PATCH_HDR_LEN, PATCH_SEC_LEN, Patch, PatchSection, Ram, RamRegion, dl_mode,
 };
-use crate::wire::mcu::{self, Class, Cmd, Rxd, Txd};
+use crate::wire::mcu::{self, Class, Cmd, Framing, Parse, Rxd, Txd};
 
 fn any_segment() -> Segment {
     let len: u32 = kani::any();
@@ -121,7 +124,7 @@ fn event_header_round_trip() {
     let mut b = [0u8; mcu::RXD_LEN];
     r.encode(&mut b);
     assert_eq!(Rxd::decode(&b), Some(r));
-    let c = mcu::classify(&r);
+    let c = mcu::classify(Parse::Mt7921, &r);
     if r.pkt_type != mcu::pkt_type::RX_EVENT {
         assert_eq!(c, Class::Packet);
     }
@@ -168,12 +171,13 @@ fn l1_routes_recompose() {
     let addr: u32 = kani::any();
     let (b, o) = l1_split(addr);
     assert_eq!((u32::from(b) << 16) | u32::from(o), addr);
-    if let Route::L1 { base, offset } = route(&MT7921_REMAP, addr) {
+    if let Route::Window { sel, value, at, .. } = route(&MT7921_REMAP, addr) {
+        assert_eq!(sel, MT7921_REMAP.l1_sel.reg);
         assert_eq!(
-            (u32::from(base), u32::from(offset)),
-            (addr >> 16, addr & 0xffff)
+            (value, at),
+            (addr >> 16, MT7921_REMAP.l1_window + (addr & 0xffff))
         );
-        assert!(MT7921_REMAP.l1_window as usize + usize::from(offset) < BAR_SIZE);
+        assert!((at as usize) < BAR_SIZE);
     }
 }
 
@@ -260,6 +264,22 @@ fn patch_parser_stays_in_bounds() {
     }
 }
 
+/// Any 232-byte file (room for a two-section table): the CBMCU patch
+/// parser never reads outside it, and the signature image and the other
+/// section it plans lie inside it.
+#[kani::proof]
+#[kani::unwind(3)]
+fn cb_patch_parser_stays_in_bounds() {
+    use crate::wire::cbpatch::{CB_HDR_LEN, CB_SEC_LEN, CbPatch};
+    let f: [u8; CB_HDR_LEN + 2 * CB_SEC_LEN + 8] = kani::any();
+    if let Ok(p) = CbPatch::parse(&f) {
+        assert!(p.sec_num == 2);
+        assert!(p.cert().start <= p.cert().end && p.cert().end <= f.len());
+        let s = p.section(1);
+        assert!(s.start <= s.end && s.end <= f.len());
+    }
+}
+
 /// Any 100-byte file: the RAM parser never reads outside it, and its
 /// one possible region's bytes lie before the region table.
 #[kani::proof]
@@ -308,4 +328,196 @@ fn escalation_table() {
         escalation(&Fault::Ser { mcu_cmd: v }.into(), &MT7915),
         Escalation::Ser { mcu_cmd: v }
     );
+}
+
+/// Every route under `r` lands inside its BAR, programs only its
+/// selector's field, and the chip decodes the selector it programs back
+/// to the address (after the L1 alias, MT7915's `CONN_INFRA`).
+fn routes_land_and_decode(r: &Remap, addr: u32) {
+    match route(r, addr) {
+        Route::Bar(o) => {
+            assert!(o < r.bar);
+            if addr < r.direct {
+                assert_eq!(o, addr);
+            }
+        }
+        Route::Window {
+            sel,
+            mask,
+            value,
+            then,
+            at,
+        } => {
+            assert!(at < r.bar && sel < r.bar);
+            assert_eq!(value & !mask, 0);
+            // MT7925: an L1 access to 0x18500000 itself reads as the L2
+            // path (Linux's ambiguity too).
+            kani::assume(!(r.restore && then.is_none() && addr >> 16 == 0x1850));
+            let (l1, l2) = if sel == r.l1_sel.reg {
+                (value, 0)
+            } else {
+                (0, value)
+            };
+            let l2_addr = match then {
+                Some((_, a)) => a,
+                None => 0,
+            };
+            let mut want = addr;
+            let mut i = 0;
+            while i < r.l1.len() {
+                let x = r.l1[i];
+                if addr >= x.lo && addr <= x.last {
+                    want = x.rebase.wrapping_add(addr - x.lo);
+                    break;
+                }
+                i += 1;
+            }
+            assert_eq!(window_target(r, at, l1, l2, l2_addr), Some(want));
+        }
+        Route::Unmapped => assert!(matches!(r.l2, crate::remap::L2::None)),
+    }
+}
+
+/// MT7928: an answer is taken out of sequence only for the CBMCU patch's
+/// semaphore and finish commands.
+#[kani::proof]
+fn mt7928_answers_match_their_sequence() {
+    let raw: [u8; 52] = kani::any();
+    let seq: u8 = kani::any();
+    let cmd = Cmd(kani::any());
+    let r = Rxd::decode_for(Framing::Connac3, &raw).unwrap();
+    if let mcu::Answer::Value(_) = mcu::answer(Parse::Mt7928, cmd, seq, &r, &raw) {
+        assert!(
+            r.seq == seq || cmd == Cmd::CB_PATCH_SEM_CONTROL || cmd == Cmd::CB_PATCH_FINISH_REQ
+        );
+    }
+}
+
+/// MT7915: every route lands in the 1 MiB BAR and decodes back.
+#[kani::proof]
+#[kani::unwind(44)]
+fn mt7915_routes_land_and_decode() {
+    routes_land_and_decode(&MT7915_REMAP, kani::any());
+}
+
+/// MT7916: the same, with its 64 KiB L2 window.
+#[kani::proof]
+#[kani::unwind(46)]
+fn mt7916_routes_land_and_decode() {
+    routes_land_and_decode(&MT7916_REMAP, kani::any());
+}
+
+/// MT7925: the same in the 2 MiB BAR, with the L2 path through the L1
+/// window.
+#[kani::proof]
+#[kani::unwind(53)]
+fn mt7925_routes_land_and_decode() {
+    routes_land_and_decode(&MT7925_REMAP, kani::any());
+}
+
+/// MT7928: its own 79-row fixed map under MT7925's windows: every route
+/// lands in the 2 MiB BAR and decodes back.
+#[kani::proof]
+#[kani::unwind(80)]
+fn mt7928_routes_land_and_decode() {
+    routes_land_and_decode(&MT7928_REMAP, kani::any());
+}
+
+/// MT7928's fixed map never translates past the 2 MiB BAR.
+#[kani::proof]
+#[kani::unwind(80)]
+fn mt7928_fixed_map_stays_in_the_bar() {
+    let addr: u32 = kani::any();
+    let r = &MT7928_REMAP;
+    if let Some(o) = translate_in(&r.fixed, r.direct, r.bar, addr) {
+        assert!(o < r.bar);
+    }
+}
+
+/// MT7921: the route decodes back too (the window model the chip uses).
+#[kani::proof]
+#[kani::unwind(46)]
+fn mt7921_routes_land_and_decode() {
+    routes_land_and_decode(&MT7921_REMAP, kani::any());
+}
+
+/// MT7925's fixed map: the inclusive bound never translates past the
+/// 2 MiB BAR (its 2 MiB "remap" row would).
+#[kani::proof]
+#[kani::unwind(53)]
+fn mt7925_fixed_map_stays_in_the_bar() {
+    let addr: u32 = kani::any();
+    let r = &MT7925_REMAP;
+    if let Some(o) = translate_in(&r.fixed, r.direct, r.bar, addr) {
+        assert!(o < r.bar);
+    }
+}
+
+/// Any connac3 event header round-trips, and connac3 classification
+/// follows only the `UNSOLICITED` option.
+#[kani::proof]
+fn connac3_event_header_round_trip() {
+    let raw: [u8; mcu::RXD3_LEN] = kani::any();
+    let r = Rxd::decode_for(Framing::Connac3, &raw).unwrap();
+    let mut b = [0u8; mcu::RXD3_LEN];
+    r.encode_for(Framing::Connac3, &mut b);
+    assert_eq!(Rxd::decode_for(Framing::Connac3, &b), Some(r));
+    let c = mcu::classify(Parse::Mt7925, &r);
+    if r.pkt_type != mcu::pkt_type::RX_EVENT || r.pkt_flag == 1 {
+        assert_eq!(c, Class::Packet);
+    } else if r.option & mcu::MCU_UNI_CMD_UNSOLICITED_EVENT == 0 {
+        assert_eq!(c, Class::Response);
+    } else {
+        assert!(c == Class::Unsolicited || c == Class::Coredump);
+    }
+}
+
+/// Any connac3 command descriptor decodes to what was encoded, never
+/// carries `MT_TXD1_LONG_FORMAT`, and a unified command asks an ACK
+/// unless it is `HIF_CTRL` or `CHIP_CONFIG`.
+#[kani::proof]
+fn connac3_command_descriptor_round_trip() {
+    let raw: u32 = kani::any();
+    let seq: u8 = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 8192);
+    let mut cmd = Cmd(raw & 0x1f_ffff);
+    kani::assume(!cmd.is_scatter());
+    if cmd.is_uni() {
+        cmd = Cmd(cmd.0 & !0xff00);
+    }
+    let mut b = [0u8; 64];
+    let n = mcu::encode_txd_for(Framing::Connac3, cmd, seq, len, &mut b);
+    let t = Txd::decode(&b[..n]).unwrap();
+    assert!(!t.long_format);
+    assert_eq!(
+        (t.uni, t.seq, t.cid),
+        (cmd.is_uni(), seq, u16::from(cmd.id()))
+    );
+    assert_eq!(usize::from(t.tx_bytes), n + len);
+    if t.uni {
+        let quiet = cmd.0 == Cmd::UNI_HIF_CTRL.0 || cmd.0 == Cmd::UNI_CHIP_CONFIG.0;
+        assert_eq!(t.option & mcu::MCU_CMD_ACK == 0, quiet);
+    }
+}
+
+/// MT7915: an answer matches only its own sequence, except the WA's
+/// transmit statistics; answers are matched on either generation of
+/// header without reading out of bounds.
+#[kani::proof]
+fn mt7915_and_mt7925_answers_match_their_sequence() {
+    let raw: [u8; 52] = kani::any();
+    let seq: u8 = kani::any();
+    let id: u8 = kani::any();
+    let r = Rxd::decode(&raw).unwrap();
+    if let mcu::Answer::Value(_) = mcu::answer(Parse::Mt7915, Cmd::new(id), seq, &r, &raw) {
+        assert!(
+            r.seq == seq
+                || (r.eid == mcu::MCU_CMD_EXT_CID && r.ext_eid == mcu::ext_eid::WA_TX_STAT)
+        );
+    }
+    let r3 = Rxd::decode_for(Framing::Connac3, &raw).unwrap();
+    if let mcu::Answer::Value(_) = mcu::answer(Parse::Mt7925, Cmd::uni(id), seq, &r3, &raw) {
+        assert_eq!(r3.seq, seq);
+    }
 }

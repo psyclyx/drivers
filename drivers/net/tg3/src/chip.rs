@@ -33,6 +33,7 @@ impl ChipRevId {
     pub const CHIPREV_ID_5701_B0: Self = Self(0x0100);
     pub const CHIPREV_ID_5703_A1: Self = Self(0x1001);
     pub const CHIPREV_ID_5704_A0: Self = Self(0x2000);
+    pub const CHIPREV_ID_5704_A1: Self = Self(0x2001);
     pub const CHIPREV_ID_5705_A0: Self = Self(0x3000);
     pub const CHIPREV_ID_5705_A1: Self = Self(0x3001);
     pub const CHIPREV_ID_5705_A2: Self = Self(0x3002);
@@ -266,10 +267,17 @@ pub enum Tso {
     /// `TG3_FLAG_HW_TSO_3` (57765 and later): header length split over the
     /// MSS field and the BD flags.
     Hw3,
-    /// `TG3_FLAG_FW_TSO`: TSO by firmware the driver loads into the NIC
-    /// CPU (`tigon/tg3_tso*.bin`). Not loaded here: the chip runs without
-    /// TSO, as Linux does when ASF is enabled.
-    Firmware,
+    /// `TG3_FLAG_FW_TSO` (5703, 5704, 5705): TSO by firmware the driver
+    /// loads into an on-chip CPU (`tg3_load_tso_firmware()`, from the
+    /// caller's `tigon/tg3_tso.bin` or `tg3_tso5.bin`). Without the image,
+    /// or with ASF, the chip runs without TSO
+    /// ([`Controller::tso`](crate::Controller::tso)).
+    Firmware {
+        /// A 5705: the firmware runs on the RX CPU from the MBUF pool, and
+        /// the IP/TCP option dwords go in MSS bits 15:11 as on `HW_TSO_1`
+        /// (on the 5703/5704 in `base_flags` bits 15:12).
+        a5705: bool,
+    },
 }
 
 impl Tso {
@@ -277,6 +285,11 @@ impl Tso {
     #[must_use]
     pub const fn is_hw(self) -> bool {
         matches!(self, Tso::Hw1 { .. } | Tso::Hw2 | Tso::Hw3)
+    }
+    /// `TG3_FLAG_TSO_CAPABLE`: any TSO.
+    #[must_use]
+    pub const fn capable(self) -> bool {
+        !matches!(self, Tso::None)
     }
 }
 
@@ -390,23 +403,6 @@ pub struct Rings {
     pub ret: u32,
 }
 
-/// Why the driver will not bring an ASIC up (the table still identifies it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Gap {
-    /// Brought up.
-    None,
-    /// 5700/5701/5703/5704: PCI/PCI-X parts with NIC-resident send rings,
-    /// the statistics block DMA, the 5701 firmware fix and the PCI-X
-    /// register-access workarounds.
-    PrePlus5705,
-    /// 5714/5780: PCI-X with an MII SerDes and the 40-bit DMA bridge.
-    Class5780,
-    /// 5906: the VCPU and mailboxes behind `GRCMBOX_BASE`.
-    Vcpu5906,
-    /// 5785/57780: external PHYs through Linux's phylib (`TG3_FLAG_USE_PHYLIB`).
-    Phylib,
-}
-
 /// One ASIC's row: every decision `tg3.c` makes from the ASIC alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AsicInfo {
@@ -442,8 +438,23 @@ pub struct AsicInfo {
     pub nvram: NvramFamily,
     /// The APE lock registers.
     pub ape_locks: ApeLocks,
-    /// Whether this driver brings it up.
-    pub gap: Gap,
+    /// The function sits on PCI-X (or conventional PCI) and Linux needs its
+    /// PCI-X capability (`!5705_PLUS || 5780_CLASS`; `tg3_get_invariants()`:
+    /// "Cannot find PCI-X capability, aborting").
+    pub pcix: bool,
+    /// DMA address bits the chip (or the bridge inside it) can reach:
+    /// 40 on the 5780 class (`TG3_FLAG_40BIT_DMA_BUG`: "The EPB bridge inside
+    /// 5714, 5715, and 5780 cannot support DMA addresses > 40-bit"), else 64.
+    pub dma_bits: u8,
+    /// `BUFMGR_MB_POOL_SIZE` on parts that need the MBUF/descriptor pools
+    /// placed (before the 5705: 64 KiB on the 5704, 96 KiB otherwise).
+    pub mbuf_pool: Option<u32>,
+    /// The 5906's VCPU: the bootcode reports through `VCPU_STATUS`, and
+    /// the mailboxes sit behind `GRCMBOX_BASE`.
+    pub vcpu: bool,
+    /// `TG3_FLAG_USE_PHYLIB` (5785, 57780): an external PHY driven through
+    /// Linux's phylib ([`crate::phylib`]).
+    pub phylib: bool,
 }
 
 const fn class(asic: Asic) -> Class {
@@ -498,7 +509,9 @@ const fn row(asic: Asic, name: &'static str) -> AsicInfo {
     } else if class.contains(Class::PLUS_5750) {
         Tso::Hw1 { bug: true }
     } else if !matches!(asic, A::A5700 | A::A5701) {
-        Tso::Firmware
+        Tso::Firmware {
+            a5705: matches!(asic, A::A5705),
+        }
     } else {
         Tso::None
     };
@@ -560,13 +573,6 @@ const fn row(asic: Asic, name: &'static str) -> AsicInfo {
         A::A5720 | A::A5762 => NvramFamily::N5720,
         _ => NvramFamily::Legacy,
     };
-    let gap = match asic {
-        A::A5700 | A::A5701 | A::A5703 | A::A5704 => Gap::PrePlus5705,
-        A::A5714 | A::A5780 => Gap::Class5780,
-        A::A5906 => Gap::Vcpu5906,
-        A::A5785 | A::A57780 => Gap::Phylib,
-        _ => Gap::None,
-    };
     AsicInfo {
         asic,
         name,
@@ -591,7 +597,21 @@ const fn row(asic: Asic, name: &'static str) -> AsicInfo {
         } else {
             ApeLocks::PerFunction
         },
-        gap,
+        pcix: !class.contains(Class::PLUS_5705) || class.contains(Class::CLASS_5780),
+        dma_bits: if class.contains(Class::CLASS_5780) {
+            40
+        } else {
+            64
+        },
+        mbuf_pool: if class.contains(Class::PLUS_5705) {
+            None
+        } else if matches!(asic, A::A5704) {
+            Some(crate::regs::sram::MBUF_POOL_SIZE64)
+        } else {
+            Some(crate::regs::sram::MBUF_POOL_SIZE96)
+        },
+        vcpu: matches!(asic, A::A5906),
+        phylib: matches!(asic, A::A5785 | A::A57780),
     }
 }
 
@@ -680,6 +700,26 @@ pub struct Chip {
     /// The PHY can do EEE (`tg3_phy_probe()`: 5719, 5720, 57766, 5762, and
     /// 5717/57765 past A0), given a copper PHY.
     pub eee: bool,
+    /// 5700 BX: "5700 BX chips need to have their TX producer index
+    /// mailboxes written twice to workaround a bug" (`TG3_FLAG_TXD_MBOX_HWBUG`).
+    pub txd_mbox_hwbug: bool,
+    /// 5701: "Back to back register writes can cause problems on these
+    /// chips, the workaround is to read back all reg writes except those to
+    /// mailbox regs" (`tg3_write_flush_reg32()`).
+    pub flush_writes: bool,
+    /// 5703/5704 AX: `TG3_PHYFLG_ADC_BUG`.
+    pub adc_bug: bool,
+    /// 5704 A0: `TG3_PHYFLG_5704_A0_BUG`, and `PCISTATE_RETRY_SAME_DMA` in PCI-X mode.
+    pub a0_5704: bool,
+    /// 5704 BX: "Enable some hw fixes" in `TG3PCI_MSI_DATA`.
+    pub msi_data_fix_5704_bx: bool,
+    /// 5703 A1: `MAC_SERDES_CFG = 0x616000` on a TBI SerDes.
+    pub serdes_cfg_5703_a1: bool,
+    /// 5906 A1: `ISO_PKT_TX` set to 2.
+    pub iso_pkt_tx_5906_a1: bool,
+    /// 5704 past A1: the hardware-autonegotiation workaround writes
+    /// `MAC_SERDES_CFG` (`tg3_setup_fiber_hw_autoneg()`).
+    pub hw_autoneg_workaround: bool,
 }
 
 /// `TG3_IRQ_MAX_VECS`: MSI-X vectors a 57765+ part can use.
@@ -688,20 +728,28 @@ pub const MSIX_VECTORS: u32 = 5;
 impl Chip {
     /// Resolve the revision read at attach: the ASIC row plus Linux's
     /// revision exceptions. `Unsupported::Chip` for an ASIC Linux does
-    /// not know, `Unsupported::Asic` for one this driver does not bring
-    /// up.
+    /// not know.
     pub const fn resolve(rev: ChipRevId) -> Result<Self, Unsupported> {
         let Some(asic) = Asic::from_code(rev.asic_rev()) else {
             return Err(Unsupported::Chip(rev.0));
         };
-        let info = info(asic);
-        if !matches!(info.gap, Gap::None) {
-            return Err(Unsupported::Asic {
-                rev: rev.0,
-                gap: info.gap,
-            });
+        Ok(Self::of(rev, info(asic)))
+    }
+
+    /// The firmware image Linux requests for this chip (`tp->fw_needed`):
+    /// the 5701 A0 fix, or the TSO firmware of a 5703/5704/5705 (the
+    /// 57766's EEE patch is not loaded by this driver).
+    #[must_use]
+    pub const fn firmware(&self) -> Option<crate::wire::fw::Need> {
+        use crate::wire::fw::Need;
+        if self.rev.0 == ChipRevId::CHIPREV_ID_5701_A0.0 {
+            return Some(Need::Fix5701A0);
         }
-        Ok(Self::of(rev, info))
+        match self.tso {
+            Tso::Firmware { a5705: true } => Some(Need::Tso5705),
+            Tso::Firmware { a5705: false } => Some(Need::Tso),
+            _ => None,
+        }
     }
 
     /// The resolution itself, for any row (the table's tests use it on
@@ -724,10 +772,14 @@ impl Chip {
                 t => t,
             }
         };
+        // linux: "5750 AX/BX" and the single-port 5714 up to A2 do not do
+        // MSI; the 5714 test needs the peer function, so every 5714 up to
+        // A2 runs INTx here.
         let msi = match info.msi {
             Msi::Msi
                 if rev.chip_rev() == chiprev::CHIPREV_5750_AX
-                    || rev.chip_rev() == chiprev::CHIPREV_5750_BX =>
+                    || rev.chip_rev() == chiprev::CHIPREV_5750_BX
+                    || (matches!(asic, A::A5714) && rev.0 <= ChipRevId::CHIPREV_ID_5714_A2.0) =>
             {
                 Msi::None
             }
@@ -775,6 +827,17 @@ impl Chip {
                 || rev.chip_rev() == chiprev::CHIPREV_5761_AX,
             phydsp_5762_a0: rev.0 == ChipRevId::CHIPREV_ID_5762_A0.0,
             eee,
+            txd_mbox_hwbug: rev.chip_rev() == chiprev::CHIPREV_5700_BX,
+            flush_writes: matches!(asic, A::A5701),
+            adc_bug: rev.chip_rev() == chiprev::CHIPREV_5703_AX
+                || rev.chip_rev() == chiprev::CHIPREV_5704_AX,
+            a0_5704: rev.0 == ChipRevId::CHIPREV_ID_5704_A0.0,
+            msi_data_fix_5704_bx: rev.chip_rev() == chiprev::CHIPREV_5704_BX,
+            serdes_cfg_5703_a1: rev.0 == ChipRevId::CHIPREV_ID_5703_A1.0,
+            iso_pkt_tx_5906_a1: rev.0 == ChipRevId::CHIPREV_ID_5906_A1.0,
+            hw_autoneg_workaround: matches!(asic, A::A5704)
+                && rev.0 != ChipRevId::CHIPREV_ID_5704_A0.0
+                && rev.0 != ChipRevId::CHIPREV_ID_5704_A1.0,
         }
     }
 
@@ -810,6 +873,16 @@ impl Chip {
     #[must_use]
     pub const fn max_mtu(&self) -> u32 {
         if self.jumbo_capable { 9000 } else { 1500 }
+    }
+    /// Where this chip's mailboxes are.
+    #[inline]
+    #[must_use]
+    pub const fn mailboxes(&self) -> crate::regs::Mailboxes {
+        if self.info.vcpu {
+            crate::regs::Mailboxes::GRCMBOX
+        } else {
+            crate::regs::Mailboxes::DIRECT
+        }
     }
     /// `TG3_FLAG_SUPPORT_MSI` / `1SHOT_MSI`.
     #[inline]
@@ -949,14 +1022,38 @@ mod tests {
     }
 
     #[test]
-    fn gaps_refuse() {
-        assert!(matches!(
-            Chip::resolve(ChipRevId(0x2003)),
-            Err(Unsupported::Asic {
-                gap: Gap::PrePlus5705,
-                ..
-            })
-        ));
+    fn every_known_family_resolves() {
+        use crate::wire::fw::Need;
+        // The phylib parts; the 5701 A0 with its fix; the FW TSO parts.
+        let c = Chip::resolve(ChipRevId(0x0578_5000)).unwrap();
+        assert!(c.info.phylib && c.firmware().is_none());
+        assert!(
+            Chip::resolve(ChipRevId::CHIPREV_ID_57780_A1)
+                .unwrap()
+                .info
+                .phylib
+        );
+        let a0 = Chip::resolve(ChipRevId::CHIPREV_ID_5701_A0).unwrap();
+        assert_eq!(a0.firmware(), Some(Need::Fix5701A0));
+        assert_eq!(a0.tso, Tso::None);
+        assert_eq!(
+            Chip::resolve(ChipRevId(0x2100)).unwrap().firmware(),
+            Some(Need::Tso)
+        );
+        assert_eq!(
+            Chip::resolve(ChipRevId(0x3003)).unwrap().firmware(),
+            Some(Need::Tso5705)
+        );
+        // 5705 A0: no TSO, no firmware.
+        assert_eq!(
+            Chip::resolve(ChipRevId::CHIPREV_ID_5705_A0)
+                .unwrap()
+                .firmware(),
+            None
+        );
+        for rev in [0x7100, 0x0105, 0x1002, 0x2003, 0x9003, 0xc001] {
+            assert!(Chip::resolve(ChipRevId(rev)).is_ok(), "{rev:#x}");
+        }
         assert!(matches!(
             Chip::resolve(ChipRevId(0x5000)),
             Err(Unsupported::Chip(_))

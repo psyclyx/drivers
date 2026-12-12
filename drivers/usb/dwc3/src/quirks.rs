@@ -89,6 +89,9 @@ hw::flags! {
         ENABLE_USB2_TRANSCEIVER_DELAY = 34, "snps,enable_usb2_transceiver_delay";
         /// A cable notifier (extcon) gives the role.
         EXTCON = 35, "linux,extcon-name";
+        /// Resize the TX FIFOs to the configuration's IN endpoints
+        /// (`dwc3_gadget_resize_tx_fifos()`).
+        TX_FIFO_RESIZE = 36, "tx-fifo-resize";
     }
 }
 
@@ -185,6 +188,9 @@ pub struct Properties {
     pub num_hc_interrupters: u16,
     /// `snps,reserved-endpoints` as a bit per physical endpoint.
     pub reserved_endpoints: u32,
+    /// `tx-fifo-max-num` (default 6): the most packets one IN endpoint's
+    /// FIFO is sized for when resizing.
+    pub tx_fifo_max_num: u8,
 }
 
 impl Properties {
@@ -215,6 +221,7 @@ impl Properties {
         gsbuscfg0_reqinfo: None,
         num_hc_interrupters: 1,
         reserved_endpoints: 0,
+        tx_fifo_max_num: 6,
     };
 
     /// With these quirks added.

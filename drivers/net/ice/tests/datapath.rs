@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use ice::rx::{Rx, RxQueue};
 use ice::tx::{Headers, L4, Offload, TxFlags, TxQueue};
-use ice::wire::desc::{IIPT_IPV4_CSUM, L4T_TCP, RxChecksum, TxCmd, TxCtx};
+use ice::wire::desc::{IIPT_IPV4_CSUM, L4T_TCP, RxChecksum, Tso, TxCmd};
 use ice_model::ModelConfig;
 
 #[test]
@@ -43,7 +43,12 @@ fn vlan_insertion_and_tso_reach_the_wire() {
     );
     let out = sim.with_device(|m, _| m.take_transmitted()).unwrap();
     assert_eq!(out.bytes[12..16], [0x81, 0x00, 0x01, 0x23]);
-    assert!(out.cmd.is_set(TxCmd::IL2TAG1));
+    // the package supports double VLAN mode: the tag is the outer one, in
+    // the context descriptor's L2TAG2
+    assert!(tx.vlan_l2tag2());
+    assert!(!out.cmd.is_set(TxCmd::IL2TAG1));
+    assert_eq!(out.outer_vlan, Some(0x123));
+    assert_eq!(h.count, 2);
     assert!(tx.reclaim(&sim, &h));
     let headers = Headers {
         l2: 14,
@@ -65,8 +70,8 @@ fn vlan_insertion_and_tso_reach_the_wire() {
     let out = sim.with_device(|m, _| m.take_transmitted()).unwrap();
     assert_eq!(
         out.tso,
-        Some(TxCtx {
-            tso_len: 6000,
+        Some(Tso {
+            len: 6000,
             mss: 1448
         })
     );

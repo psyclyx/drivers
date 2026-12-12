@@ -62,6 +62,12 @@ use crate::wire::cmd::{
 use crate::wire::hmc::{RXQ_CTX_DBUFF_SHIFT, RxqContext, TxqContext};
 use crate::wire::tx::DESC_SIZE as TX_DESC_SIZE;
 
+mod filter;
+mod rss;
+
+pub use filter::{Filter, FilterMode, FilterState, FilterSync, MacAddr, RxMode, default_filters};
+pub use rss::{DEFAULT_RSS_KEY, Lut, RssInfo};
+
 /// Every bounded wait and fixed delay of the control path, with Linux's
 /// values (loop count times per-iteration sleep). Tests shorten them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +114,10 @@ pub struct Timeouts {
     pub clear_hw_settle: Duration,
     /// The service timer (`service_timer_period = HZ`).
     pub service: Duration,
+    /// An Rx-control register command answered `EAGAIN`
+    /// (`i40e_read_rx_ctl()`, `i40e_write_rx_ctl()`): five retries,
+    /// `usleep_range(1000, 2000)` apart.
+    pub rx_ctl_eagain: Bound,
 }
 
 impl Timeouts {
@@ -129,6 +139,7 @@ impl Timeouts {
         clear_hw_pre_disable: us(400),
         clear_hw_settle: us(50),
         service: s(1),
+        rx_ctl_eagain: Bound::new(ms(5), ms(1)),
     };
 }
 
@@ -184,6 +195,9 @@ pub struct Config {
     pub rx_buffer_len: u32,
     /// The initial Rx/Tx interrupt interval in µs (`I40E_ITR_20K`).
     pub itr: u32,
+    /// The RSS hash key (`vsi->rss_hkey_user`, else Linux's random
+    /// `netdev_rss_key_fill()`; [`DEFAULT_RSS_KEY`] by default).
+    pub rss_key: [u8; crate::wire::rss::HKEY_ARRAY_SIZE],
 }
 
 impl Config {
@@ -202,6 +216,7 @@ impl Config {
             int_mode: IntMode::MsiX,
             rx_buffer_len: crate::rx::DEFAULT_BUFFER_LEN,
             itr: ITR_20K,
+            rss_key: DEFAULT_RSS_KEY,
         })
     }
 
@@ -381,6 +396,7 @@ pub struct Controller<M, D> {
     link: LinkStatus,
     detected: Detected,
     pending: Pending,
+    filters: FilterMode,
     tx_ready: u64,
     rx_ready: u64,
 }
@@ -414,6 +430,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 ..Detected::default()
             },
             pending: Pending::default(),
+            filters: FilterMode::default(),
             tx_ready: 0,
             rx_ready: 0,
         })
@@ -1045,8 +1062,12 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// firmware is tolerated); read the main VSI's parameters
     /// (`i40e_add_vsi()` for `I40E_VSI_MAIN`); give it `queue_pairs`
     /// contiguous queues on TC0 (`i40e_vsi_config_tc()` →
-    /// `i40e_vsi_setup_queue_map()`); turn VLAN stripping off
-    /// (`i40e_vlan_stripping_disable()`); then, as `i40e_probe()` does
+    /// `i40e_vsi_setup_queue_map()`); remove the NVM's default
+    /// filter for the station address (`i40e_rm_default_mac_filter()`; the
+    /// caller installs its own with [`sync_filters`](Self::sync_filters));
+    /// turn VLAN stripping off (`i40e_vlan_stripping_disable()`); program
+    /// RSS when the function has it ([`configure_rss`](Self::configure_rss),
+    /// its failure ignored as Linux does); then, as `i40e_probe()` does
     /// next, unmask only link, media and module events
     /// (`set_phy_int_mask`) and read the link with status events on
     /// (`i40e_link_event()`). Ends in [`State::Configured`].
@@ -1146,6 +1167,14 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         vsi.info.mapping_flags = q.mapping_flags;
         vsi.info.queue_mapping = q.queue_mapping;
         vsi.info.tc_mapping = q.tc_mapping;
+        // i40e_vsi_setup() → i40e_config_netdev(): "remove the default
+        // filter and install one specific to the MAC address" (the caller's
+        // list installs it: default_filters(), sync_filters()).
+        self.filters = FilterMode::default();
+        if let Some(addr) = self.detected.mac_addr {
+            self.rm_default_mac_filter(hal, vsi.seid, MacAddr(addr))
+                .await?;
+        }
         // i40e_vlan_stripping_disable()
         let mut v = vsi.info;
         v.valid_sections = VSI_PROP_VLAN_VALID;
@@ -1158,6 +1187,16 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         .await?;
         vsi.info.port_vlan_flags = v.port_vlan_flags;
         self.vsi = Some(vsi);
+        // i40e_setup_pf_switch(): "enable RSS in the HW, even for only one
+        // queue, as the stack can use the hash"
+        if self.detected.func_caps.rss {
+            let r = self.configure_rss(hal).await;
+            if matches!(r, Err(Error::Gone)) {
+                return Err(Error::Gone);
+            }
+            // linux: i40e_setup_pf_switch() ignores i40e_pf_config_rss()'s result.
+            hw::ignore(hal, Wait::RssConfig, r);
+        }
         // i40e_probe(): "The driver only wants link up/down and module
         // qualification reports from firmware."
         let r = self
@@ -1705,6 +1744,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if let Some(h) = self.hmc.as_mut() {
             h.shutdown(&self.regs);
         }
+        self.filters = FilterMode::default();
         self.vsi = None;
         self.tx_ready = 0;
         self.rx_ready = 0;

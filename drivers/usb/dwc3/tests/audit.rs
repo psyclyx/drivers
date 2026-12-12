@@ -97,6 +97,114 @@ fn bring_up_enumeration_and_bulk_pass_the_fence_and_sync_audits() {
     assert_eq!(unsynced, [], "dwc3: DMA accesses without cache maintenance");
 }
 
+/// The isochronous and stream data paths under the same audits: an
+/// isochronous IN transfer started from XferNotReady, refilled with Update
+/// Transfer and ended when dry, and a bulk stream from enable (its no-op
+/// transfer ended) through Start Transfer with the stream id to `LST`.
+#[test]
+fn isochronous_and_stream_data_paths_pass_the_fence_and_sync_audits() {
+    use dwc3::ep::{Endpoint, Request};
+    use dwc3::gadget::Kick;
+    use dwc3::wire::trb::RING_BYTES;
+    use usb::wire::ch9::EndpointDescriptor;
+
+    let cfg = ModelConfig::default();
+    let (mut w, mut g, mut f) = configured_with(cfg.clone(), &config_for(&cfg), Speed::Super);
+    let mk = |address, attributes| EndpointDescriptor {
+        address,
+        attributes,
+        max_packet_size: 1024,
+        interval: 1,
+    };
+    let mut iso: Ep = Endpoint::new(w.sim.alloc(RING_BYTES, 64), mk(0x82, 1), 1).unwrap();
+    let mut st: Ep = Endpoint::new(w.sim.alloc(RING_BYTES, 64), mk(0x83, 2), 4)
+        .and_then(Endpoint::with_streams)
+        .unwrap();
+    w.sim.run(g.enable(&w.sim, &mut iso)).unwrap();
+    w.sim.run(g.enable(&w.sim, &mut st)).unwrap();
+    let mut buf = w.sim.alloc(8 * 1024, 64);
+    let d = pattern(4 * 1024, 9);
+    buf.write_bytes(0, &d);
+    buf.sync_for_device(0, d.len());
+    let seg = |i: u64| [Segment::new(buf.bus_addr().offset(i * 1024), 1024)];
+    let mut queued = 0u64;
+    for _ in 0..2 {
+        iso.queue(&w.sim, &Request::new(&seg(queued), 0)).unwrap();
+        queued += 1;
+        assert_eq!(g.kick(&w.sim, &mut iso).unwrap(), Kick::IsocWait);
+    }
+    w.sim.with_device(|m, _| {
+        m.isoc_in(5, 3);
+        m.bulk_in_stream(7, 2);
+    });
+    let s2 = [Segment::new(buf.bus_addr().offset(4096), 2048)];
+    let mut stream_queued = false;
+    let mut done = Vec::new();
+    for _ in 0..200 {
+        w.sim.advance(Duration::from_micros(125));
+        for h in events(&w.sim, &mut g, &mut w.ev) {
+            let Handled::Endpoint(e) = h else {
+                f.route(&w.sim, &mut g, h);
+                continue;
+            };
+            if e.ep == 5 {
+                let before = done.len();
+                let u = iso.on_event(&e, &mut |c| done.push(c));
+                if u.start_isoc {
+                    w.sim
+                        .run(g.start_isoc(&w.sim, &mut iso, &mut |c| done.push(c)))
+                        .unwrap();
+                }
+                for _ in before..done.len() {
+                    if queued < 3 {
+                        iso.queue(&w.sim, &Request::new(&seg(queued), 0)).unwrap();
+                        queued += 1;
+                        g.kick(&w.sim, &mut iso).unwrap();
+                    }
+                }
+                if u.end_transfer && iso.in_flight() == 0 {
+                    w.sim.run(g.end_transfer(&w.sim, &mut iso)).unwrap();
+                }
+            } else if e.ep == 7 {
+                let u = st.on_event(&e, &mut |c| done.push(c));
+                if u.restart {
+                    g.kick(&w.sim, &mut st).unwrap();
+                }
+            }
+        }
+        if !stream_queued && !st.end_pending() {
+            st.queue(&w.sim, &Request::new(&s2, 7).on_stream(2, true))
+                .unwrap();
+            g.kick(&w.sim, &mut st).unwrap();
+            stream_queued = true;
+        }
+        if done.len() == 4 && !iso.is_started() && !iso.end_pending() {
+            break;
+        }
+    }
+    assert_eq!(done.len(), 4, "{done:?}");
+    assert_eq!(
+        w.sim.with_device(|m, _| m.violations().to_vec()),
+        Vec::<String>::new()
+    );
+
+    let t = w.sim.records();
+    let unfenced: Vec<_> = audit::fences(&t, DWC3).collect();
+    for u in &unfenced {
+        show(&t, u, u.dma, u.write);
+    }
+    assert_eq!(
+        unfenced,
+        [],
+        "dwc3: register writes not ordered after DMA writes"
+    );
+    let unsynced: Vec<_> = audit::sync(&t, DWC3).collect();
+    for u in &unsynced {
+        eprintln!("{u}");
+    }
+    assert_eq!(unsynced, [], "dwc3: DMA accesses without cache maintenance");
+}
+
 /// Records the offset of every read made after the removal (the reads the
 /// shared [`Removal`] answers with all ones).
 struct LostReads<'a> {

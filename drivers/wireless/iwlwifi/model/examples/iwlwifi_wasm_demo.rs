@@ -34,8 +34,13 @@ fn main() {
     let sim = Sim::new(IwlModel::new(m), DMA_BASE);
     let w = cfg.mac.cmd_queue_size();
     let fmt = cfg.mac.info().rx;
+    let tfd = cfg.mac.info().tfd;
     let cmdq = CmdQueue::new(
-        sim.alloc(CmdQueue::<D>::tfd_bytes(w), 4096),
+        tfd,
+        sim.alloc(
+            CmdQueue::<D>::tfd_bytes(tfd, w, cfg.mac.base.max_tfd_queue_size),
+            4096,
+        ),
         sim.alloc(CmdQueue::<D>::cmd_bytes(w), 4096),
         w,
         cfg.mac.base.max_tfd_queue_size,
@@ -123,7 +128,7 @@ fn main() {
                     let ssn = u16::from_le_bytes([b[44], b[45]]) & 0xfff;
                     println!(
                         "queue {qid}: TX response, ssn {ssn}, reclaimed {:?}",
-                        q.reclaim(ssn)
+                        q.reclaim(&sim, ssn)
                     );
                 }
                 op::REPLY_RX_MPDU_CMD => println!("rx echo: {} bytes", b.len()),

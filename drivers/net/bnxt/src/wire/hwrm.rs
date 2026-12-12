@@ -198,6 +198,14 @@ pub mod req_type {
     pub const STAT_CTX_FREE: u16 = 0xb1;
     /// `HWRM_FUNC_RESOURCE_QCAPS`.
     pub const FUNC_RESOURCE_QCAPS: u16 = 0x190;
+    /// `HWRM_FUNC_BACKING_STORE_QCAPS`.
+    pub const FUNC_BACKING_STORE_QCAPS: u16 = 0x192;
+    /// `HWRM_FUNC_BACKING_STORE_CFG`.
+    pub const FUNC_BACKING_STORE_CFG: u16 = 0x193;
+    /// `HWRM_FUNC_BACKING_STORE_CFG_V2`.
+    pub const FUNC_BACKING_STORE_CFG_V2: u16 = 0x1a3;
+    /// `HWRM_FUNC_BACKING_STORE_QCAPS_V2`.
+    pub const FUNC_BACKING_STORE_QCAPS_V2: u16 = 0x1a8;
 }
 
 /// A firmware status (`HWRM_ERR_CODE_*`).

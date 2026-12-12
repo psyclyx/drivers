@@ -125,6 +125,54 @@ hw::regs! {
         /// `RFH_Q0_FRBDCB_WIDX_TRG`: RX free-ring write index trigger of
         /// queue *q* (9000/22000/AX210), 4 bytes apart.
         RFH_Q0_FRBDCB_WIDX_TRG: u32 = 0x1c80, array(16, 4);
+        /// `FH_TFDIB_CTRL0_REG(ch)`: a service-channel transfer's DRAM
+        /// address, low 32 bits (8 bytes apart).
+        FH_TFDIB_CTRL0_REG: u32 = 0x1900, array(10, 8), unordered;
+        /// `FH_TFDIB_CTRL1_REG(ch)`: address bits 35:32 at 31:28, byte count.
+        FH_TFDIB_CTRL1_REG: u32 = 0x1904, array(10, 8), unordered;
+        /// `FH_KW_MEM_ADDR_REG`: the keep-warm buffer, bits 35:4 (pre-22000).
+        FH_KW_MEM_ADDR_REG: u32 = 0x197c;
+        /// `FH_SRVC_CHNL_SRAM_ADDR_REG(9)`: where in device memory the
+        /// service channel writes.
+        FH_SRVC_CHNL_SRAM_ADDR_REG: u32 = 0x19c8, unordered;
+        /// `FH_MEM_CBBC_0_15_LOWER_BOUND`: TFD ring base of TX queue 0-15,
+        /// bits 35:8 (pre-22000).
+        FH_MEM_CBBC_0_15: u32 = 0x19d0, array(16, 4);
+        /// `FH_UCODE_LOAD_STATUS`: the secure-boot handshake (8000, 9000):
+        /// one bit per loaded section, CPU1 in bits 0-15, CPU2 in 16-31.
+        FH_UCODE_LOAD_STATUS: u32 = 0x1af0, unordered;
+        /// `FH_MEM_CBBC_20_31_LOWER_BOUND`: TFD ring base of TX queues 20-31.
+        FH_MEM_CBBC_20_31: u32 = 0x1b20, array(12, 4);
+        /// `FH_RSCSR_CHNL0_STTS_WPTR_REG`: the single RX queue's status
+        /// buffer, bits 35:4 (7000, 8000).
+        FH_RSCSR_CHNL0_STTS_WPTR_REG: u32 = 0x1bc0;
+        /// `FH_RSCSR_CHNL0_RBDCB_BASE_REG`: its RBD ring, bits 35:8.
+        FH_RSCSR_CHNL0_RBDCB_BASE_REG: u32 = 0x1bc4;
+        /// `FH_RSCSR_CHNL0_RBDCB_WPTR_REG` (`FH_RSCSR_CHNL0_WPTR`): the
+        /// free-ring write index.
+        FH_RSCSR_CHNL0_WPTR: u32 = 0x1bc8;
+        /// `FH_RSCSR_CHNL0_RDPTR`.
+        FH_RSCSR_CHNL0_RDPTR: u32 = 0x1bcc, unordered;
+        /// `FH_MEM_CBBC_16_19_LOWER_BOUND`: TFD ring base of TX queues 16-19.
+        FH_MEM_CBBC_16_19: u32 = 0x1bf0, array(4, 4);
+        /// `FH_MEM_RCSR_CHNL0_CONFIG_REG`: RX DMA channel 0 configuration
+        /// (0 stops it).
+        FH_MEM_RCSR_CHNL0_CONFIG_REG: u32 = 0x1c00;
+        /// `FH_MEM_RCSR_CHNL0_RBDCB_WPTR`.
+        FH_MEM_RCSR_CHNL0_RBDCB_WPTR: u32 = 0x1c08, unordered;
+        /// `FH_MEM_RCSR_CHNL0_FLUSH_RB_REQ`.
+        FH_MEM_RCSR_CHNL0_FLUSH_RB_REQ: u32 = 0x1c10, unordered;
+        /// `FH_MEM_RSSR_RX_STATUS_REG`: `CHNL_IDLE` at bit 24.
+        FH_MEM_RSSR_RX_STATUS_REG: u32 = 0x1c44, unordered;
+        /// `FH_TCSR_CHNL_TX_CONFIG_REG(ch)`: TX DMA channel *ch* (0x20
+        /// apart; 9 is the service channel the firmware loads through).
+        FH_TCSR_CHNL_TX_CONFIG_REG: u32 = 0x1d00, array(10, 0x20);
+        /// `FH_TCSR_CHNL_TX_BUF_STS_REG(ch)`.
+        FH_TCSR_CHNL_TX_BUF_STS_REG: u32 = 0x1d08, array(10, 0x20), unordered;
+        /// `FH_TX_CHICKEN_BITS_REG`.
+        FH_TX_CHICKEN_BITS_REG: u32 = 0x1e98, unordered;
+        /// `FH_TSSR_TX_STATUS_REG`: channel *ch* idle at bit 16 + *ch*.
+        FH_TSSR_TX_STATUS_REG: u32 = 0x1eb0, unordered;
         /// `CSR_MSIX_FH_INT_CAUSES_AD`: MSI-X flow-handler causes (write one
         /// to clear).
         CSR_MSIX_FH_INT_CAUSES_AD: MsixFh = 0x2800, unordered;
@@ -203,6 +251,70 @@ pub const fn hbus_targ_wrptr_rx_q(q: u32) -> u32 {
 
 /// `HBUS_TARG_*_ADDR` "4-byte access" size bits.
 pub const HBUS_TARG_PRPH_SIZE_4: u32 = 3 << 24;
+
+/// `FH_MEM_CBBC_QUEUE(trans, q)` before 22000: the register holding TX
+/// queue *q*'s TFD ring base (`dma_addr >> 8`), `None` past queue 31.
+#[must_use]
+pub const fn fh_mem_cbbc_queue(q: u16) -> Option<hw::Reg<u32>> {
+    match q {
+        0..16 => Some(FH_MEM_CBBC_0_15.at(q as usize, 4)),
+        16..20 => Some(FH_MEM_CBBC_16_19.at(q as usize - 16, 4)),
+        20..32 => Some(FH_MEM_CBBC_20_31.at(q as usize - 20, 4)),
+        _ => None,
+    }
+}
+
+/// `FH_SRVC_CHNL`: the TX DMA channel firmware sections are pushed through.
+pub const FH_SRVC_CHNL: usize = 9;
+/// `FH_TCSR_CHNL_NUM`: TX DMA channels the scheduler feeds.
+pub const FH_TCSR_CHNL_NUM: usize = 8;
+/// `FH_TCSR_TX_CONFIG_REG_VAL_DMA_CHNL_PAUSE`.
+pub const FH_TCSR_TX_CONFIG_REG_VAL_DMA_CHNL_PAUSE: u32 = 0;
+/// `FH_TCSR_TX_CONFIG_REG_VAL_DMA_CHNL_ENABLE`.
+pub const FH_TCSR_TX_CONFIG_REG_VAL_DMA_CHNL_ENABLE: u32 = 0x8000_0000;
+/// `FH_TCSR_TX_CONFIG_REG_VAL_DMA_CREDIT_ENABLE`.
+pub const FH_TCSR_TX_CONFIG_REG_VAL_DMA_CREDIT_ENABLE: u32 = 0x0000_0008;
+/// `FH_TCSR_TX_CONFIG_REG_VAL_DMA_CREDIT_DISABLE`.
+pub const FH_TCSR_TX_CONFIG_REG_VAL_DMA_CREDIT_DISABLE: u32 = 0;
+/// `FH_TCSR_TX_CONFIG_REG_VAL_CIRQ_HOST_ENDTFD`: interrupt the host at the
+/// end of the TFD.
+pub const FH_TCSR_TX_CONFIG_REG_VAL_CIRQ_HOST_ENDTFD: u32 = 0x0010_0000;
+/// `FH_TCSR_CHNL_TX_BUF_STS_REG_POS_TB_NUM`.
+pub const FH_TCSR_CHNL_TX_BUF_STS_REG_POS_TB_NUM: u32 = 20;
+/// `FH_TCSR_CHNL_TX_BUF_STS_REG_POS_TB_IDX`.
+pub const FH_TCSR_CHNL_TX_BUF_STS_REG_POS_TB_IDX: u32 = 12;
+/// `FH_TCSR_CHNL_TX_BUF_STS_REG_VAL_TFDB_VALID`.
+pub const FH_TCSR_CHNL_TX_BUF_STS_REG_VAL_TFDB_VALID: u32 = 0x3;
+/// `FH_MEM_TFDIB_REG1_ADDR_BITSHIFT`.
+pub const FH_MEM_TFDIB_REG1_ADDR_BITSHIFT: u32 = 28;
+/// `FH_MEM_TB_MAX_LENGTH`: the largest chunk one service-channel transfer
+/// moves.
+pub const FH_MEM_TB_MAX_LENGTH: usize = 0x0002_0000;
+/// `FH_TSSR_TX_STATUS_REG_MSK_CHNL_IDLE(ch)`.
+#[must_use]
+pub const fn fh_tssr_tx_status_chnl_idle(ch: usize) -> u32 {
+    (1 << ch) << 16
+}
+/// `FH_TX_CHICKEN_BITS_SCD_AUTO_RETRY_EN`.
+pub const FH_TX_CHICKEN_BITS_SCD_AUTO_RETRY_EN: u32 = 0x2;
+/// `FH_RSSR_CHNL0_RX_STATUS_CHNL_IDLE`.
+pub const FH_RSSR_CHNL0_RX_STATUS_CHNL_IDLE: u32 = 0x0100_0000;
+/// `FH_RCSR_RX_CONFIG_CHNL_EN_ENABLE_VAL`.
+pub const FH_RCSR_RX_CONFIG_CHNL_EN_ENABLE_VAL: u32 = 0x8000_0000;
+/// `FH_RCSR_CHNL0_RX_IGNORE_RXF_EMPTY`.
+pub const FH_RCSR_CHNL0_RX_IGNORE_RXF_EMPTY: u32 = 0x0000_0004;
+/// `FH_RCSR_CHNL0_RX_CONFIG_IRQ_DEST_INT_HOST_VAL`.
+pub const FH_RCSR_CHNL0_RX_CONFIG_IRQ_DEST_INT_HOST_VAL: u32 = 0x0000_1000;
+/// `FH_RCSR_RX_CONFIG_REG_IRQ_RBTH_POS`.
+pub const FH_RCSR_RX_CONFIG_REG_IRQ_RBTH_POS: u32 = 4;
+/// `FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS`.
+pub const FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS: u32 = 20;
+/// `RX_RB_TIMEOUT`.
+pub const RX_RB_TIMEOUT: u32 = 0x11;
+/// `RX_QUEUE_SIZE`: the single RX queue's fixed size (7000, 8000).
+pub const RX_QUEUE_SIZE: u32 = 256;
+/// `RX_QUEUE_SIZE_LOG`.
+pub const RX_QUEUE_SIZE_LOG: u32 = 8;
 
 bitfield! {
     /// `CSR_HW_IF_CONFIG_REG` (`iwl-csr.h`).
@@ -568,6 +680,155 @@ pub mod prph {
     pub const SB_CPU_1_STATUS: u32 = 0x00a0_1e30;
     /// `SB_CPU_2_STATUS` (8000/9000).
     pub const SB_CPU_2_STATUS: u32 = 0x00a0_1e34;
+
+    /// `APMG_CLK_DIS_REG`.
+    pub const APMG_CLK_DIS_REG: u32 = 0x3008;
+    /// `APMG_PS_CTRL_REG` (7000).
+    pub const APMG_PS_CTRL_REG: u32 = 0x300c;
+    /// `APMG_PS_CTRL_MSK_PWR_SRC`.
+    pub const APMG_PS_CTRL_MSK_PWR_SRC: u32 = 0x0300_0000;
+    /// `APMG_PS_CTRL_VAL_PWR_SRC_VMAIN`.
+    pub const APMG_PS_CTRL_VAL_PWR_SRC_VMAIN: u32 = 0;
+    /// `RELEASE_CPU_RESET` (8000 and later; the address 7000 calls
+    /// `APMG_PS_CTRL_REG`).
+    pub const RELEASE_CPU_RESET: u32 = 0x300c;
+    /// `RELEASE_CPU_RESET_BIT`.
+    pub const RELEASE_CPU_RESET_BIT: u32 = 1 << 24;
+    /// `LMPM_SECURE_UCODE_LOAD_CPU2_HDR_ADDR` (7000 dual-CPU images).
+    pub const LMPM_SECURE_UCODE_LOAD_CPU2_HDR_ADDR: u32 = 0x1e7c;
+    /// `LMPM_SECURE_CPU2_HDR_MEM_SPACE`.
+    pub const LMPM_SECURE_CPU2_HDR_MEM_SPACE: u32 = 0x0042_0400;
+    /// `WFPM_GP2`: a debug word `iwl_pcie_load_given_ucode_8000()` presets.
+    pub const WFPM_GP2: u32 = 0x00a0_30b4;
+    /// `LMPM_CHICK`.
+    pub const LMPM_CHICK: u32 = 0x00a0_1ff8;
+    /// `LMPM_CHICK_EXTENDED_ADDR_SPACE`.
+    pub const LMPM_CHICK_EXTENDED_ADDR_SPACE: u32 = 1 << 0;
+    /// `IWL_FW_MEM_EXTENDED_START` (`trans.c`): sections loaded here need
+    /// `LMPM_CHICK_EXTENDED_ADDR_SPACE`.
+    pub const IWL_FW_MEM_EXTENDED_START: u32 = 0x0004_0000;
+    /// `IWL_FW_MEM_EXTENDED_END`.
+    pub const IWL_FW_MEM_EXTENDED_END: u32 = 0x0005_7fff;
+
+    /// `SCD_BASE`: the TX scheduler (pre-22000).
+    pub const SCD_BASE: u32 = 0x00a0_2c00;
+    /// `SCD_SRAM_BASE_ADDR`: where the scheduler's context lives in device
+    /// memory (the firmware sets it).
+    pub const SCD_SRAM_BASE_ADDR: u32 = SCD_BASE;
+    /// `SCD_DRAM_BASE_ADDR`: the byte-count tables, bits 41:10.
+    pub const SCD_DRAM_BASE_ADDR: u32 = SCD_BASE + 0x8;
+    /// `SCD_TXFACT`: active TX FIFOs.
+    pub const SCD_TXFACT: u32 = SCD_BASE + 0x10;
+    /// `SCD_QUEUECHAIN_SEL`.
+    pub const SCD_QUEUECHAIN_SEL: u32 = SCD_BASE + 0xe8;
+    /// `SCD_AGGR_SEL`.
+    pub const SCD_AGGR_SEL: u32 = SCD_BASE + 0x248;
+    /// `SCD_GP_CTRL`.
+    pub const SCD_GP_CTRL: u32 = SCD_BASE + 0x1a8;
+    /// `SCD_EN_CTRL`.
+    pub const SCD_EN_CTRL: u32 = SCD_BASE + 0x254;
+    /// `SCD_GP_CTRL_ENABLE_31_QUEUES`.
+    pub const SCD_GP_CTRL_ENABLE_31_QUEUES: u32 = 1 << 0;
+    /// `SCD_GP_CTRL_AUTO_ACTIVE_MODE`.
+    pub const SCD_GP_CTRL_AUTO_ACTIVE_MODE: u32 = 1 << 18;
+    /// `SCD_QUEUE_STTS_REG_POS_TXF`.
+    pub const SCD_QUEUE_STTS_REG_POS_TXF: u32 = 0;
+    /// `SCD_QUEUE_STTS_REG_POS_ACTIVE`.
+    pub const SCD_QUEUE_STTS_REG_POS_ACTIVE: u32 = 3;
+    /// `SCD_QUEUE_STTS_REG_POS_WSL`.
+    pub const SCD_QUEUE_STTS_REG_POS_WSL: u32 = 4;
+    /// `SCD_QUEUE_STTS_REG_POS_SCD_ACT_EN`.
+    pub const SCD_QUEUE_STTS_REG_POS_SCD_ACT_EN: u32 = 19;
+    /// `SCD_QUEUE_STTS_REG_MSK`.
+    pub const SCD_QUEUE_STTS_REG_MSK: u32 = 0x017f_0000;
+    /// `SCD_CONTEXT_MEM_LOWER_BOUND` (device memory, from `SCD_SRAM_BASE_ADDR`).
+    pub const SCD_CONTEXT_MEM_LOWER_BOUND: u32 = 0x600;
+    /// `SCD_TRANS_TBL_MEM_LOWER_BOUND`.
+    pub const SCD_TRANS_TBL_MEM_LOWER_BOUND: u32 = 0x7e0;
+    /// `SCD_WIN_SIZE`.
+    pub const SCD_WIN_SIZE: u32 = 64;
+    /// `SCD_FRAME_LIMIT`.
+    pub const SCD_FRAME_LIMIT: u32 = 64;
+
+    /// `SCD_QUEUE_WRPTR(q)`.
+    #[must_use]
+    pub const fn scd_queue_wrptr(q: u32) -> u32 {
+        if q < 20 {
+            SCD_BASE + 0x18 + q * 4
+        } else {
+            SCD_BASE + 0x284 + (q - 20) * 4
+        }
+    }
+    /// `SCD_QUEUE_RDPTR(q)` (Linux's `+ chnl * 4` for queues 20 and up,
+    /// not `(chnl - 20) * 4`, kept as is).
+    #[must_use]
+    pub const fn scd_queue_rdptr(q: u32) -> u32 {
+        if q < 20 {
+            SCD_BASE + 0x68 + q * 4
+        } else {
+            SCD_BASE + 0x2b4 + q * 4
+        }
+    }
+    /// `SCD_QUEUE_STATUS_BITS(q)`.
+    #[must_use]
+    pub const fn scd_queue_status_bits(q: u32) -> u32 {
+        if q < 20 {
+            SCD_BASE + 0x10c + q * 4
+        } else {
+            SCD_BASE + 0x334 + q * 4
+        }
+    }
+    /// `SCD_CONTEXT_QUEUE_OFFSET(q)`.
+    #[must_use]
+    pub const fn scd_context_queue_offset(q: u32) -> u32 {
+        SCD_CONTEXT_MEM_LOWER_BOUND + q * 8
+    }
+    /// `SCD_TRANS_TBL_OFFSET_QUEUE(q)`.
+    #[must_use]
+    pub const fn scd_trans_tbl_offset_queue(q: u32) -> u32 {
+        (SCD_TRANS_TBL_MEM_LOWER_BOUND + q * 2) & 0xfffc
+    }
+    /// `SCD_QUEUE_CTX_REG2_VAL(WIN_SIZE, w) | SCD_QUEUE_CTX_REG2_VAL(FRAME_LIMIT, f)`.
+    #[must_use]
+    pub const fn scd_queue_ctx_reg2(win: u32, frame_limit: u32) -> u32 {
+        (win & 0x7f) | ((frame_limit & 0x7f) << 16)
+    }
+
+    /// `RFH_Q0_FRBDCB_BA_LSB`: RX queue *q*'s free ring (64-bit, 8 apart).
+    pub const RFH_Q0_FRBDCB_BA_LSB: u32 = 0x00a0_8000;
+    /// `RFH_Q0_FRBDCB_WIDX`.
+    pub const RFH_Q0_FRBDCB_WIDX: u32 = 0x00a0_8080;
+    /// `RFH_Q0_FRBDCB_RIDX`.
+    pub const RFH_Q0_FRBDCB_RIDX: u32 = 0x00a0_80c0;
+    /// `RFH_Q0_URBDCB_BA_LSB`: the used ring (64-bit).
+    pub const RFH_Q0_URBDCB_BA_LSB: u32 = 0x00a0_8100;
+    /// `RFH_Q0_URBDCB_WIDX`.
+    pub const RFH_Q0_URBDCB_WIDX: u32 = 0x00a0_8180;
+    /// `RFH_Q0_URBD_STTS_WPTR_LSB`: the status word (64-bit).
+    pub const RFH_Q0_URBD_STTS_WPTR_LSB: u32 = 0x00a0_8200;
+    /// `RFH_RXF_RXQ_ACTIVE`: free (bit *q*) and used (bit 16 + *q*) queues
+    /// enabled.
+    pub const RFH_RXF_RXQ_ACTIVE: u32 = 0x00a0_980c;
+    /// `RFH_GEN_CFG`.
+    pub const RFH_GEN_CFG: u32 = 0x00a0_9800;
+    /// `RFH_GEN_CFG_SERVICE_DMA_SNOOP`.
+    pub const RFH_GEN_CFG_SERVICE_DMA_SNOOP: u32 = 1 << 0;
+    /// `RFH_GEN_CFG_RFH_DMA_SNOOP`.
+    pub const RFH_GEN_CFG_RFH_DMA_SNOOP: u32 = 1 << 1;
+    /// `RFH_GEN_CFG_RB_CHUNK_SIZE` (bit 4: 1 = 128 bytes, 0 = 64).
+    pub const RFH_GEN_CFG_RB_CHUNK_SIZE: u32 = 1 << 4;
+    /// `RFH_GEN_CFG_DEFAULT_RXQ_NUM` (bits 8-11).
+    pub const RFH_GEN_CFG_DEFAULT_RXQ_NUM: u32 = 0xf00;
+    /// `RFH_DMA_EN_ENABLE_VAL`.
+    pub const RFH_DMA_EN_ENABLE_VAL: u32 = 1 << 31;
+    /// `RFH_RXF_DMA_MIN_RB_4_8`.
+    pub const RFH_RXF_DMA_MIN_RB_4_8: u32 = 3 << 24;
+    /// `RFH_RXF_DMA_DROP_TOO_LARGE_MASK`.
+    pub const RFH_RXF_DMA_DROP_TOO_LARGE_MASK: u32 = 0x0400_0000;
+    /// `RFH_RXF_DMA_RBDCB_SIZE_POS`.
+    pub const RFH_RXF_DMA_RBDCB_SIZE_POS: u32 = 20;
+    /// `RFH_RXF_DMA_RB_SIZE_POS`.
+    pub const RFH_RXF_DMA_RB_SIZE_POS: u32 = 16;
 }
 
 #[cfg(test)]
@@ -609,6 +870,31 @@ mod tests {
         assert_eq!(CsrInt::INI_SET_MASK, 0xBA00_008F);
         assert_eq!(CSR_MSIX_IVAR.at(0, 1).offset, 0x2890);
         assert_eq!(RFH_Q0_FRBDCB_WIDX_TRG.at(1, 4).offset, 0x1c84);
+        // FH_MEM_CBBC_QUEUE(): three windows.
+        assert_eq!(fh_mem_cbbc_queue(0).unwrap().offset, 0x19d0);
+        assert_eq!(fh_mem_cbbc_queue(15).unwrap().offset, 0x1a0c);
+        assert_eq!(fh_mem_cbbc_queue(16).unwrap().offset, 0x1bf0);
+        assert_eq!(fh_mem_cbbc_queue(20).unwrap().offset, 0x1b20);
+        assert_eq!(fh_mem_cbbc_queue(31).unwrap().offset, 0x1b4c);
+        assert!(fh_mem_cbbc_queue(32).is_none());
+        // The service channel (9) and the FH rows iwl-fh.h computes.
+        assert_eq!(
+            FH_TCSR_CHNL_TX_CONFIG_REG.at(FH_SRVC_CHNL, 0x20).offset,
+            0x1e20
+        );
+        assert_eq!(
+            FH_TCSR_CHNL_TX_BUF_STS_REG.at(FH_SRVC_CHNL, 0x20).offset,
+            0x1e28
+        );
+        assert_eq!(FH_TFDIB_CTRL0_REG.at(FH_SRVC_CHNL, 8).offset, 0x1948);
+        assert_eq!(FH_TFDIB_CTRL1_REG.at(FH_SRVC_CHNL, 8).offset, 0x194c);
+        assert_eq!(fh_tssr_tx_status_chnl_idle(7), 0x0080_0000);
+        // The scheduler's per-queue registers and SRAM offsets.
+        assert_eq!(prph::scd_queue_status_bits(0), 0x00a0_2d0c);
+        assert_eq!(prph::scd_queue_status_bits(20), 0x00a0_2c00 + 0x334 + 80);
+        assert_eq!(prph::scd_queue_rdptr(4), 0x00a0_2c78);
+        assert_eq!(prph::scd_trans_tbl_offset_queue(31), 0x81c);
+        assert_eq!(prph::scd_queue_ctx_reg2(64, 64), 0x0040_0040);
     }
 
     /// `IWL_CAUSE()`'s address arithmetic: FH bits −16, HW bits +16.

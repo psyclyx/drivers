@@ -114,7 +114,9 @@ pub enum TxOffload {
     Csum,
     /// TSO (`gso_size`). The caller prepares the headers as
     /// `tg3_start_xmit()` does to the skb: IPv4 `check = 0`, `tot_len =
-    /// mss + hdr_len`, TCP `check = 0`.
+    /// mss + hdr_len`, and TCP `check = 0` for hardware TSO or, for
+    /// firmware TSO ([`Tso::Firmware`]), the pseudo-header sum without
+    /// the length (`~csum_tcpudp_magic(saddr, daddr, 0, IPPROTO_TCP, 0)`).
     Tso {
         /// `gso_size`.
         mss: u32,
@@ -226,7 +228,12 @@ pub const fn tso_encode(
     tcp_opt_len: u32,
     ipv6: bool,
 ) -> Result<(u32, u32), Invalid> {
-    if let Tso::Hw1 { bug: true } = tso
+    // Firmware TSO segments IPv4 only (Linux offers it no TSO6).
+    if ipv6 && matches!(tso, Tso::Firmware { .. }) {
+        return Err(Invalid::NoTso);
+    }
+    // TSO_BUG: HW_TSO_1 before the 5750 C2, and every FW_TSO part.
+    if matches!(tso, Tso::Hw1 { bug: true } | Tso::Firmware { .. })
         && !ipv6
         && ETH_HLEN + hdr_len > 80
     {
@@ -243,13 +250,21 @@ pub const fn tso_encode(
             flags |= (hdr_len & 0x3e0) << 5;
         }
         Tso::Hw2 => mss |= hdr_len << 9,
-        Tso::Hw1 { .. } => {
+        Tso::Hw1 { .. } | Tso::Firmware { a5705: true } => {
             if tcp_opt_len != 0 || ihl > 5 {
                 let tsflags = ihl.saturating_sub(5) + (tcp_opt_len >> 2);
                 mss |= tsflags << 11;
             }
         }
-        Tso::None | Tso::Firmware => return Err(Invalid::NoTso),
+        Tso::Firmware { a5705: false } => {
+            // linux: "base_flags |= tsflags << 12" (the BD keeps the low
+            // 16 bits, tg3_tx_set_bd()).
+            if tcp_opt_len != 0 || ihl > 5 {
+                let tsflags = ihl.saturating_sub(5) + (tcp_opt_len >> 2);
+                flags |= (tsflags << 12) & 0xffff;
+            }
+        }
+        Tso::None => return Err(Invalid::NoTso),
     }
     Ok((flags, mss))
 }

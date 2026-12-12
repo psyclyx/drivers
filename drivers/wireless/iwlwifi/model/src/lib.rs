@@ -15,6 +15,22 @@
 //! * interrupts: `CSR_INT`/`CSR_INT_MASK` (with the ICT table when the
 //!   host programs `CSR_DRAM_INT_TBL_REG`) or, once `UREG_CHICK` selects
 //!   MSI-X, the FH/HW cause and mask registers;
+//! * before 22000 ([`Gen::G7000`], [`Gen::G8000`], [`Gen::G9000`], in
+//!   `gen1.rs`): a ROM that takes sections through the FH service channel
+//!   (pause, address, length, buffer status, enable, all under NIC access;
+//!   `LMPM_CHICK` for the extended address space), checks the 8000/9000
+//!   secure-boot handshake (`RELEASE_CPU_RESET` first, one
+//!   `FH_UCODE_LOAD_STATUS` bit per section in order, `0xFFFF` /
+//!   `0xFFFFFFFF`) or the 7000's `CSR_RESET` release, verifies every
+//!   section at its device address, and boots on the RX DMA (FH single
+//!   queue or RFH) and command queue (`FH_MEM_CBBC_QUEUE`) the host
+//!   configured; a scheduler that serves a queue only once the host has
+//!   cleared its context, set the command queue's window, FIFO, `SCD_EN_CTRL`,
+//!   the FIFOs and the DMA channels, and (data queues) sent `SCD_QUEUE_CFG`
+//!   with the write pointer at the SSN; gen1 TFDs whose byte-count entries
+//!   (and mirrors) and scratch pointers it checks; the paging blocks of
+//!   `FW_PAGING_BLOCK_CMD`. A host that breaks an order gets nothing and
+//!   the refusal lands in [`Stats::violations`];
 //! * the ROM: at `UREG_CPU_INIT_RUN` (22000, AX210) or `ROM_START` (Bz) it
 //!   reads the context info (v1 at `CSR_CTXT_INFO_BA`, or v2 + periphery
 //!   scratch + IML), checks every DRAM-map entry against the firmware
@@ -48,9 +64,10 @@ use iwlwifi::regs::{
     CSR_FH_INT_STATUS, CSR_GP_CNTRL, CSR_HW_IF_CONFIG_REG, CSR_HW_REV, CSR_HW_RF_ID,
     CSR_IML_DATA_ADDR, CSR_IML_SIZE_ADDR, CSR_INT, CSR_INT_MASK, CSR_MSIX_AUTOMASK_ST_AD,
     CSR_MSIX_FH_INT_CAUSES_AD, CSR_MSIX_FH_INT_MASK_AD, CSR_MSIX_HW_INT_CAUSES_AD,
-    CSR_MSIX_HW_INT_MASK_AD, CSR_RESET, HBUS_TARG_MEM_RADDR, HBUS_TARG_MEM_RDAT,
-    HBUS_TARG_PRPH_RADDR, HBUS_TARG_PRPH_RDAT, HBUS_TARG_PRPH_WADDR, HBUS_TARG_PRPH_WDAT,
-    HBUS_TARG_WRPTR, RFH_Q0_FRBDCB_WIDX_TRG, prph,
+    CSR_MSIX_HW_INT_MASK_AD, CSR_RESET, FH_MEM_RSSR_RX_STATUS_REG, FH_TSSR_TX_STATUS_REG,
+    FH_UCODE_LOAD_STATUS, HBUS_TARG_MEM_RADDR, HBUS_TARG_MEM_RDAT, HBUS_TARG_MEM_WADDR,
+    HBUS_TARG_MEM_WDAT, HBUS_TARG_PRPH_RADDR, HBUS_TARG_PRPH_RDAT, HBUS_TARG_PRPH_WADDR,
+    HBUS_TARG_PRPH_WDAT, HBUS_TARG_WRPTR, RFH_Q0_FRBDCB_WIDX_TRG, prph,
 };
 use iwlwifi::wire::cmd::{CmdId, PacketHeader, Seq, group, op};
 use iwlwifi::wire::ctxt::ContextInfoV2;
@@ -60,9 +77,22 @@ use sim::pci::ConfigBytes;
 use sim::regfile::DwordRegs;
 use sim::{Ctx, Device, Presence, Width};
 
+mod gen1;
+pub use gen1::firmware_for;
+
 /// The NIC generation the model behaves as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gen {
+    /// 7000 (7260): a section-loading ROM released through `CSR_RESET`,
+    /// single-queue RX configured by the host through the FH, gen1 TFDs
+    /// and the scheduler, MSI only.
+    G7000,
+    /// 8000 (8260): as 7000 with the secure-boot handshake
+    /// (`RELEASE_CPU_RESET`, `FH_UCODE_LOAD_STATUS`).
+    G8000,
+    /// 9000 (9260): as 8000 with multi-queue RX the host configures
+    /// through the RFH periphery registers, MSI-X, and firmware paging.
+    G9000,
     /// 22000 (AX200, "Cc"): context info v1, 64-bit free / 32-bit used RX
     /// descriptors, `UREG_CPU_INIT_RUN` in the periphery.
     G22000,
@@ -76,33 +106,45 @@ pub enum Gen {
 }
 
 impl Gen {
+    /// The host loads the firmware and drives the scheduler (before 22000).
+    #[must_use]
+    pub const fn gen1(self) -> bool {
+        matches!(self, Gen::G7000 | Gen::G8000 | Gen::G9000)
+    }
+    /// The single-queue RX of 7000/8000.
+    #[must_use]
+    pub const fn legacy_rx(self) -> bool {
+        matches!(self, Gen::G7000 | Gen::G8000)
+    }
     const fn umac(self) -> u32 {
         match self {
-            Gen::G22000 => 0,
+            Gen::G7000 | Gen::G8000 | Gen::G9000 | Gen::G22000 => 0,
             Gen::Ax210 | Gen::Bz => 0x30_0000,
         }
     }
     const fn max_tfd(self) -> u32 {
         match self {
-            Gen::G22000 => 256,
+            Gen::G7000 | Gen::G8000 | Gen::G9000 | Gen::G22000 => 256,
             Gen::Ax210 | Gen::Bz => 65536,
         }
     }
     const fn prph_mask(self) -> u32 {
         match self {
-            Gen::G22000 => 0x000F_FFFF,
+            Gen::G7000 | Gen::G8000 | Gen::G9000 | Gen::G22000 => 0x000F_FFFF,
             Gen::Ax210 | Gen::Bz => 0x00FF_FFFF,
         }
     }
     const fn free_size(self) -> u64 {
         match self {
-            Gen::G22000 => 8,
+            Gen::G7000 | Gen::G8000 => 4,
+            Gen::G9000 | Gen::G22000 => 8,
             Gen::Ax210 | Gen::Bz => 16,
         }
     }
     const fn used_size(self) -> u64 {
         match self {
-            Gen::G22000 | Gen::Bz => 4,
+            Gen::G7000 | Gen::G8000 => 0,
+            Gen::G9000 | Gen::G22000 | Gen::Bz => 4,
             Gen::Ax210 => 32,
         }
     }
@@ -127,9 +169,10 @@ pub struct ModelConfig {
     pub hw_rev: u32,
     /// `CSR_HW_RF_ID`.
     pub hw_rf_id: u32,
-    /// The firmware sections the ROM expects in the DRAM map, in context
-    /// info order (from the same synthetic file the test loads).
-    pub sections: Vec<(Part, Vec<u8>)>,
+    /// The firmware sections the ROM expects (in the DRAM map from 22000
+    /// on, in device memory before), in context-info order, with their
+    /// device addresses (from the same synthetic file the test loads).
+    pub sections: Vec<(Part, u32, Vec<u8>)>,
     /// The image loader the ROM expects (AX210 and later).
     pub iml: Vec<u8>,
     /// Send the version-8 alive layout (else version 3).
@@ -182,6 +225,42 @@ impl ModelConfig {
             hw_rev: 0x0420,
             hw_rf_id: 0x0010_D000,
             alive_v8: true,
+            ..Self::ax200()
+        }
+    }
+    /// A 7260 (7000 family): MSI, single-queue RX, section-loaded.
+    #[must_use]
+    pub fn ac7260() -> Self {
+        Self {
+            generation: Gen::G7000,
+            device_id: 0x08B1,
+            subsystem: 0x4070,
+            hw_rev: 0x0144,
+            hw_rf_id: 0,
+            ..Self::ax200()
+        }
+    }
+    /// An 8260 (8000 family): as 7260 with the secure-boot handshake.
+    #[must_use]
+    pub fn ac8260() -> Self {
+        Self {
+            generation: Gen::G8000,
+            device_id: 0x24F3,
+            subsystem: 0x0010,
+            hw_rev: 0x0201,
+            hw_rf_id: 0,
+            ..Self::ax200()
+        }
+    }
+    /// A 9260 (9000 family): MSI-X, multi-queue RX, paging.
+    #[must_use]
+    pub fn ac9260() -> Self {
+        Self {
+            generation: Gen::G9000,
+            device_id: 0x2526,
+            subsystem: 0x0014,
+            hw_rev: 0x0321,
+            hw_rf_id: 0x0010_5100,
             ..Self::ax200()
         }
     }
@@ -261,6 +340,15 @@ pub struct Stats {
     pub nmis: u32,
     /// Reset handshakes the host asked for.
     pub handshakes: u32,
+    /// Firmware chunks the FH service channel moved (before 22000).
+    pub chunks: u32,
+    /// The paging blocks the firmware was given and found intact.
+    pub paging_blocks: Option<u32>,
+    /// Hardware queues the scheduler was told about (`SCD_QUEUE_CFG`).
+    pub scd_queues: Vec<u16>,
+    /// Every host sequence the model refused (a wrong register order, an
+    /// unprogrammed queue, a bad byte count): empty on a correct driver.
+    pub violations: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -322,6 +410,9 @@ pub struct IwlModel {
     alive_status: u16,
     no_alive: bool,
     stats: Stats,
+    ld: gen1::Loader,
+    mem_waddr: u32,
+    wrptrs: HashMap<u16, u32>,
 }
 
 /// `CSR_HW_IF_CONFIG_REG_PCI_OWN_SET`.
@@ -377,6 +468,9 @@ impl IwlModel {
             alive_status: 0xCAFE,
             no_alive: false,
             stats: Stats::default(),
+            ld: gen1::Loader::default(),
+            mem_waddr: 0,
+            wrptrs: HashMap::new(),
         }
     }
 
@@ -494,6 +588,11 @@ impl IwlModel {
         // once in start_hw and restarts the firmware after a stop without
         // selecting it again.
         self.prph.clear();
+        // The FH (the RX/TX DMA configuration, the TFD ring bases, the
+        // service channel) comes back zeroed.
+        self.plain.retain(|o, _| !(0x1000..0x2000).contains(o));
+        self.ld = gen1::Loader::default();
+        self.wrptrs.clear();
     }
 
     fn assert(&mut self, cx: &mut Ctx, lmac: u32, umac: u32) {
@@ -525,7 +624,7 @@ impl IwlModel {
 
     fn check_dram(&self, cx: &Ctx, map: u64) -> Result<(), &'static str> {
         let mut idx = [0usize; 3];
-        for (part, body) in &self.cfg.sections {
+        for (part, _, body) in &self.cfg.sections {
             let (arr, i) = match part {
                 Part::Umac => (0, &mut idx[1]),
                 Part::Lmac => (1, &mut idx[0]),
@@ -546,7 +645,9 @@ impl IwlModel {
     }
 
     fn start_cpu(&mut self, cx: &mut Ctx) {
-        let r = match self.cfg.generation {
+        let g = self.cfg.generation;
+        let r = match g {
+            Gen::G7000 | Gen::G8000 | Gen::G9000 => self.boot_gen1(),
             Gen::G22000 => self.boot_v1(cx),
             Gen::Ax210 | Gen::Bz => self.boot_v2(cx),
         };
@@ -555,9 +656,13 @@ impl IwlModel {
                 self.boot = Some(b);
                 self.stats.boots += 1;
                 self.stats.boot_error = None;
-                self.rx_fw_read = 0;
-                self.rx_host_write = 0;
-                self.rx_used_write = 0;
+                if !g.gen1() {
+                    // gen1: the host configured (and stocked) the RX DMA
+                    // before the load.
+                    self.rx_fw_read = 0;
+                    self.rx_host_write = 0;
+                    self.rx_used_write = 0;
+                }
                 self.cmd_read = 0;
                 let at = cx.now() + self.cfg.alive_latency;
                 self.fw = FwState::Loading(at);
@@ -658,7 +763,9 @@ impl IwlModel {
             };
             let fa = b.free + u64::from(self.rx_fw_read) * g.free_size();
             let (vid, addr) = match g {
-                Gen::G22000 => {
+                // The single queue: `addr >> 8`, no id.
+                Gen::G7000 | Gen::G8000 => (0, u64::from(cx.read_u32_le(hw::BusAddr(fa))) << 8),
+                Gen::G9000 | Gen::G22000 => {
                     let w = Self::rd64(cx, fa);
                     ((w & 0xfff) as u16, w & !0xfff)
                 }
@@ -679,14 +786,16 @@ impl IwlModel {
             } else {
                 vid
             };
-            let ua = b.used + u64::from(self.rx_used_write) * g.used_size();
-            let mut d = vec![0u8; g.used_size() as usize];
-            match g {
-                Gen::G22000 => d[..4].copy_from_slice(&u32::from(vid).to_le_bytes()),
-                Gen::Ax210 => d[4..6].copy_from_slice(&vid.to_le_bytes()),
-                Gen::Bz => d[..2].copy_from_slice(&vid.to_le_bytes()),
+            if !g.legacy_rx() {
+                let ua = b.used + u64::from(self.rx_used_write) * g.used_size();
+                let mut d = vec![0u8; g.used_size() as usize];
+                match g {
+                    Gen::Ax210 => d[4..6].copy_from_slice(&vid.to_le_bytes()),
+                    Gen::Bz => d[..2].copy_from_slice(&vid.to_le_bytes()),
+                    _ => d[..4].copy_from_slice(&u32::from(vid).to_le_bytes()),
+                }
+                cx.write(hw::BusAddr(ua), &d);
             }
-            cx.write(hw::BusAddr(ua), &d);
             self.rx_used_write = (self.rx_used_write + 1) & mask;
             self.rx_fw_read = (self.rx_fw_read + 1) & mask;
             cx.write(
@@ -705,15 +814,35 @@ impl IwlModel {
     // Commands and TX
     // ------------------------------------------------------------------
 
-    fn gather(cx: &Ctx, tfd: u64) -> Vec<Vec<u8>> {
-        let mut t = [0u8; 256];
-        cx.read(hw::BusAddr(tfd), &mut t);
-        let n = (u16::from_le_bytes([t[0], t[1]]) & 0x1f) as usize;
-        (0..n.min(25))
-            .map(|i| {
-                let o = 2 + i * 10;
-                let len = u16::from_le_bytes([t[o], t[o + 1]]) as usize;
-                let addr = u64::from_le_bytes(t[o + 2..o + 10].try_into().unwrap());
+    /// The TBs of the TFD at `tfd`, each read from host memory.
+    fn gather(&self, cx: &Ctx, tfd: u64) -> Vec<Vec<u8>> {
+        let tbs: Vec<(u64, usize)> = if self.cfg.generation.gen1() {
+            let mut t = [0u8; 128];
+            cx.read(hw::BusAddr(tfd), &mut t);
+            let n = (t[3] & 0x1f) as usize;
+            (0..n.min(20))
+                .map(|i| {
+                    let (a, l) = iwlwifi::wire::tfd::decode_tb_gen1(&t, i);
+                    (a, usize::from(l))
+                })
+                .collect()
+        } else {
+            let mut t = [0u8; 256];
+            cx.read(hw::BusAddr(tfd), &mut t);
+            let n = (u16::from_le_bytes([t[0], t[1]]) & 0x1f) as usize;
+            (0..n.min(25))
+                .map(|i| {
+                    let o = 2 + i * 10;
+                    let len = u16::from_le_bytes([t[o], t[o + 1]]) as usize;
+                    (
+                        u64::from_le_bytes(t[o + 2..o + 10].try_into().unwrap()),
+                        len,
+                    )
+                })
+                .collect()
+        };
+        tbs.into_iter()
+            .map(|(addr, len)| {
                 let mut b = vec![0u8; len];
                 cx.read(hw::BusAddr(addr), &mut b);
                 b
@@ -726,27 +855,55 @@ impl IwlModel {
         if self.fw != FwState::Running {
             return;
         }
-        let max = self.cfg.generation.max_tfd();
+        let g = self.cfg.generation;
+        let max = g.max_tfd();
+        if g.gen1()
+            && self.cmd_read != write & (max - 1)
+            && let Err(e) = self.scd_ready(0)
+        {
+            self.stats.violations.push(e);
+            return;
+        }
         while self.cmd_read != write & (max - 1) {
-            let slot = self.cmd_read & (b.cmdq_size - 1);
-            let tbs = Self::gather(cx, b.cmdq + u64::from(slot) * 256);
+            // gen1: the TFD at the full pointer; gen2: at the slot.
+            let (ring, tsz) = if g.gen1() {
+                (self.cmdq_ring(), 128)
+            } else {
+                (b.cmdq, 256)
+            };
+            let slot = if g.gen1() {
+                self.cmd_read
+            } else {
+                self.cmd_read & (b.cmdq_size - 1)
+            };
+            let tbs = self.gather(cx, ring + u64::from(slot) * tsz);
             self.cmd_read = (self.cmd_read + 1) & (max - 1);
             let bytes: Vec<u8> = tbs.concat();
-            if bytes.len() < 8 {
+            if bytes.len() < 4 {
                 continue;
             }
             let (opc, grp) = (bytes[0], bytes[1]);
             let seq = Seq(u16::from_le_bytes([bytes[2], bytes[3]]));
-            let len = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
-            let payload = bytes[8..(8 + len).min(bytes.len())].to_vec();
+            // gen1 sends group 0 with the 4-byte header.
+            let (payload, version) = if g.gen1() && grp == group::LEGACY {
+                (bytes[4..].to_vec(), 0)
+            } else {
+                if bytes.len() < 8 {
+                    continue;
+                }
+                let len = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+                (bytes[8..(8 + len).min(bytes.len())].to_vec(), bytes[7])
+            };
             self.stats.commands.push((grp, opc, payload.clone()));
             if self.mute > 0 {
                 self.mute -= 1;
                 continue;
             }
-            let id = CmdId::wide(grp, opc).with_version(bytes[7]);
+            let id = CmdId::wide(grp, opc).with_version(version);
             let rsp = if grp == group::LEGACY && opc == op::ECHO_CMD {
                 payload
+            } else if g.gen1() {
+                self.gen1_command(cx, id, &payload)
             } else if let Some(add) = decode_add(id, &payload) {
                 let q = self.next_qid;
                 self.next_qid += 1;
@@ -777,15 +934,34 @@ impl IwlModel {
         let Some(mut q) = self.txqs.get(&qid).copied() else {
             return;
         };
-        let max = self.cfg.generation.max_tfd();
+        let g = self.cfg.generation;
+        let max = g.max_tfd();
+        if g.gen1()
+            && q.read != write & (max - 1)
+            && let Err(e) = self.scd_ready(qid)
+        {
+            self.stats.violations.push(e);
+            return;
+        }
         while q.read != write & (max - 1) {
-            let slot = q.read & (q.size - 1);
-            let tbs = Self::gather(cx, q.tfdq + u64::from(slot) * 256);
+            let (slot, tsz) = if g.gen1() {
+                (q.read, 128)
+            } else {
+                (q.read & (q.size - 1), 256)
+            };
+            let tbs = self.gather(cx, q.tfdq + u64::from(slot) * tsz);
+            let ptr = q.read;
             q.read = (q.read + 1) & (max - 1);
             if tbs.len() < 2 {
                 continue;
             }
             let cmd = [tbs[0].as_slice(), tbs[1].as_slice()].concat();
+            if g.gen1()
+                && let Err(e) = self.check_tx_gen1(cx, qid, ptr, q.tfdq, &cmd)
+            {
+                self.stats.violations.push(e);
+                continue;
+            }
             let seq = Seq(u16::from_le_bytes([cmd[2], cmd[3]]));
             let payload: Vec<u8> = tbs[2..].concat();
             self.stats
@@ -849,11 +1025,16 @@ impl IwlModel {
         let u = g.umac();
         let m = g.prph_mask();
         self.prph.insert(addr, v);
-        if addr == (prph::UREG_CPU_INIT_RUN + u) & m && v == 1 && g != Gen::Bz {
+        if g.gen1() && self.gen1_prph_write(cx, addr, v) {
+            return;
+        }
+        if addr == (prph::UREG_CPU_INIT_RUN + u) & m && v == 1 && g != Gen::Bz && !g.gen1() {
             self.start_cpu(cx);
         } else if addr == (prph::UREG_CHICK + u) & m {
             self.msix = v & prph::UREG_CHICK_MSIX_ENABLE != 0;
-        } else if (addr == (prph::UREG_NIC_SET_NMI_DRIVER + u) & m && g == Gen::G22000)
+        } else if (addr == (prph::UREG_NIC_SET_NMI_DRIVER + u) & m
+            && matches!(g, Gen::G22000 | Gen::G9000))
+            || (addr == prph::DEVICE_SET_NMI_REG & m && g.legacy_rx())
             || (addr == (prph::UREG_DOORBELL_TO_ISR6 + u) & m && g == Gen::Ax210)
         {
             self.doorbell(cx, v);
@@ -904,6 +1085,10 @@ impl DwordRegs for IwlModel {
             }
             o if o == CSR_MSIX_FH_INT_CAUSES_AD.offset => self.msix_fh,
             o if o == CSR_MSIX_FH_INT_MASK_AD.offset => self.msix_fh_mask,
+            o if o == FH_UCODE_LOAD_STATUS.offset => self.ld.status,
+            // Every TX DMA channel idle; the RX channel idle.
+            o if o == FH_TSSR_TX_STATUS_REG.offset => 0x00ff_0000,
+            o if o == FH_MEM_RSSR_RX_STATUS_REG.offset => 1 << 24,
             o if o == CSR_MSIX_HW_INT_CAUSES_AD.offset => self.msix_hw,
             o if o == CSR_MSIX_HW_INT_MASK_AD.offset => self.msix_hw_mask,
             o => self.plain.get(&o).copied().unwrap_or(0),
@@ -930,6 +1115,10 @@ impl DwordRegs for IwlModel {
             o if o == CSR_RESET.offset => {
                 if v & (1 << 7) != 0 {
                     self.reset();
+                } else if v == 0 && self.cfg.generation == Gen::G7000 && self.ld.any_loaded() {
+                    // iwl_pcie_load_given_ucode(): "release CPU reset"
+                    self.csr_reset = 0;
+                    self.release_cpu(cx);
                 } else {
                     if v & (1 << 1) != 0 {
                         self.stats.nmis += 1;
@@ -989,6 +1178,28 @@ impl DwordRegs for IwlModel {
                 self.prph_write(cx, a, v);
             }
             o if o == HBUS_TARG_MEM_RADDR.offset => self.mem_addr = v,
+            o if o == HBUS_TARG_MEM_WADDR.offset => self.mem_waddr = v,
+            o if o == HBUS_TARG_MEM_WDAT.offset => {
+                let a = self.mem_waddr;
+                self.mem_waddr = a.wrapping_add(4);
+                if self.owned() {
+                    self.sram.insert(a, v);
+                }
+            }
+            o if o == HBUS_TARG_WRPTR.offset && self.cfg.generation.gen1() => {
+                // ptr | queue << 8
+                let (q, ptr) = ((v >> 8) as u16, v & 0xff);
+                self.wrptrs.insert(q, ptr);
+                if q == 0 {
+                    self.run_commands(cx, ptr);
+                } else {
+                    self.run_tx(cx, q, ptr);
+                }
+            }
+            o if (0x1000..0x2000).contains(&o) && self.cfg.generation.gen1() => {
+                self.plain.insert(o, v);
+                self.fh_write(cx, o, v);
+            }
             o if o == HBUS_TARG_WRPTR.offset => {
                 let q = v >> 16;
                 if q >= 512 {
@@ -1124,8 +1335,8 @@ mod tests {
 pub struct SyntheticFw {
     /// The file.
     pub file: Vec<u8>,
-    /// The sections in context-info order.
-    pub sections: Vec<(Part, Vec<u8>)>,
+    /// The sections in context-info order, with their device addresses.
+    pub sections: Vec<(Part, u32, Vec<u8>)>,
     /// The image loader.
     pub iml: Vec<u8>,
 }
@@ -1173,10 +1384,10 @@ pub fn synthetic_firmware(v8: bool) -> SyntheticFw {
     SyntheticFw {
         file,
         sections: vec![
-            (Part::Lmac, lmac0),
-            (Part::Lmac, lmac1),
-            (Part::Umac, umac0),
-            (Part::Paging, paging),
+            (Part::Lmac, 0x0040_0000, lmac0),
+            (Part::Lmac, 0x0040_4000, lmac1),
+            (Part::Umac, 0x0080_0000, umac0),
+            (Part::Paging, 0xAA00_0000, paging),
         ],
         iml,
     }

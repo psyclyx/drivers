@@ -1,7 +1,7 @@
 //! The whole stack with no operating system underneath: `pure-sof`
 //! probing the DSP model in `pure-sim`, downloading a firmware image over
-//! the code loader, taking `FW_READY`, talking IPC3 and IPC4, surviving a
-//! panic, built for `wasm32-wasip1` and run under wasmtime (or natively;
+//! the code loader (Skylake: its code-loader DMA), taking `FW_READY`,
+//! talking IPC3 and IPC4, loading an IPC4 library, surviving a panic, built for `wasm32-wasip1` and run under wasmtime (or natively;
 //! it is ordinary Rust).
 //!
 //!     cargo build -p pure-sof-model --example sof_wasm_demo --target wasm32-wasip1
@@ -12,7 +12,7 @@ use sim::{DMA_BASE, Sim};
 use sof::wire::ipc3::{self, CmdHdr, PanicCode};
 use sof::wire::ipc4::Header;
 use sof::{CodeLoader, Config, Controller, Image, ImageKind, IpcType, Request};
-use sof_model::{DSP_BAR, ModelConfig, SofModel, firmware_file, payload, pci_config};
+use sof_model::{DSP_BAR, ModelConfig, SofModel, firmware_file, library_file, payload, pci_config};
 
 fn run(cfg: &ModelConfig) {
     let pci = pci_config(cfg);
@@ -98,16 +98,31 @@ fn run(cfg: &ModelConfig) {
     }
     .expect("ipc");
     println!("  IPC: a {n}-byte reply");
-    sim.run(ctrl.set_d0i3(&sim, true)).expect("d0i3");
-    println!("  D0i3 entered: {}", sim.with_device(|m, _| m.in_d0i3()));
+    if cfg.ipc == IpcType::Ipc4 && !matches!(chip.boot, sof::Boot::SklClDma) {
+        let file = library_file(cfg, 0x1000);
+        let lib = sof::Ipc4Image::parse(&file, chip.man4_fw_hdr_offset, 1).expect("library");
+        sim.run(ctrl.load_library(&sim, &mut loader, &lib))
+            .expect("library load");
+        println!(
+            "  library {} loaded as id 1: modules {:#x}..",
+            lib.header.name_str(),
+            lib.modules().next().map_or(0, |m| m.id)
+        );
+    }
+    if chip.d0i3.is_some() {
+        sim.run(ctrl.set_d0i3(&sim, true)).expect("d0i3");
+        println!("  D0i3 entered: {}", sim.with_device(|m, _| m.in_d0i3()));
+    }
     sim.with_device(|m, _| m.panic(PanicCode::Assert));
+    let req = match cfg.ipc {
+        IpcType::Ipc3 => Request::Ipc3(&[0; 8]),
+        IpcType::Ipc4 => Request::Ipc4 {
+            header: Header::fw_config(16),
+            payload: &[],
+        },
+    };
     let e = sim
-        .run(ctrl.ipc(
-            &sim,
-            Request::Ipc3(&[0; 8]),
-            &mut [],
-            &mut sof::ignore_inbound,
-        ))
+        .run(ctrl.ipc(&sim, req, &mut [], &mut sof::ignore_inbound))
         .expect_err("the crash surfaces");
     println!("  crash: {e} -> {:?}", ctrl.escalation(&e));
     let report = ctrl.crash_report();
@@ -123,7 +138,7 @@ fn run(cfg: &ModelConfig) {
 }
 
 fn main() {
-    for cfg in [ModelConfig::tgl(), ModelConfig::mtl()] {
+    for cfg in [ModelConfig::tgl(), ModelConfig::mtl(), ModelConfig::skl()] {
         run(&cfg);
     }
 }

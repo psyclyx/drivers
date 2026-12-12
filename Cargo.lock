@@ -755,6 +755,7 @@ dependencies = [
 name = "pure-i40e-model"
 version = "0.1.0"
 dependencies = [
+ "pure-eth",
  "pure-hw",
  "pure-i40e",
  "pure-sim",
@@ -1359,6 +1360,27 @@ dependencies = [
  "pure-hw",
  "pure-rtc",
  "pure-rtc-cmos",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-rtw88"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-rtw88-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-rtw88-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-rtw88",
  "pure-sim",
 ]
 

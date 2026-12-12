@@ -3,7 +3,7 @@
 //! identification, the PCIe software reset (`ath11k_pci_sw_reset()`), the
 //! firmware boot over MHI (`ath11k_pci_power_up()` → `ath11k_mhi_start()`),
 //! Copy Engine ring setup (`ath11k_ce_init_pipes()`), the QMI bring-up to
-//! `FW_READY`, the HTC/WMI handshake, power-down, and the crash path
+//! firmware running (`boot.rs`), the HTC/WMI handshake, power-down, and the crash path
 //! (`MHI_CB_EE_RDDM` → dump → reset).
 //!
 //! | Here | Linux |
@@ -14,7 +14,7 @@
 //! | [`Controller::power_up`] | `ath11k_pci_power_up()`: `ath11k_pci_sw_reset(true)`, `ath11k_mhi_start()`, `ath11k_pci_select_static_window()` |
 //! | [`Controller::power_down`] | `ath11k_pci_power_down()` |
 //! | [`Controller::tx_pipe`] / [`rx_pipe`](Controller::rx_pipe) | `ath11k_ce_init_ring()` + `ath11k_hal_srng_setup()` |
-//! | [`Controller::qmi_bring_up`] | `ath11k_qmi_event_server_arrive()` … `ATH11K_QMI_EVENT_FW_READY` (the transport subset) |
+//! | [`Controller::qmi_bring_up`] (in [`crate::boot`]) | `ath11k_qmi_event_server_arrive()` … `ATH11K_QMI_EVENT_FW_READY` → `ath11k_qmi_firmware_start()` |
 //! | [`Controller::htc_bring_up`] | `ath11k_htc_wait_target()`, `ath11k_htc_connect_service()` (WMI), `ath11k_htc_start()` |
 //! | [`Controller::wmi_init`] | `ath11k_wmi_wait_for_service_ready()`, `ath11k_wmi_cmd_init()`, `ath11k_wmi_wait_for_unified_ready()` |
 //! | [`Controller::on_irq`] / [`escalation`] | `mhi_intvec_threaded_handler()` → `ath11k_mhi_op_status_cb()` → `reset_work` |
@@ -34,14 +34,14 @@ use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait, from_mhi};
 use crate::hal::{self, CeRing, RingParams, ShadowPlan, Step};
 use crate::link::Link;
 use crate::mhi_cfg;
-use crate::qmi_link::QmiLink;
-use crate::quirks::{self, Board, Bus, Chip, Family, HwRev};
+use crate::quirks::{self, Board, Bus, Chip, HwRev};
 use crate::regs::{
     self, ACCESS_ALWAYS_OFF, PCIE_RXVECDB, PCIE_RXVECSTATUS, PCIE_SOC_GLOBAL_RESET,
     PCIE_SOC_WAKE_PCIE_LOCAL_REG, PCIE_TXVECDB, PCIE_TXVECSTATUS, SocHwVersion, soc,
 };
 use crate::window::Bar;
-use crate::wire::qmi::{self as q, Indication};
+use crate::wire::board::Source;
+use crate::wire::qmi::{PhyCap, TargetCap};
 use crate::wire::wmi::{self, ReadyEvent};
 
 /// `MHISTATUS` (BAR offset; `ath11k/mhi.h`).
@@ -68,11 +68,12 @@ pub struct Timeouts {
     pub reset_settle: Duration,
     /// `ath11k_pci_force_wake()`: `mdelay(5)`.
     pub force_wake: Duration,
-    /// The WLFW server's announcement and every QMI response
-    /// (`ATH11K_QMI_WLANFW_TIMEOUT_MS`).
+    /// The WLFW server's announcement, every QMI response
+    /// (`ATH11K_QMI_WLANFW_TIMEOUT_MS`), and the memory request and memory
+    /// ready indications (Linux waits for those without a bound).
     pub qmi: Bound,
-    /// `FW_READY` after `WLAN_MODE` (Linux waits on its event queue; the
-    /// same bound).
+    /// `FW_READY` after `M3_INFO` (Linux waits on its event queue without a
+    /// bound; the QMI bound here).
     pub fw_ready: Bound,
     /// HTC READY (`ATH11K_HTC_WAIT_TIMEOUT_HZ`, twice: wait, then poll
     /// the pipes and wait again).
@@ -107,11 +108,18 @@ impl Timeouts {
 pub struct Retries {
     /// `ath11k_pci_enable_ltssm()`: writes of `PARM_LTSSM_VALUE` (5).
     pub ltssm: u32,
+    /// Memory requests answered before giving up. Linux answers every
+    /// `REQUEST_MEM_IND`; the firmware sends at most two (its big blocks,
+    /// then the small chunks after a "delayed" answer).
+    pub mem_requests: u32,
 }
 
 impl Retries {
     /// The Linux values.
-    pub const LINUX: Self = Self { ltssm: 5 };
+    pub const LINUX: Self = Self {
+        ltssm: 5,
+        mem_requests: 4,
+    };
 }
 
 /// What the controller is attached with.
@@ -132,6 +140,13 @@ pub struct Config {
     pub wmi_ep_count: Option<u8>,
     /// The host version string sent in `WLAN_CFG`.
     pub host_version: &'static str,
+    /// ath12k `ATH12K_QMI_MEMORY_MODE_LOW_512_M` (`ath12k_core_get_memory_mode()`:
+    /// a host with under 512 MiB): `HOST_CAP`'s `mem_cfg_mode` on QCN9274.
+    pub low_mem: bool,
+    /// ath12k QCN9274: `firmware-N.bin` advertises `ATH12K_FW_FEATURE_MLO`
+    /// (the caller parses the container); `HOST_CAP` then carries the MLO
+    /// fields. WCN7850 learns it from `PHY_CAP` instead.
+    pub fw_mlo: bool,
     /// The wait bounds.
     pub timeouts: Timeouts,
     /// The retry counts.
@@ -158,6 +173,8 @@ impl Config {
             msi: None,
             wmi_ep_count: None,
             host_version: "WIN",
+            low_mem: false,
+            fw_mlo: false,
             timeouts: Timeouts::LINUX,
             retries: Retries::LINUX,
         })
@@ -175,7 +192,8 @@ pub enum State {
     Reset,
     /// MHI took the firmware to mission mode.
     Booted,
-    /// The firmware said `FW_READY` over QMI.
+    /// The QMI boot finished: `FW_READY`, then the CE layout and mission
+    /// mode sent.
     FwReady,
     /// HTC and WMI are up.
     Running,
@@ -216,6 +234,21 @@ pub struct Detected {
     pub ltssm_unstable: bool,
     /// The WMI ready event.
     pub ready: Option<ReadyEvent>,
+    /// `CAP`: chip and board ids, firmware version (`struct target_info`).
+    pub target: TargetCap,
+    /// ath12k `PHY_CAP`, when the firmware answered it.
+    pub phy: Option<PhyCap>,
+    /// `ab->qmi.num_radios` (ath12k: `PHY_CAP` or `def_num_link`).
+    pub num_radios: u8,
+    /// `HOST_CAP` advertised MLO (ath12k).
+    pub mlo: bool,
+    /// Where the board data came from.
+    pub board: Option<Source>,
+    /// `ab->qmi.cal_done`: `FW_READY` came once (sent in `HOST_CAP` from
+    /// then on).
+    pub cal_done: bool,
+    /// "Delayed" memory answers given in the last bring-up.
+    pub mem_delays: u32,
 }
 
 /// What the firmware left when it stopped.
@@ -262,35 +295,40 @@ pub const fn escalation(e: &Error) -> Escalation {
                 Wait::MissionMode
                 | Wait::QmiServer
                 | Wait::QmiResponse
+                | Wait::MemRequest
+                | Wait::MemReady
                 | Wait::FwReady
                 | Wait::HtcReady
                 | Wait::HtcConnect
                 | Wait::WmiEvent,
             ..
         }
-        | Error::Device(Fault::QmiResult { .. } | Fault::HtcConnect { .. } | Fault::HtcCredits) => {
-            Escalation::Restart
-        }
+        | Error::Device(
+            Fault::QmiResult { .. }
+            | Fault::MemRequests(_)
+            | Fault::HtcConnect { .. }
+            | Fault::HtcCredits,
+        ) => Escalation::Restart,
         _ => Escalation::None,
     }
 }
 
 /// One ath11k/ath12k PCIe function: the BAR with its window, the MHI
 /// host, the chip row once identified, and the lifecycle. The Copy Engine
-/// pipes ([`Link`]) and the QMI channels ([`QmiLink`]) are separate
+/// pipes ([`Link`]) and the QMI channels ([`QmiLink`](crate::QmiLink)) are separate
 /// values the caller owns.
 #[derive(Debug)]
 pub struct Controller<M, D, const E: usize = 2> {
     bar: Bar<M>,
-    mhi: Host<M, D, E>,
-    cfg: Config,
+    pub(crate) mhi: Host<M, D, E>,
+    pub(crate) cfg: Config,
     chip: Option<&'static Chip>,
-    shadow: Option<ShadowPlan>,
-    state: State,
-    detected: Detected,
+    pub(crate) shadow: Option<ShadowPlan>,
+    pub(crate) state: State,
+    pub(crate) detected: Detected,
     /// `ATH11K_FLAG_DEVICE_INIT_DONE`: SoC accesses beyond
     /// `ACCESS_ALWAYS_OFF` take a wake vote on chips that need one.
-    init_done: bool,
+    pub(crate) init_done: bool,
 }
 
 impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
@@ -352,7 +390,7 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         &mut self.mhi
     }
 
-    fn chip_or(&self) -> Result<&'static Chip> {
+    pub(crate) fn chip_or(&self) -> Result<&'static Chip> {
         self.chip.ok_or_else(|| Invalid::State.into())
     }
 
@@ -705,9 +743,6 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
         let chip = self.chip_or()?;
         let reg = hal::ce_pointer_reg(chip, kind, ce);
         if chip.supports_shadow_regs {
-            if chip.family != Family::Ath11k {
-                return Err(Unsupported::ShadowLayout.into());
-            }
             let p = self.shadow.as_ref().ok_or(Unsupported::ShadowLayout)?;
             let i = p.index_of(reg).ok_or(Invalid::NoSuchPipe(ce))?;
             return Ok(ShadowPlan::bar_offset(chip, i) as usize);
@@ -834,86 +869,8 @@ impl<M: Mmio + Clone, D: DmaBuffer, const E: usize> Controller<M, D, E> {
     }
 
     // ------------------------------------------------------------------
-    // Firmware bring-up
+    // Firmware bring-up (the QMI exchange is in `boot.rs`)
     // ------------------------------------------------------------------
-
-    /// The QMI exchange that takes the firmware to `FW_READY`, over `link`:
-    /// start the `IPCR` channels, wait for the WLFW server, register for
-    /// indications, send the CE layout (`WLAN_CFG`: target pipes,
-    /// service map, shadow registers), switch to mission mode
-    /// (`WLAN_MODE`), and wait for `FW_READY`. Host capabilities, firmware
-    /// memory, the board data and M3 downloads are the caller's (see the
-    /// README).
-    pub async fn qmi_bring_up<H: Hal + ?Sized, D2: DmaBuffer>(
-        &mut self,
-        hal: &H,
-        link: &mut QmiLink<D2>,
-        scratch: &mut [u8],
-    ) -> Result<()> {
-        let r = self.qmi_inner(hal, link, scratch).await;
-        let to = if r.is_ok() {
-            State::FwReady
-        } else {
-            State::Failed
-        };
-        lifecycle::enter(hal, &mut self.state, to);
-        r
-    }
-
-    async fn qmi_inner<H: Hal + ?Sized, D2: DmaBuffer>(
-        &mut self,
-        hal: &H,
-        link: &mut QmiLink<D2>,
-        scratch: &mut [u8],
-    ) -> Result<()> {
-        let chip = self.chip_or()?;
-        let t = self.cfg.timeouts;
-        link.start(hal, &mut self.mhi).await?;
-        link.wait_server(hal, &mut self.mhi, t.qmi, scratch).await?;
-        link.request(
-            hal,
-            &mut self.mhi,
-            q::msg::IND_REGISTER,
-            |b, txn| q::ind_register(b, txn, false),
-            t.qmi,
-            scratch,
-        )
-        .await?;
-        let shadow = self.shadow.as_ref().map_or(&[][..], ShadowPlan::addrs);
-        let mut sh = [0u32; hal::SHADOW_NUM_REGS];
-        sh[..shadow.len()].copy_from_slice(shadow);
-        let n = shadow.len();
-        let hv = self.cfg.host_version;
-        link.request(
-            hal,
-            &mut self.mhi,
-            q::msg::WLAN_CFG,
-            |b, txn| q::wlan_cfg(b, txn, hv, chip.target_ce, chip.svc_map, &sh[..n]),
-            t.qmi,
-            scratch,
-        )
-        .await?;
-        link.request(
-            hal,
-            &mut self.mhi,
-            q::msg::WLAN_MODE,
-            |b, txn| q::wlan_mode(b, txn, q::mode::NORMAL),
-            t.qmi,
-            scratch,
-        )
-        .await?;
-        link.wait_indication(
-            hal,
-            &mut self.mhi,
-            Indication::FwReady,
-            Wait::FwReady,
-            t.fw_ready,
-            scratch,
-        )
-        .await?;
-        self.init_done = true;
-        Ok(())
-    }
 
     /// `ath11k_htc_wait_target()`, the WMI service connect, and
     /// `ath11k_htc_start()`. Returns the WMI control endpoint.

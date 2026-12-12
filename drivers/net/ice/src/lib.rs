@@ -9,7 +9,7 @@
 //! crate: the control queues, the commands and their buffers as pure
 //! codecs, the DDP package parser and download order, the scheduler
 //! arithmetic, the packed queue contexts, the LAN rings, interrupts and
-//! link events.
+//! link events, double VLAN mode, RSS and PHY configuration.
 //!
 //! ## Layers
 //!
@@ -79,9 +79,9 @@
 //! |-------|------|-------|
 //! | attach | [`Controller::new`](ctrl::Controller::new) (reads `PF_FUNC_RID`) | `ice_probe()` → `ice_set_mac_type()` |
 //! | reset | [`reset`](ctrl::Controller::reset): PF reset, admin queue (retry ladder), version, clear PF config | `ice_init_hw()` first half |
-//! | configure | [`discover`](ctrl::Controller::discover), [`load_package`](ctrl::Controller::load_package), [`add_vsi`](ctrl::Controller::add_vsi) | `ice_init_hw()` rest, `ice_init_ddp_config()`, `ice_vsi_setup()` |
-//! | start | [`start_tx_queue`](ctrl::Controller::start_tx_queue), [`configure_rx_queue`](ctrl::Controller::configure_rx_queue) + [`enable_rx_queue`](ctrl::Controller::enable_rx_queue), [`enable_misc_irq`](ctrl::Controller::enable_misc_irq), [`map_queue_irq`](ctrl::Controller::map_queue_irq), [`enable_link_events`](ctrl::Controller::enable_link_events) | `ice_vsi_open()`, `ice_req_irq_msix_misc()`, `ice_init_link_events()` |
-//! | stop | [`stop_tx_queue`](ctrl::Controller::stop_tx_queue), [`disable_rx_queue`](ctrl::Controller::disable_rx_queue), [`shutdown`](ctrl::Controller::shutdown) | `ice_vsi_close()`, `ice_deinit_hw()` |
+//! | configure | [`discover`](ctrl::Controller::discover), [`load_package`](ctrl::Controller::load_package) (with the VLAN mode), [`add_vsi`](ctrl::Controller::add_vsi) (with RSS) | `ice_init_hw()` rest, `ice_init_ddp_config()` and `ice_set_vlan_mode()`, `ice_vsi_setup()` and `ice_vsi_cfg_rss_lut_key()` |
+//! | start | [`start_tx_queue`](ctrl::Controller::start_tx_queue), [`configure_rx_queue`](ctrl::Controller::configure_rx_queue) + [`enable_rx_queue`](ctrl::Controller::enable_rx_queue), [`enable_misc_irq`](ctrl::Controller::enable_misc_irq), [`map_queue_irq`](ctrl::Controller::map_queue_irq), [`enable_link_events`](ctrl::Controller::enable_link_events), [`configure_link`](ctrl::Controller::configure_link) | `ice_vsi_open()`, `ice_req_irq_msix_misc()`, `ice_init_link_events()`, `ice_init_link()` / `ice_open_internal()` |
+//! | stop | [`set_link`](ctrl::Controller::set_link)`(false)`, [`stop_tx_queue`](ctrl::Controller::stop_tx_queue), [`disable_rx_queue`](ctrl::Controller::disable_rx_queue), [`shutdown`](ctrl::Controller::shutdown) | `ice_vsi_close()`, `ice_deinit_hw()` |
 //! | handoff | none: firmware owns the device; Clear PF Configuration takes over from a previous driver | `ice_clear_pf_cfg()` |
 //! | recover | a reset warning ([`IrqEvents::reset`](irq::IrqEvents)) or `Error::Gone`: [`global_reset`](ctrl::Controller::global_reset) if asked, then `reset` and configure again | `ice_do_reset()`, `ice_rebuild()` |
 //!
@@ -94,8 +94,8 @@
 //!   ctrl = Controller::new(bar0, aq, cfg)?                  // reads PF_FUNC_RID only
 //!   ctrl.reset(hal).await?                                  // PF reset, admin queue up
 //!   ctrl.discover(hal).await?                               // caps, switch, scheduler, MAC
-//!   ctrl.load_package(hal, ice_pkg_bytes).await?            // DDP
-//!   ctrl.add_vsi(hal, 0, queues).await?                     // VSI, scheduler branch, filters
+//!   ctrl.load_package(hal, ice_pkg_bytes).await?            // DDP, then the VLAN mode
+//!   ctrl.add_vsi(hal, 0, queues).await?                     // VSI, scheduler branch, filters, RSS
 //! open (per queue pair i on vector v):
 //!   tx = TxQueue::new(mem, ctrl.mmio_handle(), i, 256, ctrl.max_ring())?
 //!   ctrl.start_tx_queue(hal, &mut tx).await?
@@ -104,6 +104,7 @@
 //!   ctrl.enable_rx_queue(hal, i).await?
 //!   ctrl.map_queue_irq(i, i, v)?
 //!   ctrl.enable_misc_irq(0)?; ctrl.enable_link_events(hal).await?
+//!   ctrl.configure_link(hal, true).await?                   // PHY caps → Set PHY Config (link enabled)
 //! misc interrupt:
 //!   irq = handle.take_irq()                                 // no hal
 //!   (owner) ev = ctrl.on_irq(irq); if ev.control_queues { ctrl.service(hal)? } handle.rearm()

@@ -1,9 +1,9 @@
 //! # pure-tg3-model
 //!
-//! A software Broadcom BCM5720 (`14e4:165f`, `ASIC_REV_5720`, revision
+//! A software Broadcom Tigon3 (the variants of [`Chip`]: among them a BCM5720 (`14e4:165f`, `ASIC_REV_5720`, revision
 //! from `TG3PCI_GEN2_PRODID_ASICREV`), BCM5761 (`14e4:1681`, revision from
-//! `TG3PCI_PRODID_ASICREV`, the legacy APE lock registers) or BCM5751
-//! (`14e4:1677`, `ASIC_REV_5750`, revision in `MISC_HOST_CTRL`)
+//! `TG3PCI_PRODID_ASICREV`, the legacy APE lock registers) and BCM5751
+//! (`14e4:1677`, `ASIC_REV_5750`, revision in `MISC_HOST_CTRL`))
 //! implementing [`sim::Device`], for exercising `pure-tg3` against
 //! something that behaves like the silicon. QEMU emulates no Tigon3.
 //!
@@ -44,6 +44,12 @@
 //!   `PCISTATE_INT_NOT_ACTIVE`;
 //! * the MAC statistics registers (clear on read);
 //! * link changes ([`Tg3Model::set_link`]) raising `SD_STATUS_LINK_CHG`;
+//! * external PHYs on the 5785/57780 ([`ModelConfig::ext_phy`]): the generic
+//!   clause-22 registers, the Broadcom shadow (`0x1c`) and expansion
+//!   registers, a FET's shadow bank;
+//! * the on-chip CPUs: halt, start address, scratch memory through the
+//!   indirect register window, and a check that the started CPU finds the
+//!   expected image ([`ModelConfig::firmware`], [`synthetic_firmware`]);
 //! * device faults ([`Fault`]) and [`Tg3Model::vanish`].
 //!
 //! BDs and the status block are encoded and decoded with `tg3::wire`;
@@ -58,18 +64,18 @@ use std::time::Duration;
 
 use eth::mii::{
     ADVERTISE_10FULL, ADVERTISE_100FULL, ADVERTISE_100HALF, ADVERTISE_1000FULL, ADVERTISE_1000HALF,
-    ADVERTISE_ALL, ADVERTISE_CSMA, ADVERTISE_PAUSE_CAP, BMCR_ANENABLE, BMCR_ANRESTART,
-    BMCR_FULLDPLX, BMCR_LOOPBACK, BMCR_PDOWN, BMCR_RESET, BMCR_SPEED100, BMCR_SPEED1000,
-    BMSR_ANEGCOMPLETE, BMSR_LSTATUS, LPA_1000FULL, LPA_1000HALF, LPA_LPACK, LPA_PAUSE_CAP,
-    MII_ADVERTISE, MII_BMCR, MII_BMSR, MII_CTRL1000, MII_LPA, MII_PHYSID1, MII_PHYSID2,
-    MII_STAT1000,
+    ADVERTISE_1000XFULL, ADVERTISE_1000XHALF, ADVERTISE_1000XPAUSE, ADVERTISE_ALL, ADVERTISE_CSMA,
+    ADVERTISE_PAUSE_CAP, BMCR_ANENABLE, BMCR_ANRESTART, BMCR_FULLDPLX, BMCR_LOOPBACK, BMCR_PDOWN,
+    BMCR_RESET, BMCR_SPEED100, BMCR_SPEED1000, BMSR_ANEGCOMPLETE, BMSR_LSTATUS, LPA_1000FULL,
+    LPA_1000HALF, LPA_1000XFULL, LPA_1000XPAUSE, LPA_LPACK, LPA_PAUSE_CAP, MII_ADVERTISE, MII_BMCR,
+    MII_BMSR, MII_CTRL1000, MII_LPA, MII_PHYSID1, MII_PHYSID2, MII_STAT1000,
 };
 use hw::{BusAddr, Instant, PciConfig};
 use sim::{Ctx, Device, Presence, Sim, Width};
 use tg3::phy::id as phy_id;
 use tg3::phy::reg::{
     MII_TG3_AUX_CTRL, MII_TG3_AUX_STAT, MII_TG3_AUXCTL_MISC_WREN, MII_TG3_DSP_ADDRESS,
-    MII_TG3_DSP_RW_PORT, MII_TG3_ISTAT, MII_TG3_MMD_ADDRESS, MII_TG3_MMD_CTRL,
+    MII_TG3_DSP_CONTROL, MII_TG3_DSP_RW_PORT, MII_TG3_ISTAT, MII_TG3_MMD_ADDRESS, MII_TG3_MMD_CTRL,
     MII_TG3_MMD_CTRL_DATA_NOINC,
 };
 use tg3::regs::{self, bdinfo, sram};
@@ -91,7 +97,9 @@ pub const SRAM_SIZE: u32 = 0x20000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chip {
     /// BCM5720 A0 (`0x05720000` in `TG3PCI_GEN2_PRODID_ASICREV`): 5717-class,
-    /// 57765-plus, HW TSO 3, 2048/4096-entry rings, a BCM5720C PHY.
+    /// 57765-plus, HW TSO 3, 2048/1024/4096-entry rings, a BCM5720C PHY
+    /// (or with [`ModelConfig::serdes`] a BCM5718S 1000BASE-X PHY at
+    /// address 8).
     Bcm5720,
     /// BCM5761 B0 (`0x5761100` in `TG3PCI_PRODID_ASICREV`): 5755-plus,
     /// HW TSO 2, the legacy APE lock registers, a BCM5761 PHY.
@@ -100,6 +108,54 @@ pub enum Chip {
     /// HW TSO 1 with the TSO bug, the 8-buffer standard-ring erratum, a
     /// BCM5750 PHY.
     Bcm5751,
+    /// BCM5701 B5 (`0x0105`): PCI-X, a serial EEPROM, the jumbo ring, the
+    /// statistics block DMA, a BCM5701 PHY; "back to back register writes"
+    /// are lost unless read back, and in PCI-X mode the BAR0 window onto
+    /// NIC SRAM does not work (`TG3_FLAG_SRAM_USE_CONFIG`).
+    Bcm5701,
+    /// BCM5703 A2 (`0x1002`) on a fiber board: a TBI SerDes the driver
+    /// autonegotiates in software (`tg3_fiber_aneg_smachine()`).
+    Bcm5703S,
+    /// BCM5704 B0 (`0x2100`): PCI-X, dual MAC, a BCM5704 copper PHY with
+    /// the DSP test-pattern reset.
+    Bcm5704,
+    /// BCM5704S A3 (`0x2003`): a TBI SerDes with hardware autonegotiation
+    /// (`SG_DIG_CTRL`/`SG_DIG_STATUS`).
+    Bcm5704S,
+    /// BCM5714S A3 (`0x9003`): the 5780 class (PCI-X, 40-bit DMA), an MII
+    /// SerDes PHY (BCM5714), the link in `MAC_TX_STATUS`.
+    Bcm5714S,
+    /// BCM5906 A1 (`0xc001`): the VCPU (`VCPU_STATUS`), mailboxes behind
+    /// `GRCMBOX_BASE`, a 10/100 FET PHY.
+    Bcm5906,
+    /// BCM5701 A0 (`0x0000`): a 5701 that runs only with the fix firmware
+    /// ([`ModelConfig::firmware`]) loaded into both CPUs and the RX CPU
+    /// started; until then it neither sends nor receives.
+    Bcm5701A0,
+    /// BCM5705 A3 (`0x3003`) on conventional PCI: firmware TSO on the RX
+    /// CPU, from the start of the MBUF pool in NIC SRAM.
+    Bcm5705,
+    /// BCM5785 A0 (`0x05785000` in `TG3PCI_PRODID_ASICREV`, no PCI Express
+    /// capability): an external PHY on MDIO ([`ModelConfig::ext_phy`],
+    /// clause-22 id) and the RGMII/MII interface registers.
+    Bcm5785,
+    /// BCM57780 A1 (`0x57780001` in `TG3PCI_PRODID_ASICREV`): PCI Express,
+    /// its BCM57780 PHY driven through phylib.
+    Bcm57780,
+}
+
+/// What kind of PHY the chip carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhyKind {
+    /// A Broadcom gigabit copper PHY.
+    Copper,
+    /// A 10/100 FET (`TG3_PHYFLG_IS_FET`).
+    Fet,
+    /// A 1000BASE-X PHY on MDIO (`TG3_PHYFLG_MII_SERDES`).
+    MiiSerdes,
+    /// The MAC's own TBI SerDes (`TG3_PHYFLG_PHY_SERDES`); MDIO reaches a
+    /// PHY with no known id.
+    Tbi,
 }
 
 impl Chip {
@@ -110,13 +166,30 @@ impl Chip {
             Chip::Bcm5720 => 0x165f,
             Chip::Bcm5761 => 0x1681,
             Chip::Bcm5751 => 0x1677,
+            Chip::Bcm5701 | Chip::Bcm5701A0 => 0x1645,
+            Chip::Bcm5703S => 0x1647,
+            Chip::Bcm5704 => 0x1648,
+            Chip::Bcm5704S => 0x16a8,
+            Chip::Bcm5714S => 0x1669,
+            Chip::Bcm5906 => 0x1712,
+            Chip::Bcm5705 => 0x1653,
+            Chip::Bcm5785 => 0x1699,
+            Chip::Bcm57780 => 0x1692,
         }
     }
     /// `MISC_HOST_CTRL` bits 31:16.
     const fn misc_rev(self) -> u32 {
         match self {
-            Chip::Bcm5720 | Chip::Bcm5761 => 0xf000,
+            Chip::Bcm5720 | Chip::Bcm5761 | Chip::Bcm5785 | Chip::Bcm57780 => 0xf000,
             Chip::Bcm5751 => 0x4201,
+            Chip::Bcm5701 => 0x0105,
+            Chip::Bcm5703S => 0x1002,
+            Chip::Bcm5704 => 0x2100,
+            Chip::Bcm5704S => 0x2003,
+            Chip::Bcm5714S => 0x9003,
+            Chip::Bcm5906 => 0xc001,
+            Chip::Bcm5701A0 => 0x0000,
+            Chip::Bcm5705 => 0x3003,
         }
     }
     /// The product-id register and its value.
@@ -124,27 +197,71 @@ impl Chip {
         match self {
             Chip::Bcm5720 => Some((0xf4, 0x0572_0000)),
             Chip::Bcm5761 => Some((0xbc, 0x0576_1100)),
-            Chip::Bcm5751 => None,
+            Chip::Bcm5785 => Some((0xbc, 0x0578_5000)),
+            Chip::Bcm57780 => Some((0xbc, 0x5778_0001)),
+            _ => None,
         }
     }
-    /// Where the PCI Express capability sits (clear of the chip's own
-    /// configuration registers).
+    /// PCI Express (else PCI-X).
+    #[must_use]
+    pub const fn pcie(self) -> bool {
+        matches!(
+            self,
+            Chip::Bcm5720 | Chip::Bcm5761 | Chip::Bcm5751 | Chip::Bcm5906 | Chip::Bcm57780
+        )
+    }
+    /// A part before the 5705 (`!TG3_FLAG_5705_PLUS`).
+    #[must_use]
+    pub const fn pre_5705(self) -> bool {
+        matches!(
+            self,
+            Chip::Bcm5701 | Chip::Bcm5703S | Chip::Bcm5704 | Chip::Bcm5704S | Chip::Bcm5701A0
+        )
+    }
+    /// A 5701 (A0 or B5).
+    const fn is_5701(self) -> bool {
+        matches!(self, Chip::Bcm5701 | Chip::Bcm5701A0)
+    }
+    /// A phylib part: the PHY is [`ModelConfig::ext_phy`].
+    #[must_use]
+    pub const fn ext_phy(self) -> bool {
+        matches!(self, Chip::Bcm5785 | Chip::Bcm57780)
+    }
+    /// Where the PCI Express or PCI-X capability sits (clear of the chip's
+    /// own configuration registers).
     const fn pcie_cap(self) -> usize {
         match self {
             Chip::Bcm5720 => 0xac,
             _ => 0xd0,
         }
     }
-    /// The PHY id (`tg3`'s composition).
+    /// The PHY id (`tg3`'s composition); 0 for a TBI port.
     #[must_use]
     pub const fn phy_id(self) -> u32 {
         match self {
             Chip::Bcm5720 => phy_id::BCM5720C,
             Chip::Bcm5761 => phy_id::BCM5761,
             Chip::Bcm5751 => phy_id::BCM5750,
+            Chip::Bcm5701 | Chip::Bcm5701A0 => phy_id::BCM5701,
+            Chip::Bcm5704 => phy_id::BCM5704,
+            // TBI ports; the phylib parts' PHY is ModelConfig::ext_phy.
+            Chip::Bcm5703S | Chip::Bcm5704S | Chip::Bcm5785 | Chip::Bcm57780 => 0,
+            Chip::Bcm5714S => phy_id::BCM5714,
+            Chip::Bcm5906 => phy_id::BCM5906,
+            Chip::Bcm5705 => phy_id::BCM5705,
         }
     }
-    /// The NVRAM strap in `NVRAM_CFG1`.
+    /// The PHY.
+    #[must_use]
+    pub const fn phy_kind(self) -> PhyKind {
+        match self {
+            Chip::Bcm5703S | Chip::Bcm5704S => PhyKind::Tbi,
+            Chip::Bcm5714S => PhyKind::MiiSerdes,
+            Chip::Bcm5906 => PhyKind::Fet,
+            _ => PhyKind::Copper,
+        }
+    }
+    /// The NVRAM strap in `NVRAM_CFG1` (0: a bare serial EEPROM).
     const fn nvram_cfg1(self) -> u32 {
         match self {
             // FLASH_5720VENDOR_A_ST_M45PE20, 256-byte pages.
@@ -152,14 +269,26 @@ impl Chip {
             // FLASH_5761VENDOR_ST_A_M45PE20.
             Chip::Bcm5761 => 0x0200_0001 | 0x1,
             // FLASH_VENDOR_ST with the flash interface on.
-            Chip::Bcm5751 => 0x0300_0001 | 0x1,
+            Chip::Bcm5751 | Chip::Bcm5714S | Chip::Bcm5705 => 0x0300_0001 | 0x1,
+            // FLASH_5752VENDOR_ST_M45PE40 (the 5787 and 57780 decoders).
+            Chip::Bcm5785 | Chip::Bcm57780 => 0x0240_0001,
+            Chip::Bcm5701 | Chip::Bcm5701A0 => 0,
+            // The flash interface on (an Atmel AT45DB0x1B, as Linux assumes
+            // before the 5750), or the 5906's fixed part.
+            _ => 0x1,
         }
+    }
+    /// Linux translates NVRAM addresses for the Atmel AT45DB0x1B's
+    /// 264-byte pages on these parts.
+    const fn atmel_pages(self) -> bool {
+        matches!(self, Chip::Bcm5703S | Chip::Bcm5704 | Chip::Bcm5704S)
     }
     /// The receive return ring size the chip uses.
     const fn ret_ring(self) -> u32 {
         match self {
             Chip::Bcm5720 => 4096,
-            Chip::Bcm5761 | Chip::Bcm5751 => 512,
+            c if c.pre_5705() => 1024,
+            _ => 512,
         }
     }
     /// The standard ring size.
@@ -169,6 +298,41 @@ impl Chip {
             _ => 512,
         }
     }
+    /// The jumbo ring size (0: none).
+    const fn jumbo_ring(self) -> u32 {
+        match self {
+            Chip::Bcm5720 => 1024,
+            c if c.pre_5705() => 256,
+            _ => 0,
+        }
+    }
+    /// The 5906: mailboxes at `GRCMBOX_BASE`, the VCPU.
+    const fn vcpu(self) -> bool {
+        matches!(self, Chip::Bcm5906)
+    }
+}
+
+/// A stand-in for Broadcom's image of `need` (never the real one): the
+/// `tg3_firmware_hdr` Linux's files carry (`base_addr` 0x08000000, the
+/// 5705's 0x08010000), `words` payload words of a recognisable pattern,
+/// and a `len` with some bss past them.
+#[must_use]
+pub fn synthetic_firmware(need: tg3::wire::fw::Need, words: u32) -> Vec<u8> {
+    let base_addr = match need {
+        tg3::wire::fw::Need::Tso5705 => 0x0801_0000,
+        _ => 0x0800_0000,
+    };
+    let mut v = tg3::wire::fw::Header {
+        version: 0x0001_0001,
+        base_addr,
+        len: words * 4 + 0x100,
+    }
+    .encode()
+    .to_vec();
+    for i in 0..words {
+        v.extend_from_slice(&(0x2700_0000 ^ i.wrapping_mul(0x9e37_79b9)).to_be_bytes());
+    }
+    v
 }
 
 /// `tg3`'s PHY id back into `MII_PHYSID1`/`MII_PHYSID2`.
@@ -199,6 +363,11 @@ pub struct ModelConfig {
     pub link_up: bool,
     /// The partner advertises EEE.
     pub partner_eee: bool,
+    /// A BCM5720 fiber port: a 1000BASE-X PHY at address 8
+    /// (`SG_DIG_IS_SERDES`), the bootcode saying fiber.
+    pub serdes: bool,
+    /// A PCI-X part runs in PCI-X mode (`PCISTATE_CONV_PCI_MODE` clear).
+    pub pcix_mode: bool,
     /// Time from a core-clock reset to the bootcode's `~MAGIC1`.
     pub boot_latency: Duration,
     /// Time `MI_COM_BUSY` stays set.
@@ -207,6 +376,16 @@ pub struct ModelConfig {
     pub autoneg_latency: Duration,
     /// Time `BMCR_RESET` stays set.
     pub phy_reset_latency: Duration,
+    /// The external PHY of a 5785/57780 (clause-22 `PHYSID1 << 16 |
+    /// PHYSID2`); `None`: a BCM50610M on the 5785, the BCM57780 on the 57780.
+    pub ext_phy: Option<u32>,
+    /// `NIC_SRAM_DATA_CFG_4` (the 5785's RGMII straps).
+    pub cfg4: u32,
+    /// The firmware image the chip expects to find in its CPU scratch
+    /// when the driver starts the CPU (the 5701 A0 fix, the 5703/5704/5705
+    /// TSO firmware; [`synthetic_firmware`]). The model runs it only if
+    /// every word is where `tg3_load_firmware_cpu()` puts it.
+    pub firmware: Option<Vec<u8>>,
 }
 
 impl Default for ModelConfig {
@@ -220,10 +399,15 @@ impl Default for ModelConfig {
             is_nic: true,
             link_up: true,
             partner_eee: false,
+            serdes: false,
+            pcix_mode: true,
             boot_latency: Duration::from_millis(5),
             mdio_latency: Duration::from_micros(15),
             autoneg_latency: Duration::from_millis(300),
             phy_reset_latency: Duration::from_micros(30),
+            ext_phy: None,
+            cfg4: 0,
+            firmware: None,
         }
     }
 }
@@ -275,6 +459,13 @@ pub struct TxFrame {
 #[derive(Debug, Clone)]
 struct PhyModel {
     id: u32,
+    kind: PhyKind,
+    /// `MII_TG3_DSP_CONTROL` as last written (the DSP macro).
+    dsp_ctrl: u16,
+    /// The test pattern each of the four channels holds.
+    pattern: [Vec<u16>; 4],
+    /// The next pattern word a read returns.
+    pat_rd: usize,
     regs: BTreeMap<u8, u16>,
     aux_shadow: [u16; 8],
     aux_read_sel: usize,
@@ -290,14 +481,25 @@ struct PhyModel {
     aneg_at: Option<Instant>,
     aneg_done: bool,
     istat: u16,
+    /// The `0x1c` shadow registers (`MII_BCM54XX_SHD`): written with
+    /// `MII_BCM54XX_SHD_WRITE`, selected without it.
+    shadow: [u16; 32],
+    shadow_sel: usize,
+    /// A FET's shadow bank (registers `0x10..=0x1e` while
+    /// `MII_BRCM_FET_BT_SRE` is set in register `0x1f`).
+    fet_shadow: BTreeMap<u8, u16>,
 }
 
 const BMCR_DEFAULT: u16 = BMCR_ANENABLE | BMCR_FULLDPLX | BMCR_SPEED1000;
 
 impl PhyModel {
-    fn new(id: u32, partner: bool, partner_eee: bool) -> Self {
+    fn new(id: u32, kind: PhyKind, partner: bool, partner_eee: bool) -> Self {
         let mut p = Self {
             id,
+            kind,
+            dsp_ctrl: 0,
+            pattern: Default::default(),
+            pat_rd: 0,
             regs: BTreeMap::new(),
             aux_shadow: [0; 8],
             aux_read_sel: 0,
@@ -313,6 +515,9 @@ impl PhyModel {
             aneg_at: None,
             aneg_done: partner,
             istat: 0,
+            shadow: [0; 32],
+            shadow_sel: 0,
+            fet_shadow: BTreeMap::new(),
         };
         p.defaults();
         p
@@ -320,12 +525,28 @@ impl PhyModel {
 
     fn defaults(&mut self) {
         self.regs.insert(MII_BMCR, BMCR_DEFAULT);
-        self.regs.insert(
-            MII_ADVERTISE,
-            ADVERTISE_CSMA | ADVERTISE_ALL | ADVERTISE_PAUSE_CAP,
-        );
-        self.regs
-            .insert(MII_CTRL1000, ADVERTISE_1000FULL | ADVERTISE_1000HALF);
+        match self.kind {
+            PhyKind::MiiSerdes => {
+                self.regs.insert(
+                    MII_ADVERTISE,
+                    ADVERTISE_1000XFULL | ADVERTISE_1000XHALF | ADVERTISE_1000XPAUSE,
+                );
+            }
+            PhyKind::Fet => {
+                self.regs.insert(
+                    MII_ADVERTISE,
+                    ADVERTISE_CSMA | ADVERTISE_ALL | ADVERTISE_PAUSE_CAP,
+                );
+            }
+            PhyKind::Copper | PhyKind::Tbi => {
+                self.regs.insert(
+                    MII_ADVERTISE,
+                    ADVERTISE_CSMA | ADVERTISE_ALL | ADVERTISE_PAUSE_CAP,
+                );
+                self.regs
+                    .insert(MII_CTRL1000, ADVERTISE_1000FULL | ADVERTISE_1000HALF);
+            }
+        }
     }
 
     fn bmcr(&self) -> u16 {
@@ -344,6 +565,13 @@ impl PhyModel {
     /// The resolved speed: `(1000?, 100?, full?)`.
     fn resolved(&self) -> (bool, bool, bool) {
         let bmcr = self.bmcr();
+        if self.kind == PhyKind::MiiSerdes {
+            return (
+                true,
+                false,
+                bmcr & BMCR_ANENABLE != 0 || bmcr & BMCR_FULLDPLX != 0,
+            );
+        }
         if bmcr & BMCR_ANENABLE == 0 {
             return (
                 bmcr & BMCR_SPEED1000 != 0,
@@ -387,6 +615,9 @@ impl PhyModel {
     }
 
     fn read(&mut self, reg: u8) -> u16 {
+        if let Some(v) = self.fet_shadow_reg(reg) {
+            return self.fet_shadow.get(&v).copied().unwrap_or(0);
+        }
         match reg {
             MII_BMCR => {
                 let mut v = self.bmcr();
@@ -396,7 +627,12 @@ impl PhyModel {
                 v
             }
             MII_BMSR => {
-                let mut v = 0x7949;
+                // A FET has no extended status (no gigabit).
+                let mut v = if self.kind == PhyKind::Fet {
+                    0x7849
+                } else {
+                    0x7949
+                };
                 if self.link() {
                     v |= BMSR_LSTATUS;
                 }
@@ -407,6 +643,13 @@ impl PhyModel {
             }
             MII_PHYSID1 => physid(self.id).0,
             MII_PHYSID2 => physid(self.id).1,
+            MII_LPA if self.kind == PhyKind::MiiSerdes => {
+                if self.link() {
+                    LPA_1000XFULL | LPA_1000XPAUSE | LPA_LPACK
+                } else {
+                    0
+                }
+            }
             MII_LPA => {
                 if self.link() {
                     LPA_LPACK | LPA_PAUSE_CAP | ADVERTISE_ALL | ADVERTISE_CSMA
@@ -436,7 +679,28 @@ impl PhyModel {
                 }
             }
             MII_TG3_ISTAT => core::mem::take(&mut self.istat),
+            eth::mii::MII_ESTATUS if self.kind != PhyKind::Fet => {
+                eth::mii::ESTATUS_1000_TFULL | eth::mii::ESTATUS_1000_THALF
+            }
+            0x1c if self.kind != PhyKind::Fet => {
+                ((self.shadow_sel as u16) << 10) | self.shadow[self.shadow_sel]
+            }
+            MII_TG3_DSP_RW_PORT if self.dsp_ctrl == 0x0802 && self.dsp_addr & 0x1fff == 0x0200 => {
+                let chan = usize::from(self.dsp_addr >> 13) & 3;
+                let v = self.pattern[chan].get(self.pat_rd).copied().unwrap_or(0);
+                self.pat_rd += 1;
+                v
+            }
+            // The expansion interrupt status: a partner sending configuration words.
+            MII_TG3_DSP_RW_PORT if self.dsp_addr == 0x0f01 => {
+                if self.partner {
+                    0x0020
+                } else {
+                    0
+                }
+            }
             MII_TG3_DSP_RW_PORT => self.dsp.get(&self.dsp_addr).copied().unwrap_or(0),
+            MII_TG3_DSP_CONTROL => self.dsp_ctrl & !0x1000,
             MII_TG3_MMD_ADDRESS => {
                 if self.mmd_data_mode {
                     self.cl45_read(self.mmd_devad, self.mmd_addr)
@@ -464,6 +728,16 @@ impl PhyModel {
     }
 
     fn write(&mut self, now: Instant, cfg: &ModelConfig, reg: u8, v: u16) {
+        if let Some(r) = self.fet_shadow_reg(reg) {
+            self.fet_shadow.insert(r, v);
+            return;
+        }
+        if reg == 0x1c {
+            self.shadow_sel = usize::from((v >> 10) & 0x1f);
+            if v & 0x8000 != 0 {
+                self.shadow[self.shadow_sel] = v & 0x3ff;
+            }
+        }
         match reg {
             MII_BMCR => {
                 if v & BMCR_RESET != 0 {
@@ -489,6 +763,22 @@ impl PhyModel {
                 }
             }
             MII_TG3_DSP_ADDRESS => self.dsp_addr = v,
+            MII_TG3_DSP_CONTROL => {
+                // The DSP macro: 0x0002 loads a channel's pattern, 0x0802
+                // reads it back (`tg3_phy_write_and_check_testpat()`).
+                let chan = usize::from(self.dsp_addr >> 13) & 3;
+                if v == 0x0002 && self.dsp_addr & 0x1fff == 0x0200 {
+                    self.pattern[chan].clear();
+                }
+                if v == 0x0802 {
+                    self.pat_rd = 0;
+                }
+                self.dsp_ctrl = v;
+            }
+            MII_TG3_DSP_RW_PORT if self.dsp_ctrl == 0x0002 && self.dsp_addr & 0x1fff == 0x0200 => {
+                let chan = usize::from(self.dsp_addr >> 13) & 3;
+                self.pattern[chan].push(v);
+            }
             MII_TG3_DSP_RW_PORT => {
                 self.dsp.insert(self.dsp_addr, v);
             }
@@ -509,6 +799,12 @@ impl PhyModel {
         }
     }
 
+    /// A FET register that is in the shadow bank now.
+    fn fet_shadow_reg(&self, reg: u8) -> Option<u8> {
+        let sre = self.regs.get(&0x1f).copied().unwrap_or(0) & 0x0080 != 0;
+        (self.kind == PhyKind::Fet && sre && (0x10..=0x1e).contains(&reg)).then_some(reg)
+    }
+
     fn next_wake(&self) -> Option<Instant> {
         match (self.reset_until, self.aneg_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -516,6 +812,20 @@ impl PhyModel {
         }
     }
 }
+
+/// The far end of a TBI link: a clause-37 autonegotiating partner.
+#[derive(Debug, Clone, Copy, Default)]
+struct TbiPartner {
+    /// Looks at our configuration words (ours non-zero, `SEND_CONFIGS` on).
+    seen: u32,
+    /// We went idle after it acknowledged: it goes idle too.
+    idle: bool,
+}
+
+/// The partner's 1000BASE-X configuration word: full duplex, symmetric PAUSE.
+const PARTNER_WORD: u32 = 0x2000 | 0x8000;
+/// `ANEG_CFG_ACK`.
+const CFG_ACK: u32 = 0x40;
 
 /// The software Tigon3.
 pub struct Tg3Model {
@@ -536,6 +846,7 @@ pub struct Tg3Model {
     // Data path.
     tx_cons: u32,
     std_cons: u32,
+    jmb_cons: u32,
     ret_prod: u32,
     tag: u8,
     status_bits: u32,
@@ -543,7 +854,33 @@ pub struct Tg3Model {
     last_link: bool,
     transmitted: Vec<TxFrame>,
     stats: BTreeMap<usize, u32>,
+    /// `struct tg3_hw_stats` totals by offset (parts before the 5705).
+    stats64: BTreeMap<usize, u64>,
     rx_dropped: u32,
+    // The TBI SerDes.
+    mac_status_latch: u32,
+    last_pcs: bool,
+    last_rcvd_cfg: bool,
+    tbi: TbiPartner,
+    sg_aneg_at: Option<Instant>,
+    sg_done: bool,
+    // What the model saw the driver get wrong.
+    last_bar_write: bool,
+    back_to_back: u32,
+    lost: Vec<usize>,
+    misplaced_mbox: u32,
+    /// The 5906's VCPU was told of the reset (`VCPU_STATUS_DRV_RESET`, the
+    /// CPU not halted) and will report `VCPU_STATUS_INIT_DONE`.
+    vcpu_ok: bool,
+    /// The CPUs' scratch memory, by indirect register address
+    /// (`RX_CPU_SCRATCH_BASE`, `TX_CPU_SCRATCH_BASE`).
+    scratch: BTreeMap<u32, u32>,
+    /// The 5701 A0 fix runs on the RX CPU.
+    fix_running: bool,
+    /// The TSO firmware runs (TX CPU, or the 5705's RX CPU).
+    tso_running: bool,
+    /// TSO frames dropped for want of running TSO firmware.
+    tso_dropped: u32,
 }
 
 /// `MAC_TX_STATS_*`/`MAC_RX_STATS_*` the model counts.
@@ -559,9 +896,23 @@ mod stat {
     pub(crate) const RX_FCS_ERRORS: usize = 0x898;
 }
 
+/// Where the statistics block holds the same counters (`struct
+/// tg3_hw_stats`: the receive MAC's at 0x100, the transmit MAC's at
+/// 0x308, each 64-bit where the registers are 32-bit).
+const fn block_offset(reg: usize) -> usize {
+    if reg >= 0x880 {
+        0x100 + (reg - 0x880) * 2
+    } else {
+        0x308 + (reg - 0x800) * 2
+    }
+}
+
 fn mode_enabled(m: &BTreeMap<usize, u32>, reg: hw::Reg<u32>) -> bool {
     m.get(&reg.offset).copied().unwrap_or(0) & regs::mode::ENABLE != 0
 }
+
+/// `GRCMBOX_BASE`.
+const GRCMBOX_BASE: usize = 0x5600;
 
 impl Tg3Model {
     /// A model with `cfg`, powered on with the bootcode done.
@@ -584,17 +935,26 @@ impl Tg3Model {
         config[0x0d] = 0x40;
         let cap = chip.pcie_cap();
         config[0x34] = 0x48;
-        // A power-management capability pointing at PCI Express.
+        // A power-management capability pointing at PCI Express or PCI-X.
         config[0x48] = 0x01;
         config[0x49] = cap as u8;
         put16(&mut config, 0x4a, 0x0003);
-        config[cap] = 0x10;
-        config[cap + 1] = 0;
-        put16(&mut config, cap + 2, 0x0002);
-        put32(&mut config, cap + 4, 0x0000_8d81);
-        put16(&mut config, cap + 8, 0x2810);
-        put32(&mut config, cap + 0xc, 0x0007_2c11);
-        put16(&mut config, cap + 0x10, 0x0000);
+        if chip.pcie() {
+            config[cap] = 0x10;
+            config[cap + 1] = 0;
+            put16(&mut config, cap + 2, 0x0002);
+            put32(&mut config, cap + 4, 0x0000_8d81);
+            put16(&mut config, cap + 8, 0x2810);
+            put32(&mut config, cap + 0xc, 0x0007_2c11);
+            put16(&mut config, cap + 0x10, 0x0000);
+        } else {
+            // PCI-X: PCI_X_CMD with relaxed ordering and 1 KiB reads,
+            // PCI_X_STATUS with function 0.
+            config[cap] = regs::pcix::CAP_ID;
+            config[cap + 1] = 0;
+            put16(&mut config, cap + 2, regs::pcix::CMD_ERO | 0x0004);
+            put32(&mut config, cap + 4, 0x0001_0000);
+        }
         put32(&mut config, 0x68, chip.misc_rev() << 16);
         put32(&mut config, 0x70, regs::pcistate::INT_NOT_ACTIVE);
         if let Some((off, v)) = chip.prodid() {
@@ -608,6 +968,7 @@ impl Tg3Model {
         nvram[0xf2..0xf4].copy_from_slice(&256u16.to_le_bytes());
         nvram[0x7e..0x80].copy_from_slice(&cfg.mac[0..2]);
         nvram[0x80..0x84].copy_from_slice(&cfg.mac[2..6]);
+        let (id, kind) = Self::phy_of(&cfg);
         let mut m = Self {
             presence: Presence::new(APE_BASE + APE_SIZE),
             config,
@@ -616,13 +977,14 @@ impl Tg3Model {
             nvram,
             ape: BTreeMap::new(),
             ape_event_pending_at: None,
-            phy: PhyModel::new(chip.phy_id(), cfg.link_up, cfg.partner_eee),
+            phy: PhyModel::new(id, kind, cfg.link_up, cfg.partner_eee),
             mi_busy_until: None,
             mi_pending: None,
             fw_ready_at: None,
             faults: Vec::new(),
             tx_cons: 0,
             std_cons: 0,
+            jmb_cons: 0,
             ret_prod: 0,
             tag: 0,
             status_bits: 0,
@@ -630,11 +992,58 @@ impl Tg3Model {
             last_link: cfg.link_up,
             transmitted: Vec::new(),
             stats: BTreeMap::new(),
+            stats64: BTreeMap::new(),
             rx_dropped: 0,
+            mac_status_latch: 0,
+            last_pcs: false,
+            last_rcvd_cfg: false,
+            tbi: TbiPartner::default(),
+            sg_aneg_at: None,
+            sg_done: false,
+            last_bar_write: false,
+            back_to_back: 0,
+            lost: Vec::new(),
+            misplaced_mbox: 0,
+            vcpu_ok: true,
+            scratch: BTreeMap::new(),
+            fix_running: false,
+            tso_running: false,
+            tso_dropped: 0,
             cfg,
         };
         m.power_on();
         m
+    }
+
+    /// The PHY id (`tg3`'s composition) and kind of a configuration.
+    fn phy_of(cfg: &ModelConfig) -> (u32, PhyKind) {
+        if cfg.chip.ext_phy() {
+            let c22 = cfg.ext_phy.unwrap_or(if cfg.chip == Chip::Bcm57780 {
+                tg3::wire::phylib::id::BCM57780 | 1
+            } else {
+                tg3::wire::phylib::id::BCM50610M | 1
+            });
+            let fet = matches!(
+                c22 & tg3::wire::phylib::id::MODEL_MASK,
+                tg3::wire::phylib::id::BCMAC131 | 0x0000_8200
+            );
+            let kind = if fet { PhyKind::Fet } else { PhyKind::Copper };
+            return (tg3::phy::compose_id((c22 >> 16) as u16, c22 as u16), kind);
+        }
+        if cfg.chip == Chip::Bcm5720 && cfg.serdes {
+            (phy_id::BCM5718S, PhyKind::MiiSerdes)
+        } else {
+            (cfg.chip.phy_id(), cfg.chip.phy_kind())
+        }
+    }
+
+    /// The MDIO address the PHY answers at (a 5720 fiber port: 8).
+    fn phy_addr(&self) -> u32 {
+        if self.cfg.chip == Chip::Bcm5720 && self.cfg.serdes {
+            8
+        } else {
+            1
+        }
     }
 
     fn power_on(&mut self) {
@@ -645,6 +1054,10 @@ impl Tg3Model {
         self.sram_bootcode();
         self.sram
             .insert(sram::FIRMWARE_MBOX, !sram::FIRMWARE_MBOX_MAGIC1);
+        if self.cfg.chip.vcpu() {
+            self.regs
+                .insert(regs::VCPU_STATUS.offset, regs::vcpu::STATUS_INIT_DONE);
+        }
         self.ape
             .insert(regs::TG3_APE_SEG_SIG.offset, regs::ape::SEG_SIG_MAGIC);
         self.ape
@@ -654,7 +1067,13 @@ impl Tg3Model {
     /// What the bootcode leaves in NIC SRAM.
     fn sram_bootcode(&mut self) {
         let c = &self.cfg;
-        let mut cfg = sram::cfg::PHY_TYPE_COPPER | sram::cfg::WOL_ENABLE;
+        let (id, kind) = Self::phy_of(c);
+        let fiber = matches!(kind, PhyKind::MiiSerdes | PhyKind::Tbi);
+        let mut cfg = if fiber {
+            sram::cfg::PHY_TYPE_FIBER
+        } else {
+            sram::cfg::PHY_TYPE_COPPER
+        } | sram::cfg::WOL_ENABLE;
         if c.asf {
             cfg |= sram::cfg::ASF_ENABLE;
         }
@@ -664,7 +1083,7 @@ impl Tg3Model {
         if !c.is_nic {
             cfg |= sram::cfg::EEPROM_WP;
         }
-        let (id1, id2) = physid(c.chip.phy_id());
+        let (id1, id2) = physid(id);
         let mac = c.mac;
         let s = &mut self.sram;
         s.insert(sram::DATA_SIG, sram::DATA_SIG_MAGIC);
@@ -672,6 +1091,7 @@ impl Tg3Model {
         s.insert(sram::DATA_VER, 1 << sram::DATA_VER_SHIFT);
         s.insert(sram::DATA_CFG_2, sram::cfg::LED_MODE_PHY_1);
         s.insert(sram::DATA_PHY_ID, (u32::from(id1) << 16) | u32::from(id2));
+        s.insert(sram::DATA_CFG_4, c.cfg4);
         s.insert(sram::CPMU_STATUS, sram::CPMUSTAT_SIG);
         if c.mac_in_sram {
             s.insert(
@@ -719,10 +1139,28 @@ impl Tg3Model {
     pub fn take_transmitted(&mut self) -> Vec<TxFrame> {
         core::mem::take(&mut self.transmitted)
     }
-    /// Frames the receive path dropped (filter, no buffer, disabled).
+    /// Frames the receive path dropped (filter, no buffer, disabled, too long).
     #[must_use]
     pub fn rx_dropped(&self) -> u32 {
         self.rx_dropped
+    }
+    /// Register writes the 5701 lost because they followed another write
+    /// with no read in between ("Back to back register writes can cause
+    /// problems on these chips").
+    #[must_use]
+    pub fn lost_writes(&self) -> u32 {
+        self.back_to_back
+    }
+    /// The offsets of those lost writes.
+    #[must_use]
+    pub fn lost_write_offsets(&self) -> &[usize] {
+        &self.lost
+    }
+    /// Mailbox writes to where this chip has no mailbox (a 5906 written at
+    /// the usual offsets rather than behind `GRCMBOX_BASE`).
+    #[must_use]
+    pub fn misplaced_mailbox_writes(&self) -> u32 {
+        self.misplaced_mbox
     }
     /// The current status tag.
     #[must_use]
@@ -736,6 +1174,13 @@ impl Tg3Model {
             self.phy.aneg_done = false;
             self.phy.aneg_at = Some(cx.now() + self.cfg.autoneg_latency);
         }
+        self.tbi = TbiPartner::default();
+        self.sg_done = false;
+        self.sg_aneg_at = None;
+        if up && self.sg_hw_autoneg() {
+            self.sg_aneg_at = Some(cx.now() + self.cfg.autoneg_latency);
+        }
+        self.serdes_status();
         self.check_link(cx);
     }
     /// A register as the driver last wrote it (for tests).
@@ -766,6 +1211,98 @@ impl Tg3Model {
     pub fn phy_dsp(&self, reg: u16) -> u16 {
         self.phy.dsp.get(&reg).copied().unwrap_or(0)
     }
+    /// A Broadcom `0x1c` shadow register as last written.
+    #[must_use]
+    pub fn phy_shadow(&self, sel: usize) -> u16 {
+        self.phy.shadow[sel & 0x1f]
+    }
+    /// A FET shadow-bank register.
+    #[must_use]
+    pub fn phy_fet_shadow(&self, reg: u8) -> u16 {
+        self.phy.fet_shadow.get(&reg).copied().unwrap_or(0)
+    }
+    /// A word of CPU scratch memory (by indirect register address).
+    #[must_use]
+    pub fn scratch(&self, at: u32) -> u32 {
+        self.scratch.get(&at).copied().unwrap_or(0)
+    }
+    /// The 5701 A0 fix firmware runs.
+    #[must_use]
+    pub fn fix_running(&self) -> bool {
+        self.fix_running
+    }
+    /// The TSO firmware runs.
+    #[must_use]
+    pub fn tso_running(&self) -> bool {
+        self.tso_running
+    }
+    /// TSO frames dropped because no TSO firmware ran.
+    #[must_use]
+    pub fn tso_dropped(&self) -> u32 {
+        self.tso_dropped
+    }
+
+    // --------------------------------------------------------------
+    // The on-chip CPUs
+    // --------------------------------------------------------------
+
+    /// A part whose TSO is firmware's (5703, 5704, 5705).
+    fn fw_tso_chip(&self) -> bool {
+        matches!(
+            self.cfg.chip,
+            Chip::Bcm5703S | Chip::Bcm5704 | Chip::Bcm5704S | Chip::Bcm5705
+        )
+    }
+
+    /// Does the image sit at `scratch(base + (base_addr & 0xffff) + 4 i)`
+    /// (configuration-space scratch, or on the 5705 NIC SRAM)?
+    fn image_at(&self, img: &[u8], base: u32, sram: bool) -> bool {
+        let Some(h) = tg3::wire::fw::Header::decode(img) else {
+            return false;
+        };
+        let data = &img[tg3::wire::fw::HDR_LEN..];
+        data.as_chunks::<4>().0.iter().enumerate().all(|(i, w)| {
+            let at = base + (h.base_addr & 0xffff) + 4 * i as u32;
+            let want = u32::from_be_bytes([w[0], w[1], w[2], w[3]]);
+            if sram {
+                self.sram(at) == want
+            } else {
+                self.scratch(at) == want
+            }
+        })
+    }
+
+    /// The driver released a halted CPU at `mode_reg`: what runs is the
+    /// expected image if every word is in its scratch and the PC is the
+    /// image's start (and, on the 5705, the MBUF pool clear of it).
+    fn cpu_started(&mut self, mode_reg: u32) {
+        let Some(img) = self.cfg.firmware.clone() else {
+            return;
+        };
+        let Some(h) = tg3::wire::fw::Header::decode(&img) else {
+            return;
+        };
+        let pc = self.reg(mode_reg as usize + regs::cpu::PC as usize);
+        if pc != h.base_addr {
+            return;
+        }
+        let rx = mode_reg == regs::cpu::RX_CPU_BASE;
+        match self.cfg.chip {
+            Chip::Bcm5701A0 if rx => {
+                self.fix_running = self.image_at(&img, regs::cpu::RX_SCRATCH_BASE, false)
+                    && self.image_at(&img, regs::cpu::TX_SCRATCH_BASE, false);
+            }
+            Chip::Bcm5705 if rx => {
+                let end = sram::MBUF_POOL_BASE5705 + h.len;
+                self.tso_running = self.image_at(&img, sram::MBUF_POOL_BASE5705, true)
+                    && self.reg(regs::BUFMGR_MB_POOL_ADDR.offset) >= end;
+            }
+            c if !rx && c.pre_5705() => {
+                self.tso_running = self.image_at(&img, regs::cpu::TX_SCRATCH_BASE, false);
+            }
+            _ => {}
+        }
+    }
 
     // --------------------------------------------------------------
     // Configuration space
@@ -779,6 +1316,12 @@ impl Tg3Model {
             self.config[o + 2],
             self.config[o + 3],
         ])
+    }
+
+    /// A PCI-X 5700/5701 in PCI-X mode, whose BAR0 window onto NIC SRAM
+    /// does not work (the driver must go through configuration space).
+    fn sram_by_config_only(&self) -> bool {
+        self.cfg.chip.is_5701() && self.cfg.pcix_mode
     }
 
     /// A configuration-space read of `width` at `off`.
@@ -798,10 +1341,14 @@ impl Tg3Model {
             v |= u64::from(self.config[o + i]) << (8 * i);
         }
         if off & !3 == 0x70 {
-            // PCISTATE: INT_NOT_ACTIVE reflects the line.
-            let mut st = self.cfg32(0x70) & !regs::pcistate::INT_NOT_ACTIVE;
+            // PCISTATE: INT_NOT_ACTIVE reflects the line, CONV_PCI_MODE the bus.
+            let mut st = self.cfg32(0x70)
+                & !(regs::pcistate::INT_NOT_ACTIVE | regs::pcistate::CONV_PCI_MODE);
             if !self.irq_asserted() {
                 st |= regs::pcistate::INT_NOT_ACTIVE;
+            }
+            if self.cfg.chip.pcie() || !self.cfg.pcix_mode {
+                st |= regs::pcistate::CONV_PCI_MODE;
             }
             return u64::from(st >> (8 * (off & 3))) & width.mask();
         }
@@ -838,6 +1385,35 @@ impl Tg3Model {
         }
     }
 
+    /// A configuration-space read through [`ConfigSpace`]: a configuration
+    /// cycle separates BAR writes (the 5701 loses only back-to-back ones).
+    pub fn config_read_in(&mut self, off: u16, width: Width) -> u64 {
+        self.last_bar_write = false;
+        self.config_read(off, width)
+    }
+
+    /// A configuration-space write with the device's time (what
+    /// [`ConfigSpace`] does): `TG3PCI_REG_DATA` writes the register
+    /// `TG3PCI_REG_BASE_ADDR` names (`tg3_write_indirect_reg32()`).
+    pub fn config_write_in(&mut self, cx: &mut Ctx, off: u16, width: Width, value: u64) {
+        self.last_bar_write = false;
+        self.config_write(off, width, value);
+        if off == regs::TG3PCI_REG_DATA.offset as u16
+            && width == Width::W32
+            && self.presence.is_present()
+        {
+            let at = self.cfg32(regs::TG3PCI_REG_BASE_ADDR.offset) as usize;
+            if (0x100..BAR0_SIZE).contains(&at) {
+                self.write_reg(cx, at, value as u32);
+            } else if (regs::cpu::RX_SCRATCH_BASE
+                ..regs::cpu::TX_SCRATCH_BASE + regs::cpu::TX_SCRATCH_SIZE)
+                .contains(&(at as u32))
+            {
+                self.scratch.insert(at as u32, value as u32);
+            }
+        }
+    }
+
     // --------------------------------------------------------------
     // Time
     // --------------------------------------------------------------
@@ -853,7 +1429,15 @@ impl Tg3Model {
             if !self.has(Fault::NoBootcode) {
                 self.sram
                     .insert(sram::FIRMWARE_MBOX, !sram::FIRMWARE_MBOX_MAGIC1);
+                if self.cfg.chip.vcpu() && self.vcpu_ok {
+                    let v = self.reg(regs::VCPU_STATUS.offset) | regs::vcpu::STATUS_INIT_DONE;
+                    self.regs.insert(regs::VCPU_STATUS.offset, v);
+                }
             }
+        }
+        if self.sg_aneg_at.is_some_and(|t| now >= t) {
+            self.sg_aneg_at = None;
+            self.sg_done = self.phy.partner;
         }
         if self.ape_event_pending_at.is_some_and(|t| now >= t) {
             self.ape_event_pending_at = None;
@@ -873,6 +1457,7 @@ impl Tg3Model {
                 ev & !regs::rx_cpu_event::DRIVER_EVENT,
             );
         }
+        self.serdes_status();
         self.check_link(cx);
     }
 
@@ -882,14 +1467,24 @@ impl Tg3Model {
             self.mi_busy_until,
             self.fw_ready_at,
             self.ape_event_pending_at,
+            self.sg_aneg_at,
         ]
         .into_iter()
         .flatten()
         .min()
     }
 
+    /// The link the data path sees: the PHY's, or the TBI SerDes's.
+    fn link_up(&self) -> bool {
+        if self.cfg.chip.phy_kind() == PhyKind::Tbi {
+            self.tbi_pcs() && self.tbi_negotiated()
+        } else {
+            self.phy.link()
+        }
+    }
+
     fn check_link(&mut self, cx: &mut Ctx) {
-        let up = self.phy.link();
+        let up = self.link_up();
         if up != self.last_link {
             self.last_link = up;
             let ev = self.regs.get(&regs::MAC_EVENT.offset).copied().unwrap_or(0);
@@ -901,10 +1496,102 @@ impl Tg3Model {
     }
 
     // --------------------------------------------------------------
+    // The TBI SerDes (5703S, 5704S)
+    // --------------------------------------------------------------
+
+    fn mac_mode(&self) -> u32 {
+        self.reg(regs::MAC_MODE.offset)
+    }
+
+    /// The PCS is in sync: a partner, and the MAC in TBI mode.
+    fn tbi_pcs(&self) -> bool {
+        self.cfg.chip.phy_kind() == PhyKind::Tbi
+            && self.phy.partner
+            && self.mac_mode() & regs::mac_mode::PORT_MODE_MASK == regs::mac_mode::PORT_MODE_TBI
+    }
+
+    /// The 5704S runs hardware autonegotiation (`SG_DIG_USING_HW_AUTONEG`
+    /// without the soft reset).
+    fn sg_hw_autoneg(&self) -> bool {
+        let c = self.reg(regs::SG_DIG_CTRL.offset);
+        self.cfg.chip == Chip::Bcm5704S
+            && c & regs::sg_dig::USING_HW_AUTONEG != 0
+            && c & regs::sg_dig::SOFT_RESET == 0
+    }
+
+    /// The partner finished negotiating (by hardware or by the driver's
+    /// state machine).
+    fn tbi_negotiated(&self) -> bool {
+        if self.sg_hw_autoneg() {
+            self.sg_done
+        } else {
+            self.tbi.idle
+        }
+    }
+
+    /// The partner is sending configuration words, and which.
+    fn tbi_rx_config(&self) -> Option<u32> {
+        if !self.tbi_pcs() || self.tbi_negotiated() {
+            return None;
+        }
+        if self.tbi.seen >= 2 {
+            Some(PARTNER_WORD | CFG_ACK)
+        } else {
+            Some(PARTNER_WORD)
+        }
+    }
+
+    /// Re-derive the live `MAC_STATUS` bits and latch their changes.
+    fn serdes_status(&mut self) {
+        if self.cfg.chip.phy_kind() != PhyKind::Tbi {
+            return;
+        }
+        let pcs = self.tbi_pcs();
+        let cfg = self.tbi_rx_config().is_some();
+        if pcs != self.last_pcs {
+            self.mac_status_latch |=
+                regs::mac_status::SYNC_CHANGED | regs::mac_status::LNKSTATE_CHANGED;
+            self.last_pcs = pcs;
+        }
+        if cfg != self.last_rcvd_cfg {
+            self.mac_status_latch |= regs::mac_status::CFG_CHANGED;
+            self.last_rcvd_cfg = cfg;
+        }
+    }
+
+    fn mac_status(&mut self) -> u32 {
+        self.serdes_status();
+        let mut v = self.mac_status_latch;
+        if self.tbi_pcs() {
+            v |= regs::mac_status::PCS_SYNCED | regs::mac_status::SIGNAL_DET;
+        }
+        if self.tbi_rx_config().is_some() {
+            v |= regs::mac_status::RCVD_CFG;
+        }
+        // The partner watches our configuration words.
+        let sending = self.mac_mode() & regs::mac_mode::SEND_CONFIGS != 0
+            && self.reg(regs::MAC_TX_AUTO_NEG.offset) != 0;
+        if self.tbi_pcs() && !self.sg_hw_autoneg() {
+            if sending {
+                self.tbi.seen = self.tbi.seen.saturating_add(1);
+            } else if self.tbi.seen >= 2 && self.mac_mode() & regs::mac_mode::SEND_CONFIGS == 0 {
+                self.tbi.idle = true;
+            }
+        }
+        v
+    }
+
+    // --------------------------------------------------------------
     // Registers
     // --------------------------------------------------------------
 
     fn reset_core(&mut self, cx: &mut Ctx) {
+        // The 5906's VCPU boots only if told the driver is resetting it
+        // and it is not halted.
+        if self.cfg.chip.vcpu() {
+            self.vcpu_ok = self.reg(regs::VCPU_STATUS.offset) & regs::vcpu::STATUS_DRV_RESET != 0
+                && self.reg(regs::GRC_VCPU_EXT_CTRL.offset) & regs::vcpu::EXT_CTRL_HALT_CPU == 0;
+        }
         // The core-clock reset returns every block to its reset state.
         let keep = [
             regs::NVRAM_CFG1.offset,
@@ -931,12 +1618,20 @@ impl Tg3Model {
         self.config[0x70..0x74].copy_from_slice(&0u32.to_le_bytes());
         self.tx_cons = 0;
         self.std_cons = 0;
+        self.jmb_cons = 0;
         self.ret_prod = 0;
         self.tag = 0;
         self.status_bits = 0;
         self.irq_line = false;
         self.mi_busy_until = None;
         self.mi_pending = None;
+        self.mac_status_latch = 0;
+        self.sg_aneg_at = None;
+        self.sg_done = false;
+        self.tbi = TbiPartner::default();
+        // The CPUs restart the bootcode: loaded firmware is gone.
+        self.fix_running = false;
+        self.tso_running = false;
         // The bootcode restarts and re-publishes its configuration.
         self.sram_bootcode();
         self.fw_ready_at = Some(cx.now() + self.cfg.boot_latency);
@@ -945,9 +1640,24 @@ impl Tg3Model {
         }
     }
 
+    /// The mailbox a BAR0 offset is on this chip, by its usual offset
+    /// (the 5906's are behind `GRCMBOX_BASE`).
+    fn mailbox(&self, off: usize) -> Option<usize> {
+        if self.cfg.chip.vcpu() {
+            (0x5800..0x5a00).contains(&off).then(|| off - GRCMBOX_BASE)
+        } else {
+            (0x200..0x400).contains(&off).then_some(off)
+        }
+    }
+
     fn read32(&mut self, cx: &mut Ctx, off: usize) -> u32 {
         catch_up(self, cx);
+        self.last_bar_write = false;
         if off < 0x100 {
+            if self.sram_by_config_only() && (off == 0x7c || off == 0x84) {
+                // The BAR0 mirror of the SRAM window does not work here.
+                return 0xdead_beef;
+            }
             return self.config_read(off as u16, Width::W32) as u32;
         }
         if off >= APE_BASE {
@@ -956,6 +1666,9 @@ impl Tg3Model {
         if (regs::NIC_SRAM_WIN_BASE.offset..BAR0_SIZE).contains(&off) {
             let base = self.cfg32(0x7c) & !0x7fff;
             return self.sram(base + (off - 0x8000) as u32);
+        }
+        if let Some(m) = self.mailbox(off) {
+            return self.regs.get(&m).copied().unwrap_or(0);
         }
         let v = self.regs.get(&off).copied().unwrap_or(0);
         match off {
@@ -976,6 +1689,13 @@ impl Tg3Model {
             o if o == regs::BUFMGR_MODE.offset && self.has(Fault::BufmgrStuck) => {
                 v & !regs::mode::ENABLE
             }
+            o if o == regs::BUFMGR_MODE.offset
+                && self.cfg.chip.pre_5705()
+                && self.reg(regs::BUFMGR_MB_POOL_SIZE.offset) == 0 =>
+            {
+                // No MBUF pool placed: the buffer manager never comes up.
+                v & !regs::mode::ENABLE
+            }
             o if o == regs::RCVBDI_MODE.offset && self.has(Fault::StopBlockStuck) => {
                 v | regs::mode::ENABLE
             }
@@ -983,7 +1703,24 @@ impl Tg3Model {
                 // Statistics: clear on read.
                 self.stats.remove(&off).unwrap_or(0)
             }
-            o if o == regs::SG_DIG_STATUS.offset => 0,
+            o if o == regs::MAC_STATUS.offset => self.mac_status(),
+            o if o == regs::MAC_RX_AUTO_NEG.offset => self.tbi_rx_config().unwrap_or(0),
+            o if o == regs::MAC_TX_STATUS.offset => {
+                if self.cfg.chip == Chip::Bcm5714S && self.phy.link() {
+                    regs::sg_dig::TX_STATUS_LINK_UP
+                } else {
+                    0
+                }
+            }
+            o if o == regs::SG_DIG_STATUS.offset => {
+                if self.cfg.chip == Chip::Bcm5720 && self.cfg.serdes {
+                    regs::sg_dig::IS_SERDES
+                } else if self.sg_hw_autoneg() && self.sg_done {
+                    regs::sg_dig::AUTONEG_COMPLETE | regs::sg_dig::PARTNER_PAUSE_CAPABLE
+                } else {
+                    0
+                }
+            }
             o if o == regs::TG3_CPMU_STATUS.offset => 0,
             o if o == regs::OTP_STATUS.offset => regs::otp::STATUS_CMD_DONE,
             o if o == regs::RDMAC_STATUS.offset || o == regs::WDMAC_STATUS.offset => v,
@@ -994,10 +1731,14 @@ impl Tg3Model {
     fn write32(&mut self, cx: &mut Ctx, off: usize, v: u32) {
         catch_up(self, cx);
         if off < 0x100 {
+            if self.sram_by_config_only() && (off == 0x7c || off == 0x84) {
+                return;
+            }
             self.config_write(off as u16, Width::W32, u64::from(v));
             if off == 0x68 {
                 self.update_irq();
             }
+            self.last_bar_write = false;
             return;
         }
         if off >= APE_BASE {
@@ -1009,6 +1750,39 @@ impl Tg3Model {
             self.sram.insert(base + (off - 0x8000) as u32, v);
             return;
         }
+        if let Some(m) = self.mailbox(off) {
+            self.last_bar_write = false;
+            self.write_mailbox(cx, m, v);
+            return;
+        }
+        if (0x200..0x400).contains(&off) || (0x5800..0x5a00).contains(&off) {
+            // A mailbox this chip does not have where it was written.
+            self.misplaced_mbox += 1;
+            return;
+        }
+        if self.cfg.chip.is_5701() {
+            if self.last_bar_write {
+                // "Back to back register writes can cause problems": lost.
+                self.back_to_back += 1;
+                self.lost.push(off);
+                return;
+            }
+            self.last_bar_write = true;
+        }
+        self.write_reg(cx, off, v);
+    }
+
+    fn write_mailbox(&mut self, cx: &mut Ctx, m: usize, v: u32) {
+        self.regs.insert(m, v);
+        if m == regs::MAILBOX_INTERRUPT_0.offset {
+            self.update_irq();
+        } else if m == regs::MAILBOX_SNDHOST_PROD_IDX_0.offset {
+            self.run_tx(cx);
+        }
+    }
+
+    /// A non-mailbox register write.
+    fn write_reg(&mut self, cx: &mut Ctx, off: usize, v: u32) {
         match off {
             o if o == regs::MAC_MI_COM.offset => {
                 self.regs.insert(off, v);
@@ -1037,19 +1811,14 @@ impl Tg3Model {
             o if o == regs::NVRAM_CMD.offset => {
                 let mut done = v & !0x10;
                 if v & 0x10 != 0 {
-                    let grant = self
-                        .regs
-                        .get(&regs::NVRAM_SWARB.offset)
-                        .copied()
-                        .unwrap_or(0)
-                        & regs::nvram::SWARB_GNT1
-                        != 0;
-                    let addr = (self
-                        .regs
-                        .get(&regs::NVRAM_ADDR.offset)
-                        .copied()
-                        .unwrap_or(0)
-                        & regs::nvram::ADDR_MSK) as usize;
+                    let grant = self.reg(regs::NVRAM_SWARB.offset) & regs::nvram::SWARB_GNT1 != 0;
+                    let phys = self.reg(regs::NVRAM_ADDR.offset) & regs::nvram::ADDR_MSK;
+                    // The AT45DB0x1B's page and offset back to a byte address.
+                    let addr = if self.cfg.chip.atmel_pages() {
+                        ((phys >> 9) * 264 + (phys & 0x1ff)) as usize
+                    } else {
+                        phys as usize
+                    };
                     if grant && addr + 4 <= self.nvram.len() {
                         let w = u32::from_be_bytes([
                             self.nvram[addr],
@@ -1063,18 +1832,45 @@ impl Tg3Model {
                 }
                 self.regs.insert(off, done);
             }
-            o if o == regs::MAILBOX_INTERRUPT_0.offset => {
-                self.regs.insert(off, v);
-                self.update_irq();
-            }
-            o if o == regs::MAILBOX_SNDHOST_PROD_IDX_0.offset => {
-                self.regs.insert(off, v);
-                self.run_tx(cx);
+            o if o == regs::GRC_EEPROM_ADDR.offset => {
+                // The 5701's serial EEPROM: a read completes at once, the
+                // data "opposite the native endian format".
+                let mut cur = v & !regs::eeprom::ADDR_COMPLETE;
+                if v & regs::eeprom::ADDR_START != 0 && v & regs::eeprom::ADDR_READ != 0 {
+                    let addr = (v & regs::eeprom::ADDR_ADDR_MASK) as usize;
+                    let w = if self.cfg.chip.is_5701() && addr + 4 <= self.nvram.len() {
+                        u32::from_le_bytes([
+                            self.nvram[addr],
+                            self.nvram[addr + 1],
+                            self.nvram[addr + 2],
+                            self.nvram[addr + 3],
+                        ])
+                    } else {
+                        0xffff_ffff
+                    };
+                    self.regs.insert(regs::GRC_EEPROM_DATA.offset, w);
+                    cur = (cur & !regs::eeprom::ADDR_START) | regs::eeprom::ADDR_COMPLETE;
+                }
+                self.regs.insert(off, cur);
             }
             o if o == regs::HOSTCC_MODE.offset => {
                 self.regs.insert(off, v & !regs::hostcc::NOW);
                 if v & regs::hostcc::NOW != 0 && v & regs::hostcc::ENABLE != 0 {
                     self.update_status(cx);
+                }
+            }
+            o if o == regs::RX_CPU_MODE.offset || o == regs::TX_CPU_MODE.offset => {
+                let was_halted = self.reg(off) & regs::cpu::MODE_HALT != 0;
+                self.regs.insert(off, v);
+                if was_halted && v & regs::cpu::MODE_HALT == 0 {
+                    self.cpu_started(off as u32);
+                }
+            }
+            o if o == regs::RX_CPU_PC.offset || o == regs::TX_CPU_PC.offset => {
+                // The PC takes a write only while the CPU is halted.
+                let mode = self.reg(off - regs::cpu::PC as usize);
+                if mode & regs::cpu::MODE_HALT != 0 {
+                    self.regs.insert(off, v);
                 }
             }
             o if o == regs::GRC_RX_CPU_EVENT.offset => {
@@ -1083,6 +1879,20 @@ impl Tg3Model {
             o if o == regs::HOSTCC_FLOW_ATTN.offset => {
                 let cur = self.regs.get(&off).copied().unwrap_or(0);
                 self.regs.insert(off, cur & !v);
+            }
+            o if o == regs::MAC_STATUS.offset => {
+                // The change bits are write-one-to-clear.
+                self.mac_status_latch &= !v;
+            }
+            o if o == regs::SG_DIG_CTRL.offset => {
+                let was = self.sg_hw_autoneg();
+                self.regs.insert(off, v);
+                if v & regs::sg_dig::SOFT_RESET != 0 || !self.sg_hw_autoneg() {
+                    self.sg_done = false;
+                    self.sg_aneg_at = None;
+                } else if !was && self.phy.partner {
+                    self.sg_aneg_at = Some(cx.now() + self.cfg.autoneg_latency);
+                }
             }
             _ => {
                 self.regs.insert(off, v);
@@ -1094,8 +1904,8 @@ impl Tg3Model {
         let phy_addr = (frame >> 21) & 0x1f;
         let reg = ((frame >> 16) & 0x1f) as u8;
         let cmd = (frame >> 26) & 0x3;
-        // The PHY answers at its address only (5717 class: function + 1).
-        if phy_addr != 1 {
+        // The PHY answers at its address only.
+        if phy_addr != self.phy_addr() {
             return (frame & !0x2000_ffff) | 0x1000_0000 | 0xffff;
         }
         match cmd {
@@ -1174,7 +1984,7 @@ impl Tg3Model {
     }
 
     /// The host coalescing engine writes the status block (if enabled)
-    /// with a new tag.
+    /// with a new tag; before the 5705, the statistics block too.
     fn update_status(&mut self, cx: &mut Ctx) {
         if !mode_enabled(&self.regs, regs::HOSTCC_MODE) {
             return;
@@ -1184,6 +1994,21 @@ impl Tg3Model {
         let addr = (hi << 32) | lo;
         if addr == 0 {
             return;
+        }
+        if self.cfg.chip.pre_5705() {
+            let hi = u64::from(self.reg(regs::HOSTCC_STATS_BLK_HOST_ADDR_HIGH.offset));
+            let lo = u64::from(self.reg(regs::HOSTCC_STATS_BLK_HOST_ADDR_LOW.offset));
+            let stats = (hi << 32) | lo;
+            if stats == 0 || self.reg(regs::HOSTCC_STATS_BLK_NIC_ADDR.offset) != sram::STATS_BLK {
+                // The coalescing engine has nowhere to put the statistics.
+                return;
+            }
+            for (&off, &v) in &self.stats64 {
+                let mut w = [0u8; 8];
+                w[0..4].copy_from_slice(&((v >> 32) as u32).to_le_bytes());
+                w[4..8].copy_from_slice(&(v as u32).to_le_bytes());
+                cx.write(BusAddr(stats + off as u64), &w);
+            }
         }
         if self.take(Fault::DmaError) {
             self.status_bits |= SD_STATUS_ERROR;
@@ -1217,15 +2042,30 @@ impl Tg3Model {
         ((hi << 32) | lo, self.sram(at + bdinfo::MAXLEN_FLAGS))
     }
 
+    /// Parts before the 5705 run their DMA engines only with the blocks
+    /// the 5705 lost enabled (`DMAC_MODE`, `MBFREE_MODE`, `RCVLSC_MODE`).
+    fn old_blocks_enabled(&self) -> bool {
+        !self.cfg.chip.pre_5705()
+            || (mode_enabled(&self.regs, regs::DMAC_MODE)
+                && mode_enabled(&self.regs, regs::MBFREE_MODE)
+                && mode_enabled(&self.regs, regs::RCVLSC_MODE))
+    }
+
     fn run_tx(&mut self, cx: &mut Ctx) {
         let enabled = mode_enabled(&self.regs, regs::SNDBDI_MODE)
-            && self.reg(regs::MAC_TX_MODE.offset) & regs::tx_mode::ENABLE != 0;
+            && self.reg(regs::MAC_TX_MODE.offset) & regs::tx_mode::ENABLE != 0
+            && self.old_blocks_enabled();
         if !enabled {
             return;
         }
         let (ring, maxlen) = self.bdinfo(sram::SEND_RCB);
         let size = maxlen >> bdinfo::FLAGS_MAXLEN_SHIFT;
         if ring == 0 || size == 0 {
+            return;
+        }
+        if self.cfg.chip.pre_5705()
+            && self.sram(sram::SEND_RCB + bdinfo::NIC_ADDR) != sram::TX_BUFFER_DESC
+        {
             return;
         }
         let prod = self.reg(regs::MAILBOX_SNDHOST_PROD_IDX_0.offset) % size;
@@ -1237,6 +2077,10 @@ impl Tg3Model {
                 &mut b,
             );
             let bd = TxBd::decode(&b);
+            if self.cfg.chip == Chip::Bcm5701A0 && !self.fix_running {
+                // Without its fix the 5701 A0 moves nothing.
+                return;
+            }
             let f = frame.get_or_insert_with(|| TxFrame {
                 bytes: Vec::new(),
                 flags: bd.flags,
@@ -1251,6 +2095,14 @@ impl Tg3Model {
             self.tx_cons = (self.tx_cons + 1) % size;
             if u32::from(bd.flags) & txflag::END != 0 {
                 let f = frame.take().unwrap_or_else(|| unreachable!());
+                if u32::from(f.flags) & txflag::CPU_PRE_DMA != 0
+                    && self.fw_tso_chip()
+                    && !self.tso_running
+                {
+                    // A TSO frame with no TSO firmware to segment it.
+                    self.tso_dropped += 1;
+                    continue;
+                }
                 self.count_tx(&f.bytes);
                 self.transmitted.push(f);
             }
@@ -1261,6 +2113,8 @@ impl Tg3Model {
     fn bump(&mut self, reg: usize, by: u32) {
         let v = self.stats.entry(reg).or_insert(0);
         *v = v.wrapping_add(by);
+        let t = self.stats64.entry(block_offset(reg)).or_insert(0);
+        *t = t.wrapping_add(u64::from(by));
     }
 
     fn count_tx(&mut self, f: &[u8]) {
@@ -1302,38 +2156,70 @@ impl Tg3Model {
         tg3::wire::nvram::mac_from_regs(hi, lo) == dst
     }
 
-    /// A frame arrives from the wire (without FCS; the model appends it).
-    /// Returns whether a return BD was written.
-    pub fn inject_frame(&mut self, cx: &mut Ctx, frame: &[u8]) -> bool {
-        let enabled = self.presence.is_present()
-            && self.reg(regs::MAC_RX_MODE.offset) & regs::rx_mode::ENABLE != 0
-            && mode_enabled(&self.regs, regs::RCVBDI_MODE)
-            && self.phy.link();
-        if !enabled || !self.accepts(frame) {
-            self.rx_dropped += 1;
-            return false;
-        }
+    /// The producer ring a frame of `len` bytes (with FCS) lands on:
+    /// `(BD address, ring size, consumer, cookie ring)`, or `None` when
+    /// it has no buffer.
+    fn rx_ring_for(&mut self, cx: &mut Ctx, len: usize) -> Option<(RetBd, bool)> {
         let std_hi = u64::from(self.reg(regs::RCVDBDI_STD_BD.offset));
         let std_lo = u64::from(self.reg(regs::RCVDBDI_STD_BD.offset + 4));
         let std_ring = (std_hi << 32) | std_lo;
         let std_size = self.cfg.chip.std_ring();
         let std_prod = self.reg(regs::TG3_RX_STD_PROD_IDX_REG.offset) % std_size;
-        let (ret_ring, ret_maxlen) = self.bdinfo(sram::RCV_RET_RCB);
-        let ret_size = ret_maxlen >> bdinfo::FLAGS_MAXLEN_SHIFT;
-        if std_ring == 0
-            || ret_ring == 0
-            || ret_size != self.cfg.chip.ret_ring()
-            || self.std_cons == std_prod
+        if self.cfg.chip.pre_5705()
+            && self.reg(regs::RCVDBDI_STD_BD.offset + 0xc) != sram::RX_BUFFER_DESC
         {
-            self.rx_dropped += 1;
-            return false;
+            return None;
+        }
+        // The standard ring takes frames that fit its advertised buffer.
+        let std_max = (self.reg(regs::RCVDBDI_STD_BD.offset + 8) >> 2) & 0x3fff;
+        let jmb_flags = self.reg(regs::RCVDBDI_JUMBO_BD.offset + 8);
+        let jumbo_on = self.cfg.chip.jumbo_ring() != 0
+            && jmb_flags & bdinfo::FLAGS_DISABLED == 0
+            && jmb_flags >> bdinfo::FLAGS_MAXLEN_SHIFT == self.cfg.chip.jumbo_ring();
+        let to_jumbo = jumbo_on && len > 1536.min(std_max.max(1536) as usize);
+        if to_jumbo {
+            // The extended BD (USE_EXT_RECV) is what the chip fetches.
+            if jmb_flags & bdinfo::FLAGS_USE_EXT_RECV == 0 {
+                return None;
+            }
+            let hi = u64::from(self.reg(regs::RCVDBDI_JUMBO_BD.offset));
+            let lo = u64::from(self.reg(regs::RCVDBDI_JUMBO_BD.offset + 4));
+            let ring = (hi << 32) | lo;
+            let size = self.cfg.chip.jumbo_ring();
+            let prod = self.reg(regs::TG3_RX_JMB_PROD_IDX_REG.offset) % size;
+            if ring == 0 || self.jmb_cons == prod {
+                return None;
+            }
+            let mut b = [0u8; RXD_SIZE];
+            cx.read(BusAddr(ring + u64::from(self.jmb_cons) * 64 + 32), &mut b);
+            self.jmb_cons = (self.jmb_cons + 1) % size;
+            return Some((RetBd::decode(&b), true));
+        }
+        if std_ring == 0 || self.std_cons == std_prod {
+            return None;
         }
         let mut b = [0u8; RXD_SIZE];
         cx.read(
             BusAddr(std_ring + u64::from(self.std_cons) * RXD_SIZE as u64),
             &mut b,
         );
-        let posted = RetBd::decode(&b);
+        self.std_cons = (self.std_cons + 1) % std_size;
+        Some((RetBd::decode(&b), false))
+    }
+
+    /// A frame arrives from the wire (without FCS; the model appends it).
+    /// Returns whether a return BD was written.
+    pub fn inject_frame(&mut self, cx: &mut Ctx, frame: &[u8]) -> bool {
+        let enabled = self.presence.is_present()
+            && (self.cfg.chip != Chip::Bcm5701A0 || self.fix_running)
+            && self.reg(regs::MAC_RX_MODE.offset) & regs::rx_mode::ENABLE != 0
+            && mode_enabled(&self.regs, regs::RCVBDI_MODE)
+            && self.old_blocks_enabled()
+            && self.link_up();
+        if !enabled || !self.accepts(frame) {
+            self.rx_dropped += 1;
+            return false;
+        }
         let mut data = frame.to_vec();
         let mut type_flags = wrx::flag::END;
         let mut err_vlan = 0u32;
@@ -1345,6 +2231,24 @@ impl Tg3Model {
             data.drain(12..16);
             type_flags |= wrx::flag::VLAN;
             err_vlan |= u32::from(tci);
+        }
+        // The MAC drops what is longer than MAC_RX_MTU_SIZE allows.
+        if frame.len() + 4 > self.reg(regs::MAC_RX_MTU_SIZE.offset) as usize {
+            self.rx_dropped += 1;
+            return false;
+        }
+        let (ret_ring, ret_maxlen) = self.bdinfo(sram::RCV_RET_RCB);
+        let ret_size = ret_maxlen >> bdinfo::FLAGS_MAXLEN_SHIFT;
+        if ret_ring == 0 || ret_size != self.cfg.chip.ret_ring() {
+            self.rx_dropped += 1;
+            return false;
+        }
+        let Some((posted, jumbo)) = self.rx_ring_for(cx, data.len() + 4) else {
+            self.rx_dropped += 1;
+            return false;
+        };
+        if jumbo {
+            type_flags |= wrx::flag::JUMBO;
         }
         let mut csum = 0u32;
         if data.len() >= 34 && data[12..14] == [0x08, 0x00] && matches!(data[23], 6 | 17) {
@@ -1382,7 +2286,6 @@ impl Tg3Model {
             BusAddr(ret_ring + u64::from(self.ret_prod) * RXD_SIZE as u64),
             &ret.encode(),
         );
-        self.std_cons = (self.std_cons + 1) % std_size;
         self.ret_prod = (self.ret_prod + 1) % ret_size;
         self.bump(stat::RX_OCTETS, data.len() as u32);
         let reg = if frame[0..6] == [0xff; 6] {
@@ -1442,32 +2345,33 @@ impl Device for Tg3Model {
 
 /// Configuration space of the model, as a [`PciConfig`] over the
 /// simulation (so it and BAR0's mirror are one store).
+#[derive(Clone, Copy)]
 pub struct ConfigSpace<'s>(pub &'s Sim<Tg3Model>);
 
 impl PciConfig for ConfigSpace<'_> {
     fn read32(&self, offset: u16) -> u32 {
         self.0
-            .with_device(|m, _| m.config_read(offset, Width::W32) as u32)
+            .with_device(|m, _| m.config_read_in(offset, Width::W32) as u32)
     }
     fn write32(&self, offset: u16, value: u32) {
         self.0
-            .with_device(|m, _| m.config_write(offset, Width::W32, u64::from(value)));
+            .with_device(|m, cx| m.config_write_in(cx, offset, Width::W32, u64::from(value)));
     }
     fn read16(&self, offset: u16) -> u16 {
         self.0
-            .with_device(|m, _| m.config_read(offset, Width::W16) as u16)
+            .with_device(|m, _| m.config_read_in(offset, Width::W16) as u16)
     }
     fn read8(&self, offset: u16) -> u8 {
         self.0
-            .with_device(|m, _| m.config_read(offset, Width::W8) as u8)
+            .with_device(|m, _| m.config_read_in(offset, Width::W8) as u8)
     }
     fn write16(&self, offset: u16, value: u16) {
         self.0
-            .with_device(|m, _| m.config_write(offset, Width::W16, u64::from(value)));
+            .with_device(|m, cx| m.config_write_in(cx, offset, Width::W16, u64::from(value)));
     }
     fn write8(&self, offset: u16, value: u8) {
         self.0
-            .with_device(|m, _| m.config_write(offset, Width::W8, u64::from(value)));
+            .with_device(|m, cx| m.config_write_in(cx, offset, Width::W8, u64::from(value)));
     }
 }
 
@@ -1477,7 +2381,13 @@ mod tests {
 
     #[test]
     fn physid_inverts_compose() {
-        for c in [Chip::Bcm5720, Chip::Bcm5761, Chip::Bcm5751] {
+        for c in [
+            Chip::Bcm5720,
+            Chip::Bcm5761,
+            Chip::Bcm5751,
+            Chip::Bcm5704,
+            Chip::Bcm5906,
+        ] {
             let (a, b) = physid(c.phy_id());
             assert_eq!(tg3::phy::compose_id(a, b), c.phy_id());
         }
@@ -1489,5 +2399,13 @@ mod tests {
         assert_eq!(m.config_read(0, Width::W16), 0x14e4);
         assert_eq!(m.config_read(0xf4, Width::W32), 0x0572_0000);
         assert_eq!(m.config_read(0x68, Width::W32) >> 16, 0xf000);
+    }
+
+    #[test]
+    fn block_offsets_follow_the_struct() {
+        assert_eq!(block_offset(stat::RX_OCTETS), 0x100);
+        assert_eq!(block_offset(stat::RX_UCAST), 0x118);
+        assert_eq!(block_offset(stat::TX_OCTETS), 0x308);
+        assert_eq!(block_offset(stat::TX_UCAST), 0x3e0);
     }
 }

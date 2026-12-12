@@ -1,4 +1,4 @@
-//! The data path over the register sets whose bring-up is a gap:
+//! The data path over the two newer register sets, without bring-up:
 //! RTL8852C's HAXI layout (v1 address info) and RTL8922A's BE layout
 //! (`rx_ring_eq_is_full`, RX tags, no `FS` bit, BE RX descriptors). The
 //! rings are programmed with `Controller::program_rings` and DMA enabled

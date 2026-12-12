@@ -8,6 +8,7 @@ use hw::time::{ms, us};
 use hw::wait::Bound;
 use hw::{PciKey, Window};
 use sim::{DMA_BASE, DmaBuffer, Sim, SimDma, SimMmio};
+use tg3::chip::Class;
 use tg3::ctrl::{Config, Controller, Timeouts};
 use tg3::rx::RxQueue;
 use tg3::status::StatusBlock;
@@ -92,23 +93,46 @@ pub fn bring_up(sim: &S, ctrl: &mut Ctrl) -> [u8; 6] {
     mac
 }
 
-/// Rings and the status block for `ctrl`, over fresh DMA.
+/// Rings and the status block for `ctrl`, over fresh DMA: a statistics
+/// block on a part before the 5705, the jumbo ring at a jumbo MTU.
 pub fn rings(sim: &S, ctrl: &Ctrl) -> (Sb, Tx, RxQ) {
-    let sb = StatusBlock::new(sim.alloc(0x50, 64)).expect("status block");
+    rings_for(sim, ctrl)
+}
+
+/// [`rings`] over any register handle.
+pub fn rings_for<M: hw::Mmio + Clone>(
+    sim: &S,
+    ctrl: &Controller<M>,
+) -> (Sb, TxQueue<Dma, M>, RxQueue<Dma, M>) {
+    let mut sb = StatusBlock::new(sim.alloc(0x50, 64)).expect("status block");
+    if !ctrl.chip().has(Class::PLUS_5705) {
+        sb = sb
+            .with_stats(sim.alloc(tg3::wire::stats::HW_STATS_SIZE, 64))
+            .expect("stats block");
+    }
     let tx = ctrl.tx_queue(sim.alloc(Tx::BYTES, 64)).expect("tx ring");
     let r = ctrl.chip().rings;
-    let rx = ctrl
-        .rx_queue(
-            sim.alloc(RxQ::std_bytes(r.std), 64),
-            sim.alloc(RxQ::ret_bytes(r.ret), 64),
-        )
-        .expect("rx rings");
+    let std = sim.alloc(RxQ::std_bytes(r.std), 64);
+    let ret = sim.alloc(RxQ::ret_bytes(r.ret), 64);
+    let rx = if ctrl.jumbo_ring() {
+        ctrl.rx_queue_jumbo(std, sim.alloc(RxQ::jumbo_bytes(r.jumbo), 64), ret)
+    } else {
+        ctrl.rx_queue(std, ret)
+    }
+    .expect("rx rings");
     (sb, tx, rx)
 }
 
 pub fn rx_buffers(sim: &S, n: u32) -> Vec<Dma> {
-    (0..n).map(|_| sim.alloc(BUF, 64)).collect()
+    rx_buffers_of(sim, n, BUF)
 }
+
+pub fn rx_buffers_of(sim: &S, n: u32, size: usize) -> Vec<Dma> {
+    (0..n).map(|_| sim.alloc(size, 64)).collect()
+}
+
+/// Jumbo buffers posted in tests.
+pub const JUMBO_PENDING: u32 = 16;
 
 /// Everything a live interface has.
 pub struct Live {
@@ -118,16 +142,53 @@ pub struct Live {
     pub tx: Tx,
     pub rx: RxQ,
     pub bufs: Vec<Dma>,
+    pub jbufs: Vec<Dma>,
     pub irq: IrqHandle<Mm>,
 }
 
 /// Bring up, open, and wait for the link.
 pub fn live(cfg: ModelConfig) -> Live {
-    let (sim, mut ctrl) = world(cfg);
+    live_mtu(cfg, 1500)
+}
+
+/// [`live`] at `mtu`.
+pub fn live_mtu(cfg: ModelConfig, mtu: u32) -> Live {
+    live_with(cfg, |c| c.mtu = mtu, None)
+}
+
+/// A firmware image for the controller and the model: the same bytes.
+pub fn firmware(need: tg3::wire::fw::Need, words: u32) -> &'static [u8] {
+    Box::leak(tg3_model::synthetic_firmware(need, words).into_boxed_slice())
+}
+
+/// [`live`] with the configuration adjusted by `tune` and, when given, the
+/// caller's firmware image handed to the controller.
+pub fn live_with(
+    cfg: ModelConfig,
+    tune: impl FnOnce(&mut Config),
+    fw: Option<&'static [u8]>,
+) -> Live {
+    let sim = Sim::new(Tg3Model::new(cfg), DMA_BASE);
+    let mut config = config_for(&sim);
+    config.rx_jumbo_pending = JUMBO_PENDING;
+    tune(&mut config);
+    let mut ctrl = world_with(&sim, config);
+    if let Some(fw) = fw {
+        ctrl = ctrl.with_firmware(fw);
+    }
     bring_up(&sim, &mut ctrl);
     let (mut sb, mut tx, mut rx) = rings(&sim, &ctrl);
-    let bufs = rx_buffers(&sim, PENDING);
+    let bufs = rx_buffers_of(&sim, PENDING, ctrl.rx_std_map_size() as usize);
     assert_eq!(rx.fill(bufs.iter().map(DmaBuffer::bus_addr)), PENDING);
+    let jbufs = if ctrl.jumbo_ring() {
+        rx_buffers_of(&sim, JUMBO_PENDING, tg3::wire::rx::RX_JMB_MAP_SZ as usize)
+    } else {
+        Vec::new()
+    };
+    assert_eq!(
+        rx.fill_jumbo(jbufs.iter().map(DmaBuffer::bus_addr)),
+        jbufs.len() as u32
+    );
     let pci = ConfigSpace(&sim);
     sim.run(ctrl.up(&sim, &pci, &mut sb, &mut tx, &mut rx))
         .expect("up");
@@ -139,6 +200,7 @@ pub fn live(cfg: ModelConfig) -> Live {
         tx,
         rx,
         bufs,
+        jbufs,
         irq,
     };
     l.wait_link().expect("link");
@@ -152,9 +214,14 @@ impl Live {
 
     /// Run the poll loop's link half every 50 ms of virtual time until the
     /// link is up (or 5 s): on `SD_STATUS_LINK_CHG`, acknowledge it and
-    /// run `check_link` in the control context (`tg3_poll_link()`).
+    /// run `check_link` in the control context (`tg3_poll_link()`); once a
+    /// second the timer's `poll_link`.
     pub fn wait_link(&mut self) -> Result<bool, Error> {
-        for _ in 0..100 {
+        for i in 0..100 {
+            if i % 20 == 19 {
+                let pci = ConfigSpace(&self.sim);
+                self.sim.run(self.ctrl.poll_link(&self.sim, &pci))?;
+            }
             if self.ctrl.link().up {
                 return Ok(true);
             }
@@ -197,14 +264,24 @@ impl Live {
     pub fn buf_at(&self, addr: hw::BusAddr) -> &Dma {
         self.bufs
             .iter()
+            .chain(self.jbufs.iter())
             .find(|b| b.bus_addr() == addr)
             .expect("address is one of ours")
     }
 
-    /// Post the buffer of `r` again and publish.
+    /// Post the buffer of `r` again (on its ring) and publish.
     pub fn repost(&mut self, r: &Rx) {
-        let Rx::Frame { addr, .. } = *r else { return };
-        self.rx.post(&self.sim, addr).expect("ring has room");
+        let Rx::Frame { addr, ring, .. } = *r else {
+            return;
+        };
+        match ring {
+            tg3::RxRing::Std => {
+                self.rx.post(&self.sim, addr).expect("ring has room");
+            }
+            tg3::RxRing::Jumbo => {
+                self.rx.post_jumbo(addr).expect("ring has room");
+            }
+        }
         self.rx.finish(&self.sim);
     }
 }

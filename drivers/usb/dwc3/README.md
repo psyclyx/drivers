@@ -5,9 +5,10 @@ Synopsys DesignWare USB3 dual-role controller (`drivers/usb/dwc3`: DWC_usb3,
 DWC_usb31, DWC_usb32/DWC_usb4) over [`pure-hw`](../../../base/hw): core
 bring-up, the event buffer and its `GEVNTCOUNT` handshake, the dual-role
 switch, device ("gadget") mode with every endpoint command, TRB rings as
-data-path values and the control endpoint's SETUP/DATA/STATUS machine, and
-the PCI glue tables (`dwc3-pci.c`, `dwc3-haps.c`). No allocation, no locks,
-no atomics, no `unsafe`.
+data-path values (bulk, interrupt, isochronous started by frame number,
+bulk streams), TX FIFO resizing, the control endpoint's SETUP/DATA/STATUS
+machine, and the PCI glue tables (`dwc3-pci.c`, `dwc3-haps.c`). No
+allocation, no locks, no atomics, no `unsafe`.
 
 In host role the controller *is* an xHCI: dwc3 selects the role, powers
 the root ports off and hands the xHCI register window
@@ -32,11 +33,13 @@ switch). QEMU has no DWC3 device model: the crate is model-only (roadmap
 | Endpoint commands as values (`EpCmd` → `DEPCMDPAR0..2` + `DEPCMD`, the No Response Update Transfer, `CmdStatus`, `CmdDone` with the resource index), `dwc3_gadget_set_ep_config()`'s parameters (`EpConfig`), generic commands, the SET_SEL payload and periodic parameter | `wire/cmd.rs` |
 | `dwc3_core_is_valid()` (`Version` with `DWC3_VER_IS`/`_PRIOR`/`_WITHIN`/`VER_TYPE_IS_WITHIN` and every revision constant), `GHWPARAMS0..9` decode, `dwc3_gadget_setup_nump()`, `dwc3_ref_clk_period()`'s fixed-point arithmetic, `dwc3_check_params()`, `__dwc3_gadget_set_speed()`'s `DCFG.SPEED`, Connect Done speeds, `dwc3_has_imod()` | `wire/hwparams.rs` |
 | `dwc3_config_threshold()`'s three register layouts | `wire/threshold.rs` |
+| Isochronous (micro)frame arithmetic: `DWC3_ALIGN_FRAME()`, the XferNotReady frame refreshed from `DSTS.SOFFN` with its 14-bit rollover, the attempt schedule ("at least 500us"), STAR 9001202023's probe frames and the bits-15:14 decision table, the high-speed `PCM1` packet count, `usb_endpoint_maxp_mult()` | `wire/isoc.rs` |
+| TX FIFO sizing: `dwc3_gadget_calc_tx_fifo_size()` (before/after 2.90a), `dwc3_gadget_calc_ram_depth()` (single-port RAM), the per-endpoint want (burst, mult, two for USB 2 bulk, `tx-fifo-max-num`), `dwc3_gadget_resize_tx_fifos()`'s placement as a `FifoBudget`, `dwc3_gadget_check_config()` | `wire/fifo.rs` |
 | The `snps,*` properties of `dwc3_get_properties()` as a `Quirks` set (35 booleans) and `Properties` values with Linux's defaults; `dwc3_pci_id_table` (40 Intel ids + AMD NL and Mendocino, with their software nodes, the BXT `_DSM` and Baytrail ULPI-refclock notes) and `dwc3_haps_id_table` (with the class match) → `Board` | `quirks.rs` |
 | `Controller`: attach (`dwc3_core_is_valid`, `dwc3_cache_hwparams`, `dwc3_get_num_ports` for host-only cores, `dwc3_get_dr_mode`, `dwc3_check_params`, no writes), `init` (`dwc3_core_init`: SS/HS PHY interface setup with every PHY quirk, ULPI transceiver delay, core soft reset with the version's bound and the DWC_usb31 PHY delay, GUID, `dwc3_core_setup_global_control` with its STARs, power-down scale, frame length and reference clock, SoC bus request info, the event buffer, `GUCTL1/2/3` and `LLUCTL` workarounds, thresholds), `start` (`dwc3_core_init_mode`), `set_role` (`__dwc3_set_mode` with `GCTL.CORESOFTRESET`, event buffer cleanup/setup, `dwc3_host_init`: root ports powered off, `xhci-plat` properties, `GUCTL3.SPLITDISABLE`; `dwc3_host_exit`), `host_started` (`dwc3_xhci_plat_start`), `exit` (`dwc3_core_exit_mode`), the error-recovery ladder (`dwc3_err_recovery_work`, `DWC3_ERR_RECOVERY_MAX`) | `ctrl.rs` |
 | `EventBuffer` (`dwc3_event_buffers_setup`/`_cleanup`, a `Batch` of events read in place, acknowledged and unmasked on drop, IMOD re-armed) and `IrqHandle::take_irq` (`dwc3_check_event_buf`: count, mask, the count-overflow recovery) | `event.rs` |
-| `Gadget`: `DEPCMD` as submit/poll + `async command` with the `GUSB2PHYCFG` `SUSPHY`/`ENBLSLPM` bracket (`PhyGuard`), generic commands, `connect` (`dwc3_gadget_soft_connect`: soft reset, event buffer, `__dwc3_gadget_start`: IMOD, NUMP, `IGNSTRMPP`, MST, `DEPSTARTCFG`, ep0/ep1, first SETUP, `DEVTEN`, PHY suspend; `dwc3_gadget_run_stop` with the speed), `disconnect` (`dwc3_gadget_soft_disconnect`: delayed status, the SETUP-phase wait, Run/Stop with the events acknowledged meanwhile), the device events (reset with its STARs and stall clearing, Connect Done with USB 2 LPM/HIRD/NYET, disconnect with the link state request, link state change, suspend, wakeup), the ep0 machine (`dwc3_ep0_*`: SETUP inspection, GET_STATUS, SET/CLEAR_FEATURE for device/interface/endpoint incl. U1/U2 and test mode, SET_ADDRESS, SET_CONFIGURATION with `DEPSTARTCFG` 2 and U1/U2 accept, SET_SEL with `SET_PERIODIC_PAR`, SET_ISOCH_DELAY, delegation, data stages with the bounce buffer for unaligned OUT and ZLPs, status stages, delayed status, wrong-direction and setup-pending stalls, stall and restart), endpoint `enable`/`disable`/`flush`/`kick`/`poll_start`/`dequeue`/`set_halt`/`set_wedge`/`clear_halt`/`finish_clear_halt` | `gadget.rs` |
-| `Endpoint<D, N>`: the ring with its Link TRB, `queue` (linear and scatter-gather, `CSP`, `ISP_IMI`, `IOC`/`no_interrupt`, `CHN`, the extra bounce TRB: `RequestShape`), `on_event` (reclaim exactly as `dwc3_gadget_ep_reclaim_completed_trb`, HWO cleared by software on short chains, bounce TRBs skipped, cancelled requests skipped after End Transfer, the pending clear stall) | `ep.rs` |
+| `Gadget`: `DEPCMD` as submit/poll + `async command` with the `GUSB2PHYCFG` `SUSPHY`/`ENBLSLPM` bracket (`PhyGuard`), generic commands, `connect` (`dwc3_gadget_soft_connect`: soft reset, event buffer, `__dwc3_gadget_start`: IMOD, NUMP, `IGNSTRMPP`, MST, `DEPSTARTCFG`, ep0/ep1, first SETUP, `DEVTEN`, PHY suspend; `dwc3_gadget_run_stop` with the speed), `disconnect` (`dwc3_gadget_soft_disconnect`: delayed status, the SETUP-phase wait, Run/Stop with the events acknowledged meanwhile), the device events (reset with its STARs and stall clearing, Connect Done with USB 2 LPM/HIRD/NYET, disconnect with the link state request, link state change, suspend, wakeup), the ep0 machine (`dwc3_ep0_*`: SETUP inspection, GET_STATUS, SET/CLEAR_FEATURE for device/interface/endpoint incl. U1/U2 and test mode, SET_ADDRESS, SET_CONFIGURATION with `DEPSTARTCFG` 2 and U1/U2 accept, SET_SEL with `SET_PERIODIC_PAR`, SET_ISOCH_DELAY, delegation, data stages with the bounce buffer for unaligned OUT and ZLPs, status stages, delayed status, wrong-direction and setup-pending stalls, stall and restart), endpoint `enable` (TX FIFO resize, stream-capable `DEPCFG`, the no-op Start Transfer for bulk/interrupt, ended at once for streams; isochronous never prestarted)/`disable`/`flush`/`kick` (No Response Update; a responding Update on isochronous; Start Transfer with the stream id; `DWC3_EP_WAIT_TRANSFER_COMPLETE`)/`poll_start`/`dequeue`/`set_halt`/`set_wedge`/`clear_halt`/`finish_clear_halt` (refused on isochronous); `start_isoc` (`__dwc3_gadget_start_isoc`: `DWC3_EP_PENDING_REQUEST`, the DSTS refresh, `DWC3_ISOC_MAX_RETRIES` Start Transfers into the future on Bus Expiry then End Transfer, a failing start giving the requests back; `dwc3_gadget_start_isoc_quirk` for DWC_usb31 ≤ 1.70a at USB 2 speeds unless `snps,dis-start-transfer-quirk`), `end_transfer`, `restart_stream` (`dwc3_nostream_work`: primed / ignore-next / wait-transfer-complete checks, `DGCMD` Set Endpoint Prime on DWC_usb32 1.00a+, else End Transfer and the delayed start), `check_config` and the `GTXFIFOSIZ` clear at SET_CONFIGURATION (`tx-fifo-resize`) | `gadget.rs` |
+| `Endpoint<D, N>`: the ring with its Link TRB, `queue` (linear and scatter-gather, `CSP`, `ISP_IMI`, `IOC`/`no_interrupt`, `CHN`, the extra bounce TRB: `RequestShape`; isochronous `ISOCHRONOUS_FIRST`/`ISOCHRONOUS` TRBs with `PCM1` at high speed; stream id in `SID_SOFN`, `LST` and MST's `CSP`: `TrbFlags`), `on_event` (reclaim exactly as `dwc3_gadget_ep_reclaim_completed_trb`, HWO cleared by software on short chains, bounce TRBs skipped, cancelled requests skipped after End Transfer, the pending clear stall; the isochronous frame from XferNotReady/XferInProgress and each request's `frame_number` from `SID_SOFN`, `-EXDEV`, the dry-ring End Transfer; XferComplete ending a stream's transfer; StreamEvt Found/Prime/NoStream and `DWC3_EP_IGNORE_NEXT_NOSTREAM`), `with_streams` | `ep.rs` |
 
 ### Linux files covered
 
@@ -50,7 +53,7 @@ switch). QEMU has no DWC3 device model: the crate is model-only (roadmap
 `dwc3_config_threshold`, `dwc3_core_init`, `dwc3_core_init_mode`,
 `dwc3_core_exit_mode`, `dwc3_get_properties`, `dwc3_has_imod`,
 `dwc3_check_params`, `dwc3_get_num_ports`), `gadget.c` (everything above
-except isochronous, streams, TX FIFO resizing, remote wakeup and PM),
+except remote wakeup and PM),
 `gadget.h`, `ep0.c` (all of it), `drd.c` (`dwc3_usb_role_switch_set`,
 `dwc3_setup_role_switch`, `dwc3_drd_notifier` as `set_role`; not the OTG
 block), `host.c` (`dwc3_power_off_all_roothub_ports`, `dwc3_host_init`'s
@@ -103,6 +106,37 @@ properties, `dwc3_xhci_plat_start`, `dwc3_host_exit`), `dwc3-pci.c` and
   (`Unsupported(Role)`) where Linux's kernel config would; OTG without a
   role switch or cable notifier needs the OTG block, which is not
   implemented (`Unsupported(OtgBlock)`).
+* **Isochronous and stream follow-ups are the endpoint owner's.** Linux
+  reacts to an endpoint event inside `dwc3_endpoint_interrupt()` with
+  `dwc->lock` held; here `Endpoint::on_event` touches no register and
+  says what is due in its `EpUpdate`: `start_isoc` (XferNotReady with
+  the frame: call `Gadget::start_isoc`), `end_transfer` (the isochronous
+  ring ran dry), `restart` (a stream's transfer completed or an End
+  Transfer finished with requests behind it: `kick`), `nostream` (call
+  `restart_stream` after `Timeouts::nostream_restart`; Linux's delayed
+  work, and as in Linux a prime meanwhile makes it a no-op). A request
+  Linux's completion callback would re-queue before the dry check is
+  queued by the owner after `on_event`; `end_transfer` is then only
+  advice: queue and kick instead, unless the interval was missed
+  (`Status::MissedIsoc`), when Linux ends the transfer anyway.
+* `start_isoc` does not restart a transfer that is started or ending
+  (Linux would issue a Start Transfer that fails with No Resource);
+  it ignores an XferNotReady while disconnected as Linux does.
+* **Stream endpoints refuse to queue behind an `is_last` request**
+  (`Invalid::StreamTransfer`) on cores without multi-stream transfers:
+  Linux keeps such requests on `pending_list` ("Don't prepare beyond a
+  transfer") until XferComplete; here every queued request is on the
+  ring, so the caller retries after the completion.
+* After enable, a stream endpoint's NoStream (caused by ending the no-op
+  transfer) schedules a restart that finds `IGNORE_NEXT_NOSTREAM` set. In
+  Linux a second NoStream before that work runs does not reschedule it,
+  so a stream rejected in the first `nostream_restart` waits for the
+  host's prime; the owner here may reschedule, and the tests wait the
+  first one out.
+* TX FIFO resizing reads `GTXFIFOSIZ(0)` once per endpoint where Linux
+  reads it twice on single-port-RAM cores; `check_config` is the
+  composite layer's call (`usb_gadget_check_config()`), the clear runs at
+  SET_CONFIGURATION in the Address state, as in `ep0.c`.
 * `GUID` gets `"pure"` instead of `LINUX_VERSION_CODE`.
 
 ## Layout and ownership
@@ -110,14 +144,14 @@ properties, `dwc3_xhci_plat_start`, `dwc3_host_exit`), `dwc3-pci.c` and
 ```text
 src/lib.rs        crate docs: layers, ownership, concurrency, waiting, Lifecycle, kernel wiring
 src/regs.rs       hw::regs! map DWC3 and bitfields; the xHCI registers host.c touches
-src/wire/         trb, event, cmd, hwparams, threshold (pure)
+src/wire/         trb, event, cmd, hwparams, threshold, isoc, fifo (pure)
 src/quirks.rs     Quirks (flags!), Properties, Board, the PCI tables, board_for
 src/ctrl.rs       Config/Timeouts/Retries, State (staged!), Detected, Controller, Role/RoleChange,
                   XhciHandoff/XhciProps, soft_reset, enable_susphy, count_ports, Escalation
 src/event.rs      EventBuffer, Batch, IrqHandle, Irq
 src/gadget.rs     Gadget, GadgetInfo, GadgetState (staged!), UsbState, PhyGuard, Handled, Setup,
-                  Delegated, Reply, Ep0Done, Kick, ClearHalt, Submitted
-src/ep.rs         Endpoint<D, N>, Request, RequestShape, Completion, Status, EpUpdate
+                  Delegated, Reply, Ep0Done, Kick, IsocStart, ClearHalt, Submitted
+src/ep.rs         Endpoint<D, N>, Request, RequestShape, TrbFlags, Completion, Status, EpUpdate
 src/proofs.rs     Kani harnesses
 model/            pure-dwc3-model: Dwc3Model (sim::Device), ModelConfig, Fault, HostResult, pci_config
 ```
@@ -143,15 +177,17 @@ ring per endpoint, all given back by `into_buffer`.
 | `wire::cmd` | T3 | proptests of every `DEPCFG` field and command encoding; Linux's ep0 and bulk parameters pinned; Kani `ep_config_fields`, `command_encoding`, `sel_and_connect_speed` |
 | `wire::hwparams` | T3 | unit tests (identification of every IP, NUMP, 19.2 MHz reference clock, `dwc3_check_params`); proptests; Kani `nump_bounded`, `ref_clk_fields_fit`, `version_comparisons` |
 | `wire::threshold`, `ctrl::power_down_scale` | T3 | proptest; Kani `threshold_keeps_other_bits`, `power_down_scale_field_only` |
-| `ep::RequestShape`, `gadget::PhyGuard` | T3 | proptest of the bracket; Kani `request_shape` (every packet size), `phy_guard_balanced` |
+| `ep::RequestShape`, `ep::TrbFlags`, `gadget::PhyGuard` | T3 | proptests of the bracket, every TRB control-word combination, isochronous shapes ignoring `zero`; unit tests of high-speed isochronous TRBs (`PCM1`), the reported frame, stream TRBs (`SID_SOFN`, `LST`, MST's `CSP`), StreamEvt priming; Kani `request_shape` (every packet size), `request_shape_isoc`, `trb_flags_rules`, `phy_guard_balanced` |
+| `wire::isoc`, `wire::fifo` | T3 | Linux's worked values; proptests (alignment, refresh never backwards, the probe decision against a model of the erratum, FIFOs inside the RAM); Kani `isoc_align_frame`, `isoc_refresh_frame`, `isoc_quirk_combo`, `isoc_pcm1`, `fifo_resize_in_ram` |
 | `quirks` | T1 | 40 Intel ids, unique; AMD, Mendocino, HAPS (class match) rows |
-| `Controller`, `EventBuffer`, `Gadget`, `Endpoint` against the model | T2 | `tests/gadget.rs` (12: bring-up registers, high-speed and SuperSpeed enumeration, driver-answered GET_STATUS, U1 enable, SET_SEL, unsupported requests stalling and ep0 recovering, an unaligned OUT data stage through the bounce buffer, bulk OUT short/aligned/unaligned, bulk IN with and without ZLP, 300 transfers round the ring, halt and clear through ep0, dequeue through End Transfer, bus reset and disconnect, soft disconnect and reconnect, a failing command), `tests/role.rs` (7: role switch device → host → device with `pure-xhci` halting and resetting over the handed-off window, host `dr_mode`, host-only port counting, gadget-only refusal, no role switch on Intel ids, OTG without a role source, AMD Mendocino), `tests/faults.rs` (12: not a DWC3, gone at attach, stuck soft reset, DWC_usb31 1.70a/1.90a reset bounds and workarounds, Run/Stop never running or halting, a stuck endpoint command with the PHY bracket restored, the IRQ mask handshake, event-count overflow and the recovery ladder, AMD PHY quirks, version workarounds, clock/bus properties), `tests/prop.rs` (random sequences of OUT/IN transfers, lengths around packet boundaries, 1-3 segment requests, ZLPs) |
-| audits | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` clean over bring-up, enumeration, an OUT data stage, endpoint enable, bulk OUT and IN, a dequeue, flush and soft disconnect; surprise removal at every one of the 243 register accesses of bring-up + connect + bus reset + GET_DESCRIPTOR + SET_ADDRESS ends `Gone`, or `Ok` only past the last read |
+| `Controller`, `EventBuffer`, `Gadget`, `Endpoint` against the model | T2 | `tests/gadget.rs` (12: bring-up registers, high-speed and SuperSpeed enumeration, driver-answered GET_STATUS, U1 enable, SET_SEL, unsupported requests stalling and ep0 recovering, an unaligned OUT data stage through the bounce buffer, bulk OUT short/aligned/unaligned, bulk IN with and without ZLP, 300 transfers round the ring, halt and clear through ep0, dequeue through End Transfer, bus reset and disconnect, soft disconnect and reconnect, a failing command), `tests/role.rs` (7: role switch device → host → device with `pure-xhci` halting and resetting over the handed-off window, host `dr_mode`, host-only port counting, gadget-only refusal, no role switch on Intel ids, OTG without a role source, AMD Mendocino), `tests/faults.rs` (12: not a DWC3, gone at attach, stuck soft reset, DWC_usb31 1.70a/1.90a reset bounds and workarounds, Run/Stop never running or halting, a stuck endpoint command with the PHY bracket restored, the IRQ mask handshake, event-count overflow and the recovery ladder, AMD PHY quirks, version workarounds, clock/bus properties), `tests/prop.rs` (random sequences of OUT/IN transfers, lengths around packet boundaries, 1-3 segment requests, ZLPs), `tests/isoc.rs` (8: high-speed IN started from XferNotReady at an interval-aligned frame and refilled with Update Transfer, each request's frame, the dry-ring End Transfer; SuperSpeed OUT one packet per microframe; XferNotReady with nothing queued then `Kick::IsocStart`; five Bus Expiries, End Transfer and the restart on the next XferNotReady; a missed interval `-EXDEV`; STAR 9001202023 with the true bits 'b00, 'b01, 'b10; the wrong bits without the workaround; no halts), `tests/streams.rs` (5: IN stream found and ended by `LST`, then the next stream; refusal behind `is_last`; OUT stream; a priming host; a host that never primes and Linux's End Transfer restart; DWC_usb32 Set Endpoint Prime), `tests/fifo.rs` (3: `check_config`, the SET_CONFIGURATION clear and the resized FIFO after ep0's with one and two packets, untouched without the property). The model refuses (and the tests assert none of) isochronous Start Transfer without XferNotReady, an interval not starting `ISOCHRONOUS_FIRST`, stream ids not matching the TRBs, FIFOs outside the RAM |
+| audits | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` clean over bring-up, enumeration, an OUT data stage, endpoint enable, bulk OUT and IN, a dequeue, flush and soft disconnect; and over an isochronous IN transfer (XferNotReady start, Update Transfer refills, the dry-ring End Transfer) and a bulk stream from enable to `LST`; surprise removal at every one of the 243 register accesses of bring-up + connect + bus reset + GET_DESCRIPTOR + SET_ADDRESS ends `Gone`, or `Ok` only past the last read |
 | futures | T1 | `tests/send.rs`: every control future `Send` over `PresetMmio`/`ZeroMmio` + `HostDma` + `NopHal` |
-| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the unit, gadget, fault and role tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-dwc3 --lib --test gadget --test faults --test role`) |
+| everything | T0 | `forbid(unsafe_code)`, clippy pedantic clean, `wasm32-unknown-unknown` and `x86_64-unknown-none`; Miri clean on the unit, gadget, fault, role, isoc, streams and fifo tests (`PROPTEST_CASES=4 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-dwc3 --lib --test gadget --test faults --test role --test isoc --test streams --test fifo`) |
 
-Counts: 30 unit tests (13 proptests), 35 integration tests (12 gadget,
-7 role, 12 faults, 1 property, 2 audit, 1 send), 1 model unit test, 14 Kani
+Counts: 42 unit tests (19 proptests), 52 integration tests (12 gadget,
+7 role, 12 faults, 1 property, 3 audit, 1 send, 8 isoc, 5 streams, 3
+fifo), 1 model unit test, 21 Kani
 harnesses (`scripts/kani.sh -p dwc3`).
 
 ### What the audits found (fixed, each with its test as the regression)
@@ -166,13 +202,20 @@ harnesses (`scripts/kani.sh -p dwc3`).
 * The PHY bracket's restore read `GUSB2PHYCFG` as all ones after a
   removal, ORed the saved bits in and wrote it back, and the command
   reported success: the bracket now reports `Gone`.
+* (Found by `tests/streams.rs`, not an audit.) A Start Transfer `kick`
+  left uncollected was collected after the stream's transfer had already
+  ended with XferComplete, and marked the endpoint started again, so the
+  next stream got an Update Transfer instead of a Start. The endpoint now
+  records that the transfer was superseded (`start_superseded`).
 
 ### Control-future sizes
 
 `tests/send.rs` (debug, `NopHal`, `ZeroMmio`/`PresetMmio`, `HostDma`):
 `Controller::init` 592 bytes, `start` 504, `set_role` 472;
-`Gadget::connect` 768, `disconnect` 992, `handle` 672, `reply` 488,
-`enable` 344, `disable` 424, `clear_halt` 400, `dequeue` 384.
+`Gadget::connect` 808, `disconnect` 1032, `handle` 712, `reply` 528,
+`enable` 488, `disable` 472, `clear_halt` 480, `dequeue` 464,
+`start_isoc` 592, `end_transfer` 456, `restart_stream` 472. `Endpoint<_, 16>`
+is 4560 bytes, `Gadget` 2616.
 
 ### Benchmarks
 
@@ -193,20 +236,30 @@ probe:     cfg = Config::for_pci(PciKey::read_from(&pci))?  (or Config::new(Prop
 irq:       if irq.take_irq() == Irq::Events { wake the event task }        // Overflow => ctrl.escalation(..)
 events:    for e in ev.batch(hal)? { match g.handle(hal, e).await? {
              Setup(s)       => g.reply(hal, Reply::In{..} | Out{..} | Status | Stall).await?
-             Endpoint(e)    => owner(e.ep).on_event(&e, &mut complete)  (clear_stall_due => g.finish_clear_halt)
+             Endpoint(e)    => u = owner(e.ep).on_event(&e, &mut complete)
+                               clear_stall_due => g.finish_clear_halt; restart => g.kick
+                               start_isoc => g.start_isoc(..); end_transfer => g.end_transfer(..)
+                               nostream => after Timeouts::nostream_restart, g.restart_stream(..)
              Reset | Disconnected => g.flush(hal, &mut ep, &mut complete).await? for each ep
              .. } }
-configure: ep = Endpoint::new(dma(4096), desc, max_burst)?; g.enable(hal, &mut ep).await?
-data:      ep.queue(hal, &Request::new(&segments, cookie))?; g.kick(hal, &mut ep)?
+configure: g.check_config(in_eps)?   (tx-fifo-resize)
+           ep = Endpoint::new(dma(4096), desc, max_burst)?[.with_streams()?]; g.enable(hal, &mut ep).await?
+data:      ep.queue(hal, &Request::new(&segments, cookie)[.on_stream(id, is_last)])?; g.kick(hal, &mut ep)?
+           isochronous: Kick::IsocWait (XferNotReady will start it) or Kick::IsocStart => g.start_isoc(..)
 roles:     flush/disable endpoints; g.disconnect(hal, &mut ev, &mut deliver).await?
            ctrl.set_role(hal, Role::Host | Role::Device, &mut ev).await?
 ```
 
 ## Known gaps
 
-* Isochronous endpoints (and the START TRANSFER frame workaround,
-  `DWC3_EP_DELAY_START` for isoc), bulk streams, TX FIFO resizing
-  (`tx-fifo-resize`), multi-port and multi-interrupter event buffers.
+* Multi-port and multi-interrupter event buffers.
+* Isochronous: a request is one service interval (Linux's model too);
+  `usb_gadget_frame_number()` (`__dwc3_gadget_get_frame`) is not exposed
+  beyond the frame each completion reports. Stream endpoints: the
+  `DWC3_EP_PENDING_REQUEST`-style deferral of requests behind `is_last`
+  is the caller's (`Invalid::StreamTransfer`). The model's host is one
+  transfer at a time (a front-of-queue isochronous or stream transfer
+  blocks the others) and does not model stream ERDY timing.
 * The OTG block (`dwc3_otg_*`, ID-pin events); roles come from the
   caller (a role switch or cable notifier, as `usb-role-switch`/extcon).
 * `DWC3_EP_DELAY_STOP` (End Transfer while a SETUP is yet to be DMA'd

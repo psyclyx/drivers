@@ -185,6 +185,9 @@ pub fn tx_dtype(b: &[u8; TX_DESC_SIZE]) -> u64 {
 
 /// `ICE_TX_CTX_DESC_TSO`.
 pub const CTX_CMD_TSO: u64 = 0x01;
+/// `ICE_TX_CTX_DESC_IL2TAG2`: insert `L2TAG2` (the outer tag in double
+/// VLAN mode).
+pub const CTX_CMD_IL2TAG2: u64 = 0x04;
 /// `ICE_TXD_CTX_QW1_CMD_S`.
 pub const CTX_QW1_CMD_S: u32 = 4;
 /// `ICE_TXD_CTX_QW1_TSO_LEN_S`.
@@ -196,24 +199,43 @@ pub const CTX_MIN_MSS: u16 = 64;
 /// The largest `TSO_LEN` (18 bits).
 pub const MAX_TSO_LEN: u32 = (1 << 18) - 1;
 
-/// A Tx context descriptor for TSO (`struct ice_tx_ctx_desc`, `ice_tso()`).
+/// TCP segmentation in a context descriptor (`ice_tso()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TxCtx {
+pub struct Tso {
     /// Payload bytes to segment (`TSO_LEN`, 18 bits).
-    pub tso_len: u32,
+    pub len: u32,
     /// Segment size (`MSS`, 14 bits).
     pub mss: u16,
 }
 
+/// A Tx context descriptor (`struct ice_tx_ctx_desc`): TSO
+/// (`ice_tso()`) and the outer VLAN tag of double VLAN mode
+/// (`ICE_TX_FLAGS_HW_OUTER_SINGLE_VLAN` in `ice_xmit_frame_ring()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TxCtx {
+    /// Segmentation (`CMD_TSO`).
+    pub tso: Option<Tso>,
+    /// Tag to insert from `L2TAG2` (`CMD_IL2TAG2`).
+    pub l2tag2: Option<u16>,
+}
+
 impl TxCtx {
-    /// The 16 wire bytes: zero tunnelling, `DTYPE_CTX`, `CMD_TSO`.
+    /// The 16 wire bytes: zero tunnelling, `L2TAG2`, `DTYPE_CTX`, the commands.
     #[must_use]
     pub fn encode(&self) -> [u8; TX_DESC_SIZE] {
-        let q = DTYPE_CTX
-            | (CTX_CMD_TSO << CTX_QW1_CMD_S)
-            | ((u64::from(self.tso_len) & 0x3_FFFF) << CTX_QW1_TSO_LEN_S)
-            | ((u64::from(self.mss) & 0x3FFF) << CTX_QW1_MSS_S);
+        let mut cmd = 0;
+        let mut q = DTYPE_CTX;
+        if let Some(t) = self.tso {
+            cmd |= CTX_CMD_TSO;
+            q |= ((u64::from(t.len) & 0x3_FFFF) << CTX_QW1_TSO_LEN_S)
+                | ((u64::from(t.mss) & 0x3FFF) << CTX_QW1_MSS_S);
+        }
+        if self.l2tag2.is_some() {
+            cmd |= CTX_CMD_IL2TAG2;
+        }
+        q |= cmd << CTX_QW1_CMD_S;
         let mut b = [0u8; TX_DESC_SIZE];
+        b[4..6].copy_from_slice(&self.l2tag2.unwrap_or(0).to_le_bytes());
         b[8..16].copy_from_slice(&q.to_le_bytes());
         b
     }
@@ -221,9 +243,13 @@ impl TxCtx {
     #[must_use]
     pub fn decode(b: &[u8; TX_DESC_SIZE]) -> Self {
         let q = u64::from_le_bytes(b[8..16].try_into().unwrap_or([0; 8]));
+        let cmd = (q >> CTX_QW1_CMD_S) & 0x3FF;
         Self {
-            tso_len: ((q >> CTX_QW1_TSO_LEN_S) & 0x3_FFFF) as u32,
-            mss: ((q >> CTX_QW1_MSS_S) & 0x3FFF) as u16,
+            tso: (cmd & CTX_CMD_TSO != 0).then_some(Tso {
+                len: ((q >> CTX_QW1_TSO_LEN_S) & 0x3_FFFF) as u32,
+                mss: ((q >> CTX_QW1_MSS_S) & 0x3FFF) as u16,
+            }),
+            l2tag2: (cmd & CTX_CMD_IL2TAG2 != 0).then(|| u16::from_le_bytes([b[4], b[5]])),
         }
     }
 }
@@ -455,8 +481,8 @@ mod tests {
         }
 
         #[test]
-        fn ctx_roundtrips(tso_len in 0u32..(1 << 18), mss in 0u16..(1 << 14)) {
-            let c = TxCtx { tso_len, mss };
+        fn ctx_roundtrips(len in 0u32..(1 << 18), mss in 0u16..(1 << 14), tso: bool, tag: Option<u16>) {
+            let c = TxCtx { tso: tso.then_some(Tso { len, mss }), l2tag2: tag };
             let b = c.encode();
             prop_assert_eq!(tx_dtype(&b), DTYPE_CTX);
             prop_assert_eq!(TxCtx::decode(&b), c);

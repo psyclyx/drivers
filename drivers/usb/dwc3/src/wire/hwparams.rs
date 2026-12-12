@@ -301,6 +301,12 @@ impl HwParams {
     pub const fn is_fpga(&self) -> bool {
         self.0[6] & (1 << 7) != 0
     }
+    /// `DWC3_SPRAM_TYPE(n)` (`GHWPARAMS1` bit 23): one single-port RAM
+    /// shared by the RX and TX FIFOs.
+    #[must_use]
+    pub const fn single_port_ram(&self) -> bool {
+        self.0[1] & (1 << 23) != 0
+    }
     /// `DWC3_RAM0_DEPTH(n)`.
     #[must_use]
     pub const fn ram0_depth(&self) -> u32 {

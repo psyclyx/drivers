@@ -3,9 +3,9 @@
 //! A pure, verified, `no_std` transport for Realtek's rtw89 PCIe Wi-Fi
 //! parts (RTL8852AE, RTL8852BE, RTL8851BE, RTL8852CE, RTL8922AE): the
 //! hardware knowledge of Linux `drivers/net/wireless/realtek/rtw89`
-//! (`pci.c`, `pci.h`, `mac.c`, `fw.c`, `fw.h`, `ser.c`, `core.c`, the
-//! `rtw8852*.c`/`rtw8851b.c`/`rtw8922a.c` chip files and the `rtw8*e.c`
-//! PCI glue) without the kernel. It is the bus transport only: the
+//! (`pci.c`, `pci_be.c`, `pci.h`, `mac.c`, `mac_be.c`, `fw.c`, `fw.h`,
+//! `ser.c`, `core.c`, the `rtw8852*.c`/`rtw8851b.c`/`rtw8922a.c` chip files
+//! and the `rtw8*e.c` PCI glue) without the kernel. It is the bus transport only: the
 //! buffer-descriptor rings, the interrupt registers, power-on, the
 //! firmware file and its download, the H2C/C2H command channel, and
 //! system error recovery. The 802.11 MAC (mac80211 glue, rate control,
@@ -80,9 +80,9 @@
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
 //! | attach | [`Controller::new`](ctrl::Controller::new) (reads `R_AX_SYS_CFG1`; writes nothing) | `rtw89_pci_probe()` → `rtw89_chip_info_setup()` (cut version) |
-//! | reset | [`power_on`](ctrl::Controller::power_on), [`prepare`](ctrl::Controller::prepare) | `rtw89_mac_pwr_on()`, `rtw89_mac_partial_init()` up to the download |
+//! | reset | [`power_on`](ctrl::Controller::power_on), [`prepare`](ctrl::Controller::prepare) | `rtw89_mac_pwr_on()` (with `mac->reset_pwr_state()`), `rtw89_mac_partial_init()` up to the download (`pci.c`/`pci_be.c` pre-init) |
 //! | configure | [`download_firmware`](ctrl::Controller::download_firmware) | `rtw89_fw_download()` |
-//! | start | [`start`](ctrl::Controller::start) | `rtw89_mac_enable_bb_rf()`, `rtw89_pci_ops_mac_post_init_ax()`, `rtw89_pci_ops_start()` |
+//! | start | [`start`](ctrl::Controller::start) | `chip->ops->enable_bb_rf()`, `rtw89_pci_ops_mac_post_init_ax()`/`_be()`, `rtw89_pci_ops_start()` |
 //! | stop | [`stop`](ctrl::Controller::stop) | `rtw89_core_stop()`: `rtw89_hci_stop()`, `rtw89_hci_deinit()`, `rtw89_mac_pwr_off()` |
 //! | handoff | [`ser_handle`](ctrl::Controller::ser_handle) during level 1 | `rtw89_ser_notify()` → `SER_RESET_TRX_ST`/`SER_DO_HCI_ST` |
 //! | recover | [`ser_handle`](ctrl::Controller::ser_handle) / [`ser_tick`](ctrl::Controller::ser_tick); [`Escalation::L2`](ser::Escalation::L2) means restart | `ser.c`, `ieee80211_restart_hw()` |

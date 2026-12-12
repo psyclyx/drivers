@@ -23,11 +23,9 @@ fn faulty(f: Inject) -> World {
 }
 
 fn start(w: &mut World) -> mt76::Result<()> {
-    let fw = Firmware {
-        patch: &w.fw.0,
-        ram: &w.fw.1,
-    };
-    w.sim.run(w.ctrl.start(&w.sim, &mut w.tx, &mut w.rx, &fw))
+    let fw = Firmware::with_wa(&w.fw.0, &w.fw.1, &w.wa);
+    w.sim
+        .run(w.ctrl.start(&w.sim, &mut w.tx, &mut w.rx, None, &fw))
 }
 
 fn waited(e: &Error) -> Option<Wait> {
@@ -172,12 +170,9 @@ fn a_firmware_assert_is_collected_then_recovered() {
     assert_eq!(core.fragments(), 5);
     // Linux: mt792x_reset() after the dump.
     assert_eq!(w.ctrl.escalation(&e), Escalation::Reset);
-    let fw = Firmware {
-        patch: &w.fw.0,
-        ram: &w.fw.1,
-    };
+    let fw = Firmware::with_wa(&w.fw.0, &w.fw.1, &w.wa);
     let (ctrl, tx, rx, sim) = (&mut w.ctrl, &mut w.tx, &mut w.rx, &w.sim);
-    sim.run(ctrl.recover(sim, tx, rx, &fw)).unwrap();
+    sim.run(ctrl.recover(sim, tx, rx, None, &fw)).unwrap();
     assert_eq!(w.ctrl.state(), State::Running);
     assert!(!w.ctrl.detected().fw_assert);
     w.post_rx();
@@ -198,19 +193,16 @@ fn recovery_retries_until_a_reset_succeeds() {
     w.sim.with_device(|m, _| {
         m.inject(Inject::SilentAfter(0));
     });
-    let fw = Firmware {
-        patch: &w.fw.0,
-        ram: &w.fw.1,
-    };
+    let fw = Firmware::with_wa(&w.fw.0, &w.fw.1, &w.wa);
     let (ctrl, tx, rx, sim) = (&mut w.ctrl, &mut w.tx, &mut w.rx, &w.sim);
-    let r = sim.run(ctrl.reset(sim, tx, rx, &fw));
+    let r = sim.run(ctrl.reset(sim, tx, rx, None, &fw));
     assert_eq!(
         waited(&r.unwrap_err()),
         Some(Wait::Response(Cmd::PATCH_SEM_CONTROL))
     );
     assert_eq!(ctrl.state(), State::Failed);
     sim.with_device(|m, _| m.clear_faults());
-    sim.run(ctrl.recover(sim, tx, rx, &fw)).unwrap();
+    sim.run(ctrl.recover(sim, tx, rx, None, &fw)).unwrap();
     assert_eq!(ctrl.state(), State::Running);
 }
 
@@ -266,13 +258,10 @@ fn the_wrong_data_rings_are_refused() {
     let mut w = world(ModelConfig::default());
     let tx = mt76::TxRing::new(w.sim.alloc(16 * 8, 16), w.sim.mmio(), regs::tx_ring(3), 8).unwrap();
     let mut tx = tx;
-    let fw = Firmware {
-        patch: &w.fw.0,
-        ram: &w.fw.1,
-    };
+    let fw = Firmware::with_wa(&w.fw.0, &w.fw.1, &w.wa);
     let e = w
         .sim
-        .run(w.ctrl.start(&w.sim, &mut tx, &mut w.rx, &fw))
+        .run(w.ctrl.start(&w.sim, &mut tx, &mut w.rx, None, &fw))
         .unwrap_err();
     assert_eq!(e, Error::Invalid(Invalid::NoQueue));
 }

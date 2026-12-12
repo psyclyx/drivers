@@ -1,6 +1,6 @@
 //! A software USB4 host: the NHI's registers and hop-0 rings, and behind
-//! them a tree of USB4 routers answering the control channel, for testing
-//! `pure-thunderbolt` under `pure-sim`.
+//! them a tree of USB4 and Thunderbolt 3 routers answering the control
+//! channel, for testing `pure-thunderbolt` under `pure-sim`.
 //!
 //! The NHI side follows `nhi_regs.h`: ring blocks, options, the notify and
 //! interrupt-enable bit arrays (read-to-clear notify, as Intel's
@@ -12,17 +12,39 @@
 //! The router side follows `tb_regs.h` and the USB4 specification as
 //! Linux uses it: router configuration space (header, `ROUTER_CS_5/6`,
 //! router operations through `ROUTER_CS_9/25/26` with the buffer
-//! allocation operation), adapters (lane adapters with PHY and USB4 port
-//! capabilities and their state, lock and hot-plug enable; PCIe and USB3
-//! adapters with their enables, LTSSM and bandwidth registers), path
-//! tables, and the control-channel answers: reads, writes, the errors
-//! for an unreachable, locked or missing adapter, plug events (sent only
-//! once the reporting router has hot plug enabled) and notifications.
+//! allocation and DP resource operations, sleep), adapters (lane adapters
+//! with PHY, USB4 port and TMU capabilities, their state, width and lane
+//! bonding, lock and hot-plug enable; PCIe and USB3 adapters with their
+//! enables, LTSSM and bandwidth registers; DP IN and DP OUT adapters with
+//! their enables, HopIDs, capabilities, the CM handshake and bandwidth
+//! allocation mode), path tables, the time management unit (rate, time
+//! sync, time disruption, the post-time handshake), Thunderbolt 3 link
+//! controllers (port configured, reset, sleep and wake, lane bonding
+//! attribute, DP sinks, the internal xHCI) and plug-events capability
+//! (event enables, Titan Ridge PCIe bridge writes), and the control-channel
+//! answers: reads, writes, the errors for an unreachable, locked or
+//! missing adapter, plug events (sent only once the reporting router has
+//! them enabled) and notifications.
+//!
+//! The model checks what the connection manager does, independently of
+//! the driver: a DP stream only reaches its monitor (`DP_COMMON_CAP.DPRX_DONE`)
+//! when the DP IN's resource is allocated, the capabilities were exchanged
+//! after the CM handshake, both adapters are enabled, all three paths lead
+//! from adapter to adapter through enabled hop entries (with NFC credits on
+//! the video path's lane adapters) and the DP OUT's router runs its TMU;
+//! lanes bond only when all four target widths are dual and the downstream
+//! lane asks; a PCIe link to a Thunderbolt 3 router needs its link
+//! controller told the port is configured. Sequences no correct CM
+//! produces are recorded in [`ThunderboltModel::violations`].
 //!
 //! The model decodes packets with the driver's `wire` codecs but answers
 //! from its own state. Device-level faults come from [`ModelConfig`] and
 //! [`ThunderboltModel::inject`]; topology changes from
-//! [`ThunderboltModel::plug`] and [`ThunderboltModel::unplug`].
+//! [`ThunderboltModel::plug`], [`ThunderboltModel::unplug`] and the monitor
+//! and DPTX calls.
+
+mod dp;
+mod router;
 
 use core::time::Duration;
 use std::collections::VecDeque;
@@ -34,29 +56,15 @@ use sim::regfile::DwordRegs;
 use sim::{Ctx, Device, Instant, Presence, Width};
 
 use thunderbolt::regs::{self, BAR0_SIZE, MAX_HOPS};
-use thunderbolt::wire::config::{
-    ADP_PCIE_CS_0, ADP_USB3_CS_1, ADP_USB3_CS_2, ADP_USB3_CS_4, AdapterHeader, AdapterType, AdpCs4,
-    AdpCs5, Hop, LANE_ADP_CS_1, PORT_CS_19, PortCs19, PortState, ROUTER_CS_5, ROUTER_CS_6,
-    ROUTER_CS_9, ROUTER_CS_25, ROUTER_CS_26, RouterCs26, RouterHeader, port_cap_id,
-};
+use thunderbolt::wire::config::{AdapterType, Hop};
 use thunderbolt::wire::ctl::{
-    self as wctl, Address, CfgError, ErrorPkg, EventPkg, FRAME_SIZE, Header, Packet, PkgType, Space,
+    self as wctl, CfgError, ErrorPkg, EventPkg, FRAME_SIZE, Header, PkgType,
 };
 use thunderbolt::wire::desc::{DESC_SIZE, Desc, RING_DESC_COMPLETED};
 use thunderbolt::wire::route::Route;
-use thunderbolt::wire::usb4::{RouterOp, ba_entry, ba_index};
 
-/// Dwords of router configuration space modelled.
-const SWITCH_DWORDS: usize = 0x60;
-/// Dwords of adapter configuration space modelled.
-const PORT_DWORDS: usize = 0x40;
-/// Where the first adapter capability sits.
-const CAP0: u16 = 0x10;
-/// Where a lane adapter's USB4 port capability sits.
-const CAP_USB4: u16 = 0x20;
-/// Where the router capability list starts (a TMU capability, then a
-/// link-controller VSE).
-const ROUTER_CAP0: u16 = 0x30;
+pub use router::{CAP_TIME1, LC_CAP, ROUTER_CAP0, TMU_CAP};
+
 /// Highest HopID every adapter supports.
 pub const MAX_HOP_ID: u16 = 15;
 /// Total buffers of every lane adapter (`ADP_CS_4.TOTAL_BUFFERS`).
@@ -73,13 +81,19 @@ pub struct DeviceSpec {
     pub usb4_version: u8,
     /// Has an internal xHCI (`ROUTER_CS_6.HCI`).
     pub xhci: bool,
+    /// Both lanes of its upstream link train.
+    pub dual_lane: bool,
+    /// The router says its upstream link can be bonded (`PORT_CS_18.BE`,
+    /// `TB_LC_PORT_ATTR.BE`) and its lane adapters support dual width.
+    pub bondable: bool,
     /// Routers below its downstream USB4 port (adapter 3), at power on.
     pub below: Option<Box<DeviceSpec>>,
 }
 
 impl DeviceSpec {
     /// A USB4 dock: adapters 1-2 upstream USB4 port, 3-4 downstream USB4
-    /// port, 5 PCIe up, 6 PCIe down, 7 USB3 up, 8 USB3 down.
+    /// port, 5 PCIe up, 6 PCIe down, 7 USB3 up, 8 USB3 down, 9 DP OUT.
+    /// Both lanes of its link come up; it does not offer bonding.
     #[must_use]
     pub fn dock() -> Self {
         Self {
@@ -87,7 +101,46 @@ impl DeviceSpec {
             device: 0x0b26,
             usb4_version: 1,
             xhci: false,
+            dual_lane: true,
+            bondable: false,
             below: None,
+        }
+    }
+
+    /// A Thunderbolt 3 device (a Titan Ridge): adapters 1-2 upstream lanes,
+    /// 3-4 downstream lanes, 5 PCIe up, 6 PCIe down, 7 and 8 DP OUT; both
+    /// lanes train and can be bonded; plug events, TIME2 and link
+    /// controller capabilities.
+    #[must_use]
+    pub fn tbt3() -> Self {
+        Self {
+            vendor: 0x8086,
+            device: thunderbolt::wire::lc::device::TITAN_RIDGE_4C_BRIDGE,
+            usb4_version: 0,
+            xhci: false,
+            dual_lane: true,
+            bondable: true,
+            below: None,
+        }
+    }
+
+    /// The same router offering to bond its link.
+    #[must_use]
+    pub fn bondable(self) -> Self {
+        Self {
+            dual_lane: true,
+            bondable: true,
+            ..self
+        }
+    }
+
+    /// The same router with only the first lane of its link training.
+    #[must_use]
+    pub fn single_lane(self) -> Self {
+        Self {
+            dual_lane: false,
+            bondable: false,
+            ..self
         }
     }
 
@@ -99,6 +152,32 @@ impl DeviceSpec {
             ..self
         }
     }
+
+    fn is_usb4(&self) -> bool {
+        self.usb4_version > 0
+    }
+}
+
+/// A monitor on a DP OUT: the best link it trains (Mb/s per lane, lanes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Monitor {
+    /// Link rate in Mb/s per lane (1620, 2700, 5400, 8100).
+    pub rate: u32,
+    /// Lanes (1, 2, 4).
+    pub lanes: u32,
+}
+
+impl Monitor {
+    /// An HBR2 x4 monitor (17.28 Gb/s tunnelled).
+    pub const HBR2_X4: Self = Self {
+        rate: 5400,
+        lanes: 4,
+    };
+    /// An HBR3 x4 monitor (25.92 Gb/s tunnelled).
+    pub const HBR3_X4: Self = Self {
+        rate: 8100,
+        lanes: 4,
+    };
 }
 
 /// Model configuration.
@@ -120,6 +199,12 @@ pub struct ModelConfig {
     pub train: Duration,
     /// How long `REG_RESET.HRR` stays set.
     pub reset_takes: Duration,
+    /// The host router's DP IN adapters support bandwidth allocation mode
+    /// (`DP_LOCAL_CAP.BW_MODE`).
+    pub dp_bw_mode: bool,
+    /// How long after a DP tunnel is complete the graphics driver finishes
+    /// reading the DPRX capabilities.
+    pub dprx_delay: Duration,
 }
 
 impl Default for ModelConfig {
@@ -133,6 +218,8 @@ impl Default for ModelConfig {
             devices: vec![(1, DeviceSpec::dock())],
             train: ms(2),
             reset_takes: ms(10),
+            dp_bw_mode: true,
+            dprx_delay: Duration::ZERO,
         }
     }
 }
@@ -169,6 +256,11 @@ pub enum Fault {
     StuckLock,
     /// The host router answers with a malformed header (reply bit clear).
     Malformed,
+    /// The graphics driver never finishes reading the DPRX capabilities.
+    DprxNeverDone,
+    /// Every DP resource is taken by someone else (the allocation
+    /// operation fails).
+    DpResourceBusy,
 }
 
 /// Counters a test reads.
@@ -188,6 +280,8 @@ pub struct Stats {
     pub port_resets: u32,
     /// Host router resets seen.
     pub host_resets: u32,
+    /// Titan Ridge PCIe bridge writes seen.
+    pub pcie_bridge_writes: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +294,25 @@ enum Link {
     Up,
 }
 
+/// What a DP adapter knows beyond its registers.
+#[derive(Debug, Clone, Default)]
+struct DpState {
+    /// DP OUT: the monitor on it.
+    monitor: Option<Monitor>,
+    /// DP OUT: the CM handshake completed since the last enable.
+    handshake: bool,
+    /// `DP_REMOTE_CAP` written since the last disable.
+    remote_set: bool,
+    /// DP IN: the router's DP resource is allocated to the CM.
+    resource: bool,
+    /// DP IN: when VE and AE were set.
+    enabled_at: Option<Instant>,
+    /// DP IN: the DPRX read is done.
+    dprx_done: bool,
+    /// DP IN: the allocation last acknowledged (Mb/s).
+    allocated: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 struct Adapter {
     kind: AdapterType,
@@ -208,8 +321,11 @@ struct Adapter {
     /// For a downstream lane adapter: the router attached, its link.
     child: Option<usize>,
     link: Link,
-    /// Secondary lane of a dual link (reports disabled).
+    /// Secondary lane of a dual link.
     secondary: bool,
+    /// For a primary downstream lane: the link below is bonded.
+    bonded: bool,
+    dp: DpState,
 }
 
 #[derive(Debug, Clone)]
@@ -222,155 +338,10 @@ struct Router {
     /// Parent router and its adapter.
     parent: Option<(usize, u8)>,
     alive: bool,
-}
-
-fn adapter(kind: AdapterType, n: u8, secondary: bool) -> Adapter {
-    let mut cfg = vec![0u32; PORT_DWORDS];
-    if kind != AdapterType::Inactive {
-        let h = AdapterHeader {
-            vendor_id: 0x8087,
-            device_id: 0x0b26,
-            first_cap_offset: CAP0 as u8,
-            kind: kind.raw(),
-            port_number: n,
-            nfc_credits: if kind == AdapterType::Lane {
-                LANE_BUFFERS << 20 | AdpCs4::LCK.mask()
-            } else {
-                7 << 20
-            },
-            max_in_hop_id: MAX_HOP_ID,
-            max_out_hop_id: MAX_HOP_ID,
-            ..AdapterHeader::default()
-        };
-        cfg[..8].copy_from_slice(&h.encode());
-        // Hot plug starts disabled.
-        cfg[5] |= AdpCs5::DHP.mask();
-    }
-    match kind {
-        AdapterType::Lane => {
-            // PHY at CAP0 (next CAP_USB4 on the primary lane, which has a
-            // USB4 port capability; none on the secondary).
-            let next = if secondary { 0 } else { CAP_USB4 as u32 };
-            cfg[CAP0 as usize] = next | u32::from(port_cap_id::PHY) << 8;
-            if !secondary {
-                cfg[CAP_USB4 as usize] = u32::from(port_cap_id::USB4) << 8;
-            }
-        }
-        AdapterType::PcieDown
-        | AdapterType::PcieUp
-        | AdapterType::Usb3Down
-        | AdapterType::Usb3Up => {
-            cfg[CAP0 as usize] = u32::from(port_cap_id::ADAP) << 8;
-            if matches!(kind, AdapterType::Usb3Down | AdapterType::Usb3Up) {
-                cfg[(CAP0 + ADP_USB3_CS_4) as usize] = 1 << 12; // MSLR 20G
-            }
-        }
-        _ => {}
-    }
-    let mut hops = vec![[0u32; 2]; usize::from(MAX_HOP_ID) + 1];
-    // HopID 0 carries the control path's credits on USB4 lane adapters.
-    hops[0] = Hop {
-        initial_credits: 2,
-        ..Hop::default()
-    }
-    .encode();
-    Adapter {
-        kind,
-        cfg,
-        hops,
-        child: None,
-        link: Link::Unplugged,
-        secondary,
-    }
-}
-
-fn host_router(usb4_version: u8) -> Router {
-    use AdapterType::{Inactive, Lane, Nhi, PcieDown, Usb3Down};
-    let layout = [
-        (Inactive, false),
-        (Lane, false),
-        (Lane, true),
-        (Lane, false),
-        (Lane, true),
-        (Nhi, false),
-        (PcieDown, false),
-        (PcieDown, false),
-        (Usb3Down, false),
-        (Usb3Down, false),
-    ];
-    router(0x8086, 0x9a1b, usb4_version, &layout, 5, false)
-}
-
-fn device_router(spec: &DeviceSpec) -> Router {
-    use AdapterType::{Inactive, Lane, PcieDown, PcieUp, Usb3Down, Usb3Up};
-    let layout = [
-        (Inactive, false),
-        (Lane, false),
-        (Lane, true),
-        (Lane, false),
-        (Lane, true),
-        (PcieUp, false),
-        (PcieDown, false),
-        (Usb3Up, false),
-        (Usb3Down, false),
-    ];
-    let mut r = router(
-        spec.vendor,
-        spec.device,
-        spec.usb4_version,
-        &layout,
-        1,
-        spec.xhci,
-    );
-    r.spec = spec.clone();
-    r
-}
-
-fn router(
-    vendor: u16,
-    device: u16,
-    usb4: u8,
-    layout: &[(AdapterType, bool)],
-    upstream: u8,
-    xhci: bool,
-) -> Router {
-    let mut sw = vec![0u32; SWITCH_DWORDS];
-    let h = RouterHeader {
-        vendor_id: vendor,
-        device_id: device,
-        first_cap_offset: ROUTER_CAP0 as u8,
-        max_port_number: (layout.len() - 1) as u8,
-        revision: 1,
-        thunderbolt_version: usb4 << 5,
-        ..RouterHeader::default()
-    };
-    sw[..5].copy_from_slice(&h.encode());
-    // TMU capability, then a link-controller VSE (long header) ending the list.
-    sw[ROUTER_CAP0 as usize] = 0x40 | 3 << 8;
-    sw[0x40] = 5 << 8 | 6 << 16;
-    sw[0x41] = 0;
-    if xhci {
-        sw[ROUTER_CS_6 as usize] |= 1 << 18;
-    }
-    let ports = layout
-        .iter()
-        .enumerate()
-        .map(|(n, (k, sec))| adapter(*k, n as u8, *sec))
-        .collect();
-    Router {
-        spec: DeviceSpec {
-            vendor,
-            device,
-            usb4_version: usb4,
-            xhci,
-            below: None,
-        },
-        sw,
-        ports,
-        upstream,
-        parent: None,
-        alive: true,
-    }
+    /// The post-time handshake completed (USB4 device routers).
+    posted: bool,
+    /// `ROUTER_CS_5.SLP` (USB4) or every link controller's `SLP` (TB3).
+    asleep: bool,
 }
 
 /// NHI ring registers of one hop.
@@ -407,6 +378,9 @@ pub struct ThunderboltModel {
     drop: u32,
     corrupt: u32,
     stats: Stats,
+    violations: Vec<String>,
+    /// The time of the last access or tick.
+    last_now: Instant,
 }
 
 impl ThunderboltModel {
@@ -425,12 +399,14 @@ impl ThunderboltModel {
             reset_until: None,
             inmail_data: 0,
             inmail_cmd: 0,
-            routers: vec![host_router(cfg.host_usb4_version)],
+            routers: vec![router::host_router(&cfg)],
             outbox: VecDeque::new(),
             faults: Vec::new(),
             drop: 0,
             corrupt: 0,
             stats: Stats::default(),
+            violations: Vec::new(),
+            last_now: Instant::ZERO,
             cfg,
         };
         for (port, spec) in m.cfg.devices.clone() {
@@ -449,6 +425,17 @@ impl ThunderboltModel {
     #[must_use]
     pub const fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// Every sequence the model saw that a correct connection manager
+    /// does not produce.
+    #[must_use]
+    pub fn violations(&self) -> &[String] {
+        &self.violations
+    }
+
+    fn violation(&mut self, what: String) {
+        self.violations.push(what);
     }
 
     /// Add a fault.
@@ -477,7 +464,7 @@ impl ThunderboltModel {
     }
 
     fn attach(&mut self, parent: usize, port: u8, spec: &DeviceSpec, link: Link) -> usize {
-        let mut r = device_router(spec);
+        let mut r = router::device_router(spec);
         r.parent = Some((parent, port));
         let id = self.routers.len();
         self.routers.push(r);
@@ -487,6 +474,7 @@ impl ThunderboltModel {
         let p = &mut self.routers[parent].ports[usize::from(port)];
         p.child = Some(id);
         p.link = link;
+        p.bonded = false;
         if let Some(below) = spec.below.clone() {
             self.attach(id, 3, &below, link);
         }
@@ -510,12 +498,28 @@ impl ThunderboltModel {
             let Some(child) = a.child.filter(|_| a.link == Link::Up) else {
                 return Err((CfgError::PortNotConnected, p));
             };
-            if a.cfg[4] & AdpCs4::LCK.mask() != 0 || self.has(Fault::StuckLock) {
+            if a.cfg[4] & thunderbolt::wire::config::AdpCs4::LCK.mask() != 0
+                || self.has(Fault::StuckLock)
+            {
                 return Err((CfgError::Lock, p));
             }
             cur = child;
         }
         Ok(cur)
+    }
+
+    /// The live router at `route` in the tree, whatever the state of the
+    /// links and locks on the way (for the test-facing calls that act on
+    /// devices, not through the control channel).
+    fn locate(&self, route: Route) -> Option<usize> {
+        let mut cur = 0usize;
+        for d in 0..route.depth() {
+            cur = self.routers[cur]
+                .ports
+                .get(usize::from(route.port_at(d)))?
+                .child?;
+        }
+        self.routers[cur].alive.then_some(cur)
     }
 
     /// The configured route of router `id` (as its header says).
@@ -565,6 +569,7 @@ impl ThunderboltModel {
         let a = &mut self.routers[parent].ports[usize::from(port)];
         a.child = None;
         a.link = Link::Unplugged;
+        a.bonded = false;
         self.event(parent, port, true);
         true
     }
@@ -576,6 +581,8 @@ impl ThunderboltModel {
                 self.kill(c);
             }
         }
+        // Whatever streamed to a monitor below is gone.
+        self.dp_lost();
     }
 
     /// Router `route` sends a notification with `error` for `port`.
@@ -602,21 +609,6 @@ impl ThunderboltModel {
                 .push_back((PkgType::Event, ev.encode().to_vec()));
             self.stats.events += 1;
         }
-    }
-
-    fn event(&mut self, id: usize, port: u8, unplug: bool) {
-        let hp_enabled = self.routers[id].ports[usize::from(port)].cfg[5] & AdpCs5::DHP.mask() == 0;
-        if !self.enumerated(id) || !hp_enabled {
-            return;
-        }
-        let ev = EventPkg {
-            header: Header::reply(self.route_of(id)),
-            port,
-            unplug,
-        };
-        self.outbox
-            .push_back((PkgType::Event, ev.encode().to_vec()));
-        self.stats.events += 1;
     }
 
     /// The path-table entry `hop` of adapter `port` of the router at
@@ -656,318 +648,23 @@ impl ThunderboltModel {
             .is_some_and(|a| a.link == Link::Up)
     }
 
-    // -----------------------------------------------------------------
-    // Router behaviour
-    // -----------------------------------------------------------------
-
-    /// Reset router `id` and everything below it to power-on state, with
-    /// its links training until `until`.
-    fn reset_router(&mut self, id: usize, until: Instant) {
-        let fresh = if id == 0 {
-            host_router(self.cfg.host_usb4_version)
-        } else {
-            device_router(&self.routers[id].spec)
-        };
-        let r = &mut self.routers[id];
-        r.sw = fresh.sw;
-        for (n, a) in r.ports.iter_mut().enumerate() {
-            let f = &fresh.ports[n];
-            a.cfg.clone_from(&f.cfg);
-            a.hops.clone_from(&f.hops);
-            if a.child.is_some() {
-                a.link = Link::Training(until);
-            }
-        }
-        if id != 0 {
-            r.ports[1].link = Link::Training(until);
-        }
-        let children: Vec<usize> = r.ports.iter().filter_map(|a| a.child).collect();
-        for c in children {
-            self.reset_router(c, until);
-        }
+    /// Is the link below adapter `port` of the router at `route` bonded?
+    #[must_use]
+    pub fn bonded(&self, route: Route, port: u8) -> bool {
+        self.resolve(route)
+            .ok()
+            .and_then(|id| self.routers[id].ports.get(usize::from(port)))
+            .is_some_and(|a| a.bonded)
     }
 
-    fn port_state(a: &Adapter) -> PortState {
-        if a.secondary {
-            return PortState::Disabled;
-        }
-        match a.link {
-            Link::Unplugged => PortState::Unplugged,
-            Link::Training(_) => PortState::Connecting,
-            Link::Up => PortState::Up,
-        }
+    /// Is the router at `route` asleep?
+    #[must_use]
+    pub fn asleep(&self, route: Route) -> bool {
+        self.resolve(route).is_ok_and(|id| self.routers[id].asleep)
     }
+}
 
-    fn read_port(&self, id: usize, port: u8, offset: u16) -> u32 {
-        let a = &self.routers[id].ports[usize::from(port)];
-        let mut v = a.cfg.get(usize::from(offset)).copied().unwrap_or(0);
-        match a.kind {
-            AdapterType::Lane if offset == CAP0 + LANE_ADP_CS_1 => {
-                // Gen 3, single lane, state.
-                v = (v & !(0xf << 26 | 0x3f << 20 | 0xf << 16))
-                    | 0x4 << 16
-                    | 1 << 20
-                    | u32::from(Self::port_state(a).raw()) << 26;
-            }
-            AdapterType::PcieDown | AdapterType::PcieUp if offset == CAP0 + ADP_PCIE_CS_0 => {
-                // LTSSM: Detect until enabled, then L0.
-                let l0 = v & (1 << 31) != 0;
-                v = (v & !(0xf << 25)) | if l0 { 6 << 25 } else { 0 };
-            }
-            _ => {}
-        }
-        v
-    }
-
-    fn write_port(&mut self, id: usize, port: u8, offset: u16, value: u32, now: Instant) {
-        let kind = self.routers[id].ports[usize::from(port)].kind;
-        let o = usize::from(offset);
-        let old = self.routers[id].ports[usize::from(port)].cfg[o];
-        // Header: only ADP_CS_4's NFC buffers and lock, ADP_CS_5's LCA and DHP.
-        let rw: u32 = match offset {
-            0..=3 | 6 | 7 => 0,
-            4 => 0x3ff | AdpCs4::LCK.mask(),
-            5 => 0xffc0_0000,
-            // Capability headers are read only.
-            o if o == CAP0 || (kind == AdapterType::Lane && o == CAP_USB4) => 0xffff_0000,
-            _ => !0,
-        };
-        let new = (old & !rw) | (value & rw);
-        self.routers[id].ports[usize::from(port)].cfg[o] = new;
-        // Enabling hot plug on an adapter whose link is already up reports it.
-        if kind == AdapterType::Lane
-            && offset == 5
-            && old & AdpCs5::DHP.mask() != 0
-            && new & AdpCs5::DHP.mask() == 0
-        {
-            let a = &self.routers[id].ports[usize::from(port)];
-            if a.link == Link::Up && a.child.is_some() {
-                self.event(id, port, false);
-            }
-        }
-        match kind {
-            AdapterType::Lane if offset == CAP_USB4 + PORT_CS_19 => {
-                let was = PortCs19(old).is_set(PortCs19::DPR);
-                let is = PortCs19(new).is_set(PortCs19::DPR);
-                if was && !is {
-                    self.stats.port_resets += 1;
-                    // The port comes back locked with its link retraining;
-                    // whatever is below resets with it.
-                    let until = now + self.cfg.train;
-                    let a = &mut self.routers[id].ports[usize::from(port)];
-                    a.cfg[4] |= AdpCs4::LCK.mask();
-                    if let Some(c) = a.child {
-                        a.link = Link::Training(until);
-                        self.reset_router(c, until);
-                    }
-                }
-            }
-            AdapterType::Usb3Down | AdapterType::Usb3Up if offset == CAP0 + ADP_USB3_CS_2 => {
-                // HCA follows CMR.
-                let cmr = new & (1 << 31);
-                let a = &mut self.routers[id].ports[usize::from(port)];
-                let cs1 = &mut a.cfg[usize::from(CAP0 + ADP_USB3_CS_1)];
-                *cs1 = (*cs1 & !(1 << 31)) | cmr;
-            }
-            _ => {}
-        }
-    }
-
-    fn write_switch(&mut self, id: usize, offset: u16, value: u32) {
-        let usb4 = self.routers[id].spec.usb4_version > 0;
-        let o = usize::from(offset);
-        match offset {
-            // Vendor/device, capability offset: read only.
-            0 => {}
-            1 => {
-                // Upstream adapter, depth (the max adapter and revision are read only).
-                let r = &mut self.routers[id].sw[1];
-                *r = (*r & 0xff0f_c0ff) | (value & 0x00f0_3f00);
-            }
-            ROUTER_CS_5 => {
-                self.routers[id].sw[o] = value;
-                if usb4 && !self.has(Fault::NeverReady) {
-                    self.routers[id].sw[ROUTER_CS_6 as usize] |= 1 << 24;
-                }
-                if value & (1 << 31) != 0 {
-                    self.routers[id].sw[ROUTER_CS_6 as usize] |= 1 << 25;
-                }
-            }
-            ROUTER_CS_6 => {}
-            ROUTER_CS_26 => {
-                if value & (1 << 31) != 0 {
-                    self.router_op(id, value as u16);
-                }
-            }
-            _ => {
-                if let Some(w) = self.routers[id].sw.get_mut(o) {
-                    *w = value;
-                }
-            }
-        }
-    }
-
-    fn router_op(&mut self, id: usize, opcode: u16) {
-        let r = &mut self.routers[id];
-        if self.faults.contains(&Fault::RouterOpUnsupported)
-            || opcode != RouterOp::BufferAlloc as u16
-        {
-            r.sw[ROUTER_CS_26 as usize] = RouterCs26(0)
-                .with(RouterCs26::OPCODE, u32::from(opcode))
-                .with(RouterCs26::ONS, 1)
-                .raw();
-            return;
-        }
-        let mut entries = vec![
-            ba_entry(ba_index::MAX_USB3, 109),
-            ba_entry(ba_index::MIN_DP_AUX, 1),
-            ba_entry(ba_index::MIN_DP_MAIN, 18),
-            ba_entry(ba_index::MAX_PCIE, 32),
-        ];
-        if id == 0 {
-            entries.push(ba_entry(ba_index::MAX_HI, 16));
-        }
-        for (i, e) in entries.iter().enumerate() {
-            r.sw[ROUTER_CS_9 as usize + i] = *e;
-        }
-        r.sw[ROUTER_CS_25 as usize] = entries.len() as u32;
-        r.sw[ROUTER_CS_26 as usize] = u32::from(opcode);
-    }
-
-    fn write_hop(&mut self, id: usize, port: u8, index: usize, half: usize, value: u32) {
-        let never = self.has(Fault::HopsNeverDrain);
-        let a = &mut self.routers[id].ports[usize::from(port)];
-        let Some(h) = a.hops.get_mut(index) else {
-            return;
-        };
-        h[half] = value;
-        // Disabling an entry drains it at once (or never, by fault).
-        let mut hop = Hop::decode(*h);
-        hop.pending = never && !hop.enable;
-        *h = hop.encode();
-    }
-
-    // -----------------------------------------------------------------
-    // Control packets
-    // -----------------------------------------------------------------
-
-    fn answer(&mut self, kind: PkgType, words: Vec<u32>) {
-        if self.drop > 0 {
-            self.drop -= 1;
-            self.stats.dropped += 1;
-            return;
-        }
-        self.outbox.push_back((kind, words));
-    }
-
-    fn error_answer(&mut self, route: Route, code: CfgError, port: u8) {
-        let e = ErrorPkg {
-            header: Header::reply(route),
-            error: code,
-            port,
-            pg: 0,
-        };
-        self.answer(PkgType::Error, e.encode().to_vec());
-    }
-
-    fn handle_packet(&mut self, p: &Packet, now: Instant) {
-        self.stats.requests += 1;
-        let Some(h) = p.header() else { return };
-        let route = h.route;
-        match p.kind() {
-            PkgType::Error => {
-                if p.error().is_some_and(|e| e.error == CfgError::AckPlugEvent) {
-                    self.stats.plug_acks += 1;
-                }
-                return;
-            }
-            PkgType::NotifyAck => {
-                self.stats.notify_acks += 1;
-                return;
-            }
-            PkgType::Read | PkgType::Write => {}
-            _ => return,
-        }
-        let id = match self.resolve(route) {
-            Ok(id) => id,
-            Err((code, port)) => return self.error_answer(route, code, port),
-        };
-        let Some(addr) = p.address() else { return };
-        let len = usize::from(addr.length);
-        let mut reply_hdr = Header::reply(route);
-        if id == 0 && self.has(Fault::Malformed) {
-            reply_hdr.unknown = 0;
-        }
-        let reply_port = match addr.space {
-            Space::Switch => self.routers[id].upstream,
-            _ => addr.port,
-        };
-        // An adapter that does not exist, or has no configuration space.
-        if matches!(addr.space, Space::Port | Space::Hops) {
-            let kind = self.routers[id]
-                .ports
-                .get(usize::from(addr.port))
-                .map(|a| a.kind);
-            match kind {
-                None => return self.error_answer(route, CfgError::NoSuchPort, addr.port),
-                Some(AdapterType::Inactive) => {
-                    return self.error_answer(route, CfgError::InvalidConfigSpace, addr.port);
-                }
-                Some(_) => {}
-            }
-        }
-        let limit = match addr.space {
-            Space::Switch => SWITCH_DWORDS,
-            Space::Port => PORT_DWORDS,
-            Space::Hops => 2 * (usize::from(MAX_HOP_ID) + 1),
-            Space::Counters => 0x100,
-        };
-        if usize::from(addr.offset) + len > limit {
-            return self.error_answer(route, CfgError::InvalidConfigSpace, addr.port);
-        }
-        let back = Address {
-            port: reply_port,
-            ..addr
-        };
-        let mut words = reply_hdr.encode().to_vec();
-        words.push(back.encode());
-        if p.kind() == PkgType::Read {
-            for i in 0..len {
-                let off = addr.offset + i as u16;
-                let v = match addr.space {
-                    Space::Switch => self.routers[id].sw[usize::from(off)],
-                    Space::Port => self.read_port(id, addr.port, off),
-                    Space::Hops => {
-                        let hop = &self.routers[id].ports[usize::from(addr.port)].hops;
-                        hop[usize::from(off) / 2][usize::from(off) % 2]
-                    }
-                    Space::Counters => 0,
-                };
-                words.push(v);
-            }
-            self.answer(PkgType::Read, words);
-        } else {
-            let data = p.data().to_vec();
-            for (i, v) in data.iter().enumerate() {
-                let off = addr.offset + i as u16;
-                match addr.space {
-                    Space::Switch => self.write_switch(id, off, *v),
-                    Space::Port => self.write_port(id, addr.port, off, *v, now),
-                    Space::Hops => self.write_hop(
-                        id,
-                        addr.port,
-                        usize::from(off) / 2,
-                        usize::from(off) % 2,
-                        *v,
-                    ),
-                    Space::Counters => {}
-                }
-            }
-            self.answer(PkgType::Write, words);
-        }
-    }
-
-    // -----------------------------------------------------------------
+impl ThunderboltModel {
     // NHI rings
     // -----------------------------------------------------------------
 
@@ -1215,6 +912,7 @@ impl Device for ThunderboltModel {
         if let Some(v) = self.presence.guard(offset, width) {
             return v;
         }
+        self.last_now = cx.now();
         self.read_dwords(cx, offset, width)
     }
 
@@ -1222,6 +920,7 @@ impl Device for ThunderboltModel {
         if !self.presence.accepts(offset, width) {
             return;
         }
+        self.last_now = cx.now();
         self.write_dwords(cx, offset, width, value);
     }
 
@@ -1230,10 +929,16 @@ impl Device for ThunderboltModel {
             return None;
         }
         let now = cx.now();
+        self.last_now = now;
         if self.reset_until.is_some_and(|t| now >= t) {
             self.reset_until = None;
         }
         let next = self.train(now);
+        self.dp_update(now);
+        let next = match (next, self.dp_next_wake().filter(|t| *t > now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         self.run_tx(cx);
         self.run_rx(cx);
         let next = match (next, self.reset_until) {
@@ -1260,6 +965,8 @@ impl Device for ThunderboltModel {
 mod tests {
     use super::*;
     use hw::BusAddr;
+    use thunderbolt::wire::config::{AdpCs4, ROUTER_CS_25, ROUTER_CS_26};
+    use thunderbolt::wire::usb4::RouterOp;
 
     #[test]
     fn registers_and_routing() {
@@ -1280,10 +987,28 @@ mod tests {
             Err((CfgError::NoSuchPort, 6))
         );
         // A router operation the model knows, and one it does not.
-        m.write_switch(1, ROUTER_CS_26, RouterOp::BufferAlloc as u32 | 1 << 31);
+        let now = Instant::ZERO;
+        m.write_switch(1, ROUTER_CS_26, RouterOp::BufferAlloc as u32 | 1 << 31, now);
         assert_eq!(m.routers[1].sw[ROUTER_CS_25 as usize], 4);
-        m.write_switch(1, ROUTER_CS_26, 0x22 | 1 << 31);
+        m.write_switch(1, ROUTER_CS_26, 0x22 | 1 << 31, now);
         assert_ne!(m.routers[1].sw[ROUTER_CS_26 as usize] & (1 << 30), 0);
+        // DP resources: allocated once.
+        m.write_switch(0, ROUTER_CS_25, 10, now);
+        m.write_switch(
+            0,
+            ROUTER_CS_26,
+            RouterOp::AllocDpResource as u32 | 1 << 31,
+            now,
+        );
+        assert_eq!(m.routers[0].sw[ROUTER_CS_26 as usize] >> 24 & 0x3f, 0);
+        m.write_switch(0, ROUTER_CS_25, 10, now);
+        m.write_switch(
+            0,
+            ROUTER_CS_26,
+            RouterOp::AllocDpResource as u32 | 1 << 31,
+            now,
+        );
+        assert_eq!(m.routers[0].sw[ROUTER_CS_26 as usize] >> 24 & 0x3f, 1);
         // Gone: reads float high.
         m.vanish();
         assert_eq!(m.mmio_read(&mut cx, 0x39640, Width::W32), 0xffff_ffff);
@@ -1314,5 +1039,69 @@ mod tests {
         assert_eq!(m.stats().events, 0);
         assert!(m.unplug(Route::ROOT, 3));
         assert!(!m.unplug(Route::ROOT, 3));
+    }
+
+    #[test]
+    fn lanes_bond_only_when_asked_in_order() {
+        let mut m = ThunderboltModel::new(ModelConfig {
+            devices: vec![(1, DeviceSpec::tbt3())],
+            ..ModelConfig::default()
+        });
+        let now = Instant::ZERO;
+        // Both lanes of a dual-lane link are up.
+        assert_eq!(m.port_state(0, 2), thunderbolt::wire::PortState::Up);
+        assert_eq!(m.port_state(1, 2), thunderbolt::wire::PortState::Up);
+        let cs1 = 0x11u16;
+        // LB before the target widths: a violation, and no bond.
+        m.write_port(0, 1, cs1, 0xc | 1 << 4 | 1 << 15, now);
+        assert!(!m.routers[0].ports[1].bonded);
+        assert_eq!(m.violations().len(), 1);
+        m.write_port(0, 1, cs1, 0xc | 1 << 4, now);
+        for (r, p) in [(1, 1), (1, 2), (0, 1), (0, 2)] {
+            m.write_port(r, p, cs1, 0xc | 3 << 4, now);
+        }
+        m.write_port(0, 1, cs1, 0xc | 3 << 4 | 1 << 15, now);
+        assert!(m.routers[0].ports[1].bonded);
+        assert_eq!(m.read_port(1, 1, cs1, now) >> 20 & 0x3f, 2);
+        assert_eq!(m.violations().len(), 1);
+    }
+
+    /// What a correct connection manager never does is recorded: DP
+    /// capabilities before the CM handshake, a DP IN enabled without its
+    /// resource or exchanged capabilities, USB3 bandwidth outside the CM
+    /// request, a TMU rate without time disruption, a downstream link
+    /// controller marked upstream, the xHCI before PCIe.
+    #[test]
+    fn wrong_sequences_are_violations() {
+        use thunderbolt::wire::config::{
+            ADP_DP_CS_0, ADP_USB3_CS_2, DP_REMOTE_CAP, TB_LC_LINK_REQ, TB_LC_SX_CTRL, TMU_RTR_CS_3,
+        };
+        let mut m = ThunderboltModel::new(ModelConfig {
+            devices: vec![(1, DeviceSpec::dock()), (3, DeviceSpec::tbt3())],
+            ..ModelConfig::default()
+        });
+        let now = Instant::ZERO;
+        let n = |m: &ThunderboltModel| m.violations().len();
+        // Dock DP OUT 9: remote caps with no handshake.
+        m.write_port(1, 9, 0x10 + DP_REMOTE_CAP, 0x2200, now);
+        assert_eq!(n(&m), 1);
+        // Host DP IN 10: enabled with no resource and no remote caps.
+        m.write_port(0, 10, 0x10 + ADP_DP_CS_0, 3 << 30 | 9 << 16, now);
+        assert_eq!(n(&m), 3);
+        // Host USB3 down 8: allocation without CMR.
+        m.write_port(0, 8, 0x10 + ADP_USB3_CS_2, 100, now);
+        assert_eq!(n(&m), 4);
+        // Dock TMU rate without time disruption (and before the post time).
+        m.write_switch(1, TMU_CAP + TMU_RTR_CS_3, 16 << 16, now);
+        assert_eq!(n(&m), 6);
+        // Titan Ridge (router 2): its downstream link controller marked
+        // upstream; the xHCI connected with no PCIe tunnel.
+        let lc1 = LC_CAP + 0x20 + 0x100;
+        m.write_lc(2, lc1 + TB_LC_SX_CTRL, 0, 1 << 30 | 1 << 16, now);
+        assert_eq!(n(&m), 7);
+        m.write_lc(2, LC_CAP + 0x20 + TB_LC_LINK_REQ, 0, 1 << 31, now);
+        assert_eq!(n(&m), 8);
+        // And nothing streams.
+        assert!(m.dp_stream(0, 10).is_none());
     }
 }

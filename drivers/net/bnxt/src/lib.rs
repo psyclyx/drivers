@@ -20,6 +20,7 @@
 //! | [`regs`] | BAR0 (HWRM windows and triggers, GRC windows, health window) and BAR1 (doorbells) |
 //! | [`wire`] | HWRM envelope and commands, BDs, completion/NQ entries, async events, doorbell values; usable alone |
 //! | [`hwrm`] | the HWRM channel: sync submit / progress / finish |
+//! | [`ctx`] | context memory for P5+ firmware (the backing store): sizing, page-table levels, the arena layout |
 //! | [`ring`] | ring memory (page tables) and the device-written ring consumer |
 //! | [`queue`] | the BD producer ring and the notification queue ([`Nq`]) |
 //! | [`tx`] / [`rx`] | the data path: a TX queue and an RX queue, each with its completion ring |
@@ -36,8 +37,12 @@
 //! [`Diag`](hw::Diag) for the control path.
 //!
 //! * one [`Controller<M, D>`](ctrl::Controller): BAR0, the HWRM buffer
-//!   (one 4 KiB page), the configuration, what the firmware reported and
-//!   the lifecycle. Driven by one task.
+//!   (one 4 KiB page), the context memory the firmware keeps its QP, CQ,
+//!   VNIC, statistics and TQM contexts in on P5 and later (one 4 KiB
+//!   aligned arena, given with
+//!   [`set_context_memory`](ctrl::Controller::set_context_memory) and given
+//!   back by `into_parts`), the configuration, what the firmware reported
+//!   and the lifecycle. Driven by one task.
 //! * one [`Nq<M, D>`](queue::Nq) per MSI-X vector on P5 and later (a
 //!   notification queue for that vector's completion rings), and one for
 //!   async events on every chip; owned by whoever handles the vector.
@@ -95,7 +100,7 @@
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
 //! | attach | [`Controller::new`](ctrl::Controller::new) (touches nothing) | `bnxt_init_board()` |
-//! | handoff | [`enable`](ctrl::Controller::enable): VER_GET, FUNC_RESET, FUNC_QCAPS, QUEUE_QPORTCFG, FUNC_RESOURCE_QCAPS, ERROR_RECOVERY_QCFG, FUNC_DRV_RGTR, FUNC_QCFG | `bnxt_fw_init_one_p1()`, `_p2()` |
+//! | handoff | [`enable`](ctrl::Controller::enable): VER_GET, FUNC_RESET, FUNC_QCAPS, QUEUE_QPORTCFG, FUNC_BACKING_STORE_QCAPS(_V2) + CFG(_V2) (P5+), FUNC_RESOURCE_QCAPS, ERROR_RECOVERY_QCFG, FUNC_DRV_RGTR, FUNC_QCFG | `bnxt_fw_init_one_p1()`, `_p2()`, `bnxt_alloc_ctx_mem()` |
 //! | reset | FUNC_RESET inside `enable`; [`recover`](ctrl::Controller::recover) | `bnxt_hwrm_func_reset()`, `bnxt_reset_all()` |
 //! | configure | [`reserve`](ctrl::Controller::reserve), [`alloc_stat_ctx`](ctrl::Controller::alloc_stat_ctx), [`alloc_nq`](ctrl::Controller::alloc_nq), [`set_async_event_ring`](ctrl::Controller::set_async_event_ring), [`alloc_tx`](ctrl::Controller::alloc_tx), [`alloc_rx`](ctrl::Controller::alloc_rx) | `bnxt_init_nic()`: `bnxt_hwrm_ring_alloc()`, `bnxt_hwrm_ring_grp_alloc()` |
 //! | start | [`alloc_vnic`](ctrl::Controller::alloc_vnic), [`add_l2_filter`](ctrl::Controller::add_l2_filter), [`set_rx_mask`](ctrl::Controller::set_rx_mask), arm NQs and CQs, [`update_link`](ctrl::Controller::update_link) | `bnxt_init_chip()`, `bnxt_enable_int()` |
@@ -108,7 +113,8 @@
 //! probe:
 //!   cfg  = Config::for_pci(PciKey::read_from(&pci_config))?      // bnxt_pci_tbl
 //!   ctrl = Controller::new(bar0, hwrm_page, cfg)?
-//!   ctrl.enable(hal).await?                 // VER_GET .. FUNC_QCFG
+//!   ctrl.set_context_memory(arena)?        // P5+: 4 KiB aligned; enable says if too small
+//!   ctrl.enable(hal).await?                 // VER_GET .. backing store .. FUNC_QCFG
 //!   health = ctrl.health_monitor()          // when the firmware does error recovery
 //!   ctrl.reserve(hal, Resources { tx: 1, rx: 1, cp: 2, nq: 2, stat: 1, vnic: 1, .. }).await?
 //!   ev   = Nq::new(buf, bar1.clone(), 6)?;  ctrl.alloc_nq(hal, &mut ev, 0).await?
@@ -134,7 +140,7 @@
 //!                                                     enable and allocate again,
 //!                 Gone => detach, None => {} }
 //! remove:      free_l2_filter, free_vnic, free_rx, free_tx, free_nq, free_stat_ctx, ctrl.close(hal).await?;
-//!              ctrl.into_parts(); tx/rx/nq.into_buffers()
+//!              let (bar0, hwrm_page, arena) = ctrl.into_parts(); tx/rx/nq.into_buffers()
 //! ```
 
 #![no_std]
@@ -149,6 +155,7 @@ pub const DEVICE: &str = "bnxt";
 extern crate std;
 
 pub mod ctrl;
+pub mod ctx;
 pub mod error;
 pub mod health;
 pub mod hwrm;

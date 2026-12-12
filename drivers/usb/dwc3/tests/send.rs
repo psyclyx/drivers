@@ -112,6 +112,21 @@ fn control_futures_are_send() {
             assert_send(&f);
             size_of_val(&f)
         }),
+        ("Gadget::start_isoc", {
+            let f = g.start_isoc(&hal, &mut ep, &mut done);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::end_transfer", {
+            let f = g.end_transfer(&hal, &mut ep);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
+        ("Gadget::restart_stream", {
+            let f = g.restart_stream(&hal, &mut ep);
+            assert_send(&f);
+            size_of_val(&f)
+        }),
     ];
     for (name, size) in sizes {
         eprintln!("{name}: {size} bytes");

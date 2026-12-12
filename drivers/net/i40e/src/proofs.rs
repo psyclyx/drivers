@@ -316,3 +316,118 @@ fn queue_causes_encode_their_list() {
     let t = tqctl(v, None);
     assert!(t.get(Qint::NEXTQ_INDX) == QUEUE_END_OF_LIST && t.get(Qint::ITR_INDX) == 1);
 }
+
+// ---------------------------------------------------------------------------
+// MAC/VLAN filters, promiscuous modes, RSS
+// ---------------------------------------------------------------------------
+
+/// An add element names the filter it was built for, starts unanswered,
+/// and survives the wire; any 16 bytes decode and re-encode with only the
+/// reserved bytes cleared.
+#[kani::proof]
+fn macvlan_add_elements_round_trip() {
+    use crate::wire::filter::{AddElem, MacVlan};
+    let addr: [u8; 6] = kani::any();
+    let vlan: Option<u16> = kani::any();
+    kani::assume(vlan.is_none_or(|v| v < 4096));
+    let f = MacVlan {
+        addr: eth::MacAddr(addr),
+        vlan,
+    };
+    let e = AddElem::for_filter(f);
+    assert!(e.filter() == f);
+    assert!(!e.added());
+    assert!(AddElem::decode(&e.encode()) == e);
+    let raw: [u8; 16] = kani::any();
+    let back = AddElem::decode(&raw).encode();
+    assert!(back[..13] == raw[..13]);
+    assert!(back[13] == 0 && back[14] == 0 && back[15] == 0);
+}
+
+/// A remove element names its filter and survives the wire.
+#[kani::proof]
+fn macvlan_remove_elements_round_trip() {
+    use crate::wire::filter::{MacVlan, RemoveElem};
+    let addr: [u8; 6] = kani::any();
+    let vlan: Option<u16> = kani::any();
+    kani::assume(vlan.is_none_or(|v| v < 4096));
+    let f = MacVlan {
+        addr: eth::MacAddr(addr),
+        vlan,
+    };
+    let mut e = RemoveElem::for_filter(f);
+    assert!(e.filter() == f);
+    e.error_code = kani::any();
+    assert!(RemoveElem::decode(&e.encode()) == e);
+}
+
+/// Every batch a 4 KiB buffer allows carries its count and VSI.
+#[kani::proof]
+fn macvlan_descriptors_carry_count_and_seid() {
+    use crate::wire::filter::{ELEM_SIZE, add_macvlan, batch_len, macvlan_target};
+    let seid: u16 = kani::any();
+    let count: u16 = kani::any();
+    kani::assume(seid < 0x8000 && count >= 1 && count <= batch_len(4096));
+    let d = add_macvlan(seid, count);
+    assert!(macvlan_target(&d) == (count, Some(seid)));
+    assert!(usize::from(d.datalen) == usize::from(count) * ELEM_SIZE);
+}
+
+/// A promiscuous-mode command changes exactly its valid bits, and its
+/// descriptor round-trips.
+#[kani::proof]
+fn promisc_commands_change_only_their_valid_bits() {
+    use crate::wire::filter::PromiscModes;
+    let p = PromiscModes {
+        flags: kani::any(),
+        valid: kani::any(),
+        seid: kani::any(),
+        vlan: kani::any(),
+    };
+    kani::assume(p.vlan.is_none_or(|v| v < 4096));
+    assert!(PromiscModes::decode(&p.encode()) == p);
+    let cur: u16 = kani::any();
+    let n = p.apply(cur);
+    assert!(n & !p.valid == cur & !p.valid);
+    assert!(n & p.valid == p.flags & p.valid);
+}
+
+/// `i40e_fill_rss_lut()` names only queues of the spread.
+#[kani::proof]
+fn rss_lut_entries_stay_in_the_spread() {
+    use crate::wire::rss::fill_rss_lut;
+    let i: u16 = kani::any();
+    let size: u16 = kani::any();
+    kani::assume(size >= 1 && size <= 256);
+    let e = fill_rss_lut(i, size);
+    assert!(u16::from(e) < size);
+    assert!(u16::from(e) == i % size);
+}
+
+/// The RSS queue count never exceeds the queues, the function's queues,
+/// or what the table's entry width can name.
+#[kani::proof]
+fn rss_size_is_bounded() {
+    use crate::wire::rss::rss_size;
+    let w: u32 = kani::any();
+    let tx: u32 = kani::any();
+    let qp: u16 = kani::any();
+    kani::assume(w < 32 && qp >= 1 && qp <= 64);
+    let n = rss_size(w, tx, qp);
+    assert!(n <= qp);
+    assert!(u32::from(n) <= tx);
+    if w < 16 {
+        assert!(u32::from(n) <= 1 << w);
+    }
+}
+
+/// The table-size choice touches only `HASHLUTSIZE`.
+#[kani::proof]
+fn ctl0_table_size_touches_one_bit() {
+    use crate::wire::rss::ctl0_lut_size;
+    let ctl: u32 = kani::any();
+    let size: u32 = kani::any();
+    let n = ctl0_lut_size(ctl, size);
+    assert!(n & !(1 << 16) == ctl & !(1 << 16));
+    assert!((n & (1 << 16) != 0) == (size == 512));
+}

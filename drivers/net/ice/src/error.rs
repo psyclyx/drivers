@@ -37,6 +37,13 @@ hw::errors! {
         ReleaseResource => "a firmware resource release",
         /// Queue shutdown on unload (`ice_aq_q_shutdown()`; ignored).
         QueueShutdown => "admin queue shutdown",
+        /// Reading the VLAN mode after the package (`ice_cache_vlan_mode()`; a
+        /// failure reads as single VLAN mode).
+        VlanMode => "the VLAN mode",
+        /// RSS configuration of a new VSI (`ice_vsi_cfg_rss_lut_key()`; ignored).
+        RssConfig => "the RSS table and key",
+        /// Link setup at probe (`ice_init_link()`; ignored).
+        LinkInit => "the PHY configuration",
     }
 
     /// Arguments the driver rejected.
@@ -77,6 +84,10 @@ hw::errors! {
         TooManyQueues { want: u16, max: u16 } => "{want} queues (one queue group holds {max})",
         /// No such filter slot.
         FilterSlot(usize) => "no filter slot {}",
+        /// An RSS table of the wrong size for its type (`__ice_aq_get_set_rss_lut()`).
+        RssTable { want: usize, have: usize } => "RSS table of {have} entries (the table holds {want})",
+        /// RSS is off: no package (safe mode) or no RSS capability.
+        RssDisabled => "RSS is not enabled",
     }
 
     /// What this driver does not do (README, known gaps).
@@ -91,6 +102,8 @@ hw::errors! {
         SchedLayers(u16) => "Tx scheduler with {} layers",
         /// No software entry point in the default topology.
         NoEntryPoint => "Tx scheduler without a software entry point",
+        /// The media is not supported in strict mode (`ice_phy_cfg()`: `-EPERM`).
+        Media => "the port's media is not supported",
     }
 
     /// Faults the device or its firmware reports.
@@ -126,6 +139,8 @@ hw::errors! {
         PackageNotSupported => "an unsupported package is active",
         /// A reset left the device not ready (`ice_check_reset()`: `-EIO`).
         ResetFailed => "reset did not complete",
+        /// No media: a medialess port cannot be configured (`-ENOMEDIUM`).
+        NoMedia => "no media on the port",
     }
 }
 

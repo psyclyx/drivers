@@ -56,6 +56,12 @@ impl Cmd {
     pub const PATCH_FINISH_REQ: Self = Self::new(0x07);
     /// `MCU_CMD_PATCH_SEM_CONTROL`: take or release the patch semaphore.
     pub const PATCH_SEM_CONTROL: Self = Self::new(0x10);
+    /// `MCU_CMD_CB_PATCH_SEM_CONTROL` (MT7928): the CBMCU patch semaphore.
+    pub const CB_PATCH_SEM_CONTROL: Self = Self::new(0x30);
+    /// `MCU_CMD_CB_PATCH_START_REQ` (MT7928): announce a CBMCU download.
+    pub const CB_PATCH_START_REQ: Self = Self::new(0x31);
+    /// `MCU_CMD_CB_PATCH_FINISH_REQ` (MT7928): apply what was downloaded.
+    pub const CB_PATCH_FINISH_REQ: Self = Self::new(0x32);
     /// `MCU_CMD_FW_SCATTER`: a chunk of firmware, on the download ring,
     /// with no descriptor.
     pub const FW_SCATTER: Self = Self::new(0xee);
@@ -149,6 +155,13 @@ impl Cmd {
         self.0 == Self::FW_SCATTER.0
     }
 
+    /// `MCU_UNI_CMD(HIF_CTRL)`: connac3 sends it without `MCU_CMD_ACK`.
+    pub const UNI_HIF_CTRL: Self = Self::uni(0x07);
+    /// `MCU_UNI_CMD(CHIP_CONFIG)`: connac3 sends it without `MCU_CMD_ACK`.
+    pub const UNI_CHIP_CONFIG: Self = Self::uni(0x0e);
+    /// `MCU_EXT_CMD(SET_SER_TRIGGER)` (`mt7915_mcu_set_ser()`).
+    pub const SET_SER_TRIGGER: Self = Self::ext(0x81);
+
     /// Linux's name for a command this crate knows, if any.
     #[must_use]
     pub const fn name(self) -> Option<&'static str> {
@@ -160,6 +173,9 @@ impl Cmd {
             Self::PATCH_START_REQ => "PATCH_START_REQ",
             Self::PATCH_FINISH_REQ => "PATCH_FINISH_REQ",
             Self::PATCH_SEM_CONTROL => "PATCH_SEM_CONTROL",
+            Self::CB_PATCH_SEM_CONTROL => "CB_PATCH_SEM_CONTROL",
+            Self::CB_PATCH_START_REQ => "CB_PATCH_START_REQ",
+            Self::CB_PATCH_FINISH_REQ => "CB_PATCH_FINISH_REQ",
             Self::FW_SCATTER => "FW_SCATTER",
             Self::RESTART_DL_REQ => "RESTART_DL_REQ",
             Self::REG_READ => "CE_QUERY(REG_READ)",
@@ -280,12 +296,63 @@ pub const fn txd_len(cmd: Cmd) -> usize {
     }
 }
 
-/// `mt76_connac2_mcu_fill_message()`: write the descriptor for `cmd` with
-/// sequence `seq`, ahead of a `payload_len`-byte payload, into
-/// `out[..txd_len(cmd)]`. Returns the descriptor length. `out` must hold
-/// it, and `txd_len(cmd) + payload_len` must fit [`MAX_MESSAGE`] (the
-/// caller checks both; the encoder truncates the length fields).
+/// `MCU_CMD_UNI_QUERY_ACK`: `ACK | UNI`, connac3's option for a unified
+/// query.
+pub const MCU_CMD_UNI_QUERY_ACK: u8 = 0b011;
+/// `MCU_CMD_ACK`.
+pub const MCU_CMD_ACK: u8 = 0b001;
+
+/// The command descriptor and event header generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framing {
+    /// `mt76_connac2_mcu_fill_message()` and `struct mt76_connac2_mcu_rxd`
+    /// (36 bytes): MT7921 family, MT7915 family.
+    Connac2,
+    /// `mt7925_mcu_fill_message()` (no `MT_TXD1_LONG_FORMAT`; a unified
+    /// query asks `MCU_CMD_UNI_QUERY_ACK`; `HIF_CTRL` and `CHIP_CONFIG`
+    /// ask no ACK) and `struct mt7925_mcu_rxd` (eight hardware dwords, 44
+    /// bytes).
+    Connac3,
+}
+
+impl Framing {
+    /// The event header's length.
+    #[must_use]
+    pub const fn rxd_len(self) -> usize {
+        match self {
+            Self::Connac2 => RXD_LEN,
+            Self::Connac3 => RXD3_LEN,
+        }
+    }
+    /// Where the header's `len` field is (the dwords before it are the
+    /// hardware's).
+    const fn hw_len(self) -> usize {
+        match self {
+            Self::Connac2 => 24,
+            Self::Connac3 => 32,
+        }
+    }
+}
+
+/// `mt76_connac2_mcu_fill_message()`: [`encode_txd_for`] with connac2
+/// framing.
 pub fn encode_txd(cmd: Cmd, seq: u8, payload_len: usize, out: &mut [u8]) -> usize {
+    encode_txd_for(Framing::Connac2, cmd, seq, payload_len, out)
+}
+
+/// `mt76_connac2_mcu_fill_message()` / `mt7925_mcu_fill_message()`: write
+/// the descriptor for `cmd` with sequence `seq`, ahead of a
+/// `payload_len`-byte payload, into `out[..txd_len(cmd)]`. Returns the
+/// descriptor length. `out` must hold it, and `txd_len(cmd) +
+/// payload_len` must fit [`MAX_MESSAGE`] (the caller checks both; the
+/// encoder truncates the length fields).
+pub fn encode_txd_for(
+    framing: Framing,
+    cmd: Cmd,
+    seq: u8,
+    payload_len: usize,
+    out: &mut [u8],
+) -> usize {
     let n = txd_len(cmd);
     if n == 0 {
         return 0;
@@ -294,7 +361,11 @@ pub fn encode_txd(cmd: Cmd, seq: u8, payload_len: usize, out: &mut [u8]) -> usiz
     out.fill(0);
     let total = (n + payload_len) as u32;
     let txd0 = (total & 0xffff) | (MT_TX_TYPE_CMD << 23) | (MT_TX_MCU_PORT_RX_Q0 << 25);
-    let txd1 = MT_TXD1_LONG_FORMAT | (MT_HDR_FORMAT_CMD << 16);
+    let long = match framing {
+        Framing::Connac2 => MT_TXD1_LONG_FORMAT,
+        Framing::Connac3 => 0,
+    };
+    let txd1 = long | (MT_HDR_FORMAT_CMD << 16);
     out[0..4].copy_from_slice(&txd0.to_le_bytes());
     out[4..8].copy_from_slice(&txd1.to_le_bytes());
     let len = ((total as usize - MT_TXD_SIZE) as u16).to_le_bytes();
@@ -304,7 +375,21 @@ pub fn encode_txd(cmd: Cmd, seq: u8, payload_len: usize, out: &mut [u8]) -> usiz
         out[37] = MCU_PKT_ID;
         out[39] = seq;
         out[42] = s2d::H2N;
-        out[43] = MCU_CMD_UNI_EXT_ACK;
+        out[43] = match framing {
+            Framing::Connac2 => MCU_CMD_UNI_EXT_ACK,
+            Framing::Connac3 => {
+                let o = if cmd.is_query() {
+                    MCU_CMD_UNI_QUERY_ACK
+                } else {
+                    MCU_CMD_UNI_EXT_ACK
+                };
+                if cmd.0 == Cmd::UNI_HIF_CTRL.0 || cmd.0 == Cmd::UNI_CHIP_CONFIG.0 {
+                    o & !MCU_CMD_ACK
+                } else {
+                    o
+                }
+            }
+        };
         return n;
     }
     out[34..36].copy_from_slice(&mcu_pq_id(MT_TX_PORT_IDX_MCU, MT_TX_MCU_PORT_RX_Q0).to_le_bytes());
@@ -356,6 +441,8 @@ pub struct Txd {
     pub option: u8,
     /// `pkt_type`: [`MCU_PKT_ID`].
     pub pkt_type: u8,
+    /// `MT_TXD1_LONG_FORMAT` (connac2 sets it, connac3 does not).
+    pub long_format: bool,
 }
 
 impl Txd {
@@ -390,6 +477,7 @@ impl Txd {
             s2d: b[42],
             option: b[43],
             pkt_type: b[37],
+            long_format: le32(4) & MT_TXD1_LONG_FORMAT != 0,
         })
     }
 
@@ -406,6 +494,9 @@ impl Txd {
 
 /// `sizeof(struct mt76_connac2_mcu_rxd)`.
 pub const RXD_LEN: usize = 36;
+/// `sizeof(struct mt7925_mcu_rxd)`: eight hardware dwords, then the same
+/// fields.
+pub const RXD3_LEN: usize = 44;
 /// Where a legacy event's payload starts: Linux reads the status of
 /// `PATCH_SEM_CONTROL` and `PATCH_FINISH_REQ` at `sizeof(*rxd) - 4`.
 pub const LEGACY_EVENT_HDR: usize = RXD_LEN - 4;
@@ -460,6 +551,14 @@ pub mod eid {
 
 /// Extended event ids (`mt76_connac_mcu.h` "ext event table").
 pub mod ext_eid {
+    /// `MCU_EXT_EVENT_PS_SYNC`.
+    pub const PS_SYNC: u8 = 0x05;
+    /// `MCU_EXT_EVENT_FW_LOG_2_HOST`.
+    pub const FW_LOG_2_HOST: u8 = 0x13;
+    /// `MCU_EXT_EVENT_THERMAL_PROTECT`.
+    pub const THERMAL_PROTECT: u8 = 0x22;
+    /// `MCU_EXT_EVENT_BCC_NOTIFY`.
+    pub const BCC_NOTIFY: u8 = 0x75;
     /// `MCU_EXT_EVENT_ASSERT_DUMP`.
     pub const ASSERT_DUMP: u8 = 0x23;
     /// `MCU_EXT_EVENT_WA_TX_STAT`.
@@ -497,42 +596,56 @@ pub struct Rxd {
 }
 
 impl Rxd {
-    /// Decode the header; `None` when `b` is shorter than [`RXD_LEN`].
+    /// Decode a connac2 header; `None` when `b` is shorter than [`RXD_LEN`].
     #[must_use]
     pub fn decode(b: &[u8]) -> Option<Self> {
-        if b.len() < RXD_LEN {
+        Self::decode_for(Framing::Connac2, b)
+    }
+
+    /// Decode a header of `framing`; `None` when `b` is shorter than it.
+    #[must_use]
+    pub fn decode_for(framing: Framing, b: &[u8]) -> Option<Self> {
+        if b.len() < framing.rxd_len() {
             return None;
         }
+        let h = framing.hw_len();
         let rxd0 = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         Some(Self {
             rx_len: rxd0 as u16,
             pkt_flag: ((rxd0 >> 16) & 0xf) as u8,
             pkt_type: (rxd0 >> 27) as u8,
-            len: u16::from_le_bytes([b[24], b[25]]),
-            pkt_type_id: u16::from_le_bytes([b[26], b[27]]),
-            eid: b[28],
-            seq: b[29],
-            option: b[30],
-            ext_eid: b[32],
-            s2d: b[35],
+            len: u16::from_le_bytes([b[h], b[h + 1]]),
+            pkt_type_id: u16::from_le_bytes([b[h + 2], b[h + 3]]),
+            eid: b[h + 4],
+            seq: b[h + 5],
+            option: b[h + 6],
+            ext_eid: b[h + 8],
+            s2d: b[h + 11],
         })
     }
 
-    /// Encode (what a firmware, or the model, writes). Fields Linux never
-    /// reads are zero.
+    /// Encode a connac2 header (what a firmware, or the model, writes).
+    /// Fields Linux never reads are zero.
     pub fn encode(&self, out: &mut [u8; RXD_LEN]) {
+        self.encode_for(Framing::Connac2, out);
+    }
+
+    /// Encode a header of `framing` into `out[..framing.rxd_len()]`.
+    pub fn encode_for(&self, framing: Framing, out: &mut [u8]) {
+        let h = framing.hw_len();
+        let out = &mut out[..framing.rxd_len()];
         out.fill(0);
         let rxd0 = u32::from(self.rx_len)
             | (u32::from(self.pkt_flag & 0xf) << 16)
             | (u32::from(self.pkt_type & 0x1f) << 27);
         out[0..4].copy_from_slice(&rxd0.to_le_bytes());
-        out[24..26].copy_from_slice(&self.len.to_le_bytes());
-        out[26..28].copy_from_slice(&self.pkt_type_id.to_le_bytes());
-        out[28] = self.eid;
-        out[29] = self.seq;
-        out[30] = self.option;
-        out[32] = self.ext_eid;
-        out[35] = self.s2d;
+        out[h..h + 2].copy_from_slice(&self.len.to_le_bytes());
+        out[h + 2..h + 4].copy_from_slice(&self.pkt_type_id.to_le_bytes());
+        out[h + 4] = self.eid;
+        out[h + 5] = self.seq;
+        out[h + 6] = self.option;
+        out[h + 8] = self.ext_eid;
+        out[h + 11] = self.s2d;
     }
 }
 
@@ -542,8 +655,8 @@ pub enum Class {
     /// A candidate answer to the command in flight (`mt76_mcu_rx_event()`:
     /// queued for the waiter, which compares the sequence).
     Response,
-    /// A firmware core dump fragment (`MCU_EVENT_COREDUMP`): the firmware
-    /// asserted.
+    /// A firmware core dump fragment (`MCU_EVENT_COREDUMP`,
+    /// `MCU_UNI_EVENT_COREDUMP`): the firmware asserted.
     Coredump,
     /// News the firmware sends on its own (scan done, beacon loss, a debug
     /// message, ..): the MAC layer's.
@@ -553,10 +666,60 @@ pub enum Class {
     Packet,
 }
 
-/// `mt7921_queue_rx_skb()` + `mt7921_mcu_rx_event()`: classify the event
-/// with header `rxd`.
+/// `MCU_UNI_EVENT_COREDUMP`.
+pub const MCU_UNI_EVENT_COREDUMP: u8 = 0x0a;
+
+/// The `rx_skb` + `mcu_rx_event` dispatch of each family: classify the
+/// event with header `rxd`.
+///
+/// * MT7921 (`mt7921_queue_rx_skb()`, `mt7921_mcu_rx_event()`): event id
+///   tables, `MCU_EVENT_COREDUMP`, sequence 0 unsolicited.
+/// * MT7915 (`mt7915_queue_rx_skb()`, `mt7915_mcu_rx_event()`): the
+///   extended ids of thermal protection, firmware log, assert dump, PS
+///   sync and BCC, or sequence 0, are unsolicited, except the WA's
+///   transmit statistics (`MCU_EXT_EVENT_WA_TX_STAT`); no core dump event.
+/// * MT7925 (`mt7925_queue_rx_skb()`, `mt7925_mcu_rx_event()`): only the
+///   `UNSOLICITED` option marks news (`MCU_UNI_EVENT_COREDUMP` among it);
+///   everything else is queued as a response.
 #[must_use]
-pub const fn classify(rxd: &Rxd) -> Class {
+pub const fn classify(parse: Parse, rxd: &Rxd) -> Class {
+    match parse {
+        Parse::Mt7921 => classify_mt7921(rxd),
+        Parse::Mt7915 => {
+            if rxd.pkt_type != pkt_type::RX_EVENT {
+                return Class::Packet;
+            }
+            let wa_tx_stat = rxd.eid == MCU_CMD_EXT_CID && rxd.ext_eid == ext_eid::WA_TX_STAT;
+            let news = matches!(
+                rxd.ext_eid,
+                ext_eid::THERMAL_PROTECT
+                    | ext_eid::FW_LOG_2_HOST
+                    | ext_eid::ASSERT_DUMP
+                    | ext_eid::PS_SYNC
+                    | ext_eid::BCC_NOTIFY
+            ) || rxd.seq == 0;
+            if news && !wa_tx_stat {
+                Class::Unsolicited
+            } else {
+                Class::Response
+            }
+        }
+        Parse::Mt7925 | Parse::Mt7928 => {
+            if rxd.pkt_type != pkt_type::RX_EVENT || rxd.pkt_flag == 0x1 {
+                return Class::Packet;
+            }
+            if rxd.option & MCU_UNI_CMD_UNSOLICITED_EVENT != 0 {
+                if rxd.eid == MCU_UNI_EVENT_COREDUMP {
+                    return Class::Coredump;
+                }
+                return Class::Unsolicited;
+            }
+            Class::Response
+        }
+    }
+}
+
+const fn classify_mt7921(rxd: &Rxd) -> Class {
     if rxd.pkt_type != pkt_type::RX_EVENT || rxd.pkt_flag == 0x1 {
         return Class::Packet;
     }
@@ -587,13 +750,31 @@ pub const fn classify(rxd: &Rxd) -> Class {
     Class::Response
 }
 
-/// How a chip family's `mcu_parse_response` reads an answer.
+/// How a chip family frames, classifies and parses its MCU traffic
+/// (`mcu_skb_prepare_msg`, `rx_skb`, `mcu_parse_response`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Parse {
-    /// `mt7921_mcu_parse_response()`.
+    /// `mt7921_mcu_parse_response()` (connac2 framing).
     Mt7921,
-    /// `mt7915_mcu_parse_response()`.
+    /// `mt7915_mcu_parse_response()` (connac2 framing).
     Mt7915,
+    /// `mt7925_mcu_parse_response()` (connac3 framing).
+    Mt7925,
+    /// `mt7925_mcu_parse_response()` on an MT7928: the CBMCU patch's
+    /// semaphore and finish answers are taken whatever their sequence and
+    /// read as a status byte.
+    Mt7928,
+}
+
+impl Parse {
+    /// The framing this family's firmware speaks.
+    #[must_use]
+    pub const fn framing(self) -> Framing {
+        match self {
+            Self::Mt7921 | Self::Mt7915 => Framing::Connac2,
+            Self::Mt7925 | Self::Mt7928 => Framing::Connac3,
+        }
+    }
 }
 
 /// What a response means for the command `cmd` waiting with `seq`.
@@ -611,6 +792,9 @@ pub enum Answer {
 /// as a `struct mt76_connac_mcu_uni_event` (`DEV_INFO_UPDATE`,
 /// `BSS_INFO_UPDATE`, `STA_REC_UPDATE`, `SUSPEND`, `OFFLOAD`, `HIF_CTRL`).
 const UNI_STATUS_CMDS: [u8; 6] = [0x01, 0x02, 0x03, 0x05, 0x06, 0x07];
+/// The same for `mt7925_mcu_parse_response()` (`DEV_INFO_UPDATE`,
+/// `BSS_INFO_UPDATE`, `STA_REC_UPDATE`, `OFFLOAD`, `SUSPEND`, `NAN`).
+const UNI3_STATUS_CMDS: [u8; 6] = [0x01, 0x02, 0x03, 0x06, 0x05, 0x56];
 
 /// `mcu_parse_response()`: is `event` (header `rxd`, the whole event in
 /// `event`) the answer to `cmd` sent with `seq`, and what value does it
@@ -620,24 +804,25 @@ pub fn answer(parse: Parse, cmd: Cmd, seq: u8, rxd: &Rxd, event: &[u8]) -> Answe
     let byte = |o: usize| event.get(o).copied().unwrap_or(0);
     let le32 = |o: usize| u32::from_le_bytes([byte(o), byte(o + 1), byte(o + 2), byte(o + 3)]);
     let wa_tx_stat = rxd.eid == MCU_CMD_EXT_CID && rxd.ext_eid == ext_eid::WA_TX_STAT;
+    let hdr = parse.framing().rxd_len();
     match parse {
         Parse::Mt7921 => {
             if rxd.seq != seq {
                 return Answer::NotOurs;
             }
             if cmd == Cmd::PATCH_SEM_CONTROL || cmd == Cmd::PATCH_FINISH_REQ {
-                Answer::Value(u32::from(byte(LEGACY_EVENT_HDR)))
+                Answer::Value(u32::from(byte(hdr - 4)))
             } else if cmd == Cmd::THERMAL_CTRL || cmd == Cmd::REG_READ {
-                Answer::Value(le32(RXD_LEN + 4))
+                Answer::Value(le32(hdr + 4))
             } else if cmd.is_uni()
                 && !cmd.is_query()
                 && cmd.ext_id() == 0
                 && contains(&UNI_STATUS_CMDS, cmd.id())
             {
-                if byte(RXD_LEN) != cmd.id() {
+                if byte(hdr) != cmd.id() {
                     return Answer::NotOurs;
                 }
-                Answer::Value(le32(RXD_LEN + 4))
+                Answer::Value(le32(hdr + 4))
             } else {
                 Answer::Value(0)
             }
@@ -647,9 +832,31 @@ pub fn answer(parse: Parse, cmd: Cmd, seq: u8, rxd: &Rxd, event: &[u8]) -> Answe
                 return Answer::NotOurs;
             }
             if cmd == Cmd::PATCH_SEM_CONTROL {
-                Answer::Value(u32::from(byte(LEGACY_EVENT_HDR)))
+                Answer::Value(u32::from(byte(hdr - 4)))
             } else if cmd == Cmd::THERMAL_CTRL {
-                Answer::Value(le32(RXD_LEN + 4))
+                Answer::Value(le32(hdr + 4))
+            } else {
+                Answer::Value(0)
+            }
+        }
+        Parse::Mt7928
+            if cmd.0 == Cmd::CB_PATCH_SEM_CONTROL.0 || cmd.0 == Cmd::CB_PATCH_FINISH_REQ.0 =>
+        {
+            // "is_mt7928() && cmd != CB_PATCH_SEM_CONTROL && cmd !=
+            // CB_PATCH_FINISH_REQ" is what -EAGAINs a stray sequence.
+            Answer::Value(u32::from(byte(hdr - 4)))
+        }
+        Parse::Mt7925 | Parse::Mt7928 => {
+            if rxd.seq != seq {
+                return Answer::NotOurs;
+            }
+            if cmd == Cmd::PATCH_SEM_CONTROL || cmd == Cmd::PATCH_FINISH_REQ {
+                Answer::Value(u32::from(byte(hdr - 4)))
+            } else if cmd.0 == Cmd::uni(cmd.id()).0 && contains(&UNI3_STATUS_CMDS, cmd.id()) {
+                if byte(hdr) != cmd.id() {
+                    return Answer::NotOurs;
+                }
+                Answer::Value(le32(hdr + 4))
             } else {
                 Answer::Value(0)
             }
@@ -681,6 +888,18 @@ pub mod sem {
     /// `PATCH_NOT_DL_SEM_SUCCESS`: download it.
     pub const NOT_DL_SEM_SUCCESS: u8 = 2;
     /// `PATCH_REL_SEM_SUCCESS`.
+    pub const REL_SEM_SUCCESS: u8 = 3;
+}
+
+/// CBMCU patch semaphore answers (`CB_PATCH_GET_SEM_NEED_PATCH` ..; MT7928).
+pub mod cb_sem {
+    /// `CB_PATCH_GET_SEM_NEED_PATCH`: download it.
+    pub const GET_SEM_NEED_PATCH: u8 = 0;
+    /// `CB_PATCH_IS_DL`: already applied.
+    pub const IS_DL: u8 = 1;
+    /// `CB_PATCH_NO_SEM_NEED_PATCH`.
+    pub const NO_SEM_NEED_PATCH: u8 = 2;
+    /// `CB_PATCH_REL_SEM_SUCCESS`.
     pub const REL_SEM_SUCCESS: u8 = 3;
 }
 
@@ -780,17 +999,32 @@ mod tests {
 
     #[test]
     fn classification_follows_mt7921_mcu_rx_event() {
-        assert_eq!(classify(&rxd(eid::GENERIC, 3)), Class::Response);
-        assert_eq!(classify(&rxd(eid::GENERIC, 0)), Class::Unsolicited);
-        assert_eq!(classify(&rxd(eid::RESPONSE_6, 0)), Class::Response);
-        assert_eq!(classify(&rxd(eid::COREDUMP, 0)), Class::Coredump);
-        assert_eq!(classify(&rxd(eid::SCAN_DONE, 4)), Class::Unsolicited);
+        assert_eq!(
+            classify(Parse::Mt7921, &rxd(eid::GENERIC, 3)),
+            Class::Response
+        );
+        assert_eq!(
+            classify(Parse::Mt7921, &rxd(eid::GENERIC, 0)),
+            Class::Unsolicited
+        );
+        assert_eq!(
+            classify(Parse::Mt7921, &rxd(eid::RESPONSE_6, 0)),
+            Class::Response
+        );
+        assert_eq!(
+            classify(Parse::Mt7921, &rxd(eid::COREDUMP, 0)),
+            Class::Coredump
+        );
+        assert_eq!(
+            classify(Parse::Mt7921, &rxd(eid::SCAN_DONE, 4)),
+            Class::Unsolicited
+        );
         let mut r = rxd(eid::GENERIC, 3);
         r.option = MCU_UNI_CMD_UNSOLICITED_EVENT;
-        assert_eq!(classify(&r), Class::Unsolicited);
+        assert_eq!(classify(Parse::Mt7921, &r), Class::Unsolicited);
         r = rxd(eid::GENERIC, 3);
         r.pkt_type = pkt_type::TXRX_NOTIFY;
-        assert_eq!(classify(&r), Class::Packet);
+        assert_eq!(classify(Parse::Mt7921, &r), Class::Packet);
     }
 
     #[test]
@@ -827,6 +1061,111 @@ mod tests {
         assert_eq!(
             answer(Parse::Mt7915, Cmd::PATCH_FINISH_REQ, 4, &r, &ev),
             Answer::Value(0)
+        );
+    }
+
+    #[test]
+    fn connac3_descriptor() {
+        let mut b = [0u8; 64];
+        encode_txd_for(Framing::Connac3, Cmd::uni(0x07), 2, 4, &mut b);
+        let t = Txd::decode(&b).unwrap();
+        assert!(t.uni && !t.long_format);
+        // HIF_CTRL asks no ACK.
+        assert_eq!(t.option, MCU_CMD_UNI_EXT_ACK & !MCU_CMD_ACK);
+        encode_txd_for(Framing::Connac3, Cmd::uni(0x43).query(), 2, 4, &mut b);
+        assert_eq!(Txd::decode(&b).unwrap().option, MCU_CMD_UNI_QUERY_ACK);
+        encode_txd_for(Framing::Connac3, Cmd::uni(0x01), 2, 4, &mut b);
+        assert_eq!(Txd::decode(&b).unwrap().option, MCU_CMD_UNI_EXT_ACK);
+        // Legacy commands are framed alike apart from the long format.
+        let mut c2 = [0u8; 64];
+        encode_txd(Cmd::PATCH_SEM_CONTROL, 5, 4, &mut c2);
+        encode_txd_for(Framing::Connac3, Cmd::PATCH_SEM_CONTROL, 5, 4, &mut b);
+        assert!(Txd::decode(&c2).unwrap().long_format);
+        assert_eq!(&b[8..], &c2[8..]);
+        assert_eq!(b[7] & 0x80, 0);
+    }
+
+    #[test]
+    fn mt7928_takes_cb_patch_answers_whatever_their_sequence() {
+        let r = rxd(eid::PATCH_SEM, 9);
+        let mut b = [0u8; 52];
+        r.encode_for(Framing::Connac3, &mut b);
+        b[40] = cb_sem::IS_DL;
+        // Sent with 3, answered with 9: taken, as Linux's MT7928 parser does.
+        assert_eq!(
+            answer(Parse::Mt7928, Cmd::CB_PATCH_SEM_CONTROL, 3, &r, &b),
+            Answer::Value(u32::from(cb_sem::IS_DL))
+        );
+        assert_eq!(
+            answer(Parse::Mt7928, Cmd::CB_PATCH_FINISH_REQ, 3, &r, &b),
+            Answer::Value(1)
+        );
+        // Everything else still matches its sequence, MT7925's way.
+        assert_eq!(
+            answer(Parse::Mt7928, Cmd::CB_PATCH_START_REQ, 3, &r, &b),
+            Answer::NotOurs
+        );
+        assert_eq!(
+            answer(Parse::Mt7925, Cmd::CB_PATCH_SEM_CONTROL, 3, &r, &b),
+            Answer::NotOurs
+        );
+        assert_eq!(Parse::Mt7928.framing(), Framing::Connac3);
+    }
+
+    #[test]
+    fn connac3_events() {
+        let mut r = rxd(MCU_UNI_EVENT_COREDUMP, 0);
+        r.option = MCU_UNI_CMD_UNSOLICITED_EVENT;
+        let mut b = [0u8; 52];
+        r.encode_for(Framing::Connac3, &mut b);
+        assert_eq!(b[36], MCU_UNI_EVENT_COREDUMP);
+        assert_eq!(Rxd::decode_for(Framing::Connac3, &b), Some(r));
+        assert_eq!(classify(Parse::Mt7925, &r), Class::Coredump);
+        // Sequence 0 without the option is queued (and matches nothing).
+        let r0 = rxd(eid::SCAN_DONE, 0);
+        assert_eq!(classify(Parse::Mt7925, &r0), Class::Response);
+        assert_eq!(
+            answer(Parse::Mt7925, Cmd::uni(1), 3, &r0, &b),
+            Answer::NotOurs
+        );
+        // A unified status at 44.
+        let r = rxd(eid::GENERIC, 3);
+        r.encode_for(Framing::Connac3, &mut b);
+        b[44] = 0x02;
+        b[48..52].copy_from_slice(&7u32.to_le_bytes());
+        assert_eq!(
+            answer(Parse::Mt7925, Cmd::uni(0x02), 3, &r, &b),
+            Answer::Value(7)
+        );
+        assert_eq!(
+            answer(Parse::Mt7925, Cmd::uni(0x01), 3, &r, &b),
+            Answer::NotOurs
+        );
+        b[40] = sem::IS_DL;
+        assert_eq!(
+            answer(Parse::Mt7925, Cmd::PATCH_SEM_CONTROL, 3, &r, &b),
+            Answer::Value(1)
+        );
+    }
+
+    #[test]
+    fn mt7915_classification() {
+        let mut r = rxd(eid::EXT, 3);
+        assert_eq!(classify(Parse::Mt7915, &r), Class::Response);
+        r.ext_eid = ext_eid::FW_LOG_2_HOST;
+        assert_eq!(classify(Parse::Mt7915, &r), Class::Unsolicited);
+        // WA transmit statistics are a response even without a sequence.
+        r = rxd(MCU_CMD_EXT_CID, 0);
+        r.ext_eid = ext_eid::WA_TX_STAT;
+        assert_eq!(classify(Parse::Mt7915, &r), Class::Response);
+        assert!(matches!(
+            answer(Parse::Mt7915, Cmd::THERMAL_CTRL, 9, &r, &[]),
+            Answer::Value(_)
+        ));
+        // No core dump event: MCU_EVENT_COREDUMP with a sequence answers.
+        assert_eq!(
+            classify(Parse::Mt7915, &rxd(eid::COREDUMP, 2)),
+            Class::Response
         );
     }
 
@@ -869,13 +1208,16 @@ mod tests {
             let mut b = [0u8; RXD_LEN];
             r.encode(&mut b);
             prop_assert_eq!(Rxd::decode(&b), Some(r));
+            let mut b3 = [0u8; RXD3_LEN];
+            r.encode_for(Framing::Connac3, &mut b3);
+            prop_assert_eq!(Rxd::decode_for(Framing::Connac3, &b3), Some(r));
         }
 
         #[test]
         fn decoders_never_panic(b in proptest::collection::vec(any::<u8>(), 0..80)) {
             let _ = Txd::decode(&b);
             if let Some(r) = Rxd::decode(&b) {
-                let _ = classify(&r);
+                let _ = classify(Parse::Mt7921, &r); let _ = classify(Parse::Mt7915, &r); let _ = classify(Parse::Mt7925, &r);
                 let _ = answer(Parse::Mt7921, Cmd::uni(1), r.seq, &r, &b);
                 let _ = answer(Parse::Mt7915, Cmd::PATCH_SEM_CONTROL, r.seq, &r, &b);
             }

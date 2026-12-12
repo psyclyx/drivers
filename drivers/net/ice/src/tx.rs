@@ -23,7 +23,7 @@ use crate::error::{Invalid, Result};
 use crate::regs::{MAX_TX_QUEUES, qtx_comm_dbell};
 use crate::wire::desc::{
     CTX_MIN_MSS, DTYPE_DESC_DONE, IIPT_IPV4, IIPT_IPV4_CSUM, IIPT_IPV6, L4T_SCTP, L4T_TCP, L4T_UDP,
-    LAST_DESC_CMD, MAX_TSO_LEN, TX_DESC_SHIFT, TX_DESC_SIZE, TxCmd, TxCtx, TxData, TxOffsets,
+    LAST_DESC_CMD, MAX_TSO_LEN, TX_DESC_SHIFT, TX_DESC_SIZE, Tso, TxCmd, TxCtx, TxData, TxOffsets,
     chunks, first_chunk,
 };
 
@@ -157,6 +157,7 @@ pub struct TxQueue<M, D> {
     tail: Reg<u32>,
     index: u16,
     node: Option<TxNode>,
+    vlan_l2tag2: bool,
 }
 
 /// Check a ring's length and the absolute queue index.
@@ -191,6 +192,7 @@ impl<M: Mmio, D: DmaBuffer> TxQueue<M, D> {
             tail: qtx_comm_dbell(usize::from(index)),
             index,
             node: None,
+            vlan_l2tag2: false,
         })
     }
 
@@ -213,6 +215,7 @@ impl<M: Mmio, D: DmaBuffer> TxQueue<M, D> {
                 tail: qtx_comm_dbell(usize::from(index)),
                 index,
                 node,
+                vlan_l2tag2: false,
             })
     }
 
@@ -244,6 +247,21 @@ impl<M: Mmio, D: DmaBuffer> TxQueue<M, D> {
     pub fn bus_addr(&self) -> BusAddr {
         self.ring.bus_addr()
     }
+    /// Put an inserted VLAN tag in the context descriptor's `L2TAG2`
+    /// (the outer tag) rather than `L2TAG1`: the ring flag
+    /// `ICE_TX_RING_FLAGS_VLAN_L2TAG2` Linux sets in double VLAN mode
+    /// (`ice_vsi_alloc_rings()`). [`Controller::start_tx_queue`](crate::ctrl::Controller::start_tx_queue)
+    /// sets it from the VLAN mode.
+    pub fn set_vlan_l2tag2(&mut self, on: bool) {
+        self.vlan_l2tag2 = on;
+    }
+
+    /// Does an inserted tag go in `L2TAG2`?
+    #[must_use]
+    pub const fn vlan_l2tag2(&self) -> bool {
+        self.vlan_l2tag2
+    }
+
     /// The scheduler node firmware gave the queue (`None` until started).
     #[inline(always)]
     #[must_use]
@@ -305,7 +323,8 @@ impl<M: Mmio, D: DmaBuffer> TxQueue<M, D> {
             return Err(Invalid::EmptyFrame.into());
         }
         let tso = matches!(flags.offload, Offload::Tso { .. });
-        let need = data + u32::from(tso) + GAP;
+        let outer = self.vlan_l2tag2 && flags.vlan.is_some();
+        let need = data + u32::from(tso || outer) + GAP;
         let free = self.ring.free();
         if free < need {
             return Err(TxError::RingFull { need, free });
@@ -356,13 +375,21 @@ impl<M: Mmio, D: DmaBuffer> TxQueue<M, D> {
                     .into());
                 }
                 ctx = Some(TxCtx {
-                    tso_len: len as u32,
-                    mss,
+                    tso: Some(Tso {
+                        len: len as u32,
+                        mss,
+                    }),
+                    l2tag2: None,
                 });
             }
         }
-        let tag = flags.vlan.unwrap_or(0);
-        if flags.vlan.is_some() {
+        // ice_tx_prepare_vlan_flags(): the outer tag goes in the context
+        // descriptor's L2TAG2 in double VLAN mode, else in L2TAG1.
+        let mut tag = 0;
+        if outer {
+            ctx.get_or_insert_with(TxCtx::default).l2tag2 = flags.vlan;
+        } else if let Some(v) = flags.vlan {
+            tag = v;
             cmd = cmd.with(TxCmd::IL2TAG1, 1);
         }
         let first = self.ring.tail();
@@ -620,8 +647,11 @@ mod tests {
             assert_eq!(
                 TxCtx::decode(&ctx),
                 TxCtx {
-                    tso_len: 9000,
-                    mss: 1448
+                    tso: Some(Tso {
+                        len: 9000,
+                        mss: 1448
+                    }),
+                    l2tag2: None
                 }
             );
             let data = TxData::decode(&q.desc(Slot(1)));

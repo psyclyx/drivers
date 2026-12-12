@@ -171,3 +171,51 @@ fn operations_out_of_order_are_refused() {
     let r = sim.run(ctrl.download_firmware(&sim, &mut rings.fwcmd, &test_firmware()));
     assert_eq!(r, Err(Error::Invalid(rtw89::Invalid::State)));
 }
+
+/// The BE download handshake's failures end as on AX: a checksum status
+/// (`fwdl_status_map[4]`) after Linux's five attempts, no H2C path a
+/// timeout on `H2C_PATH_RDY`.
+#[test]
+fn rtl8922a_download_faults() {
+    for (fault, want) in [
+        (Fault::FwdlChecksum, "checksum"),
+        (Fault::NoH2cPath, "path"),
+        (Fault::FwdlHang, "hang"),
+    ] {
+        let (sim, mut ctrl, pci, mut rings) = world(ModelConfig::rtl8922a());
+        sim.with_device(|m, _| m.inject(fault));
+        let plans = rings.plans();
+        let fw = rtw89_model::test_firmware_for(ctrl.chip());
+        let r = sim.run(ctrl.bring_up(&sim, &pci, &plans, &mut rings.fwcmd, &fw));
+        match want {
+            "checksum" => {
+                assert_eq!(r, Err(Error::Device(F::Fwdl(2))));
+                sim.with_device(|m, _| {
+                    let headers = m.h2cs.iter().filter(|(h, _)| h.class == 3).count();
+                    assert_eq!(headers, 5);
+                });
+            }
+            "path" => assert!(
+                matches!(
+                    r,
+                    Err(Error::Timeout {
+                        waiting_for: Wait::H2cPathReady,
+                        ..
+                    })
+                ),
+                "{r:?}"
+            ),
+            _ => assert!(
+                matches!(
+                    r,
+                    Err(Error::Timeout {
+                        waiting_for: Wait::FwdlDone,
+                        ..
+                    })
+                ),
+                "{r:?}"
+            ),
+        }
+        assert_eq!(ctrl.state(), State::Failed);
+    }
+}

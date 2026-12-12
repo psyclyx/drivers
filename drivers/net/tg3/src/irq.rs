@@ -9,11 +9,9 @@
 //! register read and a mailbox write: no `hal`, no status block, no
 //! driver state.
 
-use hw::Mmio;
+use hw::{Mmio, Reg};
 
-use crate::regs::{
-    MAILBOX_INTERRUPT_0, TG3PCI_MISC_HOST_CTRL, TG3PCI_PCISTATE, misc_host_ctrl, pcistate,
-};
+use crate::regs::{TG3PCI_MISC_HOST_CTRL, TG3PCI_PCISTATE, misc_host_ctrl, pcistate};
 
 /// What [`IrqHandle::take_irq`] saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,6 +29,7 @@ pub struct Irq {
 #[derive(Debug, Clone)]
 pub struct IrqHandle<M> {
     regs: M,
+    mbox: Reg<u32>,
     misc_host_ctrl: u32,
     tagged: bool,
     one_shot_msi: bool,
@@ -39,12 +38,14 @@ pub struct IrqHandle<M> {
 impl<M: Mmio> IrqHandle<M> {
     pub(crate) const fn new(
         regs: M,
+        mbox: Reg<u32>,
         misc_host_ctrl: u32,
         tagged: bool,
         one_shot_msi: bool,
     ) -> Self {
         Self {
             regs,
+            mbox,
             misc_host_ctrl,
             tagged,
             one_shot_msi,
@@ -75,7 +76,7 @@ impl<M: Mmio> IrqHandle<M> {
         if s & pcistate::INT_NOT_ACTIVE != 0 {
             return Irq::default();
         }
-        self.regs.write(MAILBOX_INTERRUPT_0, 1);
+        self.regs.write(self.mbox, 1);
         Irq {
             ours: true,
             gone: false,
@@ -89,7 +90,7 @@ impl<M: Mmio> IrqHandle<M> {
     #[inline]
     pub fn take_msi(&self) -> Irq {
         if !self.one_shot_msi {
-            self.regs.write(MAILBOX_INTERRUPT_0, 1);
+            self.regs.write(self.mbox, 1);
         }
         Irq {
             ours: true,
@@ -104,7 +105,7 @@ impl<M: Mmio> IrqHandle<M> {
     #[inline]
     pub fn enable(&self, tag: u8) {
         let tag = if self.tagged { u32::from(tag) } else { 0 };
-        self.regs.write(MAILBOX_INTERRUPT_0, tag << 24);
+        self.regs.write(self.mbox, tag << 24);
     }
 
     /// `tg3_disable_ints()`: mask the PCI interrupt in `MISC_HOST_CTRL`
@@ -115,8 +116,8 @@ impl<M: Mmio> IrqHandle<M> {
             TG3PCI_MISC_HOST_CTRL,
             self.misc_host_ctrl | misc_host_ctrl::MASK_PCI_INT,
         );
-        self.regs.write(MAILBOX_INTERRUPT_0, 1);
-        let _ = self.regs.read(MAILBOX_INTERRUPT_0);
+        self.regs.write(self.mbox, 1);
+        let _ = self.regs.read(self.mbox);
     }
 
     /// Tagged status (`TG3_FLAG_TAGGED_STATUS`)?

@@ -68,6 +68,16 @@ pub mod opc {
     pub const LIST_FUNC_CAPS: u16 = 0x000A;
     /// List device capabilities (indirect).
     pub const LIST_DEV_CAPS: u16 = 0x000B;
+    /// Set port parameters (direct).
+    pub const SET_PORT_PARAMS: u16 = 0x0203;
+    /// Set VLAN mode parameters (indirect).
+    pub const SET_VLAN_MODE: u16 = 0x020C;
+    /// Get VLAN mode parameters (indirect).
+    pub const GET_VLAN_MODE: u16 = 0x020D;
+    /// Add (or update) switch recipes (indirect).
+    pub const ADD_RECIPE: u16 = 0x0290;
+    /// Get switch recipes (indirect).
+    pub const GET_RECIPE: u16 = 0x0292;
     /// Read the station addresses (indirect).
     pub const MANAGE_MAC_READ: u16 = 0x0107;
     /// Leave PXE mode (direct).
@@ -96,6 +106,8 @@ pub mod opc {
     pub const QUERY_SCHED_RES: u16 = 0x0412;
     /// Get PHY capabilities (indirect).
     pub const GET_PHY_CAPS: u16 = 0x0600;
+    /// Set PHY configuration (indirect).
+    pub const SET_PHY_CFG: u16 = 0x0601;
     /// Set MAC configuration (direct).
     pub const SET_MAC_CFG: u16 = 0x0603;
     /// Restart autonegotiation (direct).
@@ -110,12 +122,24 @@ pub mod opc {
     pub const MBX_SEND_MSG_TO_PF: u16 = 0x0801;
     /// A message to a VF, on the mailbox.
     pub const MBX_SEND_MSG_TO_VF: u16 = 0x0802;
+    /// Set the RSS key (indirect).
+    pub const SET_RSS_KEY: u16 = 0x0B02;
+    /// Set the RSS lookup table (indirect).
+    pub const SET_RSS_LUT: u16 = 0x0B03;
+    /// Get the RSS key (indirect).
+    pub const GET_RSS_KEY: u16 = 0x0B04;
+    /// Get the RSS lookup table (indirect).
+    pub const GET_RSS_LUT: u16 = 0x0B05;
     /// Add Tx LAN queues (indirect).
     pub const ADD_TXQS: u16 = 0x0C30;
     /// Disable Tx LAN queues (indirect).
     pub const DIS_TXQS: u16 = 0x0C31;
     /// Download a package buffer (indirect).
     pub const DOWNLOAD_PKG: u16 = 0x0C40;
+    /// Upload a package section (indirect).
+    pub const UPLOAD_SECTION: u16 = 0x0C41;
+    /// Update the package (indirect).
+    pub const UPDATE_PKG: u16 = 0x0C42;
     /// Get the package info list (indirect).
     pub const GET_PKG_INFO_LIST: u16 = 0x0C43;
     /// LAN queue overflow event.

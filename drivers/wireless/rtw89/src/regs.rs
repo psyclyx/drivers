@@ -259,6 +259,16 @@ hw::regs! {
         PLE_INI_STATUS: u32 = 0x9100;
         /// `R_AX_PKTIN_SETTING`: `WD_ADDR_INFO_LENGTH`.
         PKTIN_SETTING: u32 = 0x9a00;
+        /// `R_AX_SYS_ISO_CTRL_EXTEND`: CMAC1 isolation and BB function enables (RTL8852C).
+        SYS_ISO_CTRL_EXTEND: u32 = 0x0080;
+        /// `R_AX_AFE_CTRL1`: CMAC1 power cuts (RTL8852C).
+        AFE_CTRL1: u32 = 0x0024;
+        /// `R_AX_LDO_AON_CTRL0`: `PD_REGU_L` (RTL8852C on a PCIe/USB pad).
+        LDO_AON_CTRL0: u32 = 0x0218;
+        /// `R_AX_LED1_FUNC_SEL`: the EESK pin mux (RTL8852C).
+        LED1_FUNC_SEL: u32 = 0x02dc;
+        /// `R_AX_AFE_OFF_CTRL1`: the RF LDO voltage selects (RTL8852C).
+        AFE_OFF_CTRL1: u32 = 0x0444;
         /// `R_AX_CMAC_FUNC_EN`.
         CMAC_FUNC_EN: u32 = 0xc000;
     }
@@ -374,6 +384,123 @@ hw::regs! {
         BE_RXQ0_RXBD_DESA_L_V1: u32 = 0xb300;
         /// `R_BE_RPQ0_RXBD_DESA_L_V1`.
         BE_RPQ0_RXBD_DESA_L_V1: u32 = 0xb308;
+
+        // System and power (`reg.h`). The registers RTL8922A shares with
+        // AX at the same offset and bit (`SYS_PW_CTRL`, `WCPU_FW_CTRL`'s
+        // address, the halt and UDM registers, the XTAL SI window,
+        // `DMAC_FUNC_EN`, the DLE status) are read through the [`AX`] names.
+        /// `R_BE_SYS_PAGE_CLK_GATED`: PERST debounce, PCIe low-power clocks.
+        BE_SYS_PAGE_CLK_GATED: u32 = 0x000c;
+        /// `R_BE_ANAPAR_POW_MAC` (8-bit): the MAC LDO ports.
+        BE_ANAPAR_POW_MAC: u8 = 0x0016;
+        /// `R_BE_GPIO_MUXCFG`: `BOOT_MODE`.
+        BE_GPIO_MUXCFG: u32 = 0x0040;
+        /// `R_BE_FEN_RST_ENABLE`: BB resets, AD/DA isolation.
+        BE_FEN_RST_ENABLE: u32 = 0x0084;
+        /// `R_BE_WLRESUME_CTRL`: `LPSROP_CMAC0`/`_CMAC1`.
+        BE_WLRESUME_CTRL: u32 = 0x0094;
+        /// `R_BE_SYSON_FSM_MON`: the WLAN power FSM (`rtw89_mac_reset_pwr_state_be()`).
+        BE_SYSON_FSM_MON: u32 = 0x00a0;
+        /// `R_BE_EFUSE_CTRL_2_V1`: `R_SYM_AUTOLOAD_WITH_PMC_SEL`.
+        BE_EFUSE_CTRL_2_V1: u32 = 0x00a4;
+        /// `R_BE_SYS_CFG5`: watchdog wake sources.
+        BE_SYS_CFG5: u32 = 0x0170;
+        /// `R_BE_SECURE_BOOT_MALLOC_INFO`.
+        BE_SECURE_BOOT_MALLOC_INFO: u32 = 0x0184;
+        /// `R_BE_FW_AUTO_CAL_DELAY`.
+        BE_FW_AUTO_CAL_DELAY: u32 = 0x0188;
+        /// `R_BE_AFE_ON_CTRL1`: the 960 MHz clock monitor.
+        BE_AFE_ON_CTRL1: u32 = 0x0244;
+        /// `R_BE_DCPU_PLATFORM_ENABLE`.
+        BE_DCPU_PLATFORM_ENABLE: u32 = 0x0888;
+        /// `R_BE_HCI_FUNC_EN`: `HCI_TXDMA_EN`/`HCI_RXDMA_EN`.
+        BE_HCI_FUNC_EN: u32 = 0x7880;
+        /// `R_BE_BOOT_DBG`.
+        BE_BOOT_DBG: u32 = 0x78f0;
+        /// `R_BE_LTR_CTRL_0`.
+        BE_LTR_CTRL_0: u32 = 0x8410;
+        /// `R_BE_LTR_CFG_0`.
+        BE_LTR_CFG_0: u32 = 0x8414;
+        /// `R_BE_LTR_CFG_1`.
+        BE_LTR_CFG_1: u32 = 0x8418;
+        /// `R_BE_DMAC_TABLE_CTRL`: `DMAC_ADDR_MODE`.
+        BE_DMAC_TABLE_CTRL: u32 = 0x8420;
+        /// `R_BE_DMAC_SYS_CR32B`: the BB/PHY DMAC system bits.
+        BE_DMAC_SYS_CR32B: u32 = 0x842c;
+        /// `R_BE_RX_APPEND_MODE`.
+        BE_RX_APPEND_MODE: u32 = 0x8920;
+        /// `R_BE_CMAC_SHARE_FUNC_EN`.
+        BE_CMAC_SHARE_FUNC_EN: u32 = 0xe000;
+        /// `R_BE_CMAC_FUNC_EN`.
+        BE_CMAC_FUNC_EN: u32 = 0x10000;
+
+        // Host flow control (`R_BE_HCI_FC_*`).
+        /// `R_BE_HCI_FC_CTRL`.
+        BE_HCI_FC_CTRL: u32 = 0xb700;
+        /// `R_BE_CH_PAGE_CTRL`.
+        BE_CH_PAGE_CTRL: u32 = 0xb704;
+
+        // HAXI DMA block (`pci.h`, `reg.h`).
+        /// `R_BE_TXBD_RWPTR_CLR1`: clear TX ring indexes (bit per channel).
+        BE_TXBD_RWPTR_CLR1: u32 = 0xb014;
+        /// `R_BE_RXBD_RWPTR_CLR1_V1`: clear RX ring indexes.
+        BE_RXBD_RWPTR_CLR1_V1: u32 = 0xb018;
+        /// `R_BE_HAXI_EXP_CTRL_V1`: `MAX_TAG_NUM`.
+        BE_HAXI_EXP_CTRL_V1: u32 = 0xb020;
+        /// `R_BE_HAXI_MST_WDT_TIMEOUT_SEL_V1`.
+        BE_HAXI_MST_WDT_TIMEOUT_SEL_V1: u32 = 0xb02c;
+
+        // PCIe glue (`pci.h`).
+        /// `R_BE_PCIE_FRZ_CLK`: `PCIE_EN_AUX_CLK`.
+        BE_PCIE_FRZ_CLK: u32 = 0x3004;
+        /// `R_BE_PCIE_PS_CTRL`: `CMAC_EXIT_L1_EN`.
+        BE_PCIE_PS_CTRL: u32 = 0x3008;
+        /// `R_BE_PCIE_LAT_CTRL`: `SYM_AUX_CLK_SEL`.
+        BE_PCIE_LAT_CTRL: u32 = 0x3044;
+        /// `R_BE_WLAN_WDT_TMR`: an IO recovery timer.
+        BE_WLAN_WDT_TMR: u32 = 0x3054;
+        /// `R_BE_AXIDMA_WDT_TMR`.
+        BE_AXIDMA_WDT_TMR: u32 = 0x3060;
+        /// `R_BE_AON_WDT_TMR`.
+        BE_AON_WDT_TMR: u32 = 0x306c;
+        /// `R_BE_LOCAL_WDT_TMR`.
+        BE_LOCAL_WDT_TMR: u32 = 0x3084;
+        /// `R_BE_MDIO_WDT_TMR`.
+        BE_MDIO_WDT_TMR: u32 = 0x3090;
+        /// `R_BE_LA_MODE_WDT_TMR`.
+        BE_LA_MODE_WDT_TMR: u32 = 0x309c;
+        /// `R_BE_L1_2_CTRL_HCILDO`.
+        BE_L1_2_CTRL_HCILDO: u32 = 0x3110;
+        /// `R_BE_PL1_DBG_INFO`.
+        BE_PL1_DBG_INFO: u32 = 0x3120;
+        /// `R_BE_WDT_AR_TMR`.
+        BE_WDT_AR_TMR: u32 = 0x3144;
+        /// `R_BE_WDT_AW_TMR`.
+        BE_WDT_AW_TMR: u32 = 0x3150;
+        /// `R_BE_WDT_W_TMR`.
+        BE_WDT_W_TMR: u32 = 0x315c;
+        /// `R_BE_WDT_B_TMR`.
+        BE_WDT_B_TMR: u32 = 0x3164;
+        /// `R_BE_WDT_R_TMR`.
+        BE_WDT_R_TMR: u32 = 0x316c;
+        /// `R_BE_PCIE_MIT0_TMR`: RX interrupt mitigation timer unit.
+        BE_PCIE_MIT0_TMR: u32 = 0x3330, unordered;
+        /// `R_BE_PCIE_MIT0_CNT`: RX interrupt mitigation counts.
+        BE_PCIE_MIT0_CNT: u32 = 0x3334, unordered;
+        /// `R_BE_SER_PL1_CTRL`: PCIe SER.
+        BE_SER_PL1_CTRL: u32 = 0x34a8;
+        /// `R_BE_REG_PL1_MASK`.
+        BE_REG_PL1_MASK: u32 = 0x34b0, unordered;
+        /// `R_BE_REG_PL1_ISR`.
+        BE_REG_PL1_ISR: u32 = 0x34b4, unordered;
+        /// `R_BE_LTR_DECISION_CTRL_V1`.
+        BE_LTR_DECISION_CTRL_V1: u32 = 0x3610;
+        /// `R_BE_LTR_LATENCY_IDX0_V1`.
+        BE_LTR_LATENCY_IDX0_V1: u32 = 0x3614;
+        /// `R_BE_LTR_LATENCY_IDX1_V1`.
+        BE_LTR_LATENCY_IDX1_V1: u32 = 0x3618;
+        /// `R_BE_LTR_LATENCY_IDX3_V1`.
+        BE_LTR_LATENCY_IDX3_V1: u32 = 0x3620;
     }
 }
 
@@ -680,7 +807,9 @@ pub mod bits {
     pub const PHYREG_SET_ALL_CYCLE: u8 = 0x8;
     // R_AX_IC_PWR_STATE
     pub const B_AX_WLMAC_PWR_STE_MASK: u32 = 0x3 << 8;
+    pub const MAC_AX_MAC_OFF: u32 = 0;
     pub const MAC_AX_MAC_ON: u32 = 1;
+    pub const MAC_AX_MAC_LPS: u32 = 2;
     // R_AX_PLATFORM_ENABLE
     pub const B_AX_APB_WRAP_EN: u32 = 1 << 2;
     // R_AX_HCI_FUNC_EN
@@ -705,4 +834,210 @@ pub mod bits {
     pub const B_BE_RDU_CH0_INT_IMR_V1: u32 = 1 << 25;
     pub const B_BE_PCIE_RX_RX0P2_IMR0_V1: u32 = 1 << 16;
     pub const B_BE_PCIE_RX_RPQ0_IMR0_V1: u32 = 1 << 17;
+
+    // RTL8852C power (`rtw8852c_pwr_on_func()`)
+    // R_AX_SYS_STATUS1
+    pub const B_AX_PAD_HCI_SEL_V2_MASK: u32 = 0x7 << 3;
+    pub const MAC_AX_HCI_SEL_PCIE_USB: u32 = 3;
+    // R_AX_LDO_AON_CTRL0
+    pub const B_AX_PD_REGU_L: u32 = 1 << 16;
+    // R_AX_SPS_DIG_ON_CTRL0
+    pub const B_AX_OCP_L1_MASK: u32 = 0x7 << 13;
+    // R_AX_SYS_ISO_CTRL_EXTEND
+    pub const B_AX_CMAC1_FEN: u32 = 1 << 30;
+    pub const B_AX_R_SYM_FEN_WLBBGLB_1: u32 = 1 << 17;
+    pub const B_AX_R_SYM_FEN_WLBBFUN_1: u32 = 1 << 16;
+    pub const B_AX_R_SYM_ISO_CMAC12PP: u32 = 1 << 5;
+    // R_AX_AFE_CTRL1: B_AX_R_SYM_WLCMAC1_P4_PC_EN .. B_AX_R_SYM_WLCMAC1_PC_EN
+    pub const B_AX_R_SYM_WLCMAC1_ALL_PC_EN: u32 = 0x1f;
+    // R_AX_GPIO0_15_EECS_EESK_LED1_PULL_LOW_EN (same address as GPIO0_16)
+    pub const B_AX_LED1_PULL_LOW_EN: u32 = 1 << 18;
+    pub const B_AX_EESK_PULL_LOW_EN: u32 = 1 << 17;
+    pub const B_AX_EECS_PULL_LOW_EN: u32 = 1 << 16;
+    // R_AX_DMAC_FUNC_EN (RTL8852C name of bit 15)
+    pub const B_AX_MAC_UN_EN: u32 = 1 << 15;
+    // R_AX_LED1_FUNC_SEL
+    pub const B_AX_PINMUX_EESK_FUNC_SEL_V1_MASK: u32 = 0xf << 24;
+    // R_AX_SYS_PW_CTRL
+    pub const B_AX_XTAL_OFF_A_DIE: u32 = 1 << 22;
+    // R_AX_HAXI_INIT_CFG1 (RTL8852C)
+    pub const B_AX_DMA_MODE_MASK: u32 = 0x3 << 18;
+    pub const DMA_MOD_PCIE_1B: u32 = 0x0;
+    // R_AX_HAXI_DMA_STOP2: B_AX_STOP_CH10 | B_AX_STOP_CH11
+    pub const B_AX_STOP_CH10_11: u32 = 0x3;
+    // R_AX_AFE_OFF_CTRL1
+    pub const B_AX_S1_LDO_VSEL_F_MASK: u32 = 0x3 << 24;
+    pub const B_AX_S0_LDO_VSEL_F_MASK: u32 = 0x3 << 21;
+
+    // RTL8922A (BE) power, MAC and PCIe (`reg.h`, `pci.h`)
+    // R_SYS_PW_CTRL as BE spells it (same bits as B_AX_*)
+    pub const B_BE_XTAL_OFF_A_DIE: u32 = 1 << 22;
+    pub const B_BE_PSUS_OFF_CAPC_EN: u32 = 1 << 14;
+    // R_BE_SYS_PAGE_CLK_GATED
+    pub const B_BE_CPHY_POWER_READY_CHK: u32 = 1 << 24;
+    pub const B_BE_PCIE_PRST_DEBUNC_PERIOD_MASK: u32 = 0x3 << 22;
+    pub const B_BE_SYM_PRST_DEBUNC_SEL: u32 = 1 << 21;
+    pub const B_BE_CPHY_AUXCLK_OP: u32 = 1 << 20;
+    pub const B_BE_SOP_OFFPOOBS_PC: u32 = 1 << 18;
+    // R_BE_ANAPAR_POW_MAC
+    pub const B_BE_POW_PC_LDO_PORT1: u8 = 1 << 3;
+    pub const B_BE_POW_PC_LDO_PORT0: u8 = 1 << 2;
+    // R_BE_SYS_ADIE_PAD_PWR_CTRL
+    pub const B_BE_SYM_PADPDN_WL_RFC1_1P3: u32 = 1 << 6;
+    pub const B_BE_SYM_PADPDN_WL_RFC0_1P3: u32 = 1 << 5;
+    // R_BE_GPIO_MUXCFG
+    pub const B_BE_BOOT_MODE: u32 = 1 << 19;
+    // R_BE_SYS_SDIO_CTRL
+    pub const B_BE_PCIE_DIS_L2__CTRL_LDO_HCI: u32 = 1 << 15;
+    pub const B_BE_PCIE_DIS_L2_RTK_PERST: u32 = 1 << 14;
+    pub const B_BE_PCIE_FORCE_IBX_EN: u32 = 1 << 12;
+    // R_BE_HCI_OPT_CTRL
+    pub const B_BE_HCI_WLAN_IO_ST: u32 = 1 << 31;
+    pub const B_BE_HCI_WLAN_IO_EN: u32 = 1 << 28;
+    pub const B_BE_HAXIDMA_IO_ST: u32 = 1 << 27;
+    pub const B_BE_HAXIDMA_BACKUP_RESTORE_ST: u32 = 1 << 26;
+    pub const B_BE_HAXIDMA_IO_EN: u32 = 1 << 24;
+    pub const BIT_WAKE_CTRL_V1: u32 = 1 << 23;
+    // R_BE_FEN_RST_ENABLE
+    pub const B_BE_R_SYM_ISO_ADDA_P12PP: u32 = 1 << 21;
+    pub const B_BE_R_SYM_ISO_ADDA_P02PP: u32 = 1 << 20;
+    pub const B_BE_FEN_BB_IP_RSTN: u32 = 1 << 1;
+    pub const B_BE_FEN_BBPLAT_RSTB: u32 = 1 << 0;
+    // R_BE_PLATFORM_ENABLE
+    pub const B_BE_HOLD_AFTER_RESET: u32 = 1 << 11;
+    // R_BE_WLLPS_CTRL
+    pub const B_BE_FORCE_LEAVE_LPS: u32 = 1 << 3;
+    /// `rtw8922a_pwr_off_func()`'s `R_BE_WLLPS_CTRL` value.
+    pub const BE_SW_LPS_OPTION: u32 = 0x0000_a1b2;
+    // R_BE_WLRESUME_CTRL
+    pub const B_BE_LPSROP_CMAC1: u32 = 1 << 13;
+    pub const B_BE_LPSROP_CMAC0: u32 = 1 << 12;
+    // R_BE_SYSON_FSM_MON
+    pub const WLAN_FSM_MASK: u32 = 0x00ff_ffff;
+    pub const WLAN_FSM_SET: u32 = 0x0400_0000;
+    pub const WLAN_FSM_STATE_MASK: u32 = 0x1ff;
+    pub const WLAN_FSM_IDLE: u32 = 0;
+    // R_BE_EFUSE_CTRL_2_V1
+    pub const B_BE_R_SYM_AUTOLOAD_WITH_PMC_SEL: u32 = 1 << 24;
+    // R_BE_SYS_CFG5
+    pub const B_BE_WDT_WAKE_PCIE_EN: u32 = 1 << 10;
+    pub const B_BE_WDT_WAKE_USB_EN: u32 = 1 << 9;
+    // R_BE_HISR0
+    pub const B_BE_HALT_C2H_INT: u32 = 1 << 21;
+    // R_BE_WCPU_FW_CTRL (same address as R_AX_WCPU_FW_CTRL, different bits)
+    pub const B_BE_RUN_ENV_MASK: u32 = 0x3 << 30;
+    pub const B_BE_WCPU_FWDL_STATUS_SHIFT: u32 = 26;
+    pub const B_BE_WCPU_FWDL_STATUS_MASK: u32 = 0xf << 26;
+    pub const B_BE_WDT_PLT_RST_EN: u32 = 1 << 17;
+    pub const B_BE_HOST_EXIST: u32 = 1 << 16;
+    pub const B_BE_BBMCU0_FWDL_EN: u32 = 1 << 11;
+    pub const B_BE_DATACPU_FWDL_EN: u32 = 1 << 10;
+    pub const B_BE_WLANCPU_FWDL_EN: u32 = 1 << 9;
+    pub const B_BE_WCPU_ROM_CUT_GET: u32 = 1 << 8;
+    pub const B_BE_WCPU_ROM_CUT_VAL_MASK: u32 = 0xf << 4;
+    pub const B_BE_H2C_PATH_RDY: u32 = 1 << 1;
+    pub const B_BE_DLFW_PATH_RDY: u32 = 1 << 0;
+    // R_BE_FW_AUTO_CAL_DELAY
+    pub const B_BE_WCPU_FW_DELAY_COUNT_VALID: u32 = 1 << 15;
+    pub const B_BE_WCPU_FW_DELAY_COUNT_MASK: u32 = 0x7fff;
+    /// `rtw89_fw_download_suit()`'s RTL8922A `R_BE_SECURE_BOOT_MALLOC_INFO`.
+    pub const BE_SECURE_BOOT_MALLOC_8922A: u32 = 0x2024_8000;
+    // R_BE_DCPU_PLATFORM_ENABLE
+    pub const B_BE_DCPU_PLATFORM_EN: u32 = 1 << 0;
+    // R_BE_AFE_ON_CTRL1
+    pub const B_BE_REG_CK_MON_CK960M_EN: u32 = 1 << 28;
+    // R_BE_DMAC_FUNC_EN (BE-only bits; the rest are B_AX_*'s positions)
+    pub const B_BE_H_AXIDMA_EN: u32 = 1 << 14;
+    pub const B_BE_DMAC_MLO_EN: u32 = 1 << 11;
+    pub const B_BE_PLRLS_EN: u32 = 1 << 10;
+    pub const B_BE_P_AXIDMA_EN: u32 = 1 << 9;
+    pub const B_BE_DLE_DATACPUIO_EN: u32 = 1 << 8;
+    pub const B_BE_LTR_CTL_EN: u32 = 1 << 7;
+    // R_BE_DMAC_TABLE_CTRL
+    pub const B_BE_DMAC_ADDR_MODE: u32 = 1 << 12;
+    // R_BE_CMAC_SHARE_FUNC_EN
+    pub const B_BE_CMAC_SHARE_EN: u32 = 1 << 30;
+    pub const B_BE_RESPBA_EN: u32 = 1 << 2;
+    pub const B_BE_ADDRSRCH_EN: u32 = 1 << 1;
+    pub const B_BE_BTCOEX_EN: u32 = 1 << 0;
+    // R_BE_CMAC_FUNC_EN (BE-only bits)
+    pub const B_BE_TXTIME_EN: u32 = 1 << 8;
+    pub const B_BE_RESP_PKTCTL_EN: u32 = 1 << 7;
+    pub const B_BE_SIGB_EN: u32 = 1 << 6;
+    // R_BE_WDE_PKTBUF_CFG / R_BE_PLE_PKTBUF_CFG
+    pub const B_BE_FREE_PAGE_NUM_MASK: u32 = 0x1fff << 16;
+    pub const B_BE_START_BOUND_MASK: u32 = 0x7f << 8;
+    // R_BE_CH_PAGE_CTRL
+    pub const B_BE_PREC_PAGE_CH12_V1_MASK: u32 = 0x3f << 16;
+    // R_BE_HAXI_INIT_CFG1
+    pub const B_BE_CFG_WD_PERIOD_IDLE_MASK: u32 = 0xf << 28;
+    pub const B_BE_CFG_WD_PERIOD_ACTIVE_MASK: u32 = 0xf << 24;
+    pub const B_BE_SET_BDRAM_BOUND: u32 = 1 << 16;
+    pub const B_BE_RXQ_RXBD_MODE_MASK: u32 = 0x3 << 11;
+    pub const B_BE_DMA_MODE_MASK: u32 = 0x7 << 8;
+    pub const S_BE_DMA_MOD_PCIE_NO_DATA_CPU: u32 = 0x0;
+    pub const B_BE_STOP_AXI_MST: u32 = 1 << 7;
+    pub const B_BE_RXDMA_EN: u32 = 1 << 5;
+    pub const B_BE_TXDMA_EN: u32 = 1 << 4;
+    pub const B_BE_MAX_RXDMA_MASK: u32 = 0x3 << 2;
+    pub const B_BE_MAX_TXDMA_MASK: u32 = 0x3;
+    /// `PCIE_RXBD_NORM` (`MAC_AX_RXBD_PKT`).
+    pub const PCIE_RXBD_NORM: u32 = 0;
+    // R_BE_HAXI_DMA_STOP1
+    pub const B_BE_STOP_WPDMA: u32 = 1 << 31;
+    pub const B_BE_STOP_CH14: u32 = 1 << 14;
+    pub const B_BE_STOP_CH13: u32 = 1 << 13;
+    pub const B_BE_STOP_CH12: u32 = 1 << 12;
+    /// `B_BE_STOP_CH0` .. `B_BE_STOP_CH11`.
+    pub const B_BE_STOP_CH0_11: u32 = 0xfff;
+    /// `B_BE_TX_STOP1_MASK`: `B_BE_STOP_CH0` .. `B_BE_STOP_CH14`.
+    pub const B_BE_TX_STOP1_MASK: u32 = 0x7fff;
+    // R_BE_HAXI_DMA_BUSY1
+    pub const B_BE_HAXI_MST_BUSY: u32 = 1 << 31;
+    pub const B_BE_RPQ0_BUSY_V1: u32 = 1 << 17;
+    pub const B_BE_RXQ0_BUSY_V1: u32 = 1 << 16;
+    /// `DMA_BUSY1_CHECK_BE`: `B_BE_CH0_BUSY` .. `B_BE_CH14_BUSY`.
+    pub const DMA_BUSY1_CHECK_BE: u32 = 0x7fff;
+    // R_BE_TXBD_RWPTR_CLR1 / R_BE_RXBD_RWPTR_CLR1_V1
+    /// `B_BE_CLR_ALL_IDX_MASK`: `B_BE_CLR_CH0_IDX` .. `B_BE_CLR_CH14_IDX`.
+    pub const B_BE_CLR_ALL_IDX_MASK: u32 = 0x7fff;
+    pub const B_BE_CLR_RPQ0_IDX: u32 = 1 << 1;
+    pub const B_BE_CLR_RXQ0_IDX: u32 = 1 << 0;
+    // R_BE_HAXI_EXP_CTRL_V1
+    pub const B_BE_MAX_TAG_NUM_MASK: u32 = 0xf;
+    // R_BE_HAXI_MST_WDT_TIMEOUT_SEL_V1
+    pub const B_BE_HAXI_MST_WDT_TIMEOUT_SEL_MASK: u32 = 0x1f;
+    // R_BE_PCIE_FRZ_CLK / R_BE_PCIE_PS_CTRL / R_BE_PCIE_LAT_CTRL
+    pub const B_BE_PCIE_EN_AUX_CLK: u32 = 1 << 0;
+    pub const B_BE_CMAC_EXIT_L1_EN: u32 = 1 << 7;
+    pub const B_BE_SYM_AUX_CLK_SEL: u32 = 1 << 15;
+    // R_BE_L1_2_CTRL_HCILDO
+    pub const B_BE_PCIE_DIS_L1_2_CTRL_HCILDO: u32 = 1 << 0;
+    // R_BE_SER_PL1_CTRL / R_BE_REG_PL1_MASK
+    pub const B_BE_PL1_SER_PL1_EN: u32 = 1 << 31;
+    pub const B_BE_PL1_TIMER_UNIT_MASK: u32 = 0x7 << 17;
+    pub const PCIE_SER_TIMER_UNIT: u32 = 0x2;
+    pub const B_BE_SER_PCLKREQ_ACK_MASK: u32 = 1 << 5;
+    pub const B_BE_SER_PM_CLK_MASK: u32 = 1 << 4;
+    pub const B_BE_SER_LTSSM_IMR: u32 = 1 << 3;
+    pub const B_BE_SER_PM_MASTER_IMR: u32 = 1 << 2;
+    pub const B_BE_SER_L1SUB_IMR: u32 = 1 << 1;
+    pub const B_BE_SER_PMU_IMR: u32 = 1 << 0;
+    // R_BE_LTR_*
+    pub const B_BE_LTR_HW_EN: u32 = 1 << 0;
+    pub const B_BE_LTR_IDLE_TIMER_IDX_MASK: u32 = 0x7 << 8;
+    pub const B_BE_LTR_IDX_IDLE_MASK: u32 = 0x3 << 14;
+    pub const B_BE_LTR_IDX_ACTIVE_MASK: u32 = 0x3 << 12;
+    pub const B_BE_LTR_CMAC1_RX_USE_PG_TH_MASK: u32 = 0xfff << 16;
+    pub const B_BE_LTR_CMAC0_RX_USE_PG_TH_MASK: u32 = 0xfff;
+    pub const B_BE_ENABLE_LTR_CTL_DECISION: u32 = 1 << 31;
+    pub const B_BE_LTR_IDX_DISABLE_V1_MASK: u32 = 0x3 << 8;
+    pub const B_BE_LTR_EN_PORT_V1_MASK: u32 = 0x7 << 4;
+    pub const B_BE_LTR_HW_DEC_EN_V1: u32 = 1 << 4;
+    pub const B_BE_LTR_SPACE_IDX_MASK: u32 = 0x3;
+    // R_BE_PCIE_MIT0_TMR / _CNT
+    pub const B_BE_PCIE_MIT0_RX_TMR_MASK: u32 = 0x3 << 4;
+    pub const BE_MIT0_TMR_UNIT_1MS: u32 = 0;
+    pub const B_BE_PCIE_RX_MIT0_CNT_MASK: u32 = 0xff << 24;
+    pub const B_BE_PCIE_RX_MIT0_TMR_CNT_MASK: u32 = 0xff << 8;
 }

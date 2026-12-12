@@ -77,6 +77,33 @@ pub struct Timeouts {
     /// PCIe LTSSM to reach Detect (`tb_pci_port_ltssm_state_detect()`:
     /// 500 ms, `fsleep(50)`).
     pub ltssm: Bound,
+    /// A link to reach a width after lane bonding
+    /// (`tb_port_wait_for_link_width(.., 100)`, `usleep_range(1000, 2000)`).
+    pub link_width: Bound,
+    /// A new router's TMU to take the posted time
+    /// (`tb_switch_tmu_post_time()`: 100 tries, `usleep_range(5, 10)`).
+    pub post_time: Bound,
+    /// The DP OUT CM handshake (`tb_dp_cm_handshake(.., 3000)`,
+    /// `usleep_range(100, 150)`).
+    pub dp_handshake: Bound,
+    /// A DP IN to clear `ADP_DP_CS_8.DR` after an allocation
+    /// (`usb4_dp_port_wait_and_clear_cm_ack(.., 500)`, `usleep_range(50, 100)`).
+    pub dp_cm_ack: Bound,
+    /// How long a new DP tunnel waits for the graphics driver to read the
+    /// DPRX capabilities before it is torn down (`dprx_timeout`,
+    /// `TB_DPRX_TIMEOUT`, 12 s). Measured across [`Domain::process`]
+    /// calls, not waited inside one.
+    ///
+    /// [`Domain::process`]: crate::Domain::process
+    pub dprx: Duration,
+    /// How soon to call [`Domain::process`] again while a DP tunnel waits
+    /// for its DPRX read (`TB_DPRX_POLL_DELAY`, 50 ms).
+    ///
+    /// [`Domain::process`]: crate::Domain::process
+    pub dprx_poll: Duration,
+    /// A Titan Ridge PCIe bridge write through the plug events capability
+    /// (`tb_switch_wait_for_bit(.., 100)`).
+    pub pcie_bridge: Bound,
 }
 
 impl Timeouts {
@@ -96,6 +123,13 @@ impl Timeouts {
         hop_drain: Bound::new(ms(500), us(20)),
         usb3_ack: Bound::new(ms(1500), us(50)),
         ltssm: Bound::new(ms(500), us(50)),
+        link_width: Bound::new(ms(100), ms(2)),
+        post_time: Bound::new(ms(1), us(10)),
+        dp_handshake: Bound::new(ms(3000), us(150)),
+        dp_cm_ack: Bound::new(ms(500), us(100)),
+        dprx: ms(12_000),
+        dprx_poll: ms(50),
+        pcie_bridge: Bound::new(ms(100), us(100)),
     };
 }
 
@@ -126,6 +160,9 @@ pub struct Config {
     pub host_reset: bool,
     /// Which tunnels the platform allows (`tb_acpi_may_tunnel_*()`).
     pub allowed: Allowed,
+    /// The domain's index (`tb->index`): the CM ID written to DP IN
+    /// adapters in bandwidth allocation mode. 0 for the first domain.
+    pub domain_index: u8,
     /// The wait bounds.
     pub timeouts: Timeouts,
     /// The retry counts.
@@ -143,6 +180,7 @@ impl Config {
             quirks: quirks::quirks_for(key.id),
             host_reset: true,
             allowed: Allowed::ALL,
+            domain_index: 0,
             timeouts: Timeouts::LINUX,
             retries: Retries::LINUX,
         })

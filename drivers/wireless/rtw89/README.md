@@ -20,11 +20,14 @@ The bus transport only (wave 7, "host side only"):
   The PCI id table and subsystem quirks are [`quirks`](src/quirks.rs).
 * **Power on/off as data** ([`power`](src/power.rs), [`prog`](src/prog.rs)):
   RTL8852A's `rtw8852a_pwron[]`/`pwroff[]` tables (Linux's
-  `struct rtw89_pwr_cfg` form) and the `rtw8852b_pwr_on_func()`/
-  `rtw8851b_pwr_on_func()` functions (and their power-off halves) written as
-  the same `Op` tables (write/set/clear/mask, labelled polls, delays, XTAL
-  SI and MDIO commands, indirect writes, `If` rows on cut, RFE type and
-  e-fuse), run by one interpreter.
+  `struct rtw89_pwr_cfg` form) and the `rtw8852b_pwr_on_func()`,
+  `rtw8851b_pwr_on_func()`, `rtw8852c_pwr_on_func()` and
+  `rtw8922a_pwr_on_func()` functions (and their power-off halves),
+  RTL8922A's `rtw89_mac_reset_pwr_state_be()` and every chip's
+  `enable_bb_rf` written as the same `Op` tables (write/set/clear/mask/
+  read-modify-write, labelled polls under per-function bounds, delays,
+  XTAL SI and MDIO commands, indirect writes, `If` rows on cut, RFE type
+  and e-fuse, `IfReg` rows on a register), run by one interpreter.
 * **PCIe TX/RX buffer-descriptor rings** ([`ring`](src/ring.rs),
   [`tx`](src/tx.rs), [`fwcmd`](src/fwcmd.rs), [`rx`](src/rx.rs)): the
   `wp`/`rp` arithmetic of `rtw89_pci_dma_recalc()` and friends as a `Copy`
@@ -38,12 +41,22 @@ The bus transport only (wave 7, "host side only"):
   parsing with sections, checksum trailers, dynamic headers and security
   sections (MSSC signatures and the formatted MSS key pool), and the
   header as downloaded (`__rtw89_fw_download_tweak_hdr_v0/_v1()`).
-* **Firmware download** ([`ctrl`](src/ctrl.rs), [`mac`](src/mac.rs)):
+* **Firmware download** ([`ctrl`](src/ctrl.rs), [`mac`](src/mac.rs)): AX
   `rtw89_mac_disable_cpu_ax()`, `rtw89_mac_enable_cpu_ax(dlfw)`, the
   `H2C_PATH_RDY`/`FWDL_PATH_RDY` handshake, the header as an H2C, sections
-  in `FWDL_SECTION_PER_PKT_LEN` parts, `WCPU_FW_INIT_RDY`, five attempts.
-  Before it, `rtw89_mac_partial_init()`'s transport half: HCI DMA, the
-  download-mode DLE quotas and HFC H2C path, and the PCIe pre-init.
+  in `FWDL_SECTION_PER_PKT_LEN` parts, `WCPU_FW_INIT_RDY`, five attempts;
+  BE (`mac_be.c`) `rtw89_mac_disable_cpu_be()` (hold after reset),
+  `set_cpu_en()`/`wcpu_on()` (ROM cut, boot debug registers), the
+  secure-boot allocation, `H2C_PATH_RDY`/`DLFW_PATH_RDY` (one second),
+  sections in the header's `PART_SIZE`, the `WCPU_FWDL_DONE` check and the
+  `fwdl_status_map[]` translation. Before it, `rtw89_mac_partial_init()`'s
+  transport half: HCI DMA, `hci_func_en`/`dmac_func_pre_en` as a chip
+  table (RTL8852C's HAXI mode, RTL8922A's DMAC address mode), the
+  download-mode DLE quotas (AX and BE encoders: start offsets, 13 PLE
+  rows, reserved sizes) and HFC H2C path (AX or BE registers), the PCIe
+  pre-init (`pci.c`; or `rtw89_pci_ops_mac_pre_init_be()`: IO-recovery
+  timers, HAXI stop/clear/idle, mode, rings, BD RAM bound, debounce, LDO,
+  PCIe settings, PCIe SER), and `rtw89_mac_fwdl_preconfig_be()`.
 * **H2C/C2H channel**: a sync `submit_h2c` (sequence numbers, the AX
   every-fourth receive-ack), done-ack matching (`H2cTicket`), the `async`
   `h2c_command` wrapper that polls RXQ under a bound and hands every other
@@ -60,6 +73,13 @@ The bus transport only (wave 7, "host side only"):
   `Recovery` policy and hands the ring resets and queue stops to the caller;
   `fw_error` reads and folds the error code, `fw_dump` the state Linux prints.
 
+* **Start** ([`ctrl`](src/ctrl.rs), [`pcie`](src/pcie.rs)): the chip's
+  `enable_bb_rf` table (RTL8852C's includes XTAL SI writes, so `start` is
+  `async`), the PCIe post-init (`rtw89_pci_ops_mac_post_init_ax()`, or
+  `_be()` with `rtw89_pci_ltr_set_v2()` and `rtw89_pci_configure_mit_be()`),
+  interrupts on. `stop` runs `rtw89_pci_ops_deinit()` for either
+  generation.
+
 Not here (the 802.11 MAC's, by the wave's rules): mac80211 glue, rate
 control, scanning, keys, the DMAC/CMAC `sys_init`/`trx_init`, BB/RF, coex,
 power save, WoWLAN.
@@ -67,9 +87,12 @@ power save, WoWLAN.
 ## Linux files covered
 
 `pci.c`, `pci.h` (rings, interrupts, pre/post-init, LTR, level-1 recovery
-steps), `pci_be.c` (BE register set and interrupt layout as rows),
-`mac.c`, `mac.h` (power switch, DLE/HFC download layout, CPU enable,
-download handshake, halt-register SER messages, register mailbox), `fw.c`,
+steps), `pci_be.c` (BE register set, interrupt layout, pre/post-init,
+deinit, LTR v2, mitigation), `mac.c`, `mac.h` (power switch, DLE/HFC
+download layout, CPU enable, download handshake, halt-register SER
+messages, register mailbox), `mac_be.c` (power-state reset, BE DLE/HFC
+encoders, `dmac_func_pre_en`, CPU disable/enable, download status and
+path ready, XTAL SI), `fw.c`,
 `fw.h` (file formats, download, H2C/C2H headers, acks), `ser.c`,
 `core.c`/`core.h`/`txrx.h` (TX WD body, FWCMD descriptor, RX descriptor
 decode, queue-selector map), `reg.h`, `rtw8852a.c`, `rtw8852b.c`,
@@ -103,14 +126,14 @@ a hardware index by `Fence::DmaRead`, every descriptor/page/buffer access by
 | `wire::h2c` | T3 | Kani: H2C header and both acks round trip, mailbox length; proptests incl. totality |
 | `wire::rxdesc`, `wire::txwd` | T1 | proptests: AX/BE descriptor round trips, payload offsets, decode never reads past its source; WD body v0/v1 round trip, FWCMD descriptors against Linux's bit layout |
 | `wire::fw` | T1 | proptests: parser totality and bounds on arbitrary bytes, built suits round trip; unit tests: rejections, security trailers, container cut selection |
-| `mac` (DLE encoders) | T3 | Kani: `PKTBUF_CFG` fields and quota encoding; unit: every DLFW layout fills its FIFO |
-| `prog` | T3 | Kani: a contiguous mask is its field; unit: conditions; every table's polled masks are fields |
+| `mac` (DLE encoders, BE status map) | T3 | Kani: AX and BE `PKTBUF_CFG` fields (BE start bounds from `srt_ofst`), quota encoding, BE WDE rows (row 2 zeroed, WCPU max never below its min), `fwdl_status_map[]` (only field 3 is ready, failures exactly fields 4..=7); unit: every DLFW layout (8852A/B/C, 8922A) fills its FIFO, Linux's 256-page BE pre-cost encodes as 0 |
+| `prog` | T3 | Kani: a contiguous mask is its field; unit: conditions; every power, `enable_bb_rf`, PCIe and BE MAC table's polled masks are fields and poll values lie inside them |
 | `ser` | T3 | Kani: classification totality, crash codes are level 2, over any three events an alarm is pending exactly outside idle and the escalation matches the state; unit: Linux's level-1 sequence, timeouts to level 2, pre-M0 |
 | `irq` | T1 | unit tests over `ArrayMmio`: read, mask, acknowledge, modes, gone |
-| bring-up, data path, H2C/C2H, SER | T2 | 38 scenario tests against the model: RTL8852B/8852A/8851B bring-up (function and table power forms), MAC-left-on retry, container firmware, stop/restart, frames out/back/released, wrap-around, back-pressure, reset drops, H2C done-acks/echo/failure/200 commands through the multi-tag window, register mailbox, firmware events, an RX ring moved as buffers + `state()` (`from_parts`), SER level 1 (with and without pre-M0), level-2 escalation, watchdog, crash dump; RTL8852C (HAXI) and RTL8922A (BE: `eq_is_full`, tags, no `FS`) ring round trips and tag faults; faults: checksum after 5 attempts, hang, no H2C path, no power, stuck DLE, no acks, bad file, vanish, out-of-order calls |
-| audit | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over bring-up, a frame round trip with its release, and an H2C: no findings; surprise removal at every one of the 337 register accesses ends `Gone` or `Ok` with no lost read |
+| bring-up, data path, H2C/C2H, SER | T2 | 45 scenario tests against the model: RTL8852B/8852A/8851B/8852C/8922A bring-up (function and table power forms; 8852C over HAXI, 8922A through the BE MAC, PCIe and download), frames through each after bring-up, stop and restart of each, MAC-left-on retry (AX) and power-state reset without retry (BE), the model refusing another chip's power sequence (8852B's on 8852C, 8852C's on 8922A), 8922A without its secure-boot allocation failing security, BE checksum/hang/no-path faults, container firmware, stop/restart, frames out/back/released, wrap-around, back-pressure, reset drops, H2C done-acks/echo/failure/200 commands through the multi-tag window, register mailbox, firmware events, an RX ring moved as buffers + `state()` (`from_parts`), SER level 1 (with and without pre-M0), level-2 escalation, watchdog, crash dump; RTL8852C (HAXI) and RTL8922A (BE: `eq_is_full`, tags, no `FS`) ring round trips and tag faults; faults: checksum after 5 attempts, hang, no H2C path, no power, stuck DLE, no acks, bad file, vanish, out-of-order calls |
+| audit | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over bring-up, a frame round trip with its release, and an H2C, on RTL8852B (`AX` map), RTL8852C (`AX_V1`) and RTL8922A (`BE`): no findings; surprise removal at every one of the 337 / 350 / 394 register accesses ends `Gone` or `Ok` with no lost read |
 
-Counts: 41 unit tests (incl. 17 proptests), 41 integration tests, 16
+Counts: 43 unit tests (incl. 17 proptests), 48 integration tests, 18
 Kani harnesses (`scripts/kani.sh -p rtw89`, all verified). Miri:
 `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-rtw89
 --lib --test bringup --test datapath --test ser --test faults --test rings`.
@@ -122,10 +145,11 @@ learns where they are (Linux's `writel()` orders them implicitly).
 
 ## Control-future sizes
 
-Over `ZeroMmio`/`NopHal` (`tests/send.rs`): `power_on` 624 B, `prepare`
-640 B, `download_firmware` 1816 B (the 208-byte header copy), `bring_up`
-1952 B, `stop` 552 B, `h2c_command` 312 B, `msg_reg` 408 B, `fw_error`
-296 B, `ser_handle` 584 B, `ser_tick` 568 B. `Controller` is 936 B; a
+Over `ZeroMmio`/`NopHal` (`tests/send.rs`): `power_on` 640 B, `prepare`
+728 B, `download_firmware` 2016 B (the 208-byte header copy), `start`
+568 B, `bring_up` 2152 B, `stop` 560 B, `h2c_command` 312 B, `msg_reg`
+408 B, `fw_error` 296 B, `ser_handle` 584 B, `ser_tick` 568 B.
+`Controller` is 1128 B (its `Timeouts` carry the BE bounds); a
 `TxRing` carries 4 B of page state per page plus its FIFOs (8256 B for
 `P = 4` with `HostDma<[u8; 4096]>` buffers inline).
 
@@ -169,13 +193,21 @@ transport and a MAC.
 
 ## Known gaps
 
-* **RTL8852C and RTL8922A bring-up**: their power functions
-  (`rtw8852c_pwr_on_func()`, `rtw8922a_pwr_on_func()`) are not tables yet,
-  and `pci_be.c`'s pre-init, the BE DLE layout and BE download
-  (`fwdl_check_path_ready_be`, BB MCU suits) are not here. Their rows
-  (DMA registers, ring rules, interrupt layouts, descriptor formats,
-  RTL8852C's DLE layout and pre-init table) are, and their rings are
-  tested; `power_on`/`prepare` return `Unsupported::Sequence`.
+* **BE (RTL8922A) beyond transport bring-up**: only the normal firmware
+  is downloaded, as Linux's probe-time `rtw89_mac_partial_init(.., false,
+  false)` does. `rtw89_mac_init()`'s `include_bb` path (the BB MCU suit,
+  `rtw8922a_bb_preinit()`'s BB/PHY registers, `bb_postinit`) is the
+  802.11 MAC's. The BE register mailbox (`msg_reg` returns
+  `Unsupported::Sequence`), the BE level-1 SER DMA steps
+  (`rtw89_pci_lv1rst_stop/start_dma_be()`; SER's register actions are AX's)
+  and `rtw89_pci_ops_mac_pre_deinit_be()` (probe teardown) are not done.
+* **Deviations in the new sequences**, deliberate:
+  `rtw89_mac_reset_pwr_state_be()`'s `switch` on `R_BE_IC_PWR_STATE` is
+  three `IfReg` rows, each reading the register (Linux reads it once; an
+  arm that powers the MAC off leaves "off", which no later arm matches);
+  `hfc_h2c_cfg_be()` writes Linux's `u32_encode_bits(256, 6-bit field)`,
+  i.e. 0, as Linux does; `wcpu_on()`'s debug prints of `R_BE_UDM1` and
+  `R_BE_HISR0` are reads with no log.
 * **rtw88** (RTL8822BE/CE, RTL8723DE, RTL8821CE): the index-register
   format is the same (host 11:0, hardware 27:16, so `ring::BdIndex` would
   serve it), but the transport is not rows of this one: TX descriptors are
@@ -191,7 +223,7 @@ transport and a MAC.
   RTL8851B CAV cut refinement through `rtw89_read_efuse_ver()` is not done.
 * **PCIe**: `rtw89_pci_auto_refclk_cal()` (885xB) and the DMI-keyed
   `rtw89_pci_ber()` are not run; ASPM/CLKREQ/L1SS (`rtw89_pci_link_cfg()`),
-  interrupt mitigation, the low-power index switch and RTL8852C's
+  AX interrupt mitigation (BE's `rtw89_pci_configure_mit_be()` is done), the low-power index switch and RTL8852C's
   `ltr_set_v1` are not implemented.
 * **H2C**: Linux's per-condition wait table (`rtw89_wait_for_cond`) is
   replaced by matching done-acks to the one outstanding `H2cTicket`;

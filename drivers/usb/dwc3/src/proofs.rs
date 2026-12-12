@@ -1,19 +1,26 @@
 //! Kani harnesses for the pure parts: TRB ring index arithmetic, the TRB
 //! and event codecs, endpoint command encodings, the request shape, the
 //! PHY bracket, the derived arithmetic of `GHWPARAMS` and the clocks, the
-//! threshold layouts, and the version comparisons.
+//! threshold layouts, the version comparisons, the isochronous frame
+//! arithmetic, TX FIFO sizing and the TRB control-word rules.
 
 use crate::ctrl::power_down_scale;
-use crate::ep::RequestShape;
+use crate::ep::{RequestShape, TrbFlags};
 use crate::gadget::PhyGuard;
 use crate::regs::Depcmd;
 use crate::wire::cmd::{
     CmdDone, ConfigAction, DEPCMD_ENDTRANSFER, EpCmd, EpConfig, EpType, SelTiming,
 };
 use crate::wire::event::Event;
+use crate::wire::fifo::FifoBudget;
 use crate::wire::hwparams::{Ip, RefClk, Version, connect_speed, nump, rev};
+use crate::wire::isoc::{
+    FRNUMBER_MASK, align_frame, future_interval, hs_pcm1, quirk_combo, quirk_frame, refresh_frame,
+};
 use crate::wire::threshold::{self, Layout};
-use crate::wire::trb::{LINK_SLOT, Trb, TrbCtrl, TrbSize, next_slot, prev_slot, trbs_left};
+use crate::wire::trb::{
+    LINK_SLOT, Trb, TrbCtrl, TrbSize, TrbType, next_slot, prev_slot, trbs_left,
+};
 
 /// `next_slot` never lands on the Link TRB and `prev_slot` undoes it.
 #[kani::proof]
@@ -278,5 +285,168 @@ fn sel_and_connect_speed() {
     assert!(t.periodic_param(kani::any(), kani::any()) <= 125);
     if let Some((_, mps)) = connect_speed(kani::any(), kani::any()) {
         assert!(mps == 64 || mps == 512);
+    }
+}
+
+/// `DWC3_ALIGN_FRAME()`: an interval boundary strictly after the frame and
+/// at most `n` intervals ahead, for every power-of-two interval the
+/// hardware field allows and every 16-bit frame.
+#[kani::proof]
+fn isoc_align_frame() {
+    let frame = u32::from(kani::any::<u16>());
+    let e: u32 = kani::any();
+    let n: u32 = kani::any();
+    kani::assume(e < 16 && (1..=8).contains(&n));
+    let i = 1u32 << e;
+    let a = align_frame(frame, i, n);
+    assert_eq!(a & (i - 1), 0);
+    assert!(a > frame);
+    assert!(a <= frame + i * n);
+    assert!(a + i > frame + i * n);
+}
+
+/// The XferNotReady frame refreshed from `DSTS.SOFFN` keeps DSTS's low
+/// 14 bits, never goes back, and moves less than one 14-bit wrap.
+#[kani::proof]
+fn isoc_refresh_frame() {
+    let frame = u32::from(kani::any::<u16>());
+    let soffn: u32 = kani::any();
+    kani::assume(soffn < 1 << 14);
+    let f = refresh_frame(frame, soffn);
+    assert_eq!(f & FRNUMBER_MASK, soffn);
+    assert!(f >= frame && f - frame < 1 << 14);
+    // The attempt schedule only moves forward.
+    let b: u8 = kani::any();
+    let i: u32 = kani::any();
+    kani::assume(i < 5);
+    assert!(future_interval(i + 1, b) == future_interval(i, b) + 1);
+    assert!(future_interval(0, b) >= 1);
+}
+
+/// STAR 9001202023: whichever bits 15:14 are right, the two probes
+/// identify them, and the probe frame carries them above the event's low
+/// 14 bits at least four (micro)frames ahead.
+#[kani::proof]
+fn isoc_quirk_combo() {
+    let truth: u8 = kani::any();
+    kani::assume(truth < 4);
+    let pass = |t: u8| t == truth || t == (truth + 1) % 4;
+    assert_eq!(quirk_combo(pass(0), pass(1)), truth);
+    let frame = u32::from(kani::any::<u16>());
+    let e: u32 = kani::any();
+    kani::assume(e < 16);
+    let f = quirk_frame(frame, truth, 1 << e);
+    let base = (frame & FRNUMBER_MASK) | (u32::from(truth) << 14);
+    assert!(f >= base + 4 && f - base == (1u32 << e).max(4));
+}
+
+/// The high-speed isochronous packet count fits `PCM1` and counts the
+/// packets of the request.
+#[kani::proof]
+fn isoc_pcm1() {
+    let len: u32 = kani::any();
+    let maxp: u16 = kani::any();
+    kani::assume(len <= 3 * 1024 && (1..=1024).contains(&maxp));
+    let m = hs_pcm1(len, maxp);
+    assert!(m <= 2);
+    let maxp = u32::from(maxp);
+    if len > 2 * maxp {
+        assert_eq!(m, 2);
+    } else if len > maxp {
+        assert_eq!(m, 1);
+    } else {
+        assert_eq!(m, 0);
+    }
+}
+
+/// A granted TX FIFO lies after those before it, inside the RAM, with at
+/// least one packet and at most the want.
+#[kani::proof]
+fn fifo_resize_in_ram() {
+    let ram: u32 = kani::any();
+    let one: u32 = kani::any();
+    let pending: u32 = kani::any();
+    let last: u32 = kani::any();
+    let want: u32 = kani::any();
+    kani::assume(ram < 0x7000 && (1..600).contains(&one) && pending < 32);
+    kani::assume(last < 0x7000 && (1..=16).contains(&want));
+    let b = FifoBudget {
+        ram_depth: ram,
+        fifo: one,
+        unsized_eps: pending,
+        last_depth: last,
+        fifo0_start: 0,
+        dwc3: kani::any(),
+    };
+    if let Some((reg, new_last)) = b.resize(want) {
+        let depth = b.depth_of(reg);
+        assert!(new_last < ram);
+        assert_eq!(new_last, last + depth);
+        assert_eq!(reg >> 16, last);
+        assert!(depth > one && depth <= want * one + 1);
+    }
+}
+
+/// Every TRB a request puts on the ring is handed over (`HWO`), is
+/// isochronous exactly on an isochronous endpoint (first-of-interval at
+/// node 0), chains or interrupts but never both unless asked, carries
+/// `LST` only as a non-MST stream's last, and the stream id only on a
+/// stream endpoint.
+#[kani::proof]
+fn trb_flags_rules() {
+    let kind = EpType::from_attributes(kani::any());
+    kani::assume(kind != EpType::Control);
+    let f = TrbFlags {
+        kind,
+        dir_in: kani::any(),
+        stream_capable: kani::any(),
+        mst: kani::any(),
+        short_not_ok: kani::any(),
+        no_interrupt: kani::any(),
+        is_last: kani::any(),
+        stream_id: kani::any(),
+    };
+    let node: usize = kani::any();
+    kani::assume(node < 4);
+    let chain: bool = kani::any();
+    let c = f.ctrl(node, chain);
+    assert!(c.is_set(TrbCtrl::HWO));
+    let t = TrbType::from_raw(c.get(TrbCtrl::TRBCTL)).unwrap();
+    match kind {
+        EpType::Isochronous if node == 0 => assert_eq!(t, TrbType::IsochronousFirst),
+        EpType::Isochronous => assert_eq!(t, TrbType::Isochronous),
+        _ => assert_eq!(t, TrbType::Normal),
+    }
+    assert_eq!(c.is_set(TrbCtrl::CHN), chain);
+    assert_eq!(c.is_set(TrbCtrl::IOC), !f.no_interrupt && !chain);
+    if c.is_set(TrbCtrl::LST) {
+        assert!(!chain && f.stream_capable && f.is_last && !f.mst);
+    }
+    let sid = c.get(TrbCtrl::SID_SOFN);
+    if kind == EpType::Bulk && f.stream_capable {
+        assert_eq!(sid, u32::from(f.stream_id));
+    } else {
+        assert_eq!(sid, 0);
+    }
+    // Continue on Short Packet: OUT without streams, or MST streams.
+    assert_eq!(
+        c.is_set(TrbCtrl::CSP),
+        (!f.dir_in && !f.stream_capable) || (f.stream_capable && f.mst)
+    );
+}
+
+/// On an isochronous endpoint `zero` adds no TRB; OUT alignment still does.
+#[kani::proof]
+fn request_shape_isoc() {
+    let dir_in: bool = kani::any();
+    let total = u32::from(kani::any::<u16>());
+    let mps: u16 = kani::any();
+    kani::assume((1..=1024).contains(&mps));
+    let s = RequestShape::for_kind(dir_in, true, mps, total, kani::any());
+    let rem = total % u32::from(mps);
+    if dir_in {
+        assert!(!s.bounce && s.normal);
+    } else {
+        assert_eq!(s.bounce, rem != 0 || total == 0);
     }
 }

@@ -1,6 +1,7 @@
 //! Kani harnesses for the pure parts: the firmware-file walk, the TFD
-//! queue pointers, the byte-count and descriptor codecs, the ICT fold,
-//! packet framing, the restart ladder.
+//! queue pointers, the byte-count and descriptor codecs (both TFD formats,
+//! the single-queue RX descriptor), the ICT fold, packet framing, the
+//! restart ladder, the gen1 paging layout, the scheduler workaround.
 
 use crate::family::RxFormat;
 use crate::irq::{Irq, ict_to_inta};
@@ -308,4 +309,124 @@ fn restart_ladder_is_bounded() {
             assert!(m != Escalation::TopReset);
         }
     }
+}
+
+/// A gen1 TB round-trips any 36-bit address and 12-bit length, in any of
+/// the 20 slots, and leaves the other slots alone.
+#[kani::proof]
+#[kani::unwind(3)]
+fn gen1_tb_round_trips() {
+    use crate::wire::tfd::{IWL_NUM_OF_TBS, TfdFormat, TfdImage};
+    let addr: u64 = kani::any();
+    let len: u16 = kani::any();
+    let first: u64 = kani::any();
+    kani::assume(addr < (1 << 36) && len <= 0xFFF && first < (1 << 36));
+    let mut t = TfdImage::new(TfdFormat::Gen1);
+    assert!(t.push_tb(first, 1) == Ok(0));
+    assert!(t.push_tb(addr, len) == Ok(1));
+    assert!(t.num_tbs() == 2);
+    assert!(t.tb(1) == (addr, len));
+    assert!(t.tb(0) == (first, 1));
+    // The pad and the unused TBs stay zero.
+    assert!(t.bytes[4 + 6 * IWL_NUM_OF_TBS] == 0 && t.bytes[16] == 0);
+}
+
+/// The gen1 byte-count entry holds the padded frame's dwords and the
+/// station; the entry and its mirror stay inside the 320-entry table.
+#[kani::proof]
+fn gen1_byte_count_entry() {
+    use crate::wire::tfd::{byte_count_entry_gen1, byte_count_slots_gen1};
+    let len: u16 = kani::any();
+    let sec: u8 = kani::any();
+    let sta: u8 = kani::any();
+    kani::assume(sta < 16);
+    let extra: u32 = match sec & 7 {
+        1 | 2 => 8,
+        3 => 4,
+        _ => 0,
+    };
+    let dwords = (u32::from(len) + 8 + extra).div_ceil(4);
+    match byte_count_entry_gen1(len, sec, sta) {
+        Some(e) => {
+            assert!(dwords <= 0xFFF);
+            assert!(u32::from(e & 0xFFF) == dwords && e >> 12 == u16::from(sta));
+        }
+        None => assert!(dwords > 0xFFF),
+    }
+    let ptr: u32 = kani::any();
+    let (i, dup) = byte_count_slots_gen1(ptr);
+    assert!(i < 256);
+    if let Some(j) = dup {
+        assert!(j == 256 + i && j < 320);
+    } else {
+        assert!(i >= 64);
+    }
+}
+
+/// The paging blocks partition any legal paging image: the last block
+/// holds 1..=8 pages, the command names `blocks + 1` page-aligned blocks
+/// that fit 32 bits of page number below 2^36.
+#[kani::proof]
+#[kani::unwind(34)]
+fn paging_layout_partitions() {
+    use crate::wire::paging::{PAGING_BLOCK_SIZE, PagingLayout};
+    let pages: u32 = kani::any();
+    kani::assume(pages >= 1 && pages <= 256);
+    let l = PagingLayout::new(pages * 4096).unwrap();
+    assert!(l.pages_in_last >= 1 && l.pages_in_last <= 8);
+    assert!((l.blocks - 1) * 8 + l.pages_in_last == pages);
+    assert!(l.image_fits((pages * 4096) as usize));
+    assert!(PagingLayout::block_offset(l.blocks) + PAGING_BLOCK_SIZE as usize == l.host_bytes());
+    assert!(l.block_len(l.blocks) <= PAGING_BLOCK_SIZE as usize);
+}
+
+/// A single-queue free descriptor names the RB it was written for, and
+/// nothing else: the decode inverts `addr >> 8` exactly on the pool.
+#[kani::proof]
+fn legacy_descriptor_round_trips() {
+    use crate::wire::rx::{RbSize, legacy_desc_vid};
+    let pool: u64 = kani::any();
+    let vid: u16 = kani::any();
+    let rbs: u16 = kani::any();
+    let rb = match kani::any::<u8>() % 3 {
+        0 => RbSize::K4,
+        1 => RbSize::K8,
+        _ => RbSize::K12,
+    };
+    kani::assume(pool % 4096 == 0 && pool < (1 << 36));
+    kani::assume(rbs >= 1 && rbs <= 255 && vid >= 1 && vid <= rbs);
+    let addr = pool + (u64::from(vid) - 1) * rb.bytes() as u64;
+    let (d, n) = RxFormat::Legacy.free_desc(addr, vid);
+    assert!(n == 4);
+    let desc = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+    assert!(legacy_desc_vid(desc, pool, rb.bytes(), rbs) == Some(vid));
+    let other: u32 = kani::any();
+    if let Some(v) = legacy_desc_vid(other, pool, rb.bytes(), rbs) {
+        assert!(v >= 1 && v <= rbs);
+        assert!(u64::from(other) << 8 == pool + (u64::from(v) - 1) * rb.bytes() as u64);
+    }
+}
+
+/// `scd_bug`: the start moves only before 9000, only by one, and only off
+/// a 0x40 multiple from the write pointer; the gen1 doorbell keeps the
+/// queue in bits 8+ and the pointer below.
+#[kani::proof]
+fn scd_bug_and_gen1_doorbell() {
+    use crate::wire::tfd::TfdFormat;
+    use crate::wire::txq::scd_bug_ssn;
+    let mq: bool = kani::any();
+    let ssn: u16 = kani::any();
+    let wp: u32 = kani::any();
+    kani::assume(wp < 256);
+    let (s, moved) = scd_bug_ssn(mq, ssn, wp);
+    if moved {
+        assert!(!mq && s == ssn.wrapping_add(1));
+        assert!((u32::from(ssn).wrapping_sub(wp)) % 64 == 0 && u32::from(ssn) != wp);
+    } else {
+        assert!(s == ssn);
+    }
+    let q: u16 = kani::any();
+    kani::assume(q < 32);
+    let v = TfdFormat::Gen1.doorbell(q, wp);
+    assert!(v >> 8 == u32::from(q) && v & 0xff == wp);
 }

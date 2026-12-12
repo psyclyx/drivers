@@ -385,12 +385,21 @@ pub const fn sram_window(x: u32) -> u32 {
     0x80000_u32.wrapping_add(x.wrapping_mul(0x20000))
 }
 
+/// `skl_dsp_ipc_get_window_offset()`: `SRAM_MEMORY_WINDOW_BASE + 0x2000 * x`
+/// (Skylake, Kabylake).
+#[must_use]
+pub const fn skl_sram_window(x: u32) -> u32 {
+    0x8000_u32.wrapping_add(x.wrapping_mul(0x2000))
+}
+
 /// `MTL_SRAM_WINDOW_OFFSET(x)` (ACE).
 #[must_use]
 pub const fn mtl_sram_window(x: u32) -> u32 {
     0x18_0000_u32.wrapping_add(x.wrapping_mul(0x8000))
 }
 
+/// Where the uplink mailbox sits in SRAM window 0 on every chip.
+pub const MBOX_UPLINK_IN_WINDOW: u32 = 0x1000;
 /// `HDA_DSP_MBOX_UPLINK_OFFSET` (cAVS).
 pub const HDA_DSP_MBOX_UPLINK_OFFSET: u32 = 0x81000;
 /// `MTL_DSP_MBOX_UPLINK_OFFSET` (ACE).
@@ -409,6 +418,14 @@ pub const SSP_SSC1_OFFSET: usize = 0x4;
 pub const SSP_DEV_MEM_SIZE: usize = 0x1000;
 /// `SSP_SET_CBP_CFP`: clock and frame consumer.
 pub const SSP_SET_CBP_CFP: u32 = (1 << 25) | (1 << 24);
+
+/// `SOF_HDA_ADSP_LOADER_BASE`: Skylake's code-loader DMA stream descriptor
+/// in BAR 4 (laid out as an HD Audio stream descriptor: [`sd`] offsets).
+pub const CL_SD_BASE: usize = 0x80;
+/// `SOF_DSP_REG_CL_SPBFIFO`: its software position in buffer.
+pub const CL_SPBFIFO: usize = CL_SD_BASE + 0x20;
+/// `HDA_CL_SPBFIFO_SPBFCCTL_SPIBE_MASK`.
+pub const CL_SPBFCCTL_SPIBE: u32 = 1;
 
 hw::regs! {
     /// BAR 4, the DSP (`hda.h`, `mtl.h`, `lnl.h`). The cAVS and ACE rows
@@ -435,6 +452,35 @@ hw::regs! {
         HDA_DSP_REG_HIPCIE: u32 = 0x4c;
         /// `HDA_DSP_REG_HIPCCTL`.
         HDA_DSP_REG_HIPCCTL: Hipcctl = 0x50, unordered;
+        /// Skylake's code-loader DMA status (`HDA_CL_DMA_SD_INT_COMPLETE`,
+        /// write one to clear; inside `SD_CTL`'s dword).
+        HDA_CL_SD_STS: u8 = CL_SD_BASE + 0x03, unordered;
+        /// Its stream control (`SOF_HDA_ADSP_LOADER_BASE` in BAR 4,
+        /// `hda-loader-skl.c`): `RUN` starts the DMA.
+        HDA_CL_SD_CTL: SdCtl = CL_SD_BASE;
+        /// Its link position in buffer.
+        HDA_CL_SD_LPIB: u32 = CL_SD_BASE + 0x04, unordered;
+        /// Its cyclic buffer length.
+        HDA_CL_SD_CBL: u32 = CL_SD_BASE + 0x08;
+        /// Its last valid index.
+        HDA_CL_SD_LVI: u16 = CL_SD_BASE + 0x0c;
+        /// Its FIFO size.
+        HDA_CL_SD_FIFOSIZE: u16 = CL_SD_BASE + 0x10, unordered;
+        /// Its format.
+        HDA_CL_SD_FORMAT: u16 = CL_SD_BASE + 0x12;
+        /// Its BDL pointer, low (`HDA_CL_SD_BDLPLBA`).
+        HDA_CL_SD_BDLPL: u32 = CL_SD_BASE + 0x18;
+        /// Its BDL pointer, high (`HDA_CL_SD_BDLPUBA`).
+        HDA_CL_SD_BDLPU: u32 = CL_SD_BASE + 0x1c;
+        /// `SOF_HDA_ADSP_REG_CL_SPBFIFO_SPBFCH`.
+        SOF_HDA_ADSP_REG_CL_SPBFIFO_SPBFCH: u32 = CL_SPBFIFO, unordered;
+        /// `SOF_HDA_ADSP_REG_CL_SPBFIFO_SPBFCCTL`: `SPIBE` (bit 0).
+        SOF_HDA_ADSP_REG_CL_SPBFIFO_SPBFCCTL: u32 = CL_SPBFIFO + 0x4;
+        /// `SOF_HDA_ADSP_REG_CL_SPBFIFO_SPIB`: how far the DMA may read; a
+        /// write hands the ROM a filled buffer.
+        SOF_HDA_ADSP_REG_CL_SPBFIFO_SPIB: u32 = CL_SPBFIFO + 0x8;
+        /// `SOF_HDA_ADSP_REG_CL_SPBFIFO_MAXFIFOS`.
+        SOF_HDA_ADSP_REG_CL_SPBFIFO_MAXFIFOS: u32 = CL_SPBFIFO + 0xc, unordered;
         /// `CNL_DSP_REG_HIPCTDR`: firmware to host (cAVS 1.8+).
         CNL_DSP_REG_HIPCTDR: u32 = 0xc0;
         /// `CNL_DSP_REG_HIPCTDA`.
@@ -469,6 +515,9 @@ hw::regs! {
         APL_SSP_SSC1: u32 = 0x2000 + SSP_SSC1_OFFSET, array(6, SSP_DEV_MEM_SIZE);
         /// `HDA_DSP_SRAM_REG_ROM_STATUS_SKL`.
         HDA_DSP_SRAM_REG_ROM_STATUS_SKL: u32 = 0x8000;
+        /// The rest of the Skylake SRAM windows (`SRAM_MEMORY_WINDOW_BASE`,
+        /// `skl.c`): mailboxes, never host memory.
+        SKL_SRAM_WINDOWS: u32 = 0x8004, region, unordered;
         /// The SSP ports' `SSC1` (CNL+: base `0x10000`).
         CNL_SSP_SSC1: u32 = 0x10000 + SSP_SSC1_OFFSET, array(6, SSP_DEV_MEM_SIZE);
         /// `MTL_DSP_REG_HFIPCXTDR`: firmware to host (ACE).

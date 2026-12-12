@@ -10,7 +10,9 @@
 //! | [`Controller::init_pci`] | `hda_dsp_probe()`'s `PCI_TCSEL` write |
 //! | [`Controller::probe`] | `hda_init()` (`hda_dsp_ctrl_get_caps()`), `hda_dsp_stream_init()`, `hda_dsp_ctrl_init_chip()`, `hda_dsp_ctrl_ppcap_enable()` |
 //! | [`Controller::boot`] | `snd_sof_run_firmware()`: `pre_fw_run`, `run` (`hda_dsp_cl_boot_firmware[_iccmax]()`), the `FW_READY` wait, `post_fw_run`, IPC4 `sof_ipc4_query_fw_configuration()` |
+//! | [`Controller::boot`] on Skylake | `hda_dsp_cl_boot_firmware_skl()`: `cl_dsp_init_skl()`, `cl_copy_fw_skl()` |
 //! | [`Controller::boot_imr`] | `hda_dsp_boot_imr()` |
+//! | [`Controller::load_library`] | `sof_ipc4_load_library()`'s load step, `hda_dsp_ipc4_load_library()` |
 //! | [`Controller::submit`] / [`poll`](Controller::poll) | `*_send_msg()` / the IPC IRQ threads |
 //! | [`Controller::ipc`] | `sof_ipc_tx_message()` (`ipc3_tx_msg_unlocked()`, `ipc4_tx_msg_unlocked()`) |
 //! | [`Controller::set_d0i3`] | `hda_dsp_set_D0_state()` |
@@ -23,8 +25,9 @@ use hw::pci::PciKey;
 use hw::bytes::ByteSource;
 use hw::time::{ms, s, us};
 use hw::wait::{self, Bound};
-use hw::{Diag, DmaBuffer, Fence, Hal, Mmio, PciConfig, Reg, Sleep, lifecycle, log};
+use hw::{Diag, DmaBuffer, Fence, Hal, Mmio, PciConfig, Reg, Sleep, Window, lifecycle, log};
 
+use crate::cldma;
 use crate::dsp::{self, delay, update32};
 use crate::error::{Error, Fault, Invalid, Result, Unsupported, Wait};
 use crate::ipc::{Channel, Inbound, Mailbox, MmioBytes, Panic, Request};
@@ -34,10 +37,11 @@ use crate::regs::{
     self, D0i3c, Gcap, Gctl, Intctl, Ppctl, SD_INT_MASK, SOF_HDA_GCAP, SOF_HDA_GCTL,
     SOF_HDA_INTCTL, SOF_HDA_INTSTS, SOF_HDA_LLCH, SOF_HDA_WAKESTS, cap, cfg as pcicfg, pp,
 };
+use crate::wire::bdl;
 use crate::wire::fsr::{self, Fsr, RomError, RomState};
-use crate::wire::image::{Image, ImageKind};
+use crate::wire::image::{Image, ImageKind, Ipc4Image, MOD_LIB_ID_SHIFT};
 use crate::wire::ipc3::{self, Boxes, CmdHdr, FwReady, WindowElem};
-use crate::wire::ipc4::{self, FwConfig, Header};
+use crate::wire::ipc4::{self, FwConfig, Header, StatusClass};
 use crate::wire::oops::{self, PanicInfo, XtensaOops};
 
 /// Every bounded wait and fixed delay, with Linux's values (`hda.h`,
@@ -65,6 +69,12 @@ pub struct Timeouts {
     pub rom_init_poll: Duration,
     /// `HDA_DSP_BASEFW_TIMEOUT_US` (3 s): `FW_ENTERED` after the download.
     pub fw_entered: Bound,
+    /// `HDA_SKL_WAIT_TIMEOUT` (500 ms): the Skylake code-loader DMA taking
+    /// a full buffer (`ADSPIS.CL_DMA`).
+    pub cl_dma: Bound,
+    /// `cl_skl_cldma_stream_run()`: 300 reads 3 µs apart for the Skylake
+    /// code-loader `RUN` bit.
+    pub cl_dma_run: Bound,
     /// `HDA_DSP_STREAM_RUN_TIMEOUT` (300 µs): `SD_CTL.RUN` to follow.
     pub stream_run: Bound,
     /// `HDA_DSP_STREAM_RESET_TIMEOUT` (300 reads): `SD_CTL.SRST`.
@@ -94,6 +104,8 @@ impl Timeouts {
         rom_ack: Bound::new(ms(500), us(500)),
         rom_init_poll: us(500),
         fw_entered: Bound::new(s(3), us(500)),
+        cl_dma: Bound::new(ms(500), us(100)),
+        cl_dma_run: Bound::new(us(900), us(3)),
         stream_run: Bound::new(us(300), us(500)),
         stream_reset: Bound::new(us(300), us(1)),
         stream_reset_exit: us(3),
@@ -111,16 +123,26 @@ impl Timeouts {
     }
 }
 
+/// One more than the highest IPC4 library id: a module id carries its
+/// library in bits 15:12 (`SOF_IPC4_MOD_LIB_ID_SHIFT`).
+pub const MAX_LIBRARIES: u32 = 1 << (16 - MOD_LIB_ID_SHIFT);
+
 /// Every retry count, with Linux's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retries {
     /// `HDA_FW_BOOT_ATTEMPTS` (3): ROM init attempts per boot.
     pub boot_attempts: u8,
+    /// `hda_dsp_cl_boot_firmware_skl()`: "retry enabling core and ROM
+    /// load" once (2 attempts).
+    pub skl_init_attempts: u8,
 }
 
 impl Retries {
     /// Linux's values.
-    pub const LINUX: Self = Self { boot_attempts: 3 };
+    pub const LINUX: Self = Self {
+        boot_attempts: 3,
+        skl_init_attempts: 2,
+    };
 }
 
 /// The configuration a [`Controller`] is attached with.
@@ -255,6 +277,12 @@ pub struct Detected {
     pub d0i3: bool,
     /// What the firmware said at boot.
     pub fw: Firmware,
+    /// The last boot was from IMR (`hda->booted_from_imr`).
+    pub booted_from_imr: bool,
+    /// IPC4 libraries the running firmware holds, bit `id` for library
+    /// `id` (Linux's `fw_lib_xa` keys); kept across an IMR boot whose
+    /// `FW_READY` says they were restored.
+    pub libraries: u16,
     /// The crash the doorbell reported, if any.
     pub crash: Option<Panic>,
 }
@@ -436,6 +464,8 @@ impl<M: Mmio> Controller<M> {
                     config: None,
                     lib_restored: false,
                 },
+                booted_from_imr: false,
+                libraries: 0,
                 crash: None,
             },
         }
@@ -714,9 +744,6 @@ impl<M: Mmio> Controller<M> {
         if matches!(self.state, State::New | State::Failed) {
             return Err(Invalid::NotProbed.into());
         }
-        if matches!(self.chip().boot, Boot::SklClDma) {
-            return Err(Unsupported::ClDma.into());
-        }
         let want = match self.cfg.ipc {
             IpcType::Ipc3 => ImageKind::Ipc3,
             IpcType::Ipc4 => ImageKind::Ipc4,
@@ -751,8 +778,12 @@ impl<M: Mmio> Controller<M> {
         if !matches!(self.state, State::Off | State::Crashed) || !self.detected.imr_supported {
             return Err(Unsupported::ImrBoot.into());
         }
+        let libraries = self.detected.libraries;
         self.start_boot(hal);
         let r = self.boot_from_imr(hal, pci).await;
+        if r.is_ok() && self.detected.fw.lib_restored {
+            self.detected.libraries = libraries;
+        }
         self.finish_boot(hal, r)
     }
 
@@ -762,6 +793,8 @@ impl<M: Mmio> Controller<M> {
         self.detected.crash = None;
         self.detected.d0i3 = false;
         self.detected.fw = Firmware::default();
+        self.detected.libraries = 0;
+        self.detected.booted_from_imr = false;
     }
 
     fn finish_boot<H: Diag + ?Sized>(&mut self, hal: &H, r: Result<()>) -> Result<()> {
@@ -790,7 +823,11 @@ impl<M: Mmio> Controller<M> {
         D: DmaBuffer,
     {
         self.pre_fw_run(hal, pci).await?;
-        self.run(hal, loader, payload).await?;
+        if matches!(self.chip().boot, Boot::SklClDma) {
+            self.skl_run(hal, loader, payload).await?;
+        } else {
+            self.run(hal, loader, payload).await?;
+        }
         self.after_run(hal, pci).await
     }
 
@@ -801,6 +838,7 @@ impl<M: Mmio> Controller<M> {
     {
         self.pre_fw_run(hal, pci).await?;
         self.detected.boot_attempts = 1;
+        self.detected.booted_from_imr = true;
         self.cl_init(hal, 0, true).await?;
         self.after_run(hal, pci).await
     }
@@ -832,7 +870,7 @@ impl<M: Mmio> Controller<M> {
         let chip = self.chip();
         let t = self.cfg.timeouts;
         match chip.boot {
-            Boot::Cavs => {
+            Boot::Cavs | Boot::SklClDma => {
                 // "Power down DSP if left enabled to ensure a clean boot state."
                 if dsp::is_enabled(&self.dsp, chip.host_managed_cores_mask)? {
                     let r = dsp::reset_power_down(
@@ -854,7 +892,6 @@ impl<M: Mmio> Controller<M> {
                 }
                 dsp::ace_power_up(hal, &self.dsp, pwrctl, pwrsts, &t).await?;
             }
-            Boot::SklClDma => return Err(Unsupported::ClDma.into()),
         }
         self.detected.cores = 0;
         Ok(())
@@ -965,6 +1002,168 @@ impl<M: Mmio> Controller<M> {
         r
     }
 
+    /// `hda_dsp_cl_boot_firmware_skl()`: the one-entry BDL over the
+    /// code-loader buffer, up to `retries.skl_init_attempts`
+    /// `cl_dsp_init_skl()`s, the download a buffer at a time
+    /// (`cl_copy_fw_skl()`), the `FW_ENTERED` wait, then the stream
+    /// stopped and cleaned up whatever happened (the first error wins). A
+    /// failed copy also powers the init core down.
+    async fn skl_run<H, D>(
+        &mut self,
+        hal: &H,
+        loader: &mut CodeLoader<D>,
+        payload: &[u8],
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+    {
+        let chip = self.chip();
+        let t = self.cfg.timeouts;
+        let bufsize = loader.write_skl_bdl()?;
+        // The BDL is the device's before any register can start the DMA.
+        hal.fence(Fence::DmaWrite);
+        // "retry enabling core and ROM load. seemed to help"
+        let attempts = self.cfg.retries.skl_init_attempts.max(1);
+        let mut last = Ok(());
+        for i in 1..=attempts {
+            self.detected.boot_attempts = i;
+            last = self.skl_cl_init(hal, loader.bdl_addr(), bufsize).await;
+            if last.is_ok() || matches!(last, Err(Error::Gone)) {
+                break;
+            }
+            log!(
+                hal,
+                Debug,
+                "core enable/ROM load failed: {}/{}",
+                i,
+                attempts
+            );
+        }
+        last?;
+        let copied = self.skl_copy(hal, loader, payload, bufsize).await;
+        let entered = match copied {
+            Ok(()) => wait::field(
+                hal,
+                Wait::FwEntered,
+                &self.dsp,
+                chip.rom_status_reg,
+                fsr::STATE,
+                fsr::STATE_FW_ENTERED,
+                t.fw_entered,
+            )
+            .await
+            .map(|_| ())
+            .map_err(Error::from),
+            Err(e) => {
+                // "power down DSP"
+                let m = chip.init_core_mask;
+                let r = dsp::reset_power_down(hal, &self.dsp, chip, m, &t).await;
+                hw::ignore(hal, Wait::CorePowerDown(m), r);
+                Err(e)
+            }
+        };
+        // cl_skl_cldma_stream_run(false), cl_cleanup_skl(): both void.
+        let r = cldma::stream_run(hal, &self.dsp, false, t.cl_dma_run).await;
+        hw::ignore(hal, Wait::StreamRun, r);
+        let r = cldma::cleanup(hal, &self.dsp, &t).await;
+        hw::ignore(hal, Wait::StreamRun, r);
+        entered?;
+        self.detected.cores |= chip.init_core_mask;
+        Ok(())
+    }
+
+    /// `cl_dsp_init_skl()`: the init core (re)started, the code-loader DMA
+    /// set up, the IPC interrupts, and the ROM at `INIT_DONE`. On failure
+    /// the DMA is cleaned up and the core powered down.
+    async fn skl_cl_init<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        bdl_addr: u64,
+        bufsize: u32,
+    ) -> Result<()> {
+        let chip = self.chip();
+        let t = self.cfg.timeouts;
+        let res = self.skl_cl_init_steps(hal, bdl_addr, bufsize).await;
+        if res.is_err() && !matches!(res, Err(Error::Gone)) {
+            let cleaned = cldma::cleanup(hal, &self.dsp, &t).await;
+            hw::ignore(hal, Wait::StreamRun, cleaned);
+            let core = chip.init_core_mask;
+            let down = dsp::reset_power_down(hal, &self.dsp, chip, core, &t).await;
+            hw::ignore(hal, Wait::CorePowerDown(core), down);
+        }
+        res
+    }
+
+    async fn skl_cl_init_steps<H: Sleep + Diag + ?Sized>(
+        &self,
+        hal: &H,
+        bdl_addr: u64,
+        bufsize: u32,
+    ) -> Result<()> {
+        let chip = self.chip();
+        let t = self.cfg.timeouts;
+        let m = chip.init_core_mask;
+        // "check if the init_core is already enabled, if yes, reset and make
+        // it run, if not, powerdown and enable it again."
+        if dsp::is_enabled(&self.dsp, m)? {
+            dsp::stall_reset(hal, &self.dsp, m, &t).await?;
+            dsp::run(hal, &self.dsp, m, &t).await?;
+        } else {
+            dsp::reset_power_down(hal, &self.dsp, chip, m, &t).await?;
+            dsp::enable(hal, &self.dsp, chip, m, &t).await?;
+        }
+        // cl_stream_prepare_skl(): one fragment
+        cldma::setup(hal, &self.dsp, bdl_addr, bufsize, 1, &t).await?;
+        if self.cfg.interrupts {
+            // "enable the interrupt", "enable IPC DONE/BUSY interrupt"
+            let ipc = regs::Adspi::IPC.mask();
+            update32(
+                &self.dsp,
+                Reg::new(regs::HDA_DSP_REG_ADSPIC.offset),
+                ipc,
+                ipc,
+            )?;
+            let ctl = Reg::<u32>::new(chip.ipc.ctl().offset);
+            let done = regs::Hipcctl::DONE.mask();
+            let busy = regs::Hipcctl::BUSY.mask();
+            update32(&self.dsp, ctl, done, done)?;
+            update32(&self.dsp, ctl, busy, busy)?;
+        }
+        // "polling the ROM init status information."
+        self.rom_state(hal, false).await
+    }
+
+    /// `cl_copy_fw_skl()` / `cl_skl_cldma_copy_to_buf()`: each fill copied
+    /// into the buffer, fenced and handed to the DMA; every fill but the
+    /// last waits for the DMA to take it.
+    async fn skl_copy<H, D>(
+        &self,
+        hal: &H,
+        loader: &mut CodeLoader<D>,
+        payload: &[u8],
+        bufsize: u32,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+    {
+        let t = self.cfg.timeouts;
+        let total = u32::try_from(payload.len()).map_err(|_| Invalid::EmptyPayload)?;
+        let mut done = 0;
+        while let Some(c) = bdl::skl_chunk(total, done, bufsize) {
+            loader.fill(&payload[c.offset as usize..][..c.len as usize])?;
+            hal.fence(Fence::DmaWrite);
+            cldma::hand_over(hal, &self.dsp, c.len, c.last, &t).await?;
+            if c.last {
+                break;
+            }
+            cldma::wait_buffer(hal, &self.dsp, t.cl_dma).await?;
+            done += c.len;
+        }
+        Ok(())
+    }
+
     /// `hda_cl_prepare()`'s programming, the ROM init attempts, and
     /// `hda_cl_copy_fw()`.
     async fn download<H>(
@@ -1039,7 +1238,7 @@ impl<M: Mmio> Controller<M> {
         let r = match chip.boot {
             Boot::Cavs => self.cavs_cl_init(hal, stream_tag, imr).await,
             Boot::Ace { .. } => self.ace_cl_init(hal, stream_tag, imr).await,
-            Boot::SklClDma => return Err(Unsupported::ClDma.into()),
+            Boot::SklClDma => return Err(Unsupported::ImrBoot.into()),
         };
         if r.is_err() && !matches!(r, Err(Error::Gone)) {
             if chip.ip.is_ace() {
@@ -1286,6 +1485,10 @@ impl<M: Mmio> Controller<M> {
             .is_some_and(|r| r.flags & ipc3::info::D3_PERSISTENT != 0);
         if chip.ip.is_ace() {
             self.detected.imr_supported = true;
+        } else if matches!(chip.boot, Boot::SklClDma) {
+            // `hda_dsp_cl_boot_firmware_skl()` never boots from IMR.
+            self.detected.imr_supported = false;
+            self.clock_power_gating(pci, true)?;
         } else {
             self.detected.imr_supported =
                 persistent || (matches!(self.cfg.ipc, IpcType::Ipc4) && chip.hpro_core.is_none());
@@ -1318,6 +1521,183 @@ impl<M: Mmio> Controller<M> {
             .await?;
         self.detected.fw.config = Some(FwConfig::parse(&buf[..n]));
         Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // IPC4 libraries
+    // ------------------------------------------------------------------
+
+    /// The library ids the firmware takes: `1..max_libraries()`
+    /// (`MAX_LIBS_COUNT` from `FW_CONFIG`, 0 read as 1; at most
+    /// [`MAX_LIBRARIES`] as the id is four bits of a module id).
+    pub fn max_libraries(&self) -> u32 {
+        self.detected
+            .fw
+            .config
+            .and_then(|c| c.max_libs)
+            .map_or(MAX_LIBRARIES, |m| m.clamp(1, MAX_LIBRARIES))
+    }
+
+    /// `sof_ipc4_load_library()`'s load step, `hda_dsp_ipc4_load_library()`:
+    /// copy `lib`'s payload (parsed with its id by
+    /// [`Ipc4Image::parse`](crate::wire::image::Ipc4Image::parse)) into
+    /// `loader`, program the code-loader host stream, send
+    /// `LOAD_LIBRARY_PREPARE` with the stream's DMA id (a firmware that
+    /// does not know it answers "unsupported" and the load is single-step;
+    /// otherwise wait for the firmware to set the stream's FIFO up), start
+    /// the stream, send `LOAD_LIBRARY` with the DMA and library ids, stop
+    /// the stream and clean it up whatever happened (the first error wins).
+    ///
+    /// A library the firmware already holds ([`Detected::libraries`]: loaded
+    /// since the last boot, or restored with an IMR boot) is not sent again
+    /// (Linux's `reload && booted_from_imr && libraries_restored` skip).
+    pub async fn load_library<H, D>(
+        &mut self,
+        hal: &H,
+        loader: &mut CodeLoader<D>,
+        lib: &Ipc4Image<'_>,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+    {
+        if !matches!(self.cfg.ipc, IpcType::Ipc4) {
+            return Err(Invalid::WrongIpc.into());
+        }
+        if matches!(self.chip().boot, Boot::SklClDma) {
+            return Err(Unsupported::Library.into());
+        }
+        let (id, max) = (lib.lib_id, self.max_libraries());
+        if id == 0 || id >= max {
+            return Err(Invalid::LibraryId { id, max }.into());
+        }
+        if self.state != State::Running || self.detected.crash.is_some() {
+            return Err(Invalid::NotRunning.into());
+        }
+        if self.detected.libraries & (1 << id) != 0 {
+            return Ok(());
+        }
+        if self.detected.d0i3 {
+            self.set_d0i3(hal, false).await?;
+        }
+        let r = self
+            .load_library_inner(hal, loader, lib.payload(), id as u8)
+            .await;
+        let r = r.map_err(|e| self.gone_or(e));
+        if r.is_ok() {
+            self.detected.libraries |= 1 << id;
+        }
+        r
+    }
+
+    async fn load_library_inner<H, D>(
+        &mut self,
+        hal: &H,
+        loader: &mut CodeLoader<D>,
+        payload: &[u8],
+        id: u8,
+    ) -> Result<()>
+    where
+        H: Hal + ?Sized,
+        D: DmaBuffer,
+    {
+        if self.detected.num_playback == 0 {
+            return Err(Invalid::NoStream.into());
+        }
+        let caps = StreamCaps {
+            pp: self.detected.caps.pp,
+            spib: self.detected.caps.spib,
+        };
+        let cl = HostStream::first_playback(self.detected.num_capture);
+        // `memcpy(hda->cl_dmab.area, ..)` and the BDL, fenced before the
+        // stream programming.
+        loader.load(payload)?;
+        let plan = loader.write_bdl()?;
+        hal.fence(Fence::DmaWrite);
+        if !self.chip().ip.is_ace() {
+            loader::forbid_l1(&self.hda)?;
+            self.detected.l1_disabled = true;
+        }
+        let size = loader.loaded() as u32;
+        let r = self
+            .library_stream(hal, caps, cl, &plan, loader.bdl_addr(), size, id)
+            .await;
+        // hda_cl_cleanup()
+        let c = loader::cleanup(&self.hda, caps, cl, false);
+        r.and(c)
+    }
+
+    /// `hda_cl_prepare()`, the two messages around `hda_cl_trigger()`.
+    #[allow(clippy::too_many_arguments)]
+    async fn library_stream<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        caps: StreamCaps,
+        cl: HostStream,
+        plan: &crate::wire::bdl::ClPlan,
+        bdl_addr: u64,
+        size: u32,
+        id: u8,
+    ) -> Result<()> {
+        let t = self.cfg.timeouts;
+        let chip = self.chip();
+        let prepared = loader::hw_params(
+            hal,
+            &self.hda,
+            caps,
+            cl,
+            plan,
+            bdl_addr,
+            size,
+            chip.quirks,
+            &t,
+        )
+        .await?;
+        self.detected.fifo_size = prepared.fifo_size;
+        loader::spib_config(&self.hda, caps, cl, Some(size))?;
+        // "msg.primary = hext_stream->hstream.stream_tag - 1"
+        let dma_id = cl.tag - 1;
+        let prepare = Request::Ipc4 {
+            header: Header::load_library_prepare(dma_id),
+            payload: &[],
+        };
+        match self
+            .ipc_raw(hal, prepare, &mut [], &mut ignore_inbound)
+            .await
+        {
+            Ok(_) => {
+                // "Make sure that the FIFOS value is not 0 in SDxFIFOS"; a
+                // timeout is only warned about.
+                let w = Window::new(&self.hda, cl.sd());
+                let r = wait::until(hal, Wait::LibraryFifo, t.fw_entered, || {
+                    match w.read(regs::sd::FIFOSIZE) {
+                        u16::MAX => Some(Err(Error::Gone)),
+                        0 => None,
+                        _ => Some(Ok(())),
+                    }
+                })
+                .await;
+                match r {
+                    Ok(Err(e)) => return Err(e),
+                    r => hw::ignore(hal, Wait::LibraryFifo, r),
+                }
+            }
+            // -EOPNOTSUPP: "use single step library loading"
+            Err(Error::Device(Fault::Ipc4Reply(s))) if s.class() == StatusClass::Unsupported => {}
+            Err(e) => return Err(e),
+        }
+        loader::start(&self.hda, cl)?;
+        let load = Request::Ipc4 {
+            header: Header::load_library(dma_id, id),
+            payload: &[],
+        };
+        let r = self
+            .ipc_raw(hal, load, &mut [], &mut ignore_inbound)
+            .await
+            .map(|_| ());
+        // "Stop the DMA channel"
+        let s = loader::stop(hal, &self.hda, cl, &t).await;
+        r.and(s)
     }
 
     // ------------------------------------------------------------------
@@ -1715,7 +2095,10 @@ mod tests {
         assert_eq!(escalation(&Fault::Exception.into()), Escalation::Reboot);
         assert_eq!(escalation(&Fault::Ipc3Reply(-22).into()), Escalation::None);
         assert_eq!(escalation(&Error::Gone), Escalation::None);
-        assert_eq!(escalation(&Unsupported::ClDma.into()), Escalation::Disable);
+        assert_eq!(
+            escalation(&Unsupported::Library.into()),
+            Escalation::Disable
+        );
     }
 
     #[test]

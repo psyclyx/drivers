@@ -188,7 +188,11 @@ fn the_sync_primitives_take_one_command_at_a_time() {
 
 #[test]
 fn event_overflow_is_reported() {
-    let (sim, mut ctrl) = world(ModelConfig::default());
+    // the NVM enables the link: no PHY configuration needed to flap it
+    let (sim, mut ctrl) = world(ModelConfig {
+        link_enabled_at_boot: true,
+        ..ModelConfig::default()
+    });
     bring_up(&sim, &mut ctrl);
     sim.run(ctrl.enable_link_events(&sim)).unwrap();
     // flap the link without servicing: 15 posted slots, then overflow

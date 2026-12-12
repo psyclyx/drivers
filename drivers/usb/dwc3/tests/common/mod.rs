@@ -45,6 +45,7 @@ pub fn fast() -> Timeouts {
         generic_cmd: Bound::new(us(100), us(1)),
         end_transfer_settle: us(10),
         setup_phase: Bound::new(ms(2), us(100)),
+        nostream_restart: ms(1),
     }
 }
 
@@ -402,4 +403,19 @@ pub fn pattern(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
         .collect()
+}
+
+/// Bring-up, the host plugged in at `speed`, and the loopback function
+/// enumerated to the configured state.
+pub fn configured_with(cfg: ModelConfig, config: &Config, speed: Speed) -> (World, G, Function) {
+    let mut w = world_with(cfg, config);
+    let mut g = bring_up(&mut w);
+    let seen = plug(&mut w, &mut g, speed);
+    let mut f = Function::new(&w.sim);
+    f.mps = if speed >= Speed::Super { 1024 } else { 512 };
+    for h in seen {
+        f.route(&w.sim, &mut g, h);
+    }
+    enumerate(&mut w, &mut g, &mut f);
+    (w, g, f)
 }

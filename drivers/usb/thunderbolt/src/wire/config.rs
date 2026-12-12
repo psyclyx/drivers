@@ -738,6 +738,446 @@ hw::bitfield! {
 pub const MSLR_20G: u32 = 0x1;
 
 // ---------------------------------------------------------------------------
+// Lane adapter capabilities and link width
+// ---------------------------------------------------------------------------
+
+hw::bitfield! {
+    /// `LANE_ADP_CS_0`: what the lane adapter supports.
+    pub struct LaneAdpCs0(u32) {
+        /// `LANE_ADP_CS_0_SUPPORTED_SPEED_MASK`.
+        SUPPORTED_SPEED: [16..20],
+        /// `LANE_ADP_CS_0_SUPPORTED_WIDTH_MASK`: a [`LinkWidth`] mask.
+        SUPPORTED_WIDTH: [20..26],
+        /// `LANE_ADP_CS_0_CL0S_SUPPORT`.
+        CL0S_SUPPORT: [26],
+        /// `LANE_ADP_CS_0_CL1_SUPPORT`.
+        CL1_SUPPORT: [27],
+        /// `LANE_ADP_CS_0_CL2_SUPPORT`.
+        CL2_SUPPORT: [28],
+    }
+}
+
+/// `LANE_ADP_CS_1_TARGET_WIDTH_SINGLE`.
+pub const TARGET_WIDTH_SINGLE: u32 = 0x1;
+/// `LANE_ADP_CS_1_TARGET_WIDTH_DUAL`.
+pub const TARGET_WIDTH_DUAL: u32 = 0x3;
+
+/// `enum tb_link_width`: the encoding of `LANE_ADP_CS_1.CURRENT_WIDTH`
+/// and of the `LANE_ADP_CS_0.SUPPORTED_WIDTH` mask.
+pub mod link_width {
+    /// `TB_LINK_WIDTH_SINGLE`.
+    pub const SINGLE: u32 = 1 << 0;
+    /// `TB_LINK_WIDTH_DUAL`.
+    pub const DUAL: u32 = 1 << 1;
+    /// `TB_LINK_WIDTH_ASYM_TX`.
+    pub const ASYM_TX: u32 = 1 << 2;
+    /// `TB_LINK_WIDTH_ASYM_RX`.
+    pub const ASYM_RX: u32 = 1 << 3;
+    /// Every bonded width (`tb_switch_lane_bonding_enable()` waits for any).
+    pub const BONDED: u32 = DUAL | ASYM_TX | ASYM_RX;
+}
+
+/// Link speed in Gb/s per lane from `LANE_ADP_CS_1.CURRENT_SPEED`
+/// (`tb_port_get_link_speed()`).
+#[must_use]
+pub const fn link_speed(cs1: LaneAdpCs1) -> u8 {
+    match cs1.get(LaneAdpCs1::CURRENT_SPEED) {
+        LANE_SPEED_GEN4 => 40,
+        LANE_SPEED_GEN3 => 20,
+        _ => 10,
+    }
+}
+
+/// Link generation from a link speed (`tb_port_get_link_generation()`).
+#[must_use]
+pub const fn link_generation(speed: u8) -> u8 {
+    match speed {
+        40 => 4,
+        20 => 3,
+        _ => 2,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Time management unit
+// ---------------------------------------------------------------------------
+
+/// `TMU_RTR_CS_0` (relative to the router TMU capability).
+pub const TMU_RTR_CS_0: u16 = 0x00;
+/// `TMU_RTR_CS_1`: local time, low part.
+pub const TMU_RTR_CS_1: u16 = 0x01;
+/// `TMU_RTR_CS_3`: local time high bits and the time stamp interval.
+pub const TMU_RTR_CS_3: u16 = 0x03;
+/// `TMU_RTR_CS_15`: averaging constants.
+pub const TMU_RTR_CS_15: u16 = 0x0f;
+/// `TMU_RTR_CS_18`: delta averaging constant (enhanced mode).
+pub const TMU_RTR_CS_18: u16 = 0x12;
+/// `TMU_RTR_CS_22`: post local time (two dwords).
+pub const TMU_RTR_CS_22: u16 = 0x16;
+/// `TMU_RTR_CS_24`: post time (two dwords).
+pub const TMU_RTR_CS_24: u16 = 0x18;
+/// `TMU_RTR_CS_25`: post time, high dword.
+pub const TMU_RTR_CS_25: u16 = 0x19;
+
+hw::bitfield! {
+    /// `TMU_RTR_CS_0`.
+    pub struct TmuRtrCs0(u32) {
+        /// `TMU_RTR_CS_0_FREQ_WIND_MASK`.
+        FREQ_WIND: [16..27],
+        /// `TMU_RTR_CS_0_TD`: time disruption.
+        TD: [27],
+        /// `TMU_RTR_CS_0_UCAP`: uni-directional mode supported.
+        UCAP: [30],
+    }
+}
+
+hw::bitfield! {
+    /// `TMU_RTR_CS_3`.
+    pub struct TmuRtrCs3(u32) {
+        /// `TMU_RTR_CS_3_LOCAL_TIME_NS_MASK`.
+        LOCAL_TIME_NS: [0..16],
+        /// `TMU_RTR_CS_3_TS_PACKET_INTERVAL_MASK`: the time stamp rate.
+        TS_PACKET_INTERVAL: [16..32],
+    }
+}
+
+hw::bitfield! {
+    /// `TMU_RTR_CS_15`.
+    pub struct TmuRtrCs15(u32) {
+        /// `TMU_RTR_CS_15_FREQ_AVG_MASK`.
+        FREQ_AVG: [0..6],
+        /// `TMU_RTR_CS_15_DELAY_AVG_MASK`.
+        DELAY_AVG: [6..12],
+        /// `TMU_RTR_CS_15_OFFSET_AVG_MASK`.
+        OFFSET_AVG: [12..18],
+        /// `TMU_RTR_CS_15_ERROR_AVG_MASK`.
+        ERROR_AVG: [18..24],
+    }
+}
+
+hw::bitfield! {
+    /// `TMU_RTR_CS_18`.
+    pub struct TmuRtrCs18(u32) {
+        /// `TMU_RTR_CS_18_DELTA_AVG_CONST_MASK`.
+        DELTA_AVG_CONST: [16..24],
+    }
+}
+
+/// `TMU_ADP_CS_3` (relative to the adapter TIME1 capability).
+pub const TMU_ADP_CS_3: u16 = 0x03;
+/// `TMU_ADP_CS_6`.
+pub const TMU_ADP_CS_6: u16 = 0x06;
+/// `TMU_ADP_CS_8`.
+pub const TMU_ADP_CS_8: u16 = 0x08;
+/// `TMU_ADP_CS_9`.
+pub const TMU_ADP_CS_9: u16 = 0x09;
+
+hw::bitfield! {
+    /// `TMU_ADP_CS_3`.
+    pub struct TmuAdpCs3(u32) {
+        /// `TMU_ADP_CS_3_UDM`: uni-directional mode.
+        UDM: [29],
+    }
+}
+
+hw::bitfield! {
+    /// `TMU_ADP_CS_6`.
+    pub struct TmuAdpCs6(u32) {
+        /// `TMU_ADP_CS_6_DTS`: time sync disabled.
+        DTS: [1],
+        /// `TMU_ADP_CS_6_DISABLE_TMU_OBJ_MASK` (Titan Ridge).
+        DISABLE_TMU_OBJ: [2..4],
+    }
+}
+
+hw::bitfield! {
+    /// `TMU_ADP_CS_8`.
+    pub struct TmuAdpCs8(u32) {
+        /// `TMU_ADP_CS_8_REPL_TIMEOUT_MASK`.
+        REPL_TIMEOUT: [0..15],
+        /// `TMU_ADP_CS_8_EUDM`: enhanced uni-directional mode.
+        EUDM: [15],
+        /// `TMU_ADP_CS_8_REPL_THRESHOLD_MASK`.
+        REPL_THRESHOLD: [16..26],
+    }
+}
+
+hw::bitfield! {
+    /// `TMU_ADP_CS_9`.
+    pub struct TmuAdpCs9(u32) {
+        /// `TMU_ADP_CS_9_REPL_N_MASK`.
+        REPL_N: [0..8],
+        /// `TMU_ADP_CS_9_DIRSWITCH_N_MASK`.
+        DIRSWITCH_N: [8..16],
+        /// `TMU_ADP_CS_9_ADP_TS_INTERVAL_MASK`.
+        ADP_TS_INTERVAL: [16..32],
+    }
+}
+
+/// `TB_TIME_VSEC_3_CS_9` (Thunderbolt 3, relative to `TB_VSE_CAP_TIME2`).
+pub const TB_TIME_VSEC_3_CS_9: u16 = 0x09;
+/// `TB_TIME_VSEC_3_CS_9_TMU_OBJ_MASK`.
+pub const TB_TIME_VSEC_3_CS_9_TMU_OBJ: u32 = 0x3 << 16;
+/// `TB_TIME_VSEC_3_CS_26` (Thunderbolt 3, relative to `TB_VSE_CAP_TIME2`).
+pub const TB_TIME_VSEC_3_CS_26: u16 = 0x1a;
+/// `TB_TIME_VSEC_3_CS_26_TD`: time disruption.
+pub const TB_TIME_VSEC_3_CS_26_TD: u32 = 1 << 22;
+
+// ---------------------------------------------------------------------------
+// Thunderbolt 1-3 plug events and link controllers
+// ---------------------------------------------------------------------------
+
+/// `TB_PLUG_EVENTS_CS_1_LANE_DISABLE`.
+pub const TB_PLUG_EVENTS_CS_1_LANE_DISABLE: u32 = 1 << 3;
+/// `TB_PLUG_EVENTS_CS_1_DPOUT_DISABLE`.
+pub const TB_PLUG_EVENTS_CS_1_DPOUT_DISABLE: u32 = 1 << 4;
+/// `TB_PLUG_EVENTS_CS_1_LOW_DPIN_DISABLE`.
+pub const TB_PLUG_EVENTS_CS_1_LOW_DPIN_DISABLE: u32 = 1 << 5;
+/// `TB_PLUG_EVENTS_CS_1_HIGH_DPIN_DISABLE`.
+pub const TB_PLUG_EVENTS_CS_1_HIGH_DPIN_DISABLE: u32 = 1 << 6;
+/// The bits `tb_plug_events_active()` clears to turn plug events on
+/// (2..6: USB, lane, DP OUT, low and high DP IN disables) and sets to
+/// turn them off.
+pub const TB_PLUG_EVENTS_CS_1_DISABLES: u32 = 0x7c;
+/// `TB_PLUG_EVENTS_PCIE_WR_DATA` (relative to the plug events capability).
+pub const TB_PLUG_EVENTS_PCIE_WR_DATA: u16 = 0x1b;
+/// `TB_PLUG_EVENTS_PCIE_CMD`.
+pub const TB_PLUG_EVENTS_PCIE_CMD: u16 = 0x1c;
+
+hw::bitfield! {
+    /// `TB_PLUG_EVENTS_PCIE_CMD`: a write to a PCIe bridge's
+    /// configuration space through the plug events capability (Titan Ridge).
+    pub struct PlugEventsPcieCmd(u32) {
+        /// `TB_PLUG_EVENTS_PCIE_CMD_DW_OFFSET_MASK`.
+        DW_OFFSET: [0..10],
+        /// `TB_PLUG_EVENTS_PCIE_CMD_BR_MASK`: one bit per bridge.
+        BR: [10..18],
+        /// `TB_PLUG_EVENTS_PCIE_CMD_RD_WR_MASK`.
+        RD_WR: [21],
+        /// `TB_PLUG_EVENTS_PCIE_CMD_COMMAND_MASK`.
+        COMMAND: [22..25],
+        /// `TB_PLUG_EVENTS_PCIE_CMD_REQ_ACK_MASK`: set to start, cleared when done.
+        REQ_ACK: [30],
+        /// `TB_PLUG_EVENTS_PCIE_CMD_TIMEOUT_MASK`.
+        TIMEOUT: [31],
+    }
+}
+
+/// `TB_PLUG_EVENTS_PCIE_CMD_COMMAND_VAL`.
+pub const TB_PLUG_EVENTS_PCIE_CMD_COMMAND_VAL: u32 = 0x2;
+
+/// `TB_LC_DESC` (relative to the link controller capability).
+pub const TB_LC_DESC: u16 = 0x02;
+/// `TB_LC_SNK_ALLOCATION` (relative to the link controller capability).
+pub const TB_LC_SNK_ALLOCATION: u16 = 0x10;
+/// `TB_LC_PORT_MODE` (relative to a port's link controller registers).
+pub const TB_LC_PORT_MODE: u16 = 0x26;
+/// `TB_LC_CS_42`.
+pub const TB_LC_CS_42: u16 = 0x2a;
+/// `TB_LC_PORT_ATTR`.
+pub const TB_LC_PORT_ATTR: u16 = 0x8d;
+/// `TB_LC_SX_CTRL`.
+pub const TB_LC_SX_CTRL: u16 = 0x96;
+/// `TB_LC_LINK_ATTR`.
+pub const TB_LC_LINK_ATTR: u16 = 0x97;
+/// `TB_LC_LINK_REQ`.
+pub const TB_LC_LINK_REQ: u16 = 0xad;
+
+hw::bitfield! {
+    /// `TB_LC_DESC`: how many link controllers and where their registers are.
+    pub struct LcDesc(u32) {
+        /// `TB_LC_DESC_NLC_MASK`: number of link controllers.
+        NLC: [0..4],
+        /// `TB_LC_DESC_SIZE_MASK`: where the per-port registers start.
+        SIZE: [8..16],
+        /// `TB_LC_DESC_PORT_SIZE_MASK`: dwords per port.
+        PORT_SIZE: [16..28],
+    }
+}
+
+hw::bitfield! {
+    /// `TB_LC_SX_CTRL`.
+    pub struct LcSxCtrl(u32) {
+        /// `TB_LC_SX_CTRL_WOC`: wake on connect.
+        WOC: [1],
+        /// `TB_LC_SX_CTRL_WOD`: wake on disconnect.
+        WOD: [2],
+        /// `TB_LC_SX_CTRL_WODPC`: wake on DP connect.
+        WODPC: [3],
+        /// `TB_LC_SX_CTRL_WODPD`: wake on DP disconnect.
+        WODPD: [4],
+        /// `TB_LC_SX_CTRL_WOU4`: wake on USB4.
+        WOU4: [5],
+        /// `TB_LC_SX_CTRL_WOP`: wake on PCIe.
+        WOP: [6],
+        /// `TB_LC_SX_CTRL_L1C`: lane 1 (odd adapter) configured.
+        L1C: [16],
+        /// `TB_LC_SX_CTRL_L1D`: lane 1 is inter-domain.
+        L1D: [17],
+        /// `TB_LC_SX_CTRL_L2C`: lane 2 (even adapter) configured.
+        L2C: [20],
+        /// `TB_LC_SX_CTRL_L2D`: lane 2 is inter-domain.
+        L2D: [21],
+        /// `TB_LC_SX_CTRL_SLI`: start lane initialization.
+        SLI: [29],
+        /// `TB_LC_SX_CTRL_UPSTREAM`: the port is the upstream one.
+        UPSTREAM: [30],
+        /// `TB_LC_SX_CTRL_SLP`: sleep.
+        SLP: [31],
+    }
+}
+
+/// `TB_LC_PORT_ATTR_BE`: lane bonding possible.
+pub const TB_LC_PORT_ATTR_BE: u32 = 1 << 12;
+/// `TB_LC_PORT_MODE_DPR`: downstream port reset.
+pub const TB_LC_PORT_MODE_DPR: u32 = 1 << 0;
+/// `TB_LC_CS_42_USB_PLUGGED`.
+pub const TB_LC_CS_42_USB_PLUGGED: u32 = 1 << 31;
+/// `TB_LC_LINK_ATTR_CPS`.
+pub const TB_LC_LINK_ATTR_CPS: u32 = 1 << 18;
+/// `TB_LC_LINK_REQ_XHCI_CONNECT`.
+pub const TB_LC_LINK_REQ_XHCI_CONNECT: u32 = 1 << 31;
+/// `TB_LC_SNK_ALLOCATION_SNK0_MASK`.
+pub const TB_LC_SNK_ALLOCATION_SNK0_MASK: u32 = 0xf;
+/// `TB_LC_SNK_ALLOCATION_SNK1_SHIFT`.
+pub const TB_LC_SNK_ALLOCATION_SNK1_SHIFT: u32 = 4;
+/// `TB_LC_SNK_ALLOCATION_SNK1_MASK`.
+pub const TB_LC_SNK_ALLOCATION_SNK1_MASK: u32 = 0xf0;
+/// `TB_LC_SNK_ALLOCATION_SNK0_CM` / `SNK1_CM`: owned by the connection manager.
+pub const TB_LC_SNK_ALLOCATION_CM: u32 = 0x1;
+
+// ---------------------------------------------------------------------------
+// DisplayPort adapters
+// ---------------------------------------------------------------------------
+
+/// `ADP_DP_CS_0` (relative to the adapter capability).
+pub const ADP_DP_CS_0: u16 = 0x00;
+/// `ADP_DP_CS_1`.
+pub const ADP_DP_CS_1: u16 = 0x01;
+/// `ADP_DP_CS_2`.
+pub const ADP_DP_CS_2: u16 = 0x02;
+/// `ADP_DP_CS_3`.
+pub const ADP_DP_CS_3: u16 = 0x03;
+/// `DP_LOCAL_CAP`.
+pub const DP_LOCAL_CAP: u16 = 0x04;
+/// `DP_REMOTE_CAP`.
+pub const DP_REMOTE_CAP: u16 = 0x05;
+/// `DP_STATUS` (DP IN, bandwidth allocation mode).
+pub const DP_STATUS: u16 = 0x06;
+/// `DP_STATUS_CTRL` (DP OUT).
+pub const DP_STATUS_CTRL: u16 = 0x06;
+/// `DP_COMMON_CAP`.
+pub const DP_COMMON_CAP: u16 = 0x07;
+/// `ADP_DP_CS_8`.
+pub const ADP_DP_CS_8: u16 = 0x08;
+
+hw::bitfield! {
+    /// `ADP_DP_CS_0`.
+    pub struct AdpDpCs0(u32) {
+        /// `ADP_DP_CS_0_VIDEO_HOPID_MASK`.
+        VIDEO_HOPID: [16..27],
+        /// `ADP_DP_CS_0_AE`: AUX enable.
+        AE: [30],
+        /// `ADP_DP_CS_0_VE`: video enable.
+        VE: [31],
+    }
+}
+
+hw::bitfield! {
+    /// `ADP_DP_CS_1`.
+    pub struct AdpDpCs1(u32) {
+        /// `ADP_DP_CS_1_AUX_TX_HOPID_MASK`.
+        AUX_TX_HOPID: [0..11],
+        /// `ADP_DP_CS_1_AUX_RX_HOPID_MASK`.
+        AUX_RX_HOPID: [11..22],
+    }
+}
+
+hw::bitfield! {
+    /// `ADP_DP_CS_2`.
+    pub struct AdpDpCs2(u32) {
+        /// `ADP_DP_CS_2_NRD_MLC_MASK`: non-reduced lane count.
+        NRD_MLC: [0..3],
+        /// `ADP_DP_CS_2_HPD`: hot plug detect (DP OUT).
+        HPD: [6],
+        /// `ADP_DP_CS_2_NRD_MLR_MASK`: non-reduced link rate.
+        NRD_MLR: [7..10],
+        /// `ADP_DP_CS_2_CA`: CM acknowledge.
+        CA: [10],
+        /// `ADP_DP_CS_2_GR_MASK`: granularity.
+        GR: [11..13],
+        /// `ADP_DP_CS_2_GROUP_ID_MASK`.
+        GROUP_ID: [13..16],
+        /// `ADP_DP_CS_2_CM_ID_MASK`.
+        CM_ID: [16..20],
+        /// `ADP_DP_CS_2_CMMS`: the CM supports bandwidth allocation mode.
+        CMMS: [20],
+        /// `ADP_DP_CS_2_ESTIMATED_BW_MASK`.
+        ESTIMATED_BW: [24..32],
+    }
+}
+
+hw::bitfield! {
+    /// `ADP_DP_CS_3`.
+    pub struct AdpDpCs3(u32) {
+        /// `ADP_DP_CS_3_HPDC`: clear HPD.
+        HPDC: [9],
+    }
+}
+
+hw::bitfield! {
+    /// `DP_STATUS` (DP IN).
+    pub struct DpStatus(u32) {
+        /// `DP_STATUS_ALLOCATED_BW_MASK`.
+        ALLOCATED_BW: [24..32],
+    }
+}
+
+hw::bitfield! {
+    /// `DP_STATUS_CTRL` (DP OUT).
+    pub struct DpStatusCtrl(u32) {
+        /// `DP_STATUS_CTRL_CMHS`: CM handshake.
+        CMHS: [25],
+        /// `DP_STATUS_CTRL_UF`: usage flag.
+        UF: [26],
+    }
+}
+
+hw::bitfield! {
+    /// `DP_COMMON_CAP`, and the layout of `DP_LOCAL_CAP` and `DP_REMOTE_CAP`.
+    pub struct DpCap(u32) {
+        /// `DP_COMMON_CAP_RATE_MASK`.
+        RATE: [8..12],
+        /// `DP_COMMON_CAP_LANES_MASK`.
+        LANES: [12..15],
+        /// `DP_COMMON_CAP_UHBR10`.
+        UHBR10: [17],
+        /// `DP_COMMON_CAP_UHBR20`.
+        UHBR20: [18],
+        /// `DP_COMMON_CAP_UHBR13_5`.
+        UHBR13_5: [19],
+        /// `DP_COMMON_CAP_LTTPR_NS`: LTTPR not supported.
+        LTTPR_NS: [27],
+        /// `DP_COMMON_CAP_BW_MODE`: bandwidth allocation mode supported.
+        BW_MODE: [28],
+        /// `DP_COMMON_CAP_DPRX_DONE`: the DPRX capability read completed.
+        DPRX_DONE: [31],
+    }
+}
+
+hw::bitfield! {
+    /// `ADP_DP_CS_8`.
+    pub struct AdpDpCs8(u32) {
+        /// `ADP_DP_CS_8_REQUESTED_BW_MASK`.
+        REQUESTED_BW: [0..8],
+        /// `ADP_DP_CS_8_DPME`: bandwidth allocation mode enabled (by the DPTX).
+        DPME: [30],
+        /// `ADP_DP_CS_8_DR`: a DPTX bandwidth request is pending.
+        DR: [31],
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Path configuration space
 // ---------------------------------------------------------------------------
 

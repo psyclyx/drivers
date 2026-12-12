@@ -1,5 +1,6 @@
-//! Data-path cost: a frame onto a TX queue and its reclaim, a command
-//! onto the command queue, the interrupt cause decode and the ICT fold,
+//! Data-path cost: a frame onto a TX queue and its reclaim (gen2 and gen1
+//! TFDs), a command onto the command queue, the interrupt cause decode and
+//! the ICT fold,
 //! against `NopHal` + `ArrayMmio` + `HostDma`, and the firmware-file walk.
 
 #![allow(missing_docs)]
@@ -8,7 +9,7 @@ use core::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use hw::dma::HostDma;
 use hw::{ArrayMmio, BusAddr, NopHal, Segment};
-use iwlwifi::family::MAC_TY;
+use iwlwifi::family::{MAC_9000, MAC_TY};
 use iwlwifi::irq::{Irq, ict_to_inta};
 use iwlwifi::queue::cmdq::CmdQueue;
 use iwlwifi::queue::txq::{TX_SLOT, TxQueue};
@@ -47,11 +48,34 @@ fn bench(c: &mut Criterion) {
         b.iter(|| {
             black_box(probe_transmit(&mut q, &hal, black_box(&cmd), seg));
             let ssn = (q.state().write & 0xff) as u16;
-            black_box(q.reclaim(ssn))
+            black_box(q.reclaim(&hal, ssn))
+        });
+    });
+
+    // The gen1 transport (9000): 128-byte TFDs, the byte count with its
+    // mirror, the scratch pointer filled in.
+    let mut q1: Q<'_> = TxQueue::new(
+        &mmio,
+        HostDma::new(vec![0; 256 * 128], BusAddr(0x60_0000)),
+        HostDma::new(vec![0; 256 * TX_SLOT], BusAddr(0x70_0000)),
+        HostDma::new(vec![0; Q::bc_bytes(&MAC_9000)], BusAddr(0x80_0000)),
+        256,
+        &MAC_9000,
+    )
+    .unwrap();
+    q1.activate(4, 0);
+    let mut cmd1 = [0u8; 80];
+    cmd1[..2].copy_from_slice(&1500u16.to_le_bytes());
+    g.bench_function("transmit_and_reclaim_gen1", |b| {
+        b.iter(|| {
+            black_box(q1.transmit(&hal, black_box(&cmd1), 1500, &[seg]).is_ok());
+            let ssn = (q1.state().write & 0xff) as u16;
+            black_box(q1.reclaim(&hal, ssn))
         });
     });
 
     let mut cq = CmdQueue::new(
+        iwlwifi::wire::tfd::TfdFormat::Tfh,
         HostDma::new(vec![0; 128 * 256], BusAddr(0x40_0000)),
         HostDma::new(vec![0; 128 * 512], BusAddr(0x50_0000)),
         128,

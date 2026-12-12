@@ -12,7 +12,7 @@ use core::time::Duration;
 
 use hw::{PciKey, Segment};
 use i40e::AdminQueue;
-use i40e::ctrl::{AqMemory, Config, Controller, LinkChange};
+use i40e::ctrl::{AqMemory, Config, Controller, LinkChange, MacAddr, RxMode, default_filters};
 use i40e::irq::IntMode;
 use i40e::rx::{Rx, RxQueue};
 use i40e::tx::{TxFlags, TxQueue, ring_bytes};
@@ -90,6 +90,22 @@ fn main() {
     println!(
         "HMC: {} bytes of contexts; main VSI seid {} (#{}), queue set {:#x}",
         l.fpm_size, vsi.seid, vsi.id, vsi.info.qs_handle[0]
+    );
+    // i40e_config_netdev()'s filters: our address and broadcast (the
+    // NVM's default filter went in setup_switch).
+    let mut filters = default_filters(MacAddr(mac));
+    let s = sim
+        .run(ctrl.sync_filters(&sim, &mut filters, RxMode::default()))
+        .expect("filters");
+    println!(
+        "filters: {} added, {} in firmware's table; RSS key/table {}",
+        s.added,
+        sim.with_device(|m, _| m.filters().len()),
+        if ctrl.rss_by_aq() {
+            "through the admin queue"
+        } else {
+            "in PFQF registers"
+        },
     );
     let mut tx: TxQueue<Mm, Dma> = TxQueue::new(
         sim.alloc(ring_bytes(RING), 4096),

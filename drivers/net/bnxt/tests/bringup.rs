@@ -28,6 +28,8 @@ fn enable_sends_linux_sequence_and_learns_the_function() {
             rt::FUNC_RESET,
             rt::FUNC_QCAPS,
             rt::QUEUE_QPORTCFG,
+            rt::FUNC_BACKING_STORE_QCAPS,
+            rt::FUNC_BACKING_STORE_CFG,
             rt::FUNC_RESOURCE_QCAPS,
             rt::ERROR_RECOVERY_QCFG,
             rt::FUNC_DRV_RGTR,
@@ -51,7 +53,8 @@ fn enable_sends_linux_sequence_and_learns_the_function() {
     assert_eq!(sim.with_device(|m, _| m.bad_requests()), 0);
     // Every request went through the window then the trigger.
     let t = sim.trace();
-    assert_eq!(trace::count_writes(&t, 0x100), 8);
+    assert_eq!(trace::count_writes(&t, 0x100), 10);
+    assert!(sim.with_device(|m, _| m.backing_store_configured()));
     assert!(
         sim.logs()
             .iter()
@@ -138,7 +141,7 @@ fn short_command_firmware_takes_requests_by_reference() {
         .into_iter()
         .filter(|(_, v)| *v & 0xffff_0000 == 0x4321_0000)
         .count();
-    assert_eq!(shorts, 7);
+    assert_eq!(shorts, 9);
 }
 
 #[test]

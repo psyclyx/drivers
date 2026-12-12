@@ -44,6 +44,12 @@ fn control_futures_are_send() {
     let mut words = [0u16; 4];
     assert_send(&c.read_nvm(&hal, 0, &mut words));
     assert_send(&c.admin(&hal, cmd::get_version(), Indirect::None));
+    let mut filters = i40e::default_filters(i40e::MacAddr([2, 0, 0, 0, 0, 1]));
+    assert_send(&c.sync_filters(&hal, &mut filters, i40e::RxMode::default()));
+    assert_send(&c.set_promiscuous(&hal, true));
+    assert_send(&c.configure_rss(&hal));
+    assert_send(&c.set_rss(&hal, None, Some(i40e::Lut::Spread(1))));
+    assert_send(&c.read_rx_ctl(&hal, i40e::regs::PFQF_CTL_0));
 }
 
 /// The size of the main control futures (README).
@@ -60,9 +66,15 @@ fn control_future_sizes() {
     let svc = core::mem::size_of_val(&c.service(&hal));
     let nvm = core::mem::size_of_val(&c.validate_nvm_checksum(&hal));
     let admin = core::mem::size_of_val(&c.admin(&hal, cmd::get_version(), Indirect::None));
+    let mut filters = i40e::default_filters(i40e::MacAddr([2, 0, 0, 0, 0, 1]));
+    let sync = core::mem::size_of_val(&c.sync_filters(&hal, &mut filters, i40e::RxMode::default()));
+    let rss = core::mem::size_of_val(&c.configure_rss(&hal));
+    let set_rss = core::mem::size_of_val(&c.set_rss(&hal, None, None));
     eprintln!(
         "future sizes: reset {reset} B, init_adminq {aq} B, discover {disc} B, setup_switch {sw} B, \
-         up {up} B, down {down} B, service {svc} B, validate_nvm_checksum {nvm} B, admin {admin} B"
+         up {up} B, down {down} B, service {svc} B, validate_nvm_checksum {nvm} B, admin {admin} B, sync_filters {sync} B, configure_rss {rss} B, \
+         set_rss {set_rss} B"
     );
+    assert!(sync < 16 * 1024 && rss < 16 * 1024);
     assert!(reset < 16 * 1024 && aq < 16 * 1024 && sw < 16 * 1024 && svc < 16 * 1024);
 }

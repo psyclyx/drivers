@@ -1,7 +1,9 @@
-//! Random plug, unplug and approval sequences: after each step settles,
-//! the connection manager's routers are exactly what is plugged in, every
-//! router has its USB3 tunnel, every approved one its PCIe tunnel, and no
-//! HopID is held by a tunnel that is gone.
+//! Random plug, unplug, approval and monitor sequences: after each step
+//! settles, the connection manager's routers are exactly what is plugged
+//! in, every router has its USB3 tunnel, every approved one its PCIe
+//! tunnel, every monitor a DP tunnel streaming to it while the host has a
+//! DP IN free, no HopID is held by a tunnel that is gone, and the model saw
+//! no wrong sequence.
 
 mod common;
 
@@ -9,7 +11,7 @@ use common::*;
 use proptest::prelude::*;
 use thunderbolt::tunnel::Kind;
 use thunderbolt::wire::Route;
-use thunderbolt_model::{DeviceSpec, ModelConfig, pci_config};
+use thunderbolt_model::{DeviceSpec, ModelConfig, Monitor, pci_config};
 
 #[derive(Debug, Clone, Copy)]
 enum Op {
@@ -18,6 +20,7 @@ enum Op {
     PlugChained,
     UnplugChained,
     Authorize(u8),
+    Monitor(u8),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -27,6 +30,7 @@ fn op() -> impl Strategy<Value = Op> {
         Just(Op::PlugChained),
         Just(Op::UnplugChained),
         (0u8..3).prop_map(Op::Authorize),
+        (0u8..3).prop_map(Op::Monitor),
     ]
 }
 
@@ -44,6 +48,7 @@ proptest! {
         let chained = r1.downstream(3).unwrap();
         // (route, plugged, approved)
         let mut state = [(r1, false, false), (r3, false, false), (chained, false, false)];
+        let mut monitor = [false; 3];
         for op in ops {
             let now = w.sim.now();
             match op {
@@ -57,8 +62,10 @@ proptest! {
                     let i = usize::from(p == 3);
                     if w.sim.with_device(|m, _| m.unplug(Route::ROOT, p)) {
                         state[i] = (state[i].0, false, false);
+                        monitor[i] = false;
                         if p == 1 {
                             state[2] = (chained, false, false);
+                            monitor[2] = false;
                         }
                     }
                 }
@@ -70,6 +77,7 @@ proptest! {
                 Op::UnplugChained => {
                     if w.sim.with_device(|m, _| m.unplug(r1, 3)) {
                         state[2] = (chained, false, false);
+                        monitor[2] = false;
                     }
                 }
                 Op::Authorize(i) => {
@@ -80,6 +88,19 @@ proptest! {
                     if let Some(id) = w.dom.find(state[i].0) && parent_ok {
                         w.sim.run(w.dom.authorize(&w.sim, &mut w.ctl, id)).unwrap();
                         state[i].2 = true;
+                    }
+                }
+                Op::Monitor(i) => {
+                    let i = usize::from(i);
+                    let route = state[i].0;
+                    if state[i].1 {
+                        let ok = if monitor[i] {
+                            w.sim.with_device(|m, _| m.disconnect_monitor(route, 9))
+                        } else {
+                            w.sim.with_device(|m, _| m.connect_monitor(route, 9, Monitor::HBR2_X4))
+                        };
+                        prop_assert!(ok);
+                        monitor[i] = !monitor[i];
                     }
                 }
             }
@@ -94,9 +115,19 @@ proptest! {
                     prop_assert_eq!(pcie, usize::from(approved), "{}", route);
                 }
             }
+            // Each monitor streams while the host has a DP IN for it.
+            let monitored = monitor.iter().filter(|m| **m).count();
+            let dp: Vec<_> = w.dom.tunnels().filter(|t| t.kind == Kind::Dp).copied().collect();
+            prop_assert_eq!(dp.len(), monitored.min(2));
+            for t in &dp {
+                prop_assert!(t.active);
+                let route = w.dom.topology().get(t.dst.router).unwrap().route;
+                prop_assert!(w.sim.with_device(|m, _| m.display(route, 9)).is_some(), "{}", route);
+            }
+            prop_assert!(w.sim.with_device(|m, _| m.violations().is_empty()));
             // HopIDs held on the host's lane adapters match the tunnels through them.
             let root = w.dom.root().unwrap();
-            for lane in [1u8, 3] {
+            for lane in [1u8, 2, 3, 4] {
                 let p = w.dom.topology().port(thunderbolt::topology::PortRef::new(root, lane)).unwrap();
                 let held = (8..=15).filter(|h| p.hopid_used(false, *h)).count();
                 let through = w

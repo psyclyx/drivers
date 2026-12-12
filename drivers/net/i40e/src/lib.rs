@@ -15,13 +15,13 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`] | the register map: `Reg` consts, `bitfield!` types, Linux names, one `hw::regs!` map |
-//! | [`wire`] | the Admin Queue descriptor and commands, the packed HMC queue contexts, the LAN Tx/Rx descriptors; usable alone |
+//! | [`wire`] | the Admin Queue descriptor and commands, MAC/VLAN filter and RSS commands, the packed HMC queue contexts, the LAN Tx/Rx descriptors; usable alone |
 //! | [`adminq`] | [`AdminQueue`]: the send/receive rings, sync `submit`/`poll`, `next_event` |
 //! | [`hmc`] | [`LanHmc`](hmc::LanHmc): the FPM layout, segment descriptors, context writes |
 //! | [`nvm`] | shadow RAM reads (`GLNVM_SRCTL` or AQ), the NVM resource, the checksum |
 //! | [`tx`] / [`rx`] | the data path: `hw::DescRing`s, head write-back, sync, `#[inline]` |
 //! | [`irq`] | `ICR0` decoding, the queue cause lists, [`IrqHandle`] |
-//! | [`ctrl`] | the async control path: [`Controller`], [`Config`], [`Timeouts`] |
+//! | [`ctrl`] | the async control path: [`Controller`], [`Config`], [`Timeouts`]; filters and promiscuous modes, RSS |
 //! | [`quirks`] | `i40e_pci_tbl`, the MAC types, `i40e_set_hw_caps()` |
 //! | [`error`] | the `hw::errors!` vocabulary |
 //!
@@ -47,6 +47,8 @@
 //!   [`Controller::on_irq`](ctrl::Controller::on_irq) and runs
 //!   [`Controller::service`](ctrl::Controller::service).
 //! * frame buffers: the caller maps them and hands in `BusAddr`s.
+//! * the main VSI's filter list (`[Filter]`, Linux's `mac_filter_hash`):
+//!   the caller's, pushed with [`Controller::sync_filters`](ctrl::Controller::sync_filters).
 //!
 //! ## Concurrency contract
 //!
@@ -94,7 +96,9 @@
 //!   ctrl.discover(hal).await?                       // queues, vectors, VSIs
 //!   mac = ctrl.read_mac_addr(hal).await?
 //!   ctrl.init_hmc(hal, alloc(ctrl.hmc_layout()?.fpm_size))?
-//!   ctrl.setup_switch(hal).await?                   // main VSI, queue map, link
+//!   ctrl.setup_switch(hal).await?                   // main VSI, queue map, NVM filter gone, RSS, link
+//!   filters = default_filters(MacAddr(mac))         // the caller's list: address, broadcast
+//!   ctrl.sync_filters(hal, &mut filters, RxMode::default()).await?
 //!
 //! open (per queue pair q):
 //!   tx = TxQueue::new(mem, bar0, q, 512, ctrl.max_ring())?
@@ -104,6 +108,7 @@
 //! then: ctrl.up(hal).await?; irq = ctrl.irq_handle()
 //!
 //! misc vector (0): ev = irq.take_irq(); if ctrl.on_irq(ev) { ctrl.service(hal).await? }; irq.rearm()
+//! rx mode / address list changed: edit `filters` (Filter::new, Filter::remove); ctrl.sync_filters(hal, &mut filters, mode).await?
 //! queue vector v: poll rx/tx of pair v - 1; irq.rearm_vector(v)
 //! close: ctrl.down(hal).await; tx.reset(); rx.reset()
 //! remove: ctrl.shutdown(hal).await; ctrl.into_buffers()
@@ -139,8 +144,9 @@ mod testutil;
 
 pub use adminq::{AdminQueue, ArqEvent, Completion, Indirect};
 pub use ctrl::{
-    AqMemory, Config, Controller, Detected, LinkChange, Pending, ServiceReport, State, Timeouts,
-    Vsi,
+    AqMemory, Config, Controller, DEFAULT_RSS_KEY, Detected, Filter, FilterMode, FilterState,
+    FilterSync, LinkChange, Lut, MacAddr, Pending, RssInfo, RxMode, ServiceReport, State, Timeouts,
+    Vsi, default_filters,
 };
 pub use error::{Error, Fault, Invalid, Result, Step, Unsupported, Wait};
 pub use irq::{IntMode, Irq, IrqHandle};

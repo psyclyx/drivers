@@ -8,7 +8,7 @@ use ath11k::ctrl::{Config, Controller};
 use ath11k::htc::Htc;
 use ath11k::link::Link;
 use ath11k::quirks::{HwRev, chip, device};
-use ath11k::{QmiLink, Rx};
+use ath11k::{FwFiles, FwMem, QmiLink, Rx};
 use hw::dma::HostDma;
 use hw::pci::{PciId, PciKey, vendor};
 use hw::testing::{ZeroMmio, assert_send};
@@ -34,7 +34,18 @@ fn control_futures_are_send() {
     )
     .unwrap();
     let t = cfg.mhi.controller;
-    let mut q = QmiLink::new(t, dma(4096), dma(4096), dma(1 << 17), dma(1 << 17), 2048, 1).unwrap();
+    let mut q = QmiLink::new(t, dma(4096), dma(4096), dma(1 << 20), dma(1 << 20), 8192, 1).unwrap();
+    let mut mem = FwMem::new([dma(1 << 16)]);
+    let m3 = dma(64);
+    let mut files = FwFiles {
+        board2: None,
+        board: None,
+        regdb: None,
+        caldata: None,
+        variant: "",
+        m3: Some((&m3, 64)),
+        mem: &mut mem,
+    };
     let mut l: Link<D> = Link::new(Htc::new(chip(HwRev::Qca6390Hw20), 1).unwrap());
     let mut buf = [0u8; 64];
     let mut ignore = |_: Rx, _: &[u8]| {};
@@ -54,7 +65,7 @@ fn control_futures_are_send() {
             size_of_val(&f)
         }),
         ("qmi_bring_up", {
-            let f = ctrl.qmi_bring_up(&hal, &mut q, &mut buf);
+            let f = ctrl.qmi_bring_up(&hal, &mut q, &mut files, &mut buf);
             assert_send(&f);
             size_of_val(&f)
         }),

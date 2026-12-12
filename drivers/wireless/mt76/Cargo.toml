@@ -1,6 +1,6 @@
 [package]
 name = "pure-mt76"
-description = "Pure, verified, no_std MediaTek mt76 (connac2) PCIe transport: WFDMA rings, the MCU command channel and ROM patch / RAM firmware download of Linux drivers/net/wireless/mediatek/mt76 without the kernel"
+description = "Pure, verified, no_std MediaTek mt76 (connac2, connac3) PCIe transport: WFDMA rings, the MCU command channel and ROM patch / RAM firmware download of Linux drivers/net/wireless/mediatek/mt76 without the kernel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

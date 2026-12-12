@@ -102,6 +102,18 @@ fn main() {
     ctrl.map_queue_irq(0, 0, 1).expect("queue irq");
     ctrl.enable_misc_irq(0).expect("misc irq");
     let mut status = sim.run(ctrl.enable_link_events(&sim)).expect("link events");
+    let setup = sim
+        .run(ctrl.configure_link(&sim, true))
+        .expect("PHY configuration");
+    println!(
+        "VLAN mode {}, RSS {:?}, PHY {setup:?}",
+        if ctrl.detected().vlan.dvm {
+            "double"
+        } else {
+            "single"
+        },
+        ctrl.detected().rss
+    );
     while !status.up() {
         sim.advance(Duration::from_millis(10));
         if let LinkEvent::Up { .. } = ctrl.service(&sim).expect("service").link {

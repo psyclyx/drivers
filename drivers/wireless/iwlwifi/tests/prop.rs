@@ -1,7 +1,8 @@
 //! Property tests against the model: any command payload the queue copies
 //! comes back from the echo command byte for byte, whatever the queue
 //! position; any sequence of frames and reclaims keeps the TX queue's
-//! accounting equal to the frames the firmware has not yet confirmed.
+//! accounting equal to the frames the firmware has not yet confirmed. On
+//! every generation, the section-loaded ones included.
 
 mod common;
 
@@ -14,10 +15,13 @@ use iwlwifi_model::ModelConfig;
 use proptest::prelude::*;
 
 fn gen_cfg(g: u8) -> ModelConfig {
-    match g % 3 {
+    match g % 6 {
         0 => ModelConfig::ax200(),
         1 => ModelConfig::ax210(),
-        _ => ModelConfig::bz(),
+        2 => ModelConfig::bz(),
+        3 => ModelConfig::ac7260(),
+        4 => ModelConfig::ac8260(),
+        _ => ModelConfig::ac9260(),
     }
 }
 
@@ -25,7 +29,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: if cfg!(miri) { 2 } else { 24 }, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
-    fn echo_any_payload(g in 0u8..3, lens in prop::collection::vec(0usize..=IWL_MAX_CMD_PAYLOAD_SIZE, 1..40), seed in any::<u8>()) {
+    fn echo_any_payload(g in 0u8..6, lens in prop::collection::vec(0usize..=IWL_MAX_CMD_PAYLOAD_SIZE, 1..40), seed in any::<u8>()) {
         let mut w = world(gen_cfg(g));
         w.bring_up();
         for (i, len) in lens.iter().enumerate() {
@@ -39,12 +43,17 @@ proptest! {
     }
 
     #[test]
-    fn frames_and_reclaims(g in 0u8..3, ops in prop::collection::vec((any::<bool>(), 1usize..1200), 1..60)) {
+    fn frames_and_reclaims(g in 0u8..6, ops in prop::collection::vec((any::<bool>(), 1usize..1200), 1..60)) {
         let mut w = world(gen_cfg(g));
         w.bring_up();
-        let mut q = txq(&w, 16);
-        let ver = if g % 3 == 0 { 0 } else { 3 };
-        w.sim.run(w.ctrl.alloc_txq(&w.sim, &mut q, 1, 0, ver, nothing_else)).unwrap();
+        let mut q = if w.ctrl.info().boot.host_loads() {
+            txq_gen1(&mut w, 6, 2, 0).0
+        } else {
+            let mut q = txq(&w, 16);
+            let ver = if g % 6 == 0 { 0 } else { 3 };
+            w.sim.run(w.ctrl.alloc_txq(&w.sim, &mut q, 1, 0, ver, nothing_else)).unwrap();
+            q
+        };
         let mut buf = w.sim.alloc(1200, 64);
         buf.write_bytes(0, &[0x5a; 1200]);
         buf.sync_for_device(0, 1200);
@@ -52,7 +61,10 @@ proptest! {
         let mut sent = 0usize;
         for (send, len) in ops {
             if send {
-                match q.transmit(&w.sim, &[1u8; 40], len as u16, &[Segment::new(buf.bus_addr(), len as u32)]) {
+                // The TX command's `len` is the frame's.
+                let mut tx_cmd = [1u8; 60];
+                tx_cmd[..2].copy_from_slice(&(len as u16).to_le_bytes());
+                match q.transmit(&w.sim, &tx_cmd, len as u16, &[Segment::new(buf.bus_addr(), len as u32)]) {
                     Ok(_) => { outstanding += 1; sent += 1; }
                     Err(TxError::RingFull { free }) => prop_assert!(free < 3),
                     Err(e) => prop_assert!(false, "{e:?}"),
@@ -71,7 +83,7 @@ proptest! {
                 }).unwrap();
                 let _ = echoes;
                 if let Some(s) = ssn {
-                    let (_, n) = q.reclaim(s).expect("ssn within the frames in flight");
+                    let (_, n) = q.reclaim(&w.sim, s).expect("ssn within the frames in flight");
                     outstanding -= n;
                 }
                 prop_assert_eq!(outstanding, 0, "every frame sent so far is confirmed by one poll");

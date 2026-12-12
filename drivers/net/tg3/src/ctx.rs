@@ -22,6 +22,9 @@ pub struct Hw<'a, H: ?Sized, M> {
     pub ape: Option<&'a M>,
     /// The bounds.
     pub t: &'a Timeouts,
+    /// Read back every register write (the 5701: "Back to back register
+    /// writes can cause problems on these chips", `tg3_write_flush_reg32()`).
+    pub flush: bool,
 }
 
 impl<H: ?Sized, M> Clone for Hw<'_, H, M> {
@@ -34,8 +37,20 @@ impl<H: ?Sized, M> Copy for Hw<'_, H, M> {}
 impl<'a, H: Sleep + Diag + ?Sized, M: Mmio> Hw<'a, H, M> {
     /// The context.
     #[inline]
-    pub const fn new(hal: &'a H, regs: &'a M, ape: Option<&'a M>, t: &'a Timeouts) -> Self {
-        Self { hal, regs, ape, t }
+    pub const fn new(
+        hal: &'a H,
+        regs: &'a M,
+        ape: Option<&'a M>,
+        t: &'a Timeouts,
+        flush: bool,
+    ) -> Self {
+        Self {
+            hal,
+            regs,
+            ape,
+            t,
+            flush,
+        }
     }
 
     /// `tr32()`.
@@ -43,9 +58,18 @@ impl<'a, H: Sleep + Diag + ?Sized, M: Mmio> Hw<'a, H, M> {
     pub fn r(&self, reg: Reg<u32>) -> u32 {
         self.regs.read(reg)
     }
-    /// `tw32()`.
+    /// `tw32()` (read back on a chip that needs it).
     #[inline]
     pub fn w(&self, reg: Reg<u32>, v: u32) {
+        self.regs.write(reg, v);
+        if self.flush {
+            let _ = self.regs.read(reg);
+        }
+    }
+    /// A write that is never read back (the chip reset, which "must avoid
+    /// the readl() that normally takes place").
+    #[inline]
+    pub fn w_raw(&self, reg: Reg<u32>, v: u32) {
         self.regs.write(reg, v);
     }
     /// `tw32_f()`: write, then read back to push the posted write out.
@@ -67,7 +91,7 @@ impl<'a, H: Sleep + Diag + ?Sized, M: Mmio> Hw<'a, H, M> {
     #[inline]
     pub fn rmw(&self, reg: Reg<u32>, clear: u32, set: u32) {
         let v = self.regs.read(reg);
-        self.regs.write(reg, (v & !clear) | set);
+        self.w(reg, (v & !clear) | set);
     }
     /// A fixed delay (`udelay()`/`msleep()`).
     #[inline]

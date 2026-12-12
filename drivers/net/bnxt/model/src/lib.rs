@@ -25,6 +25,12 @@
 //!   CFA_L2_SET_RX_MASK, each with the checks the generation implies
 //!   (P5 completion rings need an NQ, VNICs a ring group before P5 and
 //!   rings on P5);
+//! * the backing store ([`backing`]): FUNC_BACKING_STORE_QCAPS and CFG on
+//!   P5, QCAPS_V2 and CFG_V2 (per type and instance, `ALL_DONE`) on P7,
+//!   every table checked (entry size and count, page size, levels and
+//!   valid PTEs, no page used twice, initial values); until it is
+//!   accepted, P5+ RING_ALLOC, STAT_CTX_ALLOC and VNIC_ALLOC fail with
+//!   `RESOURCE_ALLOC_ERROR`; a chip reset forgets it;
 //! * the data path: TX BDs (short, or long with its extension) gathered
 //!   into frames on a TX doorbell and completed with the first BD's
 //!   opaque; RX frames delivered by L2 filter, broadcast or promiscuous
@@ -59,6 +65,8 @@ use bnxt::wire::event::id as event_id;
 use bnxt::wire::hwrm::{SHORT_REQ_SIGNATURE, req_type};
 use hw::{BusAddr, Instant};
 use sim::{Ctx, Device, Presence, Width};
+
+pub mod backing;
 
 /// Where BAR1 starts in the model's register space (a test makes BAR1
 /// with `Window::new(sim.mmio(), BAR1)`).
@@ -120,6 +128,12 @@ pub struct ModelConfig {
     pub reboot: Duration,
     /// Heartbeat period.
     pub heartbeat: Duration,
+    /// FUNC_QCAPS offers RoCE (`ROCE_V2_SUPPORTED`): the backing store
+    /// has MR/AV and timer contexts.
+    pub roce: bool,
+    /// VER_GET `max_ext_req_len` (below 0x150 the driver sends the
+    /// legacy 256-byte FUNC_BACKING_STORE_CFG).
+    pub max_ext_req_len: u16,
 }
 
 impl Default for ModelConfig {
@@ -142,6 +156,8 @@ impl Default for ModelConfig {
             latency: Duration::from_micros(20),
             reboot: Duration::from_millis(1000),
             heartbeat: Duration::from_millis(100),
+            roce: false,
+            max_ext_req_len: 1024,
         }
     }
 }
@@ -289,6 +305,11 @@ pub struct BnxtModel {
     filters: BTreeMap<u64, ([u8; 6], u32)>,
     stat_ctxs: BTreeSet<u32>,
     next_id: u32,
+    // backing store (P5+): accepted, CFG_V2 instances seen, pages in use
+    ctx_ok: bool,
+    ctx_v2: BTreeMap<u16, BTreeSet<u16>>,
+    ctx_pages: BTreeSet<u64>,
+    ctx_cfgs: u32,
     link_up: bool,
     // health
     heartbeat_stopped: Option<u32>,
@@ -332,6 +353,10 @@ impl BnxtModel {
             filters: BTreeMap::new(),
             stat_ctxs: BTreeSet::new(),
             next_id: 1,
+            ctx_ok: false,
+            ctx_v2: BTreeMap::new(),
+            ctx_pages: BTreeSet::new(),
+            ctx_cfgs: 0,
             link_up,
             heartbeat_stopped: None,
             freeze_heartbeat: false,
@@ -412,6 +437,21 @@ impl BnxtModel {
     pub const fn reservations(&self) -> u32 {
         self.reservations
     }
+    /// The backing store was configured and accepted (P5 and later).
+    #[must_use]
+    pub const fn backing_store_configured(&self) -> bool {
+        self.ctx_ok
+    }
+    /// FUNC_BACKING_STORE_CFG / CFG_V2 requests accepted.
+    #[must_use]
+    pub const fn backing_store_cfgs(&self) -> u32 {
+        self.ctx_cfgs
+    }
+    /// Context pages the firmware holds (tables and data).
+    #[must_use]
+    pub fn backing_store_pages(&self) -> usize {
+        self.ctx_pages.len()
+    }
     /// The chip resets the firmware has been through.
     #[must_use]
     pub const fn reset_count(&self) -> u32 {
@@ -474,6 +514,9 @@ impl BnxtModel {
     /// heartbeat and status recover, nothing answers for a while.
     fn chip_reset(&mut self, now: Instant) {
         self.reset_function();
+        self.ctx_ok = false;
+        self.ctx_v2.clear();
+        self.ctx_pages.clear();
         self.registered = false;
         self.pending = None;
         self.heartbeat_stopped = None;
@@ -609,6 +652,7 @@ impl BnxtModel {
         const OK: u16 = 0;
         const INVALID_PARAMS: u16 = 0x2;
         const NOT_SUPPORTED: u16 = 0xffff;
+        const RESOURCE_ALLOC_ERROR: u16 = 0x4;
         let u8_ = |o: usize| q[o];
         let u16_ = |o: usize| u16::from_le_bytes([q[o], q[o + 1]]);
         let u32_ = |o: usize| u32::from_le_bytes(q[o..o + 4].try_into().unwrap());
@@ -640,7 +684,7 @@ impl BnxtModel {
                 r[0x8a..0x8c].copy_from_slice(&c.fw.1.to_le_bytes());
                 r[0x8c..0x8e].copy_from_slice(&c.fw.2.to_le_bytes());
                 r[0x8e..0x90].copy_from_slice(&c.fw.3.to_le_bytes());
-                r[0xa8..0xaa].copy_from_slice(&1024u16.to_le_bytes());
+                r[0xa8..0xaa].copy_from_slice(&c.max_ext_req_len.to_le_bytes());
                 (OK, r)
             }
             req_type::FUNC_RESET => {
@@ -653,6 +697,16 @@ impl BnxtModel {
                 if self.cfg.error_recovery {
                     flags |= 0x80_0000 | 0x40_0000;
                 }
+                if self.cfg.roce {
+                    flags |= 0x10; // ROCE_V2_SUPPORTED
+                }
+                // flags_ext: BS_V2_SUPPORTED on Thor 2.
+                let ext: u32 = if self.generation == Gen::P7 {
+                    0x400_0000
+                } else {
+                    0
+                };
+                r[0x50..0x54].copy_from_slice(&ext.to_le_bytes());
                 r[0x08..0x0a].copy_from_slice(&1u16.to_le_bytes());
                 r[0x0c..0x10].copy_from_slice(&flags.to_le_bytes());
                 r[0x10..0x16].copy_from_slice(&self.cfg.mac);
@@ -762,6 +816,28 @@ impl BnxtModel {
                 r[0x08] = self.cfg.max_queues;
                 r[0x0f] = 0;
                 (OK, r)
+            }
+            req_type::FUNC_BACKING_STORE_QCAPS => {
+                if !p5 || self.generation == Gen::P7 {
+                    return (NOT_SUPPORTED, out(16));
+                }
+                (OK, backing::qcaps(&self.ctx_types()))
+            }
+            req_type::FUNC_BACKING_STORE_QCAPS_V2 => {
+                if self.generation != Gen::P7 {
+                    return (NOT_SUPPORTED, out(16));
+                }
+                (OK, backing::qcaps_v2(&self.ctx_types(), u16_(0x10)))
+            }
+            req_type::FUNC_BACKING_STORE_CFG => self.backing_store_cfg(cx, q),
+            req_type::FUNC_BACKING_STORE_CFG_V2 => self.backing_store_cfg_v2(cx, q),
+            req_type::RING_ALLOC | req_type::STAT_CTX_ALLOC | req_type::VNIC_ALLOC
+                if p5 && !self.ctx_ok =>
+            {
+                // Thor keeps these contexts in host memory: nothing to
+                // allocate them in before FUNC_BACKING_STORE_CFG.
+                self.bad_requests += 1;
+                (RESOURCE_ALLOC_ERROR, out(16))
             }
             req_type::RING_ALLOC => self.ring_alloc(cx, q),
             req_type::RING_FREE => {
@@ -902,6 +978,145 @@ impl BnxtModel {
             }
             _ => (NOT_SUPPORTED, out(16)),
         }
+    }
+
+    fn ctx_types(&self) -> Vec<backing::TypeCaps> {
+        let fp = self.cfg.max_queues.min(8);
+        backing::types(self.cfg.roce, fp, self.generation == Gen::P7)
+    }
+
+    /// FUNC_BACKING_STORE_CFG (P5): every L2 table and the TQM rings
+    /// (slow path plus one per CoS queue) must be enabled and well formed;
+    /// MR/AV and TIM are checked when enabled.
+    fn backing_store_cfg(&mut self, cx: &Ctx, q: &[u8]) -> (u16, Vec<u8>) {
+        let bad = |m: &mut Self| {
+            m.bad_requests += 1;
+            (0x2u16, vec![0u8; 16])
+        };
+        if !self.generation.is_p5_plus() || self.generation == Gen::P7 {
+            return (0xffff, vec![0u8; 16]);
+        }
+        let u16_ = |o: usize| u16::from_le_bytes([q[o], q[o + 1]]);
+        let u32_ = |o: usize| u32::from_le_bytes(q[o..o + 4].try_into().unwrap());
+        let u64_ = |o: usize| u64::from_le_bytes(q[o..o + 8].try_into().unwrap());
+        let en = u32_(0x14);
+        let ts = self.ctx_types();
+        let fp = u32::from(self.cfg.max_queues.min(8));
+        let need = 0x1f | (((1u32 << (fp + 1)) - 1) << 5);
+        if en & need != need {
+            return bad(self);
+        }
+        // (enable, attr/dir slot, num slot, entry-size offset, type)
+        let mut tables: Vec<(u32, usize, Option<usize>, usize, u16)> = vec![
+            (0x1, 0, Some(0), 0xe8, 0),
+            (0x2, 1, Some(1), 0xec, 1),
+            (0x4, 2, Some(2), 0xf0, 2),
+            (0x8, 3, None, 0xf6, 3),
+            (0x10, 4, Some(3), 0xf8, 4),
+            (0x4000, 14, Some(13), 0xfc, 0xe),
+            (0x8000, 15, Some(14), 0xfe, 0xf),
+        ];
+        for i in 0..=8usize {
+            let ty = if i == 0 { 5 } else { 6 };
+            tables.push((0x20 << i, 5 + i, Some(4 + i), 0xfa, ty));
+        }
+        let mut seen = BTreeSet::new();
+        for (bit, slot, num, es_off, ty) in tables {
+            if en & bit == 0 {
+                continue;
+            }
+            let Some(c) = ts.iter().find(|c| c.ty == ty) else {
+                return bad(self);
+            };
+            let entries = match num {
+                Some(n) => u32_(0xa8 + 4 * n),
+                None => u32::from(u16_(0xf2)) + u32::from(u16_(0xf4)),
+            };
+            if ty == 0 && (u16_(0xe6) != c.split[0] as u16 || u16_(0xe4) != c.split[1] as u16) {
+                return bad(self);
+            }
+            let r = backing::check_table(
+                cx,
+                c,
+                q[0x18 + slot],
+                u64_(0x28 + 8 * slot),
+                entries,
+                u16_(es_off),
+                &mut seen,
+            );
+            if r.is_err() {
+                return bad(self);
+            }
+        }
+        self.ctx_pages = seen;
+        self.ctx_ok = true;
+        self.ctx_cfgs += 1;
+        (0, vec![0u8; 16])
+    }
+
+    /// FUNC_BACKING_STORE_CFG_V2 (P7): one type and instance per request;
+    /// `BS_CFG_ALL_DONE` is accepted once every L2 type (and every fast-path
+    /// TQM instance) has been configured.
+    fn backing_store_cfg_v2(&mut self, cx: &Ctx, q: &[u8]) -> (u16, Vec<u8>) {
+        let bad = |m: &mut Self| {
+            m.bad_requests += 1;
+            (0x2u16, vec![0u8; 16])
+        };
+        if self.generation != Gen::P7 {
+            return (0xffff, vec![0u8; 16]);
+        }
+        let u16_ = |o: usize| u16::from_le_bytes([q[o], q[o + 1]]);
+        let u32_ = |o: usize| u32::from_le_bytes(q[o..o + 4].try_into().unwrap());
+        let u64_ = |o: usize| u64::from_le_bytes(q[o..o + 8].try_into().unwrap());
+        if self.ctx_ok {
+            // A new configuration replaces the old one.
+            self.ctx_ok = false;
+            self.ctx_v2.clear();
+            self.ctx_pages.clear();
+        }
+        let (ty, inst, flags) = (u16_(0x10), u16_(0x12), u32_(0x14));
+        let ts = self.ctx_types();
+        let Some(c) = ts.iter().find(|c| c.ty == ty) else {
+            return bad(self);
+        };
+        let bmap = if c.bmap == 0 { 1 } else { c.bmap };
+        if inst >= 32 || bmap & (1 << inst) == 0 {
+            return bad(self);
+        }
+        if self.ctx_v2.get(&ty).is_some_and(|s| s.contains(&inst)) {
+            return bad(self);
+        }
+        let mut seen = std::mem::take(&mut self.ctx_pages);
+        let r = backing::check_table(
+            cx,
+            c,
+            q[0x26],
+            u64_(0x18),
+            u32_(0x20),
+            u16_(0x24),
+            &mut seen,
+        );
+        self.ctx_pages = seen;
+        if r.is_err() {
+            return bad(self);
+        }
+        self.ctx_v2.entry(ty).or_default().insert(inst);
+        self.ctx_cfgs += 1;
+        if flags & 0x2 != 0 {
+            let complete = ts.iter().filter(|c| c.ty <= 6).all(|c| {
+                let want = if c.bmap == 0 {
+                    1
+                } else {
+                    c.bmap.count_ones() as usize
+                };
+                self.ctx_v2.get(&c.ty).map_or(0, BTreeSet::len) == want
+            });
+            if !complete {
+                return bad(self);
+            }
+            self.ctx_ok = true;
+        }
+        (0, vec![0u8; 16])
     }
 
     fn alloc_id(&mut self) -> u32 {

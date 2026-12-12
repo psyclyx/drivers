@@ -1,0 +1,23 @@
+[package]
+name = "pure-rtw88-model"
+description = "Software Realtek rtw88 PCIe Wi-Fi function (power sequences, e-fuse, reserved page + DDMA firmware download, H2C mailboxes and queue, DMA rings with rx/tx echo) implementing pure_sim::Device, for testing pure-rtw88"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rtw88_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-rtw88"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+rtw88.workspace = true
+
+[lints]
+workspace = true

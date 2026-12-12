@@ -62,8 +62,21 @@ pub const DEPEVT_STATUS_IOC: u8 = 1 << 2;
 /// `DEPEVT_STATUS_LST` (XferComplete) / `DEPEVT_STATUS_MISSED_ISOC`
 /// (XferInProgress).
 pub const DEPEVT_STATUS_LST: u8 = 1 << 3;
+/// `DEPEVT_STATUS_MISSED_ISOC` (XferInProgress on an isochronous
+/// endpoint: an interval was missed).
+pub const DEPEVT_STATUS_MISSED_ISOC: u8 = 1 << 3;
 /// `DEPEVT_STATUS_TRANSFER_ACTIVE` (XferNotReady).
 pub const DEPEVT_STATUS_TRANSFER_ACTIVE: u8 = 1 << 3;
+/// `DEPEVT_STREAMEVT_FOUND`: a StreamEvt status, the host took the stream.
+pub const DEPEVT_STREAMEVT_FOUND: u8 = 1;
+/// `DEPEVT_STREAMEVT_NOTFOUND`: a StreamEvt status, the host rejected it.
+pub const DEPEVT_STREAMEVT_NOTFOUND: u8 = 2;
+/// `DEPEVT_STREAM_PRIME`: a StreamEvt parameter, the host primed the
+/// endpoint.
+pub const DEPEVT_STREAM_PRIME: u16 = 0xfffe;
+/// `DEPEVT_STREAM_NOSTREAM`: a StreamEvt parameter, NoStream (the host
+/// had no active stream; "param value is 0 and not 0xFFFF").
+pub const DEPEVT_STREAM_NOSTREAM: u16 = 0;
 /// `DEPEVT_STATUS_CONTROL_DATA`: XferNotReady for a control data stage.
 pub const DEPEVT_STATUS_CONTROL_DATA: u8 = 1;
 /// `DEPEVT_STATUS_CONTROL_STATUS`: XferNotReady for a control status stage.

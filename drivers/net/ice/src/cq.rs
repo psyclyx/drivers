@@ -101,7 +101,7 @@ impl Geometry {
 pub const RING_ALIGN: u64 = 64;
 
 /// The indirect buffer of a command.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum Data<'a> {
     /// A direct command.
     None,
@@ -109,6 +109,21 @@ pub enum Data<'a> {
     Write(&'a [u8]),
     /// A zeroed buffer of this many bytes for the response.
     Read(u16),
+    /// Send this many bytes, byte `i` computed by the function: a large,
+    /// regular buffer (a package section request, an RSS table) built
+    /// straight into the command buffer instead of in a future.
+    Gen(u16, &'a (dyn Fn(usize) -> u8 + Sync)),
+}
+
+impl core::fmt::Debug for Data<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::Write(b) => f.debug_tuple("Write").field(&b.len()).finish(),
+            Self::Read(n) => f.debug_tuple("Read").field(n).finish(),
+            Self::Gen(n, _) => f.debug_tuple("Gen").field(n).finish(),
+        }
+    }
 }
 
 impl Data<'_> {
@@ -116,7 +131,7 @@ impl Data<'_> {
         match self {
             Self::None => 0,
             Self::Write(b) => <[u8]>::len(b),
-            Self::Read(n) => *n as usize,
+            Self::Read(n) | Self::Gen(n, _) => *n as usize,
         }
     }
 }
@@ -461,6 +476,19 @@ impl<D: DmaBuffer> ControlQueue<D> {
             }
             Data::Read(n) => {
                 self.sq.buffer_mut().zero(off, usize::from(n));
+                self.sq.buffer().sync_for_device(off, usize::from(n));
+            }
+            Data::Gen(n, byte) => {
+                let mut chunk = [0u8; 64];
+                let mut at = 0usize;
+                while at < usize::from(n) {
+                    let k = (usize::from(n) - at).min(chunk.len());
+                    for (j, c) in chunk[..k].iter_mut().enumerate() {
+                        *c = byte(at + j);
+                    }
+                    self.sq.buffer_mut().write_bytes(off + at, &chunk[..k]);
+                    at += k;
+                }
                 self.sq.buffer().sync_for_device(off, usize::from(n));
             }
         }

@@ -76,6 +76,11 @@ pub struct Timeouts {
     /// ep0 back in its SETUP phase before a device-initiated disconnect
     /// (`DWC3_PULL_UP_TIMEOUT`, 500 ms).
     pub setup_phase: Bound,
+    /// After a NoStream rejection, before the stream is forced to restart
+    /// ([`Gadget::restart_stream`](crate::gadget::Gadget::restart_stream);
+    /// `dwc3_gadget_endpoint_stream_event()`: `nostream_work` queued
+    /// 100 ms out). The endpoint's owner waits it.
+    pub nostream_restart: Duration,
 }
 
 impl Timeouts {
@@ -90,6 +95,7 @@ impl Timeouts {
         generic_cmd: Bound::new(us(500), us(1)),
         end_transfer_settle: ms(1),
         setup_phase: Bound::new(ms(500), ms(1)),
+        nostream_restart: ms(100),
     };
 
     /// The soft-reset bound for `version` (`dwc3_core_soft_reset()`).
@@ -109,11 +115,18 @@ pub struct Retries {
     /// `DWC3_ERR_RECOVERY_MAX`: core re-initialisations in a row before
     /// the controller is given up on (`dwc3_err_recovery_work()`).
     pub err_recovery: u32,
+    /// `DWC3_ISOC_MAX_RETRIES`: isochronous Start Transfers into the
+    /// future that may end in Bus Expiry before the transfer is ended and
+    /// the next XferNotReady awaited (`__dwc3_gadget_start_isoc()`).
+    pub isoc_start: u32,
 }
 
 impl Retries {
     /// The Linux values.
-    pub const LINUX: Self = Self { err_recovery: 3 };
+    pub const LINUX: Self = Self {
+        err_recovery: 3,
+        isoc_start: 5,
+    };
 }
 
 /// The configuration a [`Controller`] is attached with.
@@ -1112,6 +1125,7 @@ impl<M: Mmio> Controller<M> {
             max_ssp_rate: self.detected.max_ssp_rate,
             imod_interval: self.detected.imod_interval,
             timeouts: self.cfg.timeouts,
+            retries: self.cfg.retries,
             usb2_ports: self.detected.usb2_ports,
             usb3_ports: self.detected.usb3_ports,
         }

@@ -5,6 +5,10 @@
 //! On the gen2 transport the firmware owns TX queue numbering: the host
 //! allocates the TFD ring and byte-count table, sends their addresses, and
 //! the response names the queue and the write pointer to start from.
+//!
+//! Before 22000 the host owns the hardware queues: it points the FH at a
+//! queue's TFD ring and tells the firmware's scheduler about it with
+//! `SCD_QUEUE_CFG` (`struct iwl_scd_txq_cfg_cmd`, `iwl_mvm_enable_txq()`).
 
 use crate::wire::cmd::{CmdId, group, op};
 use crate::wire::tfd::tfd_queue_cb_size;
@@ -149,6 +153,127 @@ impl QueueCfgRsp {
     }
 }
 
+// ---------------------------------------------------------------------
+// The gen1 scheduler queue configuration (7000-9000, DQA)
+// ---------------------------------------------------------------------
+
+/// Size of `struct iwl_scd_txq_cfg_cmd`.
+pub const SCD_TXQ_CFG_CMD_SIZE: usize = 12;
+/// `SCD_CFG_DISABLE_QUEUE`.
+pub const SCD_CFG_DISABLE_QUEUE: u8 = 0;
+/// `SCD_CFG_ENABLE_QUEUE`.
+pub const SCD_CFG_ENABLE_QUEUE: u8 = 1;
+/// `IWL_MVM_TX_FIFO_CMD`: the FIFO the command queue is mapped to.
+pub const IWL_MVM_TX_FIFO_CMD: u8 = 7;
+/// `IWL_FRAME_LIMIT`.
+pub const IWL_FRAME_LIMIT: u8 = 64;
+/// `IWL_MAX_TID_COUNT`: the "no TID" value of a non-QoS queue.
+pub const IWL_MAX_TID_COUNT: u8 = 8;
+
+/// `struct iwl_scd_txq_cfg_cmd` (`SCD_QUEUE_CFG`, `iwl_mvm_enable_txq()`):
+/// the op mode tells the firmware's scheduler about a hardware queue the
+/// host has set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScdTxqCfg {
+    /// `sta_id`.
+    pub sta_id: u8,
+    /// `tid`.
+    pub tid: u8,
+    /// `scd_queue`: the hardware queue.
+    pub scd_queue: u8,
+    /// `action` (`SCD_CFG_ENABLE_QUEUE`, ...).
+    pub action: u8,
+    /// `aggregate`.
+    pub aggregate: bool,
+    /// `tx_fifo`.
+    pub tx_fifo: u8,
+    /// `window`: the frame limit.
+    pub window: u8,
+    /// `ssn`: the first sequence number.
+    pub ssn: u16,
+}
+
+impl ScdTxqCfg {
+    /// The command bytes (`token` 0).
+    #[must_use]
+    pub const fn encode(&self) -> [u8; SCD_TXQ_CFG_CMD_SIZE] {
+        let s = self.ssn.to_le_bytes();
+        [
+            0,
+            self.sta_id,
+            self.tid,
+            self.scd_queue,
+            self.action,
+            self.aggregate as u8,
+            self.tx_fifo,
+            self.window,
+            s[0],
+            s[1],
+            0,
+            0,
+        ]
+    }
+    /// Decode (for models); `None` unless 12 bytes.
+    #[must_use]
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        (b.len() == SCD_TXQ_CFG_CMD_SIZE).then(|| Self {
+            sta_id: b[1],
+            tid: b[2],
+            scd_queue: b[3],
+            action: b[4],
+            aggregate: b[5] != 0,
+            tx_fifo: b[6],
+            window: b[7],
+            ssn: u16::from_le_bytes([b[8], b[9]]),
+        })
+    }
+    /// The command id.
+    #[must_use]
+    pub const fn id() -> CmdId {
+        CmdId::legacy(op::SCD_QUEUE_CFG)
+    }
+}
+
+/// `iwl_trans_pcie_txq_enable()`'s scheduler workaround (`cfg == NULL`,
+/// before 9000): moving the scheduler's write pointer by a multiple of
+/// 0x40 gets it stuck, so the start is moved one on. Returns the sequence
+/// number to start at and whether it moved.
+#[must_use]
+pub const fn scd_bug_ssn(mq_rx: bool, ssn: u16, write_ptr: u32) -> (u16, bool) {
+    let bug = !mq_rx
+        && (ssn as u32).wrapping_sub(write_ptr).trailing_zeros() >= 6
+        && ssn as u32 != write_ptr;
+    if bug {
+        (ssn.wrapping_add(1), true)
+    } else {
+        (ssn, false)
+    }
+}
+
+/// Offsets in `struct iwl_tx_cmd_v6` (`TX_CMD_API_S_VER_6`, the gen1 TX
+/// command) of the fields the transport reads or fills
+/// (`iwl_trans_pcie_tx()`, `iwl_txq_gen1_update_byte_cnt_tbl()`).
+pub mod tx_cmd_v6 {
+    /// `len`.
+    pub const LEN: usize = 0;
+    /// `tx_flags`.
+    pub const TX_FLAGS: usize = 4;
+    /// `scratch` (the bidirectional try/BT-kill counters).
+    pub const SCRATCH: usize = 8;
+    /// `sta_id`.
+    pub const STA_ID: usize = 16;
+    /// `sec_ctl`.
+    pub const SEC_CTL: usize = 17;
+    /// `dram_lsb_ptr`: the scratch area's bus address, low 32 bits.
+    pub const DRAM_LSB_PTR: usize = 44;
+    /// `dram_msb_ptr`: address bits 35:32.
+    pub const DRAM_MSB_PTR: usize = 48;
+    /// Size of the command before the 802.11 header.
+    pub const SIZE: usize = 56;
+    /// `TX_CMD_FLG_MH_PAD`: the driver padded the MAC header.
+    pub const TX_CMD_FLG_MH_PAD: u32 = 1 << 20;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +295,27 @@ mod tests {
             let r = QueueCfgRsp { queue: q, flags: f, write_pointer: w };
             prop_assert_eq!(QueueCfgRsp::decode(&r.encode()), Some(r));
         }
+    }
+
+    #[test]
+    fn scd_cfg_layout_and_bug() {
+        let c = ScdTxqCfg {
+            sta_id: 1,
+            tid: 2,
+            scd_queue: 5,
+            action: SCD_CFG_ENABLE_QUEUE,
+            aggregate: false,
+            tx_fifo: 3,
+            window: 64,
+            ssn: 0x1234,
+        };
+        assert_eq!(c.encode(), [0, 1, 2, 5, 1, 0, 3, 64, 0x34, 0x12, 0, 0]);
+        assert_eq!(ScdTxqCfg::decode(&c.encode()), Some(c));
+        // 7000/8000: a 0x40 step from the write pointer moves one on.
+        assert_eq!(scd_bug_ssn(false, 0x40, 0), (0x41, true));
+        assert_eq!(scd_bug_ssn(false, 0, 0), (0, false));
+        assert_eq!(scd_bug_ssn(false, 0x41, 0), (0x41, false));
+        assert_eq!(scd_bug_ssn(true, 0x40, 0), (0x40, false));
     }
 
     #[test]

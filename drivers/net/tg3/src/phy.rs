@@ -14,7 +14,8 @@ use eth::mii::{
     ADVERTISE_10FULL, ADVERTISE_10HALF, ADVERTISE_100FULL, ADVERTISE_100HALF, ADVERTISE_1000FULL,
     ADVERTISE_1000HALF, ADVERTISE_ALL, ADVERTISE_CSMA, ADVERTISE_PAUSE_ASYM, ADVERTISE_PAUSE_CAP,
     BMCR_ANENABLE, BMCR_ANRESTART, BMCR_FULLDPLX, BMCR_LOOPBACK, BMCR_RESET, BMCR_SPEED100,
-    BMCR_SPEED1000, BMSR_LSTATUS, MII_ADVERTISE, MII_BMCR, MII_BMSR, MII_CTRL1000,
+    BMCR_SPEED1000, BMSR_LSTATUS, CTL1000_AS_MASTER, CTL1000_ENABLE_MASTER, MII_ADVERTISE,
+    MII_BMCR, MII_BMSR, MII_CTRL1000,
 };
 use eth::mmd::{MDIO_AN_EEE_ADV, MDIO_EEE_100TX, MDIO_EEE_1000T, MDIO_MMD_AN};
 use eth::pause::{self, FcMode};
@@ -25,6 +26,7 @@ use crate::ape::{self, Ape, Lock};
 use crate::chip::{Asic, Chip, ChipRevId, Class};
 use crate::ctx::Hw;
 use crate::error::{Error, Result, Wait};
+use crate::regs::{GRC_MISC_CFG, grc_misc_cfg};
 use crate::regs::{
     MAC_MI_COM, MAC_MI_MODE, MI_COM_CMD_READ, MI_COM_CMD_WRITE, MiCom, TG3_CPMU_CTRL,
     TG3_CPMU_EEE_CTRL, TG3_CPMU_EEE_DBTMR1, TG3_CPMU_EEE_DBTMR2, TG3_CPMU_EEE_LNKIDL_CTRL,
@@ -61,6 +63,10 @@ pub mod id {
     pub const BCM5906: u32 = 0xdc00_ac40;
     pub const BCM8002: u32 = 0x6001_0140;
     pub const INVALID: u32 = 0xffff_ffff;
+    /// `TG3_PHY_ID_REV_MASK`.
+    pub const REV_MASK: u32 = 0x0000_000f;
+    /// `TG3_PHY_REV_BCM5401_B0`.
+    pub const REV_BCM5401_B0: u32 = 0x1;
     /// `TG3_KNOWN_PHY_ID()`.
     pub const KNOWN: &[u32] = &[
         BCM5400, BCM5401, BCM5411, BCM5701, BCM5703, BCM5704, BCM5705, BCM5750, BCM5752, BCM5714,
@@ -77,10 +83,12 @@ pub mod reg {
     pub const MII_TG3_MMD_ADDRESS: u8 = 0x0e;
     pub const MII_TG3_EXT_CTRL: u8 = 0x10;
     pub const MII_TG3_EXT_CTRL_FIFO_ELASTIC: u16 = 0x0001;
+    pub const MII_TG3_EXT_CTRL_LNK3_LED_MODE: u16 = 0x0002;
     pub const MII_TG3_EXT_STAT: u8 = 0x11;
     pub const MII_TG3_EXT_STAT_MDIX: u16 = 0x2000;
     pub const MII_TG3_RXR_COUNTERS: u8 = 0x14;
     pub const MII_TG3_DSP_RW_PORT: u8 = 0x15;
+    pub const MII_TG3_DSP_CONTROL: u8 = 0x16;
     pub const MII_TG3_DSP_ADDRESS: u8 = 0x17;
     pub const MII_TG3_DSP_TAP26: u16 = 0x001a;
     pub const MII_TG3_DSP_TAP26_ALNOKO: u16 = 0x0001;
@@ -125,8 +133,14 @@ pub mod reg {
     pub const MII_TG3_TEST1_TRIM_EN: u16 = 0x0010;
     pub const MII_TG3_TEST1_CRC_EN: u16 = 0x8000;
     pub const MII_TG3_FET_TEST: u8 = 0x1f;
+    pub const MII_TG3_FET_PTEST: u8 = 0x17;
     pub const MII_TG3_FET_GEN_STAT: u8 = 0x1c;
     pub const MII_TG3_FET_GEN_STAT_MDIXSTAT: u16 = 0x2000;
+    pub const MII_TG3_FET_SHADOW_EN: u16 = 0x0080;
+    pub const MII_TG3_FET_SHDW_MISCCTRL: u8 = 0x10;
+    pub const MII_TG3_FET_SHDW_MISCCTRL_MDIX: u16 = 0x4000;
+    pub const MII_TG3_FET_SHDW_AUXSTAT2: u8 = 0x1b;
+    pub const MII_TG3_FET_SHDW_AUXSTAT2_APD: u16 = 0x0020;
 }
 
 use reg::{
@@ -135,15 +149,28 @@ use reg::{
     MII_TG3_AUXCTL_MISC_FORCE_AMDIX, MII_TG3_AUXCTL_MISC_RDSEL_SHIFT,
     MII_TG3_AUXCTL_MISC_WIRESPD_EN, MII_TG3_AUXCTL_MISC_WREN, MII_TG3_AUXCTL_SHDWSEL_AUXCTL,
     MII_TG3_AUXCTL_SHDWSEL_MISC, MII_TG3_DSP_ADDRESS, MII_TG3_DSP_CH34TP2,
-    MII_TG3_DSP_CH34TP2_HIBW01, MII_TG3_DSP_EXP8, MII_TG3_DSP_EXP8_AEDW, MII_TG3_DSP_EXP8_REJ2MHZ,
-    MII_TG3_DSP_RW_PORT, MII_TG3_DSP_TAP26, MII_TG3_DSP_TAP26_ALNOKO, MII_TG3_DSP_TAP26_OPCSINPT,
-    MII_TG3_DSP_TAP26_RMRXSTO, MII_TG3_EXT_CTRL, MII_TG3_EXT_CTRL_FIFO_ELASTIC, MII_TG3_MISC_SHDW,
+    MII_TG3_DSP_CH34TP2_HIBW01, MII_TG3_DSP_CONTROL, MII_TG3_DSP_EXP8, MII_TG3_DSP_EXP8_AEDW,
+    MII_TG3_DSP_EXP8_REJ2MHZ, MII_TG3_DSP_RW_PORT, MII_TG3_DSP_TAP26, MII_TG3_DSP_TAP26_ALNOKO,
+    MII_TG3_DSP_TAP26_OPCSINPT, MII_TG3_DSP_TAP26_RMRXSTO, MII_TG3_EXT_CTRL,
+    MII_TG3_EXT_CTRL_FIFO_ELASTIC, MII_TG3_FET_PTEST, MII_TG3_FET_SHADOW_EN,
+    MII_TG3_FET_SHDW_AUXSTAT2, MII_TG3_FET_SHDW_AUXSTAT2_APD, MII_TG3_FET_SHDW_MISCCTRL,
+    MII_TG3_FET_SHDW_MISCCTRL_MDIX, MII_TG3_FET_TEST, MII_TG3_MISC_SHDW,
     MII_TG3_MISC_SHDW_APD_ENABLE, MII_TG3_MISC_SHDW_APD_SEL, MII_TG3_MISC_SHDW_APD_WKTM_84MS,
     MII_TG3_MISC_SHDW_SCR5_C125OE, MII_TG3_MISC_SHDW_SCR5_DLLAPD, MII_TG3_MISC_SHDW_SCR5_DLPTLM,
     MII_TG3_MISC_SHDW_SCR5_LPED, MII_TG3_MISC_SHDW_SCR5_SDTL, MII_TG3_MISC_SHDW_SCR5_SEL,
     MII_TG3_MISC_SHDW_WREN, MII_TG3_MMD_ADDRESS, MII_TG3_MMD_CTRL, MII_TG3_MMD_CTRL_DATA_NOINC,
     MII_TG3_TEST1, MII_TG3_TEST1_TRIM_EN,
 };
+
+/// How `tg3_phy_write_and_check_testpat()` failed.
+enum TestPat {
+    /// A DSP macro hung: reset the PHY before the next try.
+    Reset,
+    /// The pattern came back wrong.
+    Mismatch,
+    /// The device left.
+    Gone,
+}
 
 flags! {
     /// `TG3_PHYFLG_*`, bit-compatible with Linux.
@@ -625,7 +652,31 @@ impl Phy {
         }
     }
 
-    /// `tg3_phy_toggle_apd()` (copper, non-FET).
+    /// `tg3_phy_fet_toggle_apd()`: a FET's auto power-down, behind its
+    /// shadow-register enable.
+    async fn fet_toggle_apd<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        a: Option<&Ape>,
+        enable: bool,
+    ) -> Result<()> {
+        let Ok(test) = self.read(hw, a, MII_TG3_FET_TEST).await else {
+            return Ok(());
+        };
+        self.write(hw, a, MII_TG3_FET_TEST, test | MII_TG3_FET_SHADOW_EN)
+            .await?;
+        if let Ok(v) = self.read(hw, a, MII_TG3_FET_SHDW_AUXSTAT2).await {
+            let v = if enable {
+                v | MII_TG3_FET_SHDW_AUXSTAT2_APD
+            } else {
+                v & !MII_TG3_FET_SHDW_AUXSTAT2_APD
+            };
+            self.write(hw, a, MII_TG3_FET_SHDW_AUXSTAT2, v).await?;
+        }
+        self.write(hw, a, MII_TG3_FET_TEST, test).await
+    }
+
+    /// `tg3_phy_toggle_apd()`.
     async fn toggle_apd<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
         hw: &Hw<'_, H, M>,
@@ -633,8 +684,13 @@ impl Phy {
         chip: &Chip,
         enable: bool,
     ) -> Result<()> {
-        if !chip.has(Class::PLUS_5705) {
+        if !chip.has(Class::PLUS_5705)
+            || (chip.has(Class::PLUS_5717) && self.flags.contains(PhyFlags::MII_SERDES))
+        {
             return Ok(());
+        }
+        if self.flags.contains(PhyFlags::IS_FET) {
+            return self.fet_toggle_apd(hw, a, enable).await;
         }
         let mut reg = MII_TG3_MISC_SHDW_SCR5_LPED
             | MII_TG3_MISC_SHDW_SCR5_DLPTLM
@@ -652,7 +708,7 @@ impl Phy {
         self.shdw_write(hw, a, MII_TG3_MISC_SHDW_APD_SEL, reg).await
     }
 
-    /// `tg3_phy_toggle_automdix()` (copper, non-FET).
+    /// `tg3_phy_toggle_automdix()` (copper; a FET through its shadow registers).
     async fn automdix<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
         hw: &Hw<'_, H, M>,
@@ -662,6 +718,22 @@ impl Phy {
     ) -> Result<()> {
         if !chip.has(Class::PLUS_5705) || self.flags.intersects(PhyFlags::ANY_SERDES) {
             return Ok(());
+        }
+        if self.flags.contains(PhyFlags::IS_FET) {
+            let Ok(test) = self.read(hw, a, MII_TG3_FET_TEST).await else {
+                return Ok(());
+            };
+            self.write(hw, a, MII_TG3_FET_TEST, test | MII_TG3_FET_SHADOW_EN)
+                .await?;
+            if let Ok(v) = self.read(hw, a, MII_TG3_FET_SHDW_MISCCTRL).await {
+                let v = if enable {
+                    v | MII_TG3_FET_SHDW_MISCCTRL_MDIX
+                } else {
+                    v & !MII_TG3_FET_SHDW_MISCCTRL_MDIX
+                };
+                self.write(hw, a, MII_TG3_FET_SHDW_MISCCTRL, v).await?;
+            }
+            return self.write(hw, a, MII_TG3_FET_TEST, test).await;
         }
         let v = self.auxctl_read(hw, a, MII_TG3_AUXCTL_SHDWSEL_MISC).await?;
         let v = if enable {
@@ -723,49 +795,262 @@ impl Phy {
         self.smdsp(hw, a, false).await
     }
 
-    /// `tg3_phy_reset()` for the copper PHYs of the 5750 and later: read
-    /// `BMSR` twice, the 5784 10 Mb/s receive-only fix around the reset,
-    /// `tg3_bmcr_reset()`, the 5784/5761 AX gigabit MAC clock, the OTP
-    /// trims, auto power-down, the BER/jitter DSP fixes, the extended
-    /// packet length and FIFO elasticity on jumbo-capable chips, the 5762
-    /// A0 DSP value, automatic MDI-X and wire speed.
+    /// `tg3_wait_macro_done()`: the DSP macro's busy bit (`MII_TG3_DSP_CONTROL`
+    /// bit 12) to clear, at most 100 looks.
+    async fn wait_macro_done<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        a: Option<&Ape>,
+    ) -> Result<()> {
+        let mut w = wait::Paced::start(hw.hal, Wait::DspMacro, hw.t.dsp_macro);
+        loop {
+            match self.read(hw, a, MII_TG3_DSP_CONTROL).await {
+                Ok(v) if v & 0x1000 == 0 => {
+                    w.ready(());
+                    return Ok(());
+                }
+                Err(Error::Gone) => return Err(Error::Gone),
+                Ok(v) => w.not_yet(v).await?,
+                Err(_) => w.not_yet_unread().await?,
+            }
+        }
+    }
+
+    /// `tg3_phy_write_and_check_testpat()`: write a test pattern into each
+    /// of the four channels' DSP and read it back. `Err` with `reset` set
+    /// when a macro hung (the PHY needs a reset), without when the pattern
+    /// came back wrong.
+    async fn write_and_check_testpat<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        a: Option<&Ape>,
+    ) -> core::result::Result<(), TestPat> {
+        const TEST_PAT: [[u16; 6]; 4] = [
+            [0x5555, 0x0005, 0x2aaa, 0x000a, 0x3456, 0x0003],
+            [0x2aaa, 0x000a, 0x3333, 0x0003, 0x789a, 0x0005],
+            [0x5a5a, 0x0005, 0x2a6a, 0x000a, 0x1bcd, 0x0003],
+            [0x2a5a, 0x000a, 0x33c3, 0x0003, 0x2ef1, 0x0005],
+        ];
+        let hung = |e: Error| match e {
+            Error::Gone => TestPat::Gone,
+            _ => TestPat::Reset,
+        };
+        for (chan, pat) in TEST_PAT.iter().enumerate() {
+            let base = (chan as u16 * 0x2000) | 0x0200;
+            self.write(hw, a, MII_TG3_DSP_ADDRESS, base)
+                .await
+                .map_err(hung)?;
+            self.write(hw, a, MII_TG3_DSP_CONTROL, 0x0002)
+                .await
+                .map_err(hung)?;
+            for &w in pat {
+                self.write(hw, a, MII_TG3_DSP_RW_PORT, w)
+                    .await
+                    .map_err(hung)?;
+            }
+            self.write(hw, a, MII_TG3_DSP_CONTROL, 0x0202)
+                .await
+                .map_err(hung)?;
+            self.wait_macro_done(hw, a).await.map_err(hung)?;
+            self.write(hw, a, MII_TG3_DSP_ADDRESS, base)
+                .await
+                .map_err(hung)?;
+            self.write(hw, a, MII_TG3_DSP_CONTROL, 0x0082)
+                .await
+                .map_err(hung)?;
+            self.wait_macro_done(hw, a).await.map_err(hung)?;
+            self.write(hw, a, MII_TG3_DSP_CONTROL, 0x0802)
+                .await
+                .map_err(hung)?;
+            self.wait_macro_done(hw, a).await.map_err(hung)?;
+            for pair in pat.as_chunks::<2>().0 {
+                let low = self.read(hw, a, MII_TG3_DSP_RW_PORT).await.map_err(hung)?;
+                let high = self.read(hw, a, MII_TG3_DSP_RW_PORT).await.map_err(hung)?;
+                self.wait_macro_done(hw, a).await.map_err(hung)?;
+                if low & 0x7fff != pair[0] || high & 0x000f != pair[1] {
+                    let w = async || -> Result<()> {
+                        self.write(hw, a, MII_TG3_DSP_ADDRESS, 0x000b).await?;
+                        self.write(hw, a, MII_TG3_DSP_RW_PORT, 0x4001).await?;
+                        self.write(hw, a, MII_TG3_DSP_RW_PORT, 0x4005).await
+                    };
+                    w().await.map_err(hung)?;
+                    return Err(TestPat::Mismatch);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `tg3_phy_reset_chanpat()`: zero each channel's pattern.
+    async fn reset_chanpat<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        a: Option<&Ape>,
+    ) -> Result<()> {
+        for chan in 0..4u16 {
+            self.write(hw, a, MII_TG3_DSP_ADDRESS, (chan * 0x2000) | 0x0200)
+                .await?;
+            self.write(hw, a, MII_TG3_DSP_CONTROL, 0x0002).await?;
+            for _ in 0..6 {
+                self.write(hw, a, MII_TG3_DSP_RW_PORT, 0).await?;
+            }
+            self.write(hw, a, MII_TG3_DSP_CONTROL, 0x0202).await?;
+            self.wait_macro_done(hw, a).await?;
+        }
+        Ok(())
+    }
+
+    /// `tg3_phy_reset_5703_4_5()`: the PHY reset of the 5703, 5704 and
+    /// 5705: with the transmitter off, full-duplex gigabit as master, write
+    /// and verify a DSP test pattern (up to 10 tries, resetting the PHY
+    /// again when a macro hangs), then clear the patterns and restore.
+    async fn reset_5703_4_5<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        a: Option<&Ape>,
+    ) -> Result<()> {
+        let mut retries = 10;
+        let mut do_reset = true;
+        let mut phy9_orig = 0;
+        loop {
+            if do_reset {
+                self.bmcr_reset(hw, a).await?;
+                do_reset = false;
+            }
+            // "Disable transmitter and interrupt."
+            let next = async {
+                let Ok(ext) = self.read(hw, a, MII_TG3_EXT_CTRL).await else {
+                    return Ok(false);
+                };
+                self.write(hw, a, MII_TG3_EXT_CTRL, ext | 0x3000).await?;
+                // "Set full-duplex, 1000 mbps."
+                self.write(hw, a, MII_BMCR, BMCR_FULLDPLX | BMCR_SPEED1000)
+                    .await?;
+                // "Set to master mode."
+                let Ok(p9) = self.read(hw, a, MII_CTRL1000).await else {
+                    return Ok(false);
+                };
+                phy9_orig = p9;
+                self.write(
+                    hw,
+                    a,
+                    MII_CTRL1000,
+                    CTL1000_AS_MASTER | CTL1000_ENABLE_MASTER,
+                )
+                .await?;
+                self.smdsp(hw, a, true).await?;
+                // "Block the PHY control access."
+                self.dsp_write(hw, a, 0x8005, 0x0800).await?;
+                match self.write_and_check_testpat(hw, a).await {
+                    Ok(()) => Ok(true),
+                    Err(TestPat::Gone) => Err(Error::Gone),
+                    Err(TestPat::Reset) => {
+                        do_reset = true;
+                        Ok(false)
+                    }
+                    Err(TestPat::Mismatch) => Ok(false),
+                }
+            }
+            .await?;
+            retries -= 1;
+            if next || retries == 0 {
+                break;
+            }
+        }
+        self.reset_chanpat(hw, a).await?;
+        self.dsp_write(hw, a, 0x8005, 0x0000).await?;
+        self.write(hw, a, MII_TG3_DSP_ADDRESS, 0x8200).await?;
+        self.write(hw, a, MII_TG3_DSP_CONTROL, 0x0000).await?;
+        self.smdsp(hw, a, false).await?;
+        self.write(hw, a, MII_CTRL1000, phy9_orig).await?;
+        let ext = self.read(hw, a, MII_TG3_EXT_CTRL).await?;
+        self.write(hw, a, MII_TG3_EXT_CTRL, ext & !0x3000).await
+    }
+
+    /// `tg3_init_5401phy_dsp()`: the BCM5401's tap power management off,
+    /// the extended packet length on, and its DSP fix-ups.
+    pub async fn init_5401_dsp<H: Sleep + Diag + ?Sized, M: Mmio>(
+        &self,
+        hw: &Hw<'_, H, M>,
+        a: Option<&Ape>,
+    ) -> Result<()> {
+        self.auxctl_write(hw, a, MII_TG3_AUXCTL_SHDWSEL_AUXCTL, 0x4c20)
+            .await?;
+        self.dsp_write(hw, a, 0x0012, 0x1804).await?;
+        self.dsp_write(hw, a, 0x0013, 0x1204).await?;
+        self.dsp_write(hw, a, 0x8006, 0x0132).await?;
+        self.dsp_write(hw, a, 0x8006, 0x0232).await?;
+        self.dsp_write(hw, a, 0x201f, 0x0a20).await?;
+        hw.delay(hw.t.bmcr_reset_settle).await;
+        Ok(())
+    }
+
+    /// `tg3_phy_reset()`: on a 5906 power the EPHY up; read `BMSR` twice;
+    /// the 5703/5704/5705 test-pattern reset, or the 5784 10 Mb/s
+    /// receive-only fix around `tg3_bmcr_reset()`, the 5784/5761 AX
+    /// gigabit MAC clock, (not for a 5717-class SerDes) the OTP trims and
+    /// auto power-down; then the ADC and 5704 A0 bugs, the BER/jitter DSP
+    /// fixes, the extended packet length (the BCM5401's fixed value) and
+    /// FIFO elasticity on jumbo-capable chips, the 5762 A0 DSP value,
+    /// automatic MDI-X and wire speed.
     pub async fn reset<H: Sleep + Diag + ?Sized, M: Mmio>(
         &self,
         hw: &Hw<'_, H, M>,
         a: Option<&Ape>,
         chip: &Chip,
     ) -> Result<()> {
+        if chip.is(Asic::A5906) {
+            let v = hw.r(GRC_MISC_CFG);
+            hw.wf(GRC_MISC_CFG, v & !grc_misc_cfg::EPHY_IDDQ);
+            hw.delay(hw.t.bmcr_reset_settle).await;
+        }
         self.read(hw, a, MII_BMSR).await?;
         self.read(hw, a, MII_BMSR).await?;
-        let mut cpmuctrl = 0;
-        if chip.is(Asic::A5784) && !chip.cpmu_5784_ax {
-            cpmuctrl = hw.r(TG3_CPMU_CTRL);
+        if chip.is(Asic::A5703) || chip.is(Asic::A5704) || chip.is(Asic::A5705) {
+            self.reset_5703_4_5(hw, a).await?;
+        } else {
+            let mut cpmuctrl = 0;
+            if chip.is(Asic::A5784) && !chip.cpmu_5784_ax {
+                cpmuctrl = hw.r(TG3_CPMU_CTRL);
+                if cpmuctrl & cpmu::CTRL_GPHY_10MB_RXONLY != 0 {
+                    hw.w(TG3_CPMU_CTRL, cpmuctrl & !cpmu::CTRL_GPHY_10MB_RXONLY);
+                }
+            }
+            self.bmcr_reset(hw, a).await?;
             if cpmuctrl & cpmu::CTRL_GPHY_10MB_RXONLY != 0 {
-                hw.w(TG3_CPMU_CTRL, cpmuctrl & !cpmu::CTRL_GPHY_10MB_RXONLY);
+                self.dsp_write(
+                    hw,
+                    a,
+                    MII_TG3_DSP_EXP8,
+                    MII_TG3_DSP_EXP8_AEDW | MII_TG3_DSP_EXP8_REJ2MHZ,
+                )
+                .await?;
+                hw.w(TG3_CPMU_CTRL, cpmuctrl);
             }
-        }
-        self.bmcr_reset(hw, a).await?;
-        if cpmuctrl & cpmu::CTRL_GPHY_10MB_RXONLY != 0 {
-            self.dsp_write(
-                hw,
-                a,
-                MII_TG3_DSP_EXP8,
-                MII_TG3_DSP_EXP8_AEDW | MII_TG3_DSP_EXP8_REJ2MHZ,
-            )
-            .await?;
-            hw.w(TG3_CPMU_CTRL, cpmuctrl);
-        }
-        if chip.lspd_1000mb_fix {
-            let v = hw.r(TG3_CPMU_LSPD_1000MB_CLK);
-            if v & cpmu::LSPD_1000MB_MACCLK_MASK == cpmu::LSPD_1000MB_MACCLK_12_5 {
-                hw.delay(hw.t.bmcr_reset_settle).await;
-                hw.wf(TG3_CPMU_LSPD_1000MB_CLK, v & !cpmu::LSPD_1000MB_MACCLK_MASK);
+            if chip.lspd_1000mb_fix {
+                let v = hw.r(TG3_CPMU_LSPD_1000MB_CLK);
+                if v & cpmu::LSPD_1000MB_MACCLK_MASK == cpmu::LSPD_1000MB_MACCLK_12_5 {
+                    hw.delay(hw.t.bmcr_reset_settle).await;
+                    hw.wf(TG3_CPMU_LSPD_1000MB_CLK, v & !cpmu::LSPD_1000MB_MACCLK_MASK);
+                }
             }
+            if chip.has(Class::PLUS_5717) && self.flags.contains(PhyFlags::MII_SERDES) {
+                return Ok(());
+            }
+            self.apply_otp(hw, a).await?;
+            self.toggle_apd(hw, a, chip, self.flags.contains(PhyFlags::ENABLE_APD))
+                .await?;
         }
-        self.apply_otp(hw, a).await?;
-        self.toggle_apd(hw, a, chip, self.flags.contains(PhyFlags::ENABLE_APD))
-            .await?;
-
+        // out:
+        if self.flags.contains(PhyFlags::ADC_BUG) && self.smdsp(hw, a, true).await.is_ok() {
+            self.dsp_write(hw, a, 0x201f, 0x2aaa).await?;
+            self.dsp_write(hw, a, 0x000a, 0x0323).await?;
+            self.smdsp(hw, a, false).await?;
+        }
+        if self.flags.contains(PhyFlags::A0_BUG_5704) {
+            self.write(hw, a, MII_TG3_MISC_SHDW, 0x8d68).await?;
+            self.write(hw, a, MII_TG3_MISC_SHDW, 0x8d68).await?;
+        }
         if self.flags.contains(PhyFlags::BER_BUG) {
             if self.smdsp(hw, a, true).await.is_ok() {
                 self.dsp_write(hw, a, 0x000a, 0x310b).await?;
@@ -786,22 +1071,32 @@ impl Phy {
             self.smdsp(hw, a, false).await?;
         }
         // "Set Extended packet length bit (bit 14) on all chips that
-        // support jumbo frames" (read-modify-write), and "phy register
-        // 0x10 bit 0 to high fifo elasticity".
-        if chip.jumbo_capable {
-            if let Ok(v) = self.auxctl_read(hw, a, MII_TG3_AUXCTL_SHDWSEL_AUXCTL).await {
-                self.auxctl_write(
-                    hw,
-                    a,
-                    MII_TG3_AUXCTL_SHDWSEL_AUXCTL,
-                    v | MII_TG3_AUXCTL_ACTL_EXTPKTLEN,
-                )
+        // support jumbo frames" (read-modify-write; "Cannot do
+        // read-modify-write on 5401"), and "phy register 0x10 bit 0 to
+        // high fifo elasticity".
+        if self.id & id::MASK == id::BCM5401 {
+            self.auxctl_write(hw, a, MII_TG3_AUXCTL_SHDWSEL_AUXCTL, 0x4c20)
                 .await?;
-            }
-            if let Ok(v) = self.read(hw, a, MII_TG3_EXT_CTRL).await {
-                self.write(hw, a, MII_TG3_EXT_CTRL, v | MII_TG3_EXT_CTRL_FIFO_ELASTIC)
-                    .await?;
-            }
+        } else if chip.jumbo_capable
+            && let Ok(v) = self.auxctl_read(hw, a, MII_TG3_AUXCTL_SHDWSEL_AUXCTL).await
+        {
+            self.auxctl_write(
+                hw,
+                a,
+                MII_TG3_AUXCTL_SHDWSEL_AUXCTL,
+                v | MII_TG3_AUXCTL_ACTL_EXTPKTLEN,
+            )
+            .await?;
+        }
+        if chip.jumbo_capable
+            && let Ok(v) = self.read(hw, a, MII_TG3_EXT_CTRL).await
+        {
+            self.write(hw, a, MII_TG3_EXT_CTRL, v | MII_TG3_EXT_CTRL_FIFO_ELASTIC)
+                .await?;
+        }
+        if chip.is(Asic::A5906) {
+            // "adjust output voltage"
+            self.write(hw, a, MII_TG3_FET_PTEST, 0x12).await?;
         }
         if chip.phydsp_5762_a0 {
             self.dsp_write(hw, a, 0xffb, 0x4000).await?;

@@ -15,20 +15,30 @@
 //!   after a latency per core; reset and stall immediate) or ACE
 //!   `HFDSSCS`/`HFPWRCTL`/`DSP2CXCTL` and the interrupt IP pointer; the
 //!   chip's IPC doorbell layout with its write-one-to-clear bits; the ROM
-//!   status register; the SRAM windows the mailboxes live in;
+//!   status register; the SRAM windows the mailboxes live in (Skylake's
+//!   at `0x8000`); Skylake's code-loader DMA (`SD_*` at `0x80`, `SPIB`):
+//!   while running with `SPIBE` it moves the bytes up to `SPIB` from the
+//!   one-entry BDL to the ROM, wraps at `CBL` and raises `SD_STS`
+//!   completion and `ADSPIS.CL_DMA`;
 //! * a ROM: a purge request in the host doorbell plus core 0 running is
 //!   acknowledged (`DONE`) and the FSR goes to `INIT_DONE`; when the host
 //!   runs a playback stream with the requested tag the ROM pulls the BDL
 //!   and the image over DMA from the bus, checks it starts with the
 //!   configured magic, and enters the firmware (`FW_ENTERED`, or a ROM
-//!   error code);
+//!   error code); a Skylake ROM needs no purge request: it initialises
+//!   when core 0 starts and takes the image over the code-loader DMA until
+//!   the length the image declares after its magic;
 //! * a minimal SOF firmware: `FW_READY` (IPC3: `sof_ipc_fw_ready` with
 //!   its window list in the inbox; IPC4: the notification), then the
 //!   message protocol: IPC3 replies in the host box (`PM_GATE` compact or
 //!   not, `CTX_SAVE`, `CORE_ENABLE`, a test flood echo, `MEM_USAGE` with a
 //!   payload, anything else `-EINVAL`), IPC4 replies through the firmware
-//!   doorbell (`FW_CONFIG` tuples, `SET_DX`, `SET_D0IX`, library load
-//!   messages, unknown types status 2), notifications and crashes
+//!   doorbell (`FW_CONFIG` tuples, `SET_DX`, `SET_D0IX`,
+//!   `LOAD_LIBRARY_PREPARE` (or status 2 without
+//!   [`ModelConfig::library_prepare`]), `LOAD_LIBRARY` reading the library
+//!   over the host stream its DMA id names ([`SofModel::libraries`];
+//!   kept across an IMR boot, whose `FW_READY` then says so), unknown
+//!   types status 2), notifications and crashes
 //!   ([`SofModel::notify3`], [`SofModel::notify4`], [`SofModel::panic`]);
 //! * configuration space ([`pci_config`]) with the class SOF checks;
 //! * faults ([`Fault`], [`SofModel::inject`]) and surprise removal
@@ -111,8 +121,11 @@ pub struct ModelConfig {
     pub fw_version: FwVersion,
     /// IPC3 `SOF_IPC_INFO_*` flags of `FW_READY`.
     pub fw_flags: u64,
-    /// The IPC4 firmware's version.
+    /// The IPC4 firmware.s version.
     pub ipc4_version: [u16; 4],
+    /// The IPC4 firmware knows `LOAD_LIBRARY_PREPARE` (otherwise it
+    /// answers status 2, "unknown message type", and loading is one step).
+    pub library_prepare: bool,
 }
 
 impl ModelConfig {
@@ -143,6 +156,7 @@ impl ModelConfig {
             },
             fw_flags: ipc3::info::D3_PERSISTENT,
             ipc4_version: [2, 12, 0, 1],
+            library_prepare: true,
         }
     }
 
@@ -214,6 +228,27 @@ impl ModelConfig {
         }
     }
 
+    /// A Skylake-LP (`0x9d70`): IPC4 only, the code-loader DMA in BAR 4.
+    #[must_use]
+    pub fn skl() -> Self {
+        Self {
+            device_id: 0x9d70,
+            ipc: IpcType::Ipc4,
+            num_capture: 7,
+            num_playback: 9,
+            ..Self::tgl()
+        }
+    }
+
+    /// A Kabylake-LP (`0x9d71`): Skylake's row.
+    #[must_use]
+    pub fn kbl() -> Self {
+        Self {
+            device_id: 0x9d71,
+            ..Self::skl()
+        }
+    }
+
     /// The chip row Linux's tables give this device.
     #[must_use]
     pub fn chip(&self) -> &'static ChipInfo {
@@ -262,6 +297,11 @@ pub enum Fault {
     ReplyError(i32),
     /// `D0I3C.CIP` never clears.
     D0i3Stuck,
+    /// Skylake's code-loader DMA never moves a byte.
+    ClDmaStuck,
+    /// Skylake's code-loader DMA ends a buffer with a FIFO error instead
+    /// of completing it.
+    ClDmaFifoError,
 }
 
 /// A message the firmware received.
@@ -293,6 +333,8 @@ enum Rom {
     Requested(Option<u8>),
     /// Acknowledged; waiting for the code-loader stream with this tag.
     WaitingDma(u8),
+    /// Initialised (Skylake); taking the image over the code-loader DMA.
+    WaitingClDma,
     /// Downloaded; entering.
     Loading,
     /// The firmware runs.
@@ -368,11 +410,21 @@ pub struct SofModel {
     plain4: BTreeMap<usize, u32>,
     sram_base: usize,
     sram: Vec<u8>,
+    // Skylake's code-loader DMA in BAR 4
+    cl: Sd,
+    cl_spbfcctl: u32,
+    cl_spib: u32,
+    cl_pos: u32,
     // ROM and firmware
     rom: Rom,
     purges: u32,
     downloaded: Vec<u8>,
     persisted: bool,
+    /// Skylake: the ROM initialises the next time core 0 starts.
+    rom_armed: bool,
+    /// The running firmware came from IMR (libraries kept).
+    imr_boot: bool,
+    libraries: Vec<(u8, Vec<u8>)>,
     outbox: VecDeque<Outgoing>,
     received: Vec<Received>,
     pending_req: Option<(u32, u32)>,
@@ -425,10 +477,17 @@ impl SofModel {
             plain4: BTreeMap::new(),
             sram_base,
             sram: vec![0; 4 * (chip.window(1) - chip.window(0)) as usize],
+            cl: Sd::default(),
+            cl_spbfcctl: 0,
+            cl_spib: 0,
+            cl_pos: 0,
             rom: Rom::Idle,
             purges: 0,
             downloaded: Vec::new(),
             persisted: false,
+            rom_armed: true,
+            imr_boot: false,
+            libraries: Vec::new(),
             outbox: VecDeque::new(),
             received: Vec::new(),
             pending_req: None,
@@ -469,6 +528,11 @@ impl SofModel {
     #[must_use]
     pub fn downloaded(&self) -> &[u8] {
         &self.downloaded
+    }
+    /// The libraries the firmware loaded: `(lib_id, the bytes it read)`.
+    #[must_use]
+    pub fn libraries(&self) -> &[(u8, Vec<u8>)] {
+        &self.libraries
     }
     /// Every message the firmware received, in order.
     #[must_use]
@@ -700,7 +764,7 @@ impl SofModel {
                 });
             }
             IpcType::Ipc4 => {
-                let h = Header::fw_ready(false);
+                let h = Header::fw_ready(self.imr_boot && !self.libraries.is_empty());
                 self.outbox.push_front(Outgoing {
                     primary: h.primary,
                     ext: 0,
@@ -735,7 +799,7 @@ impl SofModel {
     }
 
     /// The firmware handles the host's message.
-    fn handle_message(&mut self) {
+    fn handle_message(&mut self, cx: &mut Ctx) {
         let Some((req, ext)) = self.pending_req.take() else {
             return;
         };
@@ -749,7 +813,7 @@ impl SofModel {
         }
         match self.cfg.ipc {
             IpcType::Ipc3 => self.handle3(req, ext),
-            IpcType::Ipc4 => self.handle4(req, ext),
+            IpcType::Ipc4 => self.handle4(cx, req, ext),
         }
     }
 
@@ -830,7 +894,7 @@ impl SofModel {
         self.gated
     }
 
-    fn handle4(&mut self, req: u32, ext: u32) {
+    fn handle4(&mut self, cx: &mut Ctx, req: u32, ext: u32) {
         let h = Header::new(req, ext);
         let host = self.chip.window(1);
         let payload_len = if h.ty() == ipc4::ModuleType::SetDx as u8
@@ -890,7 +954,12 @@ impl SofModel {
                 _ => status = 2,
             },
             ipc4::Target::FwGen => match h.ty() {
-                t if t == ipc4::GlobalType::LoadLibraryPrepare as u8 => status = 2,
+                t if t == ipc4::GlobalType::LoadLibraryPrepare as u8 => {
+                    status = if self.cfg.library_prepare { 0 } else { 2 };
+                }
+                t if t == ipc4::GlobalType::LoadLibrary as u8 => {
+                    status = self.load_library(cx, req);
+                }
                 _ => status = 2,
             },
         }
@@ -903,6 +972,33 @@ impl SofModel {
             payload: out,
             at,
         });
+    }
+
+    /// `LOAD_LIBRARY`: read the library over the running host stream the
+    /// DMA id names (tag = id + 1). Status 0, 140 ("Initialization of DMA
+    /// Gateway failed") without a running stream, 14 ("Manifest of the
+    /// library being loaded is invalid") without the magic.
+    fn load_library(&mut self, cx: &mut Ctx, req: u32) -> u32 {
+        let dma_id = req & 0x1f;
+        let lib_id = ((req >> 16) & 0xff) as u8;
+        let first = self.cfg.num_capture as usize;
+        let Some(i) = (first..self.sds.len()).find(|&i| {
+            let s = &self.sds[i];
+            s.ctl & 2 != 0 && (s.ctl >> 20) & 0xf == dma_id + 1
+        }) else {
+            return 140;
+        };
+        let sd = self.sds[i];
+        let (bytes, ioc) = Self::dma_span(cx, &sd, 0, sd.cbl);
+        self.sds[i].lpib = sd.cbl;
+        if ioc {
+            self.sds[i].sts |= regs::SD_INT_COMPLETE;
+        }
+        if !bytes.starts_with(&self.cfg.image_magic) {
+            return 14;
+        }
+        self.libraries.push((lib_id, bytes));
+        0
     }
 
     // --------------------------------------------------------------
@@ -921,7 +1017,11 @@ impl SofModel {
 
     fn check_rom(&mut self, now: Instant) {
         if !self.core0_running() {
-            if matches!(self.rom, Rom::Running | Rom::Loading | Rom::WaitingDma(_)) {
+            self.rom_armed = true;
+            if matches!(
+                self.rom,
+                Rom::Running | Rom::Loading | Rom::WaitingDma(_) | Rom::WaitingClDma
+            ) {
                 // The core went down: the firmware and its doorbells reset.
                 self.rom = Rom::Idle;
                 self.outbox.clear();
@@ -939,9 +1039,23 @@ impl SofModel {
         {
             self.schedule(now + self.cfg.rom_latency, Ev::RomAck);
         }
+        // Skylake: no purge request; the ROM initialises when core 0 runs.
+        if matches!(self.chip.boot, Boot::SklClDma)
+            && self.rom == Rom::Idle
+            && self.rom_armed
+            && !self.has(Fault::RomNoAck)
+            && !self.events.iter().any(|(_, e)| *e == Ev::RomAck)
+        {
+            self.rom_armed = false;
+            self.schedule(now + self.cfg.rom_latency, Ev::RomAck);
+        }
     }
 
     fn rom_ack(&mut self, now: Instant) {
+        if matches!(self.chip.boot, Boot::SklClDma) {
+            self.skl_rom_init();
+            return;
+        }
         let Rom::Requested(tag) = self.rom else {
             return;
         };
@@ -962,9 +1076,12 @@ impl SofModel {
         match tag {
             Some(t) => {
                 self.fsr_write(sof::wire::fsr::STATE_INIT_DONE, 0);
+                self.libraries.clear();
+                self.imr_boot = false;
                 self.rom = Rom::WaitingDma(t);
             }
             None if self.persisted => {
+                self.imr_boot = true;
                 self.fsr_write(sof::wire::fsr::STATE_FW_ENTERED, 0);
                 self.rom = Rom::Loading;
                 self.schedule(now + self.cfg.ready_latency, Ev::FwReady);
@@ -974,6 +1091,115 @@ impl SofModel {
                 self.rom = Rom::Idle;
             }
         }
+    }
+
+    /// Skylake's ROM coming up with core 0: `INIT_DONE` (unless a fault
+    /// keeps it short of it), then it takes the image over the code-loader
+    /// DMA.
+    fn skl_rom_init(&mut self) {
+        if self.rom != Rom::Idle || !self.core0_running() {
+            return;
+        }
+        self.purges += 1;
+        let failing = self
+            .faults
+            .iter()
+            .any(|f| matches!(f, Fault::RomInitFails(n) if self.purges <= *n));
+        if failing {
+            self.fsr_write(0x0, 0);
+            return;
+        }
+        self.fsr_write(sof::wire::fsr::STATE_INIT_DONE, 0);
+        self.downloaded.clear();
+        self.libraries.clear();
+        self.imr_boot = false;
+        self.rom = Rom::WaitingClDma;
+    }
+
+    /// The ROM takes bytes from the code-loader DMA. The image is complete
+    /// at the length its header declares (the word after the magic, as a
+    /// real ROM reads sizes from the manifest).
+    fn skl_rom_take(&mut self, bytes: &[u8], now: Instant) {
+        if self.rom != Rom::WaitingClDma {
+            return;
+        }
+        self.downloaded.extend_from_slice(bytes);
+        if self.downloaded.len() < 8 {
+            return;
+        }
+        let declared = u32::from_le_bytes([
+            self.downloaded[4],
+            self.downloaded[5],
+            self.downloaded[6],
+            self.downloaded[7],
+        ]) as usize;
+        if self.downloaded.len() < declared.max(8) {
+            return;
+        }
+        self.downloaded.truncate(declared.max(8));
+        self.rom = Rom::Loading;
+        if !self.downloaded.starts_with(&self.cfg.image_magic) {
+            self.rom_error_write(44);
+            return;
+        }
+        if !self.has(Fault::NoFwEntered) {
+            self.schedule(now + self.cfg.fw_latency, Ev::FwEntered);
+        }
+    }
+
+    /// The bytes a running stream's BDL describes in `[from, to)` of its
+    /// cyclic buffer, and whether an IOC entry ends in that span.
+    fn dma_span(cx: &mut Ctx, sd: &Sd, from: u32, to: u32) -> (Vec<u8>, bool) {
+        let base = (u64::from(sd.bdlpl) & !0x7f) | (u64::from(sd.bdlpu) << 32);
+        let mut out = Vec::new();
+        let mut ioc = false;
+        let mut at = 0u32;
+        for e in 0..=sd.lvi as usize {
+            let mut b = [0u8; bdl::ENTRY_SIZE];
+            cx.read(BusAddr(base + (e * bdl::ENTRY_SIZE) as u64), &mut b);
+            let entry = bdl::Entry::from_bytes(b);
+            let end = at.saturating_add(entry.len);
+            let (lo, hi) = (at.max(from), end.min(to));
+            if lo < hi {
+                let mut data = vec![0u8; (hi - lo) as usize];
+                cx.read(BusAddr(entry.addr + u64::from(lo - at)), &mut data);
+                out.extend_from_slice(&data);
+            }
+            if entry.ioc && end > from && end <= to {
+                ioc = true;
+            }
+            at = end;
+        }
+        (out, ioc)
+    }
+
+    /// Skylake's code-loader DMA: while running with `SPIBE`, move what lies
+    /// between its position and `SPIB` to the ROM; reaching `CBL` wraps and
+    /// raises the completion (`SD_STS`, hence `ADSPIS.CL_DMA`) when the
+    /// entry asks for it.
+    fn cl_transfer(&mut self, cx: &mut Ctx) {
+        if self.cl.ctl & 2 == 0 || self.cl_spbfcctl & 1 == 0 || self.has(Fault::ClDmaStuck) {
+            return;
+        }
+        let end = self.cl_spib.min(self.cl.cbl);
+        if end <= self.cl_pos {
+            return;
+        }
+        let (bytes, ioc) = Self::dma_span(cx, &self.cl, self.cl_pos, end);
+        self.cl_pos = if end >= self.cl.cbl { 0 } else { end };
+        self.cl.lpib = self.cl_pos;
+        if ioc && self.has(Fault::ClDmaFifoError) {
+            self.cl.sts |= 0x08;
+            return;
+        }
+        if ioc && self.cl.ctl & 4 != 0 {
+            self.cl.sts |= regs::SD_INT_COMPLETE;
+        }
+        self.skl_rom_take(&bytes, cx.now());
+    }
+
+    fn cl_irq(&self) -> bool {
+        self.cl.sts & (self.cl.ctl as u8) & regs::SD_INT_MASK != 0
     }
 
     /// The host started stream `i`: the ROM takes its image if it waits
@@ -1075,7 +1301,7 @@ impl SofModel {
                         self.fw_ready();
                     }
                 }
-                Ev::Message => self.handle_message(),
+                Ev::Message => self.handle_message(cx),
                 Ev::D0i3 => {
                     if !self.has(Fault::D0i3Stuck) {
                         self.d0i3c &= !regs::D0i3c::CIP.mask();
@@ -1265,7 +1491,10 @@ impl SofModel {
         match d {
             o if o == regs::HDA_DSP_REG_ADSPCS.offset => self.adspcs,
             o if o == regs::HDA_DSP_REG_ADSPIC.offset => self.adspic,
-            o if o == regs::HDA_DSP_REG_ADSPIS.offset => u32::from(self.ipc_pending()),
+            o if o == regs::HDA_DSP_REG_ADSPIS.offset => {
+                u32::from(self.ipc_pending()) | (u32::from(self.cl_irq()) << 1)
+            }
+            o if (regs::CL_SD_BASE..regs::CL_SPBFIFO + 0x10).contains(&o) => self.read_cl(o),
             o if o == l.req().offset && o == l.ack().offset => self.req,
             o if o == l.req().offset => self.req,
             o if o == l.ack().offset => {
@@ -1302,6 +1531,54 @@ impl SofModel {
         }
     }
 
+    fn read_cl(&self, d: usize) -> u32 {
+        let s = &self.cl;
+        match d - regs::CL_SD_BASE {
+            0x00 => (s.ctl & 0x00ff_ffff) | (u32::from(s.sts) << 24),
+            0x04 => s.lpib,
+            0x08 => s.cbl,
+            0x0c => u32::from(s.lvi),
+            0x10 => 0x3f | (u32::from(s.format) << 16),
+            0x18 => s.bdlpl,
+            0x1c => s.bdlpu,
+            0x24 => self.cl_spbfcctl,
+            0x28 => self.cl_spib,
+            _ => 0,
+        }
+    }
+
+    fn write_cl(&mut self, cx: &mut Ctx, d: usize, v: u32, mask: u32, m: u32) {
+        match d - regs::CL_SD_BASE {
+            0x00 => {
+                if mask & 0xff00_0000 != 0 {
+                    self.cl.sts &= !((v >> 24) as u8);
+                }
+                if mask & 0x00ff_ffff != 0 {
+                    let was = self.cl.ctl;
+                    self.cl.ctl = m & 0x00ff_ffff;
+                    if self.cl.ctl & 2 == 0 {
+                        // Stopped: the next run starts at the buffer.
+                        self.cl_pos = 0;
+                        self.cl.lpib = 0;
+                    } else if was & 2 == 0 {
+                        self.cl_transfer(cx);
+                    }
+                }
+            }
+            0x08 => self.cl.cbl = m,
+            0x0c => self.cl.lvi = m as u16,
+            0x10 => self.cl.format = (m >> 16) as u16,
+            0x18 => self.cl.bdlpl = m,
+            0x1c => self.cl.bdlpu = m,
+            0x24 => self.cl_spbfcctl = m,
+            0x28 => {
+                self.cl_spib = m;
+                self.cl_transfer(cx);
+            }
+            _ => {}
+        }
+    }
+
     fn write4(&mut self, cx: &mut Ctx, d: usize, v: u32, mask: u32) {
         let now = cx.now();
         if let Some(o) = self.sram_at(d) {
@@ -1316,10 +1593,16 @@ impl SofModel {
         match d {
             o if o == regs::HDA_DSP_REG_ADSPCS.offset => self.write_adspcs(m, now),
             o if o == regs::HDA_DSP_REG_ADSPIC.offset => self.adspic = m,
+            o if (regs::CL_SD_BASE..regs::CL_SPBFIFO + 0x10).contains(&o) => {
+                self.write_cl(cx, o, v, mask, m);
+            }
             o if o == l.req().offset => {
                 if m & IPC_BUSY != 0 && self.req & IPC_BUSY == 0 {
                     self.req = m;
-                    if self.rom != Rom::Running && m & sof::ipc::ROM_IPC_CONTROL != 0 {
+                    if self.rom != Rom::Running
+                        && !matches!(self.chip.boot, Boot::SklClDma)
+                        && m & sof::ipc::ROM_IPC_CONTROL != 0
+                    {
                         let tag = (m & sof::ipc::ROM_IPC_PURGE_FW != 0)
                             .then(|| (((m >> 9) & 0x1f) + 1) as u8);
                         self.rom = Rom::Requested(tag);
@@ -1487,14 +1770,39 @@ pub fn pci_config(cfg: &ModelConfig) -> ConfigBytes {
 }
 
 /// A firmware file for `cfg` with `payload` after its manifest (the
-/// payload should start with [`IMAGE_MAGIC`] for the ROM to take it).
+/// payload should start with [`IMAGE_MAGIC`] for the ROM to take it). An
+/// IPC4 file sends its CSE manifest area first: [`IMAGE_MAGIC`] and the
+/// length of what the code loader sends (the size a Skylake ROM reads).
 #[must_use]
 pub fn firmware_file(cfg: &ModelConfig, payload: &[u8]) -> Vec<u8> {
-    const EXT_LEN: u32 = 0x100;
     let modules: [(&[u8; 8], [u8; 16], bool); 2] = [
         (b"BRNGUP\0\0", [1; 16], false),
         (b"COPIER\0\0", [2; 16], true),
     ];
+    build_file(cfg, *b"ADSPFW\0\0", &modules, payload)
+}
+
+/// An IPC4 library file for `cfg` named `LIBTEST` with one module
+/// (`MYMOD`, UUID all `0x5a`, with a configuration) and `len` bytes of
+/// payload after the manifest; the firmware takes it (its payload starts
+/// with [`IMAGE_MAGIC`]).
+#[must_use]
+pub fn library_file(cfg: &ModelConfig, len: usize) -> Vec<u8> {
+    let modules: [(&[u8; 8], [u8; 16], bool); 1] = [(b"MYMOD\0\0\0", [0x5a; 16], true)];
+    let cfg = ModelConfig {
+        ipc: IpcType::Ipc4,
+        ..cfg.clone()
+    };
+    build_file(&cfg, *b"LIBTEST\0", &modules, &payload(len))
+}
+
+fn build_file(
+    cfg: &ModelConfig,
+    name: [u8; 8],
+    modules: &[(&[u8; 8], [u8; 16], bool)],
+    payload: &[u8],
+) -> Vec<u8> {
+    const EXT_LEN: u32 = 0x100;
     let hdr_offset = cfg.chip().man4_fw_hdr_offset;
     let mut body = payload.to_vec();
     if matches!(cfg.ipc, IpcType::Ipc4) {
@@ -1513,9 +1821,9 @@ pub fn firmware_file(cfg: &ModelConfig, payload: &[u8]) -> Vec<u8> {
             &mut out,
             EXT_LEN,
             hdr_offset,
-            b"ADSPFW\0\0",
+            &name,
             cfg.ipc4_version,
-            &modules,
+            modules,
             &body,
         ),
     }
@@ -1524,6 +1832,8 @@ pub fn firmware_file(cfg: &ModelConfig, payload: &[u8]) -> Vec<u8> {
     if matches!(cfg.ipc, IpcType::Ipc4) {
         // The CSE manifest leads what the ROM is sent: its magic there.
         out[EXT_LEN as usize..EXT_LEN as usize + 4].copy_from_slice(IMAGE_MAGIC);
+        let sent = (out.len() - EXT_LEN as usize) as u32;
+        out[EXT_LEN as usize + 4..EXT_LEN as usize + 8].copy_from_slice(&sent.to_le_bytes());
     }
     out
 }

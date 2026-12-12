@@ -508,6 +508,9 @@ pub struct PciInfo {
     /// The register steps of `rtw89_pci_ops_mac_pre_init_ax()` before it
     /// stops DMA (BER, prefetch, L1 off, deglitch, LDO, MDIO tuning, ..).
     pub pre_init: &'static [Op],
+    /// The register steps of `rtw89_pci_ops_mac_pre_init_be()` after the
+    /// BD RAM bound (debounce, LDO, PCIe settings, PCIe SER); empty on AX.
+    pub pre_init_late: &'static [Op],
     /// The LTR registers of `rtw89_pci_ltr_set()` (`None`: the chip's LTR
     /// programming is not implemented).
     pub ltr_v0: bool,
@@ -541,12 +544,24 @@ pub struct ChipInfo {
     pub power_on: Option<&'static [Op]>,
     /// `pwr_off_seq` / `pwr_off_func` as a table.
     pub power_off: Option<&'static [Op]>,
+    /// `mac->reset_pwr_state()` as a table (BE: `rtw89_mac_reset_pwr_state_be()`,
+    /// which powers a MAC left on down itself); `None` is the AX check
+    /// (`rtw89_mac_reset_pwr_state_ax()`: a MAC left on is an error and
+    /// `rtw89_mac_pwr_on()` powers off and retries).
+    pub reset_pwr: Option<&'static [Op]>,
+    /// `chip->ops->enable_bb_rf()` as a table.
+    pub bb_rf: &'static [Op],
     /// `hci_func_en_addr`.
     pub hci_func_en_addr: u32,
-    /// `rtw89_mac_hci_func_en_ax()`'s value.
-    pub hci_func_en: u32,
-    /// `rtw89_mac_dmac_func_pre_en_ax()`'s `R_AX_DMAC_CLK_EN` value.
-    pub dmac_clk_en: u32,
+    /// `mac->hci_func_en()` and `mac->dmac_func_pre_en()` as one table
+    /// (`rtw89_mac_hci_func_en_ax()`/`_be()`,
+    /// `rtw89_mac_dmac_func_pre_en_ax()`/`_be()`).
+    pub dmac_pre: &'static [Op],
+    /// `mac->fwdl_preconfig()` (BE: `rtw89_mac_fwdl_preconfig_be()`; AX has none).
+    pub fwdl_preconfig: &'static [Op],
+    /// `R_BE_SECURE_BOOT_MALLOC_INFO` before the normal firmware
+    /// (`rtw89_fw_download_suit()`, RTL8922A); 0: not written.
+    pub secure_boot_malloc: u32,
     /// Extra `dle_clk_en_ax()` bits (RTL8851B's `AXIDMA_CLK_EN`).
     pub dle_clk_extra: u32,
     /// `rtw89_is_rtl885xb()`: `SEC_IDMEM_SIZE_CONFIG` at CPU enable and
@@ -682,6 +697,7 @@ const AX_COMMON: PciInfo = PciInfo {
     intr: &irq::LAYOUT_AX,
     masks: &irq::MASKS_AX,
     pre_init: pcie::PRE_INIT_8852A,
+    pre_init_late: &[],
     ltr_v0: true,
     post_init_8b_sel: true,
     ltr_sw_trigger: false,
@@ -795,27 +811,27 @@ pub const PCI_8922A: PciInfo = PciInfo {
         wd_dma_act_intvl: WD_DMA_INTVL_256NS,
     },
     init_cfg_reg: r(regs::BE_HAXI_INIT_CFG1),
-    // B_BE_TXDMA_EN, B_BE_RXDMA_EN
-    txhci_en_bit: 1 << 4,
-    rxhci_en_bit: 1 << 5,
-    rxbd_mode_bit: 0,
-    exp_ctrl_reg: 0,
-    max_tag_num_mask: 0,
-    rxbd_rwptr_clr_reg: 0,
-    txbd_rwptr_clr2_reg: 0,
-    txbd_clr1: 0,
-    // B_BE_STOP_AXI_MST; B_BE_STOP_CH0..CH12
-    dma_io_stop: rb(regs::BE_HAXI_INIT_CFG1, 1 << 7),
-    dma_stop1: rb(regs::BE_HAXI_DMA_STOP1, 0x1fff),
+    txhci_en_bit: B_BE_TXDMA_EN,
+    rxhci_en_bit: B_BE_RXDMA_EN,
+    rxbd_mode_bit: B_BE_RXQ_RXBD_MODE_MASK,
+    exp_ctrl_reg: r(regs::BE_HAXI_EXP_CTRL_V1),
+    max_tag_num_mask: B_BE_MAX_TAG_NUM_MASK,
+    rxbd_rwptr_clr_reg: r(regs::BE_RXBD_RWPTR_CLR1_V1),
+    // linux: .txbd_rwptr_clr2_reg = R_BE_TXBD_RWPTR_CLR1 (the BE clear is rtw89_pci_clr_idx_all_be())
+    txbd_rwptr_clr2_reg: r(regs::BE_TXBD_RWPTR_CLR1),
+    txbd_clr1: B_BE_CLR_ALL_IDX_MASK,
+    dma_io_stop: rb(regs::BE_HAXI_INIT_CFG1, B_BE_STOP_AXI_MST),
+    dma_stop1: rb(regs::BE_HAXI_DMA_STOP1, B_BE_TX_STOP1_MASK),
     dma_stop2: RegBits { reg: 0, mask: 0 },
-    dma_busy1: rb(regs::BE_HAXI_DMA_BUSY1, 0),
+    dma_busy1: rb(regs::BE_HAXI_DMA_BUSY1, DMA_BUSY1_CHECK_BE),
     dma_busy2_reg: 0,
     dma_busy3_reg: r(regs::BE_HAXI_DMA_BUSY1),
     dma: &DMA_BE,
     bd_ram: None,
     intr: &irq::LAYOUT_BE,
     masks: &irq::MASKS_BE,
-    pre_init: &[],
+    pre_init: pcie::PRE_INIT_8922A,
+    pre_init_late: pcie::PRE_INIT_LATE_8922A,
     ltr_v0: false,
     post_init_8b_sel: false,
     ltr_sw_trigger: false,
@@ -832,9 +848,12 @@ pub const RTL8852A: ChipInfo = ChipInfo {
     pci: &PCI_8852A,
     power_on: Some(power::RTL8852A_ON),
     power_off: Some(power::RTL8852A_OFF),
+    reset_pwr: None,
+    bb_rf: power::AX_BB_RF,
     hci_func_en_addr: r(regs::HCI_FUNC_EN),
-    hci_func_en: B_AX_MAC_FUNC_EN | B_AX_DMAC_FUNC_EN | B_AX_DISPATCHER_EN | B_AX_PKT_BUF_EN,
-    dmac_clk_en: B_AX_DISPATCHER_CLK_EN,
+    dmac_pre: mac::DMAC_PRE_AX,
+    fwdl_preconfig: &[],
+    secure_boot_malloc: 0,
     dle_clk_extra: 0,
     is_885xb: false,
     dle_dlfw: Some(mac::DLFW_8852A),
@@ -869,27 +888,24 @@ pub const RTL8851B: ChipInfo = ChipInfo {
     pci: &PCI_8851B,
     power_on: Some(power::RTL8851B_ON),
     power_off: Some(power::RTL8851B_OFF),
-    dmac_clk_en: B_AX_DISPATCHER_CLK_EN | B_AX_AXIDMA_CLK_EN,
+    dmac_pre: mac::DMAC_PRE_8851B,
     dle_clk_extra: B_AX_AXIDMA_CLK_EN,
     ..RTL8852B
 };
 
-/// RTL8852CE: rows for the data path, the interrupt block and the
-/// download layout; no power sequence yet.
+/// RTL8852CE.
 pub const RTL8852C: ChipInfo = ChipInfo {
     id: ChipId::Rtl8852C,
     name: "RTL8852CE",
     fw_basename: "rtw89/rtw8852c_fw",
     fw_format_max: 2,
     pci: &PCI_8852C,
-    power_on: None,
-    power_off: None,
+    power_on: Some(power::RTL8852C_ON),
+    power_off: Some(power::RTL8852C_OFF),
+    bb_rf: power::RTL8852C_BB_RF,
+    // R_AX_HCI_FUNC_EN_V1
     hci_func_en_addr: 0x7880,
-    hci_func_en: B_AX_MAC_FUNC_EN
-        | B_AX_DMAC_FUNC_EN
-        | B_AX_DISPATCHER_EN
-        | B_AX_PKT_BUF_EN
-        | B_AX_H_AXIDMA_EN,
+    dmac_pre: mac::DMAC_PRE_8852C,
     is_885xb: false,
     dle_dlfw: Some(mac::DLFW_8852C),
     txwd: TxwdFormat::V1,
@@ -898,8 +914,7 @@ pub const RTL8852C: ChipInfo = ChipInfo {
     ..RTL8852A
 };
 
-/// RTL8922AE: rows for the data path and the interrupt block; bring-up
-/// (power, `pci_be.c` pre-init, BE DLE, BE firmware download) is a gap.
+/// RTL8922AE: the BE generation (`rtw89_mac_gen_be`, `rtw89_pci_gen_be`).
 pub const RTL8922A: ChipInfo = ChipInfo {
     id: ChipId::Rtl8922A,
     name: "RTL8922AE",
@@ -907,14 +922,17 @@ pub const RTL8922A: ChipInfo = ChipInfo {
     fw_basename: "rtw89/rtw8922a_fw",
     fw_format_max: 4,
     pci: &PCI_8922A,
-    power_on: None,
-    power_off: None,
-    hci_func_en_addr: 0,
-    hci_func_en: 0,
-    dmac_clk_en: 0,
+    power_on: Some(power::RTL8922A_ON),
+    power_off: Some(power::RTL8922A_OFF),
+    reset_pwr: Some(power::RTL8922A_RESET_PWR),
+    bb_rf: power::RTL8922A_BB_RF,
+    hci_func_en_addr: r(regs::BE_HCI_FUNC_EN),
+    dmac_pre: mac::DMAC_PRE_8922A,
+    fwdl_preconfig: mac::FWDL_PRECONFIG_BE,
+    secure_boot_malloc: BE_SECURE_BOOT_MALLOC_8922A,
     dle_clk_extra: 0,
     is_885xb: false,
-    dle_dlfw: None,
+    dle_dlfw: Some(mac::DLFW_8922A),
     txwd: TxwdFormat::V2,
     fwcmd: FwcmdFormat::RxdShortV2,
     rxd: RxdFormat::Be,

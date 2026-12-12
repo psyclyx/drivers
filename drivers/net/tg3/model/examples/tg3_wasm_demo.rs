@@ -1,5 +1,5 @@
 //! The whole stack with no operating system underneath: `pure-tg3`
-//! driving the BCM5720/5761/5751 models through `pure-sim`, built for
+//! driving the BCM5720/5761/5751 (and older, and the phylib 5785/57780) models through `pure-sim`, built for
 //! `wasm32-wasip1` and run under wasmtime (or natively; it is ordinary
 //! Rust).
 //!
@@ -24,7 +24,16 @@ fn mac_str(m: &[u8]) -> String {
 }
 
 fn main() {
-    for chip in [Chip::Bcm5720, Chip::Bcm5761, Chip::Bcm5751] {
+    for chip in [
+        Chip::Bcm5720,
+        Chip::Bcm5761,
+        Chip::Bcm5751,
+        Chip::Bcm5704S,
+        Chip::Bcm5714S,
+        Chip::Bcm5906,
+        Chip::Bcm5785,
+        Chip::Bcm57780,
+    ] {
         run(chip);
     }
 }
@@ -66,6 +75,12 @@ fn run(chip: Chip) {
     );
 
     let mut sb = StatusBlock::new(sim.alloc(0x50, 64)).expect("status block");
+    if !ctrl.chip().has(tg3::chip::Class::PLUS_5705) {
+        // Parts before the 5705 DMA their statistics.
+        sb = sb
+            .with_stats(sim.alloc(tg3::wire::stats::HW_STATS_SIZE, 64))
+            .expect("stats block");
+    }
     let mut tx = ctrl.tx_queue(sim.alloc(8192, 64)).expect("tx");
     let r = ctrl.chip().rings;
     let mut rx = ctrl
@@ -79,10 +94,14 @@ fn run(chip: Chip) {
     sim.run(ctrl.up(&sim, &pci, &mut sb, &mut tx, &mut rx))
         .expect("up");
     let irq = ctrl.irq_handle();
-    // The poll loop's link half: on SD_STATUS_LINK_CHG, tg3_poll_link().
-    for _ in 0..20 {
+    // The poll loop's link half: on SD_STATUS_LINK_CHG, tg3_poll_link();
+    // once a second the timer's (a TBI SerDes is polled).
+    for i in 0..60 {
         if ctrl.link().up {
             break;
+        }
+        if i % 20 == 19 {
+            sim.run(ctrl.poll_link(&sim, &pci)).expect("poll");
         }
         sim.advance(hw::time::ms(50));
         sim.tick();
@@ -94,9 +113,10 @@ fn run(chip: Chip) {
         irq.enable(s.tag);
     }
     println!(
-        "  up: link {:?} {:?}",
+        "  up: link {:?} {:?} {:?}",
         ctrl.link().speed,
-        ctrl.link().duplex
+        ctrl.link().duplex,
+        ctrl.link().flowctrl
     );
 
     // Transmit a frame.

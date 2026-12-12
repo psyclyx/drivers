@@ -296,3 +296,92 @@ fn usb3_scale_fits() {
     let s = usb3_scale(mbps).unwrap();
     assert!(mbps_to_usb3_bw(mbps, s) < 4096);
 }
+
+/// Every configuration `reduce_bandwidth()` picks fits both adapters and
+/// the budget; it finds one whenever the smallest fits.
+#[kani::proof]
+#[kani::unwind(13)]
+fn dp_reduction_fits() {
+    const RATES: [u32; 4] = [1620, 2700, 5400, 8100];
+    let (ir, or): (usize, usize) = (kani::any(), kani::any());
+    let (il, ol): (u32, u32) = (kani::any(), kani::any());
+    kani::assume(ir < 4 && or < 4 && il < 3 && ol < 3);
+    let max: u32 = kani::any();
+    kani::assume(max <= 40_000);
+    let (ir, or, il, ol) = (RATES[ir], RATES[or], 1u32 << il, 1u32 << ol);
+    match crate::wire::dp::reduce_bandwidth(max, ir, il, or, ol) {
+        Some((r, l)) => {
+            assert!(r <= ir && r <= or && l <= il && l <= ol);
+            assert!(crate::wire::dp::bandwidth(r, l) <= max);
+        }
+        None => assert!(crate::wire::dp::bandwidth(1620, 1) > max),
+    }
+}
+
+/// The DP capability rate and lane fields round trip through their
+/// setters, whatever else the register holds.
+#[kani::proof]
+fn dp_capability_round_trips() {
+    use crate::wire::config::DpCap;
+    use crate::wire::dp::{cap_lanes, cap_rate, cap_set_lanes, cap_set_rate};
+    const RATES: [u32; 4] = [1620, 2700, 5400, 8100];
+    let raw: u32 = kani::any();
+    let (ri, li): (usize, u32) = (kani::any(), kani::any());
+    kani::assume(ri < 4 && li < 3);
+    let c = cap_set_lanes(cap_set_rate(DpCap(raw), RATES[ri]), 1 << li);
+    assert_eq!(cap_rate(c), RATES[ri]);
+    assert_eq!(cap_lanes(c), 1 << li);
+    assert_eq!(c.raw() & !(0x7f << 8), raw & !(0x7f << 8));
+}
+
+/// The allocation-mode granularity chosen for any bandwidth a DP link can
+/// carry is one the adapter has, and the bandwidth fits its 8-bit fields.
+#[kani::proof]
+#[kani::unwind(5)]
+fn dp_granularity_fits() {
+    use crate::wire::dp::{granularity_code, granularity_for, round_up, to_units};
+    let max: u32 = kani::any();
+    kani::assume(max < 255_000);
+    let g = granularity_for(max);
+    assert!(granularity_code(g).is_some());
+    assert!(max / g <= 255);
+    assert!(to_units(max, g) <= 255);
+    let r = round_up(max, g);
+    assert!(r >= max && r - max < g && r % g == 0);
+}
+
+/// A link controller's per-port registers never leave configuration
+/// space and never precede the capability.
+#[kani::proof]
+fn lc_offsets_are_bounded() {
+    use crate::wire::config::{LcDesc, TB_LC_LINK_REQ};
+    let cap: u16 = kani::any();
+    kani::assume(cap <= 0x1fff);
+    let desc = LcDesc(kani::any());
+    let adapter: u8 = kani::any();
+    if let Some(o) = crate::wire::lc::port_lc_offset(cap, desc, adapter) {
+        assert!(u32::from(o) + u32::from(TB_LC_LINK_REQ) <= 0x1fff);
+        assert!(o >= cap);
+    }
+}
+
+/// Every router has a generation from 1 to 4; USB4 routers are 4 and only
+/// they are.
+#[kani::proof]
+fn generations_are_total() {
+    let (v, d, usb4): (u16, u16, bool) = (kani::any(), kani::any(), kani::any());
+    let g = crate::wire::lc::generation(v, d, usb4);
+    assert!((1..=4).contains(&g));
+    assert_eq!(g == 4, usb4);
+}
+
+/// The grandmaster time is assembled from its three fields without
+/// overlap (`tb_switch_tmu_post_time()`).
+#[kani::proof]
+fn tmu_local_time_composes() {
+    let w: [u32; 3] = kani::any();
+    let t = crate::tmu::local_time_ns(w);
+    assert_eq!(t & 0xffff, u64::from(w[0] >> 16));
+    assert_eq!((t >> 16) & 0xffff_ffff, u64::from(w[1]));
+    assert_eq!(t >> 48, u64::from(w[2] & 0xffff));
+}

@@ -31,6 +31,9 @@ hw::regs! {
     /// BAR0 of a Tigon3: the configuration-space mirror, mailboxes, MAC
     /// and block registers, by Linux name.
     pub map TG3 {
+        /// `TG3PCI_MSI_DATA` (5704 BX: three hardware fixes live in its
+        /// high bits, `tg3_reset_hw()`).
+        TG3PCI_MSI_DATA: u32 = 0x64;
         /// `TG3PCI_MISC_HOST_CTRL`: byte/word swap, indirect access, the
         /// PCI interrupt mask, tagged status, and the chip revision in bits
         /// 31:16. Linux reads and writes it through configuration space
@@ -88,6 +91,9 @@ hw::regs! {
         /// `MAILBOX_SNDHOST_PROD_IDX_0 + TG3_64BIT_REG_LOW`: the host send
         /// ring's producer index (the transmit doorbell).
         MAILBOX_SNDHOST_PROD_IDX_0: u32 = 0x304;
+        /// `MAILBOX_SNDNIC_PROD_IDX_0..15 + TG3_64BIT_REG_LOW`: the NIC-resident
+        /// send rings of the parts before the 5705 (zeroed, never used).
+        MAILBOX_SNDNIC_PROD_IDX: u32 = 0x384, array(16, 8);
 
         /// `MAC_MODE`.
         MAC_MODE: u32 = 0x400;
@@ -105,6 +111,11 @@ hw::regs! {
         MAC_TX_BACKOFF_SEED: u32 = 0x438;
         /// `MAC_RX_MTU_SIZE`.
         MAC_RX_MTU_SIZE: u32 = 0x43c;
+        /// `MAC_TX_AUTO_NEG`: the 1000BASE-X configuration word the MAC
+        /// sends while `MAC_MODE_SEND_CONFIGS` is set (TBI SerDes).
+        MAC_TX_AUTO_NEG: u32 = 0x444;
+        /// `MAC_RX_AUTO_NEG`: the configuration word last received.
+        MAC_RX_AUTO_NEG: u32 = 0x448;
         /// `MAC_MI_COM`: the MDIO frame register.
         MAC_MI_COM: MiCom = 0x44c;
         /// `MAC_MI_STAT`.
@@ -113,6 +124,8 @@ hw::regs! {
         MAC_MI_MODE: u32 = 0x454;
         /// `MAC_TX_MODE`.
         MAC_TX_MODE: u32 = 0x45c;
+        /// `MAC_TX_STATUS` (5714 MII SerDes: `TX_STATUS_LINK_UP`).
+        MAC_TX_STATUS: u32 = 0x460;
         /// `MAC_TX_LENGTHS`.
         MAC_TX_LENGTHS: u32 = 0x464;
         /// `MAC_RX_MODE`.
@@ -127,6 +140,22 @@ hw::regs! {
         MAC_RCV_RULE_CFG: u32 = 0x500;
         /// `MAC_LOW_WMARK_MAX_RX_FRAME`.
         MAC_LOW_WMARK_MAX_RX_FRAME: u32 = 0x504;
+        /// `MAC_EXTADDR_0_HIGH`..`MAC_EXTADDR_11_HIGH` (5703/5704).
+        MAC_EXTADDR_HIGH: u32 = 0x530, array(12, 8);
+        /// `MAC_EXTADDR_0_LOW`..`MAC_EXTADDR_11_LOW`.
+        MAC_EXTADDR_LOW: u32 = 0x534, array(12, 8);
+        /// `MAC_SERDES_CFG` (5704S: pre-emphasis, drive level, the
+        /// hardware-autonegotiation workaround bits).
+        MAC_SERDES_CFG: u32 = 0x590;
+        /// `MAC_PHYCFG1` (5785: the RGMII interface timeouts and in-band status).
+        MAC_PHYCFG1: u32 = 0x5a0;
+        /// `MAC_PHYCFG2` (5785: the external PHY's LED and in-band status masks).
+        MAC_PHYCFG2: u32 = 0x5a4;
+        /// `MAC_EXT_RGMII_MODE` (5785).
+        MAC_EXT_RGMII_MODE: u32 = 0x5a8;
+        /// `SG_DIG_CTRL`: the 5704S hardware autonegotiation control; on the
+        /// 5714/5780 the same offset is `SERDES_RX_CTRL`.
+        SG_DIG_CTRL: u32 = 0x5b0;
         /// `SG_DIG_STATUS` (5717+: `SG_DIG_IS_SERDES` says which PHY address).
         SG_DIG_STATUS: u32 = 0x5b4;
         /// `MAC_RSS_INDIR_TBL_0`..: the RSS indirection table (16 dwords).
@@ -146,6 +175,8 @@ hw::regs! {
         SNDDATAI_STATSCTRL: u32 = 0xc08;
         /// `SNDDATAI_STATSENAB`.
         SNDDATAI_STATSENAB: u32 = 0xc0c;
+        /// `ISO_PKT_TX` (5906 A1).
+        ISO_PKT_TX: u32 = 0xc20;
         /// `SNDDATAC_MODE`.
         SNDDATAC_MODE: u32 = 0x1000;
         /// `SNDBDS_MODE`.
@@ -174,6 +205,9 @@ hw::regs! {
         RCVDBDI_JUMBO_BD: u32 = 0x2440, region;
         /// `RCVDBDI_STD_BD` + `TG3_BDINFO_*`: the standard ring control block.
         RCVDBDI_STD_BD: u32 = 0x2450, region;
+        /// `RCVDBDI_MINI_BD` + `TG3_BDINFO_*`: the mini ring (disabled on
+        /// parts before the 5705).
+        RCVDBDI_MINI_BD: u32 = 0x2460, region;
         /// `RCVDCC_MODE`.
         RCVDCC_MODE: u32 = 0x2800;
         /// `RCVBDI_MODE`.
@@ -245,10 +279,19 @@ hw::regs! {
         HOSTCC_TXCOAL_MAXF_INT: u32 = 0x3c24;
         /// `HOSTCC_STAT_COAL_TICKS`.
         HOSTCC_STAT_COAL_TICKS: u32 = 0x3c28;
+        /// `HOSTCC_STATS_BLK_HOST_ADDR + TG3_64BIT_REG_HIGH` (parts before
+        /// the 5705 DMA their statistics block here).
+        HOSTCC_STATS_BLK_HOST_ADDR_HIGH: u32 = 0x3c30;
+        /// `HOSTCC_STATS_BLK_HOST_ADDR + TG3_64BIT_REG_LOW`.
+        HOSTCC_STATS_BLK_HOST_ADDR_LOW: u32 = 0x3c34;
         /// `HOSTCC_STATUS_BLK_HOST_ADDR + TG3_64BIT_REG_HIGH`.
         HOSTCC_STATUS_BLK_HOST_ADDR_HIGH: u32 = 0x3c38;
         /// `HOSTCC_STATUS_BLK_HOST_ADDR + TG3_64BIT_REG_LOW`.
         HOSTCC_STATUS_BLK_HOST_ADDR_LOW: u32 = 0x3c3c;
+        /// `HOSTCC_STATS_BLK_NIC_ADDR`.
+        HOSTCC_STATS_BLK_NIC_ADDR: u32 = 0x3c40;
+        /// `HOSTCC_STATUS_BLK_NIC_ADDR`.
+        HOSTCC_STATUS_BLK_NIC_ADDR: u32 = 0x3c44;
         /// `HOSTCC_FLOW_ATTN`.
         HOSTCC_FLOW_ATTN: u32 = 0x3c48;
         /// `HOSTCC_RXCOL_TICKS_VEC1` .. (stride `0x18`, per extra vector).
@@ -278,6 +321,10 @@ hw::regs! {
         BUFMGR_MB_MACRX_LOW_WATER: u32 = 0x4414;
         /// `BUFMGR_MB_HIGH_WATER`.
         BUFMGR_MB_HIGH_WATER: u32 = 0x4418;
+        /// `BUFMGR_DMA_DESC_POOL_ADDR`.
+        BUFMGR_DMA_DESC_POOL_ADDR: u32 = 0x442c;
+        /// `BUFMGR_DMA_DESC_POOL_SIZE`.
+        BUFMGR_DMA_DESC_POOL_SIZE: u32 = 0x4430;
         /// `BUFMGR_DMA_LOW_WATER`.
         BUFMGR_DMA_LOW_WATER: u32 = 0x4434;
         /// `BUFMGR_DMA_HIGH_WATER`.
@@ -303,8 +350,31 @@ hw::regs! {
 
         /// `RX_CPU_MODE` (`RX_CPU_BASE + CPU_MODE`).
         RX_CPU_MODE: u32 = 0x5000;
+        /// `RX_CPU_STATE` (`RX_CPU_BASE + CPU_STATE`).
+        RX_CPU_STATE: u32 = 0x5004;
+        /// `RX_CPU_PC` (`RX_CPU_BASE + CPU_PC`).
+        RX_CPU_PC: u32 = 0x501c;
+        /// `RX_CPU_HWBKPT` (`RX_CPU_BASE + CPU_HW_BP`).
+        RX_CPU_HWBKPT: u32 = 0x5034;
         /// `VCPU_STATUS` (5906).
         VCPU_STATUS: u32 = 0x5100;
+        /// `TX_CPU_MODE` (`TX_CPU_BASE + CPU_MODE`; parts before the 5705).
+        TX_CPU_MODE: u32 = 0x5400;
+        /// `TX_CPU_STATE`.
+        TX_CPU_STATE: u32 = 0x5404;
+        /// `TX_CPU_PC`.
+        TX_CPU_PC: u32 = 0x541c;
+        /// `GRCMBOX_BASE + MAILBOX_INTERRUPT_0 + TG3_64BIT_REG_LOW`: the
+        /// 5906's interrupt mailbox (`tg3_write32_mbox_5906()`).
+        GRCMBOX_INTERRUPT_0: u32 = 0x5804, unordered;
+        /// `GRCMBOX_BASE + TG3_RX_STD_PROD_IDX_REG` (5906).
+        GRCMBOX_RX_STD_PROD_IDX: u32 = 0x586c;
+        /// `GRCMBOX_BASE + TG3_RX_JMB_PROD_IDX_REG` (5906).
+        GRCMBOX_RX_JMB_PROD_IDX: u32 = 0x5874;
+        /// `GRCMBOX_BASE + MAILBOX_RCVRET_CON_IDX_0 + TG3_64BIT_REG_LOW` (5906).
+        GRCMBOX_RCVRET_CON_IDX_0: u32 = 0x5884;
+        /// `GRCMBOX_BASE + MAILBOX_SNDHOST_PROD_IDX_0 + TG3_64BIT_REG_LOW` (5906).
+        GRCMBOX_SNDHOST_PROD_IDX_0: u32 = 0x5904;
         /// `FTQ_RESET`.
         FTQ_RESET: u32 = 0x5c00;
         /// `MSGINT_MODE`.
@@ -326,6 +396,8 @@ hw::regs! {
         GRC_EEPROM_ADDR: u32 = 0x6838;
         /// `GRC_EEPROM_DATA`.
         GRC_EEPROM_DATA: u32 = 0x683c;
+        /// `GRC_VCPU_EXT_CTRL` (5906: the VCPU halt).
+        GRC_VCPU_EXT_CTRL: u32 = 0x6890;
         /// `GRC_FASTBOOT_PC` (5752, 5755+).
         GRC_FASTBOOT_PC: u32 = 0x6894;
 
@@ -590,6 +662,8 @@ pub mod mac_mode {
     pub const PORT_INT_LPBACK: u32 = 0x0000_0010;
     /// `MAC_MODE_LINK_POLARITY`.
     pub const LINK_POLARITY: u32 = 0x0000_0400;
+    /// `MAC_MODE_SEND_CONFIGS`: send 1000BASE-X configuration words (TBI).
+    pub const SEND_CONFIGS: u32 = 0x0002_0000;
     /// `MAC_MODE_RXSTAT_ENABLE`.
     pub const RXSTAT_ENABLE: u32 = 0x0000_0800;
     /// `MAC_MODE_RXSTAT_CLEAR`.
@@ -612,6 +686,12 @@ pub mod mac_mode {
 
 /// `MAC_STATUS` bits.
 pub mod mac_status {
+    /// `MAC_STATUS_PCS_SYNCED`.
+    pub const PCS_SYNCED: u32 = 0x0000_0001;
+    /// `MAC_STATUS_SIGNAL_DET`.
+    pub const SIGNAL_DET: u32 = 0x0000_0002;
+    /// `MAC_STATUS_RCVD_CFG`: configuration words are being received.
+    pub const RCVD_CFG: u32 = 0x0000_0004;
     /// `MAC_STATUS_CFG_CHANGED`.
     pub const CFG_CHANGED: u32 = 0x0000_0008;
     /// `MAC_STATUS_SYNC_CHANGED`.
@@ -632,6 +712,12 @@ pub mod mac_event {
 
 /// `MAC_LED_CTRL` values (`led_ctrl`).
 pub mod led_ctrl {
+    /// `LED_CTRL_LNKLED_OVERRIDE`.
+    pub const LNKLED_OVERRIDE: u32 = 0x0000_0001;
+    /// `LED_CTRL_1000MBPS_ON`.
+    pub const MBPS_1000_ON: u32 = 0x0000_0002;
+    /// `LED_CTRL_TRAFFIC_OVERRIDE`.
+    pub const TRAFFIC_OVERRIDE: u32 = 0x0000_0010;
     /// `LED_CTRL_MODE_MAC`.
     pub const MODE_MAC: u32 = 0x0000_0000;
     /// `LED_CTRL_MODE_PHY_1`.
@@ -654,6 +740,8 @@ pub mod led_ctrl {
 pub mod mi {
     /// `MAC_MI_STAT_LNKSTAT_ATTN_ENAB`.
     pub const STAT_LNKSTAT_ATTN_ENAB: u32 = 0x0000_0001;
+    /// `MAC_MI_STAT_10MBPS_MODE` (5785: the external PHY runs at 10 Mb/s).
+    pub const STAT_10MBPS_MODE: u32 = 0x0000_0002;
     /// `MAC_MI_MODE_AUTO_POLL`.
     pub const MODE_AUTO_POLL: u32 = 0x0000_0010;
     /// `MAC_MI_MODE_500KHZ_CONST`.
@@ -885,6 +973,8 @@ pub mod grc_misc_cfg {
     pub const BOARD_ID_5788: u32 = 0x0001_0000;
     /// `GRC_MISC_CFG_BOARD_ID_5788M`.
     pub const BOARD_ID_5788M: u32 = 0x0001_8000;
+    /// `GRC_MISC_CFG_EPHY_IDDQ` (5906: the integrated PHY powered down).
+    pub const EPHY_IDDQ: u32 = 0x0020_0000;
     /// `GRC_MISC_CFG_KEEP_GPHY_POWER`.
     pub const KEEP_GPHY_POWER: u32 = 0x0400_0000;
     /// Bit 29, set with the reset on PCI Express parts other than 5750 A0
@@ -894,6 +984,10 @@ pub mod grc_misc_cfg {
 
 /// `GRC_LOCAL_CTRL` bits.
 pub mod grc_lcl {
+    /// `GRC_LCLCTRL_USE_SIG_DETECT` (5714/5780).
+    pub const USE_SIG_DETECT: u32 = 0x0000_0010;
+    /// `GRC_LCLCTRL_USE_EXT_SIG_DETECT` (5714/5780).
+    pub const USE_EXT_SIG_DETECT: u32 = 0x0000_0020;
     /// `GRC_LCLCTRL_CLEARINT`.
     pub const CLEARINT: u32 = 0x0000_0002;
     /// `GRC_LCLCTRL_SETINT`.
@@ -954,6 +1048,8 @@ pub mod eeprom {
 pub mod nvram {
     /// `SWARB_REQ_SET1`: request arbitration slot 1 (the driver's).
     pub const SWARB_REQ_SET1: u32 = 0x0000_0002;
+    /// `SWARB_REQ_CLR0`: clear the bootcode's arbitration request (`tg3_halt_cpu()`).
+    pub const SWARB_REQ_CLR0: u32 = 0x0000_0010;
     /// `SWARB_REQ_CLR1`.
     pub const SWARB_REQ_CLR1: u32 = 0x0000_0020;
     /// `SWARB_GNT1`.
@@ -1166,8 +1262,18 @@ pub mod sram {
     pub const TX_BUFFER_DESC: u32 = 0x4000;
     /// `NIC_SRAM_RX_BUFFER_DESC`.
     pub const RX_BUFFER_DESC: u32 = 0x6000;
+    /// `NIC_SRAM_DMA_DESC_POOL_BASE` (parts before the 5705).
+    pub const DMA_DESC_POOL_BASE: u32 = 0x2000;
+    /// `NIC_SRAM_DMA_DESC_POOL_SIZE`.
+    pub const DMA_DESC_POOL_SIZE: u32 = 0x2000;
     /// `NIC_SRAM_RX_JUMBO_BUFFER_DESC`.
     pub const RX_JUMBO_BUFFER_DESC: u32 = 0x7000;
+    /// `NIC_SRAM_MBUF_POOL_BASE` (parts before the 5705).
+    pub const MBUF_POOL_BASE: u32 = 0x8000;
+    /// `NIC_SRAM_MBUF_POOL_SIZE96`.
+    pub const MBUF_POOL_SIZE96: u32 = 0x18000;
+    /// `NIC_SRAM_MBUF_POOL_SIZE64` (5704).
+    pub const MBUF_POOL_SIZE64: u32 = 0x10000;
     /// `NIC_SRAM_MBUF_POOL_BASE5705`.
     pub const MBUF_POOL_BASE5705: u32 = 0x10000;
     /// `NIC_SRAM_MBUF_POOL_SIZE5705`.
@@ -1175,6 +1281,12 @@ pub mod sram {
 
     /// `NIC_SRAM_DATA_CFG` bits.
     pub mod cfg {
+        /// `NIC_SRAM_RGMII_INBAND_DISABLE` (in `NIC_SRAM_DATA_CFG_4`, 5785).
+        pub const CFG_4_RGMII_INBAND_DISABLE: u32 = 0x0000_0004;
+        /// `NIC_SRAM_RGMII_EXT_IBND_RX_EN`.
+        pub const CFG_4_RGMII_EXT_IBND_RX_EN: u32 = 0x0000_0008;
+        /// `NIC_SRAM_RGMII_EXT_IBND_TX_EN`.
+        pub const CFG_4_RGMII_EXT_IBND_TX_EN: u32 = 0x0000_0010;
         /// `NIC_SRAM_DATA_CFG_LED_MODE_MASK`.
         pub const LED_MODE_MASK: u32 = 0x0000_000c;
         /// `NIC_SRAM_DATA_CFG_LED_MODE_MAC`.
@@ -1320,4 +1432,235 @@ mod tests {
         assert!(!hit.reg.ordered);
         assert!(hw::regmap::lookup(TG3_APE, 0x8424).is_some());
     }
+}
+
+/// `SG_DIG_CTRL`/`SG_DIG_STATUS` bits (the 5704S hardware autonegotiation).
+pub mod sg_dig {
+    /// `SG_DIG_USING_HW_AUTONEG`.
+    pub const USING_HW_AUTONEG: u32 = 0x8000_0000;
+    /// `SG_DIG_SOFT_RESET`.
+    pub const SOFT_RESET: u32 = 0x4000_0000;
+    /// `SG_DIG_CRC16_CLEAR_N`.
+    pub const CRC16_CLEAR_N: u32 = 0x0100_0000;
+    /// `SG_DIG_LOCAL_DUPLEX_STATUS`.
+    pub const LOCAL_DUPLEX_STATUS: u32 = 0x0020_0000;
+    /// `SG_DIG_LOCAL_LINK_STATUS`.
+    pub const LOCAL_LINK_STATUS: u32 = 0x0010_0000;
+    /// `SG_DIG_SPEED_STATUS_SHIFT`.
+    pub const SPEED_STATUS_SHIFT: u32 = 18;
+    /// `SG_DIG_FIBER_MODE`.
+    pub const FIBER_MODE: u32 = 0x0000_8000;
+    /// `SG_DIG_PAUSE_CAP`.
+    pub const PAUSE_CAP: u32 = 0x0000_0800;
+    /// `SG_DIG_ASYM_PAUSE`.
+    pub const ASYM_PAUSE: u32 = 0x0000_1000;
+    /// `SG_DIG_GBIC_ENABLE`.
+    pub const GBIC_ENABLE: u32 = 0x0000_0400;
+    /// `SG_DIG_COMMON_SETUP`.
+    pub const COMMON_SETUP: u32 = CRC16_CLEAR_N
+        | LOCAL_DUPLEX_STATUS
+        | LOCAL_LINK_STATUS
+        | (0x2 << SPEED_STATUS_SHIFT)
+        | FIBER_MODE
+        | GBIC_ENABLE;
+    /// `SG_DIG_PARTNER_ASYM_PAUSE` (status).
+    pub const PARTNER_ASYM_PAUSE: u32 = 0x0010_0000;
+    /// `SG_DIG_PARTNER_PAUSE_CAPABLE` (status).
+    pub const PARTNER_PAUSE_CAPABLE: u32 = 0x0008_0000;
+    /// `SG_DIG_IS_SERDES` (status, 5717+).
+    pub const IS_SERDES: u32 = 0x0000_0100;
+    /// `SG_DIG_AUTONEG_COMPLETE` (status).
+    pub const AUTONEG_COMPLETE: u32 = 0x0000_0002;
+    /// `SERDES_RX_SIG_DETECT` (`SERDES_RX_CTRL`, the same offset on 5714/5780).
+    pub const SERDES_RX_SIG_DETECT: u32 = 0x0000_0400;
+    /// `TX_STATUS_LINK_UP` (`MAC_TX_STATUS`, 5714).
+    pub const TX_STATUS_LINK_UP: u32 = 0x0000_0008;
+    /// `DUAL_MAC_CTRL_ID` (`TG3PCI_DUAL_MAC_CTRL`: this is port B).
+    pub const DUAL_MAC_CTRL_ID: u32 = 0x0000_0004;
+}
+
+/// `VCPU_STATUS` and `GRC_VCPU_EXT_CTRL` bits (5906).
+pub mod vcpu {
+    /// `VCPU_STATUS_INIT_DONE`: the VCPU finished its boot.
+    pub const STATUS_INIT_DONE: u32 = 0x0400_0000;
+    /// `VCPU_STATUS_DRV_RESET`: the driver is resetting the chip.
+    pub const STATUS_DRV_RESET: u32 = 0x0800_0000;
+    /// `GRC_VCPU_EXT_CTRL_HALT_CPU`.
+    pub const EXT_CTRL_HALT_CPU: u32 = 0x0040_0000;
+}
+
+/// The mailboxes of the one vector this driver drives, where the chip has
+/// them: at their BAR0 offsets, or on the 5906 behind `GRCMBOX_BASE`
+/// (`tg3_write32_mbox_5906()`: `writel(val, tp->regs + off + GRCMBOX_BASE)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mailboxes {
+    /// `MAILBOX_INTERRUPT_0`.
+    pub interrupt: hw::Reg<u32>,
+    /// `TG3_RX_STD_PROD_IDX_REG`.
+    pub std_prod: hw::Reg<u32>,
+    /// `TG3_RX_JMB_PROD_IDX_REG`.
+    pub jmb_prod: hw::Reg<u32>,
+    /// `MAILBOX_RCVRET_CON_IDX_0`.
+    pub ret_con: hw::Reg<u32>,
+    /// `MAILBOX_SNDHOST_PROD_IDX_0`.
+    pub snd_prod: hw::Reg<u32>,
+}
+
+impl Mailboxes {
+    /// Every part but the 5906.
+    pub const DIRECT: Self = Self {
+        interrupt: MAILBOX_INTERRUPT_0,
+        std_prod: TG3_RX_STD_PROD_IDX_REG,
+        jmb_prod: TG3_RX_JMB_PROD_IDX_REG,
+        ret_con: MAILBOX_RCVRET_CON_IDX_0,
+        snd_prod: MAILBOX_SNDHOST_PROD_IDX_0,
+    };
+    /// The 5906.
+    pub const GRCMBOX: Self = Self {
+        interrupt: GRCMBOX_INTERRUPT_0,
+        std_prod: GRCMBOX_RX_STD_PROD_IDX,
+        jmb_prod: GRCMBOX_RX_JMB_PROD_IDX,
+        ret_con: GRCMBOX_RCVRET_CON_IDX_0,
+        snd_prod: GRCMBOX_SNDHOST_PROD_IDX_0,
+    };
+}
+
+/// The PCI-X and power-management capability fields Linux touches on the
+/// PCI-X parts (`include/uapi/linux/pci_regs.h`).
+pub mod pcix {
+    /// `PCI_CAP_ID_PCIX`.
+    pub const CAP_ID: u8 = 0x07;
+    /// `PCI_CAP_ID_PM`.
+    pub const CAP_ID_PM: u8 = 0x01;
+    /// `PCI_X_CMD` (16 bits).
+    pub const CMD: u16 = 2;
+    /// `PCI_X_CMD_ERO`: enable relaxed ordering.
+    pub const CMD_ERO: u16 = 0x0002;
+    /// `PCI_X_CMD_READ_2K`.
+    pub const CMD_READ_2K: u16 = 0x0008;
+    /// `PCI_X_CMD_MAX_READ`.
+    pub const CMD_MAX_READ: u16 = 0x000c;
+    /// `PCI_X_CMD_MAX_SPLIT`.
+    pub const CMD_MAX_SPLIT: u16 = 0x0070;
+    /// `PCI_X_STATUS` (32 bits; the function number in bits 2:0).
+    pub const STATUS: u16 = 4;
+    /// `PCI_PM_CTRL`.
+    pub const PM_CTRL: u16 = 4;
+    /// `PCI_PM_CTRL_STATE_MASK`.
+    pub const PM_CTRL_STATE_MASK: u32 = 0x0003;
+    /// `PCI_PM_CTRL_PME_ENABLE`.
+    pub const PM_CTRL_PME_ENABLE: u32 = 0x0100;
+    /// `PCI_COMMAND_PARITY`.
+    pub const COMMAND_PARITY: u16 = 0x0040;
+    /// `PCI_COMMAND_SERR`.
+    pub const COMMAND_SERR: u16 = 0x0100;
+    /// `PCI_MSI_FLAGS`.
+    pub const MSI_FLAGS: u16 = 2;
+    /// `PCI_MSI_FLAGS_ENABLE`.
+    pub const MSI_FLAGS_ENABLE: u16 = 0x0001;
+}
+
+/// `RCVLPC_STATS_ENABLE` bits.
+pub mod rcvlpc {
+    /// `RCVLPC_STATSENAB_DACK_FIX` (cleared on the 5750 and later).
+    pub const STATSENAB_DACK_FIX: u32 = 0x0004_0000;
+    /// `RCVLPC_STATSENAB_LNGBRST_RFIX` (cleared on a 5705 running firmware
+    /// TSO with `RDMAC_MODE_FIFO_SIZE_128`).
+    pub const STATSENAB_LNGBRST_RFIX: u32 = 0x0040_0000;
+}
+
+/// The on-chip MIPS CPUs (`RX_CPU_BASE`, `TX_CPU_BASE`; `CPU_*` offsets
+/// and bits) and the scratch memory firmware is loaded into.
+pub mod cpu {
+    /// `RX_CPU_BASE`.
+    pub const RX_CPU_BASE: u32 = 0x5000;
+    /// `TX_CPU_BASE` (parts before the 5705 only).
+    pub const TX_CPU_BASE: u32 = 0x5400;
+    /// `CPU_MODE`.
+    pub const MODE: u32 = 0x00;
+    /// `CPU_STATE`.
+    pub const STATE: u32 = 0x04;
+    /// `CPU_PC`.
+    pub const PC: u32 = 0x1c;
+    /// `CPU_MODE_HALT`.
+    pub const MODE_HALT: u32 = 0x0000_0400;
+    /// `RX_CPU_SCRATCH_BASE`: the RX CPU's scratch memory (an indirect
+    /// register address).
+    pub const RX_SCRATCH_BASE: u32 = 0x30000;
+    /// `RX_CPU_SCRATCH_SIZE`.
+    pub const RX_SCRATCH_SIZE: u32 = 0x4000;
+    /// `TX_CPU_SCRATCH_BASE`.
+    pub const TX_SCRATCH_BASE: u32 = 0x34000;
+    /// `TX_CPU_SCRATCH_SIZE`.
+    pub const TX_SCRATCH_SIZE: u32 = 0x4000;
+}
+
+/// `MAC_PHYCFG1`, `MAC_PHYCFG2` and `MAC_EXT_RGMII_MODE` bits (5785,
+/// `tg3_mdio_config_5785()`).
+pub mod phycfg {
+    /// `MAC_PHYCFG1_RGMII_INT`.
+    pub const CFG1_RGMII_INT: u32 = 0x0000_0001;
+    /// `MAC_PHYCFG1_RXCLK_TO_MASK`.
+    pub const CFG1_RXCLK_TO_MASK: u32 = 0x0000_1ff0;
+    /// `MAC_PHYCFG1_RXCLK_TIMEOUT`.
+    pub const CFG1_RXCLK_TIMEOUT: u32 = 0x0000_1000;
+    /// `MAC_PHYCFG1_TXCLK_TO_MASK`.
+    pub const CFG1_TXCLK_TO_MASK: u32 = 0x01ff_0000;
+    /// `MAC_PHYCFG1_TXCLK_TIMEOUT`.
+    pub const CFG1_TXCLK_TIMEOUT: u32 = 0x0100_0000;
+    /// `MAC_PHYCFG1_RGMII_EXT_RX_DEC`.
+    pub const CFG1_RGMII_EXT_RX_DEC: u32 = 0x0200_0000;
+    /// `MAC_PHYCFG1_RGMII_SND_STAT_EN`.
+    pub const CFG1_RGMII_SND_STAT_EN: u32 = 0x0400_0000;
+    /// `MAC_PHYCFG1_TXC_DRV`.
+    pub const CFG1_TXC_DRV: u32 = 0x2000_0000;
+    /// `MAC_PHYCFG2_INBAND_ENABLE`.
+    pub const CFG2_INBAND_ENABLE: u32 = 0x0000_0001;
+    /// `MAC_PHYCFG2_EMODE_MASK_MASK`.
+    pub const CFG2_EMODE_MASK_MASK: u32 = 0x0000_01c0;
+    /// `MAC_PHYCFG2_FMODE_MASK_MASK`.
+    pub const CFG2_FMODE_MASK_MASK: u32 = 0x0000_7000;
+    /// `MAC_PHYCFG2_GMODE_MASK_MASK`.
+    pub const CFG2_GMODE_MASK_MASK: u32 = 0x001c_0000;
+    /// `MAC_PHYCFG2_ACT_MASK_MASK`.
+    pub const CFG2_ACT_MASK_MASK: u32 = 0x0300_0000;
+    /// `MAC_PHYCFG2_QUAL_MASK_MASK`.
+    pub const CFG2_QUAL_MASK_MASK: u32 = 0x3000_0000;
+    /// `MAC_PHYCFG2_50610_LED_MODES`.
+    pub const CFG2_50610_LED_MODES: u32 = 0x0000_0100
+        | 0x0000_0400
+        | 0x0000_4000
+        | 0x0000_8000
+        | 0x0010_0000
+        | 0x0100_0000
+        | 0x3000_0000;
+    /// `MAC_PHYCFG2_AC131_LED_MODES`.
+    pub const CFG2_AC131_LED_MODES: u32 = 0x0000_00c0
+        | 0x0000_0600
+        | 0x0000_6000
+        | 0x0003_0000
+        | 0x001c_0000
+        | 0x00e0_0000
+        | 0x0300_0000
+        | 0x3000_0000;
+    /// `MAC_PHYCFG2_RTL8211C_LED_MODES`.
+    pub const CFG2_RTL8211C_LED_MODES: u32 =
+        0x0000_0800 | 0x0003_8000 | 0x0020_0000 | 0x0300_0000 | 0x3000_0000;
+    /// `MAC_PHYCFG2_RTL8201E_LED_MODES`.
+    pub const CFG2_RTL8201E_LED_MODES: u32 =
+        0x0000_01c0 | 0x0000_7000 | 0x001c_0000 | 0x0100_0000 | 0x0800_0000 | 0x3000_0000;
+    /// `MAC_RGMII_MODE_TX_ENABLE`.
+    pub const RGMII_TX_ENABLE: u32 = 0x0000_0001;
+    /// `MAC_RGMII_MODE_TX_LOWPWR`.
+    pub const RGMII_TX_LOWPWR: u32 = 0x0000_0002;
+    /// `MAC_RGMII_MODE_TX_RESET`.
+    pub const RGMII_TX_RESET: u32 = 0x0000_0004;
+    /// `MAC_RGMII_MODE_RX_INT_B`.
+    pub const RGMII_RX_INT_B: u32 = 0x0000_0100;
+    /// `MAC_RGMII_MODE_RX_QUALITY`.
+    pub const RGMII_RX_QUALITY: u32 = 0x0000_0200;
+    /// `MAC_RGMII_MODE_RX_ACTIVITY`.
+    pub const RGMII_RX_ACTIVITY: u32 = 0x0000_0400;
+    /// `MAC_RGMII_MODE_RX_ENG_DET`.
+    pub const RGMII_RX_ENG_DET: u32 = 0x0000_0800;
 }

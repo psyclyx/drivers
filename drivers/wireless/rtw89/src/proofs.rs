@@ -3,8 +3,9 @@
 //! expressions), the FWCMD multi-tag window, the buffer-descriptor and
 //! release-report codecs, the v1 address-info split, the RX tag sequence,
 //! the H2C/C2H headers and acks, the register-mailbox length, the DLE
-//! layout encoders, the program conditions and field masks, and the SER
-//! classification and state machine invariants.
+//! layout encoders (AX and BE), the BE download status map, the program
+//! conditions and field masks, and the SER classification and state
+//! machine invariants.
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); run with
 //! `scripts/kani.sh -p rtw89`. Symbolic lengths are bounded with
@@ -15,7 +16,7 @@
 
 use hw::BusAddr;
 
-use crate::mac::{DleMem, DleSize, quota};
+use crate::mac::{DleMem, DleSize, fwdl_status_be, fwdl_sts, quota, wde_quota_rows};
 use crate::prog::{contiguous, field_of};
 use crate::ring::{BdIndex, Holdback, MULTITAG, distance, hw_idx};
 use crate::ser::{self, Escalation, Ser, SerEvent, SerState};
@@ -305,11 +306,13 @@ fn dle_layout_encoding() {
             pge_size: 64,
             lnk: wde_lnk,
             unlnk: wde_unlnk,
+            srt: 0,
         },
         ple: DleSize {
             pge_size: 128,
             lnk: ple_lnk,
             unlnk: 16,
+            srt: 0,
         },
         ..crate::mac::DLFW_8852B
     };
@@ -389,4 +392,48 @@ fn ser_machine_invariants() {
         t = t + core::time::Duration::from_millis(1);
         i += 1;
     }
+}
+
+/// `dle_mix_cfg_be()`: the start bounds are the regions' `srt_ofst` in
+/// `DLE_BOUND_UNIT`s (seven bits), the free pages theirs, the rest of the
+/// register kept; `wde_quota_cfg_be()` zeroes row 2 and never sets a WCPU
+/// maximum below its minimum.
+#[kani::proof]
+fn be_dle_layout_encoding() {
+    let wde_srt: u32 = kani::any();
+    let ple_srt: u32 = kani::any();
+    let lnk: u16 = kani::any();
+    let min_wcpu: u16 = kani::any();
+    let max_wcpu: u16 = kani::any();
+    kani::assume(wde_srt < 128 * 8192 && ple_srt < 128 * 8192 && lnk < 0x2000);
+    kani::assume(min_wcpu < 0x1000 && max_wcpu < 0x1000);
+    let mut d = crate::mac::DLFW_8922A;
+    d.wde.srt = wde_srt;
+    d.ple.srt = ple_srt;
+    d.ple.lnk = lnk;
+    d.ext_wde_min_wcpu = min_wcpu;
+    d.wde_max.q[1] = max_wcpu;
+    let cur: u32 = kani::any();
+    let w = d.wde_pktbuf_cfg(cur).unwrap();
+    assert_eq!((w >> 8) & 0x7f, wde_srt / 8192);
+    let p = d.ple_pktbuf_cfg(cur).unwrap();
+    assert_eq!((p >> 8) & 0x7f, ple_srt / 8192);
+    assert_eq!((p >> 16) & 0x1fff, u32::from(lnk));
+    assert_eq!(p & 0xe000_80fc, cur & 0xe000_80fc);
+    let rows = wde_quota_rows(&d);
+    assert_eq!(rows[2], Some(0));
+    let r1 = rows[1].unwrap();
+    assert_eq!(r1 & 0xfff, u32::from(min_wcpu));
+    assert!(r1 >> 16 >= u32::from(min_wcpu));
+}
+
+/// `fwdl_get_status_be()`: every BE status field maps to Linux's code; only
+/// field 3 is ready, and the failure codes come from fields 4..=7.
+#[kani::proof]
+fn be_fwdl_status_map() {
+    let f: u8 = kani::any();
+    kani::assume(f < 16);
+    let s = fwdl_status_be(f);
+    assert_eq!(s == fwdl_sts::WCPU_FW_INIT_RDY, f == 3);
+    assert_eq!(fwdl_sts::is_failure(s), (4..=7).contains(&f));
 }

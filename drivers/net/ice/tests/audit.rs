@@ -10,8 +10,9 @@
 //!   the CPU.
 //! * Removal: the register block wrapped in `probe::Faulty` with
 //!   `Removal::after(k)` for every `k` up to the access count of a clean
-//!   bring-up (reset, discovery, package, VSI, a queue pair, interrupts,
-//!   link events to link up), each under `Sim::run_within`: it ends in
+//!   bring-up (reset, discovery, package with the VLAN mode, VSI with
+//!   RSS, a queue pair, interrupts, link events, PHY configuration to
+//!   link up), each under `Sim::run_within`: it ends in
 //!   `Kind::Gone`, or `Ok` having lost no read, never a panic or a hang.
 
 mod common;
@@ -148,6 +149,7 @@ fn removed_after(cfg: &ModelConfig, k: u64) -> (Result<(), ice::Error>, u64, u64
         ctrl.map_queue_irq(0, 0, 1)?;
         ctrl.enable_misc_irq(0)?;
         let status = ctrl.enable_link_events(&sim).await?;
+        ctrl.configure_link(&sim, true).await?;
         if status.up() {
             return Ok(());
         }

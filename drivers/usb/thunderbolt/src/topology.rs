@@ -71,6 +71,14 @@ pub struct Port {
     pub link_nr: u8,
     /// The two lanes are bonded (`bonded`).
     pub bonded: bool,
+    /// Offset of the time management (`TB_PORT_CAP_TIME1`) capability of a
+    /// lane adapter, or 0 (`cap_tmu`).
+    pub cap_tmu: u16,
+    /// A DisplayPort adapter the connection manager may tunnel from or to
+    /// (on Linux's `dp_resources` list).
+    pub dp_resource: bool,
+    /// The bandwidth group of a DP IN adapter (`port->group`), 1..=7, or 0.
+    pub group: u8,
     /// The adapter at the other end of this adapter's link.
     pub remote: Option<PortRef>,
     in_hops: TagSet<u64>,
@@ -94,6 +102,9 @@ impl Port {
             dual: None,
             link_nr: 0,
             bonded: false,
+            cap_tmu: 0,
+            dp_resource: false,
+            group: 0,
             remote: None,
             in_hops: TagSet::with_usable(0),
             out_hops: TagSet::with_usable(0),
@@ -117,6 +128,12 @@ impl Port {
     #[must_use]
     pub const fn is_lane(&self) -> bool {
         matches!(self.kind, AdapterType::Lane)
+    }
+
+    /// A DP IN or DP OUT adapter?
+    #[must_use]
+    pub const fn is_dp(&self) -> bool {
+        matches!(self.kind, AdapterType::DpIn | AdapterType::DpOut)
     }
 
     /// Allocate an input (`input`) or output HopID in `min..=max`
@@ -229,6 +246,10 @@ pub struct Router<const P: usize> {
     pub authorized: bool,
     /// Gone (`is_unplugged`): its configuration space is unreachable.
     pub unplugged: bool,
+    /// The router generation (`sw->generation`: 1-3 Thunderbolt, 4 USB4).
+    pub generation: u8,
+    /// Time management unit state (`sw->tmu`).
+    pub tmu: crate::tmu::Tmu,
     ports: [Port; P],
 }
 
@@ -255,6 +276,12 @@ impl<const P: usize> Router<P> {
             link_width: 0,
             authorized: route.is_root(),
             unplugged: false,
+            generation: crate::wire::lc::generation(
+                header.vendor_id,
+                header.device_id,
+                header.is_usb4(),
+            ),
+            tmu: crate::tmu::Tmu::OFF,
             ports,
         })
     }

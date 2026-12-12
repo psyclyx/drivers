@@ -10,7 +10,8 @@ use ath11k::hal::CeRing;
 use ath11k::htc::Htc;
 use ath11k::link::Link;
 use ath11k::mhi_cfg;
-use ath11k::qmi_link::{QmiLink, SLOT};
+use ath11k::qmi_link::{QmiLink, SCRATCH, SLOT};
+use ath11k::{FwFiles, FwMem};
 use ath11k_model::{Ath11kModel, ModelConfig, pci_config, with_image};
 use hw::time::{ms, us};
 use hw::wait::Bound;
@@ -88,13 +89,62 @@ pub fn attach(sim: &S, config: Config) -> Ctrl {
     Controller::new(sim.mmio(), ctx, cmd, ers, config).expect("attaches")
 }
 
+/// What the QMI boot needs from the host: `board-2.bin` (built for the
+/// model's board), calibration data, `m3.bin` in DMA memory, and the
+/// firmware-memory pool (two buffers: 2 MiB and 1 MiB).
+pub struct Files {
+    pub board2: Vec<u8>,
+    pub caldata: Option<Vec<u8>>,
+    pub m3: Dma,
+    pub m3_len: usize,
+    pub mem: FwMem<Dma, 2>,
+}
+
+impl Files {
+    pub fn for_model(sim: &S) -> Self {
+        let mc = sim.with_device(|d, _| d.config().clone());
+        Self::with_pool(
+            sim,
+            [sim.alloc(2 << 20, 1 << 16), sim.alloc(1 << 20, 1 << 16)],
+            &mc,
+        )
+    }
+
+    pub fn with_pool(sim: &S, pool: [Dma; 2], mc: &ath11k_model::ModelConfig) -> Self {
+        let m3_bytes = &mc.expect.m3;
+        let mut m3 = sim.alloc(m3_bytes.len(), 4096);
+        m3.write_bytes(0, m3_bytes);
+        m3.sync_for_device(0, m3_bytes.len());
+        Self {
+            board2: mc.board2(""),
+            caldata: mc.expect.caldata.clone(),
+            m3_len: m3_bytes.len(),
+            m3,
+            mem: FwMem::new(pool),
+        }
+    }
+
+    pub fn fw(&mut self) -> FwFiles<'_, Dma, 2> {
+        FwFiles {
+            board2: Some(&self.board2),
+            board: None,
+            regdb: None,
+            caldata: self.caldata.as_deref(),
+            variant: "",
+            m3: Some((&self.m3, self.m3_len)),
+            mem: &mut self.mem,
+        }
+    }
+}
+
 /// The firmware in DMA memory: the SBL buffer, the BHIe segment, the
-/// vector table.
+/// vector table; and the files the QMI boot hands over.
 pub struct Fw {
     pub sbl: Dma,
     pub seg: Dma,
     pub vector: Dma,
     pub segments: [Segment; 1],
+    pub files: Files,
 }
 
 impl Fw {
@@ -112,6 +162,7 @@ impl Fw {
             seg,
             vector: sim.alloc(16, 64),
             segments,
+            files: Files::for_model(sim),
         }
     }
 
@@ -167,7 +218,7 @@ pub fn link(sim: &S, ctrl: &mut Ctrl) -> Link<Dma> {
     l
 }
 
-/// Identify, power up to mission mode, QMI to `FW_READY`.
+/// Identify, power up to mission mode, the QMI boot to a running firmware.
 pub fn boot(sim: &S, ctrl: &mut Ctrl, fw: &mut Fw) -> QmiLink<Dma> {
     let mc = sim.with_device(|d, _| d.config().clone());
     let pci = pci_config(&mc);
@@ -176,8 +227,8 @@ pub fn boot(sim: &S, ctrl: &mut Ctrl, fw: &mut Fw) -> QmiLink<Dma> {
     sim.run(ctrl.power_up(sim, &mut fw.image()))
         .expect("power up");
     let mut q = qmi_link(sim, ctrl);
-    let mut scratch = vec![0u8; 2 * SLOT];
-    sim.run(ctrl.qmi_bring_up(sim, &mut q, &mut scratch))
+    let mut scratch = vec![0u8; SCRATCH];
+    sim.run(ctrl.qmi_bring_up(sim, &mut q, &mut fw.files.fw(), &mut scratch))
         .expect("qmi");
     q
 }

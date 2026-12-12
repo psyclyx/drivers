@@ -72,8 +72,13 @@ hw::regs! {
         MT_WFDMA0_RST_DTX_PTR: u32 = 0xd420c;
         /// `MT_WFDMA0_RST_DRX_PTR`.
         MT_WFDMA0_RST_DRX_PTR: u32 = 0xd4280;
+        /// `MT_WFDMA0_WPDMA_PAUSE_RXQ_TH10` .. `TH76`: the receive queues' pause
+        /// thresholds (MT7928).
+        MT_WFDMA0_WPDMA_PAUSE_RXQ_TH: u32 = 0xd4260, array(4, 4), unordered;
         /// `MT_WFDMA0_GLO_CFG_EXT0`.
         MT_WFDMA0_GLO_CFG_EXT0: u32 = 0xd42b0, unordered;
+        /// `MT_WFDMA0_GLO_CFG_EXT1` (MT7927's `mt7927_wfdma_setup()`).
+        MT_WFDMA0_GLO_CFG_EXT1: u32 = 0xd42b4, unordered;
         /// `MT_WFDMA0_PRI_DLY_INT_CFG0`.
         MT_WFDMA0_PRI_DLY_INT_CFG0: u32 = 0xd42f0, unordered;
         /// `desc_base` of transmit ring `n` (`MT_TX_RING_BASE + n * MT_RING_SIZE`).
@@ -99,12 +104,42 @@ hw::regs! {
         MT_WFDMA0_RX_RING_EXT_CTRL: u32 = 0xd4680, array(8, 4), unordered;
         /// `MT_DMASHDL_SW_CONTROL` (chip `0x7c026004`).
         MT_DMASHDL_SW_CONTROL: u32 = 0xd6004, unordered;
+        /// `MT_DMASHDL_LITE` (MT7928, chip `0x20026200`): the light transmit
+        /// scheduler's control, page sizes, groups, queue mapping and quotas.
+        MT_DMASHDL_LITE: u32 = 0xd6200, array(128, 4), unordered;
+        /// `MT_WFDMA_PREFETCH_CTRL` (`MT_WFDMA_EXT_CSR(0x30)`, MT7927).
+        MT_WFDMA_PREFETCH_CTRL: u32 = 0xd7030, unordered;
+        /// `MT_WFDMA_PREFETCH_CFG0` .. `CFG3` (MT7927).
+        MT_WFDMA_PREFETCH_CFG: u32 = 0xd70f0, array(4, 4), unordered;
+        /// `MT7927_ROMCODE_INDEX`: the ROM's progress after a subsystem reset.
+        MT7927_ROMCODE_INDEX: u32 = 0xc1604, unordered;
+        /// `MT7927_CBINFRA_MCU_OWN_SET`.
+        MT7927_CBINFRA_MCU_OWN_SET: u32 = 0x001f_5034, unordered;
+        /// `MT7927_CBINFRA_RGU_WF_RST`: the combo chip's WiFi subsystem reset.
+        MT7927_CBINFRA_RGU_WF_RST: u32 = 0x001f_8600, unordered;
+        /// `MT7927_PCIE2AP_REMAP_WF_0_54`: the window the semaphore status is
+        /// read through.
+        MT7927_PCIE2AP_REMAP_WF_0_54: u32 = 0x21008, unordered;
+        /// MT7928 `MT_PCIE_MAC_INT_ENABLE` (chip `0x74040188`).
+        MT7928_PCIE_MAC_INT_ENABLE: u32 = 0x001d_0188, unordered;
+        /// MT7928 `MT_PCIE_MAC_PM` (chip `0x74040194`).
+        MT7928_PCIE_MAC_PM: u32 = 0x001d_0194, unordered;
         /// `MT_CONN_ON_LPCTL` (chip `0x7c060010`): host/firmware ownership.
         MT_CONN_ON_LPCTL: Lpctl = 0xe0010, unordered;
         /// `MT_CONN_ON_MISC` (chip `0x7c0600f0`): the firmware state.
         MT_CONN_ON_MISC: ConnOnMisc = 0xe00f0, unordered;
         /// `MT_HIF_REMAP_L1` (`MT_INFRA(0x24c)`): the L1 window's chip base.
         MT_HIF_REMAP_L1: u32 = 0xfe24c, unordered;
+        /// `MT_WFDMA0_INT_RX_PRI` (MT7925: `mt7925_wfdma_setup()`).
+        MT_WFDMA0_INT_RX_PRI: u32 = 0xd4298, unordered;
+        /// `MT_WFDMA0_INT_TX_PRI` (MT7925).
+        MT_WFDMA0_INT_TX_PRI: u32 = 0xd429c, unordered;
+        /// MT7925 `MT_HIF_REMAP_L2`: the chip address the L2 path reaches.
+        MT7925_HIF_REMAP_L2: u32 = 0x120, unordered;
+        /// MT7925 `MT_HIF_REMAP_L1` (bits 31:16 select the window).
+        MT7925_HIF_REMAP_L1: u32 = 0x0015_5024, unordered;
+        /// MT7925 `MT_HIF_REMAP_BASE_L1`: its 64 KiB L1 window.
+        MT7925_HIF_REMAP_WINDOW_L1: u32 = 0x0013_0000, region, unordered;
     }
 }
 
@@ -370,7 +405,296 @@ hw::bitfield! {
         FW_OWN: [0],
         /// `MT_TOP_LPCR_HOST_DRV_OWN`: request driver ownership.
         DRV_OWN: [1],
+        /// `MT_TOP_LPCR_HOST_FW_OWN_STAT` (MT7915): the firmware still owns
+        /// the band.
+        FW_OWN_STAT: [2],
     }
+}
+
+/// MT7915-family chip-space addresses (`mt7915/regs.h`).
+pub mod ap_chip {
+    /// `MT_TOP_PWR_CTRL` (`MT_TOP_RGU_BASE`): MT7915's subsystem power and
+    /// reset.
+    pub const MT_TOP_PWR_CTRL: u32 = 0x1800_0000;
+    /// `MT_TOP_LPCR_HOST_BAND(band)`.
+    #[must_use]
+    pub const fn top_lpcr_host_band(band: u8) -> u32 {
+        0x1806_0010 + band as u32 * 0x10
+    }
+    /// `MT_TOP_LPCR_HOST_BAND_IRQ_STAT(band)`.
+    #[must_use]
+    pub const fn top_lpcr_host_band_irq_stat(band: u8) -> u32 {
+        0x1806_0014 + band as u32 * 0x10
+    }
+    /// `MT_TOP_LPCR_HOST_BAND_STAT`.
+    pub const MT_TOP_LPCR_HOST_BAND_STAT: u32 = 1 << 0;
+    /// `MT_WF_SUBSYS_RST` (MT7916's subsystem reset).
+    pub const MT_WF_SUBSYS_RST: u32 = 0x7000_2600;
+    /// `MT_WFDMA_HOST_CONFIG` (`MT_WFDMA_EXT_CSR_PHYS(0x30)`).
+    pub const MT_WFDMA_HOST_CONFIG: u32 = 0x1802_7030;
+    /// `MT_WFDMA_HOST_CONFIG_PDMA_BAND`: band 1 on the second PCIe function.
+    pub const MT_WFDMA_HOST_CONFIG_PDMA_BAND: u32 = 1 << 0;
+    /// `MT_WFDMA_HOST_CONFIG_WED`.
+    pub const MT_WFDMA_HOST_CONFIG_WED: u32 = 1 << 1;
+    /// `MT_WFDMA_EXT_CSR_HIF_MISC` (`MT_WFDMA_EXT_CSR_PHYS(0x44)`).
+    pub const MT_WFDMA_EXT_CSR_HIF_MISC: u32 = 0x1802_7044;
+    /// `MT_WFDMA_EXT_CSR_HIF_MISC_BUSY`.
+    pub const MT_WFDMA_EXT_CSR_HIF_MISC_BUSY: u32 = 1 << 0;
+    /// `MT_PCIE_MAC_INT_ENABLE` (`MT_PCIE_MAC(0x188)`).
+    pub const MT_PCIE_MAC_INT_ENABLE: u32 = 0x7403_0188;
+    /// `MT_PCIE1_MAC_INT_ENABLE` (MT7915).
+    pub const MT_PCIE1_MAC_INT_ENABLE: u32 = 0x7402_0188;
+    /// `MT_PCIE1_MAC_INT_ENABLE_MT7916`.
+    pub const MT_PCIE1_MAC_INT_ENABLE_MT7916: u32 = 0x7409_0188;
+    /// `MT_SWDEF_MODE` on MT7915 (`SWDEF_BASE_ADDR` 0x41f200 + 0x3c).
+    pub const MT7915_SWDEF_MODE: u32 = 0x0041_f23c;
+    /// `MT_SWDEF_MODE` on MT7916 (0x411400 + 0x3c).
+    pub const MT7916_SWDEF_MODE: u32 = 0x0041_143c;
+    /// `MT_SWDEF_NORMAL_MODE`.
+    pub const MT_SWDEF_NORMAL_MODE: u32 = 0;
+    /// `MT_HW_BOUND`: bit 5 is DBDC on MT7915 (`mt7915_band_config()`).
+    pub const MT_HW_BOUND_DBDC: u32 = 1 << 5;
+    /// `MT_MCU_DUMMY_RANDOM` (`mt7915_wfsys_reset()`).
+    pub const MT_MCU_DUMMY_RANDOM: u32 = 0xffff;
+    /// `MT_MCU_DUMMY_DEFAULT`: the ROM writes it back after a reset.
+    pub const MT_MCU_DUMMY_DEFAULT: u32 = 0xffff_0000;
+}
+
+/// Connac3 (MT7925) chip-space addresses (`mt792x_regs.h`).
+pub mod connac3_chip {
+    /// `MT_HW_EMI_CTL`.
+    pub const MT_HW_EMI_CTL: u32 = 0x1801_1100;
+    /// `MT_HW_EMI_CTL_SLPPROT_EN`.
+    pub const MT_HW_EMI_CTL_SLPPROT_EN: u32 = 1 << 1;
+    /// `MT_UWFDMA0_GLO_CFG_EXT1`.
+    pub const MT_UWFDMA0_GLO_CFG_EXT1: u32 = 0x7c02_42b4;
+    /// MT7928 `MT_PCIE_MAC_INT_ENABLE` (`MT7928_PCIE_MAC(0x188)`).
+    pub const MT7928_PCIE_MAC_INT_ENABLE: u32 = 0x7404_0188;
+    /// MT7928 `MT_PCIE_MAC_PM`.
+    pub const MT7928_PCIE_MAC_PM: u32 = 0x7404_0194;
+    /// `MT_DMASHDL_LITE_BASE` (MT7928).
+    pub const MT_DMASHDL_LITE_BASE: u32 = 0x2002_6200;
+}
+
+/// MT7927's combo-chip registers (`mt792x_regs.h`, BAR offsets: an
+/// MT7925-family BAR decodes 2 MiB directly).
+pub mod mt7927 {
+    /// `MT7927_CBINFRA_RGU_WF_RST_WF_SUBSYS`.
+    pub const CBINFRA_RGU_WF_RST_WF_SUBSYS: u32 = 1 << 4;
+    /// `MT7927_MCU_IDLE_VALUE`: `MT7927_ROMCODE_INDEX` once the ROM idles.
+    pub const MCU_IDLE_VALUE: u32 = 0x1d1e;
+    /// `MT7927_PCIE2AP_REMAP_WF_0_54_MASK`.
+    pub const PCIE2AP_REMAP_WF_0_54_MASK: u32 = 0xffff;
+    /// `MT7927_PCIE2AP_REMAP_WF_0_54_VAL`.
+    pub const PCIE2AP_REMAP_WF_0_54_VAL: u32 = 0x1807;
+    /// `MT7927_SEMA_OWN_STA`: read through the remap before the reset.
+    pub const SEMA_OWN_STA: usize = 0x40000;
+    /// `MT7927_SEMA_OWN_STA_REP`: read through the remap after it.
+    pub const SEMA_OWN_STA_REP: usize = 0x40400;
+}
+
+/// MT7928's `MT_WFDMA0_GLO_CFG_EXT0` and `GLO_CFG` values
+/// (`mt792x_dma_enable()`'s `is_mt7928()` branch).
+pub mod mt7928 {
+    use super::GloCfg;
+
+    /// `MT_WFDMA0_GLO_CFG`, written whole: `DMA_SIZE` 1, `ADDR_EXT_EN`,
+    /// `CSR_LBK_RX_Q_SEL_EN`, no `OMIT_RX_INFO_PFET2`.
+    pub const GLO_CFG: GloCfg = GloCfg(
+        (1 << 6)
+            | (1 << 12)
+            | (1 << 30)
+            | (1 << 28)
+            | (1 << 4)
+            | (1 << 11)
+            | (1 << 13)
+            | (1 << 15)
+            | (1 << 26)
+            | (1 << 20),
+    );
+    /// `MT_WFDMA0_GLO_CFG_EXT0`: `MEM_ARB_LOCK_EN`, `TX_DMASHDL_LITE_EN`,
+    /// `RX_WB_KEEP_RSVD`, `BID_CHECK_BYPASS_EN`, `RX_INFO_WB_EN`,
+    /// `AXI_AWUSER_LOCK_EN`, `MAX_PREFETCH_CNT` 3, `MEM_BST_SIZE` 3,
+    /// `AXI_AW_OUTSTANDING_NUM` 8.
+    pub const GLO_CFG_EXT0: u32 = (1 << 4)
+        | (1 << 7)
+        | (1 << 10)
+        | (1 << 22)
+        | (1 << 23)
+        | (1 << 29)
+        | 3
+        | (3 << 2)
+        | (8 << 24);
+    /// `MT_WFDMA0_GLO_CFG_EXT0_CSR_TX_DMASHDL_LITE_EN`.
+    pub const TX_DMASHDL_LITE_EN: u32 = 1 << 7;
+    /// `MT_WFDMA0_WPDMA_PAUSE_RXQ_THxx`: low and high thresholds 2.
+    pub const RXQ_TH: u32 = 2 | (2 << 16);
+    /// `mt7928_dma_shdl_lite_init()`'s `q2group[]`.
+    pub const Q2GROUP: [u32; 8] = [
+        0x0400_0000,
+        0x0401_0101,
+        0x0402_0202,
+        0x0403_0303,
+        0x0000_0005,
+        0x0000_0005,
+        0x0000_0000,
+        0x0000_0005,
+    ];
+    /// `DMASHDL_LITE_GROUP_NUM`.
+    pub const GROUP_NUM: usize = 64;
+    /// The quota of group `g`: groups 0..=5 `max 0x3f0, min 0x10`, group 15
+    /// `max 0x30`, the rest 0.
+    #[must_use]
+    pub const fn group_quota(g: usize) -> u32 {
+        match g {
+            0..=5 => (0x3f0 << 16) | 0x10,
+            15 => 0x30 << 16,
+            _ => 0,
+        }
+    }
+}
+
+bitfield! {
+    /// `MT_TOP_PWR_CTRL` (MT7915).
+    pub struct TopPwr(u32) {
+        /// `MT_TOP_PWR_SW_RST`: low holds the subsystem in reset (software
+        /// control).
+        SW_RST: [0],
+        /// `MT_TOP_PWR_SW_PWR_ON`.
+        SW_PWR_ON: [2..4],
+        /// `MT_TOP_PWR_HW_CTRL`: back to hardware control.
+        HW_CTRL: [4],
+        /// `MT_TOP_PWR_PWR_ON`.
+        PWR_ON: [7],
+        /// `MT_TOP_PWR_KEY`'s field: writes count only with `0x5746` here.
+        KEY: [16..32],
+    }
+}
+
+/// `MT_TOP_PWR_KEY`'s value.
+pub const MT_TOP_PWR_KEY: u32 = 0x5746;
+
+bitfield! {
+    /// `MT_MCU_INT_EVENT`: the host's side of the SER handshake.
+    pub struct McuIntEvent(u32) {
+        /// `MT_MCU_INT_EVENT_DMA_STOPPED`.
+        DMA_STOPPED: [0],
+        /// `MT_MCU_INT_EVENT_DMA_INIT`.
+        DMA_INIT: [1],
+        /// `MT_MCU_INT_EVENT_SER_TRIGGER`.
+        SER_TRIGGER: [2],
+        /// `MT_MCU_INT_EVENT_RESET_DONE`.
+        RESET_DONE: [3],
+    }
+}
+
+/// `MT_TOP_MISC_FW_STATE` values (`enum` in `mt76_connac_mcu.h`).
+pub mod fw_state {
+    /// `FW_STATE_INITIAL`.
+    pub const INITIAL: u32 = 0;
+    /// `FW_STATE_FW_DOWNLOAD`: the ROM waits for a download.
+    pub const FW_DOWNLOAD: u32 = 1;
+    /// `FW_STATE_RDY`: WM and WA run.
+    pub const RDY: u32 = 7;
+}
+
+/// The MT7915-family BAR0 offsets beside the WFDMA0 block they share with
+/// [`MT76`] (`mt7915/regs.h`, `mt7915_reg[]`, `mt7916_reg[]`).
+pub mod ap {
+    hw::regs! {
+        /// BAR0 of an MT7915 or MT7916 function: both WFDMA engines and
+        /// their PCIe1 copies, the extended CSR block (interrupts,
+        /// `MT_PCIE_RECOG_ID`), the MCU's software-interrupt registers
+        /// and the remap selectors.
+        pub map MT7915 {
+            /// `MT_MCU_WFDMA0_DUMMY_CR`: the ROM's reset handshake.
+            MT_MCU_WFDMA0_DUMMY_CR: u32 = 0x2120, unordered;
+            /// MT7916 `MT_MCU_INT_EVENT` (`INT_MCU_CMD_EVENT`).
+            MT7916_MCU_INT_EVENT: u32 = 0x2108, unordered;
+            /// MT7915 `MT_MCU_INT_EVENT`.
+            MT7915_MCU_INT_EVENT: u32 = 0x3108, unordered;
+            /// MT7916 `MT_HIF_REMAP_L2_MT7916`.
+            MT7916_HIF_REMAP_L2: u32 = 0x1b8, unordered;
+            /// The MT7916 L2 window (`MT_HIF_REMAP_BASE_L2_MT7916`).
+            MT7916_HIF_REMAP_WINDOW_L2: u32 = 0x40000, region, unordered;
+            /// `MT_WFDMA0_RST`.
+            MT_WFDMA0_RST: u32 = 0xd4100;
+            /// `MT_WFDMA0_BUSY_ENA`.
+            MT_WFDMA0_BUSY_ENA: u32 = 0xd413c, unordered;
+            /// MT7916 `MT_MCU_CMD` (`INT_MCU_CMD_SOURCE`).
+            MT7916_MCU_CMD: u32 = 0xd41f0, unordered;
+            /// `MT_WFDMA0_MCU_HOST_INT_ENA`: the WM/WA watchdog interrupt gate.
+            MT_WFDMA0_MCU_HOST_INT_ENA: u32 = 0xd41f4, unordered;
+            /// MT7916 `MT_INT_SOURCE_CSR`.
+            MT7916_INT_SOURCE_CSR: u32 = 0xd4200, unordered;
+            /// MT7916 `MT_INT_MASK_CSR`.
+            MT7916_INT_MASK_CSR: u32 = 0xd4204, unordered;
+            /// `MT_WFDMA0_GLO_CFG`.
+            MT_WFDMA0_GLO_CFG: u32 = 0xd4208;
+            /// `MT_WFDMA0_RST_DTX_PTR`.
+            MT_WFDMA0_RST_DTX_PTR: u32 = 0xd420c;
+            /// `MT_WFDMA0_PRI_DLY_INT_CFG0` .. `CFG2`.
+            MT_WFDMA0_PRI_DLY_INT_CFG: u32 = 0xd42f0, array(3, 4), unordered;
+            /// WFDMA0 ring blocks (transmit).
+            MT_WFDMA0_TX_RING: u32 = 0xd4300, array(128, 4);
+            /// WFDMA0 ring blocks (receive).
+            MT_WFDMA0_RX_RING: u32 = 0xd4500, array(32, 4);
+            /// WFDMA0 prefetch (`MT_TXQ_EXT_CTRL`, `MT_RXQ_BAND1_CTRL`).
+            MT_WFDMA0_EXT_CTRL: u32 = 0xd4600, array(48, 4), unordered;
+            /// `MT_WFDMA1_RST`.
+            MT_WFDMA1_RST: u32 = 0xd5100;
+            /// `MT_WFDMA1_BUSY_ENA`.
+            MT_WFDMA1_BUSY_ENA: u32 = 0xd513c, unordered;
+            /// MT7915 `MT_MCU_CMD` (`INT_MCU_CMD_SOURCE`).
+            MT7915_MCU_CMD: u32 = 0xd51f0, unordered;
+            /// `MT_WFDMA1_GLO_CFG`.
+            MT_WFDMA1_GLO_CFG: u32 = 0xd5208;
+            /// `MT_WFDMA1_RST_DTX_PTR`.
+            MT_WFDMA1_RST_DTX_PTR: u32 = 0xd520c;
+            /// `MT_WFDMA1_PRI_DLY_INT_CFG0`.
+            MT_WFDMA1_PRI_DLY_INT_CFG0: u32 = 0xd52f0, unordered;
+            /// WFDMA1 ring blocks (transmit).
+            MT_WFDMA1_TX_RING: u32 = 0xd5300, array(128, 4);
+            /// WFDMA1 ring blocks (receive).
+            MT_WFDMA1_RX_RING: u32 = 0xd5500, array(32, 4);
+            /// WFDMA1 prefetch.
+            MT_WFDMA1_EXT_CTRL: u32 = 0xd5600, array(48, 4), unordered;
+            /// MT7915 `MT_INT_SOURCE_CSR`.
+            MT7915_INT_SOURCE_CSR: u32 = 0xd7010, unordered;
+            /// MT7915 `MT_INT_MASK_CSR`.
+            MT7915_INT_MASK_CSR: u32 = 0xd7014, unordered;
+            /// MT7915 `MT_INT1_SOURCE_CSR` (the second PCIe function's).
+            MT7915_INT1_SOURCE_CSR: u32 = 0xd7088, unordered;
+            /// MT7915 `MT_INT1_MASK_CSR`.
+            MT7915_INT1_MASK_CSR: u32 = 0xd708c, unordered;
+            /// `MT_PCIE_RECOG_ID`: pairs the two PCIe functions.
+            MT_PCIE_RECOG_ID: u32 = 0xd7090, unordered;
+            /// The PCIe1 copy of WFDMA0 (`MT_WFDMA0_PCIE1_BASE` 0xd8000).
+            MT_WFDMA0_PCIE1: u32 = 0xd8000, region;
+            /// MT7916 `MT_INT1_SOURCE_CSR`.
+            MT7916_INT1_SOURCE_CSR: u32 = 0xd8200, unordered;
+            /// MT7916 `MT_INT1_MASK_CSR`.
+            MT7916_INT1_MASK_CSR: u32 = 0xd8204, unordered;
+            /// The PCIe1 copy of WFDMA1 (`MT_WFDMA1_PCIE1_BASE` 0xd9000).
+            MT_WFDMA1_PCIE1: u32 = 0xd9000, region;
+            /// The L1 window (`MT_HIF_REMAP_BASE_L1` 0xe0000).
+            MT_HIF_REMAP_WINDOW_L1: u32 = 0xe0000, region, unordered;
+            /// MT7916 `MT_HIF_REMAP_L1_MT7916`.
+            MT7916_HIF_REMAP_L1: u32 = 0xfe260, unordered;
+            /// MT7915 `MT_HIF_REMAP_L1`.
+            MT7915_HIF_REMAP_L1: u32 = 0xf11ac, unordered;
+            /// MT7915 `MT_HIF_REMAP_L2`.
+            MT7915_HIF_REMAP_L2: u32 = 0xf11b0, unordered;
+        }
+    }
+
+    /// `MT_PCIE_RECOG_ID_MASK`.
+    pub const MT_PCIE_RECOG_ID_MASK: u32 = 0x7fff_ffff;
+    /// `MT_PCIE_RECOG_ID_SEM`.
+    pub const MT_PCIE_RECOG_ID_SEM: u32 = 1 << 31;
+    /// `MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0)`: where the second function's
+    /// copy of a WFDMA register is (`hif1_ofs`).
+    pub const HIF1_OFS: usize = 0x4000;
 }
 
 #[cfg(test)]

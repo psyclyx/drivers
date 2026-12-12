@@ -41,6 +41,9 @@ fn main() {
         event_ring: sim.alloc(sz[4], 16),
         event_bufs: sim.alloc(sz[5], 16),
         wa_events: Some((sim.alloc(sz[6], 16), sim.alloc(sz[7], 16))),
+        wa_cmds: None,
+        main_wa_events: None,
+        band1_wa_events: None,
     };
     let mut ctrl = Controller::new(sim.mmio(), bufs, config).expect("attach");
     ctrl.init_pci(&pci);
@@ -49,11 +52,8 @@ fn main() {
     let mut rx = RxRing::new(sim.alloc(32 * 16, 16), sim.mmio(), l.rx_data.regs(), 32).unwrap();
     let rx_bufs = sim.alloc(32 * 2048, 16);
     let (patch, ram) = firmware_files();
-    let fw = Firmware {
-        patch: &patch,
-        ram: &ram,
-    };
-    sim.run(ctrl.start(&sim, &mut tx, &mut rx, &fw))
+    let fw = Firmware::new(&patch, &ram);
+    sim.run(ctrl.start(&sim, &mut tx, &mut rx, None, &fw))
         .expect("start");
     let det = *ctrl.detected();
     println!(
@@ -123,7 +123,7 @@ fn main() {
         ctrl.escalation(&e)
     );
     assert_eq!(ctrl.escalation(&e), Escalation::Reset);
-    sim.run(ctrl.recover(&sim, &mut tx, &mut rx, &fw))
+    sim.run(ctrl.recover(&sim, &mut tx, &mut rx, None, &fw))
         .expect("recover");
     post(&mut rx);
     println!(

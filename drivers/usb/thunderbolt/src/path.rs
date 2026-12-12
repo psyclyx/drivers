@@ -16,7 +16,7 @@ use crate::ctl::Ctl;
 use crate::ctrl::Timeouts;
 use crate::error::{Error, Invalid, Result, Wait};
 use crate::topology::{PortRef, TB_PATH_MAX_HOPS, Topology};
-use crate::wire::config::{HOP_DWORDS, Hop};
+use crate::wire::config::{ADP_CS_4, AdpCs4, HOP_DWORDS, Hop};
 use crate::wire::ctl::Space;
 use crate::wire::route::Route;
 
@@ -84,6 +84,9 @@ pub struct PathHop {
     pub next_hop: u16,
     /// Initial credits.
     pub initial_credits: u8,
+    /// Non-flow-controlled credits added to the input adapter while the
+    /// path is active (`nfc_credits`, DisplayPort video).
+    pub nfc_credits: u16,
     /// Power-management packets (`pm_support`).
     pub pm_support: bool,
 }
@@ -94,6 +97,7 @@ const NO_HOP: PathHop = PathHop {
     out_port: PortRef::new(0, 0),
     next_hop: 0,
     initial_credits: 0,
+    nfc_credits: 0,
     pm_support: false,
 };
 
@@ -138,14 +142,17 @@ impl Path {
     }
 
     /// `tb_path_alloc()` from `src` (input HopID `src_hop`) to `dst`
-    /// (output HopID `dst_hop`), single-lane: every adapter on the way
-    /// gets its HopIDs. On failure nothing stays allocated.
+    /// (output HopID `dst_hop`): every adapter on the way gets its HopIDs.
+    /// Across a dual link that is not bonded the path takes lane
+    /// `link_nr` (0 primary, 1 secondary); a bonded link always uses its
+    /// primary lane. On failure nothing stays allocated.
     pub fn alloc<const R: usize, const P: usize>(
         topo: &mut Topology<R, P>,
         src: PortRef,
         src_hop: u16,
         dst: PortRef,
         dst_hop: u16,
+        link_nr: u8,
     ) -> Result<Self> {
         let mut ports = [PortRef::new(0, 0); 2 * TB_PATH_MAX_HOPS];
         let n = topo
@@ -157,7 +164,7 @@ impl Path {
         let mut path = Self::EMPTY;
         let mut in_hop = src_hop;
         for i in 0..n / 2 {
-            let (in_port, out_port) = (ports[2 * i], ports[2 * i + 1]);
+            let (in_port, out_port) = lanes(topo, ports[2 * i], ports[2 * i + 1], link_nr);
             let got = topo
                 .port_mut(in_port)
                 .and_then(|p| p.alloc_hopid(true, in_hop, Some(in_hop)));
@@ -172,6 +179,7 @@ impl Path {
                 out_port: in_port,
                 next_hop: u16::MAX,
                 initial_credits: 0,
+                nfc_credits: 0,
                 pm_support: false,
             };
             path.len = (i + 1) as u8;
@@ -225,6 +233,32 @@ impl Path {
             .iter()
             .any(|h| h.in_port == port || h.out_port == port)
     }
+}
+
+/// The lane a hop really enters and leaves by (`tb_path_alloc()`): when
+/// the link is not bonded the adapter of lane `link_nr`; from a
+/// non-bonded into a bonded link the primary lane.
+fn lanes<const R: usize, const P: usize>(
+    topo: &Topology<R, P>,
+    mut in_port: PortRef,
+    mut out_port: PortRef,
+    link_nr: u8,
+) -> (PortRef, PortRef) {
+    let info = |p: PortRef| topo.port(p).map(|x| (x.bonded, x.dual, x.link_nr));
+    let in_bonded = if let Some((bonded, Some(dual), nr)) = info(in_port) {
+        if !bonded && nr != link_nr {
+            in_port = PortRef::new(in_port.router, dual);
+        }
+        bonded
+    } else {
+        info(in_port).is_some_and(|(b, _, _)| b)
+    };
+    if let Some((bonded, Some(dual), nr)) = info(out_port)
+        && ((!in_bonded && bonded && nr != 0) || (!bonded && nr != link_nr))
+    {
+        out_port = PortRef::new(out_port.router, dual);
+    }
+    (in_port, out_port)
 }
 
 fn no_hopid<const R: usize, const P: usize>(topo: &Topology<R, P>, p: PortRef) -> Error {
@@ -304,13 +338,14 @@ where
 /// routers, read path config space before write"), then write it valid
 /// with the path's settings. Ingress flow control, ingress shared
 /// buffering and initial credits are programmed only on lane adapters and
-/// pre-USB4 routers (vendor defined on USB4 protocol adapters). On a
-/// failure the hops written so far are torn down again.
+/// pre-USB4 routers (vendor defined on USB4 protocol adapters). Before
+/// the hops, each hop's non-flow-controlled credits are added to its input
+/// adapter, last hop first. On a failure what was written is undone.
 pub async fn activate<H, M, D, const R: usize, const P: usize>(
     hal: &H,
     ctl: &mut Ctl<M, D>,
     t: &Timeouts,
-    topo: &Topology<R, P>,
+    topo: &mut Topology<R, P>,
     path: &mut Path,
 ) -> Result<()>
 where
@@ -321,12 +356,23 @@ where
     if path.activated {
         return Err(Invalid::State.into());
     }
-    // Counters (`in_counter_index`) and NFC credits are never used by
-    // PCIe or USB3 paths; nothing to clear or add.
+    // Counters (`in_counter_index`) are never used by these paths.
     let n = path.hops().len();
+    for i in (0..n).rev() {
+        let ph = path.hops()[i];
+        if let Err(e) = add_nfc_credits(hal, ctl, topo, ph.in_port, i32::from(ph.nfc_credits)).await
+        {
+            let d = deallocate_nfc(hal, ctl, topo, path, i + 1).await;
+            return Err(if matches!(d, Err(Error::Gone)) {
+                Error::Gone
+            } else {
+                e
+            });
+        }
+    }
     for i in 0..n {
         let ph = path.hops()[i];
-        let r = hop_write(hal, ctl, t, topo, path, i, ph).await;
+        let r = hop_write(hal, ctl, t, &*topo, path, i, ph).await;
         if let Err(e) = r {
             path.activated = true;
             let d = deactivate(hal, ctl, t, topo, path).await;
@@ -407,15 +453,16 @@ where
         .await
 }
 
-/// Clear every hop of `path` (`tb_path_deactivate()`). Linux warns about
-/// a hop that fails (other than an adapter with no configuration space)
-/// and goes on; here each failure is an ignored result, except a vanished
-/// NHI, which is returned.
+/// Clear every hop of `path` and give back its non-flow-controlled
+/// credits (`tb_path_deactivate()`). Linux warns about a hop that fails
+/// (other than an adapter with no configuration space) and goes on; here
+/// each failure is an ignored result, except a vanished NHI, which is
+/// returned.
 pub async fn deactivate<H, M, D, const R: usize, const P: usize>(
     hal: &H,
     ctl: &mut Ctl<M, D>,
     t: &Timeouts,
-    topo: &Topology<R, P>,
+    topo: &mut Topology<R, P>,
     path: &mut Path,
 ) -> Result<()>
 where
@@ -429,7 +476,7 @@ where
     }
     for i in 0..path.hops().len() {
         let ph = path.hops()[i];
-        let Ok((route, lane_or_legacy)) = locate(topo, ph.in_port) else {
+        let Ok((route, lane_or_legacy)) = locate(&*topo, ph.in_port) else {
             continue;
         };
         let port = ph.in_port.port;
@@ -446,7 +493,74 @@ where
         .await;
         tolerate(hal, Wait::Teardown { route, port }, r)?;
     }
+    deallocate_nfc(hal, ctl, topo, path, 0).await?;
     path.activated = false;
+    Ok(())
+}
+
+/// `tb_port_add_nfc_credits()`: add `credits` (negative: remove, never
+/// below zero) to the NFC buffers of adapter `p` in `ADP_CS_4`, and to
+/// the cached header. Nothing for 0, an unplugged router, or a USB4
+/// protocol adapter (USB4 programs NFC buffers on lane adapters only).
+async fn add_nfc_credits<H, M, D, const R: usize, const P: usize>(
+    hal: &H,
+    ctl: &mut Ctl<M, D>,
+    topo: &mut Topology<R, P>,
+    p: PortRef,
+    credits: i32,
+) -> Result<()>
+where
+    H: Hal + ?Sized,
+    M: Mmio,
+    D: DmaBuffer,
+{
+    let Some(r) = topo.get(p.router) else {
+        return Ok(());
+    };
+    let Some(port) = r.port(p.port) else {
+        return Ok(());
+    };
+    if credits == 0 || r.unplugged || (r.is_usb4() && !port.is_lane()) {
+        return Ok(());
+    }
+    let route = r.route;
+    let cs4 = AdpCs4(port.header.nfc_credits);
+    let nfc = i64::from(cs4.get(AdpCs4::NFC_BUFFERS));
+    let next = u32::try_from((nfc + i64::from(credits).max(-nfc)).clamp(0, 0x3ff)).unwrap_or(0);
+    let w = cs4.with(AdpCs4::NFC_BUFFERS, next).raw();
+    if let Some(port) = topo.port_mut(p) {
+        port.header.nfc_credits = w;
+    }
+    ctl.write(hal, route, Space::Port, p.port, ADP_CS_4, &[w])
+        .await
+}
+
+/// `__tb_path_deallocate_nfc()` from hop `first` on: each failure is what
+/// Linux warns about, except a vanished NHI.
+async fn deallocate_nfc<H, M, D, const R: usize, const P: usize>(
+    hal: &H,
+    ctl: &mut Ctl<M, D>,
+    topo: &mut Topology<R, P>,
+    path: &Path,
+    first: usize,
+) -> Result<()>
+where
+    H: Hal + ?Sized,
+    M: Mmio,
+    D: DmaBuffer,
+{
+    for h in path.hops().iter().skip(first) {
+        let r = add_nfc_credits(hal, ctl, topo, h.in_port, -i32::from(h.nfc_credits)).await;
+        let route = topo.get(h.in_port.router).map_or(Route::ROOT, |r| r.route);
+        tolerate(
+            hal,
+            Wait::Teardown {
+                route,
+                port: h.in_port.port,
+            },
+            r,
+        )?;
+    }
     Ok(())
 }
 
