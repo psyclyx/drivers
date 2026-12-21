@@ -1,0 +1,41 @@
+[package]
+name = "pure-cs35l41"
+description = "Cirrus Logic CS35L41 smart amplifier with SPI and HALO speaker protection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "cs35l41"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+serial-audio.workspace = true
+cirrus-dsp.workspace = true
+spi.workspace = true
+gpio.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+cs35l41-model.workspace = true
+cirrus-dsp-model.workspace = true
+spi-model.workspace = true
+exynos-pinctrl.workspace = true
+exynos-pinctrl-model.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

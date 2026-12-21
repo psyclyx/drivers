@@ -1,0 +1,29 @@
+[package]
+name = "pure-cs35l41-model"
+description = "Device model for pure-cs35l41"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "cs35l41_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-cs35l41"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+cs35l41.workspace = true
+cirrus-dsp.workspace = true
+cirrus-dsp-model.workspace = true
+spi.workspace = true
+
+[dev-dependencies]
+spi-model.workspace = true
+
+[lints]
+workspace = true

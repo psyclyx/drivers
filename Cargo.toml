@@ -293,6 +293,8 @@ members = [
   "drivers/sound/cirrus-dsp/model",
   "drivers/display/qcom-wled",
   "drivers/display/qcom-wled/model",
+  "drivers/sound/cs35l41",
+  "drivers/sound/cs35l41/model",
   "drivers/platform/gs-mailbox",
   "drivers/platform/gs-mailbox/model",
   "drivers/security/google-gsa",
@@ -938,6 +940,8 @@ cirrus-dsp = { package = "pure-cirrus-dsp", path = "drivers/sound/cirrus-dsp" }
 cirrus-dsp-model = { package = "pure-cirrus-dsp-model", path = "drivers/sound/cirrus-dsp/model" }
 qcom-wled = { package = "pure-qcom-wled", path = "drivers/display/qcom-wled" }
 qcom-wled-model = { package = "pure-qcom-wled-model", path = "drivers/display/qcom-wled/model" }
+cs35l41 = { package = "pure-cs35l41", path = "drivers/sound/cs35l41" }
+cs35l41-model = { package = "pure-cs35l41-model", path = "drivers/sound/cs35l41/model" }
 gs-mailbox = { package = "pure-gs-mailbox", path = "drivers/platform/gs-mailbox" }
 gs-mailbox-model = { package = "pure-gs-mailbox-model", path = "drivers/platform/gs-mailbox/model" }
 google-gsa = { package = "pure-google-gsa", path = "drivers/security/google-gsa" }
