@@ -1,0 +1,25 @@
+[package]
+name = "pure-exynos-dsim-model"
+description = "Device model for pure-exynos-dsim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_dsim_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-dsim"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-dsim.workspace = true
+dsi.workspace = true
+dsi-model.workspace = true
+
+[lints]
+workspace = true
