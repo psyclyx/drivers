@@ -1,0 +1,28 @@
+[package]
+name = "pure-exynos-g2d-model"
+description = "Device model for pure-exynos-g2d"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "exynos_g2d_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-g2d"
+
+[dependencies]
+smccc.workspace = true
+smccc-model.workspace = true
+hw.workspace = true
+sim.workspace = true
+exynos-g2d.workspace = true
+blit.workspace = true
+blit-model.workspace = true
+exynos-color.workspace = true
+
+[lints]
+workspace = true

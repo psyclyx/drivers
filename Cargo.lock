@@ -2255,6 +2255,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-g2d"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-afbc",
+ "pure-blit",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-exynos-bts",
+ "pure-exynos-cmu",
+ "pure-exynos-cmu-model",
+ "pure-exynos-color",
+ "pure-exynos-dpp",
+ "pure-exynos-dpp-model",
+ "pure-exynos-g2d-model",
+ "pure-fb",
+ "pure-gs-dvfs",
+ "pure-gs-dvfs-model",
+ "pure-gs-secure-buffer",
+ "pure-gs-secure-buffer-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-interconnect-model",
+ "pure-probe",
+ "pure-sbwc",
+ "pure-scanout",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+ "pure-video",
+]
+
+[[package]]
+name = "pure-exynos-g2d-model"
+version = "0.1.0"
+dependencies = [
+ "pure-blit",
+ "pure-blit-model",
+ "pure-exynos-color",
+ "pure-exynos-g2d",
+ "pure-hw",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+]
+
+[[package]]
 name = "pure-exynos-gnss"
 version = "0.1.0"
 dependencies = [

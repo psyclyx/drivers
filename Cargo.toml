@@ -551,6 +551,8 @@ members = [
   "drivers/misc/google-eh/model",
   "drivers/pci/s51xx-pcie",
   "drivers/pci/s51xx-pcie/model",
+  "drivers/display/exynos-g2d",
+  "drivers/display/exynos-g2d/model",
   "drivers/net/rmnet",
   "drivers/net/rmnet/model",
   "drivers/security/trusty-smc",
@@ -1258,6 +1260,8 @@ google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
 google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
 s51xx-pcie = { package = "pure-s51xx-pcie", path = "drivers/pci/s51xx-pcie" }
 s51xx-pcie-model = { package = "pure-s51xx-pcie-model", path = "drivers/pci/s51xx-pcie/model" }
+exynos-g2d = { package = "pure-exynos-g2d", path = "drivers/display/exynos-g2d" }
+exynos-g2d-model = { package = "pure-exynos-g2d-model", path = "drivers/display/exynos-g2d/model" }
 rmnet = { package = "pure-rmnet", path = "drivers/net/rmnet" }
 rmnet-model = { package = "pure-rmnet-model", path = "drivers/net/rmnet/model" }
 trusty-smc = { package = "pure-trusty-smc", path = "drivers/security/trusty-smc" }
