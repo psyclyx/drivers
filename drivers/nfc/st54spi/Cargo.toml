@@ -1,0 +1,40 @@
+[package]
+name = "pure-st54spi"
+description = "ST54 secure-element SPI transport, pin ownership and timed resets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "st54spi"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+gpio.workspace = true
+nfc.workspace = true
+iso7816.workspace = true
+spi.workspace = true
+
+[dev-dependencies]
+exynos-pinctrl.workspace = true
+exynos-pinctrl-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+st54spi-model.workspace = true
+spi-model.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -7124,6 +7124,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-st54spi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-exynos-pinctrl",
+ "pure-exynos-pinctrl-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-iso7816",
+ "pure-nfc",
+ "pure-probe",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+ "pure-st54spi-model",
+]
+
+[[package]]
+name = "pure-st54spi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-iso7816",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+ "pure-st54spi",
+]
+
+[[package]]
 name = "pure-syscon"
 version = "0.1.0"
 dependencies = [

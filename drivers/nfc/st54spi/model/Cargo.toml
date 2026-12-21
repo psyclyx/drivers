@@ -1,0 +1,31 @@
+[package]
+name = "pure-st54spi-model"
+description = "Device model for pure-st54spi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "st54spi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-st54spi"
+
+[dependencies]
+hw.workspace = true
+st54spi.workspace = true
+gpio.workspace = true
+iso7816.workspace = true
+spi.workspace = true
+spi-model.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+
+[lints]
+workspace = true

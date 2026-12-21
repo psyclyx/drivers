@@ -473,6 +473,8 @@ members = [
   "drivers/media/qcom-vidc/model",
   "drivers/security/qcom-qce",
   "drivers/security/qcom-qce/model",
+  "drivers/nfc/st54spi",
+  "drivers/nfc/st54spi/model",
   "drivers/clock/exynos-cmu",
   "drivers/clock/exynos-cmu/model",
   "drivers/thermal/cp-thermal",
@@ -1092,6 +1094,8 @@ qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
 qcom-qce-model = { package = "pure-qcom-qce-model", path = "drivers/security/qcom-qce/model" }
+st54spi = { package = "pure-st54spi", path = "drivers/nfc/st54spi" }
+st54spi-model = { package = "pure-st54spi-model", path = "drivers/nfc/st54spi/model" }
 exynos-cmu = { package = "pure-exynos-cmu", path = "drivers/clock/exynos-cmu" }
 exynos-cmu-model = { package = "pure-exynos-cmu-model", path = "drivers/clock/exynos-cmu/model" }
 cp-thermal = { package = "pure-cp-thermal", path = "drivers/thermal/cp-thermal" }
