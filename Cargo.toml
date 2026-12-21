@@ -501,6 +501,8 @@ members = [
   "drivers/net/qcom-gsi/model",
   "drivers/security/qcom-hwkm",
   "drivers/security/qcom-hwkm/model",
+  "drivers/uwb/qm35",
+  "drivers/uwb/qm35/model",
   "drivers/media/qcom-vidc",
   "drivers/media/qcom-vidc/model",
   "drivers/security/qcom-qce",
@@ -1186,6 +1188,8 @@ qcom-gsi = { package = "pure-qcom-gsi", path = "drivers/net/qcom-gsi" }
 qcom-gsi-model = { package = "pure-qcom-gsi-model", path = "drivers/net/qcom-gsi/model" }
 qcom-hwkm = { package = "pure-qcom-hwkm", path = "drivers/security/qcom-hwkm" }
 qcom-hwkm-model = { package = "pure-qcom-hwkm-model", path = "drivers/security/qcom-hwkm/model" }
+qm35 = { package = "pure-qm35", path = "drivers/uwb/qm35" }
+qm35-model = { package = "pure-qm35-model", path = "drivers/uwb/qm35/model" }
 qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }

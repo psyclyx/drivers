@@ -1,0 +1,29 @@
+[package]
+name = "pure-qm35-model"
+description = "Device model for pure-qm35"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qm35_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qm35"
+
+[dependencies]
+hw.workspace = true
+qm35.workspace = true
+gpio.workspace = true
+spi.workspace = true
+spi-model.workspace = true
+uci.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true
