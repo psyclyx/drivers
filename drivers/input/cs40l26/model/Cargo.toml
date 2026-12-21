@@ -1,0 +1,27 @@
+[package]
+name = "pure-cs40l26-model"
+description = "Device model for pure-cs40l26"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "cs40l26_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-cs40l26"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+cs40l26.workspace = true
+cirrus-dsp.workspace = true
+cirrus-dsp-model.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+
+[lints]
+workspace = true

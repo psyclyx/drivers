@@ -1,0 +1,44 @@
+[package]
+name = "pure-cs40l26"
+description = "Cirrus Logic CS40L26 and CS40L27 haptics with HALO firmware and ASP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "cs40l26"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+serial-audio.workspace = true
+cirrus-dsp.workspace = true
+i2c.workspace = true
+gpio.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+cs40l26-model.workspace = true
+cirrus-dsp-model.workspace = true
+i2c-model.workspace = true
+cs35l41.workspace = true
+cs35l41-model.workspace = true
+exynos-pinctrl.workspace = true
+exynos-pinctrl-model.workspace = true
+spi-model.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

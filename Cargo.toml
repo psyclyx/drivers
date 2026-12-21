@@ -301,6 +301,8 @@ members = [
   "drivers/security/google-gsa/model",
   "drivers/platform/google-aoc",
   "drivers/platform/google-aoc/model",
+  "drivers/input/cs40l26",
+  "drivers/input/cs40l26/model",
   "drivers/storage/qcom-ice",
   "drivers/storage/qcom-ice/model",
   "drivers/platform/qcom-ipcc",
@@ -948,6 +950,8 @@ google-gsa = { package = "pure-google-gsa", path = "drivers/security/google-gsa"
 google-gsa-model = { package = "pure-google-gsa-model", path = "drivers/security/google-gsa/model" }
 google-aoc = { package = "pure-google-aoc", path = "drivers/platform/google-aoc" }
 google-aoc-model = { package = "pure-google-aoc-model", path = "drivers/platform/google-aoc/model" }
+cs40l26 = { package = "pure-cs40l26", path = "drivers/input/cs40l26" }
+cs40l26-model = { package = "pure-cs40l26-model", path = "drivers/input/cs40l26/model" }
 qcom-ice = { package = "pure-qcom-ice", path = "drivers/storage/qcom-ice" }
 qcom-ice-model = { package = "pure-qcom-ice-model", path = "drivers/storage/qcom-ice/model" }
 qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
