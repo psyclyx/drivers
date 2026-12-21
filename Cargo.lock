@@ -3180,6 +3180,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-max77759"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-charger-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-gpio-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-max77759-model",
+ "pure-probe",
+ "pure-regulator",
+ "pure-sim",
+ "pure-usb-pd",
+]
+
+[[package]]
+name = "pure-max77759-model"
+version = "0.1.0"
+dependencies = [
+ "pure-charger-model",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-max77759",
+ "pure-sim",
+ "pure-usb-pd",
+]
+
+[[package]]
 name = "pure-mdt"
 version = "0.1.0"
 dependencies = [

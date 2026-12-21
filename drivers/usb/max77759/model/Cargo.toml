@@ -1,0 +1,28 @@
+[package]
+name = "pure-max77759-model"
+description = "Device model for pure-max77759"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "max77759_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-max77759"
+
+[dependencies]
+max77759.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+usb-pd.workspace = true
+charger-model.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true

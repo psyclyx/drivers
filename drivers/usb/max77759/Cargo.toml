@@ -1,0 +1,41 @@
+[package]
+name = "pure-max77759"
+description = "MAX77759 and MAX77779 USB Type-C port controller and BC1.2 detector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "max77759"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+gpio.workspace = true
+i2c.workspace = true
+regulator.workspace = true
+usb-pd.workspace = true
+charger.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+max77759-model.workspace = true
+charger-model.workspace = true
+gpio-model.workspace = true
+i2c-model.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -275,6 +275,8 @@ members = [
   "drivers/iio/qcom-vadc/model",
   "drivers/power/qcom-qg",
   "drivers/power/qcom-qg/model",
+  "drivers/usb/max77759",
+  "drivers/usb/max77759/model",
   "drivers/display/qcom-dsi",
   "drivers/display/qcom-dsi/model",
   "drivers/sound/sia8109",
@@ -858,6 +860,8 @@ qcom-vadc = { package = "pure-qcom-vadc", path = "drivers/iio/qcom-vadc" }
 qcom-vadc-model = { package = "pure-qcom-vadc-model", path = "drivers/iio/qcom-vadc/model" }
 qcom-qg = { package = "pure-qcom-qg", path = "drivers/power/qcom-qg" }
 qcom-qg-model = { package = "pure-qcom-qg-model", path = "drivers/power/qcom-qg/model" }
+max77759 = { package = "pure-max77759", path = "drivers/usb/max77759" }
+max77759-model = { package = "pure-max77759-model", path = "drivers/usb/max77759/model" }
 qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
 qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
 sia8109 = { package = "pure-sia8109", path = "drivers/sound/sia8109" }
