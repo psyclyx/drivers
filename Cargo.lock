@@ -2370,6 +2370,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-bcl"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-google-bcl-model",
+ "pure-gs-dvfs",
+ "pure-gs-dvfs-model",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-max77779",
+ "pure-max77779-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
+name = "pure-google-bcl-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-google-bcl",
+ "pure-hw",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
 name = "pure-google-bigwave"
 version = "0.1.0"
 dependencies = [

@@ -503,6 +503,8 @@ members = [
   "drivers/net/exynos-pktproc/model",
   "drivers/net/exynos-cpif",
   "drivers/net/exynos-cpif/model",
+  "drivers/power/google-bcl",
+  "drivers/power/google-bcl/model",
   "drivers/misc/google-eh",
   "drivers/misc/google-eh/model",
   "drivers/pci/s51xx-pcie",
@@ -1142,6 +1144,8 @@ exynos-pktproc = { package = "pure-exynos-pktproc", path = "drivers/net/exynos-p
 exynos-pktproc-model = { package = "pure-exynos-pktproc-model", path = "drivers/net/exynos-pktproc/model" }
 exynos-cpif = { package = "pure-exynos-cpif", path = "drivers/net/exynos-cpif" }
 exynos-cpif-model = { package = "pure-exynos-cpif-model", path = "drivers/net/exynos-cpif/model" }
+google-bcl = { package = "pure-google-bcl", path = "drivers/power/google-bcl" }
+google-bcl-model = { package = "pure-google-bcl-model", path = "drivers/power/google-bcl/model" }
 google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
 google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
 s51xx-pcie = { package = "pure-s51xx-pcie", path = "drivers/pci/s51xx-pcie" }
