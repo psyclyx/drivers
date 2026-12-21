@@ -1,0 +1,33 @@
+[package]
+name = "pure-pablo-cmdq"
+description = "Samsung Pablo common camera command queue, C-loader and frame ownership"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pablo_cmdq"
+
+[package.metadata.drivers]
+role = "family"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+pablo-cmdq-model.workspace = true
+google-lwis.workspace = true
+lwis.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
