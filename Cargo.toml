@@ -267,6 +267,8 @@ members = [
   "drivers/dma/pl330/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
+  "drivers/iommu/gs-s2mpu",
+  "drivers/iommu/gs-s2mpu/model",
   "drivers/dma/qcom-gpi",
   "drivers/dma/qcom-gpi/model",
   "drivers/dma/qcom-bam",
@@ -578,6 +580,8 @@ pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
+gs-s2mpu = { package = "pure-gs-s2mpu", path = "drivers/iommu/gs-s2mpu" }
+gs-s2mpu-model = { package = "pure-gs-s2mpu-model", path = "drivers/iommu/gs-s2mpu/model" }
 qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }
 qcom-gpi-model = { package = "pure-qcom-gpi-model", path = "drivers/dma/qcom-gpi/model" }
 qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
