@@ -1,0 +1,24 @@
+[package]
+name = "pure-coresight-tgu-model"
+description = "Device model for pure-coresight-tgu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight_tgu_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-coresight-tgu"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+coresight-tgu.workspace = true
+coresight-model.workspace = true
+
+[lints]
+workspace = true
