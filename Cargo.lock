@@ -5630,6 +5630,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-ipa"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-dwc3-msm",
+ "pure-dwc3-msm-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-interconnect-model",
+ "pure-iommu",
+ "pure-iommu-model",
+ "pure-ipa",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-mdt",
+ "pure-probe",
+ "pure-qcom-gsi",
+ "pure-qcom-gsi-model",
+ "pure-qcom-icc",
+ "pure-qcom-icc-model",
+ "pure-qcom-ipa-model",
+ "pure-qcom-ipcc",
+ "pure-qcom-pas",
+ "pure-qcom-pas-model",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-rpmcc",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-qcom-smp2p",
+ "pure-qcom-smp2p-model",
+ "pure-qmap",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-rpm",
+ "pure-rpm-model",
+ "pure-scm",
+ "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
+]
+
+[[package]]
+name = "pure-qcom-ipa-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipa",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-qcom-gsi",
+ "pure-qcom-gsi-model",
+ "pure-qcom-ipa",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ipcc"
 version = "0.1.0"
 dependencies = [

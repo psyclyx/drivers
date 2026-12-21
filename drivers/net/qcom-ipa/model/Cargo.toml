@@ -1,0 +1,30 @@
+[package]
+name = "pure-qcom-ipa-model"
+description = "Device model for pure-qcom-ipa"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_ipa_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-ipa"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-ipa.workspace = true
+ipa.workspace = true
+qcom-gsi.workspace = true
+qcom-gsi-model.workspace = true
+ipc.workspace = true
+ipc-model.workspace = true
+qmi.workspace = true
+qrtr.workspace = true
+
+[lints]
+workspace = true
