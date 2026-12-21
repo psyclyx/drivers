@@ -1,0 +1,42 @@
+[package]
+name = "pure-smb1396"
+description = "Qualcomm SMB1396 paired charge pumps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "smb1396"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+spmi.workspace = true
+charger.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+smb1396-model.workspace = true
+spmi-model.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+qcom-i2c-pmic.workspace = true
+qcom-i2c-pmic-model.workspace = true
+qcom-geni.workspace = true
+qcom-geni-model.workspace = true
+qcom-vadc.workspace = true
+qcom-vadc-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -4612,6 +4612,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-smb1396"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-qcom-i2c-pmic",
+ "pure-qcom-i2c-pmic-model",
+ "pure-qcom-vadc",
+ "pure-qcom-vadc-model",
+ "pure-sim",
+ "pure-smb1396-model",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-smb1396-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-qcom-i2c-pmic",
+ "pure-qcom-i2c-pmic-model",
+ "pure-sim",
+ "pure-smb1396",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-smccc"
 version = "0.1.0"
 dependencies = [
