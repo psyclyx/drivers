@@ -489,6 +489,8 @@ members = [
   "drivers/accel/gcip-mailbox/model",
   "drivers/platform/exynos-dbgc",
   "drivers/platform/exynos-dbgc/model",
+  "drivers/interconnect/exynos-bcm",
+  "drivers/interconnect/exynos-bcm/model",
   "drivers/gnss/qcom-loc",
   "drivers/gnss/qcom-loc/model",
   "drivers/interconnect/exynos-itmon",
@@ -1094,6 +1096,8 @@ gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailb
 gcip-mailbox-model = { package = "pure-gcip-mailbox-model", path = "drivers/accel/gcip-mailbox/model" }
 exynos-dbgc = { package = "pure-exynos-dbgc", path = "drivers/platform/exynos-dbgc" }
 exynos-dbgc-model = { package = "pure-exynos-dbgc-model", path = "drivers/platform/exynos-dbgc/model" }
+exynos-bcm = { package = "pure-exynos-bcm", path = "drivers/interconnect/exynos-bcm" }
+exynos-bcm-model = { package = "pure-exynos-bcm-model", path = "drivers/interconnect/exynos-bcm/model" }
 qcom-loc = { package = "pure-qcom-loc", path = "drivers/gnss/qcom-loc" }
 qcom-loc-model = { package = "pure-qcom-loc-model", path = "drivers/gnss/qcom-loc/model" }
 exynos-itmon = { package = "pure-exynos-itmon", path = "drivers/interconnect/exynos-itmon" }
