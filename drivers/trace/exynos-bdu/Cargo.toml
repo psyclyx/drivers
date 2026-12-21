@@ -1,0 +1,35 @@
+[package]
+name = "pure-exynos-bdu"
+description = "Exynos bus debug unit and TREX trace selection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_bdu"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+coresight.workspace = true
+syscon.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-bdu-model.workspace = true
+coresight-tmc.workspace = true
+coresight-tmc-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

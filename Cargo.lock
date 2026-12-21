@@ -1443,6 +1443,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-bdu"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-coresight",
+ "pure-coresight-tmc",
+ "pure-coresight-tmc-model",
+ "pure-exynos-bdu-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
+name = "pure-exynos-bdu-model"
+version = "0.1.0"
+dependencies = [
+ "pure-coresight",
+ "pure-exynos-bdu",
+ "pure-hw",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
 name = "pure-exynos-bts"
 version = "0.1.0"
 dependencies = [

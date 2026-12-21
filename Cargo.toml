@@ -526,6 +526,8 @@ members = [
   "drivers/trace/coresight-tgu/model",
   "drivers/trace/coresight-remote-etm",
   "drivers/trace/coresight-remote-etm/model",
+  "drivers/trace/exynos-bdu",
+  "drivers/trace/exynos-bdu/model",
   "drivers/trace/coresight-etm",
   "drivers/trace/coresight-etm/model",
   "drivers/platform/qcom-rmtfs",
@@ -1103,6 +1105,8 @@ coresight-tgu = { package = "pure-coresight-tgu", path = "drivers/trace/coresigh
 coresight-tgu-model = { package = "pure-coresight-tgu-model", path = "drivers/trace/coresight-tgu/model" }
 coresight-remote-etm = { package = "pure-coresight-remote-etm", path = "drivers/trace/coresight-remote-etm" }
 coresight-remote-etm-model = { package = "pure-coresight-remote-etm-model", path = "drivers/trace/coresight-remote-etm/model" }
+exynos-bdu = { package = "pure-exynos-bdu", path = "drivers/trace/exynos-bdu" }
+exynos-bdu-model = { package = "pure-exynos-bdu-model", path = "drivers/trace/exynos-bdu/model" }
 coresight-etm = { package = "pure-coresight-etm", path = "drivers/trace/coresight-etm" }
 coresight-etm-model = { package = "pure-coresight-etm-model", path = "drivers/trace/coresight-etm/model" }
 qcom-rmtfs = { package = "pure-qcom-rmtfs", path = "drivers/platform/qcom-rmtfs" }
