@@ -1,0 +1,25 @@
+[package]
+name = "pure-slg51002-model"
+description = "Device model for pure-slg51002"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "slg51002_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-slg51002"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+slg51002.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,43 @@
+[package]
+name = "pure-slg51002"
+description = "SLG51002 camera PMIC, LDO, GPIO and sequencer driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "slg51002"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+gpio.workspace = true
+regulator.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+slg51002-model.workspace = true
+i2c-model.workspace = true
+s2mpg14.workspace = true
+s2mpg14-model.workspace = true
+i2c-acpm.workspace = true
+i2c-acpm-model.workspace = true
+gs-acpm.workspace = true
+gs-acpm-model.workspace = true
+qcom-cci.workspace = true
+qcom-cci-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

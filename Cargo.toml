@@ -301,6 +301,8 @@ members = [
   "drivers/misc/at24/model",
   "drivers/power/rt6160",
   "drivers/power/rt6160/model",
+  "drivers/power/slg51002",
+  "drivers/power/slg51002/model",
   "drivers/dma/pl330",
   "drivers/dma/pl330/model",
   "drivers/platform/lpass-lpi",
@@ -760,6 +762,8 @@ at24 = { package = "pure-at24", path = "drivers/misc/at24" }
 at24-model = { package = "pure-at24-model", path = "drivers/misc/at24/model" }
 rt6160 = { package = "pure-rt6160", path = "drivers/power/rt6160" }
 rt6160-model = { package = "pure-rt6160-model", path = "drivers/power/rt6160/model" }
+slg51002 = { package = "pure-slg51002", path = "drivers/power/slg51002" }
+slg51002-model = { package = "pure-slg51002-model", path = "drivers/power/slg51002/model" }
 pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }

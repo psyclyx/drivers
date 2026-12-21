@@ -4496,6 +4496,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-slg51002"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-acpm",
+ "pure-i2c-acpm-model",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-qcom-cci",
+ "pure-qcom-cci-model",
+ "pure-regulator",
+ "pure-s2mpg14",
+ "pure-s2mpg14-model",
+ "pure-sim",
+ "pure-slg51002-model",
+]
+
+[[package]]
+name = "pure-slg51002-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-sim",
+ "pure-slg51002",
+]
+
+[[package]]
 name = "pure-slim-ngd"
 version = "0.1.0"
 dependencies = [
