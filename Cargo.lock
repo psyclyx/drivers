@@ -1272,6 +1272,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gs-acpm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cpuidle",
+ "pure-gs-acpm-model",
+ "pure-gs-mailbox",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-gs-acpm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gs-acpm",
+ "pure-gs-mailbox",
+ "pure-gs-mailbox-model",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gs-boot-metrics"
 version = "0.1.0"
 dependencies = [
