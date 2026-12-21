@@ -1,0 +1,43 @@
+[package]
+name = "pure-qcom-see"
+description = "Qualcomm SEE sensor client over QMI, GLINK and RPMsg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_see"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qmi.workspace = true
+qrtr.workspace = true
+protobuf.workspace = true
+binary32.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-see-model.workspace = true
+qcom-qrtr-model.workspace = true
+qcom-fastrpc.workspace = true
+qcom-fastrpc-model.workspace = true
+qcom-dsp-dma-model = { workspace = true, features = ["v500"] }
+iommu.workspace = true
+qcom-glink-model.workspace = true
+fastrpc.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

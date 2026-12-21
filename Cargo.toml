@@ -441,6 +441,8 @@ members = [
   "drivers/media/google-lwis/model",
   "drivers/thermal/qcom-tsens",
   "drivers/thermal/qcom-tsens/model",
+  "drivers/sensors/qcom-see",
+  "drivers/sensors/qcom-see/model",
   "drivers/wireless/ath10k",
   "drivers/wireless/ath10k/model",
   "drivers/power/qcom-bcl",
@@ -1178,6 +1180,8 @@ google-lwis = { package = "pure-google-lwis", path = "drivers/media/google-lwis"
 google-lwis-model = { package = "pure-google-lwis-model", path = "drivers/media/google-lwis/model" }
 qcom-tsens = { package = "pure-qcom-tsens", path = "drivers/thermal/qcom-tsens" }
 qcom-tsens-model = { package = "pure-qcom-tsens-model", path = "drivers/thermal/qcom-tsens/model" }
+qcom-see = { package = "pure-qcom-see", path = "drivers/sensors/qcom-see" }
+qcom-see-model = { package = "pure-qcom-see-model", path = "drivers/sensors/qcom-see/model" }
 ath10k = { package = "pure-ath10k", path = "drivers/wireless/ath10k" }
 ath10k-model = { package = "pure-ath10k-model", path = "drivers/wireless/ath10k/model" }
 qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }

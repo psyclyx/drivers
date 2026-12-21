@@ -7321,6 +7321,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-see"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-binary32",
+ "pure-fastrpc",
+ "pure-hw",
+ "pure-iommu",
+ "pure-ipc",
+ "pure-probe",
+ "pure-protobuf",
+ "pure-qcom-dsp-dma-model",
+ "pure-qcom-fastrpc",
+ "pure-qcom-fastrpc-model",
+ "pure-qcom-glink-model",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-see-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-see-model"
+version = "0.1.0"
+dependencies = [
+ "pure-binary32",
+ "pure-hw",
+ "pure-ipc",
+ "pure-protobuf",
+ "pure-qcom-see",
+ "pure-qmi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-sleep-stats"
 version = "0.1.0"
 dependencies = [
