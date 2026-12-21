@@ -1,0 +1,36 @@
+[package]
+name = "pure-qcom-mpm"
+description = "Qualcomm Holi 96-source MPM wake controller and RPM sleep handoff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_mpm"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+rpm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-mpm-model.workspace = true
+qcom-tlmm.workspace = true
+qcom-tlmm-model.workspace = true
+gic.workspace = true
+gic-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

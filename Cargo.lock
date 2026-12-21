@@ -3131,6 +3131,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-mpm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gic",
+ "pure-gic-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-mpm-model",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-rpm",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-mpm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-mpm",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-pdr"
 version = "0.1.0"
 dependencies = [
