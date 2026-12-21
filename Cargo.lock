@@ -1595,6 +1595,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-usf"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-aoc-channel",
+ "pure-aoc-channel-model",
+ "pure-aoc-command",
+ "pure-binary32",
+ "pure-flatbuffers",
+ "pure-google-aoc",
+ "pure-google-aoc-model",
+ "pure-google-usf-model",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-google-usf-model"
+version = "0.1.0"
+dependencies = [
+ "pure-flatbuffers",
+ "pure-google-usf",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gpio"
 version = "0.1.0"
 dependencies = [

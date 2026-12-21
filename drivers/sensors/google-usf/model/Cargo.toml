@@ -1,0 +1,27 @@
+[package]
+name = "pure-google-usf-model"
+description = "Device model for pure-google-usf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_usf_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-google-usf"
+
+[dependencies]
+hw.workspace = true
+google-usf.workspace = true
+flatbuffers.workspace = true
+ipc.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true
