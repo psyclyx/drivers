@@ -1,0 +1,53 @@
+[package]
+name = "pure-qcom-icnss"
+description = "Qualcomm integrated WLAN subsystem controller over WLFW and DMS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_icnss"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qmi.workspace = true
+qrtr.workspace = true
+regulator.workspace = true
+scm.workspace = true
+
+[dev-dependencies]
+ipc-model.workspace = true
+hci-uart.workspace = true
+hci-uart-model.workspace = true
+qcom-rpm.workspace = true
+qcom-rpm-model.workspace = true
+qcom-rpm-regulator.workspace = true
+qcom-rpm-regulator-model.workspace = true
+rpm.workspace = true
+scm-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-icnss-model.workspace = true
+qcom-qrtr.workspace = true
+qcom-qrtr-model.workspace = true
+qcom-glink.workspace = true
+qcom-glink-model.workspace = true
+qcom-ipcc.workspace = true
+qcom-smem.workspace = true
+qcom-smp2p.workspace = true
+qcom-smp2p-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

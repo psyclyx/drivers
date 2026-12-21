@@ -1,0 +1,26 @@
+[package]
+name = "pure-qcom-icnss-model"
+description = "Device model for pure-qcom-icnss"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_icnss_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-icnss"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-icnss.workspace = true
+ipc.workspace = true
+qmi.workspace = true
+qrtr.workspace = true
+
+[lints]
+workspace = true

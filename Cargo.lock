@@ -5786,6 +5786,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-icnss"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hci-uart",
+ "pure-hci-uart-model",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-glink",
+ "pure-qcom-glink-model",
+ "pure-qcom-icnss-model",
+ "pure-qcom-ipcc",
+ "pure-qcom-qrtr",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-rpm",
+ "pure-qcom-rpm-model",
+ "pure-qcom-rpm-regulator",
+ "pure-qcom-rpm-regulator-model",
+ "pure-qcom-smem",
+ "pure-qcom-smp2p",
+ "pure-qcom-smp2p-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-regulator",
+ "pure-rpm",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-icnss-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-icnss",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ipa"
 version = "0.1.0"
 dependencies = [
