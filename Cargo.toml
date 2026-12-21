@@ -421,6 +421,8 @@ members = [
   "drivers/platform/qcom-sleep-stats/model",
   "drivers/security/qcom-rng",
   "drivers/security/qcom-rng/model",
+  "drivers/media/qcom-vidc",
+  "drivers/media/qcom-vidc/model",
   "drivers/security/qcom-qce",
   "drivers/security/qcom-qce/model",
   "drivers/misc/gs-chipid",
@@ -928,6 +930,8 @@ qcom-sleep-stats = { package = "pure-qcom-sleep-stats", path = "drivers/platform
 qcom-sleep-stats-model = { package = "pure-qcom-sleep-stats-model", path = "drivers/platform/qcom-sleep-stats/model" }
 qcom-rng = { package = "pure-qcom-rng", path = "drivers/security/qcom-rng" }
 qcom-rng-model = { package = "pure-qcom-rng-model", path = "drivers/security/qcom-rng/model" }
+qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
+qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
 qcom-qce-model = { package = "pure-qcom-qce-model", path = "drivers/security/qcom-qce/model" }
 gs-chipid = { package = "pure-gs-chipid", path = "drivers/misc/gs-chipid" }

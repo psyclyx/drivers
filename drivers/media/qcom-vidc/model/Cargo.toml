@@ -1,0 +1,25 @@
+[package]
+name = "pure-qcom-vidc-model"
+description = "Device model for pure-qcom-vidc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_vidc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-vidc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-vidc.workspace = true
+vidc-hfi.workspace = true
+video.workspace = true
+
+[lints]
+workspace = true

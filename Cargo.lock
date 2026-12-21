@@ -4653,6 +4653,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-vidc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-mdt",
+ "pure-probe",
+ "pure-qcom-pas",
+ "pure-qcom-pas-model",
+ "pure-qcom-secure-buffer",
+ "pure-qcom-secure-buffer-model",
+ "pure-qcom-vidc-model",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+ "pure-venus",
+ "pure-vidc-hfi",
+ "pure-video",
+]
+
+[[package]]
+name = "pure-qcom-vidc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-vidc",
+ "pure-sim",
+ "pure-vidc-hfi",
+ "pure-video",
+]
+
+[[package]]
 name = "pure-qcom-wled"
 version = "0.1.0"
 dependencies = [
