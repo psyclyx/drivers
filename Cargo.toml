@@ -557,6 +557,8 @@ members = [
   "drivers/power/qcom-lpm/model",
   "drivers/perf/arm-pmu",
   "drivers/perf/arm-pmu/model",
+  "drivers/usb/qcom-eud",
+  "drivers/usb/qcom-eud/model",
   "drivers/perf/arm-memlat",
   "drivers/perf/arm-memlat/model",
   "drivers/interconnect/gs-ppc",
@@ -1220,6 +1222,8 @@ qcom-lpm = { package = "pure-qcom-lpm", path = "drivers/power/qcom-lpm" }
 qcom-lpm-model = { package = "pure-qcom-lpm-model", path = "drivers/power/qcom-lpm/model" }
 arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
+qcom-eud = { package = "pure-qcom-eud", path = "drivers/usb/qcom-eud" }
+qcom-eud-model = { package = "pure-qcom-eud-model", path = "drivers/usb/qcom-eud/model" }
 arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }
 arm-memlat-model = { package = "pure-arm-memlat-model", path = "drivers/perf/arm-memlat/model" }
 gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
