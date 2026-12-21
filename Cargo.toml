@@ -449,6 +449,8 @@ members = [
   "drivers/iommu/smmu-v2/model",
   "drivers/sensors/oplus-sensors",
   "drivers/sensors/oplus-sensors/model",
+  "drivers/input/qbt",
+  "drivers/input/qbt/model",
   "drivers/iommu/sysmmu-v9",
   "drivers/iommu/sysmmu-v9/model",
   "drivers/input/fp-tee",
@@ -1180,6 +1182,8 @@ smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
 smmu-v2-model = { package = "pure-smmu-v2-model", path = "drivers/iommu/smmu-v2/model" }
 oplus-sensors = { package = "pure-oplus-sensors", path = "drivers/sensors/oplus-sensors" }
 oplus-sensors-model = { package = "pure-oplus-sensors-model", path = "drivers/sensors/oplus-sensors/model" }
+qbt = { package = "pure-qbt", path = "drivers/input/qbt" }
+qbt-model = { package = "pure-qbt-model", path = "drivers/input/qbt/model" }
 sysmmu-v9 = { package = "pure-sysmmu-v9", path = "drivers/iommu/sysmmu-v9" }
 sysmmu-v9-model = { package = "pure-sysmmu-v9-model", path = "drivers/iommu/sysmmu-v9/model" }
 fp-tee = { package = "pure-fp-tee", path = "drivers/input/fp-tee" }
