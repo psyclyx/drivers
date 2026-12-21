@@ -299,6 +299,8 @@ members = [
   "drivers/dma/qcom-gpi/model",
   "drivers/dma/qcom-bam",
   "drivers/dma/qcom-bam/model",
+  "drivers/platform/gs-ssmt",
+  "drivers/platform/gs-ssmt/model",
   "drivers/misc/gs-chipid",
   "drivers/misc/gs-chipid/model",
   "drivers/interconnect/exynos-bts",
@@ -658,6 +660,8 @@ qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }
 qcom-gpi-model = { package = "pure-qcom-gpi-model", path = "drivers/dma/qcom-gpi/model" }
 qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
 qcom-bam-model = { package = "pure-qcom-bam-model", path = "drivers/dma/qcom-bam/model" }
+gs-ssmt = { package = "pure-gs-ssmt", path = "drivers/platform/gs-ssmt" }
+gs-ssmt-model = { package = "pure-gs-ssmt-model", path = "drivers/platform/gs-ssmt/model" }
 gs-chipid = { package = "pure-gs-chipid", path = "drivers/misc/gs-chipid" }
 gs-chipid-model = { package = "pure-gs-chipid-model", path = "drivers/misc/gs-chipid/model" }
 exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-bts" }
