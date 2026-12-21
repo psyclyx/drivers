@@ -21,6 +21,7 @@
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
+pub mod control;
 use arm_timer::clock::ticks_to_ns;
 use arm_timer::regs::{Ctl, frame};
 use hw::Instant;

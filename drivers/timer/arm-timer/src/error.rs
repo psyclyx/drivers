@@ -15,6 +15,8 @@ hw::errors! {
         /// `CNTFRQ` is zero and no `clock-frequency` was given
         /// (`validate_timer_rate`: `-EINVAL`, "frequency not available").
         NoRate => "counter frequency not available",
+        /// None of the configured frames provide a usable timer and counter.
+        NoFrame => "no accessible timer frame",
         /// No interrupt is available for the selected timer
         /// (`arch_timer_of_init`: "No interrupt available, giving up").
         NoInterrupt => "no interrupt for the selected timer",

@@ -25,6 +25,7 @@ the interrupt delivered through the GIC, `gic_timer_irq`).
 | Implemented | Where |
 |-------------|-------|
 | `CNTx_CTL` and `CNTKCTL` bit fields with Linux's names, the `CNTBaseN` frame offsets, `CNTHCTL` bits | `regs.rs` |
+| `CNTCTLBase` frame grants and SPI selection, `CNTKCTL` save and restore | `control.rs`, `ctrl.rs` |
 | `SysReg` (the system-register form), `MemFrame` (the `CNTBaseN` form, `CNTEL0ACR` for `CNTKCTL`), `Timer::{Phys, Virt}` | `sysreg.rs` |
 | ticks ↔ nanoseconds without 128-bit arithmetic, `arch_counter_get_width` (40-year roll-over, clamped to 56..=64 bits), `__arch_timer_check_delta` (`max_delta`, 31 bits on broken-`CVAL` CPUs), `DIV_ROUND_CLOSEST` | `clock.rs` |
 | `arch_timer_evtstream_enable`'s divider (closest power of two to 10 kHz), the `CNTKCTL` encoding with and without FEAT_ECV (`EVNTIS`), `arch_counter_set_user_access` | `evtstream.rs` |
@@ -36,7 +37,20 @@ the interrupt delivered through the GIC, `gic_timer_irq`).
 * `drivers/clocksource/arm_arch_timer.c`: `arch_timer_select_ppi`, `arch_timer_of_configure_rate`, `validate_timer_rate`, `arch_counter_get_width`, `__arch_timer_check_delta`, `arch_timer_shutdown`, `set_next_event`, `erratum_set_next_event_generic`, `timer_handler`, `arch_counter_set_user_access`, `arch_timer_evtstream_enable`, `arch_timer_configure_evtstream`, `ool_workarounds[]`, `arch_timer_ppi_names[]`.
 * `include/clocksource/arm_arch_timer.h` (`ARCH_TIMER_CTRL_*`, `ARCH_TIMER_USR_*`, `ARCH_TIMER_EVT_*`), `arch/arm64/include/asm/arch_timer.h` (the `isb` placement the `SysReg` contract asks for).
 
+* [LineageOS arm_arch_timer.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/clocksource/arm_arch_timer.c) and
+  [arm_arch_timer.h](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/include/clocksource/arm_arch_timer.h) for `arch_timer_mem_find_best_frame`,
+  `arch_timer_mem_frame_register` and `arch_timer_cpu_pm_notify`.
+
 ## Layout and ownership
+
+For memory timers, pass the control frame and up to eight enabled
+interrupt pairs to `control::select`. It reads back the grants, prefers
+the first virtual timer and falls back to the last accessible physical
+timer. It leaves permissions on probed frames as Linux does. Map the
+selected frame, call `Selection::attach` and use its SPI. For per-CPU
+power transitions, keep the result of `save_access` with its CPU.
+Call `restore_access` on resume or aborted entry and use the return value
+to restore event-stream availability.
 
 One `ArchTimer<S: SysReg>` per CPU: it owns the register handle and the rate
 it read. The caller owns the PPI (enabling it in its interrupt controller;
@@ -67,6 +81,7 @@ vanished frame).
 | `clock` conversions | T1 | proptests `ticks_to_ns_matches_u128`, `ns_to_ticks_matches_u128`, `round_trip_never_undershoots` against `u128` reference arithmetic at arbitrary rates; known values. Not Kani: the claim is an equivalence of 64-bit division circuits, which CBMC did not settle in over three minutes even for one concrete rate (40+ minutes symbolic) |
 | `evtstream` | T3 | Kani `evtstream_divider_and_encoding` (every rate: the divider is Linux's rounding, the encoding fits the 4-bit field or uses `EVNTIS`); Linux examples |
 | `quirks` | T3 | Kani `broken_cval_is_xgene_potenza` (every MIDR); table lookups |
+| `control` | T3, T2 | Kani checks the grant bits. Randomized eight-frame tests cover selection. Model tests include one-shot delivery, suspend and abort, and removal at all 17 control accesses. |
 | `ArchTimer` | T2 | scenario tests against the model: attach reads only; one-shot fires on time and the handler masks; deadlines and the `max_delta` limit; the physical timer and broken-`CVAL` widths; rate override and erratum flags; user access and the event stream through `CNTEL0ACR`; `hw::wait::until` composed with the timer; faults (stuck counter never fires, zero frequency needs an override, vanished frame: `set_next_event`/`set_deadline` are `Gone` and `take_irq` does not claim it); proptest `oneshot_fires_exactly_at_delta` |
 | `probe` audits | T2 | `tests/audit.rs`: `audit::fences` and `audit::sync` clean over setup, the event stream, one-shot, deadline and shutdown (map `regs::frame::CNTBASE`); `probe::Faulty` with `GoneAfter { accesses: k }` for every `k` of attach, setup and the first one-shot: `Gone`, or the intact result when only the one-shot's two writes were lost |
 | Whole stack | T2+ | `arm_timer_wasm_demo` under `wasmtime`; `boot-qemu` `arm_timer_oneshot` on QEMU 11.1.2 (`CNTFRQ` 62.5 MHz, 57-bit counter, a 1 ms one-shot firing after ~1.27 ms of busy polling, masked by the handler, the event stream on and off); `gic_timer_irq` takes the timer's PPI 27 through the GIC |
@@ -100,9 +115,8 @@ Measured before cohesion pass 4 and not re-run since.
 * The erratum workarounds are data: a caller whose CPU matches an
   unstable-counter erratum implements the re-read loop in its `SysReg`
   (Linux's `read_cntvct_el0` variants); the driver only records the match.
-* No `CNTCTLBase`/`CNTReadBase` frame discovery (`arch_timer_mem_frame`
-  selection from DT/GTDT) and no EL2 (`CNTHP_*`/`CNTHV_*`) register access;
-  `Ppi::HypPhys`/`HypVirt` select those timers but a hypervisor's `SysReg`
-  maps them.
-* No `CNTVOFF` programming, no suspend/resume of `CNTKCTL`
-  (`arch_timer_cpu_pm_notify`), no `sched_clock`/vDSO plumbing.
+* The caller parses DT/GTDT and maps timer frames. No standalone
+  `CNTReadBase` or EL2 (`CNTHP_*`/`CNTHV_*`) register access.
+  A hypervisor's `SysReg` maps the timers selected by `Ppi::HypPhys`
+  and `Ppi::HypVirt`.
+* The caller owns `CNTVOFF` programming and `sched_clock`/vDSO plumbing.

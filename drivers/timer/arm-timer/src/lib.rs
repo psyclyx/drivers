@@ -19,6 +19,7 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`regs`] | `CNTx_CTL` and `CNTKCTL` bit fields with Linux's names, the `CNTBaseN` frame offsets |
+//! | [`control`] | request frame access and choose a timer and SPI via `CNTCTLBase` |
 //! | [`sysreg`] | the [`SysReg`] trait, the [`Timer`] selector, [`MemFrame`] |
 //! | [`clock`] | ticks ↔ nanoseconds, the counter width and maximum delta (`arch_counter_get_width`, `__arch_timer_check_delta`) |
 //! | [`evtstream`] | the event stream divider and `CNTKCTL` encodings (`arch_timer_configure_evtstream`, `arch_counter_set_user_access`) |
@@ -70,6 +71,7 @@ pub const DEVICE: &str = "arm-timer";
 extern crate std;
 
 pub mod clock;
+pub mod control;
 pub mod ctrl;
 pub mod error;
 pub mod evtstream;

@@ -138,26 +138,7 @@ pub fn erratum_for_acpi_oem(
 /// `MIDR_EL1` field extraction (`MIDR_IMPLEMENTOR`, `MIDR_VARIANT`,
 /// `MIDR_PARTNUM`, `MIDR_REVISION`).
 pub mod midr {
-    /// Implementer, bits 31:24.
-    #[must_use]
-    pub const fn implementer(midr: u32) -> u32 {
-        midr >> 24
-    }
-    /// Variant, bits 23:20.
-    #[must_use]
-    pub const fn variant(midr: u32) -> u32 {
-        (midr >> 20) & 0xf
-    }
-    /// Part number, bits 15:4.
-    #[must_use]
-    pub const fn partnum(midr: u32) -> u32 {
-        (midr >> 4) & 0xfff
-    }
-    /// Revision, bits 3:0.
-    #[must_use]
-    pub const fn revision(midr: u32) -> u32 {
-        midr & 0xf
-    }
+    pub use arm_sysreg::midr::{implementer, partnum, revision, variant};
     /// `ARM_CPU_IMP_APM`.
     pub const IMP_APM: u32 = 0x50;
     /// `APM_CPU_PART_XGENE`.

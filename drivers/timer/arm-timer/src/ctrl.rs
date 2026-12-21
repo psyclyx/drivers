@@ -380,11 +380,33 @@ impl<S: SysReg> ArchTimer<S> {
         d
     }
 
+    /// Save the access and event-stream register before CPU power down.
+    /// The caller withdraws event-stream availability on this CPU.
+    /// Linux arch_timer_cpu_pm_notify, CPU_PM_ENTER.
+    pub fn save_access(&self) -> Result<SavedAccess> {
+        let value = self.regs.cntkctl();
+        if value.0 == u32::MAX {
+            return Err(Error::Gone);
+        }
+        Ok(SavedAccess(value))
+    }
+    /// Restore the saved settings on the same CPU after resume or an
+    /// aborted entry. Return whether the event stream was enabled.
+    #[must_use]
+    pub fn restore_access(&self, saved: SavedAccess) -> bool {
+        self.regs.set_cntkctl(saved.0);
+        saved.0.is_set(crate::Cntkctl::EVNTEN)
+    }
+
     /// Give the register handle back.
     pub fn into_regs(self) -> S {
         self.regs
     }
 }
+
+/// Per-CPU access state across suspend. The timer deadline is separate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedAccess(crate::Cntkctl);
 
 #[cfg(test)]
 mod tests {

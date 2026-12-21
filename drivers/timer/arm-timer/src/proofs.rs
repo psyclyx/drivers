@@ -92,3 +92,16 @@ fn broken_cval_is_xgene_potenza() {
     let want = midr::implementer(m) == 0x50 && midr::partnum(m) == 0 && midr::variant(m) == 0;
     assert_eq!(has_broken_cval(m), want);
 }
+
+/// All access grants, including unrelated bits.
+#[kani::proof]
+fn frame_access() {
+    let virt: bool = kani::any();
+    let access: u32 = kani::any();
+    let v = virt && access & 0x12 == 0x12;
+    let p = access & 0x21 == 0x21;
+    let selected = crate::control::granted(virt, access);
+    assert!(matches!(selected, Some(crate::Timer::Virt)) == v);
+    assert!(matches!(selected, Some(crate::Timer::Phys)) == (p && !v));
+    assert!(selected.is_some() == (v || p));
+}

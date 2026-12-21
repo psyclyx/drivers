@@ -120,3 +120,33 @@ mod tests {
         assert_eq!((hit.reg.name, frame::CNTBASE.len()), ("CNTV_CTL", 11));
     }
 }
+
+/// Memory timer control frame. Linux arm_arch_timer.c, CNTCTLBase.
+pub mod control {
+    hw::regs! {
+        /// Control and per-frame permissions. No DMA.
+        pub map CNTCTLBASE {
+            /// Timer identification, one nibble per frame.
+            CNTTIDR: u32 = 0x08, unordered;
+            /// Counter and timer read/write access for each frame.
+            CNTACR: u32 = 0x40, array(8, 4), unordered;
+        }
+    }
+    /// Read the physical counter.
+    pub const CNTACR_RPCT: u32 = 1;
+    /// Read the virtual counter.
+    pub const CNTACR_RVCT: u32 = 1 << 1;
+    /// Read the counter frequency.
+    pub const CNTACR_RFRQ: u32 = 1 << 2;
+    /// Read the virtual offset.
+    pub const CNTACR_RVOFF: u32 = 1 << 3;
+    /// Read and write the virtual timer.
+    pub const CNTACR_RWVT: u32 = 1 << 4;
+    /// Read and write the physical timer.
+    pub const CNTACR_RWPT: u32 = 1 << 5;
+    /// Timer and counter permissions requested by Linux.
+    pub const ACCESS: u32 =
+        CNTACR_RPCT | CNTACR_RVCT | CNTACR_RFRQ | CNTACR_RVOFF | CNTACR_RWVT | CNTACR_RWPT;
+    /// Number of access control registers.
+    pub const FRAMES: usize = 8;
+}

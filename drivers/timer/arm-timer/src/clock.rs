@@ -6,42 +6,11 @@
 //! so it is cheap on a 32-bit host and provable with Kani: a quotient and a
 //! remainder, each scaled separately.
 
-/// Nanoseconds per second.
-pub const NSEC_PER_SEC: u64 = 1_000_000_000;
+pub use hw::time::{NSEC_PER_SEC, ns_to_ticks, ticks_to_ns};
 
 /// The architecture's guarantee: the counter rolls over no sooner than 40
 /// years after reset (`MIN_ROLLOVER_SECS`, Arm ARM D11.1.2).
 pub const MIN_ROLLOVER_SECS: u64 = 40 * 365 * 24 * 3600;
-
-/// `ticks` counter ticks at `freq` Hz, in nanoseconds (saturating).
-///
-/// `ticks / freq` whole seconds scaled by `NSEC_PER_SEC`, plus the
-/// remainder scaled exactly; the remainder product is below `2^62` for
-/// any 32-bit frequency, so nothing wraps. `freq == 0` yields zero.
-#[inline]
-#[must_use]
-pub const fn ticks_to_ns(ticks: u64, freq: u32) -> u64 {
-    if freq == 0 {
-        return 0;
-    }
-    let f = freq as u64;
-    let secs = ticks / f;
-    let rem = ticks % f;
-    secs.saturating_mul(NSEC_PER_SEC)
-        .saturating_add(rem * NSEC_PER_SEC / f)
-}
-
-/// Ticks at `freq` Hz that cover at least `ns` nanoseconds (rounded up, so
-/// a sleep programmed from it never ends early; saturating).
-#[inline]
-#[must_use]
-pub const fn ns_to_ticks(ns: u64, freq: u32) -> u64 {
-    let f = freq as u64;
-    let secs = ns / NSEC_PER_SEC;
-    let rem = ns % NSEC_PER_SEC;
-    secs.saturating_mul(f)
-        .saturating_add((rem * f).div_ceil(NSEC_PER_SEC))
-}
 
 /// The counter width Linux infers from the rate (`arch_counter_get_width`):
 /// enough bits for a 40-year roll-over, clamped to `56..=64`.
