@@ -1,0 +1,25 @@
+[package]
+name = "pure-qcom-secure-buffer-model"
+description = "Device model for pure-qcom-secure-buffer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_secure_buffer_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-secure-buffer"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-secure-buffer.workspace = true
+scm.workspace = true
+scm-model.workspace = true
+
+[lints]
+workspace = true

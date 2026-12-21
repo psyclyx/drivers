@@ -449,6 +449,8 @@ members = [
   "drivers/interconnect/gs-ppc/model",
   "drivers/security/qtee-shmbridge",
   "drivers/security/qtee-shmbridge/model",
+  "drivers/security/qcom-secure-buffer",
+  "drivers/security/qcom-secure-buffer/model",
   "drivers/edac/arm-ras",
   "drivers/edac/arm-ras/model",
   "drivers/interconnect/arm-ci",
@@ -952,6 +954,8 @@ gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
 gs-ppc-model = { package = "pure-gs-ppc-model", path = "drivers/interconnect/gs-ppc/model" }
 qtee-shmbridge = { package = "pure-qtee-shmbridge", path = "drivers/security/qtee-shmbridge" }
 qtee-shmbridge-model = { package = "pure-qtee-shmbridge-model", path = "drivers/security/qtee-shmbridge/model" }
+qcom-secure-buffer = { package = "pure-qcom-secure-buffer", path = "drivers/security/qcom-secure-buffer" }
+qcom-secure-buffer-model = { package = "pure-qcom-secure-buffer-model", path = "drivers/security/qcom-secure-buffer/model" }
 arm-ras = { package = "pure-arm-ras", path = "drivers/edac/arm-ras" }
 arm-ras-model = { package = "pure-arm-ras-model", path = "drivers/edac/arm-ras/model" }
 arm-ci = { package = "pure-arm-ci", path = "drivers/interconnect/arm-ci" }
