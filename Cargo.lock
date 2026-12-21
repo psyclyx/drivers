@@ -7277,6 +7277,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-rmnet"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-gsi",
+ "pure-qcom-ipa",
+ "pure-qcom-ipa-model",
+ "pure-qcom-qrtr-model",
+ "pure-qmap",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-raw-ip",
+ "pure-rmnet-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-rmnet-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-qmap",
+ "pure-qmi",
+ "pure-raw-ip",
+ "pure-rmnet",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-rpm"
 version = "0.1.0"
 dependencies = [

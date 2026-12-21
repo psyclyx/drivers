@@ -537,6 +537,8 @@ members = [
   "drivers/misc/google-eh/model",
   "drivers/pci/s51xx-pcie",
   "drivers/pci/s51xx-pcie/model",
+  "drivers/net/rmnet",
+  "drivers/net/rmnet/model",
   "drivers/security/trusty-smc",
   "drivers/security/trusty-smc/model",
   "drivers/power/s51xx-power",
@@ -1218,6 +1220,8 @@ google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
 google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
 s51xx-pcie = { package = "pure-s51xx-pcie", path = "drivers/pci/s51xx-pcie" }
 s51xx-pcie-model = { package = "pure-s51xx-pcie-model", path = "drivers/pci/s51xx-pcie/model" }
+rmnet = { package = "pure-rmnet", path = "drivers/net/rmnet" }
+rmnet-model = { package = "pure-rmnet-model", path = "drivers/net/rmnet/model" }
 trusty-smc = { package = "pure-trusty-smc", path = "drivers/security/trusty-smc" }
 trusty-smc-model = { package = "pure-trusty-smc-model", path = "drivers/security/trusty-smc/model" }
 s51xx-power = { package = "pure-s51xx-power", path = "drivers/power/s51xx-power" }

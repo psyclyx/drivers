@@ -1,0 +1,41 @@
+[package]
+name = "pure-rmnet"
+description = "Qualcomm MAP data interfaces, aggregation, flow and power control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rmnet"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qmap.workspace = true
+qmi.workspace = true
+qrtr.workspace = true
+raw-ip.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+rmnet-model.workspace = true
+ipc-model.workspace = true
+qcom-ipa.workspace = true
+qcom-ipa-model.workspace = true
+qcom-gsi.workspace = true
+qcom-qrtr-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
