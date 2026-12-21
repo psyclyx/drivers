@@ -1,0 +1,35 @@
+[package]
+name = "pure-arm-ras"
+description = "Arm CPU and shared cache error records on Kryo and Exynos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_ras"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+arm-sysreg.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+arm-ras-model.workspace = true
+gic.workspace = true
+gic-model.workspace = true
+arm-sysreg-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

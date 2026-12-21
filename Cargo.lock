@@ -411,6 +411,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-arm-ras"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-arm-ras-model",
+ "pure-arm-sysreg",
+ "pure-arm-sysreg-model",
+ "pure-gic",
+ "pure-gic-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-arm-ras-model"
+version = "0.1.0"
+dependencies = [
+ "pure-arm-ras",
+ "pure-arm-sysreg",
+ "pure-arm-sysreg-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-arm-sysreg"
 version = "0.1.0"
 dependencies = [
