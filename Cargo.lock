@@ -2740,6 +2740,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-sysmmu-v9"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-iommu",
+ "pure-probe",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+ "pure-sysmmu-v9-model",
+]
+
+[[package]]
+name = "pure-sysmmu-v9-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gs-s2mpu",
+ "pure-gs-s2mpu-model",
+ "pure-hw",
+ "pure-iommu",
+ "pure-iommu-model",
+ "pure-sim",
+ "pure-sysmmu-v9",
+]
+
+[[package]]
 name = "pure-tg3"
 version = "0.1.0"
 dependencies = [

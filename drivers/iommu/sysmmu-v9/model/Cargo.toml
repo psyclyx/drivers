@@ -1,0 +1,29 @@
+[package]
+name = "pure-sysmmu-v9-model"
+description = "Device model for pure-sysmmu-v9"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sysmmu_v9_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-sysmmu-v9"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+sysmmu-v9.workspace = true
+iommu.workspace = true
+iommu-model.workspace = true
+gs-s2mpu-model.workspace = true
+
+[dev-dependencies]
+gs-s2mpu.workspace = true
+
+[lints]
+workspace = true
