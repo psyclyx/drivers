@@ -1419,6 +1419,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gs-ppc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-gs-dvfs",
+ "pure-gs-dvfs-model",
+ "pure-gs-ppc-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-gs-ppc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gs-ppc",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gs-s2mpu"
 version = "0.1.0"
 dependencies = [
