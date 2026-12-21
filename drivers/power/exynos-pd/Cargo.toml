@@ -1,0 +1,43 @@
+[package]
+name = "pure-exynos-pd"
+description = "Zuma PMUCAL runtime power domains, low-power modes and retention"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "exynos_pd"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+cpuidle.workspace = true
+syscon.workspace = true
+smccc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-pd-model.workspace = true
+exynos-pmu.workspace = true
+smccc-model.workspace = true
+gs-acpm.workspace = true
+gs-acpm-model.workspace = true
+gs-dvfs.workspace = true
+gs-dvfs-model.workspace = true
+psci.workspace = true
+psci-model.workspace = true
+exynos-cmu.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

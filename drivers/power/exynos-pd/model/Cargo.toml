@@ -1,0 +1,25 @@
+[package]
+name = "pure-exynos-pd-model"
+description = "Device model for pure-exynos-pd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_pd_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-pd"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-pd.workspace = true
+syscon.workspace = true
+smccc.workspace = true
+
+[lints]
+workspace = true
