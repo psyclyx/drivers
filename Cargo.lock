@@ -1523,6 +1523,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-cmu"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-exynos-cmu-model",
+ "pure-exynos-pmu",
+ "pure-exynos-pmu-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
+name = "pure-exynos-cmu-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-exynos-cmu",
+ "pure-hw",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
 name = "pure-exynos-color"
 version = "0.1.0"
 dependencies = [
