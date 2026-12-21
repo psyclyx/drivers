@@ -421,6 +421,8 @@ members = [
   "drivers/platform/qcom-ssr/model",
   "drivers/i2c/qcom-i2c-pmic",
   "drivers/i2c/qcom-i2c-pmic/model",
+  "drivers/bluetooth/hci-uart",
+  "drivers/bluetooth/hci-uart/model",
   "drivers/power/pm8008",
   "drivers/power/pm8008/model",
   "drivers/power/smb1396",
@@ -1030,6 +1032,8 @@ qcom-ssr = { package = "pure-qcom-ssr", path = "drivers/platform/qcom-ssr" }
 qcom-ssr-model = { package = "pure-qcom-ssr-model", path = "drivers/platform/qcom-ssr/model" }
 qcom-i2c-pmic = { package = "pure-qcom-i2c-pmic", path = "drivers/i2c/qcom-i2c-pmic" }
 qcom-i2c-pmic-model = { package = "pure-qcom-i2c-pmic-model", path = "drivers/i2c/qcom-i2c-pmic/model" }
+hci-uart = { package = "pure-hci-uart", path = "drivers/bluetooth/hci-uart" }
+hci-uart-model = { package = "pure-hci-uart-model", path = "drivers/bluetooth/hci-uart/model" }
 pm8008 = { package = "pure-pm8008", path = "drivers/power/pm8008" }
 pm8008-model = { package = "pure-pm8008-model", path = "drivers/power/pm8008/model" }
 smb1396 = { package = "pure-smb1396", path = "drivers/power/smb1396" }

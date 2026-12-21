@@ -1,0 +1,30 @@
+[package]
+name = "pure-hci-uart-model"
+description = "Device model for pure-hci-uart"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "hci_uart_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-hci-uart"
+
+[dependencies]
+hw.workspace = true
+uart.workspace = true
+uart-model.workspace = true
+bt-hci.workspace = true
+bt-hci-model.workspace = true
+gpio.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+hci-uart.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,45 @@
+[package]
+name = "pure-hci-uart"
+description = "Bluetooth H:4 transport, Broadcom PatchRAM and Qualcomm WCN3990 bring-up"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "hci_uart"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+uart.workspace = true
+bt-hci.workspace = true
+gpio.workspace = true
+regulator.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+hci-uart-model.workspace = true
+uart-model.workspace = true
+bt-hci-model.workspace = true
+qcom-geni.workspace = true
+qcom-tlmm.workspace = true
+qcom-tlmm-model.workspace = true
+exynos-pinctrl.workspace = true
+exynos-pinctrl-model.workspace = true
+qcom-geni-model.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
