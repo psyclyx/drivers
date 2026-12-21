@@ -920,6 +920,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-cirrus-dsp"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-cirrus-dsp-model",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-spi-model",
+]
+
+[[package]]
+name = "pure-cirrus-dsp-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cirrus-dsp",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-spi-model",
+]
+
+[[package]]
 name = "pure-clock"
 version = "0.1.0"
 dependencies = [

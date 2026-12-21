@@ -277,6 +277,8 @@ members = [
   "drivers/power/qcom-qg/model",
   "drivers/display/qcom-dsi",
   "drivers/display/qcom-dsi/model",
+  "drivers/sound/cirrus-dsp",
+  "drivers/sound/cirrus-dsp/model",
   "drivers/display/qcom-wled",
   "drivers/display/qcom-wled/model",
   "drivers/platform/gs-mailbox",
@@ -802,6 +804,8 @@ qcom-qg = { package = "pure-qcom-qg", path = "drivers/power/qcom-qg" }
 qcom-qg-model = { package = "pure-qcom-qg-model", path = "drivers/power/qcom-qg/model" }
 qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
 qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
+cirrus-dsp = { package = "pure-cirrus-dsp", path = "drivers/sound/cirrus-dsp" }
+cirrus-dsp-model = { package = "pure-cirrus-dsp-model", path = "drivers/sound/cirrus-dsp/model" }
 qcom-wled = { package = "pure-qcom-wled", path = "drivers/display/qcom-wled" }
 qcom-wled-model = { package = "pure-qcom-wled-model", path = "drivers/display/qcom-wled/model" }
 gs-mailbox = { package = "pure-gs-mailbox", path = "drivers/platform/gs-mailbox" }

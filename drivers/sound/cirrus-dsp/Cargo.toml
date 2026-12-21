@@ -1,0 +1,28 @@
+[package]
+name = "pure-cirrus-dsp"
+description = "Cirrus HALO DSP register protocol, firmware and coefficient loader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "cirrus_dsp"
+
+[package.metadata.drivers]
+role = "family"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+cirrus-dsp-model.workspace = true
+spi-model.workspace = true
+i2c-model.workspace = true
+
+[lints]
+workspace = true
