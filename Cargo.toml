@@ -261,6 +261,8 @@ members = [
   "drivers/display/exynos-dsim/model",
   "drivers/display/exynos-dpp",
   "drivers/display/exynos-dpp/model",
+  "drivers/dma/pl330",
+  "drivers/dma/pl330/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
   "drivers/accel/gcip-mailbox",
@@ -559,6 +561,8 @@ exynos-dsim = { package = "pure-exynos-dsim", path = "drivers/display/exynos-dsi
 exynos-dsim-model = { package = "pure-exynos-dsim-model", path = "drivers/display/exynos-dsim/model" }
 exynos-dpp = { package = "pure-exynos-dpp", path = "drivers/display/exynos-dpp" }
 exynos-dpp-model = { package = "pure-exynos-dpp-model", path = "drivers/display/exynos-dpp/model" }
+pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
+pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailbox" }

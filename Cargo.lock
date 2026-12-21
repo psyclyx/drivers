@@ -1931,6 +1931,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-pl330"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dma",
+ "pure-hw",
+ "pure-pl330-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pl330-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dma",
+ "pure-hw",
+ "pure-pl330",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-probe"
 version = "0.1.0"
 dependencies = [
