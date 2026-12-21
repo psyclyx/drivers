@@ -1,0 +1,36 @@
+[package]
+name = "pure-exynos-pcie"
+description = "Samsung Exynos Gen3 PCIe root complex, PHY, iATU, MSI and link power"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_pcie"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+pci.workspace = true
+syscon.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-pcie-model.workspace = true
+pci-model.workspace = true
+exynos-pmu.workspace = true
+exynos-pmu-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

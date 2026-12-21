@@ -1713,6 +1713,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-pcie"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-exynos-pcie-model",
+ "pure-exynos-pmu",
+ "pure-exynos-pmu-model",
+ "pure-hw",
+ "pure-pci",
+ "pure-pci-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
+name = "pure-exynos-pcie-model"
+version = "0.1.0"
+dependencies = [
+ "pure-exynos-pcie",
+ "pure-hw",
+ "pure-pci",
+ "pure-pci-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-pmu"
 version = "0.1.0"
 dependencies = [

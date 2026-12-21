@@ -339,6 +339,8 @@ members = [
   "drivers/i2c/i2c-acpm/model",
   "drivers/media/qcom-csiphy",
   "drivers/media/qcom-csiphy/model",
+  "drivers/pci/exynos-pcie",
+  "drivers/pci/exynos-pcie/model",
   "drivers/power/s2mpg14",
   "drivers/power/s2mpg14/model",
   "drivers/media/qcom-csid",
@@ -934,6 +936,8 @@ i2c-acpm = { package = "pure-i2c-acpm", path = "drivers/i2c/i2c-acpm" }
 i2c-acpm-model = { package = "pure-i2c-acpm-model", path = "drivers/i2c/i2c-acpm/model" }
 qcom-csiphy = { package = "pure-qcom-csiphy", path = "drivers/media/qcom-csiphy" }
 qcom-csiphy-model = { package = "pure-qcom-csiphy-model", path = "drivers/media/qcom-csiphy/model" }
+exynos-pcie = { package = "pure-exynos-pcie", path = "drivers/pci/exynos-pcie" }
+exynos-pcie-model = { package = "pure-exynos-pcie-model", path = "drivers/pci/exynos-pcie/model" }
 s2mpg14 = { package = "pure-s2mpg14", path = "drivers/power/s2mpg14" }
 s2mpg14-model = { package = "pure-s2mpg14-model", path = "drivers/power/s2mpg14/model" }
 qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }
