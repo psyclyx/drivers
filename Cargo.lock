@@ -1643,6 +1643,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-dbgc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-arm-pmu",
+ "pure-arm-pmu-model",
+ "pure-exynos-dbgc-model",
+ "pure-exynos-pmu",
+ "pure-exynos-pmu-model",
+ "pure-gs-mailbox",
+ "pure-gsa",
+ "pure-hw",
+ "pure-ipc",
+ "pure-perf",
+ "pure-probe",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
+name = "pure-exynos-dbgc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-arm-pmu",
+ "pure-arm-pmu-model",
+ "pure-exynos-dbgc",
+ "pure-gs-mailbox",
+ "pure-gs-mailbox-model",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-dpp"
 version = "0.1.0"
 dependencies = [

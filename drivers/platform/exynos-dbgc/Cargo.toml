@@ -1,0 +1,40 @@
+[package]
+name = "pure-exynos-dbgc"
+description = "Exynos DBGC firmware channels, watchdog notifications and monitor transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_dbgc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+gsa.workspace = true
+gs-mailbox.workspace = true
+ipc.workspace = true
+syscon.workspace = true
+perf.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+arm-pmu.workspace = true
+arm-pmu-model.workspace = true
+exynos-dbgc-model.workspace = true
+exynos-pmu.workspace = true
+exynos-pmu-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
