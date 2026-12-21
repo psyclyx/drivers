@@ -579,6 +579,8 @@ members = [
   "drivers/input/gpio-keys/model",
   "drivers/power/fixed-regulator",
   "drivers/power/fixed-regulator/model",
+  "drivers/wireless/qcom-modem",
+  "drivers/wireless/qcom-modem/model",
   "drivers/power/psci",
   "drivers/power/psci/model",
   "drivers/accel/google-edgetpu",
@@ -1282,6 +1284,8 @@ gpio-keys = { package = "pure-gpio-keys", path = "drivers/input/gpio-keys" }
 gpio-keys-model = { package = "pure-gpio-keys-model", path = "drivers/input/gpio-keys/model" }
 fixed-regulator = { package = "pure-fixed-regulator", path = "drivers/power/fixed-regulator" }
 fixed-regulator-model = { package = "pure-fixed-regulator-model", path = "drivers/power/fixed-regulator/model" }
+qcom-modem = { package = "pure-qcom-modem", path = "drivers/wireless/qcom-modem" }
+qcom-modem-model = { package = "pure-qcom-modem-model", path = "drivers/wireless/qcom-modem/model" }
 psci = { package = "pure-psci", path = "drivers/power/psci" }
 psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
 google-edgetpu = { package = "pure-google-edgetpu", path = "drivers/accel/google-edgetpu" }

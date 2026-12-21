@@ -6139,6 +6139,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-modem"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-iso7816",
+ "pure-probe",
+ "pure-qcom-modem-model",
+ "pure-qcom-qrtr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-modem-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-qcom-modem",
+ "pure-qmi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-mpm"
 version = "0.1.0"
 dependencies = [
