@@ -1,0 +1,39 @@
+[package]
+name = "pure-qcom-wds"
+description = "QMI packet data sessions, system availability and service quality"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_wds"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qmi.workspace = true
+qrtr.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-wds-model.workspace = true
+ipc-model.workspace = true
+qcom-qrtr-model.workspace = true
+rmnet.workspace = true
+qmap.workspace = true
+raw-ip.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
