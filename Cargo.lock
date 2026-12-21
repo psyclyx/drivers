@@ -3905,6 +3905,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-rng"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-rng-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rng-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-rng",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-rpm"
 version = "0.1.0"
 dependencies = [
