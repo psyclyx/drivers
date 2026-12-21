@@ -479,6 +479,8 @@ members = [
   "drivers/platform/gs-ssmt/model",
   "drivers/platform/slim-ngd",
   "drivers/platform/slim-ngd/model",
+  "drivers/watchdog/exynos-wdt",
+  "drivers/watchdog/exynos-wdt/model",
   "drivers/thermal/qcom-qmi-thermal",
   "drivers/thermal/qcom-qmi-thermal/model",
   "drivers/timer/exynos-mct",
@@ -1170,6 +1172,8 @@ gs-ssmt = { package = "pure-gs-ssmt", path = "drivers/platform/gs-ssmt" }
 gs-ssmt-model = { package = "pure-gs-ssmt-model", path = "drivers/platform/gs-ssmt/model" }
 slim-ngd = { package = "pure-slim-ngd", path = "drivers/platform/slim-ngd" }
 slim-ngd-model = { package = "pure-slim-ngd-model", path = "drivers/platform/slim-ngd/model" }
+exynos-wdt = { package = "pure-exynos-wdt", path = "drivers/watchdog/exynos-wdt" }
+exynos-wdt-model = { package = "pure-exynos-wdt-model", path = "drivers/watchdog/exynos-wdt/model" }
 qcom-qmi-thermal = { package = "pure-qcom-qmi-thermal", path = "drivers/thermal/qcom-qmi-thermal" }
 qcom-qmi-thermal-model = { package = "pure-qcom-qmi-thermal-model", path = "drivers/thermal/qcom-qmi-thermal/model" }
 exynos-mct = { package = "pure-exynos-mct", path = "drivers/timer/exynos-mct" }

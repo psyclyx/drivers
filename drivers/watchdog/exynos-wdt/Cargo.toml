@@ -1,0 +1,34 @@
+[package]
+name = "pure-exynos-wdt"
+description = "Samsung Zuma dual-cluster S3C2410 watchdog with programmable pretimeout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_wdt"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+watchdog.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-wdt-model.workspace = true
+exynos-pmu.workspace = true
+exynos-pmu-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

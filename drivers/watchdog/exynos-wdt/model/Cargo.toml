@@ -1,0 +1,28 @@
+[package]
+name = "pure-exynos-wdt-model"
+description = "Device model for pure-exynos-wdt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_wdt_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-wdt"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-wdt.workspace = true
+watchdog.workspace = true
+
+[dev-dependencies]
+exynos-pmu.workspace = true
+exynos-pmu-model.workspace = true
+
+[lints]
+workspace = true
