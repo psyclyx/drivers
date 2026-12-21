@@ -666,6 +666,8 @@ members = [
   "drivers/trace/qcom-dcc/model",
   "drivers/platform/qcom-tzlog",
   "drivers/platform/qcom-tzlog/model",
+  "drivers/media/exynos-be",
+  "drivers/media/exynos-be/model",
   "drivers/platform/ramoops",
   "drivers/platform/ramoops/model",
   "drivers/platform/exynos-seclog",
@@ -1379,6 +1381,8 @@ qcom-dcc = { package = "pure-qcom-dcc", path = "drivers/trace/qcom-dcc" }
 qcom-dcc-model = { package = "pure-qcom-dcc-model", path = "drivers/trace/qcom-dcc/model" }
 qcom-tzlog = { package = "pure-qcom-tzlog", path = "drivers/platform/qcom-tzlog" }
 qcom-tzlog-model = { package = "pure-qcom-tzlog-model", path = "drivers/platform/qcom-tzlog/model" }
+exynos-be = { package = "pure-exynos-be", path = "drivers/media/exynos-be" }
+exynos-be-model = { package = "pure-exynos-be-model", path = "drivers/media/exynos-be/model" }
 ramoops = { package = "pure-ramoops", path = "drivers/platform/ramoops" }
 ramoops-model = { package = "pure-ramoops-model", path = "drivers/platform/ramoops/model" }
 exynos-seclog = { package = "pure-exynos-seclog", path = "drivers/platform/exynos-seclog" }

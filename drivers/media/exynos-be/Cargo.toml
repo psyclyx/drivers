@@ -1,0 +1,40 @@
+[package]
+name = "pure-exynos-be"
+description = "Samsung RGBP, MCFP and YUVP camera back-end processors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_be"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+blit.workspace = true
+pablo-cmdq.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-be-model.workspace = true
+blit-model.workspace = true
+pablo-votf.workspace = true
+pablo-votf-model.workspace = true
+exynos-mcsc.workspace = true
+exynos-mcsc-model.workspace = true
+google-lwis.workspace = true
+lwis.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

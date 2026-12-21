@@ -1,0 +1,26 @@
+[package]
+name = "pure-exynos-be-model"
+description = "Device model for pure-exynos-be"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_be_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-be"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-be.workspace = true
+blit-model.workspace = true
+pablo-cmdq.workspace = true
+pablo-cmdq-model.workspace = true
+
+[lints]
+workspace = true

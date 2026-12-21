@@ -1910,6 +1910,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-be"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-blit",
+ "pure-blit-model",
+ "pure-exynos-be-model",
+ "pure-exynos-mcsc",
+ "pure-exynos-mcsc-model",
+ "pure-google-lwis",
+ "pure-hw",
+ "pure-lwis",
+ "pure-pablo-cmdq",
+ "pure-pablo-votf",
+ "pure-pablo-votf-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-exynos-be-model"
+version = "0.1.0"
+dependencies = [
+ "pure-blit-model",
+ "pure-exynos-be",
+ "pure-hw",
+ "pure-pablo-cmdq",
+ "pure-pablo-cmdq-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-bts"
 version = "0.1.0"
 dependencies = [
