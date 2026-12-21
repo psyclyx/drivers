@@ -15,6 +15,7 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+qca-fw.workspace = true
 mhi.workspace = true
 
 [dev-dependencies]

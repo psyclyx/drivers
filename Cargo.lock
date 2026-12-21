@@ -719,6 +719,7 @@ dependencies = [
  "pure-mhi",
  "pure-mhi-model",
  "pure-probe",
+ "pure-qca-fw",
  "pure-sim",
 ]
 

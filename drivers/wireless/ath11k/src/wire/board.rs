@@ -18,6 +18,7 @@
 use core::fmt::Write;
 
 use crate::quirks::Family;
+use qca_fw::board as common;
 
 /// `ATH11K_BOARD_MAGIC`.
 pub const ATH11K_MAGIC: &[u8] = b"QCA-ATH11K-BOARD";
@@ -27,8 +28,6 @@ pub const ATH12K_MAGIC: &[u8] = b"QCA-ATH12K-BOARD";
 pub const BOARD_NAME_SIZE: usize = 200;
 /// `ATH11K_QMI_BDF_EXT_STR_LENGTH`: the variant (`bdf_ext`) buffer.
 pub const BDF_EXT_STR_LENGTH: usize = 0x20;
-/// `sizeof(struct ath11k_fw_ie)`.
-const IE_HDR: usize = 8;
 
 /// The top-level IE kinds (`enum ath11k_bd_ie_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,11 +37,6 @@ pub enum Ie {
     /// `ATH11K_BD_IE_REGDB`: regulatory databases.
     Regdb = 1,
 }
-
-/// `ATH11K_BD_IE_BOARD_NAME` / `_REGDB_NAME`.
-const SUB_NAME: u32 = 0;
-/// `ATH11K_BD_IE_BOARD_DATA` / `_REGDB_DATA`.
-const SUB_DATA: u32 = 1;
 
 /// Why the container did not parse (`-EINVAL` paths) or held nothing for
 /// any name (`-ENOENT`/`-ENODATA`).
@@ -77,88 +71,32 @@ fn magic(family: Family) -> &'static [u8] {
     }
 }
 
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+fn error(e: common::BoardError) -> BoardError {
+    match e {
+        common::BoardError::Magic => BoardError::Magic,
+        common::BoardError::Length { at } => BoardError::Length { at },
+    }
 }
-
-/// Walk IEs in `buf` (`while (len > sizeof(*hdr))`): `(offset, id, data)`,
-/// an error at the first that overruns.
+#[cfg(kani)]
 pub(crate) fn ies(buf: &[u8]) -> impl Iterator<Item = Result<(usize, u32, &[u8]), BoardError>> {
-    let mut at = 0usize;
-    let mut failed = false;
-    core::iter::from_fn(move || {
-        if failed || buf.len() - at <= IE_HDR {
-            return None;
-        }
-        let id = le32(buf, at);
-        let len = le32(buf, at + 4) as usize;
-        let data = at + IE_HDR;
-        let rest = buf.len() - data;
-        let padded = len.checked_next_multiple_of(4);
-        match padded {
-            Some(p) if p <= rest => {
-                let here = at;
-                at = data + p;
-                Some(Ok((here, id, &buf[data..data + len])))
-            }
-            _ => {
-                failed = true;
-                Some(Err(BoardError::Length { at }))
-            }
-        }
-    })
+    common::ies(buf).map(|v| v.map_err(error))
 }
 
 /// A parsed `board-2.bin`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoardFile<'a> {
-    ies: &'a [u8],
+    file: common::BoardFile<'a>,
 }
 
 impl<'a> BoardFile<'a> {
     /// Check the magic of `family`'s container.
     pub fn parse(b: &'a [u8], family: Family) -> Result<Self, BoardError> {
-        let m = magic(family);
-        let with_nul = m.len() + 1;
-        if b.len() < with_nul || &b[..m.len()] != m || b[m.len()] != 0 {
-            return Err(BoardError::Magic);
-        }
-        let padded = with_nul.next_multiple_of(4);
-        let ies = b.get(padded..).ok_or(BoardError::Magic)?;
-        Ok(Self { ies })
+        let file = common::BoardFile::parse(b, magic(family)).map_err(error)?;
+        Ok(Self { file })
     }
-
-    /// The data of `kind` whose name is exactly `name`
-    /// (`ath11k_core_fetch_board_data_api_n()`): `Ok(None)` when no IE
-    /// matches; an error when the file is malformed before a match.
+    /// Return the first matching entry in file order. Report malformed IEs before the first match.
     pub fn find(&self, kind: Ie, name: &[u8]) -> Result<Option<&'a [u8]>, BoardError> {
-        for ie in ies(self.ies) {
-            let (at, id, data) = ie?;
-            if id != kind as u32 {
-                continue;
-            }
-            // ath11k_core_parse_bd_ie_board(): a NAME arms the next DATA.
-            let mut matched = false;
-            for sub in ies(data) {
-                let (_, sid, sdata) = sub.map_err(|e| match e {
-                    BoardError::Length { at: sub } => BoardError::Length {
-                        at: at + IE_HDR + sub,
-                    },
-                    e => e,
-                })?;
-                match sid {
-                    // A later non-matching name does not disarm it.
-                    SUB_NAME => matched |= sdata == name,
-                    SUB_DATA if matched => {
-                        // `bd->data`/`bd->len` set: an empty match is
-                        // `-ENODATA`, as Linux's final check reports.
-                        return Ok(if sdata.is_empty() { None } else { Some(sdata) });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(None)
+        self.file.find(kind as u32, name).map_err(error)
     }
 }
 
@@ -365,33 +303,12 @@ pub fn build(
     family: Family,
     entries: &[(Ie, &[u8], &[u8])],
 ) -> Result<usize, BoardError> {
-    let mut at = 0usize;
-    let mut put = |out: &mut [u8], b: &[u8]| -> Result<(), BoardError> {
-        let end = at + b.len();
-        out.get_mut(at..end)
-            .ok_or(BoardError::Length { at })?
-            .copy_from_slice(b);
-        at = end;
-        Ok(())
-    };
-    let m = magic(family);
-    put(out, m)?;
-    let pad = (m.len() + 1).next_multiple_of(4) - m.len();
-    put(out, &[0u8; 4][..pad])?;
-    for &(ie, name, data) in entries {
-        let sub = |b: &[u8]| IE_HDR + b.len().next_multiple_of(4);
-        let len = sub(name) + sub(data);
-        put(out, &(ie as u32).to_le_bytes())?;
-        put(out, &(len as u32).to_le_bytes())?;
-        for (id, b) in [(SUB_NAME, name), (SUB_DATA, data)] {
-            put(out, &id.to_le_bytes())?;
-            put(out, &(b.len() as u32).to_le_bytes())?;
-            put(out, b)?;
-            let p = b.len().next_multiple_of(4) - b.len();
-            put(out, &[0u8; 4][..p])?;
-        }
-    }
-    Ok(at)
+    common::build(
+        out,
+        magic(family),
+        entries.iter().map(|&(ie, n, b)| (ie as u32, n, b)),
+    )
+    .map_err(error)
 }
 
 #[cfg(test)]

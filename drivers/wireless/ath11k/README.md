@@ -142,7 +142,7 @@ and schedules a tasklet): their owner just polls the pipes
 | `quirks`, `hal`, `mhi_cfg` | T1 | unit tests against Linux counts and addresses (shadow plan indices, ring programs, service pipes, identification ladder, MHI tables validate) |
 | `ce`, `htc`, `link`, `qmi`, `qmi_link`, `boot`, `ctrl` | T2 | scenarios against a model whose firmware refuses to come up without the boot exchange (host caps with memory indications registered, memory it can reach and stamps, the board data/regdb/caldata byte for byte, the M3 image it reads back, `RESUME_TX` for every `confirm_rx`; `WLAN_CFG`/`WLAN_MODE` refused before `FW_READY`; HTC silent before `WLAN_MODE`): QCA6390, QCN9074, WCN6855 hw2.1, WCN7850 (over its shadow registers), QCN9274 to WMI ready; the QMI sequence in Linux's order; the name ladder's fallback, `board.bin`/`regdb.bin`, a board-2.bin for another board, a missing regdb (ignored on ath11k, so the firmware stays down; fatal on ath12k), calibration data and the EEPROM form, a wrong or missing M3, the delayed-memory fallback on QCA6390 and WCN7850 (64 KiB), a pool too small, the same grants after a restart, removal mid board download; WMI echo, HTT echo; faults (crash → RDDM dump → restart, refused QMI, refused HTC connect, silent target, zero-length receive, bad device pointer, BHI image mismatch, removal mid-flight); fence and sync audits clean over the whole QCA6390, QCN9074 and WCN7850 bring-ups; surprise removal at each of the 909 register accesses of the QCA6390 bring-up ends `Gone` (or `Ok` only after the last read) |
 
-Counts: 61 unit tests (Miri clean), 36 integration tests, 9 Kani harnesses
+Counts: 63 unit tests (Miri clean), 36 integration tests, 9 Kani harnesses
 (`scripts/kani.sh -p ath11k`), wasm demo under wasmtime.
 
 Control-future sizes (`tests/send.rs`, `NopHal`, `ZeroMmio`, `HostDma`):
@@ -185,9 +185,11 @@ this crate is nothing yet. Candidates for other shared layers:
   QMI transaction tracker (`wire/qrtr.rs`, `wire/qmi.rs` framing,
   `qmi.rs`) are bus- and device-independent; modems over MHI and the
   Qualcomm remoteproc drivers use the same protocol.
-* A Qualcomm `family` crate (`drivers/wireless/ath-common`?) if ath10k is
-  added: HTC (`wire/htc.rs`, `htc.rs`) and WMI framing (`wire/wmi.rs`) are
-  shared by ath10k/ath11k/ath12k.
+* `spec/qca-fw` now supplies HTC framing, WMI-TLV codecs and the aligned
+  board container for ath10k, ath11k and ath12k. This crate retains its
+  public wire types, the 12-byte HTC reply requirement, firmware credit
+  padding, WMI event minima and PCI-specific name selection. The WMI
+  builder rejects values whose padded length exceeds a 16-bit field.
 
 ## Known gaps
 

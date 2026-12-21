@@ -5,12 +5,14 @@
 //! this module frames, walks and validates, and decodes the two events
 //! bring-up waits for (`WMI_SERVICE_READY_EVENTID`, `WMI_READY_EVENTID`).
 
+use qca_fw::wmi as common;
+
 /// `sizeof(struct wmi_cmd_hdr)`.
-pub const CMD_HDR_LEN: usize = 4;
+pub const CMD_HDR_LEN: usize = common::CMD_HDR_LEN;
 /// `TLV_HDR_SIZE`.
-pub const TLV_HDR_LEN: usize = 4;
+pub const TLV_HDR_LEN: usize = common::TLV_HDR_LEN;
 /// `WMI_CMD_HDR_CMD_ID` (`GENMASK(23, 0)`).
-pub const CMD_ID_MASK: u32 = 0x00ff_ffff;
+pub const CMD_ID_MASK: u32 = common::CMD_ID_MASK;
 
 /// Command and event ids bring-up uses (`enum wmi_tlv_cmd_id`,
 /// `enum wmi_tlv_event_id`; group `g` starts at `(g << 12) | 1`).
@@ -124,26 +126,38 @@ pub const fn min_len(tag: u16) -> u16 {
 /// `sizeof(struct wmi_service_ready_event)`: 32 words.
 pub const SERVICE_READY_EVENT_LEN: usize = 128;
 
+const fn error(e: common::WmiError) -> WmiError {
+    use common::WmiError as E;
+    match e {
+        E::NoHeader(n) => WmiError::NoHeader(n),
+        E::ShortTlv { at } => WmiError::ShortTlv { at },
+        E::TlvOverrun { tag, at, len } => WmiError::TlvOverrun { tag, at, len },
+        E::TooLong(n) => WmiError::NoRoom {
+            need: n,
+            have: u16::MAX as usize - 3,
+        },
+        E::Missing(tag) => WmiError::Missing(tag),
+        E::NoRoom { need, have } => WmiError::NoRoom { need, have },
+    }
+}
 /// Split a received message into its id and body.
 pub const fn split(msg: &[u8]) -> Result<(u32, &[u8]), WmiError> {
-    if msg.len() < CMD_HDR_LEN {
-        return Err(WmiError::NoHeader(msg.len()));
+    match common::split(msg) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(error(e)),
     }
-    let id = u32::from_le_bytes([msg[0], msg[1], msg[2], msg[3]]) & CMD_ID_MASK;
-    let (_, body) = msg.split_at(CMD_HDR_LEN);
-    Ok((id, body))
 }
 
 /// The command header for `id`.
 #[must_use]
 pub const fn cmd_header(id: u32) -> [u8; CMD_HDR_LEN] {
-    (id & CMD_ID_MASK).to_le_bytes()
+    common::cmd_header(id)
 }
 
 /// A TLV header for `tag` with `len` value bytes.
 #[must_use]
 pub const fn tlv_header(tag: u16, len: u16) -> [u8; TLV_HDR_LEN] {
-    ((tag as u32) << 16 | len as u32).to_le_bytes()
+    common::tlv_header(tag, len)
 }
 
 /// One TLV.
@@ -159,8 +173,7 @@ pub struct Tlv<'a> {
 /// error that ends the walk.
 #[derive(Debug, Clone)]
 pub struct Tlvs<'a> {
-    body: &'a [u8],
-    at: usize,
+    values: common::Tlvs<'a>,
     failed: bool,
 }
 
@@ -169,8 +182,7 @@ impl<'a> Tlvs<'a> {
     #[must_use]
     pub const fn new(body: &'a [u8]) -> Self {
         Self {
-            body,
-            at: 0,
+            values: common::Tlvs::new(body),
             failed: false,
         }
     }
@@ -191,34 +203,25 @@ impl<'a> Iterator for Tlvs<'a> {
     type Item = Result<Tlv<'a>, WmiError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.failed || self.at >= self.body.len() {
+        if self.failed {
             return None;
         }
-        let rest = &self.body[self.at..];
-        if rest.len() < TLV_HDR_LEN {
+        let t = match self.values.next()? {
+            Ok(t) => t,
+            Err(e) => return Some(Err(error(e))),
+        };
+        let min = min_len(t.tag);
+        if t.value.len() < usize::from(min) {
             self.failed = true;
-            return Some(Err(WmiError::ShortTlv { at: self.at }));
-        }
-        let h = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
-        let (tag, len) = ((h >> 16) as u16, h as u16);
-        let rest = &rest[TLV_HDR_LEN..];
-        if len as usize > rest.len() {
-            self.failed = true;
-            return Some(Err(WmiError::TlvOverrun {
-                tag,
-                at: self.at,
-                len,
+            return Some(Err(WmiError::TlvTooShort {
+                tag: t.tag,
+                len: t.value.len() as u16,
+                min,
             }));
         }
-        let min = min_len(tag);
-        if min != 0 && len < min {
-            self.failed = true;
-            return Some(Err(WmiError::TlvTooShort { tag, len, min }));
-        }
-        self.at += TLV_HDR_LEN + len as usize;
         Some(Ok(Tlv {
-            tag,
-            value: &rest[..len as usize],
+            tag: t.tag,
+            value: t.value,
         }))
     }
 }
@@ -227,28 +230,7 @@ impl<'a> Iterator for Tlvs<'a> {
 /// `out`. Returns the length. Values are padded to four bytes as WMI
 /// requires (`roundup(len, 4)`).
 pub fn build(out: &mut [u8], id: u32, tlvs: &[(u16, &[u8])]) -> Result<usize, WmiError> {
-    let need = CMD_HDR_LEN
-        + tlvs
-            .iter()
-            .map(|(_, v)| TLV_HDR_LEN + v.len().next_multiple_of(4))
-            .sum::<usize>();
-    if need > out.len() {
-        return Err(WmiError::NoRoom {
-            need,
-            have: out.len(),
-        });
-    }
-    out[..CMD_HDR_LEN].copy_from_slice(&cmd_header(id));
-    let mut at = CMD_HDR_LEN;
-    for (tag, v) in tlvs {
-        let padded = v.len().next_multiple_of(4);
-        out[at..at + TLV_HDR_LEN].copy_from_slice(&tlv_header(*tag, padded as u16));
-        at += TLV_HDR_LEN;
-        out[at..at + v.len()].copy_from_slice(v);
-        out[at + v.len()..at + padded].fill(0);
-        at += padded;
-    }
-    Ok(at)
+    common::build(out, id, tlvs).map_err(error)
 }
 
 /// `struct wmi_ready_event_min` (the fields bring-up reads).
@@ -326,6 +308,31 @@ mod tests {
             }
         );
         assert_eq!(t[1].tag, tag::ARRAY_UINT32);
+    }
+
+    #[test]
+    fn policy_minimum_survives_framing() {
+        let mut out = [0; 80];
+        let n = build(&mut out, id::READY_EVENT, &[(tag::READY_EVENT, &[0; 36])]).unwrap();
+        let (_, body) = split(&out[..n]).unwrap();
+        let mut tlvs = Tlvs::new(body);
+        assert_eq!(
+            tlvs.next(),
+            Some(Err(WmiError::TlvTooShort {
+                tag: tag::READY_EVENT,
+                len: 36,
+                min: 52
+            }))
+        );
+        assert_eq!(tlvs.next(), None);
+        let data = vec![0u8; 65_533];
+        assert_eq!(
+            build(&mut out, id::INIT_CMD, &[(17, &data)]),
+            Err(WmiError::NoRoom {
+                need: 65_533,
+                have: 65_532
+            })
+        );
     }
 
     #[test]
