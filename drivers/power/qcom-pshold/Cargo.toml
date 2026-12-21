@@ -1,0 +1,42 @@
+[package]
+name = "pure-qcom-pshold"
+description = "Qualcomm PS_HOLD and IMEM with SPMI PON system reset"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_pshold"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+spmi.workspace = true
+scm.workspace = true
+nvmem.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-pshold-model.workspace = true
+qcom-spmi.workspace = true
+qcom-spmi-model.workspace = true
+qcom-scm.workspace = true
+qcom-scm-model.workspace = true
+scm-model.workspace = true
+spmi-model.workspace = true
+qpnp.workspace = true
+qpnp-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

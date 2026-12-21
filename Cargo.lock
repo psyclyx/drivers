@@ -3928,6 +3928,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-pshold"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-nvmem",
+ "pure-probe",
+ "pure-qcom-pshold-model",
+ "pure-qcom-scm",
+ "pure-qcom-scm-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-qpnp",
+ "pure-qpnp-model",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-pshold-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-pshold",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qcom-qce"
 version = "0.1.0"
 dependencies = [
