@@ -1,0 +1,25 @@
+[package]
+name = "pure-smmu-v2-model"
+description = "Device model for pure-smmu-v2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "smmu_v2_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-smmu-v2"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+smmu-v2.workspace = true
+iommu.workspace = true
+iommu-model.workspace = true
+
+[lints]
+workspace = true

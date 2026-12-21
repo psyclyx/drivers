@@ -1,0 +1,175 @@
+//! Arm IHI 0062, Linux arm-smmu.h and arm-smmu-qcom.c.
+//! GR1 and CB offsets are relative to their own register pages.
+use crate::{Error, Result};
+use hw::{Mmio, Reg};
+hw::regs! {
+    /// Global register space 0.
+    pub map GR0 {
+        /// Client fault, translation and stream policy.
+        SCR0: u32 = 0x00, unordered;
+        /// Translation features and stream matching.
+        ID0: u32 = 0x20, unordered;
+        /// Page layout and context banks.
+        ID1: u32 = 0x24, unordered;
+        /// Address widths and translation formats.
+        ID2: u32 = 0x28, unordered;
+        /// Global fault status, W1C.
+        GFSR: u32 = 0x48, unordered;
+        /// Global syndrome.
+        GFSYNR0: u32 = 0x50, unordered;
+        /// Global fault stream.
+        GFSYNR1: u32 = 0x54, unordered;
+        /// Global implementation syndrome.
+        GFSYNR2: u32 = 0x58, unordered;
+        /// Invalidate all non-secure non-hyp entries.
+        TLBIALLNSNH: u32 = 0x68, unordered;
+        /// Invalidate all hyp entries.
+        TLBIALLH: u32 = 0x6c, unordered;
+        /// Start global synchronization.
+        TLBGSYNC: u32 = 0x70, unordered;
+        /// Global synchronization active.
+        TLBGSTATUS: u32 = 0x74, unordered;
+        /// Stream match register.
+        SMR: u32 = 0x800, array(256, 4), unordered;
+        /// Stream to context register.
+        S2CR: u32 = 0xc00, array(256, 4), unordered;
+    }
+}
+
+hw::regs! {
+    /// Global register space 1.
+    pub map GR1 {
+        /// Context bank attributes.
+        CBAR: u32 = 0x000, array(128, 4), unordered;
+        /// Context fault stream and substream.
+        CBFRSYNRA: u32 = 0x400, array(128, 4), unordered;
+        /// Context bank format and VMID.
+        CBA2R: u32 = 0x800, array(128, 4), unordered;
+    }
+}
+
+hw::regs! {
+    /// AArch64 stage-1 context bank.
+    pub map CB {
+        /// Translation and interrupt control.
+        SCTLR: u32 = 0x000, unordered;
+        /// Auxiliary control.
+        ACTLR: u32 = 0x004, unordered;
+        /// Retry or terminate a stall.
+        RESUME: u32 = 0x008, unordered;
+        /// Upper translation control.
+        TCR2: u32 = 0x010, unordered;
+        /// Table base and ASID.
+        TTBR0: u64 = 0x020, unordered;
+        /// Unused upper range.
+        TTBR1: u64 = 0x028, unordered;
+        /// Translation control.
+        TCR: u32 = 0x030, unordered;
+        /// Memory attributes 0 to 3.
+        MAIR0: u32 = 0x038, unordered;
+        /// Memory attributes 4 to 7.
+        MAIR1: u32 = 0x03c, unordered;
+        /// Translation result.
+        PAR: u64 = 0x050, unordered;
+        /// Context fault status, W1C.
+        FSR: u32 = 0x058, unordered;
+        /// Fault address.
+        FAR: u64 = 0x060, unordered;
+        /// Fault syndrome.
+        FSYNR0: u32 = 0x068, unordered;
+        /// Fault master.
+        FSYNR1: u32 = 0x06c, unordered;
+        /// Invalidate by address and ASID.
+        TLBIVA: u64 = 0x600, unordered;
+        /// Invalidate by ASID.
+        TLBIASID: u32 = 0x610, unordered;
+        /// Invalidate all.
+        TLBIALL: u32 = 0x618, unordered;
+        /// Invalidate last level only.
+        TLBIVAL: u64 = 0x620, unordered;
+        /// Context synchronization.
+        TLBSYNC: u32 = 0x7f0, unordered;
+        /// Synchronization active.
+        TLBSTATUS: u32 = 0x7f4, unordered;
+        /// Stage-1 privileged read translation request.
+        ATS1PR: u64 = 0x800, unordered;
+        /// Address translation active.
+        ATSR: u32 = 0x8f0, unordered;
+    }
+}
+
+hw::regs! {
+    /// Qualcomm v500 translation buffer unit.
+    pub map TBU {
+        /// Local stream ID and halt request.
+        SID_HALT: u32 = 0x00, unordered;
+        /// Virtual address.
+        VA_ADDR: u64 = 0x08, unordered;
+        /// Transaction flags and trigger.
+        TXN_TRIGGER: u64 = 0x18, unordered;
+        /// Halt acknowledgement and ECATS activity.
+        HALT_ACK: u32 = 0x20, unordered;
+        /// Translation result.
+        TBU_PAR: u64 = 0x28, unordered;
+        /// AXI user attributes.
+        AXUSER: u64 = 0x30, unordered;
+    }
+}
+hw::regs! {
+    /// Per-TBU ECATS lock window.
+    pub map LOCK {
+        /// Read to lock, write zero to release.
+        ECATS: u32 = 0x00, unordered;
+    }
+}
+hw::regs! {
+    /// Translation control unit identification.
+    pub map TCU {
+        /// Hardware version.
+        HW_VERSION: u32 = 0x18, unordered;
+    }
+}
+/// Disable client translation.
+pub const CLIENTPD: u32 = 1;
+/// Fault unmatched streams.
+pub const USFCFG: u32 = 1 << 10;
+/// Extended IDs.
+pub const EXIDENABLE: u32 = 1 << 3;
+/// Extended entry valid.
+pub const EXIDVALID: u32 = 1 << 10;
+/// Normal entry valid.
+pub const SMR_VALID: u32 = 1 << 31;
+/// S2CR fault route.
+pub const FAULT: u32 = 2 << 16;
+/// Non-shareable bypass.
+pub const NSH: u32 = 3 << 8;
+/// Stall transactions.
+pub const CFCFG: u32 = 1 << 7;
+/// Report context IRQ.
+pub const CFIE: u32 = 1 << 6;
+/// Stalled transaction.
+pub const SS: u32 = 1 << 30;
+/// Multiple faults.
+pub const MULTI: u32 = 1 << 31;
+/// Request halt.
+pub const HALT: u32 = 1 << 16;
+/// Abort a stalled DMA request.
+pub const RESUME_TERMINATE: u32 = 1;
+/// Linux uses an all-ones *write* for command registers to avoid the
+/// Qualcomm zero-register store erratum.
+pub const DUMMY: u32 = u32::MAX;
+#[inline]
+pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
+    match m.read(r) {
+        u32::MAX => Err(Error::Gone),
+        v => Ok(v),
+    }
+}
+
+pub(crate) fn write_check(m: &impl Mmio, r: Reg<u32>, value: u32) -> Result<()> {
+    m.write(r, value);
+    if read(m, r)? != value {
+        return Err(crate::Fault::Readback(r.offset).into());
+    }
+    Ok(())
+}

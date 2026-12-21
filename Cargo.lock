@@ -2587,6 +2587,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-smmu-v2"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-iommu",
+ "pure-probe",
+ "pure-sim",
+ "pure-smmu-v2-model",
+]
+
+[[package]]
+name = "pure-smmu-v2-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-iommu",
+ "pure-iommu-model",
+ "pure-sim",
+ "pure-smmu-v2",
+]
+
+[[package]]
 name = "pure-smmu-v3"
 version = "0.1.0"
 dependencies = [
