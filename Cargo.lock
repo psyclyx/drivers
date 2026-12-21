@@ -2806,6 +2806,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-i2c-pmic"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-qcom-i2c-pmic-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-i2c-pmic-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-qcom-i2c-pmic",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qcom-ppi"
 version = "0.1.0"
 dependencies = [

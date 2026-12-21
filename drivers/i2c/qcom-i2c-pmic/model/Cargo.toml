@@ -1,0 +1,27 @@
+[package]
+name = "pure-qcom-i2c-pmic-model"
+description = "Device model for pure-qcom-i2c-pmic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_i2c_pmic_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-i2c-pmic"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-i2c-pmic.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+
+[lints]
+workspace = true
