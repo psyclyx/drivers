@@ -249,7 +249,26 @@ pub struct NotifyReg<M> {
     mode: NotifyMode,
 }
 
-impl<M: Mmio> NotifyReg<M> {
+/// How a transport publishes a notification. PCI and MMIO use a
+/// single register store. A message transport can instead consume
+/// [`Virtqueue::kick_prepare`] and submit the notification on its worker.
+pub trait NotifyTarget {
+    /// Publish the selected notification format.
+    fn publish(&self, offset: usize, mode: NotifyMode, index: u16, data: u32);
+}
+
+impl<M: Mmio> NotifyTarget for M {
+    #[inline(always)]
+    fn publish(&self, offset: usize, mode: NotifyMode, index: u16, data: u32) {
+        match mode {
+            NotifyMode::Index16 => self.write16(offset, index),
+            NotifyMode::Index32 => self.write32(offset, u32::from(index)),
+            NotifyMode::Data32 => self.write32(offset, data),
+        }
+    }
+}
+
+impl<M: NotifyTarget> NotifyReg<M> {
     /// Queue `index` is notified by a store at `offset` into `mmio`: a
     /// 16-bit index store, or a 32-bit data store with `with_data` (the PCI
     /// transports).
@@ -300,11 +319,7 @@ impl<M: Mmio> NotifyReg<M> {
     /// (`vp_notify_with_data()`).
     #[inline(always)]
     pub fn notify(&self, data: u32) {
-        match self.mode {
-            NotifyMode::Index16 => self.mmio.write16(self.offset, self.index),
-            NotifyMode::Index32 => self.mmio.write32(self.offset, u32::from(self.index)),
-            NotifyMode::Data32 => self.mmio.write32(self.offset, data),
-        }
+        self.mmio.publish(self.offset, self.mode, self.index, data);
     }
     /// The register region.
     pub fn mmio(&self) -> &M {

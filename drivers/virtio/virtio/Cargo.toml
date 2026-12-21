@@ -1,6 +1,6 @@
 [package]
 name = "pure-virtio"
-description = "Pure, verified, no_std virtio driver stack: PCI (modern and legacy) and MMIO transports, split and packed virtqueues, virtio-net, -blk, -scsi, -console, -rng, -input, -gpu and -balloon; the hardware knowledge of Linux drivers/virtio and its device drivers without the kernel"
+description = "Pure, verified, no_std virtio driver stack: PCI (modern and legacy) and MMIO transports, split and packed virtqueues, virtio-net, -blk, -scsi, -console, -rng, -input, -gpu, -balloon and Trusty IPC; the hardware knowledge of Linux drivers/virtio and its device drivers without the kernel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,12 +15,14 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+trusty = { workspace = true, optional = true }
+trusty-ipc = { workspace = true, optional = true }
+ipc = { workspace = true, optional = true }
 fb = { workspace = true, optional = true }
 
 [features]
-# The transports, virtqueues, control path and every class's `wire` codecs
-# are always built; each feature adds one device class's driver.
-default = ["net", "blk", "scsi", "console", "rng", "input", "gpu", "balloon"]
+# PCI, MMIO and the virtqueues are always built. Each feature adds a class.
+default = ["net", "blk", "scsi", "console", "rng", "input", "gpu", "balloon", "trusty"]
 net = []
 blk = []
 # virtio-scsi takes CDBs as bytes; only its tests build them with `scsi`.
@@ -30,9 +32,14 @@ rng = []
 input = []
 gpu = ["dep:fb"]
 balloon = []
+trusty = ["dep:trusty", "dep:trusty-ipc", "dep:ipc"]
 
 [dev-dependencies]
 probe.workspace = true
+google-gsa.workspace = true
+smccc-model.workspace = true
+trusty-smc.workspace = true
+trusty-smc-model.workspace = true
 scsi.workspace = true
 proptest.workspace = true
 criterion = { version = "0.5", default-features = false }

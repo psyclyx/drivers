@@ -8723,10 +8723,17 @@ dependencies = [
  "criterion",
  "proptest",
  "pure-fb",
+ "pure-google-gsa",
  "pure-hw",
+ "pure-ipc",
  "pure-probe",
  "pure-scsi",
  "pure-sim",
+ "pure-smccc-model",
+ "pure-trusty",
+ "pure-trusty-ipc",
+ "pure-trusty-smc",
+ "pure-trusty-smc-model",
  "pure-virtio-model",
 ]
 
@@ -8738,6 +8745,11 @@ dependencies = [
  "pure-scsi",
  "pure-scsi-model",
  "pure-sim",
+ "pure-smccc",
+ "pure-trusty",
+ "pure-trusty-ipc",
+ "pure-trusty-smc",
+ "pure-trusty-smc-model",
  "pure-virtio",
 ]
 

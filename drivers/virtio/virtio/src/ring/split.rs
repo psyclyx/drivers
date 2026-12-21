@@ -12,7 +12,7 @@
 //! ([`SplitQueue::set_indirect`]), so the table a chain uses is the one at
 //! its head's index and needs no allocation or bookkeeping.
 
-use hw::{Barrier, DmaBuffer, Fence, Mmio, Segment};
+use hw::{Barrier, DmaBuffer, Fence, Segment};
 
 use crate::error::{Error, Invalid, Unsupported};
 use crate::ring::layout::{SplitLayout, valid_queue_size};
@@ -21,8 +21,8 @@ use crate::ring::wire::{
     USED_F_NO_NOTIFY, UsedElem,
 };
 use crate::ring::{
-    AddError, BadRing, NotifyReg, QueueAddrs, QueueOptions, Slot, Used, Virtqueue, fence,
-    need_event, notification_data,
+    AddError, BadRing, NotifyReg, NotifyTarget, QueueAddrs, QueueOptions, Slot, Used, Virtqueue,
+    fence, need_event, notification_data,
 };
 
 /// A pool of indirect descriptor tables: table `h` (for the chain whose
@@ -77,7 +77,7 @@ pub struct SplitState<T, const N: usize> {
     count: [u16; N],
 }
 
-impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
+impl<D: DmaBuffer, M: NotifyTarget, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
     /// A queue of `num` descriptors (a power of two, at most `N`) over
     /// `buf`, whose bus address must be `align`-byte aligned and which
     /// must hold [`SplitLayout::size`]`(num, align)` bytes. Zeroes the ring
@@ -232,6 +232,14 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
     pub fn buffer_mut(&mut self) -> &mut D {
         &mut self.buf
     }
+    /// Descriptor head the next single-buffer submission will use.
+    /// A transport with one pre-shared buffer per slot can fill the
+    /// corresponding page before publishing it to the device.
+    #[inline]
+    #[must_use]
+    pub fn next_slot(&self) -> Option<Slot> {
+        (self.st.num_free != 0 && self.st.broken.is_none()).then_some(Slot(self.st.free_head))
+    }
     /// The notify register.
     pub fn notifier(&self) -> &NotifyReg<M> {
         &self.notify
@@ -306,7 +314,9 @@ impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> SplitQueue<D, M, T, N> {
     }
 }
 
-impl<D: DmaBuffer, M: Mmio, T: Copy, const N: usize> Virtqueue<T> for SplitQueue<D, M, T, N> {
+impl<D: DmaBuffer, M: NotifyTarget, T: Copy, const N: usize> Virtqueue<T>
+    for SplitQueue<D, M, T, N>
+{
     #[inline(always)]
     fn index(&self) -> u16 {
         self.notify.index()

@@ -16,6 +16,15 @@ use crate::ring::BadRing;
 hw::errors! {
     /// What a timed-out wait was for.
     pub enum Wait {
+        /// Trusty IPC online notification.
+        #[cfg(feature = "trusty")]
+        TrustyOnline => "Trusty IPC online notification",
+        /// Trusty IPC connection response.
+        #[cfg(feature = "trusty")]
+        TrustyConnect => "Trusty IPC connection response",
+        /// Trusty IPC transmit queue space.
+        #[cfg(feature = "trusty")]
+        TrustySpace => "Trusty IPC transmit queue space",
         /// `device_status` to read zero after a reset (`vp_modern_reset()`).
         StatusClear => "device_status to clear after reset",
         /// `queue_reset` to read zero (`vp_modern_set_queue_reset()`).
@@ -36,6 +45,24 @@ hw::errors! {
 
     /// Arguments the driver rejected.
     pub enum Invalid {
+        /// The Trusty transport is in the wrong state.
+        #[cfg(feature = "trusty")]
+        TrustyState => "The Trusty transport is in the wrong state",
+        /// The buffer is not a complete aligned Trusty memory object.
+        #[cfg(feature = "trusty")]
+        TrustyBuffer => "The buffer is not a complete aligned Trusty memory object",
+        /// Trusty device, message or attachment capacity exceeded.
+        #[cfg(feature = "trusty")]
+        TrustyLimit => "Trusty device, message or attachment capacity exceeded",
+        /// The Trusty channel is unavailable or stale.
+        #[cfg(feature = "trusty")]
+        TrustyChannel => "The Trusty channel is unavailable or stale",
+        /// The service name cannot be encoded.
+        #[cfg(feature = "trusty")]
+        TrustyService => "The service name cannot be encoded",
+        /// Missing, duplicate or invalid shared memory object.
+        #[cfg(feature = "trusty")]
+        TrustyObject => "Missing, duplicate or invalid shared memory object",
         /// A ring buffer is too small for its queue size.
         BufferTooSmall { need: usize, have: usize } => "buffer too small: need {need} bytes, have {have}",
         /// A ring buffer is not aligned as the transport requires.
@@ -99,6 +126,9 @@ hw::errors! {
 
     /// Something this driver does not do or the device must do differently.
     pub enum Unsupported {
+        /// No Trusty IPC device in the resource table.
+        #[cfg(feature = "trusty")]
+        TrustyDevice => "No Trusty IPC device in the resource table",
         /// A modern device without `VIRTIO_F_VERSION_1`
         /// (`vp_finalize_features()`).
         NoVersion1 => "device lacks VIRTIO_F_VERSION_1",
@@ -121,6 +151,24 @@ hw::errors! {
 
     /// What the device reported.
     pub enum Fault {
+        /// Trusty transport failure.
+        #[cfg(feature = "trusty")]
+        TrustyMonitor(hw::Kind) => "Trusty transport failed with {:?}",
+        /// Trusty operation failed.
+        #[cfg(feature = "trusty")]
+        TrustyStatus(i32) => "Trusty status {}",
+        /// Malformed Trusty virtio resource table.
+        #[cfg(feature = "trusty")]
+        TrustyTable => "Malformed Trusty virtio resource table",
+        /// Malformed Trusty IPC message.
+        #[cfg(feature = "trusty")]
+        TrustyMessage => "Malformed Trusty IPC message",
+        /// Trusty IPC endpoint disconnected.
+        #[cfg(feature = "trusty")]
+        TrustyOffline => "Trusty IPC endpoint disconnected",
+        /// Trusty IPC connection refused.
+        #[cfg(feature = "trusty")]
+        TrustyRejected(u32) => "Trusty IPC connection refused with status {}",
         /// The device cleared `FEATURES_OK` after the driver set it
         /// (`virtio_features_ok()`: "virtio: device refuses features").
         FeaturesRejected { status: DeviceStatus } => "device refuses features (status {status:?})",

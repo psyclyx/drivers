@@ -15,11 +15,18 @@ role = "model"
 model-of = "pure-virtio"
 
 [dependencies]
+trusty-ipc.workspace = true
 hw.workspace = true
+trusty-smc-model.workspace = true
+smccc.workspace = true
+trusty.workspace = true
 sim.workspace = true
 virtio.workspace = true
 scsi.workspace = true
 scsi-model.workspace = true
+
+[dev-dependencies]
+trusty-smc.workspace = true
 
 [lints]
 workspace = true

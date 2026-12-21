@@ -65,6 +65,7 @@ pub mod input;
 mod mmio;
 pub mod rng;
 pub mod scsi;
+pub mod tipc;
 
 pub use balloon::{BalloonConfig, BalloonState};
 pub use console::{ConsoleConfig, ConsoleState, PortConfig};
@@ -1583,7 +1584,10 @@ impl VirtioModel {
     /// Peek the next available chain of split queue `qi` without
     /// consuming it; `skip` chains past the device's position.
     fn peek_split(&self, bus: &Bus, qi: usize, skip: u16) -> Option<Chain> {
-        let q = &self.queues[qi];
+        Self::fetch_split(bus, &self.queues[qi], skip)
+    }
+
+    fn fetch_split(bus: &Bus, q: &QueueState, skip: u16) -> Option<Chain> {
         let n = q.info.size;
         let avail = q.info.driver;
         let avail_idx = bus_u16(bus, avail + 2);
@@ -1782,30 +1786,44 @@ impl VirtioModel {
             // Device kick suppression (device event structure).
             Self::write_packed_device_event(bus, q, self.cfg.kick_policy, event_idx);
         } else {
-            let used = q.info.device;
-            let avail = q.info.driver;
-            let e = UsedElem {
-                id: u32::from(id),
-                len,
-            };
-            let old = q.used_idx;
-            bus.write(
-                BusAddr(used + 4 + 8 * u64::from(q.used_idx & (n - 1))),
-                &e.encode(),
-            );
-            q.used_idx = q.used_idx.wrapping_add(1);
-            bus.write(BusAddr(used + 2), &q.used_idx.to_le_bytes());
-            interrupt = if event_idx {
-                let used_event = bus_u16(bus, avail + 4 + 2 * u64::from(n));
-                need_event(used_event, q.used_idx, old)
-            } else {
-                bus_u16(bus, avail) & AVAIL_F_NO_INTERRUPT == 0
-            };
-            Self::write_split_device_suppression(bus, q, self.cfg.kick_policy, event_idx);
+            interrupt = Self::publish_split(bus, q, id, len, self.cfg.kick_policy, event_idx);
         }
         if interrupt {
             self.raise_queue_irq(qi);
         }
+    }
+
+    /// Complete one split chain and recompute notification suppression.
+    fn publish_split(
+        bus: &mut Bus,
+        q: &mut QueueState,
+        id: u16,
+        len: u32,
+        policy: KickPolicy,
+        event_idx: bool,
+    ) -> bool {
+        let n = q.info.size;
+        let used = q.info.device;
+        let avail = q.info.driver;
+        let e = UsedElem {
+            id: u32::from(id),
+            len,
+        };
+        let old = q.used_idx;
+        bus.write(
+            BusAddr(used + 4 + 8 * u64::from(q.used_idx & (n - 1))),
+            &e.encode(),
+        );
+        q.used_idx = q.used_idx.wrapping_add(1);
+        bus.write(BusAddr(used + 2), &q.used_idx.to_le_bytes());
+        let interrupt = if event_idx {
+            let used_event = bus_u16(bus, avail + 4 + 2 * u64::from(n));
+            need_event(used_event, q.used_idx, old)
+        } else {
+            bus_u16(bus, avail) & AVAIL_F_NO_INTERRUPT == 0
+        };
+        Self::write_split_device_suppression(bus, q, policy, event_idx);
+        interrupt
     }
 
     /// Publish the device's kick wishes on a split ring: `used.flags`

@@ -3,8 +3,8 @@
 //! A pure, verified, `no_std` virtio stack: the PCI transport (modern and
 //! legacy) and the virtio-mmio transport (versions 1 to 3), split and
 //! packed virtqueues, and the virtio-net, virtio-blk, virtio-scsi,
-//! virtio-console, virtio-rng, virtio-input, virtio-gpu (2D) and
-//! virtio-balloon device types. It is the hardware knowledge of Linux
+//! virtio-console, virtio-rng, virtio-input, virtio-gpu (2D),
+//! virtio-balloon and Trusty IPC device types. It is the hardware knowledge of Linux
 //! `drivers/virtio/` (`virtio.c`, `virtio_ring.c`, `virtio_pci_common.c`,
 //! `virtio_pci_modern.c`, `virtio_pci_modern_dev.c`, `virtio_pci_legacy.c`,
 //! `virtio_pci_legacy_dev.c`, `virtio_mmio.c`, `virtio_input.c`,
@@ -34,14 +34,16 @@
 //! | [`gpu`] | virtio-gpu 2D: the control-queue command channel, fences, cursor queue, display info; `fb::Format` ↔ `VIRTIO_GPU_FORMAT_*`, EDID through `fb::Edid`, damage through `fb::rect` |
 //! | [`balloon`] | virtio-balloon: inflate/deflate PFN arrays, target and `actual`, the statistics queue |
 //! | [`ctrl`] | `Controller`, `Config`, `Timeouts`, `State`: the async control path over any `Transport` |
+//! | [`tipc`] | Trusty resource table, shared split queues and IPC connections |
 //! | [`features`] | the 64-bit feature set and the transport negotiation policy |
 //! | [`quirks`] | the PCI id arithmetic and the (platform-policy) quirk set |
 //! | [`error`] | `hw::Error` over this crate's vocabulary (`Wait`, `Invalid`, `Unsupported`, `Fault`) |
 //!
-//! The eight device classes are cargo features (`net`, `blk`, `scsi`,
-//! `console`, `rng`, `input`, `gpu`, `balloon`; all on by default). Without
-//! one, its module (driver and `wire` codecs) and its error rows are absent;
-//! the transports, rings and control path are always built. `gpu` pulls in `pure-fb`.
+//! Nine features select the classes. `net`, `blk`, `scsi`, `console`,
+//! `rng`, `input`, `gpu`, `balloon` and `trusty` are on by default. Each
+//! includes its own codecs and errors. The PCI and MMIO transports, rings
+//! and their control path are always built. `gpu` pulls in `pure-fb`.
+//! `trusty` selects the secure resource table and IPC class together.
 //!
 //! ## Who owns what
 //!
@@ -187,6 +189,8 @@ pub mod net;
 pub mod rng;
 #[cfg(feature = "scsi")]
 pub mod scsi;
+#[cfg(feature = "trusty")]
+pub mod tipc;
 
 #[cfg(kani)]
 mod proofs;

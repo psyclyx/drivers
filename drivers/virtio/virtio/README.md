@@ -2,7 +2,7 @@
 
 A pure, verified, `no_std` virtio stack: the PCI transport (modern and
 legacy) and the virtio-mmio transport (versions 1–3), split and packed
-virtqueues, and eight device classes: virtio-net, virtio-blk, virtio-scsi,
+virtqueues, and nine device classes including Trusty IPC, virtio-net, virtio-blk, virtio-scsi,
 virtio-console, virtio-rng, virtio-input, virtio-gpu (2D) and
 virtio-balloon. It is the hardware knowledge of Linux `drivers/virtio/`,
 `drivers/net/virtio_net.c`, `drivers/block/virtio_blk.c`,
@@ -19,7 +19,7 @@ QEMU scenario do).
 
 ## Features
 
-Each device class is a cargo feature; all eight are on by default, so
+Each device class is a cargo feature; all nine are on by default, so
 `pure-virtio = { .. }` is the whole stack:
 
 | Feature | Adds | Pulls in |
@@ -32,6 +32,7 @@ Each device class is a cargo feature; all eight are on by default, so
 | `input` | `input::InputDevice` and its queues | |
 | `gpu` | `gpu::{GpuDevice, Fences, CmdBuf, exec, cursor, FORMATS, damage}` | `pure-fb` |
 | `balloon` | `balloon::{BalloonDevice, tell_host, stats}` | |
+| `trusty` | `tipc::{Controller, Device, Session}` | `pure-trusty`, `pure-ipc`, `pure-trusty-ipc` |
 
 Without its feature a class module is absent, `wire` codecs included, and
 so are the error rows naming it (`Fault::Blk`, `Fault::Gpu`, `Fault::Scsi`,
@@ -67,9 +68,11 @@ packed rings) and `virtio-net-pci` (`virtio_blk_roundtrip`,
 | input | `input/` | `virtio_input.c` | `virtinput_probe()`'s configuration-space queries (name, serial, device ids, property bits, the event-code bitmap of each `EV_*` type, `absinfo`, MT slots), event buffers posted and re-posted (`virtinput_recv_events()`), status events (LEDs) on the status queue |
 | gpu | `gpu/` | `drm/virtio/virtgpu_{kms,vq,fence}.c` | probe (`num_scanouts`, `num_capsets`, `EDID`), the 2D command set (`GET_DISPLAY_INFO`, `GET_EDID`, `RESOURCE_CREATE_2D`, `RESOURCE_UNREF`, `ATTACH_BACKING`/`DETACH_BACKING`, `SET_SCANOUT`, `TRANSFER_TO_HOST_2D`, `RESOURCE_FLUSH`) as a command channel (`submit`/`exec` with `check_response`), fences (`virtio_gpu_fence_emit()`/`_event_process()`), the cursor queue, display-change events |
 | balloon | `balloon/` | `virtio_balloon.c` | probe, `towards_target()` (rounded to a whole guest page), `fill_balloon()`/`leak_balloon()` via `tell_host()` with PFN arrays of `VIRTIO_BALLOON_ARRAY_PFNS_MAX`, `pages_per_page`, `update_balloon_size()`, the statistics queue (primed before `DRIVER_OK`, refilled on request) |
+| Trusty IPC | `tipc/` | `trusty-virtio.c`, `trusty-ipc.c` | Secure resource table, shared pages, coalesced notifications and IPC routing |
 
-All eight run over any `Transport`: PCI modern, PCI legacy where the class
-has a transitional id, and virtio-mmio.
+Eight classes run over PCI modern, PCI legacy where the class has a
+transitional id, and virtio-mmio. Trusty IPC uses the secure monitor
+transport and shares the same split-ring implementation.
 
 ## Scope
 
@@ -291,6 +294,35 @@ harnesses; no doctests.
 `scripts/asm-check.sh` asserts the `pure-hw` primitives underneath compile to
 single memory instructions; `benches/datapath.rs::probe_split_add_kick` is the
 `#[inline(never)]` entry a reader can inspect with `cargo asm`.
+
+## Trusty IPC
+
+The [Trusty reference drivers](https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules/tree/25a95e4a29816368c4877c42d7c6865a75236164/trusty/drivers/trusty)
+use a firmware resource table. Supply a `trusty::Trusty` instance and one
+physical page to `tipc::Controller`. After `load`, iterate `devices()`,
+allocate the two rings and one page-aligned message buffer per active slot.
+Bind selected devices before calling `start`. Each instance owns its RX
+and TX queues and routes inbound frames to a fixed pool of channels. Use
+`session`, `wait_online`, `allocate` and `connect` to obtain an `ipc::Packet`
+port. For attachments use `try_send` and `try_recv` on the session and
+retain grants until `take_release` returns them. Call `pump` on secure
+notifications and `flush` before sleeping. Complete any deferred kick,
+stop the controller, release each device, then release the resource table.
+
+The host supplies coherent memory and owns the firmware conduit. A stalled
+consumer holds its message pages until receive or close, so service each
+channel to keep RX space available. The implementation covers TIPC devices
+with two split queues, with one shared object per descriptor. Other resource
+types are skipped.
+
+`tests/tipc.rs` runs the secure monitor and split-ring models together
+including the GSA hardware manager, address compatibility, multiple
+devices, attachment release, backpressure, cancellation and all 88
+removal boundaries. The table extent and allocation calculations have
+property tests and Kani harnesses. Control futures measure 528 bytes for
+load and 520 each for start and stop on x86-64 with `NopHal`.
+`virtio_tipc_wasm_demo` runs a channel exchange under WASI.
+The secure endpoint is simulated. Hardware validation is outstanding.
 
 ## Integrating
 
