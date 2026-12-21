@@ -623,6 +623,8 @@ members = [
   "drivers/perf/arm-pmu/model",
   "drivers/usb/qcom-eud",
   "drivers/usb/qcom-eud/model",
+  "drivers/sound/q6voice",
+  "drivers/sound/q6voice/model",
   "drivers/perf/arm-memlat",
   "drivers/perf/arm-memlat/model",
   "drivers/interconnect/gs-ppc",
@@ -1372,6 +1374,8 @@ arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
 qcom-eud = { package = "pure-qcom-eud", path = "drivers/usb/qcom-eud" }
 qcom-eud-model = { package = "pure-qcom-eud-model", path = "drivers/usb/qcom-eud/model" }
+q6voice = { package = "pure-q6voice", path = "drivers/sound/q6voice" }
+q6voice-model = { package = "pure-q6voice-model", path = "drivers/sound/q6voice/model" }
 arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }
 arm-memlat-model = { package = "pure-arm-memlat-model", path = "drivers/perf/arm-memlat/model" }
 gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }

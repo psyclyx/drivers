@@ -1,0 +1,29 @@
+[package]
+name = "pure-q6voice-model"
+description = "Device model for pure-q6voice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "q6voice_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-q6voice"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+apr.workspace = true
+qcom-apr-model.workspace = true
+ipc.workspace = true
+q6.workspace = true
+
+[dev-dependencies]
+q6voice.workspace = true
+
+[lints]
+workspace = true

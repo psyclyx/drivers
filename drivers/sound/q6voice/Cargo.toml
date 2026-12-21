@@ -1,0 +1,44 @@
+[package]
+name = "pure-q6voice"
+description = "Qualcomm ADSP CVD voice manager, vocoder stream and voice processor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "q6voice"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+apr.workspace = true
+ipc.workspace = true
+q6.workspace = true
+
+[dev-dependencies]
+ipc-model.workspace=true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+q6voice-model.workspace = true
+q6audio.workspace = true
+q6audio-model.workspace = true
+qcom-dsp-dma-model = { workspace = true, features = ["v500"] }
+iommu.workspace = true
+qcom-apr.workspace = true
+qcom-modem.workspace = true
+qcom-modem-model.workspace = true
+qmi.workspace = true
+qcom-glink-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
