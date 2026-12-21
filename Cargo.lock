@@ -1915,6 +1915,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-epss"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-epss-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-epss-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-epss",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qmap"
 version = "0.1.0"
 dependencies = [
