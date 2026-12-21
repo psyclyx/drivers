@@ -1631,6 +1631,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-pmu"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cpuidle",
+ "pure-exynos-pmu-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-max77779",
+ "pure-max77779-model",
+ "pure-nvmem",
+ "pure-probe",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+ "pure-syscon",
+ "pure-watchdog",
+]
+
+[[package]]
+name = "pure-exynos-pmu-model"
+version = "0.1.0"
+dependencies = [
+ "pure-exynos-pmu",
+ "pure-hw",
+ "pure-sim",
+ "pure-smccc",
+]
+
+[[package]]
 name = "pure-exynos-seclog"
 version = "0.1.0"
 dependencies = [

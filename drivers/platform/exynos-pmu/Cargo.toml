@@ -1,0 +1,42 @@
+[package]
+name = "pure-exynos-pmu"
+description = "Google Zuma Pro PMU, PHY isolation, CPU and wake control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_pmu"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+cpuidle.workspace = true
+nvmem.workspace = true
+syscon.workspace = true
+smccc.workspace = true
+watchdog.workspace = true
+
+[dev-dependencies]
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+i2c-model.workspace = true
+max77779.workspace = true
+max77779-model.workspace = true
+smccc-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-pmu-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

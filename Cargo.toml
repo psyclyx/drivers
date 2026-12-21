@@ -269,6 +269,8 @@ members = [
   "drivers/platform/qcom-spmi/model",
   "drivers/platform/qpnp",
   "drivers/platform/qpnp/model",
+  "drivers/platform/exynos-pmu",
+  "drivers/platform/exynos-pmu/model",
   "drivers/power/bq25600",
   "drivers/power/bq25600/model",
   "drivers/power/max77779",
@@ -856,6 +858,8 @@ qcom-spmi = { package = "pure-qcom-spmi", path = "drivers/platform/qcom-spmi" }
 qcom-spmi-model = { package = "pure-qcom-spmi-model", path = "drivers/platform/qcom-spmi/model" }
 qpnp = { package = "pure-qpnp", path = "drivers/platform/qpnp" }
 qpnp-model = { package = "pure-qpnp-model", path = "drivers/platform/qpnp/model" }
+exynos-pmu = { package = "pure-exynos-pmu", path = "drivers/platform/exynos-pmu" }
+exynos-pmu-model = { package = "pure-exynos-pmu-model", path = "drivers/platform/exynos-pmu/model" }
 bq25600 = { package = "pure-bq25600", path = "drivers/power/bq25600" }
 bq25600-model = { package = "pure-bq25600-model", path = "drivers/power/bq25600/model" }
 max77779 = { package = "pure-max77779", path = "drivers/power/max77779" }
