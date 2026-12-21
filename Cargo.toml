@@ -433,6 +433,8 @@ members = [
   "drivers/media/google-lwis/model",
   "drivers/thermal/qcom-tsens",
   "drivers/thermal/qcom-tsens/model",
+  "drivers/wireless/ath10k",
+  "drivers/wireless/ath10k/model",
   "drivers/power/qcom-bcl",
   "drivers/power/qcom-bcl/model",
   "drivers/iommu/smmu-v2",
@@ -1134,6 +1136,8 @@ google-lwis = { package = "pure-google-lwis", path = "drivers/media/google-lwis"
 google-lwis-model = { package = "pure-google-lwis-model", path = "drivers/media/google-lwis/model" }
 qcom-tsens = { package = "pure-qcom-tsens", path = "drivers/thermal/qcom-tsens" }
 qcom-tsens-model = { package = "pure-qcom-tsens-model", path = "drivers/thermal/qcom-tsens/model" }
+ath10k = { package = "pure-ath10k", path = "drivers/wireless/ath10k" }
+ath10k-model = { package = "pure-ath10k-model", path = "drivers/wireless/ath10k/model" }
 qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
 qcom-bcl-model = { package = "pure-qcom-bcl-model", path = "drivers/power/qcom-bcl/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }

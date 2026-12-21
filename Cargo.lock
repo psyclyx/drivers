@@ -709,6 +709,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ath10k"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-ath10k-model",
+ "pure-eth",
+ "pure-hw",
+ "pure-iommu",
+ "pure-iommu-model",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qca-fw",
+ "pure-qcom-glink-model",
+ "pure-qcom-gsi",
+ "pure-qcom-icnss",
+ "pure-qcom-icnss-model",
+ "pure-qcom-ipa",
+ "pure-qcom-ipa-model",
+ "pure-qcom-qrtr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
+ "pure-wlan",
+]
+
+[[package]]
+name = "pure-ath10k-model"
+version = "0.1.0"
+dependencies = [
+ "pure-ath10k",
+ "pure-eth",
+ "pure-hw",
+ "pure-qca-fw",
+ "pure-sim",
+ "pure-wlan",
+]
+
+[[package]]
 name = "pure-ath11k"
 version = "0.1.0"
 dependencies = [

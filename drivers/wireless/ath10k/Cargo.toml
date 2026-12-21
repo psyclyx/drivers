@@ -1,0 +1,48 @@
+[package]
+name = "pure-ath10k"
+description = "Qualcomm WCN3990 SNOC WLAN copy engines, HTC, HTT and WMI-TLV"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ath10k"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+iommu.workspace = true
+qca-fw.workspace = true
+eth.workspace = true
+qmi.workspace = true
+qcom-gsi.workspace = true
+wlan.workspace = true
+
+[dev-dependencies]
+iommu-model.workspace = true
+smmu-v2.workspace = true
+smmu-v2-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+ath10k-model.workspace = true
+ipc.workspace = true
+qcom-glink-model.workspace = true
+qcom-qrtr-model.workspace = true
+qrtr.workspace = true
+qcom-icnss.workspace = true
+qcom-icnss-model.workspace = true
+qcom-ipa.workspace = true
+qcom-ipa-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
