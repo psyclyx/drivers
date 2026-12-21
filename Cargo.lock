@@ -3556,6 +3556,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ramoops"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-ramoops-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-ramoops-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ramoops",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-raw-ip"
 version = "0.1.0"
 dependencies = [
