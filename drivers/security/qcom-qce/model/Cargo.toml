@@ -1,0 +1,26 @@
+[package]
+name = "pure-qcom-qce-model"
+description = "Device model for pure-qcom-qce"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_qce_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-qce"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-qce.workspace = true
+dma.workspace = true
+qcom-bam.workspace = true
+qcom-bam-model.workspace = true
+
+[lints]
+workspace = true

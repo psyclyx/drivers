@@ -1,0 +1,36 @@
+[package]
+name = "pure-qcom-qce"
+description = "Qualcomm Crypto Engine v5 with BAM command and data transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_qce"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+dma.workspace = true
+
+[dev-dependencies]
+qcom-ce-power.workspace = true
+qcom-ce-power-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-qce-model.workspace = true
+qcom-bam.workspace = true
+qcom-bam-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
