@@ -1,0 +1,26 @@
+[package]
+name = "pure-trusty-smc-model"
+description = "Device model for pure-trusty-smc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "trusty_smc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-trusty-smc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+trusty-smc.workspace = true
+smccc-model.workspace = true
+smccc.workspace = true
+trusty.workspace = true
+
+[lints]
+workspace = true

@@ -433,6 +433,8 @@ members = [
   "drivers/interconnect/exynos-bts/model",
   "drivers/misc/google-eh",
   "drivers/misc/google-eh/model",
+  "drivers/security/trusty-smc",
+  "drivers/security/trusty-smc/model",
   "drivers/accel/gcip-mailbox",
   "drivers/accel/gcip-mailbox/model",
   "drivers/gnss/qcom-loc",
@@ -948,6 +950,8 @@ exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-
 exynos-bts-model = { package = "pure-exynos-bts-model", path = "drivers/interconnect/exynos-bts/model" }
 google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
 google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
+trusty-smc = { package = "pure-trusty-smc", path = "drivers/security/trusty-smc" }
+trusty-smc-model = { package = "pure-trusty-smc-model", path = "drivers/security/trusty-smc/model" }
 gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailbox" }
 gcip-mailbox-model = { package = "pure-gcip-mailbox-model", path = "drivers/accel/gcip-mailbox/model" }
 qcom-loc = { package = "pure-qcom-loc", path = "drivers/gnss/qcom-loc" }
