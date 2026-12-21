@@ -315,6 +315,8 @@ members = [
   "drivers/usb/eusb-repeater/model",
   "drivers/display/exynos-dsim",
   "drivers/display/exynos-dsim/model",
+  "drivers/display/gs-cm4",
+  "drivers/display/gs-cm4/model",
   "drivers/sound/qcom-swr",
   "drivers/sound/qcom-swr/model",
   "drivers/i2c/qcom-cci",
@@ -950,6 +952,8 @@ eusb-repeater = { package = "pure-eusb-repeater", path = "drivers/usb/eusb-repea
 eusb-repeater-model = { package = "pure-eusb-repeater-model", path = "drivers/usb/eusb-repeater/model" }
 exynos-dsim = { package = "pure-exynos-dsim", path = "drivers/display/exynos-dsim" }
 exynos-dsim-model = { package = "pure-exynos-dsim-model", path = "drivers/display/exynos-dsim/model" }
+gs-cm4 = { package = "pure-gs-cm4", path = "drivers/display/gs-cm4" }
+gs-cm4-model = { package = "pure-gs-cm4-model", path = "drivers/display/gs-cm4/model" }
 qcom-swr = { package = "pure-qcom-swr", path = "drivers/sound/qcom-swr" }
 qcom-swr-model = { package = "pure-qcom-swr-model", path = "drivers/sound/qcom-swr/model" }
 qcom-cci = { package = "pure-qcom-cci", path = "drivers/i2c/qcom-cci" }

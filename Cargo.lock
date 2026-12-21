@@ -2751,6 +2751,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gs-cm4"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dsc",
+ "pure-dsi",
+ "pure-dsi-model",
+ "pure-exynos-dsim",
+ "pure-exynos-dsim-model",
+ "pure-exynos-pinctrl",
+ "pure-exynos-pinctrl-model",
+ "pure-fb",
+ "pure-fixed-regulator",
+ "pure-gpio",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-gs-cm4-model",
+ "pure-hw",
+ "pure-i2c-acpm",
+ "pure-i2c-acpm-model",
+ "pure-probe",
+ "pure-regulator",
+ "pure-s2mpg14",
+ "pure-s2mpg14-model",
+ "pure-sim",
+ "pure-thermal",
+]
+
+[[package]]
+name = "pure-gs-cm4-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dsi",
+ "pure-dsi-model",
+ "pure-gpio",
+ "pure-gs-cm4",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gs-cooling"
 version = "0.1.0"
 dependencies = [
