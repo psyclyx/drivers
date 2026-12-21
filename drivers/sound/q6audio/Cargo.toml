@@ -1,0 +1,46 @@
+[package]
+name = "pure-q6audio"
+description = "Qualcomm QDSP6 audio service clients over APR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "q6audio"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+bt-hci.workspace = true
+q6.workspace = true
+serial-audio.workspace = true
+apr.workspace = true
+ipc.workspace = true
+lpass-clock.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+ipc-model.workspace = true
+q6audio-model.workspace = true
+qcom-dsp-dma-model = { workspace = true, features = ["v500"] }
+iommu.workspace = true
+qcom-apr.workspace = true
+qcom-glink-model.workspace = true
+bolero.workspace = true
+bolero-model.workspace = true
+lpass-lpi.workspace = true
+lpass-lpi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "pure-q6audio-model"
+description = "Device model for pure-q6audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "q6audio_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-q6audio"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+q6audio.workspace = true
+q6.workspace = true
+apr.workspace = true
+ipc.workspace = true
+lpass-clock.workspace = true
+
+[lints]
+workspace = true
