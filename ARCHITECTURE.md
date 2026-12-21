@@ -56,14 +56,14 @@ A driver crate in this workspace:
 
 ## Layers of the workspace
 
-| Layer (role) | Charter: one sentence a change is tested against | May depend on | Members |
+| Layer (role) | Charter: one sentence a change is tested against | May depend on | Examples |
 |--------------|--------------------------------------------------|---------------|---------|
 | `base/` (`core`) | The vocabulary every driver is written in: effect traits, verified primitives over them, the bus *views* a function driver needs, and the observation hooks. | `hw` → nothing; `probe` → `hw`; `sim` (std) → `hw`, `probe` | `hw`, `probe`, `sim` |
-| `spec/` (`spec`) | Pure codecs and arithmetic of **one** external specification; no device registers, no waiting. | `hw` | `scsi` (+ `scsi-model`), `hid`, `fb`, `eth`, `rtc`, `spi-nor`, `sff`, `nvme-spec`, `hda-spec`, `mpi2` |
-| `subsys/` (`subsys`) | A core that owns a bus or protocol state machine and defines the trait drivers plug into. | `hw`, `spec` | `pci`, `usb`, `i2c`, `bt-hci`, `iommu`, `mhi` |
-| `drivers/<class>/` family (`family`) | Register-level logic shared by one vendor's device family. | `hw`, `spec` | `intel-eth`, `libie`, `realtek`, `hda-core` |
+| `spec/` (`spec`) | Pure codecs and arithmetic of **one** external specification; no device registers, no waiting. | `hw` | `scsi` (+ `scsi-model`), `hid`, `fb`, `eth`, `rtc`, `spi-nor`, `sff`, `nvme-spec`, `hda-spec`, `mpi2`, `qmi`, `dsc`, `usb-pd` |
+| `subsys/` (`subsys`) | A core that owns a bus or protocol state machine and defines the trait drivers plug into. | `hw`, `spec` | `pci`, `usb`, `i2c`, `bt-hci`, `iommu`, `mhi`, `spi`, `spmi`, `clock`, `regulator`, `ipc` |
+| `drivers/<class>/` family (`family`) | Register-level logic shared by one vendor's device family. | `hw`, `spec` | `intel-eth`, `libie`, `realtek`, `hda-core`, `coresight`, `gs-mailbox`, `qcom-gsi` |
 | `drivers/<class>/<dev>/` (`driver`) | One device or device family's driver. | `hw`, `spec`, its family, the subsys(es) it plugs into | everything else under `drivers/` |
-| `*/model/` (`model`, std) | A software device for tests, fuzzing and wasm demos. | anything below `harness` | one per driver or subsys |
+| `*/model/` (`model`, std) | A software device for tests, fuzzing and wasm demos. | anything below `harness` | `scsi-model`, `usb-model`, `qcom-geni-model` |
 | `harness/` (`harness`) | Bare-metal embedders and the QEMU scenarios. | anything | `hal-baremetal`, `scenarios`, `boot-qemu`, `boot-qemu-x86` |
 
 * **Never driver → driver.** Two drivers that need the same thing get it
@@ -81,6 +81,21 @@ A driver crate in this workspace:
   observation vocabulary, **and** two families use it.
 * Every crate declares `[package.metadata.drivers] role`; scripts read it,
   and `scripts/crates.sh deps` fails the gate on a forbidden edge.
+
+### Composing a platform device
+
+A platform driver receives a mapped register window, bus port or firmware
+endpoint and its configuration. The caller supplies board wiring and
+physical resources. A reusable SoC driver owns the block revision, field
+encodings and register sequences. Subsystems hold shared ownership rules
+such as clock votes or outstanding DMA transfers.
+
+For example, `nt36672c` uses the `spi` and `touch` contracts. A caller can
+give it a port from `qcom-geni` and coordinate the reset line through
+`touch-power`. The [integration test](drivers/input/touch-power/tests/incell.rs)
+can link all three drivers and their models. The production crates
+link only the contracts they use. More examples appear in the
+[SoC driver guide](docs/soc-drivers.md).
 
 ## Layers inside a driver crate
 
