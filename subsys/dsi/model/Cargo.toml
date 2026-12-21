@@ -1,0 +1,25 @@
+[package]
+name = "pure-dsi-model"
+description = "Device model for pure-dsi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dsi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-dsi"
+
+[dependencies]
+hw.workspace = true
+dsi.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true

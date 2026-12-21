@@ -1,0 +1,25 @@
+[package]
+name = "pure-iif"
+description = "Google direct inter-IP DMA fence tables and completion ownership"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "iif"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+
+[lints]
+workspace = true

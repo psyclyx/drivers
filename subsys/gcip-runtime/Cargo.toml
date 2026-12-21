@@ -1,0 +1,27 @@
+[package]
+name = "pure-gcip-runtime"
+description = "Google accelerator resources and DMA domains"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gcip_runtime"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+gcip.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+gcip-runtime-model.workspace = true
+
+[lints]
+workspace = true

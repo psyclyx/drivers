@@ -29,6 +29,11 @@
 
 use std::any::Any;
 
+mod indexed;
+mod pause;
+pub use indexed::{Indexed, Registers};
+pub use pause::PauseAfter;
+
 use hw::{Diag, Instant, Sleep};
 use i2c::{Adapter, Addr, Buf, ErrorKind, Func, I2C_SMBUS_BLOCK_MAX, I2c, Msg, MsgFlags};
 use sim::Presence;

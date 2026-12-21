@@ -132,6 +132,8 @@ pub struct PortState {
     pub enabled: bool,
     /// A reset in progress finishes at this virtual time (ns).
     pub reset_until: Option<u64>,
+    /// A SuperSpeed warm (BH) port reset reports its own change bit.
+    pub warm: bool,
     /// Over-current condition.
     pub overcurrent: bool,
     /// Suspended.
@@ -149,6 +151,12 @@ pub struct HubFunction {
     pub hub_change: u16,
     /// SuperSpeed hub (SS hub descriptor and bit layout).
     pub superspeed: bool,
+    /// Advertise the high-speed hub alternate setting with a TT per port.
+    pub multi_tt: bool,
+    /// Whether the host has selected that alternate setting.
+    pub multi_active: bool,
+    /// TT think time in units of eight FS bit times minus one (0..=3).
+    pub think_time: u8,
     /// SET_HUB_DEPTH value seen.
     pub depth: Option<u16>,
     /// Reset duration (ns).
@@ -291,6 +299,9 @@ impl VirtualDevice {
                 ports: (0..ports).map(|_| PortState::default()).collect(),
                 hub_change: 0,
                 superspeed: speed >= Speed::Super,
+                multi_tt: false,
+                multi_active: false,
+                think_time: 0,
                 depth: None,
                 reset_ns: 10_000_000,
             }),
@@ -421,10 +432,14 @@ impl VirtualDevice {
             Function::Storage(s) => s.phase = BotPhase::Command,
             Function::Class(c) => c.bus_reset(),
             Function::Hub(h) => {
+                h.multi_active = false;
+                h.depth = None;
+                h.hub_change = 0;
                 for p in &mut h.ports {
-                    p.powered = false;
-                    p.enabled = false;
-                    p.change = 0;
+                    *p = PortState {
+                        device: p.device.take(),
+                        ..PortState::default()
+                    };
                 }
             }
         }
@@ -434,7 +449,16 @@ impl VirtualDevice {
     #[must_use]
     pub fn device_descriptor(&self) -> [u8; 18] {
         let (class, sub, proto) = match &self.function {
-            Function::Hub(h) => (9, 0, if h.superspeed { 3 } else { 1 }),
+            Function::Hub(h) => (
+                9,
+                0,
+                match self.speed {
+                    Speed::Super | Speed::SuperPlus => 3,
+                    Speed::High if h.multi_tt => 2,
+                    Speed::High => 1,
+                    Speed::Low | Speed::Full => 0,
+                },
+            ),
             Function::Class(c) => c.device_class(),
             _ => (0, 0, 0),
         };
@@ -473,7 +497,8 @@ impl VirtualDevice {
             let m = le16(mps);
             v.extend_from_slice(&[7, 5, addr, attr, m[0], m[1], interval]);
             if ss {
-                v.extend_from_slice(&[6, 0x30, 0, 0, 0, 0]);
+                let [lo, hi] = if attr == 3 { m } else { [0, 0] };
+                v.extend_from_slice(&[6, 0x30, 0, 0, lo, hi]);
             }
         };
         match &self.function {
@@ -481,6 +506,10 @@ impl VirtualDevice {
                 v.extend_from_slice(&[9, 4, 0, 0, 1, 9, 0, 0, 0]);
                 let bytes = (h.ports.len() / 8 + 1) as u16;
                 ep(&mut v, 0x81, 3, bytes, if ss { 8 } else { 12 });
+                if self.speed == Speed::High && h.multi_tt {
+                    v.extend_from_slice(&[9, 4, 0, 1, 1, 9, 0, 2, 0]);
+                    ep(&mut v, 0x81, 3, bytes, 12);
+                }
             }
             Function::Hid(h) => {
                 v.extend_from_slice(&[9, 4, 0, 0, 1, 3, 1, h.protocol, 0]);
@@ -637,6 +666,9 @@ impl VirtualDevice {
             // SET_CONFIGURATION.
             (0x00, 0x09) if s.value <= 1 => {
                 self.configuration = s.value as u8;
+                if let Function::Hub(h) = &mut self.function {
+                    h.multi_active = false;
+                }
                 Ctrl::Ok(Vec::new())
             }
             // SET_INTERFACE: alt 0 for the built-in functions, the class decides.
@@ -647,6 +679,14 @@ impl VirtualDevice {
                     } else {
                         Ctrl::Stall
                     }
+                }
+                Function::Hub(h)
+                    if s.index == 0
+                        && (s.value == 0
+                            || (s.value == 1 && self.speed == Speed::High && h.multi_tt)) =>
+                {
+                    h.multi_active = s.value == 1;
+                    Ctrl::Ok(Vec::new())
                 }
                 _ if s.value == 0 => Ctrl::Ok(Vec::new()),
                 _ => Ctrl::Stall,
@@ -701,6 +741,34 @@ impl VirtualDevice {
 }
 
 impl HubFunction {
+    /// Attach a device to a vacant, one-based port and signal
+    /// C_PORT_CONNECTION. The host must reset it before routing traffic.
+    pub fn attach(&mut self, port: u8, device: VirtualDevice) -> bool {
+        let Some(p) = self.ports.get_mut(usize::from(port.wrapping_sub(1))) else {
+            return false;
+        };
+        if p.device.is_some() || self.superspeed != (device.speed >= Speed::Super) {
+            return false;
+        }
+        p.device = Some(Box::new(device));
+        p.change |= 1;
+        p.enabled = false;
+        p.suspended = false;
+        p.reset_until = None;
+        true
+    }
+
+    /// Disconnect one port and notify the interrupt endpoint.
+    pub fn detach(&mut self, port: u8) -> Option<VirtualDevice> {
+        let p = self.ports.get_mut(usize::from(port).checked_sub(1)?)?;
+        let device = p.device.take()?;
+        p.change |= 1;
+        p.enabled = false;
+        p.suspended = false;
+        p.reset_until = None;
+        Some(*device)
+    }
+
     /// Advance resets that have finished by `now_ns`.
     pub fn settle(&mut self, now_ns: u64) {
         for p in &mut self.ports {
@@ -718,7 +786,7 @@ impl HubFunction {
             s |= 0x0002;
         }
         if p.suspended {
-            s |= 0x0004;
+            s |= if self.superspeed { 0x0060 } else { 0x0004 };
         }
         if p.overcurrent {
             s |= 0x0008;
@@ -757,7 +825,7 @@ impl HubFunction {
                 if self.superspeed {
                     Ctrl::Ok(vec![12, 0x2a, n, 0x09, 0, 10, 0, 4, 0, 0, 0, 0])
                 } else {
-                    let mut v = vec![0, 0x29, n, 0x09, 0, 50, 100];
+                    let mut v = vec![0, 0x29, n, 0x09 | ((self.think_time & 3) << 5), 0, 50, 100];
                     v.extend(std::iter::repeat_n(0u8, usize::from(n) / 8 + 1));
                     v.extend(std::iter::repeat_n(0xffu8, usize::from(n) / 8 + 1));
                     v[0] = v.len() as u8;
@@ -770,13 +838,17 @@ impl HubFunction {
                 Ctrl::Ok(vec![0, 0, c[0], c[1]])
             }
             // CLEAR_FEATURE(hub).
-            (0x20, 0x01) => {
+            (0x20, 0x01) if s.value < 2 => {
                 self.hub_change &= !(1 << s.value);
                 Ctrl::Ok(Vec::new())
             }
             // SET_HUB_DEPTH.
             (0x20, 0x0c) if self.superspeed => {
                 self.depth = Some(s.value);
+                Ctrl::Ok(Vec::new())
+            }
+            // CLEAR_TT_BUFFER selects TT 1 for single-TT mode.
+            (0x23, 0x08) if !self.superspeed && valid && (self.multi_active || s.index == 1) => {
                 Ctrl::Ok(Vec::new())
             }
             // GET_STATUS(port).
@@ -786,11 +858,17 @@ impl HubFunction {
                 let p = &mut self.ports[pi];
                 match s.value {
                     8 => p.powered = true,
-                    4 => {
+                    4 | 28 if s.value == 4 || self.superspeed => {
                         if p.device.is_some() && p.powered {
-                            p.reset_until = Some(now_ns + self.reset_ns);
+                            p.warm = s.value == 28;
+                            p.suspended = false;
+                            p.reset_until = Some(now_ns.saturating_add(self.reset_ns));
                             p.enabled = false;
                         }
+                    }
+                    5 if self.superspeed => {
+                        p.suspended = (s.index >> 8) & 0xf == 3;
+                        p.change |= 0x40;
                     }
                     2 => p.suspended = true,
                     _ => {}
@@ -806,8 +884,13 @@ impl HubFunction {
                     8 => {
                         p.powered = false;
                         p.enabled = false;
+                        p.reset_until = None;
+                        p.suspended = false;
                     }
                     16..=20 => p.change &= !(1 << (s.value - 16)),
+                    25 if self.superspeed => p.change &= !0x40,
+                    26 if self.superspeed => p.change &= !0x80,
+                    29 if self.superspeed => p.change &= !0x20,
                     _ => {}
                 }
                 Ctrl::Ok(Vec::new())
@@ -817,17 +900,18 @@ impl HubFunction {
     }
 
     fn status_change(&mut self) -> Pkt {
-        let mut bits: u32 = u32::from(self.hub_change != 0);
-        for (i, p) in self.ports.iter().enumerate() {
-            if p.change != 0 {
-                bits |= 1 << (i + 1);
-            }
-        }
-        if bits == 0 {
+        if self.hub_change == 0 && self.ports.iter().all(|p| p.change == 0) {
             return Pkt::Nak;
         }
-        let n = self.ports.len() / 8 + 1;
-        Pkt::Data(bits.to_le_bytes()[..n].to_vec())
+        let mut bits = vec![0; self.ports.len() / 8 + 1];
+        bits[0] = u8::from(self.hub_change != 0);
+        for (i, p) in self.ports.iter().enumerate() {
+            if p.change != 0 {
+                let port = i + 1;
+                bits[port / 8] |= 1 << (port % 8);
+            }
+        }
+        Pkt::Data(bits)
     }
 }
 
@@ -841,7 +925,8 @@ pub fn settle_port(p: &mut PortState, now_ns: u64) {
             d.bus_reset();
             p.enabled = true;
         }
-        p.change |= 0x0010;
+        p.change |= if p.warm { 0x0020 } else { 0x0010 };
+        p.warm = false;
     }
 }
 

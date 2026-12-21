@@ -1,0 +1,30 @@
+[package]
+name = "pure-video"
+description = "Shared video codec session types, DMA frame queues and reference retention"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "video"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "pure-touch"
+description = "Type B multitouch frames and tracking for ten-object digitizers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "touch"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

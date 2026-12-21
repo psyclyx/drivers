@@ -1,0 +1,32 @@
+[package]
+name = "pure-charger"
+description = "Charger paths, USB Power Delivery and programmable source contracts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "charger"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+usb-pd.workspace = true
+dp.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+charger-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

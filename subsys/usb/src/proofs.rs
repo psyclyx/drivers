@@ -18,6 +18,41 @@ use crate::wire::ch9::{
 use crate::wire::hub::HubDescriptor;
 use crate::wire::string::StringDescriptor;
 
+/// Every byte named in wLength fits the provided DMA span.
+#[kani::proof]
+fn control_data_stage_within_segment() {
+    let addr: u64 = kani::any();
+    let len: u32 = kani::any();
+    let n: u16 = kani::any();
+    let packet = SetupPacket::new(0x80, 6, 0, 0, n);
+    let seg = hw::Segment::new(hw::BusAddr(addr), len);
+    assert_eq!(crate::host::control_fits(packet, None), n == 0);
+    let fits = u128::from(addr) + u128::from(n) <= 1u128 << 64;
+    assert_eq!(
+        crate::host::control_fits(packet, Some(seg)),
+        u32::from(n) <= len && fits
+    );
+}
+
+/// Through a full-speed hub, a low-speed child retains the complete
+/// translator identity, including the upstream port and multi-TT bit.
+#[kani::proof]
+fn transaction_translator_inherited() {
+    use crate::host::DeviceHandle;
+    let first: u8 = kani::any();
+    let second: u8 = kani::any();
+    let multi: bool = kani::any();
+    let slow = Topology::root(1).child(DeviceHandle(1), first, Speed::Full, Some(multi));
+    let leaf = slow.child(DeviceHandle(2), second, Speed::Low, None);
+    assert_eq!(leaf.tt, Some((DeviceHandle(1), first, multi)));
+    assert!(
+        Topology::root(1)
+            .child(DeviceHandle(1), first, Speed::High, Some(multi))
+            .tt
+            .is_none()
+    );
+}
+
 fn any_speed() -> Speed {
     match kani::any::<u8>() % 5 {
         0 => Speed::Low,
@@ -412,5 +447,75 @@ fn debounce_poll_within_deadline() {
             assert!(at >= now || now >= deadline);
             assert!(at <= deadline);
         }
+    }
+}
+#[kani::proof]
+#[kani::unwind(6)]
+fn external_hub_route_is_bounded() {
+    use crate::host::DeviceHandle;
+    let depth: u8 = kani::any();
+    let t = Topology {
+        root_port: kani::any(),
+        route_string: kani::any(),
+        depth,
+        parent: Some(DeviceHandle(1)),
+        parent_port: kani::any(),
+        tt: None,
+    };
+    if t.valid() {
+        assert!((1..=5).contains(&depth));
+        assert!(t.root_port > 0);
+        assert!(t.route_string < 1 << 20);
+        assert_eq!(
+            (t.route_string >> ((depth - 1) * 4)) & 15,
+            u32::from(t.parent_port.min(15))
+        );
+    }
+    if depth >= 5 {
+        assert_eq!(t.child_route(kani::any()), t.route_string);
+    }
+}
+
+#[kani::proof]
+fn external_ring_target_and_extent() {
+    use crate::host::{DeviceHandle, IsochRing};
+    let r = IsochRing {
+        first: hw::BusAddr(kani::any()),
+        segments: kani::any(),
+        per_segment: 256,
+        slot: kani::any(),
+        endpoint: kani::any(),
+        dci: kani::any(),
+        speed: Speed::High,
+        max_packet: 192,
+        cycle: true,
+        free: 0,
+    };
+    if r.matches(DeviceHandle(r.slot), r.endpoint) {
+        assert!((2..=31).contains(&r.dci));
+        assert_ne!(r.slot, 0);
+        assert_eq!(r.dci & 1, r.endpoint >> 7);
+    }
+    if let Some(d) = r.mapping() {
+        assert!(d.end() > r.first.0);
+        assert_eq!(u64::from(d.len), u64::from(r.segments) * 4096);
+    }
+}
+
+/// A gadget can only advertise nonzero, unreserved bulk endpoints.
+#[kani::proof]
+fn bulk_endpoint() {
+    let speed = any_speed();
+    let address: u8 = kani::any();
+    let ep = EndpointDescriptor::bulk(speed, address);
+    assert_eq!(
+        ep.is_some(),
+        speed != Speed::Low && matches!(address, 1..=15 | 129..=143)
+    );
+    if let Some(d) = ep {
+        assert_eq!(d.address, address);
+        assert!(d.is_bulk());
+        assert!(d.maxp().is_power_of_two());
+        assert!(d.maxp() <= crate::config::maxpacket_limit(speed, TransferKind::Bulk));
     }
 }

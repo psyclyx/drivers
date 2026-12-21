@@ -1,0 +1,25 @@
+[package]
+name = "pure-adc"
+description = "Unipolar ADC channels, voltage bounds and resistive dividers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "adc"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+adc-model.workspace = true
+
+[lints]
+workspace = true

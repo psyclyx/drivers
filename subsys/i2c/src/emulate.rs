@@ -275,6 +275,19 @@ impl<B: I2c> I2c for Emulated<B> {
         let f = self.0.transfer(hal, msgs);
         async move { f.await.map_err(SmbusError::Bus) }
     }
+
+    #[inline]
+    fn write_masked8<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        addr: crate::Addr,
+        reg: u8,
+        mask: u8,
+        bits: u8,
+    ) -> impl core::future::Future<Output = Result<(), Self::Error>> {
+        let f = self.0.write_masked8(hal, addr, reg, mask, bits);
+        async move { f.await.map_err(SmbusError::Bus) }
+    }
 }
 
 #[cfg(test)]

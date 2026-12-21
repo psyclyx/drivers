@@ -10,8 +10,8 @@
 //! Both transfer methods are `async` for the same reason every control
 //! path in this workspace is: the adapter polls its hardware and sleeps
 //! between polls through [`Sleep::sleep`]. They are generic over the caller's
-//! [`Sleep`] + [`Diag`] (no `Barrier`: no I2C adapter publishes memory)
-//! so one adapter value serves any caller environment.
+//! [`Sleep`] + [`Diag`]. An adapter that publishes DMA binds its own
+//! [`hw::Barrier`] or a DMA controller environment.
 
 use core::future::Future;
 
@@ -41,6 +41,26 @@ pub trait I2c: Adapter {
         hal: &H,
         msgs: &mut [Msg<'_>],
     ) -> impl Future<Output = Result<(), Self::Error>>;
+
+    /// Update selected bits of an 8-bit register with an 8-bit address.
+    /// A firmware adapter can use a single masked write. By default this
+    /// is a read and conditional write, so ensure exclusive register
+    /// access and avoid read-to-clear or write-one-to-clear fields.
+    fn write_masked8<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        addr: Addr,
+        reg: u8,
+        mask: u8,
+        bits: u8,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        async move {
+            Client::new(addr)
+                .update_reg8(self, hal, reg, mask, bits)
+                .await
+                .map(|_| ())
+        }
+    }
 }
 
 /// An adapter that executes SMBus operations natively (`smbus_xfer`).
@@ -71,6 +91,18 @@ impl<A: I2c + ?Sized> I2c for &mut A {
         msgs: &mut [Msg<'_>],
     ) -> impl Future<Output = Result<(), Self::Error>> {
         (**self).transfer(hal, msgs)
+    }
+
+    #[inline]
+    fn write_masked8<H: Sleep + Diag + ?Sized>(
+        &mut self,
+        hal: &H,
+        addr: Addr,
+        reg: u8,
+        mask: u8,
+        bits: u8,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        (**self).write_masked8(hal, addr, reg, mask, bits)
     }
 }
 

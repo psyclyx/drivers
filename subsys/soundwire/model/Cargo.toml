@@ -1,0 +1,23 @@
+[package]
+name = "pure-soundwire-model"
+description = "Device model for pure-soundwire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "soundwire_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-soundwire"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+soundwire.workspace = true
+
+[lints]
+workspace = true

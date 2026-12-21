@@ -19,6 +19,7 @@ hw.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 sim.workspace = true
+iommu-model.workspace = true
 smmu-v3.workspace = true
 smmu-v3-model.workspace = true
 intel-iommu.workspace = true

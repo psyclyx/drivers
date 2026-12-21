@@ -1,0 +1,23 @@
+[package]
+name = "pure-blit-model"
+description = "Checked simulator DMA spans and linear RGB and YUV image access"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "blit_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-blit"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+blit.workspace = true
+
+[lints]
+workspace = true

@@ -36,6 +36,105 @@ pub trait Invalidate<F: ?Sized> {
     ) -> impl Future<Output = Result<(), Self::Error>>;
 }
 
+/// A serial invalidation channel for one domain shared by several units.
+///
+/// Keep the set fixed for the lifetime of a pending flush. Each attempt
+/// starts at index zero, so a different token can never inherit partial
+/// progress. Use this with channels for which a completed invalidation
+/// is safe to repeat. For a stopped or failed request, reconcile the
+/// interrupted member before retrying. Only return the domain's flush
+/// once the entire group has succeeded.
+///
+/// Linux: samsung_sysmmu_iotlb_sync() in samsung-iommu-v9.c.
+pub struct Group<'a, I> {
+    channels: &'a mut [I],
+    interrupted: Option<usize>,
+}
+
+impl<'a, I> Group<'a, I> {
+    /// At least one channel must participate. A slice of mutable
+    /// references also works for separately owned controllers.
+    #[must_use]
+    pub fn new(channels: &'a mut [I]) -> Option<Self> {
+        if channels.is_empty() {
+            return None;
+        }
+        Some(Self {
+            channels,
+            interrupted: None,
+        })
+    }
+
+    /// The member that failed or whose invalidation was cancelled.
+    #[must_use]
+    pub const fn interrupted(&self) -> Option<usize> {
+        self.interrupted
+    }
+
+    /// Access the affected channel to drain or repair it before retry.
+    pub fn interrupted_mut(&mut self) -> Option<&mut I> {
+        self.channels.get_mut(self.interrupted?)
+    }
+}
+
+/// A member failed before the group could retire the flush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupError<E> {
+    /// Index in the original slice.
+    pub index: usize,
+    /// The channel's error.
+    pub error: E,
+}
+
+impl<E: hw::error::BusError> hw::error::BusError for GroupError<E> {
+    fn bus_kind(&self) -> hw::Kind {
+        self.error.bus_kind()
+    }
+}
+
+impl<F: ?Sized, I: Invalidate<F>> Invalidate<F> for Group<'_, I> {
+    type Error = GroupError<I::Error>;
+    async fn invalidate<H: Hal + ?Sized>(&mut self, hal: &H, flush: &F) -> Result<(), Self::Error> {
+        for (index, channel) in self.channels.iter_mut().enumerate() {
+            self.interrupted = Some(index);
+            channel
+                .invalidate(hal, flush)
+                .await
+                .map_err(|error| GroupError { index, error })?;
+        }
+        self.interrupted = None;
+        Ok(())
+    }
+}
+
+/// Complete a retained flush before publishing a mapping or reusing pages.
+///
+/// Pass the domain's map or unmap result in caller-owned storage. A
+/// successful invalidation hands the record back to the domain and clears
+/// the slot, atomically with respect to cancellation. Failure or dropping
+/// this future leaves the record pinned. Resume with the same domain and
+/// channel once the embedder has reconciled any in-flight invalidation and
+/// established that repeating it is safe.
+pub async fn complete<D, I, H>(
+    h: &H,
+    domain: &mut D,
+    channel: &mut I,
+    pending: &mut Option<D::Flush>,
+) -> Result<(), I::Error>
+where
+    D: crate::Domain + ?Sized,
+    I: Invalidate<D::Flush> + ?Sized,
+    H: Hal + ?Sized,
+{
+    if let Some(record) = pending.as_ref() {
+        channel.invalidate(h, record).await?;
+        if let Some(done) = pending.take() {
+            domain.flushed(done);
+        }
+    }
+    Ok(())
+}
+
 /// An invalidation channel with sync primitives under the `async` one.
 pub trait InvalidationQueue<F: ?Sized>: Invalidate<F> {
     /// A submission in flight.

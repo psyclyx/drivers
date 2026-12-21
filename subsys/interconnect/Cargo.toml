@@ -1,0 +1,24 @@
+[package]
+name = "pure-interconnect"
+description = "Interconnect bandwidth requests and devfreq operating points"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "interconnect"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+interconnect-model.workspace = true
+
+[lints]
+workspace = true

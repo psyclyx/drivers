@@ -1,0 +1,26 @@
+[package]
+name = "pure-gcip-runtime-model"
+description = "Device model for pure-gcip-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gcip_runtime_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-gcip-runtime"
+
+[dependencies]
+hw.workspace = true
+gcip-runtime.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+gcip.workspace = true
+
+[lints]
+workspace = true

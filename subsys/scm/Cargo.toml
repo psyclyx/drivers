@@ -1,0 +1,26 @@
+[package]
+name = "pure-scm"
+description = "Qualcomm secure channel requests and VM ownership transfers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "scm"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+probe.workspace = true
+proptest.workspace = true
+scm-model.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

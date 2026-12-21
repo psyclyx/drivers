@@ -1,0 +1,25 @@
+[package]
+name = "pure-gpio"
+description = "Polarity, IRQ sense, reset pulses and GPIO key debounce"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gpio"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+gpio-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

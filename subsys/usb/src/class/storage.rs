@@ -178,6 +178,7 @@ impl BulkOnly {
         dev: &Device,
         iobuf: &mut D,
     ) -> Result<u8> {
+        crate::enumerate::check_scratch(iobuf, 1)?;
         iobuf.write_u8(0, 0);
         iobuf.sync_for_device(0, 1);
         let setup = SetupPacket::new(

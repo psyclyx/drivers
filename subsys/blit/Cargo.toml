@@ -1,0 +1,26 @@
+[package]
+name = "pure-blit"
+description = "Checked image storage, concurrent DMA readers and exclusive writeback leases"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "blit"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+fb.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+blit-model.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

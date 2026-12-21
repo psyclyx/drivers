@@ -1,0 +1,24 @@
+[package]
+name = "pure-arm-sysreg"
+description = "AArch64 system register access and instruction ordering"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_sysreg"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+arm-sysreg-model.workspace = true
+
+[lints]
+workspace = true

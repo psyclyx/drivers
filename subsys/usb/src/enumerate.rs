@@ -112,6 +112,14 @@ impl Device {
     }
 }
 
+pub(crate) fn check_scratch(scratch: &impl DmaBuffer, need: usize) -> Result<()> {
+    let have = scratch.len();
+    if need > have {
+        return Err(crate::error::Invalid::BufferTooSmall { need, have }.into());
+    }
+    Ok(())
+}
+
 /// `usb_control_msg` with the `DELAY_CTRL_MSG` pause.
 #[allow(clippy::too_many_arguments)]
 pub async fn control_msg<HC: HostController, H: Hal>(
@@ -124,9 +132,19 @@ pub async fn control_msg<HC: HostController, H: Hal>(
     timeout: Duration,
     what: Wait,
 ) -> Result<u32> {
+    if !crate::host::control_fits(setup, data) {
+        return Err(TransferError::Unsupported.during(what));
+    }
     let r = host
         .control(hal, dev.handle, setup, data, timeout)
         .await
+        .and_then(|n| {
+            if n <= u32::from(setup.length) {
+                Ok(n)
+            } else {
+                Err(TransferError::Babble)
+            }
+        })
         .map_err(|e| e.during(what));
     if dev.quirks.contains(Quirks::DELAY_CTRL_MSG) {
         hal.sleep(cfg.timeouts.delay_ctrl_msg).await;
@@ -149,8 +167,9 @@ pub async fn get_descriptor<HC: HostController, H: Hal, D: DmaBuffer>(
     size: u16,
     what: Wait,
 ) -> Result<u32> {
-    scratch.zero(0, usize::from(size).min(scratch.len()));
-    scratch.sync_for_device(0, usize::from(size).min(scratch.len()));
+    check_scratch(scratch, usize::from(size))?;
+    scratch.zero(0, usize::from(size));
+    scratch.sync_for_device(0, usize::from(size));
     let setup = SetupPacket::get_descriptor(desc_type, index, 0, size);
     let mut result: Result<u32> = Err(Error::from(Protocol::NoMaxPacket0));
     for _ in 0..cfg.retries.descriptor_read {
@@ -200,6 +219,7 @@ async fn get_max_packet_size0<HC: HostController, H: Hal, D: DmaBuffer>(
     size: u16,
     first_time: bool,
 ) -> Result<u8> {
+    check_scratch(scratch, usize::from(size))?;
     let mut rc: Result<u8> = Err(Error::from(Protocol::NoMaxPacket0));
     for _ in 0..cfg.retries.get_maxpacket0 {
         scratch.zero(0, usize::from(size));
@@ -239,7 +259,9 @@ async fn get_max_packet_size0<HC: HostController, H: Hal, D: DmaBuffer>(
 /// and fix-ups. `retry` is the `hub_port_connect` attempt number (picks
 /// the scheme); `existing` is the device being reset and re-verified
 /// (`usb_reset_and_verify_device`), `None` for a new one. Returns the
-/// device in the Address state.
+/// device in the Address state. Failed attempts release newly allocated
+/// slots. After cancellation use [`Hub::release_pending`] or keep the same
+/// hub for a retry, which does this before starting a new attempt.
 #[allow(clippy::too_many_arguments)]
 pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
     hub: &mut Hub,
@@ -252,7 +274,9 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
     existing: Option<&Device>,
 ) -> Result<Device> {
     let t = &cfg.timeouts;
-    let ss_port = hub.port_is_superspeed(host, port);
+    hub.check_port(port)?;
+    hub.release_pending(host, hal, cfg).await?;
+    check_scratch(scratch, DeviceDescriptor::SIZE)?;
     let mut delay = t.short_reset;
     if hub.is_root() {
         delay = t.root_reset;
@@ -263,10 +287,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         delay = t.long_reset;
     }
     let initial = existing.is_none();
-    let unit_load: u16 = if ss_port { 150 } else { 100 };
-    let _ = unit_load;
-
-    let (mut status, mut speed) = hub
+    let (_, speed) = hub
         .reset_port(
             host,
             hal,
@@ -299,6 +320,9 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
     );
     // TT records.
     let topology = hub.child_topology(host, port, speed);
+    if !topology.valid() || hub.level != topology.depth {
+        return Err(crate::error::Unsupported::Topology.into());
+    }
     if initial
         && speed != Speed::High
         && hub.speed == Speed::High
@@ -315,6 +339,9 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         hub.port_quirks.old_scheme,
     );
 
+    if do_new_scheme {
+        check_scratch(scratch, 64)?;
+    }
     // The HCD's device: allocate for a new one (usb_alloc_dev ->
     // xhci_alloc_dev), reuse the handle for a reset.
     let handle = match existing {
@@ -324,7 +351,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
             .await
             .map_err(|e| e.during(Wait::EnableDevice))?,
     };
-    let mut dev = Device {
+    let dev = Device {
         handle,
         address: 0,
         speed,
@@ -346,7 +373,49 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         string_langid: None,
         persist_enabled: false,
     };
-    let fail = |e: Error| e;
+    if initial {
+        hub.pending = Some(handle);
+    }
+    let result = finish_init(
+        hub,
+        host,
+        hal,
+        cfg,
+        scratch,
+        dev,
+        existing,
+        port,
+        delay,
+        do_new_scheme,
+    )
+    .await;
+    if result.is_err() {
+        hub.release_pending(host, hal, cfg).await?;
+    } else {
+        hub.pending = None;
+    }
+    result
+}
+
+// linux: hub_port_init() from the first GET_DESCRIPTOR through BOS.
+// The caller retains the slot until every stage has succeeded.
+#[allow(clippy::too_many_arguments)]
+async fn finish_init<HC: HostController, H: Hal, D: DmaBuffer>(
+    hub: &mut Hub,
+    host: &mut HC,
+    hal: &H,
+    cfg: &Config,
+    scratch: &mut D,
+    mut dev: Device,
+    existing: Option<&Device>,
+    port: u8,
+    delay: Duration,
+    do_new_scheme: bool,
+) -> Result<Device> {
+    let t = &cfg.timeouts;
+    let handle = dev.handle;
+    let speed = dev.speed;
+    let ep0_maxp = dev.ep0_max_packet;
 
     let mut maxp0: u8 = 0;
     let mut result: Result<()> = Ok(());
@@ -367,10 +436,10 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
                 log!(hal, Error, "device reset changed ep0 maxpacket size!");
                 return Err(Protocol::SpeedChanged.into());
             }
-            (status, speed) = hub
+            let (_, reset_speed) = hub
                 .reset_port(host, hal, cfg, scratch, port, delay, false, Some(handle))
                 .await?;
-            if speed != dev.speed {
+            if reset_speed != speed {
                 log!(hal, Debug, "device reset changed speed!");
                 return Err(Protocol::SpeedChanged.into());
             }
@@ -385,35 +454,38 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
                 }
             }
         }
-        // SET_ADDRESS (hub_set_address), SET_ADDRESS_TRIES times.
-        let addr_timeout = if hub.quirks.contains(Quirks::SHORT_SET_ADDRESS_REQ_TIMEOUT) {
-            t.set_address_short
-        } else {
-            t.set_address
-        };
-        let mut addr: Result<u8> = Err(Error::from(Protocol::AddressRejected));
-        for op in 0..cfg.retries.set_address {
-            if op > 0 {
-                hal.sleep(t.set_address_retry_gap).await;
-            }
-            addr = host
-                .address_device(hal, handle, addr_timeout)
-                .await
-                .map_err(|e| e.during(Wait::SetAddress));
-            if addr.is_ok() {
-                break;
-            }
-        }
-        match addr {
-            Ok(a) => {
-                dev.address = a;
-                hw::lifecycle::enter(hal, &mut dev.state, DeviceState::Address);
-            }
-            Err(e) => {
-                if !e.is_gone() {
-                    log!(hal, Error, "device not accepting address, error {e}");
+        // linux: hub_set_address() returns immediately in USB_STATE_ADDRESS.
+        // A retried old-scheme GET_DESCRIPTOR uses the existing address.
+        if dev.state != DeviceState::Address {
+            let addr_timeout = if hub.quirks.contains(Quirks::SHORT_SET_ADDRESS_REQ_TIMEOUT) {
+                t.set_address_short
+            } else {
+                t.set_address
+            };
+            let mut addr: Result<u8> = Err(Error::from(Protocol::AddressRejected));
+            for op in 0..cfg.retries.set_address {
+                if op > 0 {
+                    hal.sleep(t.set_address_retry_gap).await;
                 }
-                return Err(fail(e));
+                addr = host
+                    .address_device(hal, handle, addr_timeout)
+                    .await
+                    .map_err(|e| e.during(Wait::SetAddress));
+                if addr.is_ok() {
+                    break;
+                }
+            }
+            match addr {
+                Ok(a) => {
+                    dev.address = a;
+                    hw::lifecycle::enter(hal, &mut dev.state, DeviceState::Address);
+                }
+                Err(e) => {
+                    if !e.is_gone() {
+                        log!(hal, Error, "device not accepting address, error {e}");
+                    }
+                    return Err(e);
+                }
             }
         }
         if speed.is_superspeed() {
@@ -474,7 +546,6 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
         }
     }
     result?;
-    let _ = status;
 
     // Check the ep0 maxpacket guess and correct it if necessary.
     let i = ep0_max_packet(maxp0, speed);
@@ -533,7 +604,7 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
             Error,
             "got a wrong device descriptor, warm reset device"
         );
-        let _ = hub
+        let r = hub
             .reset_port(
                 host,
                 hal,
@@ -545,6 +616,8 @@ pub async fn port_init<HC: HostController, H: Hal, D: DmaBuffer>(
                 Some(handle),
             )
             .await;
+        // linux: hub_port_init() discards the warm reset result.
+        hw::ignore(hal, Wait::ResetDevice, r.map(drop));
         return Err(Protocol::NotReallySuperSpeed.into());
     }
     dev.quirks = detect_quirks(
@@ -732,6 +805,8 @@ pub async fn port_connect<HC: HostController, H: Hal, D: DmaBuffer>(
     use crate::host::PortOp;
     use crate::wire::hub::{PortChange, PortStatus, port_feature};
     let t = &cfg.timeouts;
+    hub.check_port(port)?;
+    hub.release_pending(host, hal, cfg).await?;
     if !status.connected() || change.any(PortChange::CONNECTION) {
         hub.removed_bits &= !(1 << port);
     }
@@ -797,6 +872,7 @@ pub async fn port_connect<HC: HostController, H: Hal, D: DmaBuffer>(
             Action::Init { attempt } => {
                 match port_init(hub, host, hal, cfg, scratch, port, attempt, None).await {
                     Ok(mut dev) => {
+                        hub.pending = Some(dev.handle);
                         if dev.quirks.contains(Quirks::DELAY_INIT) {
                             hal.sleep(t.delay_init_connect).await;
                         }
@@ -806,12 +882,12 @@ pub async fn port_connect<HC: HostController, H: Hal, D: DmaBuffer>(
                             Ok(()) => {
                                 pm.on_init(hal.now(), true, false);
                                 hw::lifecycle::enter(hal, &mut dev.state, DeviceState::Address);
+                                hub.pending = None;
                                 hub.set_attached(port, true);
                                 return Ok(Connect::Device(dev));
                             }
                             Err(e) => {
-                                let r = host.disable_device(hal, dev.handle, t.ctrl_set).await;
-                                hw::ignore(hal, Wait::DisableDevice, r);
+                                hub.release_pending(host, hal, cfg).await?;
                                 hub.disable_port(host, hal, cfg, port).await?;
                                 if matches!(
                                     e,
@@ -825,6 +901,9 @@ pub async fn port_connect<HC: HostController, H: Hal, D: DmaBuffer>(
                                 pm.on_init(hal.now(), false, true)
                             }
                         }
+                    }
+                    Err(e) if hub.pending.is_some() || matches!(e, Error::Invalid(_)) => {
+                        return Err(e);
                     }
                     Err(e) => {
                         last = e;
@@ -1508,7 +1587,8 @@ async fn get_string_raw<HC: HostController, H: Hal, D: DmaBuffer>(
 }
 
 /// `usb_disconnect` as the core sees it: release the HCD's device and
-/// forget the port's child. The caller stops using `dev` afterwards.
+/// forget the port's child. Release the slot's buffers only on success.
+/// A failed Disable Slot leaves the handle and attached bit for retry.
 pub async fn disconnect<HC: HostController, H: Hal>(
     hub: &mut Hub,
     host: &mut HC,
@@ -1516,16 +1596,18 @@ pub async fn disconnect<HC: HostController, H: Hal>(
     cfg: &Config,
     dev: &mut Device,
 ) -> Result<()> {
-    hw::lifecycle::enter(hal, &mut dev.state, DeviceState::NotAttached);
     let port = if hub.is_root() {
         dev.topology.root_port
     } else {
         dev.topology.parent_port
     };
-    hub.set_attached(port, false);
+    hub.check_port(port)?;
     host.disable_device(hal, dev.handle, cfg.timeouts.ctrl_set)
         .await
-        .map_err(|e| e.during(Wait::EnableDevice))
+        .map_err(|e| e.during(Wait::DisableDevice))?;
+    hw::lifecycle::enter(hal, &mut dev.state, DeviceState::NotAttached);
+    hub.set_attached(port, false);
+    Ok(())
 }
 
 /// Linux `descriptors_changed`'s device-descriptor half: did the device

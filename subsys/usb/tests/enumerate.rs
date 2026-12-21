@@ -288,3 +288,27 @@ fn no_configuration_is_a_protocol_error() {
     let _ = Duration::ZERO;
     let _ = ModelConfig::default();
 }
+#[test]
+fn five_hubs_and_one_final_device() {
+    fn chain(mut child: VirtualDevice) -> VirtualDevice {
+        for _ in 0..5 {
+            let mut hub = VirtualDevice::hub(Speed::High, 1);
+            let port = &mut hub.as_hub_mut().unwrap().ports[0];
+            port.device = Some(Box::new(child));
+            port.change = 1;
+            child = hub;
+        }
+        child
+    }
+    let mut allowed = world();
+    allowed.attach(1, chain(hs_storage(8)));
+    allowed.bring_up().unwrap();
+    let path = allowed.devices.last().unwrap().0.topology;
+    assert!(path.valid());
+    assert_eq!(path.depth, 5);
+    assert_eq!(path.route_string, 0x1_1111);
+    let mut excess = world();
+    excess.attach(1, chain(VirtualDevice::hub(Speed::High, 1)));
+    assert_eq!(excess.bring_up(), Err(usb::Unsupported::Topology.into()));
+    assert_eq!(excess.hubs.len(), 6);
+}

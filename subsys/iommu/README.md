@@ -15,6 +15,7 @@ allocation, `iommu_ops` dispatch) is not here: it is the embedder's.
 
 | Implemented | Where | Linux |
 |-------------|-------|-------|
+| Arm stage-1 translations shared by SMMUv2 and SMMUv3, 4 KiB granule, mapping transactions, walk-cache retirement, TCR and MAIR | `arm/` | `drivers/iommu/io-pgtable-arm.c` |
 | `Prot`: `IOMMU_READ`, `WRITE`, `CACHE`, `NOEXEC`, `MMIO`, `PRIV` with Linux's bits | `prot.rs` | `include/linux/iommu.h` |
 | `Domain`: `map(b, iova, pa, len, prot) -> Option<Flush>`, `unmap(iova, len) -> Flush`, `flushed(Flush)`, `iova_to_phys`, `page_sizes`, `iova_bits`; `Flush` an associated type | `domain.rs` | `iommu_domain_ops::map_pages`/`unmap_pages`/`iotlb_sync_map`/`iotlb_sync`/`iova_to_phys`, `pgsize_bitmap`, `geometry` |
 | `PageSizes` (`pgsize_bitmap`) with `pick` (`iommu_pgsize()`: the largest page no longer than the length and aligned to both addresses) and `granule` | `domain.rs` | `drivers/iommu/iommu.c` |
@@ -42,7 +43,7 @@ entry), and `Event::fault()` for `Fault`.
 
 ### What stays per driver, and why
 
-* **Page-table page supply.** SMMUv3 domains take up to 64 separate
+* **Page-table page supply.** Arm stage-1 domains take up to 64 separate
   caller pages (`give`) and recycle unlinked tables through a free/stale
   bitmap; a VT-d domain takes one contiguous pool at construction and
   addresses its pages by offset. A provider trait would force one into the
@@ -63,26 +64,92 @@ entry), and `Event::fault()` for `Fault`.
 
 ## Layout and ownership
 
-Nothing here owns state. A domain value owns its tables; the invalidation
+A domain value owns its tables, including the shared `arm::Domain` implementation. The invalidation
 channel owns its ring; the attach table owns the device→domain entries.
 They meet only through values passed by the caller: a domain's flush goes
 to whoever owns the channel, and goes back to the domain once completed.
+
+For clients that can be cancelled, keep each returned flush in an
+`Option` beside the edited range and call `inv::complete`. It returns a
+record to the domain exactly once on success. On error or cancellation,
+retain the pending record and pin its pages until the same channel can
+safely finish or repeat the invalidation. The Arm domain's `Invalid`
+implements `hw::error::BusError` so clients can separate rejected edits
+from transport faults.
+
+If several IOMMUs observe the same root, pass an `inv::Group` of those
+channels to `complete` or to the lease. Group construction rejects an
+empty slice. The group visits every member in order and reports the
+index of an interrupted channel. Keep the token, domain, membership and
+backing intact on error or cancellation. Reconcile the member through
+`interrupted_mut` before retrying. Each attempt starts at the first unit,
+so completed invalidations must be repeatable. This adapter handles
+synchronization only. Attach every unit before enabling the masters.
+
+For a fixed list of extents use `lease::Lease::new(&domain, &plan)`.
+`Lease::from_entries` also accepts a borrowed slice of caller records
+with a stable conversion into `Mapping`. While retiring a range, `mapped`
+tracks installed software entries. `owned` retains the range until the
+hardware flush completes.
+Each `Mapping` specifies the IOVA, contiguous physical base, length
+and permissions. `Mapping::cover` rounds a byte interval outward when
+the offsets match. Only request pages the host has reserved in full.
+Keep backing storage, IOVAs, domain and channel stable until `is_clear`.
+Other clients may use disjoint mappings between completed invalidations.
+
+`activate` installs in slice order. Publish the addresses only on success.
+A refused map leaves preceding entries owned. An interrupted invalidation
+pins the associated range. After channel recovery, retry activation or
+withdraw the successful prefix with `release`. Quiesce or isolate all DMA
+masters before withdrawal. Release walks the prefix in reverse, checks
+each physical translation, then unmaps and completes its flush. It never
+withdraws a refused mapping. An interrupted release must finish before
+reactivation. The lease tracks progress without editing tables on drop.
+
+After activation, use `lease.remap(&domain, index, buffer)` for RAM
+already backed by a contiguous physical allocation. Pass a `DmaBuffer`
+whose bus address is the physical base. The adapter checks the entire
+buffer lies within that entry and walks each intersected page in the
+software domain. It returns the original buffer unchanged on failure.
+An active `hw::dma::Remap` exposes the translated IOVA while preserving
+the original cache maintenance. Keep the lease active through every
+use. The caller still owns device attachment, granted directions and
+isolation. The domain API cannot distinguish different domains with
+identical geometry and translations or check hardware permissions.
+
+`pure-iommu-model` supplies a software domain and delayed channel for
+client tests. It checks overlapping translations and permissions, models
+optional caching of invalid entries and retains stale device translations
+until flush completion. It supports single outstanding invalidations and
+requires unmap of a whole extent previously installed with one map call.
+
+For device models on a separate bus, `iommu_model::dma_pages` captures
+unprivileged RAM from the active lease into `sim::DmaPages`. The caller
+maps each lease entry to the device's starting address and supplies a
+walk from device addresses to physical targets. The walk receives the
+expected IOVA at the IOMMU input so it can check intermediate aperture
+translations. Both endpoints of each 4 KiB page must resolve to the
+authorized physical page for every granted direction. A failed walk or
+endpoint mismatch discards the complete snapshot. Quiesce device DMA
+and recapture after every mapping or permission change.
 
 ## Verification
 
 | Component | Tier | Evidence |
 |-----------|------|----------|
+| `arm::pte` | T3 | Kani `page_table_indices`, `page_table_entries`, `page_sizes_fit` and proptests cover Arm stage-1 geometry, access bits and page size choices |
 | `PageSizes` | T3 | Kani `page_size_choice_is_the_largest_fitting` (every set, address pair and length: the pick is a member, fits, is aligned and no larger member does), `granule_is_the_smallest`; proptests against a brute-force model; Linux's cases |
 | `Prot` | T1 | Linux's bit values |
 | The contracts | T2 | `tests/both.rs`: one generic DMA-layer routine written only against these traits (attach, map, device DMA, unmap + flush, the device faults exactly on the unmapped page with the right `Fault`, detach blocks it) runs over the SMMUv3 model and over the VT-d model with register invalidation, with `Queued` in caching mode, over the AMD IOMMU model through its command buffer (with and without `NpCache`), and the sync `submit`/`poll` path over all three queues; the VT-d queue alone refuses a write-buffer flush |
+| `lease` | T3 / T2 | Page rounding and overlap and DMA subrange properties and proofs, directional permissions, stale translation checks, rollback at pre-existing pages, failed edits, Send and cancellation at every map and unmap flush |
 | `Send` | T1 | the trait futures are in each driver's `tests/send.rs` |
 
-`scripts/kani.sh -p pure-iommu`: 2 harnesses. 12 tests (4 unit and
-property, 8 cross-driver).
+`scripts/kani.sh -p pure-iommu`: 8 harnesses. 38 tests (9 unit and
+property, 2 table-pool checks, 8 cross-driver, 13 lease and 6 flush and error tests).
 
 ## Known gaps
 
-* No IOVA allocator, no identity/default domain policy, no groups.
+* No IOVA allocator, no identity/default domain policy, no device-group discovery.
 * No SVA/PASID contract (neither driver has one).
 * `Attach` covers paging domains and blocking only; bypass and nesting
   are driver-specific.

@@ -1,0 +1,23 @@
+[package]
+name = "pure-adc-model"
+description = "Device model for pure-adc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "adc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-adc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+adc.workspace = true
+
+[lints]
+workspace = true

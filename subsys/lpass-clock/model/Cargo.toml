@@ -1,0 +1,23 @@
+[package]
+name = "pure-lpass-clock-model"
+description = "Device model for pure-lpass-clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "lpass_clock_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-lpass-clock"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+lpass-clock.workspace = true
+
+[lints]
+workspace = true

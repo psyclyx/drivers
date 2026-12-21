@@ -1,0 +1,25 @@
+[package]
+name = "pure-uart"
+description = "8N1 UART ports, line discipline and resumable byte transfers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "uart"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+uart-model.workspace = true
+
+[lints]
+workspace = true

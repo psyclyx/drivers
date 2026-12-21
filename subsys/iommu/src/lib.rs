@@ -13,16 +13,17 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
+//! | [`arm`] | Arm SMMUv2 and SMMUv3 stage-1 page tables and flush records |
 //! | [`prot`] | [`Prot`]: what a mapping allows (`IOMMU_*`) |
 //! | [`domain`] | [`Domain`]: map / unmap returning what must be invalidated, `flushed`, `iova_to_phys`; [`PageSizes`] (`pgsize_bitmap`, `iommu_pgsize()`) |
 //! | [`inv`] | [`Invalidate`] (`async` apply a flush) and [`InvalidationQueue`] (sync `submit` → ticket, `poll`) |
+//! | [`lease`] | Ordered ownership of fixed DMA ranges across cancellation and rollback |
 //! | [`attach`] | [`Attach`]: point a device at a domain, or block it |
 //! | [`fault`] | [`Fault`]: a translation fault as plain data |
 //!
 //! ## Who owns what
 //!
-//! Nothing here owns anything: every trait is implemented by a driver's
-//! own value, and the embedder decides which context holds it. A domain
+//! The embedder decides which context holds each value. A domain
 //! value owns its page tables (its owner maps and unmaps, sync, never
 //! touching a register); the invalidation channel owns its ring; the table
 //! that says which domain a device uses (an SMMU stream table, a VT-d root
@@ -82,10 +83,12 @@ pub const DEVICE: &str = "iommu";
 #[cfg(test)]
 extern crate std;
 
+pub mod arm;
 pub mod attach;
 pub mod domain;
 pub mod fault;
 pub mod inv;
+pub mod lease;
 pub mod prot;
 
 #[cfg(kani)]

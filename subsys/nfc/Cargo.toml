@@ -1,0 +1,22 @@
+[package]
+name = "pure-nfc"
+description = "NFC controller and secure element ownership on a shared package"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "nfc"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

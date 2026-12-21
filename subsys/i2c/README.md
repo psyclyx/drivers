@@ -20,6 +20,7 @@ I2C family needs it; `pure-hw` stays the substrate every driver needs.
 | `Xfer`, `Protocol` (Linux's numbers), `ReadWrite`, `Data` (`union i2c_smbus_data`), `check` (`__i2c_smbus_xfer`'s block-length check), `crc8_step`/`pec`/`msg_pec` (`i2c_smbus_pec`) | `smbus.rs` |
 | `Adapter` (error type + `functionality`), `I2c::transfer` (`master_xfer`), `Smbus::smbus_xfer` (`smbus_xfer`), both async and generic over the caller's `H: Sleep + Diag` (no `Barrier`: no adapter publishes memory); `Client` (`struct i2c_client`'s address and PEC flag) with `quick`, `read_byte`/`write_byte`, `read/write_byte_data`, `read/write_word_data`, `process_call`, `read/write_block_data`, `block_process_call`, `read/write_i2c_block_data`, `read_i2c_block_data_or_emulated`, `write_read`/`send`/`recv` | `bus.rs` |
 | `emulate::plan`/`finish` (`i2c_smbus_xfer_emulated` split around the transfer: message layout, PEC append/check, result copy), `Emulated<B>`: any `I2c` as an `Smbus` | `emulate.rs` |
+| Optional `batch::Sequencer` for a single hardware submission of writes and delays, optionally starting on an external event | `batch.rs` |
 | `ErrorKind` (one per Linux I2C fault code, with `is_retryable()`), `BusError` (every adapter error implements it; `bus_kind()`), `FaultKind` (an adapter's `hw::errors!` `Fault` names its class, and its `hw::Error` is a `BusError`) | `error.rs` |
 
 `subsys/i2c/model` is the test-side counterpart: the event-level
@@ -29,6 +30,11 @@ PEC-correct for any protocol) and `SimI2c`, an ideal `I2c` adapter with
 the model conventions: `ModelConfig` + `config()`, `inject(Fault::Fail
 { kind, times })` and `vanish()` (through `sim::Presence`; every
 transfer then fails with `ErrorKind::Gone`).
+
+`i2c_model::PauseAfter::new(bus, nth)` holds the selected successful
+completion for cancellation tests. Count from one. A failed call consumes
+no slot. Use `PauseAfter::every(bus, delay)` to delay completions on the
+virtual clock. Both support I²C, masked writes and SMBus operations.
 
 ### Linux files covered
 
@@ -52,6 +58,14 @@ The adapter is the caller's value and is passed to every client call as
 `&mut B`; a `Client` is plain data. The bus lock Linux takes in
 `i2c_transfer` is that `&mut`. No lock, atomic or interior mutability.
 
+For adapters with a hardware sequencer, `batch::Write` describes
+one complete message with a STOP and a post-write delay. Call
+`Sequencer::check_batch` for preflight without any bus operation.
+`Sequencer::batch` revalidates and awaits the whole sequence. The
+adapter defines the trigger, storage limits, watchdog and cancellation
+recovery. See [Qualcomm CCI](../../drivers/i2c/qcom-cci) for a camera
+line trigger following Linux `cam_cci_data_queue`.
+
 ## Verification
 
 | Component | Tier | Evidence |
@@ -62,7 +76,9 @@ The adapter is the caller's value and is passed to every client call as
 | `bus` (`Client`) | T2 | the property tests above, and every scenario in `pure-i2c-i801` runs through `Client` |
 | `error` (`BusError` over `hw::Error`) | T1 | unit test `shared_shape_classifies` (each kind, a `FaultKind` fault) |
 
-* Tests: 16 (10 unit, 6 property) plus 3 in `pure-i2c-model`; all passed under Miri (`PROPTEST_CASES=4`) before cohesion pass 4 (not re-run).
+* The driver has 17 tests (10 unit and 7 integration), plus 6 in
+  `pure-i2c-model` including masked updates, cancelled SMBus writes
+  and delayed reads. Run Miri with `PROPTEST_CASES=4`.
 * Kani: `scripts/kani.sh -p pure-i2c` → 5 harnesses, 5 verified, 0 failures (about 10 s).
 
 ## Performance

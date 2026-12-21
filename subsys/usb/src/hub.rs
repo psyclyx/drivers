@@ -92,6 +92,10 @@ pub struct Hub {
     pub exit_latencies: (u8, u16),
     /// The status-change interrupt endpoint (external hubs).
     pub status_endpoint: Option<EndpointDescriptor>,
+    /// Slot acquired by an incomplete `port_init` or `port_connect`.
+    /// Keep this hub and all transfer buffers alive through cancellation.
+    /// [`Self::release_pending`] completes the cleanup.
+    pub pending: Option<DeviceHandle>,
     /// Ports with a child the caller has told us about (bit `n` = port `n`).
     pub attached: u32,
     /// Ports a warm reset was requested for (`hub->warm_reset_bits`).
@@ -163,7 +167,7 @@ impl Hub {
     /// writes), per-port over-current, `bPwrOn2PwrGood` 10 (20 ms).
     #[must_use]
     pub fn root<HC: HostController>(host: &HC) -> Self {
-        let ports = host.root_ports();
+        let ports = host.root_ports().min(HubDescriptor::MAX_CHILDREN);
         Self {
             kind: HubKind::Root,
             descriptor: HubDescriptor {
@@ -193,12 +197,43 @@ impl Hub {
             lpm: Usb3Lpm::default(),
             exit_latencies: (0, 0),
             status_endpoint: None,
+            pending: None,
             attached: 0,
             warm_reset_bits: 0,
             removed_bits: 0,
             nerrors: 0,
             error: false,
             port_quirks: PortQuirks::default(),
+        }
+    }
+
+    /// Finish releasing a partially enumerated device after a cancelled
+    /// attempt or failed Disable Slot. Safe to retry on the same hub and
+    /// host. If the HCD requires a reset, retain the buffers until it is
+    /// quiescent and rebuild the hub with the new host.
+    pub async fn release_pending<HC: HostController, H: Hal>(
+        &mut self,
+        host: &mut HC,
+        hal: &H,
+        cfg: &Config,
+    ) -> Result<()> {
+        if let Some(handle) = self.pending {
+            match host
+                .disable_device(hal, handle, cfg.timeouts.ctrl_set)
+                .await
+            {
+                Ok(()) | Err(TransferError::Disconnected) => self.pending = None,
+                Err(e) => return Err(e.during(Wait::DisableDevice)),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_port(&self, port: u8) -> Result<()> {
+        if port == 0 || port > self.ports() || port > HubDescriptor::MAX_CHILDREN {
+            Err(crate::error::Invalid::Port(port).into())
+        } else {
+            Ok(())
         }
     }
 
@@ -248,32 +283,20 @@ impl Hub {
     #[must_use]
     pub fn child_topology<HC: HostController>(
         &self,
-        host: &HC,
+        _host: &HC,
         port: u8,
         child_speed: Speed,
     ) -> Topology {
         match self.kind {
             HubKind::Root => Topology::root(port),
-            HubKind::External { dev, .. } => {
-                // LS/FS behind a HS hub: the TT is this hub (or the one
-                // above, when this hub is itself behind a HS hub).
-                let tt = if let Some((hub, ttport, multi)) = self.topology.tt {
-                    Some((hub, ttport, multi))
-                } else if child_speed != Speed::High && self.speed == Speed::High {
-                    self.tt.map(|t| (dev, port, t.multi))
-                } else {
-                    None
-                };
-                let _ = host;
-                Topology {
-                    root_port: self.topology.root_port,
-                    route_string: self.topology.child_route(port),
-                    depth: self.topology.depth + 1,
-                    parent: Some(dev),
-                    parent_port: port,
-                    tt,
-                }
-            }
+            HubKind::External { dev, .. } => self.topology.child(
+                dev,
+                port,
+                child_speed,
+                self.tt
+                    .filter(|_| self.speed == Speed::High)
+                    .map(|t| t.multi),
+            ),
         }
     }
 
@@ -308,9 +331,11 @@ impl Hub {
         scratch: &mut D,
         port: u8,
     ) -> Result<(PortStatus, PortChange)> {
+        self.check_port(port)?;
         match self.kind {
             HubKind::Root => host.root_port_status(port).ok_or(Error::Gone),
             HubKind::External { dev, .. } => {
+                crate::enumerate::check_scratch(scratch, 4)?;
                 let setup = hubwire::get_port_status(port, port_status_type::PORT_STATUS, 4);
                 let mut last = Err(Error::Timeout {
                     waiting_for: Wait::PortStatus,
@@ -365,6 +390,7 @@ impl Hub {
         let HubKind::External { dev, .. } = self.kind else {
             return Ok(HubStatus::default());
         };
+        crate::enumerate::check_scratch(scratch, 4)?;
         let mut last = Err(Error::Timeout {
             waiting_for: Wait::HubStatus,
             timeout: hw::Timeout::new(cfg.timeouts.hub_status),
@@ -411,6 +437,7 @@ impl Hub {
         port: u8,
         op: PortOp,
     ) -> Result<()> {
+        self.check_port(port)?;
         match self.kind {
             HubKind::Root => host
                 .root_port_op(port, op)
@@ -460,7 +487,8 @@ impl Hub {
         .map(drop)
     }
 
-    /// `hub_clear_tt_buffer`: both directions for a control endpoint.
+    /// `hub_clear_tt_buffer` clears both directions for a control endpoint.
+    /// Supply the downstream port. A single-TT hub always selects TT 1.
     pub async fn clear_tt_buffer<HC: HostController, H: Hal>(
         &self,
         host: &mut HC,
@@ -471,6 +499,14 @@ impl Hub {
     ) -> Result<()> {
         let HubKind::External { dev, .. } = self.kind else {
             return Ok(());
+        };
+        if tt_port == 0 || tt_port > u16::from(self.ports()) {
+            return Err(crate::error::Unsupported::TransactionTranslator.into());
+        }
+        let tt_port = match self.tt {
+            Some(tt) if tt.multi => tt_port,
+            Some(_) => 1,
+            None => return Err(crate::error::Unsupported::TransactionTranslator.into()),
         };
         if devinfo & (0x3 << 11) == 0 {
             self.hub_control(
@@ -569,6 +605,10 @@ impl Hub {
         endpoints: &[EndpointDescriptor],
         config_self_powered: bool,
     ) -> Result<Self> {
+        // linux: hub_probe rejects a hub at MAX_TOPO_LEVEL.
+        if dev.level > Topology::MAX_DEPTH || dev.topology.depth >= Topology::MAX_DEPTH {
+            return Err(crate::error::Unsupported::Topology.into());
+        }
         if !Self::interface_is_sane(interface_sub_class, endpoints) {
             return Err(BadHub::BadInterface.into());
         }
@@ -578,6 +618,7 @@ impl Hub {
         // get_hub_descriptor: SS hubs must return exactly 12 bytes; USB 2
         // hubs at least 9 and enough for DeviceRemovable.
         let size: u16 = if superspeed { 12 } else { 7 + 2 * 4 };
+        crate::enumerate::check_scratch(scratch, usize::from(size))?;
         let mut descriptor = None;
         for _ in 0..cfg.retries.hub_descriptor {
             let n = host
@@ -713,6 +754,7 @@ impl Hub {
             lpm: dev.lpm,
             exit_latencies: dev.exit_latencies,
             status_endpoint: Some(endpoints[0]),
+            pending: None,
             attached: 0,
             warm_reset_bits: 0,
             removed_bits: 0,
@@ -769,6 +811,9 @@ impl Hub {
         cfg: &Config,
         scratch: &mut D,
     ) -> Result<u32> {
+        if self.ports() > HubDescriptor::MAX_CHILDREN {
+            return Err(BadHub::TooManyPorts(self.ports()).into());
+        }
         if let HubKind::External { dev, .. } = self.kind
             && self.protocol == HubProtocol::SuperSpeed
         {
@@ -977,7 +1022,7 @@ impl Hub {
     /// `hub_port_warm_reset_required`.
     #[must_use]
     pub fn warm_reset_required(&self, status: PortStatus, port_superspeed: bool, port: u8) -> bool {
-        if !port_superspeed {
+        if !port_superspeed || self.check_port(port).is_err() {
             return false;
         }
         if self.warm_reset_bits & (1 << port) != 0 {
@@ -1008,6 +1053,7 @@ impl Hub {
         mut warm: bool,
         device: Option<DeviceHandle>,
     ) -> Result<(PortStatus, Speed)> {
+        self.check_port(port)?;
         let ss = self.port_is_superspeed(host, port);
         if !ss {
             if warm {
@@ -1132,10 +1178,11 @@ impl Hub {
         };
         hal.sleep(recovery).await;
         if let Some(dev) = device {
-            // linux: hub_port_reset(): "The xHC may think the device is already
-            // reset, so ignore the status."
-            let r = host.reset_device(hal, dev, cfg.timeouts.ctrl_set).await;
-            hw::ignore(hal, Wait::ResetDevice, r);
+            // The HCD treats an already-Default slot as reset. Do not
+            // address it while a different reset failure is unresolved.
+            host.reset_device(hal, dev, cfg.timeouts.ctrl_set)
+                .await
+                .map_err(|e| e.during(Wait::ResetDevice))?;
         }
         Ok((status, status.speed(ss)))
     }
@@ -1150,6 +1197,7 @@ impl Hub {
         cfg: &Config,
         port: u8,
     ) -> Result<()> {
+        self.check_port(port)?;
         if self.error {
             return Ok(());
         }
@@ -1188,6 +1236,7 @@ impl Hub {
         port: u8,
         connect_change_pending: bool,
     ) -> Result<PortEvent> {
+        self.check_port(port)?;
         let has_child = self.attached & (1 << port) != 0;
         let ss = self.port_is_superspeed(host, port);
         let (mut status, change) = self.port_status(host, hal, cfg, scratch, port).await?;
@@ -1394,6 +1443,9 @@ impl Hub {
 
     /// The caller tells the hub a device now sits on (or left) `port`.
     pub fn set_attached(&mut self, port: u8, attached: bool) {
+        if self.check_port(port).is_err() {
+            return;
+        }
         if attached {
             self.attached |= 1 << port;
         } else {

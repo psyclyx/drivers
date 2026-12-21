@@ -1,0 +1,24 @@
+[package]
+name = "pure-regulator"
+description = "Voltage selector ranges, ramp times and common regulator status"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "regulator"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "pure-gpio-model"
+description = "Device model for pure-gpio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gpio_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-gpio"
+
+[dependencies]
+sim.workspace = true
+hw.workspace = true
+gpio.workspace = true
+
+[lints]
+workspace = true

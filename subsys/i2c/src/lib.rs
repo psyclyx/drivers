@@ -14,9 +14,10 @@
 //! | Module | Contents |
 //! |--------|----------|
 //! | [`addr`] | [`Addr`]: 7- or 10-bit, Linux's validity rules, the wire address byte |
+//! | [`batch`] | optional [`batch::Sequencer`] for a hardware-triggered list of writes |
 //! | [`msg`] | [`Msg`]/[`Buf`] (`struct i2c_msg`), [`MsgFlags`] (`I2C_M_*`), [`Func`] (`I2C_FUNC_*`) |
 //! | [`smbus`] | [`Xfer`], [`Protocol`], [`ReadWrite`], [`Data`] (`union i2c_smbus_data`), the argument check, CRC-8 PEC |
-//! | [`bus`] | the traits [`Adapter`], [`I2c`] (`master_xfer`), [`Smbus`] (`smbus_xfer`); [`Client`] with the `i2c_smbus_*` helpers |
+//! | [`bus`] | the traits [`Adapter`], [`I2c`] (`master_xfer`), [`Smbus`] (`smbus_xfer`); [`Client`] with SMBus and raw register accessors |
 //! | [`emulate`] | `i2c_smbus_xfer_emulated` as two pure functions and [`Emulated`], which makes any `I2c` an `Smbus` |
 //! | [`error`] | [`ErrorKind`] (one per Linux fault code), [`BusError`], which every adapter error implements, and [`FaultKind`], which makes an adapter's `hw::Error` one |
 //!
@@ -79,10 +80,12 @@ pub const DEVICE: &str = "i2c";
 extern crate std;
 
 pub mod addr;
+pub mod batch;
 pub mod bus;
 pub mod emulate;
 pub mod error;
 pub mod msg;
+mod reg;
 pub mod smbus;
 
 #[cfg(kani)]

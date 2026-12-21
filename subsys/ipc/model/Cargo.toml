@@ -1,0 +1,24 @@
+[package]
+name = "pure-ipc-model"
+description = "Device model for pure-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ipc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-ipc"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qmi.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

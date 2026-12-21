@@ -109,6 +109,8 @@ hw::errors! {
         Isochronous => "isochronous endpoints",
         /// Bulk streams.
         Streams => "bulk streams",
+        /// Unsupported depth or inconsistent route, parent or TT records.
+        Topology => "invalid USB topology",
         /// A transaction translator path this host cannot express.
         TransactionTranslator => "this transaction translator path",
         /// The host controller cannot do this.

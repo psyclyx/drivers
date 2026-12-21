@@ -117,3 +117,21 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #[test]
+    fn gadget_bulk_endpoint(address: u8) {
+        use usb::wire::ch9::EndpointDescriptor;
+        for (speed, size) in [
+            (Speed::Low, 0u16), (Speed::Full, 64), (Speed::High, 512),
+            (Speed::Super,1024), (Speed::SuperPlus,1024)
+        ] {
+            let ep = EndpointDescriptor::bulk(speed,address);
+            prop_assert_eq!(ep.is_some(), size > 0 && matches!(address,1..=15|129..=143));
+            if let Some(d) = ep {
+                let [lo,hi] = size.to_le_bytes();
+                prop_assert_eq!(d.to_bytes(), [7, 5, address, 2, lo, hi, 0]);
+            }
+        }
+    }
+}

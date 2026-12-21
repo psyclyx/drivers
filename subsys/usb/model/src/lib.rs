@@ -131,6 +131,8 @@ pub enum Fault {
     EnableFails,
     /// The next `address_device` fails with a transaction error.
     AddressFails,
+    /// The next `disable_device` fails with hardware still active.
+    DisableFails,
     /// Over-current on root port `n`.
     OverCurrent(u8),
 }
@@ -608,6 +610,9 @@ impl HostController for ModelHost {
         _timeout: Duration,
     ) -> Result<u32, TransferError> {
         self.with(|m, _| m.host_op())?;
+        if !usb::host::control_fits(setup, data) {
+            return Err(TransferError::Unsupported);
+        }
         self.doorbell(hal, data.unwrap_or(Segment::new(BusAddr(0), 0)));
         let now = self.now_ns();
         self.with(|m, bus| {
@@ -712,6 +717,9 @@ impl HostController for ModelHost {
         _timeout: Duration,
     ) -> Result<(), TransferError> {
         self.with(|m, _| m.host_op())?;
+        if self.take_fault(&Fault::DisableFails) {
+            return Err(TransferError::Busy);
+        }
         self.with(|m, _| {
             m.log.push(format!("disable {}", dev.0));
             m.pending.retain(|p| p.dev != dev);

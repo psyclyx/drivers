@@ -15,6 +15,9 @@ use hw::Hal;
 
 use hw::{Barrier, Segment, Timeout};
 
+mod offload;
+pub use offload::{IsochOffload, IsochRing};
+
 use crate::error::Wait;
 use crate::wire::ch9::{EndpointDescriptor, SetupPacket, Speed, SsEndpointCompanion};
 use crate::wire::hub::{PortChange, PortStatus};
@@ -45,6 +48,72 @@ pub struct Topology {
 }
 
 impl Topology {
+    /// Five external hubs can intervene before the device tier.
+    /// linux: MAX_TOPO_LEVEL minus the device itself, USB 3.2 `8.9`.
+    pub const MAX_DEPTH: u8 = 5;
+
+    /// Validate a complete twenty-bit USB route, immediate parent and TT
+    /// references before exposing it to the controller.
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        if self.root_port == 0 || self.depth > Self::MAX_DEPTH {
+            return false;
+        }
+        if self.depth == 0 {
+            return self.route_string == 0
+                && self.parent.is_none()
+                && self.parent_port == 0
+                && self.tt.is_none();
+        }
+        if matches!(self.parent, None | Some(DeviceHandle(0)))
+            || self.parent_port == 0
+            || self.parent_port > 31
+            || matches!(self.tt, Some((DeviceHandle(0), _, _) | (_, 0 | 32.., _)))
+        {
+            return false;
+        }
+        let mut route = self.route_string;
+        let mut left = self.depth;
+        while left > 1 {
+            if route.trailing_zeros() >= 4 {
+                return false;
+            }
+            route >>= 4;
+            left -= 1;
+        }
+        let last = if self.parent_port > 15 {
+            15
+        } else {
+            self.parent_port
+        };
+        route == last as u32
+    }
+    /// Route and transaction translator for an external hub's child.
+    /// `translator` is the hub's TT mode (single or multi) if high-speed.
+    /// An intervening full-speed hub inherits its upstream translator.
+    #[must_use]
+    pub const fn child(
+        self,
+        hub: DeviceHandle,
+        port: u8,
+        speed: Speed,
+        translator: Option<bool>,
+    ) -> Self {
+        let tt = match (speed, self.tt, translator) {
+            (Speed::Full | Speed::Low, Some(upstream), _) => Some(upstream),
+            (Speed::Full | Speed::Low, None, Some(multi)) => Some((hub, port, multi)),
+            _ => None,
+        };
+        Self {
+            root_port: self.root_port,
+            route_string: self.child_route(port),
+            depth: self.depth.saturating_add(1),
+            parent: Some(hub),
+            parent_port: port,
+            tt,
+        }
+    }
+
     /// A device directly on root port `port`.
     #[must_use]
     pub const fn root(port: u8) -> Self {
@@ -58,12 +127,33 @@ impl Topology {
         }
     }
     /// The route string for a device on `port` of a hub at `self`
+    /// Return the original route at the last tier. Such a child fails
+    /// [`Self::valid`] and must never be enabled.
     /// (Linux `usb_alloc_dev`: `route |= min(port1, 15) << (depth * 4)`;
     /// a hub at depth `d` places its ports in nibble `d`).
     #[must_use]
     pub const fn child_route(&self, port: u8) -> u32 {
         let p = if port > 15 { 15 } else { port } as u32;
-        self.route_string | (p << (self.depth * 4))
+        if self.depth < Self::MAX_DEPTH {
+            self.route_string | (p << (self.depth * 4))
+        } else {
+            self.route_string
+        }
+    }
+}
+
+/// Check a control request before publishing its TRBs. The data stage
+/// spans exactly `wLength` bytes. A larger scratch segment is fine,
+/// a missing or wrapping range cannot describe that DMA operation.
+#[must_use]
+pub const fn control_fits(setup: SetupPacket, data: Option<Segment>) -> bool {
+    let len = setup.length as u32;
+    if len == 0 {
+        return true;
+    }
+    match data {
+        Some(s) => len <= s.len && s.addr.0.checked_add((len - 1) as u64).is_some(),
+        None => false,
     }
 }
 
@@ -384,7 +474,8 @@ pub trait HostController {
 
     /// A control transfer on endpoint 0; `data` is the data stage buffer
     /// when `setup.length != 0`. Returns the bytes moved in the data
-    /// stage (`usb_control_msg`). EP0 is never left halted.
+    /// stage (`usb_control_msg`). Check [`control_fits`] before issuing
+    /// a transaction. EP0 is never left halted.
     fn control<H: Hal>(
         &mut self,
         hal: &H,

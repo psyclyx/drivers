@@ -164,6 +164,7 @@ impl BootInterface {
         iobuf: &mut D,
         leds: u8,
     ) -> Result<()> {
+        crate::enumerate::check_scratch(iobuf, 1)?;
         iobuf.write_u8(0, leds);
         iobuf.sync_for_device(0, 1);
         control_msg(

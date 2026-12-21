@@ -811,6 +811,29 @@ impl EndpointDescriptor {
     /// bLength of the audio form (`USB_DT_ENDPOINT_AUDIO_SIZE`).
     pub const AUDIO_SIZE: usize = 9;
 
+    /// Gadget bulk endpoint with the largest standard packet size at
+    /// this speed. Use the full address, including the direction bit.
+    /// Low speed has no bulk transfers. Endpoint zero is reserved for
+    /// control. Linux f_qdss.c and f_etr_miu.c descriptor tables.
+    #[must_use]
+    pub const fn bulk(speed: Speed, address: u8) -> Option<Self> {
+        if !matches!(address & !DIR_IN, 1..=15) {
+            return None;
+        }
+        let max_packet_size = match speed {
+            Speed::Low => return None,
+            Speed::Full => 64,
+            Speed::High => 512,
+            Speed::Super | Speed::SuperPlus => 1024,
+        };
+        Some(Self {
+            address,
+            attributes: TransferKind::Bulk as u8,
+            max_packet_size,
+            interval: 0,
+        })
+    }
+
     /// Parse (needs 7 bytes; the type byte must be ENDPOINT).
     #[must_use]
     pub fn parse<B: ByteSource + ?Sized>(b: &B) -> Option<Self> {

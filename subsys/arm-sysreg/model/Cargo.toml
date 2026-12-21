@@ -1,0 +1,22 @@
+[package]
+name = "pure-arm-sysreg-model"
+description = "Device model for pure-arm-sysreg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_sysreg_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-arm-sysreg"
+
+[dependencies]
+hw.workspace = true
+arm-sysreg.workspace = true
+
+[lints]
+workspace = true

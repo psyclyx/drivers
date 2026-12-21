@@ -66,6 +66,7 @@ members = [
   "spec/serial-audio",
   "spec/afbc",
   # subsys
+  "subsys/csi2",
   "subsys/pci",
   "subsys/pci/model",
   "subsys/usb",
@@ -77,6 +78,67 @@ members = [
   "subsys/mhi",
   "subsys/mhi/model",
   "subsys/iommu",
+  "subsys/iommu/model",
+  "subsys/spi",
+  "subsys/spi/model",
+  "subsys/touch",
+  "subsys/gpio",
+  "subsys/gpio/model",
+  "subsys/spmi",
+  "subsys/spmi/model",
+  "subsys/dsi",
+  "subsys/dsi/model",
+  "subsys/ipc",
+  "subsys/ipc/model",
+  "subsys/soundwire",
+  "subsys/soundwire/model",
+  "subsys/scanout",
+  "subsys/regulator",
+  "subsys/dma",
+  "subsys/dma/model",
+  "subsys/lpass-clock",
+  "subsys/lpass-clock/model",
+  "subsys/thermal",
+  "subsys/rpm",
+  "subsys/rpm/model",
+  "subsys/clock",
+  "subsys/clock/model",
+  "subsys/lwis",
+  "subsys/smccc",
+  "subsys/smccc/model",
+  "subsys/scm",
+  "subsys/scm/model",
+  "subsys/video",
+  "subsys/uart",
+  "subsys/uart/model",
+  "subsys/pwm",
+  "subsys/slimbus",
+  "subsys/slimbus/model",
+  "subsys/watchdog",
+  "subsys/nvmem",
+  "subsys/syscon",
+  "subsys/blit",
+  "subsys/blit/model",
+  "subsys/trusty",
+  "subsys/gsa",
+  "subsys/wondertap",
+  "subsys/wondertap/model",
+  "subsys/dp-aux",
+  "subsys/dp-aux/model",
+  "subsys/iif",
+  "subsys/gcip-runtime",
+  "subsys/gcip-runtime/model",
+  "subsys/cpuidle",
+  "subsys/perf",
+  "subsys/interconnect",
+  "subsys/interconnect/model",
+  "subsys/charger",
+  "subsys/charger/model",
+  "subsys/arm-sysreg",
+  "subsys/arm-sysreg/model",
+  "subsys/adc",
+  "subsys/adc/model",
+  "subsys/nfc",
   # drivers
   "drivers/storage/nvme",
   "drivers/storage/nvme/model",
@@ -294,6 +356,7 @@ rpmb-model = { package = "pure-rpmb-model", path = "spec/rpmb/model" }
 serial-audio = { package = "pure-serial-audio", path = "spec/serial-audio" }
 afbc = { package = "pure-afbc", path = "spec/afbc" }
 pci = { package = "pure-pci", path = "subsys/pci" }
+csi2 = { package = "pure-csi2", path = "subsys/csi2" }
 pci-model = { package = "pure-pci-model", path = "subsys/pci/model" }
 usb = { package = "pure-usb", path = "subsys/usb" }
 usb-model = { package = "pure-usb-model", path = "subsys/usb/model" }
@@ -304,6 +367,67 @@ bt-hci-model = { package = "pure-bt-hci-model", path = "subsys/bt-hci/model" }
 mhi = { package = "pure-mhi", path = "subsys/mhi" }
 mhi-model = { package = "pure-mhi-model", path = "subsys/mhi/model" }
 iommu = { package = "pure-iommu", path = "subsys/iommu" }
+iommu-model = { package = "pure-iommu-model", path = "subsys/iommu/model" }
+spi = { package = "pure-spi", path = "subsys/spi" }
+spi-model = { package = "pure-spi-model", path = "subsys/spi/model" }
+touch = { package = "pure-touch", path = "subsys/touch" }
+gpio = { package = "pure-gpio", path = "subsys/gpio" }
+gpio-model = { package = "pure-gpio-model", path = "subsys/gpio/model" }
+spmi = { package = "pure-spmi", path = "subsys/spmi" }
+spmi-model = { package = "pure-spmi-model", path = "subsys/spmi/model" }
+dsi = { package = "pure-dsi", path = "subsys/dsi" }
+dsi-model = { package = "pure-dsi-model", path = "subsys/dsi/model" }
+ipc = { package = "pure-ipc", path = "subsys/ipc" }
+ipc-model = { package = "pure-ipc-model", path = "subsys/ipc/model" }
+soundwire = { package = "pure-soundwire", path = "subsys/soundwire" }
+soundwire-model = { package = "pure-soundwire-model", path = "subsys/soundwire/model" }
+scanout = { package = "pure-scanout", path = "subsys/scanout" }
+regulator = { package = "pure-regulator", path = "subsys/regulator" }
+dma = { package = "pure-dma", path = "subsys/dma" }
+dma-model = { package = "pure-dma-model", path = "subsys/dma/model" }
+lpass-clock = { package = "pure-lpass-clock", path = "subsys/lpass-clock" }
+lpass-clock-model = { package = "pure-lpass-clock-model", path = "subsys/lpass-clock/model" }
+thermal = { package = "pure-thermal", path = "subsys/thermal" }
+rpm = { package = "pure-rpm", path = "subsys/rpm" }
+rpm-model = { package = "pure-rpm-model", path = "subsys/rpm/model" }
+clock = { package = "pure-clock", path = "subsys/clock" }
+clock-model = { package = "pure-clock-model", path = "subsys/clock/model" }
+lwis = { package = "pure-lwis", path = "subsys/lwis" }
+smccc = { package = "pure-smccc", path = "subsys/smccc" }
+smccc-model = { package = "pure-smccc-model", path = "subsys/smccc/model" }
+scm = { package = "pure-scm", path = "subsys/scm" }
+scm-model = { package = "pure-scm-model", path = "subsys/scm/model" }
+video = { package = "pure-video", path = "subsys/video" }
+uart = { package = "pure-uart", path = "subsys/uart" }
+uart-model = { package = "pure-uart-model", path = "subsys/uart/model" }
+pwm = { package = "pure-pwm", path = "subsys/pwm" }
+slimbus = { package = "pure-slimbus", path = "subsys/slimbus" }
+slimbus-model = { package = "pure-slimbus-model", path = "subsys/slimbus/model" }
+watchdog = { package = "pure-watchdog", path = "subsys/watchdog" }
+nvmem = { package = "pure-nvmem", path = "subsys/nvmem" }
+syscon = { package = "pure-syscon", path = "subsys/syscon" }
+blit = { package = "pure-blit", path = "subsys/blit" }
+blit-model = { package = "pure-blit-model", path = "subsys/blit/model" }
+trusty = { package = "pure-trusty", path = "subsys/trusty" }
+gsa = { package = "pure-gsa", path = "subsys/gsa" }
+wondertap = { package = "pure-wondertap", path = "subsys/wondertap" }
+wondertap-model = { package = "pure-wondertap-model", path = "subsys/wondertap/model" }
+dp-aux = { package = "pure-dp-aux", path = "subsys/dp-aux" }
+dp-aux-model = { package = "pure-dp-aux-model", path = "subsys/dp-aux/model" }
+iif = { package = "pure-iif", path = "subsys/iif" }
+gcip-runtime = { package = "pure-gcip-runtime", path = "subsys/gcip-runtime" }
+gcip-runtime-model = { package = "pure-gcip-runtime-model", path = "subsys/gcip-runtime/model" }
+cpuidle = { package = "pure-cpuidle", path = "subsys/cpuidle" }
+perf = { package = "pure-perf", path = "subsys/perf" }
+interconnect = { package = "pure-interconnect", path = "subsys/interconnect" }
+interconnect-model = { package = "pure-interconnect-model", path = "subsys/interconnect/model" }
+charger = { package = "pure-charger", path = "subsys/charger" }
+charger-model = { package = "pure-charger-model", path = "subsys/charger/model" }
+arm-sysreg = { package = "pure-arm-sysreg", path = "subsys/arm-sysreg" }
+arm-sysreg-model = { package = "pure-arm-sysreg-model", path = "subsys/arm-sysreg/model" }
+adc = { package = "pure-adc", path = "subsys/adc" }
+adc-model = { package = "pure-adc-model", path = "subsys/adc/model" }
+nfc = { package = "pure-nfc", path = "subsys/nfc" }
 nvme = { package = "pure-nvme", path = "drivers/storage/nvme" }
 nvme-model = { package = "pure-nvme-model", path = "drivers/storage/nvme/model" }
 ahci = { package = "pure-ahci", path = "drivers/storage/ahci" }

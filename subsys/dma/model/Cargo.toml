@@ -1,0 +1,25 @@
+[package]
+name = "pure-dma-model"
+description = "Device model for pure-dma"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dma_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-dma"
+
+[dependencies]
+hw.workspace = true
+dma.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true

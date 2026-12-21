@@ -1,0 +1,25 @@
+[package]
+name = "pure-dma"
+description = "DMAengine transfers, cyclic buffer geometry and asynchronous channel interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dma"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+dma-model.workspace = true
+
+[lints]
+workspace = true

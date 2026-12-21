@@ -1,0 +1,28 @@
+[package]
+name = "pure-dsi"
+description = "MIPI DSI link, packet, display timing and DCS operations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dsi"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+mipi.workspace = true
+fb.workspace = true
+dsc.workspace = true
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+dsi-model.workspace = true
+
+[lints]
+workspace = true

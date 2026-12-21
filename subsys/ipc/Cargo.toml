@@ -1,0 +1,26 @@
+[package]
+name = "pure-ipc"
+description = "Nonblocking coprocessor packet and byte-stream endpoints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ipc"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+qmi.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+ipc-model.workspace = true
+
+[lints]
+workspace = true

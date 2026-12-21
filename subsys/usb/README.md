@@ -51,6 +51,7 @@ src/config.rs     ConfigParser (iterator), Configuration<I, E>, Notice
 src/quirks.rs     Quirks / HubQuirks (hw::flags!) and the Linux tables
 src/lpm.rs        LPM decisions
 src/host.rs       HostController trait, Topology, Transfer, Completion, transfer_msg
+src/host/offload.rs    IsochOffload trait, IsochRing
 src/hub.rs        Hub (root and external), PortEvent, HubEvent
 src/enumerate.rs  Device, port_connect/port_init, configure, set_configuration, ...
 src/class/        hid.rs (BootInterface, Keyboard), storage.rs (BulkOnly)
@@ -75,6 +76,35 @@ or a `Keyboard` with its report buffer. Control-path functions are
 host controller below it has one. `Config::LINUX` is used as is; tests
 shorten only the 6 s storage reset settle.
 
+For hardware with an independent DMA producer, `host::IsochOffload`
+lends an idle isochronous ring. `host::IsochRing` describes the
+controller-visible range and endpoint. Before mapping the range,
+check `mapping()` and `matches()`. Keep the host, slot, endpoint
+and event consumer reserved. Stop the producer and drain its events
+before reclaiming the endpoint. A cancelled reclaim retains the loan.
+
+`Topology::valid` checks nonzero route nibbles, parent port, TT and
+handle ranges. A device may occupy the tier below the fifth external
+hub. Linux `hub_probe` rejects another hub there. The host controller
+must check root port limits before programming its hardware.
+`Topology::child` passes the original high-speed translator and port
+through intermediate full-speed hubs. `Hub::clear_tt_buffer` selects
+TT 1 on single-TT hubs and the downstream port on multi-TT hubs.
+Hub bitmaps cover ports 1 through 31. The root hub exposes at most 31.
+
+After Enable Slot, `Hub::pending` retains a newly allocated handle
+through the descriptor reads, the reset on the default address and the
+bus-power check. A failed initial probe releases it before a retry.
+Resetting a known device leaves its handle with the caller. After
+cancelling enumeration keep the same hub, HCD and scratch buffer.
+Finish `Hub::release_pending` before recycling the DMA memory or retry
+enumeration with that hub. Its next attempt performs this cleanup.
+If the HCD itself requires reset, keep everything mapped through reset
+and rebuild the hub. A failed `disconnect` preserves the attachment so
+the caller can retry. `host::control_fits` validates the `wLength` DMA
+extent, and descriptor reads reject undersized scratch storage before
+publishing a request.
+
 The default build depends on `pure-hw` and `pure-scsi` (pure codecs with no
 dependency beyond `pure-hw`, shared with `pure-virtio` and `pure-ufs`), for
 the mass-storage class's SCSI commands (feature `storage`). With
@@ -84,19 +114,19 @@ the mass-storage class's SCSI commands (feature `storage`). With
 
 | Component | Tier | How |
 |-----------|------|-----|
-| `wire::ch9`, `bos`, `string`, `hub`, `hid`, `bot` | T0 T1 T3 | proptest round trips and totality for every descriptor and report (`wire::hid`, feature `hid`, is the class requests' setup packets and `find_in_extra`; its boot reports, key diffing and HID descriptor are `pure-hid`'s, re-exported, and proved there: `hid_descriptor_fixup`, `keyboard_diff_transitions`, `mouse_report_total` moved to `spec/hid/src/proofs.rs` in Phase 5 of cohesion pass 4); Kani: `setup_packet_roundtrip`, `ep0_max_packet_total`, `endpoint_descriptor_roundtrip`, `device_descriptor_prefix`, `hub_descriptor_total`, `string_descriptor_length`, `cbw_roundtrip`, `cbw_new_keeps_cdb`, `csw_roundtrip` |
+| `wire::ch9`, `bos`, `string`, `hub`, `hid`, `bot` | T0 T1 T3 | proptest round trips and totality for every descriptor and report (`wire::hid`, feature `hid`, is the class requests' setup packets and `find_in_extra`; its boot reports, key diffing and HID descriptor are `pure-hid`'s, re-exported, and proved there: `hid_descriptor_fixup`, `keyboard_diff_transitions`, `mouse_report_total` moved to `spec/hid/src/proofs.rs` in Phase 5 of cohesion pass 4); Kani: `setup_packet_roundtrip`, `ep0_max_packet_total`, `endpoint_descriptor_roundtrip`, `bulk_endpoint`, `device_descriptor_prefix`, `hub_descriptor_total`, `string_descriptor_length`, `cbw_roundtrip`, `cbw_new_keeps_cdb`, `csw_roundtrip` |
 | `config` | T0 T1 T2 T3 | unit tests for each Linux fix-up; proptest: random blobs never panic and every kept interval/max-packet is legal; Kani: `interval_fixup_in_range`, `fls_matches_definition`, `maxpacket_limits_sane`; every scenario parses real blobs |
 | `quirks` | T0 T1 | table count and order against `quirks.c` (146 rows, its 4 out-of-order rows kept), spot checks, bit numbers |
 | `lpm` | T0 T1 T3 | arithmetic against hand-computed `hub.c` values; proptest monotonicity; Kani: `set_sel_payload_bounds` |
-| `host::Topology`, `ctrl::EnumPolicy` | T0 T1 T3 | Kani: `route_string_nibbles`, `scheme_choice` |
-| `hub`, `enumerate` | T0 T2 | 13 scenarios against `pure-usb-model`: every speed on root ports, ep0 fix-up, SuperSpeed BOS/old scheme, devices behind an external hub (route strings, TT, hub port power), stalled descriptor retry, enable/address failures, retries exhausted, vanished host, disconnect/reconnect, over-current, strings; the port machine: proptest of `Debounce` against Linux's step-counted loop, proptest of the attempt/power-cycle schedule, a scenario driving it by hand while another device's transfers run (`tests/host.rs`), Kani `port_machine_attempts_bounded`, `debounce_poll_within_deadline` |
+| `host::Topology`, `host::IsochRing`, `ctrl::EnumPolicy` | T0 T1 T3 | `route_string_nibbles`, `external_hub_route_is_bounded`, `external_ring_target_and_extent`, `scheme_choice` |
+| `hub`, `enumerate` | T0 T2 | 14 scenarios against `pure-usb-model`: every speed on root ports, ep0 fix-up, SuperSpeed BOS/old scheme, devices behind an external hub (route strings, TT, hub port power), stalled descriptor retry, enable/address failures, retries exhausted, vanished host, disconnect/reconnect, over-current, strings; the port machine: proptest of `Debounce` against Linux's step-counted loop, proptest of the attempt/power-cycle schedule, a scenario driving it by hand while another device's transfers run (`tests/host.rs`), Kani `port_machine_attempts_bounded`, `debounce_poll_within_deadline` |
 | `class::hid` | T0 T1 T2 T3 | 4 scenarios (start requests, LEDs, report → key events, transaction error → resubmit, cancel, disconnect, boot mouse); proptest over random report sequences through the model: events replay to the last report |
 | `class::storage` | T0 T1 T2 | 11 scenarios (max LUN incl. stall and `SINGLE_LUN`, INQUIRY, READ CAPACITY, READ/WRITE(10), CHECK CONDITION + REQUEST SENSE, CSW stall, zero-length CSW, data-stage stall, wrong tag and phase error → reset recovery, bogus residue → `IGNORE_RESIDUE`, unplug, short iobuf); unit tests of the CSW rules; proptest: random block I/O matches a shadow disk |
 | `host` contract, `DescriptorHeaders`, `common_endpoints`, `Configuration::raw` | T0 T1 T2 T3 | model scenarios: a full completion queue is `Backpressure` and nothing is lost, one transfer cancelled while the others complete, a borrowed host, raw configuration bytes walked for the HID descriptor, `Hub::irq` as `HubIrq`; proptests of `DescriptorHeaders` against `DescriptorIter` and against `cdc_parse_cdc_header`'s loop; Kani `descriptor_headers_in_range`; `Send` of the main control futures (`tests/send.rs`) |
 | Fences, syncs, surprise removal (cohesion pass 4, P4-e) | T2 | `tests/audit.rs`: `probe::audit::{fences, sync}` over hub and device enumeration, a Bulk-Only disk (max LUN, INQUIRY, READ CAPACITY, WRITE then READ back) and a boot keyboard (start, LEDs, a report), on the model host, which fences and rings a doorbell register for every transfer it is handed, as an HCD does (one 64-bit write: the transfer's bus address and length, which `usb_model::published` turns into the range `audit::sync(..).publishing(..)` checks reads against). `tests/gone.rs`: `ModelHost::vanish_after(k)` (the model host's `probe::fault::GoneAfter`) for every one of the path's host operations; every run ends Gone, none panics or hangs (each step bounded by `Sim::run_within(usb_model::sweep::HANG, ..)`) |
 
-Counts: 44 unit tests, 39 integration tests (13 enumerate, 4 hid, 11
-storage, 2 properties, 6 host, 1 send, 1 audit, 1 removal sweep); all pass
+45 unit tests and 50 integration tests (14 enumerate, 2 offload, 4 hid, 11
+storage, 3 properties, 7 ownership, 6 host, 1 send, 1 audit, 1 removal sweep) pass
 under `cargo nextest run -p pure-usb -p pure-usb-model`. (84 before Phase 4
 of cohesion pass 4: the boot-report tests went to `pure-hid` with the code,
 `transfer_kind_agrees_with_during` and the audit and sweep came. Before the
@@ -163,15 +193,15 @@ and a disk behind it, INQUIRY, READ(10), one key).
 Miri: `PROPTEST_CASES=8 MIRIFLAGS=-Zmiri-disable-isolation miri test -p
 pure-usb --lib` is clean (42 tests).
 
-Kani (`scripts/kani.sh -p pure-usb`): 18 harnesses in `src/proofs.rs`, all
-verified; they are listed in the table above. (21 earlier in cohesion pass 4;
-its Phase 5 moved the three that prove `pure-hid` code to
-`pure-hid`, so the total across the two crates is unchanged.)
+`scripts/kani.sh -p pure-usb` covers 23 harnesses in `src/proofs.rs`,
+including `control_data_stage_within_segment` and
+`transaction_translator_inherited`.
+The related HID proofs live in `pure-hid`.
 
 The model (`pure-usb-model`) is an HCD-level model: it implements
 `HostController` itself (root ports with power, reset timing, enable,
 over-current and change bits; slots bound to route strings through
-external hubs; host-side endpoint halt after a stall; NAKing interrupt
+external single-TT, multi-TT and SuperSpeed hubs; host-side endpoint halt after a stall; NAKing interrupt
 endpoints) inside a `sim::Sim`, so the virtual clock drives resets
 and every data stage moves through bus memory. Its devices (hub, boot
 keyboard/mouse, Bulk-Only disk with a RAM disk and the SCSI commands a

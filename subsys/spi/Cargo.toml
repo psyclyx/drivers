@@ -1,0 +1,25 @@
+[package]
+name = "pure-spi"
+description = "SPI transactions and full-duplex FIFO cursors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "spi"
+
+[package.metadata.drivers]
+role = "subsys"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+spi-model.workspace = true
+
+[lints]
+workspace = true
