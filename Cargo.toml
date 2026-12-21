@@ -512,6 +512,8 @@ members = [
   "drivers/trace/coresight/model",
   "drivers/trace/coresight-link",
   "drivers/trace/coresight-link/model",
+  "drivers/trace/coresight-etm",
+  "drivers/trace/coresight-etm/model",
   "drivers/platform/qcom-rmtfs",
   "drivers/platform/qcom-rmtfs/model",
   "drivers/platform/qcom-tzlog",
@@ -1071,6 +1073,8 @@ coresight = { package = "pure-coresight", path = "drivers/trace/coresight" }
 coresight-model = { package = "pure-coresight-model", path = "drivers/trace/coresight/model" }
 coresight-link = { package = "pure-coresight-link", path = "drivers/trace/coresight-link" }
 coresight-link-model = { package = "pure-coresight-link-model", path = "drivers/trace/coresight-link/model" }
+coresight-etm = { package = "pure-coresight-etm", path = "drivers/trace/coresight-etm" }
+coresight-etm-model = { package = "pure-coresight-etm-model", path = "drivers/trace/coresight-etm/model" }
 qcom-rmtfs = { package = "pure-qcom-rmtfs", path = "drivers/platform/qcom-rmtfs" }
 qcom-rmtfs-model = { package = "pure-qcom-rmtfs-model", path = "drivers/platform/qcom-rmtfs/model" }
 qcom-tzlog = { package = "pure-qcom-tzlog", path = "drivers/platform/qcom-tzlog" }
