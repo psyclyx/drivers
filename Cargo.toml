@@ -477,6 +477,8 @@ members = [
   "drivers/perf/arm-memlat/model",
   "drivers/interconnect/gs-ppc",
   "drivers/interconnect/gs-ppc/model",
+  "drivers/thermal/gs-cooling",
+  "drivers/thermal/gs-cooling/model",
   "drivers/security/qtee-shmbridge",
   "drivers/security/qtee-shmbridge/model",
   "drivers/security/qcom-secure-buffer",
@@ -1018,6 +1020,8 @@ arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }
 arm-memlat-model = { package = "pure-arm-memlat-model", path = "drivers/perf/arm-memlat/model" }
 gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
 gs-ppc-model = { package = "pure-gs-ppc-model", path = "drivers/interconnect/gs-ppc/model" }
+gs-cooling = { package = "pure-gs-cooling", path = "drivers/thermal/gs-cooling" }
+gs-cooling-model = { package = "pure-gs-cooling-model", path = "drivers/thermal/gs-cooling/model" }
 qtee-shmbridge = { package = "pure-qtee-shmbridge", path = "drivers/security/qtee-shmbridge" }
 qtee-shmbridge-model = { package = "pure-qtee-shmbridge-model", path = "drivers/security/qtee-shmbridge/model" }
 qcom-secure-buffer = { package = "pure-qcom-secure-buffer", path = "drivers/security/qcom-secure-buffer" }

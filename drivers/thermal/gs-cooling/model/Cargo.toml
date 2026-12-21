@@ -1,0 +1,26 @@
+[package]
+name = "pure-gs-cooling-model"
+description = "Device model for pure-gs-cooling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gs_cooling_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-gs-cooling"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+gs-cooling.workspace = true
+clock.workspace = true
+clock-model.workspace = true
+thermal.workspace = true
+
+[lints]
+workspace = true

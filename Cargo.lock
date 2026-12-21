@@ -1760,6 +1760,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gs-cooling"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-ect",
+ "pure-ect-model",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-gs-cooling-model",
+ "pure-gs-dvfs",
+ "pure-gs-dvfs-model",
+ "pure-gs-tmu",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-thermal",
+]
+
+[[package]]
+name = "pure-gs-cooling-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-clock-model",
+ "pure-gs-cooling",
+ "pure-hw",
+ "pure-sim",
+ "pure-thermal",
+]
+
+[[package]]
 name = "pure-gs-dvfs"
 version = "0.1.0"
 dependencies = [
