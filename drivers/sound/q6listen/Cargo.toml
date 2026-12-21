@@ -1,0 +1,41 @@
+[package]
+name = "pure-q6listen"
+description = "Qualcomm Listen Stream Manager for keyword detection and look-ahead capture over APR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "q6listen"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+apr.workspace = true
+ipc.workspace = true
+q6.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+q6listen-model.workspace = true
+qcom-apr.workspace = true
+qcom-glink-model.workspace = true
+ipc-model.workspace = true
+q6audio.workspace = true
+q6audio-model.workspace = true
+qcom-dsp-dma-model = { workspace = true, features = ["v500"] }
+iommu.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

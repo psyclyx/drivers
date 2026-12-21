@@ -5477,6 +5477,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-q6listen"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-apr",
+ "pure-hw",
+ "pure-iommu",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-q6",
+ "pure-q6audio",
+ "pure-q6audio-model",
+ "pure-q6listen-model",
+ "pure-qcom-apr",
+ "pure-qcom-dsp-dma-model",
+ "pure-qcom-glink-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-q6listen-model"
+version = "0.1.0"
+dependencies = [
+ "pure-apr",
+ "pure-hw",
+ "pure-ipc",
+ "pure-q6",
+ "pure-q6listen",
+ "pure-qcom-apr-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qbt"
 version = "0.1.0"
 dependencies = [

@@ -629,6 +629,8 @@ members = [
   "drivers/interconnect/gs-ppc/model",
   "drivers/media/pablo-cmdq",
   "drivers/media/pablo-cmdq/model",
+  "drivers/sound/q6listen",
+  "drivers/sound/q6listen/model",
   "drivers/thermal/usbc-cooling",
   "drivers/thermal/usbc-cooling/model",
   "drivers/media/exynos-gdc",
@@ -1376,6 +1378,8 @@ gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
 gs-ppc-model = { package = "pure-gs-ppc-model", path = "drivers/interconnect/gs-ppc/model" }
 pablo-cmdq = { package = "pure-pablo-cmdq", path = "drivers/media/pablo-cmdq" }
 pablo-cmdq-model = { package = "pure-pablo-cmdq-model", path = "drivers/media/pablo-cmdq/model" }
+q6listen = { package = "pure-q6listen", path = "drivers/sound/q6listen" }
+q6listen-model = { package = "pure-q6listen-model", path = "drivers/sound/q6listen/model" }
 usbc-cooling = { package = "pure-usbc-cooling", path = "drivers/thermal/usbc-cooling" }
 usbc-cooling-model = { package = "pure-usbc-cooling-model", path = "drivers/thermal/usbc-cooling/model" }
 exynos-gdc = { package = "pure-exynos-gdc", path = "drivers/media/exynos-gdc" }
