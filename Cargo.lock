@@ -6642,6 +6642,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-uaudio"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-iommu",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-uaudio-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
+ "pure-usb",
+ "pure-usb-audio",
+ "pure-usb-model",
+ "pure-xhci",
+ "pure-xhci-model",
+]
+
+[[package]]
+name = "pure-qcom-uaudio-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-iommu-model",
+ "pure-ipc",
+ "pure-qcom-uaudio",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+ "pure-usb",
+]
+
+[[package]]
 name = "pure-qcom-vadc"
 version = "0.1.0"
 dependencies = [

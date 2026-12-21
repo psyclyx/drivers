@@ -1,0 +1,28 @@
+[package]
+name = "pure-qcom-uaudio-model"
+description = "Device model for pure-qcom-uaudio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_uaudio_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-uaudio"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-uaudio.workspace = true
+ipc.workspace = true
+qrtr.workspace = true
+qmi.workspace = true
+usb.workspace = true
+iommu-model.workspace = true
+
+[lints]
+workspace = true

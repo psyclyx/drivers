@@ -1,0 +1,44 @@
+[package]
+name = "pure-qcom-uaudio"
+description = "Qualcomm USB audio QMI stream service and DSP DMA leases"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_uaudio"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qrtr.workspace = true
+qmi.workspace = true
+usb.workspace = true
+iommu.workspace = true
+
+[dev-dependencies]
+smmu-v2.workspace = true
+smmu-v2-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-uaudio-model.workspace = true
+ipc-model.workspace = true
+qcom-qrtr-model.workspace = true
+usb-audio.workspace = true
+xhci = { workspace = true, features = ["usb"] }
+xhci-model = { workspace = true, features = ["classes"] }
+usb-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
