@@ -1,0 +1,29 @@
+[package]
+name = "pure-aoc-channel-model"
+description = "Device model for pure-aoc-channel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aoc_channel_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-aoc-channel"
+
+[dependencies]
+hw.workspace = true
+aoc-channel.workspace = true
+ipc.workspace = true
+
+google-aoc.workspace = true
+google-aoc-model.workspace = true
+gs-mailbox.workspace = true
+probe.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

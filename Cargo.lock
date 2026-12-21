@@ -362,6 +362,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-aoc-channel"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-aoc-channel-model",
+ "pure-aoc-command",
+ "pure-google-aoc",
+ "pure-google-aoc-model",
+ "pure-gs-mailbox",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-aoc-channel-model"
+version = "0.1.0"
+dependencies = [
+ "pure-aoc-channel",
+ "pure-google-aoc",
+ "pure-google-aoc-model",
+ "pure-gs-mailbox",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-aoc-command"
 version = "0.1.0"
 dependencies = [

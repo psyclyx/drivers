@@ -335,6 +335,8 @@ members = [
   "drivers/power/ra9530/model",
   "drivers/platform/qcom-rpm",
   "drivers/platform/qcom-rpm/model",
+  "drivers/platform/aoc-channel",
+  "drivers/platform/aoc-channel/model",
   "drivers/media/qcom-cpas",
   "drivers/media/qcom-cpas/model",
   "drivers/clock/qcom-rpmcc",
@@ -806,6 +808,8 @@ ra9530 = { package = "pure-ra9530", path = "drivers/power/ra9530" }
 ra9530-model = { package = "pure-ra9530-model", path = "drivers/power/ra9530/model" }
 qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
 qcom-rpm-model = { package = "pure-qcom-rpm-model", path = "drivers/platform/qcom-rpm/model" }
+aoc-channel = { package = "pure-aoc-channel", path = "drivers/platform/aoc-channel" }
+aoc-channel-model = { package = "pure-aoc-channel-model", path = "drivers/platform/aoc-channel/model" }
 qcom-cpas = { package = "pure-qcom-cpas", path = "drivers/media/qcom-cpas" }
 qcom-cpas-model = { package = "pure-qcom-cpas-model", path = "drivers/media/qcom-cpas/model" }
 qcom-rpmcc = { package = "pure-qcom-rpmcc", path = "drivers/clock/qcom-rpmcc" }
