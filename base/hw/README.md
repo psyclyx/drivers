@@ -13,7 +13,7 @@ families use it:
 
 * **an effect trait:** `mmio`, `portio`, `dma`, `hal`;
 * **a verified primitive over those traits:** `bits`, `flags`, `ring`,
-  `tags`, `wait`, `bytes`, `exec`, `time`;
+  `tags`, `wait`, `bytes`, `crc16`, `crc32`, `exec`, `time`;
 * **a function-side bus view:** `pci`, `amba`;
 * **the shared error and observation vocabulary:** `error`, `event`,
   `lifecycle`, `regmap`.
@@ -44,7 +44,30 @@ Ask for the narrowest bound: a data path takes `B: Barrier`, a wait
 generic embedders can require `Send`; `hw` ships two: `core::future::Ready`
 (a blocking sleep) and `time::Deadline` (an embedder that polls).
 
+Use `dma::View::new(&mut memory, offset, len)` for a bounded DMA
+subrange. `View::aligned` also checks the starting bus address. Both
+adapters preserve the parent’s typed access widths and translate cache
+maintenance ranges. Validate device-provided offsets before any access.
+
+Use `dma::Remap::new(buffer, bus)` for the same bytes presented at
+another bus address. The caller establishes the mapping and retains it
+through quiescence. The adapter checks source and target bounds and the
+alignment of all supported access widths. `BusAddr::with_tag32` and
+`untag32` check the entire range when a device combines an upper-word
+tag with a 32-bit address.
+
 ### Waiting: `wait::{until, field, bit, backoff}`, `wait::Paced` and `Bound`
+
+Use `wait::delay(hal, duration).await` for a minimum hardware delay such
+as a reset pulse. It accepts `H: Sleep + ?Sized` and sleeps the remainder
+after an early wake. Zero skips the clock read. Only waits with a condition
+need a label and emit `Event::Waited`.
+
+Keep a `wait::Delay` in the controller if an interval must survive
+cancellation. Call `arm(now, duration)` at the hardware edge, then
+`finish(hal).await` before changing the device again. Overlapping
+constraints use the later deadline. Retry `finish` after cancellation
+with the same monotonic clock.
 
 ```rust
 use hw::{Bound, wait, time::{ms, us}};
@@ -62,6 +85,11 @@ register read). `timeout.last` carries the last register value a `field`/
 `bit` wait read. Every wait reports `Event::Waited` (label, bound,
 elapsed, outcome) to an observing caller, so drivers do not log their own
 timeouts.
+
+Drivers requiring sleep between probes can validate timing with
+`Bound::is_paced`. This admits immediate probes with a zero limit and
+requires a positive interval on a nonzero timeout. A driver choosing
+to spin can still construct a bound with a zero interval.
 
 Two more shapes, both reporting `Event::Waited` the same way:
 
@@ -112,6 +140,10 @@ its variant and its match arms, so a `#[cfg(feature = "net")]` row is a
 per-feature variant. The macro's rustdoc lists the row forms and the
 expansion.
 
+`error::BusError` carries this classification across adapter boundaries.
+It is implemented by every `Error<V>` and by `Kind`. An adapter whose
+protocol has a more specific error vocabulary can provide its own trait.
+
 ### Lifecycle: `staged!` and `lifecycle::enter`
 
 ```rust
@@ -122,6 +154,12 @@ lifecycle::enter(hal, &mut self.state, State::Ready);   // Event::Entered { nvme
 `Stage` is the shared vocabulary of every `lib.rs` Lifecycle table
 (`Attached`, `Handoff`, `Reset`, `Configured`, `Running`, `Stopped`,
 `Failed`).
+
+`lifecycle::Votes` records one consumer's independent on/off requests.
+The caller chooses the sequence and providers arbitrate shared supplies.
+An interrupted change has unknown status until a callback confirms the
+desired state. Reconcile clocks before accessing registers after a
+cancelled suspend. Reconcile each outstanding claim before final release.
 
 ### Logging and ignored results
 
@@ -161,11 +199,26 @@ fields from `bitfield!`, shape, whether a write may publish memory).
 * `tags::TagSet<T>`: command slots as a bit set — `reserve` (lowest
   free), `reserve_in(mask)`, `reserve_tag(n)`, `release`, `take_all`, and
   `drain(done)` (release and iterate the finished tags, lowest first).
+  Masks range from `u8` through `u128` for larger ID spaces.
+* `dma::memory::Memory` accepts an ordinary `DmaBuffer`, an owned
+  `Protected` device-only lease or a mixed `Allocation`. The driver checks
+  the device address and range. The allocator owns access control and
+  coherence of protected memory. CPU staging is available through
+  `Mappable` only when the allocation has a mapping.
 * `dma::Segment`, `bytes::ByteSource` as before.
 
 ### Bus views
 
 * `PciConfig`, `Capabilities`, `MsixCap`/`MsixTable` as before.
+* `pci::SavedFunction` captures a type 0 endpoint's existing BARs,
+  command, conventional MSI and PCIe Device and Link Control words.
+  Use `quiesce` only after DMA stops and host interrupts are masked.
+  Use `restore` after D0 and link recovery, with address, interrupt and
+  IOMMU mappings reinstated. The snapshot checks the identity and
+  capability layout, verifies BAR and MSI writes and restores the
+  command word last. Enabled MSI-X needs its own table-aware protocol.
+  The caller retains vendor registers, extended capabilities and all
+  bus policy. See the S51xx modem and Broadcom fullmac drivers.
 * `pci::{ExtCapabilities, find_ext_capability}`: the extended list at
   `0x100`, bounded at 480 headers (`subsys/pci` re-exports it).
 * `pci::pcie::{ExpCap, Devctl, Lnkctl, mps_code, readrq_code, mps_bytes}`:
@@ -204,16 +257,25 @@ zero-sized `Sync` register block that reads zero), `testing::ZeroConfig`
 | `tags::TagSet` | T3 | Kani: reserve takes the lowest free (all u32 states), reserve_tag/release, drain yields exactly done ∩ reserved in order (all u8 states); proptest against a list model |
 | `pci::ExtCapabilities` | T3 | Kani: the walk reads at most 480 headers from an adversarial device (inductive step plus initial budget); doc test over a built list |
 | `wait::Bound`, `wait::Backoff` | T3 | Kani: deadline saturation for all u64; `max_probes` covers the wait loop under any clock that advances ≥ `poll` per sleep; `Backoff::next_interval` never shrinks and doubles only below the cap (all u64); the backoff loop lands its last look on the deadline and never looks more often than `max_probes`; proptests of the same |
+| `wait::Delay` | T1, T3 | Repeated cancellation, overlapping delays, early wakes and a proof of minimum intervals across clock saturation |
+| `wait::delay` | T1 | Property test across early wakeups and saturating deadlines, zero delay, repeated immediate wakes and a `Send` check |
 | `wait::{until, field, bit, backoff}`, `wait::Paced` | T1 | unit tests: immediate, late, timeout with last value, all-ones, events emitted / not built when disabled; Linux's pci and mmc schedules; `Paced` reports Ready, TimedOut (with `last`) and Failed (an early `?`) exactly once, and sleeps caller-chosen intervals (`not_yet_in`) under one deadline; futures `Send` over `ZeroMmio`; proptest of the backoff schedule; doctests of the hda, sdhci and e1000e shapes |
 | `pci::ConfigMmio` | T1 | unit test against a byte array (every width, window, out of range); doctest of a config-space wait that reports `Gone` |
+| `dma::Remap`, `BusAddr` | T3 | Typed width and sync forwarding, alternate address and tag checks, differential test with wide arithmetic, two Kani proofs |
+| `dma::memory` | T3 | Mixed mappings and compile-time staging exclusion. Property test and Kani proof for every device-only window and lease identifier |
+| `dma::View` | T3 | Nested offsets, alignment, typed widths, cache maintenance, adjacent-range isolation, property test and Kani proof for all address bounds |
+| `crc16` | T3 | Reflected 0x1021 with protocol-selected seed. Check strings, arbitrary chunk splits and a Kani proof against the bitwise 0x8408 recurrence |
+| `crc32` | T3 | IEEE polynomial in both bit orders. Standard check strings, arbitrary chunk splits and a Kani proof of bit reversal for every seed and byte |
+| `pci::SavedFunction` | T3 | PCIe power cycle, MSI widths, field preservation, removal at every access, rejection of changed functions, property test, Kani bounds on capability coverage and MSI offsets |
 | `errors!`, `Error<V>` | T1 | unit tests and doctests: every row form, `Display`, `Kind`, `?` from `Waited`, `cfg` rows (gated off, gated on, a block whose only row is gated off) |
 | `regs!`, `regmap::lookup` | T1 | unit tests and proptest (array rows invert `Reg::at`), doctest |
+| `lifecycle::Votes` | T3 | Interrupted clock release, invalid IDs, idempotence, a property test against an array model and one Kani proof for every initial mask and request |
 | `lifecycle`, `event`, `exec`, `time` | T1 | unit tests and doctests |
 | `pci::pcie` | T1 | field positions against `pci_regs.h`, proptests of the size codes |
 | `DescRing::restore`, `PhaseRing::restore` | T3 | Kani: for every (head, rung, tail) on rings of 2..4 slots, `restore` accepts exactly the triples with the rung tail between head and tail, rebuilds that state (length, owed doorbell) and restores to itself; a rejected triple leaves the ring empty; doctest |
 | `amba::AmbaId`, `testing` | T1 | unit tests: QEMU's PL011/PL031 ids, CoreSight, not-a-PrimeCell, all ones and one id byte register gone mid-read; `ZeroMmio`/`ZeroConfig`/`PresetMmio`/`NopHal` are `Sync` and their futures `Send`; `PresetMmio` reads its table at every width; AMBA `?` through `AmbaVocab` (doctest) |
 
-Counts: 68 unit tests, 34 doctests, 24 Kani harnesses
+Counts: 96 unit tests, 40 doctests, 33 Kani harnesses
 (`scripts/kani.sh -p hw`).
 
 ## Performance

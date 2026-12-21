@@ -107,6 +107,28 @@ pub enum Kind {
     Device,
 }
 
+/// Classify an adapter failure without erasing its own vocabulary.
+/// Use this bound when a client needs to distinguish surprise removal
+/// or a timeout across a transport boundary.
+pub trait BusError: Debug + Copy + Eq {
+    /// The transport-independent class.
+    fn bus_kind(&self) -> Kind;
+}
+
+impl<V: Vocabulary> BusError for Error<V> {
+    #[inline]
+    fn bus_kind(&self) -> Kind {
+        self.kind()
+    }
+}
+
+impl BusError for Kind {
+    #[inline]
+    fn bus_kind(&self) -> Kind {
+        *self
+    }
+}
+
 impl<V: Vocabulary> Error<V> {
     /// Which of the five kinds this is.
     #[inline]
@@ -515,6 +537,8 @@ mod tests {
         let e: Error = Fault::Fatal { csts: 3 }.into();
         assert_eq!(e.to_string(), "controller fatal status (CSTS 0x3)");
         assert_eq!(e.kind(), Kind::Device);
+        assert_eq!(super::BusError::bus_kind(&e), Kind::Device);
+        assert_eq!(super::BusError::bus_kind(&Kind::Gone), Kind::Gone);
         let e: Error = Fault::Command(0x06, 0x4002).into();
         assert_eq!(e.to_string(), "command 0x06 failed with status 0x4002");
         let e: Error = Invalid::BufferTooSmall { need: 64, have: 8 }.into();

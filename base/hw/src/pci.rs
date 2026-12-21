@@ -14,13 +14,17 @@
 //!
 //! [`PciKey`] is everything an id table can match on, read in one call, and
 //! [`vendor`] names the vendor ids of `pci_ids.h`.
+//! [`SavedFunction`] retains type 0 BARs, MSI and PCIe controls across
+//! a function power cycle.
 //!
 //! Register offsets and names follow `include/uapi/linux/pci_regs.h`.
 
 use crate::mmio::Mmio;
 
 pub mod pcie;
+mod save;
 pub mod vendor;
+pub use save::{SaveError, SavedFunction, SavedMsi};
 
 /// A PCI vendor/device id pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

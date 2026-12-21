@@ -1,5 +1,8 @@
 //! Bounded polling: the one way a driver waits.
 //!
+//! For a fixed hardware delay such as a reset pulse, use [`delay`].
+//! It only needs [`Sleep`] and measures the minimum on the caller's clock.
+//!
 //! Every bounded wait in every driver is one of these, each with a label
 //! saying what it waits for and a [`Bound`] saying for how long:
 //!
@@ -84,6 +87,86 @@ use crate::hal::{Clock, Diag, Sleep};
 use crate::mmio::{Access, Mmio, Reg};
 use crate::time::Instant;
 
+/// Hold for at least `duration`, e.g. between asserting and deasserting
+/// reset. A [`Sleep::sleep`] can finish early, so sleep the remainder until
+/// the clock reaches the deadline. Zero skips even the clock read.
+///
+/// This has no probe, timeout or [`Event::Waited`]. Use [`until`] or
+/// [`bit`] when hardware reports completion. As with those waits the
+/// caller's clock must advance. Deadlines saturate at the last [`Instant`].
+#[inline]
+pub async fn delay<H: Sleep + ?Sized>(hal: &H, duration: Duration) {
+    if duration.is_zero() {
+        return;
+    }
+    let mut now = hal.now();
+    let deadline = now.saturating_add(duration);
+    while now < deadline {
+        hal.sleep(deadline.since(now)).await;
+        now = hal.now();
+    }
+}
+
+/// A minimum wait retained by the device across cancellation.
+/// Start it at the hardware edge, then call [Self::finish] before the
+/// next change, including on recovery. Use one monotonic clock throughout.
+#[derive(Debug, Default)]
+pub struct Delay(Instant);
+
+impl Delay {
+    /// No interval outstanding.
+    pub const fn new() -> Self {
+        Self(Instant::ZERO)
+    }
+    /// Start a minimum interval. A second constraint can extend it.
+    pub fn arm(&mut self, now: Instant, duration: Duration) {
+        if !duration.is_zero() {
+            self.0 = self.0.max(now.saturating_add(duration));
+        }
+    }
+    /// A delay was armed and has not yet been collected.
+    pub const fn pending(&self) -> bool {
+        self.0.as_nanos() != 0
+    }
+    /// Time left, including zero if the interval has elapsed.
+    pub const fn remaining(&self, now: Instant) -> Duration {
+        self.0.since(now)
+    }
+    /// Wait out the remainder. Dropping this future leaves the deadline
+    /// intact, even after several interrupted waits.
+    pub async fn finish<H: Sleep + ?Sized>(&mut self, hal: &H) {
+        if self.pending() {
+            delay(hal, self.remaining(hal.now())).await;
+            self.0 = Instant::ZERO;
+        }
+    }
+}
+
+/// One step from any previous deadline covers arbitrarily many arms,
+/// including durations larger than the clock range.
+#[cfg(kani)]
+#[kani::proof]
+fn delay_retains_longer_interval() {
+    let prior = Instant::from_nanos(kani::any());
+    let now = Instant::from_nanos(kani::any());
+    let ns: u32 = kani::any();
+    kani::assume(ns < 1_000_000_000);
+    let duration = Duration::new(kani::any(), ns);
+    let mut delay = Delay(prior);
+    delay.arm(now, duration);
+    let end = now.saturating_add(duration);
+    assert!(delay.0 >= prior);
+    if duration.is_zero() || prior >= end {
+        assert_eq!(delay.0, prior);
+    } else {
+        assert_eq!(delay.0, end);
+    }
+    assert_eq!(
+        delay.pending(),
+        prior != Instant::ZERO || !duration.is_zero()
+    );
+}
+
 /// How long a wait may take, and how often it looks.
 ///
 /// One `Bound` replaces a `x`/`x_poll` pair in a `Timeouts` table:
@@ -118,6 +201,16 @@ impl Bound {
     #[must_use]
     pub const fn new(limit: Duration, poll: Duration) -> Self {
         Self { limit, poll }
+    }
+
+    /// Whether a wait can end immediately or has a positive interval
+    /// between probes. Use this to validate driver tuning when a
+    /// positive timeout must never become a tight polling loop.
+    /// [`Bound::new`] still accepts zero intervals for deliberate spins.
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_paced(self) -> bool {
+        self.limit.is_zero() || !self.poll.is_zero()
     }
 
     /// The same poll interval with a different limit (for limits computed
@@ -846,6 +939,106 @@ mod tests {
         }
     }
 
+    /// The first sleeps can be interrupted, even immediately.
+    struct Early {
+        clock: TickHal,
+        early: u32,
+    }
+
+    impl Clock for Early {
+        fn now(&self) -> Instant {
+            self.clock.now()
+        }
+    }
+
+    impl Sleep for Early {
+        type Delay<'a> = core::future::Ready<()>;
+
+        fn sleep(&self, d: Duration) -> Self::Delay<'_> {
+            let n = self.clock.sleeps.get();
+            self.clock.sleep(if n < self.early { d / 2 } else { d })
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn overlapping_delays(a: u64, b: u64, first: u64, second: u64, now: u64) {
+            let b = a.max(b);
+            let now = b.max(now);
+            let mut delay = Delay::new();
+            delay.arm(Instant::from_nanos(a), Duration::from_nanos(first));
+            delay.arm(Instant::from_nanos(b), Duration::from_nanos(second));
+            let end = a.saturating_add(first).max(b.saturating_add(second));
+            prop_assert_eq!(
+                delay.remaining(Instant::from_nanos(now)),
+                Duration::from_nanos(end.saturating_sub(now))
+            );
+            prop_assert_eq!(delay.pending(), first != 0 || second != 0);
+        }
+
+        #[test]
+        fn delay_holds_across_early_wakes(start: u64, ns: u64, early in 0u32..8) {
+            let h = Early { clock: TickHal::default(), early };
+            h.clock.now.set(start);
+            block_on(delay(&h, Duration::from_nanos(ns)), || {});
+            prop_assert_eq!(h.now().as_nanos(), start.saturating_add(ns));
+            prop_assert!(h.clock.sleeps.get() <= early + 1);
+        }
+    }
+
+    #[test]
+    fn interrupted_delay_keeps_the_latest_deadline() {
+        struct Paused(Instant);
+        impl Clock for Paused {
+            fn now(&self) -> Instant {
+                self.0
+            }
+        }
+        impl Sleep for Paused {
+            type Delay<'a> = core::future::Pending<()>;
+            fn sleep(&self, _: Duration) -> Self::Delay<'_> {
+                core::future::pending()
+            }
+        }
+        let mut timer = Delay::new();
+        timer.arm(Instant::ZERO, Duration::ZERO);
+        assert!(!timer.pending());
+        timer.arm(Instant::ZERO, ms(10));
+        for now in [1, 3] {
+            let h = Paused(Instant::ZERO + ms(now));
+            let mut f = core::pin::pin!(timer.finish(&h));
+            let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+            assert!(core::future::Future::poll(f.as_mut(), &mut cx).is_pending());
+        }
+        let h = Early {
+            clock: TickHal::default(),
+            early: 3,
+        };
+        h.clock.now.set(4_000_000);
+        timer.arm(h.now(), ms(1));
+        assert_eq!(timer.remaining(h.now()), ms(6));
+        timer.arm(h.now(), ms(9));
+        block_on(timer.finish(&h), || {});
+        assert_eq!(h.now().as_nanos(), 13_000_000);
+        assert!(!timer.pending());
+        crate::testing::assert_send(&timer.finish(&NopHal));
+    }
+
+    #[test]
+    fn delay_zero_and_last_instant() {
+        let h = Early {
+            clock: TickHal::default(),
+            early: 2,
+        };
+        block_on(delay(&h, Duration::ZERO), || {});
+        assert_eq!(h.clock.sleeps.get(), 0);
+        h.clock.now.set(u64::MAX - 1);
+        block_on(delay(&h, Duration::MAX), || {});
+        assert_eq!(h.clock.sleeps.get(), 3);
+        assert_eq!(h.now().as_nanos(), u64::MAX);
+        crate::testing::assert_send(&delay(&NopHal, ms(1)));
+    }
+
     #[test]
     fn field_already_there_returns_the_register() {
         let hal = TickHal::default();
@@ -1240,6 +1433,7 @@ mod tests {
                 if now >= deadline { probes += 1; break; }
                 now += poll + extra;
             }
+            prop_assert!(b.is_paced());
             prop_assert!(probes <= b.max_probes().unwrap());
             prop_assert!(now >= limit);
         }
@@ -1251,6 +1445,8 @@ mod tests {
                 b.deadline(Instant::from_nanos(start)).as_nanos(),
                 start.saturating_add(limit)
             );
+            prop_assert_eq!(b.is_paced(), limit == 0);
+            prop_assert!(b.with_limit(Duration::ZERO).is_paced());
             prop_assert_eq!(b.max_probes(), None);
             prop_assert_eq!(b.with_limit(Duration::ZERO).limit, Duration::ZERO);
         }

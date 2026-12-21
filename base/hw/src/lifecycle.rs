@@ -45,6 +45,8 @@
 
 use crate::event::{Event, Label};
 use crate::hal::Diag;
+mod votes;
+pub use votes::Votes;
 
 /// The shared lifecycle stages every driver's states map onto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

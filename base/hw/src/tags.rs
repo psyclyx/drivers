@@ -28,7 +28,7 @@
 use core::fmt::Debug;
 use core::ops::{BitAnd, BitOr, Not};
 
-/// An unsigned integer used as a tag mask (`u8`, `u16`, `u32`, `u64`).
+/// An unsigned integer used as a tag mask (`u8`, `u16`, `u32`, `u64`, `u128`).
 pub trait Mask:
     Copy
     + Eq
@@ -73,7 +73,7 @@ macro_rules! impl_mask {
         }
     )*};
 }
-impl_mask!(u8, u16, u32, u64);
+impl_mask!(u8, u16, u32, u64, u128);
 
 /// The reserved tags out of a fixed set of usable ones.
 ///
@@ -286,6 +286,14 @@ mod tests {
         assert!(t.reserve_tag(63));
         assert!(t.is_reserved(63) && !t.is_reserved(64));
         assert_eq!(t.drain(1 << 63 | 1).collect::<Vec<_>>(), [63]);
+
+        let mut wide = TagSet::<u128>::with_count(128);
+        assert_eq!(wide.usable(), u128::MAX);
+        assert!(wide.reserve_tag(127));
+        assert!(wide.reserve_tag(63));
+        assert_eq!(wide.reserve_in(u128::MAX << 64), Some(64));
+        assert!(!wide.reserve_tag(128));
+        assert_eq!(wide.drain(u128::MAX).collect::<Vec<_>>(), [63, 64, 127]);
     }
 
     /// The model: a sorted list of reserved tags below `n`.

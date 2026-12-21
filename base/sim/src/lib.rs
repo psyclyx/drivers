@@ -19,6 +19,10 @@
 //!   [`Hal`], so the same driver code that would run against silicon runs
 //!   against the model with time advancing only when the driver sleeps.
 //!   Scenario tests allocate bus memory from [`DMA_BASE`].
+//! * [`Bus::set_dma_route`] translates or denies device memory requests
+//!   while preserving the physical backing and CPU trace.
+//! * [`Interruption`] pauses a provider before or after one effect to
+//!   exercise cancellation recovery at every callback boundary.
 //!
 //! Every register access, fence, DMA access and sync, sleep, log line and
 //! `hw` event is recorded as a [`probe::Record`], so tests can assert on
@@ -34,6 +38,10 @@
 #![warn(missing_docs)]
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
+mod dma;
+pub use dma::{DmaAccess, DmaFault, DmaPages};
+mod interruption;
+pub use interruption::Interruption;
 pub mod pci;
 pub mod regfile;
 pub mod trace;
@@ -123,6 +131,7 @@ impl From<hw::regmap::Width> for Width {
 pub struct Bus {
     regions: BTreeMap<u64, Vec<u8>>,
     next: u64,
+    route: Option<dma::Route>,
 }
 
 impl Bus {
@@ -132,6 +141,7 @@ impl Bus {
         Self {
             regions: BTreeMap::new(),
             next: base.0,
+            route: None,
         }
     }
 
@@ -144,30 +154,17 @@ impl Bus {
         BusAddr(addr)
     }
 
-    fn locate(&self, addr: BusAddr, len: usize) -> (u64, usize) {
-        let (base, region) = self
-            .regions
-            .range(..=addr.0)
-            .next_back()
-            .unwrap_or_else(|| panic!("bus access to unmapped address {addr:#x}"));
-        let off = (addr.0 - base) as usize;
-        assert!(
-            off + len <= region.len(),
-            "bus access at {addr:#x}+{len} overruns region at {base:#x} (len {})",
-            region.len()
-        );
-        (*base, off)
-    }
-
-    /// Copy `dst.len()` bytes from `addr`.
+    /// Copy `dst.len()` bytes from the device address `addr`.
+    /// Panics on a DMA fault. See [`Self::try_read`] for fault handling.
     pub fn read(&self, addr: BusAddr, dst: &mut [u8]) {
-        let (base, off) = self.locate(addr, dst.len());
-        dst.copy_from_slice(&self.regions[&base][off..off + dst.len()]);
+        self.try_read(addr, dst)
+            .unwrap_or_else(|e| panic!("bus read at {addr:#x}+{} failed with {e:?}", dst.len()));
     }
-    /// Copy `src` to `addr`.
+    /// Copy `src` to the device address `addr`.
+    /// Panics on a DMA fault. See [`Self::try_write`] for fault handling.
     pub fn write(&mut self, addr: BusAddr, src: &[u8]) {
-        let (base, off) = self.locate(addr, src.len());
-        self.regions.get_mut(&base).unwrap()[off..off + src.len()].copy_from_slice(src);
+        self.try_write(addr, src)
+            .unwrap_or_else(|e| panic!("bus write at {addr:#x}+{} failed with {e:?}", src.len()));
     }
     /// Read a little-endian `u32`.
     pub fn read_u32_le(&self, addr: BusAddr) -> u32 {
@@ -189,11 +186,11 @@ impl Bus {
     pub fn write_u64_le(&mut self, addr: BusAddr, v: u64) {
         self.write(addr, &v.to_le_bytes());
     }
-    /// Borrow a whole region by its base address.
+    /// Borrow a whole region by its physical base address.
     pub fn region(&self, base: BusAddr) -> &[u8] {
         &self.regions[&base.0]
     }
-    /// Mutably borrow a whole region by its base address.
+    /// Mutably borrow a whole region by its physical base address.
     pub fn region_mut(&mut self, base: BusAddr) -> &mut [u8] {
         self.regions.get_mut(&base.0).unwrap()
     }
@@ -958,6 +955,19 @@ impl<D: Device> SimDma<D> {
 }
 
 impl<D: Device> DmaBuffer for SimDma<D> {
+    // Match probe::TracedDma. Record the operation the driver issued, so
+    // clearing a large reservation does not create a trace per 64 bytes.
+    fn zero(&mut self, offset: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let end = offset.checked_add(len).expect("DMA range overflow");
+        assert!(end <= self.len, "DMA zero out of bounds");
+        self.record(DmaOp::Write, offset, len, (len <= 8).then_some(0));
+        let mut inner = self.sim.inner.borrow_mut();
+        let region = inner.cx.bus.regions.get_mut(&self.addr.0).unwrap();
+        region[offset..end].fill(0);
+    }
     fn sync_for_device(&self, offset: usize, len: usize) {
         self.record(DmaOp::SyncForDevice, offset, len, None);
     }
@@ -971,24 +981,16 @@ impl<D: Device> DmaBuffer for SimDma<D> {
         self.len
     }
     fn read_bytes(&self, offset: usize, dst: &mut [u8]) {
-        assert!(offset + dst.len() <= self.len, "DMA read out of bounds");
-        self.sim
-            .inner
-            .borrow()
-            .cx
-            .bus
-            .read(self.addr.offset(offset as u64), dst);
+        let end = offset.checked_add(dst.len()).expect("DMA range overflow");
+        assert!(end <= self.len, "DMA read out of bounds");
+        dst.copy_from_slice(&self.sim.inner.borrow().cx.bus.region(self.addr)[offset..end]);
         self.record(DmaOp::Read, offset, dst.len(), Dma::small_value(dst));
     }
     fn write_bytes(&mut self, offset: usize, src: &[u8]) {
-        assert!(offset + src.len() <= self.len, "DMA write out of bounds");
+        let end = offset.checked_add(src.len()).expect("DMA range overflow");
+        assert!(end <= self.len, "DMA write out of bounds");
         self.record(DmaOp::Write, offset, src.len(), Dma::small_value(src));
-        self.sim
-            .inner
-            .borrow_mut()
-            .cx
-            .bus
-            .write(self.addr.offset(offset as u64), src);
+        self.sim.inner.borrow_mut().cx.bus.region_mut(self.addr)[offset..end].copy_from_slice(src);
     }
 }
 
@@ -1099,6 +1101,37 @@ mod tests {
         assert_eq!(probe::audit::sync(&r, &[]).count(), 0);
         sim.clear_trace();
         assert_eq!(sim.records(), []);
+    }
+
+    #[test]
+    fn bulk_zero_covers_the_entire_range() {
+        let sim = Sim::new(FlatRegs::new(64), DMA_BASE);
+        let mut d = sim.alloc(4096, 4096);
+        d.write_bytes(0, &[0xff; 4096]);
+        sim.clear_trace();
+        d.zero(1, 4094);
+        d.zero(4096, 0);
+        let trace = sim.records();
+        assert_eq!(trace.len(), 1);
+        let op = trace[0].record.dma().unwrap();
+        assert_eq!(
+            (op.op, op.offset, op.len, op.value),
+            (DmaOp::Write, 1, 4094, None)
+        );
+        d.sync_for_device(1, 2000);
+        d.sync_for_device(2002, 2093);
+        sim.fence(Fence::DmaWrite);
+        assert!(matches!(
+            probe::audit::sync(&sim.records(), &[]).next(),
+            Some(probe::audit::Unsynced::Write { addr, .. }) if addr == DMA_BASE.0 + 2001
+        ));
+        let mut data = [0; 4096];
+        sim.with_device(|_, cx| cx.read(DMA_BASE, &mut data));
+        assert_eq!((data[0], data[4095]), (0xff, 0xff));
+        assert!(data[1..4095].iter().all(|&x| x == 0));
+        sim.clear_trace();
+        d.zero(4088, 8);
+        assert_eq!(sim.records()[0].record.dma().unwrap().value, Some(0));
     }
 
     #[test]

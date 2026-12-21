@@ -591,6 +591,8 @@ fn bound_deadline_saturates() {
     };
     assert_eq!(d.as_nanos(), want);
     assert!(d >= Instant::from_nanos(start));
+    assert_eq!(b.is_paced(), limit == 0);
+    assert!(b.with_limit(Duration::ZERO).is_paced());
     assert_eq!(b.max_probes(), None);
     assert_eq!(b.with_limit(Duration::ZERO).poll, b.poll);
 }
@@ -619,6 +621,7 @@ fn bound_max_probes_covers_the_loop() {
         }
         now += poll + extra;
     }
+    assert!(b.is_paced());
     assert!(probes <= b.max_probes().unwrap());
     assert!(now >= limit);
 }

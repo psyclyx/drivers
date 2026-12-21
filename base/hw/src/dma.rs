@@ -3,9 +3,9 @@
 //! Descriptor rings, queues, scatter lists and command blocks live in memory
 //! the device reads and writes over the bus. Allocating it, mapping it and
 //! knowing its bus address are all impure, so the caller does them and hands
-//! the driver a [`DmaBuffer`]. Payload buffers (the actual data being moved)
-//! never pass through the driver at all: the caller maps them and supplies a
-//! [`BusAddr`].
+//! the driver a [`DmaBuffer`]. For payloads the caller can supply a mapped
+//! [`BusAddr`] or transfer ownership of an allocation. [`memory::Memory`]
+//! supports both ordinary and device-only allocations.
 //!
 //! Accesses go through narrow typed methods so that the caller's
 //! implementation can use volatile loads and stores; the driver cannot, and
@@ -14,6 +14,56 @@
 //! Byte order: devices in this workspace define their structures in
 //! little-endian, so the `_le` accessors are the common case. The driver
 //! never sees the host's endianness.
+
+// Keep accesses at the width chosen by the device driver, including
+// through nested subranges and translated bus-address views. Compute
+// the parent offset before borrowing a mutable backing implementation.
+macro_rules! forward_io {
+    (@word $this:ident, $buffer:expr, $index:expr, $read:ident, $write:ident, $ty:ty) => {
+        #[inline(always)]
+        fn $read(&$this, i: usize) -> $ty {
+            ($buffer).$read(($index)(i, size_of::<$ty>()))
+        }
+        #[inline(always)]
+        fn $write(&mut $this, i: usize, value: $ty) {
+            let off = ($index)(i, size_of::<$ty>());
+            ($buffer).$write(off, value);
+        }
+    };
+    ($this:ident, $buffer:expr, $index:expr) => {
+        #[inline(always)]
+        fn read_bytes(&$this, i: usize, dst: &mut [u8]) {
+            ($buffer).read_bytes(($index)(i, dst.len()), dst);
+        }
+        #[inline(always)]
+        fn write_bytes(&mut $this, i: usize, src: &[u8]) {
+            let off = ($index)(i, src.len());
+            ($buffer).write_bytes(off, src);
+        }
+        #[inline(always)]
+        fn zero(&mut $this, i: usize, n: usize) {
+            let off = ($index)(i, n);
+            ($buffer).zero(off, n);
+        }
+        #[inline(always)]
+        fn sync_for_device(&$this, i: usize, n: usize) {
+            ($buffer).sync_for_device(($index)(i, n), n);
+        }
+        #[inline(always)]
+        fn sync_for_cpu(&$this, i: usize, n: usize) {
+            ($buffer).sync_for_cpu(($index)(i, n), n);
+        }
+        forward_io!(@word $this, $buffer, $index, read_u8, write_u8, u8);
+        forward_io!(@word $this, $buffer, $index, read_u16_le, write_u16_le, u16);
+        forward_io!(@word $this, $buffer, $index, read_u32_le, write_u32_le, u32);
+        forward_io!(@word $this, $buffer, $index, read_u64_le, write_u64_le, u64);
+    };
+}
+pub mod memory;
+mod remap;
+mod view;
+pub use remap::Remap;
+pub use view::View;
 
 /// An address as seen by the device on its bus.
 ///
@@ -198,57 +248,14 @@ impl<D: DmaBuffer + ?Sized> DmaBuffer for &mut D {
         (**self).bus_addr()
     }
     #[inline(always)]
+    fn bus_addr_at(&self, offset: usize) -> BusAddr {
+        (**self).bus_addr_at(offset)
+    }
+    #[inline(always)]
     fn len(&self) -> usize {
         (**self).len()
     }
-    #[inline(always)]
-    fn read_bytes(&self, offset: usize, dst: &mut [u8]) {
-        (**self).read_bytes(offset, dst);
-    }
-    #[inline(always)]
-    fn write_bytes(&mut self, offset: usize, src: &[u8]) {
-        (**self).write_bytes(offset, src);
-    }
-    #[inline(always)]
-    fn sync_for_device(&self, offset: usize, len: usize) {
-        (**self).sync_for_device(offset, len);
-    }
-    #[inline(always)]
-    fn sync_for_cpu(&self, offset: usize, len: usize) {
-        (**self).sync_for_cpu(offset, len);
-    }
-    #[inline(always)]
-    fn read_u8(&self, offset: usize) -> u8 {
-        (**self).read_u8(offset)
-    }
-    #[inline(always)]
-    fn read_u16_le(&self, offset: usize) -> u16 {
-        (**self).read_u16_le(offset)
-    }
-    #[inline(always)]
-    fn read_u32_le(&self, offset: usize) -> u32 {
-        (**self).read_u32_le(offset)
-    }
-    #[inline(always)]
-    fn read_u64_le(&self, offset: usize) -> u64 {
-        (**self).read_u64_le(offset)
-    }
-    #[inline(always)]
-    fn write_u8(&mut self, offset: usize, v: u8) {
-        (**self).write_u8(offset, v);
-    }
-    #[inline(always)]
-    fn write_u16_le(&mut self, offset: usize, v: u16) {
-        (**self).write_u16_le(offset, v);
-    }
-    #[inline(always)]
-    fn write_u32_le(&mut self, offset: usize, v: u32) {
-        (**self).write_u32_le(offset, v);
-    }
-    #[inline(always)]
-    fn write_u64_le(&mut self, offset: usize, v: u64) {
-        (**self).write_u64_le(offset, v);
-    }
+    forward_io!(self, **self, |i, _| i);
 }
 
 /// A plain byte array as a [`DmaBuffer`], for tests, models and hosts where

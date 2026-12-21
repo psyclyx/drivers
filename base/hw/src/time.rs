@@ -22,6 +22,60 @@ use core::time::Duration;
 
 use crate::hal::Clock;
 
+/// Nanoseconds per second.
+pub const NSEC_PER_SEC: u64 = 1_000_000_000;
+
+/// `ticks` counter ticks at `freq` Hz, in nanoseconds (saturating).
+///
+/// `ticks / freq` whole seconds scaled by `NSEC_PER_SEC`, plus the
+/// remainder scaled exactly; the remainder product is below `2^62` for
+/// any 32-bit frequency, so nothing wraps. `freq == 0` yields zero.
+#[inline]
+#[must_use]
+pub const fn ticks_to_ns(ticks: u64, freq: u32) -> u64 {
+    if freq == 0 {
+        return 0;
+    }
+    let f = freq as u64;
+    let secs = ticks / f;
+    let rem = ticks % f;
+    secs.saturating_mul(NSEC_PER_SEC)
+        .saturating_add(rem * NSEC_PER_SEC / f)
+}
+
+/// Ticks at `freq` Hz that cover at least `ns` nanoseconds (rounded up, so
+/// a sleep programmed from it never ends early; saturating).
+#[inline]
+#[must_use]
+pub const fn ns_to_ticks(ns: u64, freq: u32) -> u64 {
+    let f = freq as u64;
+    let secs = ns / NSEC_PER_SEC;
+    let rem = ns % NSEC_PER_SEC;
+    secs.saturating_mul(f)
+        .saturating_add((rem * f).div_ceil(NSEC_PER_SEC))
+}
+
+/// Counter ticks completed within a duration, including fractions
+/// of a second. Reject an absent clock or oversized result.
+pub const fn elapsed_ticks(d: Duration, hz: u32) -> Option<u32> {
+    if hz == 0 {
+        return None;
+    }
+    let count = d.as_nanos() * hz as u128 / 1_000_000_000;
+    if count > u32::MAX as u128 {
+        return None;
+    }
+    Some(count as u32)
+}
+/// Earliest nanosecond deadline covering a given number of ticks.
+pub const fn tick_duration(count: u32, hz: u32) -> Option<Duration> {
+    if hz == 0 {
+        return None;
+    }
+    Some(Duration::from_nanos(
+        (count as u64 * 1_000_000_000).div_ceil(hz as u64),
+    ))
+}
 /// A point on the caller's monotonic clock, in nanoseconds.
 ///
 /// One concrete type keeps every driver's timeout arithmetic identical and
