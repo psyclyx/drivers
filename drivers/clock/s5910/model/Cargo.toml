@@ -1,0 +1,25 @@
+[package]
+name = "pure-s5910-model"
+description = "Device model for pure-s5910"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "s5910_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-s5910"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+s5910.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+
+[lints]
+workspace = true

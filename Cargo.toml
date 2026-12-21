@@ -479,6 +479,8 @@ members = [
   "drivers/nfc/st54spi/model",
   "drivers/platform/spmi-bitbang",
   "drivers/platform/spmi-bitbang/model",
+  "drivers/clock/s5910",
+  "drivers/clock/s5910/model",
   "drivers/clock/exynos-cmu",
   "drivers/clock/exynos-cmu/model",
   "drivers/thermal/cp-thermal",
@@ -1106,6 +1108,8 @@ st54spi = { package = "pure-st54spi", path = "drivers/nfc/st54spi" }
 st54spi-model = { package = "pure-st54spi-model", path = "drivers/nfc/st54spi/model" }
 spmi-bitbang = { package = "pure-spmi-bitbang", path = "drivers/platform/spmi-bitbang" }
 spmi-bitbang-model = { package = "pure-spmi-bitbang-model", path = "drivers/platform/spmi-bitbang/model" }
+s5910 = { package = "pure-s5910", path = "drivers/clock/s5910" }
+s5910-model = { package = "pure-s5910-model", path = "drivers/clock/s5910/model" }
 exynos-cmu = { package = "pure-exynos-cmu", path = "drivers/clock/exynos-cmu" }
 exynos-cmu-model = { package = "pure-exynos-cmu-model", path = "drivers/clock/exynos-cmu/model" }
 cp-thermal = { package = "pure-cp-thermal", path = "drivers/thermal/cp-thermal" }
