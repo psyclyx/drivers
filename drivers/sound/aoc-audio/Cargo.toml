@@ -1,0 +1,49 @@
+[package]
+name = "pure-aoc-audio"
+description = "AoC PCM, compressed audio, microphones, call and media control over service IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aoc_audio"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+aoc-command.workspace = true
+binary32.workspace = true
+serial-audio.workspace = true
+
+[dev-dependencies]
+gpio.workspace = true
+exynos-pinctrl.workspace = true
+exynos-pinctrl-model.workspace = true
+ipc-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+aoc-audio-model.workspace = true
+google-aoc.workspace = true
+google-aoc-model.workspace = true
+gs-mailbox.workspace = true
+cs35l41.workspace = true
+cs35l41-model.workspace = true
+cs40l26.workspace = true
+cs40l26-model.workspace = true
+spi-model.workspace = true
+cirrus-dsp.workspace = true
+cirrus-dsp-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "pure-aoc-audio-model"
+description = "Device model for pure-aoc-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aoc_audio_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-aoc-audio"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+aoc-audio.workspace = true
+aoc-command.workspace = true
+ipc.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,274 @@
+//! Service-local command IDs and packed body sizes, excluding CMD_HDR.
+//! linux: aoc-interface-zuma.h. The two services reuse command numbers.
+/// Control queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    /// Input processing, microphone and recording controls.
+    Input,
+    /// Rendering, decoder, routing and telephony controls.
+    Output,
+}
+
+impl Service {
+    /// Firmware service name used by the AoC directory.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Input => "audio_input_control",
+            Self::Output => "audio_output_control",
+        }
+    }
+}
+/// Packed control or event shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Command {
+    /// Queue owning the command.
+    pub service: Service,
+    /// Firmware command number.
+    pub id: u16,
+    /// Packed message body in bytes.
+    pub size: u16,
+}
+
+impl Command {
+    /// Look up a supported message shape for one service.
+    pub const fn lookup(service: Service, id: u16) -> Option<Self> {
+        match service {
+            Service::Input => input::lookup(id),
+            Service::Output => output::lookup(id),
+        }
+    }
+}
+macro_rules! commands {
+    ($service:ident,$($name:ident=$id:literal,$size:literal;)+)=>{
+        $(
+            #[doc=concat!(stringify!($name)," message, ",stringify!($size)," body bytes.")]
+            pub const $name:Command=Command{service:Service::$service,id:$id,size:$size};
+        )+
+        pub(super) const fn lookup(id:u16)->Option<Command>{
+            match id{$($id=>Some($name),)+_=>None}
+        }
+        /// Supported messages in ID order, including unsolicited events.
+        pub const ALL:&[Command]=&[$($name,)+];
+    }
+}
+/// Output control service commands.
+pub mod output {
+    use super::{Command, Service};
+    commands! {Output,
+    SINK=200,3;
+    SOURCE=201,2;
+    BIND=202,3;
+    GAIN=204,4;
+    FX_EQ=205,4;
+    EP_SETUP=206,20;
+    AEC_NOTIFY=208,5;
+    SET_PARAMETER=209,10;
+    SET_PARAMETER_BULK=210,14;
+    GET_PARAMETER=211,10;
+    GET_PARAMETER_BULK=212,14;
+    SET_GET_PARAM_BULK=213,18;
+    GET_BLOCKS=214,7;
+    GET_MODULES=215,8;
+    RESYNC_AUDIO_SINK=216,1;
+    CFG_HAPTICS=224,1;
+    GET_EP_CUR_SAMPLES=230,9;
+    GET_EP_TOT_SAMPLES=231,9;
+    DECODE_FLUSH_RB=232,0;
+    GET_DSP_STATE=233,1;
+    GET_SINK_PROCESSING_STATE=234,2;
+    BT_A2DP_ENC_CFG=242,34;
+    GET_SINKS_BITMAPS=245,10;
+    USB_CONFIG=246,20;
+    SET_SIDETONE=247,3;
+    GET_SIDETONE=248,3;
+    SET_SIDETONE_EQ=249,25;
+    GET_SIDETONE_EQ=250,25;
+    SET_TELE_CAPTURE=251,2;
+    GET_TELE_CAPTURE=252,2;
+    DECODER_CFG=253,47;
+    SET_TELE_CAPT=254,2;
+    GET_TELE_CAPT=255,2;
+    TELEPHONY_MODEM_START=256,0;
+    TELEPHONY_MODEM_STOP=257,0;
+    TELEPHONY_VOIP_START=258,0;
+    TELEPHONY_VOIP_STOP=259,0;
+    SPKR_ANDROID_AEC_START=260,0;
+    SPKR_ANDROID_AEC_STOP=261,0;
+    USB_HIFI_PLAYBACK_START=262,0;
+    USB_HIFI_PLAYBACK_STOP=263,0;
+    DEC_CH_GAIN_SET=264,12;
+    DEC_CH_GAIN_GET=265,12;
+    SET_INCALL_MUSIC=266,2;
+    SET_INCALL_MUSIC_CHAN=267,2;
+    GET_INCALL_MUSIC=268,2;
+    GET_INCALL_MUSIC_CHAN=269,2;
+    SINK2=270,3;
+    BIND2=271,3;
+    USB_CONFIG_V2=274,30;
+    DSP_MODE_SET=277,1;
+    DSP_MODE_GET=278,1;
+    DEC_RESET_CURRENT_GAIN=279,0;
+    USB_OFFLOAD_STATE=280,1;
+    VOICE_CCA_START=281,0;
+    VOICE_CCA_STOP=282,0;
+    DECODER_CFG_GAPLESS=283,47;
+    DECODER_GAPLESS_METADATA=284,8;
+    DECODER_GAPLESS_PARTIAL_DRAIN=285,0;
+    DECODER_GAPLESS_DEINIT=286,0;
+    USB_FEEDBACK=287,17;
+    TELEPHONY_RTP_START=289,0;
+    TELEPHONY_RTP_STOP=290,0;
+    VOICE_ENABLE_CCA_ON_VOIP=291,0;
+    VOICE_DISABLE_CCA_ON_VOIP=292,0;
+    MEL_STATE=293,1;
+    MEL_SET_RS2=294,4;
+    MEL_GET_RS2=295,4;
+    MEL_TRIGGER=296,14;
+    MEL_GET_VALUE=297,494;
+    EP_SETUP2=298,10;
+    TWO_ONE=304,1;
+    DECODER_CFG_SPEED=305,16;
+    GET_DECODER_TOT_FRAMES=307,8;
+    }
+}
+/// Input control service commands.
+pub mod input {
+    use super::{Command, Service};
+    commands! {Input,
+    MIC_POWER_ON=203,1;
+    MIC_POWER_OFF=204,1;
+    MIC_GET_POWER_STATE=205,2;
+    HOTWORD_ENABLE_AEC=206,0;
+    HOTWORD_DISABLE_AEC=207,0;
+    AP_INPUT_START=208,1;
+    AP_INPUT_STOP=209,0;
+    MODEM_INPUT_START=210,1;
+    MODEM_INPUT_STOP=211,0;
+    BT_CAPTURE_START=214,0;
+    BT_CAPTURE_STOP=215,0;
+    BT_DECODER_START=216,0;
+    BT_DECODER_STOP=217,0;
+    BT_DECODER_ENABLE_OUTPUT=218,1;
+    BT_DECODER_DISABLE_OUTPUT=219,1;
+    IN_CALL_SELECT_START=220,0;
+    IN_CALL_SELECT_STOP=221,0;
+    IN_CALL_SELECT_ENABLE_OUTPUT=222,1;
+    IN_CALL_SELECT_DISABLE_OUTPUT=223,1;
+    MIC_RECORD_AP_SET_PARAMS=224,14;
+    MIC_RECORD_AP_START=225,0;
+    MIC_RECORD_AP_STOP=226,0;
+    HOTWORD_START=227,0;
+    HOTWORD_STOP=228,0;
+    MIC_LOOPBACK_START=229,1;
+    MIC_LOOPBACK_STOP=230,0;
+    SPATIAL_START=231,0;
+    SPATIAL_STOP=232,0;
+    SET_PARAMETER=233,10;
+    SET_PARAMETER_BULK=234,14;
+    GET_PARAMETER=235,10;
+    GET_PARAMETER_BULK=236,14;
+    SET_GET_PARAM_BULK=237,18;
+    GET_BLOCKS=238,7;
+    GET_MODULES=239,8;
+    HOTWORD_DETECTED=241,32;
+    GET_MIC_STATUS=246,2;
+    GET_MIC_CLOCK_FREQUENCY=247,4;
+    GET_MIC_LOW_POWER_HW_GAIN=248,4;
+    GET_MIC_HIGH_POWER_HW_GAIN=249,4;
+    GET_MIC_CURRENT_HW_GAIN=250,4;
+    GET_MIC_DC_BLOCKER=251,1;
+    SET_MIC_DC_BLOCKER=252,1;
+    SET_MIC_LOW_POWER_HW_GAIN=253,4;
+    SET_MIC_HIGH_POWER_HW_GAIN=254,4;
+    AMBIENT_MUSIC_START=256,0;
+    AMBIENT_MUSIC_STOP=257,0;
+    AMBIENT_MUSIC_DETECTED=259,32;
+    HOTWORD_WRITE_MODEL=260,4;
+    HOTWORD_LOAD_MODEL=261,0;
+    HOTWORD_UNLOAD_MODEL=262,0;
+    AMBIENT_MUSIC_WRITE_MODEL=263,4;
+    AMBIENT_MUSIC_LOAD_MODEL=264,0;
+    AMBIENT_MUSIC_UNLOAD_MODEL=265,0;
+    GET_AP_MIC_INDEX=266,1;
+    HOTWORD_SRC_GET_SAMPLE_RATE=270,2;
+    HOTWORD_SRC_GET_BIT_DEPTH=271,1;
+    HOTWORD_SRC_GET_CHANNEL=272,2;
+    HOTWORD_SRC_GET_INPUT_PATH=273,1;
+    HOTWORD_GET_ERASER_PRE_GAIN=274,4;
+    HOTWORD_SET_ERASER_PRE_GAIN=275,4;
+    HOTWORD_GET_ERASER_POST_GAIN=276,4;
+    HOTWORD_SET_ERASER_POST_GAIN=277,4;
+    HOTWORD_GET_NON_ERASER_GAIN=278,4;
+    HOTWORD_SET_NON_ERASER_GAIN=279,4;
+    SET_INCALL_MUSIC=280,2;
+    GET_INCALL_MUSIC=281,2;
+    GET_DSP_IDENTIFIER=282,68;
+    AMBIENT_MUSIC_BREAK_START=283,0;
+    AMBIENT_MUSIC_BREAK_STOP=284,0;
+    AMBIENT_MUSIC_BREAK_DETECTED=286,32;
+    AMBIENT_MUSIC_BREAK_WRITE_MODEL=287,4;
+    AMBIENT_MUSIC_BREAK_LOAD_MODEL=288,0;
+    AMBIENT_MUSIC_BREAK_UNLOAD_MODEL=289,0;
+    MIC_RECORD_AP_START_PREPARE=292,0;
+    MIC_RECORD_AP_START_DATA=293,0;
+    MIC_MMAP_ENABLE=294,1;
+    MIC_MMAP_DISABLE=295,0;
+    GET_CHRE_GAIN=296,4;
+    SET_CHRE_GAIN=297,4;
+    HOTWORD_GET_CLEANER_POST_GAIN=298,4;
+    HOTWORD_SET_CLEANER_POST_GAIN=299,4;
+    WNR_START=301,0;
+    WNR_STOP=302,0;
+    SPATIAL_CAPTURE_START=303,0;
+    SPATIAL_CAPTURE_STOP=304,0;
+    MIC_RAW_ENABLE=305,1;
+    MIC_RAW_DISABLE=306,0;
+    USB_HIFI_CAPTURE_START=307,0;
+    USB_HIFI_CAPTURE_STOP=308,0;
+    SET_INCALL_MUSIC_CHAN=309,2;
+    GET_INCALL_MUSIC_CHAN=310,2;
+    MMAP_ENABLE_2=313,1;
+    RAW_ENABLE_2=314,1;
+    SET_AP_MIC_INDEX=319,1;
+    DIRECT_ULTRASONIC_CAPTURE_ENABLE=320,0;
+    DIRECT_ULTRASONIC_CAPTURE_DISABLE=321,0;
+    MIC_RECORD_AP_ENABLE_AEC=322,0;
+    MIC_RECORD_AP_DISABLE_AEC=323,0;
+    MODEM_INPUT_START_2=324,2;
+    HOTWORD_SELECT_AEC_REF=325,4;
+    ULTRASONIC_CAPTURE_START=326,0;
+    ULTRASONIC_CAPTURE_STOP=327,0;
+    ULTRASONIC_AP_SET_PARAMS=328,14;
+    ULTRASONIC_AP_START=329,0;
+    MEDIA_COMMANDS_START=330,0;
+    MEDIA_COMMANDS_STOP=331,0;
+    MEDIA_COMMANDS_DETECTED=333,32;
+    MEDIA_COMMANDS_WRITE_MODEL=334,4;
+    MEDIA_COMMANDS_LOAD_MODEL=335,0;
+    MEDIA_COMMANDS_UNLOAD_MODEL=336,0;
+    HOTWORD_SET_AP_OFFLOAD=339,2;
+    CAPTURE_INJECTION_START=340,0;
+    CAPTURE_INJECTION_STOP=341,0;
+    HOTWORD_ENABLE_PRIMARY_MIC_SWAP=342,0;
+    HOTWORD_DISABLE_PRIMARY_MIC_SWAP=343,0;
+    SET_CHRE_SRC_AEC_TIMEOUT=345,4;
+    SET_CHRE_SRC_PDM_GAIN=346,4;
+    SET_CHRE_SRC_AEC_GAIN=347,4;
+    HOTWORD_ENABLE_NEURAL_AEC=350,0;
+    HOTWORD_DISABLE_NEURAL_AEC=351,0;
+    HOTWORD_ENABLE_HOTWORD_TAP=352,0;
+    HOTWORD_DISABLE_HOTWORD_TAP=353,0;
+    HOTWORD_GET_BUFFER_TIMESTAMP=354,8;
+    MIC_COMPENSATION_ENABLE=355,0;
+    MIC_COMPENSATION_DISABLE=356,0;
+    MIC_RECORD_AP_SET_PARAMS2=359,9;
+    ULTRASONIC_AP_SET_PARAMS2=360,9;
+    SET_HDMIC_GAIN=364,4;
+    }
+    /// Linux's aoc_mic_loopback submits the same rate byte on start
+    /// and stop. The generated interface declares the shorter stop form.
+    pub const MIC_LOOPBACK_STOP_RATE: Command = Command {
+        size: 1,
+        ..MIC_LOOPBACK_STOP
+    };
+}
