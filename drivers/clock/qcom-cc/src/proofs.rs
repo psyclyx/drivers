@@ -1,0 +1,67 @@
+use crate::{tree::Frequency, wire::mask};
+#[kani::proof]
+fn fields() {
+    let sel: u8 = kani::any();
+    let hid: u8 = kani::any();
+    let v = Frequency::new(1, sel, hid, 0, 0).config();
+    assert_eq!(v.is_ok(), sel < 8 && hid < 32);
+    if let Ok(n) = v {
+        assert_eq!((n >> 8) & 7, u32::from(sel));
+        assert_eq!(n & 31, u32::from(hid));
+    }
+}
+#[kani::proof]
+fn counter_width() {
+    let w: u8 = kani::any();
+    let m = mask(w);
+    assert_eq!(m.is_ok(), w > 0 && w <= 16);
+    if let Ok(v) = m {
+        assert_eq!(v.count_ones(), u32::from(w));
+    }
+}
+
+#[kani::proof]
+fn debug_count() {
+    use crate::{meter::frequency, regs::debug::MEASURE_CNT};
+    let short: u32 = kani::any();
+    let full: u32 = kani::any();
+    let div: u8 = kani::any();
+    let result = frequency(short, full, div);
+    assert_eq!(
+        result.is_ok(),
+        short <= MEASURE_CNT && full <= MEASURE_CNT && div != 0
+    );
+    if let Ok(hz) = result {
+        assert_eq!(hz == 0, short == full);
+    }
+}
+#[kani::proof]
+fn debug_routes() {
+    use crate::meter::{Path, Source};
+    let id: u16 = kani::any();
+    if let Ok(r) = Source::Gcc(id).route() {
+        assert!(r.gcc < 1024 && r.divider == 1 && r.path == Path::Direct);
+    }
+    if let Ok(r) = Source::Display(id).route() {
+        assert!(r.gcc == 0x41 && r.divider == 4 && matches!(r.path, Path::Display(_)));
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn table_floor() {
+    let [a, b, c, max]: [u32; 4] = kani::any();
+    kani::assume(0 < a && a < b && b < c);
+    let rates = [a, b, c].map(|hz| Frequency {
+        hz,
+        ..Frequency::XO
+    });
+    let result = crate::wire::floor(&rates, max);
+    assert_eq!(result.is_ok(), max >= a);
+    if let Ok(hz) = result {
+        assert!(hz <= max);
+        assert!(hz == a || hz == b || hz == c);
+        assert!(hz >= b || max < b);
+        assert!(hz >= c || max < c);
+    }
+}

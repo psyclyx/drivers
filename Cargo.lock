@@ -2940,6 +2940,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-cc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-dsi",
+ "pure-dsi-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-cc-model",
+ "pure-qcom-dsi",
+ "pure-qcom-dsi-model",
+ "pure-qcom-rpm-regulator",
+ "pure-regulator",
+ "pure-rpm",
+ "pure-rpm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-cc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-hw",
+ "pure-qcom-cc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-cci"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,129 @@
+//! Register operations and bounded hardware transitions.
+use crate::{
+    Block, Error, Fault, Invalid, Result, Wait,
+    regs::{BCR, CBCR, DIV},
+    tree::{Branch, Divider, Halt},
+};
+use core::time::Duration;
+use hw::{Bound, Diag, Field, Mmio, Reg, Sleep, time::us, wait};
+mod pll;
+mod root;
+/// Bounded clock waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeouts {
+    /// Lock, active and latch acknowledgement.
+    pub pll: Bound,
+    /// Root enable and update.
+    pub root: Bound,
+    /// Branch CLK_OFF.
+    pub branch: Bound,
+    /// Voted disable or unobservable gate.
+    pub gate: Duration,
+    /// Agera bypass to reset.
+    pub bypass: Duration,
+    /// Two or more reference cycles.
+    pub latch: Duration,
+    /// Stabilization after PLL retune.
+    pub settle: Duration,
+    /// Minimum reset pulse.
+    pub reset: Duration,
+}
+
+impl Timeouts {
+    /// clk-alpha-pll.c, clk-branch.c, clk-rcg2.c and reset.c.
+    pub const LINUX: Self = Self {
+        pll: Bound::new(us(100), us(1)),
+        root: Bound::new(us(500), us(1)),
+        branch: Bound::new(us(200), us(1)),
+        gate: us(10),
+        bypass: us(5),
+        latch: us(1),
+        settle: us(10),
+        reset: us(1),
+    };
+}
+pub(crate) struct Hardware<M> {
+    pub regs: M,
+    pub block: Block,
+    pub t: Timeouts,
+    pub settling: wait::Delay,
+}
+#[inline]
+pub(crate) fn read(m: &impl Mmio, r: Reg<u32>) -> Result<u32> {
+    match m.read(r) {
+        u32::MAX => Err(Error::Gone),
+        v => Ok(v),
+    }
+}
+#[inline]
+pub(crate) fn update(m: &impl Mmio, r: Reg<u32>, mask: u32, bits: u32) -> Result<()> {
+    let old = read(m, r)?;
+    m.write(r, (old & !mask) | (bits & mask));
+    Ok(())
+}
+/// Read back a control field, flushing posted writes.
+pub(crate) fn check(m: &impl Mmio, r: Reg<u32>, mask: u32, want: u32) -> Result<()> {
+    let word = read(m, r)?;
+    if (word ^ want) & mask == 0 {
+        Ok(())
+    } else {
+        Err(Error::Device(Fault::Readback(word)))
+    }
+}
+impl<M: Mmio> Hardware<M> {
+    pub(crate) fn branch_enabled(&self, gate: Branch) -> Result<bool> {
+        Ok(read(&self.regs, CBCR.at(gate.offset, 1))? & (1 << gate.bit) != 0)
+    }
+    pub(crate) async fn branch(
+        &mut self,
+        h: &(impl Sleep + Diag + ?Sized),
+        gate: Branch,
+        on: bool,
+    ) -> Result<()> {
+        let mask = 1 << gate.bit;
+        let bit = if on { mask } else { 0 };
+        let reg = CBCR.at(gate.offset, 1);
+        let m = &self.regs;
+        update(m, reg, mask, bit)?;
+        check(m, reg, mask, bit)?;
+        let status = CBCR.at(gate.halt, 1);
+        if gate.check == Halt::Skip || gate.hwcg && read(m, status)? & 2 != 0 {
+            return Ok(());
+        }
+        if gate.check == Halt::Delay || !on && gate.check == Halt::Voted {
+            self.settling.arm(h.now(), self.t.gate);
+            self.settling.finish(h).await;
+        } else {
+            let label = if on { Wait::BranchOn } else { Wait::BranchOff };
+            wait::bit(h, label, m, status, Field::bit(31), !on, self.t.branch).await?;
+        }
+        Ok(())
+    }
+    pub(crate) fn divisor(&self, d: Divider) -> Result<u32> {
+        Ok(1 + (read(&self.regs, DIV.at(d.offset, 1))? & ((1 << d.width) - 1)))
+    }
+    pub(crate) fn divide(&self, d: Divider, div: u32) -> Result<()> {
+        if d.read_only || div == 0 || div > (1 << d.width) {
+            return Err(Error::Invalid(Invalid::Rate));
+        }
+        let mask = (1 << d.width) - 1;
+        let reg = DIV.at(d.offset, 1);
+        update(&self.regs, reg, mask, div - 1)?;
+        check(&self.regs, reg, mask, div - 1)
+    }
+    pub(crate) fn request_reset(&self, id: u16, assert: bool) -> Result<Reg<u32>> {
+        let offset = *self
+            .block
+            .resets()
+            .get(usize::from(id))
+            .ok_or(Error::Invalid(Invalid::Reset(id)))?;
+        let reg = BCR.at(offset, 1);
+        let bit = u32::from(assert);
+        update(&self.regs, reg, 1, bit)?;
+        Ok(reg)
+    }
+    pub(crate) fn reset(&self, id: u16, asserted: bool) -> Result<()> {
+        let reg = self.request_reset(id, asserted)?;
+        check(&self.regs, reg, 1, u32::from(asserted))
+    }
+}
