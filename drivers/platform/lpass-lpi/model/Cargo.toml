@@ -1,0 +1,23 @@
+[package]
+name = "pure-lpass-lpi-model"
+description = "Device model for pure-lpass-lpi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "lpass_lpi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-lpass-lpi"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+lpass-lpi.workspace = true
+
+[lints]
+workspace = true

@@ -2261,6 +2261,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-lpass-lpi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-hw",
+ "pure-lpass-lpi-model",
+ "pure-probe",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-lpass-lpi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-lpass-lpi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-lwis"
 version = "0.1.0"
 dependencies = [

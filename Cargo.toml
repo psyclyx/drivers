@@ -291,6 +291,8 @@ members = [
   "drivers/misc/at24/model",
   "drivers/dma/pl330",
   "drivers/dma/pl330/model",
+  "drivers/platform/lpass-lpi",
+  "drivers/platform/lpass-lpi/model",
   "drivers/media/lm3644",
   "drivers/media/lm3644/model",
   "drivers/platform/gs-acpm",
@@ -700,6 +702,8 @@ at24 = { package = "pure-at24", path = "drivers/misc/at24" }
 at24-model = { package = "pure-at24-model", path = "drivers/misc/at24/model" }
 pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
+lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }
+lpass-lpi-model = { package = "pure-lpass-lpi-model", path = "drivers/platform/lpass-lpi/model" }
 lm3644 = { package = "pure-lm3644", path = "drivers/media/lm3644" }
 lm3644-model = { package = "pure-lm3644-model", path = "drivers/media/lm3644/model" }
 gs-acpm = { package = "pure-gs-acpm", path = "drivers/platform/gs-acpm" }
