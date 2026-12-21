@@ -505,6 +505,8 @@ members = [
   "drivers/accel/google-gxp/model",
   "drivers/interconnect/google-booker",
   "drivers/interconnect/google-booker/model",
+  "drivers/input/gpio-keys",
+  "drivers/input/gpio-keys/model",
   "drivers/power/psci",
   "drivers/power/psci/model",
   "drivers/accel/google-edgetpu",
@@ -1118,6 +1120,8 @@ google-gxp = { package = "pure-google-gxp", path = "drivers/accel/google-gxp" }
 google-gxp-model = { package = "pure-google-gxp-model", path = "drivers/accel/google-gxp/model" }
 google-booker = { package = "pure-google-booker", path = "drivers/interconnect/google-booker" }
 google-booker-model = { package = "pure-google-booker-model", path = "drivers/interconnect/google-booker/model" }
+gpio-keys = { package = "pure-gpio-keys", path = "drivers/input/gpio-keys" }
+gpio-keys-model = { package = "pure-gpio-keys-model", path = "drivers/input/gpio-keys/model" }
 psci = { package = "pure-psci", path = "drivers/power/psci" }
 psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
 google-edgetpu = { package = "pure-google-edgetpu", path = "drivers/accel/google-edgetpu" }
