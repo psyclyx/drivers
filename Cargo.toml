@@ -265,6 +265,8 @@ members = [
   "drivers/input/ili7807s/model",
   "drivers/platform/qcom-tlmm",
   "drivers/platform/qcom-tlmm/model",
+  "drivers/platform/exynos-pinctrl",
+  "drivers/platform/exynos-pinctrl/model",
   "drivers/platform/qcom-spmi",
   "drivers/platform/qcom-spmi/model",
   "drivers/platform/qpnp",
@@ -872,6 +874,8 @@ ili7807s = { package = "pure-ili7807s", path = "drivers/input/ili7807s" }
 ili7807s-model = { package = "pure-ili7807s-model", path = "drivers/input/ili7807s/model" }
 qcom-tlmm = { package = "pure-qcom-tlmm", path = "drivers/platform/qcom-tlmm" }
 qcom-tlmm-model = { package = "pure-qcom-tlmm-model", path = "drivers/platform/qcom-tlmm/model" }
+exynos-pinctrl = { package = "pure-exynos-pinctrl", path = "drivers/platform/exynos-pinctrl" }
+exynos-pinctrl-model = { package = "pure-exynos-pinctrl-model", path = "drivers/platform/exynos-pinctrl/model" }
 qcom-spmi = { package = "pure-qcom-spmi", path = "drivers/platform/qcom-spmi" }
 qcom-spmi-model = { package = "pure-qcom-spmi-model", path = "drivers/platform/qcom-spmi/model" }
 qpnp = { package = "pure-qpnp", path = "drivers/platform/qpnp" }

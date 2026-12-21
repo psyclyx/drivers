@@ -1,0 +1,36 @@
+[package]
+name = "pure-exynos-pinctrl"
+description = "Google Zuma Pro pin banks, external interrupts and GPIO"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_pinctrl"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+gpio.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-pinctrl-model.workspace = true
+exynos-pmu.workspace = true
+exynos-pmu-model.workspace = true
+gs-mailbox.workspace = true
+gs-mailbox-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
