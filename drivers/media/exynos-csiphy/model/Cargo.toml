@@ -1,0 +1,24 @@
+[package]
+name = "pure-exynos-csiphy-model"
+description = "Device model for pure-exynos-csiphy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_csiphy_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-csiphy"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-csiphy.workspace = true
+csi2.workspace = true
+
+[lints]
+workspace = true

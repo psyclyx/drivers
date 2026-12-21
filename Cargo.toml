@@ -381,6 +381,8 @@ members = [
   "drivers/power/qcom-gdsc/model",
   "drivers/clock/qcom-cc",
   "drivers/clock/qcom-cc/model",
+  "drivers/media/exynos-csiphy",
+  "drivers/media/exynos-csiphy/model",
   "drivers/sensors/chre",
   "drivers/sensors/chre/model",
   "drivers/clock/qcom-epss",
@@ -972,6 +974,8 @@ qcom-gdsc = { package = "pure-qcom-gdsc", path = "drivers/power/qcom-gdsc" }
 qcom-gdsc-model = { package = "pure-qcom-gdsc-model", path = "drivers/power/qcom-gdsc/model" }
 qcom-cc = { package = "pure-qcom-cc", path = "drivers/clock/qcom-cc" }
 qcom-cc-model = { package = "pure-qcom-cc-model", path = "drivers/clock/qcom-cc/model" }
+exynos-csiphy = { package = "pure-exynos-csiphy", path = "drivers/media/exynos-csiphy" }
+exynos-csiphy-model = { package = "pure-exynos-csiphy-model", path = "drivers/media/exynos-csiphy/model" }
 chre = { package = "pure-chre", path = "drivers/sensors/chre" }
 chre-model = { package = "pure-chre-model", path = "drivers/sensors/chre/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
