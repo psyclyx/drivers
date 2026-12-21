@@ -1,0 +1,29 @@
+[package]
+name = "pure-coresight-remote-etm-model"
+description = "Device model for pure-coresight-remote-etm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight_remote_etm_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-coresight-remote-etm"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+ipc-model.workspace = true
+qmi.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+coresight-remote-etm.workspace = true
+qrtr.workspace = true
+
+[lints]
+workspace = true

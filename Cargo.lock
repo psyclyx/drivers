@@ -1039,6 +1039,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-coresight-remote-etm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-coresight-remote-etm-model",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-qrtr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-coresight-remote-etm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-coresight-remote-etm",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-cp-thermal"
 version = "0.1.0"
 dependencies = [
