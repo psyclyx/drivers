@@ -605,6 +605,8 @@ members = [
   "drivers/security/qcom-smcinvoke/model",
   "drivers/power/google-cpm",
   "drivers/power/google-cpm/model",
+  "drivers/watchdog/qcom-core-hang",
+  "drivers/watchdog/qcom-core-hang/model",
   "drivers/security/qcom-qseecom",
   "drivers/security/qcom-qseecom/model",
   "drivers/interconnect/arm-ci",
@@ -1298,6 +1300,8 @@ qcom-smcinvoke = { package = "pure-qcom-smcinvoke", path = "drivers/security/qco
 qcom-smcinvoke-model = { package = "pure-qcom-smcinvoke-model", path = "drivers/security/qcom-smcinvoke/model" }
 google-cpm = { package = "pure-google-cpm", path = "drivers/power/google-cpm" }
 google-cpm-model = { package = "pure-google-cpm-model", path = "drivers/power/google-cpm/model" }
+qcom-core-hang = { package = "pure-qcom-core-hang", path = "drivers/watchdog/qcom-core-hang" }
+qcom-core-hang-model = { package = "pure-qcom-core-hang-model", path = "drivers/watchdog/qcom-core-hang/model" }
 qcom-qseecom = { package = "pure-qcom-qseecom", path = "drivers/security/qcom-qseecom" }
 qcom-qseecom-model = { package = "pure-qcom-qseecom-model", path = "drivers/security/qcom-qseecom/model" }
 arm-ci = { package = "pure-arm-ci", path = "drivers/interconnect/arm-ci" }

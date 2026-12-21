@@ -1,0 +1,31 @@
+[package]
+name = "pure-qcom-core-hang"
+description = "Qualcomm secure per-CPU stall detector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_core_hang"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+scm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+qcom-core-hang-model.workspace = true
+qcom-scm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

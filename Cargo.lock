@@ -5200,6 +5200,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-core-hang"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-qcom-core-hang-model",
+ "pure-qcom-scm-model",
+ "pure-scm",
+]
+
+[[package]]
+name = "pure-qcom-core-hang-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-core-hang",
+ "pure-scm",
+]
+
+[[package]]
 name = "pure-qcom-cpas"
 version = "0.1.0"
 dependencies = [

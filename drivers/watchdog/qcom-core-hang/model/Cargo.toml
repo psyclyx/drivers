@@ -1,0 +1,23 @@
+[package]
+name = "pure-qcom-core-hang-model"
+description = "Device model for pure-qcom-core-hang"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_core_hang_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-core-hang"
+
+[dependencies]
+hw.workspace = true
+qcom-core-hang.workspace = true
+scm.workspace = true
+
+[lints]
+workspace = true
