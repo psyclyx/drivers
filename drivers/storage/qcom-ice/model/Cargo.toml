@@ -1,0 +1,23 @@
+[package]
+name = "pure-qcom-ice-model"
+description = "Device model for pure-qcom-ice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_ice_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-ice"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-ice.workspace = true
+
+[lints]
+workspace = true

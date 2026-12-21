@@ -3775,6 +3775,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-ice"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-ice-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-ice-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-ice",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ipcc"
 version = "0.1.0"
 dependencies = [
