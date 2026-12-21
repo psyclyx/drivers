@@ -381,6 +381,8 @@ members = [
   "drivers/interconnect/qcom-bwmon/model",
   "drivers/security/qcom-scm",
   "drivers/security/qcom-scm/model",
+  "drivers/thermal/qcom-tsens",
+  "drivers/thermal/qcom-tsens/model",
   "drivers/power/qcom-bcl",
   "drivers/power/qcom-bcl/model",
   "drivers/iommu/smmu-v2",
@@ -932,6 +934,8 @@ qcom-bwmon = { package = "pure-qcom-bwmon", path = "drivers/interconnect/qcom-bw
 qcom-bwmon-model = { package = "pure-qcom-bwmon-model", path = "drivers/interconnect/qcom-bwmon/model" }
 qcom-scm = { package = "pure-qcom-scm", path = "drivers/security/qcom-scm" }
 qcom-scm-model = { package = "pure-qcom-scm-model", path = "drivers/security/qcom-scm/model" }
+qcom-tsens = { package = "pure-qcom-tsens", path = "drivers/thermal/qcom-tsens" }
+qcom-tsens-model = { package = "pure-qcom-tsens-model", path = "drivers/thermal/qcom-tsens/model" }
 qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
 qcom-bcl-model = { package = "pure-qcom-bcl-model", path = "drivers/power/qcom-bcl/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
