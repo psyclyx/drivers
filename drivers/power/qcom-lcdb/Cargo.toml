@@ -1,0 +1,36 @@
+[package]
+name = "pure-qcom-lcdb"
+description = "Qualcomm PM6150L LCD bias regulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_lcdb"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+spmi.workspace = true
+regulator.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-lcdb-model.workspace = true
+spmi-model.workspace = true
+qcom-spmi.workspace = true
+qcom-spmi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

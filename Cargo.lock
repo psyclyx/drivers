@@ -3268,6 +3268,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-lcdb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-lcdb-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-regulator",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-lcdb-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-lcdb",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qcom-loc"
 version = "0.1.0"
 dependencies = [

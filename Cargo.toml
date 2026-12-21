@@ -339,6 +339,8 @@ members = [
   "drivers/i2c/qcom-i2c-pmic/model",
   "drivers/power/pm8008",
   "drivers/power/pm8008/model",
+  "drivers/power/qcom-lcdb",
+  "drivers/power/qcom-lcdb/model",
   "drivers/dma/qcom-bam",
   "drivers/dma/qcom-bam/model",
   "drivers/leds/qcom-flash",
@@ -766,6 +768,8 @@ qcom-i2c-pmic = { package = "pure-qcom-i2c-pmic", path = "drivers/i2c/qcom-i2c-p
 qcom-i2c-pmic-model = { package = "pure-qcom-i2c-pmic-model", path = "drivers/i2c/qcom-i2c-pmic/model" }
 pm8008 = { package = "pure-pm8008", path = "drivers/power/pm8008" }
 pm8008-model = { package = "pure-pm8008-model", path = "drivers/power/pm8008/model" }
+qcom-lcdb = { package = "pure-qcom-lcdb", path = "drivers/power/qcom-lcdb" }
+qcom-lcdb-model = { package = "pure-qcom-lcdb-model", path = "drivers/power/qcom-lcdb/model" }
 qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
 qcom-bam-model = { package = "pure-qcom-bam-model", path = "drivers/dma/qcom-bam/model" }
 qcom-flash = { package = "pure-qcom-flash", path = "drivers/leds/qcom-flash" }
