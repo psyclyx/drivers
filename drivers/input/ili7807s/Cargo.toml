@@ -1,0 +1,36 @@
+[package]
+name = "pure-ili7807s"
+description = "Ilitek ILI7807S SPI touchscreen with IRAM and P5.x reports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ili7807s"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+spi.workspace = true
+touch.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+ili7807s-model.workspace = true
+spi-model.workspace = true
+qcom-geni.workspace = true
+qcom-geni-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

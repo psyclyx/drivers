@@ -1898,6 +1898,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ili7807s"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ili7807s-model",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+ "pure-touch",
+]
+
+[[package]]
+name = "pure-ili7807s-model"
+version = "0.1.0"
+dependencies = [
+ "pure-ili7807s",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
 name = "pure-intel-eth"
 version = "0.1.0"
 dependencies = [
