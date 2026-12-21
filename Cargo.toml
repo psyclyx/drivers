@@ -291,6 +291,8 @@ members = [
   "drivers/sound/sia8109/model",
   "drivers/usb/qusb2",
   "drivers/usb/qusb2/model",
+  "drivers/display/mdss-panel",
+  "drivers/display/mdss-panel/model",
   "drivers/sound/cirrus-dsp",
   "drivers/sound/cirrus-dsp/model",
   "drivers/display/qcom-wled",
@@ -1010,6 +1012,8 @@ sia8109 = { package = "pure-sia8109", path = "drivers/sound/sia8109" }
 sia8109-model = { package = "pure-sia8109-model", path = "drivers/sound/sia8109/model" }
 qusb2 = { package = "pure-qusb2", path = "drivers/usb/qusb2" }
 qusb2-model = { package = "pure-qusb2-model", path = "drivers/usb/qusb2/model" }
+mdss-panel = { package = "pure-mdss-panel", path = "drivers/display/mdss-panel" }
+mdss-panel-model = { package = "pure-mdss-panel-model", path = "drivers/display/mdss-panel/model" }
 cirrus-dsp = { package = "pure-cirrus-dsp", path = "drivers/sound/cirrus-dsp" }
 cirrus-dsp-model = { package = "pure-cirrus-dsp-model", path = "drivers/sound/cirrus-dsp/model" }
 qcom-wled = { package = "pure-qcom-wled", path = "drivers/display/qcom-wled" }

@@ -1,0 +1,29 @@
+[package]
+name = "pure-mdss-panel-model"
+description = "Device model for pure-mdss-panel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "mdss_panel_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-mdss-panel"
+
+[dependencies]
+hw.workspace = true
+mdss-panel.workspace = true
+dsi.workspace = true
+dsi-model.workspace = true
+gpio.workspace = true
+
+[dev-dependencies]
+regulator.workspace=true
+sim.workspace = true
+
+[lints]
+workspace = true

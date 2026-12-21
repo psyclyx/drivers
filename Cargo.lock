@@ -4762,6 +4762,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-mdss-panel"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dsc",
+ "pure-dsi",
+ "pure-dsi-model",
+ "pure-fb",
+ "pure-gpio",
+ "pure-hw",
+ "pure-mdss-panel-model",
+ "pure-probe",
+ "pure-qcom-dsi",
+ "pure-qcom-dsi-model",
+ "pure-qcom-lcdb",
+ "pure-qcom-lcdb-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-qcom-wled",
+ "pure-qcom-wled-model",
+ "pure-qpnp",
+ "pure-qpnp-model",
+ "pure-regulator",
+ "pure-scanout",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-mdss-panel-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dsi",
+ "pure-dsi-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-mdss-panel",
+ "pure-regulator",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-mdt"
 version = "0.1.0"
 dependencies = [
