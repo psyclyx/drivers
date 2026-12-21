@@ -1,0 +1,39 @@
+[package]
+name = "pure-qcom-icc"
+description = "Qualcomm Holi RPM interconnect clocks, bandwidth and QoS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "qcom_icc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+interconnect.workspace = true
+hw.workspace = true
+rpm.workspace = true
+clock.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-icc-model.workspace = true
+qcom-rpm.workspace = true
+qcom-rpm-model.workspace = true
+rpm-model.workspace = true
+qcom-rpmcc.workspace = true
+clock-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

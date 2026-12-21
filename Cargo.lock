@@ -2956,6 +2956,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-icc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-probe",
+ "pure-qcom-icc-model",
+ "pure-qcom-rpm",
+ "pure-qcom-rpm-model",
+ "pure-qcom-rpmcc",
+ "pure-rpm",
+ "pure-rpm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-icc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock-model",
+ "pure-hw",
+ "pure-qcom-icc",
+ "pure-rpm",
+ "pure-rpm-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ipcc"
 version = "0.1.0"
 dependencies = [
