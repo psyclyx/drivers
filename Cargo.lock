@@ -776,6 +776,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-camera-ctrl"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-camera-ctrl-model",
+ "pure-clock",
+ "pure-csi2",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-pm8008",
+ "pure-pm8008-model",
+ "pure-probe",
+ "pure-qcom-cc",
+ "pure-qcom-cc-model",
+ "pure-qcom-cci",
+ "pure-qcom-cci-model",
+ "pure-qcom-gdsc",
+ "pure-qcom-gdsc-model",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-qcom-i2c-pmic",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-regulator",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
+name = "pure-camera-ctrl-model"
+version = "0.1.0"
+dependencies = [
+ "pure-camera-ctrl",
+ "pure-csi2",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
 name = "pure-cdm"
 version = "0.1.0"
 dependencies = [

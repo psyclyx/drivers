@@ -305,6 +305,8 @@ members = [
   "drivers/platform/lpass-lpi/model",
   "drivers/media/lm3644",
   "drivers/media/lm3644/model",
+  "drivers/media/camera-ctrl",
+  "drivers/media/camera-ctrl/model",
   "drivers/platform/gs-acpm",
   "drivers/platform/gs-acpm/model",
   "drivers/i2c/i2c-acpm",
@@ -752,6 +754,8 @@ lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }
 lpass-lpi-model = { package = "pure-lpass-lpi-model", path = "drivers/platform/lpass-lpi/model" }
 lm3644 = { package = "pure-lm3644", path = "drivers/media/lm3644" }
 lm3644-model = { package = "pure-lm3644-model", path = "drivers/media/lm3644/model" }
+camera-ctrl = { package = "pure-camera-ctrl", path = "drivers/media/camera-ctrl" }
+camera-ctrl-model = { package = "pure-camera-ctrl-model", path = "drivers/media/camera-ctrl/model" }
 gs-acpm = { package = "pure-gs-acpm", path = "drivers/platform/gs-acpm" }
 gs-acpm-model = { package = "pure-gs-acpm-model", path = "drivers/platform/gs-acpm/model" }
 i2c-acpm = { package = "pure-i2c-acpm", path = "drivers/i2c/i2c-acpm" }
