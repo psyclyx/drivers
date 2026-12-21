@@ -1,0 +1,43 @@
+[package]
+name = "pure-qcom-lpm"
+description = "Qualcomm low-power modes, RIMPS timers and RPM system sleep"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_lpm"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+cpuidle.workspace = true
+rpm.workspace = true
+smccc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-lpm-model.workspace = true
+psci.workspace = true
+psci-model.workspace = true
+qcom-mpm.workspace = true
+qcom-mpm-model.workspace = true
+qcom-rpm.workspace = true
+qcom-rpm-model.workspace = true
+rpm-model.workspace = true
+ipc-model.workspace = true
+smccc-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

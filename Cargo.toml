@@ -377,6 +377,8 @@ members = [
   "drivers/interconnect/google-booker/model",
   "drivers/power/psci",
   "drivers/power/psci/model",
+  "drivers/power/qcom-lpm",
+  "drivers/power/qcom-lpm/model",
   "drivers/perf/arm-pmu",
   "drivers/perf/arm-pmu/model",
   "drivers/perf/arm-memlat",
@@ -806,6 +808,8 @@ google-booker = { package = "pure-google-booker", path = "drivers/interconnect/g
 google-booker-model = { package = "pure-google-booker-model", path = "drivers/interconnect/google-booker/model" }
 psci = { package = "pure-psci", path = "drivers/power/psci" }
 psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
+qcom-lpm = { package = "pure-qcom-lpm", path = "drivers/power/qcom-lpm" }
+qcom-lpm-model = { package = "pure-qcom-lpm-model", path = "drivers/power/qcom-lpm/model" }
 arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
 arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }

@@ -3327,6 +3327,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-lpm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cpuidle",
+ "pure-hw",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-psci",
+ "pure-psci-model",
+ "pure-qcom-lpm-model",
+ "pure-qcom-mpm",
+ "pure-qcom-mpm-model",
+ "pure-qcom-rpm",
+ "pure-qcom-rpm-model",
+ "pure-rpm",
+ "pure-rpm-model",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+]
+
+[[package]]
+name = "pure-qcom-lpm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cpuidle",
+ "pure-hw",
+ "pure-qcom-lpm",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-mpm"
 version = "0.1.0"
 dependencies = [
