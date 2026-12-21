@@ -4308,6 +4308,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-ssr"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-mdt",
+ "pure-probe",
+ "pure-qcom-glink-model",
+ "pure-qcom-pas",
+ "pure-qcom-pas-model",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-qcom-ssr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-scm",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-ssr-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-ssr",
+ "pure-qmi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-tlmm"
 version = "0.1.0"
 dependencies = [

@@ -379,6 +379,8 @@ members = [
   "drivers/platform/qcom-pas/model",
   "drivers/dma/qcom-gpi",
   "drivers/dma/qcom-gpi/model",
+  "drivers/platform/qcom-ssr",
+  "drivers/platform/qcom-ssr/model",
   "drivers/i2c/qcom-i2c-pmic",
   "drivers/i2c/qcom-i2c-pmic/model",
   "drivers/power/pm8008",
@@ -870,6 +872,8 @@ qcom-pas = { package = "pure-qcom-pas", path = "drivers/platform/qcom-pas" }
 qcom-pas-model = { package = "pure-qcom-pas-model", path = "drivers/platform/qcom-pas/model" }
 qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }
 qcom-gpi-model = { package = "pure-qcom-gpi-model", path = "drivers/dma/qcom-gpi/model" }
+qcom-ssr = { package = "pure-qcom-ssr", path = "drivers/platform/qcom-ssr" }
+qcom-ssr-model = { package = "pure-qcom-ssr-model", path = "drivers/platform/qcom-ssr/model" }
 qcom-i2c-pmic = { package = "pure-qcom-i2c-pmic", path = "drivers/i2c/qcom-i2c-pmic" }
 qcom-i2c-pmic-model = { package = "pure-qcom-i2c-pmic-model", path = "drivers/i2c/qcom-i2c-pmic/model" }
 pm8008 = { package = "pure-pm8008", path = "drivers/power/pm8008" }
