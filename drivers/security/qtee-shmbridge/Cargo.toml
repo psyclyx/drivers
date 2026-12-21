@@ -1,0 +1,33 @@
+[package]
+name = "pure-qtee-shmbridge"
+description = "Qualcomm QTEE shared-memory bridge registry and contiguous communication pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qtee_shmbridge"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+scm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qtee-shmbridge-model.workspace = true
+qcom-scm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

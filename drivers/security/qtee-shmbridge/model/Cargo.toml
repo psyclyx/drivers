@@ -1,0 +1,26 @@
+[package]
+name = "pure-qtee-shmbridge-model"
+description = "Device model for pure-qtee-shmbridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qtee_shmbridge_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qtee-shmbridge"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+scm.workspace = true
+
+[dev-dependencies]
+qtee-shmbridge.workspace = true
+
+[lints]
+workspace = true

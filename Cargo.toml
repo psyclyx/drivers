@@ -447,6 +447,8 @@ members = [
   "drivers/perf/arm-memlat/model",
   "drivers/interconnect/gs-ppc",
   "drivers/interconnect/gs-ppc/model",
+  "drivers/security/qtee-shmbridge",
+  "drivers/security/qtee-shmbridge/model",
   "drivers/edac/arm-ras",
   "drivers/edac/arm-ras/model",
   "drivers/interconnect/arm-ci",
@@ -944,6 +946,8 @@ arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }
 arm-memlat-model = { package = "pure-arm-memlat-model", path = "drivers/perf/arm-memlat/model" }
 gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
 gs-ppc-model = { package = "pure-gs-ppc-model", path = "drivers/interconnect/gs-ppc/model" }
+qtee-shmbridge = { package = "pure-qtee-shmbridge", path = "drivers/security/qtee-shmbridge" }
+qtee-shmbridge-model = { package = "pure-qtee-shmbridge-model", path = "drivers/security/qtee-shmbridge/model" }
 arm-ras = { package = "pure-arm-ras", path = "drivers/edac/arm-ras" }
 arm-ras-model = { package = "pure-arm-ras-model", path = "drivers/edac/arm-ras/model" }
 arm-ci = { package = "pure-arm-ci", path = "drivers/interconnect/arm-ci" }
