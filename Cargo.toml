@@ -371,6 +371,8 @@ members = [
   "drivers/interconnect/exynos-itmon/model",
   "drivers/interconnect/google-booker",
   "drivers/interconnect/google-booker/model",
+  "drivers/power/psci",
+  "drivers/power/psci/model",
   "drivers/perf/arm-pmu",
   "drivers/perf/arm-pmu/model",
   "drivers/perf/arm-memlat",
@@ -794,6 +796,8 @@ exynos-itmon = { package = "pure-exynos-itmon", path = "drivers/interconnect/exy
 exynos-itmon-model = { package = "pure-exynos-itmon-model", path = "drivers/interconnect/exynos-itmon/model" }
 google-booker = { package = "pure-google-booker", path = "drivers/interconnect/google-booker" }
 google-booker-model = { package = "pure-google-booker-model", path = "drivers/interconnect/google-booker/model" }
+psci = { package = "pure-psci", path = "drivers/power/psci" }
+psci-model = { package = "pure-psci-model", path = "drivers/power/psci/model" }
 arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
 arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }

@@ -2815,6 +2815,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-psci"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-arm-mpidr",
+ "pure-hw",
+ "pure-probe",
+ "pure-psci-model",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+]
+
+[[package]]
+name = "pure-psci-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-psci",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+]
+
+[[package]]
 name = "pure-pwm"
 version = "0.1.0"
 dependencies = [
