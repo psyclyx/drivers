@@ -4478,6 +4478,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-qmi-thermal"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-binary32",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-qmi-thermal-model",
+ "pure-qcom-qrtr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-qmi-thermal-model"
+version = "0.1.0"
+dependencies = [
+ "pure-binary32",
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-qmi-thermal",
+ "pure-qmi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-qrtr"
 version = "0.1.0"
 dependencies = [
