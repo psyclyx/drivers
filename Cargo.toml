@@ -375,6 +375,8 @@ members = [
   "drivers/media/exynos-smfc/model",
   "drivers/iommu/gs-s2mpu",
   "drivers/iommu/gs-s2mpu/model",
+  "drivers/platform/qcom-pas",
+  "drivers/platform/qcom-pas/model",
   "drivers/dma/qcom-gpi",
   "drivers/dma/qcom-gpi/model",
   "drivers/i2c/qcom-i2c-pmic",
@@ -864,6 +866,8 @@ exynos-smfc = { package = "pure-exynos-smfc", path = "drivers/media/exynos-smfc"
 exynos-smfc-model = { package = "pure-exynos-smfc-model", path = "drivers/media/exynos-smfc/model" }
 gs-s2mpu = { package = "pure-gs-s2mpu", path = "drivers/iommu/gs-s2mpu" }
 gs-s2mpu-model = { package = "pure-gs-s2mpu-model", path = "drivers/iommu/gs-s2mpu/model" }
+qcom-pas = { package = "pure-qcom-pas", path = "drivers/platform/qcom-pas" }
+qcom-pas-model = { package = "pure-qcom-pas-model", path = "drivers/platform/qcom-pas/model" }
 qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }
 qcom-gpi-model = { package = "pure-qcom-gpi-model", path = "drivers/dma/qcom-gpi/model" }
 qcom-i2c-pmic = { package = "pure-qcom-i2c-pmic", path = "drivers/i2c/qcom-i2c-pmic" }

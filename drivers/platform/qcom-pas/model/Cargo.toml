@@ -1,0 +1,28 @@
+[package]
+name = "pure-qcom-pas-model"
+description = "Device model for pure-qcom-pas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_pas_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-pas"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-pas.workspace = true
+mdt.workspace = true
+clock.workspace = true
+regulator.workspace = true
+scm.workspace = true
+scm-model.workspace = true
+
+[lints]
+workspace = true

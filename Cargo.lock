@@ -3831,6 +3831,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-pas"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-interconnect-model",
+ "pure-ipc",
+ "pure-mdt",
+ "pure-probe",
+ "pure-qcom-icc",
+ "pure-qcom-icc-model",
+ "pure-qcom-ipcc",
+ "pure-qcom-pas-model",
+ "pure-qcom-rpm-regulator",
+ "pure-qcom-rpmcc",
+ "pure-qcom-scm",
+ "pure-qcom-scm-model",
+ "pure-qcom-smem",
+ "pure-qcom-smp2p",
+ "pure-qcom-smp2p-model",
+ "pure-regulator",
+ "pure-rpm",
+ "pure-rpm-model",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-pas-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-hw",
+ "pure-mdt",
+ "pure-qcom-pas",
+ "pure-regulator",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-pdr"
 version = "0.1.0"
 dependencies = [

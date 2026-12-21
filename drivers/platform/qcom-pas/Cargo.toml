@@ -1,0 +1,51 @@
+[package]
+name = "pure-qcom-pas"
+description = "Qualcomm secure peripheral image loading and remote processor lifecycle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_pas"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+mdt.workspace = true
+ipc.workspace = true
+clock.workspace = true
+interconnect.workspace = true
+regulator.workspace = true
+scm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+interconnect-model.workspace = true
+qcom-icc.workspace = true
+qcom-icc-model.workspace = true
+qcom-rpmcc.workspace = true
+qcom-rpm-regulator.workspace = true
+rpm.workspace = true
+rpm-model.workspace = true
+qcom-pas-model.workspace = true
+qcom-smp2p.workspace = true
+qcom-smp2p-model.workspace = true
+qcom-ipcc.workspace = true
+qcom-smem.workspace = true
+qcom-scm.workspace = true
+qcom-scm-model.workspace = true
+scm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
