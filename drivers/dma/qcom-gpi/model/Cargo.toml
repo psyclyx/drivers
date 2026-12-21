@@ -1,0 +1,27 @@
+[package]
+name = "pure-qcom-gpi-model"
+description = "Device model for pure-qcom-gpi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_gpi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-gpi"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-gpi.workspace = true
+dma.workspace = true
+spi-model.workspace = true
+i2c-model.workspace = true
+i2c.workspace = true
+
+[lints]
+workspace = true

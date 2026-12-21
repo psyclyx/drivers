@@ -265,6 +265,8 @@ members = [
   "drivers/dma/pl330/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
+  "drivers/dma/qcom-gpi",
+  "drivers/dma/qcom-gpi/model",
   "drivers/dma/qcom-bam",
   "drivers/dma/qcom-bam/model",
   "drivers/accel/gcip-mailbox",
@@ -567,6 +569,8 @@ pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
+qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }
+qcom-gpi-model = { package = "pure-qcom-gpi-model", path = "drivers/dma/qcom-gpi/model" }
 qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
 qcom-bam-model = { package = "pure-qcom-bam-model", path = "drivers/dma/qcom-bam/model" }
 gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailbox" }

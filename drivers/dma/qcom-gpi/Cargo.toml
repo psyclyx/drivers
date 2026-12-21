@@ -1,0 +1,35 @@
+[package]
+name = "pure-qcom-gpi"
+description = "Qualcomm GPI paired serial DMA channels, event rings and QUP sequencer commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_gpi"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+dma.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+spi-model.workspace = true
+i2c-model.workspace = true
+i2c.workspace = true
+qcom-gpi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
