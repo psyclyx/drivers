@@ -1,0 +1,30 @@
+[package]
+name = "pure-qcom-sde-model"
+description = "Device model for pure-qcom-sde"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_sde_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-sde"
+
+[dependencies]
+blit-model.workspace = true
+hw.workspace = true
+sim.workspace = true
+qcom-sde.workspace = true
+[dev-dependencies]
+fb.workspace = true
+scm.workspace = true
+scm-model.workspace = true
+dsi-model.workspace = true
+scanout.workspace = true
+
+[lints]
+workspace = true
