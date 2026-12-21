@@ -2887,6 +2887,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-oplus-sensors"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-oplus-sensors-model",
+ "pure-probe",
+ "pure-qcom-sleep-stats",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-rpmh-stats",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-oplus-sensors-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-oplus-sensors",
+ "pure-qcom-smem-model",
+ "pure-rpmh-stats",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-pablo-votf"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,25 @@
+[package]
+name = "pure-oplus-sensors-model"
+description = "Device model for pure-oplus-sensors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "oplus_sensors_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-oplus-sensors"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+oplus-sensors.workspace = true
+rpmh-stats.workspace = true
+qcom-smem-model.workspace = true
+
+[lints]
+workspace = true
