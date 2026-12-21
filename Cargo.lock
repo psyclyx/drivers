@@ -3712,6 +3712,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-hwkm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-hwkm-model",
+ "pure-qcom-ice",
+ "pure-qcom-ice-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-hwkm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-hwkm",
+ "pure-qcom-ice-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-i2c-pmic"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,25 @@
+[package]
+name = "pure-qcom-hwkm-model"
+description = "Device model for pure-qcom-hwkm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_hwkm_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-hwkm"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-hwkm.workspace = true
+[dev-dependencies]
+qcom-ice-model.workspace = true
+
+[lints]
+workspace = true

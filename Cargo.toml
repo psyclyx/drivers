@@ -439,6 +439,8 @@ members = [
   "drivers/platform/qcom-sleep-stats/model",
   "drivers/security/qcom-rng",
   "drivers/security/qcom-rng/model",
+  "drivers/security/qcom-hwkm",
+  "drivers/security/qcom-hwkm/model",
   "drivers/media/qcom-vidc",
   "drivers/media/qcom-vidc/model",
   "drivers/security/qcom-qce",
@@ -974,6 +976,8 @@ qcom-sleep-stats = { package = "pure-qcom-sleep-stats", path = "drivers/platform
 qcom-sleep-stats-model = { package = "pure-qcom-sleep-stats-model", path = "drivers/platform/qcom-sleep-stats/model" }
 qcom-rng = { package = "pure-qcom-rng", path = "drivers/security/qcom-rng" }
 qcom-rng-model = { package = "pure-qcom-rng-model", path = "drivers/security/qcom-rng/model" }
+qcom-hwkm = { package = "pure-qcom-hwkm", path = "drivers/security/qcom-hwkm" }
+qcom-hwkm-model = { package = "pure-qcom-hwkm-model", path = "drivers/security/qcom-hwkm/model" }
 qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
