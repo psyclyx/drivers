@@ -1,0 +1,38 @@
+[package]
+name = "pure-qcom-loc"
+description = "Qualcomm LOC v2 GNSS, assistance, tracking and raw measurements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_loc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qmi.workspace = true
+qrtr.workspace = true
+binary32.workspace = true
+binary64.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-loc-model.workspace = true
+ipc-model.workspace = true
+qcom-qrtr-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

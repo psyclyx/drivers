@@ -2946,6 +2946,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-loc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-binary32",
+ "pure-binary64",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-loc-model",
+ "pure-qcom-qrtr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-loc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-qcom-loc",
+ "pure-qmi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ppi"
 version = "0.1.0"
 dependencies = [
