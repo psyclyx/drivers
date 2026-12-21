@@ -1,0 +1,28 @@
+[package]
+name = "pure-exynos-mcsc-model"
+description = "Device model for pure-exynos-mcsc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "exynos_mcsc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-mcsc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-mcsc.workspace = true
+pablo-cmdq.workspace = true
+pablo-cmdq-model.workspace = true
+blit.workspace = true
+blit-model.workspace = true
+sbwc.workspace = true
+
+[lints]
+workspace = true

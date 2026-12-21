@@ -2426,6 +2426,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-mcsc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-blit",
+ "pure-blit-model",
+ "pure-exynos-color",
+ "pure-exynos-gdc",
+ "pure-exynos-gdc-model",
+ "pure-exynos-mcsc-model",
+ "pure-exynos-smfc",
+ "pure-exynos-smfc-model",
+ "pure-hw",
+ "pure-pablo-cmdq",
+ "pure-probe",
+ "pure-sbwc",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-exynos-mcsc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-blit",
+ "pure-blit-model",
+ "pure-exynos-mcsc",
+ "pure-hw",
+ "pure-pablo-cmdq",
+ "pure-pablo-cmdq-model",
+ "pure-sbwc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-mct"
 version = "0.1.0"
 dependencies = [

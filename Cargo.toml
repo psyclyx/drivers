@@ -619,6 +619,8 @@ members = [
   "drivers/edac/arm-ras/model",
   "drivers/security/qcom-smcinvoke",
   "drivers/security/qcom-smcinvoke/model",
+  "drivers/media/exynos-mcsc",
+  "drivers/media/exynos-mcsc/model",
   "drivers/power/google-cpm",
   "drivers/power/google-cpm/model",
   "drivers/watchdog/qcom-core-hang",
@@ -1330,6 +1332,8 @@ arm-ras = { package = "pure-arm-ras", path = "drivers/edac/arm-ras" }
 arm-ras-model = { package = "pure-arm-ras-model", path = "drivers/edac/arm-ras/model" }
 qcom-smcinvoke = { package = "pure-qcom-smcinvoke", path = "drivers/security/qcom-smcinvoke" }
 qcom-smcinvoke-model = { package = "pure-qcom-smcinvoke-model", path = "drivers/security/qcom-smcinvoke/model" }
+exynos-mcsc = { package = "pure-exynos-mcsc", path = "drivers/media/exynos-mcsc" }
+exynos-mcsc-model = { package = "pure-exynos-mcsc-model", path = "drivers/media/exynos-mcsc/model" }
 google-cpm = { package = "pure-google-cpm", path = "drivers/power/google-cpm" }
 google-cpm-model = { package = "pure-google-cpm-model", path = "drivers/power/google-cpm/model" }
 qcom-core-hang = { package = "pure-qcom-core-hang", path = "drivers/watchdog/qcom-core-hang" }

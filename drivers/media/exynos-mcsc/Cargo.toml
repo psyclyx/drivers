@@ -1,0 +1,40 @@
+[package]
+name = "pure-exynos-mcsc"
+description = "Samsung 11.0 multichannel YUV image scaler and writeback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "exynos_mcsc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+pablo-cmdq.workspace = true
+blit.workspace = true
+exynos-color.workspace = true
+sbwc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-mcsc-model.workspace = true
+blit-model.workspace = true
+exynos-gdc.workspace = true
+exynos-gdc-model.workspace = true
+exynos-smfc.workspace = true
+exynos-smfc-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
