@@ -275,6 +275,8 @@ members = [
   "drivers/accel/gcip-mailbox/model",
   "drivers/interconnect/exynos-itmon",
   "drivers/interconnect/exynos-itmon/model",
+  "drivers/interconnect/google-booker",
+  "drivers/interconnect/google-booker/model",
   "drivers/interconnect/arm-ci",
   # harness
   "harness/hal-baremetal",
@@ -584,6 +586,8 @@ gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailb
 gcip-mailbox-model = { package = "pure-gcip-mailbox-model", path = "drivers/accel/gcip-mailbox/model" }
 exynos-itmon = { package = "pure-exynos-itmon", path = "drivers/interconnect/exynos-itmon" }
 exynos-itmon-model = { package = "pure-exynos-itmon-model", path = "drivers/interconnect/exynos-itmon/model" }
+google-booker = { package = "pure-google-booker", path = "drivers/interconnect/google-booker" }
+google-booker-model = { package = "pure-google-booker-model", path = "drivers/interconnect/google-booker/model" }
 arm-ci = { package = "pure-arm-ci", path = "drivers/interconnect/arm-ci" }
 # Harness.
 hal-baremetal = { path = "harness/hal-baremetal" }
