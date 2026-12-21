@@ -1021,6 +1021,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-seclog"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-exynos-seclog-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+]
+
+[[package]]
+name = "pure-exynos-seclog-model"
+version = "0.1.0"
+dependencies = [
+ "pure-exynos-seclog",
+ "pure-hw",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+]
+
+[[package]]
 name = "pure-exynos-smfc"
 version = "0.1.0"
 dependencies = [

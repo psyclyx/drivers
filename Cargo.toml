@@ -306,6 +306,8 @@ members = [
   "drivers/perf/arm-cmn/model",
   "drivers/media/pablo-votf",
   "drivers/media/pablo-votf/model",
+  "drivers/platform/exynos-seclog",
+  "drivers/platform/exynos-seclog/model",
   # harness
   "harness/hal-baremetal",
   "harness/scenarios",
@@ -645,6 +647,8 @@ arm-cmn = { package = "pure-arm-cmn", path = "drivers/perf/arm-cmn" }
 arm-cmn-model = { package = "pure-arm-cmn-model", path = "drivers/perf/arm-cmn/model" }
 pablo-votf = { package = "pure-pablo-votf", path = "drivers/media/pablo-votf" }
 pablo-votf-model = { package = "pure-pablo-votf-model", path = "drivers/media/pablo-votf/model" }
+exynos-seclog = { package = "pure-exynos-seclog", path = "drivers/platform/exynos-seclog" }
+exynos-seclog-model = { package = "pure-exynos-seclog-model", path = "drivers/platform/exynos-seclog/model" }
 # Harness.
 hal-baremetal = { path = "harness/hal-baremetal" }
 
