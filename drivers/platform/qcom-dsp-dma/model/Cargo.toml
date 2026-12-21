@@ -1,0 +1,31 @@
+[package]
+name = "pure-qcom-dsp-dma-model"
+description = "Device model for pure-qcom-dsp-dma"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_dsp_dma_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-dsp-dma"
+
+[features]
+v500 = ["dep:probe", "dep:smmu-v2", "dep:smmu-v2-model"]
+
+[dependencies]
+probe = { workspace = true, optional = true }
+smmu-v2 = { workspace = true, optional = true }
+smmu-v2-model = { workspace = true, optional = true }
+hw.workspace = true
+sim.workspace = true
+qcom-dsp-dma.workspace = true
+iommu.workspace = true
+iommu-model.workspace = true
+
+[lints]
+workspace = true

@@ -5832,6 +5832,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-dsp-dma"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-fastrpc",
+ "pure-hw",
+ "pure-iommu",
+ "pure-iommu-model",
+ "pure-probe",
+ "pure-q6",
+ "pure-qcom-dsp-dma-model",
+ "pure-qcom-fastrpc",
+ "pure-qcom-fastrpc-model",
+ "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
+]
+
+[[package]]
+name = "pure-qcom-dsp-dma-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-iommu",
+ "pure-iommu-model",
+ "pure-probe",
+ "pure-qcom-dsp-dma",
+ "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
+]
+
+[[package]]
 name = "pure-qcom-dsprm"
 version = "0.1.0"
 dependencies = [

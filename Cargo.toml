@@ -682,6 +682,8 @@ members = [
   "drivers/input/touch-power/model",
   "drivers/trace/coresight-trbe",
   "drivers/trace/coresight-trbe/model",
+  "drivers/platform/qcom-dsp-dma",
+  "drivers/platform/qcom-dsp-dma/model",
   "drivers/trace/qcom-dcc",
   "drivers/trace/qcom-dcc/model",
   "drivers/platform/qcom-tzlog",
@@ -1417,6 +1419,8 @@ touch-power = { package = "pure-touch-power", path = "drivers/input/touch-power"
 touch-power-model = { package = "pure-touch-power-model", path = "drivers/input/touch-power/model" }
 coresight-trbe = { package = "pure-coresight-trbe", path = "drivers/trace/coresight-trbe" }
 coresight-trbe-model = { package = "pure-coresight-trbe-model", path = "drivers/trace/coresight-trbe/model" }
+qcom-dsp-dma = { package = "pure-qcom-dsp-dma", path = "drivers/platform/qcom-dsp-dma" }
+qcom-dsp-dma-model = { package = "pure-qcom-dsp-dma-model", path = "drivers/platform/qcom-dsp-dma/model" }
 qcom-dcc = { package = "pure-qcom-dcc", path = "drivers/trace/qcom-dcc" }
 qcom-dcc-model = { package = "pure-qcom-dcc-model", path = "drivers/trace/qcom-dcc/model" }
 qcom-tzlog = { package = "pure-qcom-tzlog", path = "drivers/platform/qcom-tzlog" }
