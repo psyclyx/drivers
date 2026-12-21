@@ -698,6 +698,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-bq25600"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-bq25600-model",
+ "pure-charger",
+ "pure-gpio",
+ "pure-gpio-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-bq25600-model"
+version = "0.1.0"
+dependencies = [
+ "pure-bq25600",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-bt-hci"
 version = "0.1.0"
 dependencies = [

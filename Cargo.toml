@@ -269,6 +269,8 @@ members = [
   "drivers/platform/qcom-spmi/model",
   "drivers/platform/qpnp",
   "drivers/platform/qpnp/model",
+  "drivers/power/bq25600",
+  "drivers/power/bq25600/model",
   "drivers/iio/qcom-vadc",
   "drivers/iio/qcom-vadc/model",
   "drivers/display/qcom-dsi",
@@ -686,6 +688,8 @@ qcom-spmi = { package = "pure-qcom-spmi", path = "drivers/platform/qcom-spmi" }
 qcom-spmi-model = { package = "pure-qcom-spmi-model", path = "drivers/platform/qcom-spmi/model" }
 qpnp = { package = "pure-qpnp", path = "drivers/platform/qpnp" }
 qpnp-model = { package = "pure-qpnp-model", path = "drivers/platform/qpnp/model" }
+bq25600 = { package = "pure-bq25600", path = "drivers/power/bq25600" }
+bq25600-model = { package = "pure-bq25600-model", path = "drivers/power/bq25600/model" }
 qcom-vadc = { package = "pure-qcom-vadc", path = "drivers/iio/qcom-vadc" }
 qcom-vadc-model = { package = "pure-qcom-vadc-model", path = "drivers/iio/qcom-vadc/model" }
 qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }

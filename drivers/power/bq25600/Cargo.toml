@@ -1,0 +1,38 @@
+[package]
+name = "pure-bq25600"
+description = "TI BQ25600, BQ25600D and BQ25601D parallel buck chargers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "bq25600"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+gpio.workspace = true
+charger.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+bq25600-model.workspace = true
+i2c-model.workspace = true
+gpio-model.workspace = true
+qcom-geni.workspace = true
+qcom-geni-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
