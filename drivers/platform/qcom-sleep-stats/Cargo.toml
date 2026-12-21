@@ -1,0 +1,29 @@
+[package]
+name = "pure-qcom-sleep-stats"
+description = "Qualcomm remote sleep and residency snapshots over SMEM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_sleep_stats"
+
+[package.metadata.drivers]
+role = "family"
+
+[dependencies]
+hw.workspace = true
+rpmh-stats.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-sleep-stats-model.workspace = true
+qcom-smem.workspace = true
+qcom-smem-model.workspace = true
+
+[lints]
+workspace = true

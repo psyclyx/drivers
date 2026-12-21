@@ -333,6 +333,8 @@ members = [
   "drivers/media/google-bigwave/model",
   "drivers/platform/qcom-rpm-stats",
   "drivers/platform/qcom-rpm-stats/model",
+  "drivers/platform/qcom-sleep-stats",
+  "drivers/platform/qcom-sleep-stats/model",
   "drivers/misc/gs-chipid",
   "drivers/misc/gs-chipid/model",
   "drivers/interconnect/exynos-bts",
@@ -730,6 +732,8 @@ google-bigwave = { package = "pure-google-bigwave", path = "drivers/media/google
 google-bigwave-model = { package = "pure-google-bigwave-model", path = "drivers/media/google-bigwave/model" }
 qcom-rpm-stats = { package = "pure-qcom-rpm-stats", path = "drivers/platform/qcom-rpm-stats" }
 qcom-rpm-stats-model = { package = "pure-qcom-rpm-stats-model", path = "drivers/platform/qcom-rpm-stats/model" }
+qcom-sleep-stats = { package = "pure-qcom-sleep-stats", path = "drivers/platform/qcom-sleep-stats" }
+qcom-sleep-stats-model = { package = "pure-qcom-sleep-stats-model", path = "drivers/platform/qcom-sleep-stats/model" }
 gs-chipid = { package = "pure-gs-chipid", path = "drivers/misc/gs-chipid" }
 gs-chipid-model = { package = "pure-gs-chipid-model", path = "drivers/misc/gs-chipid/model" }
 exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-bts" }

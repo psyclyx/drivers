@@ -3269,6 +3269,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-sleep-stats"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-sleep-stats-model",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-rpmh-stats",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-sleep-stats-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-sleep-stats",
+ "pure-rpmh-stats",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-smem"
 version = "0.1.0"
 dependencies = [
