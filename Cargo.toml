@@ -263,6 +263,8 @@ members = [
   "drivers/input/nt36672c/model",
   "drivers/input/ili7807s",
   "drivers/input/ili7807s/model",
+  "drivers/input/syna-tcm",
+  "drivers/input/syna-tcm/model",
   "drivers/platform/qcom-tlmm",
   "drivers/platform/qcom-tlmm/model",
   "drivers/platform/exynos-pinctrl",
@@ -986,6 +988,8 @@ nt36672c = { package = "pure-nt36672c", path = "drivers/input/nt36672c" }
 nt36672c-model = { package = "pure-nt36672c-model", path = "drivers/input/nt36672c/model" }
 ili7807s = { package = "pure-ili7807s", path = "drivers/input/ili7807s" }
 ili7807s-model = { package = "pure-ili7807s-model", path = "drivers/input/ili7807s/model" }
+syna-tcm = { package = "pure-syna-tcm", path = "drivers/input/syna-tcm" }
+syna-tcm-model = { package = "pure-syna-tcm-model", path = "drivers/input/syna-tcm/model" }
 qcom-tlmm = { package = "pure-qcom-tlmm", path = "drivers/platform/qcom-tlmm" }
 qcom-tlmm-model = { package = "pure-qcom-tlmm-model", path = "drivers/platform/qcom-tlmm/model" }
 exynos-pinctrl = { package = "pure-exynos-pinctrl", path = "drivers/platform/exynos-pinctrl" }

@@ -1,0 +1,42 @@
+[package]
+name = "pure-syna-tcm"
+description = "Synaptics TouchComm SPI and I²C touchscreen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "syna_tcm"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+spi.workspace = true
+touch.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+syna-tcm-model.workspace = true
+touch-power.workspace = true
+touch-power-model.workspace = true
+spi-model.workspace = true
+i2c-model.workspace = true
+qcom-geni.workspace = true
+qcom-geni-model.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
