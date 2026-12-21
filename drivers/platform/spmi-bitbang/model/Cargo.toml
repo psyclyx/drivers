@@ -1,0 +1,29 @@
+[package]
+name = "pure-spmi-bitbang-model"
+description = "Device model for pure-spmi-bitbang"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "spmi_bitbang_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-spmi-bitbang"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+spmi-bitbang.workspace = true
+gpio.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+probe.workspace = true
+exynos-pinctrl.workspace = true
+exynos-pinctrl-model.workspace = true
+
+[lints]
+workspace = true
