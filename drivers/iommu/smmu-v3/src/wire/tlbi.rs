@@ -16,26 +16,7 @@ use super::cmd::{CMDQ_OP_TLBI_NH_ASID, CMDQ_OP_TLBI_NH_VA, CMDQ_TLBI_RANGE_NUM_M
 /// `arm_smmu_tlbi_calc_single()`'s limit on per-entry commands.
 pub const MAX_SINGLE_OPS: u64 = 512;
 
-/// One invalidation request: what [`Domain::unmap`](crate::Domain::unmap)
-/// reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Request {
-    /// The address space.
-    pub asid: u16,
-    /// Start of the range (granule aligned).
-    pub iova: u64,
-    /// Bytes.
-    pub size: u64,
-    /// The size of the leaf entries that changed (`iopte_size`): 4 KiB,
-    /// 2 MiB or 1 GiB, a hint for `TTL`.
-    pub leaf_size: u64,
-    /// Only leaf entries changed (`leaf_only`); `false` when a table was
-    /// unlinked and walk caches must go too.
-    pub leaf: bool,
-    /// Every leaf that changed was `leaf_size` bytes, so the `TTL` level
-    /// hint is exact (an unmap that met several sizes sets no hint).
-    pub uniform: bool,
-}
+pub use iommu::arm::Request;
 
 /// One range invalidation in granules (`struct arm_smmu_range_inv`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

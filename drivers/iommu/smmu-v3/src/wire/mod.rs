@@ -16,7 +16,7 @@ pub mod cd;
 pub mod cmd;
 pub mod entry;
 pub mod event;
-pub mod pte;
+pub use iommu::arm::pte;
 pub mod queue;
 pub mod ste;
 pub mod tlbi;

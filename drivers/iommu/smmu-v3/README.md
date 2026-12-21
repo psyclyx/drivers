@@ -118,7 +118,7 @@ README for why).
 |-----------|------|-----|
 | `wire::queue` | T3 | Kani `queue_positions` (every reachable prod/cons pair of 1..16-entry queues: length + space = entries, full/empty ends, `inc` keeps the overflow flag, `consumed` exactly for passed entries), `queue_fits_its_buffer`; proptests against a modular-arithmetic model |
 | `wire::tlbi` | T3 | Kani `tlbi_ranges_cover_exactly` (every range up to 2^36 granules: two representable commands cover exactly the request), `tlbi_range_commands_are_legal` (TTL only where aligned, never the reserved `TG≠0, NUM=SCALE=TTL=0`, fields lossless); proptest of the coverage; Linux's 1-page and 33-page examples |
-| `wire::pte` | T3 | Kani `page_table_indices` (every IAS 25..48, every IOVA: indices in range and reassemble), `page_table_entries` (leaf/table round trip at every level, AP bits follow `Perms`), `page_sizes_fit`; proptests |
+| `wire::pte` (shared in `iommu::arm`) | T3 | Kani `page_table_indices` (every IAS 25..48, every IOVA: indices in range and reassemble), `page_table_entries` (leaf/table round trip at every level, AP bits follow `Perms`), `page_sizes_fit`; proptests |
 | `wire::ste`, `wire::cd` | T3 | Kani `stream_table_entries` (made STEs set only used bits, fields and L1 descriptors round-trip), `context_descriptors`; proptests incl. Linux's kunit "make functions only set used bits" check for every STE kind |
 | `wire::entry` | T3 | Kani `stream_entry_updates_end_at_the_target`; proptests `ste_updates_are_never_torn` / `cd_updates_are_never_torn`: for random abort/bypass/S1/S2/invalid pairs, **every mixture** of each step's qword stores looks to the hardware like the old entry, the new one, or an invalid one |
 | `wire::cmd`, `wire::event` | T3 | Kani `event_records_round_trip` (every code and field); proptests of command fields; Linux's layouts |
@@ -140,7 +140,8 @@ again and decodes QEMU's `F_TRANSLATION` records (StreamID and IOVA
 checked), then restores bypass and disables the SMMU. Every other aarch64
 scenario passes with the SMMU present.
 
-`scripts/kani.sh -p pure-smmu-v3`: 12 harnesses. 65 tests (31 unit and
+`scripts/kani.sh -p pure-smmu-v3`: 9 local harnesses and 3 in `pure-iommu`.
+60 local tests (26 unit and
 property in the crate, 33 scenario/fault/property/audit/`Send`, 1 in the
 model; proptest cases count once); the `pure-iommu` cross-driver
 tests run this driver through the shared traits.
