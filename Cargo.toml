@@ -355,6 +355,8 @@ members = [
   "drivers/clock/qcom-epss/model",
   "drivers/interconnect/qcom-bwmon",
   "drivers/interconnect/qcom-bwmon/model",
+  "drivers/security/qcom-scm",
+  "drivers/security/qcom-scm/model",
   "drivers/power/qcom-bcl",
   "drivers/power/qcom-bcl/model",
   "drivers/iommu/smmu-v2",
@@ -834,6 +836,8 @@ qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 qcom-bwmon = { package = "pure-qcom-bwmon", path = "drivers/interconnect/qcom-bwmon" }
 qcom-bwmon-model = { package = "pure-qcom-bwmon-model", path = "drivers/interconnect/qcom-bwmon/model" }
+qcom-scm = { package = "pure-qcom-scm", path = "drivers/security/qcom-scm" }
+qcom-scm-model = { package = "pure-qcom-scm-model", path = "drivers/security/qcom-scm/model" }
 qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
 qcom-bcl-model = { package = "pure-qcom-bcl-model", path = "drivers/power/qcom-bcl/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }

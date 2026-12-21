@@ -1,0 +1,27 @@
+[package]
+name = "pure-qcom-scm-model"
+description = "Device model for pure-qcom-scm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_scm_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-scm"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-scm.workspace = true
+smccc-model.workspace = true
+smccc.workspace = true
+scm.workspace = true
+
+[lints]
+workspace = true
