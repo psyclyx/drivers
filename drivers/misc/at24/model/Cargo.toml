@@ -1,0 +1,25 @@
+[package]
+name = "pure-at24-model"
+description = "Device model for pure-at24"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "at24_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-at24"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+at24.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+
+[lints]
+workspace = true

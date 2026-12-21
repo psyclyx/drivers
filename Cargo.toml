@@ -263,6 +263,8 @@ members = [
   "drivers/i2c/qcom-cci/model",
   "drivers/display/exynos-dpp",
   "drivers/display/exynos-dpp/model",
+  "drivers/misc/at24",
+  "drivers/misc/at24/model",
   "drivers/dma/pl330",
   "drivers/dma/pl330/model",
   "drivers/media/lm3644",
@@ -592,6 +594,8 @@ qcom-cci = { package = "pure-qcom-cci", path = "drivers/i2c/qcom-cci" }
 qcom-cci-model = { package = "pure-qcom-cci-model", path = "drivers/i2c/qcom-cci/model" }
 exynos-dpp = { package = "pure-exynos-dpp", path = "drivers/display/exynos-dpp" }
 exynos-dpp-model = { package = "pure-exynos-dpp-model", path = "drivers/display/exynos-dpp/model" }
+at24 = { package = "pure-at24", path = "drivers/misc/at24" }
+at24-model = { package = "pure-at24-model", path = "drivers/misc/at24/model" }
 pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 lm3644 = { package = "pure-lm3644", path = "drivers/media/lm3644" }

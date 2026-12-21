@@ -476,6 +476,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-at24"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-at24-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-nvmem",
+ "pure-probe",
+ "pure-qcom-cci",
+ "pure-qcom-cci-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-at24-model"
+version = "0.1.0"
+dependencies = [
+ "pure-at24",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-ath11k"
 version = "0.1.0"
 dependencies = [
