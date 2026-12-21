@@ -1,0 +1,20 @@
+[package]
+name = "pure-arm-ci"
+description = "Arm Coherent Interconnect node identity and address layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_ci"
+
+[package.metadata.drivers]
+role = "family"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
