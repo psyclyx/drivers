@@ -1,0 +1,136 @@
+# pure-qpnp
+
+## Scope
+
+Qualcomm PMIC peripheral drivers over any `spmi::Spmi` adapter. Each function borrows the bus in a worker.
+All references below are in the
+[LineageOS SM4350 kernel](https://github.com/LineageOS/android_kernel_oneplus_sm4350/tree/98a38783f42f5588bf00cd933e299aedc589bc10/drivers).
+
+| Component | Linux source | Behavior |
+| --- | --- | --- |
+| PM6350 PON | `input/misc/qpnp-power-on.c` | generation, debounce, pulls, power and RESIN reports |
+| PMIC GPIO | `pinctrl/qcom/pinctrl-spmi-gpio.c` | bank geometry, direction, output, pulls, buffers and voltage source |
+| PMK8350 RTC | `rtc/rtc-pm8xxx.c` | coherent seconds, calendar, clock enable, write gate and one-shot alarm |
+| PM7250B vibrator | `leds/leds-qpnp-vibrator-ldo.c` | millivolt setpoint, bounded ready wait, deadline and stop |
+| Temperature | [qcom-spmi-temp-alarm.c](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/thermal/qcom/qcom-spmi-temp-alarm.c) | Gen1 and Gen2 comparators, hysteresis, ADC acquisition and critical trips |
+| SDAM | `nvmem/qcom-spmi-sdam.c` | byte windows, block sizing and protected metadata |
+
+Supply the slave IDs, peripheral pages, interrupt routes, key mapping,
+RTC write permission and voltage limit from platform data. Keep the
+comparator enabled for wake. Program only cells assigned to the caller.
+
+Schedule `Vibrator::service` at the returned deadline. A stale timer
+after a retrigger leaves the later request running. The driver checks both
+voltage bytes before enabling the LDO and verifies the enable bit after
+each change. After cancellation or a failed stop, call `stop` again as
+soon as the adapter recovers. An outstanding deadline remains visible
+until the LDO is confirmed off.
+
+For a latched key interrupt use `Controller::reporter` and keep one
+`input::Reporter` per PON. It reads the configured debounce period from
+the PON or separate Gen3 PBS page. Only power key events after a release
+are suppressed. `Report::Tap` represents a press and release that already
+finished before the worker could read the input. Poll with `keys` for
+raw levels. Restart the reporter after changing the debounce interval.
+
+For an ordinary GPIO use `Pin::configure`. For a mux or electrical
+change, populate just those fields in `pins::Settings` and use
+`Pin::apply`. The driver validates the probed subtype before writing.
+The 4CH and 8CH versions share direction and output fields. LV and MV
+have separate output selectors, FUNC3 and FUNC4 and ATEST routing.
+DTEST inputs and outputs use distinct encodings on the two layouts.
+The output value selects inversion when a hardware function drives
+the pin. `Pin::set` accepts only an enabled software output.
+
+`Pin::disable` sets high impedance. Request `enabled: Some(true)` to
+reconnect the pad after loading new fields. Each changed field is
+read back. Use `Pin::save` before a handoff and retain the image until
+`Pin::restore` succeeds, including across worker cancellation.
+
+SDAM implements `nvmem::Reader` and `nvmem::Writer` over the shared
+SPMI adapter. Cell offsets are absolute PMIC bytes beginning at 0x40.
+For a candidate child page `monitor::Sdam::probe_typed` first checks
+peripheral type 0x2e as in Linux `qpnp-smb5.c`, then sizes the window.
+Use `probe` directly for an already identified provider.
+
+## RTC alarms
+
+[PMK8350](tests/clock.rs) uses separate clock and alarm pages. Enable
+the counter with `start`, then program the comparator with `set_alarm`.
+The driver checks its readback before unmasking. Use `alarm_irq_enable`
+to arm a stored deadline or to cancel and clear it. On a fired alarm
+take the arbiter interrupt, run `Clock::ack` from the bus worker, then
+call the arbiter's `on_irq`. Acknowledgement leaves the deadline intact.
+The model connects both pages to one wrapping counter, feeding the
+interrupt through the QPNP latch and the SPMI arbiter.
+
+Keep `allow_set` false on platforms that reserve time setting to
+firmware. When authorized, `set_time` saves both enables before gating
+the clock. If `needs_time` is true after an error or cancellation,
+recover the bus and retry `set_time` with a fresh timestamp. The
+original enables remain saved until both have been restored. Retry a
+failed alarm update or acknowledgement before unmasking its parent.
+
+## Temperature alarms
+
+Use `monitor::Thermal` for read-only stage snapshots. `TempAlarm` also
+handles interrupt-driven sampling, critical trip programming and a
+`thermal::Zones` cache. Select the source and control policy explicitly.
+
+* `Stages` reports a stage-based estimate with 2 °C hysteresis on
+  transitions. Stage zero at startup uses Linux's 37 °C initial estimate.
+* `Adc` reads the stage then requests a conversion through
+  `thermal::Sensor`, for example `qcom_vadc::channel::Thermometer`.
+  A nonzero stage sets a lower bound on the sample. The cache stays
+  empty until the first successful conversion.
+* `Observe` preserves firmware configuration. `Hardware` programs the
+  comparator while retaining autonomous shutdown. Only use
+  `Supervised` with a running thermal worker that handles critical trips.
+  It follows Linux's revision limits on transferring stage-two shutdown
+  responsibility to that worker.
+
+The driver verifies comparator enable before a handoff and preserves
+unrelated bits. It initializes the estimate against the selected
+threshold. The Linux startup sequence samples the old threshold first.
+Mask the parent interrupt and stop before suspending the worker.
+After a cancelled request, recover the bus and ADC then call `stop`.
+Keep the worker active until stop confirms the PMIC has resumed
+autonomous shutdown. Retry a failed stop. Restore with `start`.
+
+## Verification
+
+39 native tests and eight Kani harnesses. T1 and T3 cover addressing,
+ranges, stage bounds, threshold selection, hysteresis, key timing and
+motor rounding. GPIO tests cover mux encoding, open-drain release,
+locked fields and interruption at all 39 handoff transfers. With zeroed
+pad state a comparison against `pmic_gpio_set_mux` and
+`pmic_gpio_config_set` matched the final control bytes for 130,135
+valid requests and the rejection of 66,482 invalid requests. T2 exercises key sequences, GPIO, RTC rollover, motor,
+SDAM, ignored control writes and cancellation at 18 thermal commands.
+RTC tests interrupt all 12 time-setting transfers with an idle comparator
+and all 17 with an armed comparator.
+Motor tests interrupt all 13 transfers across start, retrigger and stop,
+delay replies past the deadline and simulate ignored writes. Key tests
+reject ignored pull and debounce settings before reporting any input.
+The two arbiter audits check ordering and removal at 312 PMIC accesses
+and 84 accesses through the combined alarm and ADC drivers.
+A differential run matched the linked Linux thermal functions for
+3,200,160 threshold settings and 15,728,640 temperature readings.
+
+| Send future on debug x86-64 over the SPMI arbiter | Bytes |
+| --- | --- |
+| PON start, keys, reporter, dispatch | 816, 616, 608, 672 |
+| GPIO probe, GPIO apply, RTC read, motor start | 584, 888, 632, 832 |
+| RTC set, alarm set, enable and acknowledge | 768, 784, 752, 752 |
+| Alarm start, critical trip, stop | 880, 888, 744 |
+| Stage estimate, ADC-backed sample | 656, 1,072 |
+
+Criterion builds LDO and thermal benchmarks. `qpnp_wasm_demo`
+reads a power key and observes a temperature transition.
+
+## Known gaps
+
+See [qcom-pshold](../../power/qcom-pshold) for watchdog routing and
+reset programming. PBS triggers and motor overdrive are outside this driver.
+The caller handles parent interrupts, bus serialization, analog
+calibration and thermal policy. No T4 device results.

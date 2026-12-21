@@ -267,6 +267,8 @@ members = [
   "drivers/platform/qcom-tlmm/model",
   "drivers/platform/qcom-spmi",
   "drivers/platform/qcom-spmi/model",
+  "drivers/platform/qpnp",
+  "drivers/platform/qpnp/model",
   "drivers/iio/qcom-vadc",
   "drivers/iio/qcom-vadc/model",
   "drivers/display/qcom-dsi",
@@ -678,6 +680,8 @@ qcom-tlmm = { package = "pure-qcom-tlmm", path = "drivers/platform/qcom-tlmm" }
 qcom-tlmm-model = { package = "pure-qcom-tlmm-model", path = "drivers/platform/qcom-tlmm/model" }
 qcom-spmi = { package = "pure-qcom-spmi", path = "drivers/platform/qcom-spmi" }
 qcom-spmi-model = { package = "pure-qcom-spmi-model", path = "drivers/platform/qcom-spmi/model" }
+qpnp = { package = "pure-qpnp", path = "drivers/platform/qpnp" }
+qpnp-model = { package = "pure-qpnp-model", path = "drivers/platform/qpnp/model" }
 qcom-vadc = { package = "pure-qcom-vadc", path = "drivers/iio/qcom-vadc" }
 qcom-vadc-model = { package = "pure-qcom-vadc-model", path = "drivers/iio/qcom-vadc/model" }
 qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
