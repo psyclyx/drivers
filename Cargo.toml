@@ -458,6 +458,8 @@ members = [
   "drivers/media/pablo-votf/model",
   "drivers/platform/gs-boot-metrics",
   "drivers/platform/gs-boot-metrics/model",
+  "drivers/platform/qcom-rmtfs",
+  "drivers/platform/qcom-rmtfs/model",
   "drivers/platform/qcom-tzlog",
   "drivers/platform/qcom-tzlog/model",
   "drivers/platform/ramoops",
@@ -959,6 +961,8 @@ pablo-votf = { package = "pure-pablo-votf", path = "drivers/media/pablo-votf" }
 pablo-votf-model = { package = "pure-pablo-votf-model", path = "drivers/media/pablo-votf/model" }
 gs-boot-metrics = { package = "pure-gs-boot-metrics", path = "drivers/platform/gs-boot-metrics" }
 gs-boot-metrics-model = { package = "pure-gs-boot-metrics-model", path = "drivers/platform/gs-boot-metrics/model" }
+qcom-rmtfs = { package = "pure-qcom-rmtfs", path = "drivers/platform/qcom-rmtfs" }
+qcom-rmtfs-model = { package = "pure-qcom-rmtfs-model", path = "drivers/platform/qcom-rmtfs/model" }
 qcom-tzlog = { package = "pure-qcom-tzlog", path = "drivers/platform/qcom-tzlog" }
 qcom-tzlog-model = { package = "pure-qcom-tzlog-model", path = "drivers/platform/qcom-tzlog/model" }
 ramoops = { package = "pure-ramoops", path = "drivers/platform/ramoops" }

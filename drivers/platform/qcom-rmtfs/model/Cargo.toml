@@ -1,0 +1,30 @@
+[package]
+name = "pure-qcom-rmtfs-model"
+description = "Device model for pure-qcom-rmtfs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_rmtfs_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-rmtfs"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-rmtfs.workspace = true
+qmi.workspace = true
+scm.workspace = true
+scm-model.workspace = true
+
+[dev-dependencies]
+qrtr.workspace = true
+ipc-model.workspace = true
+
+[lints]
+workspace = true

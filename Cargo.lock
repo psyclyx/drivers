@@ -4102,6 +4102,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-rmtfs"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-rmtfs-model",
+ "pure-qcom-scm-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-qtee-shmbridge",
+ "pure-qtee-shmbridge-model",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rmtfs-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc-model",
+ "pure-qcom-rmtfs",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-rng"
 version = "0.1.0"
 dependencies = [
