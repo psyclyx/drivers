@@ -627,6 +627,8 @@ members = [
   "drivers/watchdog/qcom-core-hang/model",
   "drivers/security/qcom-qseecom",
   "drivers/security/qcom-qseecom/model",
+  "drivers/media/exynos-lme",
+  "drivers/media/exynos-lme/model",
   "drivers/interconnect/arm-ci",
   "drivers/perf/arm-cmn",
   "drivers/perf/arm-cmn/model",
@@ -1342,6 +1344,8 @@ qcom-core-hang = { package = "pure-qcom-core-hang", path = "drivers/watchdog/qco
 qcom-core-hang-model = { package = "pure-qcom-core-hang-model", path = "drivers/watchdog/qcom-core-hang/model" }
 qcom-qseecom = { package = "pure-qcom-qseecom", path = "drivers/security/qcom-qseecom" }
 qcom-qseecom-model = { package = "pure-qcom-qseecom-model", path = "drivers/security/qcom-qseecom/model" }
+exynos-lme = { package = "pure-exynos-lme", path = "drivers/media/exynos-lme" }
+exynos-lme-model = { package = "pure-exynos-lme-model", path = "drivers/media/exynos-lme/model" }
 arm-ci = { package = "pure-arm-ci", path = "drivers/interconnect/arm-ci" }
 arm-cmn = { package = "pure-arm-cmn", path = "drivers/perf/arm-cmn" }
 arm-cmn-model = { package = "pure-arm-cmn-model", path = "drivers/perf/arm-cmn/model" }

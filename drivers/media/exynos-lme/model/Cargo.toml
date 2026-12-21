@@ -1,0 +1,25 @@
+[package]
+name = "pure-exynos-lme-model"
+description = "Device model for pure-exynos-lme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_lme_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-lme"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-lme.workspace = true
+blit.workspace = true
+blit-model.workspace = true
+
+[lints]
+workspace = true
