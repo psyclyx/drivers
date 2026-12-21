@@ -1,0 +1,35 @@
+[package]
+name = "pure-qcom-bwmon"
+description = "Qualcomm BIMC bandwidth monitor v4"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_bwmon"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+interconnect.workspace = true
+
+[dev-dependencies]
+interconnect-model.workspace = true
+qcom-icc.workspace = true
+qcom-icc-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-bwmon-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

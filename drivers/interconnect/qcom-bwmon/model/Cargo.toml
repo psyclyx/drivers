@@ -1,0 +1,23 @@
+[package]
+name = "pure-qcom-bwmon-model"
+description = "Device model for pure-qcom-bwmon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_bwmon_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-bwmon"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-bwmon.workspace = true
+
+[lints]
+workspace = true
