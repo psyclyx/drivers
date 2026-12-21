@@ -1170,6 +1170,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-coresight-tpda"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-coresight",
+ "pure-coresight-model",
+ "pure-coresight-tpda-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-coresight-tpda-model"
+version = "0.1.0"
+dependencies = [
+ "pure-coresight",
+ "pure-coresight-model",
+ "pure-coresight-tpda",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-cp-thermal"
 version = "0.1.0"
 dependencies = [
