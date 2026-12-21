@@ -1,0 +1,35 @@
+[package]
+name = "pure-eusb-repeater"
+description = "Single-port eUSB2 to USB 2.0 I2C repeater power and analog tuning"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "eusb_repeater"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+eusb-repeater-model.workspace = true
+i2c-model.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

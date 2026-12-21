@@ -1443,6 +1443,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-eusb-repeater"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-eusb-repeater-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-eusb-repeater-model"
+version = "0.1.0"
+dependencies = [
+ "pure-eusb-repeater",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-bdu"
 version = "0.1.0"
 dependencies = [
