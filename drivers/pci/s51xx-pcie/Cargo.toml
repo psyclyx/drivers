@@ -1,0 +1,38 @@
+[package]
+name = "pure-s51xx-pcie"
+description = "Samsung S51xx external modem PCIe endpoint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "s51xx_pcie"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+s51xx-pcie-model.workspace = true
+pci.workspace = true
+pci-model.workspace = true
+exynos-pcie.workspace = true
+exynos-pcie-model.workspace = true
+cpif.workspace = true
+exynos-cpif.workspace = true
+exynos-cpif-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

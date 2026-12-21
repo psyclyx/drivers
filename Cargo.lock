@@ -6326,6 +6326,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-s51xx-pcie"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cpif",
+ "pure-exynos-cpif",
+ "pure-exynos-cpif-model",
+ "pure-exynos-pcie",
+ "pure-exynos-pcie-model",
+ "pure-hw",
+ "pure-pci",
+ "pure-pci-model",
+ "pure-probe",
+ "pure-s51xx-pcie-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-s51xx-pcie-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-s51xx-pcie",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-sbwc"
 version = "0.1.0"
 dependencies = [

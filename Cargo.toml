@@ -481,6 +481,8 @@ members = [
   "drivers/net/exynos-cpif/model",
   "drivers/misc/google-eh",
   "drivers/misc/google-eh/model",
+  "drivers/pci/s51xx-pcie",
+  "drivers/pci/s51xx-pcie/model",
   "drivers/security/trusty-smc",
   "drivers/security/trusty-smc/model",
   "drivers/accel/gcip-mailbox",
@@ -1082,6 +1084,8 @@ exynos-cpif = { package = "pure-exynos-cpif", path = "drivers/net/exynos-cpif" }
 exynos-cpif-model = { package = "pure-exynos-cpif-model", path = "drivers/net/exynos-cpif/model" }
 google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
 google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
+s51xx-pcie = { package = "pure-s51xx-pcie", path = "drivers/pci/s51xx-pcie" }
+s51xx-pcie-model = { package = "pure-s51xx-pcie-model", path = "drivers/pci/s51xx-pcie/model" }
 trusty-smc = { package = "pure-trusty-smc", path = "drivers/security/trusty-smc" }
 trusty-smc-model = { package = "pure-trusty-smc-model", path = "drivers/security/trusty-smc/model" }
 gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailbox" }
