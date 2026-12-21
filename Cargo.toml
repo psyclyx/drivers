@@ -263,6 +263,8 @@ members = [
   "drivers/input/nt36672c/model",
   "drivers/input/ili7807s",
   "drivers/input/ili7807s/model",
+  "drivers/platform/qcom-tlmm",
+  "drivers/platform/qcom-tlmm/model",
   "drivers/platform/qcom-spmi",
   "drivers/platform/qcom-spmi/model",
   "drivers/iio/qcom-vadc",
@@ -668,6 +670,8 @@ nt36672c = { package = "pure-nt36672c", path = "drivers/input/nt36672c" }
 nt36672c-model = { package = "pure-nt36672c-model", path = "drivers/input/nt36672c/model" }
 ili7807s = { package = "pure-ili7807s", path = "drivers/input/ili7807s" }
 ili7807s-model = { package = "pure-ili7807s-model", path = "drivers/input/ili7807s/model" }
+qcom-tlmm = { package = "pure-qcom-tlmm", path = "drivers/platform/qcom-tlmm" }
+qcom-tlmm-model = { package = "pure-qcom-tlmm-model", path = "drivers/platform/qcom-tlmm/model" }
 qcom-spmi = { package = "pure-qcom-spmi", path = "drivers/platform/qcom-spmi" }
 qcom-spmi-model = { package = "pure-qcom-spmi-model", path = "drivers/platform/qcom-spmi/model" }
 qcom-vadc = { package = "pure-qcom-vadc", path = "drivers/iio/qcom-vadc" }
