@@ -277,6 +277,8 @@ members = [
   "drivers/power/qcom-qg/model",
   "drivers/display/qcom-dsi",
   "drivers/display/qcom-dsi/model",
+  "drivers/display/qcom-wled",
+  "drivers/display/qcom-wled/model",
   "drivers/platform/gs-mailbox",
   "drivers/platform/gs-mailbox/model",
   "drivers/platform/qcom-ipcc",
@@ -712,6 +714,8 @@ qcom-qg = { package = "pure-qcom-qg", path = "drivers/power/qcom-qg" }
 qcom-qg-model = { package = "pure-qcom-qg-model", path = "drivers/power/qcom-qg/model" }
 qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
 qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
+qcom-wled = { package = "pure-qcom-wled", path = "drivers/display/qcom-wled" }
+qcom-wled-model = { package = "pure-qcom-wled-model", path = "drivers/display/qcom-wled/model" }
 gs-mailbox = { package = "pure-gs-mailbox", path = "drivers/platform/gs-mailbox" }
 gs-mailbox-model = { package = "pure-gs-mailbox-model", path = "drivers/platform/gs-mailbox/model" }
 qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }

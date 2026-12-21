@@ -1,0 +1,40 @@
+[package]
+name = "pure-qcom-wled"
+description = "Qualcomm WLED5 SPMI backlight, torch and flash"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_wled"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+charger.workspace = true
+hw.workspace = true
+spmi.workspace = true
+
+[dev-dependencies]
+qcom-qg.workspace = true
+qcom-qg-model.workspace = true
+qcom-flash.workspace = true
+qcom-flash-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-wled-model.workspace = true
+spmi-model.workspace = true
+qcom-spmi.workspace = true
+qcom-spmi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

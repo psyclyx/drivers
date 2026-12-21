@@ -3742,6 +3742,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-wled"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-flash",
+ "pure-qcom-flash-model",
+ "pure-qcom-qg",
+ "pure-qcom-qg-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-qcom-wled-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-wled-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-wled",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qmap"
 version = "0.1.0"
 dependencies = [
