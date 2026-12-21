@@ -383,6 +383,8 @@ members = [
   "drivers/media/qcom-tpg/model",
   "drivers/clock/gs-dvfs",
   "drivers/clock/gs-dvfs/model",
+  "drivers/wireless/brcmfmac",
+  "drivers/wireless/brcmfmac/model",
   "drivers/platform/gs-slc",
   "drivers/platform/gs-slc/model",
   "drivers/media/qcom-cdm",
@@ -1080,6 +1082,8 @@ qcom-tpg = { package = "pure-qcom-tpg", path = "drivers/media/qcom-tpg" }
 qcom-tpg-model = { package = "pure-qcom-tpg-model", path = "drivers/media/qcom-tpg/model" }
 gs-dvfs = { package = "pure-gs-dvfs", path = "drivers/clock/gs-dvfs" }
 gs-dvfs-model = { package = "pure-gs-dvfs-model", path = "drivers/clock/gs-dvfs/model" }
+brcmfmac = { package = "pure-brcmfmac", path = "drivers/wireless/brcmfmac" }
+brcmfmac-model = { package = "pure-brcmfmac-model", path = "drivers/wireless/brcmfmac/model" }
 gs-slc = { package = "pure-gs-slc", path = "drivers/platform/gs-slc" }
 gs-slc-model = { package = "pure-gs-slc-model", path = "drivers/platform/gs-slc/model" }
 qcom-cdm = { package = "pure-qcom-cdm", path = "drivers/media/qcom-cdm" }

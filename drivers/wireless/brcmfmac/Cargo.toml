@@ -1,0 +1,49 @@
+[package]
+name = "pure-brcmfmac"
+description = "Broadcom fullmac PCIe transport, NCI, firmware IPC, flow rings and Ethernet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "brcmfmac"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+eth.workspace = true
+gpio.workspace = true
+hw.workspace = true
+wlan.workspace = true
+raw-ip.workspace = true
+wondertap.workspace = true
+
+[dev-dependencies]
+iommu.workspace = true
+sysmmu-v9.workspace = true
+sysmmu-v9-model.workspace = true
+hci-uart.workspace = true
+hci-uart-model.workspace = true
+uart.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+brcmfmac-model.workspace = true
+wondertap-model.workspace = true
+exynos-pcie.workspace = true
+exynos-pcie-model.workspace = true
+exynos-pinctrl.workspace = true
+exynos-pinctrl-model.workspace = true
+pci.workspace = true
+pci-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
