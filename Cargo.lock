@@ -2958,6 +2958,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-smem"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-smem-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-smem-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-smem",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qmap"
 version = "0.1.0"
 dependencies = [
