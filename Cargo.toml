@@ -520,6 +520,8 @@ members = [
   "drivers/trace/coresight-stm/model",
   "drivers/trace/coresight-tpda",
   "drivers/trace/coresight-tpda/model",
+  "drivers/trace/coresight-tpdm",
+  "drivers/trace/coresight-tpdm/model",
   "drivers/trace/coresight-tgu",
   "drivers/trace/coresight-tgu/model",
   "drivers/trace/coresight-remote-etm",
@@ -1093,6 +1095,8 @@ coresight-stm = { package = "pure-coresight-stm", path = "drivers/trace/coresigh
 coresight-stm-model = { package = "pure-coresight-stm-model", path = "drivers/trace/coresight-stm/model" }
 coresight-tpda = { package = "pure-coresight-tpda", path = "drivers/trace/coresight-tpda" }
 coresight-tpda-model = { package = "pure-coresight-tpda-model", path = "drivers/trace/coresight-tpda/model" }
+coresight-tpdm = { package = "pure-coresight-tpdm", path = "drivers/trace/coresight-tpdm" }
+coresight-tpdm-model = { package = "pure-coresight-tpdm-model", path = "drivers/trace/coresight-tpdm/model" }
 coresight-tgu = { package = "pure-coresight-tgu", path = "drivers/trace/coresight-tgu" }
 coresight-tgu-model = { package = "pure-coresight-tgu-model", path = "drivers/trace/coresight-tgu/model" }
 coresight-remote-etm = { package = "pure-coresight-remote-etm", path = "drivers/trace/coresight-remote-etm" }

@@ -1,0 +1,35 @@
+[package]
+name = "pure-coresight-tpdm"
+description = "CoreSight Trace Profiling and Diagnostics Monitor for counters, discrete and continuous signals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight_tpdm"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+coresight.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+coresight-tpdm-model.workspace = true
+coresight-model.workspace = true
+coresight-tpda.workspace = true
+coresight-tpda-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
