@@ -1,0 +1,29 @@
+[package]
+name = "pure-pm8008-model"
+description = "Device model for pure-pm8008"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pm8008_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-pm8008"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+pm8008.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+qcom-i2c-pmic.workspace = true
+qcom-i2c-pmic-model.workspace = true
+
+[lints]
+workspace = true

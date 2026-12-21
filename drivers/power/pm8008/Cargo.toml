@@ -1,0 +1,40 @@
+[package]
+name = "pure-pm8008"
+description = "Qualcomm PM8008 seven-channel LDO regulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pm8008"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+spmi.workspace = true
+regulator.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+pm8008-model.workspace = true
+spmi-model.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+qcom-i2c-pmic.workspace = true
+qcom-i2c-pmic-model.workspace = true
+qcom-geni.workspace = true
+qcom-geni-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
