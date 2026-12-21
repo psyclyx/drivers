@@ -440,6 +440,8 @@ members = [
   "drivers/platform/ramoops/model",
   "drivers/platform/exynos-seclog",
   "drivers/platform/exynos-seclog/model",
+  "drivers/security/qcom-ce-power",
+  "drivers/security/qcom-ce-power/model",
   # harness
   "harness/hal-baremetal",
   "harness/scenarios",
@@ -913,6 +915,8 @@ ramoops = { package = "pure-ramoops", path = "drivers/platform/ramoops" }
 ramoops-model = { package = "pure-ramoops-model", path = "drivers/platform/ramoops/model" }
 exynos-seclog = { package = "pure-exynos-seclog", path = "drivers/platform/exynos-seclog" }
 exynos-seclog-model = { package = "pure-exynos-seclog-model", path = "drivers/platform/exynos-seclog/model" }
+qcom-ce-power = { package = "pure-qcom-ce-power", path = "drivers/security/qcom-ce-power" }
+qcom-ce-power-model = { package = "pure-qcom-ce-power-model", path = "drivers/security/qcom-ce-power/model" }
 # Harness.
 hal-baremetal = { path = "harness/hal-baremetal" }
 
