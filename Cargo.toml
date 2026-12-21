@@ -485,6 +485,8 @@ members = [
   "drivers/platform/qcom-rpm-stats/model",
   "drivers/platform/qcom-sleep-stats",
   "drivers/platform/qcom-sleep-stats/model",
+  "drivers/misc/qcom-qfprom",
+  "drivers/misc/qcom-qfprom/model",
   "drivers/security/qcom-rng",
   "drivers/security/qcom-rng/model",
   "drivers/security/qcom-hwkm",
@@ -1146,6 +1148,8 @@ qcom-rpm-stats = { package = "pure-qcom-rpm-stats", path = "drivers/platform/qco
 qcom-rpm-stats-model = { package = "pure-qcom-rpm-stats-model", path = "drivers/platform/qcom-rpm-stats/model" }
 qcom-sleep-stats = { package = "pure-qcom-sleep-stats", path = "drivers/platform/qcom-sleep-stats" }
 qcom-sleep-stats-model = { package = "pure-qcom-sleep-stats-model", path = "drivers/platform/qcom-sleep-stats/model" }
+qcom-qfprom = { package = "pure-qcom-qfprom", path = "drivers/misc/qcom-qfprom" }
+qcom-qfprom-model = { package = "pure-qcom-qfprom-model", path = "drivers/misc/qcom-qfprom/model" }
 qcom-rng = { package = "pure-qcom-rng", path = "drivers/security/qcom-rng" }
 qcom-rng-model = { package = "pure-qcom-rng-model", path = "drivers/security/qcom-rng/model" }
 qcom-hwkm = { package = "pure-qcom-hwkm", path = "drivers/security/qcom-hwkm" }

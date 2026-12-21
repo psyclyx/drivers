@@ -5842,6 +5842,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-qfprom"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-nvmem",
+ "pure-probe",
+ "pure-qcom-qfprom-model",
+ "pure-qusb2",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-qfprom-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-qfprom",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-qg"
 version = "0.1.0"
 dependencies = [

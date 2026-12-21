@@ -1,0 +1,23 @@
+[package]
+name = "pure-qcom-qfprom-model"
+description = "Device model for pure-qcom-qfprom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_qfprom_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-qfprom"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-qfprom.workspace = true
+
+[lints]
+workspace = true
