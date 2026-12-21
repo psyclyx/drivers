@@ -2969,6 +2969,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-qrtr"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-qcom-glink",
+ "pure-qcom-glink-model",
+ "pure-qcom-qrtr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-qrtr-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-glink-model",
+ "pure-qcom-qrtr",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-rpm-stats"
 version = "0.1.0"
 dependencies = [

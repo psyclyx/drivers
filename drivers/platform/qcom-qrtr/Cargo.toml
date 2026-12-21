@@ -1,0 +1,36 @@
+[package]
+name = "pure-qcom-qrtr"
+description = "Qualcomm IPC router and name service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_qrtr"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qrtr.workspace = true
+
+[dev-dependencies]
+ipc-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+qcom-qrtr-model.workspace = true
+qcom-glink.workspace = true
+qcom-glink-model.workspace = true
+qmi.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
