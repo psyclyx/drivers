@@ -1,0 +1,38 @@
+[package]
+name = "pure-exynos-dpp"
+description = "Samsung Exynos display preprocessor, DMA and writeback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-only"
+repository.workspace = true
+
+[lib]
+name = "exynos_dpp"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+fb.workspace = true
+hw.workspace = true
+afbc.workspace = true
+sbwc.workspace = true
+smccc.workspace = true
+scanout.workspace = true
+exynos-color.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+smccc-model.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-dpp-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

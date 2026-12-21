@@ -1,0 +1,27 @@
+[package]
+name = "pure-exynos-dpp-model"
+description = "Device model for pure-exynos-dpp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_dpp_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-dpp"
+
+[dependencies]
+fb.workspace = true
+hw.workspace = true
+smccc.workspace = true
+smccc-model.workspace = true
+sim.workspace = true
+exynos-dpp.workspace = true
+scanout.workspace = true
+
+[lints]
+workspace = true

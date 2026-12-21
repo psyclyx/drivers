@@ -255,6 +255,8 @@ members = [
   "drivers/wireless/ath11k/model",
   "drivers/wireless/iwlwifi",
   "drivers/wireless/iwlwifi/model",
+  "drivers/display/exynos-dpp",
+  "drivers/display/exynos-dpp/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
   "drivers/accel/gcip-mailbox",
@@ -547,6 +549,8 @@ ath11k = { package = "pure-ath11k", path = "drivers/wireless/ath11k" }
 ath11k-model = { package = "pure-ath11k-model", path = "drivers/wireless/ath11k/model" }
 iwlwifi = { package = "pure-iwlwifi", path = "drivers/wireless/iwlwifi" }
 iwlwifi-model = { package = "pure-iwlwifi-model", path = "drivers/wireless/iwlwifi/model" }
+exynos-dpp = { package = "pure-exynos-dpp", path = "drivers/display/exynos-dpp" }
+exynos-dpp-model = { package = "pure-exynos-dpp-model", path = "drivers/display/exynos-dpp/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailbox" }
