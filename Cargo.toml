@@ -481,6 +481,8 @@ members = [
   "drivers/platform/spmi-bitbang/model",
   "drivers/clock/s5910",
   "drivers/clock/s5910/model",
+  "drivers/power/cp-pmic",
+  "drivers/power/cp-pmic/model",
   "drivers/clock/exynos-cmu",
   "drivers/clock/exynos-cmu/model",
   "drivers/thermal/cp-thermal",
@@ -1110,6 +1112,8 @@ spmi-bitbang = { package = "pure-spmi-bitbang", path = "drivers/platform/spmi-bi
 spmi-bitbang-model = { package = "pure-spmi-bitbang-model", path = "drivers/platform/spmi-bitbang/model" }
 s5910 = { package = "pure-s5910", path = "drivers/clock/s5910" }
 s5910-model = { package = "pure-s5910-model", path = "drivers/clock/s5910/model" }
+cp-pmic = { package = "pure-cp-pmic", path = "drivers/power/cp-pmic" }
+cp-pmic-model = { package = "pure-cp-pmic-model", path = "drivers/power/cp-pmic/model" }
 exynos-cmu = { package = "pure-exynos-cmu", path = "drivers/clock/exynos-cmu" }
 exynos-cmu-model = { package = "pure-exynos-cmu-model", path = "drivers/clock/exynos-cmu/model" }
 cp-thermal = { package = "pure-cp-thermal", path = "drivers/thermal/cp-thermal" }
