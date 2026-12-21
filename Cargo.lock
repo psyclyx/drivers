@@ -4342,6 +4342,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-s2mpg14"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-acpm",
+ "pure-i2c-acpm-model",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-regulator",
+ "pure-rtc",
+ "pure-s2mpg14-model",
+ "pure-sim",
+ "pure-thermal",
+]
+
+[[package]]
+name = "pure-s2mpg14-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-rtc",
+ "pure-s2mpg14",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-sbwc"
 version = "0.1.0"
 dependencies = [

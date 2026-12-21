@@ -1,0 +1,26 @@
+[package]
+name = "pure-s2mpg14-model"
+description = "Device model for pure-s2mpg14"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "s2mpg14_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-s2mpg14"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+s2mpg14.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+rtc.workspace = true
+
+[lints]
+workspace = true
