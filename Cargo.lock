@@ -7124,6 +7124,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-st21nfc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-exynos-pinctrl",
+ "pure-exynos-pinctrl-model",
+ "pure-exynos-pmu",
+ "pure-exynos-pmu-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-iso7816",
+ "pure-nci",
+ "pure-nfc",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-sim",
+ "pure-st21nfc-model",
+ "pure-st54spi",
+ "pure-st54spi-model",
+ "pure-syscon",
+]
+
+[[package]]
+name = "pure-st21nfc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-nci",
+ "pure-sim",
+ "pure-st21nfc",
+]
+
+[[package]]
 name = "pure-st54spi"
 version = "0.1.0"
 dependencies = [
