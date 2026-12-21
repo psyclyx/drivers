@@ -1,0 +1,27 @@
+[package]
+name = "pure-qcom-smp2p-model"
+description = "Device model for pure-qcom-smp2p"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_smp2p_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-smp2p"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-smp2p.workspace = true
+qcom-ipcc.workspace = true
+qcom-ipcc-model.workspace = true
+qcom-smem.workspace = true
+qcom-smem-model.workspace = true
+
+[lints]
+workspace = true

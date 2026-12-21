@@ -3598,6 +3598,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-smp2p"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-ipcc",
+ "pure-qcom-ipcc-model",
+ "pure-qcom-lpm",
+ "pure-qcom-lpm-model",
+ "pure-qcom-mpm",
+ "pure-qcom-mpm-model",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-qcom-smp2p-model",
+ "pure-rpm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-smp2p-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-ipcc",
+ "pure-qcom-ipcc-model",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-qcom-smp2p",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-spmi"
 version = "0.1.0"
 dependencies = [

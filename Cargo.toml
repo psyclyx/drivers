@@ -281,6 +281,8 @@ members = [
   "drivers/platform/qcom-ipcc/model",
   "drivers/platform/qcom-smem",
   "drivers/platform/qcom-smem/model",
+  "drivers/platform/qcom-smp2p",
+  "drivers/platform/qcom-smp2p/model",
   "drivers/platform/qcom-glink",
   "drivers/platform/qcom-glink/model",
   "drivers/platform/qcom-qrtr",
@@ -712,6 +714,8 @@ qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
 qcom-ipcc-model = { package = "pure-qcom-ipcc-model", path = "drivers/platform/qcom-ipcc/model" }
 qcom-smem = { package = "pure-qcom-smem", path = "drivers/platform/qcom-smem" }
 qcom-smem-model = { package = "pure-qcom-smem-model", path = "drivers/platform/qcom-smem/model" }
+qcom-smp2p = { package = "pure-qcom-smp2p", path = "drivers/platform/qcom-smp2p" }
+qcom-smp2p-model = { package = "pure-qcom-smp2p-model", path = "drivers/platform/qcom-smp2p/model" }
 qcom-glink = { package = "pure-qcom-glink", path = "drivers/platform/qcom-glink" }
 qcom-glink-model = { package = "pure-qcom-glink-model", path = "drivers/platform/qcom-glink/model" }
 qcom-qrtr = { package = "pure-qcom-qrtr", path = "drivers/platform/qcom-qrtr" }

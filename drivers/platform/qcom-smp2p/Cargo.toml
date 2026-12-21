@@ -1,0 +1,41 @@
+[package]
+name = "pure-qcom-smp2p"
+description = "Qualcomm SMP2P signaling, edge events, restart handshakes and SMQ message queues"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_smp2p"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qcom-smem.workspace = true
+qcom-ipcc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-smp2p-model.workspace = true
+qcom-ipcc-model.workspace = true
+qcom-smem-model.workspace = true
+qcom-lpm.workspace = true
+qcom-lpm-model.workspace = true
+qcom-mpm.workspace = true
+qcom-mpm-model.workspace = true
+rpm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
