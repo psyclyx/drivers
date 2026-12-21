@@ -1,0 +1,40 @@
+[package]
+name = "pure-qcom-pdphy"
+description = "Qualcomm PMIC USB Power Delivery PHY over SPMI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_pdphy"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+spmi.workspace = true
+usb-pd.workspace = true
+charger.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-pdphy-model.workspace = true
+charger-model.workspace = true
+qcom-smb5.workspace = true
+qcom-smb5-model.workspace = true
+spmi-model.workspace = true
+qcom-spmi.workspace = true
+qcom-spmi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

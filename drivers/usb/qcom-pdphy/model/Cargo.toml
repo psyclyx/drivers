@@ -1,0 +1,29 @@
+[package]
+name = "pure-qcom-pdphy-model"
+description = "Device model for pure-qcom-pdphy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_pdphy_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-pdphy"
+
+[dependencies]
+hw.workspace = true
+qcom-pdphy.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+usb-pd.workspace = true
+charger-model.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true

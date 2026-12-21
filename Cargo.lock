@@ -6700,6 +6700,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-pdphy"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-charger-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-pdphy-model",
+ "pure-qcom-smb5",
+ "pure-qcom-smb5-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+ "pure-usb-pd",
+]
+
+[[package]]
+name = "pure-qcom-pdphy-model"
+version = "0.1.0"
+dependencies = [
+ "pure-charger-model",
+ "pure-hw",
+ "pure-qcom-pdphy",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+ "pure-usb-pd",
+]
+
+[[package]]
 name = "pure-qcom-pdr"
 version = "0.1.0"
 dependencies = [

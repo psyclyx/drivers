@@ -285,6 +285,8 @@ members = [
   "drivers/iio/qcom-vadc/model",
   "drivers/power/qcom-qg",
   "drivers/power/qcom-qg/model",
+  "drivers/usb/qcom-pdphy",
+  "drivers/usb/qcom-pdphy/model",
   "drivers/usb/max77759",
   "drivers/usb/max77759/model",
   "drivers/power/qcom-smb5",
@@ -1026,6 +1028,8 @@ qcom-vadc = { package = "pure-qcom-vadc", path = "drivers/iio/qcom-vadc" }
 qcom-vadc-model = { package = "pure-qcom-vadc-model", path = "drivers/iio/qcom-vadc/model" }
 qcom-qg = { package = "pure-qcom-qg", path = "drivers/power/qcom-qg" }
 qcom-qg-model = { package = "pure-qcom-qg-model", path = "drivers/power/qcom-qg/model" }
+qcom-pdphy = { package = "pure-qcom-pdphy", path = "drivers/usb/qcom-pdphy" }
+qcom-pdphy-model = { package = "pure-qcom-pdphy-model", path = "drivers/usb/qcom-pdphy/model" }
 max77759 = { package = "pure-max77759", path = "drivers/usb/max77759" }
 max77759-model = { package = "pure-max77759-model", path = "drivers/usb/max77759/model" }
 qcom-smb5 = { package = "pure-qcom-smb5", path = "drivers/power/qcom-smb5" }
