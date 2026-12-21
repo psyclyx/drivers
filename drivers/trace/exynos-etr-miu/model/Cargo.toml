@@ -1,0 +1,24 @@
+[package]
+name = "pure-exynos-etr-miu-model"
+description = "Device model for pure-exynos-etr-miu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_etr_miu_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-etr-miu"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-etr-miu.workspace = true
+usb.workspace = true
+
+[lints]
+workspace = true

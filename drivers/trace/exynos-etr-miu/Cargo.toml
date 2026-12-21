@@ -1,0 +1,36 @@
+[package]
+name = "pure-exynos-etr-miu"
+description = "Exynos ETR MIU trace to USB bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_etr_miu"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+usb.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-etr-miu-model.workspace = true
+coresight-tmc.workspace = true
+coresight-tmc-model.workspace = true
+dwc3.workspace = true
+dwc3-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
