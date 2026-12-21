@@ -1733,6 +1733,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-decon"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dsc",
+ "pure-dsi",
+ "pure-dsi-model",
+ "pure-exynos-decon-model",
+ "pure-exynos-dpp",
+ "pure-exynos-dpp-model",
+ "pure-exynos-dsim",
+ "pure-exynos-dsim-model",
+ "pure-exynos-pmu",
+ "pure-exynos-pmu-model",
+ "pure-fb",
+ "pure-gs-cm4",
+ "pure-gs-cm4-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-scanout",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+]
+
+[[package]]
+name = "pure-exynos-decon-model"
+version = "0.1.0"
+dependencies = [
+ "pure-exynos-decon",
+ "pure-hw",
+ "pure-scanout",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+]
+
+[[package]]
 name = "pure-exynos-dpp"
 version = "0.1.0"
 dependencies = [

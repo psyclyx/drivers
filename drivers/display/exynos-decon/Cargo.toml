@@ -1,0 +1,46 @@
+[package]
+name = "pure-exynos-decon"
+description = "Samsung Exynos DECON mixer, DSC, DQE and output controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_decon"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+dsc.workspace = true
+fb.workspace = true
+hw.workspace = true
+smccc.workspace = true
+scanout.workspace = true
+dsi.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+smccc-model.workspace = true
+exynos-pmu.workspace = true
+exynos-pmu-model.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-decon-model.workspace = true
+dsi-model.workspace = true
+exynos-dpp.workspace = true
+exynos-dpp-model.workspace = true
+gs-cm4.workspace = true
+gs-cm4-model.workspace = true
+exynos-dsim.workspace = true
+exynos-dsim-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

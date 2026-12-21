@@ -1,0 +1,26 @@
+[package]
+name = "pure-exynos-decon-model"
+description = "Device model for pure-exynos-decon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_decon_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-decon"
+
+[dependencies]
+hw.workspace = true
+smccc.workspace = true
+smccc-model.workspace = true
+sim.workspace = true
+exynos-decon.workspace = true
+scanout.workspace = true
+
+[lints]
+workspace = true
