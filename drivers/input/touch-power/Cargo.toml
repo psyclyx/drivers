@@ -1,0 +1,50 @@
+[package]
+name = "pure-touch-power"
+description = "Touchscreen GPIO, reset, interrupt and supply sequencer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "touch_power"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+gpio.workspace = true
+regulator.workspace = true
+touch.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+touch-power-model.workspace = true
+mdss-panel.workspace = true
+mdss-panel-model.workspace = true
+nt36672c.workspace = true
+nt36672c-model.workspace = true
+ili7807s.workspace = true
+ili7807s-model.workspace = true
+qcom-geni.workspace = true
+qcom-geni-model.workspace = true
+spi-model.workspace = true
+qcom-tlmm.workspace = true
+qcom-tlmm-model.workspace = true
+exynos-pinctrl.workspace = true
+exynos-pinctrl-model.workspace = true
+s2mpg14.workspace = true
+s2mpg14-model.workspace = true
+i2c-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
