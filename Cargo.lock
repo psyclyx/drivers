@@ -3089,6 +3089,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-rpm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-glink",
+ "pure-qcom-glink-model",
+ "pure-qcom-ipcc",
+ "pure-qcom-rpm-model",
+ "pure-rpm",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-rpm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-glink",
+ "pure-qcom-glink-model",
+ "pure-qcom-ipcc",
+ "pure-qcom-rpm",
+ "pure-rpm",
+ "pure-rpm-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-rpm-stats"
 version = "0.1.0"
 dependencies = [

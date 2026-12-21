@@ -299,6 +299,8 @@ members = [
   "drivers/platform/gs-slc/model",
   "drivers/media/qcom-cdm",
   "drivers/media/qcom-cdm/model",
+  "drivers/platform/qcom-rpm",
+  "drivers/platform/qcom-rpm/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
   "drivers/iommu/smmu-v2",
@@ -686,6 +688,8 @@ gs-slc = { package = "pure-gs-slc", path = "drivers/platform/gs-slc" }
 gs-slc-model = { package = "pure-gs-slc-model", path = "drivers/platform/gs-slc/model" }
 qcom-cdm = { package = "pure-qcom-cdm", path = "drivers/media/qcom-cdm" }
 qcom-cdm-model = { package = "pure-qcom-cdm-model", path = "drivers/media/qcom-cdm/model" }
+qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
+qcom-rpm-model = { package = "pure-qcom-rpm-model", path = "drivers/platform/qcom-rpm/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
