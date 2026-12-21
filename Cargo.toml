@@ -445,6 +445,8 @@ members = [
   "drivers/media/qcom-vidc/model",
   "drivers/security/qcom-qce",
   "drivers/security/qcom-qce/model",
+  "drivers/thermal/cp-thermal",
+  "drivers/thermal/cp-thermal/model",
   "drivers/misc/gs-chipid",
   "drivers/misc/gs-chipid/model",
   "drivers/interconnect/exynos-bts",
@@ -982,6 +984,8 @@ qcom-vidc = { package = "pure-qcom-vidc", path = "drivers/media/qcom-vidc" }
 qcom-vidc-model = { package = "pure-qcom-vidc-model", path = "drivers/media/qcom-vidc/model" }
 qcom-qce = { package = "pure-qcom-qce", path = "drivers/security/qcom-qce" }
 qcom-qce-model = { package = "pure-qcom-qce-model", path = "drivers/security/qcom-qce/model" }
+cp-thermal = { package = "pure-cp-thermal", path = "drivers/thermal/cp-thermal" }
+cp-thermal-model = { package = "pure-cp-thermal-model", path = "drivers/thermal/cp-thermal/model" }
 gs-chipid = { package = "pure-gs-chipid", path = "drivers/misc/gs-chipid" }
 gs-chipid-model = { package = "pure-gs-chipid-model", path = "drivers/misc/gs-chipid/model" }
 exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-bts" }

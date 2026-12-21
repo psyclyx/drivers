@@ -964,6 +964,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-cp-thermal"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cp-thermal-model",
+ "pure-hw",
+ "pure-thermal",
+]
+
+[[package]]
+name = "pure-cp-thermal-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cp-thermal",
+ "pure-hw",
+ "pure-thermal",
+]
+
+[[package]]
 name = "pure-cpif"
 version = "0.1.0"
 dependencies = [

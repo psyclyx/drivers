@@ -1,0 +1,23 @@
+[package]
+name = "pure-cp-thermal-model"
+description = "Device model for pure-cp-thermal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "cp_thermal_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-cp-thermal"
+
+[dependencies]
+hw.workspace = true
+cp-thermal.workspace = true
+thermal.workspace = true
+
+[lints]
+workspace = true
