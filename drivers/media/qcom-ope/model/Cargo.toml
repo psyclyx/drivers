@@ -1,0 +1,24 @@
+[package]
+name = "pure-qcom-ope-model"
+description = "Device model for pure-qcom-ope"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_ope_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-ope"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-ope.workspace = true
+csi2.workspace = true
+
+[lints]
+workspace = true
