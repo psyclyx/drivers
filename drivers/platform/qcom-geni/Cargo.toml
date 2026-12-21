@@ -1,0 +1,39 @@
+[package]
+name = "pure-qcom-geni"
+description = "Qualcomm QUPv3 GENI serial engine (SM4350)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_geni"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+dma.workspace = true
+spi.workspace = true
+uart.workspace = true
+i2c.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-gpi.workspace = true
+qcom-gpi-model.workspace = true
+qcom-geni-model.workspace = true
+spi-model.workspace = true
+i2c-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

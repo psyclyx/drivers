@@ -2744,6 +2744,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-geni"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dma",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-qcom-geni-model",
+ "pure-qcom-gpi",
+ "pure-qcom-gpi-model",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+ "pure-uart",
+]
+
+[[package]]
+name = "pure-qcom-geni-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-qcom-geni",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
 name = "pure-qcom-gpi"
 version = "0.1.0"
 dependencies = [
