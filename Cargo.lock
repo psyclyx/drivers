@@ -3850,6 +3850,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-slim-ngd"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dma",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-bam",
+ "pure-qcom-bam-model",
+ "pure-qcom-qrtr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+ "pure-slim-ngd-model",
+ "pure-slimbus",
+ "pure-slimbus-model",
+]
+
+[[package]]
+name = "pure-slim-ngd-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dma",
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-bam-model",
+ "pure-qmi",
+ "pure-sim",
+ "pure-slim-ngd",
+ "pure-slimbus",
+ "pure-slimbus-model",
+]
+
+[[package]]
 name = "pure-slimbus"
 version = "0.1.0"
 dependencies = [
