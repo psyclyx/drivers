@@ -433,6 +433,8 @@ members = [
   "drivers/platform/slim-ngd/model",
   "drivers/thermal/qcom-qmi-thermal",
   "drivers/thermal/qcom-qmi-thermal/model",
+  "drivers/timer/exynos-mct",
+  "drivers/timer/exynos-mct/model",
   "drivers/platform/qcom-memshare",
   "drivers/platform/qcom-memshare/model",
   "drivers/media/google-bigwave",
@@ -986,6 +988,8 @@ slim-ngd = { package = "pure-slim-ngd", path = "drivers/platform/slim-ngd" }
 slim-ngd-model = { package = "pure-slim-ngd-model", path = "drivers/platform/slim-ngd/model" }
 qcom-qmi-thermal = { package = "pure-qcom-qmi-thermal", path = "drivers/thermal/qcom-qmi-thermal" }
 qcom-qmi-thermal-model = { package = "pure-qcom-qmi-thermal-model", path = "drivers/thermal/qcom-qmi-thermal/model" }
+exynos-mct = { package = "pure-exynos-mct", path = "drivers/timer/exynos-mct" }
+exynos-mct-model = { package = "pure-exynos-mct-model", path = "drivers/timer/exynos-mct/model" }
 qcom-memshare = { package = "pure-qcom-memshare", path = "drivers/platform/qcom-memshare" }
 qcom-memshare-model = { package = "pure-qcom-memshare-model", path = "drivers/platform/qcom-memshare/model" }
 google-bigwave = { package = "pure-google-bigwave", path = "drivers/media/google-bigwave" }

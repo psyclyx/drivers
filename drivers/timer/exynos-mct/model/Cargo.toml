@@ -1,0 +1,23 @@
+[package]
+name = "pure-exynos-mct-model"
+description = "Device model for pure-exynos-mct"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_mct_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-mct"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-mct.workspace = true
+
+[lints]
+workspace = true
