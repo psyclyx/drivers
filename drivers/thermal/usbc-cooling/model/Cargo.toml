@@ -1,0 +1,25 @@
+[package]
+name = "pure-usbc-cooling-model"
+description = "Device model for pure-usbc-cooling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "usbc_cooling_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-usbc-cooling"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+usbc-cooling.workspace = true
+charger.workspace = true
+thermal.workspace = true
+
+[lints]
+workspace = true

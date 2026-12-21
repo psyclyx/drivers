@@ -553,6 +553,8 @@ members = [
   "drivers/interconnect/gs-ppc/model",
   "drivers/media/pablo-cmdq",
   "drivers/media/pablo-cmdq/model",
+  "drivers/thermal/usbc-cooling",
+  "drivers/thermal/usbc-cooling/model",
   "drivers/thermal/gs-cooling",
   "drivers/thermal/gs-cooling/model",
   "drivers/security/qtee-shmbridge",
@@ -1204,6 +1206,8 @@ gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
 gs-ppc-model = { package = "pure-gs-ppc-model", path = "drivers/interconnect/gs-ppc/model" }
 pablo-cmdq = { package = "pure-pablo-cmdq", path = "drivers/media/pablo-cmdq" }
 pablo-cmdq-model = { package = "pure-pablo-cmdq-model", path = "drivers/media/pablo-cmdq/model" }
+usbc-cooling = { package = "pure-usbc-cooling", path = "drivers/thermal/usbc-cooling" }
+usbc-cooling-model = { package = "pure-usbc-cooling-model", path = "drivers/thermal/usbc-cooling/model" }
 gs-cooling = { package = "pure-gs-cooling", path = "drivers/thermal/gs-cooling" }
 gs-cooling-model = { package = "pure-gs-cooling-model", path = "drivers/thermal/gs-cooling/model" }
 qtee-shmbridge = { package = "pure-qtee-shmbridge", path = "drivers/security/qtee-shmbridge" }

@@ -8050,6 +8050,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-usbc-cooling"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-gpio-model",
+ "pure-hw",
+ "pure-max77759",
+ "pure-max77759-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-thermal",
+ "pure-usbc-cooling-model",
+]
+
+[[package]]
+name = "pure-usbc-cooling-model"
+version = "0.1.0"
+dependencies = [
+ "pure-charger",
+ "pure-hw",
+ "pure-sim",
+ "pure-thermal",
+ "pure-usbc-cooling",
+]
+
+[[package]]
 name = "pure-uvc"
 version = "0.1.0"
 dependencies = [

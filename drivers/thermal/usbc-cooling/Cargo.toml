@@ -1,0 +1,39 @@
+[package]
+name = "pure-usbc-cooling"
+description = "USB Type-C thermal isolation and unplug hysteresis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "usbc_cooling"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+charger.workspace = true
+thermal.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+usbc-cooling-model.workspace = true
+gpio.workspace = true
+gpio-model.workspace = true
+max77759.workspace = true
+max77759-model.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
