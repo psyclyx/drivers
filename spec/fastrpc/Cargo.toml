@@ -1,0 +1,23 @@
+[package]
+name = "pure-fastrpc"
+description = "Qualcomm FastRPC scalar, message, shared memory and process service formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "fastrpc"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

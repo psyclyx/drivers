@@ -23,6 +23,48 @@ members = [
   "spec/nvme",
   "spec/mpi2",
   "spec/hda",
+  "spec/nci",
+  "spec/usb-pd",
+  "spec/dsc",
+  "spec/apr",
+  "spec/aoc-command",
+  "spec/qrtr",
+  "spec/qmi",
+  "spec/dp",
+  "spec/q6",
+  "spec/cdm",
+  "spec/wlan",
+  "spec/flatbuffers",
+  "spec/binary32",
+  "spec/protobuf",
+  "spec/qca-fw",
+  "spec/rpmh-stats",
+  "spec/jpeg",
+  "spec/mdt",
+  "spec/fastrpc",
+  "spec/uci",
+  "spec/vidc-hfi",
+  "spec/venus",
+  "spec/ipa",
+  "spec/cpif",
+  "spec/raw-ip",
+  "spec/qmap",
+  "spec/exynos-color",
+  "spec/trusty-ipc",
+  "spec/gcip",
+  "spec/binary64",
+  "spec/arm-mpidr",
+  "spec/mipi",
+  "spec/ect",
+  "spec/ect/model",
+  "spec/sbwc",
+  "spec/s10b",
+  "spec/qtee",
+  "spec/iso7816",
+  "spec/rpmb",
+  "spec/rpmb/model",
+  "spec/serial-audio",
+  "spec/afbc",
   # subsys
   "subsys/pci",
   "subsys/pci/model",
@@ -209,6 +251,48 @@ sff = { package = "pure-sff", path = "spec/sff" }
 nvme-spec = { package = "pure-nvme-spec", path = "spec/nvme" }
 mpi2 = { package = "pure-mpi2", path = "spec/mpi2" }
 hda-spec = { package = "pure-hda-spec", path = "spec/hda" }
+nci = { package = "pure-nci", path = "spec/nci" }
+usb-pd = { package = "pure-usb-pd", path = "spec/usb-pd" }
+dsc = { package = "pure-dsc", path = "spec/dsc" }
+apr = { package = "pure-apr", path = "spec/apr" }
+aoc-command = { package = "pure-aoc-command", path = "spec/aoc-command" }
+qrtr = { package = "pure-qrtr", path = "spec/qrtr" }
+qmi = { package = "pure-qmi", path = "spec/qmi" }
+dp = { package = "pure-dp", path = "spec/dp" }
+q6 = { package = "pure-q6", path = "spec/q6" }
+cdm = { package = "pure-cdm", path = "spec/cdm" }
+wlan = { package = "pure-wlan", path = "spec/wlan" }
+flatbuffers = { package = "pure-flatbuffers", path = "spec/flatbuffers" }
+binary32 = { package = "pure-binary32", path = "spec/binary32" }
+binary64 = { package = "pure-binary64", path = "spec/binary64" }
+protobuf = { package = "pure-protobuf", path = "spec/protobuf" }
+qca-fw = { package = "pure-qca-fw", path = "spec/qca-fw" }
+rpmh-stats = { package = "pure-rpmh-stats", path = "spec/rpmh-stats" }
+jpeg = { package = "pure-jpeg", path = "spec/jpeg" }
+mdt = { package = "pure-mdt", path = "spec/mdt" }
+fastrpc = { package = "pure-fastrpc", path = "spec/fastrpc" }
+uci = { package = "pure-uci", path = "spec/uci" }
+vidc-hfi = { package = "pure-vidc-hfi", path = "spec/vidc-hfi" }
+venus = { package = "pure-venus", path = "spec/venus" }
+ipa = { package = "pure-ipa", path = "spec/ipa" }
+cpif = { package = "pure-cpif", path = "spec/cpif" }
+raw-ip = { package = "pure-raw-ip", path = "spec/raw-ip" }
+qmap = { package = "pure-qmap", path = "spec/qmap" }
+exynos-color = { package = "pure-exynos-color", path = "spec/exynos-color" }
+trusty-ipc = { package = "pure-trusty-ipc", path = "spec/trusty-ipc" }
+gcip = { package = "pure-gcip", path = "spec/gcip" }
+arm-mpidr = { package = "pure-arm-mpidr", path = "spec/arm-mpidr" }
+mipi = { package = "pure-mipi", path = "spec/mipi" }
+ect = { package = "pure-ect", path = "spec/ect" }
+ect-model = { package = "pure-ect-model", path = "spec/ect/model" }
+sbwc = { package = "pure-sbwc", path = "spec/sbwc" }
+s10b = { package = "pure-s10b", path = "spec/s10b" }
+qtee = { package = "pure-qtee", path = "spec/qtee" }
+iso7816 = { package = "pure-iso7816", path = "spec/iso7816" }
+rpmb = { package = "pure-rpmb", path = "spec/rpmb" }
+rpmb-model = { package = "pure-rpmb-model", path = "spec/rpmb/model" }
+serial-audio = { package = "pure-serial-audio", path = "spec/serial-audio" }
+afbc = { package = "pure-afbc", path = "spec/afbc" }
 pci = { package = "pure-pci", path = "subsys/pci" }
 pci-model = { package = "pure-pci-model", path = "subsys/pci/model" }
 usb = { package = "pure-usb", path = "subsys/usb" }

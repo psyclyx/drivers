@@ -292,6 +292,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-afbc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+]
+
+[[package]]
 name = "pure-ahci"
 version = "0.1.0"
 dependencies = [
@@ -335,6 +343,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-aoc-command"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "pure-apic"
 version = "0.1.0"
 dependencies = [
@@ -353,6 +368,20 @@ dependencies = [
  "pure-apic",
  "pure-hw",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-apr"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "pure-arm-mpidr"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -399,6 +428,20 @@ dependencies = [
  "pure-mhi",
  "pure-mhi-model",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-binary32"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "pure-binary64"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -497,6 +540,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-cdm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+]
+
+[[package]]
+name = "pure-cpif"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-dp"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "pure-dsc"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "pure-dwc3"
 version = "0.1.0"
 dependencies = [
@@ -546,14 +619,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ect"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-ect-model",
+]
+
+[[package]]
+name = "pure-ect-model"
+version = "0.1.0"
+dependencies = [
+ "pure-ect",
+]
+
+[[package]]
 name = "pure-eth"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-exynos-color"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+]
+
+[[package]]
+name = "pure-fastrpc"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-fb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-flatbuffers"
 version = "0.1.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
-name = "pure-fb"
+name = "pure-gcip"
 version = "0.1.0"
 dependencies = [
  "criterion",
@@ -977,6 +1098,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ipa"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-ipmi"
 version = "0.1.0"
 dependencies = [
@@ -996,6 +1125,14 @@ dependencies = [
  "pure-hw",
  "pure-ipmi",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-iso7816"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
 ]
 
 [[package]]
@@ -1046,7 +1183,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-jpeg"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-libie"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-mdt"
 version = "0.1.0"
 dependencies = [
  "proptest",
@@ -1120,6 +1274,15 @@ dependencies = [
  "pure-hw",
  "pure-mhi",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-mipi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
 ]
 
 [[package]]
@@ -1199,6 +1362,13 @@ dependencies = [
  "pure-hw",
  "pure-mt76",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-nci"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -1354,6 +1524,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-protobuf"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "pure-q6"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "pure-qca-fw"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-qmap"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-qmi"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "pure-qrtr"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "pure-qtee"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-r8169"
 version = "0.1.0"
 dependencies = [
@@ -1377,10 +1599,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-raw-ip"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-eth",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-realtek"
 version = "0.1.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "pure-rpmb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-rpmb-model",
+]
+
+[[package]]
+name = "pure-rpmb-model"
+version = "0.1.0"
+dependencies = [
+ "pure-rpmb",
+]
+
+[[package]]
+name = "pure-rpmh-stats"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
 ]
 
 [[package]]
@@ -1460,6 +1715,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-s10b"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-sbwc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-scsi"
 version = "0.1.0"
 dependencies = [
@@ -1495,6 +1768,13 @@ dependencies = [
  "pure-hw",
  "pure-sdhci",
  "pure-sim",
+]
+
+[[package]]
+name = "pure-serial-audio"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -1689,6 +1969,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-trusty-ipc"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "pure-uart8250"
 version = "0.1.0"
 dependencies = [
@@ -1707,6 +1994,13 @@ dependencies = [
  "pure-hw",
  "pure-sim",
  "pure-uart8250",
+]
+
+[[package]]
+name = "pure-uci"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -1789,6 +2083,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-usb-pd"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "pure-usb-uas"
 version = "0.1.0"
 dependencies = [
@@ -1828,6 +2129,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-venus"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-vidc-hfi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-virtio"
 version = "0.1.0"
 dependencies = [
@@ -1850,6 +2169,14 @@ dependencies = [
  "pure-scsi-model",
  "pure-sim",
  "pure-virtio",
+]
+
+[[package]]
+name = "pure-wlan"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "pure-hw",
 ]
 
 [[package]]

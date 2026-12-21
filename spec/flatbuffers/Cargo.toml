@@ -1,0 +1,20 @@
+[package]
+name = "pure-flatbuffers"
+description = "Checked, allocation-free FlatBuffers tables and vectors for firmware protocols"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "flatbuffers"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

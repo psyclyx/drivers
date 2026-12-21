@@ -1,0 +1,21 @@
+[package]
+name = "pure-ect-model"
+description = "Synthetic ECT images for clock and thermal models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ect_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-ect"
+
+[dependencies]
+ect.workspace = true
+
+[lints]
+workspace = true

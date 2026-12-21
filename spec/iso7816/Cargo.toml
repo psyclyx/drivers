@@ -1,0 +1,23 @@
+[package]
+name = "pure-iso7816"
+description = "ISO 7816 APDU and T=1 block codecs with answer-to-reset parsing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "iso7816"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "pure-dp"
+description = "DisplayPort 8b/10b links, DPCD, AUX and Alt Mode codecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dp"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

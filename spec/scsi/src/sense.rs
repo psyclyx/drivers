@@ -87,6 +87,8 @@ pub mod asc {
     pub const LBA_OUT_OF_RANGE: u8 = 0x21;
     /// INVALID FIELD IN CDB.
     pub const INVALID_FIELD_IN_CDB: u8 = 0x24;
+    /// Invalid field in a parameter list.
+    pub const INVALID_FIELD_IN_PARAMETER_LIST: u8 = 0x26;
     /// LOGICAL UNIT NOT SUPPORTED.
     pub const LUN_NOT_SUPPORTED: u8 = 0x25;
     /// NOT READY TO READY CHANGE, MEDIUM MAY HAVE CHANGED.

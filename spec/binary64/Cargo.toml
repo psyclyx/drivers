@@ -1,0 +1,20 @@
+[package]
+name = "pure-binary64"
+description = "Integer conversion of IEEE 754 binary64 fields"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "binary64"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

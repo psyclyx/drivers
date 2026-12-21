@@ -27,7 +27,7 @@ scenarios, where the aarch64 frame's checksum matches a QEMU `screendump`
 | `struct drm_rect`: intersect, translate, union, contains, `drm_atomic_helper_damage_merged` | `rect.rs` |
 | `Geometry` (width, height, stride, format; validated once so every pixel offset is in bounds), `Surface`/`SurfaceRef` over the caller's bytes, `drm_fb_clip_offset` | `surface.rs` |
 | `cfb_fillrect` (`ROP_COPY`, `ROP_XOR`), `cfb_copyarea` (overlap-safe), `cfb_imageblit` for 1-bit images (fg/bg), `drm_fb_memcpy`, `drm_fb_xrgb8888_to_*` (damage blit with conversion), `drm_fb_swab`; all clipped | `draw.rs` |
-| EDID base block: `drm_edid_header_is_valid` score, block checksum, PNP id, product, serial, date, size, extension count, established timings, descriptors (`drm_mode_detailed` → `Mode` with Linux's sync fix-ups and rejections, monitor name/serial/string, range limits), standard timings (`drm_mode_std` size rule), `drm_mode_vrefresh` | `edid.rs` |
+| EDID base block: `drm_edid_header_is_valid` score, block checksum, PNP id, product, serial, date, size, extension count, established timings, descriptors (`drm_mode_detailed` → `Mode` with Linux's sync fix-ups and rejections, monitor name/serial/string, range limits), standard timings (`drm_mode_std` size rule), `drm_mode_vrefresh`, `Mode::valid_raster` checks active and sync intervals | `edid.rs` |
 
 ### Linux files covered
 
@@ -78,7 +78,7 @@ destination rectangle it touched, so a caller can turn it into damage.
 | `rect` | T3 | Kani `rect_intersect_is_set_intersection`, `rect_union_contains_both` (all `i32`); proptest `rect_algebra`; saturation unit tests |
 | `surface::Geometry` | T3 | Kani `geometry_offsets_{xrgb8888_1080p,rgb888_4k,rgb565_2k}_stride` (any width, height and pixel: bytes in bounds, `size == height * stride`); proptest `geometry_offsets_in_bounds` over every `u32` width/height/stride and format |
 | `draw` | T1 | proptests against a per-pixel model on random geometries (every format, padded strides, rectangles off every edge, random backing bytes so padding is checked untouched): `fill_matches_model` (copy and XOR), `copy_area_matches_model` (overlaps in all directions), `blit_mono_matches_model`, `blit_converts_like_linux` (every destination, unsupported ones rejected), `same_format_blit_is_memcpy`; unit tests |
-| `edid` | T3 | Kani `detailed_timing_is_ordered` (every 18-byte descriptor: no overflow, sync inside total), `standard_timing_bounds`; proptests `detailed_timing_roundtrip` (against an encoder), `any_block_decodes_without_panicking`; a QEMU-shaped sample block |
+| `edid` | T3 | Kani `detailed_timing_is_ordered` (every accepted descriptor has a valid raster and no overflow), `standard_timing_bounds`; proptests `detailed_timing_roundtrip` (against an encoder), `any_block_decodes_without_panicking`; a QEMU-shaped sample block |
 | Whole stack | T2+ | drawn into QEMU VRAM (aarch64 `bochs-display`, x86 `VGA`) and read back; the aarch64 frame's FNV-1a equals the QEMU `screendump`'s |
 
 Counts: 20 unit tests, 11 property tests; `scripts/kani.sh -p pure-fb` runs

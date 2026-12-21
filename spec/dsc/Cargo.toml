@@ -1,0 +1,20 @@
+[package]
+name = "pure-dsc"
+description = "VESA DSC picture parameter sets and RGB rate control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dsc"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

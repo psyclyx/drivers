@@ -168,6 +168,7 @@ fn rect_union_contains_both() {
 fn detailed_timing_is_ordered() {
     let b: [u8; 18] = kani::any();
     if let Some(m) = decode_detailed(&b) {
+        assert!(m.valid_raster());
         assert!(m.hdisplay >= 64 && m.vdisplay >= 64);
         assert!(m.hdisplay < m.hsync_start || m.hsync_start == m.hdisplay);
         assert!(m.hsync_start < m.hsync_end);

@@ -27,6 +27,8 @@ pub mod opcode {
     pub const WRITE_10: u8 = 0x2a;
     /// SYNCHRONIZE CACHE (10).
     pub const SYNCHRONIZE_CACHE: u8 = 0x35;
+    /// UNMAP.
+    pub const UNMAP: u8 = 0x42;
     /// MODE SENSE (10).
     pub const MODE_SENSE_10: u8 = 0x5a;
     /// READ (16).
@@ -41,6 +43,10 @@ pub mod opcode {
     pub const SAI_READ_CAPACITY_16: u8 = 0x10;
     /// REPORT LUNS.
     pub const REPORT_LUNS: u8 = 0xa0;
+    /// SECURITY PROTOCOL IN.
+    pub const SECURITY_PROTOCOL_IN: u8 = 0xa2;
+    /// SECURITY PROTOCOL OUT.
+    pub const SECURITY_PROTOCOL_OUT: u8 = 0xb5;
     /// ATA PASS-THROUGH (12).
     pub const ATA_12: u8 = 0xa1;
     /// ATA PASS-THROUGH (16).
@@ -150,6 +156,17 @@ impl Command {
         let a = alloc.to_be_bytes();
         Self {
             cdb: cdb6([opcode::INQUIRY, 0, 0, a[0], a[1], 0]),
+            direction: Direction::In,
+            data_len: alloc as u32,
+        }
+    }
+
+    /// INQUIRY with EVPD, one Vital Product Data page. SPC-4 6.6.
+    #[must_use]
+    pub const fn inquiry_page(page: u8, alloc: u16) -> Self {
+        let a = alloc.to_be_bytes();
+        Self {
+            cdb: cdb6([opcode::INQUIRY, 1, page, a[0], a[1], 0]),
             direction: Direction::In,
             data_len: alloc as u32,
         }
@@ -368,6 +385,70 @@ impl Command {
         }
     }
 
+    /// START STOP UNIT with an explicit power condition in byte four.
+    /// The caller selects a condition supported by the target.
+    #[must_use]
+    pub const fn start_stop_power(condition: u8) -> Option<Self> {
+        if condition > 0xf {
+            return None;
+        }
+        Some(Self {
+            cdb: cdb6([opcode::START_STOP, 0, 0, 0, condition << 4, 0]),
+            direction: Direction::None,
+            data_len: 0,
+        })
+    }
+
+    /// UNMAP (SBC-3), with a parameter list length in bytes.
+    /// See [`crate::unmap::Plan`] for a checked parameter list.
+    #[must_use]
+    pub const fn unmap(bytes: u16) -> Self {
+        let [hi, lo] = bytes.to_be_bytes();
+        Self {
+            cdb: cdb10([opcode::UNMAP, 0, 0, 0, 0, 0, 0, hi, lo, 0]),
+            direction: Direction::Out,
+            data_len: bytes as u32,
+        }
+    }
+
+    /// SECURITY PROTOCOL IN (SPC-4). Length in bytes, INC_512 clear.
+    #[must_use]
+    pub const fn security_protocol_in(protocol: u8, specific: u16, bytes: u32) -> Self {
+        Self::security(
+            opcode::SECURITY_PROTOCOL_IN,
+            Direction::In,
+            protocol,
+            specific,
+            bytes,
+        )
+    }
+    /// SECURITY PROTOCOL OUT (SPC-4). Length in bytes, INC_512 clear.
+    #[must_use]
+    pub const fn security_protocol_out(protocol: u8, specific: u16, bytes: u32) -> Self {
+        Self::security(
+            opcode::SECURITY_PROTOCOL_OUT,
+            Direction::Out,
+            protocol,
+            specific,
+            bytes,
+        )
+    }
+    const fn security(
+        op: u8,
+        direction: Direction,
+        protocol: u8,
+        specific: u16,
+        bytes: u32,
+    ) -> Self {
+        let [hi, lo] = specific.to_be_bytes();
+        let [a, b, c, d] = bytes.to_be_bytes();
+        Self {
+            cdb: cdb16([op, protocol, hi, lo, 0, 0, a, b, c, d, 0, 0, 0, 0, 0, 0]).truncated(12),
+            direction,
+            data_len: bytes,
+        }
+    }
+
     /// PREVENT ALLOW MEDIUM REMOVAL (SBC-3 5.9) (Linux `scsi_set_medium_removal`).
     #[must_use]
     pub const fn prevent_allow_medium_removal(prevent: bool) -> Self {
@@ -473,6 +554,9 @@ impl Cdb {
             opcode::SERVICE_ACTION_IN_16 if b[1] & 0x1f == opcode::SAI_READ_CAPACITY_16 => {
                 Some(u32::from_be_bytes([b[10], b[11], b[12], b[13]]))
             }
+            opcode::SECURITY_PROTOCOL_IN if b[4] & 0x80 == 0 => {
+                Some(u32::from_be_bytes([b[6], b[7], b[8], b[9]]))
+            }
             opcode::REPORT_LUNS => Some(u32::from_be_bytes([b[6], b[7], b[8], b[9]])),
             _ => None,
         }
@@ -482,6 +566,27 @@ impl Cdb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn security_protocol_and_explicit_power_conditions() {
+        let cmd = Command::security_protocol_out(0xec, 0x0201, 0x800);
+        assert_eq!(
+            cmd.cdb.as_bytes(),
+            &[0xb5, 0xec, 2, 1, 0, 0, 0, 0, 8, 0, 0, 0]
+        );
+        assert_eq!(cmd.direction, Direction::Out);
+        let cmd = Command::security_protocol_in(0xec, 0x0001, 0x200);
+        assert_eq!(
+            cmd.cdb.as_bytes(),
+            &[0xa2, 0xec, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0]
+        );
+        assert_eq!(cmd.direction, Direction::In);
+        assert_eq!(cmd.cdb.allocation_length(), Some(512));
+        assert_eq!(
+            Command::start_stop_power(3).unwrap().cdb.as_bytes(),
+            &[0x1b, 0, 0, 0, 0x30, 0]
+        );
+        assert!(Command::start_stop_power(16).is_none());
+    }
     use proptest::prelude::*;
 
     #[test]

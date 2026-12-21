@@ -1,0 +1,21 @@
+[package]
+name = "pure-rpmb-model"
+description = "Device model for pure-rpmb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rpmb_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-rpmb"
+
+[dependencies]
+rpmb.workspace = true
+
+[lints]
+workspace = true

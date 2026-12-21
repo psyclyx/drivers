@@ -1,0 +1,20 @@
+[package]
+name = "pure-q6"
+description = "Qualcomm AVS core, AFE, ADM, ASM and voice service payloads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "q6"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -37,6 +37,48 @@ impl Lun {
     }
 }
 
+/// Invalid or incomplete REPORT LUNS result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportError {
+    /// Invalid byte count or unrepresentable response length.
+    Length,
+    /// Device returned fewer bytes than its directory advertises.
+    Truncated,
+    /// Caller needs this many output entries.
+    Capacity(usize),
+}
+
+/// Validate the eight-byte header and copy a complete REPORT LUNS list
+/// into caller storage. Pass the number of bytes actually transferred
+/// so a short transfer cannot expose stale entries in the DMA buffer.
+pub fn report<B: hw::ByteSource + ?Sized>(
+    src: &B,
+    received: usize,
+    entries: &mut [Lun],
+) -> Result<usize, ReportError> {
+    if received > src.len() {
+        return Err(ReportError::Length);
+    }
+    if received < 8 {
+        return Err(ReportError::Truncated);
+    }
+    let len = u32::from_be_bytes(src.array_at(0)) as usize;
+    if !len.is_multiple_of(8) {
+        return Err(ReportError::Length);
+    }
+    let count = len / 8;
+    if count > entries.len() {
+        return Err(ReportError::Capacity(count));
+    }
+    if len > received - 8 {
+        return Err(ReportError::Truncated);
+    }
+    for (i, out) in entries[..count].iter_mut().enumerate() {
+        *out = Lun(src.array_at((i + 1) * 8));
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::Lun;
@@ -47,6 +89,24 @@ mod tests {
         fn roundtrip(l: u64) {
             prop_assert_eq!(Lun::from_u64(l).to_u64(), l);
         }
+    }
+    #[test]
+    fn report_never_uses_untransferred_tail() {
+        use super::{ReportError, report};
+        let mut b = [0; 24];
+        b[3] = 16;
+        b[9] = 7;
+        b[16] = 0xc1;
+        b[17] = 0x44;
+        let mut out = [Lun([99; 8]); 3];
+        assert_eq!(report(&b, 23, &mut out), Err(ReportError::Truncated));
+        assert_eq!(report(&b, 24, &mut out[..1]), Err(ReportError::Capacity(2)));
+        assert_eq!(out, [Lun([99; 8]); 3]);
+        assert_eq!(report(&b, 24, &mut out), Ok(2));
+        assert_eq!([out[0].to_u64(), out[1].to_u64()], [7, 0xc144]);
+        assert_eq!(out[2], Lun([99; 8]));
+        b[3] = 7;
+        assert_eq!(report(&b, 24, &mut out), Err(ReportError::Length));
     }
     #[test]
     fn simple_lun_is_byte_one() {

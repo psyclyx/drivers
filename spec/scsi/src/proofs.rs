@@ -92,3 +92,113 @@ fn lun_and_status_roundtrip() {
     let s: u8 = kani::any();
     assert_eq!(Status::from_raw(s).raw(), s);
 }
+
+#[kani::proof]
+fn security_protocol_fields() {
+    let protocol: u8 = kani::any();
+    let specific: u16 = kani::any();
+    let len: u32 = kani::any();
+    let input = Command::security_protocol_in(protocol, specific, len);
+    let output = Command::security_protocol_out(protocol, specific, len);
+    assert_eq!(input.cdb.opcode(), 0xa2);
+    assert_eq!(output.cdb.opcode(), 0xb5);
+    assert_eq!(input.cdb.len, 12);
+    assert_eq!(output.cdb.len, 12);
+    assert_eq!(input.cdb.allocation_length(), Some(len));
+    assert_eq!(output.cdb.allocation_length(), None);
+    let b = output.cdb.bytes;
+    assert_eq!(b[1], protocol);
+    assert_eq!(u16::from_be_bytes([b[2], b[3]]), specific);
+    assert_eq!(u32::from_be_bytes([b[6], b[7], b[8], b[9]]), len);
+    assert_eq!(b[4], 0);
+    assert_eq!(output.data_len, len);
+}
+#[kani::proof]
+fn unmap_extent_and_bound() {
+    let extent = crate::unmap::Extent {
+        lba: kani::any(),
+        blocks: kani::any(),
+    };
+    let capacity: u64 = kani::any();
+    assert_eq!(crate::unmap::Extent::decode(&extent.bytes()), extent);
+    let end = u128::from(extent.lba) + u128::from(extent.blocks);
+    assert_eq!(
+        extent.fits(capacity),
+        extent.blocks != 0 && end <= u128::from(capacity)
+    );
+}
+
+#[kani::proof]
+fn vpd_discard_requires_complete_limits() {
+    let mut page = [0u8; 64];
+    let sent: u8 = kani::any();
+    let length: u16 = kani::any();
+    let blocks: u32 = kani::any();
+    let count: u32 = kani::any();
+    let word: u32 = kani::any();
+    page[1] = crate::vpd::BLOCK_LIMITS;
+    page[2..4].copy_from_slice(&length.to_be_bytes());
+    page[20..24].copy_from_slice(&blocks.to_be_bytes());
+    page[24..28].copy_from_slice(&count.to_be_bytes());
+    page[32..36].copy_from_slice(&word.to_be_bytes());
+    let parsed = crate::vpd::BlockLimits::parse(&page, usize::from(sent)).and_then(|p| p.unmap);
+    assert_eq!(
+        parsed.is_some(),
+        sent == 64 && length >= 60 && blocks > 0 && count > 0
+    );
+    if let Some(p) = parsed {
+        assert_eq!(p.blocks, blocks);
+        assert_eq!(p.descriptors, count);
+        assert_eq!(
+            p.alignment,
+            (word >= 0x8000_0000).then_some(word & 0x7fff_ffff)
+        );
+    }
+}
+
+/// Any accepted suffix takes a nonempty, representable command.
+/// The remaining span has the same ending LBA, so the same property
+/// holds for every subsequent command.
+#[kani::proof]
+fn transfer_chunk_bounds() {
+    use crate::transfer::{Limits, Operation};
+    let shift = 9 + u32::from(kani::any::<u8>() & 3);
+    let block_len = 1u32 << shift;
+    let blocks: u64 = kani::any();
+    let maximum: u32 = kani::any();
+    let transport: u32 = kani::any();
+    let op = if kani::any() {
+        Operation::Read
+    } else {
+        Operation::Write
+    };
+    let fua = kani::any();
+    let lba: u64 = kani::any();
+    let bytes: u64 = kani::any();
+    let limits = Limits {
+        capacity: Capacity { blocks, block_len },
+        maximum,
+    };
+    let plan = limits.plan(op, lba, bytes, transport, fua);
+    let count = bytes >> shift;
+    let valid = bytes != 0
+        && count << shift == bytes
+        && lba < blocks
+        && count <= blocks - lba
+        && transport >= block_len;
+    assert_eq!(plan.is_ok(), valid);
+    if let Ok(mut p) = plan {
+        assert_eq!(p.remaining(), count);
+        let c = p.next().unwrap();
+        let n = c.cdb.blocks().unwrap();
+        assert!(n > 0);
+        assert!(maximum == 0 || n <= maximum);
+        assert!(n <= transport >> shift);
+        assert_eq!(c.cdb.lba(), Some(lba));
+        assert_eq!(c.cdb.fua(), fua);
+        assert_eq!(c.data_len, n << shift);
+        assert!(c.data_len <= transport);
+        assert_eq!(lba + u64::from(n) + p.remaining(), lba + count);
+        assert!(lba + count <= blocks);
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "pure-rpmh-stats"
+description = "Qualcomm RPMh subsystem sleep statistics records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rpmh_stats"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

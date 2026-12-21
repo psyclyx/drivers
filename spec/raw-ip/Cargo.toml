@@ -1,0 +1,24 @@
+[package]
+name = "pure-raw-ip"
+description = "Raw IPv4 and IPv6 offload headers, scatter checksums and TCP or UDP segmentation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "raw_ip"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+eth.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

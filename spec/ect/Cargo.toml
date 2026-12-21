@@ -1,0 +1,21 @@
+[package]
+name = "pure-ect"
+description = "Samsung Exynos characteristic table reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ect"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+ect-model.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

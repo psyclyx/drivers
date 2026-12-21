@@ -1,0 +1,20 @@
+[package]
+name = "pure-usb-pd"
+description = "USB Power Delivery 2.0 and 3.0 messages, extended chunks and source contracts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "usb_pd"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

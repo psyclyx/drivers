@@ -16,9 +16,12 @@
 //!
 //! | Module | Contents |
 //! |--------|----------|
-//! | [`cdb`] | Opcodes and CDB builders: TEST UNIT READY, INQUIRY, REQUEST SENSE, READ CAPACITY (10)/(16), READ/WRITE (10)/(16), SYNCHRONIZE CACHE (10), MODE SENSE (6)/(10), START STOP UNIT, PREVENT ALLOW MEDIUM REMOVAL, REPORT LUNS; each with its data direction and length |
+//! | [`cdb`] | Opcodes and CDB builders: TEST UNIT READY, INQUIRY, REQUEST SENSE, READ CAPACITY (10)/(16), READ/WRITE (10)/(16), SYNCHRONIZE CACHE (10), MODE SENSE (6)/(10), START STOP UNIT, PREVENT ALLOW MEDIUM REMOVAL, REPORT LUNS, UNMAP and SECURITY PROTOCOL IN/OUT; each with its data direction and length |
 //! | [`sense`] | Sense keys, `scsi_normalize_sense`, `scsi_sense_desc_find`, fixed-format sense construction |
 //! | [`inquiry`] | Standard INQUIRY data |
+//! | [`vpd`] | Supported pages, Block Limits and Logical Block Provisioning |
+//! | [`transfer`] | Capacity and length checked READ/WRITE sequences |
+//! | [`unmap`] | Checked UNMAP lists and per-command limits |
 //! | [`capacity`] | READ CAPACITY (10) and (16) parameter data |
 //! | [`mode`] | MODE SENSE (6)/(10) headers, the write-protect bit, the Caching page |
 //! | [`status`] | SAM status codes |
@@ -26,8 +29,8 @@
 //!
 //! ## Who owns what
 //!
-//! Nothing here owns anything: every type is `Copy` data and every function
-//! is pure. A transport builds a [`cdb::Command`], moves its bytes into
+//! All codecs operate on values. A transfer plan owns a cursor, with no
+//! data buffer or transport. A transport builds a [`cdb::Command`], moves its bytes into
 //! whatever wrapper its protocol wants, and hands the device's reply to the
 //! decoders.
 //!
@@ -58,6 +61,9 @@ pub mod lun;
 pub mod mode;
 pub mod sense;
 pub mod status;
+pub mod transfer;
+pub mod unmap;
+pub mod vpd;
 
 #[cfg(kani)]
 mod proofs;

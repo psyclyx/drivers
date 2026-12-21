@@ -14,7 +14,7 @@ name = "eth"
 role = "spec"
 
 [dependencies]
-# none: pure codecs over bytes
+hw.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

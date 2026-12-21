@@ -324,3 +324,131 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn unmap_validates_all_descriptors_before_mutating_one_lun() {
+    use scsi::unmap::{Extent, Plan};
+    let mut m = quiet(ModelConfig {
+        blocks: 8,
+        block_len: 512,
+        luns: 2,
+        ..ModelConfig::default()
+    });
+    m.set_unmap(Some(scsi::unmap::Limits {
+        blocks: 5,
+        descriptors: 2,
+        granularity: 1,
+        alignment: Some(0),
+    }));
+    m.store_mut(0).fill(7);
+    m.store_mut(1).fill(8);
+    let ranges = [Extent { lba: 1, blocks: 3 }, Extent { lba: 6, blocks: 2 }];
+    let plan = Plan::new(&ranges, 8).unwrap();
+    let mut data = [0; 40];
+    plan.encode(&mut data).unwrap();
+    let cmd = plan.command();
+    assert_eq!(m.data_out_len(cmd.cdb.as_bytes()), 40);
+    data[31] = 7;
+    assert_eq!(run(&mut m, 1, cmd, &data).status, Status::CheckCondition);
+    assert_eq!(m.store(1), [8; 4096]);
+    data[31] = 6;
+    assert_eq!(run(&mut m, 1, cmd, &data).status, Status::Good);
+    assert_eq!(m.store(0), [7; 4096]);
+    for (i, sector) in m.store(1).as_chunks::<512>().0.iter().enumerate() {
+        assert_eq!(sector, &[if matches!(i,1..=3|6..=7) { 0 } else { 8 }; 512]);
+    }
+}
+
+#[test]
+fn advertised_discard_limits_are_enforced_before_modifying_any_sector() {
+    use scsi::{
+        unmap::{Extent, Limits, Plan},
+        vpd::{self, BlockLimits, Provisioning},
+    };
+    let mut m = quiet(ModelConfig {
+        blocks: 6,
+        ..ModelConfig::default()
+    });
+    let limits = Limits {
+        blocks: 4,
+        descriptors: 2,
+        granularity: 2,
+        alignment: Some(1),
+    };
+    let ranges = [Extent { lba: 0, blocks: 3 }, Extent { lba: 3, blocks: 2 }];
+    let plan = Plan::new(&ranges, 6).unwrap();
+    let mut data = [0; 40];
+    plan.encode(&mut data).unwrap();
+    assert_eq!(
+        run(&mut m, 0, plan.command(), &data).status,
+        Status::CheckCondition
+    );
+    m.set_unmap(Some(limits));
+    let cap = run(&mut m, 0, Command::read_capacity16(32), &[]);
+    let cap = ReadCapacity16::parse(&cap.data[..]).unwrap();
+    assert!(cap.lbpme && cap.lbprz);
+    let mut fetch = |page| run(&mut m, 0, Command::inquiry_page(page, 260), &[]).data;
+    let list = fetch(vpd::SUPPORTED);
+    assert_eq!(
+        vpd::supported(&list[..], list.len(), vpd::BLOCK_LIMITS),
+        Some(true)
+    );
+    let b0 = fetch(vpd::BLOCK_LIMITS);
+    let b2 = fetch(vpd::PROVISIONING);
+    let blk = BlockLimits::parse(&b0[..], b0.len()).unwrap();
+    let p = Provisioning::parse(&b2[..], b2.len()).unwrap();
+    assert_eq!(vpd::discard(cap, blk, Some(p)), Some(limits));
+    assert_eq!(vpd::discard(cap, blk, None), Some(limits));
+    assert_eq!(
+        vpd::discard(cap, blk, Some(Provisioning { unmap: false, ..p })),
+        None
+    );
+    m.store_mut(0).fill(8);
+    assert_eq!(
+        run(&mut m, 0, plan.command(), &data).status,
+        Status::CheckCondition
+    );
+    assert!(m.store(0).iter().all(|b| *b == 8));
+}
+
+#[test]
+fn maximum_read_and_write_length_is_independent_of_unmap() {
+    use scsi::vpd::{self, BlockLimits};
+    let mut m = quiet(ModelConfig {
+        blocks: 8,
+        ..ModelConfig::default()
+    });
+    m.set_max_blocks(2);
+    let mut page = |p| run(&mut m, 0, Command::inquiry_page(p, 64), &[]).data;
+    let list = page(vpd::SUPPORTED);
+    assert_eq!(
+        vpd::supported(&list[..], list.len(), vpd::BLOCK_LIMITS),
+        Some(true)
+    );
+    assert_eq!(
+        vpd::supported(&list[..], list.len(), vpd::PROVISIONING),
+        Some(false)
+    );
+    let raw = page(vpd::BLOCK_LIMITS);
+    let limits = BlockLimits::parse(&raw[..], raw.len()).unwrap();
+    assert_eq!(limits.maximum, 2);
+    assert_eq!(limits.unmap, None);
+    let write = Command::write16(0, 3, false, BL);
+    let read = Command::read10(0, 3, false, BL);
+    let data = [4; 3 * BL as usize];
+    for c in [read, write] {
+        assert_eq!(
+            run(&mut m, 0, c, &data).asc_ascq(),
+            Some((asc::INVALID_FIELD_IN_CDB, 0))
+        );
+    }
+    assert!(
+        run(&mut m, 0, Command::read16(0, 2, false, BL), &[])
+            .data
+            .iter()
+            .all(|&b| b == 0)
+    );
+    m.set_max_blocks(0);
+    assert!(run(&mut m, 0, write, &data).is_good());
+    assert_eq!(run(&mut m, 0, read, &[]).data, data);
+}

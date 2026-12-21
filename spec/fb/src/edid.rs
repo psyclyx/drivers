@@ -95,6 +95,18 @@ pub struct Mode {
 }
 
 impl Mode {
+    /// Both axes have a visible area and a nonempty sync pulse inside
+    /// the blanking interval. Either porch may be zero. Clock and
+    /// interlace restrictions depend on the destination interface.
+    #[must_use]
+    pub const fn valid_raster(&self) -> bool {
+        const fn ordered(active: u16, start: u16, end: u16, total: u16) -> bool {
+            active > 0 && active <= start && start < end && end <= total
+        }
+        ordered(self.hdisplay, self.hsync_start, self.hsync_end, self.htotal)
+            && ordered(self.vdisplay, self.vsync_start, self.vsync_end, self.vtotal)
+    }
+
     /// `drm_mode_vrefresh()`: refresh in Hz, rounded to nearest; 0 when the
     /// totals are zero.
     #[must_use]

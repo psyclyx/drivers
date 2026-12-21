@@ -1,0 +1,20 @@
+[package]
+name = "pure-apr"
+description = "Qualcomm Asynchronous Packet Router v2 headers, replies and routing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "apr"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

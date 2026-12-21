@@ -1,0 +1,23 @@
+[package]
+name = "pure-qmap"
+description = "Qualcomm MAP multiplexing, checksum, coalescing and in-band flow control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qmap"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

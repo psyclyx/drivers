@@ -14,29 +14,14 @@
 //! configuration time only.
 
 /// The reflected IEEE 802.3 polynomial (`CRC32_POLY_LE`).
-pub const CRC32_POLY_LE: u32 = 0xedb8_8320;
+pub const CRC32_POLY_LE: u32 = hw::crc32::POLY_LE;
 
 /// `crc32_le(seed, data)`: the reflected CRC register after `data`,
 /// starting from `seed`, with no final inversion.
 #[inline]
 #[must_use]
 pub const fn crc32_le(seed: u32, data: &[u8]) -> u32 {
-    let mut crc = seed;
-    let mut i = 0;
-    while i < data.len() {
-        crc ^= data[i] as u32;
-        let mut k = 0;
-        while k < 8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ CRC32_POLY_LE
-            } else {
-                crc >> 1
-            };
-            k += 1;
-        }
-        i += 1;
-    }
-    crc
+    hw::crc32::le(seed, data)
 }
 
 /// `ether_crc_le()`: [`crc32_le`] seeded with all ones.

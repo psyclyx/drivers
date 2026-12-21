@@ -18,10 +18,11 @@
 //! |---------|-----------|
 //! | TEST UNIT READY | GOOD, or NOT READY while the unit is not ready |
 //! | REQUEST SENSE | a pending unit attention, else the sense latched by the last CHECK CONDITION, else the not-ready state, else NO SENSE; fixed or descriptor format by the `DESC` bit |
-//! | INQUIRY | 36 bytes of standard data (qualifier 3 / type `0x1f` for a LUN that does not exist); VPD pages `0x00` and `0x80` |
+//! | INQUIRY | 36 bytes of standard data (qualifier 3 / type `0x1f` for a LUN that does not exist); VPD pages `0x00`, `0x80`, optionally `0xb0` and `0xb2` |
 //! | READ CAPACITY (10)/(16) | the last LBA (`0xffff_ffff` in (10) beyond 2^32 blocks) and block length |
 //! | READ / WRITE (6)/(10)/(16) | the block store; LBA OUT OF RANGE past the end, DATA PROTECT when write-protected |
 //! | MODE SENSE (6)/(10) | header with WP and DPOFUA, a block descriptor unless `DBD`, the Caching page (`0x08`, or all pages `0x3f`) |
+//! | UNMAP | Validates the entire parameter list and zeroes discarded logical blocks in RAM |
 //! | SYNCHRONIZE CACHE (10)/(16), PREVENT ALLOW MEDIUM REMOVAL | GOOD (flushes are counted) |
 //! | START STOP UNIT | `START` makes the unit ready, clearing it stops it |
 //! | REPORT LUNS | every LUN, through any LUN |
@@ -313,6 +314,8 @@ pub struct ScsiModel {
     present: bool,
     commands: u64,
     flushes: u64,
+    unmap: Option<scsi::unmap::Limits>,
+    max_blocks: u32,
 }
 
 impl ScsiModel {
@@ -345,7 +348,22 @@ impl ScsiModel {
             present: true,
             commands: 0,
             flushes: 0,
+            unmap: None,
+            max_blocks: 0,
         }
+    }
+
+    /// Enable or remove logical block provisioning and UNMAP. Enabled
+    /// targets advertise the matching READ CAPACITY(16) and VPD fields.
+    pub fn set_unmap(&mut self, limits: Option<scsi::unmap::Limits>) {
+        self.unmap = limits;
+    }
+
+    /// Set the maximum READ or WRITE transfer length for all units,
+    /// in logical blocks. Zero removes the limit. An enabled limit is
+    /// always advertised through Block Limits VPD page 0xb0.
+    pub fn set_max_blocks(&mut self, blocks: u32) {
+        self.max_blocks = blocks;
     }
 
     /// The configuration.
@@ -448,13 +466,14 @@ impl ScsiModel {
         self.present = false;
     }
 
-    /// Bytes the data-out phase of `cdb` carries (a WRITE's blocks), so a
+    /// Bytes the data-out phase of `cdb` carries (WRITE data or an UNMAP parameter list), so a
     /// transport knows how much to collect before calling
     /// [`execute`](Self::execute).
     #[must_use]
     pub fn data_out_len(&self, cdb: &[u8]) -> usize {
         let c = Cdb::from_bytes(cdb);
         match c.opcode() {
+            opcode::UNMAP => usize::from(u16::from_be_bytes([c.bytes[7], c.bytes[8]])),
             opcode::WRITE_6 | opcode::WRITE_10 | opcode::WRITE_16 => c
                 .blocks()
                 .map_or(0, |n| n as usize * self.cfg.block_len as usize),
@@ -531,8 +550,8 @@ impl ScsiModel {
                         protection: None,
                         lbs_per_pbs_exp: 0,
                         lowest_aligned: 0,
-                        lbpme: false,
-                        lbprz: false,
+                        lbpme: self.unmap.is_some(),
+                        lbprz: self.unmap.is_some(),
                     };
                     Response::good(rc.to_bytes().to_vec(), alloc)
                 })
@@ -542,6 +561,7 @@ impl ScsiModel {
             opcode::WRITE_6 | opcode::WRITE_10 | opcode::WRITE_16 => {
                 self.write(index, &c, data_out)
             }
+            opcode::UNMAP => self.unmap(index, &c, data_out),
             opcode::SYNCHRONIZE_CACHE | opcode::SYNCHRONIZE_CACHE_16 => {
                 self.media(index).map(|()| {
                     self.flushes += 1;
@@ -626,10 +646,34 @@ impl ScsiModel {
         let (evpd, page) = (c.bytes[1] & 1 != 0, c.bytes[2]);
         match (evpd, page) {
             (false, 0) => Ok(Response::good(self.inquiry().to_bytes().to_vec(), alloc)),
-            (true, VPD_SUPPORTED) => Ok(Response::good(
-                vec![0, VPD_SUPPORTED, 0, 2, VPD_SUPPORTED, VPD_SERIAL],
-                alloc,
-            )),
+            (true, VPD_SUPPORTED) => {
+                let mut pages = vec![0, VPD_SUPPORTED, 0, 2, VPD_SUPPORTED, VPD_SERIAL];
+                if self.unmap.is_some() || self.max_blocks != 0 {
+                    pages.push(0xb0);
+                }
+                if self.unmap.is_some() {
+                    pages.push(0xb2);
+                }
+                pages[3] = (pages.len() - 4) as u8;
+                Ok(Response::good(pages, alloc))
+            }
+            (true, scsi::vpd::BLOCK_LIMITS) if self.unmap.is_some() || self.max_blocks != 0 => {
+                let mut b = vec![0; 64];
+                b[..4].copy_from_slice(&[0, 0xb0, 0, 60]);
+                b[8..12].copy_from_slice(&self.max_blocks.to_be_bytes());
+                if let Some(limits) = self.unmap {
+                    b[20..24].copy_from_slice(&limits.blocks.to_be_bytes());
+                    b[24..28].copy_from_slice(&limits.descriptors.to_be_bytes());
+                    b[28..32].copy_from_slice(&limits.granularity.to_be_bytes());
+                    if let Some(alignment) = limits.alignment {
+                        b[32..36].copy_from_slice(&(0x8000_0000 | alignment).to_be_bytes());
+                    }
+                }
+                Ok(Response::good(b, alloc))
+            }
+            (true, scsi::vpd::PROVISIONING) if self.unmap.is_some() => {
+                Ok(Response::good(vec![0, 0xb2, 0, 4, 0, 0x84, 2, 0], alloc))
+            }
             (true, VPD_SERIAL) => {
                 let mut b = vec![0, VPD_SERIAL, 0, 0];
                 b.extend_from_slice(&self.cfg.serial);
@@ -729,6 +773,9 @@ impl ScsiModel {
     /// The byte range of a READ/WRITE, or LBA OUT OF RANGE.
     fn range(&self, c: &Cdb) -> Result<(u64, usize, usize), SenseData> {
         let (lba, blocks) = (c.lba().unwrap_or(0), u64::from(c.blocks().unwrap_or(0)));
+        if self.max_blocks != 0 && blocks > u64::from(self.max_blocks) {
+            return Err(invalid(asc::INVALID_FIELD_IN_CDB));
+        }
         match lba.checked_add(blocks) {
             Some(end) if end <= self.cfg.blocks => {}
             _ => return Err(invalid(asc::LBA_OUT_OF_RANGE)),
@@ -754,6 +801,48 @@ impl ScsiModel {
             });
         }
         Ok(Response::good(u.store[off..off + len].to_vec(), None))
+    }
+
+    fn unmap(&mut self, index: usize, c: &Cdb, data_out: &[u8]) -> Result<Response, SenseData> {
+        self.media(index)?;
+        if self.units[index].read_only {
+            return Err(SenseData::new(
+                SenseKey::DataProtect,
+                (asc::WRITE_PROTECTED, 0),
+            ));
+        }
+        let Some(limits) = self.unmap else {
+            return Err(invalid(asc::INVALID_OPCODE));
+        };
+        if c.len != 10 || c.bytes[1] != 0 {
+            return Err(invalid(asc::INVALID_FIELD_IN_CDB));
+        }
+        let count = usize::from(u16::from_be_bytes([c.bytes[7], c.bytes[8]]));
+        if count != 0 {
+            let list = data_out
+                .get(..count)
+                .ok_or_else(|| invalid(asc::INVALID_FIELD_IN_PARAMETER_LIST))?;
+            let ranges = scsi::unmap::decode(list, self.cfg.blocks).map_err(|e| {
+                invalid(if e == scsi::unmap::Error::Range {
+                    asc::LBA_OUT_OF_RANGE
+                } else {
+                    asc::INVALID_FIELD_IN_PARAMETER_LIST
+                })
+            })?;
+            if ranges.len() > limits.descriptors as usize
+                || ranges.clone().map(|r| u64::from(r.blocks)).sum::<u64>()
+                    > u64::from(limits.blocks)
+            {
+                return Err(invalid(asc::INVALID_FIELD_IN_PARAMETER_LIST));
+            }
+            let size = u64::from(self.cfg.block_len);
+            for range in ranges {
+                let start = (range.lba * size) as usize;
+                let len = (u64::from(range.blocks) * size) as usize;
+                self.units[index].store[start..start + len].fill(0);
+            }
+        }
+        Ok(Response::good(Vec::new(), None))
     }
 
     fn write(&mut self, index: usize, c: &Cdb, data_out: &[u8]) -> Result<Response, SenseData> {

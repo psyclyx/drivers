@@ -1,0 +1,20 @@
+[package]
+name = "pure-serial-audio"
+description = "I²S and TDM frame geometry, clock and slot validation and signed sample packing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "serial_audio"
+
+[package.metadata.drivers]
+role = "spec"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

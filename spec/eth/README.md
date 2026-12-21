@@ -3,7 +3,8 @@
 IEEE 802.3 and Internet-protocol codecs that every NIC driver, NIC model
 and NIC test shares and no one vendor owns. A `spec` crate
 (`docs/cohesion-pass-4.md` D1, finding C4): pure functions over bytes and
-integers, no registers, no waiting, no `Hal`, no dependencies at all.
+integers. The reflected CRC accumulator uses [`hw::crc32`](../../base/hw/src/crc32.rs).
+No register access, waiting or `Hal` required.
 `no_std`, no allocation, `#![forbid(unsafe_code)]`.
 
 ## Scope

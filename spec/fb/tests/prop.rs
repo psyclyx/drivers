@@ -229,6 +229,19 @@ proptest! {
     ) {
         let d = encode_dtd(ha, hb, va, vb, hso, hsw, vso, vsw, clk, wmm, hmm, interlace);
         let m = edid::decode_detailed(&d).unwrap();
+        prop_assert!(m.valid_raster());
+        let mut variant = m;
+        variant.hsync_start = variant.hdisplay;
+        variant.vsync_end = variant.vtotal;
+        prop_assert!(variant.valid_raster());
+        variant.hsync_end = variant.hdisplay;
+        prop_assert!(!variant.valid_raster());
+        variant = m;
+        variant.vtotal = variant.vsync_end - 1;
+        prop_assert!(!variant.valid_raster());
+        variant = m;
+        variant.vdisplay = variant.vsync_start + 1;
+        prop_assert!(!variant.valid_raster());
         prop_assert_eq!(m.clock_khz, u32::from(clk) * 10);
         prop_assert_eq!((m.hdisplay, m.vdisplay), (ha, va));
         prop_assert_eq!((m.hsync_start, m.hsync_end), (ha + hso, ha + hso + hsw));
