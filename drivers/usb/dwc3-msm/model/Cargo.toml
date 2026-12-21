@@ -1,0 +1,24 @@
+[package]
+name = "pure-dwc3-msm-model"
+description = "Device model for pure-dwc3-msm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dwc3_msm_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-dwc3-msm"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+dwc3-msm.workspace = true
+dwc3-model.workspace = true
+
+[lints]
+workspace = true

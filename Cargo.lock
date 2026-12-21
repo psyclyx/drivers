@@ -1630,6 +1630,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-dwc3-msm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dwc3",
+ "pure-dwc3-model",
+ "pure-dwc3-msm-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-iommu",
+ "pure-probe",
+ "pure-qcom-icc",
+ "pure-qcom-icc-model",
+ "pure-qcom-mpm",
+ "pure-qcom-mpm-model",
+ "pure-qmp-usbdp",
+ "pure-qmp-usbdp-model",
+ "pure-qusb2",
+ "pure-qusb2-model",
+ "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
+ "pure-usb",
+ "pure-xhci",
+]
+
+[[package]]
+name = "pure-dwc3-msm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dwc3-model",
+ "pure-dwc3-msm",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-e1000e"
 version = "0.1.0"
 dependencies = [

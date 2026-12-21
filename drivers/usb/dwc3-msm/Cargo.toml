@@ -1,0 +1,47 @@
+[package]
+name = "pure-dwc3-msm"
+description = "Qualcomm USB3 MSM wrapper with QSCRATCH, role and power management, DBM and GSI offload"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dwc3_msm"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+qcom-mpm.workspace = true
+qcom-mpm-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+dwc3-msm-model.workspace = true
+dwc3.workspace = true
+xhci.workspace = true
+dwc3-model = { workspace = true, features = ["stack"] }
+interconnect.workspace = true
+iommu.workspace = true
+qcom-icc.workspace = true
+qcom-icc-model.workspace = true
+smmu-v2.workspace = true
+smmu-v2-model.workspace = true
+usb.workspace = true
+qusb2.workspace = true
+qusb2-model.workspace = true
+qmp-usbdp.workspace = true
+qmp-usbdp-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
