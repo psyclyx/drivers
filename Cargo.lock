@@ -2249,6 +2249,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-usbdrd"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dp",
+ "pure-eusb-repeater",
+ "pure-eusb-repeater-model",
+ "pure-exynos-pd",
+ "pure-exynos-pd-model",
+ "pure-exynos-pmu",
+ "pure-exynos-usbdrd-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-regulator",
+ "pure-s2mpg14",
+ "pure-s2mpg14-model",
+ "pure-sim",
+ "pure-usb-pd",
+]
+
+[[package]]
+name = "pure-exynos-usbdrd-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dp",
+ "pure-exynos-usbdrd",
+ "pure-hw",
+ "pure-sim",
+ "pure-usb-pd",
+]
+
+[[package]]
 name = "pure-exynos-usi"
 version = "0.1.0"
 dependencies = [

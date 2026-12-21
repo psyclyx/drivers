@@ -1,0 +1,27 @@
+[package]
+name = "pure-exynos-usbdrd-model"
+description = "Device model for pure-exynos-usbdrd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_usbdrd_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-usbdrd"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-usbdrd.workspace = true
+
+[dev-dependencies]
+dp.workspace = true
+usb-pd.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,43 @@
+[package]
+name = "pure-exynos-usbdrd"
+description = "Exynos USB DRD, eUSB2, Synopsys USB and DisplayPort combo PHY"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_usbdrd"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+regulator.workspace = true
+dp.workspace = true
+usb-pd.workspace = true
+
+[dev-dependencies]
+exynos-pd.workspace = true
+exynos-pd-model.workspace = true
+exynos-pmu.workspace = true
+s2mpg14.workspace = true
+s2mpg14-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-usbdrd-model.workspace = true
+eusb-repeater.workspace = true
+eusb-repeater-model.workspace = true
+i2c-model.workspace = true
+i2c.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
