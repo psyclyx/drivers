@@ -475,6 +475,8 @@ members = [
   "drivers/clock/exynos-cmu/model",
   "drivers/thermal/cp-thermal",
   "drivers/thermal/cp-thermal/model",
+  "drivers/gnss/exynos-gnss",
+  "drivers/gnss/exynos-gnss/model",
   "drivers/misc/gs-chipid",
   "drivers/misc/gs-chipid/model",
   "drivers/interconnect/exynos-bts",
@@ -1086,6 +1088,8 @@ exynos-cmu = { package = "pure-exynos-cmu", path = "drivers/clock/exynos-cmu" }
 exynos-cmu-model = { package = "pure-exynos-cmu-model", path = "drivers/clock/exynos-cmu/model" }
 cp-thermal = { package = "pure-cp-thermal", path = "drivers/thermal/cp-thermal" }
 cp-thermal-model = { package = "pure-cp-thermal-model", path = "drivers/thermal/cp-thermal/model" }
+exynos-gnss = { package = "pure-exynos-gnss", path = "drivers/gnss/exynos-gnss" }
+exynos-gnss-model = { package = "pure-exynos-gnss-model", path = "drivers/gnss/exynos-gnss/model" }
 gs-chipid = { package = "pure-gs-chipid", path = "drivers/misc/gs-chipid" }
 gs-chipid-model = { package = "pure-gs-chipid-model", path = "drivers/misc/gs-chipid/model" }
 exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-bts" }
