@@ -323,6 +323,8 @@ members = [
   "drivers/platform/qcom-rpm/model",
   "drivers/clock/qcom-rpmcc",
   "drivers/clock/qcom-rpmcc/model",
+  "drivers/power/qcom-rpm-regulator",
+  "drivers/power/qcom-rpm-regulator/model",
   "drivers/interconnect/qcom-icc",
   "drivers/interconnect/qcom-icc/model",
   "drivers/power/qcom-gdsc",
@@ -764,6 +766,8 @@ qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
 qcom-rpm-model = { package = "pure-qcom-rpm-model", path = "drivers/platform/qcom-rpm/model" }
 qcom-rpmcc = { package = "pure-qcom-rpmcc", path = "drivers/clock/qcom-rpmcc" }
 qcom-rpmcc-model = { package = "pure-qcom-rpmcc-model", path = "drivers/clock/qcom-rpmcc/model" }
+qcom-rpm-regulator = { package = "pure-qcom-rpm-regulator", path = "drivers/power/qcom-rpm-regulator" }
+qcom-rpm-regulator-model = { package = "pure-qcom-rpm-regulator-model", path = "drivers/power/qcom-rpm-regulator/model" }
 qcom-icc = { package = "pure-qcom-icc", path = "drivers/interconnect/qcom-icc" }
 qcom-icc-model = { package = "pure-qcom-icc-model", path = "drivers/interconnect/qcom-icc/model" }
 qcom-gdsc = { package = "pure-qcom-gdsc", path = "drivers/power/qcom-gdsc" }
