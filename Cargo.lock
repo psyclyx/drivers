@@ -2467,6 +2467,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-cpm"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-charger-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-google-cpm-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-ln8411",
+ "pure-ln8411-model",
+ "pure-max77759",
+ "pure-max77759-model",
+ "pure-max77779",
+ "pure-max77779-model",
+ "pure-probe",
+ "pure-ra9530",
+ "pure-ra9530-model",
+ "pure-sim",
+ "pure-thermal",
+ "pure-usb-pd",
+]
+
+[[package]]
+name = "pure-google-cpm-model"
+version = "0.1.0"
+dependencies = [
+ "pure-charger",
+ "pure-charger-model",
+ "pure-google-cpm",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-google-edgetpu"
 version = "0.1.0"
 dependencies = [

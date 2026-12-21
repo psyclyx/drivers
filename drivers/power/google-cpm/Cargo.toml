@@ -1,0 +1,48 @@
+[package]
+name = "pure-google-cpm"
+description = "Google charge manager for negotiated wired and wireless power paths"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_cpm"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+charger.workspace = true
+thermal.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+google-cpm-model.workspace = true
+charger-model.workspace = true
+max77779.workspace = true
+max77779-model.workspace = true
+ln8411.workspace = true
+ln8411-model.workspace = true
+ra9530.workspace = true
+ra9530-model.workspace = true
+max77759.workspace = true
+max77759-model.workspace = true
+usb-pd.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+gpio.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "pure-google-cpm-model"
+description = "Device model for pure-google-cpm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_cpm_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-google-cpm"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+google-cpm.workspace = true
+charger.workspace = true
+charger-model.workspace = true
+
+[lints]
+workspace = true
