@@ -534,6 +534,8 @@ members = [
   "drivers/platform/qcom-rmtfs/model",
   "drivers/trace/coresight-trbe",
   "drivers/trace/coresight-trbe/model",
+  "drivers/trace/qcom-dcc",
+  "drivers/trace/qcom-dcc/model",
   "drivers/platform/qcom-tzlog",
   "drivers/platform/qcom-tzlog/model",
   "drivers/platform/ramoops",
@@ -1113,6 +1115,8 @@ qcom-rmtfs = { package = "pure-qcom-rmtfs", path = "drivers/platform/qcom-rmtfs"
 qcom-rmtfs-model = { package = "pure-qcom-rmtfs-model", path = "drivers/platform/qcom-rmtfs/model" }
 coresight-trbe = { package = "pure-coresight-trbe", path = "drivers/trace/coresight-trbe" }
 coresight-trbe-model = { package = "pure-coresight-trbe-model", path = "drivers/trace/coresight-trbe/model" }
+qcom-dcc = { package = "pure-qcom-dcc", path = "drivers/trace/qcom-dcc" }
+qcom-dcc-model = { package = "pure-qcom-dcc-model", path = "drivers/trace/qcom-dcc/model" }
 qcom-tzlog = { package = "pure-qcom-tzlog", path = "drivers/platform/qcom-tzlog" }
 qcom-tzlog-model = { package = "pure-qcom-tzlog-model", path = "drivers/platform/qcom-tzlog/model" }
 ramoops = { package = "pure-ramoops", path = "drivers/platform/ramoops" }
