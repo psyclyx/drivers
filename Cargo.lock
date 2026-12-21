@@ -3340,6 +3340,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-vadc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-adc",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-qcom-vadc-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+ "pure-thermal",
+]
+
+[[package]]
+name = "pure-qcom-vadc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-vadc",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qmap"
 version = "0.1.0"
 dependencies = [

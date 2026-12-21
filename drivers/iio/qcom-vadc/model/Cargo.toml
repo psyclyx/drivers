@@ -1,0 +1,25 @@
+[package]
+name = "pure-qcom-vadc-model"
+description = "Device model for pure-qcom-vadc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_vadc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-vadc"
+
+[dependencies]
+hw.workspace = true
+qcom-vadc.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

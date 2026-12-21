@@ -265,6 +265,8 @@ members = [
   "drivers/input/ili7807s/model",
   "drivers/platform/qcom-spmi",
   "drivers/platform/qcom-spmi/model",
+  "drivers/iio/qcom-vadc",
+  "drivers/iio/qcom-vadc/model",
   "drivers/display/qcom-dsi",
   "drivers/display/qcom-dsi/model",
   "drivers/platform/gs-mailbox",
@@ -666,6 +668,8 @@ ili7807s = { package = "pure-ili7807s", path = "drivers/input/ili7807s" }
 ili7807s-model = { package = "pure-ili7807s-model", path = "drivers/input/ili7807s/model" }
 qcom-spmi = { package = "pure-qcom-spmi", path = "drivers/platform/qcom-spmi" }
 qcom-spmi-model = { package = "pure-qcom-spmi-model", path = "drivers/platform/qcom-spmi/model" }
+qcom-vadc = { package = "pure-qcom-vadc", path = "drivers/iio/qcom-vadc" }
+qcom-vadc-model = { package = "pure-qcom-vadc-model", path = "drivers/iio/qcom-vadc/model" }
 qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
 qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
 gs-mailbox = { package = "pure-gs-mailbox", path = "drivers/platform/gs-mailbox" }
