@@ -1,0 +1,25 @@
+[package]
+name = "pure-qcom-spmi-model"
+description = "Device model for pure-qcom-spmi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_spmi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-spmi"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-spmi.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+
+[lints]
+workspace = true
