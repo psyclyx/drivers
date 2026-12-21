@@ -267,6 +267,8 @@ members = [
   "drivers/dma/pl330/model",
   "drivers/media/lm3644",
   "drivers/media/lm3644/model",
+  "drivers/media/qcom-ppi",
+  "drivers/media/qcom-ppi/model",
   "drivers/media/qcom-cdm",
   "drivers/media/qcom-cdm/model",
   "drivers/clock/qcom-epss",
@@ -594,6 +596,8 @@ pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 lm3644 = { package = "pure-lm3644", path = "drivers/media/lm3644" }
 lm3644-model = { package = "pure-lm3644-model", path = "drivers/media/lm3644/model" }
+qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
+qcom-ppi-model = { package = "pure-qcom-ppi-model", path = "drivers/media/qcom-ppi/model" }
 qcom-cdm = { package = "pure-qcom-cdm", path = "drivers/media/qcom-cdm" }
 qcom-cdm-model = { package = "pure-qcom-cdm-model", path = "drivers/media/qcom-cdm/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }

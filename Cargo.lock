@@ -2321,6 +2321,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-ppi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-csi2",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-ppi-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-ppi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-csi2",
+ "pure-hw",
+ "pure-qcom-ppi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qmap"
 version = "0.1.0"
 dependencies = [
