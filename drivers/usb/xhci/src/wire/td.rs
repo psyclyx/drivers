@@ -17,14 +17,35 @@ pub const fn len_to_boundary(addr: u64) -> u32 {
     TRB_MAX_BUFF_SIZE - (addr as u32 & (TRB_MAX_BUFF_SIZE - 1))
 }
 
+/// Check the last payload byte without forming an unrepresentable
+/// end-exclusive address. Zero-length packets have no data stage.
+#[must_use]
+pub const fn payload_fits(addr: u64, len: u32, ac64: bool) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(last) = addr.checked_add((len - 1) as u64) else {
+        return false;
+    };
+    ac64 || last <= u32::MAX as u64
+}
+
 /// Number of TRBs a buffer of `len` bytes at `addr` needs when no TRB may
 /// cross a 64 KiB boundary; at least one, so a zero-length transfer still
-/// gets a TRB (Linux `count_trbs()`).
+/// gets a TRB (Linux `count_trbs()`). Saturates at `u32::MAX` for
+/// lengths larger than any request representable by the transfer API.
 #[inline]
 #[must_use]
 pub const fn count_trbs(addr: u64, len: u64) -> u32 {
-    let n = (len + (addr & (TRB_MAX_BUFF_SIZE as u64 - 1))).div_ceil(TRB_MAX_BUFF_SIZE as u64);
-    if n == 0 { 1 } else { n as u32 }
+    let size = TRB_MAX_BUFF_SIZE as u64;
+    let n = len / size + (len % size + addr % size).div_ceil(size);
+    if n == 0 {
+        1
+    } else if n > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        n as u32
+    }
 }
 
 /// The TD Size field for one TRB of a TD (spec 4.11.2.4; Linux
@@ -137,7 +158,9 @@ pub struct Chunks {
 
 impl Chunks {
     /// Pieces of `len` bytes at `addr`, each at most `max_len` bytes
-    /// (`max_len` is clamped to `1..=TRB_MAX_LEN`).
+    /// (`max_len` is clamped to `1..=TRB_MAX_LEN`). For an invalid
+    /// wrapping range, yield only its representable prefix. Transfer
+    /// queues reject that range before touching the ring.
     #[inline]
     #[must_use]
     pub const fn new(addr: u64, len: u32, max_len: u32) -> Self {
@@ -150,7 +173,11 @@ impl Chunks {
         };
         Self {
             addr,
-            remaining: len,
+            remaining: if payload_fits(addr, len, true) {
+                len
+            } else {
+                (u64::MAX - addr + 1) as u32
+            },
             max_len,
             first: true,
         }
@@ -177,8 +204,10 @@ impl Iterator for Chunks {
             .min(self.remaining)
             .min(self.max_len);
         let item = (self.addr, n);
-        self.addr += u64::from(n);
         self.remaining -= n;
+        if self.remaining != 0 {
+            self.addr += u64::from(n);
+        }
         Some(item)
     }
 }
@@ -197,7 +226,22 @@ mod tests {
         packets.saturating_sub(done_after / maxp).min(31)
     }
 
+    #[test]
+    fn final_byte_and_impossible_counts() {
+        assert_eq!(Chunks::new(u64::MAX, 1, 1).next(), Some((u64::MAX, 1)));
+        assert_eq!(Chunks::new(u64::MAX, 2, 1).count(), 1);
+        assert_eq!(count_trbs(u64::MAX, u64::MAX), u32::MAX);
+    }
+
     proptest! {
+        #[test]
+        fn wide_payload_geometry(addr:u64,len:u64,ac64:bool) {
+            let n=(u128::from(len)+u128::from(addr&65535)).div_ceil(65536).clamp(1,u128::from(u32::MAX));
+            prop_assert_eq!(u128::from(count_trbs(addr,len)),n);
+            let size=len as u32;
+            let end=u128::from(addr)+u128::from(size);
+            prop_assert_eq!(payload_fits(addr,size,ac64),size==0|| end <= (1u128<<if ac64{64}else{32}));
+        }
         #[test]
         fn td_size_matches_spec_model(
             total in 0u32..(1 << 20),

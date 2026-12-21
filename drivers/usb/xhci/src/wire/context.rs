@@ -232,6 +232,17 @@ impl Default for SlotContext {
 }
 
 impl SlotContext {
+    /// Only an xHC writing a device context owns the state and address
+    /// fields (6.2.2). Clear them when copying output back to input.
+    #[must_use]
+    pub const fn for_input(self) -> Self {
+        Self {
+            usb_device_address: 0,
+            slot_state: SlotState::DisabledEnabled,
+            ..self
+        }
+    }
+
     /// Encode the 32 defined bytes (the rest of a 64-byte element is
     /// reserved and written as zero by the context writers).
     #[must_use]
@@ -833,6 +844,15 @@ impl InputControlContext {
         }
     }
 
+    /// Context Entries after Configure Endpoint. The existing limit
+    /// includes the last DCI itself. Add wins over drop when an endpoint
+    /// is reconfigured. The slot and EP0 cannot be dropped (4.6.6).
+    #[must_use]
+    pub fn entries_after(current: u8, add: u32, drop: u32) -> u8 {
+        let before = u32::MAX >> (31 - current.min(31));
+        Self::last_valid_endpoint((before & !drop) | add)
+    }
+
     /// Context Entries for a slot context given the add flags: the index of
     /// the highest added endpoint (Linux `xhci_last_valid_endpoint`), at
     /// least 1.
@@ -1055,6 +1075,15 @@ mod tests {
                     if host > u32::from(req).min(comp) { prop_assert_eq!(u32::from(s.streams), want); }
                 }
             }
+        }
+
+        #[test]
+        fn entries_include_retained_endpoints(current:u8, add:u32, drop:u32) {
+            let expected = (2..=31u8).rev().find(|&d| {
+                let bit = 1u32 << d;
+                add & bit != 0 || (d <= current && drop & bit == 0)
+            }).unwrap_or(1);
+            prop_assert_eq!(InputControlContext::entries_after(current, add, drop), expected);
         }
 
         #[test]

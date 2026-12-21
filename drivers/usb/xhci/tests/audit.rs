@@ -12,10 +12,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Harness, assert_audit_clean, pattern};
+use common::{Harness, pattern};
 use xhci::ctrl::Timeouts;
 use xhci::quirks::Quirks;
 use xhci::wire::Command;
+use xhci_model::audit::assert_audit_clean;
 use xhci_model::{DeviceSpeed, ModelConfig};
 
 fn scenario(quirks: Quirks, segments: usize, per_segment: u32, speed: DeviceSpeed, port: u8) {

@@ -37,6 +37,8 @@ pub const HCCPARAMS2: usize = xhci::regs::HCCPARAMS2.offset;
 
 // Port register set offsets (from the set's base).
 pub const PORTSC: usize = xhci::regs::PortRegs::PORTSC.offset;
+pub const PORTPMSC: usize = xhci::regs::PortRegs::PORTPMSC.offset;
+pub const PORTHLPMC: usize = xhci::regs::PortRegs::PORTHLPMC.offset;
 /// Bytes between doorbells.
 pub const DB_STRIDE: usize = xhci::regs::doorbell_offset(1);
 
@@ -53,6 +55,8 @@ pub const CONFIG: usize = xhci::regs::CONFIG.offset;
 
 // USBCMD bits.
 pub const CMD_RS: u32 = 1 << 0;
+pub const CMD_CSS: u32 = 1 << 8;
+pub const CMD_CRS: u32 = 1 << 9;
 pub const CMD_HCRST: u32 = 1 << 1;
 pub const CMD_INTE: u32 = 1 << 2;
 pub const CMD_HSEE: u32 = 1 << 3;
@@ -61,8 +65,6 @@ pub const CMD_RW_MASK: u32 = CMD_RS
     | CMD_INTE
     | CMD_HSEE
     | (1 << 7)
-    | (1 << 8)
-    | (1 << 9)
     | (1 << 10)
     | (1 << 11)
     | (1 << 13)
@@ -75,6 +77,8 @@ pub const STS_HCH: u32 = 1 << 0;
 pub const STS_HSE: u32 = 1 << 2;
 pub const STS_EINT: u32 = 1 << 3;
 pub const STS_PCD: u32 = 1 << 4;
+pub const STS_SSS: u32 = 1 << 8;
+pub const STS_RSS: u32 = 1 << 9;
 pub const STS_SRE: u32 = 1 << 10;
 pub const STS_CNR: u32 = 1 << 11;
 pub const STS_HCE: u32 = 1 << 12;
@@ -114,6 +118,7 @@ pub const PORT_CHANGE_MASK: u32 =
 
 // Port link states.
 pub const PLS_U0: u32 = 0;
+pub const PLS_RESUME: u32 = 15;
 pub const PLS_U3: u32 = 3;
 pub const PLS_DISABLED: u32 = 4;
 pub const PLS_RXDETECT: u32 = 5;
@@ -181,6 +186,7 @@ pub const CC_SHORT_PACKET: u32 = 13;
 pub const CC_PARAMETER_ERROR: u32 = 17;
 pub const CC_CONTEXT_STATE_ERROR: u32 = 19;
 pub const CC_EVENT_RING_FULL: u32 = 21;
+pub const CC_MISSED_SERVICE: u32 = 23;
 pub const CC_COMMAND_RING_STOPPED: u32 = 24;
 pub const CC_COMMAND_ABORTED: u32 = 25;
 pub const CC_STOPPED: u32 = 26;
@@ -195,6 +201,8 @@ pub const TRB_CH: u32 = 1 << 4;
 pub const TRB_IOC: u32 = 1 << 5;
 pub const TRB_IDT: u32 = 1 << 6;
 pub const TRB_BSR: u32 = 1 << 9;
+pub const TRB_BEI: u32 = 1 << 9;
+pub const TRB_SIA: u32 = 1 << 31;
 pub const TRB_DC: u32 = 1 << 9;
 pub const TRB_ED: u32 = 1 << 2;
 

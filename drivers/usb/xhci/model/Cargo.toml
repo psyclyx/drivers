@@ -14,12 +14,23 @@ name = "xhci_model"
 role = "model"
 model-of = "pure-xhci"
 
+[features]
+# Attach USB class devices to the xHCI ring engine.
+classes = ["dep:usb", "dep:usb-model", "xhci/usb"]
+
 [dependencies]
+usb = { workspace = true, optional = true, default-features = false }
+usb-model = { workspace = true, optional = true }
 hw.workspace = true
+probe.workspace = true
 sim.workspace = true
 # For the register offsets (`xhci::regs` maps) only: every bit field, TRB
 # and context encoding the model uses is its own, written from the spec.
 xhci.workspace = true
+
+[dev-dependencies]
+scsi.workspace = true
+usb = { workspace = true, features = ["storage", "hid"] }
 
 [lints]
 workspace = true

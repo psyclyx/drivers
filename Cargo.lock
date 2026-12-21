@@ -8419,7 +8419,11 @@ name = "pure-xhci-model"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-probe",
+ "pure-scsi",
  "pure-sim",
+ "pure-usb",
+ "pure-usb-model",
  "pure-xhci",
 ]
 

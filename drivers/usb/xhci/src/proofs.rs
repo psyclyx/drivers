@@ -14,6 +14,42 @@ use crate::wire::td::{
 use crate::wire::trb::{Command, CompletionCode, Trb, TrbType};
 use crate::wire::usb::SetupPacket;
 
+/// Modular Frame IDs cannot make an expired or oversized schedule legal.
+#[kani::proof]
+fn isoch_service_bounds() {
+    let window = crate::wire::IsochWindow::new(kani::any(), kani::any());
+    let frame: u16 = kani::any();
+    let interval: u8 = kani::any();
+    let count: usize = kani::any();
+    let accepted = window.contains_batch(frame, interval, count);
+    assert_eq!(window.contains(frame), window.contains_batch(frame, 0, 1));
+    assert!(window.contains(window.first()) && window.contains(window.last()));
+    assert!(!window.contains(window.current()));
+    if accepted {
+        assert!(interval <= 15);
+        assert!(count > 0 && count <= 896 * 8);
+        let delta = usize::from(frame.wrapping_sub(window.current()) & 2047);
+        assert!(delta * 8 >= 8 + usize::from(window.threshold()));
+        assert!(delta * 8 + ((count - 1) << interval) < 896 * 8);
+    }
+}
+
+/// Configure Endpoint keeps every active DCI and returns the smallest
+/// inclusive upper bound, including the DCI 31 and add+drop cases.
+#[kani::proof]
+fn context_entries_include_retained_endpoints() {
+    let current: u8 = kani::any();
+    let add: u32 = kani::any();
+    let drop: u32 = kani::any();
+    let d: u8 = kani::any();
+    kani::assume((1..=31).contains(&d));
+    let entries = InputControlContext::entries_after(current, add, drop);
+    assert!((1..=31).contains(&entries));
+    let kept = |i: u8| add & (1 << i) != 0 || (i <= current && drop & (1 << i) == 0);
+    assert!(entries == 1 || kept(entries));
+    assert!(d <= entries || !kept(d));
+}
+
 /// Max packet sizes used by the TD Size proofs: a concrete divisor keeps
 /// CBMC's encoding of the division tractable; the values are the ones USB
 /// endpoints actually have (plus 1, the degenerate "no alignment" case).
@@ -76,6 +112,20 @@ fn td_size_matches_formula() {
     }
 }
 
+/// Check full-width payload addresses against the controller's DMA
+/// aperture, including the final address and a zero-length packet.
+#[kani::proof]
+fn data_stage_fits_controller() {
+    let addr: u64 = kani::any();
+    let len: u32 = kani::any();
+    let ac64: bool = kani::any();
+    let bytes = if ac64 { 1u128 << 64 } else { 1u128 << 32 };
+    assert_eq!(
+        crate::wire::td::payload_fits(addr, len, ac64),
+        len == 0 || u128::from(addr) + u128::from(len) <= bytes
+    );
+}
+
 /// `len_to_boundary` lands exactly on the next 64 KiB boundary.
 #[kani::proof]
 fn len_to_boundary_hits_boundary() {
@@ -91,7 +141,6 @@ fn len_to_boundary_hits_boundary() {
 fn count_trbs_sound() {
     let addr: u64 = kani::any();
     let len: u32 = kani::any();
-    kani::assume(len <= 0x0010_0000);
     let n = count_trbs(addr, u64::from(len));
     assert!(n >= 1);
     // Each piece moves at most 64 KiB.
@@ -423,4 +472,96 @@ fn stream_context_roundtrip() {
         stopped_edtla: kani::any::<u32>() & 0xff_ffff,
     };
     assert_eq!(StreamContext::from_bytes(&s.to_bytes()), s);
+}
+
+#[kani::proof]
+fn wake_controls_only() {
+    use crate::{Portsc, power::wake_bits};
+    let raw: u32 = kani::any();
+    let enable: bool = kani::any();
+    let v = wake_bits(Portsc(raw), enable);
+    let wake = 7u32 << 25;
+    assert_eq!(v.0 & !wake, raw & (Portsc::RO | Portsc::RWS) & !wake);
+    assert_eq!(v.is_set(Portsc::WCE), enable && raw & 1 == 0);
+    assert_eq!(v.is_set(Portsc::WDE), enable && raw & 1 != 0);
+    assert_eq!(v.is_set(Portsc::WOE), enable);
+    assert_eq!(v.0 & (Portsc::RW1CS | Portsc::RW1S), 0);
+}
+
+#[kani::proof]
+fn hird_threshold_and_saturation() {
+    use crate::lpm::Usb2Lpm;
+    let delay: u16 = kani::any();
+    let plan = Usb2Lpm::LINUX.plan(1, false, delay).unwrap();
+    let h = u32::from(plan.hird());
+    assert!(h <= 15);
+    assert!(h == 15 || 50 + 75 * h >= u32::from(delay));
+    assert!(h == 0 || 50 + 75 * (h - 1) < u32::from(delay));
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+fn link_timeout_and_maximum_exit() {
+    use crate::{
+        Quirks,
+        lpm::{Latency, Usb3Lpm},
+    };
+    let mel: u32 = kani::any();
+    let sel: u32 = kani::any();
+    let p = Usb3Lpm {
+        u1: Some(Latency { mel, sel, pel: 0 }),
+        ..Usb3Lpm::default()
+    }
+    .plan(Quirks::LPM_SUPPORT, 2, []);
+    assert_eq!(p.u2(), 0);
+    if mel > 65_535_000 || sel > 255_000 {
+        assert_eq!(p.u1(), 0);
+        assert_eq!(p.max_exit_latency(), 0);
+    } else {
+        assert_eq!(u32::from(p.max_exit_latency()), mel.div_ceil(1000));
+        if sel > 127_000 {
+            assert_eq!(p.u1(), 255);
+        } else {
+            assert_eq!(u32::from(p.u1()), sel.max(1).div_ceil(1000));
+        }
+    }
+}
+
+#[kani::proof]
+fn changed_port_never_retains_old_slot() {
+    use crate::regs::Portsc;
+    let v = Portsc(kani::any());
+    if v.retains_slot() {
+        assert!(v.is_set(Portsc::CCS) && v.is_set(Portsc::PED));
+        assert!(!v.is_set(Portsc::CSC) && !v.is_set(Portsc::CAS));
+        assert!(!v.is_set(Portsc::PR) && !v.is_set(Portsc::WPR));
+        assert!(!v.is_set(Portsc::PRC) && !v.is_set(Portsc::WRC));
+        assert!(!v.is_set(Portsc::OCA));
+    }
+    assert!(!v.with(Portsc::CSC, 1).retains_slot());
+}
+
+/// A reset request emits exactly one strobe and no acknowledge bits.
+/// The completion path acknowledges only observed changes on idle ports.
+#[kani::proof]
+fn port_reset_writes() {
+    use crate::Portsc;
+    let raw: u32 = kani::any();
+    let usb3: bool = kani::any();
+    let status = Portsc(raw);
+    let active = raw & ((1 << 4) | (1 << 31)) != 0;
+    let changes = raw & ((1 << 21) | if usb3 { 1 << 19 } else { 0 });
+    let neutral = raw & (Portsc::RO | Portsc::RWS);
+    let request = status.reset_request(usb3);
+    assert_eq!(request.is_some(), !active);
+    if let Some(v) = request {
+        assert_eq!(v.0, neutral | if usb3 { 1 << 31 } else { 1 << 4 });
+        assert_eq!(v.0 & Portsc::RW1CS, 0);
+    }
+    let ack = status.reset_ack(usb3);
+    assert_eq!(ack.is_some(), !active && changes != 0);
+    if let Some(v) = ack {
+        assert_eq!(v.0, neutral | changes);
+        assert!(!v.resetting());
+    }
 }

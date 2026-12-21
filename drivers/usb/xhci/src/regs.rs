@@ -375,6 +375,37 @@ bitfield! {
 }
 
 impl Portsc {
+    /// A standard or warm port reset is still active. Change latches
+    /// can remain set from an earlier reset.
+    #[inline]
+    #[must_use]
+    pub const fn resetting(self) -> bool {
+        self.is_set(Self::PR) || self.is_set(Self::WPR)
+    }
+
+    /// Form a single RW1S pulse, preserving wake and power settings.
+    /// A reset that is already asserted cannot be changed in flight.
+    #[must_use]
+    pub const fn reset_request(self, warm: bool) -> Option<Self> {
+        if self.resetting() {
+            return None;
+        }
+        let bit = if warm { Self::WPR } else { Self::PR };
+        Some(self.neutral().with(bit, 1))
+    }
+
+    /// Acknowledge only reset changes seen in this snapshot. Return
+    /// `None` while the port is resetting or when nothing changed.
+    #[must_use]
+    pub fn reset_ack(self, usb3: bool) -> Option<Self> {
+        let mask = Self::PRC.mask() | if usb3 { Self::WRC.mask() } else { 0 };
+        let changes = self.0 & mask;
+        if self.resetting() || changes == 0 {
+            return None;
+        }
+        Some(Self(self.neutral().0 | changes))
+    }
+
     /// Read-only bits: CCS, OCA, Port Speed, DR (Linux `XHCI_PORT_RO`).
     pub const RO: u32 = (1 << 0) | (1 << 3) | (0xf << 10) | (1 << 30);
     /// Read/write-set bits where 0 clears and 1 sets: PLS, PP, PIC, wake
@@ -412,6 +443,21 @@ impl Portsc {
     #[must_use]
     pub fn is_enabled(self) -> bool {
         self.is_set(Self::CCS) && self.is_set(Self::PED)
+    }
+
+    /// Whether a retained slot may still refer to this root device.
+    /// A reconnect can finish training before software wakes. Keep
+    /// CSC latched across sleep until the owner retires the old slot.
+    #[must_use]
+    pub fn retains_slot(self) -> bool {
+        self.is_enabled()
+            && !self.is_set(Self::CSC)
+            && !self.is_set(Self::CAS)
+            && !self.is_set(Self::PR)
+            && !self.is_set(Self::WPR)
+            && !self.is_set(Self::WRC)
+            && !self.is_set(Self::PRC)
+            && !self.is_set(Self::OCA)
     }
 }
 
@@ -979,7 +1025,7 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// Read and parse the capability registers. Returns `None` if the first
+    /// Read and parse the capability registers. Returns `None` if any
     /// register reads as all ones (controller not accessible).
     ///
     /// Register read order matches Linux `xhci_gen_setup()`: HC_CAPBASE,
@@ -991,7 +1037,7 @@ impl Capabilities {
         if capbase.0 == u32::MAX {
             return None;
         }
-        let rtsoff = mmio.read(RTSOFF) & RTSOFF_MASK;
+        let rtsoff = mmio.read(RTSOFF);
         let hcsparams1 = mmio.read(HCSPARAMS1);
         let hcsparams2 = mmio.read(HCSPARAMS2);
         let hcsparams3 = mmio.read(HCSPARAMS3);
@@ -1002,7 +1048,23 @@ impl Capabilities {
         } else {
             Hccparams2(0)
         };
-        let dboff = mmio.read(DBOFF) & DBOFF_MASK;
+        let dboff = mmio.read(DBOFF);
+        // A removed device can otherwise manufacture an out-of-BAR
+        // doorbell array or extended capability list before the first
+        // status check. Check the unmasked values.
+        if [
+            rtsoff,
+            hcsparams1.0,
+            hcsparams2.0,
+            hcsparams3.0,
+            hccparams1.0,
+            hccparams2.0,
+            dboff,
+        ]
+        .contains(&u32::MAX)
+        {
+            return None;
+        }
         Some(Self {
             caplength: capbase.get(Capbase::CAPLENGTH) as u8,
             hci_version,
@@ -1011,8 +1073,8 @@ impl Capabilities {
             hcsparams3,
             hccparams1,
             hccparams2,
-            dboff,
-            rtsoff,
+            dboff: dboff & DBOFF_MASK,
+            rtsoff: rtsoff & RTSOFF_MASK,
         })
     }
 
@@ -1147,7 +1209,12 @@ impl ProtocolCap {
             // (0x02 for bcdUSB 0x320).
             minor <<= 4;
         }
-        let psic = (d2.get(ProtocolCap2::PSIC) as usize).min(MAX_PSI);
+        // Do not follow a bogus PSI array after surprise removal.
+        let psic = if d2.0 == u32::MAX {
+            0
+        } else {
+            (d2.get(ProtocolCap2::PSIC) as usize).min(MAX_PSI)
+        };
         let mut psi = [Psi(0); MAX_PSI];
         let mut gen2_seen = false;
         for (i, slot) in psi.iter_mut().take(psic).enumerate() {

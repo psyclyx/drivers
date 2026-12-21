@@ -6,6 +6,11 @@
 
 use std::collections::VecDeque;
 
+#[cfg(feature = "classes")]
+mod classes;
+mod target;
+pub(crate) use target::Target;
+
 /// Device speed, as a PORTSC Port Speed ID (default PSIV assignments).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceSpeed {
@@ -122,6 +127,8 @@ pub struct VirtualDevice {
     /// Zero-length bulk OUT packets received (the `URB_ZERO_PACKET` TD).
     pub zero_length_out: u32,
     strings: Vec<String>,
+    #[cfg(feature = "classes")]
+    function: Option<classes::Function>,
 }
 
 /// Device-side outcome of a bulk packet.
@@ -133,6 +140,8 @@ pub enum BulkResult {
     Nak,
     /// STALL.
     Stall,
+    /// The device exceeded the size of the IN buffer.
+    Babble,
     /// Three transaction failures.
     TransactionError,
 }
@@ -172,6 +181,8 @@ impl VirtualDevice {
             isoch: false,
             isoch_loopback: VecDeque::new(),
             zero_length_out: 0,
+            #[cfg(feature = "classes")]
+            function: None,
             strings: vec!["pure-xhci".into(), "loopback".into(), "0001".into()],
         }
     }
@@ -205,6 +216,10 @@ impl VirtualDevice {
 
     /// Reset (port reset): address 0, unconfigured, loopback cleared.
     pub fn reset(&mut self) {
+        #[cfg(feature = "classes")]
+        if let Some(f) = &mut self.function {
+            f.device.bus_reset();
+        }
         self.address = 0;
         self.configuration = 0;
         self.loopback.clear();
@@ -215,6 +230,10 @@ impl VirtualDevice {
 
     /// The 18-byte device descriptor.
     pub fn device_descriptor(&self) -> [u8; 18] {
+        #[cfg(feature = "classes")]
+        if let Some(f) = &self.function {
+            return f.device.device_descriptor();
+        }
         let bcd_usb: u16 = match self.speed {
             DeviceSpeed::Low | DeviceSpeed::Full => 0x0110,
             DeviceSpeed::High => 0x0200,
@@ -240,6 +259,10 @@ impl VirtualDevice {
     /// The configuration descriptor with one interface and the two bulk
     /// endpoints (plus SuperSpeed companions for USB 3 speeds).
     pub fn config_descriptor(&self) -> Vec<u8> {
+        #[cfg(feature = "classes")]
+        if let Some(f) = &self.function {
+            return f.device.config_descriptor();
+        }
         let mps = self.speed.bulk_max_packet().to_le_bytes();
         let mut v = vec![9, 2, 0, 0, 1, 1, 0, 0x80, 50];
         let neps = if self.isoch { 4 } else { 2 };
@@ -294,6 +317,13 @@ impl VirtualDevice {
         if self.faults.stall_next_control {
             self.faults.stall_next_control = false;
             return ControlResult::Stall;
+        }
+        #[cfg(feature = "classes")]
+        if let Some(f) = &mut self.function {
+            let ret = f.control(setup, data_out);
+            self.address = f.device.address;
+            self.configuration = f.device.configuration;
+            return ret;
         }
         let _ = data_out;
         let standard = request_type & 0x60 == 0;
@@ -363,8 +393,12 @@ impl VirtualDevice {
 
     /// [`bulk_out`](Self::bulk_out) on stream `stream` (0: no streams).
     pub fn bulk_out_stream(&mut self, ep: u8, stream: u16, data: &[u8]) -> BulkResult {
+        #[cfg(feature = "classes")]
+        if let Some(f) = &mut self.function {
+            return f.transfer(ep, stream, data, 0);
+        }
         if stream == 0 {
-            return self.bulk_out(ep, data);
+            return self.loopback_out(ep, data);
         }
         if ep != Self::EP_OUT || self.configuration == 0 || self.max_streams_exp == 0 {
             return BulkResult::Stall;
@@ -381,8 +415,12 @@ impl VirtualDevice {
     /// [`bulk_in`](Self::bulk_in) on stream `stream`: NAK until that
     /// stream's OUT data arrived.
     pub fn bulk_in_stream(&mut self, ep: u8, stream: u16, max: usize) -> BulkResult {
+        #[cfg(feature = "classes")]
+        if let Some(f) = &mut self.function {
+            return f.transfer(ep, stream, &[], max);
+        }
         if stream == 0 {
-            return self.bulk_in(ep, max);
+            return self.loopback_in(ep, max);
         }
         if ep != Self::EP_IN || self.configuration == 0 || self.max_streams_exp == 0 {
             return BulkResult::Stall;
@@ -401,6 +439,10 @@ impl VirtualDevice {
 
     /// A bulk OUT packet arrived on `ep` (address with direction bit clear).
     pub fn bulk_out(&mut self, ep: u8, data: &[u8]) -> BulkResult {
+        self.bulk_out_stream(ep, 0, data)
+    }
+
+    fn loopback_out(&mut self, ep: u8, data: &[u8]) -> BulkResult {
         if data.is_empty() {
             self.zero_length_out += 1;
         }
@@ -430,6 +472,10 @@ impl VirtualDevice {
 
     /// The host asks for up to `max` bytes on bulk IN `ep`.
     pub fn bulk_in(&mut self, ep: u8, max: usize) -> BulkResult {
+        self.bulk_in_stream(ep, 0, max)
+    }
+
+    fn loopback_in(&mut self, ep: u8, max: usize) -> BulkResult {
         if self.isoch && ep == Self::ISO_IN && self.configuration != 0 {
             // Isochronous: whatever is there this interval, never a NAK.
             let n = max.min(self.isoch_loopback.len());

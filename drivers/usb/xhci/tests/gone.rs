@@ -2,8 +2,8 @@
 //! wrapped in `probe::Faulty` with `GoneAfter { accesses: k }` and the
 //! whole probe path runs (attach, BIOS handoff, halt, reset, program,
 //! run, root hub activation, enumeration and configuration of a device
-//! through the USB core, a bulk loopback) for every `k` up to the number
-//! of accesses a clean run makes. Each run must end in an error whose kind
+//! through the USB core, suspend, resume and a bulk loopback) for every
+//! `k` up to the number of accesses a clean run makes. Each run must end in an error whose kind
 //! is Gone: never a panic, never a hang (bounded in virtual time), never
 //! `Ok` over registers that read all ones.
 
@@ -143,7 +143,9 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
         }
         dcbaa.set_scratchpad(sp.bus_addr());
     }
-    ctrl.program(sim, &dcbaa, &cmd);
+    if let Err(e) = ctrl.program_checked(sim, &dcbaa, &cmd) {
+        return End::Err("program", e.kind(), format!("{e:?}"));
+    }
     intr.program(sim, false);
     step!("run", sim, ctrl.run(sim, &intr, 40_000), xkind);
     let ctx = 33 * 64;
@@ -216,6 +218,10 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
         ),
         usb_kind
     );
+    step!("suspend", sim, host.suspend(sim, |_| true), xkind);
+    sim.with_device(|m, _| m.gate_power());
+    let resumed = step!("resume", sim, host.resume(sim, false), xkind);
+    assert_eq!(resumed, xhci::Resume::Retained);
     let mut out = sim.alloc(512, 64);
     out.write_bytes(0, &[0x5a; 512]);
     out.sync_for_device(0, 512);
@@ -249,7 +255,7 @@ fn probe_over(sim: &S, bar: &Bar, port: u8) -> End {
 fn sweep(port: u8, speed: DeviceSpeed) {
     let (clean, total, last_doorbell) = probe_path(u64::MAX, port, speed);
     assert_eq!(clean, End::Ok, "the path works with the BAR present");
-    eprintln!("{total} register accesses in a clean run");
+    eprintln!("{speed:?} has {total} register accesses in a clean run");
     let mut bad = Vec::new();
     for k in 0..total {
         match catch_unwind(AssertUnwindSafe(|| probe_path(k, port, speed).0)) {

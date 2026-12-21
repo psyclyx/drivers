@@ -22,8 +22,12 @@
 //! * A root hub with configurable USB 2 and USB 3 port counts, attachable
 //!   [`VirtualDevice`]s, and the port state transitions of section 4.19.
 //! * Transfer ring consumers per endpoint executing Setup / Data / Status,
-//!   Normal, Event Data, No Op and Link TRBs against the device model (standard
-//!   requests plus a bulk loopback pair).
+//!   Normal, Isoch, Event Data, No Op and Link TRBs against the device model (standard
+//!   requests plus loopback pairs, or devices from `pure-usb-model` with
+//!   the optional `classes` feature).
+//! * Frame IDs and SIA with a microframe clock, isochronous transfers
+//!   across fragmented DMA buffers, BEI and delayed completion after
+//!   an injected isochronous transaction error.
 //! * Fault injection: stalls, short packets, transaction errors, NAK
 //!   forever, a stuck command ring, dropped command events, forced command
 //!   completion codes, a dropped Command Ring Stopped event, disconnect at
@@ -46,9 +50,13 @@
     clippy::cognitive_complexity
 )]
 
+pub mod audit;
 mod engine;
+#[cfg(feature = "classes")]
+pub mod fixture;
 pub mod layout;
 pub mod pci;
+mod routing;
 pub mod usbdev;
 
 use std::time::Duration;
@@ -89,6 +97,17 @@ pub struct ModelConfig {
     /// Include Protocol Speed ID entries in the USB 3 capability (USB 3.1
     /// layout with Gen1 and Gen2 PSIs).
     pub usb3_psi: bool,
+    /// USB2 Supported Protocol BESL LPM Capability.
+    pub usb2_besl: bool,
+    /// HCSPARAMS2.IST low nibble including its frame-unit flag.
+    pub isoch_threshold: u8,
+    /// HCCPARAMS1.CFC. Hosts without contiguous Frame ID capability
+    /// accept explicit IDs only at stream start.
+    pub cfc: bool,
+    /// HCSPARAMS3 U2 latency, microseconds.
+    pub u2_latency: u16,
+    /// Save and restore busy time.
+    pub context_latency: Duration,
     /// HCH follows Run/Stop after this long.
     pub halt_delay: Duration,
     /// HCRST clears this long after being set.
@@ -122,6 +141,11 @@ impl Default for ModelConfig {
             ac64: true,
             legacy: Some(Some(Duration::from_millis(5))),
             usb3_psi: true,
+            usb2_besl: false,
+            isoch_threshold: 0,
+            cfc: true,
+            u2_latency: 0,
+            context_latency: Duration::from_micros(200),
             halt_delay: Duration::from_millis(1),
             reset_delay: Duration::from_millis(3),
             cnr_delay: Duration::from_millis(2),
@@ -150,8 +174,18 @@ pub struct Faults {
     pub ignore_abort: bool,
     /// Do not write the next Transfer Event.
     pub drop_next_transfer_event: bool,
+    /// Return a transaction error on the next Isoch TRB.
+    pub isoch_transaction_error: bool,
     /// Report a Host Controller Error on the next tick and stop.
     pub raise_hce: bool,
+    /// Save/restore handshake stalls.
+    pub stall_save: bool,
+    /// Restore handshake stalls.
+    pub stall_restore: bool,
+    /// Controller lost hidden state.
+    pub fail_restore: bool,
+    /// Ignore PORTSC.LWS strobes.
+    pub stall_link: bool,
 }
 
 /// A fault to inject ([`XhciModel::inject`]): the controller-side
@@ -172,8 +206,19 @@ pub enum Fault {
     IgnoreAbort,
     /// Do not write the next Transfer Event.
     DropNextTransferEvent,
+    /// Error on the first fragment. A chained TD reports its final
+    /// completion after an additional transfer latency.
+    IsochTransactionError,
     /// Report a Host Controller Error on the next tick and stop.
     RaiseHce,
+    /// CSS never completes.
+    StallSave,
+    /// CRS never completes.
+    StallRestore,
+    /// CRS completes with USBSTS.SRE.
+    LoseContext,
+    /// Ignore PORTSC.LWS writes.
+    StallLink,
 }
 
 /// What the model did, for assertions.
@@ -198,6 +243,10 @@ pub enum Record {
     EventDropped,
     /// HCRST completed.
     Reset,
+    /// Controller state saved.
+    Saved,
+    /// Controller state restored.
+    Restored,
     /// SET_ADDRESS delivered to the device on a port.
     SetAddress(u8, u8),
 }
@@ -207,6 +256,14 @@ pub(crate) struct Endpoint {
     pub state: u32,
     pub ep_type: u32,
     pub max_packet: u16,
+    /// Interval exponent in units of 125 microseconds.
+    pub interval: u8,
+    /// Earliest legal microframe for the next isochronous TD.
+    pub iso_next: u64,
+    /// Delay the final event after an injected transaction error.
+    pub iso_failed: bool,
+    /// Next interrupt or isochronous service opportunity.
+    pub retry: Option<Instant>,
     pub deq: u64,
     pub ccs: bool,
     pub edtla: u32,
@@ -230,6 +287,7 @@ pub(crate) struct Slot {
     pub enabled: bool,
     pub state: u32,
     pub port: u8,
+    pub route: [u8; 5],
     pub address: u8,
     pub eps: Vec<Endpoint>,
 }
@@ -237,6 +295,8 @@ pub(crate) struct Slot {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PortState {
     pub portsc: u32,
+    pub pmsc: u32,
+    pub hlpmc: u32,
     pub device: Option<VirtualDevice>,
     pub reset_end: Option<Instant>,
     pub train_end: Option<Instant>,
@@ -286,6 +346,8 @@ pub struct XhciModel {
     pub(crate) halt_at: Option<Instant>,
     pub(crate) start_at: Option<Instant>,
     pub(crate) reset_at: Option<Instant>,
+    pub(crate) context_at: Option<Instant>,
+    pub(crate) saved: Option<Vec<u64>>,
     pub(crate) cnr_at: Option<Instant>,
     pub(crate) legacy_release_at: Option<Instant>,
     pub(crate) cmd_work_at: Option<Instant>,
@@ -326,6 +388,8 @@ impl XhciModel {
             halt_at: None,
             start_at: None,
             reset_at: None,
+            context_at: None,
+            saved: None,
             cnr_at: None,
             legacy_release_at: None,
             cmd_work_at: None,
@@ -355,7 +419,12 @@ impl XhciModel {
             Fault::DropCommandStopEvent => f.drop_command_stop_event = true,
             Fault::IgnoreAbort => f.ignore_abort = true,
             Fault::DropNextTransferEvent => f.drop_next_transfer_event = true,
+            Fault::IsochTransactionError => f.isoch_transaction_error = true,
             Fault::RaiseHce => f.raise_hce = true,
+            Fault::StallSave => f.stall_save = true,
+            Fault::StallRestore => f.stall_restore = true,
+            Fault::LoseContext => f.fail_restore = true,
+            Fault::StallLink => f.stall_link = true,
         }
     }
 
@@ -413,7 +482,9 @@ impl XhciModel {
         self.ports[idx].portsc &=
             !(PORT_CCS | PORT_PED | PORT_SPEED_MASK | PORT_PLS_MASK | PORT_PR);
         self.ports[idx].portsc |= PLS_RXDETECT << PORT_PLS_SHIFT;
-        self.fail_slot_transfers(port, bus);
+        if self.presence.is_present() {
+            self.fail_slot_transfers(port, bus);
+        }
         let mut change = 0;
         if was_connected {
             change |= PORT_CSC;
@@ -434,10 +505,11 @@ impl XhciModel {
     pub fn device_mut(&mut self, port: u8) -> Option<&mut VirtualDevice> {
         self.ports.get_mut(port as usize - 1)?.device.as_mut()
     }
-    /// The device addressed by `slot`, if the slot is bound to a port.
+    /// A directly attached device addressed by `slot`. With `classes`,
+    /// use `slot_function_mut` to reach downstream functions.
     pub fn slot_device(&self, slot: u8) -> Option<&VirtualDevice> {
         let s = self.slots.get(slot as usize)?;
-        if !s.enabled || s.port == 0 {
+        if !s.enabled || s.port == 0 || s.route[0] != 0 {
             return None;
         }
         self.device(s.port)
@@ -503,14 +575,17 @@ impl XhciModel {
             }
             HCSPARAMS2 => {
                 let sp = caps.scratchpad_count;
-                (u32::from(caps.erst_max_exp) << 4) | ((sp >> 5) & 0x1f) << 21 | (sp & 0x1f) << 27
+                u32::from(caps.isoch_threshold & 0xf)
+                    | (u32::from(caps.erst_max_exp) << 4)
+                    | ((sp >> 5) & 0x1f) << 21
+                    | (sp & 0x1f) << 27
             }
-            HCSPARAMS3 => 0,
+            HCSPARAMS3 => u32::from(caps.u2_latency) << 16,
             HCCPARAMS1 => {
                 u32::from(caps.ac64)
                     | (u32::from(caps.csz64) << 2)
                     | (1 << 3) // PPC
-                    | (1 << 11) // CFC
+                    | (u32::from(caps.cfc) << 11) // CFC
                     | (7 << 12) // MaxPSASize: 2^(7+1) = 256 primary stream contexts
                     | (((XECP_BASE as u32) >> 2) << 16)
             }
@@ -545,7 +620,11 @@ impl XhciModel {
             return match rel - usb2_off {
                 0x0 => CAP_PROTOCOL | (next << 8) | (2 << 24),
                 0x4 => name,
-                0x8 => 1 | (u32::from(self.cfg.usb2_ports) << 8) | (1 << 19), // HLC
+                0x8 => {
+                    1 | (u32::from(self.cfg.usb2_ports) << 8)
+                        | (1 << 19)
+                        | (u32::from(self.cfg.usb2_besl) << 20)
+                } // HLC/BLC
                 _ => 0,
             };
         }
@@ -588,6 +667,8 @@ impl XhciModel {
             let port = rel / PORT_STRIDE;
             return match rel % PORT_STRIDE {
                 PORTSC => self.ports[port].portsc,
+                PORTPMSC => self.ports[port].pmsc,
+                PORTHLPMC => self.ports[port].hlpmc,
                 _ => 0,
             };
         }
@@ -666,8 +747,15 @@ impl XhciModel {
         if (PORT_BASE..PORT_BASE + PORT_STRIDE * self.ports.len()).contains(&off) {
             let rel = off - PORT_BASE;
             let port = (rel / PORT_STRIDE) as u8 + 1;
-            if rel % PORT_STRIDE == PORTSC {
-                self.portsc_write(port, v, bus);
+            let idx = usize::from(port) - 1;
+            match rel % PORT_STRIDE {
+                PORTSC => self.portsc_write(port, v, bus),
+                PORTPMSC if self.is_usb3_port(port) => self.ports[idx].pmsc = v & 0x1ffff,
+                PORTPMSC => self.ports[idx].pmsc = v & 0xf001_fff8,
+                PORTHLPMC if !self.is_usb3_port(port) && self.cfg.usb2_besl => {
+                    self.ports[idx].hlpmc = v & 0x3fff;
+                }
+                _ => {}
             }
             return;
         }
@@ -742,6 +830,18 @@ impl XhciModel {
             self.usbsts |= STS_CNR;
             self.reset_at = Some(self.now + self.cfg.reset_delay);
         }
+        if v & (CMD_CSS | CMD_CRS) != 0 && self.usbsts & STS_HCH != 0 {
+            let saving = v & CMD_CSS != 0;
+            self.usbsts |= if saving { STS_SSS } else { STS_RSS };
+            let stalled = if saving {
+                self.faults.stall_save
+            } else {
+                self.faults.stall_restore
+            };
+            if !stalled {
+                self.context_at = Some(self.now + self.cfg.context_latency);
+            }
+        }
         if (old ^ v) & CMD_RS != 0 {
             if v & CMD_RS != 0 {
                 self.start_at = Some(self.now + self.cfg.halt_delay);
@@ -801,11 +901,11 @@ impl XhciModel {
         // RWS: PP, PIC, wake enables; PLS only with LWS.
         new = (new & !(PORT_PP | PORT_PIC_MASK | PORT_WAKE_MASK))
             | (v & (PORT_PP | PORT_PIC_MASK | PORT_WAKE_MASK));
-        if v & PORT_LWS != 0 {
+        if v & PORT_LWS != 0 && !self.faults.stall_link {
             let pls = (v & PORT_PLS_MASK) >> PORT_PLS_SHIFT;
             let cur = (new & PORT_PLS_MASK) >> PORT_PLS_SHIFT;
             if pls != cur && new & PORT_PED != 0 && (pls == PLS_U0 || pls == PLS_U3 || pls == 15) {
-                let target = if pls == 15 { PLS_U0 } else { pls };
+                let target = pls;
                 new = (new & !PORT_PLS_MASK) | (target << PORT_PLS_SHIFT);
                 self.ports[idx].portsc = new;
                 self.port_change(port, PORT_PLC);
@@ -838,6 +938,62 @@ impl XhciModel {
         }
     }
 
+    // Visible settings the OS must reestablish before CRS.
+    pub(crate) fn register_image(&self) -> Vec<u64> {
+        let mut v = vec![
+            u64::from(self.usbcmd),
+            u64::from(self.dnctrl),
+            self.dcbaap,
+            u64::from(self.config),
+            self.crcr_ptr,
+            u64::from(self.crcr_rcs),
+        ];
+        for ir in &self.irs {
+            v.extend([
+                u64::from(ir.iman & IMAN_IE),
+                u64::from(ir.imod),
+                u64::from(ir.erstsz),
+                ir.erstba,
+                ir.erdp & !ERDP_EHB,
+            ]);
+        }
+        v
+    }
+
+    /// Model a power-gated interval after CSS. Only the visible software
+    /// registers are lost. CRS validates the reprogrammed image.
+    pub fn gate_power(&mut self) {
+        assert!(self.saved.is_some() && !self.is_running());
+        self.usbcmd = 0;
+        self.dnctrl = 0;
+        self.config = 0;
+        self.dcbaap = 0;
+        self.crcr_ptr = 0;
+        self.crcr_rcs = false;
+        for ir in &mut self.irs {
+            ir.iman &= IMAN_IP;
+            ir.imod = 0;
+            ir.erstsz = 0;
+            ir.erstba = 0;
+            ir.erdp &= ERDP_EHB;
+        }
+        self.usbsts |= STS_CNR;
+        self.cnr_at = Some(self.now + self.cfg.cnr_delay);
+    }
+    /// A device initiates resume. USB 2 awaits host K signalling,
+    /// SuperSpeed trains directly to U0.
+    pub fn remote_wake(&mut self, port: u8) {
+        let idx = usize::from(port) - 1;
+        let next = if self.is_usb3_port(port) {
+            PLS_U0
+        } else {
+            PLS_RESUME
+        };
+        let v = self.ports[idx].portsc;
+        assert_eq!((v & PORT_PLS_MASK) >> PORT_PLS_SHIFT, PLS_U3);
+        self.ports[idx].portsc = (v & !PORT_PLS_MASK) | (next << PORT_PLS_SHIFT);
+        self.port_change(port, PORT_PLC);
+    }
     fn next_deadline(&self) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut consider = |t: Option<Instant>| {
@@ -848,6 +1004,7 @@ impl XhciModel {
         consider(self.halt_at);
         consider(self.start_at);
         consider(self.reset_at);
+        consider(self.context_at);
         consider(self.cnr_at);
         consider(self.legacy_release_at);
         consider(self.cmd_work_at);
@@ -877,6 +1034,7 @@ impl Device for XhciModel {
         if let Some(v) = self.presence.guard(offset, width) {
             return v;
         }
+        self.now = cx.now();
         self.read_dwords(cx, offset, width)
     }
 
@@ -884,6 +1042,9 @@ impl Device for XhciModel {
         if !self.presence.accepts(offset, width) {
             return;
         }
+        // The bus can be idle for a long time after the last tick. Start
+        // every delay at the actual write, including PR, WPR and HCRST.
+        self.now = cx.now();
         // A native 64-bit write of CRCR is atomic: the abort/stop bits are
         // processed and the pointer latches only if the ring was stopped.
         // Everything else is dwords; narrow writes only make sense on plain
@@ -893,9 +1054,15 @@ impl Device for XhciModel {
         } else {
             self.write_dwords(cx, offset, width, value);
         }
+        if let Some(deadline) = self.next_deadline() {
+            cx.wake_at(deadline);
+        }
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
+        if !self.presence.is_present() {
+            return None;
+        }
         let now = cx.now();
         self.now = now;
         self.run_timers(cx);
@@ -903,9 +1070,12 @@ impl Device for XhciModel {
     }
 
     fn irq_asserted(&self) -> bool {
-        self.usbcmd & CMD_INTE != 0
-            && self.irs[0].iman & IMAN_IE != 0
-            && self.irs[0].iman & IMAN_IP != 0
+        self.presence.is_present()
+            && self.usbcmd & CMD_INTE != 0
+            && self
+                .irs
+                .iter()
+                .any(|ir| ir.iman & IMAN_IE != 0 && ir.iman & IMAN_IP != 0)
     }
 }
 

@@ -357,6 +357,7 @@ fn main() {
         );
     }
     let mut got = vec![0u8; data.len()];
+    dst.sync_for_cpu(0, got.len());
     dst.read_bytes(0, &mut got);
     assert_eq!(got, data, "loopback mismatch");
     println!(
@@ -365,5 +366,31 @@ fn main() {
         sim.with_device(|m, _| m.commands().len()),
         sim.now().as_nanos() / 1_000_000
     );
-    let _ = Command::NoOp;
+    let mut ports = xhci::SuspendedPorts::default();
+    let mut image = xhci::SavedState::<1>::empty();
+    for dci in [ed_in.dci(), ed_out.dci(), 1] {
+        cmd!(|cx| ctrl.stop_endpoint(cx, slot, dci, true)).expect("suspend endpoint");
+    }
+    sim.run(ctrl.suspend_ports(&sim, &mut ports, |_| true))
+        .expect("suspend ports");
+    sim.run(ctrl.suspend(&sim, &mut cmd_ring, &mut image))
+        .expect("save state");
+    sim.with_device(|m, _| {
+        m.gate_power();
+        m.remote_wake(port);
+    });
+    assert_eq!(
+        sim.run(ctrl.resume(&sim, &mut image, false)),
+        Ok(xhci::Resume::Retained)
+    );
+    assert!(
+        sim.run(ctrl.resume_ports(&sim, &mut ports))
+            .unwrap()
+            .contains(port)
+    );
+    for dci in [ed_in.dci(), ed_out.dci(), 1] {
+        ctrl.doorbells().ring(&sim, slot, dci, 0);
+    }
+    cmd!(|cx| ctrl.command(cx, Command::NoOp)).expect("resume command");
+    println!("restored xHCI context and remote wake on port {port}");
 }

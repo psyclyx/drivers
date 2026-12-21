@@ -1,10 +1,12 @@
 //! The moving parts: timers, the command ring consumer, transfer ring
 //! consumers, the event ring producer and the root hub ports.
 
+mod isoch;
+
 use sim::{Bus, BusAddr};
 
 use crate::layout::*;
-use crate::usbdev::{BulkResult, ControlResult, VirtualDevice};
+use crate::usbdev::{BulkResult, ControlResult};
 use crate::{Record, XhciModel};
 
 #[inline]
@@ -79,6 +81,21 @@ impl XhciModel {
             self.cnr_at = None;
             self.usbsts &= !STS_CNR;
         }
+        if self.context_at.is_some_and(|t| t <= now) {
+            self.context_at = None;
+            if self.usbsts & STS_SSS != 0 {
+                self.usbsts &= !STS_SSS;
+                self.saved = Some(self.register_image());
+                self.records.push(Record::Saved);
+            } else {
+                self.usbsts &= !STS_RSS;
+                if self.faults.fail_restore || self.saved.take() != Some(self.register_image()) {
+                    self.usbsts |= STS_SRE;
+                } else {
+                    self.records.push(Record::Restored);
+                }
+            }
+        }
         if self.halt_at.is_some_and(|t| t <= now) {
             self.halt_at = None;
             self.usbsts |= STS_HCH;
@@ -136,6 +153,8 @@ impl XhciModel {
         let _ = bus;
         self.usbcmd = 0;
         self.usbsts = STS_HCH | STS_CNR;
+        self.context_at = None;
+        self.saved = None;
         self.dnctrl = 0;
         self.crcr_ptr = 0;
         self.crcr_rcs = false;
@@ -159,6 +178,8 @@ impl XhciModel {
             self.ports[i].portsc = PORT_PP | (PLS_RXDETECT << PORT_PLS_SHIFT);
             self.ports[i].reset_end = None;
             self.ports[i].train_end = None;
+            self.ports[i].pmsc = 0;
+            self.ports[i].hlpmc = 0;
             if let Some(d) = self.ports[i].device.as_mut() {
                 d.reset();
             }
@@ -265,9 +286,17 @@ impl XhciModel {
     }
 
     /// Write an event TRB to interrupter 0 (4.9.4), raising the interrupt.
-    pub(crate) fn push_event(&mut self, bus: &mut Bus, mut trb: [u32; 4]) {
-        self.load_erst(bus, 0);
-        let ir = &mut self.irs[0];
+    pub(crate) fn push_event(&mut self, bus: &mut Bus, trb: [u32; 4]) {
+        self.push_event_n(bus, 0, trb, true);
+    }
+
+    fn push_event_n(&mut self, bus: &mut Bus, n: usize, mut trb: [u32; 4], interrupt: bool) {
+        if n >= self.irs.len() {
+            self.records.push(Record::EventDropped);
+            return;
+        }
+        self.load_erst(bus, n);
+        let ir = &mut self.irs[n];
         if ir.segments.is_empty() || ir.full {
             self.records.push(Record::EventDropped);
             return;
@@ -289,9 +318,11 @@ impl XhciModel {
         trb[3] = (trb[3] & !TRB_C) | u32::from(ir.pcs);
         wr(bus, addr, trb);
         Self::advance_enq(ir);
-        ir.iman |= IMAN_IP;
-        ir.erdp |= ERDP_EHB;
-        self.usbsts |= STS_EINT;
+        if interrupt || ir.full {
+            ir.iman |= IMAN_IP;
+            ir.erdp |= ERDP_EHB;
+            self.usbsts |= STS_EINT;
+        }
         self.records.push(Record::Event(trb_type(trb[3])));
     }
 
@@ -331,6 +362,11 @@ impl XhciModel {
                 ep.pending_streams.push(stream);
             }
         }
+        if !ep.pending && matches!(ep.ep_type, 1 | 5) {
+            let ist = self.cfg.isoch_threshold;
+            let offset = u64::from(ist & 7) * if ist & 8 == 0 { 1 } else { 8 };
+            ep.iso_next = ep.iso_next.max(self.now.as_nanos() / 125_000 + offset);
+        }
         match ep.state {
             EP_RUNNING => ep.pending = true,
             EP_STOPPED => {
@@ -339,8 +375,12 @@ impl XhciModel {
             }
             _ => return,
         }
-        if self.xfer_work_at.is_none() {
-            self.xfer_work_at = Some(self.now + self.cfg.transfer_latency);
+        self.schedule_xfer(self.now + self.cfg.transfer_latency);
+    }
+
+    fn schedule_xfer(&mut self, at: sim::Instant) {
+        if self.xfer_work_at.is_none_or(|old| at < old) {
+            self.xfer_work_at = Some(at);
         }
     }
 
@@ -436,6 +476,17 @@ impl XhciModel {
         bus.read_u64_le(BusAddr(self.dcbaap + 8 * u64::from(slot))) & !0x3f
     }
 
+    /// The four raw dwords at the start of a slot's current output
+    /// context, read via DCBAA. Disabled slots have no context.
+    pub fn slot_context(&self, bus: &Bus, slot: u8) -> Option<[u32; 4]> {
+        let s = self.slots.get(usize::from(slot))?;
+        if !s.enabled || self.dcbaap == 0 {
+            return None;
+        }
+        let base = self.out_ctx(bus, slot);
+        (base != 0).then(|| rd(bus, base))
+    }
+
     fn write_slot_ctx(&self, bus: &mut Bus, slot: u8) {
         let base = self.out_ctx(bus, slot);
         if base == 0 {
@@ -522,6 +573,7 @@ impl XhciModel {
                         s.enabled = true;
                         s.state = SLOT_ENABLED;
                         s.port = 0;
+                        s.route = [0; 5];
                         s.address = 0;
                         for e in &mut s.eps {
                             *e = crate::Endpoint::default();
@@ -558,13 +610,10 @@ impl XhciModel {
                 if port == 0 || port > self.num_ports() {
                     return err(CC_PARAMETER_ERROR, slot);
                 }
-                let portsc = self.ports[port as usize - 1].portsc;
-                if portsc & (PORT_CCS | PORT_PED) != (PORT_CCS | PORT_PED)
-                    || self.ports[port as usize - 1].device.is_none()
-                {
-                    // Nothing answers SET_ADDRESS.
-                    return err(CC_USB_TRANSACTION_ERROR, slot);
-                }
+                let s_dw2 = rd32(bus, ptr + csz + 8);
+                let Some(route) = self.resolve(bus, port, s_dw0, s_dw2) else {
+                    return err(CC_PARAMETER_ERROR, slot);
+                };
                 let e0 = ptr + 2 * csz;
                 let e_dw0 = rd32(bus, e0);
                 let e_dw1 = rd32(bus, e0 + 4);
@@ -576,9 +625,28 @@ impl XhciModel {
                 if out == 0 {
                     return err(CC_PARAMETER_ERROR, slot);
                 }
+                let Some(device) = self.routed_target(port, route, 4) else {
+                    return err(CC_USB_TRANSACTION_ERROR, slot);
+                };
+                let speed = (s_dw0 >> 20) & 15;
+                if (device.speed().psiv() != speed && !(speed >= 4 && device.speed().is_usb3()))
+                    || device.address() != 0
+                {
+                    return err(CC_USB_TRANSACTION_ERROR, slot);
+                }
+                if !bsr {
+                    let mut setup = [0u8; 8];
+                    setup[1] = 0x05;
+                    setup[2] = slot;
+                    if let ControlResult::Stall = device.control(setup, &[]) {
+                        return err(CC_USB_TRANSACTION_ERROR, slot);
+                    }
+                    self.records.push(Record::SetAddress(port, slot));
+                }
                 {
                     let s = &mut self.slots[slot as usize];
                     s.port = port;
+                    s.route = route;
                     s.state = if bsr { SLOT_DEFAULT } else { SLOT_ADDRESSED };
                     if !bsr {
                         s.address = slot;
@@ -592,15 +660,6 @@ impl XhciModel {
                     ep0.setup = None;
                     ep0.in_data = None;
                     ep0.out_data.clear();
-                }
-                if !bsr {
-                    if let Some(d) = self.ports[port as usize - 1].device.as_mut() {
-                        let mut setup = [0u8; 8];
-                        setup[1] = 0x05;
-                        setup[2] = slot;
-                        let _ = d.control(setup, &[]);
-                    }
-                    self.records.push(Record::SetAddress(port, slot));
                 }
                 // Output slot context: copy dwords 0..2 from the input, state/address in dword 3.
                 wr32(bus, out, s_dw0);
@@ -637,8 +696,20 @@ impl XhciModel {
                 }
                 let drop = rd32(bus, ptr);
                 let add = rd32(bus, ptr + 4);
-                // Validate first.
+                // Validate first. Context Entries includes the highest
+                // retained DCI even when a command updates only the hub.
+                let limit = if add & 1 != 0 {
+                    rd32(bus, ptr + csz) >> 27
+                } else {
+                    rd32(bus, out) >> 27
+                };
                 for dci in 2..32u8 {
+                    let active = self.slots[slot as usize].eps[dci as usize].state != 0;
+                    if u32::from(dci) > limit
+                        && (add & (1 << dci) != 0 || (active && drop & (1 << dci) == 0))
+                    {
+                        return err(CC_PARAMETER_ERROR, slot);
+                    }
                     if add & (1 << dci) != 0 {
                         let e = ptr + (u64::from(dci) + 1) * csz;
                         let ty = (rd32(bus, e + 4) >> 3) & 0x7;
@@ -671,6 +742,7 @@ impl XhciModel {
                             state: EP_RUNNING,
                             ep_type: (dw1 >> 3) & 0x7,
                             max_packet: (dw1 >> 16) as u16,
+                            interval: (dw0 >> 16) as u8,
                             deq: if streams { 0 } else { deq & !0xf },
                             ccs: deq & 1 != 0,
                             max_pstreams: if streams { max_pstreams } else { 0 },
@@ -686,8 +758,16 @@ impl XhciModel {
                 }
                 if add & 1 != 0 {
                     let in_dw0 = rd32(bus, ptr + csz);
-                    let dw0 = (rd32(bus, out) & !(0x1f << 27)) | (in_dw0 & (0x1f << 27));
+                    // xHCI Table 6-8. MTT, Hub, Context Entries,
+                    // Number of Ports and TT Think Time are writable.
+                    let dw0 = (rd32(bus, out) & !(0x7f << 25)) | (in_dw0 & (0x7f << 25));
                     wr32(bus, out, dw0);
+                    let dw1 = (rd32(bus, out + 4) & 0x00ff_ffff)
+                        | (rd32(bus, ptr + csz + 4) & 0xff00_0000);
+                    wr32(bus, out + 4, dw1);
+                    let dw2 =
+                        (rd32(bus, out + 8) & !(3 << 16)) | (rd32(bus, ptr + csz + 8) & (3 << 16));
+                    wr32(bus, out + 8, dw2);
                 }
                 let entries = rd32(bus, out) >> 27;
                 self.slots[slot as usize].state = if entries > 1 {
@@ -709,6 +789,11 @@ impl XhciModel {
                 let out = self.out_ctx(bus, slot);
                 let add = rd32(bus, ptr + 4);
                 if add & 1 != 0 {
+                    if self.cfg.hci_version <= 0x95 {
+                        let dw0 =
+                            (rd32(bus, out) & !(3 << 25)) | (rd32(bus, ptr + csz) & (3 << 25));
+                        wr32(bus, out, dw0);
+                    }
                     // Interrupter target and max exit latency.
                     let in_dw1 = rd32(bus, ptr + csz + 4);
                     let in_dw2 = rd32(bus, ptr + csz + 8);
@@ -755,8 +840,11 @@ impl XhciModel {
                     let ep = &self.slots[slot as usize].eps[dci as usize];
                     (ep.deq, ep.ccs)
                 };
-                let cur = rd(bus, deq);
-                if deq != 0 && (cur[3] & TRB_C != 0) == ccs {
+                // A streams endpoint can be stopped before the first
+                // doorbell has loaded a stream into the dequeue cache.
+                if let Some(cur) = (deq != 0).then(|| rd(bus, deq))
+                    && (cur[3] & TRB_C != 0) == ccs
+                {
                     let t = trb_type(cur[3]);
                     let (code, residual) = if t == TRB_LINK || t == TRB_NOOP {
                         (CC_STOPPED_LENGTH_INVALID, 0)
@@ -767,6 +855,7 @@ impl XhciModel {
                 }
                 let ep = &mut self.slots[slot as usize].eps[dci as usize];
                 ep.state = EP_STOPPED;
+                ep.retry = None;
                 ep.pending = false;
                 self.write_ep_ctx(bus, slot, dci);
                 ok(slot)
@@ -800,6 +889,9 @@ impl XhciModel {
                 ep.deq = raw & !0xf;
                 ep.ccs = raw & 1 != 0;
                 ep.setup = None;
+                ep.iso_next = 0;
+                ep.iso_failed = false;
+                ep.retry = None;
                 ep.in_data = None;
                 ep.out_data.clear();
                 ep.edtla = 0;
@@ -818,14 +910,9 @@ impl XhciModel {
                     self.slots[slot as usize].eps[dci as usize] = crate::Endpoint::default();
                     self.write_ep_ctx(bus, slot, dci);
                 }
-                let port = self.slots[slot as usize].port;
-                if let Some(d) = self
-                    .ports
-                    .get_mut(port as usize - 1)
-                    .and_then(|p| p.device.as_mut())
-                {
-                    d.address = 0;
-                    d.configuration = 0;
+                let s = &self.slots[slot as usize];
+                if let Some(d) = self.routed_target(s.port, s.route, 4) {
+                    d.reset();
                 }
                 let s = &mut self.slots[slot as usize];
                 s.state = SLOT_DEFAULT;
@@ -860,8 +947,18 @@ impl XhciModel {
             self.faults.drop_next_transfer_event = false;
             return;
         }
-        self.push_event(
+        // Event Data returns its payload instead of the originating TRB.
+        let origin = if event_data {
+            self.slots[slot as usize].eps[dci as usize].deq
+        } else {
+            trb_addr
+        };
+        let target = (rd32(bus, origin + 8) >> 22) as usize;
+        let interrupt =
+            !matches!(code, CC_SUCCESS | CC_SHORT_PACKET) || rd32(bus, origin + 12) & TRB_BEI == 0;
+        self.push_event_n(
             bus,
+            target,
             [
                 trb_addr as u32,
                 (trb_addr >> 32) as u32,
@@ -871,44 +968,46 @@ impl XhciModel {
                     | (u32::from(dci) << 16)
                     | (u32::from(slot) << 24),
             ],
+            interrupt,
         );
     }
 
     fn run_transfers(&mut self, bus: &mut Bus) {
-        let mut again = false;
         for slot in 1..self.slots.len() {
             if !self.slots[slot].enabled {
                 continue;
             }
             for dci in 1..32usize {
                 let ep = &self.slots[slot].eps[dci];
-                if ep.state == EP_RUNNING && ep.pending && ep.max_pstreams > 0 {
+                if ep.state != EP_RUNNING || !ep.pending {
+                    continue;
+                }
+                if let Some(at) = ep.retry
+                    && at > self.now
+                {
+                    self.schedule_xfer(at);
+                    continue;
+                }
+                self.slots[slot].eps[dci].retry = None;
+                if self.slots[slot].eps[dci].max_pstreams > 0 {
                     self.run_streams(bus, slot as u8, dci as u8);
-                } else if ep.state == EP_RUNNING && ep.pending {
+                } else {
                     self.run_endpoint(bus, slot as u8, dci as u8);
-                    // An OUT that fed the loopback may unblock a pending IN.
-                    if self.slots[slot]
-                        .eps
-                        .iter()
-                        .any(|e| e.pending && e.state == EP_RUNNING)
-                    {
-                        again = true;
+                }
+                // A status-change endpoint must run again even when no
+                // other doorbell arrives (xHCI 4.14.2.1). Do not let
+                // unrelated traffic shorten its interval.
+                let ep = &mut self.slots[slot].eps[dci];
+                if ep.pending && ep.state == EP_RUNNING {
+                    if matches!(ep.ep_type, 3 | 7) {
+                        let interval = std::time::Duration::from_micros(125 << ep.interval.min(15));
+                        let at = self.now + interval;
+                        ep.retry = Some(at);
+                        self.schedule_xfer(at);
+                    } else if ep.in_data.is_some() {
+                        self.schedule_xfer(self.now + self.cfg.transfer_latency);
                     }
                 }
-            }
-        }
-        if again {
-            // Pending endpoints that still have work (a NAKing IN) are
-            // revisited when something changes; a bounded re-poll keeps the
-            // model live without spinning.
-            let has_live = self.slots.iter().any(|s| {
-                s.enabled
-                    && s.eps
-                        .iter()
-                        .any(|e| e.pending && e.state == EP_RUNNING && e.in_data.is_some())
-            });
-            if has_live {
-                self.xfer_work_at = Some(self.now + self.cfg.transfer_latency);
             }
         }
     }
@@ -936,18 +1035,6 @@ impl XhciModel {
         }
         let ep = &mut self.slots[slot as usize].eps[dci as usize];
         ep.pending = !ep.pending_streams.is_empty();
-    }
-
-    fn device_for_slot(&mut self, slot: u8) -> Option<&mut VirtualDevice> {
-        let port = self.slots[slot as usize].port;
-        if port == 0 {
-            return None;
-        }
-        let p = self.ports.get_mut(port as usize - 1)?;
-        if p.portsc & (PORT_CCS | PORT_PED) != (PORT_CCS | PORT_PED) {
-            return None;
-        }
-        p.device.as_mut()
     }
 
     fn ep_address(ep_type: u32, dci: u8) -> u8 {
@@ -1105,7 +1192,7 @@ impl XhciModel {
                             .in_data
                             .is_none()
                         {
-                            let Some(dev) = self.device_for_slot(slot) else {
+                            let Some(dev) = self.device_for_slot(slot, ep_type) else {
                                 self.transfer_event(
                                     bus,
                                     slot,
@@ -1190,7 +1277,7 @@ impl XhciModel {
                     };
                     let result = if done {
                         ControlResult::Ok(Vec::new())
-                    } else if let Some(dev) = self.device_for_slot(slot) {
+                    } else if let Some(dev) = self.device_for_slot(slot, ep_type) {
                         dev.control(setup, &out_data)
                     } else {
                         self.transfer_event(
@@ -1226,12 +1313,25 @@ impl XhciModel {
                         }
                     }
                 }
+                TRB_ISOCH if matches!(ep_type, 1 | 5) => {
+                    if !self.serve_isoch(bus, slot, dci, t) {
+                        break;
+                    }
+                }
+                TRB_NORMAL if self.slots[slot as usize].eps[dci as usize].iso_failed => {
+                    let (last, ctl) = self.skip_td(bus, slot, dci, t[3]);
+                    self.slots[slot as usize].eps[dci as usize].iso_failed = false;
+                    if ctl & TRB_IOC != 0 {
+                        self.transfer_event(bus, slot, dci, last, 0, CC_SUCCESS, false);
+                    }
+                    self.advance_deq(bus, slot, dci);
+                }
                 TRB_NORMAL | TRB_ISOCH | TRB_DATA => {
                     // Bulk / interrupt.
                     let addr = Self::ep_address(ep_type, dci);
                     let stream = self.slots[slot as usize].eps[dci as usize].stream;
                     let dir_in = ep_type >= 5;
-                    let Some(dev) = self.device_for_slot(slot) else {
+                    let Some(dev) = self.device_for_slot(slot, ep_type) else {
                         self.transfer_event(
                             bus,
                             slot,
@@ -1326,6 +1426,11 @@ impl XhciModel {
                                 self.halt_ep(bus, slot, dci);
                                 break;
                             }
+                            BulkResult::Babble => {
+                                self.transfer_event(bus, slot, dci, deq, len, CC_BABBLE, false);
+                                self.halt_ep(bus, slot, dci);
+                                break;
+                            }
                             BulkResult::TransactionError => {
                                 self.transfer_event(
                                     bus,
@@ -1368,6 +1473,11 @@ impl XhciModel {
                             BulkResult::Nak => break,
                             BulkResult::Stall => {
                                 self.transfer_event(bus, slot, dci, deq, len, CC_STALL, false);
+                                self.halt_ep(bus, slot, dci);
+                                break;
+                            }
+                            BulkResult::Babble => {
+                                self.transfer_event(bus, slot, dci, deq, len, CC_BABBLE, false);
                                 self.halt_ep(bus, slot, dci);
                                 break;
                             }

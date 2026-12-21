@@ -39,7 +39,9 @@
 //!   capabilities, the port map and the quirks. Immutable after
 //!   construction; all methods take `&self`. Shared freely. There is no
 //!   cached lifecycle state: USBSTS (`HCH`, `CNR`, `HCE`) is authoritative
-//!   and read when it matters.
+//!   and read when it matters. For cancellable resets retain the
+//!   [`HostReset`] or [`PortReset`] object until completion, serializing
+//!   access to that controller or port.
 //! * [`CommandRing<D>`](ctrl::CommandRing): owned by the control path (one
 //!   task). The async command methods on `Controller` take `&mut` to it.
 //! * [`Interrupter<M, D>`](xfer::Interrupter): one per interrupt vector,
@@ -87,6 +89,8 @@
 //! | reset | [`halt`](ctrl::Controller::halt) + [`reset`](ctrl::Controller::reset), then [`init_pci`](ctrl::Controller::init_pci) (Intel port routing, ASMedia flow control) | `xhci_halt()`, `xhci_reset()`, `usb_enable_intel_xhci_ports()`, `usb_asmedia_modifyflowcontrol()` |
 //! | configure | [`program`](ctrl::Controller::program), [`Interrupter::program`](xfer::Interrupter::program) | `xhci_init()`, `xhci_add_interrupter()` |
 //! | start | [`run`](ctrl::Controller::run) | `xhci_run()` |
+//! | suspend | [`Controller::suspend_ports`] then [`Controller::suspend`] | `xhci_bus_suspend` and `xhci_suspend` |
+//! | resume | [`Controller::resume`] then [`Controller::resume_ports`] after a retained restore | `xhci_resume` and `xhci_bus_resume` |
 //! | stop | [`stop`](ctrl::Controller::stop) | `xhci_stop()` / `xhci_shutdown()` |
 //! | recover | [`take_irq`](ctrl::IrqHandle::take_irq) = `ControllerError` → halt, reset, configure, run; [`abort_command_ring`](ctrl::Controller::abort_command_ring) for a stuck command | `xhci_irq()` HCE path, `xhci_abort_cmd_ring()` |
 //!
@@ -99,7 +103,8 @@
 //!   ctrl.halt(hal).await?; ctrl.reset(hal).await?    // xhci_gen_setup
 //!   ctrl.init_pci(hal, &pci_config).await?           // after every reset: Intel port routing, ASMedia
 //!   allocate: Dcbaa, Scratchpad (+ page buffers), CommandRing, EventRing + ERST
-//!   ctrl.program(hal, &dcbaa, &cmd_ring); intr0.program(hal, write_hi_lo)  // xhci_init
+//!   ctrl.program_checked(hal, &dcbaa, &cmd_ring)?    // xhci_init
+//!   intr0.program(hal, write_hi_lo)
 //!   ctrl.run(hal, &intr0, 40_000).await?            // xhci_run
 //!
 //! interrupt handler (owns intr0 and irq = ctrl.irq_handle(bar, msi), made once):
@@ -127,13 +132,32 @@
 //!   on forwarded TransferEvent: match ring.complete(&ev) { Done(td) => .., Stopped{..} => .., .. }
 //! ```
 //!
+//! ## Isochronous streams
+//!
+//! [`TransferRing::queue_isoch_batch`] validates a nonempty series and
+//! publishes all TDs at once. With `usb`, `XhciHost::isoch_timing`
+//! reports the negotiated interval, payload and [`wire::IsochWindow`].
+//! `XhciHost::submit_isoch_batch` assigns Frame IDs or SIA, limits
+//! interrupt suppression and rings one doorbell for the entire series.
+//! A mid-TD error can leave hardware owning the tail. Keep mappings
+//! pinned until the matching terminal event or completed cancellation.
+//!
+//! ## Power management and delegated rings
+//!
+//! [`power`] covers both USB buses, the controller's saved register
+//! image, retained resume and reset after lost power. [`lpm`] translates
+//! device latencies to USB 2 L1 and USB 3 U1/U2 settings. With the `usb`
+//! feature the host also orders slot MEL changes and endpoint stops.
+//! Give external isochronous producers exclusive use of a fresh ring
+//! with `XhciHost::lend_isoch` and a dedicated [`Secondary`] event ring.
+//! Reclaim both before suspend or reconfiguration.
+//!
 //! ## Not implemented
 //!
 //! Secondary stream arrays (primary arrays: `wire::StreamContext`,
-//! `stream_sizing`), multi-frame isochronous URBs (one TD per `queue_isoch`),
-//! secondary interrupters beyond programming their registers, the Debug
-//! Capability, bandwidth accounting (`XHCI_SW_BW_CHECKING`), USB 2/3 link
-//! power management, suspend/resume, and the TT (split transaction) fields
+//! `stream_sizing`), extended isochronous burst counts,
+//! multi-segment externally consumed event rings, the Debug
+//! Capability, bandwidth accounting (`XHCI_SW_BW_CHECKING`) and the TT fields
 //! beyond what the slot context carries. See the README for the full list.
 
 #![no_std]
@@ -150,7 +174,9 @@ pub mod ctrl;
 pub mod error;
 #[cfg(feature = "usb")]
 pub mod hcd;
+pub mod lpm;
 pub mod mem;
+pub mod power;
 pub mod quirks;
 pub mod regs;
 pub mod ring;
@@ -161,16 +187,18 @@ pub mod xfer;
 mod proofs;
 
 pub use ctrl::{
-    CommandContext, CommandRing, CommandToken, Config, Controller, Detected, Handoff, Irq,
-    IrqHandle, PciSetup, Port, PortRouting, PortStatus, Retries, Timeouts, switch_intel_ports,
+    CommandContext, CommandRing, CommandToken, Config, Controller, Detected, Handoff, HostReset,
+    Irq, IrqHandle, PciSetup, Port, PortReset, PortRouting, PortStatus, Retries, Timeouts,
+    switch_intel_ports,
 };
 pub use error::{Error, Fault, Invalid, Result, Wait};
 pub use mem::{Dcbaa, DeviceContext, InputContext, Scratchpad};
+pub use power::{PortSet, Resume, SavedState, SuspendedPorts};
 pub use quirks::{Quirks, quirks_for};
 pub use regs::{Capabilities, LinkState, PortMap, Portsc, ProtocolCap, Speed};
 pub use ring::{EventRing, RingIndex, TRB_SEGMENT_SIZE, TRBS_PER_SEGMENT, TrbRing};
 pub use wire::{Command, CommandCompletionEvent, CompletionCode, Event, TransferEvent, Trb};
 pub use xfer::{
     BulkRequest, CancelAction, Completion, ControlRequest, Doorbells, Drained, Events, Interrupter,
-    Recovery, TdDone, TransferRing,
+    Recovery, Secondary, TdDone, TransferRing,
 };

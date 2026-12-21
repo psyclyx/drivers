@@ -333,7 +333,7 @@ impl<D: DmaBuffer> InputContext<D> {
         });
         let slot = SlotContext {
             context_entries: 1,
-            ..*slot
+            ..slot.for_input()
         };
         self.set_slot(&slot);
         self.set_endpoint(1, ep0);
@@ -393,18 +393,15 @@ impl<D: DmaBuffer> InputContext<D> {
         let mut add_flags = InputControlContext::SLOT_FLAG;
         for (dci, ep) in add {
             add_flags |= InputControlContext::ep_flag(*dci);
-            self.set_endpoint(*dci, ep);
+            self.set_endpoint(
+                *dci,
+                &EndpointContext {
+                    ep_state: crate::wire::EpState::Disabled,
+                    ..*ep
+                },
+            );
         }
-        // Context Entries covers the highest endpoint that stays valid.
-        let mut valid = 0u32;
-        for dci in 1..=31u8 {
-            let f = InputControlContext::ep_flag(dci);
-            let was = (1u32 << slot.context_entries.max(1)) > f && dci <= slot.context_entries;
-            if (add_flags & f != 0) || (was && drop_flags & f == 0) {
-                valid |= f;
-            }
-        }
-        let last = InputControlContext::last_valid_endpoint(valid).max(1);
+        let last = InputControlContext::entries_after(slot.context_entries, add_flags, drop_flags);
         self.set_control(&InputControlContext {
             drop_flags: drop_flags & !0x3,
             add_flags,
@@ -412,7 +409,7 @@ impl<D: DmaBuffer> InputContext<D> {
         });
         self.set_slot(&SlotContext {
             context_entries: last,
-            ..*slot
+            ..slot.for_input()
         });
     }
 }
@@ -481,6 +478,23 @@ mod tests {
                 context_entries: 3,
                 ..slot
             };
+            // Hub-only updates retain the interrupt endpoint. Output
+            // state and the USB address are reserved on input.
+            let hub = SlotContext {
+                hub: true,
+                num_ports: 4,
+                usb_device_address: 1,
+                slot_state: crate::wire::SlotState::Configured,
+                ..slot_cfg
+            };
+            input.prepare_configure(&hub, &[], 0);
+            assert_eq!(input.slot(), hub.for_input());
+            assert_eq!(input.slot().context_entries, 3);
+            assert_eq!(input.slot().usb_device_address, 0);
+            assert_eq!(
+                input.slot().slot_state,
+                crate::wire::SlotState::DisabledEnabled
+            );
             input.prepare_configure(&slot_cfg, &[], InputControlContext::ep_flag(3));
             assert_eq!(input.control().drop_flags, 1 << 3);
             assert_eq!(input.slot().context_entries, 2);

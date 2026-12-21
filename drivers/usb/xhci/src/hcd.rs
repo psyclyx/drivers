@@ -24,10 +24,19 @@
 //! with a soft Reset Endpoint from the event handler); a halted bulk or
 //! interrupt endpoint is reset when the core clears the halt
 //! ([`reset_endpoint`](HostController::reset_endpoint)), a halted EP0 at
-//! the end of the failed control transfer; [`reset_endpoint`](HostController::reset_endpoint)
-//! on an endpoint that is not halted does nothing (Linux drops and re-adds
-//! it to reset the data toggle). Command waits use the controller's own
-//! `Timeouts::command` bound; control transfers use the core's.
+//! the end of the failed control transfer. A CLEAR_FEATURE request on
+//! an idle bulk or interrupt endpoint holds it until the core calls
+//! [`reset_endpoint`](HostController::reset_endpoint) to reset its toggle.
+//! Commands use this crate's `Timeouts::command` bound. Control transfers
+//! use the USB core's timeout.
+
+mod isoch;
+mod offload;
+mod power;
+mod toggle;
+mod topology;
+pub use isoch::IsochTiming;
+pub use offload::SharedRing;
 
 use core::time::Duration;
 
@@ -50,8 +59,8 @@ use crate::wire::{
     SlotState, StreamContext, TransferEvent, dci, stream_sizing,
 };
 use crate::xfer::{
-    BulkRequest, CancelAction, Completion as XCompletion, ControlRequest, Interrupter,
-    IsochRequest, Recovery, TdDone, TransferRing,
+    BulkRequest, CancelAction, Completion as XCompletion, ControlRequest, Interrupter, Recovery,
+    TransferRing,
 };
 
 /// Completions an [`XhciHost`] holds before the caller takes them, by
@@ -99,18 +108,24 @@ struct Ep {
     /// Halted with this TR Dequeue (and stream) to restore
     /// (`Recovery::ResetEndpoint`).
     halted: Option<(BusAddr, bool, u16)>,
+    /// Device toggle cleared. Stop and drop/add before resuming.
+    toggle_pending: bool,
     /// An isochronous endpoint.
     isoch: bool,
+    lent: bool,
     /// The Endpoint Context's Max Burst Size (SuperSpeed `bMaxBurst`).
     max_burst: u8,
+    /// Interval exponent and bytes per service interval in the context.
+    interval: u8,
+    max_payload: u32,
     /// The companion's MaxStreams exponent (0: no streams).
     max_streams_exp: u8,
     /// Stream IDs `1..=streams` allocated; 0 for a plain ring.
     streams: u16,
     /// With streams: the ring slot whose buffer holds the Stream Context
     /// Array, and the slot of stream 1 (stream `s` uses `first_stream + s - 1`).
-    array: u8,
-    first_stream: u8,
+    array: usize,
+    first_stream: usize,
 }
 
 impl Ep {
@@ -121,7 +136,7 @@ impl Ep {
         } else if stream == 0 || stream > self.streams {
             None
         } else {
-            Some(self.first_stream as usize + stream as usize - 1)
+            Some(self.first_stream + stream as usize - 1)
         }
     }
     /// Does this endpoint use ring slot `k` (it sits at slot `own`)?
@@ -129,9 +144,9 @@ impl Ep {
         self.address != 0
             && (own == k
                 || (self.streams > 0
-                    && (k == self.array as usize
-                        || (k >= self.first_stream as usize
-                            && k < self.first_stream as usize + self.streams as usize))))
+                    && (k == self.array
+                        || (k >= self.first_stream
+                            && k < self.first_stream + self.streams as usize))))
     }
 }
 
@@ -140,7 +155,11 @@ impl Ep {
 struct Slot<D, const EPS: usize> {
     /// xHCI Slot ID; 0 = free.
     id: u8,
+    /// Root disconnected during suspend. Keep all DMA until Disable Slot.
+    disconnected: bool,
     speed: XSpeed,
+    topology: Topology,
+    hub: Option<HubInfo>,
     context: SlotContext,
     ep0_max_packet: u16,
     out: DeviceContext<D>,
@@ -228,6 +247,8 @@ pub struct XhciHost<
     slots: [Slot<D, EPS>; SLOTS],
     inbox: Inbox<Q>,
     next_token: u32,
+    command_pending: bool,
+    power: power::Power<SLOTS>,
 }
 
 /// `xhci-hub.c` `xhci_get_port_status`: PORTSC to the ch11 wPortStatus /
@@ -345,7 +366,10 @@ fn xerr(e: crate::Error, timeout: Duration) -> TransferError {
         E::Device(Fault::CommandAborted | Fault::CommandRingStuck) => {
             TransferError::Timeout(Timeout::new(timeout))
         }
-        E::Invalid(Invalid::RingFull) => TransferError::Busy,
+        E::Invalid(Invalid::RingFull | Invalid::Busy) => TransferError::Busy,
+        E::Invalid(Invalid::LinkPower | Invalid::Isoch | Invalid::TransferRange { .. }) => {
+            TransferError::Unsupported
+        }
         E::Device(Fault::Command(code)) => match status_of(code) {
             Err(e) => e,
             Ok(()) => TransferError::Host(code.raw()),
@@ -402,6 +426,10 @@ fn route_transfer<D: DmaBuffer, const EPS: usize, const Q: usize>(
             return true;
         };
         let ep = s.eps[e];
+        // A stopped remote ring can still produce a final event on the primary vector.
+        if ep.lent {
+            return true;
+        }
         // With streams the event names a TRB on one stream's ring (the
         // event carries no stream ID; Linux looks the TRB up in the
         // stream's address map, `xhci_dma_to_transfer_ring`).
@@ -427,13 +455,7 @@ fn route_transfer<D: DmaBuffer, const EPS: usize, const Q: usize>(
         }
         let (d, last) = match ring.complete(t) {
             XCompletion::Done(d) => (d, true),
-            XCompletion::Skipped(d) => (
-                TdDone {
-                    transferred: 0,
-                    ..d
-                },
-                false,
-            ),
+            XCompletion::Skipped(d) => (d, false),
             _ => return true,
         };
         if let Recovery::ResetEndpoint { dequeue, dcs } = d.recovery {
@@ -468,7 +490,11 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         trbs_per_segment: u32,
     ) -> crate::Result<Self> {
         let csz = ctrl.context_size();
-        let quirks = ctrl.quirks();
+        let quirks = if ctrl.ac64() {
+            ctrl.quirks()
+        } else {
+            ctrl.quirks().with(XQuirks::NO_64BIT_SUPPORT)
+        };
         // No soft retries: Linux issues the soft Reset Endpoint from its
         // event handler (`EP_SOFT_RESET`); this host has no background
         // context, so a transaction error halts and is reported (the halt
@@ -495,7 +521,10 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             }
             Ok(Slot {
                 id: 0,
+                disconnected: false,
                 speed: XSpeed::Undefined,
+                topology: Topology::default(),
+                hub: None,
                 context: SlotContext::default(),
                 ep0_max_packet: 8,
                 out: DeviceContext::new(m.output, csz)?,
@@ -519,7 +548,19 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             slots,
             inbox: Inbox::new(),
             next_token: 0,
+            command_pending: false,
+            power: power::Power::new(),
         })
+    }
+
+    /// A host command was cancelled after submission, its completion
+    /// was lost, or a fatal controller error or removal was observed.
+    /// Its input context
+    /// and all slot memory remain pinned. Halt and reset the controller
+    /// before reusing any DMA buffers from [`Self::into_parts`].
+    #[must_use]
+    pub const fn requires_reset(&self) -> bool {
+        self.command_pending || self.intr.removed()
     }
 
     /// The controller.
@@ -550,21 +591,42 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     /// Apply what the interrupt handler's [`IrqHandle::take_irq`](crate::ctrl::IrqHandle::take_irq)
     /// returned (Linux `xhci_irq` -> `xhci_handle_events`): with events
     /// pending, route them as [`poll`](HostController::poll) does. A
-    /// controller error or a vanished controller is the caller's to act on
-    /// (halt and reset with the controller; drop the host).
+    /// controller error or removal quarantines the host. The caller
+    /// must halt and reset or independently isolate DMA before releasing
+    /// any memory.
     pub fn on_irq<B: Barrier>(&mut self, hal: &B, irq: crate::ctrl::Irq) -> Polled {
         match irq {
             crate::ctrl::Irq::Events => self.service(hal),
-            _ => Polled::Idle,
+            crate::ctrl::Irq::ControllerError => {
+                self.command_pending = true;
+                Polled::Idle
+            }
+            crate::ctrl::Irq::Gone => {
+                self.intr.mark_removed();
+                Polled::Idle
+            }
+            crate::ctrl::Irq::NotOurs => Polled::Idle,
         }
     }
 
     fn slot_index(&self, dev: DeviceHandle) -> Result<usize, TransferError> {
+        let i = self.allocated_slot(dev)?;
+        if self.slots[i].disconnected {
+            return Err(TransferError::Disconnected);
+        }
+        Ok(i)
+    }
+
+    fn allocated_slot(&self, dev: DeviceHandle) -> Result<usize, TransferError> {
+        self.running()?;
         find_slot(&self.slots, dev.0).ok_or(TransferError::Disconnected)
     }
 
     /// Drain interrupter 0 into the inbox.
     fn service<B: Barrier>(&mut self, hal: &B) -> Polled {
+        if self.power.held || self.requires_reset() {
+            return Polled::Idle;
+        }
         let Self {
             intr, slots, inbox, ..
         } = self;
@@ -585,6 +647,13 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         hal: &H,
         cmd: Command,
     ) -> crate::Result<CommandCompletionEvent> {
+        if self.intr.removed() {
+            return Err(crate::Error::Gone);
+        }
+        if self.command_pending {
+            return Err(crate::Invalid::Busy.into());
+        }
+        self.command_pending = true;
         let Self {
             ctrl,
             commands,
@@ -605,7 +674,22 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             ring: commands,
             events: &mut events,
         };
-        ctrl.command(&mut cx, cmd).await
+        let result = ctrl.command(&mut cx, cmd).await;
+        if intr.removed() || matches!(result, Err(crate::Error::Gone)) {
+            intr.mark_removed();
+            return Err(crate::Error::Gone);
+        }
+        // Only a matching completion or a failure before submission
+        // gives back the input context. A timeout can also mean that
+        // the controller executed the command and its event was lost.
+        self.command_pending = !matches!(
+            &result,
+            Ok(_)
+                | Err(crate::Error::Device(crate::Fault::Command(_))
+                    | crate::Error::Invalid(_)
+                    | crate::Error::Gone)
+        );
+        result
     }
 
     /// Ring every stream (or the plain ring) of endpoint `e` that still
@@ -658,7 +742,10 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             )
             .await
         {
-            Ok(_) | Err(crate::Error::Device(crate::error::Fault::Command(_))) => {}
+            Ok(_) => {}
+            Err(crate::Error::Device(crate::error::Fault::Command(
+                CompletionCode::ContextStateError,
+            ))) if self.slots[i].out.endpoint(dci_).ep_state == crate::wire::EpState::Stopped => {}
             Err(e) => return Err(xerr(e, timeout)),
         }
         self.command(
@@ -703,7 +790,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             None => BusAddr(s.out.endpoint(1).dequeue_pointer),
             Some(e) if stream_id == 0 => BusAddr(s.out.endpoint(s.eps[e].dci).dequeue_pointer),
             Some(e) => {
-                let arr = s.eps[e].array as usize;
+                let arr = s.eps[e].array;
                 let off = usize::from(stream_id) * StreamContext::SIZE;
                 let buf = s.rings[arr].buffer_mut();
                 buf.sync_for_cpu(off, StreamContext::SIZE);
@@ -751,10 +838,18 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             )
             .await
         {
-            Ok(_)
-            | Err(crate::Error::Device(crate::error::Fault::Command(
+            Ok(_) => Ok(()),
+            Err(crate::Error::Device(crate::error::Fault::Command(
                 CompletionCode::ContextStateError,
-            ))) => Ok(()),
+            ))) if find_slot(&self.slots, slot).is_some_and(|i| {
+                matches!(
+                    self.slots[i].out.endpoint(dci_).ep_state,
+                    crate::wire::EpState::Stopped | crate::wire::EpState::Halted
+                )
+            }) =>
+            {
+                Ok(())
+            }
             Err(e) => Err(xerr(e, timeout)),
         }
     }
@@ -776,12 +871,29 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             let s = &self.slots[i];
             (s.id, ep.map_or(1, |e| s.eps[e].dci))
         };
-        let hw = self.hw_dequeue(i, ep, stream_id);
-        let Some(ring) = self.ring_mut(i, ep, stream_id) else {
+        let halted = match ep {
+            Some(e) => self.slots[i].eps[e].halted,
+            None => self.slots[i].ep0_halted,
+        }
+        .filter(|(_, _, s)| *s == stream_id);
+        let hw = halted.map_or_else(|| self.hw_dequeue(i, ep, stream_id), |(addr, _, _)| addr);
+        let Some((_, action)) = self
+            .ring_mut(i, ep, stream_id)
+            .and_then(|r| r.cancel_plan(token, hw))
+        else {
             return Ok(false);
         };
-        match ring.cancel(hal, token, hw) {
-            Some(CancelAction::SetDequeue { dequeue, dcs }) => {
+        if let CancelAction::SetDequeue { dequeue, dcs } = action {
+            if halted.is_some() {
+                // Reset Endpoint will publish this saved pointer once
+                // the class owner clears the halt. Until then no DMA
+                // can start on the endpoint.
+                let next = Some((dequeue, dcs, stream_id));
+                match ep {
+                    Some(e) => self.slots[i].eps[e].halted = next,
+                    None => self.slots[i].ep0_halted = next,
+                }
+            } else {
                 self.command(
                     hal,
                     Command::SetTrDequeuePointer {
@@ -799,11 +911,12 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
                 )
                 .await
                 .map_err(|e| xerr(e, timeout))?;
-                Ok(true)
             }
-            Some(CancelAction::NoOped) => Ok(true),
-            None => Ok(false),
         }
+        Ok(self
+            .ring_mut(i, ep, stream_id)
+            .and_then(|r| r.cancel(hal, token, hw))
+            .is_some())
     }
 
     /// Stop the endpoint and remove every TD on it, on every stream (Linux
@@ -859,26 +972,20 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         Ok(())
     }
 
-    /// Drop every TD of endpoint `e` (its ring and its streams' rings).
-    fn abandon_endpoint(s: &mut Slot<D, EPS>, e: usize) {
-        let ep = s.eps[e];
-        for st in 0..=ep.streams {
-            if let Some(k) = ep.ring_for(e, st) {
-                s.rings[k].abandon_all();
-            }
-        }
-    }
-
     fn endpoint_index(&self, i: usize, endpoint: u8) -> Result<Option<usize>, TransferError> {
         if matches!(endpoint, 0 | 0x80) {
             return Ok(None);
         }
-        self.slots[i]
+        let ep = self.slots[i]
             .eps
             .iter()
             .position(|e| e.address == endpoint && e.address != 0)
-            .map(Some)
-            .ok_or(TransferError::Host(0))
+            .ok_or(TransferError::Host(0))?;
+        if self.slots[i].eps[ep].lent {
+            Err(TransferError::Busy)
+        } else {
+            Ok(Some(ep))
+        }
     }
 }
 
@@ -890,35 +997,46 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     }
 
     fn root_port_is_usb3(&self, port: u8) -> bool {
-        self.ctrl.port(port).is_usb3()
+        (1..=self.root_ports()).contains(&port) && self.ctrl.port(port).is_usb3()
     }
 
     fn root_port_status(&self, port: u8) -> Option<(PortStatus, PortChange)> {
+        self.running().ok()?;
+        if !(1..=self.root_ports()).contains(&port) {
+            return None;
+        }
         let p = self.ctrl.port(port);
         let v = p.read();
         if v.0 == u32::MAX {
             return None;
         }
-        Some(port_status_from_portsc(v, p.is_usb3(), p.speed()))
+        Some(port_status_from_portsc(
+            v,
+            p.is_usb3(),
+            self.ctrl.port_map().port_speed(port, v),
+        ))
     }
 
     /// `xhci_hub_control` Set/ClearPortFeature. Selectors without an xHCI
     /// meaning here (indicator, U1/U2 timeouts, remote wake mask, test)
     /// are accepted and ignored.
     fn root_port_op(&mut self, port: u8, op: PortOp) -> Result<(), TransferError> {
+        self.running()?;
+        if !(1..=self.root_ports()).contains(&port) {
+            return Err(TransferError::Unsupported);
+        }
         let p = self.ctrl.port(port);
         let v = p.read();
         if v.0 == u32::MAX {
             return Err(TransferError::ControllerGone);
         }
-        let n = v.neutral();
         match op {
             PortOp::Set(port_feature::POWER) => p.set_power(true),
             PortOp::Clear(port_feature::POWER) => p.set_power(false),
-            PortOp::Set(port_feature::RESET) => p.write(n.with(Portsc::PR, 1)),
-            PortOp::Set(port_feature::BH_PORT_RESET) => {
-                if p.is_usb3() {
-                    p.write(n.with(Portsc::WPR, 1));
+            PortOp::Set(f @ (port_feature::RESET | port_feature::BH_PORT_RESET)) => {
+                let warm = f == port_feature::BH_PORT_RESET;
+                if !warm || p.is_usb3() {
+                    return p.post_reset(v, warm).map_err(|e| xerr(e, Duration::ZERO));
                 }
             }
             PortOp::Set(port_feature::SUSPEND) => p.set_link_state(LinkState::U3),
@@ -943,7 +1061,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             }
             PortOp::Set(_) => {}
         }
-        Ok(())
+        p.checked().map(drop).map_err(|e| xerr(e, Duration::ZERO))
     }
 
     /// Enable Slot and the slot/EP0 contexts (`xhci_alloc_dev` +
@@ -955,6 +1073,8 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         speed: Speed,
         timeout: Duration,
     ) -> Result<DeviceHandle, TransferError> {
+        self.running()?;
+        self.validate_route(topology, speed)?;
         let Some(i) = self.slots.iter().position(|s| s.id == 0) else {
             return Err(TransferError::Host(
                 CompletionCode::NoSlotsAvailableError.raw(),
@@ -966,14 +1086,21 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             .await
             .map_err(|e| xerr(e, timeout))?;
         let id = ev.slot_id;
-        if id == 0 || self.dcbaa.set(id, self.slots[i].out.bus_addr()).is_err() {
+        if id == 0
+            || find_slot(&self.slots, id).is_some()
+            || self.dcbaa.set(id, self.slots[i].out.bus_addr()).is_err()
+        {
+            self.command_pending = true;
             return Err(TransferError::Host(0));
         }
         let xs = to_xspeed(speed);
         let tt = topology.tt.map(|(hub, port, multi)| (hub.0, port, multi));
         let s = &mut self.slots[i];
         s.id = id;
+        s.disconnected = false;
         s.speed = xs;
+        s.topology = topology;
+        s.hub = None;
         s.out.clear();
         s.ep0.reset();
         s.ep0_halted = None;
@@ -1042,7 +1169,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         )
         .await
         .map_err(|e| xerr(e, timeout))?;
-        hal.sleep(self.ctrl.timeouts().set_address_recovery).await;
+        hw::wait::delay(hal, self.ctrl.timeouts().set_address_recovery).await;
         Ok(self.slots[i].out.slot().usb_device_address)
     }
 
@@ -1089,6 +1216,21 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         timeout: Duration,
     ) -> Result<u32, TransferError> {
         let i = self.slot_index(dev)?;
+        if !usb::host::control_fits(setup, data) {
+            return Err(TransferError::Unsupported);
+        }
+        if self.slots[i].ep0.in_flight() != 0
+            || self.inbox.queue[..self.inbox.queued]
+                .iter()
+                .flatten()
+                .any(|c| c.device == dev && c.endpoint == 0)
+        {
+            return Err(TransferError::Busy);
+        }
+        let toggle = self.toggle_target(i, setup)?;
+        if self.slots[i].ep0_halted.is_some() {
+            self.recover_halt(hal, i, None, timeout).await?;
+        }
         self.next_token = self.next_token.wrapping_add(1);
         let token = self.next_token;
         let req = ControlRequest {
@@ -1102,6 +1244,9 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             .ep0
             .queue_control(hal, &req, superspeed)
             .map_err(|e| xerr(e, timeout))?;
+        if let Some((e, _)) = toggle {
+            self.slots[i].eps[e].toggle_pending = true;
+        }
         self.ctrl.doorbells().ring(hal, dev.0, 1, 0);
         let poll = self.ctrl.timeouts().event_poll;
         let bound = hw::Bound::new(timeout, poll);
@@ -1117,7 +1262,17 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
                 .take(|c| c.device == dev && c.endpoint == 0 && c.token == token)
         })
         .await;
+        if self.intr.removed() {
+            return Err(TransferError::ControllerGone);
+        }
         if let Ok(c) = r {
+            // A STALL rejected the request. A timeout or transaction
+            // error leaves the peer's sequence uncertain, so keep held.
+            if let Some((e, was_pending)) = toggle
+                && c.status == Err(TransferError::Stall)
+            {
+                self.slots[i].eps[e].toggle_pending = was_pending;
+            }
             if self.slots[i].ep0_halted.is_some() {
                 self.recover_halt(hal, i, None, timeout).await?;
             }
@@ -1139,6 +1294,19 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         timeout: Duration,
     ) -> Result<(), TransferError> {
         let i = self.slot_index(dev)?;
+        self.require_owner(i)?;
+        self.require_leaf(dev)?;
+        // Do not rebuild a ring while a transfer or a stream array
+        // still owns it. Free streams first and drain all completions.
+        if self.slots[i].eps.iter().any(|e| e.streams != 0)
+            || self.slots[i].rings.iter().any(|r| r.in_flight() != 0)
+            || self.inbox.queue[..self.inbox.queued]
+                .iter()
+                .flatten()
+                .any(|c| c.device == dev && c.endpoint != 0)
+        {
+            return Err(TransferError::Busy);
+        }
         if endpoints.len() > EPS {
             return Err(TransferError::Host(CompletionCode::ResourceError.raw()));
         }
@@ -1164,6 +1332,12 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         let mut eps = [Ep::default(); EPS];
         for (k, info) in endpoints.iter().enumerate() {
             let d = info.desc;
+            if !(1..=15).contains(&(d.address & 0x7f))
+                || d.maxp() == 0
+                || endpoints[..k].iter().any(|e| e.desc.address == d.address)
+            {
+                return Err(TransferError::Unsupported);
+            }
             let xd = xusb::EndpointDescriptor {
                 address: d.address,
                 attributes: d.attributes,
@@ -1175,7 +1349,8 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
                 attributes: c.attributes,
                 bytes_per_interval: c.bytes_per_interval,
             });
-            s.rings[k].reset();
+            // Keep the idle ring intact until Configure Endpoint has
+            // succeeded. A rejected command leaves the old endpoint live.
             let (deq, dcs) = s.rings[k].dequeue_pointer();
             let ctx =
                 EndpointContext::from_descriptor(&xd, comp.as_ref(), s.speed, host, deq.0, dcs);
@@ -1186,8 +1361,13 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
                 dci: n,
                 max_packet: ctx.max_packet_size,
                 halted: None,
+                toggle_pending: false,
                 isoch: d.attributes & 3 == 1,
+                lent: false,
                 max_burst: ctx.max_burst_size,
+                interval: ctx.interval,
+                max_payload: (u32::from(ctx.max_esit_payload_hi) << 16)
+                    | u32::from(ctx.max_esit_payload_lo),
                 // Bulk companions: MaxStreams in bmAttributes 4:0 (USB 3.2 9.6.7).
                 max_streams_exp: if d.attributes & 3 == 2 {
                     info.companion.map_or(0, |c| c.attributes & 0x1f)
@@ -1200,17 +1380,15 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             };
         }
         s.input.clear_endpoints();
-        let slot = s.out.slot();
+        // Every old non-control endpoint is on the drop list, so
+        // sparse DCIs cannot leave phantom entries below the old limit.
+        let slot = SlotContext {
+            context_entries: 1,
+            ..s.out.slot()
+        };
         s.input
             .prepare_configure(&slot, &add[..endpoints.len()], drop_flags);
         let input = s.input.bus_addr();
-        // The old endpoints are gone either way; forget their TDs.
-        for e in 0..EPS {
-            if s.eps[e].address != 0 {
-                Self::abandon_endpoint(s, e);
-            }
-        }
-        s.eps = [Ep::default(); EPS];
         self.command(
             hal,
             Command::ConfigureEndpoint {
@@ -1221,6 +1399,9 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         )
         .await
         .map_err(|e| xerr(e, timeout))?;
+        for ring in &mut self.slots[i].rings {
+            ring.reconfigured();
+        }
         self.slots[i].eps = eps;
         Ok(())
     }
@@ -1236,6 +1417,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         timeout: Duration,
     ) -> Result<(), TransferError> {
         let i = self.slot_index(dev)?;
+        self.validate_hub(i, info)?;
         let hci = self.ctrl.hci_version();
         let s = &mut self.slots[i];
         let mut slot = s.out.slot();
@@ -1263,10 +1445,9 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
                 slot_id: dev.0,
             }
         };
-        self.command(hal, cmd)
-            .await
-            .map(drop)
-            .map_err(|e| xerr(e, timeout))
+        self.command(hal, cmd).await.map_err(|e| xerr(e, timeout))?;
+        self.slots[i].hub = Some(info);
+        Ok(())
     }
 
     /// Reset Device (`xhci_discover_or_reset_device`): the slot returns to
@@ -1278,24 +1459,25 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         timeout: Duration,
     ) -> Result<(), TransferError> {
         let i = self.slot_index(dev)?;
+        self.require_owner(i)?;
+        self.require_leaf(dev)?;
         match self
             .command(hal, Command::ResetDevice { slot_id: dev.0 })
             .await
         {
             // Already in Default: nothing to reset.
-            Ok(_)
-            | Err(crate::Error::Device(crate::error::Fault::Command(
+            Ok(_) => {}
+            Err(crate::Error::Device(crate::error::Fault::Command(
                 CompletionCode::ContextStateError,
-            ))) => {}
+            ))) if self.slots[i].out.slot().slot_state == SlotState::Default => {}
             Err(e) => return Err(xerr(e, timeout)),
         }
         let s = &mut self.slots[i];
-        for e in 0..EPS {
-            if s.eps[e].address != 0 {
-                Self::abandon_endpoint(s, e);
-            }
-        }
         s.eps = [Ep::default(); EPS];
+        s.hub = None;
+        for ring in &mut s.rings {
+            ring.reset();
+        }
         s.ep0.abandon_all();
         s.ep0_halted = None;
         while self.inbox.take(|c| c.device == dev).is_some() {}
@@ -1309,16 +1491,26 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         dev: DeviceHandle,
         timeout: Duration,
     ) -> Result<(), TransferError> {
-        let i = self.slot_index(dev)?;
-        let r = self
+        let i = self.allocated_slot(dev)?;
+        self.require_owner(i)?;
+        self.require_leaf(dev)?;
+        // Keep this slot and its DMA memory on a failed command.
+        match self
             .command(hal, Command::DisableSlot { slot_id: dev.0 })
-            .await;
-        let _ = self.dcbaa.clear(dev.0);
+            .await
+        {
+            Ok(_)
+            | Err(crate::Error::Device(crate::Fault::Command(
+                CompletionCode::SlotNotEnabledError,
+            ))) => {}
+            Err(e) => return Err(xerr(e, timeout)),
+        }
+        self.dcbaa.clear(dev.0).map_err(|e| xerr(e, timeout))?;
         let s = &mut self.slots[i];
         s.id = 0;
         s.eps = [Ep::default(); EPS];
         while self.inbox.take(|c| c.device == dev).is_some() {}
-        r.map(drop).map_err(|e| xerr(e, timeout))
+        Ok(())
     }
 
     /// The host half of clearing a halt (`xhci_endpoint_reset`): Reset
@@ -1332,6 +1524,11 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
     ) -> Result<(), TransferError> {
         let i = self.slot_index(dev)?;
         let e = self.endpoint_index(i, endpoint)?;
+        if let Some(e) = e
+            && self.slots[i].eps[e].toggle_pending
+        {
+            return self.reset_toggle(hal, i, e, timeout).await;
+        }
         self.recover_halt(hal, i, e, timeout).await
     }
 
@@ -1350,7 +1547,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         };
         let s = &mut self.slots[i];
         let ep = s.eps[e];
-        if ep.halted.is_some() {
+        if ep.halted.is_some() || ep.toggle_pending {
             return Err(TransferError::Stall);
         }
         if ep.streams > 0 || ep.isoch {
@@ -1486,7 +1683,12 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             };
             let ep = self.slots[i].eps[e];
             // xhci_check_streams_endpoint.
-            if ep.max_streams_exp == 0 || ep.streams > 0 || self.slots[i].rings[e].in_flight() > 0 {
+            if ep.max_streams_exp == 0
+                || ep.streams > 0
+                || ep.halted.is_some()
+                || ep.toggle_pending
+                || self.slots[i].rings[e].in_flight() > 0
+            {
                 return Err(TransferError::Unsupported);
             }
             if idx[..n].contains(&e) {
@@ -1511,8 +1713,15 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             return Err(TransferError::Host(CompletionCode::ResourceError.raw()));
         }
         // An array must fit one ring buffer.
-        let array_bytes = s.rings[spare[0]].ring().buffer().len();
-        let fit = (array_bytes / StreamContext::SIZE).saturating_sub(1);
+        let array_bytes = spare[..nspare]
+            .iter()
+            .map(|&k| s.rings[k].ring().buffer().len())
+            .min()
+            .unwrap_or(0);
+        let entries = array_bytes / StreamContext::SIZE;
+        let fit = entries
+            .checked_ilog2()
+            .map_or(0, |power| (1usize << power) - 1);
         let want = streams
             .min((per_ep - 1).min(usize::from(u16::MAX)) as u16)
             .min(fit.min(usize::from(u16::MAX)) as u16);
@@ -1524,6 +1733,14 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         }
         // Lay out: per endpoint, one array slot then `streams` ring slots.
         let stride = 1 + usize::from(size.streams);
+        // Validate every assignment before changing a link TRB into
+        // stream context data. Only the per-stream rings must be contiguous.
+        for n in 0..idx.len() {
+            let base = n * stride;
+            if spare[base + stride - 1] != spare[base + 1] + stride - 2 {
+                return Err(TransferError::Host(CompletionCode::ResourceError.raw()));
+            }
+        }
         let mut mask = 0u32;
         let mut add = [(0u8, EndpointContext::default()); EPS];
         let s = &mut self.slots[i];
@@ -1533,12 +1750,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             for st in 0..size.streams as usize {
                 s.rings[spare[base + 1 + st]].reset();
             }
-            // Stream rings must be contiguous slots for `ring_for`: use the
-            // spare list only if it is; otherwise give up cleanly.
             let first = spare[base + 1];
-            if spare[base + usize::from(size.streams)] != first + usize::from(size.streams) - 1 {
-                return Err(TransferError::Host(CompletionCode::ResourceError.raw()));
-            }
             // The Stream Context Array: entry 0 reserved, then each ring.
             let len = size.entries as usize * StreamContext::SIZE;
             for slot in 0..size.entries as usize {
@@ -1562,27 +1774,36 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
             ctx.dcs = false;
             add[n] = (dci_, ctx);
             mask |= 1 << dci_;
-            s.eps[e].array = array as u8;
-            s.eps[e].first_stream = first as u8;
         }
         s.input.clear_endpoints();
         let slot = s.out.slot();
         s.input.prepare_configure(&slot, &add[..idx.len()], mask);
         let input = s.input.bus_addr();
-        self.command(
-            hal,
-            Command::ConfigureEndpoint {
-                input_context: input.0,
-                slot_id: dev.0,
-                deconfigure: false,
-            },
-        )
-        .await
-        .map_err(|e| xerr(e, timeout))?;
-        for &e in idx {
-            self.slots[i].eps[e].streams = size.streams;
+        let result = self
+            .command(
+                hal,
+                Command::ConfigureEndpoint {
+                    input_context: input.0,
+                    slot_id: dev.0,
+                    deconfigure: false,
+                },
+            )
+            .await
+            .map_err(|e| xerr(e, timeout));
+        for (n, &e) in idx.iter().enumerate() {
+            let base = n * stride;
+            if result.is_ok() {
+                let ep = &mut self.slots[i].eps[e];
+                ep.streams = size.streams;
+                ep.array = spare[base];
+                ep.first_stream = spare[base + 1];
+            } else if !self.requires_reset() {
+                // No stream array was installed. Rebuild the spare ring
+                // including its link TRBs for later endpoint changes.
+                self.slots[i].rings[spare[base]].reset();
+            }
         }
-        Ok(size.streams)
+        result.map(|_| size.streams)
     }
 
     /// `xhci_free_streams`: Configure Endpoint with each endpoint back on
@@ -1604,11 +1825,20 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
                 return Err(TransferError::Host(0));
             };
             let s = &mut self.slots[i];
-            if s.eps[e].streams == 0 || n >= EPS {
+            let ep = s.eps[e];
+            if ep.streams == 0 || mask & (1 << ep.dci) != 0 {
                 continue;
             }
-            Self::abandon_endpoint(s, e);
-            s.rings[e].reset();
+            if s.rings[ep.first_stream..ep.first_stream + usize::from(ep.streams)]
+                .iter()
+                .any(|r| r.in_flight() != 0)
+                || self.inbox.queue[..self.inbox.queued]
+                    .iter()
+                    .flatten()
+                    .any(|c| c.device == dev && c.endpoint == addr)
+            {
+                return Err(TransferError::Busy);
+            }
             let (deq, dcs) = s.rings[e].dequeue_pointer();
             let dci_ = s.eps[e].dci;
             let mut ctx = s.out.endpoint(dci_);
@@ -1628,29 +1858,30 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         let slot = s.out.slot();
         s.input.prepare_configure(&slot, &add[..n], mask);
         let input = s.input.bus_addr();
-        let r = self
-            .command(
-                hal,
-                Command::ConfigureEndpoint {
-                    input_context: input.0,
-                    slot_id: dev.0,
-                    deconfigure: false,
-                },
-            )
-            .await
-            .map(drop)
-            .map_err(|e| xerr(e, timeout));
-        for &addr in endpoints {
-            if let Ok(Some(e)) = self.endpoint_index(i, addr) {
-                let s = &mut self.slots[i];
-                let ep = s.eps[e];
-                if ep.streams > 0 {
-                    s.rings[ep.array as usize].reset();
-                    s.eps[e].streams = 0;
-                }
+        self.command(
+            hal,
+            Command::ConfigureEndpoint {
+                input_context: input.0,
+                slot_id: dev.0,
+                deconfigure: false,
+            },
+        )
+        .await
+        .map_err(|e| xerr(e, timeout))?;
+        // Only after successful Configure Endpoint may the old stream
+        // context arrays and transfer rings return to the spare pool.
+        let s = &mut self.slots[i];
+        for ep in &mut s.eps {
+            if ep.streams > 0 && mask & (1 << ep.dci) != 0 {
+                s.rings[ep.array].reset();
+                ep.streams = 0;
+                ep.array = 0;
+                ep.first_stream = 0;
+                ep.halted = None;
+                ep.toggle_pending = false;
             }
         }
-        r
+        Ok(())
     }
 
     /// Queue a bulk TD on stream `stream` and ring the endpoint with that
@@ -1668,7 +1899,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         };
         let s = &mut self.slots[i];
         let ep = s.eps[e];
-        if ep.halted.is_some() {
+        if ep.halted.is_some() || ep.toggle_pending {
             return Err(TransferError::Stall);
         }
         let (Some(k), true) = (ep.ring_for(e, stream), ep.streams > 0) else {
@@ -1691,10 +1922,7 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         Ok(())
     }
 
-    /// Queue one isochronous TD (`xhci_queue_isoc_tx` for one frame
-    /// descriptor) and ring the endpoint. A frame number is used only when
-    /// the host has HCCPARAMS1.CFC; otherwise the TD starts ASAP, as Linux
-    /// does.
+    /// Queue one service interval using [`Self::submit_isoch_batch`].
     fn submit_isoch<B: Barrier>(
         &mut self,
         hal: &B,
@@ -1702,44 +1930,12 @@ impl<M: Mmio, D: DmaBuffer, const SLOTS: usize, const EPS: usize, const Q: usize
         xfer: Transfer,
         start: IsochStart,
     ) -> Result<(), TransferError> {
-        let i = self.slot_index(dev)?;
-        let Some(e) = self.endpoint_index(i, xfer.endpoint)? else {
-            return Err(TransferError::Host(0));
-        };
-        let cfc = self
-            .ctrl
-            .capabilities()
-            .hccparams1
-            .is_set(crate::regs::Hccparams1::CFC);
-        let s = &mut self.slots[i];
-        let ep = s.eps[e];
-        if !ep.isoch {
-            return Err(TransferError::Unsupported);
-        }
-        let superspeed = matches!(s.speed, XSpeed::Super | XSpeed::SuperPlus);
-        let req = IsochRequest {
-            buffer: xfer.data.addr,
-            len: xfer.data.len,
-            dir_in: xfer.endpoint & 0x80 != 0,
-            max_packet: ep.max_packet & 0x7ff,
-            max_burst: if superspeed { ep.max_burst } else { 0 },
-            superspeed,
-            frame: match start {
-                IsochStart::Frame(f) if cfc => Some(f & 0x7ff),
-                _ => None,
-            },
-            token: xfer.token,
-            interrupter: 0,
-        };
-        s.rings[e]
-            .queue_isoch(hal, &req)
-            .map_err(|e| xerr(e, Duration::ZERO))?;
-        self.ctrl.doorbells().ring(hal, dev.0, ep.dci, 0);
-        Ok(())
+        self.submit_isoch_batch(hal, dev, core::slice::from_ref(&xfer), start)
     }
 
     /// MFINDEX in frames (`xhci_get_frame`: `readl(&xhci->run_regs->microframe_index) >> 3`).
     fn frame_number(&self) -> Option<u16> {
+        self.running().ok()?;
         let v = self.ctrl.rt().read(crate::regs::MFINDEX);
         if v == u32::MAX {
             return None;

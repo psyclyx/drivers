@@ -41,20 +41,18 @@ flags! {
     /// Bit 6: Fresco Logic advertises MSI but never raises it. For the
     /// caller's interrupt setup; not applicable here.
     BROKEN_MSI = 6, "XHCI_BROKEN_MSI";
-    /// Bit 7: controller loses state over suspend; reset on resume. Power
-    /// management is the caller's; not applicable here.
+    /// Bit 7 requires a reset on resume after state loss.
     RESET_ON_RESUME = 7, "XHCI_RESET_ON_RESUME";
     /// Bit 8: software bandwidth checking (Panther Point). Not implemented
     /// (this crate has no bandwidth tables); the caller must not
     /// over-subscribe periodic bandwidth.
     SW_BW_CHECKING = 8, "XHCI_SW_BW_CHECKING";
-    /// Bit 9: AMD 0.96 hosts chain isoch Link TRBs. Isoch is not
-    /// implemented here; for bulk rings it has no effect, as in Linux.
+    /// Bit 9 identifies AMD 0.96 hosts that require chained isochronous
+    /// Link TRBs. The vendor-specific Link TRB workaround is advisory.
     AMD_0X96_HOST = 9, "XHCI_AMD_0x96_HOST";
     /// Bit 10: deprecated. No effect.
     TRUST_TX_LENGTH = 10, "XHCI_TRUST_TX_LENGTH";
-    /// Bit 11: USB 3 LPM supported. Link power management is not
-    /// implemented here.
+    /// Bit 11 allows [`crate::lpm::Usb3Lpm`] to enable USB 3 LPM.
     LPM_SUPPORT = 11, "XHCI_LPM_SUPPORT";
     /// Bit 12: Intel host. Here: a 1 ms delay after setting HCRST before
     /// touching registers (`xhci_reset`).
@@ -65,16 +63,16 @@ flags! {
     /// Bit 14: compliance mode recovery timer (DMI-matched). Not
     /// implemented.
     COMP_MODE_QUIRK = 14, "XHCI_COMP_MODE_QUIRK";
-    /// Bit 15: avoid Block Event Interrupt on isoch TRBs (Intel). Isoch
-    /// is not implemented here.
+    /// Bit 15 limits Block Event Interrupt batches to eight packets in
+    /// `TransferRing::queue_isoch_batch`.
     AVOID_BEI = 15, "XHCI_AVOID_BEI";
     /// Bit 16: deprecated platform flag.
     PLAT = 16, "XHCI_PLAT";
-    /// Bit 17: slow suspend. Not applicable here.
+    /// Bit 17 selects the tenfold suspend halt deadline.
     SLOW_SUSPEND = 17, "XHCI_SLOW_SUSPEND";
     /// Bit 18: spurious wakeup. Not applicable here.
     SPURIOUS_WAKEUP = 18, "XHCI_SPURIOUS_WAKEUP";
-    /// Bit 19: streams are broken. Streams are not implemented here.
+    /// Bit 19 disables bulk stream allocation in `XhciHost`.
     BROKEN_STREAMS = 19, "XHCI_BROKEN_STREAMS";
     /// Bit 20: Intel PME stuck. Suspend/resume MMIO poke; not applicable.
     PME_STUCK_QUIRK = 20, "XHCI_PME_STUCK_QUIRK";
@@ -87,8 +85,7 @@ flags! {
     /// `Controller::ac64` reports false; the caller must hand out 32-bit
     /// bus addresses.
     NO_64BIT_SUPPORT = 23, "XHCI_NO_64BIT_SUPPORT";
-    /// Bit 24: Cold Attach Status missing on some Intel ports; resume path.
-    /// Not applicable here.
+    /// Bit 24 requests warm reset of stuck ports lacking Cold Attach Status.
     MISSING_CAS = 24, "XHCI_MISSING_CAS";
     /// Bit 25: PORTSC.PED write does not disable the port. Here:
     /// `Port::disable` is a no-op.
@@ -96,16 +93,15 @@ flags! {
     /// Bit 26: clamp periodic endpoint intervals at 7 (TI TUSB73x0). Here:
     /// `EndpointContext::from_descriptor` via [`Quirks::interval_limits`].
     LIMIT_ENDPOINT_INTERVAL_7 = 26, "XHCI_LIMIT_ENDPOINT_INTERVAL_7";
-    /// Bit 27: disable U2 wake on AMD Promontory. Suspend path; not
-    /// applicable here.
+    /// Bit 27 asks the owner to mask affected USB 2 ports in its wake callback.
     U2_DISABLE_WAKE = 27, "XHCI_U2_DISABLE_WAKE";
     /// Bit 28: ASMedia 1042A flow control fix via PCI config space. Here:
     /// [`Controller::init_pci`](crate::ctrl::Controller::init_pci) writes it
     /// (`usb_asmedia_modifyflowcontrol()`).
     ASMEDIA_MODIFY_FLOWCONTROL = 28, "XHCI_ASMEDIA_MODIFY_FLOWCONTROL";
-    /// Bit 29: hardware LPM disabled. Not applicable here.
+    /// Bit 29 prevents hardware USB 2 LPM enable.
     HW_LPM_DISABLE = 29, "XHCI_HW_LPM_DISABLE";
-    /// Bit 30: suspend delay. Not applicable here.
+    /// Bit 30 delays the suspend halt request.
     SUSPEND_DELAY = 30, "XHCI_SUSPEND_DELAY";
     /// Bit 31: Intel USB role switch. Not applicable here.
     INTEL_USB_ROLE_SW = 31, "XHCI_INTEL_USB_ROLE_SW";
@@ -119,7 +115,7 @@ flags! {
     /// Bit 34: Cavium/Broadcom PHY PLL reset on disconnect. Not applicable
     /// here (vendor-specific registers).
     RESET_PLL_ON_DISCONNECT = 34, "XHCI_RESET_PLL_ON_DISCONNECT";
-    /// Bit 35: Synopsys broken suspend. Not applicable here.
+    /// Bit 35 requests reset on resume after a failed Synopsys save handshake.
     SNPS_BROKEN_SUSPEND = 35, "XHCI_SNPS_BROKEN_SUSPEND";
     /// Bit 37: skip PHY init (platform). Not applicable here.
     SKIP_PHY_INIT = 37, "XHCI_SKIP_PHY_INIT";
@@ -154,8 +150,8 @@ flags! {
     /// Bit 47: 64-bit registers must be written high dword first. Here:
     /// `Controller::write64` honours it.
     WRITE_64_HI_LO = 47, "XHCI_WRITE_64_HI_LO";
-    /// Bit 48: Cadence stream context Rsvd0 clearing. Streams not
-    /// implemented here.
+    /// Bit 48 identifies the Cadence stream context quirk. New stream
+    /// contexts have zeroed reserved fields on every host.
     CDNS_SCTX_QUIRK = 48, "XHCI_CDNS_SCTX_QUIRK";
     /// Bit 49: Etron host. Here: a No Op TRB is inserted before a Setup
     /// Stage TRB that would otherwise sit right before a Link TRB on a

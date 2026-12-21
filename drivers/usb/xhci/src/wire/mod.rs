@@ -11,6 +11,7 @@
 
 pub mod context;
 pub mod erst;
+pub mod isoch;
 pub mod td;
 pub mod trb;
 pub mod usb;
@@ -21,6 +22,7 @@ pub use context::{
     device_context_offset, ep_index, input_context_len, input_context_offset, stream_sizing,
 };
 pub use erst::ErstEntry;
+pub use isoch::IsochWindow;
 pub use td::{
     Chunks, TRB_MAX_BUFF_SIZE, TRB_MAX_LEN, count_trbs, isoch_burst, isoch_packets,
     len_to_boundary, td_size,

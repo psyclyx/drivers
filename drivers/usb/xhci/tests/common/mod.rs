@@ -218,7 +218,8 @@ impl Harness {
             self.dcbaa.set_scratchpad(sp.bus_addr());
             self.scratchpad = Some(sp);
         }
-        self.ctrl.program(&sim, &self.dcbaa, &self.cmd_ring);
+        self.ctrl
+            .program_checked(&sim, &self.dcbaa, &self.cmd_ring)?;
         self.intr
             .program(&sim, self.quirks.contains(Quirks::WRITE_64_HI_LO));
         self.ctrl.run(&sim, &self.intr, 40_000).await
@@ -777,63 +778,4 @@ pub fn fast() -> Timeouts {
         event_poll: p,
         ..t
     }
-}
-
-/// The four `regs!` maps placed where this controller's capability
-/// registers put them: one map for the whole BAR, as the trace sees it.
-pub fn bar_map(caps: &xhci::regs::Capabilities) -> hw::regmap::RegMap {
-    use hw::regmap::{RegInfo, Shape};
-    use xhci::regs::{XHCI_CAP, XHCI_DB, XHCI_OP, XHCI_RT};
-    let mut rows = Vec::new();
-    // Arrays sized to this controller, so a port array cannot swallow the
-    // extended capabilities that follow the ports in the BAR.
-    for (map, base, count) in [
-        (XHCI_CAP, 0, 0),
-        (XHCI_OP, caps.op_base(), usize::from(caps.max_ports())),
-        (
-            XHCI_RT,
-            caps.rt_base(),
-            usize::from(caps.max_interrupters()),
-        ),
-        (XHCI_DB, caps.db_base(), usize::from(caps.max_slots()) + 1),
-    ] {
-        rows.extend(map.iter().map(|r| RegInfo {
-            offset: r.offset + base,
-            shape: match r.shape {
-                Shape::Array { stride, .. } => Shape::Array { count, stride },
-                s => s,
-            },
-            ..*r
-        }));
-    }
-    Box::leak(rows.into_boxed_slice())
-}
-
-/// `probe`'s fence and sync auditors over everything `sim` recorded,
-/// printing each finding with the decoded records it spans.
-pub fn assert_audit_clean(sim: &Sim<XhciModel>, caps: &xhci::regs::Capabilities) {
-    use probe::{audit, decode};
-    let t = sim.records();
-    let map = bar_map(caps);
-    let unfenced: Vec<_> = audit::fences(&t, map).collect();
-    for f in &unfenced {
-        eprintln!(
-            "{f}\n{}",
-            decode::with(map).span(&t, f.dma.saturating_sub(2), f.write)
-        );
-    }
-    let unsynced: Vec<_> = audit::sync(&t, map).collect();
-    for u in &unsynced {
-        let (from, to) = match *u {
-            audit::Unsynced::Write { write, fence, .. } => (write, fence),
-            audit::Unsynced::Read { read, .. } => (read.saturating_sub(4), read),
-        };
-        eprintln!("{u}\n{}", decode::with(map).span(&t, from, to));
-    }
-    assert_eq!(
-        unfenced,
-        [],
-        "xhci: register writes not ordered after DMA writes"
-    );
-    assert_eq!(unsynced, [], "xhci: DMA accesses without cache maintenance");
 }

@@ -16,6 +16,16 @@ use crate::wire::CompletionCode;
 hw::errors! {
     /// What a timed-out wait was for.
     pub enum Wait {
+        /// Controller Save State completion.
+        Save => "USBSTS.SSS to clear",
+        /// Controller Restore State completion.
+        Restore => "USBSTS.RSS to clear",
+        /// U3 entry.
+        U3 => "port suspend",
+        /// Link resume completion.
+        U0 => "port resume",
+        /// Port change after runtime resume.
+        Wake => "port wake",
         /// USBSTS.HCH to set after clearing Run/Stop (Linux `xhci_halt`).
         Halted => "USBSTS.HCH to set (halt)",
         /// USBSTS.HCH to clear after setting Run/Stop (`xhci_start`).
@@ -47,6 +57,16 @@ hw::errors! {
     }
     /// Arguments (or call orders) the driver rejected.
     pub enum Invalid {
+        /// An absent or primary interrupter requested for a secondary ring.
+        Interrupter(u16) => "invalid secondary interrupter {}",
+        /// Unknown or stale saved register set.
+        SuspendImage => "invalid xHCI suspend state",
+        /// Active command ring, device resume, overcurrent or pending connect change.
+        Busy => "host or port busy",
+        /// Hardware LPM parameters are invalid for this port or host.
+        LinkPower => "invalid link power parameters",
+        /// The transfer's last byte is outside the device's DMA width.
+        TransferRange { base:u64, len:u32 } => "DMA range at {base:#x} of {len} bytes exceeds address width",
         /// A buffer is too short for its purpose.
         BufferTooSmall { need: usize, have: usize } => "need {need} bytes, have {have}",
         /// A buffer's bus address is not aligned as the spec requires (rings,
@@ -64,6 +84,8 @@ hw::errors! {
         /// Not enough free TRBs (or TD slots) on the ring for this request;
         /// retry after completions have been reaped.
         RingFull => "ring full",
+        /// An empty or malformed isochronous transfer batch.
+        Isoch => "invalid isochronous transfer",
         /// The controller must be halted (USBSTS.HCH) for this and is not
         /// (Linux `xhci_reset`: "Host controller not halted, aborting reset").
         NotHalted => "controller not halted",
@@ -74,13 +96,15 @@ hw::errors! {
     }
     /// What the controller reported or did wrong.
     pub enum Fault {
+        /// A write to a port power-management register did not latch.
+        LinkPower => "link power setting did not latch",
         /// USBSTS reports HCE or HSE: the controller needs a reset and
         /// re-initialisation (spec 4.24.1).
         ControllerError => "host controller error (USBSTS.HCE/HSE)",
         /// A command completed with a non-success completion code.
         Command(CompletionCode) => "command failed: {}",
         /// A command timed out, the ring was aborted (CRCR.CA) and
-        /// recovered. The command did not execute (Linux
+        /// recovered. A lost completion can leave its effects uncertain (Linux
         /// `COMP_COMMAND_ABORTED` handling in `xhci_setup_device`).
         CommandAborted => "command timed out and was aborted",
         /// The command ring could not be stopped after an abort; Linux

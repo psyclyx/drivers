@@ -6,6 +6,10 @@
 #![allow(clippy::std_instead_of_core, clippy::missing_panics_doc)]
 
 mod common;
+#[path = "hcd/isoch.rs"]
+mod isoch;
+#[path = "hcd/ownership.rs"]
+mod ownership;
 
 use std::time::Duration;
 
@@ -40,10 +44,20 @@ fn world() -> (S, Host, Hub, D) {
 
 /// [`world`] with `E` rings per slot (spare rings carry streams).
 fn world_n<const E: usize, const Q: usize>() -> (S, HostN<E, Q>, Hub, D) {
-    let sim = Sim::new(XhciModel::new(ModelConfig::default()), sim::DMA_BASE);
+    world_config(ModelConfig::default(), xhci::Quirks::NONE)
+}
+
+fn world_config<const E: usize, const Q: usize>(
+    config: ModelConfig,
+    quirks: xhci::Quirks,
+) -> (S, HostN<E, Q>, Hub, D) {
+    let sim = Sim::new(XhciModel::new(config), sim::DMA_BASE);
     let xcfg = XConfig {
-        timeouts: common::fast(),
-        ..XConfig::new(xhci::Quirks::NONE)
+        timeouts: xhci::ctrl::Timeouts {
+            command: hw::Bound::new(hw::time::ms(10), hw::time::us(100)),
+            ..common::fast()
+        },
+        ..XConfig::new(quirks)
     };
     let ctrl = Controller::new(sim.mmio(), xcfg).expect("probe");
     let caps = *ctrl.capabilities();
@@ -92,7 +106,7 @@ fn world_n<const E: usize, const Q: usize>() -> (S, HostN<E, Q>, Hub, D) {
 
 /// `probe`'s fence and sync auditors over everything the scenario did.
 fn audit<const E: usize, const Q: usize>(sim: &S, host: &HostN<E, Q>) {
-    common::assert_audit_clean(sim, host.controller().capabilities());
+    xhci_model::audit::assert_audit_clean(sim, host.controller().capabilities());
 }
 
 fn cfg() -> Config {
@@ -511,8 +525,12 @@ fn isoch_packets_complete_one_by_one() {
             token: 10 + k,
             flags: usb::TransferFlags::NONE,
         };
-        // Let the OUT packets land first.
-        sim.run(hw::Sleep::sleep(&sim, Duration::from_millis(1)));
+        // Give the frame-scheduled OUT and the following ASAP interval
+        // time to land before submitting the first IN.
+        sim.run(hw::Sleep::sleep(
+            &sim,
+            Duration::from_millis(if k == 0 { 3 } else { 1 }),
+        ));
         host.poll(&sim);
         host.submit_isoch(&sim, dev.handle, xfer, IsochStart::Asap)
             .unwrap();
@@ -693,4 +711,217 @@ fn cancel_one_transfer_keeps_the_others() {
     }
     assert_eq!(got, [(1, 512), (3, 512)]);
     audit(&sim, &host);
+}
+
+#[test]
+fn host_retains_its_slots_and_recovers_idle_endpoints() {
+    let (sim, mut host, mut root, mut scratch) = world();
+    attach(&sim, 1, DeviceSpeed::High);
+    attach(&sim, 3, DeviceSpeed::Super);
+    let devices = bring_up(&sim, &mut host, &mut root, &mut scratch);
+    for (port, dev, _) in &devices {
+        loopback(&sim, &mut host, dev, 257, *port).unwrap();
+    }
+    sim.run(host.suspend(&sim, |_| true)).unwrap();
+    assert!(host.suspended());
+    assert!(host.frame_number().is_none());
+    assert_eq!(
+        sim.run(host.disable_device(&sim, devices[0].1.handle, Duration::from_secs(1))),
+        Err(TransferError::Busy)
+    );
+    sim.with_device(|m, _| {
+        m.gate_power();
+        m.remote_wake(1);
+    });
+    assert_eq!(
+        sim.run(host.resume(&sim, false)),
+        Ok(xhci::Resume::Retained)
+    );
+    assert!(!host.suspended());
+    for (port, dev, _) in &devices {
+        loopback(&sim, &mut host, dev, 512, *port).unwrap();
+    }
+    sim.run(host.suspend(&sim, |_| false)).unwrap();
+    assert_eq!(sim.run(host.resume(&sim, true)), Ok(xhci::Resume::Reset));
+    assert!(host.suspended());
+    audit(&sim, &host);
+}
+
+#[test]
+fn evaluate_context_tracks_link_allowances() {
+    use xhci::lpm::{Latency, Usb2Lpm, Usb3Lpm, Usb3Plan};
+    let (sim, mut host, mut root, mut scratch) = world_config::<4, 64>(
+        ModelConfig {
+            usb2_besl: true,
+            ..ModelConfig::default()
+        },
+        xhci::Quirks::LPM_SUPPORT,
+    );
+    attach(&sim, 1, DeviceSpeed::High);
+    attach(&sim, 3, DeviceSpeed::Super);
+    let devices = bring_up(&sim, &mut host, &mut root, &mut scratch);
+    let hs = devices[0].1.handle;
+    let ss = devices[1].1.handle;
+    let ext = usb::wire::Usb2Extension {
+        attributes: 0b1110 | (5 << 8),
+    };
+    sim.run(host.set_usb2_lpm(&sim, hs, Usb2Lpm::from_bos(ext)))
+        .unwrap();
+    assert_eq!(host.max_exit_latency(hs), Ok(500));
+    sim.run(host.set_usb2_lpm(&sim, hs, None)).unwrap();
+    assert_eq!(host.max_exit_latency(hs), Ok(0));
+    let params = usb::lpm::LpmParams {
+        mel: 100_001,
+        sel: 104_000,
+        pel: 103_000,
+    };
+    let plan = Usb3Lpm {
+        u2: Some(Latency::from(params)),
+        ..Usb3Lpm::default()
+    }
+    .plan(host.controller().quirks(), 2, []);
+    sim.run(host.set_usb3_lpm(&sim, ss, plan)).unwrap();
+    assert_eq!(host.max_exit_latency(ss), Ok(101));
+    assert_eq!(host.controller().port(3).portpmsc(), 0x100);
+    assert_eq!(
+        sim.run(host.set_usb3_lpm(&sim, hs, plan)),
+        Err(TransferError::Unsupported)
+    );
+    sim.run(host.set_usb3_lpm(&sim, ss, Usb3Plan::default()))
+        .unwrap();
+    assert_eq!(host.max_exit_latency(ss), Ok(0));
+    loopback(&sim, &mut host, &devices[1].1, 512, 43).unwrap();
+    audit(&sim, &host);
+}
+
+#[test]
+fn external_isoch_ring_and_secondary_interrupter() {
+    use hw::{Mmio, time::ms};
+    use xhci::{
+        regs::{Iman, InterrupterRegs as Ir},
+        wire::{Isoch, NormalFlags},
+    };
+    let (sim, mut host, mut root, mut scratch) = world();
+    sim.with_device(|m, _| m.attach(1, VirtualDevice::new(DeviceSpeed::High).with_isoch()));
+    sim.tick();
+    let devices = bring_up(&sim, &mut host, &mut root, &mut scratch);
+    let dev = devices[0].1.handle;
+    let ring = EventRing::new(sim.alloc(4096, 4096), 256).unwrap();
+    let mut events = host
+        .controller()
+        .secondary(sim.mmio(), 1, ring, sim.alloc(64, 64))
+        .unwrap();
+    let seg = events.start(&sim, true).unwrap();
+    assert!(events.active() && seg.len == 4096);
+    let desc = usb::host::IsochOffload::lend_isoch(&mut host, &sim, dev, 0x02).unwrap();
+    assert!(desc.matches(dev, 2));
+    assert_eq!(desc.mapping(), Some(Segment::new(desc.first, TRBS * 16)));
+    assert_eq!(desc.slot, dev.0);
+    assert_eq!(desc.dci, 4);
+    assert_eq!(desc.free, TRBS - 2);
+    assert_eq!(host.lend_isoch(&sim, dev, 0x02), Err(TransferError::Busy));
+    let data = sim.alloc(1024, 64);
+    let xfer = Transfer {
+        endpoint: 2,
+        data: Segment::new(data.bus_addr(), 4),
+        token: 1,
+        flags: usb::TransferFlags::NONE,
+    };
+    assert_eq!(
+        host.submit_isoch(&sim, dev, xfer, IsochStart::Asap),
+        Err(TransferError::Busy)
+    );
+    assert_eq!(
+        sim.run(host.suspend(&sim, |_| true)),
+        Err(xhci::Invalid::Busy.into())
+    );
+    assert_eq!(
+        sim.run(host.configure_endpoints(&sim, dev, &[], ms(50))),
+        Err(TransferError::Busy)
+    );
+    let remote = Isoch {
+        buffer: data.bus_addr().0,
+        length: 4,
+        interrupter: events.index(),
+        sia: true,
+        flags: NormalFlags {
+            ioc: true,
+            ..NormalFlags::default()
+        },
+        ..Isoch::default()
+    }
+    .encode(desc.cycle);
+    sim.with_device(|_, cx| cx.write(desc.first, &remote.to_bytes()));
+    host.controller().doorbells().ring(&sim, dev.0, desc.dci, 0);
+    sim.run(hw::wait::delay(&sim, ms(1)));
+    let ir = host.controller().interrupter_window(sim.mmio(), 1);
+    assert!(ir.read(Ir::IMAN).is_set(Iman::IP));
+    sim.with_device(|_, cx| assert_eq!(cx.read_u64_le(seg.addr), desc.first.0));
+    sim.run(host.reclaim_isoch(&sim, dev, 0x02)).unwrap();
+    events.stop(&sim).unwrap();
+    assert!(!events.active());
+    assert_eq!(ir.read(Ir::IMAN), Iman(0));
+    assert_eq!(ir.read(Ir::ERSTBA), 0);
+    host.submit_isoch(&sim, dev, xfer, IsochStart::Asap)
+        .unwrap();
+    sim.run(hw::wait::delay(&sim, ms(1)));
+    host.poll(&sim);
+    assert_eq!(host.take_completion(dev, 2).unwrap().token, 1);
+    audit(&sim, &host);
+}
+#[test]
+fn out_of_range_ports_never_reach_mmio() {
+    use hw::time::ms;
+    use usb::{PortOp, Topology};
+    let (sim, mut host, _, _) = world();
+    let before = sim.trace().len();
+    for port in [0, host.root_ports() + 1, u8::MAX] {
+        assert!(!host.root_port_is_usb3(port));
+        assert!(host.root_port_status(port).is_none());
+        assert_eq!(
+            host.root_port_op(port, PortOp::Set(usb::wire::hub::port_feature::POWER)),
+            Err(TransferError::Unsupported)
+        );
+        assert_eq!(
+            sim.run(host.enable_device(&sim, Topology::root(port), Speed::High, ms(2))),
+            Err(TransferError::Unsupported)
+        );
+    }
+    assert_eq!(
+        sim.run(host.enable_device(
+            &sim,
+            Topology {
+                depth: 8,
+                ..Topology::root(1)
+            },
+            Speed::High,
+            ms(2)
+        )),
+        Err(TransferError::Unsupported)
+    );
+    assert_eq!(sim.trace().len(), before);
+}
+
+#[test]
+fn root_hub_refuses_overlapping_reset_commands() {
+    use usb::{host::PortOp, wire::hub::port_feature};
+    let (sim, mut host, _, _) = world();
+    attach(&sim, 3, DeviceSpeed::Super);
+    sim.advance(hw::time::ms(30));
+    host.root_port_op(3, PortOp::Set(port_feature::BH_PORT_RESET))
+        .unwrap();
+    for reset in [port_feature::RESET, port_feature::BH_PORT_RESET] {
+        assert_eq!(
+            host.root_port_op(3, PortOp::Set(reset)),
+            Err(TransferError::Busy)
+        );
+    }
+    sim.advance(hw::time::ms(100));
+    host.root_port_op(3, PortOp::Set(port_feature::RESET))
+        .unwrap();
+    sim.with_device(|m, _| m.vanish());
+    assert_eq!(
+        host.root_port_op(3, PortOp::Clear(port_feature::C_RESET)),
+        Err(TransferError::ControllerGone)
+    );
 }

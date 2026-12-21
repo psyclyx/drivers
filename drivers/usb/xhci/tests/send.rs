@@ -21,6 +21,12 @@ fn dma(len: usize) -> Dma {
     HostDma::new(vec![0; len], BusAddr(0x1000_0000))
 }
 
+fn measured(name: &str, f: impl Future + Send) {
+    assert_send(&f);
+    println!("{name} future {} bytes", size_of_val(&f));
+    drop(f);
+}
+
 #[test]
 fn control_futures_are_send() {
     let ctrl = Controller::new(ZeroMmio, Config::new(Quirks::NONE)).unwrap();
@@ -36,6 +42,26 @@ fn control_futures_are_send() {
     assert_send(&init_pci);
     println!("init_pci future: {} bytes", size_of_val(&init_pci));
     let mut ring = CommandRing::new(dma(64 * 16), 64, Quirks::NONE).unwrap();
+    let halted = Controller::new(
+        hw::testing::PresetMmio(&[(0, 0x40), (0x44, 1)]),
+        Config::new(Quirks::NONE),
+    )
+    .unwrap();
+    let mut host_reset = halted.begin_reset(&hal).unwrap();
+    measured("host_reset::finish", host_reset.finish(&hal));
+    let mut port_reset = ctrl.port(1).begin_reset(&hal).unwrap();
+    measured("port_reset::finish", port_reset.finish(&hal));
+    let mut image = xhci::SavedState::<1>::empty();
+    let mut ports = xhci::SuspendedPorts::default();
+    measured("suspend", ctrl.suspend(&hal, &mut ring, &mut image));
+    measured("resume", ctrl.resume(&hal, &mut image, false));
+    measured(
+        "suspend_ports",
+        ctrl.suspend_ports(&hal, &mut ports, |_| true),
+    );
+    measured("resume_ports", ctrl.resume_ports(&hal, &mut ports));
+    measured("wait_port_event", ctrl.wait_port_event(&hal));
+    measured("set_usb2_lpm", ctrl.port(1).set_usb2_lpm(&hal, None));
     let mut events = || None;
     let mut cx = CommandContext {
         hal: &hal,
@@ -100,4 +126,14 @@ fn host_futures_are_send() {
         "XhciHost::cancel_transfer future: {} bytes",
         size_of_val(&f)
     );
+    drop(f);
+    let dev = usb::host::DeviceHandle(1);
+    measured("XhciHost::suspend", host.suspend(&hal, |_| true));
+    measured("XhciHost::resume", host.resume(&hal, false));
+    measured("XhciHost::set_usb2_lpm", host.set_usb2_lpm(&hal, dev, None));
+    measured(
+        "XhciHost::set_usb3_lpm",
+        host.set_usb3_lpm(&hal, dev, xhci::lpm::Usb3Plan::default()),
+    );
+    measured("XhciHost::reclaim_isoch", host.reclaim_isoch(&hal, dev, 2));
 }
