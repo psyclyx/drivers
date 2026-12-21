@@ -2541,6 +2541,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-mfc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-blit",
+ "pure-clock",
+ "pure-exynos-bts",
+ "pure-exynos-bts-model",
+ "pure-exynos-gdc",
+ "pure-exynos-gdc-model",
+ "pure-exynos-mfc-model",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-gs-dvfs",
+ "pure-gs-dvfs-model",
+ "pure-gs-secure-buffer",
+ "pure-gs-secure-buffer-model",
+ "pure-gs-slc",
+ "pure-gs-slc-model",
+ "pure-gs-ssmt",
+ "pure-gs-ssmt-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-pablo-cmdq",
+ "pure-pablo-votf",
+ "pure-pablo-votf-model",
+ "pure-probe",
+ "pure-s10b",
+ "pure-sbwc",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+ "pure-video",
+]
+
+[[package]]
+name = "pure-exynos-mfc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-clock-model",
+ "pure-exynos-mfc",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-interconnect-model",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+ "pure-video",
+]
+
+[[package]]
 name = "pure-exynos-pcie"
 version = "0.1.0"
 dependencies = [

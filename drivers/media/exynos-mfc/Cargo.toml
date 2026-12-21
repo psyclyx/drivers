@@ -1,0 +1,56 @@
+[package]
+name = "pure-exynos-mfc"
+description = "Samsung Multi-Format Codec firmware, stateful video sessions and NAL queues"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_mfc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+clock.workspace = true
+interconnect.workspace = true
+smccc.workspace = true
+s10b.workspace = true
+sbwc.workspace = true
+gs-ssmt.workspace = true
+video.workspace = true
+pablo-votf.workspace = true
+
+[dev-dependencies]
+exynos-bts.workspace = true
+exynos-bts-model.workspace = true
+gs-dvfs.workspace = true
+gs-dvfs-model.workspace = true
+gs-secure-buffer.workspace = true
+gs-secure-buffer-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+smccc-model.workspace = true
+probe.workspace = true
+exynos-mfc-model.workspace = true
+pablo-votf-model.workspace = true
+pablo-cmdq.workspace = true
+exynos-gdc.workspace = true
+exynos-gdc-model.workspace = true
+blit.workspace = true
+gs-ssmt-model.workspace = true
+gs-acpm.workspace = true
+gs-acpm-model.workspace = true
+gs-slc.workspace = true
+gs-slc-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

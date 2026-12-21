@@ -1,0 +1,30 @@
+[package]
+name = "pure-exynos-mfc-model"
+description = "Device model for pure-exynos-mfc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_mfc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-mfc"
+
+[dependencies]
+hw.workspace = true
+clock.workspace = true
+clock-model.workspace = true
+interconnect.workspace = true
+interconnect-model.workspace = true
+smccc.workspace = true
+smccc-model.workspace = true
+sim.workspace = true
+exynos-mfc.workspace = true
+video.workspace = true
+
+[lints]
+workspace = true
