@@ -3008,6 +3008,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-pdr"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-pdr-model",
+ "pure-qcom-qrtr-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-pdr-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-pdr",
+ "pure-qmi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-ppi"
 version = "0.1.0"
 dependencies = [
