@@ -1,0 +1,23 @@
+[package]
+name = "pure-qcom-rpm-stats-model"
+description = "Device model for pure-qcom-rpm-stats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_rpm_stats_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-rpm-stats"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-rpm-stats.workspace = true
+
+[lints]
+workspace = true
