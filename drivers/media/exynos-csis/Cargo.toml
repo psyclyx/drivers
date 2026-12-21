@@ -1,0 +1,39 @@
+[package]
+name = "pure-exynos-csis"
+description = "Samsung Exynos CSIS camera link and channel interrupts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_csis"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+csi2.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-csis-model.workspace = true
+camera-ctrl.workspace = true
+camera-ctrl-model.workspace = true
+i2c.workspace = true
+exynos-usi.workspace = true
+exynos-usi-model.workspace = true
+exynos-csiphy.workspace = true
+exynos-csiphy-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

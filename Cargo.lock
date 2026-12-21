@@ -1583,6 +1583,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-csis"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-camera-ctrl",
+ "pure-camera-ctrl-model",
+ "pure-csi2",
+ "pure-exynos-csiphy",
+ "pure-exynos-csiphy-model",
+ "pure-exynos-csis-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-exynos-csis-model"
+version = "0.1.0"
+dependencies = [
+ "pure-csi2",
+ "pure-exynos-csis",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-dpp"
 version = "0.1.0"
 dependencies = [

@@ -385,6 +385,8 @@ members = [
   "drivers/media/exynos-csiphy/model",
   "drivers/sensors/chre",
   "drivers/sensors/chre/model",
+  "drivers/media/exynos-csis",
+  "drivers/media/exynos-csis/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
   "drivers/interconnect/qcom-bwmon",
@@ -978,6 +980,8 @@ exynos-csiphy = { package = "pure-exynos-csiphy", path = "drivers/media/exynos-c
 exynos-csiphy-model = { package = "pure-exynos-csiphy-model", path = "drivers/media/exynos-csiphy/model" }
 chre = { package = "pure-chre", path = "drivers/sensors/chre" }
 chre-model = { package = "pure-chre-model", path = "drivers/sensors/chre/model" }
+exynos-csis = { package = "pure-exynos-csis", path = "drivers/media/exynos-csis" }
+exynos-csis-model = { package = "pure-exynos-csis-model", path = "drivers/media/exynos-csis/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 qcom-bwmon = { package = "pure-qcom-bwmon", path = "drivers/interconnect/qcom-bwmon" }
