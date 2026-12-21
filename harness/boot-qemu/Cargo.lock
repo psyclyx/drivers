@@ -24,9 +24,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-arm-mpidr"
+version = "0.1.0"
+
+[[package]]
+name = "pure-arm-sysreg"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-arm-timer"
 version = "0.1.0"
 dependencies = [
+ "pure-arm-sysreg",
  "pure-hw",
 ]
 
@@ -50,6 +62,9 @@ dependencies = [
 [[package]]
 name = "pure-eth"
 version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
 
 [[package]]
 name = "pure-fb"
@@ -60,6 +75,14 @@ dependencies = [
 
 [[package]]
 name = "pure-gic"
+version = "0.1.0"
+dependencies = [
+ "pure-arm-mpidr",
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-gsa"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
@@ -119,10 +142,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-interconnect"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-iommu"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+]
+
+[[package]]
+name = "pure-ipc"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qmi",
 ]
 
 [[package]]
@@ -170,6 +208,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-ice"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-qmi"
+version = "0.1.0"
+
+[[package]]
+name = "pure-regulator"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-rpmb"
+version = "0.1.0"
+
+[[package]]
 name = "pure-rtc"
 version = "0.1.0"
 
@@ -185,12 +245,37 @@ name = "pure-sff"
 version = "0.1.0"
 
 [[package]]
+name = "pure-smccc"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
 name = "pure-smmu-v3"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
  "pure-iommu",
 ]
+
+[[package]]
+name = "pure-syscon"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-trusty"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+]
+
+[[package]]
+name = "pure-trusty-ipc"
+version = "0.1.0"
 
 [[package]]
 name = "pure-uart8250"
@@ -203,8 +288,15 @@ dependencies = [
 name = "pure-ufs"
 version = "0.1.0"
 dependencies = [
+ "pure-gsa",
  "pure-hw",
+ "pure-interconnect",
+ "pure-qcom-ice",
+ "pure-regulator",
+ "pure-rpmb",
  "pure-scsi",
+ "pure-smccc",
+ "pure-syscon",
 ]
 
 [[package]]
@@ -239,6 +331,9 @@ version = "0.1.0"
 dependencies = [
  "pure-fb",
  "pure-hw",
+ "pure-ipc",
+ "pure-trusty",
+ "pure-trusty-ipc",
 ]
 
 [[package]]
