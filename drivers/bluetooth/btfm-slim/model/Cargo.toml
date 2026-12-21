@@ -1,0 +1,27 @@
+[package]
+name = "pure-btfm-slim-model"
+description = "Device model for pure-btfm-slim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "btfm_slim_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-btfm-slim"
+
+[dependencies]
+hw.workspace = true
+btfm-slim.workspace = true
+slimbus.workspace = true
+slimbus-model.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true

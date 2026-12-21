@@ -1,0 +1,39 @@
+[package]
+name = "pure-btfm-slim"
+description = "Qualcomm WCN Bluetooth voice, A2DP and FM ports over SLIMbus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "btfm_slim"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+slimbus.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+btfm-slim-model.workspace = true
+slimbus-model.workspace = true
+slim-ngd.workspace = true
+slim-ngd-model.workspace = true
+qcom-bam.workspace = true
+qcom-bam-model.workspace = true
+dma.workspace = true
+q6.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

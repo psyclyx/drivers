@@ -946,6 +946,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-btfm-slim"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-btfm-slim-model",
+ "pure-dma",
+ "pure-hw",
+ "pure-probe",
+ "pure-q6",
+ "pure-qcom-bam",
+ "pure-qcom-bam-model",
+ "pure-sim",
+ "pure-slim-ngd",
+ "pure-slim-ngd-model",
+ "pure-slimbus",
+ "pure-slimbus-model",
+]
+
+[[package]]
+name = "pure-btfm-slim-model"
+version = "0.1.0"
+dependencies = [
+ "pure-btfm-slim",
+ "pure-hw",
+ "pure-sim",
+ "pure-slimbus",
+ "pure-slimbus-model",
+]
+
+[[package]]
 name = "pure-btusb"
 version = "0.1.0"
 dependencies = [
