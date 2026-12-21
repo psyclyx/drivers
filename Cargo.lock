@@ -1528,6 +1528,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-dwc3-exynos"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-charger-model",
+ "pure-dp",
+ "pure-dwc3",
+ "pure-dwc3-exynos-model",
+ "pure-dwc3-model",
+ "pure-exynos-dp",
+ "pure-exynos-dp-model",
+ "pure-exynos-usbdrd",
+ "pure-exynos-usbdrd-model",
+ "pure-fb",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-iommu",
+ "pure-max77759",
+ "pure-max77759-model",
+ "pure-probe",
+ "pure-regulator",
+ "pure-s2mpg14",
+ "pure-s2mpg14-model",
+ "pure-sim",
+ "pure-sysmmu-v9",
+ "pure-sysmmu-v9-model",
+ "pure-usb",
+ "pure-usb-pd",
+ "pure-xhci",
+]
+
+[[package]]
+name = "pure-dwc3-exynos-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dp",
+ "pure-dwc3-exynos",
+ "pure-dwc3-model",
+ "pure-hw",
+ "pure-sim",
+ "pure-usb",
+ "pure-usb-pd",
+]
+
+[[package]]
 name = "pure-dwc3-model"
 version = "0.1.0"
 dependencies = [

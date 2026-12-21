@@ -1,0 +1,53 @@
+[package]
+name = "pure-dwc3-exynos"
+description = "Exynos9 DWC3 and xHCI glue, role transitions, shared DisplayPort votes and power"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dwc3_exynos"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+usb.workspace = true
+usb-pd.workspace = true
+dp.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+dwc3-exynos-model.workspace = true
+dwc3.workspace = true
+dwc3-model = { workspace = true, features = ["stack"] }
+iommu.workspace = true
+sysmmu-v9.workspace = true
+sysmmu-v9-model.workspace = true
+exynos-usbdrd.workspace = true
+exynos-usbdrd-model.workspace = true
+xhci.workspace = true
+charger.workspace = true
+charger-model.workspace = true
+max77759.workspace = true
+max77759-model.workspace = true
+regulator.workspace = true
+s2mpg14.workspace = true
+s2mpg14-model.workspace = true
+i2c-model.workspace = true
+exynos-dp.workspace = true
+exynos-dp-model.workspace = true
+fb.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

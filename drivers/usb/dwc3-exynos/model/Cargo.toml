@@ -1,0 +1,29 @@
+[package]
+name = "pure-dwc3-exynos-model"
+description = "Device model for pure-dwc3-exynos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dwc3_exynos_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-dwc3-exynos"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+dwc3-exynos.workspace = true
+dwc3-model.workspace = true
+
+[dev-dependencies]
+usb-pd.workspace = true
+usb.workspace = true
+dp.workspace = true
+
+[lints]
+workspace = true
