@@ -1,0 +1,28 @@
+[package]
+name = "pure-fp-tee-model"
+description = "Device model for pure-fp-tee"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "fp_tee_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-fp-tee"
+
+[dependencies]
+hw.workspace = true
+fp-tee.workspace = true
+gpio.workspace = true
+clock.workspace = true
+regulator.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true

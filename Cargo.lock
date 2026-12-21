@@ -1223,6 +1223,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-fp-tee"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-fp-tee-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-rpm",
+ "pure-qcom-rpm-model",
+ "pure-qcom-rpm-regulator",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-regulator",
+ "pure-rpm",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-fp-tee-model"
+version = "0.1.0"
+dependencies = [
+ "pure-clock",
+ "pure-fp-tee",
+ "pure-gpio",
+ "pure-hw",
+ "pure-regulator",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gcip"
 version = "0.1.0"
 dependencies = [

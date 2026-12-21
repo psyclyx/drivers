@@ -1,0 +1,40 @@
+[package]
+name = "pure-fp-tee"
+description = "FPC1020 and Goodix trusted fingerprint sideband control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "fp_tee"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+gpio.workspace = true
+clock.workspace = true
+regulator.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+fp-tee-model.workspace = true
+qcom-rpm.workspace = true
+qcom-rpm-model.workspace = true
+qcom-rpm-regulator.workspace = true
+rpm.workspace = true
+qcom-tlmm.workspace = true
+qcom-tlmm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
