@@ -856,6 +856,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-bolero"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-bolero-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c-model",
+ "pure-lpass-clock",
+ "pure-lpass-clock-model",
+ "pure-lpass-lpi",
+ "pure-lpass-lpi-model",
+ "pure-probe",
+ "pure-q6",
+ "pure-qcom-swr",
+ "pure-qcom-swr-model",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-sia8109",
+ "pure-sia8109-model",
+ "pure-sim",
+ "pure-soundwire",
+ "pure-soundwire-model",
+ "pure-wcd937x",
+ "pure-wcd937x-model",
+]
+
+[[package]]
+name = "pure-bolero-model"
+version = "0.1.0"
+dependencies = [
+ "pure-bolero",
+ "pure-hw",
+ "pure-lpass-clock",
+ "pure-lpass-clock-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-bq25600"
 version = "0.1.0"
 dependencies = [

@@ -369,6 +369,8 @@ members = [
   "drivers/platform/lpass-lpi/model",
   "drivers/media/lm3644",
   "drivers/media/lm3644/model",
+  "drivers/sound/bolero",
+  "drivers/sound/bolero/model",
   "drivers/display/exynos-dp",
   "drivers/display/exynos-dp/model",
   "drivers/media/camera-ctrl",
@@ -1112,6 +1114,8 @@ lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }
 lpass-lpi-model = { package = "pure-lpass-lpi-model", path = "drivers/platform/lpass-lpi/model" }
 lm3644 = { package = "pure-lm3644", path = "drivers/media/lm3644" }
 lm3644-model = { package = "pure-lm3644-model", path = "drivers/media/lm3644/model" }
+bolero = { package = "pure-bolero", path = "drivers/sound/bolero" }
+bolero-model = { package = "pure-bolero-model", path = "drivers/sound/bolero/model" }
 exynos-dp = { package = "pure-exynos-dp", path = "drivers/display/exynos-dp" }
 exynos-dp-model = { package = "pure-exynos-dp-model", path = "drivers/display/exynos-dp/model" }
 camera-ctrl = { package = "pure-camera-ctrl", path = "drivers/media/camera-ctrl" }

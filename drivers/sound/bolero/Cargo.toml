@@ -1,0 +1,48 @@
+[package]
+name = "pure-bolero"
+description = "Qualcomm Bolero 2.x LPASS receive, transmit and voice-activation macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "bolero"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+lpass-clock.workspace = true
+
+[dev-dependencies]
+gpio.workspace = true
+i2c-model.workspace = true
+sia8109.workspace = true
+sia8109-model.workspace = true
+q6.workspace = true
+lpass-lpi.workspace = true
+lpass-lpi-model.workspace = true
+qcom-tlmm.workspace = true
+qcom-tlmm-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+bolero-model.workspace = true
+lpass-clock-model.workspace = true
+qcom-swr.workspace = true
+qcom-swr-model.workspace = true
+wcd937x.workspace = true
+wcd937x-model.workspace = true
+soundwire.workspace = true
+soundwire-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
