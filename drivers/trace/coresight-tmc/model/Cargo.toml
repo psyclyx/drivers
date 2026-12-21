@@ -1,0 +1,24 @@
+[package]
+name = "pure-coresight-tmc-model"
+description = "Device model for pure-coresight-tmc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight_tmc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-coresight-tmc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+coresight-tmc.workspace = true
+coresight-model.workspace = true
+
+[lints]
+workspace = true
