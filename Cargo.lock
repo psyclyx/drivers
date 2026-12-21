@@ -1159,6 +1159,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gs-chipid"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gs-chipid-model",
+ "pure-hw",
+ "pure-nvmem",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-gs-chipid-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gs-chipid",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gs-s2mpu"
 version = "0.1.0"
 dependencies = [
