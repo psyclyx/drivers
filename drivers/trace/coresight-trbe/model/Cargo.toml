@@ -1,0 +1,26 @@
+[package]
+name = "pure-coresight-trbe-model"
+description = "Device model for pure-coresight-trbe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight_trbe_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-coresight-trbe"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+coresight-trbe.workspace = true
+arm-sysreg.workspace = true
+arm-sysreg-model.workspace = true
+coresight-etm-model.workspace = true
+
+[lints]
+workspace = true

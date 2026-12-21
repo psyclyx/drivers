@@ -1,0 +1,35 @@
+[package]
+name = "pure-coresight-trbe"
+description = "Arm Trace Buffer Extension per-CPU trace sink"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight_trbe"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+arm-sysreg.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+coresight-trbe-model.workspace = true
+arm-sysreg-model.workspace = true
+coresight-etm.workspace = true
+coresight-etm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
