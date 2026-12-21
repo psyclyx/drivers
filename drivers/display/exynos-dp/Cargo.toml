@@ -1,0 +1,49 @@
+[package]
+name = "pure-exynos-dp"
+description = "Samsung Exynos DisplayPort source, AUX, SST link training and audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_dp"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+dp.workspace = true
+dp-aux.workspace = true
+fb.workspace = true
+dma.workspace = true
+i2c.workspace = true
+smccc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+smccc-model.workspace = true
+exynos-dp-model.workspace = true
+exynos-decon.workspace = true
+exynos-decon-model.workspace = true
+exynos-dpp.workspace = true
+exynos-dpp-model.workspace = true
+scanout.workspace = true
+dma-model.workspace = true
+pl330.workspace = true
+pl330-model.workspace = true
+exynos-usbdrd.workspace = true
+exynos-usbdrd-model.workspace = true
+usb-pd.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

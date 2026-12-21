@@ -1886,6 +1886,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-dp"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dma",
+ "pure-dma-model",
+ "pure-dp",
+ "pure-dp-aux",
+ "pure-exynos-decon",
+ "pure-exynos-decon-model",
+ "pure-exynos-dp-model",
+ "pure-exynos-dpp",
+ "pure-exynos-dpp-model",
+ "pure-exynos-usbdrd",
+ "pure-exynos-usbdrd-model",
+ "pure-fb",
+ "pure-hw",
+ "pure-i2c",
+ "pure-pl330",
+ "pure-pl330-model",
+ "pure-probe",
+ "pure-scanout",
+ "pure-sim",
+ "pure-smccc",
+ "pure-smccc-model",
+ "pure-usb-pd",
+]
+
+[[package]]
+name = "pure-exynos-dp-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dp",
+ "pure-exynos-dp",
+ "pure-fb",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-dpp"
 version = "0.1.0"
 dependencies = [
