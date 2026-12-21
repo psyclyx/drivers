@@ -942,6 +942,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-smfc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-exynos-smfc-model",
+ "pure-hw",
+ "pure-jpeg",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-exynos-smfc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-exynos-smfc",
+ "pure-hw",
+ "pure-jpeg",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-fastrpc"
 version = "0.1.0"
 dependencies = [

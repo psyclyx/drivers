@@ -271,6 +271,8 @@ members = [
   "drivers/iommu/smmu-v2/model",
   "drivers/iommu/sysmmu-v9",
   "drivers/iommu/sysmmu-v9/model",
+  "drivers/media/exynos-smfc",
+  "drivers/media/exynos-smfc/model",
   "drivers/iommu/gs-s2mpu",
   "drivers/iommu/gs-s2mpu/model",
   "drivers/dma/qcom-gpi",
@@ -590,6 +592,8 @@ smmu-v2 = { package = "pure-smmu-v2", path = "drivers/iommu/smmu-v2" }
 smmu-v2-model = { package = "pure-smmu-v2-model", path = "drivers/iommu/smmu-v2/model" }
 sysmmu-v9 = { package = "pure-sysmmu-v9", path = "drivers/iommu/sysmmu-v9" }
 sysmmu-v9-model = { package = "pure-sysmmu-v9-model", path = "drivers/iommu/sysmmu-v9/model" }
+exynos-smfc = { package = "pure-exynos-smfc", path = "drivers/media/exynos-smfc" }
+exynos-smfc-model = { package = "pure-exynos-smfc-model", path = "drivers/media/exynos-smfc/model" }
 gs-s2mpu = { package = "pure-gs-s2mpu", path = "drivers/iommu/gs-s2mpu" }
 gs-s2mpu-model = { package = "pure-gs-s2mpu-model", path = "drivers/iommu/gs-s2mpu/model" }
 qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }

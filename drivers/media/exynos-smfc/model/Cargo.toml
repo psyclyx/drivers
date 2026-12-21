@@ -1,0 +1,24 @@
+[package]
+name = "pure-exynos-smfc-model"
+description = "Device model for pure-exynos-smfc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_smfc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-smfc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-smfc.workspace = true
+jpeg.workspace = true
+
+[lints]
+workspace = true
