@@ -2832,6 +2832,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-glink"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-apr",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-glink-model",
+ "pure-qcom-ipcc",
+ "pure-qcom-ipcc-model",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-glink-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-qcom-glink",
+ "pure-qcom-ipcc",
+ "pure-qcom-ipcc-model",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-gpi"
 version = "0.1.0"
 dependencies = [

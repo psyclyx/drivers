@@ -1,0 +1,29 @@
+[package]
+name = "pure-qcom-glink-model"
+description = "Device model for pure-qcom-glink"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_glink_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-glink"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-glink.workspace = true
+qcom-smem.workspace = true
+qcom-ipcc.workspace = true
+qcom-smem-model.workspace = true
+qcom-ipcc-model.workspace = true
+probe.workspace = true
+ipc.workspace = true
+
+[lints]
+workspace = true
