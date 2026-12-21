@@ -934,6 +934,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-bts"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-exynos-bts-model",
+ "pure-gs-dvfs",
+ "pure-gs-dvfs-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-exynos-bts-model"
+version = "0.1.0"
+dependencies = [
+ "pure-exynos-bts",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-color"
 version = "0.1.0"
 dependencies = [

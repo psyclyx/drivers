@@ -299,6 +299,8 @@ members = [
   "drivers/dma/qcom-bam/model",
   "drivers/misc/gs-chipid",
   "drivers/misc/gs-chipid/model",
+  "drivers/interconnect/exynos-bts",
+  "drivers/interconnect/exynos-bts/model",
   "drivers/misc/google-eh",
   "drivers/misc/google-eh/model",
   "drivers/accel/gcip-mailbox",
@@ -652,6 +654,8 @@ qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
 qcom-bam-model = { package = "pure-qcom-bam-model", path = "drivers/dma/qcom-bam/model" }
 gs-chipid = { package = "pure-gs-chipid", path = "drivers/misc/gs-chipid" }
 gs-chipid-model = { package = "pure-gs-chipid-model", path = "drivers/misc/gs-chipid/model" }
+exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-bts" }
+exynos-bts-model = { package = "pure-exynos-bts-model", path = "drivers/interconnect/exynos-bts/model" }
 google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
 google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
 gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailbox" }
