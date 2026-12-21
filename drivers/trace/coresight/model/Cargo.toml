@@ -1,0 +1,23 @@
+[package]
+name = "pure-coresight-model"
+description = "Device model for pure-coresight"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-coresight"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+coresight.workspace = true
+
+[lints]
+workspace = true

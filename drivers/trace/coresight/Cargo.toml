@@ -1,0 +1,26 @@
+[package]
+name = "pure-coresight"
+description = "Arm CoreSight component management and trace identifiers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "coresight"
+
+[package.metadata.drivers]
+role = "family"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+coresight-model.workspace = true
+
+[lints]
+workspace = true
