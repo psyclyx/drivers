@@ -271,6 +271,8 @@ members = [
   "drivers/platform/qpnp/model",
   "drivers/power/bq25600",
   "drivers/power/bq25600/model",
+  "drivers/power/max77779",
+  "drivers/power/max77779/model",
   "drivers/iio/qcom-vadc",
   "drivers/iio/qcom-vadc/model",
   "drivers/power/qcom-qg",
@@ -856,6 +858,8 @@ qpnp = { package = "pure-qpnp", path = "drivers/platform/qpnp" }
 qpnp-model = { package = "pure-qpnp-model", path = "drivers/platform/qpnp/model" }
 bq25600 = { package = "pure-bq25600", path = "drivers/power/bq25600" }
 bq25600-model = { package = "pure-bq25600-model", path = "drivers/power/bq25600/model" }
+max77779 = { package = "pure-max77779", path = "drivers/power/max77779" }
+max77779-model = { package = "pure-max77779-model", path = "drivers/power/max77779/model" }
 qcom-vadc = { package = "pure-qcom-vadc", path = "drivers/iio/qcom-vadc" }
 qcom-vadc-model = { package = "pure-qcom-vadc-model", path = "drivers/iio/qcom-vadc/model" }
 qcom-qg = { package = "pure-qcom-qg", path = "drivers/power/qcom-qg" }

@@ -3214,6 +3214,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-max77779"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-at24",
+ "pure-at24-model",
+ "pure-charger",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-max77759",
+ "pure-max77759-model",
+ "pure-max77779-model",
+ "pure-nvmem",
+ "pure-probe",
+ "pure-ra9530",
+ "pure-ra9530-model",
+ "pure-sim",
+ "pure-thermal",
+]
+
+[[package]]
+name = "pure-max77779-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-max77779",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-mdt"
 version = "0.1.0"
 dependencies = [
