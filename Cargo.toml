@@ -475,6 +475,8 @@ members = [
   "drivers/misc/gs-chipid/model",
   "drivers/interconnect/exynos-bts",
   "drivers/interconnect/exynos-bts/model",
+  "drivers/net/exynos-pktproc",
+  "drivers/net/exynos-pktproc/model",
   "drivers/misc/google-eh",
   "drivers/misc/google-eh/model",
   "drivers/security/trusty-smc",
@@ -1072,6 +1074,8 @@ gs-chipid = { package = "pure-gs-chipid", path = "drivers/misc/gs-chipid" }
 gs-chipid-model = { package = "pure-gs-chipid-model", path = "drivers/misc/gs-chipid/model" }
 exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-bts" }
 exynos-bts-model = { package = "pure-exynos-bts-model", path = "drivers/interconnect/exynos-bts/model" }
+exynos-pktproc = { package = "pure-exynos-pktproc", path = "drivers/net/exynos-pktproc" }
+exynos-pktproc-model = { package = "pure-exynos-pktproc-model", path = "drivers/net/exynos-pktproc/model" }
 google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
 google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
 trusty-smc = { package = "pure-trusty-smc", path = "drivers/security/trusty-smc" }

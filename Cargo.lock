@@ -1741,6 +1741,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-pktproc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cpif",
+ "pure-exynos-pcie",
+ "pure-exynos-pcie-model",
+ "pure-exynos-pktproc-model",
+ "pure-hw",
+ "pure-iommu",
+ "pure-ipc",
+ "pure-probe",
+ "pure-raw-ip",
+ "pure-sim",
+ "pure-sysmmu-v9",
+ "pure-sysmmu-v9-model",
+]
+
+[[package]]
+name = "pure-exynos-pktproc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cpif",
+ "pure-exynos-pktproc",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-pmu"
 version = "0.1.0"
 dependencies = [

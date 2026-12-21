@@ -1,0 +1,39 @@
+[package]
+name = "pure-exynos-pktproc"
+description = "Samsung CPIF shared-memory packet queues"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_pktproc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+cpif.workspace = true
+ipc.workspace = true
+iommu.workspace = true
+raw-ip.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+sysmmu-v9.workspace = true
+sysmmu-v9-model.workspace = true
+exynos-pcie.workspace = true
+exynos-pcie-model.workspace = true
+probe.workspace = true
+exynos-pktproc-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
