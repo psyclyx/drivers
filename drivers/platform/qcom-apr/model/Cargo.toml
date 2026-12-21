@@ -1,0 +1,28 @@
+[package]
+name = "pure-qcom-apr-model"
+description = "Device model for pure-qcom-apr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_apr_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-apr"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+apr.workspace = true
+ipc.workspace = true
+ipc-model.workspace = true
+
+[dev-dependencies]
+qcom-apr.workspace = true
+
+[lints]
+workspace = true

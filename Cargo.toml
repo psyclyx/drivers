@@ -607,6 +607,8 @@ members = [
   "drivers/power/qcom-pshold/model",
   "drivers/power/qcom-lpm",
   "drivers/power/qcom-lpm/model",
+  "drivers/platform/qcom-apr",
+  "drivers/platform/qcom-apr/model",
   "drivers/perf/arm-pmu",
   "drivers/perf/arm-pmu/model",
   "drivers/usb/qcom-eud",
@@ -1340,6 +1342,8 @@ qcom-pshold = { package = "pure-qcom-pshold", path = "drivers/power/qcom-pshold"
 qcom-pshold-model = { package = "pure-qcom-pshold-model", path = "drivers/power/qcom-pshold/model" }
 qcom-lpm = { package = "pure-qcom-lpm", path = "drivers/power/qcom-lpm" }
 qcom-lpm-model = { package = "pure-qcom-lpm-model", path = "drivers/power/qcom-lpm/model" }
+qcom-apr = { package = "pure-qcom-apr", path = "drivers/platform/qcom-apr" }
+qcom-apr-model = { package = "pure-qcom-apr-model", path = "drivers/platform/qcom-apr/model" }
 arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
 qcom-eud = { package = "pure-qcom-eud", path = "drivers/usb/qcom-eud" }
