@@ -2150,6 +2150,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-fixed-regulator"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-exynos-pinctrl",
+ "pure-exynos-pinctrl-model",
+ "pure-fixed-regulator-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-probe",
+ "pure-qpnp",
+ "pure-qpnp-model",
+ "pure-regulator",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-fixed-regulator-model"
+version = "0.1.0"
+dependencies = [
+ "pure-fixed-regulator",
+ "pure-gpio",
+ "pure-gpio-model",
+ "pure-hw",
+ "pure-regulator",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-flatbuffers"
 version = "0.1.0"
 dependencies = [

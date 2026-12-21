@@ -1,0 +1,26 @@
+[package]
+name = "pure-fixed-regulator-model"
+description = "Device model for pure-fixed-regulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "fixed_regulator_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-fixed-regulator"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+fixed-regulator.workspace = true
+gpio.workspace = true
+gpio-model.workspace = true
+regulator.workspace = true
+
+[lints]
+workspace = true
