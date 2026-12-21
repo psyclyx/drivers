@@ -255,6 +255,8 @@ members = [
   "drivers/wireless/ath11k/model",
   "drivers/wireless/iwlwifi",
   "drivers/wireless/iwlwifi/model",
+  "drivers/display/qcom-dsi",
+  "drivers/display/qcom-dsi/model",
   "drivers/display/exynos-dsim",
   "drivers/display/exynos-dsim/model",
   "drivers/display/exynos-dpp",
@@ -551,6 +553,8 @@ ath11k = { package = "pure-ath11k", path = "drivers/wireless/ath11k" }
 ath11k-model = { package = "pure-ath11k-model", path = "drivers/wireless/ath11k/model" }
 iwlwifi = { package = "pure-iwlwifi", path = "drivers/wireless/iwlwifi" }
 iwlwifi-model = { package = "pure-iwlwifi-model", path = "drivers/wireless/iwlwifi/model" }
+qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
+qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
 exynos-dsim = { package = "pure-exynos-dsim", path = "drivers/display/exynos-dsim" }
 exynos-dsim-model = { package = "pure-exynos-dsim-model", path = "drivers/display/exynos-dsim/model" }
 exynos-dpp = { package = "pure-exynos-dpp", path = "drivers/display/exynos-dpp" }
