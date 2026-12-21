@@ -323,6 +323,8 @@ members = [
   "drivers/power/ln8411/model",
   "drivers/platform/qcom-rpm",
   "drivers/platform/qcom-rpm/model",
+  "drivers/media/qcom-cpas",
+  "drivers/media/qcom-cpas/model",
   "drivers/clock/qcom-rpmcc",
   "drivers/clock/qcom-rpmcc/model",
   "drivers/power/qcom-rpm-regulator",
@@ -772,6 +774,8 @@ ln8411 = { package = "pure-ln8411", path = "drivers/power/ln8411" }
 ln8411-model = { package = "pure-ln8411-model", path = "drivers/power/ln8411/model" }
 qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
 qcom-rpm-model = { package = "pure-qcom-rpm-model", path = "drivers/platform/qcom-rpm/model" }
+qcom-cpas = { package = "pure-qcom-cpas", path = "drivers/media/qcom-cpas" }
+qcom-cpas-model = { package = "pure-qcom-cpas-model", path = "drivers/media/qcom-cpas/model" }
 qcom-rpmcc = { package = "pure-qcom-rpmcc", path = "drivers/clock/qcom-rpmcc" }
 qcom-rpmcc-model = { package = "pure-qcom-rpmcc-model", path = "drivers/clock/qcom-rpmcc/model" }
 qcom-rpm-regulator = { package = "pure-qcom-rpm-regulator", path = "drivers/power/qcom-rpm-regulator" }

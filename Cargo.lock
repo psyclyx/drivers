@@ -3101,6 +3101,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-cpas"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-interconnect-model",
+ "pure-probe",
+ "pure-qcom-cc",
+ "pure-qcom-cc-model",
+ "pure-qcom-cpas-model",
+ "pure-qcom-icc",
+ "pure-qcom-icc-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-cpas-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-cpas",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-dsi"
 version = "0.1.0"
 dependencies = [
