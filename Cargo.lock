@@ -3438,6 +3438,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-qg"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-adc",
+ "pure-charger",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-qg-model",
+ "pure-qcom-spmi",
+ "pure-qcom-spmi-model",
+ "pure-qcom-vadc",
+ "pure-qcom-vadc-model",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
+name = "pure-qcom-qg-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-qg",
+ "pure-sim",
+ "pure-spmi",
+ "pure-spmi-model",
+]
+
+[[package]]
 name = "pure-qcom-qrtr"
 version = "0.1.0"
 dependencies = [

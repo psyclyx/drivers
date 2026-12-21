@@ -1,0 +1,39 @@
+[package]
+name = "pure-qcom-qg"
+description = "Qualcomm PMIC5 QG battery monitor, FIFO, ESR and state retention"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_qg"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+adc.workspace = true
+hw.workspace = true
+spmi.workspace = true
+charger.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-qg-model.workspace = true
+qcom-vadc.workspace = true
+qcom-vadc-model.workspace = true
+spmi-model.workspace = true
+qcom-spmi.workspace = true
+qcom-spmi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

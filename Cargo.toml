@@ -273,6 +273,8 @@ members = [
   "drivers/power/bq25600/model",
   "drivers/iio/qcom-vadc",
   "drivers/iio/qcom-vadc/model",
+  "drivers/power/qcom-qg",
+  "drivers/power/qcom-qg/model",
   "drivers/display/qcom-dsi",
   "drivers/display/qcom-dsi/model",
   "drivers/platform/gs-mailbox",
@@ -706,6 +708,8 @@ bq25600 = { package = "pure-bq25600", path = "drivers/power/bq25600" }
 bq25600-model = { package = "pure-bq25600-model", path = "drivers/power/bq25600/model" }
 qcom-vadc = { package = "pure-qcom-vadc", path = "drivers/iio/qcom-vadc" }
 qcom-vadc-model = { package = "pure-qcom-vadc-model", path = "drivers/iio/qcom-vadc/model" }
+qcom-qg = { package = "pure-qcom-qg", path = "drivers/power/qcom-qg" }
+qcom-qg-model = { package = "pure-qcom-qg-model", path = "drivers/power/qcom-qg/model" }
 qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
 qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
 gs-mailbox = { package = "pure-gs-mailbox", path = "drivers/platform/gs-mailbox" }
