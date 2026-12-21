@@ -1,0 +1,24 @@
+[package]
+name = "pure-qcom-csid-model"
+description = "Device model for pure-qcom-csid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_csid_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-csid"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-csid.workspace = true
+csi2.workspace = true
+
+[lints]
+workspace = true

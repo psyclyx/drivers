@@ -1,0 +1,36 @@
+[package]
+name = "pure-qcom-csid"
+description = "Qualcomm CSID 5.3.0 CSI-2 packet decoder and capture paths"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_csid"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+csi2.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-csid-model.workspace = true
+qcom-cpas.workspace = true
+qcom-cpas-model.workspace = true
+qcom-csiphy.workspace = true
+qcom-csiphy-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

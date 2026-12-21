@@ -323,6 +323,8 @@ members = [
   "drivers/media/qcom-csiphy/model",
   "drivers/power/s2mpg14",
   "drivers/power/s2mpg14/model",
+  "drivers/media/qcom-csid",
+  "drivers/media/qcom-csid/model",
   "drivers/media/qcom-ppi",
   "drivers/media/qcom-ppi/model",
   "drivers/clock/gs-dvfs",
@@ -806,6 +808,8 @@ qcom-csiphy = { package = "pure-qcom-csiphy", path = "drivers/media/qcom-csiphy"
 qcom-csiphy-model = { package = "pure-qcom-csiphy-model", path = "drivers/media/qcom-csiphy/model" }
 s2mpg14 = { package = "pure-s2mpg14", path = "drivers/power/s2mpg14" }
 s2mpg14-model = { package = "pure-s2mpg14-model", path = "drivers/power/s2mpg14/model" }
+qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }
+qcom-csid-model = { package = "pure-qcom-csid-model", path = "drivers/media/qcom-csid/model" }
 qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
 qcom-ppi-model = { package = "pure-qcom-ppi-model", path = "drivers/media/qcom-ppi/model" }
 gs-dvfs = { package = "pure-gs-dvfs", path = "drivers/clock/gs-dvfs" }
