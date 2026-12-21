@@ -5897,6 +5897,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-qdss"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-coresight",
+ "pure-coresight-model",
+ "pure-coresight-stm",
+ "pure-coresight-stm-model",
+ "pure-coresight-tmc",
+ "pure-coresight-tmc-model",
+ "pure-dwc3",
+ "pure-dwc3-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-qdss-model",
+ "pure-sim",
+ "pure-usb",
+]
+
+[[package]]
+name = "pure-qcom-qdss-model"
+version = "0.1.0"
+dependencies = [
+ "pure-coresight-model",
+ "pure-hw",
+ "pure-qcom-qdss",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-qfprom"
 version = "0.1.0"
 dependencies = [
