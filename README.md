@@ -28,11 +28,9 @@ point down the layers, and never from one driver to another.
 
 ### Drivers by device class
 
-Expand a group to browse drivers and family crates. Each row links to the
-crate and its model where available.
+Each row links to a driver or family crate and its model where available.
 
-<details>
-<summary><strong>Audio</strong> (15)</summary>
+#### Audio (15)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -52,10 +50,7 @@ crate and its model where available.
 | sound | [`pure-usb-audio`](drivers/sound/usb-audio/) | USB Audio Class 1/2 over [`pure-usb`](subsys/usb/): class descriptors, format/rate selection, the UAC2 clock walk, isochronous sizing with feedback (`sound/usb/{card,stream,format,clock,endpoint,pcm,quirks}.c`); model in [`pure-usb-model`](subsys/usb/model/) |
 | sound | [`pure-wcd937x`](drivers/sound/wcd937x/) | Qualcomm WCD9370 and WCD9375 SoundWire codec, microphone and headset control + [`pure-wcd937x-model`](drivers/sound/wcd937x/model/) |
 
-</details>
-
-<details>
-<summary><strong>Buses and peripherals · I²C, PCI, serial, SPI, USB and virtio</strong> (24)</summary>
+#### Buses and peripherals · I²C, PCI, serial, SPI, USB and virtio (24)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -84,10 +79,7 @@ crate and its model where available.
 | usb | [`pure-xhci`](drivers/usb/xhci/) | xHCI host controller with suspend, secondary event rings and external producers; feature `usb` implements `usb::HostController` (`XhciHost`) (`drivers/usb/host/xhci*.c`) + [`pure-xhci-model`](drivers/usb/xhci/model/) (xHC with root hub and virtual devices) |
 | virtio | [`pure-virtio`](drivers/virtio/virtio/) | virtio PCI (modern/legacy) and MMIO transports, split/packed virtqueues; device classes as features: net, blk, scsi, console, rng, input, gpu (2D), balloon, Trusty IPC (`drivers/virtio/`, `virtio_{net,blk,scsi,console}.c`, `virtio-rng.c`, `drm/virtio/`) + [`pure-virtio-model`](drivers/virtio/virtio/model/) |
 
-</details>
-
-<details>
-<summary><strong>Clocks, interrupts, timers, RTCs and watchdogs</strong> (18)</summary>
+#### Clocks, interrupts, timers, RTCs and watchdogs (18)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -110,10 +102,7 @@ crate and its model where available.
 | watchdog | [`pure-qcom-core-hang`](drivers/watchdog/qcom-core-hang/) | Qualcomm secure per-CPU stall detector + [`pure-qcom-core-hang-model`](drivers/watchdog/qcom-core-hang/model/) |
 | watchdog | [`pure-qcom-wdt`](drivers/watchdog/qcom-wdt/) | Qualcomm MSM APSS watchdog + [`pure-qcom-wdt-model`](drivers/watchdog/qcom-wdt/model/) |
 
-</details>
-
-<details>
-<summary><strong>Displays, accelerators and LEDs</strong> (19)</summary>
+#### Displays, accelerators and LEDs (19)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -137,10 +126,7 @@ crate and its model where available.
 | leds | [`pure-qcom-flash`](drivers/leds/qcom-flash/) | Qualcomm PM6150L three-channel MV flash and torch + [`pure-qcom-flash-model`](drivers/leds/qcom-flash/model/) |
 | leds | [`pure-qcom-tri-led`](drivers/leds/qcom-tri-led/) | Qualcomm tri-colour LED current sinks and shared PBS control + [`pure-qcom-tri-led-model`](drivers/leds/qcom-tri-led/model/) |
 
-</details>
-
-<details>
-<summary><strong>DMA, interconnects and IOMMUs</strong> (17)</summary>
+#### DMA, interconnects and IOMMUs (17)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -162,10 +148,7 @@ crate and its model where available.
 | iommu | [`pure-smmu-v3`](drivers/iommu/smmu-v3/) | Arm SMMUv3: ID decode with Linux's errata and options, bring-up and disable, command queue (sync submit/poll, `CMD_SYNC`, error skip) and event queue as values, linear and two-level stream tables, hitless STE/CD updates, stage-1 LPAE page tables in caller pages with all-or-nothing map/unmap returning `Flush` values, range TLBI, GERROR (`drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c`, `io-pgtable-arm.c`) + [`pure-smmu-v3-model`](drivers/iommu/smmu-v3/model/) (SMMU with STE/CD/TLB/walk caches, stage-1 walker, event queue, faults) |
 | iommu | [`pure-sysmmu-v9`](drivers/iommu/sysmmu-v9/) | Samsung SysMMU v9 and PCIe SysMMU DMA translation and fault handling + [`pure-sysmmu-v9-model`](drivers/iommu/sysmmu-v9/model/) |
 
-</details>
-
-<details>
-<summary><strong>Input, sensors and industrial I/O</strong> (16)</summary>
+#### Input, sensors and industrial I/O (16)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -186,10 +169,7 @@ crate and its model where available.
 | sensors | [`pure-oplus-sensors`](drivers/sensors/oplus-sensors/) | Oplus SSC sensor configuration and shared memory feedback + [`pure-oplus-sensors-model`](drivers/sensors/oplus-sensors/model/) |
 | sensors | [`pure-qcom-see`](drivers/sensors/qcom-see/) | Qualcomm SEE sensor client over QMI, GLINK and RPMsg + [`pure-qcom-see-model`](drivers/sensors/qcom-see/model/) |
 
-</details>
-
-<details>
-<summary><strong>Media · cameras, image processing and video</strong> (24)</summary>
+#### Media · cameras, image processing and video (24)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -218,10 +198,7 @@ crate and its model where available.
 | media | [`pure-qcom-vidc`](drivers/media/qcom-vidc/) | Qualcomm Venus AR50 Lite HFI video encoder and decoder + [`pure-qcom-vidc-model`](drivers/media/qcom-vidc/model/) |
 | media | [`pure-uvc`](drivers/media/uvc/) | USB Video Class 1.0/1.1/1.5 over [`pure-usb`](subsys/usb/): VC/VS descriptor parsing and the chain scan, `uvc_ids` (86 rows) and `uvc_ctrls` (43 rows) tables, probe/commit negotiation with Linux's fix-ups, altsetting selection, isochronous and bulk payload reassembly into caller frame buffers, controls, the status endpoint (`drivers/media/usb/uvc/`) + [`pure-uvc-model`](drivers/media/uvc/model/) (camera with YUYV/NV12/MJPEG/H.264); model-only (QEMU has no UVC device) |
 
-</details>
-
-<details>
-<summary><strong>Networking · Ethernet and modem data paths</strong> (19)</summary>
+#### Networking · Ethernet and modem data paths (19)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -245,10 +222,7 @@ crate and its model where available.
 | net | [`pure-tg3`](drivers/net/tg3/) | Broadcom Tigon3 (BCM5700–5704/5705/5714/5780/5906/5750/5755/5761/5784/5785/57780/5717/5719/5720/57765/5762): chip revision and the family flag ladder as per-ASIC info rows, bootcode handshake, chip reset quirks, NVRAM, APE locks and driver state, copper PHY with EEE, TBI and MII SerDes autonegotiation, PCI-X and the 5700–5704 errata, the 5906 VCPU, tagged status block, host send ring, standard + jumbo + return rings, TSO/checksum BD encodings, the 5785/57780 external PHYs (phylib drivers' config_init, clause-22 autoneg), CPU firmware loads (5701 A0 fix, firmware TSO) from caller bytes, statistics (`drivers/net/ethernet/broadcom/tg3.c`) + [`pure-tg3-model`](drivers/net/tg3/model/) (BCM5720/5761/5751/5701/5701 A0/5703S/5704/5704S/5705/5714S/5785/57780/5906); model-only (QEMU has no Tigon3) |
 | net | [`pure-usb-ncm`](drivers/net/usb-ncm/) | CDC-NCM over [`pure-usb`](subsys/usb/): NTB16/NTB32 framing, parameter negotiation, allocation-free tx aggregation, zero-copy rx parsing (`drivers/net/usb/cdc_ncm.c`, parts of `cdc_ether.c`/`usbnet.c`); model in [`pure-usb-model`](subsys/usb/model/), model-only |
 
-</details>
-
-<details>
-<summary><strong>Performance monitoring, tracing and error detection</strong> (19)</summary>
+#### Performance monitoring, tracing and error detection (19)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -272,10 +246,7 @@ crate and its model where available.
 | trace | [`pure-qcom-dcc`](drivers/trace/qcom-dcc/) | Qualcomm DCC v2 read-only register snapshots into SRAM + [`pure-qcom-dcc-model`](drivers/trace/qcom-dcc/model/) |
 | trace | [`pure-qcom-qdss`](drivers/trace/qcom-qdss/) | Qualcomm QDSS control, event routing, byte counter and timestamp latch + [`pure-qcom-qdss-model`](drivers/trace/qcom-qdss/model/) |
 
-</details>
-
-<details>
-<summary><strong>Platform controllers, BMCs and miscellaneous devices</strong> (47)</summary>
+#### Platform controllers, BMCs and miscellaneous devices (47)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -327,10 +298,7 @@ crate and its model where available.
 | platform | [`pure-slim-ngd`](drivers/platform/slim-ngd/) | Qualcomm SLIMbus satellite NGD controller, firmware votes and BAM message queues + [`pure-slim-ngd-model`](drivers/platform/slim-ngd/model/) |
 | platform | [`pure-spmi-bitbang`](drivers/platform/spmi-bitbang/) | GPIO-driven SPMI serial controller + [`pure-spmi-bitbang-model`](drivers/platform/spmi-bitbang/model/) |
 
-</details>
-
-<details>
-<summary><strong>Power, thermal management and PWM</strong> (33)</summary>
+#### Power, thermal management and PWM (33)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -368,10 +336,7 @@ crate and its model where available.
 | thermal | [`pure-qcom-tsens`](drivers/thermal/qcom-tsens/) | Qualcomm TSENS 2.6 temperature monitor and shared firmware recovery + [`pure-qcom-tsens-model`](drivers/thermal/qcom-tsens/model/) |
 | thermal | [`pure-usbc-cooling`](drivers/thermal/usbc-cooling/) | USB Type-C thermal isolation and unplug hysteresis + [`pure-usbc-cooling-model`](drivers/thermal/usbc-cooling/model/) |
 
-</details>
-
-<details>
-<summary><strong>Security</strong> (14)</summary>
+#### Security (14)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -390,10 +355,7 @@ crate and its model where available.
 | security | [`pure-tpm`](drivers/security/tpm/) | TPM 2.0 over TIS (FIFO) and CRB: localities, burst-count transfers, cancel/idle, startup, self test, PCRs, GetRandom (`drivers/char/tpm/{tpm_tis_core,tpm_crb,tpm2-cmd,tpm-interface}.c`) + [`pure-tpm-model`](drivers/security/tpm/model/) |
 | security | [`pure-trusty-smc`](drivers/security/trusty-smc/) | Trusty SMCCC calls, FF-A memory transactions and shared services + [`pure-trusty-smc-model`](drivers/security/trusty-smc/model/) |
 
-</details>
-
-<details>
-<summary><strong>Storage</strong> (10)</summary>
+#### Storage (10)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -408,10 +370,7 @@ crate and its model where available.
 | storage | [`pure-ufs`](drivers/storage/ufs/) | UFS host controller (UFSHCI 3.1/4.x): HCE, UIC/DME, legacy doorbell list and MCQ, UPIU codecs, query/descriptors/`fDeviceInit`, SCSI via [`pure-scsi`](spec/scsi/), RPMB, Qualcomm QUniPro and QMP, Exynos GS PCS and PMA, inline encryption, task management, `ufshcd_err_handler` as an `Escalation` (`drivers/ufs/core/{ufshcd,ufs-mcq}.c`, `ufshcd-pci.c`) + [`pure-ufs-model`](drivers/storage/ufs/model/) (UFSHCI + device with a LU0 RAM disk, MCQ) |
 | storage | [`pure-usb-uas`](drivers/storage/usb-uas/) | USB Attached SCSI over [`pure-usb`](subsys/usb/): IU codecs, detection and quirks with the Bulk-Only fallback, streams at SuperSpeed, Read/Write Ready at high speed, task management (`drivers/usb/storage/{uas.c,uas-detect.h,unusual_uas.h}`); model in [`pure-usb-model`](subsys/usb/model/) |
 
-</details>
-
-<details>
-<summary><strong>Wireless · Wi-Fi, Bluetooth, GNSS, NFC and UWB</strong> (18)</summary>
+#### Wireless · Wi-Fi, Bluetooth, GNSS, NFC and UWB (18)
 
 | Class | Crate | Role |
 |-------|-------|------|
@@ -434,12 +393,9 @@ crate and its model where available.
 | wireless | [`pure-rtw88`](drivers/wireless/rtw88/) | Realtek rtw88 PCIe WiFi transport (RTL8822BE, RTL8822CE, RTL8821CE, RTL8723DE, RTL8814AE): chip rows, power sequences as Linux's tables (extracted, PCIe rows), e-fuse dump and logical-map replay, firmware header (3081 and 8051) and download (reserved page through the beacon queue + DDMA with checksum; the 8051 register window), TX FIFO layout, queue mapping, priority queues and H2C queue, H2C mailboxes and packets, C2H events with a sync/async query, PCIe PHY (MDIO/DBI) and link power, TX/RX buffer-descriptor rings (Kani index math), interrupts, firmware-crash `Escalation`, LPS deep handshake (`drivers/net/wireless/realtek/rtw88/{pci,mac,fw,efuse,main,ps,tx,rx}.c`, `rtw8822b/c.c`, `rtw8821c.c`, `rtw8723d.c`, `rtw8814a*.c`) + [`pure-rtw88-model`](drivers/wireless/rtw88/model/) (power state machine, e-fuse, beacon queue, DDMA, 3081/8051 CPUs, mailboxes and minimal firmware, DMA echo, MDIO/DBI, faults) |
 | wireless | [`pure-rtw89`](drivers/wireless/rtw89/) | Realtek rtw89 PCIe WiFi transport (RTL8852BE, RTL8852AE, RTL8851BE, RTL8852CE, RTL8922AE): chip rows, power-on/off as `Op` tables (Linux's `pwr_on_seq` and `pwr_on_func` forms, BE `reset_pwr_state`), download-mode DLE/HFC (AX and BE), PCIe pre/post-init (`pci.c` and `pci_be.c`), TX/RX buffer-descriptor rings with WD pages, release reports and the FWCMD multi-tag window (Kani `wp`/`rp` math), firmware file (container, header v0/v1, sections, security trailers) and download, H2C/C2H channel (sync submit + done-ack matching), register mailbox, interrupts, SER as a state machine with `Escalation` (`drivers/net/wireless/realtek/rtw89/{pci,mac,fw,ser,core}.c`, `rtw8852a/b/c.c`, `rtw8851b.c`, `rtw8922a.c`, `mac_be.c`, `pci_be.c`) + [`pure-rtw89-model`](drivers/wireless/rtw89/model/) (power/XTAL/MDIO with per-chip sequence checks, DLE, WCPU download (AX and BE handshakes), DMA engine with rx/tx echo and RPQ reports, minimal firmware: acks, echo, mailbox, SER handshake; faults) |
 
-</details>
-
 ### Shared crates and harnesses
 
-<details>
-<summary><strong>Base · hardware traits, observation and simulation</strong> (3)</summary>
+#### Base · hardware traits, observation and simulation (3)
 
 | Crate | Role |
 |-------|------|
@@ -447,10 +403,7 @@ crate and its model where available.
 | [`pure-probe`](base/probe/) | Observation without driver code: `Traced`/`TracedConfig`/`TracedDma`/`TracedHal` adapters into a `Sink` (`CellRing`, `LogSink`), fence and sync auditors, `regs!`-map decoding, metrics, `query` scans, fault injection (`Faulty`/`FaultyConfig` with `Removal`, `GoneAfter`, `Stuck`, `DropWrites`, `Flip`; `FaultyHal`). `no_std`, no alloc, no unsafe |
 | [`pure-sim`](base/sim/) | Deterministic simulator: virtual clock, bus memory, the `Device` trait over a `Ctx` (interrupt line and MSI-X vectors), dword register files, PCI configuration bytes, `run`/`run_within`; every access, fence, DMA access and sync recorded as `probe` records |
 
-</details>
-
-<details>
-<summary><strong>Specifications · protocol and wire formats</strong> (50)</summary>
+#### Specifications · protocol and wire formats (50)
 
 | Crate | Role |
 |-------|------|
@@ -505,10 +458,7 @@ crate and its model where available.
 | [`pure-vidc-hfi`](spec/vidc-hfi/) | Qualcomm VIDC Host Firmware Interface packets, rings and codec metadata |
 | [`pure-wlan`](spec/wlan/) | IEEE 802.11 channel, management element and data frame codecs |
 
-</details>
-
-<details>
-<summary><strong>Subsystems · shared interfaces and bus cores</strong> (45)</summary>
+#### Subsystems · shared interfaces and bus cores (45)
 
 | Crate | Role |
 |-------|------|
@@ -558,10 +508,7 @@ crate and its model where available.
 | [`pure-watchdog`](subsys/watchdog/) | Watchdog refresh and liveness checks |
 | [`pure-wondertap`](subsys/wondertap/) | Google Wonder virtual soft-MAC and Wondertap provider interface + [`pure-wondertap-model`](subsys/wondertap/model/) |
 
-</details>
-
-<details>
-<summary><strong>Harnesses · bare-metal support and QEMU scenarios</strong> (4)</summary>
+#### Harnesses · bare-metal support and QEMU scenarios (4)
 
 | Crate | Role |
 |-------|------|
@@ -569,8 +516,6 @@ crate and its model where available.
 | [`boot-qemu-x86`](harness/boot-qemu-x86/) | Bare-metal x86_64 (`q35`) image running the drivers against QEMU's devices |
 | [`hal-baremetal`](harness/hal-baremetal/) | Caller-side reference: volatile MMIO, coherent DMA, a busy-wait and a polling (`Deadline`) Hal, with their `Send`/`Sync` arguments. Where the `unsafe` lives |
 | [`qemu-scenarios`](harness/scenarios/) | The QEMU scenarios (one file per driver, behind features), their runner, PCI bring-up through [`pure-pci`](subsys/pci/), the consoles, the executor-free `concurrent_bring_up`; shared by both boot crates |
-
-</details>
 
 ## Getting started
 
