@@ -1,0 +1,30 @@
+[package]
+name = "pure-exynos-usi-model"
+description = "Device model for pure-exynos-usi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_usi_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-usi"
+
+[dependencies]
+dma.workspace = true
+pl330.workspace = true
+pl330-model.workspace = true
+hw.workspace = true
+sim.workspace = true
+exynos-usi.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+spi.workspace = true
+spi-model.workspace = true
+
+[lints]
+workspace = true

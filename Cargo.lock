@@ -1069,6 +1069,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-usi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dma",
+ "pure-dma-model",
+ "pure-exynos-usi-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-pl330",
+ "pure-pl330-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+ "pure-uart",
+]
+
+[[package]]
+name = "pure-exynos-usi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dma",
+ "pure-exynos-usi",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-pl330",
+ "pure-pl330-model",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
 name = "pure-fastrpc"
 version = "0.1.0"
 dependencies = [
