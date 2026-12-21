@@ -8,15 +8,22 @@
 //! | [`ops`] | the command helpers: retries, APP_CMD, status and DAT0 polling with Linux's back-off, data timeouts, power up/off, clock/width/timing | `mmc_wait_for_cmd`, `mmc_app_cmd`, `__mmc_poll_for_busy`, `mmc_power_up`, `mmc_set_data_timeout` |
 //! | [`sd`] | SD initialisation: CMD0/CMD8/ACMD41, CID, RCA, CSD, select, SCR, SSR, switch status, high speed, 4-bit bus | `mmc_attach_sd`, `mmc_sd_init_card`, `mmc_sd_setup_card`, `mmc_sd_switch_hs` |
 //! | [`mmc`] | eMMC initialisation: CMD1, CID, RCA, CSD, select, EXT_CSD, partition config, power-off notification, HS, bus width with EXT_CSD compare, cache, HPI | `mmc_attach_mmc`, `mmc_init_card`, `mmc_select_hs`, `mmc_select_bus_width`, `__mmc_switch` |
+//! | [`erase`] | SD and MMC discard, erase, trim and secure requests | `mmc_erase`, `mmc_do_erase` |
+//! | [`partition`] | boot and GP areas, RPMB frame routing | `mmc_blk_part_switch`, `mmc_route_rpmb_frames` |
+//! | [`pm`] | sleep, power-off notification, wake and re-identification | `_mmc_suspend`, `_mmc_resume`, `_mmc_sd_suspend` |
 //! | [`io`] | block reads and writes (CMD17/18/24/25 with CMD23 or CMD12) and the post-write busy wait | `mmc_blk_rw_rq_prep`, `card_busy_detect` |
 //!
 //! The caller owns a scratch [`DmaBuffer`](hw::DmaBuffer) of at least
 //! 512 bytes for the register reads that travel on the data lines (SCR,
 //! SD Status, switch status, EXT_CSD); payload buffers never pass through.
 
+pub mod erase;
 pub mod io;
 pub mod mmc;
 pub mod ops;
+pub mod partition;
+pub mod pm;
+pub(crate) mod retune;
 pub mod sd;
 
 use crate::ios::{BusWidth, Timing};
@@ -104,6 +111,10 @@ pub struct Card {
     pub bus_width: BusWidth,
     /// The timing in force.
     pub timing: Timing,
+    /// eMMC enhanced data strobe is active.
+    pub enhanced_strobe: bool,
+    /// Power class acknowledged by eMMC.
+    pub power_class: u8,
     /// The clock in force (Hz).
     pub clock: u32,
     /// `ext_csd.cache_ctrl`: the eMMC cache was turned on.
@@ -189,6 +200,8 @@ impl Card {
             readonly: false,
             bus_width: BusWidth::W1,
             timing: Timing::Legacy,
+            enhanced_strobe: false,
+            power_class: 0,
             clock: 0,
             cache_on: false,
             hpi_en: false,
@@ -225,6 +238,7 @@ impl Card {
     /// `mmc_init_erase`: `erase_shift` and `pref_erase` from the erase size
     /// (and the SD allocation unit).
     pub fn init_erase(&mut self) {
+        self.erase_arg = erase::Method::preferred(self).map_or(0, |m| m.arguments(self.is_sd()).0);
         self.erase_shift = if self.erase_size.is_power_of_two() {
             self.erase_size.trailing_zeros()
         } else {

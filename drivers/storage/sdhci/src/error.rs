@@ -17,6 +17,28 @@ use crate::wire::CardStatus;
 hw::errors! {
     /// What a timed-out wait was for.
     pub enum Wait {
+        /// CQHCI acknowledged halt or resume.
+        QueueHalt { halted: bool } => "CQHCI HALT = {halted}",
+        /// CQHCI cleared all host tasks.
+        QueueClear => "CQHCI clear all tasks",
+        /// Waiting for a task completion.
+        QueueTask { pending: u32 } => "CQHCI completion in mask {pending:#010x}",
+        /// Self-test of the optional inline engine.
+        Ice => "CQHCI inline self-test",
+        /// Best-effort cleanup after failed queue enable.
+        QueueCleanup => "CQHCI rollback",
+        /// Best-effort CMD12 before discard-all.
+        QueueStop => "CQHCI stop transmission",
+        /// MSM power interrupt after POWER_CONTROL, HOST_CONTROL2 or RESET_ALL.
+        PowerRequest { bits: u32 } => "MSM power request {bits:#04x}",
+        /// The W1C status crossing the vendor power clock domain.
+        PowerClear { bits: u32 } => "MSM power interrupt {bits:#04x} to clear",
+        /// The internal DLL is producing a locked clock.
+        DllLock => "MSM DLL lock",
+        /// DLL output changed state between phase writes.
+        DllOutput { enabled: bool } => "MSM DLL CK_OUT_EN = {enabled}",
+        /// The HS400 calibration completed.
+        DdrLock => "MSM DDR DLL lock",
         /// A `SOFTWARE_RESET` bit to clear (`sdhci_reset`: "Reset 0x%x never
         /// completed", 100 ms).
         ResetClear { mask: u8 } => "SOFTWARE_RESET {mask:#04x} to clear",
@@ -57,10 +79,46 @@ hw::errors! {
 
     /// Arguments the driver rejected.
     pub enum Invalid {
+        /// A data tag exceeds the card depth or collides with direct commands.
+        QueueTag(u8) => "invalid command queue tag {}",
+        /// Queue mode cannot accept this operation.
+        QueueState => "invalid queue state",
+        /// Zero or excessive transfer descriptors per tag.
+        QueueCapacity => "invalid descriptor count per CQHCI tag",
+        /// Write-only options on a read, or unsupported flag bits.
+        QueueFlags => "invalid command queue flags",
+        /// Encryption metadata must fit the CQHCI descriptor and host profile.
+        Ice(qcom_ice::Invalid) => "inline request {}",
+        /// The byte index cannot be encoded in MMC_SWITCH.
+        ExtCsdField(usize) => "invalid EXT_CSD switch index {}",
+        /// An invalid card-supply bit or a change of VDD without powering down.
+        Vdd(u8) => "invalid VDD selection {}",
+        /// Inconsistent VDD or VDD_IO voltage and load profile.
+        Supplies => "invalid SDCC supply profile",
+        /// Finish an interrupted SDCC power handshake before continuing.
+        PowerPending => "unfinished SDCC power request",
+        /// Repair an interrupted SDCC rate, interconnect or FIFO change.
+        ClockPending => "unfinished SDCC clock request",
+        /// The host clock is gated or restoration has not completed.
+        ClockInactive => "SDCC clock is stopped or unstable",
+        /// A bus transition was rejected. Reset the host before reuse.
+        PowerReset => "SDCC bus power requires reset",
+        /// Invalid authenticated partition frame request.
+        Rpmb(rpmb::Error) => "RPMB request {}",
+        /// A partition switch is unfinished or could not be confirmed.
+        PartitionState => "eMMC partition must be restored before user I/O",
+        /// The command path is suspended or a power operation was interrupted.
+        CardPower => "card power transition required",
+        /// Card state disagrees with the active host configuration.
+        CardState => "card timing, width or clock does not match active host",
+        /// No tuned HS200 phase for this HS400 transition.
+        TuningRequired => "tune HS200 before entering HS400",
         /// A buffer is too short for its purpose.
         BufferTooSmall { need: usize, have: usize } => "buffer too small: need {need} bytes, have {have}",
         /// A buffer's bus address is not aligned as the spec requires.
         BufferMisaligned { align: u64 } => "buffer not {align}-byte aligned",
+        /// A DMA interval extends beyond the controller's address width.
+        DmaRange => "DMA range exceeds address width",
         /// A segment address is not 4-byte aligned (`SDHCI_ADMA2_ALIGN`,
         /// `SDHCI_QUIRK_32BIT_DMA_ADDR`); Linux bounces, this driver cannot.
         SegmentMisaligned => "segment address not 4-byte aligned",
@@ -92,6 +150,24 @@ hw::errors! {
 
     /// What this driver does not implement or the device does not offer.
     pub enum Unsupported {
+        /// No such provisioned or accessible partition.
+        Partition => "eMMC partition unavailable",
+        /// Host or selected card cannot queue block requests.
+        CommandQueue => "command queuing unavailable",
+        /// Retained sleep requires a fixed eMMC with a sleep timeout.
+        Sleep => "card sleep unavailable",
+        /// The eMMC cache is disabled.
+        Cache => "eMMC cache disabled",
+        /// Host or registered queue lacks inline encryption.
+        Crypto => "CQHCI encryption unavailable",
+        /// The inline engine rejected this host configuration.
+        Ice(qcom_ice::Unsupported) => "inline engine {}",
+        /// The legacy MCI or CDC layout needs a different driver.
+        CoreVersion(u32) => "unsupported SDCC core revision {:#x}",
+        /// The requested high-speed bus mode is unavailable.
+        Timing => "unsupported timing for this card, host or bus width",
+        /// No card hardware reset line was declared.
+        CardReset => "card reset unavailable",
         /// The controller version is above 4.20 ("Unknown controller
         /// version"), or below 1.00's layout.
         Version(u8) => "unknown controller version {}",
@@ -122,10 +198,28 @@ hw::errors! {
 
     /// What the controller or the card reported.
     pub enum Fault {
+        /// A queue error interrupt, with raw host status, CQIS and CQTERRI.
+        Queue { host: u32, status: u32, info: u32 } => "CQHCI error host {host:#010x} IS {status:#010x} TERRI {info:#010x}",
+        /// CQHCI did not accept the requested configuration.
+        QueueConfig => "CQHCI rejected configuration",
+        /// Self-test or fuse failure.
+        Ice(qcom_ice::Fault) => "inline engine {}",
+        /// Caller-supplied clock, regulator, pin, reset or bandwidth operation failed.
+        Resource => "slot resource operation failed",
+        /// A regulator vote failed. Index zero is VDD, one is VDD_IO.
+        Supply { index: u8, kind: hw::Kind } => "SDCC supply {index} failed with {kind:?}",
+        /// SD CMD6 failed to confirm the requested function.
+        SwitchRejected { group: u8, value: u8 } => "SD switch rejected function {value} in group {group}",
+        /// Contradictory or unsolicited vendor power requests.
+        PowerRequest(u32) => "invalid MSM power request {:#x}",
         /// No card in the slot (`sdhci_present_error`: `-ENOMEDIUM`), or the
         /// card left during the request (`sdhci_card_event`: "Card removed
         /// during transfer!").
         NoCard => "no card present",
+        /// A saved EXT_CSD field changed in retained sleep.
+        Retention => "eMMC lost retained settings",
+        /// The powered card was replaced or identity changed during suspend.
+        CardChanged => "card changed",
         /// The command failed (`cmd->error`).
         Command(CmdError) => "command error: {}",
         /// The data transfer failed (`data->error`).

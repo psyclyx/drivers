@@ -5464,10 +5464,32 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "pure-clock",
+ "pure-gpio",
  "pure-hw",
+ "pure-interconnect",
+ "pure-iommu",
  "pure-probe",
+ "pure-qcom-cc",
+ "pure-qcom-cc-model",
+ "pure-qcom-hwkm",
+ "pure-qcom-hwkm-model",
+ "pure-qcom-icc",
+ "pure-qcom-icc-model",
+ "pure-qcom-ice",
+ "pure-qcom-ice-model",
+ "pure-qcom-rpm-regulator",
+ "pure-qcom-tlmm",
+ "pure-qcom-tlmm-model",
+ "pure-regulator",
+ "pure-rpm",
+ "pure-rpm-model",
+ "pure-rpmb",
+ "pure-rpmb-model",
  "pure-sdhci-model",
  "pure-sim",
+ "pure-smmu-v2",
+ "pure-smmu-v2-model",
 ]
 
 [[package]]
@@ -5475,6 +5497,12 @@ name = "pure-sdhci-model"
 version = "0.1.0"
 dependencies = [
  "pure-hw",
+ "pure-qcom-hwkm",
+ "pure-qcom-hwkm-model",
+ "pure-qcom-ice",
+ "pure-qcom-ice-model",
+ "pure-rpmb",
+ "pure-rpmb-model",
  "pure-sdhci",
  "pure-sim",
 ]

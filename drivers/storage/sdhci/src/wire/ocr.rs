@@ -119,6 +119,9 @@ pub const fn vdd_bit(ocr: u32) -> u8 {
 #[inline]
 #[must_use]
 pub const fn power_control_voltage(vdd_bit: u8) -> Option<u8> {
+    if vdd_bit >= 32 {
+        return None;
+    }
     match 1u32 << vdd_bit {
         vdd::V165_195 | vdd::V20_21 => Some(PowerControl::V180),
         vdd::V29_30 | vdd::V30_31 => Some(PowerControl::V300),
@@ -132,6 +135,9 @@ pub const fn power_control_voltage(vdd_bit: u8) -> Option<u8> {
 #[inline]
 #[must_use]
 pub const fn host_max_current(vdd_bit: u8, max_current: MaxCurrent) -> u32 {
+    if vdd_bit >= 32 {
+        return 0;
+    }
     match 1u32 << vdd_bit {
         vdd::V165_195 => max_current.ma_180(),
         vdd::V29_30 | vdd::V30_31 => max_current.ma_300(),

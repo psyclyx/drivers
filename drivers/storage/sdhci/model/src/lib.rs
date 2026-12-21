@@ -4,7 +4,11 @@
 //! Specification v4.20, one slot) with an SD card or an eMMC device behind
 //! it, implementing [`sim::Device`] for testing `pure-sdhci`.
 //!
-//! The register file is byte addressed as the spec defines it (8-, 16- and
+//! [`MsmModel`] wraps this standard slot with an SDCC v5 register bank,
+//! external power and clock requests, training, DDR calibration and an
+//! optional inline engine on the [`cqhci`] queue.
+//!
+//! The standard register file is byte addressed as the spec defines it (8-, 16- and
 //! 32-bit registers packed into dwords, `COMMAND` sharing a dword with
 //! `TRANSFER_MODE`, `SOFTWARE_RESET` with `CLOCK_CONTROL`), so a narrow
 //! write touches exactly the byte lanes it names: the model receives the
@@ -42,6 +46,9 @@
 #![allow(clippy::std_instead_of_core, clippy::alloc_instead_of_core)]
 
 pub mod card;
+pub mod cqhci;
+pub mod msm;
+pub use msm::MsmModel;
 
 use std::time::Duration;
 
@@ -489,6 +496,9 @@ impl SdhciModel {
             ps |= 1 << 17;
         }
         // DAT[3:0] high unless the card holds DAT0 busy.
+        if self.card.as_ref().is_some_and(|c| c.switching) {
+            return ps | 1 << 24;
+        }
         ps |= 0xe << 20;
         if self.busy_until.is_none() {
             ps |= 1 << 20;
@@ -702,6 +712,9 @@ impl SdhciModel {
         let Some(reply) = card.command(op, arg) else {
             return self.fail_cmd(int::CMD_TIMEOUT);
         };
+        if reply.resp == card::Resp::None && cmdreg & 3 != 0 {
+            return self.fail_cmd(int::CMD_TIMEOUT);
+        }
         if matches!(fault, Some(Fault::LostInterrupt)) {
             // Executed, never reported.
             return;
@@ -722,6 +735,11 @@ impl SdhciModel {
                 }
             } else {
                 self.dat_inhibit = false;
+                // A card may signal busy even when software chose R1
+                // because the host cannot time an R1b of this length.
+                if !reply.busy.is_zero() {
+                    self.busy_until = Some(self.now + reply.busy);
+                }
             }
             return;
         }
@@ -746,7 +764,11 @@ impl SdhciModel {
         };
         let len = blksz * blocks;
         let card_width = self.card.as_ref().map_or(1, Card::width);
-        let wired = card_width <= self.cfg.slot_lines;
+        let wired = card_width <= self.cfg.slot_lines
+            && self
+                .card
+                .as_ref()
+                .is_none_or(|c| c.cfg_width_ok(card_width));
         let mismatch = self.host_width() != card_width || !wired;
         let data_err = match fault {
             Some(Fault::DataTimeout) => Some(int::DATA_TIMEOUT),
@@ -986,8 +1008,10 @@ impl Device for SdhciModel {
             && now >= t
         {
             self.busy_until = None;
-            self.dat_inhibit = false;
-            self.raise(int::XFER_COMPLETE);
+            if self.dat_inhibit {
+                self.dat_inhibit = false;
+                self.raise(int::XFER_COMPLETE);
+            }
         }
         if let Some(p) = self.pending {
             let due = p.due.unwrap_or(now + self.cfg.cmd_latency);

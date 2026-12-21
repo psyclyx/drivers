@@ -4,6 +4,8 @@
 //! SD Status, switch status, EXT_CSD) are packed here with this module's
 //! own bit writer, independently of the driver's decoders.
 
+mod partitions;
+use partitions::Partitions;
 use std::time::Duration;
 
 /// What kind of card.
@@ -20,6 +22,12 @@ pub enum CardType {
 /// How the card is built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardConfig {
+    /// Advertise SD discard through the SCR and SD Status.
+    pub sd_discard: bool,
+    /// eMMC high-capacity erase group in 512 KiB units.
+    pub mmc_erase_units: u8,
+    /// Reject the switch to high-capacity erase groups.
+    pub reject_group_def: bool,
     /// The type.
     pub kind: CardType,
     /// Capacity in 512-byte sectors.
@@ -48,12 +56,32 @@ pub struct CardConfig {
     pub mmc_wired_lines: u8,
     /// eMMC: the initial `PART_CONFIG`.
     pub mmc_part_config: u8,
+    /// Boot area size in 128 KiB units, zero disables both areas.
+    pub mmc_boot_mult: u8,
+    /// GP areas in units of a high-capacity write-protect group.
+    pub mmc_gp_mult: [u8; 4],
+    /// RPMB size in 128 KiB units.
+    pub mmc_rpmb_mult: u8,
+    /// Enhanced reliable write parameter in WR_REL_PARAM.
+    pub mmc_enhanced_rpmb: bool,
     /// eMMC: `CACHE_SIZE` in KiB.
     pub mmc_cache_kib: u32,
     /// eMMC: HPI supported.
     pub mmc_hpi: bool,
     /// eMMC: `EXT_CSD_REV`.
     pub mmc_rev: u8,
+    /// SD UHS-I access functions (CMD6 group 1). Zero declines S18R.
+    pub sd_modes: u8,
+    /// Supported UHS output drivers in CMD6 group 3.
+    pub sd_drivers: u8,
+    /// Supported current limits in CMD6 group 4.
+    pub sd_current: u8,
+    /// Additional EXT_CSD CARD_TYPE bits beyond SDR high speed.
+    pub mmc_modes: u8,
+    /// Enhanced strobe support.
+    pub mmc_strobe: bool,
+    /// Maximum number of queued commands, zero disables CMDQ.
+    pub mmc_cmdq_depth: u8,
 }
 
 impl CardConfig {
@@ -61,6 +89,9 @@ impl CardConfig {
     #[must_use]
     pub fn sdhc(sectors: u64) -> Self {
         Self {
+            sd_discard: false,
+            mmc_erase_units: 1,
+            reject_group_def: false,
             kind: CardType::Sdhc,
             sectors: sectors & !1023,
             write_protect: false,
@@ -74,9 +105,19 @@ impl CardConfig {
             mmc_sector_mode: false,
             mmc_wired_lines: 8,
             mmc_part_config: 0,
+            mmc_boot_mult: 0,
+            mmc_gp_mult: [0; 4],
+            mmc_rpmb_mult: 0,
+            mmc_enhanced_rpmb: false,
             mmc_cache_kib: 0,
             mmc_hpi: false,
             mmc_rev: 8,
+            sd_modes: 0,
+            sd_drivers: 1,
+            sd_current: 1,
+            mmc_modes: 0,
+            mmc_strobe: false,
+            mmc_cmdq_depth: 0,
         }
     }
     /// A standard-capacity SD card (v1.x: no CMD8, no CMD23, no switch).
@@ -101,6 +142,26 @@ impl CardConfig {
             mmc_cache_kib: 512,
             mmc_hpi: true,
             ..Self::sdhc(0)
+        }
+    }
+    /// SDHC with all UHS-I speed, driver and current choices.
+    #[must_use]
+    pub fn uhs(sectors: u64) -> Self {
+        Self {
+            sd_modes: 0x1f,
+            sd_drivers: 15,
+            sd_current: 15,
+            ..Self::sdhc(sectors)
+        }
+    }
+    /// eMMC 5.1 with DDR52, HS200, HS400, command queuing and optional strobe.
+    #[must_use]
+    pub fn hs400(sectors: u64, enhanced: bool) -> Self {
+        Self {
+            mmc_modes: 0x54,
+            mmc_strobe: enhanced,
+            mmc_cmdq_depth: 32,
+            ..Self::mmc(sectors)
         }
     }
     const fn is_sd(&self) -> bool {
@@ -128,6 +189,8 @@ pub enum State {
     Rcv = 6,
     /// prg
     Prg = 7,
+    /// Fixed MMC sleeping after CMD5. Only CMD5 awake is accepted.
+    Sleep = 10,
     /// ina (inactive): never answers again until power cycle.
     Inactive = 15,
 }
@@ -178,6 +241,8 @@ impl Reply {
 }
 
 const R1_APP_CMD: u32 = 1 << 5;
+const R1_ERASE_SEQUENCE: u32 = 1 << 28;
+const R1_ERASE_PARAM: u32 = 1 << 27;
 const R1_SWITCH_ERROR: u32 = 1 << 7;
 const R1_READY_FOR_DATA: u32 = 1 << 8;
 const R1_ILLEGAL_COMMAND: u32 = 1 << 22;
@@ -189,6 +254,25 @@ const OCR_BUSY: u32 = 1 << 31;
 const OCR_CCS: u32 = 1 << 30;
 /// The voltage window the card supports (2.7–3.6 V).
 pub const OCR_VOLTAGES: u32 = 0x00ff_8000;
+
+/// Physical CMD38 sequence received by the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Erase {
+    /// First byte offset in the selected partition.
+    pub first: u64,
+    /// First byte after the selected interval.
+    pub end: u64,
+    /// Argument supplied in CMD38.
+    pub argument: u32,
+}
+
+#[derive(Debug, Default, Clone)]
+struct EraseState {
+    start: Option<u64>,
+    end: Option<u64>,
+    secure: Option<(u64, u64)>,
+    log: Vec<Erase>,
+}
 
 /// A card.
 #[derive(Debug, Clone)]
@@ -205,11 +289,19 @@ pub struct Card {
     width: u8,
     /// SD: switched to high speed.
     hs: bool,
+    s18a: bool,
+    pub(super) switching: bool,
+    low: bool,
+    functions: [u8; 4],
+    pub(super) bad_sample: bool,
     /// CMD23 count for the next multi-block transfer.
     block_count: Option<u32>,
     prg_polls: u32,
     ext_csd: [u8; 512],
+    serial: Option<u32>,
     storage: Vec<u8>,
+    erase: EraseState,
+    partitions: Partitions,
     /// Commands seen, by index (statistics for tests).
     pub seen: [u32; 64],
 }
@@ -262,9 +354,17 @@ impl Card {
             hcs: false,
             width: 1,
             hs: false,
+            s18a: false,
+            switching: false,
+            low: false,
+            functions: [0; 4],
+            bad_sample: false,
             block_count: None,
             prg_polls: 0,
+            erase: EraseState::default(),
+            partitions: Partitions::new(&cfg),
             ext_csd: [0; 512],
+            serial: None,
             storage: vec![0; bytes],
             seen: [0; 64],
             cfg,
@@ -281,6 +381,14 @@ impl Card {
     #[must_use]
     pub const fn state(&self) -> State {
         self.state
+    }
+    /// Override the serial in the CID to model media replacement.
+    pub fn set_serial(&mut self, serial: u32) {
+        self.serial = Some(serial);
+    }
+    /// Inject loss of volatile cache enable across a retained sleep.
+    pub fn lose_cache_state(&mut self) {
+        self.ext_csd[33] = 0;
     }
     /// The RCA the card answers to.
     #[must_use]
@@ -312,9 +420,16 @@ impl Card {
         if self.cfg.is_sd() {
             self.hs
         } else {
-            self.ext_csd[185] == 1
+            self.ext_csd[185] & 15 != 0
         }
     }
+    /// Accepted erase requests. A secure trim appears twice, one entry
+    /// for the mark phase and one for the actual erase.
+    #[must_use]
+    pub fn erases(&self) -> &[Erase] {
+        &self.erase.log
+    }
+
     /// VDD removed: everything volatile is lost.
     pub fn power_off(&mut self) {
         self.state = State::Idle;
@@ -324,8 +439,18 @@ impl Card {
         self.op_cond_seen = 0;
         self.width = 1;
         self.hs = false;
+        self.hcs = false;
+        self.s18a = false;
+        self.switching = false;
+        self.low = false;
+        self.functions = [0; 4];
+        self.bad_sample = false;
         self.block_count = None;
         self.prg_polls = 0;
+        self.erase.start = None;
+        self.erase.end = None;
+        self.erase.secure = None;
+        self.partitions.reset();
         self.ext_csd = self.build_ext_csd();
     }
     /// Does the card address in sectors?
@@ -364,7 +489,7 @@ impl Card {
     /// Handle one command. `None` is no response (a timeout on the host).
     pub fn command(&mut self, op: u8, arg: u32) -> Option<Reply> {
         self.seen[usize::from(op & 63)] += 1;
-        if matches!(self.state, State::Inactive) {
+        if matches!(self.state, State::Inactive) || (self.state == State::Sleep && op != 5) {
             return None;
         }
         let app = core::mem::take(&mut self.app);
@@ -395,11 +520,93 @@ impl Card {
             self.pending_err |= R1_ADDRESS_ERROR;
             return None;
         }
-        if off + blocks * 512 > self.storage.len() as u64 {
+        if off + blocks * 512 > self.area_size(self.active_area()) {
             self.pending_err |= R1_OUT_OF_RANGE;
             return None;
         }
         Some(off)
+    }
+
+    fn erase_address(&mut self, arg: u32, first: bool) -> Reply {
+        if self.active_area() != 0 {
+            self.pending_err |= R1_ILLEGAL_COMMAND;
+            return Reply::short(self.status());
+        }
+        let offset = self.data_offset(arg, 1);
+        self.erase.end = None;
+        if first {
+            self.erase.start = offset;
+        } else {
+            match (self.erase.start, offset) {
+                (Some(a), Some(b)) if a <= b => self.erase.end = Some(b + 512),
+                _ => self.pending_err |= R1_ERASE_SEQUENCE,
+            }
+        }
+        Reply::short(self.status())
+    }
+
+    fn erase_units(&self) -> u64 {
+        if self.cfg.is_sd() {
+            return 512;
+        }
+        if self.ext_csd[175] & 1 != 0 {
+            u64::from(self.ext_csd[224]) * 524_288
+        } else {
+            524_288
+        }
+    }
+
+    fn erase_command(&mut self, argument: u32) -> Reply {
+        let (Some(first), Some(end)) = (self.erase.start.take(), self.erase.end.take()) else {
+            self.pending_err |= R1_ERASE_SEQUENCE;
+            return Reply::short(self.status());
+        };
+        let unit = self.erase_units();
+        let aligned = unit != 0 && first.is_multiple_of(unit) && end.is_multiple_of(unit);
+        let valid = if self.cfg.is_sd() {
+            argument == 0 || argument == 1 && self.cfg.sd_discard
+        } else {
+            match argument {
+                0 => aligned,
+                1 => self.ext_csd[231] & 0x10 != 0,
+                3 => self.ext_csd[192] >= 6,
+                0x8000_0000 => self.ext_csd[231] & 1 != 0 && aligned,
+                0x8000_0001 => self.ext_csd[231] & 0x11 == 0x11,
+                0x8000_8000 => self.erase.secure == Some((first, end)),
+                _ => false,
+            }
+        };
+        if self.write_protected() {
+            self.pending_err |= R1_WP_VIOLATION;
+        }
+        if !valid {
+            self.pending_err |= R1_ERASE_PARAM;
+        }
+        if self.pending_err != 0 {
+            return Reply::short(self.status());
+        }
+        self.erase.log.push(Erase {
+            first,
+            end,
+            argument,
+        });
+        if argument == 0x8000_0001 {
+            self.erase.secure = Some((first, end));
+        } else {
+            self.erase.secure = None;
+            let erased = if self.cfg.is_sd() || self.ext_csd[181] == 0 {
+                0
+            } else {
+                0xff
+            };
+            self.storage[first as usize..end as usize].fill(erased);
+        }
+        self.prg_polls = self.cfg.prg_polls_after_write;
+        Reply {
+            resp: Resp::Short(self.status()),
+            data: DataOp::None,
+            busy: self.cfg.write_busy,
+        }
     }
 
     /// Commands common to SD and MMC in transfer state.
@@ -432,7 +639,11 @@ impl Card {
                     if matches!(self.state, State::Tran) {
                         self.state = State::Stby;
                     }
-                    None
+                    Some(Reply {
+                        resp: Resp::None,
+                        data: DataOp::None,
+                        busy: Duration::ZERO,
+                    })
                 }
             }
             9 if self.addressed(arg) && matches!(self.state, State::Stby) => Some(Reply {
@@ -458,14 +669,25 @@ impl Card {
                 let st = self.status();
                 Some(Reply::short(st))
             }
+            32 | 33 if self.cfg.is_sd() && matches!(self.state, State::Tran) => {
+                Some(self.erase_address(arg, op == 32))
+            }
+            35 | 36 if !self.cfg.is_sd() && matches!(self.state, State::Tran) => {
+                Some(self.erase_address(arg, op == 35))
+            }
+            38 if matches!(self.state, State::Tran) => Some(self.erase_command(arg)),
             16 if matches!(self.state, State::Tran) => {
                 let st = self.status();
                 Some(Reply::short(st))
             }
             23 if matches!(self.state, State::Tran) && (!self.cfg.is_sd() || self.cfg.cmd23) => {
+                self.partitions.reliable = arg & (1 << 31) != 0;
                 self.block_count = Some(arg & 0xffff);
                 let st = self.status();
                 Some(Reply::short(st))
+            }
+            17 | 18 | 24 | 25 if self.active_area() == 3 && matches!(self.state, State::Tran) => {
+                Some(self.rpmb_command(op, arg))
             }
             17 | 18 if matches!(self.state, State::Tran) => {
                 let n = if op == 17 {
@@ -513,6 +735,46 @@ impl Card {
         }
     }
 
+    /// Current SD group selections (groups 1 through 4).
+    #[must_use]
+    pub const fn functions(&self) -> [u8; 4] {
+        self.functions
+    }
+
+    /// The SD card accepted CMD11 and released `DAT[3:0]` at 1.8 V.
+    #[must_use]
+    pub const fn low_voltage(&self) -> bool {
+        self.low
+    }
+
+    pub(super) const fn cfg_width_ok(&self, lines: u8) -> bool {
+        self.cfg.is_sd() || lines <= self.cfg.mmc_wired_lines
+    }
+
+    pub(super) fn clock_restarted(&mut self) {
+        if self.switching {
+            self.low = true;
+            self.switching = false;
+        }
+    }
+
+    fn tuning(&mut self) -> Option<Reply> {
+        let pattern = match self.width {
+            4 => &sdhci::wire::tuning::FOUR[..],
+            8 => &sdhci::wire::tuning::EIGHT[..],
+            _ => return self.illegal(),
+        };
+        let mut block: Vec<u8> = pattern.iter().flat_map(|v| v.to_le_bytes()).collect();
+        if self.bad_sample {
+            block[3] ^= 0x10;
+        }
+        Some(Reply {
+            resp: Resp::Short(self.status()),
+            data: DataOp::Send(block),
+            busy: Duration::ZERO,
+        })
+    }
+
     fn power_off_soft(&mut self) {
         let keep_ext = self.ext_csd;
         let sd = self.cfg.is_sd();
@@ -542,6 +804,10 @@ impl Card {
                         ocr |= OCR_BUSY;
                         if matches!(self.cfg.kind, CardType::Sdhc) && self.hcs {
                             ocr |= OCR_CCS;
+                            self.s18a = arg & (1 << 24) != 0 && self.cfg.sd_modes != 0;
+                            if self.s18a {
+                                ocr |= 1 << 24;
+                            }
                         }
                         self.state = State::Ready;
                     }
@@ -584,6 +850,13 @@ impl Card {
 
     fn sd(&mut self, op: u8, arg: u32) -> Option<Reply> {
         match op {
+            11 if self.state == State::Ready && self.s18a => {
+                self.switching = true;
+                Some(Reply::short(self.status()))
+            }
+            19 if self.state == State::Tran && self.low && matches!(self.functions[0], 2 | 3) => {
+                self.tuning()
+            }
             8 if matches!(self.state, State::Idle) => {
                 if !self.cfg.if_cond {
                     return self.illegal();
@@ -608,21 +881,35 @@ impl Card {
                 Some(Reply::short((u32::from(self.rca) << 16) | bits))
             }
             6 if matches!(self.state, State::Tran) && self.cfg.if_cond => {
-                let set = arg >> 31 != 0;
-                let want = (arg & 0xf) as u8;
-                let ok = want == 0 || (want == 1 && self.cfg.high_speed) || want == 0xf;
-                if set && ok && want != 0xf {
-                    self.hs = want == 1;
+                let mut selected = self.functions;
+                let caps = [
+                    self.access_modes(),
+                    1,
+                    self.cfg.sd_drivers,
+                    self.cfg.sd_current,
+                ];
+                for (i, v) in selected.iter_mut().enumerate() {
+                    let want = ((arg >> (i * 4)) & 15) as u8;
+                    if want == 15 {
+                        continue;
+                    }
+                    if want >= 8
+                        || caps[i] & (1 << want) == 0
+                        || (i == 0 && want > 1 && (!self.low || self.width != 4))
+                    {
+                        *v = 15;
+                    } else {
+                        *v = want;
+                        if arg >> 31 != 0 {
+                            self.functions[i] = want;
+                        }
+                    }
                 }
-                let cur = if want == 0xf || !ok {
-                    u8::from(self.hs)
-                } else {
-                    want
-                };
+                self.hs = self.functions[0] != 0;
                 let st = self.status();
                 Some(Reply {
                     resp: Resp::Short(st),
-                    data: DataOp::Send(self.switch_status(if ok { cur } else { 0xf }).to_vec()),
+                    data: DataOp::Send(self.switch_status(selected).to_vec()),
                     busy: Duration::ZERO,
                 })
             }
@@ -633,6 +920,25 @@ impl Card {
 
     fn mmc(&mut self, op: u8, arg: u32) -> Option<Reply> {
         match op {
+            17 | 18 | 24 | 25 if self.ext_csd[15] != 0 => self.illegal(),
+            5 if self.cfg.mmc_rev >= 3 && self.addressed(arg) && arg.trailing_zeros() >= 15 => {
+                let next = match (self.state, arg & (1 << 15) != 0) {
+                    (State::Stby, true) => State::Sleep,
+                    (State::Sleep, false) => State::Stby,
+                    _ => return None,
+                };
+                let st = self.status();
+                self.state = next;
+                Some(Reply {
+                    resp: Resp::Short(st),
+                    data: DataOp::None,
+                    busy: self.cfg.switch_busy,
+                })
+            }
+            21 if self.state == State::Tran && self.ext_csd[185] & 15 == 2 => self.tuning(),
+            48 if self.state == State::Tran && self.ext_csd[15] == 1 => {
+                Some(Reply::short(self.status()))
+            }
             1 if matches!(self.state, State::Idle | State::Ready) => {
                 let mut ocr = OCR_VOLTAGES | 0x80;
                 if arg != 0 {
@@ -670,12 +976,32 @@ impl Card {
                 let mode = (arg >> 24) & 3;
                 let index = ((arg >> 16) & 0xff) as usize;
                 let value = ((arg >> 8) & 0xff) as u8;
-                let writable = matches!(index, 32 | 33 | 34 | 161 | 175 | 179 | 183 | 185);
+                let writable = matches!(
+                    index,
+                    15 | 32 | 33 | 34 | 113 | 161 | 175 | 179 | 183 | 185 | 187
+                );
                 if mode != 3 || !writable {
                     self.pending_err |= R1_SWITCH_ERROR;
                 } else {
                     match index {
+                        179 => self.select_partition(value),
                         32 => {} // FLUSH_CACHE: self-clearing
+                        34 if (2..=3).contains(&value) && self.ext_csd[34] == 1 => {
+                            self.ext_csd[34] = value;
+                            self.state = State::Inactive;
+                        }
+                        34 if value != 1 => self.pending_err |= R1_SWITCH_ERROR,
+                        15 if self.cfg.mmc_cmdq_depth < 3 || value > 1 => {
+                            self.pending_err |= R1_SWITCH_ERROR;
+                        }
+                        183 if value & 0x80 != 0 && (!self.cfg.mmc_strobe || value & 15 != 6) => {
+                            self.pending_err |= R1_SWITCH_ERROR;
+                        }
+                        183 if value & 4 != 0
+                            && (self.ext_csd[196] & 0xcc == 0 || self.ext_csd[185] & 15 != 1) =>
+                        {
+                            self.pending_err |= R1_SWITCH_ERROR;
+                        }
                         183 => {
                             self.width = match value & 0xf {
                                 0 => 1,
@@ -688,7 +1014,10 @@ impl Card {
                             };
                             self.ext_csd[183] = value;
                         }
-                        185 if value & 0xf > 1 || (value & 0xf == 1 && !self.cfg.high_speed) => {
+                        175 if self.cfg.reject_group_def || value > 1 => {
+                            self.pending_err |= R1_SWITCH_ERROR;
+                        }
+                        185 if !self.timing_valid(value & 15) => {
                             self.pending_err |= R1_SWITCH_ERROR;
                         }
                         33 if self.cfg.mmc_cache_kib == 0 => self.pending_err |= R1_SWITCH_ERROR,
@@ -718,7 +1047,12 @@ impl Card {
                 put(&mut v, 96 - 8 * i as u32, 8, u128::from(c));
             }
             put(&mut v, 56, 8, 0x10); // PRV 1.0
-            put(&mut v, 24, 32, 0x1234_5678);
+            put(
+                &mut v,
+                24,
+                32,
+                u128::from(self.serial.unwrap_or(0x1234_5678)),
+            );
             put(&mut v, 12, 8, 24); // 2024
             put(&mut v, 8, 4, 6);
         } else {
@@ -729,7 +1063,12 @@ impl Card {
                 put(&mut v, 96 - 8 * i as u32, 8, u128::from(c));
             }
             put(&mut v, 48, 8, 0x10);
-            put(&mut v, 16, 32, 0x0bad_cafe);
+            put(
+                &mut v,
+                16,
+                32,
+                u128::from(self.serial.unwrap_or(0x0bad_cafe)),
+            );
             put(&mut v, 12, 4, 6);
             put(&mut v, 8, 4, 11); // 2013 + 11 = 2024 with EXT_CSD rev > 4
         }
@@ -800,6 +1139,10 @@ impl Card {
         if self.cfg.if_cond {
             set(56, 4, 2); // SD_SPEC 2.00
             set(47, 1, 1); // SD_SPEC3
+            if self.cfg.sd_discard {
+                set(42, 1, 1);
+                set(38, 4, 1);
+            }
         } else {
             set(56, 4, 0); // SD_SPEC 1.0x
         }
@@ -819,11 +1162,30 @@ impl Card {
         b[10] = 0x90; // AU_SIZE 9: 4 MiB
         b[11] = 0x00;
         b[12] = 0x10; // ERASE_SIZE 16 AUs
+        if self.cfg.sd_discard {
+            b[24] |= 2;
+        }
         b[13] = (5 << 2) | 1; // ERASE_TIMEOUT 5 s, ERASE_OFFSET 1 s
         b
     }
 
-    fn switch_status(&self, cur_g1: u8) -> [u8; 64] {
+    fn access_modes(&self) -> u8 {
+        (if self.cfg.high_speed { 3 } else { 1 }) | self.cfg.sd_modes
+    }
+    fn timing_valid(&self, value: u8) -> bool {
+        match value {
+            0 => true,
+            1 => self.cfg.high_speed,
+            2 => self.ext_csd[196] & 0x30 != 0 && matches!(self.ext_csd[183], 1 | 2),
+            3 => {
+                self.ext_csd[196] & 0xc0 != 0
+                    && self.ext_csd[183] & 15 == 6
+                    && self.ext_csd[185] & 15 == 1
+            }
+            _ => false,
+        }
+    }
+    fn switch_status(&self, selected: [u8; 4]) -> [u8; 64] {
         let mut b = [0u8; 64];
         b[0..2].copy_from_slice(&200u16.to_be_bytes()); // max current
         // groups 6..2 support only function 0 (default)
@@ -831,8 +1193,11 @@ impl Card {
             b[2 + 2 * g + 1] = 0x01;
         }
         b[12] = 0x80; // group 1: bit 15 (vendor) per spec
-        b[13] = if self.cfg.high_speed { 0x03 } else { 0x01 };
-        b[16] = cur_g1 & 0xf;
+        b[13] = self.access_modes();
+        b[9] = self.cfg.sd_drivers;
+        b[7] = self.cfg.sd_current;
+        b[16] = selected[0] | selected[1] << 4;
+        b[15] = selected[2] | selected[3] << 4;
         b[17] = 1; // data structure version
         b
     }
@@ -844,16 +1209,35 @@ impl Card {
         }
         e[192] = self.cfg.mmc_rev; // EXT_CSD_REV
         e[194] = 2; // STRUCTURE
-        e[196] = if self.cfg.high_speed { 0x03 } else { 0 };
+        e[196] = (if self.cfg.high_speed { 3 } else { 0 }) | self.cfg.mmc_modes;
+        e[184] = u8::from(self.cfg.mmc_strobe);
+        if self.cfg.mmc_modes != 0 {
+            e[200..204].copy_from_slice(&[0x21, 0x11, 0x32, 0x21]);
+            e[236..240].copy_from_slice(&[0x54, 0x65, 0x43, 0x54]);
+            e[253] = 0x76;
+        }
+        if self.cfg.mmc_cmdq_depth > 0 {
+            e[307] = self.cfg.mmc_cmdq_depth.min(32) - 1;
+            e[308] = 1;
+        }
         let sec = u32::try_from(self.cfg.sectors).unwrap_or(u32::MAX);
         e[212..216].copy_from_slice(&sec.to_le_bytes());
         e[248] = 10; // GENERIC_CMD6_TIME: 100 ms
         e[199] = 10; // PARTITION_SWITCH_TIME
         e[179] = self.cfg.mmc_part_config;
+        e[226] = self.cfg.mmc_boot_mult;
+        e[168] = self.cfg.mmc_rpmb_mult;
+        e[166] = u8::from(self.cfg.mmc_enhanced_rpmb) << 4;
+        for (index, mult) in self.cfg.mmc_gp_mult.iter().enumerate() {
+            if *mult != 0 {
+                e[155] = 1;
+            }
+            e[143 + index * 3] = *mult;
+        }
         e[217] = 0x11; // S_A_TIMEOUT
         e[221] = 1;
         e[223] = 1; // ERASE_TIMEOUT_MULT
-        e[224] = 1; // HC_ERASE_GRP_SIZE: 512 KiB
+        e[224] = self.cfg.mmc_erase_units; // HC_ERASE_GRP_SIZE
         e[229] = 1;
         e[230] = 1;
         e[231] = 0x55; // SEC_FEATURE_SUPPORT
@@ -870,6 +1254,9 @@ impl Card {
     /// Read `len` bytes of storage at `off`.
     #[must_use]
     pub fn read(&self, off: u64, len: usize) -> Vec<u8> {
+        if self.active_area() != 0 {
+            return self.read_area(off, len);
+        }
         let o = off as usize;
         let end = (o + len).min(self.storage.len());
         let mut v = self.storage[o.min(end)..end].to_vec();
@@ -878,6 +1265,9 @@ impl Card {
     }
     /// Write `bytes` into storage at `off` (clipped at the end).
     pub fn write(&mut self, off: u64, bytes: &[u8]) {
+        if self.active_area() != 0 {
+            return self.write_area(off, bytes);
+        }
         let o = off as usize;
         let end = (o + bytes.len()).min(self.storage.len());
         if o < end {
@@ -923,7 +1313,7 @@ mod tests {
         assert_eq!(cid.name(), "PURE5");
         let scr = Scr::decode(&c.scr()).unwrap();
         assert!(scr.wide_bus() && scr.sda_spec3);
-        let ss = c.switch_status(0);
+        let ss = c.switch_status([0; 4]);
         assert_eq!(SwitchStatus(&ss).bus_speed_support() & 2, 2);
 
         let v1 = Card::new(CardConfig::sdsc_v1(2048));

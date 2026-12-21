@@ -358,3 +358,112 @@ fn adma_descs_for() {
         assert!(u64::from(len) <= (n as u64 - 1) * u64::from(adma::CHUNK) + u64::from(max));
     }
 }
+
+/// Every nonempty circular tuning window yields a passing tap in 0..16.
+#[kani::proof]
+#[kani::unwind(17)]
+fn msm_phase() {
+    let bits: u16 = kani::any();
+    if let Some(tap) = crate::msm::choose_phase(bits) {
+        assert!(tap < 16);
+        assert!(bits & (1 << tap) != 0);
+    } else {
+        assert_eq!(bits, 0);
+    }
+}
+
+/// Successful feedback counts are nearest integers with no truncation or
+/// overflow even for an out-of-range rate supplied by a clock provider.
+#[kani::proof]
+fn msm_dll() {
+    let hz: u32 = kani::any();
+    let eight: bool = kani::any();
+    let n = u64::from(hz) * if eight { 8 } else { 4 };
+    if let Some(count) = crate::msm::feedback_count(hz, eight) {
+        assert!(count > 0);
+        assert!(n.abs_diff(u64::from(count) * 19_200_000) <= 9_600_000);
+    } else {
+        assert!(n < 9_600_000 || n >= 255 * 19_200_000 + 9_600_000);
+    }
+}
+
+/// Host/current arithmetic is total for an unchecked VDD bit index.
+#[kani::proof]
+fn sdhci_supply() {
+    let bit: u8 = kani::any();
+    let raw: u32 = kani::any();
+    let v = ocr::power_control_voltage(bit);
+    let ma = ocr::host_max_current(bit, crate::regs::MaxCurrent(raw));
+    assert!(ma <= 1020);
+    if bit >= 32 {
+        assert!(v.is_none() && ma == 0);
+    }
+}
+
+/// Every data tag has disjoint task, link and payload records, each
+/// entirely contained in the required allocation.
+#[kani::proof]
+fn cqhci_layout() {
+    use crate::wire::cqhci::{DIRECT, Layout};
+    let layout = Layout::new(kani::any(), kani::any(), kani::any());
+    let tag: u8 = kani::any();
+    kani::assume(tag < DIRECT);
+    let off = layout.task_offset(tag);
+    assert_eq!(off % 8, 0);
+    assert_eq!(
+        off + layout.task() + layout.link(),
+        layout.task_offset(tag + 1)
+    );
+    assert!(layout.task_offset(tag + 1) < layout.list());
+    let data = layout.data_offset(tag);
+    assert_eq!(data % 8, 0);
+    assert!(data >= layout.list());
+    assert_eq!(data + layout.transfers(), layout.data_offset(tag + 1));
+    assert!(layout.data_offset(tag + 1) <= layout.bytes());
+    assert_eq!(layout.adma().desc_size(), layout.link());
+}
+
+/// CQHCI direction, priorities, count and crypto context occupy disjoint
+/// wire bits for every valid 32-bit DUN.
+#[kani::proof]
+fn cqhci_task() {
+    use crate::wire::cqhci::{Flags, Task};
+    let read: bool = kani::any();
+    let dir = if read {
+        Direction::Read
+    } else {
+        Direction::Write
+    };
+    let blocks: u16 = kani::any();
+    let lba: u32 = kani::any();
+    let flags = Flags(kani::any());
+    let slot: u8 = kani::any();
+    let dun: u32 = kani::any();
+    let ctx = qcom_ice::Context {
+        slot,
+        data_unit: 512,
+        dun: u64::from(dun),
+    };
+    let t = Task::data(lba, blocks, dir, flags, Some(ctx));
+    assert_eq!(t.control >> 16, u32::from(blocks));
+    assert_eq!((t.control >> 12) & 1, u32::from(read));
+    assert_eq!(t.control & 63, 47);
+    assert_eq!(t.argument, lba);
+    assert_eq!(t.crypto as u32, dun);
+    assert_eq!((t.crypto >> 32) as u8, slot);
+    assert_eq!(t.crypto >> 40, 128);
+}
+
+#[kani::proof]
+fn sdcc_byte_rate() {
+    use crate::{BusWidth, msm::byte_rate};
+    let hz: u32 = kani::any();
+    let w = match kani::any::<u8>() {
+        0 => BusWidth::W1,
+        1 => BusWidth::W4,
+        _ => BusWidth::W8,
+    };
+    let rate = byte_rate(hz, w);
+    assert!(rate <= hz);
+    assert_eq!(u64::from(rate), (u64::from(hz) * u64::from(w.lines())) / 8);
+}

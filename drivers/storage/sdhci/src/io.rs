@@ -30,6 +30,7 @@ use hw::{Barrier, Clock, Diag, DmaBuffer, Fence, Instant, Mmio, Segment, Sleep};
 use crate::clock;
 use crate::ctrl::{Controller, ResetReason, State};
 use crate::error::{CmdError, DataError, Error, Fault, Invalid, Result, Unsupported, Wait};
+use crate::platform::{Host, Platform};
 use crate::quirks::{Quirks, Quirks2};
 use crate::regs::{
     self, AutoCmdStatus, BlockSize, HostControl, HostControl2, IntStatus, PresentState,
@@ -143,7 +144,7 @@ pub struct Completion {
     pub stop_pending: bool,
     /// The card left during the request (`sdhci_card_event`).
     pub removed: bool,
-    /// `SDHCI_INT_RETUNE` was seen (`mmc_retune_needed`).
+    /// `SDHCI_INT_RETUNE` or an EILSEQ-class completion requested tuning.
     pub retune_needed: bool,
 }
 
@@ -395,7 +396,19 @@ impl InFlight {
     }
 }
 
-impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
+impl<M: Mmio, D: DmaBuffer, P: Host> Controller<M, D, P> {
+    // Linux sdhci_card_event. Mark the pending request before a later
+    // insertion can overwrite the sampled CD level. Consume its completion
+    // on the ordinary poll/IRQ path without chaining another command.
+    #[inline]
+    pub(crate) fn removed(&mut self) {
+        self.ejected |= self.pwr != 0 || self.in_flight();
+        if let Some(f) = &mut self.inflight {
+            f.done.removed = true;
+            f.fail();
+        }
+    }
+
     /// Is a request in flight?
     #[inline]
     #[must_use]
@@ -408,7 +421,8 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// and write `COMMAND`. Returns at once; `Err(Command(Inhibited))` if
     /// the inhibit bits are set right now ([`request`](Self::request) waits
     /// for them), `Err(Invalid(Busy))` if a request is already in flight,
-    /// `Err(NoCard)` without a card.
+    /// `Err(NoCard)` without a card. A powered ejection followed by
+    /// reinsertion yields `Err(CardChanged)` until power-off or full reset.
     #[inline]
     pub fn issue<H: Clock + Barrier + ?Sized>(&mut self, hal: &H, req: &Request<'_>) -> Result<()> {
         if self.inflight.is_some() {
@@ -417,6 +431,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if self.is_dead() {
             return Err(Error::Gone);
         }
+        self.require_active()?;
         if !self.card_present() {
             return Err(Error::Device(Fault::NoCard));
         }
@@ -461,6 +476,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `sdhci_initialize_data`'s sanity checks and `sdhci_prepare_dma`'s
     /// segment rules, as rejections instead of `BUG_ON`s and PIO fallback.
+    pub(crate) fn check_data(&self, d: &Data<'_>) -> Result<()> {
+        self.validate_data(d).map(|_| ())
+    }
+
     fn validate_data(&self, d: &Data<'_>) -> Result<DataState> {
         if d.is_empty()
             || d.blksz > self.info.max_blk_size
@@ -502,9 +521,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             if q.contains(Quirks::DMA_SIZE_32BIT) && !s.len.is_multiple_of(4) {
                 return Err(Invalid::SegmentLength.into());
             }
-            if !self.info.dma64 && s.end() > u64::from(u32::MAX) {
-                return Err(Invalid::SegmentMisaligned.into());
-            }
+            adma::check_range(s.addr, u64::from(s.len), self.info.dma64)?;
         }
         Ok(DataState {
             blksz: d.blksz,
@@ -563,12 +580,17 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.set_transfer_mode(f, &cmd, data);
 
         let deadline = clock::request_deadline(sw_timeout, cmd.busy_timeout_ms, has_data);
-        let deadline = if deadline.is_zero() {
+        let deadline = if sw_timeout.is_zero() && (has_data || cmd.busy_timeout_ms <= 9000) {
             self.cfg.timeouts.request.limit
         } else {
             deadline
         };
         f.deadline = Some(hal.now() + deadline);
+        self.platform.before_command(
+            &self.regs,
+            cmd.opcode,
+            data.is_some_and(|d| d.dir == Direction::Read),
+        );
         self.regs.write(regs::COMMAND, cmd.sdhci_reg(has_data));
         Ok(())
     }
@@ -615,6 +637,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             self.set_data_timeout_irq(true);
         }
         self.regs.write(regs::TIMEOUT_CONTROL, count);
+        if data.is_some() {
+            sw = sw.max(self.platform.data_timeout(self.clock, count));
+        }
         sw
     }
 
@@ -630,7 +655,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `sdhci_config_dma`: select the DMA engine in `HOST_CONTROL` (and
     /// 64-bit addressing in `HOST_CONTROL2` in v4 mode).
-    fn config_dma(&self) {
+    pub(crate) fn config_dma(&self) {
         if self.info.version < regs::SPEC_200 {
             return;
         }
@@ -806,20 +831,26 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             self.inflight = None;
             return Err(Error::Gone);
         }
-        let mut removed = false;
-        if irq.card_changed() {
+        if irq.card_changed()
+            && self.info.removable()
+            && !self.quirks().contains(Quirks::BROKEN_CARD_DETECTION)
+        {
             let present = self.present_state().is_set(PresentState::CARD_PRESENT);
             self.ier &= !IntStatus::CARD_DETECT;
             self.ier |= if present { 1 << 7 } else { 1 << 6 };
             self.write_ier();
             self.card_event = true;
-            // sdhci_card_event: "Card removed during transfer!"
-            removed = !present;
+            // Re-arm from the current level but preserve the earlier edge.
+            if !present || IntStatus(irq.status).is_set(IntStatus::CARD_REMOVE) {
+                self.removed();
+            }
+        }
+        if irq.retune() {
+            self.request_retune();
         }
         let Some(mut f) = self.inflight else {
             return Ok(Poll::Idle);
         };
-        f.done.removed |= removed;
         let mut intmask = irq.status;
         if intmask & IntStatus::CMD_MASK != 0 {
             self.cmd_irq(hal, &mut f, irq, &mut intmask);
@@ -852,8 +883,15 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 self.inflight = None;
                 return Err(Error::Gone);
             }
-            if f.done.removed {
-                f.done.needs_reset = true;
+            // mmc_request_done. A bad tap during the sweep itself is expected.
+            if !opcode::is_tuning(f.main.opcode)
+                && f.done
+                    .error()
+                    .as_ref()
+                    .is_some_and(crate::error::is_crc_class)
+            {
+                f.done.retune_needed = true;
+                self.request_retune();
             }
             f.done.needs_reset |= self.quirks().contains(Quirks::RESET_AFTER_REQUEST);
             self.inflight = None;
@@ -1053,6 +1091,11 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             self.regs.write(regs::ARGUMENT, main.arg);
             self.set_transfer_mode(f, &main, None);
         }
+        self.platform.before_command(
+            &self.regs,
+            main.opcode,
+            data.is_some_and(|d| d.dir == Direction::Read),
+        );
         self.regs.write(regs::COMMAND, main.sdhci_reg(has_data));
         Ok(())
     }
@@ -1080,6 +1123,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             if self.quirks2().contains(Quirks2::STOP_WITH_TC) {
                 stop.resp = RespType::R1b;
             }
+            self.platform.before_command(&self.regs, stop.opcode, false);
             self.regs.write(regs::COMMAND, stop.sdhci_reg(false));
         }
     }
@@ -1142,15 +1186,22 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             f.fail();
             return;
         }
-        if im & (1 << 3) != 0 {
+        if im & ((1 << 3) | (1 << 1)) == 1 << 3 {
             // SDMA boundary: restart at the next boundary.
             if let Some(d) = &mut f.data
                 && !d.adma
             {
                 let start = d.sdma_start;
-                let mut now = start + u64::from(d.bytes_xfered);
-                now = (now & !(u64::from(regs::DEFAULT_BOUNDARY_SIZE) - 1))
-                    + u64::from(regs::DEFAULT_BOUNDARY_SIZE);
+                let size = 4096_u64 << (self.cfg.sdma_boundary & 7);
+                let Some(now) = start
+                    .checked_add(u64::from(d.bytes_xfered))
+                    .and_then(|addr| (addr & !(size - 1)).checked_add(size))
+                    .filter(|&addr| addr - start < u64::from(d.total))
+                else {
+                    f.done.data_error = Some(DataError::Adma { status: 0 });
+                    f.fail();
+                    return;
+                };
                 d.bytes_xfered = (now - start) as u32;
                 self.set_dma_addr(now, false);
             }
@@ -1185,7 +1236,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// software deadline, then recover as Linux does (`CLOCK_BEFORE_RESET`,
     /// `sdhci_reset_for(REQUEST_ERROR)`, the owed CMD12,
     /// `RESET_AFTER_REQUEST`). Returns the completion or its first error.
-    pub async fn request<H: Hal>(&mut self, hal: &H, req: &Request<'_>) -> Result<Completion> {
+    pub async fn request<H: Hal>(&mut self, hal: &H, req: &Request<'_>) -> Result<Completion>
+    where
+        P: Platform<H>,
+    {
         let mut done = self.run_request(hal, req).await?;
         self.recover(hal, &done).await?;
         if done.stop_pending {
@@ -1218,19 +1272,32 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         self.wait_inhibit(hal, &first, req.data.is_some() && req.sbc.is_none())
             .await?;
         self.issue(hal, req)?;
-        let poll = self.cfg.timeouts.request.poll;
-        loop {
-            match self.poll(hal)? {
-                Poll::Done(c) => return Ok(c),
-                Poll::Pending | Poll::Idle => hal.sleep(poll).await,
-            }
+        let f = self.inflight.as_ref().ok_or(Invalid::Busy)?;
+        let mut bound = self.cfg.timeouts.request;
+        if let Some(deadline) = f.deadline {
+            bound.limit = deadline.since(hal.now());
         }
+        // poll() consumes the software deadline and returns a completion
+        // carrying the recovery flags, including on the final look.
+        crate::error::flatten(
+            hw::wait::until(hal, Self::deadline_wait(f), bound, || {
+                match self.poll(hal) {
+                    Ok(Poll::Done(done)) => Some(Ok(done)),
+                    Ok(Poll::Pending | Poll::Idle) => None,
+                    Err(e) => Some(Err(e)),
+                }
+            })
+            .await,
+        )
     }
 
     /// `sdhci_request_done`'s recovery: `CardRemoved` reset and `NoCard`
     /// for a vanished card; `CLOCK_BEFORE_RESET` and
     /// `reset_for(REQUEST_ERROR)` when the request asks for it.
-    async fn recover<H: Sleep + Diag>(&mut self, hal: &H, done: &Completion) -> Result<()> {
+    async fn recover<H: Sleep + Diag>(&mut self, hal: &H, done: &Completion) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         if done.removed {
             self.reset_for(hal, ResetReason::CardRemoved).await?;
             return Err(Error::Device(Fault::NoCard));

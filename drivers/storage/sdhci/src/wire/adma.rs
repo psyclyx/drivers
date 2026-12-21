@@ -229,6 +229,9 @@ pub fn table_len(segments: &[Segment], rules: AdmaRules) -> Result<usize, Invali
             max: crate::regs::MAX_SEGS,
         });
     }
+    if !(CHUNK..=MAX_ADMA).contains(&rules.max_adma) {
+        return Err(Invalid::SegmentLength);
+    }
     let mut n = 0usize;
     for s in segments {
         if !s.addr.is_aligned(ADMA2_ALIGN) {
@@ -253,16 +256,29 @@ pub fn table_len(segments: &[Segment], rules: AdmaRules) -> Result<usize, Invali
 #[inline]
 #[must_use]
 pub const fn descs_for(len: u32, max_adma: u32) -> usize {
-    let mut n = 0;
-    let mut len = len;
-    while len > max_adma {
-        n += 1;
-        len -= CHUNK;
+    if len == 0 {
+        return 0;
     }
-    if len > 0 {
-        n += 1;
+    let limit = if max_adma < CHUNK {
+        CHUNK
+    } else if max_adma > MAX_ADMA {
+        MAX_ADMA
+    } else {
+        max_adma
+    };
+    1 + len.saturating_sub(limit).div_ceil(CHUNK) as usize
+}
+
+/// Validate the last byte before narrowing an address or advancing it to
+/// the next descriptor. A 32-bit descriptor may end at byte 0xffff_ffff.
+pub(crate) fn check_range(addr: BusAddr, len: u64, dma64: bool) -> Result<(), Invalid> {
+    if len != 0 {
+        let last = addr.0.checked_add(len - 1).ok_or(Invalid::DmaRange)?;
+        if !dma64 && last > u64::from(u32::MAX) {
+            return Err(Invalid::DmaRange);
+        }
     }
-    n
+    Ok(())
 }
 
 /// `sdhci_adma_table_pre`: write the descriptors for `segments` into
@@ -277,21 +293,43 @@ pub fn build_table<D: DmaBuffer>(
     segments: &[Segment],
     rules: AdmaRules,
 ) -> Result<usize, Invalid> {
+    build_at(table, 0, table.len(), layout, segments, rules)
+}
+
+// CQHCI has one independent transfer array per task tag in a larger
+// allocation. Validate both the slot and its extent before touching it.
+pub(crate) fn build_at<D: DmaBuffer>(
+    table: &mut D,
+    base: usize,
+    capacity: usize,
+    layout: AdmaLayout,
+    segments: &[Segment],
+    rules: AdmaRules,
+) -> Result<usize, Invalid> {
     let count = table_len(segments, rules)?;
     let size = layout.desc_size();
-    if !table.bus_addr().is_aligned(ADMA2_DESC_ALIGN) {
+    let start = BusAddr(
+        table
+            .bus_addr()
+            .0
+            .checked_add(base as u64)
+            .ok_or(Invalid::DmaRange)?,
+    );
+    if !start.is_aligned(ADMA2_DESC_ALIGN) {
         return Err(Invalid::BufferMisaligned {
             align: ADMA2_DESC_ALIGN,
         });
     }
     let need = count * size;
-    if table.len() < need {
-        return Err(Invalid::BufferTooSmall {
-            need,
-            have: table.len(),
-        });
+    let have = capacity.min(table.len().saturating_sub(base));
+    if have < need {
+        return Err(Invalid::BufferTooSmall { need, have });
     }
-    let mut off = 0usize;
+    check_range(start, need as u64, layout.is_64())?;
+    for segment in segments {
+        check_range(segment.addr, u64::from(segment.len), layout.is_64())?;
+    }
+    let mut off = base;
     let mut write = |table: &mut D, d: AdmaDesc| {
         let (bytes, n) = d.to_le_bytes(layout);
         table.write_bytes(off, &bytes[..n]);
@@ -321,8 +359,8 @@ pub fn build_table<D: DmaBuffer>(
     } else {
         write(table, AdmaDesc::nop_end());
     }
-    debug_assert_eq!(off, need);
-    table.sync_for_device(0, need);
+    debug_assert_eq!(off - base, need);
+    table.sync_for_device(base, need);
     Ok(count)
 }
 
@@ -524,7 +562,13 @@ mod tests {
             prop_assume!(segs.iter().any(|s| s.len > 0));
             let rules = AdmaRules { max_adma: if zerolen { MAX_ADMA_NO_ZEROLEN } else { MAX_ADMA }, no_endattr_in_nopdesc: no_end, len_multiple_of_4: false };
             let mut t = HostDma::new(vec![0u8; 16 * 1024], BusAddr(0x10_0000));
-            let n = build_table(&mut t, layout, &segs, rules).unwrap();
+            let built=build_table(&mut t, layout, &segs, rules);
+            if !layout.is_64() && segs.iter().any(|s|s.end()>1<<32){
+                prop_assert_eq!(built,Err(Invalid::DmaRange));
+                prop_assert!(t.bytes().iter().all(|v|*v==0));
+                return Ok(());
+            }
+            let n=built.unwrap();
             let want = model(&segs, layout, rules);
             prop_assert_eq!(n * layout.desc_size(), want.len());
             prop_assert_eq!(&t.bytes()[..want.len()], &want[..]);

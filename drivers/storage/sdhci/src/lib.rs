@@ -18,10 +18,13 @@
 //! |--------|----------|
 //! | [`regs`] | the register map (`Reg` consts, `bitfield!` types) and PCI config bits |
 //! | [`wire`] | commands and responses, ADMA2 descriptors, CID / CSD / SCR / SD Status / CMD6 status / EXT_CSD, OCR; usable alone |
+//! | [`platform`] | static dispatch for conventional slots and integrated SDCC |
+//! | [`msm`] | Qualcomm SDCC v5 clocks, power requests, card reset, rate scaling, DLL training and DDR calibration |
+//! | [`cqhci`] | eMMC queue, direct commands, recovery and optional inline encryption |
 //! | [`io`] | the sync data path: [`Controller::issue`] (`sdhci_send_command`), the interrupt split [`IrqHandle::take_irq`] / [`Controller::on_irq`] (`sdhci_irq`), and the async [`Controller::request`] with Linux's recovery |
 //! | [`ctrl`] | attach, reset, init, clock, power, `set_ios`, signal voltage, tuning, card detection |
 //! | [`clock`] | the pure clock and timeout arithmetic (`sdhci_calc_clk`, `sdhci_calc_timeout`, `mmc_set_data_timeout`) |
-//! | [`card`] | the card protocol: command helpers, SD and eMMC bring-up, block request shape and busy wait |
+//! | [`card`] | the card protocol: command helpers, SD and eMMC bring-up, block transfer, busy wait, [`card::erase`], [`card::partition`] and [`Controller::retune_if_needed`] |
 //! | [`quirks`] | `sdhci-pci`'s table (`board_for` on a `PciKey`, `board_for_id`), `SDHCI_QUIRK*` as `hw::flags!` |
 //! | [`ios`] | `struct mmc_ios` as plain data |
 //! | [`error`] | `hw::Error` over this crate's vocabulary (`hw::errors!`) |
@@ -64,6 +67,10 @@
 //! task that owns the slot); the interrupt handler needs only its
 //! [`IrqHandle`], so it can acknowledge the line while a long control
 //! operation (a 2 s ACMD41 poll, a 10 s request) holds the controller.
+//! Apply snapshots exactly once, in order. Drain captured interrupts
+//! before reusing the slot. During a polling operation (including
+//! [`Controller::request`]), let [`Controller::poll`] acknowledge the
+//! hardware instead of taking separate snapshots.
 //! Slots of a multi-slot function are independent `Controller`s over
 //! disjoint register blocks. Memory ordering is the driver's: `issue`
 //! fences `DmaWrite` after the ADMA table and before `COMMAND`, and the
@@ -90,8 +97,21 @@
 //! | reset | [`Controller::reset`], [`reset_for_all`](Controller::reset_for_all), [`reset_for`](Controller::reset_for) | `sdhci_reset`, `sdhci_reset_for_reason` |
 //! | configure | [`Controller::add_host`] / [`init`](Controller::init), then [`card::sd::attach`] or [`card::mmc::attach`] (power up, identify, select, speed, width) | `__sdhci_add_host`, `mmc_rescan` → `mmc_attach_sd` / `mmc_attach_mmc` |
 //! | start | the data path is live once a card is attached: [`card::io::rw_request`] + [`Controller::issue`] / [`on_irq`](Controller::on_irq), or [`card::io::read`] / [`write`](card::io::write) | `mmc_blk_mq_issue_rq` → `sdhci_request` |
-//! | stop | [`card::mmc::flush_cache`], [`card::ops::power_off`], [`Controller::remove_host`] | `mmc_flush_cache`, `mmc_power_off`, `sdhci_remove_host` |
+//! | card power | [`Controller::suspend_card`], [`Controller::resume_card`] | `_mmc_suspend`, `_mmc_resume`, `_mmc_sd_suspend` |
+//! | stop | [`card::pm::Mode::Shutdown`], [`Controller::remove_host`] | `mmc_poweroff_notify`, `mmc_power_off`, `sdhci_remove_host` |
 //! | recover | inside [`Controller::request`]: `CLOCK_BEFORE_RESET`, [`reset_for`](Controller::reset_for)`(RequestError)`, the owed CMD12; after removal [`take_card_event`](Controller::take_card_event) and re-attach | `sdhci_request_done`, `sdhci_card_event`, `mmc_detect_change` |
+//!
+//! ## Integrated SDCC v5
+//!
+//! Supply the mapped host, a caller-owned ADMA table and a bounded
+//! [`msm::Resources`] implementation to [`Controller::new_msm`]. The
+//! ordinary card functions then negotiate UHS-I and high-speed MMC modes
+//! from the intersection of card, host and wiring capabilities. Pass
+//! debounced card events through [`Controller::set_card_status`].
+//! While an eMMC command queue is active, [`cqhci::Queue`] owns the
+//! controller, the selected card, the task allocation and optionally an
+//! [`qcom_ice::Engine`]. Use [`cqhci::IrqHandle`] during this period.
+//! The queue's caller owns and synchronises all payload buffers.
 //!
 //! ## Wiring it into a kernel
 //!
@@ -116,13 +136,16 @@
 //!   wake the slot's task with i
 //!
 //! slot task (holder of &mut ctrl):
-//!   match ctrl.on_irq(hal, i)? { Poll::Done(c) => complete(c), _ => {} }
-//!   on a write: card::io::busy_detect(&mut ctrl, hal, &card).await (CMD13 until TRAN)
-//!   if c.needs_reset: ctrl.reset_for(hal, ResetReason::RequestError).await
-//!   if ctrl.take_card_event(): re-attach or drop the card
+//!   if let Poll::Done(c) = ctrl.on_irq(hal, i)?
+//!     if c.removed: ctrl.reset_for(hal, ResetReason::CardRemoved).await?
+//!     else if c.needs_reset: ctrl.reset_for(hal, ResetReason::RequestError).await?
+//!     on successful write: card::io::busy_detect(&mut ctrl, hal, &card).await?
+//!     complete(c)
+//!   if ctrl.take_card_event(): drain, discard old card, power off, attach if present
 //!
 //! teardown:
-//!   card::mmc::flush_cache(..).await; card::ops::power_off(..).await; ctrl.remove_host(hal).await
+//!   ctrl.suspend_card(hal, &mut card, scratch, card::pm::Mode::Shutdown).await
+//!   ctrl.remove_host(hal).await
 //! ```
 
 #![no_std]
@@ -137,10 +160,13 @@ extern crate std;
 
 pub mod card;
 pub mod clock;
+pub mod cqhci;
 pub mod ctrl;
 pub mod error;
 pub mod io;
 pub mod ios;
+pub mod msm;
+pub mod platform;
 pub mod quirks;
 pub mod regs;
 pub mod wire;

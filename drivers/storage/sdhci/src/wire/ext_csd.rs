@@ -54,6 +54,12 @@ pub mod field {
     pub const STROBE_SUPPORT: usize = 184;
     /// `EXT_CSD_HS_TIMING`.
     pub const HS_TIMING: usize = 185;
+    /// 52/26 MHz at 1.95 V then 52/26 MHz at 3.6 V.
+    pub const PWR_CL_52_195: usize = 200;
+    /// 200 MHz at 1.95/3.6 V then DDR52 at 1.95/3.6 V.
+    pub const PWR_CL_200_195: usize = 236;
+    /// DDR200 at 3.6 V.
+    pub const PWR_CL_DDR_200_360: usize = 253;
     /// `EXT_CSD_POWER_CLASS`.
     pub const POWER_CLASS: usize = 187;
     /// `EXT_CSD_REV`.
@@ -303,6 +309,12 @@ pub struct ExtCsd {
     pub strobe_support: u8,
     /// `DRIVER_STRENGTH`.
     pub driver_strength: u8,
+    /// Power classes at 52 and 26 MHz, low supply first (bytes 200-203).
+    pub power_sdr: [u8; 4],
+    /// Power classes at HS200 and DDR52, low supply first (236-239).
+    pub power_fast: [u8; 4],
+    /// Power class for HS400 with the high supply (253).
+    pub power_ddr200: u8,
     /// `GENERIC_CMD6_TIME` in ms (default 500 before rev 6).
     pub generic_cmd6_time_ms: u32,
     /// `POWER_OFF_LONG_TIME` in ms.
@@ -407,6 +419,15 @@ impl ExtCsd {
         };
         if rev >= 2 {
             e.sectors = u32::from_le_bytes(b.array_at::<4>(field::SEC_CNT));
+        }
+        if rev >= 4 {
+            e.power_sdr = b.array_at::<4>(field::PWR_CL_52_195);
+        }
+        if rev >= 6 {
+            e.power_fast = b.array_at::<4>(field::PWR_CL_200_195);
+        }
+        if rev >= 7 {
+            e.power_ddr200 = at(field::PWR_CL_DDR_200_360);
         }
         e.strobe_support = at(field::STROBE_SUPPORT);
         e.card_type = MmcCardType(u32::from(at(field::CARD_TYPE)));

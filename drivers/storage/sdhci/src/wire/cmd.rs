@@ -74,6 +74,8 @@ pub mod opcode {
     pub const ERASE_GROUP_END: u8 = 36;
     /// `MMC_ERASE` (CMD38, ac, R1b).
     pub const ERASE: u8 = 38;
+    /// MMC_CMDQ_TASK_MGMT (CMD48, R1b).
+    pub const CMDQ_TASK_MGMT: u8 = 48;
     /// `SD_READ_EXTR_SINGLE` (CMD48).
     pub const READ_EXTR_SINGLE: u8 = 48;
     /// `SD_WRITE_EXTR_SINGLE` (CMD49).

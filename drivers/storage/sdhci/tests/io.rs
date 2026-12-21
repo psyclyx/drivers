@@ -271,6 +271,54 @@ fn irq_handle_acks_card_detect_with_no_request_in_flight() {
 }
 
 #[test]
+fn removal_irq_survives_level_change_before_delivery() {
+    // A standalone CMD23 completion must not issue CMD18 against a new
+    // medium. A combined CMD18 + data completion must not report success.
+    for manual in [true, false] {
+        let mut cfg = config();
+        if manual {
+            cfg.board.quirks2 |= sdhci::Quirks2::ACMD23_BROKEN;
+        }
+        let (s, mut c) = world_with(ModelConfig::default(), cfg);
+        bring_up(&s, &mut c);
+        let card = s
+            .run(card::sd::attach(&mut c, &s, &mut scratch(&s)))
+            .unwrap();
+        let handle = c.irq_handle();
+        let buffer = alloc(&s, 1024);
+        let segments = seg(&buffer);
+        let req = card::io::rw_request(&c, &card, Direction::Read, 0, 2, &segments).unwrap();
+        assert_eq!(req.sbc, Some(2));
+        c.issue(&s, &req).unwrap();
+        s.tick();
+        s.with_device(|m, _| m.remove_card());
+        let irq = handle.take_irq();
+        assert!(irq.card_changed());
+        assert_eq!(irq.status & 3, if manual { 1 } else { 3 });
+        let commands = s.with_device(|m, _| m.stats().commands);
+        s.with_device(|m, _| m.insert_card(CardConfig::sdhc(1 << 16)));
+        assert!(c.card_present());
+        let Poll::Done(done) = c.on_irq(&s, irq).unwrap() else {
+            panic!("lost removal")
+        };
+        assert!(done.removed && done.needs_reset);
+        assert_eq!(done.error(), Some(sdhci::Fault::NoCard.into()));
+        assert_eq!(done.bytes_xfered, 0);
+        assert!(c.take_card_event());
+        assert_eq!(c.ier() & sdhci::regs::IntStatus::CARD_DETECT, 1 << 7);
+        assert_eq!(c.poll(&s), Ok(Poll::Idle));
+        assert_eq!(commands, s.with_device(|m, _| m.stats().commands));
+        s.run(c.reinit(&s)).unwrap();
+        assert_eq!(c.ios().power_mode, sdhci::PowerMode::Off);
+        let next = s
+            .run(card::sd::attach(&mut c, &s, &mut scratch(&s)))
+            .unwrap();
+        s.run(card::io::read(&mut c, &s, &next, 0, 2, &segments))
+            .unwrap();
+    }
+}
+
+#[test]
 fn irq_handle_runs_beside_a_request() {
     // The interrupt context needs only the handle: issue, take the
     // interrupt from the handle, apply it on the controller.

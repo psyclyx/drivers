@@ -19,6 +19,7 @@ use crate::ctrl::Controller;
 use crate::error::{Error, Fault, Invalid, Result, Wait};
 use crate::io::{Data, Request};
 use crate::ios::{BusWidth, DriverType, PowerMode, SignalVoltage, Timing};
+use crate::platform::Platform;
 use crate::wire::cmd::{
     CardStatus, Command, IF_COND_PATTERN, RespType, Response, if_cond_arg, opcode,
 };
@@ -27,11 +28,32 @@ use crate::wire::{Direction, ocr};
 /// `mmc_rescan`'s first initialisation frequency (`freqs[0]`, 400 kHz).
 pub const F_INIT: u32 = 400_000;
 
+/// Shared `mmc_prepare_busy_cmd` selection. Hosts requiring R1b
+/// retain it even above the advertised busy timeout.
+pub(super) fn busy_command(
+    info: &crate::ctrl::HostInfo,
+    opcode: u8,
+    arg: u32,
+    timeout_ms: u32,
+) -> Command {
+    let max = info.max_busy_timeout_ms;
+    if max == 0
+        || timeout_ms <= max
+        || info
+            .host_caps
+            .contains(crate::quirks::HostCaps::NEED_RSP_BUSY)
+    {
+        Command::new(opcode, arg, RespType::R1b).with_busy_timeout(timeout_ms)
+    } else {
+        Command::new(opcode, arg, RespType::R1)
+    }
+}
+
 /// `mmc_wait_for_cmd(host, cmd, retries)`: send `cmd`, resending it up to
 /// `retries` more times on a command error (`mmc_request_done`'s
 /// `cmd->retries` loop). A vanished card or controller is not retried.
 pub async fn cmd<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     cmd: Command,
     retries: u8,
@@ -50,7 +72,7 @@ pub async fn cmd<M: Mmio, D: DmaBuffer, H: Hal>(
 /// `Err(Unsupported)`-like failure if the card does not acknowledge
 /// `APP_CMD` ("Check that card supported application commands").
 pub async fn app_cmd<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     rca: u16,
 ) -> Result<()> {
@@ -70,7 +92,7 @@ pub async fn app_cmd<M: Mmio, D: DmaBuffer, H: Hal>(
 /// `mmc_wait_for_app_cmd`: CMD55 then the application command, the pair
 /// retried `MMC_CMD_RETRIES` times.
 pub async fn app<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     rca: u16,
     acmd: Command,
@@ -94,11 +116,11 @@ pub async fn app<M: Mmio, D: DmaBuffer, H: Hal>(
 /// `mmc_go_idle`: CMD0 with a millisecond on either side ("Non-SPI hosts
 /// need to prevent chipselect going active during GO_IDLE").
 pub async fn go_idle<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
 ) -> Result<()> {
     let d = ctrl.timeouts().go_idle_delay;
-    hal.sleep(d).await;
+    hw::wait::delay(hal, d).await;
     cmd(
         ctrl,
         hal,
@@ -106,7 +128,7 @@ pub async fn go_idle<M: Mmio, D: DmaBuffer, H: Hal>(
         0,
     )
     .await?;
-    hal.sleep(d).await;
+    hw::wait::delay(hal, d).await;
     Ok(())
 }
 
@@ -114,7 +136,7 @@ pub async fn go_idle<M: Mmio, D: DmaBuffer, H: Hal>(
 /// `Err(IfCondMismatch)` if the echo differs, the command's error if the
 /// card is not a v2.00 SD card.
 pub async fn send_if_cond<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     ocr: u32,
 ) -> Result<()> {
@@ -136,7 +158,7 @@ pub async fn send_if_cond<M: Mmio, D: DmaBuffer, H: Hal>(
 /// otherwise poll every `period` until `OCR_CARD_BUSY` (power-up done) or
 /// `bound` elapses.
 async fn op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     sd: bool,
     ocr: u32,
@@ -165,7 +187,7 @@ async fn op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
 /// `mmc_send_app_op_cond`: ACMD41 until the card reports power-up done
 /// (2 s, every 10 ms). Returns the card's OCR.
 pub async fn send_app_op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     ocr: u32,
 ) -> Result<u32> {
@@ -175,7 +197,7 @@ pub async fn send_app_op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_send_op_cond`: CMD1 until power-up is done (1 s, every 4 ms).
 pub async fn send_op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     ocr: u32,
 ) -> Result<u32> {
@@ -185,7 +207,7 @@ pub async fn send_op_cond<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_send_cid` / `mmc_all_send_cid`: CMD2, the raw CID words.
 pub async fn all_send_cid<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
 ) -> Result<[u32; 4]> {
     let retries = ctrl.config().retries.cmd;
@@ -201,7 +223,7 @@ pub async fn all_send_cid<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_send_relative_addr`: SD CMD3, the card publishes its RCA (R6).
 pub async fn send_relative_addr<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
 ) -> Result<u16> {
     let retries = ctrl.config().retries.cmd;
@@ -217,7 +239,7 @@ pub async fn send_relative_addr<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_set_relative_addr`: MMC CMD3, the host assigns `rca`.
 pub async fn set_relative_addr<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     rca: u16,
 ) -> Result<()> {
@@ -238,7 +260,7 @@ pub async fn set_relative_addr<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_send_csd`: CMD9, the raw CSD words.
 pub async fn send_csd<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     rca: u16,
 ) -> Result<[u32; 4]> {
@@ -255,7 +277,7 @@ pub async fn send_csd<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_select_card` (`_mmc_select_card` with an RCA): CMD7, R1.
 pub async fn select_card<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     rca: u16,
 ) -> Result<()> {
@@ -272,7 +294,7 @@ pub async fn select_card<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_send_status`: CMD13, the R1 card status.
 pub async fn send_status<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     rca: u16,
 ) -> Result<CardStatus> {
@@ -289,7 +311,10 @@ pub async fn send_status<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `__mmc_poll_for_busy`'s pace: `busy_poll_start` doubling up to
 /// `busy_poll_max` (`udelay_max`), for at most `bound`.
-fn busy_pace<M: Mmio, D: DmaBuffer>(ctrl: &Controller<M, D>, bound: Duration) -> Backoff {
+fn busy_pace<M: Mmio, D: DmaBuffer>(
+    ctrl: &Controller<M, D, impl crate::platform::Host>,
+    bound: Duration,
+) -> Backoff {
     let t = ctrl.timeouts();
     Bound::new(bound, t.busy_poll_start).backoff(t.busy_poll_max)
 }
@@ -299,7 +324,7 @@ fn busy_pace<M: Mmio, D: DmaBuffer>(ctrl: &Controller<M, D>, bound: Duration) ->
 /// to `bound`. Error bits in the status end the wait with
 /// `Err(CardStatus)`.
 pub async fn poll_for_busy<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     rca: u16,
     bound: Duration,
@@ -321,7 +346,7 @@ pub async fn poll_for_busy<M: Mmio, D: DmaBuffer, H: Hal>(
 /// (`sdhci_card_busy`: DAT0 low), as `__mmc_switch` and erase use it:
 /// the same back-off, up to `bound`.
 pub async fn poll_dat0<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     bound: Duration,
 ) -> Result<()> {
@@ -378,7 +403,7 @@ pub const fn data_timeout(card: &Card, dir: Direction, clock: u32) -> (u32, u32)
 /// CMD55 first with `rca`. The bytes are left in `scratch` for the caller
 /// to decode after `sync_for_cpu`.
 pub async fn read_reg<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     card: &Card,
     c: Command,
@@ -393,7 +418,12 @@ pub async fn read_reg<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
         }
         .into());
     }
-    let (timeout_ns, timeout_clks) = data_timeout(card, Direction::Read, ctrl.ios().clock);
+    let (timeout_ns, timeout_clks) = if opcode::is_tuning(c.opcode) {
+        // linux: mmc_send_tuning uses a shorter per-block timeout.
+        (150_000_000, 0)
+    } else {
+        data_timeout(card, Direction::Read, ctrl.ios().clock)
+    };
     let seg = [Segment::new(scratch.bus_addr(), u32::from(len))];
     let data = Data {
         blksz: len,
@@ -416,10 +446,11 @@ pub async fn read_reg<M: Mmio, D: DmaBuffer, H: Hal, S: DmaBuffer>(
 /// bus, legacy timing, 3.3 V signalling, wait `power_delay`, start the
 /// clock at [`F_INIT`] (or the host minimum above it), wait again.
 pub async fn power_up<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     ocr: u32,
 ) -> Result<()> {
+    ctrl.require_power()?;
     if ctrl.ios().power_mode == PowerMode::On {
         return Ok(());
     }
@@ -432,31 +463,33 @@ pub async fn power_up<M: Mmio, D: DmaBuffer, H: Hal>(
     ios.enhanced_strobe = false;
     ios.clock = 0;
     ctrl.set_ios(hal, ios).await?;
-    // mmc_set_initial_signal_voltage: 3.3 V (v3 hosts only switch).
-    match ctrl
-        .start_signal_voltage_switch(hal, SignalVoltage::V330)
-        .await
-    {
-        Ok(()) | Err(Error::Unsupported(_)) => {}
-        Err(e) => return Err(e),
-    }
+    // mmc_set_initial_signal_voltage prefers 3.3 V if available.
+    let v = if ctrl.info().signaling_330 {
+        SignalVoltage::V330
+    } else {
+        SignalVoltage::V180
+    };
+    ctrl.start_signal_voltage_switch(hal, v).await?;
     let d = ctrl.timeouts().power_delay;
-    hal.sleep(d).await;
+    hw::wait::delay(hal, d).await;
     let mut ios = *ctrl.ios();
     ios.clock = F_INIT.max(ctrl.info().f_min);
     ios.power_mode = PowerMode::On;
     ctrl.set_ios(hal, ios).await?;
-    hal.sleep(d).await;
+    hw::wait::delay(hal, d).await;
     Ok(())
 }
 
 /// `mmc_power_off`: clock and VDD off, initial bus state, then 1 ms
 /// ("Some configurations ... need to wait a while").
 pub async fn power_off<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
 ) -> Result<()> {
-    if ctrl.ios().power_mode == PowerMode::Off {
+    ctrl.platform.check_power(false)?;
+    // BUS_ON can finish during retry_power while the cancelled set_ios
+    // still has its old record. Only skip a confirmed, idle power-off.
+    if ctrl.ios().power_mode == PowerMode::Off && ctrl.pwr == 0 && !ctrl.ejected {
         return Ok(());
     }
     let mut ios = *ctrl.ios();
@@ -466,13 +499,13 @@ pub async fn power_off<M: Mmio, D: DmaBuffer, H: Hal>(
     ios.bus_width = BusWidth::W1;
     ios.timing = Timing::Legacy;
     ctrl.set_ios(hal, ios).await?;
-    hal.sleep(ctrl.timeouts().power_off_delay).await;
+    hw::wait::delay(hal, ctrl.timeouts().power_off_delay).await;
     Ok(())
 }
 
 /// `mmc_set_clock`: clamp to the host's `f_max` and apply.
 pub async fn set_clock<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     hz: u32,
 ) -> Result<()> {
@@ -483,7 +516,7 @@ pub async fn set_clock<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_set_bus_width`.
 pub async fn set_bus_width<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     w: BusWidth,
 ) -> Result<()> {
@@ -494,7 +527,7 @@ pub async fn set_bus_width<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// `mmc_set_timing`.
 pub async fn set_timing<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     t: Timing,
 ) -> Result<()> {
@@ -507,7 +540,7 @@ pub async fn set_timing<M: Mmio, D: DmaBuffer, H: Hal>(
 /// low-voltage bits, intersect with the host, keep the highest pair;
 /// `Err(NoCommonVoltage)` if nothing is left.
 pub fn select_voltage<M: Mmio, D: DmaBuffer, H: Diag>(
-    ctrl: &Controller<M, D>,
+    ctrl: &Controller<M, D, impl crate::platform::Host>,
     hal: &H,
     card_ocr: u32,
 ) -> Result<u32> {

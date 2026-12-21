@@ -1,11 +1,12 @@
 # pure-sdhci
 
-A pure, verified, `no_std` SD Host Controller (SDHCI) driver with the SD
-memory card and eMMC card protocol: the hardware knowledge of Linux's
-`sdhci` host driver and the MMC core, without the kernel. `#![no_std]`,
-`#![forbid(unsafe_code)]`, no dependencies beyond `pure-hw`, no allocation,
-no locks; one `Controller<M: Mmio, D: DmaBuffer>` per slot and an
-`IrqHandle<M>` for its interrupt context.
+SD Host Controller (SDHCI), SD memory card and eMMC protocols. This
+`no_std` driver supports PCI controllers and integrated Qualcomm SDCC v5
+hosts. It depends on `pure-hw`, `pure-interconnect`, `pure-rpmb` and
+`pure-qcom-ice`, forbids unsafe code,
+and requires no allocation or locks. One
+`Controller<M: Mmio, D: DmaBuffer, P = Standard>` represents each slot.
+The caller supplies the MMIO, DMA memory and operating environment.
 
 ## Scope
 
@@ -16,6 +17,20 @@ no locks; one `Controller<M: Mmio, D: DmaBuffer>` per slot and an
   v2 / v3 / programmable clocks with presets, power, `set_ios` in Linux's
   order, the signal-voltage switch, tuning (`sdhci_execute_tuning`), the
   HS400 tuning preparation.
+* **Qualcomm SDCC v5** with a power IRQ separate from the SDHCI IRQ,
+  external card detect, source clock and bandwidth requests, DLL tuning,
+  DDR calibration, rate changes, retained bus gating and card or core reset.
+* **Advanced modes on SDCC** include SD UHS-I (S18R, CMD11, switch groups
+  for speed, driver and current, CMD19) and eMMC DDR52, HS200, HS400 and
+  HS400 enhanced strobe (power classes, CMD21 and DDR bus transitions).
+* **Command queue** for SDCC eMMC hosts with CQHCI. Up to 31 separate
+  ADMA2 transfer arrays, a direct command slot for status and cache flush,
+  optional ICE task contexts, watchdog, halt, abort, discard and recovery.
+* **Card power** includes cache writeback, short and long eMMC power-off
+  notifications, retained sleep, SD deselection, wake and re-identification.
+* **Maintenance** includes tuning on demand, erase, discard, trim and
+  secure eMMC operations. Partition access includes boot reads, general
+  purpose block I/O and legacy RPMB frame transport.
 * **Request path**: SDMA (with boundary restarts) and ADMA2 (32-bit,
   64-bit v3 and v4 layouts, 64 KiB chunking, the zero-length and
   end-attribute quirks), manual CMD23, Auto CMD12 / Auto CMD23 / v4 auto
@@ -38,11 +53,16 @@ no locks; one `Controller<M: Mmio, D: DmaBuffer>` per slot and an
 
 | Linux | Here |
 |-------|------|
+| `drivers/mmc/host/sdhci-msm.c` (SDCC v5, integrated registers) | `msm::regs`, `Controller::power_irq_handle`, `msm/clock.rs`, `msm/dll.rs`, `msm/power.rs` |
+| `drivers/mmc/host/cqhci.c`, `cqhci.h`, `cqhci-crypto-qti.c` and `core/core.c` (`mmc_cqe_recovery`) | `cqhci`, `wire::cqhci`, `pure-qcom-ice` |
 | `drivers/mmc/host/sdhci.c`, `sdhci.h` | `regs`, `ctrl`, `io`, `clock`, `wire::adma`, `wire::cmd` |
 | `drivers/mmc/host/sdhci-pci-core.c`, `sdhci-pci.h` (+ `sdhci-pci-gli.c`, `-o2micro.c`, `-arasan.c`, `-dwc-mshc.c` rows) | `quirks`, `Config::for_pci`, `Config::slot_info` |
 | `drivers/mmc/core/core.c` (`mmc_power_up/off`, `mmc_set_*`, `mmc_select_voltage`, `mmc_set_data_timeout`, `mmc_init_erase`) | `card::ops`, `card::Card::init_erase`, `clock::data_timeout` |
+| `drivers/mmc/core/host.c` (`mmc_retune`), `sd.c` and `mmc.c` (`mmc_sd_change_bus_speed`, `mmc_scale_low/high`) | `card/retune.rs`, `msm/scale.rs` |
+| `drivers/mmc/core/core.c`, `quirks.h`, `block.c` (`mmc_do_erase`, `mmc_blk_part_switch`, `mmc_route_rpmb_frames`) | `card::erase`, `card::partition`, `pure-rpmb` |
 | `drivers/mmc/core/sd.c`, `sd_ops.c` | `card::sd`, `wire::{cid,csd,scr,ocr}` |
 | `drivers/mmc/core/mmc.c`, `mmc_ops.c` | `card::mmc`, `wire::ext_csd` |
+| `drivers/mmc/core/mmc.c`, `sd.c`, `mmc_ops.c` and [Qualcomm MMC extensions](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/mmc/core/mmc.c) (`_mmc_suspend`, `mmc_sleepawake`, `mmc_partial_init`, `_mmc_sd_resume`) | `card::pm` |
 | `drivers/mmc/core/block.c` (`mmc_blk_rw_rq_prep`, `card_busy_detect`) | `card::io` |
 | `include/linux/mmc/{mmc,sd,core,card,host}.h` | `wire`, `ios`, `quirks::HostCaps` |
 
@@ -51,11 +71,13 @@ no locks; one `Controller<M: Mmio, D: DmaBuffer>` per slot and an
 | Module | Contents |
 |--------|----------|
 | `regs` | the `hw::regs!` map `SDHCI` (names for tracing, `unordered` interrupt registers), `bitfield!` types, PCI config bits |
+| `platform`, `msm` | static dispatch of power, timing, tuning, card detection and reset |
+| `cqhci` | queue state, task and link allocation, issue, IRQ split, recovery and optional inline engine |
 | `wire` | commands/responses, ADMA2 descriptors, CID/CSD/SCR/SD Status/CMD6 status/EXT_CSD, OCR; usable alone |
 | `ctrl` | `Config` (`Timeouts`, `Retries`), `Controller::new`, `State` (`hw::staged!`), reset/init, clock, power, `set_ios`, voltage switch, tuning, card detection |
 | `io` | sync `issue`; the interrupt split `IrqHandle::take_irq` (read + ack, interrupt context) / `Controller::on_irq` (apply); `poll` = both; async `request` with recovery |
 | `clock` | pure clock, timeout and deadline arithmetic |
-| `card` | `ops` (command helpers, polls, power), `sd`, `mmc`, `io` (block request shape, busy wait) |
+| `card` | `ops` (command helpers, polls, power), `sd`, `mmc`, `io` (block request shape, busy wait), `erase`, `partition` and tuning schedule |
 | `quirks` | board table, quirk flag sets, host capability flags |
 
 The caller owns: the `Controller` (register handle, `HostInfo`, `Ios`, the
@@ -68,6 +90,250 @@ handle): `take_irq` acknowledges `INT_STATUS` with or without a request in
 flight (so a card-detect interrupt never stays asserted), takes no `hal`
 and cannot log; the slot's owner applies the returned `Irq` with
 `on_irq`. `into_buffer` hands the ADMA table back at teardown.
+
+### Integrating SDCC v5
+
+1. Make the host register bank and required clocks accessible. Pass the
+   mapped registers, an ADMA table, an `msm::Resources` implementation
+   and `msm::Config::v5` to `Controller::new_msm`. The configuration
+   supplies the actual ceiling at the card, pad voltages, allowed modes
+   and width. Supply any process-specific DLL trim and supply limits.
+   The driver reads the integrated v5 layout for major revision 1 with
+   minor revision `0x49` or later.
+2. The provider handles `Action::Rate` by returning the achieved input
+   clock in Hz, at most the requested rate. DDR and HS400 tuning request
+   twice the card rate. Handle bandwidth, reset and power transactions
+   before returning `Ok(0)`. Restore the previous setting on failure
+   or use the clock and supply recovery hooks below. The caller supplies
+   slot wiring, voltage settle times and clock and interconnect votes.
+   When using [Holi GCC](../../clock/qcom-cc/README.md), request
+   `Block::Gcc.table_floor(apps, max_hz)?` and check the actual output
+   before ungating SDCLK. `Action::Bandwidth` carries bytes per second
+   from the achieved source rate and bus width. Pass it to
+   `msm::bandwidth(table, bytes)` with caller-supplied threshold rows
+   in `interconnect::Table<u32, 2>`. Supply the result to
+   `interconnect::Path::request` on the host-to-memory and CPU-to-host
+   pair, in that order. Zero releases both paths. On a partial failure,
+   reconcile the transport and restore both committed votes before
+   retrying. See `tests/fabric.rs` for [NoC](../../interconnect/qcom-icc/README.md)
+   integration on HS400 and SDR104.
+3. On a removable socket call `set_card_status` with debounced presence
+   and write protection. Call `add_host`, then use `card::sd::attach`
+   or `card::mmc::attach` with 512 bytes of DMA scratch. The SD path
+   power cycles and retries at the original voltage on a failed CMD11.
+   For MMC, `card::mmc::set_mode` can lower or raise speed on an idle
+   card. Use `set_rate` on a drained slot to request a physical card rate
+   in Hz. SD keeps its negotiated function. eMMC can enter HS or DDR52
+   at low rates and HS200 below the HS400 ceiling. The caller chooses
+   the low-rate policy. The result reports the achieved card rate.
+4. A `power_irq_handle` masks an asserted power interrupt. Deliver its
+   snapshot to `on_power_irq` to complete any pending transaction and
+   rearm it. The owner can also poll during the built-in power sequence.
+   `gate_bus` and `resume_bus` assume a retained domain. Call
+   `remove_host` before unmapping a live device.
+
+### SDCC runtime clocks
+
+Drain ADMA and any queue before gating. `gate_bus` stops SDCLK and
+requests zero bandwidth. After success the caller can disable input
+clocks. Retain the host registers, VDD and card state. Restore register
+access before `resume_bus`. Linux
+[delays clock gating](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/mmc/host/sdhci-msm.c#L4752-L4818)
+and [restores the host clocks on wake](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/mmc/host/sdhci-msm.c#L3663-L3700).
+The caller owns scheduling, latency and CPU QoS policy.
+
+The driver blocks command issue and DMA preparation while the clock is
+stopped or unstable. On wake, the provider returns the achieved rate.
+The host restores bandwidth, SDCLK and the selected DLL tap or DDR
+calibration. HS400 also requires a
+[FIFO clock pulse](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/mmc/host/sdhci-msm.c#L1090-L1118).
+An interrupted pulse retains its deadline and a repeated `resume_bus`
+completes that same pulse. Check `platform().clock_ready()` before
+using a programmed rate as evidence of successful restoration.
+
+For asynchronous GCC and NoC votes implement `Resources::recover_clock`.
+It must reconcile any interrupted provider request and restore the
+last committed demand. Return true from `needs_clock_recovery` on
+partial errors. A dropped vote always requires reconciliation.
+While `platform().clock_pending()` is true, retain provider handles,
+ADMA mappings and clock access. Retry the intended clock operation or
+call `recover_clock(hal)` before a reset, power-off or removal. A failed
+repair keeps the old request pending. After a provider repair the
+clock path stays closed until setup succeeds.
+
+`tests/fabric.rs` keeps an independent AHB vote while the provider
+gates APPS during bandwidth withdrawal. It checks a lost RPM reply
+after that gate change, cancellation during a GCC ramp, an interrupted
+repair and an interrupted final release. `tests/msm.rs` verifies
+blocked requests, resume retries and a cancelled FIFO pulse.
+
+### Card removal
+
+Deliver split IRQ snapshots in order and drain them before issuing a new
+request. In polling mode give `poll` sole ownership of `INT_STATUS`.
+SDCC uses debounced external presence. Native slots use the latched
+removal edge even if the new card is already present at dispatch.
+`take_card_event` consumes the notification only.
+
+As in Linux [sdhci_card_event](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/mmc/host/sdhci.c#L2792-L2818),
+an ejection fails the pending request with `Fault::NoCard`. Deliver the
+captured IRQ or poll to collect that failure even if no new IRQ arrives.
+Keep DMA mapped through `reset_for(CardRemoved)`. The async `request`
+path performs this reset itself. A powered socket stays blocked after
+reinsertion (`Fault::CardChanged`). Discard the old card record, settle
+any pending power acknowledgement, follow
+[mmc_sd_detect](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/mmc/core/sd.c#L1289-L1322)
+with `card::ops::power_off`, then attach afresh. When `needs_power_reset`
+is set, use `reset_core` before re-identification.
+
+### SDCC supplies and power IRQ recovery
+
+For paired regulators, use `msm::supplies::Supplies` with two
+[regulator demand](../../../subsys/regulator/README.md) consumers in
+VDD, VDD_IO order. The driver records both contributions in a
+`regulator::demand::Group`. `Profile` describes the card rail, the low and high
+signalling levels and any idle votes retained at bus off. The caller
+sets voltage windows, loads and permitted OCR bits. Use `new` for
+withdrawn votes or `adopt` after matching firmware state to the provider.
+Match fixed I/O pads with the same exact demand in both positions.
+
+Pass `Action::Power` to `Supplies::apply`. Like `sdhci_msm_setup_vreg`,
+both bus transitions visit the card supply first. CMD11 changes VDD_IO
+alone. Propagate `Fault::Supply` and implement `Resources::recover_power`
+to drain the transport, restore interrupted controllers, then call
+`Supplies::rollback`. SDCC acknowledges failure only after the previous
+pair is restored. A rejected low-voltage vote can then fall back to SD
+identification at high voltage.
+
+The power line can deassert after W1C, before regulator settling and
+the final PWRCTL acknowledgement. If `platform().power_pending()` is
+true after cancellation or a failed repair, call `retry_power` before
+commands or reset. This retries the original handshake, including
+provider recovery. If the card left, the driver rejects an old BUS_ON or
+live voltage request even after reinsertion. Otherwise restart the
+enclosing operation as appropriate. After an interrupted BUS_OFF,
+finish `card::ops::power_off` before trying to power up again.
+After a rejected bus transition or a timeout waiting for a bus or
+I/O voltage request, `needs_power_reset()` requires `reset_core` and
+fresh identification. The POWER_CONTROL or HOST_CONTROL2 setting may
+already differ from the live rails. SDCC rejects a late request and
+blocks SDCLK restart until reset. A vanished register
+bank still permits `remove_host` to release external supplies.
+
+[tests/supplies.rs](tests/supplies.rs) exercises two
+[RPM regulators](../../power/qcom-rpm-regulator/README.md), TLMM SD
+pads and a debounced card-detect line, including hot removal. Select
+the pin states and event polarity outside the driver. Apply the same
+debounce procedure to a write-protect line where available.
+
+### Card power
+
+After draining all commands and writes, call `Controller::suspend_card`
+on the selected card and keep its record. With an active queue use
+`Queue::suspend_card`. It rejects outstanding tasks or pending key
+changes, stops the queue and releases ICE before card suspend.
+
+| `card::pm::Mode` | Effect |
+|---|---|
+| `Sleep` | Retain the host domain and VDD. Fixed eMMC with a valid sleep timeout only. Save volatile EXT_CSD fields, deselect, send CMD5 and gate SDCLK. |
+| `SleepOrCycle` | Same, with explicit permission to fully cycle VDD and re-identify on a failed retained wake or lost settings. |
+| `Cycle` | Remove power. Send a short notification if enabled. |
+| `Shutdown` | Remove power. Send a long notification if enabled. |
+
+All four flush an enabled eMMC cache. As in mainline, a notification is
+terminal. Without a notification, deselect SD or MMC and send CMD5 to
+capable eMMC. The host waits for DAT0 without sending CMD13 after a
+notification or while asleep. A lost reply to either transition is
+ambiguous. The driver never retries these commands.
+
+Restore the host clocks, pins and interrupts before `resume_card`. A
+retained wake uses CMD5 and CMD7 at identification speed, restores the
+bus clock, refreshes high-speed timing and checks six EXT_CSD settings.
+A cold attach checks CID immediately after CMD2 and verifies capacity.
+Reapply rate limits after a full attach. Restart CQHCI with `start`
+and provision managed slots again. `card_power` reports an interrupted
+transition and further commands are blocked. Resolve any uncertain
+writeback and keep DMA mapped until `discard_suspended` resets the
+controller and releases power. Discard that card record. Hot-unplug
+still requires external DMA isolation.
+
+### Maintenance
+
+`Controller::retune_needed` combines RETUNE interrupts, CRC-class failures
+and a software deadline for tuning mode 1. The owner can also latch a
+request directly. Service `retune_if_needed` between requests using the
+identification scratch buffer. HS400 re-enters HS200 for CMD21. Enhanced
+strobe restores the DDR calibration without a sweep. Failed tuning stays
+pending. Reset and re-identify after an interrupted timing transition.
+
+`card::erase::Plan` validates both ends of a range of 512-byte sectors.
+Ordinary erase shrinks it to complete internal groups. Secure erase
+requires alignment. Negotiated discard, trim and two-phase secure trim
+cover the exact range. The plan splits by busy time using SSR, CSD or
+EXT_CSD limits. A long operation can switch from R1b to CMD13 polling.
+At identification the driver requests volatile high-capacity erase
+groups where supported and falls back after SWITCH_ERROR. Check
+`Progress` for any uncertain CMD38 after an error. Discard semantics
+depend on the device and there is no physical-erasure attestation.
+
+`card::partition::transfer` switches only the access bits of PART_CONFIG
+and returns to user mode. Boot areas are read-only. Provisioned GP areas
+can also be written. `card::partition::route` carries legacy RPMB requests
+with CMD23 and CMD18/CMD25, including the reliable flag and result read
+on writes. Provide separate caller-owned frame arrays and one DMA scratch
+allocation large enough for the larger array. The caller supplies fresh
+nonces and signed writes. Authenticate all responses using
+[`rpmb::Plan::verify`](../../../spec/rpmb/README.md) before use. No
+ambiguous write is retried. After cancellation or failed restoration
+`partition_pending` blocks ordinary user I/O until re-identification.
+Users of raw commands must provide the same exclusion. Keep all affected
+buffers mapped until DMA is quiescent.
+
+### Optional eMMC queue and inline engine
+
+SDCC cores with minor revision at least `0x6b` use the shifted CQ vendor
+registers. Enable `HostCaps::CQE` only with this mapping and an ADMA host.
+After MMC attach give `cqhci::Queue::new` the idle controller and card,
+the mapped queue starting at CQVER, an allocation aligned to 1024 bytes of
+size `Layout::new(dma64, use_ice, per_tag).bytes()`, and optional
+`qcom_ice::Engine`. Provide separate mappings for the queue and the
+engine. The integrated SDCC format has 16-byte links and transfer entries
+for 64-bit DMA. `per_tag` counts descriptors **after** splitting.
+
+`start` discovers host capabilities and switches the card into queue mode.
+The caller owns ICE clocks and the secure key manager, including any
+wrapped-key service. `Action::Ice(Some(profile))` restores slots and
+`Action::Ice(None)` revokes them. A task supplies a slot, data unit size
+and starting data unit number. Match the programmed slot size, keep the
+slot leased through completion and fit the entire range into the queue's
+32-bit DUN. The host retains only binding metadata.
+
+Use `Queue::update_ice` for explicit provisioning after startup. The
+[hardware key manager](../../security/qcom-hwkm) takes the profile
+from this queue. A first update or `invalidate_ice` switches the queue
+to managed checks with an empty slot table. Only acknowledged slot and
+data-unit pairs may be submitted. Updates require a drained queue.
+After a failed or cancelled change, recover the provider and explicitly
+install or evict `ice_pending` before further encrypted transfers.
+A retained halt preserves managed bindings. A reset, queue recovery or
+full restart requires reprovisioning. Hardware eviction remains the
+owner's responsibility.
+
+Use `issue`, `flush` or `status` and the queue's own `irq_handle` with
+`on_irq`, or `poll` / `wait` with an exclusive interrupt consumer.
+Keep payload memory mapped and synchronised. Retire each completed bit
+once. Any error with active tags requires `recover` before reuse. It
+halts the engine, issues CMD12 and CMD48, clears tasks, restores slots
+and returns the failed mask. If recovery fails, the tags stay owned.
+`reset_core` is the power-cycle fallback and requires a fresh MMC attach.
+On surprise removal isolate DMA externally before reclaiming memory.
+Once drained, `set_rate`, `retune_if_needed`, `erase`, `transfer_partition`
+and `route_rpmb` temporarily release command queue mode and restore it
+afterwards, retaining ICE leases throughout. Incomplete transitions
+leave the queue in recovery. Stop or reset it before resuming I/O.
+With no active tags `stop` switches back to ordinary commands and
+`into_parts` returns the resources. The model example
+`model/examples/sdhci_msm_wasm_demo.rs` exercises both slot types.
 
 ## Verification
 
@@ -87,7 +353,12 @@ wasm32 and `x86_64-unknown-none` builds) holds for the whole crate.
 | `card::io::rw_shape`, `card::ops` pure parts | T3 | proptest vs a model; Kani `rw_shape_properties` |
 | `quirks` | T1 | table lookups, class and subdevice rows, revision fixups, the vendor-interface abort (unit tests) |
 | `regs` (`hw::regs!` map) | T1 | unit test: names, the `RESPONSE` array, `unordered` interrupt registers |
-| `ctrl`, `io`, `card` | T2 | 56 scenario tests against `pure-sdhci-model` (below), including the `probe` fence and sync audits and a surprise removal at every register access of SD and eMMC bring-up; Miri clean on the 37 unit and 15 bring-up tests (the fault and I/O suites exceed a 15-minute Miri budget; no UB seen in the part that ran) |
+| `msm` arithmetic and `wire::cqhci` | T3 | all 65,536 phase masks against an independent reference, seven property and exhaustive tests in `prop_msm`, Kani `sdcc_byte_rate`, `msm_phase`, `msm_dll`, `sdhci_supply`, `cqhci_layout` and `cqhci_task` |
+| `msm`, `cqhci` and advanced card modes | T2 | 21 SDCC scenarios, two clock and bandwidth integrations, one mapped queue run, 6 rate and retuning scenarios, 4 SDCC audits and 18 CQHCI tests, including DMA round trips and removal sweeps. `sdhci_msm_wasm_demo` runs under wasmtime |
+| `msm::supplies` and PWRCTL | T2/T3 | 16 supply tests cover rail order, CMD11, settling, rollback, cancellation and retry. Kani checks I/O versus OCR selection and both acknowledgement domains. |
+| `card::pm` | T2/T3 | Ten tests in `power.rs`, including cancellation, media change, lost retention, R1 DAT0 polling and both HS400 modes. Kani checks CMD5 arguments and sleep timeout rounding. |
+| `card::erase`, `card::partition` and retuning | T2/T3 | 11 erase and 7 partition tests including failed restoration and cancellation. Seven Kani proofs cover range, timing, command fields and clock transitions |
+| `ctrl`, `io`, `card` | T2 | 57 scenario tests against `pure-sdhci-model` (below), including the `probe` fence and sync audits and a surprise removal at every register access of SD and eMMC bring-up; Miri clean on the 37 unit and 15 bring-up tests (the fault and I/O suites exceed a 15-minute Miri budget; no UB seen in the part that ran) |
 | whole stack | T2+ | `sdhci_wasm_demo` under wasmtime; QEMU `sdhci-pci` + `sd-card` on bare-metal x86_64 (`boot-qemu-x86`, `sdhci_sd_roundtrip`) |
 
 Scenario tests (`tests/`): `bringup` 18 (the JMicron revision-0 ADMA check resolved at attach, control futures `Send` with their sizes, attach writes nothing, RESET_ALL
@@ -96,11 +367,11 @@ before interrupt enables, SDHC HS 4-bit with the identification clock at
 mode with 64-bit v4 ADMA, eMMC HS 8-bit with cache/HPI/power-off
 notification, 8-bit fallback to 4 when the slot wires 4 lines, boot
 partition switched back to user, byte-addressed eMMC, SD attach failing on
-eMMC then MMC attach, write protect, power cycle and re-attach); `io` 13
+eMMC then MMC attach, write protect, power cycle and re-attach); `io` 14
 (Auto CMD23 round trips, ADMA scatter order, SDMA boundary restarts, CMD12
 for a v1 card, eMMC round trip, the sync `issue`/`poll` path by hand, the
 interrupt line, rejection before the bus, `card_busy_detect` polling,
-stuck programming, the interrupt handle acknowledging a card-detect interrupt with no request in flight, driving a request beside the controller, and reporting a vanished controller); `faults` 15 (CMD CRC retried, persistent CMD timeout,
+stuck programming, the interrupt handle acknowledging a card-detect interrupt with no request in flight, a removal racing a manual or automatic CMD23, driving a request beside the controller, and reporting a vanished controller); `faults` 15 (CMD CRC retried, persistent CMD timeout,
 data CRC with CMD+DAT reset and recovery, the owed CMD12 after a data
 timeout, ADMA error status, lost interrupt → software timeout → recovery,
 hung reset, unstable clock, no card, removal mid-request with the card
@@ -156,7 +427,19 @@ command's `take_irq` sees `INT_STATUS` all ones). They now run under
 (`bringup.rs` `op_cond_poll_reports_a_wait_event`); they were hand-written
 loops that reported none.
 
-* Kani: `scripts/kani.sh -p pure-sdhci` → 17 harnesses, 17 verified, 0 failures.
+`tests/mapped.rs` runs the 32-bit integrated controller with all backing
+memory above 4 GiB. An SMMU v500 translates the ADMA and CQHCI tables,
+the EXT_CSD scratch area and multi-page payloads. The scenario reads
+a boot partition, verifies restoration of the user area and boot bits,
+then submits a queued write, flush and read before teardown.
+
+`tests/msm_audit.rs` and `tests/cqhci.rs` check DMA sync and fence
+ordering and remove the device at each access. The SDR104 run spans
+2,728 accesses, the HS400 run 2,646 and the CQHCI run with ICE and error
+recovery 1,723. An all-ones queue completion mask is legal and checked
+against a live status register.
+
+* `scripts/kani.sh -p pure-sdhci` covers 33 harnesses.
 * T4 (register-trace equivalence with Linux) is not claimed; the scenario
   tests assert Linux's ordering where it matters (reset before enables,
   identification clock first, `ARGUMENT2` carrying the Auto CMD23 count).
@@ -173,6 +456,9 @@ command state machines and register images packed by the model's own bit
 writer and CRC7. Faults: `inject` (CMD timeout/CRC, data timeout/CRC, ADMA
 error, lost interrupt), hung reset, unstable clock, card removal/insertion,
 `vanish`.
+
+The [integrated model](model/README.md) adds external clock, power, PHY,
+CQHCI and inline-engine checks around this same slot and card model.
 
 ## Performance
 
@@ -203,21 +489,16 @@ complete polled integration.
 
 ## Known gaps
 
-* **UHS-I and HS200/HS400 are not driven by the card layer.** The host
-  primitives exist (`start_signal_voltage_switch`, `execute_tuning`,
-  `prepare_hs400_tuning`, UHS timings in `set_ios`), but `card::sd` never
-  requests S18R (so cards stay at 3.3 V, SDR25 at most) and `card::mmc`
-  stops at HS 52 MHz SDR (no DDR52, HS200, HS400, HS400ES).
-* **Erase / trim / discard** are not implemented in `card` (the timeouts,
-  `erase_size`/`pref_erase` and `EXT_CSD` fields are there).
-  `ERASE_GROUP_DEF` is never set.
-* No SDIO, no SD UC (SDUC is decoded, not driven), no RPMB / boot partition
-  access, no command queueing (CQE), no UHS-II.
+* UHS-I and advanced eMMC mode negotiation are currently enabled on
+  SDCC. Standard PCI attach retains its high-speed limit. The integrated
+  driver targets 1.8 V signalling for high-speed modes. Runtime register
+  loss requires reinitialization. Older split-bank
+  SDCC layouts, 1.2 V pads, autonomous retuning, the 12-byte CQ transfer
+  quirk and secure key management are outside its scope.
+* No SDIO, SDUC operation, UHS-II, partition provisioning, boot writes,
+  RPMB authentication keys, advanced RPMB or autonomous task scheduling. CQHCI currently supports SDCC eMMC only.
 * PIO data transfers are the caller's; the request state machine is DMA
   only (`Unsupported::NoDma` without an engine).
-* Retuning (`retune_needed`) is reported, not acted on.
-* The eMMC bus-width fallback leaves the last width tried in force when
-  every width fails, as Linux does.
 * Linux's per-vendor host ops (`sdhci-pci-gli.c` PLL programming,
   O2Micro, Intel DSM calls, AMD's reset wait beyond what `quirks` encodes)
   are mostly table data here, not the vendor register sequences.
@@ -227,7 +508,7 @@ complete polled integration.
 
 ## Shape (cohesion pass 4)
 
-* `Controller<M: Mmio, D: DmaBuffer>`; every method asks only for what it
+* `Controller<M: Mmio, D: DmaBuffer, P = Standard>`; every method asks only for what it
   uses: `issue`/`on_irq`/`poll` take `Clock + Barrier`, the waits
   `Sleep + Diag`, anything that runs a request `Hal` (`Sleep + Barrier +
   Diag`).
@@ -253,6 +534,16 @@ complete polled integration.
   binds and for a vendor-specific programming interface (Linux returns
   `-ENODEV` for both).
 * Control-future sizes (`size_of_val`, x86_64 debug, from
-  `tests/bringup.rs`): `add_host` 400 B, `card::sd::attach` 1712 B,
-  `card::mmc::attach` 2248 B, `card::io::write` 1656 B. They are `Send`
-  when `M: Sync` (a future holds `&M` across its sleeps) and `D: Send`.
+  `tests/bringup.rs`) are 416 B for `add_host`, 1,872 B for
+  `card::sd::attach`, 2,432 B for `card::mmc::attach` and 1,352 B for
+  `card::io::write`. With the SDCC callback, host add and the two card
+  attaches use 664, 2,272 and 2,792 B. SDCC rate change, retune and erase
+  use 1,848, 1,808 and 1,664 B. CQHCI `start`, `recover` and
+  `wait` use 1,504, 1,216 and 264 B. Queued rate, retune, erase,
+  partition and RPMB futures use 1,920, 1,864, 1,720, 1,896 and 2,048 B.
+  SDCC suspend and resume use 1,448 and 2,880 B, with the CQHCI
+  versions at 1,504 and 2,920 B. SDCC `retry_power` uses 464 B.
+  With two RPM regulator controllers, the supply apply and rollback
+  futures in `tests/supplies.rs` use 1,736 and 1,632 B.
+  The fixtures check `Send` with
+  `PresetMmio`, `HostDma`, `NopHal` and a synchronous callback.

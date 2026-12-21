@@ -15,11 +15,27 @@ use crate::card::{Card, ops};
 use crate::ctrl::Controller;
 use crate::error::{Error, Invalid, Result, Unsupported};
 use crate::io::{Completion, Data, Request};
+use crate::platform::Platform;
 use crate::wire::Direction;
 use crate::wire::cmd::{Command, RespType, opcode};
 
 /// The sector size every request here uses.
 pub const SECTOR: u16 = 512;
+
+/// Validate the inclusive first and last sector addresses. This also
+/// rejects an operation crossing the representable end of an SDUC or
+/// byte-addressed medium even when the first sector fits.
+pub(super) const fn validate_interval(card: &Card, start: u64, end: u64) -> Result<()> {
+    let last = if card.blockaddr {
+        u32::MAX
+    } else {
+        u32::MAX >> 9
+    };
+    if start >= end || end > card.sectors || end - 1 > last as u64 {
+        return Err(Error::Invalid(Invalid::Address));
+    }
+    Ok(())
+}
 
 /// The shape of a block request, before the payload is attached: what
 /// `mmc_blk_rw_rq_prep` decides.
@@ -55,20 +71,10 @@ pub const fn rw_shape(
         }));
     }
     let end = lba.saturating_add(blocks as u64);
-    if end > card.sectors {
-        return Err(Error::Invalid(Invalid::Address));
+    if let Err(e) = validate_interval(card, lba, end) {
+        return Err(e);
     }
-    let arg = if card.blockaddr {
-        if lba > u32::MAX as u64 {
-            return Err(Error::Invalid(Invalid::Address));
-        }
-        lba as u32
-    } else {
-        if lba > (u32::MAX >> 9) as u64 {
-            return Err(Error::Invalid(Invalid::Address));
-        }
-        (lba as u32) << 9
-    };
+    let arg = card.data_arg(lba as u32);
     let write = matches!(dir, Direction::Write);
     if write && card.readonly {
         return Err(Error::Unsupported(Unsupported::ReadOnly));
@@ -92,13 +98,20 @@ pub const fn rw_shape(
 /// [`Controller::issue`]. `segments` must add up to `blocks * 512` bytes.
 #[inline]
 pub fn rw_request<'a, M: Mmio, D: DmaBuffer>(
-    ctrl: &Controller<M, D>,
+    ctrl: &Controller<M, D, impl crate::platform::Host>,
     card: &Card,
     dir: Direction,
     lba: u64,
     blocks: u16,
     segments: &'a [Segment],
 ) -> Result<Request<'a>> {
+    ctrl.require_active()?;
+    if ctrl.partition_pending() {
+        return Err(Invalid::PartitionState.into());
+    }
+    if dir == Direction::Write && ctrl.platform().read_only() == Some(true) {
+        return Err(Unsupported::ReadOnly.into());
+    }
     let host_cmd23 = ctrl
         .info()
         .host_caps
@@ -123,7 +136,7 @@ pub fn rw_request<'a, M: Mmio, D: DmaBuffer>(
 /// `card_busy_detect(card, MMC_BLK_TIMEOUT_MS, ..)`: after a write, poll
 /// CMD13 until the card leaves programming.
 pub async fn busy_detect<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     card: &Card,
 ) -> Result<()> {
@@ -134,7 +147,7 @@ pub async fn busy_detect<M: Mmio, D: DmaBuffer, H: Hal>(
 
 /// Read `blocks` sectors at `lba` into `segments`.
 pub async fn read<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     card: &Card,
     lba: u64,
@@ -148,7 +161,7 @@ pub async fn read<M: Mmio, D: DmaBuffer, H: Hal>(
 /// Write `blocks` sectors at `lba` from `segments`, then wait for the
 /// card to finish programming.
 pub async fn write<M: Mmio, D: DmaBuffer, H: Hal>(
-    ctrl: &mut Controller<M, D>,
+    ctrl: &mut Controller<M, D, impl Platform<H>>,
     hal: &H,
     card: &Card,
     lba: u64,

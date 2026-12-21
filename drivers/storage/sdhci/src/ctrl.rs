@@ -28,6 +28,7 @@ use hw::{Bound, Diag, DmaBuffer, Mmio, PciConfig, Sleep, lifecycle, log, wait};
 use crate::clock::{self, ClockInfo};
 use crate::error::{CmdError, Error, Fault, Invalid, Result, Unsupported, Wait, flatten};
 use crate::ios::{BusWidth, DriverType, Ios, PowerMode, SignalVoltage, Timing};
+use crate::platform::{Host, Platform, Standard};
 use crate::quirks::{self, Board, Chip, HostCaps, Quirks, Quirks2};
 use crate::regs::{
     self, Capabilities, Capabilities1, ClockControl, HostControl, HostControl2, HostVersion,
@@ -363,7 +364,8 @@ impl HostInfo {
 
 /// The host controller: one slot's register block, its ADMA table and the
 /// bring-up state. See the [crate docs](crate) for ownership.
-pub struct Controller<M: Mmio, D: DmaBuffer> {
+pub struct Controller<M: Mmio, D: DmaBuffer, P: Host = Standard> {
+    pub(crate) platform: P,
     pub(crate) regs: M,
     pub(crate) cfg: Config,
     pub(crate) info: HostInfo,
@@ -394,8 +396,13 @@ pub struct Controller<M: Mmio, D: DmaBuffer> {
     pub(crate) inflight: Option<crate::io::InFlight>,
     /// A card insertion/removal interrupt was seen (`host->thread_isr`).
     pub(crate) card_event: bool,
+    /// A powered medium left. Notification delivery cannot revalidate it.
+    pub(crate) ejected: bool,
     /// `SDHCI_HS400_TUNING`.
     pub(crate) hs400_tuning: bool,
+    pub(crate) retune: crate::card::retune::Schedule,
+    pub(crate) partition_pending: bool,
+    pub(crate) pm: crate::card::pm::Record,
 }
 
 impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
@@ -406,8 +413,42 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// Writes nothing. `adma_table` is the caller's descriptor memory
     /// (`host->adma_table`); `None` leaves SDMA (one segment per request)
     /// or, without that, PIO.
-    #[allow(clippy::too_many_lines)]
     pub fn new(regs: M, adma_table: Option<D>, cfg: Config) -> Result<Self> {
+        Self::attach(regs, adma_table, &cfg, Standard)
+    }
+}
+
+impl<M: Mmio, D: DmaBuffer, P: Host> Controller<M, D, P> {
+    pub(crate) async fn reset_card_for_init<H: Hal>(&mut self, hal: &H) -> Result<()>
+    where
+        P: Platform<H>,
+    {
+        self.retune = crate::card::retune::Schedule::default();
+        if self.info.host_caps.contains(HostCaps::HW_RESET) {
+            let r = P::reset_card(self, hal).await;
+            self.gone_on(hal, r)?;
+        }
+        Ok(())
+    }
+
+    /// Vendor state, or the zero-sized standard SDHCI implementation.
+    #[must_use]
+    pub const fn platform(&self) -> &P {
+        &self.platform
+    }
+
+    /// Return the register handle, table and platform resources after teardown.
+    pub fn into_parts(self) -> (M, Option<D>, P) {
+        (self.regs, self.adma, self.platform)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn attach(
+        regs: M,
+        adma_table: Option<D>,
+        cfg: &Config,
+        platform: P,
+    ) -> Result<Self> {
         let q = cfg.quirks();
         let q2 = cfg.quirks2();
         let hv: HostVersion = regs.read(regs::HOST_VERSION);
@@ -678,8 +719,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             max_segs,
         };
         Ok(Self {
+            platform,
             regs,
-            cfg,
+            cfg: *cfg,
             info,
             adma: adma_table,
             ier: 0,
@@ -695,7 +737,11 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             ios: Ios::default(),
             inflight: None,
             card_event: false,
+            ejected: false,
             hs400_tuning: false,
+            retune: crate::card::retune::Schedule::default(),
+            partition_pending: false,
+            pm: crate::card::pm::Record::default(),
         })
     }
 
@@ -872,6 +918,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if self.is_dead() {
             return false;
         }
+        if let Some(present) = self.platform.present() {
+            return present;
+        }
         if !self.info.removable() || self.quirks().contains(Quirks::BROKEN_CARD_DETECTION) {
             return true;
         }
@@ -884,6 +933,9 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         if self.is_dead() {
             return false;
         }
+        if let Some(ro) = self.platform.read_only() {
+            return ro;
+        }
         let ro = !self.present_state().is_set(PresentState::WRITE_PROTECT);
         ro ^ self.quirks().contains(Quirks::INVERTED_WRITE_PROTECT)
     }
@@ -893,8 +945,28 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     pub fn card_busy(&self) -> bool {
         !self.present_state().dat0_high()
     }
+    // Linux mmc_sd_detect removes the previous card and powers the bus
+    // down before another identification. A new level alone says nothing
+    // about identity, voltage, timing or the previous transfer.
+    #[inline]
+    pub(crate) fn check_medium(&self) -> Result<()> {
+        if !self.ejected {
+            return Ok(());
+        }
+        if self.is_dead() {
+            return Err(Error::Gone);
+        }
+        if self.card_present() {
+            Err(Fault::CardChanged.into())
+        } else {
+            Err(Fault::NoCard.into())
+        }
+    }
+
     /// A card insertion or removal interrupt was seen since the last call
-    /// (`sdhci_thread_irq`'s `mmc_detect_change`).
+    /// (`sdhci_thread_irq`'s `mmc_detect_change`). Reading this flag does
+    /// not clear a powered ejection. After draining all requests, call
+    /// [`crate::card::ops::power_off`] and re-attach before new transfers.
     pub fn take_card_event(&mut self) -> bool {
         core::mem::take(&mut self.card_event)
     }
@@ -904,16 +976,27 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     // -----------------------------------------------------------------------
 
     /// `sdhci_reset(host, mask)`: write the reset bits and wait for the
-    /// hardware to clear them (100 ms). `RESET_ALL` zeroes the clock state
-    /// ("Reset-all turns off SD Bus Power").
-    pub async fn reset<H: Sleep + Diag>(&mut self, hal: &H, mask: u8) -> Result<()> {
+    /// hardware to clear them (100 ms). `RESET_ALL` invalidates the clock
+    /// and bus settings ("Reset-all turns off SD Bus Power").
+    pub async fn reset<H: Sleep + Diag>(&mut self, hal: &H, mask: u8) -> Result<()>
+    where
+        P: Platform<H>,
+    {
+        if mask & SoftwareReset::RESET_ALL != 0 {
+            self.platform.check_power(true)?;
+        }
         self.regs.write(regs::SOFTWARE_RESET, SoftwareReset(mask));
+        let r = P::resetting(self, hal, mask).await;
+        self.gone_on(hal, r)?;
         if mask & SoftwareReset::RESET_ALL != 0 {
             self.clock = 0;
             self.actual_clock = 0;
-            if self.quirks2().contains(Quirks2::CARD_ON_NEEDS_BUS_ON) {
-                self.bus_on = false;
-            }
+            self.pwr = 0;
+            self.bus_on = false;
+            self.ios = Ios::default();
+            self.timing = self.ios.timing;
+            self.drv_type = self.ios.drv_type;
+            self.hs400_tuning = false;
         }
         let r = wait::until(
             hal,
@@ -929,7 +1012,11 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             },
         )
         .await;
-        self.gone_on(hal, flatten(r))
+        self.gone_on(hal, flatten(r))?;
+        if mask & SoftwareReset::RESET_ALL != 0 {
+            self.ejected = false;
+        }
+        Ok(())
     }
 
     /// A control step that found the controller gone (a register read all
@@ -943,7 +1030,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `sdhci_do_reset`: [`reset`](Self::reset) unless `NO_CARD_NO_RESET`
     /// and no card is present (returns `Ok(false)` then).
-    pub async fn do_reset<H: Sleep + Diag>(&mut self, hal: &H, mask: u8) -> Result<bool> {
+    pub async fn do_reset<H: Sleep + Diag>(&mut self, hal: &H, mask: u8) -> Result<bool>
+    where
+        P: Platform<H>,
+    {
         if self.quirks().contains(Quirks::NO_CARD_NO_RESET) && !self.card_present() {
             return Ok(false);
         }
@@ -954,7 +1044,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `sdhci_reset_for_all`: `RESET_ALL`; "resetting the controller
     /// clears many" (`preset_enabled`). Bus mastering (`enable_dma`) is the
     /// caller's PCI command register.
-    pub async fn reset_for_all<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub async fn reset_for_all<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         if self.do_reset(hal, SoftwareReset::RESET_ALL).await? {
             self.preset_enabled = false;
         }
@@ -964,7 +1057,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `sdhci_reset_for_reason`: CMD and DAT together with
     /// `ISSUE_CMD_DAT_RESET_TOGETHER` or for `Init`, one after the other
     /// for errors, DAT only for `RequestErrorDataOnly`.
-    pub async fn reset_for<H: Sleep + Diag>(&mut self, hal: &H, reason: ResetReason) -> Result<()> {
+    pub async fn reset_for<H: Sleep + Diag>(&mut self, hal: &H, reason: ResetReason) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         if self
             .quirks2()
             .contains(Quirks2::ISSUE_CMD_DAT_RESET_TOGETHER)
@@ -1003,7 +1099,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// interrupts. A soft init forces the clock and UHS state to be
     /// reprogrammed by the next [`set_ios`](Self::set_ios), which the
     /// caller issues (Linux calls `set_ios` from here).
-    pub async fn init<H: Sleep + Diag>(&mut self, hal: &H, soft: bool) -> Result<()> {
+    pub async fn init<H: Sleep + Diag>(&mut self, hal: &H, soft: bool) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         if soft {
             self.reset_for(hal, ResetReason::Init).await?;
         } else {
@@ -1026,7 +1125,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `sdhci_reinit`: a full init plus card detection (`sdhci_set_ios_common`
     /// on power off, `sdhci_resume_host`).
-    pub async fn reinit<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub async fn reinit<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         self.init(hal, false).await?;
         self.enable_card_detection();
         Ok(())
@@ -1034,7 +1136,12 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `__sdhci_add_host`'s hardware part: a full init and card detection.
     /// The caller has already enabled PCI bus mastering (`sdhci_pci_enable_dma`).
-    pub async fn add_host<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
+    pub async fn add_host<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()>
+    where
+        P: Platform<H>,
+    {
+        let r = P::prepare(self, hal).await;
+        self.gone_on(hal, r)?;
         self.init(hal, false).await?;
         self.enable_card_detection();
         log!(
@@ -1059,13 +1166,21 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
 
     /// `sdhci_remove_host`'s register side: reset everything and mask all
     /// interrupts.
-    pub async fn remove_host<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()> {
-        self.disable_card_detection();
+    pub async fn remove_host<H: Sleep + Diag>(&mut self, hal: &H) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         if !self.is_dead() {
+            self.platform.check_power(true)?;
+            self.disable_card_detection();
             self.reset_for_all(hal).await?;
         }
         self.ier = 0;
-        self.write_ier();
+        if !self.is_dead() {
+            self.write_ier();
+        }
+        let r = P::remove(self, hal).await;
+        self.gone_on(hal, r)?;
         if !self.is_dead() {
             lifecycle::enter(hal, &mut self.state, State::Removed);
         }
@@ -1128,7 +1243,18 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// request compute the divider ([`clock::calc_clk`]) and enable it.
     /// On Intel rows the card clock is stopped first to avoid glitches
     /// (`sdhci_intel_set_clock`). Records `actual_clock`.
-    pub async fn set_clock<H: Sleep + Diag>(&mut self, hal: &H, hz: u32) -> Result<()> {
+    pub async fn set_clock<H: Sleep + Diag>(&mut self, hal: &H, hz: u32) -> Result<()>
+    where
+        P: Platform<H>,
+    {
+        if hz != 0 {
+            self.check_medium()?;
+        }
+        let r = P::clock(self, hal, hz).await;
+        self.gone_on(hal, r)
+    }
+
+    pub(crate) async fn standard_clock<H: Sleep + Diag>(&mut self, hal: &H, hz: u32) -> Result<()> {
         if matches!(
             self.cfg.board.chip,
             Chip::IntelBytEmmc
@@ -1171,6 +1297,26 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         hal: &H,
         mode: PowerMode,
         vdd_bit: u8,
+    ) -> Result<()>
+    where
+        P: Platform<H>,
+    {
+        if mode != PowerMode::Off {
+            self.check_medium()?;
+        }
+        let r = P::power(self, hal, mode, vdd_bit).await;
+        self.gone_on(hal, r)?;
+        if mode == PowerMode::Off {
+            self.ejected = false;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn standard_power<H: Sleep + Diag>(
+        &mut self,
+        hal: &H,
+        mode: PowerMode,
+        vdd_bit: u8,
     ) -> Result<()> {
         let mut pwr = 0u8;
         if mode != PowerMode::Off {
@@ -1201,7 +1347,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 self.bus_on = true;
             }
             if self.quirks().contains(Quirks::DELAY_AFTER_POWER) {
-                hal.sleep(self.cfg.timeouts.delay_after_power).await;
+                wait::delay(hal, self.cfg.timeouts.delay_after_power).await;
             }
         }
         Ok(())
@@ -1239,7 +1385,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             timing = Timing::UhsSdr25;
         }
         let c2: HostControl2 = self.regs.read(regs::HOST_CONTROL2);
-        let c2 = c2.with(HostControl2::UHS_MODE, timing.uhs_mode().unwrap_or(0));
+        let c2 = c2.with(
+            HostControl2::UHS_MODE,
+            self.platform.uhs_mode(timing, self.actual_clock),
+        );
         self.regs.write(regs::HOST_CONTROL2, c2);
     }
 
@@ -1269,7 +1418,23 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// again. The caller owns `Ios` and changes one field at a time, as
     /// `mmc_set_clock`/`mmc_set_timing`/... do.
     #[allow(clippy::too_many_lines)]
-    pub async fn set_ios<H: Sleep + Diag>(&mut self, hal: &H, ios: Ios) -> Result<()> {
+    pub async fn set_ios<H: Sleep + Diag>(&mut self, hal: &H, ios: Ios) -> Result<()>
+    where
+        P: Platform<H>,
+    {
+        if ios.power_mode == PowerMode::Off {
+            self.retune = crate::card::retune::Schedule::default();
+        } else {
+            self.check_medium()?;
+        }
+        let r = P::ios(self, hal, ios).await;
+        self.gone_on(hal, r)
+    }
+
+    pub(crate) async fn standard_ios<H: Sleep + Diag>(&mut self, hal: &H, ios: Ios) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         let reinit_uhs = core::mem::take(&mut self.reinit_uhs);
         if self.is_dead() {
             return Err(Error::Gone);
@@ -1373,6 +1538,19 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         &mut self,
         hal: &H,
         v: SignalVoltage,
+    ) -> Result<()>
+    where
+        P: Platform<H>,
+    {
+        self.check_medium()?;
+        let r = P::voltage(self, hal, v).await;
+        self.gone_on(hal, r)
+    }
+
+    pub(crate) async fn standard_voltage<H: Sleep + Diag>(
+        &mut self,
+        hal: &H,
+        v: SignalVoltage,
     ) -> Result<()> {
         if self.info.version < regs::SPEC_300 {
             return Ok(());
@@ -1388,7 +1566,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 }
                 self.regs
                     .write(regs::HOST_CONTROL2, c2.without(HostControl2::VDD_180));
-                hal.sleep(self.cfg.timeouts.signal_voltage_settle).await;
+                wait::delay(hal, self.cfg.timeouts.signal_voltage_settle).await;
                 let c2: HostControl2 = self.regs.read(regs::HOST_CONTROL2);
                 if !c2.is_set(HostControl2::VDD_180) {
                     self.ios.signal_voltage = v;
@@ -1497,7 +1675,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `sdhci_abort_tuning`: reset the tuning bits, reset CMD/DAT, restore
     /// interrupts, and for CMD21 send CMD12 (`mmc_send_abort_tuning`,
     /// whose result Linux ignores).
-    async fn abort_tuning<H: Hal>(&mut self, hal: &H, op: u8) -> Result<()> {
+    async fn abort_tuning<H: Hal>(&mut self, hal: &H, op: u8) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         self.reset_tuning();
         self.reset_for(hal, ResetReason::TuningAbort).await?;
         self.end_tuning();
@@ -1517,7 +1698,10 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
     /// `Retries::tuning_loop` or a clear `TUNED_CLK` is
     /// `Fault::TuningFailed` ("Tuning failed, falling back to fixed
     /// sampling clock").
-    async fn execute_tuning_loop<H: Hal>(&mut self, hal: &H, op: u8) -> Result<()> {
+    async fn execute_tuning_loop<H: Hal>(&mut self, hal: &H, op: u8) -> Result<()>
+    where
+        P: Platform<H>,
+    {
         for _ in 0..self.cfg.retries.tuning_loop {
             if let Err(e) = self.send_tuning(hal, op).await {
                 if matches!(e, Error::Timeout { .. }) {
@@ -1526,7 +1710,7 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
                 return Err(e);
             }
             if op == opcode::SEND_TUNING_BLOCK && !self.cfg.timeouts.tuning_delay_cmd19.is_zero() {
-                hal.sleep(self.cfg.timeouts.tuning_delay_cmd19).await;
+                wait::delay(hal, self.cfg.timeouts.tuning_delay_cmd19).await;
             }
             let c2: HostControl2 = self.regs.read(regs::HOST_CONTROL2);
             if !c2.is_set(HostControl2::EXEC_TUNING) {
@@ -1540,13 +1724,28 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
         Err(Fault::TuningFailed.into())
     }
 
-    /// `sdhci_execute_tuning(mmc, opcode)`: tune for the current timing.
-    /// Needed for SDR104, DDR50, HS200, and SDR50 with `USE_SDR50_TUNING`;
-    /// other timings return `Ok(None)` at once; HS400 is `Invalid` ("HS400
-    /// tuning is done in HS200 mode"). Returns the re-tuning period in
-    /// seconds the caller should apply (`mmc->retune_period`, tuning mode
-    /// 1 only, disabled for HS400 tuning).
-    pub async fn execute_tuning<H: Hal>(&mut self, hal: &H, op: u8) -> Result<Option<u32>> {
+    /// Run the host's tuning protocol at the current timing. The scratch
+    /// buffer receives one tuning block on hosts with software tuning.
+    /// Returns the optional periodic re-tune interval in seconds.
+    pub async fn tune_card<H: Hal, S: DmaBuffer>(
+        &mut self,
+        hal: &H,
+        card: &crate::card::Card,
+        scratch: &mut S,
+    ) -> Result<Option<u32>>
+    where
+        P: Platform<H>,
+    {
+        self.request_retune();
+        let r = P::tune(self, hal, card, scratch).await;
+        let period = self.gone_on(hal, r)?;
+        self.retune.restart(hal.now(), period);
+        Ok(period)
+    }
+    pub(crate) async fn standard_tuning<H: Hal>(&mut self, hal: &H, op: u8) -> Result<Option<u32>>
+    where
+        P: Platform<H>,
+    {
         let hs400_tuning = core::mem::take(&mut self.hs400_tuning);
         let mut tuning_count = 0;
         if self.info.tuning_mode == regs::TUNING_MODE_1 {
@@ -1608,5 +1807,21 @@ impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
             Err(_) => Err(CmdError::Inhibited.into()),
         };
         self.gone_on(hal, r)
+    }
+}
+
+impl<M: Mmio, D: DmaBuffer> Controller<M, D> {
+    /// `sdhci_execute_tuning(mmc, opcode)`: tune for the current timing.
+    /// Needed for SDR104, DDR50, HS200, and SDR50 with `USE_SDR50_TUNING`;
+    /// other timings return `Ok(None)` at once; HS400 is `Invalid` ("HS400
+    /// tuning is done in HS200 mode"). Returns the re-tuning period in
+    /// seconds tracked by [`Self::retune_deadline`] (`mmc->retune_period`, tuning mode
+    /// 1 only, disabled for HS400 tuning).
+    pub async fn execute_tuning<H: Hal>(&mut self, hal: &H, op: u8) -> Result<Option<u32>> {
+        self.request_retune();
+        let r = self.standard_tuning(hal, op).await;
+        let period = self.gone_on(hal, r)?;
+        self.retune.restart(hal.now(), period);
+        Ok(period)
     }
 }

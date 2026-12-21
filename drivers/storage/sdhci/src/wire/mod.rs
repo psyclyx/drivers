@@ -17,10 +17,12 @@
 pub mod adma;
 pub mod cid;
 pub mod cmd;
+pub mod cqhci;
 pub mod csd;
 pub mod ext_csd;
 pub mod ocr;
 pub mod scr;
+pub mod tuning;
 
 pub use adma::{AdmaDesc, AdmaLayout, AdmaRules};
 pub use cid::{Cid, unstuff_bits};

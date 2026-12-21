@@ -16,8 +16,16 @@ model-of = "pure-sdhci"
 
 [dependencies]
 hw.workspace = true
+qcom-ice.workspace = true
+qcom-ice-model.workspace = true
+rpmb.workspace = true
+rpmb-model.workspace = true
 sim.workspace = true
 sdhci.workspace = true
+
+[dev-dependencies]
+qcom-hwkm.workspace = true
+qcom-hwkm-model.workspace = true
 
 [lints]
 workspace = true
