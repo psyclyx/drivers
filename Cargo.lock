@@ -5498,6 +5498,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-gsi"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dwc3",
+ "pure-dwc3-model",
+ "pure-dwc3-msm",
+ "pure-dwc3-msm-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-gsi-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-gsi-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-gsi",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-hwkm"
 version = "0.1.0"
 dependencies = [
