@@ -1,0 +1,31 @@
+[package]
+name = "pure-exynos-itmon"
+description = "Samsung Exynos ITMON v2 interconnect transaction monitor and AXI trace decoder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-or-later"
+repository.workspace = true
+
+[lib]
+name = "exynos_itmon"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+exynos-itmon-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

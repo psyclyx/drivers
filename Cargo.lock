@@ -894,6 +894,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-itmon"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-exynos-itmon-model",
+ "pure-hw",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-exynos-itmon-model"
+version = "0.1.0"
+dependencies = [
+ "pure-exynos-itmon",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-fastrpc"
 version = "0.1.0"
 dependencies = [

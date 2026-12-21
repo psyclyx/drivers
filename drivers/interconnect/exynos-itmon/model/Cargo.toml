@@ -1,0 +1,23 @@
+[package]
+name = "pure-exynos-itmon-model"
+description = "Device model for pure-exynos-itmon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_itmon_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-itmon"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+exynos-itmon.workspace = true
+
+[lints]
+workspace = true
