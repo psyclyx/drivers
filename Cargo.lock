@@ -428,6 +428,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-arm-memlat"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-arm-memlat-model",
+ "pure-arm-pmu",
+ "pure-arm-pmu-model",
+ "pure-clock",
+ "pure-clock-model",
+ "pure-gs-dvfs",
+ "pure-gs-dvfs-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-perf",
+ "pure-probe",
+ "pure-qcom-epss",
+ "pure-qcom-epss-model",
+ "pure-qcom-icc",
+ "pure-qcom-icc-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-arm-memlat-model"
+version = "0.1.0"
+dependencies = [
+ "pure-arm-memlat",
+ "pure-arm-pmu",
+ "pure-arm-pmu-model",
+ "pure-hw",
+ "pure-interconnect",
+ "pure-interconnect-model",
+ "pure-perf",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-arm-mpidr"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,43 @@
+[package]
+name = "pure-arm-memlat"
+description = "Arm memory latency monitor and devfreq clock and bandwidth governors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_memlat"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+clock.workspace = true
+perf.workspace = true
+interconnect.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+arm-memlat-model.workspace = true
+arm-pmu.workspace = true
+arm-pmu-model.workspace = true
+clock-model.workspace = true
+qcom-icc.workspace = true
+qcom-icc-model.workspace = true
+qcom-epss.workspace = true
+qcom-epss-model.workspace = true
+gs-dvfs.workspace = true
+gs-dvfs-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

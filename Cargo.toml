@@ -349,6 +349,8 @@ members = [
   "drivers/interconnect/google-booker/model",
   "drivers/perf/arm-pmu",
   "drivers/perf/arm-pmu/model",
+  "drivers/perf/arm-memlat",
+  "drivers/perf/arm-memlat/model",
   "drivers/interconnect/gs-ppc",
   "drivers/interconnect/gs-ppc/model",
   "drivers/edac/arm-ras",
@@ -744,6 +746,8 @@ google-booker = { package = "pure-google-booker", path = "drivers/interconnect/g
 google-booker-model = { package = "pure-google-booker-model", path = "drivers/interconnect/google-booker/model" }
 arm-pmu = { package = "pure-arm-pmu", path = "drivers/perf/arm-pmu" }
 arm-pmu-model = { package = "pure-arm-pmu-model", path = "drivers/perf/arm-pmu/model" }
+arm-memlat = { package = "pure-arm-memlat", path = "drivers/perf/arm-memlat" }
+arm-memlat-model = { package = "pure-arm-memlat-model", path = "drivers/perf/arm-memlat/model" }
 gs-ppc = { package = "pure-gs-ppc", path = "drivers/interconnect/gs-ppc" }
 gs-ppc-model = { package = "pure-gs-ppc-model", path = "drivers/interconnect/gs-ppc/model" }
 arm-ras = { package = "pure-arm-ras", path = "drivers/edac/arm-ras" }
