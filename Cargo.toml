@@ -299,6 +299,8 @@ members = [
   "drivers/display/exynos-dpp/model",
   "drivers/misc/at24",
   "drivers/misc/at24/model",
+  "drivers/power/rt6160",
+  "drivers/power/rt6160/model",
   "drivers/dma/pl330",
   "drivers/dma/pl330/model",
   "drivers/platform/lpass-lpi",
@@ -754,6 +756,8 @@ exynos-dpp = { package = "pure-exynos-dpp", path = "drivers/display/exynos-dpp" 
 exynos-dpp-model = { package = "pure-exynos-dpp-model", path = "drivers/display/exynos-dpp/model" }
 at24 = { package = "pure-at24", path = "drivers/misc/at24" }
 at24-model = { package = "pure-at24-model", path = "drivers/misc/at24/model" }
+rt6160 = { package = "pure-rt6160", path = "drivers/power/rt6160" }
+rt6160-model = { package = "pure-rt6160-model", path = "drivers/power/rt6160/model" }
 pl330 = { package = "pure-pl330", path = "drivers/dma/pl330" }
 pl330-model = { package = "pure-pl330-model", path = "drivers/dma/pl330/model" }
 lpass-lpi = { package = "pure-lpass-lpi", path = "drivers/platform/lpass-lpi" }
