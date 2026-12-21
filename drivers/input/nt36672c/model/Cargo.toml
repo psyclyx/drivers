@@ -1,0 +1,27 @@
+[package]
+name = "pure-nt36672c-model"
+description = "Device model for pure-nt36672c"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "nt36672c_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-nt36672c"
+
+[dependencies]
+sim.workspace = true
+hw.workspace = true
+spi.workspace = true
+spi-model.workspace = true
+
+[dev-dependencies]
+nt36672c.workspace = true
+
+[lints]
+workspace = true

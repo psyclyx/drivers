@@ -259,6 +259,8 @@ members = [
   "drivers/platform/qcom-geni/model",
   "drivers/platform/exynos-usi",
   "drivers/platform/exynos-usi/model",
+  "drivers/input/nt36672c",
+  "drivers/input/nt36672c/model",
   "drivers/input/ili7807s",
   "drivers/input/ili7807s/model",
   "drivers/display/qcom-dsi",
@@ -628,6 +630,8 @@ qcom-geni = { package = "pure-qcom-geni", path = "drivers/platform/qcom-geni" }
 qcom-geni-model = { package = "pure-qcom-geni-model", path = "drivers/platform/qcom-geni/model" }
 exynos-usi = { package = "pure-exynos-usi", path = "drivers/platform/exynos-usi" }
 exynos-usi-model = { package = "pure-exynos-usi-model", path = "drivers/platform/exynos-usi/model" }
+nt36672c = { package = "pure-nt36672c", path = "drivers/input/nt36672c" }
+nt36672c-model = { package = "pure-nt36672c-model", path = "drivers/input/nt36672c/model" }
 ili7807s = { package = "pure-ili7807s", path = "drivers/input/ili7807s" }
 ili7807s-model = { package = "pure-ili7807s-model", path = "drivers/input/ili7807s/model" }
 qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }

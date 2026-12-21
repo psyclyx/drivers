@@ -2410,6 +2410,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-nt36672c"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-nt36672c-model",
+ "pure-probe",
+ "pure-qcom-geni",
+ "pure-qcom-geni-model",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+ "pure-touch",
+]
+
+[[package]]
+name = "pure-nt36672c-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-nt36672c",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
 name = "pure-nvme"
 version = "0.1.0"
 dependencies = [
