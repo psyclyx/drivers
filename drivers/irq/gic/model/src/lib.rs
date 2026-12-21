@@ -85,6 +85,7 @@ fn irouter_at(off: usize) -> Option<(usize, bool)> {
         .filter(|a| a.row == gicd::IROUTER.offset)
         .map(|a| (a.index, a.byte >= 4))
 }
+use gic::partition::Cpu as Affinity;
 use gic::wire::affinity::sgi1r_targets;
 use hw::Instant;
 use sim::regfile::DwordRegs;
@@ -120,7 +121,8 @@ pub enum Version {
 pub struct ModelConfig {
     /// Architecture.
     pub version: Version,
-    /// Processing elements (1..=8). PE `n` has affinity `n` (Aff0).
+    /// Processing elements (1..=8). PE `n` defaults to affinity `n`
+    /// (Aff0). See [`GicModel::with_affinities`] for clustered CPUs.
     pub cpus: usize,
     /// `GICD_TYPER.ITLinesNumber`: `32 × (n + 1)` interrupt lines.
     pub it_lines: u32,
@@ -187,6 +189,9 @@ pub enum Fault {
     RwpStuck,
     /// The redistributor of this PE never wakes (`ChildrenAsleep` stays set).
     WakerStuck(usize),
+    /// Ignore writes to ProcessorSleep without interrupting an ongoing
+    /// power transition. A powered PE then reports no writable PM control.
+    WakerReadOnly(usize),
     /// `ICC_SRE_EL1.SRE` cannot be set (disabled at EL2).
     SreLocked,
     /// This PPI's trigger is fixed (a secure or hard-wired interrupt).
@@ -217,6 +222,7 @@ struct Cpu {
     private: [Irq; 32],
     // GICv3 redistributor.
     waker_sleep: bool,
+    waker_read_only: bool,
     waker_settle: Option<Instant>,
     rd_rwp_until: Instant,
     // CPU interface.
@@ -244,6 +250,7 @@ pub struct GicModel {
     irouter: Vec<u64>,
     itargets: Vec<u8>,
     cpus: Vec<Cpu>,
+    affinities: Vec<Affinity>,
     current: usize,
     rwp_stuck: bool,
     waker_stuck: Vec<bool>,
@@ -266,6 +273,7 @@ impl GicModel {
         let mut cpus = vec![
             Cpu {
                 waker_sleep: true,
+                waker_read_only: false,
                 ..Cpu::default()
             };
             cfg.cpus
@@ -284,6 +292,9 @@ impl GicModel {
             irouter: vec![0; lines - 32],
             itargets: vec![0; lines - 32],
             cpus,
+            affinities: (0..cfg.cpus)
+                .map(|cpu| Affinity::from_mpidr(cpu as u64))
+                .collect(),
             current: 0,
             rwp_stuck: false,
             waker_stuck: vec![false; cfg.cpus],
@@ -294,6 +305,23 @@ impl GicModel {
             acks: 0,
         }
     }
+    /// Build a GICv3 with one routing affinity per PE in redistributor order.
+    /// PE numbers still index the model's line and CPU-interface methods.
+    /// Reject missing, extra or duplicated identities.
+    #[must_use]
+    pub fn with_affinities(cfg: ModelConfig, cpus: &[Affinity]) -> Option<Self> {
+        if cfg.version != Version::V3
+            || cpus.len() != cfg.cpus
+            || !(1..=8).contains(&cfg.cpus)
+            || cpus.iter().enumerate().any(|(i, a)| cpus[..i].contains(a))
+        {
+            return None;
+        }
+        let mut model = Self::new(cfg);
+        model.affinities.copy_from_slice(cpus);
+        Some(model)
+    }
+
     /// The configuration.
     #[must_use]
     pub fn config(&self) -> &ModelConfig {
@@ -304,6 +332,7 @@ impl GicModel {
         match fault {
             Fault::RwpStuck => self.rwp_stuck = true,
             Fault::WakerStuck(c) => self.waker_stuck[c] = true,
+            Fault::WakerReadOnly(c) => self.cpus[c].waker_read_only = true,
             Fault::SreLocked => self.sre_locked = true,
             Fault::FixedPpiConfig(i) => self.fixed_ppi.push(i),
         }
@@ -444,7 +473,7 @@ impl GicModel {
                 // 1-of-N: the lowest-numbered PE with Group 1 on.
                 (0..self.cfg.cpus).find(|&c| self.cpus[c].igrpen1) == Some(cpu)
             } else {
-                r & 0xff_00ff_ffff == cpu as u64
+                r & 0xff_00ff_ffff == self.affinities[cpu].affinity()
             }
         } else {
             self.itargets[spi] & (1 << cpu) != 0
@@ -818,7 +847,7 @@ impl GicModel {
                 let last = cpu + 1 == self.cfg.cpus;
                 ((cpu as u32) << 8) | (u32::from(last) << 4)
             }
-            o if o == gicr::TYPER.offset + 4 => cpu as u32, // Affinity: Aff0 = PE number.
+            o if o == gicr::TYPER.offset + 4 => self.affinities[cpu].packed(),
             o if o == gicr::WAKER.offset => {
                 let asleep = self.children_asleep(cpu);
                 (u32::from(c.waker_sleep) << 1) | (u32::from(asleep) << 2)
@@ -845,7 +874,7 @@ impl GicModel {
             o if o == gicr::WAKER.offset => {
                 let sleep = value & (1 << 1) != 0;
                 let c = &mut self.cpus[cpu];
-                if sleep != c.waker_sleep {
+                if !c.waker_read_only && sleep != c.waker_sleep {
                     c.waker_sleep = sleep;
                     c.waker_settle = Some(self.now + self.cfg.waker_delay);
                 }
@@ -984,9 +1013,7 @@ impl GicModel {
         let mut targets = Vec::new();
         sgi1r_targets(v, |aff| targets.push(aff));
         for aff in targets {
-            if let Ok(c) = usize::try_from(aff)
-                && c < self.cfg.cpus
-            {
+            if let Some(c) = self.affinities.iter().position(|a| a.affinity() == aff) {
                 self.raise_sgi(c, intid, cpu);
             }
         }

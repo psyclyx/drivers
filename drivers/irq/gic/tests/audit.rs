@@ -61,6 +61,7 @@ fn up<M: Mmio>(sim: &S, m: &M) -> Result<Up> {
     dist.enable(SPI)?;
     sim.run_within(ms(10), dist.route(sim, SPI, aff(1)))
         .expect("hung")?;
+    dist.pending_spis(&mut [0; 1])?;
     let stuck = rd.set_trigger(PPI, Trigger::Level)?;
     rd.enable(PPI)?;
     Ok((

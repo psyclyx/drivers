@@ -318,3 +318,28 @@ fn stop_puts_the_redistributor_to_sleep() {
     );
     w.sim.run(w.rd.wake(&w.sim)).unwrap();
 }
+
+#[test]
+fn pending_snapshot_preserves_masked_interrupts() {
+    let w = world(ModelConfig {
+        it_lines: 31,
+        ..ModelConfig::default()
+    });
+    for id in (32..64).chain([64, 991, 992, 1019]) {
+        w.dist.set_pending(id, true).unwrap();
+    }
+    let mut words = [0x55; 32];
+    assert_eq!(w.dist.pending_spis(&mut []), Ok(0));
+    assert_eq!(w.dist.pending_spis(&mut words[..30]), Ok(30));
+    assert_eq!(words[0], u32::MAX);
+    assert_eq!(words[1], 1);
+    assert!(words[2..29].iter().all(|v| *v == 0));
+    assert_eq!(words[29], 1 << 31);
+    assert_eq!(words[30], 0x55);
+    assert_eq!(w.dist.pending_spis(&mut words), Ok(31));
+    assert_eq!(words[30], 1 | (1 << 27));
+    assert_eq!(words[31], 0x55);
+    for id in (32..64).chain([64, 991, 992, 1019]) {
+        assert_eq!(w.dist.is_pending(id), Ok(true));
+    }
+}

@@ -28,10 +28,14 @@ hw::errors! {
         /// read-back mismatch, `-EINVAL`). PPIs are reported as a warning, as
         /// Linux does ("PPI INTID%ld is secure or misconfigured").
         TriggerNotAccepted { intid: u32 } => "INTID {intid}: ICFGR write did not stick",
+        /// A mask, route or unmask write failed during `gic_set_affinity`.
+        RouteNotAccepted { intid: u32 } => "INTID {intid}: routing change did not stick",
         /// An SGI number above 15 (`gic_ipi_send_mask`: `WARN_ON(d->hwirq >= 16)`).
         NotSgi { intid: u32 } => "INTID {intid} is not an SGI",
         /// Routing an SGI/PPI (`gic_set_affinity` on an rdist interrupt, `-EINVAL`).
         NotRoutable { intid: u32 } => "INTID {intid} is private to a PE",
+        /// Not a PPI or EPPI, or empty or ambiguous CPU ownership.
+        Partition { intid:u32 } => "invalid partition of INTID {intid}",
     }
     /// What this driver does not implement or the hardware does not offer.
     pub enum Unsupported {
@@ -74,6 +78,7 @@ mod tests {
             Invalid::NotHere { intid: 1 },
             Invalid::Trigger { intid: 1 },
             Invalid::TriggerNotAccepted { intid: 1 },
+            Invalid::RouteNotAccepted { intid: 1 },
             Invalid::NotSgi { intid: 1 },
             Invalid::NotRoutable { intid: 1 },
         ] {

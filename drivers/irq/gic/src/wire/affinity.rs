@@ -4,18 +4,8 @@
 
 use crate::regs::Sgi1r;
 
-/// `MPIDR_AFFINITY_LEVEL(mpidr, level)`: Aff0..Aff2 at bits 0, 8, 16 and
-/// Aff3 at bit 32.
-#[must_use]
-pub const fn mpidr_level(mpidr: u64, level: u32) -> u64 {
-    let shift = match level {
-        0 => 0,
-        1 => 8,
-        2 => 16,
-        _ => 32,
-    };
-    (mpidr >> shift) & 0xff
-}
+use arm_mpidr::Cpu;
+pub use arm_mpidr::mpidr_level;
 
 /// `gic_cpu_to_affinity`: the affinity in `GICD_IROUTER` layout
 /// (Aff3 at 32, Aff2 at 16, Aff1 at 8, Aff0 at 0). With the ASR8601
@@ -27,20 +17,14 @@ pub const fn cpu_to_affinity(mpidr: u64, asr8601: bool) -> u64 {
     } else {
         mpidr
     };
-    (mpidr_level(mpidr, 3) << 32)
-        | (mpidr_level(mpidr, 2) << 16)
-        | (mpidr_level(mpidr, 1) << 8)
-        | mpidr_level(mpidr, 0)
+    Cpu::from_mpidr(mpidr).affinity()
 }
 
 /// `__gic_populate_rdist`: the 32-bit value `GICR_TYPER[63:32]` holds for
 /// the PE with routing affinity `aff` (Aff3.Aff2.Aff1.Aff0, a byte each).
 #[must_use]
 pub const fn typer_affinity(aff: u64) -> u32 {
-    ((mpidr_level(aff, 3) << 24)
-        | (mpidr_level(aff, 2) << 16)
-        | (mpidr_level(aff, 1) << 8)
-        | mpidr_level(aff, 0)) as u32
+    Cpu::from_mpidr(aff).packed()
 }
 
 /// `MPIDR_RS`: the range selector, Aff0 bits 7:4.

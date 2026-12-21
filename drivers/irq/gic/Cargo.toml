@@ -15,6 +15,7 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+arm-mpidr.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

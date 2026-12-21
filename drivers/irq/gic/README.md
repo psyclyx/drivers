@@ -96,17 +96,45 @@ for every interrupt bank; every row `unordered` except GICv2's `SOFTINT`,
 which publishes the sender's stores to the target CPU); the model takes
 its single-register offsets and the interrupt-bank ranges (`regs::bank`) from them.
 
-Control future sizes (`tests/send.rs`, `Send` when the register type is
-`Send + Sync`): redistributor `wake` 376 bytes, `init` and `mask` 424.
+For CPU power-down, stop the CPU interface and disable all interrupt
+groups before calling `sleep`. Both `sleep` and `wake` finish any pending
+`GICR_WAKER` handshake before reversing `ProcessorSleep`. A cancelled sleep
+can therefore be followed by `wake` on failed entry. Resume the CPU
+interface only after `wake` succeeds. A read-only `ProcessorSleep` returns
+`Ok(false)` from `sleep` after any pending wake. Each direction uses
+its own `Timeouts::waker` bound.
+
+Serialize a `Distributor::route` request for its INTID until it completes
+or is dropped, keeping the distributor mapped. On cancellation or timeout
+before the `IROUTER` write, ordered `ISENABLER` readback confirms the
+temporary disable at the distributor before restoring the prior enable.
+An initially masked interrupt stays masked. Abort leaves the destination
+unchanged and gives no guarantee of CPU-interface quiescence. A completed
+reroute waits for `RWP` to clear even for an earlier `mask_nowait`,
+then verifies the new destination before unmasking. A partially changed
+destination must read back as restored before the old route can be enabled.
+If recovery writes fail, query `routing` and `is_enabled` before retrying.
+A dropped future cannot report a failed restore. Use ordered Device-nGnRE
+or stronger MMIO and the platform's required barriers. See
+[Arm IHI 0069G](https://www.scs.stanford.edu/~zyedidia/docs/arm/gic_v3.pdf),
+section 12.1.3, `GICD_CTLR.RWP` and `GICR_WAKER`.
+
+The control futures are `Send` with `Send + Sync` registers. In
+`tests/send.rs` distributor `route` uses 456 bytes, redistributor `wake`
+and `sleep` 440 each, `init` and `mask` 424 each. Local partition `enable`
+and `mask` use 480 and 448 bytes.
 
 The model (`drivers/irq/gic/model`) is a GICv3 distributor with per-PE
 redistributor frames and a system-register CPU interface reached through
 `ModelCpuIf`, and a GICv2 with banked registers and an MMIO CPU interface.
+`GicModel::with_affinities` assigns the four affinity fields per PE so
+frame discovery, PPI partitions, SPI routing and SGI delivery can all be
+tested on clustered CPUs.
 It signals the highest-priority pending interrupt under the priority mask
 and running priority, keeps level interrupts pending while their line is
 high, models EOI mode 0 and 1, the non-secure priority views, RWP and
 WAKER settling in virtual time (the model catches up with `sim::catch_up` at every access), and
-injects stuck RWP, a redistributor that never wakes, a locked `SRE`, a
+injects stuck RWP, stuck or read-only `GICR_WAKER`, a locked `SRE`, a
 fixed PPI configuration and a vanished GIC. It decodes the interrupt banks
 (`IGROUPR` … `ICFGR`, GICv2 `ITARGETSR`, `IROUTER`) with `hw::regmap::lookup`
 over the driver's `GICD` / `GICV2_DIST` maps, so bank sizes and strides are
@@ -123,11 +151,12 @@ the maps' `array(count, stride)` rows; its behaviour is written independently.
 | `Distributor`, `Redistributor`, `CpuInterface` bring-up | T2 | register order of `gic_dist_init` (disable, Group 1, level, priority, deactivate, disable, enable `ARE_NS\|G1A\|G1`, route every SPI) and of the redistributor (wake, Group 1, priorities); the system-register write sequence of `gic_enable_sre` + `gic_has_group0` + `gic_cpu_sys_reg_init` for 5 and 8 priority bits and both EOI modes; security-enabled priority shifting delivering at the right CPU priority; the RK3399 DS workaround; redistributor search by affinity, stride, `Last`, single regions |
 | Delivery | T2 | a level timer PPI taken once per assertion and again while still high; edge SPIs latched and taken in priority then INTID order; preemption by a higher priority; the priority mask; split EOI (priority drop at ack, deactivation at EOI) and `deactivate_unhandled`; SPI routing to a second PE with the mask/`IROUTER`/unmask order; SGIs to another PE and to both; the 2941627 decision; proptest `delivery_is_ordered_and_exactly_once` (random SPI sets and priorities, both EOI modes) |
 | GICv2 | T2 | `gic_dist_init` order, `ITARGETSR` replication, timer PPI, self-SGI with source CPU, targeted SGI, SPI targeted at CPU 1 only, `EOImodeNS`, `gic_cpu_if_down`, the EMEV2 read-modify-write |
+| Interrupted transitions | T2 | Cancelled CPU power transitions in both directions, read-only control, aborted SPI reroutes with a pending edge, outstanding masks, lost writes and failed partial route repair |
 | Fault handling | T2 | RWP stuck (distributor and redistributor) → `Timeout { waiting_for: DistRwp / RedistRwp }` at the bound; a redistributor that never wakes → `RedistWake`, reported as a `Waited` event; `mask_nowait` returns at once with RWP stuck and only `wait_rwp` times out; MSM8996 never touches `GICR_WAKER`; `SRE` locked → `Unsupported::SreDisabled`; a fixed PPI → `Ok(false)` as Linux warns; a GICv2 where a GICv3 was expected → `NotGicV3`; vanished before and after attach → `Gone`; Cavium never reads `TYPER2`; `nASSGIreq` set where offered |
 | Audits (`tests/audit.rs`) | T2 | `probe::audit::fences` and `audit::sync` clean against `GICD`, `GICR` and `GICV2_DIST` over GICv3 bring-up and a GICv2 SGI sent after a DMA write (the `SOFTINT` fence); surprise removal (`probe::Faulty` + `GoneAfter`) at every access of GICv3 bring-up on PE 1 (the redistributor walk steps a frame) and of GICv2 bring-up, plus a proptest over a GIC with 1020 SPIs: always `Error::Gone` (never a timeout, "no redistributor", a refused trigger or an all-ones `GICD_TYPER` taken for 1020 SPIs), `Ok` only when nothing but trailing writes was lost |
 | Whole stack | T2+ | `gic_wasm_demo` under `wasmtime` (two PEs, PPI, routed SPI, SGI, then GICv2); `boot-qemu` `gic_timer_irq` on QEMU 11.1.2 `virt,gic-version=3` and `gic-version=2`: Linux's bring-up, the virtual timer's PPI 27 raised by `pure-arm-timer` and acknowledged ~1.1 ms after arming, an SGI to self, a software-pended SPI, each EOId, the timer line dropping once masked |
 
-`scripts/kani.sh -p pure-gic`: 6 harnesses, 0 failures. 55 driver tests
+`scripts/kani.sh -p pure-gic`: 7 harnesses, 0 failures. 68 driver tests
 (unit, scenario/fault, audit, property and `Send`) plus 5 in the model. Miri runs the
 unit tests clean (`MIRIFLAGS=-Zmiri-disable-isolation miri test -p pure-gic
 --lib`; proptest's failure persistence needs `getcwd`). The `no_std`,
@@ -165,6 +194,22 @@ Linux follows with one. Take the INTIDs from firmware with
 `wire::intid::from_dt`; the arch timer's PPIs come from
 `arm_timer::Ppis`.
 
+For private interrupts shared by multiple clients, supply the disjoint
+CPU affinities from firmware to [`partition::Partitions`](src/partition.rs).
+Each entry holds its own client and trigger. `bind` checks the cached
+redistributor affinity once. An unassigned CPU has no local binding.
+`Local::enable` waits for the mask, verifies the trigger and enables
+only this PE. A fixed trigger that disagrees with the request leaves
+the line masked. Call `dispatch` with the acknowledged INTID, drain
+the selected source and complete EOI. See the
+[PMU test](../../perf/arm-pmu/tests/ppi.rs) and the Linux
+[per-CPU interrupt domain](https://github.com/LineageOS/android_kernel_oneplus_sm4350/blob/98a38783f42f5588bf00cd933e299aedc589bc10/drivers/irqchip/irq-partition-percpu.c).
+
+For early wake diagnostics such as `exynos_show_wakeup_reason`, use
+`Distributor::pending_spis` with the caller's word count. The capture
+starts at GICD_ISPENDR1, skips private interrupts and samples masked
+lines without acknowledging them. The last word excludes reserved INTIDs.
+
 ## Known gaps
 
 * The model decodes the per-interrupt bank ranges (`0x080..=0x3ff`, ...)
@@ -175,8 +220,8 @@ Linux follows with one. Take the INTIDs from firmware with
 * NVIDIA T241-FABRIC-4: the quirk is matched but the per-chip alias frames
   for SPI state reads are not implemented; a T241 caller must not rely on
   `is_pending`/`is_active` for SPIs.
-* ACPI table parsing (MADT GICC/GICR entries) and `gic_populate_ppi_partitions`
-  are the caller's; `rdist::find` takes the region the caller found.
+* The caller parses ACPI tables or resolves firmware CPU references.
+  `rdist::find` takes the region the caller found.
 * GICv2: no cascaded secondary GICs, no non-banked ("frankengic") per-CPU
   offsets, no `gic_check_eoimode`'s 64 KiB-aliased region detection (the
   caller passes the region size), no CPU migration (`gic_migrate_target`).

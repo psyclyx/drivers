@@ -150,61 +150,70 @@ impl<M: Mmio> Redistributor<M> {
         Ok(())
     }
 
-    /// `gic_enable_redist(true)`: clear `ProcessorSleep`, wait for
-    /// `ChildrenAsleep` to clear. A no-op with the MSM8996 quirk.
-    ///
-    /// Linux logs "redistributor failed to wakeup..." on a timeout; here
-    /// the wait's own `Event::Waited` reports it.
-    pub async fn wake<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
-        if self.cfg.quirks.contains(Quirks::GICR_WAKER_MSM8996) {
-            return Ok(());
+    fn waker(&self) -> Result<GicrWaker> {
+        let value = self.regs.read(gicr::WAKER);
+        if value.0 == u32::MAX {
+            return Err(Error::Gone);
         }
-        self.regs
-            .modify(gicr::WAKER, |w| w.without(GicrWaker::PROCESSOR_SLEEP));
-        let bound = self.cfg.timeouts.waker;
-        let waker = GicrWaker::CHILDREN_ASLEEP;
-        wait::bit(
+        Ok(value)
+    }
+
+    async fn children<H: Sleep + Diag + ?Sized>(&self, hal: &H, sleep: bool) -> Result<GicrWaker> {
+        Ok(wait::bit(
             hal,
-            Wait::RedistWake,
+            if sleep {
+                Wait::RedistSleep
+            } else {
+                Wait::RedistWake
+            },
             &self.regs,
             gicr::WAKER,
-            waker,
-            false,
-            bound,
+            GicrWaker::CHILDREN_ASLEEP,
+            sleep,
+            self.cfg.timeouts.waker,
         )
-        .await?;
+        .await?)
+    }
+
+    // Arm IHI 0069, GICR_WAKER. On failed powerdown, clearing
+    // ProcessorSleep before ChildrenAsleep reaches one is unpredictable.
+    // The request and acknowledgement live in hardware, including after a
+    // cancelled wait. Finish either direction before reversing it.
+    async fn transition<H: Sleep + Diag + ?Sized>(&self, hal: &H, sleep: bool) -> Result<bool> {
+        if self.cfg.quirks.contains(Quirks::GICR_WAKER_MSM8996) {
+            return Ok(false);
+        }
+        let mut value = self.waker()?;
+        let requested = value.is_set(GicrWaker::PROCESSOR_SLEEP);
+        if requested != sleep {
+            if value.is_set(GicrWaker::CHILDREN_ASLEEP) != requested {
+                value = self.children(hal, requested).await?;
+            }
+            self.regs.write(
+                gicr::WAKER,
+                value.with(GicrWaker::PROCESSOR_SLEEP, u32::from(sleep)),
+            );
+            if sleep && !self.waker()?.is_set(GicrWaker::PROCESSOR_SLEEP) {
+                return Ok(false);
+            }
+        }
+        self.children(hal, sleep).await?;
+        Ok(true)
+    }
+
+    /// `gic_enable_redist(true)`. Finish any interrupted sleep, clear
+    /// `ProcessorSleep` and wait for `ChildrenAsleep` to clear. A no-op
+    /// with the MSM8996 quirk. Restore the CPU interface only on success.
+    pub async fn wake<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<()> {
+        self.transition(hal, false).await?;
         Ok(())
     }
 
-    /// `gic_enable_redist(false)`: set `ProcessorSleep`; if it sticks, wait
-    /// for `ChildrenAsleep`. `Ok(false)` when the bit does not stick ("No
-    /// PM support in this redistributor").
+    /// `gic_enable_redist(false)`. Disable CPU-interface interrupt groups
+    /// first. Finish any interrupted wake, set `ProcessorSleep` and wait
+    /// for `ChildrenAsleep`. `Ok(false)` indicates no writable PM control.
     pub async fn sleep<H: Sleep + Diag + ?Sized>(&self, hal: &H) -> Result<bool> {
-        if self.cfg.quirks.contains(Quirks::GICR_WAKER_MSM8996) {
-            return Ok(false);
-        }
-        self.regs
-            .modify(gicr::WAKER, |w| w.with(GicrWaker::PROCESSOR_SLEEP, 1));
-        if !self
-            .regs
-            .read(gicr::WAKER)
-            .is_set(GicrWaker::PROCESSOR_SLEEP)
-        {
-            return Ok(false);
-        }
-        let bound = self.cfg.timeouts.waker;
-        let waker = GicrWaker::CHILDREN_ASLEEP;
-        wait::bit(
-            hal,
-            Wait::RedistSleep,
-            &self.regs,
-            gicr::WAKER,
-            waker,
-            true,
-            bound,
-        )
-        .await?;
-        Ok(true)
+        self.transition(hal, true).await
     }
 
     /// `gic_cpu_init`, the redistributor half: every SGI and PPI

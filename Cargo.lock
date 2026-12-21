@@ -998,6 +998,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "pure-arm-mpidr",
  "pure-gic-model",
  "pure-hw",
  "pure-probe",

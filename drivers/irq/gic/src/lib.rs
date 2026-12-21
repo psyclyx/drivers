@@ -24,6 +24,7 @@
 //! | [`quirks`] | `gic_quirks[]` of both drivers as data, the [`Quirks`] set |
 //! | [`ctrl`] | [`Config`], [`Timeouts`] |
 //! | [`dist`] | the GICv3 [`Distributor`] |
+//! | [`partition`] | private interrupts shared by disjoint sets of PEs |
 //! | [`rdist`] | [`rdist::find`] and the [`Redistributor`] |
 //! | [`cpuif`] | the GICv3 [`CpuInterface`]: acknowledge, EOI, SGIs |
 //! | [`v2`] | the GICv2 [`v2::Distributor`] and [`v2::CpuInterface`] |
@@ -98,6 +99,7 @@ pub mod cpuif;
 pub mod ctrl;
 pub mod dist;
 pub mod error;
+pub mod partition;
 pub mod quirks;
 pub mod rdist;
 pub mod regs;

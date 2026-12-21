@@ -11,6 +11,7 @@
 //! | [`Distributor::set_trigger`] | `gic_set_type` |
 //! | [`Distributor::set_priority`] | `gic_irq_set_prio` |
 //! | [`Distributor::route`] | `gic_set_affinity` |
+//! | [`Distributor::pending_spis`] | exynos_show_wakeup_reason (early wakeup) |
 //! | [`Distributor::set_pending`] / [`set_active`](Distributor::set_active) | `gic_irq_set_irqchip_state` |
 //!
 //! Everything here that changes a register is `&self`: the distributor
@@ -24,13 +25,58 @@ use crate::ctrl::{Config, RwpPending};
 use crate::error::{Error, Invalid, Result, Unsupported, Wait};
 use crate::quirks::Quirks;
 use crate::regs::{
-    GicdCtlr, GicdTyper, GicdTyper2, Iidr, PIDR2_ARCH_GICV3, PIDR2_ARCH_GICV4, PIDR2_ARCH_MASK,
-    bank, espi, gicd,
+    GicdCtlr, GicdTyper, GicdTyper2, Iidr, Irouter, PIDR2_ARCH_GICV3, PIDR2_ARCH_GICV4,
+    PIDR2_ARCH_MASK, bank, espi, gicd,
 };
 use crate::wire::intid::{
-    Bank, ESPI_BASE_INTID, Trigger, dist_has, espi_nr, id_nr, line_nr, locate, router_reg,
+    Bank, ESPI_BASE_INTID, Trigger, bit_reg, dist_has, espi_nr, id_nr, line_nr, locate, router_reg,
 };
 use crate::wire::prio::{Priorities, repeat_byte};
+
+// Before the only await, the destination is unchanged. Reading the
+// enable back orders ICENABLER before a compensating ISENABLER even
+// on an aborted wait (Arm IHI 0069G section 12.1.3). Only a change to IROUTER
+// relies on the disable having propagated to the other GIC components.
+struct RestoreEnable<'a, M: Mmio> {
+    regs: &'a M,
+    offset: usize,
+    bit: u32,
+    armed: bool,
+}
+
+impl<M: Mmio> RestoreEnable<'_, M> {
+    fn enabled(&self) -> Result<bool> {
+        let word = self.regs.read32(self.offset);
+        // Every bit could be set. CTLR has reserved bits.
+        if word == u32::MAX && self.regs.read(gicd::CTLR).is_all_ones() {
+            return Err(Error::Gone);
+        }
+        Ok(word & self.bit != 0)
+    }
+
+    fn restore(&mut self) -> Result<bool> {
+        if core::mem::take(&mut self.armed) && !self.enabled()? {
+            self.regs.write32(self.offset, self.bit);
+            return self.enabled();
+        }
+        Ok(true)
+    }
+}
+
+impl<M: Mmio> Drop for RestoreEnable<'_, M> {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
+// The affinity fields do not select a target in 1-of-N mode.
+fn destination(route: u64) -> u64 {
+    if Irouter(route).is_set(Irouter::IRM) {
+        Irouter::IRM.mask()
+    } else {
+        crate::wire::affinity::cpu_to_affinity(route, false)
+    }
+}
 
 /// The distributor.
 #[derive(Debug)]
@@ -320,8 +366,15 @@ impl<M: Mmio> Distributor<M> {
 
     /// `gic_set_affinity`: route the SPI to `affinity` (IROUTER layout,
     /// [`cpu_to_affinity`](crate::wire::affinity::cpu_to_affinity)). An
-    /// enabled interrupt is masked (waiting for `RWP`) around the write
-    /// and unmasked after, as Linux does.
+    /// enabled interrupt is masked around the write, as Linux does.
+    /// Wait for `RWP` even after a preceding `mask_nowait`.
+    ///
+    /// Serialize this INTID through completion or drop. Dropping during the
+    /// wait leaves the destination untouched and restores an initial enable
+    /// by ordered distributor readback. No CPU-interface quiescence is
+    /// implied on abort. Check `is_enabled` after abort on a faulty bus.
+    /// A refused route is rolled back before unmasking. Failed rollback
+    /// or a refused enable leaves the interrupt masked.
     pub async fn route<H: Sleep + Diag + ?Sized>(
         &self,
         hal: &H,
@@ -329,14 +382,42 @@ impl<M: Mmio> Distributor<M> {
         affinity: u64,
     ) -> Result<()> {
         let (b, i) = self.slot(intid)?;
-        let enabled = banks::peek(&self.regs, b, bank::ISENABLER, i);
-        if enabled {
-            self.mask(hal, intid).await?;
+        let (offset, bit) = bit_reg(b.offset(bank::ISENABLER), i);
+        let mut restore = RestoreEnable {
+            regs: &self.regs,
+            offset,
+            bit,
+            armed: false,
+        };
+        restore.armed = restore.enabled()?;
+        if restore.armed {
+            banks::poke(&self.regs, b, bank::ICENABLER, i);
         }
-        self.regs
-            .write64(router_reg(b.offset(gicd::IROUTER.offset), i), affinity);
-        if enabled {
-            banks::poke(&self.regs, b, bank::ISENABLER, i);
+        self.rwp(hal).await?;
+        let refused = Invalid::RouteNotAccepted { intid };
+        if restore.enabled()? {
+            return Err(refused.into());
+        }
+
+        let prior = self.routing(intid)?;
+        let router = router_reg(b.offset(gicd::IROUTER.offset), i);
+        let enabled = core::mem::take(&mut restore.armed);
+        self.regs.write64(router, affinity);
+        let actual = destination(self.routing(intid)?);
+        if actual != destination(affinity) {
+            // A split MMIO write may have changed just one half.
+            if actual != destination(prior) {
+                self.regs.write64(router, prior);
+                if destination(self.routing(intid)?) != destination(prior) {
+                    return Err(refused.into());
+                }
+            }
+            restore.armed = enabled;
+            return Err(refused.into());
+        }
+        restore.armed = enabled;
+        if !restore.restore()? {
+            return Err(refused.into());
         }
         Ok(())
     }
@@ -368,6 +449,27 @@ impl<M: Mmio> Distributor<M> {
     pub fn is_pending(&self, intid: u32) -> Result<bool> {
         let (b, i) = self.slot(intid)?;
         Ok(banks::peek(&self.regs, b, bank::ISPENDR, i))
+    }
+
+    /// Sample pending ordinary SPIs, including masked lines, on e.g. an
+    /// aborted suspend. Word zero of the result is GICD_ISPENDR1 (INTIDs
+    /// 32..63). Read each bank once without acknowledging any interrupt.
+    ///
+    /// Returns the number of words filled, limited by the implemented range
+    /// and the caller's buffer. Banks can change between reads. Discard
+    /// the result on removal. Private and extended interrupts are excluded.
+    pub fn pending_spis(&self, words: &mut [u32]) -> Result<usize> {
+        let lines = self.line_nr() - 32;
+        let count = words.len().min(lines.div_ceil(32) as usize);
+        for (index, word) in words[..count].iter_mut().enumerate() {
+            let valid = (lines - index as u32 * 32).min(32);
+            *word = self.regs.read(gicd::ISPENDR.at(index + 1, 4)) & (u32::MAX >> (32 - valid));
+        }
+        // All 32 interrupts in a word can legitimately be pending.
+        if count != 0 && self.regs.read(gicd::TYPER).is_all_ones() {
+            return Err(Error::Gone);
+        }
+        Ok(count)
     }
     /// `gic_irq_set_irqchip_state(IRQCHIP_STATE_ACTIVE)`, with the read-back
     /// Linux forces after setting the active state. Clearing it is also the

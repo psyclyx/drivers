@@ -156,3 +156,39 @@ fn priorities() {
     assert_eq!(pr.irq == 0xc0, !(g && !ds));
     assert!(pr.nmi < pr.irq);
 }
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn ppi_owner() {
+    use crate::partition::{Cpu, Partition, Partitions};
+    let affinity = Cpu::new(kani::any());
+    let first = [affinity];
+    let second = [Cpu::new(kani::any())];
+    let entries = [
+        Partition {
+            members: &first,
+            trigger: crate::Trigger::Level,
+            owner: 0u8,
+        },
+        Partition {
+            members: &second,
+            trigger: crate::Trigger::Edge,
+            owner: 1u8,
+        },
+    ];
+    let intid: u32 = kani::any();
+    let table = Partitions::new(intid, &entries);
+    let private = (16..=31).contains(&intid) || (1056..=1119).contains(&intid);
+    assert_eq!(table.is_ok(), private && first[0] != second[0]);
+    if let Ok(table) = table {
+        let cpu: u32 = kani::any();
+        let target = table.lookup(cpu);
+        assert_eq!(
+            target.is_some(),
+            cpu == affinity.packed() || cpu == second[0].packed()
+        );
+        if let Some(p) = target {
+            assert_eq!(p.owner, u8::from(cpu == second[0].packed()));
+        }
+    }
+}
