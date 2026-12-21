@@ -2173,6 +2173,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-hdcp"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-dp",
+ "pure-dp-aux",
+ "pure-dp-aux-model",
+ "pure-exynos-dp",
+ "pure-exynos-dp-model",
+ "pure-exynos-hdcp-model",
+ "pure-fb",
+ "pure-gsa",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-sim",
+ "pure-trusty-smc",
+ "pure-trusty-smc-model",
+ "pure-virtio",
+ "pure-virtio-model",
+]
+
+[[package]]
+name = "pure-exynos-hdcp-model"
+version = "0.1.0"
+dependencies = [
+ "pure-dp",
+ "pure-dp-aux",
+ "pure-dp-aux-model",
+ "pure-exynos-hdcp",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-itmon"
 version = "0.1.0"
 dependencies = [

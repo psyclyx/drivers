@@ -555,6 +555,8 @@ members = [
   "drivers/interconnect/exynos-bcm/model",
   "drivers/gnss/qcom-loc",
   "drivers/gnss/qcom-loc/model",
+  "drivers/display/exynos-hdcp",
+  "drivers/display/exynos-hdcp/model",
   "drivers/interconnect/exynos-itmon",
   "drivers/interconnect/exynos-itmon/model",
   "drivers/accel/google-gxp",
@@ -1242,6 +1244,8 @@ exynos-bcm = { package = "pure-exynos-bcm", path = "drivers/interconnect/exynos-
 exynos-bcm-model = { package = "pure-exynos-bcm-model", path = "drivers/interconnect/exynos-bcm/model" }
 qcom-loc = { package = "pure-qcom-loc", path = "drivers/gnss/qcom-loc" }
 qcom-loc-model = { package = "pure-qcom-loc-model", path = "drivers/gnss/qcom-loc/model" }
+exynos-hdcp = { package = "pure-exynos-hdcp", path = "drivers/display/exynos-hdcp" }
+exynos-hdcp-model = { package = "pure-exynos-hdcp-model", path = "drivers/display/exynos-hdcp/model" }
 exynos-itmon = { package = "pure-exynos-itmon", path = "drivers/interconnect/exynos-itmon" }
 exynos-itmon-model = { package = "pure-exynos-itmon-model", path = "drivers/interconnect/exynos-itmon/model" }
 google-gxp = { package = "pure-google-gxp", path = "drivers/accel/google-gxp" }

@@ -1,0 +1,29 @@
+[package]
+name = "pure-exynos-hdcp-model"
+description = "Device model for pure-exynos-hdcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exynos_hdcp_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-exynos-hdcp"
+
+[dependencies]
+hw.workspace = true
+exynos-hdcp.workspace = true
+ipc.workspace = true
+dp.workspace = true
+dp-aux.workspace = true
+dp-aux-model.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true
