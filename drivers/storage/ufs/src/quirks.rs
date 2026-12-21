@@ -14,7 +14,7 @@ use core::time::Duration;
 pub use hw::{PciId, PciKey};
 
 hw::flags! {
-    /// Host controller quirks (`enum ufshcd_quirks`; bit numbers as Linux).
+    /// Host controller quirks (bits 0–27 follow Linux, then private platform flags).
     pub struct Quirks(u32) {
         /// Interrupt aggregation is broken.
         BROKEN_INTR_AGGR = 0, "UFSHCD_QUIRK_BROKEN_INTR_AGGR";
@@ -70,6 +70,10 @@ hw::flags! {
         PERFORM_LINK_STARTUP_ONCE = 26, "UFSHCD_QUIRK_PERFORM_LINK_STARTUP_ONCE";
         /// VCC needs a delay after power on.
         VCC_ON_DELAY = 27, "UFSHCD_QUIRK_VCC_ON_DELAY";
+        /// Per-tag nexus bitmaps and 4 KiB DMA segment limit.
+        EXYNOS = 28, "EXYNOS";
+        /// KDN inline encryption with extended PRDT descriptors.
+        FMP_PRDT = 29, "FMP_PRDT";
     }
 }
 

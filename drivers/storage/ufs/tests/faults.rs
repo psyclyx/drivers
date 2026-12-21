@@ -282,11 +282,12 @@ fn mcq_abort_uses_sq_cleanup() {
     assert_eq!(r.map(|h| h.recovered), Ok(Recovered::Aborted));
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].outcome(Quirks::NONE), Outcome::Requeue { ocs: 6 });
-    // SQ stop, cleanup, start were written.
+    // Stop/search/start first. A fetched request needs task management,
+    // then a second stop for cleanup and restart.
     let tr = sim.trace();
     let sqrtc = ufs_model::OPR_BASE + 8;
     let w: Vec<u64> = writes(&tr, sqrtc).iter().map(|(_, v)| *v).collect();
-    assert_eq!(w, [1, 1 | 2, 0]);
+    assert_eq!(w, [1, 0, 1, 1 | 2, 0]);
     // And the queue still works.
     let t = qs[0].reserve().unwrap();
     qs[0]

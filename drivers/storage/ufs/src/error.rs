@@ -17,6 +17,24 @@ use crate::wire::utrd::PrdtError;
 hw::errors! {
     /// What a timed-out wait was for.
     pub enum Wait {
+        /// Bounded SCSI maintenance command.
+        Service{opcode:u8,tag:u8}=>"completion of SCSI command {opcode:#04x} on tag {tag}",
+        /// Qualcomm inline engine self-test.
+        Ice => "inline engine built-in self-test",
+        /// Cleanup after an engine failure.
+        IceCleanup => "inline engine cleanup",
+        /// Exynos host reset has completed.
+        HostReset => "UFS link and UniPro reset",
+        /// Per-lane analogue calibration.
+        PhyCalibration { lane: u8 } => "M-PHY lane {lane} calibration",
+        /// PHY physical coding sublayer ready.
+        Pcs => "QMP PCS ready",
+        /// M-PHY TX FSM reports Hibern8 after HCE.
+        TxHibern8 => "TX FSM to enter Hibern8",
+        /// Optional bRefClkGatingWait attribute.
+        ReferenceGating => "device reference clock gating delay",
+        /// Cleanup after partially enabling a platform clock.
+        ClockCleanup => "clock transition cleanup",
         /// `HCE` to read back 1 after enabling (`ufshcd_hba_execute_hce()`).
         HceEnable => "HCE to set (controller enable)",
         /// `HCE` to read back 0 (`ufshcd_hba_stop()`).
@@ -54,6 +72,48 @@ hw::errors! {
     }
     /// Arguments the driver rejected.
     pub enum Invalid {
+        /// Inconsistent rail assignment, voltage range or standby load.
+        Supplies => "invalid UFS device supply profile",
+        /// Restore the interrupted platform resource before another request.
+        ResourcePending => "unfinished UFS platform operation",
+        /// Recover incomplete votes or a settling interval before proceeding.
+        SupplyPending => "unfinished UFS supply transition",
+        /// The device must be active before entering a new low-power state.
+        SupplyState => "invalid UFS supply state",
+        /// Block Limits VPD discovery is still required for this LU.
+        TransferLimits(u8)=>"ordinary I/O limits not probed on logical unit {}",
+        /// Unrepresentable block request.
+        Transfer(scsi::transfer::Error)=>"block request {:?}",
+        /// The active selector changed before the requested write.
+        BootSelection=>"boot LU selection changed since discovery",
+        /// Inline encryption binding rejected before dispatch.
+        Ice(qcom_ice::Invalid) => "inline binding {}",
+        /// RTC is before its baseline or exceeds the 32-bit interval.
+        Rtc=>"invalid UFS RTC interval",
+        /// Caller selected a WriteBooster threshold outside 0..=10.
+        FlushThreshold(u8)=>"WriteBooster threshold {} is outside 0..=10",
+        /// Conflicting exception-event mask changes.
+        EventMask=>"event mask sets and clears the same bit",
+        /// Invalid RPMB request or transfer geometry.
+        Rpmb(rpmb::Error)=>"RPMB request {}",
+        /// Invalid UNMAP parameter list.
+        Unmap(scsi::unmap::Error)=>"UNMAP request {:?}",
+        /// Invalid logical-unit descriptor for this operation.
+        Unit(u8)=>"invalid logical unit {:#04x}",
+        /// Host and queue must agree on descriptor stride, units and nexus.
+        DescriptorMode => "list descriptor format does not match controller",
+        /// An Exynos task list needs an HCI vendor register handle.
+        Nexus => "missing or unexpected nexus register mapping",
+        /// The PRDT length field cannot describe this many entries.
+        PrdtCapacity(u16) => "PRDT length cannot encode {} entries",
+        /// Lane count, series or gear outside the PHY's capabilities.
+        LinkLimits => "invalid M-PHY link limits",
+        /// The selected link mode needs an explicit bus vote.
+        Bandwidth => "missing UFS bandwidth row",
+        /// Clock frequency that the hardware cannot encode.
+        Clock(u32) => "unsupported clock rate {} Hz",
+        /// A transition needs a particular link or controller state.
+        LinkState => "wrong link state for clock or power change",
         /// A buffer is too short for its purpose.
         BufferTooSmall { need: usize, have: usize } => "need {need} bytes, have {have}",
         /// A buffer's bus address is not aligned as the spec requires.
@@ -70,6 +130,34 @@ hw::errors! {
     }
     /// Controller properties this driver cannot work with.
     pub enum Unsupported {
+        /// Boot disabled or the requested boot LU is absent.
+        Boot=>"requested boot LU unavailable",
+        /// Write to a protected LU.
+        WriteProtected(u8)=>"write protection on logical unit {}",
+        /// The LU requires a protection format outside ordinary I/O.
+        Protection(u8)=>"extended protection tuples on logical unit {}",
+        /// The device lacks a suitable timestamp attribute.
+        Timestamp=>"quad-word device timestamp unsupported",
+        /// No active ICC level fits all three supplied current limits.
+        Icc=>"no active ICC level within supply limits",
+        /// No host support or provisioned WriteBooster buffer.
+        WriteBooster=>"no WriteBooster buffer",
+        /// WriteBooster buffer resizing unavailable.
+        Resize=>"WriteBooster buffer resize unavailable",
+        /// Optional vendor host-assisted collection unavailable.
+        ManualGc=>"host-assisted garbage collection unavailable",
+        /// Logical unit or VPD did not advertise writable UNMAP support.
+        Discard(u8)=>"UNMAP on logical unit {}",
+        /// The requested RPMB region is absent or uses advanced mode.
+        Rpmb=>"legacy RPMB region unavailable",
+        /// An optional inline engine was supplied on an unsupported host.
+        Crypto => "inline encryption on this controller or transport",
+        /// Unsupported inline engine properties.
+        Ice(qcom_ice::Unsupported) => "inline engine {}",
+        /// Unrecognised vendor interface.
+        Revision(u32) => "unsupported host revision {:#x}",
+        /// The M-PHY needs the same signalling class in both directions.
+        PowerMode => "unsupported PA power mode",
         /// Legacy single-doorbell mode was removed (`CAP.LSDBS`) and MCQ was
         /// not configured.
         LegacyDoorbell => "legacy single-doorbell mode (removed by CAP.LSDBS)",
@@ -88,6 +176,54 @@ hw::errors! {
     }
     /// What the controller or the device reported.
     pub enum Fault {
+        /// VCC, VCCQ or VCCQ2 failed (positions zero, one and two).
+        Supply {index:usize,kind:hw::Kind} => "UFS device supply {index} failed with {kind:?}",
+        /// Unknown bLUWriteProtect cannot establish a safe power policy.
+        Protection {lun:u8,value:u8} => "invalid protection {value:#x} on logical unit {lun}",
+        /// Live descriptors disagree with bNumberLU.
+        SupplyUnits {expected:u8,found:u8} => "found {found} logical units, expected {expected}",
+        /// Malformed boot descriptors or a missing active LU.
+        BootConfiguration=>"invalid or ambiguous boot LU descriptors",
+        /// The selector changed or failed to latch.
+        BootReadback{requested:u8,observed:u8}=>"boot LU {requested} requested, {observed} selected",
+        /// A relative RTC write may have completed. Establish a new baseline.
+        RtcAmbiguous=>"uncertain relative RTC delivery",
+        /// Invalid device attribute value.
+        Attribute{idn:u8,value:u32}=>"attribute {idn:#04x} returned invalid value {value:#x}",
+        /// The device reported an exhausted WriteBooster buffer.
+        BoosterWorn=>"WriteBooster buffer lifetime exhausted",
+        /// A stopped MCQ submission queue has an invalid hardware head pointer.
+        SqHead(u32)=>"invalid MCQ SQ head {:#x}",
+        /// Query response does not echo the issued task tag or query address.
+        QueryEcho=>"inconsistent query response",
+        /// READ CAPACITY(16) does not match the enabled unit descriptor.
+        Capacity(u8)=>"capacity of logical unit {} disagrees with its descriptor",
+        /// Returned page type, size or peripheral type is inconsistent.
+        Vpd(u8)=>"malformed VPD page {:#04x}",
+        /// SCSI maintenance command returned an error. Missing sense is 0xff.
+        Scsi{status:u8,key:u8,asc:u8,ascq:u8}=>"SCSI status {status:#04x} sense {key:#04x} ASC/ASCQ {asc:#04x}/{ascq:#04x}",
+        /// Unexpected response header, task tag, or transfer length.
+        ServiceResponse=>"inconsistent UFS service response",
+        /// Truncated or malformed report directory.
+        LunReport(scsi::lun::ReportError)=>"REPORT LUNS response {:?}",
+        /// Failed secure monitor, key provider or system register access.
+        KeyService(hw::Kind)=>"storage key service {:?}",
+        /// Firmware returned a nonzero status for an FMP control operation.
+        Fmp{function:u32,status:u64}=>"FMP monitor {function:#x} status {status:#x}",
+        /// HSI2 monitor disagrees with PRDT mode and master keys.
+        KdnMode(u32)=>"unexpected KDN mode {:#x}",
+        /// Inline engine register or self-test error.
+        Ice(qcom_ice::Fault) => "inline engine {}",
+        /// The controller did not accept general crypto enable.
+        CryptoEnable => "HCE.CGE did not latch",
+        /// The system controller failed to apply the coherence field.
+        Coherence(hw::Kind)=>"HSI2 I/O coherence update failed ({:?})",
+        /// A platform clock, reset or power request failed.
+        Resource => "platform resource operation failed",
+        /// UniPro PA granularity code outside the defined range.
+        Granularity(u32) => "invalid PA granularity {}",
+        /// M-PHY timing value outside the register width.
+        Timing => "link timing outside its supported range",
         /// A UIC command completed with a nonzero configuration result code
         /// (`argument2 & MASK_UIC_COMMAND_RESULT`, [`crate::wire::uic::result`]).
         Uic { opcode: u8, result: u8 } => "UIC command {opcode:#04x} failed with result {result:#04x}",
@@ -129,7 +265,7 @@ hw::errors! {
         TaskManagement { function: u8, response: u8 } => "task management function {function:#04x} answered {response:#04x}",
         /// Every tag (or task management slot) is in use, or the device kept
         /// a command pending through every QUERY TASK poll.
-        Busy => "no free tag",
+        Busy => "required queue or slot is busy",
         /// Issuing a request failed.
         Issue(IssueError) => "issue failed: {:?}",
         /// The controller is in the error state: recovery failed
@@ -153,6 +289,12 @@ pub enum IssueError {
     TooManySegments,
     /// A segment cannot be a PRDT entry.
     Segment(PrdtError),
+    /// Exynos reserves tag zero for device management and all others for SCSI.
+    Nexus,
+    /// The hardware limits each DMA entry to 4096 bytes.
+    SegmentTooLarge,
+    /// Unsupported encryption mode, keyslot or data unit geometry.
+    Crypto,
     /// A query data segment longer than the command area holds.
     DataTooLong,
 }
@@ -191,4 +333,12 @@ impl From<RingError> for Invalid {
 #[must_use]
 pub const fn is_query_unsupported(e: &Error) -> bool {
     matches!(e, Error::Device(Fault::Query { response, .. }) if *response == query_result::INVALID_IDN)
+}
+
+/// Preserve surprise removal across key-provider and monitor boundaries.
+pub(crate) fn key_service(e: impl hw::error::BusError) -> Error {
+    match e.bus_kind() {
+        hw::Kind::Gone => Error::Gone,
+        kind => Fault::KeyService(kind).into(),
+    }
 }

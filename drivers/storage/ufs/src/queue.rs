@@ -259,9 +259,23 @@ pub trait Queue {
     fn lun(&self, tag: Tag) -> u8;
     /// Data-path tags issued and not yet completed.
     fn outstanding(&self) -> Tags;
+    /// Stop an unfetched MCQ entry before sending task management.
+    /// Returns true if the SQ entry was nullified. The issuer then
+    /// releases the tag. Legacy controllers have no software SQ.
+    fn try_nullify<H: Sleep + Diag + Barrier + ?Sized>(
+        &mut self,
+        _hal: &H,
+        _timeouts: &Timeouts,
+        _tag: Tag,
+    ) -> impl Future<Output = Result<bool, Error>> {
+        core::future::ready(Ok(false))
+    }
     /// Remove `tag` from the controller without a completion
     /// (`ufshcd_clear_cmd()`: `UTRLCLR` in legacy mode, SQ cleanup in
-    /// MCQ mode) and forget it. The tag stays reserved.
+    /// MCQ mode) and forget it. The tag stays reserved. On failure
+    /// keep the descriptor and all DMA mappings until successful
+    /// cleanup or controller reset. Use `Controller::abort_task` or
+    /// `Controller::clear_device_command` to handle unfetched SQEs.
     fn clear<H: Sleep + Diag + ?Sized>(
         &mut self,
         hal: &H,
@@ -333,7 +347,9 @@ impl<D: DmaBuffer> DevCmdSlot<D> {
     pub fn read_response(&self, off: usize, dst: &mut [u8]) {
         self.ucd.read_response(0, off, dst);
     }
-    /// The descriptor memory back.
+    /// The descriptor memory back after DMA has stopped. Never use
+    /// while a command is pending. A cancelled future leaves the
+    /// command live until completion, explicit cleanup or reset.
     pub fn into_buffer(self) -> D {
         self.ucd.into_buffer()
     }
@@ -347,6 +363,9 @@ impl<D: DmaBuffer> DevCmdSlot<D> {
         data: &[u8],
         interrupt: bool,
     ) -> Result<[u8; UTRD_SIZE], IssueError> {
+        if self.pending.is_some() {
+            return Err(IssueError::TagBusy);
+        }
         self.ucd.prepare(0, upiu, data, &[])?;
         self.pending = Some(tag);
         Ok(self.ucd.utrd(0, DataDirection::None, interrupt, 0))

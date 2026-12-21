@@ -1,13 +1,11 @@
 //! # pure-ufs
 //!
-//! A pure, verified, `no_std` UFS host controller driver (UFSHCI 3.1 and
-//! 4.x): the hardware knowledge of Linux `drivers/ufs/core/ufshcd.c`,
-//! `ufs-mcq.c` and `drivers/ufs/host/ufshcd-pci.c`, without the kernel.
-//! Every register layout, initialisation ordering, timeout, quirk and
-//! recovery decision is taken from Linux (and JESD223 / JESD220) and cited
-//! where it is used; nothing of Linux's structure (the SCSI midlayer,
-//! blk-mq tags, `struct ufs_hba` and its workqueues, clock gating and
-//! scaling, runtime PM) is.
+//! A `no_std` UFS host controller driver with standard UFSHCI, PCI,
+//! Qualcomm QUniPro / QMP v3 and Samsung Exynos GS integrations.
+//! The control path follows Linux `drivers/ufs/core/ufshcd.c`, `ufs-mcq.c`,
+//! `drivers/ufs/host/ufshcd-pci.c` and the vendor host and M-PHY sources
+//! cited alongside each sequence. The caller supplies memory, external
+//! resource control and scheduling.
 //!
 //! ## Layers
 //!
@@ -21,6 +19,9 @@
 //! | [`mcq`] | the multi-circular-queue data path ([`HwQueue`]) |
 //! | [`tmf`] | the task management request list ([`TaskList`]) |
 //! | [`irq`] | the interrupt context: [`IrqHandle::take_irq`] and the [`Irq`] it returns |
+//! | [`platform`] | Host sequencing, link constraints, idle timer, external resource requests |
+//! | [`qcom`] | QUniPro clocks, QMP v3 calibration, optional inline engine and power transitions |
+//! | [`exynos`] | GS vendor HCI, UniPro, banked PCS, PMA and optional KDN descriptors |
 //! | [`ctrl`] | the async control path: enable, UIC/DME, link startup, list start, NOP OUT, query requests, descriptors, `fDeviceInit`, power modes, task management |
 //! | [`eh`] | error recording and `ufshcd_err_handler()` as an `async fn` that climbs the escalation ladder or, with [`Recovery::Manual`], takes one step and returns the next ([`Escalation`]) |
 //! | [`quirks`] | `enum ufshcd_quirks`, `ufshcd_pci_tbl[]`, `ufs_fixups[]` as data |
@@ -35,7 +36,7 @@
 //! control path's waits and diagnostics. Every mutable piece of driver
 //! state is a value the caller owns:
 //!
-//! * one [`Controller<M>`](ctrl::Controller): the register handle, the
+//! * one [`Controller<M, P>`](ctrl::Controller) with a register handle, platform state, the
 //!   capabilities, the lifecycle and link state, the sticky error state,
 //!   the power mode. Every control-path operation is a method on it; the
 //!   ones that issue requests borrow the queue they issue on.
@@ -48,6 +49,9 @@
 //! * one [`DevCmdSlot<D>`](queue::DevCmdSlot): the device-management
 //!   command descriptor (Linux's `devman_ucd`), where NOP OUT and query
 //!   requests and their responses live.
+//! * a short-lived [`maintenance::Maintenance`] borrow for device
+//!   features. [`service::Slot`] owns separate DMA scratch for SCSI
+//!   disk, power and RPMB operations.
 //! * one [`TaskList<M, D>`](tmf::TaskList): the UTMRL.
 //! * any number of [`IrqHandle<M>`](irq::IrqHandle)s: a register handle
 //!   for interrupt context, no state.
@@ -94,13 +98,39 @@
 //!
 //! | Stage | Here | Linux |
 //! |-------|------|-------|
-//! | attach | [`Controller::new`] (reads `CAP`, `MCQCAP`, `VER`, `HCS`; writes nothing) | `ufshcd_hba_capabilities()`, `ufshcd_get_ufs_version()` |
+//! | attach | [`Controller::new`], [`Controller::new_qcom`], [`Controller::new_qcom_with_ice`] or [`Controller::new_exynos`] (read-only) | `ufshcd_hba_capabilities()`, `ufshcd_get_ufs_version()` |
 //! | handoff | none (UFS has no firmware handoff) | |
 //! | reset | [`Controller::enable`] (`HCE` 0→1, or DME_RESET/DME_ENABLE with `BROKEN_HCE`), [`Controller::link_startup`] | `ufshcd_hba_enable()`, `ufshcd_link_startup()` |
 //! | configure | [`Controller::make_operational`] (UTRL/UTMRL bases, run-stop, MCQ queues and mode), [`init_device`](Controller::init_device) (NOP OUT, `fDeviceInit`, descriptors, gear up) | `ufshcd_make_hba_operational()`, `ufshcd_config_mcq()`, `ufshcd_device_init()` |
 //! | start | implicit: the lists run after `make_operational`; [`Controller::bring_up`] does all of the above | `ufshcd_probe_hba()` |
-//! | stop | [`Controller::stop`] (`HCE` = 0), [`hibern8_enter`](Controller::hibern8_enter) | `ufshcd_hba_stop()`, `ufshcd_uic_hibern8_enter()` |
+//! | stop | [`Controller::stop`] (`HCE` = 0), [`hibern8_enter`](Controller::hibern8_enter), platform `power_off` | `ufshcd_hba_stop()`, `ufshcd_uic_hibern8_enter()` |
 //! | recover | [`IrqHandle::take_irq`] + [`Controller::on_irq`] (interrupt side), [`err_handler`](Controller::err_handler) (abort, power mode restore, [`reset_and_restore`](Controller::reset_and_restore); one step per call with [`Recovery::Manual`]) | `ufshcd_intr()`, `ufshcd_check_errors()`, `ufshcd_err_handler()` |
+//!
+//! ## Platform resources
+//!
+//! The default [`platform::Standard`] requires only the HCI window.
+//! [`Controller::new_qcom`] adds a QMP v3 window and a provider of
+//! [`qcom::Action`]. [`Controller::new_qcom_with_ice`] also accepts an
+//! [`qcom_ice::Engine`] and asks that provider to restore keys on each
+//! reset. [`Controller::new_exynos`] adds [`exynos::Windows`] and a provider
+//! of [`exynos::Action`]. Use [`TaskList::new_exynos`] to give the task
+//! queue its own handle to the vendor nexus register.
+//!
+//! Implement [`platform::Resources`] with the caller's clock, reset,
+//! power, coherent DMA and secure services. Keep the host's input clocks
+//! live across startup and recovery. Both platforms use the legacy
+//! transfer list, sized with [`Controller::list_config`]. Exclude new
+//! submissions and reap outstanding requests before clock changes or
+//! power removal. After platform `power_off`, retire the old lists or
+//! call [`ctrl::Transport::on_stop`] before reusing them.
+//!
+//! [`pm::Session`] coordinates embedded runtime sleep and system power-down
+//! with cache flushes, device maintenance and controller recovery.
+//!
+//! For inline encryption submit through [`TransferList::issue_kdn`] on
+//! Exynos KDN or [`TransferList::issue_ice`] on Qualcomm ICE. Keep the
+//! selected slot provisioned until the command completes. The ordinary
+//! [`TransferList::issue`] always submits a cleartext command.
 //!
 //! ## Wiring it into a kernel
 //!
@@ -150,12 +180,19 @@ extern crate std;
 pub mod ctrl;
 pub mod eh;
 pub mod error;
+pub mod exynos;
 pub mod irq;
 pub mod list;
+pub mod maintenance;
 pub mod mcq;
+pub mod platform;
+pub mod pm;
+pub mod qcom;
 pub mod queue;
 pub mod quirks;
 pub mod regs;
+pub mod service;
+pub mod supplies;
 pub mod tmf;
 pub mod ucd;
 pub mod wire;

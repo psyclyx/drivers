@@ -5,7 +5,7 @@
 //!
 //! One UCD per tag: the command UPIU (512-byte area), the response UPIU
 //! (512-byte area), then the PRDT. A [`UcdPool`] is a caller-allocated
-//! buffer of `slots` UCDs, 128-byte aligned, each [`ucd_size`] bytes. The
+//! buffer of `slots` UCDs, 128-byte aligned, each [`size_for`] bytes. The
 //! legacy transfer list and every MCQ hardware queue own one each.
 //!
 //! Linux gives the reserved device-management tag a dedicated UCD
@@ -25,6 +25,7 @@ use crate::wire::utrd::{
     DataDirection, PRDT_ENTRY_SIZE, RequestHeader, UCD_ALIGN, UTRD_SIZE, UcdLayout, Utrd,
     prdt_entry,
 };
+use crate::{Quirks, exynos::fmp};
 
 /// `ALIGNED_UPIU_SIZE`.
 pub const ALIGNED_UPIU_SIZE: usize = 512;
@@ -34,8 +35,23 @@ pub const ALIGNED_UPIU_SIZE: usize = 512;
 #[inline]
 #[must_use]
 pub const fn ucd_size(prdt_entries: u16) -> usize {
-    let raw = 2 * ALIGNED_UPIU_SIZE + prdt_entries as usize * PRDT_ENTRY_SIZE;
+    size_for(prdt_entries, Quirks::NONE)
+}
+
+/// Bytes per UCD including platform-specific PRDT strides.
+#[inline]
+#[must_use]
+pub const fn size_for(prdt_entries: u16, quirks: Quirks) -> usize {
+    let raw = 2 * ALIGNED_UPIU_SIZE + prdt_entries as usize * stride(quirks);
     raw.next_multiple_of(UCD_ALIGN as usize)
+}
+
+const fn stride(quirks: Quirks) -> usize {
+    if quirks.contains(Quirks::FMP_PRDT) {
+        fmp::ENTRY_SIZE
+    } else {
+        PRDT_ENTRY_SIZE
+    }
 }
 
 /// The largest data segment a request UPIU may carry after its 32 bytes
@@ -71,7 +87,7 @@ pub struct UcdPool<D> {
     size: usize,
     slots: u32,
     prdt_entries: u16,
-    byte_gran: bool,
+    quirks: Quirks,
     s64: bool,
 }
 
@@ -86,8 +102,31 @@ impl<D: DmaBuffer> UcdPool<D> {
         byte_gran: bool,
         s64: bool,
     ) -> Result<Self, Invalid> {
-        let size = ucd_size(prdt_entries);
-        let need = size * slots as usize;
+        let quirks = if byte_gran {
+            Quirks::PRDT_BYTE_GRAN
+        } else {
+            Quirks::NONE
+        };
+        Self::with_quirks(buf, slots, prdt_entries, quirks, s64)
+    }
+
+    pub(crate) fn with_quirks(
+        buf: D,
+        slots: u32,
+        prdt_entries: u16,
+        quirks: Quirks,
+        s64: bool,
+    ) -> Result<Self, Invalid> {
+        if quirks.contains(Quirks::PRDT_BYTE_GRAN)
+            && usize::from(prdt_entries) * stride(quirks) > usize::from(u16::MAX)
+        {
+            return Err(Invalid::PrdtCapacity(prdt_entries));
+        }
+        let size = size_for(prdt_entries, quirks);
+        let need = size.checked_mul(slots as usize).ok_or(Invalid::Depth {
+            depth: slots,
+            max: (usize::MAX / size) as u32,
+        })?;
         if buf.len() < need {
             return Err(Invalid::BufferTooSmall {
                 need,
@@ -102,7 +141,7 @@ impl<D: DmaBuffer> UcdPool<D> {
             size,
             slots,
             prdt_entries,
-            byte_gran,
+            quirks,
             s64,
         })
     }
@@ -163,6 +202,21 @@ impl<D: DmaBuffer> UcdPool<D> {
         data: &[u8],
         segments: &[Segment],
     ) -> Result<u16, IssueError> {
+        self.prepare_with_crypto(i, upiu, data, segments, None)
+    }
+
+    #[inline]
+    pub(crate) fn prepare_with_crypto(
+        &mut self,
+        i: u32,
+        upiu: &RequestUpiu,
+        data: &[u8],
+        segments: &[Segment],
+        crypto: Option<fmp::Context>,
+    ) -> Result<u16, IssueError> {
+        if i >= self.slots {
+            return Err(IssueError::TagOutOfRange);
+        }
         if segments.len() > self.prdt_entries as usize {
             return Err(IssueError::TooManySegments);
         }
@@ -172,10 +226,25 @@ impl<D: DmaBuffer> UcdPool<D> {
         let base = i as usize * self.size;
         let layout = UcdLayout::LINUX;
         let mut off = base + layout.prdt_offset as usize;
-        for seg in segments {
-            let e = prdt_entry(seg.addr, seg.len, self.s64)?;
-            self.buf.write_bytes(off, &e);
-            off += PRDT_ENTRY_SIZE;
+        if self.quirks.contains(Quirks::FMP_PRDT) {
+            for (index, &seg) in segments.iter().enumerate() {
+                let entry = fmp::entry(seg, self.s64, crypto, index as u16)?;
+                self.buf.write_bytes(off, &entry);
+                off += fmp::ENTRY_SIZE;
+            }
+        } else {
+            if crypto.is_some() {
+                return Err(IssueError::Crypto);
+            }
+            let exynos = self.quirks.contains(Quirks::EXYNOS);
+            for seg in segments {
+                if exynos && seg.len > fmp::DATA_UNIT {
+                    return Err(IssueError::SegmentTooLarge);
+                }
+                let e = prdt_entry(seg.addr, seg.len, self.s64)?;
+                self.buf.write_bytes(off, &e);
+                off += PRDT_ENTRY_SIZE;
+            }
         }
         if !segments.is_empty() {
             let p = base + layout.prdt_offset as usize;
@@ -198,14 +267,18 @@ impl<D: DmaBuffer> UcdPool<D> {
     #[inline(always)]
     #[must_use]
     pub fn utrd(&self, i: u32, dir: DataDirection, interrupt: bool, prdt: u16) -> [u8; UTRD_SIZE] {
-        Utrd::new(
-            RequestHeader::for_issue(dir, interrupt),
-            self.addr(i),
-            UcdLayout::LINUX,
-            prdt,
-            self.byte_gran,
-        )
-        .encode()
+        self.with_header(i, RequestHeader::for_issue(dir, interrupt), prdt)
+    }
+
+    #[inline]
+    pub(crate) fn with_header(&self, i: u32, header: RequestHeader, prdt: u16) -> [u8; UTRD_SIZE] {
+        let byte_gran = self.quirks.contains(Quirks::PRDT_BYTE_GRAN);
+        let mut u = Utrd::new(header, self.addr(i), UcdLayout::LINUX, prdt, byte_gran);
+        if byte_gran {
+            // with_quirks checked the maximum at construction.
+            u.prd_table_length = (usize::from(prdt) * stride(self.quirks)) as u16;
+        }
+        u.encode()
     }
 
     /// The response UPIU header and residual transfer count of UCD `i`,
@@ -235,12 +308,14 @@ impl<D: DmaBuffer> UcdPool<D> {
         self.buf.read_bytes(base, dst);
     }
 
-    /// The LUN UCD `i`'s command UPIU was sent to (the task management
-    /// path needs it: `lrbp->lun`).
+    /// The target LUN in an idle UCD. While the request is live,
+    /// use the software copy in [`crate::Queue::lun`].
     #[inline]
     #[must_use]
     pub fn lun(&self, i: u32) -> u8 {
-        self.buf.read_u8(i as usize * self.size + 2)
+        let off = i as usize * self.size + 2;
+        self.buf.sync_for_cpu(off, 1);
+        self.buf.read_u8(off)
     }
 }
 

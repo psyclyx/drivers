@@ -28,7 +28,7 @@ use hw::{
 };
 
 use crate::ctrl::Timeouts;
-use crate::error::{Error, Invalid, IssueError, Wait};
+use crate::error::{Error, Fault, Invalid, IssueError, Wait};
 use crate::list::{check_reach, read_sense};
 use crate::queue::{Completion, DevCmdSlot, Queue, Tag, Tags};
 use crate::quirks::Quirks;
@@ -142,6 +142,8 @@ pub struct HwQueue<M, D> {
     /// device-management tag, is not usable here).
     tags: TagSet<u64>,
     issued: u64,
+    /// Task management uses the cached LUN while the UCD belongs to DMA.
+    luns: [u8; 64],
     /// Completions [`take`](Queue::take) read off the CQ while looking for
     /// another tag, kept for the data path.
     deferred: u64,
@@ -151,6 +153,8 @@ pub struct HwQueue<M, D> {
     dev_ucd: Option<u64>,
     /// Its completion, when the data path read it off the CQ first.
     dev_done: Option<u8>,
+    /// Clear any cleanup CQE before reusing the device command UCD.
+    cleared_dev: bool,
     running: bool,
 }
 
@@ -216,10 +220,12 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
             ucds,
             tags: TagSet::with_usable(all.usable() & !1),
             issued: 0,
+            luns: [0; 64],
             deferred: 0,
             deferred_ocs: [0; 64],
             dev_ucd: None,
             dev_done: None,
+            cleared_dev: false,
             running: false,
         })
     }
@@ -305,6 +311,7 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
         self.deferred = 0;
         self.dev_ucd = None;
         self.dev_done = None;
+        self.cleared_dev = false;
         let len = self.cfg.cq_bytes();
         self.cq.zero(0, len);
         self.cq.sync_for_device(0, len);
@@ -516,6 +523,63 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
             .await
     }
 
+    // ufshcd_mcq_sqe_search: the stopped queue cannot fetch an
+    // entry while its command type changes. Ignore old nullified
+    // entries when a tag has been reused before another SQ fetch.
+    fn nullify_stopped<B: Barrier + ?Sized>(&mut self, b: &B, ucd: u64) -> Result<bool, Error> {
+        use crate::wire::utrd::{UTP_CMD_TYPE_NULLIFIED, Utrd};
+        let head = self
+            .mmio
+            .read(Self::reg(self.cfg.regs.sqd, mcq_opr::REG_SQHP));
+        if head == u32::MAX {
+            return Err(Error::Gone);
+        }
+        let mut i = head / UTRD_SIZE as u32;
+        if !head.is_multiple_of(UTRD_SIZE as u32)
+            || (i + self.sq.size() - self.sq.head().0) % self.sq.size() > self.sq.len()
+            || !self.sq.set_head(i)
+        {
+            return Err(Fault::SqHead(head).into());
+        }
+        b.fence(Fence::DmaRead);
+        while i != self.sq.tail().0 {
+            let slot = hw::ring::Slot(i);
+            let off = self.sq.offset(slot);
+            let mut data = [0u8; UTRD_SIZE];
+            self.sq.buffer().sync_for_cpu(off, UTRD_SIZE);
+            self.sq.buffer().read_bytes(off, &mut data);
+            let descriptor = Utrd::decode(&data);
+            if descriptor.header.command_type != UTP_CMD_TYPE_NULLIFIED
+                && descriptor.ucd_base & !0x7f == ucd
+            {
+                data[3] = (data[3] & 0x0f) | (UTP_CMD_TYPE_NULLIFIED << 4);
+                self.sq.write(slot, &data);
+                b.fence(Fence::DmaWrite);
+                return Ok(true);
+            }
+            i = (i + 1) % self.sq.size();
+        }
+        Ok(false)
+    }
+
+    // Hardware can post an ABORTED CQE during SQ cleanup. Consume it
+    // before associating the same tag or UCD address with the next
+    // device request. Other commands retain their completions.
+    fn drain_after_clear<B: Barrier + ?Sized>(&mut self, b: &B) -> Result<(), IssueError> {
+        let tail = self.cq_tail().ok_or(IssueError::NotRunning)?;
+        if tail != self.cq_head {
+            b.fence(Fence::DmaRead);
+            while self.cq_head != tail {
+                if let Popped::Data(i, o) = self.pop_cqe() {
+                    self.defer(i, o);
+                }
+            }
+            self.ring_cq_head();
+        }
+        self.cleared_dev = false;
+        Ok(())
+    }
+
     /// Put `utrd` in the SQ and ring the tail doorbell.
     #[inline(always)]
     fn push<B: Barrier + ?Sized>(
@@ -531,7 +595,9 @@ impl<M: Mmio, D: DmaBuffer> HwQueue<M, D> {
                 .read(Self::reg(self.cfg.regs.sqd, mcq_opr::REG_SQHP))
                 / UTRD_SIZE as u32;
             // A head out of range leaves the ring full; the push below fails.
-            let _ = self.sq.set_head(h);
+            if !self.sq.set_head(h) {
+                return Err(IssueError::NotRunning);
+            }
         }
         if self.sq.push(utrd).is_none() {
             return Err(IssueError::TagBusy);
@@ -592,6 +658,7 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
         let prdt = self.ucds.prepare(i, upiu, data, segments)?;
         let utrd = self.ucds.utrd(i, dir, self.cfg.interrupt, prdt);
         self.push(b, &utrd)?;
+        self.luns[i as usize] = upiu[2];
         self.issued |= bit;
         Ok(())
     }
@@ -626,7 +693,7 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
 
     #[inline]
     fn lun(&self, tag: Tag) -> u8 {
-        self.index(tag).map_or(0, |i| self.ucds.lun(i))
+        self.index(tag).map_or(0, |i| self.luns[i as usize])
     }
 
     #[inline]
@@ -635,6 +702,44 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
             base: self.cfg.base,
             mask: self.issued,
         }
+    }
+
+    async fn try_nullify<H: Sleep + Diag + Barrier + ?Sized>(
+        &mut self,
+        hal: &H,
+        timeouts: &Timeouts,
+        tag: Tag,
+    ) -> Result<bool, Error> {
+        let Some(i) = self.index(tag) else {
+            return Err(IssueError::TagOutOfRange.into());
+        };
+        let ucd = if i == 0 {
+            let Some(addr) = self.dev_ucd else {
+                return Ok(false);
+            };
+            addr
+        } else {
+            if self.issued & (1 << i) == 0 {
+                return Ok(false);
+            }
+            self.ucds.addr(i).0
+        };
+        if self.cfg.quirks.contains(Quirks::MCQ_BROKEN_RTC) {
+            return Ok(false);
+        }
+        self.sq_run_state(hal, timeouts, mcq_opr::SQ_STOP, true)
+            .await?;
+        let found = self.nullify_stopped(hal, ucd);
+        if found == Err(Error::Gone) {
+            return found;
+        }
+        self.sq_run_state(hal, timeouts, mcq_opr::SQ_START, false)
+            .await?;
+        if found == Ok(true) && i == 0 {
+            self.dev_ucd = None;
+            self.dev_done = None;
+        }
+        found
     }
 
     /// `ufshcd_mcq_sq_cleanup()`: stop the SQ, write the nexus
@@ -657,17 +762,8 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
                 timeout: hw::Timeout::new(core::time::Duration::ZERO),
             });
         }
-        let stopped = self
-            .sq_run_state(hal, timeouts, mcq_opr::SQ_STOP, true)
-            .await;
-        if stopped.is_err() && tag == self.dev_tag() {
-            // The caller forgets its device-management slot whatever the
-            // outcome; so does the queue, or the next query finds the tag
-            // busy forever.
-            self.dev_ucd = None;
-            self.dev_done = None;
-        }
-        stopped?;
+        self.sq_run_state(hal, timeouts, mcq_opr::SQ_STOP, true)
+            .await?;
         let sqd = self.cfg.regs.sqd;
         let lun = if tag == self.dev_tag() {
             0
@@ -685,11 +781,14 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
         let s = self
             .sq_run_state(hal, timeouts, mcq_opr::SQ_START, false)
             .await;
+        s?;
+        r?;
         if tag == self.dev_tag() {
             self.dev_ucd = None;
             self.dev_done = None;
+            self.cleared_dev = true;
         }
-        r.and(s)
+        Ok(())
     }
 
     #[inline]
@@ -698,6 +797,7 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
         self.forget(m);
         self.dev_ucd = None;
         self.dev_done = None;
+        self.cleared_dev = false;
         Tags {
             base: self.cfg.base,
             mask: m,
@@ -717,9 +817,15 @@ impl<M: Mmio, D: DmaBuffer> Queue for HwQueue<M, D> {
         if !self.running {
             return Err(IssueError::NotRunning);
         }
+        if self.cleared_dev {
+            self.drain_after_clear(b)?;
+        }
         let tag = self.dev_tag();
         let utrd = slot.prepare(tag, upiu, data, self.cfg.interrupt)?;
-        self.push(b, &utrd)?;
+        if let Err(e) = self.push(b, &utrd) {
+            slot.forget();
+            return Err(e);
+        }
         self.dev_ucd = Some(slot.addr().0);
         Ok(tag)
     }

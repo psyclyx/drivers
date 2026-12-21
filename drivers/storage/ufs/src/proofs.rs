@@ -110,18 +110,23 @@ fn prdt_entry_spec() {
     let addr: u64 = kani::any();
     let len: u32 = kani::any();
     let s64: bool = kani::any();
-    kani::assume(addr < u64::MAX >> 1);
     let r = prdt_entry(BusAddr(addr), len, s64);
     let len_ok = len != 0 && len <= PRDT_DATA_BYTE_COUNT_MAX && len % 4 == 0;
     match r {
         Ok(e) => {
             assert!(len_ok && addr % 4 == 0);
+            assert!(addr.checked_add(u64::from(len) - 1).is_some());
             assert!(s64 || addr + u64::from(len) <= 1 << 32);
             assert_eq!(read_prdt_entry(&e[..], 0), (BusAddr(addr), len));
         }
         Err(PrdtError::Length(l)) => assert!(l == len && !len_ok),
         Err(PrdtError::Misaligned(a)) => assert!(len_ok && a == addr && addr % 4 != 0),
-        Err(PrdtError::Above4G(_)) => assert!(len_ok && !s64 && addr + u64::from(len) > 1 << 32),
+        Err(PrdtError::Above4G(_)) => {
+            assert!(len_ok && !s64 && addr.saturating_add(u64::from(len)) > 1 << 32)
+        }
+        Err(PrdtError::Overflow(_)) => {
+            assert!(len_ok && s64 && addr > u64::MAX - (u64::from(len) - 1))
+        }
     }
 }
 
@@ -449,4 +454,252 @@ fn descriptor_parsers_total() {
         assert_eq!(b[1], 2);
         assert_eq!(u.block_bytes().is_some(), u.logical_block_size < 32);
     }
+}
+
+/// Idle timer fields never overlap. The host accepts only nonzero intervals.
+#[kani::proof]
+fn idle_timer_fields() {
+    let count: u16 = kani::any();
+    let scale: u8 = kani::any();
+    let encoded = crate::platform::IdleTimer::new(count, scale);
+    assert_eq!(encoded.is_some(), count > 0 && count <= 1023 && scale <= 7);
+    if let Some(t) = encoded {
+        assert_eq!(t.raw() & 0x3ff, u32::from(count));
+        assert_eq!(t.raw() >> 10, u32::from(scale));
+    }
+}
+
+/// Peer PA_TActivate is left untouched if already greater. Otherwise
+/// choose the smallest representable value satisfying the constraint.
+#[kani::proof]
+fn peer_activation_minimal() {
+    let a = u32::from(kani::any::<u8>());
+    let b = u32::from(kani::any::<u8>());
+    let ha: u32 = kani::any();
+    let hb: u32 = kani::any();
+    kani::assume(ha >= 1 && ha <= 6 && hb >= 1 && hb <= 6);
+    let units = [0, 1, 4, 8, 16, 32, 100];
+    let host = a * units[ha as usize];
+    let unit = units[hb as usize];
+    match crate::platform::activation(a, ha, b, hb) {
+        Ok(None) => assert!(host < b * unit),
+        Ok(Some(n)) => {
+            assert!(n > b && n <= 255);
+            assert!(host < n * unit && host >= (n - 1) * unit);
+        }
+        Err(_) => assert!(host >= 255 * unit),
+    }
+}
+
+/// A successful mode is symmetric and bounded by both endpoints.
+#[kani::proof]
+fn phy_mode_limits() {
+    use crate::platform::{Limits, Series};
+    let l = Limits {
+        lanes: kani::any(),
+        hs_gear: kani::any(),
+        series: if kani::any() { Series::A } else { Series::B },
+    };
+    let p = PaLayerAttr {
+        lane_rx: kani::any(),
+        lane_tx: kani::any(),
+        gear_rx: kani::any(),
+        gear_tx: kani::any(),
+        pwr_rx: kani::any(),
+        pwr_tx: kani::any(),
+        hs_rate: kani::any(),
+    };
+    if let Ok(q) = l.negotiate(p) {
+        assert_eq!(q.lane_rx, q.lane_tx);
+        assert!(q.lane_rx > 0 && q.lane_rx <= p.lane_rx && q.lane_tx <= p.lane_tx);
+        assert!(q.lane_rx <= u32::from(l.lanes) && q.lane_rx <= 2);
+        assert_eq!(q.gear_rx, q.gear_tx);
+        assert!(q.gear_rx > 0 && q.gear_rx <= p.gear_rx && q.gear_tx <= p.gear_tx);
+        assert!(q.gear_rx <= 4);
+        if q.any_fast() {
+            assert_eq!(q.hs_rate, l.series as u32);
+            assert!(q.gear_rx <= u32::from(l.hs_gear));
+        } else {
+            assert_eq!(q.hs_rate, 0);
+        }
+    }
+}
+
+/// The v4 counter moved, but the divider and gating bits did not.
+#[kani::proof]
+fn qunipro_clock_fields() {
+    use crate::qcom::{Rates, Revision, Timers};
+    let raw: u32 = kani::any();
+    let old: u32 = kani::any();
+    let rates = Rates {
+        core: kani::any(),
+        unipro: kani::any(),
+    };
+    let Ok(rev) = Revision::decode(raw) else {
+        assert!(raw < 0x2000_0000 || raw >= 0x5000_0000);
+        return;
+    };
+    assert_eq!(u32::from(rev.major), raw >> 28);
+    assert_eq!(u32::from(rev.minor), raw >> 16 & 4095);
+    assert_eq!(rev.step, raw as u16);
+    if let Ok(t) = Timers::for_rates(rev, rates) {
+        let updated = t.core_clock(old);
+        let counter = if rev.major == 4 {
+            updated >> 16 & 4095
+        } else {
+            updated & 255
+        };
+        assert_eq!(counter, rates.unipro.div_ceil(1_000_000));
+        assert_eq!(updated & 256, 0);
+        assert_eq!(updated & !(t.mask | 512), old & !(t.mask | 512));
+        assert_eq!(updated & 512 != 0, t.dme_gating || old & 512 != 0);
+        assert_eq!(t.cycles_40ns.is_some(), rev.major == 4);
+        assert!(t.sys1clk >= 1);
+    }
+}
+
+/// The clock conversion truncates only within its documented fields.
+#[kani::proof]
+fn exynos_mclk() {
+    let hz: u32 = kani::any();
+    if let Ok(t) = crate::exynos::phy::Timings::for_mclk(hz) {
+        assert!(hz >= 1_000_000 && hz < 1_024_000_000);
+        assert_eq!(t.cycles_us, hz / 1_000_000);
+        assert!(t.cycles_us > 0 && t.cycles_us < 1024);
+        let decode = |x: [u8; 3]| u32::from_be_bytes([0, x[0], x[1], x[2]]);
+        assert_eq!(decode(t.tx_reset), 2 * hz / 625);
+        assert_eq!(decode(t.rx_reset), hz / 1000);
+    }
+}
+
+/// Preserve the adaptation unit and choose the first valid length.
+/// One task may change only its own nexus bit.
+#[kani::proof]
+fn exynos_adaptation_and_nexus() {
+    let n: u8 = kani::any();
+    let corrected = crate::exynos::phy::adapt_length(n);
+    assert_eq!(n >> 7, corrected >> 7);
+    assert!(corrected >= n);
+    if n < 128 {
+        assert!((corrected + 1) % 4 == 0 && corrected - n <= 3);
+    } else {
+        assert_eq!(corrected, n.max(0x82));
+    }
+    let index: u8 = kani::any();
+    let old: u32 = kani::any();
+    let op: u8 = kani::any();
+    let new = crate::exynos::task_nexus(old, index, op);
+    if index >= 8 {
+        assert_eq!(old, new);
+    } else {
+        let bit = 1u32 << index;
+        assert_eq!(old & !bit, new & !bit);
+        match op {
+            1 | 128 => assert_ne!(new & bit, 0),
+            2 | 4 | 8 | 129 => assert_eq!(new & bit, 0),
+            _ => assert_eq!(old, new),
+        }
+    }
+}
+
+/// PRDT stride and extended keyslot metadata. Reserved and IV bytes
+/// cannot leak between requests when reusing a command descriptor.
+#[kani::proof]
+fn exynos_fmp_entry() {
+    use crate::exynos::fmp::{Context, entry};
+    let n: u16 = kani::any();
+    let stride = crate::ucd::size_for(n, Quirks::FMP_PRDT);
+    assert_eq!(stride, 1024 + usize::from(n) * 128);
+    let active: bool = kani::any();
+    let slot: u8 = kani::any();
+    let dun: u64 = kani::any();
+    let i: u16 = kani::any();
+    let addr: u32 = kani::any();
+    let seg = hw::Segment::new(BusAddr(u64::from(addr & !3)), 4096);
+    let r = entry(seg, true, active.then_some(Context { slot, dun }), i);
+    assert_eq!(
+        r.is_ok(),
+        !active || (slot < 15 && dun <= u64::MAX - u64::from(i))
+    );
+    if let Ok(e) = r {
+        assert_eq!(read_prdt_entry(&e[..], 0), (seg.addr, 4096));
+        assert_eq!(e[15] >> 7, u8::from(active));
+        assert_eq!(e[14] >> 2, if active { slot } else { 0 });
+        let iv = u64::from_be_bytes([e[24], e[25], e[26], e[27], e[28], e[29], e[30], e[31]]);
+        assert_eq!(iv, if active { dun + u64::from(i) } else { 0 });
+        let byte: u8 = kani::any();
+        kani::assume(byte < 128 && (byte >= 32 || (byte >= 16 && byte < 24)));
+        assert_eq!(e[usize::from(byte)], 0);
+    }
+}
+
+#[kani::proof]
+fn query_qword_occupies_osf3() {
+    let tag: u8 = kani::any();
+    let value: u64 = kani::any();
+    let query = Query {
+        opcode: 4,
+        idn: 0x30,
+        ..Query::default()
+    };
+    let b = crate::wire::upiu::query_qword(tag, &query, value);
+    assert_eq!(crate::wire::upiu::qword_value(&b), value);
+    assert_eq!(b[3], tag);
+    assert_eq!(b[10..16], [0, 0, 4, 0x30, 0, 0]);
+    assert_eq!(b[16..24], value.to_be_bytes());
+    assert_eq!(b[24..32], [0; 8]);
+}
+
+#[kani::proof]
+fn kdn_monitor_mode() {
+    let raw = kani::any();
+    assert_eq!(
+        crate::exynos::fmp::configured(raw),
+        raw & 1 != 0 && raw & 2 == 0
+    );
+}
+
+#[kani::proof]
+fn qunipro_speed_key() {
+    use crate::platform::Series;
+    use crate::qcom::Speed;
+    use crate::wire::uic::{PaLayerAttr, is_fast};
+    let p = PaLayerAttr {
+        gear_rx: kani::any(),
+        gear_tx: kani::any(),
+        lane_rx: kani::any(),
+        lane_tx: kani::any(),
+        pwr_rx: kani::any(),
+        pwr_tx: kani::any(),
+        hs_rate: kani::any(),
+    };
+    let key = Speed::from_mode(p);
+    assert_eq!(matches!(key, Speed::Min), p.pwr_rx == 0 && p.pwr_tx == 0);
+    assert_eq!(
+        matches!(key, Speed::Hs { .. }),
+        is_fast(p.pwr_rx) || is_fast(p.pwr_tx)
+    );
+    match key {
+        Speed::Min => {}
+        Speed::Max => unreachable!(),
+        Speed::Pwm { gear, lanes } | Speed::Hs { gear, lanes, .. } => {
+            assert!(gear >= p.gear_rx && gear >= p.gear_tx && gear != 0);
+            assert!(lanes >= p.lane_rx && lanes >= p.lane_tx && lanes != 0);
+            if let Speed::Hs { series, .. } = key {
+                assert_eq!(series == Series::B, p.hs_rate == 2);
+            }
+        }
+    }
+}
+
+#[kani::proof]
+fn iocc_encoding() {
+    let offset: usize = kani::any();
+    let mask: u32 = kani::any();
+    let value: u32 = kani::any();
+    let f = crate::exynos::Iocc::new(hw::Reg::new(offset), mask, value);
+    assert_eq!(
+        f.is_some(),
+        offset & 3 == 0 && offset != 0x400 && value > 0 && value & mask == value
+    );
 }

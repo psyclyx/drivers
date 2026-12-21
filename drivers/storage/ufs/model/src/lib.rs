@@ -21,15 +21,24 @@
 //! * the device: NOP OUT → NOP IN; query requests for the device,
 //!   geometry, unit, string, interconnect, configuration, power and
 //!   health descriptors, attributes and flags (`fDeviceInit` clears after
-//!   a configurable number of reads); SCSI commands to LU0, answered by
-//!   `pure-scsi-model`'s target (one unit of `lu0_blocks` blocks of
+//!   a configurable number of reads); SCSI commands to normal LUs, answered by
+//!   `pure-scsi-model`'s target (`lu0_blocks` blocks per unit of
 //!   `1 << block_shift` bytes): this model only unwraps the COMMAND UPIU,
 //!   moves data-out and data-in through the PRDT and wraps the status,
 //!   residual and autosense into the RESPONSE UPIU;
+//! * UFS-device START STOP UNIT, logical-unit readiness, per-region
+//!   RPMB protocol framing and counters, including reset unit attentions;
 //! * fault injection ([`Fault`]): UIC errors, fatal errors, held (never
 //!   answered) requests, OCS errors, CHECK CONDITION, link startup
 //!   failures, a stuck `fDeviceInit`, a stuck `HCE`, a failing power mode
 //!   change, query response codes, and [`UfsModel::vanish`].
+//!
+//! [`qcom::QcomModel`] adds the QUniPro and QMP v3 windows, clock
+//! provider, optional ICE register file and DUN inspection.
+//! [`exynos::ExynosModel`] adds the vendor HCI, UniPro, PCS and PMA,
+//! nexus registers and the extended KDN PRDT decoder. Both reuse the
+//! same target and DMA engine. Neither model transforms payloads or
+//! stores key material.
 //!
 //! The model decodes with `ufs::wire` (pure data code shared with the
 //! driver); everything about *behaviour* is written here, from the
@@ -61,6 +70,12 @@ use ufs::wire::utrd::{
     CQE_SIZE, CqEntry, PRDT_ENTRY_SIZE, UTMRD_REQ_OFFSET, UTMRD_RSP_OFFSET, UTMRD_SIZE,
     UTP_CMD_TYPE_NULLIFIED, UTRD_SIZE, Utrd, ocs,
 };
+
+pub mod exynos;
+mod maintenance;
+pub mod qcom;
+mod service;
+pub use maintenance::{Booster, Boot, Features};
 
 /// Byte offset of queue 0's MCQ operation/runtime block; queue `i`'s is
 /// `OPR_BASE + OPR_STRIDE * i`. Inside a block: SQ doorbell at +0x00, SQ
@@ -166,6 +181,20 @@ pub struct ModelConfig {
     pub lanes: u32,
     /// `PA_MAXRXHSGEAR` on both sides (0: PWM only).
     pub max_hs_gear: u32,
+    /// Optional descriptor fields and device maintenance behavior.
+    pub features: Features,
+    /// Normal logical units (same geometry, independent RAM disks).
+    pub lus: u8,
+    /// Advertise and enforce SCSI VPD limits for UNMAP.
+    pub discard: Option<scsi::unmap::Limits>,
+    /// VPD and command limit in logical blocks. Zero for unlimited.
+    pub max_blocks: u32,
+    /// RPMB capacities in 128 KiB units, one per region. Zero disables.
+    pub rpmb_units: [u8; 4],
+    /// Geometry descriptor maximum RPMB transfer, in frames.
+    pub rpmb_io_size: u8,
+    /// RPMB unit reports the advanced protocol, disabling legacy frames.
+    pub advanced_rpmb: bool,
     /// LU0 block size shift (12: 4 KiB).
     pub block_shift: u8,
     /// LU0 blocks.
@@ -207,6 +236,18 @@ impl Default for ModelConfig {
             max_hs_gear: 4,
             block_shift: 12,
             lu0_blocks: 256,
+            lus: 1,
+            features: Features::default(),
+            max_blocks: 0,
+            discard: Some(scsi::unmap::Limits {
+                blocks: 65536,
+                descriptors: 64,
+                granularity: 1,
+                alignment: Some(0),
+            }),
+            rpmb_units: [0; 4],
+            rpmb_io_size: 0x40,
+            advanced_rpmb: false,
             manufacturer_id: 0x0145,
             spec_version: 0x0310,
             queue_depth: 32,
@@ -237,11 +278,34 @@ pub enum Fault {
     /// The next transfer request is held by the device: no completion
     /// until it is aborted or cleared.
     Hold,
+    /// Ignore transfer and task clears, and MCQ SQ stop. Sticky.
+    ClearStuck,
     /// The next transfer request completes with this OCS and no response.
     Ocs(u8),
     /// The next SCSI command answers CHECK CONDITION with this sense key,
     /// ASC and ASCQ.
     CheckCondition(u8, u8, u8),
+    /// Reject a matching query before applying it.
+    RejectQuery {
+        /// Query opcode.
+        opcode: u8,
+        /// Attribute, descriptor or flag ID.
+        idn: u8,
+        /// Query result code.
+        response: u8,
+    },
+    /// Acknowledge the next write of this attribute without applying it.
+    IgnoreAttributeWrite(u8),
+    /// Transfer at most this many bytes for the next ordinary READ.
+    ShortRead(u32),
+    /// Apply the next write of this attribute but lose its completion.
+    LoseAttributeAck(u8),
+    /// Apply the next successful device START STOP UNIT but hold its completion.
+    LosePowerAck,
+    /// Alter the query response ID.
+    BadQueryEcho,
+    /// Truncate the next descriptor to this many bytes.
+    ShortDescriptor(u8),
     /// The next query answers with this response code.
     QueryResponse(u8),
     /// The next `n` link startups fail with `DME_FAILURE`.
@@ -254,6 +318,8 @@ pub enum Fault {
     PwrModeFail,
     /// The next hibernate enter reports `PWR_FATAL_ERROR`.
     HibernFail,
+    /// The next Hibern8 exit fails, leaving the link asleep.
+    HibernExitFail,
 }
 
 /// Something the model executed, for test assertions.
@@ -354,7 +420,8 @@ impl McqQueue {
 /// The model.
 pub struct UfsModel {
     cfg: ModelConfig,
-    now: Instant,
+    exynos: Option<exynos::Dma>,
+    ice: Option<qcom::IceDma>,
     presence: Presence,
     // ---- host controller registers ----
     is: u32,
@@ -386,6 +453,9 @@ pub struct UfsModel {
     fdeviceinit_left: u32,
     /// The SCSI target behind the UFS device: LU0 and its SCSI behaviour.
     lu: ScsiModel,
+    service: service::Services,
+    timestamp: u64,
+    rtc_seconds: u64,
     held: Vec<Held>,
     faults: VecDeque<Fault>,
     executed: Vec<Executed>,
@@ -396,8 +466,8 @@ impl UfsModel {
     /// A model built from `cfg`, powered on, controller disabled.
     #[must_use]
     pub fn new(cfg: ModelConfig) -> Self {
-        let lu = ScsiModel::new(scsi_model::ModelConfig {
-            luns: 1,
+        let mut lu = ScsiModel::new(scsi_model::ModelConfig {
+            luns: cfg.lus,
             blocks: cfg.lu0_blocks,
             block_len: 1 << cfg.block_shift,
             // The UFS device raises its unit attention at link startup
@@ -409,9 +479,12 @@ impl UfsModel {
             revision: *b"0001",
             ..scsi_model::ModelConfig::default()
         });
+        lu.set_unmap(cfg.discard);
+        lu.set_max_blocks(cfg.max_blocks);
         let queues = vec![McqQueue::default(); usize::from(cfg.mcq_queues)];
         let mut m = Self {
-            now: Instant::ZERO,
+            exynos: None,
+            ice: None,
             presence: Presence::new(BAR_SIZE),
             is: 0,
             ie: 0,
@@ -440,19 +513,30 @@ impl UfsModel {
             attrs: [0; 64],
             fdeviceinit_left: 0,
             lu,
+            service: service::Services::new(&cfg),
+            timestamp: 0,
+            rtc_seconds: 0,
             held: Vec::new(),
             faults: VecDeque::new(),
             executed: Vec::new(),
             config_desc: vec![0x90, desc_idn::CONFIGURATION],
             cfg,
         };
+        m.sync_protection();
         m.reset_queue_daos();
         m.reset_unipro();
+        if let Some(boot) = m.cfg.features.boot {
+            m.attrs[usize::from(attr_idn::BOOT_LU_EN)] = u32::from(boot.selected);
+        }
         m.attrs[usize::from(attr_idn::MAX_DATA_IN)] = 0x08;
         m.attrs[usize::from(attr_idn::MAX_DATA_OUT)] = 0x08;
         m.attrs[usize::from(attr_idn::MAX_NUM_OF_RTT)] = 2;
         m.attrs[usize::from(attr_idn::REF_CLK_FREQ)] = desc::ref_clk::MHZ_19_2;
         m.attrs[usize::from(attr_idn::POWER_MODE)] = 0x11;
+        if let Some(buffer) = m.cfg.features.booster {
+            m.attrs[0x1d] = 10;
+            m.attrs[0x1f] = buffer.units;
+        }
         m
     }
 
@@ -597,8 +681,11 @@ impl UfsModel {
         self.faults.iter().any(pred)
     }
 
-    fn schedule(&mut self, after: Duration, w: Work) {
-        self.work.push((self.now + after, w));
+    fn schedule(&mut self, cx: &mut Ctx, after: Duration, w: Work) {
+        // A command can preempt an already armed auto-Hibern8 timer.
+        let at = cx.now() + after;
+        self.work.push((at, w));
+        cx.wake_at(at);
     }
 
     fn cap(&self) -> u32 {
@@ -639,6 +726,7 @@ impl UfsModel {
         self.mem_cfg = 0;
         self.link_up = false;
         self.hibern8 = false;
+        self.ahit = 0;
         self.work.retain(|(_, w)| matches!(w, Work::HceReady));
         self.held.clear();
         for q in &mut self.queues {
@@ -682,6 +770,8 @@ impl UfsModel {
                     self.uec[0] = 0x8000_0010;
                     // The device needs fDeviceInit again.
                     self.flags[usize::from(flag_idn::FDEVICEINIT)] = false;
+                    self.service.reset(self.cfg.unit_attention);
+                    self.attrs[usize::from(attr_idn::POWER_MODE)] = 0x11;
                     if self.cfg.unit_attention {
                         self.lu.reset();
                     }
@@ -731,8 +821,12 @@ impl UfsModel {
                 self.is |= regs::UIC_HIBERNATE_ENTER;
             }
             uic_op::DME_HIBER_EXIT => {
-                self.hibern8 = false;
-                pwr = Some(upmcrs::PWR_LOCAL);
+                if self.take_fault(|f| *f == Fault::HibernExitFail).is_some() {
+                    pwr = Some(upmcrs::PWR_FATAL_ERROR);
+                } else {
+                    self.hibern8 = false;
+                    pwr = Some(upmcrs::PWR_LOCAL);
+                }
                 self.is |= regs::UIC_HIBERNATE_EXIT;
             }
             uic_op::DME_RESET | uic_op::DME_ENABLE | uic_op::DME_END_PT_RST => {}
@@ -763,32 +857,49 @@ impl UfsModel {
         let mut cmd = [0u8; upiu::GENERAL_UPIU_REQUEST_SIZE];
         bus.read(BusAddr(ucd), &mut cmd);
         let h = Header::decode(cmd[..12].try_into().unwrap());
+        let held = Held {
+            slot,
+            queue,
+            tag: h.task_tag,
+            lun: h.lun,
+            ucd,
+            aborted: false,
+        };
         if self.take_fault(|f| *f == Fault::Hold).is_some() {
-            self.held.push(Held {
-                slot,
-                queue,
-                tag: h.task_tag,
-                lun: h.lun,
-                ucd,
-                aborted: false,
-            });
+            self.held.push(held);
             return None;
         }
         if let Some(Fault::Ocs(o)) = self.take_fault(|f| matches!(f, Fault::Ocs(_))) {
             return Some(o);
         }
-        let rsp_addr = ucd + u64::from(utrd.response_upiu_offset) * 4;
-        let rsp_len = usize::from(utrd.response_upiu_length) * 4;
-        let prdt_addr = ucd + u64::from(utrd.prd_table_offset) * 4;
-        let prdt: Vec<(u64, u32)> = (0..u64::from(utrd.prd_table_length))
-            .map(|i| {
-                let mut e = [0u8; PRDT_ENTRY_SIZE];
-                bus.read(BusAddr(prdt_addr + i * PRDT_ENTRY_SIZE as u64), &mut e);
-                let (a, l) = ufs::wire::utrd::read_prdt_entry(&e[..], 0);
-                (a.0, l)
-            })
-            .collect();
-        let rsp: Vec<u8> = match h.transaction_code {
+        if let Some(ice) = &mut self.ice {
+            if !ice.valid(utrd, h.transaction_code) {
+                return Some(ocs::INVALID_CRYPTO_CONFIG);
+            }
+        } else if utrd.header.enable_crypto {
+            return Some(ocs::INVALID_CRYPTO_CONFIG);
+        }
+        let (rsp_addr, rsp_len, prdt) = if let Some(engine) = &mut self.exynos {
+            match engine.parse(bus, utrd, &h, slot) {
+                Ok(data) => data,
+                Err(code) => return Some(code),
+            }
+        } else {
+            let rsp_addr = ucd + u64::from(utrd.response_upiu_offset) * 4;
+            let rsp_len = usize::from(utrd.response_upiu_length) * 4;
+            let prdt_addr = ucd + u64::from(utrd.prd_table_offset) * 4;
+            let prdt: Vec<(u64, u32)> = (0..u64::from(utrd.prd_table_length))
+                .map(|i| {
+                    let mut e = [0u8; PRDT_ENTRY_SIZE];
+                    bus.read(BusAddr(prdt_addr + i * PRDT_ENTRY_SIZE as u64), &mut e);
+                    let (a, l) = ufs::wire::utrd::read_prdt_entry(&e[..], 0);
+                    (a.0, l)
+                })
+                .collect();
+
+            (rsp_addr, rsp_len, prdt)
+        };
+        let mut rsp: Vec<u8> = match h.transaction_code {
             trans::NOP_OUT => {
                 self.executed.push(Executed::Nop { tag: h.task_tag });
                 Header {
@@ -812,7 +923,17 @@ impl UfsModel {
                     tag: h.task_tag,
                     query: q,
                 });
-                self.query(&h, &q, &data)
+                let osf3 = u64::from_be_bytes(cmd[16..24].try_into().unwrap());
+                let rsp = self.query(&h, &q, &data, osf3);
+                if q.opcode == query_opcode::WRITE_ATTR
+                    && self
+                        .take_fault(|f| *f == Fault::LoseAttributeAck(q.idn))
+                        .is_some()
+                {
+                    self.held.push(held);
+                    return None;
+                }
+                rsp
             }
             trans::COMMAND => {
                 let cdb = upiu::command_cdb(&cmd[..], 0);
@@ -823,7 +944,16 @@ impl UfsModel {
                     queue,
                 });
                 let exp = upiu::command_exp_len(&cmd[..], 0);
-                self.scsi(bus, &h, &cdb, exp, &prdt)
+                let rsp = self.scsi(bus, &h, &cdb, exp, &prdt);
+                if h.lun == upiu::wlun::UFS_DEVICE
+                    && cdb[0] == scsi::cdb::opcode::START_STOP
+                    && Header::decode(rsp[..12].try_into().unwrap()).status == 0
+                    && self.take_fault(|f| *f == Fault::LosePowerAck).is_some()
+                {
+                    self.held.push(held);
+                    return None;
+                }
+                rsp
             }
             _ => Header {
                 transaction_code: trans::REJECT_UPIU,
@@ -833,6 +963,9 @@ impl UfsModel {
             .encode()
             .to_vec(),
         };
+        if h.transaction_code == trans::COMMAND && self.attrs[0x0d] & self.attrs[0x0e] != 0 {
+            rsp[9] |= 1;
+        }
         if rsp.len() > rsp_len {
             return Some(ocs::MISMATCH_RESP_UPIU_SIZE);
         }
@@ -840,7 +973,7 @@ impl UfsModel {
         Some(ocs::SUCCESS)
     }
 
-    fn query(&mut self, h: &Header, q: &Query, data: &[u8]) -> Vec<u8> {
+    fn query(&mut self, h: &Header, q: &Query, data: &[u8], osf3: u64) -> Vec<u8> {
         let mut result = query_result::SUCCESS;
         let mut rq = *q;
         let mut payload: Vec<u8> = Vec::new();
@@ -848,11 +981,22 @@ impl UfsModel {
             self.take_fault(|f| matches!(f, Fault::QueryResponse(_)))
         {
             result = r;
+        } else if let Some(Fault::RejectQuery { response, .. }) = self.take_fault(
+            |f| matches!(f,Fault::RejectQuery{opcode,idn,..} if *opcode==q.opcode && *idn==q.idn),
+        ) {
+            result = response;
+        } else if let Some(code) = self.query_check(q) {
+            result = code;
         } else {
             match q.opcode {
                 query_opcode::READ_DESC => match self.descriptor(q.idn, q.index) {
                     Some(d) => {
-                        let n = d.len().min(usize::from(q.length));
+                        let mut n = d.len().min(usize::from(q.length));
+                        if let Some(Fault::ShortDescriptor(length)) =
+                            self.take_fault(|f| matches!(f, Fault::ShortDescriptor(_)))
+                        {
+                            n = n.min(usize::from(length));
+                        }
                         payload = d[..n].to_vec();
                         rq.length = n as u16;
                     }
@@ -869,7 +1013,12 @@ impl UfsModel {
                     if usize::from(q.idn) >= self.attrs.len() {
                         result = query_result::INVALID_IDN;
                     } else if q.opcode == query_opcode::WRITE_ATTR {
-                        self.attrs[usize::from(q.idn)] = q.value;
+                        if self
+                            .take_fault(|f| *f == Fault::IgnoreAttributeWrite(q.idn))
+                            .is_none()
+                        {
+                            self.apply_attribute(q, osf3);
+                        }
                     } else {
                         rq.value = self.attrs[usize::from(q.idn)];
                     }
@@ -903,6 +1052,9 @@ impl UfsModel {
                                 }
                             }
                         }
+                        if q.idn == flag_idn::PWR_ON_WPE && q.opcode != query_opcode::READ_FLAG {
+                            self.sync_protection();
+                        }
                         rq.value = u32::from(self.flags[i]);
                     }
                 }
@@ -922,6 +1074,14 @@ impl UfsModel {
         };
         let mut b = rh.encode().to_vec();
         b.extend_from_slice(&rq.encode_fields());
+        if q.idn == attr_idn::TIMESTAMP
+            && matches!(q.opcode, query_opcode::READ_ATTR | query_opcode::WRITE_ATTR)
+        {
+            b[16..24].copy_from_slice(&self.timestamp.to_be_bytes());
+        }
+        if self.take_fault(|f| *f == Fault::BadQueryEcho).is_some() {
+            b[13] ^= 1;
+        }
         b.extend_from_slice(&payload);
         b
     }
@@ -932,7 +1092,7 @@ impl UfsModel {
             desc_idn::DEVICE => Some(
                 desc::encode_device(
                     &DeviceDesc {
-                        num_lu: 1,
+                        num_lu: c.lus,
                         num_wlu: 4,
                         spec_version: c.spec_version,
                         manufacturer_name: 1,
@@ -943,7 +1103,7 @@ impl UfsModel {
                         queue_depth: c.queue_depth,
                         rtt_cap: 2,
                         product_revision: 5,
-                        ..DeviceDesc::default()
+                        ..c.features.describe()
                     },
                     0x59,
                 )[..0x59]
@@ -951,23 +1111,41 @@ impl UfsModel {
             ),
             desc_idn::GEOMETRY => Some(
                 desc::encode_geometry(&GeometryDesc {
-                    raw_capacity: (c.lu0_blocks << c.block_shift) >> 9,
-                    max_num_lun: 0,
+                    raw_capacity: ((c.lu0_blocks << c.block_shift) >> 9) * u64::from(c.lus),
+                    max_num_lun: u8::from(c.lus > 8),
                     segment_size: 1024,
                     alloc_unit_size: 1,
                     min_block_size: 8,
-                    rpmb_rw_size: 0x40,
+                    rpmb_rw_size: c.rpmb_io_size,
                 })
                 .to_vec(),
             ),
+            desc_idn::UNIT if index == upiu::wlun::RPMB => Some(self.rpmb_unit()),
             desc_idn::UNIT => Some(
-                desc::encode_unit(&if index == 0 {
+                desc::encode_unit(&if index < c.lus {
                     UnitDesc {
-                        unit_index: 0,
+                        unit_index: index,
                         lu_enable: 1,
+                        boot_lun_id: c
+                            .features
+                            .boot
+                            .and_then(|b| b.ids.get(usize::from(index)).copied())
+                            .unwrap_or(0),
+                        lu_write_protect: c
+                            .features
+                            .write_protect
+                            .get(usize::from(index))
+                            .copied()
+                            .unwrap_or(0),
                         lu_queue_depth: c.queue_depth,
                         logical_block_size: c.block_shift,
                         logical_block_count: c.lu0_blocks,
+                        provisioning_type: if c.discard.is_some() { 2 } else { 0 },
+                        wb_alloc_units: c
+                            .features
+                            .booster
+                            .filter(|b| b.lun == Some(index))
+                            .map_or(0, |b| b.units),
                         ..UnitDesc::default()
                     }
                 } else {
@@ -992,13 +1170,8 @@ impl UfsModel {
             }
             desc_idn::INTERCONNECT => Some(vec![6, desc_idn::INTERCONNECT, 0x01, 0x80, 0x04, 0x10]),
             desc_idn::CONFIGURATION => Some(self.config_desc.clone()),
-            desc_idn::POWER => {
-                let mut d = vec![0u8; 0x62];
-                d[0] = 0x62;
-                d[1] = desc_idn::POWER;
-                Some(d)
-            }
-            desc_idn::HEALTH => Some(vec![0x25, desc_idn::HEALTH, 1, 1, 1]),
+            desc_idn::POWER => Some(c.features.device_power()),
+            desc_idn::HEALTH => Some(c.features.device_health()),
             _ => None,
         }
     }
@@ -1050,6 +1223,15 @@ impl UfsModel {
         {
             return Self::check_condition(h, SenseKey::from_raw(k), a, q);
         }
+        if h.lun == upiu::wlun::UFS_DEVICE {
+            return self.power(h, cdb16, exp);
+        }
+        if self.service.sleeping() {
+            return Self::check_condition(h, SenseKey::NotReady, 0x04, 0x02);
+        }
+        if h.lun == upiu::wlun::RPMB {
+            return self.security(bus, h, cdb16, exp, prdt);
+        }
         let len = match cdb16[0] >> 5 {
             0 => 6,
             1 | 2 => 10,
@@ -1073,7 +1255,13 @@ impl UfsModel {
         let moved = if out_len > 0 {
             data_out.len()
         } else {
-            let n = r.data.len().min(exp as usize);
+            let mut n = r.data.len().min(exp as usize);
+            if matches!(cdb16[0], scsi::opcode::READ_10 | scsi::opcode::READ_16)
+                && let Some(Fault::ShortRead(bytes)) =
+                    self.take_fault(|f| matches!(f, Fault::ShortRead(_)))
+            {
+                n = n.min(bytes as usize);
+            }
             scatter(bus, prdt, &r.data[..n])
         };
         Self::good(h, exp.saturating_sub(moved as u32))
@@ -1119,6 +1307,14 @@ impl UfsModel {
         let mut b = [0u8; UTMRD_SIZE];
         bus.read(BusAddr(at), &mut b);
         let req = TaskRequest::read(&b[..], UTMRD_REQ_OFFSET);
+        if let Some(engine) = &self.exynos
+            && !engine.task_valid(slot, req.function)
+        {
+            bus.write(BusAddr(at + 8), &[ocs::INVALID_CMD_TABLE_ATTR]);
+            self.utmrldbr &= !bit;
+            self.is |= regs::UTP_TASK_REQ_COMPL;
+            return;
+        }
         let target = req.target_tag as u8;
         let response = match req.function {
             tm_function::QUERY_TASK => {
@@ -1319,9 +1515,15 @@ impl UfsModel {
         }
     }
 
-    fn opr_write(&mut self, bus: &mut Bus, off: usize, v: u32) {
+    fn opr_write(&mut self, cx: &mut Ctx, off: usize, v: u32) {
         let rel = off - OPR_BASE;
         let qi = rel / OPR_STRIDE;
+        if rel % OPR_STRIDE == off::SQRTC
+            && v & 3 == mcq_opr::SQ_STOP
+            && self.has_fault(|f| *f == Fault::ClearStuck)
+        {
+            return;
+        }
         let Some(q) = self.queues.get_mut(qi) else {
             return;
         };
@@ -1329,18 +1531,18 @@ impl UfsModel {
             off::SQTP => {
                 q.sq_tail = v / UTRD_SIZE as u32;
                 let lat = self.cfg.cmd_latency;
-                self.schedule(lat, Work::Sq(qi as u8));
+                self.schedule(cx, lat, Work::Sq(qi as u8));
             }
             off::SQRTC => {
                 q.sqrtc = v;
                 if v & mcq_opr::SQ_ICU != 0 {
-                    self.sq_cleanup(bus, qi as u8);
+                    self.sq_cleanup(cx, qi as u8);
                 } else if v & 0x3 == mcq_opr::SQ_STOP {
                     q.sqrts = (q.sqrts | mcq_opr::SQ_STS) & !mcq_opr::SQ_CUS;
                 } else if v & 0x3 == mcq_opr::SQ_START {
                     q.sqrts &= !(mcq_opr::SQ_STS | mcq_opr::SQ_CUS);
                     let lat = self.cfg.cmd_latency;
-                    self.schedule(lat, Work::Sq(qi as u8));
+                    self.schedule(cx, lat, Work::Sq(qi as u8));
                 }
             }
             off::SQCTI => q.sqcti = v,
@@ -1465,7 +1667,7 @@ impl DwordRegs for UfsModel {
                     self.host_reset();
                     if !self.has_fault(|f| *f == Fault::HceStuck) {
                         let lat = self.cfg.hce_latency;
-                        self.schedule(lat, Work::HceReady);
+                        self.schedule(cx, lat, Work::HceReady);
                     }
                 } else if v & 1 == 0 {
                     self.hce = 0;
@@ -1482,10 +1684,11 @@ impl DwordRegs for UfsModel {
                 let lat = self.cfg.cmd_latency;
                 for s in 0..32u8 {
                     if new & (1 << s) != 0 {
-                        self.schedule(lat, Work::Transfer(s));
+                        self.schedule(cx, lat, Work::Transfer(s));
                     }
                 }
             }
+            off::UTRLCLR | off::UTMRLCLR if self.has_fault(|f| *f == Fault::ClearStuck) => {}
             off::UTRLCLR => {
                 // A 0 bit clears the slot.
                 let clear = !v & self.utrldbr;
@@ -1504,7 +1707,7 @@ impl DwordRegs for UfsModel {
                 let lat = self.cfg.cmd_latency;
                 for s in 0..8u8 {
                     if new & (1 << s) != 0 {
-                        self.schedule(lat, Work::Task(s));
+                        self.schedule(cx, lat, Work::Task(s));
                     }
                 }
             }
@@ -1518,7 +1721,7 @@ impl DwordRegs for UfsModel {
             off::UICCMD => {
                 self.uiccmd = v;
                 let lat = self.cfg.uic_latency;
-                self.schedule(lat, Work::Uic);
+                self.schedule(cx, lat, Work::Uic);
             }
             off::UICARG1 => self.uicarg[0] = v,
             off::UICARG2 => self.uicarg[1] = v,
@@ -1557,7 +1760,6 @@ impl Device for UfsModel {
 
     fn tick(&mut self, cx: &mut Ctx) -> Option<Instant> {
         let now = cx.now();
-        self.now = now;
         while let Some(i) = self
             .work
             .iter()

@@ -108,6 +108,10 @@ pub mod attr {
     pub const PA_GRANULARITY: u16 = 0x15AA;
     /// `PA_PWRMODEUSERDATA0`.
     pub const PA_PWRMODEUSERDATA0: u16 = 0x15B0;
+    /// UniPro high-speed adaptation type.
+    pub const PA_TXHSADAPTTYPE: u16 = 0x15d4;
+    /// No adaptation (gears below HS-G4).
+    pub const PA_NO_ADAPT: u32 = 3;
     /// `DME_LOCALFC0PROTECTIONTIMEOUTVAL`.
     pub const DME_LOCALFC0PROTECTIONTIMEOUTVAL: u16 = 0xD041;
     /// `DME_LOCALTC0REPLAYTIMEOUTVAL`.

@@ -174,14 +174,32 @@ pub mod attr_idn {
     pub const SECONDS_PASSED: u8 = 0x0F;
     /// `QUERY_ATTR_IDN_FFU_STATUS`.
     pub const FFU_STATUS: u8 = 0x14;
+    /// `QUERY_ATTR_IDN_REF_CLK_GATING_WAIT_TIME`.
+    pub const REF_CLK_GATING_WAIT_TIME: u8 = 0x17;
     /// `QUERY_ATTR_IDN_CASE_ROUGH_TEMP`.
     pub const CASE_ROUGH_TEMP: u8 = 0x18;
+    /// `QUERY_ATTR_IDN_HIGH_TEMP_BOUND`.
+    pub const HIGH_TEMP_BOUND: u8 = 0x19;
+    /// `QUERY_ATTR_IDN_LOW_TEMP_BOUND`.
+    pub const LOW_TEMP_BOUND: u8 = 0x1a;
     /// `QUERY_ATTR_IDN_WB_FLUSH_STATUS`.
     pub const WB_FLUSH_STATUS: u8 = 0x1C;
     /// `QUERY_ATTR_IDN_AVAIL_WB_BUFF_SIZE`.
     pub const AVAIL_WB_BUFF_SIZE: u8 = 0x1D;
+    /// `QUERY_ATTR_IDN_WB_BUFF_LIFE_TIME_EST`.
+    pub const WB_BUFF_LIFE_TIME_EST: u8 = 0x1e;
+    /// `QUERY_ATTR_IDN_CURR_WB_BUFF_SIZE`.
+    pub const CURR_WB_BUFF_SIZE: u8 = 0x1f;
     /// `QUERY_ATTR_IDN_TIMESTAMP` (64-bit).
     pub const TIMESTAMP: u8 = 0x30;
+    /// Device-level exception identifier.
+    pub const DEV_LVL_EXCEPTION_ID: u8 = 0x34;
+    /// WriteBooster resize hint.
+    pub const WB_BUF_RESIZE_HINT: u8 = 0x3c;
+    /// WriteBooster resize enable and direction.
+    pub const WB_BUF_RESIZE_EN: u8 = 0x3d;
+    /// WriteBooster resize status.
+    pub const WB_BUF_RESIZE_STATUS: u8 = 0x3e;
 }
 
 /// `bRefClkFreq` values (`enum ufs_ref_clk_freq`).
@@ -257,6 +275,14 @@ pub fn check_header<B: ByteSource + ?Sized>(
     Ok(len)
 }
 
+/// Restrict parsing to one complete response. Use with an allocation
+/// large enough for the maximum descriptor, after checking the actual
+/// transfer length. A short prefix is valid only for raw partial reads.
+pub fn complete(data: &[u8], idn: u8) -> Result<&[u8], DescError> {
+    let len = check_header(data, idn, QUERY_DESC_HDR_SIZE)?;
+    data.get(..usize::from(len)).ok_or(DescError::Length(len))
+}
+
 /// Byte `i` of a descriptor, zero past its declared length or the buffer.
 #[inline]
 fn at<B: ByteSource + ?Sized>(b: &B, i: usize) -> u8 {
@@ -323,6 +349,8 @@ pub mod device_param {
     pub const UD_LEN: usize = 0x1B;
     /// `DEVICE_DESC_PARAM_RTT_CAP`.
     pub const RTT_CAP: usize = 0x1C;
+    /// `DEVICE_DESC_PARAM_FRQ_RTC`.
+    pub const FRQ_RTC: usize = 0x1d;
     /// `DEVICE_DESC_PARAM_UFS_FEAT`.
     pub const UFS_FEAT: usize = 0x1F;
     /// `DEVICE_DESC_PARAM_Q_DPTH`.
@@ -333,6 +361,14 @@ pub mod device_param {
     pub const PRDCT_REV: usize = 0x2A;
     /// `DEVICE_DESC_PARAM_EXT_UFS_FEATURE_SUP`.
     pub const EXT_UFS_FEATURE_SUP: usize = 0x4F;
+    /// Extended WriteBooster support.
+    pub const EXT_WB_SUP: usize = 0x4d;
+    /// Preserve user space.
+    pub const WB_PRESRV_USRSPC_EN: usize = 0x53;
+    /// Shared or dedicated buffer mode.
+    pub const WB_TYPE: usize = 0x54;
+    /// Shared WriteBooster allocation units.
+    pub const WB_SHARED_ALLOC_UNITS: usize = 0x55;
 }
 
 /// The device descriptor fields Linux uses (`ufs_get_device_desc()`).
@@ -378,6 +414,16 @@ pub struct DeviceDesc {
     pub product_revision: u8,
     /// `dExtendedUFSFeaturesSupport`.
     pub ext_ufs_features: u32,
+    /// `wPeriodicRTCUpdate`. Bit 9 selects the absolute time base.
+    pub periodic_rtc_update: u16,
+    /// Extended WriteBooster feature bitmap.
+    pub ext_wb_support: u16,
+    /// WriteBooster preserve user space flag.
+    pub wb_preserve_user_space: u8,
+    /// WriteBooster buffer type. Zero is dedicated, one shared.
+    pub wb_type: u8,
+    /// Shared WriteBooster allocation in allocation units.
+    pub wb_shared_units: u32,
 }
 
 impl DeviceDesc {
@@ -410,6 +456,11 @@ impl DeviceDesc {
             device_version: be16(b, p::DEV_VER),
             product_revision: at(b, p::PRDCT_REV),
             ext_ufs_features: be32(b, p::EXT_UFS_FEATURE_SUP),
+            periodic_rtc_update: be16(b, p::FRQ_RTC),
+            ext_wb_support: be16(b, p::EXT_WB_SUP),
+            wb_preserve_user_space: at(b, p::WB_PRESRV_USRSPC_EN),
+            wb_type: at(b, p::WB_TYPE),
+            wb_shared_units: be32(b, p::WB_SHARED_ALLOC_UNITS),
         })
     }
 
@@ -475,6 +526,12 @@ pub fn encode_device(d: &DeviceDesc, len: u8) -> [u8; QUERY_DESC_MAX_SIZE] {
     b[p::PRDCT_REV] = d.product_revision;
     b[p::EXT_UFS_FEATURE_SUP..p::EXT_UFS_FEATURE_SUP + 4]
         .copy_from_slice(&d.ext_ufs_features.to_be_bytes());
+    b[p::FRQ_RTC..p::FRQ_RTC + 2].copy_from_slice(&d.periodic_rtc_update.to_be_bytes());
+    b[p::EXT_WB_SUP..p::EXT_WB_SUP + 2].copy_from_slice(&d.ext_wb_support.to_be_bytes());
+    b[p::WB_PRESRV_USRSPC_EN] = d.wb_preserve_user_space;
+    b[p::WB_TYPE] = d.wb_type;
+    b[p::WB_SHARED_ALLOC_UNITS..p::WB_SHARED_ALLOC_UNITS + 4]
+        .copy_from_slice(&d.wb_shared_units.to_be_bytes());
     b
 }
 
@@ -587,6 +644,20 @@ pub mod unit_param {
     pub const PROVISIONING_TYPE: usize = 0x17;
     /// `UNIT_DESC_PARAM_PHY_MEM_RSRC_CNT`.
     pub const PHY_MEM_RSRC_CNT: usize = 0x18;
+    /// Dedicated WriteBooster buffer allocation.
+    pub const WB_BUF_ALLOC_UNITS: usize = 0x29;
+}
+
+/// Whether `bLUWriteProtect` blocks writes under the current
+/// `fPowerOnWPEn`. Reserved codes are treated as read-only.
+/// Linux `enum ufs_lu_wp_type` in drivers/scsi/ufs/ufs.h.
+#[must_use]
+pub const fn write_protected(code: u8, power_on: bool) -> bool {
+    match code {
+        0 => false,
+        1 => power_on,
+        _ => true,
+    }
 }
 
 /// A unit descriptor (one per logical unit, index = LUN).
@@ -612,6 +683,8 @@ pub struct UnitDesc {
     pub erase_block_size: u32,
     /// `bProvisioningType`.
     pub provisioning_type: u8,
+    /// Dedicated WriteBooster buffer allocation units, when present.
+    pub wb_alloc_units: u32,
 }
 
 impl UnitDesc {
@@ -633,6 +706,11 @@ impl UnitDesc {
             logical_block_count: be64(b, p::LOGICAL_BLK_COUNT),
             erase_block_size: be32(b, p::ERASE_BLK_SIZE),
             provisioning_type: at(b, p::PROVISIONING_TYPE),
+            wb_alloc_units: if b.len() >= 0x2d && b.u8_at(0) >= 0x2d {
+                be32(b, p::WB_BUF_ALLOC_UNITS)
+            } else {
+                0
+            },
         })
     }
 
@@ -677,6 +755,8 @@ pub fn encode_unit(u: &UnitDesc) -> [u8; 0x2D] {
         .copy_from_slice(&u.logical_block_count.to_be_bytes());
     b[p::ERASE_BLK_SIZE..p::ERASE_BLK_SIZE + 4].copy_from_slice(&u.erase_block_size.to_be_bytes());
     b[p::PROVISIONING_TYPE] = u.provisioning_type;
+    b[p::WB_BUF_ALLOC_UNITS..p::WB_BUF_ALLOC_UNITS + 4]
+        .copy_from_slice(&u.wb_alloc_units.to_be_bytes());
     b
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "pure-ufs-model"
-description = "Software UFS host controller and UFS device (LU0 RAM disk) model implementing pure_sim::Device, for testing pure-ufs"
+description = "Software UFS host controller and UFS device (RAM disks and RPMB) model implementing pure_sim::Device, for testing pure-ufs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,10 +16,23 @@ model-of = "pure-ufs"
 
 [dependencies]
 hw.workspace = true
+gsa.workspace = true
+qcom-ice.workspace = true
+qcom-ice-model.workspace = true
 sim.workspace = true
 scsi.workspace = true
+rpmb.workspace = true
+rpmb-model.workspace = true
 scsi-model.workspace = true
 ufs.workspace = true
+
+[dev-dependencies]
+qcom-hwkm.workspace = true
+qcom-hwkm-model.workspace = true
+google-gsa.workspace = true
+google-gsa-model.workspace = true
+smccc-model.workspace = true
+syscon.workspace = true
 
 [lints]
 workspace = true

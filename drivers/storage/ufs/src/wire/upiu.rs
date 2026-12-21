@@ -343,6 +343,28 @@ impl Query {
     }
 }
 
+/// UFS 4.0 64-bit attribute request. The value starts at OSF3,
+/// UPIU byte 16, and overlaps the usual descriptor length and
+/// 32-bit attribute fields. See Linux `ufshcd_query_attr_qword`.
+#[must_use]
+pub fn query_qword(task_tag: u8, query: &Query, value: u64) -> RequestUpiu {
+    let mut request = query_request(
+        task_tag,
+        super::desc::query_function::for_opcode(query.opcode),
+        query,
+    );
+    request[16..24].copy_from_slice(&value.to_be_bytes());
+    request
+}
+
+/// Decode a quad-word attribute value from a complete QUERY UPIU.
+#[must_use]
+pub fn qword_value(upiu: &RequestUpiu) -> u64 {
+    let mut b = [0; 8];
+    b.copy_from_slice(&upiu[16..24]);
+    u64::from_be_bytes(b)
+}
+
 /// The QUERY REQUEST UPIU (`ufshcd_prepare_utp_query_req_upiu()`). The
 /// data segment length is the descriptor length for a WRITE DESCRIPTOR
 /// and zero otherwise; the descriptor itself follows the 32 bytes.

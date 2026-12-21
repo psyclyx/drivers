@@ -372,6 +372,8 @@ pub enum PrdtError {
     /// The address needs more than 32 bits and the controller lacks
     /// `CAP.64AS`.
     Above4G(u64),
+    /// The segment wraps past the last 64-bit bus address.
+    Overflow(u64),
 }
 
 /// One PRDT entry (`struct ufshcd_sg_entry`): address, reserved, `DBC`
@@ -388,8 +390,11 @@ pub const fn prdt_entry(
     if addr.0 & 3 != 0 {
         return Err(PrdtError::Misaligned(addr.0));
     }
-    if !s64 && addr.0 + len as u64 > 1 << 32 {
+    if !s64 && addr.0.saturating_add(len as u64) > 1 << 32 {
         return Err(PrdtError::Above4G(addr.0));
+    }
+    if addr.0.checked_add((len - 1) as u64).is_none() {
+        return Err(PrdtError::Overflow(addr.0));
     }
     let a = addr.0.to_le_bytes();
     let d = (len - 1).to_le_bytes();
@@ -647,10 +652,9 @@ mod tests {
 
         #[test]
         fn prdt_model(addr: u64, len: u32, s64: bool) {
-            let addr = addr >> 1;
             let r = prdt_entry(BusAddr(addr), len, s64);
             let ok = len != 0 && len <= PRDT_DATA_BYTE_COUNT_MAX && len % 4 == 0 && addr % 4 == 0
-                && (s64 || addr + u64::from(len) <= 1 << 32);
+                && u128::from(addr) + u128::from(len) <= if s64 { 1<<64 } else { 1<<32 };
             prop_assert_eq!(r.is_ok(), ok);
             if let Ok(e) = r {
                 prop_assert_eq!(read_prdt_entry(&e[..], 0), (BusAddr(addr), len));

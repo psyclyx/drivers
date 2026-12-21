@@ -20,6 +20,8 @@ use crate::wire::utrd::{LIST_ALIGN, UTMRD_SIZE, read_utmrd, utmrd};
 /// The UTP Task Management Request List.
 pub struct TaskList<M, D> {
     mmio: M,
+    // Exynos requires the task type before each UTMRL doorbell.
+    nexus: Option<M>,
     utmrl: D,
     quirks: Quirks,
     /// Slots whose doorbell bit was written and not yet consumed
@@ -39,6 +41,31 @@ impl<M: Mmio, D: DmaBuffer> TaskList<M, D> {
     /// Assemble over `utmrl` (1 KiB aligned, [`utmrl_bytes`] long).
     /// `nutmrs` is [`Controller::nutmrs`](crate::ctrl::Controller::nutmrs).
     pub fn new(nutmrs: u8, quirks: Quirks, mmio: M, utmrl: D) -> Result<Self, Invalid> {
+        Self::attach(nutmrs, quirks, mmio, None, utmrl)
+    }
+
+    /// Exynos variant with independent standard and vendor HCI mappings.
+    /// The latter is used only for `HCI_UTMRL_NEXUS_TYPE`.
+    pub fn new_exynos(
+        nutmrs: u8,
+        quirks: Quirks,
+        mmio: M,
+        hci: M,
+        utmrl: D,
+    ) -> Result<Self, Invalid> {
+        Self::attach(nutmrs, quirks, mmio, Some(hci), utmrl)
+    }
+
+    fn attach(
+        nutmrs: u8,
+        quirks: Quirks,
+        mmio: M,
+        nexus: Option<M>,
+        utmrl: D,
+    ) -> Result<Self, Invalid> {
+        if nexus.is_some() != quirks.contains(Quirks::EXYNOS) {
+            return Err(Invalid::Nexus);
+        }
         if nutmrs == 0 || nutmrs > 8 {
             return Err(Invalid::Depth {
                 depth: u32::from(nutmrs),
@@ -56,11 +83,16 @@ impl<M: Mmio, D: DmaBuffer> TaskList<M, D> {
         }
         Ok(Self {
             mmio,
+            nexus,
             utmrl,
             quirks,
             slots: TagSet::with_count(u32::from(nutmrs)),
             running: false,
         })
+    }
+
+    pub(crate) const fn has_nexus(&self) -> bool {
+        self.nexus.is_some()
     }
 
     /// Bus address of the UTMRL (`UTMRLBA`).
@@ -100,6 +132,23 @@ impl<M: Mmio, D: DmaBuffer> TaskList<M, D> {
             return Err(IssueError::NotRunning.into());
         }
         let slot = self.slots.reserve().ok_or(Fault::Busy)?;
+        if let Some(hci) = &self.nexus {
+            // linux: exynos_ufs_set_nexus_t_task_mgmt(). Only this queue
+            // writes the register, even when several tasks are pending.
+            use crate::exynos::regs::HCI_UTMRL_NEXUS_TYPE as NEXUS;
+            let old = hci.read(NEXUS);
+            if old == u32::MAX
+                && self
+                    .mmio
+                    .read(crate::regs::REG_CONTROLLER_STATUS)
+                    .is_all_ones()
+            {
+                self.slots.release(slot);
+                return Err(Error::Gone);
+            }
+            hci.write(NEXUS, crate::exynos::task_nexus(old, slot, req.function));
+            b.fence(Fence::Full);
+        }
         req.task_tag = slot;
         let off = slot as usize * UTMRD_SIZE;
         self.utmrl.write_bytes(off, &utmrd(&req));
@@ -161,8 +210,9 @@ impl<M: Mmio, D: DmaBuffer> TaskList<M, D> {
             (d & mask == 0).then_some(Ok(()))
         })
         .await;
+        r??;
         self.slots.release(slot);
-        r?
+        Ok(())
     }
 
     /// Forget every outstanding slot (after a controller reset).

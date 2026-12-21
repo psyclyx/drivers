@@ -11,6 +11,7 @@
 //! | [`desc`] | query opcodes / IDNs / results; device, geometry, unit, interconnect and string descriptors | big-endian |
 
 pub mod desc;
+pub mod power;
 pub mod uic;
 pub mod upiu;
 pub mod utrd;

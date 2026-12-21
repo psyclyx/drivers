@@ -450,6 +450,52 @@ fn control_futures_are_send() {
         assert_send(&f);
         sizes.push(("Controller::task_management", size_of_val(&f)));
     }
+    {
+        let (s, c, mut q, mut query, _, info) = ready(ModelConfig::default());
+        let unit = s.run(c.read_unit_desc(&s, &mut query, &mut q, 0)).unwrap();
+        let mut slot = ufs::service::Slot::new(buf(8192));
+        let mut resp = [rpmb::Frame::EMPTY];
+        let request = [rpmb::Frame::counter_request([1; 16])];
+        let f = slot.probe_disk(&ctrl, &hal, &mut list, &info, &unit);
+        assert_send(&f);
+        sizes.push(("Slot::probe_disk", size_of_val(&f)));
+        drop(f);
+        let f = slot.probe_io(&ctrl, &hal, &mut list, &info, &unit);
+        assert_send(&f);
+        sizes.push(("Slot::probe_io", size_of_val(&f)));
+        drop(f);
+        let disk = s
+            .run(ufs::service::Slot::new(alloc(&s, 4096)).probe_disk(&c, &s, &mut q, &info, &unit))
+            .unwrap();
+        let f = slot.transfer(
+            &ctrl,
+            &hal,
+            &mut list,
+            &disk,
+            ufs::service::Transfer {
+                lba: 0,
+                fua: false,
+                data: ufs::service::Data::Write(&[0; 4096]),
+            },
+        );
+        assert_send(&f);
+        sizes.push(("Slot::transfer", size_of_val(&f)));
+        drop(f);
+        let f = slot.route_rpmb(
+            &ctrl,
+            &hal,
+            &mut list,
+            rpmb::Geometry::ufs(0, 512, 16),
+            &request,
+            &mut resp,
+        );
+        assert_send(&f);
+        sizes.push(("Slot::route_rpmb", size_of_val(&f)));
+        drop(f);
+        let f = ctrl.rpmb_regions(&hal, &mut dev, &mut list, &info);
+        assert_send(&f);
+        sizes.push(("Controller::rpmb_regions", size_of_val(&f)));
+    }
     for (name, size) in sizes {
         eprintln!("{name}: {size} bytes");
         assert!(size < 16384, "{name} future is {size} bytes");

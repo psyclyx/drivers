@@ -7,7 +7,7 @@
 //! aligned), a [`UcdPool`] with one command descriptor per tag, the tag
 //! masks, and a register handle for `UTRLDBR`/`UTRLCLR`. Everything here
 //! is synchronous, `#[inline]`, never waits and never formats, except
-//! [`Queue::clear`] which waits for the doorbell bit to drop.
+//! [`Queue::clear`] and the explicit key management operations.
 //!
 //! ## Completion
 //!
@@ -23,6 +23,8 @@
 //! with `sync_for_device`, issues [`Fence::DmaWrite`], then writes the
 //! doorbell (Linux: `writel()` ordering).
 
+mod ice;
+mod kdn;
 use hw::tags::{Drain, TagSet};
 use hw::{Barrier, BusAddr, Diag, DmaBuffer, Fence, Mmio, Segment, Sleep, wait};
 
@@ -64,7 +66,7 @@ impl ListConfig {
     #[inline]
     #[must_use]
     pub const fn ucd_bytes(&self) -> usize {
-        self.nutrs as usize * crate::ucd::ucd_size(self.prdt_entries)
+        self.nutrs as usize * crate::ucd::size_for(self.prdt_entries, self.quirks)
     }
 }
 
@@ -76,12 +78,17 @@ pub struct TransferList<M, D> {
     utrl: D,
     ucds: UcdPool<D>,
     cfg: ListConfig,
+    ice: Option<qcom_ice::Profile>,
+    slots: qcom_ice::keys::Slots,
+    kdn: Option<kdn::Slots>,
     /// Data-path tags handed out and not yet released (tag 0, the
     /// device-management tag, is not usable here).
     tags: TagSet<u32>,
     /// Of the reserved tags, those whose doorbell bit was written and
     /// whose completion has not been consumed.
     issued: u32,
+    /// Task management uses the cached LUN while the UCD belongs to DMA.
+    luns: [u8; 32],
     /// The device-management request is on tag 0.
     dev_issued: bool,
     running: bool,
@@ -90,7 +97,9 @@ pub struct TransferList<M, D> {
 /// `TransferList` checks shared with the MCQ queues: a 32-bit-only
 /// controller cannot reach memory above 4 GiB.
 pub(crate) fn check_reach<D: DmaBuffer>(buf: &D, s64: bool) -> Result<(), Error> {
-    if !s64 && buf.bus_addr().0 + buf.len() as u64 > 1 << 32 {
+    let last = buf.len().saturating_sub(1) as u64;
+    let limit = if s64 { u64::MAX } else { u64::from(u32::MAX) };
+    if buf.bus_addr().0.checked_add(last).is_none_or(|a| a > limit) {
         return Err(Unsupported::AddressWidth.into());
     }
     Ok(())
@@ -122,11 +131,11 @@ impl<M: Mmio, D: DmaBuffer> TransferList<M, D> {
         }
         check_reach(&utrl, cfg.s64)?;
         check_reach(&ucds, cfg.s64)?;
-        let ucds = UcdPool::new(
+        let ucds = UcdPool::with_quirks(
             ucds,
             u32::from(cfg.nutrs),
             cfg.prdt_entries,
-            cfg.quirks.contains(Quirks::PRDT_BYTE_GRAN),
+            cfg.quirks,
             cfg.s64,
         )?;
         let all: TagSet<u32> = TagSet::with_count(u32::from(cfg.nutrs));
@@ -135,8 +144,12 @@ impl<M: Mmio, D: DmaBuffer> TransferList<M, D> {
             utrl,
             ucds,
             cfg,
+            ice: None,
+            slots: qcom_ice::keys::Slots::external(),
+            kdn: None,
             tags: TagSet::with_usable(all.usable() & !1),
             issued: 0,
+            luns: [0; 32],
             dev_issued: false,
             running: false,
         })
@@ -166,7 +179,25 @@ impl<M: Mmio, D: DmaBuffer> TransferList<M, D> {
     pub const fn is_running(&self) -> bool {
         self.running
     }
+    pub(crate) fn install_profile(
+        &mut self,
+        host: Quirks,
+        ice: Option<qcom_ice::Profile>,
+    ) -> Result<(), Error> {
+        for flag in [Quirks::EXYNOS, Quirks::FMP_PRDT, Quirks::PRDT_BYTE_GRAN] {
+            if host.contains(flag) != self.cfg.quirks.contains(flag) {
+                return Err(Invalid::DescriptorMode.into());
+            }
+        }
+        self.slots.reset();
+        self.ice = ice;
+        Ok(())
+    }
+
     pub(crate) fn set_running(&mut self, on: bool) {
+        if !on {
+            self.slots.reset();
+        }
         self.running = on;
     }
     /// Tags issued and not yet consumed, as a mask.
@@ -222,6 +253,122 @@ impl<M: Mmio, D: DmaBuffer> TransferList<M, D> {
         }
         let u = upiu::command(lun, tag.0, flags, cmd.data_len, cmd.cdb.as_bytes());
         self.issue_upiu(b, tag, &u, &[], dir, segments)
+    }
+
+    #[inline]
+    fn submission(&self, tag: Tag) -> Result<u32, IssueError> {
+        if tag.0 >= self.cfg.nutrs {
+            return Err(IssueError::TagOutOfRange);
+        }
+        let bit = 1u32 << tag.0;
+        if !self.tags.is_reserved(tag.0) {
+            return Err(IssueError::NotReserved);
+        }
+        if self.issued & bit != 0 {
+            return Err(IssueError::TagBusy);
+        }
+        if !self.running {
+            return Err(IssueError::NotRunning);
+        }
+        if self.kdn_pending().is_some() {
+            return Err(IssueError::Crypto);
+        }
+        Ok(bit)
+    }
+
+    /// Issue a SCSI transfer through Exynos FMP. Each segment represents
+    /// one 4 KiB data unit. The provider owns the keyslot and prevents
+    /// eviction until every outstanding transfer using it has completed.
+    /// [`Self::update_kdn`] opts into managed slot validation.
+    /// Encrypted requests on other descriptor formats are rejected.
+    #[inline]
+    pub fn issue_kdn<B: Barrier + ?Sized>(
+        &mut self,
+        b: &B,
+        tag: Tag,
+        lun: u8,
+        cmd: &scsi::Command,
+        segments: &[Segment],
+        context: crate::exynos::fmp::Context,
+    ) -> Result<(), IssueError> {
+        let bit = self.submission(tag)?;
+        let dir = DataDirection::from_scsi(cmd.direction);
+        if dir == DataDirection::None
+            || self
+                .kdn
+                .as_ref()
+                .is_some_and(|slots| !slots.allows(context.slot))
+            || segments.is_empty()
+            || segments.len().checked_mul(4096) != Some(cmd.data_len as usize)
+        {
+            return Err(IssueError::Crypto);
+        }
+        let u = upiu::command(
+            lun,
+            tag.0,
+            dir.upiu_flags(),
+            cmd.data_len,
+            cmd.cdb.as_bytes(),
+        );
+        let i = u32::from(tag.0);
+        let prdt = self
+            .ucds
+            .prepare_with_crypto(i, &u, &[], segments, Some(context))?;
+        let utrd = self.ucds.utrd(i, dir, self.cfg.interrupt, prdt);
+        self.luns[i as usize] = lun;
+        self.issued |= bit;
+        self.publish(b, tag.0, &utrd);
+        Ok(())
+    }
+
+    /// Encrypted I/O through the separately attached Qualcomm ICE.
+    /// The slot must be provisioned for this data unit and remain live
+    /// through completion. All segments together must describe exactly
+    /// the requested transfer. A rejected request never rings a doorbell.
+    ///
+    /// linux: `ufshcd_crypto_qti_prep_lrbp_crypto()`, `ufshcd_prepare_req_desc_hdr()`.
+    #[inline]
+    pub fn issue_ice<B: Barrier + ?Sized>(
+        &mut self,
+        b: &B,
+        tag: Tag,
+        lun: u8,
+        cmd: &scsi::Command,
+        segments: &[Segment],
+        context: qcom_ice::Context,
+    ) -> Result<(), IssueError> {
+        let bit = self.submission(tag)?;
+        let profile = self.ice.as_ref().ok_or(IssueError::Crypto)?;
+        self.slots
+            .check_io(profile, context, cmd.data_len, u64::MAX)
+            .map_err(|_| IssueError::Crypto)?;
+        let dir = DataDirection::from_scsi(cmd.direction);
+        if dir == DataDirection::None
+            || segments.iter().try_fold(0u32, |n, s| n.checked_add(s.len)) != Some(cmd.data_len)
+        {
+            return Err(IssueError::Crypto);
+        }
+        let request = upiu::command(
+            lun,
+            tag.0,
+            dir.upiu_flags(),
+            cmd.data_len,
+            cmd.cdb.as_bytes(),
+        );
+        let i = u32::from(tag.0);
+        let prdt = self.ucds.prepare(i, &request, &[], segments)?;
+        let header = crate::wire::utrd::RequestHeader {
+            enable_crypto: true,
+            cci: context.slot,
+            dunl: context.dun as u32,
+            dunu: (context.dun >> 32) as u32,
+            ..crate::wire::utrd::RequestHeader::for_issue(dir, self.cfg.interrupt)
+        };
+        let descriptor = self.ucds.with_header(i, header, prdt);
+        self.luns[i as usize] = lun;
+        self.issued |= bit;
+        self.publish(b, tag.0, &descriptor);
+        Ok(())
     }
 
     /// Tags whose doorbell bit the controller has cleared: one `UTRLDBR`
@@ -350,22 +497,14 @@ impl<M: Mmio, D: DmaBuffer> Queue for TransferList<M, D> {
         dir: DataDirection,
         segments: &[Segment],
     ) -> Result<(), IssueError> {
-        if tag.0 >= self.cfg.nutrs {
-            return Err(IssueError::TagOutOfRange);
-        }
-        let bit = 1u32 << tag.0;
-        if !self.tags.is_reserved(tag.0) {
-            return Err(IssueError::NotReserved);
-        }
-        if self.issued & bit != 0 {
-            return Err(IssueError::TagBusy);
-        }
-        if !self.running {
-            return Err(IssueError::NotRunning);
+        let bit = self.submission(tag)?;
+        if self.cfg.quirks.contains(Quirks::EXYNOS) && upiu[0] != upiu::trans::COMMAND {
+            return Err(IssueError::Nexus);
         }
         let i = u32::from(tag.0);
         let prdt = self.ucds.prepare(i, upiu, data, segments)?;
         let utrd = self.ucds.utrd(i, dir, self.cfg.interrupt, prdt);
+        self.luns[i as usize] = upiu[2];
         self.issued |= bit;
         self.publish(b, tag.0, &utrd);
         Ok(())
@@ -388,7 +527,7 @@ impl<M: Mmio, D: DmaBuffer> Queue for TransferList<M, D> {
 
     #[inline]
     fn lun(&self, tag: Tag) -> u8 {
-        self.ucds.lun(u32::from(tag.0))
+        self.luns.get(usize::from(tag.0)).copied().unwrap_or(0)
     }
 
     #[inline]
@@ -431,11 +570,12 @@ impl<M: Mmio, D: DmaBuffer> Queue for TransferList<M, D> {
             },
         )
         .await;
+        r??;
         self.issued &= !mask;
         if tag.0 == 0 {
             self.dev_issued = false;
         }
-        r?
+        Ok(())
     }
 
     #[inline]

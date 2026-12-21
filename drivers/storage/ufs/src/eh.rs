@@ -160,8 +160,8 @@ pub enum Escalation {
 impl ErrorState {
     /// `ufshcd_check_errors()` with the UIC registers already read: record
     /// `is`'s error bits and the UIC flags; returns whether the error
-    /// handler must run (`queue_eh_work`). Auto-hibernate errors are not
-    /// recorded: this driver does not enable auto-hibernate.
+    /// handler must run (`queue_eh_work`). The controller handles automatic
+    /// hibernation errors separately, after matching control completions.
     pub fn record(
         &mut self,
         is: u32,
@@ -276,7 +276,7 @@ pub const fn dropped(tag: Tag) -> Completion {
     }
 }
 
-impl<M: Mmio> Controller<M> {
+impl<M: Mmio, P> Controller<M, P> {
     /// Deliver every outstanding request whose completion is already there
     /// (`ufshcd_complete_requests()` before recovery).
     fn complete_done<B: Barrier + ?Sized, Q: Queue>(
@@ -309,8 +309,16 @@ impl<M: Mmio> Controller<M> {
         TM: Mmio,
         TD: DmaBuffer,
     {
-        let lun = q.lun(tag);
         let t = *self.timeouts();
+        if !q.outstanding().contains(tag) {
+            return Err(crate::IssueError::NotReserved.into());
+        }
+        if q.try_nullify(hal, &t, tag).await? {
+            q.release(tag);
+            on_complete(dropped(tag));
+            return Ok(());
+        }
+        let lun = q.lun(tag);
         let mut pending = false;
         for _ in 0..self.config().retries.abort_query {
             let resp = self
@@ -406,12 +414,14 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
     ) -> Result<(), Error>
     where
+        P: crate::platform::Platform<H>,
         H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
         TM: Mmio,
         TD: DmaBuffer,
     {
+        self.recover_resources(hal).await?;
         // linux: ufshcd_hba_stop() only logs a failure here.
         let r = self.stop(hal).await;
         hw::ignore(hal, Wait::HceDisable, r);
@@ -441,6 +451,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
     ) -> Result<(), Error>
     where
+        P: crate::platform::Platform<H>,
         H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
@@ -537,6 +548,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
         outcome: &mut Recovered,
     ) where
+        P: crate::platform::Platform<H>,
         H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
@@ -634,6 +646,7 @@ impl<M: Mmio> Controller<M> {
         on_complete: &mut impl FnMut(Completion),
     ) -> Result<Handled, Error>
     where
+        P: crate::platform::Platform<H>,
         H: Hal + ?Sized,
         T: Transport,
         D: DmaBuffer,
@@ -643,6 +656,7 @@ impl<M: Mmio> Controller<M> {
         if self.state == State::Error {
             return Err(Fault::Dead.into());
         }
+        self.recover_resources(hal).await?;
         log!(
             hal,
             Info,

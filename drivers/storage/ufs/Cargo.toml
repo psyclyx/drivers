@@ -15,9 +15,42 @@ role = "driver"
 
 [dependencies]
 hw.workspace = true
+interconnect.workspace = true
+gsa.workspace = true
+smccc.workspace = true
+syscon.workspace = true
+qcom-ice.workspace = true
+regulator.workspace = true
 scsi.workspace = true
+rpmb.workspace = true
 
 [dev-dependencies]
+exynos-cmu.workspace = true
+exynos-cmu-model.workspace = true
+exynos-pmu.workspace = true
+exynos-pmu-model.workspace = true
+gs-dvfs.workspace = true
+gs-dvfs-model.workspace = true
+clock.workspace = true
+qcom-cc.workspace = true
+qcom-cc-model.workspace = true
+qcom-icc.workspace = true
+qcom-icc-model.workspace = true
+qcom-rpm-regulator.workspace = true
+qcom-tlmm.workspace = true
+qcom-tlmm-model.workspace = true
+rpm.workspace = true
+rpm-model.workspace = true
+iommu.workspace = true
+smmu-v2.workspace = true
+smmu-v2-model.workspace = true
+qcom-hwkm.workspace = true
+qcom-hwkm-model.workspace = true
+google-gsa.workspace = true
+google-gsa-model.workspace = true
+smccc-model.workspace = true
+qcom-ice-model.workspace = true
+rpmb-model.workspace = true
 proptest.workspace = true
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 sim.workspace = true
