@@ -307,6 +307,8 @@ members = [
   "drivers/i2c/qcom-cci/model",
   "drivers/display/exynos-dpp",
   "drivers/display/exynos-dpp/model",
+  "drivers/sound/wcd937x",
+  "drivers/sound/wcd937x/model",
   "drivers/misc/at24",
   "drivers/misc/at24/model",
   "drivers/power/rt6160",
@@ -838,6 +840,8 @@ qcom-cci = { package = "pure-qcom-cci", path = "drivers/i2c/qcom-cci" }
 qcom-cci-model = { package = "pure-qcom-cci-model", path = "drivers/i2c/qcom-cci/model" }
 exynos-dpp = { package = "pure-exynos-dpp", path = "drivers/display/exynos-dpp" }
 exynos-dpp-model = { package = "pure-exynos-dpp-model", path = "drivers/display/exynos-dpp/model" }
+wcd937x = { package = "pure-wcd937x", path = "drivers/sound/wcd937x" }
+wcd937x-model = { package = "pure-wcd937x-model", path = "drivers/sound/wcd937x/model" }
 at24 = { package = "pure-at24", path = "drivers/misc/at24" }
 at24-model = { package = "pure-at24-model", path = "drivers/misc/at24/model" }
 rt6160 = { package = "pure-rt6160", path = "drivers/power/rt6160" }

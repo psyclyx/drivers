@@ -1,0 +1,26 @@
+[package]
+name = "pure-wcd937x-model"
+description = "Device model for pure-wcd937x"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "wcd937x_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-wcd937x"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+wcd937x.workspace = true
+soundwire.workspace = true
+gpio.workspace = true
+soundwire-model.workspace = true
+
+[lints]
+workspace = true
