@@ -586,6 +586,8 @@ members = [
   "drivers/platform/exynos-seclog/model",
   "drivers/platform/qcom-memdump",
   "drivers/platform/qcom-memdump/model",
+  "drivers/platform/exynos-snapshot",
+  "drivers/platform/exynos-snapshot/model",
   "drivers/security/gs-secure-buffer",
   "drivers/security/gs-secure-buffer/model",
   "drivers/security/qcom-ce-power",
@@ -1209,6 +1211,8 @@ exynos-seclog = { package = "pure-exynos-seclog", path = "drivers/platform/exyno
 exynos-seclog-model = { package = "pure-exynos-seclog-model", path = "drivers/platform/exynos-seclog/model" }
 qcom-memdump = { package = "pure-qcom-memdump", path = "drivers/platform/qcom-memdump" }
 qcom-memdump-model = { package = "pure-qcom-memdump-model", path = "drivers/platform/qcom-memdump/model" }
+exynos-snapshot = { package = "pure-exynos-snapshot", path = "drivers/platform/exynos-snapshot" }
+exynos-snapshot-model = { package = "pure-exynos-snapshot-model", path = "drivers/platform/exynos-snapshot/model" }
 gs-secure-buffer = { package = "pure-gs-secure-buffer", path = "drivers/security/gs-secure-buffer" }
 gs-secure-buffer-model = { package = "pure-gs-secure-buffer-model", path = "drivers/security/gs-secure-buffer/model" }
 qcom-ce-power = { package = "pure-qcom-ce-power", path = "drivers/security/qcom-ce-power" }
