@@ -1,0 +1,28 @@
+[package]
+name = "pure-qcom-qseecom-model"
+description = "Device model for pure-qcom-qseecom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_qseecom_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-qseecom"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qtee.workspace = true
+scm.workspace = true
+scm-model.workspace = true
+
+[dev-dependencies]
+qcom-qseecom.workspace = true
+
+[lints]
+workspace = true
