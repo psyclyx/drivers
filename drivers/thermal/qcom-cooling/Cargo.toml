@@ -1,0 +1,38 @@
+[package]
+name = "pure-qcom-cooling"
+description = "Qualcomm RPM temperature bands, regulator cooling and CPU isolation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_cooling"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+thermal.workspace = true
+regulator.workspace = true
+rpm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-cooling-model.workspace = true
+qcom-rpm.workspace = true
+qcom-rpm-model.workspace = true
+qcom-rpm-regulator.workspace = true
+qcom-rpm-regulator-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "pure-qcom-cooling-model"
+description = "Device model for pure-qcom-cooling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_cooling_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-cooling"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-cooling.workspace = true
+thermal.workspace = true
+regulator.workspace = true
+rpm.workspace = true
+rpm-model.workspace = true
+
+[lints]
+workspace = true

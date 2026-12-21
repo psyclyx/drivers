@@ -487,6 +487,8 @@ members = [
   "drivers/security/qtee-shmbridge/model",
   "drivers/security/qcom-secure-buffer",
   "drivers/security/qcom-secure-buffer/model",
+  "drivers/thermal/qcom-cooling",
+  "drivers/thermal/qcom-cooling/model",
   "drivers/edac/arm-ras",
   "drivers/edac/arm-ras/model",
   "drivers/security/qcom-smcinvoke",
@@ -1034,6 +1036,8 @@ qtee-shmbridge = { package = "pure-qtee-shmbridge", path = "drivers/security/qte
 qtee-shmbridge-model = { package = "pure-qtee-shmbridge-model", path = "drivers/security/qtee-shmbridge/model" }
 qcom-secure-buffer = { package = "pure-qcom-secure-buffer", path = "drivers/security/qcom-secure-buffer" }
 qcom-secure-buffer-model = { package = "pure-qcom-secure-buffer-model", path = "drivers/security/qcom-secure-buffer/model" }
+qcom-cooling = { package = "pure-qcom-cooling", path = "drivers/thermal/qcom-cooling" }
+qcom-cooling-model = { package = "pure-qcom-cooling-model", path = "drivers/thermal/qcom-cooling/model" }
 arm-ras = { package = "pure-arm-ras", path = "drivers/edac/arm-ras" }
 arm-ras-model = { package = "pure-arm-ras-model", path = "drivers/edac/arm-ras/model" }
 qcom-smcinvoke = { package = "pure-qcom-smcinvoke", path = "drivers/security/qcom-smcinvoke" }
