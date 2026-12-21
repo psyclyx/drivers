@@ -459,6 +459,8 @@ members = [
   "drivers/security/qcom-secure-buffer/model",
   "drivers/edac/arm-ras",
   "drivers/edac/arm-ras/model",
+  "drivers/security/qcom-smcinvoke",
+  "drivers/security/qcom-smcinvoke/model",
   "drivers/interconnect/arm-ci",
   "drivers/perf/arm-cmn",
   "drivers/perf/arm-cmn/model",
@@ -970,6 +972,8 @@ qcom-secure-buffer = { package = "pure-qcom-secure-buffer", path = "drivers/secu
 qcom-secure-buffer-model = { package = "pure-qcom-secure-buffer-model", path = "drivers/security/qcom-secure-buffer/model" }
 arm-ras = { package = "pure-arm-ras", path = "drivers/edac/arm-ras" }
 arm-ras-model = { package = "pure-arm-ras-model", path = "drivers/edac/arm-ras/model" }
+qcom-smcinvoke = { package = "pure-qcom-smcinvoke", path = "drivers/security/qcom-smcinvoke" }
+qcom-smcinvoke-model = { package = "pure-qcom-smcinvoke-model", path = "drivers/security/qcom-smcinvoke/model" }
 arm-ci = { package = "pure-arm-ci", path = "drivers/interconnect/arm-ci" }
 arm-cmn = { package = "pure-arm-cmn", path = "drivers/perf/arm-cmn" }
 arm-cmn-model = { package = "pure-arm-cmn-model", path = "drivers/perf/arm-cmn/model" }
