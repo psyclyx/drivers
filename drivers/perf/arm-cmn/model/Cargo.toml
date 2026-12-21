@@ -1,0 +1,24 @@
+[package]
+name = "pure-arm-cmn-model"
+description = "Device model for pure-arm-cmn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "arm_cmn_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-arm-cmn"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+arm-cmn.workspace = true
+arm-ci.workspace = true
+
+[lints]
+workspace = true

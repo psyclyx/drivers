@@ -404,6 +404,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-arm-cmn"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-arm-ci",
+ "pure-arm-cmn-model",
+ "pure-hw",
+ "pure-perf",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-arm-cmn-model"
+version = "0.1.0"
+dependencies = [
+ "pure-arm-ci",
+ "pure-arm-cmn",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-arm-mpidr"
 version = "0.1.0"
 dependencies = [
