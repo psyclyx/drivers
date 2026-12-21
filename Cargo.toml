@@ -549,6 +549,8 @@ members = [
   "drivers/interconnect/exynos-bts/model",
   "drivers/net/exynos-pktproc",
   "drivers/net/exynos-pktproc/model",
+  "drivers/display/qcom-rotator",
+  "drivers/display/qcom-rotator/model",
   "drivers/net/exynos-cpif",
   "drivers/net/exynos-cpif/model",
   "drivers/power/google-bcl",
@@ -1274,6 +1276,8 @@ exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-
 exynos-bts-model = { package = "pure-exynos-bts-model", path = "drivers/interconnect/exynos-bts/model" }
 exynos-pktproc = { package = "pure-exynos-pktproc", path = "drivers/net/exynos-pktproc" }
 exynos-pktproc-model = { package = "pure-exynos-pktproc-model", path = "drivers/net/exynos-pktproc/model" }
+qcom-rotator = { package = "pure-qcom-rotator", path = "drivers/display/qcom-rotator" }
+qcom-rotator-model = { package = "pure-qcom-rotator-model", path = "drivers/display/qcom-rotator/model" }
 exynos-cpif = { package = "pure-exynos-cpif", path = "drivers/net/exynos-cpif" }
 exynos-cpif-model = { package = "pure-exynos-cpif-model", path = "drivers/net/exynos-cpif/model" }
 google-bcl = { package = "pure-google-bcl", path = "drivers/power/google-bcl" }

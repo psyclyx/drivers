@@ -1,0 +1,30 @@
+[package]
+name = "pure-qcom-rotator-model"
+description = "Device model for pure-qcom-rotator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_rotator_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-rotator"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-rotator.workspace = true
+blit.workspace = true
+blit-model.workspace = true
+scanout.workspace = true
+venus.workspace = true
+
+[dev-dependencies]
+scm-model.workspace = true
+
+[lints]
+workspace = true

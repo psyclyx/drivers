@@ -1,0 +1,43 @@
+[package]
+name = "pure-qcom-rotator"
+description = "Qualcomm SDE R3 rotator, downscaler and register DMA queues"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_rotator"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+blit.workspace = true
+fb.workspace = true
+scanout.workspace = true
+scm.workspace = true
+venus.workspace = true
+
+[dev-dependencies]
+iommu.workspace = true
+smmu-v2.workspace = true
+smmu-v2-model.workspace = true
+scm-model.workspace = true
+qcom-secure-buffer.workspace = true
+qcom-secure-buffer-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-rotator-model.workspace = true
+dsi-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
