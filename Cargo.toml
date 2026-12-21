@@ -287,6 +287,8 @@ members = [
   "drivers/dma/qcom-gpi/model",
   "drivers/dma/qcom-bam",
   "drivers/dma/qcom-bam/model",
+  "drivers/misc/google-eh",
+  "drivers/misc/google-eh/model",
   "drivers/accel/gcip-mailbox",
   "drivers/accel/gcip-mailbox/model",
   "drivers/interconnect/exynos-itmon",
@@ -618,6 +620,8 @@ qcom-gpi = { package = "pure-qcom-gpi", path = "drivers/dma/qcom-gpi" }
 qcom-gpi-model = { package = "pure-qcom-gpi-model", path = "drivers/dma/qcom-gpi/model" }
 qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
 qcom-bam-model = { package = "pure-qcom-bam-model", path = "drivers/dma/qcom-bam/model" }
+google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
+google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
 gcip-mailbox = { package = "pure-gcip-mailbox", path = "drivers/accel/gcip-mailbox" }
 gcip-mailbox-model = { package = "pure-gcip-mailbox-model", path = "drivers/accel/gcip-mailbox/model" }
 exynos-itmon = { package = "pure-exynos-itmon", path = "drivers/interconnect/exynos-itmon" }

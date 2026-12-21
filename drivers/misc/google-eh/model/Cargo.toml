@@ -1,0 +1,23 @@
+[package]
+name = "pure-google-eh-model"
+description = "Device model for pure-google-eh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_eh_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-google-eh"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+google-eh.workspace = true
+
+[lints]
+workspace = true
