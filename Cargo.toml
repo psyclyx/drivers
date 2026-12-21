@@ -389,6 +389,8 @@ members = [
   "drivers/power/pm8008/model",
   "drivers/power/smb1396",
   "drivers/power/smb1396/model",
+  "drivers/platform/qcom-fastrpc",
+  "drivers/platform/qcom-fastrpc/model",
   "drivers/power/qcom-refgen",
   "drivers/power/qcom-refgen/model",
   "drivers/power/qcom-lcdb",
@@ -898,6 +900,8 @@ pm8008 = { package = "pure-pm8008", path = "drivers/power/pm8008" }
 pm8008-model = { package = "pure-pm8008-model", path = "drivers/power/pm8008/model" }
 smb1396 = { package = "pure-smb1396", path = "drivers/power/smb1396" }
 smb1396-model = { package = "pure-smb1396-model", path = "drivers/power/smb1396/model" }
+qcom-fastrpc = { package = "pure-qcom-fastrpc", path = "drivers/platform/qcom-fastrpc" }
+qcom-fastrpc-model = { package = "pure-qcom-fastrpc-model", path = "drivers/platform/qcom-fastrpc/model" }
 qcom-refgen = { package = "pure-qcom-refgen", path = "drivers/power/qcom-refgen" }
 qcom-refgen-model = { package = "pure-qcom-refgen-model", path = "drivers/power/qcom-refgen/model" }
 qcom-lcdb = { package = "pure-qcom-lcdb", path = "drivers/power/qcom-lcdb" }

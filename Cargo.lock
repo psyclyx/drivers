@@ -3392,6 +3392,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-fastrpc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-fastrpc",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-fastrpc-model",
+ "pure-qcom-glink-model",
+ "pure-qcom-pdr",
+ "pure-qcom-pdr-model",
+ "pure-qcom-scm-model",
+ "pure-qcom-secure-buffer",
+ "pure-qcom-secure-buffer-model",
+ "pure-qmi",
+ "pure-qtee-shmbridge",
+ "pure-qtee-shmbridge-model",
+ "pure-scm",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-fastrpc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-fastrpc",
+ "pure-hw",
+ "pure-ipc",
+ "pure-qcom-fastrpc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-flash"
 version = "0.1.0"
 dependencies = [

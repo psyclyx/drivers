@@ -1,0 +1,44 @@
+[package]
+name = "pure-qcom-fastrpc"
+description = "Qualcomm FastRPC DSP sessions, calls and shared memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_fastrpc"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+fastrpc.workspace = true
+qmi.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-scm-model.workspace = true
+qcom-secure-buffer.workspace = true
+qcom-secure-buffer-model.workspace = true
+qtee-shmbridge.workspace = true
+qtee-shmbridge-model.workspace = true
+scm.workspace = true
+qcom-pdr.workspace = true
+qcom-pdr-model.workspace = true
+qcom-fastrpc-model.workspace = true
+ipc-model.workspace = true
+qcom-glink-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
