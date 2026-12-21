@@ -29,6 +29,8 @@ qcom-bam.workspace = true
 qcom-bam-model.workspace = true
 dma.workspace = true
 q6.workspace = true
+q6audio.workspace = true
+q6audio-model.workspace = true
 criterion = { version = "0.5", default-features = false }
 
 [[bench]]

@@ -36,12 +36,14 @@ exynos-bts.workspace = true
 smccc-model.workspace = true
 gs-secure-buffer.workspace = true
 gs-secure-buffer-model.workspace = true
+exynos-mfc-model.workspace = true
 proptest.workspace = true
 sim.workspace = true
 probe.workspace = true
 exynos-g2d-model.workspace = true
 exynos-dpp.workspace = true
 exynos-dpp-model.workspace = true
+exynos-mfc.workspace = true
 video.workspace = true
 criterion = { version = "0.5", default-features = false }
 

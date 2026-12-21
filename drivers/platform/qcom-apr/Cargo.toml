@@ -25,6 +25,8 @@ sim.workspace = true
 probe.workspace = true
 qcom-apr-model.workspace = true
 qcom-glink-model.workspace = true
+q6audio.workspace = true
+q6audio-model.workspace = true
 criterion = { version = "0.5", default-features = false }
 
 [[bench]]

@@ -32,6 +32,8 @@ proptest.workspace = true
 sim.workspace = true
 probe.workspace = true
 qcom-rotator-model.workspace = true
+qcom-sde.workspace = true
+qcom-sde-model.workspace = true
 dsi-model.workspace = true
 criterion = { version = "0.5", default-features = false }
 
