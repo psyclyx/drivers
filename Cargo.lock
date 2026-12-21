@@ -6903,6 +6903,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-s51xx-power"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cp-pmic",
+ "pure-cp-pmic-model",
+ "pure-cpif",
+ "pure-exynos-cpif",
+ "pure-exynos-cpif-model",
+ "pure-exynos-pcie",
+ "pure-exynos-pcie-model",
+ "pure-exynos-pinctrl",
+ "pure-exynos-pinctrl-model",
+ "pure-exynos-pktproc",
+ "pure-exynos-pktproc-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-iommu",
+ "pure-ipc",
+ "pure-pci",
+ "pure-pci-model",
+ "pure-probe",
+ "pure-raw-ip",
+ "pure-s51xx-pcie",
+ "pure-s51xx-pcie-model",
+ "pure-s51xx-power-model",
+ "pure-s5910",
+ "pure-s5910-model",
+ "pure-sim",
+ "pure-spmi-bitbang-model",
+ "pure-spmi-model",
+ "pure-sysmmu-v9",
+ "pure-sysmmu-v9-model",
+]
+
+[[package]]
+name = "pure-s51xx-power-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gpio",
+ "pure-hw",
+ "pure-s51xx-power",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-s5910"
 version = "0.1.0"
 dependencies = [

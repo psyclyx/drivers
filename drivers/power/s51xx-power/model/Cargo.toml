@@ -1,0 +1,26 @@
+[package]
+name = "pure-s51xx-power-model"
+description = "Device model for pure-s51xx-power"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "s51xx_power_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-s51xx-power"
+
+[dependencies]
+hw.workspace = true
+s51xx-power.workspace = true
+gpio.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true
