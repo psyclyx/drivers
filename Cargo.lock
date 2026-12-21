@@ -3743,6 +3743,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-memshare"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-qcom-memshare-model",
+ "pure-qcom-qrtr-model",
+ "pure-qcom-scm",
+ "pure-qcom-scm-model",
+ "pure-qmi",
+ "pure-qrtr",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-memshare-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-ipc-model",
+ "pure-qcom-memshare",
+ "pure-qmi",
+ "pure-scm",
+ "pure-scm-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-mpm"
 version = "0.1.0"
 dependencies = [

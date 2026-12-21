@@ -1,0 +1,40 @@
+[package]
+name = "pure-qcom-memshare"
+description = "Qualcomm QMI remote heap sharing with SCM ownership transfers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_memshare"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+ipc.workspace = true
+qmi.workspace = true
+scm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-memshare-model.workspace = true
+ipc-model.workspace = true
+qrtr.workspace = true
+qcom-qrtr-model.workspace = true
+qcom-scm.workspace = true
+qcom-scm-model.workspace = true
+scm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

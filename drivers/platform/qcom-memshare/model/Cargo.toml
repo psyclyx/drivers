@@ -1,0 +1,29 @@
+[package]
+name = "pure-qcom-memshare-model"
+description = "Device model for pure-qcom-memshare"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_memshare_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-memshare"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-memshare.workspace = true
+qmi.workspace = true
+scm.workspace = true
+scm-model.workspace = true
+
+[dev-dependencies]
+ipc-model.workspace = true
+
+[lints]
+workspace = true
