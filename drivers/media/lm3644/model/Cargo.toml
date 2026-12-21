@@ -1,0 +1,25 @@
+[package]
+name = "pure-lm3644-model"
+description = "Device model for pure-lm3644"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "lm3644_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-lm3644"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+lm3644.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+
+[lints]
+workspace = true

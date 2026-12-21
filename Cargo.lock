@@ -1696,6 +1696,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-lm3644"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-lm3644-model",
+ "pure-probe",
+ "pure-qcom-cci",
+ "pure-qcom-cci-model",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-lm3644-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-lm3644",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-lpass-clock"
 version = "0.1.0"
 dependencies = [
