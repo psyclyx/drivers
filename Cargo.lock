@@ -4108,6 +4108,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ra9530"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-gpio-model",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-probe",
+ "pure-ra9530-model",
+ "pure-sim",
+ "pure-thermal",
+]
+
+[[package]]
+name = "pure-ra9530-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-ra9530",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-ramoops"
 version = "0.1.0"
 dependencies = [

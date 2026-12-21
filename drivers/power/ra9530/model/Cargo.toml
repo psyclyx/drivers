@@ -1,0 +1,25 @@
+[package]
+name = "pure-ra9530-model"
+description = "Device model for pure-ra9530"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ra9530_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-ra9530"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+ra9530.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+
+[lints]
+workspace = true

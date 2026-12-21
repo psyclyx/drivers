@@ -321,6 +321,8 @@ members = [
   "drivers/media/qcom-cdm/model",
   "drivers/power/ln8411",
   "drivers/power/ln8411/model",
+  "drivers/power/ra9530",
+  "drivers/power/ra9530/model",
   "drivers/platform/qcom-rpm",
   "drivers/platform/qcom-rpm/model",
   "drivers/media/qcom-cpas",
@@ -774,6 +776,8 @@ qcom-cdm = { package = "pure-qcom-cdm", path = "drivers/media/qcom-cdm" }
 qcom-cdm-model = { package = "pure-qcom-cdm-model", path = "drivers/media/qcom-cdm/model" }
 ln8411 = { package = "pure-ln8411", path = "drivers/power/ln8411" }
 ln8411-model = { package = "pure-ln8411-model", path = "drivers/power/ln8411/model" }
+ra9530 = { package = "pure-ra9530", path = "drivers/power/ra9530" }
+ra9530-model = { package = "pure-ra9530-model", path = "drivers/power/ra9530/model" }
 qcom-rpm = { package = "pure-qcom-rpm", path = "drivers/platform/qcom-rpm" }
 qcom-rpm-model = { package = "pure-qcom-rpm-model", path = "drivers/platform/qcom-rpm/model" }
 qcom-cpas = { package = "pure-qcom-cpas", path = "drivers/media/qcom-cpas" }
