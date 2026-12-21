@@ -1,0 +1,25 @@
+[package]
+name = "pure-google-lwis-model"
+description = "Device model for pure-google-lwis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "google_lwis_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-google-lwis"
+
+[dependencies]
+csi2.workspace = true
+hw.workspace = true
+sim.workspace = true
+google-lwis.workspace = true
+lwis.workspace = true
+
+[lints]
+workspace = true

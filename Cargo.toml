@@ -397,6 +397,8 @@ members = [
   "drivers/interconnect/qcom-bwmon/model",
   "drivers/security/qcom-scm",
   "drivers/security/qcom-scm/model",
+  "drivers/media/google-lwis",
+  "drivers/media/google-lwis/model",
   "drivers/thermal/qcom-tsens",
   "drivers/thermal/qcom-tsens/model",
   "drivers/power/qcom-bcl",
@@ -1012,6 +1014,8 @@ qcom-bwmon = { package = "pure-qcom-bwmon", path = "drivers/interconnect/qcom-bw
 qcom-bwmon-model = { package = "pure-qcom-bwmon-model", path = "drivers/interconnect/qcom-bwmon/model" }
 qcom-scm = { package = "pure-qcom-scm", path = "drivers/security/qcom-scm" }
 qcom-scm-model = { package = "pure-qcom-scm-model", path = "drivers/security/qcom-scm/model" }
+google-lwis = { package = "pure-google-lwis", path = "drivers/media/google-lwis" }
+google-lwis-model = { package = "pure-google-lwis-model", path = "drivers/media/google-lwis/model" }
 qcom-tsens = { package = "pure-qcom-tsens", path = "drivers/thermal/qcom-tsens" }
 qcom-tsens-model = { package = "pure-qcom-tsens-model", path = "drivers/thermal/qcom-tsens/model" }
 qcom-bcl = { package = "pure-qcom-bcl", path = "drivers/power/qcom-bcl" }
