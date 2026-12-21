@@ -315,6 +315,8 @@ members = [
   "drivers/i2c/qcom-i2c-pmic/model",
   "drivers/dma/qcom-bam",
   "drivers/dma/qcom-bam/model",
+  "drivers/platform/qcom-dsprm",
+  "drivers/platform/qcom-dsprm/model",
   "drivers/platform/gs-ssmt",
   "drivers/platform/gs-ssmt/model",
   "drivers/media/google-bigwave",
@@ -698,6 +700,8 @@ qcom-i2c-pmic = { package = "pure-qcom-i2c-pmic", path = "drivers/i2c/qcom-i2c-p
 qcom-i2c-pmic-model = { package = "pure-qcom-i2c-pmic-model", path = "drivers/i2c/qcom-i2c-pmic/model" }
 qcom-bam = { package = "pure-qcom-bam", path = "drivers/dma/qcom-bam" }
 qcom-bam-model = { package = "pure-qcom-bam-model", path = "drivers/dma/qcom-bam/model" }
+qcom-dsprm = { package = "pure-qcom-dsprm", path = "drivers/platform/qcom-dsprm" }
+qcom-dsprm-model = { package = "pure-qcom-dsprm-model", path = "drivers/platform/qcom-dsprm/model" }
 gs-ssmt = { package = "pure-gs-ssmt", path = "drivers/platform/gs-ssmt" }
 gs-ssmt-model = { package = "pure-gs-ssmt-model", path = "drivers/platform/gs-ssmt/model" }
 google-bigwave = { package = "pure-google-bigwave", path = "drivers/media/google-bigwave" }
