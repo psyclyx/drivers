@@ -1,0 +1,26 @@
+[package]
+name = "pure-qcom-lpg-model"
+description = "Device model for pure-qcom-lpg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_lpg_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-lpg"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-lpg.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+pwm.workspace = true
+
+[lints]
+workspace = true

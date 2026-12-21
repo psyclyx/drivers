@@ -379,6 +379,8 @@ members = [
   "drivers/leds/qcom-flash/model",
   "drivers/platform/qcom-dsprm",
   "drivers/platform/qcom-dsprm/model",
+  "drivers/pwm/qcom-lpg",
+  "drivers/pwm/qcom-lpg/model",
   "drivers/platform/qcom-pdr",
   "drivers/platform/qcom-pdr/model",
   "drivers/platform/gs-ssmt",
@@ -842,6 +844,8 @@ qcom-flash = { package = "pure-qcom-flash", path = "drivers/leds/qcom-flash" }
 qcom-flash-model = { package = "pure-qcom-flash-model", path = "drivers/leds/qcom-flash/model" }
 qcom-dsprm = { package = "pure-qcom-dsprm", path = "drivers/platform/qcom-dsprm" }
 qcom-dsprm-model = { package = "pure-qcom-dsprm-model", path = "drivers/platform/qcom-dsprm/model" }
+qcom-lpg = { package = "pure-qcom-lpg", path = "drivers/pwm/qcom-lpg" }
+qcom-lpg-model = { package = "pure-qcom-lpg-model", path = "drivers/pwm/qcom-lpg/model" }
 qcom-pdr = { package = "pure-qcom-pdr", path = "drivers/platform/qcom-pdr" }
 qcom-pdr-model = { package = "pure-qcom-pdr-model", path = "drivers/platform/qcom-pdr/model" }
 gs-ssmt = { package = "pure-gs-ssmt", path = "drivers/platform/gs-ssmt" }
