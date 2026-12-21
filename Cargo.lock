@@ -1993,6 +1993,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-pablo-votf"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-pablo-votf-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-pablo-votf-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-pablo-votf",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-pci"
 version = "0.1.0"
 dependencies = [

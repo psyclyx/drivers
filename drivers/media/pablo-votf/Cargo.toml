@@ -1,0 +1,31 @@
+[package]
+name = "pure-pablo-votf"
+description = "Samsung camera and media VOTF ring and service endpoints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pablo_votf"
+
+[package.metadata.drivers]
+role = "family"
+
+[dependencies]
+hw.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+pablo-votf-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

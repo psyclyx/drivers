@@ -1,0 +1,23 @@
+[package]
+name = "pure-pablo-votf-model"
+description = "Device model for pure-pablo-votf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pablo_votf_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-pablo-votf"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+pablo-votf.workspace = true
+
+[lints]
+workspace = true

@@ -290,6 +290,8 @@ members = [
   "drivers/edac/arm-ras",
   "drivers/edac/arm-ras/model",
   "drivers/interconnect/arm-ci",
+  "drivers/media/pablo-votf",
+  "drivers/media/pablo-votf/model",
   # harness
   "harness/hal-baremetal",
   "harness/scenarios",
@@ -613,6 +615,8 @@ google-booker-model = { package = "pure-google-booker-model", path = "drivers/in
 arm-ras = { package = "pure-arm-ras", path = "drivers/edac/arm-ras" }
 arm-ras-model = { package = "pure-arm-ras-model", path = "drivers/edac/arm-ras/model" }
 arm-ci = { package = "pure-arm-ci", path = "drivers/interconnect/arm-ci" }
+pablo-votf = { package = "pure-pablo-votf", path = "drivers/media/pablo-votf" }
+pablo-votf-model = { package = "pure-pablo-votf-model", path = "drivers/media/pablo-votf/model" }
 # Harness.
 hal-baremetal = { path = "harness/hal-baremetal" }
 
