@@ -3743,6 +3743,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-qcom-memdump"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-hw",
+ "pure-probe",
+ "pure-qcom-memdump-model",
+ "pure-qcom-scm-model",
+ "pure-qcom-smem",
+ "pure-qcom-smem-model",
+ "pure-qtee-shmbridge",
+ "pure-qtee-shmbridge-model",
+ "pure-scm",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-qcom-memdump-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-qcom-memdump",
+ "pure-scm",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-qcom-memshare"
 version = "0.1.0"
 dependencies = [
