@@ -3092,6 +3092,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-tzprot"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-google-tzprot-model",
+ "pure-gsa",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-trusty-smc",
+ "pure-trusty-smc-model",
+ "pure-virtio",
+ "pure-virtio-model",
+]
+
+[[package]]
+name = "pure-google-tzprot-model"
+version = "0.1.0"
+dependencies = [
+ "pure-google-tzprot",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-google-usf"
 version = "0.1.0"
 dependencies = [
