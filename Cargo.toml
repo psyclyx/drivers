@@ -477,6 +477,8 @@ members = [
   "drivers/interconnect/exynos-bts/model",
   "drivers/net/exynos-pktproc",
   "drivers/net/exynos-pktproc/model",
+  "drivers/net/exynos-cpif",
+  "drivers/net/exynos-cpif/model",
   "drivers/misc/google-eh",
   "drivers/misc/google-eh/model",
   "drivers/security/trusty-smc",
@@ -1076,6 +1078,8 @@ exynos-bts = { package = "pure-exynos-bts", path = "drivers/interconnect/exynos-
 exynos-bts-model = { package = "pure-exynos-bts-model", path = "drivers/interconnect/exynos-bts/model" }
 exynos-pktproc = { package = "pure-exynos-pktproc", path = "drivers/net/exynos-pktproc" }
 exynos-pktproc-model = { package = "pure-exynos-pktproc-model", path = "drivers/net/exynos-pktproc/model" }
+exynos-cpif = { package = "pure-exynos-cpif", path = "drivers/net/exynos-cpif" }
+exynos-cpif-model = { package = "pure-exynos-cpif-model", path = "drivers/net/exynos-cpif/model" }
 google-eh = { package = "pure-google-eh", path = "drivers/misc/google-eh" }
 google-eh-model = { package = "pure-google-eh-model", path = "drivers/misc/google-eh/model" }
 trusty-smc = { package = "pure-trusty-smc", path = "drivers/security/trusty-smc" }

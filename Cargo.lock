@@ -1558,6 +1558,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-exynos-cpif"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-cpif",
+ "pure-exynos-cpif-model",
+ "pure-exynos-pktproc",
+ "pure-exynos-pktproc-model",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-sim",
+ "pure-spi",
+ "pure-spi-model",
+]
+
+[[package]]
+name = "pure-exynos-cpif-model"
+version = "0.1.0"
+dependencies = [
+ "pure-cpif",
+ "pure-exynos-cpif",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-exynos-csiphy"
 version = "0.1.0"
 dependencies = [
