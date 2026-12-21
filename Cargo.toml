@@ -463,6 +463,8 @@ members = [
   "drivers/gnss/qcom-loc/model",
   "drivers/interconnect/exynos-itmon",
   "drivers/interconnect/exynos-itmon/model",
+  "drivers/accel/google-gxp",
+  "drivers/accel/google-gxp/model",
   "drivers/interconnect/google-booker",
   "drivers/interconnect/google-booker/model",
   "drivers/power/psci",
@@ -1006,6 +1008,8 @@ qcom-loc = { package = "pure-qcom-loc", path = "drivers/gnss/qcom-loc" }
 qcom-loc-model = { package = "pure-qcom-loc-model", path = "drivers/gnss/qcom-loc/model" }
 exynos-itmon = { package = "pure-exynos-itmon", path = "drivers/interconnect/exynos-itmon" }
 exynos-itmon-model = { package = "pure-exynos-itmon-model", path = "drivers/interconnect/exynos-itmon/model" }
+google-gxp = { package = "pure-google-gxp", path = "drivers/accel/google-gxp" }
+google-gxp-model = { package = "pure-google-gxp-model", path = "drivers/accel/google-gxp/model" }
 google-booker = { package = "pure-google-booker", path = "drivers/interconnect/google-booker" }
 google-booker-model = { package = "pure-google-booker-model", path = "drivers/interconnect/google-booker/model" }
 psci = { package = "pure-psci", path = "drivers/power/psci" }

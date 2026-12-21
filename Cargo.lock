@@ -1640,6 +1640,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-gxp"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-gcip",
+ "pure-gcip-mailbox",
+ "pure-gcip-mailbox-model",
+ "pure-gcip-runtime",
+ "pure-gcip-runtime-model",
+ "pure-google-gsa",
+ "pure-google-gsa-model",
+ "pure-google-gxp-model",
+ "pure-gs-cooling",
+ "pure-gs-mailbox",
+ "pure-gs-ssmt",
+ "pure-gs-ssmt-model",
+ "pure-gsa",
+ "pure-hw",
+ "pure-iif",
+ "pure-ipc-model",
+ "pure-mdt",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-google-gxp-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gcip",
+ "pure-gcip-mailbox",
+ "pure-gcip-mailbox-model",
+ "pure-gcip-runtime",
+ "pure-gcip-runtime-model",
+ "pure-google-gsa",
+ "pure-google-gsa-model",
+ "pure-google-gxp",
+ "pure-gs-ssmt",
+ "pure-gs-ssmt-model",
+ "pure-gsa",
+ "pure-hw",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-google-usf"
 version = "0.1.0"
 dependencies = [
