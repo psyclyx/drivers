@@ -1,0 +1,23 @@
+[package]
+name = "pure-qcom-ipcc-model"
+description = "Device model for pure-qcom-ipcc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_ipcc_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-ipcc"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+qcom-ipcc.workspace = true
+
+[lints]
+workspace = true

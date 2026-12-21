@@ -267,6 +267,8 @@ members = [
   "drivers/display/qcom-dsi/model",
   "drivers/platform/gs-mailbox",
   "drivers/platform/gs-mailbox/model",
+  "drivers/platform/qcom-ipcc",
+  "drivers/platform/qcom-ipcc/model",
   "drivers/display/exynos-dsim",
   "drivers/display/exynos-dsim/model",
   "drivers/i2c/qcom-cci",
@@ -638,6 +640,8 @@ qcom-dsi = { package = "pure-qcom-dsi", path = "drivers/display/qcom-dsi" }
 qcom-dsi-model = { package = "pure-qcom-dsi-model", path = "drivers/display/qcom-dsi/model" }
 gs-mailbox = { package = "pure-gs-mailbox", path = "drivers/platform/gs-mailbox" }
 gs-mailbox-model = { package = "pure-gs-mailbox-model", path = "drivers/platform/gs-mailbox/model" }
+qcom-ipcc = { package = "pure-qcom-ipcc", path = "drivers/platform/qcom-ipcc" }
+qcom-ipcc-model = { package = "pure-qcom-ipcc-model", path = "drivers/platform/qcom-ipcc/model" }
 exynos-dsim = { package = "pure-exynos-dsim", path = "drivers/display/exynos-dsim" }
 exynos-dsim-model = { package = "pure-exynos-dsim-model", path = "drivers/display/exynos-dsim/model" }
 qcom-cci = { package = "pure-qcom-cci", path = "drivers/i2c/qcom-cci" }
