@@ -1,0 +1,30 @@
+[package]
+name = "pure-qcom-tri-led-model"
+description = "Device model for pure-qcom-tri-led"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_tri_led_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-qcom-tri-led"
+
+[dependencies]
+hw.workspace = true
+qcom-tri-led.workspace = true
+spmi.workspace = true
+spmi-model.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+qcom-lpg.workspace = true
+qcom-lpg-model.workspace = true
+pwm.workspace = true
+
+[lints]
+workspace = true

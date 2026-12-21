@@ -1,0 +1,38 @@
+[package]
+name = "pure-qcom-tri-led"
+description = "Qualcomm tri-colour LED current sinks and shared PBS control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "qcom_tri_led"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+spmi.workspace = true
+pwm.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+qcom-tri-led-model.workspace = true
+spmi-model.workspace = true
+qcom-spmi.workspace = true
+qcom-spmi-model.workspace = true
+qcom-lpg.workspace = true
+qcom-lpg-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

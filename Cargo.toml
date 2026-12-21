@@ -383,6 +383,8 @@ members = [
   "drivers/pwm/qcom-lpg/model",
   "drivers/platform/qcom-pdr",
   "drivers/platform/qcom-pdr/model",
+  "drivers/leds/qcom-tri-led",
+  "drivers/leds/qcom-tri-led/model",
   "drivers/platform/gs-ssmt",
   "drivers/platform/gs-ssmt/model",
   "drivers/platform/slim-ngd",
@@ -848,6 +850,8 @@ qcom-lpg = { package = "pure-qcom-lpg", path = "drivers/pwm/qcom-lpg" }
 qcom-lpg-model = { package = "pure-qcom-lpg-model", path = "drivers/pwm/qcom-lpg/model" }
 qcom-pdr = { package = "pure-qcom-pdr", path = "drivers/platform/qcom-pdr" }
 qcom-pdr-model = { package = "pure-qcom-pdr-model", path = "drivers/platform/qcom-pdr/model" }
+qcom-tri-led = { package = "pure-qcom-tri-led", path = "drivers/leds/qcom-tri-led" }
+qcom-tri-led-model = { package = "pure-qcom-tri-led-model", path = "drivers/leds/qcom-tri-led/model" }
 gs-ssmt = { package = "pure-gs-ssmt", path = "drivers/platform/gs-ssmt" }
 gs-ssmt-model = { package = "pure-gs-ssmt-model", path = "drivers/platform/gs-ssmt/model" }
 slim-ngd = { package = "pure-slim-ngd", path = "drivers/platform/slim-ngd" }
