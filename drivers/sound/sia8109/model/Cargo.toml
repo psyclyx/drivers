@@ -1,0 +1,28 @@
+[package]
+name = "pure-sia8109-model"
+description = "Device model for pure-sia8109"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sia8109_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-sia8109"
+
+[dependencies]
+hw.workspace = true
+sia8109.workspace = true
+i2c.workspace = true
+i2c-model.workspace = true
+gpio.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true

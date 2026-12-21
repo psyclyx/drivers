@@ -1,0 +1,38 @@
+[package]
+name = "pure-sia8109"
+description = "SI-IN SIA8109 amplifier with one-wire mode selection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sia8109"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+i2c.workspace = true
+gpio.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+sia8109-model.workspace = true
+i2c-model.workspace = true
+qcom-geni.workspace = true
+qcom-geni-model.workspace = true
+qcom-tlmm.workspace = true
+qcom-tlmm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true
