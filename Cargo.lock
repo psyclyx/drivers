@@ -442,6 +442,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-aoc-usb"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-aoc-audio",
+ "pure-aoc-audio-model",
+ "pure-aoc-command",
+ "pure-aoc-usb-model",
+ "pure-dwc3-exynos",
+ "pure-dwc3-exynos-model",
+ "pure-google-aoc",
+ "pure-google-aoc-model",
+ "pure-gs-mailbox",
+ "pure-hw",
+ "pure-iommu",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-sim",
+ "pure-sysmmu-v9",
+ "pure-sysmmu-v9-model",
+ "pure-usb",
+ "pure-usb-audio",
+ "pure-usb-model",
+ "pure-usb-pd",
+ "pure-xhci",
+ "pure-xhci-model",
+]
+
+[[package]]
+name = "pure-aoc-usb-model"
+version = "0.1.0"
+dependencies = [
+ "pure-aoc-command",
+ "pure-aoc-usb",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-apic"
 version = "0.1.0"
 dependencies = [

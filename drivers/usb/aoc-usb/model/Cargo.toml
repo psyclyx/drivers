@@ -1,0 +1,25 @@
+[package]
+name = "pure-aoc-usb-model"
+description = "Device model for pure-aoc-usb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aoc_usb_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-aoc-usb"
+
+[dependencies]
+hw.workspace = true
+sim.workspace = true
+aoc-usb.workspace = true
+ipc.workspace = true
+aoc-command.workspace = true
+
+[lints]
+workspace = true

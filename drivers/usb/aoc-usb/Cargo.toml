@@ -1,0 +1,50 @@
+[package]
+name = "pure-aoc-usb"
+description = "Google AoC USB service, xHCI context and isochronous ring handoff over IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aoc_usb"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+hw.workspace = true
+iommu.workspace = true
+ipc.workspace = true
+aoc-command.workspace = true
+usb = { workspace = true, default-features = false }
+
+[dev-dependencies]
+dwc3-exynos.workspace = true
+dwc3-exynos-model.workspace = true
+usb-pd.workspace = true
+ipc-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+sysmmu-v9.workspace = true
+sysmmu-v9-model.workspace = true
+aoc-usb-model.workspace = true
+xhci = { workspace = true, features = ["usb"] }
+xhci-model = { workspace = true, features = ["classes"] }
+usb-model.workspace = true
+usb-audio.workspace = true
+aoc-audio.workspace = true
+aoc-audio-model.workspace = true
+google-aoc.workspace = true
+google-aoc-model.workspace = true
+gs-mailbox.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

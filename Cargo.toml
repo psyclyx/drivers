@@ -319,6 +319,8 @@ members = [
   "drivers/sound/aoc-audio/model",
   "drivers/platform/qcom-glink",
   "drivers/platform/qcom-glink/model",
+  "drivers/usb/aoc-usb",
+  "drivers/usb/aoc-usb/model",
   "drivers/platform/qcom-qrtr",
   "drivers/platform/qcom-qrtr/model",
   "drivers/sound/qcom-uaudio",
@@ -992,6 +994,8 @@ aoc-audio = { package = "pure-aoc-audio", path = "drivers/sound/aoc-audio" }
 aoc-audio-model = { package = "pure-aoc-audio-model", path = "drivers/sound/aoc-audio/model" }
 qcom-glink = { package = "pure-qcom-glink", path = "drivers/platform/qcom-glink" }
 qcom-glink-model = { package = "pure-qcom-glink-model", path = "drivers/platform/qcom-glink/model" }
+aoc-usb = { package = "pure-aoc-usb", path = "drivers/usb/aoc-usb" }
+aoc-usb-model = { package = "pure-aoc-usb-model", path = "drivers/usb/aoc-usb/model" }
 qcom-qrtr = { package = "pure-qcom-qrtr", path = "drivers/platform/qcom-qrtr" }
 qcom-qrtr-model = { package = "pure-qcom-qrtr-model", path = "drivers/platform/qcom-qrtr/model" }
 qcom-uaudio = { package = "pure-qcom-uaudio", path = "drivers/sound/qcom-uaudio" }
