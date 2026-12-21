@@ -2270,6 +2270,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-ln8411"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-charger",
+ "pure-exynos-usi",
+ "pure-exynos-usi-model",
+ "pure-gpio",
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-ln8411-model",
+ "pure-probe",
+ "pure-regulator",
+ "pure-sim",
+ "pure-thermal",
+]
+
+[[package]]
+name = "pure-ln8411-model"
+version = "0.1.0"
+dependencies = [
+ "pure-hw",
+ "pure-i2c",
+ "pure-i2c-model",
+ "pure-ln8411",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-lpass-clock"
 version = "0.1.0"
 dependencies = [
