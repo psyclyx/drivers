@@ -1381,6 +1381,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-google-aoc"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-aoc-command",
+ "pure-google-aoc-model",
+ "pure-google-gsa",
+ "pure-google-gsa-model",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-gs-mailbox",
+ "pure-gs-mailbox-model",
+ "pure-gsa",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-google-aoc-model"
+version = "0.1.0"
+dependencies = [
+ "pure-aoc-command",
+ "pure-google-aoc",
+ "pure-gs-mailbox",
+ "pure-gs-mailbox-model",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-google-bigwave"
 version = "0.1.0"
 dependencies = [
