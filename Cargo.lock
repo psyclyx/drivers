@@ -1931,6 +1931,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-gs-tmu"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-ect",
+ "pure-ect-model",
+ "pure-gs-acpm",
+ "pure-gs-acpm-model",
+ "pure-gs-tmu-model",
+ "pure-hw",
+ "pure-ipc",
+ "pure-probe",
+ "pure-sim",
+ "pure-syscon",
+]
+
+[[package]]
+name = "pure-gs-tmu-model"
+version = "0.1.0"
+dependencies = [
+ "pure-gs-acpm-model",
+ "pure-gs-tmu",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-gsa"
 version = "0.1.0"
 dependencies = [

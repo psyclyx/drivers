@@ -1,0 +1,37 @@
+[package]
+name = "pure-gs-tmu"
+description = "Google Tensor thermal management unit v3 and ACPM thermal plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gs_tmu"
+
+[package.metadata.drivers]
+role = "driver"
+
+[dependencies]
+ect.workspace = true
+hw.workspace = true
+ipc.workspace = true
+syscon.workspace = true
+
+[dev-dependencies]
+ect-model.workspace = true
+proptest.workspace = true
+sim.workspace = true
+probe.workspace = true
+gs-tmu-model.workspace = true
+gs-acpm.workspace = true
+gs-acpm-model.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "datapath"
+harness = false
+
+[lints]
+workspace = true

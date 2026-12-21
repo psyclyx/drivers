@@ -335,6 +335,8 @@ members = [
   "drivers/power/s2mpg14/model",
   "drivers/media/qcom-csid",
   "drivers/media/qcom-csid/model",
+  "drivers/thermal/gs-tmu",
+  "drivers/thermal/gs-tmu/model",
   "drivers/media/qcom-ppi",
   "drivers/media/qcom-ppi/model",
   "drivers/media/qcom-tpg",
@@ -874,6 +876,8 @@ s2mpg14 = { package = "pure-s2mpg14", path = "drivers/power/s2mpg14" }
 s2mpg14-model = { package = "pure-s2mpg14-model", path = "drivers/power/s2mpg14/model" }
 qcom-csid = { package = "pure-qcom-csid", path = "drivers/media/qcom-csid" }
 qcom-csid-model = { package = "pure-qcom-csid-model", path = "drivers/media/qcom-csid/model" }
+gs-tmu = { package = "pure-gs-tmu", path = "drivers/thermal/gs-tmu" }
+gs-tmu-model = { package = "pure-gs-tmu-model", path = "drivers/thermal/gs-tmu/model" }
 qcom-ppi = { package = "pure-qcom-ppi", path = "drivers/media/qcom-ppi" }
 qcom-ppi-model = { package = "pure-qcom-ppi-model", path = "drivers/media/qcom-ppi/model" }
 qcom-tpg = { package = "pure-qcom-tpg", path = "drivers/media/qcom-tpg" }
