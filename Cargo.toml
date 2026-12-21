@@ -510,6 +510,8 @@ members = [
   "drivers/platform/gs-boot-metrics/model",
   "drivers/trace/coresight",
   "drivers/trace/coresight/model",
+  "drivers/trace/coresight-link",
+  "drivers/trace/coresight-link/model",
   "drivers/platform/qcom-rmtfs",
   "drivers/platform/qcom-rmtfs/model",
   "drivers/platform/qcom-tzlog",
@@ -1067,6 +1069,8 @@ gs-boot-metrics = { package = "pure-gs-boot-metrics", path = "drivers/platform/g
 gs-boot-metrics-model = { package = "pure-gs-boot-metrics-model", path = "drivers/platform/gs-boot-metrics/model" }
 coresight = { package = "pure-coresight", path = "drivers/trace/coresight" }
 coresight-model = { package = "pure-coresight-model", path = "drivers/trace/coresight/model" }
+coresight-link = { package = "pure-coresight-link", path = "drivers/trace/coresight-link" }
+coresight-link-model = { package = "pure-coresight-link-model", path = "drivers/trace/coresight-link/model" }
 qcom-rmtfs = { package = "pure-qcom-rmtfs", path = "drivers/platform/qcom-rmtfs" }
 qcom-rmtfs-model = { package = "pure-qcom-rmtfs-model", path = "drivers/platform/qcom-rmtfs/model" }
 qcom-tzlog = { package = "pure-qcom-tzlog", path = "drivers/platform/qcom-tzlog" }
