@@ -889,6 +889,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "pure-chre"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "pure-aoc-channel",
+ "pure-aoc-channel-model",
+ "pure-binary32",
+ "pure-chre-model",
+ "pure-flatbuffers",
+ "pure-google-aoc",
+ "pure-google-aoc-model",
+ "pure-gs-mailbox",
+ "pure-hw",
+ "pure-ipc",
+ "pure-ipc-model",
+ "pure-probe",
+ "pure-sim",
+]
+
+[[package]]
+name = "pure-chre-model"
+version = "0.1.0"
+dependencies = [
+ "pure-chre",
+ "pure-hw",
+ "pure-ipc",
+ "pure-sim",
+]
+
+[[package]]
 name = "pure-clock"
 version = "0.1.0"
 dependencies = [

@@ -359,6 +359,8 @@ members = [
   "drivers/power/qcom-gdsc/model",
   "drivers/clock/qcom-cc",
   "drivers/clock/qcom-cc/model",
+  "drivers/sensors/chre",
+  "drivers/sensors/chre/model",
   "drivers/clock/qcom-epss",
   "drivers/clock/qcom-epss/model",
   "drivers/interconnect/qcom-bwmon",
@@ -878,6 +880,8 @@ qcom-gdsc = { package = "pure-qcom-gdsc", path = "drivers/power/qcom-gdsc" }
 qcom-gdsc-model = { package = "pure-qcom-gdsc-model", path = "drivers/power/qcom-gdsc/model" }
 qcom-cc = { package = "pure-qcom-cc", path = "drivers/clock/qcom-cc" }
 qcom-cc-model = { package = "pure-qcom-cc-model", path = "drivers/clock/qcom-cc/model" }
+chre = { package = "pure-chre", path = "drivers/sensors/chre" }
+chre-model = { package = "pure-chre-model", path = "drivers/sensors/chre/model" }
 qcom-epss = { package = "pure-qcom-epss", path = "drivers/clock/qcom-epss" }
 qcom-epss-model = { package = "pure-qcom-epss-model", path = "drivers/clock/qcom-epss/model" }
 qcom-bwmon = { package = "pure-qcom-bwmon", path = "drivers/interconnect/qcom-bwmon" }

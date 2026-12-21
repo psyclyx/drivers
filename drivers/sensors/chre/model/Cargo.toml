@@ -1,0 +1,26 @@
+[package]
+name = "pure-chre-model"
+description = "Device model for pure-chre"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "chre_model"
+
+[package.metadata.drivers]
+role = "model"
+model-of = "pure-chre"
+
+[dependencies]
+hw.workspace = true
+chre.workspace = true
+ipc.workspace = true
+
+[dev-dependencies]
+sim.workspace = true
+
+[lints]
+workspace = true
