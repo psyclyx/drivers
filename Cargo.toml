@@ -299,6 +299,8 @@ members = [
   "drivers/platform/qcom-qrtr/model",
   "drivers/display/exynos-dsim",
   "drivers/display/exynos-dsim/model",
+  "drivers/sound/qcom-swr",
+  "drivers/sound/qcom-swr/model",
   "drivers/i2c/qcom-cci",
   "drivers/i2c/qcom-cci/model",
   "drivers/display/exynos-dpp",
@@ -826,6 +828,8 @@ qcom-qrtr = { package = "pure-qcom-qrtr", path = "drivers/platform/qcom-qrtr" }
 qcom-qrtr-model = { package = "pure-qcom-qrtr-model", path = "drivers/platform/qcom-qrtr/model" }
 exynos-dsim = { package = "pure-exynos-dsim", path = "drivers/display/exynos-dsim" }
 exynos-dsim-model = { package = "pure-exynos-dsim-model", path = "drivers/display/exynos-dsim/model" }
+qcom-swr = { package = "pure-qcom-swr", path = "drivers/sound/qcom-swr" }
+qcom-swr-model = { package = "pure-qcom-swr-model", path = "drivers/sound/qcom-swr/model" }
 qcom-cci = { package = "pure-qcom-cci", path = "drivers/i2c/qcom-cci" }
 qcom-cci-model = { package = "pure-qcom-cci-model", path = "drivers/i2c/qcom-cci/model" }
 exynos-dpp = { package = "pure-exynos-dpp", path = "drivers/display/exynos-dpp" }
